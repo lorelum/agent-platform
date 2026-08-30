@@ -1,0 +1,5 @@
+# oxfmt 的忽略文件（oxfmt 默认读取 .gitignore 与本文件）。
+# 生成物必须保持 openapi-typescript 原始输出，否则 CI 的 drift check 会误报。
+packages/api/src/generated/
+# 基线快照区不做格式化：迁移文件必须与验证时的原始字节一致。
+deploy/baseline/

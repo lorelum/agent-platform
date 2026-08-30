@@ -1,0 +1,120 @@
+# ============================================================
+# codex-worker —— 单个测试 worker（先跑通再批量）
+# 共享一个 OPENAI_API_KEY，每个 worker 独立 PVC（工作区/配对/登录态）
+# 启动流程:
+#   1) codex login --with-api-key  （非交互，落盘 ~/.codex/auth.json）
+#   2) HAPPY_SERVER_URL 指向集群内 happy-server
+#   3) happy codex 启动会话并驻留
+# 资源: 2C / 4G 起步
+# ============================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: codex-worker-1
+  labels:
+    app: codex-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: codex-worker
+      worker: codex-worker-1
+  template:
+    metadata:
+      labels:
+        app: codex-worker
+        worker: codex-worker-1
+    spec:
+      containers:
+      - name: codex
+        image: docker.io/local/codex-worker:latest
+        imagePullPolicy: Never
+        # 常驻: happy codex 是前台进程，Deployment 保持容器存活
+        command: ["/bin/sh", "-c"]
+        args:
+        - |
+          set -e
+          echo "== 写 codex config（指向中转站 new-api）=="
+          mkdir -p /root/.codex
+          cat > /root/.codex/config.toml <<EOF
+          model = "$CODEX_MODEL"
+          model_provider = "newapi"
+
+          [model_providers.newapi]
+          name = "new-api"
+          base_url = "$CODEX_BASE_URL"
+          env_key = "OPENAI_API_KEY"
+          wire_api = "responses"
+          requires_openai_auth = false
+          EOF
+          echo "== happy codex =="
+          export HAPPY_SERVER_URL=http://happy-server:3005
+          exec happy codex --model "$CODEX_MODEL" --effort "$CODEX_EFFORT"
+        env:
+        - name: OPENAI_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: happy-secrets
+              key: openai-api-key
+        - name: CODEX_BASE_URL
+          value: "https://jugaigiawp-internal.lorelum.com/v1"
+        - name: CODEX_MODEL
+          value: "deepseek-v4-flash"
+        - name: CODEX_EFFORT
+          value: "high"
+        - name: HAPPY_SERVER_URL
+          value: http://happy-server:3005
+        volumeMounts:
+        - name: workspace
+          mountPath: /workspace
+        - name: happy-home
+          mountPath: /root/.happy
+        - name: codex-config
+          mountPath: /root/.codex
+        resources:
+          requests:
+            cpu: "2"
+            memory: 4Gi
+          limits:
+            cpu: "4"
+            memory: 8Gi
+      volumes:
+      - name: workspace
+        persistentVolumeClaim:
+          claimName: codex-worker-1-workspace
+      - name: happy-home
+        persistentVolumeClaim:
+          claimName: codex-worker-1-happy
+      - name: codex-config
+        persistentVolumeClaim:
+          claimName: codex-worker-1-codex
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: codex-worker-1-workspace
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: codex-worker-1-happy
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: codex-worker-1-codex
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi

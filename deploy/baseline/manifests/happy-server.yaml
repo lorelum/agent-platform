@@ -1,0 +1,88 @@
+# ============================================================
+# happy-server —— E2E 加密中继（WebSocket 同步）
+# 单副本 + PVC（状态在 PGlite，重启不丢）
+# 健康检查用 /health（官方支持）
+# ============================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: happy-server
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: happy-server
+  template:
+    metadata:
+      labels:
+        app: happy-server
+    spec:
+      containers:
+      - name: happy-server
+        image: docker.io/local/happy-server:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 3005
+        env:
+        - name: HANDY_MASTER_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: happy-secrets
+              key: master-secret
+        - name: PORT
+          value: "3005"
+        - name: HOST
+          value: "0.0.0.0"
+        - name: DATA_DIR
+          value: /data
+        - name: PGLITE_DIR
+          value: /data/pglite
+        volumeMounts:
+        - name: data
+          mountPath: /data
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 3005
+          initialDelaySeconds: 20
+          periodSeconds: 15
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 3005
+          initialDelaySeconds: 30
+          periodSeconds: 30
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 1Gi
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: happy-server-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: happy-server
+spec:
+  selector:
+    app: happy-server
+  ports:
+  - port: 3005
+    targetPort: 3005
+    nodePort: 30005
+  type: NodePort
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: happy-server-data
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 2Gi

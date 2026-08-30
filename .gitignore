@@ -1,0 +1,58 @@
+# ────────────────────────────────────────────────────────────
+# OS / editor (always apply)
+# ────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+.zcode/
+*.swp
+*.swo
+
+# ────────────────────────────────────────────────────────────
+# Secrets & env (always apply)
+# ────────────────────────────────────────────────────────────
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+*.agekey
+
+# ────────────────────────────────────────────────────────────
+# deploy 明文防线（密文 *.enc.yaml 与 .sops.yaml 提交，见 deploy/README.md）
+# ────────────────────────────────────────────────────────────
+deploy/baseline/manifests/secrets.yaml
+deploy/baseline/users.txt
+deploy/baseline/happy-src/
+
+# ────────────────────────────────────────────────────────────
+# Logs (always apply)
+# ────────────────────────────────────────────────────────────
+logs/
+*.log
+
+# ────────────────────────────────────────────────────────────
+# Build outputs (generic)
+# ────────────────────────────────────────────────────────────
+dist/
+build/
+out/
+.cache/
+
+# ────────────────────────────────────────────────────────────
+# Bun / TypeScript (toolchain locked)
+# ────────────────────────────────────────────────────────────
+
+# Dependencies
+node_modules/
+
+# TypeScript incremental build cache
+*.tsbuildinfo
+
+# Test coverage
+coverage/
+
+# Note: bun.lock IS committed (text lockfile, Bun >= 1.2). Do not ignore it.

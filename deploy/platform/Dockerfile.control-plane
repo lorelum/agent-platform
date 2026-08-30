@@ -1,0 +1,27 @@
+# syntax=docker/dockerfile:1
+# control-plane 镜像：Bun 直接运行 TypeScript 源码（无构建步骤）。
+# 基础镜像 digest pin（工具链单版本策略，与 packageManager / CI 一致）。
+FROM oven/bun:1.3.11-slim@sha256:478281fdd196871c7e51ba6a820b7803a8ae97042ec86cdbc2e1c6b6626442d9
+
+WORKDIR /app
+
+# 先只拷 manifests + lockfile，命中依赖层缓存
+COPY package.json bun.lock ./
+COPY apps/control-plane/package.json apps/control-plane/
+COPY apps/web/package.json apps/web/
+COPY packages/api/package.json packages/api/
+COPY packages/skillhub/package.json packages/skillhub/
+
+RUN bun install --frozen-lockfile --production
+
+COPY tsconfig.base.json ./
+COPY apps apps
+COPY packages packages
+
+ENV NODE_ENV=production
+EXPOSE 3000
+
+# 非 root 运行（oven/bun 镜像内置 uid 1000 的 bun 用户）
+USER bun
+
+CMD ["bun", "apps/control-plane/src/index.ts"]

@@ -1,0 +1,12 @@
+# Dockerfile.control-plane 的构建上下文是仓库根，这里排除一切镜像不需要的重量。
+.git
+.github
+.vscode
+node_modules
+dist
+build
+out
+coverage
+logs
+*.log
+deploy
