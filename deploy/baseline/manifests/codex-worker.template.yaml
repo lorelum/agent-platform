@@ -1,0 +1,132 @@
+# ============================================================
+# codex-worker 模板 —— gen-workers.sh 渲染（占位符 __NAME__）
+# 双实例 supervisord（AP-03 T4）：happy codex + codex app-server(ws 4500)
+# 状态：/root/.codex、/root/.happy、/workspace 走 PVC（B2/V3 数据保留）
+# 配置：ConfigMap 目录挂载 /etc/codex-config + 启动 symlink（AP-04 V1-b 热读）
+# ws 4500 仅集群内 Service（AP-06 仅 Tunnel 原则）
+# ============================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: __NAME__
+  labels:
+    app: codex-worker
+    worker: __NAME__
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: codex-worker
+      worker: __NAME__
+  template:
+    metadata:
+      labels:
+        app: codex-worker
+        worker: __NAME__
+    spec:
+      containers:
+      - name: codex
+        image: ghcr.io/lorelum/agent-platform/codex-worker:main
+        command: ["/bin/sh", "-c"]
+        args:
+        - |
+          set -e
+          mkdir -p /root/.codex
+          # 状态在 PVC；config.toml 始终读 ConfigMap 最新内容（热读路径）
+          ln -sf /etc/codex-config/config.toml /root/.codex/config.toml
+          exec supervisord -n -c /etc/supervisor/supervisord.conf
+        env:
+        - name: OPENAI_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: happy-secrets
+              key: openai-api-key
+        - name: HAPPY_SERVER_URL
+          value: http://happy-server:3005
+        ports:
+        - containerPort: 4500
+        readinessProbe:
+          tcpSocket:
+            port: 4500
+          initialDelaySeconds: 15
+          periodSeconds: 15
+        livenessProbe:
+          tcpSocket:
+            port: 4500
+          initialDelaySeconds: 30
+          periodSeconds: 30
+        volumeMounts:
+        - name: workspace
+          mountPath: /workspace
+        - name: happy-home
+          mountPath: /root/.happy
+        - name: codex-home
+          mountPath: /root/.codex
+        - name: codex-config
+          mountPath: /etc/codex-config
+          readOnly: true
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+          limits:
+            cpu: "2"
+            memory: 4Gi
+      volumes:
+      - name: workspace
+        persistentVolumeClaim:
+          claimName: __NAME__-workspace
+      - name: happy-home
+        persistentVolumeClaim:
+          claimName: __NAME__-happy
+      - name: codex-home
+        persistentVolumeClaim:
+          claimName: __NAME__-codex
+      - name: codex-config
+        configMap:
+          name: codex-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: __NAME__
+  labels:
+    app: codex-worker
+spec:
+  selector:
+    app: codex-worker
+    worker: __NAME__
+  ports:
+  - port: 4500
+    targetPort: 4500
+  type: ClusterIP
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: __NAME__-workspace
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: __NAME__-happy
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: __NAME__-codex
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi

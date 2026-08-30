@@ -89,6 +89,22 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Clone happy source (pinned SHA)
+        run: |
+          git clone --quiet https://github.com/slopus/happy.git /tmp/happy-src
+          git -C /tmp/happy-src checkout --quiet "${HAPPY_SHA}"
+        env:
+          HAPPY_SHA: b824cd0a4681d41af631a8e422a813873e4455b0
+
+      - name: Build happy-server image
+        uses: docker/build-push-action@v6
+        with:
+          context: /tmp/happy-src
+          file: deploy/baseline/Dockerfile.happy-server
+          push: false
+          tags: agent-platform/happy-server:ci
+          cache-from: type=gha
+
   push-ghcr:
     name: push control-plane to GHCR
     runs-on: ubuntu-24.04
@@ -99,6 +115,10 @@ jobs:
     permissions:
       contents: read
       packages: write
+
+    env:
+      # happy 源码 pin（AP-08 版本 pin 修复项；与 deploy/baseline/scripts/build-images.sh 一致）
+      HAPPY_SHA: b824cd0a4681d41af631a8e422a813873e4455b0
 
     steps:
       - name: Checkout
@@ -125,4 +145,27 @@ jobs:
           file: deploy/platform/Dockerfile.control-plane
           push: true
           tags: ghcr.io/${{ env.IMAGE_REPOSITORY }}/control-plane:${{ github.ref_name }}
+          cache-from: type=gha
+
+      - name: Build and push codex-worker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./deploy/baseline
+          file: deploy/baseline/Dockerfile.codex-worker
+          push: true
+          tags: ghcr.io/${{ env.IMAGE_REPOSITORY }}/codex-worker:${{ github.ref_name }}
+          cache-from: type=gha
+
+      - name: Clone happy source (pinned SHA)
+        run: |
+          git clone --quiet https://github.com/slopus/happy.git /tmp/happy-src
+          git -C /tmp/happy-src checkout --quiet "${HAPPY_SHA}"
+
+      - name: Build and push happy-server image
+        uses: docker/build-push-action@v6
+        with:
+          context: /tmp/happy-src
+          file: deploy/baseline/Dockerfile.happy-server
+          push: true
+          tags: ghcr.io/${{ env.IMAGE_REPOSITORY }}/happy-server:${{ github.ref_name }}
           cache-from: type=gha

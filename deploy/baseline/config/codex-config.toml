@@ -1,0 +1,13 @@
+# codex 配置基线（AP-04 V1-b 热读路径的源头文件）
+# 挂载链：apply.sh 用本文件生成 ConfigMap codex-config → 挂载 /etc/codex-config（目录挂载，非 subPath）
+#        worker 启动时 symlink 到 /root/.codex/config.toml（状态目录在 PVC）
+# 改 model：kubectl -n agents edit configmap codex-config → ~1min 后新会话生效（B4）
+model = "deepseek-v4-flash"
+model_provider = "newapi"
+
+[model_providers.newapi]
+name = "new-api"
+base_url = "https://jugaigiawp-internal.lorelum.com/v1"
+env_key = "OPENAI_API_KEY"
+wire_api = "responses"
+requires_openai_auth = false
