@@ -83,6 +83,7 @@ vi config/codex-config.toml && ./scripts/apply.sh infra   # ConfigMap 更新，~
 
 - master-secret 丢了 = 所有配对失效。备份好（B9 演练流程）。
 - codex app-server 非回环 ws 监听强制鉴权（0.147.0 实测）：token 在 happy-secrets 的 `codex-ws-token`，容器启动经 env 写 `/run/codex-ws-token`；平台期控制面复用同值连 ws。
+- codex 沙箱（bwrap）在容器内可用需要 `seccompProfile` + `appArmorProfile` 双 Unconfined（B3.5 实测三轮定位）；容器保持非特权，内层沙箱承担模型命令执行隔离。`codex exec` 默认 read-only 沙箱，写操作需显式 `--sandbox workspace-write`。
 - 每个 worker 独立 PVC ×3：/workspace、/root/.happy（配对私钥）、/root/.codex（凭证+会话）。**PVC 别删、回滚永不触碰**。
 - 共享一个中转站 key：全部会话共享配额/计费。
 - 模型通道：用中转站 OpenAI 协议通道的模型；Anthropic 通道无法接 codex（responses→messages 转换不支持）。
