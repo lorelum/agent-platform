@@ -31,6 +31,14 @@ spec:
         image: ghcr.io/lorelum/agent-platform/codex-worker:main
         # :main 为可变 tag，须 Always 拉取；baseline-vX.Y tag 化后切回 IfNotPresent
         imagePullPolicy: Always
+        # bwrap（codex 沙箱）需要 userns/mount 系统调用，容器默认 seccomp+AppArmor
+        # 会拦截（B3.5 实测：Failed to make / slave: Permission denied → 只读降级）。
+        # 双放行换取内层沙箱可用；容器保持非特权，外层隔离由 k8s 容器边界承担。
+        securityContext:
+          seccompProfile:
+            type: Unconfined
+          appArmorProfile:
+            type: Unconfined
         command: ["/bin/sh", "-c"]
         args:
         - |
