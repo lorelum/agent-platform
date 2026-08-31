@@ -3,6 +3,9 @@ name: CI
 on:
   push:
     branches: [main]
+    # push-ghcr 的 tag 镜像逻辑（refs/tags/ → :<ref_name>）依赖此触发器；
+    # 只配 branches 时 tag 推送不进 workflow（定版打 tag 实测暴露）
+    tags: ['baseline-*']
   pull_request:
     branches: [main]
 
