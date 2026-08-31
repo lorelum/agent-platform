@@ -12,8 +12,9 @@ ARG CODEX_VERSION=0.147.0
 ARG HAPPY_VERSION=1.2.0
 
 # 基本工具 + supervisord（进程托管）+ bubblewrap（codex 沙箱依赖，AP-03 §5）
+#   psmisc: fuser —— app-server 重启前按端口清场（孤儿进程继承监听 FD 问题，B1 实测）
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      git curl ca-certificates python3 supervisor bubblewrap \
+      git curl ca-certificates python3 supervisor bubblewrap psmisc \
     && rm -rf /var/lib/apt/lists/*
 
 RUN npm install -g @openai/codex@${CODEX_VERSION} happy@${HAPPY_VERSION}
