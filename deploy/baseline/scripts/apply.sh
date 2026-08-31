@@ -37,8 +37,8 @@ apply_secrets() {
 apply_relay() {
   "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/happy-server.yaml" \
     -f "${MANIFESTS}/cloudflared.yaml"
-  "${KUBECTL}" -n "${NS}" rollout status deployment/happy-server --timeout=300s
-  "${KUBECTL}" -n "${NS}" rollout status deployment/cloudflared --timeout=300s
+  "${KUBECTL}" -n "${NS}" rollout status deployment/happy-server --timeout=600s
+  "${KUBECTL}" -n "${NS}" rollout status deployment/cloudflared --timeout=600s
 }
 
 worker_manifests() {
@@ -52,8 +52,10 @@ apply_workers() {
   [ -n "${files}" ] || { echo "没有已生成的 worker manifest（先跑 gen-workers.sh）"; exit 1; }
   # shellcheck disable=SC2086
   ${KUBECTL} -n "${NS}" apply -f ${files}
+  # 冷拉一次 worker 镜像实测 ~5min（:main 可变 tag + Always → 每 digest 全量），
+  # 窗口须覆盖；PR #7 收敛时 300s 曾假阴性超时（实际滚动成功）
   for d in $(${KUBECTL} -n "${NS}" get deploy -l app=codex-worker -o name); do
-    "${KUBECTL}" -n "${NS}" rollout status "${d}" --timeout=300s
+    "${KUBECTL}" -n "${NS}" rollout status "${d}" --timeout=900s
   done
 }
 
@@ -86,3 +88,6 @@ case "${TARGET}" in
 esac
 
 echo ">> 完成。"
+echo ">> 提示: 本次若合入了镜像层变更（Dockerfile/supervisord.conf），manifest"
+echo "        内容不变、apply 不会触发滚动，需手动执行："
+echo "        kubectl -n ${NS} rollout restart deploy/<name>"

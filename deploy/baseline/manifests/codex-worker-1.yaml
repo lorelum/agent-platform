@@ -65,13 +65,18 @@ spec:
           value: http://happy-server:3005
         ports:
         - containerPort: 4500
+        # 探针用 /healthz 而非 tcpSocket：B1 实测 tcpSocket 对"进程 FATAL 但
+        # 孤儿持有监听 FD"全盲（内核在 backlog 代答握手，READY 仍 1/1）；
+        # /healthz 要求 app-server 真实响应才能通过（启动横幅确认有此端点）。
         readinessProbe:
-          tcpSocket:
+          httpGet:
+            path: /healthz
             port: 4500
           initialDelaySeconds: 15
           periodSeconds: 15
         livenessProbe:
-          tcpSocket:
+          httpGet:
+            path: /healthz
             port: 4500
           initialDelaySeconds: 30
           periodSeconds: 30
