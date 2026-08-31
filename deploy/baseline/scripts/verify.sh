@@ -19,7 +19,8 @@ ok()   { printf '  [PASS] %s\n' "$*"; }
 bad()  { printf '  [FAIL] %s\n' "$*"; fail=1; }
 
 echo "== ① Pod 状态 =="
-unready="$("${KUBECTL}" -n "${NS}" get pods --no-headers 2>/dev/null | awk '$3!="Running" || $4!="1/1" && $4!="2/2" && $4 !~ /^[1-9][0-9]*\/[1-9][0-9]*$/ {print $1}')"
+# 列序：NAME READY STATUS ...；READY 为 ready/desired，须相等
+unready="$("${KUBECTL}" -n "${NS}" get pods --no-headers 2>/dev/null | awk '{split($2,r,"/"); if ($3!="Running" || r[1]!=r[2]) print $1}')"
 if [ -z "${unready}" ] && [ -n "$("${KUBECTL}" -n "${NS}" get pods --no-headers 2>/dev/null)" ]; then
   ok "全部 pod Running/Ready"
 else
