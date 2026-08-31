@@ -76,7 +76,7 @@ vi config/codex-config.toml && ./scripts/apply.sh infra   # ConfigMap 更新，~
 | node 基础镜像 | `node:20-slim@sha256:2cf067…`（worker/runner）、`node:20@sha256:8f693…`（builder） | Docker Hub registry 解析 |
 | codex CLI | `@openai/codex@0.147.0` | VPS 运行版本采集（= AP-03 实测版本） |
 | happy CLI | `happy@1.2.0` | VPS 运行版本采集 |
-| happy-server 源码 | `slopus/happy@b824cd0a`（main HEAD） | 08A 构建源已清理，pin 时点 main；B1-B9 整体验证 |
+| happy-server 源码 | `slopus/happy@eb980a5c`（08A 构建时点 main，按部署时间反推重构） | git rev-list --before 反推；本地+CI 构建验证 |
 | cloudflared | `@sha256:0aa26e28…`（= pin 时 VPS 运行的 latest，无漂移） | VPS digest 采集 + registry 交叉验证 |
 
 ## 关键注意

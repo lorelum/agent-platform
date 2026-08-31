@@ -41,7 +41,9 @@ ${status}"
 done
 
 echo "== ③ ws 4500 连通 =="
+first_worker=""
 for d in $("${KUBECTL}" -n "${NS}" get deploy -l app=codex-worker -o jsonpath='{.items[*].metadata.name}'); do
+  [ -z "${first_worker}" ] && first_worker="${d}"
   if "${KUBECTL}" -n "${NS}" exec "deploy/${d}" -- node -e \
     "require('net').connect(4500,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))" \
     2>/dev/null; then
@@ -50,16 +52,18 @@ for d in $("${KUBECTL}" -n "${NS}" get deploy -l app=codex-worker -o jsonpath='{
     bad "${d}: 4500 未监听（codex-app-server 异常）"
   fi
 done
-if "${KUBECTL}" -n "${NS}" exec deploy/happy-server -- node -e \
-  "require('net').connect(4500,'codex-worker-1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))" \
-  2>/dev/null; then
-  ok "Service DNS: happy-server → codex-worker-1:4500 可达"
-else
-  bad "Service DNS: happy-server → codex-worker-1:4500 不可达"
+if [ -n "${first_worker}" ]; then
+  if "${KUBECTL}" -n "${NS}" exec deploy/happy-server -- node -e \
+    "require('net').connect(4500,'${first_worker}').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))" \
+    2>/dev/null; then
+    ok "Service DNS: happy-server → ${first_worker}:4500 可达"
+  else
+    bad "Service DNS: happy-server → ${first_worker}:4500 不可达"
+  fi
 fi
 
 echo "== ④ PVC =="
-unbound="$("${KUBECTL}" -n "${NS}" get pvc --no-headers 2>/dev/null | awk '$3!="Bound" {print $1}')"
+unbound="$("${KUBECTL}" -n "${NS}" get pvc --no-headers 2>/dev/null | awk '$2!="Bound" {print $1}')"
 if [ -z "${unbound}" ] && [ -n "$("${KUBECTL}" -n "${NS}" get pvc --no-headers 2>/dev/null)" ]; then
   ok "全部 PVC Bound"
 else

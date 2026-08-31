@@ -29,4 +29,13 @@ for name in "${names[@]}"; do
   echo "  ✓ ${OUT_DIR}/${name}"
 done
 
+# 缩量提醒：目录里多于本次 N 的旧生成物不会被本脚本删除
+ls "${OUT_DIR}"/codex-worker-*.yaml 2>/dev/null | while read -r f; do
+  base="$(basename "${f}" .yaml)"
+  case " ${names[*]} " in
+    *" ${base} "*) ;;
+    *) echo "  ⚠ 存在旧生成物未被本次覆盖: ${base}.yaml（缩量请手动 git rm）" ;;
+  esac
+done
+
 echo "完成。请提交生成物: git add deploy/baseline/manifests/"

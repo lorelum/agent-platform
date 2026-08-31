@@ -4,6 +4,8 @@
 # 改 model：kubectl -n agents edit configmap codex-config → ~1min 后新会话生效（B4）
 model = "deepseek-v4-flash"
 model_provider = "newapi"
+# 08A 手操期以 CLI flag --effort high 传入；固化后走配置（并随 B4 热读生效）
+model_reasoning_effort = "high"
 
 [model_providers.newapi]
 name = "new-api"

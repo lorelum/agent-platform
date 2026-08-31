@@ -20,7 +20,8 @@ spec:
       containers:
       - name: happy-server
         image: ghcr.io/lorelum/agent-platform/happy-server:main
-        imagePullPolicy: IfNotPresent
+        # :main 为可变 tag，须 Always 拉取；baseline-vX.Y tag 化后切回 IfNotPresent
+        imagePullPolicy: Always
         ports:
         - containerPort: 3005
         env:

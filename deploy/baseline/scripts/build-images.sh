@@ -13,8 +13,9 @@ BASELINE="$(cd "${SELF}/.." && pwd)"
 REGISTRY="${REGISTRY:-ghcr.io/lorelum/agent-platform}"
 TAG="${TAG:-main}"
 # happy 源码 pin（与 CI 的 env HAPPY_SHA 保持一致）
-# 注意：08A 构建源已随 VPS 清理丢失；此为 pin 时的 main HEAD，B1-B9 整体验证
-HAPPY_SHA="b824cd0a4681d41af631a8e422a813873e4455b0"
+# 08A 构建源已随 VPS 清理；此为按部署时间反推重构的 08A 时点 main
+# （deploy AGE 12d → git rev-list --before 2026-08-19），源码树与 Dockerfile 对齐
+HAPPY_SHA="eb980a5c9eea25b1c145c06cd6241a0a365c2b6d"
 HAPPY_REPO="${HAPPY_REPO:-https://github.com/slopus/happy.git}"
 HAPPY_SRC="${HAPPY_SRC:-${BASELINE}/happy-src}"   # 已 gitignore
 

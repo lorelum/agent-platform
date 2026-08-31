@@ -15,6 +15,10 @@ concurrency:
 permissions:
   contents: read
 
+# happy 源码 pin：08A 构建时点 main（按部署时间反推重构），与 build-images.sh 一致
+env:
+  HAPPY_SHA: eb980a5c9eea25b1c145c06cd6241a0a365c2b6d
+
 jobs:
   verify:
     name: typecheck · lint · test
@@ -93,8 +97,6 @@ jobs:
         run: |
           git clone --quiet https://github.com/slopus/happy.git /tmp/happy-src
           git -C /tmp/happy-src checkout --quiet "${HAPPY_SHA}"
-        env:
-          HAPPY_SHA: b824cd0a4681d41af631a8e422a813873e4455b0
 
       - name: Build happy-server image
         uses: docker/build-push-action@v6
@@ -115,10 +117,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-
-    env:
-      # happy 源码 pin（AP-08 版本 pin 修复项；与 deploy/baseline/scripts/build-images.sh 一致）
-      HAPPY_SHA: b824cd0a4681d41af631a8e422a813873e4455b0
 
     steps:
       - name: Checkout

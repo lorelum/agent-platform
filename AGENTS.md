@@ -13,7 +13,7 @@ Bun + TypeScript monorepo（`apps/*` + `packages/*`）。
 - `apps/web` — Web 控制台（占位）
 - `packages/api` — HTTP 契约唯一事实源 `openapi.yaml`；TS 类型经 `gen:api` 生成并提交，CI 校验漂移
 - `packages/skillhub` — 技能/知识包挂载层（占位）
-- `deploy/baseline/` — 已验证手操基线快照（B 验证计划的对象；控制面接管 worker 供给后整体退役）
+- `deploy/baseline/` — 已固化可复现基线（sops 密文/版本全 pin/四脚本；B 验证计划的对象，控制面接管 worker 供给后整体退役）
 - `deploy/platform/` — 平台自身的镜像与部署（改基线前先读 deploy/README.md）
 
 ## 命令

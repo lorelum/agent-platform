@@ -27,6 +27,8 @@ spec:
       containers:
       - name: codex
         image: ghcr.io/lorelum/agent-platform/codex-worker:main
+        # :main 为可变 tag，须 Always 拉取；baseline-vX.Y tag 化后切回 IfNotPresent
+        imagePullPolicy: Always
         command: ["/bin/sh", "-c"]
         args:
         - |
