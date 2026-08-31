@@ -50,8 +50,12 @@ apply_workers() {
   local files
   files="$(worker_manifests)"
   [ -n "${files}" ] || { echo "没有已生成的 worker manifest（先跑 gen-workers.sh）"; exit 1; }
+  # kubectl apply 不接受 -f a.yaml b.yaml 形式的多文件（第二个起成裸位置参数被拒）；
+  # 逐文件 apply（B5 首次两实例时实测暴露）
   # shellcheck disable=SC2086
-  ${KUBECTL} -n "${NS}" apply -f ${files}
+  for f in ${files}; do
+    "${KUBECTL}" -n "${NS}" apply -f "${f}"
+  done
   # 冷拉一次 worker 镜像实测 ~5min（:main 可变 tag + Always → 每 digest 全量），
   # 窗口须覆盖；PR #7 收敛时 300s 曾假阴性超时（实际滚动成功）
   for d in $(${KUBECTL} -n "${NS}" get deploy -l app=codex-worker -o name); do
