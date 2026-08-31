@@ -1,56 +1,86 @@
 #!/usr/bin/env bash
 # ============================================================
-# apply.sh —— 按顺序部署 happy-codex 整套
+# apply.sh —— 部署基线到 namespace agents
 # 用法:
-#   ./apply.sh all     部署全部（secrets + happy-server + cloudflared + codex worker）
-#   ./apply.sh infra   只部署中继（secrets + happy-server + cloudflared）
-#   ./apply.sh 1x      部署 1 个测试 worker
-#   ./apply.sh 5x      部署 5 个 worker（读取 deploy/users.txt）
-#   ./apply.sh status  查看状态
+#   ./apply.sh all      ns + config + secrets + 中继 + 全部 worker
+#   ./apply.sh infra    ns + config + secrets + happy-server + cloudflared
+#   ./apply.sh workers  全部已生成的 codex-worker-*.yaml
+#   ./apply.sh status   概览
+# 前置: kubectl 上下文正确；sops 可用且 age 私钥在
+#       ~/.config/sops/age/keys.txt（解密 secrets.enc.yaml）
 # ============================================================
 set -euo pipefail
 
 SELF="$(cd "$(dirname "$0")" && pwd)"
-DEPLOY="$(cd "${SELF}/.." && pwd)"
-MANIFESTS="${DEPLOY}/manifests"
-USERS="${DEPLOY}/users.txt"
+BASELINE="$(cd "${SELF}/.." && pwd)"
+MANIFESTS="${BASELINE}/manifests"
+NS="${NS:-agents}"
 KUBECTL="${KUBECTL:-kubectl}"
+SOPS="${SOPS:-sops}"
 TARGET="${1:-all}"
+
+apply_namespace() {
+  "${KUBECTL}" apply -f "${MANIFESTS}/namespace.yaml"
+}
+
+apply_config() {
+  # ConfigMap 从源文件生成（单一事实源 = config/codex-config.toml）
+  "${KUBECTL}" -n "${NS}" create configmap codex-config \
+    --from-file=config.toml="${BASELINE}/config/codex-config.toml" \
+    --dry-run=client -o yaml | "${KUBECTL}" apply -f -
+}
+
+apply_secrets() {
+  "${SOPS}" -d "${MANIFESTS}/secrets.enc.yaml" | "${KUBECTL}" -n "${NS}" apply -f -
+}
+
+apply_relay() {
+  "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/happy-server.yaml" \
+    -f "${MANIFESTS}/cloudflared.yaml"
+  "${KUBECTL}" -n "${NS}" rollout status deployment/happy-server --timeout=300s
+  "${KUBECTL}" -n "${NS}" rollout status deployment/cloudflared --timeout=300s
+}
+
+worker_manifests() {
+  # codex-worker-*.yaml（template 是点号命名，不会被此 glob 命中）
+  ls "${MANIFESTS}"/codex-worker-*.yaml 2>/dev/null || true
+}
+
+apply_workers() {
+  local files
+  files="$(worker_manifests)"
+  [ -n "${files}" ] || { echo "没有已生成的 worker manifest（先跑 gen-workers.sh）"; exit 1; }
+  # shellcheck disable=SC2086
+  ${KUBECTL} -n "${NS}" apply -f ${files}
+  for d in $(${KUBECTL} -n "${NS}" get deploy -l app=codex-worker -o name); do
+    "${KUBECTL}" -n "${NS}" rollout status "${d}" --timeout=300s
+  done
+}
+
+show_status() {
+  echo ">> pods:";      "${KUBECTL}" -n "${NS}" get pods -o wide
+  echo ">> services:";  "${KUBECTL}" -n "${NS}" get svc
+  echo ">> PVCs:";      "${KUBECTL}" -n "${NS}" get pvc
+}
 
 case "${TARGET}" in
   infra)
-    echo ">> 部署中继组件..."
-    "${KUBECTL}" apply -f "${MANIFESTS}/secrets.yaml"
-    "${KUBECTL}" apply -f "${MANIFESTS}/happy-server.yaml"
-    "${KUBECTL}" apply -f "${MANIFESTS}/cloudflared.yaml"
+    echo ">> 部署中继（ns/config/secrets/happy-server/cloudflared）..."
+    apply_namespace; apply_config; apply_secrets; apply_relay
     ;;
-  1x)
-    echo ">> 部署 1 个测试 worker..."
-    "${KUBECTL}" apply -f "${MANIFESTS}/codex-worker.yaml"
-    ;;
-  5x)
-    echo ">> 读取 users.txt，部署 5 个 worker..."
-    if [ ! -f "${USERS}" ]; then
-      echo "缺少 ${USERS}（从 users.txt.example 复制并填真实用户名）"; exit 1
-    fi
-    while IFS= read -r name; do
-      [ -z "$name" ] && continue
-      echo "   - worker: ${name}"
-    done < "${USERS}"
-    "${KUBECTL}" apply -f "${MANIFESTS}/codex-worker-5x.yaml"
+  workers)
+    echo ">> 部署全部 worker..."
+    apply_workers
     ;;
   all)
-    "${SELF}/apply.sh" infra
-    "${SELF}/apply.sh" 5x
+    echo ">> 部署基线全套..."
+    apply_namespace; apply_config; apply_secrets; apply_relay; apply_workers
     ;;
   status)
-    echo ">> happy-server:"; "${KUBECTL}" get pods -l app=happy-server -o wide
-    echo ">> cloudflared:"; "${KUBECTL}" get pods -l app=cloudflared -o wide
-    echo ">> codex-workers:"; "${KUBECTL}" get pods -l app=codex-worker -o wide
-    echo ">> PVCs:"; "${KUBECTL}" get pvc -l app=codex-worker
+    show_status
     ;;
   *)
-    echo "用法: $0 {all|infra|1x|5x|status}"
+    echo "用法: $0 {all|infra|workers|status}"
     exit 1
     ;;
 esac

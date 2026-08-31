@@ -15,6 +15,10 @@ concurrency:
 permissions:
   contents: read
 
+# happy 源码 pin：08A 构建时点 main（按部署时间反推重构），与 build-images.sh 一致
+env:
+  HAPPY_SHA: eb980a5c9eea25b1c145c06cd6241a0a365c2b6d
+
 jobs:
   verify:
     name: typecheck · lint · test
@@ -68,7 +72,6 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      # happy-server image is script-built only (external source clone), not in CI.
       - name: Build control-plane image
         uses: docker/build-push-action@v6
         with:
@@ -89,11 +92,49 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  push-ghcr:
-    name: push control-plane to GHCR
+  # happy-server 单独一个 runner：pnpm monorepo 双阶段构建的 layer 体量
+  # 会耗尽单个 runner 的磁盘（曾连续两轮 No space left on device）。
+  image-build-happy:
+    name: docker build happy-server (no push)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    needs: [verify, image-build]
+    needs: verify
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # happy-server 双阶段构建单镜像 >14GB；清掉 runner 预装工具链
+      # （android/dotnet/ghc/boost 等 ~15GB，本 job 只用 docker，无副作用）
+      - name: Free runner disk
+        run: |
+          echo "before:"; df -h /
+          sudo rm -rf /usr/local/lib/android /usr/local/share/ghc /usr/local/.ghcup \
+            /opt/ghc /usr/share/dotnet /usr/local/share/boost /opt/hostedtoolcache 2>/dev/null || true
+          echo "after:"; df -h /
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Clone happy source (pinned SHA)
+        run: |
+          git clone --quiet https://github.com/slopus/happy.git /tmp/happy-src
+          git -C /tmp/happy-src checkout --quiet "${HAPPY_SHA}"
+
+      - name: Build happy-server image
+        uses: docker/build-push-action@v6
+        with:
+          context: /tmp/happy-src
+          file: deploy/baseline/Dockerfile.happy-server
+          push: false
+          tags: agent-platform/happy-server:ci
+          cache-from: type=gha
+
+  push-ghcr:
+    name: push images to GHCR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: [verify, image-build, image-build-happy]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
 
     permissions:
@@ -125,4 +166,40 @@ jobs:
           file: deploy/platform/Dockerfile.control-plane
           push: true
           tags: ghcr.io/${{ env.IMAGE_REPOSITORY }}/control-plane:${{ github.ref_name }}
+          cache-from: type=gha
+
+      # 三个镜像共享一个 runner：逐个 prune 释放本地 layer，防磁盘耗尽
+      - name: Free build cache
+        run: docker buildx prune --all --force
+
+      - name: Build and push codex-worker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./deploy/baseline
+          file: deploy/baseline/Dockerfile.codex-worker
+          push: true
+          tags: ghcr.io/${{ env.IMAGE_REPOSITORY }}/codex-worker:${{ github.ref_name }}
+          cache-from: type=gha
+
+      - name: Free build cache
+        run: docker buildx prune --all --force
+
+      - name: Clone happy source (pinned SHA)
+        run: |
+          git clone --quiet https://github.com/slopus/happy.git /tmp/happy-src
+          git -C /tmp/happy-src checkout --quiet "${HAPPY_SHA}"
+
+      - name: Free runner disk before happy-server build
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/local/share/ghc /usr/local/.ghcup \
+            /opt/ghc /usr/share/dotnet /usr/local/share/boost /opt/hostedtoolcache 2>/dev/null || true
+          df -h /
+
+      - name: Build and push happy-server image
+        uses: docker/build-push-action@v6
+        with:
+          context: /tmp/happy-src
+          file: deploy/baseline/Dockerfile.happy-server
+          push: true
+          tags: ghcr.io/${{ env.IMAGE_REPOSITORY }}/happy-server:${{ github.ref_name }}
           cache-from: type=gha

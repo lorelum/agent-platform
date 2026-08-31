@@ -1,11 +1,9 @@
 # ============================================================
-# codex-worker —— 单个测试 worker（先跑通再批量）
-# 共享一个 OPENAI_API_KEY，每个 worker 独立 PVC（工作区/配对/登录态）
-# 启动流程:
-#   1) codex login --with-api-key  （非交互，落盘 ~/.codex/auth.json）
-#   2) HAPPY_SERVER_URL 指向集群内 happy-server
-#   3) happy codex 启动会话并驻留
-# 资源: 2C / 4G 起步
+# codex-worker 模板 —— gen-workers.sh 渲染（占位符 codex-worker-1）
+# 双实例 supervisord（AP-03 T4）：happy codex + codex app-server(ws 4500)
+# 状态：/root/.codex、/root/.happy、/workspace 走 PVC（B2/V3 数据保留）
+# 配置：ConfigMap 目录挂载 /etc/codex-config + 启动 symlink（AP-04 V1-b 热读）
+# ws 4500 仅集群内 Service（AP-06 仅 Tunnel 原则）
 # ============================================================
 apiVersion: apps/v1
 kind: Deployment
@@ -13,6 +11,7 @@ metadata:
   name: codex-worker-1
   labels:
     app: codex-worker
+    worker: codex-worker-1
 spec:
   replicas: 1
   selector:
@@ -27,57 +26,54 @@ spec:
     spec:
       containers:
       - name: codex
-        image: docker.io/local/codex-worker:latest
-        imagePullPolicy: Never
-        # 常驻: happy codex 是前台进程，Deployment 保持容器存活
+        image: ghcr.io/lorelum/agent-platform/codex-worker:main
+        # :main 为可变 tag，须 Always 拉取；baseline-vX.Y tag 化后切回 IfNotPresent
+        imagePullPolicy: Always
         command: ["/bin/sh", "-c"]
         args:
         - |
           set -e
-          echo "== 写 codex config（指向中转站 new-api）=="
           mkdir -p /root/.codex
-          cat > /root/.codex/config.toml <<EOF
-          model = "$CODEX_MODEL"
-          model_provider = "newapi"
-
-          [model_providers.newapi]
-          name = "new-api"
-          base_url = "$CODEX_BASE_URL"
-          env_key = "OPENAI_API_KEY"
-          wire_api = "responses"
-          requires_openai_auth = false
-          EOF
-          echo "== happy codex =="
-          export HAPPY_SERVER_URL=http://happy-server:3005
-          exec happy codex --model "$CODEX_MODEL" --effort "$CODEX_EFFORT"
+          # 状态在 PVC；config.toml 始终读 ConfigMap 最新内容（热读路径）
+          ln -sf /etc/codex-config/config.toml /root/.codex/config.toml
+          exec supervisord -n -c /etc/supervisor/supervisord.conf
         env:
         - name: OPENAI_API_KEY
           valueFrom:
             secretKeyRef:
               name: happy-secrets
               key: openai-api-key
-        - name: CODEX_BASE_URL
-          value: "https://jugaigiawp-internal.lorelum.com/v1"
-        - name: CODEX_MODEL
-          value: "deepseek-v4-flash"
-        - name: CODEX_EFFORT
-          value: "high"
         - name: HAPPY_SERVER_URL
           value: http://happy-server:3005
+        ports:
+        - containerPort: 4500
+        readinessProbe:
+          tcpSocket:
+            port: 4500
+          initialDelaySeconds: 15
+          periodSeconds: 15
+        livenessProbe:
+          tcpSocket:
+            port: 4500
+          initialDelaySeconds: 30
+          periodSeconds: 30
         volumeMounts:
         - name: workspace
           mountPath: /workspace
         - name: happy-home
           mountPath: /root/.happy
-        - name: codex-config
+        - name: codex-home
           mountPath: /root/.codex
+        - name: codex-config
+          mountPath: /etc/codex-config
+          readOnly: true
         resources:
           requests:
+            cpu: 250m
+            memory: 512Mi
+          limits:
             cpu: "2"
             memory: 4Gi
-          limits:
-            cpu: "4"
-            memory: 8Gi
       volumes:
       - name: workspace
         persistentVolumeClaim:
@@ -85,9 +81,27 @@ spec:
       - name: happy-home
         persistentVolumeClaim:
           claimName: codex-worker-1-happy
-      - name: codex-config
+      - name: codex-home
         persistentVolumeClaim:
           claimName: codex-worker-1-codex
+      - name: codex-config
+        configMap:
+          name: codex-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: codex-worker-1
+  labels:
+    app: codex-worker
+spec:
+  selector:
+    app: codex-worker
+    worker: codex-worker-1
+  ports:
+  - port: 4500
+    targetPort: 4500
+  type: ClusterIP
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim

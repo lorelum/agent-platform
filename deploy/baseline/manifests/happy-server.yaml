@@ -19,8 +19,9 @@ spec:
     spec:
       containers:
       - name: happy-server
-        image: docker.io/local/happy-server:latest
-        imagePullPolicy: Never
+        image: ghcr.io/lorelum/agent-platform/happy-server:main
+        # :main 为可变 tag，须 Always 拉取；baseline-vX.Y tag 化后切回 IfNotPresent
+        imagePullPolicy: Always
         ports:
         - containerPort: 3005
         env:
@@ -64,6 +65,8 @@ spec:
         persistentVolumeClaim:
           claimName: happy-server-data
 ---
+# Service: ClusterIP（AP-06 仅 Tunnel 原则——手机链路唯一入口 = Cloudflare Tunnel；
+# 原 NodePort 30005 直连入口已移除）
 apiVersion: v1
 kind: Service
 metadata:
@@ -74,8 +77,7 @@ spec:
   ports:
   - port: 3005
     targetPort: 3005
-    nodePort: 30005
-  type: NodePort
+  type: ClusterIP
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim

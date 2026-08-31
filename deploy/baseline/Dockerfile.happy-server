@@ -1,10 +1,10 @@
 # ============================================================
 # happy-server 镜像 —— 基于 happy 官方单容器 standalone 构建
-# （官方 Dockerfile: 使用 PGlite 嵌入式 Postgres，本地文件存储，无外部依赖）
+# （官方 Dockerfile: PGlite 嵌入式 Postgres，本地文件存储，无外部依赖）
+# 版本 pin（AP-08 修复项）：基础镜像 digest pin；happy 源码由构建方
+#   （CI / build-images.sh）git clone 到固定 commit，见 HAPPY_SHA
 # ============================================================
-ARG HAPPY_REPO_TAG=main
-
-FROM node:20 AS deps
+FROM node:20@sha256:8f693eaa7e0a8e71560c9a82b55fd54c2ae920a2ba5d2cde28bac7d1c01c9ba5 AS deps
 
 RUN apt-get update && apt-get install -y python3 make g++ build-essential && rm -rf /var/lib/apt/lists/*
 RUN corepack enable && corepack prepare pnpm@10.11.0 --activate
@@ -38,7 +38,7 @@ COPY packages/happy-server ./packages/happy-server
 RUN pnpm --filter @slopus/happy-wire --fail-if-no-match build
 RUN pnpm --filter happy-server --fail-if-no-match build
 
-FROM node:20-slim AS runner
+FROM node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0 AS runner
 
 WORKDIR /repo
 
