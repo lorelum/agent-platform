@@ -104,6 +104,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # happy-server 双阶段构建单镜像 >14GB；清掉 runner 预装工具链
+      # （android/dotnet/ghc/boost 等 ~15GB，本 job 只用 docker，无副作用）
+      - name: Free runner disk
+        run: |
+          echo "before:"; df -h /
+          sudo rm -rf /usr/local/lib/android /usr/local/share/ghc /usr/local/.ghcup \
+            /opt/ghc /usr/share/dotnet /usr/local/share/boost /opt/hostedtoolcache 2>/dev/null || true
+          echo "after:"; df -h /
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -179,6 +188,12 @@ jobs:
         run: |
           git clone --quiet https://github.com/slopus/happy.git /tmp/happy-src
           git -C /tmp/happy-src checkout --quiet "${HAPPY_SHA}"
+
+      - name: Free runner disk before happy-server build
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/local/share/ghc /usr/local/.ghcup \
+            /opt/ghc /usr/share/dotnet /usr/local/share/boost /opt/hostedtoolcache 2>/dev/null || true
+          df -h /
 
       - name: Build and push happy-server image
         uses: docker/build-push-action@v6
