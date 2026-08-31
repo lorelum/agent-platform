@@ -9,6 +9,12 @@ metadata:
   name: happy-server
 spec:
   replicas: 1
+  # PGlite 是单写者嵌入式库（排它锁 /data/pglite）：默认 RollingUpdate 会让新旧
+  # pod 同节点双挂同一 RWO PVC，新 pod 永远拿不到锁 → 死锁至 progress deadline
+  # （定版滚动实测暴露：Migrating database ... RuntimeError: Aborted()）。
+  # Recreate 先杀旧再启新（更新窗口有短暂停机，手机端重连即可）。
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: happy-server
