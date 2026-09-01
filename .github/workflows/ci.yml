@@ -3,8 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
-    # push-ghcr 的 tag 镜像逻辑（refs/tags/ → :<ref_name>）依赖此触发器；
-    # 只配 branches 时 tag 推送不进 workflow（定版打 tag 实测暴露）
+    # push-ghcr / release-retag 的 tag 镜像逻辑（refs/tags/ → :<ref_name>）依赖此触发器；
+    # 只配 branches 时 tag 推送不进 workflow（定版打 tag 实测暴露，PR #11）
     tags: ["baseline-*"]
   pull_request:
     branches: [main]
@@ -14,7 +14,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# Least privilege by default; push-ghcr widens to packages:write.
+# Least privilege by default; push 类 job 放宽到 packages:write。
 permissions:
   contents: read
 
@@ -62,11 +62,54 @@ jobs:
           bun run --filter '@agent-platform/api' gen:api
           git diff --exit-code -- packages/api/src/generated
 
+  # 镜像构建按输入变化触发（#14）：codex / happy CLI 是发行包安装、
+  # happy-server 是固定 SHA 源码构建——输入不变就没有重建理由。
+  # ci.yml 自身列进全部过滤器（workflow 改动影响所有构建路径，宁可多建）。
+  changes:
+    name: detect changed images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    outputs:
+      control-plane: ${{ steps.filter.outputs.control-plane }}
+      codex-worker: ${{ steps.filter.outputs.codex-worker }}
+      happy-server: ${{ steps.filter.outputs.happy-server }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Path filter
+        uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            control-plane:
+              - .github/workflows/ci.yml
+              - package.json
+              - bun.lock
+              - tsconfig.base.json
+              - apps/**
+              - packages/**
+              - deploy/platform/**
+            codex-worker:
+              - .github/workflows/ci.yml
+              - deploy/baseline/Dockerfile.codex-worker
+              - deploy/baseline/supervisord.conf
+            happy-server:
+              - .github/workflows/ci.yml
+              - deploy/baseline/Dockerfile.happy-server
+
+  # PR：仅对受影响镜像做 no-push 验证。
   image-build:
     name: docker build (no push)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    needs: verify
+    needs: [verify, changes]
+    if: >-
+      github.event_name == 'pull_request' &&
+      (needs.changes.outputs.control-plane == 'true' ||
+      needs.changes.outputs.codex-worker == 'true')
 
     steps:
       - name: Checkout
@@ -76,6 +119,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Build control-plane image
+        if: needs.changes.outputs.control-plane == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -86,6 +130,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Build codex-worker image
+        if: needs.changes.outputs.codex-worker == 'true'
         uses: docker/build-push-action@v6
         with:
           context: ./deploy/baseline
@@ -101,7 +146,10 @@ jobs:
     name: docker build happy-server (no push)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    needs: verify
+    needs: [verify, changes]
+    if: >-
+      github.event_name == 'pull_request' &&
+      needs.changes.outputs.happy-server == 'true'
 
     steps:
       - name: Checkout
@@ -133,12 +181,16 @@ jobs:
           tags: agent-platform/happy-server:ci
           cache-from: type=gha
 
+  # main：受影响镜像一次 build+push（不再先 no-push 再重建，#14）；
+  # tag 双打 main + sha-<short>；本轮未重建的镜像把 main digest 别名为
+  # sha-<short>（秒级、零构建），保证每个 main commit 都有全量不可变
+  # sha tag——release-retag 的输入。
   push-ghcr:
-    name: push images to GHCR
+    name: build & push images (main)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    needs: [verify, image-build, image-build-happy]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
+    needs: [verify, changes]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
 
     permissions:
       contents: read
@@ -152,8 +204,10 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       # GHCR requires lowercase repository names.
-      - name: Resolve lowercase image name
-        run: echo "IMAGE_REPOSITORY=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+      - name: Resolve image names
+        run: |
+          echo "IMAGE_REPOSITORY=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
 
       - name: Login to GHCR
         uses: docker/login-action@v3
@@ -162,47 +216,122 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push
+      - name: Build and push control-plane
+        if: needs.changes.outputs.control-plane == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
           file: deploy/platform/Dockerfile.control-plane
           push: true
-          tags: ghcr.io/${{ env.IMAGE_REPOSITORY }}/control-plane:${{ github.ref_name }}
+          tags: |
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/control-plane:main
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/control-plane:sha-${{ env.SHORT_SHA }}
           cache-from: type=gha
 
-      # 三个镜像共享一个 runner：逐个 prune 释放本地 layer，防磁盘耗尽
+      - name: Alias control-plane sha tag (no rebuild)
+        if: needs.changes.outputs.control-plane != 'true'
+        run: |
+          docker buildx imagetools create \
+            -t "ghcr.io/${IMAGE_REPOSITORY}/control-plane:sha-${SHORT_SHA}" \
+            "ghcr.io/${IMAGE_REPOSITORY}/control-plane:main"
+
+      # 多镜像共享一个 runner：构建间 prune 释放本地 layer，防磁盘耗尽
       - name: Free build cache
+        if: needs.changes.outputs.codex-worker == 'true'
         run: docker buildx prune --all --force
 
       - name: Build and push codex-worker image
+        if: needs.changes.outputs.codex-worker == 'true'
         uses: docker/build-push-action@v6
         with:
           context: ./deploy/baseline
           file: deploy/baseline/Dockerfile.codex-worker
           push: true
-          tags: ghcr.io/${{ env.IMAGE_REPOSITORY }}/codex-worker:${{ github.ref_name }}
+          tags: |
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/codex-worker:main
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/codex-worker:sha-${{ env.SHORT_SHA }}
           cache-from: type=gha
 
-      - name: Free build cache
-        run: docker buildx prune --all --force
-
-      - name: Clone happy source (pinned SHA)
+      - name: Alias codex-worker sha tag (no rebuild)
+        if: needs.changes.outputs.codex-worker != 'true'
         run: |
-          git clone --quiet https://github.com/slopus/happy.git /tmp/happy-src
-          git -C /tmp/happy-src checkout --quiet "${HAPPY_SHA}"
+          docker buildx imagetools create \
+            -t "ghcr.io/${IMAGE_REPOSITORY}/codex-worker:sha-${SHORT_SHA}" \
+            "ghcr.io/${IMAGE_REPOSITORY}/codex-worker:main"
 
       - name: Free runner disk before happy-server build
+        if: needs.changes.outputs.happy-server == 'true'
         run: |
           sudo rm -rf /usr/local/lib/android /usr/local/share/ghc /usr/local/.ghcup \
             /opt/ghc /usr/share/dotnet /usr/local/share/boost /opt/hostedtoolcache 2>/dev/null || true
           df -h /
 
+      - name: Clone happy source (pinned SHA)
+        if: needs.changes.outputs.happy-server == 'true'
+        run: |
+          git clone --quiet https://github.com/slopus/happy.git /tmp/happy-src
+          git -C /tmp/happy-src checkout --quiet "${HAPPY_SHA}"
+
       - name: Build and push happy-server image
+        if: needs.changes.outputs.happy-server == 'true'
         uses: docker/build-push-action@v6
         with:
           context: /tmp/happy-src
           file: deploy/baseline/Dockerfile.happy-server
           push: true
-          tags: ghcr.io/${{ env.IMAGE_REPOSITORY }}/happy-server:${{ github.ref_name }}
+          tags: |
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/happy-server:main
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/happy-server:sha-${{ env.SHORT_SHA }}
           cache-from: type=gha
+
+      - name: Alias happy-server sha tag (no rebuild)
+        if: needs.changes.outputs.happy-server != 'true'
+        run: |
+          docker buildx imagetools create \
+            -t "ghcr.io/${IMAGE_REPOSITORY}/happy-server:sha-${SHORT_SHA}" \
+            "ghcr.io/${IMAGE_REPOSITORY}/happy-server:main"
+
+  # tag（baseline-*）：零构建、零上游 clone——把该 commit 的 sha-<short> 复制为
+  # release tag（#14：发布复用 main 已验证产物，不再重复编译同一固定 SHA）。
+  # 源 tag 缺失时 imagetools 非零退出、job 显式失败，不静默重建；
+  # 前置条件见 deploy/baseline/README（定版 SOP：commit 的 main CI 先绿）。
+  release-retag:
+    name: retag release from sha digest (no build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: [verify]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Resolve image names
+        run: |
+          echo "IMAGE_REPOSITORY=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          # 附注 tag 的 GITHUB_SHA 是 tag 对象而非 commit；head_commit.id 恒为被推的 commit
+          COMMIT_SHA="${{ github.event.head_commit.id }}"
+          : "${COMMIT_SHA:=${GITHUB_SHA}}"
+          echo "SHORT_SHA=${COMMIT_SHA::7}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Retag all images from sha digest
+        run: |
+          set -euo pipefail
+          for img in control-plane codex-worker happy-server; do
+            echo ">> ${img}:${RELEASE_TAG} <- sha-${SHORT_SHA}"
+            docker buildx imagetools create \
+              -t "ghcr.io/${IMAGE_REPOSITORY}/${img}:${RELEASE_TAG}" \
+              "ghcr.io/${IMAGE_REPOSITORY}/${img}:sha-${SHORT_SHA}"
+          done
