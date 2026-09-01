@@ -70,6 +70,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    # PR 事件下 paths-filter 走 PR files API，需要 pull-requests: read
+    # （workflow 级只给了 contents: read，会压掉其它 scope）
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       control-plane: ${{ steps.filter.outputs.control-plane }}
       codex-worker: ${{ steps.filter.outputs.codex-worker }}
