@@ -3,13 +3,11 @@
 #   实例A: happy codex（自管 stdio app-server）
 #   实例B: codex app-server --listen ws://0.0.0.0:4500
 # 版本全 pin（AP-08 修复项「版本 pin」）：
-#   基础镜像 digest pin；codex/happy 以 ARG 固定到实测验证版本
+#   基础镜像 digest pin；codex/happy 依赖图真源 =
+#   worker-package.json + worker-package-lock.json（npm ci 全图
+#   精确安装，传递依赖不漂移；版本变更改 package 后重生成 lock）
 # ============================================================
 FROM node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0
-
-# 版本 pin 到 08A/AP-03 实测验证过的组合（阶段 0 VPS 采集 2026-08-30）
-ARG CODEX_VERSION=0.147.0
-ARG HAPPY_VERSION=1.2.0
 
 # 基本工具 + supervisord（进程托管）+ bubblewrap（codex 沙箱依赖，AP-03 §5）
 #   psmisc: fuser —— app-server 重启前按端口清场（孤儿进程继承监听 FD 问题，B1 实测）
@@ -17,7 +15,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       git curl ca-certificates python3 supervisor bubblewrap psmisc \
     && rm -rf /var/lib/apt/lists/*
 
-RUN npm install -g @openai/codex@${CODEX_VERSION} happy@${HAPPY_VERSION}
+# 依赖按 lockfile 全图安装（可复现）；bin 经 PATH 供 supervisord 裸命令解析。
+# 注意：npm ci 只认标准文件名，COPY 时重命名（仓库名保持 worker-* 前缀防歧义）
+COPY worker-package.json /opt/worker-deps/package.json
+COPY worker-package-lock.json /opt/worker-deps/package-lock.json
+RUN npm ci --prefix /opt/worker-deps --omit=dev
+ENV PATH="/opt/worker-deps/node_modules/.bin:${PATH}"
 
 COPY supervisord.conf /etc/supervisor/supervisord.conf
 

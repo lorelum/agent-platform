@@ -101,6 +101,8 @@ jobs:
               - .github/workflows/ci.yml
               - deploy/baseline/Dockerfile.codex-worker
               - deploy/baseline/supervisord.conf
+              - deploy/baseline/worker-package.json
+              - deploy/baseline/worker-package-lock.json
             happy-server:
               - .github/workflows/ci.yml
               - deploy/baseline/Dockerfile.happy-server
