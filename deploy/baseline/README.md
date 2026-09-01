@@ -90,3 +90,4 @@ vi config/codex-config.toml && ./scripts/apply.sh infra   # ConfigMap 更新，~
 - happy-server 单副本，状态在 PVC；高可用留待平台期。
 - ws 4500 仅集群内 Service，公网入口一律走 Tunnel（AP-06 原则）。
 - 镜像 tag 策略（B 全绿定版后）：manifests 引用不可变 tag `:baseline-v1.0` + `IfNotPresent`；镜像内容变更 = 打新 tag + 改 manifests 同步（`:main` 可变 + Always 的形态仅存在于 B 实测期）。
+- 定版打 tag 前置条件：tag 指向的 commit 其 main CI 须已完成（CI 会把该 commit 的 `sha-<short>` 镜像复制为 `baseline-*` tag，零重建；main CI 未跑完或产物缺失时 tag run 显式失败）。
