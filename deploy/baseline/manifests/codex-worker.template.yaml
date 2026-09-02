@@ -51,11 +51,6 @@ spec:
           chmod 600 /run/codex-ws-token
           exec supervisord -n -c /etc/supervisor/supervisord.conf
         env:
-        - name: OPENAI_API_KEY
-          valueFrom:
-            secretKeyRef:
-              name: happy-secrets
-              key: openai-api-key
         - name: CODEX_WS_TOKEN
           valueFrom:
             secretKeyRef:

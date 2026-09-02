@@ -12,11 +12,13 @@
                                                    │ supervisord 双实例（AP-03 T4）:
                                                    │   A: happy codex（自管 stdio app-server）
                                                    │   B: codex app-server --listen ws://0.0.0.0:4500
-                                                   └──► new-api 中转站 /v1/responses ──► 上游模型
+                                                   └──► llm-gateway:8080（白名单/SSE 透传/Bearer 注入）
+                                                            └──► new-api 中转站 /v1/responses ──► 上游模型
 ```
 
-> PR① 起集群内有 `llm-gateway`（LLM 薄代理：路径白名单 / SSE 透传 / Bearer 注入，
-> `http://gateway:8080/v1`）。worker 的 config 切换在 PR②；此前 worker 仍直连中转站。
+> worker 的模型流量自 PR②（#22）起经 `llm-gateway`（`http://gateway:8080/v1`）：
+> pod 内零真实密钥、零上游地址；上游配置在 `llm-gateway-secrets`（集群直管，
+> live patch 轮换），上游换血对全部 worker 透明。
 
 ## 关键事实（已从源码核实）
 

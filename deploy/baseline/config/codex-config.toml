@@ -2,14 +2,17 @@
 # 挂载链：apply.sh 用本文件生成 ConfigMap codex-config → 挂载 /etc/codex-config（目录挂载，非 subPath）
 #        worker 启动时 symlink 到 /root/.codex/config.toml（状态目录在 PVC）
 # 改 model：kubectl -n agents edit configmap codex-config → ~1min 后新会话生效（B4）
+# PR②（#22）：provider 切 llm-gateway——pod 内零真实密钥（无 env_key），
+#             Authorization 由网关注入（Bearer 覆盖）；上游地址/key 在
+#             llm-gateway-secrets（集群直管，live patch 轮换）
 model = "deepseek-v4-flash"
-model_provider = "newapi"
+model_provider = "gateway"
 # 08A 手操期以 CLI flag --effort high 传入；固化后走配置（并随 B4 热读生效）
 model_reasoning_effort = "high"
 
-[model_providers.newapi]
-name = "new-api"
-base_url = "https://jugaigiawp-internal.lorelum.com/v1"
-env_key = "OPENAI_API_KEY"
+[model_providers.gateway]
+name = "llm-gateway"
+base_url = "http://gateway:8080/v1"   # 集群内 Service 短名，无敏感信息
 wire_api = "responses"
 requires_openai_auth = false
+# 无 env_key——codex 不要求鉴权材料；真实凭据仅网关 pod 持有
