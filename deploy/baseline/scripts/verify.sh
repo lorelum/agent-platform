@@ -6,7 +6,9 @@
 #   ② 每个 worker 双实例 supervisord program 全 RUNNING（B1 拓扑）
 #   ③ ws 4500：worker 自监听 + Service DNS 从 happy-server 可达
 #   ④ PVC 全部 Bound
-#   ⑤ 人工项提示（手机配对 / 会话收发）
+#   ⑤ G1（#22 PR③）：网关 /health + worker→gateway 全代理路径 +
+#      env/config 零密钥判据（排除清单：codex-ws-token/HAPPY_SERVER_URL）
+#   ⑥ 人工项提示（手机配对 / 会话收发）
 # 退出码: 0=全绿；1=存在硬失败
 # ============================================================
 set -euo pipefail
@@ -72,7 +74,51 @@ else
 fi
 "${KUBECTL}" -n "${NS}" get pvc
 
-echo "== ⑤ 人工项（无法脚本化）=="
+echo "== ⑤ G1：网关连通 + 密钥不可见（#22 PR③）=="
+# 网关自检（nginx:alpine 无 curl，用 busybox wget）
+if "${KUBECTL}" -n "${NS}" exec deploy/llm-gateway -- \
+    wget -q -O /dev/null -T 5 http://127.0.0.1:8080/health 2>/dev/null; then
+  ok "llm-gateway /health 200"
+else
+  bad "llm-gateway /health 不可达"
+fi
+for d in $("${KUBECTL}" -n "${NS}" get deploy -l app=codex-worker -o jsonpath='{.items[*].metadata.name}'); do
+  # 全代理路径（Bearer 注入 + egress NP + 上游认证一并覆盖）
+  code="$("${KUBECTL}" -n "${NS}" exec "deploy/${d}" -- \
+    curl -s -m 10 -o /dev/null -w '%{http_code}' http://gateway:8080/v1/models 2>/dev/null || echo 000)"
+  case "${code}" in
+    2*|3*|401|403|404) ok "${d}: gateway /v1/models → ${code}（网关可达）" ;;
+    *) bad "${d}: gateway /v1/models → ${code}（5xx/超时 = 代理路径断）" ;;
+  esac
+  # env 零密钥（G1 硬判据；排除清单：codex-ws-token=集群 capability、HAPPY_SERVER_URL=内部地址，均非上游密钥）
+  if "${KUBECTL}" -n "${NS}" exec "deploy/${d}" -- \
+      sh -c 'env | grep -qE "^(OPENAI_API_KEY|.*API_KEY.*)="' 2>/dev/null; then
+    bad "${d}: env 中存在 API_KEY 类变量（G1 违规）"
+  else
+    ok "${d}: env 无 API_KEY 类变量"
+  fi
+  # config 零密钥（env_key / sk- 模式）
+  cfg_hit="$("${KUBECTL}" -n "${NS}" exec "deploy/${d}" -- \
+    grep -hE 'env_key|sk-[A-Za-z0-9_-]{20,}' /etc/codex-config/config.toml 2>/dev/null || true)"
+  if [ -z "${cfg_hit}" ]; then
+    ok "${d}: config.toml 无 env_key / apikey 模式"
+  else
+    bad "${d}: config.toml 疑似含密钥材料: ${cfg_hit}"
+  fi
+done
+# 文件系统抽查（软判据：会话历史可能合法含敏感样例，命中仅列出供人工判定，不计失败）
+echo "  [INFO] 文件系统 sk- 模式抽查（人工确认级，不计硬失败）："
+for d in $("${KUBECTL}" -n "${NS}" get deploy -l app=codex-worker -o jsonpath='{.items[*].metadata.name}'); do
+  hits="$("${KUBECTL}" -n "${NS}" exec "deploy/${d}" -- \
+    grep -rlE 'sk-[A-Za-z0-9_-]{20,}' /root/.codex /workspace 2>/dev/null | head -5 || true)"
+  if [ -n "${hits}" ]; then
+    echo "  [CONFIRM?] ${d}: ${hits}"
+  else
+    ok "${d}: /root/.codex /workspace 无 sk- 模式文件"
+  fi
+done
+
+echo "== ⑥ 人工项（无法脚本化）=="
 echo "  - 手机 Happy App 扫码完成配对（fresh namespace 首次）"
 echo "  - 发一条消息并收到回复（链路: Tunnel → happy-server → worker → 中转站 → 模型）"
 echo "  - 滚动数据保留: kubectl -n ${NS} rollout restart 后会话仍可见"

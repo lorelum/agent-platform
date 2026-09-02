@@ -91,6 +91,10 @@ case "${TARGET}" in
     ;;
   workers)
     echo ">> 部署全部 worker..."
+    # worker 依赖 codex-config ConfigMap（provider 块 = 进程启动读）；
+    # PR② 落地实测：跳过 config 的 workers 目标会滚出读旧配置的 pod
+    # （Missing OPENAI_API_KEY）。幂等前置，零成本。
+    apply_config
     apply_workers
     ;;
   all)
