@@ -97,9 +97,11 @@ for d in $("${KUBECTL}" -n "${NS}" get deploy -l app=codex-worker -o jsonpath='{
   else
     ok "${d}: env 无 API_KEY 类变量"
   fi
-  # config 零密钥（env_key / sk- 模式）
+  # config 零密钥（env_key / sk- 模式；排除注释行——首跑实测：注释里"无 env_key"
+  # 字样被 grep 命中产生误报 FAIL）
   cfg_hit="$("${KUBECTL}" -n "${NS}" exec "deploy/${d}" -- \
-    grep -hE 'env_key|sk-[A-Za-z0-9_-]{20,}' /etc/codex-config/config.toml 2>/dev/null || true)"
+    grep -hE 'env_key|sk-[A-Za-z0-9_-]{20,}' /etc/codex-config/config.toml 2>/dev/null \
+    | grep -v '^[[:space:]]*#' || true)"
   if [ -z "${cfg_hit}" ]; then
     ok "${d}: config.toml 无 env_key / apikey 模式"
   else
