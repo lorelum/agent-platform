@@ -2,12 +2,12 @@
 # ============================================================
 # apply.sh —— 部署基线到 namespace agents
 # 用法:
-#   ./apply.sh all      ns + config + secrets + 中继 + 全部 worker
-#   ./apply.sh infra    ns + config + secrets + happy-server + cloudflared
+#   ./apply.sh all      ns + config + secrets 校验 + 网关 + 中继 + 全部 worker
+#   ./apply.sh infra    ns + config + secrets 校验 + 网关 + happy-server + cloudflared
 #   ./apply.sh workers  全部已生成的 codex-worker-*.yaml
 #   ./apply.sh status   概览
-# 前置: kubectl 上下文正确；sops 可用且 age 私钥在
-#       ~/.config/sops/age/keys.txt（解密 secrets.enc.yaml）
+# 前置: kubectl 上下文正确；密钥由 bootstrap-secrets.sh 在集群侧创建
+#       （密钥出库 #22：apply 不再触碰 Secret，只做存在性校验）
 # ============================================================
 set -euo pipefail
 
@@ -16,7 +16,6 @@ BASELINE="$(cd "${SELF}/.." && pwd)"
 MANIFESTS="${BASELINE}/manifests"
 NS="${NS:-agents}"
 KUBECTL="${KUBECTL:-kubectl}"
-SOPS="${SOPS:-sops}"
 TARGET="${1:-all}"
 
 apply_namespace() {
@@ -30,8 +29,24 @@ apply_config() {
     --dry-run=client -o yaml | "${KUBECTL}" apply -f -
 }
 
-apply_secrets() {
-  "${SOPS}" -d "${MANIFESTS}/secrets.enc.yaml" | "${KUBECTL}" -n "${NS}" apply -f -
+check_secrets() {
+  # 逐对象逐键校验（缺则报错并指向 bootstrap；不写任何值）
+  "${SELF}/bootstrap-secrets.sh"
+}
+
+apply_gateway() {
+  # llm-gateway.yaml 的 NetworkPolicy 含 __NODE_IP__ 占位符，apply 前渲染
+  local rendered node_ip
+  node_ip="$("${KUBECTL}" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
+  if [ -z "${node_ip}" ]; then
+    echo "无法解析节点 InternalIP（llm-gateway 的 NetworkPolicy 渲染需要它）" >&2
+    exit 1
+  fi
+  rendered="$(mktemp)"
+  trap 'rm -f "${rendered}"' RETURN
+  sed "s/__NODE_IP__/${node_ip}/g" "${MANIFESTS}/llm-gateway.yaml" > "${rendered}"
+  "${KUBECTL}" -n "${NS}" apply -f "${rendered}"
+  "${KUBECTL}" -n "${NS}" rollout status deployment/llm-gateway --timeout=300s
 }
 
 apply_relay() {
@@ -58,7 +73,7 @@ apply_workers() {
   done
   # 冷拉一次 worker 镜像实测 ~5min（:main 可变 tag + Always → 每 digest 全量），
   # 窗口须覆盖；PR #7 收敛时 300s 曾假阴性超时（实际滚动成功）
-  for d in $(${KUBECTL} -n "${NS}" get deploy -l app=codex-worker -o name); do
+  for d in $("${KUBECTL}" -n "${NS}" get deploy -l app=codex-worker -o name); do
     "${KUBECTL}" -n "${NS}" rollout status "${d}" --timeout=900s
   done
 }
@@ -71,8 +86,8 @@ show_status() {
 
 case "${TARGET}" in
   infra)
-    echo ">> 部署中继（ns/config/secrets/happy-server/cloudflared）..."
-    apply_namespace; apply_config; apply_secrets; apply_relay
+    echo ">> 部署基础设施（ns/config/secrets 校验/网关/中继）..."
+    apply_namespace; apply_config; check_secrets; apply_gateway; apply_relay
     ;;
   workers)
     echo ">> 部署全部 worker..."
@@ -80,7 +95,7 @@ case "${TARGET}" in
     ;;
   all)
     echo ">> 部署基线全套..."
-    apply_namespace; apply_config; apply_secrets; apply_relay; apply_workers
+    apply_namespace; apply_config; check_secrets; apply_gateway; apply_relay; apply_workers
     ;;
   status)
     show_status
@@ -92,6 +107,6 @@ case "${TARGET}" in
 esac
 
 echo ">> 完成。"
-echo ">> 提示: 本次若合入了镜像层变更（Dockerfile/supervisord.conf），manifest"
+echo ">> 提示: 本次若合入了镜像层变更（Dockerfile/supervisord.conf/nginx 模板），manifest"
 echo "        内容不变、apply 不会触发滚动，需手动执行："
 echo "        kubectl -n ${NS} rollout restart deploy/<name>"

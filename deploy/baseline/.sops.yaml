@@ -1,7 +1,0 @@
-# sops 配置：manifests/secrets.enc.yaml 以 age 加密（AP-06 Q2）
-# 私钥绝不入库；解密方（VPS）持 ~/.config/sops/age/keys.txt
-# 工具版本：sops 3.13.3 / age 1.3.2
-creation_rules:
-  - path_regex: 'manifests[\\/]secrets\.enc\.yaml$'
-    age: >-
-      age1kg3x6t44k2mz2je29xyxxct5ksnuaxuvj28pwweqzpcs7efu3s9stjzxvh

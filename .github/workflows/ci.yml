@@ -79,6 +79,7 @@ jobs:
       control-plane: ${{ steps.filter.outputs.control-plane }}
       codex-worker: ${{ steps.filter.outputs.codex-worker }}
       happy-server: ${{ steps.filter.outputs.happy-server }}
+      llm-gateway: ${{ steps.filter.outputs.llm-gateway }}
 
     steps:
       - name: Checkout
@@ -106,6 +107,10 @@ jobs:
             happy-server:
               - .github/workflows/ci.yml
               - deploy/baseline/Dockerfile.happy-server
+            llm-gateway:
+              - .github/workflows/ci.yml
+              - deploy/baseline/Dockerfile.llm-gateway
+              - deploy/baseline/nginx.conf.template
 
   # PR：仅对受影响镜像做 no-push 验证。
   image-build:
@@ -116,7 +121,8 @@ jobs:
     if: >-
       github.event_name == 'pull_request' &&
       (needs.changes.outputs.control-plane == 'true' ||
-      needs.changes.outputs.codex-worker == 'true')
+      needs.changes.outputs.codex-worker == 'true' ||
+      needs.changes.outputs.llm-gateway == 'true')
 
     steps:
       - name: Checkout
@@ -146,6 +152,16 @@ jobs:
           tags: agent-platform/codex-worker:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Build llm-gateway image
+        if: needs.changes.outputs.llm-gateway == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: ./deploy/baseline
+          file: deploy/baseline/Dockerfile.llm-gateway
+          push: false
+          tags: agent-platform/llm-gateway:ci
+          cache-from: type=gha
 
   # happy-server 单独一个 runner：pnpm monorepo 双阶段构建的 layer 体量
   # 会耗尽单个 runner 的磁盘（曾连续两轮 No space left on device）。
@@ -266,6 +282,25 @@ jobs:
             -t "ghcr.io/${IMAGE_REPOSITORY}/codex-worker:sha-${SHORT_SHA}" \
             "ghcr.io/${IMAGE_REPOSITORY}/codex-worker:main"
 
+      - name: Build and push llm-gateway image
+        if: needs.changes.outputs.llm-gateway == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: ./deploy/baseline
+          file: deploy/baseline/Dockerfile.llm-gateway
+          push: true
+          tags: |
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/llm-gateway:main
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/llm-gateway:sha-${{ env.SHORT_SHA }}
+          cache-from: type=gha
+
+      - name: Alias llm-gateway sha tag (no rebuild)
+        if: needs.changes.outputs.llm-gateway != 'true'
+        run: |
+          docker buildx imagetools create \
+            -t "ghcr.io/${IMAGE_REPOSITORY}/llm-gateway:sha-${SHORT_SHA}" \
+            "ghcr.io/${IMAGE_REPOSITORY}/llm-gateway:main"
+
       - name: Free runner disk before happy-server build
         if: needs.changes.outputs.happy-server == 'true'
         run: |
@@ -336,7 +371,7 @@ jobs:
       - name: Retag all images from sha digest
         run: |
           set -euo pipefail
-          for img in control-plane codex-worker happy-server; do
+          for img in control-plane codex-worker happy-server llm-gateway; do
             echo ">> ${img}:${RELEASE_TAG} <- sha-${SHORT_SHA}"
             docker buildx imagetools create \
               -t "ghcr.io/${IMAGE_REPOSITORY}/${img}:${RELEASE_TAG}" \

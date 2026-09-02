@@ -29,12 +29,17 @@ echo ">> 构建 codex-worker..."
 docker build -f "${BASELINE}/Dockerfile.codex-worker" \
   -t "${REGISTRY}/codex-worker:${TAG}" "${BASELINE}"
 
+echo ">> 构建 llm-gateway..."
+docker build -f "${BASELINE}/Dockerfile.llm-gateway" \
+  -t "${REGISTRY}/llm-gateway:${TAG}" "${BASELINE}"
+
 echo ">> 构建 happy-server..."
 docker build -f "${BASELINE}/Dockerfile.happy-server" \
   -t "${REGISTRY}/happy-server:${TAG}" "${HAPPY_SRC}"
 
 echo ">> push..."
 docker push "${REGISTRY}/codex-worker:${TAG}"
+docker push "${REGISTRY}/llm-gateway:${TAG}"
 docker push "${REGISTRY}/happy-server:${TAG}"
 
-echo ">> 完成: ${REGISTRY}/{codex-worker,happy-server}:${TAG}"
+echo ">> 完成: ${REGISTRY}/{codex-worker,llm-gateway,happy-server}:${TAG}"
