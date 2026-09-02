@@ -2,8 +2,10 @@
 # llm-gateway —— 集群内 LLM 薄代理（AP-11 §6.1 / §6.7）
 # worker/agent 只见 http://gateway:8080/v1；上游地址与 key 在 Secret
 # llm-gateway-secrets（bootstrap-secrets.sh 集群侧创建，仓库只留 example）。
-# __NODE_IP__ 占位符由 apply.sh 渲染（NetworkPolicy egress 锁死到节点:3000）。
-# 镜像：B 实测期 :main + Always；定版后切不可变 tag + IfNotPresent（同 worker 惯例）
+# __NODE_IP__ 占位符由 apply.sh 渲染（NetworkPolicy egress 锁死到节点:3000
+# 与 new-api 所在 docker 网段——后者是 DNAT 后的真实目的地，见 #25）。
+# 镜像：定版 baseline-v1.2（不可变 tag + IfNotPresent；worker/server 同理，
+# 本次定版仅 gateway 换新 tag，其余镜像 tag 不变 = 零重建）
 # ============================================================
 apiVersion: apps/v1
 kind: Deployment
@@ -23,8 +25,8 @@ spec:
     spec:
       containers:
       - name: gateway
-        image: ghcr.io/lorelum/agent-platform/llm-gateway:main
-        imagePullPolicy: Always
+        image: ghcr.io/lorelum/agent-platform/llm-gateway:baseline-v1.2
+        imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8080
         env:
