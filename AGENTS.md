@@ -13,7 +13,7 @@ Bun + TypeScript monorepo（`apps/*` + `packages/*`）。
 - `apps/web` — Web 控制台（占位）
 - `packages/api` — HTTP 契约唯一事实源 `openapi.yaml`；TS 类型经 `gen:api` 生成并提交，CI 校验漂移
 - `packages/skillhub` — 技能/知识包挂载层（占位）
-- `deploy/baseline/` — 已固化可复现基线（sops 密文/版本全 pin/四脚本；B 验证计划的对象，控制面接管 worker 供给后整体退役）
+- `deploy/baseline/` — 已固化可复现基线（密钥集群侧 bootstrap/版本全 pin/五脚本；B 验证计划的对象，控制面接管 worker 供给后整体退役）
 - `deploy/platform/` — 平台自身的镜像与部署（改基线前先读 deploy/README.md）
 
 ## 命令
@@ -37,6 +37,6 @@ Bun + TypeScript monorepo（`apps/*` + `packages/*`）。
 
 ## 红线
 
-- **明文密钥绝不入库**：`deploy/baseline/` 下的 `manifests/secrets.yaml`、`users.txt`、`happy-src/` 已被 .gitignore 拦截；提交的是 `*.example` 模板与 sops 密文（`*.enc.yaml`）
+- **密钥仅存集群 Secret**（密钥出库 #22）：真实密钥由 `deploy/baseline/scripts/bootstrap-secrets.sh` 在集群侧创建、以 live patch 轮换（零 PR）；仓库只留 `*.example` 占位模板，任何明文或密文 Secret 不入库（sops 密文入库的 v1 形态已退役，age 仅用于离线加密备份）。`deploy/baseline/` 下的 `manifests/secrets.yaml`、`users.txt`、`happy-src/` 仍被 .gitignore 拦截兜底
 - 不跑任何 publish 类命令（发版走 CI）
 - `deploy/` 的既有 manifests 是已验证基线，改动需在 B 验证计划内回归

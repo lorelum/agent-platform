@@ -1,0 +1,105 @@
+# ============================================================
+# llm-gateway —— 集群内 LLM 薄代理（AP-11 §6.1 / §6.7）
+# worker/agent 只见 http://gateway:8080/v1；上游地址与 key 在 Secret
+# llm-gateway-secrets（bootstrap-secrets.sh 集群侧创建，仓库只留 example）。
+# __NODE_IP__ 占位符由 apply.sh 渲染（NetworkPolicy egress 锁死到节点:3000）。
+# 镜像：B 实测期 :main + Always；定版后切不可变 tag + IfNotPresent（同 worker 惯例）
+# ============================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-gateway
+  labels:
+    app: llm-gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: llm-gateway
+  template:
+    metadata:
+      labels:
+        app: llm-gateway
+    spec:
+      containers:
+      - name: gateway
+        image: ghcr.io/lorelum/agent-platform/llm-gateway:main
+        imagePullPolicy: Always
+        ports:
+        - containerPort: 8080
+        env:
+        - name: UPSTREAM_BASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: llm-gateway-secrets
+              key: upstream-base-url
+        - name: UPSTREAM_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: llm-gateway-secrets
+              key: upstream-api-key
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 20
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 250m
+            memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  labels:
+    app: llm-gateway
+spec:
+  selector:
+    app: llm-gateway
+  ports:
+  - port: 8080
+    targetPort: 8080
+  type: ClusterIP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: llm-gateway-egress
+spec:
+  podSelector:
+    matchLabels:
+      app: llm-gateway
+  policyTypes:
+  - Egress
+  egress:
+  # DNS（k3s coredns，解析 Service 短名）
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  # 上游中转站：仅节点:3000（__NODE_IP__ 由 apply.sh 渲染；AP-11 三加固之二）
+  - to:
+    - ipBlock:
+        cidr: __NODE_IP__/32
+    ports:
+    - protocol: TCP
+      port: 3000

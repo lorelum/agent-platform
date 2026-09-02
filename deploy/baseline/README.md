@@ -15,6 +15,9 @@
                                                    └──► new-api 中转站 /v1/responses ──► 上游模型
 ```
 
+> PR① 起集群内有 `llm-gateway`（LLM 薄代理：路径白名单 / SSE 透传 / Bearer 注入，
+> `http://gateway:8080/v1`）。worker 的 config 切换在 PR②；此前 worker 仍直连中转站。
+
 ## 关键事实（已从源码核实）
 
 - happy 是 codex 的 CLI 包装器，happy codex 把会话加密同步到 happy-server
@@ -29,20 +32,23 @@
 | `Dockerfile.codex-worker` | node:20-slim digest pin + supervisord + bubblewrap；依赖经 worker-package*.json lockfile 全图安装 |
 | `worker-package.json` / `worker-package-lock.json` | codex/happy 依赖图真源（npm ci 精确安装；版本变更改 package 后重新生成 lock） |
 | `Dockerfile.happy-server` | 从 happy 源码（固定 commit）构建，基础镜像 digest pin |
+| `Dockerfile.llm-gateway` / `nginx.conf.template` | LLM 薄代理镜像 + envsubst 启动时烘焙的 nginx 模板（AP-11 §6.1） |
 | `supervisord.conf` | 双实例进程拓扑定义 |
 | `config/codex-config.toml` | codex 配置单一事实源（apply 时生成 ConfigMap） |
-| `.sops.yaml` | sops/age 加密规则 |
 | `manifests/namespace.yaml` | namespace `agents` |
-| `manifests/secrets.enc.yaml` | sops 密文 Secret（明文永不入库） |
+| `manifests/llm-gateway.yaml` | 网关 Deployment+Service 8080+egress NetworkPolicy（`__NODE_IP__` 由 apply.sh 渲染） |
+| `manifests/llm-gateway-secrets.yaml.example` | 网关上游配置模板（真实对象集群侧 bootstrap，仓库零密钥） |
+| `manifests/secrets.yaml.example` | happy-secrets 模板（真实对象集群侧 bootstrap，仓库零密钥） |
 | `manifests/happy-server.yaml` | Deployment+Service(ClusterIP)+PVC+probes（NodePort 已移除） |
 | `manifests/cloudflared.yaml` | 隧道客户端（镜像版本 pin） |
 | `manifests/codex-worker.template.yaml` | 单 worker 模板（Deployment+Service 4500+PVC×3+probes） |
 | `manifests/codex-worker-*.yaml` | gen-workers.sh 生成物（提交仓库） |
 | `users.txt.example` | 用户名清单模板（真实 users.txt 不入库） |
 | `scripts/gen-workers.sh` | `./gen-workers.sh N [names...]` 渲染 worker manifests |
-| `scripts/apply.sh` | ns → ConfigMap → secrets(sops 解密) → manifests → rollout status |
+| `scripts/bootstrap-secrets.sh` | 集群侧密钥引导/校验（逐对象逐键；`--fix` 才写） |
+| `scripts/apply.sh` | ns → ConfigMap → secrets 校验 → 网关 → manifests → rollout status |
 | `scripts/verify.sh` | 一键冒烟（B6） |
-| `scripts/rollback.sh` | 双档回滚（rollout undo 快 / tag+apply 慢）；PVC 永不回滚 |
+| `scripts/rollback.sh` | 双档回滚（rollout undo 快 / tag+apply 慢，secrets-exclude）；PVC/Secret 永不回滚 |
 | `scripts/build-images.sh` | 本地开发构建推 GHCR（正式镜像流 = CI） |
 
 ## 部署（VPS）
@@ -50,8 +56,11 @@
 前置（一次性）：
 
 1. k3s 可拉私有 GHCR 镜像：`/etc/rancher/k3s/registries.yaml` 写 ghcr.io 凭据后 `systemctl restart k3s`
-2. sops + age 二进制；age 私钥放 `~/.config/sops/age/keys.txt`
-3. `git clone https://github.com/lorelum/agent-platform`（具 repo 读权限的凭据）
+2. `git clone https://github.com/lorelum/agent-platform`（具 repo 读权限的凭据）
+3. 密钥引导（密钥出库 #22：仓库零密钥，真实 Secret 仅存集群）：
+   `./scripts/bootstrap-secrets.sh --fix`（逐对象逐键；缺哪个列哪个再补，敏感值不回显）
+   轮换 = live patch 零 PR：`kubectl -n agents patch secret <name> -p '{"stringData":{"<key>":"<新值>"}}'`
+   + 对应 `rollout restart`（age/sops 不再用于入库密文；age 保留给离线加密备份）
 
 日常：
 
@@ -81,14 +90,16 @@ vi config/codex-config.toml && ./scripts/apply.sh infra   # ConfigMap 更新，~
 | 封装版本（本仓镜像） | git tag（如 `baseline-v1.0`），CI 双打 `main` + `sha-<short>` | 发布流见 ci.yml（retag 复用 main 产物） |
 | happy-server 源码 | `slopus/happy@eb980a5c`（08A 构建时点 main，按部署时间反推重构） | git rev-list --before 反推；本地+CI 构建验证 |
 | cloudflared | `@sha256:0aa26e28…`（= pin 时 VPS 运行的 latest，无漂移） | VPS digest 采集 + registry 交叉验证 |
+| nginx 基础镜像（llm-gateway） | `nginx:alpine@sha256:1f25fedd…` | Docker Hub registry 解析（模板经 envsubst 烘焙，无构建期参数） |
 
 ## 关键注意
 
-- master-secret 丢了 = 所有配对失效。备份好（B9 演练流程）。
+- master-secret 丢了 = 所有配对失效。备份好（B9 演练流程；密钥出库后 Secret 对象纳入离线加密备份，age 用于此）。
 - codex app-server 非回环 ws 监听强制鉴权（0.147.0 实测）：token 在 happy-secrets 的 `codex-ws-token`，容器启动经 env 写 `/run/codex-ws-token`；平台期控制面复用同值连 ws。
 - codex 沙箱（bwrap）在容器内可用需要 `seccompProfile` + `appArmorProfile` 双 Unconfined（B3.5 实测三轮定位）；容器保持非特权，内层沙箱承担模型命令执行隔离。`codex exec` 默认 read-only 沙箱，写操作需显式 `--sandbox workspace-write`。
 - 每个 worker 独立 PVC ×3：/workspace、/root/.happy（配对私钥）、/root/.codex（凭证+会话）。**PVC 别删、回滚永不触碰**。
-- 共享一个中转站 key：全部会话共享配额/计费。
+- 共享一个中转站 key：全部会话共享配额/计费。网关化后（PR② 起）key 仅网关 pod 持有，上游换血对 worker 透明。
+- 密钥出库（#22 / AP-11 §6.7）：真实密钥仅存集群 Secret（bootstrap 创建），仓库只留 `*.example`；轮换 = live patch 零 PR。回滚到出库前 tag（≤v1.1）后，旧密文 key 可能已轮换作废——需要密钥操作时用 `bootstrap-secrets.sh` / `kubectl patch` 恢复，勿重放旧密文。
 - 模型通道：用中转站 OpenAI 协议通道的模型；Anthropic 通道无法接 codex（responses→messages 转换不支持）。
 - happy-server 单副本，状态在 PVC；高可用留待平台期。
 - ws 4500 仅集群内 Service，公网入口一律走 Tunnel（AP-06 原则）。

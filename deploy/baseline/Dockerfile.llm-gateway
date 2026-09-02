@@ -1,0 +1,9 @@
+# llm-gateway —— 集群内 LLM 薄代理（AP-11 §6.1）
+# 基础镜像 digest pin（版本清单见 README）；conf 模板经官方 envsubst 机制启动时烘焙。
+# UPSTREAM_BASE_URL / UPSTREAM_API_KEY 由 Deployment env 注入（Secret
+# llm-gateway-secrets，bootstrap-secrets.sh 创建），不进镜像层。
+FROM nginx:alpine@sha256:1f25fedd50aec27413031afb3a4f8ee4effcc9d843f6a76e81bfa92245ac5c06
+
+COPY nginx.conf.template /etc/nginx/templates/default.conf.template
+
+EXPOSE 8080

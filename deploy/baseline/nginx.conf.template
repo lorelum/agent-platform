@@ -1,0 +1,39 @@
+# llm-gateway nginx 配置模板（AP-11 §6.1 / §6.7）
+# 机制：官方 nginx 镜像的 20-envsubst-on-templates.sh 在**容器启动时**把已定义
+# env（UPSTREAM_BASE_URL / UPSTREAM_API_KEY，来自 Secret llm-gateway-secrets）
+# 烘焙进渲染后的 conf；nginx 自身运行时变量（$http_* / $host 等）不是 env，不受影响。
+# 刻意选"烘焙"而非 nginx 运行时变量：proxy_pass 用运行时变量需配 resolver（经典坑），
+# 且上游是字面节点 IP，无 DNS 依赖。改上游地址/key = patch Secret + rollout restart。
+server {
+    listen 8080;
+
+    # codex 请求体携带完整会话上下文，默认 1m 会 413
+    client_max_body_size 32m;
+
+    # --- 代理公共配置（SSE 流式四件套 + Bearer 注入）---
+    proxy_http_version 1.1;            # ① 上游用 HTTP/1.1（默认 1.0 无 chunked）
+    proxy_set_header Connection "";    # ② 清 hop-by-hop 头，长连接不被打断
+    proxy_buffering off;               # ③ 关响应缓冲，token 逐段立即下发
+    proxy_read_timeout 300s;           # ④ 长思考不被 60s 默认值砍断
+    # 覆盖客户端 Authorization——worker 不持真实 key，凭据只在网关注入；
+    # 渲染后的 conf 仅存在于运行中的网关 pod（与 env 同信任域，不进镜像层）
+    proxy_set_header Authorization "Bearer ${UPSTREAM_API_KEY}";
+
+    # 探针 / 就绪检查（PR① 验收：worker 内 curl http://gateway:8080/health）
+    location = /health {
+        access_log off;
+        return 200 "ok\n";
+    }
+
+    # 路径白名单：仅 codex 需要的两个端点，其余一律 404（AP-11 三加固之一）
+    location = /v1/responses {
+        proxy_pass ${UPSTREAM_BASE_URL};
+    }
+    location = /v1/models {
+        proxy_pass ${UPSTREAM_BASE_URL};
+    }
+
+    location / {
+        return 404;
+    }
+}
