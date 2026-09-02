@@ -96,10 +96,18 @@ spec:
       port: 53
     - protocol: TCP
       port: 53
-  # 上游中转站：仅节点:3000（__NODE_IP__ 由 apply.sh 渲染；AP-11 三加固之二）
+  # 上游中转站：仅 :3000（AP-11 三加固之二）。两条 ipBlock 缺一不可：
+  # - 节点 IP：语义上的上游地址（__NODE_IP__ 由 apply.sh 渲染）
+  # - docker 网段 172.18.0.0/16：new-api 是 1Panel 容器、0.0.0.0:3000 端口映射，
+  #   pod → 节点IP:3000 的包在进入 filter 链前就被 PREROUTING DNAT 改写成
+  #   172.18.0.x:3000——策略引擎永远看不到节点 IP 目的地，只写节点 IP 规则
+  #   = 永不匹配 = 502 Connection refused（2026-09-02 落地实测；
+  #   worker 直连对照 200 定位）
   - to:
     - ipBlock:
         cidr: __NODE_IP__/32
+    - ipBlock:
+        cidr: 172.18.0.0/16
     ports:
     - protocol: TCP
       port: 3000
