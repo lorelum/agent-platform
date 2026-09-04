@@ -56,3 +56,13 @@ node_modules/
 coverage/
 
 # Note: bun.lock IS committed (text lockfile, Bun >= 1.2). Do not ignore it.
+
+# ────────────────────────────────────────────────────────────
+# Go (added with go-p0-skeleton, ADR 0001)
+# ────────────────────────────────────────────────────────────
+
+# Build artifacts
+*.exe
+*.test
+*.out
+bin/

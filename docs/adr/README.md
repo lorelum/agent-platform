@@ -1,0 +1,22 @@
+# Architecture Decision Records (ADR)
+
+本项目用 ADR 记录不可逆/高影响的架构决策（技术栈、部署形态、契约语义等），保证"为什么这么做"可追溯。
+
+## 约定
+
+- 每决策一个文件：`NNNN-short-title.md`（NNNN 从 0001 起）
+- 采用 Nygard 格式：Status / Context / Decision / Consequences
+- **不可变历史**：要改决策，写新 ADR supersede 旧 ADR，不改原文件结论
+- ADR 随实现走正常 PR 流程（与代码一起 review、一起合入）
+- Status 生命周期：Proposed → Accepted → (Deprecated | Superseded by NNNN)
+
+## 索引
+
+| 编号 | 决策 | 状态 |
+|---|---|---|
+| 0001 | [从 Bun+TypeScript 迁移 Go（全 Go 单二进制）](./0001-go-migration.md) | Proposed（对齐中 #34） |
+
+## 关联
+
+- 设计真源：飞书 AP-xx 系列（调研层决策，ADR 是其仓库内固化）
+- 对齐流程：触及契约面/部署形态的决策先 issue 对齐（见 AGENTS.md / project-conventions）

@@ -10,7 +10,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "gen:api": "openapi-typescript ./openapi.yaml -o ./src/generated/api.ts"
+    "gen:api": "openapi-typescript ../../openapi/openapi.yaml -o ./src/generated/api.ts"
   },
   "devDependencies": {
     "openapi-typescript": "7.10.1"
