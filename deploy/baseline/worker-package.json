@@ -5,6 +5,7 @@
   "description": "codex-worker 镜像依赖图真源：版本变更改本文件后重新生成 worker-package-lock.json（npm install --package-lock-only），镜像内经 npm ci 全图精确安装",
   "dependencies": {
     "@openai/codex": "0.147.0",
+    "@getpaseo/cli": "0.7.2",
     "happy": "1.2.0"
   }
 }
