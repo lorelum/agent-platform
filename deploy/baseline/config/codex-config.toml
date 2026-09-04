@@ -9,6 +9,12 @@ model = "deepseek-v4-flash"
 model_provider = "gateway"
 # 08A 手操期以 CLI flag --effort high 传入；固化后走配置（并随 B4 热读生效）
 model_reasoning_effort = "high"
+# —— 临时补丁（chat 上游转换的工具面硬边界，2026-09 rc.30 实测）——
+# new-api 转换器（openai_responses_to_openai_chat_completions）对非 function
+# 工具原样透传 → chat 上游整请求 400（QuantumNous/new-api#5938，已补证）。
+# codex 默认携带 web_search 内置工具，须源头关闭；与文末 [features] 段同因同撤。
+# 撤销条件：#5938 修复上线（或 provider 换回 responses 原生上游）后删除本行与 [features] 段。
+web_search = "disabled"
 
 [model_providers.gateway]
 name = "llm-gateway"
@@ -16,3 +22,8 @@ base_url = "http://gateway:8080/v1"   # 集群内 Service 短名，无敏感信�
 wire_api = "responses"
 requires_openai_auth = false
 # 无 env_key——codex 不要求鉴权材料；真实凭据仅网关 pod 持有
+
+# 临时补丁（同上 web_search 行）：multi_agent 注入的 namespace 工具同样触发
+# 转换器 400；撤销条件相同（#5938 修复或换回 responses 原生上游）
+[features]
+multi_agent = false

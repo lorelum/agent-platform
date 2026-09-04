@@ -49,6 +49,18 @@ spec:
           # ws 鉴权 token：Secret env → 临时文件（不落 PVC/镜像）；缺失即启动失败
           printf '%s' "${CODEX_WS_TOKEN:?happy-secrets missing codex-ws-token}" > /run/codex-ws-token
           chmod 600 /run/codex-ws-token
+          # —— 临时补丁：禁用 happy MCP 桥接（#30）——
+          # happy 经 happyMcpStdioBridge 向 codex 注入 namespace 工具 mcp__happy，
+          # new-api 转换器对非 function 工具透传 → chat 上游整请求 400
+          # （QuantumNous/new-api#5938）。工具面实测仅 change_title 一项，缺失痛感有限；
+          # codex 侧 MCP 启动失败为已处理降级（happy 源码注释明示），happy 主链路不受影响。
+          # 幂等：改名后 [ -f ] 不再命中；镜像升级换新文件后自动重禁用。
+          # 撤销条件：#5938 修复上线（或 provider 换回 responses 原生上游）后删除本段。
+          BRIDGE="/opt/worker-deps/node_modules/happy/dist/codex/happyMcpStdioBridge.mjs"
+          if [ -f "$BRIDGE" ]; then
+            mv "$BRIDGE" "${BRIDGE}.disabled"
+            echo "[startup] happy MCP bridge disabled (new-api#5938 workaround, see #30)"
+          fi
           exec supervisord -n -c /etc/supervisor/supervisord.conf
         env:
         - name: CODEX_WS_TOKEN
