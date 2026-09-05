@@ -12,10 +12,17 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"sync"
 	"time"
 )
+
+// rpcResponse 一次调用的响应（含 error 传播）。
+type rpcResponse struct {
+	result json.RawMessage
+	err    error
+}
 
 // Event TS → Go 事件（无 id 通知）。
 type Event struct {
@@ -36,7 +43,7 @@ type Runtime struct {
 
 	mu       sync.Mutex
 	nextID   int
-	pending  map[int]chan json.RawMessage // 请求 id → 响应通道
+	pending  map[int]chan rpcResponse // 请求 id → 响应通道
 	stopOnce sync.Once
 	stopCh   chan struct{}
 }
@@ -46,7 +53,7 @@ func New(logger *slog.Logger) *Runtime {
 	return &Runtime{
 		logger:   logger,
 		handlers: map[string]EventHandler{},
-		pending:  map[int]chan json.RawMessage{},
+		pending:  map[int]chan rpcResponse{},
 		stopCh:   make(chan struct{}),
 	}
 }
@@ -119,7 +126,7 @@ func (r *Runtime) spawnOnce(ctx context.Context, nodePath, entry, cwd string) (b
 	if err != nil {
 		return false, fmt.Errorf("stdout pipe: %w", err)
 	}
-	cmd.Stderr = io.Discard // TS 日志走 stderr，P1.5 暂丢弃（可接 slog）
+	cmd.Stderr = os.Stderr // TS 日志透传到主进程 stderr（便于排查）
 
 	if err := cmd.Start(); err != nil {
 		return false, fmt.Errorf("spawn: %w", err)
@@ -181,13 +188,17 @@ func (r *Runtime) readLoop(stdout io.Reader) {
 			continue // 坏行跳过（不污染）
 		}
 		if raw.ID != nil {
-			// 响应 → 送 pending
+			// 响应 → 送 pending（含 error）
 			r.mu.Lock()
 			ch, ok := r.pending[*raw.ID]
 			delete(r.pending, *raw.ID)
 			r.mu.Unlock()
 			if ok {
-				ch <- raw.Result
+				resp := rpcResponse{result: raw.Result}
+				if raw.Error != nil {
+					resp.err = fmt.Errorf("rpc error %d: %s", raw.Error.Code, raw.Error.Message)
+				}
+				ch <- resp
 				close(ch)
 			}
 			continue
@@ -209,7 +220,7 @@ func (r *Runtime) Call(ctx context.Context, method string, params any) (json.Raw
 	r.mu.Lock()
 	r.nextID++
 	id := r.nextID
-	ch := make(chan json.RawMessage, 1)
+	ch := make(chan rpcResponse, 1)
 	r.pending[id] = ch
 	r.mu.Unlock()
 
@@ -224,7 +235,10 @@ func (r *Runtime) Call(ctx context.Context, method string, params any) (json.Raw
 
 	select {
 	case res := <-ch:
-		return res, nil
+		if res.err != nil {
+			return nil, res.err
+		}
+		return res.result, nil
 	case <-ctx.Done():
 		return nil, fmt.Errorf("call %s: %w", method, ctx.Err())
 	}
