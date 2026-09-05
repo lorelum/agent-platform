@@ -110,7 +110,7 @@ vi config/codex-config.toml && ./scripts/apply.sh infra   # ConfigMap 更新，~
 - 模型通道：用中转站 OpenAI 协议通道的模型；Anthropic 通道无法接 codex（responses→messages 转换不支持）。
 - happy-server 单副本，状态在 PVC；高可用留待平台期。
 - ws 4500 与 paseo 6767 仅集群内 Service，公网入口一律走 Tunnel（AP-06 原则）。
-- paseo 手机通道用 **codex-paseo provider**（`config/paseo-config.json`，extends codex + `CODEX_HOME=/root/.codex/paseo` PVC 可写）——主 codex 的 config.toml 经 ConfigMap 只读挂载，运行期写不回 trust（弹目录询问必失败）；codex-paseo 用可写独立 CODEX_HOME 绕开，trust 写回成功、新目录免预置。主 codex 实例（happy/app-server）的 trust 走 config.toml 预置段（`projects."/"` + `projects."/workspace"`，精确匹配不继承父目录）。
-- 模型名注意：llm-gateway 转发的模型带 provider 前缀（`deepseek/deepseek-v4-flash`，非 `deepseek-v4-flash`）；paseo codex-paseo 建 agent 需显式 `--model`（paseo 默认 gpt-6-astra 网关无此 channel）。
+- paseo 手机通道的 **agent 会话**（draft → provider 选 codex）经 `codex app-server` 协议驱动——不弹 CLI trust 询问、不写回 config.toml（未预置 trust 的新目录实测可建 agent），故无需独立 CODEX_HOME/自定义 provider（codex-paseo 曾验证后判定冗余移除）。**terminal 会话**（跑 `codex` CLI TUI）才会弹 trust 询问并撞只读 config——已弃用，手机走 agent 会话。主 codex 的 trust 预置段（`projects."/"` + `projects."/workspace"`，精确匹配不继承父目录）为 CLI/terminal 兜底保留。
+- 模型名注意：llm-gateway 转发的模型带 provider 前缀（`deepseek/deepseek-v4-flash`，非 `deepseek-v4-flash`）；paseo 建 agent 须显式指定模型（CLI `--model` 或 app 选自定义模型——paseo 默认 gpt-6-astra 网关无此 channel）。codex `model_reasoning_effort` 由 paseo 经 `config/read` 读 config.toml 后随 thread 传递（模型不支持则忽略）。
 - 镜像 tag 策略（B 全绿定版后）：manifests 引用不可变 tag `:baseline-v1.0` + `IfNotPresent`；镜像内容变更 = 打新 tag + 改 manifests 同步（`:main` 可变 + Always 的形态仅存在于 B 实测期）。
 - 定版打 tag 前置条件：tag 指向的 commit 其 main CI 须已完成（CI 会把该 commit 的 `sha-<short>` 镜像复制为 `baseline-*` tag，零重建；main CI 未跑完或产物缺失时 tag run 显式失败）。
