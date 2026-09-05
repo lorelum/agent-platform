@@ -9,9 +9,11 @@
 手机 Happy App ──► Cloudflare Tunnel ──► happy-server:3005(中继/同步)
                                             │ WebSocket(E2E加密)
                                             └──► codex-worker-{N}
-                                                   │ supervisord 双实例（AP-03 T4）:
+手机 Paseo App ──► Cloudflare Tunnel ──► codex-worker-{N}:6767（每 worker 子域）
+                                                   │ supervisord 三实例（AP-03 T4 + #32）:
                                                    │   A: happy codex（自管 stdio app-server）
                                                    │   B: codex app-server --listen ws://0.0.0.0:4500
+                                                   │   C: paseo daemon（--listen 0.0.0.0:6767，#32）
                                                    └──► llm-gateway:8080（白名单/SSE 透传/Bearer 注入）
                                                             └──► new-api 中转站 /v1/responses ──► 上游模型
 ```
@@ -23,9 +25,10 @@
 ## 关键事实（已从源码核实）
 
 - happy 是 codex 的 CLI 包装器，happy codex 把会话加密同步到 happy-server
-- codex 的 `--listen` 单传输绑定：手机通道（happy 自管 stdio 实例）与平台通道（ws 4500 实例）必须是**两个进程**，supervisord 各自独立重启（B1）
+- codex 的 `--listen` 单传输绑定：手机 happy 通道（happy 自管 stdio 实例）、平台通道（ws 4500 实例）与 paseo 通道（paseo daemon spawn 的 stdio 实例）必须各自独立进程，supervisord 各自独立重启（B1）
 - codex CLI 的 wire_api 只支持 responses；new-api 收到 /v1/responses 后自动转上游 chat.completions，codex 直连即可，无需 codex login / cc-switch 本地路由
-- 两实例共享 `/root/.codex`（凭证 + rollout 会话，PVC）与 `/workspace`（PVC）
+- 三实例共享 `/root/.codex`（凭证 + rollout 会话，PVC）与 `/workspace`（PVC）；paseo 状态在 `/root/.paseo`（独立 PVC，spawn 的 codex 会话独立于 happy/app-server）
+- paseo daemon 绑 `0.0.0.0:6767`（pod 内），经 worker Service ClusterIP 供独立 cloudflared pod 隧道反代（#32 方案 A：每 worker 子域）；鉴权 PASEO_PASSWORD 由 Secret 注入，`/api/health` 免鉴权供探针
 
 ## 目录结构
 
@@ -35,7 +38,7 @@
 | `worker-package.json` / `worker-package-lock.json` | codex/happy 依赖图真源（npm ci 精确安装；版本变更改 package 后重新生成 lock） |
 | `Dockerfile.happy-server` | 从 happy 源码（固定 commit）构建，基础镜像 digest pin |
 | `Dockerfile.llm-gateway` / `nginx.conf.template` | LLM 薄代理镜像 + envsubst 启动时烘焙的 nginx 模板（AP-11 §6.1） |
-| `supervisord.conf` | 双实例进程拓扑定义 |
+| `supervisord.conf` | 三实例进程拓扑定义（happy-codex / codex-app-server / paseo-daemon） |
 | `config/codex-config.toml` | codex 配置单一事实源（apply 时生成 ConfigMap） |
 | `manifests/namespace.yaml` | namespace `agents` |
 | `manifests/llm-gateway.yaml` | 网关 Deployment+Service 8080+egress NetworkPolicy（`__NODE_IP__` 由 apply.sh 渲染） |
@@ -43,7 +46,7 @@
 | `manifests/secrets.yaml.example` | happy-secrets 模板（真实对象集群侧 bootstrap，仓库零密钥） |
 | `manifests/happy-server.yaml` | Deployment+Service(ClusterIP)+PVC+probes（NodePort 已移除） |
 | `manifests/cloudflared.yaml` | 隧道客户端（镜像版本 pin） |
-| `manifests/codex-worker.template.yaml` | 单 worker 模板（Deployment+Service 4500+PVC×3+probes） |
+| `manifests/codex-worker.template.yaml` | 单 worker 模板（Deployment+Service 4500/6767+PVC×4+probes） |
 | `manifests/codex-worker-*.yaml` | gen-workers.sh 生成物（提交仓库） |
 | `users.txt.example` | 用户名清单模板（真实 users.txt 不入库） |
 | `scripts/gen-workers.sh` | `./gen-workers.sh N [names...]` 渲染 worker manifests |
@@ -100,11 +103,11 @@ vi config/codex-config.toml && ./scripts/apply.sh infra   # ConfigMap 更新，~
 - master-secret 丢了 = 所有配对失效。备份好（B9 演练流程；密钥出库后 Secret 对象纳入离线加密备份，age 用于此）。
 - codex app-server 非回环 ws 监听强制鉴权（0.147.0 实测）：token 在 happy-secrets 的 `codex-ws-token`，容器启动经 env 写 `/run/codex-ws-token`；平台期控制面复用同值连 ws。
 - codex 沙箱（bwrap）在容器内可用需要 `seccompProfile` + `appArmorProfile` 双 Unconfined（B3.5 实测三轮定位）；容器保持非特权，内层沙箱承担模型命令执行隔离。`codex exec` 默认 read-only 沙箱，写操作需显式 `--sandbox workspace-write`。
-- 每个 worker 独立 PVC ×3：/workspace、/root/.happy（配对私钥）、/root/.codex（凭证+会话）。**PVC 别删、回滚永不触碰**。
+- 每个 worker 独立 PVC ×4：/workspace、/root/.happy（配对私钥）、/root/.codex（凭证+会话）、/root/.paseo（paseo daemon 状态/配对）。**PVC 别删、回滚永不触碰**。
 - 共享一个中转站 key：全部会话共享配额/计费。网关化后（PR② 起）key 仅网关 pod 持有，上游换血对 worker 透明。
 - 密钥出库（#22 / AP-11 §6.7）：真实密钥仅存集群 Secret（bootstrap 创建），仓库只留 `*.example`；轮换 = live patch 零 PR。回滚到出库前 tag（≤v1.1）后，旧密文 key 可能已轮换作废——需要密钥操作时用 `bootstrap-secrets.sh` / `kubectl patch` 恢复，勿重放旧密文。
 - 模型通道：用中转站 OpenAI 协议通道的模型；Anthropic 通道无法接 codex（responses→messages 转换不支持）。
 - happy-server 单副本，状态在 PVC；高可用留待平台期。
-- ws 4500 仅集群内 Service，公网入口一律走 Tunnel（AP-06 原则）。
+- ws 4500 与 paseo 6767 仅集群内 Service，公网入口一律走 Tunnel（AP-06 原则）。
 - 镜像 tag 策略（B 全绿定版后）：manifests 引用不可变 tag `:baseline-v1.0` + `IfNotPresent`；镜像内容变更 = 打新 tag + 改 manifests 同步（`:main` 可变 + Always 的形态仅存在于 B 实测期）。
 - 定版打 tag 前置条件：tag 指向的 commit 其 main CI 须已完成（CI 会把该 commit 的 `sha-<short>` 镜像复制为 `baseline-*` tag，零重建；main CI 未跑完或产物缺失时 tag run 显式失败）。
