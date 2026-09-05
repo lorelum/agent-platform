@@ -29,7 +29,7 @@ func newTestServer(t *testing.T, apiToken string) *Server {
 	}
 	t.Cleanup(func() { store.Close() })
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return NewServer(cfg, store, logger)
+	return NewServer(cfg, store, nil, logger) // sessMgr nil（测试不涉会话）
 }
 
 func doReq(t *testing.T, h http.Handler, method, path, token string) *httptest.ResponseRecorder {

@@ -116,3 +116,83 @@ func (s *Store) SetAgentStatus(ctx context.Context, id, status string) error {
 	}
 	return nil
 }
+
+// EnsureAgent 登记 agent（已存在则跳过）。会话发起时隐式登记用。
+func (s *Store) EnsureAgent(ctx context.Context, id, name, framework string) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT OR IGNORE INTO agents (id, name, framework, status) VALUES (?, ?, ?, 'created')`,
+		id, name, framework)
+	if err != nil {
+		return fmt.Errorf("ensure agent: %w", err)
+	}
+	return nil
+}
+
+// ---- Session CRUD（编排面调度单元）----
+
+// Session 控制面会话（调度单元；authoritative 在 Go）。
+type Session struct {
+	ID       string `json:"id"`
+	AgentID  string `json:"agent_id"`
+	Status   string `json:"status"` // pending|running|completed|failed|canceled
+	ThreadID string `json:"thread_id,omitempty"`
+}
+
+// CreateSession 登记一个会话（pending）。
+func (s *Store) CreateSession(ctx context.Context, sess *Session) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO sessions (id, agent_id, status) VALUES (?, ?, ?)`,
+		sess.ID, sess.AgentID, sess.Status)
+	if err != nil {
+		return fmt.Errorf("insert session: %w", err)
+	}
+	return nil
+}
+
+// SetSessionStatus 更新会话状态。
+func (s *Store) SetSessionStatus(ctx context.Context, id, status string) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET status = ?, updated_at = datetime('now') WHERE id = ?`, status, id)
+	if err != nil {
+		return fmt.Errorf("update session status: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("session %s 不存在", id)
+	}
+	return nil
+}
+
+// SetSessionThread 记录 codex threadId（供 resume）。
+func (s *Store) SetSessionThread(ctx context.Context, id, threadID string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET thread_id = ?, updated_at = datetime('now') WHERE id = ?`, threadID, id)
+	if err != nil {
+		return fmt.Errorf("update session thread: %w", err)
+	}
+	return nil
+}
+
+// ListSessions 列会话。
+func (s *Store) ListSessions(ctx context.Context) ([]Session, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, agent_id, status, COALESCE(thread_id,'') FROM sessions ORDER BY created_at`)
+	if err != nil {
+		return nil, fmt.Errorf("list sessions: %w", err)
+	}
+	defer rows.Close()
+	var sessions []Session
+	for rows.Next() {
+		var sess Session
+		if err := rows.Scan(&sess.ID, &sess.AgentID, &sess.Status, &sess.ThreadID); err != nil {
+			return nil, fmt.Errorf("scan session: %w", err)
+		}
+		sessions = append(sessions, sess)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("rows: %w", err)
+	}
+	if sessions == nil {
+		sessions = []Session{}
+	}
+	return sessions, nil
+}

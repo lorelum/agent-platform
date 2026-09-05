@@ -22,6 +22,12 @@ type Config struct {
 	// APIToken 控制面 API 访问 token（Bearer 认证；env CONTROL_PLANE_TOKEN 注入，
 	// 集群 Secret 提供——密钥不入仓库，AP-11 红线）
 	APIToken string
+	// NodePath node 可执行路径（跑 agent-runtime TS 会话面，默认 "node"）
+	NodePath string
+	// AgentRuntimeEntry agent-runtime 入口 JS（默认 agent-runtime/dist/index.js）
+	AgentRuntimeEntry string
+	// AgentRuntimeCwd agent-runtime 工作目录
+	AgentRuntimeCwd string
 }
 
 // Load 从 env + flags 加载配置（env 优先，未设用默认值）。
@@ -37,6 +43,10 @@ func Load() (*Config, error) {
 		LogLevel:   envOr("CONTROL_PLANE_LOG_LEVEL", "info"),
 		Kubeconfig: os.Getenv("KUBECONFIG"), // 空 = client-go 默认加载
 		APIToken:   os.Getenv("CONTROL_PLANE_TOKEN"),
+		// agent-runtime 路径：默认仓库内相对（dev 从仓库根跑）；部署时 env 覆盖
+		NodePath:          envOr("CONTROL_PLANE_NODE", "node"),
+		AgentRuntimeEntry: envOr("CONTROL_PLANE_AGENT_RUNTIME", "agent-runtime/dist/index.js"),
+		AgentRuntimeCwd:   cwdOr(""),
 	}
 	if err := c.validate(); err != nil {
 		return nil, err
@@ -62,5 +72,17 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// cwdOr 返回当前工作目录（def 为空时），供相对路径默认值。
+func cwdOr(def string) string {
+	if def != "" {
+		return def
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "."
+	}
+	return cwd
 }
 
