@@ -1,0 +1,66 @@
+// Package config 加载控制面配置（手写小 config：env/flags/file，不引重型库）。
+//
+// 配置面（ADR 0001）：监听地址、存储路径、日志级别等。密钥不在此（走集群
+// Secret，AP-11 红线——仓库零明文）。
+package config
+
+import (
+	"fmt"
+	"os"
+)
+
+// Config 控制面运行时配置。
+type Config struct {
+	// ListenAddr HTTP 监听地址（默认 :8080）
+	ListenAddr string
+	// DBPath SQLite 存储路径（默认 ~/.agent-platform/control-plane.db）
+	DBPath string
+	// LogLevel 日志级别（debug|info|warn|error，默认 info）
+	LogLevel string
+	// Kubeconfig k8s 配置文件路径（空 = 集群内/默认加载）
+	Kubeconfig string
+	// APIToken 控制面 API 访问 token（Bearer 认证；env CONTROL_PLANE_TOKEN 注入，
+	// 集群 Secret 提供——密钥不入仓库，AP-11 红线）
+	APIToken string
+}
+
+// Load 从 env + flags 加载配置（env 优先，未设用默认值）。
+// 当前为 env 驱动（P1 最小集）；file 加载 P1 后期按需加。
+func Load() (*Config, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("resolve home dir: %w", err)
+	}
+	c := &Config{
+		ListenAddr: envOr("CONTROL_PLANE_LISTEN", ":8080"),
+		DBPath:     envOr("CONTROL_PLANE_DB", home+"/.agent-platform/control-plane.db"),
+		LogLevel:   envOr("CONTROL_PLANE_LOG_LEVEL", "info"),
+		Kubeconfig: os.Getenv("KUBECONFIG"), // 空 = client-go 默认加载
+		APIToken:   os.Getenv("CONTROL_PLANE_TOKEN"),
+	}
+	if err := c.validate(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// validate 校验配置合法性（fail-closed：非法值启动即报错，不静默）。
+func (c *Config) validate() error {
+	if c.ListenAddr == "" {
+		return fmt.Errorf("listen addr 不能为空")
+	}
+	switch c.LogLevel {
+	case "debug", "info", "warn", "error":
+	default:
+		return fmt.Errorf("非法 log level %q（debug|info|warn|error）", c.LogLevel)
+	}
+	return nil
+}
+
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
