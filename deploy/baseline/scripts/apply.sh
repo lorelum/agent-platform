@@ -23,9 +23,12 @@ apply_namespace() {
 }
 
 apply_config() {
-  # ConfigMap 从源文件生成（单一事实源 = config/codex-config.toml）
+  # ConfigMap 从源文件生成（单一事实源 = config/ 目录）
+  #   config.toml      → codex 配置（/etc/codex-config/config.toml，热读）
+  #   paseo-config.json → paseo daemon 配置模板（worker 首启写入 /root/.paseo/config.json）
   "${KUBECTL}" -n "${NS}" create configmap codex-config \
     --from-file=config.toml="${BASELINE}/config/codex-config.toml" \
+    --from-file=paseo-config.json="${BASELINE}/config/paseo-config.json" \
     --dry-run=client -o yaml | "${KUBECTL}" apply -f -
 }
 

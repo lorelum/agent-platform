@@ -5,7 +5,7 @@
 # PR②（#22）：provider 切 llm-gateway——pod 内零真实密钥（无 env_key），
 #             Authorization 由网关注入（Bearer 覆盖）；上游地址/key 在
 #             llm-gateway-secrets（集群直管，live patch 轮换）
-model = "deepseek-v4-flash"
+model = "deepseek/deepseek-v4-flash"
 model_provider = "gateway"
 # 08A 手操期以 CLI flag --effort high 传入；固化后走配置（并随 B4 热读生效）
 model_reasoning_effort = "high"
@@ -27,3 +27,16 @@ requires_openai_auth = false
 # 转换器 400；撤销条件相同（#5938 修复或换回 responses 原生上游）
 [features]
 multi_agent = false
+
+# —— 预置 trust（paseo 手机通道接入实测暴露，2026-09）——
+# config.toml 经 ConfigMap 只读挂载（V1-b 热读），codex 运行期无法写回 trust
+# （config/batchWrite → 只读 fs 失败）。首启目录询问因此无解，改为预置
+# trusted：codex 读 projects.<path>.trust_level 标记即不再弹询问/写回。
+# 覆盖主 codex（happy/app-server 的 symlink config）实际会话目录：
+#   / = 兜底（git repo root 判定等）；/workspace = PVC 共享工作目录
+# 注意：trust 精确路径匹配不继承父目录；paseo 手机通道已切 codex-paseo
+# provider（可写 CODEX_HOME，见 config/paseo-config.json），不受此限制。
+[projects."/"]
+trust_level = "trusted"
+[projects."/workspace"]
+trust_level = "trusted"

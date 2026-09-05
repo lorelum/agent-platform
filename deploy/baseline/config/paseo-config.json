@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "daemon": {
+    "listen": "0.0.0.0:6767",
+    "hostnames": ["paseo-1.lorelum.com"],
+    "cors": { "allowedOrigins": ["https://app.paseo.sh"] },
+    "relay": { "enabled": false }
+  },
+  "app": { "baseUrl": "https://app.paseo.sh" },
+  "agents": {
+    "providers": {
+      "codex-paseo": {
+        "label": "Codex (PVC)",
+        "extends": "codex",
+        "env": { "CODEX_HOME": "/root/.codex/paseo" }
+      },
+      "copilot": { "enabled": false },
+      "claude": { "enabled": false }
+    }
+  }
+}

@@ -39,7 +39,8 @@
 | `Dockerfile.happy-server` | 从 happy 源码（固定 commit）构建，基础镜像 digest pin |
 | `Dockerfile.llm-gateway` / `nginx.conf.template` | LLM 薄代理镜像 + envsubst 启动时烘焙的 nginx 模板（AP-11 §6.1） |
 | `supervisord.conf` | 三实例进程拓扑定义（happy-codex / codex-app-server / paseo-daemon） |
-| `config/codex-config.toml` | codex 配置单一事实源（apply 时生成 ConfigMap） |
+| `config/codex-config.toml` | codex 配置单一事实源（apply 时生成 ConfigMap；含 model/trust 预置段） |
+| `config/paseo-config.json` | paseo daemon 配置模板（apply 时进 ConfigMap；worker 首启写入 /root/.paseo/config.json） |
 | `manifests/namespace.yaml` | namespace `agents` |
 | `manifests/llm-gateway.yaml` | 网关 Deployment+Service 8080+egress NetworkPolicy（`__NODE_IP__` 由 apply.sh 渲染） |
 | `manifests/llm-gateway-secrets.yaml.example` | 网关上游配置模板（真实对象集群侧 bootstrap，仓库零密钥） |
@@ -109,5 +110,7 @@ vi config/codex-config.toml && ./scripts/apply.sh infra   # ConfigMap 更新，~
 - 模型通道：用中转站 OpenAI 协议通道的模型；Anthropic 通道无法接 codex（responses→messages 转换不支持）。
 - happy-server 单副本，状态在 PVC；高可用留待平台期。
 - ws 4500 与 paseo 6767 仅集群内 Service，公网入口一律走 Tunnel（AP-06 原则）。
+- paseo 手机通道用 **codex-paseo provider**（`config/paseo-config.json`，extends codex + `CODEX_HOME=/root/.codex/paseo` PVC 可写）——主 codex 的 config.toml 经 ConfigMap 只读挂载，运行期写不回 trust（弹目录询问必失败）；codex-paseo 用可写独立 CODEX_HOME 绕开，trust 写回成功、新目录免预置。主 codex 实例（happy/app-server）的 trust 走 config.toml 预置段（`projects."/"` + `projects."/workspace"`，精确匹配不继承父目录）。
+- 模型名注意：llm-gateway 转发的模型带 provider 前缀（`deepseek/deepseek-v4-flash`，非 `deepseek-v4-flash`）；paseo codex-paseo 建 agent 需显式 `--model`（paseo 默认 gpt-6-astra 网关无此 channel）。
 - 镜像 tag 策略（B 全绿定版后）：manifests 引用不可变 tag `:baseline-v1.0` + `IfNotPresent`；镜像内容变更 = 打新 tag + 改 manifests 同步（`:main` 可变 + Always 的形态仅存在于 B 实测期）。
 - 定版打 tag 前置条件：tag 指向的 commit 其 main CI 须已完成（CI 会把该 commit 的 `sha-<short>` 镜像复制为 `baseline-*` tag，零重建；main CI 未跑完或产物缺失时 tag run 显式失败）。
