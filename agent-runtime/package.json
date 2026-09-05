@@ -1,0 +1,17 @@
+{
+  "name": "@agent-platform/agent-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "TS 会话面：codex/opencode 会话 + MCP（ADR 0001 混合架构）。经 NDJSON stdio IPC 与 Go 编排面通信。",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "dev": "tsx src/index.ts",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "typescript": "^5.7.0"
+  }
+}

@@ -1,0 +1,76 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "AgentPlatform IPC 契约（Go 编排面 ↔ TS 会话面）",
+  "description": "NDJSON stdio JSON-RPC 协议。每行一个 JSON：有 id = 请求（响应配对 id）；无 id 且含 method = 事件通知。Go/TS 两侧从本文件对齐（AP-99 v2.0 §4.5 / ADR 0001 / #39）。",
+  "type": "object",
+  "oneOf": [
+    {
+      "title": "Request（Go → TS 指令，带 id）",
+      "type": "object",
+      "required": ["id", "method", "params"],
+      "properties": {
+        "id": { "type": "integer" },
+        "method": {
+          "type": "string",
+          "enum": ["ping", "session/start", "session/stop", "session/steer", "session/interrupt", "session/list"]
+        },
+        "params": { "$ref": "#/definitions/params" }
+      }
+    },
+    {
+      "title": "Response（TS → Go 回请求，带 id）",
+      "type": "object",
+      "required": ["id", "result"],
+      "properties": {
+        "id": { "type": "integer" },
+        "result": { "type": ["object", "null"] },
+        "error": { "$ref": "#/definitions/error" }
+      }
+    },
+    {
+      "title": "Event（TS → Go 通知，无 id）",
+      "type": "object",
+      "required": ["method"],
+      "properties": {
+        "method": {
+          "type": "string",
+          "enum": ["runtime.ready", "session.started", "item.delta", "item.completed", "session.ended", "session.error"]
+        },
+        "params": { "$ref": "#/definitions/eventParams" }
+      }
+    }
+  ],
+  "definitions": {
+    "error": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "integer" },
+        "message": { "type": "string" }
+      }
+    },
+    "params": {
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string" },
+        "agent": { "type": "string" },
+        "cwd": { "type": "string" },
+        "model": { "type": ["string", "null"] },
+        "input": { "type": "array", "items": { "type": "object" } },
+        "threadId": { "type": "string" }
+      }
+    },
+    "eventParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string" },
+        "threadId": { "type": "string" },
+        "itemId": { "type": "string" },
+        "delta": { "type": ["object", "string", "null"] },
+        "status": { "type": "string" },
+        "error": { "type": "object" },
+        "version": { "type": "string" }
+      }
+    }
+  }
+}
