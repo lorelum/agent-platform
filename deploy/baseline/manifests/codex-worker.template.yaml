@@ -64,6 +64,25 @@ spec:
             mv "$BRIDGE" "${BRIDGE}.disabled"
             echo "[startup] happy MCP bridge disabled (new-api#5938 workaround, see #30)"
           fi
+          # —— paseo codex-paseo provider 初始化（手机通道 trust 可写化，#32）——
+          # codex user config 经 ConfigMap 只读挂载（symlink → /etc/codex-config），
+          # codex 运行期无法写回 trust → 手机建 agent 弹目录询问必失败。paseo 用
+          # 独立可写 CODEX_HOME（/root/.codex/paseo，PVC）绕开：
+          #   - config.json：首启从 ConfigMap 模板写入（PVC 持久；已存在则保留
+          #     运行期修改如配对/密码，不覆盖）——模板含 codex-paseo provider
+          #     （extends codex + env CODEX_HOME，见 config/paseo-config.json）
+          #   - CODEX_HOME config.toml：首启从 ConfigMap cp（解 symlink 成普通
+          #     可写文件，trust 写回成功）；ConfigMap 热读更新时需手动 cp 同步
+          PASEOCFG=/etc/codex-config/paseo-config.json
+          if [ -f "$PASEOCFG" ] && [ ! -f /root/.paseo/config.json ]; then
+            cp "$PASEOCFG" /root/.paseo/config.json
+            echo "[startup] paseo config.json initialized from ConfigMap template"
+          fi
+          mkdir -p /root/.codex/paseo
+          if [ ! -f /root/.codex/paseo/config.toml ]; then
+            cp /etc/codex-config/config.toml /root/.codex/paseo/config.toml
+            echo "[startup] codex-paseo CODEX_HOME initialized (writable config.toml)"
+          fi
           exec supervisord -n -c /etc/supervisor/supervisord.conf
         env:
         - name: CODEX_WS_TOKEN
