@@ -14,8 +14,7 @@
 
 | 编号 | 决策 | 状态 |
 |---|---|---|
-| 0001 | [从 Bun+TypeScript 迁移 Go（全 Go 单二进制）](./0001-go-migration.md) | Superseded by 0002 |
-| 0002 | [混合架构：Go 编排面 + TS 会话面（同进程）](./0002-hybrid-architecture.md) | Accepted |
+| 0001 | [迁移 Go——混合架构（Go 编排面 + TS 会话面）](./0001-go-migration.md) | Accepted（2026-09-05 重写） |
 
 ## 关联
 
