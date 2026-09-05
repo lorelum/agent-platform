@@ -45,38 +45,32 @@ export class CodexSession {
       if (this.threadId) events.onStarted(this.threadId);
 
       const { events: stream } = await thread.runStreamed(params.input ?? 'hi');
-      let deltaBuf = '';
       let itemsCount = 0;
       for await (const evt of stream) {
         switch (evt.type) {
           case 'turn.completed': {
-            if (deltaBuf) {
-              events.onDelta(deltaBuf);
-              deltaBuf = '';
-            }
             events.onEnded({ usage: evt.usage, itemsCount });
             return;
           }
-          default: {
-            // 其它事件：抽文本增量（reasoning/text），聚合后按 delta 发
-            const item = (evt as { item?: { type?: string; text?: string; summary?: { text?: string }[] } }).item;
-            if (item?.type === 'message' && item.text) {
-              deltaBuf += item.text;
+          case 'turn.failed': {
+            events.onError(
+              new Error(evt.error?.message ?? 'codex turn failed'),
+            );
+            return;
+          }
+          case 'item.completed': {
+            // 一条 item 完成 → 取文本增量发 delta（agent_message/reasoning）
+            const item = evt.item;
+            if (item?.type === 'agent_message' && item.text) {
               itemsCount++;
-              // 增量 flush：每收一条 message 发一次 delta（避免攒太久）
               events.onDelta(item.text);
-            } else if (item?.type === 'reasoning' && item.summary) {
-              const s = item.summary.map((x) => x.text ?? '').join('');
-              if (s) {
-                deltaBuf += s;
-                events.onDelta(s);
-              }
+            } else if (item?.type === 'reasoning' && item.text) {
+              events.onDelta(item.text);
             }
           }
         }
       }
-      // 流正常结束但没 turn.completed（理论不发生）——兜底
-      if (deltaBuf) events.onDelta(deltaBuf);
+      // 流正常结束但没 turn.completed/failed（理论不发生）——兜底结束
       events.onEnded({ itemsCount });
     } catch (err) {
       events.onError(err instanceof Error ? err : new Error(String(err)));
