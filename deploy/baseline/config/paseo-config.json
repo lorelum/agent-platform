@@ -9,11 +9,6 @@
   "app": { "baseUrl": "https://app.paseo.sh" },
   "agents": {
     "providers": {
-      "codex-paseo": {
-        "label": "Codex (PVC)",
-        "extends": "codex",
-        "env": { "CODEX_HOME": "/root/.codex/paseo" }
-      },
       "copilot": { "enabled": false },
       "claude": { "enabled": false }
     }
