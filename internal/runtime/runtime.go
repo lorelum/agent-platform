@@ -253,8 +253,11 @@ func (r *Runtime) Ping(ctx context.Context) error {
 func (r *Runtime) Stop() {
 	r.stopOnce.Do(func() {
 		close(r.stopCh)
-		if r.cmd != nil && r.cmd.Process != nil {
-			_ = r.cmd.Process.Kill()
+		r.mu.Lock()
+		cmd := r.cmd
+		r.mu.Unlock()
+		if cmd != nil && cmd.Process != nil {
+			_ = cmd.Process.Kill()
 		}
 	})
 }
