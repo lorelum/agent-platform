@@ -1,7 +1,7 @@
 # ADR 0001: Agent-Platform 从 Bun+TypeScript 迁移 Go
 
 - **Date:** 2026-09-04
-- **Status:** Proposed（对齐中，见 issue #34）
+- **Status:** Superseded by 0002（2026-09-05：全 Go → 混合架构）
 - **Related:** AP-99（技术栈 Go 化与长远架构决策，定稿）
 
 ## Context
