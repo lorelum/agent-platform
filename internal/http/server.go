@@ -14,24 +14,27 @@ import (
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/config"
+	"github.com/lorelum/agent-platform/internal/session"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
 // Server 控制面 HTTP 服务。
 type Server struct {
-	cfg    *config.Config
-	store  *storage.Store
-	logger *slog.Logger
-	mux    *http.ServeMux
+	cfg     *config.Config
+	store   *storage.Store
+	sessMgr *session.Manager
+	logger  *slog.Logger
+	mux     *http.ServeMux
 }
 
 // NewServer 组装 HTTP 服务（路由 + 中间件）。
-func NewServer(cfg *config.Config, store *storage.Store, logger *slog.Logger) *Server {
+func NewServer(cfg *config.Config, store *storage.Store, sessMgr *session.Manager, logger *slog.Logger) *Server {
 	s := &Server{
-		cfg:    cfg,
-		store:  store,
-		logger: logger,
-		mux:    http.NewServeMux(),
+		cfg:     cfg,
+		store:   store,
+		sessMgr: sessMgr,
+		logger:  logger,
+		mux:     http.NewServeMux(),
 	}
 	s.routes()
 	return s
@@ -44,6 +47,7 @@ func (s *Server) routes() {
 
 	// /api 前缀走认证（控制面即远程；token 由 env 注入，见 auth）
 	s.mux.Handle("GET /api/agents", s.requireAuth(http.HandlerFunc(s.handleListAgents)))
+	s.mux.Handle("POST /api/sessions", s.requireAuth(http.HandlerFunc(s.handleStartSession)))
 }
 
 // Handler 暴露给 http.Server / 测试。
@@ -110,6 +114,37 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, agents)
+}
+
+// handleStartSession POST /api/sessions：发起 codex 会话（经 IPC → TS → codex）。
+func (s *Server) handleStartSession(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Agent string `json:"agent"`
+		Cwd   string `json:"cwd,omitempty"`
+		Model string `json:"model,omitempty"`
+		Input string `json:"input"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request: " + err.Error()})
+		return
+	}
+	if req.Agent == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "agent 必填"})
+		return
+	}
+	if s.sessMgr == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session manager 未就绪"})
+		return
+	}
+	sessionID, err := s.sessMgr.Start(r.Context(), session.StartParams{
+		Agent: req.Agent, Cwd: req.Cwd, Model: req.Model, Input: req.Input,
+	})
+	if err != nil {
+		s.logger.Error("start session", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"session_id": sessionID})
 }
 
 func writeJSON(w http.ResponseWriter, code int, v interface{}) {

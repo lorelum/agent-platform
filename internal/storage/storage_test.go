@@ -82,3 +82,51 @@ func TestMigrationIdempotent(t *testing.T) {
 	}
 	s2.Close()
 }
+
+func TestSessionLifecycle(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	// 隐式登记 agent（session 外键依赖）
+	if err := s.EnsureAgent(ctx, "ag-codex", "ag-codex", "codex"); err != nil {
+		t.Fatalf("EnsureAgent: %v", err)
+	}
+
+	// Create → pending
+	if err := s.CreateSession(ctx, &Session{ID: "s1", AgentID: "ag-codex", Status: "pending"}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// SetStatus running
+	if err := s.SetSessionStatus(ctx, "s1", "running"); err != nil {
+		t.Fatalf("SetSessionStatus: %v", err)
+	}
+
+	// SetThread
+	if err := s.SetSessionThread(ctx, "s1", "thread-abc"); err != nil {
+		t.Fatalf("SetSessionThread: %v", err)
+	}
+
+	// 最终 completed
+	if err := s.SetSessionStatus(ctx, "s1", "completed"); err != nil {
+		t.Fatalf("SetSessionStatus completed: %v", err)
+	}
+
+	// List 验证状态流转
+	sessions, err := s.ListSessions(ctx)
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(sessions) != 1 {
+		t.Fatalf("sessions = %d 条, want 1", len(sessions))
+	}
+	got := sessions[0]
+	if got.Status != "completed" || got.ThreadID != "thread-abc" || got.AgentID != "ag-codex" {
+		t.Errorf("session 状态 = %+v, want completed/thread-abc/ag-codex", got)
+	}
+
+	// EnsureAgent 幂等（重复调用不报错）
+	if err := s.EnsureAgent(ctx, "ag-codex", "ag-codex", "codex"); err != nil {
+		t.Errorf("EnsureAgent 幂等失败: %v", err)
+	}
+}

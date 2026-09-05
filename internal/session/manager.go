@@ -1,0 +1,133 @@
+// Package session 会话编排（Go 编排面侧）。
+//
+// ADR 0001：Go session = 调度单元（authoritative 在 Go，SQLite 持久）；
+// TS session = codex thread（内容在 TS）。本包负责：经 runtime 发 session/start、
+// 收 session.* 事件、更新 storage sessions 表状态机。
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/lorelum/agent-platform/internal/runtime"
+	"github.com/lorelum/agent-platform/internal/storage"
+)
+
+// Manager 会话编排：依赖 runtime（TS 子进程）+ storage（状态持久）。
+type Manager struct {
+	rt     *runtime.Runtime
+	store  *storage.Store
+	logger *slog.Logger
+}
+
+// NewManager 创建会话管理器。
+func NewManager(rt *runtime.Runtime, store *storage.Store, logger *slog.Logger) *Manager {
+	return &Manager{rt: rt, store: store, logger: logger}
+}
+
+// StartParams 发起会话的参数（对齐 IPC session/start）。
+type StartParams struct {
+	Agent  string `json:"agent"`
+	Cwd    string `json:"cwd,omitempty"`
+	Model  string `json:"model,omitempty"`
+	Input  string `json:"input"`
+}
+
+// Start 经 IPC 发起 codex 会话；事件异步流回（subscribeEvents 里处理）。
+func (m *Manager) Start(ctx context.Context, p StartParams) (string, error) {
+	sessionID := fmt.Sprintf("sess-%d", time.Now().UnixNano())
+
+	// 隐式登记 agent（起会话时不存在则创建——编排面容忍隐式 agent）
+	if err := m.store.EnsureAgent(ctx, p.Agent, p.Agent, "codex"); err != nil {
+		return "", fmt.Errorf("ensure agent: %w", err)
+	}
+
+	// 落 storage（pending）
+	if err := m.store.CreateSession(ctx, &storage.Session{
+		ID:     sessionID,
+		AgentID: p.Agent,
+		Status: "pending",
+	}); err != nil {
+		return "", fmt.Errorf("create session: %w", err)
+	}
+
+	// 经 IPC 发 session/start（TS 起 codex，事件异步回）
+	_, err := m.rt.Call(ctx, "session/start", map[string]any{
+		"sessionId": sessionID,
+		"cwd":       p.Cwd,
+		"model":     p.Model,
+		"input":     p.Input,
+	})
+	if err != nil {
+		// 发起失败 → 标 failed
+		_ = m.store.SetSessionStatus(ctx, sessionID, "failed")
+		return "", fmt.Errorf("session/start: %w", err)
+	}
+
+	// 标 running（TS 已接受，会话在跑）
+	if err := m.store.SetSessionStatus(ctx, sessionID, "running"); err != nil {
+		m.logger.Warn("set session running", "session", sessionID, "err", err)
+	}
+	return sessionID, nil
+}
+
+// HandleEvent 处理 TS 事件（订阅方回调；更新状态机）。
+func (m *Manager) HandleEvent(evt runtime.Event) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 解析公共字段
+	var p struct {
+		SessionID string `json:"sessionId"`
+		ThreadID  string `json:"threadId"`
+		Status    string `json:"status"`
+		Delta     string `json:"delta"`
+		Error     *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(evt.Params, &p)
+
+	switch evt.Method {
+	case "session.started":
+		// 记 threadId（供 resume）
+		if p.ThreadID != "" && p.SessionID != "" {
+			if err := m.store.SetSessionThread(ctx, p.SessionID, p.ThreadID); err != nil {
+				m.logger.Warn("set thread", "session", p.SessionID, "err", err)
+			}
+		}
+	case "item.delta":
+		// 流增量——P1.5 先落日志（前端流展示是后续功能单元）
+		m.logger.Debug("session delta", "session", p.SessionID, "delta", p.Delta)
+	case "session.ended":
+		if p.SessionID != "" {
+			status := p.Status
+			if status == "" {
+				status = "completed"
+			}
+			if err := m.store.SetSessionStatus(ctx, p.SessionID, status); err != nil {
+				m.logger.Warn("set session ended", "session", p.SessionID, "err", err)
+			}
+		}
+	case "session.error":
+		if p.SessionID != "" {
+			_ = m.store.SetSessionStatus(ctx, p.SessionID, "failed")
+			msg := "unknown"
+			if p.Error != nil {
+				msg = p.Error.Message
+			}
+			m.logger.Error("session error", "session", p.SessionID, "err", msg)
+		}
+	}
+}
+
+// Subscribe 订阅 TS runtime 事件并交给 HandleEvent。
+func (m *Manager) Subscribe() {
+	m.rt.On("session.started", m.HandleEvent)
+	m.rt.On("item.delta", m.HandleEvent)
+	m.rt.On("session.ended", m.HandleEvent)
+	m.rt.On("session.error", m.HandleEvent)
+}
