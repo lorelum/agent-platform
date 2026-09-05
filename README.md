@@ -2,31 +2,55 @@
 
 自托管 Agent 运行平台：在 k3s 集群中以容器运行 codex / pi 等 coding agent，由控制面（control-plane）统一负责生命周期调度、会话交互与任务队列；外部入口经 Cloudflare Tunnel 进入，模型流量经中转站接入。
 
-> 当前状态：仓库骨架 + 可运行基线固化阶段。`deploy/` 是已验证的手工部署基线（见 [deploy/README.md](./deploy/README.md)），控制面实现按模块逐步落地。
+> 当前状态：Go 化框架完成（混合架构：Go 编排面 + TS 会话面，ADR 0001）。仓库为 Go 结构 + agent-runtime（TS 会话面）。`deploy/` 是已验证的部署基线（见 [deploy/README.md](./deploy/README.md)）。
 
 ## 布局
 
 ```
-apps/
-  control-plane/     控制面服务（src/modules/ 八个模块，对齐架构调研编号 ①③-⑨；② 为非控制面组件）
-  web/               Web 控制台（占位）
-packages/
-  api/               HTTP 契约唯一事实源 openapi.yaml；TS 类型由 gen:api 生成提交
-  skillhub/          技能/知识包挂载层（占位）
-deploy/              baseline/（已验证手操基线快照）+ platform/（平台自身部署）
+cmd/
+  control-plane/        Go 编排面主进程入口（HTTP + TS runtime 子进程管理）
+agent-runtime/          TS 会话面（node 子进程：codex app-server 会话 + IPC）
+internal/
+  config/              配置（env 加载，fail-closed）
+  http/                HTTP 层：探针 / 认证 / agents / sessions API（含 steer/interrupt）
+  storage/             SQLite（modernc 纯 Go）+ goose 迁移（控制面元数据）
+  runtime/             TS 子进程管理（spawn/supervisor 崩溃重启/NDJSON IPC）
+  session/             会话编排（session/start/steer/interrupt + 状态机落 storage）
+  taskqueue/           任务队列（接口化 + SQLite 实现）
+  lifecycle/           生命周期编排接口骨架（create/start/stop/recycle）
+  k8s/                 k8s 交互接口骨架（list/watch/apply/delete）
+ipc/                    IPC 契约（Go↔TS NDJSON JSON-RPC schema）
+openapi/               HTTP 契约唯一事实源
+deploy/                baseline/（已验证手操基线）+ platform/（平台自身部署）
+docs/adr/              架构决策记录
 ```
+
+## 架构（ADR 0001 混合架构）
+
+```
+Go control-plane（编排面）：agent 生老病死/调度/状态/API/存储
+   │  NDJSON stdio JSON-RPC（ipc/ 契约）
+   ▼
+TS agent-runtime 子进程（会话面）：codex app-server 会话（steer/interrupt）
+```
+
+- **Go = 编排面**：生命周期/调度/状态（SQLite authoritative）/API/存储
+- **TS = 会话面**：codex 会话（app-server 常驻）+ 未来 MCP
+- 分界 = 任务型 vs 会话型：pi（任务型）归 Go；codex/opencode（会话型）归 TS
+- 密钥边界（AP-11）：模型 key/上游地址走 llm-gateway，仓库零明文密文
 
 ## 命令
 
-- 安装依赖：`bun install`
-- 测试：`bun test`
-- 类型检查：`bun run typecheck`
-- Lint / 格式化：`bun run lint` / `bun run fmt`
-- 契约类型生成：改 `packages/api/openapi.yaml` 后运行 `bun run --filter '@agent-platform/api' gen:api` 并提交生成物（CI 校验漂移）
+- Go 测试：`go test ./...`
+- Go 构建：`go build ./cmd/...`
+- 编排面冒烟：`go run ./cmd/control-plane`（env: CONTROL_PLANE_DB / CONTROL_PLANE_TOKEN）
+- TS 会话面：`cd agent-runtime && npm run typecheck / build`
+- 契约源：`openapi/openapi.yaml`（HTTP）；`ipc/ipc.schema.json`（IPC）
 
 ## 部署
 
-见 [deploy/README.md](./deploy/README.md)。
+- control-plane 镜像：`deploy/platform/Dockerfile.control-plane`（Go + node 双运行时）
+- 基线部署见 [deploy/README.md](./deploy/README.md)
 
 ## 许可
 

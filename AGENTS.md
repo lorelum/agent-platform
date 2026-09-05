@@ -5,38 +5,50 @@
 ## 项目
 
 AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi 等 agent，控制面统一调度）。
-Bun + TypeScript monorepo（`apps/*` + `packages/*`）。
+混合架构（ADR 0001）：**Go 编排面**（cmd/control-plane + internal/）+ **TS 会话面**（agent-runtime，node 子进程）。
 
 ## 布局
 
-- `apps/control-plane` — 控制面服务；`src/modules/` 八个模块对应架构调研编号 ①HTTP ③lifecycle ④interaction(含 codex/pi/opencode 适配器子目录) ⑤task-queue ⑥config ⑦k8s ⑧mcp-host ⑨storage（② 为非控制面组件，不在此列）
-- `apps/web` — Web 控制台（占位）
-- `packages/api` — HTTP 契约唯一事实源 `openapi.yaml`；TS 类型经 `gen:api` 生成并提交，CI 校验漂移
-- `packages/skillhub` — 技能/知识包挂载层（占位）
-- `deploy/baseline/` — 已固化可复现基线（密钥集群侧 bootstrap/版本全 pin/五脚本；B 验证计划的对象，控制面接管 worker 供给后整体退役）
-- `deploy/platform/` — 平台自身的镜像与部署（改基线前先读 deploy/README.md）
+- `cmd/control-plane` — Go 编排面入口（HTTP + TS runtime 子进程管理）
+- `internal/` — Go 编排面模块：config / http / storage(SQLite) / runtime(TS 子进程) / session / taskqueue / lifecycle(接口) / k8s(接口)
+- `agent-runtime/` — TS 会话面（node）：codex app-server 会话 + IPC 边界（独立 npm 包）
+- `ipc/` — IPC 契约（Go↔TS NDJSON JSON-RPC，`ipc.schema.json` 唯一源）
+- `openapi/` — HTTP 契约唯一事实源（`openapi.yaml`）
+- `deploy/baseline/` — 已验证可复现基线（密钥集群侧 bootstrap/版本全 pin；控制面接管 worker 供给后退役）
+- `deploy/platform/` — 平台自身镜像与部署（control-plane Dockerfile）
+- `docs/adr/` — 架构决策记录（Nygard 格式）
 
 ## 命令
 
-- 安装：`bun install`
-- 测试：`bun test`；类型：`bun run typecheck`；Lint：`bun run lint`；格式化：`bun run fmt`
-- 改 `packages/api/openapi.yaml` 后必须重跑 `gen:api` 并提交生成物
+- Go 测试：`go test ./...`；构建：`go build ./cmd/...`；vet：`go vet ./...`
+- 编排面冒烟：`go run ./cmd/control-plane`（env: CONTROL_PLANE_DB / CONTROL_PLANE_TOKEN / CONTROL_PLANE_LOG_LEVEL）
+- TS 会话面：`cd agent-runtime && npm run typecheck` / `npm run build`（dist 产物不入库）
+- 契约：`openapi/openapi.yaml`（HTTP）、`ipc/ipc.schema.json`（IPC）——改动需两侧同步
 
-## 代码规则
+## 代码规则（Go）
 
-- `strict: true`；禁裸 `any`（无法避免时 `// @ts-expect-error: 原因`）
-- typed error，不抛裸字符串；可失败操作显式 signalling，不静默吞错
-- 新代码带测试（`bun:test`，`*.test.ts` 与源码同目录）；单元测试 mock 文件系统与网络
-- 修 bug 先写复现测试（先失败后通过）
+- typed error：`fmt.Errorf` + `%w` wrap，不抛裸字符串；可失败操作显式 signalling，不静默吞错
+- fail-closed：配置非法/依赖缺失启动即报错，不降级静默
+- 新代码带测试（`*_test.go` 同目录）；修 bug 先写复现测试（先失败后通过）
+- SQL 全参数化（无拼接注入）；外部调用带超时与重试上限
+- 密钥不入库（见红线）：token/key 走 env/Secret，日志不打
+
+## 代码规则（agent-runtime TS）
+
+- `strict: true`；不靠 `as` 逃逸类型（用窄化/判别联合）
+- NDJSON IPC 纪律：**任何 console.log 污染 stdout（破坏 IPC）——日志走 stderr**
+- 代码风格随 TS 生态惯例
 
 ## Git
 
-- 不直接提交 `main`；一律 PR；一个 issue 一个 PR
-- Conventional Commits（`feat(control-plane): ...` / `fix(deploy): ...` / `docs: ...`）；PR 链接 issue
-- 行为变更（API 契约、部署形态）先开 issue 对齐再实现
+- 不直接提交 `main`；一律 PR；一个 issue 一个 PR（功能单元粒度，不按阶段拆）
+- Conventional Commits（`feat: ...` / `fix: ...` / `chore: ...` / `docs(adr): ...`）；PR 链接 issue
+- 行为变更（API 契约/部署形态/架构）先 issue 对齐再实现
 
 ## 红线
 
-- **密钥仅存集群 Secret**（密钥出库 #22）：真实密钥由 `deploy/baseline/scripts/bootstrap-secrets.sh` 在集群侧创建、以 live patch 轮换（零 PR）；仓库只留 `*.example` 占位模板，任何明文或密文 Secret 不入库（sops 密文入库的 v1 形态已退役，age 仅用于离线加密备份）。`deploy/baseline/` 下的 `manifests/secrets.yaml`、`users.txt`、`happy-src/` 仍被 .gitignore 拦截兜底
-- 不跑任何 publish 类命令（发版走 CI）
-- `deploy/` 的既有 manifests 是已验证基线，改动需在 B 验证计划内回归
+- **密钥仅存集群 Secret**：模型 key/中转站 key/token 值不入代码/测试/文档/manifests/日志；仓库只留占位模板（`*.example`）；轮换 = 集群侧 live patch（零 PR）。引用（`$ENV_VAR`）与值区分
+- 不跑任何 publish 类命令（发版走 CI）；不手动 docker push 公共 registry
+- `deploy/baseline/` 既有 manifests 是已验证基线，改动需回归安排；不"顺手"改
+- 生成物禁手改：agent-runtime/dist 不入库（.gitignore）；openapi 生成物 CI gen+diff
+- 不提交与 issue 无关文件（临时脚本/.bak/构建产物）
