@@ -48,6 +48,8 @@ func (s *Server) routes() {
 	// /api 前缀走认证（控制面即远程；token 由 env 注入，见 auth）
 	s.mux.Handle("GET /api/agents", s.requireAuth(http.HandlerFunc(s.handleListAgents)))
 	s.mux.Handle("POST /api/sessions", s.requireAuth(http.HandlerFunc(s.handleStartSession)))
+	s.mux.Handle("POST /api/sessions/{id}/steer", s.requireAuth(http.HandlerFunc(s.handleSteerSession)))
+	s.mux.Handle("POST /api/sessions/{id}/interrupt", s.requireAuth(http.HandlerFunc(s.handleInterruptSession)))
 }
 
 // Handler 暴露给 http.Server / 测试。
@@ -145,6 +147,47 @@ func (s *Server) handleStartSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"session_id": sessionID})
+}
+
+// handleSteerSession POST /api/sessions/{id}/steer：中途插话。
+func (s *Server) handleSteerSession(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("id")
+	var req struct {
+		Input string `json:"input"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request: " + err.Error()})
+		return
+	}
+	if req.Input == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "input 必填"})
+		return
+	}
+	if s.sessMgr == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session manager 未就绪"})
+		return
+	}
+	if err := s.sessMgr.Steer(r.Context(), sessionID, req.Input); err != nil {
+		s.logger.Error("steer session", "session", sessionID, "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "steered"})
+}
+
+// handleInterruptSession POST /api/sessions/{id}/interrupt：打断当前 turn。
+func (s *Server) handleInterruptSession(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("id")
+	if s.sessMgr == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session manager 未就绪"})
+		return
+	}
+	if err := s.sessMgr.Interrupt(r.Context(), sessionID); err != nil {
+		s.logger.Error("interrupt session", "session", sessionID, "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "interrupted"})
 }
 
 func writeJSON(w http.ResponseWriter, code int, v interface{}) {

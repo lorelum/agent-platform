@@ -1,14 +1,15 @@
 /**
- * codex 会话适配（TS 会话面，@openai/codex-sdk 官方）
+ * codex 会话管理器（app-server 常驻版，替代 codex-sdk 串行版——#43）
  *
- * 一个 CodexSession = 一个 codex thread。runStreamed 的事件（item 增量/
- * turn 完成）由调用方转成 IPC 事件流回 Go（ipc/ipc.schema.json 契约）。
+ * 一个 AppServerClient（常驻 codex app-server）服务多个 thread 会话。
+ * 每个会话 = 一个 thread：thread/start → turn/start → 事件流（item 增量/
+ * turn 完成）→ steer/interrupt 会话控制。
  *
- * 模型配置（D14 零密钥）：codex CLI 读 ~/.codex/config.toml（base_url 走
- * llm-gateway 无 key）——本模块不持任何上游密钥。
+ * 模型配置（D14 零密钥）：codex app-server 读 ~/.codex/config.toml
+ * （base_url 走 llm-gateway 无 key）——本模块不持任何上游密钥。
  */
 
-import { Codex } from '@openai/codex-sdk';
+import { AppServerClient } from './appserver.js';
 
 export type SessionStartParams = {
   cwd?: string;
@@ -19,62 +20,81 @@ export type SessionStartParams = {
 export type SessionEvents = {
   onStarted: (threadId: string) => void;
   onDelta: (delta: string) => void;
-  onEnded: (info: { usage?: unknown; itemsCount?: number }) => void;
+  onEnded: (info: { usage?: unknown }) => void;
   onError: (err: Error) => void;
 };
 
-/** 单个 codex 会话（一个 thread）的封装。 */
+/** 一个 codex 会话（一个 thread）。 */
 export class CodexSession {
-  private codex: Codex;
+  private client: AppServerClient;
   private threadId: string | null = null;
+  private turnId: string | null = null;
+  private turnActive = false;
 
-  constructor() {
-    this.codex = new Codex();
+  constructor(client: AppServerClient) {
+    this.client = client;
   }
 
-  /** 起一个新 thread 并跑一轮（runStreamed 转发事件）。 */
+  /** 起 thread + 跑一轮（事件流经 client 通知回调转发）。 */
   async start(params: SessionStartParams, events: SessionEvents): Promise<void> {
     try {
-      const thread = this.codex.startThread({
+      // thread/start
+      const threadId = await this.client.startThread({
+        cwd: params.cwd,
         model: params.model,
-        workingDirectory: params.cwd,
-        // cwd 可能是任意目录（非 git repo）——跳过信任检查（用户经控制面显式发起）
-        skipGitRepoCheck: true,
       });
-      this.threadId = thread.id ?? null;
-      if (this.threadId) events.onStarted(this.threadId);
+      this.threadId = threadId;
+      events.onStarted(threadId);
 
-      const { events: stream } = await thread.runStreamed(params.input ?? 'hi');
-      let itemsCount = 0;
-      for await (const evt of stream) {
-        switch (evt.type) {
-          case 'turn.completed': {
-            events.onEnded({ usage: evt.usage, itemsCount });
-            return;
-          }
-          case 'turn.failed': {
-            events.onError(
-              new Error(evt.error?.message ?? 'codex turn failed'),
-            );
-            return;
-          }
-          case 'item.completed': {
-            // 一条 item 完成 → 取文本增量发 delta（agent_message/reasoning）
-            const item = evt.item;
-            if (item?.type === 'agent_message' && item.text) {
-              itemsCount++;
-              events.onDelta(item.text);
-            } else if (item?.type === 'reasoning' && item.text) {
-              events.onDelta(item.text);
-            }
-          }
-        }
-      }
-      // 流正常结束但没 turn.completed/failed（理论不发生）——兜底结束
-      events.onEnded({ itemsCount });
+      // 订阅本 thread 的事件（流式增量 / turn 完成）
+      // 增量正源 = item/agentMessage/delta（{threadId,itemId,delta} 纯文本增量）
+      this.client.onNotification('item/agentMessage/delta', (p) => {
+        const evt = p as { threadId: string; delta?: string };
+        if (evt.threadId !== threadId) return;
+        if (evt.delta) events.onDelta(evt.delta);
+      });
+      // turn/started：记 turnId（interrupt 需要）
+      this.client.onNotification('turn/started', (p) => {
+        const evt = p as { threadId: string; turn?: { id: string } };
+        if (evt.threadId !== threadId) return;
+        if (evt.turn?.id) this.turnId = evt.turn.id;
+      });
+      this.client.onNotification('turn/completed', (p) => {
+        const evt = p as { threadId: string; usage?: unknown };
+        if (evt.threadId !== threadId) return;
+        this.turnActive = false;
+        this.turnId = null;
+        events.onEnded({ usage: evt.usage });
+      });
+      this.client.onNotification('turn/failed', (p) => {
+        const evt = p as { threadId: string; error?: { message?: string } };
+        if (evt.threadId !== threadId) return;
+        this.turnActive = false;
+        this.turnId = null;
+        events.onError(new Error(evt.error?.message ?? 'turn failed'));
+      });
+
+      // turn/start（发消息，事件异步流回）
+      this.turnActive = true;
+      const input = params.input ? [{ type: 'text', text: params.input }] : [];
+      await this.client.startTurn(threadId, input);
     } catch (err) {
       events.onError(err instanceof Error ? err : new Error(String(err)));
     }
+  }
+
+  /** steer：中途插话（当前 turn 进行中）。 */
+  async steer(input: string): Promise<void> {
+    if (!this.threadId) throw new Error('会话未启动');
+    if (!this.turnActive) throw new Error('当前无进行中 turn，无法 steer');
+    await this.client.steer(this.threadId, [{ type: 'text', text: input }]);
+  }
+
+  /** interrupt：打断当前 turn。 */
+  async interrupt(): Promise<void> {
+    if (!this.threadId) throw new Error('会话未启动');
+    if (!this.turnActive || !this.turnId) throw new Error('当前无进行中 turn，无法 interrupt');
+    await this.client.interrupt(this.threadId, this.turnId);
   }
 
   getThreadId(): string | null {

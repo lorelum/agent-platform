@@ -100,15 +100,12 @@ func TestUnknownMethod(t *testing.T) {
 	rt := startTestRuntime(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	res, err := rt.Call(ctx, "no/such/method", map[string]any{})
-	if err != nil {
-		t.Fatalf("Call: %v", err)
+	_, err := rt.Call(ctx, "no/such/method", map[string]any{})
+	// 未知方法 → TS 回 error 响应 → Call 应传播 error（不再静默空 result）
+	if err == nil {
+		t.Fatal("未知方法应返回 error（rpc error 传播），却成功了")
 	}
-	// 未知方法应返回 error 结构（非 result）——当前实现 error 走响应 error 字段，
-	// 简版客户端只取 result；此处验证不 panic + 有返回即可（P1.5 骨架）
-	if res == nil {
-		t.Log("未知方法返回空 result（error 走响应 error 字段，P1.5 骨架可接受）")
-	}
+	t.Logf("未知方法正确报错: %v", err)
 }
 
 func TestAutorestart(t *testing.T) {
