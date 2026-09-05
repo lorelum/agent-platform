@@ -86,8 +86,9 @@ vi config/codex-config.toml && ./scripts/apply.sh infra   # ConfigMap 更新，~
 | 项 | 值 | 出处 |
 | --- | --- | --- |
 | node 基础镜像 | `node:20-slim@sha256:2cf067…`（worker/runner）、`node:20@sha256:8f693…`（builder） | Docker Hub registry 解析 |
-| codex CLI（上游版本） | `@openai/codex@0.147.0` | VPS 运行版本采集（= AP-03 实测版本）；真源 `worker-package.json` |
+| codex CLI（上游版本） | `@openai/codex@0.153.4`（v1.3 起；0.147 为 v1.1 及以前） | VPS 运行版本采集（= AP-03 实测版本）；真源 `worker-package.json`；paseo 0.7.2 兼容线 spike 验证 |
 | happy CLI（上游版本） | `happy@1.2.0` | VPS 运行版本采集；真源 `worker-package.json` |
+| paseo CLI（v1.3 新增） | `@getpaseo/cli@0.7.2` | paseo daemon 接入 worker（#33，方案 A）；真源 `worker-package.json` |
 | codex/happy 传递依赖 | `worker-package-lock.json` 全图锁定（含 integrity） | `npm install --package-lock-only` 生成；镜像内 `npm ci` 精确安装 |
 | 封装版本（本仓镜像） | git tag（如 `baseline-v1.0`），CI 双打 `main` + `sha-<short>` | 发布流见 ci.yml（retag 复用 main 产物） |
 | happy-server 源码 | `slopus/happy@eb980a5c`（08A 构建时点 main，按部署时间反推重构） | git rev-list --before 反推；本地+CI 构建验证 |
