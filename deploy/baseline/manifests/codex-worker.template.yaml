@@ -147,9 +147,12 @@ spec:
   ports:
   # 4500: codex app-server ws（平台/电脑直连）；6767: paseo daemon（手机，隧道反代）
   # 均为 ClusterIP，公网入口只走 Tunnel（AP-06）
-  - port: 4500
+  # 多端口 Service 必须命名端口（k8s 校验 spec.ports[].name Required）
+  - name: ws
+    port: 4500
     targetPort: 4500
-  - port: 6767
+  - name: paseo
+    port: 6767
     targetPort: 6767
   type: ClusterIP
 ---
