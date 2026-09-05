@@ -43,7 +43,7 @@ spec:
         args:
         - |
           set -e
-          mkdir -p /root/.codex
+          mkdir -p /root/.codex /root/.paseo
           # 状态在 PVC；config.toml 始终读 ConfigMap 最新内容（热读路径）
           ln -sf /etc/codex-config/config.toml /root/.codex/config.toml
           # ws 鉴权 token：Secret env → 临时文件（不落 PVC/镜像）；缺失即启动失败
@@ -70,6 +70,13 @@ spec:
               key: codex-ws-token
         - name: HAPPY_SERVER_URL
           value: http://happy-server:3005
+        # paseo daemon 访问密码（#32）：绑网络须设密码（security 文档）；
+        # 明文只在容器 env，经 Secret 注入，不落镜像/PVC
+        - name: PASEO_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: happy-secrets
+              key: paseo-password
         ports:
         - containerPort: 4500
         # 探针用 /healthz 而非 tcpSocket：B1 实测 tcpSocket 对"进程 FATAL 但
@@ -94,6 +101,8 @@ spec:
           mountPath: /root/.happy
         - name: codex-home
           mountPath: /root/.codex
+        - name: paseo-home
+          mountPath: /root/.paseo
         - name: codex-config
           mountPath: /etc/codex-config
           readOnly: true
@@ -114,6 +123,9 @@ spec:
       - name: codex-home
         persistentVolumeClaim:
           claimName: codex-worker-1-codex
+      - name: paseo-home
+        persistentVolumeClaim:
+          claimName: codex-worker-1-paseo
       - name: codex-config
         configMap:
           name: codex-config
@@ -157,6 +169,16 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: codex-worker-1-codex
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: codex-worker-1-paseo
 spec:
   accessModes: ["ReadWriteOnce"]
   resources:
