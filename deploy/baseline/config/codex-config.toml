@@ -5,8 +5,15 @@
 # PR②（#22）：provider 切 llm-gateway——pod 内零真实密钥（无 env_key），
 #             Authorization 由网关注入（Bearer 覆盖）；上游地址/key 在
 #             llm-gateway-secrets（集群直管，live patch 轮换）
+# 模型目录（2026-09-06）：model-catalog.json（同 ConfigMap）经 model_catalog_json
+# 指向——codex 本地模型表不认识网关自定义模型（deepseek/GLM），fallback 272k 偏小
+# 且无思考档位。catalog 提供 context_window/max_context_window/supported_reasoning_levels，
+# 按需改 catalog 的 context_window 即调窗口（40k~1M；手机显示 = 值×95%）。
+# 注意：catalog 的 apply_patch 必须 null（freeform 触发 new-api 非 function 工具 400，
+# #5938 同族）；web_search_tool_type 用 text（config web_search=disabled 兜底）。
 model = "deepseek/deepseek-v4-flash"
 model_provider = "gateway"
+model_catalog_json = "/etc/codex-config/model-catalog.json"
 # 08A 手操期以 CLI flag --effort high 传入；固化后走配置（并随 B4 热读生效）
 model_reasoning_effort = "high"
 # —— 临时补丁（chat 上游转换的工具面硬边界，2026-09 rc.30 实测）——
