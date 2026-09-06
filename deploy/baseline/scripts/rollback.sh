@@ -47,7 +47,8 @@ apply_without_secrets() {
     fi
   fi
 
-  for f in happy-server cloudflared; do
+  # happy-server 已退役（#56，manifest 删除）；隧道客户端保留
+  for f in cloudflared; do
     [ -f "${MANIFESTS}/${f}.yaml" ] && "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/${f}.yaml"
   done
   # shellcheck disable=SC2044

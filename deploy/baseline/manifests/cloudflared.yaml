@@ -1,7 +1,8 @@
 # ============================================================
-# cloudflared —— Cloudflare Tunnel 客户端
-# 把 https://happy.yourdomain.com 反向代理到 happy-server:3005
-# token 来自 secrets.yaml (tunnel-token)
+# cloudflared —— Cloudflare Tunnel 客户端（remotely-managed tunnel）
+# 公网路由在 CF Zero Trust 面板配置（happy 退役 #56 后：paseo-1.lorelum.com
+# → codex-worker-1:6767 等 paseo 子域；happy 子域已删）
+# token 来自 happy-secrets（worker 共享 secrets 名保留）的 tunnel-token
 # ============================================================
 apiVersion: apps/v1
 kind: Deployment
