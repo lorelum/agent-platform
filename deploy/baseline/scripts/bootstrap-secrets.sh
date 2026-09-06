@@ -15,11 +15,12 @@ NS="${NS:-agents}"
 KUBECTL="${KUBECTL:-kubectl}"
 FIX="${1:-}"
 
-# 对象 → 必需键（与 *.example 模板同步维护；PR② 起 happy-secrets 不再含 openai-api-key——密钥唯一真源在 llm-gateway-secrets）
-REQUIRED_happy="master-secret tunnel-token codex-ws-token paseo-password"
+# 对象 → 必需键（与 *.example 模板同步维护；happy 退役 #56：master-secret 移除，
+# 对象名 happy-secrets 保留——现为 worker 共享 secrets：tunnel-token/codex-ws-token/paseo-password）
+REQUIRED_happy="tunnel-token codex-ws-token paseo-password"
 REQUIRED_llm="upstream-base-url upstream-api-key"
 # 敏感键（read -s 不回显）；upstream-base-url 非密钥，可见输入且带默认值
-SENSITIVE="master-secret tunnel-token codex-ws-token paseo-password upstream-api-key"
+SENSITIVE="tunnel-token codex-ws-token paseo-password upstream-api-key"
 
 node_ip() {
   "${KUBECTL}" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null || true

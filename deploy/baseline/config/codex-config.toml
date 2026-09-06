@@ -39,10 +39,10 @@ multi_agent = false
 # config.toml 经 ConfigMap 只读挂载（V1-b 热读），codex 运行期无法写回 trust
 # （config/batchWrite → 只读 fs 失败）。首启目录询问因此无解，改为预置
 # trusted：codex 读 projects.<path>.trust_level 标记即不再弹询问/写回。
-# 覆盖主 codex（happy/app-server 的 symlink config）实际会话目录：
+# 覆盖主 codex（codex-app-server/paseo 的 symlink config）实际会话目录：
 #   / = 兜底（git repo root 判定等）；/workspace = PVC 共享工作目录
-# 注意：trust 精确路径匹配不继承父目录；paseo 手机通道已切 codex-paseo
-# provider（可写 CODEX_HOME，见 config/paseo-config.json），不受此限制。
+# 注意：trust 精确路径匹配不继承父目录；paseo agent 通道（app-server 协议驱动）
+# 不经 CLI trust 询问，预置段主要覆盖 CLI/terminal 直跑场景。
 [projects."/"]
 trust_level = "trusted"
 [projects."/workspace"]

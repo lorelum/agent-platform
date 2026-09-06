@@ -1,19 +1,16 @@
-# Happy Coder + Codex 基线（k3s 可复现部署）
+# Codex Worker + Paseo 基线（k3s 可复现部署）
 
 > 已验证并固化的部署基线：控制面接管 worker 供给之前，本目录是集群状态的唯一事实源（AP-08）。
 > 改动需走 PR 并在 B 验证计划内回归。
+> happy 已退役（#56，2026-09-07）；手机通道 = paseo。
 
 ## 架构
 
 ```text
-手机 Happy App ──► Cloudflare Tunnel ──► happy-server:3005(中继/同步)
-                                            │ WebSocket(E2E加密)
-                                            └──► codex-worker-{N}
 手机 Paseo App ──► Cloudflare Tunnel ──► codex-worker-{N}:6767（每 worker 子域）
-                                                   │ supervisord 三实例（AP-03 T4 + #32）:
-                                                   │   A: happy codex（自管 stdio app-server）
-                                                   │   B: codex app-server --listen ws://0.0.0.0:4500
-                                                   │   C: paseo daemon（--listen 0.0.0.0:6767，#32）
+                                                   │ supervisord 双实例（happy 退役 #56）:
+                                                   │   A: codex app-server --listen ws://0.0.0.0:4500
+                                                   │   B: paseo daemon（--listen 0.0.0.0:6767，#32）
                                                    └──► llm-gateway:8080（白名单/SSE 透传/Bearer 注入）
                                                             └──► new-api 中转站 /v1/responses ──► 上游模型
 ```
@@ -24,10 +21,9 @@
 
 ## 关键事实（已从源码核实）
 
-- happy 是 codex 的 CLI 包装器，happy codex 把会话加密同步到 happy-server
-- codex 的 `--listen` 单传输绑定：手机 happy 通道（happy 自管 stdio 实例）、平台通道（ws 4500 实例）与 paseo 通道（paseo daemon spawn 的 stdio 实例）必须各自独立进程，supervisord 各自独立重启（B1）
+- codex 的 `--listen` 单传输绑定：平台通道（ws 4500 实例）与 paseo 通道（paseo daemon spawn 的 stdio 实例）必须各自独立进程，supervisord 各自独立重启（B1）
 - codex CLI 的 wire_api 只支持 responses；new-api 收到 /v1/responses 后自动转上游 chat.completions，codex 直连即可，无需 codex login / cc-switch 本地路由
-- 三实例共享 `/root/.codex`（凭证 + rollout 会话，PVC）与 `/workspace`（PVC）；paseo 状态在 `/root/.paseo`（独立 PVC，spawn 的 codex 会话独立于 happy/app-server）
+- 两实例共享 `/root/.codex`（凭证 + rollout 会话，PVC）与 `/workspace`（PVC）；paseo 状态在 `/root/.paseo`（独立 PVC，spawn 的 codex 会话独立于 app-server）
 - paseo daemon 绑 `0.0.0.0:6767`（pod 内），经 worker Service ClusterIP 供独立 cloudflared pod 隧道反代（#32 方案 A：每 worker 子域）；鉴权 PASEO_PASSWORD 由 Secret 注入，`/api/health` 免鉴权供探针
 
 ## 目录结构
@@ -35,20 +31,18 @@
 | 文件/目录 | 说明 |
 | --- | --- |
 | `Dockerfile.codex-worker` | node:20-slim digest pin + supervisord + bubblewrap；依赖经 worker-package*.json lockfile 全图安装 |
-| `worker-package.json` / `worker-package-lock.json` | codex/happy 依赖图真源（npm ci 精确安装；版本变更改 package 后重新生成 lock） |
-| `Dockerfile.happy-server` | 从 happy 源码（固定 commit）构建，基础镜像 digest pin |
+| `worker-package.json` / `worker-package-lock.json` | codex/paseo 依赖图真源（npm ci 精确安装；版本变更改 package 后重新生成 lock） |
 | `Dockerfile.llm-gateway` / `nginx.conf.template` | LLM 薄代理镜像 + envsubst 启动时烘焙的 nginx 模板（AP-11 §6.1） |
-| `supervisord.conf` | 三实例进程拓扑定义（happy-codex / codex-app-server / paseo-daemon） |
+| `supervisord.conf` | 双实例进程拓扑定义（codex-app-server / paseo-daemon） |
 | `config/codex-config.toml` | codex 配置单一事实源（apply 时生成 ConfigMap；含 model_catalog_json/trust 预置段） |
 | `config/model-catalog.json` | codex 模型目录（网关自定义模型窗口/思考档位；cc-switch 同款格式） |
 | `config/paseo-config.json` | paseo daemon 配置模板（apply 时进 ConfigMap；worker 首启写入 /root/.paseo/config.json） |
 | `manifests/namespace.yaml` | namespace `agents` |
 | `manifests/llm-gateway.yaml` | 网关 Deployment+Service 8080+egress NetworkPolicy（`__NODE_IP__` 由 apply.sh 渲染） |
 | `manifests/llm-gateway-secrets.yaml.example` | 网关上游配置模板（真实对象集群侧 bootstrap，仓库零密钥） |
-| `manifests/secrets.yaml.example` | happy-secrets 模板（真实对象集群侧 bootstrap，仓库零密钥） |
-| `manifests/happy-server.yaml` | Deployment+Service(ClusterIP)+PVC+probes（NodePort 已移除） |
+| `manifests/secrets.yaml.example` | happy-secrets 模板（worker 共享密钥；对象名历史遗留，happy 已退役 #56） |
 | `manifests/cloudflared.yaml` | 隧道客户端（镜像版本 pin） |
-| `manifests/codex-worker.template.yaml` | 单 worker 模板（Deployment+Service 4500/6767+PVC×4+probes） |
+| `manifests/codex-worker.template.yaml` | 单 worker 模板（Deployment+Service 4500/6767+PVC×3+probes） |
 | `manifests/codex-worker-*.yaml` | gen-workers.sh 生成物（提交仓库） |
 | `users.txt.example` | 用户名清单模板（真实 users.txt 不入库） |
 | `scripts/gen-workers.sh` | `./gen-workers.sh N [names...]` 渲染 worker manifests |
@@ -92,24 +86,20 @@ vi config/codex-config.toml && ./scripts/apply.sh infra   # ConfigMap 更新，~
 | --- | --- | --- |
 | node 基础镜像 | `node:20-slim@sha256:2cf067…`（worker/runner）、`node:20@sha256:8f693…`（builder） | Docker Hub registry 解析 |
 | codex CLI（上游版本） | `@openai/codex@0.153.4`（v1.3 起；0.147 为 v1.1 及以前） | VPS 运行版本采集（= AP-03 实测版本）；真源 `worker-package.json`；paseo 0.7.2 兼容线 spike 验证 |
-| happy CLI（上游版本） | `happy@1.2.0` | VPS 运行版本采集；真源 `worker-package.json` |
 | paseo CLI（v1.3 新增） | `@getpaseo/cli@0.7.2` | paseo daemon 接入 worker（#33，方案 A）；真源 `worker-package.json` |
-| codex/happy 传递依赖 | `worker-package-lock.json` 全图锁定（含 integrity） | `npm install --package-lock-only` 生成；镜像内 `npm ci` 精确安装 |
+| codex/paseo 传递依赖 | `worker-package-lock.json` 全图锁定（含 integrity） | `npm install --package-lock-only` 生成；镜像内 `npm ci` 精确安装 |
 | 封装版本（本仓镜像） | git tag（如 `baseline-v1.0`），CI 双打 `main` + `sha-<short>` | 发布流见 ci.yml（retag 复用 main 产物） |
-| happy-server 源码 | `slopus/happy@eb980a5c`（08A 构建时点 main，按部署时间反推重构） | git rev-list --before 反推；本地+CI 构建验证 |
 | cloudflared | `@sha256:0aa26e28…`（= pin 时 VPS 运行的 latest，无漂移） | VPS digest 采集 + registry 交叉验证 |
 | nginx 基础镜像（llm-gateway） | `nginx:alpine@sha256:1f25fedd…` | Docker Hub registry 解析（模板经 envsubst 烘焙，无构建期参数） |
 
 ## 关键注意
 
-- master-secret 丢了 = 所有配对失效。备份好（B9 演练流程；密钥出库后 Secret 对象纳入离线加密备份，age 用于此）。
-- codex app-server 非回环 ws 监听强制鉴权（0.147.0 实测）：token 在 happy-secrets 的 `codex-ws-token`，容器启动经 env 写 `/run/codex-ws-token`；平台期控制面复用同值连 ws。
+- codex app-server 非回环 ws 监听强制鉴权（0.147.0 实测）：token 在 happy-secrets（worker 共享 secrets，名历史遗留）的 `codex-ws-token`，容器启动经 env 写 `/run/codex-ws-token`；平台期控制面复用同值连 ws。
 - codex 沙箱（bwrap）在容器内可用需要 `seccompProfile` + `appArmorProfile` 双 Unconfined（B3.5 实测三轮定位）；容器保持非特权，内层沙箱承担模型命令执行隔离。`codex exec` 默认 read-only 沙箱，写操作需显式 `--sandbox workspace-write`。
-- 每个 worker 独立 PVC ×4：/workspace、/root/.happy（配对私钥）、/root/.codex（凭证+会话）、/root/.paseo（paseo daemon 状态/配对）。**PVC 别删、回滚永不触碰**。
+- 每个 worker 独立 PVC ×3：/workspace、/root/.codex（凭证+会话）、/root/.paseo（paseo daemon 状态/配对）。**PVC 别删、回滚永不触碰**。（/root/.happy PVC 随 happy 退役 #56 清理）
 - 共享一个中转站 key：全部会话共享配额/计费。网关化后（PR② 起）key 仅网关 pod 持有，上游换血对 worker 透明。
 - 密钥出库（#22 / AP-11 §6.7）：真实密钥仅存集群 Secret（bootstrap 创建），仓库只留 `*.example`；轮换 = live patch 零 PR。回滚到出库前 tag（≤v1.1）后，旧密文 key 可能已轮换作废——需要密钥操作时用 `bootstrap-secrets.sh` / `kubectl patch` 恢复，勿重放旧密文。
 - 模型通道：用中转站 OpenAI 协议通道的模型；Anthropic 通道无法接 codex（responses→messages 转换不支持）。
-- happy-server 单副本，状态在 PVC；高可用留待平台期。
 - ws 4500 与 paseo 6767 仅集群内 Service，公网入口一律走 Tunnel（AP-06 原则）。
 - paseo 手机通道的 **agent 会话**（draft → provider 选 codex）经 `codex app-server` 协议驱动——不弹 CLI trust 询问、不写回 config.toml（未预置 trust 的新目录实测可建 agent），故无需独立 CODEX_HOME/自定义 provider（codex-paseo 曾验证后判定冗余移除）。**terminal 会话**（跑 `codex` CLI TUI）才会弹 trust 询问并撞只读 config——已弃用，手机走 agent 会话。主 codex 的 trust 预置段（`projects."/"` + `projects."/workspace"`，精确匹配不继承父目录）为 CLI/terminal 兜底保留。
 - 模型名注意：llm-gateway 转发的模型带 provider 前缀（`deepseek/deepseek-v4-flash`，非 `deepseek-v4-flash`）；paseo 建 agent 须显式指定模型（CLI `--model` 或 app 选自定义模型——paseo 默认 gpt-6-astra 网关无此 channel）。codex `model_reasoning_effort` 由 paseo 经 `config/read` 读 config.toml 后随 thread 传递（模型不支持则忽略）。

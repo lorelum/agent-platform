@@ -1,13 +1,12 @@
 # ============================================================
 # codex-worker 模板 —— gen-workers.sh 渲染（占位符 codex-worker-1）
-# 三实例 supervisord（AP-03 T4 + paseo #32）：happy codex + codex app-server(ws 4500)
-#   + paseo daemon(6767)
-# 状态：/root/.codex、/root/.happy、/root/.paseo、/workspace 走 PVC（B2/V3 数据保留）
+# 双实例 supervisord（happy 退役 #56）：codex app-server(ws 4500) + paseo daemon(6767)
+# 状态：/root/.codex、/root/.paseo、/workspace 走 PVC（B2/V3 数据保留）
 # 配置：ConfigMap 目录挂载 /etc/codex-config + 启动 symlink（AP-04 V1-b 热读）
 # ws 4500 与 paseo 6767 仅集群内 Service（AP-06 仅 Tunnel 原则）：
 #   cloudflared 独立 pod → Service codex-worker-1:6767 反代（paseo 手机隧道，见 #32）
-# ws 鉴权：0.147.0 非回环监听强制 --ws-auth；token 在 happy-secrets 的
-# codex-ws-token，经 env 写 /run/codex-ws-token（临时文件，不落 PVC/镜像）
+# ws 鉴权：0.147.0 非回环监听强制 --ws-auth；token 在 happy-secrets（worker
+# 共享 secrets，名保留）的 codex-ws-token，经 env 写 /run/codex-ws-token
 # paseo 鉴权：PASEO_PASSWORD（happy-secrets），daemon 绑 0.0.0.0 供 Service 路由
 # ============================================================
 apiVersion: apps/v1
@@ -52,18 +51,6 @@ spec:
           # ws 鉴权 token：Secret env → 临时文件（不落 PVC/镜像）；缺失即启动失败
           printf '%s' "${CODEX_WS_TOKEN:?happy-secrets missing codex-ws-token}" > /run/codex-ws-token
           chmod 600 /run/codex-ws-token
-          # —— 临时补丁：禁用 happy MCP 桥接（#30）——
-          # happy 经 happyMcpStdioBridge 向 codex 注入 namespace 工具 mcp__happy，
-          # new-api 转换器对非 function 工具透传 → chat 上游整请求 400
-          # （QuantumNous/new-api#5938）。工具面实测仅 change_title 一项，缺失痛感有限；
-          # codex 侧 MCP 启动失败为已处理降级（happy 源码注释明示），happy 主链路不受影响。
-          # 幂等：改名后 [ -f ] 不再命中；镜像升级换新文件后自动重禁用。
-          # 撤销条件：#5938 修复上线（或 provider 换回 responses 原生上游）后删除本段。
-          BRIDGE="/opt/worker-deps/node_modules/happy/dist/codex/happyMcpStdioBridge.mjs"
-          if [ -f "$BRIDGE" ]; then
-            mv "$BRIDGE" "${BRIDGE}.disabled"
-            echo "[startup] happy MCP bridge disabled (new-api#5938 workaround, see #30)"
-          fi
           # —— paseo daemon 配置初始化（手机通道，#32）——
           # config.json 首启从 ConfigMap 模板写入 /root/.paseo（PVC 持久；
           # 已存在则保留运行期修改如配对/密码，不覆盖）。模板只做保守配置：
@@ -82,8 +69,6 @@ spec:
             secretKeyRef:
               name: happy-secrets
               key: codex-ws-token
-        - name: HAPPY_SERVER_URL
-          value: http://happy-server:3005
         # paseo daemon 访问密码（#32）：绑网络须设密码（security 文档）；
         # 明文只在容器 env，经 Secret 注入，不落镜像/PVC
         - name: PASEO_PASSWORD
@@ -112,8 +97,6 @@ spec:
         volumeMounts:
         - name: workspace
           mountPath: /workspace
-        - name: happy-home
-          mountPath: /root/.happy
         - name: codex-home
           mountPath: /root/.codex
         - name: paseo-home
@@ -132,9 +115,6 @@ spec:
       - name: workspace
         persistentVolumeClaim:
           claimName: codex-worker-1-workspace
-      - name: happy-home
-        persistentVolumeClaim:
-          claimName: codex-worker-1-happy
       - name: codex-home
         persistentVolumeClaim:
           claimName: codex-worker-1-codex
@@ -176,16 +156,6 @@ spec:
   resources:
     requests:
       storage: 20Gi
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: codex-worker-1-happy
-spec:
-  accessModes: ["ReadWriteOnce"]
-  resources:
-    requests:
-      storage: 1Gi
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim

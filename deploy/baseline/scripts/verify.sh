@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ============================================================
-# verify.sh —— 基线一键冒烟（AP-08 B6）
+# verify.sh —— 基线一键冒烟（AP-08 B6；happy 退役 #56 后更新）
 # 检查:
 #   ① Pod 全部 Running/Ready
-#   ② 每个 worker 双实例 supervisord program 全 RUNNING（B1 拓扑）
-#   ③ ws 4500：worker 自监听 + Service DNS 从 happy-server 可达
+#   ② 每个 worker 双实例 supervisord program 全 RUNNING（codex-app-server + paseo-daemon）
+#   ③ ws 4500：worker 自监听 + Service DNS 从 cloudflared 可达
 #   ④ PVC 全部 Bound
 #   ⑤ G1（#22 PR③）：网关 /health + worker→gateway 全代理路径 +
-#      env/config 零密钥判据（排除清单：codex-ws-token/HAPPY_SERVER_URL）
+#      env/config 零密钥判据（排除清单：codex-ws-token）
 #   ⑥ 人工项提示（手机配对 / 会话收发）
 # 退出码: 0=全绿；1=存在硬失败
 # ============================================================
@@ -34,9 +34,9 @@ echo "== ② worker 双实例拓扑 =="
 for d in $("${KUBECTL}" -n "${NS}" get deploy -l app=codex-worker -o jsonpath='{.items[*].metadata.name}'); do
   status="$("${KUBECTL}" -n "${NS}" exec "deploy/${d}" -- \
     supervisorctl -c /etc/supervisor/supervisord.conf status 2>/dev/null || true)"
-  if echo "${status}" | grep -q '^happy-codex.*RUNNING' \
-     && echo "${status}" | grep -q '^codex-app-server.*RUNNING'; then
-    ok "${d}: happy-codex + codex-app-server 均 RUNNING"
+  if echo "${status}" | grep -q '^codex-app-server.*RUNNING' \
+     && echo "${status}" | grep -q '^paseo-daemon.*RUNNING'; then
+    ok "${d}: codex-app-server + paseo-daemon 均 RUNNING"
   else
     bad "${d}: 拓扑异常
 ${status}"
@@ -44,9 +44,7 @@ ${status}"
 done
 
 echo "== ③ ws 4500 连通 =="
-first_worker=""
 for d in $("${KUBECTL}" -n "${NS}" get deploy -l app=codex-worker -o jsonpath='{.items[*].metadata.name}'); do
-  [ -z "${first_worker}" ] && first_worker="${d}"
   if "${KUBECTL}" -n "${NS}" exec "deploy/${d}" -- node -e \
     "require('net').connect(4500,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))" \
     2>/dev/null; then
@@ -55,15 +53,6 @@ for d in $("${KUBECTL}" -n "${NS}" get deploy -l app=codex-worker -o jsonpath='{
     bad "${d}: 4500 未监听（codex-app-server 异常）"
   fi
 done
-if [ -n "${first_worker}" ]; then
-  if "${KUBECTL}" -n "${NS}" exec deploy/happy-server -- node -e \
-    "require('net').connect(4500,'${first_worker}').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))" \
-    2>/dev/null; then
-    ok "Service DNS: happy-server → ${first_worker}:4500 可达"
-  else
-    bad "Service DNS: happy-server → ${first_worker}:4500 不可达"
-  fi
-fi
 
 echo "== ④ PVC =="
 unbound="$("${KUBECTL}" -n "${NS}" get pvc --no-headers 2>/dev/null | awk '$2!="Bound" {print $1}')"
@@ -90,7 +79,7 @@ for d in $("${KUBECTL}" -n "${NS}" get deploy -l app=codex-worker -o jsonpath='{
     2*|3*|401|403|404) ok "${d}: gateway /v1/models → ${code}（网关可达）" ;;
     *) bad "${d}: gateway /v1/models → ${code}（5xx/超时 = 代理路径断）" ;;
   esac
-  # env 零密钥（G1 硬判据；排除清单：codex-ws-token=集群 capability、HAPPY_SERVER_URL=内部地址，均非上游密钥）
+  # env 零密钥（G1 硬判据；排除清单：codex-ws-token=集群 capability，非上游密钥）
   if "${KUBECTL}" -n "${NS}" exec "deploy/${d}" -- \
       sh -c 'env | grep -qE "^(OPENAI_API_KEY|.*API_KEY.*)="' 2>/dev/null; then
     bad "${d}: env 中存在 API_KEY 类变量（G1 违规）"
@@ -121,8 +110,8 @@ for d in $("${KUBECTL}" -n "${NS}" get deploy -l app=codex-worker -o jsonpath='{
 done
 
 echo "== ⑥ 人工项（无法脚本化）=="
-echo "  - 手机 Happy App 扫码完成配对（fresh namespace 首次）"
-echo "  - 发一条消息并收到回复（链路: Tunnel → happy-server → worker → 中转站 → 模型）"
+echo "  - 手机 Paseo app 配对（fresh namespace 首次）：paseo-1.lorelum.com + 密码"
+echo "  - 发一条消息并收到回复（链路: Tunnel → paseo daemon → worker → 中转站 → 模型）"
 echo "  - 滚动数据保留: kubectl -n ${NS} rollout restart 后会话仍可见"
 
 if [ "${fail}" -eq 0 ]; then

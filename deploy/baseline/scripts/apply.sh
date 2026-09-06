@@ -3,7 +3,7 @@
 # apply.sh —— 部署基线到 namespace agents
 # 用法:
 #   ./apply.sh all      ns + config + secrets 校验 + 网关 + 中继 + 全部 worker
-#   ./apply.sh infra    ns + config + secrets 校验 + 网关 + happy-server + cloudflared
+#   ./apply.sh infra    ns + config + secrets 校验 + 网关 + cloudflared
 #   ./apply.sh workers  全部已生成的 codex-worker-*.yaml
 #   ./apply.sh status   概览
 # 前置: kubectl 上下文正确；密钥由 bootstrap-secrets.sh 在集群侧创建
@@ -55,9 +55,8 @@ apply_gateway() {
 }
 
 apply_relay() {
-  "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/happy-server.yaml" \
-    -f "${MANIFESTS}/cloudflared.yaml"
-  "${KUBECTL}" -n "${NS}" rollout status deployment/happy-server --timeout=600s
+  # happy 已退役（#56）；隧道客户端仍部署（paseo 手机通道 + 未来平台入口）
+  "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/cloudflared.yaml"
   "${KUBECTL}" -n "${NS}" rollout status deployment/cloudflared --timeout=600s
 }
 
