@@ -1,10 +1,9 @@
 # ============================================================
-# codex-worker 镜像 —— supervisord 托管三实例（AP-03 T4 + paseo #32）
-#   实例A: happy codex（自管 stdio app-server，手机 happy 通道）
-#   实例B: codex app-server --listen ws://0.0.0.0:4500（电脑 ws 通道）
-#   实例C: paseo daemon（手机 paseo 通道，方案 A，见 supervisord.conf）
+# codex-worker 镜像 —— supervisord 托管双实例（happy 退役 #56）
+#   实例A: codex app-server --listen ws://0.0.0.0:4500（电脑/平台 ws 通道）
+#   实例B: paseo daemon（手机 paseo 通道，方案 A，见 supervisord.conf）
 # 版本全 pin（AP-08 修复项「版本 pin」）：
-#   基础镜像 digest pin；codex/happy/paseo 依赖图真源 =
+#   基础镜像 digest pin；codex/paseo 依赖图真源 =
 #   worker-package.json + worker-package-lock.json（npm ci 全图
 #   精确安装，传递依赖不漂移；版本变更改 package 后重生成 lock）
 # ============================================================
