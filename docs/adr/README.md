@@ -15,6 +15,7 @@
 | 编号 | 决策 | 状态 |
 |---|---|---|
 | 0001 | [迁移 Go——混合架构（Go 编排面 + TS 会话面）](./0001-go-migration.md) | Accepted（2026-09-05 重写） |
+| 0002 | [worker 内 agent-runtime 复用常驻 codex app-server 的部署拓扑](./0002-worker-runtime-appserver-topology.md) | Accepted（2026-09-08，S0 spike #63 验证） |
 
 ## 关联
 
