@@ -42,6 +42,7 @@ AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi
 ## Git
 
 - 不直接提交 `main`；一律 PR；一个 issue 一个 PR（功能单元粒度，不按阶段拆）
+- 分支命名：`feat/<scope>-<简述>` / `fix/<scope>-<简述>` / `docs/<主题>` / `chore/<主题>`，从最新 `origin/main` 切出（与 project-conventions §6 / ap-pr-create 一致）
 - Conventional Commits（`feat: ...` / `fix: ...` / `chore: ...` / `docs(adr): ...`）；PR 链接 issue
 - 行为变更（API 契约/部署形态/架构）先 issue 对齐再实现
 
