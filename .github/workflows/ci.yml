@@ -54,7 +54,7 @@ jobs:
           npm ci
           npx tsc --noEmit
 
-  # openapi 契约防漂移闸门（#61 / AP-99 D6）：从 openapi/openapi.yaml 重新生成
+  # openapi 契约防漂移闸门（#61）：从 openapi/openapi.yaml 重新生成
   # TS 类型并与入库生成物 diff——openapi.yaml 变更未重跑 gen:api、或生成物被
   # 手改，本 job 即失败。与 verify 并行，不阻塞镜像构建关键路径。
   contract-gen:
