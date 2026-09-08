@@ -7,8 +7,12 @@ app-server（不自 spawn stdio 实例），与 paseo 自 spawn 的 stdio 实例
 ## 复跑
 
 ```bash
+# 先跑断言纯函数的正反向用例（零模型额度，验证「断言在错误数据上会失败」）
+node --test spike/s0-appserver-concurrency/assertions.test.mjs
+
+# 再全量跑（真实 turn，约 10 个最小输入）
 node spike/s0-appserver-concurrency/run.mjs
-# 可调环境变量：SPIKE_PORT（默认 4587）、SPIKE_TURN_TIMEOUT_MS（默认 180000）
+# 可调环境变量：SPIKE_PORT（默认 4587）、SPIKE_TURN_TIMEOUT_MS（默认 180000）、SPIKE_RPC_TIMEOUT_MS（默认 60000）
 ```
 
 前置：
@@ -20,6 +24,11 @@ node spike/s0-appserver-concurrency/run.mjs
 
 输出：stdout 每场景 PASS/FAIL + 观察记录；完整 JSON 明细（全量通知时间线、resident 日志）写入
 临时目录 `codex-s0-*`（路径随报告打印，不落仓库）。六场景全 PASS 退出码 0。
+
+**PASS 语义 = 断言级**：场景回调对关键预期（路由隔离、注入语义、rollout 完整性、断线续跑、
+鉴权拒绝码）做硬断言，不满足即 FAIL——不是「脚本执行完成」。断言纯函数集中在
+`assertions.mjs`（广播白名单等），未知广播方法会被判泄漏而 FAIL（fail-closed），人工归类后
+更新白名单。
 
 ## 拓扑复刻（对应 deploy/baseline/supervisord.conf）
 
@@ -73,6 +82,9 @@ node spike/s0-appserver-concurrency/run.mjs
 
 - 本地 Windows 复刻跑（同版本 codex 二进制）；Linux + k3s PVC 文件锁语义未复验——建议 M2-d 联调前
   在 worker 容器内跑一次本 harness（worker 镜像含 node，脚本可直接运行）。
+- **app-server / runtime 进程重启恢复路径未实测**：S5 实测的是「客户端 TCP 连接直毁」，
+  未 kill 过 app-server 或 runtime 进程。ADR 0002 恢复矩阵对这两行标注「设计预期」，
+  M2 联调故障注入补验（kill app-server / kill runtime 后 resume 重建）。
 - 只验证低并发正确性（≤ 3 客户端、约 10 turn）；未做长稳/压测。
 - 未跑 paseo daemon 本体（只复刻"独立 stdio codex 实例并跑 turn"形态；paseo 自身状态在
   `/root/.paseo`，与 `~/.codex` 不重叠）。

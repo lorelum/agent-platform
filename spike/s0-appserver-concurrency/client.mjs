@@ -37,11 +37,33 @@ export function codexSpawnArgs(args) {
  */
 const PROTOCOL_CLIENT_NAME = 'codex_cli_rs';
 
+/** 杀进程树并等待退出（有界）：超时后非 win 平台升级 SIGKILL（win 的 taskkill /F 已是强制）。 */
+export function stopTree(proc, timeoutMs = 5000) {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(done, timeoutMs);
+    proc.once('exit', done);
+    if (process.platform === 'win32') {
+      spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F']).on('error', () => { /* taskkill 缺失时由超时兜底 */ });
+    } else {
+      try { proc.kill('SIGTERM'); } catch { /* 已退出 */ }
+    }
+  }).then(() => {
+    if (proc.exitCode === null && proc.signalCode === null && process.platform !== 'win32') {
+      try { proc.kill('SIGKILL'); } catch { /* 已退出 */ }
+    }
+  });
+}
+
 /** JSON-RPC 2.0 对端共用逻辑：请求配对 + 通知全量记录（场景分析的数据源）。 */
 export class JsonRpcPeer {
   constructor() {
     this.nextId = 0;
-    /** @type {Map<number, {resolve:(v:unknown)=>void, reject:(e:Error)=>void}>} */
+    /** @type {Map<number, {resolve:(v:unknown)=>void, reject:(e:Error)=>void, timer:NodeJS.Timeout, method:string}>} */
     this.pending = new Map();
     /** 通知全量记录：{t, method, params}（含未知 method——路由分析要全量） */
     this.notifications = [];
@@ -49,6 +71,8 @@ export class JsonRpcPeer {
     this.serverRequests = [];
     /** @type {Map<string, Set<(params:unknown)=>void>>} */
     this.handlers = new Map();
+    /** 每个在途 RPC 的超时（防服务端无响应时 harness 永久挂起）；连接关闭另经 failPending 批量拒绝。 */
+    this.defaultCallTimeoutMs = Number(process.env.SPIKE_RPC_TIMEOUT_MS ?? 60_000);
   }
 
   /** 处理一行/一条 JSON-RPC 消息（ws 文本帧或 stdio 一行）。 */
@@ -71,7 +95,8 @@ export class JsonRpcPeer {
       const p = this.pending.get(msg.id);
       if (p) {
         this.pending.delete(msg.id);
-        if (msg.error) p.reject(new Error(msg.error.message ?? JSON.stringify(msg.error)));
+        clearTimeout(p.timer);
+        if (msg.error) p.reject(new Error(`${p.method}: ${msg.error.message ?? JSON.stringify(msg.error)}`));
         else p.resolve(msg.result ?? null);
       }
       return;
@@ -87,10 +112,29 @@ export class JsonRpcPeer {
   beginCall(method, params, send) {
     const id = ++this.nextId;
     const promise = new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const entry = {
+        resolve,
+        reject,
+        method,
+        timer: setTimeout(() => {
+          this.pending.delete(id);
+          reject(new Error(`RPC timeout ${this.defaultCallTimeoutMs}ms: ${method} (id=${id}, peer=${this.name ?? '?'})`));
+        }, this.defaultCallTimeoutMs),
+      };
+      entry.timer.unref?.(); // 不让在途超时计时器独自拖住进程
+      this.pending.set(id, entry);
     });
     send({ id, method, params });
     return { id, promise };
+  }
+
+  /** 连接 / 进程失效时批量拒绝所有在途 RPC（fail-fast，防挂起）。 */
+  failPending(reason) {
+    for (const [id, p] of this.pending) {
+      clearTimeout(p.timer);
+      p.reject(new Error(`peer unavailable (${reason}): method=${p.method} id=${id}`));
+    }
+    this.pending.clear();
   }
 
   replyError(id, code, message) {
@@ -147,6 +191,7 @@ export class WsAppServerClient extends JsonRpcPeer {
   async connect(port, token) {
     this.conn = await connectWs({ port, token });
     this.conn.onMessage = (text) => this.handleLine(text);
+    this.conn.onClose = () => this.failPending('ws connection closed');
     this.sendRaw = (m) => this.conn?.send(JSON.stringify(m));
   }
 
@@ -195,6 +240,7 @@ export class StdioAppServerClient extends JsonRpcPeer {
     const rl = createInterface({ input: this.proc.stdout, crlfDelay: Infinity });
     rl.on('line', (line) => this.handleLine(line));
     this.sendRaw = (m) => this.proc?.stdin.write(JSON.stringify(m) + '\n');
+    this.proc.on('exit', () => this.failPending('stdio app-server exited'));
     const exit = new Promise((_, reject) => {
       this.proc.on('exit', (code) => reject(new Error(`stdio app-server exited: code=${code}`)));
       this.proc.on('error', reject);
@@ -220,12 +266,8 @@ export class StdioAppServerClient extends JsonRpcPeer {
     return this.call('initialize', { clientInfo: { name: PROTOCOL_CLIENT_NAME, version: CODEX_VERSION } });
   }
 
-  kill() {
-    if (!this.proc || this.proc.exitCode !== null) return;
-    if (process.platform === 'win32') {
-      spawn('taskkill', ['/pid', String(this.proc.pid), '/T', '/F']);
-    } else {
-      this.proc.kill('SIGTERM');
-    }
+  /** 有界等待退出（stopTree）：超时强制杀树，调用方 await 即可确认进程已回收。 */
+  kill(timeoutMs = 5000) {
+    return stopTree(this.proc, timeoutMs);
   }
 }
