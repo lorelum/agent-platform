@@ -42,6 +42,7 @@ AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi
 ## Git
 
 - 不直接提交 `main`；一律 PR；一个 issue 一个 PR（功能单元粒度，不按阶段拆）
+- 分支命名：`feat/<scope>-<简述>` / `fix/<scope>-<简述>` / `docs/<主题>` / `chore/<主题>`，从最新 `origin/main` 切出（与 project-conventions §6 / ap-pr-create 一致）
 - Conventional Commits（`feat: ...` / `fix: ...` / `chore: ...` / `docs(adr): ...`）；PR 链接 issue
 - 行为变更（API 契约/部署形态/架构）先 issue 对齐再实现
 
@@ -50,5 +51,5 @@ AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi
 - **密钥仅存集群 Secret**：模型 key/中转站 key/token 值不入代码/测试/文档/manifests/日志；仓库只留占位模板（`*.example`）；轮换 = 集群侧 live patch（零 PR）。引用（`$ENV_VAR`）与值区分
 - 不跑任何 publish 类命令（发版走 CI）；不手动 docker push 公共 registry
 - `deploy/baseline/` 既有 manifests 是已验证基线，改动需回归安排；不"顺手"改
-- 生成物禁手改：agent-runtime/dist 不入库（.gitignore）；openapi 生成物 CI gen+diff
+- 生成物禁手改：agent-runtime/dist 不入库（.gitignore）；openapi 生成物 = `agent-runtime/src/generated/api.ts`（`npm run gen:api` 生成，提交入库），改 openapi.yaml 后必须重跑 gen:api 再提交，CI `contract-gen` job 校验漂移
 - 不提交与 issue 无关文件（临时脚本/.bak/构建产物）

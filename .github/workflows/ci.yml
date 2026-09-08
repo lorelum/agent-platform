@@ -54,6 +54,40 @@ jobs:
           npm ci
           npx tsc --noEmit
 
+  # openapi 契约防漂移闸门（#61）：从 openapi/openapi.yaml 重新生成
+  # TS 类型并与入库生成物 diff——openapi.yaml 变更未重跑 gen:api、或生成物被
+  # 手改，本 job 即失败。与 verify 并行，不阻塞镜像构建关键路径。
+  contract-gen:
+    name: openapi gen+diff
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Regenerate API types
+        working-directory: agent-runtime
+        run: |
+          npm ci
+          npm run gen:api
+
+      - name: Check for drift (generated vs committed)
+        run: |
+          # 三道检查，各拦一类绕过（#61 / review F1）：
+          # 1. ls-files：生成物必须在 index（拦"PR 删除/漏提交 api.ts"）
+          # 2. status --porcelain（含 untracked）：重生成的文件必须与提交一致
+          #    （拦"删除后重生成 untracked 同名文件"——git diff 对 untracked 是盲的）
+          # 3. diff --exit-code：tracked 内容漂移（拦"改 yaml 未重跑 gen:api"）
+          git ls-files --error-unmatch agent-runtime/src/generated/api.ts
+          test -z "$(git status --porcelain --untracked-files=all -- agent-runtime/src/generated)"
+          git diff --exit-code -- agent-runtime/src/generated
+
   # 镜像构建按输入变化触发（#14）：codex / paseo CLI 是发行包安装——
   # 输入不变就没有重建理由。
   # ci.yml 自身列进全部过滤器（workflow 改动影响所有构建路径，宁可多建）。
