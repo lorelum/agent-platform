@@ -25,13 +25,20 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { WsUpgradeError, connectWs } from './ws.mjs';
-import { WsAppServerClient, StdioAppServerClient, codexSpawnArgs, CODEX_VERSION, stopTree } from './client.mjs';
+import {
+  WsAppServerClient,
+  StdioAppServerClient,
+  codexSpawnArgs,
+  CODEX_VERSION,
+  currentSeq,
+  stopTree,
+  waitTurnEnd,
+  waitTurnEndAny,
+} from './client.mjs';
 import {
   classifyForeignEvents,
-  evaluateInjection,
-  firstBadJsonlLine,
   intervalsOverlap,
-  mapThreadsToRollouts,
+  verifyRollouts,
 } from './assertions.mjs';
 
 const PORT = Number(process.env.SPIKE_PORT ?? 4587);
@@ -130,35 +137,6 @@ function diffSnapshot(before, after) {
   }
   return { added, changed };
 }
-
-/** 等 turn 终态（completed/failed）：只认 since 之后的通知（防历史事件误匹配）。 */
-async function waitTurnEndAny(peers, threadId, since, label, timeoutMs = TURN_TIMEOUT) {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    for (const peer of peers) {
-      const hit = peer.notifications.find(
-        (n) =>
-          n.t >= since &&
-          (n.method === 'turn/completed' || n.method === 'turn/failed') &&
-          n.params?.threadId === threadId,
-      );
-      if (hit) {
-        if (hit.method === 'turn/failed') {
-          throw new Error(`${label} turn/failed: ${JSON.stringify(hit.params).slice(0, 300)}`);
-        }
-        return { peer, hit };
-      }
-    }
-    if (Date.now() > deadline) {
-      const seen = peers.map((p) => `${p.name}:${p.notifications.length}条`).join(' ');
-      throw new Error(`timeout ${timeoutMs}ms waiting ${label} turn end (通知: ${seen})`);
-    }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-}
-
-const waitTurnEnd = (peer, threadId, label, since = 0, timeoutMs = TURN_TIMEOUT) =>
-  waitTurnEndAny([peer], threadId, since, label, timeoutMs);
 
 /** allSettled 后首个失败即抛（无悬挂 Promise，防 unhandledRejection 崩进程）。 */
 async function settleAll(promises) {
@@ -287,13 +265,12 @@ async function main() {
     note(`threadA=${shortId(threadA)} threadB=${shortId(threadB)}（uuidv7 同毫秒前缀相同，以尾号区分）`);
 
     s1Start = Date.now();
-    const [, endA, endB] = await settleAll([
-      clientA.startTurn(threadA, `Reply with exactly this token and nothing else: ${tagA}`).catch(() => {}),
-      waitTurnEnd(clientA, threadA, 'A', s1Start).then((r) => r.hit),
-      (async () => {
-        await clientB.startTurn(threadB, `Reply with exactly this token and nothing else: ${tagB}`);
-        return waitTurnEnd(clientB, threadB, 'B', s1Start).then((r) => r.hit);
-      })(),
+    const s1Seq = currentSeq(); // 历史事件防误匹配用 seq（因果序），不用 wall-clock（同毫秒截断会放行历史事件）
+    const [endA, endB] = await settleAll([
+      clientA.startTurn(threadA, `Reply with exactly this token and nothing else: ${tagA}`)
+        .then((res) => waitTurnEnd(clientA, threadA, s1Seq, 'A', undefined, res?.turn?.id ?? undefined).then((r) => r.hit)),
+      clientB.startTurn(threadB, `Reply with exactly this token and nothing else: ${tagB}`)
+        .then((res) => waitTurnEnd(clientB, threadB, s1Seq, 'B', undefined, res?.turn?.id ?? undefined).then((r) => r.hit)),
     ]);
 
     const textA = agentText(clientA, threadA);
@@ -341,56 +318,65 @@ async function main() {
 
     // 3a. A 的 thread 空闲时，B 直接 turn/start —— 断言：被接受；事件只落附着方 A；B 零会话事件
     const tag3a = randTag('S3a');
-    const t3a = Date.now();
-    await clientB.startTurn(threadA, `Reply with exactly this token and nothing else: ${tag3a}`); // 被拒绝即 FAIL（0.153.4 实测为接受）
-    const { peer } = await waitTurnEndAny([clientA, clientB], threadA, t3a, 'S3a');
+    const s3a = currentSeq();
+    const res3a = await clientB.startTurn(threadA, `Reply with exactly this token and nothing else: ${tag3a}`); // 被拒绝即 FAIL（0.153.4 实测为接受）
+    const { peer } = await waitTurnEndAny([clientA, clientB], threadA, s3a, 'S3a', undefined, res3a?.turn?.id ?? undefined);
     const txtA3a = agentText(clientA, threadA);
     const txtB3a = agentText(clientB, threadA);
-    note(`3a B turn/start 被接受；终态通知落在 ${peer.name}；回复标记 A=${txtA3a.includes(tag3a)} / B=${txtB3a.includes(tag3a)}`);
+    note(`3a B turn/start 被接受；终态通知落在 ${peer.name}；A 增量 ${txtA3a.length} 字符（含标记=${txtA3a.includes(tag3a)}——回显为观察项）；B 增量 ${txtB3a.length} 字符`);
     if (peer !== clientA) throw new Error(`3a 终态通知落在 ${peer.name}，预期附着方 spike-A（turn/start 不附着，事件只给 thread/start|resume 的附着连接）`);
-    if (!txtA3a.includes(tag3a)) throw new Error('3a A（thread 创建者）未收到该 thread 的回复增量');
-    if (txtB3a.length > 0) throw new Error(`3a B 不应收到该 thread 的 item/*（未附着），实际收到 ${txtB3a.length} 字符增量`);
+    if (txtA3a.length === 0) throw new Error('3a A（thread 创建者）未收到任何回复增量');
+    if (txtB3a.length > 0) throw new Error(`3a B 不应收到该 thread 的增量（未附着），实际 ${txtB3a.length} 字符`);
 
-    // 3b. A 的 turn 运行中，B 再 turn/start 同 thread —— 断言：同一 turn id（注入）+ 注入文本可见 + B 无事件
+    // 3b. A 的 turn 运行中，B 再 turn/start 同 thread —— 断言（确定性，不依赖模型回显）：
+    //   ① B 响应与 A 运行中同一 turn id（注入语义）；② 双方输入均作为 userMessage 记录进该 turn；
+    //   ③ 未附着的 B 收不到该 thread 的 item/*；④ 按该 turn id 等到完成终态
     const tag3bA = randTag('S3bA');
     const tag3bB = randTag('S3bB');
-    const t3b = Date.now();
+    const s3b = currentSeq();
     let aRunningTurnId = null;
     let bTurnId = null;
     await settleAll([
       clientA.startTurn(threadA, `Count from 1 to 20, one number per line, then the token ${tag3bA}. Nothing else.`).catch(() => {}),
-      clientA.waitFor((n) => n.t >= t3b && n.method === 'turn/started' && n.params?.threadId === threadA, TURN_TIMEOUT, 'S3b A turn/started').then((n) => {
-        aRunningTurnId = n.params?.turn?.id ?? null;
-        return clientB.startTurn(threadA, `Reply with exactly this token and nothing else: ${tag3bB}`); // 拒绝 / 排队语义都会 FAIL
-      }).then((res) => {
+      (async () => {
+        const started = await clientA.waitFor((n) => n.seq > s3b && n.method === 'turn/started' && n.params?.threadId === threadA, TURN_TIMEOUT, 'S3b A turn/started');
+        aRunningTurnId = started.params?.turn?.id ?? null;
+        const res = await clientB.startTurn(threadA, `Reply with exactly this token and nothing else: ${tag3bB}`); // 拒绝 / 排队语义都会 FAIL
         bTurnId = res?.turn?.id ?? null;
-      }),
-      waitTurnEndAny([clientA, clientB], threadA, t3b, 'S3b').then(() => {}),
+        await waitTurnEndAny([clientA, clientB], threadA, s3b, 'S3b', undefined, aRunningTurnId ?? undefined);
+      })(),
     ]);
     if (!aRunningTurnId) throw new Error('3b 未取到 A 运行中 turn 的 id');
     if (bTurnId !== aRunningTurnId) {
       throw new Error(`3b B turn/start 返回不同 turn id（B=${bTurnId ? bTurnId.slice(-4) : '(无)'} vs A 运行中=${aRunningTurnId.slice(-4)}）——注入语义漂移（不再是"同 turn 注入"）`);
     }
-    const inj = evaluateInjection(agentText(clientA, threadA), tag3bA, tag3bB);
+    const userMsgText = (n) => (n.params?.item?.content ?? []).map((c) => c?.text ?? '').join('') || (n.params?.item?.text ?? '');
+    const isUserMsgInTurn = (n, tag) =>
+      n.seq > s3b && n.method === 'item/completed' && n.params?.item?.type === 'userMessage' &&
+      n.params?.threadId === threadA && n.params?.turnId === aRunningTurnId && userMsgText(n).includes(tag);
+    const ownMsg = clientA.notifications.find((n) => isUserMsgInTurn(n, tag3bA));
+    const injectedMsg = clientA.notifications.find((n) => isUserMsgInTurn(n, tag3bB));
     const bItems3b = clientB.notifications.filter((n) => String(n.method ?? '').startsWith('item/') && n.params?.threadId === threadA).length;
-    note(`3b 同一 turn（尾号 ${aRunningTurnId.slice(-4)}）：B 输入注入 A 的 turn；A 聚合文本含自身标记=${inj.ownIncluded}、含 B 注入标记=${inj.injectedIncluded}；B 收到该 thread 的 item/* 数=${bItems3b}`);
-    if (!inj.ownIncluded) throw new Error('3b A 聚合文本缺少自身标记');
-    if (!inj.injectedIncluded) throw new Error('3b B 的输入未注入当前 turn（A 聚合文本中无 B 标记）');
+    const txtA3b = agentText(clientA, threadA);
+    note(`3b 同一 turn（尾号 ${aRunningTurnId.slice(-4)}）：A 输入已记录=${!!ownMsg}，B 注入已记录=${!!injectedMsg}；A 聚合 ${txtA3b.length} 字符（含自身标记=${txtA3b.includes(tag3bA)}、含 B 注入标记=${txtA3b.includes(tag3bB)}——回显为观察项）；B 收到该 thread 的 item/* 数=${bItems3b}`);
+    if (!ownMsg) throw new Error('3b A 的输入未作为 userMessage 记录进运行中 turn');
+    if (!injectedMsg) throw new Error('3b B 的输入未注入运行中 turn（未见同 turnId 的 userMessage item）');
     if (bItems3b !== 0) throw new Error(`3b B 未附着却收到 ${bItems3b} 条 threadA 的 item/* 事件`);
     note(`3b 后 A 收到 threadA 的 turn/completed 数=${clientA.notifications.filter((n) => n.method === 'turn/completed' && n.params?.threadId === threadA).length}`);
 
-    // 3c. B 以 thread/resume 重入 —— 断言：resume 成功；此后 A 的 turn 两端双收
+    // 3c. B 以 thread/resume 重入 —— 断言：resume 成功；此后 A 的 turn 两端双收（按 seq 窗口的增量到达数）
     const res = await clientB.resumeThread(threadA); // 失败即 FAIL（会话恢复基石，不允许降级为 note）
     note(`3c B thread/resume 成功：status=${JSON.stringify(res?.thread?.status)}`);
     const tag3c = randTag('S3c');
-    const t3c = Date.now();
-    await clientA.startTurn(threadA, `Reply with exactly this token and nothing else: ${tag3c}`);
-    await waitTurnEnd(clientA, threadA, 'S3c', t3c);
-    const aGot3c = agentText(clientA, threadA).includes(tag3c);
+    const s3c = currentSeq();
+    const res3c = await clientA.startTurn(threadA, `Reply with exactly this token and nothing else: ${tag3c}`);
+    await waitTurnEnd(clientA, threadA, s3c, 'S3c', undefined, res3c?.turn?.id ?? undefined);
+    const aDeltas3c = clientA.notifications.filter((n) => n.seq > s3c && n.method === 'item/agentMessage/delta' && n.params?.threadId === threadA).length;
+    const bDeltas3c = clientB.notifications.filter((n) => n.seq > s3c && n.method === 'item/agentMessage/delta' && n.params?.threadId === threadA).length;
     const bGot3c = agentText(clientB, threadA).includes(tag3c);
-    note(`3c resume 后 A 再起 turn：A 收到=${aGot3c}，B 同时收到=${bGot3c}（thread/resume 加入附着集合，事件双收）`);
-    if (!aGot3c) throw new Error('3c A 未收到自己 turn 的增量');
-    if (!bGot3c) throw new Error('3c B（thread/resume 附着）未同步收到增量——resume 附着语义与 README 结论不符');
+    note(`3c resume 后 A 再起 turn：A 增量 ${aDeltas3c} 条、B 增量 ${bDeltas3c} 条（B 含标记=${bGot3c}——回显为观察项）（thread/resume 加入附着集合，事件双收）`);
+    if (aDeltas3c === 0) throw new Error('3c A 未收到自己 turn 的增量');
+    if (bDeltas3c === 0) throw new Error('3c B（thread/resume 附着）未同步收到增量——resume 附着语义与 README 结论不符');
   });
 
   // ---------- S4 共享目录并发写（ws 常驻 + stdio 实例同时跑 turn） ----------
@@ -403,23 +389,26 @@ async function main() {
       await stdio.start(tmp); // 在 try 内（review F3）：spawn 成功但 initialize 失败时 finally 兜底 kill
       const threadS = await stdio.startThread(tmp);
       note(`stdio 实例 thread=${shortId(threadS)}（独立 codex 进程）`);
-      const midT = Date.now();
+      const s4 = currentSeq();
       const mid = snapshotCodexHome();
       await settleAll([
         (async () => {
-          await clientA.startTurn(threadA, `Reply with exactly this token and nothing else: ${tagW}`);
-          await waitTurnEnd(clientA, threadA, 'S4-ws', midT);
+          const res = await clientA.startTurn(threadA, `Reply with exactly this token and nothing else: ${tagW}`);
+          await waitTurnEnd(clientA, threadA, s4, 'S4-ws', undefined, res?.turn?.id ?? undefined);
         })(),
         (async () => {
-          await stdio.startTurn(threadS, `Reply with exactly this token and nothing else: ${tagS}`);
-          await waitTurnEnd(stdio, threadS, 'S4-stdio', midT);
+          const res = await stdio.startTurn(threadS, `Reply with exactly this token and nothing else: ${tagS}`);
+          await waitTurnEnd(stdio, threadS, s4, 'S4-stdio', undefined, res?.turn?.id ?? undefined);
         })(),
       ]);
-      const wOk = agentText(clientA, threadA).includes(tagW);
-      const sOk = agentText(stdio, threadS).includes(tagS);
-      note(`两个进程的 turn 均正常完成（ws 含标记=${wOk}，stdio 含标记=${sOk}）`);
+      const wText = agentText(clientA, threadA);
+      const sText = agentText(stdio, threadS);
+      const wOk = wText.includes(tagW);
+      const sOk = sText.includes(tagS);
+      note(`两个进程的 turn 均正常完成（ws 含标记=${wOk}，stdio 含标记=${sOk}；内容交叉：ws 含 stdio 标记=${wText.includes(tagS)}、stdio 含 ws 标记=${sText.includes(tagW)}）`);
       if (!wOk) throw new Error('S4 ws 侧 turn 回复缺失（标记未出现在 A 的增量聚合）');
       if (!sOk) throw new Error('S4 stdio 侧 turn 回复缺失（标记未出现在 stdio 的增量聚合）');
+      if (wText.includes(tagS) || sText.includes(tagW)) throw new Error('S4 两侧会话内容交叉（隔离破坏）');
 
       // 等落盘稳定后对比快照
       await new Promise((r) => setTimeout(r, 1500));
@@ -429,42 +418,25 @@ async function main() {
       note(`sessions 新增文件 ${midDiff.added.length} 个，变更 ${midDiff.changed.length} 个`);
       for (const f of midDiff.added.slice(0, 10)) note(`  + ${f}`);
 
-      // 断言：S4 窗口新增的 rollout JSONL 逐行可解析（只查 *.jsonl——快照可能混入
-      // 非文本新文件，对其跑 JSONL 解析是误伤；rollout 完整性声明针对 JSONL）
-      const parseBad = [];
-      const s4AddedText = new Map();
-      for (const rel of midDiff.added) {
-        if (!rel.endsWith('.jsonl')) continue;
-        const text = fs.readFileSync(path.join(home, rel), 'utf8');
-        s4AddedText.set(rel, text);
-        const bad = firstBadJsonlLine(text);
-        if (bad) parseBad.push(`${rel}: ${bad}`);
-      }
-      note(`其中 *.jsonl ${s4AddedText.size} 个：坏文件 ${parseBad.length} 个`);
-      for (const b of parseBad) note(`  ! ${b}`);
-      if (parseBad.length > 0) throw new Error(`并发写产生损坏的 rollout 文件：${parseBad[0]}`);
-
-      // 断言：rollout 按 thread 隔离（review F1 二轮：原有 hitS/hitA 搜索窗口不相交，
-      // 隔离性实际未被证明；且 threadA 是既有文件，其并发追加内容在 changed 里、从未被解析）。
-      // 在「开跑以来全部新增文件 ∪ S4 新增」并集上检查：任一文件不得包含多个 thread 的内容。
-      const sinceStartText = new Map();
-      for (const rel of diffSnapshot(homeBefore, mid).added) {
-        try { sinceStartText.set(rel, fs.readFileSync(path.join(home, rel), 'utf8')); } catch { /* 竞态删除，跳过 */ }
-      }
-      const unionText = new Map([...sinceStartText, ...s4AddedText]);
-      const { byThread, shared } = mapThreadsToRollouts(unionText, [threadA, threadS]);
+      // 断言（verifyRollouts，assertions.mjs——harness 与 node --test 用例走同一函数）：
+      //   ① S4 窗口（added + changed）全部 *.jsonl 逐行可解析；
+      //   ② rollout 按 thread 隔离（任一候选文件不得含多个 thread 的内容）；
+      //   ③ 两个目标 thread 的 rollout 在校验内部**显式重读最终内容**做全文解析——
+      //      不依赖候选阶段的文本快照（三轮 review 焦点；对抗用例见 assertions.test.mjs）。
+      // 候选集 = 开跑以来新增 ∪ S4 窗口（新增 + 变更），reads 均发生在回合结束 + 落盘等待之后。
+      const s4WindowRels = [...midDiff.added, ...midDiff.changed];
+      const candidateRels = [...new Set([...diffSnapshot(homeBefore, mid).added, ...s4WindowRels])];
+      const readText = (rel) => fs.readFileSync(path.join(home, rel), 'utf8');
+      const { byThread, s4JsonlParsed, s4JsonlTotal } = verifyRollouts({
+        readText,
+        candidateRels,
+        s4WindowRels,
+        threadIds: [threadA, threadS],
+      });
       const relA = byThread.get(threadA);
       const relS = byThread.get(threadS);
-      note(`threadA → ${relA ? path.basename(relA).slice(0, 40) + '…' : '未找到'}；threadS → ${relS ? path.basename(relS).slice(0, 40) + '…' : '未找到'}；同文件多 thread=${shared.length}`);
-      if (!relS) throw new Error('threadS 未找到对应的 rollout 文件（S4 期间创建，应在新增文件中）');
-      if (!relA) throw new Error('threadA 未找到对应的 rollout 文件（S1 创建，应在开跑以来新增文件中）');
-      if (shared.length > 0) throw new Error(`多个 thread 的内容写进同一 rollout 文件（未按 thread 隔离）：${shared[0].rel}`);
-      if (relA === relS) throw new Error(`threadA 与 threadS 命中同一 rollout 文件（${relA}）`); // 正常被 shared 拦截，显式保留
-      // 断言：两个目标 thread 的 rollout 最终全文完整——含既有文件被并发追加的部分
-      for (const [label, rel] of [['threadA', relA], ['threadS', relS]]) {
-        const bad = firstBadJsonlLine(unionText.get(rel));
-        if (bad) throw new Error(`${label} 的 rollout 最终全文存在坏行（含并发追加部分）：${bad}`);
-      }
+      note(`S4 窗口 *.jsonl ${s4JsonlParsed}/${s4JsonlTotal} 个全部可解析`);
+      note(`threadA → ${path.basename(relA).slice(0, 40)}…；threadS → ${path.basename(relS).slice(0, 40)}…（隔离 + 最终全文校验通过）`);
 
       // 断言：服务器/实例日志无锁冲突迹象（fail-closed：命中即 FAIL 转人工复核）
       const lockHints = [...residentLog, ...stdio.stderrLines].filter((l) => /lock|busy|EAGAIN|poison|corrupt/i.test(l)).slice(0, 5);
@@ -482,28 +454,28 @@ async function main() {
     const clientC = await newClient('spike-C');
     const tag5a = randTag('S5a');
     const tag5b = randTag('S5b');
-    const t5 = Date.now();
+    const s5 = currentSeq();
 
     // A 起一个较长 turn，turn/started 后立刻突然断开（不发 close 帧，模拟崩溃）
-    const aTurnPromise = clientA.startTurn(threadA, `Count from 1 to 20, one number per line, then the token ${tag5a}. Nothing else.`);
-    await clientA.waitFor((n) => n.t >= t5 && n.method === 'turn/started' && n.params?.threadId === threadA, TURN_TIMEOUT, 'S5 A turn/started');
+    const res5a = await clientA.startTurn(threadA, `Count from 1 to 20, one number per line, then the token ${tag5a}. Nothing else.`);
+    const turnId5 = res5a?.turn?.id ?? undefined;
+    await clientA.waitFor((n) => n.seq > s5 && n.method === 'turn/started' && n.params?.threadId === threadA, TURN_TIMEOUT, 'S5 A turn/started');
     clientA.destroy();
     note('A 在 turn 运行中突然断开（TCP 直毁，不发 close 帧）');
-    aTurnPromise.catch(() => { /* 断线后请求结果不可知，忽略 */ });
 
-    // B 立即以 thread/resume 重入 A 的 thread —— 断言：resume 成功 + 收到断线客户端 turn 的终态
+    // B 立即以 thread/resume 重入 A 的 thread —— 断言：resume 成功 + 按 turn id 收到该 turn 的终态
     // （S5 的核心命题「断线不中止服务端 turn」不允许降级为 note：resume 失败 / 无终态即 FAIL）
     const res = await clientB.resumeThread(threadA);
     note(`B thread/resume A 的 thread 成功：${JSON.stringify(res).slice(0, 160)}`);
-    const { hit } = await waitTurnEnd(clientB, threadA, 'S5-resumed-threadA', t5, 90_000);
-    note(`resume 后 B 收到 threadA 的 ${hit.method}——断线客户端的 turn 在服务端继续运行并转发给了重入方`);
+    const { hit } = await waitTurnEnd(clientB, threadA, s5, 'S5-resumed-threadA', 90_000, turnId5);
+    note(`resume 后 B 收到 threadA 的 ${hit.method}（turn 尾号 ${turnId5 ? turnId5.slice(-4) : '?'}）——断线客户端的 turn 在服务端继续运行并转发给了重入方`);
 
     // B 自己的 turn 不受影响
-    await clientB.startTurn(threadB, `Reply with exactly this token and nothing else: ${tag5b}`);
-    await waitTurnEnd(clientB, threadB, 'S5-B', t5);
-    const bOwnOk = agentText(clientB, threadB).includes(tag5b);
-    note(`断线后 B 自己的 turn 正常完成（含标记=${bOwnOk}）`);
-    if (!bOwnOk) throw new Error('S5 断线后 B 自己的 turn 回复缺失（标记未出现在增量聚合）');
+    const res5b = await clientB.startTurn(threadB, `Reply with exactly this token and nothing else: ${tag5b}`);
+    await waitTurnEnd(clientB, threadB, s5, 'S5-B', undefined, res5b?.turn?.id ?? undefined);
+    const bOwnText = agentText(clientB, threadB);
+    note(`断线后 B 自己的 turn 正常完成（增量 ${bOwnText.length} 字符，含标记=${bOwnText.includes(tag5b)}——回显为观察项）`);
+    if (bOwnText.length === 0) throw new Error('S5 断线后 B 自己的 turn 无任何回复增量');
 
     // 常驻实例健康：新客户端（S5 开头已 initialize）可用 + readyz + 进程存活
     const readyz = await httpGetStatus(PORT, '/readyz');

@@ -28,7 +28,10 @@ node spike/s0-appserver-concurrency/run.mjs
 **PASS 语义 = 断言级**：场景回调对关键预期（路由隔离、注入语义、rollout 完整性、断线续跑、
 鉴权拒绝码）做硬断言，不满足即 FAIL——不是「脚本执行完成」。断言纯函数集中在
 `assertions.mjs`（广播白名单等），未知广播方法会被判泄漏而 FAIL（fail-closed），人工归类后
-更新白名单。
+更新白名单。终态等待按 **turn id 归属**、历史事件按**单调 seq** 隔离（wall-clock 同毫秒
+截断会放行历史事件、无 turn id 会被同 thread 前序 turn 的完成事件冒名——两者均为复跑实测
+踩过的坑，回归用例见 `assertions.test.mjs`）。断言中依赖模型"回显标记"的只作为观察项（note），
+协议语义全部用确定性证据（事件路由、turn id、userMessage item 记录）断言。
 
 ## 拓扑复刻（对应 deploy/baseline/supervisord.conf）
 
@@ -48,7 +51,7 @@ node spike/s0-appserver-concurrency/run.mjs
 | --- | --- |
 | S1 异 thread 并行 | 两 ws 客户端并发 thread/start + turn/start：turn 并行不阻塞、回复不串（各自只收到自己的标记） |
 | S2 事件路由 | turn 级事件（item/\*、turn/\*）不发无关连接；thread 生命周期与账户类通知广播到所有连接（清单见下）——消费方必须按 threadId 过滤 |
-| S3 同 thread 双端 | idle 时：B 的 turn/start 被接受但事件只到 A（thread 创建者），B 零事件；**运行中：B 的 turn/start 返回与运行中相同的 turn id，输入作为 userMessage 注入当前 turn（不排队、不拒绝）**；thread/resume 把调用连接加入附着集合，此后事件双收 |
+| S3 同 thread 双端 | idle 时：B 的 turn/start 被接受但事件只到 A（thread 创建者），B 零事件；**运行中：B 的 turn/start 返回与运行中相同的 turn id，输入作为 userMessage 注入当前 turn（不排队、不拒绝）**——注意：注入的 userMessage 在模型**当前回答完成后**才被应用进 turn（RPC 本身立即返回同 turn id）；thread/resume 把调用连接加入附着集合，此后事件双收 |
 | S4 共享目录并发写 | ws 实例与 stdio 实例 turn 同时进行：每 thread 独立 rollout 文件、JSONL 全部可解析、无锁冲突迹象（`~/.codex` 自带 `thread-writer-locks/` 与 WAL sqlite） |
 | S5 客户端断线 | A 崩溃（TCP 直毁）**不中止服务端 turn**、不影响其他客户端；别的客户端经 thread/resume 接管该 thread 的事件流（含进行中 turn 的完成通知）；常驻实例保持健康（新连接 initialize + /readyz 200） |
 | S6 鉴权握手 | 无 token / 错 token → WebSocket 升级层 HTTP 401；正确 token 经 Bearer 头通过；token 文件机制与 worker 现状一致 |

@@ -12,8 +12,9 @@ import {
   evaluateInjection,
   firstBadJsonlLine,
   intervalsOverlap,
-  mapThreadsToRollouts,
+  verifyRollouts,
 } from './assertions.mjs';
+import { waitTurnEndAny } from './client.mjs';
 
 const n = (method, params) => ({ t: 0, method, params });
 
@@ -74,31 +75,119 @@ test('firstBadJsonlLine：好文件返回 null；坏行被检出（反向）', (
   assert.match(bad, /not-json/);
 });
 
-test('mapThreadsToRollouts：各 thread 命中独立文件，shared 为空', () => {
-  const files = new Map([
-    ['sessions/a.jsonl', '{"thread_id":"th-1"}'],
-    ['sessions/b.jsonl', '{"thread_id":"th-2"}'],
-    ['sessions/other.jsonl', '{"unrelated":true}'],
+test('verifyRollouts：干净 fixture 通过，两 thread 各命中独立文件，窗口 jsonl 全解析', () => {
+  const disk = new Map([
+    ['s1/a.jsonl', '{"thread_id":"th-A"}\n{"more":1}'], // S1 既有文件（S4 窗口 changed）
+    ['s4/s.jsonl', '{"thread_id":"th-S"}'],              // S4 新增文件
   ]);
-  const { byThread, shared } = mapThreadsToRollouts(files, ['th-1', 'th-2']);
-  assert.equal(shared.length, 0);
-  assert.equal(byThread.get('th-1'), 'sessions/a.jsonl');
-  assert.equal(byThread.get('th-2'), 'sessions/b.jsonl');
+  const r = verifyRollouts({
+    readText: (rel) => disk.get(rel),
+    candidateRels: [...disk.keys()],
+    s4WindowRels: [...disk.keys()],
+    threadIds: ['th-A', 'th-S'],
+  });
+  assert.equal(r.byThread.get('th-A'), 's1/a.jsonl');
+  assert.equal(r.byThread.get('th-S'), 's4/s.jsonl');
+  assert.equal(r.s4JsonlTotal, 2);
+  assert.equal(r.s4JsonlParsed, 2);
 });
 
-test('mapThreadsToRollouts（反向）：两 thread 内容写进同一文件 = shared 非空', () => {
-  const files = new Map([
-    ['sessions/merged.jsonl', '{"thread_id":"th-1"}\n{"thread_id":"th-2"}'],
+test('verifyRollouts（反向·三轮 F1 场景）：既有文件 S4 并发追加坏行——定位阶段拿到旧快照也不放过', () => {
+  // 对抗构造：threadA 的 rollout 首次读取（窗口扫描/定位阶段）返回 S4 前的干净旧快照，
+  // 磁盘最终内容已含并发追加的坏行——最终内容重读必须抓住（证明校验不依赖候选快照时机）
+  const staleOnce = new Map([['s1/a.jsonl', '{"thread_id":"th-A"}']]);
+  const disk = new Map([
+    ['s1/a.jsonl', '{"thread_id":"th-A"}\nBROKEN-not-json{'],
+    ['s4/s.jsonl', '{"thread_id":"th-S"}'],
   ]);
-  const { byThread, shared } = mapThreadsToRollouts(files, ['th-1', 'th-2']);
-  assert.equal(shared.length, 1);
-  assert.equal(shared[0].rel, 'sessions/merged.jsonl');
-  assert.deepEqual(shared[0].threadIds, ['th-1', 'th-2']);
-  assert.equal(byThread.get('th-1'), 'sessions/merged.jsonl'); // 命中同一文件——隔离断言由 shared 拦截
+  const seen = new Set();
+  const readText = (rel) => {
+    if (staleOnce.has(rel) && !seen.has(rel)) {
+      seen.add(rel);
+      return staleOnce.get(rel);
+    }
+    return disk.get(rel);
+  };
+  assert.throws(
+    () => verifyRollouts({ readText, candidateRels: [...disk.keys()], s4WindowRels: [...disk.keys()], threadIds: ['th-A', 'th-S'] }),
+    /最终全文存在坏行/,
+  );
 });
 
-test('mapThreadsToRollouts（反向）：thread 找不到文件 = null', () => {
-  const files = new Map([['sessions/a.jsonl', '{"thread_id":"th-1"}']]);
-  const { byThread } = mapThreadsToRollouts(files, ['th-1', 'th-404']);
-  assert.equal(byThread.get('th-404'), null);
+test('verifyRollouts（反向）：S4 窗口内坏 jsonl（含 changed 文件）直接 FAIL', () => {
+  const disk = new Map([
+    ['s1/a.jsonl', '{"thread_id":"th-A"}'],
+    ['s4/s.jsonl', '{"thread_id":"th-S"}\n{broken'], // 窗口新增文件损坏
+  ]);
+  assert.throws(
+    () => verifyRollouts({ readText: (rel) => disk.get(rel), candidateRels: [...disk.keys()], s4WindowRels: [...disk.keys()], threadIds: ['th-A', 'th-S'] }),
+    /S4 并发窗口 rollout 存在坏行/,
+  );
+});
+
+test('verifyRollouts（回归·真实跑误报）：共享状态库 WAL 含多 thread 引用不参与 rollout 隔离断言', () => {
+  // 2026-09-09 全量跑实测：S4 窗口 changed 里的 state_N.sqlite-wal 含双方 threadId，
+  // 触发"未隔离"误报 FAIL——共享状态库合法含多 thread 引用，隔离断言只针对 *.jsonl rollout
+  const disk = new Map([
+    ['s1/a.jsonl', '{"thread_id":"th-A"}'],
+    ['s4/s.jsonl', '{"thread_id":"th-S"}'],
+    ['state_5.sqlite-wal', '\x00\x01binary pages referencing th-A and th-S\x00'],
+  ]);
+  const r = verifyRollouts({
+    readText: (rel) => disk.get(rel),
+    candidateRels: [...disk.keys()],
+    s4WindowRels: [...disk.keys()],
+    threadIds: ['th-A', 'th-S'],
+  });
+  assert.equal(r.byThread.get('th-A'), 's1/a.jsonl');
+  assert.equal(r.byThread.get('th-S'), 's4/s.jsonl');
+});
+
+test('waitTurnEndAny（回归·同毫秒误匹配）：sinceSeq 相等的历史事件不匹配，只认 seq 更大的新事件', async () => {
+  // 2026-09-09 实测触发：3a 的完成事件与 3b 的 since 落在同一毫秒，n.t >= since 放行了历史事件，
+  // 导致 3b 提前放行。seq 因果序（严格大于）杜绝此类错位。
+  const peer = {
+    name: 'p',
+    notifications: [{ seq: 7, t: 1, method: 'turn/completed', params: { threadId: 'T', turn: { id: 'old' } } }],
+  };
+  setTimeout(() => {
+    peer.notifications.push({ seq: 8, t: 2, method: 'turn/completed', params: { threadId: 'T', turn: { id: 'new' } } });
+  }, 50);
+  const { hit } = await waitTurnEndAny([peer], 'T', 7, 'test', 3000);
+  assert.equal(hit.params.turn.id, 'new');
+});
+
+test('waitTurnEndAny（回归·终态错配）：turnId 不符的完成事件不匹配（超时 FAIL）', async () => {
+  // 2026-09-09 实测触发：S4 等自己 turn 的完成，却匹配到了仍在运行的前序 turn 的完成事件。
+  const peer = {
+    name: 'p',
+    notifications: [{ seq: 9, t: 1, method: 'turn/completed', params: { threadId: 'T', turn: { id: 'someone-else' } } }],
+  };
+  await assert.rejects(waitTurnEndAny([peer], 'T', 7, 'test', 250, 'expected-turn'), /timeout/);
+});
+
+test('waitTurnEndAny：turn/failed 直接抛错', async () => {
+  const peer = {
+    name: 'p',
+    notifications: [{ seq: 9, t: 1, method: 'turn/failed', params: { threadId: 'T', turn: { id: 'expected' } } }],
+  };
+  await assert.rejects(waitTurnEndAny([peer], 'T', 7, 'test', 250, 'expected'), /turn\/failed/);
+});
+
+test('verifyRollouts（反向）：两 thread 内容写进同一文件 = 未隔离 FAIL', () => {
+  const disk = new Map([
+    ['merged.jsonl', '{"thread_id":"th-A"}\n{"thread_id":"th-S"}'],
+  ]);
+  assert.throws(
+    () => verifyRollouts({ readText: (rel) => disk.get(rel), candidateRels: [...disk.keys()], s4WindowRels: [...disk.keys()], threadIds: ['th-A', 'th-S'] }),
+    /未按 thread 隔离/,
+  );
+});
+
+test('verifyRollouts（反向）：thread 找不到 rollout 文件 FAIL', () => {
+  const disk = new Map([['s1/a.jsonl', '{"thread_id":"th-A"}']]);
+  assert.throws(
+    () => verifyRollouts({ readText: (rel) => disk.get(rel), candidateRels: [...disk.keys()], s4WindowRels: [...disk.keys()], threadIds: ['th-A', 'th-404'] }),
+    /未在候选文件中找到/,
+  );
 });

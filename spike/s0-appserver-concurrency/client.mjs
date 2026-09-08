@@ -81,6 +81,17 @@ export async function stopTree(proc, timeoutMs = 5000) {
   }
 }
 
+/**
+ * 通知全局单调序号（因果序）：历史事件防误匹配用 seq 严格大于比较，
+ * 不用 wall-clock（Date.now() 整毫秒截断下，同毫秒内捕获的 since 会放行
+ * 历史事件——实测触发过 3b 匹配到 3a 完成事件的错位，回归用例见
+ * assertions.test.mjs）。
+ */
+let NOTIF_SEQ = 0;
+export function currentSeq() {
+  return NOTIF_SEQ;
+}
+
 /** JSON-RPC 2.0 对端共用逻辑：请求配对 + 通知全量记录（场景分析的数据源）。 */
 export class JsonRpcPeer {
   constructor() {
@@ -124,7 +135,7 @@ export class JsonRpcPeer {
       return;
     }
     if (msg && typeof msg === 'object' && msg.method !== undefined) {
-      this.notifications.push({ t: Date.now(), method: msg.method, params: msg.params ?? {} });
+      this.notifications.push({ seq: ++NOTIF_SEQ, t: Date.now(), method: msg.method, params: msg.params ?? {} });
       const set = this.handlers.get(msg.method);
       if (set) for (const h of set) h(msg.params ?? {});
     }
@@ -295,3 +306,46 @@ export class StdioAppServerClient extends JsonRpcPeer {
     return stopTree(this.proc, timeoutMs);
   }
 }
+
+/**
+ * 等某 thread 的 turn 终态（completed/failed）——按 seq 与 turn id 双重归属：
+ * - `sinceSeq` 之前已收到的历史事件一律不匹配（seq 严格大于；用 currentSeq() 在
+ *   发起动作前捕获，杜绝同毫秒 wall-clock 误匹配）；
+ * - 给 `turnId` 时只认该 turn 的终态——别的 turn（含同 thread 前序/并发 turn）
+ *   的完成事件不再能冒名顶替（实测触发过：S4 等到自己 turn 之前匹配到了仍在
+ *   运行的前序 turn 的完成事件）。
+ * @param {{name:string, notifications:{seq:number,t:number,method:string,params:any}[]}} peers
+ * @param {string} threadId
+ * @param {number} sinceSeq currentSeq() 捕获值
+ * @param {string} label
+ * @param {number} [timeoutMs]
+ * @param {string} [turnId] 期望的 turn id（startTurn 响应的 turn.id）
+ */
+export async function waitTurnEndAny(peers, threadId, sinceSeq, label, timeoutMs = Number(process.env.SPIKE_TURN_TIMEOUT_MS ?? 180_000), turnId) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    for (const peer of peers) {
+      const hit = peer.notifications.find(
+        (n) =>
+          n.seq > sinceSeq &&
+          (n.method === 'turn/completed' || n.method === 'turn/failed') &&
+          n.params?.threadId === threadId &&
+          (turnId === undefined || n.params?.turn?.id === turnId),
+      );
+      if (hit) {
+        if (hit.method === 'turn/failed') {
+          throw new Error(`${label} turn/failed: ${JSON.stringify(hit.params).slice(0, 300)}`);
+        }
+        return { peer, hit };
+      }
+    }
+    if (Date.now() > deadline) {
+      const seen = peers.map((p) => `${p.name}:${p.notifications.length}条`).join(' ');
+      throw new Error(`timeout ${timeoutMs}ms waiting ${label} turn end (turnId=${turnId ?? '任意'}; 通知: ${seen})`);
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+export const waitTurnEnd = (peer, threadId, sinceSeq, label, timeoutMs, turnId) =>
+  waitTurnEndAny([peer], threadId, sinceSeq, label, timeoutMs, turnId);
