@@ -2,7 +2,7 @@
 
 - **状态**：Accepted
 - **日期**：2026-09-08
-- **决策者**：jianghan（维护者，2026-09-08 设计评审拍板连接形态；S0 spike 通过后确认落地）
+- **决策者**：OutsrYingq（维护者，2026-09-08 设计评审拍板连接形态；S0 spike 通过后确认落地）
 - **关联**：Issue #63（S0 spike，验证证据）、ADR 0001（混合架构，本 ADR 细化其部署形态）、`deploy/baseline/supervisord.conf`（worker 进程现状）、`spike/s0-appserver-concurrency/`（harness 与结论）
 - **取代**：无（对 ADR 0001 的细化，不改变其结论）
 
