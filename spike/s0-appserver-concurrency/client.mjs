@@ -239,8 +239,20 @@ export class WsAppServerClient extends JsonRpcPeer {
     return id;
   }
 
+  /**
+   * 发起 turn 并做 fail-closed 校验：响应必须携带 string turn.id。
+   * 协议形状漂移（0.144→0.153.4 已发生过 turn 载荷变更）时直接 FAIL，
+   * 绝不静默降级——否则 waitTurnEnd* 的 turn-id 归属失效，会退化成
+   * "匹配同 thread 任意 turn 的完成事件"产生假绿（review 四轮 F1，回归用例见
+   * assertions.test.mjs）。
+   */
   async startTurn(threadId, text) {
-    return this.call('turn/start', { threadId, input: [{ type: 'text', text }] });
+    const res = await this.call('turn/start', { threadId, input: [{ type: 'text', text }] });
+    const turnId = res?.turn?.id;
+    if (typeof turnId !== 'string') {
+      throw new Error(`turn/start missing turn.id: ${JSON.stringify(res).slice(0, 300)}`);
+    }
+    return res;
   }
 
   async resumeThread(threadId) {
@@ -293,8 +305,14 @@ export class StdioAppServerClient extends JsonRpcPeer {
     return id;
   }
 
+  /** 与 WsAppServerClient.startTurn 同款 fail-closed 校验（缺 turn.id 即 FAIL，见其注释）。 */
   async startTurn(threadId, text) {
-    return this.call('turn/start', { threadId, input: [{ type: 'text', text }] });
+    const res = await this.call('turn/start', { threadId, input: [{ type: 'text', text }] });
+    const turnId = res?.turn?.id;
+    if (typeof turnId !== 'string') {
+      throw new Error(`turn/start missing turn.id: ${JSON.stringify(res).slice(0, 300)}`);
+    }
+    return res;
   }
 
   async initialize() {
@@ -319,9 +337,13 @@ export class StdioAppServerClient extends JsonRpcPeer {
  * @param {number} sinceSeq currentSeq() 捕获值
  * @param {string} label
  * @param {number} [timeoutMs]
- * @param {string} [turnId] 期望的 turn id（startTurn 响应的 turn.id）
+ * @param {string} turnId 期望的 turn id（必填，startTurn 响应的 turn.id——缺省即抛错，
+ *   杜绝"匹配任意 turn 终态"的静默降级，review 四轮 F1）
  */
 export async function waitTurnEndAny(peers, threadId, sinceSeq, label, timeoutMs = Number(process.env.SPIKE_TURN_TIMEOUT_MS ?? 180_000), turnId) {
+  if (typeof turnId !== 'string') {
+    throw new Error(`${label}: waitTurnEndAny requires a string turnId（got ${JSON.stringify(turnId)}）——不提供 turn id 会退化为匹配任意 turn 终态`);
+  }
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     for (const peer of peers) {
@@ -330,7 +352,7 @@ export async function waitTurnEndAny(peers, threadId, sinceSeq, label, timeoutMs
           n.seq > sinceSeq &&
           (n.method === 'turn/completed' || n.method === 'turn/failed') &&
           n.params?.threadId === threadId &&
-          (turnId === undefined || n.params?.turn?.id === turnId),
+          n.params?.turn?.id === turnId,
       );
       if (hit) {
         if (hit.method === 'turn/failed') {
@@ -341,7 +363,7 @@ export async function waitTurnEndAny(peers, threadId, sinceSeq, label, timeoutMs
     }
     if (Date.now() > deadline) {
       const seen = peers.map((p) => `${p.name}:${p.notifications.length}条`).join(' ');
-      throw new Error(`timeout ${timeoutMs}ms waiting ${label} turn end (turnId=${turnId ?? '任意'}; 通知: ${seen})`);
+      throw new Error(`timeout ${timeoutMs}ms waiting ${label} turn end (turnId=${turnId}; 通知: ${seen})`);
     }
     await new Promise((r) => setTimeout(r, 100));
   }

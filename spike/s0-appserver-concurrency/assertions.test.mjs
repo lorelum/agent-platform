@@ -2,7 +2,7 @@
  * 断言纯函数的正 / 反向用例——验证「断言在错误数据上会失败」（review F1
  * 的故障注入要求），不花模型额度。
  *
- * 运行：node --test spike/s0-appserver-concurrency/
+ * 运行：node --test spike/s0-appserver-concurrency/assertions.test.mjs
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,7 +14,7 @@ import {
   intervalsOverlap,
   verifyRollouts,
 } from './assertions.mjs';
-import { waitTurnEndAny } from './client.mjs';
+import { waitTurnEndAny, WsAppServerClient } from './client.mjs';
 
 const n = (method, params) => ({ t: 0, method, params });
 
@@ -125,6 +125,21 @@ test('verifyRollouts（反向）：S4 窗口内坏 jsonl（含 changed 文件）
   );
 });
 
+test('startTurn（回归·协议形状漂移）：响应缺 turn.id 直接 FAIL，不静默降级', async () => {
+  // review 四轮 F1：turn/start 响应形状漂移（缺/变 turn.id）时若不校验，
+  // 调用方传 undefined 会让终态等待退化成"匹配同 thread 任意 turn 完成事件"——假绿
+  const peer = new WsAppServerClient('t');
+  peer.sendRaw = (m) => {
+    queueMicrotask(() => peer.handleLine(JSON.stringify({ id: m.id, result: { turn: {} } })));
+  };
+  await assert.rejects(peer.startTurn('T', 'x'), /missing turn\.id/);
+});
+
+test('waitTurnEndAny：非 string turnId 立即抛错（必填，杜绝任意终态匹配降级）', async () => {
+  const peer = { name: 'p', notifications: [] };
+  await assert.rejects(waitTurnEndAny([peer], 'T', 0, 't', 100, undefined), /turnId/);
+});
+
 test('verifyRollouts（回归·真实跑误报）：共享状态库 WAL 含多 thread 引用不参与 rollout 隔离断言', () => {
   // 2026-09-09 全量跑实测：S4 窗口 changed 里的 state_N.sqlite-wal 含双方 threadId，
   // 触发"未隔离"误报 FAIL——共享状态库合法含多 thread 引用，隔离断言只针对 *.jsonl rollout
@@ -145,16 +160,17 @@ test('verifyRollouts（回归·真实跑误报）：共享状态库 WAL 含多 t
 
 test('waitTurnEndAny（回归·同毫秒误匹配）：sinceSeq 相等的历史事件不匹配，只认 seq 更大的新事件', async () => {
   // 2026-09-09 实测触发：3a 的完成事件与 3b 的 since 落在同一毫秒，n.t >= since 放行了历史事件，
-  // 导致 3b 提前放行。seq 因果序（严格大于）杜绝此类错位。
+  // 导致 3b 提前放行。seq 因果序（严格大于）杜绝此类错位。两事件用同一 turn id，
+  // 使本用例只考察 seq 维度（turn-id 维度由「终态错配」用例覆盖）。
   const peer = {
     name: 'p',
-    notifications: [{ seq: 7, t: 1, method: 'turn/completed', params: { threadId: 'T', turn: { id: 'old' } } }],
+    notifications: [{ seq: 7, t: 1, method: 'turn/completed', params: { threadId: 'T', turn: { id: 'same' } } }],
   };
   setTimeout(() => {
-    peer.notifications.push({ seq: 8, t: 2, method: 'turn/completed', params: { threadId: 'T', turn: { id: 'new' } } });
+    peer.notifications.push({ seq: 8, t: 2, method: 'turn/completed', params: { threadId: 'T', turn: { id: 'same' } } });
   }, 50);
-  const { hit } = await waitTurnEndAny([peer], 'T', 7, 'test', 3000);
-  assert.equal(hit.params.turn.id, 'new');
+  const { hit } = await waitTurnEndAny([peer], 'T', 7, 'test', 3000, 'same');
+  assert.equal(hit.seq, 8); // 命中的是 seq 更大的新事件，而非同 turn 的历史事件
 });
 
 test('waitTurnEndAny（回归·终态错配）：turnId 不符的完成事件不匹配（超时 FAIL）', async () => {

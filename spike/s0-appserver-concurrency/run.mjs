@@ -268,9 +268,9 @@ async function main() {
     const s1Seq = currentSeq(); // 历史事件防误匹配用 seq（因果序），不用 wall-clock（同毫秒截断会放行历史事件）
     const [endA, endB] = await settleAll([
       clientA.startTurn(threadA, `Reply with exactly this token and nothing else: ${tagA}`)
-        .then((res) => waitTurnEnd(clientA, threadA, s1Seq, 'A', undefined, res?.turn?.id ?? undefined).then((r) => r.hit)),
+        .then((res) => waitTurnEnd(clientA, threadA, s1Seq, 'A', undefined, res.turn.id).then((r) => r.hit)),
       clientB.startTurn(threadB, `Reply with exactly this token and nothing else: ${tagB}`)
-        .then((res) => waitTurnEnd(clientB, threadB, s1Seq, 'B', undefined, res?.turn?.id ?? undefined).then((r) => r.hit)),
+        .then((res) => waitTurnEnd(clientB, threadB, s1Seq, 'B', undefined, res.turn.id).then((r) => r.hit)),
     ]);
 
     const textA = agentText(clientA, threadA);
@@ -320,7 +320,7 @@ async function main() {
     const tag3a = randTag('S3a');
     const s3a = currentSeq();
     const res3a = await clientB.startTurn(threadA, `Reply with exactly this token and nothing else: ${tag3a}`); // 被拒绝即 FAIL（0.153.4 实测为接受）
-    const { peer } = await waitTurnEndAny([clientA, clientB], threadA, s3a, 'S3a', undefined, res3a?.turn?.id ?? undefined);
+    const { peer } = await waitTurnEndAny([clientA, clientB], threadA, s3a, 'S3a', undefined, res3a.turn.id);
     const txtA3a = agentText(clientA, threadA);
     const txtB3a = agentText(clientB, threadA);
     note(`3a B turn/start 被接受；终态通知落在 ${peer.name}；A 增量 ${txtA3a.length} 字符（含标记=${txtA3a.includes(tag3a)}——回显为观察项）；B 增量 ${txtB3a.length} 字符`);
@@ -340,13 +340,16 @@ async function main() {
       clientA.startTurn(threadA, `Count from 1 to 20, one number per line, then the token ${tag3bA}. Nothing else.`).catch(() => {}),
       (async () => {
         const started = await clientA.waitFor((n) => n.seq > s3b && n.method === 'turn/started' && n.params?.threadId === threadA, TURN_TIMEOUT, 'S3b A turn/started');
-        aRunningTurnId = started.params?.turn?.id ?? null;
+        const runningTurnId = started.params?.turn?.id;
+        if (typeof runningTurnId !== 'string') {
+          throw new Error(`S3b turn/started 缺 turn.id（协议形状漂移即 FAIL）：${JSON.stringify(started.params).slice(0, 200)}`);
+        }
+        aRunningTurnId = runningTurnId;
         const res = await clientB.startTurn(threadA, `Reply with exactly this token and nothing else: ${tag3bB}`); // 拒绝 / 排队语义都会 FAIL
-        bTurnId = res?.turn?.id ?? null;
-        await waitTurnEndAny([clientA, clientB], threadA, s3b, 'S3b', undefined, aRunningTurnId ?? undefined);
+        bTurnId = res.turn.id;
+        await waitTurnEndAny([clientA, clientB], threadA, s3b, 'S3b', undefined, aRunningTurnId);
       })(),
     ]);
-    if (!aRunningTurnId) throw new Error('3b 未取到 A 运行中 turn 的 id');
     if (bTurnId !== aRunningTurnId) {
       throw new Error(`3b B turn/start 返回不同 turn id（B=${bTurnId ? bTurnId.slice(-4) : '(无)'} vs A 运行中=${aRunningTurnId.slice(-4)}）——注入语义漂移（不再是"同 turn 注入"）`);
     }
@@ -370,7 +373,7 @@ async function main() {
     const tag3c = randTag('S3c');
     const s3c = currentSeq();
     const res3c = await clientA.startTurn(threadA, `Reply with exactly this token and nothing else: ${tag3c}`);
-    await waitTurnEnd(clientA, threadA, s3c, 'S3c', undefined, res3c?.turn?.id ?? undefined);
+    await waitTurnEnd(clientA, threadA, s3c, 'S3c', undefined, res3c.turn.id);
     const aDeltas3c = clientA.notifications.filter((n) => n.seq > s3c && n.method === 'item/agentMessage/delta' && n.params?.threadId === threadA).length;
     const bDeltas3c = clientB.notifications.filter((n) => n.seq > s3c && n.method === 'item/agentMessage/delta' && n.params?.threadId === threadA).length;
     const bGot3c = agentText(clientB, threadA).includes(tag3c);
@@ -394,11 +397,11 @@ async function main() {
       await settleAll([
         (async () => {
           const res = await clientA.startTurn(threadA, `Reply with exactly this token and nothing else: ${tagW}`);
-          await waitTurnEnd(clientA, threadA, s4, 'S4-ws', undefined, res?.turn?.id ?? undefined);
+          await waitTurnEnd(clientA, threadA, s4, 'S4-ws', undefined, res.turn.id);
         })(),
         (async () => {
           const res = await stdio.startTurn(threadS, `Reply with exactly this token and nothing else: ${tagS}`);
-          await waitTurnEnd(stdio, threadS, s4, 'S4-stdio', undefined, res?.turn?.id ?? undefined);
+          await waitTurnEnd(stdio, threadS, s4, 'S4-stdio', undefined, res.turn.id);
         })(),
       ]);
       const wText = agentText(clientA, threadA);
@@ -458,7 +461,7 @@ async function main() {
 
     // A 起一个较长 turn，turn/started 后立刻突然断开（不发 close 帧，模拟崩溃）
     const res5a = await clientA.startTurn(threadA, `Count from 1 to 20, one number per line, then the token ${tag5a}. Nothing else.`);
-    const turnId5 = res5a?.turn?.id ?? undefined;
+    const turnId5 = res5a.turn.id;
     await clientA.waitFor((n) => n.seq > s5 && n.method === 'turn/started' && n.params?.threadId === threadA, TURN_TIMEOUT, 'S5 A turn/started');
     clientA.destroy();
     note('A 在 turn 运行中突然断开（TCP 直毁，不发 close 帧）');
@@ -468,11 +471,11 @@ async function main() {
     const res = await clientB.resumeThread(threadA);
     note(`B thread/resume A 的 thread 成功：${JSON.stringify(res).slice(0, 160)}`);
     const { hit } = await waitTurnEnd(clientB, threadA, s5, 'S5-resumed-threadA', 90_000, turnId5);
-    note(`resume 后 B 收到 threadA 的 ${hit.method}（turn 尾号 ${turnId5 ? turnId5.slice(-4) : '?'}）——断线客户端的 turn 在服务端继续运行并转发给了重入方`);
+    note(`resume 后 B 收到 threadA 的 ${hit.method}（turn 尾号 ${turnId5.slice(-4)}）——断线客户端的 turn 在服务端继续运行并转发给了重入方`);
 
     // B 自己的 turn 不受影响
     const res5b = await clientB.startTurn(threadB, `Reply with exactly this token and nothing else: ${tag5b}`);
-    await waitTurnEnd(clientB, threadB, s5, 'S5-B', undefined, res5b?.turn?.id ?? undefined);
+    await waitTurnEnd(clientB, threadB, s5, 'S5-B', undefined, res5b.turn.id);
     const bOwnText = agentText(clientB, threadB);
     note(`断线后 B 自己的 turn 正常完成（增量 ${bOwnText.length} 字符，含标记=${bOwnText.includes(tag5b)}——回显为观察项）`);
     if (bOwnText.length === 0) throw new Error('S5 断线后 B 自己的 turn 无任何回复增量');
