@@ -11,8 +11,8 @@ import {
   classifyForeignEvents,
   evaluateInjection,
   firstBadJsonlLine,
-  findRolloutFile,
   intervalsOverlap,
+  mapThreadsToRollouts,
 } from './assertions.mjs';
 
 const n = (method, params) => ({ t: 0, method, params });
@@ -74,11 +74,31 @@ test('firstBadJsonlLine：好文件返回 null；坏行被检出（反向）', (
   assert.match(bad, /not-json/);
 });
 
-test('findRolloutFile：按内容命中 threadId；找不到返回 null（反向）', () => {
+test('mapThreadsToRollouts：各 thread 命中独立文件，shared 为空', () => {
   const files = new Map([
     ['sessions/a.jsonl', '{"thread_id":"th-1"}'],
     ['sessions/b.jsonl', '{"thread_id":"th-2"}'],
+    ['sessions/other.jsonl', '{"unrelated":true}'],
   ]);
-  assert.equal(findRolloutFile(files, 'th-2'), 'sessions/b.jsonl');
-  assert.equal(findRolloutFile(files, 'th-404'), null);
+  const { byThread, shared } = mapThreadsToRollouts(files, ['th-1', 'th-2']);
+  assert.equal(shared.length, 0);
+  assert.equal(byThread.get('th-1'), 'sessions/a.jsonl');
+  assert.equal(byThread.get('th-2'), 'sessions/b.jsonl');
+});
+
+test('mapThreadsToRollouts（反向）：两 thread 内容写进同一文件 = shared 非空', () => {
+  const files = new Map([
+    ['sessions/merged.jsonl', '{"thread_id":"th-1"}\n{"thread_id":"th-2"}'],
+  ]);
+  const { byThread, shared } = mapThreadsToRollouts(files, ['th-1', 'th-2']);
+  assert.equal(shared.length, 1);
+  assert.equal(shared[0].rel, 'sessions/merged.jsonl');
+  assert.deepEqual(shared[0].threadIds, ['th-1', 'th-2']);
+  assert.equal(byThread.get('th-1'), 'sessions/merged.jsonl'); // 命中同一文件——隔离断言由 shared 拦截
+});
+
+test('mapThreadsToRollouts（反向）：thread 找不到文件 = null', () => {
+  const files = new Map([['sessions/a.jsonl', '{"thread_id":"th-1"}']]);
+  const { byThread } = mapThreadsToRollouts(files, ['th-1', 'th-404']);
+  assert.equal(byThread.get('th-404'), null);
 });

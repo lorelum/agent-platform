@@ -37,26 +37,48 @@ export function codexSpawnArgs(args) {
  */
 const PROTOCOL_CLIENT_NAME = 'codex_cli_rs';
 
-/** 杀进程树并等待退出（有界）：超时后非 win 平台升级 SIGKILL（win 的 taskkill /F 已是强制）。 */
-export function stopTree(proc, timeoutMs = 5000) {
-  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve();
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(done, timeoutMs);
-    proc.once('exit', done);
-    if (process.platform === 'win32') {
-      spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F']).on('error', () => { /* taskkill 缺失时由超时兜底 */ });
-    } else {
-      try { proc.kill('SIGTERM'); } catch { /* 已退出 */ }
-    }
-  }).then(() => {
-    if (proc.exitCode === null && proc.signalCode === null && process.platform !== 'win32') {
-      try { proc.kill('SIGKILL'); } catch { /* 已退出 */ }
-    }
+const sleepUnref = (ms) => new Promise((r) => {
+  const t = setTimeout(r, ms);
+  t.unref?.();
+});
+
+/** POSIX：向整个进程组发信号（spawn 侧需 detached: true 使其成为组长）；组不存在时退回单进程信号。 */
+function signalPosixTree(proc, signal) {
+  try {
+    process.kill(-proc.pid, signal);
+    return;
+  } catch { /* 非组长 / 已退出：退回单进程（覆盖未 detached 的调用方） */ }
+  try {
+    proc.kill(signal);
+  } catch { /* 已退出 */ }
+}
+
+/**
+ * 杀进程树并等待退出（有界）。
+ * win：taskkill /T /F 杀整树（已是强制）；POSIX：进程组 SIGTERM，超时升级组 SIGKILL，
+ * 强杀后继续等真正的 exit 事件（再超时 2s 才放行）——避免 npx 父进程退出而 codex
+ * 子进程遗留（review F2：SIGTERM 只发 npx 父进程回收不了树）。
+ */
+export async function stopTree(proc, timeoutMs = 5000) {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+  const exited = () => new Promise((resolve) => {
+    if (proc.exitCode !== null || proc.signalCode !== null) return resolve();
+    proc.once('exit', resolve);
   });
+  if (process.platform === 'win32') {
+    spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F']).on('error', () => { /* taskkill 缺失时由超时兜底 */ });
+  } else {
+    signalPosixTree(proc, 'SIGTERM');
+  }
+  await Promise.race([exited(), sleepUnref(timeoutMs)]);
+  if (proc.exitCode === null && proc.signalCode === null) {
+    if (process.platform === 'win32') {
+      spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F']).on('error', () => {});
+    } else {
+      signalPosixTree(proc, 'SIGKILL');
+    }
+    await Promise.race([exited(), sleepUnref(2000)]);
+  }
 }
 
 /** JSON-RPC 2.0 对端共用逻辑：请求配对 + 通知全量记录（场景分析的数据源）。 */
@@ -232,7 +254,9 @@ export class StdioAppServerClient extends JsonRpcPeer {
 
   async start(cwd) {
     const { cmd, args } = codexSpawnArgs(['app-server', '--listen', 'stdio://']);
-    this.proc = spawn(cmd, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    // POSIX 下 detached 使子进程成为进程组组长，stopTree 用负 PID 组信号回收整树
+    // （win 不 detached：语义不同——开新控制台，回收靠 taskkill /T）
+    this.proc = spawn(cmd, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
     this.proc.stderr.setEncoding('utf8');
     this.proc.stderr.on('data', (c) => {
       for (const l of c.split('\n')) if (l.trim()) this.stderrLines.push(l.trim());

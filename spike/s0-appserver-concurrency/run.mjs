@@ -30,8 +30,8 @@ import {
   classifyForeignEvents,
   evaluateInjection,
   firstBadJsonlLine,
-  findRolloutFile,
   intervalsOverlap,
+  mapThreadsToRollouts,
 } from './assertions.mjs';
 
 const PORT = Number(process.env.SPIKE_PORT ?? 4587);
@@ -200,7 +200,8 @@ async function spawnResident() {
     '--ws-auth', 'capability-token',
     '--ws-token-file', tokenFile,
   ]);
-  resident = spawn(cmd, args, { cwd: tmp, stdio: ['ignore', 'pipe', 'pipe'] });
+  // POSIX 下 detached 成为进程组组长，收尾 stopTree 用组信号回收整树（win 靠 taskkill /T）
+  resident = spawn(cmd, args, { cwd: tmp, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
   const collect = (c) => c.setEncoding('utf8').on('data', (d) => {
     for (const l of d.split('\n')) if (l.trim()) residentLog.push(l.trim().slice(0, 500));
   });
@@ -428,30 +429,42 @@ async function main() {
       note(`sessions 新增文件 ${midDiff.added.length} 个，变更 ${midDiff.changed.length} 个`);
       for (const f of midDiff.added.slice(0, 10)) note(`  + ${f}`);
 
-      // 断言：并发期间新增的 rollout 逐行可解析（损坏即 FAIL）
+      // 断言：S4 窗口新增的 rollout JSONL 逐行可解析（只查 *.jsonl——快照可能混入
+      // 非文本新文件，对其跑 JSONL 解析是误伤；rollout 完整性声明针对 JSONL）
       const parseBad = [];
-      const textByRel = new Map();
+      const s4AddedText = new Map();
       for (const rel of midDiff.added) {
+        if (!rel.endsWith('.jsonl')) continue;
         const text = fs.readFileSync(path.join(home, rel), 'utf8');
-        textByRel.set(rel, text);
+        s4AddedText.set(rel, text);
         const bad = firstBadJsonlLine(text);
         if (bad) parseBad.push(`${rel}: ${bad}`);
       }
-      note(`新增 rollout JSONL 完整性：${midDiff.added.length - parseBad.length}/${midDiff.added.length} 个全部可解析，坏文件 ${parseBad.length} 个`);
+      note(`其中 *.jsonl ${s4AddedText.size} 个：坏文件 ${parseBad.length} 个`);
       for (const b of parseBad) note(`  ! ${b}`);
       if (parseBad.length > 0) throw new Error(`并发写产生损坏的 rollout 文件：${parseBad[0]}`);
 
-      // 断言：thread → 独立 rollout 文件一一对应
-      // threadS 是 S4 新建 → 必在 S4 新增文件中；threadA 是 S1 创建（早于 mid 快照）→ 在开跑以来新增文件中找
+      // 断言：rollout 按 thread 隔离（review F1 二轮：原有 hitS/hitA 搜索窗口不相交，
+      // 隔离性实际未被证明；且 threadA 是既有文件，其并发追加内容在 changed 里、从未被解析）。
+      // 在「开跑以来全部新增文件 ∪ S4 新增」并集上检查：任一文件不得包含多个 thread 的内容。
       const sinceStartText = new Map();
       for (const rel of diffSnapshot(homeBefore, mid).added) {
         try { sinceStartText.set(rel, fs.readFileSync(path.join(home, rel), 'utf8')); } catch { /* 竞态删除，跳过 */ }
       }
-      const hitS = findRolloutFile(textByRel, threadS);
-      const hitA = findRolloutFile(sinceStartText, threadA);
-      note(`threadS → ${hitS ? `独立 rollout 文件（${path.basename(hitS).slice(0, 40)}…）` : '未找到'}；threadA → ${hitA ? `独立 rollout 文件（${path.basename(hitA).slice(0, 40)}…）` : '未找到'}`);
-      if (!hitS) throw new Error('threadS 未找到对应的独立 rollout 新文件（S4 期间创建）');
-      if (!hitA) throw new Error('threadA 未找到对应的 rollout 文件（S1 创建，应在开跑以来新增文件中）');
+      const unionText = new Map([...sinceStartText, ...s4AddedText]);
+      const { byThread, shared } = mapThreadsToRollouts(unionText, [threadA, threadS]);
+      const relA = byThread.get(threadA);
+      const relS = byThread.get(threadS);
+      note(`threadA → ${relA ? path.basename(relA).slice(0, 40) + '…' : '未找到'}；threadS → ${relS ? path.basename(relS).slice(0, 40) + '…' : '未找到'}；同文件多 thread=${shared.length}`);
+      if (!relS) throw new Error('threadS 未找到对应的 rollout 文件（S4 期间创建，应在新增文件中）');
+      if (!relA) throw new Error('threadA 未找到对应的 rollout 文件（S1 创建，应在开跑以来新增文件中）');
+      if (shared.length > 0) throw new Error(`多个 thread 的内容写进同一 rollout 文件（未按 thread 隔离）：${shared[0].rel}`);
+      if (relA === relS) throw new Error(`threadA 与 threadS 命中同一 rollout 文件（${relA}）`); // 正常被 shared 拦截，显式保留
+      // 断言：两个目标 thread 的 rollout 最终全文完整——含既有文件被并发追加的部分
+      for (const [label, rel] of [['threadA', relA], ['threadS', relS]]) {
+        const bad = firstBadJsonlLine(unionText.get(rel));
+        if (bad) throw new Error(`${label} 的 rollout 最终全文存在坏行（含并发追加部分）：${bad}`);
+      }
 
       // 断言：服务器/实例日志无锁冲突迹象（fail-closed：命中即 FAIL 转人工复核）
       const lockHints = [...residentLog, ...stdio.stderrLines].filter((l) => /lock|busy|EAGAIN|poison|corrupt/i.test(l)).slice(0, 5);

@@ -76,13 +76,22 @@ export function firstBadJsonlLine(text) {
 }
 
 /**
- * 在「相对路径 → 文件文本」映射中找包含 threadId 的 rollout 文件。
+ * rollout 隔离性核验（S4）：每个 thread 的内容只应出现在自己的 rollout 文件里。
+ * 在「相对路径 → 文本」全集上检查所有 thread：
+ * - shared 非空 = 有文件同时包含多个 thread 的内容（未隔离，蕴含"两 thread 同文件"）
+ * - byThread 值为 null = 该 thread 找不到对应文件
  * @param {Map<string,string>} textByRelPath
- * @returns {string|null} 命中的相对路径；找不到为 null
+ * @param {string[]} threadIds
+ * @returns {{byThread:Map<string,string|null>, shared:{rel:string, threadIds:string[]}[]}}
  */
-export function findRolloutFile(textByRelPath, threadId) {
+export function mapThreadsToRollouts(textByRelPath, threadIds) {
+  const byThread = new Map(threadIds.map((id) => [id, null]));
+  const shared = [];
   for (const [rel, text] of textByRelPath) {
-    if (text.includes(threadId)) return rel;
+    const hits = threadIds.filter((id) => text.includes(id));
+    if (hits.length === 0) continue;
+    if (hits.length > 1) shared.push({ rel, threadIds: hits });
+    for (const id of hits) if (!byThread.get(id)) byThread.set(id, rel);
   }
-  return null;
+  return { byThread, shared };
 }
