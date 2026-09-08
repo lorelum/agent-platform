@@ -61,21 +61,21 @@ ADR 0001 确定了混合架构（Go 编排面 + TS 会话面），但 dev 形态
 4. **连接边界**：runtime 连 `ws://localhost:4500`，鉴权与电脑端一致（`Authorization: Bearer <token>`，token 读 `/run/codex-ws-token`）；initialize 的 `clientInfo.name` 必须使用官方客户端形态名（如 `codex_cli_rs`）——它会成为出站请求的 originator/User-Agent，非官方名会被「仅限官方客户端」类上游门禁拒绝（#63 实测）。
 5. **事件消费纪律**：`item/*`、`turn/*` 事件只送达 thread 的附着连接，thread 生命周期与账户类通知广播到所有连接——runtime 必须按 threadId 过滤事件；运行中 thread 收到第二个 `turn/start` 是**注入当前 turn**（不排队不拒绝），因此**平台会话 thread 不得与电脑端共享**，同 thread 互斥由平台层保证。
 6. **数据归属**：codex 会话 rollout、凭证、锁全部留在 worker PVC（`/root/.codex`）；per-thread 独立 rollout 文件（#63 实测）；runtime 与控制面不复制会话数据。
-7. **恢复责任矩阵**：
+7. **恢复责任矩阵**（「证据」列区分：**实测** = #63 harness 直接观察到的行为；**设计预期** = 未在 S0 验证的行为假设，M2 联调故障注入补验）：
 
-| 故障 | 行为（#63 实测依据） | 恢复责任 |
-|---|---|---|
-| app-server 进程崩溃 | supervisord autorestart 拉起；内存态 thread 丢失，PVC rollout 完好 | supervisord（既有）；客户端经 `thread/resume` 按 threadId 重建 |
-| runtime 进程崩溃 | 控制面标 failed；**服务端 turn 不中止**，事件流等待重附着 | supervisord 拉起 runtime；runtime 经 `thread/resume` 恢复附着续收（能力已验证）；恢复策略沿用 ADR 0001（标 failed + 提示，自动 resume 为后续优化） |
-| runtime↔app-server 连接断开（两端存活） | 同上：turn 继续跑 | runtime 重连 + `thread/resume` 接管事件流 |
-| 电脑端与 runtime 并发操作同一 thread | 第二个 `turn/start` 注入运行中 turn | 平台层避免：会话 thread 归属互斥，不与电脑端共享 |
+| 故障 | 行为 | 证据 | 恢复责任 |
+|---|---|---|---|
+| app-server 进程崩溃 | supervisord autorestart 拉起；内存态 thread 丢失，PVC rollout 完好 | 设计预期（supervisord autorestart 是配置事实，rollout 持久化在 PVC 是存储模型；**进程重启路径未实测**——S0 未 kill 过 app-server） | supervisord（既有）；客户端经 `thread/resume` 按 threadId 重建（resume 机制本身已实测） |
+| runtime 进程崩溃 | 控制面标 failed；服务端只观察到**连接断开**——turn 不中止，事件流等待重附着 | 「连接断开不中止 turn」为实测（#63 S5）；「进程崩溃 ≡ 连接断开」为推断（服务端无法区分二者）；**runtime 自身重启路径未实测** | supervisord 拉起 runtime；runtime 经 `thread/resume` 恢复附着续收（resume/重附着机制已实测）；恢复策略沿用 ADR 0001（标 failed + 提示，自动 resume 为后续优化） |
+| runtime↔app-server 连接断开（两端存活） | turn 继续跑 | 实测（#63 S5：turn 运行中 TCP 直毁，另一客户端 resume 后收到该 turn 终态） | runtime 重连 + `thread/resume` 接管事件流 |
+| 电脑端与 runtime 并发操作同一 thread | 第二个 `turn/start` 注入运行中 turn（同 turn id，不排队不拒绝） | 实测（#63 S3） | 平台层避免：会话 thread 归属互斥，不与电脑端共享 |
 
 **不在范围内**：控制面 ↔ runtime 的 IPC 传输形态（dev stdio / 部署 TCP :4600，由 `ipc/` 契约与架构设计承载）；LLM 网关部署（独立决策）；一 worker 多 agent server 的实例编排。
 
 ## 理由
 
 - 约束 1（数据归属）直接排除选项 C；约束 2（单会话状态源）使选项 B 成为次选。
-- S0 spike（#63）消除了选项 A 的核心不确定性：多 ws 客户端并发 thread/turn 互不干扰；事件按「thread 附着连接集合」路由（`turn/start` 不附着、`thread/resume` 附着可双收）；客户端断线不中止服务端 turn，resume 即恢复事件流——这同时给出了 runtime 重启不丢会话的恢复机制。
+- S0 spike（#63）消除了选项 A 的核心不确定性：多 ws 客户端并发 thread/turn 互不干扰；事件按「thread 附着连接集合」路由（`turn/start` 不附着、`thread/resume` 附着可双收）；客户端断线不中止服务端 turn，resume 即恢复事件流——resume 恢复附着的机制由此验证，是恢复责任矩阵中「runtime 重启不丢会话」路径的依据（完整重启路径本身未实测，见矩阵证据标注）。
 - 并发写方面，ws 常驻实例与 paseo 的 stdio 实例并发 turn 实测无锁冲突、rollout 按 thread 隔离完整（`~/.codex` 自带 thread-writer-locks 与 WAL sqlite）；选项 A 不新增进程数，是风险面最小的选择。
 - 代价（协议版本耦合、注入语义需平台自律）有明确对策：worker 镜像钉 codex 版本 + `generate-json-schema` 对照升级；thread 归属互斥由控制面保证。
 
@@ -83,7 +83,7 @@ ADR 0001 确定了混合架构（Go 编排面 + TS 会话面），但 dev 形态
 
 ### 正向影响
 
-- 会话内存态单源；runtime 重启不丢会话（resume 恢复附着，#63 验证）；
+- 会话内存态单源；runtime 重启不丢会话（resume 恢复附着的机制已经 #63 验证；完整重启路径按矩阵证据标注待 M2 补验）；
 - worker 镜像只加一个 node 程序，不加 codex 进程；对电脑端/paseo 现网通道零改动；
 - 密钥路径复用（`/run/codex-ws-token`），无新增 Secret 面。
 
@@ -91,13 +91,14 @@ ADR 0001 确定了混合架构（Go 编排面 + TS 会话面），但 dev 形态
 
 - **注入语义**：app-server 不提供同 thread 并发保护，第二个 turn/start 静默注入——接受，以平台层 thread 归属互斥规避；
 - **广播噪声**：生命周期/账户类通知必然到达 runtime 连接——接受，按 threadId 过滤；
-- **同容器耦合**：app-server FATAL 期间会话面不可用——接受，依赖 supervisord 重启 + PVC 数据完好；
+- **同容器耦合**：app-server FATAL 期间会话面不可用——接受，依赖 supervisord 重启 + PVC 数据完好（该恢复路径为设计预期，M2 补验）；
 - **版本耦合**：协议随 codex 版本漂移（0.144→0.153.4 已发生 `turn/completed` 载荷变更）——接受，钉版本 + schema 对照；
 - **验证环境差异**：S0 为本地复刻跑，Linux + k3s PVC 文件锁语义未复验——接受，M2 联调前在 worker 容器内复跑 harness（#63 限制清单）。
 
 ### 迁移 / 运营影响
 
 - M2：worker 镜像与 supervisord 增加 agent-runtime 程序（镜像内容变更按部署 SOP bump tag）；deploy/baseline 退役路径不变；
+- M2 联调验收必须含故障注入场景，补验恢复矩阵中标注「设计预期」的行：kill app-server（supervisord 拉起后客户端 `thread/resume` 重建会话）、kill runtime（观察服务端 turn 是否继续、runtime 拉起后 resume 恢复附着）、PVC rollout 完整性核对；
 - 监控需覆盖：app-server 进程状态、4500 端口可用性、runtime↔app-server 连接状态；
 - 回退：移除 supervisord 第三程序即可，现网通道与 PVC 数据不受影响。
 
