@@ -34,18 +34,22 @@ apply_without_secrets() {
     --dry-run=client -o yaml | "${KUBECTL}" apply -f -
 
   local f rendered node_ip
-  # llm-gateway（较新 tag 才有；含 __NODE_IP__ 占位符则渲染）
-  if [ -f "${MANIFESTS}/llm-gateway.yaml" ]; then
-    if grep -q '__NODE_IP__' "${MANIFESTS}/llm-gateway.yaml"; then
-      node_ip="$("${KUBECTL}" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
-      rendered="$(mktemp)"
-      sed "s/__NODE_IP__/${node_ip}/g" "${MANIFESTS}/llm-gateway.yaml" > "${rendered}"
-      "${KUBECTL}" -n "${NS}" apply -f "${rendered}"
-      rm -f "${rendered}"
-    else
-      "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/llm-gateway.yaml"
+  # 网关：兼容新旧 tag 形态（v2 接管前 = llm-gateway.yaml/nginx；之后 =
+  # llm-gateway-v2.yaml）。同名 svc gateway 由 apply 原子切 selector；
+  # 回滚到旧 tag 时 v2 对象残留无害（旁路不接流量，可手动 delete 清理）
+  for f in llm-gateway llm-gateway-v2; do
+    if [ -f "${MANIFESTS}/${f}.yaml" ]; then
+      if grep -q '__NODE_IP__' "${MANIFESTS}/${f}.yaml"; then
+        node_ip="$("${KUBECTL}" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
+        rendered="$(mktemp)"
+        sed "s/__NODE_IP__/${node_ip}/g" "${MANIFESTS}/${f}.yaml" > "${rendered}"
+        "${KUBECTL}" -n "${NS}" apply -f "${rendered}"
+        rm -f "${rendered}"
+      else
+        "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/${f}.yaml"
+      fi
     fi
-  fi
+  done
 
   # happy-server 已退役（#56，manifest 删除）；隧道客户端保留
   for f in cloudflared; do

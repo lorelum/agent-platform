@@ -1,8 +1,8 @@
 # ============================================================
 # llm-gateway-v2 —— Go 自研 LLM 网关（ADR 0003 / Issue #66）
-# 并行验证期对象：与 nginx 版 llm-gateway 共存（gateway:8080 稳定服务
-# 名仍指向 nginx）；v2 验收通过后由切换 PR 退役 nginx 并接管稳定名。
-# worker 调用地址不变（验证期走 gateway-v2:8080）。
+# 自切换 PR 起接管稳定服务名：数据面 Service 即 gateway:8080（worker 调用
+# 地址零变化）；nginx 版 llm-gateway 已退役（镜像 baseline-v1.x 留存 GHCR
+# 供 rollback.sh tag 慢档回滚）。
 #
 # 形态：
 #   :8080 数据面 —— 白名单代理（POST /v1/responses、GET /v1/models），
@@ -14,8 +14,7 @@
 # __NODE_IP__ 占位符由 apply.sh 渲染（ingress: kubelet 探针/port-forward；
 # egress: 上游 :3000 与 kube-apiserver :6443——k3s apiserver 经 Service
 # DNAT 后真实目的地是节点 IP，规则必须写节点 IP，教训同 #25）。
-# 镜像：定版 baseline-v2.1（不可变 tag + IfNotPresent；v2.0 的 watch 单对象
-# 路径在 k8s 1.36 失效——热载重连循环，修复见集合路径 watch PR）
+# 镜像：定版 baseline-v2.1（不可变 tag + IfNotPresent）
 # ============================================================
 apiVersion: apps/v1
 kind: Deployment
@@ -79,10 +78,12 @@ spec:
           capabilities:
             drop: ["ALL"]
 ---
+# 数据面 Service：稳定名 gateway（worker 自 #22 起调用 http://gateway:8080/v1，
+# 切换零感知）。切换动作 = selector 从 nginx 原子切到 v2（apply.sh apply_gateway）。
 apiVersion: v1
 kind: Service
 metadata:
-  name: gateway-v2
+  name: gateway
   labels:
     app: llm-gateway-v2
 spec:

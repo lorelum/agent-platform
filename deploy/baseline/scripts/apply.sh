@@ -4,11 +4,11 @@
 # 用法:
 #   ./apply.sh all      ns + config + secrets 校验 + 网关 + 中继 + 全部 worker
 #   ./apply.sh infra    ns + config + secrets 校验 + 网关 + cloudflared
-#   ./apply.sh gateway-v2  Go 网关 v2 并行验证对象（ADR 0003；不进 all——验证期手动）
 #   ./apply.sh workers  全部已生成的 codex-worker-*.yaml
 #   ./apply.sh status   概览
 # 前置: kubectl 上下文正确；密钥由 bootstrap-secrets.sh 在集群侧创建
 #       （密钥出库 #22：apply 不再触碰 Secret，只做存在性校验）
+# 网关 = Go 版 v2（ADR 0003 / #66；自切换 PR 起接管稳定名，nginx 已退役）
 # ============================================================
 set -euo pipefail
 
@@ -41,30 +41,11 @@ check_secrets() {
 }
 
 apply_gateway() {
-  # llm-gateway.yaml 的 NetworkPolicy 含 __NODE_IP__ 占位符，apply 前渲染
-  local rendered node_ip
-  node_ip="$("${KUBECTL}" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
-  if [ -z "${node_ip}" ]; then
-    echo "无法解析节点 InternalIP（llm-gateway 的 NetworkPolicy 渲染需要它）" >&2
-    exit 1
-  fi
-  rendered="$(mktemp)"
-  trap 'rm -f "${rendered}"' RETURN
-  sed "s/__NODE_IP__/${node_ip}/g" "${MANIFESTS}/llm-gateway.yaml" > "${rendered}"
-  "${KUBECTL}" -n "${NS}" apply -f "${rendered}"
-  "${KUBECTL}" -n "${NS}" rollout status deployment/llm-gateway --timeout=300s
-}
-
-apply_relay() {
-  # happy 已退役（#56）；隧道客户端仍部署（paseo 手机通道 + 未来平台入口）
-  "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/cloudflared.yaml"
-  "${KUBECTL}" -n "${NS}" rollout status deployment/cloudflared --timeout=600s
-}
-
-apply_gateway_v2() {
-  # llm-gateway-v2.yaml 的 NetworkPolicy 同样含 __NODE_IP__ 占位符
-  # （ingress: kubelet 探针；egress: 上游:3000 + kube-apiserver:6443）。
-  # 验证期独立目标，不并入 all/infra——v2 验收通过后由切换 PR 接管稳定名。
+  # Go 网关 v2（ADR 0003 / #66）接管稳定名 gateway:8080。
+  # 零断流顺序：先 apply——同名 Service gateway 的 selector 被原子切到 v2
+  # （v2 副本已在跑，endpoints 即刻附着）——再幂等退役 nginx 旧对象。
+  # llm-gateway-v2.yaml 的 NetworkPolicy 含 __NODE_IP__ 占位符
+  # （ingress: kubelet 探针/port-forward；egress: 上游:3000 + apiserver:6443）
   local rendered node_ip
   node_ip="$("${KUBECTL}" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
   if [ -z "${node_ip}" ]; then
@@ -76,6 +57,16 @@ apply_gateway_v2() {
   sed "s/__NODE_IP__/${node_ip}/g" "${MANIFESTS}/llm-gateway-v2.yaml" > "${rendered}"
   "${KUBECTL}" -n "${NS}" apply -f "${rendered}"
   "${KUBECTL}" -n "${NS}" rollout status deployment/llm-gateway-v2 --timeout=300s
+  # nginx 网关退役（幂等；首次切换后为 no-op）。svc gateway 不删——它是同名
+  # 接管对象，上一步已切 selector。回滚路径 = rollback.sh tag <旧 tag>。
+  "${KUBECTL}" -n "${NS}" delete deployment/llm-gateway \
+    networkpolicy/llm-gateway-egress --ignore-not-found
+}
+
+apply_relay() {
+  # happy 已退役（#56）；隧道客户端仍部署（paseo 手机通道 + 未来平台入口）
+  "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/cloudflared.yaml"
+  "${KUBECTL}" -n "${NS}" rollout status deployment/cloudflared --timeout=600s
 }
 
 worker_manifests() {
@@ -111,10 +102,6 @@ case "${TARGET}" in
     echo ">> 部署基础设施（ns/config/secrets 校验/网关/中继）..."
     apply_namespace; apply_config; check_secrets; apply_gateway; apply_relay
     ;;
-  gateway-v2)
-    echo ">> 部署 llm-gateway-v2（并行验证对象，ADR 0003 / Issue #66）..."
-    apply_namespace; check_secrets; apply_gateway_v2
-    ;;
   workers)
     echo ">> 部署全部 worker..."
     # worker 依赖 codex-config ConfigMap（provider 块 = 进程启动读）；
@@ -131,7 +118,7 @@ case "${TARGET}" in
     show_status
     ;;
   *)
-    echo "用法: $0 {all|infra|gateway-v2|workers|status}"
+    echo "用法: $0 {all|infra|workers|status}"
     exit 1
     ;;
 esac
