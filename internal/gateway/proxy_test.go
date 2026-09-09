@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -404,6 +405,68 @@ func TestResponseHeaderTimeout(t *testing.T) {
 	var e map[string]string
 	if err := json.NewDecoder(resp.Body).Decode(&e); err != nil || e["code"] != "upstream_timeout" {
 		t.Fatalf("错误信封: %v %v", e, err)
+	}
+}
+
+// TestTLSHandshakeTimeout（评审 R4 F1）：上游 TCP 建连后不完成 TLS 握手——
+// ResponseHeaderTimeout（握手后才起算）无法兜底，必须有独立的握手超时并
+// 映射为 504 upstream_timeout（短注入值验证，不真实等待）。
+func TestTLSHandshakeTimeout(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			// 收下连接但永不发送 ServerHello（握手套接字停滞）
+			go func() { time.Sleep(5 * time.Second); c.Close() }()
+		}
+	}()
+
+	fake := NewFakeSecretStore(upstreamFields("https://" + ln.Addr().String()))
+	dp := NewDataPlane(startTestStore(t, fake), DataPlaneOptions{
+		HeaderTimeout:       5 * time.Second, // 远大于握手超时——证明起作用的是握手超时
+		TLSHandshakeTimeout: 150 * time.Millisecond,
+	})
+	srv := httptest.NewServer(dp)
+	defer srv.Close()
+
+	start := time.Now()
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/responses", nil)
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusGatewayTimeout {
+		t.Fatalf("TLS 握手超时应 504, got %d", resp.StatusCode)
+	}
+	var e map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&e); err != nil || e["code"] != "upstream_timeout" {
+		t.Fatalf("错误信封: %v %v", e, err)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("应由握手超时快速返回（而非等到 HeaderTimeout/DialTimeout 兜底）, took %v", elapsed)
+	}
+}
+
+// TestDataPlaneOptionsTLSDefault：握手超时默认随 DialTimeout（非零），
+// 显式值不被覆盖。
+func TestDataPlaneOptionsTLSDefault(t *testing.T) {
+	o := DataPlaneOptions{}
+	o.applyDefaults()
+	if o.TLSHandshakeTimeout != o.DialTimeout || o.TLSHandshakeTimeout <= 0 {
+		t.Fatalf("默认握手超时应随 DialTimeout 且非零: tls=%v dial=%v", o.TLSHandshakeTimeout, o.DialTimeout)
+	}
+	o2 := DataPlaneOptions{DialTimeout: 3 * time.Second, TLSHandshakeTimeout: time.Second}
+	o2.applyDefaults()
+	if o2.TLSHandshakeTimeout != time.Second {
+		t.Fatalf("显式握手超时不应被覆盖: %v", o2.TLSHandshakeTimeout)
 	}
 }
 

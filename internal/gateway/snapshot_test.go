@@ -27,6 +27,8 @@ func TestValidateUpstreamOrigin(t *testing.T) {
 		{"空 hostname（只有端口）拒绝", "http://:3000", "host", ""},
 		{"空 hostname https :443 拒绝", "https://:443", "host", ""},
 		{"空 hostname 裸 https 拒绝", "https://:", "host", ""},
+		{"https 显式空端口（尾冒号）拒绝", "https://api.example.com:", "端口为空", ""},
+		{"http 显式空端口（尾冒号）拒绝", "http://h:", "端口为空", ""},
 		{"userinfo", "http://u:p@h:3000", "userinfo", ""},
 		{"带 path", "http://h:3000/v1", "path", ""},
 		{"带 query", "http://h:3000?q=1", "query", ""},

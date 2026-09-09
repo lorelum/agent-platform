@@ -80,6 +80,13 @@ func validateUpstreamOrigin(raw string, matrix UpstreamMatrixPolicy) (*url.URL, 
 		// 空 hostname 会构造无有效上游的配置，fail-closed（评审 F2）
 		return nil, fmt.Errorf("upstream URL host 不能为空")
 	}
+	if strings.HasSuffix(u.Host, ":") {
+		// 显式空端口（"https://h:"）拒绝（评审 R4 F2）：url.Parse 对它返回
+		// Port()==""，与「省略端口」不可区分，但 String() 会保留尾冒号——
+		// 端口矩阵的合法形态只有「无冒号」与「冒号+端口」，不含「冒号+空」。
+		// 语法级检查，Permissive 也不跳过；IPv6 形态（"[::1]:"）已被 IPv6 拒绝拦下。
+		return nil, fmt.Errorf("upstream URL 端口为空（显式尾冒号不接受：省略端口或写全端口）")
+	}
 	if u.User != nil {
 		return nil, fmt.Errorf("upstream URL 不允许携带 userinfo")
 	}
