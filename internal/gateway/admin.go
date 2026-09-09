@@ -1,0 +1,345 @@
+package gateway
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+// AdminOptions：探测/缓存参数可注入（测试用短值，不真实等待 8s/30s）。
+type AdminOptions struct {
+	ProbeTimeout   time.Duration // 上游探测短超时；默认 8s
+	HealthTTL      time.Duration // 健康缓存 TTL；默认 30s
+	MaxUpdateBytes int64         // PUT 请求体上限；默认 64KiB
+	Now            func() time.Time
+	Log            *log.Logger
+}
+
+func (o *AdminOptions) applyDefaults() {
+	if o.ProbeTimeout <= 0 {
+		o.ProbeTimeout = 8 * time.Second
+	}
+	if o.HealthTTL <= 0 {
+		o.HealthTTL = 30 * time.Second
+	}
+	if o.MaxUpdateBytes <= 0 {
+		o.MaxUpdateBytes = 64 << 10
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Log == nil {
+		o.Log = log.New(io.Discard, "", 0)
+	}
+}
+
+// AdminPlane 是 :8081 管理面（契约 openapi/gateway.yaml）：
+// 除 /healthz 外全部 Bearer admin-token；token 比较走 SHA-256 摘要 + 常量时间。
+type AdminPlane struct {
+	store       *Store
+	opts        AdminOptions
+	probeClient *http.Client
+	health      atomic.Pointer[healthEntry]
+}
+
+type healthEntry struct {
+	generation uint64
+	checkedAt  time.Time
+	ok         bool
+	detail     string
+}
+
+func NewAdminPlane(store *Store, opts AdminOptions) *AdminPlane {
+	opts.applyDefaults()
+	return &AdminPlane{
+		store:       store,
+		opts:        opts,
+		probeClient: &http.Client{Transport: &http.Transport{Proxy: nil}},
+	}
+}
+
+// Handler 手工分发（方法, 路径）精确匹配——注册组合之外（含错误方法）
+// 一律 404，与数据面白名单语义保持一致，不使用 ServeMux 的 405 行为。
+func (a *AdminPlane) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/healthz":
+			a.handleHealthz(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/admin/config":
+			a.auth(a.handleGetConfig)(w, r)
+		case r.Method == http.MethodPut && r.URL.Path == "/admin/config":
+			a.auth(a.handlePutConfig)(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/admin/health":
+			a.auth(a.handleHealth)(w, r)
+		case r.Method == http.MethodPost && r.URL.Path == "/admin/probe":
+			a.auth(a.handleProbe)(w, r)
+		default:
+			writeError(w, http.StatusNotFound, "not_found", "白名单外路径/方法")
+		}
+	})
+}
+
+func (a *AdminPlane) auth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !a.authorized(r) {
+			// 统一 401，不区分「没带/带错」；token 值不进日志
+			writeError(w, http.StatusUnauthorized, "unauthorized", "缺少或错误的 Bearer admin-token")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (a *AdminPlane) authorized(r *http.Request) bool {
+	want := a.store.AdminToken()
+	if want == "" {
+		return false // 未配置 admin token：管理面整体拒绝（fail-closed）
+	}
+	const prefix = "Bearer "
+	h := r.Header.Get("Authorization")
+	if len(h) <= len(prefix) || !strings.EqualFold(h[:len(prefix)], prefix) {
+		return false
+	}
+	return constantTimeEqualString(h[len(prefix):], want)
+}
+
+// constantTimeEqualString：两侧先 SHA-256 再常量时间比较——比较时间不随内容/长度泄露。
+func constantTimeEqualString(x, y string) bool {
+	hx := sha256.Sum256([]byte(x))
+	hy := sha256.Sum256([]byte(y))
+	return subtle.ConstantTimeCompare(hx[:], hy[:]) == 1
+}
+
+// ---- 视图（openapi/gateway.yaml ConfigView / ApiKeyView / HealthView）----
+
+type ApiKeyView struct {
+	Configured  bool    `json:"configured"`
+	Fingerprint *string `json:"fingerprint"`
+}
+
+type ConfigView struct {
+	UpstreamBaseURL string       `json:"upstreamBaseURL"`
+	ApiKey          ApiKeyView   `json:"apiKey"`
+	Generation      uint64       `json:"generation"`
+	LoadedAt        time.Time    `json:"loadedAt"`
+	Persistence     PersistState `json:"persistence"`
+}
+
+type HealthView struct {
+	Status           string    `json:"status"` // ok | upstream-error
+	CheckedAt        time.Time `json:"checkedAt"`
+	Cached           bool      `json:"cached"`
+	ConfigGeneration uint64    `json:"configGeneration"`
+	Detail           string    `json:"detail,omitempty"`
+}
+
+func (a *AdminPlane) configView() (ConfigView, bool) {
+	snap := a.store.Load()
+	if snap == nil {
+		return ConfigView{}, false
+	}
+	fp := KeyFingerprint(snap.UpstreamAPIKey)
+	return ConfigView{
+		UpstreamBaseURL: snap.UpstreamOrigin.String(),
+		ApiKey:          ApiKeyView{Configured: true, Fingerprint: &fp},
+		Generation:      snap.Generation,
+		LoadedAt:        snap.LoadedAt,
+		Persistence:     a.store.Persist(),
+	}, true
+}
+
+// ---- handlers ----
+
+func (a *AdminPlane) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	if a.store.Load() == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (a *AdminPlane) handleGetConfig(w http.ResponseWriter, r *http.Request) {
+	view, ok := a.configView()
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "no_configuration", "无生效配置")
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (a *AdminPlane) handlePutConfig(w http.ResponseWriter, r *http.Request) {
+	body := http.MaxBytesReader(w, r.Body, a.opts.MaxUpdateBytes)
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "请求体超过上限")
+		return
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		// m == nil：顶层 JSON null（Unmarshal 成功但不产生对象）——契约要求请求体
+		// 必须是 JSON 对象，null 不是合法的「无字段更新」（PR #67 review S1）
+		writeError(w, http.StatusBadRequest, "invalid_argument", "请求体必须是 JSON 对象（顶层 null 不接受）")
+		return
+	}
+	for k := range m {
+		if k != "upstreamBaseURL" && k != "apiKey" {
+			writeError(w, http.StatusBadRequest, "invalid_argument", fmt.Sprintf("未知字段: %s", k))
+			return
+		}
+	}
+	baseURL, apiKey, err := decodeUpdateFields(m)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_argument", err.Error())
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	changed, _, err := a.store.Apply(ctx, baseURL, apiKey)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "配置应用失败")
+		return
+	}
+	view, ok := a.configView()
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "no_configuration", "无生效配置")
+		return
+	}
+	if changed {
+		// 有效变更：202 + 受理后状态（persistence 通常为 pending，写回完成后转 synced）
+		writeJSON(w, http.StatusAccepted, view)
+		return
+	}
+	writeJSON(w, http.StatusOK, view) // 幂等：无变化
+}
+
+// decodeUpdateFields 解出 (baseURL, apiKey) 更新指针。
+// 字段级语义（Issue #66 冻结）：absent 或 JSON null = 不修改（nil）；
+// 显式空字符串 = 拒绝；非字符串 = 拒绝。
+func decodeUpdateFields(m map[string]json.RawMessage) (*string, *string, error) {
+	var baseURL, apiKey *string
+	for _, f := range []struct {
+		name string
+		dst  **string
+	}{
+		{"upstreamBaseURL", &baseURL},
+		{"apiKey", &apiKey},
+	} {
+		raw, ok := m[f.name]
+		if !ok || string(raw) == "null" {
+			continue // absent / null = 不修改
+		}
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return nil, nil, fmt.Errorf("%s 必须是字符串", f.name)
+		}
+		if s == "" {
+			return nil, nil, fmt.Errorf("%s 不允许显式空字符串（不修改请省略字段或传 null）", f.name)
+		}
+		*f.dst = &s
+	}
+	if baseURL != nil {
+		if _, err := ValidateUpstreamOrigin(*baseURL); err != nil {
+			return nil, nil, err
+		}
+	}
+	if apiKey != nil {
+		if err := ValidateUpstreamAPIKey(*apiKey); err != nil {
+			return nil, nil, err
+		}
+	}
+	return baseURL, apiKey, nil
+}
+
+func (a *AdminPlane) handleHealth(w http.ResponseWriter, r *http.Request) {
+	e, cached := a.cachedHealth()
+	if !cached {
+		e = a.probe(r.Context())
+		a.health.Store(e)
+	}
+	a.writeHealth(w, e, cached)
+}
+
+func (a *AdminPlane) handleProbe(w http.ResponseWriter, r *http.Request) {
+	e := a.probe(r.Context())
+	a.health.Store(e)
+	a.writeHealth(w, e, false)
+}
+
+func (a *AdminPlane) writeHealth(w http.ResponseWriter, e *healthEntry, cached bool) {
+	view := HealthView{
+		CheckedAt:        e.checkedAt,
+		Cached:           cached,
+		ConfigGeneration: e.generation,
+	}
+	if e.detail != "" {
+		view.Detail = e.detail
+	}
+	if e.ok {
+		view.Status = "ok"
+		writeJSON(w, http.StatusOK, view)
+		return
+	}
+	view.Status = "upstream-error"
+	writeJSON(w, http.StatusServiceUnavailable, view)
+}
+
+// cachedHealth：缓存 key = 配置 generation（配置变更立即失效旧缓存）；
+// TTL 内且代数一致才复用（Issue #66）。
+func (a *AdminPlane) cachedHealth() (*healthEntry, bool) {
+	snap := a.store.Load()
+	if snap == nil {
+		return nil, false
+	}
+	e := a.health.Load()
+	if e == nil || e.generation != snap.Generation || a.opts.Now().Sub(e.checkedAt) > a.opts.HealthTTL {
+		return nil, false
+	}
+	return e, true
+}
+
+// probe 对上游 GET /v1/models 做一次真实探测（与数据面同源拼 URL：origin + 路径）。
+// detail 脱敏：不含 key 与完整 URL；完整错误只进服务端日志。
+func (a *AdminPlane) probe(ctx context.Context) *healthEntry {
+	snap := a.store.Load()
+	e := &healthEntry{generation: 0, checkedAt: a.opts.Now()}
+	if snap == nil {
+		e.detail = "无生效配置"
+		return e
+	}
+	e.generation = snap.Generation
+	url := snap.UpstreamOrigin.String() + "/v1/models"
+
+	pctx, cancel := context.WithTimeout(ctx, a.opts.ProbeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(pctx, http.MethodGet, url, nil)
+	if err != nil {
+		e.detail = "探测请求构造失败"
+		return e
+	}
+	req.Header.Set("Authorization", "Bearer "+snap.UpstreamAPIKey)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := a.probeClient.Do(req)
+	if err != nil {
+		e.detail = "上游不可达或探测超时"
+		a.opts.Log.Printf("gateway: probe 失败: %s", truncateErr(err))
+		return e
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode/100 == 2 {
+		e.ok = true
+		return e
+	}
+	e.detail = fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode)
+	return e
+}

@@ -91,6 +91,7 @@ vi config/codex-config.toml && ./scripts/apply.sh infra   # ConfigMap 更新，~
 | 封装版本（本仓镜像） | git tag（如 `baseline-v1.0`），CI 双打 `main` + `sha-<short>` | 发布流见 ci.yml（retag 复用 main 产物） |
 | cloudflared | `@sha256:0aa26e28…`（= pin 时 VPS 运行的 latest，无漂移） | VPS digest 采集 + registry 交叉验证 |
 | nginx 基础镜像（llm-gateway） | `nginx:alpine@sha256:1f25fedd…` | Docker Hub registry 解析（模板经 envsubst 烘焙，无构建期参数） |
+| llm-gateway-v2 基础镜像 | `golang:1.26-alpine@sha256:ce864e72…`（builder）、`gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872…`（runtime） | Docker Hub / gcr.io registry 解析（PR #67 review M2；static 含 ca-certificates 供 apiserver https） |
 
 ## 关键注意
 
@@ -100,6 +101,7 @@ vi config/codex-config.toml && ./scripts/apply.sh infra   # ConfigMap 更新，~
 - 共享一个中转站 key：全部会话共享配额/计费。网关化后（PR② 起）key 仅网关 pod 持有，上游换血对 worker 透明。
 - 密钥出库（#22 / AP-11 §6.7）：真实密钥仅存集群 Secret（bootstrap 创建），仓库只留 `*.example`；轮换 = live patch 零 PR。回滚到出库前 tag（≤v1.1）后，旧密文 key 可能已轮换作废——需要密钥操作时用 `bootstrap-secrets.sh` / `kubectl patch` 恢复，勿重放旧密文。
 - 模型通道：用中转站 OpenAI 协议通道的模型；Anthropic 通道无法接 codex（responses→messages 转换不支持）。
+- **llm-gateway-v2（Go 自研网关，ADR 0003 / Issue #66）**：并行验证期对象，与 nginx 版共存——稳定服务名 `gateway:8080` 仍指 nginx，v2 走 `gateway-v2:8080`（`apply.sh gateway-v2` 部署、`verify.sh` ⑤b 校验）。配置热载（Secret watch，轮换零重启）；管理面 `gateway-admin-v2:8081`（Bearer admin-token，Secret 第三键，bootstrap 创建）。v2 验收通过后由切换 PR 接管稳定名并退役 nginx；镜像 tag `baseline-v2.0` 走定版 SOP，基础镜像 digest 已 pin（见版本清单）。
 - ws 4500 与 paseo 6767 仅集群内 Service，公网入口一律走 Tunnel（AP-06 原则）。
 - paseo 手机通道的 **agent 会话**（draft → provider 选 codex）经 `codex app-server` 协议驱动——不弹 CLI trust 询问、不写回 config.toml（未预置 trust 的新目录实测可建 agent），故无需独立 CODEX_HOME/自定义 provider（codex-paseo 曾验证后判定冗余移除）。**terminal 会话**（跑 `codex` CLI TUI）才会弹 trust 询问并撞只读 config——已弃用，手机走 agent 会话。主 codex 的 trust 预置段（`projects."/"` + `projects."/workspace"`，精确匹配不继承父目录）为 CLI/terminal 兜底保留。
 - 模型名注意：llm-gateway 转发的模型带 provider 前缀（`deepseek/deepseek-v4-flash`，非 `deepseek-v4-flash`）；paseo 建 agent 须显式指定模型（CLI `--model` 或 app 选自定义模型——paseo 默认 gpt-6-astra 网关无此 channel）。codex `model_reasoning_effort` 由 paseo 经 `config/read` 读 config.toml 后随 thread 传递（模型不支持则忽略）。

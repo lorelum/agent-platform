@@ -39,8 +39,10 @@ jobs:
       - name: Go vet
         run: go vet ./...
 
-      - name: Go test
-        run: go test ./...
+      - name: Go test (race)
+        # -race 在 Linux runner 原生可用（Windows 本地无法加载 race runtime）；
+        # gateway store/controller 的单写者/atomic 并发模型靠它常驻证明
+        run: go test -race ./...
 
       # agent-runtime TS 会话面（独立 npm 包）
       - name: Setup Node
@@ -105,6 +107,7 @@ jobs:
       control-plane: ${{ steps.filter.outputs.control-plane }}
       codex-worker: ${{ steps.filter.outputs.codex-worker }}
       llm-gateway: ${{ steps.filter.outputs.llm-gateway }}
+      llm-gateway-v2: ${{ steps.filter.outputs.llm-gateway-v2 }}
 
     steps:
       - name: Checkout
@@ -115,12 +118,16 @@ jobs:
         id: filter
         with:
           filters: |
+            # 网关 v2 源码（cmd/llm-gateway + internal/gateway）不进 control-plane
+            # 镜像（Dockerfile 只 COPY 各自目录），排除以免无谓联动重建
             control-plane:
               - .github/workflows/ci.yml
               - go.mod
               - go.sum
               - cmd/**
+              - '!cmd/llm-gateway/**'
               - internal/**
+              - '!internal/gateway/**'
               - agent-runtime/**
               - ipc/**
               - openapi/**
@@ -135,6 +142,11 @@ jobs:
               - .github/workflows/ci.yml
               - deploy/baseline/Dockerfile.llm-gateway
               - deploy/baseline/nginx.conf.template
+            llm-gateway-v2:
+              - .github/workflows/ci.yml
+              - deploy/baseline/Dockerfile.llm-gateway-v2
+              - cmd/llm-gateway/**
+              - internal/gateway/**
 
   # PR：仅对受影响镜像做 no-push 验证。
   image-build:
@@ -146,7 +158,8 @@ jobs:
       github.event_name == 'pull_request' &&
       (needs.changes.outputs.control-plane == 'true' ||
       needs.changes.outputs.codex-worker == 'true' ||
-      needs.changes.outputs.llm-gateway == 'true')
+      needs.changes.outputs.llm-gateway == 'true' ||
+      needs.changes.outputs.llm-gateway-v2 == 'true')
 
     steps:
       - name: Checkout
@@ -186,6 +199,17 @@ jobs:
           push: false
           tags: agent-platform/llm-gateway:ci
           cache-from: type=gha
+
+      - name: Build llm-gateway-v2 image
+        if: needs.changes.outputs.llm-gateway-v2 == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/baseline/Dockerfile.llm-gateway-v2
+          push: false
+          tags: agent-platform/llm-gateway-v2:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
   # main：受影响镜像一次 build+push（不再先 no-push 再重建，#14）；
   # tag 双打 main + sha-<short>；本轮未重建的镜像把 main digest 别名为
@@ -284,6 +308,25 @@ jobs:
             -t "ghcr.io/${IMAGE_REPOSITORY}/llm-gateway:sha-${SHORT_SHA}" \
             "ghcr.io/${IMAGE_REPOSITORY}/llm-gateway:main"
 
+      - name: Build and push llm-gateway-v2 image
+        if: needs.changes.outputs.llm-gateway-v2 == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/baseline/Dockerfile.llm-gateway-v2
+          push: true
+          tags: |
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/llm-gateway-v2:main
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/llm-gateway-v2:sha-${{ env.SHORT_SHA }}
+          cache-from: type=gha
+
+      - name: Alias llm-gateway-v2 sha tag (no rebuild)
+        if: needs.changes.outputs.llm-gateway-v2 != 'true'
+        run: |
+          docker buildx imagetools create \
+            -t "ghcr.io/${IMAGE_REPOSITORY}/llm-gateway-v2:sha-${SHORT_SHA}" \
+            "ghcr.io/${IMAGE_REPOSITORY}/llm-gateway-v2:main"
+
   # tag（baseline-*）：零构建、零上游 clone——把该 commit 的 sha-<short> 复制为
   # release tag（#14：发布复用 main 已验证产物，不再重复编译同一固定 SHA）。
   # 源 tag 缺失时 imagetools 非零退出、job 显式失败，不静默重建；
@@ -322,7 +365,7 @@ jobs:
       - name: Retag all images from sha digest
         run: |
           set -euo pipefail
-          for img in control-plane codex-worker llm-gateway; do
+          for img in control-plane codex-worker llm-gateway llm-gateway-v2; do
             echo ">> ${img}:${RELEASE_TAG} <- sha-${SHORT_SHA}"
             docker buildx imagetools create \
               -t "ghcr.io/${IMAGE_REPOSITORY}/${img}:${RELEASE_TAG}" \

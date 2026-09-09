@@ -8,6 +8,8 @@
 #   ④ PVC 全部 Bound
 #   ⑤ G1（#22 PR③）：网关 /health + worker→gateway 全代理路径 +
 #      env/config 零密钥判据（排除清单：codex-ws-token）
+#   ⑤b llm-gateway-v2（并行验证期对象，ADR 0003；已部署才检查）：
+#      /healthz、admin 无凭据 401、worker→gateway-v2 数据面、白名单 404、RBAC 最小权限
 #   ⑥ 人工项提示（手机配对 / 会话收发）
 # 退出码: 0=全绿；1=存在硬失败
 # ============================================================
@@ -108,6 +110,57 @@ for d in $("${KUBECTL}" -n "${NS}" get deploy -l app=codex-worker -o jsonpath='{
     ok "${d}: /root/.codex /workspace 无 sk- 模式文件"
   fi
 done
+
+# ---- ⑤b llm-gateway-v2（Go 网关并行验证期对象，ADR 0003 / Issue #66；未部署则跳过）----
+# distroless 无 shell：pod 内不自检，健康检查走 apiserver service proxy；
+# 数据面路径从 worker 发起（与生产流量同路径：ingress NP 白名单 + Bearer 注入）。
+if "${KUBECTL}" -n "${NS}" get deploy llm-gateway-v2 >/dev/null 2>&1; then
+  echo "== ⑤b llm-gateway-v2（已部署，验证中）=="
+  # 探针路径（:8081 /healthz，无 Bearer；经 apiserver proxy，源=节点 IP）
+  if "${KUBECTL}" -n "${NS}" get --raw \
+      "/api/v1/namespaces/${NS}/services/gateway-admin-v2:8081/proxy/healthz" >/dev/null 2>&1; then
+    ok "llm-gateway-v2 /healthz 200（进程级就绪）"
+  else
+    bad "llm-gateway-v2 /healthz 不可达"
+  fi
+  # 管理面鉴权：无 token 的 /admin/config 必须 401（apiserver proxy 对非 2xx 报错，
+  # 借助错误信息中携带的状态码断言）
+  admin_code="$("${KUBECTL}" -n "${NS}" get --raw \
+    "/api/v1/namespaces/${NS}/services/gateway-admin-v2:8081/proxy/admin/config" 2>&1 >/dev/null \
+    | grep -o '401' || true)"
+  if [ -n "${admin_code}" ]; then
+    ok "llm-gateway-v2 /admin/config 无凭据 → 401"
+  else
+    bad "llm-gateway-v2 /admin/config 无凭据未拒绝（鉴权失效？）"
+  fi
+  # 数据面：worker → gateway-v2 /v1/models（同 G1 判据：2xx/3xx/401/403/404 = 链路通）
+  for d in $("${KUBECTL}" -n "${NS}" get deploy -l app=codex-worker -o jsonpath='{.items[*].metadata.name}'); do
+    code="$("${KUBECTL}" -n "${NS}" exec "deploy/${d}" -- \
+      curl -s -m 10 -o /dev/null -w '%{http_code}' http://gateway-v2:8080/v1/models 2>/dev/null || echo 000)"
+    case "${code}" in
+      2*|3*|401|403|404) ok "${d}: gateway-v2 /v1/models → ${code}" ;;
+      *) bad "${d}: gateway-v2 /v1/models → ${code}（代理路径断）" ;;
+    esac
+    # 白名单语义：v2 数据面无 /health（旧 nginx 端点），应 404 而非 200
+    whcode="$("${KUBECTL}" -n "${NS}" exec "deploy/${d}" -- \
+      curl -s -m 10 -o /dev/null -w '%{http_code}' http://gateway-v2:8080/health 2>/dev/null || echo 000)"
+    if [ "${whcode}" = "404" ]; then
+      ok "${d}: gateway-v2 /health → 404（白名单 fail-closed）"
+    else
+      bad "${d}: gateway-v2 /health → ${whcode}（期望 404）"
+    fi
+  done
+  # RBAC 最小权限展示（人工核对：get/watch/patch 单对象）
+  verbs="$("${KUBECTL}" -n "${NS}" get role llm-gateway-v2-secret \
+    -o jsonpath='{.rules[0].verbs[*]}' 2>/dev/null || true)"
+  if [ "${verbs}" = "get watch patch" ]; then
+    ok "RBAC verbs = get watch patch（无 list/update/create/delete）"
+  else
+    bad "RBAC verbs 异常: ${verbs:-未读取到}"
+  fi
+else
+  echo "== ⑤b llm-gateway-v2 未部署（并行验证期可选；apply.sh gateway-v2 启用）=="
+fi
 
 echo "== ⑥ 人工项（无法脚本化）=="
 echo "  - 手机 Paseo app 配对（fresh namespace 首次）：paseo-1.lorelum.com + 密码"

@@ -4,6 +4,7 @@
 # 用法:
 #   ./apply.sh all      ns + config + secrets 校验 + 网关 + 中继 + 全部 worker
 #   ./apply.sh infra    ns + config + secrets 校验 + 网关 + cloudflared
+#   ./apply.sh gateway-v2  Go 网关 v2 并行验证对象（ADR 0003；不进 all——验证期手动）
 #   ./apply.sh workers  全部已生成的 codex-worker-*.yaml
 #   ./apply.sh status   概览
 # 前置: kubectl 上下文正确；密钥由 bootstrap-secrets.sh 在集群侧创建
@@ -60,6 +61,23 @@ apply_relay() {
   "${KUBECTL}" -n "${NS}" rollout status deployment/cloudflared --timeout=600s
 }
 
+apply_gateway_v2() {
+  # llm-gateway-v2.yaml 的 NetworkPolicy 同样含 __NODE_IP__ 占位符
+  # （ingress: kubelet 探针；egress: 上游:3000 + kube-apiserver:6443）。
+  # 验证期独立目标，不并入 all/infra——v2 验收通过后由切换 PR 接管稳定名。
+  local rendered node_ip
+  node_ip="$("${KUBECTL}" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
+  if [ -z "${node_ip}" ]; then
+    echo "无法解析节点 InternalIP（llm-gateway-v2 的 NetworkPolicy 渲染需要它）" >&2
+    exit 1
+  fi
+  rendered="$(mktemp)"
+  trap 'rm -f "${rendered}"' RETURN
+  sed "s/__NODE_IP__/${node_ip}/g" "${MANIFESTS}/llm-gateway-v2.yaml" > "${rendered}"
+  "${KUBECTL}" -n "${NS}" apply -f "${rendered}"
+  "${KUBECTL}" -n "${NS}" rollout status deployment/llm-gateway-v2 --timeout=300s
+}
+
 worker_manifests() {
   # codex-worker-*.yaml（template 是点号命名，不会被此 glob 命中）
   ls "${MANIFESTS}"/codex-worker-*.yaml 2>/dev/null || true
@@ -93,6 +111,10 @@ case "${TARGET}" in
     echo ">> 部署基础设施（ns/config/secrets 校验/网关/中继）..."
     apply_namespace; apply_config; check_secrets; apply_gateway; apply_relay
     ;;
+  gateway-v2)
+    echo ">> 部署 llm-gateway-v2（并行验证对象，ADR 0003 / Issue #66）..."
+    apply_namespace; check_secrets; apply_gateway_v2
+    ;;
   workers)
     echo ">> 部署全部 worker..."
     # worker 依赖 codex-config ConfigMap（provider 块 = 进程启动读）；
@@ -109,7 +131,7 @@ case "${TARGET}" in
     show_status
     ;;
   *)
-    echo "用法: $0 {all|infra|workers|status}"
+    echo "用法: $0 {all|infra|gateway-v2|workers|status}"
     exit 1
     ;;
 esac
