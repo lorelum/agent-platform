@@ -47,19 +47,19 @@ ADR 0003 承诺：上游配置（baseURL/apiKey）经 Secret watch 热载，"换
 
 采用**选项 A**，并把配置契约与网络契约冻结为同一矩阵：
 
-1. **两类合法上游**：`http://<host>:3000`（legacy new-api 回退，NP :3000 规则保留）；`https://<host>`（= `https://<host>:443`，直连主路径）
-2. **校验即契约**：`ValidateUpstreamOrigin` 强制该端口矩阵——非 443 的 https（如 :8443）、外部明文 http（:80 或省略端口）在 PUT 与 Secret watch 两个入口直接拒绝，不得进入 synced；origin-only（path/query/fragment/userinfo 拒绝）不变
+1. **两类合法上游**：`http://<host>:3000`（legacy new-api 回退，NP :3000 规则保留）；`https://<host>`（= `https://<host>:443`，直连主路径）。显式 `:443` 与裸 host 等价：内存/GET 展示/幂等比较/watch 去重按规范形（裸 host），真变更触发的 Secret 写回一律写规范形；纯等价 PUT 幂等不触发写回，Secret 可保留 `:443` 原文——不为格式收敛单独 patch（避免无意义写回与 echo 循环）
+2. **校验即契约**：`ValidateUpstreamOrigin` 强制**端口矩阵 + 地址类别矩阵**——端口：非 443 的 https（如 :8443）、外部明文 http（:80 或省略端口）在 PUT 与 Secret watch 两个入口直接拒绝，不得进入 synced；地址类别：IPv6 literal 一律拒绝，私网/环回/链路本地/组播/未指定 IPv4 literal 一律拒绝（对应 NP except），唯一例外 http 放行 `172.18.0.0/16`（NP :3000 规则的 DNAT 网段）。origin-only（path/query/fragment/userinfo 拒绝）不变。**矩阵边界**：域名解析出的实际目的 IP 由 NP 连接期强制——"公网域名解析到私网地址"是本矩阵明示的残留缺口（校验期无从判定），不得宣称"接受集合 = 运行时可达集合"
 3. **NP 形态**：`0.0.0.0/0` TCP 443，except `10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`169.254.0.0/16`、`127.0.0.0/8`；既有 DNS/:3000/:6443 规则不动
 4. **审计**：上游配置每次生效变更输出非敏感日志（host + key 指纹 + generation，无任何明文密钥）
-5. **IPv4-only**：当前单栈集群不承诺 IPv6 出向（不放行 ::/0）
-6. **不做**：base-path 拼接；IPv6；逐 provider 白名单
+5. **IPv4-only**：当前单栈集群不承诺 IPv6 出向（不放行 ::/0）；校验期直接拒绝 IPv6 literal（含显式 `:443`），与网络面声明一致
+6. **不做**：base-path 拼接；IPv6；逐 provider 白名单；http legacy 目的地的主机白名单（legacy 为临时回退路径，静态地址类别矩阵 + NP 已覆盖其部署形态，不为它引入节点 IP 注入配置面）
 
 与 ADR 0003 的关系：本 ADR **更新 0003 中"出向面收敛于 node:3000/6443"的网络决策**，其余（Go 网关形态、双监听、Secret watch 热载、last-known-good、白名单代理）全部保留。
 
 ## 理由
 
 - 三条硬约束里只有 A 同时满足"热切换真实可用"+"tools 零损失"+"不被中转层能力绑死"
-- 配置面与网络面**同源冻结**（校验矩阵 = NP 规则）从根上消除"accepted 但不可达"这类静默错配——错配残留面收窄到"合法矩阵内的目标本身故障"（DNS/TLS/上游 5xx），后者由请求级错误信封与 admin 健康面暴露
+- 配置面与网络面**同源冻结**（校验矩阵 = NP 规则，覆盖端口与静态可知的地址类别）从根上消除"accepted 但不可达"这类静默错配——错配残留面收窄到三类：合法矩阵内的目标本身故障（DNS 解析失败/TLS/上游 5xx，由请求级错误信封与 admin 健康面暴露）、域名解析到 NP except 段（连接期被拒，由 NP 语义兜底）、以及运维直接在集群侧写入矩阵外 Secret（与 PUT 同一校验入口拦截）
 - 安全代价不隐藏而是定价：密钥外带面扩大是明示接受的残余风险，缓解措施（私网 except、审计日志、admin-token 独立与 Bearer 常量时间）降低被利用概率，不假装归零
 
 ## 代价 / 风险

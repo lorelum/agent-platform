@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 	"time"
@@ -22,31 +23,47 @@ type ConfigSnapshot struct {
 	LoadedAt       time.Time
 }
 
-// UpstreamPortPolicy 是上游端口矩阵（ADR 0004）：配置面接受的目标端口与
-// egress NetworkPolicy 放行的目标端口冻结为同一矩阵——校验即契约，配置面
-// 不接受网络面不可达的上游。
+// UpstreamMatrixPolicy 是上游目标矩阵（ADR 0004）：端口矩阵 + 部署地址类别矩阵，
+// 与 egress NetworkPolicy 同源冻结——校验即契约，配置面不接受部署网络外的目标。
 // 零值 = 生产矩阵（fail-closed 默认）：
-//   - http 仅显式 :3000（集群内 legacy 中转 new-api，ADR 0004 唯一 http 例外）
-//   - https 仅默认 443（显式 :443 规范化为裸 host，二者等价）
+//   - 端口：http 仅显式 :3000（legacy 中转回退）；https 仅默认/显式 443
+//     （显式 :443 规范化为裸 host，二者等价）
+//   - 地址类别：IPv6 literal 一律拒绝（IPv4-only）；IPv4 literal 须公网单播，
+//     私网/环回/链路本地/组播/未指定/广播 literal 一律拒绝（对应 NP except）；
+//     唯一例外 http 放行 172.18.0.0/16（NP :3000 规则的 DNAT 网段）
 //
-// 测试注入 AllowAnyPort=true 以接纳 httptest 随机端口上游（仅逃逸端口矩阵，
-// origin-only / userinfo / path / query / fragment 检查仍然全部生效）。
-type UpstreamPortPolicy struct {
-	AllowAnyPort bool
+// 域名不做校验期判定（解析结果随时间变化）：实际目的 IP 由 NP 连接期强制；
+// 「公网域名解析到私网地址」是明示的残留缺口（ADR 0004）。
+// 测试注入 Permissive=true 以接纳 httptest（随机端口 + 127.0.0.1）——仅逃逸
+// 矩阵，origin-only / userinfo / path / query / fragment 检查仍然全部生效。
+type UpstreamMatrixPolicy struct {
+	Permissive bool
+}
+
+// legacyDockerNet：NP :3000 规则放行的 docker 网段（节点端口 DNAT 后的真实
+// 目的地，见 llm-gateway-v2.yaml egress 与 #25 教训）——http 唯一放行的私网段。
+var legacyDockerNet = mustCIDR("172.18.0.0/16")
+
+func mustCIDR(s string) *net.IPNet {
+	_, n, err := net.ParseCIDR(s)
+	if err != nil {
+		panic("非法内置 CIDR: " + s) // 静态常量，启动期不变式
+	}
+	return n
 }
 
 // ValidateUpstreamOrigin 校验并规范化 origin-only 上游地址（fail-closed，Issue #66）：
 // 仅 http/https；host 非空；拒绝 userinfo、非空 path、query、fragment；
-// 端口按生产矩阵（见 UpstreamPortPolicy，ADR 0004）。
+// 端口与地址类别按生产矩阵（见 UpstreamMatrixPolicy，ADR 0004）。
 // 裸尾斜杠（"http://h:3000/"）视作 origin，规范化为无 path。
 // 网关对入站 path/query 原样透传，因此上游地址带 path 会产生 /v1/v1 类事故——
 // 在校验期拒绝，而不是靠拼接规则容错。
 func ValidateUpstreamOrigin(raw string) (*url.URL, error) {
-	return validateUpstreamOrigin(raw, UpstreamPortPolicy{})
+	return validateUpstreamOrigin(raw, UpstreamMatrixPolicy{})
 }
 
-// validateUpstreamOrigin 按给定端口策略校验（策略语义见 UpstreamPortPolicy）。
-func validateUpstreamOrigin(raw string, ports UpstreamPortPolicy) (*url.URL, error) {
+// validateUpstreamOrigin 按给定矩阵策略校验（策略语义见 UpstreamMatrixPolicy）。
+func validateUpstreamOrigin(raw string, matrix UpstreamMatrixPolicy) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return nil, fmt.Errorf("upstream URL 解析失败: %w", err)
@@ -71,7 +88,20 @@ func validateUpstreamOrigin(raw string, ports UpstreamPortPolicy) (*url.URL, err
 	if u.Fragment != "" || u.RawFragment != "" {
 		return nil, fmt.Errorf("upstream URL 不允许携带 fragment")
 	}
-	if !ports.AllowAnyPort {
+	if !matrix.Permissive {
+		// 地址类别矩阵（ADR 0004，与 NP except 同源冻结）。先于端口矩阵：
+		// IPv6 literal 在 :443 规范化（Hostname() 去方括号会构造非法 Host）之前拒绝。
+		if ip := net.ParseIP(u.Hostname()); ip != nil {
+			if ip.To4() == nil {
+				return nil, fmt.Errorf("上游 IPv6 literal 不受支持（ADR 0004：IPv4-only）")
+			}
+			legacyDNAT := u.Scheme == "http" && legacyDockerNet.Contains(ip)
+			private := ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
+				ip.IsMulticast() || ip.IsUnspecified() || ip.Equal(net.IPv4bcast)
+			if private && !legacyDNAT {
+				return nil, fmt.Errorf("上游 IP literal 在部署放行矩阵外（私网/环回/链路本地，ADR 0004 对应 NP except）")
+			}
+		}
 		// 端口矩阵（ADR 0004，与 egress NetworkPolicy 同源冻结）：
 		// http 仅 :3000（legacy 中转）；https 仅默认 443，显式 :443 规范化为裸 host
 		// （"https://h:443" ≡ "https://h"，echo 去重与配置展示取同一规范形）。
@@ -117,8 +147,8 @@ func validateSecretString(name, v string) error {
 // buildSnapshot 从 Secret 原始字段构造快照；任一字段非法即报错（fail-closed）。
 // 错误只含键名与原因，绝不含字段值。返回的 adminToken 独立于数据面快照
 // （admin token 不参与代理，但缺失即配置不完整，同样 fail-closed）。
-func buildSnapshot(fields map[string][]byte, generation uint64, maxBody int64, now time.Time, ports UpstreamPortPolicy) (*ConfigSnapshot, string, error) {
-	origin, err := validateUpstreamOrigin(string(fields[SecretKeyUpstreamBaseURL]), ports)
+func buildSnapshot(fields map[string][]byte, generation uint64, maxBody int64, now time.Time, matrix UpstreamMatrixPolicy) (*ConfigSnapshot, string, error) {
+	origin, err := validateUpstreamOrigin(string(fields[SecretKeyUpstreamBaseURL]), matrix)
 	if err != nil {
 		return nil, "", err
 	}

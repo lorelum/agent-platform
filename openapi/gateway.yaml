@@ -27,9 +27,13 @@ info:
     数据面代理语义（由网关实现并测试锁定，详见 ADR 0003）：
     - upstream-base-url 为 origin-only（禁 path/query/fragment/userinfo），
       入站 path 与 query 原样透传，不做 base path 拼接或 /v1 补全；
-    - upstream-base-url 端口矩阵（ADR 0004，与 egress NetworkPolicy 冻结一致）：
-      http 仅显式 :3000（集群内 legacy 中转）；https 仅默认/显式 443
+    - upstream-base-url 目标矩阵（ADR 0004，与 egress NetworkPolicy 冻结一致）：
+      端口——http 仅显式 :3000（集群内 legacy 中转）；https 仅默认/显式 443
       （"https://h:443" 规范化为 "https://h"，二者等价）；
+      地址类别——IPv6 literal 拒绝（IPv4-only）；私网/环回/链路本地/组播/
+      未指定 IPv4 literal 拒绝（对应 NP except），唯一例外 http 放行
+      172.18.0.0/16（NP :3000 的 DNAT 网段）。域名解析出的实际目的 IP
+      由 NP 连接期强制（"公网域名解析到私网地址"为明示残留缺口）；
     - 入站 Authorization / Proxy-Authorization 被丢弃，上游 Bearer 由网关注入；
     - SSE 逐块转发：ResponseHeaderTimeout 60s，响应无总时长上限，
       默认 300s 无字节空闲超时（非总时长限制）；
@@ -174,8 +178,9 @@ paths:
         "400":
           description: >
             字段值非法：显式空字符串、非字符串类型、未知字段、
-            upstreamBaseURL 非 origin-only、端口在矩阵外（http 仅 :3000，
-            https 仅默认/显式 443，ADR 0004）等。
+            upstreamBaseURL 非 origin-only、目标在矩阵外（http 仅 :3000；
+            https 仅默认/显式 443；IPv6 literal 与私网/环回/链路本地
+            literal 拒绝，ADR 0004）等。
           content:
             application/json:
               schema:
@@ -196,7 +201,15 @@ paths:
   /admin/health:
     get:
       operationId: getAdminHealth
-      summary: 上游健康（缓存结果，低成本）
+      summary: 上游链路健康（缓存结果，低成本）
+      description: >
+        判定语义（Issue #71 / ADR 0004）：health = 链路可达性——探测
+        GET {upstream}/v1/models，拿到任何 HTTP 响应即证明 DNS+TCP+TLS 通。
+        2xx 与 401/403/404 均判 ok（/v1/models 是探测路径而非能力证明：
+        上游可不提供它而 /v1/responses 正常，401/403/404 场景 detail 说明
+        原因）；5xx 与其余 4xx 判 upstream-error；网络错/TLS 错/超时判
+        upstream-error。/v1/responses 的真实可用性以数据面实测为准，
+        不由本探测背书。
       security:
         - AdminBearer: []
       responses:
@@ -335,8 +348,9 @@ components:
         upstreamBaseURL:
           type: string
           description: >
-            origin-only 上游地址（scheme+host[:port]）；端口矩阵见 ADR 0004
-            （http 仅 :3000，https 仅默认/显式 443，显式 :443 展示为裸 host）
+            origin-only 上游地址（scheme+host[:port]）；目标矩阵见 ADR 0004
+            （http 仅 :3000；https 仅默认/显式 443，显式 :443 展示为裸 host；
+            IPv6/私网/环回/链路本地 literal 拒绝）
         apiKey:
           $ref: "#/components/schemas/ApiKeyView"
         generation:
@@ -363,9 +377,10 @@ components:
             - string
             - "null"
           description: >
-            新的 origin-only 上游地址；空字符串=400；端口矩阵外=400
+            新的 origin-only 上游地址；空字符串=400；目标矩阵外=400
             （http 仅 :3000；https 仅默认/显式 443——显式 :443 与裸 host
-            等价，等价 PUT 幂等，见 ADR 0004）
+            等价，等价 PUT 幂等不触发写回；IPv6 与私网/环回/链路本地
+            literal 拒绝，ADR 0004）
         apiKey:
           type:
             - string
@@ -381,6 +396,10 @@ components:
         status:
           type: string
           enum: [ok, upstream-error]
+          description: >
+            ok=链路可达（/v1/models 返回 2xx/401/403/404——拿到 HTTP 响应
+            即证明 DNS+TCP+TLS 通）；upstream-error=网络/TLS/超时，或
+            5xx/其余 4xx
         checkedAt:
           type: string
           format: date-time
@@ -395,7 +414,10 @@ components:
           type:
             - string
             - "null"
-          description: 脱敏摘要（如"上游返回 502"；不含 key/完整 URL）
+          description: >
+            脱敏摘要（如"上游返回 502"、"链路可达：上游对 /v1/models
+            返回 HTTP 404（能力探测非 2xx，/v1/responses 可用性以数据面
+            实测为准）"；不含 key/完整 URL）
 
     HealthzView:
       type: object

@@ -32,14 +32,14 @@ type PersistState struct {
 
 // StoreOptions 注入点：超时/时钟可注入，测试用短值验证语义而不真实等待（Issue #66 验收）。
 type StoreOptions struct {
-	Log          *log.Logger        // 默认 io.Discard（stderr 由 main 注入）
-	Now          func() time.Time   // 默认 time.Now
-	MaxBodyBytes int64              // 初始快照请求体上限；<=0 → DefaultMaxBodyBytes
-	PatchTimeout time.Duration      // Secret 写回与 relist GET 的单次超时；默认 10s
-	BootTimeout  time.Duration      // 初始读取 Secret 的超时；默认 30s（PR #67 review M1）
-	BackoffBase  time.Duration      // watch 重连退避基数；默认 500ms
-	BackoffMax   time.Duration      // 退避上限；默认 30s
-	Ports        UpstreamPortPolicy // 上游端口矩阵；零值 = 生产矩阵（ADR 0004），测试可放宽
+	Log          *log.Logger          // 默认 io.Discard（stderr 由 main 注入）
+	Now          func() time.Time     // 默认 time.Now
+	MaxBodyBytes int64                // 初始快照请求体上限；<=0 → DefaultMaxBodyBytes
+	PatchTimeout time.Duration        // Secret 写回与 relist GET 的单次超时；默认 10s
+	BootTimeout  time.Duration        // 初始读取 Secret 的超时；默认 30s（PR #67 review M1）
+	BackoffBase  time.Duration        // watch 重连退避基数；默认 500ms
+	BackoffMax   time.Duration        // 退避上限；默认 30s
+	Matrix       UpstreamMatrixPolicy // 上游目标矩阵；零值 = 生产矩阵（ADR 0004），测试可放宽
 }
 
 func (o *StoreOptions) applyDefaults() {
@@ -124,7 +124,7 @@ func StartStore(ctx context.Context, secret SecretStore, opts StoreOptions) (*St
 	if err != nil {
 		return nil, fmt.Errorf("初始读取 Secret 失败: %w", err)
 	}
-	snap, tok, err := buildSnapshot(data.Fields, 1, opts.MaxBodyBytes, s.now(), opts.Ports)
+	snap, tok, err := buildSnapshot(data.Fields, 1, opts.MaxBodyBytes, s.now(), opts.Matrix)
 	if err != nil {
 		return nil, fmt.Errorf("Secret 内容非法（fail-closed）: %w", err)
 	}
@@ -208,7 +208,7 @@ func (s *Store) handleApply(ctx context.Context, req applyRequest) {
 	// 视作无变化（不递增 generation），Secret 写回也收敛到规范形。
 	origin := cur.UpstreamOrigin
 	if req.baseURL != nil {
-		o, err := validateUpstreamOrigin(*req.baseURL, s.opts.Ports)
+		o, err := validateUpstreamOrigin(*req.baseURL, s.opts.Matrix)
 		if err != nil {
 			req.result <- applyResult{err: err}
 			return
@@ -315,7 +315,7 @@ func (s *Store) handleEvent(ev Event) {
 	}
 
 	cur := s.snap.Load()
-	if sameSecretContent(cur, s.AdminToken(), ev.Data.Fields, s.opts.Ports) {
+	if sameSecretContent(cur, s.AdminToken(), ev.Data.Fields, s.opts.Matrix) {
 		// echo / 无变化重放 / 运维补写与内存一致的正确值：Secret 与内存一致
 		// 即已同步——无论此前是 pending（自身写回确认）还是 failed（写回失败后
 		// 运维补写收敛、删除/坏内容后恢复原值），统一转 synced、清错误并推进
@@ -328,7 +328,7 @@ func (s *Store) handleEvent(ev Event) {
 		s.setPersist(p)
 		return
 	}
-	snap, tok, err := buildSnapshot(ev.Data.Fields, cur.Generation+1, cur.MaxBodyBytes, s.now(), s.opts.Ports)
+	snap, tok, err := buildSnapshot(ev.Data.Fields, cur.Generation+1, cur.MaxBodyBytes, s.now(), s.opts.Matrix)
 	if err != nil {
 		p := s.Persist()
 		p.Status = PersistFailed
@@ -352,7 +352,7 @@ func (s *Store) handleEvent(ev Event) {
 // sameSecretContent —— echo/重放去重判据：字段内容与当前生效配置一致
 // （URL 经 origin-only 规范化后比较，容忍裸尾斜杠、显式 :443 等等价写法；
 // key/admin-token 按原始字节精确比较）。不依赖 resourceVersion（opaque，不得比较）。
-func sameSecretContent(cur *ConfigSnapshot, adminToken string, fields map[string][]byte, ports UpstreamPortPolicy) bool {
+func sameSecretContent(cur *ConfigSnapshot, adminToken string, fields map[string][]byte, matrix UpstreamMatrixPolicy) bool {
 	if string(fields[SecretKeyUpstreamAPIKey]) != cur.UpstreamAPIKey {
 		return false
 	}
@@ -363,7 +363,7 @@ func sameSecretContent(cur *ConfigSnapshot, adminToken string, fields map[string
 	if base == cur.UpstreamOrigin.String() {
 		return true
 	}
-	u, err := validateUpstreamOrigin(base, ports)
+	u, err := validateUpstreamOrigin(base, matrix)
 	return err == nil && u.String() == cur.UpstreamOrigin.String()
 }
 

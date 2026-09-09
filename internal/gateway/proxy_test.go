@@ -272,7 +272,7 @@ func TestBodyLimitChunkedFallback(t *testing.T) {
 	})
 	store, err := StartStore(context.Background(), fake, StoreOptions{
 		MaxBodyBytes: 64, PatchTimeout: time.Second,
-		Ports: UpstreamPortPolicy{AllowAnyPort: true}, // httptest 随机端口上游
+		Matrix: UpstreamMatrixPolicy{Permissive: true}, // httptest 随机端口上游
 	})
 	if err != nil {
 		t.Fatal(err)

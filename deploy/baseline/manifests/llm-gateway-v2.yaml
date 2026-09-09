@@ -15,7 +15,7 @@
 # egress: 上游 :3000 与 kube-apiserver :6443——k3s apiserver 经 Service
 # DNAT 后真实目的地是节点 IP，规则必须写节点 IP，教训同 #25；
 # 公网 443 直连上游不依赖节点 IP——0.0.0.0/0 + except 私网，ADR 0004）。
-# 镜像：定版 baseline-v2.1（不可变 tag + IfNotPresent）
+# 镜像：定版 baseline-v2.2（不可变 tag + IfNotPresent；PR #72 后经 main sha retag 创建）
 # ============================================================
 apiVersion: apps/v1
 kind: Deployment
@@ -36,7 +36,7 @@ spec:
       serviceAccountName: llm-gateway-v2
       containers:
       - name: gateway
-        image: ghcr.io/lorelum/agent-platform/llm-gateway-v2:baseline-v2.1
+        image: ghcr.io/lorelum/agent-platform/llm-gateway-v2:baseline-v2.2
         imagePullPolicy: IfNotPresent
         ports:
         - name: data
