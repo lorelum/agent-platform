@@ -447,16 +447,17 @@ func TestLWWExternalWinsWhenWrittenLater(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	s := startTestStore(t, fake)
 
-	// admin apply 写入 rv2；随后外部写入 rv3 —— 最后写入 Secret 成功者获胜
+	// admin apply 写入 rv2；随后外部写入 rv3 —— 最后写入 Secret 成功者获胜。
+	// key 生效与 rv 游标推进是两个独立 atomic：轮询谓词必须同时覆盖两者，
+	// 否则观测可能落在 snap.Store 与 setPersist 之间（TOCTOU，瞬时误报）。
 	if _, _, err := s.Apply(context.Background(), nil, ptr("test-upstream-key-2")); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "apply 写回完成", func() bool { return s.Persist().Status == PersistSynced })
 	fake.ExternalPatch(map[string]string{SecretKeyUpstreamAPIKey: "test-upstream-key-3"})
-	eventually(t, "外部后写获胜", func() bool { return s.Load().UpstreamAPIKey == "test-upstream-key-3" })
-	if s.Persist().ResourceVersion != "3" {
-		t.Fatalf("LWW 后 rv 应为 3: %+v", s.Persist())
-	}
+	eventually(t, "外部后写获胜", func() bool {
+		return s.Load().UpstreamAPIKey == "test-upstream-key-3" && s.Persist().ResourceVersion == "3"
+	})
 }
 
 // 回归 PR #67 review 残留 S1：写回失败（persistence=failed）后，运维经
