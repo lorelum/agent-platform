@@ -135,18 +135,15 @@ case "${MODE}" in
     BRANCH="$(git -C "${BASELINE}/../.." rev-parse --abbrev-ref HEAD)"
     git -C "${BASELINE}/../.." fetch --tags --quiet
     git -C "${BASELINE}/../.." checkout --quiet "${TAG}"
-    # 无论回滚成败都先切回原分支（review F1：apply 中途失败不得把工作树
-    # 遗留在旧 tag 上），再按结果报告/退出
-    if apply_without_secrets; then
-      rc=0
-    else
-      rc=1
-    fi
-    git -C "${BASELINE}/../.." checkout --quiet "${BRANCH}"
-    if [ "${rc}" -ne 0 ]; then
-      echo ">> 回滚未完成（见上方 CRITICAL/错误输出）；已切回原分支 ${BRANCH}，需人工处置" >&2
-      exit 1
-    fi
+    # EXIT trap 保证任何失败中止（含 apply_without_secrets 内部的 set -e 失败与
+    # endpoint 校验 return 1）都会切回原分支——不得把工作树遗留在旧 tag 上。
+    # 注意：不能改写成 "if apply_without_secrets" 形态——if 条件上下文会禁用
+    # 函数体内全部 errexit（实测：内部 kubectl 失败将静默继续执行）。
+    restore_branch() { git -C "${BASELINE}/../.." checkout --quiet "${BRANCH}" || true; }
+    trap restore_branch EXIT
+    apply_without_secrets
+    trap - EXIT
+    restore_branch
     echo ">> 已按 ${TAG} 重apply（secrets-exclude：未触碰 live Secret）"
     echo ">> 注意：回滚到出库前的 tag（≤v1.1）后，若需要密钥操作，"
     echo ">>       用 bootstrap-secrets.sh / kubectl patch（旧密文 key 可能已作废）"
