@@ -13,7 +13,8 @@
 #       轮换 = kubectl patch Secret，零 rollout restart（ADR 0003）。
 # __NODE_IP__ 占位符由 apply.sh 渲染（ingress: kubelet 探针/port-forward；
 # egress: 上游 :3000 与 kube-apiserver :6443——k3s apiserver 经 Service
-# DNAT 后真实目的地是节点 IP，规则必须写节点 IP，教训同 #25）。
+# DNAT 后真实目的地是节点 IP，规则必须写节点 IP，教训同 #25；
+# 公网 443 直连上游不依赖节点 IP——0.0.0.0/0 + except 私网，ADR 0004）。
 # 镜像：定版 baseline-v2.1（不可变 tag + IfNotPresent）
 # ============================================================
 apiVersion: apps/v1
@@ -174,9 +175,10 @@ spec:
     - ipBlock:
         cidr: __NODE_IP__/32
 ---
-# egress：DNS + 上游中转站（:3000，DNAT 后含 docker 网段，同 #25）+
+# egress：上游中转站（:3000，DNAT 后含 docker 网段，同 #25）+
 # kube-apiserver（:6443——watch/patch 必需，v2 相对 nginx 的新增出向面，
-# ADR 0003 已与 RBAC 一并评审）。
+# ADR 0003 已与 RBAC 一并评审）+ 公网 443 直连上游（ADR 0004：except
+# 私网/链路本地/环回——配置面端口矩阵与网络面放行冻结为同一矩阵）。
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -214,3 +216,18 @@ spec:
     ports:
     - protocol: TCP
       port: 6443
+  - to:
+    # 公网 https 上游直连（ADR 0004，IPv4）：放行 0.0.0.0/0:443 但 except
+    # 私网三段 + 链路本地 + 环回——网关不做内网横向 443，收窄 SSRF 面；
+    # 配置面 ValidateUpstreamOrigin 端口矩阵与本规则一一对应（校验即契约）。
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 169.254.0.0/16
+        - 127.0.0.0/8
+    ports:
+    - protocol: TCP
+      port: 443

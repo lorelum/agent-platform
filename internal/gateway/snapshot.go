@@ -22,12 +22,31 @@ type ConfigSnapshot struct {
 	LoadedAt       time.Time
 }
 
+// UpstreamPortPolicy 是上游端口矩阵（ADR 0004）：配置面接受的目标端口与
+// egress NetworkPolicy 放行的目标端口冻结为同一矩阵——校验即契约，配置面
+// 不接受网络面不可达的上游。
+// 零值 = 生产矩阵（fail-closed 默认）：
+//   - http 仅显式 :3000（集群内 legacy 中转 new-api，ADR 0004 唯一 http 例外）
+//   - https 仅默认 443（显式 :443 规范化为裸 host，二者等价）
+//
+// 测试注入 AllowAnyPort=true 以接纳 httptest 随机端口上游（仅逃逸端口矩阵，
+// origin-only / userinfo / path / query / fragment 检查仍然全部生效）。
+type UpstreamPortPolicy struct {
+	AllowAnyPort bool
+}
+
 // ValidateUpstreamOrigin 校验并规范化 origin-only 上游地址（fail-closed，Issue #66）：
-// 仅 http/https；host 非空；拒绝 userinfo、非空 path、query、fragment。
+// 仅 http/https；host 非空；拒绝 userinfo、非空 path、query、fragment；
+// 端口按生产矩阵（见 UpstreamPortPolicy，ADR 0004）。
 // 裸尾斜杠（"http://h:3000/"）视作 origin，规范化为无 path。
 // 网关对入站 path/query 原样透传，因此上游地址带 path 会产生 /v1/v1 类事故——
 // 在校验期拒绝，而不是靠拼接规则容错。
 func ValidateUpstreamOrigin(raw string) (*url.URL, error) {
+	return validateUpstreamOrigin(raw, UpstreamPortPolicy{})
+}
+
+// validateUpstreamOrigin 按给定端口策略校验（策略语义见 UpstreamPortPolicy）。
+func validateUpstreamOrigin(raw string, ports UpstreamPortPolicy) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return nil, fmt.Errorf("upstream URL 解析失败: %w", err)
@@ -52,8 +71,30 @@ func ValidateUpstreamOrigin(raw string) (*url.URL, error) {
 	if u.Fragment != "" || u.RawFragment != "" {
 		return nil, fmt.Errorf("upstream URL 不允许携带 fragment")
 	}
+	if !ports.AllowAnyPort {
+		// 端口矩阵（ADR 0004，与 egress NetworkPolicy 同源冻结）：
+		// http 仅 :3000（legacy 中转）；https 仅默认 443，显式 :443 规范化为裸 host
+		// （"https://h:443" ≡ "https://h"，echo 去重与配置展示取同一规范形）。
+		port := u.Port()
+		switch {
+		case u.Scheme == "http" && port != "3000":
+			return nil, fmt.Errorf("http 上游端口必须是 3000（ADR 0004：http 仅限集群内 legacy 中转），got %q", portDisplayName(port))
+		case u.Scheme == "https" && port != "" && port != "443":
+			return nil, fmt.Errorf("https 上游端口必须是 443（ADR 0004），got %q", portDisplayName(port))
+		case u.Scheme == "https" && port == "443":
+			u.Host = u.Hostname() // 显式 443 规范化掉：String() 与裸 host 一致
+		}
+	}
 	u.Path, u.RawPath = "", ""
 	return u, nil
+}
+
+// portDisplayName：空端口展示为「(默认)」而非空串，错误信息可自解释。
+func portDisplayName(port string) string {
+	if port == "" {
+		return "(默认)"
+	}
+	return port
 }
 
 // ValidateUpstreamAPIKey 校验上游 key：非空、首尾无空白。
@@ -76,8 +117,8 @@ func validateSecretString(name, v string) error {
 // buildSnapshot 从 Secret 原始字段构造快照；任一字段非法即报错（fail-closed）。
 // 错误只含键名与原因，绝不含字段值。返回的 adminToken 独立于数据面快照
 // （admin token 不参与代理，但缺失即配置不完整，同样 fail-closed）。
-func buildSnapshot(fields map[string][]byte, generation uint64, maxBody int64, now time.Time) (*ConfigSnapshot, string, error) {
-	origin, err := ValidateUpstreamOrigin(string(fields[SecretKeyUpstreamBaseURL]))
+func buildSnapshot(fields map[string][]byte, generation uint64, maxBody int64, now time.Time, ports UpstreamPortPolicy) (*ConfigSnapshot, string, error) {
+	origin, err := validateUpstreamOrigin(string(fields[SecretKeyUpstreamBaseURL]), ports)
 	if err != nil {
 		return nil, "", err
 	}

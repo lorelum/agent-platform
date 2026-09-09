@@ -1,9 +1,12 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -16,12 +19,16 @@ func testFields() map[string]string {
 	}
 }
 
+// startTestStore 注入 AllowAnyPort 端口策略：大量代理/管理面测试以 httptest
+// 随机端口作真实上游。生产矩阵（ADR 0004）的覆盖在 TestValidateUpstreamOrigin /
+// TestBuildSnapshot / TestApplyUpstreamPortMatrix / k8srest 集成（:3000 字段）。
 func startTestStore(t *testing.T, fake *FakeSecretStore) *Store {
 	t.Helper()
 	s, err := StartStore(context.Background(), fake, StoreOptions{
 		BackoffBase:  time.Millisecond,
 		BackoffMax:   5 * time.Millisecond,
 		PatchTimeout: 2 * time.Second,
+		Ports:        UpstreamPortPolicy{AllowAnyPort: true},
 	})
 	if err != nil {
 		t.Fatalf("StartStore: %v", err)
@@ -141,6 +148,120 @@ func TestApplyIdenticalNoOp(t *testing.T) {
 	if data, rv, _ := fake.Get(context.Background()); rv != "1" || string(data.Fields[SecretKeyUpstreamAPIKey]) != "test-upstream-key-1" {
 		t.Fatal("Secret 不应被修改")
 	}
+}
+
+// TestApplyUpstreamPortMatrix：生产端口矩阵（零值策略）贯穿 admin apply 路径——
+// 矩阵外 URL 拒绝；https 默认 443 接受；显式 :443 与裸 host 等价（幂等不推进
+// generation，Secret 写回收敛到规范形）（ADR 0004 / Issue #71 验收）。
+func TestApplyUpstreamPortMatrix(t *testing.T) {
+	fake := NewFakeSecretStore(testFields())
+	// 显式 StartStore（不走 startTestStore）：本测试专测零值生产策略
+	s, err := StartStore(context.Background(), fake, StoreOptions{
+		BackoffBase:  time.Millisecond,
+		BackoffMax:   5 * time.Millisecond,
+		PatchTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	eventually(t, "watch 建立", func() bool { return fake.WatcherCount() > 0 })
+
+	for _, bad := range []string{
+		"http://api.example.com",       // http 无端口（默认 80）
+		"http://api.example.com:80",    // http 显式 80
+		"http://api.example.com:8443",  // http 非 3000
+		"https://api.example.com:3000", // https 非 443
+		"https://api.example.com:8443", // https 非 443
+	} {
+		if _, _, err := s.Apply(context.Background(), ptr(bad), nil); err == nil {
+			t.Errorf("Apply(%q) 应被端口矩阵拒绝", bad)
+		}
+	}
+	if s.Load().Generation != 1 {
+		t.Fatalf("全部被拒后 generation 不应推进: %d", s.Load().Generation)
+	}
+
+	direct := "https://api.example.com"
+	changed, gen, err := s.Apply(context.Background(), ptr(direct), nil)
+	if err != nil || !changed || gen != 2 {
+		t.Fatalf("https 直连应接受: changed=%v gen=%d err=%v", changed, gen, err)
+	}
+	if got := s.Load().UpstreamOrigin.String(); got != direct {
+		t.Fatalf("生效 origin: %q", got)
+	}
+
+	// 显式 :443 ≡ 裸 host：幂等（不推进 generation），但 Secret 收敛到规范形
+	explicit443 := "https://api.example.com:443"
+	changed, gen, err = s.Apply(context.Background(), ptr(explicit443), nil)
+	if err != nil || changed || gen != 2 {
+		t.Fatalf("等价 :443 应幂等: changed=%v gen=%d err=%v", changed, gen, err)
+	}
+	eventually(t, "写回完成", func() bool { return s.Persist().Status == PersistSynced })
+	if data, _, _ := fake.Get(context.Background()); string(data.Fields[SecretKeyUpstreamBaseURL]) != direct {
+		t.Fatalf("Secret 应收敛到规范形: %q", data.Fields[SecretKeyUpstreamBaseURL])
+	}
+}
+
+// TestUpstreamChangeAuditLog：上游配置生效审计（ADR 0004）——admin 与
+// secret-watch 两个来源各留痕：host + key 指纹 + generation；
+// 明文 key 绝不进日志（密钥红线）。
+func TestUpstreamChangeAuditLog(t *testing.T) {
+	// log 写在 controller goroutine、断言读在测试 goroutine——必须同步
+	// （CI -race 下裸 bytes.Buffer 是 data race；等待也用同一把锁轮询）。
+	lb := &lockedBuffer{}
+	fake := NewFakeSecretStore(testFields())
+	s, err := StartStore(context.Background(), fake, StoreOptions{
+		Log:          log.New(lb, "", 0),
+		BackoffBase:  time.Millisecond,
+		BackoffMax:   5 * time.Millisecond,
+		PatchTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	eventually(t, "watch 建立", func() bool { return fake.WatcherCount() > 0 })
+
+	// 来源一：admin apply（https 直连 + 换 key）
+	if _, _, err := s.Apply(context.Background(), ptr("https://api.example.com"), ptr("test-upstream-key-2")); err != nil {
+		t.Fatal(err)
+	}
+	adminLine := "source=admin upstream=api.example.com key=" + KeyFingerprint("test-upstream-key-2") + " generation=2"
+	eventually(t, "admin 审计行落盘", func() bool { return strings.Contains(lb.String(), adminLine) })
+	// 来源二：外部直改 Secret（kubectl patch 路径）
+	fake.ExternalPatch(map[string]string{
+		SecretKeyUpstreamBaseURL: "https://api2.example.com",
+		SecretKeyUpstreamAPIKey:  "test-upstream-key-3",
+	})
+	watchLine := "source=secret-watch upstream=api2.example.com key=" + KeyFingerprint("test-upstream-key-3") + " generation=3"
+	eventually(t, "watch 审计行落盘", func() bool { return strings.Contains(lb.String(), watchLine) })
+	eventually(t, "写回/watch 收敛", func() bool { return s.Persist().Status == PersistSynced })
+
+	got := lb.String()
+	for _, plaintext := range []string{"test-upstream-key-2", "test-upstream-key-3"} {
+		if strings.Contains(got, plaintext) {
+			t.Errorf("审计日志不得含明文 key %q（密钥红线）\ngot:\n%s", plaintext, got)
+		}
+	}
+}
+
+// lockedBuffer：并发安全的日志 sink（controller 写 / 测试读）。
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func TestApplyChangePersists(t *testing.T) {

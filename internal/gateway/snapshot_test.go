@@ -18,6 +18,8 @@ func TestValidateUpstreamOrigin(t *testing.T) {
 	}{
 		{"http 带端口", "http://10.0.0.1:3000", "", "http://10.0.0.1:3000"},
 		{"https 域名", "https://api.example.com", "", "https://api.example.com"},
+		{"https 显式 443 规范化为裸 host", "https://api.example.com:443", "", "https://api.example.com"},
+		{"https 裸尾斜杠", "https://api.example.com/", "", "https://api.example.com"},
 		{"裸尾斜杠视作 origin", "http://h:3000/", "", "http://h:3000"},
 		{"非法 scheme", "ftp://h", "scheme", ""},
 		{"host 为空", "http://", "host", ""},
@@ -26,6 +28,13 @@ func TestValidateUpstreamOrigin(t *testing.T) {
 		{"带 query", "http://h:3000?q=1", "query", ""},
 		{"带 fragment", "http://h:3000#f", "fragment", ""},
 		{"空串", "", "scheme", ""},
+		// 端口矩阵（ADR 0004，生产策略 = ValidateUpstreamOrigin 默认）：
+		// http 仅显式 :3000；https 仅默认/显式 443
+		{"http 无端口（默认 80）拒绝", "http://h", "3000", ""},
+		{"http :80 拒绝", "http://h:80", "3000", ""},
+		{"http :8443 拒绝", "http://h:8443", "3000", ""},
+		{"https :8443 拒绝", "https://h:8443", "443", ""},
+		{"https :3000 拒绝", "https://h:3000", "443", ""},
 	}
 	for _, tc := range cases {
 		u, err := ValidateUpstreamOrigin(tc.in)
@@ -39,6 +48,25 @@ func TestValidateUpstreamOrigin(t *testing.T) {
 			}
 		} else if err == nil || !strings.Contains(err.Error(), tc.wantErrContains) {
 			t.Errorf("%s: 期望错误含 %q, got %v", tc.name, tc.wantErrContains, err)
+		}
+	}
+}
+
+// TestValidateUpstreamOriginPermissive：AllowAnyPort 仅逃逸端口矩阵（httptest
+// 随机端口上游），origin-only 其余检查（scheme/userinfo/path/query）仍然全部生效。
+func TestValidateUpstreamOriginPermissive(t *testing.T) {
+	for _, in := range []string{
+		"http://127.0.0.1:53821", "https://127.0.0.1:53821", "http://h", "https://h:8443",
+	} {
+		if _, err := validateUpstreamOrigin(in, UpstreamPortPolicy{AllowAnyPort: true}); err != nil {
+			t.Errorf("permissive(%q) 意外报错: %v", in, err)
+		}
+	}
+	for _, tc := range []struct{ in, wantErr string }{
+		{"http://h:1234/v1", "path"}, {"http://u:p@h:1234", "userinfo"}, {"ftp://h:1234", "scheme"},
+	} {
+		if _, err := validateUpstreamOrigin(tc.in, UpstreamPortPolicy{AllowAnyPort: true}); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("permissive(%q): 期望错误含 %q, got %v", tc.in, tc.wantErr, err)
 		}
 	}
 }
@@ -72,7 +100,7 @@ func TestBuildSnapshot(t *testing.T) {
 		SecretKeyUpstreamAPIKey:  []byte("test-upstream-key-1"),
 		SecretKeyAdminToken:      []byte("test-admin-token-1"),
 	}
-	snap, tok, err := buildSnapshot(fields, 7, 4096, now)
+	snap, tok, err := buildSnapshot(fields, 7, 4096, now, UpstreamPortPolicy{})
 	if err != nil {
 		t.Fatalf("buildSnapshot: %v", err)
 	}
@@ -87,13 +115,28 @@ func TestBuildSnapshot(t *testing.T) {
 	// 缺 admin-token / 坏 URL：fail-closed，且错误只含键名不含值
 	bad := copyBytes(fields)
 	delete(bad, SecretKeyAdminToken)
-	if _, _, err := buildSnapshot(bad, 1, 0, now); err == nil || !strings.Contains(err.Error(), "admin token") {
+	if _, _, err := buildSnapshot(bad, 1, 0, now, UpstreamPortPolicy{}); err == nil || !strings.Contains(err.Error(), "admin token") {
 		t.Errorf("缺 admin-token 应报错并指明键名, got %v", err)
 	}
 	bad2 := copyBytes(fields)
 	bad2[SecretKeyUpstreamBaseURL] = []byte("http://h:3000/v1")
-	if _, _, err := buildSnapshot(bad2, 1, 0, now); err == nil || !strings.Contains(err.Error(), "path") {
+	if _, _, err := buildSnapshot(bad2, 1, 0, now, UpstreamPortPolicy{}); err == nil || !strings.Contains(err.Error(), "path") {
 		t.Errorf("带 path 的 URL 应报错, got %v", err)
+	}
+	// 端口矩阵外（生产策略）：http 无端口 / https 非 443 → fail-closed
+	bad3 := copyBytes(fields)
+	bad3[SecretKeyUpstreamBaseURL] = []byte("http://upstream.example")
+	if _, _, err := buildSnapshot(bad3, 1, 0, now, UpstreamPortPolicy{}); err == nil || !strings.Contains(err.Error(), "3000") {
+		t.Errorf("http 无端口应被端口矩阵拒绝, got %v", err)
+	}
+	bad4 := copyBytes(fields)
+	bad4[SecretKeyUpstreamBaseURL] = []byte("https://upstream.example:8443")
+	if _, _, err := buildSnapshot(bad4, 1, 0, now, UpstreamPortPolicy{}); err == nil || !strings.Contains(err.Error(), "443") {
+		t.Errorf("https :8443 应被端口矩阵拒绝, got %v", err)
+	}
+	// 同一内容在宽松策略下通过（矩阵由策略注入，其余校验不变）
+	if _, _, err := buildSnapshot(bad4, 1, 0, now, UpstreamPortPolicy{AllowAnyPort: true}); err != nil {
+		t.Errorf("permissive 下 https :8443 应通过, got %v", err)
 	}
 }
 

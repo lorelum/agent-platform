@@ -226,7 +226,9 @@ func TestNoRetryOnUpstreamFailure(t *testing.T) {
 func TestBodyLimitContentLengthPrecheck(t *testing.T) {
 	rt := &captureRT{}
 	fake := NewFakeSecretStore(testFields())
-	store, err := StartStore(context.Background(), fake, StoreOptions{MaxBodyBytes: 64, PatchTimeout: time.Second})
+	store, err := StartStore(context.Background(), fake, StoreOptions{
+		MaxBodyBytes: 64, PatchTimeout: time.Second, // :3000 字段，走生产端口矩阵
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +270,10 @@ func TestBodyLimitChunkedFallback(t *testing.T) {
 		SecretKeyUpstreamAPIKey:  "test-upstream-key-1",
 		SecretKeyAdminToken:      "test-admin-token-1",
 	})
-	store, err := StartStore(context.Background(), fake, StoreOptions{MaxBodyBytes: 64, PatchTimeout: time.Second})
+	store, err := StartStore(context.Background(), fake, StoreOptions{
+		MaxBodyBytes: 64, PatchTimeout: time.Second,
+		Ports: UpstreamPortPolicy{AllowAnyPort: true}, // httptest 随机端口上游
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

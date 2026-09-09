@@ -27,6 +27,9 @@ info:
     数据面代理语义（由网关实现并测试锁定，详见 ADR 0003）：
     - upstream-base-url 为 origin-only（禁 path/query/fragment/userinfo），
       入站 path 与 query 原样透传，不做 base path 拼接或 /v1 补全；
+    - upstream-base-url 端口矩阵（ADR 0004，与 egress NetworkPolicy 冻结一致）：
+      http 仅显式 :3000（集群内 legacy 中转）；https 仅默认/显式 443
+      （"https://h:443" 规范化为 "https://h"，二者等价）；
     - 入站 Authorization / Proxy-Authorization 被丢弃，上游 Bearer 由网关注入；
     - SSE 逐块转发：ResponseHeaderTimeout 60s，响应无总时长上限，
       默认 300s 无字节空闲超时（非总时长限制）；
@@ -171,7 +174,8 @@ paths:
         "400":
           description: >
             字段值非法：显式空字符串、非字符串类型、未知字段、
-            upstreamBaseURL 非 origin-only 等。
+            upstreamBaseURL 非 origin-only、端口在矩阵外（http 仅 :3000，
+            https 仅默认/显式 443，ADR 0004）等。
           content:
             application/json:
               schema:
@@ -330,7 +334,9 @@ components:
       properties:
         upstreamBaseURL:
           type: string
-          description: origin-only 上游地址（scheme+host[:port]）
+          description: >
+            origin-only 上游地址（scheme+host[:port]）；端口矩阵见 ADR 0004
+            （http 仅 :3000，https 仅默认/显式 443，显式 :443 展示为裸 host）
         apiKey:
           $ref: "#/components/schemas/ApiKeyView"
         generation:
@@ -356,7 +362,10 @@ components:
           type:
             - string
             - "null"
-          description: 新的 origin-only 上游地址；空字符串=400
+          description: >
+            新的 origin-only 上游地址；空字符串=400；端口矩阵外=400
+            （http 仅 :3000；https 仅默认/显式 443——显式 :443 与裸 host
+            等价，等价 PUT 幂等，见 ADR 0004）
         apiKey:
           type:
             - string

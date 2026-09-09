@@ -195,7 +195,7 @@ func (a *AdminPlane) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	baseURL, apiKey, err := decodeUpdateFields(m)
+	baseURL, apiKey, err := decodeUpdateFields(m, a.store.opts.Ports)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_argument", err.Error())
 		return
@@ -224,7 +224,8 @@ func (a *AdminPlane) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 // decodeUpdateFields 解出 (baseURL, apiKey) 更新指针。
 // 字段级语义（Issue #66 冻结）：absent 或 JSON null = 不修改（nil）；
 // 显式空字符串 = 拒绝；非字符串 = 拒绝。
-func decodeUpdateFields(m map[string]json.RawMessage) (*string, *string, error) {
+// baseURL 按 store 的端口策略校验（与 Secret 侧 buildSnapshot 同一矩阵，ADR 0004）。
+func decodeUpdateFields(m map[string]json.RawMessage, ports UpstreamPortPolicy) (*string, *string, error) {
 	var baseURL, apiKey *string
 	for _, f := range []struct {
 		name string
@@ -247,7 +248,7 @@ func decodeUpdateFields(m map[string]json.RawMessage) (*string, *string, error) 
 		*f.dst = &s
 	}
 	if baseURL != nil {
-		if _, err := ValidateUpstreamOrigin(*baseURL); err != nil {
+		if _, err := validateUpstreamOrigin(*baseURL, ports); err != nil {
 			return nil, nil, err
 		}
 	}
