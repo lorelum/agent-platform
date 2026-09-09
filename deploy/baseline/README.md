@@ -11,13 +11,15 @@
                                                    │ supervisord 双实例（happy 退役 #56）:
                                                    │   A: codex app-server --listen ws://0.0.0.0:4500
                                                    │   B: paseo daemon（--listen 0.0.0.0:6767，#32）
-                                                   └──► llm-gateway:8080（白名单/SSE 透传/Bearer 注入）
+                                                   └──► gateway:8080（Go 网关 v2：白名单/SSE 透传/
+                                                        Bearer 注入 + Secret watch 热载）
                                                             └──► new-api 中转站 /v1/responses ──► 上游模型
 ```
 
-> worker 的模型流量自 PR②（#22）起经 `llm-gateway`（`http://gateway:8080/v1`）：
+> worker 的模型流量自 PR②（#22）起经网关（`http://gateway:8080/v1`）：
 > pod 内零真实密钥、零上游地址；上游配置在 `llm-gateway-secrets`（集群直管，
-> live patch 轮换），上游换血对全部 worker 透明。
+> live patch 轮换经 watch 热载零重启），上游换血对全部 worker 透明。
+> 网关现为 Go 自研 v2（ADR 0003 / #66，切换 PR 接管稳定名；nginx 版已退役）。
 
 ## 关键事实（已从源码核实）
 
@@ -32,13 +34,13 @@
 | --- | --- |
 | `Dockerfile.codex-worker` | node:20-slim digest pin + supervisord + bubblewrap；依赖经 worker-package*.json lockfile 全图安装 |
 | `worker-package.json` / `worker-package-lock.json` | codex/paseo 依赖图真源（npm ci 精确安装；版本变更改 package 后重新生成 lock） |
-| `Dockerfile.llm-gateway` / `nginx.conf.template` | LLM 薄代理镜像 + envsubst 启动时烘焙的 nginx 模板（AP-11 §6.1） |
+| `Dockerfile.llm-gateway-v2` | Go 网关 v2 镜像（stdlib-only 二进制 + distroless 运行时，digest pin；ADR 0003；nginx 版已退役） |
 | `supervisord.conf` | 双实例进程拓扑定义（codex-app-server / paseo-daemon） |
 | `config/codex-config.toml` | codex 配置单一事实源（apply 时生成 ConfigMap；含 model_catalog_json/trust 预置段） |
 | `config/model-catalog.json` | codex 模型目录（网关自定义模型窗口/思考档位；cc-switch 同款格式） |
 | `config/paseo-config.json` | paseo daemon 配置模板（apply 时进 ConfigMap；worker 首启写入 /root/.paseo/config.json） |
 | `manifests/namespace.yaml` | namespace `agents` |
-| `manifests/llm-gateway.yaml` | 网关 Deployment+Service 8080+egress NetworkPolicy（`__NODE_IP__` 由 apply.sh 渲染） |
+| `manifests/llm-gateway-v2.yaml` | 网关 Deployment + 双 Service（gateway 数据面/gateway-admin-v2 管理面）+ RBAC + 双 NetworkPolicy（`__NODE_IP__` 由 apply.sh 渲染） |
 | `manifests/llm-gateway-secrets.yaml.example` | 网关上游配置模板（真实对象集群侧 bootstrap，仓库零密钥） |
 | `manifests/secrets.yaml.example` | happy-secrets 模板（worker 共享密钥；对象名历史遗留，happy 已退役 #56） |
 | `manifests/cloudflared.yaml` | 隧道客户端（镜像版本 pin） |
@@ -61,7 +63,8 @@
 3. 密钥引导（密钥出库 #22：仓库零密钥，真实 Secret 仅存集群）：
    `./scripts/bootstrap-secrets.sh --fix`（逐对象逐键；缺哪个列哪个再补，敏感值不回显）
    轮换 = live patch 零 PR：`kubectl -n agents patch secret <name> -p '{"stringData":{"<key>":"<新值>"}}'`
-   + 对应 `rollout restart`（age/sops 不再用于入库密文；age 保留给离线加密备份）
+   （网关键经 Secret watch 热载零重启；happy-secrets 类键需对应 `rollout restart`。
+   age/sops 不再用于入库密文；age 保留给离线加密备份）
 
 日常：
 
@@ -90,7 +93,6 @@ vi config/codex-config.toml && ./scripts/apply.sh infra   # ConfigMap 更新，~
 | codex/paseo 传递依赖 | `worker-package-lock.json` 全图锁定（含 integrity） | `npm install --package-lock-only` 生成；镜像内 `npm ci` 精确安装 |
 | 封装版本（本仓镜像） | git tag（如 `baseline-v1.0`），CI 双打 `main` + `sha-<short>` | 发布流见 ci.yml（retag 复用 main 产物） |
 | cloudflared | `@sha256:0aa26e28…`（= pin 时 VPS 运行的 latest，无漂移） | VPS digest 采集 + registry 交叉验证 |
-| nginx 基础镜像（llm-gateway） | `nginx:alpine@sha256:1f25fedd…` | Docker Hub registry 解析（模板经 envsubst 烘焙，无构建期参数） |
 | llm-gateway-v2 基础镜像 | `golang:1.26-alpine@sha256:ce864e72…`（builder）、`gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872…`（runtime） | Docker Hub / gcr.io registry 解析（PR #67 review M2；static 含 ca-certificates 供 apiserver https） |
 
 ## 关键注意
@@ -101,7 +103,7 @@ vi config/codex-config.toml && ./scripts/apply.sh infra   # ConfigMap 更新，~
 - 共享一个中转站 key：全部会话共享配额/计费。网关化后（PR② 起）key 仅网关 pod 持有，上游换血对 worker 透明。
 - 密钥出库（#22 / AP-11 §6.7）：真实密钥仅存集群 Secret（bootstrap 创建），仓库只留 `*.example`；轮换 = live patch 零 PR。回滚到出库前 tag（≤v1.1）后，旧密文 key 可能已轮换作废——需要密钥操作时用 `bootstrap-secrets.sh` / `kubectl patch` 恢复，勿重放旧密文。
 - 模型通道：用中转站 OpenAI 协议通道的模型；Anthropic 通道无法接 codex（responses→messages 转换不支持）。
-- **llm-gateway-v2（Go 自研网关，ADR 0003 / Issue #66）**：并行验证期对象，与 nginx 版共存——稳定服务名 `gateway:8080` 仍指 nginx，v2 走 `gateway-v2:8080`（`apply.sh gateway-v2` 部署、`verify.sh` ⑤b 校验）。配置热载（Secret watch，轮换零重启）；管理面 `gateway-admin-v2:8081`（Bearer admin-token，Secret 第三键，bootstrap 创建）。v2 验收通过后由切换 PR 接管稳定名并退役 nginx；镜像 tag `baseline-v2.1` 走定版 SOP（v2.0 首次上线即发现 k8s 1.36 单对象路径 watch 失效，修复后 bump），基础镜像 digest 已 pin（见版本清单）。
+- **llm-gateway-v2（Go 自研网关，ADR 0003 / Issue #66）**：**已接管稳定服务名 `gateway:8080`**（worker 调用地址零变化；切换 = apply.sh apply_gateway 先原子切同名 Service selector 再幂等退役 nginx 对象，零断流）。配置热载（Secret watch——集合路径 + fieldSelector；k8s 1.36 单对象路径 watch 被当作 get，v2.0 live 教训 #68）；管理面 `gateway-admin-v2:8081`（Bearer admin-token，Secret 第三键，bootstrap 创建）；轮换 = kubectl patch 零重启。nginx 版已退役（镜像 `baseline-v1.x` 留存 GHCR，回滚走 `rollback.sh tag`）。镜像 tag `baseline-v2.1`，基础镜像 digest 已 pin（见版本清单）。
 - ws 4500 与 paseo 6767 仅集群内 Service，公网入口一律走 Tunnel（AP-06 原则）。
 - paseo 手机通道的 **agent 会话**（draft → provider 选 codex）经 `codex app-server` 协议驱动——不弹 CLI trust 询问、不写回 config.toml（未预置 trust 的新目录实测可建 agent），故无需独立 CODEX_HOME/自定义 provider（codex-paseo 曾验证后判定冗余移除）。**terminal 会话**（跑 `codex` CLI TUI）才会弹 trust 询问并撞只读 config——已弃用，手机走 agent 会话。主 codex 的 trust 预置段（`projects."/"` + `projects."/workspace"`，精确匹配不继承父目录）为 CLI/terminal 兜底保留。
 - 模型名注意：llm-gateway 转发的模型带 provider 前缀（`deepseek/deepseek-v4-flash`，非 `deepseek-v4-flash`）；paseo 建 agent 须显式指定模型（CLI `--model` 或 app 选自定义模型——paseo 默认 gpt-6-astra 网关无此 channel）。codex `model_reasoning_effort` 由 paseo 经 `config/read` 读 config.toml 后随 thread 传递（模型不支持则忽略）。

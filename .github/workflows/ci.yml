@@ -106,7 +106,6 @@ jobs:
     outputs:
       control-plane: ${{ steps.filter.outputs.control-plane }}
       codex-worker: ${{ steps.filter.outputs.codex-worker }}
-      llm-gateway: ${{ steps.filter.outputs.llm-gateway }}
       llm-gateway-v2: ${{ steps.filter.outputs.llm-gateway-v2 }}
 
     steps:
@@ -138,10 +137,6 @@ jobs:
               - deploy/baseline/supervisord.conf
               - deploy/baseline/worker-package.json
               - deploy/baseline/worker-package-lock.json
-            llm-gateway:
-              - .github/workflows/ci.yml
-              - deploy/baseline/Dockerfile.llm-gateway
-              - deploy/baseline/nginx.conf.template
             llm-gateway-v2:
               - .github/workflows/ci.yml
               - deploy/baseline/Dockerfile.llm-gateway-v2
@@ -158,7 +153,6 @@ jobs:
       github.event_name == 'pull_request' &&
       (needs.changes.outputs.control-plane == 'true' ||
       needs.changes.outputs.codex-worker == 'true' ||
-      needs.changes.outputs.llm-gateway == 'true' ||
       needs.changes.outputs.llm-gateway-v2 == 'true')
 
     steps:
@@ -189,16 +183,6 @@ jobs:
           tags: agent-platform/codex-worker:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
-
-      - name: Build llm-gateway image
-        if: needs.changes.outputs.llm-gateway == 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: ./deploy/baseline
-          file: deploy/baseline/Dockerfile.llm-gateway
-          push: false
-          tags: agent-platform/llm-gateway:ci
-          cache-from: type=gha
 
       - name: Build llm-gateway-v2 image
         if: needs.changes.outputs.llm-gateway-v2 == 'true'
@@ -289,25 +273,6 @@ jobs:
             -t "ghcr.io/${IMAGE_REPOSITORY}/codex-worker:sha-${SHORT_SHA}" \
             "ghcr.io/${IMAGE_REPOSITORY}/codex-worker:main"
 
-      - name: Build and push llm-gateway image
-        if: needs.changes.outputs.llm-gateway == 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: ./deploy/baseline
-          file: deploy/baseline/Dockerfile.llm-gateway
-          push: true
-          tags: |
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}/llm-gateway:main
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}/llm-gateway:sha-${{ env.SHORT_SHA }}
-          cache-from: type=gha
-
-      - name: Alias llm-gateway sha tag (no rebuild)
-        if: needs.changes.outputs.llm-gateway != 'true'
-        run: |
-          docker buildx imagetools create \
-            -t "ghcr.io/${IMAGE_REPOSITORY}/llm-gateway:sha-${SHORT_SHA}" \
-            "ghcr.io/${IMAGE_REPOSITORY}/llm-gateway:main"
-
       - name: Build and push llm-gateway-v2 image
         if: needs.changes.outputs.llm-gateway-v2 == 'true'
         uses: docker/build-push-action@v7
@@ -365,7 +330,9 @@ jobs:
       - name: Retag all images from sha digest
         run: |
           set -euo pipefail
-          for img in control-plane codex-worker llm-gateway llm-gateway-v2; do
+          # nginx 版 llm-gateway 已退役（#66 切换）：镜像不再构建/retag，
+          # 既有 baseline-v1.x tag 留存 GHCR 供 rollback.sh tag 慢档回滚
+          for img in control-plane codex-worker llm-gateway-v2; do
             echo ">> ${img}:${RELEASE_TAG} <- sha-${SHORT_SHA}"
             docker buildx imagetools create \
               -t "ghcr.io/${IMAGE_REPOSITORY}/${img}:${RELEASE_TAG}" \
