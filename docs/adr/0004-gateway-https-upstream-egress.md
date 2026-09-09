@@ -1,7 +1,7 @@
 # ADR 0004: 网关直连 HTTPS 上游与 443 出向
 
 - **状态**：Accepted
-- **日期**：2026-09-10
+- **日期**：2026-09-09
 - **决策者**：OutsrYingq
 - **关联**：Issue #71、ADR 0003、`deploy/baseline/manifests/llm-gateway-v2.yaml`、`internal/gateway/snapshot.go`
 
@@ -48,11 +48,11 @@ ADR 0003 承诺：上游配置（baseURL/apiKey）经 Secret watch 热载，"换
 采用**选项 A**，并把配置契约与网络契约冻结为同一矩阵：
 
 1. **两类合法上游**：`http://<host>:3000`（legacy new-api 回退，NP :3000 规则保留）；`https://<host>`（= `https://<host>:443`，直连主路径）。显式 `:443` 与裸 host 等价：内存/GET 展示/幂等比较/watch 去重按规范形（裸 host），真变更触发的 Secret 写回一律写规范形；纯等价 PUT 幂等不触发写回，Secret 可保留 `:443` 原文——不为格式收敛单独 patch（避免无意义写回与 echo 循环）
-2. **校验即契约**：`ValidateUpstreamOrigin` 强制**端口矩阵 + 地址类别矩阵**——端口：非 443 的 https（如 :8443）、外部明文 http（:80 或省略端口）在 PUT 与 Secret watch 两个入口直接拒绝，不得进入 synced；地址类别：IPv6 literal 一律拒绝，私网/环回/链路本地/组播/未指定 IPv4 literal 一律拒绝（对应 NP except），唯一例外 http 放行 `172.18.0.0/16`（NP :3000 规则的 DNAT 网段）。origin-only（path/query/fragment/userinfo 拒绝）不变。**矩阵边界**：域名解析出的实际目的 IP 由 NP 连接期强制——"公网域名解析到私网地址"是本矩阵明示的残留缺口（校验期无从判定），不得宣称"接受集合 = 运行时可达集合"
+2. **校验即契约**：`ValidateUpstreamOrigin` 强制**端口矩阵 + 地址类别矩阵**——端口：非 443 的 https（如 :8443）、外部明文 http（:80 或省略端口）在 PUT 与 Secret watch 两个入口直接拒绝，不得进入 synced；地址类别：IPv6 literal 一律拒绝（含 IPv4-mapped `::ffff:x` 表示，按文本形态判 IPv6）；https 的 IPv4 literal 须公网单播，私网/环回/链路本地/组播/未指定/广播一律拒绝（对应 NP except）；http 的 IPv4 literal 仅放行**注入的节点 IP**（manifest 经 Downward API `status.hostIP` 注入 `GATEWAY_LEGACY_NODE_IP`，与 NP `__NODE_IP__/32:3000` 同源；覆盖私网与公网 InternalIP 两种节点形态）与 `172.18.0.0/16`（NP :3000 规则的 DNAT 网段），其余 http literal（含公网非节点）拒绝。空 hostname（`http://:3000`）与 origin-only（path/query/fragment/userinfo 拒绝）不变。**矩阵边界**：域名解析出的实际目的 IP 由 NP 连接期强制——"公网域名解析到私网地址"是本矩阵明示的残留缺口（校验期无从判定），不得宣称"接受集合 = 运行时可达集合"
 3. **NP 形态**：`0.0.0.0/0` TCP 443，except `10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`169.254.0.0/16`、`127.0.0.0/8`；既有 DNS/:3000/:6443 规则不动
 4. **审计**：上游配置每次生效变更输出非敏感日志（host + key 指纹 + generation，无任何明文密钥）
 5. **IPv4-only**：当前单栈集群不承诺 IPv6 出向（不放行 ::/0）；校验期直接拒绝 IPv6 literal（含显式 `:443`），与网络面声明一致
-6. **不做**：base-path 拼接；IPv6；逐 provider 白名单；http legacy 目的地的主机白名单（legacy 为临时回退路径，静态地址类别矩阵 + NP 已覆盖其部署形态，不为它引入节点 IP 注入配置面）
+6. **不做**：base-path 拼接；IPv6；逐 provider 白名单；广义 http 主机白名单（http literal 的允许集合固定为「注入的单个节点 IP + DNAT 网段」两个部署事实，不做可配置主机列表）
 
 与 ADR 0003 的关系：本 ADR **更新 0003 中"出向面收敛于 node:3000/6443"的网络决策**，其余（Go 网关形态、双监听、Secret watch 热载、last-known-good、白名单代理）全部保留。
 
@@ -78,7 +78,7 @@ ADR 0003 承诺：上游配置（baseURL/apiKey）经 Secret watch 热载，"换
 
 ### 迁移 / 运营影响
 
-- 现网 baseURL 为 `http://<node>:3000`，天然符合新矩阵——**零迁移**
+- 现网 baseURL 为 `http://<node>:3000`，节点 IP 经 Downward API 注入（hostIP = InternalIP）后天然符合新矩阵——**零迁移**（apply 后需确认 Pod 已读到 GATEWAY_LEGACY_NODE_IP，否则 bootstrap 默认值会被启动校验拒绝）
 - 生产变更顺序强制：先 apply NP → 实测 443 可达 → 再 patch Secret（反向顺序会人为制造 504 窗口）
 - `except` 语义依赖 CNI 实现（k3s/kube-router），上线时必须以探测用例实测（外部 443 通 + 私网 443 拒），不能只按 YAML 静态判断
 - 回滚 = 删除 443 规则（NP 回三规则姿态）+ patch baseURL 回 :3000

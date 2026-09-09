@@ -50,6 +50,12 @@ spec:
               fieldPath: metadata.namespace
         - name: GATEWAY_SECRET_NAME
           value: llm-gateway-secrets
+        # legacy http :3000 的唯一节点地址（ADR 0004 / 评审 F1）：与 NP
+        # __NODE_IP__/32:3000 同源（apply.sh 渲染 InternalIP = kubelet hostIP）
+        - name: GATEWAY_LEGACY_NODE_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.hostIP
         # 数据面/管理面地址与全部超时用内置默认（:8080/:8081、60s/300s/8s/30s、
         # 32MiB），显式覆盖仅运维决策后追加——不在 manifest 里堆配置面
         readinessProbe:

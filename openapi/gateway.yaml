@@ -30,10 +30,12 @@ info:
     - upstream-base-url 目标矩阵（ADR 0004，与 egress NetworkPolicy 冻结一致）：
       端口——http 仅显式 :3000（集群内 legacy 中转）；https 仅默认/显式 443
       （"https://h:443" 规范化为 "https://h"，二者等价）；
-      地址类别——IPv6 literal 拒绝（IPv4-only）；私网/环回/链路本地/组播/
-      未指定 IPv4 literal 拒绝（对应 NP except），唯一例外 http 放行
-      172.18.0.0/16（NP :3000 的 DNAT 网段）。域名解析出的实际目的 IP
-      由 NP 连接期强制（"公网域名解析到私网地址"为明示残留缺口）；
+      地址类别——IPv6 literal 拒绝（IPv4-only，含 IPv4-mapped ::ffff:x）；
+      私网/环回/链路本地/组播/未指定 IPv4 literal 拒绝（对应 NP except）；
+      http literal 仅放行部署注入的节点 IP（Downward API status.hostIP，
+      与 NP __NODE_IP__/32:3000 同源）与 172.18.0.0/16（NP :3000 的 DNAT
+      网段），其余 http literal 拒绝。域名解析出的实际目的 IP 由 NP 连接期
+      强制（"公网域名解析到私网地址"为明示残留缺口）；
     - 入站 Authorization / Proxy-Authorization 被丢弃，上游 Bearer 由网关注入；
     - SSE 逐块转发：ResponseHeaderTimeout 60s，响应无总时长上限，
       默认 300s 无字节空闲超时（非总时长限制）；
@@ -178,9 +180,10 @@ paths:
         "400":
           description: >
             字段值非法：显式空字符串、非字符串类型、未知字段、
-            upstreamBaseURL 非 origin-only、目标在矩阵外（http 仅 :3000；
-            https 仅默认/显式 443；IPv6 literal 与私网/环回/链路本地
-            literal 拒绝，ADR 0004）等。
+            upstreamBaseURL 非 origin-only、目标在矩阵外（http 仅 :3000 且
+            literal 限节点 IP/172.18.0.0/16；https 仅默认/显式 443；IPv6
+            literal（含 ::ffff:x）与私网/环回/链路本地 literal 拒绝，
+            ADR 0004）等。
           content:
             application/json:
               schema:
