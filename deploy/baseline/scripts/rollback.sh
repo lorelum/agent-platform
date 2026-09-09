@@ -21,6 +21,14 @@ NS="${NS:-agents}"
 KUBECTL="${KUBECTL:-kubectl}"
 MODE="${1:-}"
 
+# 网关临时渲染文件（tag 档 apply_without_secrets 用）。全局命名以使 EXIT trap
+# 在 errexit 中止路径也能清理——RETURN trap 在 errexit 中止时不触发（实测），
+# 函数局部变量在中止后对 trap 不可见。
+GW_RENDERED=""; GW_BASE=""; GW_SWITCH=""
+cleanup_gateway_tmp() {
+  { [ -n "${GW_RENDERED}" ] && rm -f "${GW_RENDERED}" "${GW_BASE}" "${GW_SWITCH}"; } || true
+}
+
 all_deployments() {
   "${KUBECTL}" -n "${NS}" get deploy -o jsonpath='{.items[*].metadata.name}'
 }
@@ -52,32 +60,35 @@ apply_without_secrets() {
     --from-file=config.toml="${BASELINE}/config/codex-config.toml" \
     --dry-run=client -o yaml | "${KUBECTL}" apply -f -
 
-  local f deploy rendered base sw node_ip orig_selector now_sel ip i
+  local f deploy node_ip orig_selector now_sel ip i
+  # 临时文件三件套函数级复用（全局变量，见文件头注释）；EXIT trap 兜底清理
+  # 覆盖 return 1 与 errexit 中止两类失败路径（review F2）
+  GW_RENDERED="$(mktemp)"; GW_BASE="$(mktemp)"; GW_SWITCH="$(mktemp)"
   # 网关：兼容三种 tag 形态（v2 接管前 = 仅 llm-gateway.yaml/nginx；验证期
   # tag 两者并存——旧 v2 manifest 的数据面 Service 名是 gateway-v2，拆分器
   # 归入 base 且 switch 为空，apply 前按 kind 判空跳过；切换后 = 仅 v2）。
   # 回滚同切换纪律（PR #70 review F1/F2）：工作负载先 Ready，再切稳定
   # Service selector；endpoint 校验失败时按切换前记录的原 selector 核实
-  # 回弹并 return 1（由调用方切回原分支后报错退出，不静默"成功"）。
+  # 回弹并 return 1（由调用方经 EXIT trap 恢复分支后中止，不静默"成功"）。
   # 回滚到旧 tag 时 v2 对象残留无害（旁路不接流量，可手动 delete 清理）
   for f in llm-gateway llm-gateway-v2; do
     [ -f "${MANIFESTS}/${f}.yaml" ] || continue
     deploy="${f}"
-    rendered="$(mktemp)"; base="$(mktemp)"; sw="$(mktemp)"
+    : > "${GW_BASE}"; : > "${GW_SWITCH}"   # 拆分器以 >> 追加写，逐轮复用前显式清空
     if grep -q '__NODE_IP__' "${MANIFESTS}/${f}.yaml"; then
       node_ip="$("${KUBECTL}" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
-      sed "s/__NODE_IP__/${node_ip}/g" "${MANIFESTS}/${f}.yaml" > "${rendered}"
+      sed "s/__NODE_IP__/${node_ip}/g" "${MANIFESTS}/${f}.yaml" > "${GW_RENDERED}"
     else
-      cp "${MANIFESTS}/${f}.yaml" "${rendered}"
+      cp "${MANIFESTS}/${f}.yaml" "${GW_RENDERED}"
     fi
-    split_gateway_manifest "${rendered}" "${base}" "${sw}"
-    "${KUBECTL}" -n "${NS}" apply -f "${base}"
+    split_gateway_manifest "${GW_RENDERED}" "${GW_BASE}" "${GW_SWITCH}"
+    "${KUBECTL}" -n "${NS}" apply -f "${GW_BASE}"
     "${KUBECTL}" -n "${NS}" rollout status "deployment/${deploy}" --timeout=300s
-    if grep -q '^kind:' "${sw}"; then
+    if grep -q '^kind:' "${GW_SWITCH}"; then
       # 切换前记录当前 selector：回弹按实际旧目标恢复（不硬编码）
       orig_selector="$("${KUBECTL}" -n "${NS}" get svc gateway \
         -o jsonpath='{.spec.selector.app}' 2>/dev/null || true)"
-      "${KUBECTL}" -n "${NS}" apply -f "${sw}"
+      "${KUBECTL}" -n "${NS}" apply -f "${GW_SWITCH}"
       ip=""
       for i in 1 2 3 4 5; do
         ip="$("${KUBECTL}" -n "${NS}" get endpoints gateway \
@@ -102,7 +113,6 @@ apply_without_secrets() {
         return 1
       fi
     fi
-    rm -f "${rendered}" "${base}" "${sw}"
   done
 
   # happy-server 已退役（#56，manifest 删除）；隧道客户端保留
@@ -136,14 +146,27 @@ case "${MODE}" in
     git -C "${BASELINE}/../.." fetch --tags --quiet
     git -C "${BASELINE}/../.." checkout --quiet "${TAG}"
     # EXIT trap 保证任何失败中止（含 apply_without_secrets 内部的 set -e 失败与
-    # endpoint 校验 return 1）都会切回原分支——不得把工作树遗留在旧 tag 上。
+    # endpoint 校验 return 1）都会尝试切回原分支——不得把工作树遗留在旧 tag 上。
     # 注意：不能改写成 "if apply_without_secrets" 形态——if 条件上下文会禁用
     # 函数体内全部 errexit（实测：内部 kubectl 失败将静默继续执行）。
-    restore_branch() { git -C "${BASELINE}/../.." checkout --quiet "${BRANCH}" || true; }
-    trap restore_branch EXIT
+    # 恢复失败不吞错（review F1）：CRITICAL + 处置指引；恢复后回读核实分支名。
+    # EXIT trap 语境下非零返回不影响"失败"事实（退出码本就非零）；
+    # 成功路径显式 || exit 1。
+    restore_branch() {
+      if git -C "${BASELINE}/../.." checkout --quiet "${BRANCH}" \
+         && [ "$(git -C "${BASELINE}/../.." rev-parse --abbrev-ref HEAD 2>/dev/null)" = "${BRANCH}" ]; then
+        return 0
+      fi
+      echo ">> [CRITICAL] 无法恢复原分支 ${BRANCH}（工作树停留在 ${TAG} / detached HEAD），立即人工处置：git -C <repo> checkout ${BRANCH}" >&2
+      return 1
+    }
+    # EXIT trap 链：先清临时文件、再恢复分支——覆盖 errexit 中止 / return 1 /
+    # 任何失败（RETURN trap 在 errexit 中止时不触发，实测，故统一挂 EXIT）
+    trap 'cleanup_gateway_tmp; restore_branch' EXIT
     apply_without_secrets
     trap - EXIT
-    restore_branch
+    cleanup_gateway_tmp
+    restore_branch || exit 1
     echo ">> 已按 ${TAG} 重apply（secrets-exclude：未触碰 live Secret）"
     echo ">> 注意：回滚到出库前的 tag（≤v1.1）后，若需要密钥操作，"
     echo ">>       用 bootstrap-secrets.sh / kubectl patch（旧密文 key 可能已作废）"
