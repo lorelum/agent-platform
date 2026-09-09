@@ -195,7 +195,7 @@ func (a *AdminPlane) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	baseURL, apiKey, err := decodeUpdateFields(m)
+	baseURL, apiKey, err := decodeUpdateFields(m, a.store.opts.Matrix)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_argument", err.Error())
 		return
@@ -224,7 +224,8 @@ func (a *AdminPlane) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 // decodeUpdateFields 解出 (baseURL, apiKey) 更新指针。
 // 字段级语义（Issue #66 冻结）：absent 或 JSON null = 不修改（nil）；
 // 显式空字符串 = 拒绝；非字符串 = 拒绝。
-func decodeUpdateFields(m map[string]json.RawMessage) (*string, *string, error) {
+// baseURL 按 store 的目标矩阵校验（与 Secret 侧 buildSnapshot 同一矩阵，ADR 0004）。
+func decodeUpdateFields(m map[string]json.RawMessage, matrix UpstreamMatrixPolicy) (*string, *string, error) {
 	var baseURL, apiKey *string
 	for _, f := range []struct {
 		name string
@@ -247,7 +248,7 @@ func decodeUpdateFields(m map[string]json.RawMessage) (*string, *string, error) 
 		*f.dst = &s
 	}
 	if baseURL != nil {
-		if _, err := ValidateUpstreamOrigin(*baseURL); err != nil {
+		if _, err := validateUpstreamOrigin(*baseURL, matrix); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -306,7 +307,12 @@ func (a *AdminPlane) cachedHealth() (*healthEntry, bool) {
 	return e, true
 }
 
-// probe 对上游 GET /v1/models 做一次真实探测（与数据面同源拼 URL：origin + 路径）。
+// probe 对上游 GET /v1/models 做一次链路探测（与数据面同源拼 URL：origin + 路径）。
+// 判定语义（Issue #71 / PR #72 评审 F4 定稿）：health = 链路可达性——
+// 拿到任何 HTTP 响应都证明 DNS+TCP+TLS 通；2xx 与 401/403/404 均判 ok
+// （/v1/models 是探测路径而非能力证明：上游可不提供它而 /v1/responses 正常），
+// 401/403/404 在 detail 说明原因；其余状态码（5xx/其他 4xx）判 upstream-error。
+// /v1/responses 的真实可用性以数据面实测为准，不由本探测背书。
 // detail 脱敏：不含 key 与完整 URL；完整错误只进服务端日志。
 func (a *AdminPlane) probe(ctx context.Context) *healthEntry {
 	snap := a.store.Load()
@@ -336,10 +342,14 @@ func (a *AdminPlane) probe(ctx context.Context) *healthEntry {
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-	if resp.StatusCode/100 == 2 {
+	switch code := resp.StatusCode; {
+	case code/100 == 2:
 		e.ok = true
-		return e
+	case code == http.StatusUnauthorized, code == http.StatusForbidden, code == http.StatusNotFound:
+		e.ok = true
+		e.detail = fmt.Sprintf("链路可达：上游对 /v1/models 返回 HTTP %d（能力探测非 2xx，/v1/responses 可用性以数据面实测为准）", code)
+	default:
+		e.detail = fmt.Sprintf("上游返回 HTTP %d", code)
 	}
-	e.detail = fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode)
 	return e
 }

@@ -1,9 +1,12 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -16,12 +19,16 @@ func testFields() map[string]string {
 	}
 }
 
+// startTestStore 注入 Permissive 矩阵策略：大量代理/管理面测试以 httptest
+// 随机端口 + 127.0.0.1 作真实上游。生产矩阵（ADR 0004）的覆盖在
+// TestValidateUpstreamOrigin / TestBuildSnapshot / TestApplyUpstreamPortMatrix / k8srest 集成（:3000 字段）。
 func startTestStore(t *testing.T, fake *FakeSecretStore) *Store {
 	t.Helper()
 	s, err := StartStore(context.Background(), fake, StoreOptions{
 		BackoffBase:  time.Millisecond,
 		BackoffMax:   5 * time.Millisecond,
 		PatchTimeout: 2 * time.Second,
+		Matrix:       UpstreamMatrixPolicy{Permissive: true},
 	})
 	if err != nil {
 		t.Fatalf("StartStore: %v", err)
@@ -141,6 +148,162 @@ func TestApplyIdenticalNoOp(t *testing.T) {
 	if data, rv, _ := fake.Get(context.Background()); rv != "1" || string(data.Fields[SecretKeyUpstreamAPIKey]) != "test-upstream-key-1" {
 		t.Fatal("Secret 不应被修改")
 	}
+}
+
+// TestApplyUpstreamPortMatrix：生产端口矩阵（零值策略）贯穿 admin apply 路径——
+// 矩阵外 URL 拒绝；https 默认 443 接受；显式 :443 与裸 host 等价（幂等不推进
+// generation，Secret 写回收敛到规范形）（ADR 0004 / Issue #71 验收）。
+func TestApplyUpstreamPortMatrix(t *testing.T) {
+	fake := NewFakeSecretStore(testFields())
+	// 显式 StartStore（不走 startTestStore）：本测试专测零值生产策略
+	s, err := StartStore(context.Background(), fake, StoreOptions{
+		BackoffBase:  time.Millisecond,
+		BackoffMax:   5 * time.Millisecond,
+		PatchTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	eventually(t, "watch 建立", func() bool { return fake.WatcherCount() > 0 })
+
+	for _, bad := range []string{
+		"http://api.example.com",       // http 无端口（默认 80）
+		"http://api.example.com:80",    // http 显式 80
+		"http://api.example.com:8443",  // http 非 3000
+		"https://api.example.com:3000", // https 非 443
+		"https://api.example.com:8443", // https 非 443
+		// 地址类别矩阵（F2/F5）：静态可知的部署外目标一律拒绝
+		"http://10.1.2.3:3000",      // http 私网 literal（172.18 DNAT 例外之外）
+		"https://192.168.1.5",       // https 私网 literal
+		"https://[2001:db8::1]",     // IPv6 literal（IPv4-only）
+		"https://[2001:db8::1]:443", // IPv6 literal 显式 443
+	} {
+		if _, _, err := s.Apply(context.Background(), ptr(bad), nil); err == nil {
+			t.Errorf("Apply(%q) 应被目标矩阵拒绝", bad)
+		}
+	}
+	if s.Load().Generation != 1 {
+		t.Fatalf("全部被拒后 generation 不应推进: %d", s.Load().Generation)
+	}
+
+	direct := "https://api.example.com"
+	changed, gen, err := s.Apply(context.Background(), ptr(direct), nil)
+	if err != nil || !changed || gen != 2 {
+		t.Fatalf("https 直连应接受: changed=%v gen=%d err=%v", changed, gen, err)
+	}
+	if got := s.Load().UpstreamOrigin.String(); got != direct {
+		t.Fatalf("生效 origin: %q", got)
+	}
+
+	// 显式 :443 ≡ 裸 host：等价 PUT 幂等。Secret 写回语义（F3 精确化）：
+	// 真变更触发的写回一律写规范形（上一步已把 Secret 收敛为裸 host），
+	// 纯等价 PUT 不触发写回——Secret 保留原文（见 TestStartStoreExplicit443InMemory）。
+	explicit443 := "https://api.example.com:443"
+	changed, gen, err = s.Apply(context.Background(), ptr(explicit443), nil)
+	if err != nil || changed || gen != 2 {
+		t.Fatalf("等价 :443 应幂等: changed=%v gen=%d err=%v", changed, gen, err)
+	}
+	eventually(t, "写回完成", func() bool { return s.Persist().Status == PersistSynced })
+	if data, _, _ := fake.Get(context.Background()); string(data.Fields[SecretKeyUpstreamBaseURL]) != direct {
+		t.Fatalf("Secret 应为规范形（真变更写回所写）: %q", data.Fields[SecretKeyUpstreamBaseURL])
+	}
+}
+
+// TestStartStoreExplicit443InMemory（评审 F3）：初始 Secret 就是显式 :443 的
+// 非规范形——内存/展示规范化为裸 host，generation 不额外增加，且不主动写回
+// （等价 PUT 也不触发）。「规范化」的语义边界：内存等价 + 写回时写规范形，
+// 不为格式收敛单独 patch Secret（避免无意义写回与 echo 循环）。
+func TestStartStoreExplicit443InMemory(t *testing.T) {
+	fake := NewFakeSecretStore(map[string]string{
+		SecretKeyUpstreamBaseURL: "https://api.example.com:443",
+		SecretKeyUpstreamAPIKey:  "test-upstream-key-1",
+		SecretKeyAdminToken:      "test-admin-token-1",
+	})
+	s, err := StartStore(context.Background(), fake, StoreOptions{
+		BackoffBase:  time.Millisecond,
+		BackoffMax:   5 * time.Millisecond,
+		PatchTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	if got := s.Load().UpstreamOrigin.String(); got != "https://api.example.com" {
+		t.Fatalf("内存应为规范形（裸 host）: %q", got)
+	}
+	if s.Load().Generation != 1 {
+		t.Fatalf("初始 generation 应为 1（不为规范化增加）: %d", s.Load().Generation)
+	}
+	// 纯等价 PUT 幂等：不触发 Secret patch（rv 保持 1）
+	if changed, gen, err := s.Apply(context.Background(), ptr("https://api.example.com:443"), nil); err != nil || changed || gen != 1 {
+		t.Fatalf("等价 PUT 应幂等: changed=%v gen=%d err=%v", changed, gen, err)
+	}
+	if data, rv, _ := fake.Get(context.Background()); rv != "1" || string(data.Fields[SecretKeyUpstreamBaseURL]) != "https://api.example.com:443" {
+		t.Fatalf("Secret 应保留原文 :443（不为格式收敛单独写回）: rv=%s url=%q", rv, data.Fields[SecretKeyUpstreamBaseURL])
+	}
+}
+
+// TestUpstreamChangeAuditLog：上游配置生效审计（ADR 0004）——admin 与
+// secret-watch 两个来源各留痕：host + key 指纹 + generation；
+// 明文 key 绝不进日志（密钥红线）。
+func TestUpstreamChangeAuditLog(t *testing.T) {
+	// log 写在 controller goroutine、断言读在测试 goroutine——必须同步
+	// （CI -race 下裸 bytes.Buffer 是 data race；等待也用同一把锁轮询）。
+	lb := &lockedBuffer{}
+	fake := NewFakeSecretStore(testFields())
+	s, err := StartStore(context.Background(), fake, StoreOptions{
+		Log:          log.New(lb, "", 0),
+		BackoffBase:  time.Millisecond,
+		BackoffMax:   5 * time.Millisecond,
+		PatchTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	eventually(t, "watch 建立", func() bool { return fake.WatcherCount() > 0 })
+
+	// 来源一：admin apply（https 直连 + 换 key）
+	if _, _, err := s.Apply(context.Background(), ptr("https://api.example.com"), ptr("test-upstream-key-2")); err != nil {
+		t.Fatal(err)
+	}
+	adminLine := "source=admin upstream=api.example.com key=" + KeyFingerprint("test-upstream-key-2") + " generation=2"
+	eventually(t, "admin 审计行落盘", func() bool { return strings.Contains(lb.String(), adminLine) })
+	// 来源二：外部直改 Secret（kubectl patch 路径）
+	fake.ExternalPatch(map[string]string{
+		SecretKeyUpstreamBaseURL: "https://api2.example.com",
+		SecretKeyUpstreamAPIKey:  "test-upstream-key-3",
+	})
+	watchLine := "source=secret-watch upstream=api2.example.com key=" + KeyFingerprint("test-upstream-key-3") + " generation=3"
+	eventually(t, "watch 审计行落盘", func() bool { return strings.Contains(lb.String(), watchLine) })
+	eventually(t, "写回/watch 收敛", func() bool { return s.Persist().Status == PersistSynced })
+
+	got := lb.String()
+	for _, plaintext := range []string{"test-upstream-key-2", "test-upstream-key-3"} {
+		if strings.Contains(got, plaintext) {
+			t.Errorf("审计日志不得含明文 key %q（密钥红线）\ngot:\n%s", plaintext, got)
+		}
+	}
+}
+
+// lockedBuffer：并发安全的日志 sink（controller 写 / 测试读）。
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func TestApplyChangePersists(t *testing.T) {
@@ -326,16 +489,17 @@ func TestLWWExternalWinsWhenWrittenLater(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	s := startTestStore(t, fake)
 
-	// admin apply 写入 rv2；随后外部写入 rv3 —— 最后写入 Secret 成功者获胜
+	// admin apply 写入 rv2；随后外部写入 rv3 —— 最后写入 Secret 成功者获胜。
+	// key 生效与 rv 游标推进是两个独立 atomic：轮询谓词必须同时覆盖两者，
+	// 否则观测可能落在 snap.Store 与 setPersist 之间（TOCTOU，瞬时误报）。
 	if _, _, err := s.Apply(context.Background(), nil, ptr("test-upstream-key-2")); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "apply 写回完成", func() bool { return s.Persist().Status == PersistSynced })
 	fake.ExternalPatch(map[string]string{SecretKeyUpstreamAPIKey: "test-upstream-key-3"})
-	eventually(t, "外部后写获胜", func() bool { return s.Load().UpstreamAPIKey == "test-upstream-key-3" })
-	if s.Persist().ResourceVersion != "3" {
-		t.Fatalf("LWW 后 rv 应为 3: %+v", s.Persist())
-	}
+	eventually(t, "外部后写获胜", func() bool {
+		return s.Load().UpstreamAPIKey == "test-upstream-key-3" && s.Persist().ResourceVersion == "3"
+	})
 }
 
 // 回归 PR #67 review 残留 S1：写回失败（persistence=failed）后，运维经

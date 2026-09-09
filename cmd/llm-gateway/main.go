@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strconv"
@@ -38,6 +39,7 @@ const (
 	envStaticBaseURL  = "GATEWAY_STATIC_BASE_URL"
 	envStaticAPIKey   = "GATEWAY_STATIC_API_KEY"
 	envStaticAdminTok = "GATEWAY_STATIC_ADMIN_TOKEN"
+	envLegacyNodeIP   = "GATEWAY_LEGACY_NODE_IP"
 )
 
 func main() {
@@ -63,6 +65,7 @@ func run() error {
 	store, err := gateway.StartStore(ctx, cfg.source, gateway.StoreOptions{
 		Log:          logger,
 		MaxBodyBytes: cfg.maxBodyBytes,
+		Matrix:       cfg.matrix,
 	})
 	if err != nil {
 		return err
@@ -125,6 +128,7 @@ func run() error {
 type runtimeConfig struct {
 	dataAddr, adminAddr string
 	source              gateway.SecretStore
+	matrix              gateway.UpstreamMatrixPolicy
 	maxBodyBytes        int64
 	headerTimeout       time.Duration
 	dialTimeout         time.Duration
@@ -138,6 +142,16 @@ func loadConfig() (runtimeConfig, error) {
 	c := runtimeConfig{
 		dataAddr:  envStr(envDataAddr, ":8080"),
 		adminAddr: envStr(envAdminAddr, ":8081"),
+	}
+	// 生产节点地址（ADR 0004 / 评审 F1）：manifest 经 Downward API
+	// status.hostIP 注入（与 NP __NODE_IP__/32:3000 同源）；未注入时 http
+	// literal 仅 172.18.0.0/16 可用；注入了但值非法 → fail-closed。
+	if v := os.Getenv(envLegacyNodeIP); v != "" {
+		ip, err := netip.ParseAddr(v)
+		if err != nil || !ip.Is4() {
+			return c, fmt.Errorf("%s 必须是 IPv4 地址: %q", envLegacyNodeIP, v)
+		}
+		c.matrix.LegacyNodeIP = ip
 	}
 	var err error
 	if c.maxBodyBytes, err = envInt64(envMaxBodyBytes, gateway.DefaultMaxBodyBytes); err != nil {
@@ -183,6 +197,11 @@ func loadConfig() (runtimeConfig, error) {
 			return c, fmt.Errorf("static 源需要 %s/%s/%s 全部设置（仅本地开发冒烟）",
 				envStaticBaseURL, envStaticAPIKey, envStaticAdminTok)
 		}
+		// static 是显式选择的本地冒烟源：上游通常是 localhost/httptest 随机
+		// 端口，在生产矩阵（环回拒绝 + 端口白名单）下必然 fail-closed——
+		// 仅对本分支放宽矩阵（评审 R3 F1）。k8s 分支恒为生产矩阵，
+		// 不存在把生产模式切到 Permissive 的 env。
+		c.matrix.Permissive = true
 		c.source = &staticSecretStore{fields: map[string][]byte{
 			gateway.SecretKeyUpstreamBaseURL: []byte(baseURL),
 			gateway.SecretKeyUpstreamAPIKey:  []byte(apiKey),

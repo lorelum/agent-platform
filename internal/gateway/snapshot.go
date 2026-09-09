@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"fmt"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -22,12 +23,49 @@ type ConfigSnapshot struct {
 	LoadedAt       time.Time
 }
 
+// UpstreamMatrixPolicy 是上游目标矩阵（ADR 0004）：端口矩阵 + 部署地址类别矩阵，
+// 与 egress NetworkPolicy 同源冻结——校验即契约，配置面不接受部署网络外的目标。
+// 零值 = 生产矩阵（fail-closed 默认）：
+//   - 端口：http 仅显式 :3000（legacy 中转回退）；https 仅默认/显式 443
+//     （显式 :443 规范化为裸 host，二者等价）
+//   - 地址类别：IPv6 literal（含 IPv4-mapped ::ffff:x，Is4 为假）一律拒绝
+//     （IPv4-only）；https 的 IPv4 literal 须公网单播，私网/环回/链路本地/
+//     组播/未指定/广播拒绝（对应 NP except）；http 的 IPv4 literal 仅放行
+//     注入的节点 IP（LegacyNodeIP，manifest 经 Downward API status.hostIP
+//     注入，与 NP __NODE_IP__/32:3000 同源）与 172.18.0.0/16（NP :3000 规则
+//     的 DNAT 网段），其余 http literal（含公网非节点）拒绝
+//
+// 域名不做校验期判定（解析结果随时间变化）：实际目的 IP 由 NP 连接期强制；
+// 「公网域名解析到私网地址」是明示的残留缺口（ADR 0004）。
+// 测试注入 Permissive=true 以接纳 httptest（随机端口 + 127.0.0.1）——仅逃逸
+// 矩阵，origin-only / userinfo / path / query / fragment 检查仍然全部生效。
+type UpstreamMatrixPolicy struct {
+	Permissive bool
+	// LegacyNodeIP：http :3000 唯一放行的节点地址（生产由 env 注入，见
+	// cmd/llm-gateway/main.go 与 manifest Downward API）；零值（IsInvalid）
+	// = 未注入——此时 http literal 仅 172.18.0.0/16 可用（fail-closed）。
+	LegacyNodeIP netip.Addr
+}
+
+// legacyDockerPrefix：NP :3000 规则放行的 docker 网段（节点端口 DNAT 后的真实
+// 目的地，见 llm-gateway-v2.yaml egress 与 #25 教训）——http 唯一放行的私网段。
+var legacyDockerPrefix = netip.MustParsePrefix("172.18.0.0/16")
+
+// ipv4Broadcast：255.255.255.255，netip 无类别判定，显式拒绝。
+var ipv4Broadcast = netip.MustParseAddr("255.255.255.255")
+
 // ValidateUpstreamOrigin 校验并规范化 origin-only 上游地址（fail-closed，Issue #66）：
-// 仅 http/https；host 非空；拒绝 userinfo、非空 path、query、fragment。
+// 仅 http/https；host 非空；拒绝 userinfo、非空 path、query、fragment；
+// 端口与地址类别按生产矩阵（见 UpstreamMatrixPolicy，ADR 0004）。
 // 裸尾斜杠（"http://h:3000/"）视作 origin，规范化为无 path。
 // 网关对入站 path/query 原样透传，因此上游地址带 path 会产生 /v1/v1 类事故——
 // 在校验期拒绝，而不是靠拼接规则容错。
 func ValidateUpstreamOrigin(raw string) (*url.URL, error) {
+	return validateUpstreamOrigin(raw, UpstreamMatrixPolicy{})
+}
+
+// validateUpstreamOrigin 按给定矩阵策略校验（策略语义见 UpstreamMatrixPolicy）。
+func validateUpstreamOrigin(raw string, matrix UpstreamMatrixPolicy) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return nil, fmt.Errorf("upstream URL 解析失败: %w", err)
@@ -37,8 +75,17 @@ func ValidateUpstreamOrigin(raw string) (*url.URL, error) {
 	default:
 		return nil, fmt.Errorf("upstream URL scheme 必须是 http/https: %q", u.Scheme)
 	}
-	if u.Host == "" {
+	if u.Host == "" || u.Hostname() == "" {
+		// Host 非空不代表 hostname 非空（"http://:3000" 的 Host 是 ":3000"）——
+		// 空 hostname 会构造无有效上游的配置，fail-closed（评审 F2）
 		return nil, fmt.Errorf("upstream URL host 不能为空")
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		// 显式空端口（"https://h:"）拒绝（评审 R4 F2）：url.Parse 对它返回
+		// Port()==""，与「省略端口」不可区分，但 String() 会保留尾冒号——
+		// 端口矩阵的合法形态只有「无冒号」与「冒号+端口」，不含「冒号+空」。
+		// 语法级检查，Permissive 也不跳过；IPv6 形态（"[::1]:"）已被 IPv6 拒绝拦下。
+		return nil, fmt.Errorf("upstream URL 端口为空（显式尾冒号不接受：省略端口或写全端口）")
 	}
 	if u.User != nil {
 		return nil, fmt.Errorf("upstream URL 不允许携带 userinfo")
@@ -52,8 +99,52 @@ func ValidateUpstreamOrigin(raw string) (*url.URL, error) {
 	if u.Fragment != "" || u.RawFragment != "" {
 		return nil, fmt.Errorf("upstream URL 不允许携带 fragment")
 	}
+	if !matrix.Permissive {
+		// 地址类别矩阵（ADR 0004，与 NP 同源冻结）。先于端口矩阵：
+		// IPv6 literal 在 :443 规范化（Hostname() 去方括号会构造非法 Host）之前拒绝。
+		// 用 netip 而非 ip.To4()：IPv4-mapped IPv6（::ffff:8.8.8.8）Is4 为假，
+		// 仍按 IPv6 literal 拒绝——否则 IPv4-only 契约可被映射表示绕过（评审 F3）。
+		if addr, err := netip.ParseAddr(u.Hostname()); err == nil {
+			if !addr.Is4() {
+				return nil, fmt.Errorf("上游 IPv6 literal 不受支持（ADR 0004：IPv4-only，含 IPv4-mapped 表示）")
+			}
+			legacyTarget := u.Scheme == "http" &&
+				(legacyDockerPrefix.Contains(addr) || (matrix.LegacyNodeIP.IsValid() && addr == matrix.LegacyNodeIP))
+			private := addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() ||
+				addr.IsMulticast() || addr.IsUnspecified() || addr == ipv4Broadcast
+			// https：公网单播放行，其余拒绝；http：仅节点 IP 与 DNAT 网段放行
+			//（公网非节点的 http literal 不在 NP :3000 允许集合内，拒绝——评审 F1）
+			allowed := u.Scheme == "https" && !private
+			if legacyTarget {
+				allowed = true
+			}
+			if !allowed {
+				return nil, fmt.Errorf("上游 IP literal 在部署放行矩阵外（http :3000 仅限注入的节点 IP 与 172.18.0.0/16；https 仅公网，私网/环回/链路本地对应 NP except，ADR 0004）")
+			}
+		}
+		// 端口矩阵（ADR 0004，与 egress NetworkPolicy 同源冻结）：
+		// http 仅 :3000（legacy 中转）；https 仅默认 443，显式 :443 规范化为裸 host
+		// （"https://h:443" ≡ "https://h"，echo 去重与配置展示取同一规范形）。
+		port := u.Port()
+		switch {
+		case u.Scheme == "http" && port != "3000":
+			return nil, fmt.Errorf("http 上游端口必须是 3000（ADR 0004：http 仅限集群内 legacy 中转），got %q", portDisplayName(port))
+		case u.Scheme == "https" && port != "" && port != "443":
+			return nil, fmt.Errorf("https 上游端口必须是 443（ADR 0004），got %q", portDisplayName(port))
+		case u.Scheme == "https" && port == "443":
+			u.Host = u.Hostname() // 显式 443 规范化掉：String() 与裸 host 一致
+		}
+	}
 	u.Path, u.RawPath = "", ""
 	return u, nil
+}
+
+// portDisplayName：空端口展示为「(默认)」而非空串，错误信息可自解释。
+func portDisplayName(port string) string {
+	if port == "" {
+		return "(默认)"
+	}
+	return port
 }
 
 // ValidateUpstreamAPIKey 校验上游 key：非空、首尾无空白。
@@ -76,8 +167,8 @@ func validateSecretString(name, v string) error {
 // buildSnapshot 从 Secret 原始字段构造快照；任一字段非法即报错（fail-closed）。
 // 错误只含键名与原因，绝不含字段值。返回的 adminToken 独立于数据面快照
 // （admin token 不参与代理，但缺失即配置不完整，同样 fail-closed）。
-func buildSnapshot(fields map[string][]byte, generation uint64, maxBody int64, now time.Time) (*ConfigSnapshot, string, error) {
-	origin, err := ValidateUpstreamOrigin(string(fields[SecretKeyUpstreamBaseURL]))
+func buildSnapshot(fields map[string][]byte, generation uint64, maxBody int64, now time.Time, matrix UpstreamMatrixPolicy) (*ConfigSnapshot, string, error) {
+	origin, err := validateUpstreamOrigin(string(fields[SecretKeyUpstreamBaseURL]), matrix)
 	if err != nil {
 		return nil, "", err
 	}

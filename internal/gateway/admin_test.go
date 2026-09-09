@@ -302,6 +302,51 @@ func TestAdminHealthUpstreamErrorSanitized(t *testing.T) {
 	}
 }
 
+// TestAdminHealthReachableTolerance（评审 F4 定稿）：health = 链路可达语义——
+// 拿到 HTTP 响应即证明 DNS+TCP+TLS 通。/v1/models 是探测路径而非能力证明：
+// 401/403/404 判 ok（detail 说明原因），/v1/responses 可用性以数据面实测为准；
+// 5xx 与其余 4xx 仍判 upstream-error。
+func TestAdminHealthReachableTolerance(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		upCode     int
+		wantOK     bool
+		wantDetail string
+	}{
+		{"2xx ok", 200, true, ""},
+		{"401 可达", 401, true, "链路可达"},
+		{"403 可达", 403, true, "链路可达"},
+		{"404 可达（上游不提供 models）", 404, true, "链路可达"},
+		{"429 判失败", 429, false, "上游返回 HTTP 429"},
+		{"500 判失败", 500, false, "上游返回 HTTP 500"},
+		{"502 判失败", 502, false, "上游返回 HTTP 502"},
+	} {
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.upCode)
+		}))
+		fake := NewFakeSecretStore(upstreamFields(up.URL))
+		srv := newAdminServer(t, fake, nil)
+
+		code, m := adminDo(t, srv, "GET", "/admin/health", "", true)
+		up.Close()
+
+		wantHTTP := http.StatusOK
+		wantStatus := "ok"
+		if !tc.wantOK {
+			wantHTTP = http.StatusServiceUnavailable
+			wantStatus = "upstream-error"
+		}
+		if code != wantHTTP || m["status"] != wantStatus {
+			t.Errorf("%s: got HTTP %d status=%v, want %d %q", tc.name, code, m["status"], wantHTTP, wantStatus)
+			continue
+		}
+		d, _ := m["detail"].(string)
+		if tc.wantDetail != "" && !strings.Contains(d, tc.wantDetail) {
+			t.Errorf("%s: detail 应含 %q, got %q", tc.name, tc.wantDetail, d)
+		}
+	}
+}
+
 func TestAdminProbeForcesFresh(t *testing.T) {
 	var probes int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

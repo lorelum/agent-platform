@@ -12,10 +12,11 @@ import (
 // DataPlaneOptions：超时参数全部可注入——测试用短值验证语义（Issue #66 验收标准），
 // 不真实等待 60/300 秒。Transport 可注入 fake RoundTripper（在途快照/重放计数等测试）。
 type DataPlaneOptions struct {
-	HeaderTimeout time.Duration // 等待上游响应头；默认 60s（对齐 ADR 0003）
-	DialTimeout   time.Duration // 连接上游超时；默认 10s
-	IdleTimeout   time.Duration // 响应无字节空闲超时；默认 300s（对齐 nginx proxy_read_timeout 语义）；<=0 禁用
-	Transport     http.RoundTripper
+	HeaderTimeout       time.Duration // 等待上游响应头；默认 60s（对齐 ADR 0003）
+	DialTimeout         time.Duration // 连接上游超时（TCP 建连）；默认 10s
+	TLSHandshakeTimeout time.Duration // TLS 握手超时；默认随 DialTimeout（建连阶段同一预算，评审 R4 F1）
+	IdleTimeout         time.Duration // 响应无字节空闲超时；默认 300s（对齐 nginx proxy_read_timeout 语义）；<=0 禁用
+	Transport           http.RoundTripper
 }
 
 func (o *DataPlaneOptions) applyDefaults() {
@@ -24,6 +25,11 @@ func (o *DataPlaneOptions) applyDefaults() {
 	}
 	if o.DialTimeout <= 0 {
 		o.DialTimeout = 10 * time.Second
+	}
+	// TLS 握手超时必须非零：自定义 Transport 的零值 = 无超时——上游 TCP 通但
+	// 不完成握手时，ResponseHeaderTimeout（握手后才起算）无法兜底，请求无限挂起
+	if o.TLSHandshakeTimeout <= 0 {
+		o.TLSHandshakeTimeout = o.DialTimeout
 	}
 	if o.IdleTimeout < 0 {
 		o.IdleTimeout = 0
@@ -47,6 +53,7 @@ func NewDataPlane(store *Store, opts DataPlaneOptions) *DataPlane {
 		base = &http.Transport{
 			Proxy:                 nil,
 			DialContext:           (&net.Dialer{Timeout: opts.DialTimeout, KeepAlive: 30 * time.Second}).DialContext,
+			TLSHandshakeTimeout:   opts.TLSHandshakeTimeout,
 			MaxIdleConns:          100,
 			MaxIdleConnsPerHost:   32,
 			IdleConnTimeout:       90 * time.Second,
