@@ -1,0 +1,214 @@
+# ============================================================
+# llm-gateway-v2 —— Go 自研 LLM 网关（ADR 0003 / Issue #66）
+# 并行验证期对象：与 nginx 版 llm-gateway 共存（gateway:8080 稳定服务
+# 名仍指向 nginx）；v2 验收通过后由切换 PR 退役 nginx 并接管稳定名。
+# worker 调用地址不变（验证期走 gateway-v2:8080）。
+#
+# 形态：
+#   :8080 数据面 —— 白名单代理（POST /v1/responses、GET /v1/models），
+#                  其余 404；入站凭据丢弃，上游 Bearer 由网关注入
+#   :8081 管理面 —— Bearer admin-token（Secret llm-gateway-secrets 第三键，
+#                  bootstrap-secrets.sh 创建）；/healthz 无认证供探针
+# 配置：Secret watch 热载（ServiceAccount + get/watch/patch 单对象 RBAC）；
+#       轮换 = kubectl patch Secret，零 rollout restart（ADR 0003）。
+# __NODE_IP__ 占位符由 apply.sh 渲染（ingress: kubelet 探针/port-forward；
+# egress: 上游 :3000 与 kube-apiserver :6443——k3s apiserver 经 Service
+# DNAT 后真实目的地是节点 IP，规则必须写节点 IP，教训同 #25）。
+# 镜像：定版 baseline-v2.0（不可变 tag + IfNotPresent）
+# ============================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-gateway-v2
+  labels:
+    app: llm-gateway-v2
+spec:
+  replicas: 1  # 单写者语义（ADR 0003）：配置经 Secret 序收敛，多副本留待后续决策
+  selector:
+    matchLabels:
+      app: llm-gateway-v2
+  template:
+    metadata:
+      labels:
+        app: llm-gateway-v2
+    spec:
+      serviceAccountName: llm-gateway-v2
+      containers:
+      - name: gateway
+        image: ghcr.io/lorelum/agent-platform/llm-gateway-v2:baseline-v2.0
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: data
+          containerPort: 8080
+        - name: admin
+          containerPort: 8081
+        env:
+        - name: GATEWAY_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: GATEWAY_SECRET_NAME
+          value: llm-gateway-secrets
+        # 数据面/管理面地址与全部超时用内置默认（:8080/:8081、60s/300s/8s/30s、
+        # 32MiB），显式覆盖仅运维决策后追加——不在 manifest 里堆配置面
+        readinessProbe:
+          httpGet:
+            path: /healthz   # 进程级（管理监听，无 Bearer）；不耦合上游健康（ADR 0003）
+            port: admin
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: admin
+          initialDelaySeconds: 10
+          periodSeconds: 20
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 250m
+            memory: 256Mi
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 65532          # distroless nonroot
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway-v2
+  labels:
+    app: llm-gateway-v2
+spec:
+  selector:
+    app: llm-gateway-v2
+  ports:
+  - name: data
+    port: 8080
+    targetPort: data
+  type: ClusterIP
+---
+# 管理面独立 Service：网络层与管理面可达性对齐（能访问 gateway 的 pod 不应
+# 天然能看到 8081）；ingress NetworkPolicy 进一步限制来源。
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway-admin-v2
+  labels:
+    app: llm-gateway-v2
+spec:
+  selector:
+    app: llm-gateway-v2
+  ports:
+  - name: admin
+    port: 8081
+    targetPort: admin
+  type: ClusterIP
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: llm-gateway-v2
+  labels:
+    app: llm-gateway-v2
+---
+# RBAC 最小权限（ADR 0003）：单对象 get/watch/patch。
+# 不授予 list（relist 走单对象 GET）、update/create/delete。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: llm-gateway-v2-secret
+  labels:
+    app: llm-gateway-v2
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames: ["llm-gateway-secrets"]
+  verbs: ["get", "watch", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: llm-gateway-v2-secret
+  labels:
+    app: llm-gateway-v2
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: llm-gateway-v2-secret
+subjects:
+- kind: ServiceAccount
+  name: llm-gateway-v2
+---
+# ingress：数据面仅 worker；管理面仅节点（kubelet 探针 / kubectl port-forward）。
+# control-plane 接入管理面时（后续里程碑）在此追加来源。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: llm-gateway-v2-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app: llm-gateway-v2
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: codex-worker
+    ports:
+    - protocol: TCP
+      port: 8080
+  - ports:
+    - protocol: TCP
+      port: 8081
+    from:
+    - ipBlock:
+        cidr: __NODE_IP__/32
+---
+# egress：DNS + 上游中转站（:3000，DNAT 后含 docker 网段，同 #25）+
+# kube-apiserver（:6443——watch/patch 必需，v2 相对 nginx 的新增出向面，
+# ADR 0003 已与 RBAC 一并评审）。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: llm-gateway-v2-egress
+spec:
+  podSelector:
+    matchLabels:
+      app: llm-gateway-v2
+  policyTypes:
+  - Egress
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - ipBlock:
+        cidr: __NODE_IP__/32
+    - ipBlock:
+        cidr: 172.18.0.0/16
+    ports:
+    - protocol: TCP
+      port: 3000
+  - to:
+    - ipBlock:
+        cidr: __NODE_IP__/32
+    ports:
+    - protocol: TCP
+      port: 6443

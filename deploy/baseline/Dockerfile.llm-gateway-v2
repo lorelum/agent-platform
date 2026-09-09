@@ -1,0 +1,20 @@
+# syntax=docker/dockerfile:1
+# llm-gateway-v2 —— Go 自研网关（ADR 0003 / Issue #66）
+# 并行验证期与 nginx 版 llm-gateway 共存；切换 PR（v2 验收后）退役 nginx。
+# stdlib-only 静态二进制（CGO_ENABLED=0，依赖闭包由 internal/gateway/deps_test
+# 机器验证）→ distroless/static-debian12:nonroot（自带 ca-certificates，
+# apiserver https 所需；无 shell，readOnlyRootFilesystem 可用）。
+# 只 COPY 网关相关源码：gateway 代码变更不触发 control-plane 镜像联动重建。
+FROM golang:1.26-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/llm-gateway/ cmd/llm-gateway/
+COPY internal/gateway/ internal/gateway/
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/llm-gateway ./cmd/llm-gateway
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /out/llm-gateway /llm-gateway
+USER nonroot:nonroot
+EXPOSE 8080 8081
+ENTRYPOINT ["/llm-gateway"]
