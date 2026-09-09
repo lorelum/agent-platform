@@ -40,9 +40,10 @@ type secretObject struct {
 	Data map[string][]byte `json:"data"`
 }
 
-type watchFrame struct {
-	Type   string       `json:"type"`
-	Object secretObject `json:"object"`
+// statusObject 是 watch ERROR 帧携带的 v1.Status 最小解析面（code 用于区分 410）。
+type statusObject struct {
+	Code   int    `json:"code"`
+	Reason string `json:"reason"`
 }
 
 // NewK8sRESTStore 构造 REST 客户端。https 时必须提供可读且有效的 CA 文件
@@ -167,14 +168,31 @@ func (s *K8sRESTStore) Watch(ctx context.Context, sinceRV string, events chan<- 
 
 	dec := json.NewDecoder(resp.Body)
 	for {
-		var frame watchFrame
+		var frame struct {
+			Type   string          `json:"type"`
+			Object json.RawMessage `json:"object"`
+		}
 		if err := dec.Decode(&frame); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			return fmt.Errorf("watch 流中断: %w", err)
 		}
-		ev, err := frame.toEvent()
+		// ERROR 帧是本流的终止信号：立即结束 watch 交由上层 relist——
+		// 不继续读同一流（PR #67 review S2；410 类返回 ErrWatchGone 走立即 relist）
+		if frame.Type == "ERROR" {
+			var st statusObject
+			_ = json.Unmarshal(frame.Object, &st)
+			if st.Code == http.StatusGone {
+				return ErrWatchGone
+			}
+			return fmt.Errorf("watch ERROR 帧（code=%d reason=%q）", st.Code, st.Reason)
+		}
+		var obj secretObject
+		if err := json.Unmarshal(frame.Object, &obj); err != nil {
+			return fmt.Errorf("解析 watch 帧: %w", err)
+		}
+		ev, err := watchEvent(frame.Type, obj)
 		if err != nil {
 			return err
 		}
@@ -186,20 +204,18 @@ func (s *K8sRESTStore) Watch(ctx context.Context, sinceRV string, events chan<- 
 	}
 }
 
-func (f watchFrame) toEvent() (Event, error) {
-	switch f.Type {
+func watchEvent(typ string, obj secretObject) (Event, error) {
+	switch typ {
 	case "ADDED":
-		return Event{Type: EventAdded, RV: f.Object.Metadata.ResourceVersion, Data: SecretData{Fields: f.Object.Data}}, nil
+		return Event{Type: EventAdded, RV: obj.Metadata.ResourceVersion, Data: SecretData{Fields: obj.Data}}, nil
 	case "MODIFIED":
-		return Event{Type: EventModified, RV: f.Object.Metadata.ResourceVersion, Data: SecretData{Fields: f.Object.Data}}, nil
+		return Event{Type: EventModified, RV: obj.Metadata.ResourceVersion, Data: SecretData{Fields: obj.Data}}, nil
 	case "DELETED":
-		return Event{Type: EventDeleted, RV: f.Object.Metadata.ResourceVersion}, nil
+		return Event{Type: EventDeleted, RV: obj.Metadata.ResourceVersion}, nil
 	case "BOOKMARK":
-		return Event{Type: EventBookmark, RV: f.Object.Metadata.ResourceVersion}, nil
-	case "ERROR":
-		return Event{Type: EventError, Reason: "watch ERROR 帧（resourceVersion 可能过期）"}, nil
+		return Event{Type: EventBookmark, RV: obj.Metadata.ResourceVersion}, nil
 	default:
-		return Event{}, fmt.Errorf("watch 未知事件类型 %q（不静默吞，触发 relist）", f.Type)
+		return Event{}, fmt.Errorf("watch 未知事件类型 %q（不静默吞，触发 relist）", typ)
 	}
 }
 

@@ -75,6 +75,53 @@ func TestStartStoreFailClosed(t *testing.T) {
 	}
 }
 
+func TestStartStoreBootTimeoutFailClosed(t *testing.T) {
+	fake := NewFakeSecretStore(testFields())
+	fake.DelayGet = 5 * time.Second // 初始读取永不完成
+	start := time.Now()
+	_, err := StartStore(context.Background(), fake, StoreOptions{
+		BootTimeout: 80 * time.Millisecond, PatchTimeout: time.Second,
+		BackoffBase: time.Millisecond, BackoffMax: 5 * time.Millisecond,
+	})
+	if err == nil || !strings.Contains(err.Error(), "初始读取") {
+		t.Fatalf("初始读取超时应 fail-closed 报错, got %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("初始读取必须受 BootTimeout 上限约束: %v", d)
+	}
+}
+
+// 回归 PR #67 review M1：入口用带超时/取消的包装 ctx 启动、bootstrap 完成后
+// 立即 cancel——controller/watch 必须存活（热载与 PUT 写回不静默失效）。
+// 旧实现把传入 ctx 当 Store 生命周期父级，本用例在旧代码下热载永不生效。
+func TestStartStoreBootstrapCtxExpiryDoesNotKillStore(t *testing.T) {
+	fake := NewFakeSecretStore(testFields())
+	fake.DelayGet = 20 * time.Millisecond
+	bootCtx, bootCancel := context.WithTimeout(context.Background(), time.Second)
+	s, err := StartStore(bootCtx, fake, StoreOptions{
+		BackoffBase: time.Millisecond, BackoffMax: 5 * time.Millisecond, PatchTimeout: time.Second,
+	})
+	if err != nil {
+		t.Fatalf("StartStore: %v", err)
+	}
+	defer s.Close()
+	eventually(t, "watch 建立", func() bool { return fake.WatcherCount() > 0 })
+	bootCancel() // 模拟入口的 bootstrap ctx 结束（旧入口行为）
+
+	fake.ExternalPatch(map[string]string{SecretKeyUpstreamAPIKey: "test-upstream-key-2"})
+	eventually(t, "bootstrap ctx 取消后热载仍工作", func() bool {
+		return s.Load().UpstreamAPIKey == "test-upstream-key-2"
+	})
+
+	changed, _, err := s.Apply(context.Background(), nil, ptr("test-upstream-key-3"))
+	if err != nil || !changed {
+		t.Fatalf("PUT 写回应存活: changed=%v err=%v", changed, err)
+	}
+	eventually(t, "写回 synced", func() bool {
+		return s.Persist().Status == PersistSynced && s.Persist().ResourceVersion == "3"
+	})
+}
+
 func TestApplyIdenticalNoOp(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	s := startTestStore(t, fake)
@@ -212,31 +259,67 @@ func TestWatchDeleteKeepsLastKnownGood(t *testing.T) {
 	}
 }
 
-func TestWatchEchoAndStaleEventsIgnored(t *testing.T) {
+// 回归 PR #67 review M3：resourceVersion 是 apiserver 的 opaque 值。
+// echo 去重按内容；事件生效按流序——rv-a / rv-10 / rv-2 这类非数字游标
+// 不得因数值/字典序比较被误判新旧（旧实现的 ParseUint+字符串兜底会丢弃它们）。
+func TestWatchEchoDedupByContentAndOpaqueRVStreamOrder(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	s := startTestStore(t, fake)
 
-	// 自身写回的 echo（rv 相同、内容一致）不得再 bump generation
-	changed, _, _ := s.Apply(context.Background(), nil, ptr("test-upstream-key-2"))
-	if !changed {
+	// 自身写回 echo（内容与当前一致；RV 任意形式）不 bump generation
+	if changed, _, _ := s.Apply(context.Background(), nil, ptr("test-upstream-key-2")); !changed {
 		t.Fatal("首次应变更")
 	}
 	eventually(t, "写回完成", func() bool { return s.Persist().Status == PersistSynced })
 	data, rv, _ := fake.Get(context.Background())
 	fake.Emit(Event{Type: EventModified, RV: rv, Data: data})
+	fake.Emit(Event{Type: EventModified, RV: "opaque-cursor", Data: data})
 	time.Sleep(50 * time.Millisecond)
 	if s.Load().Generation != 2 {
-		t.Fatalf("echo 不应递增 generation: %d", s.Load().Generation)
+		t.Fatalf("内容一致的 echo 不得递增 generation: %d", s.Load().Generation)
 	}
 
-	// 旧 rv 事件（外部并发写后被更新的写覆盖）必须忽略
-	stale := NewFakeSecretStore(testFields())
-	staleData, _, _ := stale.Get(context.Background())
-	fake.Emit(Event{Type: EventModified, RV: "1", Data: staleData})
-	time.Sleep(50 * time.Millisecond)
-	if s.Load().UpstreamAPIKey != "test-upstream-key-2" || s.Load().Generation != 2 {
-		t.Fatal("stale 事件不应生效")
+	// 流序 + 内容决定生效，与 RV 文本无关
+	for i, tc := range []struct{ rv, key string }{
+		{"rv-a", "test-upstream-key-3"},
+		{"rv-10", "test-upstream-key-4"},
+		{"rv-2", "test-upstream-key-5"}, // 数值与字典序均小于 rv-10，仍须生效
+	} {
+		fields := testFields()
+		fields[SecretKeyUpstreamAPIKey] = tc.key
+		fake.Emit(Event{Type: EventModified, RV: tc.rv, Data: SecretData{Fields: fieldsToBytes(fields)}})
+		want := uint64(3 + i)
+		eventually(t, "非数字 RV 事件按流序生效 "+tc.rv, func() bool {
+			return s.Load().UpstreamAPIKey == tc.key && s.Load().Generation == want
+		})
 	}
+}
+
+func TestBookmarkUpdatesOpaqueCursor(t *testing.T) {
+	fake := NewFakeSecretStore(testFields())
+	s := startTestStore(t, fake)
+
+	fake.Emit(Event{Type: EventBookmark, RV: "opaque-99"})
+	eventually(t, "bookmark 推进游标", func() bool { return s.Persist().ResourceVersion == "opaque-99" })
+	if s.Persist().Status != PersistSynced {
+		t.Fatal("bookmark 不改变状态")
+	}
+
+	// 游标不拦截后续事件：任意 RV 形式的 MODIFIED 照常生效（无 RV 比较）
+	fields := testFields()
+	fields[SecretKeyUpstreamAPIKey] = "test-upstream-key-2"
+	fake.Emit(Event{Type: EventModified, RV: "rv-2", Data: SecretData{Fields: fieldsToBytes(fields)}})
+	eventually(t, "游标后事件仍生效", func() bool {
+		return s.Load().UpstreamAPIKey == "test-upstream-key-2" && s.Load().Generation == 2
+	})
+}
+
+func fieldsToBytes(m map[string]string) map[string][]byte {
+	out := make(map[string][]byte, len(m))
+	for k, v := range m {
+		out[k] = []byte(v)
+	}
+	return out
 }
 
 func TestLWWExternalWinsWhenWrittenLater(t *testing.T) {
@@ -252,25 +335,6 @@ func TestLWWExternalWinsWhenWrittenLater(t *testing.T) {
 	eventually(t, "外部后写获胜", func() bool { return s.Load().UpstreamAPIKey == "test-upstream-key-3" })
 	if s.Persist().ResourceVersion != "3" {
 		t.Fatalf("LWW 后 rv 应为 3: %+v", s.Persist())
-	}
-}
-
-func TestBookmarkAdvancesCursorAndGatesStale(t *testing.T) {
-	fake := NewFakeSecretStore(testFields())
-	s := startTestStore(t, fake)
-
-	fake.Emit(Event{Type: EventBookmark, RV: "99"})
-	eventually(t, "bookmark 推进游标", func() bool { return s.Persist().ResourceVersion == "99" })
-	if s.Persist().Status != PersistSynced {
-		t.Fatal("bookmark 不改变状态")
-	}
-
-	// rv 50 < 99 的事件不得生效（游标已越过）
-	old, _, _ := NewFakeSecretStore(testFields()).Get(context.Background())
-	fake.Emit(Event{Type: EventModified, RV: "50", Data: old})
-	time.Sleep(50 * time.Millisecond)
-	if s.Load().Generation != 1 {
-		t.Fatal("游标之前的旧事件不应生效")
 	}
 }
 

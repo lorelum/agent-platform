@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // Secret 自有的三个键（ADR 0003）：由 bootstrap-secrets.sh 在集群侧创建。
@@ -77,6 +78,8 @@ type FakeSecretStore struct {
 	OnPatchEnter chan struct{}
 	// BlockPatch 非空时，Patch 阻塞直到该 chan 关闭（测试用）。
 	BlockPatch chan struct{}
+	// DelayGet 非空时，Get 先等待该时长（或 ctx 取消）——BootTimeout 测试用。
+	DelayGet time.Duration
 
 	watchCalls atomic.Int32
 }
@@ -98,6 +101,13 @@ func NewFakeSecretStore(fields map[string]string) *FakeSecretStore {
 
 // Get implements SecretStore.
 func (f *FakeSecretStore) Get(ctx context.Context) (SecretData, string, error) {
+	if f.DelayGet > 0 {
+		select {
+		case <-time.After(f.DelayGet):
+		case <-ctx.Done():
+			return SecretData{}, "", ctx.Err()
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.getErr != nil {

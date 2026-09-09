@@ -57,13 +57,13 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// 初始加载带 30s 上限；失败即 fail-closed（无合法配置不起服务）
-	bootCtx, bootCancel := context.WithTimeout(ctx, 30*time.Second)
-	store, err := gateway.StartStore(bootCtx, cfg.source, gateway.StoreOptions{
+	// ctx 只约束初始读取（StartStore 内部再包 BootTimeout=30s）；Store 的
+	// 运行期生命周期独立、由 defer 的 Close() 终止——本函数里的 ctx 取消
+	//（SIGTERM）不会单独遗留热载 goroutine（PR #67 review M1 的生命周期契约）
+	store, err := gateway.StartStore(ctx, cfg.source, gateway.StoreOptions{
 		Log:          logger,
 		MaxBodyBytes: cfg.maxBodyBytes,
 	})
-	bootCancel()
 	if err != nil {
 		return err
 	}

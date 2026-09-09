@@ -7,7 +7,6 @@ import (
 	"io"
 	"log"
 	"math/rand"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,6 +36,7 @@ type StoreOptions struct {
 	Now          func() time.Time // 默认 time.Now
 	MaxBodyBytes int64            // 初始快照请求体上限；<=0 → DefaultMaxBodyBytes
 	PatchTimeout time.Duration    // Secret 写回与 relist GET 的单次超时；默认 10s
+	BootTimeout  time.Duration    // 初始读取 Secret 的超时；默认 30s（PR #67 review M1）
 	BackoffBase  time.Duration    // watch 重连退避基数；默认 500ms
 	BackoffMax   time.Duration    // 退避上限；默认 30s
 }
@@ -53,6 +53,9 @@ func (o *StoreOptions) applyDefaults() {
 	}
 	if o.PatchTimeout <= 0 {
 		o.PatchTimeout = 10 * time.Second
+	}
+	if o.BootTimeout <= 0 {
+		o.BootTimeout = 30 * time.Second
 	}
 	if o.BackoffBase <= 0 {
 		o.BackoffBase = 500 * time.Millisecond
@@ -98,6 +101,11 @@ type applyResult struct {
 // StartStore 加载初始配置并启动 controller 与 watch 循环。
 // fail-closed（Issue #66）：初始 Get 失败或内容非法直接报错——不提供
 // 无 key / 非法 URL 的数据面服务。
+//
+// 生命周期契约（PR #67 review M1）：传入的 ctx 只约束初始读取（内部再包
+// opts.BootTimeout 超时）；controller/watch 的运行期生命周期独立、由 Close()
+// 终止——调用方在启动完成后取消自己的包装 ctx（如 bootstrap 超时 ctx）
+// 不会误杀热载。
 func StartStore(ctx context.Context, secret SecretStore, opts StoreOptions) (*Store, error) {
 	opts.applyDefaults()
 	s := &Store{
@@ -109,7 +117,9 @@ func StartStore(ctx context.Context, secret SecretStore, opts StoreOptions) (*St
 		events:  make(chan Event, 64),
 	}
 
-	data, rv, err := secret.Get(ctx)
+	getCtx, getCancel := context.WithTimeout(ctx, opts.BootTimeout)
+	data, rv, err := secret.Get(getCtx)
+	getCancel()
 	if err != nil {
 		return nil, fmt.Errorf("初始读取 Secret 失败: %w", err)
 	}
@@ -121,10 +131,11 @@ func StartStore(ctx context.Context, secret SecretStore, opts StoreOptions) (*St
 	s.adminToken.Store(&tok)
 	s.persist.Store(&PersistState{Status: PersistSynced, ResourceVersion: rv, UpdatedAt: s.now()})
 
-	ctx, s.cancel = context.WithCancel(ctx)
+	lifetime, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
 	s.wg.Add(2)
-	go s.runController(ctx)
-	go s.runWatch(ctx, rv)
+	go s.runController(lifetime)
+	go s.runWatch(lifetime, rv)
 	return s, nil
 }
 
@@ -258,19 +269,20 @@ func (s *Store) handleApply(ctx context.Context, req applyRequest) {
 }
 
 // handleEvent 处理 watch 事件（含 relist 合成的 MODIFIED）。
-// LWW：只接受比当前已加载 resourceVersion 更新的事件；旧事件与自身写回的
-// echo 一并跳过。内容非法/删除不停止数据面：保留 last-known-good 并暴露
-// degraded 状态（ADR 0003 运行期语义）。
+// 顺序语义（PR #67 review M3，ADR 0003「以 Secret 成功写入顺序为准」）：
+//   - resourceVersion 是 apiserver 的 opaque 值——只作游标保存/回传/展示，
+//     不做任何数值或字典序比较；
+//   - 同一 watch 流内事件按到达顺序处理（apiserver 保证流内有序）；
+//   - 自身写回的 echo / 无变化重放按「字段内容与当前快照一致」去重；
+//   - relist（单对象 GET）结果就是当前真值，无条件走统一应用路径。
 func (s *Store) handleEvent(ev Event) {
 	switch ev.Type {
 	case EventBookmark:
-		// 只推进 RV 游标（允许 watch 续传），状态不变
+		// 只推进 opaque 游标（供 watch 续传），状态不变
 		p := s.Persist()
-		if rvNewer(ev.RV, p.ResourceVersion) {
-			p.ResourceVersion = ev.RV
-			p.UpdatedAt = s.now()
-			s.setPersist(p)
-		}
+		p.ResourceVersion = ev.RV
+		p.UpdatedAt = s.now()
+		s.setPersist(p)
 		return
 	case EventDeleted:
 		p := s.Persist()
@@ -298,13 +310,23 @@ func (s *Store) handleEvent(ev Event) {
 		return
 	}
 
-	p := s.Persist()
-	if !rvNewer(ev.RV, p.ResourceVersion) {
-		return // 旧事件 / 自身写回 echo
-	}
 	cur := s.snap.Load()
+	if sameSecretContent(cur, s.AdminToken(), ev.Data.Fields) {
+		// echo / 无变化重放：不 bump generation；若写回仍在 pending，
+		// 内容一致的事件即 Secret 落盘确认 → synced（按内容确认，不比 RV）
+		p := s.Persist()
+		if p.Status == PersistPending {
+			p.Status = PersistSynced
+			p.ResourceVersion = ev.RV
+			p.LastError = ""
+			p.UpdatedAt = s.now()
+			s.setPersist(p)
+		}
+		return
+	}
 	snap, tok, err := buildSnapshot(ev.Data.Fields, cur.Generation+1, cur.MaxBodyBytes, s.now())
 	if err != nil {
+		p := s.Persist()
 		p.Status = PersistFailed
 		p.LastError = truncateString("Secret 内容非法: "+err.Error(), 200)
 		p.UpdatedAt = s.now()
@@ -314,11 +336,30 @@ func (s *Store) handleEvent(ev Event) {
 	}
 	s.snap.Store(snap)
 	s.adminToken.Store(&tok)
+	p := s.Persist()
 	p.Status = PersistSynced
-	p.ResourceVersion = ev.RV
+	p.ResourceVersion = ev.RV // opaque 游标
 	p.LastError = ""
 	p.UpdatedAt = s.now()
 	s.setPersist(p)
+}
+
+// sameSecretContent —— echo/重放去重判据：字段内容与当前生效配置一致
+// （URL 经 origin-only 规范化后比较，容忍裸尾斜杠等等价写法；key/admin-token
+// 按原始字节精确比较）。不依赖 resourceVersion（opaque，不得比较）。
+func sameSecretContent(cur *ConfigSnapshot, adminToken string, fields map[string][]byte) bool {
+	if string(fields[SecretKeyUpstreamAPIKey]) != cur.UpstreamAPIKey {
+		return false
+	}
+	if string(fields[SecretKeyAdminToken]) != adminToken {
+		return false
+	}
+	base := string(fields[SecretKeyUpstreamBaseURL])
+	if base == cur.UpstreamOrigin.String() {
+		return true
+	}
+	u, err := ValidateUpstreamOrigin(base)
+	return err == nil && u.String() == cur.UpstreamOrigin.String()
 }
 
 // runWatch：watch 循环——断开退避重连（上限+jitter），410 立即 relist；
@@ -401,23 +442,6 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 		return false
 	case <-t.C:
 		return true
-	}
-}
-
-// rvNewer 比较 resourceVersion（k8s 保证同一对象上数值单调）。
-// 解析失败走保守路径：无法证明更新就不采纳（fail-closed）。
-func rvNewer(a, b string) bool {
-	na, errA := strconv.ParseUint(a, 10, 64)
-	nb, errB := strconv.ParseUint(b, 10, 64)
-	switch {
-	case errA != nil && errB != nil:
-		return a != b && a > b
-	case errA != nil:
-		return false
-	case errB != nil:
-		return true
-	default:
-		return na > nb
 	}
 }
 

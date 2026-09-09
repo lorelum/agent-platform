@@ -80,6 +80,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "404":
+          description: >
+            白名单 fail-closed 的可观察面：未注册的（方法, 路径）组合、尾斜杠、
+            未知路径均返回 404（含对本路径使用未注册方法的情形）。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/models:
     get:
@@ -101,6 +109,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "404":
+          description: 白名单 fail-closed（未注册方法/路径组合一律 404）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /admin/config:
     get:
@@ -117,6 +131,12 @@ paths:
                 $ref: "#/components/schemas/ConfigView"
         "401":
           description: 缺少或错误的 Bearer admin-token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: 白名单 fail-closed（对已知路径使用未注册方法）
           content:
             application/json:
               schema:
@@ -158,6 +178,12 @@ paths:
                 $ref: "#/components/schemas/Error"
         "401":
           description: 缺少或错误的 Bearer admin-token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: 白名单 fail-closed（对已知路径使用未注册方法）
           content:
             application/json:
               schema:
@@ -319,16 +345,22 @@ components:
 
     ConfigUpdate:
       type: object
+      additionalProperties: false
       description: >
-        字段级语义（Issue #66 / ADR 0003 冻结）：
-        字段 absent 或 JSON null = 不修改该字段；显式空字符串 = 400 拒绝；
-        不允许未知字段。仅 upstreamBaseURL 与 apiKey 可更新。
+        字段级语义（Issue #66 / ADR 0003 冻结）：字段 absent 或 JSON null =
+        不修改该字段；显式空字符串 = 400 拒绝；未知字段 = 400 拒绝；
+        顶层请求体必须是 JSON 对象（顶层 null = 400）。仅 upstreamBaseURL 与
+        apiKey 可更新（admin-token 只能集群侧 patch，不经本 API）。
       properties:
         upstreamBaseURL:
-          type: string
+          type:
+            - string
+            - "null"
           description: 新的 origin-only 上游地址；空字符串=400
         apiKey:
-          type: string
+          type:
+            - string
+            - "null"
           description: >
             新的上游 key 明文（只写不回显；GET 永远只返回指纹）；
             空字符串=400。

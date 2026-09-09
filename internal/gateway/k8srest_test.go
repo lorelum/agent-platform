@@ -94,7 +94,7 @@ func (f *fakeAPIServer) handle(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(secret)
-		f.broadcast(watchFrame{Type: "MODIFIED", Object: secret}) // apiserver echo
+		f.broadcastFrame("MODIFIED", secret) // apiserver echo
 
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -120,10 +120,10 @@ func (f *fakeAPIServer) removeWatcherLocked(w http.ResponseWriter) {
 	}
 }
 
-func (f *fakeAPIServer) broadcast(frame watchFrame) {
+func (f *fakeAPIServer) broadcastFrame(typ string, obj any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	b, _ := json.Marshal(frame)
+	b, _ := json.Marshal(map[string]any{"type": typ, "object": obj})
 	b = append(b, '\n')
 	for _, w := range f.watchers {
 		_, _ = w.Write(b)
@@ -142,7 +142,7 @@ func (f *fakeAPIServer) ExternalPatch(fields map[string][]byte) {
 	f.rv++
 	secret := f.secretLocked()
 	f.mu.Unlock()
-	f.broadcast(watchFrame{Type: "MODIFIED", Object: secret})
+	f.broadcastFrame("MODIFIED", secret)
 }
 
 func (f *fakeAPIServer) tokensSeen() []string {
@@ -246,8 +246,8 @@ func TestK8sRESTWatchEventKinds(t *testing.T) {
 	api.mu.Lock()
 	secret := api.secretLocked()
 	api.mu.Unlock()
-	api.broadcast(watchFrame{Type: "BOOKMARK", Object: secret})
-	api.broadcast(watchFrame{Type: "DELETED", Object: secret})
+	api.broadcastFrame("BOOKMARK", secret)
+	api.broadcastFrame("DELETED", secret)
 	for i := 0; i < 2; i++ {
 		select {
 		case ev := <-events:
@@ -282,7 +282,7 @@ func TestK8sRESTWatchUnknownTypeErrors(t *testing.T) {
 	api.mu.Lock()
 	secret := api.secretLocked()
 	api.mu.Unlock()
-	api.broadcast(watchFrame{Type: "WEIRD", Object: secret})
+	api.broadcastFrame("WEIRD", secret)
 
 	select {
 	case err := <-errCh:
@@ -292,6 +292,89 @@ func TestK8sRESTWatchUnknownTypeErrors(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Watch 未因未知类型退出")
 	}
+}
+
+// 回归 PR #67 review S2：apiserver 发送 ERROR 帧后保持连接——Watch 必须主动
+// 结束当前流（410 类立即 relist，其他 ERROR 交由上层退避重连），不能继续读。
+func TestK8sRESTWatchErrorFrameTerminatesWatch(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+	}{
+		{"410 Gone", http.StatusGone},
+		{"500 Internal", http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFakeAPIServer(t, map[string][]byte{
+				SecretKeyUpstreamBaseURL: []byte("http://upstream.example:3000"),
+				SecretKeyUpstreamAPIKey:  []byte("k"),
+				SecretKeyAdminToken:      []byte("a"),
+			})
+			tokenFile := writeToken(t, "t0")
+			src, _ := NewK8sRESTStore(api.srv.URL, "agents", "llm-gateway-secrets", tokenFile, "")
+
+			events := make(chan Event, 4)
+			wctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			errCh := make(chan error, 1)
+			go func() { errCh <- src.Watch(wctx, "1", events) }()
+			eventually(t, "watch 建立", func() bool {
+				api.mu.Lock()
+				defer api.mu.Unlock()
+				return api.watchCalls >= 1
+			})
+			// ERROR 帧后服务端不关连接（watcher handler 仍阻塞在 ctx.Done）
+			api.broadcastFrame("ERROR", map[string]any{"kind": "Status", "code": tc.code, "reason": "TestReason"})
+
+			select {
+			case err := <-errCh:
+				if tc.code == http.StatusGone {
+					if !errors.Is(err, ErrWatchGone) {
+						t.Fatalf("410 ERROR 应返回 ErrWatchGone: %v", err)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), "ERROR") {
+					t.Fatalf("非 410 ERROR 应返回错误: %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("Watch 未因 ERROR 帧退出（继续读了终止后的流）")
+			}
+			cancel()
+		})
+	}
+}
+
+// ERROR 帧 → Watch 终止 → Store 立即/退避 relist 并重建 watch（端到端）。
+func TestK8sRESTStoreRecoversAfterErrorFrame(t *testing.T) {
+	api := newFakeAPIServer(t, map[string][]byte{
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example:3000"),
+		SecretKeyUpstreamAPIKey:  []byte("test-upstream-key-1"),
+		SecretKeyAdminToken:      []byte("test-admin-token-1"),
+	})
+	tokenFile := writeToken(t, "t0")
+	src, _ := NewK8sRESTStore(api.srv.URL, "agents", "llm-gateway-secrets", tokenFile, "")
+	s, err := StartStore(context.Background(), src, StoreOptions{
+		BackoffBase: time.Millisecond, BackoffMax: 3 * time.Millisecond, PatchTimeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	eventually(t, "首次 watch 建立", func() bool {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		return api.watchCalls >= 1
+	})
+
+	api.broadcastFrame("ERROR", map[string]any{"kind": "Status", "code": 410, "reason": "Expired"})
+	// 410 → 立即 relist → 重建 watch
+	eventually(t, "ERROR 帧后重建 watch", func() bool {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		return api.watchCalls >= 2
+	})
+	// 重建后热载仍工作
+	api.ExternalPatch(map[string][]byte{SecretKeyUpstreamAPIKey: []byte("test-upstream-key-2")})
+	eventually(t, "恢复后热载", func() bool { return s.Load().UpstreamAPIKey == "test-upstream-key-2" })
 }
 
 func TestK8sRESTWatch410Gone(t *testing.T) {

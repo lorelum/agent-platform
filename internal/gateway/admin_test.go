@@ -134,6 +134,7 @@ func TestAdminPutConfigFieldSemantics(t *testing.T) {
 		"未知字段":         `{"unknown": "x"}`,
 		"URL 带 path":   `{"upstreamBaseURL": "http://h:3000/v1"}`,
 		"非法 JSON":      `not-json`,
+		"顶层 null（非对象）": `null`,
 	} {
 		code, m := adminDo(t, srv, "PUT", "/admin/config", body, true)
 		want := http.StatusOK

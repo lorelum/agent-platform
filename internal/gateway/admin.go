@@ -183,8 +183,10 @@ func (a *AdminPlane) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var m map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &m); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_argument", "请求体必须是 JSON 对象")
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		// m == nil：顶层 JSON null（Unmarshal 成功但不产生对象）——契约要求请求体
+		// 必须是 JSON 对象，null 不是合法的「无字段更新」（PR #67 review S1）
+		writeError(w, http.StatusBadRequest, "invalid_argument", "请求体必须是 JSON 对象（顶层 null 不接受）")
 		return
 	}
 	for k := range m {
