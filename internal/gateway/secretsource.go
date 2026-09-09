@@ -1,0 +1,251 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"sync"
+	"sync/atomic"
+)
+
+// Secret 自有的三个键（ADR 0003）：由 bootstrap-secrets.sh 在集群侧创建。
+const (
+	SecretKeyUpstreamBaseURL = "upstream-base-url"
+	SecretKeyUpstreamAPIKey  = "upstream-api-key"
+	SecretKeyAdminToken      = "admin-token"
+)
+
+// ErrSecretNotFound —— Get 时 Secret 不存在（启动时 fail-closed 报错；
+// relist 时转译为 DELETED 语义：保留 last-known-good 继续服务）。
+var ErrSecretNotFound = errors.New("secret not found")
+
+// ErrWatchGone —— watch 的 resourceVersion 已过期（HTTP 410），需立即 relist。
+var ErrWatchGone = errors.New("watch resourceVersion gone")
+
+// SecretData 是 Secret 的原始字段字节（未校验；校验与快照构造在 Store controller）。
+type SecretData struct {
+	Fields map[string][]byte
+}
+
+// EventType —— watch 事件五类，显式处理（ADR 0003：未知类型不得静默吞）。
+type EventType string
+
+const (
+	EventAdded    EventType = "ADDED"
+	EventModified EventType = "MODIFIED"
+	EventDeleted  EventType = "DELETED"
+	EventBookmark EventType = "BOOKMARK"
+	EventError    EventType = "ERROR"
+)
+
+// Event 是一次 Secret watch 事件；RV 为 apiserver resourceVersion（LWW 判据）。
+// Reason 只放非敏感信息（键名/错误码），绝不放字段值。
+type Event struct {
+	Type   EventType
+	RV     string
+	Data   SecretData
+	Reason string
+}
+
+// SecretStore 抽象配置来源（Issue #66）：
+//   - Get：单对象读（初始加载与 relist）；
+//   - Watch：从 sinceRV 起向 events 推送事件，阻塞至 ctx 取消或出错返回
+//     （重连退避与 410 relist 由 Store 的 watch 循环负责）；
+//   - Patch：JSON Merge Patch 只写自有字段，返回新 resourceVersion。
+type SecretStore interface {
+	Get(ctx context.Context) (SecretData, string, error)
+	Watch(ctx context.Context, sinceRV string, events chan<- Event) error
+	Patch(ctx context.Context, fields map[string][]byte) (string, error)
+}
+
+// FakeSecretStore 是内存版 SecretStore（单元 A 测试专用，不碰网络）。
+// rv 单调递增模拟 apiserver resourceVersion；watcher 收到 patch 的 echo，
+// ExternalPatch/ExternalDelete/Emit 模拟外部事件。
+type FakeSecretStore struct {
+	mu       sync.Mutex
+	fields   map[string][]byte
+	rv       int
+	deleted  bool
+	watchers map[*fakeWatcher]struct{}
+
+	patchErr error // 一次性故障
+	getErr   error // 一次性故障
+	watchErr error // 一次性故障
+
+	// OnPatchEnter 非空时，每次 Patch 进入时发一个信号（非阻塞）——
+	// 用于测试「PUT 202 已返回而写回仍 pending」的窗口。
+	OnPatchEnter chan struct{}
+	// BlockPatch 非空时，Patch 阻塞直到该 chan 关闭（测试用）。
+	BlockPatch chan struct{}
+
+	watchCalls atomic.Int32
+}
+
+type fakeWatcher struct {
+	ch   chan<- Event
+	done chan struct{}
+}
+
+// NewFakeSecretStore 用初始字段构造（字段在 rv=1 上）。
+func NewFakeSecretStore(fields map[string]string) *FakeSecretStore {
+	f := &FakeSecretStore{fields: map[string][]byte{}, watchers: map[*fakeWatcher]struct{}{}}
+	for k, v := range fields {
+		f.fields[k] = []byte(v)
+	}
+	f.rv = 1
+	return f
+}
+
+// Get implements SecretStore.
+func (f *FakeSecretStore) Get(ctx context.Context) (SecretData, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.getErr != nil {
+		err := f.getErr
+		f.getErr = nil
+		return SecretData{}, "", err
+	}
+	if f.deleted {
+		return SecretData{}, strconv.Itoa(f.rv), ErrSecretNotFound
+	}
+	return SecretData{Fields: copyBytes(f.fields)}, strconv.Itoa(f.rv), nil
+}
+
+// Patch implements SecretStore.
+func (f *FakeSecretStore) Patch(ctx context.Context, fields map[string][]byte) (string, error) {
+	f.mu.Lock()
+	if f.patchErr != nil {
+		err := f.patchErr
+		f.patchErr = nil
+		f.mu.Unlock()
+		return "", err
+	}
+	if f.OnPatchEnter != nil {
+		select {
+		case f.OnPatchEnter <- struct{}{}:
+		default:
+		}
+	}
+	if f.BlockPatch != nil {
+		<-f.BlockPatch
+	}
+	for k, v := range fields {
+		f.fields[k] = append([]byte(nil), v...)
+	}
+	f.rv++
+	rv := strconv.Itoa(f.rv)
+	data := SecretData{Fields: copyBytes(f.fields)}
+	deleted := f.deleted
+	ws := f.snapshotWatchersLocked()
+	f.mu.Unlock()
+	if !deleted {
+		notifyWatchers(ws, Event{Type: EventModified, RV: rv, Data: data})
+	}
+	return rv, nil
+}
+
+// Watch implements SecretStore：注册 watcher 后阻塞至 ctx 取消。
+func (f *FakeSecretStore) Watch(ctx context.Context, sinceRV string, events chan<- Event) error {
+	f.mu.Lock()
+	f.watchCalls.Add(1)
+	if f.watchErr != nil {
+		err := f.watchErr
+		f.watchErr = nil
+		f.mu.Unlock()
+		return err
+	}
+	w := &fakeWatcher{ch: events, done: make(chan struct{})}
+	f.watchers[w] = struct{}{}
+	f.mu.Unlock()
+
+	<-ctx.Done()
+
+	f.mu.Lock()
+	delete(f.watchers, w)
+	f.mu.Unlock()
+	close(w.done)
+	return ctx.Err()
+}
+
+// ExternalPatch 模拟外部 kubectl patch（不经网关，rv 递增并通知 watcher）。
+func (f *FakeSecretStore) ExternalPatch(fields map[string]string) {
+	f.mu.Lock()
+	for k, v := range fields {
+		f.fields[k] = []byte(v)
+	}
+	f.rv++
+	rv := strconv.Itoa(f.rv)
+	data := SecretData{Fields: copyBytes(f.fields)}
+	ws := f.snapshotWatchersLocked()
+	f.mu.Unlock()
+	notifyWatchers(ws, Event{Type: EventModified, RV: rv, Data: data})
+}
+
+// ExternalDelete 模拟 Secret 被删除。
+func (f *FakeSecretStore) ExternalDelete() {
+	f.mu.Lock()
+	f.deleted = true
+	f.rv++
+	rv := strconv.Itoa(f.rv)
+	ws := f.snapshotWatchersLocked()
+	f.mu.Unlock()
+	notifyWatchers(ws, Event{Type: EventDeleted, RV: rv})
+}
+
+// ExternalRestore 恢复 Secret 并应用字段（delete 后恢复场景）。
+func (f *FakeSecretStore) ExternalRestore(fields map[string]string) {
+	f.mu.Lock()
+	f.deleted = false
+	f.mu.Unlock()
+	f.ExternalPatch(fields)
+}
+
+// Emit 注入任意事件（BOOKMARK/ERROR/非法内容等场景）。
+func (f *FakeSecretStore) Emit(ev Event) {
+	f.mu.Lock()
+	ws := f.snapshotWatchersLocked()
+	f.mu.Unlock()
+	notifyWatchers(ws, ev)
+}
+
+// FailNextPatch / FailNextGet / FailNextWatch 注入一次性故障。
+func (f *FakeSecretStore) FailNextPatch(err error) { f.mu.Lock(); f.patchErr = err; f.mu.Unlock() }
+func (f *FakeSecretStore) FailNextGet(err error)   { f.mu.Lock(); f.getErr = err; f.mu.Unlock() }
+func (f *FakeSecretStore) FailNextWatch(err error) { f.mu.Lock(); f.watchErr = err; f.mu.Unlock() }
+
+// WatchCallCount 返回 Watch 建立次数（重连测试）。
+func (f *FakeSecretStore) WatchCallCount() int32 { return f.watchCalls.Load() }
+
+// WatcherCount 返回当前已注册的 watcher 数（测试等待 watch 建立后再注入事件）。
+func (f *FakeSecretStore) WatcherCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.watchers)
+}
+
+func (f *FakeSecretStore) snapshotWatchersLocked() []*fakeWatcher {
+	ws := make([]*fakeWatcher, 0, len(f.watchers))
+	for w := range f.watchers {
+		ws = append(ws, w)
+	}
+	return ws
+}
+
+func notifyWatchers(ws []*fakeWatcher, ev Event) {
+	for _, w := range ws {
+		go func(w *fakeWatcher) {
+			select {
+			case w.ch <- ev:
+			case <-w.done:
+			}
+		}(w)
+	}
+}
+
+func copyBytes(m map[string][]byte) map[string][]byte {
+	out := make(map[string][]byte, len(m))
+	for k, v := range m {
+		out[k] = append([]byte(nil), v...)
+	}
+	return out
+}

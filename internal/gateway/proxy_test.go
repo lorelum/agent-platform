@@ -1,0 +1,444 @@
+package gateway
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// captureRT：记录出站请求。可选：首请求阻塞（在途快照测试）、恒错（重放计数）。
+type captureRT struct {
+	mu         sync.Mutex
+	captured   []*http.Request
+	blockFirst chan struct{}
+	err        error
+}
+
+func (rt *captureRT) RoundTrip(req *http.Request) (*http.Response, error) {
+	rt.mu.Lock()
+	rt.captured = append(rt.captured, req)
+	block := rt.blockFirst != nil && len(rt.captured) == 1
+	rt.mu.Unlock()
+	if block {
+		<-rt.blockFirst
+	}
+	if rt.err != nil {
+		return nil, rt.err
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{},
+		Body:       io.NopCloser(strings.NewReader("ok")),
+		Request:    req,
+	}, nil
+}
+
+func (rt *captureRT) count() int { rt.mu.Lock(); defer rt.mu.Unlock(); return len(rt.captured) }
+
+func (rt *captureRT) at(i int) *http.Request {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.captured[i]
+}
+
+// opaqueReader 隐藏 Len()，迫使 http client 用 chunked 编码（无 Content-Length）。
+type opaqueReader struct{ r io.Reader }
+
+func (o opaqueReader) Read(p []byte) (int, error) { return o.r.Read(p) }
+
+func TestDataPlaneRouteWhitelist(t *testing.T) {
+	rt := &captureRT{}
+	fake := NewFakeSecretStore(testFields())
+	dp := NewDataPlane(startTestStore(t, fake), DataPlaneOptions{Transport: rt, IdleTimeout: 0})
+	srv := httptest.NewServer(dp)
+	defer srv.Close()
+	client := srv.Client()
+
+	for _, tc := range []struct{ method, path string }{
+		{"POST", "/v1/responses"}, {"GET", "/v1/models"},
+	} {
+		req, _ := http.NewRequest(tc.method, srv.URL+tc.path, nil)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", tc.method, tc.path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("%s %s = %d, want 200", tc.method, tc.path, resp.StatusCode)
+		}
+	}
+	for _, tc := range []struct{ method, path string }{
+		{"POST", "/v1/models"},          // 已知路径错误方法 → 404（白名单语义）
+		{"GET", "/v1/responses"},        // 同上
+		{"POST", "/v1/responses/"},      // 尾斜杠 → 404
+		{"DELETE", "/v1/responses"},     // 未注册方法 → 404
+		{"GET", "/health"},              // v2 白名单下无 /health（切换后探针走 :8081/healthz）
+		{"GET", "/"},                    // 兜底 → 404
+		{"GET", "/v1/chat/completions"}, // 未开放端点 → 404
+	} {
+		req, _ := http.NewRequest(tc.method, srv.URL+tc.path, nil)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", tc.method, tc.path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s %s = %d, want 404", tc.method, tc.path, resp.StatusCode)
+		}
+	}
+	if n := rt.count(); n != 2 {
+		t.Fatalf("上游只应被请求白名单的 2 次, got %d", n)
+	}
+}
+
+func TestUpstreamRequestRewrite(t *testing.T) {
+	rt := &captureRT{}
+	fake := NewFakeSecretStore(testFields())
+	dp := NewDataPlane(startTestStore(t, fake), DataPlaneOptions{Transport: rt, IdleTimeout: 0})
+	srv := httptest.NewServer(dp)
+	defer srv.Close()
+
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/responses?a=b&c=d", strings.NewReader("{}"))
+	req.Header.Set("Authorization", "Bearer client-junk-value")
+	req.Header.Set("Proxy-Authorization", "Basic zzz")
+	req.Host = "evil.example"
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	out := rt.at(0)
+	if out.URL.Scheme != "http" || out.URL.Host != "upstream.example:3000" {
+		t.Fatalf("上游 scheme/host: %s://%s", out.URL.Scheme, out.URL.Host)
+	}
+	if out.URL.Path != "/v1/responses" || out.URL.RawQuery != "a=b&c=d" {
+		t.Fatalf("入站 path/query 应原样透传: path=%q query=%q", out.URL.Path, out.URL.RawQuery)
+	}
+	if out.Host != "upstream.example:3000" {
+		t.Fatalf("上游 Host: %q", out.Host)
+	}
+	auths := out.Header.Values("Authorization")
+	if len(auths) != 1 || auths[0] != "Bearer test-upstream-key-1" {
+		t.Fatalf("Authorization 必须只有网关注入的单值: %v", auths)
+	}
+	if _, ok := out.Header["Proxy-Authorization"]; ok {
+		t.Fatal("Proxy-Authorization 不应转发")
+	}
+	if _, ok := out.Header["X-Forwarded-For"]; ok {
+		t.Fatal("不应对齐 nginx 基线外新增 X-Forwarded-For")
+	}
+}
+
+func TestInflightKeepsOldSnapshot(t *testing.T) {
+	gate := make(chan struct{})
+	rt := &captureRT{blockFirst: gate}
+	fake := NewFakeSecretStore(testFields())
+	store := startTestStore(t, fake)
+	dp := NewDataPlane(store, DataPlaneOptions{Transport: rt, IdleTimeout: 0})
+	srv := httptest.NewServer(dp)
+	defer srv.Close()
+
+	type result struct {
+		resp *http.Response
+		err  error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		req, _ := http.NewRequest("POST", srv.URL+"/v1/responses", strings.NewReader("{}"))
+		resp, err := srv.Client().Do(req)
+		resCh <- result{resp, err}
+	}()
+	eventually(t, "请求 A 进入传输层", func() bool { return rt.count() == 1 })
+
+	// 配置切换（URL+key 同时换）
+	newURL := "http://upstream2.example:3000"
+	if _, _, err := store.Apply(context.Background(), &newURL, ptr("test-upstream-key-2")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 请求 B：新配置
+	reqB, _ := http.NewRequest("POST", srv.URL+"/v1/responses", nil)
+	respB, err := srv.Client().Do(reqB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respB.Body.Close()
+	outB := rt.at(1)
+	if outB.URL.Host != "upstream2.example:3000" || outB.Header.Get("Authorization") != "Bearer test-upstream-key-2" {
+		t.Fatalf("新请求应使用新配置: host=%s auth=%q", outB.URL.Host, outB.Header.Get("Authorization"))
+	}
+
+	// 放行 A：旧配置完成
+	close(gate)
+	res := <-resCh
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	res.resp.Body.Close()
+	outA := rt.at(0)
+	if outA.URL.Host != "upstream.example:3000" || outA.Header.Get("Authorization") != "Bearer test-upstream-key-1" {
+		t.Fatalf("在途请求必须持旧快照完成: host=%s auth=%q", outA.URL.Host, outA.Header.Get("Authorization"))
+	}
+	// POST 不可重放（GetBody == nil 是 net/http Transport 重放的必要条件）
+	if outA.GetBody != nil || outB.GetBody != nil {
+		t.Fatal("出站 POST 不得设置 GetBody（避免 Transport 自动重放）")
+	}
+}
+
+func TestNoRetryOnUpstreamFailure(t *testing.T) {
+	rt := &captureRT{err: errors.New("upstream unreachable")}
+	fake := NewFakeSecretStore(testFields())
+	dp := NewDataPlane(startTestStore(t, fake), DataPlaneOptions{Transport: rt, IdleTimeout: 0})
+	srv := httptest.NewServer(dp)
+	defer srv.Close()
+
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/responses", strings.NewReader("{}"))
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("上游失败应 502, got %d", resp.StatusCode)
+	}
+	var e map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&e); err != nil || e["code"] != "upstream_unavailable" {
+		t.Fatalf("错误信封: %v %v", e, err)
+	}
+	if n := rt.count(); n != 1 {
+		t.Fatalf("一次失败只允许一次上游请求（零重放）, got %d", n)
+	}
+	if rt.at(0).GetBody != nil {
+		t.Fatal("出站请求不可重放")
+	}
+}
+
+func TestBodyLimitContentLengthPrecheck(t *testing.T) {
+	rt := &captureRT{}
+	fake := NewFakeSecretStore(testFields())
+	store, err := StartStore(context.Background(), fake, StoreOptions{MaxBodyBytes: 64, PatchTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	dp := NewDataPlane(store, DataPlaneOptions{Transport: rt, IdleTimeout: 0})
+	srv := httptest.NewServer(dp)
+	defer srv.Close()
+
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/responses", strings.NewReader(strings.Repeat("x", 128)))
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("CL 超限应 413, got %d", resp.StatusCode)
+	}
+	var e map[string]string
+	_ = json.NewDecoder(resp.Body).Decode(&e)
+	if e["code"] != "payload_too_large" {
+		t.Fatalf("错误码: %v", e)
+	}
+	if n := rt.count(); n != 0 {
+		t.Fatalf("CL 预检必须在建立上游请求前拒绝, 上游被请求 %d 次", n)
+	}
+}
+
+func TestBodyLimitChunkedFallback(t *testing.T) {
+	var got int64
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := io.Copy(io.Discard, r.Body)
+		atomic.StoreInt64(&got, n)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer up.Close()
+
+	fake := NewFakeSecretStore(map[string]string{
+		SecretKeyUpstreamBaseURL: up.URL,
+		SecretKeyUpstreamAPIKey:  "test-upstream-key-1",
+		SecretKeyAdminToken:      "test-admin-token-1",
+	})
+	store, err := StartStore(context.Background(), fake, StoreOptions{MaxBodyBytes: 64, PatchTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	dp := NewDataPlane(store, DataPlaneOptions{IdleTimeout: 0})
+	srv := httptest.NewServer(dp)
+	defer srv.Close()
+
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/responses", opaqueReader{strings.NewReader(strings.Repeat("x", 128))})
+	resp, err := srv.Client().Do(req)
+	if err == nil {
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Fatal("超限 chunked 请求不应成功")
+		}
+	} // err != nil（连接被截断）也符合预期
+	eventually(t, "上游收到部分 body", func() bool { return atomic.LoadInt64(&got) > 0 })
+	if n := atomic.LoadInt64(&got); n >= 128 {
+		t.Fatalf("上游不应收到完整 body: %d", n)
+	}
+}
+
+func TestSSEFirstChunkFlushedAndNoTotalLimit(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fl := w.(http.Flusher)
+		_, _ = io.WriteString(w, "data: chunk1\n\n")
+		fl.Flush()
+		time.Sleep(400 * time.Millisecond) // 超过任何合理首字节预算
+		_, _ = io.WriteString(w, "data: chunk2\n\n")
+		fl.Flush()
+	}))
+	defer up.Close()
+
+	fake := NewFakeSecretStore(upstreamFields(up.URL))
+	dp := NewDataPlane(startTestStore(t, fake), DataPlaneOptions{HeaderTimeout: 2 * time.Second, IdleTimeout: 0})
+	srv := httptest.NewServer(dp)
+	defer srv.Close()
+
+	start := time.Now()
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/responses", nil)
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	br := bufio.NewReader(resp.Body)
+	line, err := br.ReadString('\n')
+	if err != nil || !strings.Contains(line, "chunk1") {
+		t.Fatalf("首块: %q err=%v", line, err)
+	}
+	if d := time.Since(start); d >= 350*time.Millisecond {
+		t.Fatalf("SSE 首块未及时下发（proxy_buffering off 语义）: %v", d)
+	}
+	rest, err := io.ReadAll(br)
+	if err != nil || !strings.Contains(string(rest), "chunk2") {
+		t.Fatalf("流式响应无总时长上限，第二块应完整到达: %q err=%v", rest, err)
+	}
+}
+
+func TestIdleWatchdogCutsStalledStream(t *testing.T) {
+	released := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fl := w.(http.Flusher)
+		_, _ = io.WriteString(w, "data: chunk1\n\n")
+		fl.Flush()
+		select { // 停滞：既不结束也不发字节
+		case <-released:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = io.WriteString(w, "data: chunk2\n\n")
+	}))
+	defer up.Close()
+	defer close(released)
+
+	fake := NewFakeSecretStore(upstreamFields(up.URL))
+	dp := NewDataPlane(startTestStore(t, fake), DataPlaneOptions{IdleTimeout: 100 * time.Millisecond, HeaderTimeout: 2 * time.Second})
+	srv := httptest.NewServer(dp)
+	defer srv.Close()
+
+	start := time.Now()
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/responses", nil)
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	br := bufio.NewReader(resp.Body)
+	if line, err := br.ReadString('\n'); err != nil || !strings.Contains(line, "chunk1") {
+		t.Fatalf("第一块应正常: %q err=%v", line, err)
+	}
+	if _, err := br.ReadString('\n'); err != nil { // chunk1 的空行（SSE 帧尾）
+		t.Fatalf("帧尾空行应可读: %v", err)
+	}
+	if _, err := br.ReadString('\n'); err == nil {
+		t.Fatal("停滞流应被 idle watchdog 截断")
+	}
+	if d := time.Since(start); d > 1500*time.Millisecond {
+		t.Fatalf("截断应远早于上游停滞时长: %v", d)
+	}
+}
+
+func TestResponseHeaderTimeout(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(400 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer up.Close()
+
+	fake := NewFakeSecretStore(upstreamFields(up.URL))
+	dp := NewDataPlane(startTestStore(t, fake), DataPlaneOptions{HeaderTimeout: 100 * time.Millisecond})
+	srv := httptest.NewServer(dp)
+	defer srv.Close()
+
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/responses", nil)
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusGatewayTimeout {
+		t.Fatalf("响应头超时应 504, got %d", resp.StatusCode)
+	}
+	var e map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&e); err != nil || e["code"] != "upstream_timeout" {
+		t.Fatalf("错误信封: %v %v", e, err)
+	}
+}
+
+func TestClientDisconnectCancelsUpstream(t *testing.T) {
+	upCanceled := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+			close(upCanceled)
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer up.Close()
+
+	fake := NewFakeSecretStore(upstreamFields(up.URL))
+	dp := NewDataPlane(startTestStore(t, fake), DataPlaneOptions{IdleTimeout: 0})
+	srv := httptest.NewServer(dp)
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, "POST", srv.URL+"/v1/responses", nil)
+	go func() {
+		resp, err := srv.Client().Do(req)
+		if err == nil {
+			resp.Body.Close()
+		}
+	}()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	select {
+	case <-upCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("客户端断开应取消上游请求")
+	}
+}
+
+func upstreamFields(origin string) map[string]string {
+	return map[string]string{
+		SecretKeyUpstreamBaseURL: origin,
+		SecretKeyUpstreamAPIKey:  "test-upstream-key-1",
+		SecretKeyAdminToken:      "test-admin-token-1",
+	}
+}
