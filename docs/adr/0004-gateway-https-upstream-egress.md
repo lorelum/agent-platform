@@ -79,6 +79,7 @@ ADR 0003 承诺：上游配置（baseURL/apiKey）经 Secret watch 热载，"换
 ### 迁移 / 运营影响
 
 - 现网 baseURL 为 `http://<node>:3000`，节点 IP 经 Downward API 注入（hostIP = InternalIP）后天然符合新矩阵——**零迁移**（apply 后需确认 Pod 已读到 GATEWAY_LEGACY_NODE_IP，否则 bootstrap 默认值会被启动校验拒绝）
+- static 本地冒烟源（`GATEWAY_SECRET_SOURCE=static`，显式选择）自动使用 Permissive 矩阵——localhost/httptest 随机端口上游是它的常态；k8s 源恒为生产矩阵，不存在把生产模式切到 Permissive 的 env
 - 生产变更顺序强制：先 apply NP → 实测 443 可达 → 再 patch Secret（反向顺序会人为制造 504 窗口）
 - `except` 语义依赖 CNI 实现（k3s/kube-router），上线时必须以探测用例实测（外部 443 通 + 私网 443 拒），不能只按 YAML 静态判断
 - 回滚 = 删除 443 规则（NP 回三规则姿态）+ patch baseURL 回 :3000

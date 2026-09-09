@@ -197,6 +197,11 @@ func loadConfig() (runtimeConfig, error) {
 			return c, fmt.Errorf("static 源需要 %s/%s/%s 全部设置（仅本地开发冒烟）",
 				envStaticBaseURL, envStaticAPIKey, envStaticAdminTok)
 		}
+		// static 是显式选择的本地冒烟源：上游通常是 localhost/httptest 随机
+		// 端口，在生产矩阵（环回拒绝 + 端口白名单）下必然 fail-closed——
+		// 仅对本分支放宽矩阵（评审 R3 F1）。k8s 分支恒为生产矩阵，
+		// 不存在把生产模式切到 Permissive 的 env。
+		c.matrix.Permissive = true
 		c.source = &staticSecretStore{fields: map[string][]byte{
 			gateway.SecretKeyUpstreamBaseURL: []byte(baseURL),
 			gateway.SecretKeyUpstreamAPIKey:  []byte(apiKey),
