@@ -6,10 +6,9 @@
 #   ② 每个 worker 双实例 supervisord program 全 RUNNING（codex-app-server + paseo-daemon）
 #   ③ ws 4500：worker 自监听 + Service DNS 从 cloudflared 可达
 #   ④ PVC 全部 Bound
-#   ⑤ G1（#22 PR③）：网关 /health + worker→gateway 全代理路径 +
-#      env/config 零密钥判据（排除清单：codex-ws-token）
-#   ⑤b llm-gateway-v2（并行验证期对象，ADR 0003；已部署才检查）：
-#      /healthz、admin 无凭据 401、worker→gateway-v2 数据面、白名单 404、RBAC 最小权限
+#   ⑤ G1（#22 PR③）+ Go 网关 v2 断言（ADR 0003；v2 已接管稳定名 gateway:8080）：
+#      /healthz、admin 无凭据 401、worker→gateway 全代理路径、白名单 404、
+#      RBAC 最小权限、env/config 零密钥判据（排除清单：codex-ws-token）
 #   ⑥ 人工项提示（手机配对 / 会话收发）
 # 退出码: 0=全绿；1=存在硬失败
 # ============================================================
@@ -65,13 +64,25 @@ else
 fi
 "${KUBECTL}" -n "${NS}" get pvc
 
-echo "== ⑤ G1：网关连通 + 密钥不可见（#22 PR③）=="
-# 网关自检（nginx:alpine 无 curl，用 busybox wget）
-if "${KUBECTL}" -n "${NS}" exec deploy/llm-gateway -- \
-    wget -q -O /dev/null -T 5 http://127.0.0.1:8080/health 2>/dev/null; then
-  ok "llm-gateway /health 200"
+echo "== ⑤ G1：网关连通 + 密钥不可见（#22 PR③；Go 网关 v2 接管 gateway:8080）=="
+# 网关自检：v2 进程级 /healthz（distroless 无 shell——经 apiserver service
+# proxy，源 = 节点 IP，ingress NP 已放行；管理监听，无 Bearer）
+if "${KUBECTL}" -n "${NS}" get --raw \
+    "/api/v1/namespaces/${NS}/services/gateway-admin-v2:8081/proxy/healthz" >/dev/null 2>&1; then
+  ok "gateway /healthz 200（进程级就绪）"
 else
-  bad "llm-gateway /health 不可达"
+  bad "gateway /healthz 不可达"
+fi
+# 管理面鉴权：无 token 的 /admin/config 必须 401。后端 401 经 apiserver
+# proxy 被翻译成 kubectl 报错文本（无字面 401）："You must be logged in to
+# the server (the server has asked for the client to provide credentials)"
+# （2026-09-09 live 校准：原 grep '401' 落空造成假 FAIL）
+admin_resp="$("${KUBECTL}" -n "${NS}" get --raw \
+  "/api/v1/namespaces/${NS}/services/gateway-admin-v2:8081/proxy/admin/config" 2>&1 || true)"
+if echo "${admin_resp}" | grep -qiE '401|unauthorized|credentials'; then
+  ok "gateway /admin/config 无凭据 → 401"
+else
+  bad "gateway /admin/config 无凭据未拒绝（鉴权失效？）: ${admin_resp}"
 fi
 for d in $("${KUBECTL}" -n "${NS}" get deploy -l app=codex-worker -o jsonpath='{.items[*].metadata.name}'); do
   # 全代理路径（Bearer 注入 + egress NP + 上游认证一并覆盖）
@@ -81,6 +92,14 @@ for d in $("${KUBECTL}" -n "${NS}" get deploy -l app=codex-worker -o jsonpath='{
     2*|3*|401|403|404) ok "${d}: gateway /v1/models → ${code}（网关可达）" ;;
     *) bad "${d}: gateway /v1/models → ${code}（5xx/超时 = 代理路径断）" ;;
   esac
+  # 白名单语义：数据面无 /health（旧 nginx 端点已退役），应 404 而非 200
+  whcode="$("${KUBECTL}" -n "${NS}" exec "deploy/${d}" -- \
+    curl -s -m 10 -o /dev/null -w '%{http_code}' http://gateway:8080/health 2>/dev/null || echo 000)"
+  if [ "${whcode}" = "404" ]; then
+    ok "${d}: gateway /health → 404（白名单 fail-closed）"
+  else
+    bad "${d}: gateway /health → ${whcode}（期望 404）"
+  fi
   # env 零密钥（G1 硬判据；排除清单：codex-ws-token=集群 capability，非上游密钥）
   if "${KUBECTL}" -n "${NS}" exec "deploy/${d}" -- \
       sh -c 'env | grep -qE "^(OPENAI_API_KEY|.*API_KEY.*)="' 2>/dev/null; then
@@ -111,56 +130,13 @@ for d in $("${KUBECTL}" -n "${NS}" get deploy -l app=codex-worker -o jsonpath='{
   fi
 done
 
-# ---- ⑤b llm-gateway-v2（Go 网关并行验证期对象，ADR 0003 / Issue #66；未部署则跳过）----
-# distroless 无 shell：pod 内不自检，健康检查走 apiserver service proxy；
-# 数据面路径从 worker 发起（与生产流量同路径：ingress NP 白名单 + Bearer 注入）。
-if "${KUBECTL}" -n "${NS}" get deploy llm-gateway-v2 >/dev/null 2>&1; then
-  echo "== ⑤b llm-gateway-v2（已部署，验证中）=="
-  # 探针路径（:8081 /healthz，无 Bearer；经 apiserver proxy，源=节点 IP）
-  if "${KUBECTL}" -n "${NS}" get --raw \
-      "/api/v1/namespaces/${NS}/services/gateway-admin-v2:8081/proxy/healthz" >/dev/null 2>&1; then
-    ok "llm-gateway-v2 /healthz 200（进程级就绪）"
-  else
-    bad "llm-gateway-v2 /healthz 不可达"
-  fi
-  # 管理面鉴权：无 token 的 /admin/config 必须 401。后端 401 经 apiserver
-  # proxy 被翻译成 kubectl 报错文本（无字面 401）："You must be logged in to
-  # the server (the server has asked for the client to provide credentials)"
-  # （2026-09-09 live 校准：原 grep '401' 落空造成假 FAIL）
-  admin_resp="$("${KUBECTL}" -n "${NS}" get --raw \
-    "/api/v1/namespaces/${NS}/services/gateway-admin-v2:8081/proxy/admin/config" 2>&1 || true)"
-  if echo "${admin_resp}" | grep -qiE '401|unauthorized|credentials'; then
-    ok "llm-gateway-v2 /admin/config 无凭据 → 401"
-  else
-    bad "llm-gateway-v2 /admin/config 无凭据未拒绝（鉴权失效？）: ${admin_resp}"
-  fi
-  # 数据面：worker → gateway-v2 /v1/models（同 G1 判据：2xx/3xx/401/403/404 = 链路通）
-  for d in $("${KUBECTL}" -n "${NS}" get deploy -l app=codex-worker -o jsonpath='{.items[*].metadata.name}'); do
-    code="$("${KUBECTL}" -n "${NS}" exec "deploy/${d}" -- \
-      curl -s -m 10 -o /dev/null -w '%{http_code}' http://gateway-v2:8080/v1/models 2>/dev/null || echo 000)"
-    case "${code}" in
-      2*|3*|401|403|404) ok "${d}: gateway-v2 /v1/models → ${code}" ;;
-      *) bad "${d}: gateway-v2 /v1/models → ${code}（代理路径断）" ;;
-    esac
-    # 白名单语义：v2 数据面无 /health（旧 nginx 端点），应 404 而非 200
-    whcode="$("${KUBECTL}" -n "${NS}" exec "deploy/${d}" -- \
-      curl -s -m 10 -o /dev/null -w '%{http_code}' http://gateway-v2:8080/health 2>/dev/null || echo 000)"
-    if [ "${whcode}" = "404" ]; then
-      ok "${d}: gateway-v2 /health → 404（白名单 fail-closed）"
-    else
-      bad "${d}: gateway-v2 /health → ${whcode}（期望 404）"
-    fi
-  done
-  # RBAC 最小权限展示（人工核对：get/watch/patch 单对象）
-  verbs="$("${KUBECTL}" -n "${NS}" get role llm-gateway-v2-secret \
-    -o jsonpath='{.rules[0].verbs[*]}' 2>/dev/null || true)"
-  if [ "${verbs}" = "get watch patch" ]; then
-    ok "RBAC verbs = get watch patch（无 list/update/create/delete）"
-  else
-    bad "RBAC verbs 异常: ${verbs:-未读取到}"
-  fi
+# RBAC 最小权限（人工核对：get/watch/patch 单对象，无 list/update/create/delete）
+verbs="$("${KUBECTL}" -n "${NS}" get role llm-gateway-v2-secret \
+  -o jsonpath='{.rules[0].verbs[*]}' 2>/dev/null || true)"
+if [ "${verbs}" = "get watch patch" ]; then
+  ok "RBAC verbs = get watch patch（无 list/update/create/delete）"
 else
-  echo "== ⑤b llm-gateway-v2 未部署（并行验证期可选；apply.sh gateway-v2 启用）=="
+  bad "RBAC verbs 异常: ${verbs:-未读取到}"
 fi
 
 echo "== ⑥ 人工项（无法脚本化）=="

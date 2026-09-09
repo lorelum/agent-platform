@@ -17,12 +17,8 @@ echo ">> 构建 codex-worker..."
 docker build -f "${BASELINE}/Dockerfile.codex-worker" \
   -t "${REGISTRY}/codex-worker:${TAG}" "${BASELINE}"
 
-echo ">> 构建 llm-gateway..."
-docker build -f "${BASELINE}/Dockerfile.llm-gateway" \
-  -t "${REGISTRY}/llm-gateway:${TAG}" "${BASELINE}"
-
 echo ">> push..."
 docker push "${REGISTRY}/codex-worker:${TAG}"
-docker push "${REGISTRY}/llm-gateway:${TAG}"
 
-echo ">> 完成: ${REGISTRY}/{codex-worker,llm-gateway}:${TAG}"
+echo ">> 完成: ${REGISTRY}/codex-worker:${TAG}"
+echo ">> 注：llm-gateway（nginx 版）已退役；llm-gateway-v2 为 Go 源码构建，正式流走 CI"
