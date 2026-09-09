@@ -10,10 +10,11 @@ AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi
 ## 布局
 
 - `cmd/control-plane` — Go 编排面入口（HTTP + TS runtime 子进程管理）
-- `internal/` — Go 编排面模块：config / http / storage(SQLite) / runtime(TS 子进程) / session / taskqueue / lifecycle(接口) / k8s(接口)
+- `cmd/llm-gateway` — Go LLM 网关入口（数据面 :8080 代理 + 管理面 :8081，ADR 0003）
+- `internal/` — Go 编排面模块：config / http / storage(SQLite) / runtime(TS 子进程) / session / taskqueue / lifecycle(接口) / k8s(接口) / gateway(网关 v2：代理内核/配置快照/Secret watch，stdlib-only)
 - `agent-runtime/` — TS 会话面（node）：codex app-server 会话 + IPC 边界（独立 npm 包）
 - `ipc/` — IPC 契约（Go↔TS NDJSON JSON-RPC，`ipc.schema.json` 唯一源）
-- `openapi/` — HTTP 契约唯一事实源（`openapi.yaml`）
+- `openapi/` — HTTP 契约目录：`openapi.yaml`（control-plane，gen:api 源）+ `gateway.yaml`（llm-gateway 管理 API，不走 gen:api，由 internal/gateway 测试核对）
 - `deploy/baseline/` — 已验证可复现基线（密钥集群侧 bootstrap/版本全 pin；控制面接管 worker 供给后退役）
 - `deploy/platform/` — 平台自身镜像与部署（control-plane Dockerfile）
 - `docs/adr/` — 架构决策记录（Nygard 格式）
@@ -23,7 +24,7 @@ AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi
 - Go 测试：`go test ./...`；构建：`go build ./cmd/...`；vet：`go vet ./...`
 - 编排面冒烟：`go run ./cmd/control-plane`（env: CONTROL_PLANE_DB / CONTROL_PLANE_TOKEN / CONTROL_PLANE_LOG_LEVEL）
 - TS 会话面：`cd agent-runtime && npm run typecheck` / `npm run build`（dist 产物不入库）
-- 契约：`openapi/openapi.yaml`（HTTP）、`ipc/ipc.schema.json`（IPC）——改动需两侧同步
+- 契约：`openapi/openapi.yaml`（control-plane HTTP）、`openapi/gateway.yaml`（网关管理 API，无生成物）、`ipc/ipc.schema.json`（IPC）——改动需两侧同步
 
 ## 代码规则（Go）
 

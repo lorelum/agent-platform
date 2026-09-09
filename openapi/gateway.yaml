@@ -1,0 +1,365 @@
+# ============================================================
+# AgentPlatform LLM Gateway API —— llm-gateway v2 契约真源
+# （ADR 0003 / Issue #66）
+#
+# 边界：本文件只覆盖 llm-gateway；control-plane API 在
+# openapi/openapi.yaml。两者独立演进，互不生成对方代码：
+# 本文件不经 gen:api 生成 TS 类型（contract-gen 只针对 openapi.yaml），
+# 一致性由 internal/gateway 的测试逐字段核对（Issue #66 验收标准）。
+#
+# 两个监听面（同一 Pod，不同 Service）：
+#   数据面 :8080 —— 网络可达性靠 ingress NetworkPolicy，无逐请求认证
+#              （per-worker token 为已接受风险，见 ADR 0003）；
+#   管理面 :8081 —— 除 /healthz 外全部要求 Bearer admin-token
+#              （与上游 API key 分离；常量时间比较）。
+#
+# 数据面白名单语义：仅 (POST /v1/responses) 与 (GET /v1/models) 精确匹配；
+# 其余路径、方法、尾斜杠组合一律 404（fail-closed 的白名单选择，
+# 与 control-plane API 对已知路径错误方法返回 405 的约定有意不同）。
+# ============================================================
+openapi: 3.1.0
+info:
+  title: AgentPlatform LLM Gateway API
+  version: 0.1.0
+  description: |
+    llm-gateway v2 的 HTTP 契约：数据面代理白名单 + 管理面配置/健康 API。
+
+    数据面代理语义（由网关实现并测试锁定，详见 ADR 0003）：
+    - upstream-base-url 为 origin-only（禁 path/query/fragment/userinfo），
+      入站 path 与 query 原样透传，不做 base path 拼接或 /v1 补全；
+    - 入站 Authorization / Proxy-Authorization 被丢弃，上游 Bearer 由网关注入；
+    - SSE 逐块转发：ResponseHeaderTimeout 60s，响应无总时长上限，
+      默认 300s 无字节空闲超时（非总时长限制）；
+    - POST /v1/responses 零重试（连接失败/超时/错误均不自动重发）；
+    - 请求体上限默认 32 MiB：Content-Length 超限在建立上游请求前返回 413，
+      未知长度由 MaxBytesReader 兜底截断。
+
+    管理面写回语义：PUT 生效于内存快照（原子替换，在途请求持旧快照完成），
+    随后异步写回 Secret；生效顺序以 Secret 成功写入顺序（resourceVersion）为准。
+servers:
+  - name: data-plane
+    url: http://gateway:8080
+    description: 数据面（集群内 Service 短名；切换稳定服务后名称不变）
+  - name: admin-plane
+    url: http://gateway-admin:8081
+    description: 管理面（独立 ClusterIP Service，仅控制面/运维命名空间可达）
+
+paths:
+  /v1/responses:
+    post:
+      operationId: proxyResponses
+      summary: 代理 POST /v1/responses（codex wire_api=responses）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: 请求体原样透传上游；上限默认 32 MiB
+      responses:
+        "200":
+          description: >
+            上游响应原样透传（通常为 SSE 流）。无总时长上限；
+            ResponseHeaderTimeout 60s；默认 300s 无字节空闲超时后截断。
+        "413":
+          description: 请求体超过上限（Content-Length 预检在连上游前拒绝）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: 上游不可达或响应异常（错误体经脱敏，不含 key/URL）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "504":
+          description: 等待上游响应头超时（60s，可配置）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/models:
+    get:
+      operationId: proxyModels
+      summary: 代理 GET /v1/models
+      security: []
+      responses:
+        "200":
+          description: 上游响应原样透传（JSON）
+        "502":
+          description: 上游不可达或响应异常（脱敏）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "504":
+          description: 等待上游响应头超时
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /admin/config:
+    get:
+      operationId: getAdminConfig
+      summary: 读取当前生效配置（非敏感视图）
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: 当前配置视图（key 只返回指纹，永不回显明文）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigView"
+        "401":
+          description: 缺少或错误的 Bearer admin-token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    put:
+      operationId: putAdminConfig
+      summary: 更新配置（内存原子替换 + 异步写回 Secret）
+      security:
+        - AdminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfigUpdate"
+      responses:
+        "200":
+          description: >
+            与当前配置完全相同（幂等）：generation 不变，不触发 Secret patch。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigView"
+        "202":
+          description: >
+            有效变更已接受：内存快照已原子替换（generation+1），Secret 写回
+            进行中（persistence=pending），响应体反映受理后状态。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigView"
+        "400":
+          description: >
+            字段值非法：显式空字符串、非字符串类型、未知字段、
+            upstreamBaseURL 非 origin-only 等。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: 缺少或错误的 Bearer admin-token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /admin/health:
+    get:
+      operationId: getAdminHealth
+      summary: 上游健康（缓存结果，低成本）
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: 缓存的健康结果（TTL 30s；配置 generation 变化立即失效）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthView"
+        "401":
+          description: 缺少或错误的 Bearer admin-token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: 上游不可用（响应体脱敏：不含 key、完整 URL、上游错误 body）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthView"
+
+  /admin/probe:
+    post:
+      operationId: postAdminProbe
+      summary: 强制发起一次上游探测（忽略缓存）
+      description: >
+        使用当前配置快照对上游 GET /v1/models 发起一次真实探测（独立短超时，
+        默认 8s）；结果回填 /admin/health 缓存；不影响数据面请求。
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: 探测成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthView"
+        "401":
+          description: 缺少或错误的 Bearer admin-token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: 探测失败（脱敏）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthView"
+
+  /healthz:
+    get:
+      operationId: getHealthz
+      summary: 进程级健康（Kubernetes readiness/liveness 专用）
+      description: >
+        挂在管理监听 :8081，不要求 Bearer。只判断「进程活着 + 曾加载过合法
+        配置」，不耦合上游健康（避免上游抖动导致网关被摘除）。
+      security: []
+      responses:
+        "200":
+          description: 进程就绪
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthzView"
+        "503":
+          description: 无合法配置（启动 fail-closed 后正常运行期不应出现）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthzView"
+
+components:
+  securitySchemes:
+    AdminBearer:
+      type: http
+      scheme: bearer
+      description: >
+        集群 Secret llm-gateway-secrets 的 admin-token（与上游 API key 分离，
+        不可经 PUT /admin/config 修改；轮换走集群侧 Secret patch，经 watch 生效）。
+
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: 机器可读错误码
+          examples: [unauthorized, invalid_argument, payload_too_large, upstream_unavailable, upstream_timeout]
+        message:
+          type: string
+          description: 人可读错误说明（脱敏：不含 key/token/完整上游 URL）
+
+    ApiKeyView:
+      type: object
+      required: [configured, fingerprint]
+      properties:
+        configured:
+          type: boolean
+          description: 是否已配置上游 key
+        fingerprint:
+          type:
+            - string
+            - "null"
+          description: 'key 指纹：原始字节 SHA-256 hex 前 8 位 + "…" + 后 4 位'
+          pattern: '^sha256:[0-9a-f]{8}…[0-9a-f]{4}$'
+
+    Persistence:
+      type: object
+      required: [status, resourceVersion, lastError]
+      properties:
+        status:
+          type: string
+          enum: [synced, pending, failed]
+          description: >
+            synced=内存与 Secret 一致；pending=PUT 已受理、写回进行中；
+            failed=写回失败或 Secret 不可读/内容非法（此时数据面持
+            last-known-good 继续服务，ADR 0003）。
+        resourceVersion:
+          type:
+            - string
+            - "null"
+          description: 当前生效配置对应的 Secret resourceVersion
+        lastError:
+          type:
+            - string
+            - "null"
+          description: 最近一次持久化/加载失败的非敏感摘要（不含任何值）
+
+    ConfigView:
+      type: object
+      required: [upstreamBaseURL, apiKey, generation, loadedAt, persistence]
+      properties:
+        upstreamBaseURL:
+          type: string
+          description: origin-only 上游地址（scheme+host[:port]）
+        apiKey:
+          $ref: "#/components/schemas/ApiKeyView"
+        generation:
+          type: integer
+          minimum: 1
+          description: 配置代数（每次生效变更 +1；幂等 PUT 不变）
+        loadedAt:
+          type: string
+          format: date-time
+        persistence:
+          $ref: "#/components/schemas/Persistence"
+
+    ConfigUpdate:
+      type: object
+      description: >
+        字段级语义（Issue #66 / ADR 0003 冻结）：
+        字段 absent 或 JSON null = 不修改该字段；显式空字符串 = 400 拒绝；
+        不允许未知字段。仅 upstreamBaseURL 与 apiKey 可更新。
+      properties:
+        upstreamBaseURL:
+          type: string
+          description: 新的 origin-only 上游地址；空字符串=400
+        apiKey:
+          type: string
+          description: >
+            新的上游 key 明文（只写不回显；GET 永远只返回指纹）；
+            空字符串=400。
+
+    HealthView:
+      type: object
+      required: [status, checkedAt, cached, configGeneration]
+      properties:
+        status:
+          type: string
+          enum: [ok, upstream-error]
+        checkedAt:
+          type: string
+          format: date-time
+          description: 本次探测完成时间
+        cached:
+          type: boolean
+          description: true=来自缓存；/admin/probe 强制探测时恒为 false
+        configGeneration:
+          type: integer
+          description: 产生该健康结果的配置代数
+        detail:
+          type:
+            - string
+            - "null"
+          description: 脱敏摘要（如"上游返回 502"；不含 key/完整 URL）
+
+    HealthzView:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, unavailable]
