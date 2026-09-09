@@ -52,10 +52,13 @@ apply_without_secrets() {
     --from-file=config.toml="${BASELINE}/config/codex-config.toml" \
     --dry-run=client -o yaml | "${KUBECTL}" apply -f -
 
-  local f deploy rendered base sw node_ip ip i
-  # 网关：兼容新旧 tag 形态（v2 接管前 = llm-gateway.yaml/nginx；之后 =
-  # llm-gateway-v2.yaml）。回滚同切换纪律（PR #70 review F1）：工作负载先
-  # Ready，再切稳定 Service selector，最后确认 endpoint 恢复。
+  local f deploy rendered base sw node_ip orig_selector now_sel ip i
+  # 网关：兼容三种 tag 形态（v2 接管前 = 仅 llm-gateway.yaml/nginx；验证期
+  # tag 两者并存——旧 v2 manifest 的数据面 Service 名是 gateway-v2，拆分器
+  # 归入 base 且 switch 为空，apply 前按 kind 判空跳过；切换后 = 仅 v2）。
+  # 回滚同切换纪律（PR #70 review F1/F2）：工作负载先 Ready，再切稳定
+  # Service selector；endpoint 校验失败时按切换前记录的原 selector 核实
+  # 回弹并 return 1（由调用方切回原分支后报错退出，不静默"成功"）。
   # 回滚到旧 tag 时 v2 对象残留无害（旁路不接流量，可手动 delete 清理）
   for f in llm-gateway llm-gateway-v2; do
     [ -f "${MANIFESTS}/${f}.yaml" ] || continue
@@ -70,13 +73,35 @@ apply_without_secrets() {
     split_gateway_manifest "${rendered}" "${base}" "${sw}"
     "${KUBECTL}" -n "${NS}" apply -f "${base}"
     "${KUBECTL}" -n "${NS}" rollout status "deployment/${deploy}" --timeout=300s
-    "${KUBECTL}" -n "${NS}" apply -f "${sw}"
-    for i in 1 2 3 4 5; do
-      ip="$("${KUBECTL}" -n "${NS}" get endpoints gateway \
-        -o jsonpath='{.subsets[*].addresses[*].ip}' 2>/dev/null || true)"
-      [ -n "${ip}" ] && break
-      sleep 2
-    done
+    if grep -q '^kind:' "${sw}"; then
+      # 切换前记录当前 selector：回弹按实际旧目标恢复（不硬编码）
+      orig_selector="$("${KUBECTL}" -n "${NS}" get svc gateway \
+        -o jsonpath='{.spec.selector.app}' 2>/dev/null || true)"
+      "${KUBECTL}" -n "${NS}" apply -f "${sw}"
+      ip=""
+      for i in 1 2 3 4 5; do
+        ip="$("${KUBECTL}" -n "${NS}" get endpoints gateway \
+          -o jsonpath='{.subsets[*].addresses[*].ip}' 2>/dev/null || true)"
+        [ -n "${ip}" ] && break
+        sleep 2
+      done
+      if [ -z "${ip}" ]; then
+        now_sel="$("${KUBECTL}" -n "${NS}" get svc gateway \
+          -o jsonpath='{.spec.selector.app}' 2>/dev/null || true)"
+        if [ -n "${orig_selector}" ] && [ "${now_sel}" != "${orig_selector}" ]; then
+          if "${KUBECTL}" -n "${NS}" patch svc gateway \
+              -p "{\"spec\":{\"selector\":{\"app\":\"${orig_selector}\"}}}" >/dev/null 2>&1 \
+             && [ "$("${KUBECTL}" -n "${NS}" get svc gateway -o jsonpath='{.spec.selector.app}' 2>/dev/null)" = "${orig_selector}" ]; then
+            echo ">> gateway 回滚后无 endpoint：selector 已核实弹回 app=${orig_selector}；排查后重试" >&2
+          else
+            echo ">> [CRITICAL] gateway 回滚后无 endpoint 且 selector 回弹失败/未核实——稳定入口无可用 endpoint，立即人工处置：kubectl -n ${NS} get svc,endpoints gateway" >&2
+          fi
+        else
+          echo ">> [CRITICAL] gateway 回滚后无 endpoint（无先序 selector 可回弹）——立即人工处置：kubectl -n ${NS} get svc,endpoints gateway" >&2
+        fi
+        return 1
+      fi
+    fi
     rm -f "${rendered}" "${base}" "${sw}"
   done
 
@@ -110,8 +135,18 @@ case "${MODE}" in
     BRANCH="$(git -C "${BASELINE}/../.." rev-parse --abbrev-ref HEAD)"
     git -C "${BASELINE}/../.." fetch --tags --quiet
     git -C "${BASELINE}/../.." checkout --quiet "${TAG}"
-    apply_without_secrets
+    # 无论回滚成败都先切回原分支（review F1：apply 中途失败不得把工作树
+    # 遗留在旧 tag 上），再按结果报告/退出
+    if apply_without_secrets; then
+      rc=0
+    else
+      rc=1
+    fi
     git -C "${BASELINE}/../.." checkout --quiet "${BRANCH}"
+    if [ "${rc}" -ne 0 ]; then
+      echo ">> 回滚未完成（见上方 CRITICAL/错误输出）；已切回原分支 ${BRANCH}，需人工处置" >&2
+      exit 1
+    fi
     echo ">> 已按 ${TAG} 重apply（secrets-exclude：未触碰 live Secret）"
     echo ">> 注意：回滚到出库前的 tag（≤v1.1）后，若需要密钥操作，"
     echo ">>       用 bootstrap-secrets.sh / kubectl patch（旧密文 key 可能已作废）"

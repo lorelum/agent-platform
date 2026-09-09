@@ -81,7 +81,7 @@ apply_gateway() {
   #   阶段 3  switch：稳定 Service selector 原子切到 v2（副本已 Ready，endpoints 即刻附着）
   #   阶段 4  endpoints 校验：空则 selector 自动弹回 nginx 并报错（nginx 未动，继续服务）
   #   阶段 5  幂等退役 nginx 对象（svc gateway 不删——同名接管对象）
-  local rendered base sw node_ip
+  local rendered base sw node_ip orig_selector now_sel
   node_ip="$("${KUBECTL}" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
   if [ -z "${node_ip}" ]; then
     echo "无法解析节点 InternalIP（llm-gateway-v2 的 NetworkPolicy 渲染需要它）" >&2
@@ -94,12 +94,27 @@ apply_gateway() {
 
   "${KUBECTL}" -n "${NS}" apply -f "${base}"
   "${KUBECTL}" -n "${NS}" rollout status deployment/llm-gateway-v2 --timeout=300s
+
+  # 切换前记录当前 selector：回弹按实际旧目标恢复（不硬编码 app=llm-gateway——
+  # 对已切换集群重复 apply 时旧目标就是 v2 自身，弹回 nginx 反而指向已删对象）
+  orig_selector="$("${KUBECTL}" -n "${NS}" get svc gateway \
+    -o jsonpath='{.spec.selector.app}' 2>/dev/null || true)"
   "${KUBECTL}" -n "${NS}" apply -f "${sw}"
 
   if ! wait_gateway_endpoints; then
-    "${KUBECTL}" -n "${NS}" patch svc gateway \
-      -p '{"spec":{"selector":{"app":"llm-gateway"}}}' >/dev/null 2>&1 || true
-    echo "gateway endpoints 切换后为空：已把 selector 弹回 nginx（未退役、继续服务）；排查 v2 后重试" >&2
+    now_sel="$("${KUBECTL}" -n "${NS}" get svc gateway \
+      -o jsonpath='{.spec.selector.app}' 2>/dev/null || true)"
+    if [ -n "${orig_selector}" ] && [ "${now_sel}" != "${orig_selector}" ]; then
+      if "${KUBECTL}" -n "${NS}" patch svc gateway \
+          -p "{\"spec\":{\"selector\":{\"app\":\"${orig_selector}\"}}}" >/dev/null 2>&1 \
+         && [ "$("${KUBECTL}" -n "${NS}" get svc gateway -o jsonpath='{.spec.selector.app}' 2>/dev/null)" = "${orig_selector}" ]; then
+        echo "gateway endpoints 切换后为空：selector 已核实弹回 app=${orig_selector}（原目标继续服务）；排查 v2 后重试" >&2
+      else
+        echo "[CRITICAL] gateway endpoints 为空且 selector 回弹失败/未核实——稳定入口无可用 endpoint，立即人工处置：kubectl -n ${NS} get svc,endpoints gateway" >&2
+      fi
+    else
+      echo "[CRITICAL] gateway endpoints 切换后为空（无先序 selector 可回弹）——立即人工处置：kubectl -n ${NS} get svc,endpoints gateway" >&2
+    fi
     exit 1
   fi
 
