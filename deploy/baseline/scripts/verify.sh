@@ -123,15 +123,16 @@ if "${KUBECTL}" -n "${NS}" get deploy llm-gateway-v2 >/dev/null 2>&1; then
   else
     bad "llm-gateway-v2 /healthz 不可达"
   fi
-  # 管理面鉴权：无 token 的 /admin/config 必须 401（apiserver proxy 对非 2xx 报错，
-  # 借助错误信息中携带的状态码断言）
-  admin_code="$("${KUBECTL}" -n "${NS}" get --raw \
-    "/api/v1/namespaces/${NS}/services/gateway-admin-v2:8081/proxy/admin/config" 2>&1 >/dev/null \
-    | grep -o '401' || true)"
-  if [ -n "${admin_code}" ]; then
+  # 管理面鉴权：无 token 的 /admin/config 必须 401。后端 401 经 apiserver
+  # proxy 被翻译成 kubectl 报错文本（无字面 401）："You must be logged in to
+  # the server (the server has asked for the client to provide credentials)"
+  # （2026-09-09 live 校准：原 grep '401' 落空造成假 FAIL）
+  admin_resp="$("${KUBECTL}" -n "${NS}" get --raw \
+    "/api/v1/namespaces/${NS}/services/gateway-admin-v2:8081/proxy/admin/config" 2>&1 || true)"
+  if echo "${admin_resp}" | grep -qiE '401|unauthorized|credentials'; then
     ok "llm-gateway-v2 /admin/config 无凭据 → 401"
   else
-    bad "llm-gateway-v2 /admin/config 无凭据未拒绝（鉴权失效？）"
+    bad "llm-gateway-v2 /admin/config 无凭据未拒绝（鉴权失效？）: ${admin_resp}"
   fi
   # 数据面：worker → gateway-v2 /v1/models（同 G1 判据：2xx/3xx/401/403/404 = 链路通）
   for d in $("${KUBECTL}" -n "${NS}" get deploy -l app=codex-worker -o jsonpath='{.items[*].metadata.name}'); do
