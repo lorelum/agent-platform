@@ -17,8 +17,8 @@ import (
 // K8sRESTStore —— 标准库实现的 SecretStore（ADR 0003：gateway 二进制
 // stdlib-only，不引入 client-go）。直连 Kubernetes API：
 //
-//	GET   /api/v1/namespaces/{ns}/secrets/{name}                                        初始加载与 relist
-//	GET   ...?watch=true&resourceVersion=..&allowWatchBookmarks=true&fieldSelector=..     增量 watch
+//	GET   /api/v1/namespaces/{ns}/secrets/{name}                                      初始加载与 relist（单对象）
+//	GET   /api/v1/namespaces/{ns}/secrets?watch=true&fieldSelector=metadata.name=…    增量 watch（集合路径）
 //	PATCH ...（application/merge-patch+json，只写自有字段）
 //
 // 认证：projected ServiceAccount token——每次请求/连接前重读 token 文件
@@ -91,6 +91,13 @@ func (s *K8sRESTStore) secretPath() string {
 	return fmt.Sprintf("/api/v1/namespaces/%s/secrets/%s", s.namespace, s.secretName)
 }
 
+// secretsCollectionPath 是 watch 的落点：集合路径 + fieldSelector 圈定单对象。
+// k8s 1.36 实测（2026-09-09 live）：单对象路径带 ?watch=true 被归类为 get 动词，
+// 服务端直接返回明文 Secret 对象而非 watch 流——不能作为 watch 端点。
+func (s *K8sRESTStore) secretsCollectionPath() string {
+	return fmt.Sprintf("/api/v1/namespaces/%s/secrets", s.namespace)
+}
+
 // Get implements SecretStore（单对象 GET；relist 也走这里，不使用 collection list，
 // 因此 RBAC 只需 get/watch/patch——ADR 0003）。
 func (s *K8sRESTStore) Get(ctx context.Context) (SecretData, string, error) {
@@ -128,6 +135,8 @@ func (s *K8sRESTStore) Get(ctx context.Context) (SecretData, string, error) {
 }
 
 // Watch implements SecretStore：阻塞推送事件直到 ctx 取消或流异常。
+// 走集合路径 + fieldSelector（RBAC 的 watch 动词对 fieldSelector 匹配
+// resourceNames 的集合 watch 生效，无需 list 权限——ADR 0003 最小权限不变）。
 // 410（resourceVersion 过期）返回 ErrWatchGone 供上层立即 relist；
 // 未知事件类型不静默吞——作为错误返回触发 relist（ADR 0003）。
 func (s *K8sRESTStore) Watch(ctx context.Context, sinceRV string, events chan<- Event) error {
@@ -142,7 +151,7 @@ func (s *K8sRESTStore) Watch(ctx context.Context, sinceRV string, events chan<- 
 	}
 	q.Set("allowWatchBookmarks", "true")
 	q.Set("fieldSelector", "metadata.name="+s.secretName)
-	target := s.apiBase.String() + s.secretPath() + "?" + q.Encode()
+	target := s.apiBase.String() + s.secretsCollectionPath() + "?" + q.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
@@ -168,15 +177,25 @@ func (s *K8sRESTStore) Watch(ctx context.Context, sinceRV string, events chan<- 
 
 	dec := json.NewDecoder(resp.Body)
 	for {
-		var frame struct {
-			Type   string          `json:"type"`
-			Object json.RawMessage `json:"object"`
-		}
-		if err := dec.Decode(&frame); err != nil {
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			return fmt.Errorf("watch 流中断: %w", err)
+		}
+		var frame struct {
+			Type   string          `json:"type"`
+			Object json.RawMessage `json:"object"`
+		}
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			return fmt.Errorf("解析 watch 帧: %w", err)
+		}
+		// 200 但帧里没有 object 字段 = 对端没按 watch 流处理（2026-09-09 live：
+		// 单对象路径 watch 被 1.36 当作 get，返回明文 Secret 对象）。
+		// 带上下文报错，避免退化成无信息的 "unexpected end of JSON input"。
+		if len(frame.Object) == 0 {
+			return fmt.Errorf("watch 帧缺 object 字段（type=%q，响应疑似非 watch 流）: %.200s", frame.Type, raw)
 		}
 		// ERROR 帧是本流的终止信号：立即结束 watch 交由上层 relist——
 		// 不继续读同一流（PR #67 review S2；410 类返回 ErrWatchGone 走立即 relist）

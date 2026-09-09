@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,6 +18,8 @@ import (
 
 // fakeAPIServer —— 最小 Kubernetes API 模拟（单 Secret + watch 流 + patch 记录）。
 // 覆盖：GET 解析、watch 五类帧、410、merge patch 语义、token 重读、echo。
+// 路径行为对齐 k8s 1.36 实测：watch 只在集合路径 + fieldSelector 下成立；
+// 单对象路径带 ?watch=true 仍按 get 处理、返回明文对象（2026-09-09 live 事故）。
 type fakeAPIServer struct {
 	t   *testing.T
 	srv *httptest.Server
@@ -28,55 +31,46 @@ type fakeAPIServer struct {
 	tokens   []string            // 每次请求的 Bearer（token 重读断言）
 	patches  []map[string][]byte // 每次 PATCH 的 data 字段（merge-patch 语义断言）
 	patchCT  string              // 最近一次 PATCH 的 Content-Type
-	failWith int                 // watch 请求返回该状态码（410 测试）
+	failWith int                 // 集合 watch 请求返回该状态码（410 测试）
 
-	watchCalls int
+	namedWatchCalls        int      // 单对象路径上 watch=true 的命中（契约断言：必须为 0）
+	watchQueries           []string // 集合 watch 的原始 query（fieldSelector/RV 契约断言）
+	plainOnCollectionWatch bool     // 集合 watch 返回明文对象（live 事故回归）
+	watchCalls             int
 }
 
 func newFakeAPIServer(t *testing.T, initial map[string][]byte) *fakeAPIServer {
 	f := &fakeAPIServer{t: t, data: initial, rv: 1}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/namespaces/agents/secrets/llm-gateway-secrets", f.handle)
+	mux.HandleFunc("/api/v1/namespaces/agents/secrets/llm-gateway-secrets", f.handleNamed)
+	mux.HandleFunc("/api/v1/namespaces/agents/secrets", f.handleCollection)
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
 	return f
 }
 
-func (f *fakeAPIServer) handle(w http.ResponseWriter, r *http.Request) {
+func (f *fakeAPIServer) recordToken(r *http.Request) {
 	f.mu.Lock()
 	f.tokens = append(f.tokens, r.Header.Get("Authorization"))
 	f.mu.Unlock()
+}
 
-	switch {
-	case r.Method == http.MethodGet && r.URL.Query().Get("watch") == "true":
-		f.mu.Lock()
-		f.watchCalls++
-		if f.failWith != 0 {
-			code := f.failWith
+// handleNamed 对齐 1.36 实测语义：GET（含 watch=true——被无视）返回明文对象；PATCH 走 merge-patch。
+func (f *fakeAPIServer) handleNamed(w http.ResponseWriter, r *http.Request) {
+	f.recordToken(r)
+	switch r.Method {
+	case http.MethodGet:
+		if r.URL.Query().Get("watch") == "true" {
+			f.mu.Lock()
+			f.namedWatchCalls++
 			f.mu.Unlock()
-			w.WriteHeader(code)
-			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		if fl, ok := w.(http.Flusher); ok {
-			fl.Flush()
-		}
-		f.watchers = append(f.watchers, w)
-		f.mu.Unlock()
-		<-r.Context().Done() // 持有连接直到客户端断开
-		f.mu.Lock()
-		f.removeWatcherLocked(w)
-		f.mu.Unlock()
-
-	case r.Method == http.MethodGet:
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(f.secretLocked())
-
-	case r.Method == http.MethodPatch:
+	case http.MethodPatch:
 		var body struct {
 			Data map[string][]byte `json:"data"`
 		}
@@ -95,10 +89,52 @@ func (f *fakeAPIServer) handle(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(secret)
 		f.broadcastFrame("MODIFIED", secret) // apiserver echo
-
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+// handleCollection 伺服 watch 流：要求 watch=true 且 fieldSelector 指向目标对象
+// （缺失即 400，对齐真服务端校验口径）。
+func (f *fakeAPIServer) handleCollection(w http.ResponseWriter, r *http.Request) {
+	f.recordToken(r)
+	if r.Method != http.MethodGet || r.URL.Query().Get("watch") != "true" {
+		http.Error(w, "collection 端点仅接受 watch", http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	f.watchCalls++
+	f.watchQueries = append(f.watchQueries, r.URL.RawQuery)
+	if r.URL.Query().Get("fieldSelector") != "metadata.name=llm-gateway-secrets" {
+		f.mu.Unlock()
+		http.Error(w, "watch 必须带 metadata.name fieldSelector", http.StatusBadRequest)
+		return
+	}
+	if f.failWith != 0 {
+		code := f.failWith
+		f.mu.Unlock()
+		w.WriteHeader(code)
+		return
+	}
+	if f.plainOnCollectionWatch { // live 事故形态：200 + 明文对象（非 watch 流）
+		secret := f.secretLocked()
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(secret)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	if fl, ok := w.(http.Flusher); ok {
+		fl.Flush()
+	}
+	f.watchers = append(f.watchers, w)
+	f.mu.Unlock()
+	<-r.Context().Done() // 持有连接直到客户端断开
+	f.mu.Lock()
+	f.removeWatcherLocked(w)
+	f.mu.Unlock()
 }
 
 func (f *fakeAPIServer) secretLocked() secretObject {
@@ -387,6 +423,74 @@ func TestK8sRESTWatch410Gone(t *testing.T) {
 
 	if err := src.Watch(context.Background(), "1", make(chan Event)); !errors.Is(err, ErrWatchGone) {
 		t.Fatalf("410 应返回 ErrWatchGone: %v", err)
+	}
+}
+
+// 契约锁定（2026-09-09 live 事故根因）：watch 必须打集合路径并带
+// fieldSelector——单对象路径 ?watch=true 在 k8s 1.36 被归类为 get 动词，
+// 返回明文 Secret 对象，导致 "unexpected end of JSON input" 重连循环。
+func TestK8sRESTWatchUsesCollectionWithFieldSelector(t *testing.T) {
+	api := newFakeAPIServer(t, map[string][]byte{
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example:3000"),
+		SecretKeyUpstreamAPIKey:  []byte("k"),
+		SecretKeyAdminToken:      []byte("a"),
+	})
+	tokenFile := writeToken(t, "t0")
+	src, _ := NewK8sRESTStore(api.srv.URL, "agents", "llm-gateway-secrets", tokenFile, "")
+
+	events := make(chan Event, 4)
+	wctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = src.Watch(wctx, "1", events) }()
+	eventually(t, "watch 建立（集合路径）", func() bool {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		return api.watchCalls >= 1
+	})
+
+	api.mu.Lock()
+	queries := append([]string(nil), api.watchQueries...)
+	named := api.namedWatchCalls
+	api.mu.Unlock()
+	if named != 0 {
+		t.Fatalf("watch=true 不得打单对象路径（1.36 会当作 get 返回明文对象）: 命中 %d 次", named)
+	}
+	if len(queries) == 0 {
+		t.Fatal("集合 watch 未记录查询")
+	}
+	q, err := url.ParseQuery(queries[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.Get("watch") != "true" ||
+		q.Get("fieldSelector") != "metadata.name=llm-gateway-secrets" ||
+		q.Get("resourceVersion") != "1" ||
+		q.Get("allowWatchBookmarks") != "true" {
+		t.Fatalf("watch 查询参数契约不匹配: %s", queries[0])
+	}
+}
+
+// 回归（live 事故第二层教训）：watch 响应 200 但内容是明文对象（无
+// type/object 包装）时，必须报出可定位的错误，而不是无信息的
+// "unexpected end of JSON input"。
+func TestK8sRESTWatchPlainObjectResponseFailsLoudly(t *testing.T) {
+	api := newFakeAPIServer(t, map[string][]byte{
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example:3000"),
+		SecretKeyUpstreamAPIKey:  []byte("k"),
+		SecretKeyAdminToken:      []byte("a"),
+	})
+	api.mu.Lock()
+	api.plainOnCollectionWatch = true
+	api.mu.Unlock()
+	tokenFile := writeToken(t, "t0")
+	src, _ := NewK8sRESTStore(api.srv.URL, "agents", "llm-gateway-secrets", tokenFile, "")
+
+	err := src.Watch(context.Background(), "1", make(chan Event))
+	if err == nil || !strings.Contains(err.Error(), "缺 object 字段") {
+		t.Fatalf("明文对象响应应报可诊断错误: %v", err)
+	}
+	if strings.Contains(err.Error(), "unexpected end of JSON input") {
+		t.Fatalf("错误不应退化为无信息 EOF 字样: %v", err)
 	}
 }
 
