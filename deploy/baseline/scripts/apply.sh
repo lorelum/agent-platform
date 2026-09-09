@@ -40,25 +40,69 @@ check_secrets() {
   "${SELF}/bootstrap-secrets.sh"
 }
 
+# split_gateway_manifest <manifest> <base-out> <switch-out>：
+# 按 --- 分割多文档 YAML。稳定数据面 Service（kind: Service 且 name: gateway）
+# 单独进 switch-out，其余（Deployment/RBAC/NP/admin Service）进 base-out。
+# 切换纪律（PR #70 review F1）：工作负载先就绪，稳定 Service 的 selector 最后切。
+split_gateway_manifest() {
+  awk -v base="$2" -v sw="$3" '
+    function flush() {
+      if (buf == "") return
+      if (buf ~ /(^|\n)kind:[[:space:]]*Service/ && buf ~ /(^|\n)[[:space:]]*name:[[:space:]]*gateway\r?(\n|$)/) {
+        printf "%s---\n", buf >> sw
+      } else if (buf ~ /(^|\n)kind:/) {
+        printf "%s---\n", buf >> base
+      }
+      buf = ""
+    }
+    /^---[[:space:]]*$/ { flush(); next }
+    { buf = buf $0 "\n" }
+    END { flush() }
+  ' "$1"
+}
+
+# wait_gateway_endpoints：稳定 Service 出现可用 endpoint（Ready pod 附着）
+wait_gateway_endpoints() {
+  local i ip
+  for i in 1 2 3 4 5; do
+    ip="$("${KUBECTL}" -n "${NS}" get endpoints gateway \
+      -o jsonpath='{.subsets[*].addresses[*].ip}' 2>/dev/null || true)"
+    [ -n "${ip}" ] && return 0
+    sleep 2
+  done
+  return 1
+}
+
 apply_gateway() {
   # Go 网关 v2（ADR 0003 / #66）接管稳定名 gateway:8080。
-  # 零断流顺序：先 apply——同名 Service gateway 的 selector 被原子切到 v2
-  # （v2 副本已在跑，endpoints 即刻附着）——再幂等退役 nginx 旧对象。
-  # llm-gateway-v2.yaml 的 NetworkPolicy 含 __NODE_IP__ 占位符
-  # （ingress: kubelet 探针/port-forward；egress: 上游:3000 + apiserver:6443）
-  local rendered node_ip
+  # 分阶段切换（review F1：稳定 Service 不得在目标 Deployment 就绪前切 selector）：
+  #   阶段 1  base：Deployment/RBAC/NP/admin Service——selector 仍指 nginx，零影响
+  #   阶段 2  rollout status 确认 v2 Ready（失败即中止，流量未动）
+  #   阶段 3  switch：稳定 Service selector 原子切到 v2（副本已 Ready，endpoints 即刻附着）
+  #   阶段 4  endpoints 校验：空则 selector 自动弹回 nginx 并报错（nginx 未动，继续服务）
+  #   阶段 5  幂等退役 nginx 对象（svc gateway 不删——同名接管对象）
+  local rendered base sw node_ip
   node_ip="$("${KUBECTL}" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
   if [ -z "${node_ip}" ]; then
     echo "无法解析节点 InternalIP（llm-gateway-v2 的 NetworkPolicy 渲染需要它）" >&2
     exit 1
   fi
-  rendered="$(mktemp)"
-  trap 'rm -f "${rendered}"' RETURN
+  rendered="$(mktemp)"; base="$(mktemp)"; sw="$(mktemp)"
+  trap 'rm -f "${rendered}" "${base}" "${sw}"' RETURN
   sed "s/__NODE_IP__/${node_ip}/g" "${MANIFESTS}/llm-gateway-v2.yaml" > "${rendered}"
-  "${KUBECTL}" -n "${NS}" apply -f "${rendered}"
+  split_gateway_manifest "${rendered}" "${base}" "${sw}"
+
+  "${KUBECTL}" -n "${NS}" apply -f "${base}"
   "${KUBECTL}" -n "${NS}" rollout status deployment/llm-gateway-v2 --timeout=300s
-  # nginx 网关退役（幂等；首次切换后为 no-op）。svc gateway 不删——它是同名
-  # 接管对象，上一步已切 selector。回滚路径 = rollback.sh tag <旧 tag>。
+  "${KUBECTL}" -n "${NS}" apply -f "${sw}"
+
+  if ! wait_gateway_endpoints; then
+    "${KUBECTL}" -n "${NS}" patch svc gateway \
+      -p '{"spec":{"selector":{"app":"llm-gateway"}}}' >/dev/null 2>&1 || true
+    echo "gateway endpoints 切换后为空：已把 selector 弹回 nginx（未退役、继续服务）；排查 v2 后重试" >&2
+    exit 1
+  fi
+
   "${KUBECTL}" -n "${NS}" delete deployment/llm-gateway \
     networkpolicy/llm-gateway-egress --ignore-not-found
 }
@@ -124,6 +168,6 @@ case "${TARGET}" in
 esac
 
 echo ">> 完成。"
-echo ">> 提示: 本次若合入了镜像层变更（Dockerfile/supervisord.conf/nginx 模板），manifest"
-echo "        内容不变、apply 不会触发滚动，需手动执行："
-echo "        kubectl -n ${NS} rollout restart deploy/<name>"
+echo ">> 提示: 镜像内容变更（Dockerfile/supervisord.conf 等）必须按 SOP 在同一 PR 内"
+echo "        bump manifest image tag——apply 经 Deployment template 变化触发滚动；"
+echo "        不要复用旧不可变 tag 再手动 rollout restart（重启仍拉旧镜像）。"

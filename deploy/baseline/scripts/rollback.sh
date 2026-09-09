@@ -25,6 +25,25 @@ all_deployments() {
   "${KUBECTL}" -n "${NS}" get deploy -o jsonpath='{.items[*].metadata.name}'
 }
 
+# split_gateway_manifest：与 apply.sh 同款（自包含，见彼处注释）——
+# 稳定数据面 Service（kind: Service 且 name: gateway）单独拆出。
+split_gateway_manifest() {
+  awk -v base="$2" -v sw="$3" '
+    function flush() {
+      if (buf == "") return
+      if (buf ~ /(^|\n)kind:[[:space:]]*Service/ && buf ~ /(^|\n)[[:space:]]*name:[[:space:]]*gateway\r?(\n|$)/) {
+        printf "%s---\n", buf >> sw
+      } else if (buf ~ /(^|\n)kind:/) {
+        printf "%s---\n", buf >> base
+      }
+      buf = ""
+    }
+    /^---[[:space:]]*$/ { flush(); next }
+    { buf = buf $0 "\n" }
+    END { flush() }
+  ' "$1"
+}
+
 # 在已 checkout 的旧 tag 树内执行：ns → config → 网关(若有) → 中继 → workers，
 # 显式跳过一切 Secret 文件（secrets.enc.yaml / secrets.yaml / *.example）
 apply_without_secrets() {
@@ -33,22 +52,32 @@ apply_without_secrets() {
     --from-file=config.toml="${BASELINE}/config/codex-config.toml" \
     --dry-run=client -o yaml | "${KUBECTL}" apply -f -
 
-  local f rendered node_ip
+  local f deploy rendered base sw node_ip ip i
   # 网关：兼容新旧 tag 形态（v2 接管前 = llm-gateway.yaml/nginx；之后 =
-  # llm-gateway-v2.yaml）。同名 svc gateway 由 apply 原子切 selector；
+  # llm-gateway-v2.yaml）。回滚同切换纪律（PR #70 review F1）：工作负载先
+  # Ready，再切稳定 Service selector，最后确认 endpoint 恢复。
   # 回滚到旧 tag 时 v2 对象残留无害（旁路不接流量，可手动 delete 清理）
   for f in llm-gateway llm-gateway-v2; do
-    if [ -f "${MANIFESTS}/${f}.yaml" ]; then
-      if grep -q '__NODE_IP__' "${MANIFESTS}/${f}.yaml"; then
-        node_ip="$("${KUBECTL}" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
-        rendered="$(mktemp)"
-        sed "s/__NODE_IP__/${node_ip}/g" "${MANIFESTS}/${f}.yaml" > "${rendered}"
-        "${KUBECTL}" -n "${NS}" apply -f "${rendered}"
-        rm -f "${rendered}"
-      else
-        "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/${f}.yaml"
-      fi
+    [ -f "${MANIFESTS}/${f}.yaml" ] || continue
+    deploy="${f}"
+    rendered="$(mktemp)"; base="$(mktemp)"; sw="$(mktemp)"
+    if grep -q '__NODE_IP__' "${MANIFESTS}/${f}.yaml"; then
+      node_ip="$("${KUBECTL}" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
+      sed "s/__NODE_IP__/${node_ip}/g" "${MANIFESTS}/${f}.yaml" > "${rendered}"
+    else
+      cp "${MANIFESTS}/${f}.yaml" "${rendered}"
     fi
+    split_gateway_manifest "${rendered}" "${base}" "${sw}"
+    "${KUBECTL}" -n "${NS}" apply -f "${base}"
+    "${KUBECTL}" -n "${NS}" rollout status "deployment/${deploy}" --timeout=300s
+    "${KUBECTL}" -n "${NS}" apply -f "${sw}"
+    for i in 1 2 3 4 5; do
+      ip="$("${KUBECTL}" -n "${NS}" get endpoints gateway \
+        -o jsonpath='{.subsets[*].addresses[*].ip}' 2>/dev/null || true)"
+      [ -n "${ip}" ] && break
+      sleep 2
+    done
+    rm -f "${rendered}" "${base}" "${sw}"
   done
 
   # happy-server 已退役（#56，manifest 删除）；隧道客户端保留
