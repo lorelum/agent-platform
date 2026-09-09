@@ -312,16 +312,16 @@ func (s *Store) handleEvent(ev Event) {
 
 	cur := s.snap.Load()
 	if sameSecretContent(cur, s.AdminToken(), ev.Data.Fields) {
-		// echo / 无变化重放：不 bump generation；若写回仍在 pending，
-		// 内容一致的事件即 Secret 落盘确认 → synced（按内容确认，不比 RV）
+		// echo / 无变化重放 / 运维补写与内存一致的正确值：Secret 与内存一致
+		// 即已同步——无论此前是 pending（自身写回确认）还是 failed（写回失败后
+		// 运维补写收敛、删除/坏内容后恢复原值），统一转 synced、清错误并推进
+		// opaque 游标（否则 lastError 滞留、游标不前进影响 watch 续传）
 		p := s.Persist()
-		if p.Status == PersistPending {
-			p.Status = PersistSynced
-			p.ResourceVersion = ev.RV
-			p.LastError = ""
-			p.UpdatedAt = s.now()
-			s.setPersist(p)
-		}
+		p.Status = PersistSynced
+		p.ResourceVersion = ev.RV
+		p.LastError = ""
+		p.UpdatedAt = s.now()
+		s.setPersist(p)
 		return
 	}
 	snap, tok, err := buildSnapshot(ev.Data.Fields, cur.Generation+1, cur.MaxBodyBytes, s.now())

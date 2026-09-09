@@ -338,6 +338,56 @@ func TestLWWExternalWinsWhenWrittenLater(t *testing.T) {
 	}
 }
 
+// 回归 PR #67 review 残留 S1：写回失败（persistence=failed）后，运维经
+// kubectl patch 补写与当前内存 snapshot 一致的正确值——内容一致的合法事件
+// 必须把 failed 收敛回 synced（旧实现只认 pending，failed 永不清除）。
+func TestPatchFailureThenExternalConvergeRecoversSynced(t *testing.T) {
+	fake := NewFakeSecretStore(testFields())
+	fake.FailNextPatch(errors.New("patch 网络错误"))
+	s := startTestStore(t, fake)
+
+	if changed, _, err := s.Apply(context.Background(), nil, ptr("test-upstream-key-2")); err != nil || !changed {
+		t.Fatalf("apply: changed=%v err=%v", changed, err)
+	}
+	eventually(t, "写回失败标记 failed", func() bool { return s.Persist().Status == PersistFailed })
+	if s.Persist().LastError == "" {
+		t.Fatal("failed 应携带 lastError")
+	}
+
+	// 运维补写与内存一致的正确值（fake: 失败 patch 不递增 rv → ExternalPatch 到 2）
+	fake.ExternalPatch(map[string]string{SecretKeyUpstreamAPIKey: "test-upstream-key-2"})
+	eventually(t, "同内容补写收敛回 synced", func() bool { return s.Persist().Status == PersistSynced })
+	p := s.Persist()
+	if p.LastError != "" {
+		t.Fatalf("lastError 应清除: %+v", p)
+	}
+	if p.ResourceVersion != "2" {
+		t.Fatalf("游标应随同内容事件推进: %+v", p)
+	}
+	if s.Load().Generation != 2 || s.Load().UpstreamAPIKey != "test-upstream-key-2" {
+		t.Fatal("内容一致不得 bump generation / 不得改变内存")
+	}
+}
+
+// 删除/坏内容 failed 后恢复原值（内容与内存一致）同样收敛 synced；
+// relist 合成 MODIFIED 与 watch 事件走同一 handleEvent 路径，分支级覆盖即端到端覆盖。
+func TestFailedStateRecoversOnSameContentRestore(t *testing.T) {
+	fake := NewFakeSecretStore(testFields())
+	s := startTestStore(t, fake)
+
+	// 坏内容 → failed（内存持 last-known-good）
+	fake.ExternalPatch(map[string]string{SecretKeyUpstreamBaseURL: "http://h:3000/v1"})
+	eventually(t, "坏内容标记 failed", func() bool { return s.Persist().Status == PersistFailed })
+
+	// 恢复为与内存一致的原值（内容相等路径）
+	orig := testFields()
+	fake.ExternalPatch(map[string]string{SecretKeyUpstreamBaseURL: orig[SecretKeyUpstreamBaseURL]})
+	eventually(t, "恢复原值收敛 synced", func() bool { return s.Persist().Status == PersistSynced })
+	if s.Persist().LastError != "" || s.Load().Generation != 1 {
+		t.Fatalf("恢复后状态: %+v gen=%d", s.Persist(), s.Load().Generation)
+	}
+}
+
 func TestWatchErrorTriggersRelist(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	fake.FailNextWatch(errors.New("connection reset by peer")) // 第一次 Watch 立即失败
