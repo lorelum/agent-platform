@@ -56,9 +56,9 @@ jobs:
           npm ci
           npx tsc --noEmit
 
-  # openapi 契约防漂移闸门（#61）：从 openapi/openapi.yaml 重新生成
-  # TS 类型并与入库生成物 diff——openapi.yaml 变更未重跑 gen:api、或生成物被
-  # 手改，本 job 即失败。与 verify 并行，不阻塞镜像构建关键路径。
+  # openapi 契约防漂移闸门（#61）：从 openapi/openapi.yaml 分别生成
+  # runtime 与 web 类型，并与入库生成物 diff——openapi.yaml 变更未重跑任一目标、
+  # 或生成物被手改，本 job 即失败。与 verify 并行，不阻塞镜像构建关键路径。
   contract-gen:
     name: openapi gen+diff
     runs-on: ubuntu-24.04
@@ -73,8 +73,14 @@ jobs:
         with:
           node-version: 24
 
-      - name: Regenerate API types
+      - name: Regenerate agent-runtime API types
         working-directory: agent-runtime
+        run: |
+          npm ci
+          npm run gen:api
+
+      - name: Regenerate web API types
+        working-directory: web
         run: |
           npm ci
           npm run gen:api
@@ -87,8 +93,9 @@ jobs:
           #    （拦"删除后重生成 untracked 同名文件"——git diff 对 untracked 是盲的）
           # 3. diff --exit-code：tracked 内容漂移（拦"改 yaml 未重跑 gen:api"）
           git ls-files --error-unmatch agent-runtime/src/generated/api.ts
-          test -z "$(git status --porcelain --untracked-files=all -- agent-runtime/src/generated)"
-          git diff --exit-code -- agent-runtime/src/generated
+          git ls-files --error-unmatch web/src/api/types.ts
+          test -z "$(git status --porcelain --untracked-files=all -- agent-runtime/src/generated web/src/api)"
+          git diff --exit-code -- agent-runtime/src/generated web/src/api
 
   # 镜像构建按输入变化触发（#14）：codex / paseo CLI 是发行包安装——
   # 输入不变就没有重建理由。

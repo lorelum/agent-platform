@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,9 +27,14 @@ var migrationsFS embed.FS
 var (
 	ErrNotFound = errors.New("storage: not found")
 	ErrConflict = errors.New("storage: conflict")
+	ErrInvalid  = errors.New("storage: invalid")
 )
 
-const maxJSONBytes = 64 << 10
+const (
+	maxJSONBytes             = 64 << 10
+	DefaultContainerPageSize = 50
+	MaxContainerPageSize     = 100
+)
 
 var sensitiveJSONKeys = map[string]struct{}{
 	"api_key": {}, "apikey": {}, "secret": {}, "token": {},
@@ -160,7 +166,7 @@ type Session struct {
 // ParseDesiredConfig 校验可演进的期望配置 JSON，拒绝语法错误和敏感字段。
 func ParseDesiredConfig(raw []byte) (DesiredConfig, error) {
 	if err := validateJSONContent(raw); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	return append(DesiredConfig(nil), raw...), nil
 }
@@ -168,7 +174,7 @@ func ParseDesiredConfig(raw []byte) (DesiredConfig, error) {
 // ParseResourceSpec 严格解析资源配置，拒绝未知字段和敏感字段。
 func ParseResourceSpec(raw []byte) (ResourceSpec, error) {
 	if err := validateJSONContent(raw); err != nil {
-		return ResourceSpec{}, err
+		return ResourceSpec{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	var spec ResourceSpec
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
@@ -399,6 +405,85 @@ func (s *Store) ListContainers(ctx context.Context) ([]Container, error) {
 	return result, nil
 }
 
+type ContainerPage struct {
+	Items         []Container
+	NextPageToken string
+}
+
+type containerCursor struct {
+	CreatedAt string `json:"created_at"`
+	ID        string `json:"id"`
+}
+
+func encodeContainerCursor(cursor containerCursor) (string, error) {
+	raw, err := json.Marshal(cursor)
+	if err != nil {
+		return "", fmt.Errorf("encode container cursor: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+func decodeContainerCursor(token string) (containerCursor, error) {
+	if token == "" {
+		return containerCursor{}, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		return containerCursor{}, fmt.Errorf("%w: invalid container page token", ErrInvalid)
+	}
+	var cursor containerCursor
+	if err := json.Unmarshal(raw, &cursor); err != nil || cursor.CreatedAt == "" || cursor.ID == "" {
+		return containerCursor{}, fmt.Errorf("%w: invalid container page token", ErrInvalid)
+	}
+	return cursor, nil
+}
+
+// ListContainersPage 按 created_at,id 稳定排序返回容器分页。
+func (s *Store) ListContainersPage(ctx context.Context, pageToken string, pageSize int) (ContainerPage, error) {
+	if pageSize == 0 {
+		pageSize = DefaultContainerPageSize
+	}
+	if pageSize < 1 || pageSize > MaxContainerPageSize {
+		return ContainerPage{}, fmt.Errorf("%w: page size must be between 1 and %d", ErrInvalid, MaxContainerPageSize)
+	}
+	cursor, err := decodeContainerCursor(pageToken)
+	if err != nil {
+		return ContainerPage{}, err
+	}
+	query := containerSelect + ` ORDER BY created_at, id LIMIT ?`
+	args := []any{pageSize + 1}
+	if cursor.CreatedAt != "" {
+		query = containerSelect + ` WHERE (created_at > ? OR (created_at = ? AND id > ?)) ORDER BY created_at, id LIMIT ?`
+		args = []any{cursor.CreatedAt, cursor.CreatedAt, cursor.ID, pageSize + 1}
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return ContainerPage{}, fmt.Errorf("list containers page: %w", err)
+	}
+	defer rows.Close()
+	items := make([]Container, 0, pageSize)
+	for rows.Next() {
+		c, err := scanContainer(rows)
+		if err != nil {
+			return ContainerPage{}, fmt.Errorf("scan container page: %w", err)
+		}
+		items = append(items, c)
+	}
+	if err := rows.Err(); err != nil {
+		return ContainerPage{}, fmt.Errorf("list containers page rows: %w", err)
+	}
+	page := ContainerPage{Items: items}
+	if len(items) > pageSize {
+		last := items[pageSize-1]
+		page.Items = items[:pageSize]
+		page.NextPageToken, err = encodeContainerCursor(containerCursor{CreatedAt: last.CreatedAt, ID: last.ID})
+		if err != nil {
+			return ContainerPage{}, err
+		}
+	}
+	return page, nil
+}
+
 // SetContainerStatus 更新容器状态。
 func (s *Store) SetContainerStatus(ctx context.Context, id, status string) error {
 	if err := validateContainerStatus(status); err != nil {
@@ -481,6 +566,33 @@ func (s *Store) SetDesiredConfig(ctx context.Context, id string, cfg DesiredConf
 	}
 	return revision, nil
 }
+
+// SetDesiredConfigIfRevision 使用 expectedRevision 做原子配置更新。
+func (s *Store) SetDesiredConfigIfRevision(ctx context.Context, id string, expectedRevision int64, cfg DesiredConfig) (int64, error) {
+	if _, err := ParseDesiredConfig(cfg); err != nil {
+		return 0, err
+	}
+	var revision int64
+	err := s.db.QueryRowContext(ctx, `UPDATE containers
+		SET config_json = ?, desired_revision = desired_revision + 1, updated_at = datetime('now')
+		WHERE id = ? AND desired_revision = ?
+		RETURNING desired_revision`, string(cfg), id, expectedRevision).Scan(&revision)
+	if err == nil {
+		return revision, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("set desired config if revision: %w", err)
+	}
+	var currentRevision int64
+	err = s.db.QueryRowContext(ctx, `SELECT desired_revision FROM containers WHERE id = ?`, id).Scan(&currentRevision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("set desired config %s: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("check desired config revision %s: %w", id, err)
+	}
+	return 0, fmt.Errorf("set desired config %s revision %d (current %d): %w", id, expectedRevision, currentRevision, ErrConflict)
+}
 func (s *Store) CreateSession(ctx context.Context, sess *Session) error {
 	if sess == nil {
 		return errors.New("storage: nil session")
@@ -494,6 +606,21 @@ func (s *Store) CreateSession(ctx context.Context, sess *Session) error {
 	}
 	return nil
 }
+
+// GetSession 获取会话登记。
+func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
+	var sess Session
+	err := s.db.QueryRowContext(ctx, `SELECT id, container_id, COALESCE(thread_id,''), status, COALESCE(model,''), created_at, updated_at, COALESCE(closed_at,'') FROM sessions WHERE id = ?`, id).
+		Scan(&sess.ID, &sess.ContainerID, &sess.ThreadID, &sess.Status, &sess.Model, &sess.CreatedAt, &sess.UpdatedAt, &sess.ClosedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Session{}, fmt.Errorf("get session %s: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return Session{}, fmt.Errorf("get session %s: %w", id, err)
+	}
+	return sess, nil
+}
+
 func (s *Store) SetSessionStatus(ctx context.Context, id, status string) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET status = ?, updated_at = datetime('now') WHERE id = ?`, status, id)
 	if err != nil {

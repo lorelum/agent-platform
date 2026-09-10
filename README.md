@@ -12,7 +12,7 @@ cmd/
 agent-runtime/          TS 会话面（node 子进程：codex app-server 会话 + IPC）
 internal/
   config/              配置（env 加载，fail-closed）
-  http/                HTTP 层：探针 / 认证 / agents / sessions API（含 steer/interrupt）
+  http/                HTTP 层：探针 / 认证 / /v1 containers / sessions API
   storage/             SQLite（modernc 纯 Go）+ goose 迁移（控制面元数据）
   runtime/             TS 子进程管理（spawn/supervisor 崩溃重启/NDJSON IPC）
   session/             会话编排（session/start/steer/interrupt + 状态机落 storage）
@@ -21,6 +21,7 @@ internal/
   k8s/                 k8s 交互接口骨架（list/watch/apply/delete）
 ipc/                    IPC 契约（Go↔TS NDJSON JSON-RPC schema）
 openapi/               HTTP 契约唯一事实源
+web/                    前端 OpenAPI 类型生成目标
 deploy/                baseline/（已验证手操基线）+ platform/（平台自身部署）
 docs/adr/              架构决策记录
 ```
@@ -45,7 +46,8 @@ TS agent-runtime 子进程（会话面）：codex app-server 会话（steer/inte
 - Go 构建：`go build ./cmd/...`
 - 编排面冒烟：`go run ./cmd/control-plane`（env: CONTROL_PLANE_DB / CONTROL_PLANE_TOKEN）
 - TS 会话面：`cd agent-runtime && npm run typecheck / build`
-- 契约源：`openapi/openapi.yaml`（HTTP）；`ipc/ipc.schema.json`（IPC）
+- 前端契约生成：`cd web && npm ci && npm run gen:api`
+- 契约源：`openapi/openapi.yaml`（HTTP，生成 runtime/web 两个类型目标）；`ipc/ipc.schema.json`（IPC）
 
 ## 部署
 
