@@ -91,10 +91,10 @@ func TestAuthFailClosedNoToken(t *testing.T) {
 
 func TestListAgents(t *testing.T) {
 	s := newTestServer(t, "test-token")
-	// 先存一个 agent
+	// 先存一个 container
 	ctx := context.Background()
-	if err := s.store.CreateAgent(ctx, &storage.Agent{
-		ID: "ag-1", Name: "codex-worker-1", Framework: "codex", Status: "created",
+	if err := s.store.CreateContainer(ctx, &storage.Container{
+		ID: "ag-1", Name: "codex-worker-1", Framework: "codex", Status: "creating",
 	}); err != nil {
 		t.Fatalf("seed agent: %v", err)
 	}
@@ -106,5 +106,8 @@ func TestListAgents(t *testing.T) {
 	json.Unmarshal(rec.Body.Bytes(), &agents)
 	if len(agents) != 1 || agents[0]["name"] != "codex-worker-1" {
 		t.Errorf("list agents = %v, want 1 条 codex-worker-1", agents)
+	}
+	if _, ok := agents[0]["k8s_worker"]; ok {
+		t.Error("legacy k8s_worker must not be exposed")
 	}
 }

@@ -2,131 +2,433 @@ package storage
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/pressly/goose/v3"
 )
 
-// 临时 DB（t.TempDir 自动清理），验证迁移 + CRUD。
 func openTestStore(t *testing.T) *Store {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "test.db")
 	s, err := Open(context.Background(), dbPath)
 	if err != nil {
-		t.Fatalf("Open 测试 DB: %v", err)
+		t.Fatalf("Open test DB: %v", err)
 	}
-	t.Cleanup(func() { s.Close() })
+	t.Cleanup(func() { _ = s.Close() })
 	return s
+}
+
+func prepareLegacyDB(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatalf("open legacy db: %v", err)
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(context.Background(), query, args...); err != nil {
+			t.Fatalf("legacy SQL %q: %v", query, err)
+		}
+	}
+	exec(`CREATE TABLE agents (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, framework TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'created', k8s_worker TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`)
+	exec(`CREATE TABLE sessions (
+        id TEXT PRIMARY KEY, agent_id TEXT NOT NULL REFERENCES agents(id),
+        status TEXT NOT NULL DEFAULT 'pending', thread_id TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`)
+	exec(`CREATE INDEX idx_sessions_agent ON sessions(agent_id)`)
+	exec(`CREATE TABLE skills (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, description TEXT,
+        source TEXT, enabled INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`)
+	exec(`CREATE TABLE goose_db_version (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        version_id INTEGER NOT NULL,
+        is_applied INTEGER NOT NULL,
+        tstamp TIMESTAMP DEFAULT (datetime('now'))
+    )`)
+	exec(`INSERT INTO goose_db_version (version_id, is_applied) VALUES (1, 1)`)
+	return db
 }
 
 func TestOpenAndMigrate(t *testing.T) {
 	s := openTestStore(t)
-	if err := s.Ping(context.Background()); err != nil {
-		t.Fatalf("Ping: %v", err)
+	for _, table := range []string{"containers", "sessions", "tasks", "catalog_profiles", "audit_logs"} {
+		var count int
+		if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&count); err != nil {
+			t.Fatalf("table %s: %v", table, err)
+		}
+		if count != 1 {
+			t.Errorf("table %s missing", table)
+		}
 	}
-	// 迁移应建好三张表
-	var n int
-	err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('agents','sessions','skills')`).Scan(&n)
-	if err != nil {
-		t.Fatalf("查表: %v", err)
-	}
-	if n != 3 {
-		t.Errorf("迁移后应有 agents/sessions/skills 三表, 实际 %d", n)
+	for _, table := range []string{"agents", "skills"} {
+		var count int
+		if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&count); err != nil {
+			t.Fatalf("legacy table %s: %v", table, err)
+		}
+		if count != 0 {
+			t.Errorf("legacy table %s still exists", table)
+		}
 	}
 }
 
-func TestAgentCRUD(t *testing.T) {
-	s := openTestStore(t)
+func TestLegacyMigrationWithData(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	legacy := prepareLegacyDB(t, path)
 	ctx := context.Background()
-
-	// Create
-	a := &Agent{ID: "ag-1", Name: "codex-worker-1", Framework: "codex", Status: "created", K8sWorker: "codex-worker-1"}
-	if err := s.CreateAgent(ctx, a); err != nil {
-		t.Fatalf("CreateAgent: %v", err)
+	agents := []struct{ id, name, framework, status, worker string }{
+		{"c-created", "worker-created", "codex", "created", "deploy-created"},
+		{"c-running", "worker-running", "pi", "running", "deploy-running"},
+		{"c-stopped", "worker-stopped", "codex", "stopped", ""},
+		{"c-recycled", "worker-recycled", "opencode", "recycled", "deploy-recycled"},
 	}
+	for _, a := range agents {
+		if _, err := legacy.ExecContext(ctx, `INSERT INTO agents (id,name,framework,status,k8s_worker) VALUES (?,?,?,?,?)`, a.id, a.name, a.framework, a.status, a.worker); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := legacy.ExecContext(ctx, `INSERT INTO sessions (id,agent_id,status,thread_id) VALUES (?,?,?,?)`, "s-"+a.id, a.id, "pending", "thread-"+a.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := legacy.ExecContext(ctx, `INSERT INTO skills (id,name) VALUES ('skill-1','demo')`); err != nil {
+		t.Fatal(err)
+	}
+	_ = legacy.Close()
 
-	// List
-	agents, err := s.ListAgents(ctx)
+	s, err := Open(ctx, path)
 	if err != nil {
-		t.Fatalf("ListAgents: %v", err)
+		t.Fatalf("upgrade: %v", err)
 	}
-	if len(agents) != 1 || agents[0].Name != "codex-worker-1" {
-		t.Fatalf("ListAgents = %+v, want 1 条 codex-worker-1", agents)
+	defer s.Close()
+	containers, err := s.ListContainers(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if len(containers) != len(agents) {
+		t.Fatalf("containers=%d, want %d", len(containers), len(agents))
+	}
+	wantStatus := map[string]string{"c-created": "creating", "c-running": "running", "c-stopped": "released", "c-recycled": "released"}
+	for _, c := range containers {
+		if c.Status != wantStatus[c.ID] {
+			t.Errorf("container %s status=%q", c.ID, c.Status)
+		}
+		if c.ID == "c-stopped" && c.K8sRefsJSON != "" {
+			t.Errorf("empty k8s_worker should stay NULL, got %q", c.K8sRefsJSON)
+		}
+		if c.K8sRefsJSON != "" {
+			var refs K8sRefs
+			if err := json.Unmarshal([]byte(c.K8sRefsJSON), &refs); err != nil {
+				t.Fatalf("refs %s: %v", c.ID, err)
+			}
+			if refs.Complete || refs.Source != "v1-migration" {
+				t.Errorf("partial refs %s=%+v", c.ID, refs)
+			}
+		}
+	}
+	sessions, err := s.ListSessions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != len(agents) {
+		t.Fatalf("sessions=%d, want %d", len(sessions), len(agents))
+	}
+	for _, sess := range sessions {
+		if !strings.HasPrefix(sess.ContainerID, "c-") {
+			t.Errorf("session container_id=%q", sess.ContainerID)
+		}
+	}
+	var skillsTableCount int
+	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='skills'`).Scan(&skillsTableCount); err != nil {
+		t.Fatalf("check retired skills table: %v", err)
+	}
+	if skillsTableCount != 0 {
+		t.Fatal("legacy skills table should be retired after upgrade")
+	}
+}
 
-	// SetStatus
-	if err := s.SetAgentStatus(ctx, "ag-1", "running"); err != nil {
-		t.Fatalf("SetAgentStatus: %v", err)
+func TestLegacyMigrationRejectsUnknownStatusAndPreservesData(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unknown.db")
+	legacy := prepareLegacyDB(t, path)
+	if _, err := legacy.Exec(`INSERT INTO agents (id,name,framework,status) VALUES ('a1','worker','codex','mystery')`); err != nil {
+		t.Fatal(err)
 	}
-	agents, _ = s.ListAgents(ctx)
-	if agents[0].Status != "running" {
-		t.Errorf("状态更新后 = %q, want running", agents[0].Status)
+	_ = legacy.Close()
+	if _, err := Open(context.Background(), path); err == nil {
+		t.Fatal("unknown status should fail migration")
 	}
+	db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM agents WHERE id='a1'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatal("failed migration must preserve legacy data")
+	}
+}
 
-	// SetStatus 不存在应报错
-	if err := s.SetAgentStatus(ctx, "ag-nope", "running"); err == nil {
-		t.Error("更新不存在 agent 应报错, 却通过了")
+func TestLegacyMigrationRejectsDuplicateName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "duplicate.db")
+	legacy := prepareLegacyDB(t, path)
+	for _, id := range []string{"a1", "a2"} {
+		if _, err := legacy.Exec(`INSERT INTO agents (id,name,framework,status) VALUES (?, 'worker', 'codex', 'created')`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = legacy.Close()
+	if _, err := Open(context.Background(), path); err == nil {
+		t.Fatal("duplicate name should fail migration")
 	}
 }
 
 func TestMigrationIdempotent(t *testing.T) {
-	// 重复 Open 同 DB 不应重复跑迁移报错
-	dbPath := filepath.Join(t.TempDir(), "idem.db")
-	s1, err := Open(context.Background(), dbPath)
+	path := filepath.Join(t.TempDir(), "idem.db")
+	s1, err := Open(context.Background(), path)
 	if err != nil {
-		t.Fatalf("首次 Open: %v", err)
+		t.Fatal(err)
 	}
-	s1.Close()
-	s2, err := Open(context.Background(), dbPath)
+	var version1 int64
+	if err := s1.db.QueryRow(`SELECT max(version_id) FROM goose_db_version WHERE is_applied=1`).Scan(&version1); err != nil {
+		t.Fatal(err)
+	}
+	_ = s1.Close()
+	s2, err := Open(context.Background(), path)
 	if err != nil {
-		t.Fatalf("二次 Open（幂等）: %v", err)
+		t.Fatal(err)
 	}
-	s2.Close()
+	defer s2.Close()
+	var version2 int64
+	if err := s2.db.QueryRow(`SELECT max(version_id) FROM goose_db_version WHERE is_applied=1`).Scan(&version2); err != nil {
+		t.Fatal(err)
+	}
+	if version1 != version2 {
+		t.Fatalf("version changed: %d -> %d", version1, version2)
+	}
+}
+
+func TestContainerCRUDAndConflicts(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	c := &Container{ID: "c1", Name: "worker-1", Framework: "codex", ResourcesJSON: `{"requests":{"cpu":"1"}}`, ConfigJSON: `{"max_tokens":128}`}
+	if err := s.CreateContainer(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetContainer(ctx, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "creating" || got.Name != c.Name {
+		t.Fatalf("container=%+v", got)
+	}
+	if err := s.CreateContainer(ctx, &Container{ID: "c2", Name: "worker-1", Framework: "pi"}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("duplicate name err=%v", err)
+	}
+	if err := s.EnsureContainer(ctx, "c1", "worker-1", "codex"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnsureContainer(ctx, "c1", "other", "codex"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("same id mismatch err=%v", err)
+	}
+	if err := s.EnsureContainer(ctx, "c2", "worker-1", "pi"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("other id name conflict err=%v", err)
+	}
+	if err := s.SetContainerStatus(ctx, "c1", "running"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetContainerStatus(ctx, "nope", "running"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("not found err=%v", err)
+	}
+	refs := K8sRefs{Deployment: "deploy-1", Complete: true, Source: "adopt"}
+	if err := s.SetK8sRefs(ctx, "c1", refs); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.ListContainers(ctx)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list=%+v err=%v", list, err)
+	}
+}
+
+func TestDesiredConfigAndJSONValidation(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	if err := s.CreateContainer(ctx, &Container{ID: "c1", Name: "worker-1", Framework: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateContainer(ctx, &Container{ID: "c-secret", Name: "worker-secret", Framework: "codex", ConfigJSON: `{"token":"must-not-store"}`}); err == nil {
+		t.Fatal("sensitive config key should fail")
+	}
+	cfg := DesiredConfig(`{"model":"model-a","effort":"high","context_window":8192,"max_tokens":128}`)
+	revision, err := s.SetDesiredConfig(ctx, "c1", cfg)
+	if err != nil || revision != 1 {
+		t.Fatalf("revision=%d err=%v", revision, err)
+	}
+	got, revision, err := s.GetDesiredConfig(ctx, "c1")
+	if err != nil || revision != 1 || string(got) != string(cfg) {
+		t.Fatalf("config=%+v revision=%d err=%v", got, revision, err)
+	}
+	if _, err := ParseDesiredConfig([]byte(`{"model":"x","api_key":"bad"}`)); err == nil {
+		t.Fatal("unknown sensitive desired field should fail")
+	}
+	for _, raw := range []string{
+		`{"credential":"sk-real-secret"}`,
+		`{"endpoint":"https://provider.example/v1?key=real-secret"}`,
+		`{"header":"Bearer real-secret"}`,
+	} {
+		if _, err := ParseDesiredConfig([]byte(raw)); err == nil {
+			t.Fatalf("credential-like value should fail: %s", raw)
+		}
+	}
+	if _, err := ParseDesiredConfig([]byte(`{"max_tokens":128,"token_budget":256,"input_tokens":1,"output_tokens":2}`)); err != nil {
+		t.Fatalf("legal token budget fields should pass: %v", err)
+	}
+	if _, err := ParseResourceSpec([]byte(`{"requests":{"cpu":"1"},"foo":"bar"}`)); err == nil {
+		t.Fatal("unknown resource field should fail")
+	}
+	if err := s.UpsertCatalogProfile(ctx, &CatalogProfile{ID: "p1", Framework: "codex", Name: "default", DataJSON: `{"max_tokens":128,"token_budget":256}`}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertCatalogProfile(ctx, &CatalogProfile{ID: "p2", Framework: "codex", Name: "bad", DataJSON: `{"token":"secret"}`}); err == nil {
+		t.Fatal("exact sensitive token key should fail")
+	}
+	if err := s.UpsertCatalogProfile(ctx, &CatalogProfile{ID: "p3", Framework: "codex", Name: "bad-format", DataJSON: `{"api-key":"secret"}`}); err == nil {
+		t.Fatal("normalized sensitive api-key should fail")
+	}
+	if err := s.UpsertCatalogProfile(ctx, &CatalogProfile{ID: "p4", Framework: "codex", Name: "large", DataJSON: `{"value":"` + strings.Repeat("x", maxJSONBytes) + `"}`}); err == nil {
+		t.Fatal("oversize JSON should fail")
+	}
 }
 
 func TestSessionLifecycle(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
-
-	// 隐式登记 agent（session 外键依赖）
-	if err := s.EnsureAgent(ctx, "ag-codex", "ag-codex", "codex"); err != nil {
-		t.Fatalf("EnsureAgent: %v", err)
+	if err := s.CreateContainer(ctx, &Container{ID: "c1", Name: "worker-1", Framework: "codex"}); err != nil {
+		t.Fatal(err)
 	}
-
-	// Create → pending
-	if err := s.CreateSession(ctx, &Session{ID: "s1", AgentID: "ag-codex", Status: "pending"}); err != nil {
-		t.Fatalf("CreateSession: %v", err)
+	sess := &Session{ID: "s1", ContainerID: "c1", Status: "pending", Model: "model-a"}
+	if err := s.CreateSession(ctx, sess); err != nil {
+		t.Fatal(err)
 	}
-
-	// SetStatus running
 	if err := s.SetSessionStatus(ctx, "s1", "running"); err != nil {
-		t.Fatalf("SetSessionStatus: %v", err)
+		t.Fatal(err)
 	}
-
-	// SetThread
-	if err := s.SetSessionThread(ctx, "s1", "thread-abc"); err != nil {
-		t.Fatalf("SetSessionThread: %v", err)
+	if err := s.SetSessionThread(ctx, "s1", "thread-1"); err != nil {
+		t.Fatal(err)
 	}
-
-	// 最终 completed
-	if err := s.SetSessionStatus(ctx, "s1", "completed"); err != nil {
-		t.Fatalf("SetSessionStatus completed: %v", err)
+	if err := s.CloseSession(ctx, "s1", "completed"); err != nil {
+		t.Fatal(err)
 	}
-
-	// List 验证状态流转
 	sessions, err := s.ListSessions(ctx)
-	if err != nil {
-		t.Fatalf("ListSessions: %v", err)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("sessions=%+v err=%v", sessions, err)
 	}
-	if len(sessions) != 1 {
-		t.Fatalf("sessions = %d 条, want 1", len(sessions))
+	if sessions[0].ContainerID != "c1" || sessions[0].ClosedAt == "" || sessions[0].Status != "completed" {
+		t.Fatalf("session=%+v", sessions[0])
 	}
-	got := sessions[0]
-	if got.Status != "completed" || got.ThreadID != "thread-abc" || got.AgentID != "ag-codex" {
-		t.Errorf("session 状态 = %+v, want completed/thread-abc/ag-codex", got)
+	if err := s.SetSessionThread(ctx, "nope", "thread"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("not found err=%v", err)
 	}
+}
 
-	// EnsureAgent 幂等（重复调用不报错）
-	if err := s.EnsureAgent(ctx, "ag-codex", "ag-codex", "codex"); err != nil {
-		t.Errorf("EnsureAgent 幂等失败: %v", err)
+func TestAuditAppendOnlyAndTransactionRollback(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	if err := s.CreateContainer(ctx, &Container{ID: "c1", Name: "worker-1", Framework: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendAuditLog(ctx, &AuditLog{ID: "log-1", Who: "system", Action: "create", Target: "c1", DetailJSON: `{"result":"ok"}`}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE audit_logs SET action='tampered' WHERE id='log-1'`); err == nil {
+		t.Fatal("audit update should be rejected")
+	}
+	if _, err := s.db.Exec(`DELETE FROM audit_logs WHERE id='log-1'`); err == nil {
+		t.Fatal("audit delete should be rejected")
+	}
+	err := s.WithTx(ctx, func(tx *Tx) error {
+		if err := tx.SetContainerStatus(ctx, "c1", "running"); err != nil {
+			return err
+		}
+		return tx.AppendAuditLog(ctx, &AuditLog{ID: "log-2", Who: "system", Action: "update", Target: "c1", DetailJSON: `{"token":"must-not-store"}`})
+	})
+	if err == nil {
+		t.Fatal("sensitive audit detail should abort transaction")
+	}
+	c, err := s.GetContainer(ctx, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Status != "creating" {
+		t.Fatalf("status should roll back, got %q", c.Status)
+	}
+}
+
+func TestSchemaHasNoSensitiveColumns(t *testing.T) {
+	s := openTestStore(t)
+	forbidden := map[string]struct{}{"api_key": {}, "apikey": {}, "secret": {}, "token": {}, "password": {}, "authorization": {}, "base_url": {}, "bearer": {}}
+	for _, table := range []string{"containers", "sessions", "tasks", "catalog_profiles", "audit_logs"} {
+		rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var cid int
+			var name, typ string
+			var notnull, pk int
+			var defaultValue sql.NullString
+			if err := rows.Scan(&cid, &name, &typ, &notnull, &defaultValue, &pk); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			if _, ok := forbidden[strings.ToLower(name)]; ok {
+				t.Errorf("sensitive column %s.%s", table, name)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		rows.Close()
+	}
+}
+
+func TestDownMigrationDevelopmentOnly(t *testing.T) {
+	s := openTestStore(t)
+	if err := goose.SetDialect("sqlite"); err != nil {
+		t.Fatal(err)
+	}
+	if err := goose.Down(s.db, "migrations"); err != nil {
+		t.Fatalf("development down migration: %v", err)
+	}
+	for _, table := range []string{"agents", "sessions", "skills"} {
+		var count int
+		if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&count); err != nil {
+			t.Fatalf("legacy table %s: %v", table, err)
+		}
+		if count != 1 {
+			t.Errorf("legacy table %s missing after down", table)
+		}
+	}
+	var count int
+	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='containers'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatal("containers should be removed by down migration")
 	}
 }
