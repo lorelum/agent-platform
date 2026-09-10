@@ -17,23 +17,28 @@ import (
 )
 
 // Manager 会话编排：依赖 runtime（TS 子进程）+ storage（状态持久）。
+type runtimeClient interface {
+	Call(context.Context, string, any) (json.RawMessage, error)
+	On(string, runtime.EventHandler)
+}
+
 type Manager struct {
-	rt     *runtime.Runtime
+	rt     runtimeClient
 	store  *storage.Store
 	logger *slog.Logger
 }
 
 // NewManager 创建会话管理器。
-func NewManager(rt *runtime.Runtime, store *storage.Store, logger *slog.Logger) *Manager {
+func NewManager(rt runtimeClient, store *storage.Store, logger *slog.Logger) *Manager {
 	return &Manager{rt: rt, store: store, logger: logger}
 }
 
 // StartParams 发起会话的参数（对齐 IPC session/start）。
 type StartParams struct {
-	Agent  string `json:"agent"`
-	Cwd    string `json:"cwd,omitempty"`
-	Model  string `json:"model,omitempty"`
-	Input  string `json:"input"`
+	Agent string `json:"agent"`
+	Cwd   string `json:"cwd,omitempty"`
+	Model string `json:"model,omitempty"`
+	Input string `json:"input"`
 }
 
 // Start 经 IPC 发起 codex 会话；事件异步流回（subscribeEvents 里处理）。
@@ -41,15 +46,16 @@ func (m *Manager) Start(ctx context.Context, p StartParams) (string, error) {
 	sessionID := fmt.Sprintf("sess-%d", time.Now().UnixNano())
 
 	// 隐式登记 agent（起会话时不存在则创建——编排面容忍隐式 agent）
-	if err := m.store.EnsureAgent(ctx, p.Agent, p.Agent, "codex"); err != nil {
-		return "", fmt.Errorf("ensure agent: %w", err)
+	if err := m.store.EnsureContainer(ctx, p.Agent, p.Agent, "codex"); err != nil {
+		return "", fmt.Errorf("ensure container: %w", err)
 	}
 
 	// 落 storage（pending）
 	if err := m.store.CreateSession(ctx, &storage.Session{
-		ID:     sessionID,
-		AgentID: p.Agent,
-		Status: "pending",
+		ID:          sessionID,
+		ContainerID: p.Agent,
+		Status:      "pending",
+		Model:       p.Model,
 	}); err != nil {
 		return "", fmt.Errorf("create session: %w", err)
 	}
@@ -62,8 +68,13 @@ func (m *Manager) Start(ctx context.Context, p StartParams) (string, error) {
 		"input":     p.Input,
 	})
 	if err != nil {
-		// 发起失败 → 标 failed
-		_ = m.store.SetSessionStatus(ctx, sessionID, "failed")
+		// 发起失败 → 标 failed 并写 closed_at；清理不复用已取消的调用上下文。
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer closeCancel()
+		if closeErr := m.store.CloseSession(closeCtx, sessionID, "failed"); closeErr != nil {
+			m.logger.Error("close failed session", "session", sessionID, "err", closeErr)
+			return "", fmt.Errorf("session/start: %w (close session: %v)", err, closeErr)
+		}
 		return "", fmt.Errorf("session/start: %w", err)
 	}
 
@@ -112,7 +123,10 @@ func (m *Manager) HandleEvent(evt runtime.Event) {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	_ = json.Unmarshal(evt.Params, &p)
+	if err := json.Unmarshal(evt.Params, &p); err != nil {
+		m.logger.Warn("invalid runtime event", "method", evt.Method, "err", err)
+		return
+	}
 
 	switch evt.Method {
 	case "session.started":
@@ -131,13 +145,15 @@ func (m *Manager) HandleEvent(evt runtime.Event) {
 			if status == "" {
 				status = "completed"
 			}
-			if err := m.store.SetSessionStatus(ctx, p.SessionID, status); err != nil {
-				m.logger.Warn("set session ended", "session", p.SessionID, "err", err)
+			if err := m.store.CloseSession(ctx, p.SessionID, status); err != nil {
+				m.logger.Warn("close session ended", "session", p.SessionID, "err", err)
 			}
 		}
 	case "session.error":
 		if p.SessionID != "" {
-			_ = m.store.SetSessionStatus(ctx, p.SessionID, "failed")
+			if err := m.store.CloseSession(ctx, p.SessionID, "failed"); err != nil {
+				m.logger.Warn("close failed session", "session", p.SessionID, "err", err)
+			}
 			msg := "unknown"
 			if p.Error != nil {
 				msg = p.Error.Message

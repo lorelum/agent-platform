@@ -1,198 +1,662 @@
-// Package storage 控制面元数据持久化（SQLite，modernc 纯 Go 无 cgo）。
+// Package storage 持久化控制面元数据（SQLite，modernc 纯 Go 无 cgo）。
 //
-// ADR 0001：只存控制面元数据（agent/session/skill，读多写少）；真实 agent
-// 状态在 k8s（Pod 是 source of truth）；任务队列不在此（P3 接口化）。
-// 迁移用 goose（schemaVersion 语义对齐 ADR 0007）。
+// DB 保存控制面期望态与登记信息，Kubernetes 保存实际运行态；任务队列由
+// internal/taskqueue 独立管理。SQLite 按单副本/单写者使用，迁移由 goose 执行。
 package storage
 
 import (
 	"context"
 	"database/sql"
 	"embed"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net/url"
+	"strings"
 
 	"github.com/pressly/goose/v3"
 
-	_ "modernc.org/sqlite" // 纯 Go driver，无 cgo
+	_ "modernc.org/sqlite"
 )
 
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
-// Store 控制面元数据存储。
-type Store struct {
-	db *sql.DB
+var (
+	ErrNotFound = errors.New("storage: not found")
+	ErrConflict = errors.New("storage: conflict")
+)
+
+const maxJSONBytes = 64 << 10
+
+var sensitiveJSONKeys = map[string]struct{}{
+	"api_key": {}, "apikey": {}, "secret": {}, "token": {},
+	"password": {}, "authorization": {}, "base_url": {}, "bearer": {},
+	"credential": {}, "credentials": {}, "key": {}, "private_key": {},
+	"client_secret": {}, "access_token": {}, "refresh_token": {},
+	"secret_key": {}, "api_secret": {},
 }
 
-// Open 打开（或创建）SQLite 存储并跑迁移。
+var sensitiveURLQueryKeys = map[string]struct{}{
+	"key": {}, "api_key": {}, "apikey": {}, "secret": {}, "token": {},
+	"password": {}, "authorization": {}, "bearer": {},
+	"credential": {}, "credentials": {}, "access_token": {},
+	"refresh_token": {}, "client_secret": {},
+}
+
+var credentialValuePrefixes = []string{
+	"sk-", "sk_", "ghp_", "github_pat_", "glpat-", "xoxb-", "xoxp-",
+	"xoxa-", "xoxr-", "aiza", "akia", "asia", "hf_", "npm_", "pypi-",
+}
+
+// Store 控制面元数据存储。
+type Store struct{ db *sql.DB }
+
+// Open 打开（或创建）SQLite 存储并运行迁移。
 func Open(ctx context.Context, path string) (*Store, error) {
-	// modernc driver 名 "sqlite"；DSN 加 _pragma 保证并发安全（WAL）
 	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
 	}
 	if err := db.PingContext(ctx); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
-
-	// goose 迁移（embedded migrations）
 	goose.SetBaseFS(migrationsFS)
 	if err := goose.SetDialect("sqlite"); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("goose dialect: %w", err)
 	}
 	if err := goose.Up(db, "migrations"); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("goose up: %w", err)
 	}
-
 	return &Store{db: db}, nil
 }
 
 // Close 关闭存储。
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
 
 // Ping 健康检查。
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
-// ---- Agent CRUD（最小集，P1 骨架）----
+// DB 返回底层连接，仅供 taskqueue 等基础设施复用；调用方不得修改 storage schema。
+func (s *Store) DB() *sql.DB { return s.db }
 
-// Agent 控制面登记的 agent 元数据。
-type Agent struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Framework string `json:"framework"` // codex / opencode / pi
-	Status    string `json:"status"`    // created|running|stopped|recycled
-	K8sWorker string `json:"k8s_worker,omitempty"`
+// Container 是控制面登记的 worker 容器及其期望态。
+type Container struct {
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Framework        string `json:"framework"`
+	Status           string `json:"status"`
+	ResourcesJSON    string `json:"resources_json,omitempty"`
+	CatalogProfileID string `json:"catalog_profile_id,omitempty"`
+	ConfigJSON       string `json:"config_json,omitempty"`
+	DesiredRevision  int64  `json:"desired_revision"`
+	K8sRefsJSON      string `json:"k8s_refs_json,omitempty"`
+	CreatedAt        string `json:"created_at"`
+	UpdatedAt        string `json:"updated_at"`
 }
 
-// CreateAgent 登记一个 agent。
-func (s *Store) CreateAgent(ctx context.Context, a *Agent) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO agents (id, name, framework, status, k8s_worker) VALUES (?, ?, ?, ?, ?)`,
-		a.ID, a.Name, a.Framework, a.Status, a.K8sWorker)
-	if err != nil {
-		return fmt.Errorf("insert agent: %w", err)
+// K8sRefs 是 Kubernetes 实态资源引用快照。v1 迁移产物为 partial refs。
+type K8sRefs struct {
+	Deployment string   `json:"deployment,omitempty"`
+	Service    string   `json:"service,omitempty"`
+	PVCs       []string `json:"pvcs,omitempty"`
+	ConfigMap  string   `json:"configMap,omitempty"`
+	SecretRefs []string `json:"secretRefs,omitempty"`
+	Complete   bool     `json:"complete"`
+	Source     string   `json:"source,omitempty"`
+}
+
+// DesiredConfig 是可演进的 L3 非密钥 JSON。
+type DesiredConfig = json.RawMessage
+
+// ResourceSpec 是 resources_json 的固定形状 allowlist。
+type ResourceSpec struct {
+	Requests ResourceValues `json:"requests,omitempty"`
+	Limits   ResourceValues `json:"limits,omitempty"`
+}
+
+type ResourceValues struct {
+	CPU    string `json:"cpu,omitempty"`
+	Memory string `json:"memory,omitempty"`
+}
+
+// CatalogProfile 是目录配置模板。
+type CatalogProfile struct {
+	ID        string `json:"id"`
+	Framework string `json:"framework"`
+	Name      string `json:"name"`
+	DataJSON  string `json:"data_json"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+// AuditLog 是追加式审计事件。
+type AuditLog struct {
+	ID         string `json:"id"`
+	Who        string `json:"who"`
+	Action     string `json:"action"`
+	Target     string `json:"target"`
+	DetailJSON string `json:"detail_json,omitempty"`
+	CreatedAt  string `json:"created_at"`
+}
+
+// Session 是控制面会话登记。
+type Session struct {
+	ID          string `json:"id"`
+	ContainerID string `json:"container_id"`
+	ThreadID    string `json:"thread_id,omitempty"`
+	Status      string `json:"status"`
+	Model       string `json:"model,omitempty"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
+	ClosedAt    string `json:"closed_at,omitempty"`
+}
+
+// ParseDesiredConfig 校验可演进的期望配置 JSON，拒绝语法错误和敏感字段。
+func ParseDesiredConfig(raw []byte) (DesiredConfig, error) {
+	if err := validateJSONContent(raw); err != nil {
+		return nil, err
+	}
+	return append(DesiredConfig(nil), raw...), nil
+}
+
+// ParseResourceSpec 严格解析资源配置，拒绝未知字段和敏感字段。
+func ParseResourceSpec(raw []byte) (ResourceSpec, error) {
+	if err := validateJSONContent(raw); err != nil {
+		return ResourceSpec{}, err
+	}
+	var spec ResourceSpec
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&spec); err != nil {
+		return ResourceSpec{}, fmt.Errorf("decode resource spec: %w", err)
+	}
+	if err := ensureJSONEOF(dec); err != nil {
+		return ResourceSpec{}, err
+	}
+	return spec, nil
+}
+
+func ensureJSONEOF(dec *json.Decoder) error {
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return errors.New("storage: JSON contains multiple values")
+		}
+		return fmt.Errorf("storage: invalid trailing JSON: %w", err)
 	}
 	return nil
 }
 
-// ListAgents 列出全部 agent。
-func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, framework, status, COALESCE(k8s_worker,'') FROM agents ORDER BY created_at`)
+// validateJSONContent 校验 JSON 语法、大小和 Secret 防线。键名仍只做完整匹配，
+// 不做子串或下划线分词匹配；值级检查只拦截可识别的凭据载荷。
+func validateJSONContent(raw []byte) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	if len(raw) > maxJSONBytes {
+		return fmt.Errorf("storage: JSON exceeds %d bytes", maxJSONBytes)
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return fmt.Errorf("storage: invalid JSON: %w", err)
+	}
+	if err := ensureJSONEOF(dec); err != nil {
+		return err
+	}
+	return validateJSONValue(value, "$")
+}
+
+func normalizeJSONKey(key string) string {
+	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(key), "-", "_"))
+}
+
+func validateJSONValue(value any, path string) error {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, child := range v {
+			if _, forbidden := sensitiveJSONKeys[normalizeJSONKey(key)]; forbidden {
+				return fmt.Errorf("storage: sensitive JSON key %q at %s", key, path)
+			}
+			if err := validateJSONValue(child, path+"."+key); err != nil {
+				return err
+			}
+		}
+	case string:
+		if err := validateCredentialValue(v, path); err != nil {
+			return err
+		}
+	case []any:
+		for i, child := range v {
+			if err := validateJSONValue(child, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateCredentialValue(value, path string) error {
+	trimmed := strings.TrimSpace(value)
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "bearer ") || strings.HasPrefix(lower, "basic ") {
+		return fmt.Errorf("storage: credential-like JSON value at %s", path)
+	}
+	for _, prefix := range credentialValuePrefixes {
+		if strings.HasPrefix(lower, prefix) {
+			return fmt.Errorf("storage: credential-like JSON value at %s", path)
+		}
+	}
+	u, err := url.Parse(trimmed)
+	if err == nil && u.IsAbs() {
+		for key := range u.Query() {
+			if _, forbidden := sensitiveURLQueryKeys[normalizeJSONKey(key)]; forbidden {
+				return fmt.Errorf("storage: credential-like URL query key %q at %s", key, path)
+			}
+		}
+	}
+	return nil
+}
+
+type rowScanner interface{ Scan(...any) error }
+type queryer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func scanContainer(row rowScanner) (Container, error) {
+	var c Container
+	var resources, profile, config, refs sql.NullString
+	if err := row.Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &resources, &profile, &config, &c.DesiredRevision, &refs, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		return Container{}, err
+	}
+	c.ResourcesJSON, c.CatalogProfileID, c.ConfigJSON, c.K8sRefsJSON = resources.String, profile.String, config.String, refs.String
+	return c, nil
+}
+
+const containerSelect = `SELECT id, name, framework, status, resources_json, catalog_profile_id,
+    config_json, desired_revision, k8s_refs_json, created_at, updated_at FROM containers`
+
+func nullableString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+func validateResourcesJSON(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if _, err := ParseResourceSpec([]byte(raw)); err != nil {
+		return fmt.Errorf("validate resources: %w", err)
+	}
+	return nil
+}
+func validateContainerStatus(status string) error {
+	switch status {
+	case "creating", "running", "released", "deleting", "failed":
+		return nil
+	default:
+		return fmt.Errorf("storage: invalid container status %q", status)
+	}
+}
+func mapStorageError(op string, err error) error {
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "unique constraint") || strings.Contains(lower, "constraint failed") {
+		return fmt.Errorf("%s: %w", op, ErrConflict)
+	}
+	return fmt.Errorf("%s: %w", op, err)
+}
+
+// CreateContainer 创建容器登记。
+func (s *Store) CreateContainer(ctx context.Context, c *Container) error {
+	if c == nil {
+		return errors.New("storage: nil container")
+	}
+	if c.Status == "" {
+		c.Status = "creating"
+	}
+	if err := validateContainerStatus(c.Status); err != nil {
+		return err
+	}
+	if err := validateResourcesJSON(c.ResourcesJSON); err != nil {
+		return err
+	}
+	if err := validateJSONContent([]byte(c.ConfigJSON)); err != nil {
+		return fmt.Errorf("validate container config: %w", err)
+	}
+	if err := validateJSONContent([]byte(c.K8sRefsJSON)); err != nil {
+		return fmt.Errorf("validate k8s refs: %w", err)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO containers
+        (id, name, framework, status, resources_json, catalog_profile_id, config_json, desired_revision, k8s_refs_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.Name, c.Framework, c.Status, nullableString(c.ResourcesJSON), nullableString(c.CatalogProfileID), nullableString(c.ConfigJSON), c.DesiredRevision, nullableString(c.K8sRefsJSON))
 	if err != nil {
-		return nil, fmt.Errorf("list agents: %w", err)
+		return mapStorageError("create container", err)
+	}
+	return nil
+}
+
+// EnsureContainer 仅对同 id 且 name/framework 一致的调用幂等。
+func (s *Store) EnsureContainer(ctx context.Context, id, name, framework string) error {
+	existing, err := s.GetContainer(ctx, id)
+	if err == nil {
+		if existing.Name == name && existing.Framework == framework {
+			return nil
+		}
+		return fmt.Errorf("ensure container %s: %w", id, ErrConflict)
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return fmt.Errorf("ensure container lookup: %w", err)
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO containers (id, name, framework, status) VALUES (?, ?, ?, 'creating')`, id, name, framework)
+	if err != nil {
+		return mapStorageError("ensure container", err)
+	}
+	return nil
+}
+
+// GetContainer 获取容器。
+func (s *Store) GetContainer(ctx context.Context, id string) (Container, error) {
+	c, err := scanContainer(s.db.QueryRowContext(ctx, containerSelect+` WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Container{}, fmt.Errorf("get container %s: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return Container{}, fmt.Errorf("get container %s: %w", id, err)
+	}
+	return c, nil
+}
+
+// ListContainers 列出容器。
+func (s *Store) ListContainers(ctx context.Context) ([]Container, error) {
+	rows, err := s.db.QueryContext(ctx, containerSelect+` ORDER BY created_at, id`)
+	if err != nil {
+		return nil, fmt.Errorf("list containers: %w", err)
 	}
 	defer rows.Close()
-
-	var agents []Agent
+	result := make([]Container, 0)
 	for rows.Next() {
-		var a Agent
-		if err := rows.Scan(&a.ID, &a.Name, &a.Framework, &a.Status, &a.K8sWorker); err != nil {
-			return nil, fmt.Errorf("scan agent: %w", err)
+		c, err := scanContainer(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan container: %w", err)
 		}
-		agents = append(agents, a)
+		result = append(result, c)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("rows: %w", err)
+		return nil, fmt.Errorf("list containers rows: %w", err)
 	}
-	if agents == nil {
-		agents = []Agent{} // 空列表序列化成 [] 而非 null
-	}
-	return agents, nil
+	return result, nil
 }
 
-// SetAgentStatus 更新 agent 状态。
-func (s *Store) SetAgentStatus(ctx context.Context, id, status string) error {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE agents SET status = ?, updated_at = datetime('now') WHERE id = ?`, status, id)
-	if err != nil {
-		return fmt.Errorf("update agent status: %w", err)
+// SetContainerStatus 更新容器状态。
+func (s *Store) SetContainerStatus(ctx context.Context, id, status string) error {
+	if err := validateContainerStatus(status); err != nil {
+		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("agent %s 不存在", id)
+	return setContainerStatus(s.db, ctx, id, status)
+}
+func setContainerStatus(q queryer, ctx context.Context, id, status string) error {
+	res, err := q.ExecContext(ctx, `UPDATE containers SET status = ?, updated_at = datetime('now') WHERE id = ?`, status, id)
+	if err != nil {
+		return fmt.Errorf("set container status: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("set container status rows affected: %w", err)
+	}
+	if n == 0 {
+		var exists int
+		if err := q.QueryRowContext(ctx, `SELECT 1 FROM containers WHERE id = ?`, id).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("set container status %s: %w", id, ErrNotFound)
+		} else if err != nil {
+			return fmt.Errorf("check container %s: %w", id, err)
+		}
 	}
 	return nil
 }
 
-// EnsureAgent 登记 agent（已存在则跳过）。会话发起时隐式登记用。
-func (s *Store) EnsureAgent(ctx context.Context, id, name, framework string) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT OR IGNORE INTO agents (id, name, framework, status) VALUES (?, ?, ?, 'created')`,
-		id, name, framework)
+// SetK8sRefs 写入 Kubernetes 引用快照，不写入 Secret 内容。
+func (s *Store) SetK8sRefs(ctx context.Context, id string, refs K8sRefs) error {
+	raw, err := json.Marshal(refs)
 	if err != nil {
-		return fmt.Errorf("ensure agent: %w", err)
+		return fmt.Errorf("marshal k8s refs: %w", err)
+	}
+	if err := validateJSONContent(raw); err != nil {
+		return fmt.Errorf("validate k8s refs: %w", err)
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE containers SET k8s_refs_json = ?, updated_at = datetime('now') WHERE id = ?`, string(raw), id)
+	if err != nil {
+		return fmt.Errorf("set k8s refs: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("set k8s refs rows affected: %w", err)
+	}
+	if n == 0 {
+		var exists int
+		if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM containers WHERE id = ?`, id).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("set k8s refs %s: %w", id, ErrNotFound)
+		} else if err != nil {
+			return fmt.Errorf("check container %s: %w", id, err)
+		}
 	}
 	return nil
 }
 
-// ---- Session CRUD（编排面调度单元）----
-
-// Session 控制面会话（调度单元；authoritative 在 Go）。
-type Session struct {
-	ID       string `json:"id"`
-	AgentID  string `json:"agent_id"`
-	Status   string `json:"status"` // pending|running|completed|failed|canceled
-	ThreadID string `json:"thread_id,omitempty"`
+// GetDesiredConfig 获取期望配置和当前 revision。
+func (s *Store) GetDesiredConfig(ctx context.Context, id string) (DesiredConfig, int64, error) {
+	var raw sql.NullString
+	var revision int64
+	err := s.db.QueryRowContext(ctx, `SELECT config_json, desired_revision FROM containers WHERE id = ?`, id).Scan(&raw, &revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, 0, fmt.Errorf("get desired config %s: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("get desired config %s: %w", id, err)
+	}
+	if !raw.Valid || raw.String == "" {
+		return nil, revision, nil
+	}
+	cfg, err := ParseDesiredConfig([]byte(raw.String))
+	if err != nil {
+		return nil, 0, fmt.Errorf("decode stored desired config: %w", err)
+	}
+	return cfg, revision, nil
 }
-
-// CreateSession 登记一个会话（pending）。
+func (s *Store) SetDesiredConfig(ctx context.Context, id string, cfg DesiredConfig) (int64, error) {
+	if _, err := ParseDesiredConfig(cfg); err != nil {
+		return 0, err
+	}
+	var revision int64
+	err := s.db.QueryRowContext(ctx, `UPDATE containers
+		SET config_json = ?, desired_revision = desired_revision + 1, updated_at = datetime('now')
+		WHERE id = ?
+		RETURNING desired_revision`, string(cfg), id).Scan(&revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("set desired config %s: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("set desired config: %w", err)
+	}
+	return revision, nil
+}
 func (s *Store) CreateSession(ctx context.Context, sess *Session) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO sessions (id, agent_id, status) VALUES (?, ?, ?)`,
-		sess.ID, sess.AgentID, sess.Status)
+	if sess == nil {
+		return errors.New("storage: nil session")
+	}
+	if _, err := s.GetContainer(ctx, sess.ContainerID); err != nil {
+		return fmt.Errorf("create session container: %w", err)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (id, container_id, thread_id, status, model) VALUES (?, ?, ?, ?, ?)`, sess.ID, sess.ContainerID, nullableString(sess.ThreadID), sess.Status, nullableString(sess.Model))
 	if err != nil {
-		return fmt.Errorf("insert session: %w", err)
+		return mapStorageError("create session", err)
 	}
 	return nil
 }
-
-// SetSessionStatus 更新会话状态。
 func (s *Store) SetSessionStatus(ctx context.Context, id, status string) error {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE sessions SET status = ?, updated_at = datetime('now') WHERE id = ?`, status, id)
+	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET status = ?, updated_at = datetime('now') WHERE id = ?`, status, id)
 	if err != nil {
-		return fmt.Errorf("update session status: %w", err)
+		return fmt.Errorf("set session status: %w", err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("session %s 不存在", id)
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("set session status rows affected: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("set session status %s: %w", id, ErrNotFound)
 	}
 	return nil
 }
-
-// SetSessionThread 记录 codex threadId（供 resume）。
 func (s *Store) SetSessionThread(ctx context.Context, id, threadID string) error {
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE sessions SET thread_id = ?, updated_at = datetime('now') WHERE id = ?`, threadID, id)
+	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET thread_id = ?, updated_at = datetime('now') WHERE id = ?`, threadID, id)
 	if err != nil {
-		return fmt.Errorf("update session thread: %w", err)
+		return fmt.Errorf("set session thread: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("set session thread rows affected: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("set session thread %s: %w", id, ErrNotFound)
 	}
 	return nil
 }
-
-// ListSessions 列会话。
+func (s *Store) CloseSession(ctx context.Context, id, status string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET status = ?, closed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`, status, id)
+	if err != nil {
+		return fmt.Errorf("close session: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("close session rows affected: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("close session %s: %w", id, ErrNotFound)
+	}
+	return nil
+}
 func (s *Store) ListSessions(ctx context.Context) ([]Session, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, agent_id, status, COALESCE(thread_id,'') FROM sessions ORDER BY created_at`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, container_id, COALESCE(thread_id,''), status, COALESCE(model,''), created_at, updated_at, COALESCE(closed_at,'') FROM sessions ORDER BY created_at, id`)
 	if err != nil {
 		return nil, fmt.Errorf("list sessions: %w", err)
 	}
 	defer rows.Close()
-	var sessions []Session
+	result := make([]Session, 0)
 	for rows.Next() {
 		var sess Session
-		if err := rows.Scan(&sess.ID, &sess.AgentID, &sess.Status, &sess.ThreadID); err != nil {
+		if err := rows.Scan(&sess.ID, &sess.ContainerID, &sess.ThreadID, &sess.Status, &sess.Model, &sess.CreatedAt, &sess.UpdatedAt, &sess.ClosedAt); err != nil {
 			return nil, fmt.Errorf("scan session: %w", err)
 		}
-		sessions = append(sessions, sess)
+		result = append(result, sess)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("rows: %w", err)
+		return nil, fmt.Errorf("list sessions rows: %w", err)
 	}
-	if sessions == nil {
-		sessions = []Session{}
+	return result, nil
+}
+
+func (s *Store) UpsertCatalogProfile(ctx context.Context, profile *CatalogProfile) error {
+	if profile == nil {
+		return errors.New("storage: nil catalog profile")
 	}
-	return sessions, nil
+	if profile.DataJSON == "" {
+		return errors.New("storage: catalog profile data is required")
+	}
+	if err := validateJSONContent([]byte(profile.DataJSON)); err != nil {
+		return fmt.Errorf("validate catalog profile: %w", err)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO catalog_profiles (id, framework, name, data_json) VALUES (?, ?, ?, ?)
+        ON CONFLICT(framework, name) DO UPDATE SET data_json = excluded.data_json, updated_at = datetime('now')`, profile.ID, profile.Framework, profile.Name, profile.DataJSON)
+	if err != nil {
+		return mapStorageError("upsert catalog profile", err)
+	}
+	return nil
+}
+func (s *Store) GetCatalogProfile(ctx context.Context, id string) (CatalogProfile, error) {
+	var p CatalogProfile
+	err := s.db.QueryRowContext(ctx, `SELECT id, framework, name, data_json, updated_at FROM catalog_profiles WHERE id = ?`, id).Scan(&p.ID, &p.Framework, &p.Name, &p.DataJSON, &p.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CatalogProfile{}, fmt.Errorf("get catalog profile %s: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return CatalogProfile{}, fmt.Errorf("get catalog profile %s: %w", id, err)
+	}
+	return p, nil
+}
+func (s *Store) ListCatalogProfiles(ctx context.Context) ([]CatalogProfile, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, framework, name, data_json, updated_at FROM catalog_profiles ORDER BY framework, name, id`)
+	if err != nil {
+		return nil, fmt.Errorf("list catalog profiles: %w", err)
+	}
+	defer rows.Close()
+	result := make([]CatalogProfile, 0)
+	for rows.Next() {
+		var p CatalogProfile
+		if err := rows.Scan(&p.ID, &p.Framework, &p.Name, &p.DataJSON, &p.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan catalog profile: %w", err)
+		}
+		result = append(result, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list catalog profiles rows: %w", err)
+	}
+	return result, nil
+}
+func (s *Store) AppendAuditLog(ctx context.Context, entry *AuditLog) error {
+	return appendAuditLog(s.db, ctx, entry)
+}
+func appendAuditLog(q queryer, ctx context.Context, entry *AuditLog) error {
+	if entry == nil {
+		return errors.New("storage: nil audit log")
+	}
+	if err := validateJSONContent([]byte(entry.DetailJSON)); err != nil {
+		return fmt.Errorf("validate audit detail: %w", err)
+	}
+	_, err := q.ExecContext(ctx, `INSERT INTO audit_logs (id, who, action, target, detail_json) VALUES (?, ?, ?, ?, ?)`, entry.ID, entry.Who, entry.Action, entry.Target, nullableString(entry.DetailJSON))
+	if err != nil {
+		return mapStorageError("append audit log", err)
+	}
+	return nil
+}
+
+// Tx 是 storage 事务写入上下文。
+type Tx struct{ tx *sql.Tx }
+
+func (s *Store) WithTx(ctx context.Context, fn func(*Tx) error) error {
+	if fn == nil {
+		return errors.New("storage: nil transaction function")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin storage transaction: %w", err)
+	}
+	if err := fn(&Tx{tx: tx}); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("storage transaction: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit storage transaction: %w", err)
+	}
+	return nil
+}
+func (t *Tx) SetContainerStatus(ctx context.Context, id, status string) error {
+	if err := validateContainerStatus(status); err != nil {
+		return err
+	}
+	return setContainerStatus(t.tx, ctx, id, status)
+}
+func (t *Tx) AppendAuditLog(ctx context.Context, entry *AuditLog) error {
+	return appendAuditLog(t.tx, ctx, entry)
 }

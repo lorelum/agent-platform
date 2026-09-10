@@ -108,14 +108,25 @@ func constantTimeEq(a, b string) bool {
 
 // ---- API handler（最小集：agents 列表，对齐契约方向）----
 
+type AgentCompatView struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Framework string `json:"framework"`
+	Status    string `json:"status"`
+}
+
 func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
-	agents, err := s.store.ListAgents(r.Context())
+	containers, err := s.store.ListContainers(r.Context())
 	if err != nil {
-		s.logger.Error("list agents", "err", err)
+		s.logger.Error("list containers for legacy agents endpoint", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
 		return
 	}
-	writeJSON(w, http.StatusOK, agents)
+	views := make([]AgentCompatView, 0, len(containers))
+	for _, c := range containers {
+		views = append(views, AgentCompatView{ID: c.ID, Name: c.Name, Framework: c.Framework, Status: c.Status})
+	}
+	writeJSON(w, http.StatusOK, views)
 }
 
 // handleStartSession POST /api/sessions：发起 codex 会话（经 IPC → TS → codex）。
