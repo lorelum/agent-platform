@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/lorelum/agent-platform/internal/config"
+	"github.com/lorelum/agent-platform/internal/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/runtime"
 	"github.com/lorelum/agent-platform/internal/session"
 	"github.com/lorelum/agent-platform/internal/storage"
@@ -274,5 +277,101 @@ func TestLegacyAndUnsupportedRoutesUseErrorEnvelope(t *testing.T) {
 		t.Fatalf("config wrong method = %d, want 405", rec.Code)
 	} else if got := decodeError(t, rec); got.Error.Status != http.StatusMethodNotAllowed {
 		t.Fatalf("config wrong method envelope=%+v", got.Error)
+	}
+}
+
+type fakeGatewayClient struct {
+	config    gatewayclient.ConfigView
+	health    gatewayclient.HealthResult
+	models    json.RawMessage
+	gotUpdate gatewayclient.ConfigUpdate
+	err       error
+}
+
+func (f *fakeGatewayClient) GetConfig(context.Context) (gatewayclient.ConfigView, error) {
+	return f.config, f.err
+}
+func (f *fakeGatewayClient) UpdateConfig(_ context.Context, update gatewayclient.ConfigUpdate) (gatewayclient.ConfigView, error) {
+	f.gotUpdate = update
+	return f.config, f.err
+}
+func (f *fakeGatewayClient) GetHealth(context.Context) (gatewayclient.HealthResult, error) {
+	return f.health, f.err
+}
+func (f *fakeGatewayClient) Probe(context.Context) (gatewayclient.HealthResult, error) {
+	return f.health, f.err
+}
+func (f *fakeGatewayClient) ListModels(context.Context) (json.RawMessage, error) {
+	return f.models, f.err
+}
+
+func TestGatewayRoutesAndContainerConfigRead(t *testing.T) {
+	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token"}
+	store, err := storage.Open(context.Background(), cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.CreateContainer(context.Background(), &storage.Container{ID: "c1", Name: "c1", Framework: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := "sha256:12345678…abcd"
+	fake := &fakeGatewayClient{
+		config: gatewayclient.ConfigView{UpstreamBaseURL: "https://upstream.example.com", APIKey: gatewayclient.APIKeyView{Configured: true, Fingerprint: &fingerprint}, Generation: 3},
+		health: gatewayclient.HealthResult{View: gatewayclient.HealthView{Status: "ok", ConfigGeneration: 3}, StatusCode: http.StatusOK},
+		models: json.RawMessage("{\"data\":[{\"id\":\"model-a\"}]}"),
+	}
+	s := NewServerWithGateway(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), fake)
+
+	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/config", "test-token"); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "api-key") {
+		t.Fatalf("gateway config = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/health", "test-token"); rec.Code != http.StatusOK {
+		t.Fatalf("gateway health = %d", rec.Code)
+	}
+	if rec := doReq(t, s.Handler(), "POST", "/v1/gateway/probe", "test-token"); rec.Code != http.StatusOK {
+		t.Fatalf("gateway probe = %d", rec.Code)
+	}
+	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/models", "test-token"); rec.Code != http.StatusOK || rec.Body.String() != "{\"data\":[{\"id\":\"model-a\"}]}" {
+		t.Fatalf("gateway models = %d %s", rec.Code, rec.Body.String())
+	}
+	secret := "super-secret"
+	base := "https://upstream.example.com"
+	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/gateway/config", "test-token", "{\"apiKey\":\"super-secret\",\"upstreamBaseURL\":\"https://upstream.example.com\"}"); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), secret) {
+		t.Fatalf("gateway update = %d %s", rec.Code, rec.Body.String())
+	}
+	if fake.gotUpdate.APIKey == nil || *fake.gotUpdate.APIKey != secret || fake.gotUpdate.UpstreamBaseURL == nil || *fake.gotUpdate.UpstreamBaseURL != base {
+		t.Fatalf("gateway update request = %+v", fake.gotUpdate)
+	}
+	if rec := doReq(t, s.Handler(), "GET", "/v1/containers/c1/config", "test-token"); rec.Code != http.StatusOK || rec.Body.String() != "{\"version\":0,\"config\":null}\n" {
+		t.Fatalf("container config = %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGatewayWithoutAdminTokenReturns503(t *testing.T) {
+	s := newTestServer(t, "test-token")
+	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/config", "test-token"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unconfigured gateway = %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGatewayDependencyFailureUses502Envelope(t *testing.T) {
+	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token"}
+	store, err := storage.Open(context.Background(), cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	fake := &fakeGatewayClient{err: &gatewayclient.Error{Status: http.StatusBadGateway, Remote: http.StatusUnauthorized, Err: errors.New("remote status 401")}}
+	s := NewServerWithGateway(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), fake)
+	rec := doReq(t, s.Handler(), "GET", "/v1/gateway/config", "test-token")
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("gateway error = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := decodeError(t, rec); got.Error.Code != "INTERNAL" || got.Error.Status != http.StatusBadGateway {
+		t.Fatalf("error=%+v", got.Error)
+	}
+	if strings.Contains(rec.Body.String(), "401") {
+		t.Fatalf("remote status leaked: %s", rec.Body.String())
 	}
 }

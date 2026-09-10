@@ -6,6 +6,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 )
 
@@ -28,6 +29,12 @@ type Config struct {
 	AgentRuntimeEntry string
 	// AgentRuntimeCwd agent-runtime 工作目录
 	AgentRuntimeCwd string
+	// GatewayAdminURL llm-gateway 管理面地址（默认 gateway-admin-v2:8081）。
+	GatewayAdminURL string
+	// GatewayDataURL llm-gateway 数据面地址（默认 gateway:8080）。
+	GatewayDataURL string
+	// GatewayAdminToken llm-gateway 管理面 Bearer token；只来自 Secret/env，不入库。
+	GatewayAdminToken string
 }
 
 // Load 从 env + flags 加载配置（env 优先，未设用默认值）。
@@ -47,6 +54,9 @@ func Load() (*Config, error) {
 		NodePath:          envOr("CONTROL_PLANE_NODE", "node"),
 		AgentRuntimeEntry: envOr("CONTROL_PLANE_AGENT_RUNTIME", "agent-runtime/dist/index.js"),
 		AgentRuntimeCwd:   cwdOr(""),
+		GatewayAdminURL:   envOr("CONTROL_PLANE_GATEWAY_ADMIN_URL", "http://gateway-admin-v2:8081"),
+		GatewayDataURL:    envOr("CONTROL_PLANE_GATEWAY_DATA_URL", "http://gateway:8080"),
+		GatewayAdminToken: os.Getenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN"),
 	}
 	if err := c.validate(); err != nil {
 		return nil, err
@@ -63,6 +73,15 @@ func (c *Config) validate() error {
 	case "debug", "info", "warn", "error":
 	default:
 		return fmt.Errorf("非法 log level %q（debug|info|warn|error）", c.LogLevel)
+	}
+	for name, raw := range map[string]string{
+		"gateway admin URL": c.GatewayAdminURL,
+		"gateway data URL":  c.GatewayDataURL,
+	} {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return fmt.Errorf("非法 %s %q", name, raw)
+		}
 	}
 	return nil
 }
@@ -85,4 +104,3 @@ func cwdOr(def string) string {
 	}
 	return cwd
 }
-

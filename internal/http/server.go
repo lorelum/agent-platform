@@ -13,11 +13,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/config"
+	"github.com/lorelum/agent-platform/internal/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/session"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
@@ -29,19 +31,44 @@ type Server struct {
 	cfg     *config.Config
 	store   *storage.Store
 	sessMgr *session.Manager
+	gateway gatewayclient.Client
 	logger  *slog.Logger
 	mux     *http.ServeMux
 }
 
 // NewServer 组装 HTTP 服务（路由 + 中间件）。
 func NewServer(cfg *config.Config, store *storage.Store, sessMgr *session.Manager, logger *slog.Logger) *Server {
-	s := &Server{
-		cfg:     cfg,
-		store:   store,
-		sessMgr: sessMgr,
-		logger:  logger,
-		mux:     http.NewServeMux(),
+	return NewServerWithGateway(cfg, store, sessMgr, logger, nil)
+}
+
+// NewServerWithGateway 允许测试注入 Gateway client；生产调用使用 cfg 中的地址和 token。
+func NewServerWithGateway(cfg *config.Config, store *storage.Store, sessMgr *session.Manager, logger *slog.Logger, gw gatewayclient.Client) *Server {
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
+	if gw == nil {
+		adminURL, dataURL := gatewayclient.DefaultAdminURL, gatewayclient.DefaultDataURL
+		var token string
+		if cfg != nil {
+			if cfg.GatewayAdminURL != "" {
+				adminURL = cfg.GatewayAdminURL
+			}
+			if cfg.GatewayDataURL != "" {
+				dataURL = cfg.GatewayDataURL
+			}
+			token = cfg.GatewayAdminToken
+		}
+		var err error
+		gw, err = gatewayclient.NewHTTPClient(adminURL, dataURL, token, nil)
+		if err != nil {
+			logger.Error("gateway client 配置非法", "err", err)
+			gw = nil
+		}
+		if token == "" {
+			logger.Warn("gateway admin token 未配置；gateway 管理代理将返回 503")
+		}
+	}
+	s := &Server{cfg: cfg, store: store, sessMgr: sessMgr, gateway: gw, logger: logger, mux: http.NewServeMux()}
 	s.routes()
 	return s
 }
@@ -57,31 +84,44 @@ func (s *Server) routes() {
 	// 资源路径不携带 method，让错误 method 也能返回统一 JSON envelope。
 	s.mux.Handle("/v1/containers", s.requireAuth(methodHandler("GET", s.handleListContainers, "POST")))
 	s.mux.Handle("/v1/containers/{containerID}", s.requireAuth(methodHandler("GET", s.handleGetContainer, "POST", "DELETE")))
-	s.mux.Handle("/v1/containers/{containerID}/config", s.requireAuth(methodHandler("PUT", s.handleUpdateContainerConfig)))
+	s.mux.Handle("/v1/containers/{containerID}/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainerConfig, http.MethodPut: s.handleUpdateContainerConfig})))
 	s.mux.Handle("/v1/containers/{containerID}/session", s.requireAuth(methodHandler("POST", s.handleCreateSession)))
 	s.mux.Handle("/v1/containers/{containerID}/session/{sessionID}/steer", s.requireAuth(methodHandler("POST", s.handleSteerSession)))
 	s.mux.Handle("/v1/containers/{containerID}/session/{sessionID}/interrupt", s.requireAuth(methodHandler("POST", s.handleInterruptSession)))
+
+	s.mux.Handle("/v1/gateway/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGatewayConfig, http.MethodPut: s.handleGatewayConfigUpdate})))
+	s.mux.Handle("/v1/gateway/health", s.requireAuth(methodHandler("GET", s.handleGatewayHealth)))
+	s.mux.Handle("/v1/gateway/probe", s.requireAuth(methodHandler("POST", s.handleGatewayProbe)))
+	s.mux.Handle("/v1/gateway/models", s.requireAuth(methodHandler("GET", s.handleGatewayModels)))
 
 	// 未注册的 planned 端点和旧 /api/* 路径都走统一 404。
 	s.mux.Handle("/", http.HandlerFunc(s.handleNotFound))
 }
 
 func methodHandler(allowed string, next http.HandlerFunc, planned ...string) http.Handler {
+	return methodHandlers(map[string]http.HandlerFunc{allowed: next}, planned...)
+}
+
+func methodHandlers(handlers map[string]http.HandlerFunc, planned ...string) http.Handler {
 	plannedMethods := make(map[string]struct{}, len(planned))
 	for _, method := range planned {
 		plannedMethods[method] = struct{}{}
 	}
+	allowed := make([]string, 0, len(handlers))
+	for method := range handlers {
+		allowed = append(allowed, method)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != allowed {
-			if _, ok := plannedMethods[r.Method]; ok {
-				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "resource not found")
-				return
-			}
-			w.Header().Set("Allow", allowed)
-			writeAPIError(w, http.StatusMethodNotAllowed, "INVALID_ARGUMENT", "method not allowed")
+		if next, ok := handlers[r.Method]; ok {
+			next(w, r)
 			return
 		}
-		next(w, r)
+		if _, ok := plannedMethods[r.Method]; ok {
+			writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "resource not found")
+			return
+		}
+		w.Header().Set("Allow", strings.Join(allowed, ", "))
+		writeAPIError(w, http.StatusMethodNotAllowed, "INVALID_ARGUMENT", "method not allowed")
 	})
 }
 
@@ -243,6 +283,7 @@ func (s *Server) handleUpdateContainerConfig(w http.ResponseWriter, r *http.Requ
 		writeMappedAPIError(w, err)
 		return
 	}
+	s.recordAudit(r.Context(), "container.config.update", "container:"+r.PathValue("containerID"), map[string]any{"version": version})
 	writeJSON(w, http.StatusOK, map[string]int64{"version": version})
 }
 
@@ -253,6 +294,168 @@ func isJSONObject(raw json.RawMessage) bool {
 	}
 	_, ok := value.(map[string]any)
 	return ok
+}
+
+// ---- Gateway ----
+
+func (s *Server) gatewayClientOrError(w http.ResponseWriter) (gatewayclient.Client, bool) {
+	if s.gateway == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "gateway integration is unavailable")
+		return nil, false
+	}
+	return s.gateway, true
+}
+
+func (s *Server) handleGatewayConfig(w http.ResponseWriter, r *http.Request) {
+	gw, ok := s.gatewayClientOrError(w)
+	if !ok {
+		return
+	}
+	view, err := gw.GetConfig(r.Context())
+	if err != nil {
+		s.logGatewayError("get gateway config", err)
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleGatewayConfigUpdate(w http.ResponseWriter, r *http.Request) {
+	gw, ok := s.gatewayClientOrError(w)
+	if !ok {
+		return
+	}
+	var req gatewayclient.ConfigUpdate
+	if err := decodeLimitedJSON(w, r, &req, gatewayclient.MaxConfigBodyBytes); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid gateway config request")
+		return
+	}
+	view, err := gw.UpdateConfig(r.Context(), req)
+	if err != nil {
+		s.logGatewayError("update gateway config", err)
+		writeMappedAPIError(w, err)
+		return
+	}
+	s.recordAudit(r.Context(), "gateway.config.update", "gateway", map[string]any{
+		"generation":  view.Generation,
+		"fingerprint": view.APIKey.Fingerprint,
+		"upstream":    safeGatewayHost(view.UpstreamBaseURL),
+	})
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleGatewayHealth(w http.ResponseWriter, r *http.Request) {
+	gw, ok := s.gatewayClientOrError(w)
+	if !ok {
+		return
+	}
+	result, err := gw.GetHealth(r.Context())
+	if err != nil {
+		s.logGatewayError("get gateway health", err)
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, result.StatusCode, result.View)
+}
+
+func (s *Server) handleGatewayProbe(w http.ResponseWriter, r *http.Request) {
+	gw, ok := s.gatewayClientOrError(w)
+	if !ok {
+		return
+	}
+	result, err := gw.Probe(r.Context())
+	if err != nil {
+		s.logGatewayError("probe gateway", err)
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, result.StatusCode, result.View)
+}
+
+func (s *Server) handleGatewayModels(w http.ResponseWriter, r *http.Request) {
+	gw, ok := s.gatewayClientOrError(w)
+	if !ok {
+		return
+	}
+	raw, err := gw.ListModels(r.Context())
+	if err != nil {
+		s.logGatewayError("list gateway models", err)
+		writeMappedAPIError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+func (s *Server) logGatewayError(operation string, err error) {
+	if s.logger != nil {
+		s.logger.Error(operation, "err", err)
+	}
+}
+
+func safeGatewayHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Host
+}
+
+// ---- Container config ----
+
+type containerConfigView struct {
+	Version int64           `json:"version"`
+	Config  json.RawMessage `json:"config"`
+}
+
+func (s *Server) handleGetContainerConfig(w http.ResponseWriter, r *http.Request) {
+	cfg, version, err := s.store.GetDesiredConfig(r.Context(), r.PathValue("containerID"))
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, containerConfigView{Version: version, Config: cfg})
+}
+
+func decodeLimitedJSON(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
+	if r.ContentLength > limit {
+		return errors.New("request body too large")
+	}
+	defer r.Body.Close()
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return errors.New("request contains multiple JSON values")
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *Server) recordAudit(ctx context.Context, action, target string, detail any) {
+	raw, err := json.Marshal(detail)
+	if err != nil {
+		s.logAuditError(action, err)
+		return
+	}
+	err = s.store.AppendAuditLog(ctx, &storage.AuditLog{
+		ID: "audit-" + newTraceID(), Who: "admin", Action: action, Target: target, DetailJSON: string(raw),
+	})
+	if err != nil {
+		s.logAuditError(action, err)
+	}
+}
+
+func (s *Server) logAuditError(action string, err error) {
+	if s.logger != nil {
+		s.logger.Error("audit log failed", "action", action, "err", err)
+	}
 }
 
 // ---- Session ----

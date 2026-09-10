@@ -50,7 +50,7 @@ servers:
     url: http://gateway:8080
     description: 数据面（集群内 Service 短名；切换稳定服务后名称不变）
   - name: admin-plane
-    url: http://gateway-admin:8081
+    url: http://gateway-admin-v2:8081
     description: 管理面（独立 ClusterIP Service，仅控制面/运维命名空间可达）
 
 paths:

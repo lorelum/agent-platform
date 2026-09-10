@@ -8,7 +8,7 @@ import (
 // 用 t.Setenv 隔离 env（自动恢复），测 env 覆盖与默认值。
 func TestLoadDefaults(t *testing.T) {
 	// 清掉相关 env 测默认
-	for _, k := range []string{"CONTROL_PLANE_LISTEN", "CONTROL_PLANE_DB", "CONTROL_PLANE_LOG_LEVEL"} {
+	for _, k := range []string{"CONTROL_PLANE_LISTEN", "CONTROL_PLANE_DB", "CONTROL_PLANE_LOG_LEVEL", "CONTROL_PLANE_GATEWAY_ADMIN_URL", "CONTROL_PLANE_GATEWAY_DATA_URL", "CONTROL_PLANE_GATEWAY_ADMIN_TOKEN"} {
 		t.Setenv(k, "")
 	}
 	c, err := Load()
@@ -23,6 +23,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if c.LogLevel != "info" {
 		t.Errorf("默认 LogLevel = %q, want info", c.LogLevel)
+	}
+	if c.GatewayAdminURL != "http://gateway-admin-v2:8081" || c.GatewayDataURL != "http://gateway:8080" {
+		t.Errorf("gateway defaults = %q/%q", c.GatewayAdminURL, c.GatewayDataURL)
 	}
 }
 
@@ -45,5 +48,12 @@ func TestLoadInvalidLogLevel(t *testing.T) {
 	t.Setenv("CONTROL_PLANE_LOG_LEVEL", "verbose") // 非法值
 	if _, err := Load(); err == nil {
 		t.Fatal("非法 log level 应报错（fail-closed），却通过了")
+	}
+}
+
+func TestLoadRejectsInvalidGatewayURL(t *testing.T) {
+	t.Setenv("CONTROL_PLANE_GATEWAY_ADMIN_URL", "http://gateway-admin-v2:8081/admin?token=bad")
+	if _, err := Load(); err == nil {
+		t.Fatal("invalid gateway URL should fail")
 	}
 }

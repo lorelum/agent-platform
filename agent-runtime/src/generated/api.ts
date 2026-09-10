@@ -55,6 +55,101 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/gateway/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取 Gateway 当前配置 */
+        get: operations["getGatewayConfig"];
+        /**
+         * 更新 Gateway 上游配置
+         * @description upstreamBaseURL 与 apiKey 均可缺省或为 JSON null（表示不修改）； 显式空字符串和未知字段拒绝。apiKey 只写不回显，控制面不记录请求体。
+         */
+        put: operations["updateGatewayConfig"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/gateway/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取 Gateway 上游健康状态 */
+        get: operations["getGatewayHealth"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/gateway/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 强制探测 Gateway 上游 */
+        post: operations["probeGateway"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/gateway/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 获取 Gateway 可用模型
+         * @description 通过 Gateway 数据面 GET /v1/models 获取模型列表，不携带 admin token。
+         */
+        get: operations["listGatewayModels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/gateway/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 获取 Gateway 指标（planned）
+         * @description 当前 Gateway 尚无 metrics 埋点和管理 API；本期不注册路由、不返回伪造数据。
+         */
+        get: operations["getGatewayMetrics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/containers": {
         parameters: {
             query?: never;
@@ -106,7 +201,11 @@ export interface paths {
             };
             cookie?: never;
         };
-        get?: never;
+        /**
+         * 获取容器期望配置
+         * @description 未设置配置时返回 config=null，并始终返回当前 version。
+         */
+        get: operations["getContainerConfig"];
         /** 以版本号更新容器配置 */
         put: operations["updateContainerConfig"];
         post?: never;
@@ -310,6 +409,50 @@ export interface components {
             message: string;
             status: number;
             traceId: string;
+        };
+        GatewayAPIKeyView: {
+            configured: boolean;
+            /** @description 上游 key 的脱敏指纹，不是明文 */
+            fingerprint: string | null;
+        };
+        GatewayPersistence: {
+            /** @enum {string} */
+            status: "synced" | "pending" | "failed";
+            resourceVersion: string | null;
+            lastError: string | null;
+        };
+        GatewayConfigView: {
+            upstreamBaseURL: string;
+            apiKey: components["schemas"]["GatewayAPIKeyView"];
+            /** Format: int64 */
+            generation: number;
+            /** Format: date-time */
+            loadedAt: string;
+            persistence: components["schemas"]["GatewayPersistence"];
+        };
+        GatewayConfigUpdate: {
+            upstreamBaseURL?: string | null;
+            apiKey?: string | null;
+        };
+        GatewayHealthView: {
+            /** @enum {string} */
+            status: "ok" | "upstream-error";
+            /** Format: date-time */
+            checkedAt: string;
+            cached: boolean;
+            /** Format: int64 */
+            configGeneration: number;
+            detail?: string | null;
+        };
+        GatewayModelsResponse: {
+            [key: string]: unknown;
+        };
+        ContainerConfig: {
+            /** Format: int64 */
+            version: number;
+            config: {
+                [key: string]: unknown;
+            } | null;
         };
         ContainerSummary: {
             id: string;
@@ -589,6 +732,164 @@ export interface operations {
             405: components["responses"]["MethodNotAllowed"];
         };
     };
+    getGatewayConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前 Gateway 配置（API key 仅返回指纹） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayConfigView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            502: components["responses"]["Internal"];
+            503: components["responses"]["Internal"];
+            504: components["responses"]["Internal"];
+        };
+    };
+    updateGatewayConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatewayConfigUpdate"];
+            };
+        };
+        responses: {
+            /** @description 配置更新成功（返回脱敏配置） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayConfigView"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            502: components["responses"]["Internal"];
+            503: components["responses"]["Internal"];
+            504: components["responses"]["Internal"];
+        };
+    };
+    getGatewayHealth: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Gateway 健康结果 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayHealthView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            502: components["responses"]["Internal"];
+            /** @description Gateway 已返回脱敏的上游不可用结果 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayHealthView"];
+                };
+            };
+            504: components["responses"]["Internal"];
+        };
+    };
+    probeGateway: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Gateway 探测结果 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayHealthView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            502: components["responses"]["Internal"];
+            /** @description Gateway 已返回脱敏的探测失败结果 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayHealthView"];
+                };
+            };
+            504: components["responses"]["Internal"];
+        };
+    };
+    listGatewayModels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 上游模型列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayModelsResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            502: components["responses"]["Internal"];
+            503: components["responses"]["Internal"];
+            504: components["responses"]["Internal"];
+        };
+    };
+    getGatewayMetrics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            404: components["responses"]["NotFound"];
+        };
+    };
     listContainers: {
         parameters: {
             query?: {
@@ -719,6 +1020,32 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    getContainerConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 容器期望配置和 revision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContainerConfig"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["Internal"];
         };
     };
     updateContainerConfig: {
