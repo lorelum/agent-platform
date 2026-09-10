@@ -126,6 +126,7 @@ ALTER TABLE sessions_new RENAME TO sessions;
 CREATE INDEX idx_sessions_container ON sessions(container_id);
 
 DROP TABLE agents;
+-- D-08 决定不保留 v1 skills 空壳：skills 不属于 v2 领域模型，存量数据随迁移丢弃。
 DROP TABLE IF EXISTS skills;
 
 -- +goose Down

@@ -150,6 +150,13 @@ func TestLegacyMigrationWithData(t *testing.T) {
 			t.Errorf("session container_id=%q", sess.ContainerID)
 		}
 	}
+	var skillsTableCount int
+	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='skills'`).Scan(&skillsTableCount); err != nil {
+		t.Fatalf("check retired skills table: %v", err)
+	}
+	if skillsTableCount != 0 {
+		t.Fatal("legacy skills table should be retired after upgrade")
+	}
 }
 
 func TestLegacyMigrationRejectsUnknownStatusAndPreservesData(t *testing.T) {

@@ -86,9 +86,6 @@ func (s *Store) Close() error {
 // Ping 健康检查。
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
-// DB 返回底层连接，仅供 taskqueue 等基础设施复用；调用方不得修改 storage schema。
-func (s *Store) DB() *sql.DB { return s.db }
-
 // Container 是控制面登记的 worker 容器及其期望态。
 type Container struct {
 	ID               string `json:"id"`
@@ -304,6 +301,8 @@ func validateResourcesJSON(raw string) error {
 	return nil
 }
 func validateContainerStatus(status string) error {
+	// deleting/failed are lifecycle vocabulary reserved for M2-e; a1 stores
+	// them defensively but does not implement their transition rules.
 	switch status {
 	case "creating", "running", "released", "deleting", "failed":
 		return nil
@@ -417,12 +416,7 @@ func setContainerStatus(q queryer, ctx context.Context, id, status string) error
 		return fmt.Errorf("set container status rows affected: %w", err)
 	}
 	if n == 0 {
-		var exists int
-		if err := q.QueryRowContext(ctx, `SELECT 1 FROM containers WHERE id = ?`, id).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("set container status %s: %w", id, ErrNotFound)
-		} else if err != nil {
-			return fmt.Errorf("check container %s: %w", id, err)
-		}
+		return fmt.Errorf("set container status %s: %w", id, ErrNotFound)
 	}
 	return nil
 }
@@ -445,12 +439,7 @@ func (s *Store) SetK8sRefs(ctx context.Context, id string, refs K8sRefs) error {
 		return fmt.Errorf("set k8s refs rows affected: %w", err)
 	}
 	if n == 0 {
-		var exists int
-		if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM containers WHERE id = ?`, id).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("set k8s refs %s: %w", id, ErrNotFound)
-		} else if err != nil {
-			return fmt.Errorf("check container %s: %w", id, err)
-		}
+		return fmt.Errorf("set k8s refs %s: %w", id, ErrNotFound)
 	}
 	return nil
 }
