@@ -1,0 +1,13 @@
+{
+  "name": "@agent-platform/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "AgentPlatform 前端契约生成目标。",
+  "scripts": {
+    "gen:api": "openapi-typescript ../openapi/openapi.yaml -o src/api/types.ts"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0"
+  }
+}

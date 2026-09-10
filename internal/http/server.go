@@ -1,22 +1,28 @@
-// Package http 控制面 HTTP 层：路由 + 中间件骨架 + 健康探针 + 认证。
+// Package http 控制面 HTTP 层：版本化路由、统一错误 envelope、健康探针和认证。
 //
-// ADR 0001：net/http（stdlib 1.22+ ServeMux），不引重型框架；WS/SSE 通道
-// P2 接（agent 会话流式）。前端认证闭环 P1 做（登录框存 token / cookie 会话）——
-// 控制面即远程，洞不留 P6。
+// ADR 0001：net/http（stdlib 1.22+ ServeMux），Go 编排面只通过领域接口访问
+// session/storage；未接入 lifecycle、k8s、SSE Hub 的目标端点不在本包注册。
 package http
 
 import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/config"
 	"github.com/lorelum/agent-platform/internal/session"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
+
+const maxJSONBodyBytes = 1 << 20
 
 // Server 控制面 HTTP 服务。
 type Server struct {
@@ -41,19 +47,50 @@ func NewServer(cfg *config.Config, store *storage.Store, sessMgr *session.Manage
 }
 
 func (s *Server) routes() {
-	// 健康探针：/healthz 存活（对齐 openapi getHealth）、/readyz 就绪（依赖存储）
-	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
-	s.mux.HandleFunc("GET /readyz", s.handleReadyz)
+	// 健康探针：不走业务鉴权；路径保持不变。
+	s.mux.Handle("/healthz", methodHandler("GET", s.handleHealthz))
+	s.mux.Handle("/readyz", methodHandler("GET", s.handleReadyz))
 
-	// /api 前缀走认证（控制面即远程；token 由 env 注入，见 auth）
-	s.mux.Handle("GET /api/agents", s.requireAuth(http.HandlerFunc(s.handleListAgents)))
-	s.mux.Handle("POST /api/sessions", s.requireAuth(http.HandlerFunc(s.handleStartSession)))
-	s.mux.Handle("POST /api/sessions/{id}/steer", s.requireAuth(http.HandlerFunc(s.handleSteerSession)))
-	s.mux.Handle("POST /api/sessions/{id}/interrupt", s.requireAuth(http.HandlerFunc(s.handleInterruptSession)))
+	// 登录是唯一不要求已有 Bearer 的 /v1 业务入口。
+	s.mux.Handle("/v1/auth/login", methodHandler("POST", s.handleLogin))
+
+	// 资源路径不携带 method，让错误 method 也能返回统一 JSON envelope。
+	s.mux.Handle("/v1/containers", s.requireAuth(methodHandler("GET", s.handleListContainers, "POST")))
+	s.mux.Handle("/v1/containers/{containerID}", s.requireAuth(methodHandler("GET", s.handleGetContainer, "POST", "DELETE")))
+	s.mux.Handle("/v1/containers/{containerID}/config", s.requireAuth(methodHandler("PUT", s.handleUpdateContainerConfig)))
+	s.mux.Handle("/v1/containers/{containerID}/session", s.requireAuth(methodHandler("POST", s.handleCreateSession)))
+	s.mux.Handle("/v1/containers/{containerID}/session/{sessionID}/steer", s.requireAuth(methodHandler("POST", s.handleSteerSession)))
+	s.mux.Handle("/v1/containers/{containerID}/session/{sessionID}/interrupt", s.requireAuth(methodHandler("POST", s.handleInterruptSession)))
+
+	// 未注册的 planned 端点和旧 /api/* 路径都走统一 404。
+	s.mux.Handle("/", http.HandlerFunc(s.handleNotFound))
+}
+
+func methodHandler(allowed string, next http.HandlerFunc, planned ...string) http.Handler {
+	plannedMethods := make(map[string]struct{}, len(planned))
+	for _, method := range planned {
+		plannedMethods[method] = struct{}{}
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != allowed {
+			if _, ok := plannedMethods[r.Method]; ok {
+				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "resource not found")
+				return
+			}
+			w.Header().Set("Allow", allowed)
+			writeAPIError(w, http.StatusMethodNotAllowed, "INVALID_ARGUMENT", "method not allowed")
+			return
+		}
+		next(w, r)
+	})
 }
 
 // Handler 暴露给 http.Server / 测试。
 func (s *Server) Handler() http.Handler { return s.mux }
+
+func (s *Server) handleNotFound(w http.ResponseWriter, _ *http.Request) {
+	writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "resource not found")
+}
 
 // ---- 探针 ----
 
@@ -65,27 +102,27 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	if err := s.store.Ping(ctx); err != nil {
-		s.logger.Error("readyz 存储不可达", "err", err)
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
+		if s.logger != nil {
+			s.logger.Error("readyz 存储不可达", "err", err)
+		}
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "service unavailable")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
 
-// ---- 认证（P1 最小闭环：Bearer token，env 注入）----
+// ---- 认证 ----
 
 // requireAuth 校验 Authorization: Bearer <token>（与 env CONTROL_PLANE_TOKEN 比对）。
-// 无 token env = 拒绝所有 /api（fail-closed，远程暴露不留洞）。
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		expected := s.cfg.APIToken
-		if expected == "" {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "API token 未配置"})
+		if s.cfg == nil || s.cfg.APIToken == "" {
+			writeAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "authentication is not configured")
 			return
 		}
 		got := bearerToken(r)
-		if !constantTimeEq(got, expected) {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "未授权"})
+		if !constantTimeEq(got, s.cfg.APIToken) {
+			writeAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "unauthorized")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -95,114 +132,235 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 func bearerToken(r *http.Request) string {
 	const prefix = "Bearer "
 	h := r.Header.Get("Authorization")
-	if len(h) > len(prefix) && h[:len(prefix)] == prefix {
+	if len(h) > len(prefix) && strings.EqualFold(h[:len(prefix)-1], prefix[:len(prefix)-1]) && h[len(prefix):] != "" {
 		return h[len(prefix):]
 	}
 	return ""
 }
 
-// constantTimeEq 常数时间比较（防时序侧信道）。
 func constantTimeEq(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
-// ---- API handler（最小集：agents 列表，对齐契约方向）----
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid login request")
+		return
+	}
+	if s.cfg == nil || s.cfg.APIToken == "" || !constantTimeEq(req.Token, s.cfg.APIToken) {
+		writeAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "unauthorized")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusNoContent)
+}
 
-type AgentCompatView struct {
+// ---- Container ----
+
+type ContainerView struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Framework string `json:"framework"`
 	Status    string `json:"status"`
 }
 
-func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
-	containers, err := s.store.ListContainers(r.Context())
-	if err != nil {
-		s.logger.Error("list containers for legacy agents endpoint", "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
-		return
-	}
-	views := make([]AgentCompatView, 0, len(containers))
-	for _, c := range containers {
-		views = append(views, AgentCompatView{ID: c.ID, Name: c.Name, Framework: c.Framework, Status: c.Status})
-	}
-	writeJSON(w, http.StatusOK, views)
+type ContainerDetailView struct {
+	ContainerView
+	Version int64 `json:"version"`
 }
 
-// handleStartSession POST /api/sessions：发起 codex 会话（经 IPC → TS → codex）。
-func (s *Server) handleStartSession(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Agent string `json:"agent"`
-		Cwd   string `json:"cwd,omitempty"`
-		Model string `json:"model,omitempty"`
-		Input string `json:"input"`
+type containerListResponse struct {
+	Items         []ContainerView `json:"items"`
+	NextPageToken string          `json:"next_page_token"`
+}
+
+func (s *Server) handleListContainers(w http.ResponseWriter, r *http.Request) {
+	pageSize := storage.DefaultContainerPageSize
+	if raw := r.URL.Query().Get("page_size"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > storage.MaxContainerPageSize {
+			writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "page_size must be between 1 and 100")
+			return
+		}
+		pageSize = parsed
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request: " + err.Error()})
+	page, err := s.store.ListContainersPage(r.Context(), r.URL.Query().Get("page_token"), pageSize)
+	if err != nil {
+		if errors.Is(err, storage.ErrInvalid) {
+			writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid page parameters")
+			return
+		}
+		if s.logger != nil {
+			s.logger.Error("list containers", "err", err)
+		}
+		writeMappedAPIError(w, err)
 		return
 	}
-	if req.Agent == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "agent 必填"})
+	views := make([]ContainerView, 0, len(page.Items))
+	for _, c := range page.Items {
+		views = append(views, ContainerView{ID: c.ID, Name: c.Name, Framework: c.Framework, Status: c.Status})
+	}
+	writeJSON(w, http.StatusOK, containerListResponse{Items: views, NextPageToken: page.NextPageToken})
+}
+
+func (s *Server) handleGetContainer(w http.ResponseWriter, r *http.Request) {
+	c, err := s.store.GetContainer(r.Context(), r.PathValue("containerID"))
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ContainerDetailView{
+		ContainerView: ContainerView{ID: c.ID, Name: c.Name, Framework: c.Framework, Status: c.Status},
+		Version:       c.DesiredRevision,
+	})
+}
+
+func (s *Server) handleUpdateContainerConfig(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Version *int64          `json:"version"`
+		Config  json.RawMessage `json:"config"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil || req.Config == nil || req.Version == nil || *req.Version < 0 {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid config request")
+		return
+	}
+	if !isJSONObject(req.Config) {
+		writeAPIError(w, http.StatusUnprocessableEntity, "CONFIG_INVALID", "configuration is invalid")
+		return
+	}
+	version, err := s.store.SetDesiredConfigIfRevision(r.Context(), r.PathValue("containerID"), *req.Version, storage.DesiredConfig(req.Config))
+	if err != nil {
+		if errors.Is(err, storage.ErrInvalid) {
+			writeAPIError(w, http.StatusUnprocessableEntity, "CONFIG_INVALID", "configuration is invalid")
+			return
+		}
+		if s.logger != nil {
+			s.logger.Error("update container config", "err", err)
+		}
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int64{"version": version})
+}
+
+func isJSONObject(raw json.RawMessage) bool {
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return false
+	}
+	_, ok := value.(map[string]any)
+	return ok
+}
+
+// ---- Session ----
+
+func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Model string `json:"model,omitempty"`
+		Cwd   string `json:"cwd,omitempty"`
+		Input string `json:"input,omitempty"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid session request")
 		return
 	}
 	if s.sessMgr == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session manager 未就绪"})
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "session manager unavailable")
 		return
 	}
 	sessionID, err := s.sessMgr.Start(r.Context(), session.StartParams{
-		Agent: req.Agent, Cwd: req.Cwd, Model: req.Model, Input: req.Input,
+		Agent: r.PathValue("containerID"), Cwd: req.Cwd, Model: req.Model, Input: req.Input,
 	})
 	if err != nil {
-		s.logger.Error("start session", "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		if s.logger != nil {
+			s.logger.Error("start session", "err", err)
+		}
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "session start failed")
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]string{"session_id": sessionID})
+	writeJSON(w, http.StatusCreated, map[string]any{"sessionId": sessionID, "status": "running", "model": req.Model})
 }
 
-// handleSteerSession POST /api/sessions/{id}/steer：中途插话。
+func (s *Server) sessionInContainer(ctx context.Context, containerID, sessionID string) error {
+	sess, err := s.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if sess.ContainerID != containerID {
+		return fmt.Errorf("session %s: %w", sessionID, storage.ErrNotFound)
+	}
+	return nil
+}
+
 func (s *Server) handleSteerSession(w http.ResponseWriter, r *http.Request) {
-	sessionID := r.PathValue("id")
+	containerID, sessionID := r.PathValue("containerID"), r.PathValue("sessionID")
+	if err := s.sessionInContainer(r.Context(), containerID, sessionID); err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
 	var req struct {
 		Input string `json:"input"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request: " + err.Error()})
-		return
-	}
-	if req.Input == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "input 必填"})
+	if err := decodeJSON(w, r, &req); err != nil || req.Input == "" {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "input is required")
 		return
 	}
 	if s.sessMgr == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session manager 未就绪"})
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "session manager unavailable")
 		return
 	}
 	if err := s.sessMgr.Steer(r.Context(), sessionID, req.Input); err != nil {
-		s.logger.Error("steer session", "session", sessionID, "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		if s.logger != nil {
+			s.logger.Error("steer session", "session", sessionID, "err", err)
+		}
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "session steer failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "steered"})
 }
 
-// handleInterruptSession POST /api/sessions/{id}/interrupt：打断当前 turn。
 func (s *Server) handleInterruptSession(w http.ResponseWriter, r *http.Request) {
-	sessionID := r.PathValue("id")
+	containerID, sessionID := r.PathValue("containerID"), r.PathValue("sessionID")
+	if err := s.sessionInContainer(r.Context(), containerID, sessionID); err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
 	if s.sessMgr == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session manager 未就绪"})
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "session manager unavailable")
 		return
 	}
 	if err := s.sessMgr.Interrupt(r.Context(), sessionID); err != nil {
-		s.logger.Error("interrupt session", "session", sessionID, "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		if s.logger != nil {
+			s.logger.Error("interrupt session", "session", sessionID, "err", err)
+		}
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "session interrupt failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "interrupted"})
 }
 
-func writeJSON(w http.ResponseWriter, code int, v interface{}) {
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBodyBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return errors.New("request contains multiple JSON values")
+		}
+		return err
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(v)
+	_ = json.NewEncoder(w).Encode(v)
 }

@@ -1,6 +1,7 @@
 package http
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -11,8 +12,27 @@ import (
 	"testing"
 
 	"github.com/lorelum/agent-platform/internal/config"
+	"github.com/lorelum/agent-platform/internal/runtime"
+	"github.com/lorelum/agent-platform/internal/session"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
+
+type testErrorEnvelope struct {
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Status  int    `json:"status"`
+		TraceID string `json:"traceId"`
+	} `json:"error"`
+}
+
+type testRuntime struct{}
+
+func (testRuntime) Call(context.Context, string, any) (json.RawMessage, error) {
+	return json.RawMessage(`{}`), nil
+}
+
+func (testRuntime) On(string, runtime.EventHandler) {}
 
 func newTestServer(t *testing.T, apiToken string) *Server {
 	t.Helper()
@@ -22,25 +42,61 @@ func newTestServer(t *testing.T, apiToken string) *Server {
 		LogLevel:   "info",
 		APIToken:   apiToken,
 	}
-	ctx := context.Background()
-	store, err := storage.Open(ctx, cfg.DBPath)
+	store, err := storage.Open(context.Background(), cfg.DBPath)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return NewServer(cfg, store, nil, logger) // sessMgr nil（测试不涉会话）
+	return NewServer(cfg, store, nil, logger)
+}
+
+func newSessionTestServer(t *testing.T, apiToken string) *Server {
+	t.Helper()
+	cfg := &config.Config{
+		ListenAddr: ":0",
+		DBPath:     filepath.Join(t.TempDir(), "test.db"),
+		LogLevel:   "info",
+		APIToken:   apiToken,
+	}
+	store, err := storage.Open(context.Background(), cfg.DBPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mgr := session.NewManager(testRuntime{}, store, logger)
+	return NewServer(cfg, store, mgr, logger)
 }
 
 func doReq(t *testing.T, h http.Handler, method, path, token string) *httptest.ResponseRecorder {
+	return doBodyReq(t, h, method, path, token, "")
+}
+
+func doBodyReq(t *testing.T, h http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(method, path, nil)
+	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
+}
+
+func decodeError(t *testing.T, rec *httptest.ResponseRecorder) testErrorEnvelope {
+	t.Helper()
+	var body testErrorEnvelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode error body: %v; body=%s", err, rec.Body.String())
+	}
+	if body.Error.TraceID == "" || body.Error.Status != rec.Code {
+		t.Fatalf("error envelope=%+v status=%d", body, rec.Code)
+	}
+	return body
 }
 
 func TestHealthz(t *testing.T) {
@@ -50,7 +106,9 @@ func TestHealthz(t *testing.T) {
 		t.Fatalf("healthz = %d, want 200", rec.Code)
 	}
 	var body map[string]string
-	json.Unmarshal(rec.Body.Bytes(), &body)
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
 	if body["status"] != "ok" {
 		t.Errorf("healthz body = %v, want status:ok", body)
 	}
@@ -60,54 +118,145 @@ func TestReadyz(t *testing.T) {
 	s := newTestServer(t, "test-token")
 	rec := doReq(t, s.Handler(), "GET", "/readyz", "")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("readyz = %d, want 200（存储可达）", rec.Code)
+		t.Fatalf("readyz = %d, want 200", rec.Code)
 	}
 }
 
-func TestAuthRequired(t *testing.T) {
+func TestAuthAndLogin(t *testing.T) {
 	s := newTestServer(t, "test-token")
-	// 无 token → 401
-	if rec := doReq(t, s.Handler(), "GET", "/api/agents", ""); rec.Code != http.StatusUnauthorized {
+	if rec := doReq(t, s.Handler(), "GET", "/v1/containers", ""); rec.Code != http.StatusUnauthorized {
 		t.Errorf("无 token = %d, want 401", rec.Code)
+	} else if got := decodeError(t, rec); got.Error.Code != "UNAUTHORIZED" {
+		t.Errorf("error code=%q", got.Error.Code)
 	}
-	// 错 token → 401
-	if rec := doReq(t, s.Handler(), "GET", "/api/agents", "wrong"); rec.Code != http.StatusUnauthorized {
+	if rec := doReq(t, s.Handler(), "GET", "/v1/containers", "wrong"); rec.Code != http.StatusUnauthorized {
 		t.Errorf("错 token = %d, want 401", rec.Code)
 	}
-	// 对 token → 200
-	if rec := doReq(t, s.Handler(), "GET", "/api/agents", "test-token"); rec.Code != http.StatusOK {
-		t.Errorf("对 token = %d, want 200", rec.Code)
+	if rec := doBodyReq(t, s.Handler(), "POST", "/v1/auth/login", "", `{"token":"test-token"}`); rec.Code != http.StatusNoContent {
+		t.Errorf("login = %d, want 204", rec.Code)
+	} else if rec.Header().Get("Cache-Control") != "no-store" || rec.Body.Len() != 0 {
+		t.Errorf("login headers/body cache=%q body=%q", rec.Header().Get("Cache-Control"), rec.Body.String())
+	}
+	if rec := doBodyReq(t, s.Handler(), "POST", "/v1/auth/login", "", `{"token":"wrong"}`); rec.Code != http.StatusUnauthorized {
+		t.Errorf("bad login = %d, want 401", rec.Code)
 	}
 }
 
-func TestAuthFailClosedNoToken(t *testing.T) {
-	// 未配置 token → /api 全拒（fail-closed，不留洞）
-	s := newTestServer(t, "")
-	rec := doReq(t, s.Handler(), "GET", "/api/agents", "")
-	if rec.Code != http.StatusUnauthorized {
-		t.Errorf("无 token 配置 = %d, want 401（fail-closed）", rec.Code)
-	}
-}
-
-func TestListAgents(t *testing.T) {
+func TestListContainersAndDetail(t *testing.T) {
 	s := newTestServer(t, "test-token")
-	// 先存一个 container
 	ctx := context.Background()
 	if err := s.store.CreateContainer(ctx, &storage.Container{
-		ID: "ag-1", Name: "codex-worker-1", Framework: "codex", Status: "creating",
+		ID: "c1", Name: "codex-worker-1", Framework: "codex", Status: "creating",
 	}); err != nil {
-		t.Fatalf("seed agent: %v", err)
+		t.Fatalf("seed container: %v", err)
 	}
-	rec := doReq(t, s.Handler(), "GET", "/api/agents", "test-token")
+	rec := doReq(t, s.Handler(), "GET", "/v1/containers", "test-token")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list = %d, want 200", rec.Code)
 	}
-	var agents []map[string]interface{}
-	json.Unmarshal(rec.Body.Bytes(), &agents)
-	if len(agents) != 1 || agents[0]["name"] != "codex-worker-1" {
-		t.Errorf("list agents = %v, want 1 条 codex-worker-1", agents)
+	var list struct {
+		Items         []ContainerView `json:"items"`
+		NextPageToken string          `json:"next_page_token"`
 	}
-	if _, ok := agents[0]["k8s_worker"]; ok {
-		t.Error("legacy k8s_worker must not be exposed")
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 1 || list.Items[0].ID != "c1" || list.NextPageToken != "" {
+		t.Fatalf("list=%+v", list)
+	}
+	if rec := doReq(t, s.Handler(), "GET", "/v1/containers?page_size=0", "test-token"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid page size = %d, want 400", rec.Code)
+	}
+	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c1", "test-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("detail = %d, want 200", rec.Code)
+	}
+	var detail ContainerDetailView
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.ID != "c1" || detail.Version != 0 {
+		t.Fatalf("detail=%+v", detail)
+	}
+}
+
+func TestConfigCASRoute(t *testing.T) {
+	s := newTestServer(t, "test-token")
+	ctx := context.Background()
+	if err := s.store.CreateContainer(ctx, &storage.Container{ID: "c1", Name: "c1", Framework: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	rec := doBodyReq(t, s.Handler(), "PUT", "/v1/containers/c1/config", "test-token", `{"config":{"modelDefault":"missing-version"}}`)
+	if rec.Code != http.StatusBadRequest || decodeError(t, rec).Error.Code != "INVALID_ARGUMENT" {
+		t.Fatalf("missing config version code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doBodyReq(t, s.Handler(), "PUT", "/v1/containers/c1/config", "test-token", `{"version":0,"config":{"modelDefault":"model-a"}}`)
+	if rec.Code != http.StatusOK || rec.Body.String() == "" {
+		t.Fatalf("first config update code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doBodyReq(t, s.Handler(), "PUT", "/v1/containers/c1/config", "test-token", `{"version":0,"config":{"modelDefault":"stale"}}`)
+	if rec.Code != http.StatusConflict || decodeError(t, rec).Error.Code != "CONFLICT" {
+		t.Fatalf("stale config code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doBodyReq(t, s.Handler(), "PUT", "/v1/containers/c1/config", "test-token", `{"version":1,"config":{"token":"blocked"}}`)
+	if rec.Code != http.StatusUnprocessableEntity || decodeError(t, rec).Error.Code != "CONFIG_INVALID" {
+		t.Fatalf("invalid config code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	cfg, version, err := s.store.GetDesiredConfig(ctx, "c1")
+	if err != nil || version != 1 || string(cfg) != `{"modelDefault":"model-a"}` {
+		t.Fatalf("stored config=%s version=%d err=%v", cfg, version, err)
+	}
+}
+
+func TestSessionRoutesAndContainerOwnership(t *testing.T) {
+	s := newSessionTestServer(t, "test-token")
+	rec := doBodyReq(t, s.Handler(), "POST", "/v1/containers/c1/session", "test-token", `{"model":"model-a","cwd":"/workspace","input":"hello"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create session = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		SessionID string `json:"sessionId"`
+		Status    string `json:"status"`
+		Model     string `json:"model"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.SessionID == "" || created.Status != "running" || created.Model != "model-a" {
+		t.Fatalf("created=%+v", created)
+	}
+	if rec := doBodyReq(t, s.Handler(), "POST", "/v1/containers/c1/session/"+created.SessionID+"/steer", "test-token", `{"input":"next"}`); rec.Code != http.StatusOK {
+		t.Fatalf("steer = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, s.Handler(), "POST", "/v1/containers/other/session/"+created.SessionID+"/interrupt", "test-token"); rec.Code != http.StatusNotFound {
+		t.Fatalf("cross-container interrupt = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, s.Handler(), "POST", "/v1/containers/c1/session/"+created.SessionID+"/interrupt", "test-token"); rec.Code != http.StatusOK {
+		t.Fatalf("interrupt = %d body=%s", rec.Code, rec.Body.String())
+	}
+	c, err := s.store.GetContainer(context.Background(), "c1")
+	if err != nil || c.Framework != "codex" || c.Name != "c1" {
+		t.Fatalf("implicit container=%+v err=%v", c, err)
+	}
+}
+
+func TestLegacyAndUnsupportedRoutesUseErrorEnvelope(t *testing.T) {
+	s := newTestServer(t, "test-token")
+	for _, path := range []string{"/api/agents", "/api/sessions", "/v1/containers/c1/session/s1/message"} {
+		rec := doReq(t, s.Handler(), "GET", path, "test-token")
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("path %s = %d, want 404", path, rec.Code)
+		}
+		if got := decodeError(t, rec); got.Error.Code != "NOT_FOUND" {
+			t.Fatalf("path %s error=%+v", path, got.Error)
+		}
+	}
+	if rec := doReq(t, s.Handler(), "POST", "/v1/containers", "test-token"); rec.Code != http.StatusNotFound {
+		t.Fatalf("planned create route = %d, want 404", rec.Code)
+	}
+	if rec := doReq(t, s.Handler(), "POST", "/v1/containers/c1/config", "test-token"); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("config wrong method = %d, want 405", rec.Code)
+	} else if got := decodeError(t, rec); got.Error.Status != http.StatusMethodNotAllowed {
+		t.Fatalf("config wrong method envelope=%+v", got.Error)
 	}
 }

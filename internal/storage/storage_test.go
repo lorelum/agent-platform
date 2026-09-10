@@ -314,6 +314,62 @@ func TestDesiredConfigAndJSONValidation(t *testing.T) {
 	}
 }
 
+func TestContainerPagination(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	for _, id := range []string{"c1", "c2", "c3"} {
+		if err := s.CreateContainer(ctx, &Container{ID: id, Name: id, Framework: "codex"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := s.ListContainersPage(ctx, "", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Items) != 2 || first.NextPageToken == "" {
+		t.Fatalf("first page=%+v", first)
+	}
+	second, err := s.ListContainersPage(ctx, first.NextPageToken, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Items) != 1 || second.NextPageToken != "" || second.Items[0].ID == first.Items[0].ID || second.Items[0].ID == first.Items[1].ID {
+		t.Fatalf("second page=%+v", second)
+	}
+	if _, err := s.ListContainersPage(ctx, "not-a-valid-cursor", 2); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid cursor err=%v", err)
+	}
+	if _, err := s.ListContainersPage(ctx, "", MaxContainerPageSize+1); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid page size err=%v", err)
+	}
+}
+
+func TestDesiredConfigCAS(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	if err := s.CreateContainer(ctx, &Container{ID: "c1", Name: "worker-1", Framework: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	version, err := s.SetDesiredConfigIfRevision(ctx, "c1", 0, DesiredConfig(`{"model":"a"}`))
+	if err != nil || version != 1 {
+		t.Fatalf("first CAS version=%d err=%v", version, err)
+	}
+	if _, err := s.SetDesiredConfigIfRevision(ctx, "c1", 0, DesiredConfig(`{"model":"stale"}`)); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale CAS err=%v", err)
+	}
+	cfg, version, err := s.GetDesiredConfig(ctx, "c1")
+	if err != nil || version != 1 || string(cfg) != `{"model":"a"}` {
+		t.Fatalf("after stale CAS cfg=%s version=%d err=%v", cfg, version, err)
+	}
+	if _, err := s.SetDesiredConfigIfRevision(ctx, "c1", 1, DesiredConfig(`{"token":"blocked"}`)); err == nil {
+		t.Fatal("invalid config should fail")
+	}
+	cfg, version, err = s.GetDesiredConfig(ctx, "c1")
+	if err != nil || version != 1 || string(cfg) != `{"model":"a"}` {
+		t.Fatalf("after invalid CAS cfg=%s version=%d err=%v", cfg, version, err)
+	}
+}
+
 func TestSessionLifecycle(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
@@ -339,6 +395,13 @@ func TestSessionLifecycle(t *testing.T) {
 	}
 	if sessions[0].ContainerID != "c1" || sessions[0].ClosedAt == "" || sessions[0].Status != "completed" {
 		t.Fatalf("session=%+v", sessions[0])
+	}
+	got, err := s.GetSession(ctx, "s1")
+	if err != nil || got.Model != "model-a" || got.ThreadID != "thread-1" {
+		t.Fatalf("get session=%+v err=%v", got, err)
+	}
+	if _, err := s.GetSession(ctx, "nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("get session not found err=%v", err)
 	}
 	if err := s.SetSessionThread(ctx, "nope", "thread"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("not found err=%v", err)

@@ -13,6 +13,7 @@ AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi
 - `cmd/llm-gateway` — Go LLM 网关入口（数据面 :8080 代理 + 管理面 :8081，ADR 0003）
 - `internal/` — Go 编排面模块：config / http / storage(SQLite) / runtime(TS 子进程) / session / taskqueue / lifecycle(接口) / k8s(接口) / gateway(网关 v2：代理内核/配置快照/Secret watch，stdlib-only)
 - `agent-runtime/` — TS 会话面（node）：codex app-server 会话 + IPC 边界（独立 npm 包）
+- `web/` — 前端 OpenAPI 类型生成目标（独立 npm 包，页面实现后续任务接入）
 - `ipc/` — IPC 契约（Go↔TS NDJSON JSON-RPC，`ipc.schema.json` 唯一源）
 - `openapi/` — HTTP 契约目录：`openapi.yaml`（control-plane，gen:api 源）+ `gateway.yaml`（llm-gateway 管理 API，不走 gen:api，由 internal/gateway 测试核对）
 - `deploy/baseline/` — 已验证可复现基线（密钥集群侧 bootstrap/版本全 pin；控制面接管 worker 供给后退役）
@@ -24,7 +25,8 @@ AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi
 - Go 测试：`go test ./...`；构建：`go build ./cmd/...`；vet：`go vet ./...`
 - 编排面冒烟：`go run ./cmd/control-plane`（env: CONTROL_PLANE_DB / CONTROL_PLANE_TOKEN / CONTROL_PLANE_LOG_LEVEL）
 - TS 会话面：`cd agent-runtime && npm run typecheck` / `npm run build`（dist 产物不入库）
-- 契约：`openapi/openapi.yaml`（control-plane HTTP）、`openapi/gateway.yaml`（网关管理 API，无生成物）、`ipc/ipc.schema.json`（IPC）——改动需两侧同步
+- 前端契约生成：`cd web && npm ci && npm run gen:api`
+- 契约：`openapi/openapi.yaml`（control-plane HTTP，生成 `agent-runtime/src/generated/api.ts` 与 `web/src/api/types.ts`）、`openapi/gateway.yaml`（网关管理 API，无生成物）、`ipc/ipc.schema.json`（IPC）——改动需两侧同步
 
 ## 代码规则（Go）
 
@@ -52,5 +54,5 @@ AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi
 - **密钥仅存集群 Secret**：模型 key/中转站 key/token 值不入代码/测试/文档/manifests/日志；仓库只留占位模板（`*.example`）；轮换 = 集群侧 live patch（零 PR）。引用（`$ENV_VAR`）与值区分
 - 不跑任何 publish 类命令（发版走 CI）；不手动 docker push 公共 registry
 - `deploy/baseline/` 既有 manifests 是已验证基线，改动需回归安排；不"顺手"改
-- 生成物禁手改：agent-runtime/dist 不入库（.gitignore）；openapi 生成物 = `agent-runtime/src/generated/api.ts`（`npm run gen:api` 生成，提交入库），改 openapi.yaml 后必须重跑 gen:api 再提交，CI `contract-gen` job 校验漂移
+- 生成物禁手改：agent-runtime/dist 不入库（.gitignore）；OpenAPI 生成物 = `agent-runtime/src/generated/api.ts` 与 `web/src/api/types.ts`（各自 `npm run gen:api` 生成，提交入库），改 openapi.yaml 后必须重跑两个目标再提交，CI `contract-gen` job 校验双目标漂移
 - 不提交与 issue 无关文件（临时脚本/.bak/构建产物）
