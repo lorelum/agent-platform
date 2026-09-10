@@ -278,7 +278,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		if s.logger != nil {
 			s.logger.Error("start session", "err", err)
 		}
-		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "session start failed")
+		writeMappedAPIError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"sessionId": sessionID, "status": "running", "model": req.Model})

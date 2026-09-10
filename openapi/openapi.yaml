@@ -162,6 +162,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Internal'
     delete:
       x-implementation-status: planned
       tags: [containers]
@@ -229,6 +231,8 @@ paths:
           $ref: '#/components/responses/ConfigInvalid'
         '500':
           $ref: '#/components/responses/Internal'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
   /v1/containers/{containerId}/idle-policy:
     x-implementation-status: planned
     parameters:
@@ -314,6 +318,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/Internal'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
   /v1/containers/{containerId}/session/{sessionId}:
     parameters:
       - $ref: '#/components/parameters/ContainerId'
@@ -447,6 +453,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/Internal'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
   /v1/containers/{containerId}/session/{sessionId}/interrupt:
     parameters:
       - $ref: '#/components/parameters/ContainerId'
@@ -468,6 +476,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/Internal'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 components:
   securitySchemes:
     bearerAuth:

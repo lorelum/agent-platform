@@ -208,6 +208,22 @@ func TestConfigCASRoute(t *testing.T) {
 	}
 }
 
+func TestSessionStartConflictUsesConflictEnvelope(t *testing.T) {
+	s := newSessionTestServer(t, "test-token")
+	if err := s.store.CreateContainer(context.Background(), &storage.Container{
+		ID: "c1", Name: "registered-name", Framework: "codex",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec := doBodyReq(t, s.Handler(), "POST", "/v1/containers/c1/session", "test-token", `{"model":"model-a"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("session conflict = %d, want 409 body=%s", rec.Code, rec.Body.String())
+	}
+	if got := decodeError(t, rec); got.Error.Code != "CONFLICT" {
+		t.Fatalf("session conflict error=%+v", got.Error)
+	}
+}
+
 func TestSessionRoutesAndContainerOwnership(t *testing.T) {
 	s := newSessionTestServer(t, "test-token")
 	rec := doBodyReq(t, s.Handler(), "POST", "/v1/containers/c1/session", "test-token", `{"model":"model-a","cwd":"/workspace","input":"hello"}`)
