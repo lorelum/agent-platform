@@ -45,11 +45,21 @@ type RESTLogReader struct {
 	timeout   time.Duration
 }
 
-// NewRESTLogReader 构造标准库 Kubernetes REST reader；caFile 为空时使用系统 CA。
-func NewRESTLogReader(apiURL, token, caFile, namespace string, client *http.Client) (*RESTLogReader, error) {
+// parseAPIURL 校验 Kubernetes API URL 形态（仅 scheme+host，无 path/query/
+// fragment/user；http/https）。RESTLogReader 与 client-go Client 构造共享。
+func parseAPIURL(apiURL string) (*url.URL, error) {
 	u, err := url.Parse(apiURL)
 	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, fmt.Errorf("invalid Kubernetes API URL %q", apiURL)
+	}
+	return u, nil
+}
+
+// NewRESTLogReader 构造标准库 Kubernetes REST reader；caFile 为空时使用系统 CA。
+func NewRESTLogReader(apiURL, token, caFile, namespace string, client *http.Client) (*RESTLogReader, error) {
+	u, err := parseAPIURL(apiURL)
+	if err != nil {
+		return nil, err
 	}
 	if token == "" {
 		return nil, errors.New("Kubernetes API token is required")

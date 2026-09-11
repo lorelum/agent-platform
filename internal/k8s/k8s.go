@@ -1,28 +1,125 @@
-// Package k8s k8s 交互下沉点（接口骨架）。
+// Package k8s k8s 交互唯一下沉点（provisioner + status watcher）。
 //
-// ADR 0001 / AP-99：k8s = lifecycle 的唯一下沉点（provisioner + status watcher）。
-// 本包只定义接口（框架面完整）；client-go 真实现 P3 完整调度时落（回 paseo 后按需），
-// 避免为骨架引入 client-go 巨依赖（单二进制体积 / 编译时间）。
+// ADR 0001 / issue #81：本包是仓库唯一允许直接 import k8s.io/* 的包；
+// 上层（http/lifecycle/session/storage/cmd）只见本文件定义的项目自有模型
+// 与 WorkerOperator 窄接口，不接触 client-go 类型。worker 对象结构由
+// embed 模板渲染（结构对齐 deploy/baseline 的 codex-worker 模板，已解释
+// 差异见 issue #81：digest pin、per-worker ConfigMap、worker 单键 selector）。
 package k8s
 
 import "context"
 
-// PodStatus 一个 worker pod 的观测状态。
-type PodStatus struct {
-	Name      string
-	Phase     string // Pending|Running|Succeeded|Failed|Unknown
-	Ready     bool
-	Namespace string
+// 平台统一标签键（issue #81 拍板；renderer 注入与 Adopt 归属校验共用此单一来源）。
+const (
+	LabelManagedBy   = "app.kubernetes.io/managed-by"
+	LabelContainerID = "agentplatform.io/container-id"
+	LabelFramework   = "agentplatform.io/framework"
+	LabelWorker      = "worker"
+	ManagedByValue   = "agent-platform"
+
+	// LabelAppLegacy / AppLegacyCodex：codex Pod template 额外保留的普通标签
+	// （不进 selector）。当前 llm-gateway-v2 数据面 NetworkPolicy 依赖
+	// app: codex-worker 放行 worker → gateway:8080；M2-c 重构 NP 时再随
+	// framework 标签迁移，此前不得移除（issue #81 已知差异）。
+	LabelAppLegacy = "app"
+	AppLegacyCodex = "codex-worker"
+
+	// AnnotationRestartedAt：Restart 通过更新该 annotation 触发 Deployment
+	// 滚动重建（不手工删 Pod，避免与 Deployment reconcile 竞态）。
+	AnnotationRestartedAt = "agentplatform.io/restarted-at"
+
+	// AnnotationDisplayName：展示名（WorkerSpec.Name）只进 annotation，
+	// 不参与对象命名（命名由 ContainerID 唯一决定）。
+	AnnotationDisplayName = "agentplatform.io/name"
+)
+
+// ImageSpec digest-pinned 镜像。mutable tag 在结构上没有载体（tag 不是
+// 字段），Digest 为空或非法同样在渲染入口被拒绝（fail-closed）。
+type ImageSpec struct {
+	Repository string // 如 ghcr.io/lorelum/agent-platform/codex-worker（不含 tag/digest）
+	Digest     string // sha256:<64 位十六进制>
 }
 
-// Client k8s 交互接口（provisioner + watcher 的骨架契约）。
-type Client interface {
-	// ListWorkers 列 agent worker pods。
-	ListWorkers(ctx context.Context, namespace string) ([]PodStatus, error)
-	// WatchWorkers 监听 worker pod 状态变化（status watcher）。
-	WatchWorkers(ctx context.Context, namespace string, onEvent func(PodStatus)) error
-	// ApplyManifest 应用一个部署清单（创建/更新 worker deployment）。
-	ApplyManifest(ctx context.Context, manifest []byte) error
-	// DeleteWorker 删除 worker deployment（保留 PVC）。
-	DeleteWorker(ctx context.Context, namespace, name string) error
+// ResourceValues 资源量（Kubernetes quantity 字符串，如 250m / 2 / 512Mi / 4Gi）。
+type ResourceValues struct {
+	CPU    string
+	Memory string
+}
+
+// ResourceSpec 容器资源。渲染入口用 quantity 规则校验，非法即 ErrInvalidSpec。
+type ResourceSpec struct {
+	Requests ResourceValues
+	Limits   ResourceValues
+}
+
+// SecretRef Secret 引用（三元组）。渲染为 env.valueFrom.secretKeyRef，
+// Secret 明文不进入模板 / 渲染结果 / 日志（红线）。
+type SecretRef struct {
+	EnvVar     string // 容器内 env 变量名，如 CODEX_WS_TOKEN
+	SecretName string // 如 happy-secrets
+	Key        string // 如 codex-ws-token
+}
+
+// ConfigProjection per-worker ConfigMap 数据（issue #81 拍板的四个固定键）。
+// b1 只做原样透传，渲染器不合并、不转换格式；catalog profile 到
+// config.toml / model-catalog.json 的语义投影归 M2-f。
+type ConfigProjection struct {
+	ConfigTOML        string // config.toml（codex 配置，启动脚本 symlink 目标）
+	ModelCatalogJSON  string // model-catalog.json（config.toml 的 model_catalog_json 指向）
+	PaseoConfigJSON   string // paseo-config.json（daemon 首启初始化模板）
+	DesiredConfigJSON string // desired-config.json（L3 desired config 整体存放）
+}
+
+// WorkerSpec 一个 worker 的期望状态（对齐 storage.Container + 部署面参数）。
+type WorkerSpec struct {
+	ContainerID string // 对象命名主键：Deployment/Service=<id>，ConfigMap=<id>-config，PVC=<id>-{workspace,codex,paseo}
+	Name        string // 展示名（仅进 annotation）
+	Framework   string // 当前仅 codex
+	Namespace   string // 由 control-plane 配置提供，不落 storage.K8sRefs
+
+	Image      ImageSpec
+	Resources  ResourceSpec
+	Config     ConfigProjection
+	SecretRefs []SecretRef
+}
+
+// ObjectRefs 创建/接管成功后的对象引用（namespace 来自 control-plane 配置）。
+type ObjectRefs struct {
+	Namespace  string
+	Deployment string
+	Service    string
+	ConfigMap  string
+	PVCs       []string
+}
+
+// Observation watch 事件的项目内投影：Deployment 事件填 Replicas/Available，
+// Pod 事件填 PodName/Phase/Ready；Deleted 表示对象被删除。watch 流自身的
+// 错误走 Observe 返回值，不进 Observation。
+type Observation struct {
+	Deployment string
+	PodName    string
+	Phase      string // Pod phase（Pod 事件）
+	Ready      bool   // Pod Ready 条件（Pod 事件）
+	Deleted    bool
+	Replicas   int32 // spec.replicas（Deployment 事件）
+	Available  int32 // status.availableReplicas（Deployment 事件）
+}
+
+// WorkerOperator 面向业务动作的窄接口（issue #81 操作语义）：
+//   - Provision：按 ConfigMap → PVC×3 → Service → Deployment 顺序创建（Deployment
+//     最后，避免 Pod 在依赖缺失时启动）；对已存在且归属一致的对象只校验不
+//     patch（spec drift 修复归 M2-b3）；中途失败不跨对象回滚，靠幂等重试收敛。
+//   - Adopt：显式接管已存在且归属匹配的完整对象集合；不匹配返回 ErrConflict，
+//     不完整返回 ErrIncomplete，不静默覆盖。
+//   - Scale：仅 0 ↔ 1（0 保留全部对象与 PVC，只停 Pod）。
+//   - Restart：更新 AnnotationRestartedAt 触发滚动重建，不手工删 Pod。
+//   - Delete：删 Deployment/Service/ConfigMap，保留三块 PVC、Secret、数据库记录。
+//   - Observe：watch 事件转 Observation；context 取消正常退出，watch 断开显式返回。
+type WorkerOperator interface {
+	Provision(ctx context.Context, spec WorkerSpec) (ObjectRefs, error)
+	Adopt(ctx context.Context, spec WorkerSpec) (ObjectRefs, error)
+	Scale(ctx context.Context, ref ObjectRefs, replicas int32) error
+	Restart(ctx context.Context, ref ObjectRefs) error
+	Delete(ctx context.Context, ref ObjectRefs) error
+	Observe(ctx context.Context, ref ObjectRefs, onEvent func(Observation)) error
 }

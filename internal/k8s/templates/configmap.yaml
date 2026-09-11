@@ -1,0 +1,8 @@
+# per-worker ConfigMap 模板骨架。data 四键（config.toml / model-catalog.json /
+# paseo-config.json / desired-config.json，issue #81 拍板）由 renderer 解码后注入，
+# 不走模板文本——多行内容的 YAML 转义由 sigs.k8s.io/yaml 在序列化层面保证。
+# 不复用 baseline 的共享 codex-config（L3 desired config 按容器分片）。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .ID }}-config

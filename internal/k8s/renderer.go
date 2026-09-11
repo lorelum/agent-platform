@@ -1,0 +1,301 @@
+package k8s
+
+import (
+	"bytes"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"text/template"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"sigs.k8s.io/yaml"
+)
+
+//go:embed templates/*.yaml
+var templateFS embed.FS
+
+// 操作语义 typed error（与 logs.go 的 ErrUnsupportedFramework 并列）。
+var (
+	ErrInvalidSpec    = errors.New("k8s: invalid worker spec")
+	ErrConflict       = errors.New("k8s: object exists with different ownership")
+	ErrIncomplete     = errors.New("k8s: worker object set incomplete")
+	ErrObjectNotFound = errors.New("k8s: object not found")
+)
+
+var (
+	// Service 名（= container ID）受最严约束：DNS-1035 label（字母开头）。
+	// Deployment/ConfigMap/PVC 名义上允许更宽的 DNS-1123 subdomain，但对象
+	// 命名共用 container ID，按最严标准统一校验，避免 k8s API 侧拒绝。
+	dns1035LabelRe = regexp.MustCompile(`^[a-z]([-a-z0-9]*[a-z0-9])?$`)
+	dns1123LabelRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	// Secret 名（DNS-1123 subdomain，允许 '.' 分段）与 Secret key（[-._a-zA-Z0-9]）。
+	dns1123SubdomainRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+	secretKeyRe        = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
+	digestRe           = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	envVarNameRe       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
+
+const (
+	maxIDLen  = 63 // DNS-1035 label 上限（Service 名约束）
+	maxNameLn = 256
+
+	pvcWorkspaceStorage = "20Gi"
+	pvcCodexStorage     = "1Gi"
+	pvcPaseoStorage     = "1Gi"
+)
+
+// ConfigMap data 固定键（issue #81 拍板；前三个保持 baseline 挂载/启动
+// 脚本契约，desired-config.json 整体存放 L3 desired config）。
+const (
+	CMKeyConfigTOML        = "config.toml"
+	CMKeyModelCatalogJSON  = "model-catalog.json"
+	CMKeyPaseoConfigJSON   = "paseo-config.json"
+	CMKeyDesiredConfigJSON = "desired-config.json"
+)
+
+// renderedBundle 渲染产物（包私有：client-go 类型不出包边界）。
+type renderedBundle struct {
+	Deployment appsv1.Deployment
+	Service    corev1.Service
+	ConfigMap  corev1.ConfigMap
+	PVCs       []corev1.PersistentVolumeClaim
+}
+
+func (b *renderedBundle) refs(namespace string) ObjectRefs {
+	pvcs := make([]string, len(b.PVCs))
+	for i, p := range b.PVCs {
+		pvcs[i] = p.Name
+	}
+	return ObjectRefs{
+		Namespace:  namespace,
+		Deployment: b.Deployment.Name,
+		Service:    b.Service.Name,
+		ConfigMap:  b.ConfigMap.Name,
+		PVCs:       pvcs,
+	}
+}
+
+var (
+	deployTpl = template.Must(template.ParseFS(templateFS, "templates/deployment.yaml"))
+	serviceTpl = template.Must(template.ParseFS(templateFS, "templates/service.yaml"))
+	pvcTpl     = template.Must(template.ParseFS(templateFS, "templates/pvc.yaml"))
+	cmTpl      = template.Must(template.ParseFS(templateFS, "templates/configmap.yaml"))
+)
+
+// renderWorker 校验并渲染一套 worker 对象。校验在渲染入口完成（fail-closed），
+// 不等 k8s API 返回错误。
+func renderWorker(spec WorkerSpec) (*renderedBundle, error) {
+	if err := validateSpec(&spec); err != nil {
+		return nil, err
+	}
+	dep, err := renderDeployment(spec)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := renderService(spec)
+	if err != nil {
+		return nil, err
+	}
+	cm, err := renderConfigMap(spec)
+	if err != nil {
+		return nil, err
+	}
+	pvcs, err := renderPVCs(spec)
+	if err != nil {
+		return nil, err
+	}
+	return &renderedBundle{Deployment: dep, Service: svc, ConfigMap: cm, PVCs: pvcs}, nil
+}
+
+func validateSpec(spec *WorkerSpec) error {
+	if spec.ContainerID == "" || len(spec.ContainerID) > maxIDLen || !dns1035LabelRe.MatchString(spec.ContainerID) {
+		return fmt.Errorf("%w: container id %q 不合法（需 DNS-1035 label、≤63 字符，全对象命名按最严约束）",
+			ErrInvalidSpec, spec.ContainerID)
+	}
+	if spec.Name == "" || len(spec.Name) > maxNameLn {
+		return fmt.Errorf("%w: name 为空或超长（≤%d）", ErrInvalidSpec, maxNameLn)
+	}
+	if spec.Namespace == "" || !dns1123LabelRe.MatchString(spec.Namespace) {
+		return fmt.Errorf("%w: namespace %q 不合法（需 DNS-1123 label）", ErrInvalidSpec, spec.Namespace)
+	}
+	switch spec.Framework {
+	case "codex":
+	default:
+		return fmt.Errorf("%w: framework %q（当前仅支持 codex）", ErrUnsupportedFramework, spec.Framework)
+	}
+	if spec.Image.Repository == "" || strings.ContainsAny(spec.Image.Repository, "@ \t") {
+		return fmt.Errorf("%w: image repository %q 不合法（不含 tag/digest，不允许空白与 @）",
+			ErrInvalidSpec, spec.Image.Repository)
+	}
+	// repository 不携带 tag（review #82 F4）：最后一个路径段之后不允许出现
+	// ':'——registry 的 host:port 在最后一个 '/' 之前，不受影响。
+	repoTail := spec.Image.Repository
+	if idx := strings.LastIndex(repoTail, "/"); idx >= 0 {
+		repoTail = repoTail[idx:]
+	}
+	if strings.Contains(repoTail, ":") {
+		return fmt.Errorf("%w: image repository %q 携带了 tag（digest pin 下不应有 tag 载体）",
+			ErrInvalidSpec, spec.Image.Repository)
+	}
+	if !digestRe.MatchString(spec.Image.Digest) {
+		// 结构上 mutable tag 无载体；此处同时拒绝空/非 sha256/非 64 位十六进制。
+		return fmt.Errorf("%w: image digest %q 不合法（需 sha256:<64 位十六进制>，mutable tag 不被接受）",
+			ErrInvalidSpec, spec.Image.Digest)
+	}
+	for _, q := range []struct{ what, val string }{
+		{"requests.cpu", spec.Resources.Requests.CPU},
+		{"requests.memory", spec.Resources.Requests.Memory},
+		{"limits.cpu", spec.Resources.Limits.CPU},
+		{"limits.memory", spec.Resources.Limits.Memory},
+	} {
+		if _, err := resource.ParseQuantity(q.val); err != nil {
+			return fmt.Errorf("%w: %s %q 不是合法 quantity: %v", ErrInvalidSpec, q.what, q.val, err)
+		}
+	}
+	seen := map[string]bool{}
+	for _, ref := range spec.SecretRefs {
+		if !envVarNameRe.MatchString(ref.EnvVar) {
+			return fmt.Errorf("%w: secret ref env var %q 不合法", ErrInvalidSpec, ref.EnvVar)
+		}
+		if seen[ref.EnvVar] {
+			return fmt.Errorf("%w: secret ref env var %q 重复", ErrInvalidSpec, ref.EnvVar)
+		}
+		seen[ref.EnvVar] = true
+		// Secret name / key 在渲染入口按 k8s 规则校验（review #82 F5，
+		// fail-closed：不等 apiserver 拒绝）。
+		if len(ref.SecretName) > 253 || !dns1123SubdomainRe.MatchString(ref.SecretName) {
+			return fmt.Errorf("%w: secret ref %q 的 secret name %q 不合法（DNS-1123 subdomain）",
+				ErrInvalidSpec, ref.EnvVar, ref.SecretName)
+		}
+		if len(ref.Key) > 253 || !secretKeyRe.MatchString(ref.Key) {
+			return fmt.Errorf("%w: secret ref %q 的 key %q 不合法（[-._a-zA-Z0-9]）",
+				ErrInvalidSpec, ref.EnvVar, ref.Key)
+		}
+	}
+	// 透传不合并，但 JSON 键内容必须可解析（防坏数据进 ConfigMap）。
+	for _, j := range []struct{ key, val string }{
+		{CMKeyModelCatalogJSON, spec.Config.ModelCatalogJSON},
+		{CMKeyPaseoConfigJSON, spec.Config.PaseoConfigJSON},
+		{CMKeyDesiredConfigJSON, spec.Config.DesiredConfigJSON},
+	} {
+		if j.val != "" && !json.Valid([]byte(j.val)) {
+			return fmt.Errorf("%w: config %s 不是合法 JSON", ErrInvalidSpec, j.key)
+		}
+	}
+	return nil
+}
+
+// platformLabels 平台统一标签（renderer 注入与 Adopt 归属校验的单一来源）。
+// worker 标签值 = deployment 名 = container ID，与日志读取（worker=<deployment>）
+// 及 Service selector 保持一致。
+func platformLabels(spec WorkerSpec) map[string]string {
+	return map[string]string{
+		LabelManagedBy:   ManagedByValue,
+		LabelContainerID: spec.ContainerID,
+		LabelFramework:   spec.Framework,
+		LabelWorker:      spec.ContainerID,
+	}
+}
+
+type deploymentParams struct {
+	ID            string
+	Image         string
+	CPURequest    string
+	MemoryRequest string
+	CPULimit      string
+	MemoryLimit   string
+	SecretRefs    []SecretRef
+}
+
+func renderDeployment(spec WorkerSpec) (appsv1.Deployment, error) {
+	params := deploymentParams{
+		ID:            spec.ContainerID,
+		Image:         spec.Image.Repository + "@" + spec.Image.Digest,
+		CPURequest:    spec.Resources.Requests.CPU,
+		MemoryRequest: spec.Resources.Requests.Memory,
+		CPULimit:      spec.Resources.Limits.CPU,
+		MemoryLimit:   spec.Resources.Limits.Memory,
+		SecretRefs:    spec.SecretRefs,
+	}
+	var buf bytes.Buffer
+	if err := deployTpl.Execute(&buf, params); err != nil {
+		return appsv1.Deployment{}, fmt.Errorf("k8s: 执行 deployment 模板: %w", err)
+	}
+	var dep appsv1.Deployment
+	if err := yaml.Unmarshal(buf.Bytes(), &dep); err != nil {
+		return appsv1.Deployment{}, fmt.Errorf("k8s: 解码 deployment 渲染结果: %w", err)
+	}
+	dep.Labels = platformLabels(spec)
+	// Pod template = 统一标签 + app legacy（codex 专属普通标签，NP 依赖，见 k8s.go）。
+	podLabels := make(map[string]string, len(dep.Labels)+1)
+	for k, v := range dep.Labels {
+		podLabels[k] = v
+	}
+	podLabels[LabelAppLegacy] = AppLegacyCodex
+	dep.Spec.Template.Labels = podLabels
+	if dep.Annotations == nil {
+		dep.Annotations = map[string]string{}
+	}
+	dep.Annotations[AnnotationDisplayName] = spec.Name
+	return dep, nil
+}
+
+func renderService(spec WorkerSpec) (corev1.Service, error) {
+	var buf bytes.Buffer
+	if err := serviceTpl.Execute(&buf, map[string]string{"ID": spec.ContainerID}); err != nil {
+		return corev1.Service{}, fmt.Errorf("k8s: 执行 service 模板: %w", err)
+	}
+	var svc corev1.Service
+	if err := yaml.Unmarshal(buf.Bytes(), &svc); err != nil {
+		return corev1.Service{}, fmt.Errorf("k8s: 解码 service 渲染结果: %w", err)
+	}
+	svc.Labels = platformLabels(spec)
+	return svc, nil
+}
+
+func renderConfigMap(spec WorkerSpec) (corev1.ConfigMap, error) {
+	var buf bytes.Buffer
+	if err := cmTpl.Execute(&buf, map[string]string{"ID": spec.ContainerID}); err != nil {
+		return corev1.ConfigMap{}, fmt.Errorf("k8s: 执行 configmap 模板: %w", err)
+	}
+	var cm corev1.ConfigMap
+	if err := yaml.Unmarshal(buf.Bytes(), &cm); err != nil {
+		return corev1.ConfigMap{}, fmt.Errorf("k8s: 解码 configmap 渲染结果: %w", err)
+	}
+	cm.Labels = platformLabels(spec)
+	// 四键固定，b1 原样透传（语义投影归 M2-f）。
+	cm.Data = map[string]string{
+		CMKeyConfigTOML:        spec.Config.ConfigTOML,
+		CMKeyModelCatalogJSON:  spec.Config.ModelCatalogJSON,
+		CMKeyPaseoConfigJSON:   spec.Config.PaseoConfigJSON,
+		CMKeyDesiredConfigJSON: spec.Config.DesiredConfigJSON,
+	}
+	return cm, nil
+}
+
+func renderPVCs(spec WorkerSpec) ([]corev1.PersistentVolumeClaim, error) {
+	defs := []struct{ suffix, storage string }{
+		{"-workspace", pvcWorkspaceStorage},
+		{"-codex", pvcCodexStorage},
+		{"-paseo", pvcPaseoStorage},
+	}
+	pvcs := make([]corev1.PersistentVolumeClaim, 0, len(defs))
+	for _, d := range defs {
+		var buf bytes.Buffer
+		if err := pvcTpl.Execute(&buf, struct{ Name, Storage string }{spec.ContainerID + d.suffix, d.storage}); err != nil {
+			return nil, fmt.Errorf("k8s: 执行 pvc 模板: %w", err)
+		}
+		var pvc corev1.PersistentVolumeClaim
+		if err := yaml.Unmarshal(buf.Bytes(), &pvc); err != nil {
+			return nil, fmt.Errorf("k8s: 解码 pvc 渲染结果: %w", err)
+		}
+		pvc.Labels = platformLabels(spec)
+		pvcs = append(pvcs, pvc)
+	}
+	return pvcs, nil
+}

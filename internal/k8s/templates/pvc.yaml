@@ -1,0 +1,11 @@
+# worker PVC 模板（渲染三次：workspace 20Gi / codex 1Gi / paseo 1Gi，容量
+# 固定对齐 baseline，不进 WorkerSpec 参数化——issue #81 拍板）。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Name }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: {{ .Storage }}
