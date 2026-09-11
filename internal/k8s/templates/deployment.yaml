@@ -1,0 +1,109 @@
+# codex worker Deployment 模板（结构对齐 deploy/baseline codex-worker 模板，issue #81）。
+# 差异（已拍板）：镜像 digest pin（调用方传 Repository+Digest）；selector 用
+# worker 单键（app=codex-worker 不再进 selector，仅保留在 Pod template 普通
+# 标签——llm-gateway-v2 数据面 NP 依赖它，M2-c 迁移）；ConfigMap 引用 per-worker。
+# 统一标签（managed-by/container-id/framework/worker）由 renderer 解码后注入。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .ID }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      worker: {{ .ID }}
+  template:
+    metadata:
+      labels:
+        worker: {{ .ID }}
+    spec:
+      containers:
+      - name: codex
+        image: {{ .Image }}
+        imagePullPolicy: IfNotPresent
+        # bwrap（codex 沙箱）需要 userns/mount 系统调用，容器默认 seccomp+AppArmor
+        # 会拦截（B3.5 实测：Failed to make / slave: Permission denied → 只读降级）。
+        # 双放行换取内层沙箱可用；容器保持非特权，外层隔离由 k8s 容器边界承担。
+        securityContext:
+          seccompProfile:
+            type: Unconfined
+          appArmorProfile:
+            type: Unconfined
+        command: ["/bin/sh", "-c"]
+        args:
+        - |
+          set -e
+          mkdir -p /root/.codex /root/.paseo
+          # 状态在 PVC；config.toml 始终读 ConfigMap 最新内容（热读路径）
+          ln -sf /etc/codex-config/config.toml /root/.codex/config.toml
+          # ws 鉴权 token：Secret env → 临时文件（不落 PVC/镜像）；缺失即启动失败
+          printf '%s' "${CODEX_WS_TOKEN:?happy-secrets missing codex-ws-token}" > /run/codex-ws-token
+          chmod 600 /run/codex-ws-token
+          # —— paseo daemon 配置初始化（手机通道，#32）——
+          # config.json 首启从 ConfigMap 模板写入 /root/.paseo（PVC 持久；
+          # 已存在则保留运行期修改如配对/密码，不覆盖）。模板只做保守配置：
+          # hostnames（DNS rebinding 白名单）+ 禁用 copilot/claude provider；
+          # codex 走内置（agent 通道为 app-server 协议驱动，不经 CLI trust
+          # 询问，无需独立 CODEX_HOME——codex-paseo 已验证冗余后移除）
+          PASEOCFG=/etc/codex-config/paseo-config.json
+          if [ -f "$PASEOCFG" ] && [ ! -f /root/.paseo/config.json ]; then
+            cp "$PASEOCFG" /root/.paseo/config.json
+            echo "[startup] paseo config.json initialized from ConfigMap template"
+          fi
+          exec supervisord -n -c /etc/supervisor/supervisord.conf
+        env:
+        {{- range .SecretRefs }}
+        - name: {{ .EnvVar }}
+          valueFrom:
+            secretKeyRef:
+              name: {{ .SecretName }}
+              key: {{ .Key }}
+        {{- end }}
+        ports:
+        - containerPort: 4500   # codex app-server（ws）
+        - containerPort: 6767   # paseo daemon（隧道反代目标，#32）
+        # 探针用 /healthz 而非 tcpSocket：tcpSocket 对"进程 FATAL 但孤儿持有
+        # 监听 FD"全盲（内核在 backlog 代答握手，READY 仍 1/1）；/healthz 要求
+        # app-server 真实响应才能通过（B1 实测）。
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 4500
+          initialDelaySeconds: 15
+          periodSeconds: 15
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 4500
+          initialDelaySeconds: 30
+          periodSeconds: 30
+        volumeMounts:
+        - name: workspace
+          mountPath: /workspace
+        - name: codex-home
+          mountPath: /root/.codex
+        - name: paseo-home
+          mountPath: /root/.paseo
+        - name: codex-config
+          mountPath: /etc/codex-config
+          readOnly: true
+        resources:
+          requests:
+            cpu: {{ .CPURequest }}
+            memory: {{ .MemoryRequest }}
+          limits:
+            cpu: {{ .CPULimit }}
+            memory: {{ .MemoryLimit }}
+      volumes:
+      - name: workspace
+        persistentVolumeClaim:
+          claimName: {{ .ID }}-workspace
+      - name: codex-home
+        persistentVolumeClaim:
+          claimName: {{ .ID }}-codex
+      - name: paseo-home
+        persistentVolumeClaim:
+          claimName: {{ .ID }}-paseo
+      - name: codex-config
+        configMap:
+          name: {{ .ID }}-config

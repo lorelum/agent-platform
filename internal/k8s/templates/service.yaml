@@ -1,0 +1,19 @@
+# codex worker Service 模板（对齐 baseline；selector 拍板为 worker 单键）。
+# 4500: codex app-server ws（平台/电脑直连）；6767: paseo daemon（手机，隧道反代）。
+# 均为 ClusterIP，公网入口只走 Tunnel（AP-06）。多端口 Service 必须命名端口。
+# 4600（部署态 IPC，ADR 0002）待 agent-runtime 部署化时随监听者一起加（issue #81 拍板）。
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .ID }}
+spec:
+  selector:
+    worker: {{ .ID }}
+  ports:
+  - name: ws
+    port: 4500
+    targetPort: 4500
+  - name: paseo
+    port: 6767
+    targetPort: 6767
+  type: ClusterIP
