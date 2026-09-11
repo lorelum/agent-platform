@@ -3,6 +3,7 @@ package http
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,6 +19,8 @@ import (
 	"github.com/lorelum/agent-platform/internal/runtime"
 	"github.com/lorelum/agent-platform/internal/session"
 	"github.com/lorelum/agent-platform/internal/storage"
+
+	_ "modernc.org/sqlite"
 )
 
 type testErrorEnvelope struct {
@@ -323,7 +326,7 @@ func TestGatewayRoutesAndContainerConfigRead(t *testing.T) {
 	}
 	s := NewServerWithGateway(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), fake)
 
-	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/config", "test-token"); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "api-key") {
+	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/config", "test-token"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), fingerprint) {
 		t.Fatalf("gateway config = %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/health", "test-token"); rec.Code != http.StatusOK {
@@ -334,6 +337,9 @@ func TestGatewayRoutesAndContainerConfigRead(t *testing.T) {
 	}
 	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/models", "test-token"); rec.Code != http.StatusOK || rec.Body.String() != "{\"data\":[{\"id\":\"model-a\"}]}" {
 		t.Fatalf("gateway models = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/gateway/config", "test-token", "{\"apiKey\":\"\"}"); rec.Code != http.StatusBadRequest || decodeError(t, rec).Error.Code != "INVALID_ARGUMENT" {
+		t.Fatalf("empty gateway value = %d body=%s", rec.Code, rec.Body.String())
 	}
 	secret := "super-secret"
 	base := "https://upstream.example.com"
@@ -373,5 +379,31 @@ func TestGatewayDependencyFailureUses502Envelope(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "401") {
 		t.Fatalf("remote status leaked: %s", rec.Body.String())
+	}
+}
+
+func TestRecordAuditUsesIndependentContext(t *testing.T) {
+	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token"}
+	store, err := storage.Open(context.Background(), cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	s := NewServer(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s.recordAudit(ctx, "test.audit", "container:c1", map[string]any{"version": 1})
+
+	db, err := sql.Open("sqlite", cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM audit_logs WHERE action = ?", "test.audit").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("audit count=%d, want 1", count)
 	}
 }

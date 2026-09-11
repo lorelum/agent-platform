@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -111,6 +112,7 @@ func methodHandlers(handlers map[string]http.HandlerFunc, planned ...string) htt
 	for method := range handlers {
 		allowed = append(allowed, method)
 	}
+	sort.Strings(allowed)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if next, ok := handlers[r.Method]; ok {
 			next(w, r)
@@ -330,6 +332,10 @@ func (s *Server) handleGatewayConfigUpdate(w http.ResponseWriter, r *http.Reques
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid gateway config request")
 		return
 	}
+	if (req.UpstreamBaseURL != nil && *req.UpstreamBaseURL == "") || (req.APIKey != nil && *req.APIKey == "") {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "gateway config values must not be empty")
+		return
+	}
 	view, err := gw.UpdateConfig(r.Context(), req)
 	if err != nil {
 		s.logGatewayError("update gateway config", err)
@@ -438,7 +444,10 @@ func decodeLimitedJSON(w http.ResponseWriter, r *http.Request, dst any, limit in
 	return nil
 }
 
-func (s *Server) recordAudit(ctx context.Context, action, target string, detail any) {
+func (s *Server) recordAudit(_ context.Context, action, target string, detail any) {
+	// 审计记录描述已经发生的副作用，不能绑定到客户端请求的生命周期。
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	raw, err := json.Marshal(detail)
 	if err != nil {
 		s.logAuditError(action, err)
@@ -546,20 +555,7 @@ func (s *Server) handleInterruptSession(w http.ResponseWriter, r *http.Request) 
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
-	defer r.Body.Close()
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBodyBytes))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return err
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return errors.New("request contains multiple JSON values")
-		}
-		return err
-	}
-	return nil
+	return decodeLimitedJSON(w, r, dst, maxJSONBodyBytes)
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

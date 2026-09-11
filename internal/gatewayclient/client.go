@@ -216,9 +216,8 @@ func (c *HTTPClient) healthRequest(ctx context.Context, method, path string) (He
 	if decodeErr != nil {
 		return HealthResult{}, decodeErr
 	}
-	return HealthResult{View: view, StatusCode: respStatus(view, resp)}, nil
+	return HealthResult{View: view, StatusCode: resp.StatusCode}, nil
 }
-func respStatus(_ HealthView, resp *http.Response) int { return resp.StatusCode }
 
 func (c *HTTPClient) ListModels(ctx context.Context) (json.RawMessage, error) {
 	resp, err := c.dataRequest(ctx, http.MethodGet, "/v1/models", nil)

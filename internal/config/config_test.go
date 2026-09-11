@@ -52,7 +52,7 @@ func TestLoadInvalidLogLevel(t *testing.T) {
 }
 
 func TestLoadRejectsInvalidGatewayURL(t *testing.T) {
-	t.Setenv("CONTROL_PLANE_GATEWAY_ADMIN_URL", "http://gateway-admin-v2:8081/admin?token=bad")
+	t.Setenv("CONTROL_PLANE_GATEWAY_ADMIN_URL", "http://gateway-admin-v2:8081/admin")
 	if _, err := Load(); err == nil {
 		t.Fatal("invalid gateway URL should fail")
 	}

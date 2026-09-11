@@ -79,7 +79,7 @@ func (c *Config) validate() error {
 		"gateway data URL":  c.GatewayDataURL,
 	} {
 		u, err := url.Parse(raw)
-		if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+		if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "http" && u.Scheme != "https") {
 			return fmt.Errorf("非法 %s %q", name, raw)
 		}
 	}
