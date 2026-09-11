@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -43,8 +44,8 @@ func (c *Client) Reconcile(ctx context.Context, spec WorkerSpec) (ReconcileResul
 	if mergeLabelsInto(&dep.Labels, bundle.Deployment.Labels) {
 		depChanged = true
 	}
-	if !reflect.DeepEqual(dep.Spec.Template.Spec, bundle.Deployment.Spec.Template.Spec) {
-		dep.Spec.Template.Spec = bundle.Deployment.Spec.Template.Spec
+	if podSpecDrifts(dep.Spec.Template.Spec, bundle.Deployment.Spec.Template.Spec) {
+		mergePodSpecInto(&dep.Spec.Template.Spec, bundle.Deployment.Spec.Template.Spec)
 		depChanged = true
 	}
 	if !reflect.DeepEqual(dep.Spec.Replicas, bundle.Deployment.Spec.Replicas) {
@@ -75,8 +76,8 @@ func (c *Client) Reconcile(ctx context.Context, spec WorkerSpec) (ReconcileResul
 		return result, err
 	}
 	serviceChanged := mergeLabelsInto(&svc.Labels, bundle.Service.Labels)
-	if !reflect.DeepEqual(svc.Spec.Ports, bundle.Service.Spec.Ports) {
-		svc.Spec.Ports = bundle.Service.Spec.Ports
+	if servicePortsDrift(svc.Spec.Ports, bundle.Service.Spec.Ports) {
+		mergeServicePortsInto(&svc.Spec.Ports, bundle.Service.Spec.Ports)
 		serviceChanged = true
 	}
 	if !reflect.DeepEqual(svc.Spec.Selector, bundle.Service.Spec.Selector) {
@@ -148,6 +149,115 @@ func selectorMatches(got, want *metav1.LabelSelector) bool {
 		return got == want
 	}
 	return reflect.DeepEqual(got.MatchLabels, want.MatchLabels) && reflect.DeepEqual(got.MatchExpressions, want.MatchExpressions)
+}
+
+// podSpecDrifts 只比较渲染模板真正设置的白名单字段（对齐 issue #85 的修复面：
+// 镜像/env/command/args/volumeMounts/resources，外加 volumes 与 ports 数值面）。
+// apiserver 会给提交后的对象注入默认值（dnsPolicy/restartPolicy/schedulerName/
+// terminationGracePeriodSeconds/serviceAccountName、probe 计数、protocol: TCP、
+// terminationMessagePath 等），整体 DeepEqual 会把默认值当 drift，导致每轮
+// 空转 Update 与审计刷量（VPS live 实测发现），因此对拍范围排除非渲染面字段。
+func podSpecDrifts(live, want corev1.PodSpec) bool {
+	if !reflect.DeepEqual(live.Volumes, want.Volumes) {
+		return true
+	}
+	if len(live.Containers) != len(want.Containers) {
+		return true
+	}
+	for i := range want.Containers {
+		lc, wc := &live.Containers[i], &want.Containers[i]
+		if lc.Name != wc.Name || lc.Image != wc.Image || lc.ImagePullPolicy != wc.ImagePullPolicy ||
+			!reflect.DeepEqual(lc.Command, wc.Command) || !reflect.DeepEqual(lc.Args, wc.Args) ||
+			!reflect.DeepEqual(lc.Env, wc.Env) || !reflect.DeepEqual(lc.Resources, wc.Resources) ||
+			!reflect.DeepEqual(lc.VolumeMounts, wc.VolumeMounts) ||
+			containerPortsDrift(lc.Ports, wc.Ports) {
+			return true
+		}
+	}
+	return false
+}
+
+// containerPortsDrift 忽略 apiserver 注入的默认 protocol（渲染未显式设置时不比较）。
+func containerPortsDrift(live, want []corev1.ContainerPort) bool {
+	if len(live) != len(want) {
+		return true
+	}
+	for i := range want {
+		if live[i].Name != want[i].Name || live[i].ContainerPort != want[i].ContainerPort ||
+			live[i].HostPort != want[i].HostPort {
+			return true
+		}
+		if want[i].Protocol != "" && live[i].Protocol != want[i].Protocol {
+			return true
+		}
+	}
+	return false
+}
+
+// mergePodSpecInto 把渲染期望的白名单字段合并进 live spec，保留 apiserver 注入
+// 的默认值（probes/securityContext 等非白名单字段维持集群现值）。
+func mergePodSpecInto(live *corev1.PodSpec, want corev1.PodSpec) {
+	live.Volumes = want.Volumes
+	if len(live.Containers) != len(want.Containers) {
+		live.Containers = want.Containers
+		return
+	}
+	for i := range want.Containers {
+		lc, wc := &live.Containers[i], &want.Containers[i]
+		lc.Name = wc.Name
+		lc.Image = wc.Image
+		lc.ImagePullPolicy = wc.ImagePullPolicy
+		lc.Command = wc.Command
+		lc.Args = wc.Args
+		lc.Env = wc.Env
+		lc.Resources = wc.Resources
+		lc.VolumeMounts = wc.VolumeMounts
+		if len(lc.Ports) != len(wc.Ports) {
+			lc.Ports = wc.Ports
+			continue
+		}
+		for j := range wc.Ports {
+			lc.Ports[j].Name = wc.Ports[j].Name
+			lc.Ports[j].ContainerPort = wc.Ports[j].ContainerPort
+			lc.Ports[j].HostPort = wc.Ports[j].HostPort
+			if wc.Ports[j].Protocol != "" {
+				lc.Ports[j].Protocol = wc.Ports[j].Protocol
+			}
+		}
+	}
+}
+
+// servicePortsDrift 同 containerPortsDrift：忽略注入的默认 protocol。
+func servicePortsDrift(live, want []corev1.ServicePort) bool {
+	if len(live) != len(want) {
+		return true
+	}
+	for i := range want {
+		if live[i].Name != want[i].Name || live[i].Port != want[i].Port ||
+			live[i].TargetPort.String() != want[i].TargetPort.String() {
+			return true
+		}
+		if want[i].Protocol != "" && live[i].Protocol != want[i].Protocol {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeServicePortsInto 仅修 Service port 的渲染面字段，保留默认 protocol。
+func mergeServicePortsInto(live *[]corev1.ServicePort, want []corev1.ServicePort) {
+	if len(*live) != len(want) {
+		*live = want
+		return
+	}
+	for i := range want {
+		(*live)[i].Name = want[i].Name
+		(*live)[i].Port = want[i].Port
+		(*live)[i].TargetPort = want[i].TargetPort
+		if want[i].Protocol != "" {
+			(*live)[i].Protocol = want[i].Protocol
+		}
+	}
 }
 
 func mergeLabelsInto(dst *map[string]string, src map[string]string) bool {

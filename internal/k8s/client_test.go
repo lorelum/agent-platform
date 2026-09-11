@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/utils/ptr"
 )
 
 func newFakeOperator(t *testing.T) (*Client, *fake.Clientset) {
@@ -856,5 +857,111 @@ func TestReconcileRejectsSelectorTemplateLabelDrift(t *testing.T) {
 	}
 	if _, err := c.Reconcile(ctx, spec); err == nil || !errors.Is(err, ErrSpecDrift) {
 		t.Fatalf("selector template label drift err=%v, want ErrSpecDrift", err)
+	}
+}
+
+// injectServerDefaults 模拟 apiserver defaulting：真实集群会给提交后的对象注入
+// pod 级与 container 级默认值（VPS live 验证实测：dnsPolicy/restartPolicy/
+// schedulerName/terminationGracePeriodSeconds/serviceAccountName、probe 计数、
+// protocol: TCP、terminationMessagePath 等）。fake clientset 不执行 defaulting，
+// 因此测试手动注入以复现整体 DeepEqual 把默认值当 drift 的问题。
+func injectServerDefaults(t *testing.T, cs *fake.Clientset, ctx context.Context, containerID string) {
+	t.Helper()
+	dep, err := cs.AppsV1().Deployments("agents").Get(ctx, containerID, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := &dep.Spec.Template.Spec
+	pod.DNSPolicy = corev1.DNSClusterFirst
+	pod.RestartPolicy = corev1.RestartPolicyAlways
+	pod.SchedulerName = "default-scheduler"
+	pod.TerminationGracePeriodSeconds = ptr.To(int64(30))
+	pod.ServiceAccountName = "default"
+	ct := &pod.Containers[0]
+	for i := range ct.Ports {
+		ct.Ports[i].Protocol = corev1.ProtocolTCP
+	}
+	ct.TerminationMessagePath = corev1.TerminationMessagePathDefault
+	ct.TerminationMessagePolicy = corev1.TerminationMessageReadFile
+	ct.LivenessProbe.FailureThreshold = 3
+	ct.LivenessProbe.SuccessThreshold = 1
+	ct.LivenessProbe.TimeoutSeconds = 1
+	ct.ReadinessProbe.FailureThreshold = 3
+	ct.ReadinessProbe.TimeoutSeconds = 1
+	if _, err := cs.AppsV1().Deployments("agents").Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := cs.CoreV1().Services("agents").Get(ctx, containerID, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range svc.Spec.Ports {
+		svc.Spec.Ports[i].Protocol = corev1.ProtocolTCP
+	}
+	if _, err := cs.CoreV1().Services("agents").Update(ctx, svc, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReconcileIgnoresServerSideDefaults(t *testing.T) {
+	c, cs := newFakeOperator(t)
+	spec := testSpec()
+	ctx := context.Background()
+	if _, err := c.Provision(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	injectServerDefaults(t, cs, ctx, spec.ContainerID)
+
+	actionsBefore := len(cs.Actions())
+	result, err := c.Reconcile(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Changed {
+		t.Fatal("server-side defaults must not be treated as drift")
+	}
+	for _, action := range cs.Actions()[actionsBefore:] {
+		if verb := action.GetVerb(); verb == "update" || verb == "patch" {
+			t.Fatalf("unexpected write action %q on %s", verb, action.GetResource().Resource)
+		}
+	}
+}
+
+func TestReconcileRepairsDriftAndKeepsServerDefaults(t *testing.T) {
+	c, cs := newFakeOperator(t)
+	spec := testSpec()
+	ctx := context.Background()
+	if _, err := c.Provision(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	injectServerDefaults(t, cs, ctx, spec.ContainerID)
+	dep, err := cs.AppsV1().Deployments("agents").Get(ctx, spec.ContainerID, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep.Spec.Template.Spec.Containers[0].Image = "registry.invalid/old:tag"
+	if _, err := cs.AppsV1().Deployments("agents").Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := c.Reconcile(ctx, spec)
+	if err != nil || !result.Changed {
+		t.Fatalf("reconcile result=%+v err=%v", result, err)
+	}
+	dep, err = cs.AppsV1().Deployments("agents").Get(ctx, spec.ContainerID, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dep.Spec.Template.Spec.Containers[0].Image; got != spec.Image.Repository+"@"+spec.Image.Digest {
+		t.Fatalf("image=%q was not repaired", got)
+	}
+	pod := dep.Spec.Template.Spec
+	if pod.DNSPolicy != corev1.DNSClusterFirst || pod.RestartPolicy != corev1.RestartPolicyAlways ||
+		pod.SchedulerName != "default-scheduler" || pod.TerminationGracePeriodSeconds == nil || *pod.TerminationGracePeriodSeconds != 30 {
+		t.Fatalf("server-side defaults were clobbered: dnsPolicy=%q restartPolicy=%q scheduler=%q grace=%v",
+			pod.DNSPolicy, pod.RestartPolicy, pod.SchedulerName, pod.TerminationGracePeriodSeconds)
+	}
+	if ct := pod.Containers[0]; len(ct.Ports) != 2 || ct.Ports[0].Protocol != corev1.ProtocolTCP {
+		t.Fatalf("container ports lost defaults: %+v", ct.Ports)
 	}
 }
