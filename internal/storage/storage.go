@@ -121,6 +121,67 @@ type K8sRefs struct {
 // DesiredConfig 是可演进的 L3 非密钥 JSON。
 type DesiredConfig = json.RawMessage
 
+// IdlePolicy 是容器生命周期的期望策略；未设置时读取 API 返回默认值。
+type IdlePolicy struct {
+	Exempt         bool `json:"exempt"`
+	IdleForMinutes int  `json:"idleForMinutes"`
+}
+
+const DefaultIdleForMinutes = 30
+
+func DefaultIdlePolicy() IdlePolicy { return IdlePolicy{IdleForMinutes: DefaultIdleForMinutes} }
+
+func validateIdlePolicy(policy IdlePolicy) error {
+	if policy.IdleForMinutes < 1 {
+		return fmt.Errorf("%w: idleForMinutes must be at least 1", ErrInvalid)
+	}
+	return nil
+}
+
+func (s *Store) GetIdlePolicy(ctx context.Context, id string) (IdlePolicy, error) {
+	var raw sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT idle_policy_json FROM containers WHERE id = ?`, id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return IdlePolicy{}, fmt.Errorf("get idle policy %s: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return IdlePolicy{}, fmt.Errorf("get idle policy %s: %w", id, err)
+	}
+	if !raw.Valid || raw.String == "" {
+		return DefaultIdlePolicy(), nil
+	}
+	var policy IdlePolicy
+	if err := json.Unmarshal([]byte(raw.String), &policy); err != nil {
+		return IdlePolicy{}, fmt.Errorf("decode idle policy %s: %w", id, err)
+	}
+	if err := validateIdlePolicy(policy); err != nil {
+		return IdlePolicy{}, fmt.Errorf("decode idle policy %s: %w", id, err)
+	}
+	return policy, nil
+}
+
+func (s *Store) SetIdlePolicy(ctx context.Context, id string, policy IdlePolicy) error {
+	if err := validateIdlePolicy(policy); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(policy)
+	if err != nil {
+		return fmt.Errorf("marshal idle policy: %w", err)
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE containers SET idle_policy_json = ?, updated_at = datetime('now') WHERE id = ?`, string(raw), id)
+	if err != nil {
+		return fmt.Errorf("set idle policy: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("set idle policy rows affected: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("set idle policy %s: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
 // ResourceSpec 是 resources_json 的固定形状 allowlist。
 type ResourceSpec struct {
 	Requests ResourceValues `json:"requests,omitempty"`
@@ -683,23 +744,83 @@ func (s *Store) ListSessions(ctx context.Context) ([]Session, error) {
 	return result, nil
 }
 
-func (s *Store) UpsertCatalogProfile(ctx context.Context, profile *CatalogProfile) error {
+func validateCatalogProfile(profile *CatalogProfile) error {
 	if profile == nil {
 		return errors.New("storage: nil catalog profile")
 	}
+	if strings.TrimSpace(profile.ID) == "" || strings.TrimSpace(profile.Framework) == "" || strings.TrimSpace(profile.Name) == "" {
+		return fmt.Errorf("%w: catalog profile id, framework and name are required", ErrInvalid)
+	}
 	if profile.DataJSON == "" {
-		return errors.New("storage: catalog profile data is required")
+		return fmt.Errorf("%w: catalog profile data is required", ErrInvalid)
 	}
 	if err := validateJSONContent([]byte(profile.DataJSON)); err != nil {
 		return fmt.Errorf("validate catalog profile: %w", err)
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO catalog_profiles (id, framework, name, data_json) VALUES (?, ?, ?, ?)
-        ON CONFLICT(framework, name) DO UPDATE SET data_json = excluded.data_json, updated_at = datetime('now')`, profile.ID, profile.Framework, profile.Name, profile.DataJSON)
-	if err != nil {
-		return mapStorageError("upsert catalog profile", err)
+	if !isJSONObject([]byte(profile.DataJSON)) {
+		return fmt.Errorf("%w: catalog profile data must be a JSON object", ErrInvalid)
 	}
 	return nil
 }
+
+func isJSONObject(raw []byte) bool {
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return false
+	}
+	_, ok := value.(map[string]any)
+	return ok
+}
+
+// CreateCatalogProfile 创建由客户端指定 ID 的 catalog profile。
+func (s *Store) CreateCatalogProfile(ctx context.Context, profile *CatalogProfile) error {
+	if err := validateCatalogProfile(profile); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO catalog_profiles (id, framework, name, data_json) VALUES (?, ?, ?, ?)`,
+		profile.ID, profile.Framework, profile.Name, profile.DataJSON)
+	if err != nil {
+		return mapStorageError("create catalog profile", err)
+	}
+	return nil
+}
+
+// UpdateCatalogProfile 更新 profile 的可变字段；ID 是路径主键，不随 body 改变。
+func (s *Store) UpdateCatalogProfile(ctx context.Context, id string, profile *CatalogProfile) error {
+	if err := validateCatalogProfile(profile); err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE catalog_profiles SET framework = ?, name = ?, data_json = ?, updated_at = datetime('now') WHERE id = ?`,
+		profile.Framework, profile.Name, profile.DataJSON, id)
+	if err != nil {
+		return mapStorageError("update catalog profile", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("update catalog profile rows affected: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("update catalog profile %s: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
+// DeleteCatalogProfile 删除 profile；外键引用会被映射为 ErrConflict。
+func (s *Store) DeleteCatalogProfile(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM catalog_profiles WHERE id = ?`, id)
+	if err != nil {
+		return mapStorageError("delete catalog profile", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("delete catalog profile rows affected: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("delete catalog profile %s: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
 func (s *Store) GetCatalogProfile(ctx context.Context, id string) (CatalogProfile, error) {
 	var p CatalogProfile
 	err := s.db.QueryRowContext(ctx, `SELECT id, framework, name, data_json, updated_at FROM catalog_profiles WHERE id = ?`, id).Scan(&p.ID, &p.Framework, &p.Name, &p.DataJSON, &p.UpdatedAt)

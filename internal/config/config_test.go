@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -8,7 +9,7 @@ import (
 // 用 t.Setenv 隔离 env（自动恢复），测 env 覆盖与默认值。
 func TestLoadDefaults(t *testing.T) {
 	// 清掉相关 env 测默认
-	for _, k := range []string{"CONTROL_PLANE_LISTEN", "CONTROL_PLANE_DB", "CONTROL_PLANE_LOG_LEVEL", "CONTROL_PLANE_GATEWAY_ADMIN_URL", "CONTROL_PLANE_GATEWAY_DATA_URL", "CONTROL_PLANE_GATEWAY_ADMIN_TOKEN"} {
+	for _, k := range []string{"CONTROL_PLANE_LISTEN", "CONTROL_PLANE_DB", "CONTROL_PLANE_LOG_LEVEL", "CONTROL_PLANE_GATEWAY_ADMIN_URL", "CONTROL_PLANE_GATEWAY_DATA_URL", "CONTROL_PLANE_GATEWAY_ADMIN_TOKEN", "CONTROL_PLANE_K8S_API_URL", "CONTROL_PLANE_K8S_TOKEN", "CONTROL_PLANE_K8S_CA_FILE", "CONTROL_PLANE_K8S_NAMESPACE"} {
 		t.Setenv(k, "")
 	}
 	c, err := Load()
@@ -55,5 +56,41 @@ func TestLoadRejectsInvalidGatewayURL(t *testing.T) {
 	t.Setenv("CONTROL_PLANE_GATEWAY_ADMIN_URL", "http://gateway-admin-v2:8081/admin")
 	if _, err := Load(); err == nil {
 		t.Fatal("invalid gateway URL should fail")
+	}
+}
+
+func TestLoadKubernetesConfig(t *testing.T) {
+	t.Setenv("CONTROL_PLANE_K8S_API_URL", "http://127.0.0.1:6443")
+	t.Setenv("CONTROL_PLANE_K8S_TOKEN", "test-token")
+	ca := t.TempDir() + "/ca.pem"
+	if err := os.WriteFile(ca, []byte("not-a-certificate"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", ca)
+	if _, err := Load(); err != nil {
+		// Config validation only checks that the CA file is readable. Certificate
+		// parsing belongs to the REST reader constructor.
+		t.Fatalf("readable Kubernetes config should load: %v", err)
+	}
+}
+
+func TestLoadRejectsPartialKubernetesConfig(t *testing.T) {
+	t.Setenv("CONTROL_PLANE_K8S_API_URL", "http://127.0.0.1:6443")
+	t.Setenv("CONTROL_PLANE_K8S_TOKEN", "")
+	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", "")
+	if _, err := Load(); err == nil {
+		t.Fatal("partial Kubernetes config should fail")
+	}
+}
+
+func TestLoadRejectsKubernetesURLPath(t *testing.T) {
+	t.Setenv("CONTROL_PLANE_K8S_API_URL", "http://127.0.0.1:6443/api")
+	t.Setenv("CONTROL_PLANE_K8S_TOKEN", "test-token")
+	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", t.TempDir()+"/ca.pem")
+	if err := os.WriteFile(os.Getenv("CONTROL_PLANE_K8S_CA_FILE"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(); err == nil {
+		t.Fatal("Kubernetes API URL with path should fail")
 	}
 }

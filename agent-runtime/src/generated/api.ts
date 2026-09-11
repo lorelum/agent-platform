@@ -150,6 +150,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/catalog/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出 catalog profile */
+        get: operations["listCatalogProfiles"];
+        put?: never;
+        /**
+         * 创建 catalog profile
+         * @description ID 由客户端指定；id 或 framework/name 重复时返回 409。
+         */
+        post: operations["createCatalogProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/catalog/profiles/{profileId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        /** 获取 catalog profile */
+        get: operations["getCatalogProfile"];
+        /** 更新 catalog profile */
+        put: operations["updateCatalogProfile"];
+        post?: never;
+        /**
+         * 删除 catalog profile
+         * @description 被 container 引用时返回 409，不执行删除。
+         */
+        delete: operations["deleteCatalogProfile"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/containers": {
         parameters: {
             query?: never;
@@ -224,9 +269,13 @@ export interface paths {
             };
             cookie?: never;
         };
-        get?: never;
+        /**
+         * 获取 idle 策略
+         * @description 未设置过策略时返回默认值 exempt=false、idleForMinutes=30。
+         */
+        get: operations["getIdlePolicy"];
         put?: never;
-        /** 设置 idle 策略（lifecycle 接入后实现） */
+        /** 设置 idle 策略 */
         post: operations["updateIdlePolicy"];
         delete?: never;
         options?: never;
@@ -498,6 +547,33 @@ export interface components {
         ConfigUpdateResponse: {
             /** Format: int64 */
             version: number;
+        };
+        CatalogProfile: {
+            id: string;
+            framework: string;
+            name: string;
+            data: {
+                [key: string]: unknown;
+            };
+            updatedAt: string;
+        };
+        CatalogProfileList: {
+            items: components["schemas"]["CatalogProfile"][];
+        };
+        CatalogProfileCreateRequest: {
+            id: string;
+            framework: string;
+            name: string;
+            data: {
+                [key: string]: unknown;
+            };
+        };
+        CatalogProfileUpdateRequest: {
+            framework: string;
+            name: string;
+            data: {
+                [key: string]: unknown;
+            };
         };
         IdlePolicy: {
             exempt: boolean;
@@ -890,6 +966,143 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    listCatalogProfiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 按 framework、name、id 稳定排序的 profile 列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogProfileList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    createCatalogProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CatalogProfileCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description profile 创建成功 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogProfile"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["ConfigInvalid"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    getCatalogProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description catalog profile */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogProfile"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    updateCatalogProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CatalogProfileUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description profile 更新成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogProfile"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["ConfigInvalid"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    deleteCatalogProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 删除成功 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+        };
+    };
     listContainers: {
         parameters: {
             query?: {
@@ -1081,6 +1294,32 @@ export interface operations {
             500: components["responses"]["Internal"];
         };
     };
+    getIdlePolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前 idle 期望策略 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdlePolicy"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["Internal"];
+        };
+    };
     updateIdlePolicy: {
         parameters: {
             query?: never;
@@ -1107,13 +1346,16 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
             422: components["responses"]["ConfigInvalid"];
+            500: components["responses"]["Internal"];
         };
     };
     getContainerLogs: {
         parameters: {
             query?: {
                 tail?: number;
+                follow?: boolean;
             };
             header?: never;
             path: {
@@ -1134,6 +1376,9 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            503: components["responses"]["Internal"];
+            504: components["responses"]["Internal"];
         };
     };
     createSession: {

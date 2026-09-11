@@ -35,6 +35,12 @@ type Config struct {
 	GatewayDataURL string
 	// GatewayAdminToken llm-gateway 管理面 Bearer token；只来自 Secret/env，不入库。
 	GatewayAdminToken string
+	// Kubernetes REST 访问配置；本期只支持显式 env token，不自动发现 ServiceAccount。
+	K8sAPIURL     string
+	K8sToken      string
+	K8sCAFile     string
+	K8sNamespace  string
+	K8sConfigured bool
 }
 
 // Load 从 env + flags 加载配置（env 优先，未设用默认值）。
@@ -57,6 +63,10 @@ func Load() (*Config, error) {
 		GatewayAdminURL:   envOr("CONTROL_PLANE_GATEWAY_ADMIN_URL", "http://gateway-admin-v2:8081"),
 		GatewayDataURL:    envOr("CONTROL_PLANE_GATEWAY_DATA_URL", "http://gateway:8080"),
 		GatewayAdminToken: os.Getenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN"),
+		K8sAPIURL:         os.Getenv("CONTROL_PLANE_K8S_API_URL"),
+		K8sToken:          os.Getenv("CONTROL_PLANE_K8S_TOKEN"),
+		K8sCAFile:         os.Getenv("CONTROL_PLANE_K8S_CA_FILE"),
+		K8sNamespace:      envOr("CONTROL_PLANE_K8S_NAMESPACE", "agents"),
 	}
 	if err := c.validate(); err != nil {
 		return nil, err
@@ -74,6 +84,33 @@ func (c *Config) validate() error {
 	default:
 		return fmt.Errorf("非法 log level %q（debug|info|warn|error）", c.LogLevel)
 	}
+	k8sValues := []string{c.K8sAPIURL, c.K8sToken, c.K8sCAFile}
+	k8sAny := false
+	k8sAll := true
+	for _, value := range k8sValues {
+		if value != "" {
+			k8sAny = true
+		} else {
+			k8sAll = false
+		}
+	}
+	if k8sAny && !k8sAll {
+		return fmt.Errorf("Kubernetes 配置必须同时设置 API URL、token 和 CA 文件")
+	}
+	c.K8sConfigured = k8sAll
+	if c.K8sNamespace == "" {
+		return fmt.Errorf("Kubernetes namespace 不能为空")
+	}
+	if c.K8sConfigured {
+		u, err := url.Parse(c.K8sAPIURL)
+		if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "http" && u.Scheme != "https") {
+			return fmt.Errorf("非法 Kubernetes API URL %q", c.K8sAPIURL)
+		}
+		if _, err := os.ReadFile(c.K8sCAFile); err != nil {
+			return fmt.Errorf("读取 Kubernetes CA 文件 %q: %w", c.K8sCAFile, err)
+		}
+	}
+
 	for name, raw := range map[string]string{
 		"gateway admin URL": c.GatewayAdminURL,
 		"gateway data URL":  c.GatewayDataURL,
