@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
+	"github.com/lorelum/agent-platform/internal/lifecycle"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
@@ -45,6 +46,18 @@ func writeMappedAPIError(w http.ResponseWriter, err error) {
 }
 
 func classifyAPIError(err error) (status int, code, message string) {
+	if errors.Is(err, lifecycle.ErrOperatorUnavailable) {
+		return http.StatusServiceUnavailable, "INTERNAL", "Kubernetes integration is unavailable"
+	}
+	if errors.Is(err, lifecycle.ErrUnsupportedFramework) {
+		return http.StatusUnprocessableEntity, "MODEL_UNAVAILABLE", "framework is unavailable"
+	}
+	if errors.Is(err, storage.ErrLimit) {
+		return http.StatusConflict, "CONFLICT", "container limit reached"
+	}
+	if errors.Is(err, lifecycle.ErrRuntimeUnavailable) {
+		return http.StatusServiceUnavailable, "INTERNAL", "runtime integration is unavailable"
+	}
 	var gatewayErr *gatewayclient.Error
 	if errors.As(err, &gatewayErr) {
 		if gatewayErr.Status == http.StatusServiceUnavailable && errors.Is(gatewayErr.Err, gatewayclient.ErrNotConfigured) {

@@ -310,6 +310,131 @@ func (c *Client) Delete(ctx context.Context, ref ObjectRefs) error {
 	return nil
 }
 
+// WaitReady 先读取现态，再从对应 resourceVersion 建立 Deployment/Pod watch。
+// 这样不会错过 Provision 完成后已经发生的 Ready 事件；watch 断开或
+// resourceVersion 过期时有限重试，最终把错误交给上层。
+func (c *Client) WaitReady(ctx context.Context, ref ObjectRefs) error {
+	if err := c.checkRef(ref); err != nil {
+		return err
+	}
+	const maxAttempts = 3
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		dep, err := c.clientset.AppsV1().Deployments(c.namespace).Get(ctx, ref.Deployment, metav1.GetOptions{})
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				return fmt.Errorf("wait ready deployment %s: %w", ref.Deployment, ErrObjectNotFound)
+			}
+			if ctx.Err() != nil {
+				return fmt.Errorf("wait ready deployment: %w", ctx.Err())
+			}
+			return fmt.Errorf("get deployment for ready: %w", err)
+		}
+		pods, err := c.clientset.CoreV1().Pods(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: labels.Set{LabelWorker: ref.Deployment}.AsSelector().String()})
+		if err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("wait ready pods: %w", ctx.Err())
+			}
+			return fmt.Errorf("list pods for ready: %w", err)
+		}
+		if deploymentReady(dep) && podsReady(pods.Items) {
+			return nil
+		}
+
+		depWatch, err := c.clientset.AppsV1().Deployments(c.namespace).Watch(ctx, metav1.ListOptions{FieldSelector: "metadata.name=" + ref.Deployment, ResourceVersion: dep.ResourceVersion})
+		if err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("wait ready deployment watch: %w", ctx.Err())
+			}
+			continue
+		}
+		podWatch, err := c.clientset.CoreV1().Pods(c.namespace).Watch(ctx, metav1.ListOptions{LabelSelector: labels.Set{LabelWorker: ref.Deployment}.AsSelector().String(), ResourceVersion: pods.ResourceVersion})
+		if err != nil {
+			depWatch.Stop()
+			if ctx.Err() != nil {
+				return fmt.Errorf("wait ready pod watch: %w", ctx.Err())
+			}
+			continue
+		}
+		ready, retry, watchErr := waitReadyEvents(ctx, dep, pods.Items, depWatch, podWatch)
+		depWatch.Stop()
+		podWatch.Stop()
+		if ready {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("wait ready: %w", ctx.Err())
+		}
+		if !retry {
+			return watchErr
+		}
+	}
+	return errors.New("k8s: ready watch retry limit exceeded")
+}
+
+func deploymentReady(dep *appsv1.Deployment) bool {
+	return dep != nil && dep.Status.AvailableReplicas > 0
+}
+
+func podsReady(pods []corev1.Pod) bool {
+	for i := range pods {
+		if podIsReady(&pods[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+func waitReadyEvents(ctx context.Context, dep *appsv1.Deployment, pods []corev1.Pod, depWatch, podWatch watch.Interface) (ready, retry bool, err error) {
+	for {
+		if deploymentReady(dep) && podsReady(pods) {
+			return true, false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, false, ctx.Err()
+		case ev, ok := <-depWatch.ResultChan():
+			if !ok {
+				return false, true, errors.New("k8s: deployment ready watch closed")
+			}
+			if ev.Type == watch.Error {
+				return false, true, fmt.Errorf("k8s: deployment ready watch error: %v", ev.Object)
+			}
+			if ev.Type == watch.Bookmark {
+				continue
+			}
+			if got, ok := ev.Object.(*appsv1.Deployment); ok {
+				if ev.Type == watch.Deleted {
+					return false, true, errors.New("k8s: deployment deleted while waiting ready")
+				}
+				dep = got
+			}
+		case ev, ok := <-podWatch.ResultChan():
+			if !ok {
+				return false, true, errors.New("k8s: pod ready watch closed")
+			}
+			if ev.Type == watch.Error {
+				return false, true, fmt.Errorf("k8s: pod ready watch error: %v", ev.Object)
+			}
+			if ev.Type == watch.Bookmark {
+				continue
+			}
+			if got, ok := ev.Object.(*corev1.Pod); ok {
+				found := false
+				for i := range pods {
+					if pods[i].Name == got.Name {
+						pods[i] = *got
+						found = true
+						break
+					}
+				}
+				if !found && ev.Type != watch.Deleted {
+					pods = append(pods, *got)
+				}
+			}
+		}
+	}
+}
+
 // Observe 监听 Deployment（fieldSelector 按名）与 worker Pod（labelSelector
 // worker=<deployment>，与日志读取同键）双流合流，转成 Observation。context
 // 取消正常返回 nil；任一 watch 流关闭即显式返回错误，不静默吞掉。

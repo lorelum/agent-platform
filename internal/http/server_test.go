@@ -12,11 +12,14 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/lorelum/agent-platform/internal/config"
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/k8s"
+	"github.com/lorelum/agent-platform/internal/lifecycle"
 	"github.com/lorelum/agent-platform/internal/runtime"
 	"github.com/lorelum/agent-platform/internal/session"
 	"github.com/lorelum/agent-platform/internal/storage"
@@ -402,8 +405,8 @@ func TestLegacyAndUnsupportedRoutesUseErrorEnvelope(t *testing.T) {
 			t.Fatalf("path %s error=%+v", path, got.Error)
 		}
 	}
-	if rec := doReq(t, s.Handler(), "POST", "/v1/containers", "test-token"); rec.Code != http.StatusNotFound {
-		t.Fatalf("planned create route = %d, want 404", rec.Code)
+	if rec := doReq(t, s.Handler(), "POST", "/v1/containers", "test-token"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("create without creator = %d, want 503", rec.Code)
 	}
 	if rec := doReq(t, s.Handler(), "POST", "/v1/containers/c1/config", "test-token"); rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("config wrong method = %d, want 405", rec.Code)
@@ -534,5 +537,160 @@ func TestRecordAuditUsesIndependentContext(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("audit count=%d, want 1", count)
+	}
+}
+
+type httpFakeOperator struct {
+	mu             sync.Mutex
+	provisionCalls int
+	deleteCalls    int
+}
+
+func (f *httpFakeOperator) Provision(_ context.Context, spec k8s.WorkerSpec) (k8s.ObjectRefs, error) {
+	f.mu.Lock()
+	f.provisionCalls++
+	f.mu.Unlock()
+	return k8s.ObjectRefs{Namespace: spec.Namespace, Deployment: spec.ContainerID, Service: spec.ContainerID, ConfigMap: spec.ContainerID + "-config", PVCs: []string{spec.ContainerID + "-workspace", spec.ContainerID + "-codex", spec.ContainerID + "-paseo"}}, nil
+}
+func (*httpFakeOperator) Adopt(context.Context, k8s.WorkerSpec) (k8s.ObjectRefs, error) {
+	return k8s.ObjectRefs{}, nil
+}
+func (*httpFakeOperator) Scale(context.Context, k8s.ObjectRefs, int32) error { return nil }
+func (*httpFakeOperator) Restart(context.Context, k8s.ObjectRefs) error      { return nil }
+func (f *httpFakeOperator) Delete(context.Context, k8s.ObjectRefs) error {
+	f.mu.Lock()
+	f.deleteCalls++
+	f.mu.Unlock()
+	return nil
+}
+func (*httpFakeOperator) Observe(context.Context, k8s.ObjectRefs, func(k8s.Observation)) error {
+	return nil
+}
+func (f *httpFakeOperator) counts() (int, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.provisionCalls, f.deleteCalls
+}
+
+type httpFakeWaiter struct{ err error }
+
+func (f httpFakeWaiter) WaitReady(context.Context, k8s.ObjectRefs) error { return f.err }
+
+type httpFakeRegistrar struct {
+	mu                             sync.Mutex
+	registerCalls, unregisterCalls int
+	err                            error
+}
+
+func (f *httpFakeRegistrar) Register(context.Context, string, k8s.ObjectRefs) error {
+	f.mu.Lock()
+	f.registerCalls++
+	f.mu.Unlock()
+	return f.err
+}
+func (f *httpFakeRegistrar) Unregister(context.Context, string) error {
+	f.mu.Lock()
+	f.unregisterCalls++
+	f.mu.Unlock()
+	return f.err
+}
+func (f *httpFakeRegistrar) counts() (int, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.registerCalls, f.unregisterCalls
+}
+
+func newCreatorTestServer(t *testing.T, op *httpFakeOperator, reg lifecycle.RuntimeRegistrar) (*Server, *storage.Store) {
+	t.Helper()
+	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token", K8sNamespace: "agents", WorkerImageRepository: "ghcr.io/example/codex-worker", WorkerImageDigest: "sha256:" + strings.Repeat("a", 64), WorkerSecretName: "happy-secrets", MaxContainers: 10}
+	store, err := storage.Open(context.Background(), cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	creator := lifecycle.NewCreator(store, op, httpFakeWaiter{}, reg, cfg, logger)
+	return NewServerWithCreator(cfg, store, nil, logger, creator), store
+}
+
+func TestCreateContainerRouteAndIdempotency(t *testing.T) {
+	op := &httpFakeOperator{}
+	reg := &httpFakeRegistrar{}
+	s, store := newCreatorTestServer(t, op, reg)
+	body := `{"name":"worker","framework":"codex","config":{}}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/containers", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer test-token")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", "create-1")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted || rec.Header().Get("Location") == "" {
+		t.Fatalf("create=%d headers=%v body=%s", rec.Code, rec.Header(), rec.Body.String())
+	}
+	var result struct {
+		ID     string `json:"containerId"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.ID == "" || result.Status != "creating" {
+		t.Fatalf("result=%+v", result)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		c, err := store.GetContainer(context.Background(), result.ID)
+		if err == nil && c.Status == "running" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	current, err := store.GetContainer(context.Background(), result.ID)
+	if err != nil || current.Status != "running" {
+		t.Fatalf("status=%+v err=%v", current, err)
+	}
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/containers", strings.NewReader(body))
+	req2.Header.Set("Authorization", "Bearer test-token")
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("Idempotency-Key", "create-1")
+	rec2 := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec2, req2)
+	var result2 struct {
+		ID string `json:"containerId"`
+	}
+	_ = json.Unmarshal(rec2.Body.Bytes(), &result2)
+	if rec2.Code != http.StatusAccepted || result2.ID != result.ID {
+		t.Fatalf("replay=%d body=%s", rec2.Code, rec2.Body.String())
+	}
+	provision, _ := op.counts()
+	if provision != 1 {
+		t.Fatalf("provision calls=%d", provision)
+	}
+	bad := doBodyReq(t, s.Handler(), http.MethodPost, "/v1/containers", "test-token", `{"name":"other","framework":"pi"}`)
+	if bad.Code != http.StatusUnprocessableEntity || decodeError(t, bad).Error.Code != "MODEL_UNAVAILABLE" {
+		t.Fatalf("unsupported=%d body=%s", bad.Code, bad.Body.String())
+	}
+}
+
+func TestReleaseContainerRoute(t *testing.T) {
+	op := &httpFakeOperator{}
+	reg := &httpFakeRegistrar{}
+	s, store := newCreatorTestServer(t, op, reg)
+	container := &storage.Container{ID: "ctr-release", Name: "release-worker", Framework: "codex", Status: "running"}
+	if err := store.CreateContainer(context.Background(), container); err != nil {
+		t.Fatal(err)
+	}
+	rec := doReq(t, s.Handler(), http.MethodDelete, "/v1/containers/ctr-release", "test-token")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("release=%d body=%s", rec.Code, rec.Body.String())
+	}
+	got, err := store.GetContainer(context.Background(), container.ID)
+	if err != nil || got.Status != "released" {
+		t.Fatalf("container=%+v err=%v", got, err)
+	}
+	_, deletes := op.counts()
+	_, unregisters := reg.counts()
+	if deletes != 1 || unregisters != 1 {
+		t.Fatalf("delete=%d unregister=%d", deletes, unregisters)
 	}
 }

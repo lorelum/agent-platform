@@ -6,6 +6,7 @@ package http
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/config"
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/k8s"
+	"github.com/lorelum/agent-platform/internal/lifecycle"
 	"github.com/lorelum/agent-platform/internal/session"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
@@ -35,17 +37,27 @@ type Server struct {
 	sessMgr   *session.Manager
 	gateway   gatewayclient.Client
 	logReader k8s.LogReader
+	creator   *lifecycle.Creator
 	logger    *slog.Logger
 	mux       *http.ServeMux
 }
 
 // NewServer 组装 HTTP 服务（路由 + 中间件）。
 func NewServer(cfg *config.Config, store *storage.Store, sessMgr *session.Manager, logger *slog.Logger) *Server {
-	return NewServerWithGateway(cfg, store, sessMgr, logger, nil)
+	return newServer(cfg, store, sessMgr, logger, nil, nil)
 }
 
 // NewServerWithGateway 允许测试注入 Gateway client；生产调用使用 cfg 中的地址和 token。
 func NewServerWithGateway(cfg *config.Config, store *storage.Store, sessMgr *session.Manager, logger *slog.Logger, gw gatewayclient.Client) *Server {
+	return newServer(cfg, store, sessMgr, logger, gw, nil)
+}
+
+// NewServerWithCreator 组装真实的容器创建编排器。
+func NewServerWithCreator(cfg *config.Config, store *storage.Store, sessMgr *session.Manager, logger *slog.Logger, creator *lifecycle.Creator) *Server {
+	return newServer(cfg, store, sessMgr, logger, nil, creator)
+}
+
+func newServer(cfg *config.Config, store *storage.Store, sessMgr *session.Manager, logger *slog.Logger, gw gatewayclient.Client, creator *lifecycle.Creator) *Server {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
@@ -80,7 +92,7 @@ func NewServerWithGateway(cfg *config.Config, store *storage.Store, sessMgr *ses
 			logReader = reader
 		}
 	}
-	s := &Server{cfg: cfg, store: store, sessMgr: sessMgr, gateway: gw, logReader: logReader, logger: logger, mux: http.NewServeMux()}
+	s := &Server{cfg: cfg, store: store, sessMgr: sessMgr, gateway: gw, logReader: logReader, creator: creator, logger: logger, mux: http.NewServeMux()}
 	s.routes()
 	return s
 }
@@ -94,8 +106,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/auth/login", methodHandler("POST", s.handleLogin))
 
 	// 资源路径不携带 method，让错误 method 也能返回统一 JSON envelope。
-	s.mux.Handle("/v1/containers", s.requireAuth(methodHandler("GET", s.handleListContainers, "POST")))
-	s.mux.Handle("/v1/containers/{containerID}", s.requireAuth(methodHandler("GET", s.handleGetContainer, "POST", "DELETE")))
+	s.mux.Handle("/v1/containers", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListContainers, http.MethodPost: s.handleCreateContainer})))
+	s.mux.Handle("/v1/containers/{containerID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainer, http.MethodDelete: s.handleReleaseContainer}, http.MethodPost)))
 	s.mux.Handle("/v1/containers/{containerID}/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainerConfig, http.MethodPut: s.handleUpdateContainerConfig})))
 	s.mux.Handle("/v1/containers/{containerID}/logs", s.requireAuth(methodHandler("GET", s.handleContainerLogs)))
 	s.mux.Handle("/v1/containers/{containerID}/idle-policy", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetIdlePolicy, http.MethodPost: s.handleSetIdlePolicy})))
@@ -232,6 +244,100 @@ type ContainerDetailView struct {
 type containerListResponse struct {
 	Items         []ContainerView `json:"items"`
 	NextPageToken string          `json:"next_page_token"`
+}
+
+type createContainerRequest struct {
+	Name             string          `json:"name"`
+	Framework        string          `json:"framework"`
+	Resources        json.RawMessage `json:"resources,omitempty"`
+	Config           json.RawMessage `json:"config,omitempty"`
+	CatalogProfileID string          `json:"catalogProfileId,omitempty"`
+}
+
+func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
+	if s.creator == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "container creation unavailable")
+		return
+	}
+	var req createContainerRequest
+	if err := decodeLimitedJSON(w, r, &req, maxJSONBodyBytes); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid container request")
+		return
+	}
+	key := r.Header.Get("Idempotency-Key")
+	if len(key) > 128 || strings.ContainsAny(key, "\r\n") {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid Idempotency-Key")
+		return
+	}
+	hash, err := hashCreateRequest(req)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid container request")
+		return
+	}
+	container, _, err := s.creator.Submit(r.Context(), lifecycle.CreateRequest{
+		Name: req.Name, Framework: req.Framework, ResourcesJSON: rawOrEmpty(req.Resources), ConfigJSON: rawOrEmpty(req.Config), CatalogProfileID: req.CatalogProfileID, IdempotencyKey: key, RequestHash: hash,
+	})
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	w.Header().Set("Location", "/v1/containers/"+container.ID)
+	writeJSON(w, http.StatusAccepted, map[string]any{"containerId": container.ID, "status": container.Status})
+}
+
+func rawOrEmpty(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	return string(raw)
+}
+
+func hashCreateRequest(req createContainerRequest) (string, error) {
+	value := map[string]any{"name": req.Name, "framework": req.Framework}
+	if len(req.Resources) != 0 {
+		var v any
+		if err := json.Unmarshal(req.Resources, &v); err != nil {
+			return "", err
+		}
+		value["resources"] = v
+	}
+	if len(req.Config) != 0 {
+		var v any
+		if err := json.Unmarshal(req.Config, &v); err != nil {
+			return "", err
+		}
+		value["config"] = v
+	}
+	if req.CatalogProfileID != "" {
+		value["catalogProfileId"] = req.CatalogProfileID
+	}
+	canonical, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(canonical)), nil
+}
+
+func (s *Server) handleReleaseContainer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("containerID")
+	if s.creator == nil {
+		container, err := s.store.GetContainer(r.Context(), id)
+		if err != nil {
+			writeMappedAPIError(w, err)
+			return
+		}
+		if container.Status == "released" {
+			writeJSON(w, http.StatusAccepted, map[string]any{"containerId": id, "status": "released"})
+			return
+		}
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "container release unavailable")
+		return
+	}
+	if err := s.creator.Release(r.Context(), id); err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"containerId": id, "status": "released"})
 }
 
 func (s *Server) handleListContainers(w http.ResponseWriter, r *http.Request) {

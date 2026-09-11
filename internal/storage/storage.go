@@ -28,6 +28,7 @@ var (
 	ErrNotFound = errors.New("storage: not found")
 	ErrConflict = errors.New("storage: conflict")
 	ErrInvalid  = errors.New("storage: invalid")
+	ErrLimit    = errors.New("storage: limit reached")
 )
 
 const (
@@ -94,17 +95,19 @@ func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
 // Container 是控制面登记的 worker 容器及其期望态。
 type Container struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	Framework        string `json:"framework"`
-	Status           string `json:"status"`
-	ResourcesJSON    string `json:"resources_json,omitempty"`
-	CatalogProfileID string `json:"catalog_profile_id,omitempty"`
-	ConfigJSON       string `json:"config_json,omitempty"`
-	DesiredRevision  int64  `json:"desired_revision"`
-	K8sRefsJSON      string `json:"k8s_refs_json,omitempty"`
-	CreatedAt        string `json:"created_at"`
-	UpdatedAt        string `json:"updated_at"`
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	Framework         string `json:"framework"`
+	Status            string `json:"status"`
+	ResourcesJSON     string `json:"resources_json,omitempty"`
+	CatalogProfileID  string `json:"catalog_profile_id,omitempty"`
+	ConfigJSON        string `json:"config_json,omitempty"`
+	DesiredRevision   int64  `json:"desired_revision"`
+	K8sRefsJSON       string `json:"k8s_refs_json,omitempty"`
+	IdempotencyKey    string `json:"-"`
+	CreateRequestHash string `json:"-"`
+	CreatedAt         string `json:"created_at"`
+	UpdatedAt         string `json:"updated_at"`
 }
 
 // K8sRefs 是 Kubernetes 实态资源引用快照。v1 迁移产物为 partial refs。
@@ -341,16 +344,17 @@ type queryer interface {
 
 func scanContainer(row rowScanner) (Container, error) {
 	var c Container
-	var resources, profile, config, refs sql.NullString
-	if err := row.Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &resources, &profile, &config, &c.DesiredRevision, &refs, &c.CreatedAt, &c.UpdatedAt); err != nil {
+	var resources, profile, config, refs, idem, hash sql.NullString
+	if err := row.Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &resources, &profile, &config, &c.DesiredRevision, &refs, &idem, &hash, &c.CreatedAt, &c.UpdatedAt); err != nil {
 		return Container{}, err
 	}
 	c.ResourcesJSON, c.CatalogProfileID, c.ConfigJSON, c.K8sRefsJSON = resources.String, profile.String, config.String, refs.String
+	c.IdempotencyKey, c.CreateRequestHash = idem.String, hash.String
 	return c, nil
 }
 
 const containerSelect = `SELECT id, name, framework, status, resources_json, catalog_profile_id,
-    config_json, desired_revision, k8s_refs_json, created_at, updated_at FROM containers`
+    config_json, desired_revision, k8s_refs_json, idempotency_key, create_request_hash, created_at, updated_at FROM containers`
 
 func nullableString(value string) any {
 	if value == "" {
@@ -412,6 +416,108 @@ func (s *Store) CreateContainer(ctx context.Context, c *Container) error {
 		return mapStorageError("create container", err)
 	}
 	return nil
+}
+
+// CreateContainerIdempotent 原子登记容器并持久化 Idempotency-Key 关系。
+// 返回 existing=true 表示这是同一请求的幂等重放。maxActive <= 0 表示不限制。
+func (s *Store) CreateContainerIdempotent(ctx context.Context, c *Container, idempotencyKey, requestHash string, maxActive int) (existing Container, replay bool, err error) {
+	if c == nil {
+		return Container{}, false, errors.New("storage: nil container")
+	}
+	if c.Status == "" {
+		c.Status = "creating"
+	}
+	if c.Status != "creating" {
+		return Container{}, false, fmt.Errorf("storage: create container status must be creating")
+	}
+	if err := validateResourcesJSON(c.ResourcesJSON); err != nil {
+		return Container{}, false, err
+	}
+	if err := validateJSONContent([]byte(c.ConfigJSON)); err != nil {
+		return Container{}, false, fmt.Errorf("validate container config: %w", err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Container{}, false, fmt.Errorf("begin create container: %w", err)
+	}
+	defer tx.Rollback()
+	if idempotencyKey != "" {
+		var stored Container
+		var resources, profile, config, refs, key, hash sql.NullString
+		row := tx.QueryRowContext(ctx, containerSelect+` WHERE idempotency_key = ?`, idempotencyKey)
+		if scanErr := row.Scan(&stored.ID, &stored.Name, &stored.Framework, &stored.Status, &resources, &profile, &config, &stored.DesiredRevision, &refs, &key, &hash, &stored.CreatedAt, &stored.UpdatedAt); scanErr == nil {
+			stored.ResourcesJSON, stored.CatalogProfileID, stored.ConfigJSON, stored.K8sRefsJSON = resources.String, profile.String, config.String, refs.String
+			stored.IdempotencyKey, stored.CreateRequestHash = key.String, hash.String
+			if stored.CreateRequestHash != requestHash {
+				return Container{}, false, fmt.Errorf("idempotency key reused with different request: %w", ErrConflict)
+			}
+			return stored, true, nil
+		} else if !errors.Is(scanErr, sql.ErrNoRows) {
+			return Container{}, false, fmt.Errorf("lookup idempotency key: %w", scanErr)
+		}
+	}
+	if maxActive > 0 {
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM containers WHERE status != 'released'`).Scan(&count); err != nil {
+			return Container{}, false, fmt.Errorf("count active containers: %w", err)
+		}
+		if count >= maxActive {
+			return Container{}, false, fmt.Errorf("active container limit %d reached: %w", maxActive, ErrLimit)
+		}
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO containers
+        (id, name, framework, status, resources_json, catalog_profile_id, config_json, desired_revision, k8s_refs_json, idempotency_key, create_request_hash)
+        VALUES (?, ?, ?, 'creating', ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.Name, c.Framework, nullableString(c.ResourcesJSON), nullableString(c.CatalogProfileID), nullableString(c.ConfigJSON), c.DesiredRevision, nullableString(c.K8sRefsJSON), nullableString(idempotencyKey), nullableString(requestHash))
+	if err != nil {
+		_ = tx.Rollback()
+		// 并发请求可能在本次事务检查之后先写入同一 key；
+		// 重新读取并按 hash 判断，避免把正常重放误报为普通冲突。
+		if idempotencyKey != "" {
+			if stored, lookupErr := s.GetContainerByIdempotencyKey(ctx, idempotencyKey); lookupErr == nil {
+				if stored.CreateRequestHash == requestHash {
+					return stored, true, nil
+				}
+				return Container{}, false, fmt.Errorf("idempotency key reused with different request: %w", ErrConflict)
+			}
+		}
+		return Container{}, false, mapStorageError("create container", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Container{}, false, fmt.Errorf("commit create container: %w", err)
+	}
+	return *c, false, nil
+}
+
+// GetContainerByIdempotencyKey 按持久化幂等键查找容器。
+func (s *Store) GetContainerByIdempotencyKey(ctx context.Context, key string) (Container, error) {
+	if key == "" {
+		return Container{}, fmt.Errorf("idempotency key is empty: %w", ErrInvalid)
+	}
+	var c Container
+	var resources, profile, config, refs, idem, hash sql.NullString
+	err := s.db.QueryRowContext(ctx, containerSelect+` WHERE idempotency_key = ?`, key).Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &resources, &profile, &config, &c.DesiredRevision, &refs, &idem, &hash, &c.CreatedAt, &c.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Container{}, fmt.Errorf("get idempotent container: %w", ErrNotFound)
+	}
+	if err != nil {
+		return Container{}, fmt.Errorf("get idempotent container: %w", err)
+	}
+	c.ResourcesJSON, c.CatalogProfileID, c.ConfigJSON, c.K8sRefsJSON = resources.String, profile.String, config.String, refs.String
+	c.IdempotencyKey, c.CreateRequestHash = idem.String, hash.String
+	return c, nil
+}
+
+// MarkCreatingFailed 将进程重启时遗留的创建中记录收敛到 failed。
+func (s *Store) MarkCreatingFailed(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE containers SET status = 'failed', updated_at = datetime('now') WHERE status = 'creating'`)
+	if err != nil {
+		return 0, fmt.Errorf("mark creating failed: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("mark creating failed rows affected: %w", err)
+	}
+	return n, nil
 }
 
 // EnsureContainer 仅对同 id 且 name/framework 一致的调用幂等。

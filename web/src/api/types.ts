@@ -205,7 +205,7 @@ export interface paths {
         /** 容器列表 */
         get: operations["listContainers"];
         put?: never;
-        /** 创建容器（供给链接入后实现） */
+        /** 创建容器 */
         post: operations["createContainer"];
         delete?: never;
         options?: never;
@@ -229,7 +229,7 @@ export interface paths {
         post: operations["restartContainer"];
         /**
          * 释放容器（非物理删除）
-         * @description 将容器状态置为 released，保留 containers 行和历史 sessions； Kubernetes 对象的实际处理由后续 lifecycle/k8s 实现。
+         * @description 删除 Deployment、Service、ConfigMap，保留 PVC、containers 行和历史 sessions， 并将容器状态置为 released；不是物理删除。Kubernetes operator 未配置时， 尚未 released 的容器返回 503，已 released 的重复请求幂等成功。
          */
         delete: operations["releaseContainer"];
         options?: never;
@@ -1157,8 +1157,11 @@ export interface operations {
             };
             400: components["responses"]["InvalidArgument"];
             401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["ConfigInvalid"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Internal"];
         };
     };
     getContainer: {
@@ -1233,6 +1236,10 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Internal"];
         };
     };
     getContainerConfig: {

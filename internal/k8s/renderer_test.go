@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"encoding/json"
 	"flag"
 	"os"
 	"path/filepath"
@@ -191,7 +192,7 @@ func TestRenderLabels(t *testing.T) {
 }
 
 // TestRenderBaselineContract baseline 运行契约：digest 拼接、探针时序、
-///healthz 端口、Unconfined 安全上下文、启动脚本关键行、端口、卷挂载。
+// /healthz 端口、Unconfined 安全上下文、启动脚本关键行、端口、卷挂载。
 func TestRenderBaselineContract(t *testing.T) {
 	bundle, err := renderWorker(testSpec())
 	if err != nil {
@@ -382,5 +383,15 @@ func TestRenderEmptyConfigAllowed(t *testing.T) {
 	}
 	if len(bundle.ConfigMap.Data) != 4 {
 		t.Errorf("空 config 时 ConfigMap keys = %v，四键应恒存在", bundle.ConfigMap.Data)
+	}
+}
+
+func TestDefaultConfigProjectionIsPopulated(t *testing.T) {
+	projection := DefaultConfigProjection()
+	if projection.ConfigTOML == "" || projection.ModelCatalogJSON == "" || projection.PaseoConfigJSON == "" || projection.DesiredConfigJSON == "" {
+		t.Fatalf("default projection has empty field: %+v", projection)
+	}
+	if !strings.Contains(projection.ConfigTOML, "http://gateway:8080/v1") || !json.Valid([]byte(projection.ModelCatalogJSON)) || !json.Valid([]byte(projection.PaseoConfigJSON)) {
+		t.Fatal("embedded defaults are not aligned with expected baseline shape")
 	}
 }
