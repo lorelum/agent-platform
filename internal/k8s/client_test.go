@@ -3,12 +3,14 @@ package k8s
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
@@ -718,5 +720,141 @@ func TestWaitReadyReturnsContextTimeout(t *testing.T) {
 	err = c.WaitReady(ctx, ObjectRefs{Namespace: "agents", Deployment: "ctr-timeout"})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("WaitReady timeout error = %v, want context.DeadlineExceeded", err)
+	}
+}
+
+func TestReconcileRepairsMutableFields(t *testing.T) {
+	c, cs := newFakeOperator(t)
+	spec := testSpec()
+	ctx := context.Background()
+	if _, err := c.Provision(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	dep, err := cs.AppsV1().Deployments("agents").Get(ctx, spec.ContainerID, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep.Spec.Template.Spec.Containers[0].Image = "registry.invalid/old:tag"
+	if _, err := cs.AppsV1().Deployments("agents").Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	cm, err := cs.CoreV1().ConfigMaps("agents").Get(ctx, spec.ContainerID+"-config", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm.Data[CMKeyDesiredConfigJSON] = `{"stale":true}`
+	if _, err := cs.CoreV1().ConfigMaps("agents").Update(ctx, cm, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := c.Reconcile(ctx, spec)
+	if err != nil || !result.Changed {
+		t.Fatalf("reconcile result=%+v err=%v", result, err)
+	}
+	dep, _ = cs.AppsV1().Deployments("agents").Get(ctx, spec.ContainerID, metav1.GetOptions{})
+	if dep.Spec.Template.Spec.Containers[0].Image != spec.Image.Repository+"@"+spec.Image.Digest {
+		t.Fatalf("image=%q was not repaired", dep.Spec.Template.Spec.Containers[0].Image)
+	}
+	cm, _ = cs.CoreV1().ConfigMaps("agents").Get(ctx, spec.ContainerID+"-config", metav1.GetOptions{})
+	if cm.Data[CMKeyDesiredConfigJSON] != spec.Config.DesiredConfigJSON {
+		t.Fatalf("desired config=%q was not repaired", cm.Data[CMKeyDesiredConfigJSON])
+	}
+}
+
+func TestReconcileRejectsDeploymentSelectorDrift(t *testing.T) {
+	c, cs := newFakeOperator(t)
+	spec := testSpec()
+	ctx := context.Background()
+	if _, err := c.Provision(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	dep, err := cs.AppsV1().Deployments("agents").Get(ctx, spec.ContainerID, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep.Spec.Selector.MatchLabels[LabelWorker] = "other-worker"
+	if _, err := cs.AppsV1().Deployments("agents").Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Reconcile(ctx, spec); err == nil || !errors.Is(err, ErrSpecDrift) {
+		t.Fatalf("selector drift err=%v, want ErrSpecDrift", err)
+	}
+}
+
+func TestListManagedAndMarkOrphanIsIdempotent(t *testing.T) {
+	c, cs := newFakeOperator(t)
+	spec := testSpec()
+	ctx := context.Background()
+	if _, err := c.Provision(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.AppsV1().Deployments("agents").Delete(ctx, spec.ContainerID, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	refs, err := c.ListManaged(ctx)
+	if err != nil || len(refs) != 1 {
+		t.Fatalf("managed refs=%+v err=%v", refs, err)
+	}
+	if refs[0].ContainerID != spec.ContainerID || refs[0].ConfigMap == "" || len(refs[0].PVCs) != 3 {
+		t.Fatalf("managed refs=%+v", refs[0])
+	}
+	if changed, err := c.MarkOrphan(ctx, refs[0]); err != nil || !changed {
+		t.Fatalf("first orphan mark changed=%v err=%v", changed, err)
+	}
+	if changed, err := c.MarkOrphan(ctx, refs[0]); err != nil || changed {
+		t.Fatalf("second orphan mark changed=%v err=%v", changed, err)
+	}
+	cm, _ := cs.CoreV1().ConfigMaps("agents").Get(ctx, refs[0].ConfigMap, metav1.GetOptions{})
+	if cm.Labels[LabelOrphan] != "true" {
+		t.Fatalf("orphan label=%q", cm.Labels[LabelOrphan])
+	}
+	if _, err := cs.CoreV1().PersistentVolumeClaims("agents").Get(ctx, refs[0].PVCs[0], metav1.GetOptions{}); err != nil {
+		t.Fatalf("orphan PVC should remain: %v", err)
+	}
+}
+
+func TestWaitReadyReturnsImagePullBackoff(t *testing.T) {
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "ctr-pull", Namespace: "agents"}}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "ctr-pull-pod", Namespace: "agents", Labels: map[string]string{LabelWorker: "ctr-pull"}},
+		Status:     corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}}}}},
+	}
+	cs := fake.NewSimpleClientset(dep, pod)
+	c, err := newClient(cs, "agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = c.WaitReady(context.Background(), ObjectRefs{Namespace: "agents", Deployment: "ctr-pull"})
+	if !errors.Is(err, ErrImagePullBackoff) {
+		t.Fatalf("WaitReady error=%v, want ErrImagePullBackoff", err)
+	}
+}
+
+func TestClassifyProvisionError(t *testing.T) {
+	quotaErr := apierrors.NewForbidden(corev1.Resource("resourcequotas"), "agents", errors.New("exceeded quota: cpu"))
+	if err := classifyProvisionError("deployment", quotaErr); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("quota error=%v, want ErrQuotaExceeded", err)
+	}
+	if err := classifyProvisionError("pvc ctr-workspace", fmt.Errorf("wrapped: %w", ErrConflict)); !errors.Is(err, ErrPVCConflict) {
+		t.Fatalf("pvc conflict=%v, want ErrPVCConflict", err)
+	}
+}
+
+func TestReconcileRejectsSelectorTemplateLabelDrift(t *testing.T) {
+	c, cs := newFakeOperator(t)
+	spec := testSpec()
+	ctx := context.Background()
+	if _, err := c.Provision(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	dep, err := cs.AppsV1().Deployments("agents").Get(ctx, spec.ContainerID, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep.Spec.Template.Labels[LabelWorker] = "other-worker"
+	if _, err := cs.AppsV1().Deployments("agents").Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Reconcile(ctx, spec); err == nil || !errors.Is(err, ErrSpecDrift) {
+		t.Fatalf("selector template label drift err=%v, want ErrSpecDrift", err)
 	}
 }

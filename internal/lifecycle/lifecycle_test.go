@@ -22,6 +22,9 @@ type fakeOperator struct {
 	deleteCalls    int
 	lastDelete     k8s.ObjectRefs
 	provisionErr   error
+	reconcileErr   error
+	managed        []k8s.ObjectRefs
+	marked         []k8s.ObjectRefs
 }
 
 func (f *fakeOperator) Provision(_ context.Context, spec k8s.WorkerSpec) (k8s.ObjectRefs, error) {
@@ -33,6 +36,29 @@ func (f *fakeOperator) Provision(_ context.Context, spec k8s.WorkerSpec) (k8s.Ob
 }
 func (f *fakeOperator) Adopt(context.Context, k8s.WorkerSpec) (k8s.ObjectRefs, error) {
 	return k8s.ObjectRefs{}, nil
+}
+func (f *fakeOperator) Reconcile(ctx context.Context, spec k8s.WorkerSpec) (k8s.ReconcileResult, error) {
+	if f.reconcileErr != nil {
+		return k8s.ReconcileResult{}, f.reconcileErr
+	}
+	refs, err := f.Provision(ctx, spec)
+	return k8s.ReconcileResult{Refs: refs, Changed: true}, err
+}
+func (f *fakeOperator) ListManaged(context.Context) ([]k8s.ObjectRefs, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]k8s.ObjectRefs(nil), f.managed...), nil
+}
+func (f *fakeOperator) MarkOrphan(_ context.Context, ref k8s.ObjectRefs) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, marked := range f.marked {
+		if marked.ContainerID == ref.ContainerID {
+			return false, nil
+		}
+	}
+	f.marked = append(f.marked, ref)
+	return true, nil
 }
 func (f *fakeOperator) Scale(context.Context, k8s.ObjectRefs, int32) error { return nil }
 func (f *fakeOperator) Restart(context.Context, k8s.ObjectRefs) error      { return nil }
@@ -328,5 +354,136 @@ func TestSweepAuditsAffectedContainers(t *testing.T) {
 	}
 	if action != "container.create.failed" || target != "containers" || !strings.Contains(detail, `"stage":"sweep"`) || !strings.Contains(detail, `"affected":1`) {
 		t.Fatalf("sweep audit = %s/%s/%s", action, target, detail)
+	}
+}
+
+func TestReconcileContinuesCreatingResidue(t *testing.T) {
+	store := openLifecycleStore(t)
+	ctx := context.Background()
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-resume", Name: "resume-worker", Framework: "codex", Status: "creating"}); err != nil {
+		t.Fatal(err)
+	}
+	op := &fakeOperator{}
+	creator := NewCreator(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	if err := NewReconciler(creator, nil).ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetContainer(ctx, "ctr-resume")
+	if err != nil || got.Status != "running" {
+		t.Fatalf("resumed container=%+v err=%v", got, err)
+	}
+}
+
+func TestReconcileRunningSpecDriftMarksFailed(t *testing.T) {
+	store := openLifecycleStore(t)
+	ctx := context.Background()
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-drift", Name: "drift-worker", Framework: "codex", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	op := &fakeOperator{reconcileErr: k8s.ErrSpecDrift}
+	creator := NewCreator(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	if err := NewReconciler(creator, nil).ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetContainer(ctx, "ctr-drift")
+	if err != nil || got.Status != "failed" || got.FailureReason != storage.FailureReasonSpecDrift {
+		t.Fatalf("drift container=%+v err=%v", got, err)
+	}
+}
+
+func TestReconcileMarksOrphanWithoutDeleting(t *testing.T) {
+	store := openLifecycleStore(t)
+	op := &fakeOperator{managed: []k8s.ObjectRefs{{ContainerID: "ctr-orphan", Deployment: "ctr-orphan", ConfigMap: "ctr-orphan-config"}}}
+	creator := NewCreator(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	reconciler := NewReconciler(creator, nil)
+	if err := reconciler.ReconcileOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(op.marked) != 1 || op.marked[0].ContainerID != "ctr-orphan" {
+		t.Fatalf("marked=%+v", op.marked)
+	}
+	if err := reconciler.ReconcileOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(op.marked) != 1 {
+		t.Fatalf("orphan should be marked idempotently, marked=%+v", op.marked)
+	}
+}
+
+func TestRetryableFailureReasons(t *testing.T) {
+	for _, reason := range []string{storage.FailureReasonImagePullBackoff, storage.FailureReasonQuotaExceeded, storage.FailureReasonPVCConflict, storage.FailureReasonProvisionFailed} {
+		if !retryableFailureReason(reason) {
+			t.Errorf("%s should be retryable", reason)
+		}
+	}
+	if retryableFailureReason(storage.FailureReasonRuntimeUnavailable) {
+		t.Error("runtime_unavailable should not be retried before M2-d")
+	}
+	if retryEligible(time.Now().UTC().Format("2006-01-02 15:04:05"), time.Now().UTC()) {
+		t.Error("fresh failure should not be immediately retryable")
+	}
+}
+
+func TestReconcileRetriesOldFailedContainer(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "store.db")
+	store, err := storage.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ctx := context.Background()
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-retry", Name: "retry-worker", Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonProvisionFailed}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE containers SET updated_at = datetime('now', '-2 minutes') WHERE id = 'ctr-retry'`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	op := &fakeOperator{}
+	creator := NewCreator(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	if err := NewReconciler(creator, nil).ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetContainer(ctx, "ctr-retry")
+	if err != nil || got.Status != "running" || got.FailureReason != "" {
+		t.Fatalf("retried container=%+v err=%v", got, err)
+	}
+	provision, _, _ := op.calls()
+	if provision != 1 {
+		t.Fatalf("provision calls=%d, want 1", provision)
+	}
+}
+
+func TestFailureAuditDeduplicatesSameReason(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "store.db")
+	store, err := storage.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.CreateContainer(context.Background(), &storage.Container{ID: "ctr-audit", Name: "audit-worker", Framework: "codex", Status: "creating"}); err != nil {
+		t.Fatal(err)
+	}
+	creator := NewCreator(store, nil, nil, nil, lifecycleConfig(), nil)
+	creator.fail("ctr-audit", "ready", context.DeadlineExceeded)
+	creator.fail("ctr-audit", "ready", context.DeadlineExceeded)
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE action = 'container.create.failed' AND target = 'container:ctr-audit'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("failure audit count=%d, want 1", count)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -134,13 +135,30 @@ func (c *Client) ensureObject(ctx context.Context, what, name string, wantLabels
 	switch {
 	case apierrors.IsNotFound(err):
 		if err := create(ctx); err != nil {
-			return fmt.Errorf("create %s: %w", what, err)
+			return fmt.Errorf("create %s: %w", what, classifyProvisionError(what, err))
 		}
 		return nil
 	case err != nil:
-		return fmt.Errorf("get %s: %w", what, err)
+		return fmt.Errorf("get %s: %w", what, classifyProvisionError(what, err))
 	}
-	return verifyOwnership(what, name, obj.GetLabels(), wantLabels)
+	if err := verifyOwnership(what, name, obj.GetLabels(), wantLabels); err != nil {
+		return classifyProvisionError(what, err)
+	}
+	return nil
+}
+
+func classifyProvisionError(what string, err error) error {
+	if err == nil {
+		return nil
+	}
+	lower := strings.ToLower(err.Error())
+	if apierrors.IsForbidden(err) && (strings.Contains(lower, "quota") || strings.Contains(lower, "exceeded")) {
+		return fmt.Errorf("%w: %v", ErrQuotaExceeded, err)
+	}
+	if strings.HasPrefix(what, "pvc ") && (errors.Is(err, ErrConflict) || apierrors.IsAlreadyExists(err)) {
+		return fmt.Errorf("%w: %v", ErrPVCConflict, err)
+	}
+	return err
 }
 
 // verifyOwnership 校验对象携带的归属标签与期望全部一致（遍历 want 的键：
@@ -336,6 +354,9 @@ func (c *Client) WaitReady(ctx context.Context, ref ObjectRefs) error {
 			}
 			return fmt.Errorf("list pods for ready: %w", err)
 		}
+		if podsImagePullBackoff(pods.Items) {
+			return ErrImagePullBackoff
+		}
 		if deploymentReady(dep) && podsReady(pods.Items) {
 			return nil
 		}
@@ -371,6 +392,17 @@ func (c *Client) WaitReady(ctx context.Context, ref ObjectRefs) error {
 	return errors.New("k8s: ready watch retry limit exceeded")
 }
 
+func podsImagePullBackoff(pods []corev1.Pod) bool {
+	for i := range pods {
+		for _, status := range pods[i].Status.ContainerStatuses {
+			if status.State.Waiting != nil && status.State.Waiting.Reason == "ImagePullBackOff" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func deploymentReady(dep *appsv1.Deployment) bool {
 	return dep != nil && dep.Status.AvailableReplicas > 0
 }
@@ -386,6 +418,9 @@ func podsReady(pods []corev1.Pod) bool {
 
 func waitReadyEvents(ctx context.Context, dep *appsv1.Deployment, pods []corev1.Pod, depWatch, podWatch watch.Interface) (ready, retry bool, err error) {
 	for {
+		if podsImagePullBackoff(pods) {
+			return false, false, ErrImagePullBackoff
+		}
 		if deploymentReady(dep) && podsReady(pods) {
 			return true, false, nil
 		}

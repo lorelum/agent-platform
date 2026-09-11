@@ -32,6 +32,28 @@ var (
 )
 
 const (
+	FailureReasonImagePullBackoff   = "image_pull_backoff"
+	FailureReasonQuotaExceeded      = "quota_exceeded"
+	FailureReasonPVCConflict        = "pvc_conflict"
+	FailureReasonReadyTimeout       = "ready_timeout"
+	FailureReasonObjectMissing      = "object_missing"
+	FailureReasonSpecDrift          = "spec_drift"
+	FailureReasonRuntimeUnavailable = "runtime_unavailable"
+	FailureReasonProvisionFailed    = "provision_failed"
+)
+
+var validFailureReasons = map[string]struct{}{
+	FailureReasonImagePullBackoff:   {},
+	FailureReasonQuotaExceeded:      {},
+	FailureReasonPVCConflict:        {},
+	FailureReasonReadyTimeout:       {},
+	FailureReasonObjectMissing:      {},
+	FailureReasonSpecDrift:          {},
+	FailureReasonRuntimeUnavailable: {},
+	FailureReasonProvisionFailed:    {},
+}
+
+const (
 	maxJSONBytes             = 64 << 10
 	DefaultContainerPageSize = 50
 	MaxContainerPageSize     = 100
@@ -99,6 +121,7 @@ type Container struct {
 	Name              string `json:"name"`
 	Framework         string `json:"framework"`
 	Status            string `json:"status"`
+	FailureReason     string `json:"failure_reason,omitempty"`
 	ResourcesJSON     string `json:"resources_json,omitempty"`
 	CatalogProfileID  string `json:"catalog_profile_id,omitempty"`
 	ConfigJSON        string `json:"config_json,omitempty"`
@@ -344,16 +367,17 @@ type queryer interface {
 
 func scanContainer(row rowScanner) (Container, error) {
 	var c Container
-	var resources, profile, config, refs, idem, hash sql.NullString
-	if err := row.Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &resources, &profile, &config, &c.DesiredRevision, &refs, &idem, &hash, &c.CreatedAt, &c.UpdatedAt); err != nil {
+	var resources, profile, config, refs, idem, hash, failureReason sql.NullString
+	if err := row.Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &failureReason, &resources, &profile, &config, &c.DesiredRevision, &refs, &idem, &hash, &c.CreatedAt, &c.UpdatedAt); err != nil {
 		return Container{}, err
 	}
+	c.FailureReason = failureReason.String
 	c.ResourcesJSON, c.CatalogProfileID, c.ConfigJSON, c.K8sRefsJSON = resources.String, profile.String, config.String, refs.String
 	c.IdempotencyKey, c.CreateRequestHash = idem.String, hash.String
 	return c, nil
 }
 
-const containerSelect = `SELECT id, name, framework, status, resources_json, catalog_profile_id,
+const containerSelect = `SELECT id, name, framework, status, failure_reason, resources_json, catalog_profile_id,
     config_json, desired_revision, k8s_refs_json, idempotency_key, create_request_hash, created_at, updated_at FROM containers`
 
 func nullableString(value string) any {
@@ -389,6 +413,22 @@ func mapStorageError(op string, err error) error {
 	return fmt.Errorf("%s: %w", op, err)
 }
 
+func validateFailureReason(status, reason string) error {
+	if status != "failed" {
+		if reason != "" {
+			return fmt.Errorf("storage: failure reason only valid for failed status")
+		}
+		return nil
+	}
+	if reason == "" {
+		return fmt.Errorf("storage: failed status requires failure reason")
+	}
+	if _, ok := validFailureReasons[reason]; !ok {
+		return fmt.Errorf("storage: invalid failure reason %q", reason)
+	}
+	return nil
+}
+
 // CreateContainer 创建容器登记。
 func (s *Store) CreateContainer(ctx context.Context, c *Container) error {
 	if c == nil {
@@ -398,6 +438,12 @@ func (s *Store) CreateContainer(ctx context.Context, c *Container) error {
 		c.Status = "creating"
 	}
 	if err := validateContainerStatus(c.Status); err != nil {
+		return err
+	}
+	if c.Status == "failed" && c.FailureReason == "" {
+		c.FailureReason = FailureReasonProvisionFailed
+	}
+	if err := validateFailureReason(c.Status, c.FailureReason); err != nil {
 		return err
 	}
 	if err := validateResourcesJSON(c.ResourcesJSON); err != nil {
@@ -410,8 +456,8 @@ func (s *Store) CreateContainer(ctx context.Context, c *Container) error {
 		return fmt.Errorf("validate k8s refs: %w", err)
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO containers
-        (id, name, framework, status, resources_json, catalog_profile_id, config_json, desired_revision, k8s_refs_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.Name, c.Framework, c.Status, nullableString(c.ResourcesJSON), nullableString(c.CatalogProfileID), nullableString(c.ConfigJSON), c.DesiredRevision, nullableString(c.K8sRefsJSON))
+        (id, name, framework, status, failure_reason, resources_json, catalog_profile_id, config_json, desired_revision, k8s_refs_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.Name, c.Framework, c.Status, nullableString(c.FailureReason), nullableString(c.ResourcesJSON), nullableString(c.CatalogProfileID), nullableString(c.ConfigJSON), c.DesiredRevision, nullableString(c.K8sRefsJSON))
 	if err != nil {
 		return mapStorageError("create container", err)
 	}
@@ -430,6 +476,9 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, c *Container, ide
 	if c.Status != "creating" {
 		return Container{}, false, fmt.Errorf("storage: create container status must be creating")
 	}
+	if err := validateFailureReason(c.Status, c.FailureReason); err != nil {
+		return Container{}, false, err
+	}
 	if err := validateResourcesJSON(c.ResourcesJSON); err != nil {
 		return Container{}, false, err
 	}
@@ -443,9 +492,10 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, c *Container, ide
 	defer tx.Rollback()
 	if idempotencyKey != "" {
 		var stored Container
-		var resources, profile, config, refs, key, hash sql.NullString
+		var resources, profile, config, refs, key, hash, failureReason sql.NullString
 		row := tx.QueryRowContext(ctx, containerSelect+` WHERE idempotency_key = ?`, idempotencyKey)
-		if scanErr := row.Scan(&stored.ID, &stored.Name, &stored.Framework, &stored.Status, &resources, &profile, &config, &stored.DesiredRevision, &refs, &key, &hash, &stored.CreatedAt, &stored.UpdatedAt); scanErr == nil {
+		if scanErr := row.Scan(&stored.ID, &stored.Name, &stored.Framework, &stored.Status, &failureReason, &resources, &profile, &config, &stored.DesiredRevision, &refs, &key, &hash, &stored.CreatedAt, &stored.UpdatedAt); scanErr == nil {
+			stored.FailureReason = failureReason.String
 			stored.ResourcesJSON, stored.CatalogProfileID, stored.ConfigJSON, stored.K8sRefsJSON = resources.String, profile.String, config.String, refs.String
 			stored.IdempotencyKey, stored.CreateRequestHash = key.String, hash.String
 			if stored.CreateRequestHash != requestHash {
@@ -466,8 +516,8 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, c *Container, ide
 		}
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO containers
-        (id, name, framework, status, resources_json, catalog_profile_id, config_json, desired_revision, k8s_refs_json, idempotency_key, create_request_hash)
-        VALUES (?, ?, ?, 'creating', ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.Name, c.Framework, nullableString(c.ResourcesJSON), nullableString(c.CatalogProfileID), nullableString(c.ConfigJSON), c.DesiredRevision, nullableString(c.K8sRefsJSON), nullableString(idempotencyKey), nullableString(requestHash))
+        (id, name, framework, status, failure_reason, resources_json, catalog_profile_id, config_json, desired_revision, k8s_refs_json, idempotency_key, create_request_hash)
+        VALUES (?, ?, ?, 'creating', NULL, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.Name, c.Framework, nullableString(c.ResourcesJSON), nullableString(c.CatalogProfileID), nullableString(c.ConfigJSON), c.DesiredRevision, nullableString(c.K8sRefsJSON), nullableString(idempotencyKey), nullableString(requestHash))
 	if err != nil {
 		_ = tx.Rollback()
 		// 并发请求可能在本次事务检查之后先写入同一 key；
@@ -494,14 +544,15 @@ func (s *Store) GetContainerByIdempotencyKey(ctx context.Context, key string) (C
 		return Container{}, fmt.Errorf("idempotency key is empty: %w", ErrInvalid)
 	}
 	var c Container
-	var resources, profile, config, refs, idem, hash sql.NullString
-	err := s.db.QueryRowContext(ctx, containerSelect+` WHERE idempotency_key = ?`, key).Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &resources, &profile, &config, &c.DesiredRevision, &refs, &idem, &hash, &c.CreatedAt, &c.UpdatedAt)
+	var resources, profile, config, refs, idem, hash, failureReason sql.NullString
+	err := s.db.QueryRowContext(ctx, containerSelect+` WHERE idempotency_key = ?`, key).Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &failureReason, &resources, &profile, &config, &c.DesiredRevision, &refs, &idem, &hash, &c.CreatedAt, &c.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Container{}, fmt.Errorf("get idempotent container: %w", ErrNotFound)
 	}
 	if err != nil {
 		return Container{}, fmt.Errorf("get idempotent container: %w", err)
 	}
+	c.FailureReason = failureReason.String
 	c.ResourcesJSON, c.CatalogProfileID, c.ConfigJSON, c.K8sRefsJSON = resources.String, profile.String, config.String, refs.String
 	c.IdempotencyKey, c.CreateRequestHash = idem.String, hash.String
 	return c, nil
@@ -509,7 +560,7 @@ func (s *Store) GetContainerByIdempotencyKey(ctx context.Context, key string) (C
 
 // MarkCreatingFailed 将进程重启时遗留的创建中记录收敛到 failed。
 func (s *Store) MarkCreatingFailed(ctx context.Context) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE containers SET status = 'failed', updated_at = datetime('now') WHERE status = 'creating'`)
+	res, err := s.db.ExecContext(ctx, `UPDATE containers SET status = 'failed', failure_reason = 'provision_failed', updated_at = datetime('now') WHERE status = 'creating'`)
 	if err != nil {
 		return 0, fmt.Errorf("mark creating failed: %w", err)
 	}
@@ -651,15 +702,62 @@ func (s *Store) ListContainersPage(ctx context.Context, pageToken string, pageSi
 	return page, nil
 }
 
-// SetContainerStatus 更新容器状态。
+// SetContainerStatus 更新容器状态；非 failed 状态会清空失败原因。
 func (s *Store) SetContainerStatus(ctx context.Context, id, status string) error {
+	if status == "failed" {
+		return s.SetContainerStatusWithReason(ctx, id, status, FailureReasonProvisionFailed)
+	}
+	return s.SetContainerStatusWithReason(ctx, id, status, "")
+}
+
+// SetContainerFailure 原子地把容器置为 failed 并保存结构化原因。
+func (s *Store) SetContainerFailure(ctx context.Context, id, reason string) error {
+	return s.SetContainerStatusWithReason(ctx, id, "failed", reason)
+}
+
+func (s *Store) SetContainerStatusWithReason(ctx context.Context, id, status, reason string) error {
 	if err := validateContainerStatus(status); err != nil {
 		return err
 	}
-	return setContainerStatus(s.db, ctx, id, status)
+	if err := validateFailureReason(status, reason); err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE containers SET status = ?, failure_reason = ?, updated_at = datetime('now') WHERE id = ?`, status, nullableString(reason), id)
+	if err != nil {
+		return fmt.Errorf("set container status: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("set container status rows affected: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("set container status %s: %w", id, ErrNotFound)
+	}
+	return nil
 }
+
+// RetryFailedContainer 以 CAS 方式将可重试失败恢复为 creating。
+func (s *Store) RetryFailedContainer(ctx context.Context, id string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE containers
+        SET status = 'creating', failure_reason = NULL, updated_at = datetime('now')
+        WHERE id = ? AND status = 'failed' AND failure_reason IN (?, ?, ?, ?)`,
+		id, FailureReasonImagePullBackoff, FailureReasonQuotaExceeded, FailureReasonPVCConflict, FailureReasonProvisionFailed)
+	if err != nil {
+		return false, fmt.Errorf("retry failed container: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("retry failed container rows affected: %w", err)
+	}
+	return n == 1, nil
+}
+
 func setContainerStatus(q queryer, ctx context.Context, id, status string) error {
-	res, err := q.ExecContext(ctx, `UPDATE containers SET status = ?, updated_at = datetime('now') WHERE id = ?`, status, id)
+	reason := ""
+	if status == "failed" {
+		reason = FailureReasonProvisionFailed
+	}
+	res, err := q.ExecContext(ctx, `UPDATE containers SET status = ?, failure_reason = ?, updated_at = datetime('now') WHERE id = ?`, status, nullableString(reason), id)
 	if err != nil {
 		return fmt.Errorf("set container status: %w", err)
 	}

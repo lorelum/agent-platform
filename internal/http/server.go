@@ -230,10 +230,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 // ---- Container ----
 
 type ContainerView struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Framework string `json:"framework"`
-	Status    string `json:"status"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Framework     string `json:"framework"`
+	Status        string `json:"status"`
+	FailureReason string `json:"failureReason,omitempty"`
 }
 
 type ContainerDetailView struct {
@@ -244,6 +245,10 @@ type ContainerDetailView struct {
 type containerListResponse struct {
 	Items         []ContainerView `json:"items"`
 	NextPageToken string          `json:"next_page_token"`
+}
+
+func containerViewOf(c storage.Container) ContainerView {
+	return ContainerView{ID: c.ID, Name: c.Name, Framework: c.Framework, Status: c.Status, FailureReason: c.FailureReason}
 }
 
 type createContainerRequest struct {
@@ -364,7 +369,7 @@ func (s *Server) handleListContainers(w http.ResponseWriter, r *http.Request) {
 	}
 	views := make([]ContainerView, 0, len(page.Items))
 	for _, c := range page.Items {
-		views = append(views, ContainerView{ID: c.ID, Name: c.Name, Framework: c.Framework, Status: c.Status})
+		views = append(views, containerViewOf(c))
 	}
 	writeJSON(w, http.StatusOK, containerListResponse{Items: views, NextPageToken: page.NextPageToken})
 }
@@ -376,7 +381,7 @@ func (s *Server) handleGetContainer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, ContainerDetailView{
-		ContainerView: ContainerView{ID: c.ID, Name: c.Name, Framework: c.Framework, Status: c.Status},
+		ContainerView: containerViewOf(c),
 		Version:       c.DesiredRevision,
 	})
 }
