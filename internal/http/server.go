@@ -21,6 +21,7 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/config"
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
+	"github.com/lorelum/agent-platform/internal/k8s"
 	"github.com/lorelum/agent-platform/internal/session"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
@@ -29,12 +30,13 @@ const maxJSONBodyBytes = 1 << 20
 
 // Server 控制面 HTTP 服务。
 type Server struct {
-	cfg     *config.Config
-	store   *storage.Store
-	sessMgr *session.Manager
-	gateway gatewayclient.Client
-	logger  *slog.Logger
-	mux     *http.ServeMux
+	cfg       *config.Config
+	store     *storage.Store
+	sessMgr   *session.Manager
+	gateway   gatewayclient.Client
+	logReader k8s.LogReader
+	logger    *slog.Logger
+	mux       *http.ServeMux
 }
 
 // NewServer 组装 HTTP 服务（路由 + 中间件）。
@@ -69,7 +71,16 @@ func NewServerWithGateway(cfg *config.Config, store *storage.Store, sessMgr *ses
 			logger.Warn("gateway admin token 未配置；gateway 管理代理将返回 503")
 		}
 	}
-	s := &Server{cfg: cfg, store: store, sessMgr: sessMgr, gateway: gw, logger: logger, mux: http.NewServeMux()}
+	var logReader k8s.LogReader
+	if cfg != nil && cfg.K8sConfigured {
+		reader, err := k8s.NewRESTLogReader(cfg.K8sAPIURL, cfg.K8sToken, cfg.K8sCAFile, cfg.K8sNamespace, nil)
+		if err != nil {
+			logger.Error("Kubernetes logs reader 配置非法", "err", err)
+		} else {
+			logReader = reader
+		}
+	}
+	s := &Server{cfg: cfg, store: store, sessMgr: sessMgr, gateway: gw, logReader: logReader, logger: logger, mux: http.NewServeMux()}
 	s.routes()
 	return s
 }
@@ -86,6 +97,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/containers", s.requireAuth(methodHandler("GET", s.handleListContainers, "POST")))
 	s.mux.Handle("/v1/containers/{containerID}", s.requireAuth(methodHandler("GET", s.handleGetContainer, "POST", "DELETE")))
 	s.mux.Handle("/v1/containers/{containerID}/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainerConfig, http.MethodPut: s.handleUpdateContainerConfig})))
+	s.mux.Handle("/v1/containers/{containerID}/logs", s.requireAuth(methodHandler("GET", s.handleContainerLogs)))
+	s.mux.Handle("/v1/containers/{containerID}/idle-policy", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetIdlePolicy, http.MethodPost: s.handleSetIdlePolicy})))
 	s.mux.Handle("/v1/containers/{containerID}/session", s.requireAuth(methodHandler("POST", s.handleCreateSession)))
 	s.mux.Handle("/v1/containers/{containerID}/session/{sessionID}/steer", s.requireAuth(methodHandler("POST", s.handleSteerSession)))
 	s.mux.Handle("/v1/containers/{containerID}/session/{sessionID}/interrupt", s.requireAuth(methodHandler("POST", s.handleInterruptSession)))
@@ -94,6 +107,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/gateway/health", s.requireAuth(methodHandler("GET", s.handleGatewayHealth)))
 	s.mux.Handle("/v1/gateway/probe", s.requireAuth(methodHandler("POST", s.handleGatewayProbe)))
 	s.mux.Handle("/v1/gateway/models", s.requireAuth(methodHandler("GET", s.handleGatewayModels)))
+	s.mux.Handle("/v1/catalog/profiles", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListCatalogProfiles, http.MethodPost: s.handleCreateCatalogProfile})))
+	s.mux.Handle("/v1/catalog/profiles/{profileID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetCatalogProfile, http.MethodPut: s.handleUpdateCatalogProfile, http.MethodDelete: s.handleDeleteCatalogProfile})))
 
 	// 未注册的 planned 端点和旧 /api/* 路径都走统一 404。
 	s.mux.Handle("/", http.HandlerFunc(s.handleNotFound))
@@ -269,7 +284,7 @@ func (s *Server) handleUpdateContainerConfig(w http.ResponseWriter, r *http.Requ
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid config request")
 		return
 	}
-	if !isJSONObject(req.Config) {
+	if !storage.IsJSONObject(req.Config) {
 		writeAPIError(w, http.StatusUnprocessableEntity, "CONFIG_INVALID", "configuration is invalid")
 		return
 	}
@@ -289,13 +304,255 @@ func (s *Server) handleUpdateContainerConfig(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]int64{"version": version})
 }
 
-func isJSONObject(raw json.RawMessage) bool {
-	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return false
+// ---- Container logs / idle policy ----
+
+func (s *Server) handleContainerLogs(w http.ResponseWriter, r *http.Request) {
+	if s.logReader == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "Kubernetes logs unavailable")
+		return
 	}
-	_, ok := value.(map[string]any)
-	return ok
+	tail := 200
+	if raw := r.URL.Query().Get("tail"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 10000 {
+			writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "tail must be between 1 and 10000")
+			return
+		}
+		tail = parsed
+	}
+	follow := false
+	if raw := r.URL.Query().Get("follow"); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "follow must be true or false")
+			return
+		}
+		follow = parsed
+	}
+	container, err := s.store.GetContainer(r.Context(), r.PathValue("containerID"))
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	var refs storage.K8sRefs
+	if container.K8sRefsJSON != "" {
+		if err := json.Unmarshal([]byte(container.K8sRefsJSON), &refs); err != nil {
+			if s.logger != nil {
+				s.logger.Error("decode container Kubernetes refs", "container", container.ID, "err", err)
+			}
+			writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "Kubernetes logs unavailable")
+			return
+		}
+	}
+	stream, err := s.logReader.ReadContainerLogs(r.Context(), refs.Deployment, container.Framework, k8s.LogOptions{TailLines: tail, Follow: follow})
+	if err != nil {
+		if errors.Is(err, k8s.ErrRequestTimeout) {
+			writeAPIError(w, http.StatusGatewayTimeout, "INTERNAL", "Kubernetes request timed out")
+			return
+		}
+		if errors.Is(err, k8s.ErrNoDeployment) || errors.Is(err, k8s.ErrNoReadyPod) || errors.Is(err, k8s.ErrUnsupportedFramework) {
+			writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "container logs unavailable")
+			return
+		}
+		if s.logger != nil {
+			s.logger.Error("read container logs", "container", container.ID, "err", err)
+		}
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "container logs unavailable")
+		return
+	}
+	defer stream.Close()
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	buf := make([]byte, 32<<10)
+	for {
+		n, readErr := stream.Read(buf)
+		if n > 0 {
+			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) && r.Context().Err() == nil && s.logger != nil {
+				s.logger.Error("container log stream ended with error", "container", container.ID, "err", readErr)
+			}
+			return
+		}
+	}
+}
+
+func (s *Server) handleGetIdlePolicy(w http.ResponseWriter, r *http.Request) {
+	policy, err := s.store.GetIdlePolicy(r.Context(), r.PathValue("containerID"))
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, policy)
+}
+
+func (s *Server) handleSetIdlePolicy(w http.ResponseWriter, r *http.Request) {
+	var policy storage.IdlePolicy
+	if err := decodeJSON(w, r, &policy); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid idle policy request")
+		return
+	}
+	if err := s.store.SetIdlePolicy(r.Context(), r.PathValue("containerID"), policy); err != nil {
+		if errors.Is(err, storage.ErrInvalid) {
+			writeAPIError(w, http.StatusUnprocessableEntity, "CONFIG_INVALID", "idle policy is invalid")
+			return
+		}
+		writeMappedAPIError(w, err)
+		return
+	}
+	s.recordAudit(r.Context(), "container.idle_policy.update", "container:"+r.PathValue("containerID"), map[string]any{
+		"exempt": policy.Exempt, "idleForMinutes": policy.IdleForMinutes,
+	})
+	writeJSON(w, http.StatusOK, policy)
+}
+
+// ---- Catalog profiles ----
+
+type catalogProfileRequest struct {
+	ID        string          `json:"id"`
+	Framework string          `json:"framework"`
+	Name      string          `json:"name"`
+	Data      json.RawMessage `json:"data"`
+}
+
+type catalogProfileView struct {
+	ID        string          `json:"id"`
+	Framework string          `json:"framework"`
+	Name      string          `json:"name"`
+	Data      json.RawMessage `json:"data"`
+	UpdatedAt string          `json:"updatedAt"`
+}
+
+type catalogProfileListResponse struct {
+	Items []catalogProfileView `json:"items"`
+}
+
+func catalogProfileViewOf(profile storage.CatalogProfile) (catalogProfileView, error) {
+	if !storage.IsJSONObject([]byte(profile.DataJSON)) {
+		return catalogProfileView{}, errors.New("catalog profile data is not an object")
+	}
+	return catalogProfileView{ID: profile.ID, Framework: profile.Framework, Name: profile.Name, Data: json.RawMessage(profile.DataJSON), UpdatedAt: profile.UpdatedAt}, nil
+}
+
+func (s *Server) handleListCatalogProfiles(w http.ResponseWriter, r *http.Request) {
+	profiles, err := s.store.ListCatalogProfiles(r.Context())
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	items := make([]catalogProfileView, 0, len(profiles))
+	for _, profile := range profiles {
+		view, err := catalogProfileViewOf(profile)
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Error("decode catalog profile", "profile", profile.ID, "err", err)
+			}
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "catalog profile unavailable")
+			return
+		}
+		items = append(items, view)
+	}
+	writeJSON(w, http.StatusOK, catalogProfileListResponse{Items: items})
+}
+
+func (s *Server) handleGetCatalogProfile(w http.ResponseWriter, r *http.Request) {
+	profile, err := s.store.GetCatalogProfile(r.Context(), r.PathValue("profileID"))
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	view, err := catalogProfileViewOf(profile)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "catalog profile unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func decodeCatalogProfile(w http.ResponseWriter, r *http.Request, requireID bool) (storage.CatalogProfile, bool) {
+	var req catalogProfileRequest
+	if err := decodeLimitedJSON(w, r, &req, maxJSONBodyBytes); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid catalog profile request")
+		return storage.CatalogProfile{}, false
+	}
+	if requireID && strings.TrimSpace(req.ID) == "" {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "catalog profile id is required")
+		return storage.CatalogProfile{}, false
+	}
+	return storage.CatalogProfile{ID: req.ID, Framework: req.Framework, Name: req.Name, DataJSON: string(req.Data)}, true
+}
+
+func (s *Server) handleCreateCatalogProfile(w http.ResponseWriter, r *http.Request) {
+	profile, ok := decodeCatalogProfile(w, r, true)
+	if !ok {
+		return
+	}
+	if err := s.store.CreateCatalogProfile(r.Context(), &profile); err != nil {
+		if errors.Is(err, storage.ErrInvalid) {
+			writeAPIError(w, http.StatusUnprocessableEntity, "CONFIG_INVALID", "catalog profile is invalid")
+			return
+		}
+		writeMappedAPIError(w, err)
+		return
+	}
+	s.recordAudit(r.Context(), "catalog_profile.create", "catalog_profile:"+profile.ID, map[string]any{"framework": profile.Framework, "name": profile.Name})
+	stored, err := s.store.GetCatalogProfile(r.Context(), profile.ID)
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	view, err := catalogProfileViewOf(stored)
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, view)
+}
+
+func (s *Server) handleUpdateCatalogProfile(w http.ResponseWriter, r *http.Request) {
+	profile, ok := decodeCatalogProfile(w, r, false)
+	if !ok {
+		return
+	}
+	id := r.PathValue("profileID")
+	profile.ID = id
+	if err := s.store.UpdateCatalogProfile(r.Context(), id, &profile); err != nil {
+		if errors.Is(err, storage.ErrInvalid) {
+			writeAPIError(w, http.StatusUnprocessableEntity, "CONFIG_INVALID", "catalog profile is invalid")
+			return
+		}
+		writeMappedAPIError(w, err)
+		return
+	}
+	s.recordAudit(r.Context(), "catalog_profile.update", "catalog_profile:"+id, map[string]any{"framework": profile.Framework, "name": profile.Name})
+	stored, err := s.store.GetCatalogProfile(r.Context(), id)
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	view, err := catalogProfileViewOf(stored)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "catalog profile unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleDeleteCatalogProfile(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("profileID")
+	if err := s.store.DeleteCatalogProfile(r.Context(), id); err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	s.recordAudit(r.Context(), "catalog_profile.delete", "catalog_profile:"+id, map[string]any{"status": "deleted"})
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // ---- Gateway ----

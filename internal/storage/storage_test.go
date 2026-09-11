@@ -300,17 +300,78 @@ func TestDesiredConfigAndJSONValidation(t *testing.T) {
 	if _, err := ParseResourceSpec([]byte(`{"requests":{"cpu":"1"},"foo":"bar"}`)); err == nil {
 		t.Fatal("unknown resource field should fail")
 	}
-	if err := s.UpsertCatalogProfile(ctx, &CatalogProfile{ID: "p1", Framework: "codex", Name: "default", DataJSON: `{"max_tokens":128,"token_budget":256}`}); err != nil {
+	if err := s.CreateCatalogProfile(ctx, &CatalogProfile{ID: "p1", Framework: "codex", Name: "default", DataJSON: `{"max_tokens":128,"token_budget":256}`}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.UpsertCatalogProfile(ctx, &CatalogProfile{ID: "p2", Framework: "codex", Name: "bad", DataJSON: `{"token":"secret"}`}); err == nil {
+	if err := s.CreateCatalogProfile(ctx, &CatalogProfile{ID: "p2", Framework: "codex", Name: "default", DataJSON: `{}`}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("framework/name conflict err=%v", err)
+	}
+	if err := s.CreateCatalogProfile(ctx, &CatalogProfile{ID: "p1", Framework: "pi", Name: "default", DataJSON: `{}`}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("id conflict err=%v", err)
+	}
+	if err := s.UpdateCatalogProfile(ctx, "p1", &CatalogProfile{ID: "p1", Framework: "pi", Name: "default", DataJSON: `{"model":"m"}`}); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := s.GetCatalogProfile(ctx, "p1")
+	if err != nil || updated.Framework != "pi" || updated.DataJSON != `{"model":"m"}` {
+		t.Fatalf("updated profile=%+v err=%v", updated, err)
+	}
+	if err := s.CreateCatalogProfile(ctx, &CatalogProfile{ID: "p2", Framework: "codex", Name: "bad", DataJSON: `{"token":"secret"}`}); err == nil {
 		t.Fatal("exact sensitive token key should fail")
 	}
-	if err := s.UpsertCatalogProfile(ctx, &CatalogProfile{ID: "p3", Framework: "codex", Name: "bad-format", DataJSON: `{"api-key":"secret"}`}); err == nil {
+	if err := s.CreateCatalogProfile(ctx, &CatalogProfile{ID: "p3", Framework: "codex", Name: "bad-format", DataJSON: `{"api-key":"secret"}`}); err == nil {
 		t.Fatal("normalized sensitive api-key should fail")
 	}
-	if err := s.UpsertCatalogProfile(ctx, &CatalogProfile{ID: "p4", Framework: "codex", Name: "large", DataJSON: `{"value":"` + strings.Repeat("x", maxJSONBytes) + `"}`}); err == nil {
+	if err := s.CreateCatalogProfile(ctx, &CatalogProfile{ID: "p4", Framework: "codex", Name: "large", DataJSON: `{"value":"` + strings.Repeat("x", maxJSONBytes) + `"}`}); err == nil {
 		t.Fatal("oversize JSON should fail")
+	}
+	if err := s.CreateCatalogProfile(ctx, &CatalogProfile{ID: "p5", Framework: "codex", Name: "scalar", DataJSON: `true`}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("scalar data err=%v", err)
+	}
+	if err := s.CreateCatalogProfile(ctx, &CatalogProfile{ID: "p-ref", Framework: "codex", Name: "referenced", DataJSON: `{}`}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateContainer(ctx, &Container{ID: "c-profile", Name: "profile-worker", Framework: "codex", CatalogProfileID: "p-ref"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteCatalogProfile(ctx, "p-ref"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("referenced profile delete err=%v", err)
+	}
+	if err := s.DeleteCatalogProfile(ctx, "p1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetCatalogProfile(ctx, "p1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleted profile err=%v", err)
+	}
+}
+
+func TestIdlePolicy(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	if err := s.CreateContainer(ctx, &Container{ID: "c-idle", Name: "idle", Framework: "codex", ConfigJSON: `{"model":"m"}`}); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := s.GetIdlePolicy(ctx, "c-idle")
+	if err != nil || policy != (IdlePolicy{IdleForMinutes: DefaultIdleForMinutes}) {
+		t.Fatalf("default policy=%+v err=%v", policy, err)
+	}
+	want := IdlePolicy{Exempt: true, IdleForMinutes: 45}
+	if err := s.SetIdlePolicy(ctx, "c-idle", want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetIdlePolicy(ctx, "c-idle")
+	if err != nil || got != want {
+		t.Fatalf("stored policy=%+v err=%v", got, err)
+	}
+	c, err := s.GetContainer(ctx, "c-idle")
+	if err != nil || c.ConfigJSON != `{"model":"m"}` {
+		t.Fatalf("config polluted: %+v err=%v", c, err)
+	}
+	if err := s.SetIdlePolicy(ctx, "c-idle", IdlePolicy{IdleForMinutes: 0}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid policy err=%v", err)
+	}
+	if _, err := s.GetIdlePolicy(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing policy err=%v", err)
 	}
 }
 
@@ -475,7 +536,17 @@ func TestDownMigrationDevelopmentOnly(t *testing.T) {
 	if err := goose.SetDialect("sqlite"); err != nil {
 		t.Fatal(err)
 	}
-	if err := goose.Down(s.db, "migrations"); err != nil {
+	if err := goose.DownTo(s.db, "migrations", 2); err != nil {
+		t.Fatalf("development down idle migration: %v", err)
+	}
+	var idleColumn int
+	if err := s.db.QueryRow(`SELECT count(*) FROM pragma_table_info('containers') WHERE name='idle_policy_json'`).Scan(&idleColumn); err != nil {
+		t.Fatal(err)
+	}
+	if idleColumn != 0 {
+		t.Fatal("idle_policy_json should be removed by down migration")
+	}
+	if err := goose.DownTo(s.db, "migrations", 1); err != nil {
 		t.Fatalf("development down migration: %v", err)
 	}
 	for _, table := range []string{"agents", "sessions", "skills"} {

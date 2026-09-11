@@ -16,6 +16,7 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/config"
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
+	"github.com/lorelum/agent-platform/internal/k8s"
 	"github.com/lorelum/agent-platform/internal/runtime"
 	"github.com/lorelum/agent-platform/internal/session"
 	"github.com/lorelum/agent-platform/internal/storage"
@@ -103,6 +104,134 @@ func decodeError(t *testing.T, rec *httptest.ResponseRecorder) testErrorEnvelope
 		t.Fatalf("error envelope=%+v status=%d", body, rec.Code)
 	}
 	return body
+}
+
+type fakeLogReader struct {
+	deployment string
+	framework  string
+	opts       k8s.LogOptions
+	body       string
+	err        error
+}
+
+func (f *fakeLogReader) ReadContainerLogs(_ context.Context, deployment, framework string, opts k8s.LogOptions) (io.ReadCloser, error) {
+	f.deployment, f.framework, f.opts = deployment, framework, opts
+	if f.err != nil {
+		return nil, f.err
+	}
+	return io.NopCloser(strings.NewReader(f.body)), nil
+}
+
+func TestIdlePolicyRoutes(t *testing.T) {
+	s := newTestServer(t, "test-token")
+	if err := s.store.CreateContainer(context.Background(), &storage.Container{ID: "c-idle", Name: "idle", Framework: "codex", ConfigJSON: `{"model":"m"}`}); err != nil {
+		t.Fatal(err)
+	}
+	get := doReq(t, s.Handler(), "GET", "/v1/containers/c-idle/idle-policy", "test-token")
+	if get.Code != http.StatusOK {
+		t.Fatalf("default idle policy=%d body=%s", get.Code, get.Body.String())
+	}
+	var defaultPolicy storage.IdlePolicy
+	if err := json.Unmarshal(get.Body.Bytes(), &defaultPolicy); err != nil || defaultPolicy != (storage.IdlePolicy{IdleForMinutes: 30}) {
+		t.Fatalf("default policy=%+v err=%v", defaultPolicy, err)
+	}
+	post := doBodyReq(t, s.Handler(), "POST", "/v1/containers/c-idle/idle-policy", "test-token", `{"exempt":true,"idleForMinutes":45}`)
+	if post.Code != http.StatusOK {
+		t.Fatalf("set idle policy=%d body=%s", post.Code, post.Body.String())
+	}
+	bad := doBodyReq(t, s.Handler(), "POST", "/v1/containers/c-idle/idle-policy", "test-token", `{"exempt":false,"idleForMinutes":0}`)
+	if bad.Code != http.StatusUnprocessableEntity || decodeError(t, bad).Error.Code != "CONFIG_INVALID" {
+		t.Fatalf("invalid idle policy=%d body=%s", bad.Code, bad.Body.String())
+	}
+}
+
+func TestCatalogProfileRoutes(t *testing.T) {
+	s := newTestServer(t, "test-token")
+	create := doBodyReq(t, s.Handler(), "POST", "/v1/catalog/profiles", "test-token", `{"id":"codex-default","framework":"codex","name":"default","data":{"model":"gpt-5","max_tokens":4096}}`)
+	if create.Code != http.StatusCreated {
+		t.Fatalf("create profile=%d body=%s", create.Code, create.Body.String())
+	}
+	if strings.Contains(create.Body.String(), "data_json") {
+		t.Fatal("HTTP profile must not expose data_json")
+	}
+	duplicate := doBodyReq(t, s.Handler(), "POST", "/v1/catalog/profiles", "test-token", `{"id":"other","framework":"codex","name":"default","data":{}}`)
+	if duplicate.Code != http.StatusConflict || decodeError(t, duplicate).Error.Code != "CONFLICT" {
+		t.Fatalf("duplicate profile=%d body=%s", duplicate.Code, duplicate.Body.String())
+	}
+	update := doBodyReq(t, s.Handler(), "PUT", "/v1/catalog/profiles/codex-default", "test-token", `{"framework":"codex","name":"renamed","data":{"token_budget":20}}`)
+	if update.Code != http.StatusOK || !strings.Contains(update.Body.String(), "token_budget") {
+		t.Fatalf("update profile=%d body=%s", update.Code, update.Body.String())
+	}
+	list := doReq(t, s.Handler(), "GET", "/v1/catalog/profiles", "test-token")
+	if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), "codex-default") {
+		t.Fatalf("list profile=%d body=%s", list.Code, list.Body.String())
+	}
+	get := doReq(t, s.Handler(), "GET", "/v1/catalog/profiles/codex-default", "test-token")
+	if get.Code != http.StatusOK {
+		t.Fatalf("get profile=%d body=%s", get.Code, get.Body.String())
+	}
+	deleteRec := doReq(t, s.Handler(), "DELETE", "/v1/catalog/profiles/codex-default", "test-token")
+	if deleteRec.Code != http.StatusNoContent {
+		t.Fatalf("delete profile=%d body=%s", deleteRec.Code, deleteRec.Body.String())
+	}
+}
+
+func TestContainerLogsRoute(t *testing.T) {
+	s := newTestServer(t, "test-token")
+	if err := s.store.CreateContainer(context.Background(), &storage.Container{ID: "c-logs", Name: "logs", Framework: "codex", K8sRefsJSON: `{"deployment":"worker-1"}`}); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeLogReader{body: "first\nsecond\n"}
+	s.logReader = fake
+	rec := doReq(t, s.Handler(), "GET", "/v1/containers/c-logs/logs?tail=12&follow=true", "test-token")
+	if rec.Code != http.StatusOK || rec.Body.String() != fake.body {
+		t.Fatalf("logs=%d body=%q", rec.Code, rec.Body.String())
+	}
+	if fake.deployment != "worker-1" || fake.framework != "codex" || fake.opts != (k8s.LogOptions{TailLines: 12, Follow: true}) {
+		t.Fatalf("reader args deployment=%q framework=%q opts=%+v", fake.deployment, fake.framework, fake.opts)
+	}
+	for _, query := range []string{"?tail=0", "?tail=10001", "?follow=maybe"} {
+		bad := doReq(t, s.Handler(), "GET", "/v1/containers/c-logs/logs"+query, "test-token")
+		if bad.Code != http.StatusBadRequest {
+			t.Fatalf("invalid logs query %s status=%d", query, bad.Code)
+		}
+	}
+	missing := doReq(t, s.Handler(), "GET", "/v1/containers/no/logs", "test-token")
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("missing container logs=%d", missing.Code)
+	}
+}
+
+func TestContainerLogsErrorMapping(t *testing.T) {
+	cases := []struct {
+		name       string
+		readerErr  error
+		wantStatus int
+	}{
+		{name: "reader unavailable", wantStatus: http.StatusServiceUnavailable},
+		{name: "no ready pod", readerErr: k8s.ErrNoReadyPod, wantStatus: http.StatusServiceUnavailable},
+		{name: "unsupported framework", readerErr: k8s.ErrUnsupportedFramework, wantStatus: http.StatusServiceUnavailable},
+		{name: "request timeout", readerErr: k8s.ErrRequestTimeout, wantStatus: http.StatusGatewayTimeout},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestServer(t, "test-token")
+			if err := s.store.CreateContainer(context.Background(), &storage.Container{ID: "c-logs-error", Name: "logs-error", Framework: "codex", K8sRefsJSON: `{"deployment":"worker-1"}`}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.readerErr != nil {
+				s.logReader = &fakeLogReader{err: tc.readerErr}
+			}
+			rec := doReq(t, s.Handler(), "GET", "/v1/containers/c-logs-error/logs", "test-token")
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status=%d want=%d body=%s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			got := decodeError(t, rec)
+			if got.Error.Code != "INTERNAL" {
+				t.Fatalf("error code=%q want INTERNAL", got.Error.Code)
+			}
+		})
+	}
 }
 
 func TestHealthz(t *testing.T) {

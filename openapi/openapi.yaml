@@ -13,6 +13,7 @@ tags:
   - name: containers
   - name: sessions
   - name: gateway
+  - name: catalog
 security:
   - bearerAuth: []
 paths:
@@ -227,6 +228,130 @@ paths:
       responses:
         '404':
           $ref: '#/components/responses/NotFound'
+  /v1/catalog/profiles:
+    get:
+      tags: [catalog]
+      operationId: listCatalogProfiles
+      summary: 列出 catalog profile
+      responses:
+        '200':
+          description: 按 framework、name、id 稳定排序的 profile 列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogProfileList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Internal'
+    post:
+      tags: [catalog]
+      operationId: createCatalogProfile
+      summary: 创建 catalog profile
+      description: ID 由客户端指定；id 或 framework/name 重复时返回 409。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CatalogProfileCreateRequest'
+      responses:
+        '201':
+          description: profile 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogProfile'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ConfigInvalid'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/catalog/profiles/{profileId}:
+    parameters:
+      - name: profileId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+    get:
+      tags: [catalog]
+      operationId: getCatalogProfile
+      summary: 获取 catalog profile
+      responses:
+        '200':
+          description: catalog profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogProfile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Internal'
+    put:
+      tags: [catalog]
+      operationId: updateCatalogProfile
+      summary: 更新 catalog profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CatalogProfileUpdateRequest'
+      responses:
+        '200':
+          description: profile 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogProfile'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ConfigInvalid'
+        '500':
+          $ref: '#/components/responses/Internal'
+    delete:
+      tags: [catalog]
+      operationId: deleteCatalogProfile
+      summary: 删除 catalog profile
+      description: 被 container 引用时返回 409，不执行删除。
+      responses:
+        '204':
+          description: 删除成功
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
   /v1/containers:
     get:
       tags: [containers]
@@ -394,13 +519,32 @@ paths:
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
   /v1/containers/{containerId}/idle-policy:
-    x-implementation-status: planned
     parameters:
       - $ref: '#/components/parameters/ContainerId'
+    get:
+      tags: [containers]
+      operationId: getIdlePolicy
+      summary: 获取 idle 策略
+      description: 未设置过策略时返回默认值 exempt=false、idleForMinutes=30。
+      responses:
+        '200':
+          description: 当前 idle 期望策略
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdlePolicy'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Internal'
     post:
       tags: [containers]
       operationId: updateIdlePolicy
-      summary: 设置 idle 策略（lifecycle 接入后实现）
+      summary: 设置 idle 策略
       requestBody:
         required: true
         content:
@@ -418,10 +562,13 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
         '422':
           $ref: '#/components/responses/ConfigInvalid'
+        '500':
+          $ref: '#/components/responses/Internal'
   /v1/containers/{containerId}/logs:
-    x-implementation-status: planned
     parameters:
       - $ref: '#/components/parameters/ContainerId'
     get:
@@ -436,6 +583,11 @@ paths:
             minimum: 1
             maximum: 10000
             default: 200
+        - name: follow
+          in: query
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: 日志内容
@@ -447,6 +599,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '503':
+          $ref: '#/components/responses/Internal'
+        '504':
+          $ref: '#/components/responses/Internal'
   /v1/containers/{containerId}/session:
     parameters:
       - $ref: '#/components/parameters/ContainerId'
@@ -924,6 +1082,60 @@ components:
         version:
           type: integer
           format: int64
+    CatalogProfile:
+      type: object
+      required: [id, framework, name, data, updatedAt]
+      properties:
+        id:
+          type: string
+        framework:
+          type: string
+        name:
+          type: string
+        data:
+          type: object
+          additionalProperties: true
+        updatedAt:
+          type: string
+    CatalogProfileList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CatalogProfile'
+    CatalogProfileCreateRequest:
+      type: object
+      required: [id, framework, name, data]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          minLength: 1
+        framework:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          minLength: 1
+        data:
+          type: object
+          additionalProperties: true
+    CatalogProfileUpdateRequest:
+      type: object
+      required: [framework, name, data]
+      additionalProperties: false
+      properties:
+        framework:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          minLength: 1
+        data:
+          type: object
+          additionalProperties: true
     IdlePolicy:
       type: object
       required: [exempt, idleForMinutes]
