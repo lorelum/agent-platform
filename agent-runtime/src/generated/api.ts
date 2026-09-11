@@ -509,6 +509,11 @@ export interface components {
             framework: string;
             /** @enum {string} */
             status: "creating" | "running" | "released" | "deleting" | "failed";
+            /**
+             * @description failed 状态的结构化失败原因；非 failed 状态为空。
+             * @enum {string|null}
+             */
+            failureReason?: "image_pull_backoff" | "quota_exceeded" | "pvc_conflict" | "ready_timeout" | "object_missing" | "spec_drift" | "runtime_unavailable" | "provision_failed" | null;
         };
         ContainerDetail: components["schemas"]["ContainerSummary"] & {
             /**

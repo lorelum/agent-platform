@@ -284,7 +284,7 @@ func TestListContainersAndDetail(t *testing.T) {
 	s := newTestServer(t, "test-token")
 	ctx := context.Background()
 	if err := s.store.CreateContainer(ctx, &storage.Container{
-		ID: "c1", Name: "codex-worker-1", Framework: "codex", Status: "creating",
+		ID: "c1", Name: "codex-worker-1", Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonQuotaExceeded,
 	}); err != nil {
 		t.Fatalf("seed container: %v", err)
 	}
@@ -299,7 +299,7 @@ func TestListContainersAndDetail(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Items) != 1 || list.Items[0].ID != "c1" || list.NextPageToken != "" {
+	if len(list.Items) != 1 || list.Items[0].ID != "c1" || list.Items[0].FailureReason != storage.FailureReasonQuotaExceeded || list.NextPageToken != "" {
 		t.Fatalf("list=%+v", list)
 	}
 	if rec := doReq(t, s.Handler(), "GET", "/v1/containers?page_size=0", "test-token"); rec.Code != http.StatusBadRequest {
@@ -313,7 +313,7 @@ func TestListContainersAndDetail(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
 		t.Fatal(err)
 	}
-	if detail.ID != "c1" || detail.Version != 0 {
+	if detail.ID != "c1" || detail.Version != 0 || detail.FailureReason != storage.FailureReasonQuotaExceeded {
 		t.Fatalf("detail=%+v", detail)
 	}
 }
@@ -555,8 +555,14 @@ func (f *httpFakeOperator) Provision(_ context.Context, spec k8s.WorkerSpec) (k8
 func (*httpFakeOperator) Adopt(context.Context, k8s.WorkerSpec) (k8s.ObjectRefs, error) {
 	return k8s.ObjectRefs{}, nil
 }
-func (*httpFakeOperator) Scale(context.Context, k8s.ObjectRefs, int32) error { return nil }
-func (*httpFakeOperator) Restart(context.Context, k8s.ObjectRefs) error      { return nil }
+func (f *httpFakeOperator) Reconcile(ctx context.Context, spec k8s.WorkerSpec) (k8s.ReconcileResult, error) {
+	refs, err := f.Provision(ctx, spec)
+	return k8s.ReconcileResult{Refs: refs}, err
+}
+func (*httpFakeOperator) ListManaged(context.Context) ([]k8s.ObjectRefs, error)    { return nil, nil }
+func (*httpFakeOperator) MarkOrphan(context.Context, k8s.ObjectRefs) (bool, error) { return false, nil }
+func (*httpFakeOperator) Scale(context.Context, k8s.ObjectRefs, int32) error       { return nil }
+func (*httpFakeOperator) Restart(context.Context, k8s.ObjectRefs) error            { return nil }
 func (f *httpFakeOperator) Delete(context.Context, k8s.ObjectRefs) error {
 	f.mu.Lock()
 	f.deleteCalls++

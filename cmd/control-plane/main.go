@@ -9,6 +9,7 @@ import (
 	"context"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"time"
@@ -71,10 +72,6 @@ func main() {
 		operator, waiter = client, client
 	}
 	creator := lifecycle.NewCreator(store, operator, waiter, lifecycle.NewUnavailableRuntimeRegistrar(), cfg, logger)
-	if err := creator.Sweep(ctx); err != nil {
-		logger.Error("清理遗留 creating 容器失败", "err", err)
-		os.Exit(1)
-	}
 
 	// 4. TS runtime（会话面子进程）——spawn + 等 ready
 	rt := runtime.New(logger)
@@ -102,8 +99,24 @@ func main() {
 		Handler: srv.Handler(),
 	}
 
+	listener, err := net.Listen("tcp", cfg.ListenAddr)
+	if err != nil {
+		logger.Error("bind control-plane listener", "addr", cfg.ListenAddr, "err", err)
+		os.Exit(1)
+	}
+	defer listener.Close()
+
+	// 7. listener 先绑定，reconcile 在后台执行，避免首轮 WaitReady 阻塞探针。
+	if cfg.K8sConfigured {
+		reconciler := lifecycle.NewReconciler(creator, logger)
+		go func() {
+			if err := reconciler.Run(ctx); err != nil {
+				logger.Error("reconcile stopped", "err", err)
+			}
+		}()
+	}
 	logger.Info("control-plane listening", "addr", cfg.ListenAddr)
-	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	if err := httpServer.Serve(listener); err != nil && err != http.ErrServerClosed {
 		logger.Error("http server", "err", err)
 		os.Exit(1)
 	}

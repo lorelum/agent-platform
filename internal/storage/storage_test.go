@@ -616,3 +616,39 @@ func TestMarkCreatingFailed(t *testing.T) {
 		t.Fatalf("container=%+v err=%v", c, err)
 	}
 }
+
+func TestFailureReasonLifecycleAndRetry(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	if err := s.CreateContainer(ctx, &Container{ID: "c-failed", Name: "failed-worker", Framework: "codex", Status: "failed"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetContainer(ctx, "c-failed")
+	if err != nil || got.FailureReason != FailureReasonProvisionFailed {
+		t.Fatalf("default failure reason=%q err=%v", got.FailureReason, err)
+	}
+	if err := s.SetContainerFailure(ctx, "c-failed", FailureReasonQuotaExceeded); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.GetContainer(ctx, "c-failed")
+	if err != nil || got.Status != "failed" || got.FailureReason != FailureReasonQuotaExceeded {
+		t.Fatalf("failure=%+v err=%v", got, err)
+	}
+	retried, err := s.RetryFailedContainer(ctx, "c-failed")
+	if err != nil || !retried {
+		t.Fatalf("retry=%v err=%v", retried, err)
+	}
+	got, err = s.GetContainer(ctx, "c-failed")
+	if err != nil || got.Status != "creating" || got.FailureReason != "" {
+		t.Fatalf("retried=%+v err=%v", got, err)
+	}
+	if err := s.SetContainerStatus(ctx, "c-failed", "running"); err != nil {
+		t.Fatal(err)
+	}
+	if retried, err := s.RetryFailedContainer(ctx, "c-failed"); err != nil || retried {
+		t.Fatalf("running retry=%v err=%v", retried, err)
+	}
+	if err := s.SetContainerFailure(ctx, "c-failed", "not-a-reason"); err == nil {
+		t.Fatal("unknown failure reason should be rejected")
+	}
+}

@@ -1030,6 +1030,11 @@ components:
         status:
           type: string
           enum: [creating, running, released, deleting, failed]
+        failureReason:
+          type: string
+          nullable: true
+          enum: [image_pull_backoff, quota_exceeded, pvc_conflict, ready_timeout, object_missing, spec_drift, runtime_unavailable, provision_failed]
+          description: failed 状态的结构化失败原因；非 failed 状态为空。
     ContainerDetail:
       allOf:
         - $ref: '#/components/schemas/ContainerSummary'

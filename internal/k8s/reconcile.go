@@ -1,0 +1,477 @@
+package k8s
+
+import (
+	"context"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// Reconcile 对平台归属一致的 worker 做有限 drift 修复；不可变字段漂移直接报错。
+// 不删除对象，不修改 Deployment selector、Service clusterIP 或 PVC 不可变字段。
+func (c *Client) Reconcile(ctx context.Context, spec WorkerSpec) (ReconcileResult, error) {
+	if spec.Namespace != c.namespace {
+		return ReconcileResult{}, fmt.Errorf("%w: spec namespace %q 与 client 绑定的 %q 不符", ErrInvalidSpec, spec.Namespace, c.namespace)
+	}
+	bundle, err := renderWorker(spec)
+	if err != nil {
+		return ReconcileResult{}, err
+	}
+	refs := bundle.refs(spec.Namespace)
+	result := ReconcileResult{Refs: refs}
+	// 这些标签用于归属和 selector 身份；漂移不能安全地自动修复。
+	ownership := map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: spec.ContainerID, LabelWorker: spec.ContainerID}
+
+	dep, err := c.clientset.AppsV1().Deployments(c.namespace).Get(ctx, bundle.Deployment.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return result, fmt.Errorf("%w: deployment %s", ErrObjectNotFound, bundle.Deployment.Name)
+	}
+	if err != nil {
+		return result, fmt.Errorf("get deployment for reconcile: %w", err)
+	}
+	if err := verifyOwnership("deployment", dep.Name, dep.Labels, ownership); err != nil {
+		return result, err
+	}
+	if !selectorMatches(dep.Spec.Selector, bundle.Deployment.Spec.Selector) || !selectorTemplateMatches(dep.Spec.Selector, dep.Spec.Template.Labels) {
+		return result, fmt.Errorf("%w: deployment selector or selector label drift", ErrSpecDrift)
+	}
+	depChanged := false
+	if mergeLabelsInto(&dep.Labels, bundle.Deployment.Labels) {
+		depChanged = true
+	}
+	if podSpecDrifts(dep.Spec.Template.Spec, bundle.Deployment.Spec.Template.Spec) {
+		mergePodSpecInto(&dep.Spec.Template.Spec, bundle.Deployment.Spec.Template.Spec)
+		depChanged = true
+	}
+	if !reflect.DeepEqual(dep.Spec.Replicas, bundle.Deployment.Spec.Replicas) {
+		dep.Spec.Replicas = bundle.Deployment.Spec.Replicas
+		depChanged = true
+	}
+	if mergeLabelsInto(&dep.Spec.Template.Labels, bundle.Deployment.Spec.Template.Labels) {
+		depChanged = true
+	}
+	if mergeLabelsInto(&dep.Spec.Template.Annotations, bundle.Deployment.Spec.Template.Annotations) {
+		depChanged = true
+	}
+	if depChanged {
+		if _, err := c.clientset.AppsV1().Deployments(c.namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+			return result, fmt.Errorf("reconcile deployment: %w", classifyProvisionError("deployment", err))
+		}
+		result.Changed = true
+	}
+
+	svc, err := c.clientset.CoreV1().Services(c.namespace).Get(ctx, bundle.Service.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return result, fmt.Errorf("%w: service %s", ErrObjectNotFound, bundle.Service.Name)
+	}
+	if err != nil {
+		return result, fmt.Errorf("get service for reconcile: %w", err)
+	}
+	if err := verifyOwnership("service", svc.Name, svc.Labels, ownership); err != nil {
+		return result, err
+	}
+	serviceChanged := mergeLabelsInto(&svc.Labels, bundle.Service.Labels)
+	if servicePortsDrift(svc.Spec.Ports, bundle.Service.Spec.Ports) {
+		mergeServicePortsInto(&svc.Spec.Ports, bundle.Service.Spec.Ports)
+		serviceChanged = true
+	}
+	if !reflect.DeepEqual(svc.Spec.Selector, bundle.Service.Spec.Selector) {
+		svc.Spec.Selector = bundle.Service.Spec.Selector
+		serviceChanged = true
+	}
+	if serviceChanged {
+		if _, err := c.clientset.CoreV1().Services(c.namespace).Update(ctx, svc, metav1.UpdateOptions{}); err != nil {
+			return result, fmt.Errorf("reconcile service: %w", err)
+		}
+		result.Changed = true
+	}
+
+	cm, err := c.clientset.CoreV1().ConfigMaps(c.namespace).Get(ctx, bundle.ConfigMap.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return result, fmt.Errorf("%w: configmap %s", ErrObjectNotFound, bundle.ConfigMap.Name)
+	}
+	if err != nil {
+		return result, fmt.Errorf("get configmap for reconcile: %w", err)
+	}
+	if err := verifyOwnership("configmap", cm.Name, cm.Labels, ownership); err != nil {
+		return result, err
+	}
+	configMapChanged := mergeLabelsInto(&cm.Labels, bundle.ConfigMap.Labels)
+	if !reflect.DeepEqual(cm.Data, bundle.ConfigMap.Data) {
+		cm.Data = bundle.ConfigMap.Data
+		configMapChanged = true
+	}
+	if configMapChanged {
+		if _, err := c.clientset.CoreV1().ConfigMaps(c.namespace).Update(ctx, cm, metav1.UpdateOptions{}); err != nil {
+			return result, fmt.Errorf("reconcile configmap: %w", err)
+		}
+		result.Changed = true
+	}
+
+	for i := range bundle.PVCs {
+		wantPVC := &bundle.PVCs[i]
+		pvc, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, wantPVC.Name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return result, fmt.Errorf("%w: pvc %s", ErrObjectNotFound, wantPVC.Name)
+		}
+		if err != nil {
+			return result, fmt.Errorf("get pvc for reconcile: %w", err)
+		}
+		if err := verifyOwnership("pvc", pvc.Name, pvc.Labels, ownership); err != nil {
+			return result, classifyProvisionError("pvc "+pvc.Name, err)
+		}
+		if !reflect.DeepEqual(pvc.Spec.AccessModes, wantPVC.Spec.AccessModes) || !reflect.DeepEqual(pvc.Spec.Resources.Requests, wantPVC.Spec.Resources.Requests) {
+			return result, fmt.Errorf("%w: pvc %s immutable spec drift", ErrSpecDrift, pvc.Name)
+		}
+	}
+	return result, nil
+}
+
+func selectorTemplateMatches(selector *metav1.LabelSelector, labels map[string]string) bool {
+	if selector == nil {
+		return false
+	}
+	for key, value := range selector.MatchLabels {
+		if labels[key] != value {
+			return false
+		}
+	}
+	return true
+}
+
+func selectorMatches(got, want *metav1.LabelSelector) bool {
+	if got == nil || want == nil {
+		return got == want
+	}
+	return reflect.DeepEqual(got.MatchLabels, want.MatchLabels) && reflect.DeepEqual(got.MatchExpressions, want.MatchExpressions)
+}
+
+// podSpecDrifts 只比较渲染模板真正设置的白名单字段（对齐 issue #85 的修复面：
+// 镜像/env/command/args/volumeMounts/resources，外加 volumes 与 ports 数值面）。
+// apiserver 会给提交后的对象注入默认值（dnsPolicy/restartPolicy/schedulerName/
+// terminationGracePeriodSeconds/serviceAccountName、probe 计数、protocol: TCP、
+// terminationMessagePath 等），整体 DeepEqual 会把默认值当 drift，导致每轮
+// 空转 Update 与审计刷量（VPS live 实测发现），因此对拍范围排除非渲染面字段。
+func podSpecDrifts(live, want corev1.PodSpec) bool {
+	if volumesDrift(live.Volumes, want.Volumes) {
+		return true
+	}
+	if len(live.Containers) != len(want.Containers) {
+		return true
+	}
+	for i := range want.Containers {
+		lc, wc := &live.Containers[i], &want.Containers[i]
+		if lc.Name != wc.Name || lc.Image != wc.Image || lc.ImagePullPolicy != wc.ImagePullPolicy ||
+			!reflect.DeepEqual(lc.Command, wc.Command) || !reflect.DeepEqual(lc.Args, wc.Args) ||
+			!reflect.DeepEqual(lc.Env, wc.Env) || !reflect.DeepEqual(lc.Resources, wc.Resources) ||
+			!reflect.DeepEqual(lc.VolumeMounts, wc.VolumeMounts) ||
+			containerPortsDrift(lc.Ports, wc.Ports) {
+			return true
+		}
+	}
+	return false
+}
+
+// volumesDrift 只比较渲染面引用（volume name、PVC claimName、ConfigMap name）。
+// apiserver 会给 ConfigMap/Secret volume 注入 DefaultMode=420 等默认值，整体
+// DeepEqual 会误判（VPS live 复验第二轮发现）。
+func volumesDrift(live, want []corev1.Volume) bool {
+	if len(live) != len(want) {
+		return true
+	}
+	for i := range want {
+		if live[i].Name != want[i].Name {
+			return true
+		}
+		lp, wp := live[i].PersistentVolumeClaim, want[i].PersistentVolumeClaim
+		if (lp == nil) != (wp == nil) {
+			return true
+		}
+		if lp != nil && lp.ClaimName != wp.ClaimName {
+			return true
+		}
+		lc, wc := live[i].ConfigMap, want[i].ConfigMap
+		if (lc == nil) != (wc == nil) {
+			return true
+		}
+		if lc != nil && lc.Name != wc.Name {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeVolumesInto 仅对齐渲染面引用，保留 DefaultMode 等集群默认值。
+func mergeVolumesInto(live *[]corev1.Volume, want []corev1.Volume) {
+	if len(*live) != len(want) {
+		*live = want
+		return
+	}
+	for i := range want {
+		(*live)[i].Name = want[i].Name
+		if lp, wp := (*live)[i].PersistentVolumeClaim, want[i].PersistentVolumeClaim; lp != nil && wp != nil {
+			lp.ClaimName = wp.ClaimName
+		}
+		if lc, wc := (*live)[i].ConfigMap, want[i].ConfigMap; lc != nil && wc != nil {
+			lc.Name = wc.Name
+		}
+	}
+}
+
+// containerPortsDrift 忽略 apiserver 注入的默认 protocol（渲染未显式设置时不比较）。
+func containerPortsDrift(live, want []corev1.ContainerPort) bool {
+	if len(live) != len(want) {
+		return true
+	}
+	for i := range want {
+		if live[i].Name != want[i].Name || live[i].ContainerPort != want[i].ContainerPort ||
+			live[i].HostPort != want[i].HostPort {
+			return true
+		}
+		if want[i].Protocol != "" && live[i].Protocol != want[i].Protocol {
+			return true
+		}
+	}
+	return false
+}
+
+// mergePodSpecInto 把渲染期望的白名单字段合并进 live spec，保留 apiserver 注入
+// 的默认值（probes/securityContext 等非白名单字段维持集群现值）。
+func mergePodSpecInto(live *corev1.PodSpec, want corev1.PodSpec) {
+	mergeVolumesInto(&live.Volumes, want.Volumes)
+	if len(live.Containers) != len(want.Containers) {
+		live.Containers = want.Containers
+		return
+	}
+	for i := range want.Containers {
+		lc, wc := &live.Containers[i], &want.Containers[i]
+		lc.Name = wc.Name
+		lc.Image = wc.Image
+		lc.ImagePullPolicy = wc.ImagePullPolicy
+		lc.Command = wc.Command
+		lc.Args = wc.Args
+		lc.Env = wc.Env
+		lc.Resources = wc.Resources
+		lc.VolumeMounts = wc.VolumeMounts
+		if len(lc.Ports) != len(wc.Ports) {
+			lc.Ports = wc.Ports
+			continue
+		}
+		for j := range wc.Ports {
+			lc.Ports[j].Name = wc.Ports[j].Name
+			lc.Ports[j].ContainerPort = wc.Ports[j].ContainerPort
+			lc.Ports[j].HostPort = wc.Ports[j].HostPort
+			if wc.Ports[j].Protocol != "" {
+				lc.Ports[j].Protocol = wc.Ports[j].Protocol
+			}
+		}
+	}
+}
+
+// servicePortsDrift 同 containerPortsDrift：忽略注入的默认 protocol。
+func servicePortsDrift(live, want []corev1.ServicePort) bool {
+	if len(live) != len(want) {
+		return true
+	}
+	for i := range want {
+		if live[i].Name != want[i].Name || live[i].Port != want[i].Port ||
+			live[i].TargetPort.String() != want[i].TargetPort.String() {
+			return true
+		}
+		if want[i].Protocol != "" && live[i].Protocol != want[i].Protocol {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeServicePortsInto 仅修 Service port 的渲染面字段，保留默认 protocol。
+func mergeServicePortsInto(live *[]corev1.ServicePort, want []corev1.ServicePort) {
+	if len(*live) != len(want) {
+		*live = want
+		return
+	}
+	for i := range want {
+		(*live)[i].Name = want[i].Name
+		(*live)[i].Port = want[i].Port
+		(*live)[i].TargetPort = want[i].TargetPort
+		if want[i].Protocol != "" {
+			(*live)[i].Protocol = want[i].Protocol
+		}
+	}
+}
+
+func mergeLabelsInto(dst *map[string]string, src map[string]string) bool {
+	if len(src) == 0 {
+		return false
+	}
+	if *dst == nil {
+		*dst = make(map[string]string, len(src))
+	}
+	changed := false
+	for key, value := range src {
+		if (*dst)[key] != value {
+			(*dst)[key] = value
+			changed = true
+		}
+	}
+	return changed
+}
+
+// ListManaged 列出所有带平台 managed-by 标签的对象，并按 container-id 聚合。
+func (c *Client) ListManaged(ctx context.Context) ([]ObjectRefs, error) {
+	selector := LabelManagedBy + "=" + ManagedByValue
+	groups := make(map[string]*ObjectRefs)
+	get := func(id string) *ObjectRefs {
+		ref := groups[id]
+		if ref == nil {
+			// 对象名由 container ID 确定；即使 Deployment 缺失，孤儿的
+			// service/configmap/pvc 仍可用该 ID 做归属校验。
+			ref = &ObjectRefs{Namespace: c.namespace, ContainerID: id, Deployment: id}
+			groups[id] = ref
+		}
+		return ref
+	}
+	deps, err := c.clientset.AppsV1().Deployments(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return nil, fmt.Errorf("list managed deployments: %w", err)
+	}
+	for _, obj := range deps.Items {
+		if id := obj.Labels[LabelContainerID]; id != "" {
+			get(id).Deployment = obj.Name
+		}
+	}
+	services, err := c.clientset.CoreV1().Services(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return nil, fmt.Errorf("list managed services: %w", err)
+	}
+	for _, obj := range services.Items {
+		if id := obj.Labels[LabelContainerID]; id != "" {
+			get(id).Service = obj.Name
+		}
+	}
+	configMaps, err := c.clientset.CoreV1().ConfigMaps(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return nil, fmt.Errorf("list managed configmaps: %w", err)
+	}
+	for _, obj := range configMaps.Items {
+		if id := obj.Labels[LabelContainerID]; id != "" {
+			get(id).ConfigMap = obj.Name
+		}
+	}
+	pvcs, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return nil, fmt.Errorf("list managed pvcs: %w", err)
+	}
+	for _, obj := range pvcs.Items {
+		if id := obj.Labels[LabelContainerID]; id != "" {
+			ref := get(id)
+			ref.PVCs = append(ref.PVCs, obj.Name)
+		}
+	}
+	result := make([]ObjectRefs, 0, len(groups))
+	for _, ref := range groups {
+		result = append(result, *ref)
+	}
+	slices.SortFunc(result, func(a, b ObjectRefs) int { return strings.Compare(a.Deployment, b.Deployment) })
+	return result, nil
+}
+
+// MarkOrphan 幂等地为已知平台对象添加 orphan 标记；不存在对象跳过。
+func (c *Client) MarkOrphan(ctx context.Context, ref ObjectRefs) (bool, error) {
+	if err := c.checkRef(ref); err != nil {
+		return false, err
+	}
+	containerID := ref.ContainerID
+	if containerID == "" {
+		containerID = ref.Deployment
+	}
+	changed := false
+	mark := func(obj metav1.Object) bool {
+		labels := obj.GetLabels()
+		if labels[LabelOrphan] == "true" {
+			return false
+		}
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		labels[LabelOrphan] = "true"
+		obj.SetLabels(labels)
+		return true
+	}
+
+	if ref.Deployment != "" {
+		obj, err := c.clientset.AppsV1().Deployments(c.namespace).Get(ctx, ref.Deployment, metav1.GetOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return changed, fmt.Errorf("get orphan deployment: %w", err)
+		}
+		if err == nil {
+			if err := verifyOwnership("deployment", obj.Name, obj.Labels, map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: containerID}); err != nil {
+				return changed, err
+			}
+			if mark(obj) {
+				if _, err := c.clientset.AppsV1().Deployments(c.namespace).Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
+					return changed, fmt.Errorf("mark orphan deployment: %w", err)
+				}
+				changed = true
+			}
+		}
+	}
+	if ref.Service != "" {
+		obj, err := c.clientset.CoreV1().Services(c.namespace).Get(ctx, ref.Service, metav1.GetOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return changed, fmt.Errorf("get orphan service: %w", err)
+		}
+		if err == nil {
+			if err := verifyOwnership("service", obj.Name, obj.Labels, map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: containerID}); err != nil {
+				return changed, err
+			}
+			if mark(obj) {
+				if _, err := c.clientset.CoreV1().Services(c.namespace).Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
+					return changed, fmt.Errorf("mark orphan service: %w", err)
+				}
+				changed = true
+			}
+		}
+	}
+	if ref.ConfigMap != "" {
+		obj, err := c.clientset.CoreV1().ConfigMaps(c.namespace).Get(ctx, ref.ConfigMap, metav1.GetOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return changed, fmt.Errorf("get orphan configmap: %w", err)
+		}
+		if err == nil {
+			if err := verifyOwnership("configmap", obj.Name, obj.Labels, map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: containerID}); err != nil {
+				return changed, err
+			}
+			if mark(obj) {
+				if _, err := c.clientset.CoreV1().ConfigMaps(c.namespace).Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
+					return changed, fmt.Errorf("mark orphan configmap: %w", err)
+				}
+				changed = true
+			}
+		}
+	}
+	for _, name := range ref.PVCs {
+		obj, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return changed, fmt.Errorf("get orphan pvc: %w", err)
+		}
+		if err == nil {
+			if err := verifyOwnership("pvc", obj.Name, obj.Labels, map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: containerID}); err != nil {
+				return changed, err
+			}
+			if mark(obj) {
+				if _, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
+					return changed, fmt.Errorf("mark orphan pvc: %w", err)
+				}
+				changed = true
+			}
+		}
+	}
+	return changed, nil
+}

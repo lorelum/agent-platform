@@ -120,6 +120,9 @@ type Creator struct {
 	cfg      *config.Config
 	logger   *slog.Logger
 	ops      containerOperationLocks
+
+	failureMu        sync.Mutex
+	failureAuditSeen map[string]string
 }
 
 func NewCreator(store *storage.Store, operator k8s.WorkerOperator, waiter ReadyWaiter, runtime RuntimeRegistrar, cfg *config.Config, logger *slog.Logger) *Creator {
@@ -129,7 +132,7 @@ func NewCreator(store *storage.Store, operator k8s.WorkerOperator, waiter ReadyW
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Creator{store: store, operator: operator, waiter: waiter, runtime: runtime, cfg: cfg, logger: logger, ops: newContainerOperationLocks()}
+	return &Creator{store: store, operator: operator, waiter: waiter, runtime: runtime, cfg: cfg, logger: logger, ops: newContainerOperationLocks(), failureAuditSeen: make(map[string]string)}
 }
 
 // Submit 原子登记容器后启动后台供给流程。返回 replay=true 表示幂等重放。
@@ -241,11 +244,22 @@ func (c *Creator) maxContainers() int {
 func (c *Creator) provision(container storage.Container) {
 	unlock := c.ops.lock(container.ID)
 	defer unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), provisionTimeout)
+	c.provisionLocked(container)
+}
+
+func (c *Creator) provisionLocked(container storage.Container) {
+	c.provisionLockedWithContext(context.Background(), container)
+}
+
+func (c *Creator) provisionLockedWithContext(parent context.Context, container storage.Container) {
+	ctx, cancel := context.WithTimeout(parent, provisionTimeout)
 	defer cancel()
 	refs, err := c.operator.Provision(ctx, c.workerSpec(container))
+	if parent.Err() != nil {
+		return
+	}
 	storageRefs := storageRefsFromK8s(refs, false)
-	if writeErr := c.writeRefs(container.ID, storageRefs); writeErr != nil {
+	if writeErr := c.writeRefsWithContext(parent, container.ID, storageRefs); writeErr != nil {
 		c.logger.Error("write partial Kubernetes refs", "container", container.ID, "err", writeErr)
 	}
 	if err != nil {
@@ -259,21 +273,27 @@ func (c *Creator) provision(container storage.Container) {
 		return
 	}
 
-	readyCtx, readyCancel := context.WithTimeout(context.Background(), readyTimeout)
+	readyCtx, readyCancel := context.WithTimeout(parent, readyTimeout)
 	err = c.waiter.WaitReady(readyCtx, refs)
 	readyCancel()
+	if parent.Err() != nil {
+		return
+	}
 	if err != nil {
 		c.fail(container.ID, "ready", err)
 		return
 	}
-	registerCtx, registerCancel := context.WithTimeout(context.Background(), registerTimeout)
+	registerCtx, registerCancel := context.WithTimeout(parent, registerTimeout)
 	err = c.runtime.Register(registerCtx, container.ID, refs)
 	registerCancel()
+	if parent.Err() != nil {
+		return
+	}
 	if err != nil {
 		c.fail(container.ID, "register", err)
 		return
 	}
-	statusCtx, statusCancel := context.WithTimeout(context.Background(), writeTimeout)
+	statusCtx, statusCancel := context.WithTimeout(parent, writeTimeout)
 	err = c.store.SetContainerStatus(statusCtx, container.ID, "running")
 	statusCancel()
 	if err != nil {
@@ -283,6 +303,7 @@ func (c *Creator) provision(container storage.Container) {
 		c.fail(container.ID, "status", err)
 		return
 	}
+	c.clearFailureAudit(container.ID)
 	c.audit("container.create.running", "container:"+container.ID, map[string]any{"status": "running"})
 }
 
@@ -352,25 +373,73 @@ func (c *Creator) Release(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	c.clearFailureAudit(id)
 	c.audit("container.release", "container:"+id, map[string]any{"status": "released"})
 	return nil
 }
 
 func (c *Creator) writeRefs(id string, refs storage.K8sRefs) error {
-	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+	return c.writeRefsWithContext(context.Background(), id, refs)
+}
+
+func (c *Creator) writeRefsWithContext(parent context.Context, id string, refs storage.K8sRefs) error {
+	ctx, cancel := context.WithTimeout(parent, writeTimeout)
 	defer cancel()
 	return c.store.SetK8sRefs(ctx, id, refs)
 }
 
 func (c *Creator) fail(id, stage string, cause error) {
-	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
-	defer cancel()
-	if err := c.store.SetContainerStatus(ctx, id, "failed"); err != nil {
-		c.logger.Error("mark container failed", "container", id, "cause", cause, "err", err)
+	reason := failureReasonFor(stage, cause)
+	readCtx, readCancel := context.WithTimeout(context.Background(), writeTimeout)
+	previous, readErr := c.store.GetContainer(readCtx, id)
+	readCancel()
+	writeCtx, writeCancel := context.WithTimeout(context.Background(), writeTimeout)
+	writeErr := c.store.SetContainerFailure(writeCtx, id, reason)
+	writeCancel()
+	if writeErr != nil {
+		c.logger.Error("mark container failed", "container", id, "reason", reason, "cause", cause, "err", writeErr)
 	} else {
-		c.logger.Error("container provisioning failed", "container", id, "err", cause)
+		c.logger.Error("container provisioning failed", "container", id, "reason", reason, "err", cause)
 	}
-	c.audit("container.create.failed", "container:"+id, map[string]any{"stage": stage, "error": "provisioning failed"})
+	shouldAudit := readErr != nil || previous.Status != "failed" || previous.FailureReason != reason
+	c.failureMu.Lock()
+	if c.failureAuditSeen[id] == reason {
+		shouldAudit = false
+	}
+	if writeErr == nil {
+		c.failureAuditSeen[id] = reason
+	}
+	c.failureMu.Unlock()
+	if shouldAudit {
+		c.audit("container.create.failed", "container:"+id, map[string]any{"stage": stage, "reason": reason})
+	}
+}
+
+func (c *Creator) clearFailureAudit(id string) {
+	c.failureMu.Lock()
+	delete(c.failureAuditSeen, id)
+	c.failureMu.Unlock()
+}
+
+func failureReasonFor(stage string, cause error) string {
+	switch {
+	case errors.Is(cause, k8s.ErrImagePullBackoff):
+		return storage.FailureReasonImagePullBackoff
+	case errors.Is(cause, k8s.ErrQuotaExceeded):
+		return storage.FailureReasonQuotaExceeded
+	case errors.Is(cause, k8s.ErrPVCConflict):
+		return storage.FailureReasonPVCConflict
+	case errors.Is(cause, k8s.ErrSpecDrift):
+		return storage.FailureReasonSpecDrift
+	case errors.Is(cause, k8s.ErrObjectNotFound):
+		return storage.FailureReasonObjectMissing
+	case errors.Is(cause, ErrRuntimeUnavailable):
+		return storage.FailureReasonRuntimeUnavailable
+	case stage == "ready" && errors.Is(cause, context.DeadlineExceeded):
+		return storage.FailureReasonReadyTimeout
+	default:
+		return storage.FailureReasonProvisionFailed
+	}
 }
 
 func (c *Creator) audit(action, target string, detail any) {
@@ -408,7 +477,7 @@ func storageRefsFromK8s(refs k8s.ObjectRefs, complete bool) storage.K8sRefs {
 
 func refsFromStoredOrID(container storage.Container, namespace string) k8s.ObjectRefs {
 	refs := k8s.ObjectRefs{
-		Namespace: namespace, Deployment: container.ID, Service: container.ID, ConfigMap: container.ID + "-config",
+		Namespace: namespace, ContainerID: container.ID, Deployment: container.ID, Service: container.ID, ConfigMap: container.ID + "-config",
 		PVCs: []string{container.ID + "-workspace", container.ID + "-codex", container.ID + "-paseo"},
 	}
 	var stored storage.K8sRefs

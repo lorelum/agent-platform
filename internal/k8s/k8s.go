@@ -15,6 +15,7 @@ const (
 	LabelContainerID = "agentplatform.io/container-id"
 	LabelFramework   = "agentplatform.io/framework"
 	LabelWorker      = "worker"
+	LabelOrphan      = "agentplatform.io/orphan"
 	ManagedByValue   = "agent-platform"
 
 	// LabelAppLegacy / AppLegacyCodex：codex Pod template 额外保留的普通标签
@@ -85,11 +86,18 @@ type WorkerSpec struct {
 
 // ObjectRefs 创建/接管成功后的对象引用（namespace 来自 control-plane 配置）。
 type ObjectRefs struct {
-	Namespace  string
-	Deployment string
-	Service    string
-	ConfigMap  string
-	PVCs       []string
+	Namespace   string
+	ContainerID string // ListManaged 使用；创建引用由 deployment 名确定
+	Deployment  string
+	Service     string
+	ConfigMap   string
+	PVCs        []string
+}
+
+// ReconcileResult 是一次对拍的结果，Changed 表示本次实际更新了对象。
+type ReconcileResult struct {
+	Refs    ObjectRefs
+	Changed bool
 }
 
 // Observation watch 事件的项目内投影：Deployment 事件填 Replicas/Available，
@@ -100,6 +108,7 @@ type Observation struct {
 	PodName    string
 	Phase      string // Pod phase（Pod 事件）
 	Ready      bool   // Pod Ready 条件（Pod 事件）
+	Failure    string // Pod 已进入不可恢复等待时的结构化原因
 	Deleted    bool
 	Replicas   int32 // spec.replicas（Deployment 事件）
 	Available  int32 // status.availableReplicas（Deployment 事件）
@@ -115,9 +124,14 @@ type Observation struct {
 //   - Restart：更新 AnnotationRestartedAt 触发滚动重建，不手工删 Pod。
 //   - Delete：删 Deployment/Service/ConfigMap，保留三块 PVC、Secret、数据库记录。
 //   - Observe：watch 事件转 Observation；context 取消正常退出，watch 断开显式返回。
+//   - Reconcile：只修复允许变更的字段，不修改不可变字段、不删除对象。
+//   - ListManaged/MarkOrphan：列出并幂等标记平台对象，绝不自动删除。
 type WorkerOperator interface {
 	Provision(ctx context.Context, spec WorkerSpec) (ObjectRefs, error)
 	Adopt(ctx context.Context, spec WorkerSpec) (ObjectRefs, error)
+	Reconcile(ctx context.Context, spec WorkerSpec) (ReconcileResult, error)
+	ListManaged(ctx context.Context) ([]ObjectRefs, error)
+	MarkOrphan(ctx context.Context, ref ObjectRefs) (bool, error)
 	Scale(ctx context.Context, ref ObjectRefs, replicas int32) error
 	Restart(ctx context.Context, ref ObjectRefs) error
 	Delete(ctx context.Context, ref ObjectRefs) error

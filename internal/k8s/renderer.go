@@ -21,10 +21,14 @@ var templateFS embed.FS
 
 // 操作语义 typed error（与 logs.go 的 ErrUnsupportedFramework 并列）。
 var (
-	ErrInvalidSpec    = errors.New("k8s: invalid worker spec")
-	ErrConflict       = errors.New("k8s: object exists with different ownership")
-	ErrIncomplete     = errors.New("k8s: worker object set incomplete")
-	ErrObjectNotFound = errors.New("k8s: object not found")
+	ErrInvalidSpec      = errors.New("k8s: invalid worker spec")
+	ErrConflict         = errors.New("k8s: object exists with different ownership")
+	ErrIncomplete       = errors.New("k8s: worker object set incomplete")
+	ErrObjectNotFound   = errors.New("k8s: object not found")
+	ErrImagePullBackoff = errors.New("k8s: image pull backoff")
+	ErrQuotaExceeded    = errors.New("k8s: quota exceeded")
+	ErrPVCConflict      = errors.New("k8s: pvc conflict")
+	ErrSpecDrift        = errors.New("k8s: immutable spec drift")
 )
 
 var (
@@ -72,16 +76,17 @@ func (b *renderedBundle) refs(namespace string) ObjectRefs {
 		pvcs[i] = p.Name
 	}
 	return ObjectRefs{
-		Namespace:  namespace,
-		Deployment: b.Deployment.Name,
-		Service:    b.Service.Name,
-		ConfigMap:  b.ConfigMap.Name,
-		PVCs:       pvcs,
+		Namespace:   namespace,
+		ContainerID: b.Deployment.Name,
+		Deployment:  b.Deployment.Name,
+		Service:     b.Service.Name,
+		ConfigMap:   b.ConfigMap.Name,
+		PVCs:        pvcs,
 	}
 }
 
 var (
-	deployTpl = template.Must(template.ParseFS(templateFS, "templates/deployment.yaml"))
+	deployTpl  = template.Must(template.ParseFS(templateFS, "templates/deployment.yaml"))
 	serviceTpl = template.Must(template.ParseFS(templateFS, "templates/service.yaml"))
 	pvcTpl     = template.Must(template.ParseFS(templateFS, "templates/pvc.yaml"))
 	cmTpl      = template.Must(template.ParseFS(templateFS, "templates/configmap.yaml"))
