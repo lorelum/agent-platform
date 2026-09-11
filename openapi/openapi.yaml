@@ -376,10 +376,9 @@ paths:
         '500':
           $ref: '#/components/responses/Internal'
     post:
-      x-implementation-status: planned
       tags: [containers]
       operationId: createContainer
-      summary: 创建容器（供给链接入后实现）
+      summary: 创建容器
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -407,6 +406,12 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/ConfigInvalid'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '503':
+          $ref: '#/components/responses/Internal'
+        '500':
+          $ref: '#/components/responses/Internal'
   /v1/containers/{containerId}:
     parameters:
       - $ref: '#/components/parameters/ContainerId'
@@ -430,13 +435,13 @@ paths:
         '500':
           $ref: '#/components/responses/Internal'
     delete:
-      x-implementation-status: planned
       tags: [containers]
       operationId: releaseContainer
       summary: 释放容器（非物理删除）
       description: >
-        将容器状态置为 released，保留 containers 行和历史 sessions；
-        Kubernetes 对象的实际处理由后续 lifecycle/k8s 实现。
+        删除 Deployment、Service、ConfigMap，保留 PVC、containers 行和历史 sessions，
+        并将容器状态置为 released；不是物理删除。Kubernetes operator 未配置时，
+        尚未 released 的容器返回 503，已 released 的重复请求幂等成功。
       responses:
         '202':
           description: 释放操作已接受
@@ -448,6 +453,14 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Internal'
     post:
       x-implementation-status: planned
       tags: [containers]

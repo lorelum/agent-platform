@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 )
 
 // Config 控制面运行时配置。
@@ -41,6 +42,11 @@ type Config struct {
 	K8sCAFile     string
 	K8sNamespace  string
 	K8sConfigured bool
+	// Worker 创建默认值；镜像 digest 必须由平台环境显式提供。
+	WorkerImageRepository string
+	WorkerImageDigest     string
+	WorkerSecretName      string
+	MaxContainers         int
 }
 
 // Load 从 env + flags 加载配置（env 优先，未设用默认值）。
@@ -50,6 +56,10 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve home dir: %w", err)
 	}
+	maxContainers, err := intEnvOr("CONTROL_PLANE_MAX_CONTAINERS", 10)
+	if err != nil {
+		return nil, err
+	}
 	c := &Config{
 		ListenAddr: envOr("CONTROL_PLANE_LISTEN", ":8080"),
 		DBPath:     envOr("CONTROL_PLANE_DB", home+"/.agent-platform/control-plane.db"),
@@ -57,16 +67,20 @@ func Load() (*Config, error) {
 		Kubeconfig: os.Getenv("KUBECONFIG"), // 空 = client-go 默认加载
 		APIToken:   os.Getenv("CONTROL_PLANE_TOKEN"),
 		// agent-runtime 路径：默认仓库内相对（dev 从仓库根跑）；部署时 env 覆盖
-		NodePath:          envOr("CONTROL_PLANE_NODE", "node"),
-		AgentRuntimeEntry: envOr("CONTROL_PLANE_AGENT_RUNTIME", "agent-runtime/dist/index.js"),
-		AgentRuntimeCwd:   cwdOr(""),
-		GatewayAdminURL:   envOr("CONTROL_PLANE_GATEWAY_ADMIN_URL", "http://gateway-admin-v2:8081"),
-		GatewayDataURL:    envOr("CONTROL_PLANE_GATEWAY_DATA_URL", "http://gateway:8080"),
-		GatewayAdminToken: os.Getenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN"),
-		K8sAPIURL:         os.Getenv("CONTROL_PLANE_K8S_API_URL"),
-		K8sToken:          os.Getenv("CONTROL_PLANE_K8S_TOKEN"),
-		K8sCAFile:         os.Getenv("CONTROL_PLANE_K8S_CA_FILE"),
-		K8sNamespace:      envOr("CONTROL_PLANE_K8S_NAMESPACE", "agents"),
+		NodePath:              envOr("CONTROL_PLANE_NODE", "node"),
+		AgentRuntimeEntry:     envOr("CONTROL_PLANE_AGENT_RUNTIME", "agent-runtime/dist/index.js"),
+		AgentRuntimeCwd:       cwdOr(""),
+		GatewayAdminURL:       envOr("CONTROL_PLANE_GATEWAY_ADMIN_URL", "http://gateway-admin-v2:8081"),
+		GatewayDataURL:        envOr("CONTROL_PLANE_GATEWAY_DATA_URL", "http://gateway:8080"),
+		GatewayAdminToken:     os.Getenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN"),
+		K8sAPIURL:             os.Getenv("CONTROL_PLANE_K8S_API_URL"),
+		K8sToken:              os.Getenv("CONTROL_PLANE_K8S_TOKEN"),
+		K8sCAFile:             os.Getenv("CONTROL_PLANE_K8S_CA_FILE"),
+		K8sNamespace:          envOr("CONTROL_PLANE_K8S_NAMESPACE", "agents"),
+		WorkerImageRepository: envOr("CONTROL_PLANE_WORKER_IMAGE_REPOSITORY", "ghcr.io/lorelum/agent-platform/codex-worker"),
+		WorkerImageDigest:     os.Getenv("CONTROL_PLANE_WORKER_IMAGE_DIGEST"),
+		WorkerSecretName:      envOr("CONTROL_PLANE_WORKER_SECRET_NAME", "happy-secrets"),
+		MaxContainers:         maxContainers,
 	}
 	if err := c.validate(); err != nil {
 		return nil, err
@@ -76,6 +90,9 @@ func Load() (*Config, error) {
 
 // validate 校验配置合法性（fail-closed：非法值启动即报错，不静默）。
 func (c *Config) validate() error {
+	if c.MaxContainers < 1 {
+		return fmt.Errorf("max containers 必须大于 0")
+	}
 	if c.ListenAddr == "" {
 		return fmt.Errorf("listen addr 不能为空")
 	}
@@ -102,6 +119,9 @@ func (c *Config) validate() error {
 		return fmt.Errorf("Kubernetes namespace 不能为空")
 	}
 	if c.K8sConfigured {
+		if c.WorkerImageDigest == "" {
+			return fmt.Errorf("Kubernetes 已配置时必须设置 CONTROL_PLANE_WORKER_IMAGE_DIGEST")
+		}
 		u, err := url.Parse(c.K8sAPIURL)
 		if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "http" && u.Scheme != "https") {
 			return fmt.Errorf("非法 Kubernetes API URL %q", c.K8sAPIURL)
@@ -121,6 +141,17 @@ func (c *Config) validate() error {
 		}
 	}
 	return nil
+}
+
+func intEnvOr(key string, def int) (int, error) {
+	if raw := os.Getenv(key); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil {
+			return 0, fmt.Errorf("非法 %s %q: %w", key, raw, err)
+		}
+		return value, nil
+	}
+	return def, nil
 }
 
 func envOr(key, def string) string {

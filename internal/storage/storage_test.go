@@ -566,3 +566,53 @@ func TestDownMigrationDevelopmentOnly(t *testing.T) {
 		t.Fatal("containers should be removed by down migration")
 	}
 }
+
+func TestCreateContainerIdempotent(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	first := &Container{ID: "ctr-idem-1", Name: "idem-worker", Framework: "codex", Status: "creating", ConfigJSON: `{}`}
+	got, replay, err := s.CreateContainerIdempotent(ctx, first, "key-1", "hash-1", 10)
+	if err != nil || replay || got.ID != first.ID {
+		t.Fatalf("first=%+v replay=%v err=%v", got, replay, err)
+	}
+	second := &Container{ID: "ctr-idem-2", Name: "other-worker", Framework: "codex", Status: "creating", ConfigJSON: `{}`}
+	got, replay, err = s.CreateContainerIdempotent(ctx, second, "key-1", "hash-1", 10)
+	if err != nil || !replay || got.ID != first.ID {
+		t.Fatalf("replay=%+v replay=%v err=%v", got, replay, err)
+	}
+	if _, _, err := s.CreateContainerIdempotent(ctx, second, "key-1", "different", 10); !errors.Is(err, ErrConflict) {
+		t.Fatalf("different request err=%v, want conflict", err)
+	}
+}
+
+func TestCreateContainerLimitExcludesReleased(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	for _, c := range []*Container{
+		{ID: "ctr-active", Name: "active", Framework: "codex", Status: "creating"},
+		{ID: "ctr-released", Name: "released", Framework: "codex", Status: "released"},
+	} {
+		if err := s.CreateContainer(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := s.CreateContainerIdempotent(ctx, &Container{ID: "ctr-over", Name: "over", Framework: "codex"}, "", "", 1); !errors.Is(err, ErrLimit) {
+		t.Fatalf("limit err=%v, want ErrLimit", err)
+	}
+}
+
+func TestMarkCreatingFailed(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	if err := s.CreateContainer(ctx, &Container{ID: "ctr-sweep", Name: "sweep", Framework: "codex", Status: "creating"}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.MarkCreatingFailed(ctx)
+	if err != nil || n != 1 {
+		t.Fatalf("marked=%d err=%v", n, err)
+	}
+	c, err := s.GetContainer(ctx, "ctr-sweep")
+	if err != nil || c.Status != "failed" {
+		t.Fatalf("container=%+v err=%v", c, err)
+	}
+}

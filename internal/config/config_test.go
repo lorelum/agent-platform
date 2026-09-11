@@ -9,7 +9,7 @@ import (
 // 用 t.Setenv 隔离 env（自动恢复），测 env 覆盖与默认值。
 func TestLoadDefaults(t *testing.T) {
 	// 清掉相关 env 测默认
-	for _, k := range []string{"CONTROL_PLANE_LISTEN", "CONTROL_PLANE_DB", "CONTROL_PLANE_LOG_LEVEL", "CONTROL_PLANE_GATEWAY_ADMIN_URL", "CONTROL_PLANE_GATEWAY_DATA_URL", "CONTROL_PLANE_GATEWAY_ADMIN_TOKEN", "CONTROL_PLANE_K8S_API_URL", "CONTROL_PLANE_K8S_TOKEN", "CONTROL_PLANE_K8S_CA_FILE", "CONTROL_PLANE_K8S_NAMESPACE"} {
+	for _, k := range []string{"CONTROL_PLANE_LISTEN", "CONTROL_PLANE_DB", "CONTROL_PLANE_LOG_LEVEL", "CONTROL_PLANE_GATEWAY_ADMIN_URL", "CONTROL_PLANE_GATEWAY_DATA_URL", "CONTROL_PLANE_GATEWAY_ADMIN_TOKEN", "CONTROL_PLANE_K8S_API_URL", "CONTROL_PLANE_K8S_TOKEN", "CONTROL_PLANE_K8S_CA_FILE", "CONTROL_PLANE_K8S_NAMESPACE", "CONTROL_PLANE_WORKER_IMAGE_DIGEST"} {
 		t.Setenv(k, "")
 	}
 	c, err := Load()
@@ -67,6 +67,7 @@ func TestLoadKubernetesConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", ca)
+	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_DIGEST", "sha256:"+strings.Repeat("a", 64))
 	if _, err := Load(); err != nil {
 		// Config validation only checks that the CA file is readable. Certificate
 		// parsing belongs to the REST reader constructor.
@@ -78,6 +79,7 @@ func TestLoadRejectsPartialKubernetesConfig(t *testing.T) {
 	t.Setenv("CONTROL_PLANE_K8S_API_URL", "http://127.0.0.1:6443")
 	t.Setenv("CONTROL_PLANE_K8S_TOKEN", "")
 	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", "")
+	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_DIGEST", "")
 	if _, err := Load(); err == nil {
 		t.Fatal("partial Kubernetes config should fail")
 	}

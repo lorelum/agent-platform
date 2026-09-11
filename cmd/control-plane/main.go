@@ -15,6 +15,8 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/config"
 	httpsrv "github.com/lorelum/agent-platform/internal/http"
+	"github.com/lorelum/agent-platform/internal/k8s"
+	"github.com/lorelum/agent-platform/internal/lifecycle"
 	"github.com/lorelum/agent-platform/internal/runtime"
 	"github.com/lorelum/agent-platform/internal/session"
 	"github.com/lorelum/agent-platform/internal/storage"
@@ -55,6 +57,25 @@ func main() {
 	defer store.Close()
 	logger.Info("storage 就绪", "path", cfg.DBPath)
 
+	// 3b. 容器供给依赖；未配置 Kubernetes 时创建接口显式返回 503。
+	var operator k8s.WorkerOperator
+	var waiter interface {
+		WaitReady(context.Context, k8s.ObjectRefs) error
+	}
+	if cfg.K8sConfigured {
+		client, err := k8s.NewClient(cfg.K8sAPIURL, cfg.K8sToken, cfg.K8sCAFile, cfg.K8sNamespace)
+		if err != nil {
+			logger.Error("Kubernetes client 初始化失败", "err", err)
+			os.Exit(1)
+		}
+		operator, waiter = client, client
+	}
+	creator := lifecycle.NewCreator(store, operator, waiter, lifecycle.NewUnavailableRuntimeRegistrar(), cfg, logger)
+	if err := creator.Sweep(ctx); err != nil {
+		logger.Error("清理遗留 creating 容器失败", "err", err)
+		os.Exit(1)
+	}
+
 	// 4. TS runtime（会话面子进程）——spawn + 等 ready
 	rt := runtime.New(logger)
 	if err := rt.Start(ctx, cfg.NodePath, cfg.AgentRuntimeEntry, cfg.AgentRuntimeCwd); err != nil {
@@ -75,7 +96,7 @@ func main() {
 	sessMgr.Subscribe()
 
 	// 6. http server（探针 + 认证 + API）
-	srv := httpsrv.NewServer(cfg, store, sessMgr, logger)
+	srv := httpsrv.NewServerWithCreator(cfg, store, sessMgr, logger, creator)
 	httpServer := &http.Server{
 		Addr:    cfg.ListenAddr,
 		Handler: srv.Handler(),
