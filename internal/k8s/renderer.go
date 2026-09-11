@@ -33,8 +33,11 @@ var (
 	// 命名共用 container ID，按最严标准统一校验，避免 k8s API 侧拒绝。
 	dns1035LabelRe = regexp.MustCompile(`^[a-z]([-a-z0-9]*[a-z0-9])?$`)
 	dns1123LabelRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
-	digestRe       = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	envVarNameRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	// Secret 名（DNS-1123 subdomain，允许 '.' 分段）与 Secret key（[-._a-zA-Z0-9]）。
+	dns1123SubdomainRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+	secretKeyRe        = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
+	digestRe           = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	envVarNameRe       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 const (
@@ -129,6 +132,16 @@ func validateSpec(spec *WorkerSpec) error {
 		return fmt.Errorf("%w: image repository %q 不合法（不含 tag/digest，不允许空白与 @）",
 			ErrInvalidSpec, spec.Image.Repository)
 	}
+	// repository 不携带 tag（review #82 F4）：最后一个路径段之后不允许出现
+	// ':'——registry 的 host:port 在最后一个 '/' 之前，不受影响。
+	repoTail := spec.Image.Repository
+	if idx := strings.LastIndex(repoTail, "/"); idx >= 0 {
+		repoTail = repoTail[idx:]
+	}
+	if strings.Contains(repoTail, ":") {
+		return fmt.Errorf("%w: image repository %q 携带了 tag（digest pin 下不应有 tag 载体）",
+			ErrInvalidSpec, spec.Image.Repository)
+	}
 	if !digestRe.MatchString(spec.Image.Digest) {
 		// 结构上 mutable tag 无载体；此处同时拒绝空/非 sha256/非 64 位十六进制。
 		return fmt.Errorf("%w: image digest %q 不合法（需 sha256:<64 位十六进制>，mutable tag 不被接受）",
@@ -153,8 +166,15 @@ func validateSpec(spec *WorkerSpec) error {
 			return fmt.Errorf("%w: secret ref env var %q 重复", ErrInvalidSpec, ref.EnvVar)
 		}
 		seen[ref.EnvVar] = true
-		if ref.SecretName == "" || ref.Key == "" {
-			return fmt.Errorf("%w: secret ref %q 缺少 secret name 或 key", ErrInvalidSpec, ref.EnvVar)
+		// Secret name / key 在渲染入口按 k8s 规则校验（review #82 F5，
+		// fail-closed：不等 apiserver 拒绝）。
+		if len(ref.SecretName) > 253 || !dns1123SubdomainRe.MatchString(ref.SecretName) {
+			return fmt.Errorf("%w: secret ref %q 的 secret name %q 不合法（DNS-1123 subdomain）",
+				ErrInvalidSpec, ref.EnvVar, ref.SecretName)
+		}
+		if len(ref.Key) > 253 || !secretKeyRe.MatchString(ref.Key) {
+			return fmt.Errorf("%w: secret ref %q 的 key %q 不合法（[-._a-zA-Z0-9]）",
+				ErrInvalidSpec, ref.EnvVar, ref.Key)
 		}
 	}
 	// 透传不合并，但 JSON 键内容必须可解析（防坏数据进 ConfigMap）。

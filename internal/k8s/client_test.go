@@ -361,6 +361,106 @@ func TestDeleteKeepsPVCs(t *testing.T) {
 	}
 }
 
+// TestObserveWatchErrorEvent watch.Error 事件（携带 *metav1.Status，如
+// resourceVersion 过期）必须显式返回错误，不得静默吞掉（review #82 F1）。
+func TestObserveWatchErrorEvent(t *testing.T) {
+	for _, stream := range []string{"deployment", "pod"} {
+		h := newObserveHarness(t, "ctr-golden")
+		ctx, cancel := context.WithCancel(context.Background())
+		h.start(ctx, "ctr-golden")
+
+		status := &metav1.Status{Status: "Failure", Reason: "Gone", Message: "too old resource version"}
+		if stream == "deployment" {
+			h.depW.Error(status)
+		} else {
+			h.podW.Error(status)
+		}
+		select {
+		case err := <-h.done:
+			if err == nil {
+				t.Errorf("[%s] watch.Error 事件应返回错误，实际 nil", stream)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("[%s] Observe 未随 watch.Error 退出", stream)
+		}
+		cancel()
+	}
+}
+
+// TestDeleteRejectsForeignObjects 删除前归属校验：任一目标对象归属不一致
+// → ErrConflict 且不删任何对象（原子，review #82 F2）。
+func TestDeleteRejectsForeignObjects(t *testing.T) {
+	c, cs := newFakeOperator(t)
+	ctx := context.Background()
+	spec := testSpec()
+	refs, err := c.Provision(ctx, spec)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	// 篡改 Service 的归属标签，模拟过期/被改写的对象。
+	svc, err := cs.CoreV1().Services("agents").Get(ctx, "ctr-golden", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get svc: %v", err)
+	}
+	svc.Labels[LabelContainerID] = "someone-else"
+	if _, err := cs.CoreV1().Services("agents").Update(ctx, svc, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("篡改 labels: %v", err)
+	}
+
+	if err := c.Delete(ctx, refs); err == nil || !errors.Is(err, ErrConflict) {
+		t.Fatalf("期望 ErrConflict，实际 %v", err)
+	}
+	// 原子性：归属校验失败的删除不得移除任何对象。
+	for what, err := range map[string]error{
+		"deployment": func() error {
+			_, err := cs.AppsV1().Deployments("agents").Get(ctx, "ctr-golden", metav1.GetOptions{})
+			return err
+		}(),
+		"service": func() error {
+			_, err := cs.CoreV1().Services("agents").Get(ctx, "ctr-golden", metav1.GetOptions{})
+			return err
+		}(),
+		"configmap": func() error {
+			_, err := cs.CoreV1().ConfigMaps("agents").Get(ctx, "ctr-golden-config", metav1.GetOptions{})
+			return err
+		}(),
+	} {
+		if err != nil {
+			t.Errorf("冲突删除后 %s 不应被删除: %v", what, err)
+		}
+	}
+}
+
+// TestRestartTwiceSameSecond 连续两次 Restart 产生不同的 annotation 值
+// （纳秒精度，同秒重试也触发 rollout，review #82 F3）。
+func TestRestartTwiceSameSecond(t *testing.T) {
+	c, cs := newFakeOperator(t)
+	ctx := context.Background()
+	spec := testSpec()
+	refs, err := c.Provision(ctx, spec)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	stamp := func() string {
+		t.Helper()
+		if err := c.Restart(ctx, refs); err != nil {
+			t.Fatalf("Restart: %v", err)
+		}
+		dep, err := cs.AppsV1().Deployments("agents").Get(ctx, "ctr-golden", metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		return dep.Annotations[AnnotationRestartedAt]
+	}
+	first, second := stamp(), stamp()
+	if first == second {
+		t.Errorf("连续两次 Restart 的 annotation 相同（%q），第二次将是静默 no-op", first)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, second); err != nil {
+		t.Errorf("annotation 不是 RFC3339(Nano): %q", second)
+	}
+}
+
 // observeHarness 注入可控 fake watcher 的 operator + 事件收集。
 type observeHarness struct {
 	client *Client

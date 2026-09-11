@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -141,10 +143,12 @@ func (c *Client) ensureObject(ctx context.Context, what, name string, wantLabels
 	return verifyOwnership(what, name, obj.GetLabels(), wantLabels)
 }
 
-// verifyOwnership 校验对象携带平台统一归属标签且与期望一致；不把陌生对象
-// 当成自己的（issue #81：Adopt/Provision 共用的归属判定）。
+// verifyOwnership 校验对象携带的归属标签与期望全部一致（遍历 want 的键：
+// Provision/Adopt 传完整 platformLabels 四键，Delete 传 managed-by/
+// container-id/worker 三键——ObjectRefs 无 framework，container-id 已唯一
+// 锚定归属）。不把陌生对象当成自己的。
 func verifyOwnership(what, name string, got, want map[string]string) error {
-	for _, k := range []string{LabelManagedBy, LabelContainerID, LabelFramework, LabelWorker} {
+	for _, k := range slices.Sorted(maps.Keys(want)) {
 		if got[k] != want[k] {
 			return fmt.Errorf("%w: %s %q 的标签 %s=%q 与期望 %q 不符",
 				ErrConflict, what, name, k, got[k], want[k])
@@ -230,7 +234,7 @@ func (c *Client) Restart(ctx context.Context, ref ObjectRefs) error {
 	if dep.Annotations == nil {
 		dep.Annotations = map[string]string{}
 	}
-	dep.Annotations[AnnotationRestartedAt] = time.Now().UTC().Format(time.RFC3339)
+	dep.Annotations[AnnotationRestartedAt] = restartStamp(dep.Annotations[AnnotationRestartedAt])
 	if _, err := c.clientset.AppsV1().Deployments(c.namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
 		return fmt.Errorf("restart deployment %s: %w", ref.Deployment, err)
 	}
@@ -238,28 +242,69 @@ func (c *Client) Restart(ctx context.Context, ref ObjectRefs) error {
 }
 
 // Delete 删 Deployment → Service → ConfigMap（先停 Pod）；三块 PVC、Secret、
-// 数据库记录与历史 session 保留。对 NotFound 幂等（视为已删除）。
+// 数据库记录与历史 session 保留。
+//
+// 两阶段（review #82 F2）：先读取全部目标并校验归属标签（managed-by /
+// container-id / worker——ObjectRefs 不含 framework，以 container-id 唯一
+// 锚定归属），全部通过才执行删除；归属不一致返回 ErrConflict 且不删任何
+// 对象（防过期/损坏引用误删陌生对象）；对象不存在保持幂等。
 func (c *Client) Delete(ctx context.Context, ref ObjectRefs) error {
 	if err := c.checkRef(ref); err != nil {
 		return err
 	}
-	deletes := []struct {
-		what string
-		run  func() error
-	}{
-		{"deployment", func() error {
-			return c.clientset.AppsV1().Deployments(c.namespace).Delete(ctx, ref.Deployment, metav1.DeleteOptions{})
-		}},
-		{"service", func() error {
-			return c.clientset.CoreV1().Services(c.namespace).Delete(ctx, ref.Service, metav1.DeleteOptions{})
-		}},
-		{"configmap", func() error {
-			return c.clientset.CoreV1().ConfigMaps(c.namespace).Delete(ctx, ref.ConfigMap, metav1.DeleteOptions{})
-		}},
+	want := map[string]string{
+		LabelManagedBy:   ManagedByValue,
+		LabelContainerID: ref.Deployment,
+		LabelWorker:      ref.Deployment,
 	}
-	for _, d := range deletes {
-		if err := d.run(); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete %s: %w", d.what, err)
+	targets := []struct {
+		what string
+		name string
+		get  func() (metav1.Object, error)
+		del  func() error
+	}{
+		{"deployment", ref.Deployment,
+			func() (metav1.Object, error) {
+				return c.clientset.AppsV1().Deployments(c.namespace).Get(ctx, ref.Deployment, metav1.GetOptions{})
+			},
+			func() error {
+				return c.clientset.AppsV1().Deployments(c.namespace).Delete(ctx, ref.Deployment, metav1.DeleteOptions{})
+			}},
+		{"service", ref.Service,
+			func() (metav1.Object, error) {
+				return c.clientset.CoreV1().Services(c.namespace).Get(ctx, ref.Service, metav1.GetOptions{})
+			},
+			func() error {
+				return c.clientset.CoreV1().Services(c.namespace).Delete(ctx, ref.Service, metav1.DeleteOptions{})
+			}},
+		{"configmap", ref.ConfigMap,
+			func() (metav1.Object, error) {
+				return c.clientset.CoreV1().ConfigMaps(c.namespace).Get(ctx, ref.ConfigMap, metav1.GetOptions{})
+			},
+			func() error {
+				return c.clientset.CoreV1().ConfigMaps(c.namespace).Delete(ctx, ref.ConfigMap, metav1.DeleteOptions{})
+			}},
+	}
+	// 阶段一：读取 + 归属校验；不存在 = 已删除（幂等跳过）。
+	var toDelete []int
+	for i, t := range targets {
+		obj, err := t.get()
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("get %s: %w", t.what, err)
+		}
+		if err := verifyOwnership(t.what, t.name, obj.GetLabels(), want); err != nil {
+			return err
+		}
+		toDelete = append(toDelete, i)
+	}
+	// 阶段二：全部通过归属校验后才执行删除。
+	for _, i := range toDelete {
+		t := targets[i]
+		if err := t.del(); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete %s: %w", t.what, err)
 		}
 	}
 	return nil
@@ -295,6 +340,14 @@ func (c *Client) Observe(ctx context.Context, ref ObjectRefs, onEvent func(Obser
 			if !ok {
 				return errors.New("k8s: deployment watch 流意外关闭")
 			}
+			if ev.Type == watch.Error {
+				// watch.Error 事件携带 *metav1.Status（resourceVersion 过期等），
+				// 静默跳过会让上层永久失明——显式返回（review #82 F1）。
+				return fmt.Errorf("k8s: deployment watch 错误事件: %v", ev.Object)
+			}
+			if ev.Type == watch.Bookmark {
+				continue
+			}
 			dep, valid := ev.Object.(*appsv1.Deployment)
 			if !valid {
 				continue
@@ -313,6 +366,12 @@ func (c *Client) Observe(ctx context.Context, ref ObjectRefs, onEvent func(Obser
 			if !ok {
 				return errors.New("k8s: pod watch 流意外关闭")
 			}
+			if ev.Type == watch.Error {
+				return fmt.Errorf("k8s: pod watch 错误事件: %v", ev.Object)
+			}
+			if ev.Type == watch.Bookmark {
+				continue
+			}
 			pod, valid := ev.Object.(*corev1.Pod)
 			if !valid {
 				continue
@@ -328,7 +387,21 @@ func (c *Client) Observe(ctx context.Context, ref ObjectRefs, onEvent func(Obser
 	}
 }
 
-// podIsReady 读 corev1.Pod 的 Ready 条件（与 logs.go 的私有 podReady 不同实现）。
+// restartStamp 纳秒精度 restart 时间戳。紧凑重复调用可能撞上 wall clock
+// 粒度（两次 time.Now() 同值——Windows 实测存在，Linux 低概率），此时对
+// 旧值显式 +1ns，保证 annotation 严格变化、rollout 必然触发
+// （review #82 F3：仅提高格式精度不足以消除同值 no-op）。
+func restartStamp(prev string) string {
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	if prev != stamp {
+		return stamp // 常规路径（含 prev 为空 / 旧值不同）
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, prev); err == nil {
+		return ts.Add(time.Nanosecond).Format(time.RFC3339Nano)
+	}
+	return stamp // 不可达兜底（stamp 恒为合法 RFC3339Nano）
+}
+
 func podIsReady(pod *corev1.Pod) bool {
 	for _, cond := range pod.Status.Conditions {
 		if cond.Type == corev1.PodReady && cond.Status == corev1.ConditionTrue {

@@ -314,6 +314,16 @@ func TestRenderConfigMapKeys(t *testing.T) {
 	}
 }
 
+// TestRenderRegistryPortRepository registry host:port 形态合法（':' 在最后
+// 一个 '/' 之前，不是 tag——review #82 F4 的正向边界）。
+func TestRenderRegistryPortRepository(t *testing.T) {
+	spec := testSpec()
+	spec.Image.Repository = "registry.internal:5000/agent-platform/codex-worker"
+	if _, err := renderWorker(spec); err != nil {
+		t.Fatalf("registry:5000 形态应合法: %v", err)
+	}
+}
+
 // TestRenderInvalidSpec 渲染入口校验矩阵（fail-closed，不等 k8s API 拒绝）。
 func TestRenderInvalidSpec(t *testing.T) {
 	cases := []struct {
@@ -332,6 +342,8 @@ func TestRenderInvalidSpec(t *testing.T) {
 		{"未知 framework", func(s *WorkerSpec) { s.Framework = "opencode" }},
 		{"空 repository", func(s *WorkerSpec) { s.Image.Repository = "" }},
 		{"repository 带 digest 分隔", func(s *WorkerSpec) { s.Image.Repository = "repo/x@sha256:abc" }},
+		{"repository 夹带 tag", func(s *WorkerSpec) { s.Image.Repository = "ghcr.io/lorelum/codex-worker:baseline-v1.7" }},
+		{"无路径 repository 夹带 tag", func(s *WorkerSpec) { s.Image.Repository = "codex-worker:latest" }},
 		{"mutable tag 形态", func(s *WorkerSpec) { s.Image.Digest = "baseline-v1.7" }},
 		{"latest tag", func(s *WorkerSpec) { s.Image.Digest = "latest" }},
 		{"空 digest", func(s *WorkerSpec) { s.Image.Digest = "" }},
@@ -345,6 +357,9 @@ func TestRenderInvalidSpec(t *testing.T) {
 		{"secret env 重复", func(s *WorkerSpec) { s.SecretRefs[1].EnvVar = "CODEX_WS_TOKEN" }},
 		{"secret 名为空", func(s *WorkerSpec) { s.SecretRefs[0].SecretName = "" }},
 		{"secret key 为空", func(s *WorkerSpec) { s.SecretRefs[0].Key = "" }},
+		{"secret 名带冒号", func(s *WorkerSpec) { s.SecretRefs[0].SecretName = "happy-secrets:evil" }},
+		{"secret 名非法字符", func(s *WorkerSpec) { s.SecretRefs[0].SecretName = "Happy_Secrets" }},
+		{"secret key 含空格", func(s *WorkerSpec) { s.SecretRefs[0].Key = "bad key" }},
 		{"catalog JSON 非法", func(s *WorkerSpec) { s.Config.ModelCatalogJSON = "{broken" }},
 		{"desired config JSON 非法", func(s *WorkerSpec) { s.Config.DesiredConfigJSON = "{broken" }},
 	}
