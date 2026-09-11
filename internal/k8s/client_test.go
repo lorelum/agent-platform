@@ -877,6 +877,11 @@ func injectServerDefaults(t *testing.T, cs *fake.Clientset, ctx context.Context,
 	pod.SchedulerName = "default-scheduler"
 	pod.TerminationGracePeriodSeconds = ptr.To(int64(30))
 	pod.ServiceAccountName = "default"
+	for i := range pod.Volumes {
+		if vol := &pod.Volumes[i]; vol.ConfigMap != nil {
+			vol.ConfigMap.DefaultMode = ptr.To(int32(420))
+		}
+	}
 	ct := &pod.Containers[0]
 	for i := range ct.Ports {
 		ct.Ports[i].Protocol = corev1.ProtocolTCP
@@ -963,5 +968,10 @@ func TestReconcileRepairsDriftAndKeepsServerDefaults(t *testing.T) {
 	}
 	if ct := pod.Containers[0]; len(ct.Ports) != 2 || ct.Ports[0].Protocol != corev1.ProtocolTCP {
 		t.Fatalf("container ports lost defaults: %+v", ct.Ports)
+	}
+	for _, vol := range pod.Volumes {
+		if vol.ConfigMap != nil && (vol.ConfigMap.DefaultMode == nil || *vol.ConfigMap.DefaultMode != 420) {
+			t.Fatalf("configmap volume defaultMode lost: %+v", vol.ConfigMap)
+		}
 	}
 }

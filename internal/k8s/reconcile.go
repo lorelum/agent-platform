@@ -158,7 +158,7 @@ func selectorMatches(got, want *metav1.LabelSelector) bool {
 // terminationMessagePath 等），整体 DeepEqual 会把默认值当 drift，导致每轮
 // 空转 Update 与审计刷量（VPS live 实测发现），因此对拍范围排除非渲染面字段。
 func podSpecDrifts(live, want corev1.PodSpec) bool {
-	if !reflect.DeepEqual(live.Volumes, want.Volumes) {
+	if volumesDrift(live.Volumes, want.Volumes) {
 		return true
 	}
 	if len(live.Containers) != len(want.Containers) {
@@ -175,6 +175,52 @@ func podSpecDrifts(live, want corev1.PodSpec) bool {
 		}
 	}
 	return false
+}
+
+// volumesDrift 只比较渲染面引用（volume name、PVC claimName、ConfigMap name）。
+// apiserver 会给 ConfigMap/Secret volume 注入 DefaultMode=420 等默认值，整体
+// DeepEqual 会误判（VPS live 复验第二轮发现）。
+func volumesDrift(live, want []corev1.Volume) bool {
+	if len(live) != len(want) {
+		return true
+	}
+	for i := range want {
+		if live[i].Name != want[i].Name {
+			return true
+		}
+		lp, wp := live[i].PersistentVolumeClaim, want[i].PersistentVolumeClaim
+		if (lp == nil) != (wp == nil) {
+			return true
+		}
+		if lp != nil && lp.ClaimName != wp.ClaimName {
+			return true
+		}
+		lc, wc := live[i].ConfigMap, want[i].ConfigMap
+		if (lc == nil) != (wc == nil) {
+			return true
+		}
+		if lc != nil && lc.Name != wc.Name {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeVolumesInto 仅对齐渲染面引用，保留 DefaultMode 等集群默认值。
+func mergeVolumesInto(live *[]corev1.Volume, want []corev1.Volume) {
+	if len(*live) != len(want) {
+		*live = want
+		return
+	}
+	for i := range want {
+		(*live)[i].Name = want[i].Name
+		if lp, wp := (*live)[i].PersistentVolumeClaim, want[i].PersistentVolumeClaim; lp != nil && wp != nil {
+			lp.ClaimName = wp.ClaimName
+		}
+		if lc, wc := (*live)[i].ConfigMap, want[i].ConfigMap; lc != nil && wc != nil {
+			lc.Name = wc.Name
+		}
+	}
 }
 
 // containerPortsDrift 忽略 apiserver 注入的默认 protocol（渲染未显式设置时不比较）。
@@ -197,7 +243,7 @@ func containerPortsDrift(live, want []corev1.ContainerPort) bool {
 // mergePodSpecInto 把渲染期望的白名单字段合并进 live spec，保留 apiserver 注入
 // 的默认值（probes/securityContext 等非白名单字段维持集群现值）。
 func mergePodSpecInto(live *corev1.PodSpec, want corev1.PodSpec) {
-	live.Volumes = want.Volumes
+	mergeVolumesInto(&live.Volumes, want.Volumes)
 	if len(live.Containers) != len(want.Containers) {
 		live.Containers = want.Containers
 		return
