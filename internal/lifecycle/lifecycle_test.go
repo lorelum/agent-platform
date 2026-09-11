@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/config"
 	"github.com/lorelum/agent-platform/internal/k8s"
 	"github.com/lorelum/agent-platform/internal/storage"
+	_ "modernc.org/sqlite"
 )
 
 type fakeOperator struct {
@@ -48,6 +50,27 @@ func (f *fakeOperator) calls() (int, int, k8s.ObjectRefs) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.provisionCalls, f.deleteCalls, f.lastDelete
+}
+
+type blockingOperator struct {
+	*fakeOperator
+	started chan<- string
+	release <-chan struct{}
+}
+
+func (o *blockingOperator) Provision(ctx context.Context, spec k8s.WorkerSpec) (k8s.ObjectRefs, error) {
+	refs := k8s.ObjectRefs{Namespace: spec.Namespace, Deployment: spec.ContainerID, Service: spec.ContainerID, ConfigMap: spec.ContainerID + "-config", PVCs: []string{spec.ContainerID + "-workspace", spec.ContainerID + "-codex", spec.ContainerID + "-paseo"}}
+	select {
+	case o.started <- spec.ContainerID:
+	case <-ctx.Done():
+		return refs, ctx.Err()
+	}
+	select {
+	case <-o.release:
+		return refs, nil
+	case <-ctx.Done():
+		return refs, ctx.Err()
+	}
 }
 
 type fakeWaiter struct{ err error }
@@ -205,5 +228,105 @@ func TestReleaseAlreadyReleasedWithoutOperatorIsIdempotent(t *testing.T) {
 	creator := NewCreator(store, nil, nil, nil, lifecycleConfig(), nil)
 	if err := creator.Release(context.Background(), "ctr-released"); err != nil {
 		t.Fatalf("released idempotency: %v", err)
+	}
+}
+
+func TestContainerOperationsAreIndependent(t *testing.T) {
+	store := openLifecycleStore(t)
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	op := &blockingOperator{fakeOperator: &fakeOperator{}, started: started, release: release}
+	creator := NewCreator(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+
+	first, _, err := creator.Submit(context.Background(), CreateRequest{Name: "worker-a", Framework: "codex", ConfigJSON: `{}`, RequestHash: "hash-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := creator.Submit(context.Background(), CreateRequest{Name: "worker-b", Framework: "codex", ConfigJSON: `{}`, RequestHash: "hash-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	seen := map[string]bool{}
+	deadline := time.After(500 * time.Millisecond)
+	for len(seen) < 2 {
+		select {
+		case id := <-started:
+			seen[id] = true
+		case <-deadline:
+			close(release)
+			t.Fatalf("different containers should provision concurrently, started=%v", seen)
+		}
+	}
+	close(release)
+	waitForStatus(t, store, first.ID, "running")
+	waitForStatus(t, store, second.ID, "running")
+}
+
+func TestReleaseDifferentContainerIsNotBlockedByProvision(t *testing.T) {
+	store := openLifecycleStore(t)
+	started := make(chan string, 1)
+	release := make(chan struct{})
+	op := &blockingOperator{fakeOperator: &fakeOperator{}, started: started, release: release}
+	creator := NewCreator(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	creating, _, err := creator.Submit(context.Background(), CreateRequest{Name: "creating-worker", Framework: "codex", ConfigJSON: `{}`, RequestHash: "hash-creating"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("provision did not start")
+	}
+	if err := store.CreateContainer(context.Background(), &storage.Container{ID: "ctr-release", Name: "release-worker", Framework: "codex", Status: "failed"}); err != nil {
+		t.Fatal(err)
+	}
+
+	released := make(chan error, 1)
+	go func() { released <- creator.Release(context.Background(), "ctr-release") }()
+	select {
+	case err := <-released:
+		if err != nil {
+			t.Fatalf("release: %v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		close(release)
+		t.Fatalf("release of another container was blocked by provisioning %s", creating.ID)
+	}
+	close(release)
+	waitForStatus(t, store, creating.ID, "running")
+}
+
+func TestSweepAuditsAffectedContainers(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "store.db")
+	store, err := storage.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ctx := context.Background()
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-sweep", Name: "sweep-worker", Framework: "codex", Status: "creating"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-running", Name: "running-worker", Framework: "codex", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	creator := NewCreator(store, nil, nil, nil, lifecycleConfig(), nil)
+	if err := creator.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var action, target, detail string
+	if err := db.QueryRow(`SELECT action, target, detail_json FROM audit_logs WHERE action = ?`, "container.create.failed").Scan(&action, &target, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if action != "container.create.failed" || target != "containers" || !strings.Contains(detail, `"stage":"sweep"`) || !strings.Contains(detail, `"affected":1`) {
+		t.Fatalf("sweep audit = %s/%s/%s", action, target, detail)
 	}
 }

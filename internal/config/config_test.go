@@ -96,3 +96,21 @@ func TestLoadRejectsKubernetesURLPath(t *testing.T) {
 		t.Fatal("Kubernetes API URL with path should fail")
 	}
 }
+
+func TestLoadRejectsInvalidWorkerImageDigest(t *testing.T) {
+	ca := t.TempDir() + "/ca.pem"
+	if err := os.WriteFile(ca, []byte("not-a-certificate"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONTROL_PLANE_K8S_API_URL", "http://127.0.0.1:6443")
+	t.Setenv("CONTROL_PLANE_K8S_TOKEN", "test-token")
+	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", ca)
+	for _, digest := range []string{"sha256:abc", "sha256:" + strings.Repeat("G", 64), "sha256:" + strings.Repeat("a", 63)} {
+		t.Run(digest, func(t *testing.T) {
+			t.Setenv("CONTROL_PLANE_WORKER_IMAGE_DIGEST", digest)
+			if _, err := Load(); err == nil {
+				t.Fatalf("digest %q should be rejected", digest)
+			}
+		})
+	}
+}

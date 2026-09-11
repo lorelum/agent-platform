@@ -663,3 +663,60 @@ func TestWaitReadyReturnsImmediatelyForReadyCurrentState(t *testing.T) {
 		t.Fatalf("WaitReady current state: %v", err)
 	}
 }
+
+func TestWaitReadyRetriesGone(t *testing.T) {
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "ctr-gone", Namespace: "agents"}, Status: appsv1.DeploymentStatus{AvailableReplicas: 0}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "ctr-gone-pod", Namespace: "agents", Labels: map[string]string{LabelWorker: "ctr-gone"}}, Status: corev1.PodStatus{Phase: corev1.PodPending}}
+	cs := fake.NewSimpleClientset(dep, pod)
+	depWatch := watch.NewFake()
+	podWatch := watch.NewFake()
+	watchesReady := make(chan struct{})
+	cs.PrependWatchReactor("deployments", func(k8stesting.Action) (bool, watch.Interface, error) {
+		return true, depWatch, nil
+	})
+	cs.PrependWatchReactor("pods", func(k8stesting.Action) (bool, watch.Interface, error) {
+		select {
+		case <-watchesReady:
+		default:
+			close(watchesReady)
+		}
+		return true, podWatch, nil
+	})
+	c, err := newClient(cs, "agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		<-watchesReady
+		dep.Status.AvailableReplicas = 1
+		if _, err := cs.AppsV1().Deployments("agents").Update(context.Background(), dep, metav1.UpdateOptions{}); err != nil {
+			return
+		}
+		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		_, _ = cs.CoreV1().Pods("agents").Update(context.Background(), pod, metav1.UpdateOptions{})
+		depWatch.Error(&metav1.Status{Status: metav1.StatusFailure, Reason: metav1.StatusReasonGone, Code: 410})
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := c.WaitReady(ctx, ObjectRefs{Namespace: "agents", Deployment: "ctr-gone"}); err != nil {
+		t.Fatalf("WaitReady should retry 410 Gone: %v", err)
+	}
+}
+
+func TestWaitReadyReturnsContextTimeout(t *testing.T) {
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "ctr-timeout", Namespace: "agents"}, Status: appsv1.DeploymentStatus{AvailableReplicas: 0}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "ctr-timeout-pod", Namespace: "agents", Labels: map[string]string{LabelWorker: "ctr-timeout"}}, Status: corev1.PodStatus{Phase: corev1.PodPending}}
+	cs := fake.NewSimpleClientset(dep, pod)
+	cs.PrependWatchReactor("deployments", func(k8stesting.Action) (bool, watch.Interface, error) { return true, watch.NewFake(), nil })
+	cs.PrependWatchReactor("pods", func(k8stesting.Action) (bool, watch.Interface, error) { return true, watch.NewFake(), nil })
+	c, err := newClient(cs, "agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	err = c.WaitReady(ctx, ObjectRefs{Namespace: "agents", Deployment: "ctr-timeout"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitReady timeout error = %v, want context.DeadlineExceeded", err)
+	}
+}

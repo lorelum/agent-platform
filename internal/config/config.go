@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 )
 
@@ -88,6 +89,8 @@ func Load() (*Config, error) {
 	return c, nil
 }
 
+var sha256DigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
 // validate 校验配置合法性（fail-closed：非法值启动即报错，不静默）。
 func (c *Config) validate() error {
 	if c.MaxContainers < 1 {
@@ -119,8 +122,8 @@ func (c *Config) validate() error {
 		return fmt.Errorf("Kubernetes namespace 不能为空")
 	}
 	if c.K8sConfigured {
-		if c.WorkerImageDigest == "" {
-			return fmt.Errorf("Kubernetes 已配置时必须设置 CONTROL_PLANE_WORKER_IMAGE_DIGEST")
+		if !sha256DigestPattern.MatchString(c.WorkerImageDigest) {
+			return fmt.Errorf("非法 worker image digest %q（必须匹配 sha256:<64 位小写十六进制>）", c.WorkerImageDigest)
 		}
 		u, err := url.Parse(c.K8sAPIURL)
 		if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "http" && u.Scheme != "https") {

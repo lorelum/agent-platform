@@ -73,6 +73,44 @@ type CreateRequest struct {
 	RequestHash      string
 }
 
+type containerOperationLocks struct {
+	mu    sync.Mutex
+	locks map[string]*containerOperationLock
+}
+
+type containerOperationLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func newContainerOperationLocks() containerOperationLocks {
+	return containerOperationLocks{locks: make(map[string]*containerOperationLock)}
+}
+
+// lock serializes operations for one container only. Long-running Kubernetes
+// calls for different containers must remain independent.
+func (l *containerOperationLocks) lock(id string) func() {
+	l.mu.Lock()
+	op := l.locks[id]
+	if op == nil {
+		op = &containerOperationLock{}
+		l.locks[id] = op
+	}
+	op.refs++
+	l.mu.Unlock()
+
+	op.mu.Lock()
+	return func() {
+		op.mu.Unlock()
+		l.mu.Lock()
+		op.refs--
+		if op.refs == 0 && l.locks[id] == op {
+			delete(l.locks, id)
+		}
+		l.mu.Unlock()
+	}
+}
+
 // Creator 是容器创建与 release 编排器。
 type Creator struct {
 	store    *storage.Store
@@ -81,7 +119,7 @@ type Creator struct {
 	runtime  RuntimeRegistrar
 	cfg      *config.Config
 	logger   *slog.Logger
-	opMu     sync.Mutex
+	ops      containerOperationLocks
 }
 
 func NewCreator(store *storage.Store, operator k8s.WorkerOperator, waiter ReadyWaiter, runtime RuntimeRegistrar, cfg *config.Config, logger *slog.Logger) *Creator {
@@ -91,7 +129,7 @@ func NewCreator(store *storage.Store, operator k8s.WorkerOperator, waiter ReadyW
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Creator{store: store, operator: operator, waiter: waiter, runtime: runtime, cfg: cfg, logger: logger}
+	return &Creator{store: store, operator: operator, waiter: waiter, runtime: runtime, cfg: cfg, logger: logger, ops: newContainerOperationLocks()}
 }
 
 // Submit 原子登记容器后启动后台供给流程。返回 replay=true 表示幂等重放。
@@ -174,8 +212,16 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (storage.Contai
 
 // Sweep 在控制面启动后收敛上一次进程遗留的 creating 记录；不碰 Kubernetes 对象。
 func (c *Creator) Sweep(ctx context.Context) error {
-	_, err := c.store.MarkCreatingFailed(ctx)
-	return err
+	count, err := c.store.MarkCreatingFailed(ctx)
+	if err != nil {
+		return err
+	}
+	if count > 0 {
+		c.audit("container.create.failed", "containers", map[string]any{
+			"stage": "sweep", "affected": count, "reason": "process restart",
+		})
+	}
+	return nil
 }
 
 func (c *Creator) namespace() string {
@@ -193,8 +239,8 @@ func (c *Creator) maxContainers() int {
 }
 
 func (c *Creator) provision(container storage.Container) {
-	c.opMu.Lock()
-	defer c.opMu.Unlock()
+	unlock := c.ops.lock(container.ID)
+	defer unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), provisionTimeout)
 	defer cancel()
 	refs, err := c.operator.Provision(ctx, c.workerSpec(container))
@@ -203,13 +249,13 @@ func (c *Creator) provision(container storage.Container) {
 		c.logger.Error("write partial Kubernetes refs", "container", container.ID, "err", writeErr)
 	}
 	if err != nil {
-		c.fail(container.ID, err)
+		c.fail(container.ID, "provision", err)
 		return
 	}
 	storageRefs.Complete = true
 	storageRefs.Source = "provisioned"
 	if err := c.writeRefs(container.ID, storageRefs); err != nil {
-		c.fail(container.ID, err)
+		c.fail(container.ID, "refs", err)
 		return
 	}
 
@@ -217,14 +263,14 @@ func (c *Creator) provision(container storage.Container) {
 	err = c.waiter.WaitReady(readyCtx, refs)
 	readyCancel()
 	if err != nil {
-		c.fail(container.ID, err)
+		c.fail(container.ID, "ready", err)
 		return
 	}
 	registerCtx, registerCancel := context.WithTimeout(context.Background(), registerTimeout)
 	err = c.runtime.Register(registerCtx, container.ID, refs)
 	registerCancel()
 	if err != nil {
-		c.fail(container.ID, err)
+		c.fail(container.ID, "register", err)
 		return
 	}
 	statusCtx, statusCancel := context.WithTimeout(context.Background(), writeTimeout)
@@ -234,7 +280,7 @@ func (c *Creator) provision(container storage.Container) {
 		unregisterCtx, unregisterCancel := context.WithTimeout(context.Background(), registerTimeout)
 		_ = c.runtime.Unregister(unregisterCtx, container.ID)
 		unregisterCancel()
-		c.fail(container.ID, err)
+		c.fail(container.ID, "status", err)
 		return
 	}
 	c.audit("container.create.running", "container:"+container.ID, map[string]any{"status": "running"})
@@ -273,8 +319,8 @@ func (c *Creator) workerSpec(container storage.Container) k8s.WorkerSpec {
 
 // Release 是创建链路的最小人工清理闭环。
 func (c *Creator) Release(ctx context.Context, id string) error {
-	c.opMu.Lock()
-	defer c.opMu.Unlock()
+	unlock := c.ops.lock(id)
+	defer unlock()
 	container, err := c.store.GetContainer(ctx, id)
 	if err != nil {
 		return err
@@ -316,7 +362,7 @@ func (c *Creator) writeRefs(id string, refs storage.K8sRefs) error {
 	return c.store.SetK8sRefs(ctx, id, refs)
 }
 
-func (c *Creator) fail(id string, cause error) {
+func (c *Creator) fail(id, stage string, cause error) {
 	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 	defer cancel()
 	if err := c.store.SetContainerStatus(ctx, id, "failed"); err != nil {
@@ -324,7 +370,7 @@ func (c *Creator) fail(id string, cause error) {
 	} else {
 		c.logger.Error("container provisioning failed", "container", id, "err", cause)
 	}
-	c.audit("container.create.failed", "container:"+id, map[string]any{"error": "provisioning failed"})
+	c.audit("container.create.failed", "container:"+id, map[string]any{"stage": stage, "error": "provisioning failed"})
 }
 
 func (c *Creator) audit(action, target string, detail any) {
