@@ -757,13 +757,14 @@ func validateCatalogProfile(profile *CatalogProfile) error {
 	if err := validateJSONContent([]byte(profile.DataJSON)); err != nil {
 		return fmt.Errorf("validate catalog profile: %w", err)
 	}
-	if !isJSONObject([]byte(profile.DataJSON)) {
+	if !IsJSONObject([]byte(profile.DataJSON)) {
 		return fmt.Errorf("%w: catalog profile data must be a JSON object", ErrInvalid)
 	}
 	return nil
 }
 
-func isJSONObject(raw []byte) bool {
+// IsJSONObject reports whether raw is a valid JSON object.
+func IsJSONObject(raw []byte) bool {
 	var value any
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return false

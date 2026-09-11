@@ -202,6 +202,38 @@ func TestContainerLogsRoute(t *testing.T) {
 	}
 }
 
+func TestContainerLogsErrorMapping(t *testing.T) {
+	cases := []struct {
+		name       string
+		readerErr  error
+		wantStatus int
+	}{
+		{name: "reader unavailable", wantStatus: http.StatusServiceUnavailable},
+		{name: "no ready pod", readerErr: k8s.ErrNoReadyPod, wantStatus: http.StatusServiceUnavailable},
+		{name: "unsupported framework", readerErr: k8s.ErrUnsupportedFramework, wantStatus: http.StatusServiceUnavailable},
+		{name: "request timeout", readerErr: k8s.ErrRequestTimeout, wantStatus: http.StatusGatewayTimeout},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestServer(t, "test-token")
+			if err := s.store.CreateContainer(context.Background(), &storage.Container{ID: "c-logs-error", Name: "logs-error", Framework: "codex", K8sRefsJSON: `{"deployment":"worker-1"}`}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.readerErr != nil {
+				s.logReader = &fakeLogReader{err: tc.readerErr}
+			}
+			rec := doReq(t, s.Handler(), "GET", "/v1/containers/c-logs-error/logs", "test-token")
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status=%d want=%d body=%s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			got := decodeError(t, rec)
+			if got.Error.Code != "INTERNAL" {
+				t.Fatalf("error code=%q want INTERNAL", got.Error.Code)
+			}
+		})
+	}
+}
+
 func TestHealthz(t *testing.T) {
 	s := newTestServer(t, "test-token")
 	rec := doReq(t, s.Handler(), "GET", "/healthz", "")

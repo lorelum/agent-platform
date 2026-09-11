@@ -284,7 +284,7 @@ func (s *Server) handleUpdateContainerConfig(w http.ResponseWriter, r *http.Requ
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid config request")
 		return
 	}
-	if !isJSONObject(req.Config) {
+	if !storage.IsJSONObject(req.Config) {
 		writeAPIError(w, http.StatusUnprocessableEntity, "CONFIG_INVALID", "configuration is invalid")
 		return
 	}
@@ -302,15 +302,6 @@ func (s *Server) handleUpdateContainerConfig(w http.ResponseWriter, r *http.Requ
 	}
 	s.recordAudit(r.Context(), "container.config.update", "container:"+r.PathValue("containerID"), map[string]any{"version": version})
 	writeJSON(w, http.StatusOK, map[string]int64{"version": version})
-}
-
-func isJSONObject(raw json.RawMessage) bool {
-	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return false
-	}
-	_, ok := value.(map[string]any)
-	return ok
 }
 
 // ---- Container logs / idle policy ----
@@ -444,7 +435,7 @@ type catalogProfileListResponse struct {
 }
 
 func catalogProfileViewOf(profile storage.CatalogProfile) (catalogProfileView, error) {
-	if !isJSONObject([]byte(profile.DataJSON)) {
+	if !storage.IsJSONObject([]byte(profile.DataJSON)) {
 		return catalogProfileView{}, errors.New("catalog profile data is not an object")
 	}
 	return catalogProfileView{ID: profile.ID, Framework: profile.Framework, Name: profile.Name, Data: json.RawMessage(profile.DataJSON), UpdatedAt: profile.UpdatedAt}, nil
@@ -512,15 +503,12 @@ func (s *Server) handleCreateCatalogProfile(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	s.recordAudit(r.Context(), "catalog_profile.create", "catalog_profile:"+profile.ID, map[string]any{"framework": profile.Framework, "name": profile.Name})
-	view, err := catalogProfileViewOf(profile)
+	stored, err := s.store.GetCatalogProfile(r.Context(), profile.ID)
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "catalog profile unavailable")
+		writeMappedAPIError(w, err)
 		return
 	}
-	stored, err := s.store.GetCatalogProfile(r.Context(), profile.ID)
-	if err == nil {
-		view, err = catalogProfileViewOf(stored)
-	}
+	view, err := catalogProfileViewOf(stored)
 	if err != nil {
 		writeMappedAPIError(w, err)
 		return

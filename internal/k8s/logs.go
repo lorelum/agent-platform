@@ -198,6 +198,9 @@ func (b *cancelReadCloser) Close() error {
 	return b.ReadCloser.Close()
 }
 
+// doWithHeaderTimeout bounds only the time until response headers arrive. Once headers
+// are received, the response body is intentionally governed by the caller context so
+// a follow log stream is not killed by a total request timeout.
 func doWithHeaderTimeout(client *http.Client, req *http.Request, timeout time.Duration) (*http.Response, error) {
 	ctx, cancel := context.WithCancel(req.Context())
 	req = req.WithContext(ctx)
