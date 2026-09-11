@@ -1,0 +1,292 @@
+// Package gatewayclient 是 control-plane 到 llm-gateway 的窄适配边界。
+//
+// 它只允许调用固定的 admin/data 路径，并负责超时、响应大小和脱敏错误处理。
+package gatewayclient
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+const (
+	DefaultAdminURL    = "http://gateway-admin-v2:8081"
+	DefaultDataURL     = "http://gateway:8080"
+	MaxConfigBodyBytes = 64 << 10
+	maxResponseBytes   = 1 << 20
+)
+
+var ErrNotConfigured = errors.New("gateway: admin token is not configured")
+
+// Error 表示 Gateway 依赖调用失败。Status 是对外映射的建议 HTTP 状态；
+// gateway 原始错误 body 不保存在该类型中，避免错误链持有敏感内容。
+type Error struct {
+	Operation string
+	Status    int
+	Remote    int
+	Err       error
+}
+
+func (e *Error) Error() string {
+	if e == nil {
+		return "gateway request failed"
+	}
+	if e.Err != nil {
+		return fmt.Sprintf("gateway %s: %v", e.Operation, e.Err)
+	}
+	if e.Remote != 0 {
+		return fmt.Sprintf("gateway %s: remote status %d", e.Operation, e.Remote)
+	}
+	return fmt.Sprintf("gateway %s failed", e.Operation)
+}
+func (e *Error) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+func IsTimeout(err error) bool {
+	var e *Error
+	if errors.As(err, &e) && e.Status == http.StatusGatewayTimeout {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// ConfigUpdate 与 gateway.yaml 的管理面 PUT 语义一致：nil 表示缺省/null，不修改。
+type ConfigUpdate struct {
+	UpstreamBaseURL *string `json:"upstreamBaseURL,omitempty"`
+	APIKey          *string `json:"apiKey,omitempty"`
+}
+
+type APIKeyView struct {
+	Configured  bool    `json:"configured"`
+	Fingerprint *string `json:"fingerprint"`
+}
+
+type Persistence struct {
+	Status          string  `json:"status"`
+	ResourceVersion *string `json:"resourceVersion"`
+	LastError       *string `json:"lastError"`
+}
+
+type ConfigView struct {
+	UpstreamBaseURL string      `json:"upstreamBaseURL"`
+	APIKey          APIKeyView  `json:"apiKey"`
+	Generation      uint64      `json:"generation"`
+	LoadedAt        time.Time   `json:"loadedAt"`
+	Persistence     Persistence `json:"persistence"`
+}
+
+type HealthView struct {
+	Status           string    `json:"status"`
+	CheckedAt        time.Time `json:"checkedAt"`
+	Cached           bool      `json:"cached"`
+	ConfigGeneration uint64    `json:"configGeneration"`
+	Detail           *string   `json:"detail"`
+}
+
+type HealthResult struct {
+	View       HealthView
+	StatusCode int
+}
+
+// Client 是 HTTP 层需要的最小 Gateway 能力。
+type Client interface {
+	GetConfig(context.Context) (ConfigView, error)
+	UpdateConfig(context.Context, ConfigUpdate) (ConfigView, error)
+	GetHealth(context.Context) (HealthResult, error)
+	Probe(context.Context) (HealthResult, error)
+	ListModels(context.Context) (json.RawMessage, error)
+}
+
+// HTTPClient 只保存地址和 admin token 引用，不把 token 写入请求错误。
+type HTTPClient struct {
+	adminURL   *url.URL
+	dataURL    *url.URL
+	token      string
+	http       *http.Client
+	configured bool
+}
+
+func NewHTTPClient(adminURL, dataURL, token string, hc *http.Client) (*HTTPClient, error) {
+	admin, err := parseBaseURL(adminURL)
+	if err != nil {
+		return nil, fmt.Errorf("gateway admin URL: %w", err)
+	}
+	data, err := parseBaseURL(dataURL)
+	if err != nil {
+		return nil, fmt.Errorf("gateway data URL: %w", err)
+	}
+	if hc == nil {
+		hc = &http.Client{Timeout: 15 * time.Second}
+	}
+	return &HTTPClient{adminURL: admin, dataURL: data, token: token, http: hc, configured: token != ""}, nil
+}
+
+func parseBaseURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, fmt.Errorf("invalid URL %q", raw)
+	}
+	return u, nil
+}
+
+func (c *HTTPClient) adminRequest(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
+	if !c.configured {
+		return nil, &Error{Operation: path, Status: http.StatusServiceUnavailable, Err: ErrNotConfigured}
+	}
+	return c.do(ctx, c.adminURL, method, path, body, true)
+}
+
+func (c *HTTPClient) dataRequest(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
+	return c.do(ctx, c.dataURL, method, path, body, false)
+}
+
+func (c *HTTPClient) do(ctx context.Context, base *url.URL, method, requestPath string, body io.Reader, admin bool) (*http.Response, error) {
+	u := *base
+	u.Path = strings.TrimRight(base.Path, "/") + requestPath
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
+	if err != nil {
+		return nil, &Error{Operation: requestPath, Status: http.StatusBadGateway, Err: err}
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if admin {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		status := http.StatusBadGateway
+		if ctx.Err() != nil || IsNetTimeout(err) {
+			status = http.StatusGatewayTimeout
+		}
+		return nil, &Error{Operation: requestPath, Status: status, Err: err}
+	}
+	return resp, nil
+}
+
+func IsNetTimeout(err error) bool { var ne net.Error; return errors.As(err, &ne) && ne.Timeout() }
+
+func (c *HTTPClient) GetConfig(ctx context.Context) (ConfigView, error) {
+	resp, err := c.adminRequest(ctx, http.MethodGet, "/admin/config", nil)
+	if err != nil {
+		return ConfigView{}, err
+	}
+	return decodeJSONResponse[ConfigView](resp, "/admin/config")
+}
+
+func (c *HTTPClient) UpdateConfig(ctx context.Context, update ConfigUpdate) (ConfigView, error) {
+	raw, err := json.Marshal(update)
+	if err != nil {
+		return ConfigView{}, fmt.Errorf("encode gateway config: %w", err)
+	}
+	if len(raw) > MaxConfigBodyBytes {
+		return ConfigView{}, &Error{Operation: "/admin/config", Status: http.StatusBadRequest, Err: errors.New("request body too large")}
+	}
+	resp, err := c.adminRequest(ctx, http.MethodPut, "/admin/config", strings.NewReader(string(raw)))
+	if err != nil {
+		return ConfigView{}, err
+	}
+	return decodeJSONResponse[ConfigView](resp, "/admin/config")
+}
+
+func (c *HTTPClient) GetHealth(ctx context.Context) (HealthResult, error) {
+	return c.healthRequest(ctx, http.MethodGet, "/admin/health")
+}
+func (c *HTTPClient) Probe(ctx context.Context) (HealthResult, error) {
+	return c.healthRequest(ctx, http.MethodPost, "/admin/probe")
+}
+func (c *HTTPClient) healthRequest(ctx context.Context, method, path string) (HealthResult, error) {
+	resp, err := c.adminRequest(ctx, method, path, nil)
+	if err != nil {
+		return HealthResult{}, err
+	}
+	view, decodeErr := decodeHealth(resp, path)
+	if decodeErr != nil {
+		return HealthResult{}, decodeErr
+	}
+	return HealthResult{View: view, StatusCode: resp.StatusCode}, nil
+}
+
+func (c *HTTPClient) ListModels(ctx context.Context) (json.RawMessage, error) {
+	resp, err := c.dataRequest(ctx, http.MethodGet, "/v1/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	return decodeRawJSONResponse(resp, "/v1/models")
+}
+
+func decodeHealth(resp *http.Response, op string) (HealthView, error) {
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusServiceUnavailable {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
+		return HealthView{}, remoteStatus(op, resp.StatusCode)
+	}
+	var view HealthView
+	if err := decodeLimited(resp.Body, &view); err != nil {
+		return HealthView{}, badResponse(op, err)
+	}
+	return view, nil
+}
+
+func decodeJSONResponse[T any](resp *http.Response, op string) (T, error) {
+	var out T
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
+		return out, remoteStatus(op, resp.StatusCode)
+	}
+	if err := decodeLimited(resp.Body, &out); err != nil {
+		return out, badResponse(op, err)
+	}
+	return out, nil
+}
+
+func decodeRawJSONResponse(resp *http.Response, op string) (json.RawMessage, error) {
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
+		return nil, remoteStatus(op, resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return nil, badResponse(op, err)
+	}
+	if int64(len(raw)) > maxResponseBytes {
+		return nil, badResponse(op, errors.New("response body too large"))
+	}
+	if !json.Valid(raw) {
+		return nil, badResponse(op, errors.New("response is not JSON"))
+	}
+	return json.RawMessage(raw), nil
+}
+
+func decodeLimited(r io.Reader, dst any) error {
+	dec := json.NewDecoder(io.LimitReader(r, maxResponseBytes+1))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return errors.New("response contains multiple JSON values")
+	}
+	return nil
+}
+func remoteStatus(op string, status int) error {
+	return &Error{Operation: op, Status: http.StatusBadGateway, Remote: status, Err: fmt.Errorf("remote status %d", status)}
+}
+func badResponse(op string, err error) error {
+	return &Error{Operation: op, Status: http.StatusBadGateway, Err: err}
+}

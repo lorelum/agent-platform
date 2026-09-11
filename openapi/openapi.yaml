@@ -12,6 +12,7 @@ tags:
   - name: auth
   - name: containers
   - name: sessions
+  - name: gateway
 security:
   - bearerAuth: []
 paths:
@@ -87,6 +88,145 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
+  /v1/gateway/config:
+    get:
+      tags: [gateway]
+      operationId: getGatewayConfig
+      summary: 获取 Gateway 当前配置
+      responses:
+        '200':
+          description: 当前 Gateway 配置（API key 仅返回指纹）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayConfigView'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '502':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Internal'
+        '504':
+          $ref: '#/components/responses/Internal'
+    put:
+      tags: [gateway]
+      operationId: updateGatewayConfig
+      summary: 更新 Gateway 上游配置
+      description: >
+        upstreamBaseURL 与 apiKey 均可缺省或为 JSON null（表示不修改）；
+        显式空字符串和未知字段拒绝。apiKey 只写不回显，控制面不记录请求体。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GatewayConfigUpdate'
+      responses:
+        '200':
+          description: 配置更新成功（返回脱敏配置）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayConfigView'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '502':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Internal'
+        '504':
+          $ref: '#/components/responses/Internal'
+  /v1/gateway/health:
+    get:
+      tags: [gateway]
+      operationId: getGatewayHealth
+      summary: 获取 Gateway 上游健康状态
+      responses:
+        '200':
+          description: Gateway 健康结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayHealthView'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '502':
+          $ref: '#/components/responses/Internal'
+        '503':
+          description: Gateway 已返回脱敏的上游不可用结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayHealthView'
+        '504':
+          $ref: '#/components/responses/Internal'
+  /v1/gateway/probe:
+    post:
+      tags: [gateway]
+      operationId: probeGateway
+      summary: 强制探测 Gateway 上游
+      responses:
+        '200':
+          description: Gateway 探测结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayHealthView'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '502':
+          $ref: '#/components/responses/Internal'
+        '503':
+          description: Gateway 已返回脱敏的探测失败结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayHealthView'
+        '504':
+          $ref: '#/components/responses/Internal'
+  /v1/gateway/models:
+    get:
+      tags: [gateway]
+      operationId: listGatewayModels
+      summary: 获取 Gateway 可用模型
+      description: 通过 Gateway 数据面 GET /v1/models 获取模型列表，不携带 admin token。
+      responses:
+        '200':
+          description: 上游模型列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayModelsResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '502':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Internal'
+        '504':
+          $ref: '#/components/responses/Internal'
+  /v1/gateway/metrics:
+    x-implementation-status: planned
+    get:
+      tags: [gateway]
+      operationId: getGatewayMetrics
+      summary: 获取 Gateway 指标（planned）
+      description: 当前 Gateway 尚无 metrics 埋点和管理 API；本期不注册路由、不返回伪造数据。
+      responses:
+        '404':
+          $ref: '#/components/responses/NotFound'
   /v1/containers:
     get:
       tags: [containers]
@@ -202,6 +342,26 @@ paths:
   /v1/containers/{containerId}/config:
     parameters:
       - $ref: '#/components/parameters/ContainerId'
+    get:
+      tags: [containers]
+      operationId: getContainerConfig
+      summary: 获取容器期望配置
+      description: 未设置配置时返回 config=null，并始终返回当前 version。
+      responses:
+        '200':
+          description: 容器期望配置和 revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContainerConfig'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Internal'
     put:
       tags: [containers]
       operationId: updateContainerConfig
@@ -597,6 +757,95 @@ components:
         traceId:
           type: string
           minLength: 1
+    GatewayAPIKeyView:
+      type: object
+      required: [configured, fingerprint]
+      properties:
+        configured:
+          type: boolean
+        fingerprint:
+          type:
+            - string
+            - 'null'
+          description: 上游 key 的脱敏指纹，不是明文
+    GatewayPersistence:
+      type: object
+      required: [status, resourceVersion, lastError]
+      properties:
+        status:
+          type: string
+          enum: [synced, pending, failed]
+        resourceVersion:
+          type:
+            - string
+            - 'null'
+        lastError:
+          type:
+            - string
+            - 'null'
+    GatewayConfigView:
+      type: object
+      required: [upstreamBaseURL, apiKey, generation, loadedAt, persistence]
+      properties:
+        upstreamBaseURL:
+          type: string
+        apiKey:
+          $ref: '#/components/schemas/GatewayAPIKeyView'
+        generation:
+          type: integer
+          format: int64
+        loadedAt:
+          type: string
+          format: date-time
+        persistence:
+          $ref: '#/components/schemas/GatewayPersistence'
+    GatewayConfigUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        upstreamBaseURL:
+          type:
+            - string
+            - 'null'
+        apiKey:
+          type:
+            - string
+            - 'null'
+    GatewayHealthView:
+      type: object
+      required: [status, checkedAt, cached, configGeneration]
+      properties:
+        status:
+          type: string
+          enum: [ok, upstream-error]
+        checkedAt:
+          type: string
+          format: date-time
+        cached:
+          type: boolean
+        configGeneration:
+          type: integer
+          format: int64
+        detail:
+          type:
+            - string
+            - 'null'
+    GatewayModelsResponse:
+      type: object
+      additionalProperties: true
+    ContainerConfig:
+      type: object
+      required: [version, config]
+      properties:
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+        config:
+          type:
+            - object
+            - 'null'
+          additionalProperties: true
     ContainerSummary:
       type: object
       required: [id, name, framework, status]

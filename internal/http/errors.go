@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
@@ -44,6 +45,22 @@ func writeMappedAPIError(w http.ResponseWriter, err error) {
 }
 
 func classifyAPIError(err error) (status int, code, message string) {
+	var gatewayErr *gatewayclient.Error
+	if errors.As(err, &gatewayErr) {
+		if gatewayErr.Status == http.StatusServiceUnavailable && errors.Is(gatewayErr.Err, gatewayclient.ErrNotConfigured) {
+			return http.StatusServiceUnavailable, "INTERNAL", "gateway integration is not configured"
+		}
+		if gatewayErr.Status == http.StatusBadRequest {
+			return http.StatusBadRequest, "INVALID_ARGUMENT", "invalid gateway request"
+		}
+		if gatewayErr.Status == http.StatusGatewayTimeout {
+			return http.StatusGatewayTimeout, "INTERNAL", "gateway request timed out"
+		}
+		if gatewayErr.Status == http.StatusServiceUnavailable {
+			return http.StatusServiceUnavailable, "INTERNAL", "gateway unavailable"
+		}
+		return http.StatusBadGateway, "INTERNAL", "gateway request failed"
+	}
 	if errors.Is(err, storage.ErrNotFound) {
 		return http.StatusNotFound, "NOT_FOUND", "resource not found"
 	}
