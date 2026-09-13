@@ -10,8 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"log/slog"
+
 	"github.com/lorelum/agent-platform/internal/config"
 	"github.com/lorelum/agent-platform/internal/k8s"
+	"github.com/lorelum/agent-platform/internal/runtime"
 	"github.com/lorelum/agent-platform/internal/storage"
 	_ "modernc.org/sqlite"
 )
@@ -651,4 +654,61 @@ func TestReconcileLightPathDispatch(t *testing.T) {
 			t.Fatalf("重路径未恢复 running: %+v", got)
 		}
 	})
+}
+
+// errorTokenSource 可注入 Delete 失败的 TokenSource（F1 测试）。
+type errorTokenSource struct{ delErr error }
+
+func (e *errorTokenSource) GetOrCreate(context.Context, string) (string, error) { return "tok", nil }
+func (e *errorTokenSource) Get(context.Context, string) (string, error)         { return "tok", nil }
+func (e *errorTokenSource) Delete(context.Context, string) error                { return e.delErr }
+func (e *errorTokenSource) Watch(string, func()) func()                         { return func() {} }
+
+// TestManagerRegistrarSecretCleanupFailure owned Secret 清理失败显式上抛
+// （不吞——吞错会让 Secret 永久遗留且无重试路径，review #90 F1）。
+func TestManagerRegistrarSecretCleanupFailure(t *testing.T) {
+	logger := slog.Default()
+	mgr := runtime.NewManager(logger, &errorTokenSource{delErr: errors.New("api down")})
+	reg := NewManagerRegistrar(mgr, &errorTokenSource{delErr: errors.New("api down")}, "agents", logger)
+	if err := reg.Unregister(context.Background(), "ctr-x"); err == nil {
+		t.Fatal("Secret 清理失败应显式上抛（不吞）")
+	}
+	okReg := NewManagerRegistrar(mgr, &errorTokenSource{}, "agents", logger)
+	if err := okReg.Unregister(context.Background(), "ctr-x"); err != nil {
+		t.Fatalf("清理成功路径不应报错: %v", err)
+	}
+}
+
+// TestReleaseRetriesOwnedSecretCleanup 清理失败 → Release 失败且不标记
+// released；清理恢复后重复 DELETE 收敛（可重试路径）。
+func TestReleaseRetriesOwnedSecretCleanup(t *testing.T) {
+	store := openLifecycleStore(t)
+	ctx := context.Background()
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-sec", Name: "sec", Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonRuntimeUnavailable}); err != nil {
+		t.Fatal(err)
+	}
+	reg := &fakeRegistrar{err: errors.New("清理 owned ipc secret: api down")}
+	creator := NewCreator(store, &fakeOperator{}, fakeWaiter{}, reg, lifecycleConfig(), nil)
+
+	if err := creator.Release(ctx, "ctr-sec"); err == nil {
+		t.Fatal("Secret 清理失败时 Release 不应报告成功")
+	}
+	got, err := store.GetContainer(ctx, "ctr-sec")
+	if err != nil || got.Status == "released" {
+		t.Fatalf("清理失败时不应标记 released: %+v err=%v", got, err)
+	}
+
+	reg.mu.Lock()
+	reg.err = nil
+	reg.mu.Unlock()
+	if err := creator.Release(ctx, "ctr-sec"); err != nil {
+		t.Fatalf("清理恢复后重试 Release: %v", err)
+	}
+	got, err = store.GetContainer(ctx, "ctr-sec")
+	if err != nil || got.Status != "released" {
+		t.Fatalf("重试后应 released: %+v err=%v", got, err)
+	}
+	if _, unregisterCalls := reg.counts(); unregisterCalls != 2 {
+		t.Fatalf("unregister 调用 = %d，应为 2（重试清理）", unregisterCalls)
+	}
 }

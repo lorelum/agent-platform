@@ -16,11 +16,12 @@ import (
 	"time"
 )
 
-// tokenFake 可轮换 token 源：计数 + watch 触发语义。
+// tokenFake 可轮换 token 源：计数 + 时间戳（退避时序断言）+ watch 触发语义。
 type tokenFake struct {
 	mu           sync.Mutex
 	token        string
 	getOrCreates int
+	timestamps   []time.Time
 	watchActive  func()
 	watchCancels int
 }
@@ -29,7 +30,15 @@ func (f *tokenFake) GetOrCreate(_ context.Context, _ string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.getOrCreates++
+	f.timestamps = append(f.timestamps, time.Now())
 	return f.token, nil
+}
+
+// stamps 取每次 GetOrCreate（≈每次拨号尝试）的时间戳副本。
+func (f *tokenFake) stamps() []time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]time.Time(nil), f.timestamps...)
 }
 
 func (f *tokenFake) Get(_ context.Context, _ string) (string, error) {
@@ -318,7 +327,7 @@ func TestManagerWatchResetsBackoffOnce(t *testing.T) {
 	rotate("tok-other")
 	addr, _ := startFakeTS(t, handler)
 	tok := &tokenFake{token: "tok-1"}
-	const capBackoff = 600 * time.Millisecond
+	const capBackoff = 400 * time.Millisecond
 	m := NewManager(testLogger(), tok)
 	m.SetParams(handleParams{backoffBase: 50 * time.Millisecond, backoffCap: capBackoff, pingEvery: 50 * time.Millisecond, pingTimeout: time.Second})
 
@@ -380,5 +389,93 @@ func TestManagerUnregisterDuringDial(t *testing.T) {
 	}
 	if _, watchCancels := tok.counts(); watchCancels == 0 {
 		t.Fatal("注销未取消 watch")
+	}
+}
+
+// blockTokens 阻塞至 ctx 取消（F2：注销应能停掉在途 token 获取）。
+type blockTokens struct {
+	started    chan struct{}
+	cancelled  chan struct{}
+	onceStart  sync.Once
+	onceCancel sync.Once
+}
+
+func (b *blockTokens) GetOrCreate(ctx context.Context, _ string) (string, error) {
+	b.onceStart.Do(func() { close(b.started) })
+	<-ctx.Done()
+	b.onceCancel.Do(func() { close(b.cancelled) })
+	return "", ctx.Err()
+}
+
+func (b *blockTokens) Get(context.Context, string) (string, error) { return "", nil }
+func (b *blockTokens) Delete(context.Context, string) error        { return nil }
+func (b *blockTokens) Watch(string, func()) func()                 { return func() {} }
+
+// TestManagerUnregisterCancelsTokenFetch token 获取使用 handle 生命周期
+// context（review #90 F2）：Unregister 取消在途 k8s 请求，不悬挂后台 goroutine。
+func TestManagerUnregisterCancelsTokenFetch(t *testing.T) {
+	bt := &blockTokens{started: make(chan struct{}), cancelled: make(chan struct{})}
+	m := NewManager(testLogger(), bt)
+	m.SetParams(handleParams{backoffBase: 5 * time.Millisecond, backoffCap: 20 * time.Millisecond, pingEvery: 20 * time.Millisecond, pingTimeout: time.Second})
+
+	regDone := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		regDone <- m.Register(ctx, "ctr-1", "127.0.0.1:1") // 卡在 token 获取
+	}()
+	<-bt.started
+	if err := m.Unregister(context.Background(), "ctr-1"); err != nil {
+		t.Fatalf("Unregister: %v", err)
+	}
+	select {
+	case <-bt.cancelled:
+	case <-time.After(time.Second):
+		t.Fatal("注销未取消在途 token 获取（ctx 未传播到 TokenSource）")
+	}
+	select {
+	case err := <-regDone:
+		if err == nil {
+			t.Fatal("token 获取被取消时 Register 不应成功")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Register 未随取消返回")
+	}
+	if _, ok := m.Snapshot("ctr-1"); ok {
+		t.Fatal("handle 未随注销移除")
+	}
+}
+
+// TestManagerBackoffSchedule 退避时序（review #90 F3）：首次失败按 base 等待
+// （首个重试延迟 ≈ 1s 起步语义，不预先翻倍）；unavailable 只在封顶后连续
+// 5 次失败挂出（1 起步 + 3 爬坡 + 5 封顶 = 第 9 次尝试后才可见标签）。
+func TestManagerBackoffSchedule(t *testing.T) {
+	var hellos, pings atomic.Int64
+	handler, rotate := tokenTS(&hellos, &pings)
+	rotate("tok-other")
+	addr, _ := startFakeTS(t, handler)
+	tok := &tokenFake{token: "tok-1"}
+	m := NewManager(testLogger(), tok)
+	m.SetParams(handleParams{backoffBase: 50 * time.Millisecond, backoffCap: 400 * time.Millisecond, pingEvery: 50 * time.Millisecond, pingTimeout: time.Second})
+
+	regCtx, regCancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer regCancel()
+	_ = m.Register(regCtx, "ctr-1", addr)
+
+	// 首个重试延迟 = base±20% jitter（调度余量放宽上限）
+	stamps := tok.stamps()
+	if len(stamps) < 2 {
+		t.Fatalf("退避期内未发生重试: %d 次取 token", len(stamps))
+	}
+	if gap := stamps[1].Sub(stamps[0]); gap < 40*time.Millisecond || gap > 3*50*time.Millisecond {
+		t.Fatalf("首个重试延迟 = %v，应在 base(50ms) 附近（先睡当前值再翻倍）", gap)
+	}
+
+	// 封顶计数：标签出现在第 9 次尝试之后（poll 间隔 5ms << cap 400ms，
+	// 观察到标签时下一次尝试尚未发起）
+	waitState(t, m, "ctr-1", StateUnavailable, 3*time.Second)
+	gets, _ := tok.counts()
+	if gets < 9 || gets > 10 {
+		t.Fatalf("unavailable 挂出时尝试次数 = %d，应为 9（1 起步 + 3 爬坡 + 5 封顶）±1", gets)
 	}
 }

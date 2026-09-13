@@ -720,6 +720,7 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 	}
 
 	// 装配提供方（tcp 形态）：快照一等字段
+	hb := time.Unix(1700000000, 0).UTC()
 	s.SetRuntimeSnapshotProvider(func(containerID string) (runtime.Snapshot, bool) {
 		if containerID != "c-rt" {
 			return runtime.Snapshot{State: runtime.StateUnregistered, Transport: "tcp"}, false
@@ -727,7 +728,7 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 		return runtime.Snapshot{
 			State: runtime.StateHealthy, Transport: "tcp",
 			RuntimeInstanceID: "ri-1", RuntimeVersion: "0.1.0", PodUID: "pod-1",
-			LastHeartbeatAt: time.Unix(1700000000, 0).UTC(), LastErrorClass: "",
+			LastHeartbeatAt: &hb, LastErrorClass: "",
 		}, true
 	})
 	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-rt", "test-token")
@@ -746,5 +747,14 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "token") {
 		t.Fatalf("详情响应疑似含凭据: %s", rec.Body.String())
+	}
+	// 无心跳（connecting 零值快照）：lastHeartbeatAt 省略——不输出
+	// 0001-01-01 伪时间（review #90 F4）
+	s.SetRuntimeSnapshotProvider(func(string) (runtime.Snapshot, bool) {
+		return runtime.Snapshot{State: runtime.StateConnecting, Transport: "tcp"}, true
+	})
+	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-rt", "test-token")
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "0001-01-01") {
+		t.Fatalf("零值心跳泄漏: %d %s", rec.Code, rec.Body.String())
 	}
 }

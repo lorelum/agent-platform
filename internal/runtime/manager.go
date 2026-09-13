@@ -46,16 +46,20 @@ const (
 	unavailableAfterCapFails = 5
 	pingInterval             = 30 * time.Second
 	pingTimeout              = 10 * time.Second
+	// tokenFetchTimeout GetOrCreate 的 k8s API 调用上限（外部调用有界）。
+	tokenFetchTimeout = 15 * time.Second
 )
 
 // Snapshot 通道快照（容器详情一等字段；lastErrorClass 为分类枚举，不含载荷）。
+// LastHeartbeatAt 指针语义：nil = 从未收到心跳（省略字段）——time.Time 零值
+// 会被序列化成 0001-01-01 的伪时间（review #90 F4）。
 type Snapshot struct {
 	State             ChannelState `json:"state"`
 	Transport         string       `json:"transport"`
 	RuntimeInstanceID string       `json:"runtimeInstanceId,omitempty"`
 	RuntimeVersion    string       `json:"runtimeVersion,omitempty"`
 	PodUID            string       `json:"podUID,omitempty"`
-	LastHeartbeatAt   time.Time    `json:"lastHeartbeatAt,omitempty"`
+	LastHeartbeatAt   *time.Time   `json:"lastHeartbeatAt,omitempty"`
 	LastErrorClass    string       `json:"lastErrorClass,omitempty"`
 }
 
@@ -208,6 +212,7 @@ type Handle struct {
 	cancel    context.CancelFunc
 
 	consecFails int
+	capFails    int // 退避已处于 cap 时的连续失败数（unavailable 判据，#88）
 	nextBackoff time.Duration
 	tokenCache  string
 	tokenDirty  bool
@@ -377,11 +382,15 @@ func (h *Handle) run(ctx context.Context) {
 }
 
 // attemptOnce 一次拨号 + 握手（含 make-before-break：成功才切换当前连接）。
+// ctx 为 handle 生命周期 context（Unregister 取消）——token 获取、拨号与
+// 握手全部由它约束，注销可停掉全部在途请求（review #90 F2）。
 func (h *Handle) attemptOnce(ctx context.Context) bool {
 	h.mu.Lock()
 	if h.tokenCache == "" || h.tokenDirty {
 		h.mu.Unlock()
-		tok, err := h.m.tokens.GetOrCreate(context.Background(), h.id)
+		tokCtx, tokCancel := context.WithTimeout(ctx, tokenFetchTimeout)
+		tok, err := h.m.tokens.GetOrCreate(tokCtx, h.id)
+		tokCancel()
 		if err != nil {
 			h.m.logger.Error("ipc token 获取失败", "container", h.id, "err", err)
 			h.recordFailure("dial_refused")
@@ -413,14 +422,16 @@ func (h *Handle) attemptOnce(ctx context.Context) bool {
 			h.client = client
 			h.state = StateHealthy
 			h.consecFails = 0
+			h.capFails = 0
 			h.nextBackoff = h.m.params.backoffBase
+			hb := time.Now()
 			h.snap = Snapshot{
 				State:             StateHealthy,
 				Transport:         "tcp",
 				RuntimeInstanceID: hr.RuntimeInstanceID,
 				RuntimeVersion:    hr.RuntimeVersion,
 				PodUID:            hr.PodUID,
-				LastHeartbeatAt:   time.Now(),
+				LastHeartbeatAt:   &hb,
 			}
 			h.mu.Unlock()
 			if old != nil {
@@ -447,22 +458,29 @@ func (h *Handle) attemptOnce(ctx context.Context) bool {
 	return false
 }
 
+// recordFailure 推进失败统计（review #90 F3）：
+//   - 首次失败不翻倍——按当前值（base）等待，首个重试延迟才是 1s 起步语义；
+//   - 退避已处于 cap 时不再翻倍，单独累计 capFails，连续 5 次才挂
+//     unavailable 标签（仍持续重试，非终态）。
 func (h *Handle) recordFailure(errClass string) {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.consecFails++
-	if h.nextBackoff < h.m.params.backoffCap {
+	atCap := h.nextBackoff >= h.m.params.backoffCap
+	if h.consecFails > 1 && !atCap {
 		h.nextBackoff *= 2
 		if h.nextBackoff > h.m.params.backoffCap {
 			h.nextBackoff = h.m.params.backoffCap
 		}
 	}
-	// 退避已到 cap 且持续失败 → 挂 unavailable 标签（仍持续重试，非终态）
-	if h.nextBackoff >= h.m.params.backoffCap && h.consecFails >= unavailableAfterCapFails {
-		h.state = StateUnavailable
-		h.snap.State = StateUnavailable
+	if atCap {
+		h.capFails++
+		if h.capFails >= unavailableAfterCapFails {
+			h.state = StateUnavailable
+			h.snap.State = StateUnavailable
+		}
 	}
 	h.snap.LastErrorClass = errClass
-	h.mu.Unlock()
 }
 
 // backoffSleep 退避等待（可被 watch 触发的 retryNow 或 ctx 打断）。
@@ -511,7 +529,8 @@ func (h *Handle) serve(ctx context.Context) bool {
 			return true
 		}
 		h.mu.Lock()
-		h.snap.LastHeartbeatAt = time.Now()
+		hb := time.Now()
+		h.snap.LastHeartbeatAt = &hb
 		h.mu.Unlock()
 		select {
 		case <-ctx.Done():

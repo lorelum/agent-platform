@@ -44,14 +44,15 @@ func (r *ManagerRegistrar) Register(ctx context.Context, containerID string, ref
 }
 
 // Unregister 注销通道并清理 owned ipc Secret（与引用型共享 Secret 的保留语义
-// 区分，ADR 0005 决策 4）。Secret 清理失败不阻断 Release——孤儿由 ListManaged
-// 五类扫描兜底标注。
+// 区分，ADR 0005 决策 4）。Secret 清理失败显式上抛——Release 不标记
+// released，重复 DELETE 可重试清理（review #90 F1：吞错会让含凭据的 Secret
+// 永久遗留——released 容器被幂等早退跳过，孤儿扫描也只覆盖行已删的场景）。
 func (r *ManagerRegistrar) Unregister(ctx context.Context, containerID string) error {
 	if err := r.manager.Unregister(ctx, containerID); err != nil {
 		return err
 	}
 	if err := r.tokens.Delete(ctx, containerID); err != nil {
-		r.logger.Warn("ipc secret 清理失败（孤儿扫描兜底）", "container", containerID, "err", err)
+		return fmt.Errorf("清理 owned ipc secret: %w", err)
 	}
 	return nil
 }
