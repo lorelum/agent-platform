@@ -15,8 +15,9 @@
 #   services       get/list/create/update/delete      —— 同上（无 watch：代码未用）
 #   configmaps     get/list/create/update/delete      —— 同上
 #   pvcs           get/list/create/update/delete      —— 同上
-#   secrets        get/watch/create/delete            —— IPC token 读回/创建/
-#                 watch 轮换/Release 清理（无 update/list：代码未用）
+#   secrets        get/list/watch/create/update/delete —— IPC token 读回/创建/
+#                 watch 轮换/Release 清理；list+update 供 reconcile 孤儿扫描
+#                 与 Secret 孤儿标记（#101 live 实证缺口）
 #   pods           get/list/watch                     —— waitReady/日志定位
 #   pods/log       get                                —— logs reader（子资源）
 # ============================================================
@@ -44,7 +45,7 @@ rules:
   verbs: ["get", "list", "create", "update", "delete"]
 - apiGroups: [""]
   resources: ["secrets"]
-  verbs: ["get", "watch", "create", "delete"]
+  verbs: ["get", "list", "watch", "create", "update", "delete"]
 - apiGroups: [""]
   resources: ["pods", "pods/log"]
   verbs: ["get", "list", "watch"]
