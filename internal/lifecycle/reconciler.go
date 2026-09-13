@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -153,6 +154,11 @@ func (r *Reconciler) retryFailed(ctx context.Context, current storage.Container)
 	if !retryableFailureReason(current.FailureReason) || !retryEligible(current.UpdatedAt, time.Now().UTC()) {
 		return
 	}
+	// 轻路径（#88）：refs 完整只重注册；不完整（partial refs）回落重路径
+	if current.FailureReason == storage.FailureReasonRuntimeUnavailable && refsComplete(current.K8sRefsJSON) {
+		r.creator.RetryRegister(ctx, current)
+		return
+	}
 	writeCtx, cancel := context.WithTimeout(ctx, reconcileListTimeout)
 	retried, err := r.creator.store.RetryFailedContainer(writeCtx, current.ID)
 	cancel()
@@ -175,7 +181,8 @@ func (r *Reconciler) retryFailed(ctx context.Context, current storage.Container)
 func retryableFailureReason(reason string) bool {
 	switch reason {
 	case storage.FailureReasonImagePullBackoff, storage.FailureReasonQuotaExceeded,
-		storage.FailureReasonPVCConflict, storage.FailureReasonProvisionFailed:
+		storage.FailureReasonPVCConflict, storage.FailureReasonProvisionFailed,
+		storage.FailureReasonRuntimeUnavailable:
 		return true
 	default:
 		return false
@@ -271,4 +278,12 @@ func (r *Reconciler) auditRetry(id, reason string) {
 	}
 	r.auditedRetry[key] = struct{}{}
 	r.creator.audit("container.reconcile.retry", "container:"+id, map[string]any{"reason": reason})
+}
+
+func refsComplete(refsJSON string) bool {
+	if refsJSON == "" {
+		return false
+	}
+	var refs storage.K8sRefs
+	return json.Unmarshal([]byte(refsJSON), &refs) == nil && refs.Complete
 }

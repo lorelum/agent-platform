@@ -36,7 +36,7 @@ const (
 
 	provisionTimeout = 120 * time.Second
 	readyTimeout     = 300 * time.Second
-	registerTimeout  = 30 * time.Second
+	registerTimeout  = 60 * time.Second
 	writeTimeout     = 10 * time.Second
 )
 
@@ -307,6 +307,33 @@ func (c *Creator) provisionLockedWithContext(parent context.Context, container s
 	c.audit("container.create.running", "container:"+container.ID, map[string]any{"status": "running"})
 }
 
+// RetryRegister 注册恢复轻路径（#88）：refs 完整时只重试注册，不重跑
+// Provision/WaitReady。容器锁由调用方持有。活体证明：runtime 在 pod 内应答
+// 即蕴含 Service 存在、Pod 调度与进程健康——不额外调 Observe。
+func (c *Creator) RetryRegister(ctx context.Context, container storage.Container) {
+	regCtx, cancel := context.WithTimeout(ctx, registerTimeout)
+	err := c.runtime.Register(regCtx, container.ID, refsFromStoredOrID(container, c.namespace()))
+	cancel()
+	if err != nil {
+		c.logger.Debug("轻路径注册未成功（下轮重试）", "container", container.ID, "err", err)
+		return
+	}
+	recovered, err := c.store.ConditionalRecover(ctx, container.ID)
+	if err != nil {
+		c.logger.Error("conditional recover", "container", container.ID, "err", err)
+		return
+	}
+	if !recovered {
+		unregCtx, unregCancel := context.WithTimeout(context.Background(), registerTimeout)
+		_ = c.runtime.Unregister(unregCtx, container.ID)
+		unregCancel()
+		c.audit("container.register.abandoned", "container:"+container.ID, map[string]any{"reason": "state_superseded"})
+		return
+	}
+	c.clearFailureAudit(container.ID)
+	c.audit("container.register.recovered", "container:"+container.ID, map[string]any{"status": "running", "path": "light"})
+}
+
 func (c *Creator) workerSpec(container storage.Container) k8s.WorkerSpec {
 	resources, err := storage.ParseResourceSpec([]byte(container.ResourcesJSON))
 	if err != nil {
@@ -353,13 +380,11 @@ func (c *Creator) Release(ctx context.Context, id string) error {
 		return ErrOperatorUnavailable
 	}
 	refs := refsFromStoredOrID(container, c.namespace())
-	if container.Status == "running" {
-		unregCtx, cancel := context.WithTimeout(context.Background(), registerTimeout)
-		err = c.runtime.Unregister(unregCtx, id)
-		cancel()
-		if err != nil {
-			return err
-		}
+	unregCtx, cancel := context.WithTimeout(context.Background(), registerTimeout)
+	err = c.runtime.Unregister(unregCtx, id)
+	cancel()
+	if err != nil {
+		return err
 	}
 	deleteCtx, deleteCancel := context.WithTimeout(context.Background(), provisionTimeout)
 	err = c.operator.Delete(deleteCtx, refs)
@@ -472,13 +497,18 @@ var auditSequence atomic.Uint64
 func newAuditID() string { return fmt.Sprintf("%d-%d", time.Now().UnixNano(), auditSequence.Add(1)) }
 
 func storageRefsFromK8s(refs k8s.ObjectRefs, complete bool) storage.K8sRefs {
-	return storage.K8sRefs{Deployment: refs.Deployment, Service: refs.Service, ConfigMap: refs.ConfigMap, PVCs: append([]string(nil), refs.PVCs...), Complete: complete, Source: "provisioned"}
+	out := storage.K8sRefs{Deployment: refs.Deployment, Service: refs.Service, ConfigMap: refs.ConfigMap, PVCs: append([]string(nil), refs.PVCs...), Complete: complete, Source: "provisioned"}
+	if refs.Secret != "" {
+		out.SecretRefs = []string{refs.Secret}
+	}
+	return out
 }
 
 func refsFromStoredOrID(container storage.Container, namespace string) k8s.ObjectRefs {
 	refs := k8s.ObjectRefs{
 		Namespace: namespace, ContainerID: container.ID, Deployment: container.ID, Service: container.ID, ConfigMap: container.ID + "-config",
-		PVCs: []string{container.ID + "-workspace", container.ID + "-codex", container.ID + "-paseo"},
+		PVCs:   []string{container.ID + "-workspace", container.ID + "-codex", container.ID + "-paseo"},
+		Secret: k8s.IPCSecretName(container.ID),
 	}
 	var stored storage.K8sRefs
 	if container.K8sRefsJSON == "" || json.Unmarshal([]byte(container.K8sRefsJSON), &stored) != nil {
@@ -495,6 +525,9 @@ func refsFromStoredOrID(container storage.Container, namespace string) k8s.Objec
 	}
 	if len(stored.PVCs) == len(refs.PVCs) {
 		refs.PVCs = append([]string(nil), stored.PVCs...)
+	}
+	if len(stored.SecretRefs) > 0 && stored.SecretRefs[0] != "" {
+		refs.Secret = stored.SecretRefs[0]
 	}
 	return refs
 }

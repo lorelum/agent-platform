@@ -191,7 +191,7 @@ func TestSubmitIdempotentAndRunning(t *testing.T) {
 func TestSubmitUnavailableRuntimeMarksFailedAndReleaseRebuildsRefs(t *testing.T) {
 	store := openLifecycleStore(t)
 	op := &fakeOperator{}
-	creator := NewCreator(store, op, fakeWaiter{}, NewUnavailableRuntimeRegistrar(), lifecycleConfig(), nil)
+	creator := NewCreator(store, op, fakeWaiter{}, &releaseOnlyRegistrar{}, lifecycleConfig(), nil)
 	container, _, err := creator.Submit(context.Background(), CreateRequest{Name: "worker", Framework: "codex", RequestHash: "hash"})
 	if err != nil {
 		t.Fatal(err)
@@ -236,7 +236,7 @@ func TestReleasePartialRefsRebuildsMissingNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	op := &fakeOperator{}
-	creator := NewCreator(store, op, fakeWaiter{}, NewUnavailableRuntimeRegistrar(), lifecycleConfig(), nil)
+	creator := NewCreator(store, op, fakeWaiter{}, &releaseOnlyRegistrar{}, lifecycleConfig(), nil)
 	if err := creator.Release(ctx, "ctr-partial"); err != nil {
 		t.Fatal(err)
 	}
@@ -416,8 +416,8 @@ func TestRetryableFailureReasons(t *testing.T) {
 			t.Errorf("%s should be retryable", reason)
 		}
 	}
-	if retryableFailureReason(storage.FailureReasonRuntimeUnavailable) {
-		t.Error("runtime_unavailable should not be retried before M2-d")
+	if !retryableFailureReason(storage.FailureReasonRuntimeUnavailable) {
+		t.Error("runtime_unavailable should be retryable (light path, #88)")
 	}
 	if retryEligible(time.Now().UTC().Format("2006-01-02 15:04:05"), time.Now().UTC()) {
 		t.Error("fresh failure should not be immediately retryable")
@@ -486,4 +486,169 @@ func TestFailureAuditDeduplicatesSameReason(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("failure audit count=%d, want 1", count)
 	}
+}
+
+// releaseOnlyRegistrar 注册恒失败（模拟 runtime_unavailable 形成失败态）、
+// 注销可用（#88 起 Release 对任何状态先幂等 Unregister——真实 registrar 满足此契约）。
+type releaseOnlyRegistrar struct{}
+
+func (releaseOnlyRegistrar) Register(context.Context, string, k8s.ObjectRefs) error {
+	return ErrRuntimeUnavailable
+}
+func (releaseOnlyRegistrar) Unregister(context.Context, string) error { return nil }
+
+// —— #88 注册恢复轻路径 ——
+
+// completeRefs 构造完整 refs（refsComplete 判据：Complete=true）。
+func completeRefs() storage.K8sRefs {
+	return storage.K8sRefs{
+		Deployment: "ctr-x", Service: "ctr-x", ConfigMap: "ctr-x-config",
+		PVCs:       []string{"ctr-x-workspace", "ctr-x-codex", "ctr-x-paseo"},
+		SecretRefs: []string{"ctr-x-ipc"}, Complete: true, Source: "provisioned",
+	}
+}
+
+// ageStoreContainer 把 updated_at 拨回重试资格窗口之外（retryEligible）。
+func ageStoreContainer(t *testing.T, dbPath, id string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE containers SET updated_at = datetime('now', '-2 minutes') WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRetryRegisterLightPathRecovers failed(runtime_unavailable) + refs 完整 →
+// 只重注册（不 Provision/WaitReady），CAS 迁移 running。
+func TestRetryRegisterLightPathRecovers(t *testing.T) {
+	store := openLifecycleStore(t)
+	ctx := context.Background()
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-lp", Name: "lp", Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonRuntimeUnavailable}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetK8sRefs(ctx, "ctr-lp", completeRefs()); err != nil {
+		t.Fatal(err)
+	}
+	op := &fakeOperator{}
+	reg := &fakeRegistrar{}
+	creator := NewCreator(store, op, fakeWaiter{}, reg, lifecycleConfig(), nil)
+
+	container, err := store.GetContainer(ctx, "ctr-lp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	creator.RetryRegister(ctx, container)
+
+	got, err := store.GetContainer(ctx, "ctr-lp")
+	if err != nil || got.Status != "running" || got.FailureReason != "" {
+		t.Fatalf("轻路径恢复后 container=%+v err=%v", got, err)
+	}
+	provision, _, _ := op.calls()
+	registerCalls, unregisterCalls := reg.counts()
+	if provision != 0 || registerCalls != 1 || unregisterCalls != 0 {
+		t.Fatalf("轻路径调用形态错误: provision=%d register=%d unregister=%d", provision, registerCalls, unregisterCalls)
+	}
+}
+
+// TestRetryRegisterAbandonsWhenSuperseded released 抢先（CAS 0 行）→ 不迁移
+// 状态 + 注销通道（迟到注册不得覆盖人工动作）。
+func TestRetryRegisterAbandonsWhenSuperseded(t *testing.T) {
+	store := openLifecycleStore(t)
+	ctx := context.Background()
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-ab", Name: "ab", Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonRuntimeUnavailable}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetK8sRefs(ctx, "ctr-ab", completeRefs()); err != nil {
+		t.Fatal(err)
+	}
+	// 注册成功返回前，状态被抢先迁移（模拟 Release 并发）
+	if err := store.SetContainerStatus(ctx, "ctr-ab", "released"); err != nil {
+		t.Fatal(err)
+	}
+	reg := &fakeRegistrar{}
+	creator := NewCreator(store, &fakeOperator{}, fakeWaiter{}, reg, lifecycleConfig(), nil)
+
+	container, err := store.GetContainer(ctx, "ctr-ab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	creator.RetryRegister(ctx, container)
+
+	got, err := store.GetContainer(ctx, "ctr-ab")
+	if err != nil || got.Status != "released" {
+		t.Fatalf("released 被迟到注册覆盖: %+v err=%v", got, err)
+	}
+	registerCalls, unregisterCalls := reg.counts()
+	if registerCalls != 1 || unregisterCalls != 1 {
+		t.Fatalf("abandoned 应注销通道: register=%d unregister=%d", registerCalls, unregisterCalls)
+	}
+}
+
+// TestReconcileLightPathDispatch reconciler 分派：runtime_unavailable + refs
+// 完整 → 轻路径（不 Provision）；refs 不完整 → 回落重路径（Provision 补齐）。
+func TestReconcileLightPathDispatch(t *testing.T) {
+	ctx := context.Background()
+	// seed 建 store + failed(runtime_unavailable) 容器（拨老 updated_at），返回
+	// store 与 dbPath。
+	seed := func(t *testing.T, id string, refs *storage.K8sRefs) (*storage.Store, string) {
+		t.Helper()
+		dbPath := filepath.Join(t.TempDir(), "store.db")
+		store, err := storage.Open(ctx, dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		if err := store.CreateContainer(ctx, &storage.Container{ID: id, Name: id, Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonRuntimeUnavailable}); err != nil {
+			t.Fatal(err)
+		}
+		if refs != nil {
+			if err := store.SetK8sRefs(ctx, id, *refs); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ageStoreContainer(t, dbPath, id)
+		return store, dbPath
+	}
+
+	t.Run("complete refs 走轻路径", func(t *testing.T) {
+		refs := completeRefs()
+		store, _ := seed(t, "ctr-full", &refs)
+		op := &fakeOperator{}
+		reg := &fakeRegistrar{}
+		creator := NewCreator(store, op, fakeWaiter{}, reg, lifecycleConfig(), nil)
+		if err := NewReconciler(creator, nil).ReconcileOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		provision, _, _ := op.calls()
+		registerCalls, _ := reg.counts()
+		if provision != 0 || registerCalls != 1 {
+			t.Fatalf("轻路径分派错误: provision=%d register=%d", provision, registerCalls)
+		}
+		got, _ := store.GetContainer(ctx, "ctr-full")
+		if got.Status != "running" {
+			t.Fatalf("轻路径未恢复 running: %+v", got)
+		}
+	})
+	t.Run("partial refs 回落重路径", func(t *testing.T) {
+		partial := completeRefs()
+		partial.Complete = false
+		store, _ := seed(t, "ctr-partial", &partial)
+		op := &fakeOperator{}
+		reg := &fakeRegistrar{}
+		creator := NewCreator(store, op, fakeWaiter{}, reg, lifecycleConfig(), nil)
+		if err := NewReconciler(creator, nil).ReconcileOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		provision, _, _ := op.calls()
+		if provision != 1 {
+			t.Fatalf("partial refs 应回落重路径（Provision 补齐）: provision=%d", provision)
+		}
+		got, _ := store.GetContainer(ctx, "ctr-partial")
+		if got.Status != "running" {
+			t.Fatalf("重路径未恢复 running: %+v", got)
+		}
+	})
 }
