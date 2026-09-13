@@ -148,3 +148,79 @@ func TestLoadTransportRules(t *testing.T) {
 		t.Fatalf("tcp + Kubernetes 配置应通过: %v", err)
 	}
 }
+
+// —— #91：X509 认证形态与拨号模板 ——
+
+// setX509Env X509 认证三件套（无 Bearer token）。
+func setX509Env(t *testing.T) {
+	t.Helper()
+	t.Setenv("CONTROL_PLANE_K8S_API_URL", "https://127.0.0.1:6443")
+	t.Setenv("CONTROL_PLANE_K8S_TOKEN", "")
+	dir := t.TempDir()
+	ca, cert, key := dir+"/ca.pem", dir+"/client.crt", dir+"/client.key"
+	for path, content := range map[string]string{ca: "ca", cert: "cert", key: "key"} {
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", ca)
+	t.Setenv("CONTROL_PLANE_K8S_CLIENT_CERT_FILE", cert)
+	t.Setenv("CONTROL_PLANE_K8S_CLIENT_KEY_FILE", key)
+	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_DIGEST", "sha256:"+strings.Repeat("a", 64))
+}
+
+func TestLoadX509Auth(t *testing.T) {
+	setX509Env(t)
+	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("X509 认证应可加载: %v", err)
+	}
+	if !cfg.K8sConfigured || cfg.K8sToken != "" || cfg.K8sClientCertFile == "" {
+		t.Fatalf("K8sConfigured=%v token=%q cert=%q", cfg.K8sConfigured, cfg.K8sToken, cfg.K8sClientCertFile)
+	}
+}
+
+func TestLoadX509HalfConfigFails(t *testing.T) {
+	setX509Env(t)
+	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+	t.Setenv("CONTROL_PLANE_K8S_CLIENT_KEY_FILE", "") // 有 cert 无 key
+	if _, err := Load(); err == nil {
+		t.Fatal("cert/key 半配置应 fail-closed")
+	}
+}
+
+func TestLoadX509WithBearerFails(t *testing.T) {
+	setX509Env(t)
+	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+	t.Setenv("CONTROL_PLANE_K8S_TOKEN", "also-a-token") // 与 X509 并列
+	if _, err := Load(); err == nil {
+		t.Fatal("Bearer 与 X509 并列应 fail-closed")
+	}
+}
+
+func TestLoadK8sIncompleteFails(t *testing.T) {
+	setX509Env(t)
+	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", "") // URL+认证在、CA 缺
+	if _, err := Load(); err == nil {
+		t.Fatal("配置不完整（缺 CA）应 fail-closed")
+	}
+}
+
+func TestLoadRuntimeDialTemplate(t *testing.T) {
+	setX509Env(t)
+	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+	t.Setenv("CONTROL_PLANE_RUNTIME_DIAL_TEMPLATE", "{{service}}.{{namespace}}.svc.cluster.local:{{port}}")
+	if cfg, err := Load(); err != nil || cfg.RuntimeDialTemplate == "" {
+		t.Fatalf("合法模板应加载: cfg=%+v err=%v", cfg, err)
+	}
+	t.Setenv("CONTROL_PLANE_RUNTIME_DIAL_TEMPLATE", "10.0.0.1:4600") // 字面地址合法
+	if _, err := Load(); err != nil {
+		t.Fatalf("字面地址模板应合法: %v", err)
+	}
+	t.Setenv("CONTROL_PLANE_RUNTIME_DIAL_TEMPLATE", "no-port-here") // 无端口无占位符
+	if _, err := Load(); err == nil {
+		t.Fatal("无端口模板应 fail-closed")
+	}
+}

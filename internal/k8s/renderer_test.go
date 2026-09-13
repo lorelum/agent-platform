@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
 )
@@ -204,6 +205,10 @@ func TestRenderBaselineContract(t *testing.T) {
 	wantImage := "ghcr.io/lorelum/agent-platform/codex-worker@sha256:" + strings.Repeat("a1", 32)
 	if c.Image != wantImage {
 		t.Errorf("image = %q，应为 %q", c.Image, wantImage)
+	}
+	// Recreate（#91）：单副本 + 3 块 RWO PVC，RollingUpdate 双 Pod 抢占死锁。
+	if bundle.Deployment.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
+		t.Errorf("strategy = %q，应为 Recreate", bundle.Deployment.Spec.Strategy.Type)
 	}
 	if c.SecurityContext == nil ||
 		c.SecurityContext.SeccompProfile.Type != "Unconfined" ||

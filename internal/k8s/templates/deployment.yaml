@@ -9,6 +9,10 @@ metadata:
   name: {{ .ID }}
 spec:
   replicas: 1
+  # 单副本 + 3 块 RWO PVC：RollingUpdate 新 Pod 先起抢 RWO（Pending 死锁），
+  # 且双 codex 进程写同一 PVC 是 ADR 0002 明确的状态分裂风险——Recreate 唯一解。
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       worker: {{ .ID }}
