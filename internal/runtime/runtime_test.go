@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -151,5 +152,28 @@ func TestAutorestart(t *testing.T) {
 		t.Error("pid 未变——进程没真重启？")
 	} else {
 		t.Logf("新 pid=%d（旧=%d），确认重启", newPid, pid)
+	}
+}
+
+// TestOversizedFrameRestarts 超限帧（Go → TS）使 TS 退出（fail-closed），
+// supervisor 退避重启后通道恢复（review F3 的 stdio 路径）。
+func TestOversizedFrameRestarts(t *testing.T) {
+	rt := startTestRuntime(t)
+	big := strings.Repeat("x", 1100*1024) // >1MB 帧
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := rt.Call(ctx, "ping", map[string]any{"pad": big}); err == nil {
+		t.Fatal("超限帧调用应失败")
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if err := rt.Ping(ctx); err == nil {
+			t.Log("超限重启后 ping 恢复 ✓")
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("超限帧后通道未恢复（supervisor 未重启）")
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }

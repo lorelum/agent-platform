@@ -144,6 +144,16 @@ func (r *Runtime) spawnOnce(ctx context.Context, nodePath, entry, cwd string) (b
 	go func() {
 		err := r.engine.readLoop(stdout)
 		r.engine.detach(gen, err)
+		if err != nil {
+			// 协议错误（帧超限 / IO 错）下子进程可能仍存活：终止它，让 supervisor
+			// 观察到退出并走退避重启，而不是留下「不再读帧」的僵死通道（review F3）
+			r.mu.Lock()
+			cmd := r.cmd
+			r.mu.Unlock()
+			if cmd != nil && cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+		}
 	}()
 
 	// 进程退出 → 通知 supervisor

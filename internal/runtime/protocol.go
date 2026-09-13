@@ -110,10 +110,17 @@ func (e *frameEngine) On(method string, h EventHandler) {
 	e.handlers[method] = h
 }
 
-// attach 挂载新连接写端，返回代数（供 detach 校验）。
+// attach 挂载新连接写端，返回代数（供 detach 校验）。新连接无法应答旧请求：
+// 先把全部在途请求以 ErrConnectionLost 失败再切换——因此迟到的旧代 detach
+// 无需补清理（代数守卫只保护 writer，不吞掉旧 pending 的失败，review F4）。
 func (e *frameEngine) attach(w io.Writer) int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	for id, ch := range e.pending {
+		ch <- rpcResponse{err: fmt.Errorf("%w: 连接被新连接取代", ErrConnectionLost)}
+		close(ch)
+		delete(e.pending, id)
+	}
 	e.gen++
 	e.writer = w
 	return e.gen

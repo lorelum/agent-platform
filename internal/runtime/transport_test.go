@@ -17,13 +17,16 @@ import (
 )
 
 // fakeTS 模拟 TS 会话面：每行帧交 handler；handler 返回 false = 关闭该连接。
-func startFakeTS(t *testing.T, handler func(conn net.Conn, line []byte) bool) string {
+// startFakeTS 返回地址与 peerEOF：任一连接读循环结束（对端 EOF/错误）即发信号，
+// 供「物理断开」断言（review F3）。
+func startFakeTS(t *testing.T, handler func(conn net.Conn, line []byte) bool) (string, <-chan struct{}) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
+	peerEOF := make(chan struct{}, 8)
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -34,14 +37,18 @@ func startFakeTS(t *testing.T, handler func(conn net.Conn, line []byte) bool) st
 				sc := bufio.NewScanner(conn)
 				for sc.Scan() {
 					if !handler(conn, sc.Bytes()) {
-						_ = conn.Close()
-						return
+						break
 					}
 				}
+				select {
+				case peerEOF <- struct{}{}:
+				default:
+				}
+				_ = conn.Close()
 			}(conn)
 		}
 	}()
-	return ln.Addr().String()
+	return ln.Addr().String(), peerEOF
 }
 
 type fakeReq struct {
@@ -76,7 +83,7 @@ func (errWriter) Write([]byte) (int, error) { return 0, errors.New("write boom")
 
 func TestTCPHelloSuccess(t *testing.T) {
 	events := make(chan Event, 4)
-	addr := startFakeTS(t, func(conn net.Conn, line []byte) bool {
+	addr, _ := startFakeTS(t, func(conn net.Conn, line []byte) bool {
 		req := parseFakeReq(line)
 		switch req.Method {
 		case "hello":
@@ -120,7 +127,7 @@ func TestTCPHelloSuccess(t *testing.T) {
 }
 
 func TestTCPHelloAuthRejected(t *testing.T) {
-	addr := startFakeTS(t, func(conn net.Conn, line []byte) bool {
+	addr, _ := startFakeTS(t, func(conn net.Conn, line []byte) bool {
 		req := parseFakeReq(line)
 		if req.Method == "hello" {
 			respondFakeErr(conn, *req.ID, RPCErrAuthRejected, "auth failed")
@@ -149,7 +156,7 @@ func TestTCPHelloAuthRejected(t *testing.T) {
 
 func TestTCPHelloVersionMismatch(t *testing.T) {
 	t.Run("error_code", func(t *testing.T) {
-		addr := startFakeTS(t, func(conn net.Conn, line []byte) bool {
+		addr, _ := startFakeTS(t, func(conn net.Conn, line []byte) bool {
 			req := parseFakeReq(line)
 			if req.Method == "hello" {
 				respondFakeErr(conn, *req.ID, RPCErrVersionMismatch, "protocolVersion mismatch")
@@ -169,7 +176,7 @@ func TestTCPHelloVersionMismatch(t *testing.T) {
 		}
 	})
 	t.Run("strict_result_check", func(t *testing.T) {
-		addr := startFakeTS(t, func(conn net.Conn, line []byte) bool {
+		addr, _ := startFakeTS(t, func(conn net.Conn, line []byte) bool {
 			req := parseFakeReq(line)
 			if req.Method == "hello" {
 				respondFake(conn, *req.ID, map[string]any{"ok": true, "protocolVersion": 2})
@@ -189,7 +196,7 @@ func TestTCPHelloVersionMismatch(t *testing.T) {
 }
 
 func TestTCPHelloDeadline(t *testing.T) {
-	addr := startFakeTS(t, func(conn net.Conn, line []byte) bool {
+	addr, _ := startFakeTS(t, func(conn net.Conn, line []byte) bool {
 		time.Sleep(2 * time.Second) // 永不响应
 		return true
 	})
@@ -210,7 +217,7 @@ func TestTCPHelloDeadline(t *testing.T) {
 }
 
 func TestTCPNonHelloFirstFrameRejected(t *testing.T) {
-	addr := startFakeTS(t, func(conn net.Conn, line []byte) bool {
+	addr, _ := startFakeTS(t, func(conn net.Conn, line []byte) bool {
 		req := parseFakeReq(line)
 		if req.Method != "hello" {
 			return false // TS 侧纪律：未认证非 hello 即断
@@ -234,7 +241,7 @@ func TestTCPNonHelloFirstFrameRejected(t *testing.T) {
 }
 
 func TestTCPConnectionLostFailsInFlight(t *testing.T) {
-	addr := startFakeTS(t, func(conn net.Conn, line []byte) bool {
+	addr, _ := startFakeTS(t, func(conn net.Conn, line []byte) bool {
 		req := parseFakeReq(line)
 		if req.Method == "ping" {
 			_ = conn.Close() // 收到请求即断（不响应）
@@ -261,7 +268,7 @@ func TestTCPConnectionLostFailsInFlight(t *testing.T) {
 
 func TestTCPFrameTooLarge(t *testing.T) {
 	var pushOnce sync.Once
-	addr := startFakeTS(t, func(conn net.Conn, line []byte) bool {
+	addr, peerEOF := startFakeTS(t, func(conn net.Conn, line []byte) bool {
 		req := parseFakeReq(line)
 		if req.Method == "hello" {
 			respondFake(conn, *req.ID, map[string]any{"ok": true, "protocolVersion": ProtocolVersion})
@@ -287,6 +294,12 @@ func TestTCPFrameTooLarge(t *testing.T) {
 	case <-c.Done():
 	case <-time.After(3 * time.Second):
 		t.Fatal("帧超限应导致连接断开")
+	}
+	// 物理断开（review F3）：对端确实观察到读侧结束，不留半开连接
+	select {
+	case <-peerEOF:
+	case <-time.After(2 * time.Second):
+		t.Fatal("客户端未物理关闭连接（对端未观察到断开）")
 	}
 	if _, err := c.Call(ctx, "ping", map[string]any{}); !errors.Is(err, ErrNotConnected) {
 		t.Errorf("断开后 Call 应为 ErrNotConnected，得到 %v", err)
@@ -382,6 +395,29 @@ func TestDetachGenerationGuard(t *testing.T) {
 	e.detach(g2, io.EOF)
 	if _, err := e.Call(ctx, "ping", nil); !errors.Is(err, ErrNotConnected) {
 		t.Errorf("当前代 detach 后 Call 应为 ErrNotConnected，得到 %v", err)
+	}
+
+	// F4：旧代在途请求在 attach 新连接时立即失败（迟到 detach 无需补清理）
+	e3 := newFrameEngine(testLogger())
+	drainR, drainW := io.Pipe()
+	go func() { _, _ = io.Copy(io.Discard, drainR) }()
+	e3.attach(drainW)
+	silentR, _ := io.Pipe()
+	go func() { _ = e3.readLoop(silentR) }()
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := e3.Call(context.Background(), "ping", nil) // 无人响应 → 在途
+		errCh <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	e3.attach(io.Discard) // 新连接接管 → 旧在途立即失败
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, ErrConnectionLost) {
+			t.Errorf("attach 应失败旧代在途请求（ErrConnectionLost），得到 %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("attach 新连接未失败旧代在途请求")
 	}
 }
 
