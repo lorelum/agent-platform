@@ -100,3 +100,22 @@ test('断线：在途请求显式失败、connected=false', async () => {
   await assert.rejects(() => slow);
   assert.equal(client.connected, false);
 });
+
+test('断线后自动重连：后续 call 成功（正向闭环）', async () => {
+  const t = test;
+  const { client, wss } = await startClient(t, 'ws-secret');
+  await client.call('warmup', {});
+  for (const c of wss.clients) c.terminate(); // 服务端断开（app-server 重启模拟）
+  // 先观察到断开（close 事件传播），再等 onClose 退避（base 1s）后的自动重连
+  let deadline = Date.now() + 2_000;
+  while (Date.now() < deadline && client.connected) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(client.connected, false);
+  deadline = Date.now() + 5_000;
+  while (Date.now() < deadline && !client.connected) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(client.connected, true);
+  assert.deepEqual(await client.call('again', {}), {});
+});

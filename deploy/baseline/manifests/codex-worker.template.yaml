@@ -14,13 +14,13 @@ kind: Deployment
 metadata:
   name: __NAME__
   labels:
+    app.kubernetes.io/managed-by: agent-platform
+    agentplatform.io/container-id: __NAME__
+    agentplatform.io/framework: codex
     app: codex-worker
     worker: __NAME__
 spec:
   replicas: 1
-  # 单副本 + 3 块 RWO PVC：RollingUpdate 双 Pod 抢占死锁/双写，Recreate 唯一解（#91/#92）
-  strategy:
-    type: Recreate
   selector:
     matchLabels:
       app: codex-worker
@@ -28,12 +28,15 @@ spec:
   template:
     metadata:
       labels:
+      app.kubernetes.io/managed-by: agent-platform
+      agentplatform.io/container-id: __NAME__
+      agentplatform.io/framework: codex
         app: codex-worker
         worker: __NAME__
     spec:
       containers:
       - name: codex
-        image: ghcr.io/lorelum/agent-platform/codex-worker:baseline-v1.8
+        image: ghcr.io/lorelum/agent-platform/codex-worker:baseline-v1.7
         # 定版 tag 化（B 全绿后）：不可变 tag + IfNotPresent；后续镜像变更走新 tag，不再依赖 :main 可变形态
         imagePullPolicy: IfNotPresent
         # bwrap（codex 沙箱）需要 userns/mount 系统调用，容器默认 seccomp+AppArmor
@@ -67,10 +70,6 @@ spec:
           fi
           exec supervisord -n -c /etc/supervisor/supervisord.conf
         env:
-        # agent-runtime TCP IPC token 文件（ADR 0005 / M2-d）：owned Secret
-        # __NAME__-ipc 目录投影（非 subPath——轮换热更新，TS 每次握手重读）
-        - name: IPC_TOKEN_FILE
-          value: /etc/ipc/token
         - name: CODEX_WS_TOKEN
           valueFrom:
             secretKeyRef:
@@ -86,7 +85,6 @@ spec:
         ports:
         - containerPort: 4500   # codex app-server（ws）
         - containerPort: 6767   # paseo daemon（隧道反代目标，#32）
-        - containerPort: 4600   # agent-runtime IPC（控制面 TCP 接入，ADR 0005/#92）
         # 探针用 /healthz 而非 tcpSocket：B1 实测 tcpSocket 对"进程 FATAL 但
         # 孤儿持有监听 FD"全盲（内核在 backlog 代答握手，READY 仍 1/1）；
         # /healthz 要求 app-server 真实响应才能通过（启动横幅确认有此端点）。
@@ -112,9 +110,6 @@ spec:
         - name: codex-config
           mountPath: /etc/codex-config
           readOnly: true
-        - name: ipc-token
-          mountPath: /etc/ipc
-          readOnly: true
         resources:
           requests:
             cpu: 250m
@@ -132,18 +127,18 @@ spec:
       - name: paseo-home
         persistentVolumeClaim:
           claimName: __NAME__-paseo
-      - name: ipc-token
-        secret:
-          secretName: __NAME__-ipc
-      - name: codex-config
+      - name: __NAME__-config
         configMap:
-          name: codex-config
+          name: __NAME__-config
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: __NAME__
   labels:
+    app.kubernetes.io/managed-by: agent-platform
+    agentplatform.io/container-id: __NAME__
+    agentplatform.io/framework: codex
     app: codex-worker
 spec:
   selector:
@@ -153,9 +148,6 @@ spec:
   # 4500: codex app-server ws（平台/电脑直连）；6767: paseo daemon（手机，隧道反代）
   # 均为 ClusterIP，公网入口只走 Tunnel（AP-06）
   # 多端口 Service 必须命名端口（k8s 校验 spec.ports[].name Required）
-  - name: ipc
-    port: 4600
-    targetPort: 4600
   - name: ws
     port: 4500
     targetPort: 4500
@@ -168,6 +160,11 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: __NAME__-workspace
+    labels:
+      app.kubernetes.io/managed-by: agent-platform
+      agentplatform.io/container-id: __NAME__
+      agentplatform.io/framework: codex
+      worker: __NAME__
 spec:
   accessModes: ["ReadWriteOnce"]
   resources:
@@ -178,6 +175,11 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: __NAME__-codex
+    labels:
+      app.kubernetes.io/managed-by: agent-platform
+      agentplatform.io/container-id: __NAME__
+      agentplatform.io/framework: codex
+      worker: __NAME__
 spec:
   accessModes: ["ReadWriteOnce"]
   resources:
@@ -188,6 +190,11 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: __NAME__-paseo
+    labels:
+      app.kubernetes.io/managed-by: agent-platform
+      agentplatform.io/container-id: __NAME__
+      agentplatform.io/framework: codex
+      worker: __NAME__
 spec:
   accessModes: ["ReadWriteOnce"]
   resources:

@@ -162,7 +162,7 @@ for w in $(kubectl get deploy -l app=codex-worker -o name 2>/dev/null | cut -d/ 
   done
   # IPC token 值不得出现在 env/日志（键名 IPC_TOKEN_FILE 是路径，合法）
   ipc_val=$(kubectl get secret "$w-ipc" -o jsonpath='{.data.token}' 2>/dev/null | base64 -d || true)
-  if [ -n "$ipc_val" ] && { echo "$env_dump" | grep -q "$ipc_val" || kubectl logs "deploy/$w" --tail=500 2>/dev/null | grep -q "$ipc_val"; }; then
+  if [ -n "$ipc_val" ] && { echo "$env_dump" | grep -qF -- "$ipc_val" || kubectl logs "deploy/$w" --tail=500 2>/dev/null | grep -qF -- "$ipc_val"; }; then
     echo "✗ $w 泄漏 IPC token 明文（红线）"; FAILED=1
   fi
   echo "  ✓ $w 密钥面检查完成"
