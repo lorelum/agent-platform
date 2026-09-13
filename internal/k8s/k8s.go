@@ -92,6 +92,11 @@ type ObjectRefs struct {
 	Service     string
 	ConfigMap   string
 	PVCs        []string
+	// Secret owned IPC Secret（<containerID>-ipc，ADR 0005 决策 4）。
+	// 名字确定：Provision 创建（先于 Deployment 卷引用），Adopt 不校验其存在
+	//（dial 路径 GetOrCreate 自愈）；WorkerOperator.Delete 不删它——Release
+	// 由 registrar.Unregister 清理（refs 记录供孤儿扫描覆盖五类对象）。
+	Secret string
 }
 
 // ReconcileResult 是一次对拍的结果，Changed 表示本次实际更新了对象。
@@ -115,17 +120,19 @@ type Observation struct {
 }
 
 // WorkerOperator 面向业务动作的窄接口（issue #81 操作语义）：
-//   - Provision：按 ConfigMap → PVC×3 → Service → Deployment 顺序创建（Deployment
-//     最后，避免 Pod 在依赖缺失时启动）；对已存在且归属一致的对象只校验不
-//     patch（spec drift 修复归 M2-b3）；中途失败不跨对象回滚，靠幂等重试收敛。
+//   - Provision：按 ConfigMap → PVC×3 → Service → owned IPC Secret → Deployment
+//     顺序创建（Deployment 最后，避免 Pod 在依赖缺失时启动——卷引用的 ipc
+//     Secret 同理先建）；对已存在且归属一致的对象只校验不 patch（spec drift
+//     修复归 M2-b3）；中途失败不跨对象回滚，靠幂等重试收敛。
 //   - Adopt：显式接管已存在且归属匹配的完整对象集合；不匹配返回 ErrConflict，
 //     不完整返回 ErrIncomplete，不静默覆盖。
 //   - Scale：仅 0 ↔ 1（0 保留全部对象与 PVC，只停 Pod）。
 //   - Restart：更新 AnnotationRestartedAt 触发滚动重建，不手工删 Pod。
-//   - Delete：删 Deployment/Service/ConfigMap，保留三块 PVC、Secret、数据库记录。
+//   - Delete：删 Deployment/Service/ConfigMap，保留三块 PVC、Secret（含 owned
+//     ipc Secret——由 registrar.Unregister 清理）、数据库记录。
 //   - Observe：watch 事件转 Observation；context 取消正常退出，watch 断开显式返回。
 //   - Reconcile：只修复允许变更的字段，不修改不可变字段、不删除对象。
-//   - ListManaged/MarkOrphan：列出并幂等标记平台对象，绝不自动删除。
+//   - ListManaged/MarkOrphan：列出并幂等标记平台对象（五类），绝不自动删除。
 type WorkerOperator interface {
 	Provision(ctx context.Context, spec WorkerSpec) (ObjectRefs, error)
 	Adopt(ctx context.Context, spec WorkerSpec) (ObjectRefs, error)

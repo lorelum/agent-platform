@@ -52,6 +52,10 @@ spec:
           fi
           exec supervisord -n -c /etc/supervisor/supervisord.conf
         env:
+        # agent-runtime TCP IPC 的 token 文件（ADR 0005）：owned Secret <id>-ipc
+        # 目录投影（非 subPath——轮换时 kubelet 热更新，TS 侧每次握手重读）
+        - name: IPC_TOKEN_FILE
+          value: /etc/ipc/token
         {{- range .SecretRefs }}
         - name: {{ .EnvVar }}
           valueFrom:
@@ -88,6 +92,9 @@ spec:
         - name: codex-config
           mountPath: /etc/codex-config
           readOnly: true
+        - name: ipc-token
+          mountPath: /etc/ipc
+          readOnly: true
         resources:
           requests:
             cpu: {{ .CPURequest }}
@@ -108,3 +115,6 @@ spec:
       - name: codex-config
         configMap:
           name: {{ .ID }}-config
+      - name: ipc-token
+        secret:
+          secretName: {{ .ID }}-ipc

@@ -61,9 +61,9 @@ func newClient(cs kubernetes.Interface, namespace string) (*Client, error) {
 	return &Client{clientset: cs, namespace: namespace}, nil
 }
 
-// Provision 按 ConfigMap → PVC×3 → Service → Deployment 顺序幂等创建。
-// 已存在且归属一致 → 校验即成功（不 patch spec，drift 修复归 M2-b3）；
-// 归属不一致 → ErrConflict；中途失败不回滚，重试从缺对象继续。
+// Provision 按 ConfigMap → PVC×3 → Service → owned IPC Secret → Deployment
+// 顺序幂等创建。已存在且归属一致 → 校验即成功（不 patch spec，drift 修复归
+// M2-b3）；归属不一致 → ErrConflict；中途失败不回滚，重试从缺对象继续。
 func (c *Client) Provision(ctx context.Context, spec WorkerSpec) (ObjectRefs, error) {
 	if spec.Namespace != c.namespace {
 		return ObjectRefs{}, fmt.Errorf("%w: spec namespace %q 与 client 绑定的 %q 不符",
@@ -110,6 +110,11 @@ func (c *Client) Provision(ctx context.Context, spec WorkerSpec) (ObjectRefs, er
 		},
 	); err != nil {
 		return refs, fmt.Errorf("provision service: %w", err)
+	}
+	// owned IPC Secret 先建（ADR 0005 决策 4）：Deployment 卷以目录投影引用它，
+	// 缺失则 Pod 永不启动。幂等重入语义见 GetOrCreateIPCToken（读回复用不覆盖）。
+	if _, err := c.GetOrCreateIPCToken(ctx, spec.ContainerID); err != nil {
+		return refs, fmt.Errorf("provision ipc secret: %w", err)
 	}
 	if err := c.ensureObject(ctx, "deployment", bundle.Deployment.Name, bundle.Deployment.Labels,
 		func(ctx context.Context) (metav1.Object, error) {

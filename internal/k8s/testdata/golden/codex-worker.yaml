@@ -50,6 +50,8 @@ spec:
         - /bin/sh
         - -c
         env:
+        - name: IPC_TOKEN_FILE
+          value: /etc/ipc/token
         - name: CODEX_WS_TOKEN
           valueFrom:
             secretKeyRef:
@@ -101,6 +103,9 @@ spec:
         - mountPath: /etc/codex-config
           name: codex-config
           readOnly: true
+        - mountPath: /etc/ipc
+          name: ipc-token
+          readOnly: true
       volumes:
       - name: workspace
         persistentVolumeClaim:
@@ -114,6 +119,9 @@ spec:
       - configMap:
           name: ctr-golden-config
         name: codex-config
+      - name: ipc-token
+        secret:
+          secretName: ctr-golden-ipc
 status: {}
 ---
 apiVersion: v1
