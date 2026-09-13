@@ -73,23 +73,32 @@ func main() {
 	}
 	creator := lifecycle.NewCreator(store, operator, waiter, lifecycle.NewUnavailableRuntimeRegistrar(), cfg, logger)
 
-	// 4. TS runtime（会话面子进程）——spawn + 等 ready
-	rt := runtime.New(logger)
-	if err := rt.Start(ctx, cfg.NodePath, cfg.AgentRuntimeEntry, cfg.AgentRuntimeCwd); err != nil {
-		logger.Error("agent-runtime 启动失败", "err", err)
-		os.Exit(1)
-	}
-	readyCtx, cancelReady := context.WithTimeout(ctx, 10*time.Second)
-	if err := rt.WaitReady(readyCtx); err != nil {
-		logger.Error("agent-runtime 未就绪", "err", err)
+	// 4. TS runtime（会话面）——按传输形态装配（ADR 0005 / #87）：
+	// stdio = 本地 spawn + 等 ready（开发态）；tcp = 不 spawn、不 WaitReady
+	//（部署态：连接管理器随后续 issue 接入前，会话通道经显式失败占位，
+	// healthz/readyz 不依赖 runtime）。
+	var sessMgr *session.Manager
+	if cfg.RuntimeTransport == "tcp" {
+		logger.Info("runtime transport=tcp：不 spawn 本地 TS runtime（连接管理器随后续 issue 接入，会话通道显式失败）")
+		sessMgr = session.NewManager(runtime.UnavailableClient{}, store, logger)
+	} else {
+		rt := runtime.New(logger)
+		if err := rt.Start(ctx, cfg.NodePath, cfg.AgentRuntimeEntry, cfg.AgentRuntimeCwd); err != nil {
+			logger.Error("agent-runtime 启动失败", "err", err)
+			os.Exit(1)
+		}
+		readyCtx, cancelReady := context.WithTimeout(ctx, 10*time.Second)
+		if err := rt.WaitReady(readyCtx); err != nil {
+			logger.Error("agent-runtime 未就绪", "err", err)
+			cancelReady()
+			os.Exit(1)
+		}
 		cancelReady()
-		os.Exit(1)
+		logger.Info("agent-runtime 就绪")
+		sessMgr = session.NewManager(rt, store, logger)
 	}
-	cancelReady()
-	logger.Info("agent-runtime 就绪")
 
 	// 5. session manager（编排会话，订阅 TS 事件）
-	sessMgr := session.NewManager(rt, store, logger)
 	sessMgr.Subscribe()
 
 	// 6. http server（探针 + 认证 + API）
