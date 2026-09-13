@@ -1,7 +1,8 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "AgentPlatform IPC 契约（Go 编排面 ↔ TS 会话面）",
-  "description": "NDJSON stdio JSON-RPC 协议。每行一个 JSON：有 id = 请求（响应配对 id）；无 id 且含 method = 事件通知。Go/TS 两侧从本文件对齐（AP-99 v2.0 §4.5 / ADR 0001 / #39）。",
+  "protocolVersion": 1,
+  "description": "NDJSON JSON-RPC 协议，双传输同构（ADR 0005）：stdio=开发态本地 spawn，tcp=部署态（控制面拨号 worker :4600）。每行一个 JSON：有 id = 请求（响应配对 id）；无 id 且含 method = 事件通知。首帧 hello 为兼容性检查（protocolVersion 严格相等，非协商）：stdio 免 token（同进程树信任），tcp 必带 IPC token（认证失败 -32001、版本不符 -32002、未认证发非 hello 帧即断）。runtime.ready 为 stdio 启动事件，tcp 模式不发（hello-ok 即注册）。事件只增不删。Go/TS 两侧从本文件对齐（ADR 0001 / ADR 0005 / #39）。",
   "type": "object",
   "oneOf": [
     {
@@ -12,7 +13,7 @@
         "id": { "type": "integer" },
         "method": {
           "type": "string",
-          "enum": ["ping", "session/start", "session/stop", "session/steer", "session/interrupt", "session/list"]
+          "enum": ["hello", "ping", "session/start", "session/stop", "session/steer", "session/interrupt", "session/list"]
         },
         "params": { "$ref": "#/definitions/params" }
       }
@@ -57,7 +58,9 @@
         "cwd": { "type": "string" },
         "model": { "type": ["string", "null"] },
         "input": { "type": "array", "items": { "type": "object" } },
-        "threadId": { "type": "string" }
+        "threadId": { "type": "string" },
+        "protocolVersion": { "type": "integer", "description": "hello 兼容性检查（严格相等）" },
+        "token": { "type": "string", "description": "IPC token（仅 tcp 首帧 hello 携带；值不落日志/测试/文档——密钥红线）" }
       }
     },
     "eventParams": {
