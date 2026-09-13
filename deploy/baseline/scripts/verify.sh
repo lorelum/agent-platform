@@ -150,3 +150,20 @@ else
   echo "== 冒烟结果: 存在失败项 =="
 fi
 exit "${fail}"
+
+# —— #92 密钥不可见断言：worker env/日志不含控制面/Gateway/上游密钥，IPC token 无明文 ——
+echo "== worker 密钥不可见断言 =="
+for w in $(kubectl get deploy -l app=codex-worker -o name 2>/dev/null | cut -d/ -f2); do
+  env_dump=$(kubectl exec "deploy/$w" -- env 2>/dev/null || true)
+  for banned in CONTROL_PLANE_TOKEN GATEWAY_ADMIN_TOKEN; do
+    if echo "$env_dump" | grep -q "^$banned="; then
+      echo "✗ $w env 含 $banned（红线）"; FAILED=1
+    fi
+  done
+  # IPC token 值不得出现在 env/日志（键名 IPC_TOKEN_FILE 是路径，合法）
+  ipc_val=$(kubectl get secret "$w-ipc" -o jsonpath='{.data.token}' 2>/dev/null | base64 -d || true)
+  if [ -n "$ipc_val" ] && { echo "$env_dump" | grep -q "$ipc_val" || kubectl logs "deploy/$w" --tail=500 2>/dev/null | grep -q "$ipc_val"; }; then
+    echo "✗ $w 泄漏 IPC token 明文（红线）"; FAILED=1
+  fi
+  echo "  ✓ $w 密钥面检查完成"
+done
