@@ -44,6 +44,15 @@ jobs:
         # 上层（http/lifecycle/session/storage/cmd）只见项目自有窄接口
         run: bash scripts/check-k8s-imports.sh
 
+      - name: Worker manifests regen + YAML gate
+        # #95-#98 live 四连对策：gen-workers.sh regen（内置解析/结构/CM 内容
+        # 自检，pyyaml 兜底安装）+ git diff 校验生成物与提交零漂移——
+        # 模板改动未 regen、或 regen 产物被手改，本步即失败
+        run: |
+          pip3 install --quiet pyyaml
+          bash deploy/baseline/scripts/gen-workers.sh 1
+          git diff --exit-code -- deploy/baseline/manifests/
+
       - name: Go test (race)
         # -race 在 Linux runner 原生可用（Windows 本地无法加载 race runtime）；
         # gateway store/controller 的单写者/atomic 并发模型靠它常驻证明
