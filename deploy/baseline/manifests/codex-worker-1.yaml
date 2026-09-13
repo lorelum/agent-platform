@@ -110,7 +110,7 @@ spec:
           mountPath: /root/.codex
         - name: paseo-home
           mountPath: /root/.paseo
-        - name: codex-config
+        - name: codex-worker-1-config
           mountPath: /etc/codex-config
           readOnly: true
         resources:
