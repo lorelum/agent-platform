@@ -54,6 +54,8 @@ export class AppServerClient {
   private pending = new Map<number, Pending>();
   private handlers = new Map<string, Set<(params: unknown) => void>>();
   private ready: Promise<void>;
+  /** 子进程已退出/启动失败（agent/status 的 connected 判据）。 */
+  private exited = false;
 
   constructor() {
     const inv = resolveCodexInvocation();
@@ -90,12 +92,14 @@ export class AppServerClient {
 
     // spawn 失败（codex 不在 PATH 等）→ 拒绝所有 pending + 抛给调用方
     this.proc.on('error', (err) => {
+      this.exited = true;
       for (const p of this.pending.values()) p.reject(err);
       this.pending.clear();
     });
 
     // 进程退出 → 拒绝所有 pending（防悬挂）
     this.proc.on('exit', () => {
+      this.exited = true;
       for (const p of this.pending.values()) p.reject(new Error('app-server 进程退出'));
       this.pending.clear();
     });
@@ -151,6 +155,11 @@ export class AppServerClient {
   /** turn/interrupt：打断当前 turn（需 threadId + turnId）。 */
   async interrupt(threadId: string, turnId: string): Promise<void> {
     await this.call('turn/interrupt', { threadId, turnId });
+  }
+
+  /** 子进程存活性（agent/status）：spawn 后未退出 = connected；退出/启动失败 = disconnected。 */
+  get connected(): boolean {
+    return !this.exited;
   }
 
   stop(): void {

@@ -12,6 +12,7 @@
 import { readFileSync } from 'node:fs';
 import { AppServerClient } from './codex/appserver.js';
 import { CodexSession, type SessionStartParams } from './codex/session.js';
+import { registerStatusHandlers } from './handlers/status.js';
 import { IpcServer } from './ipc/index.js';
 
 const VERSION = '0.1.0';
@@ -61,6 +62,9 @@ function requireAppServer(): AppServerClient {
 
 // ping：健康检查
 server.on('ping', async () => ({ pong: true, version: VERSION }));
+
+// 状态方法（#88）：session/status 三态 + agent/status（可测的独立模块）
+registerStatusHandlers(server, { appServer, sessions });
 
 // session/start：起 codex 会话（thread），事件经 IPC 流回 Go
 server.on('session/start', async (params) => {
