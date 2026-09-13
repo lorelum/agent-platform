@@ -22,8 +22,15 @@ type runtimeClient interface {
 	On(string, runtime.EventHandler)
 }
 
+// containerCaller 按容器路由 IPC 调用（tcp 部署态：runtime.Manager——
+// containerId → 连接 handle）。stdio 本地态不经此接口（单进程，行为不变）。
+type containerCaller interface {
+	Call(ctx context.Context, containerID, method string, params any) (json.RawMessage, error)
+}
+
 type Manager struct {
 	rt     runtimeClient
+	router containerCaller // tcp 装配（SetRouter）；nil = stdio 本地 handle
 	store  *storage.Store
 	logger *slog.Logger
 }
@@ -31,6 +38,29 @@ type Manager struct {
 // NewManager 创建会话管理器。
 func NewManager(rt runtimeClient, store *storage.Store, logger *slog.Logger) *Manager {
 	return &Manager{rt: rt, store: store, logger: logger}
+}
+
+// SetRouter 装配容器路由（tcp 部署态；stdio 不调用——shim 指向本地 handle）。
+func (m *Manager) SetRouter(c containerCaller) { m.router = c }
+
+// call 容器路由调用：tcp → router（containerId 定向）；stdio → 本地 runtime。
+func (m *Manager) call(ctx context.Context, containerID, method string, params any) (json.RawMessage, error) {
+	if m.router != nil {
+		return m.router.Call(ctx, containerID, method, params)
+	}
+	return m.rt.Call(ctx, method, params)
+}
+
+// containerFor 解析会话所属容器（tcp 路由需要；stdio 返回空——本地单 runtime）。
+func (m *Manager) containerFor(ctx context.Context, sessionID string) (string, error) {
+	if m.router == nil {
+		return "", nil
+	}
+	sess, err := m.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return "", fmt.Errorf("lookup session container: %w", err)
+	}
+	return sess.ContainerID, nil
 }
 
 // StartParams 发起会话的参数（对齐 IPC session/start）。
@@ -60,8 +90,8 @@ func (m *Manager) Start(ctx context.Context, p StartParams) (string, error) {
 		return "", fmt.Errorf("create session: %w", err)
 	}
 
-	// 经 IPC 发 session/start（TS 起 codex，事件异步回）
-	_, err := m.rt.Call(ctx, "session/start", map[string]any{
+	// 经 IPC 发 session/start（TS 起 codex，事件异步回；tcp 按容器路由）
+	_, err := m.call(ctx, p.Agent, "session/start", map[string]any{
 		"sessionId": sessionID,
 		"cwd":       p.Cwd,
 		"model":     p.Model,
@@ -87,7 +117,11 @@ func (m *Manager) Start(ctx context.Context, p StartParams) (string, error) {
 
 // Steer 中途插话（进行中 turn）：经 IPC 发 session/steer。
 func (m *Manager) Steer(ctx context.Context, sessionID, input string) error {
-	_, err := m.rt.Call(ctx, "session/steer", map[string]any{
+	containerID, err := m.containerFor(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	_, err = m.call(ctx, containerID, "session/steer", map[string]any{
 		"sessionId": sessionID,
 		"input":     input,
 	})
@@ -99,7 +133,11 @@ func (m *Manager) Steer(ctx context.Context, sessionID, input string) error {
 
 // Interrupt 打断当前 turn：经 IPC 发 session/interrupt。
 func (m *Manager) Interrupt(ctx context.Context, sessionID string) error {
-	_, err := m.rt.Call(ctx, "session/interrupt", map[string]any{
+	containerID, err := m.containerFor(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	_, err = m.call(ctx, containerID, "session/interrupt", map[string]any{
 		"sessionId": sessionID,
 	})
 	if err != nil {
@@ -163,7 +201,15 @@ func (m *Manager) HandleEvent(evt runtime.Event) {
 	}
 }
 
-// Subscribe 订阅 TS runtime 事件并交给 HandleEvent。
+// HandleContainerEvent tcp 部署态事件入口（runtime.Manager.OnEvent 的
+// containerID 标签分发点）：状态机按 sessionId 全局路由——storage 是唯一
+// 会话登记处，containerID 标签供后续 per-container 消费（如通道 × 会话
+// 交叉观测），当前不参与路由决策。
+func (m *Manager) HandleContainerEvent(_ string, evt runtime.Event) {
+	m.HandleEvent(evt)
+}
+
+// Subscribe 订阅 TS runtime 事件并交给 HandleEvent（stdio 本地形态）。
 func (m *Manager) Subscribe() {
 	m.rt.On("session.started", m.HandleEvent)
 	m.rt.On("item.delta", m.HandleEvent)

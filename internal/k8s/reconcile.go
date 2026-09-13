@@ -323,7 +323,8 @@ func mergeLabelsInto(dst *map[string]string, src map[string]string) bool {
 	return changed
 }
 
-// ListManaged 列出所有带平台 managed-by 标签的对象，并按 container-id 聚合。
+// ListManaged 列出所有带平台 managed-by 标签的对象（五类：Deployment/
+// Service/ConfigMap/PVC/owned ipc Secret），并按 container-id 聚合。
 func (c *Client) ListManaged(ctx context.Context) ([]ObjectRefs, error) {
 	selector := LabelManagedBy + "=" + ManagedByValue
 	groups := make(map[string]*ObjectRefs)
@@ -362,6 +363,15 @@ func (c *Client) ListManaged(ctx context.Context) ([]ObjectRefs, error) {
 	for _, obj := range configMaps.Items {
 		if id := obj.Labels[LabelContainerID]; id != "" {
 			get(id).ConfigMap = obj.Name
+		}
+	}
+	secrets, err := c.clientset.CoreV1().Secrets(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return nil, fmt.Errorf("list managed secrets: %w", err)
+	}
+	for _, obj := range secrets.Items {
+		if id := obj.Labels[LabelContainerID]; id != "" {
+			get(id).Secret = obj.Name
 		}
 	}
 	pvcs, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
@@ -468,6 +478,23 @@ func (c *Client) MarkOrphan(ctx context.Context, ref ObjectRefs) (bool, error) {
 			if mark(obj) {
 				if _, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
 					return changed, fmt.Errorf("mark orphan pvc: %w", err)
+				}
+				changed = true
+			}
+		}
+	}
+	if ref.Secret != "" {
+		obj, err := c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, ref.Secret, metav1.GetOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return changed, fmt.Errorf("get orphan secret: %w", err)
+		}
+		if err == nil {
+			if err := verifyOwnership("ipc secret", obj.Name, obj.Labels, map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: containerID}); err != nil {
+				return changed, err
+			}
+			if mark(obj) {
+				if _, err := c.clientset.CoreV1().Secrets(c.namespace).Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
+					return changed, fmt.Errorf("mark orphan secret: %w", err)
 				}
 				changed = true
 			}

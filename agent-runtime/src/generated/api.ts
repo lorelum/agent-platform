@@ -521,6 +521,26 @@ export interface components {
              * @description 期望配置 revision
              */
             version: number;
+            /** @description IPC 通道快照（tcp 部署态恒有；stdio 本地形态省略） */
+            runtime?: components["schemas"]["RuntimeSnapshot"];
+        };
+        /** @description 容器的 IPC 通道快照（#88）。以下字段仅描述控制面 ↔ worker 的 IPC 通道维度——healthy 不蕴含会话可附着（会话交互能力还需 app-server 维度，见 session/status / agent/status）；state=unavailable 是展示标签 非终态（退避封顶后仍按 cap 周期持续重试）。 */
+        RuntimeSnapshot: {
+            /** @enum {string} */
+            state: "unregistered" | "connecting" | "healthy" | "reconnecting" | "unavailable";
+            /** @enum {string} */
+            transport: "tcp";
+            /** @description 最近一次 hello 上报的 runtime 实例标识 */
+            runtimeInstanceId?: string | null;
+            runtimeVersion?: string | null;
+            podUID?: string | null;
+            /**
+             * Format: date-time
+             * @description 最近一次 ping 应答时间
+             */
+            lastHeartbeatAt?: string | null;
+            /** @description 最近失败分类枚举（auth_rejected / version_mismatch / deadline / dial_refused）——不含载荷与凭据 */
+            lastErrorClass?: string | null;
         };
         ContainerList: {
             items: components["schemas"]["ContainerSummary"][];

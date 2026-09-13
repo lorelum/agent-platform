@@ -740,14 +740,32 @@ func (s *Store) SetContainerStatusWithReason(ctx context.Context, id, status, re
 func (s *Store) RetryFailedContainer(ctx context.Context, id string) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `UPDATE containers
         SET status = 'creating', failure_reason = NULL, updated_at = datetime('now')
-        WHERE id = ? AND status = 'failed' AND failure_reason IN (?, ?, ?, ?)`,
-		id, FailureReasonImagePullBackoff, FailureReasonQuotaExceeded, FailureReasonPVCConflict, FailureReasonProvisionFailed)
+        WHERE id = ? AND status = 'failed' AND failure_reason IN (?, ?, ?, ?, ?)`,
+		id, FailureReasonImagePullBackoff, FailureReasonQuotaExceeded, FailureReasonPVCConflict, FailureReasonProvisionFailed, FailureReasonRuntimeUnavailable)
 	if err != nil {
 		return false, fmt.Errorf("retry failed container: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
 		return false, fmt.Errorf("retry failed container rows affected: %w", err)
+	}
+	return n == 1, nil
+}
+
+// ConditionalRecover 轻路径条件迁移（#88）：仅 failed(runtime_unavailable) →
+// running。影响行数 0 = 状态已被抢先（released/deleting 等），不迁移——
+// 防迟到注册覆盖（ADR 0005 决策 5）。
+func (s *Store) ConditionalRecover(ctx context.Context, id string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE containers
+        SET status = 'running', failure_reason = NULL, updated_at = datetime('now')
+        WHERE id = ? AND status = 'failed' AND failure_reason = ?`,
+		id, FailureReasonRuntimeUnavailable)
+	if err != nil {
+		return false, fmt.Errorf("conditional recover: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("conditional recover rows affected: %w", err)
 	}
 	return n == 1, nil
 }

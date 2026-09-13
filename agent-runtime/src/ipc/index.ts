@@ -276,6 +276,11 @@ export class IpcServer {
     this.active?.sendEvent(method, params);
   }
 
+  /** 已认证活跃连接数（agent/status，#88）：单活跃策略下恒 0 或 1。 */
+  get authenticatedConnections(): 0 | 1 {
+    return this.active !== null && !this.active.closed ? 1 : 0;
+  }
+
   /** 通用挂载（stdio 与测试）：连接立即激活（免鉴权形态下即 active）。 */
   attach(input: Readable, output: Writable, close: () => void): void {
     this.addConnection({ input, output, close }, true);

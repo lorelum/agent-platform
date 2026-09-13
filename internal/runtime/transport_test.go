@@ -1,7 +1,7 @@
 package runtime
 
 // TCP 传输与 hello 握手测试（#87 验收：五路径 + pending 清理 + 帧超限 +
-// RPCError typed + UnavailableClient）。fakeTS 在进程内模拟 TS 会话面行为。
+// RPCError typed）。fakeTS 在进程内模拟 TS 会话面行为。
 
 import (
 	"bufio"
@@ -418,13 +418,5 @@ func TestDetachGenerationGuard(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("attach 新连接未失败旧代在途请求")
-	}
-}
-
-func TestUnavailableClient(t *testing.T) {
-	var c UnavailableClient
-	c.On("x", func(Event) {}) // no-op，不 panic
-	if _, err := c.Call(context.Background(), "ping", nil); !errors.Is(err, ErrChannelUnavailable) {
-		t.Fatalf("UnavailableClient.Call 应返回 ErrChannelUnavailable: %v", err)
 	}
 }

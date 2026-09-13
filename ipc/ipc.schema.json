@@ -13,7 +13,7 @@
         "id": { "type": "integer" },
         "method": {
           "type": "string",
-          "enum": ["hello", "ping", "session/start", "session/stop", "session/steer", "session/interrupt", "session/list"]
+          "enum": ["hello", "ping", "session/start", "session/stop", "session/steer", "session/interrupt", "session/list", "session/status", "agent/status"]
         },
         "params": { "$ref": "#/definitions/params" }
       }

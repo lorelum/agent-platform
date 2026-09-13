@@ -100,4 +100,15 @@ export class CodexSession {
   getThreadId(): string | null {
     return this.threadId;
   }
+
+  /** 当前 turn（session/status，#88）：active 返回对象（turnId 可能尚未观察到），
+   * 非 active 返回 null——与「无法确认」的 unknown 语义区分（live+null=已知无）。 */
+  currentTurn(): { turnId: string | null } | null {
+    return this.turnActive ? { turnId: this.turnId } : null;
+  }
+
+  /** 是否有进行中 turn（agent/status 的 activeTurnCount 计数）。 */
+  hasActiveTurn(): boolean {
+    return this.turnActive;
+  }
 }

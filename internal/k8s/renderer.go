@@ -82,6 +82,7 @@ func (b *renderedBundle) refs(namespace string) ObjectRefs {
 		Service:     b.Service.Name,
 		ConfigMap:   b.ConfigMap.Name,
 		PVCs:        pvcs,
+		Secret:      IPCSecretName(b.Deployment.Name),
 	}
 }
 

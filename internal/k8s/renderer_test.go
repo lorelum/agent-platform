@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
 )
 
@@ -125,7 +126,8 @@ func TestRenderObjectSet(t *testing.T) {
 	}
 	refs := bundle.refs(spec.Namespace)
 	if refs.Deployment != "ctr-golden" || refs.ConfigMap != "ctr-golden-config" ||
-		len(refs.PVCs) != 3 || refs.PVCs[0] != "ctr-golden-workspace" || refs.Namespace != "agents" {
+		len(refs.PVCs) != 3 || refs.PVCs[0] != "ctr-golden-workspace" || refs.Namespace != "agents" ||
+		refs.Secret != "ctr-golden-ipc" {
 		t.Errorf("refs 不符: %+v", refs)
 	}
 }
@@ -240,8 +242,8 @@ func TestRenderBaselineContract(t *testing.T) {
 		t.Errorf("resources.limits 不符: %v", lm)
 	}
 	vols := bundle.Deployment.Spec.Template.Spec.Volumes
-	if len(vols) != 4 {
-		t.Fatalf("volumes 数量 = %d，应为 4（3 PVC + configMap）", len(vols))
+	if len(vols) != 5 {
+		t.Fatalf("volumes 数量 = %d，应为 5（3 PVC + configMap + ipc secret）", len(vols))
 	}
 	for _, v := range vols {
 		if v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == "" {
@@ -250,6 +252,18 @@ func TestRenderBaselineContract(t *testing.T) {
 		if v.ConfigMap != nil && v.ConfigMap.Name != "ctr-golden-config" {
 			t.Errorf("configMap 卷引用 = %q", v.ConfigMap.Name)
 		}
+	}
+	// owned ipc Secret 卷：目录投影（非 subPath），名字确定性派生。
+	var ipcVol *corev1.Volume
+	for i := range vols {
+		if vols[i].Secret != nil {
+			v := vols[i]
+			ipcVol = &v
+		}
+	}
+	if ipcVol == nil || ipcVol.Secret.SecretName != "ctr-golden-ipc" ||
+		ipcVol.Secret.Items != nil || len(ipcVol.Secret.Items) != 0 {
+		t.Errorf("ipc secret 卷不符（应目录投影 <id>-ipc，无 items）: %+v", ipcVol)
 	}
 	// PVC 容量固定。
 	for i, want := range []string{"20Gi", "1Gi", "1Gi"} {
@@ -274,14 +288,18 @@ func TestRenderSecretRefs(t *testing.T) {
 		t.Fatalf("renderWorker: %v", err)
 	}
 	env := bundle.Deployment.Spec.Template.Spec.Containers[0].Env
-	if len(env) != 2 {
-		t.Fatalf("env 数量 = %d，应为 2", len(env))
+	if len(env) != 3 {
+		t.Fatalf("env 数量 = %d，应为 3（IPC_TOKEN_FILE + 2 个 secretKeyRef）", len(env))
+	}
+	// 静态 env：IPC token 文件路径（值不是密钥——路径公开）。
+	if env[0].Name != "IPC_TOKEN_FILE" || env[0].Value != "/etc/ipc/token" || env[0].ValueFrom != nil {
+		t.Errorf("env[0] 不符（IPC_TOKEN_FILE 路径）: %+v", env[0])
 	}
 	for i, want := range []struct{ envVar, name, key string }{
 		{"CODEX_WS_TOKEN", "happy-secrets", "codex-ws-token"},
 		{"PASEO_PASSWORD", "happy-secrets", "paseo-password"},
 	} {
-		e := env[i]
+		e := env[i+1]
 		if e.Name != want.envVar || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil ||
 			e.ValueFrom.SecretKeyRef.Name != want.name || e.ValueFrom.SecretKeyRef.Key != want.key {
 			t.Errorf("env[%d] 不符: %+v", i, e)

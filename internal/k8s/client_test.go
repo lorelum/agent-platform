@@ -73,8 +73,25 @@ func TestProvisionCreatesAllObjects(t *testing.T) {
 		t.Fatalf("get dep: %v", err)
 	}
 	env := dep.Spec.Template.Spec.Containers[0].Env
-	if len(env) != 2 || env[0].ValueFrom == nil || env[0].ValueFrom.SecretKeyRef == nil {
+	if len(env) != 3 || env[0].Name != "IPC_TOKEN_FILE" ||
+		env[1].ValueFrom == nil || env[1].ValueFrom.SecretKeyRef == nil {
 		t.Errorf("env Secret 引用形态不符: %+v", env)
+	}
+	// owned ipc Secret 随 Provision 创建（先于 Deployment 卷引用）。
+	if refs.Secret != "ctr-golden-ipc" {
+		t.Errorf("refs.Secret = %q，应为 ctr-golden-ipc", refs.Secret)
+	}
+	sec, err := cs.CoreV1().Secrets("agents").Get(ctx, "ctr-golden-ipc", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("ipc secret 未随 Provision 创建: %v", err)
+	}
+	if len(sec.Data[IPCSecretKey]) == 0 {
+		t.Errorf("ipc secret 缺少 token 键")
+	}
+	for k, v := range ipcSecretLabels("ctr-golden") {
+		if sec.Labels[k] != v {
+			t.Errorf("ipc secret 标签 %s=%q，应为 %q", k, sec.Labels[k], v)
+		}
 	}
 }
 
