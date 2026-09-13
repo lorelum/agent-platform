@@ -38,7 +38,7 @@ function startFakeAppServer(onCall?: OnCall) {
   return { wss, ready };
 }
 
-async function startClient(t: test.Test, token: string, onCall?: OnCall): Promise<{ client: AppServerWsClient; wss: WebSocketServer; tokenPath: string }> {
+async function startClient(t: { after(fn: () => void): void }, token: string, onCall?: OnCall): Promise<{ client: AppServerWsClient; wss: WebSocketServer; tokenPath: string }> {
   const { wss, ready } = startFakeAppServer(onCall);
   await ready;
   const addr = wss.address();
