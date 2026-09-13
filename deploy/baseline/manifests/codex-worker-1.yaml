@@ -21,6 +21,9 @@ metadata:
     worker: codex-worker-1
 spec:
   replicas: 1
+  # 单副本 + 3 块 RWO PVC：RollingUpdate 双 Pod 抢占死锁/双写，Recreate 唯一解（#91/#92）
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: codex-worker
