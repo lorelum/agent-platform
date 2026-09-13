@@ -75,6 +75,19 @@ vols = {v['name'] for v in spec['volumes']}
 mounts = {m['name'] for c in spec['containers'] for m in c.get('volumeMounts', [])}
 assert mounts <= vols, f'volumeMounts 无对应卷: {mounts - vols}'
 assert dep['spec']['template']['metadata']['labels']['agentplatform.io/container-id'] == name
+# 全对象平台四键（Adopt 归属校验集 = renderer platformLabels，四连事故对策）
+plat = {
+    'app.kubernetes.io/managed-by': 'agent-platform',
+    'agentplatform.io/container-id': name,
+    'agentplatform.io/framework': 'codex',
+    'worker': name,
+}
+label_targets = [dep['metadata']['labels'], dep['spec']['template']['metadata']['labels']]
+label_targets += [d['metadata']['labels'] for d in docs
+                  if d['kind'] in ('Service', 'ConfigMap', 'PersistentVolumeClaim')]
+for labels in label_targets:
+    for key, want in plat.items():
+        assert labels.get(key) == want, f'标签 {key}={labels.get(key)!r} 期望 {want!r}'
 cm = next(d for d in docs if d['kind'] == 'ConfigMap')
 data = cm['data']
 assert set(data) == {'config.toml', 'model-catalog.json', 'paseo-config.json', 'desired-config.json'}, f'CM data 键异常: {sorted(data)}'
