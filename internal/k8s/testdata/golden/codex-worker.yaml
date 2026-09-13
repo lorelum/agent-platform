@@ -14,7 +14,8 @@ spec:
   selector:
     matchLabels:
       worker: ctr-golden
-  strategy: {}
+  strategy:
+    type: Recreate
   template:
     metadata:
       labels:

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -624,22 +626,75 @@ func TestObserveInvalidRef(t *testing.T) {
 	}
 }
 
+// 测试用自签证书（CN=test-ca / test-client，一次性生成嵌入——client-go 会
+// 真实解析 PEM，空内容/伪内容过不了 NewForConfig）。
+const (
+	testCAPEM = `-----BEGIN CERTIFICATE-----
+MIIBVTCB+6ADAgECAgEBMAoGCCqGSM49BAMCMBIxEDAOBgNVBAMTB3Rlc3QtY2Ew
+HhcNMjYwOTEzMTExOTI5WhcNMjYwOTE0MTIxOTI5WjASMRAwDgYDVQQDEwd0ZXN0
+LWNhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAExja0c0oEh7XfLO80AxGAp9F+
+YOJUZjcgB26B+PF9lFCLrRnVPEXw5t1ObRdz5RPb87hLRSquelKVsI4ETBpQ1aNC
+MEAwDgYDVR0PAQH/BAQDAgKEMA8GA1UdEwEB/wQFMAMBAf8wHQYDVR0OBBYEFD83
+k8wvtcBJtj7LicDZnBcWPinNMAoGCCqGSM49BAMCA0kAMEYCIQD7Amy2qxXWRb1y
+QiOT/QhiYrl4NqDVR0oLg9Madb4iagIhAMdrJKDd5WS5aThzFED0ijvp2roNFwqn
+zyy0y8Gp4tf8
+-----END CERTIFICATE-----
+`
+	testCertPEM = `-----BEGIN CERTIFICATE-----
+MIIBXjCCAQOgAwIBAgIBATAKBggqhkjOPQQDAjAWMRQwEgYDVQQDEwt0ZXN0LWNs
+aWVudDAeFw0yNjA5MTMxMTE5MjlaFw0yNjA5MTQxMjE5MjlaMBYxFDASBgNVBAMT
+C3Rlc3QtY2xpZW50MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEg5/JIvdHEfWh
+R/a6RiwZZwdg9l9r5xZ7C6PgfE+uL5FbkxreR55esYorYNp4g+P0UkhlA/PkfQlt
+yoHG89g9P6NCMEAwDgYDVR0PAQH/BAQDAgKEMA8GA1UdEwEB/wQFMAMBAf8wHQYD
+VR0OBBYEFGF9yE8Xl3aqrbMJ4r6KLpAmgW4+MAoGCCqGSM49BAMCA0kAMEYCIQDR
+ZQSl01AneUzV1vzaUE3BZXsVEq8MDkO2ZAxirAI9IAIhAKL/BaoO3KeyKK6kaf9Q
+zOfh4cWkOvT8QrjGG+LSa5tt
+-----END CERTIFICATE-----
+`
+	testKeyPEM = `-----BEGIN EC PRIVATE KEY-----
+MHcCAQEEIBY4rlFy7ugVpIfmUZDSgCvd3DON93j8FX0BR3GJfDxvoAoGCCqGSM49
+AwEHoUQDQgAEg5/JIvdHEfWhR/a6RiwZZwdg9l9r5xZ7C6PgfE+uL5FbkxreR55e
+sYorYNp4g+P0UkhlA/PkfQltyoHG89g9Pw==
+-----END EC PRIVATE KEY-----
+`
+)
+
 // TestNewClientValidations 构造参数 fail-closed（对齐 NewRESTLogReader）。
 func TestNewClientValidations(t *testing.T) {
-	if _, err := NewClient("", "tok", "", "agents"); err == nil {
+	bearer := ClientAuth{BearerToken: "tok"}
+	if _, err := NewClient("", bearer, "", "agents"); err == nil {
 		t.Errorf("空 apiURL 应报错")
 	}
-	if _, err := NewClient("http://10.0.0.1:6443/prefix", "tok", "", "agents"); err == nil {
+	if _, err := NewClient("http://10.0.0.1:6443/prefix", bearer, "", "agents"); err == nil {
 		t.Errorf("带 path 的 apiURL 应报错")
 	}
-	if _, err := NewClient("http://10.0.0.1:6443", "", "", "agents"); err == nil {
-		t.Errorf("空 token 应报错")
+	if _, err := NewClient("http://10.0.0.1:6443", ClientAuth{}, "", "agents"); err == nil {
+		t.Errorf("认证缺失应报错")
 	}
-	if _, err := NewClient("http://10.0.0.1:6443", "tok", "", ""); err == nil {
+	if _, err := NewClient("http://10.0.0.1:6443", bearer, "", ""); err == nil {
 		t.Errorf("空 namespace 应报错")
 	}
-	if _, err := NewClient("http://10.0.0.1:6443", "tok", "", "agents"); err != nil {
+	if _, err := NewClient("http://10.0.0.1:6443", bearer, "", "agents"); err != nil {
 		t.Errorf("合法参数不应报错: %v", err)
+	}
+	// X509（#91）：cert/key 半配置、与 Bearer 并列均 fail-closed；完整套合法。
+	cert := ClientAuth{ClientCertFile: "client.crt"}
+	if _, err := NewClient("http://10.0.0.1:6443", cert, "", "agents"); err == nil {
+		t.Errorf("cert 无 key 应报错")
+	}
+	both := ClientAuth{BearerToken: "tok", ClientCertFile: "c.crt", ClientKeyFile: "c.key"}
+	if _, err := NewClient("http://10.0.0.1:6443", both, "", "agents"); err == nil {
+		t.Errorf("Bearer 与 X509 并列应报错")
+	}
+	dir := t.TempDir()
+	for name, content := range map[string]string{"client.crt": testCertPEM, "client.key": testKeyPEM, "ca.crt": testCAPEM} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full := ClientAuth{ClientCertFile: filepath.Join(dir, "client.crt"), ClientKeyFile: filepath.Join(dir, "client.key")}
+	if _, err := NewClient("https://10.0.0.1:6443", full, filepath.Join(dir, "ca.crt"), "agents"); err != nil {
+		t.Errorf("完整 X509 参数不应报错: %v", err)
 	}
 }
 
