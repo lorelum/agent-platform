@@ -20,6 +20,9 @@ type Config struct {
 	DBPath string
 	// LogLevel 日志级别（debug|info|warn|error，默认 info）
 	LogLevel string
+	// RuntimeTransport TS 会话面传输形态（ADR 0005）：stdio=开发态本地 spawn；
+	// tcp=部署态拨号 worker :4600。与 Kubernetes 配置构成双向禁则（见 validate）。
+	RuntimeTransport string
 	// Kubeconfig k8s 配置文件路径（空 = 集群内/默认加载）
 	Kubeconfig string
 	// APIToken 控制面 API 访问 token（Bearer 认证；env CONTROL_PLANE_TOKEN 注入，
@@ -65,8 +68,11 @@ func Load() (*Config, error) {
 		ListenAddr: envOr("CONTROL_PLANE_LISTEN", ":8080"),
 		DBPath:     envOr("CONTROL_PLANE_DB", home+"/.agent-platform/control-plane.db"),
 		LogLevel:   envOr("CONTROL_PLANE_LOG_LEVEL", "info"),
-		Kubeconfig: os.Getenv("KUBECONFIG"), // 空 = client-go 默认加载
-		APIToken:   os.Getenv("CONTROL_PLANE_TOKEN"),
+		// TS 会话面传输形态（ADR 0005）：stdio=开发态本地 spawn（默认）；
+		// tcp=部署态拨号 worker :4600。与 Kubernetes 配置双向互斥（见 validate）。
+		RuntimeTransport: envOr("CONTROL_PLANE_RUNTIME_TRANSPORT", "stdio"),
+		Kubeconfig:       os.Getenv("KUBECONFIG"), // 空 = client-go 默认加载
+		APIToken:         os.Getenv("CONTROL_PLANE_TOKEN"),
 		// agent-runtime 路径：默认仓库内相对（dev 从仓库根跑）；部署时 env 覆盖
 		NodePath:              envOr("CONTROL_PLANE_NODE", "node"),
 		AgentRuntimeEntry:     envOr("CONTROL_PLANE_AGENT_RUNTIME", "agent-runtime/dist/index.js"),
@@ -104,6 +110,11 @@ func (c *Config) validate() error {
 	default:
 		return fmt.Errorf("非法 log level %q（debug|info|warn|error）", c.LogLevel)
 	}
+	switch c.RuntimeTransport {
+	case "stdio", "tcp":
+	default:
+		return fmt.Errorf("非法 runtime transport %q（stdio|tcp）", c.RuntimeTransport)
+	}
 	k8sValues := []string{c.K8sAPIURL, c.K8sToken, c.K8sCAFile}
 	k8sAny := false
 	k8sAll := true
@@ -118,6 +129,15 @@ func (c *Config) validate() error {
 		return fmt.Errorf("Kubernetes 配置必须同时设置 API URL、token 和 CA 文件")
 	}
 	c.K8sConfigured = k8sAll
+	// 传输形态与 Kubernetes 配置的双向禁则（fail-closed，#87）：tcp 需要
+	// 集群对象与 Service :4600 作为连接目标；stdio+k8s 则是「本地 spawn 的
+	// runtime 服务远端 worker」的无效组合（provision 必停 runtime_unavailable）。
+	if c.RuntimeTransport == "tcp" && !c.K8sConfigured {
+		return fmt.Errorf("runtime transport=tcp 需要配置 Kubernetes（CONTROL_PLANE_K8S_*）")
+	}
+	if c.RuntimeTransport == "stdio" && c.K8sConfigured {
+		return fmt.Errorf("已配置 Kubernetes 时 runtime transport 必须为 tcp（stdio 本地 runtime 无法服务远端 worker）")
+	}
 	if c.K8sNamespace == "" {
 		return fmt.Errorf("Kubernetes namespace 不能为空")
 	}

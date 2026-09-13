@@ -72,6 +72,7 @@ spec:
         ports:
         - containerPort: 4500
         - containerPort: 6767
+        - containerPort: 4600
         readinessProbe:
           httpGet:
             path: /healthz
@@ -132,6 +133,9 @@ spec:
   - name: paseo
     port: 6767
     targetPort: 6767
+  - name: ipc
+    port: 4600
+    targetPort: 4600
   selector:
     worker: ctr-golden
   type: ClusterIP

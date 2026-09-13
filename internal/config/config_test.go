@@ -25,6 +25,9 @@ func TestLoadDefaults(t *testing.T) {
 	if c.LogLevel != "info" {
 		t.Errorf("默认 LogLevel = %q, want info", c.LogLevel)
 	}
+	if c.RuntimeTransport != "stdio" {
+		t.Errorf("默认 RuntimeTransport = %q, want stdio", c.RuntimeTransport)
+	}
 	if c.GatewayAdminURL != "http://gateway-admin-v2:8081" || c.GatewayDataURL != "http://gateway:8080" {
 		t.Errorf("gateway defaults = %q/%q", c.GatewayAdminURL, c.GatewayDataURL)
 	}
@@ -59,7 +62,9 @@ func TestLoadRejectsInvalidGatewayURL(t *testing.T) {
 	}
 }
 
-func TestLoadKubernetesConfig(t *testing.T) {
+// setKubernetesEnv 完整的 Kubernetes 配置（供传输形态禁则测试复用）。
+func setKubernetesEnv(t *testing.T) {
+	t.Helper()
 	t.Setenv("CONTROL_PLANE_K8S_API_URL", "http://127.0.0.1:6443")
 	t.Setenv("CONTROL_PLANE_K8S_TOKEN", "test-token")
 	ca := t.TempDir() + "/ca.pem"
@@ -68,6 +73,11 @@ func TestLoadKubernetesConfig(t *testing.T) {
 	}
 	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", ca)
 	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_DIGEST", "sha256:"+strings.Repeat("a", 64))
+}
+
+func TestLoadKubernetesConfig(t *testing.T) {
+	setKubernetesEnv(t)
+	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
 	if _, err := Load(); err != nil {
 		// Config validation only checks that the CA file is readable. Certificate
 		// parsing belongs to the REST reader constructor.
@@ -112,5 +122,29 @@ func TestLoadRejectsInvalidWorkerImageDigest(t *testing.T) {
 				t.Fatalf("digest %q should be rejected", digest)
 			}
 		})
+	}
+}
+
+// TestLoadTransportRules 传输形态双向禁则（fail-closed，#87）。
+func TestLoadTransportRules(t *testing.T) {
+	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "grpc")
+	if _, err := Load(); err == nil {
+		t.Fatal("非法 transport 值应报错")
+	}
+
+	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+	if _, err := Load(); err == nil {
+		t.Fatal("tcp 无 Kubernetes 配置应报错")
+	}
+
+	setKubernetesEnv(t)
+	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "stdio")
+	if _, err := Load(); err == nil {
+		t.Fatal("stdio + Kubernetes 配置应报错（无效组合）")
+	}
+
+	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+	if _, err := Load(); err != nil {
+		t.Fatalf("tcp + Kubernetes 配置应通过: %v", err)
 	}
 }

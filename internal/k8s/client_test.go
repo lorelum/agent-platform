@@ -966,7 +966,7 @@ func TestReconcileRepairsDriftAndKeepsServerDefaults(t *testing.T) {
 		t.Fatalf("server-side defaults were clobbered: dnsPolicy=%q restartPolicy=%q scheduler=%q grace=%v",
 			pod.DNSPolicy, pod.RestartPolicy, pod.SchedulerName, pod.TerminationGracePeriodSeconds)
 	}
-	if ct := pod.Containers[0]; len(ct.Ports) != 2 || ct.Ports[0].Protocol != corev1.ProtocolTCP {
+	if ct := pod.Containers[0]; len(ct.Ports) != 3 || ct.Ports[0].Protocol != corev1.ProtocolTCP {
 		t.Fatalf("container ports lost defaults: %+v", ct.Ports)
 	}
 	for _, vol := range pod.Volumes {

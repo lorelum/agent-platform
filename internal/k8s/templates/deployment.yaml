@@ -62,6 +62,7 @@ spec:
         ports:
         - containerPort: 4500   # codex app-server（ws）
         - containerPort: 6767   # paseo daemon（隧道反代目标，#32）
+        - containerPort: 4600   # agent-runtime IPC（控制面 TCP 接入，ADR 0005）
         # 探针用 /healthz 而非 tcpSocket：tcpSocket 对"进程 FATAL 但孤儿持有
         # 监听 FD"全盲（内核在 backlog 代答握手，READY 仍 1/1）；/healthz 要求
         # app-server 真实响应才能通过（B1 实测）。

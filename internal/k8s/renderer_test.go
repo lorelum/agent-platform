@@ -230,8 +230,8 @@ func TestRenderBaselineContract(t *testing.T) {
 			t.Errorf("启动脚本缺少关键片段 %q", frag)
 		}
 	}
-	if len(c.Ports) != 2 || c.Ports[0].ContainerPort != 4500 || c.Ports[1].ContainerPort != 6767 {
-		t.Errorf("container ports 不符（4500/6767，无 4600）: %+v", c.Ports)
+	if len(c.Ports) != 3 || c.Ports[0].ContainerPort != 4500 || c.Ports[1].ContainerPort != 6767 || c.Ports[2].ContainerPort != 4600 {
+		t.Errorf("container ports 不符（4500/6767/4600）: %+v", c.Ports)
 	}
 	if rq := c.Resources.Requests; rq.Cpu().String() != "250m" || rq.Memory().String() != "512Mi" {
 		t.Errorf("resources.requests 不符: %v", rq)
@@ -258,10 +258,11 @@ func TestRenderBaselineContract(t *testing.T) {
 			t.Errorf("PVC[%d] capacity = %q，应为 %q", i, got, want)
 		}
 	}
-	// Service 端口（ws/paseo 命名，无 4600）。
+	// Service 端口（ws/paseo/ipc 命名；4600 随 IPC 监听者加入——#87）。
 	ports := bundle.Service.Spec.Ports
-	if len(ports) != 2 || ports[0].Name != "ws" || ports[0].Port != 4500 ||
-		ports[1].Name != "paseo" || ports[1].Port != 6767 {
+	if len(ports) != 3 || ports[0].Name != "ws" || ports[0].Port != 4500 ||
+		ports[1].Name != "paseo" || ports[1].Port != 6767 ||
+		ports[2].Name != "ipc" || ports[2].Port != 4600 {
 		t.Errorf("Service ports 不符: %+v", ports)
 	}
 }

@@ -55,11 +55,12 @@ jobs:
         with:
           node-version: 24
 
-      - name: TS typecheck
+      - name: TS typecheck and tests
         working-directory: agent-runtime
         run: |
           npm ci
           npx tsc --noEmit
+          npx tsx --test src/ipc/index.test.ts
 
   # openapi 契约防漂移闸门（#61）：从 openapi/openapi.yaml 分别生成
   # runtime 与 web 类型，并与入库生成物 diff——openapi.yaml 变更未重跑任一目标、

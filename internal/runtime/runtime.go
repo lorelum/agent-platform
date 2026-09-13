@@ -1,16 +1,20 @@
-// Package runtime 管理 TS 会话面子进程（agent-runtime）。
+// Package runtime 管理 TS 会话面连接（agent-runtime）。
 //
-// ADR 0001 / #39：Go 编排面 spawn node 子进程（每 worker 一个），经 NDJSON
-// stdio JSON-RPC 通信（ipc/ipc.schema.json）。负责：spawn、健康检查（ping）、
-// 崩溃检测 + autorestart、发指令（session/*）、收事件（session.*/runtime.*）。
+// ADR 0001 / #39 / ADR 0005：帧协议为 NDJSON JSON-RPC（ipc/ipc.schema.json），
+// 传输双形态同构——dev = 本地 spawn（stdio），部署 = TCP（控制面拨号
+// worker :4600，首帧 hello 鉴权）。分层：
+//   - frameEngine（protocol.go）：帧引擎，不感知传输；
+//   - Runtime（本文件）：stdio 策略——spawn + 崩溃 autorestart + hello 检查；
+//   - TCPClient（transport.go）：部署态单连接客户端。
+//
+// 连接管理器（containerId → handle、退避重连、通道快照）属后续 issue。
 package runtime
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -18,55 +22,51 @@ import (
 	"time"
 )
 
-// rpcResponse 一次调用的响应（含 error 传播）。
-type rpcResponse struct {
-	result json.RawMessage
-	err    error
-}
+// helloTimeout stdio spawn 后 hello 兼容性检查的时限。
+const helloTimeout = 5 * time.Second
 
-// Event TS → Go 事件（无 id 通知）。
-type Event struct {
-	Method string          `json:"method"`
-	Params json.RawMessage `json:"params,omitempty"`
-}
-
-// EventHandler 收到 TS 事件的回调。
-type EventHandler func(evt Event)
-
-// Runtime 一个 TS 会话面实例（一个 agent-runtime 子进程）。
+// Runtime 开发态 TS 会话面（stdio）：spawn 子进程，崩溃自动重启（带 backoff）。
 type Runtime struct {
-	cmd      *exec.Cmd
-	stdin    io.WriteCloser
-	exitCh   chan struct{} // 每轮 spawn 的退出信号（supervisor 等它）
-	handlers map[string]EventHandler
-	logger   *slog.Logger
+	engine *frameEngine
+	logger *slog.Logger
 
-	mu       sync.Mutex
-	nextID   int
-	pending  map[int]chan rpcResponse // 请求 id → 响应通道
+	mu     sync.Mutex
+	cmd    *exec.Cmd
+	exitCh chan struct{} // 每轮 spawn 的退出信号（supervisor 等它）
+
 	stopOnce sync.Once
 	stopCh   chan struct{}
 }
 
-// New 创建 Runtime（不启动）。
+// New 创建 stdio Runtime（不启动）。
 func New(logger *slog.Logger) *Runtime {
 	return &Runtime{
-		logger:   logger,
-		handlers: map[string]EventHandler{},
-		pending:  map[int]chan rpcResponse{},
-		stopCh:   make(chan struct{}),
+		engine: newFrameEngine(logger),
+		logger: logger,
+		stopCh: make(chan struct{}),
 	}
 }
 
-// On 注册事件处理器（TS → Go 通知）。
-func (r *Runtime) On(method string, h EventHandler) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.handlers[method] = h
+// On 注册事件处理器（TS → Go 通知；跨重启保留）。
+func (r *Runtime) On(method string, h EventHandler) { r.engine.On(method, h) }
+
+// Call 发请求（Go → TS），等响应（带超时）。
+func (r *Runtime) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	return r.engine.Call(ctx, method, params)
 }
 
+// Ping 健康检查（带超时）。
+func (r *Runtime) Ping(ctx context.Context) error { return r.engine.Ping(ctx) }
+
+// Hello stdio 握手（免 token——同进程树信任，ADR 0005）。
+func (r *Runtime) Hello(ctx context.Context) (HelloResult, error) { return r.engine.Hello(ctx, "") }
+
+// WaitReady 等待 runtime.ready 事件（stdio 启动握手）。
+func (r *Runtime) WaitReady(ctx context.Context) error { return r.engine.WaitReady(ctx) }
+
 // Start 启动 supervisor 循环：spawn 子进程，崩溃自动重启（带 backoff），
-// Stop() 或 ctx 取消则退出。每轮 spawn 后发 runtime.ready（WaitReady 等它）。
+// Stop() 或 ctx 取消则退出。每轮 spawn 后做 hello 兼容性检查（失败按进程
+// 崩溃处理——版本不匹配的会话面不可用必须可见，不静默降级）。
 func (r *Runtime) Start(ctx context.Context, nodePath, entry string, cwd string) error {
 	go r.supervise(ctx, nodePath, entry, cwd)
 	return nil
@@ -93,11 +93,10 @@ func (r *Runtime) supervise(ctx context.Context, nodePath, entry, cwd string) {
 			r.logger.Info("agent-runtime 崩溃，已自动重启")
 		}
 
-		// 等进程退出（spawnOnce 内部 Wait 后 close(exitCh)）
+		// 等进程退出（spawnOnce 内部 Wait 后 close(exitCh)）；
+		// 在途请求由 readLoop 的 detach 批量失败（ErrConnectionLost）
 		select {
 		case <-r.exitCh:
-			// 崩溃/退出 → 清理 pending → backoff 后重 spawn
-			r.clearPending()
 			select {
 			case <-time.After(backoff):
 			case <-ctx.Done():
@@ -113,7 +112,8 @@ func (r *Runtime) supervise(ctx context.Context, nodePath, entry, cwd string) {
 	}
 }
 
-// spawnOnce spawn 一次子进程，返回是否是新 spawn（相对上次）。
+// spawnOnce spawn 一次子进程并挂载帧引擎；hello 检查失败 kill 进程（supervisor
+// 经 exitCh 走退避重启路径）。返回是否是新 spawn（相对上次）。
 func (r *Runtime) spawnOnce(ctx context.Context, nodePath, entry, cwd string) (bool, error) {
 	cmd := exec.CommandContext(ctx, nodePath, entry)
 	cmd.Dir = cwd
@@ -134,16 +134,27 @@ func (r *Runtime) spawnOnce(ctx context.Context, nodePath, entry, cwd string) (b
 
 	r.mu.Lock()
 	r.cmd = cmd
-	r.stdin = stdin
 	// 每轮新 exitCh（旧的已 close）
 	r.exitCh = make(chan struct{})
 	exitCh := r.exitCh
-	// pending 需跨 spawn 保留?——不：新进程不认识旧请求，清掉
-	r.clearPendingLocked()
 	r.mu.Unlock()
 
-	// 读 stdout NDJSON（事件 + 响应）
-	go r.readLoop(stdout)
+	// 挂载新连接；读 stdout（响应 + 事件），EOF/错误即 detach（清在途、置空写端）
+	gen := r.engine.attach(stdin)
+	go func() {
+		err := r.engine.readLoop(stdout)
+		r.engine.detach(gen, err)
+		if err != nil {
+			// 协议错误（帧超限 / IO 错）下子进程可能仍存活：终止它，让 supervisor
+			// 观察到退出并走退避重启，而不是留下「不再读帧」的僵死通道（review F3）
+			r.mu.Lock()
+			cmd := r.cmd
+			r.mu.Unlock()
+			if cmd != nil && cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+		}
+	}()
 
 	// 进程退出 → 通知 supervisor
 	go func() {
@@ -151,116 +162,16 @@ func (r *Runtime) spawnOnce(ctx context.Context, nodePath, entry, cwd string) (b
 		close(exitCh)
 	}()
 
+	// hello 兼容性检查（恒发、免 token）：失败 kill，按崩溃重启路径重试
+	helloCtx, cancel := context.WithTimeout(ctx, helloTimeout)
+	defer cancel()
+	if _, err := r.Hello(helloCtx); err != nil {
+		r.logger.Error("agent-runtime hello 失败（版本不兼容或启动异常）", "err", err)
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	}
 	return true, nil
-}
-
-// clearPending 关闭并清空 pending（进程重启后旧请求作废）。
-func (r *Runtime) clearPending() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.clearPendingLocked()
-}
-
-func (r *Runtime) clearPendingLocked() {
-	for id, ch := range r.pending {
-		close(ch)
-		delete(r.pending, id)
-	}
-}
-
-// readLoop 读 stdout NDJSON：区分响应（有 id）与事件（无 id）。
-func (r *Runtime) readLoop(stdout io.Reader) {
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024) // 帧上限 1MB
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		var raw struct {
-			ID     *int            `json:"id"`
-			Method *string         `json:"method"`
-			Result json.RawMessage `json:"result"`
-			Error  *struct {
-				Code    int    `json:"code"`
-				Message string `json:"message"`
-			} `json:"error"`
-			Params json.RawMessage `json:"params"`
-		}
-		if err := json.Unmarshal(line, &raw); err != nil {
-			continue // 坏行跳过（不污染）
-		}
-		if raw.ID != nil {
-			// 响应 → 送 pending（含 error）
-			r.mu.Lock()
-			ch, ok := r.pending[*raw.ID]
-			delete(r.pending, *raw.ID)
-			r.mu.Unlock()
-			if ok {
-				resp := rpcResponse{result: raw.Result}
-				if raw.Error != nil {
-					resp.err = fmt.Errorf("rpc error %d: %s", raw.Error.Code, raw.Error.Message)
-				}
-				ch <- resp
-				close(ch)
-			}
-			continue
-		}
-		if raw.Method != nil {
-			// 事件 → 分发 handler
-			r.mu.Lock()
-			h, ok := r.handlers[*raw.Method]
-			r.mu.Unlock()
-			if ok {
-				h(Event{Method: *raw.Method, Params: raw.Params})
-			}
-		}
-	}
-}
-
-// Call 发请求（Go → TS），等响应（带超时）。
-func (r *Runtime) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	r.mu.Lock()
-	r.nextID++
-	id := r.nextID
-	ch := make(chan rpcResponse, 1)
-	r.pending[id] = ch
-	r.mu.Unlock()
-
-	req := map[string]any{"id": id, "method": method, "params": params}
-	data, err := json.Marshal(req)
-	if err != nil {
-		return nil, fmt.Errorf("marshal req: %w", err)
-	}
-	if _, err := r.stdin.Write(append(data, '\n')); err != nil {
-		return nil, fmt.Errorf("write req: %w", err)
-	}
-
-	select {
-	case res := <-ch:
-		if res.err != nil {
-			return nil, res.err
-		}
-		return res.result, nil
-	case <-ctx.Done():
-		return nil, fmt.Errorf("call %s: %w", method, ctx.Err())
-	}
-}
-
-// Ping 健康检查（带超时）。
-func (r *Runtime) Ping(ctx context.Context) error {
-	res, err := r.Call(ctx, "ping", map[string]any{})
-	if err != nil {
-		return err
-	}
-	var pong struct {
-		Pong    bool   `json:"pong"`
-		Version string `json:"version"`
-	}
-	if err := json.Unmarshal(res, &pong); err != nil {
-		return fmt.Errorf("unmarshal pong: %w", err)
-	}
-	if !pong.Pong {
-		return fmt.Errorf("ping 返回非 pong")
-	}
-	return nil
 }
 
 // Stop 停止子进程。
@@ -276,17 +187,19 @@ func (r *Runtime) Stop() {
 	})
 }
 
-// WaitReady 等待 runtime.ready 事件（启动握手）。
-func (r *Runtime) WaitReady(ctx context.Context) error {
-	ready := make(chan struct{})
-	var once sync.Once
-	r.On("runtime.ready", func(evt Event) {
-		once.Do(func() { close(ready) })
-	})
-	select {
-	case <-ready:
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("等待 runtime.ready 超时: %w", ctx.Err())
-	}
+// ErrChannelUnavailable 会话通道不可用：tcp 传输形态下连接管理器（后续 issue）
+// 未接入前的显式失败。
+var ErrChannelUnavailable = errors.New("runtime: 会话通道不可用（tcp 形态连接管理器未接入）")
+
+// UnavailableClient 显式失败的会话面客户端。tcp 传输在连接管理器接入前的
+// main 装配占位——禁止 noop 制造虚假可用（与 lifecycle 的
+// NewUnavailableRuntimeRegistrar 同一纪律，#87）。
+type UnavailableClient struct{}
+
+// Call 恒失败（显式 signalling，不静默）。
+func (UnavailableClient) Call(context.Context, string, any) (json.RawMessage, error) {
+	return nil, ErrChannelUnavailable
 }
+
+// On 事件注册 no-op（无连接，无事件）。
+func (UnavailableClient) On(string, EventHandler) {}
