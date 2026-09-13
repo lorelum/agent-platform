@@ -24,6 +24,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/k8s"
 	"github.com/lorelum/agent-platform/internal/lifecycle"
+	"github.com/lorelum/agent-platform/internal/runtime"
 	"github.com/lorelum/agent-platform/internal/session"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
@@ -40,6 +41,8 @@ type Server struct {
 	creator   *lifecycle.Creator
 	logger    *slog.Logger
 	mux       *http.ServeMux
+	// runtimeSnap IPC 通道快照提供方（tcp 部署态 = runtime.Manager；nil = stdio 本地形态）。
+	runtimeSnap func(containerID string) (runtime.Snapshot, bool)
 }
 
 // NewServer 组装 HTTP 服务（路由 + 中间件）。
@@ -95,6 +98,12 @@ func newServer(cfg *config.Config, store *storage.Store, sessMgr *session.Manage
 	s := &Server{cfg: cfg, store: store, sessMgr: sessMgr, gateway: gw, logReader: logReader, creator: creator, logger: logger, mux: http.NewServeMux()}
 	s.routes()
 	return s
+}
+
+// SetRuntimeSnapshotProvider 装配 IPC 通道快照提供方（tcp 部署态 = runtime.Manager；
+// 容器详情的 runtime 一等字段）。stdio 本地形态不调用（字段省略）。
+func (s *Server) SetRuntimeSnapshotProvider(f func(containerID string) (runtime.Snapshot, bool)) {
+	s.runtimeSnap = f
 }
 
 func (s *Server) routes() {
@@ -240,6 +249,8 @@ type ContainerView struct {
 type ContainerDetailView struct {
 	ContainerView
 	Version int64 `json:"version"`
+	// Runtime IPC 通道快照（tcp 部署态；nil = stdio 本地形态，省略字段）。
+	Runtime *runtime.Snapshot `json:"runtime,omitempty"`
 }
 
 type containerListResponse struct {
@@ -380,10 +391,18 @@ func (s *Server) handleGetContainer(w http.ResponseWriter, r *http.Request) {
 		writeMappedAPIError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, ContainerDetailView{
+	detail := ContainerDetailView{
 		ContainerView: containerViewOf(c),
 		Version:       c.DesiredRevision,
-	})
+	}
+	if s.runtimeSnap != nil {
+		// tcp 部署态：通道快照一等字段（无句柄 → unregistered，非省略——
+		// 「从未注册」与「注册过已注销」都是可观察状态）。
+		if snap, ok := s.runtimeSnap(c.ID); ok {
+			detail.Runtime = &snap
+		}
+	}
+	writeJSON(w, http.StatusOK, detail)
 }
 
 func (s *Server) handleUpdateContainerConfig(w http.ResponseWriter, r *http.Request) {

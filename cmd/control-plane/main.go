@@ -63,24 +63,42 @@ func main() {
 	var waiter interface {
 		WaitReady(context.Context, k8s.ObjectRefs) error
 	}
+	var k8sClient *k8s.Client
 	if cfg.K8sConfigured {
 		client, err := k8s.NewClient(cfg.K8sAPIURL, cfg.K8sToken, cfg.K8sCAFile, cfg.K8sNamespace)
 		if err != nil {
 			logger.Error("Kubernetes client 初始化失败", "err", err)
 			os.Exit(1)
 		}
-		operator, waiter = client, client
+		k8sClient, operator, waiter = client, client, client
 	}
-	creator := lifecycle.NewCreator(store, operator, waiter, lifecycle.NewUnavailableRuntimeRegistrar(), cfg, logger)
 
-	// 4. TS runtime（会话面）——按传输形态装配（ADR 0005 / #87）：
-	// stdio = 本地 spawn + 等 ready（开发态）；tcp = 不 spawn、不 WaitReady
-	//（部署态：连接管理器随后续 issue 接入前，会话通道经显式失败占位，
-	// healthz/readyz 不依赖 runtime）。
+	// 3c. runtime 通道装配（ADR 0005 / #88）：tcp 部署态 = 连接管理器 +
+	// k8s TokenSource（owned Secret <cid>-ipc）+ 真实 registrar；stdio 开发态 =
+	// 占位 registrar（Register 仅存在于 k8s 供给链）。tcp ⇒ K8sConfigured 由
+	// config 双向禁则保证，k8sClient 在此非 nil。
+	var ipcManager *runtime.Manager
+	registrar := lifecycle.NewUnavailableRuntimeRegistrar()
+	if cfg.RuntimeTransport == "tcp" {
+		tokenSrc, err := k8s.NewIPCTokenSource(k8sClient)
+		if err != nil {
+			logger.Error("ipc token source 初始化失败", "err", err)
+			os.Exit(1)
+		}
+		ipcManager = runtime.NewManager(logger, tokenSrc)
+		registrar = lifecycle.NewManagerRegistrar(ipcManager, tokenSrc, cfg.K8sNamespace, logger)
+	}
+	creator := lifecycle.NewCreator(store, operator, waiter, registrar, cfg, logger)
+
+	// 4. TS runtime（会话面）——按传输形态装配（ADR 0005）：
+	// stdio = 本地 spawn + 等 ready（开发态，会话走本地 handle，行为不变）；
+	// tcp = 连接管理器按容器路由（部署态），事件经 containerID 标签分发。
 	var sessMgr *session.Manager
 	if cfg.RuntimeTransport == "tcp" {
-		logger.Info("runtime transport=tcp：不 spawn 本地 TS runtime（连接管理器随后续 issue 接入，会话通道显式失败）")
-		sessMgr = session.NewManager(runtime.UnavailableClient{}, store, logger)
+		sessMgr = session.NewManager(nil, store, logger)
+		sessMgr.SetRouter(ipcManager)
+		ipcManager.OnEvent(sessMgr.HandleContainerEvent)
+		logger.Info("runtime transport=tcp：连接管理器已装配（按容器路由会话调用）")
 	} else {
 		rt := runtime.New(logger)
 		if err := rt.Start(ctx, cfg.NodePath, cfg.AgentRuntimeEntry, cfg.AgentRuntimeCwd); err != nil {
@@ -96,13 +114,20 @@ func main() {
 		cancelReady()
 		logger.Info("agent-runtime 就绪")
 		sessMgr = session.NewManager(rt, store, logger)
+		// 5. session manager（编排会话，订阅本地 TS 事件；tcp 形态经 OnEvent 标签分发）
+		sessMgr.Subscribe()
 	}
-
-	// 5. session manager（编排会话，订阅 TS 事件）
-	sessMgr.Subscribe()
 
 	// 6. http server（探针 + 认证 + API）
 	srv := httpsrv.NewServerWithCreator(cfg, store, sessMgr, logger, creator)
+	if ipcManager != nil {
+		mgr := ipcManager
+		// 容器详情 runtime 一等字段：无句柄 → unregistered（tcp 态恒有该对象）
+		srv.SetRuntimeSnapshotProvider(func(containerID string) (runtime.Snapshot, bool) {
+			snap, _ := mgr.Snapshot(containerID)
+			return snap, true
+		})
+	}
 	httpServer := &http.Server{
 		Addr:    cfg.ListenAddr,
 		Handler: srv.Handler(),

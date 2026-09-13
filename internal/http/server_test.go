@@ -700,3 +700,51 @@ func TestReleaseContainerRoute(t *testing.T) {
 		t.Fatalf("delete=%d unregister=%d", deletes, unregisters)
 	}
 }
+
+// TestContainerDetailRuntimeSnapshot 容器详情 runtime 一等字段：tcp 态提供方
+// 注入快照（无句柄 → unregistered 也返回）；stdio 态未装配则省略字段（#88）。
+func TestContainerDetailRuntimeSnapshot(t *testing.T) {
+	ctx := context.Background()
+	s := newTestServer(t, "test-token")
+	if err := s.store.CreateContainer(ctx, &storage.Container{ID: "c-rt", Name: "rt", Framework: "codex", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 未装配提供方（stdio 形态）：字段省略
+	rec := doReq(t, s.Handler(), "GET", "/v1/containers/c-rt", "test-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("detail = %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), `"runtime"`) {
+		t.Fatalf("stdio 形态不应含 runtime 字段: %s", rec.Body.String())
+	}
+
+	// 装配提供方（tcp 形态）：快照一等字段
+	s.SetRuntimeSnapshotProvider(func(containerID string) (runtime.Snapshot, bool) {
+		if containerID != "c-rt" {
+			return runtime.Snapshot{State: runtime.StateUnregistered, Transport: "tcp"}, false
+		}
+		return runtime.Snapshot{
+			State: runtime.StateHealthy, Transport: "tcp",
+			RuntimeInstanceID: "ri-1", RuntimeVersion: "0.1.0", PodUID: "pod-1",
+			LastHeartbeatAt: time.Unix(1700000000, 0).UTC(), LastErrorClass: "",
+		}, true
+	})
+	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-rt", "test-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("detail = %d", rec.Code)
+	}
+	var detail struct {
+		Runtime *runtime.Snapshot `json:"runtime"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Runtime == nil || detail.Runtime.State != runtime.StateHealthy ||
+		detail.Runtime.RuntimeInstanceID != "ri-1" || detail.Runtime.Transport != "tcp" {
+		t.Fatalf("runtime 快照不符: %+v", detail.Runtime)
+	}
+	if strings.Contains(rec.Body.String(), "token") {
+		t.Fatalf("详情响应疑似含凭据: %s", rec.Body.String())
+	}
+}
