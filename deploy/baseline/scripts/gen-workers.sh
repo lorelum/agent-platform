@@ -54,6 +54,20 @@ for name in "${names[@]}"; do
   echo "  ✓ ${OUT_DIR}/${name}"
 done
 
+# YAML 解析自检（live #94 事故：模板缩进错误 regen 后未被发现，apply 才爆
+# "mapping values are not allowed"）。python3/pyyaml 可用即校验，缺失则提醒不阻塞。
+if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' 2>/dev/null; then
+  for name in "${names[@]}"; do
+    python3 -c "
+import yaml
+list(yaml.safe_load_all(open('${OUT_DIR}/${name}.yaml', encoding='utf-8')))
+print('  ✓ ${name}.yaml YAML 解析通过')
+"
+  done
+else
+  echo '  ⚠ python3/pyyaml 不可用，跳过 YAML 自检（建议 pip3 install pyyaml）'
+fi
+
 # 缩量提醒：目录里多于本次 N 的旧生成物不会被本脚本删除
 ls "${OUT_DIR}"/codex-worker-*.yaml 2>/dev/null | while read -r f; do
   base="$(basename "${f}" .yaml)"
