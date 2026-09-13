@@ -19,12 +19,20 @@
       }
     },
     {
-      "title": "Response（TS → Go 回请求，带 id）",
+      "title": "Response（成功：id + result）",
       "type": "object",
       "required": ["id", "result"],
       "properties": {
         "id": { "type": "integer" },
-        "result": { "type": ["object", "null"] },
+        "result": { "type": ["object", "null"] }
+      }
+    },
+    {
+      "title": "Response（错误：id + error，无 result）",
+      "type": "object",
+      "required": ["id", "error"],
+      "properties": {
+        "id": { "type": "integer" },
         "error": { "$ref": "#/definitions/error" }
       }
     },
