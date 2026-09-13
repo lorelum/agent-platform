@@ -105,6 +105,12 @@ func main() {
 	}
 	creator := lifecycle.NewCreator(store, operator, waiter, registrar, cfg, logger)
 
+	// #92：adopt CLI 与 server 是独立进程，DB 的 running 容器（含 adopted）
+	// 启动时恢复到 Manager——尽力注册（单容器失败保持退避重连，不阻塞监听）。
+	if cfg.RuntimeTransport == "tcp" {
+		go lifecycle.RestoreRunning(ctx, store, registrar, cfg.K8sNamespace, logger)
+	}
+
 	// 4. TS runtime（会话面）——按传输形态装配（ADR 0005）：
 	// stdio = 本地 spawn + 等 ready（开发态，会话走本地 handle，行为不变）；
 	// tcp = 连接管理器按容器路由（部署态），事件经 containerID 标签分发。
