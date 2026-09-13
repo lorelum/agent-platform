@@ -56,19 +56,29 @@ func parseAPIURL(apiURL string) (*url.URL, error) {
 }
 
 // NewRESTLogReader 构造标准库 Kubernetes REST reader；caFile 为空时使用系统 CA。
-func NewRESTLogReader(apiURL, token, caFile, namespace string, client *http.Client) (*RESTLogReader, error) {
+// 凭据两形态（与 NewClient 对齐，#92 live 暴露的缺口）：Bearer token 或
+// X509 客户端证书（certFile+keyFile 互补），至少其一。
+func NewRESTLogReader(apiURL, token, caFile, certFile, keyFile, namespace string, client *http.Client) (*RESTLogReader, error) {
 	u, err := parseAPIURL(apiURL)
 	if err != nil {
 		return nil, err
 	}
-	if token == "" {
-		return nil, errors.New("Kubernetes API token is required")
+	if token == "" && certFile == "" && keyFile == "" {
+		return nil, errors.New("Kubernetes API 凭据缺失（token 或 X509 cert/key 至少其一）")
+	}
+	if (certFile == "") != (keyFile == "") {
+		return nil, errors.New("X509 客户端证书与私钥必须成对提供")
 	}
 	if namespace == "" {
 		return nil, errors.New("Kubernetes namespace is required")
 	}
 	if client == nil {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
+		if transport.TLSClientConfig == nil {
+			transport.TLSClientConfig = &tls.Config{}
+		} else {
+			transport.TLSClientConfig = transport.TLSClientConfig.Clone()
+		}
 		if caFile != "" {
 			pem, err := os.ReadFile(caFile)
 			if err != nil {
@@ -81,17 +91,16 @@ func NewRESTLogReader(apiURL, token, caFile, namespace string, client *http.Clie
 			if !pool.AppendCertsFromPEM(pem) {
 				return nil, fmt.Errorf("Kubernetes CA file contains no certificates")
 			}
-			if transport.TLSClientConfig == nil {
-				transport.TLSClientConfig = &tls.Config{}
-			} else {
-				transport.TLSClientConfig = transport.TLSClientConfig.Clone()
-			}
 			transport.TLSClientConfig.RootCAs = pool
-			client = &http.Client{Transport: transport}
 		}
-		if client == nil {
-			client = &http.Client{Transport: transport}
+		if certFile != "" {
+			pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+			if err != nil {
+				return nil, fmt.Errorf("load Kubernetes client cert/key: %w", err)
+			}
+			transport.TLSClientConfig.Certificates = []tls.Certificate{pair}
 		}
+		client = &http.Client{Transport: transport}
 	}
 	return &RESTLogReader{baseURL: u, token: token, namespace: namespace, client: client, timeout: DefaultRequestTimeout}, nil
 }

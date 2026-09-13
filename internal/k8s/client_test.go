@@ -1049,7 +1049,7 @@ func TestReconcileRepairsDriftAndKeepsServerDefaults(t *testing.T) {
 }
 
 // TestReconcileBaselineDualKeySelectorNotDrift baseline 存量双键 selector
-//（app legacy + worker）包含期望单键——子集语义不判 drift（review #94 F1：
+// （app legacy + worker）包含期望单键——子集语义不判 drift（review #94 F1：
 // adopt 后首轮 reconcile 不得把刚纳管的容器判成 spec_drift）。
 func TestReconcileBaselineDualKeySelectorNotDrift(t *testing.T) {
 	c, cs := newFakeOperator(t)

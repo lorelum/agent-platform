@@ -2,9 +2,9 @@
 # ============================================================
 # apply.sh —— 部署基线到 namespace agents
 # 用法:
-#   ./apply.sh all      ns + config + secrets 校验 + 网关 + 中继 + 全部 worker
-#   ./apply.sh infra    ns + config + secrets 校验 + 网关 + cloudflared
-#   ./apply.sh workers  全部已生成的 codex-worker-*.yaml
+#   ./apply.sh all      ns + secrets 校验 + 网关 + 中继 + 全部 worker
+#   ./apply.sh infra    ns + secrets 校验 + 网关 + cloudflared
+#   ./apply.sh workers  全部已生成的 codex-worker-*.yaml（含 per-worker CM）
 #   ./apply.sh status   概览
 # 前置: kubectl 上下文正确；密钥由 bootstrap-secrets.sh 在集群侧创建
 #       （密钥出库 #22：apply 不再触碰 Secret，只做存在性校验）
@@ -21,18 +21,6 @@ TARGET="${1:-all}"
 
 apply_namespace() {
   "${KUBECTL}" apply -f "${MANIFESTS}/namespace.yaml"
-}
-
-apply_config() {
-  # ConfigMap 从源文件生成（单一事实源 = config/ 目录）
-  #   config.toml      → codex 配置（/etc/codex-config/config.toml，热读）
-  #   model-catalog.json → codex 模型目录（context_window/思考档位；model_catalog_json 指向）
-  #   paseo-config.json → paseo daemon 配置模板（worker 首启写入 /root/.paseo/config.json）
-  "${KUBECTL}" -n "${NS}" create configmap codex-config \
-    --from-file=config.toml="${BASELINE}/config/codex-config.toml" \
-    --from-file=model-catalog.json="${BASELINE}/config/model-catalog.json" \
-    --from-file=paseo-config.json="${BASELINE}/config/paseo-config.json" \
-    --dry-run=client -o yaml | "${KUBECTL}" apply -f -
 }
 
 check_secrets() {
@@ -158,20 +146,19 @@ show_status() {
 
 case "${TARGET}" in
   infra)
-    echo ">> 部署基础设施（ns/config/secrets 校验/网关/中继）..."
-    apply_namespace; apply_config; check_secrets; apply_gateway; apply_relay
+    echo ">> 部署基础设施（ns/secrets 校验/网关/中继）..."
+    apply_namespace; check_secrets; apply_gateway; apply_relay
     ;;
   workers)
     echo ">> 部署全部 worker..."
-    # worker 依赖 codex-config ConfigMap（provider 块 = 进程启动读）；
-    # PR② 落地实测：跳过 config 的 workers 目标会滚出读旧配置的 pod
-    # （Missing OPENAI_API_KEY）。幂等前置，零成本。
-    apply_config
+    # per-worker ConfigMap 已随 gen-workers.sh 渲染进 worker manifest（#94 F2，
+    # 单一事实源 = config/ 目录）——apply worker 文件即含 CM，无需独立配置步骤；
+    # 改 config/ 后先 regen 再 apply（gen-workers.sh 自带解析/结构/内容自检）
     apply_workers
     ;;
   all)
     echo ">> 部署基线全套..."
-    apply_namespace; apply_config; check_secrets; apply_gateway; apply_relay; apply_workers
+    apply_namespace; check_secrets; apply_gateway; apply_relay; apply_workers
     ;;
   status)
     show_status
