@@ -7,6 +7,16 @@
 #   worker-package.json + worker-package-lock.json（npm ci 全图
 #   精确安装，传递依赖不漂移；版本变更改 package 后重生成 lock）
 # ============================================================
+# --- builder: agent-runtime（TS dist + 生产依赖，#92；构建上下文 = 仓库根）---
+FROM node:20-slim AS ts-builder
+WORKDIR /src
+COPY agent-runtime/package.json agent-runtime/package-lock.json ./agent-runtime/
+RUN cd agent-runtime && npm ci
+COPY agent-runtime/tsconfig.json agent-runtime/
+COPY agent-runtime/src/ agent-runtime/src/
+RUN cd agent-runtime && npx tsc && npm ci --omit=dev
+
+# --- runtime ---
 FROM node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0
 
 # 基本工具 + supervisord（进程托管）+ bubblewrap（codex 沙箱依赖，AP-03 §5）
@@ -18,12 +28,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # 依赖按 lockfile 全图安装（可复现）；bin 经 PATH 供 supervisord 裸命令解析。
 # 注意：npm ci 只认标准文件名，COPY 时重命名（仓库名保持 worker-* 前缀防歧义）
-COPY worker-package.json /opt/worker-deps/package.json
-COPY worker-package-lock.json /opt/worker-deps/package-lock.json
+COPY deploy/baseline/worker-package.json /opt/worker-deps/package.json
+COPY deploy/baseline/worker-package-lock.json /opt/worker-deps/package-lock.json
 RUN npm ci --prefix /opt/worker-deps --omit=dev
 ENV PATH="/opt/worker-deps/node_modules/.bin:${PATH}"
 
-COPY supervisord.conf /etc/supervisor/supervisord.conf
+COPY deploy/baseline/supervisord.conf /etc/supervisor/supervisord.conf
+# agent-runtime（会话面 TCP 形态，ADR 0002 选项 A）
+COPY --from=ts-builder /src/agent-runtime/dist /opt/agent-runtime/dist
+COPY --from=ts-builder /src/agent-runtime/node_modules /opt/agent-runtime/node_modules
 
 WORKDIR /workspace
 

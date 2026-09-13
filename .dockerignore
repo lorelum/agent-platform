@@ -1,4 +1,6 @@
-# Dockerfile.control-plane 的构建上下文是仓库根，这里排除一切镜像不需要的重量。
+# 两个 Dockerfile（control-plane / codex-worker）的构建上下文都是仓库根，
+# 这里排除一切镜像不需要的重量。codex-worker 需要 deploy/baseline 下的
+# supervisord/依赖清单（#92 起上下文从 ./deploy/baseline 切根）——保留。
 .git
 .github
 .vscode
@@ -9,4 +11,8 @@ out
 coverage
 logs
 *.log
-deploy
+deploy/baseline/manifests
+deploy/baseline/scripts
+deploy/baseline/config
+deploy/baseline/*.md
+deploy/baseline/*example*

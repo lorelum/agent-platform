@@ -9,7 +9,7 @@
  * （base_url 走 llm-gateway 无 key）——本模块不持任何上游密钥。
  */
 
-import { AppServerClient } from './appserver.js';
+import type { AppServerBackend } from './appserver.js';
 
 export type SessionStartParams = {
   cwd?: string;
@@ -26,12 +26,12 @@ export type SessionEvents = {
 
 /** 一个 codex 会话（一个 thread）。 */
 export class CodexSession {
-  private client: AppServerClient;
+  private client: AppServerBackend;
   private threadId: string | null = null;
   private turnId: string | null = null;
   private turnActive = false;
 
-  constructor(client: AppServerClient) {
+  constructor(client: AppServerBackend) {
     this.client = client;
   }
 

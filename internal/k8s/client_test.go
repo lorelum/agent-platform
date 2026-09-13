@@ -1047,3 +1047,31 @@ func TestReconcileRepairsDriftAndKeepsServerDefaults(t *testing.T) {
 		}
 	}
 }
+
+// TestReconcileBaselineDualKeySelectorNotDrift baseline 存量双键 selector
+//（app legacy + worker）包含期望单键——子集语义不判 drift（review #94 F1：
+// adopt 后首轮 reconcile 不得把刚纳管的容器判成 spec_drift）。
+func TestReconcileBaselineDualKeySelectorNotDrift(t *testing.T) {
+	c, cs := newFakeOperator(t)
+	spec := testSpec()
+	ctx := context.Background()
+	if _, err := c.Provision(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	dep, err := cs.AppsV1().Deployments("agents").Get(ctx, spec.ContainerID, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 现网双键（baseline 形态）：app legacy 键叠加在 worker 单键之上
+	dep.Spec.Selector.MatchLabels[LabelAppLegacy] = AppLegacyCodex
+	if _, err := cs.AppsV1().Deployments("agents").Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := c.Reconcile(ctx, spec)
+	if err != nil {
+		t.Fatalf("双键 selector 含期望单键不应判 drift: %v", err)
+	}
+	if result.Changed {
+		t.Fatal("子集语义下不应触发 Update")
+	}
+}

@@ -11,6 +11,7 @@
 
 import { readFileSync } from 'node:fs';
 import { AppServerClient } from './codex/appserver.js';
+import { AppServerWsClient } from './codex/appserver-ws.js';
 import { CodexSession, type SessionStartParams } from './codex/session.js';
 import { registerStatusHandlers } from './handlers/status.js';
 import { IpcServer } from './ipc/index.js';
@@ -47,18 +48,13 @@ function parseArgs(): { transport: 'stdio' | 'tcp'; port: number } {
 const { transport, port } = parseArgs();
 const server = new IpcServer(VERSION);
 
-// app-server 客户端：stdio（dev）= 本地 spawn；tcp（worker 内）= 无（见文件头）
-const appServer = transport === 'stdio' ? new AppServerClient() : null;
+// app-server 客户端（#92 传输改造）：stdio（dev）= 本地 spawn；tcp（worker 内）
+// = ws 客户端连常驻 app-server（ws://127.0.0.1:4500 + Bearer /run/codex-ws-token，
+// ADR 0002 选项 A——与电脑端同 token 同路径，断线退避重连）
+const appServer = transport === 'stdio' ? new AppServerClient() : new AppServerWsClient();
 
 // 会话注册表：sessionId → CodexSession（跟踪 thread，供 steer/interrupt）
 const sessions = new Map<string, CodexSession>();
-
-function requireAppServer(): AppServerClient {
-  if (!appServer) {
-    throw new Error('session 能力未接入：tcp 形态等待 app-server ws 客户端（部署收口批次）');
-  }
-  return appServer;
-}
 
 // ping：健康检查
 server.on('ping', async () => ({ pong: true, version: VERSION }));
@@ -68,10 +64,9 @@ registerStatusHandlers(server, { appServer, sessions });
 
 // session/start：起 codex 会话（thread），事件经 IPC 流回 Go
 server.on('session/start', async (params) => {
-  const client = requireAppServer();
   const p = params as unknown as SessionStartParams & { sessionId?: string };
   const sessionId = p.sessionId ?? `sess-${Date.now()}`;
-  const session = new CodexSession(client);
+  const session = new CodexSession(appServer);
   sessions.set(sessionId, session);
 
   // 事件 → IPC 通知（Go 编排面消费）

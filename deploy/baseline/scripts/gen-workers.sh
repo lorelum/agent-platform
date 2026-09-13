@@ -24,8 +24,33 @@ else
 fi
 [ "${#names[@]}" -eq "${N}" ] || { echo "名字数量(${#names[@]}) != N(${N})"; exit 1; }
 
+# per-worker ConfigMap（#94 F2：Adopt 五类校验需要 <name>-config；内容 =
+# baseline/config 真源 + desired-config.json 空 baseline——与 renderer 内置
+# 默认对齐，adopt 后 reconcile 对拍 repaired=0）
+indent4() { sed 's/^./    &/' "$1"; } # 仅缩进非空行，空行不留尾随空白
 for name in "${names[@]}"; do
-  sed "s/__NAME__/${name}/g" "${TEMPLATE}" > "${OUT_DIR}/${name}.yaml"
+  {
+    sed "s/__NAME__/${name}/g" "${TEMPLATE}"
+    echo '---'
+    echo '# per-worker ConfigMap（gen-workers 渲染；内容与 internal renderer 内置默认对齐）'
+    echo 'apiVersion: v1'
+    echo 'kind: ConfigMap'
+    echo 'metadata:'
+    echo "  name: ${name}-config"
+    echo '  labels:'
+    echo '    app.kubernetes.io/managed-by: agent-platform'
+    echo "    agentplatform.io/container-id: ${name}"
+    echo '    agentplatform.io/framework: codex'
+    echo "    worker: ${name}"
+    echo 'data:'
+    echo '  config.toml: |'
+    indent4 "${BASELINE}/config/codex-config.toml"
+    echo '  model-catalog.json: |'
+    indent4 "${BASELINE}/config/model-catalog.json"
+    echo '  paseo-config.json: |'
+    indent4 "${BASELINE}/config/paseo-config.json"
+    echo '  desired-config.json: "{}"'
+  } > "${OUT_DIR}/${name}.yaml"
   echo "  ✓ ${OUT_DIR}/${name}"
 done
 

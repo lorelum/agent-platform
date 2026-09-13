@@ -144,11 +144,23 @@ func selectorTemplateMatches(selector *metav1.LabelSelector, labels map[string]s
 	return true
 }
 
+// selectorMatches 对拍用子集语义（want ⊆ got，review #94 F1）：平台创建对象
+// 恒为全等（相等是子集特例）；baseline 存量双键（app legacy + worker）包含
+// 期望单键（worker）——adopt 后 reconcile 不误判 spec_drift。selector 不可变
+// （apiserver 层挡死），「被改宽」本就无检测面，子集化无损失。
 func selectorMatches(got, want *metav1.LabelSelector) bool {
 	if got == nil || want == nil {
 		return got == want
 	}
-	return reflect.DeepEqual(got.MatchLabels, want.MatchLabels) && reflect.DeepEqual(got.MatchExpressions, want.MatchExpressions)
+	for k, v := range want.MatchLabels {
+		if got.MatchLabels[k] != v {
+			return false
+		}
+	}
+	if len(want.MatchExpressions) > 0 {
+		return reflect.DeepEqual(got.MatchExpressions, want.MatchExpressions)
+	}
+	return true
 }
 
 // podSpecDrifts 只比较渲染模板真正设置的白名单字段（对齐 issue #85 的修复面：
