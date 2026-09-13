@@ -3,17 +3,20 @@
 // ADR 0001 / #39 / ADR 0005：帧协议为 NDJSON JSON-RPC（ipc/ipc.schema.json），
 // 传输双形态同构——dev = 本地 spawn（stdio），部署 = TCP（控制面拨号
 // worker :4600，首帧 hello 鉴权）。分层：
+//
 //   - frameEngine（protocol.go）：帧引擎，不感知传输；
+//
 //   - Runtime（本文件）：stdio 策略——spawn + 崩溃 autorestart + hello 检查；
+//
 //   - TCPClient（transport.go）：部署态单连接客户端。
 //
-// 连接管理器（containerId → handle、退避重连、通道快照）属后续 issue。
+//   - Manager（manager.go）：连接管理器——containerId → handle、退避重连、
+//     make-before-break 轮换、通道快照（#88）。
 package runtime
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -186,20 +189,3 @@ func (r *Runtime) Stop() {
 		}
 	})
 }
-
-// ErrChannelUnavailable 会话通道不可用：tcp 传输形态下连接管理器（后续 issue）
-// 未接入前的显式失败。
-var ErrChannelUnavailable = errors.New("runtime: 会话通道不可用（tcp 形态连接管理器未接入）")
-
-// UnavailableClient 显式失败的会话面客户端。tcp 传输在连接管理器接入前的
-// main 装配占位——禁止 noop 制造虚假可用（与 lifecycle 的
-// NewUnavailableRuntimeRegistrar 同一纪律，#87）。
-type UnavailableClient struct{}
-
-// Call 恒失败（显式 signalling，不静默）。
-func (UnavailableClient) Call(context.Context, string, any) (json.RawMessage, error) {
-	return nil, ErrChannelUnavailable
-}
-
-// On 事件注册 no-op（无连接，无事件）。
-func (UnavailableClient) On(string, EventHandler) {}
