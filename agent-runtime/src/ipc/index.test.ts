@@ -246,6 +246,56 @@ test('stdio 形态：免鉴权、attach 即 active、hello 无 token 通过', as
   assert.equal(pong.result?.pong, true);
 });
 
+test('增量帧超限（带换行、同批到达）：完整超限帧同样被拒绝', async () => {
+  const { server, port } = await startServer();
+  const c = await connect(port);
+  // 单次 write：合法 ping JSON 但总长 >1MB，换行符同批到达（review F1 复现路径）
+  const pad = 'b'.repeat(MAX_FRAME_BYTES);
+  c.sock.write(`{"id":1,"method":"ping","params":{"pad":"${pad}"}}
+`);
+  await c.closed;
+  await new Promise((resolve) => setTimeout(resolve, 50)); // 留窗口确认无迟到响应
+  assert.equal(c.pending, 0); // 超限 ping 不得被处理/响应
+  await server.close();
+});
+
+test('空 token / 空 token 文件一律拒绝（fail-closed，review F2）', async () => {
+  // 空 token 文件（空 Secret key 误配置形态）：一切握手拒绝
+  const empty = new IpcServer('test');
+  empty.requireAuth = true;
+  empty.tokenProvider = () => Buffer.alloc(0);
+  const emptyPort = await empty.listen(0, '127.0.0.1');
+  const c1 = await connect(emptyPort);
+  assert.equal(errCode(await c1.helloOk(1, 'any-token')), -32001);
+  await c1.closed;
+  const c2 = await connect(emptyPort);
+  c2.send({ id: 1, method: 'hello', params: { protocolVersion: PROTOCOL_VERSION, token: '' } });
+  assert.equal(errCode(await c2.next()), -32001);
+  await c2.closed;
+  await empty.close();
+
+  // 非空 token 文件 + 空 token 请求：拒绝
+  const { server, port } = await startServer();
+  const c3 = await connect(port);
+  c3.send({ id: 1, method: 'hello', params: { protocolVersion: PROTOCOL_VERSION, token: '' } });
+  assert.equal(errCode(await c3.next()), -32001);
+  await c3.closed;
+  await server.close();
+});
+
+test('握手拒绝的错误帧先于断开送达（对端暂停读取时仍不丢，review S1）', async () => {
+  const { server, port } = await startServer();
+  const c = await connect(port);
+  c.sock.pause(); // 对端暂不读：错误帧进入写路径
+  c.send({ id: 1, method: 'hello', params: { protocolVersion: PROTOCOL_VERSION, token: 'wrong' } });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  c.sock.resume();
+  const res = await c.next();
+  assert.equal(errCode(res), -32001); // 错误码先到，断开在后
+  await c.closed;
+  await server.close();
+});
+
 function readLine(stream: PassThrough, timeoutMs = 2000): Promise<string> {
   return new Promise((resolve, reject) => {
     let buf = '';

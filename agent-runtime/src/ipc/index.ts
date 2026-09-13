@@ -61,7 +61,14 @@ class LineReader {
       this.buf = this.buf.length === 0 ? chunk : Buffer.concat([this.buf, chunk]);
       let nl = this.buf.indexOf(0x0a);
       while (nl >= 0) {
-        const line = this.buf.subarray(0, nl).toString('utf8').trim();
+        const frame = this.buf.subarray(0, nl);
+        // 帧长检查在分发之前：换行与超限字节同批到达的完整超限帧同样拒绝（review F1）
+        if (frame.length > MAX_FRAME_BYTES) {
+          this.stopped = true;
+          onOversize();
+          return;
+        }
+        const line = frame.toString('utf8').trim();
         this.buf = this.buf.subarray(nl + 1);
         if (line) onLine(line);
         nl = this.buf.indexOf(0x0a);
@@ -132,6 +139,16 @@ class Connection {
     this.streams.close();
   }
 
+  /** 拒绝握手：先保证错误帧完整写出（end 排空未决写）再关闭——destroy 会丢弃未决写（review S1）。 */
+  private reject(reason: string): void {
+    log(`connection rejected: ${reason}`);
+    this.clearTimer();
+    this.closed = true;
+    this.streams.output.end();
+    // end 后对端若迟迟不关，兜底强断
+    setTimeout(() => this.streams.close(), 2000).unref();
+  }
+
   /** 被新认证连接驱逐（单活跃所有权，ADR 0005）。 */
   evict(): void {
     this.destroy('evicted');
@@ -169,13 +186,13 @@ class Connection {
     const params = frameParams(req);
     if (params.protocolVersion !== PROTOCOL_VERSION) {
       this.respondError(id, ErrCode.versionMismatch, `protocolVersion 不匹配（对端 ${String(params.protocolVersion)}，本端 ${PROTOCOL_VERSION}）`);
-      this.destroy('version_mismatch');
+      this.reject('version_mismatch');
       return;
     }
     if (this.server.requireAuth && !this.tokenMatches(params.token)) {
-      // 仅断本连接——认证失败不得影响在途 active
+      // 仅断本连接——认证失败不得影响在途 active；错误帧先送达再关闭
       this.respondError(id, ErrCode.authRejected, 'auth failed');
-      this.destroy('auth_rejected');
+      this.reject('auth_rejected');
       return;
     }
     this.clearTimer();
@@ -187,7 +204,9 @@ class Connection {
   /** token 校验：sha256 后 constant-time 比较（等长无长度泄漏）；文件重读由 tokenProvider 负责。 */
   private tokenMatches(token: unknown): boolean {
     const expect = this.server.tokenProvider?.();
-    if (expect === null || expect === undefined || typeof token !== 'string') return false;
+    // 空凭据（空文件 / 空 token）直接拒绝——不得把空串当有效凭据（review F2）
+    if (expect === null || expect === undefined || expect.length === 0) return false;
+    if (typeof token !== 'string' || token.length === 0) return false;
     const a = createHash('sha256').update(expect).digest();
     const b = createHash('sha256').update(token, 'utf8').digest();
     return timingSafeEqual(a, b);
@@ -265,8 +284,9 @@ export class IpcServer {
   /** stdio 形态：单连接、免鉴权、构造即 active（runtime.ready 启动事件可达）。 */
   attachStdio(): void {
     this.attach(process.stdin, process.stdout, () => {
-      // stdio 无对端 socket 可毁：停读即断流（生命周期由父进程管理）
-      process.stdin.removeAllListeners('data');
+      // stdio 通道协议性断裂（如超限帧）：退出让父进程 supervisor 观察到死亡并重启，
+      // 而不是停在「不再读帧」的僵死态（review F3）
+      process.exit(1);
     });
   }
 
