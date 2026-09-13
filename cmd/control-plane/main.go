@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"log"
 	"log/slog"
 	"net"
@@ -24,12 +25,22 @@ import (
 )
 
 func main() {
+	// --adopt-worker <id>：存量 worker 纳管登记（#91，一次执行退出）——
+	// 读现网快照 → 归属校验 → owned Secret 读回 → DB（running + refs adopted）。
+	adoptID := flag.String("adopt-worker", "", "存量 worker 纳管登记（container id；执行后退出）")
+	flag.Parse()
+
 	ctx := context.Background()
 
 	// 1. config（env 加载；fail-closed：非法值启动即退出）
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("config: %v", err)
+	}
+
+	if *adoptID != "" {
+		runAdopt(ctx, cfg, *adoptID)
+		return
 	}
 
 	// 2. logger（slog，级别走 config）
@@ -65,7 +76,11 @@ func main() {
 	}
 	var k8sClient *k8s.Client
 	if cfg.K8sConfigured {
-		client, err := k8s.NewClient(cfg.K8sAPIURL, cfg.K8sToken, cfg.K8sCAFile, cfg.K8sNamespace)
+		client, err := k8s.NewClient(cfg.K8sAPIURL, k8s.ClientAuth{
+			BearerToken:    cfg.K8sToken,
+			ClientCertFile: cfg.K8sClientCertFile,
+			ClientKeyFile:  cfg.K8sClientKeyFile,
+		}, cfg.K8sCAFile, cfg.K8sNamespace)
 		if err != nil {
 			logger.Error("Kubernetes client 初始化失败", "err", err)
 			os.Exit(1)
@@ -86,7 +101,7 @@ func main() {
 			os.Exit(1)
 		}
 		ipcManager = runtime.NewManager(logger, tokenSrc)
-		registrar = lifecycle.NewManagerRegistrar(ipcManager, tokenSrc, cfg.K8sNamespace, logger)
+		registrar = lifecycle.NewManagerRegistrar(ipcManager, tokenSrc, cfg.K8sNamespace, cfg.RuntimeDialTemplate, logger)
 	}
 	creator := lifecycle.NewCreator(store, operator, waiter, registrar, cfg, logger)
 
@@ -152,6 +167,36 @@ func main() {
 	logger.Info("control-plane listening", "addr", cfg.ListenAddr)
 	if err := httpServer.Serve(listener); err != nil && err != http.ErrServerClosed {
 		logger.Error("http server", "err", err)
+		os.Exit(1)
+	}
+}
+
+// runAdopt 存量 worker 纳管登记 CLI 路径（#91）：复用 server 同源的 config /
+// storage / k8s 装配，调 lifecycle.AdoptExisting 后退出。要求 Kubernetes 已
+// 配置（X509 或 Bearer）；纯登记不占端口、不启动 reconciler。
+func runAdopt(ctx context.Context, cfg *config.Config, containerID string) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	if !cfg.K8sConfigured {
+		logger.Error("adopt 需要 Kubernetes 配置（CONTROL_PLANE_K8S_*）")
+		os.Exit(1)
+	}
+	store, err := storage.Open(ctx, cfg.DBPath)
+	if err != nil {
+		logger.Error("storage 打开失败", "err", err)
+		os.Exit(1)
+	}
+	defer store.Close()
+	client, err := k8s.NewClient(cfg.K8sAPIURL, k8s.ClientAuth{
+		BearerToken:    cfg.K8sToken,
+		ClientCertFile: cfg.K8sClientCertFile,
+		ClientKeyFile:  cfg.K8sClientKeyFile,
+	}, cfg.K8sCAFile, cfg.K8sNamespace)
+	if err != nil {
+		logger.Error("Kubernetes client 初始化失败", "err", err)
+		os.Exit(1)
+	}
+	if err := lifecycle.AdoptExisting(ctx, store, client, client, client, containerID, logger); err != nil {
+		logger.Error("纳管失败", "container", containerID, "err", err)
 		os.Exit(1)
 	}
 }
