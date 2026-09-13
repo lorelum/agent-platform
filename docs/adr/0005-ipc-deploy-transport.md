@@ -1,6 +1,6 @@
 # ADR 0005: IPC 部署化——stdio/TCP 双传输、单活跃连接与通道健康分层
 
-- **状态**：Proposed
+- **状态**：Accepted（实现随 #87/#88 合入）
 - **日期**：2026-09-12
 - **决策者**：维护者（2026-09 IPC 部署化设计评审拍板；随 #87 PR 合入后转 Accepted）
 - **关联**：Issue #87（传输与握手实现）、#88（连接管理器与恢复出口实现）、ADR 0001（混合架构，本 ADR 细化其传输形态）、ADR 0002（worker 拓扑，并行边界）、`ipc/ipc.schema.json`、`internal/k8s/templates/service.yaml`

@@ -18,7 +18,7 @@
 | 0002 | [worker 内 agent-runtime 复用常驻 codex app-server 的部署拓扑](./0002-worker-runtime-appserver-topology.md) | Accepted（2026-09-08，S0 spike #63 验证） |
 | 0003 | [llm-gateway v2 的数据面、管理面与 Secret 热载边界](./0003-llm-gateway-v2.md) | Accepted（2026-09-09，Issue #66 对齐） |
 | 0004 | [网关直连 HTTPS 上游与 443 出向](./0004-gateway-https-upstream-egress.md) | Accepted（2026-09-09，Issue #71 对齐；更新 0003 的出向面决策） |
-| 0005 | [IPC 部署化——stdio/TCP 双传输、单活跃连接与通道健康分层](./0005-ipc-deploy-transport.md) | Proposed（2026-09-12，随 #87/#88 实现合入） |
+| 0005 | [IPC 部署化——stdio/TCP 双传输、单活跃连接与通道健康分层](./0005-ipc-deploy-transport.md) | Accepted（2026-09-12，实现随 #87/#89 与 #88 PR 合入） |
 
 ## 关联
 
