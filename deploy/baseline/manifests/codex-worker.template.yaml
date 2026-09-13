@@ -142,6 +142,7 @@ metadata:
     app.kubernetes.io/managed-by: agent-platform
     agentplatform.io/container-id: __NAME__
     agentplatform.io/framework: codex
+    worker: __NAME__
     app: codex-worker
 spec:
   selector:
