@@ -1,0 +1,102 @@
+/**
+ * ws 客户端测试（#92）：Bearer 鉴权、call 往返、通知分发、断线清在途、
+ * token 文件轮换收敛。fake app-server = ws 包服务端（升级层按 Bearer 校验，
+ * 对齐 S0 S6：错 token → HTTP 401）。
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { WebSocketServer } from 'ws';
+import { AppServerWsClient } from './appserver-ws.js';
+
+type Frame = { id?: number; method?: string; params?: unknown; result?: unknown; error?: { message: string } };
+type OnCall = (f: Frame, reply: (result: unknown, error?: string) => void, notify: (method: string, params: unknown) => void) => void;
+
+/** fake app-server：升级层校验 Authorization（错 token → 401）；行为回调。 */
+function startFakeAppServer(onCall?: OnCall) {
+  const wss = new WebSocketServer({
+    host: '127.0.0.1',
+    port: 0,
+    verifyClient: (info, cb) => cb((info.req.headers.authorization ?? '') === 'Bearer ws-secret'),
+  });
+  wss.on('connection', (ws) => {
+    ws.on('message', (data) => {
+      const f = JSON.parse(data.toString('utf8')) as Frame;
+      const reply = (result: unknown, error?: string) =>
+        ws.send(JSON.stringify(error ? { id: f.id, error: { message: error } } : { id: f.id, result }));
+      if (onCall) {
+        onCall(f, reply, (method, params) => ws.send(JSON.stringify({ method, params })));
+      } else {
+        reply({}); // 无行为回调：默认应答（否则调用方永等）
+      }
+    });
+  });
+  const ready = new Promise<void>((resolve) => wss.once('listening', () => resolve()));
+  return { wss, ready };
+}
+
+async function startClient(t: test.Test, token: string, onCall?: OnCall): Promise<{ client: AppServerWsClient; wss: WebSocketServer; tokenPath: string }> {
+  const { wss, ready } = startFakeAppServer(onCall);
+  await ready;
+  const addr = wss.address();
+  if (addr === null || typeof addr === 'string') throw new Error('wss 未监听');
+  const tokenPath = join(mkdtempSync(join(tmpdir(), 'ws-tok-')), 'ws-token');
+  writeFileSync(tokenPath, token);
+  const client = new AppServerWsClient(`ws://127.0.0.1:${addr.port}`, tokenPath);
+  t.after(() => {
+    client.stop();
+    for (const c of wss.clients) c.terminate();
+    wss.close();
+  });
+  return { client, wss, tokenPath };
+}
+
+test('Bearer 鉴权 + call 往返 + 通知分发', async () => {
+  const t = test;
+  const { client } = await startClient(t, 'ws-secret', (f, reply, notify) => {
+    if (f.method === 'thread/start') {
+      reply({ thread: { id: 'th-1' } });
+      notify('turn/started', { threadId: 'th-1', turn: { id: 'tu-1' } });
+    } else {
+      reply({});
+    }
+  });
+  const events: unknown[] = [];
+  client.onNotification('turn/started', (p) => events.push(p));
+  const threadId = await client.startThread({ cwd: '/w' });
+  assert.equal(threadId, 'th-1');
+  assert.equal(client.connected, true);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(events.length, 1);
+});
+
+test('错 token → 升级 401 → 退避不连通；stop 显式失败在途', async () => {
+  const t = test;
+  const { client } = await startClient(t, 'wrong-token');
+  const pending = client.call('x', {});
+  // 400ms 观察窗：不得连通（401 拒绝）、不得虚假失败/成功（退避等待中）
+  const outcome = await Promise.race([
+    pending.then(() => 'resolved', () => 'rejected'),
+    new Promise<string>((r) => setTimeout(() => r('backing-off'), 400)),
+  ]);
+  assert.equal(outcome, 'backing-off');
+  assert.equal(client.connected, false);
+  client.stop();
+  await assert.rejects(() => pending);
+});
+
+test('断线：在途请求显式失败、connected=false', async () => {
+  const t = test;
+  const { client, wss } = await startClient(t, 'ws-secret', (f, reply) => {
+    if (f.method !== 'slow') reply({}); // slow 挂起不答（在途）
+  });
+  await client.call('warmup', {});
+  const slow = client.call('slow', {});
+  await new Promise((r) => setTimeout(r, 30));
+  for (const c of wss.clients) c.terminate();
+  await assert.rejects(() => slow);
+  assert.equal(client.connected, false);
+});

@@ -9,16 +9,17 @@
     "build": "tsc",
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
-    "test": "tsx --test src/ipc/index.test.ts src/handlers/status.test.ts",
+    "test": "tsx --test src/ipc/index.test.ts src/handlers/status.test.ts src/codex/appserver-ws.test.ts",
     "gen:api": "openapi-typescript ../openapi/openapi.yaml -o src/generated/api.ts"
-  },
-  "dependencies": {
-    "@openai/codex-sdk": "^0.153.4"
   },
   "devDependencies": {
     "@types/node": "^26.4.1",
+    "@types/ws": "^8.5.0",
     "openapi-typescript": "7.13.0",
     "tsx": "^4.20.0",
     "typescript": "^5.7.0"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
   }
 }

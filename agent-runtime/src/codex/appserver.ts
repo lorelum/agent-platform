@@ -47,7 +47,21 @@ function resolveCodexInvocation(): { cmd: string; args: string[]; shell: boolean
   return { cmd: 'codex', args: [], shell: false };
 }
 
-export class AppServerClient {
+/** codex app-server 后端连接（#92）：stdio spawn（开发态）与 ws 客户端
+ *（部署态，ws://127.0.0.1:4500 + Bearer）共用形态——CodexSession 只依赖此接口。 */
+export type AppServerBackend = {
+  startThread(params: Record<string, unknown>): Promise<string>;
+  startTurn(threadId: string, input: unknown[]): Promise<void>;
+  steer(threadId: string, input: unknown[]): Promise<void>;
+  interrupt(threadId: string, turnId: string): Promise<void>;
+  call(method: string, params: unknown): Promise<unknown>;
+  onNotification(method: string, handler: (params: unknown) => void): void;
+  /** 子进程存活 / ws 连接开。 */
+  readonly connected: boolean;
+  stop(): void;
+};
+
+export class AppServerClient implements AppServerBackend {
   private proc: ChildProcess;
   private rl: ReturnType<typeof createInterface>;
   private nextId = 0;
