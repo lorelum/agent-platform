@@ -201,8 +201,16 @@ func retryEligible(updatedAt string, now time.Time) bool {
 }
 
 func (r *Reconciler) reconcileRunning(ctx context.Context, current storage.Container) {
+	// workerSpec 失败 = DB 期望态自身不可渲染（如绑定 profile 的 data_json
+	// 被改坏）——配置级错误不落 k8s，不把容器打 failed（那会触发 provision
+	// 重跑路径），记录后跳过，等 profile 修复后自然恢复。
+	spec, err := r.creator.workerSpec(ctx, current)
+	if err != nil {
+		r.logger.Error("render worker spec from desired state failed", "container", current.ID, "err", err)
+		return
+	}
 	opCtx, cancel := context.WithTimeout(ctx, reconcileOperationTimeout)
-	result, err := r.creator.operator.Reconcile(opCtx, r.creator.workerSpec(current))
+	result, err := r.creator.operator.Reconcile(opCtx, spec)
 	cancel()
 	if err != nil {
 		switch {

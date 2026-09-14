@@ -736,6 +736,24 @@ func (s *Store) SetContainerStatusWithReason(ctx context.Context, id, status, re
 	return nil
 }
 
+// SetContainerCatalogProfile 更新容器的 catalog profile 绑定（激活链第一步：
+// 先写 DB 期望态，再 patch 集群侧——顺序见 issue #111）。空串表示解绑，
+// profile 不存在由调用方在写库前校验（外键约束兜底冲突映射）。
+func (s *Store) SetContainerCatalogProfile(ctx context.Context, id, profileID string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE containers SET catalog_profile_id = ?, updated_at = datetime('now') WHERE id = ?`, nullableString(profileID), id)
+	if err != nil {
+		return mapStorageError("set container catalog profile", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("set container catalog profile rows affected: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("set container catalog profile %s: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
 // RetryFailedContainer 以 CAS 方式将可重试失败恢复为 creating。
 func (s *Store) RetryFailedContainer(ctx context.Context, id string) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `UPDATE containers
