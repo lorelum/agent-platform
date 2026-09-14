@@ -535,3 +535,178 @@ func TestManagerServeDropBackoff(t *testing.T) {
 		t.Fatalf("重连后未恢复健康: %+v", snap)
 	}
 }
+
+// TestManagerOnEventBridgeDeliversNotifications tcp 事件桥（F1 修复回归）：
+// worker 通知帧经 OnDefault → emitEvent 打 containerID 标签送达 OnEvent 消费方。
+// 修复前该链路断裂：emitEvent 零调用点，通知帧在 frameEngine 静默丢弃——
+// worker 内 turn 可执行，Go 侧 session 状态永不更新（#92 会话事件回传缺口）。
+func TestManagerOnEventBridgeDeliversNotifications(t *testing.T) {
+	var hellos, pings atomic.Int64
+	handler, _ := tokenTS(&hellos, &pings)
+	// ping 应答后推一帧 session.started（transport_test.go:96 同模式）
+	wrapped := func(conn net.Conn, line []byte) bool {
+		if parseFakeReq(line).Method == "ping" {
+			handler(conn, line)
+			writeFakeFrame(conn, map[string]any{"method": "session.started", "params": map[string]any{"sessionId": "sess-live"}})
+			return true
+		}
+		return handler(conn, line)
+	}
+	addr, _ := startFakeTS(t, wrapped)
+
+	type labeled struct {
+		container string
+		evt       Event
+	}
+	events := make(chan labeled, 4)
+	tok := &tokenFake{token: "tok-1"}
+	m := NewManager(testLogger(), tok)
+	m.OnEvent(func(containerID string, evt Event) {
+		select {
+		case events <- labeled{containerID, evt}:
+		default:
+		}
+	})
+	m.SetParams(handleParams{backoffBase: 5 * time.Millisecond, backoffCap: 40 * time.Millisecond, pingEvery: 20 * time.Millisecond, pingTimeout: 500 * time.Millisecond})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := m.Register(ctx, "ctr-live", addr); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	waitState(t, m, "ctr-live", StateHealthy, time.Second)
+
+	select {
+	case got := <-events:
+		if got.container != "ctr-live" || got.evt.Method != "session.started" {
+			t.Fatalf("事件标签/方法不符: container=%q method=%q", got.container, got.evt.Method)
+		}
+		var p struct {
+			SessionID string `json:"sessionId"`
+		}
+		if err := json.Unmarshal(got.evt.Params, &p); err != nil || p.SessionID != "sess-live" {
+			t.Fatalf("params 不符: %s err=%v", got.evt.Params, err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("通知事件未到达 OnEvent 回调（桥接断裂）")
+	}
+}
+
+// TestManagerOnEventBridgeSurvivesReconnect 桥随连接重建（F1 根因回归）：
+// 每次 dial 是新 frameEngine，桥必须逐连接注册。首连断开、仅在第二连上推
+// 事件——重连后事件仍达 OnEvent。
+func TestManagerOnEventBridgeSurvivesReconnect(t *testing.T) {
+	var hellos, pings atomic.Int64
+	handler, _ := tokenTS(&hellos, &pings)
+	wrapped := func(conn net.Conn, line []byte) bool {
+		req := parseFakeReq(line)
+		if req.Method != "ping" {
+			return handler(conn, line)
+		}
+		if hellos.Load() == 1 {
+			return false // 断开首连，触发退避重连
+		}
+		handler(conn, line)
+		writeFakeFrame(conn, map[string]any{"method": "session.ended", "params": map[string]any{"sessionId": "sess-2", "status": "completed"}})
+		return true
+	}
+	addr, peerEOF := startFakeTS(t, wrapped)
+
+	type labeled struct {
+		container string
+		method    string
+	}
+	events := make(chan labeled, 4)
+	tok := &tokenFake{token: "tok-1"}
+	m := NewManager(testLogger(), tok)
+	m.OnEvent(func(containerID string, evt Event) {
+		select {
+		case events <- labeled{containerID, evt.Method}:
+		default:
+		}
+	})
+	m.SetParams(handleParams{backoffBase: 5 * time.Millisecond, backoffCap: 40 * time.Millisecond, pingEvery: 20 * time.Millisecond, pingTimeout: 500 * time.Millisecond})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := m.Register(ctx, "ctr-live", addr); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	waitState(t, m, "ctr-live", StateHealthy, time.Second)
+
+	// 首连被服务端断开 → 退避重连（第二连）→ 第二连的 ping 后推事件
+	select {
+	case <-peerEOF:
+	case <-time.After(time.Second):
+		t.Fatal("未观察到首连断开")
+	}
+	waitState(t, m, "ctr-live", StateHealthy, 2*time.Second)
+
+	select {
+	case got := <-events:
+		if got.container != "ctr-live" || got.method != "session.ended" {
+			t.Fatalf("重连后事件标签/方法不符: container=%q method=%q", got.container, got.method)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("重连后通知事件未到达 OnEvent（桥未随连接重建注册）")
+	}
+}
+
+// TestManagerServeDropSetsReconnectingDuringBackoff F2 修复回归：断线确认后
+// 快照须立即离开 healthy（serveDropped 分支先置 reconnecting 再退避），
+// 不等退避结束——退避窗口内报 healthy 是通道状态失真。
+func TestManagerServeDropSetsReconnectingDuringBackoff(t *testing.T) {
+	var hellos, pings atomic.Int64
+	handler, _ := tokenTS(&hellos, &pings)
+	drop := make(chan struct{}, 1)
+	wrapped := func(conn net.Conn, line []byte) bool {
+		select {
+		case <-drop:
+			return false
+		default:
+		}
+		return handler(conn, line)
+	}
+	addr, peerEOF := startFakeTS(t, wrapped)
+
+	tok := &tokenFake{token: "tok-1"}
+	m := NewManager(testLogger(), tok)
+	// base 放大：jitter 下限 0.8×300=240ms，退避窗口内可稳定采样
+	m.SetParams(handleParams{backoffBase: 300 * time.Millisecond, backoffCap: time.Second, pingEvery: 20 * time.Millisecond, pingTimeout: 500 * time.Millisecond})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := m.Register(ctx, "ctr-1", addr); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	waitState(t, m, "ctr-1", StateHealthy, time.Second)
+
+	drop <- struct{}{}
+	select {
+	case <-peerEOF:
+	case <-time.After(time.Second):
+		t.Fatal("未观察到服务端断连")
+	}
+
+	// 断线确认后 150ms 内必须观察到 reconnecting（远小于退避下限 240ms）
+	deadline := time.Now().Add(150 * time.Millisecond)
+	sawReconnecting := false
+	for time.Now().Before(deadline) {
+		if snap, ok := m.Snapshot("ctr-1"); ok && snap.State == StateReconnecting {
+			sawReconnecting = true
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !sawReconnecting {
+		snap, _ := m.Snapshot("ctr-1")
+		t.Fatalf("退避窗口内快照未离开 healthy: %+v", snap)
+	}
+	// 仍在退避窗口内（<240ms）：不得翻回 healthy
+	time.Sleep(50 * time.Millisecond)
+	if snap, _ := m.Snapshot("ctr-1"); snap.State == StateHealthy {
+		t.Fatal("退避未结束快照已翻回 healthy（未走退避？）")
+	}
+	// 退避结束后恢复健康
+	waitState(t, m, "ctr-1", StateHealthy, 2*time.Second)
+}
