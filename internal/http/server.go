@@ -128,6 +128,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/containers/{containerID}/logs", s.requireAuth(methodHandler("GET", s.handleContainerLogs)))
 	s.mux.Handle("/v1/containers/{containerID}/idle-policy", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetIdlePolicy, http.MethodPost: s.handleSetIdlePolicy})))
 	s.mux.Handle("/v1/containers/{containerID}/session", s.requireAuth(methodHandler("POST", s.handleCreateSession)))
+	s.mux.Handle("/v1/containers/{containerID}/threads", s.requireAuth(methodHandler("GET", s.handleListThreads)))
 	s.mux.Handle("/v1/containers/{containerID}/session/{sessionID}/steer", s.requireAuth(methodHandler("POST", s.handleSteerSession)))
 	s.mux.Handle("/v1/containers/{containerID}/session/{sessionID}/interrupt", s.requireAuth(methodHandler("POST", s.handleInterruptSession)))
 
