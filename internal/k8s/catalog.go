@@ -39,6 +39,21 @@ func ParseCatalogEntries(dataJSON string) ([]CatalogEntry, error) {
 	return doc.Entries, nil
 }
 
+// ValidateCatalogData 全深度校验 profile data_json（Parse + Render）。
+// 写路径（CRUD / 绑定 / 激活受理）统一用它：Parse 只拦「不可解析/无条目」，
+// 字段完整性与 defaultReasoning ∈ reasoningLevels 在 Render 才拦——只 Parse
+// 会放行零值字段条目，入库后经「reconcile 渲染成功修 CM 但永不重启 pod」
+// 形成静默半完成（review #112 F1）。全深度校验保证「入库/绑定的 codex
+// profile 必可渲染」。
+func ValidateCatalogData(dataJSON string) error {
+	entries, err := ParseCatalogEntries(dataJSON)
+	if err != nil {
+		return err
+	}
+	_, err = RenderModelCatalog(DefaultConfigProjection().ModelCatalogJSON, entries)
+	return err
+}
+
 // RenderModelCatalog 以 baseCatalogJSON 的首条目为模板克隆出完整 codex
 // model_catalog_json：动态字段（slug / display_name / description /
 // context_window / max_context_window / supported_reasoning_levels /

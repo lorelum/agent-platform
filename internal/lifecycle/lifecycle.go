@@ -174,9 +174,10 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (storage.Contai
 		if profile.Framework != req.Framework {
 			return storage.Container{}, false, fmt.Errorf("catalog profile framework mismatch: %w", storage.ErrConflict)
 		}
-		// 渲染级校验前移：坏 data_json 在绑定时即拒绝，不留到 provision/reconcile
-		// 才爆（那两条链会把容器打到 failed / 周期报错）。
-		if _, err := k8s.ParseCatalogEntries(profile.DataJSON); err != nil {
+		// 渲染级校验前移（#111 / review #112 F1 全深度）：坏 data_json 在绑定
+		// 时即拒绝，不留到 provision/reconcile 才爆（那两条链会把容器打到
+		// failed / 周期报错）。
+		if err := k8s.ValidateCatalogData(profile.DataJSON); err != nil {
 			return storage.Container{}, false, fmt.Errorf("catalog profile %s: %w", req.CatalogProfileID, err)
 		}
 	}
@@ -345,7 +346,7 @@ func (c *Creator) ActivateCatalogProfile(ctx context.Context, containerID, profi
 	if profile.Framework != container.Framework {
 		return fmt.Errorf("%w: catalog profile framework %q 与容器 %q 不符", storage.ErrConflict, profile.Framework, container.Framework)
 	}
-	if _, err := k8s.ParseCatalogEntries(profile.DataJSON); err != nil {
+	if err := k8s.ValidateCatalogData(profile.DataJSON); err != nil {
 		return fmt.Errorf("catalog profile %s: %w", profileID, err)
 	}
 	c.audit("container.catalog.accepted", "container:"+containerID, map[string]any{"profile": profileID})

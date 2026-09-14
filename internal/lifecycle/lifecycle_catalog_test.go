@@ -311,6 +311,10 @@ func TestActivateValidationRejects(t *testing.T) {
 	if err := store.CreateCatalogProfile(ctx, &storage.CatalogProfile{ID: "prof-bad", Framework: "codex", Name: "bad", DataJSON: `{}`}); err != nil {
 		t.Fatal(err)
 	}
+	// review #112 F1：零值字段条目——Parse 放行、只有全深度 Render 才拦的形态
+	if err := store.CreateCatalogProfile(ctx, &storage.CatalogProfile{ID: "prof-zero", Framework: "codex", Name: "zero", DataJSON: `{"entries":[{"displayName":"","model":"","contextWindow":0,"reasoningLevels":[]}]}`}); err != nil {
+		t.Fatal(err)
+	}
 	creator := NewCreator(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
 
 	if err := creator.ActivateCatalogProfile(ctx, "ctr-creating", "prof-codex"); !errors.Is(err, storage.ErrConflict) {
@@ -321,6 +325,9 @@ func TestActivateValidationRejects(t *testing.T) {
 	}
 	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-bad"); err == nil || !strings.Contains(err.Error(), "catalog profile") {
 		t.Fatalf("坏 data_json 期望报错，got %v", err)
+	}
+	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-zero"); !errors.Is(err, k8s.ErrInvalidSpec) {
+		t.Fatalf("零值字段条目期望受理拒绝（全深度校验），got %v", err)
 	}
 	got, err := store.GetContainer(ctx, "ctr-run")
 	if err != nil || got.CatalogProfileID != "" {

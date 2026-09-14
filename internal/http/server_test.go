@@ -163,6 +163,11 @@ func TestCatalogProfileRoutes(t *testing.T) {
 	if bad.Code != http.StatusUnprocessableEntity || decodeError(t, bad).Error.Code != "CONFIG_INVALID" {
 		t.Fatalf("bad profile=%d body=%s", bad.Code, bad.Body.String())
 	}
+	// review #112 F1：零值字段条目——Parse 放行、全深度 Render 校验才拦
+	zero := doBodyReq(t, s.Handler(), "POST", "/v1/catalog/profiles", "test-token", `{"id":"zero","framework":"codex","name":"zero","data":{"entries":[{"displayName":"","model":"","contextWindow":0,"reasoningLevels":[]}]}}`)
+	if zero.Code != http.StatusUnprocessableEntity || decodeError(t, zero).Error.Code != "CONFIG_INVALID" {
+		t.Fatalf("zero-field profile=%d body=%s", zero.Code, zero.Body.String())
+	}
 	duplicate := doBodyReq(t, s.Handler(), "POST", "/v1/catalog/profiles", "test-token", `{"id":"other","framework":"codex","name":"default","data":{"entries":[{"displayName":"A","model":"m-a","contextWindow":1,"reasoningLevels":["low"]}]}}`)
 	if duplicate.Code != http.StatusConflict || decodeError(t, duplicate).Error.Code != "CONFLICT" {
 		t.Fatalf("duplicate profile=%d body=%s", duplicate.Code, duplicate.Body.String())
