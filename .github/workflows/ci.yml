@@ -155,6 +155,11 @@ jobs:
               - deploy/platform/**
             codex-worker:
               - .github/workflows/ci.yml
+              # ts-builder 阶段编译构建上下文的 agent-runtime 源码进镜像
+              # （Dockerfile COPY agent-runtime/{package*,tsconfig,src}→tsc），
+              # TS 改动即镜像内容变更——v1.10 live 实证：漏配导致 #105 merge
+              # 走 Alias 分支复制了陈旧 :main，initialize 修复未进镜像
+              - agent-runtime/**
               - deploy/baseline/Dockerfile.codex-worker
               - deploy/baseline/supervisord.conf
               - deploy/baseline/worker-package.json
