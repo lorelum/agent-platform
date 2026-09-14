@@ -723,6 +723,47 @@ paths:
           $ref: '#/components/responses/Internal'
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
+  /v1/containers/{containerId}/threads:
+    parameters:
+      - $ref: '#/components/parameters/ContainerId'
+    get:
+      tags: [sessions]
+      operationId: listContainerThreads
+      summary: 容器全部 codex 会话列表
+      description: >-
+        实时透传 codex thread/list（rollout 磁盘全量）——覆盖所有入口的会话
+        （含手机通道；与编排面 sessions 表互补，不落库）。limit/cursor 为
+        codex 原生分页参数透传。
+      parameters:
+        - name: limit
+          in: query
+          description: 单页条数（透传 codex thread/list）
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: cursor
+          in: query
+          description: 分页游标（上一页响应的 nextCursor）
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 会话列表（最小投影；不含 rollout 文件路径等本地细节）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ThreadListResult'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Internal'
   /v1/containers/{containerId}/session/{sessionId}:
     parameters:
       - $ref: '#/components/parameters/ContainerId'
@@ -1378,6 +1419,43 @@ components:
           type: string
         input:
           type: string
+    ThreadSummary:
+      type: object
+      description: 单条 codex 会话摘要（最小投影，rollout path / cwd / git 等本地细节不透出）；status 为 codex 侧 opaque 对象（如 notLoaded）。
+      required: [threadId]
+      properties:
+        threadId:
+          type: string
+        name:
+          type: [string, 'null']
+        preview:
+          type: [string, 'null']
+          description: 首条消息预览
+        model:
+          type: [string, 'null']
+        reasoningEffort:
+          type: [string, 'null']
+        createdAt:
+          type: [integer, 'null']
+          format: int64
+        updatedAt:
+          type: [integer, 'null']
+          format: int64
+        status:
+          type: object
+    ThreadListResult:
+      type: object
+      required: [threads]
+      properties:
+        threads:
+          type: array
+          items:
+            $ref: '#/components/schemas/ThreadSummary'
+        nextCursor:
+          type: [string, 'null']
+          description: 下一页游标（null = 已到尾）
+        backwardsCursor:
+          type: [string, 'null']
     SessionCreatedResponse:
       type: object
       required: [sessionId, status, model]
