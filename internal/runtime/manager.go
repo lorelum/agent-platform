@@ -374,12 +374,29 @@ func (h *Handle) run(ctx context.Context) {
 			}
 			continue
 		}
-		// healthy：服务直到断线或 ctx 取消
-		if !h.serve(ctx) {
+		switch h.serve(ctx) {
+		case serveStopped:
 			return
+		case serveDropped:
+			// 断线也走基础退避：#92 live 双进程互踢时无间隔乒乓空转
+			// （40ms 十连握手）；退避期间 watch 轮换触发可立即唤醒。
+			if !h.backoffSleep(ctx) {
+				return
+			}
+		case serveRotate:
+			// watch 轮换：make-before-break 立即重连（不被退避拖慢）
 		}
 	}
 }
+
+// serveResult 健康期服务循环的退出原因（run 循环据此分派重连策略）。
+type serveResult int
+
+const (
+	serveStopped serveResult = iota // ctx 取消/注销：退出 run
+	serveDropped                    // 通道断（ping 失败/远端关闭）：退避后重连
+	serveRotate                     // watch 轮换触发：立即重连
+)
 
 // attemptOnce 一次拨号 + 握手（含 make-before-break：成功才切换当前连接）。
 // ctx 为 handle 生命周期 context（Unregister 取消）——token 获取、拨号与
@@ -509,8 +526,8 @@ func jitter(d time.Duration) time.Duration {
 	return time.Duration(float64(d) * f)
 }
 
-// serve 健康期服务：周期 ping + 断线监测；返回 false 仅当 ctx 取消/注销。
-func (h *Handle) serve(ctx context.Context) bool {
+// serve 健康期服务：周期 ping + 断线监测；退出原因见 serveResult。
+func (h *Handle) serve(ctx context.Context) serveResult {
 	tick := time.NewTimer(h.m.params.pingEvery)
 	defer tick.Stop()
 	for {
@@ -519,14 +536,14 @@ func (h *Handle) serve(ctx context.Context) bool {
 		tomb := h.tombstone
 		h.mu.Unlock()
 		if tomb || client == nil {
-			return false
+			return serveStopped
 		}
 		pingCtx, cancel := context.WithTimeout(ctx, h.m.params.pingTimeout)
 		err := client.Ping(pingCtx)
 		cancel()
 		if err != nil {
-			// 通道断（半开/远端关闭）→ 回到重连循环
-			return true
+			// 通道断（半开/远端关闭）→ 退避后重连
+			return serveDropped
 		}
 		h.mu.Lock()
 		hb := time.Now()
@@ -534,12 +551,12 @@ func (h *Handle) serve(ctx context.Context) bool {
 		h.mu.Unlock()
 		select {
 		case <-ctx.Done():
-			return false
+			return serveStopped
 		case <-h.retryNow:
 			// watch 触发（轮换）：make-before-break 立即尝试新连接
-			return true
+			return serveRotate
 		case <-client.Done():
-			return true
+			return serveDropped
 		case <-tick.C:
 			tick.Reset(h.m.params.pingEvery)
 		}
