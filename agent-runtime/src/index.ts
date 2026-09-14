@@ -14,6 +14,7 @@ import { AppServerClient } from './codex/appserver.js';
 import { AppServerWsClient } from './codex/appserver-ws.js';
 import { CodexSession, type SessionStartParams } from './codex/session.js';
 import { registerStatusHandlers } from './handlers/status.js';
+import { registerThreadsHandlers } from './handlers/threads.js';
 import { IpcServer } from './ipc/index.js';
 
 const VERSION = '0.1.0';
@@ -61,6 +62,10 @@ server.on('ping', async () => ({ pong: true, version: VERSION }));
 
 // 状态方法（#88）：session/status 三态 + agent/status（可测的独立模块）
 registerStatusHandlers(server, { appServer, sessions });
+
+// 会话列表（#114）：session/list 透传 app-server thread/list（rollout 全量，
+// 覆盖手机通道会话），最小投影 + 分页游标
+registerThreadsHandlers(server, { appServer });
 
 // session/start：起 codex 会话（thread），事件经 IPC 流回 Go
 server.on('session/start', async (params) => {
