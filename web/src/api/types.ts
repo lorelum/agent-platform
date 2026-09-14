@@ -195,6 +195,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/catalog/upstream-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 当前上游的模型名单
+         * @description 控制面代理拉取网关当前上游的 /v1/models（凭据 = 网关 Secret 当前值）。 v1 只支持查当前上游。错误可区分：503 凭据未配置 / 502 凭据被拒或 端点不支持 / 504 超时。
+         */
+        get: operations["listUpstreamModels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/containers": {
         parameters: {
             query?: never;
@@ -296,6 +316,28 @@ export interface paths {
         get: operations["getContainerLogs"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerId}/catalog-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 激活 catalog profile（异步）
+         * @description 把 catalog profile 绑定到容器并下发模型目录（issue #111）。受理校验 通过即返回 202，链体在后台执行：写 DB 期望态 → patch per-worker ConfigMap →（catalog 变更时）一次 pod 重建 → Ready + IPC 重注册。 catalog 对 codex 为 startup-only，重建窗口内 4500/6767/4600 全断一次、 在途 turn 中断（#92 口径）。完成/失败经审计事件 container.catalog.activated / failed 可查。重复激活幂等：catalog 已 生效时不再触发重建。
+         */
+        post: operations["activateCatalogProfile"];
         delete?: never;
         options?: never;
         head?: never;
@@ -577,13 +619,31 @@ export interface components {
             id: string;
             framework: string;
             name: string;
-            data: {
+            /** @description codex 框架为四字段 entries 容器（见 CatalogProfileData）。 */
+            data: components["schemas"]["CatalogProfileData"] | {
                 [key: string]: unknown;
             };
             updatedAt: string;
         };
         CatalogProfileList: {
             items: components["schemas"]["CatalogProfile"][];
+        };
+        /** @description codex profile 的 data 定型（#111 范围①）——四字段模型映射。 */
+        CatalogProfileData: {
+            entries: components["schemas"]["CatalogProfileEntry"][];
+        };
+        /** @description 单个模型条目：渲染为 codex model_catalog_json 条目 （display_name / slug / context_window / max_context_window / supported_reasoning_levels / default_reasoning_level），其余字段继承 baseline 模板；apply_patch_tool_type 恒 null。 */
+        CatalogProfileEntry: {
+            /** @description 菜单显示名（codex /model 列表中的 display_name） */
+            displayName: string;
+            /** @description 实际请求模型（codex 条目 slug，发往上游的模型名） */
+            model: string;
+            /** @description 上下文窗口（token 数，同时写入 context_window 与 max_context_window） */
+            contextWindow: number;
+            /** @description 思考档位（supported_reasoning_levels） */
+            reasoningLevels: string[];
+            /** @description 默认档位（缺省取 reasoningLevels 首位；必须在列表内） */
+            defaultReasoning?: string;
         };
         CatalogProfileCreateRequest: {
             id: string;
@@ -599,6 +659,21 @@ export interface components {
             data: {
                 [key: string]: unknown;
             };
+        };
+        ActivateCatalogProfileRequest: {
+            profileId: string;
+        };
+        ActivateCatalogProfileResponse: {
+            containerId: string;
+            profileId: string;
+            /** @enum {string} */
+            status: "accepted";
+        };
+        UpstreamModel: {
+            id: string;
+        };
+        UpstreamModelList: {
+            models: components["schemas"]["UpstreamModel"][];
         };
         IdlePolicy: {
             exempt: boolean;
@@ -729,6 +804,33 @@ export interface components {
         };
         /** @description 内部错误 */
         Internal: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description 网关上游凭据未配置（Secret/键缺失） */
+        UpstreamNotConfigured: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description 上游拒绝凭据（UPSTREAM_AUTH_FAILED）或端点不支持（UPSTREAM_ENDPOINT_UNSUPPORTED）/ 不可达（UPSTREAM_UNREACHABLE） */
+        UpstreamBadGateway: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description 上游 /v1/models 请求超时（15s 上限） */
+        UpstreamTimeout: {
             headers: {
                 [name: string]: unknown;
             };
@@ -1128,6 +1230,32 @@ export interface operations {
             500: components["responses"]["Internal"];
         };
     };
+    listUpstreamModels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 上游模型名单（id 最小投影） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpstreamModelList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["Internal"];
+            502: components["responses"]["UpstreamBadGateway"];
+            503: components["responses"]["UpstreamNotConfigured"];
+            504: components["responses"]["UpstreamTimeout"];
+        };
+    };
     listContainers: {
         parameters: {
             query?: {
@@ -1411,6 +1539,40 @@ export interface operations {
             405: components["responses"]["MethodNotAllowed"];
             503: components["responses"]["Internal"];
             504: components["responses"]["Internal"];
+        };
+    };
+    activateCatalogProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActivateCatalogProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description 激活已受理（链体后台执行） */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivateCatalogProfileResponse"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["ConfigInvalid"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Internal"];
         };
     };
     createSession: {

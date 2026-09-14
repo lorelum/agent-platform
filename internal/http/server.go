@@ -43,6 +43,9 @@ type Server struct {
 	mux       *http.ServeMux
 	// runtimeSnap IPC 通道快照提供方（tcp 部署态 = runtime.Manager；nil = stdio 本地形态）。
 	runtimeSnap func(containerID string) (runtime.Snapshot, bool)
+	// upstream 上游名单拉取（k8s.Client 读网关 Secret + 代理 GET /v1/models）；
+	// nil = 未装配 Kubernetes，端点显式 503。
+	upstream k8s.UpstreamFetcher
 }
 
 // NewServer 组装 HTTP 服务（路由 + 中间件）。
@@ -106,6 +109,10 @@ func (s *Server) SetRuntimeSnapshotProvider(f func(containerID string) (runtime.
 	s.runtimeSnap = f
 }
 
+// SetUpstreamFetcher 装配上游名单拉取（tcp/k8s 部署态 = k8s.Client）。
+// 未装配时 /v1/catalog/upstream-models 显式 503。
+func (s *Server) SetUpstreamFetcher(f k8s.UpstreamFetcher) { s.upstream = f }
+
 func (s *Server) routes() {
 	// 健康探针：不走业务鉴权；路径保持不变。
 	s.mux.Handle("/healthz", methodHandler("GET", s.handleHealthz))
@@ -130,6 +137,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/gateway/models", s.requireAuth(methodHandler("GET", s.handleGatewayModels)))
 	s.mux.Handle("/v1/catalog/profiles", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListCatalogProfiles, http.MethodPost: s.handleCreateCatalogProfile})))
 	s.mux.Handle("/v1/catalog/profiles/{profileID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetCatalogProfile, http.MethodPut: s.handleUpdateCatalogProfile, http.MethodDelete: s.handleDeleteCatalogProfile})))
+	s.mux.Handle("/v1/catalog/upstream-models", s.requireAuth(methodHandler("GET", s.handleUpstreamModels)))
+	s.mux.Handle("/v1/containers/{containerID}/catalog-profile", s.requireAuth(methodHandler("POST", s.handleActivateCatalogProfile)))
 
 	// 未注册的 planned 端点和旧 /api/* 路径都走统一 404。
 	s.mux.Handle("/", http.HandlerFunc(s.handleNotFound))
@@ -616,6 +625,15 @@ func decodeCatalogProfile(w http.ResponseWriter, r *http.Request, requireID bool
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "catalog profile id is required")
 		return storage.CatalogProfile{}, false
 	}
+	// 渲染级校验前移（#111）：data_json 必须可解析为非空 entries——坏 profile
+	// 入库会卡住已绑定容器的 reconcile 期望态渲染。framework 非 codex 不校验
+	//（未来框架的 data 语义未定，激活/绑定时 lifecycle 再 fail-closed）。
+	if req.Framework == "codex" {
+		if _, err := k8s.ParseCatalogEntries(string(req.Data)); err != nil {
+			writeAPIError(w, http.StatusUnprocessableEntity, "CONFIG_INVALID", "catalog profile data must be {\"entries\":[...]} with complete four-field entries")
+			return storage.CatalogProfile{}, false
+		}
+	}
 	return storage.CatalogProfile{ID: req.ID, Framework: req.Framework, Name: req.Name, DataJSON: string(req.Data)}, true
 }
 
@@ -683,6 +701,57 @@ func (s *Server) handleDeleteCatalogProfile(w http.ResponseWriter, r *http.Reque
 	}
 	s.recordAudit(r.Context(), "catalog_profile.delete", "catalog_profile:"+id, map[string]any{"status": "deleted"})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- Catalog 激活与上游名单（issue #111）----
+
+type activateCatalogProfileRequest struct {
+	ProfileID string `json:"profileId"`
+}
+
+// handleActivateCatalogProfile 激活 catalog profile（异步 202 语义）：受理
+// 校验通过即返回，链体（DB 期望态 → CM patch → pod 重建 → Ready → IPC 重注册）
+// 在后台执行，完成/失败经审计事件（container.catalog.activated / failed）可查。
+func (s *Server) handleActivateCatalogProfile(w http.ResponseWriter, r *http.Request) {
+	if s.creator == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "container orchestration unavailable")
+		return
+	}
+	var req activateCatalogProfileRequest
+	if err := decodeLimitedJSON(w, r, &req, maxJSONBodyBytes); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid catalog profile activation request")
+		return
+	}
+	if strings.TrimSpace(req.ProfileID) == "" {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "profileId is required")
+		return
+	}
+	containerID := r.PathValue("containerID")
+	if err := s.creator.ActivateCatalogProfile(r.Context(), containerID, req.ProfileID); err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"containerId": containerID, "profileId": req.ProfileID, "status": "accepted"})
+}
+
+type upstreamModelsResponse struct {
+	Models []k8s.UpstreamModel `json:"models"`
+}
+
+// handleUpstreamModels 代理拉取当前上游的模型名单（凭据 = 网关当前 Secret；
+// v1 只支持查当前上游）。错误分类：503 未配置 / 502 凭据或端点 / 504 超时。
+func (s *Server) handleUpstreamModels(w http.ResponseWriter, r *http.Request) {
+	if s.upstream == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "upstream models integration is unavailable")
+		return
+	}
+	models, err := s.upstream.FetchUpstreamModels(r.Context())
+	if err != nil {
+		s.logger.Error("fetch upstream models failed", "err", err)
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, upstreamModelsResponse{Models: models})
 }
 
 // ---- Gateway ----

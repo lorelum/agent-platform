@@ -352,6 +352,34 @@ paths:
           $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/Internal'
+  /v1/catalog/upstream-models:
+    get:
+      tags: [catalog]
+      operationId: listUpstreamModels
+      summary: 当前上游的模型名单
+      description: >-
+        控制面代理拉取网关当前上游的 /v1/models（凭据 = 网关 Secret 当前值）。
+        v1 只支持查当前上游。错误可区分：503 凭据未配置 / 502 凭据被拒或
+        端点不支持 / 504 超时。
+      responses:
+        '200':
+          description: 上游模型名单（id 最小投影）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpstreamModelList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '502':
+          $ref: '#/components/responses/UpstreamBadGateway'
+        '503':
+          $ref: '#/components/responses/UpstreamNotConfigured'
+        '504':
+          $ref: '#/components/responses/UpstreamTimeout'
+        '500':
+          $ref: '#/components/responses/Internal'
   /v1/containers:
     get:
       tags: [containers]
@@ -617,6 +645,50 @@ paths:
         '503':
           $ref: '#/components/responses/Internal'
         '504':
+          $ref: '#/components/responses/Internal'
+  /v1/containers/{containerId}/catalog-profile:
+    parameters:
+      - $ref: '#/components/parameters/ContainerId'
+    post:
+      tags: [containers]
+      operationId: activateCatalogProfile
+      summary: 激活 catalog profile（异步）
+      description: >-
+        把 catalog profile 绑定到容器并下发模型目录（issue #111）。受理校验
+        通过即返回 202，链体在后台执行：写 DB 期望态 → patch per-worker
+        ConfigMap →（catalog 变更时）一次 pod 重建 → Ready + IPC 重注册。
+        catalog 对 codex 为 startup-only，重建窗口内 4500/6767/4600 全断一次、
+        在途 turn 中断（#92 口径）。完成/失败经审计事件
+        container.catalog.activated / failed 可查。重复激活幂等：catalog 已
+        生效时不再触发重建。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActivateCatalogProfileRequest'
+      responses:
+        '202':
+          description: 激活已受理（链体后台执行）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivateCatalogProfileResponse'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ConfigInvalid'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
           $ref: '#/components/responses/Internal'
   /v1/containers/{containerId}/session:
     parameters:
@@ -905,6 +977,24 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    UpstreamNotConfigured:
+      description: 网关上游凭据未配置（Secret/键缺失）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    UpstreamBadGateway:
+      description: 上游拒绝凭据（UPSTREAM_AUTH_FAILED）或端点不支持（UPSTREAM_ENDPOINT_UNSUPPORTED）/ 不可达（UPSTREAM_UNREACHABLE）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    UpstreamTimeout:
+      description: 上游 /v1/models 请求超时（15s 上限）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
   schemas:
     ErrorResponse:
       type: object
@@ -1147,8 +1237,11 @@ components:
         name:
           type: string
         data:
-          type: object
-          additionalProperties: true
+          description: codex 框架为四字段 entries 容器（见 CatalogProfileData）。
+          oneOf:
+            - $ref: '#/components/schemas/CatalogProfileData'
+            - type: object
+              additionalProperties: true
         updatedAt:
           type: string
     CatalogProfileList:
@@ -1159,6 +1252,48 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/CatalogProfile'
+    CatalogProfileData:
+      type: object
+      description: codex profile 的 data 定型（#111 范围①）——四字段模型映射。
+      required: [entries]
+      additionalProperties: false
+      properties:
+        entries:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/CatalogProfileEntry'
+    CatalogProfileEntry:
+      type: object
+      description: 单个模型条目：渲染为 codex model_catalog_json 条目
+        （display_name / slug / context_window / max_context_window /
+        supported_reasoning_levels / default_reasoning_level），其余字段继承
+        baseline 模板；apply_patch_tool_type 恒 null。
+      required: [displayName, model, contextWindow, reasoningLevels]
+      additionalProperties: false
+      properties:
+        displayName:
+          type: string
+          description: 菜单显示名（codex /model 列表中的 display_name）
+          minLength: 1
+        model:
+          type: string
+          description: 实际请求模型（codex 条目 slug，发往上游的模型名）
+          minLength: 1
+        contextWindow:
+          type: integer
+          description: 上下文窗口（token 数，同时写入 context_window 与 max_context_window）
+          minimum: 1
+        reasoningLevels:
+          type: array
+          description: 思考档位（supported_reasoning_levels）
+          minItems: 1
+          items:
+            type: string
+            minLength: 1
+        defaultReasoning:
+          type: string
+          description: 默认档位（缺省取 reasoningLevels 首位；必须在列表内）
     CatalogProfileCreateRequest:
       type: object
       required: [id, framework, name, data]
@@ -1190,6 +1325,39 @@ components:
         data:
           type: object
           additionalProperties: true
+    ActivateCatalogProfileRequest:
+      type: object
+      required: [profileId]
+      additionalProperties: false
+      properties:
+        profileId:
+          type: string
+          minLength: 1
+    ActivateCatalogProfileResponse:
+      type: object
+      required: [containerId, profileId, status]
+      properties:
+        containerId:
+          type: string
+        profileId:
+          type: string
+        status:
+          type: string
+          enum: [accepted]
+    UpstreamModel:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+    UpstreamModelList:
+      type: object
+      required: [models]
+      properties:
+        models:
+          type: array
+          items:
+            $ref: '#/components/schemas/UpstreamModel'
     IdlePolicy:
       type: object
       required: [exempt, idleForMinutes]
