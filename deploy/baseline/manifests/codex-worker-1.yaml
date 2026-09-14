@@ -39,7 +39,7 @@ spec:
     spec:
       containers:
       - name: codex
-        image: ghcr.io/lorelum/agent-platform/codex-worker:baseline-v1.10
+        image: ghcr.io/lorelum/agent-platform/codex-worker:baseline-v1.11
         # 定版 tag 化（B 全绿后）：不可变 tag + IfNotPresent；后续镜像变更走新 tag，不再依赖 :main 可变形态
         imagePullPolicy: IfNotPresent
         # bwrap（codex 沙箱）需要 userns/mount 系统调用，容器默认 seccomp+AppArmor
