@@ -6,10 +6,17 @@ import (
 	"testing"
 )
 
+// 模板形态对齐真实 baseline（live 对拍发现）：supported_reasoning_levels
+// 是对象数组（{"description":…,"effort":…}），不是字符串数组。
 const testBaseCatalog = `{"models":[
   {"slug":"deepseek/deepseek-v4-flash","display_name":"deepseek-v4-flash","description":"deepseek-v4-flash",
    "context_window":400000,"max_context_window":400000,"effective_context_window_percent":95,
-   "supported_reasoning_levels":["low","medium","high"],"default_reasoning_level":"medium",
+   "supported_reasoning_levels":[
+     {"description":"Fast responses with lighter reasoning","effort":"low"},
+     {"description":"Balances speed and reasoning depth for everyday tasks","effort":"medium"},
+     {"description":"Greater reasoning depth for complex problems","effort":"high"},
+     {"description":"Extra high reasoning depth for complex problems","effort":"xhigh"}],
+   "default_reasoning_level":"medium",
    "apply_patch_tool_type":null,"model_messages":{"approvals":null},"input_modalities":["text"],
    "supports_parallel_tool_calls":true,"comp_hash":"2911","base_instructions":"..."}
 ]}`
@@ -41,9 +48,14 @@ func TestRenderModelCatalogFourFieldMapping(t *testing.T) {
 	if m["context_window"] != float64(400000) || m["max_context_window"] != float64(400000) {
 		t.Fatalf("窗口映射错: %v/%v", m["context_window"], m["max_context_window"])
 	}
+	// 档位输出必须与模板同构（对象数组），description 继承模板同档位
 	levels, _ := m["supported_reasoning_levels"].([]any)
 	if len(levels) != 3 || m["default_reasoning_level"] != "low" {
 		t.Fatalf("档位映射错: %v default=%v", levels, m["default_reasoning_level"])
+	}
+	first, _ := levels[0].(map[string]any)
+	if first["effort"] != "low" || first["description"] != "Fast responses with lighter reasoning" {
+		t.Fatalf("档位对象形态错: %v", first)
 	}
 	// 模板继承字段
 	if m["comp_hash"] != "2911" || m["model_messages"] == nil {
@@ -55,10 +67,12 @@ func TestRenderModelCatalogFourFieldMapping(t *testing.T) {
 	}
 }
 
-func TestRenderModelCatalogMultipleEntriesAndSortedLevels(t *testing.T) {
+// TestRenderModelCatalogPreservesLevelOrder 档位保留 profile 给定顺序
+// （语义序 low→medium→high→xhigh 由调用方保证）——字典序排序会打乱展示序
+// （live 对拍发现：high<low<medium<xhigh ≠ baseline 序）。
+func TestRenderModelCatalogPreservesLevelOrder(t *testing.T) {
 	entries := []CatalogEntry{
-		{DisplayName: "B", Model: "m-b", ContextWindow: 128000, ReasoningLevels: []string{"high", "low"}},
-		{DisplayName: "A", Model: "m-a", ContextWindow: 256000, ReasoningLevels: []string{"medium"}, DefaultReasoning: "medium"},
+		{DisplayName: "B", Model: "m-b", ContextWindow: 128000, ReasoningLevels: []string{"low", "xhigh", "medium", "high"}, DefaultReasoning: "medium"},
 	}
 	out, err := RenderModelCatalog(testBaseCatalog, entries)
 	if err != nil {
@@ -66,16 +80,43 @@ func TestRenderModelCatalogMultipleEntriesAndSortedLevels(t *testing.T) {
 	}
 	var doc struct {
 		Models []struct {
-			Slug   string   `json:"slug"`
-			Levels []string `json:"supported_reasoning_levels"`
+			Slug   string `json:"slug"`
+			Levels []struct {
+				Effort string `json:"effort"`
+			} `json:"supported_reasoning_levels"`
 		} `json:"models"`
 	}
 	_ = json.Unmarshal([]byte(out), &doc)
-	if len(doc.Models) != 2 || doc.Models[0].Slug != "m-b" || doc.Models[1].Slug != "m-a" {
-		t.Fatalf("多条目渲染错: %+v", doc.Models)
+	got := make([]string, 0, len(doc.Models[0].Levels))
+	for _, l := range doc.Models[0].Levels {
+		got = append(got, l.Effort)
 	}
-	if doc.Models[0].Levels[0] != "high" || doc.Models[0].Levels[1] != "low" {
-		t.Fatalf("档位应按字典序: %v", doc.Models[0].Levels)
+	want := []string{"low", "xhigh", "medium", "high"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("档位顺序被改变: %v（应保留输入序 %v）", got, want)
+		}
+	}
+}
+
+// TestRenderModelCatalogCustomLevelDescription 模板未覆盖的自定义档位：
+// effort 保留、description 留空（描述仅 UI 展示，不承载语义）。
+func TestRenderModelCatalogCustomLevelDescription(t *testing.T) {
+	entries := []CatalogEntry{
+		{DisplayName: "X", Model: "m-x", ContextWindow: 1000, ReasoningLevels: []string{"minimal"}},
+	}
+	out, err := RenderModelCatalog(testBaseCatalog, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Models []struct {
+			Levels []map[string]any `json:"supported_reasoning_levels"`
+		} `json:"models"`
+	}
+	_ = json.Unmarshal([]byte(out), &doc)
+	if doc.Models[0].Levels[0]["effort"] != "minimal" || doc.Models[0].Levels[0]["description"] != "" {
+		t.Fatalf("自定义档位渲染错: %v", doc.Models[0].Levels[0])
 	}
 }
 
@@ -92,6 +133,8 @@ func TestRenderModelCatalogFailClosed(t *testing.T) {
 		{"默认档位不在列表", testBaseCatalog, []CatalogEntry{{DisplayName: "x", Model: "m", ContextWindow: 1, ReasoningLevels: []string{"low"}, DefaultReasoning: "high"}}, "不在 reasoningLevels"},
 		{"坏模板", `{"models":[]`, []CatalogEntry{{DisplayName: "x", Model: "m", ContextWindow: 1, ReasoningLevels: []string{"low"}}}, "baseline catalog 解析失败"},
 		{"模板无条目", `{"models":[]}`, []CatalogEntry{{DisplayName: "x", Model: "m", ContextWindow: 1, ReasoningLevels: []string{"low"}}}, "无模板条目"},
+		{"模板档位字符串数组", `{"models":[{"slug":"t","supported_reasoning_levels":["low"]}]}`, []CatalogEntry{{DisplayName: "x", Model: "m", ContextWindow: 1, ReasoningLevels: []string{"low"}}}, "不是对象形态"},
+		{"模板档位缺 effort", `{"models":[{"slug":"t","supported_reasoning_levels":[{"description":"d"}]}]}`, []CatalogEntry{{DisplayName: "x", Model: "m", ContextWindow: 1, ReasoningLevels: []string{"low"}}}, "缺 effort"},
 	}
 	for _, tc := range cases {
 		_, err := RenderModelCatalog(tc.base, tc.entries)
@@ -102,10 +145,11 @@ func TestRenderModelCatalogFailClosed(t *testing.T) {
 }
 
 // TestRenderModelCatalogAgainstEmbeddedBaseline 用真实 embed baseline 做
-// 模板渲染——防 fixture 与真实 30+ 字段模板脱节（深嵌套字段须原样继承）。
+// 模板渲染——防 fixture 与真实 30+ 字段模板脱节（深嵌套字段须原样继承；
+// 档位形态与 baseline 同构——live 对拍发现的形态 bug 回归）。
 func TestRenderModelCatalogAgainstEmbeddedBaseline(t *testing.T) {
 	entries := []CatalogEntry{
-		{DisplayName: "GLM-5", Model: "glm-5", ContextWindow: 200000, ReasoningLevels: []string{"medium", "high"}},
+		{DisplayName: "GLM-5", Model: "glm-5", ContextWindow: 200000, ReasoningLevels: []string{"low", "medium", "high", "xhigh"}, DefaultReasoning: "medium"},
 	}
 	out, err := RenderModelCatalog(DefaultConfigProjection().ModelCatalogJSON, entries)
 	if err != nil {
@@ -123,6 +167,23 @@ func TestRenderModelCatalogAgainstEmbeddedBaseline(t *testing.T) {
 	}
 	if m["model_messages"] == nil || m["base_instructions"] == nil {
 		t.Fatalf("大字段未继承模板: model_messages=%v base_instructions=%v", m["model_messages"], m["base_instructions"])
+	}
+	// 与 baseline 模板同一条目的档位逐项对拍（形态 + description 全等）
+	var baseline struct {
+		Models []map[string]any `json:"models"`
+	}
+	_ = json.Unmarshal([]byte(DefaultConfigProjection().ModelCatalogJSON), &baseline)
+	wantLevels, _ := baseline.Models[0]["supported_reasoning_levels"].([]any)
+	gotLevels, _ := m["supported_reasoning_levels"].([]any)
+	if len(gotLevels) != 4 {
+		t.Fatalf("档位数错: %v", gotLevels)
+	}
+	for i := range wantLevels {
+		want, _ := wantLevels[i].(map[string]any)
+		got, _ := gotLevels[i].(map[string]any)
+		if got["effort"] != want["effort"] || got["description"] != want["description"] {
+			t.Fatalf("档位 %d 与 baseline 不同构: %v vs %v", i, got, want)
+		}
 	}
 }
 

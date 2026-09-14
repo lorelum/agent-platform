@@ -135,17 +135,25 @@ func TestWorkerSpecProjectsCatalogProfile(t *testing.T) {
 	}
 	var doc struct {
 		Models []struct {
-			Slug         string   `json:"slug"`
-			Context      int      `json:"context_window"`
-			Levels       []string `json:"supported_reasoning_levels"`
-			ApplyPatches any      `json:"apply_patch_tool_type"`
+			Slug    string `json:"slug"`
+			Context int    `json:"context_window"`
+			Levels  []struct {
+				Effort      string `json:"effort"`
+				Description string `json:"description"`
+			} `json:"supported_reasoning_levels"`
+			ApplyPatches any `json:"apply_patch_tool_type"`
 		} `json:"models"`
 	}
 	if err := json.Unmarshal([]byte(bound.Config.ModelCatalogJSON), &doc); err != nil {
 		t.Fatalf("渲染产物不是合法 JSON: %v", err)
 	}
-	if len(doc.Models) != 1 || doc.Models[0].Slug != "gpt-5.6-luna" || doc.Models[0].Context != 400000 || len(doc.Models[0].Levels) != 3 || doc.Models[0].ApplyPatches != nil {
+	if len(doc.Models) != 1 || doc.Models[0].Slug != "gpt-5.6-luna" || doc.Models[0].Context != 400000 || doc.Models[0].ApplyPatches != nil {
 		t.Fatalf("profile 投影错: %+v", doc.Models)
+	}
+	// 档位对象形态（live 对拍：baseline 为 {effort,description} 数组）且保留输入序
+	levels := doc.Models[0].Levels
+	if len(levels) != 3 || levels[0].Effort != "low" || levels[2].Effort != "high" || levels[0].Description == "" {
+		t.Fatalf("档位投影错: %+v", levels)
 	}
 
 	free, err := creator.workerSpec(ctx, mustContainer(t, store, "ctr-free"))
