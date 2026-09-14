@@ -319,7 +319,8 @@ func TestScaleMissingDeployment(t *testing.T) {
 	}
 }
 
-// TestRestartUpdatesAnnotation 通过 annotation 触发，不动 Pod。
+// TestRestartUpdatesAnnotation 通过 Pod 模板 annotation 触发（spec.template
+// 变更才 rollout——对象级注解变更不触发，#111 修存量写错层级），不动 Pod。
 func TestRestartUpdatesAnnotation(t *testing.T) {
 	c, cs := newFakeOperator(t)
 	ctx := context.Background()
@@ -336,11 +337,14 @@ func TestRestartUpdatesAnnotation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	stamp := dep.Annotations[AnnotationRestartedAt]
+	stamp := dep.Spec.Template.Annotations[AnnotationRestartedAt]
 	if stamp == "" {
-		t.Fatalf("缺少 %s annotation", AnnotationRestartedAt)
+		t.Fatalf("Pod 模板缺少 %s annotation（须写在 spec.template 才触发 rollout）", AnnotationRestartedAt)
 	}
-	ts, err := time.Parse(time.RFC3339, stamp)
+	if _, exists := dep.Annotations[AnnotationRestartedAt]; exists {
+		t.Errorf("restarted-at 应只写 Pod 模板，对象级也出现: %v", dep.Annotations)
+	}
+	ts, err := time.Parse(time.RFC3339Nano, stamp)
 	if err != nil {
 		t.Fatalf("annotation 不是 RFC3339: %q", stamp)
 	}
@@ -472,7 +476,7 @@ func TestRestartTwiceSameSecond(t *testing.T) {
 		if err != nil {
 			t.Fatalf("get: %v", err)
 		}
-		return dep.Annotations[AnnotationRestartedAt]
+		return dep.Spec.Template.Annotations[AnnotationRestartedAt]
 	}
 	first, second := stamp(), stamp()
 	if first == second {
