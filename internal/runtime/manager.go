@@ -380,6 +380,9 @@ func (h *Handle) run(ctx context.Context) {
 		case serveDropped:
 			// 断线也走基础退避：#92 live 双进程互踢时无间隔乒乓空转
 			// （40ms 十连握手）；退避期间 watch 轮换触发可立即唤醒。
+			// 断线已确认，先离开 healthy 再睡——快照不得在退避窗口内
+			// 继续报告 healthy（R-5 通道状态准确性）。
+			h.setState(StateReconnecting, "")
 			if !h.backoffSleep(ctx) {
 				return
 			}
@@ -427,6 +430,11 @@ func (h *Handle) attemptOnce(ctx context.Context) bool {
 		hr, err = client.Hello(helloCtx, tok)
 		if err == nil {
 			cancel()
+			// 事件桥（tcp 部署态会话事件回传）：本连接收到的通知帧经
+			// emitEvent 打 containerID 标签送 OnEvent 消费方（main 装配
+			// sessMgr.HandleContainerEvent）。每次 dial 是新 engine，
+			// 必须逐连接注册——漏在此处即静默丢事件（#92 live 复盘）。
+			client.OnDefault(func(evt Event) { h.m.emitEvent(h.id, evt) })
 			// make-before-break：新连接认证成功才接管；旧连接由 TS 驱逐，
 			// 此处主动关闭本地旧客户端释放资源
 			h.mu.Lock()
