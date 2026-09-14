@@ -366,6 +366,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/containers/{containerId}/threads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * 容器全部 codex 会话列表
+         * @description 实时透传 codex thread/list（rollout 磁盘全量）——覆盖所有入口的会话 （含手机通道；与编排面 sessions 表互补，不落库）。limit/cursor 为 codex 原生分页参数透传。
+         */
+        get: operations["listContainerThreads"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/containers/{containerId}/session/{sessionId}": {
         parameters: {
             query?: never;
@@ -683,6 +705,26 @@ export interface components {
             model?: string;
             cwd?: string;
             input?: string;
+        };
+        /** @description 单条 codex 会话摘要（最小投影，rollout path / cwd / git 等本地细节不透出）；status 为 codex 侧 opaque 对象（如 notLoaded）。 */
+        ThreadSummary: {
+            threadId: string;
+            name?: string | null;
+            /** @description 首条消息预览 */
+            preview?: string | null;
+            model?: string | null;
+            reasoningEffort?: string | null;
+            /** Format: int64 */
+            createdAt?: number | null;
+            /** Format: int64 */
+            updatedAt?: number | null;
+            status?: Record<string, never>;
+        };
+        ThreadListResult: {
+            threads: components["schemas"]["ThreadSummary"][];
+            /** @description 下一页游标（null = 已到尾） */
+            nextCursor?: string | null;
+            backwardsCursor?: string | null;
         };
         SessionCreatedResponse: {
             sessionId: string;
@@ -1604,6 +1646,38 @@ export interface operations {
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Conflict"];
             500: components["responses"]["Internal"];
+        };
+    };
+    listContainerThreads: {
+        parameters: {
+            query?: {
+                /** @description 单页条数（透传 codex thread/list） */
+                limit?: number;
+                /** @description 分页游标（上一页响应的 nextCursor） */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 会话列表（最小投影；不含 rollout 文件路径等本地细节） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadListResult"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Internal"];
         };
     };
     getSession: {
