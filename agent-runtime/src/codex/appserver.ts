@@ -23,6 +23,9 @@ type Pending = {
   reject: (err: Error) => void;
 };
 
+/** initialize 握手的 clientInfo（stdio / ws 两实现共用单一源）。 */
+export const CLIENT_INFO = { name: 'agent-runtime', version: '0.1.0' } as const;
+
 // Windows 下 codex 是 .cmd shim（node 不直接 spawn .cmd）；解析到真实
 // codex.js（node 脚本）用 node 跑——无 shell、无注入面、无 deprecation warning。
 // 路径经 `npm root -g` 解析（无机器特定硬编码）；解析失败回退 codex.cmd+shell。
@@ -127,7 +130,7 @@ export class AppServerClient implements AppServerBackend {
 
   private async initialize(): Promise<void> {
     await this.call('initialize', {
-      clientInfo: { name: 'agent-runtime', version: '0.1.0' },
+      clientInfo: CLIENT_INFO,
     });
   }
 

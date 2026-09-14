@@ -13,7 +13,7 @@
 
 import { readFileSync } from 'node:fs';
 import WebSocket from 'ws';
-import type { AppServerBackend } from './appserver.js';
+import { CLIENT_INFO, type AppServerBackend } from './appserver.js';
 
 const DEFAULT_WS_URL = 'ws://127.0.0.1:4500';
 const DEFAULT_TOKEN_FILE = '/run/codex-ws-token';
@@ -43,7 +43,7 @@ export class AppServerWsClient implements AppServerBackend {
     return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
   }
 
-  /** 建立（或复用）已开连接；失败按退避重试直到成功或 stop。 */
+  /** 建立（或复用）已开且已握手的连接；失败按退避重试直到成功或 stop。 */
   private open(): Promise<WebSocket> {
     if (this.connected && this.ws) return Promise.resolve(this.ws);
     if (this.opening) return this.opening;
@@ -52,6 +52,16 @@ export class AppServerWsClient implements AppServerBackend {
         if (this.stopped) throw new Error('app-server ws 客户端已停止');
         try {
           const ws = await this.handshake(this.readToken());
+          // 逐连接 initialize 握手（live 实测修复）：app-server 视每条连接为
+          // 新客户端，未握手即调 thread/start 会被拒以 "Not initialized"——
+          // #94 传输层改造时 stdio 版构造函数内的握手语义未被带上。失败
+          // 视为本次连接失败（关连接走既有退避），成功才发布 this.ws。
+          try {
+            await this.rpcOver(ws, 'initialize', { clientInfo: CLIENT_INFO });
+          } catch (err) {
+            ws.terminate(); // 未握手连接不可用；close 事件由 onClose 收尾
+            throw err;
+          }
           this.ws = ws;
           this.reconnectDelay = RECONNECT_BASE_MS;
           return ws;
@@ -156,6 +166,20 @@ export class AppServerWsClient implements AppServerBackend {
         /* 失败已在 open 循环内退避重试 */
       });
     }, delay).unref();
+  }
+
+  /** 指定 socket 上的裸调用（不经 open——initialize 自身使用，防递归）。 */
+  private rpcOver(ws: WebSocket, method: string, params: unknown): Promise<unknown> {
+    const id = ++this.nextId;
+    return new Promise<unknown>((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      ws.send(JSON.stringify({ id, method, params }), (err) => {
+        if (err) {
+          this.pending.delete(id);
+          reject(err);
+        }
+      });
+    });
   }
 
   async call(method: string, params: unknown): Promise<unknown> {

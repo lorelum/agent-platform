@@ -15,7 +15,9 @@ import { AppServerWsClient } from './appserver-ws.js';
 type Frame = { id?: number; method?: string; params?: unknown; result?: unknown; error?: { message: string } };
 type OnCall = (f: Frame, reply: (result: unknown, error?: string) => void, notify: (method: string, params: unknown) => void) => void;
 
-/** fake app-server：升级层校验 Authorization（错 token → 401）；行为回调。 */
+/** fake app-server：升级层校验 Authorization（错 token → 401）；行为回调。
+ * 强制握手序（镜像真实 codex app-server）：每条连接 initialize 前收到其他
+ * 方法一律拒以 "Not initialized"——客户端丢掉握手语义时全部用例变红。 */
 function startFakeAppServer(onCall?: OnCall) {
   const wss = new WebSocketServer({
     host: '127.0.0.1',
@@ -23,10 +25,16 @@ function startFakeAppServer(onCall?: OnCall) {
     verifyClient: (info, cb) => cb((info.req.headers.authorization ?? '') === 'Bearer ws-secret'),
   });
   wss.on('connection', (ws) => {
+    let initialized = false; // 握手态按连接隔离（重连后需重新握手）
     ws.on('message', (data) => {
       const f = JSON.parse(data.toString('utf8')) as Frame;
       const reply = (result: unknown, error?: string) =>
         ws.send(JSON.stringify(error ? { id: f.id, error: { message: error } } : { id: f.id, result }));
+      if (f.method !== 'initialize' && !initialized) {
+        reply(null, 'Not initialized');
+        return;
+      }
+      if (f.method === 'initialize') initialized = true;
       if (onCall) {
         onCall(f, reply, (method, params) => ws.send(JSON.stringify({ method, params })));
       } else {
@@ -118,4 +126,59 @@ test('断线后自动重连：后续 call 成功（正向闭环）', async () =>
   }
   assert.equal(client.connected, true);
   assert.deepEqual(await client.call('again', {}), {});
+});
+
+test('逐连接握手：域方法必在 initialize 之后（方法顺序断言）', async () => {
+  const t = test;
+  const methods: string[] = [];
+  const { client } = await startClient(t, 'ws-secret', (f, reply) => {
+    methods.push(f.method ?? '');
+    if (f.method === 'thread/start') reply({ thread: { id: 'th-i' } });
+    else reply({});
+  });
+  assert.equal(await client.startThread({ cwd: '/w' }), 'th-i');
+  assert.deepEqual(methods.slice(0, 2), ['initialize', 'thread/start']);
+});
+
+test('重连后重新握手：第二连接同样以 initialize 开头', async () => {
+  const t = test;
+  const perConn: string[][] = [];
+  const { client, wss } = await startClient(t, 'ws-secret', (f, reply) => {
+    (perConn[perConn.length - 1] ??= []).push(f.method ?? '');
+    if (f.method === 'thread/start') reply({ thread: { id: 'th-r' } });
+    else reply({});
+  });
+  wss.on('connection', () => perConn.push([])); // 连接事件先于任何消息，无竞态
+  await client.call('warmup', {});
+  for (const c of wss.clients) c.terminate();
+  let deadline = Date.now() + 2_000;
+  while (Date.now() < deadline && client.connected) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(client.connected, false);
+  deadline = Date.now() + 5_000;
+  while (Date.now() < deadline && !client.connected) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(client.connected, true);
+  assert.equal(await client.startThread({ cwd: '/w' }), 'th-r');
+  assert.deepEqual(perConn.map((m) => m[0]), ['initialize', 'initialize']);
+});
+
+test('initialize 被拒：不假成功，connected 保持 false（退避重试中）', async () => {
+  const t = test;
+  const { client } = await startClient(t, 'ws-secret', (f, reply) => {
+    if (f.method === 'initialize') reply(null, 'handshake boom');
+    else reply({});
+  });
+  const pending = client.call('x', {});
+  // 400ms 观察窗：握手被拒不连通、不虚假 resolve/reject（退避等待中）
+  const outcome = await Promise.race([
+    pending.then(() => 'resolved', () => 'rejected'),
+    new Promise<string>((r) => setTimeout(() => r('backing-off'), 400)),
+  ]);
+  assert.equal(outcome, 'backing-off');
+  assert.equal(client.connected, false);
+  client.stop();
+  await assert.rejects(() => pending);
 });
