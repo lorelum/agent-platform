@@ -271,16 +271,21 @@ func (c *Client) Scale(ctx context.Context, ref ObjectRefs, replicas int32) erro
 	return nil
 }
 
-// Restart 更新 AnnotationRestartedAt 触发 Deployment 滚动重建（不手工删 Pod）。
+// Restart 更新 Pod 模板上的 AnnotationRestartedAt 触发 Deployment 滚动重建
+// （不手工删 Pod）。注解必须写在 spec.template.metadata.annotations——
+// Deployment 只对 PodTemplate 变更做 rollout（PodTemplateHash 变化才建新
+// ReplicaSet），对象级 metadata.annotations 变更不触发任何滚动（#111 修
+// 存量写错层级：此前写 dep.Annotations 实际不会重建 Pod）。
 func (c *Client) Restart(ctx context.Context, ref ObjectRefs) error {
 	dep, err := c.getDeployment(ctx, ref)
 	if err != nil {
 		return err
 	}
-	if dep.Annotations == nil {
-		dep.Annotations = map[string]string{}
+	if dep.Spec.Template.Annotations == nil {
+		dep.Spec.Template.Annotations = map[string]string{}
 	}
-	dep.Annotations[AnnotationRestartedAt] = restartStamp(dep.Annotations[AnnotationRestartedAt])
+	tmplAnno := dep.Spec.Template.Annotations
+	tmplAnno[AnnotationRestartedAt] = restartStamp(tmplAnno[AnnotationRestartedAt])
 	if _, err := c.clientset.AppsV1().Deployments(c.namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
 		return fmt.Errorf("restart deployment %s: %w", ref.Deployment, err)
 	}

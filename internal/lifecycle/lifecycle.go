@@ -34,10 +34,11 @@ const (
 	DefaultCPULimit      = "2"
 	DefaultMemoryLimit   = "4Gi"
 
-	provisionTimeout = 120 * time.Second
-	readyTimeout     = 300 * time.Second
-	registerTimeout  = 60 * time.Second
-	writeTimeout     = 10 * time.Second
+	provisionTimeout  = 120 * time.Second
+	readyTimeout      = 300 * time.Second
+	registerTimeout   = 60 * time.Second
+	writeTimeout      = 10 * time.Second
+	activateOpTimeout = 30 * time.Second
 )
 
 // RuntimeRegistrar 是部署态 runtime 连接管理器的窄接口。M2-d 提供真实实现；
@@ -173,6 +174,12 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (storage.Contai
 		if profile.Framework != req.Framework {
 			return storage.Container{}, false, fmt.Errorf("catalog profile framework mismatch: %w", storage.ErrConflict)
 		}
+		// 渲染级校验前移（#111 / review #112 F1 全深度）：坏 data_json 在绑定
+		// 时即拒绝，不留到 provision/reconcile 才爆（那两条链会把容器打到
+		// failed / 周期报错）。
+		if err := k8s.ValidateCatalogData(profile.DataJSON); err != nil {
+			return storage.Container{}, false, fmt.Errorf("catalog profile %s: %w", req.CatalogProfileID, err)
+		}
 	}
 
 	id, err := newContainerID()
@@ -254,7 +261,12 @@ func (c *Creator) provisionLocked(container storage.Container) {
 func (c *Creator) provisionLockedWithContext(parent context.Context, container storage.Container) {
 	ctx, cancel := context.WithTimeout(parent, provisionTimeout)
 	defer cancel()
-	refs, err := c.operator.Provision(ctx, c.workerSpec(container))
+	spec, err := c.workerSpec(ctx, container)
+	if err != nil {
+		c.fail(container.ID, "spec", err)
+		return
+	}
+	refs, err := c.operator.Provision(ctx, spec)
 	if parent.Err() != nil {
 		return
 	}
@@ -307,6 +319,125 @@ func (c *Creator) provisionLockedWithContext(parent context.Context, container s
 	c.audit("container.create.running", "container:"+container.ID, map[string]any{"status": "running"})
 }
 
+// ActivateCatalogProfile 受理 catalog profile 激活（issue #111，异步 202 语义）：
+// 同步段只做受理校验（容器 running、profile 存在、framework 匹配、data_json
+// 可渲染），链体在后台 goroutine 执行——pod 重建 30s+ 不占 HTTP 连接。
+// 链：DB 写期望态 → Reconcile patch CM → （Changed 时）一次 pod 重建 →
+// WaitReady → IPC 重注册。失败显式审计（container.catalog.failed），不自动
+// 回滚、不静默半完成（mid-chain 人工介入）。
+func (c *Creator) ActivateCatalogProfile(ctx context.Context, containerID, profileID string) error {
+	if c.store == nil {
+		return errors.New("lifecycle: nil storage")
+	}
+	if c.operator == nil || c.waiter == nil {
+		return ErrOperatorUnavailable
+	}
+	container, err := c.store.GetContainer(ctx, containerID)
+	if err != nil {
+		return err
+	}
+	if container.Status != "running" {
+		return fmt.Errorf("%w: 容器状态 %q，仅 running 可激活 catalog profile", storage.ErrConflict, container.Status)
+	}
+	profile, err := c.store.GetCatalogProfile(ctx, profileID)
+	if err != nil {
+		return err
+	}
+	if profile.Framework != container.Framework {
+		return fmt.Errorf("%w: catalog profile framework %q 与容器 %q 不符", storage.ErrConflict, profile.Framework, container.Framework)
+	}
+	if err := k8s.ValidateCatalogData(profile.DataJSON); err != nil {
+		return fmt.Errorf("catalog profile %s: %w", profileID, err)
+	}
+	c.audit("container.catalog.accepted", "container:"+containerID, map[string]any{"profile": profileID})
+	go func() {
+		// 后台链不受请求生命周期约束；容器锁把链与 provision/reconcile 串行。
+		if err := c.activateCatalogProfileChain(containerID, profileID); err != nil {
+			c.logger.Error("catalog activation failed", "container", containerID, "profile", profileID, "err", err)
+			c.audit("container.catalog.failed", "container:"+containerID, map[string]any{"profile": profileID, "err": err.Error()})
+		}
+	}()
+	return nil
+}
+
+func (c *Creator) activateCatalogProfileChain(containerID, profileID string) error {
+	unlock := c.ops.lock(containerID)
+	defer unlock()
+	ctx := context.Background()
+	container, err := c.store.GetContainer(ctx, containerID)
+	if err != nil {
+		return err
+	}
+	// 锁内重验：受理与持锁之间容器可能已被 release/置 failed。
+	if container.Status != "running" {
+		return fmt.Errorf("%w: 容器状态 %q（受理后变化）", storage.ErrConflict, container.Status)
+	}
+	profile, err := c.store.GetCatalogProfile(ctx, profileID)
+	if err != nil {
+		return err
+	}
+	if profile.Framework != container.Framework {
+		return fmt.Errorf("%w: catalog profile framework %q 与容器 %q 不符", storage.ErrConflict, profile.Framework, container.Framework)
+	}
+	entries, err := k8s.ParseCatalogEntries(profile.DataJSON)
+	if err != nil {
+		return fmt.Errorf("catalog profile %s: %w", profileID, err)
+	}
+	// 顺序硬约束（#111）：先写 DB 期望态，再 patch CM——60s 周期 reconcile 以
+	// DB 期望态对拍 CM，顺序颠倒会把刚 patch 的 CM 当 drift 修回（仓库已三起）。
+	if err := c.store.SetContainerCatalogProfile(ctx, containerID, profileID); err != nil {
+		return err
+	}
+	container.CatalogProfileID = profileID
+	spec, err := c.workerSpec(ctx, container)
+	if err != nil {
+		return err
+	}
+	if _, err := k8s.RenderModelCatalog(k8s.DefaultConfigProjection().ModelCatalogJSON, entries); err != nil {
+		// 不可达兜底：受理段已做同源校验；防御 embed 模板与 entries 组合漂移。
+		return fmt.Errorf("render model catalog from profile %s: %w", profileID, err)
+	}
+	opCtx, opCancel := context.WithTimeout(ctx, activateOpTimeout)
+	result, err := c.operator.Reconcile(opCtx, spec)
+	opCancel()
+	if err != nil {
+		return fmt.Errorf("reconcile configmap: %w", err)
+	}
+	refs := refsFromStoredOrID(container, c.namespace())
+	if !result.Changed {
+		// CM 已与期望态一致 = 重复激活：不吃重建窗口直接完成（幂等，#111 验收）。
+		// 已知边界：上次链在 CM patch 后、Restart 前中断时，本次不会隐式补挂
+		// 重启——该失败形态显式审计、人工触发 restart 收敛（issue 拍板）。
+		c.audit("container.catalog.activated", "container:"+containerID, map[string]any{"profile": profileID, "restarted": false})
+		return nil
+	}
+	// catalog 对 codex 为 startup-only：变更必须一次 pod 重建才生效（#92 一次
+	// 重建窗口口径：4500/6767/4600 全断一次、在途 turn 中断）。
+	restartCtx, restartCancel := context.WithTimeout(ctx, activateOpTimeout)
+	err = c.operator.Restart(restartCtx, refs)
+	restartCancel()
+	if err != nil {
+		return fmt.Errorf("restart deployment: %w", err)
+	}
+	// 完成判据（#111）：pod Ready + IPC 重注册。WaitReady 在 rollout 早期可能
+	// 看到旧 pod Ready 立即通过——重注册后的断线重连（Manager serve 循环）保证
+	// 最终落在新 pod；runtime instance id 变化是生效的外部观察信号。
+	readyCtx, readyCancel := context.WithTimeout(ctx, readyTimeout)
+	err = c.waiter.WaitReady(readyCtx, refs)
+	readyCancel()
+	if err != nil {
+		return fmt.Errorf("wait ready: %w", err)
+	}
+	registerCtx, registerCancel := context.WithTimeout(ctx, registerTimeout)
+	err = c.runtime.Register(registerCtx, containerID, refs)
+	registerCancel()
+	if err != nil {
+		return fmt.Errorf("re-register runtime: %w", err)
+	}
+	c.audit("container.catalog.activated", "container:"+containerID, map[string]any{"profile": profileID, "restarted": true})
+	return nil
+}
+
 // RetryRegister 注册恢复轻路径（#88）：refs 完整时只重试注册，不重跑
 // Provision/WaitReady。容器锁由调用方持有。活体证明：runtime 在 pod 内应答
 // 即蕴含 Service 存在、Pod 调度与进程健康——不额外调 Observe。
@@ -334,7 +465,11 @@ func (c *Creator) RetryRegister(ctx context.Context, container storage.Container
 	c.audit("container.register.recovered", "container:"+container.ID, map[string]any{"status": "running", "path": "light"})
 }
 
-func (c *Creator) workerSpec(container storage.Container) k8s.WorkerSpec {
+// workerSpec 是 provision 与 reconcile 的共同期望态入口（#111）：绑定
+// catalog profile 的容器在此渲染出 profile 驱动的 model-catalog.json，
+// 两条链天然对同一期望态收敛。profile 读取/渲染失败显式返回错误（fail-closed，
+// 不静默回落 baseline catalog——否则集群侧与 DB 期望态各执一词）。
+func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (k8s.WorkerSpec, error) {
 	resources, err := storage.ParseResourceSpec([]byte(container.ResourcesJSON))
 	if err != nil {
 		c.logger.Error("decode stored worker resources", "container", container.ID, "err", err)
@@ -342,6 +477,26 @@ func (c *Creator) workerSpec(container storage.Container) k8s.WorkerSpec {
 	}
 	projection := k8s.DefaultConfigProjection()
 	projection.DesiredConfigJSON = container.ConfigJSON
+	if container.CatalogProfileID != "" {
+		profile, err := c.store.GetCatalogProfile(ctx, container.CatalogProfileID)
+		if err != nil {
+			return k8s.WorkerSpec{}, fmt.Errorf("load catalog profile %s: %w", container.CatalogProfileID, err)
+		}
+		// Create 时已校验 framework 匹配，但 profile 此后可被 update 改 framework；
+		// 渲染前再校验，防跨 framework 投影（codex 条目格式套 pi profile）。
+		if profile.Framework != container.Framework {
+			return k8s.WorkerSpec{}, fmt.Errorf("catalog profile %s framework %q 与容器 %q 不符: %w", profile.ID, profile.Framework, container.Framework, storage.ErrConflict)
+		}
+		entries, err := k8s.ParseCatalogEntries(profile.DataJSON)
+		if err != nil {
+			return k8s.WorkerSpec{}, fmt.Errorf("catalog profile %s: %w", profile.ID, err)
+		}
+		rendered, err := k8s.RenderModelCatalog(k8s.DefaultConfigProjection().ModelCatalogJSON, entries)
+		if err != nil {
+			return k8s.WorkerSpec{}, fmt.Errorf("render model catalog from profile %s: %w", profile.ID, err)
+		}
+		projection.ModelCatalogJSON = rendered
+	}
 	secretName := "happy-secrets"
 	repository, digest := "ghcr.io/lorelum/agent-platform/codex-worker", ""
 	namespace := "agents"
@@ -362,7 +517,7 @@ func (c *Creator) workerSpec(container storage.Container) k8s.WorkerSpec {
 			{EnvVar: "CODEX_WS_TOKEN", SecretName: secretName, Key: "codex-ws-token"},
 			{EnvVar: "PASEO_PASSWORD", SecretName: secretName, Key: "paseo-password"},
 		},
-	}
+	}, nil
 }
 
 // Release 是创建链路的最小人工清理闭环。

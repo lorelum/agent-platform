@@ -150,19 +150,30 @@ func TestIdlePolicyRoutes(t *testing.T) {
 
 func TestCatalogProfileRoutes(t *testing.T) {
 	s := newTestServer(t, "test-token")
-	create := doBodyReq(t, s.Handler(), "POST", "/v1/catalog/profiles", "test-token", `{"id":"codex-default","framework":"codex","name":"default","data":{"model":"gpt-5","max_tokens":4096}}`)
+	// data 语义已定型（#111）：codex profile = {"entries":[四字段条目]}
+	create := doBodyReq(t, s.Handler(), "POST", "/v1/catalog/profiles", "test-token", `{"id":"codex-default","framework":"codex","name":"default","data":{"entries":[{"displayName":"GPT-5","model":"gpt-5","contextWindow":400000,"reasoningLevels":["low","medium","high"]}]}}`)
 	if create.Code != http.StatusCreated {
 		t.Fatalf("create profile=%d body=%s", create.Code, create.Body.String())
 	}
 	if strings.Contains(create.Body.String(), "data_json") {
 		t.Fatal("HTTP profile must not expose data_json")
 	}
-	duplicate := doBodyReq(t, s.Handler(), "POST", "/v1/catalog/profiles", "test-token", `{"id":"other","framework":"codex","name":"default","data":{}}`)
+	// 坏 data（codex 但不可渲染为 entries）在写路径拒绝（渲染级校验前移）
+	bad := doBodyReq(t, s.Handler(), "POST", "/v1/catalog/profiles", "test-token", `{"id":"bad","framework":"codex","name":"bad","data":{"model":"gpt-5"}}`)
+	if bad.Code != http.StatusUnprocessableEntity || decodeError(t, bad).Error.Code != "CONFIG_INVALID" {
+		t.Fatalf("bad profile=%d body=%s", bad.Code, bad.Body.String())
+	}
+	// review #112 F1：零值字段条目——Parse 放行、全深度 Render 校验才拦
+	zero := doBodyReq(t, s.Handler(), "POST", "/v1/catalog/profiles", "test-token", `{"id":"zero","framework":"codex","name":"zero","data":{"entries":[{"displayName":"","model":"","contextWindow":0,"reasoningLevels":[]}]}}`)
+	if zero.Code != http.StatusUnprocessableEntity || decodeError(t, zero).Error.Code != "CONFIG_INVALID" {
+		t.Fatalf("zero-field profile=%d body=%s", zero.Code, zero.Body.String())
+	}
+	duplicate := doBodyReq(t, s.Handler(), "POST", "/v1/catalog/profiles", "test-token", `{"id":"other","framework":"codex","name":"default","data":{"entries":[{"displayName":"A","model":"m-a","contextWindow":1,"reasoningLevels":["low"]}]}}`)
 	if duplicate.Code != http.StatusConflict || decodeError(t, duplicate).Error.Code != "CONFLICT" {
 		t.Fatalf("duplicate profile=%d body=%s", duplicate.Code, duplicate.Body.String())
 	}
-	update := doBodyReq(t, s.Handler(), "PUT", "/v1/catalog/profiles/codex-default", "test-token", `{"framework":"codex","name":"renamed","data":{"token_budget":20}}`)
-	if update.Code != http.StatusOK || !strings.Contains(update.Body.String(), "token_budget") {
+	update := doBodyReq(t, s.Handler(), "PUT", "/v1/catalog/profiles/codex-default", "test-token", `{"framework":"codex","name":"renamed","data":{"entries":[{"displayName":"GPT-5.6","model":"gpt-5.6-luna","contextWindow":400000,"reasoningLevels":["low","medium","high"]}]}}`)
+	if update.Code != http.StatusOK || !strings.Contains(update.Body.String(), "gpt-5.6-luna") {
 		t.Fatalf("update profile=%d body=%s", update.Code, update.Body.String())
 	}
 	list := doReq(t, s.Handler(), "GET", "/v1/catalog/profiles", "test-token")

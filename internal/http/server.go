@@ -43,6 +43,9 @@ type Server struct {
 	mux       *http.ServeMux
 	// runtimeSnap IPC 通道快照提供方（tcp 部署态 = runtime.Manager；nil = stdio 本地形态）。
 	runtimeSnap func(containerID string) (runtime.Snapshot, bool)
+	// upstream 上游名单拉取（k8s.Client 读网关 Secret + 代理 GET /v1/models）；
+	// nil = 未装配 Kubernetes，端点显式 503。
+	upstream k8s.UpstreamFetcher
 }
 
 // NewServer 组装 HTTP 服务（路由 + 中间件）。
@@ -106,6 +109,10 @@ func (s *Server) SetRuntimeSnapshotProvider(f func(containerID string) (runtime.
 	s.runtimeSnap = f
 }
 
+// SetUpstreamFetcher 装配上游名单拉取（tcp/k8s 部署态 = k8s.Client）。
+// 未装配时 /v1/catalog/upstream-models 显式 503。
+func (s *Server) SetUpstreamFetcher(f k8s.UpstreamFetcher) { s.upstream = f }
+
 func (s *Server) routes() {
 	// 健康探针：不走业务鉴权；路径保持不变。
 	s.mux.Handle("/healthz", methodHandler("GET", s.handleHealthz))
@@ -130,6 +137,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/gateway/models", s.requireAuth(methodHandler("GET", s.handleGatewayModels)))
 	s.mux.Handle("/v1/catalog/profiles", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListCatalogProfiles, http.MethodPost: s.handleCreateCatalogProfile})))
 	s.mux.Handle("/v1/catalog/profiles/{profileID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetCatalogProfile, http.MethodPut: s.handleUpdateCatalogProfile, http.MethodDelete: s.handleDeleteCatalogProfile})))
+	s.mux.Handle("/v1/catalog/upstream-models", s.requireAuth(methodHandler("GET", s.handleUpstreamModels)))
+	s.mux.Handle("/v1/containers/{containerID}/catalog-profile", s.requireAuth(methodHandler("POST", s.handleActivateCatalogProfile)))
 
 	// 未注册的 planned 端点和旧 /api/* 路径都走统一 404。
 	s.mux.Handle("/", http.HandlerFunc(s.handleNotFound))
@@ -541,148 +550,6 @@ func (s *Server) handleSetIdlePolicy(w http.ResponseWriter, r *http.Request) {
 		"exempt": policy.Exempt, "idleForMinutes": policy.IdleForMinutes,
 	})
 	writeJSON(w, http.StatusOK, policy)
-}
-
-// ---- Catalog profiles ----
-
-type catalogProfileRequest struct {
-	ID        string          `json:"id"`
-	Framework string          `json:"framework"`
-	Name      string          `json:"name"`
-	Data      json.RawMessage `json:"data"`
-}
-
-type catalogProfileView struct {
-	ID        string          `json:"id"`
-	Framework string          `json:"framework"`
-	Name      string          `json:"name"`
-	Data      json.RawMessage `json:"data"`
-	UpdatedAt string          `json:"updatedAt"`
-}
-
-type catalogProfileListResponse struct {
-	Items []catalogProfileView `json:"items"`
-}
-
-func catalogProfileViewOf(profile storage.CatalogProfile) (catalogProfileView, error) {
-	if !storage.IsJSONObject([]byte(profile.DataJSON)) {
-		return catalogProfileView{}, errors.New("catalog profile data is not an object")
-	}
-	return catalogProfileView{ID: profile.ID, Framework: profile.Framework, Name: profile.Name, Data: json.RawMessage(profile.DataJSON), UpdatedAt: profile.UpdatedAt}, nil
-}
-
-func (s *Server) handleListCatalogProfiles(w http.ResponseWriter, r *http.Request) {
-	profiles, err := s.store.ListCatalogProfiles(r.Context())
-	if err != nil {
-		writeMappedAPIError(w, err)
-		return
-	}
-	items := make([]catalogProfileView, 0, len(profiles))
-	for _, profile := range profiles {
-		view, err := catalogProfileViewOf(profile)
-		if err != nil {
-			if s.logger != nil {
-				s.logger.Error("decode catalog profile", "profile", profile.ID, "err", err)
-			}
-			writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "catalog profile unavailable")
-			return
-		}
-		items = append(items, view)
-	}
-	writeJSON(w, http.StatusOK, catalogProfileListResponse{Items: items})
-}
-
-func (s *Server) handleGetCatalogProfile(w http.ResponseWriter, r *http.Request) {
-	profile, err := s.store.GetCatalogProfile(r.Context(), r.PathValue("profileID"))
-	if err != nil {
-		writeMappedAPIError(w, err)
-		return
-	}
-	view, err := catalogProfileViewOf(profile)
-	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "catalog profile unavailable")
-		return
-	}
-	writeJSON(w, http.StatusOK, view)
-}
-
-func decodeCatalogProfile(w http.ResponseWriter, r *http.Request, requireID bool) (storage.CatalogProfile, bool) {
-	var req catalogProfileRequest
-	if err := decodeLimitedJSON(w, r, &req, maxJSONBodyBytes); err != nil {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid catalog profile request")
-		return storage.CatalogProfile{}, false
-	}
-	if requireID && strings.TrimSpace(req.ID) == "" {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "catalog profile id is required")
-		return storage.CatalogProfile{}, false
-	}
-	return storage.CatalogProfile{ID: req.ID, Framework: req.Framework, Name: req.Name, DataJSON: string(req.Data)}, true
-}
-
-func (s *Server) handleCreateCatalogProfile(w http.ResponseWriter, r *http.Request) {
-	profile, ok := decodeCatalogProfile(w, r, true)
-	if !ok {
-		return
-	}
-	if err := s.store.CreateCatalogProfile(r.Context(), &profile); err != nil {
-		if errors.Is(err, storage.ErrInvalid) {
-			writeAPIError(w, http.StatusUnprocessableEntity, "CONFIG_INVALID", "catalog profile is invalid")
-			return
-		}
-		writeMappedAPIError(w, err)
-		return
-	}
-	s.recordAudit(r.Context(), "catalog_profile.create", "catalog_profile:"+profile.ID, map[string]any{"framework": profile.Framework, "name": profile.Name})
-	stored, err := s.store.GetCatalogProfile(r.Context(), profile.ID)
-	if err != nil {
-		writeMappedAPIError(w, err)
-		return
-	}
-	view, err := catalogProfileViewOf(stored)
-	if err != nil {
-		writeMappedAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, view)
-}
-
-func (s *Server) handleUpdateCatalogProfile(w http.ResponseWriter, r *http.Request) {
-	profile, ok := decodeCatalogProfile(w, r, false)
-	if !ok {
-		return
-	}
-	id := r.PathValue("profileID")
-	profile.ID = id
-	if err := s.store.UpdateCatalogProfile(r.Context(), id, &profile); err != nil {
-		if errors.Is(err, storage.ErrInvalid) {
-			writeAPIError(w, http.StatusUnprocessableEntity, "CONFIG_INVALID", "catalog profile is invalid")
-			return
-		}
-		writeMappedAPIError(w, err)
-		return
-	}
-	s.recordAudit(r.Context(), "catalog_profile.update", "catalog_profile:"+id, map[string]any{"framework": profile.Framework, "name": profile.Name})
-	stored, err := s.store.GetCatalogProfile(r.Context(), id)
-	if err != nil {
-		writeMappedAPIError(w, err)
-		return
-	}
-	view, err := catalogProfileViewOf(stored)
-	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "catalog profile unavailable")
-		return
-	}
-	writeJSON(w, http.StatusOK, view)
-}
-
-func (s *Server) handleDeleteCatalogProfile(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("profileID")
-	if err := s.store.DeleteCatalogProfile(r.Context(), id); err != nil {
-		writeMappedAPIError(w, err)
-		return
-	}
-	s.recordAudit(r.Context(), "catalog_profile.delete", "catalog_profile:"+id, map[string]any{"status": "deleted"})
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // ---- Gateway ----
