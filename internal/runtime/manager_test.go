@@ -479,3 +479,59 @@ func TestManagerBackoffSchedule(t *testing.T) {
 		t.Fatalf("unavailable 挂出时尝试次数 = %d，应为 9（1 起步 + 3 爬坡 + 5 封顶）±1", gets)
 	}
 }
+
+// TestManagerServeDropBackoff 断线重连退避（#92 live 乒乓对策）：serve 断线
+// 后须先睡 base 退避再重连（jitter 下限 0.8×base），而非立即拨号。
+func TestManagerServeDropBackoff(t *testing.T) {
+	var hellos, pings atomic.Int64
+	handler, _ := tokenTS(&hellos, &pings)
+
+	// 可控断连：drop 置位后下一次 ping 由服务端关闭连接
+	drop := make(chan struct{}, 1)
+	wrapped := func(conn net.Conn, line []byte) bool {
+		select {
+		case <-drop:
+			return false // 直接断：serve 经 client.Done 或 ping 失败感知
+		default:
+		}
+		return handler(conn, line)
+	}
+	addr, peerEOF := startFakeTS(t, wrapped)
+
+	tok := &tokenFake{token: "tok-1"}
+	m := NewManager(testLogger(), tok)
+	m.SetParams(handleParams{backoffBase: 120 * time.Millisecond, backoffCap: 400 * time.Millisecond, pingEvery: 20 * time.Millisecond, pingTimeout: 500 * time.Millisecond})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := m.Register(ctx, "ctr-1", addr); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	waitState(t, m, "ctr-1", StateHealthy, time.Second)
+	helloBefore := hellos.Load()
+
+	// 制造断连并记时刻（EOF = 服务端已关）
+	drop <- struct{}{}
+	select {
+	case <-peerEOF:
+	case <-time.After(time.Second):
+		t.Fatal("未观察到服务端断连")
+	}
+	eofAt := time.Now()
+
+	// 重连成功（第二次 hello），且与断连时刻间隔 ≥ 0.8×base（jitter 下限，
+	// 留 10ms 调度余量）；上限 2s 防挂死
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && hellos.Load() <= helloBefore {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if hellos.Load() <= helloBefore {
+		t.Fatal("断线后未发生重连")
+	}
+	if gap := time.Since(eofAt); gap < 86*time.Millisecond {
+		t.Fatalf("断线后 %v 即重连，未走基础退避（base=120ms，jitter 下限 96ms）", gap)
+	}
+	if snap, _ := m.Snapshot("ctr-1"); snap.State != StateHealthy {
+		t.Fatalf("重连后未恢复健康: %+v", snap)
+	}
+}

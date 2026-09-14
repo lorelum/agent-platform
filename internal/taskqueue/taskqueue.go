@@ -15,7 +15,7 @@ type Task struct {
 	ID         string    `json:"id"`
 	Type       string    `json:"type"` // 任务类型（如 session.start / container.recycle）
 	Payload    []byte    `json:"payload,omitempty"`
-	Priority   int       `json:"priority"` // 越大越先执行
+	Priority   int       `json:"priority"`             // 越大越先执行
 	NotBefore  time.Time `json:"not_before,omitempty"` // 延迟执行（delay）
 	MaxRetries int       `json:"max_retries"`
 	Attempts   int       `json:"attempts"`

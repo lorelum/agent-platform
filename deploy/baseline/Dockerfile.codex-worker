@@ -22,8 +22,9 @@ FROM node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e16
 # 基本工具 + supervisord（进程托管）+ bubblewrap（codex 沙箱依赖，AP-03 §5）
 #   psmisc: fuser —— app-server 重启前按端口清场（孤儿进程继承监听 FD 问题，B1 实测）
 #   procps: ps —— paseo daemon 进程注册表 reconcile 依赖（spike 实测：无 ps → spawn ps ENOENT crash，#32）
+#   lbzip2 —— paseo 本地语音模型包 .tar.bz2 解压（#92 live 实测缺包 → Model download failed）
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      git curl ca-certificates python3 supervisor bubblewrap psmisc procps \
+      git curl ca-certificates python3 supervisor bubblewrap psmisc procps lbzip2 \
     && rm -rf /var/lib/apt/lists/*
 
 # 依赖按 lockfile 全图安装（可复现）；bin 经 PATH 供 supervisord 裸命令解析。
