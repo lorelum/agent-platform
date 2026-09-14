@@ -1,0 +1,214 @@
+// catalog 域 HTTP 入口（review #112 F2 拆分自 server.go，纯移动零行为变更）：
+// catalog profile CRUD、容器激活（异步 202 语义）、上游模型名单代理。
+package http
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/lorelum/agent-platform/internal/k8s"
+	"github.com/lorelum/agent-platform/internal/storage"
+)
+
+type catalogProfileRequest struct {
+	ID        string          `json:"id"`
+	Framework string          `json:"framework"`
+	Name      string          `json:"name"`
+	Data      json.RawMessage `json:"data"`
+}
+
+type catalogProfileView struct {
+	ID        string          `json:"id"`
+	Framework string          `json:"framework"`
+	Name      string          `json:"name"`
+	Data      json.RawMessage `json:"data"`
+	UpdatedAt string          `json:"updatedAt"`
+}
+
+type catalogProfileListResponse struct {
+	Items []catalogProfileView `json:"items"`
+}
+
+func catalogProfileViewOf(profile storage.CatalogProfile) (catalogProfileView, error) {
+	if !storage.IsJSONObject([]byte(profile.DataJSON)) {
+		return catalogProfileView{}, errors.New("catalog profile data is not an object")
+	}
+	return catalogProfileView{ID: profile.ID, Framework: profile.Framework, Name: profile.Name, Data: json.RawMessage(profile.DataJSON), UpdatedAt: profile.UpdatedAt}, nil
+}
+
+func (s *Server) handleListCatalogProfiles(w http.ResponseWriter, r *http.Request) {
+	profiles, err := s.store.ListCatalogProfiles(r.Context())
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	items := make([]catalogProfileView, 0, len(profiles))
+	for _, profile := range profiles {
+		view, err := catalogProfileViewOf(profile)
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Error("decode catalog profile", "profile", profile.ID, "err", err)
+			}
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "catalog profile unavailable")
+			return
+		}
+		items = append(items, view)
+	}
+	writeJSON(w, http.StatusOK, catalogProfileListResponse{Items: items})
+}
+
+func (s *Server) handleGetCatalogProfile(w http.ResponseWriter, r *http.Request) {
+	profile, err := s.store.GetCatalogProfile(r.Context(), r.PathValue("profileID"))
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	view, err := catalogProfileViewOf(profile)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "catalog profile unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func decodeCatalogProfile(w http.ResponseWriter, r *http.Request, requireID bool) (storage.CatalogProfile, bool) {
+	var req catalogProfileRequest
+	if err := decodeLimitedJSON(w, r, &req, maxJSONBodyBytes); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid catalog profile request")
+		return storage.CatalogProfile{}, false
+	}
+	if requireID && strings.TrimSpace(req.ID) == "" {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "catalog profile id is required")
+		return storage.CatalogProfile{}, false
+	}
+	// 渲染级校验前移（#111 / review #112 F1 全深度）：codex data 必须完整可
+	// 渲染——只 Parse 会放行零值字段条目，入库后经 reconcile 修 CM 但不重启
+	// pod 形成静默半完成。framework 非 codex 不校验（未来框架的 data 语义
+	// 未定，激活/绑定时 lifecycle 再 fail-closed）。
+	if req.Framework == "codex" {
+		if err := k8s.ValidateCatalogData(string(req.Data)); err != nil {
+			writeAPIError(w, http.StatusUnprocessableEntity, "CONFIG_INVALID", "catalog profile data must be renderable four-field entries")
+			return storage.CatalogProfile{}, false
+		}
+	}
+	return storage.CatalogProfile{ID: req.ID, Framework: req.Framework, Name: req.Name, DataJSON: string(req.Data)}, true
+}
+
+func (s *Server) handleCreateCatalogProfile(w http.ResponseWriter, r *http.Request) {
+	profile, ok := decodeCatalogProfile(w, r, true)
+	if !ok {
+		return
+	}
+	if err := s.store.CreateCatalogProfile(r.Context(), &profile); err != nil {
+		if errors.Is(err, storage.ErrInvalid) {
+			writeAPIError(w, http.StatusUnprocessableEntity, "CONFIG_INVALID", "catalog profile is invalid")
+			return
+		}
+		writeMappedAPIError(w, err)
+		return
+	}
+	s.recordAudit(r.Context(), "catalog_profile.create", "catalog_profile:"+profile.ID, map[string]any{"framework": profile.Framework, "name": profile.Name})
+	stored, err := s.store.GetCatalogProfile(r.Context(), profile.ID)
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	view, err := catalogProfileViewOf(stored)
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, view)
+}
+
+func (s *Server) handleUpdateCatalogProfile(w http.ResponseWriter, r *http.Request) {
+	profile, ok := decodeCatalogProfile(w, r, false)
+	if !ok {
+		return
+	}
+	id := r.PathValue("profileID")
+	profile.ID = id
+	if err := s.store.UpdateCatalogProfile(r.Context(), id, &profile); err != nil {
+		if errors.Is(err, storage.ErrInvalid) {
+			writeAPIError(w, http.StatusUnprocessableEntity, "CONFIG_INVALID", "catalog profile is invalid")
+			return
+		}
+		writeMappedAPIError(w, err)
+		return
+	}
+	s.recordAudit(r.Context(), "catalog_profile.update", "catalog_profile:"+id, map[string]any{"framework": profile.Framework, "name": profile.Name})
+	stored, err := s.store.GetCatalogProfile(r.Context(), id)
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	view, err := catalogProfileViewOf(stored)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "catalog profile unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleDeleteCatalogProfile(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("profileID")
+	if err := s.store.DeleteCatalogProfile(r.Context(), id); err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	s.recordAudit(r.Context(), "catalog_profile.delete", "catalog_profile:"+id, map[string]any{"status": "deleted"})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- Catalog 激活与上游名单（issue #111）----
+
+type activateCatalogProfileRequest struct {
+	ProfileID string `json:"profileId"`
+}
+
+// handleActivateCatalogProfile 激活 catalog profile（异步 202 语义）：受理
+// 校验通过即返回，链体（DB 期望态 → CM patch → pod 重建 → Ready → IPC 重注册）
+// 在后台执行，完成/失败经审计事件（container.catalog.activated / failed）可查。
+func (s *Server) handleActivateCatalogProfile(w http.ResponseWriter, r *http.Request) {
+	if s.creator == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "container orchestration unavailable")
+		return
+	}
+	var req activateCatalogProfileRequest
+	if err := decodeLimitedJSON(w, r, &req, maxJSONBodyBytes); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid catalog profile activation request")
+		return
+	}
+	if strings.TrimSpace(req.ProfileID) == "" {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "profileId is required")
+		return
+	}
+	containerID := r.PathValue("containerID")
+	if err := s.creator.ActivateCatalogProfile(r.Context(), containerID, req.ProfileID); err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"containerId": containerID, "profileId": req.ProfileID, "status": "accepted"})
+}
+
+type upstreamModelsResponse struct {
+	Models []k8s.UpstreamModel `json:"models"`
+}
+
+// handleUpstreamModels 代理拉取当前上游的模型名单（凭据 = 网关当前 Secret；
+// v1 只支持查当前上游）。错误分类：503 未配置 / 502 凭据或端点 / 504 超时。
+func (s *Server) handleUpstreamModels(w http.ResponseWriter, r *http.Request) {
+	if s.upstream == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "upstream models integration is unavailable")
+		return
+	}
+	models, err := s.upstream.FetchUpstreamModels(r.Context())
+	if err != nil {
+		s.logger.Error("fetch upstream models failed", "err", err)
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, upstreamModelsResponse{Models: models})
+}
