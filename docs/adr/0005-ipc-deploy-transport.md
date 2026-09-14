@@ -54,7 +54,7 @@ ADR 0001 以「控制面本地 spawn TS 子进程（stdio）」描述编排面�
 3. **单活跃连接所有权**：一个 worker runtime 任一时刻至多一个认证连接收发业务帧；新认证成功即驱逐旧连接；**仅认证成功可驱逐**（未认证流量不可扰动在途通道）；驱逐即 fence，不引入 epoch。
 4. **IPC token**：独立 per-worker owned Secret（`<cid>-ipc`），先于 Deployment 创建；Provision 重入读回复用（不重生成、不覆盖）；控制面经 API 读 + watch（不入 SQLite、不写本地盘）；轮换 make-before-break——新连接认证成功才驱逐旧连接，承诺为「新旧连接无断档」，**不保护在途 RPC**（非幂等调用失败不得盲目重放，经状态查询对账）；Release 随 owned 语义删除该 Secret。
 5. **通道健康分层**：连接管理器只报告通道 snapshot（unregistered / connecting / healthy / reconnecting / unavailable，仅描述 IPC 通道一个维度），**永不写 Container.status**；failed(runtime_unavailable) 的恢复由 lifecycle 在容器锁内经条件 CAS 完成（refs 完整时只重注册），released 不被迟到注册覆盖。
-6. **接受的风险**（记录在案）：RBAC 为 namespace 级 `secrets: [get, list, watch, create, delete]`（list+watch 成对——client-go watch 断线后 re-list 的惯例要求；create 无法按 resourceNames 收窄、容器 ID 动态不可预列；控制面本就是该 namespace 的 workload 管理者）；Secret 在 etcd 默认明文（IPC token 为可轮换短周期凭据，轮换即作废；集群静态加密属加固项另行决策）；传输无 TLS（集群内信任域）；token 持有者可驱逐在位连接（单凭据威胁模型）。
+6. **接受的风险**（记录在案）：RBAC 为 namespace 级 `secrets: [get, list, watch, create, update, delete]`（list+watch 成对——client-go watch 断线后 re-list 的惯例要求；update 供 reconcile 孤儿标记打标——#102 live 实证补入；create 无法按 resourceNames 收窄、容器 ID 动态不可预列；控制面本就是该 namespace 的 workload 管理者）；Secret 在 etcd 默认明文（IPC token 为可轮换短周期凭据，轮换即作废；集群静态加密属加固项另行决策）；传输无 TLS（集群内信任域）；token 持有者可驱逐在位连接（单凭据威胁模型）。
 
 ## 理由
 
