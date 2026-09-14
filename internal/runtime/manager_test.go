@@ -531,9 +531,10 @@ func TestManagerServeDropBackoff(t *testing.T) {
 	if gap := time.Since(eofAt); gap < 86*time.Millisecond {
 		t.Fatalf("断线后 %v 即重连，未走基础退避（base=120ms，jitter 下限 96ms）", gap)
 	}
-	if snap, _ := m.Snapshot("ctr-1"); snap.State != StateHealthy {
-		t.Fatalf("重连后未恢复健康: %+v", snap)
-	}
+	// 退避结束后恢复健康——waitState 轮询而非立即断言：hellos 计数在服务端
+	// 收到 hello 即 +1，客户端「收到 hello-ok → swap → 置 healthy」还有半程
+	// RTT + 调度窗口（-race 下放大），立即断言抖动（main CI 实证）
+	waitState(t, m, "ctr-1", StateHealthy, 2*time.Second)
 }
 
 // TestManagerOnEventBridgeDeliversNotifications tcp 事件桥（F1 修复回归）：
