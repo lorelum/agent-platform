@@ -379,7 +379,7 @@ export interface paths {
         put?: never;
         /**
          * 创建会话
-         * @description 在供给链未接入前，未登记 container id 会临时隐式登记为 codex 容器； 已登记容器的 name/framework 不一致时返回冲突。容器为 released 时先 同步唤醒（Scale 1 重供给，上限约 120s）再创建新会话——历史会话接续 属 thread/resume 非目标；failed/deleting 返回 409 INVALID_STATE。
+         * @description 在供给链未接入前，未登记 container id 会临时隐式登记为 codex 容器； 已登记容器的 name/framework 不一致时返回冲突。容器为 released 时先 同步唤醒（Scale 1 重供给）再创建新会话——同步等待为链路各段上限之和 （对象供给 120s、就绪等待上限 300s，最坏串行约 8 分钟；失败由 reconcile 兜底收敛）。历史会话接续属 thread/resume 非目标； failed/deleting 返回 409 INVALID_STATE。
          */
         post: operations["createSession"];
         delete?: never;
@@ -540,7 +540,7 @@ export interface components {
         };
         Error: {
             /** @enum {string} */
-            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "TOKEN_ROTATING" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "SESSION_BUSY" | "MODEL_UNAVAILABLE" | "CONFIG_INVALID" | "RATE_LIMITED" | "INTERNAL";
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "TOKEN_ROTATING" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "SESSION_BUSY" | "MODEL_UNAVAILABLE" | "CONFIG_INVALID" | "RATE_LIMITED" | "INTERNAL";
             message: string;
             status: number;
             traceId: string;

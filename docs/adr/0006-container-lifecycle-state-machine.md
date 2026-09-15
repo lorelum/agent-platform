@@ -50,7 +50,7 @@ M2-e 之前容器生命周期只有事实语义没有状态机：
 
 ## 决策
 
-1. **状态机白名单**：`creating→{running,failed}`、`running→{released,failed}`、`failed→{creating,released}`、`released→{running,deleting}`；deleting 无出边（终态）。守卫落 lifecycle 层（白名单函数 + 统一 `container.transition` 审计），CAS 类操作由 SQL WHERE 语义承载同款守卫。不新增 pending/created 词汇。
+1. **状态机白名单**：`creating→{running,failed}`、`running→{released,failed}`、`failed→{creating,released}`、`released→{running,deleting}`；deleting 无出边（终态）。守卫落 lifecycle 层：**无条件写（SetContainerStatus 系）经 `setStatusGuarded` 强制走白名单**（from 取锁内确认的快照状态，非法迁移 typed error 不入库），CAS 类操作由 SQL WHERE 语义承载同款守卫；自环 = 幂等重写放行（wake 路径 CAS 先置 running、重供给完成后再写一次）。不新增 pending/created 词汇。
 2. **released = 停算力保对象**：`Unregister → ConditionalRelease CAS（先）→ Scale 0（后）`——顺序硬约束，颠倒时 reconcile 窗口会用旧期望（replicas=1）把 0 副本修回。CAS 后链断由 reconcile 按 released⇒0 自愈（对象缺失只跳过不打 failed）。
 3. **replicas 期望由状态推导**：`workerSpec()` 按状态注入 `Replicas *int32`（released⇒&0，其余⇒&1，nil=模板默认 1）——provision/唤醒/激活/reconcile 四路自动继承，不加列。
 4. **deleting = 墓碑终态**：confirm 真删除（`DeleteWithPVCs`：三对象 + PVC×3 + owned Secret，两阶段归属校验）后置 deleting 并**保留行**——FK 约束禁止删行，历史 sessions 与审计完整；「集群侧已不存在」由状态语义表达。

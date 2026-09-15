@@ -56,6 +56,13 @@ func (s *Server) handlePurge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.creator.Purge(r.Context(), id); err != nil {
+		// Purge 的 ErrConflict 唯一来源是非 released 状态拒绝（purge 语义：
+		// 先释放再真删）——按契约映射 INVALID_STATE 而非泛化 CONFLICT。
+		if errors.Is(err, storage.ErrConflict) {
+			writeAPIError(w, http.StatusConflict, "INVALID_STATE",
+				"purge requires released status; release first via POST /v1/containers/"+id+"/release")
+			return
+		}
 		writeMappedAPIError(w, err)
 		return
 	}
@@ -66,9 +73,10 @@ func (s *Server) handlePurge(w http.ResponseWriter, r *http.Request) {
 var errInvalidContainerState = errors.New("container state rejects session start")
 
 // wakeContainerIfReleased 唤醒钩子（#117）：session start 打到 released 容器时
-// 同步触发唤醒（上限 provisionTimeout；唤醒即开新会话——历史接续属
-// thread/resume 非目标）。creating/running 放行；failed/deleting 显式拒绝。
-// 返回错误时已保证语义完整（含 wake 失败原因），由调用方统一映射。
+// 同步触发唤醒（等待为链路各段上限之和：对象供给 120s + 就绪等待 300s +
+// 注册 60s，最坏串行 ~8min，失败由 reconcile 兜底；唤醒即开新会话——历史
+// 接续属 thread/resume 非目标）。creating/running 放行；failed/deleting
+// 显式拒绝。返回错误时已保证语义完整（含 wake 失败原因），由调用方统一映射。
 func (s *Server) wakeContainerIfReleased(ctx context.Context, id string) error {
 	if s.store == nil {
 		return nil

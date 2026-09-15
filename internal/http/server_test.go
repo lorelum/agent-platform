@@ -785,10 +785,13 @@ func TestPurgeRouteConfirmGateAndTombstone(t *testing.T) {
 		t.Fatalf("mismatched confirm purge=%d", rec.Code)
 	}
 
-	// 非 released + confirm → 409（需先释放）
+	// 非 released + confirm → 409 INVALID_STATE（需先释放；契约 Error.code enum 内）
 	rec = doReq(t, s.Handler(), http.MethodDelete, "/v1/containers/ctr-purge?confirm=ctr-purge", "test-token")
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("running purge=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if code := decodeError(t, rec).Error.Code; code != "INVALID_STATE" {
+		t.Fatalf("purge 状态拒绝 code=%s, want INVALID_STATE", code)
 	}
 
 	// released + confirm → 202，墓碑行 deleting，DeleteWithPVCs 恰一次

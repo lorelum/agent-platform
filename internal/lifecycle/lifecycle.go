@@ -306,7 +306,7 @@ func (c *Creator) provisionLockedWithContext(parent context.Context, container s
 		return
 	}
 	statusCtx, statusCancel := context.WithTimeout(parent, writeTimeout)
-	err = c.store.SetContainerStatus(statusCtx, container.ID, "running")
+	err = c.setStatusGuarded(statusCtx, container.ID, container.Status, "running")
 	statusCancel()
 	if err != nil {
 		unregisterCtx, unregisterCancel := context.WithTimeout(context.Background(), registerTimeout)
@@ -538,7 +538,8 @@ func replicasForStatus(status string) *int32 {
 
 // transitionWhitelist 容器状态机白名单（#117）：非法迁移拒绝（迟到事件、
 // 竞态写路径防串态）。CAS 类迁移（ConditionalRecover/Release/Wake 的
-// SQL WHERE 即守卫）不经过本表；本表约束无条件写（SetContainerStatus 系）。
+// SQL WHERE 即守卫）语义同本表；无条件写（SetContainerStatus 系）经
+// setStatusGuarded 强制走本表——新写点绕过守卫会在迁移语义上失守。
 var transitionWhitelist = map[string]map[string]bool{
 	"creating": {"running": true, "failed": true},
 	"running":  {"released": true, "failed": true},
@@ -546,10 +547,24 @@ var transitionWhitelist = map[string]map[string]bool{
 	"released": {"running": true, "deleting": true},
 }
 
-// transitionAllowed 白名单判定；未知状态（未来词汇）一律拒绝（fail-closed）。
+// transitionAllowed 白名单判定；自环 = 幂等重写放行（wake 路径 CAS 先置
+// running，重供给完成后再写一次 running）；未知状态（未来词汇）一律拒绝
+//（fail-closed）。
 func transitionAllowed(from, to string) bool {
+	if from == to {
+		return true
+	}
 	allowed, ok := transitionWhitelist[from]
 	return ok && allowed[to]
+}
+
+// setStatusGuarded 白名单守卫的状态直写（ADR 0006 决策 1）：from 取锁内
+// 确认过的容器快照状态；非法迁移 typed error 不入库。
+func (c *Creator) setStatusGuarded(ctx context.Context, id, from, to string) error {
+	if !transitionAllowed(from, to) {
+		return fmt.Errorf("%w: 非法状态迁移 %s → %s（白名单拒绝，未写入）", storage.ErrConflict, from, to)
+	}
+	return c.store.SetContainerStatus(ctx, id, to)
 }
 
 // ActivitySnapshot 保守活动快照（#117，两字段——机制不存在的维度不进数据
@@ -630,7 +645,8 @@ func (c *Creator) Release(ctx context.Context, id string) error {
 // 重路径（Provision 幂等 create-or-update——此时 workerSpec 已推导 replicas=1
 // 即 Scale 1；内含 WaitReady → Register → running，失败走 fail(runtime_unavailable)
 // → #88 轻路径 60s 重试自愈）。任何一步失败不回滚 running：reconcile 按
-// running⇒1 兜底拉起 pod。同步语义：上限为 provisionTimeout。
+// running⇒1 兜底拉起 pod。同步语义：等待为链路各段上限之和（provision 120s
+// + WaitReady 300s + Register 60s，最坏串行 ~8min）。
 func (c *Creator) Wake(ctx context.Context, id string) error {
 	unlock := c.ops.lock(id)
 	defer unlock()
@@ -711,7 +727,7 @@ func (c *Creator) Purge(ctx context.Context, id string) error {
 		return err
 	}
 	statusCtx, statusCancel := context.WithTimeout(context.Background(), writeTimeout)
-	err = c.store.SetContainerStatus(statusCtx, id, "deleting")
+	err = c.setStatusGuarded(statusCtx, id, container.Status, "deleting")
 	statusCancel()
 	if err != nil {
 		return err

@@ -418,13 +418,15 @@ func TestWakeProvisionFailureMarksRuntimeUnavailable(t *testing.T) {
 	}
 }
 
-// 白名单拒非法迁移（transitionAllowed 纯函数表驱动）。
+// 白名单拒非法迁移（transitionAllowed 纯函数表驱动）；自环 = 幂等重写放行
+//（wake 路径 CAS 先置 running，重供给完成后再写一次 running）。
 func TestTransitionWhitelist(t *testing.T) {
 	legal := [][2]string{
 		{"creating", "running"}, {"creating", "failed"},
 		{"running", "released"}, {"running", "failed"},
 		{"failed", "creating"}, {"failed", "released"},
 		{"released", "running"}, {"released", "deleting"},
+		{"running", "running"}, {"creating", "creating"},
 	}
 	for _, tr := range legal {
 		if !transitionAllowed(tr[0], tr[1]) {
@@ -437,11 +439,39 @@ func TestTransitionWhitelist(t *testing.T) {
 		{"failed", "running"}, {"failed", "deleting"},
 		{"released", "creating"}, {"released", "failed"},
 		{"deleting", "running"}, {"deleting", "released"},
+		{"unknown-future", "running"},
 	}
 	for _, tr := range illegal {
 		if transitionAllowed(tr[0], tr[1]) {
 			t.Errorf("非法迁移被放行：%s → %s", tr[0], tr[1])
 		}
+	}
+}
+
+// TestSetStatusGuardedRejectsIllegal 守卫直写点（ADR 0006 决策 1）：
+// 非法迁移 typed error 且不入库；自环幂等放行。
+func TestSetStatusGuardedRejectsIllegal(t *testing.T) {
+	store := openLifecycleStore(t)
+	ctx := context.Background()
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-guard", Name: "guard-worker", Framework: "codex", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	creator := NewCreator(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+
+	if err := creator.setStatusGuarded(ctx, "ctr-guard", "running", "deleting"); err == nil || !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("running→deleting 应被白名单拒绝，got %v", err)
+	}
+	got, _ := store.GetContainer(ctx, "ctr-guard")
+	if got.Status != "running" {
+		t.Fatalf("非法迁移不得入库，status=%s", got.Status)
+	}
+	// 自环（幂等重写）放行
+	if err := creator.setStatusGuarded(ctx, "ctr-guard", "running", "running"); err != nil {
+		t.Fatalf("running→running 幂等重写应放行：%v", err)
+	}
+	// 合法迁移放行
+	if err := creator.setStatusGuarded(ctx, "ctr-guard", "running", "released"); err != nil {
+		t.Fatalf("running→released 合法迁移应放行：%v", err)
 	}
 }
 
