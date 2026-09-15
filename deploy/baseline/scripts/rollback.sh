@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # ============================================================
-# rollback.sh —— 双档回滚（AP-08 Q2）
+# rollback.sh —— 双档回滚（AP-08 Q2；worker 供给面已退役 #110，只回滚基础设施）
 #   快档: ./rollback.sh undo [deployment ...]
-#         rollout undo 回退上一 ReplicaSet（默认 = 基线全部 deployment）
+#         rollout undo 回退上一 ReplicaSet（默认 = 基线基础设施 deployment）
 #   慢档: ./rollback.sh tag <git-tag>
 #         git checkout 旧 tag → 按 manifests 重apply（secrets-exclude）→ 切回原分支
 #         （旧 tag 的 manifests 引用旧镜像 tag，镜像与清单同步回退）
+# worker 不在回滚范围（控制面供给/纳管，#110）：即使回滚到含 worker manifest 的
+#   旧 tag 也不重apply——会与控制面 reconcile 期望态（env digest/replicas）对拍
+#   互殴；worker 镜像回退走控制面 env digest 路径（见 baseline/README 升级路径）。
 # secrets-exclude（密钥出库 #22）：慢档不跑旧 tag 的 apply.sh——它会 sops 解密
 #   旧密文并覆盖 live Secret（旧 key 可能已轮换作废，覆盖 = 链路静默断）。
 #   live Secret 是密钥唯一真源，回滚永不触碰；若回滚后缺密钥，用
@@ -29,8 +32,10 @@ cleanup_gateway_tmp() {
   { [ -n "${GW_RENDERED}" ] && rm -f "${GW_RENDERED}" "${GW_BASE}" "${GW_SWITCH}"; } || true
 }
 
-all_deployments() {
-  "${KUBECTL}" -n "${NS}" get deploy -o jsonpath='{.items[*].metadata.name}'
+# infra_deployments 基线基础设施 deployment（网关 + 隧道）；worker 不在列（#110）。
+infra_deployments() {
+  "${KUBECTL}" -n "${NS}" get deploy -l 'app in (llm-gateway-v2,cloudflared)' \
+    -o jsonpath='{.items[*].metadata.name}'
 }
 
 # split_gateway_manifest：与 apply.sh 同款（自包含，见彼处注释）——
@@ -52,13 +57,11 @@ split_gateway_manifest() {
   ' "$1"
 }
 
-# 在已 checkout 的旧 tag 树内执行：ns → config → 网关(若有) → 中继 → workers，
+# 在已 checkout 的旧 tag 树内执行：ns → 网关(若有) → 中继，
 # 显式跳过一切 Secret 文件（secrets.enc.yaml / secrets.yaml / *.example）
+# 与 worker manifest（#110：控制面管辖，回滚不触碰）
 apply_without_secrets() {
   "${KUBECTL}" apply -f "${MANIFESTS}/namespace.yaml"
-  "${KUBECTL}" -n "${NS}" create configmap codex-config \
-    --from-file=config.toml="${BASELINE}/config/codex-config.toml" \
-    --dry-run=client -o yaml | "${KUBECTL}" apply -f -
 
   local f deploy node_ip orig_selector now_sel ip i
   # 临时文件三件套函数级复用（全局变量，见文件头注释）；EXIT trap 兜底清理
@@ -119,12 +122,9 @@ apply_without_secrets() {
   for f in cloudflared; do
     [ -f "${MANIFESTS}/${f}.yaml" ] && "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/${f}.yaml"
   done
-  # shellcheck disable=SC2044
-  for f in $(ls "${MANIFESTS}"/codex-worker-*.yaml 2>/dev/null); do
-    "${KUBECTL}" -n "${NS}" apply -f "${f}"
-  done
+  # worker manifest 不 apply（#110：控制面管辖；旧 tag 树内的 worker 文件跳过）
 
-  for d in $(all_deployments); do
+  for d in $(infra_deployments); do
     "${KUBECTL}" -n "${NS}" rollout status "deployment/${d}" --timeout=900s
   done
 }
@@ -133,7 +133,7 @@ case "${MODE}" in
   undo)
     shift || true
     targets=("$@")
-    [ "${#targets[@]}" -eq 0 ] && read -ra targets <<< "$(all_deployments)"
+    [ "${#targets[@]}" -eq 0 ] && read -ra targets <<< "$(infra_deployments)"
     for d in "${targets[@]}"; do
       echo ">> rollout undo deployment/${d}"
       "${KUBECTL}" -n "${NS}" rollout undo "deployment/${d}"

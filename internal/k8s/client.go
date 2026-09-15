@@ -28,12 +28,9 @@ type Client struct {
 	namespace string
 }
 
-// ClientAuth 集群访问认证：Bearer token 或 X509 客户端证书二选一
-// （装配方保证互斥——config 已校验，此处防御性复核 fail-closed）。
+// ClientAuth 集群访问认证：Bearer token（SA token；#109 X509 临时桥接已移除）。
 type ClientAuth struct {
-	BearerToken    string
-	ClientCertFile string // X509 证书文件（PEM）；与 ClientKeyFile 成对
-	ClientKeyFile  string
+	BearerToken string
 }
 
 // NewClient 从集群访问参数构造 WorkerOperator。校验与 NewRESTLogReader
@@ -45,25 +42,11 @@ func NewClient(apiURL string, auth ClientAuth, caFile, namespace string) (*Clien
 	if namespace == "" {
 		return nil, errors.New("Kubernetes namespace is required")
 	}
-	certAuth := auth.ClientCertFile != "" || auth.ClientKeyFile != ""
-	if (auth.ClientCertFile != "") != (auth.ClientKeyFile != "") {
-		return nil, errors.New("Kubernetes X509 客户端证书须同时提供 cert 与 key")
-	}
-	if certAuth && auth.BearerToken != "" {
-		return nil, errors.New("Kubernetes 认证互斥：Bearer token 与 X509 客户端证书不得同时使用")
-	}
-	if !certAuth && auth.BearerToken == "" {
-		return nil, errors.New("Kubernetes 认证缺失（Bearer token 或 X509 cert+key）")
+	if auth.BearerToken == "" {
+		return nil, errors.New("Kubernetes 认证缺失（Bearer token）")
 	}
 	cfg := &rest.Config{Host: apiURL}
-	if certAuth {
-		// 集群外控制面的临时桥接（#91：现网 kubeconfig 为 X509 客户端证书，
-		// Bearer node/server token 实测 401）；SA + TokenRequest 落地后移除。
-		cfg.TLSClientConfig.CertFile = auth.ClientCertFile
-		cfg.TLSClientConfig.KeyFile = auth.ClientKeyFile
-	} else {
-		cfg.BearerToken = auth.BearerToken
-	}
+	cfg.BearerToken = auth.BearerToken
 	if caFile != "" {
 		cfg.TLSClientConfig.CAFile = caFile
 	}

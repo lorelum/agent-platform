@@ -45,13 +45,11 @@ type Config struct {
 	// GatewayAdminToken llm-gateway 管理面 Bearer token；只来自 Secret/env，不入库。
 	GatewayAdminToken string
 	// Kubernetes REST 访问配置；本期只支持显式 env token，不自动发现 ServiceAccount。
-	K8sAPIURL         string
-	K8sToken          string
-	K8sCAFile         string
-	K8sClientCertFile string // X509 客户端证书（与 Bearer token 互斥；临时桥接，SA 落地后移除，#91）
-	K8sClientKeyFile  string
-	K8sNamespace      string
-	K8sConfigured     bool
+	K8sAPIURL    string
+	K8sToken     string
+	K8sCAFile    string
+	K8sNamespace string
+	K8sConfigured bool
 	// Worker 创建默认值；镜像 digest 必须由平台环境显式提供。
 	WorkerImageRepository string
 	WorkerImageDigest     string
@@ -89,8 +87,6 @@ func Load() (*Config, error) {
 		K8sAPIURL:             os.Getenv("CONTROL_PLANE_K8S_API_URL"),
 		K8sToken:              os.Getenv("CONTROL_PLANE_K8S_TOKEN"),
 		K8sCAFile:             os.Getenv("CONTROL_PLANE_K8S_CA_FILE"),
-		K8sClientCertFile:     os.Getenv("CONTROL_PLANE_K8S_CLIENT_CERT_FILE"),
-		K8sClientKeyFile:      os.Getenv("CONTROL_PLANE_K8S_CLIENT_KEY_FILE"),
 		K8sNamespace:          envOr("CONTROL_PLANE_K8S_NAMESPACE", "agents"),
 		RuntimeDialTemplate:   os.Getenv("CONTROL_PLANE_RUNTIME_DIAL_TEMPLATE"),
 		WorkerImageRepository: envOr("CONTROL_PLANE_WORKER_IMAGE_REPOSITORY", "ghcr.io/lorelum/agent-platform/codex-worker"),
@@ -124,20 +120,12 @@ func (c *Config) validate() error {
 	default:
 		return fmt.Errorf("非法 runtime transport %q（stdio|tcp）", c.RuntimeTransport)
 	}
-	// 认证形态（#91）：Bearer token 或 X509 cert+key 二选一；半配置与并存均
-	// fail-closed。X509 为集群外控制面的临时桥接（SA + TokenRequest 落地后移除）。
-	certAuth := c.K8sClientCertFile != "" || c.K8sClientKeyFile != ""
-	if (c.K8sClientCertFile != "") != (c.K8sClientKeyFile != "") {
-		return fmt.Errorf("Kubernetes X509 客户端证书须同时设置 cert 与 key 文件")
-	}
-	if certAuth && c.K8sToken != "" {
-		return fmt.Errorf("Kubernetes 认证互斥：Bearer token 与 X509 客户端证书不得同时配置")
-	}
-	authSet := c.K8sToken != "" || certAuth
+	// 认证形态（#91）：Bearer token（SA token，#109 X509 临时桥接已移除）。
+	authSet := c.K8sToken != ""
 	k8sAny := c.K8sAPIURL != "" || c.K8sCAFile != "" || authSet
 	c.K8sConfigured = c.K8sAPIURL != "" && c.K8sCAFile != "" && authSet
 	if k8sAny && !c.K8sConfigured {
-		return fmt.Errorf("Kubernetes 配置不完整：须同时设置 API URL、CA 文件与认证（Bearer token 或 X509 cert+key）")
+		return fmt.Errorf("Kubernetes 配置不完整：须同时设置 API URL、CA 文件与 Bearer token（CONTROL_PLANE_K8S_TOKEN）")
 	}
 	// 传输形态与 Kubernetes 配置的双向禁则（fail-closed，#87）：tcp 需要
 	// 集群对象与 Service :4600 作为连接目标；stdio+k8s 则是「本地 spawn 的
@@ -161,13 +149,6 @@ func (c *Config) validate() error {
 		}
 		if _, err := os.ReadFile(c.K8sCAFile); err != nil {
 			return fmt.Errorf("读取 Kubernetes CA 文件 %q: %w", c.K8sCAFile, err)
-		}
-		if certAuth {
-			for name, path := range map[string]string{"cert": c.K8sClientCertFile, "key": c.K8sClientKeyFile} {
-				if _, err := os.ReadFile(path); err != nil {
-					return fmt.Errorf("读取 Kubernetes 客户端 %s 文件 %q: %w", name, path, err)
-				}
-			}
 		}
 	}
 	// 拨号模板（#91）：非空时须可构成带端口的地址（含 ":" 或 {{port}} 占位符）。

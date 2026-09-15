@@ -16,7 +16,7 @@ AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi
 - `web/` — 前端 OpenAPI 类型生成目标（独立 npm 包，页面实现后续任务接入）
 - `ipc/` — IPC 契约（Go↔TS NDJSON JSON-RPC，`ipc.schema.json` 唯一源）
 - `openapi/` — HTTP 契约目录：`openapi.yaml`（control-plane，gen:api 源）+ `gateway.yaml`（llm-gateway 管理 API，不走 gen:api，由 internal/gateway 测试核对）
-- `deploy/baseline/` — 已验证可复现基线（密钥集群侧 bootstrap/版本全 pin；控制面接管 worker 供给后退役）
+- `deploy/baseline/` — 基础设施 + worker 镜像构建线（密钥集群侧 bootstrap/版本全 pin；worker 供给面已退役 #110——manifest 生成/部署归控制面）
 - `deploy/platform/` — 平台自身镜像与部署（control-plane Dockerfile）
 - `docs/adr/` — 架构决策记录（Nygard 格式）
 
