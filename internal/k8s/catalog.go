@@ -112,6 +112,10 @@ func RenderModelCatalog(baseCatalogJSON string, entries []CatalogEntry) (string,
 	return string(rendered), nil
 }
 
+// cloneMap 顶层浅拷贝：嵌套值（数组/内层 map）与源共享引用。调用约定：只允许
+// 整键替换（item["k"] = 新值），不得原地修改嵌套值——RenderModelCatalog 的
+// 现有用法全部如此（渲染路径无并发修改，故浅拷贝安全且零开销）。若未来出现
+// 原地改嵌套值的需要，先把本函数改为深拷贝再动调用方。
 func cloneMap(src map[string]any) map[string]any {
 	out := make(map[string]any, len(src))
 	for k, v := range src {
