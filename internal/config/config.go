@@ -192,6 +192,12 @@ func (c *Config) validate() error {
 		if host == "" || host == "0.0.0.0" || host == "::" || strings.EqualFold(host, "[::]") {
 			return fmt.Errorf("paseo vhost 监听地址 %q 必须绑定具体节点内网 IP（禁通配地址——AP-06 公网入口唯一走 Tunnel）", c.PaseoVhostListen)
 		}
+		// 必须 IP 字面量（review S2）：localhost/主机名能 bind 成功，但
+		// cloudflared 经 paseo-router Endpoints 只认 IP——非字面量 = 流量
+		// 永远到不了 CP 且无日志指向配置（错误离症状远），fail-closed 拒绝。
+		if net.ParseIP(host) == nil {
+			return fmt.Errorf("paseo vhost 监听地址 %q 必须为 IP 字面量（与 paseo-router Endpoints 语义对齐；主机名/localhost 不接受）", c.PaseoVhostListen)
+		}
 	}
 
 	for name, raw := range map[string]string{

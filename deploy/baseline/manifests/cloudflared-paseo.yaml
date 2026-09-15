@@ -13,7 +13,7 @@
 #   1. cloudflared tunnel login && cloudflared tunnel create paseo-workers
 #   2. DNS 加通配记录：*.lorelum.com CNAME <tunnel-id>.cfargotunnel.com（proxied）
 #   3. credentials JSON 入 Secret cloudflared-paseo-creds（模板见
-#      secrets/cloudflared-paseo-creds.example.yaml，值不入库）
+#      manifests/cloudflared-paseo-creds.yaml.example，值不入库）
 #   4. 本 ConfigMap 的 tunnel-id 替换为实际值后 apply
 # ============================================================
 apiVersion: v1

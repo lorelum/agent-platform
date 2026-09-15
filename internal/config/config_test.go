@@ -235,6 +235,8 @@ func TestLoadPaseoExposureRejectsInvalid(t *testing.T) {
 		{"通配监听 IPv6", "lorelum.com", "[::]:8091"},
 		{"无 host 监听", "lorelum.com", ":8091"},
 		{"无端口", "lorelum.com", "10.42.0.1"},
+		{"localhost 非字面量", "lorelum.com", "localhost:8091"}, // review S2：bind 能成但 Endpoints 不认
+		{"主机名非字面量", "lorelum.com", "node1.internal:8091"},   // 同上
 	}
 	for _, tc := range cases {
 		setPaseoExposureEnv(t)
