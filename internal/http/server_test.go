@@ -357,6 +357,8 @@ func TestConfigCASRoute(t *testing.T) {
 	}
 }
 
+// 会话入口的冲突语义（live #117 修正后）：name≠id 的已登记容器放行
+//（name 是用户命名字段，不是会话地址键）；framework 不符才是冲突。
 func TestSessionStartConflictUsesConflictEnvelope(t *testing.T) {
 	s := newSessionTestServer(t, "test-token")
 	if err := s.store.CreateContainer(context.Background(), &storage.Container{
@@ -365,8 +367,18 @@ func TestSessionStartConflictUsesConflictEnvelope(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := doBodyReq(t, s.Handler(), "POST", "/v1/containers/c1/session", "test-token", `{"model":"model-a"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("name≠id 容器应可起会话 = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	if err := s.store.CreateContainer(context.Background(), &storage.Container{
+		ID: "c2", Name: "pi-worker", Framework: "pi",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec = doBodyReq(t, s.Handler(), "POST", "/v1/containers/c2/session", "test-token", `{"model":"model-a"}`)
 	if rec.Code != http.StatusConflict {
-		t.Fatalf("session conflict = %d, want 409 body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("framework 不符 conflict = %d body=%s", rec.Code, rec.Body.String())
 	}
 	if got := decodeError(t, rec); got.Error.Code != "CONFLICT" {
 		t.Fatalf("session conflict error=%+v", got.Error)
@@ -941,5 +953,44 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-rt", "test-token")
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "0001-01-01") {
 		t.Fatalf("零值心跳泄漏: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestGetSessionRoute 会话详情路由（live #117 发现契约已声明但未实现）：
+// 200 投影 + 跨容器 404 + 不存在 404。
+func TestGetSessionRoute(t *testing.T) {
+	ctx := context.Background()
+	s := newSessionTestServer(t, "test-token")
+	if err := s.store.CreateContainer(ctx, &storage.Container{ID: "c-sess", Name: "c-sess", Framework: "codex", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.CreateSession(ctx, &storage.Session{ID: "sess-1", ContainerID: "c-sess", Status: "completed", ThreadID: "th-1", Model: "m-1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := doReq(t, s.Handler(), "GET", "/v1/containers/c-sess/session/sess-1", "test-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get session=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var view struct {
+		SessionID string `json:"sessionId"`
+		ThreadID  string `json:"threadId"`
+		Status    string `json:"status"`
+		Model     string `json:"model"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.SessionID != "sess-1" || view.ThreadID != "th-1" || view.Status != "completed" || view.Model != "m-1" {
+		t.Fatalf("view=%+v", view)
+	}
+
+	// 跨容器 → 404
+	if rec := doReq(t, s.Handler(), "GET", "/v1/containers/other/session/sess-1", "test-token"); rec.Code != http.StatusNotFound {
+		t.Fatalf("cross-container=%d", rec.Code)
+	}
+	// 不存在 → 404
+	if rec := doReq(t, s.Handler(), "GET", "/v1/containers/c-sess/session/sess-x", "test-token"); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing=%d", rec.Code)
 	}
 }

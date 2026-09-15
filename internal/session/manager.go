@@ -8,6 +8,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -75,9 +76,19 @@ type StartParams struct {
 func (m *Manager) Start(ctx context.Context, p StartParams) (string, error) {
 	sessionID := fmt.Sprintf("sess-%d", time.Now().UnixNano())
 
-	// 隐式登记 agent（起会话时不存在则创建——编排面容忍隐式 agent）
-	if err := m.store.EnsureContainer(ctx, p.Agent, p.Agent, "codex"); err != nil {
-		return "", fmt.Errorf("ensure container: %w", err)
+	// 会话入口的容器校验：已登记容器只校验 framework——name 是创建时自由
+	// 命名的用户字段，拿 id 当 name 对拍会把所有显式创建（name≠id）的容器
+	// 挡在会话外（live #117 发现）；未登记才隐式登记（id 即 name 旧约定）。
+	if existing, err := m.store.GetContainer(ctx, p.Agent); err == nil {
+		if existing.Framework != "codex" {
+			return "", fmt.Errorf("ensure container %s: %w", p.Agent, storage.ErrConflict)
+		}
+	} else if errors.Is(err, storage.ErrNotFound) {
+		if err := m.store.EnsureContainer(ctx, p.Agent, p.Agent, "codex"); err != nil {
+			return "", fmt.Errorf("ensure container: %w", err)
+		}
+	} else {
+		return "", fmt.Errorf("ensure container lookup: %w", err)
 	}
 
 	// 落 storage（pending）
