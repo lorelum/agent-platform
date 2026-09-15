@@ -24,3 +24,4 @@
 
 - 设计真源：飞书 AP-xx 系列（调研层决策，ADR 是其仓库内固化）
 - 对齐流程：触及契约面/部署形态的决策先 issue 对齐（见 AGENTS.md / project-conventions）
+| 0006 | [容器生命周期状态机——released 停算力、deleting 墓碑与迁移白名单](./0006-container-lifecycle-state-machine.md) | Accepted（2026-09-13，Issue #117 两轮拍板，实现随 #117 PR 合入） |
