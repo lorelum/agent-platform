@@ -142,6 +142,6 @@ case "${TARGET}" in
 esac
 
 echo ">> 完成。"
-echo ">> 提示: 镜像内容变更（Dockerfile/supervisord.conf 等）必须按 SOP 在同一 PR 内"
-echo "        bump manifest image tag——apply 经 Deployment template 变化触发滚动；"
-echo "        不要复用旧不可变 tag 再手动 rollout restart（重启仍拉旧镜像）。"
+echo ">> 提示: 网关镜像内容变更须按 SOP 在同一 PR 内 bump manifest tag"
+echo "        （llm-gateway-v2.yaml）；worker 镜像变更无 manifest tag，升级链见"
+echo "        README「worker 镜像升级路径」（git tag → CI retag → env digest）。"

@@ -51,6 +51,7 @@
 | `users.txt.example` | 用户名清单模板（真实 users.txt 不入库） |
 | ~~`manifests/codex-worker*.yaml`~~ | 已删除（#110 供给面退役：worker 由控制面供给，不再有 baseline manifest） |
 | ~~`scripts/gen-workers.sh`~~ | 已删除（同上） |
+| ~~`users.txt.example`~~ | 已删除（#110：唯一消费者 gen-workers.sh 已退役） |
 | `scripts/bootstrap-secrets.sh` | 集群侧密钥引导/校验（逐对象逐键；`--fix` 才写） |
 | `scripts/apply.sh` | ns → ConfigMap 校验 → 网关 → 隧道（`all`/`infra`/`status`；worker 不在部署范围，#110） |
 | `scripts/verify.sh` | 基础设施冒烟（pod/PVC/网关鉴权；worker 冒烟由平台侧 live 验证承担） |
@@ -116,4 +117,4 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / env digest，见�
   - **网关线**：manifest 引用不可变 tag `:baseline-v2.x` + `IfNotPresent`。**硬规则：网关镜像内容变更（Dockerfile.llm-gateway-v2）必须在同一 PR 内 bump manifest image tag 到 v-next**（#52/#54/#59 三次补漏教训的规则本源）；merge → CI 构建 v-next → 打 `baseline-v-next` tag（release-retag 复用 main 产物）→ VPS apply 滚动。
   - **worker 线**：manifests 已删（#110），版本线 = git tag `baseline-v1.x`（CI 构建并 retag）。worker 镜像内容变更（Dockerfile.codex-worker/supervisord.conf/worker-package）无 manifest tag 可 bump——升级全链 = merge → 打 `baseline-v1.x` tag → CI retag → VPS 更新控制面 env `CONTROL_PLANE_WORKER_IMAGE_DIGEST` → reconcile 自动 rollout（见下方「worker 镜像升级路径」）。
 - 定版打 tag 前置条件：tag 指向的 commit 其 main CI 须已完成（CI 会把该 commit 的 `sha-<short>` 镜像复制为 `baseline-*` tag，零重建；main CI 未跑完或产物缺失时 tag run 显式失败）。
-- **worker 镜像升级路径（控制面接管供给后，#91 adopt 起）**：worker image 的期望态真源是 control-plane 的 env `CONTROL_PLANE_WORKER_IMAGE_DIGEST`（digest pin，启动即校验 `sha256:<64 位>`）。正确入口 = 同 PR bump manifest tag → merge → CI 构建 → 打 `baseline-vX.Y` tag（release-retag）→ **从 CI run 产物复制权威 64 位 digest**（手抄日志易截断成 62 位，live 踩过；截断 digest 会被控制面启动校验拒收）→ VPS 更新 env → 重启 control-plane → 60s reconcile 按期望态自动 rollout worker（生效信号 = pod 换血 + runtime instance id 变化）。**反模式：`kubectl set image` / `kubectl edit` 直接改集群镜像**——reconcile 下一轮按 env 期望态修回（live 实测：手动 rollout 白做一轮还误判超时失败）。同理 `kubectl scale` 改副本数也会被 released⇒0 / running⇒1 对拍修回（#117）。
+- **worker 镜像升级路径（控制面接管供给后，#91 adopt 起；manifests 已删 #110，无 manifest tag 可 bump）**：worker image 的期望态真源是 control-plane 的 env `CONTROL_PLANE_WORKER_IMAGE_DIGEST`（digest pin，启动即校验 `sha256:<64 位>`）。正确入口 = 改镜像相关内容（Dockerfile.codex-worker / supervisord.conf / worker-package*）→ merge（CI 构建出该 commit 镜像）→ 打 `baseline-vX.Y` tag（release-retag，零重建）→ **从 CI run 产物复制权威 64 位 digest**（手抄日志易截断成 62 位，live 踩过；截断 digest 会被控制面启动校验拒收）→ VPS 更新 env → 重启 control-plane → 60s reconcile 按期望态自动 rollout worker（生效信号 = pod 换血 + runtime instance id 变化）。**反模式：`kubectl set image` / `kubectl edit` 直接改集群镜像**——reconcile 下一轮按 env 期望态修回（live 实测：手动 rollout 白做一轮还误判超时失败）。同理 `kubectl scale` 改副本数也会被 released⇒0 / running⇒1 对拍修回（#117）。

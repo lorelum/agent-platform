@@ -1,7 +1,11 @@
 # codex 配置基线（AP-04 V1-b 热读路径的源头文件）
-# 挂载链：apply.sh 用本文件生成 ConfigMap codex-config → 挂载 /etc/codex-config（目录挂载，非 subPath）
-#        worker 启动时 symlink 到 /root/.codex/config.toml（状态目录在 PVC）
-# 改 model：kubectl -n agents edit configmap codex-config → ~1min 后新会话生效（B4）
+# 供给链（#110 供给面退役后）：本目录（对源）→ internal/k8s/defaults/（embed
+#   副本，控制面投影真源）→ control-plane renderer → per-worker ConfigMap
+#   → 挂载 /etc/codex-config（目录挂载，非 subPath）；worker 启动时 symlink
+#   到 /root/.codex/config.toml（状态目录在 PVC）
+# 改本文件必须同步 internal/k8s/defaults/ 的 embed 副本；改配置不要 kubectl
+#   edit per-worker CM——reconcile 会按期望态修回。正确入口 = 改源 + 同步
+#   embed → reconcile/激活收敛 → ~1min 热读生效（B4，新会话口径）
 # PR②（#22）：provider 切 llm-gateway——pod 内零真实密钥（无 env_key），
 #             Authorization 由网关注入（Bearer 覆盖）；上游地址/key 在
 #             llm-gateway-secrets（集群直管，live patch 轮换）
