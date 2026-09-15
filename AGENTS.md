@@ -19,6 +19,7 @@ AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi
 - `deploy/baseline/` — 基础设施 + worker 镜像构建线（密钥集群侧 bootstrap/版本全 pin；worker 供给面已退役 #110——manifest 生成/部署归控制面）
 - `deploy/platform/` — 平台自身镜像与部署（control-plane Dockerfile）
 - `docs/adr/` — 架构决策记录（Nygard 格式）
+- `docs/acceptance/` — 里程碑集成验收记录（live 实测证据，过程留痕在对应 issue）
 
 ## 命令
 
