@@ -555,6 +555,9 @@ type httpFakeOperator struct {
 	mu             sync.Mutex
 	provisionCalls int
 	deleteCalls    int
+	purgeCalls     int
+	scaleCalls     int
+	lastScaleTo    int32
 }
 
 func (f *httpFakeOperator) Provision(_ context.Context, spec k8s.WorkerSpec) (k8s.ObjectRefs, error) {
@@ -572,11 +575,24 @@ func (f *httpFakeOperator) Reconcile(ctx context.Context, spec k8s.WorkerSpec) (
 }
 func (*httpFakeOperator) ListManaged(context.Context) ([]k8s.ObjectRefs, error)    { return nil, nil }
 func (*httpFakeOperator) MarkOrphan(context.Context, k8s.ObjectRefs) (bool, error) { return false, nil }
-func (*httpFakeOperator) Scale(context.Context, k8s.ObjectRefs, int32) error       { return nil }
+func (f *httpFakeOperator) Scale(_ context.Context, _ k8s.ObjectRefs, to int32) error {
+	f.mu.Lock()
+	f.scaleCalls++
+	f.lastScaleTo = to
+	f.mu.Unlock()
+	return nil
+}
 func (*httpFakeOperator) Restart(context.Context, k8s.ObjectRefs) error            { return nil }
 func (f *httpFakeOperator) Delete(context.Context, k8s.ObjectRefs) error {
 	f.mu.Lock()
 	f.deleteCalls++
+	f.mu.Unlock()
+	return nil
+}
+func (f *httpFakeOperator) DeleteWithPVCs(context.Context, k8s.ObjectRefs) error {
+	f.mu.Lock()
+	f.deleteCalls++
+	f.purgeCalls++
 	f.mu.Unlock()
 	return nil
 }
@@ -587,6 +603,18 @@ func (f *httpFakeOperator) counts() (int, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.provisionCalls, f.deleteCalls
+}
+
+func (f *httpFakeOperator) scaleStats() (int, int32) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.scaleCalls, f.lastScaleTo
+}
+
+func (f *httpFakeOperator) purgeCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.purgeCalls
 }
 
 type httpFakeWaiter struct{ err error }
@@ -689,26 +717,172 @@ func TestCreateContainerRouteAndIdempotency(t *testing.T) {
 	}
 }
 
-func TestReleaseContainerRoute(t *testing.T) {
+// #117 语义拆分：release = Scale 0 停算力保对象（幂等）；
+// DELETE = purge 真删除（confirm 二次确认，前置 released）。
+func TestReleaseRouteScalesToZeroKeepsObjects(t *testing.T) {
+	ctx := context.Background()
 	op := &httpFakeOperator{}
 	reg := &httpFakeRegistrar{}
 	s, store := newCreatorTestServer(t, op, reg)
 	container := &storage.Container{ID: "ctr-release", Name: "release-worker", Framework: "codex", Status: "running"}
-	if err := store.CreateContainer(context.Background(), container); err != nil {
+	if err := store.CreateContainer(ctx, container); err != nil {
 		t.Fatal(err)
 	}
-	rec := doReq(t, s.Handler(), http.MethodDelete, "/v1/containers/ctr-release", "test-token")
+	rec := doReq(t, s.Handler(), http.MethodPost, "/v1/containers/ctr-release/release", "test-token")
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("release=%d body=%s", rec.Code, rec.Body.String())
 	}
-	got, err := store.GetContainer(context.Background(), container.ID)
+	got, err := store.GetContainer(ctx, container.ID)
 	if err != nil || got.Status != "released" {
 		t.Fatalf("container=%+v err=%v", got, err)
 	}
-	_, deletes := op.counts()
-	_, unregisters := reg.counts()
-	if deletes != 1 || unregisters != 1 {
-		t.Fatalf("delete=%d unregister=%d", deletes, unregisters)
+	// 保对象：不得触发 Delete/DeleteWithPVCs
+	if _, deletes := op.counts(); deletes != 0 {
+		t.Fatalf("release 不得删对象（保 PVC/Secret），deleteCalls=%d", deletes)
+	}
+	calls, to := op.scaleStats()
+	if calls != 1 || to != 0 {
+		t.Fatalf("scale 期望恰好一次至 0，got calls=%d to=%d", calls, to)
+	}
+	if _, unregisters := reg.counts(); unregisters != 1 {
+		t.Fatalf("release 应注销 IPC 注册，unregister=%d", unregisters)
+	}
+	// 幂等：重复 release 仍 202，不重复 Scale
+	rec = doReq(t, s.Handler(), http.MethodPost, "/v1/containers/ctr-release/release", "test-token")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("idempotent release=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if calls, _ = op.scaleStats(); calls != 1 {
+		t.Fatalf("重复 release 不应再 Scale，calls=%d", calls)
+	}
+}
+
+func TestPurgeRouteConfirmGateAndTombstone(t *testing.T) {
+	ctx := context.Background()
+	op := &httpFakeOperator{}
+	reg := &httpFakeRegistrar{}
+	s, store := newCreatorTestServer(t, op, reg)
+	running := &storage.Container{ID: "ctr-purge", Name: "purge-worker", Framework: "codex", Status: "running"}
+	if err := store.CreateContainer(ctx, running); err != nil {
+		t.Fatal(err)
+	}
+
+	// 缺 confirm → 400 CONFIRM_REQUIRED（指引 /release，不触达 operator）
+	rec := doReq(t, s.Handler(), http.MethodDelete, "/v1/containers/ctr-purge", "test-token")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("no-confirm purge=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if code := decodeError(t, rec).Error.Code; code != "CONFIRM_REQUIRED" {
+		t.Fatalf("code=%s", code)
+	}
+	if _, deletes := op.counts(); deletes != 0 || op.purgeCount() != 0 {
+		t.Fatalf("缺 confirm 不得删任何对象")
+	}
+
+	// confirm ≠ id → 400
+	rec = doReq(t, s.Handler(), http.MethodDelete, "/v1/containers/ctr-purge?confirm=other", "test-token")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("mismatched confirm purge=%d", rec.Code)
+	}
+
+	// 非 released + confirm → 409 INVALID_STATE（需先释放；契约 Error.code enum 内）
+	rec = doReq(t, s.Handler(), http.MethodDelete, "/v1/containers/ctr-purge?confirm=ctr-purge", "test-token")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("running purge=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if code := decodeError(t, rec).Error.Code; code != "INVALID_STATE" {
+		t.Fatalf("purge 状态拒绝 code=%s, want INVALID_STATE", code)
+	}
+
+	// released + confirm → 202，墓碑行 deleting，DeleteWithPVCs 恰一次
+	if err := s.creator.Release(ctx, "ctr-purge"); err != nil {
+		t.Fatal(err)
+	}
+	rec = doReq(t, s.Handler(), http.MethodDelete, "/v1/containers/ctr-purge?confirm=ctr-purge", "test-token")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("purge=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if op.purgeCount() != 1 {
+		t.Fatalf("DeleteWithPVCs calls=%d", op.purgeCount())
+	}
+	got, err := store.GetContainer(ctx, "ctr-purge")
+	if err != nil || got.Status != "deleting" {
+		t.Fatalf("purge 后应保留 deleting 墓碑行，got=%+v err=%v", got, err)
+	}
+}
+
+// TestSessionStartWakesReleased released 容器的 session start 同步唤醒后建会话；
+// failed 容器显式 409 INVALID_STATE（#117）。
+func TestSessionStartWakesReleased(t *testing.T) {
+	ctx := context.Background()
+	op := &httpFakeOperator{}
+	reg := &httpFakeRegistrar{}
+	s, store := newCreatorTestServer(t, op, reg)
+	s.sessMgr = session.NewManager(testRuntime{}, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	released := &storage.Container{ID: "ctr-wake", Name: "ctr-wake", Framework: "codex", Status: "released"}
+	if err := store.CreateContainer(ctx, released); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := doBodyReq(t, s.Handler(), http.MethodPost, "/v1/containers/ctr-wake/session", "test-token", `{"model":"model-a","input":"hi"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("session on released=%d body=%s", rec.Code, rec.Body.String())
+	}
+	got, err := store.GetContainer(ctx, "ctr-wake")
+	if err != nil || got.Status != "running" {
+		t.Fatalf("唤醒后应 running，got=%+v err=%v", got, err)
+	}
+	if registers, _ := reg.counts(); registers < 1 {
+		t.Fatalf("唤醒重路径应注册 IPC，registers=%d", registers)
+	}
+
+	// failed 容器拒 409（重试循环负责恢复，会话入口不自作主张）
+	failed := &storage.Container{ID: "ctr-fail", Name: "ctr-fail", Framework: "codex", Status: "failed"}
+	if err := store.CreateContainer(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	rec = doBodyReq(t, s.Handler(), http.MethodPost, "/v1/containers/ctr-fail/session", "test-token", `{"model":"model-a"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("session on failed=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if code := decodeError(t, rec).Error.Code; code != "INVALID_STATE" {
+		t.Fatalf("code=%s", code)
+	}
+}
+
+// TestContainerDetailActivitySnapshot 活动快照一等字段（#117）：
+// 未装配提供方省略；装配后两字段完整（turns null = unknown）。
+func TestContainerDetailActivitySnapshot(t *testing.T) {
+	ctx := context.Background()
+	s := newTestServer(t, "test-token")
+	if err := s.store.CreateContainer(ctx, &storage.Container{ID: "c-act", Name: "act", Framework: "codex", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := doReq(t, s.Handler(), "GET", "/v1/containers/c-act", "test-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("detail = %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), `"activitySnapshot"`) {
+		t.Fatalf("未装配提供方不应含 activitySnapshot: %s", rec.Body.String())
+	}
+
+	turns := 2
+	s.SetActivityProvider(func(_ context.Context, _ string) (lifecycle.ActivitySnapshot, error) {
+		return lifecycle.ActivitySnapshot{Turns: &turns, ChannelState: "healthy"}, nil
+	})
+	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-act", "test-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("detail = %d", rec.Code)
+	}
+	var detail struct {
+		Activity *lifecycle.ActivitySnapshot `json:"activitySnapshot"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Activity == nil || detail.Activity.Turns == nil || *detail.Activity.Turns != 2 || detail.Activity.ChannelState != "healthy" {
+		t.Fatalf("activity=%+v", detail.Activity)
 	}
 }
 

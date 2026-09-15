@@ -143,7 +143,9 @@ func (r *Reconciler) reconcileContainer(ctx context.Context, snapshot storage.Co
 	case "running":
 		r.clearRetryAudit(current.ID)
 		r.reconcileRunning(ctx, current)
-	case "released", "deleting":
+	case "released":
+		r.reconcileReleased(ctx, current)
+	case "deleting":
 		return
 	default:
 		r.logger.Warn("reconcile skipped unknown container status", "container", current.ID, "status", current.Status)
@@ -225,6 +227,32 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, current storage.Conta
 	}
 	if result.Changed {
 		r.creator.audit("container.reconcile.repaired", "container:"+current.ID, map[string]any{"result": "repaired"})
+	}
+}
+
+// reconcileReleased released⇒0 收敛（#117）：Release 的 Scale 0 失败（或被人为
+// 扩回）由副本对拍修复。对象缺失/不可变漂移只跳过不打 failed——released→
+// failed 不在迁移白名单，且对象删除的正规路径是 purge。
+func (r *Reconciler) reconcileReleased(ctx context.Context, current storage.Container) {
+	spec, err := r.creator.workerSpec(ctx, current)
+	if err != nil {
+		r.logger.Error("render worker spec from desired state failed", "container", current.ID, "err", err)
+		return
+	}
+	opCtx, cancel := context.WithTimeout(ctx, reconcileOperationTimeout)
+	result, err := r.creator.operator.Reconcile(opCtx, spec)
+	cancel()
+	if err != nil {
+		switch {
+		case errors.Is(err, k8s.ErrObjectNotFound), errors.Is(err, k8s.ErrSpecDrift), errors.Is(err, k8s.ErrConflict):
+			r.logger.Warn("released container drift skipped (purge is the sanctioned removal path)", "container", current.ID, "err", err)
+		default:
+			r.logger.Error("reconcile released container failed", "container", current.ID, "err", err)
+		}
+		return
+	}
+	if result.Changed {
+		r.creator.audit("container.reconcile.repaired", "container:"+current.ID, map[string]any{"result": "repaired", "expectation": "replicas=0"})
 	}
 }
 

@@ -186,6 +186,31 @@ func (s *Store) GetIdlePolicy(ctx context.Context, id string) (IdlePolicy, error
 	return policy, nil
 }
 
+// GetIdlePolicyConfigured 区分「配置了」与「未配置」（#117 idle 评估器）：
+// configured=false（列 NULL/空）= **自动释放关闭**——GetIdlePolicy 对 NULL 返回
+// 默认 30min 只是 HTTP 展示的缺省建议值，评估器绝不能把它当启用，否则全部
+// 存量容器会在 30 分钟后被回收（与「默认 off」拍板冲突）。
+func (s *Store) GetIdlePolicyConfigured(ctx context.Context, id string) (policy IdlePolicy, configured bool, err error) {
+	var raw sql.NullString
+	err = s.db.QueryRowContext(ctx, `SELECT idle_policy_json FROM containers WHERE id = ?`, id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return IdlePolicy{}, false, fmt.Errorf("get idle policy %s: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return IdlePolicy{}, false, fmt.Errorf("get idle policy %s: %w", id, err)
+	}
+	if !raw.Valid || raw.String == "" {
+		return IdlePolicy{}, false, nil
+	}
+	if err := json.Unmarshal([]byte(raw.String), &policy); err != nil {
+		return IdlePolicy{}, false, fmt.Errorf("decode idle policy %s: %w", id, err)
+	}
+	if err := validateIdlePolicy(policy); err != nil {
+		return IdlePolicy{}, false, fmt.Errorf("decode idle policy %s: %w", id, err)
+	}
+	return policy, true, nil
+}
+
 func (s *Store) SetIdlePolicy(ctx context.Context, id string, policy IdlePolicy) error {
 	if err := validateIdlePolicy(policy); err != nil {
 		return err
@@ -784,6 +809,43 @@ func (s *Store) ConditionalRecover(ctx context.Context, id string) (bool, error)
 	n, err := res.RowsAffected()
 	if err != nil {
 		return false, fmt.Errorf("conditional recover rows affected: %w", err)
+	}
+	return n == 1, nil
+}
+
+// ConditionalRelease 释放条件迁移（#117）：running/failed → released。CAS 语义
+// ——必须先于 Scale 0 执行（顺序硬约束）：CAS 前的 60s reconcile 窗口会按
+// 旧状态的 replicas 期望（1）把 0 副本修回。影响行数 0 = 状态已变（creating
+// 不可释 / 已 released），由调用方决定幂等或冲突。
+func (s *Store) ConditionalRelease(ctx context.Context, id string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE containers
+        SET status = 'released', failure_reason = NULL, updated_at = datetime('now')
+        WHERE id = ? AND status IN ('running', 'failed')`,
+		id)
+	if err != nil {
+		return false, fmt.Errorf("conditional release: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("conditional release rows affected: %w", err)
+	}
+	return n == 1, nil
+}
+
+// ConditionalWake 唤醒条件迁移（#117）：仅 released → running。CAS 语义——
+// 先于 Scale 1（同 ConditionalRelease 的 drift 防序，方向相反）。影响行数 0 =
+// 状态已变（并发唤醒/已 running/被 deleting），调用方按冲突处理。
+func (s *Store) ConditionalWake(ctx context.Context, id string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE containers
+        SET status = 'running', failure_reason = NULL, updated_at = datetime('now')
+        WHERE id = ? AND status = 'released'`,
+		id)
+	if err != nil {
+		return false, fmt.Errorf("conditional wake: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("conditional wake rows affected: %w", err)
 	}
 	return n == 1, nil
 }

@@ -419,3 +419,38 @@ func TestDefaultConfigProjectionIsPopulated(t *testing.T) {
 		t.Fatal("embedded defaults are not aligned with expected baseline shape")
 	}
 }
+
+// —— #117 replicas 期望注入 ——
+
+// TestRenderReplicasNilUntouched nil（默认供给/wake 重供给路径不显式设置）→
+// 保持模板默认 1（模板硬编码 replicas: 1，golden 零漂移）。
+func TestRenderReplicasNilUntouched(t *testing.T) {
+	spec := testSpec() // Replicas nil
+	if spec.Replicas != nil {
+		t.Fatal("testSpec 前置：Replicas 应为 nil")
+	}
+	bundle, err := renderWorker(spec)
+	if err != nil {
+		t.Fatalf("renderWorker: %v", err)
+	}
+	if got := bundle.Deployment.Spec.Replicas; got == nil || *got != 1 {
+		t.Fatalf("nil Replicas 应保持模板默认 1，got %v", got)
+	}
+}
+
+// TestRenderReplicasInjected 显式设置必须生效（released⇒0 / 其余⇒1 由
+// lifecycle.workerSpec 推导，此处只验渲染层忠实传递）。
+func TestRenderReplicasInjected(t *testing.T) {
+	for _, want := range []int32{0, 1, 2} {
+		spec := testSpec()
+		spec.Replicas = &want
+		bundle, err := renderWorker(spec)
+		if err != nil {
+			t.Fatalf("renderWorker(replicas=%d): %v", want, err)
+		}
+		got := bundle.Deployment.Spec.Replicas
+		if got == nil || *got != want {
+			t.Fatalf("replicas=%d 注入失败，got %v", want, got)
+		}
+	}
+}

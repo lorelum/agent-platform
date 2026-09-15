@@ -43,6 +43,9 @@ type Server struct {
 	mux       *http.ServeMux
 	// runtimeSnap IPC 通道快照提供方（tcp 部署态 = runtime.Manager；nil = stdio 本地形态）。
 	runtimeSnap func(containerID string) (runtime.Snapshot, bool)
+	// activity 活动快照提供方（#117：tcp 部署态 = main 适配器包装 Manager；
+	// nil = 未装配，详情 API 省略 activitySnapshot 字段）。
+	activity func(ctx context.Context, containerID string) (lifecycle.ActivitySnapshot, error)
 	// upstream 上游名单拉取（k8s.Client 读网关 Secret + 代理 GET /v1/models）；
 	// nil = 未装配 Kubernetes，端点显式 503。
 	upstream k8s.UpstreamFetcher
@@ -123,7 +126,8 @@ func (s *Server) routes() {
 
 	// 资源路径不携带 method，让错误 method 也能返回统一 JSON envelope。
 	s.mux.Handle("/v1/containers", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListContainers, http.MethodPost: s.handleCreateContainer})))
-	s.mux.Handle("/v1/containers/{containerID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainer, http.MethodDelete: s.handleReleaseContainer}, http.MethodPost)))
+	s.mux.Handle("/v1/containers/{containerID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainer, http.MethodDelete: s.handlePurge}, http.MethodPost)))
+	s.mux.Handle("/v1/containers/{containerID}/release", s.requireAuth(methodHandler("POST", s.handleRelease)))
 	s.mux.Handle("/v1/containers/{containerID}/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainerConfig, http.MethodPut: s.handleUpdateContainerConfig})))
 	s.mux.Handle("/v1/containers/{containerID}/logs", s.requireAuth(methodHandler("GET", s.handleContainerLogs)))
 	s.mux.Handle("/v1/containers/{containerID}/idle-policy", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetIdlePolicy, http.MethodPost: s.handleSetIdlePolicy})))
@@ -261,6 +265,8 @@ type ContainerDetailView struct {
 	Version int64 `json:"version"`
 	// Runtime IPC 通道快照（tcp 部署态；nil = stdio 本地形态，省略字段）。
 	Runtime *runtime.Snapshot `json:"runtime,omitempty"`
+	// Activity 活动快照（#117）：Turns nil = unknown；nil = 未装配提供方，省略字段。
+	Activity *lifecycle.ActivitySnapshot `json:"activitySnapshot,omitempty"`
 }
 
 type containerListResponse struct {
@@ -344,28 +350,6 @@ func hashCreateRequest(req createContainerRequest) (string, error) {
 	return fmt.Sprintf("%x", sha256.Sum256(canonical)), nil
 }
 
-func (s *Server) handleReleaseContainer(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("containerID")
-	if s.creator == nil {
-		container, err := s.store.GetContainer(r.Context(), id)
-		if err != nil {
-			writeMappedAPIError(w, err)
-			return
-		}
-		if container.Status == "released" {
-			writeJSON(w, http.StatusAccepted, map[string]any{"containerId": id, "status": "released"})
-			return
-		}
-		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "container release unavailable")
-		return
-	}
-	if err := s.creator.Release(r.Context(), id); err != nil {
-		writeMappedAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"containerId": id, "status": "released"})
-}
-
 func (s *Server) handleListContainers(w http.ResponseWriter, r *http.Request) {
 	pageSize := storage.DefaultContainerPageSize
 	if raw := r.URL.Query().Get("page_size"); raw != "" {
@@ -410,6 +394,14 @@ func (s *Server) handleGetContainer(w http.ResponseWriter, r *http.Request) {
 		// 「从未注册」与「注册过已注销」都是可观察状态）。
 		if snap, ok := s.runtimeSnap(c.ID); ok {
 			detail.Runtime = &snap
+		}
+	}
+	if s.activity != nil {
+		if snap, err := s.activity(r.Context(), c.ID); err == nil {
+			detail.Activity = &snap
+		} else if s.logger != nil {
+			// 快照拉取失败不阻塞详情（机制不可用 ≠ 数据 unknown），仅留痕。
+			s.logger.Error("activity snapshot", "container", c.ID, "err", err)
 		}
 	}
 	writeJSON(w, http.StatusOK, detail)
@@ -736,6 +728,15 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.sessMgr == nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "session manager unavailable")
+		return
+	}
+	// 唤醒钩子（#117）：released 容器的 session start 同步唤醒（Scale 1 + 重供给）
+	// 再开新会话；failed/deleting 拒 409。
+	if err := s.wakeContainerIfReleased(r.Context(), r.PathValue("containerID")); err != nil {
+		if s.logger != nil {
+			s.logger.Error("wake container for session", "err", err)
+		}
+		writeMappedAPIError(w, err)
 		return
 	}
 	sessionID, err := s.sessMgr.Start(r.Context(), session.StartParams{

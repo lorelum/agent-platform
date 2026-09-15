@@ -248,10 +248,32 @@ export interface paths {
         /** 重启容器（滚动重建） */
         post: operations["restartContainer"];
         /**
-         * 释放容器（非物理删除）
-         * @description 删除 Deployment、Service、ConfigMap，保留 PVC、containers 行和历史 sessions， 并将容器状态置为 released；不是物理删除。Kubernetes operator 未配置时， 尚未 released 的容器返回 503，已 released 的重复请求幂等成功。
+         * 真删除容器（含 PVC 与 Secret）
+         * @description 物理删除 Deployment、Service、ConfigMap、PVC×3 与容器所属 Secret（不可逆）； 前置条件为 released（先释放停算力，再确认删除）。容器行保留为 deleting 终态墓碑（历史 sessions 与审计的 FK 依赖）。二次确认：query 参数 confirm 必须等于 containerId，缺失返回 400 CONFIRM_REQUIRED 并指引 /release。#117 起为 breaking 变更——旧 DELETE 的「删对象保 PVC」语义 已拆分为 release（Scale 0）与本端点。
          */
-        delete: operations["releaseContainer"];
+        delete: operations["purgeContainer"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerId}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 释放容器（Scale 0 停算力保对象）
+         * @description 副本缩到 0（停算力），保留全部对象与 PVC、containers 行和历史 sessions， 状态置 released；幂等（已 released 仍 202）。reconcile 按 released⇒0 对拍防漂移。session start 打到 released 容器会同步唤醒（Scale 1 重供给） 后开新会话。Kubernetes operator 未配置时，尚未 released 的容器返回 503。
+         */
+        post: operations["releaseContainer"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -357,7 +379,7 @@ export interface paths {
         put?: never;
         /**
          * 创建会话
-         * @description 在供给链未接入前，未登记 container id 会临时隐式登记为 codex 容器； 已登记容器的 name/framework 不一致时返回冲突。
+         * @description 在供给链未接入前，未登记 container id 会临时隐式登记为 codex 容器； 已登记容器的 name/framework 不一致时返回冲突。容器为 released 时先 同步唤醒（Scale 1 重供给）再创建新会话——同步等待为链路各段上限之和 （对象供给 120s、就绪等待上限 300s，最坏串行约 8 分钟；失败由 reconcile 兜底收敛）。历史会话接续属 thread/resume 非目标； failed/deleting 返回 409 INVALID_STATE。
          */
         post: operations["createSession"];
         delete?: never;
@@ -518,7 +540,7 @@ export interface components {
         };
         Error: {
             /** @enum {string} */
-            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "TOKEN_ROTATING" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "SESSION_BUSY" | "MODEL_UNAVAILABLE" | "CONFIG_INVALID" | "RATE_LIMITED" | "INTERNAL";
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "TOKEN_ROTATING" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "SESSION_BUSY" | "MODEL_UNAVAILABLE" | "CONFIG_INVALID" | "RATE_LIMITED" | "INTERNAL";
             message: string;
             status: number;
             traceId: string;
@@ -587,6 +609,18 @@ export interface components {
             version: number;
             /** @description IPC 通道快照（tcp 部署态恒有；stdio 本地形态省略） */
             runtime?: components["schemas"]["RuntimeSnapshot"];
+            /** @description 活动快照（#117，idle 判定依据；未装配提供方时省略） */
+            activitySnapshot?: components["schemas"]["ActivitySnapshot"];
+        };
+        /** @description 容器活动快照（#117 两字段模型——机制不存在的维度不进数据模型； 阻塞即「无法证明全闲」）。SSE/Action 等维度首版不采集。 */
+        ActivitySnapshot: {
+            /** @description 活跃会话 turn 数；null = unknown（机制不可用） */
+            turns?: number | null;
+            /**
+             * @description IPC 通道状态（复用 RuntimeSnapshot.state 维度）
+             * @enum {string}
+             */
+            channelState: "healthy" | "connecting" | "reconnecting" | "unavailable" | "unregistered";
         };
         /** @description 容器的 IPC 通道快照（#88）。以下字段仅描述控制面 ↔ worker 的 IPC 通道维度——healthy 不蕴含会话可附着（会话交互能力还需 app-server 维度，见 session/status / agent/status）；state=unavailable 是展示标签 非终态（退避封顶后仍按 cap 周期持续重试）。 */
         RuntimeSnapshot: {
@@ -801,6 +835,15 @@ export interface components {
         };
         /** @description 版本或资源冲突 */
         Conflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description 容器状态拒绝该操作（如 failed/deleting 不接受 session start、非 released 不接受真删除） */
+        InvalidState: {
             headers: {
                 [name: string]: unknown;
             };
@@ -1407,6 +1450,38 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    purgeContainer: {
+        parameters: {
+            query: {
+                /** @description 必须等于 containerId 的二次确认值 */
+                confirm: string;
+            };
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 删除操作已接受（终态 deleting） */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContainerOperationResponse"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["InvalidState"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Internal"];
         };
     };
     releaseContainer: {

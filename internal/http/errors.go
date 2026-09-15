@@ -59,6 +59,10 @@ func classifyAPIError(err error) (status int, code, message string) {
 	if errors.Is(err, lifecycle.ErrRuntimeUnavailable) {
 		return http.StatusServiceUnavailable, "INTERNAL", "runtime integration is unavailable"
 	}
+	// 会话入口的容器状态拒绝（#117）：failed/deleting 不接受 session start。
+	if errors.Is(err, errInvalidContainerState) {
+		return http.StatusConflict, "INVALID_STATE", "container state rejects session start"
+	}
 	// 上游名单拉取（#111）：调用方能区分凭据错误 / 端点不支持 / 超时。
 	if errors.Is(err, k8s.ErrUpstreamConfigMissing) {
 		return http.StatusServiceUnavailable, "UPSTREAM_NOT_CONFIGURED", "gateway upstream credentials are not configured"
