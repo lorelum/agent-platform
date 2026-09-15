@@ -133,6 +133,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/containers/{containerID}/idle-policy", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetIdlePolicy, http.MethodPost: s.handleSetIdlePolicy})))
 	s.mux.Handle("/v1/containers/{containerID}/session", s.requireAuth(methodHandler("POST", s.handleCreateSession)))
 	s.mux.Handle("/v1/containers/{containerID}/threads", s.requireAuth(methodHandler("GET", s.handleListThreads)))
+	s.mux.Handle("/v1/containers/{containerID}/session/{sessionID}", s.requireAuth(methodHandler("GET", s.handleGetSession)))
 	s.mux.Handle("/v1/containers/{containerID}/session/{sessionID}/steer", s.requireAuth(methodHandler("POST", s.handleSteerSession)))
 	s.mux.Handle("/v1/containers/{containerID}/session/{sessionID}/interrupt", s.requireAuth(methodHandler("POST", s.handleInterruptSession)))
 
@@ -761,6 +762,32 @@ func (s *Server) sessionInContainer(ctx context.Context, containerID, sessionID 
 		return fmt.Errorf("session %s: %w", sessionID, storage.ErrNotFound)
 	}
 	return nil
+}
+
+// sessionDetailView 契约 Session schema 投影（getSession）。detached 机制
+// 不存在（a1 契约遗留维度），恒 false 按 omitempty 省略——机制不进数据模型。
+type sessionDetailView struct {
+	SessionID string `json:"sessionId"`
+	ThreadID  string `json:"threadId,omitempty"`
+	Status    string `json:"status"`
+	Detached  bool   `json:"detached,omitempty"`
+	Model     string `json:"model,omitempty"`
+}
+
+// handleGetSession 会话详情（live #117 发现契约已声明但路由未实现——404）。
+func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
+	if err := s.sessionInContainer(r.Context(), r.PathValue("containerID"), r.PathValue("sessionID")); err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	sess, err := s.store.GetSession(r.Context(), r.PathValue("sessionID"))
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sessionDetailView{
+		SessionID: sess.ID, ThreadID: sess.ThreadID, Status: sess.Status, Model: sess.Model,
+	})
 }
 
 func (s *Server) handleSteerSession(w http.ResponseWriter, r *http.Request) {

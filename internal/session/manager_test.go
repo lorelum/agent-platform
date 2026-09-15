@@ -117,3 +117,24 @@ func TestHandleEventClosesTerminalSessions(t *testing.T) {
 		})
 	}
 }
+
+// TestStartOnNamedContainer 会话入口不再拿 id 当 name 对拍：显式创建
+//（name≠id）的容器 session start 放行（live #117 发现的 409）；非 codex
+// framework 仍拒冲突。
+func TestStartOnNamedContainer(t *testing.T) {
+	ctx := context.Background()
+	manager, store := newSessionTestManager(t, &fakeRuntime{})
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-named", Name: "my-worker", Framework: "codex", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Start(ctx, StartParams{Agent: "ctr-named", Model: "m", Input: "hi"}); err != nil {
+		t.Fatalf("name≠id 容器应可起会话: %v", err)
+	}
+
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-pi", Name: "pi-worker", Framework: "pi", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Start(ctx, StartParams{Agent: "ctr-pi", Input: "hi"}); err == nil {
+		t.Fatal("非 codex framework 应拒冲突")
+	}
+}
