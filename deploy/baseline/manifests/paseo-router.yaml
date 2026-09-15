@@ -1,0 +1,34 @@
+# ============================================================
+# paseo-router Service（#127）：中心 cloudflared → control-plane vhost
+# 的集群内接线。manual-Endpoints 形态（无 selector）：control-plane 当前为
+# VPS 宿主机二进制（host 形态），不在集群内——Endpoints 手动指向节点 IP。
+#
+# ⚠️ 过渡形态：control-plane 常驻化进集群后，本 Service 切换为 selector
+# 形态指向 control-plane pod（独立里程碑，切换时本文件退役改写）。
+#
+# bootstrap：NODE_IP 替换为节点内网 IP 后 apply。防火墙确认（AP-06）：
+#   vhost 端口（8091）仅节点内网可达，公网接口不得监听——
+#   ss -tlnp | grep 8091 应只见内网 IP；云安全组不放行该端口。
+# ============================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: paseo-router
+spec:
+  type: ClusterIP
+  # 无 selector：Endpoints 手动管理（host 形态 CP 接线）
+  ports:
+  - port: 8091
+    targetPort: 8091
+    protocol: TCP
+---
+apiVersion: v1
+kind: Endpoints
+metadata:
+  name: paseo-router   # 与 Service 同名，自动关联
+subsets:
+- addresses:
+  - ip: <NODE_IP>   # bootstrap 替换：节点内网 IP（非公网）
+  ports:
+  - port: 8091
+    protocol: TCP

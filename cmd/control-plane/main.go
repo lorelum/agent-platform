@@ -160,6 +160,34 @@ func main() {
 		Handler: srv.Handler(),
 	}
 
+	// paseo vhost 分发监听（#127）：中心 cloudflared 通配 ingress 的落点，
+	// 按 Host 分发到 worker Service :6767。独立端口独立 mux（与 API 鉴权面
+	// fail-closed 分离）；监听地址已由 config 层禁通配（AP-06：公网入口唯一
+	// 走 Tunnel，此端口仅集群内 cloudflared 经 paseo-router Service 可达）。
+	if cfg.PaseoExposureEnabled {
+		vhostHandler, err := httpsrv.NewPaseoVhostHandler(httpsrv.PaseoVhost{
+			DomainSuffix: cfg.PaseoDomainSuffix,
+			Namespace:    cfg.K8sNamespace,
+		})
+		if err != nil {
+			logger.Error("paseo vhost handler", "err", err)
+			os.Exit(1)
+		}
+		vhostLn, err := net.Listen("tcp", cfg.PaseoVhostListen)
+		if err != nil {
+			logger.Error("bind paseo vhost listener", "addr", cfg.PaseoVhostListen, "err", err)
+			os.Exit(1)
+		}
+		defer vhostLn.Close()
+		vhostSrv := &http.Server{Handler: vhostHandler}
+		go func() {
+			if err := vhostSrv.Serve(vhostLn); err != nil && err != http.ErrServerClosed {
+				logger.Error("paseo vhost server", "err", err)
+			}
+		}()
+		logger.Info("paseo vhost listening", "addr", cfg.PaseoVhostListen, "domain", cfg.PaseoDomainSuffix)
+	}
+
 	listener, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		logger.Error("bind control-plane listener", "addr", cfg.ListenAddr, "err", err)

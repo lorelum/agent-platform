@@ -2,7 +2,7 @@
   "version": 1,
   "daemon": {
     "listen": "0.0.0.0:6767",
-    "hostnames": ["paseo-1.lorelum.com"],
+    "hostnames": ["localhost"],
     "cors": { "allowedOrigins": ["https://app.paseo.sh"] },
     "relay": { "enabled": false }
   },

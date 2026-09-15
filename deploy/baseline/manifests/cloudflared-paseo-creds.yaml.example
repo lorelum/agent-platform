@@ -1,0 +1,13 @@
+# 占位模板（红线：真实 credentials 值不入库，集群侧创建后本文件保持占位）
+# 来源：cloudflared tunnel create paseo-workers 输出的
+#       ~/.cloudflared/<tunnel-id>.json
+# 集群侧创建：kubectl -n agents create secret generic cloudflared-paseo-creds \
+#   --from-file=credentials.json=<tunnel-id>.json
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cloudflared-paseo-creds
+type: Opaque
+stringData:
+  credentials.json: |
+    {"AccountTag":"<ACCOUNT-TAG>","TunnelSecret":"<TUNNEL-SECRET>","TunnelID":"<TUNNEL-ID>"}
