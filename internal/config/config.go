@@ -6,6 +6,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"regexp"
@@ -45,16 +46,25 @@ type Config struct {
 	// GatewayAdminToken llm-gateway 管理面 Bearer token；只来自 Secret/env，不入库。
 	GatewayAdminToken string
 	// Kubernetes REST 访问配置；本期只支持显式 env token，不自动发现 ServiceAccount。
-	K8sAPIURL    string
-	K8sToken     string
-	K8sCAFile    string
-	K8sNamespace string
+	K8sAPIURL     string
+	K8sToken      string
+	K8sCAFile     string
+	K8sNamespace  string
 	K8sConfigured bool
 	// Worker 创建默认值；镜像 digest 必须由平台环境显式提供。
 	WorkerImageRepository string
 	WorkerImageDigest     string
 	WorkerSecretName      string
 	MaxContainers         int
+	// Paseo 暴露面（#127 中心通配 tunnel + CP vhost 分发）：启用后 CP 监听
+	// vhost 端口按 Host 分发到 worker Service :6767，worker 的 paseo
+	// config hostnames 派生 paseo-<hex12>.<域>。未启用 = 不监听、不派生
+	//（零行为变化）。
+	PaseoExposureEnabled bool
+	PaseoDomainSuffix    string // hostname = paseo-<hex12>.<suffix>，如 lorelum.com
+	// PaseoVhostListen vhost 监听地址：必须为具体节点内网 IP:port（禁通配
+	// 地址——AP-06：公网入口唯一走 Tunnel，此端口仅集群内 cloudflared 可达）。
+	PaseoVhostListen string
 }
 
 // Load 从 env + flags 加载配置（env 优先，未设用默认值）。
@@ -65,6 +75,10 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("resolve home dir: %w", err)
 	}
 	maxContainers, err := intEnvOr("CONTROL_PLANE_MAX_CONTAINERS", 10)
+	if err != nil {
+		return nil, err
+	}
+	paseoExposure, err := boolEnvOr("CONTROL_PLANE_PASEO_EXPOSURE_ENABLED", false)
 	if err != nil {
 		return nil, err
 	}
@@ -93,6 +107,9 @@ func Load() (*Config, error) {
 		WorkerImageDigest:     os.Getenv("CONTROL_PLANE_WORKER_IMAGE_DIGEST"),
 		WorkerSecretName:      envOr("CONTROL_PLANE_WORKER_SECRET_NAME", "happy-secrets"),
 		MaxContainers:         maxContainers,
+		PaseoExposureEnabled:  paseoExposure,
+		PaseoDomainSuffix:     os.Getenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX"),
+		PaseoVhostListen:      os.Getenv("CONTROL_PLANE_PASEO_VHOST_LISTEN"),
 	}
 	if err := c.validate(); err != nil {
 		return nil, err
@@ -101,6 +118,10 @@ func Load() (*Config, error) {
 }
 
 var sha256DigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// domainSuffixRe 多标签域名（如 lorelum.com）：小写字母数字/连字符标签，
+// 至少两级——paseo 暴露面的 hostname 后缀形态。
+var domainSuffixRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
 // validate 校验配置合法性（fail-closed：非法值启动即报错，不静默）。
 func (c *Config) validate() error {
@@ -155,6 +176,23 @@ func (c *Config) validate() error {
 	if c.RuntimeDialTemplate != "" && !strings.Contains(c.RuntimeDialTemplate, ":") && !strings.Contains(c.RuntimeDialTemplate, "{{port}}") {
 		return fmt.Errorf("非法 runtime 拨号模板 %q（须含端口或 {{port}} 占位符）", c.RuntimeDialTemplate)
 	}
+	// Paseo 暴露面（#127）：启用即要求齐全且收口（fail-closed，不静默降级）。
+	if c.PaseoExposureEnabled {
+		if !c.K8sConfigured {
+			return fmt.Errorf("paseo 暴露面需要 Kubernetes 配置（worker Service 路由，CONTROL_PLANE_K8S_*）")
+		}
+		if !domainSuffixRe.MatchString(c.PaseoDomainSuffix) {
+			return fmt.Errorf("非法 paseo 域后缀 %q（如 lorelum.com；小写字母数字与连字符的多标签域名）", c.PaseoDomainSuffix)
+		}
+		host, port, err := net.SplitHostPort(c.PaseoVhostListen)
+		if err != nil || port == "" {
+			return fmt.Errorf("非法 paseo vhost 监听地址 %q（须为 IP:port）", c.PaseoVhostListen)
+		}
+		// 通配地址 = 公网/全部接口可达，绕过 Tunnel 入口（AP-06）——启动即拒。
+		if host == "" || host == "0.0.0.0" || host == "::" || strings.EqualFold(host, "[::]") {
+			return fmt.Errorf("paseo vhost 监听地址 %q 必须绑定具体节点内网 IP（禁通配地址——AP-06 公网入口唯一走 Tunnel）", c.PaseoVhostListen)
+		}
+	}
 
 	for name, raw := range map[string]string{
 		"gateway admin URL": c.GatewayAdminURL,
@@ -184,6 +222,20 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// boolEnvOr 布尔 env（strconv.ParseBool 语义：1/t/T/true/TRUE 等）；
+// 非法值显式报错（fail-closed，不静默取默认）。
+func boolEnvOr(key string, def bool) (bool, error) {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return def, nil
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("非法 %s %q: %w", key, raw, err)
+	}
+	return v, nil
 }
 
 // cwdOr 返回当前工作目录（def 为空时），供相对路径默认值。

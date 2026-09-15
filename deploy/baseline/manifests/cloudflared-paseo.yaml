@@ -1,0 +1,77 @@
+# ============================================================
+# paseo 暴露面（#127）：中心 cloudflared（locally-managed）+ 通配 ingress
+#   *.lorelum.com → http://paseo-router:8091（control-plane vhost 分发器）
+# 与既有 remotely-managed cloudflared（cloudflared.yaml）并存——老 worker
+# 退役时另案清理。
+#
+# 路由模型：一条 tunnel 一次写死；worker 增删/wake/release/purge 由
+# control-plane vhost 按 Host 分发 + kube-dns 实时解析，本配置永不变更。
+# 安全：一级通配 *.lorelum.com 被 Universal SSL 覆盖（*.paseo.lorelum.com
+# 二级通配不覆盖，勿改）；显式 DNS 记录优先于通配，既有子域不受影响。
+#
+# bootstrap（一次性，见 deploy/baseline/README「paseo 暴露面」）：
+#   1. cloudflared tunnel login && cloudflared tunnel create paseo-workers
+#   2. DNS 加通配记录：*.lorelum.com CNAME <tunnel-id>.cfargotunnel.com（proxied）
+#   3. credentials JSON 入 Secret cloudflared-paseo-creds（模板见
+#      secrets/cloudflared-paseo-creds.example.yaml，值不入库）
+#   4. 本 ConfigMap 的 tunnel-id 替换为实际值后 apply
+# ============================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cloudflared-paseo-config
+data:
+  config.yaml: |
+    tunnel: <TUNNEL-ID>   # bootstrap 替换
+    credentials-file: /etc/cloudflared/creds/credentials.json
+    ingress:
+      # 通配一条写死：所有子域流量都进 control-plane vhost（hex12 白名单
+      # 之外的 Host 在 vhost 层 404，不达 worker）
+      - hostname: "*.lorelum.com"
+        service: http://paseo-router:8091
+      # 兜底：无 hostname 匹配（如裸 IP 形态请求）
+      - service: http_status:404
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudflared-paseo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cloudflared-paseo
+  template:
+    metadata:
+      labels:
+        app: cloudflared-paseo
+    spec:
+      containers:
+      - name: cloudflared
+        # digest pin（与既有 cloudflared Deployment 同源同版本策略）
+        image: cloudflare/cloudflared@sha256:0aa26e284f05e6c77ae375b8c9c11d9eb6a448fb7bcd8d40f31cb6176189eb38
+        command: ["cloudflared", "tunnel", "--no-autoupdate", "--config", "/etc/cloudflared/config.yaml", "run"]
+        volumeMounts:
+        - name: config
+          mountPath: /etc/cloudflared/config
+          readOnly: true
+        - name: creds
+          mountPath: /etc/cloudflared/creds
+          readOnly: true
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 200m
+            memory: 256Mi
+      volumes:
+      - name: config
+        configMap:
+          name: cloudflared-paseo-config
+          items:
+          - key: config.yaml
+            path: config.yaml
+      - name: creds
+        secret:
+          secretName: cloudflared-paseo-creds

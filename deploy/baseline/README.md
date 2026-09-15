@@ -7,7 +7,11 @@
 ## 架构
 
 ```text
-手机 Paseo App ──► Cloudflare Tunnel ──► codex-worker-{N}:6767（每 worker 子域）
+手机 Paseo App ──► Cloudflare Tunnel ─┬─ 老线（remotely-managed，存量 worker）：面板路由 → codex-worker-1:6767
+                                      └─ 新线（#127，控制面供给 worker）：*.lorelum.com 通配
+                                           → 中心 cloudflared-paseo（locally-managed，一条写死）
+                                           → paseo-router:8091（control-plane vhost 按 Host 分发）
+                                           → <cid>.agents.svc:6767（kube-dns 实时解析，零路由状态）
                                                    │ supervisord 双实例（happy 退役 #56）:
                                                    │   A: codex app-server --listen ws://0.0.0.0:4500
                                                    │   B: paseo daemon（--listen 0.0.0.0:6767，#32）
@@ -47,7 +51,10 @@
 | `manifests/llm-gateway-v2.yaml` | 网关 Deployment + 双 Service（gateway 数据面/gateway-admin-v2 管理面）+ RBAC + 双 NetworkPolicy（`__NODE_IP__` 由 apply.sh 渲染） |
 | `manifests/llm-gateway-secrets.yaml.example` | 网关上游配置模板（真实对象集群侧 bootstrap，仓库零密钥） |
 | `manifests/secrets.yaml.example` | happy-secrets 模板（worker 共享密钥；对象名历史遗留，happy 已退役 #56） |
-| `manifests/cloudflared.yaml` | 隧道客户端（镜像版本 pin） |
+| `manifests/cloudflared.yaml` | 老线隧道客户端（remotely-managed，存量 worker 用；镜像版本 pin） |
+| `manifests/cloudflared-paseo.yaml` | **新线** paseo 暴露面中心隧道（locally-managed 通配 ingress → paseo-router；#127） |
+| `manifests/paseo-router.yaml` | vhost 接线 Service（manual-Endpoints → 节点内网 IP:8091；host 形态 control-plane 的过渡接线，常驻化后切 selector） |
+| `manifests/cloudflared-paseo-creds.yaml.example` | 新线隧道 credentials 占位模板（真实对象集群侧创建，仓库零密钥） |
 | `users.txt.example` | 用户名清单模板（真实 users.txt 不入库） |
 | ~~`manifests/codex-worker*.yaml`~~ | 已删除（#110 供给面退役：worker 由控制面供给，不再有 baseline manifest） |
 | ~~`scripts/gen-workers.sh`~~ | 已删除（同上） |
@@ -87,6 +94,38 @@ vi config/codex-config.toml       # 改后同步 internal/k8s/defaults/ embed �
 ```
 
 worker 扩缩容 / 镜像升级：走控制面（容器 API / env digest，见下方「关键注意」升级路径）。
+
+## paseo 暴露面（#127，控制面供给 worker 的手机通道）
+
+> 形态：**中心通配 tunnel + control-plane vhost 分发**。per-worker sidecar 方案因 cloudflared 边缘分发模型否决（同 tunnel 多实例为同质连接池，ingress 匹配在实例本地——多 worker 随机 404）；本形态路由表 = kube-dns，零自维护路由状态，tunnel 配置一次写死永不变更。决策记录见 `docs/adr/0007`。
+
+bootstrap（一次性，此后 worker 增删/wake/release/purge 零路由动作）：
+
+1. **建隧道**（本机装 cloudflared 后）：`cloudflared tunnel login` → `cloudflared tunnel create paseo-workers`（记下 TUNNEL-ID 与 credentials JSON 路径）
+2. **DNS 通配记录**（一级通配，Universal SSL 覆盖；显式记录优先，既有子域不受影响）：
+   `*.lorelum.com CNAME <TUNNEL-ID>.cfargotunnel.com`（proxied）
+   ⚠️ 勿用 `*.paseo.lorelum.com`——二级通配不被 Universal SSL 覆盖，SNI 握手即失败
+3. **credentials 入集群**（仓库只留 `manifests/cloudflared-paseo-creds.yaml.example` 占位）：
+   `kubectl -n agents create secret generic cloudflared-paseo-creds --from-file=credentials.json=<TUNNEL-ID>.json`
+4. **替换 manifest 占位**：`manifests/cloudflared-paseo.yaml` 中 `tunnel: <TUNNEL-ID>` 改实际值（改的是集群侧副本或 kubectl patch，仓库文件保持占位）
+5. **paseo-router 接线**：`manifests/paseo-router.yaml` 的 `<NODE_IP>` 替换为节点**内网** IP 后 apply；防火墙确认 vhost 端口仅内网可达（`ss -tlnp | grep 8091` 应只见内网 IP；云安全组不放行）
+6. **control-plane 启用**（env）：
+   ```
+   CONTROL_PLANE_PASEO_EXPOSURE_ENABLED=true
+   CONTROL_PLANE_PASEO_DOMAIN_SUFFIX=lorelum.com
+   CONTROL_PLANE_PASEO_VHOST_LISTEN=<节点内网IP>:8091
+   ```
+   （config 层 fail-closed：通配监听地址/缺 K8s 配置/非法后缀启动即拒）
+7. apply 新线：`kubectl -n agents apply -f manifests/cloudflared-paseo.yaml`（老线 `cloudflared.yaml` 不动，并存）
+
+手机配对：paseo app 添加 daemon，地址 `paseo-<容器ID去掉ctr->.lorelum.com`（如 `paseo-8ac18cbbc01a.lorelum.com`）+ PASEO_PASSWORD（worker 共享 Secret `happy-secrets` 的 `paseo-password`，新老 worker 同值）。
+
+注意：
+
+- **存量容器不生效**：daemon 的 `config.json` 首启后固化在 PVC，hostnames 派生（`paseo-<hex12>.<域>` 白名单）仅对**新建容器**生效；存量如需接入可手动改 pod 内 `/root/.paseo/config.json` 的 `daemon.hostnames`
+- 一级通配 = zone 级 catch-all：未显式定义的子域流量都会进 tunnel → vhost 层 404（无害但注意：未来新子域忘建显式记录时表现为静默 404 而非 NXDOMAIN）
+- released（Scale 0）期间子域 502（endpoints 空）；wake 自动恢复；purge 删 Service 立即断
+- control-plane 重启 = 手机通道断几秒（CP 为数据面组件；host 形态期间二进制更新频繁会常触发，常驻化后收敛为发布频率）
 
 ## 版本 pin 清单（实测验证过的组合）
 
