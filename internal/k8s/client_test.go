@@ -1200,3 +1200,54 @@ func TestReconcileReplicasDriftRepairsToZero(t *testing.T) {
 		t.Fatalf("副本应被修回 0，got %v", dep.Spec.Replicas)
 	}
 }
+
+// TestProvisionRescalesExistingDeployment 唤醒重供给的 k8s 实义回归（live
+// #118 发现）：deployment 已存在（released 后 0 副本）时 Provision 必须把
+// replicas 对齐到 spec 期望（1）——ensureObject 只验归属不更新会让唤醒的
+// WaitReady 永远等不到 pod（ready_timeout 死循环）。
+func TestProvisionRescalesExistingDeployment(t *testing.T) {
+	c, cs := newFakeOperator(t)
+	ctx := context.Background()
+	spec := testSpec() // Replicas nil = 模板默认 1
+	if _, err := c.Provision(ctx, spec); err != nil {
+		t.Fatalf("首次 Provision: %v", err)
+	}
+	// 模拟 release：缩到 0
+	if err := c.Scale(ctx, k8sRefsOf(t, cs), 0); err != nil {
+		t.Fatalf("scale 0: %v", err)
+	}
+
+	// wake 重供给：spec 推导 replicas=1 → Provision 应扩回
+	one := int32(1)
+	spec.Replicas = &one
+	if _, err := c.Provision(ctx, spec); err != nil {
+		t.Fatalf("唤醒重供给: %v", err)
+	}
+	dep, err := cs.AppsV1().Deployments("agents").Get(ctx, "ctr-golden", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 1 {
+		t.Fatalf("重供给后副本应回 1，got %v", dep.Spec.Replicas)
+	}
+
+	// 释放路径重供给（replicas=&0 的 spec 打到 1 副本）也应向下对齐
+	zero := int32(0)
+	spec.Replicas = &zero
+	if _, err := c.Provision(ctx, spec); err != nil {
+		t.Fatalf("release 期望供给: %v", err)
+	}
+	dep, err = cs.AppsV1().Deployments("agents").Get(ctx, "ctr-golden", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 0 {
+		t.Fatalf("replicas=0 期望应对齐，got %v", dep.Spec.Replicas)
+	}
+}
+
+// k8sRefsOf 从 fake 集群现读对象名组装 refs（测试便利）。
+func k8sRefsOf(t *testing.T, cs *fake.Clientset) ObjectRefs {
+	t.Helper()
+	return ObjectRefs{Namespace: "agents", Deployment: "ctr-golden", Service: "ctr-golden", ConfigMap: "ctr-golden-config"}
+}
