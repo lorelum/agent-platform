@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -180,15 +181,11 @@ func (r *Reconciler) retryFailed(ctx context.Context, current storage.Container)
 	r.creator.provisionLockedWithContext(ctx, latest)
 }
 
+// retryableFailureReason 与 storage.RetryFailedContainer 的 CAS 白名单同源
+// （storage.RetryableFailureReasons）——两处独立维护曾因脱节导致 ready_timeout
+// 容器永久 failed（live 事故 2026-09-16，#120 修复不完整）。
 func retryableFailureReason(reason string) bool {
-	switch reason {
-	case storage.FailureReasonImagePullBackoff, storage.FailureReasonQuotaExceeded,
-		storage.FailureReasonPVCConflict, storage.FailureReasonProvisionFailed,
-		storage.FailureReasonRuntimeUnavailable, storage.FailureReasonReadyTimeout:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(storage.RetryableFailureReasons, reason)
 }
 
 func retryEligible(updatedAt string, now time.Time) bool {

@@ -42,6 +42,19 @@ const (
 	FailureReasonProvisionFailed    = "provision_failed"
 )
 
+// RetryableFailureReasons 可重试失败原因唯一真源：reconciler 的判定
+// （retryableFailureReason）与 RetryFailedContainer 的 CAS 共用。live 事故
+// 2026-09-16：两处白名单脱节（ready_timeout 只在 reconciler 侧），重试循环
+// 每轮判定可重试、CAS 0 行命中后静默返回，容器永久 failed。
+var RetryableFailureReasons = []string{
+	FailureReasonImagePullBackoff,
+	FailureReasonQuotaExceeded,
+	FailureReasonPVCConflict,
+	FailureReasonProvisionFailed,
+	FailureReasonRuntimeUnavailable,
+	FailureReasonReadyTimeout,
+}
+
 var validFailureReasons = map[string]struct{}{
 	FailureReasonImagePullBackoff:   {},
 	FailureReasonQuotaExceeded:      {},
@@ -779,12 +792,19 @@ func (s *Store) SetContainerCatalogProfile(ctx context.Context, id, profileID st
 	return nil
 }
 
-// RetryFailedContainer 以 CAS 方式将可重试失败恢复为 creating。
+// RetryFailedContainer 以 CAS 方式将可重试失败恢复为 creating（白名单 =
+// RetryableFailureReasons，与 reconciler 判定同源）。
 func (s *Store) RetryFailedContainer(ctx context.Context, id string) (bool, error) {
+	placeholders := make([]string, len(RetryableFailureReasons))
+	args := make([]any, 0, len(RetryableFailureReasons)+1)
+	args = append(args, id)
+	for i, r := range RetryableFailureReasons {
+		placeholders[i] = "?"
+		args = append(args, r)
+	}
 	res, err := s.db.ExecContext(ctx, `UPDATE containers
         SET status = 'creating', failure_reason = NULL, updated_at = datetime('now')
-        WHERE id = ? AND status = 'failed' AND failure_reason IN (?, ?, ?, ?, ?)`,
-		id, FailureReasonImagePullBackoff, FailureReasonQuotaExceeded, FailureReasonPVCConflict, FailureReasonProvisionFailed, FailureReasonRuntimeUnavailable)
+        WHERE id = ? AND status = 'failed' AND failure_reason IN (`+strings.Join(placeholders, ", ")+`)`, args...)
 	if err != nil {
 		return false, fmt.Errorf("retry failed container: %w", err)
 	}

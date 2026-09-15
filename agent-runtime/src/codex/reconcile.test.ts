@@ -31,6 +31,7 @@ test('livenessFromThreadStatus 表驱动', () => {
   const cases: Array<{ status: unknown; want: 'active' | 'terminal' | 'unknown' }> = [
     { status: { type: 'active', activeFlags: [] }, want: 'active' },
     { status: { type: 'systemError' }, want: 'terminal' }, // live 实测：正常完成亦标 systemError
+    { status: { type: 'notLoaded' }, want: 'terminal' }, // live 实测：app-server 重启后 rollout 恢复态——turn 必死
     { status: { type: 'idle' }, want: 'terminal' },
     { status: { type: 'completed' }, want: 'terminal' },
     { status: { type: 'weirdFutureValue' }, want: 'unknown' }, // 未识别值保守不动
@@ -75,6 +76,21 @@ test('对账：终结收敛 / 活跃保留 / 未识别暂缓（混合一轮）',
   assert.match(logs.join('\n'), /th-weird/);
   assert.match(logs.join('\n'), /th-missing/);
   assert.equal(backend.calls, 1); // 一轮一次 thread/list
+});
+
+test('重启场景：被杀 turn 的 thread 为 notLoaded → 收敛（live 2026-09-16）', async () => {
+  // app-server 重启后 thread/list 从 rollout 恢复，status.type="notLoaded"
+  // ——修复前该值未入终态集合，对账暂缓收敛、会话永久搁浅（live 复现）
+  const backend = fakeBackend([{ id: 'th-killed', status: { type: 'notLoaded' } }]);
+  const settled: string[] = [];
+  const n = await reconcileActiveTurns(
+    backend,
+    new Map([['s-killed', fakeSession('th-killed', true)]]),
+    (sessionId) => settled.push(sessionId),
+    () => {},
+  );
+  assert.equal(n, 1);
+  assert.deepEqual(settled, ['s-killed']);
 });
 
 test('对账：无在飞会话则零调用', async () => {
