@@ -1079,3 +1079,124 @@ func TestReconcileBaselineDualKeySelectorNotDrift(t *testing.T) {
 		t.Fatal("子集语义下不应触发 Update")
 	}
 }
+
+// —— #117 真删除（DeleteWithPVCs）——
+
+// TestDeleteWithPVCsRemovesEverything 真删除全量：三工作对象 + 三 PVC + owned
+// Secret（IPC Secret 随 Provision 创建，refs.Secret 已含）；幂等。
+func TestDeleteWithPVCsRemovesEverything(t *testing.T) {
+	c, cs := newFakeOperator(t)
+	ctx := context.Background()
+	refs, err := c.Provision(ctx, testSpec())
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if refs.Secret == "" {
+		t.Fatal("前置：refs.Secret 应由 Provision 填充")
+	}
+
+	if err := c.DeleteWithPVCs(ctx, refs); err != nil {
+		t.Fatalf("DeleteWithPVCs: %v", err)
+	}
+	for what, err := range map[string]error{
+		"deployment": func() error { _, err := cs.AppsV1().Deployments("agents").Get(ctx, "ctr-golden", metav1.GetOptions{}); return err }(),
+		"service":     func() error { _, err := cs.CoreV1().Services("agents").Get(ctx, "ctr-golden", metav1.GetOptions{}); return err }(),
+		"configmap":   func() error { _, err := cs.CoreV1().ConfigMaps("agents").Get(ctx, "ctr-golden-config", metav1.GetOptions{}); return err }(),
+		"pvc-codex":   func() error { _, err := cs.CoreV1().PersistentVolumeClaims("agents").Get(ctx, "ctr-golden-codex", metav1.GetOptions{}); return err }(),
+		"secret":      func() error { _, err := cs.CoreV1().Secrets("agents").Get(ctx, "ctr-golden-ipc", metav1.GetOptions{}); return err }(),
+	} {
+		if err == nil {
+			t.Errorf("%s 应被真删除", what)
+		}
+	}
+	// 幂等：对已删除集合重复成功
+	if err := c.DeleteWithPVCs(ctx, refs); err != nil {
+		t.Fatalf("重复 DeleteWithPVCs 应幂等: %v", err)
+	}
+}
+
+// TestDeleteWithPVCsRejectsForeignObjects PVC 归属不符 → 全中止（含工作对象，
+// 两阶段原子性对 PVC/Secret 同样成立）。
+func TestDeleteWithPVCsRejectsForeignObjects(t *testing.T) {
+	c, cs := newFakeOperator(t)
+	ctx := context.Background()
+	refs, err := c.Provision(ctx, testSpec())
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+
+	// 篡改一块 PVC 归属
+	pvc, err := cs.CoreV1().PersistentVolumeClaims("agents").Get(ctx, "ctr-golden-codex", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get pvc: %v", err)
+	}
+	pvc.Labels[LabelContainerID] = "someone-else"
+	if _, err := cs.CoreV1().PersistentVolumeClaims("agents").Update(ctx, pvc, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("篡改 pvc labels: %v", err)
+	}
+
+	if err := c.DeleteWithPVCs(ctx, refs); err == nil || !errors.Is(err, ErrConflict) {
+		t.Fatalf("期望 ErrConflict，实际 %v", err)
+	}
+	// 原子性：任何对象都不得被删（deployment 代表工作对象集合）
+	if _, err := cs.AppsV1().Deployments("agents").Get(ctx, "ctr-golden", metav1.GetOptions{}); err != nil {
+		t.Errorf("冲突时 deployment 不应被删除: %v", err)
+	}
+	if _, err := cs.CoreV1().PersistentVolumeClaims("agents").Get(ctx, "ctr-golden-workspace", metav1.GetOptions{}); err != nil {
+		t.Errorf("冲突时未篡改的 PVC 也不应被删除: %v", err)
+	}
+}
+
+// TestDeleteWithPVCsSecretOptional ref.Secret 为空（refs 不含 Secret）→ 只删
+// 三对象 + PVC，不因缺 Secret 报错（partial refs 重建路径安全）。
+func TestDeleteWithPVCsSecretOptional(t *testing.T) {
+	c, cs := newFakeOperator(t)
+	ctx := context.Background()
+	refs, err := c.Provision(ctx, testSpec())
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	refs.Secret = ""
+	if err := c.DeleteWithPVCs(ctx, refs); err != nil {
+		t.Fatalf("无 Secret 的 DeleteWithPVCs: %v", err)
+	}
+	if _, err := cs.CoreV1().PersistentVolumeClaims("agents").Get(ctx, "ctr-golden-paseo", metav1.GetOptions{}); err == nil {
+		t.Errorf("PVC 应被删除")
+	}
+}
+
+// TestReconcileReplicasDriftRepairsToZero 副本漂移修复（#117）：released 期望
+// 0，人为扩回的副本被对拍修回。
+func TestReconcileReplicasDriftRepairsToZero(t *testing.T) {
+	c, cs := newFakeOperator(t)
+	ctx := context.Background()
+	if _, err := c.Provision(ctx, testSpec()); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	// 人为扩容（模拟 release 后被扩回 / Scale 0 失败残留）
+	dep, err := cs.AppsV1().Deployments("agents").Get(ctx, "ctr-golden", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get deployment: %v", err)
+	}
+	dep.Spec.Replicas = int32Ptr(3)
+	if _, err := cs.AppsV1().Deployments("agents").Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("scale up: %v", err)
+	}
+
+	spec := testSpec()
+	spec.Replicas = int32Ptr(0) // released ⇒ workerSpec 推导
+	result, err := c.Reconcile(ctx, spec)
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if !result.Changed {
+		t.Fatal("副本漂移应报告 Changed")
+	}
+	dep, err = cs.AppsV1().Deployments("agents").Get(ctx, "ctr-golden", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("re-get deployment: %v", err)
+	}
+	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 0 {
+		t.Fatalf("副本应被修回 0，got %v", dep.Spec.Replicas)
+	}
+}

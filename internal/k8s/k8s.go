@@ -82,6 +82,11 @@ type WorkerSpec struct {
 	Resources  ResourceSpec
 	Config     ConfigProjection
 	SecretRefs []SecretRef
+
+	// Replicas 期望副本数覆盖（#117 释放/唤醒）：nil = 模板默认 1（零值安全，
+	// 既有构造方与 golden 不感知）；released 容器由 workerSpec 显式置 &0，
+	// reconcile Replicas 对拍据此收敛（防 drift 第五起：CAS 先行 + 期望态推导）。
+	Replicas *int32
 }
 
 // ObjectRefs 创建/接管成功后的对象引用（namespace 来自 control-plane 配置）。
@@ -142,5 +147,8 @@ type WorkerOperator interface {
 	Scale(ctx context.Context, ref ObjectRefs, replicas int32) error
 	Restart(ctx context.Context, ref ObjectRefs) error
 	Delete(ctx context.Context, ref ObjectRefs) error
+	// DeleteWithPVCs 真删除（#117 deleting）：Delete 三对象 + PVC×3 + owned
+	// Secret，同款两阶段归属校验。
+	DeleteWithPVCs(ctx context.Context, ref ObjectRefs) error
 	Observe(ctx context.Context, ref ObjectRefs, onEvent func(Observation)) error
 }

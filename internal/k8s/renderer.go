@@ -237,6 +237,11 @@ func renderDeployment(spec WorkerSpec) (appsv1.Deployment, error) {
 		return appsv1.Deployment{}, fmt.Errorf("k8s: 解码 deployment 渲染结果: %w", err)
 	}
 	dep.Labels = platformLabels(spec)
+	// Replicas 期望覆盖（#117）：nil 保持模板的 1；released 置 &0 进对拍收敛。
+	if spec.Replicas != nil {
+		replicas := *spec.Replicas
+		dep.Spec.Replicas = &replicas
+	}
 	// Pod template = 统一标签 + app legacy（codex 专属普通标签，NP 依赖，见 k8s.go）。
 	podLabels := make(map[string]string, len(dep.Labels)+1)
 	for k, v := range dep.Labels {

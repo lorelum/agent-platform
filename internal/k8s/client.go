@@ -300,20 +300,27 @@ func (c *Client) Restart(ctx context.Context, ref ObjectRefs) error {
 // 锚定归属），全部通过才执行删除；归属不一致返回 ErrConflict 且不删任何
 // 对象（防过期/损坏引用误删陌生对象）；对象不存在保持幂等。
 func (c *Client) Delete(ctx context.Context, ref ObjectRefs) error {
-	if err := c.checkRef(ref); err != nil {
-		return err
+	return c.deleteTargets(ctx, ref, c.deleteTargetsBase(ctx, ref))
+}
+
+// DeleteWithPVCs 真删除（#117 deleting 路径）：Delete 的三对象 + 三块 PVC +
+// owned IPC Secret，同款两阶段归属校验（任一不符全部中止）。PVC 删除带
+// pvc-protection finalizer，Pod 终止后异步完成——终态语义（deleting 墓碑）
+// 不依赖其同步完成。
+func (c *Client) DeleteWithPVCs(ctx context.Context, ref ObjectRefs) error {
+	targets := c.deleteTargetsBase(ctx, ref)
+	for _, pvc := range ref.PVCs {
+		targets = append(targets, c.pvcTarget(ctx, ref, pvc))
 	}
-	want := map[string]string{
-		LabelManagedBy:   ManagedByValue,
-		LabelContainerID: ref.Deployment,
-		LabelWorker:      ref.Deployment,
+	if ref.Secret != "" {
+		targets = append(targets, c.secretTarget(ctx, ref))
 	}
-	targets := []struct {
-		what string
-		name string
-		get  func() (metav1.Object, error)
-		del  func() error
-	}{
+	return c.deleteTargets(ctx, ref, targets)
+}
+
+// deleteTargetsBase Delete/DeleteWithPVCs 共用的三对象目标（顺序：先停 Pod）。
+func (c *Client) deleteTargetsBase(ctx context.Context, ref ObjectRefs) []deleteTarget {
+	return []deleteTarget{
 		{"deployment", ref.Deployment,
 			func() (metav1.Object, error) {
 				return c.clientset.AppsV1().Deployments(c.namespace).Get(ctx, ref.Deployment, metav1.GetOptions{})
@@ -335,6 +342,45 @@ func (c *Client) Delete(ctx context.Context, ref ObjectRefs) error {
 			func() error {
 				return c.clientset.CoreV1().ConfigMaps(c.namespace).Delete(ctx, ref.ConfigMap, metav1.DeleteOptions{})
 			}},
+	}
+}
+
+func (c *Client) pvcTarget(ctx context.Context, ref ObjectRefs, name string) deleteTarget {
+	return deleteTarget{"pvc", name,
+		func() (metav1.Object, error) {
+			return c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, name, metav1.GetOptions{})
+		},
+		func() error {
+			return c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Delete(ctx, name, metav1.DeleteOptions{})
+		}}
+}
+
+func (c *Client) secretTarget(ctx context.Context, ref ObjectRefs) deleteTarget {
+	return deleteTarget{"secret", ref.Secret,
+		func() (metav1.Object, error) {
+			return c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, ref.Secret, metav1.GetOptions{})
+		},
+		func() error {
+			return c.clientset.CoreV1().Secrets(c.namespace).Delete(ctx, ref.Secret, metav1.DeleteOptions{})
+		}}
+}
+
+type deleteTarget struct {
+	what string
+	name string
+	get  func() (metav1.Object, error)
+	del  func() error
+}
+
+// deleteTargets 两阶段执行：读取 + 归属校验全过才删（#82 F2 语义）。
+func (c *Client) deleteTargets(ctx context.Context, ref ObjectRefs, targets []deleteTarget) error {
+	if err := c.checkRef(ref); err != nil {
+		return err
+	}
+	want := map[string]string{
+		LabelManagedBy:   ManagedByValue,
+		LabelContainerID: ref.Deployment,
+		LabelWorker:      ref.Deployment,
 	}
 	// 阶段一：读取 + 归属校验；不存在 = 已删除（幂等跳过）。
 	var toDelete []int
