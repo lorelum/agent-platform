@@ -517,10 +517,72 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 			{EnvVar: "CODEX_WS_TOKEN", SecretName: secretName, Key: "codex-ws-token"},
 			{EnvVar: "PASEO_PASSWORD", SecretName: secretName, Key: "paseo-password"},
 		},
+		// replicas 期望由状态推导（#117，不加列）：released ⇒ 0（停算力保对象），
+		// 其余 ⇒ 1——provision/reconcile/激活链三路共用本入口即收敛。reconcile
+		// 的 Replicas 对拍据此防 drift：CAS 先行改状态，本推导随后生效。
+		Replicas: replicasForStatus(container.Status),
 	}, nil
 }
 
-// Release 是创建链路的最小人工清理闭环。
+// replicasForStatus 期望副本数推导：released=0，其余（creating/running/failed/
+// deleting 兜底）=1——deleting 由 Purge 链删对象，副本期望无关紧要但保持 1
+// 防误置 0 引发无关对拍。
+func replicasForStatus(status string) *int32 {
+	if status == "released" {
+		zero := int32(0)
+		return &zero
+	}
+	one := int32(1)
+	return &one
+}
+
+// transitionWhitelist 容器状态机白名单（#117）：非法迁移拒绝（迟到事件、
+// 竞态写路径防串态）。CAS 类迁移（ConditionalRecover/Release/Wake 的
+// SQL WHERE 即守卫）不经过本表；本表约束无条件写（SetContainerStatus 系）。
+var transitionWhitelist = map[string]map[string]bool{
+	"creating": {"running": true, "failed": true},
+	"running":  {"released": true, "failed": true},
+	"failed":   {"creating": true, "released": true},
+	"released": {"running": true, "deleting": true},
+}
+
+// transitionAllowed 白名单判定；未知状态（未来词汇）一律拒绝（fail-closed）。
+func transitionAllowed(from, to string) bool {
+	allowed, ok := transitionWhitelist[from]
+	return ok && allowed[to]
+}
+
+// ActivitySnapshot 保守活动快照（#117，两字段——机制不存在的维度不进数据
+// 模型，M4 接 SSE/Action 时字段才出现）：Turns nil = unknown（agent/status
+// activeTurnCount 为 null 或通道不可查询）；ChannelState 为 IPC 通道五态
+// （unregistered/connecting/healthy/reconnecting/unavailable）。
+type ActivitySnapshot struct {
+	Turns        *int   `json:"turns"`
+	ChannelState string `json:"channelState"`
+}
+
+// ActivitySource 活动快照提供方（#88 TokenSource 同款 consumer 接口模式：
+// lifecycle 不 import internal/runtime；main 以适配器装配真实实现，测试注入 fake）。
+type ActivitySource interface {
+	ActivitySnapshot(ctx context.Context, containerID string) (ActivitySnapshot, error)
+}
+
+// Idle 判断快照是否全闲（保守）：任一字段 unknown / 非健康即不闲——
+// unknown ≠ 已知无活动，不得默认为空（issue #117 拍板）。
+func (s ActivitySnapshot) Idle() (idle bool, blockedField string) {
+	if s.Turns == nil {
+		return false, "turns"
+	}
+	if s.ChannelState != "healthy" {
+		return false, "channelState"
+	}
+	return *s.Turns == 0, ""
+}
+
+// Release 释放（#117 重定义：停算力保对象）：Unregister → ConditionalRelease
+// CAS（先）→ Scale 0（后）。顺序硬约束——CAS 前的 60s reconcile 窗口会按旧
+// 状态期望（replicas=1）把 0 副本修回（仓库第五起 drift 预防位）。CAS 成功
+// 后链中断由 reconcile 按 released⇒0 自愈。幂等：已 released 直接成功。
 func (c *Creator) Release(ctx context.Context, id string) error {
 	unlock := c.ops.lock(id)
 	defer unlock()
@@ -534,27 +596,128 @@ func (c *Creator) Release(ctx context.Context, id string) error {
 	if c.operator == nil {
 		return ErrOperatorUnavailable
 	}
-	refs := refsFromStoredOrID(container, c.namespace())
 	unregCtx, cancel := context.WithTimeout(context.Background(), registerTimeout)
 	err = c.runtime.Unregister(unregCtx, id)
 	cancel()
 	if err != nil {
 		return err
 	}
+	// CAS（先）：creating 等不可释状态在此被拒，DB 期望态先切换
+	releaseCtx, releaseCancel := context.WithTimeout(context.Background(), writeTimeout)
+	ok, err := c.store.ConditionalRelease(releaseCtx, id)
+	releaseCancel()
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: 容器状态 %q 不可释放（仅 running/failed）", storage.ErrConflict, container.Status)
+	}
+	c.audit("container.transition", "container:"+id, map[string]any{"from": container.Status, "to": "released"})
+	refs := refsFromStoredOrID(container, c.namespace())
+	scaleCtx, scaleCancel := context.WithTimeout(context.Background(), activateOpTimeout)
+	err = c.operator.Scale(scaleCtx, refs, 0)
+	scaleCancel()
+	if err != nil {
+		// 期望态已 released，失败不回滚——reconcile 下一轮按 released⇒0 收敛
+		c.logger.Error("release scale 0 失败（reconcile 将收敛）", "container", id, "err", err)
+	}
+	c.clearFailureAudit(id)
+	c.audit("container.release", "container:"+id, map[string]any{"status": "released", "replicas": 0})
+	return nil
+}
+
+// Wake 唤醒（#117）：released → running 并恢复算力。CAS（先）→ 复用 provision
+// 重路径（Provision 幂等 create-or-update——此时 workerSpec 已推导 replicas=1
+// 即 Scale 1；内含 WaitReady → Register → running，失败走 fail(runtime_unavailable)
+// → #88 轻路径 60s 重试自愈）。任何一步失败不回滚 running：reconcile 按
+// running⇒1 兜底拉起 pod。同步语义：上限为 provisionTimeout。
+func (c *Creator) Wake(ctx context.Context, id string) error {
+	unlock := c.ops.lock(id)
+	defer unlock()
+	container, err := c.store.GetContainer(ctx, id)
+	if err != nil {
+		return err
+	}
+	switch container.Status {
+	case "running":
+		return nil // 幂等：已唤醒（并发会话触发）
+	case "released":
+	default:
+		return fmt.Errorf("%w: 容器状态 %q，仅 released 可唤醒", storage.ErrConflict, container.Status)
+	}
+	if c.operator == nil {
+		return ErrOperatorUnavailable
+	}
+	wakeCtx, wakeCancel := context.WithTimeout(context.Background(), writeTimeout)
+	ok, err := c.store.ConditionalWake(wakeCtx, id)
+	wakeCancel()
+	if err != nil {
+		return err
+	}
+	if !ok {
+		// 并发唤醒抢先：对已 running 视为成功，其余（deleting 抢先）冲突
+		latestCtx, latestCancel := context.WithTimeout(context.Background(), writeTimeout)
+		latest, latestErr := c.store.GetContainer(latestCtx, id)
+		latestCancel()
+		if latestErr == nil && latest.Status == "running" {
+			return nil
+		}
+		return fmt.Errorf("%w: 唤醒竞态失败（状态已变化）", storage.ErrConflict)
+	}
+	c.audit("container.transition", "container:"+id, map[string]any{"from": "released", "to": "running", "via": "wake"})
+	latest := container
+	latest.Status = "running"
+	c.provisionLockedWithContext(ctx, latest)
+	// provision 链内已置 running / failed(runtime_unavailable 走轻路径自愈)；
+	// 上抛当前状态供调用方判断
+	statusCtx, statusCancel := context.WithTimeout(context.Background(), writeTimeout)
+	after, err := c.store.GetContainer(statusCtx, id)
+	statusCancel()
+	if err != nil {
+		return err
+	}
+	if after.Status == "running" {
+		return nil
+	}
+	return fmt.Errorf("wake: 容器状态 %q（原因 %q，将由重试循环收敛）", after.Status, after.FailureReason)
+}
+
+// Purge 真删除（#117 deleting 路径）：released → deleting → 删全部对象含
+// PVC×3 与 owned Secret（两阶段归属校验）。终态 deleting 为墓碑行（保留 DB
+// 行：sessions.container_id NOT NULL FK 约束，历史会话/审计完整）。
+func (c *Creator) Purge(ctx context.Context, id string) error {
+	unlock := c.ops.lock(id)
+	defer unlock()
+	container, err := c.store.GetContainer(ctx, id)
+	if err != nil {
+		return err
+	}
+	if container.Status == "deleting" {
+		return nil // 幂等：重入完成清理
+	}
+	if container.Status != "released" {
+		return fmt.Errorf("%w: 容器状态 %q，需先 release（真删除仅接受 released）", storage.ErrConflict, container.Status)
+	}
+	if c.operator == nil {
+		return ErrOperatorUnavailable
+	}
+	unregCtx, cancel := context.WithTimeout(context.Background(), registerTimeout)
+	_ = c.runtime.Unregister(unregCtx, id) // 幂等：released 路径已注销，此处兜底
+	cancel()
 	deleteCtx, deleteCancel := context.WithTimeout(context.Background(), provisionTimeout)
-	err = c.operator.Delete(deleteCtx, refs)
+	err = c.operator.DeleteWithPVCs(deleteCtx, refsFromStoredOrID(container, c.namespace()))
 	deleteCancel()
 	if err != nil {
 		return err
 	}
 	statusCtx, statusCancel := context.WithTimeout(context.Background(), writeTimeout)
-	err = c.store.SetContainerStatus(statusCtx, id, "released")
+	err = c.store.SetContainerStatus(statusCtx, id, "deleting")
 	statusCancel()
 	if err != nil {
 		return err
 	}
-	c.clearFailureAudit(id)
-	c.audit("container.release", "container:"+id, map[string]any{"status": "released"})
+	c.audit("container.transition", "container:"+id, map[string]any{"from": "released", "to": "deleting"})
+	c.audit("container.purge.completed", "container:"+id, nil)
 	return nil
 }
 
