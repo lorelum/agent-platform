@@ -464,19 +464,32 @@ paths:
           $ref: '#/components/responses/Internal'
     delete:
       tags: [containers]
-      operationId: releaseContainer
-      summary: 释放容器（非物理删除）
+      operationId: purgeContainer
+      summary: 真删除容器（含 PVC 与 Secret）
       description: >
-        删除 Deployment、Service、ConfigMap，保留 PVC、containers 行和历史 sessions，
-        并将容器状态置为 released；不是物理删除。Kubernetes operator 未配置时，
-        尚未 released 的容器返回 503，已 released 的重复请求幂等成功。
+        物理删除 Deployment、Service、ConfigMap、PVC×3 与容器所属 Secret（不可逆）；
+        前置条件为 released（先释放停算力，再确认删除）。容器行保留为 deleting
+        终态墓碑（历史 sessions 与审计的 FK 依赖）。二次确认：query 参数
+        confirm 必须等于 containerId，缺失返回 400 CONFIRM_REQUIRED 并指引
+        /release。#117 起为 breaking 变更——旧 DELETE 的「删对象保 PVC」语义
+        已拆分为 release（Scale 0）与本端点。
+      parameters:
+        - name: confirm
+          in: query
+          required: true
+          description: 必须等于 containerId 的二次确认值
+          schema:
+            type: string
+            minLength: 1
       responses:
         '202':
-          description: 释放操作已接受
+          description: 删除操作已接受（终态 deleting）
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ContainerOperationResponse'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -484,7 +497,7 @@ paths:
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/InvalidState'
         '500':
           $ref: '#/components/responses/Internal'
         '503':
@@ -505,6 +518,37 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+  /v1/containers/{containerId}/release:
+    parameters:
+      - $ref: '#/components/parameters/ContainerId'
+    post:
+      tags: [containers]
+      operationId: releaseContainer
+      summary: 释放容器（Scale 0 停算力保对象）
+      description: >
+        副本缩到 0（停算力），保留全部对象与 PVC、containers 行和历史 sessions，
+        状态置 released；幂等（已 released 仍 202）。reconcile 按 released⇒0
+        对拍防漂移。session start 打到 released 容器会同步唤醒（Scale 1 重供给）
+        后开新会话。Kubernetes operator 未配置时，尚未 released 的容器返回 503。
+      responses:
+        '202':
+          description: 释放操作已接受
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContainerOperationResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Internal'
   /v1/containers/{containerId}/config:
     parameters:
       - $ref: '#/components/parameters/ContainerId'
@@ -699,7 +743,9 @@ paths:
       summary: 创建会话
       description: >
         在供给链未接入前，未登记 container id 会临时隐式登记为 codex 容器；
-        已登记容器的 name/framework 不一致时返回冲突。
+        已登记容器的 name/framework 不一致时返回冲突。容器为 released 时先
+        同步唤醒（Scale 1 重供给，上限约 120s）再创建新会话——历史会话接续
+        属 thread/resume 非目标；failed/deleting 返回 409 INVALID_STATE。
       requestBody:
         required: true
         content:
@@ -988,6 +1034,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    InvalidState:
+      description: 容器状态拒绝该操作（如 failed/deleting 不接受 session start、非 released 不接受真删除）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     SessionBusy:
       description: 会话单写者冲突（当前仅作为预留契约码）
       content:
@@ -1179,6 +1231,23 @@ components:
             runtime:
               $ref: '#/components/schemas/RuntimeSnapshot'
               description: IPC 通道快照（tcp 部署态恒有；stdio 本地形态省略）
+            activitySnapshot:
+              $ref: '#/components/schemas/ActivitySnapshot'
+              description: 活动快照（#117，idle 判定依据；未装配提供方时省略）
+    ActivitySnapshot:
+      type: object
+      description: 容器活动快照（#117 两字段模型——机制不存在的维度不进数据模型；
+        阻塞即「无法证明全闲」）。SSE/Action 等维度首版不采集。
+      required: [channelState]
+      properties:
+        turns:
+          type: integer
+          nullable: true
+          description: 活跃会话 turn 数；null = unknown（机制不可用）
+        channelState:
+          type: string
+          enum: [healthy, connecting, reconnecting, unavailable, unregistered]
+          description: IPC 通道状态（复用 RuntimeSnapshot.state 维度）
     RuntimeSnapshot:
       type: object
       description: 容器的 IPC 通道快照（#88）。以下字段仅描述控制面 ↔ worker 的
