@@ -149,58 +149,24 @@ func TestLoadTransportRules(t *testing.T) {
 	}
 }
 
-// —— #91：X509 认证形态与拨号模板 ——
+// —— Kubernetes 认证（Bearer token）与拨号模板 ——
 
-// setX509Env X509 认证三件套（无 Bearer token）。
-func setX509Env(t *testing.T) {
+// setK8sEnv Bearer token 认证三件套（#109 X509 临时桥接移除后唯一形态）。
+func setK8sEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("CONTROL_PLANE_K8S_API_URL", "https://127.0.0.1:6443")
-	t.Setenv("CONTROL_PLANE_K8S_TOKEN", "")
+	t.Setenv("CONTROL_PLANE_K8S_TOKEN", "test-sa-token")
 	dir := t.TempDir()
-	ca, cert, key := dir+"/ca.pem", dir+"/client.crt", dir+"/client.key"
-	for path, content := range map[string]string{ca: "ca", cert: "cert", key: "key"} {
-		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
-			t.Fatal(err)
-		}
+	ca := dir + "/ca.pem"
+	if err := os.WriteFile(ca, []byte("ca"), 0600); err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", ca)
-	t.Setenv("CONTROL_PLANE_K8S_CLIENT_CERT_FILE", cert)
-	t.Setenv("CONTROL_PLANE_K8S_CLIENT_KEY_FILE", key)
 	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_DIGEST", "sha256:"+strings.Repeat("a", 64))
 }
 
-func TestLoadX509Auth(t *testing.T) {
-	setX509Env(t)
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("X509 认证应可加载: %v", err)
-	}
-	if !cfg.K8sConfigured || cfg.K8sToken != "" || cfg.K8sClientCertFile == "" {
-		t.Fatalf("K8sConfigured=%v token=%q cert=%q", cfg.K8sConfigured, cfg.K8sToken, cfg.K8sClientCertFile)
-	}
-}
-
-func TestLoadX509HalfConfigFails(t *testing.T) {
-	setX509Env(t)
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
-	t.Setenv("CONTROL_PLANE_K8S_CLIENT_KEY_FILE", "") // 有 cert 无 key
-	if _, err := Load(); err == nil {
-		t.Fatal("cert/key 半配置应 fail-closed")
-	}
-}
-
-func TestLoadX509WithBearerFails(t *testing.T) {
-	setX509Env(t)
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
-	t.Setenv("CONTROL_PLANE_K8S_TOKEN", "also-a-token") // 与 X509 并列
-	if _, err := Load(); err == nil {
-		t.Fatal("Bearer 与 X509 并列应 fail-closed")
-	}
-}
-
 func TestLoadK8sIncompleteFails(t *testing.T) {
-	setX509Env(t)
+	setK8sEnv(t)
 	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
 	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", "") // URL+认证在、CA 缺
 	if _, err := Load(); err == nil {
@@ -209,7 +175,7 @@ func TestLoadK8sIncompleteFails(t *testing.T) {
 }
 
 func TestLoadRuntimeDialTemplate(t *testing.T) {
-	setX509Env(t)
+	setK8sEnv(t)
 	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
 	t.Setenv("CONTROL_PLANE_RUNTIME_DIAL_TEMPLATE", "{{service}}.{{namespace}}.svc.cluster.local:{{port}}")
 	if cfg, err := Load(); err != nil || cfg.RuntimeDialTemplate == "" {

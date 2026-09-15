@@ -78,9 +78,7 @@ func main() {
 	var k8sClient *k8s.Client
 	if cfg.K8sConfigured {
 		client, err := k8s.NewClient(cfg.K8sAPIURL, k8s.ClientAuth{
-			BearerToken:    cfg.K8sToken,
-			ClientCertFile: cfg.K8sClientCertFile,
-			ClientKeyFile:  cfg.K8sClientKeyFile,
+			BearerToken: cfg.K8sToken,
 		}, cfg.K8sCAFile, cfg.K8sNamespace)
 		if err != nil {
 			logger.Error("Kubernetes client 初始化失败", "err", err)
@@ -222,7 +220,7 @@ func (s managerActivitySource) ActivitySnapshot(ctx context.Context, containerID
 
 // runAdopt 存量 worker 纳管登记 CLI 路径（#91）：复用 server 同源的 config /
 // storage / k8s 装配，调 lifecycle.AdoptExisting 后退出。要求 Kubernetes 已
-// 配置（X509 或 Bearer）；纯登记不占端口、不启动 reconciler。
+// 配置（Bearer token）；纯登记不占端口、不启动 reconciler。
 func runAdopt(ctx context.Context, cfg *config.Config, containerID string) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if !cfg.K8sConfigured {
@@ -236,9 +234,7 @@ func runAdopt(ctx context.Context, cfg *config.Config, containerID string) {
 	}
 	defer store.Close()
 	client, err := k8s.NewClient(cfg.K8sAPIURL, k8s.ClientAuth{
-		BearerToken:    cfg.K8sToken,
-		ClientCertFile: cfg.K8sClientCertFile,
-		ClientKeyFile:  cfg.K8sClientKeyFile,
+		BearerToken: cfg.K8sToken,
 	}, cfg.K8sCAFile, cfg.K8sNamespace)
 	if err != nil {
 		logger.Error("Kubernetes client 初始化失败", "err", err)

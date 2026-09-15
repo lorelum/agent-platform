@@ -94,7 +94,7 @@ func newServer(cfg *config.Config, store *storage.Store, sessMgr *session.Manage
 	}
 	var logReader k8s.LogReader
 	if cfg != nil && cfg.K8sConfigured {
-		reader, err := k8s.NewRESTLogReader(cfg.K8sAPIURL, cfg.K8sToken, cfg.K8sCAFile, cfg.K8sClientCertFile, cfg.K8sClientKeyFile, cfg.K8sNamespace, nil)
+		reader, err := k8s.NewRESTLogReader(cfg.K8sAPIURL, cfg.K8sToken, cfg.K8sCAFile, cfg.K8sNamespace, nil)
 		if err != nil {
 			logger.Error("Kubernetes logs reader 配置非法", "err", err)
 		} else {
