@@ -164,6 +164,13 @@ func (e *IdleEvaluator) evaluateContainer(ctx context.Context, snapshot storage.
 		return
 	}
 	if idle, field := snap.Idle(); !idle {
+		if field == "" {
+			// 活跃（Turns 已知 ≥1 且通道 healthy）——正常状态而非可观测性
+			// 缺口：重置计时但不记 blocked 审计（#126 审计语义收窄——此前
+			// 以 field:"" 入审计，读者无法区分「活跃」与「无名阻塞」）。
+			e.recordActive(id)
+			return
+		}
 		e.recordBlocked(ctx, id, field)
 		return
 	}
@@ -182,6 +189,17 @@ func (e *IdleEvaluator) recordBlocked(ctx context.Context, id, field string) {
 		"field": field,
 		"tick":  ticks,
 	})
+}
+
+// recordActive 活跃路径（#126）：与 blocked 同样重置空闲计时（活跃打断连续
+// 全闲），但**不产生 blocked 审计**——审计语义收窄为可观测性缺口（turns
+// unknown / 通道异常 / 快照源失败），活跃是正常工作状态不是「为何迟迟不
+// 回收」的异常原因。连续阻塞计数一并清零（转活跃即离开阻塞段）。
+func (e *IdleEvaluator) recordActive(id string) {
+	e.stateMu.Lock()
+	delete(e.firstIdleAt, id)
+	delete(e.blockedTicks, id)
+	e.stateMu.Unlock()
 }
 
 // recordIdle 全闲路径：首见记窗口起点，窗口期满触发 Release（不持 ops 锁——

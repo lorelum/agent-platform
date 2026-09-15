@@ -12,6 +12,7 @@
 import { readFileSync } from 'node:fs';
 import { AppServerClient } from './codex/appserver.js';
 import { AppServerWsClient } from './codex/appserver-ws.js';
+import { reconcileActiveTurns } from './codex/reconcile.js';
 import { CodexSession, type SessionStartParams } from './codex/session.js';
 import { registerStatusHandlers } from './handlers/status.js';
 import { registerThreadsHandlers } from './handlers/threads.js';
@@ -66,6 +67,29 @@ registerStatusHandlers(server, { appServer, sessions });
 // 会话列表（#114）：session/list 透传 app-server thread/list（rollout 全量，
 // 覆盖手机通道会话），最小投影 + 分页游标
 registerThreadsHandlers(server, { appServer });
+
+// 断连对账（#126）：app-server ws 断开期间通知不重放、崩溃则 turn 随进程
+// 死亡——重连后对在飞会话经 thread/list 对账，终结者收敛为 session.error
+// （CP 侧 CloseSession(failed)），防会话行与 idle 评估双搁浅（#122 发现 1）。
+// 日志走 stderr（IPC 纪律：stdout 是帧通道）。
+appServer.onReconnected(() => {
+  void reconcileActiveTurns(
+    appServer,
+    sessions,
+    (sessionId, reason) => {
+      sessions.delete(sessionId);
+      server.emit('session.error', { sessionId, error: { message: reason } });
+    },
+    (msg) => process.stderr.write(`[reconcile] ${msg}\n`),
+  ).then(
+    (n) => {
+      if (n > 0) process.stderr.write(`[reconcile] 断连对账收敛 ${n} 个会话\n`);
+    },
+    (err) => {
+      process.stderr.write(`[reconcile] 对账异常：${err instanceof Error ? err.message : String(err)}\n`);
+    },
+  );
+});
 
 // session/start：起 codex 会话（thread），事件经 IPC 流回 Go
 server.on('session/start', async (params) => {
