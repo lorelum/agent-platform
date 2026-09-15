@@ -34,6 +34,7 @@ AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi
 - fail-closed：配置非法/依赖缺失启动即报错，不降级静默
 - 新代码带测试（`*_test.go` 同目录）；修 bug 先写复现测试（先失败后通过）
 - SQL 全参数化（无拼接注入）；外部调用带超时与重试上限
+- 行为测试用真 fake：断言 k8s client / IPC 真实行为时用官方 fake 实现（client-go fake clientset 等），不手写恒成功 stub——#119 教训：自造 Provision stub 掩盖 create-only 落空（唤醒 Scale 1 不生效），live 才暴露
 - 密钥不入库（见红线）：token/key 走 env/Secret，日志不打
 
 ## 代码规则（agent-runtime TS）
