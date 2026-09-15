@@ -2,13 +2,14 @@
 # ============================================================
 # apply.sh —— 部署基线到 namespace agents
 # 用法:
-#   ./apply.sh all      ns + secrets 校验 + 网关 + 中继 + 全部 worker
+#   ./apply.sh all      ns + secrets 校验 + 网关 + 中继
 #   ./apply.sh infra    ns + secrets 校验 + 网关 + cloudflared
-#   ./apply.sh workers  全部已生成的 codex-worker-*.yaml（含 per-worker CM）
 #   ./apply.sh status   概览
 # 前置: kubectl 上下文正确；密钥由 bootstrap-secrets.sh 在集群侧创建
 #       （密钥出库 #22：apply 不再触碰 Secret，只做存在性校验）
 # 网关 = Go 版 v2（ADR 0003 / #66；自切换 PR 起接管稳定名，nginx 已退役）
+# worker 供给面已退役（#110：控制面接管；存量 worker 经 adopt 纳管，
+# apply 不再部署 worker——本脚本只管基础设施）
 # ============================================================
 set -euo pipefail
 
@@ -116,28 +117,6 @@ apply_relay() {
   "${KUBECTL}" -n "${NS}" rollout status deployment/cloudflared --timeout=600s
 }
 
-worker_manifests() {
-  # codex-worker-*.yaml（template 是点号命名，不会被此 glob 命中）
-  ls "${MANIFESTS}"/codex-worker-*.yaml 2>/dev/null || true
-}
-
-apply_workers() {
-  local files
-  files="$(worker_manifests)"
-  [ -n "${files}" ] || { echo "没有已生成的 worker manifest（先跑 gen-workers.sh）"; exit 1; }
-  # kubectl apply 不接受 -f a.yaml b.yaml 形式的多文件（第二个起成裸位置参数被拒）；
-  # 逐文件 apply（B5 首次两实例时实测暴露）
-  # shellcheck disable=SC2086
-  for f in ${files}; do
-    "${KUBECTL}" -n "${NS}" apply -f "${f}"
-  done
-  # 冷拉一次 worker 镜像实测 ~5min（:main 可变 tag + Always → 每 digest 全量），
-  # 窗口须覆盖；PR #7 收敛时 300s 曾假阴性超时（实际滚动成功）
-  for d in $("${KUBECTL}" -n "${NS}" get deploy -l app=codex-worker -o name); do
-    "${KUBECTL}" -n "${NS}" rollout status "${d}" --timeout=900s
-  done
-}
-
 show_status() {
   echo ">> pods:";      "${KUBECTL}" -n "${NS}" get pods -o wide
   echo ">> services:";  "${KUBECTL}" -n "${NS}" get svc
@@ -149,22 +128,15 @@ case "${TARGET}" in
     echo ">> 部署基础设施（ns/secrets 校验/网关/中继）..."
     apply_namespace; check_secrets; apply_gateway; apply_relay
     ;;
-  workers)
-    echo ">> 部署全部 worker..."
-    # per-worker ConfigMap 已随 gen-workers.sh 渲染进 worker manifest（#94 F2，
-    # 单一事实源 = config/ 目录）——apply worker 文件即含 CM，无需独立配置步骤；
-    # 改 config/ 后先 regen 再 apply（gen-workers.sh 自带解析/结构/内容自检）
-    apply_workers
-    ;;
   all)
-    echo ">> 部署基线全套..."
-    apply_namespace; check_secrets; apply_gateway; apply_relay; apply_workers
+    echo ">> 部署基线基础设施全套..."
+    apply_namespace; check_secrets; apply_gateway; apply_relay
     ;;
   status)
     show_status
     ;;
   *)
-    echo "用法: $0 {all|infra|workers|status}"
+    echo "用法: $0 {all|infra|status}"
     exit 1
     ;;
 esac
