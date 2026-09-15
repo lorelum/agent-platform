@@ -221,9 +221,11 @@ func TestIdleExemptAndNonRunningSkipped(t *testing.T) {
 }
 
 // TestIdleBlockedResetsWindow 阻塞后转全闲：窗口从零重计（不累计旧观测）。
+// 阶段一的活跃期（turns=1）同时断言零 blocked 审计（#126：活跃不属可观测
+// 性缺口，不审计——修复前以 field:"" 入审计）。
 func TestIdleBlockedResetsWindow(t *testing.T) {
 	source := &fakeActivitySource{}
-	e, store, _, _ := newIdleEvaluator(t, source)
+	e, store, _, audit := newIdleEvaluator(t, source)
 	idleCreate(t, store, "ctr-reset", "running", &storage.IdlePolicy{IdleForMinutes: 10})
 
 	// 阶段一：活跃（turns=1）25 分钟
@@ -232,6 +234,9 @@ func TestIdleBlockedResetsWindow(t *testing.T) {
 		if err := e.EvaluateOnce(context.Background()); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if n := audit("container.idle.blocked", "container:ctr-reset"); n != 0 {
+		t.Fatalf("活跃（turns=1）不应产生 blocked 审计，n=%d", n)
 	}
 	// 阶段二：转全闲 9 分钟（< 10 窗口）——若窗口未重置会误触发
 	source.snapshot = ActivitySnapshot{Turns: intPtr(0), ChannelState: "healthy"}

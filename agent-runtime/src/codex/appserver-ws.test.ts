@@ -109,7 +109,7 @@ test('断线：在途请求显式失败、connected=false', async () => {
   assert.equal(client.connected, false);
 });
 
-test('断线后自动重连：后续 call 成功（正向闭环）', async () => {
+test('断连后自动重连：后续 call 成功（正向闭环）', async () => {
   const t = test;
   const { client, wss } = await startClient(t, 'ws-secret');
   await client.call('warmup', {});
@@ -126,6 +126,40 @@ test('断线后自动重连：后续 call 成功（正向闭环）', async () =>
   }
   assert.equal(client.connected, true);
   assert.deepEqual(await client.call('again', {}), {});
+});
+
+test('重连触发 onReconnected（首连不触发，#126 对账钩子）', async () => {
+  const t = test;
+  const { client, wss } = await startClient(t, 'ws-secret');
+  let fired = 0;
+  client.onReconnected(() => fired++);
+  await client.call('warmup', {}); // 建立首连
+  assert.equal(fired, 0); // 首连不触发（无断连窗口，无对账必要）
+  for (const c of wss.clients) c.terminate(); // 模拟断连（app-server 崩溃/瞬断）
+  let deadline = Date.now() + 2_000;
+  while (Date.now() < deadline && client.connected) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(client.connected, false);
+  assert.equal(fired, 0); // 断开本身不触发——重连成功才算
+  deadline = Date.now() + 5_000;
+  while (Date.now() < deadline && !client.connected) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(client.connected, true);
+  assert.equal(fired, 1); // 恰好一次
+  // 再断再连：再次触发（每轮断连窗口都要对账）
+  for (const c of wss.clients) c.terminate();
+  deadline = Date.now() + 2_000;
+  while (Date.now() < deadline && client.connected) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(client.connected, false);
+  deadline = Date.now() + 5_000;
+  while (Date.now() < deadline && !client.connected) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(fired, 2);
 });
 
 test('逐连接握手：域方法必在 initialize 之后（方法顺序断言）', async () => {

@@ -32,6 +32,10 @@ export class AppServerWsClient implements AppServerBackend {
   private stopped = false;
   private reconnectDelay = RECONNECT_BASE_MS;
   private opening: Promise<WebSocket> | null = null;
+  /** 断连对账钩子（#126）：断开后再次成功建连时触发。 */
+  private reconnectedHandlers = new Set<() => void>();
+  /** 是否已成功建连过——区分首连（不触发对账）与重连。 */
+  private hadConnection = false;
 
   constructor(url = DEFAULT_WS_URL, tokenFile = DEFAULT_TOKEN_FILE) {
     this.url = url;
@@ -64,6 +68,12 @@ export class AppServerWsClient implements AppServerBackend {
           }
           this.ws = ws;
           this.reconnectDelay = RECONNECT_BASE_MS;
+          if (this.hadConnection) {
+            // 断后重连：通知对账钩子（#126）——断连窗口内的通知不重放，
+            // 在飞 turn 的终态须由上层经 thread/list 对账收敛
+            for (const h of this.reconnectedHandlers) h();
+          }
+          this.hadConnection = true;
           return ws;
         } catch {
           const delay = this.reconnectDelay;
@@ -221,6 +231,10 @@ export class AppServerWsClient implements AppServerBackend {
       this.handlers.set(method, set);
     }
     set.add(handler);
+  }
+
+  onReconnected(handler: () => void): void {
+    this.reconnectedHandlers.add(handler);
   }
 
   stop(): void {

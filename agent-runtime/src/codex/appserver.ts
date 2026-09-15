@@ -61,6 +61,8 @@ export type AppServerBackend = {
   onNotification(method: string, handler: (params: unknown) => void): void;
   /** 子进程存活 / ws 连接开。 */
   readonly connected: boolean;
+  /** 断连后重连成功的回调注册（#126 对账钩子）；stdio 形态无重连，注册不触发。 */
+  onReconnected(handler: () => void): void;
   stop(): void;
 };
 
@@ -181,5 +183,10 @@ export class AppServerClient implements AppServerBackend {
 
   stop(): void {
     this.proc.kill();
+  }
+
+  onReconnected(_handler: () => void): void {
+    // stdio 形态无重连概念：子进程退出即失联（connected=false），由上层
+    // （编排面 session 状态机）收敛——此处 no-op 仅为对齐 AppServerBackend（#126）。
   }
 }
