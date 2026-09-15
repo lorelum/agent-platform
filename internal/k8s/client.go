@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -139,18 +140,38 @@ func (c *Client) Provision(ctx context.Context, spec WorkerSpec) (ObjectRefs, er
 	if _, err := c.GetOrCreateIPCToken(ctx, spec.ContainerID); err != nil {
 		return refs, fmt.Errorf("provision ipc secret: %w", err)
 	}
-	if err := c.ensureObject(ctx, "deployment", bundle.Deployment.Name, bundle.Deployment.Labels,
-		func(ctx context.Context) (metav1.Object, error) {
-			return c.clientset.AppsV1().Deployments(c.namespace).Get(ctx, bundle.Deployment.Name, metav1.GetOptions{})
-		},
-		func(ctx context.Context) error {
-			_, err := c.clientset.AppsV1().Deployments(c.namespace).Create(ctx, &bundle.Deployment, metav1.CreateOptions{})
-			return err
-		},
-	); err != nil {
+	if err := c.ensureDeployment(ctx, &bundle.Deployment); err != nil {
 		return refs, fmt.Errorf("provision deployment: %w", err)
 	}
 	return refs, nil
+}
+
+// ensureDeployment deployment 专属 ensure（#117 wake 修复）：其余对象「存在即
+// 成功」，deployment 存在时还要对齐 replicas——Wake 的重供给（CAS running →
+// workerSpec replicas=1 → Provision）靠这一步把 0 副本扩回 1；只动 replicas，
+// 其余字段漂移仍归 Reconcile 白名单对拍（职责不重叠）。
+func (c *Client) ensureDeployment(ctx context.Context, want *appsv1.Deployment) error {
+	dep, err := c.clientset.AppsV1().Deployments(c.namespace).Get(ctx, want.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		if _, err := c.clientset.AppsV1().Deployments(c.namespace).Create(ctx, want, metav1.CreateOptions{}); err != nil {
+			return fmt.Errorf("create deployment: %w", classifyProvisionError("deployment", err))
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("get deployment: %w", classifyProvisionError("deployment", err))
+	}
+	if err := verifyOwnership("deployment", dep.Name, dep.Labels, want.Labels); err != nil {
+		return classifyProvisionError("deployment", err)
+	}
+	if !reflect.DeepEqual(dep.Spec.Replicas, want.Spec.Replicas) {
+		replicas := want.Spec.Replicas
+		dep.Spec.Replicas = replicas
+		if _, err := c.clientset.AppsV1().Deployments(c.namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+			return fmt.Errorf("scale deployment: %w", classifyProvisionError("deployment", err))
+		}
+	}
+	return nil
 }
 
 // ensureObject 幂等确保：不存在 → 创建；存在 → 归属标签一致即成功（只校验
