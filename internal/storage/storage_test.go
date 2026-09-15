@@ -652,3 +652,29 @@ func TestFailureReasonLifecycleAndRetry(t *testing.T) {
 		t.Fatal("unknown failure reason should be rejected")
 	}
 }
+
+// TestRetryFailedContainerCoversAllRetryableReasons 防白名单脱节（live 事故
+// 2026-09-16：ready_timeout 在 reconciler 判定白名单、不在 storage CAS 白名单
+// ——重试循环空转，容器永久 failed）。reconciler 与 CAS 共用
+// RetryableFailureReasons 后，本测试保证切片里每个 reason 都能被 CAS 迁移。
+func TestRetryFailedContainerCoversAllRetryableReasons(t *testing.T) {
+	for _, reason := range RetryableFailureReasons {
+		s := openTestStore(t)
+		ctx := context.Background()
+		id := "c-retry-" + reason
+		if err := s.CreateContainer(ctx, &Container{ID: id, Name: "n-" + reason, Framework: "codex", Status: "failed"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetContainerFailure(ctx, id, reason); err != nil {
+			t.Fatalf("set failure %s: %v", reason, err)
+		}
+		retried, err := s.RetryFailedContainer(ctx, id)
+		if err != nil || !retried {
+			t.Fatalf("reason=%s retry=%v err=%v（CAS 白名单缺失该 reason）", reason, retried, err)
+		}
+		got, err := s.GetContainer(ctx, id)
+		if err != nil || got.Status != "creating" || got.FailureReason != "" {
+			t.Fatalf("reason=%s retried=%+v err=%v", reason, got, err)
+		}
+	}
+}
