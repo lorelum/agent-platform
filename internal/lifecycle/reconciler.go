@@ -184,7 +184,7 @@ func retryableFailureReason(reason string) bool {
 	switch reason {
 	case storage.FailureReasonImagePullBackoff, storage.FailureReasonQuotaExceeded,
 		storage.FailureReasonPVCConflict, storage.FailureReasonProvisionFailed,
-		storage.FailureReasonRuntimeUnavailable:
+		storage.FailureReasonRuntimeUnavailable, storage.FailureReasonReadyTimeout:
 		return true
 	default:
 		return false

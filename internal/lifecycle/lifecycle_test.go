@@ -670,6 +670,11 @@ func TestRetryableFailureReasons(t *testing.T) {
 	if !retryableFailureReason(storage.FailureReasonRuntimeUnavailable) {
 		t.Error("runtime_unavailable should be retryable (light path, #88)")
 	}
+	// #117 唤醒自愈：WaitReady 超时必须可重试——否则唤醒链的「失败由
+	// 重试循环收敛」承诺对 ready_timeout 落空（live #119 后续发现）。
+	if !retryableFailureReason(storage.FailureReasonReadyTimeout) {
+		t.Error("ready_timeout should be retryable (wake self-heal, #117)")
+	}
 	if retryEligible(time.Now().UTC().Format("2006-01-02 15:04:05"), time.Now().UTC()) {
 		t.Error("fresh failure should not be immediately retryable")
 	}
