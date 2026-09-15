@@ -17,8 +17,14 @@
 /** thread 活性三值：active=turn 在飞；terminal=已终结；unknown=无法判定。 */
 export type ThreadLiveness = 'active' | 'terminal' | 'unknown';
 
-/** 已知终结态 type 集合（"systemError" 为实测值，其余为防御性兼容）。 */
-const TERMINAL_THREAD_STATUS_TYPES = new Set(['systemError', 'idle', 'completed', 'error', 'stopped']);
+/**
+ * 已知终结态 type 集合。两个世界（live 实测 2026-09-16）：
+ * - 内存态（app-server 未重启，瞬断场景）："systemError"（正常完成亦标此值）
+ * - rollout 恢复态（app-server 重启后 thread/list 从磁盘读）："notLoaded"
+ *   —— thread 不在当前进程内存，其 turn 不可能仍在跑（瞬断中的活 thread
+ *   恒为内存态 "active"，恰好二分）。其余值为防御性兼容。
+ */
+const TERMINAL_THREAD_STATUS_TYPES = new Set(['systemError', 'notLoaded', 'idle', 'completed', 'error', 'stopped']);
 
 /** thread/list 首页条数：在飞 thread 的 updatedAt 持续刷新，必在首页。 */
 const THREAD_LIST_LIMIT = 50;
