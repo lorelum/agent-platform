@@ -111,6 +111,7 @@ bootstrap（一次性；顺序即零中断切换序——先新线可用，后�
    kubectl -n agents create secret tls tls-worker-lorelum-com      --cert=/etc/letsencrypt/live/worker.lorelum.com/fullchain.pem      --key=/etc/letsencrypt/live/worker.lorelum.com/privkey.pem
    ```
    ⚠️ 90 天手动续期（certbot 重跑 + `kubectl create secret tls … --dry-run=client -o yaml | kubectl apply -f -` 覆盖；Traefik watch Secret 自动热载）
+   > **实测注记（2026-09-17，本 VPS）**：实际落地走 1Panel（lego）DNS-01 + CF DNS 账号——国内/华为云 VPS → CF 权威 NS 的 **UDP 53 丢包**，lego 传播自检会 30 分钟超时，须勾选 1Panel「**跳过 DNS 校验**」（验证在 LE 服务端完成，不受影响，秒过）；证书导出路径与续期三步流程见 `docs/acceptance/ops-runbook.md`
 2. **DNS**：`*.worker.lorelum.com A <Traefik LB 公网IP>`（灰云/DNS only；IP 查询 `kubectl -n kube-system get svc traefik`）。⚠️ 勿开橙云——`*.worker` 二级通配不被 Universal SSL 覆盖，SNI 握手即失败
 3. **apply Ingress**：`kubectl -n agents apply -f manifests/paseo-ingress.yaml`（apply.sh infra 链含此步）
 4. **CP 域后缀切换**（manifest 已带 `worker.lorelum.com`；集群侧 `kubectl -n agents set env deploy/control-plane CONTROL_PLANE_PASEO_DOMAIN_SUFFIX=worker.lorelum.com` + Recreate 重启，闪断几秒）——此后新建 worker 派生 `paseo-<hex12>.worker.lorelum.com`
