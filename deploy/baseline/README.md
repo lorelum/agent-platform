@@ -115,8 +115,14 @@ bootstrap（一次性，此后 worker 增删/wake/release/purge 零路由动作�
 3. **credentials 入集群**（仓库只留 `manifests/cloudflared-paseo-creds.yaml.example` 占位）：
    `kubectl -n agents create secret generic cloudflared-paseo-creds --from-file=credentials.json=<TUNNEL-ID>.json`
 4. **替换 manifest 占位**：`manifests/cloudflared-paseo.yaml` 中 `tunnel: <TUNNEL-ID>` 改实际值（改的是集群侧副本或 kubectl patch，仓库文件保持占位）
-5. **paseo-router 接线**：常驻化（#132）后为 selector 形态——直接 `kubectl -n agents apply -f manifests/paseo-router.yaml`（从 host 形态 manual-Endpoints 切换的七步顺序见文件头注释，含旧 Endpoints 的显式删除）。仅 host 形态（回滚包）才需要 manual-Endpoints + 节点内网 IP；AP-06 防火墙确认（`ss -tlnp | grep 8091` 仅内网 IP）对两种形态都适用
-6. **control-plane 启用**：常驻化后 PASEO 三项 env 已在 `deploy/platform/control-plane.yaml` 内（vhost 监听 = downward API 的 `$(POD_IP):8091`，Pod IP 仅集群内可达）；host 形态（回滚包）才手工设
+5. **paseo-router 接线**（双形态）：
+   - **正式集群形态**：Service selector → control-plane Pod :8091——直接 `kubectl -n agents apply -f manifests/paseo-router.yaml`（从 host 形态切换的七步顺序见文件头注释，含旧 manual Endpoints 的显式删除）
+   - **host 回滚形态**：manual Endpoints → 节点内网 IP:8091（仅回滚包使用，见「control-plane 常驻化」节回滚步骤）
+
+   AP-06 防火墙确认对两种形态都适用：`ss -tlnp | grep 8091` 仅内网 IP；云安全组不放行该端口
+6. **control-plane 启用**（双形态，PASEO 三项 env 均需生效）：
+   - **集群内正式形态**：`deploy/platform/control-plane.yaml`——PASEO 三项已内置（vhost 监听 = downward API `$(POD_IP):8091`，Pod IP 仅集群内可达）；ServiceAccount 认证，**不设** `CONTROL_PLANE_K8S_API_URL` / `_TOKEN` / `_CA_FILE`；runtime 用默认 worker Service FQDN（零 dial 配置）
+   - **host 回滚形态**：`~/cp-env.sh`——显式 Kubernetes API URL / CA / token + 临时 dial 配置；PASEO 三项手工设：
    ```
    CONTROL_PLANE_PASEO_EXPOSURE_ENABLED=true
    CONTROL_PLANE_PASEO_DOMAIN_SUFFIX=lorelum.com
@@ -129,7 +135,10 @@ bootstrap（一次性，此后 worker 增删/wake/release/purge 零路由动作�
 
 注意：
 
-- **存量容器不生效**：daemon 的 `config.json` 首启后固化在 PVC，hostnames 派生（`paseo-<hex12>.<域>` 白名单）仅对**新建容器**生效；存量如需接入可手动改 pod 内 `/root/.paseo/config.json` 的 `daemon.hostnames`
+- **存量 worker 的 paseo hostname 不会自动回写**：daemon 的 `config.json` 首启后固化在 PVC，hostnames 派生（`paseo-<hex12>.<域>` 白名单）仅对**新供给** worker 生成（reconcile 不回写存量）。手动改 pod 内 `/root/.paseo/config.json` 或复制 `~/.paseo` 数据**只能用于临时验证**——不保证旧手机配对关系恢复（live 实测：修补 hostnames 后 daemon 200，手机侧仍无法建立连接）。正式处理方式：
+  - 新建 worker：供给时自动生成 hostname；
+  - 存量 worker：重新供给并重新配对；
+  - 历史 paseo 数据迁移：等待后续 daemon 级导入/导出能力（二期）。
 - 一级通配 = zone 级 catch-all：未显式定义的子域流量都会进 tunnel → vhost 层 404（无害但注意：未来新子域忘建显式记录时表现为静默 404 而非 NXDOMAIN）
 - released（Scale 0）期间子域 502（endpoints 空）；wake 自动恢复；purge 删 Service 立即断
 - control-plane 重启 = 手机通道断几秒（CP 为数据面组件；常驻化（#132）后重启仅随镜像发布（Recreate 单副本），频率收敛为发布节奏）
