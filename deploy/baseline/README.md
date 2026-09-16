@@ -9,7 +9,8 @@
 ```text
 手机 Paseo App ──► Cloudflare Tunnel ─┬─ 老线（remotely-managed，存量 worker）：面板路由 → codex-worker-1:6767
                                       └─ 新线（#127，控制面供给 worker）：*.lorelum.com 通配
-                                           → 中心 cloudflared-paseo（locally-managed，一条写死）
+                                           → 中心 cloudflared（A：cloudflared-paseo 独立隧道；
+                                              B：复用老线 remotely-managed + 面板通配规则，现行）
                                            → paseo-router:8091（control-plane vhost 按 Host 分发）
                                            → <cid>.agents.svc:6767（kube-dns 实时解析，零路由状态）
                                                    │ supervisord 双实例（happy 退役 #56）:
@@ -98,6 +99,12 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / env digest，见�
 ## paseo 暴露面（#127，控制面供给 worker 的手机通道）
 
 > 形态：**中心通配 tunnel + control-plane vhost 分发**。per-worker sidecar 方案因 cloudflared 边缘分发模型否决（同 tunnel 多实例为同质连接池，ingress 匹配在实例本地——多 worker 随机 404）；本形态路由表 = kube-dns，零自维护路由状态，tunnel 配置一次写死永不变更。决策记录见 `docs/adr/0007`。
+
+接线形态二选一（仅 cloudflared 侧不同，数据面等价；步骤 5/6 为共同必需）：
+
+- **A · manifest 形态**（下述步骤 1–4、7）：新建 locally-managed tunnel + DNS 通配 CNAME + `cloudflared-paseo` Deployment——独立于老线，manifest 全量在库；
+- **B · 面板规则形态**（VPS 现行，2026-09-16 live 验证）：复用老线 remotely-managed tunnel（`cloudflared.yaml` 不动），CF 面板 Zero Trust → Tunnels → Public Hostnames 加一条 `*.lorelum.com → http://paseo-router:8091` 即可；跳过步骤 1–4、7，仅需 5/6。面板规则在 CF 边缘"认领"主机名，无需新建 DNS 记录（zone 既有 `*` A 记录承载解析）。
+  ⚠️ B 实测限制：remotely-managed tunnel 的通配规则会**遮蔽同 tunnel 的显式规则**（老线 `paseo-1` 即被遮蔽，顺势退役）——切 B 前先迁移显式规则承载的服务，或接受其退役。A 形态不受此影响（DNS 层显式记录优先于通配，机制不同），manifest 保留为独立隧道/多集群场景备选。
 
 bootstrap（一次性，此后 worker 增删/wake/release/purge 零路由动作）：
 
