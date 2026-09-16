@@ -54,7 +54,7 @@
 | `manifests/secrets.yaml.example` | happy-secrets 模板（worker 共享密钥；对象名历史遗留，happy 已退役 #56） |
 | `manifests/cloudflared.yaml` | 老线隧道客户端（remotely-managed，存量 worker 用；镜像版本 pin） |
 | `manifests/cloudflared-paseo.yaml` | **新线** paseo 暴露面中心隧道（locally-managed 通配 ingress → paseo-router；#127） |
-| `manifests/paseo-router.yaml` | vhost 接线 Service（manual-Endpoints → 节点内网 IP:8091；host 形态 control-plane 的过渡接线，常驻化后切 selector） |
+| `manifests/paseo-router.yaml` | vhost 接线 Service（selector → 常驻化 control-plane pod:8091，#132；文件头含从 host 形态切换的七步 runbook 与回滚步骤） |
 | `manifests/cloudflared-paseo-creds.yaml.example` | 新线隧道 credentials 占位模板（真实对象集群侧创建，仓库零密钥） |
 | `users.txt.example` | 用户名清单模板（真实 users.txt 不入库） |
 | ~~`manifests/codex-worker*.yaml`~~ | 已删除（#110 供给面退役：worker 由控制面供给，不再有 baseline manifest） |
@@ -115,8 +115,8 @@ bootstrap（一次性，此后 worker 增删/wake/release/purge 零路由动作�
 3. **credentials 入集群**（仓库只留 `manifests/cloudflared-paseo-creds.yaml.example` 占位）：
    `kubectl -n agents create secret generic cloudflared-paseo-creds --from-file=credentials.json=<TUNNEL-ID>.json`
 4. **替换 manifest 占位**：`manifests/cloudflared-paseo.yaml` 中 `tunnel: <TUNNEL-ID>` 改实际值（改的是集群侧副本或 kubectl patch，仓库文件保持占位）
-5. **paseo-router 接线**：`manifests/paseo-router.yaml` 的 `<NODE_IP>` 替换为节点**内网** IP 后 apply；防火墙确认 vhost 端口仅内网可达（`ss -tlnp | grep 8091` 应只见内网 IP；云安全组不放行）
-6. **control-plane 启用**（env）：
+5. **paseo-router 接线**：常驻化（#132）后为 selector 形态——直接 `kubectl -n agents apply -f manifests/paseo-router.yaml`（从 host 形态 manual-Endpoints 切换的七步顺序见文件头注释，含旧 Endpoints 的显式删除）。仅 host 形态（回滚包）才需要 manual-Endpoints + 节点内网 IP；AP-06 防火墙确认（`ss -tlnp | grep 8091` 仅内网 IP）对两种形态都适用
+6. **control-plane 启用**：常驻化后 PASEO 三项 env 已在 `deploy/platform/control-plane.yaml` 内（vhost 监听 = downward API 的 `$(POD_IP):8091`，Pod IP 仅集群内可达）；host 形态（回滚包）才手工设
    ```
    CONTROL_PLANE_PASEO_EXPOSURE_ENABLED=true
    CONTROL_PLANE_PASEO_DOMAIN_SUFFIX=lorelum.com
@@ -132,7 +132,30 @@ bootstrap（一次性，此后 worker 增删/wake/release/purge 零路由动作�
 - **存量容器不生效**：daemon 的 `config.json` 首启后固化在 PVC，hostnames 派生（`paseo-<hex12>.<域>` 白名单）仅对**新建容器**生效；存量如需接入可手动改 pod 内 `/root/.paseo/config.json` 的 `daemon.hostnames`
 - 一级通配 = zone 级 catch-all：未显式定义的子域流量都会进 tunnel → vhost 层 404（无害但注意：未来新子域忘建显式记录时表现为静默 404 而非 NXDOMAIN）
 - released（Scale 0）期间子域 502（endpoints 空）；wake 自动恢复；purge 删 Service 立即断
-- control-plane 重启 = 手机通道断几秒（CP 为数据面组件；host 形态期间二进制更新频繁会常触发，常驻化后收敛为发布频率）
+- control-plane 重启 = 手机通道断几秒（CP 为数据面组件；常驻化（#132）后重启仅随镜像发布（Recreate 单副本），频率收敛为发布节奏）
+
+## control-plane 常驻化（#132）
+
+正式生产入口 = 集群内 Deployment（`deploy/platform/control-plane.yaml`）：replicas=1 + Recreate（SQLite 单写者 + reconcile 单所有权，禁双活）、in-cluster 认证（**不设任何 `CONTROL_PLANE_K8S_*` env**，config 层自动发现 SA 投影，token 轮换由 client/RESTLogReader 按文件跟随）、dial FQDN 与网关地址走代码默认（零桥接 env）、业务 Secret 经 `control-plane-secrets` secretKeyRef 注入（`CONTROL_PLANE_TOKEN` / `CONTROL_PLANE_GATEWAY_ADMIN_TOKEN`）、DB 落 `/data` PVC、vhost 监听 `$(POD_IP):8091`（downward API，具体 IP 字面量校验零改动）。RBAC 复用 `deploy/platform/control-plane-rbac.yaml`（SA 已存在，Pod 挂同一 SA）。host 形态（VPS 二进制 + `~/cp-env.sh`）降级为**回滚包**，观察期结束后删除。
+
+**首次迁移（DB 为 WAL 模式——不能只拷主文件）**：
+
+1. 集群侧创建业务 Secret（占位模板 `deploy/platform/control-plane-secrets.yaml.example`，值与 cp-env.sh 同源同值）
+2. 停 host CP → 确认进程退出（`pgrep -af control-plane` 为空）
+3. WAL 收口：`sqlite3 /root/.agent-platform/control-plane.db "PRAGMA wal_checkpoint(TRUNCATE);"`——`.db-wal`/`.db-shm` 应清零/消失；仍在则按合并后状态一并备份
+4. 建 PVC 灌数据：apply `control-plane.yaml`（PVC 创建、Deployment 以空库起）→ `kubectl -n agents scale deploy control-plane --replicas=0` → 向 PVC 灌入迁移 DB（local-path 节点目录直拷或临时 pod kubectl cp，覆盖空库并删除其 `-wal`/`-shm`）→ scale 1
+5. 核对迁移一致性：容器 / session / catalog / 审计记录与迁移前快照逐项对拍
+6. paseo-router 切 selector（七步 runbook 见 `manifests/paseo-router.yaml` 头注释）
+7. 验收：API healthz/readyz、worker provision/release/wake/purge 冒烟、手机通道探针 + 实连
+
+**回滚（单写者纪律——任何时刻只允许一个 control-plane 写同一 SQLite）**：
+
+1. `kubectl -n agents scale deploy control-plane --replicas=0`，确认 Pod 退出
+2. 从 PVC 导出 DB（临时 pod kubectl cp）+ WAL checkpoint（同上）
+3. 确认无集群 CP Pod 运行后，启动 host CP（cp-env.sh，DB 指回宿主机路径）
+4. paseo-router 恢复 manual-Endpoints 形态（无 selector Service + 节点内网 IP:8091）
+
+**升级（镜像发布节奏）**：merge → main CI 绿 → `git tag baseline-vX.Y`（release-retag 从 main sha 零重建复制）→ 改 `control-plane.yaml` 镜像 tag → apply（Recreate 重启 = 手机通道断几秒）。
 
 ## 版本 pin 清单（实测验证过的组合）
 
@@ -163,4 +186,4 @@ bootstrap（一次性，此后 worker 增删/wake/release/purge 零路由动作�
   - **网关线**：manifest 引用不可变 tag `:baseline-v2.x` + `IfNotPresent`。**硬规则：网关镜像内容变更（Dockerfile.llm-gateway-v2）必须在同一 PR 内 bump manifest image tag 到 v-next**（#52/#54/#59 三次补漏教训的规则本源）；merge → CI 构建 v-next → 打 `baseline-v-next` tag（release-retag 复用 main 产物）→ VPS apply 滚动。
   - **worker 线**：manifests 已删（#110），版本线 = git tag `baseline-v1.x`（CI 构建并 retag）。worker 镜像内容变更（Dockerfile.codex-worker/supervisord.conf/worker-package）无 manifest tag 可 bump——升级全链 = merge → 打 `baseline-v1.x` tag → CI retag → VPS 更新控制面 env `CONTROL_PLANE_WORKER_IMAGE_DIGEST` → reconcile 自动 rollout（见下方「worker 镜像升级路径」）。
 - 定版打 tag 前置条件：tag 指向的 commit 其 main CI 须已完成（CI 会把该 commit 的 `sha-<short>` 镜像复制为 `baseline-*` tag，零重建；main CI 未跑完或产物缺失时 tag run 显式失败）。
-- **worker 镜像升级路径（控制面接管供给后，#91 adopt 起；manifests 已删 #110，无 manifest tag 可 bump）**：worker image 的期望态真源是 control-plane 的 env `CONTROL_PLANE_WORKER_IMAGE_DIGEST`（digest pin，启动即校验 `sha256:<64 位>`）。正确入口 = 改镜像相关内容（Dockerfile.codex-worker / supervisord.conf / worker-package*）→ merge（CI 构建出该 commit 镜像）→ 打 `baseline-vX.Y` tag（release-retag，零重建）→ **从 CI run 产物复制权威 64 位 digest**（手抄日志易截断成 62 位，live 踩过；截断 digest 会被控制面启动校验拒收）→ VPS 更新 env → 重启 control-plane → 60s reconcile 按期望态自动 rollout worker（生效信号 = pod 换血 + runtime instance id 变化）。**反模式：`kubectl set image` / `kubectl edit` 直接改集群镜像**——reconcile 下一轮按 env 期望态修回（live 实测：手动 rollout 白做一轮还误判超时失败）。同理 `kubectl scale` 改副本数也会被 released⇒0 / running⇒1 对拍修回（#117）。
+- **worker 镜像升级路径（控制面接管供给后，#91 adopt 起；manifests 已删 #110，无 manifest tag 可 bump）**：worker image 的期望态真源是 control-plane 的 env `CONTROL_PLANE_WORKER_IMAGE_DIGEST`（digest pin，启动即校验 `sha256:<64 位>`）。正确入口 = 改镜像相关内容（Dockerfile.codex-worker / supervisord.conf / worker-package*）→ merge（CI 构建出该 commit 镜像）→ 打 `baseline-vX.Y` tag（release-retag，零重建）→ **从 CI run 产物复制权威 64 位 digest**（手抄日志易截断成 62 位，live 踩过；截断 digest 会被控制面启动校验拒收）→ 更新 `deploy/platform/control-plane.yaml` 的 digest env 并 apply（CP 随 Recreate 重启；host 回滚形态则是改 cp-env.sh 后重启进程）→ 60s reconcile 按期望态自动 rollout worker（生效信号 = pod 换血 + runtime instance id 变化）。**反模式：`kubectl set image` / `kubectl edit` 直接改集群镜像**——reconcile 下一轮按 env 期望态修回（live 实测：手动 rollout 白做一轮还误判超时失败）。同理 `kubectl scale` 改副本数也会被 released⇒0 / running⇒1 对拍修回（#117）。
