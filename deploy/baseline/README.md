@@ -103,7 +103,7 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / env digest，见�
 接线形态二选一（仅 cloudflared 侧不同，数据面等价；步骤 5/6 为共同必需）：
 
 - **A · manifest 形态**（下述步骤 1–4、7）：新建 locally-managed tunnel + DNS 通配 CNAME + `cloudflared-paseo` Deployment——独立于老线，manifest 全量在库；
-- **B · 面板规则形态**（VPS 现行，2026-09-16 live 验证）：复用老线 remotely-managed tunnel（`cloudflared.yaml` 不动），CF 面板 Zero Trust → Tunnels → Public Hostnames 加一条 `*.lorelum.com → http://paseo-router:8091` 即可；跳过步骤 1–4、7，仅需 5/6。面板规则在 CF 边缘"认领"主机名，无需新建 DNS 记录（zone 既有 `*` A 记录承载解析）。
+- **B · 面板规则形态**（VPS 现行，live 验证）：复用老线 remotely-managed tunnel（`cloudflared.yaml` 不动），CF 面板 Zero Trust → Tunnels → Public Hostnames 加一条 `*.lorelum.com → http://paseo-router:8091` 即可；跳过步骤 1–4、7，仅需 5/6。面板规则在 CF 边缘"认领"主机名，无需新建 DNS 记录（zone 既有 `*` A 记录承载解析）。
   ⚠️ B 实测限制：remotely-managed tunnel 的通配规则会**遮蔽同 tunnel 的显式规则**（老线 `paseo-1` 即被遮蔽，顺势退役）——切 B 前先迁移显式规则承载的服务，或接受其退役。A 形态不受此影响（DNS 层显式记录优先于通配，机制不同），manifest 保留为独立隧道/多集群场景备选。
 
 bootstrap（一次性，此后 worker 增删/wake/release/purge 零路由动作）：
