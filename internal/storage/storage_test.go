@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -676,5 +677,37 @@ func TestRetryFailedContainerCoversAllRetryableReasons(t *testing.T) {
 		if err != nil || got.Status != "creating" || got.FailureReason != "" {
 			t.Fatalf("reason=%s retried=%+v err=%v", reason, got, err)
 		}
+	}
+}
+
+// TestCreateContainerLimitExcludesDeletingTombstones 墓碑不占配额（#134 live 事故：
+// 2 活 + 8 墓碑触发 409）。deleting 为永久留痕行（ADR 0006），集群对象已删、
+// 零资源占用；released（已缩容）同不计数；creating/running/failed 占真实容量。
+func TestCreateContainerLimitExcludesDeletingTombstones(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	for i := 0; i < 8; i++ {
+		if err := s.CreateContainer(ctx, &Container{
+			ID: fmt.Sprintf("ctr-tomb-%02d", i), Name: fmt.Sprintf("tomb-%02d", i), Framework: "codex", Status: "deleting",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []*Container{
+		{ID: "ctr-live1", Name: "live1", Framework: "codex", Status: "running"},
+		{ID: "ctr-live2", Name: "live2", Framework: "codex", Status: "failed"},
+		{ID: "ctr-released", Name: "released", Framework: "codex", Status: "released"},
+	} {
+		if err := s.CreateContainer(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 活容量 2：第 3 个活容器应触顶
+	if _, _, err := s.CreateContainerIdempotent(ctx, &Container{ID: "ctr-ok", Name: "ok", Framework: "codex"}, "", "", 2); !errors.Is(err, ErrLimit) {
+		t.Fatalf("第 3 个活容器应 ErrLimit, got %v", err)
+	}
+	// 配额放宽到 3 应成功——墓碑与 released 不占位（live 事故点：修复前 8 墓碑被计入，此处 ErrLimit）
+	if _, _, err := s.CreateContainerIdempotent(ctx, &Container{ID: "ctr-ok", Name: "ok", Framework: "codex"}, "", "", 3); err != nil {
+		t.Fatalf("墓碑/released 不应占配额（max=3 应成功）: %v", err)
 	}
 }

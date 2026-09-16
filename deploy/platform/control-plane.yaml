@@ -120,6 +120,10 @@ spec:
           value: sha256:b6974dda084ee3aae41d84b70cbae4d2f0cb24cc1e68f22279d7d452c8351df8
         - name: CONTROL_PLANE_WORKER_SECRET_NAME
           value: happy-secrets
+        # 活容量上限（#134：墓碑/released 不占配额，此处为真实活容量）——
+        # live 已 set env 20，本文件同步真源消除漂移
+        - name: CONTROL_PLANE_MAX_CONTAINERS
+          value: "20"
         # paseo 暴露面（#127）：vhost 监听 = Pod IP 字面量 + 8091
         - name: CONTROL_PLANE_PASEO_EXPOSURE_ENABLED
           value: "true"
