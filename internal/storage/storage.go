@@ -546,7 +546,10 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, c *Container, ide
 	}
 	if maxActive > 0 {
 		var count int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM containers WHERE status != 'released'`).Scan(&count); err != nil {
+		// 配额只数占真实容量的状态：deleting 墓碑（ADR 0006 永久留痕，集群对象
+		// 已删零占用）与 released（已缩容）不占位——含墓碑会让历史 purge 永久
+		// 侵蚀配额（#134 live 事故：2 活 + 8 墓碑触顶 409）。
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM containers WHERE status NOT IN ('released', 'deleting')`).Scan(&count); err != nil {
 			return Container{}, false, fmt.Errorf("count active containers: %w", err)
 		}
 		if count >= maxActive {
