@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -1045,11 +1047,26 @@ func TestDeleteWithPVCsRemovesEverything(t *testing.T) {
 		t.Fatalf("DeleteWithPVCs: %v", err)
 	}
 	for what, err := range map[string]error{
-		"deployment": func() error { _, err := cs.AppsV1().Deployments("agents").Get(ctx, "ctr-golden", metav1.GetOptions{}); return err }(),
-		"service":     func() error { _, err := cs.CoreV1().Services("agents").Get(ctx, "ctr-golden", metav1.GetOptions{}); return err }(),
-		"configmap":   func() error { _, err := cs.CoreV1().ConfigMaps("agents").Get(ctx, "ctr-golden-config", metav1.GetOptions{}); return err }(),
-		"pvc-codex":   func() error { _, err := cs.CoreV1().PersistentVolumeClaims("agents").Get(ctx, "ctr-golden-codex", metav1.GetOptions{}); return err }(),
-		"secret":      func() error { _, err := cs.CoreV1().Secrets("agents").Get(ctx, "ctr-golden-ipc", metav1.GetOptions{}); return err }(),
+		"deployment": func() error {
+			_, err := cs.AppsV1().Deployments("agents").Get(ctx, "ctr-golden", metav1.GetOptions{})
+			return err
+		}(),
+		"service": func() error {
+			_, err := cs.CoreV1().Services("agents").Get(ctx, "ctr-golden", metav1.GetOptions{})
+			return err
+		}(),
+		"configmap": func() error {
+			_, err := cs.CoreV1().ConfigMaps("agents").Get(ctx, "ctr-golden-config", metav1.GetOptions{})
+			return err
+		}(),
+		"pvc-codex": func() error {
+			_, err := cs.CoreV1().PersistentVolumeClaims("agents").Get(ctx, "ctr-golden-codex", metav1.GetOptions{})
+			return err
+		}(),
+		"secret": func() error {
+			_, err := cs.CoreV1().Secrets("agents").Get(ctx, "ctr-golden-ipc", metav1.GetOptions{})
+			return err
+		}(),
 	} {
 		if err == nil {
 			t.Errorf("%s 应被真删除", what)
@@ -1196,4 +1213,25 @@ func TestProvisionRescalesExistingDeployment(t *testing.T) {
 func k8sRefsOf(t *testing.T, cs *fake.Clientset) ObjectRefs {
 	t.Helper()
 	return ObjectRefs{Namespace: "agents", Deployment: "ctr-golden", Service: "ctr-golden", ConfigMap: "ctr-golden-config"}
+}
+
+// —— ClientAuth 认证形态（#132 子任务 A：token 文件 / 互斥）——
+
+func TestNewClientAuthForms(t *testing.T) {
+	if _, err := NewClient("https://127.0.0.1:6443", ClientAuth{}, "", "agents"); err == nil || !strings.Contains(err.Error(), "认证缺失") {
+		t.Fatalf("无认证应报错, got %v", err)
+	}
+	if _, err := NewClient("https://127.0.0.1:6443", ClientAuth{BearerToken: "t", BearerTokenFile: "/x"}, "", "agents"); err == nil || !strings.Contains(err.Error(), "互斥") {
+		t.Fatalf("双认证应报错, got %v", err)
+	}
+	// 仅 token 文件（in-cluster 投影形态）——NewForConfig 构造即读文件，
+	// 文件缺失 = fail-closed（临时真文件验证构造通过）
+	dir := t.TempDir()
+	tf := filepath.Join(dir, "token")
+	if err := os.WriteFile(tf, []byte("sa-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewClient("https://127.0.0.1:6443", ClientAuth{BearerTokenFile: tf}, "", "agents"); err != nil {
+		t.Fatalf("token 文件形态应构造成功, got %v", err)
+	}
 }

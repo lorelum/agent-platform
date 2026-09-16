@@ -28,13 +28,27 @@ type Client struct {
 	namespace string
 }
 
-// ClientAuth 集群访问认证：Bearer token（SA token；#109 X509 临时桥接已移除）。
+// ClientAuth 集群访问认证（client 与 RESTLogReader 共用，同一套语义——#132）：
+// BearerToken（host 形态 env 注入）与 BearerTokenFile（in-cluster ServiceAccount
+// 投影文件，kubelet ~1h 轮换，读取侧自动跟随）二选一，互斥 fail-closed。
 type ClientAuth struct {
-	BearerToken string
+	BearerToken     string
+	BearerTokenFile string
+}
+
+// validate 确保恰好一个认证来源；双设时实际生效者不可判定，双缺同 fail-closed。
+func (a ClientAuth) validate() error {
+	if a.BearerToken == "" && a.BearerTokenFile == "" {
+		return errors.New("Kubernetes 认证缺失（Bearer token 或 token 文件）")
+	}
+	if a.BearerToken != "" && a.BearerTokenFile != "" {
+		return errors.New("Kubernetes 认证互斥：BearerToken 与 BearerTokenFile 不得同时设置")
+	}
+	return nil
 }
 
 // NewClient 从集群访问参数构造 WorkerOperator。校验与 NewRESTLogReader
-// 同源（parseAPIURL / namespace，fail-closed）；认证形态由 ClientAuth 提供。
+// 同源（parseAPIURL / namespace / ClientAuth，fail-closed）；认证形态由 ClientAuth 提供。
 func NewClient(apiURL string, auth ClientAuth, caFile, namespace string) (*Client, error) {
 	if _, err := parseAPIURL(apiURL); err != nil {
 		return nil, err
@@ -42,11 +56,16 @@ func NewClient(apiURL string, auth ClientAuth, caFile, namespace string) (*Clien
 	if namespace == "" {
 		return nil, errors.New("Kubernetes namespace is required")
 	}
-	if auth.BearerToken == "" {
-		return nil, errors.New("Kubernetes 认证缺失（Bearer token）")
+	if err := auth.validate(); err != nil {
+		return nil, err
 	}
 	cfg := &rest.Config{Host: apiURL}
-	cfg.BearerToken = auth.BearerToken
+	if auth.BearerTokenFile != "" {
+		// 投影 token 轮换后由 client-go 自动重载（rest.Config.BearerTokenFile）
+		cfg.BearerTokenFile = auth.BearerTokenFile
+	} else {
+		cfg.BearerToken = auth.BearerToken
+	}
 	if caFile != "" {
 		cfg.TLSClientConfig.CAFile = caFile
 	}

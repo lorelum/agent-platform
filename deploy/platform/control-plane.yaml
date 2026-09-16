@@ -1,0 +1,154 @@
+# ============================================================
+# control-plane 常驻化（#132）：集群内 Deployment + ClusterIP Service。
+#
+# 形态要点（与 issue #132 范围逐条对应）：
+#   - replicas=1 + Recreate：SQLite 单写者 + reconcile 单所有权，禁双活；
+#     升级/重启窗口 = API、runtime 路由、paseo vhost 暂不可用（worker 不受影响）
+#   - in-cluster 认证：不设任何 CONTROL_PLANE_K8S_* env——config 层自动发现
+#     ServiceAccount 投影（token ~1h 轮换，client / RESTLogReader 按文件跟随）；
+#     RBAC 见同目录 control-plane-rbac.yaml（SA 已存在，Pod 挂同一 SA）
+#   - dial FQDN：不设 RUNTIME_DIAL_TEMPLATE——默认模板即集群内 Service FQDN
+#   - 网关：不设 GATEWAY_*_URL——代码默认即集群内 FQDN（gateway:8080 数据面 /
+#     gateway-admin-v2:8081 管理面；NP 已按下方 label 放行，见 llm-gateway-v2.yaml）
+#   - 业务 Secret 值不入仓库（AP-11）：CONTROL_PLANE_TOKEN 与
+#     CONTROL_PLANE_GATEWAY_ADMIN_TOKEN 经 secretKeyRef 注入，占位模板见
+#     control-plane-secrets.yaml.example；漏注症状 = API 认证未配置 /
+#     网关管理代理 503（config fail-closed 或运行期 503，非静默）
+#   - vhost（#127）：POD_IP 经 downward API 注入——满足「具体 IP 字面量」
+#     校验（禁 0.0.0.0 的 AP-06 守卫零改动；Pod IP 仅集群内可达）
+#   - DB：/data PVC（WAL 迁移与回滚 runbook 见 deploy/baseline/README）
+#   - 镜像：不可变 baseline tag（git tag → CI release-retag 从 main sha 复制，
+#     SOP 同 gateway 线）。升级流程：merge → main CI 绿 → git tag
+#     baseline-vX.Y → retag job → 改本文件 tag → kubectl apply
+# ============================================================
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: control-plane-data
+  namespace: agents   # 显式固定——apply 不依赖 kubectl context 当前 namespace
+  labels:
+    app.kubernetes.io/name: control-plane
+    app.kubernetes.io/managed-by: agent-platform
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: control-plane
+  namespace: agents
+  labels:
+    app.kubernetes.io/name: control-plane
+    app.kubernetes.io/managed-by: agent-platform
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: control-plane
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: control-plane
+        app.kubernetes.io/managed-by: agent-platform
+    spec:
+      serviceAccountName: control-plane
+      securityContext:
+        # 镜像 USER node（uid/gid 1000）；PVC 挂载会覆盖镜像内 chown，
+        # fsGroup 强制卷属组保证 node 用户可写 /data（#132：须实镜像验证）
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+      - name: control-plane
+        # baseline-v2.3：共享发布序列的下一个空闲位。tag 命名空间全仓库统一
+        # （retag job 一个 tag 同时 stamp control-plane/codex-worker/llm-gateway
+        # 三镜像）——v1.x 系 worker/旧 Bun CP 线、v2.0–v2.2 系网关线均已占用，
+        # 复用会静默拉到旧镜像。SOP：发布 PR 内预引 next tag → merge → main CI
+        # 绿 → git tag（打在 merge commit）→ release-retag → apply（仅 retag
+        # 完成后；提前 apply = 镜像不存在，ImagePullBackOff 响亮失败非静默）。
+        image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.3
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: api
+          containerPort: 8080
+        - name: paseo-vhost
+          containerPort: 8091
+        # 探针：vhost listener 先于 API listener 绑定（main.go bind 顺序），
+        # API /readyz 就绪即 vhost 已在监听——单 readiness 覆盖双面。
+        # 无探针时进程一起就被置 Ready，切换窗口会出现短暂 502（review F3）。
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: api
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 2
+          failureThreshold: 3
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: api
+          initialDelaySeconds: 10
+          periodSeconds: 15
+          timeoutSeconds: 2
+          failureThreshold: 3
+        env:
+        # 依赖顺序：POD_IP 先声明，$(POD_IP) 展开才可得（k8s env 依赖解析）
+        - name: POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        - name: CONTROL_PLANE_RUNTIME_TRANSPORT
+          value: tcp
+        - name: CONTROL_PLANE_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: control-plane-secrets
+              key: api-token
+        - name: CONTROL_PLANE_GATEWAY_ADMIN_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: control-plane-secrets
+              key: gateway-admin-token
+        # worker 供给配置（非密钥）：镜像 digest = 当前 live 版本
+        - name: CONTROL_PLANE_WORKER_IMAGE_DIGEST
+          value: sha256:b6974dda084ee3aae41d84b70cbae4d2f0cb24cc1e68f22279d7d452c8351df8
+        - name: CONTROL_PLANE_WORKER_SECRET_NAME
+          value: happy-secrets
+        # paseo 暴露面（#127）：vhost 监听 = Pod IP 字面量 + 8091
+        - name: CONTROL_PLANE_PASEO_EXPOSURE_ENABLED
+          value: "true"
+        - name: CONTROL_PLANE_PASEO_DOMAIN_SUFFIX
+          value: lorelum.com
+        - name: CONTROL_PLANE_PASEO_VHOST_LISTEN
+          value: "$(POD_IP):8091"
+        volumeMounts:
+        - name: data
+          mountPath: /data
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: control-plane-data
+---
+# API 面：仅集群内（ClusterIP，AP-06——公网暴露与前端接入是独立后续）。
+# port 8090 沿用 host 形态端口习惯；容器内监听走镜像默认 :8080。
+apiVersion: v1
+kind: Service
+metadata:
+  name: control-plane
+  namespace: agents
+  labels:
+    app.kubernetes.io/name: control-plane
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: control-plane
+  ports:
+  - name: api
+    port: 8090
+    targetPort: 8080

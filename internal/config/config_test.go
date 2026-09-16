@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -252,5 +253,143 @@ func TestLoadPaseoExposureEnabledInvalidBool(t *testing.T) {
 	t.Setenv("CONTROL_PLANE_PASEO_EXPOSURE_ENABLED", "yes-please")
 	if _, err := Load(); err == nil {
 		t.Fatal("非法布尔值应显式报错（fail-closed）")
+	}
+}
+
+// —— in-cluster 配置发现与模式判定规则（#132 子任务 A）——
+
+// clearK8sEnv 显式 K8s env 与集群环境变量全清（t.Setenv 空串 = 未设置语义）。
+func clearK8sEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{
+		"CONTROL_PLANE_K8S_API_URL", "CONTROL_PLANE_K8S_TOKEN",
+		"CONTROL_PLANE_K8S_TOKEN_FILE", "CONTROL_PLANE_K8S_CA_FILE",
+		"KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT",
+	} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_DIGEST", "")
+}
+
+// fakeInClusterSADir 覆写包级投影目录为临时目录（token + ca.crt 就位）。
+func fakeInClusterSADir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range map[string]string{"token": "sa-token\n", "ca.crt": "ca"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	orig := inClusterSADir
+	inClusterSADir = dir
+	t.Cleanup(func() { inClusterSADir = orig })
+	return dir
+}
+
+func TestLoadInClusterDefaults(t *testing.T) {
+	clearK8sEnv(t)
+	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+	t.Setenv("KUBERNETES_SERVICE_HOST", "10.43.0.1")
+	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
+	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_DIGEST", "sha256:"+strings.Repeat("a", 64))
+	dir := fakeInClusterSADir(t)
+
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("tcp + in-cluster 应通过: %v", err)
+	}
+	if !c.K8sConfigured {
+		t.Fatal("in-cluster 发现后 K8sConfigured 应为 true")
+	}
+	if c.K8sAPIURL != "https://10.43.0.1:443" {
+		t.Fatalf("API URL=%q", c.K8sAPIURL)
+	}
+	if c.K8sTokenFile != filepath.Join(dir, "token") || c.K8sToken != "" {
+		t.Fatalf("tokenFile=%q token=%q（应文件形态、env token 空）", c.K8sTokenFile, c.K8sToken)
+	}
+	if c.K8sCAFile != filepath.Join(dir, "ca.crt") {
+		t.Fatalf("CA=%q", c.K8sCAFile)
+	}
+}
+
+func TestLoadInClusterUnavailableTCPFails(t *testing.T) {
+	clearK8sEnv(t) // 无显式 env、不在集群内
+	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "需要配置 Kubernetes") {
+		t.Fatalf("tcp + 无 env + 不在集群内应报错, got %v", err)
+	}
+}
+
+func TestLoadStdioWithoutK8sStaysLocal(t *testing.T) {
+	clearK8sEnv(t)
+	// 判定规则：stdio + 无显式 K8s env = 本地开发形态（冒烟零回归）
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("stdio 本地形态应加载: %v", err)
+	}
+	if c.K8sConfigured {
+		t.Fatal("无 K8s 配置时 K8sConfigured 应为 false")
+	}
+}
+
+func TestLoadK8sTokenFileForms(t *testing.T) {
+	// host 形态 token 文件版（显式三件套之认证走文件）
+	clearK8sEnv(t)
+	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+	dir := t.TempDir()
+	tf := filepath.Join(dir, "token")
+	if err := os.WriteFile(tf, []byte("t\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ca := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(ca, []byte("ca"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONTROL_PLANE_K8S_API_URL", "https://127.0.0.1:6443")
+	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", ca)
+	t.Setenv("CONTROL_PLANE_K8S_TOKEN_FILE", tf)
+	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_DIGEST", "sha256:"+strings.Repeat("a", 64))
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("token 文件形态应通过: %v", err)
+	}
+	if !c.K8sConfigured {
+		t.Fatal("token 文件形态应 configured")
+	}
+
+	// 互斥：token 与 token 文件同时生效
+	t.Setenv("CONTROL_PLANE_K8S_TOKEN", "x")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "互斥") {
+		t.Fatalf("token+tokenFile 应互斥报错, got %v", err)
+	}
+}
+
+func TestLoadInClusterIgnoredWhenExplicitEnvPresent(t *testing.T) {
+	// 判定规则：显式 env 存在（哪怕部分）→ in-cluster 不参与，残缺由 validate 拒
+	clearK8sEnv(t)
+	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+	t.Setenv("KUBERNETES_SERVICE_HOST", "10.43.0.1")
+	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
+	fakeInClusterSADir(t)
+	t.Setenv("CONTROL_PLANE_K8S_API_URL", "https://explicit:6443") // 部分：无 CA/认证
+	if _, err := Load(); err == nil {
+		t.Fatal("部分显式 env 即使 in-cluster 可用也应报不完整")
+	}
+}
+
+func TestLoadStdioInClusterPodStaysLocal(t *testing.T) {
+	// 判定规则边界（review 二轮）：stdio 即便运行在带 ServiceAccount 的 Pod 内
+	// 也不自动发现 K8s——否则 stdio+K8sConfigured 触发双向禁则，误拒本地开发形态
+	clearK8sEnv(t)
+	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "stdio")
+	t.Setenv("KUBERNETES_SERVICE_HOST", "10.43.0.1")
+	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
+	fakeInClusterSADir(t)
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("stdio + in-cluster 环境应保持本地形态: %v", err)
+	}
+	if c.K8sConfigured {
+		t.Fatal("stdio 不应触发 in-cluster 自动发现")
 	}
 }

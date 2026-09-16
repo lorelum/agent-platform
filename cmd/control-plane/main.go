@@ -78,7 +78,8 @@ func main() {
 	var k8sClient *k8s.Client
 	if cfg.K8sConfigured {
 		client, err := k8s.NewClient(cfg.K8sAPIURL, k8s.ClientAuth{
-			BearerToken: cfg.K8sToken,
+			BearerToken:     cfg.K8sToken,
+			BearerTokenFile: cfg.K8sTokenFile,
 		}, cfg.K8sCAFile, cfg.K8sNamespace)
 		if err != nil {
 			logger.Error("Kubernetes client 初始化失败", "err", err)
@@ -262,7 +263,8 @@ func runAdopt(ctx context.Context, cfg *config.Config, containerID string) {
 	}
 	defer store.Close()
 	client, err := k8s.NewClient(cfg.K8sAPIURL, k8s.ClientAuth{
-		BearerToken: cfg.K8sToken,
+		BearerToken:     cfg.K8sToken,
+		BearerTokenFile: cfg.K8sTokenFile,
 	}, cfg.K8sCAFile, cfg.K8sNamespace)
 	if err != nil {
 		logger.Error("Kubernetes client 初始化失败", "err", err)
