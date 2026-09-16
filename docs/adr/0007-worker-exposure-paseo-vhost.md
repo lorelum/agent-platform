@@ -1,10 +1,10 @@
 # ADR 0007: worker 公网暴露面——中心通配 tunnel + control-plane vhost 分发
 
-- **状态**：Accepted（方案经 Issue #127 复审重定位，实现随 #127 PR 合入）
+- **状态**：Accepted；入口层已被 [ADR 0009](./0009-paseo-ingress-traefik.md) 取代（cloudflared tunnel → Traefik，#139）——本 ADR 的 vhost 分发、hostnames 派生、hex12 校验与生命周期语义继续有效
 - **日期**：2026-09-16
 - **决策者**：维护者（Issue #127 初版 sidecar 方案 → 连接池否决 → 通配/vhost 方案拍板）
 - **关联**：Issue #127（设计与验收）、Issue #122（发现 3：暴露面缺口实证）、ADR 0001（混合架构）、AP-06 原则（公网入口唯一走 Tunnel）、`internal/http/paseo_vhost.go`、`deploy/baseline/manifests/cloudflared-paseo.yaml`
-- **取代**：无（既有 remotely-managed tunnel 不受影响，并存至老 worker 退役）
+- **取代**：无（tunnel 线由 ADR 0009 整体退役）
 
 ## 背景
 

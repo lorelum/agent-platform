@@ -3,7 +3,7 @@
 # apply.sh —— 部署基线到 namespace agents
 # 用法:
 #   ./apply.sh all      ns + secrets 校验 + 网关 + 中继
-#   ./apply.sh infra    ns + secrets 校验 + 网关 + cloudflared
+#   ./apply.sh infra    ns + secrets 校验 + 网关 + paseo ingress
 #   ./apply.sh status   概览
 # 前置: kubectl 上下文正确；密钥由 bootstrap-secrets.sh 在集群侧创建
 #       （密钥出库 #22：apply 不再触碰 Secret，只做存在性校验）
@@ -111,10 +111,10 @@ apply_gateway() {
     networkpolicy/llm-gateway-egress --ignore-not-found
 }
 
-apply_relay() {
-  # happy 已退役（#56）；隧道客户端仍部署（paseo 手机通道 + 未来平台入口）
-  "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/cloudflared.yaml"
-  "${KUBECTL}" -n "${NS}" rollout status deployment/cloudflared --timeout=600s
+apply_paseo_ingress() {
+  # cloudflared 已全线退役（#139）：paseo 手机通道公网入口 = k3s Traefik 443
+  # （Ingress 通配 host + 手管证书 Secret，接线见 manifests/paseo-ingress.yaml）
+  "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/paseo-ingress.yaml"
 }
 
 show_status() {
@@ -125,12 +125,12 @@ show_status() {
 
 case "${TARGET}" in
   infra)
-    echo ">> 部署基础设施（ns/secrets 校验/网关/中继）..."
-    apply_namespace; check_secrets; apply_gateway; apply_relay
+    echo ">> 部署基础设施（ns/secrets 校验/网关/paseo ingress）..."
+    apply_namespace; check_secrets; apply_gateway; apply_paseo_ingress
     ;;
   all)
     echo ">> 部署基线基础设施全套..."
-    apply_namespace; check_secrets; apply_gateway; apply_relay
+    apply_namespace; check_secrets; apply_gateway; apply_paseo_ingress
     ;;
   status)
     show_status

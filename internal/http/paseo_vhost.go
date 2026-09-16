@@ -1,8 +1,9 @@
 // Package http —— paseo vhost 分发器（#127）。
 //
-// 数据面：中心 cloudflared 通配 ingress（*.lorelum.com → paseo-router Service
-// → 本监听）→ 本 handler 按 Host 头把 paseo-<hex12>.<域> 的请求反代到对应
-// worker Service :6767。路由表 = kube-dns，无自维护路由状态：
+// 数据面：Traefik 通配 ingress（*.worker.<域> → paseo-router Service → 本监听，
+// ADR 0009；入口切自 cloudflared tunnel）→ 本 handler 按 Host 头把
+// paseo-<hex12>.<域> 的请求反代到对应 worker Service :6767。路由表 = kube-dns，
+// 无自维护路由状态：
 //   - Service 不存在（purge 后）→ DNS NXDOMAIN → 404
 //   - released（Scale 0，endpoints 空）→ 连接拒绝 → 502
 //   - 新建/wake → 自动可达，零配置动作
@@ -14,8 +15,9 @@
 //   - Host 头原样透传（daemon hostnames 白名单依赖，派生见 lifecycle workerSpec）
 //   - WebSocket/流式：ReverseProxy 原生 Upgrade 透传 + FlushInterval=-1
 //     （交互帧即时下发）
-//   - AP-06：本监听必须绑节点内网 IP（config 层已禁通配地址），公网入口
-//     唯一走 Tunnel；daemon 自带密码鉴权（PASEO_PASSWORD）为最终门禁
+//   - 监听绑 Pod IP（downward API 注入，config 层禁通配地址）仅集群内可达，
+//     公网入口为 Traefik 443（TLS 终止）；daemon 自带密码鉴权（PASEO_PASSWORD）
+//     为最终门禁
 package http
 
 import (

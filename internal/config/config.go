@@ -67,9 +67,10 @@ type Config struct {
 	// config hostnames 派生 paseo-<hex12>.<域>。未启用 = 不监听、不派生
 	//（零行为变化）。
 	PaseoExposureEnabled bool
-	PaseoDomainSuffix    string // hostname = paseo-<hex12>.<suffix>，如 lorelum.com
-	// PaseoVhostListen vhost 监听地址：必须为具体节点内网 IP:port（禁通配
-	// 地址——AP-06：公网入口唯一走 Tunnel，此端口仅集群内 cloudflared 可达）。
+	PaseoDomainSuffix    string // hostname = paseo-<hex12>.<suffix>，如 worker.lorelum.com
+	// PaseoVhostListen vhost 监听地址：必须为具体 IP 字面量:port（常驻化后
+	// 经 downward API 注入 Pod IP；禁通配地址——vhost 仅集群内可达，公网
+	// 入口为 Traefik 443，ADR 0009）。
 	PaseoVhostListen string
 }
 
@@ -232,15 +233,16 @@ func (c *Config) validate() error {
 		if err != nil || port == "" {
 			return fmt.Errorf("非法 paseo vhost 监听地址 %q（须为 IP:port）", c.PaseoVhostListen)
 		}
-		// 通配地址 = 公网/全部接口可达，绕过 Tunnel 入口（AP-06）——启动即拒。
+		// 通配地址 = 全部接口可达，破坏「vhost 仅集群内、公网入口唯一经
+		// Traefik 443」的边界（ADR 0009）——启动即拒。
 		if host == "" || host == "0.0.0.0" || host == "::" || strings.EqualFold(host, "[::]") {
-			return fmt.Errorf("paseo vhost 监听地址 %q 必须绑定具体节点内网 IP（禁通配地址——AP-06 公网入口唯一走 Tunnel）", c.PaseoVhostListen)
+			return fmt.Errorf("paseo vhost 监听地址 %q 必须绑定具体 IP（禁通配地址——vhost 仅集群内可达，公网入口为 Traefik 443）", c.PaseoVhostListen)
 		}
 		// 必须 IP 字面量（review S2）：localhost/主机名能 bind 成功，但
-		// cloudflared 经 paseo-router Endpoints 只认 IP——非字面量 = 流量
-		// 永远到不了 CP 且无日志指向配置（错误离症状远），fail-closed 拒绝。
+		// Traefik 经 paseo-router Service 转发到的是具体 pod IP——非字面量
+		// = 流量永远到不了 CP 且无日志指向配置（错误离症状远），fail-closed 拒绝。
 		if net.ParseIP(host) == nil {
-			return fmt.Errorf("paseo vhost 监听地址 %q 必须为 IP 字面量（与 paseo-router Endpoints 语义对齐；主机名/localhost 不接受）", c.PaseoVhostListen)
+			return fmt.Errorf("paseo vhost 监听地址 %q 必须为 IP 字面量（与 paseo-router Service 接线对齐；主机名/localhost 不接受）", c.PaseoVhostListen)
 		}
 	}
 
