@@ -58,7 +58,7 @@ split_gateway_manifest() {
   ' "$1"
 }
 
-# 在已 checkout 的旧 tag 树内执行：ns → 网关(若有) → 中继，
+# 在已 checkout 的旧 tag 树内执行：ns → 网关(若有) → paseo ingress（若有），
 # 显式跳过一切 Secret 文件（secrets.enc.yaml / secrets.yaml / *.example）
 # 与 worker manifest（#110：控制面管辖，回滚不触碰）
 apply_without_secrets() {

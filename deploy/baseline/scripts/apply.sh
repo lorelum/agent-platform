@@ -2,7 +2,7 @@
 # ============================================================
 # apply.sh —— 部署基线到 namespace agents
 # 用法:
-#   ./apply.sh all      ns + secrets 校验 + 网关 + 中继
+#   ./apply.sh all      ns + secrets 校验 + 网关 + paseo ingress
 #   ./apply.sh infra    ns + secrets 校验 + 网关 + paseo ingress
 #   ./apply.sh status   概览
 # 前置: kubectl 上下文正确；密钥由 bootstrap-secrets.sh 在集群侧创建
