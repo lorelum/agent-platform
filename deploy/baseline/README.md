@@ -135,7 +135,7 @@ bootstrap（一次性，此后 worker 增删/wake/release/purge 零路由动作�
 
 注意：
 
-- **存量 worker 的 paseo hostname 不会自动回写**：daemon 的 `config.json` 首启后固化在 PVC，hostnames 派生（`paseo-<hex12>.<域>` 白名单）仅对**新供给** worker 生成（reconcile 不回写存量）。手动改 pod 内 `/root/.paseo/config.json` 或复制 `~/.paseo` 数据**只能用于临时验证**——不保证旧手机配对关系恢复（live 实测：修补 hostnames 后 daemon 200，手机侧仍无法建立连接）。正式处理方式：
+- **存量 worker 的 paseo hostname 不会自动回写**：daemon 的 `config.json` 首启后固化在 PVC，hostnames 派生（`paseo-<hex12>.<域>` 白名单）仅对**新供给** worker 生成（reconcile 不回写存量）。手动改 pod 内 `/root/.paseo/config.json` 或复制 `~/.paseo` 数据**只能用于临时验证**——不保证旧手机配对关系恢复（live 实测：修补 hostnames 并重启后手机连接仍 403 被拒）。正式处理方式：
   - 新建 worker：供给时自动生成 hostname；
   - 存量 worker：重新供给并重新配对；
   - 历史 paseo 数据迁移：等待后续 daemon 级导入/导出能力（二期）。
