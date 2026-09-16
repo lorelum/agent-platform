@@ -164,3 +164,20 @@ func TestRESTLogReaderTokenFileRotation(t *testing.T) {
 		}
 	}
 }
+
+// TestRESTLogReaderEmptyTokenFileRejected 投影文件空白（trim 后为空）fail-closed——
+// 拒绝发送畸形 "Authorization: Bearer"（先例：gateway k8srest 空 token 拒绝）。
+func TestRESTLogReaderEmptyTokenFileRejected(t *testing.T) {
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "token")
+	if err := os.WriteFile(tokenFile, []byte("   \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := NewRESTLogReader("http://127.0.0.1:1", ClientAuth{BearerTokenFile: tokenFile}, "", "agents", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.ReadContainerLogs(context.Background(), "deploy-1", "codex", LogOptions{TailLines: 1}); err == nil || !strings.Contains(err.Error(), "token 文件为空") {
+		t.Fatalf("空 token 文件应 fail-closed, got %v", err)
+	}
+}

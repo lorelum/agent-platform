@@ -63,13 +63,35 @@ spec:
         fsGroup: 1000
       containers:
       - name: control-plane
-        image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v1.0
+        # baseline-v2.0：Go 化重写后的新版本线（主版本跳变）——v1.x 是 2026-08-31
+        # 前的旧 Bun/TypeScript control-plane（git tag baseline-v1.0 已占用，且
+        # release-retag 按 tag 所指 commit 的 sha-* 复制，旧 tag 永不指向新镜像）
+        image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.0
         imagePullPolicy: IfNotPresent
         ports:
         - name: api
           containerPort: 8080
         - name: paseo-vhost
           containerPort: 8091
+        # 探针：vhost listener 先于 API listener 绑定（main.go bind 顺序），
+        # API /readyz 就绪即 vhost 已在监听——单 readiness 覆盖双面。
+        # 无探针时进程一起就被置 Ready，切换窗口会出现短暂 502（review F3）。
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: api
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 2
+          failureThreshold: 3
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: api
+          initialDelaySeconds: 10
+          periodSeconds: 15
+          timeoutSeconds: 2
+          failureThreshold: 3
         env:
         # 依赖顺序：POD_IP 先声明，$(POD_IP) 展开才可得（k8s env 依赖解析）
         - name: POD_IP

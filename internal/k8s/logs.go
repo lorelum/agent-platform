@@ -200,6 +200,10 @@ func (r *RESTLogReader) do(ctx context.Context, method, path string, query url.V
 			return nil, fmt.Errorf("read Kubernetes token file: %w", err)
 		}
 		token = strings.TrimSpace(string(b))
+		if token == "" {
+			// 空文件拒绝——不发送畸形的 "Authorization: Bearer"（先例：gateway k8srest 空 token 拒绝）
+			return nil, errors.New("Kubernetes token 文件为空")
+		}
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
