@@ -152,7 +152,7 @@ bootstrap（一次性，此后 worker 增删/wake/release/purge 零路由动作�
 1. 集群侧创建业务 Secret（占位模板 `deploy/platform/control-plane-secrets.yaml.example`，值与 cp-env.sh 同源同值）
 2. 停 host CP → 确认进程退出（`pgrep -af control-plane` 为空）
 3. WAL 收口：`sqlite3 /root/.agent-platform/control-plane.db "PRAGMA wal_checkpoint(TRUNCATE);"`——`.db-wal`/`.db-shm` 应清零/消失；仍在则按合并后状态一并备份
-4. 建 PVC 灌数据：apply `control-plane.yaml`（PVC 创建、Deployment 以空库起）→ `kubectl -n agents scale deploy control-plane --replicas=0` → 向 PVC 灌入迁移 DB（local-path 节点目录直拷或临时 pod kubectl cp，覆盖空库并删除其 `-wal`/`-shm`）→ scale 1
+4. 建 PVC 灌数据：`kubectl -n agents apply -f deploy/platform/control-plane.yaml`（PVC 创建、Deployment 以空库起；对象已显式 `namespace: agents`，命令再带 `-n` 双保险）→ `kubectl -n agents scale deploy control-plane --replicas=0` → 向 PVC 灌入迁移 DB（local-path 节点目录直拷或临时 pod kubectl cp，覆盖空库并删除其 `-wal`/`-shm`）→ scale 1
 5. 核对迁移一致性：容器 / session / catalog / 审计记录与迁移前快照逐项对拍
 6. paseo-router 切 selector（七步 runbook 见 `manifests/paseo-router.yaml` 头注释）
 7. 验收：API healthz/readyz、worker provision/release/wake/purge 冒烟、手机通道探针 + 实连
@@ -164,7 +164,7 @@ bootstrap（一次性，此后 worker 增删/wake/release/purge 零路由动作�
 3. 确认无集群 CP Pod 运行后，启动 host CP（cp-env.sh，DB 指回宿主机路径）
 4. paseo-router 恢复 manual-Endpoints 形态（无 selector Service + 节点内网 IP:8091）
 
-**升级（镜像发布节奏）**：merge → main CI 绿 → `git tag baseline-vX.Y`（release-retag 从 main sha 零重建复制）→ 改 `control-plane.yaml` 镜像 tag → apply（Recreate 重启 = 手机通道断几秒）。
+**升级（镜像发布节奏）**：发布 PR 内 manifest 已预引 next tag（共享发布序列的空闲位，如 `baseline-v2.3`）→ merge → main CI 绿 → `git tag` 打在 merge commit → release-retag 从该 commit 的 `sha-*` 零重建复制 → `kubectl -n agents apply`（**仅 retag 完成后执行**——提前 apply = 镜像不存在，ImagePullBackOff 响亮失败；Recreate 重启 = 手机通道断几秒）。⚠️ tag 命名空间全仓库统一（一个 tag 同时 stamp 三镜像），**严禁复用已占用 tag**（v1.x = worker/旧 Bun CP 线、v2.0–v2.2 = 网关线）——复用会静默拉到旧镜像。
 
 ## 版本 pin 清单（实测验证过的组合）
 

@@ -25,6 +25,7 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: control-plane-data
+  namespace: agents   # 显式固定——apply 不依赖 kubectl context 当前 namespace
   labels:
     app.kubernetes.io/name: control-plane
     app.kubernetes.io/managed-by: agent-platform
@@ -38,6 +39,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: control-plane
+  namespace: agents
   labels:
     app.kubernetes.io/name: control-plane
     app.kubernetes.io/managed-by: agent-platform
@@ -63,10 +65,13 @@ spec:
         fsGroup: 1000
       containers:
       - name: control-plane
-        # baseline-v2.0：Go 化重写后的新版本线（主版本跳变）——v1.x 是 2026-08-31
-        # 前的旧 Bun/TypeScript control-plane（git tag baseline-v1.0 已占用，且
-        # release-retag 按 tag 所指 commit 的 sha-* 复制，旧 tag 永不指向新镜像）
-        image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.0
+        # baseline-v2.3：共享发布序列的下一个空闲位。tag 命名空间全仓库统一
+        # （retag job 一个 tag 同时 stamp control-plane/codex-worker/llm-gateway
+        # 三镜像）——v1.x 系 worker/旧 Bun CP 线、v2.0–v2.2 系网关线均已占用，
+        # 复用会静默拉到旧镜像。SOP：发布 PR 内预引 next tag → merge → main CI
+        # 绿 → git tag（打在 merge commit）→ release-retag → apply（仅 retag
+        # 完成后；提前 apply = 镜像不存在，ImagePullBackOff 响亮失败非静默）。
+        image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.3
         imagePullPolicy: IfNotPresent
         ports:
         - name: api
@@ -136,6 +141,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: control-plane
+  namespace: agents
   labels:
     app.kubernetes.io/name: control-plane
 spec:

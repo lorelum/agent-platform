@@ -376,3 +376,20 @@ func TestLoadInClusterIgnoredWhenExplicitEnvPresent(t *testing.T) {
 		t.Fatal("部分显式 env 即使 in-cluster 可用也应报不完整")
 	}
 }
+
+func TestLoadStdioInClusterPodStaysLocal(t *testing.T) {
+	// 判定规则边界（review 二轮）：stdio 即便运行在带 ServiceAccount 的 Pod 内
+	// 也不自动发现 K8s——否则 stdio+K8sConfigured 触发双向禁则，误拒本地开发形态
+	clearK8sEnv(t)
+	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "stdio")
+	t.Setenv("KUBERNETES_SERVICE_HOST", "10.43.0.1")
+	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
+	fakeInClusterSADir(t)
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("stdio + in-cluster 环境应保持本地形态: %v", err)
+	}
+	if c.K8sConfigured {
+		t.Fatal("stdio 不应触发 in-cluster 自动发现")
+	}
+}

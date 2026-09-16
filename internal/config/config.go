@@ -118,7 +118,12 @@ func Load() (*Config, error) {
 		PaseoDomainSuffix:     os.Getenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX"),
 		PaseoVhostListen:      os.Getenv("CONTROL_PLANE_PASEO_VHOST_LISTEN"),
 	}
-	applyInClusterDefaults(c)
+	// in-cluster 发现仅 tcp 部署形态启用（#132 判定规则：stdio + 无显式 env =
+	// 本地开发——即便进程恰在带 ServiceAccount 的 Pod 内也不自动纳管，否则
+	// stdio+K8sConfigured 触发双向禁则误拒本地开发形态）
+	if c.RuntimeTransport == "tcp" {
+		applyInClusterDefaults(c)
+	}
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
