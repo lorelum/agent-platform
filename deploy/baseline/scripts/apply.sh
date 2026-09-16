@@ -2,8 +2,8 @@
 # ============================================================
 # apply.sh —— 部署基线到 namespace agents
 # 用法:
-#   ./apply.sh all      ns + secrets 校验 + 网关 + 中继
-#   ./apply.sh infra    ns + secrets 校验 + 网关 + cloudflared
+#   ./apply.sh all      ns + secrets 校验 + 网关 + paseo ingress
+#   ./apply.sh infra    ns + secrets 校验 + 网关 + paseo ingress
 #   ./apply.sh status   概览
 # 前置: kubectl 上下文正确；密钥由 bootstrap-secrets.sh 在集群侧创建
 #       （密钥出库 #22：apply 不再触碰 Secret，只做存在性校验）
@@ -111,10 +111,17 @@ apply_gateway() {
     networkpolicy/llm-gateway-egress --ignore-not-found
 }
 
-apply_relay() {
-  # happy 已退役（#56）；隧道客户端仍部署（paseo 手机通道 + 未来平台入口）
-  "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/cloudflared.yaml"
-  "${KUBECTL}" -n "${NS}" rollout status deployment/cloudflared --timeout=600s
+apply_paseo_ingress() {
+  # cloudflared 已全线退役（#139）：paseo 手机通道公网入口 = k3s Traefik 443
+  # （Ingress 通配 host + 手管证书 Secret，接线见 manifests/paseo-ingress.yaml）
+  # fail-closed：证书 Secret 前置校验——缺失时 Ingress 仍 apply 成功，但 Traefik
+  # 仅日志报 secret not found、症状在手机侧 TLS 失败（错误离症状远）；签发
+  # 与创建步骤见 README「paseo 暴露面」bootstrap 步骤 1
+  if ! "${KUBECTL}" -n "${NS}" get secret tls-worker-lorelum-com >/dev/null 2>&1; then
+    echo "缺 Secret tls-worker-lorelum-com（Traefik 通配证书）——先按 README『paseo 暴露面』步骤 1 签发并创建" >&2
+    exit 1
+  fi
+  "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/paseo-ingress.yaml"
 }
 
 show_status() {
@@ -125,12 +132,12 @@ show_status() {
 
 case "${TARGET}" in
   infra)
-    echo ">> 部署基础设施（ns/secrets 校验/网关/中继）..."
-    apply_namespace; check_secrets; apply_gateway; apply_relay
+    echo ">> 部署基础设施（ns/secrets 校验/网关/paseo ingress）..."
+    apply_namespace; check_secrets; apply_gateway; apply_paseo_ingress
     ;;
   all)
     echo ">> 部署基线基础设施全套..."
-    apply_namespace; check_secrets; apply_gateway; apply_relay
+    apply_namespace; check_secrets; apply_gateway; apply_paseo_ingress
     ;;
   status)
     show_status

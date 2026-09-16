@@ -1,0 +1,49 @@
+# ============================================================
+# paseo 暴露面公网入口（#139）：k3s Traefik 443 通配 Ingress。
+#   手机 → *.worker.lorelum.com（A 记录 → LB 443，灰云直连）
+#        → 本 Ingress（TLS 终止，证书 Secret tls-worker-lorelum-com）
+#        → paseo-router:8091 → control-plane vhost（hex12 校验/分发，ADR 0007 核心）
+#        → ctr-<hex12>.agents.svc:6767
+#
+# 形态依据（2026-09 集群实态）：
+#   - Traefik = k3s 自带 v3.7.8（kube-system），既有服务均为标准 Ingress
+#     （traefik class）——本接线随既有风格，不引入 IngressRoute CRD 用法
+#   - host 通配 *.worker.lorelum.com：v3 语法（Traefik 3.7.8 默认，无
+#     ruleSyntax 覆盖）下 Host 匹配器原生支持 `*.` 单标签通配——官方建议
+#     优先于 HostRegexp（可挂 TLS option 且更高效）；单标签语义与 hex12
+#     形态吻合。hex12 白名单在 vhost 层仍是最终门禁——不匹配即 404 不拨号
+#   - 证书 = 手动 certbot DNS-01 模式（与既有 tls-lorelum-com 同法，90 天
+#     手动续期）：签 *.worker.lorelum.com → kubectl create secret tls；
+#     CF DNS token 仅宿主侧 certbot 使用，不入库不入集群（bootstrap 见 README）
+#   - cloudflared/tunnel 已全线退役（#139）——公网入口唯一经 Traefik 443
+#
+# bootstrap（一次性，步骤与顺序见 deploy/baseline/README「paseo 暴露面」）：
+#   1. 证书：宿主机 certbot DNS-01 签 *.worker.lorelum.com，创建
+#      tls-worker-lorelum-com Secret（命令见 README）
+#   2. DNS：*.worker.lorelum.com A <LB IP>（灰云/DNS only）
+#   3. apply 本文件（apply.sh infra 链含此步）
+# ============================================================
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: paseo-worker
+  labels:
+    app.kubernetes.io/name: paseo-worker
+    app.kubernetes.io/managed-by: agent-platform
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - "*.worker.lorelum.com"
+      secretName: tls-worker-lorelum-com
+  rules:
+    - host: "*.worker.lorelum.com"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: paseo-router
+                port:
+                  number: 8091

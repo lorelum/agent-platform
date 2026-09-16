@@ -1,7 +1,7 @@
 # ============================================================
-# paseo-router Service（#127 / #132）：中心 cloudflared → control-plane
+# paseo-router Service（#127 / #132 / #139）：Traefik Ingress → control-plane
 # vhost 的集群内接线。selector 形态——直接选中常驻化 control-plane pod 的
-# vhost 端口（8091，Pod IP 监听，AP-06：仅集群内可达）。
+# vhost 端口（8091，Pod IP 监听，仅集群内可达；公网入口为 Traefik 443）。
 #
 # 切换 runbook（从 host 形态 manual-Endpoints 迁来，顺序固定，#132 范围 D）：
 #   1. 部署 control-plane Service/Deployment（deploy/platform/control-plane.yaml）

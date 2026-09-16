@@ -32,9 +32,10 @@ cleanup_gateway_tmp() {
   { [ -n "${GW_RENDERED}" ] && rm -f "${GW_RENDERED}" "${GW_BASE}" "${GW_SWITCH}"; } || true
 }
 
-# infra_deployments 基线基础设施 deployment（网关 + 隧道）；worker 不在列（#110）。
+# infra_deployments 基线基础设施 deployment（网关）；worker 不在列（#110）；
+# cloudflared 已全线退役（#139：manifest 删除，标签查询同步收窄）。
 infra_deployments() {
-  "${KUBECTL}" -n "${NS}" get deploy -l 'app in (llm-gateway-v2,cloudflared)' \
+  "${KUBECTL}" -n "${NS}" get deploy -l 'app=llm-gateway-v2' \
     -o jsonpath='{.items[*].metadata.name}'
 }
 
@@ -57,7 +58,7 @@ split_gateway_manifest() {
   ' "$1"
 }
 
-# 在已 checkout 的旧 tag 树内执行：ns → 网关(若有) → 中继，
+# 在已 checkout 的旧 tag 树内执行：ns → 网关(若有) → paseo ingress（若有），
 # 显式跳过一切 Secret 文件（secrets.enc.yaml / secrets.yaml / *.example）
 # 与 worker manifest（#110：控制面管辖，回滚不触碰）
 apply_without_secrets() {
@@ -118,10 +119,10 @@ apply_without_secrets() {
     fi
   done
 
-  # happy-server 已退役（#56，manifest 删除）；隧道客户端保留
-  for f in cloudflared; do
-    [ -f "${MANIFESTS}/${f}.yaml" ] && "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/${f}.yaml"
-  done
+  # happy-server 已退役（#56，manifest 删除）；cloudflared 已全线退役（#139，
+  # manifest 删除）——paseo 公网入口 = Traefik Ingress（回滚基线一并恢复）
+  [ -f "${MANIFESTS}/paseo-ingress.yaml" ] \
+    && "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/paseo-ingress.yaml"
   # worker manifest 不 apply（#110：控制面管辖；旧 tag 树内的 worker 文件跳过）
 
   for d in $(infra_deployments); do

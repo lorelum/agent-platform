@@ -204,11 +204,14 @@ func setPaseoExposureEnv(t *testing.T) {
 
 func TestLoadPaseoExposureValid(t *testing.T) {
 	setPaseoExposureEnv(t)
+	// 生产实际值为两级标签后缀（#139：worker.lorelum.com）——正例锁定
+	// 多标签形态，防 domainSuffixRe 未来收紧把 live 值悄悄拒掉
+	t.Setenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX", "worker.lorelum.com")
 	c, err := Load()
 	if err != nil {
-		t.Fatalf("合法暴露面配置应通过: %v", err)
+		t.Fatalf("合法暴露面配置应通过（两级后缀）: %v", err)
 	}
-	if !c.PaseoExposureEnabled || c.PaseoDomainSuffix != "lorelum.com" || c.PaseoVhostListen != "10.42.0.1:8091" {
+	if !c.PaseoExposureEnabled || c.PaseoDomainSuffix != "worker.lorelum.com" || c.PaseoVhostListen != "10.42.0.1:8091" {
 		t.Fatalf("配置未生效: %+v", c)
 	}
 }
@@ -236,7 +239,7 @@ func TestLoadPaseoExposureRejectsInvalid(t *testing.T) {
 		{"通配监听 IPv6", "lorelum.com", "[::]:8091"},
 		{"无 host 监听", "lorelum.com", ":8091"},
 		{"无端口", "lorelum.com", "10.42.0.1"},
-		{"localhost 非字面量", "lorelum.com", "localhost:8091"}, // review S2：bind 能成但 Endpoints 不认
+		{"localhost 非字面量", "lorelum.com", "localhost:8091"}, // review S2：bind 能成但 Service 转发只认 pod IP
 		{"主机名非字面量", "lorelum.com", "node1.internal:8091"},   // 同上
 	}
 	for _, tc := range cases {
