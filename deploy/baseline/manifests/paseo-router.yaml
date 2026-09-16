@@ -1,14 +1,21 @@
 # ============================================================
-# paseo-router Service（#127）：中心 cloudflared → control-plane vhost
-# 的集群内接线。manual-Endpoints 形态（无 selector）：control-plane 当前为
-# VPS 宿主机二进制（host 形态），不在集群内——Endpoints 手动指向节点 IP。
+# paseo-router Service（#127 / #132）：中心 cloudflared → control-plane
+# vhost 的集群内接线。selector 形态——直接选中常驻化 control-plane pod 的
+# vhost 端口（8091，Pod IP 监听，AP-06：仅集群内可达）。
 #
-# ⚠️ 过渡形态：control-plane 常驻化进集群后，本 Service 切换为 selector
-# 形态指向 control-plane pod（独立里程碑，切换时本文件退役改写）。
+# 切换 runbook（从 host 形态 manual-Endpoints 迁来，顺序固定，#132 范围 D）：
+#   1. 部署 control-plane Service/Deployment（deploy/platform/control-plane.yaml）
+#   2. Pod Ready 且 8091 监听（kubectl exec <cp-pod> -- cat /proc/net/tcp 或 healthz）
+#   3. 确认 selector 选中：kubectl -n agents get endpoints paseo-router
+#   4. apply 本 Service（selector 形态）
+#   5. 显式删除旧 manual Endpoints：kubectl -n agents delete endpoints paseo-router
+#      （kubectl apply 不删除"已存在但新文件没有"的对象——存量 Endpoints
+#      会与 selector 生成的 Endpoints 冲突，必须显式删）
+#   6. 核对 Endpoints/EndpointSlice 指向 control-plane pod IP（非节点 IP）
+#   7. 手机通道验收：公网探针 200 + 手机实连（helloNew/activeConnections）
 #
-# bootstrap：NODE_IP 替换为节点内网 IP 后 apply。防火墙确认（AP-06）：
-#   vhost 端口（8091）仅节点内网可达，公网接口不得监听——
-#   ss -tlnp | grep 8091 应只见内网 IP；云安全组不放行该端口。
+# host 形态回滚（观察期）：反向操作——恢复无 selector Service + manual
+# Endpoints（节点内网 IP:8091），apply 前先确认集群 CP 已 scale 0。
 # ============================================================
 apiVersion: v1
 kind: Service
@@ -16,19 +23,9 @@ metadata:
   name: paseo-router
 spec:
   type: ClusterIP
-  # 无 selector：Endpoints 手动管理（host 形态 CP 接线）
+  selector:
+    app.kubernetes.io/name: control-plane
   ports:
   - port: 8091
-    targetPort: 8091
-    protocol: TCP
----
-apiVersion: v1
-kind: Endpoints
-metadata:
-  name: paseo-router   # 与 Service 同名，自动关联
-subsets:
-- addresses:
-  - ip: <NODE_IP>   # bootstrap 替换：节点内网 IP（非公网）
-  ports:
-  - port: 8091
+    targetPort: 8091   # control-plane pod 的 vhost containerPort
     protocol: TCP

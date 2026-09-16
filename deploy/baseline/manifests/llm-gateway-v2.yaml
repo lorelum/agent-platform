@@ -154,8 +154,9 @@ subjects:
 - kind: ServiceAccount
   name: llm-gateway-v2
 ---
-# ingress：数据面仅 worker；管理面仅节点（kubelet 探针 / kubectl port-forward）。
-# control-plane 接入管理面时（后续里程碑）在此追加来源。
+# ingress：数据面仅 worker 与 control-plane；管理面仅节点（kubelet 探针 /
+# kubectl port-forward）与 control-plane（#132 常驻化接入：配置/健康/probe
+# 走管理面，/v1/gateway/models 走数据面——此前预留注释兑现）。
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -174,6 +175,15 @@ spec:
     ports:
     - protocol: TCP
       port: 8080
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: control-plane
+    ports:
+    - protocol: TCP
+      port: 8080
+    - protocol: TCP
+      port: 8081
   - ports:
     - protocol: TCP
       port: 8081

@@ -1,10 +1,11 @@
 # ============================================================
 # control-plane-rbac —— 控制面专用 ServiceAccount + 最小权限 Role
 # （SA + TokenRequest 两步走的第一步：host 形态下先退役 system:admin
-#   X509 万能证书；常驻化进集群后 Pod 挂同一 SA，kubelet 自动投影
-#   轮换 token，TokenRequest 完整体免费达成）
+#   X509 万能证书；常驻化（#132）后 Pod 挂同一 SA——kubelet 自动投影
+#   轮换 token，客户端按文件读取（control-plane.yaml 不设任何
+#   CONTROL_PLANE_K8S_* env，config 层 in-cluster 自动发现））
 #
-# 凭据使用（host 形态，live patch 零 PR）：
+# 凭据使用（host 形态回滚包，live patch 零 PR）：
 #   kubectl -n agents create token control-plane --duration=8760h
 #   → CONTROL_PLANE_K8S_TOKEN（env），CA 用 kubeconfig 同源 ca.pem
 #   到期换发 = 重新 create token + env 改一行 + 重启进程
