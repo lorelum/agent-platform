@@ -14,8 +14,8 @@ import (
 // ipcPort worker Service 的 IPC 端口（ADR 0005：4600 随监听者加入）。
 const ipcPort = 4600
 
-// DefaultRuntimeDialTemplate 默认拨号地址（集群内 FQDN）。集群外控制面经
-// env 覆盖（config.RuntimeDialTemplate，临时桥接——SA 落地后移除，#91）。
+// DefaultRuntimeDialTemplate 默认拨号地址（集群内 FQDN）。集群内控制面
+// （#132 常驻化）零配置直用；host 形态（回滚包）经 env 覆盖（#91 桥接保留）。
 const DefaultRuntimeDialTemplate = "{{service}}.{{namespace}}.svc.cluster.local:{{port}}"
 
 // formatDialAddr 应用拨号模板：占位符 {{service}}/{{namespace}}/{{port}}；

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -26,7 +27,8 @@ type Config struct {
 	// tcp=部署态拨号 worker :4600。与 Kubernetes 配置构成双向禁则（见 validate）。
 	RuntimeTransport string
 	// RuntimeDialTemplate runtime 拨号地址模板（{{service}}/{{namespace}}/{{port}}
-	// 占位符；空 = 默认集群内 FQDN）。集群外控制面的临时桥接——SA 落地后移除（#91）。
+	// 占位符；空 = 默认集群内 FQDN——常驻化（#132）即默认形态。host 形态
+	// （回滚包）经 env 覆盖（#91 桥接保留）。
 	RuntimeDialTemplate string
 	// Kubeconfig k8s 配置文件路径（空 = 集群内/默认加载）
 	Kubeconfig string
@@ -45,9 +47,13 @@ type Config struct {
 	GatewayDataURL string
 	// GatewayAdminToken llm-gateway 管理面 Bearer token；只来自 Secret/env，不入库。
 	GatewayAdminToken string
-	// Kubernetes REST 访问配置；本期只支持显式 env token，不自动发现 ServiceAccount。
+	// Kubernetes REST 访问配置，三形态（#132 判定规则）：
+	// ① 显式 env（host 形态）：API URL + CA + token/token 文件，全有或全无；
+	// ② in-cluster ServiceAccount 投影：无显式 env 时自动发现（tcp 部署态）；
+	// ③ 全缺：stdio 本地开发形态（tcp 由 validate 双向禁则拒启）。
 	K8sAPIURL     string
 	K8sToken      string
+	K8sTokenFile  string
 	K8sCAFile     string
 	K8sNamespace  string
 	K8sConfigured bool
@@ -100,6 +106,7 @@ func Load() (*Config, error) {
 		GatewayAdminToken:     os.Getenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN"),
 		K8sAPIURL:             os.Getenv("CONTROL_PLANE_K8S_API_URL"),
 		K8sToken:              os.Getenv("CONTROL_PLANE_K8S_TOKEN"),
+		K8sTokenFile:          os.Getenv("CONTROL_PLANE_K8S_TOKEN_FILE"),
 		K8sCAFile:             os.Getenv("CONTROL_PLANE_K8S_CA_FILE"),
 		K8sNamespace:          envOr("CONTROL_PLANE_K8S_NAMESPACE", "agents"),
 		RuntimeDialTemplate:   os.Getenv("CONTROL_PLANE_RUNTIME_DIAL_TEMPLATE"),
@@ -111,10 +118,38 @@ func Load() (*Config, error) {
 		PaseoDomainSuffix:     os.Getenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX"),
 		PaseoVhostListen:      os.Getenv("CONTROL_PLANE_PASEO_VHOST_LISTEN"),
 	}
+	applyInClusterDefaults(c)
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// inClusterSADir in-cluster ServiceAccount 投影目录（包级变量，同包测试可覆写）。
+var inClusterSADir = "/var/run/secrets/kubernetes.io/serviceaccount"
+
+// applyInClusterDefaults 无显式 K8s env 时尝试 in-cluster 配置（#132 判定规则）：
+// apiserver 地址取自集群环境（KUBERNETES_SERVICE_HOST/PORT），CA 与 token 走
+// kubelet 投影文件（token ~1h 轮换，消费侧按文件读取自动跟随）。投影缺失或不在
+// 集群内 = 未配置（stdio 本地开发继续可用；tcp 由 validate 双向禁则拒启）。
+func applyInClusterDefaults(c *Config) {
+	if c.K8sAPIURL != "" || c.K8sCAFile != "" || c.K8sToken != "" || c.K8sTokenFile != "" {
+		return // 显式 env 存在（哪怕部分）——in-cluster 不参与，残缺交 validate 拒
+	}
+	host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
+	if host == "" || port == "" {
+		return
+	}
+	tokenFile := filepath.Join(inClusterSADir, "token")
+	caFile := filepath.Join(inClusterSADir, "ca.crt")
+	for _, p := range []string{tokenFile, caFile} {
+		if st, err := os.Stat(p); err != nil || st.IsDir() {
+			return
+		}
+	}
+	c.K8sAPIURL = "https://" + net.JoinHostPort(host, port)
+	c.K8sCAFile = caFile
+	c.K8sTokenFile = tokenFile
 }
 
 var sha256DigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -141,12 +176,16 @@ func (c *Config) validate() error {
 	default:
 		return fmt.Errorf("非法 runtime transport %q（stdio|tcp）", c.RuntimeTransport)
 	}
-	// 认证形态（#91）：Bearer token（SA token，#109 X509 临时桥接已移除）。
-	authSet := c.K8sToken != ""
+	// 认证形态（#91/#132）：Bearer token（env）或 token 文件（in-cluster 投影），
+	// 二者互斥；全量 = API URL + CA + 恰好一个认证来源，部分设置 fail-closed。
+	if c.K8sToken != "" && c.K8sTokenFile != "" {
+		return fmt.Errorf("Kubernetes 认证互斥：CONTROL_PLANE_K8S_TOKEN 与 CONTROL_PLANE_K8S_TOKEN_FILE（或 in-cluster 投影）不得同时生效")
+	}
+	authSet := c.K8sToken != "" || c.K8sTokenFile != ""
 	k8sAny := c.K8sAPIURL != "" || c.K8sCAFile != "" || authSet
 	c.K8sConfigured = c.K8sAPIURL != "" && c.K8sCAFile != "" && authSet
 	if k8sAny && !c.K8sConfigured {
-		return fmt.Errorf("Kubernetes 配置不完整：须同时设置 API URL、CA 文件与 Bearer token（CONTROL_PLANE_K8S_TOKEN）")
+		return fmt.Errorf("Kubernetes 配置不完整：须同时设置 API URL、CA 文件与 Bearer token（或 token 文件）")
 	}
 	// 传输形态与 Kubernetes 配置的双向禁则（fail-closed，#87）：tcp 需要
 	// 集群对象与 Service :4600 作为连接目标；stdio+k8s 则是「本地 spawn 的

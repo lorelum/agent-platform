@@ -39,7 +39,7 @@ type LogReader interface {
 
 type RESTLogReader struct {
 	baseURL   *url.URL
-	token     string
+	auth      ClientAuth
 	namespace string
 	client    *http.Client
 	timeout   time.Duration
@@ -56,14 +56,15 @@ func parseAPIURL(apiURL string) (*url.URL, error) {
 }
 
 // NewRESTLogReader 构造标准库 Kubernetes REST reader；caFile 为空时使用系统 CA。
-// 凭据 = Bearer token（SA token；#109 X509 临时桥接已移除，与 NewClient 对齐）。
-func NewRESTLogReader(apiURL, token, caFile, namespace string, client *http.Client) (*RESTLogReader, error) {
+// 凭据 = ClientAuth（与 NewClient 同一套语义——#132）：BearerToken 静态，或
+// BearerTokenFile 每请求读取（in-cluster 投影 token ~1h 轮换，读侧自动跟随）。
+func NewRESTLogReader(apiURL string, auth ClientAuth, caFile, namespace string, client *http.Client) (*RESTLogReader, error) {
 	u, err := parseAPIURL(apiURL)
 	if err != nil {
 		return nil, err
 	}
-	if token == "" {
-		return nil, errors.New("Kubernetes API 凭据缺失（Bearer token）")
+	if err := auth.validate(); err != nil {
+		return nil, err
 	}
 	if namespace == "" {
 		return nil, errors.New("Kubernetes namespace is required")
@@ -91,7 +92,7 @@ func NewRESTLogReader(apiURL, token, caFile, namespace string, client *http.Clie
 		}
 		client = &http.Client{Transport: transport}
 	}
-	return &RESTLogReader{baseURL: u, token: token, namespace: namespace, client: client, timeout: DefaultRequestTimeout}, nil
+	return &RESTLogReader{baseURL: u, auth: auth, namespace: namespace, client: client, timeout: DefaultRequestTimeout}, nil
 }
 
 type podList struct {
@@ -191,7 +192,16 @@ func (r *RESTLogReader) do(ctx context.Context, method, path string, query url.V
 	if err != nil {
 		return nil, fmt.Errorf("build Kubernetes request: %w", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+r.token)
+	// token 文件每请求读取：投影 token 轮换后无感跟随（日志请求低频，读取代价可忽略）
+	token := r.auth.BearerToken
+	if r.auth.BearerTokenFile != "" {
+		b, err := os.ReadFile(r.auth.BearerTokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("read Kubernetes token file: %w", err)
+		}
+		token = strings.TrimSpace(string(b))
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
 	return doWithHeaderTimeout(r.client, req, r.timeout)
 }
