@@ -8,9 +8,10 @@
 # 形态依据（2026-09 集群实态）：
 #   - Traefik = k3s 自带 v3.7.8（kube-system），既有服务均为标准 Ingress
 #     （traefik class）——本接线随既有风格，不引入 IngressRoute CRD 用法
-#   - host 通配 *.worker.lorelum.com：Traefik kubernetes-ingress provider 将
-#     整标签通配 host 转译为 HostRegexp（v3 支持；hex12 白名单在 vhost 层
-#     仍是最终门禁——不匹配即 404 不拨号）
+#   - host 通配 *.worker.lorelum.com：v3 语法（Traefik 3.7.8 默认，无
+#     ruleSyntax 覆盖）下 Host 匹配器原生支持 `*.` 单标签通配——官方建议
+#     优先于 HostRegexp（可挂 TLS option 且更高效）；单标签语义与 hex12
+#     形态吻合。hex12 白名单在 vhost 层仍是最终门禁——不匹配即 404 不拨号
 #   - 证书 = 手动 certbot DNS-01 模式（与既有 tls-lorelum-com 同法，90 天
 #     手动续期）：签 *.worker.lorelum.com → kubectl create secret tls；
 #     CF DNS token 仅宿主侧 certbot 使用，不入库不入集群（bootstrap 见 README）

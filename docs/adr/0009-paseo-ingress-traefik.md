@@ -41,7 +41,7 @@ ADR 0007 落地后公网入口 = cloudflared tunnel（生产为 B 形态：老 r
 
 1. **数据面**：`手机 → DNS(*.worker.lorelum.com, A, 灰云) → Traefik 443 → Ingress(通配 host → paseo-router:8091) → CP vhost → ctr-<hex12>.agents.svc:6767`。443 非新增端口（Traefik 常驻），攻击面沿用既有 Traefik 暴露面；PASEO_PASSWORD 最终门禁不变。
 2. **命名**：第二级 `worker` = 用途总称（稳定域名资产，不绑工具）；首段 `paseo-` = 工具标注（保留 → vhost `^paseo-[0-9a-f]{12}\.` 校验与派生零改动）。hostname = `paseo-<hex12>.worker.lorelum.com`，CP 仅 `CONTROL_PLANE_PASEO_DOMAIN_SUFFIX` 值变更。
-3. **接线形态**：标准 Ingress（traefik class）+ host `*.worker.lorelum.com`（Traefik kubernetes-ingress provider 将整标签通配转译 HostRegexp，v3 支持）；hex12 白名单在 vhost 层为最终门禁。
+3. **接线形态**：标准 Ingress（traefik class）+ host `*.worker.lorelum.com`——v3 语法（Traefik 3.7.8 默认，无 ruleSyntax 覆盖）下 Host 匹配器**原生支持** `*.` 单标签通配（官方建议优先于 HostRegexp：可挂 TLS option 且更高效；单标签语义与 hex12 形态吻合）；hex12 白名单在 vhost 层为最终门禁。
 4. **证书**：手动 certbot DNS-01（与既有 `tls-lorelum-com` 同法，90 天手动续期）→ Secret `tls-worker-lorelum-com`；不引入 cert-manager（集群未部署，新增组件不值）。
 5. **cloudflared 全线退役**：删 CF 面板规则（先 `paseo-1` 显式、后通配——避免遮蔽解除令老线复活）+ zone `*` A 记录 + 老 tunnel + `cloudflared` Deployment 与全部仓库 manifest；`happy-secrets` 的 `tunnel-token` 键退出必需集。
 6. **存量语义**：hostnames 首启派生不回写（0007 决策 4 延用）——切换前创建的容器白名单固化老域名，须 purge 重建或手改 PVC 内 config；切换窗口前置清理存量测试容器。

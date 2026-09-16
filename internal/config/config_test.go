@@ -204,11 +204,14 @@ func setPaseoExposureEnv(t *testing.T) {
 
 func TestLoadPaseoExposureValid(t *testing.T) {
 	setPaseoExposureEnv(t)
+	// 生产实际值为两级标签后缀（#139：worker.lorelum.com）——正例锁定
+	// 多标签形态，防 domainSuffixRe 未来收紧把 live 值悄悄拒掉
+	t.Setenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX", "worker.lorelum.com")
 	c, err := Load()
 	if err != nil {
-		t.Fatalf("合法暴露面配置应通过: %v", err)
+		t.Fatalf("合法暴露面配置应通过（两级后缀）: %v", err)
 	}
-	if !c.PaseoExposureEnabled || c.PaseoDomainSuffix != "lorelum.com" || c.PaseoVhostListen != "10.42.0.1:8091" {
+	if !c.PaseoExposureEnabled || c.PaseoDomainSuffix != "worker.lorelum.com" || c.PaseoVhostListen != "10.42.0.1:8091" {
 		t.Fatalf("配置未生效: %+v", c)
 	}
 }
