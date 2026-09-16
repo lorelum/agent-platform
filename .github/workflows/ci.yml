@@ -106,6 +106,32 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all -- agent-runtime/src/generated web/src/api)"
           git diff --exit-code -- agent-runtime/src/generated web/src/api
 
+  # web 前端门禁（#137）：typecheck + vite build 产出静态构建产物。
+  # 与 verify / contract-gen 并行，不阻塞镜像构建关键路径（web 不进任何镜像）。
+  web-build:
+    name: web typecheck · build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Typecheck
+        working-directory: web
+        run: |
+          npm ci
+          npm run typecheck
+
+      - name: Build
+        working-directory: web
+        run: npm run build
+
   # 镜像构建按输入变化触发（#14）：codex / paseo CLI 是发行包安装——
   # 输入不变就没有重建理由。
   # ci.yml 自身列进全部过滤器（workflow 改动影响所有构建路径，宁可多建）。
