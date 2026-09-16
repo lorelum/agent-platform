@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Schemas } from '../api/client';
 import { withNetworkGuard } from '../api/client';
 import { listContainers } from '../api/endpoints';
-import { ErrorBanner, Loading, StatusBadge } from '../ui';
+import { EmptyState, ErrorBanner, Loading, StatusBadge, statusLabel } from '../ui';
 
 type ContainerSummary = Schemas['ContainerSummary'];
 
@@ -11,33 +11,36 @@ export default function Containers() {
   const [nextToken, setNextToken] = useState('');
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
-  const loadingMore = useRef(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const inFlight = useRef(false);
 
-  // 加载第一页（重置）。StrictMode 双执行由 inFlight ref 挡住第二次。
-  useEffect(() => {
-    if (loadingMore.current) return;
-    loadingMore.current = true;
-    void (async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const res = await withNetworkGuard(() => listContainers());
-        setItems(res.items);
-        setNextToken(res.next_page_token);
-      } catch (err) {
-        setError(err);
-      } finally {
-        setLoading(false);
-        loadingMore.current = false;
-      }
-    })();
+  const refresh = useCallback(async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setRefreshing(true);
+    setError(null);
+    try {
+      const res = await withNetworkGuard(() => listContainers());
+      setItems(res.items);
+      setNextToken(res.next_page_token);
+    } catch (err) {
+      // 刷新失败时保留旧数据，避免短暂网络抖动让页面变成空白。
+      setError(err);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+      inFlight.current = false;
+    }
   }, []);
 
-  // 分页纪律（#137）：next_page_token 非空 = 还有下一页，提供"继续加载"，
-  // 不得静默只展示第一页（后端默认 page_size 50）。
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
   async function loadMore() {
-    if (loadingMore.current || nextToken === '') return;
-    loadingMore.current = true;
+    if (inFlight.current || nextToken === '') return;
+    inFlight.current = true;
+    setRefreshing(true);
     setError(null);
     try {
       const res = await withNetworkGuard(() => listContainers(nextToken));
@@ -46,29 +49,44 @@ export default function Containers() {
     } catch (err) {
       setError(err);
     } finally {
-      loadingMore.current = false;
+      setRefreshing(false);
+      inFlight.current = false;
     }
   }
+
+  const counts = countStatuses(items);
 
   return (
     <div className="page">
       <div className="page-head">
-        <h2>容器</h2>
-        <button
-          type="button"
-          className="btn"
-          onClick={() => {
-            window.location.reload();
-          }}
-        >
-          刷新
+        <div>
+          <p className="eyebrow">运行资源</p>
+          <h2>容器</h2>
+          <p className="muted">查看控制面登记的 worker 状态。创建容器暂通过 API/协作路径完成。</p>
+        </div>
+        <button type="button" className="btn" onClick={() => void refresh()} disabled={refreshing}>
+          {refreshing ? '刷新中…' : '刷新'}
         </button>
       </div>
       <ErrorBanner error={error} />
+      {!loading ? (
+        <div className="summary-grid">
+          <SummaryCard label="已加载" value={items.length} />
+          <SummaryCard label="运行中" value={counts.running} tone="ok" />
+          <SummaryCard label="处理中" value={counts.creating} tone="info" />
+          <SummaryCard label="需关注" value={counts.failed + counts.deleting} tone="warn" />
+        </div>
+      ) : null}
       {loading ? (
-        <Loading />
+        <Loading label="正在读取容器列表…" />
+      ) : items.length === 0 ? (
+        <EmptyState>
+          <strong>{error === null ? '暂无容器' : '暂时无法读取容器'}</strong>
+          <span>{error === null ? '当前控制面还没有登记 worker。' : '请检查控制面连接后重试。'}</span>
+          {error !== null ? <button type="button" className="btn btn-small" onClick={() => void refresh()} disabled={refreshing}>重试</button> : null}
+        </EmptyState>
       ) : (
-        <>
+        <div className="table-scroll">
           <table className="table">
             <thead>
               <tr>
@@ -81,41 +99,58 @@ export default function Containers() {
               </tr>
             </thead>
             <tbody>
-              {items.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="muted">
-                    暂无容器
+              {items.map((c) => (
+                <tr key={c.id}>
+                  <td className="strong">{c.name}</td>
+                  <td className="mono">{c.id}</td>
+                  <td>{c.framework}</td>
+                  <td><StatusBadge value={c.status} /></td>
+                  <td>
+                    {c.failureReason ? (
+                      <span title={c.failureReason}>{statusLabel(c.failureReason)}</span>
+                    ) : c.status === 'failed' ? '未知原因' : '—'}
+                  </td>
+                  <td>
+                    <a className="btn btn-small" href={`#/containers/${encodeURIComponent(c.id)}`}>
+                      查看详情
+                    </a>
                   </td>
                 </tr>
-              ) : (
-                items.map((c) => (
-                  <tr key={c.id}>
-                    <td>{c.name}</td>
-                    <td className="mono">{c.id}</td>
-                    <td>{c.framework}</td>
-                    <td>
-                      <StatusBadge value={c.status} />
-                    </td>
-                    <td>{c.failureReason ?? (c.status === 'failed' ? '—' : '')}</td>
-                    <td>
-                      <a className="btn btn-small" href={`#/containers/${encodeURIComponent(c.id)}`}>
-                        详情
-                      </a>
-                    </td>
-                  </tr>
-                ))
-              )}
+              ))}
             </tbody>
           </table>
-          {nextToken !== '' ? (
-            <div className="mt">
-              <button type="button" className="btn" onClick={() => void loadMore()}>
-                继续加载（还有下一页）
-              </button>
-            </div>
-          ) : null}
-        </>
+        </div>
       )}
+      {nextToken !== '' ? (
+        <div className="pagination-bar">
+          <span className="muted">列表还有更多结果</span>
+          <button type="button" className="btn" onClick={() => void loadMore()} disabled={refreshing}>
+            {refreshing ? '加载中…' : '继续加载'}
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function countStatuses(items: ContainerSummary[]) {
+  return items.reduce(
+    (counts, item) => {
+      if (item.status === 'running') counts.running += 1;
+      if (item.status === 'creating') counts.creating += 1;
+      if (item.status === 'failed') counts.failed += 1;
+      if (item.status === 'deleting') counts.deleting += 1;
+      return counts;
+    },
+    { running: 0, creating: 0, failed: 0, deleting: 0 },
+  );
+}
+
+function SummaryCard({ label, value, tone = 'neutral' }: { label: string; value: number; tone?: string }) {
+  return (
+    <div className={`summary-card summary-${tone}`}>
+      <span>{label}</span>
+      <strong>{value}</strong>
     </div>
   );
 }

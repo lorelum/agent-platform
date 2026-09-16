@@ -19,6 +19,7 @@ import {
 /** 校验管理员 token。成功 204 无 body（不得调 json()）；失败 401/400。 */
 export async function login(token: string): Promise<void> {
   const res = await fetch('/v1/auth/login', {
+    cache: 'no-store',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ token } satisfies Schemas['LoginRequest']),
@@ -36,6 +37,18 @@ export async function listContainers(pageToken?: string): Promise<Schemas['Conta
   return readJson(res);
 }
 
+/** 读取全部容器页。调用方只需要展示选择器时使用，避免静默漏掉后续页。 */
+export async function listAllContainers(): Promise<Schemas['ContainerSummary'][]> {
+  const items: Schemas['ContainerSummary'][] = [];
+  let pageToken: string | undefined;
+  do {
+    const page = await listContainers(pageToken);
+    items.push(...page.items);
+    pageToken = page.next_page_token || undefined;
+  } while (pageToken !== undefined);
+  return items;
+}
+
 export async function getContainer(id: string): Promise<Schemas['ContainerDetail']> {
   const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}`);
   return readJson(res);
@@ -51,12 +64,14 @@ export async function releaseContainer(id: string): Promise<Schemas['ContainerOp
  * 真删除（PVC×3 与 Secret，不可逆）。二段确认：query confirm 必须等于
  * containerId；缺失时后端 400 CONFIRM_REQUIRED 并指引先 /release。
  */
-export async function purgeContainer(id: string): Promise<void> {
+export async function purgeContainer(id: string): Promise<Schemas['ContainerOperationResponse']> {
   const query = new URLSearchParams({ confirm: id });
   const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}?${query}`, {
     method: 'DELETE',
   });
-  await expectNoContent(res);
+  // purge 与 profile delete 不同：契约返回 202 + ContainerOperationResponse，
+  // 不能复用只接受 204 的 expectNoContent。
+  return readJson(res);
 }
 
 /** 容器日志（text/plain）。本期仅 tail 拉取 + 手动刷新，无 follow。 */

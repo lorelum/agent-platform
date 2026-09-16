@@ -1,33 +1,35 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Schemas } from '../api/client';
 import { isRecord, withNetworkGuard } from '../api/client';
 import {
   activateProfile,
   createProfile,
   deleteProfile,
-  listContainers,
+  listAllContainers,
   listProfiles,
   listUpstreamModels,
   updateProfile,
 } from '../api/endpoints';
-import { Dialog, ErrorBanner, InfoBanner, Loading } from '../ui';
+import { Dialog, EmptyState, ErrorBanner, InfoBanner, Loading, statusLabel } from '../ui';
 
 type CatalogProfile = Schemas['CatalogProfile'];
 
 export default function Catalog() {
   const [profiles, setProfiles] = useState<CatalogProfile[]>([]);
   const [error, setError] = useState<unknown>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   // 编辑/创建对话框：mode=null 关闭；create 无 profile；edit 带 profile
   const [editing, setEditing] = useState<{ mode: 'create' } | { mode: 'edit'; profile: CatalogProfile } | null>(null);
   const [deleting, setDeleting] = useState<CatalogProfile | null>(null);
   const [activating, setActivating] = useState<CatalogProfile | null>(null);
   const inFlight = useRef(false);
 
-  async function refresh() {
+  const refresh = useCallback(async () => {
     if (inFlight.current) return;
     inFlight.current = true;
-    setLoading(true);
+    setRefreshing(true);
     setError(null);
     try {
       const res = await withNetworkGuard(() => listProfiles());
@@ -36,21 +38,26 @@ export default function Catalog() {
       setError(err);
     } finally {
       setLoading(false);
+      setRefreshing(false);
       inFlight.current = false;
     }
-  }
+  }, []);
 
   useEffect(() => {
     void refresh();
-  }, []);
+  }, [refresh]);
 
   return (
     <div className="page">
       <div className="page-head">
-        <h2>Catalog Profiles</h2>
+        <div>
+          <p className="eyebrow">模型目录</p>
+          <h2>Catalog Profiles</h2>
+          <p className="muted">管理可复用的模型目录，并将目录受理到运行中的容器。</p>
+        </div>
         <div className="row">
-          <button type="button" className="btn" onClick={() => void refresh()}>
-            刷新
+          <button type="button" className="btn" onClick={() => void refresh()} disabled={refreshing}>
+            {refreshing ? '刷新中…' : '刷新'}
           </button>
           <button type="button" className="btn btn-primary" onClick={() => setEditing({ mode: 'create' })}>
             新建 profile
@@ -58,29 +65,30 @@ export default function Catalog() {
         </div>
       </div>
       <ErrorBanner error={error} />
-      {loading ? (
+      {notice !== null ? <InfoBanner title={notice} /> : null}
+      {loading && profiles.length === 0 ? (
         <Loading />
+      ) : profiles.length === 0 ? (
+        <EmptyState>
+          <strong>{error === null ? '暂无 profile' : '暂时无法读取 profile'}</strong>
+          <span>{error === null ? '可以先新建一个模型目录。' : '请检查控制面连接后重试。'}</span>
+          {error !== null ? <button type="button" className="btn btn-small" onClick={() => void refresh()} disabled={refreshing}>重试</button> : null}
+        </EmptyState>
       ) : (
-        <table className="table">
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>框架</th>
-              <th>名称</th>
-              <th>更新时间</th>
-              <th>模型条目</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {profiles.length === 0 ? (
+        <div className="table-scroll">
+          <table className="table">
+            <thead>
               <tr>
-                <td colSpan={6} className="muted">
-                  暂无 profile
-                </td>
+                <th>ID</th>
+                <th>框架</th>
+                <th>名称</th>
+                <th>更新时间</th>
+                <th>模型条目</th>
+                <th />
               </tr>
-            ) : (
-              profiles.map((p) => (
+            </thead>
+            <tbody>
+              {profiles.map((p) => (
                 <tr key={p.id}>
                   <td className="mono">{p.id}</td>
                   <td>{p.framework}</td>
@@ -99,17 +107,18 @@ export default function Catalog() {
                     </button>
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
 
       {editing !== null ? (
         <ProfileFormDialog
           editing={editing}
-          onDone={() => {
+          onDone={(message) => {
             setEditing(null);
+            setNotice(message);
             void refresh();
           }}
           onCancel={() => setEditing(null)}
@@ -118,8 +127,9 @@ export default function Catalog() {
       {deleting !== null ? (
         <DeleteProfileDialog
           profile={deleting}
-          onDone={() => {
+          onDone={(message) => {
             setDeleting(null);
+            setNotice(message);
             void refresh();
           }}
           onCancel={() => setDeleting(null)}
@@ -150,7 +160,7 @@ function ProfileFormDialog({
   onCancel,
 }: {
   editing: { mode: 'create' } | { mode: 'edit'; profile: CatalogProfile };
-  onDone: () => void;
+  onDone: (message: string) => void;
   onCancel: () => void;
 }) {
   const isEdit = editing.mode === 'edit';
@@ -165,10 +175,11 @@ function ProfileFormDialog({
           {
             entries: [
               {
-                displayName: '显示名（codex /model 菜单）',
-                model: '实际请求模型（上游 slug）',
+                displayName: 'deepseek-v4-flash',
+                model: 'deepseek/deepseek-v4-flash',
                 contextWindow: 400000,
-                reasoningLevels: ['high', 'medium', 'low'],
+                reasoningLevels: ['low', 'medium', 'high', 'xhigh'],
+                defaultReasoning: 'medium',
               },
             ],
           },
@@ -179,13 +190,21 @@ function ProfileFormDialog({
   const [error, setError] = useState<unknown>(null);
   const [parseError, setParseError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const saveInFlight = useRef(false);
 
   // data 纪律（#137）：raw JSON textarea——前端 JSON.parse 错误本地可见（不发请求），
   // 服务端校验 400/422 经 ErrorBanner 可见；不做结构化表单。
   async function onSave() {
-    if (busy) return;
+    if (saveInFlight.current) return;
     setParseError(null);
     setError(null);
+    const cleanId = id.trim();
+    const cleanFramework = framework.trim();
+    const cleanName = name.trim();
+    if (cleanId === '' || cleanFramework === '' || cleanName === '') {
+      setParseError('ID、框架和名称都不能为空。');
+      return;
+    }
     let data: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(dataText);
@@ -198,26 +217,28 @@ function ProfileFormDialog({
       setParseError(`JSON 解析失败：${err instanceof Error ? err.message : String(err)}`);
       return;
     }
+    saveInFlight.current = true;
     setBusy(true);
     try {
       if (isEdit) {
         // 编辑：id 只读不可改；组装 CatalogProfileUpdateRequest（无 id 字段）
         await withNetworkGuard(() =>
-          updateProfile(editing.profile.id, { framework, name, data }),
+          updateProfile(editing.profile.id, { framework: cleanFramework, name: cleanName, data }),
         );
       } else {
-        await withNetworkGuard(() => createProfile({ id, framework, name, data }));
+        await withNetworkGuard(() => createProfile({ id: cleanId, framework: cleanFramework, name: cleanName, data }));
       }
-      onDone();
+      onDone(isEdit ? 'profile 已更新' : 'profile 已创建');
     } catch (err) {
       setError(err);
     } finally {
       setBusy(false);
+      saveInFlight.current = false;
     }
   }
 
   return (
-    <Dialog title={isEdit ? `编辑 profile · ${editing.profile.id}` : '新建 profile'} onDismiss={onCancel}>
+    <Dialog title={isEdit ? `编辑 profile · ${editing.profile.id}` : '新建 profile'} onDismiss={onCancel} dismissDisabled={busy}>
       <div className="stack">
         <label className="field-label">
           ID{isEdit ? '（只读，不可修改）' : ''}
@@ -229,9 +250,20 @@ function ProfileFormDialog({
             placeholder="如 gpt-5.2-codex"
           />
         </label>
-        <label className="field-label">
+        <label className="field-label" htmlFor="profile-framework">
           框架
-          <input value={framework} onChange={(e) => setFramework(e.target.value)} placeholder="codex / pi / opencode" />
+          <input
+            id="profile-framework"
+            list="framework-options"
+            value={framework}
+            onChange={(e) => setFramework(e.target.value)}
+            placeholder="codex / pi / opencode"
+          />
+          <datalist id="framework-options">
+            <option value="codex" />
+            <option value="pi" />
+            <option value="opencode" />
+          </datalist>
         </label>
         <label className="field-label">
           名称
@@ -239,6 +271,7 @@ function ProfileFormDialog({
         </label>
         <label className="field-label">
           data（raw JSON）
+          <span className="muted">示例来自当前 baseline；保存前请确认模型 slug 和上游名单一致。</span>
           <textarea
             className="mono textarea"
             value={dataText}
@@ -258,7 +291,7 @@ function ProfileFormDialog({
             type="button"
             className="btn btn-primary"
             onClick={() => void onSave()}
-            disabled={busy || (!isEdit && (id === '' || framework === '' || name === ''))}
+            disabled={busy || id.trim() === '' || framework.trim() === '' || name.trim() === ''}
           >
             {busy ? '保存中…' : '保存'}
           </button>
@@ -279,29 +312,32 @@ function DeleteProfileDialog({
   onCancel,
 }: {
   profile: CatalogProfile;
-  onDone: () => void;
+  onDone: (message: string) => void;
   onCancel: () => void;
 }) {
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const deleteInFlight = useRef(false);
 
   async function onDelete() {
-    if (busy) return;
+    if (deleteInFlight.current) return;
+    deleteInFlight.current = true;
     setBusy(true);
     setError(null);
     try {
       // 204 成功；被容器引用时 409（契约：引用时拒绝删除）——ErrorBanner 呈现后端 message
       await withNetworkGuard(() => deleteProfile(profile.id));
-      onDone();
+      onDone('profile 已删除');
     } catch (err) {
       setError(err);
     } finally {
       setBusy(false);
+      deleteInFlight.current = false;
     }
   }
 
   return (
-    <Dialog title={`删除 profile · ${profile.id}`} onDismiss={onCancel}>
+    <Dialog title={`删除 profile · ${profile.id}`} onDismiss={onCancel} dismissDisabled={busy}>
       <div className="stack">
         <div>确认删除 profile「{profile.name}」（{profile.id}）？</div>
         <p className="muted">被容器引用时后端将拒绝删除（409）。</p>
@@ -327,20 +363,31 @@ function ActivateDialog({ profile, onCancel }: { profile: CatalogProfile; onCanc
   const [accepted, setAccepted] = useState<string | null>(null);
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    void (async () => {
-      try {
-        const res = await withNetworkGuard(() => listContainers());
-        setContainers(res.items);
-      } catch (err) {
-        setError(err);
-      }
-    })();
+  const activateInFlight = useRef(false);
+  const loadContainersInFlight = useRef(false);
+  const [loading, setLoading] = useState(true);
+  const loadContainers = useCallback(async () => {
+    if (loadContainersInFlight.current) return;
+    loadContainersInFlight.current = true;
+    setLoading(true);
+    setError(null);
+    try {
+      setContainers(await withNetworkGuard(() => listAllContainers()));
+    } catch (err) {
+      setError(err);
+    } finally {
+      setLoading(false);
+      loadContainersInFlight.current = false;
+    }
   }, []);
 
+  useEffect(() => {
+    void loadContainers();
+  }, [loadContainers]);
+
   async function onActivate() {
-    if (busy || selected === '') return;
+    if (activateInFlight.current || selected === '') return;
+    activateInFlight.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -351,11 +398,12 @@ function ActivateDialog({ profile, onCancel }: { profile: CatalogProfile; onCanc
       setError(err);
     } finally {
       setBusy(false);
+      activateInFlight.current = false;
     }
   }
 
   return (
-    <Dialog title={`激活 profile · ${profile.id}`} onDismiss={onCancel}>
+    <Dialog title={`激活 profile · ${profile.id}`} onDismiss={onCancel} dismissDisabled={busy}>
       {accepted !== null ? (
         <div className="stack">
           {/* 展示纪律（#137）：无"已生效"回读源（契约边界）——只显示处理中（已受理），不自动轮询 */}
@@ -378,19 +426,37 @@ function ActivateDialog({ profile, onCancel }: { profile: CatalogProfile; onCanc
           </p>
           <label className="field-label">
             目标容器
-            {containers === null ? (
+            {containers === null && loading ? (
               <Loading label="容器列表加载中…" />
+            ) : containers === null ? (
+              <div className="stack">
+                <span className="muted">容器列表读取失败。</span>
+                <button type="button" className="btn btn-small" onClick={() => void loadContainers()} disabled={loading}>重试</button>
+              </div>
             ) : (
               <select value={selected} onChange={(e) => setSelected(e.target.value)}>
                 <option value="">— 选择容器 —</option>
-                {containers.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}（{c.id}，{c.status}）
-                  </option>
-                ))}
+                {containers.map((c) => {
+                  const statusAvailable = c.status === 'running';
+                  const frameworkAvailable = c.framework === profile.framework;
+                  const available = statusAvailable && frameworkAvailable;
+                  const reason = !statusAvailable
+                    ? `${statusLabel(c.status)}，不可用`
+                    : !frameworkAvailable
+                      ? `框架 ${c.framework} 不匹配`
+                      : statusLabel(c.status);
+                  return (
+                    <option key={c.id} value={c.id} disabled={!available}>
+                      {c.name}（{c.id}，{reason}）
+                    </option>
+                  );
+                })}
               </select>
             )}
           </label>
+          {containers !== null && !containers.some((c) => c.status === 'running' && c.framework === profile.framework) ? (
+            <p className="muted">当前没有与 profile 框架匹配的运行中容器，只有 running 且框架为 {profile.framework} 的容器可以激活。</p>
+          ) : null}
           <ErrorBanner error={error} />
           <div className="row">
             <button
@@ -417,9 +483,11 @@ function UpstreamModels() {
   const [models, setModels] = useState<Schemas['UpstreamModelList'] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
 
-  async function load() {
-    if (busy) return;
+  const load = useCallback(async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -428,9 +496,14 @@ function UpstreamModels() {
     } catch (err) {
       setError(err);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   return (
     <section className="card">
@@ -438,13 +511,15 @@ function UpstreamModels() {
       <p className="muted">
         控制面代理拉取网关当前上游的 /v1/models（与网关页的「Gateway 当前可用模型」是两个不同名单）。
       </p>
-      {models === null ? (
+      {models === null && busy ? <Loading label="正在读取上游模型名单…" /> : null}
+      {models === null && !busy ? (
         <div className="row">
           <button type="button" className="btn" onClick={() => void load()} disabled={busy}>
-            {busy ? '拉取中…' : '拉取名单'}
+            拉取名单
           </button>
         </div>
-      ) : (
+      ) : null}
+      {models !== null ? (
         <>
           <div className="row">
             <button type="button" className="btn" onClick={() => void load()} disabled={busy}>
@@ -463,7 +538,7 @@ function UpstreamModels() {
             </ul>
           )}
         </>
-      )}
+      ) : null}
       <ErrorBanner error={error} />
     </section>
   );

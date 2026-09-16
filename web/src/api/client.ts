@@ -66,7 +66,7 @@ export async function authedFetch(path: string, init?: RequestInit): Promise<Res
   const token = getStoredToken();
   const headers = new Headers(init?.headers);
   if (token) headers.set('Authorization', `Bearer ${token}`);
-  const res = await fetch(path, { ...init, headers });
+  const res = await fetch(path, { cache: 'no-store', ...init, headers });
   if (res.status === 401) {
     clearToken();
     navigate('/login');

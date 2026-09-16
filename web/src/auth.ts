@@ -5,7 +5,8 @@
 const TOKEN_KEY = 'ap-console-token';
 
 export function getStoredToken(): string | null {
-  return window.localStorage.getItem(TOKEN_KEY);
+  const token = window.localStorage.getItem(TOKEN_KEY)?.trim() ?? '';
+  return token === '' ? null : token;
 }
 
 export function storeToken(token: string): void {

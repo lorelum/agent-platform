@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Schemas } from '../api/client';
 import { isRecord, withNetworkGuard } from '../api/client';
 import { gatewayConfig, gatewayHealth, gatewayModels } from '../api/endpoints';
-import { ErrorBanner, Field, StatusBadge } from '../ui';
+import { ErrorBanner, Field, InfoBanner, Loading, StatusBadge } from '../ui';
 
 // 网关页（只读，#137）：health / models / config 三个 GET。
 // 写操作（PUT /gateway/config、probe、metrics）不进前端——密钥纪律 + 全局爆炸半径。
@@ -14,6 +14,9 @@ export default function Gateway() {
       <p className="muted">
         排障入口：health 看上游状态、models 看 Gateway 当前可用模型、config 看生效配置（key 仅指纹脱敏展示）。
       </p>
+      <InfoBanner title="只读页面">
+        <div>这里不会修改 Gateway 配置，也不会触发主动 probe；异常会保留后端返回的状态和 traceId。</div>
+      </InfoBanner>
       <HealthCard />
       <ModelsCard />
       <ConfigCard />
@@ -25,40 +28,44 @@ function HealthCard() {
   const [health, setHealth] = useState<Schemas['GatewayHealthView'] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
 
-  // 展示纪律：503 仍解析并完整展示 GatewayHealthView（脱敏上游不可用详情），
-  // status=upstream-error 徽章 + detail 可见——异常态非静默（endpoints 层已吞 503 状态码语义）。
-  async function load() {
-    if (busy) return;
+  const load = useCallback(async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
-      const h = await withNetworkGuard(() => gatewayHealth());
-      setHealth(h);
+      setHealth(await withNetworkGuard(() => gatewayHealth()));
     } catch (err) {
       setError(err);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   return (
     <section className="card">
-      <h3>上游健康</h3>
-      {health === null ? (
-        <div className="row">
-          <button type="button" className="btn" onClick={() => void load()} disabled={busy}>
-            {busy ? '检查中…' : '检查健康'}
-          </button>
+      <div className="section-head">
+        <div>
+          <h3>上游健康</h3>
+          <span className="muted">异常时 Gateway 仍可能返回 503 + 健康视图。</span>
         </div>
-      ) : (
+        <button type="button" className="btn btn-small" onClick={() => void load()} disabled={busy}>
+          {busy ? '检查中…' : '刷新'}
+        </button>
+      </div>
+      {health === null && busy ? <Loading label="正在检查 Gateway…" /> : null}
+      {health !== null ? (
         <>
-          <div className="row">
+          <div className="row status-line">
             <StatusBadge value={health.status} />
-            {health.cached ? <span className="muted">（缓存结果）</span> : null}
-            <button type="button" className="btn btn-small" onClick={() => void load()} disabled={busy}>
-              {busy ? '刷新中…' : '刷新'}
-            </button>
+            {health.cached ? <span className="muted">缓存结果</span> : <span className="muted">实时检查</span>}
           </div>
           <div className="field-grid">
             <Field label="检查时间">{health.checkedAt}</Field>
@@ -66,7 +73,8 @@ function HealthCard() {
             <Field label="详情">{health.detail ?? '—'}</Field>
           </div>
         </>
-      )}
+      ) : null}
+      {!busy && health === null && error === null ? <p className="muted">暂无健康数据。</p> : null}
       <ErrorBanner error={error} />
     </section>
   );
@@ -76,41 +84,41 @@ function ModelsCard() {
   const [models, setModels] = useState<Schemas['GatewayModelsResponse'] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
 
-  async function load() {
-    if (busy) return;
+  const load = useCallback(async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
-      const m = await withNetworkGuard(() => gatewayModels());
-      setModels(m);
+      setModels(await withNetworkGuard(() => gatewayModels()));
     } catch (err) {
       setError(err);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   return (
     <section className="card">
-      <h3>Gateway 当前可用模型</h3>
-      <p className="muted">经 Gateway 数据面 GET /v1/models 透传（与 Catalog 页的「当前上游模型名单」是两个不同名单）。</p>
-      {models === null ? (
-        <div className="row">
-          <button type="button" className="btn" onClick={() => void load()} disabled={busy}>
-            {busy ? '拉取中…' : '拉取模型'}
-          </button>
+      <div className="section-head">
+        <div>
+          <h3>Gateway 当前可用模型</h3>
+          <span className="muted">来自 Gateway 数据面 /v1/models。</span>
         </div>
-      ) : (
-        <>
-          <div className="row">
-            <button type="button" className="btn btn-small" onClick={() => void load()} disabled={busy}>
-              {busy ? '刷新中…' : '刷新'}
-            </button>
-          </div>
-          <GatewayModelsView models={models} />
-        </>
-      )}
+        <button type="button" className="btn btn-small" onClick={() => void load()} disabled={busy}>
+          {busy ? '刷新中…' : '刷新'}
+        </button>
+      </div>
+      {models === null && busy ? <Loading label="正在读取模型…" /> : null}
+      {models !== null ? <GatewayModelsView models={models} /> : null}
+      {!busy && models === null && error === null ? <p className="muted">暂无模型数据。</p> : null}
       <ErrorBanner error={error} />
     </section>
   );
@@ -123,10 +131,11 @@ function GatewayModelsView({ models }: { models: Schemas['GatewayModelsResponse'
     const ids = data
       .map((item) => (isRecord(item) && typeof item.id === 'string' ? item.id : null))
       .filter((id): id is string => id !== null);
-    if (ids.length > 0) {
+    const uniqueIds = [...new Set(ids)];
+    if (uniqueIds.length > 0) {
       return (
         <ul className="list">
-          {ids.map((id) => (
+          {uniqueIds.map((id) => (
             <li key={id} className="mono">
               {id}
             </li>
@@ -142,52 +151,55 @@ function ConfigCard() {
   const [config, setConfig] = useState<Schemas['GatewayConfigView'] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
 
-  async function load() {
-    if (busy) return;
+  const load = useCallback(async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
-      const c = await withNetworkGuard(() => gatewayConfig());
-      setConfig(c);
+      setConfig(await withNetworkGuard(() => gatewayConfig()));
     } catch (err) {
       setError(err);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   return (
     <section className="card">
-      <h3>生效配置</h3>
-      {config === null ? (
-        <div className="row">
-          <button type="button" className="btn" onClick={() => void load()} disabled={busy}>
-            {busy ? '加载中…' : '读取配置'}
-          </button>
+      <div className="section-head">
+        <div>
+          <h3>生效配置</h3>
+          <span className="muted">API key 只显示是否配置和脱敏指纹。</span>
         </div>
-      ) : (
-        <>
-          <div className="row">
-            <button type="button" className="btn btn-small" onClick={() => void load()} disabled={busy}>
-              {busy ? '刷新中…' : '刷新'}
-            </button>
-          </div>
-          <div className="field-grid">
-            <Field label="上游 baseURL">{config.upstreamBaseURL}</Field>
-            <Field label="API key">
-              {config.apiKey.configured ? `已配置（指纹 ${config.apiKey.fingerprint ?? '—'}）` : '未配置'}
-            </Field>
-            <Field label="generation">{config.generation}</Field>
-            <Field label="加载时间">{config.loadedAt}</Field>
-            <Field label="Secret 持久化">
-              <StatusBadge value={config.persistence.status} />（resourceVersion:{' '}
-              {config.persistence.resourceVersion ?? '—'}
-              {config.persistence.lastError ? `，最近错误：${config.persistence.lastError}` : ''}）
-            </Field>
-          </div>
-        </>
-      )}
+        <button type="button" className="btn btn-small" onClick={() => void load()} disabled={busy}>
+          {busy ? '刷新中…' : '刷新'}
+        </button>
+      </div>
+      {config === null && busy ? <Loading label="正在读取配置…" /> : null}
+      {config !== null ? (
+        <div className="field-grid">
+          <Field label="上游 baseURL"><span className="mono">{config.upstreamBaseURL}</span></Field>
+          <Field label="API key">
+            {config.apiKey.configured ? `已配置（指纹 ${config.apiKey.fingerprint ?? '—'}）` : '未配置'}
+          </Field>
+          <Field label="generation">{config.generation}</Field>
+          <Field label="加载时间">{config.loadedAt}</Field>
+          <Field label="Secret 持久化">
+            <StatusBadge value={config.persistence.status} />
+            <span className="muted"> resourceVersion: {config.persistence.resourceVersion ?? '—'}</span>
+            {config.persistence.lastError ? <div className="text-danger">最近错误：{config.persistence.lastError}</div> : null}
+          </Field>
+        </div>
+      ) : null}
+      {!busy && config === null && error === null ? <p className="muted">暂无配置数据。</p> : null}
       <ErrorBanner error={error} />
     </section>
   );

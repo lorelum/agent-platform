@@ -12,13 +12,14 @@ export default function Login() {
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (busy || token === '') return;
+    const candidate = token.trim();
+    if (busy || candidate === '') return;
     setBusy(true);
     setError(null);
     try {
       // 204 = 校验通过（不回显 token）；401 = token 无效
-      await withNetworkGuard(() => login(token));
-      storeToken(token);
+      await withNetworkGuard(() => login(candidate));
+      storeToken(candidate);
       navigate('/containers');
     } catch (err) {
       setError(err);
@@ -30,17 +31,22 @@ export default function Login() {
   return (
     <div className="page page-narrow">
       <h2>登录</h2>
-      <p className="muted">输入管理员 token（CONTROL_PLANE_TOKEN）校验后进入运维控制台。</p>
+      <p id="login-help" className="muted">输入管理员 token（CONTROL_PLANE_TOKEN）校验后进入运维控制台。</p>
       <form onSubmit={onSubmit} className="stack">
+        <label htmlFor="admin-token" className="field-label">管理员 token</label>
         <input
+          id="admin-token"
+          name="token"
           type="password"
           placeholder="管理员 token"
           value={token}
           onChange={(e) => setToken(e.target.value)}
           autoFocus
           autoComplete="off"
+          aria-describedby="login-help"
+          required
         />
-        <button type="submit" className="btn btn-primary" disabled={busy || token === ''}>
+        <button type="submit" className="btn btn-primary" disabled={busy || token.trim() === ''}>
           {busy ? '校验中…' : '登录'}
         </button>
       </form>
