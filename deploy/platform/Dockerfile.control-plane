@@ -26,6 +26,15 @@ RUN cd agent-runtime && npx tsc
 # --- runtime: 精简 ---
 FROM node:24-slim
 WORKDIR /app
+# 系统 CA 根证书：控制面直连 HTTPS 上游（GET {upstream-base-url}/v1/models，
+# 供 /v1/catalog/upstream-models）需要。Debian slim 默认不含 ca-certificates
+# ——live 实证：容器内 /etc/ssl/certs 不存在，CP 日志报
+# "x509: certificate signed by unknown authority"，该端点恒 502；网关镜像
+# （distroless/static-debian12 自带 ca-certificates）同一上游正常，可作对照。
+# 只装公共根证书，不涉任何上游凭据（密钥纪律不受影响）。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 # Go 二进制
 COPY --from=go-builder /out/control-plane /usr/local/bin/control-plane
 # agent-runtime（node 跑 TS 会话面）
