@@ -19,6 +19,8 @@ FIX="${1:-}"
 # 对象名 happy-secrets 保留——现为 worker 共享 secrets：codex-ws-token/paseo-password；
 # #139 tunnel 退役：tunnel-token 不再必需，存量键可留待集群侧清理）
 REQUIRED_happy="codex-ws-token paseo-password"
+# llm 的必需键不变；可选预置上游组键 upstream-<alias>-base-url / -api-key
+# （ADR 0010 / #146）由集群侧按需 patch，本脚本不创建也不校验。
 REQUIRED_llm="upstream-base-url upstream-api-key admin-token"
 # 敏感键（read -s 不回显）；upstream-base-url 非密钥，可见输入且带默认值
 SENSITIVE="codex-ws-token paseo-password upstream-api-key admin-token"

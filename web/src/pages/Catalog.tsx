@@ -8,6 +8,7 @@ import {
   gatewayConfig,
   getProfile,
   listProfiles,
+  gatewayUpstreams,
   listUpstreamModels,
   updateProfile,
 } from '../api/endpoints';
@@ -56,9 +57,11 @@ export default function Catalog() {
   const [deleting, setDeleting] = useState<CatalogProfile | null>(null);
   const [activating, setActivating] = useState<CatalogProfile | null>(null);
   const inFlight = useRef(false);
-  // 当前全局上游（列表头部对照用，#144：profile 的模型名单需与该上游匹配）。
+  // 当前全局上游（列表头部对照用，#144：profile 的模型名单需与该上游匹配）
+  // 与预置上游组（#146：alias 绑定的命中判定基准）。
   const [upstream, setUpstream] = useState<string | null>(null);
   const [upstreamFailed, setUpstreamFailed] = useState(false);
+  const [activeAlias, setActiveAlias] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (inFlight.current) return;
@@ -88,6 +91,11 @@ export default function Catalog() {
       } catch {
         setUpstreamFailed(true);
       }
+      try {
+        setActiveAlias((await withNetworkGuard(() => gatewayUpstreams())).activeAlias ?? null);
+      } catch {
+        setActiveAlias(null); // 读取失败：不做命中标记（不谎报「生效中」），绑定列照常展示
+      }
     })();
   }, []);
 
@@ -100,6 +108,12 @@ export default function Catalog() {
           <p className="muted">
             当前全局上游：
             {upstream !== null ? <span className="mono">{upstream}</span> : upstreamFailed ? '读取失败' : '读取中…'}
+            {activeAlias !== null ? (
+              <>
+                {' · 生效预置组：'}
+                <span className="alias-hit">{activeAlias}</span>
+              </>
+            ) : null}
           </p>
         </div>
         <div className="row">
@@ -148,7 +162,16 @@ export default function Catalog() {
                       <tr key={p.id}>
                         <td className="mono">{p.id}</td>
                         <td>{p.name}</td>
-                        <td className="muted" title="v2 接入 upstreamAlias 后显示关联的上游别名">—</td>
+                        <td>
+                          {p.upstreamAlias == null ? (
+                            <span className="muted">—</span>
+                          ) : (
+                            <>
+                              <span className="mono">{p.upstreamAlias}</span>
+                              {p.upstreamAlias === activeAlias ? <span className="alias-hit" title="该组就是当前生效的预置上游组">生效中</span> : null}
+                            </>
+                          )}
+                        </td>
                         <td>{p.updatedAt}</td>
                         <td>{entryCount(p)}</td>
                         <td className="row">
@@ -190,6 +213,7 @@ export default function Catalog() {
           profile={activating}
           upstream={upstream}
           upstreamFailed={upstreamFailed}
+          activeAlias={activeAlias}
           onCancel={() => setActivating(null)}
         />
       ) : null}
@@ -204,6 +228,18 @@ export function CatalogProfileEditor({ id }: { id: string }) {
   const [profile, setProfile] = useState<CatalogProfile | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(!isNew);
+  // 关联上游下拉的候选项（预置组别名）；读取失败 = null（表单显式提示，不阻断保存）。
+  const [aliasOptions, setAliasOptions] = useState<string[] | null>(null);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        setAliasOptions((await withNetworkGuard(() => gatewayUpstreams())).aliases);
+      } catch {
+        setAliasOptions(null);
+      }
+    })();
+  }, []);
 
   useEffect(() => {
     if (isNew) return;
@@ -233,6 +269,7 @@ export function CatalogProfileEditor({ id }: { id: string }) {
       {editing !== null ? (
         <ProfileForm
           editing={editing}
+          aliasOptions={aliasOptions}
           layout="page"
           onDone={(message) => {
             if (message !== undefined) pendingNotice = message;
@@ -384,11 +421,14 @@ function validateModelRows(rows: ModelEntryRow[]): { data: Record<string, unknow
 
 function ProfileForm({
   editing,
+  aliasOptions,
   onDone,
   onCancel,
   layout = 'dialog',
 }: {
   editing: { mode: 'create' } | { mode: 'edit'; profile: CatalogProfile };
+  /** 预置上游组别名候选（#146）；null = 列表读取失败。 */
+  aliasOptions: string[] | null;
   onDone: (message: string) => void;
   onCancel: () => void;
   layout?: 'dialog' | 'page';
@@ -399,6 +439,7 @@ function ProfileForm({
   const [id, setId] = useState(isEdit ? editing.profile.id : '');
   const [framework, setFramework] = useState(isEdit ? editing.profile.framework : 'codex');
   const [name, setName] = useState(isEdit ? editing.profile.name : '');
+  const [upstreamAlias, setUpstreamAlias] = useState(isEdit ? editing.profile.upstreamAlias ?? '' : '');
   const [dataText, setDataText] = useState(initialDataText);
   const [modelRows, setModelRows] = useState<ModelEntryRow[]>(() => modelRowsFromData(initialData) ?? [newModelEntryRow()]);
   const [error, setError] = useState<unknown>(null);
@@ -460,15 +501,19 @@ function ProfileForm({
       data = parsed;
     }
 
+    // 契约：upstreamAlias 缺省/null = 未关联（引用而非拥有，ADR 0010）。
+    const cleanAlias = upstreamAlias.trim();
+    const aliasPayload = cleanAlias === '' ? null : cleanAlias;
+
     saveInFlight.current = true;
     setBusy(true);
     try {
       if (isEdit) {
         await withNetworkGuard(() =>
-          updateProfile(editing.profile.id, { framework: cleanFramework, name: cleanName, data }),
+          updateProfile(editing.profile.id, { framework: cleanFramework, name: cleanName, data, upstreamAlias: aliasPayload }),
         );
       } else {
-        await withNetworkGuard(() => createProfile({ id: cleanId, framework: cleanFramework, name: cleanName, data }));
+        await withNetworkGuard(() => createProfile({ id: cleanId, framework: cleanFramework, name: cleanName, data, upstreamAlias: aliasPayload }));
       }
       onDone(isEdit ? 'profile 已更新' : 'profile 已创建');
     } catch (err) {
@@ -509,9 +554,35 @@ function ProfileForm({
           名称
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="展示名" />
         </label>
+        <div className="field-label">
+          <span>关联上游（可选）</span>
+          <SelectMenu
+            ariaLabel="关联上游"
+            value={upstreamAlias}
+            onChange={setUpstreamAlias}
+            placeholder="— 未关联 —"
+            disabled={aliasOptions !== null && aliasOptions.length === 0}
+            options={[
+              { value: '', label: '未关联', note: '不绑定任何预置组（名单取当前全局上游）' },
+              ...(aliasOptions ?? []).map((alias) => ({ value: alias, label: alias })),
+              // 已绑定但列表里没有（预置组被删/列表读取失败）：保留现值，避免静默解绑
+              ...(upstreamAlias !== '' && !(aliasOptions ?? []).includes(upstreamAlias)
+                ? [{ value: upstreamAlias, label: upstreamAlias, note: '当前绑定（不在预置组列表中）' }]
+                : []),
+            ]}
+          />
+          <span className="muted">
+            {aliasOptions === null
+              ? '预置组列表读取失败——保留当前绑定，保存不受影响。'
+              : aliasOptions.length === 0
+                ? '网关 Secret 里还没有预置上游组（upstream-&lt;alias&gt;-base-url / -api-key，见 ADR 0010）。'
+                : '绑定只存别名；baseURL / key 始终只在网关 Secret（引用而非拥有）。'}
+          </span>
+        </div>
 
         {framework.trim() === 'codex' ? (
           <ModelMappingEditor
+            upstreamAlias={upstreamAlias.trim() === '' ? null : upstreamAlias.trim()}
             rows={modelRows}
             onUpdate={updateModelRow}
             onAdd={(seed) => setModelRows((rows) => [...rows, newModelEntryRow(seed)])}
@@ -563,11 +634,14 @@ function ProfileForm({
 
 function ModelMappingEditor({
   rows,
+  upstreamAlias,
   onUpdate,
   onAdd,
   onRemove,
 }: {
   rows: ModelEntryRow[];
+  /** profile 关联的预置上游组（#146）：名单按它取；null = 当前全局上游。 */
+  upstreamAlias: string | null;
   onUpdate: (index: number, patch: Partial<ModelEntryRow>) => void;
   onAdd: (seed?: Partial<Omit<ModelEntryRow, 'key'>>) => void;
   onRemove: (index: number) => void;
@@ -583,7 +657,7 @@ function ModelMappingEditor({
     setLoadingModels(true);
     setError(null);
     try {
-      const result = await withNetworkGuard(() => listUpstreamModels());
+      const result = await withNetworkGuard(() => listUpstreamModels(upstreamAlias ?? undefined));
       setUpstreamModels(result.models);
       setSelectedModel('');
     } catch (err) {
@@ -619,7 +693,16 @@ function ModelMappingEditor({
             <Icon name="plus" size={14} /> 添加模型
           </button>
           {/* 取数来源明示（#144）：端点无参数，恒取当前生效上游——与该 profile 的预期上游不一定一致 */}
-          <span className="muted model-source-note" title="该端点恒取当前生效的全局上游，不随 profile 变化">名单取自当前全局上游</span>
+          <span
+            className="muted model-source-note"
+            title={
+              upstreamAlias === null
+                ? 'profile 未关联预置组：名单取当前生效的全局上游'
+                : `profile 关联预置组「${upstreamAlias}」：名单按该组凭据取（凭据只在 Secret）`
+            }
+          >
+            {upstreamAlias === null ? '名单取自当前全局上游' : `名单取自关联上游：${upstreamAlias}`}
+          </span>
         </div>
       </div>
       {upstreamModels !== null ? (

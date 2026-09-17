@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -25,10 +26,65 @@ const (
 	upstreamResponseLimit  = 1 << 20 // /v1/models 名单响应上限 1MiB
 )
 
+// 预置上游组键（ADR 0010）：upstream-<alias>-base-url / upstream-<alias>-api-key。
+// 与 internal/gateway/secretsource.go 的 PresetBaseURLKey/PresetAPIKeyKey 单一语义
+// 对齐（复制实现避免 control-plane 依赖网关进程包——ADR 0003 stdlib-only 闭包；
+// 两侧各自测试钉住同一命名规则）。
+const (
+	gatewayPresetPrefix      = "upstream-"
+	gatewayPresetBaseURLTail = "-base-url"
+	gatewayPresetAPIKeyTail  = "-api-key"
+)
+
+// PresetBaseURLKey / PresetAPIKeyKey 返回预置组键名。
+func PresetBaseURLKey(alias string) string {
+	return gatewayPresetPrefix + alias + gatewayPresetBaseURLTail
+}
+
+// PresetAPIKeyKey 返回预置组 key 键名。
+func PresetAPIKeyKey(alias string) string {
+	return gatewayPresetPrefix + alias + gatewayPresetAPIKeyTail
+}
+
+// ValidUpstreamAlias 校验别名形状（ADR 0010）：别名会被拼进 Secret 键名，
+// 形状不合规即拒（service 层与 storage 层同规则）。
+func ValidUpstreamAlias(alias string) bool {
+	if alias == "" || len(alias) > 63 {
+		return false
+	}
+	for i := 0; i < len(alias); i++ {
+		c := alias[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		case c == '-':
+			if i == 0 || i == len(alias)-1 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// aliasFromBaseURLKey 从预置组 base-url 键名反解别名；非预置组键返回 ""。
+func aliasFromBaseURLKey(key string) string {
+	if !strings.HasPrefix(key, gatewayPresetPrefix) || !strings.HasSuffix(key, gatewayPresetBaseURLTail) {
+		return ""
+	}
+	alias := strings.TrimSuffix(strings.TrimPrefix(key, gatewayPresetPrefix), gatewayPresetBaseURLTail)
+	if !ValidUpstreamAlias(alias) {
+		return ""
+	}
+	return alias
+}
+
 // 上游拉取错误分类（issue #111 验收：调用方能区分凭据错误与端点不支持）。
 var (
 	// ErrUpstreamConfigMissing Secret/键缺失——平台侧配置问题（503）。
 	ErrUpstreamConfigMissing = errors.New("k8s: gateway upstream credentials not configured")
+	// ErrUpstreamAliasNotFound 指定别名未在 Secret 中定义（键缺失或值为空）——404。
+	ErrUpstreamAliasNotFound = errors.New("k8s: preset upstream alias not configured")
 	// ErrUpstreamAuth 上游 401/403——凭据无效（401 类）。
 	ErrUpstreamAuth = errors.New("k8s: upstream rejected credentials")
 	// ErrUpstreamUnsupported 上游 404/405——端点不暴露 /v1/models。
@@ -44,28 +100,94 @@ type UpstreamModel struct {
 	ID string `json:"id"`
 }
 
-// UpstreamFetcher catalog 辅助端点的窄接口（http 层测试注入 fake）。
+// UpstreamFetcher 上游辅助端点的窄接口（http 层测试注入 fake）。
 type UpstreamFetcher interface {
-	FetchUpstreamModels(ctx context.Context) ([]UpstreamModel, error)
+	// FetchUpstreamModels 拉取模型名单；alias 为空 = 当前生效上游（生效槽凭据），
+	// 非空 = 预置组 upstream-<alias>-* 凭据（未定义 → ErrUpstreamAliasNotFound）。
+	FetchUpstreamModels(ctx context.Context, alias string) ([]UpstreamModel, error)
+	// ListUpstreamAliases 列出预置组别名（升序）与当前生效组（无匹配 = 空串）。
+	ListUpstreamAliases(ctx context.Context) (aliases []string, activeAlias string, err error)
 }
 
-// FetchUpstreamModels 代理拉取当前上游的模型名单（#111 范围④）：读网关
+// FetchUpstreamModels 代理拉取模型名单（#111 范围④；#146 加 alias）：读网关
 // Secret 凭据 → GET {baseURL}/v1/models。凭据只进请求头，不进错误消息与
-// 日志（密钥红线）。上游凭据当前值即网关当前上游——v1 只支持查当前上游。
-func (c *Client) FetchUpstreamModels(ctx context.Context) ([]UpstreamModel, error) {
-	sec, err := c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, GatewaySecretName, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("%w: secret %s/%s", ErrUpstreamConfigMissing, c.namespace, GatewaySecretName)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("get gateway secret: %w", err)
-	}
-	baseURL := strings.TrimSpace(string(sec.Data[GatewayKeyUpstreamBase]))
-	apiKey := strings.TrimSpace(string(sec.Data[GatewayKeyUpstreamKey]))
-	if baseURL == "" || apiKey == "" {
-		return nil, fmt.Errorf("%w: secret %s 缺少键 %s/%s", ErrUpstreamConfigMissing, GatewaySecretName, GatewayKeyUpstreamBase, GatewayKeyUpstreamKey)
+// 日志（密钥红线）。alias 空 = 生效槽（当前上游）；非空 = 预置组键。
+func (c *Client) FetchUpstreamModels(ctx context.Context, alias string) ([]UpstreamModel, error) {
+	baseURL := ""
+	apiKey := ""
+	if alias == "" {
+		var err error
+		baseURL, apiKey, err = c.upstreamCredentials(ctx, GatewayKeyUpstreamBase, GatewayKeyUpstreamKey,
+			func() error {
+				return fmt.Errorf("%w: secret %s 缺少键 %s/%s", ErrUpstreamConfigMissing, GatewaySecretName, GatewayKeyUpstreamBase, GatewayKeyUpstreamKey)
+			})
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		if !ValidUpstreamAlias(alias) {
+			return nil, fmt.Errorf("%w: alias 形状非法", ErrUpstreamAliasNotFound)
+		}
+		var err error
+		baseURL, apiKey, err = c.upstreamCredentials(ctx, PresetBaseURLKey(alias), PresetAPIKeyKey(alias),
+			func() error {
+				return fmt.Errorf("%w: %s", ErrUpstreamAliasNotFound, alias)
+			})
+		if err != nil {
+			return nil, err
+		}
 	}
 	return fetchUpstreamModelList(ctx, baseURL, apiKey)
+}
+
+// upstreamCredentials 读 Secret 的两个键并校验非空；missingErr 由调用方给出
+// （区分「生效槽未配置」与「指定别名未配置」，错误语义不同：503 vs 404）。
+func (c *Client) upstreamCredentials(ctx context.Context, baseKey, keyKey string, missingErr func() error) (string, string, error) {
+	sec, err := c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, GatewaySecretName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", "", fmt.Errorf("%w: secret %s/%s", ErrUpstreamConfigMissing, c.namespace, GatewaySecretName)
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("get gateway secret: %w", err)
+	}
+	baseURL := strings.TrimSpace(string(sec.Data[baseKey]))
+	apiKey := strings.TrimSpace(string(sec.Data[keyKey]))
+	if baseURL == "" || apiKey == "" {
+		return "", "", missingErr()
+	}
+	return baseURL, apiKey, nil
+}
+
+// ListUpstreamAliases 列出 Secret 中定义的预置上游组别名（升序）与当前生效组
+// （#146 / ADR 0010）：active 由「生效槽取值与某预置组完全一致」判定，不持久化
+// 「上次激活了谁」——手工 PUT 切换后无匹配组，返回空串。只回名字，凭据不出。
+func (c *Client) ListUpstreamAliases(ctx context.Context) (aliases []string, activeAlias string, err error) {
+	sec, err := c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, GatewaySecretName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, "", fmt.Errorf("%w: secret %s/%s", ErrUpstreamConfigMissing, c.namespace, GatewaySecretName)
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("get gateway secret: %w", err)
+	}
+	activeBase := strings.TrimSpace(string(sec.Data[GatewayKeyUpstreamBase]))
+	activeKey := strings.TrimSpace(string(sec.Data[GatewayKeyUpstreamKey]))
+	for key := range sec.Data {
+		alias := aliasFromBaseURLKey(key)
+		if alias == "" {
+			continue
+		}
+		presetBase := strings.TrimSpace(string(sec.Data[key]))
+		presetKey := strings.TrimSpace(string(sec.Data[PresetAPIKeyKey(alias)]))
+		if presetBase == "" || presetKey == "" {
+			continue // 半配置的组不对外可见（列表只列可用组）
+		}
+		aliases = append(aliases, alias)
+		if activeAlias == "" && activeBase != "" && activeKey != "" && presetBase == activeBase && presetKey == activeKey {
+			activeAlias = alias
+		}
+	}
+	sort.Strings(aliases)
+	return aliases, activeAlias, nil
 }
 
 func fetchUpstreamModelList(ctx context.Context, baseURL, apiKey string) ([]UpstreamModel, error) {

@@ -264,6 +264,9 @@ type CatalogProfile struct {
 	Name      string `json:"name"`
 	DataJSON  string `json:"data_json"`
 	UpdatedAt string `json:"updated_at"`
+	// UpstreamAlias 引用网关 Secret 的预置上游组（ADR 0010）；空串 = 未关联。
+	// 只存名字，凭据始终只在 Secret。
+	UpstreamAlias string `json:"upstream_alias"`
 }
 
 // AuditLog 是追加式审计事件。
@@ -1085,7 +1088,31 @@ func validateCatalogProfile(profile *CatalogProfile) error {
 	if !IsJSONObject([]byte(profile.DataJSON)) {
 		return fmt.Errorf("%w: catalog profile data must be a JSON object", ErrInvalid)
 	}
+	if profile.UpstreamAlias != "" && !IsValidUpstreamAlias(profile.UpstreamAlias) {
+		return fmt.Errorf("%w: upstreamAlias must match ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ (<=63 chars)", ErrInvalid)
+	}
 	return nil
+}
+
+// IsValidUpstreamAlias 校验预置上游组别名：与 ADR 0010 的 Secret 键形状一致
+// （小写字母/数字/中划线，首尾非中划线，<=63）——它将被拼进
+// upstream-<alias>-base-url 键名，形状不合规即拒。
+func IsValidUpstreamAlias(alias string) bool {
+	if alias == "" || len(alias) > 63 {
+		return false
+	}
+	for i, r := range alias {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+		case r == '-':
+			if i == 0 || i == len(alias)-1 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // IsJSONObject reports whether raw is a valid JSON object.
@@ -1098,13 +1125,21 @@ func IsJSONObject(raw []byte) bool {
 	return ok
 }
 
+// nullableAlias 把空别名写成 NULL（可空列语义：NULL = 未关联）。
+func nullableAlias(alias string) any {
+	if alias == "" {
+		return nil
+	}
+	return alias
+}
+
 // CreateCatalogProfile 创建由客户端指定 ID 的 catalog profile。
 func (s *Store) CreateCatalogProfile(ctx context.Context, profile *CatalogProfile) error {
 	if err := validateCatalogProfile(profile); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO catalog_profiles (id, framework, name, data_json) VALUES (?, ?, ?, ?)`,
-		profile.ID, profile.Framework, profile.Name, profile.DataJSON)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO catalog_profiles (id, framework, name, data_json, upstream_alias) VALUES (?, ?, ?, ?, ?)`,
+		profile.ID, profile.Framework, profile.Name, profile.DataJSON, nullableAlias(profile.UpstreamAlias))
 	if err != nil {
 		return mapStorageError("create catalog profile", err)
 	}
@@ -1116,8 +1151,8 @@ func (s *Store) UpdateCatalogProfile(ctx context.Context, id string, profile *Ca
 	if err := validateCatalogProfile(profile); err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE catalog_profiles SET framework = ?, name = ?, data_json = ?, updated_at = datetime('now') WHERE id = ?`,
-		profile.Framework, profile.Name, profile.DataJSON, id)
+	res, err := s.db.ExecContext(ctx, `UPDATE catalog_profiles SET framework = ?, name = ?, data_json = ?, upstream_alias = ?, updated_at = datetime('now') WHERE id = ?`,
+		profile.Framework, profile.Name, profile.DataJSON, nullableAlias(profile.UpstreamAlias), id)
 	if err != nil {
 		return mapStorageError("update catalog profile", err)
 	}
@@ -1149,17 +1184,19 @@ func (s *Store) DeleteCatalogProfile(ctx context.Context, id string) error {
 
 func (s *Store) GetCatalogProfile(ctx context.Context, id string) (CatalogProfile, error) {
 	var p CatalogProfile
-	err := s.db.QueryRowContext(ctx, `SELECT id, framework, name, data_json, updated_at FROM catalog_profiles WHERE id = ?`, id).Scan(&p.ID, &p.Framework, &p.Name, &p.DataJSON, &p.UpdatedAt)
+	var alias sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT id, framework, name, data_json, updated_at, upstream_alias FROM catalog_profiles WHERE id = ?`, id).Scan(&p.ID, &p.Framework, &p.Name, &p.DataJSON, &p.UpdatedAt, &alias)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CatalogProfile{}, fmt.Errorf("get catalog profile %s: %w", id, ErrNotFound)
 	}
 	if err != nil {
 		return CatalogProfile{}, fmt.Errorf("get catalog profile %s: %w", id, err)
 	}
+	p.UpstreamAlias = alias.String
 	return p, nil
 }
 func (s *Store) ListCatalogProfiles(ctx context.Context) ([]CatalogProfile, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, framework, name, data_json, updated_at FROM catalog_profiles ORDER BY framework, name, id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, framework, name, data_json, updated_at, upstream_alias FROM catalog_profiles ORDER BY framework, name, id`)
 	if err != nil {
 		return nil, fmt.Errorf("list catalog profiles: %w", err)
 	}
@@ -1167,9 +1204,11 @@ func (s *Store) ListCatalogProfiles(ctx context.Context) ([]CatalogProfile, erro
 	result := make([]CatalogProfile, 0)
 	for rows.Next() {
 		var p CatalogProfile
-		if err := rows.Scan(&p.ID, &p.Framework, &p.Name, &p.DataJSON, &p.UpdatedAt); err != nil {
+		var alias sql.NullString
+		if err := rows.Scan(&p.ID, &p.Framework, &p.Name, &p.DataJSON, &p.UpdatedAt, &alias); err != nil {
 			return nil, fmt.Errorf("scan catalog profile: %w", err)
 		}
+		p.UpstreamAlias = alias.String
 		result = append(result, p)
 	}
 	if err := rows.Err(); err != nil {

@@ -144,6 +144,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/gateway/health", s.requireAuth(methodHandler("GET", s.handleGatewayHealth)))
 	s.mux.Handle("/v1/gateway/probe", s.requireAuth(methodHandler("POST", s.handleGatewayProbe)))
 	s.mux.Handle("/v1/gateway/models", s.requireAuth(methodHandler("GET", s.handleGatewayModels)))
+	s.mux.Handle("/v1/gateway/upstreams", s.requireAuth(methodHandler("GET", s.handleGatewayUpstreams)))
+	s.mux.Handle("/v1/gateway/upstreams/{alias}/activate", s.requireAuth(methodHandler("POST", s.handleGatewayUpstreamActivate)))
 	s.mux.Handle("/v1/catalog/profiles", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListCatalogProfiles, http.MethodPost: s.handleCreateCatalogProfile})))
 	s.mux.Handle("/v1/catalog/profiles/{profileID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetCatalogProfile, http.MethodPut: s.handleUpdateCatalogProfile, http.MethodDelete: s.handleDeleteCatalogProfile})))
 	s.mux.Handle("/v1/catalog/upstream-models", s.requireAuth(methodHandler("GET", s.handleUpstreamModels)))
@@ -643,6 +645,62 @@ func (s *Server) handleGatewayModels(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
+}
+
+// handleGatewayUpstreams 列出预置上游组与当前生效组（#146 / ADR 0010）：
+// 只回别名与 active 标记，凭据不出接口（Secret 由 CP 直读，既有做法）。
+func (s *Server) handleGatewayUpstreams(w http.ResponseWriter, r *http.Request) {
+	if s.upstream == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "upstream integration is unavailable")
+		return
+	}
+	aliases, activeAlias, err := s.upstream.ListUpstreamAliases(r.Context())
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Error("list gateway upstreams", "err", err)
+		}
+		writeMappedAPIError(w, err)
+		return
+	}
+	type upstreamsView struct {
+		Aliases     []string `json:"aliases"`
+		ActiveAlias *string  `json:"activeAlias"`
+	}
+	view := upstreamsView{Aliases: aliases}
+	if view.Aliases == nil {
+		view.Aliases = []string{}
+	}
+	if activeAlias != "" {
+		view.ActiveAlias = &activeAlias
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+// handleGatewayUpstreamActivate 切换预置上游组：只把别名转发给网关管理面，
+// 凭据拷贝在网关进程内完成（key 不经过控制面内存，ADR 0010）。
+func (s *Server) handleGatewayUpstreamActivate(w http.ResponseWriter, r *http.Request) {
+	gw, ok := s.gatewayClientOrError(w)
+	if !ok {
+		return
+	}
+	alias := r.PathValue("alias")
+	if !k8s.ValidUpstreamAlias(alias) {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "alias must match ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ (<=63 chars)")
+		return
+	}
+	view, err := gw.ActivateUpstream(r.Context(), alias)
+	if err != nil {
+		s.logGatewayError("activate gateway upstream", err)
+		writeMappedAPIError(w, err)
+		return
+	}
+	s.recordAudit(r.Context(), "gateway.upstream.activate", "gateway", map[string]any{
+		"alias":       alias,
+		"generation":  view.Generation,
+		"fingerprint": view.APIKey.Fingerprint,
+		"upstream":    safeGatewayHost(view.UpstreamBaseURL),
+	})
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (s *Server) logGatewayError(operation string, err error) {

@@ -562,3 +562,66 @@ func TestK8sRESTStoreIntegrationWithStore(t *testing.T) {
 		return s.AdminToken() == "test-admin-token-2" && s.Load().Generation == 3
 	})
 }
+
+// TestK8sRESTActivateUpstreamAlias 预置组激活走**生产 SecretStore 路径**
+// （k8srest：GET 单对象读预置键 → merge patch 生效槽），验证 #146 的
+// 「凭据在 Secret 内拷贝」而非控制面传值。
+func TestK8sRESTActivateUpstreamAlias(t *testing.T) {
+	api := newFakeAPIServer(t, map[string][]byte{
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example:3000"),
+		SecretKeyUpstreamAPIKey:  []byte("test-upstream-key-1"),
+		SecretKeyAdminToken:      []byte("test-admin-token-1"),
+		PresetBaseURLKey("corp"): []byte("http://preset.example:3000"),
+		PresetAPIKeyKey("corp"):  []byte("test-preset-key-corp"),
+		PresetBaseURLKey("half"): []byte("http://half.example:3000"), // 半配置（缺 key）
+	})
+	tokenFile := writeToken(t, "t0")
+	src, err := NewK8sRESTStore(api.srv.URL, "agents", "llm-gateway-secrets", tokenFile, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := StartStore(context.Background(), src, StoreOptions{
+		BackoffBase: time.Millisecond, BackoffMax: 5 * time.Millisecond, PatchTimeout: time.Second,
+	})
+	if err != nil {
+		t.Fatalf("StartStore（经 REST 源）: %v", err)
+	}
+	defer s.Close()
+	eventually(t, "watch 建立", func() bool {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		return api.watchCalls >= 1
+	})
+
+	changed, gen, err := s.ActivateUpstreamAlias(context.Background(), "corp")
+	if err != nil || !changed || gen != 2 {
+		t.Fatalf("激活预置组: changed=%v gen=%d err=%v", changed, gen, err)
+	}
+	if got := s.Load().UpstreamOrigin.String(); got != "http://preset.example:3000" {
+		t.Fatalf("快照未切到预置组: %s", got)
+	}
+	eventually(t, "写回同步", func() bool { return s.Persist().Status == PersistSynced })
+	// 生效槽（服务端 Secret）= 预置组取值；预置组键本身未被改写
+	api.mu.Lock()
+	activeBase := string(api.data[SecretKeyUpstreamBaseURL])
+	activeKey := string(api.data[SecretKeyUpstreamAPIKey])
+	presetBase := string(api.data[PresetBaseURLKey("corp")])
+	presetKey := string(api.data[PresetAPIKeyKey("corp")])
+	api.mu.Unlock()
+	if activeBase != "http://preset.example:3000" || activeKey != "test-preset-key-corp" {
+		t.Fatalf("生效槽 = (%q, %q)", activeBase, activeKey)
+	}
+	if presetBase != "http://preset.example:3000" || presetKey != "test-preset-key-corp" {
+		t.Fatalf("预置组键被意外改写: (%q, %q)", presetBase, presetKey)
+	}
+
+	// 幂等：再次激活同组不递增 generation
+	if changed, gen, err := s.ActivateUpstreamAlias(context.Background(), "corp"); err != nil || changed || gen != 2 {
+		t.Fatalf("重复激活应为幂等: changed=%v gen=%d err=%v", changed, gen, err)
+	}
+
+	// 半配置组视为未定义
+	if _, _, err := s.ActivateUpstreamAlias(context.Background(), "half"); !errors.Is(err, ErrUpstreamAliasNotFound) {
+		t.Fatalf("半配置组应报未定义, got %v", err)
+	}
+}

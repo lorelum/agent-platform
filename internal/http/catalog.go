@@ -13,18 +13,20 @@ import (
 )
 
 type catalogProfileRequest struct {
-	ID        string          `json:"id"`
-	Framework string          `json:"framework"`
-	Name      string          `json:"name"`
-	Data      json.RawMessage `json:"data"`
+	ID            string          `json:"id"`
+	Framework     string          `json:"framework"`
+	Name          string          `json:"name"`
+	Data          json.RawMessage `json:"data"`
+	UpstreamAlias *string         `json:"upstreamAlias"`
 }
 
 type catalogProfileView struct {
-	ID        string          `json:"id"`
-	Framework string          `json:"framework"`
-	Name      string          `json:"name"`
-	Data      json.RawMessage `json:"data"`
-	UpdatedAt string          `json:"updatedAt"`
+	ID            string          `json:"id"`
+	Framework     string          `json:"framework"`
+	Name          string          `json:"name"`
+	Data          json.RawMessage `json:"data"`
+	UpstreamAlias *string         `json:"upstreamAlias"`
+	UpdatedAt     string          `json:"updatedAt"`
 }
 
 type catalogProfileListResponse struct {
@@ -35,7 +37,12 @@ func catalogProfileViewOf(profile storage.CatalogProfile) (catalogProfileView, e
 	if !storage.IsJSONObject([]byte(profile.DataJSON)) {
 		return catalogProfileView{}, errors.New("catalog profile data is not an object")
 	}
-	return catalogProfileView{ID: profile.ID, Framework: profile.Framework, Name: profile.Name, Data: json.RawMessage(profile.DataJSON), UpdatedAt: profile.UpdatedAt}, nil
+	var alias *string
+	if profile.UpstreamAlias != "" {
+		a := profile.UpstreamAlias
+		alias = &a
+	}
+	return catalogProfileView{ID: profile.ID, Framework: profile.Framework, Name: profile.Name, Data: json.RawMessage(profile.DataJSON), UpstreamAlias: alias, UpdatedAt: profile.UpdatedAt}, nil
 }
 
 func (s *Server) handleListCatalogProfiles(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +100,16 @@ func decodeCatalogProfile(w http.ResponseWriter, r *http.Request, requireID bool
 			return storage.CatalogProfile{}, false
 		}
 	}
-	return storage.CatalogProfile{ID: req.ID, Framework: req.Framework, Name: req.Name, DataJSON: string(req.Data)}, true
+	alias := ""
+	if req.UpstreamAlias != nil {
+		alias = strings.TrimSpace(*req.UpstreamAlias)
+		// 形状即 Secret 键名形状（ADR 0010）：非法直接 422，不落到存储层再拒。
+		if alias != "" && !storage.IsValidUpstreamAlias(alias) {
+			writeAPIError(w, http.StatusUnprocessableEntity, "CONFIG_INVALID", "upstreamAlias must match ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ (<=63 chars)")
+			return storage.CatalogProfile{}, false
+		}
+	}
+	return storage.CatalogProfile{ID: req.ID, Framework: req.Framework, Name: req.Name, DataJSON: string(req.Data), UpstreamAlias: alias}, true
 }
 
 func (s *Server) handleCreateCatalogProfile(w http.ResponseWriter, r *http.Request) {
@@ -109,7 +125,7 @@ func (s *Server) handleCreateCatalogProfile(w http.ResponseWriter, r *http.Reque
 		writeMappedAPIError(w, err)
 		return
 	}
-	s.recordAudit(r.Context(), "catalog_profile.create", "catalog_profile:"+profile.ID, map[string]any{"framework": profile.Framework, "name": profile.Name})
+	s.recordAudit(r.Context(), "catalog_profile.create", "catalog_profile:"+profile.ID, map[string]any{"framework": profile.Framework, "name": profile.Name, "upstreamAlias": profile.UpstreamAlias})
 	stored, err := s.store.GetCatalogProfile(r.Context(), profile.ID)
 	if err != nil {
 		writeMappedAPIError(w, err)
@@ -138,7 +154,7 @@ func (s *Server) handleUpdateCatalogProfile(w http.ResponseWriter, r *http.Reque
 		writeMappedAPIError(w, err)
 		return
 	}
-	s.recordAudit(r.Context(), "catalog_profile.update", "catalog_profile:"+id, map[string]any{"framework": profile.Framework, "name": profile.Name})
+	s.recordAudit(r.Context(), "catalog_profile.update", "catalog_profile:"+id, map[string]any{"framework": profile.Framework, "name": profile.Name, "upstreamAlias": profile.UpstreamAlias})
 	stored, err := s.store.GetCatalogProfile(r.Context(), id)
 	if err != nil {
 		writeMappedAPIError(w, err)
@@ -197,14 +213,20 @@ type upstreamModelsResponse struct {
 	Models []k8s.UpstreamModel `json:"models"`
 }
 
-// handleUpstreamModels 代理拉取当前上游的模型名单（凭据 = 网关当前 Secret；
-// v1 只支持查当前上游）。错误分类：503 未配置 / 502 凭据或端点 / 504 超时。
+// handleUpstreamModels 代理拉取模型名单（#111；#146 加 alias）：缺省用生效槽
+// 凭据（当前上游），alias 非空时用预置组凭据（ADR 0010）。错误分类：
+// 503 生效槽未配置 / 404 指定别名未配置 / 502 凭据或端点 / 504 超时。
 func (s *Server) handleUpstreamModels(w http.ResponseWriter, r *http.Request) {
 	if s.upstream == nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "upstream models integration is unavailable")
 		return
 	}
-	models, err := s.upstream.FetchUpstreamModels(r.Context())
+	alias := strings.TrimSpace(r.URL.Query().Get("alias"))
+	if alias != "" && !storage.IsValidUpstreamAlias(alias) {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "alias must match ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ (<=63 chars)")
+		return
+	}
+	models, err := s.upstream.FetchUpstreamModels(r.Context(), alias)
 	if err != nil {
 		s.logger.Error("fetch upstream models failed", "err", err)
 		writeMappedAPIError(w, err)

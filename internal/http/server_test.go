@@ -358,7 +358,7 @@ func TestConfigCASRoute(t *testing.T) {
 }
 
 // 会话入口的冲突语义（live #117 修正后）：name≠id 的已登记容器放行
-//（name 是用户命名字段，不是会话地址键）；framework 不符才是冲突。
+// （name 是用户命名字段，不是会话地址键）；framework 不符才是冲突。
 func TestSessionStartConflictUsesConflictEnvelope(t *testing.T) {
 	s := newSessionTestServer(t, "test-token")
 	if err := s.store.CreateContainer(context.Background(), &storage.Container{
@@ -443,6 +443,7 @@ type fakeGatewayClient struct {
 	health    gatewayclient.HealthResult
 	models    json.RawMessage
 	gotUpdate gatewayclient.ConfigUpdate
+	gotAlias  string
 	err       error
 }
 
@@ -453,6 +454,11 @@ func (f *fakeGatewayClient) UpdateConfig(_ context.Context, update gatewayclient
 	f.gotUpdate = update
 	return f.config, f.err
 }
+func (f *fakeGatewayClient) ActivateUpstream(_ context.Context, alias string) (gatewayclient.ConfigView, error) {
+	f.gotAlias = alias
+	return f.config, f.err
+}
+
 func (f *fakeGatewayClient) GetHealth(context.Context) (gatewayclient.HealthResult, error) {
 	return f.health, f.err
 }
@@ -507,6 +513,27 @@ func TestGatewayRoutesAndContainerConfigRead(t *testing.T) {
 	if rec := doReq(t, s.Handler(), "GET", "/v1/containers/c1/config", "test-token"); rec.Code != http.StatusOK || rec.Body.String() != "{\"version\":0,\"config\":null}\n" {
 		t.Fatalf("container config = %d %q", rec.Code, rec.Body.String())
 	}
+
+	// 预置上游组激活（#146 / ADR 0010）：只转发别名；非法形状在 CP 侧即 400
+	// （不落到网关）；响应为脱敏配置视图，key 明文不出现在 body。
+	if rec := doReq(t, s.Handler(), "POST", "/v1/gateway/upstreams/corp/activate", "test-token"); rec.Code != http.StatusOK {
+		t.Fatalf("activate = %d %s", rec.Code, rec.Body.String())
+	}
+	if fake.gotAlias != "corp" {
+		t.Fatalf("别名未转发: %q", fake.gotAlias)
+	}
+	if rec := doReq(t, s.Handler(), "POST", "/v1/gateway/upstreams/Corp/activate", "test-token"); rec.Code != http.StatusBadRequest || decodeError(t, rec).Error.Code != "INVALID_ARGUMENT" {
+		t.Fatalf("非法别名 = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/upstreams/corp/activate", "test-token"); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("错误方法 = %d", rec.Code)
+	}
+	// 网关 404（别名未定义）→ 本地 404 语义，不是 502
+	fake.err = &gatewayclient.Error{Operation: "/admin/upstreams/nope/activate", Status: http.StatusNotFound}
+	if rec := doReq(t, s.Handler(), "POST", "/v1/gateway/upstreams/nope/activate", "test-token"); rec.Code != http.StatusNotFound {
+		t.Fatalf("别名未定义应映射 404, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	fake.err = nil
 }
 
 func TestGatewayWithoutAdminTokenReturns503(t *testing.T) {
@@ -594,7 +621,7 @@ func (f *httpFakeOperator) Scale(_ context.Context, _ k8s.ObjectRefs, to int32) 
 	f.mu.Unlock()
 	return nil
 }
-func (*httpFakeOperator) Restart(context.Context, k8s.ObjectRefs) error            { return nil }
+func (*httpFakeOperator) Restart(context.Context, k8s.ObjectRefs) error { return nil }
 func (f *httpFakeOperator) Delete(context.Context, k8s.ObjectRefs) error {
 	f.mu.Lock()
 	f.deleteCalls++

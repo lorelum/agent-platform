@@ -64,6 +64,9 @@ func classifyAPIError(err error) (status int, code, message string) {
 		return http.StatusConflict, "INVALID_STATE", "container state rejects session start"
 	}
 	// 上游名单拉取（#111）：调用方能区分凭据错误 / 端点不支持 / 超时。
+	if errors.Is(err, k8s.ErrUpstreamAliasNotFound) {
+		return http.StatusNotFound, "UPSTREAM_ALIAS_NOT_FOUND", "preset upstream alias is not configured"
+	}
 	if errors.Is(err, k8s.ErrUpstreamConfigMissing) {
 		return http.StatusServiceUnavailable, "UPSTREAM_NOT_CONFIGURED", "gateway upstream credentials are not configured"
 	}
@@ -86,6 +89,11 @@ func classifyAPIError(err error) (status int, code, message string) {
 		}
 		if gatewayErr.Status == http.StatusBadRequest {
 			return http.StatusBadRequest, "INVALID_ARGUMENT", "invalid gateway request"
+		}
+		// 网关 404 = 请求的目标不存在（当前只有「预置上游组未定义」一种，ADR 0010）：
+		// 保持 404 语义，不降级成 502——调用方要能区分「配置里没有这个别名」与「网关坏了」。
+		if gatewayErr.Status == http.StatusNotFound {
+			return http.StatusNotFound, "UPSTREAM_ALIAS_NOT_FOUND", "preset upstream alias is not configured"
 		}
 		if gatewayErr.Status == http.StatusGatewayTimeout {
 			return http.StatusGatewayTimeout, "INTERNAL", "gateway request timed out"

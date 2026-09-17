@@ -130,6 +130,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/gateway/upstreams": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 列出预置上游组与当前生效组
+         * @description 预置组由网关 Secret 的可选键 upstream-<alias>-base-url / -api-key 定义 （集群侧维护）。只返回别名与生效标记，不返回任何凭据或 baseURL 值； active 由「生效槽与预置组取值一致」判定（手工切换后无匹配组则为 null）。
+         */
+        get: operations["listGatewayUpstreams"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/gateway/upstreams/{alias}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 切换到指定预置上游组
+         * @description 只转发别名；凭据拷贝在网关进程内完成（预置组键 → 生效槽），key 不经过 控制面内存、不进日志、不回显。未定义的别名 404。
+         */
+        post: operations["activateGatewayUpstream"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/gateway/metrics": {
         parameters: {
             query?: never;
@@ -203,8 +243,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * 当前上游的模型名单
-         * @description 控制面代理拉取网关当前上游的 /v1/models（凭据 = 网关 Secret 当前值）。 v1 只支持查当前上游。错误可区分：503 凭据未配置 / 502 凭据被拒或 端点不支持 / 504 超时。
+         * 上游（或指定预置组）的模型名单
+         * @description 控制面代理拉取上游 /v1/models：缺省用网关 Secret 生效槽凭据（当前上游）， 带 alias 时用预置组 upstream-<alias>-base-url / -api-key 凭据。凭据只进 请求头，不进日志与响应。错误可区分：503 生效槽凭据未配置 / 404 指定别名 未配置 / 502 凭据被拒或端点不支持 / 504 超时。
          */
         get: operations["listUpstreamModels"];
         put?: never;
@@ -569,6 +609,12 @@ export interface components {
             upstreamBaseURL?: string | null;
             apiKey?: string | null;
         };
+        GatewayUpstreamsView: {
+            /** @description Secret 中定义的预置上游组别名（升序；只含名字，不含凭据）。 */
+            aliases: string[];
+            /** @description 当前生效槽与哪个预置组一致（无匹配 = null，例如手工 PUT 切换后）。 */
+            activeAlias: string | null;
+        };
         GatewayHealthView: {
             /** @enum {string} */
             status: "ok" | "upstream-error";
@@ -675,6 +721,8 @@ export interface components {
             id: string;
             framework: string;
             name: string;
+            /** @description 关联的预置上游组别名（引用而非拥有：凭据只在网关 Secret）； null = 未关联。 */
+            upstreamAlias?: string | null;
             /** @description codex 框架为四字段 entries 容器（见 CatalogProfileData）。 */
             data: components["schemas"]["CatalogProfileData"] | {
                 [key: string]: unknown;
@@ -705,6 +753,8 @@ export interface components {
             id: string;
             framework: string;
             name: string;
+            /** @description 关联的预置上游组别名；缺省/null = 未关联。 */
+            upstreamAlias?: string | null;
             data: {
                 [key: string]: unknown;
             };
@@ -712,6 +762,8 @@ export interface components {
         CatalogProfileUpdateRequest: {
             framework: string;
             name: string;
+            /** @description 关联的预置上游组别名；缺省/null = 解除关联。 */
+            upstreamAlias?: string | null;
             data: {
                 [key: string]: unknown;
             };
@@ -1166,6 +1218,60 @@ export interface operations {
             504: components["responses"]["Internal"];
         };
     };
+    listGatewayUpstreams: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 预置组列表（按别名升序）+ 当前生效组 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayUpstreamsView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            502: components["responses"]["Internal"];
+            503: components["responses"]["Internal"];
+            504: components["responses"]["Internal"];
+        };
+    };
+    activateGatewayUpstream: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                alias: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 切换成功（返回脱敏配置视图） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayConfigView"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            502: components["responses"]["Internal"];
+            503: components["responses"]["Internal"];
+            504: components["responses"]["Internal"];
+        };
+    };
     getGatewayMetrics: {
         parameters: {
             query?: never;
@@ -1317,7 +1423,10 @@ export interface operations {
     };
     listUpstreamModels: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 预置上游组别名；缺省 = 当前生效上游。 */
+                alias?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1334,6 +1443,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
             500: components["responses"]["Internal"];
             502: components["responses"]["UpstreamBadGateway"];

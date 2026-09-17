@@ -264,6 +264,57 @@ paths:
               schema:
                 $ref: "#/components/schemas/HealthView"
 
+  /admin/upstreams/{alias}/activate:
+    post:
+      operationId: postAdminActivateUpstream
+      summary: 把预置上游组拷入生效槽
+      description: >
+        只接受别名：网关读同 Secret 的预置组键 upstream-<alias>-base-url /
+        upstream-<alias>-api-key，把两个值拷入生效槽 upstream-base-url /
+        upstream-api-key（key 值只在网关进程与 Secret 之间流转，不进日志、
+        不回显）。走与 PUT /admin/config 相同的 Store.Apply 语义：有效变更
+        generation +1 并在数据面秒级热生效，异步写回 Secret。
+      security:
+        - AdminBearer: []
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+      responses:
+        "200":
+          description: 幂等（生效槽已是该组取值，未变更）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigView"
+        "202":
+          description: 已切换（generation 递增）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigView"
+        "400":
+          description: 别名非法（含路径穿越等形状不合规输入）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: 缺少或错误的 Bearer admin-token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: 预置组未定义（键缺失或值为空）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /healthz:
     get:
       operationId: getHealthz

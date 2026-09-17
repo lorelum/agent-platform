@@ -12,12 +12,21 @@ import (
 )
 
 type fakeUpstreamFetcher struct {
-	models []k8s.UpstreamModel
-	err    error
+	models      []k8s.UpstreamModel
+	err         error
+	aliases     []string
+	activeAlias string
+	aliasErr    error
+	gotAlias    string
 }
 
-func (f fakeUpstreamFetcher) FetchUpstreamModels(context.Context) ([]k8s.UpstreamModel, error) {
+func (f *fakeUpstreamFetcher) FetchUpstreamModels(_ context.Context, alias string) ([]k8s.UpstreamModel, error) {
+	f.gotAlias = alias
 	return f.models, f.err
+}
+
+func (f *fakeUpstreamFetcher) ListUpstreamAliases(context.Context) ([]string, string, error) {
+	return f.aliases, f.activeAlias, f.aliasErr
 }
 
 // TestUpstreamModelsRoute 上游名单端点：200 名单投影 / 各错误分类可区分 /
@@ -31,7 +40,8 @@ func TestUpstreamModelsRoute(t *testing.T) {
 		t.Fatalf("未装配 upstream=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	s.SetUpstreamFetcher(fakeUpstreamFetcher{models: []k8s.UpstreamModel{{ID: "gpt-5.6-luna"}, {ID: "glm-5"}}})
+	fetcher := &fakeUpstreamFetcher{models: []k8s.UpstreamModel{{ID: "gpt-5.6-luna"}, {ID: "glm-5"}}}
+	s.SetUpstreamFetcher(fetcher)
 	rec = doReq(t, s.Handler(), "GET", "/v1/catalog/upstream-models", "test-token")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("upstream=%d body=%s", rec.Code, rec.Body.String())
@@ -55,11 +65,77 @@ func TestUpstreamModelsRoute(t *testing.T) {
 		{"超时", k8s.ErrUpstreamTimeout, http.StatusGatewayTimeout, "UPSTREAM_TIMEOUT"},
 		{"不可达", k8s.ErrUpstreamUnreachable, http.StatusBadGateway, "UPSTREAM_UNREACHABLE"},
 	} {
-		s.SetUpstreamFetcher(fakeUpstreamFetcher{err: tc.err})
+		s.SetUpstreamFetcher(&fakeUpstreamFetcher{err: tc.err})
 		rec := doReq(t, s.Handler(), "GET", "/v1/catalog/upstream-models", "test-token")
 		if rec.Code != tc.code || decodeError(t, rec).Error.Code != tc.want {
 			t.Fatalf("%s: code=%d body=%s", tc.name, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+// TestUpstreamModelsAliasRoute alias 参数（#146）：透传到取数器；未定义 404；
+// 形状非法 400（不落到取数器）。
+func TestUpstreamModelsAliasRoute(t *testing.T) {
+	s := newTestServer(t, "test-token")
+	fetcher := &fakeUpstreamFetcher{models: []k8s.UpstreamModel{{ID: "deepseek-v4"}}}
+	s.SetUpstreamFetcher(fetcher)
+
+	rec := doReq(t, s.Handler(), "GET", "/v1/catalog/upstream-models?alias=corp", "test-token")
+	if rec.Code != http.StatusOK || fetcher.gotAlias != "corp" {
+		t.Fatalf("alias 未透传: code=%d gotAlias=%q body=%s", rec.Code, fetcher.gotAlias, rec.Body.String())
+	}
+	rec = doReq(t, s.Handler(), "GET", "/v1/catalog/upstream-models", "test-token")
+	if rec.Code != http.StatusOK || fetcher.gotAlias != "" {
+		t.Fatalf("缺省应回落当前上游: code=%d gotAlias=%q", rec.Code, fetcher.gotAlias)
+	}
+
+	fetcher.err = k8s.ErrUpstreamAliasNotFound
+	rec = doReq(t, s.Handler(), "GET", "/v1/catalog/upstream-models?alias=nope", "test-token")
+	if rec.Code != http.StatusNotFound || decodeError(t, rec).Error.Code != "UPSTREAM_ALIAS_NOT_FOUND" {
+		t.Fatalf("alias 未配置: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	fetcher.err = nil
+	rec = doReq(t, s.Handler(), "GET", "/v1/catalog/upstream-models?alias=Corp", "test-token")
+	if rec.Code != http.StatusBadRequest || decodeError(t, rec).Error.Code != "INVALID_ARGUMENT" {
+		t.Fatalf("非法 alias 形状: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestGatewayUpstreamsRoute 预置组列表（#146）：只回别名与 active 标记；
+// 未装配 503；读取失败按映射错误返回。
+func TestGatewayUpstreamsRoute(t *testing.T) {
+	s := newTestServer(t, "test-token")
+	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/upstreams", "test-token"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("未装配=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	s.SetUpstreamFetcher(&fakeUpstreamFetcher{aliases: []string{"corp", "azure"}, activeAlias: "azure"})
+	rec := doReq(t, s.Handler(), "GET", "/v1/gateway/upstreams", "test-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upstreams=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Aliases     []string `json:"aliases"`
+		ActiveAlias *string  `json:"activeAlias"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Aliases) != 2 || body.ActiveAlias == nil || *body.ActiveAlias != "azure" {
+		t.Fatalf("upstreams body=%s", rec.Body.String())
+	}
+	// 无匹配组（手工切换后）：activeAlias 为 null，aliases 仍为数组（不是 null）
+	s.SetUpstreamFetcher(&fakeUpstreamFetcher{aliases: nil})
+	rec = doReq(t, s.Handler(), "GET", "/v1/gateway/upstreams", "test-token")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"aliases":[]`) || !strings.Contains(rec.Body.String(), `"activeAlias":null`) {
+		t.Fatalf("空列表形状错: %s", rec.Body.String())
+	}
+
+	s.SetUpstreamFetcher(&fakeUpstreamFetcher{aliasErr: k8s.ErrUpstreamConfigMissing})
+	rec = doReq(t, s.Handler(), "GET", "/v1/gateway/upstreams", "test-token")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("读取失败=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 

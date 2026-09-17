@@ -14,12 +14,17 @@ import (
 
 func seedGatewaySecret(t *testing.T, c *Client, baseURL, apiKey string) {
 	t.Helper()
+	seedGatewaySecretFields(t, c, map[string]string{GatewayKeyUpstreamBase: baseURL, GatewayKeyUpstreamKey: apiKey})
+}
+
+// seedGatewaySecretFields 以显式字段集写 Secret（预置组用例需要额外键）。
+func seedGatewaySecretFields(t *testing.T, c *Client, fields map[string]string) {
+	t.Helper()
 	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: GatewaySecretName, Namespace: "agents"}, Data: map[string][]byte{}}
-	if baseURL != "" {
-		sec.Data[GatewayKeyUpstreamBase] = []byte(baseURL)
-	}
-	if apiKey != "" {
-		sec.Data[GatewayKeyUpstreamKey] = []byte(apiKey)
+	for k, v := range fields {
+		if v != "" {
+			sec.Data[k] = []byte(v)
+		}
 	}
 	secrets := c.clientset.CoreV1().Secrets("agents")
 	if _, err := secrets.Create(context.Background(), sec, metav1.CreateOptions{}); err == nil {
@@ -46,7 +51,7 @@ func TestFetchUpstreamModelsHappyPath(t *testing.T) {
 	defer upstream.Close()
 	seedGatewaySecret(t, c, upstream.URL, "sk-test-fixture")
 
-	models, err := c.FetchUpstreamModels(context.Background())
+	models, err := c.FetchUpstreamModels(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,16 +63,95 @@ func TestFetchUpstreamModelsHappyPath(t *testing.T) {
 	}
 }
 
+// TestFetchUpstreamModelsWithAlias 预置组取数（#146）：读 upstream-<alias>-* 键，
+// 未配置 → ErrUpstreamAliasNotFound（区分于生效槽未配置 503 语义）。
+func TestFetchUpstreamModelsWithAlias(t *testing.T) {
+	c, _ := newFakeOperator(t)
+	var gotAuth string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"deepseek-v4"}]}`))
+	}))
+	defer upstream.Close()
+
+	seedGatewaySecretFields(t, c, map[string]string{
+		GatewayKeyUpstreamBase:   "https://active.example",
+		GatewayKeyUpstreamKey:    "sk-test-active",
+		PresetBaseURLKey("corp"): upstream.URL,
+		PresetAPIKeyKey("corp"):  "sk-test-preset-corp",
+	})
+	models, err := c.FetchUpstreamModels(context.Background(), "corp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "Bearer sk-test-preset-corp" {
+		t.Fatalf("应使用预置组凭据, Authorization=%q", gotAuth)
+	}
+	if len(models) != 1 || models[0].ID != "deepseek-v4" {
+		t.Fatalf("名单投影错: %+v", models)
+	}
+
+	if _, err := c.FetchUpstreamModels(context.Background(), "nope"); !errors.Is(err, ErrUpstreamAliasNotFound) {
+		t.Fatalf("未知别名期望 ErrUpstreamAliasNotFound, got %v", err)
+	}
+	if _, err := c.FetchUpstreamModels(context.Background(), "Corp"); !errors.Is(err, ErrUpstreamAliasNotFound) {
+		t.Fatalf("非法形状别名期望 ErrUpstreamAliasNotFound, got %v", err)
+	}
+}
+
+// TestListUpstreamAliases 列表与生效组判定（#146 / ADR 0010）：active 由取值
+// 一致判定；半配置组不出现在列表；手工切换（生效槽无匹配组）→ active 空。
+func TestListUpstreamAliases(t *testing.T) {
+	c, _ := newFakeOperator(t)
+	seedGatewaySecretFields(t, c, map[string]string{
+		GatewayKeyUpstreamBase:    "https://active.example",
+		GatewayKeyUpstreamKey:     "sk-test-active",
+		PresetBaseURLKey("corp"):  "https://active.example",
+		PresetAPIKeyKey("corp"):   "sk-test-active",
+		PresetBaseURLKey("azure"): "https://azure.example",
+		PresetAPIKeyKey("azure"):  "sk-test-azure",
+		PresetBaseURLKey("半配置"):   "https://half.example", // 非法键名（中文）→ 不识别
+		PresetBaseURLKey("half"):  "https://half.example", // 缺 key 键 → 半配置不可见
+		"unrelated-key":           "x",
+	})
+	aliases, active, err := c.ListUpstreamAliases(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(aliases) != 2 || aliases[0] != "azure" || aliases[1] != "corp" {
+		t.Fatalf("别名列表错（应升序且排除半配置组）: %+v", aliases)
+	}
+	if active != "corp" {
+		t.Fatalf("activeAlias = %q, 期望 corp（生效槽取值与 corp 组一致）", active)
+	}
+
+	// 手工切换后：生效槽取值不属于任何组 → active 为空，列表不变
+	seedGatewaySecretFields(t, c, map[string]string{
+		GatewayKeyUpstreamBase:   "https://manual.example",
+		GatewayKeyUpstreamKey:    "sk-test-manual",
+		PresetBaseURLKey("corp"): "https://active.example",
+		PresetAPIKeyKey("corp"):  "sk-test-active",
+	})
+	aliases2, active2, err := c.ListUpstreamAliases(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(aliases2) != 1 || aliases2[0] != "corp" || active2 != "" {
+		t.Fatalf("手工切换后 aliases=%+v active=%q, 期望 [corp] 与空 active", aliases2, active2)
+	}
+}
+
 // TestFetchUpstreamModelsErrorClassification 错误分类（#111 验收：调用方
 // 能区分凭据错误与端点不支持）：Secret 缺失 / 键缺失 / 401 / 404 / 超时。
 func TestFetchUpstreamModelsErrorClassification(t *testing.T) {
 	c, _ := newFakeOperator(t)
 	ctx := context.Background()
-	if _, err := c.FetchUpstreamModels(ctx); !errors.Is(err, ErrUpstreamConfigMissing) {
+	if _, err := c.FetchUpstreamModels(ctx, ""); !errors.Is(err, ErrUpstreamConfigMissing) {
 		t.Fatalf("Secret 缺失期望 ErrUpstreamConfigMissing，got %v", err)
 	}
 	seedGatewaySecret(t, c, "https://upstream.example", "")
-	if _, err := c.FetchUpstreamModels(ctx); !errors.Is(err, ErrUpstreamConfigMissing) {
+	if _, err := c.FetchUpstreamModels(ctx, ""); !errors.Is(err, ErrUpstreamConfigMissing) {
 		t.Fatalf("键缺失期望 ErrUpstreamConfigMissing，got %v", err)
 	}
 
@@ -86,7 +170,7 @@ func TestFetchUpstreamModelsErrorClassification(t *testing.T) {
 			w.WriteHeader(tc.status)
 		}))
 		seedGatewaySecret(t, c2, srv.URL, "sk-test-x")
-		_, err := c2.FetchUpstreamModels(ctx)
+		_, err := c2.FetchUpstreamModels(ctx, "")
 		srv.Close()
 		if !errors.Is(err, tc.want) {
 			t.Fatalf("%s: got %v", tc.name, err)
@@ -108,7 +192,7 @@ func TestFetchUpstreamModelsTimeoutBudget(t *testing.T) {
 	seedGatewaySecret(t, c, hang.URL, "sk-test-x")
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	if _, err := c.FetchUpstreamModels(ctx); !errors.Is(err, ErrUpstreamTimeout) {
+	if _, err := c.FetchUpstreamModels(ctx, ""); !errors.Is(err, ErrUpstreamTimeout) {
 		t.Fatalf("期望 ErrUpstreamTimeout，got %v", err)
 	}
 }

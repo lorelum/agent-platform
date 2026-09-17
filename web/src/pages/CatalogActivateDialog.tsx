@@ -34,6 +34,7 @@ export function ActivateDialog({
   profile,
   upstream,
   upstreamFailed,
+  activeAlias,
   onCancel,
 }: {
   profile: CatalogProfile;
@@ -41,6 +42,8 @@ export function ActivateDialog({
   upstream: string | null;
   /** 列表页读取当前上游失败——展示「读取失败」，不阻断激活。 */
   upstreamFailed: boolean;
+  /** 当前生效的预置上游组（#146）；null = 无匹配组或读取失败。 */
+  activeAlias: string | null;
   onCancel: () => void;
 }) {
   const [containers, setContainers] = useState<Schemas['ContainerSummary'][] | null>(null);
@@ -50,6 +53,9 @@ export function ActivateDialog({
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [modelCheck, setModelCheck] = useState<ModelCheck | null>(null);
+  // 软校验基准（#146）：profile 有绑定就按绑定组取名单（那才是它运行时要用的上游），
+  // 未绑定才回落当前全局上游。
+  const boundAlias = profile.upstreamAlias ?? null;
   const [riskConfirmed, setRiskConfirmed] = useState(false);
   const activateInFlight = useRef(false);
   const loadContainersInFlight = useRef(false);
@@ -80,14 +86,14 @@ export function ActivateDialog({
     setModelCheck({ kind: 'loading' });
     void (async () => {
       try {
-        const list = await withNetworkGuard(() => listUpstreamModels());
+        const list = await withNetworkGuard(() => listUpstreamModels(boundAlias ?? undefined));
         const ids = new Set(list.models.map((model) => model.id.trim()));
         setModelCheck({ kind: 'ok', unmatched: slugs.filter((slug) => !ids.has(slug)) });
       } catch (err) {
         setModelCheck({ kind: 'unavailable', error: err });
       }
     })();
-  }, [profile]);
+  }, [profile, boundAlias]);
 
   async function onActivate() {
     if (activateInFlight.current || selected === '') return;
@@ -135,8 +141,21 @@ export function ActivateDialog({
             把「{profile.name}」（{profile.id}）下发到目标容器。
           </p>
           <p className="muted">
-            当前全局上游：
-            {upstream !== null ? <span className="mono">{upstream}</span> : upstreamFailed ? '读取失败' : '读取中…'}
+            {boundAlias !== null ? (
+              <>
+                关联上游组：<span className="mono">{boundAlias}</span>
+                {boundAlias === activeAlias ? (
+                  <span className="alias-hit" title="该组就是当前生效的预置上游组">生效中</span>
+                ) : (
+                  <span className="muted">（非当前生效组——激活后需切换上游才可用其模型）</span>
+                )}
+              </>
+            ) : (
+              <>
+                当前全局上游：
+                {upstream !== null ? <span className="mono">{upstream}</span> : upstreamFailed ? '读取失败' : '读取中…'}
+              </>
+            )}
           </p>
           <label className="field-label">
             目标容器
