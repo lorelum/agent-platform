@@ -1,5 +1,11 @@
 name: CI
 
+# 触发模型（#148）：
+#   push main / tag    → 全量（push-ghcr / release-retag）；
+#                        tag 链路依赖 refs/tags 触发器，且不加 paths 过滤器
+#   pull_request       → 草稿 PR 不跑（点 Ready for review 才跑，见各 job 的 draft 门控）；
+#                        纯文档变更的 PR 整体跳过（paths-ignore 只加在 PR 侧）
+#   workflow_dispatch  → 手动全量
 on:
   push:
     branches: [main]
@@ -7,7 +13,17 @@ on:
     # 只配 branches 时 tag 推送不进 workflow（定版打 tag 实测暴露，PR #11）
     tags: ["baseline-*"]
   pull_request:
+    # converted_to_draft：转草稿时配合 concurrency 的 cancel-in-progress 取消在飞 run
+    # （只计已跑部分），配合各 job 的 draft 门控即"草稿期零 CI"
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     branches: [main]
+    # 仅文档变更的 PR 不跑 CI（#148）。代价：docs-only PR 完全跳过门禁，而本仓库
+    # 是 Free 私有库、无 branch protection（合并前全绿纯靠约定）——该缺口写进了
+    # AGENTS.md。只加在 PR 侧：tag 触发与 paths 过滤器的交互无文档保证，发布链路不赌。
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+  workflow_dispatch: {}
 
 # Cancel superseded runs on the same ref.
 concurrency:
@@ -23,6 +39,8 @@ jobs:
     name: go build · vet · test · ts typecheck
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # 草稿 PR 零 CI（#148）：唯一能砍 run 数的杠杆；push / tag 事件不受影响
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
 
     steps:
       - name: Checkout
@@ -59,89 +77,31 @@ jobs:
           node-version: 24
 
       - name: TS typecheck and tests
+        # 测试文件清单的唯一真源是 agent-runtime/package.json 的 test 脚本（#148）：
+        # 原先此处硬编码 3 个文件、package.json 列 4 个，仓库实有 5 个
+        # → src/handlers/threads.test.ts 与 src/codex/reconcile.test.ts 从未在 CI 运行过
         working-directory: agent-runtime
-        run: |
-          npm ci
-          npx tsc --noEmit
-          npx tsx --test src/ipc/index.test.ts src/handlers/status.test.ts src/codex/appserver-ws.test.ts
-
-  # openapi 契约防漂移闸门（#61）：从 openapi/openapi.yaml 分别生成
-  # runtime 与 web 类型，并与入库生成物 diff——openapi.yaml 变更未重跑任一目标、
-  # 或生成物被手改，本 job 即失败。与 verify 并行，不阻塞镜像构建关键路径。
-  contract-gen:
-    name: openapi gen+diff
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Regenerate agent-runtime API types
-        working-directory: agent-runtime
-        run: |
-          npm ci
-          npm run gen:api
-
-      - name: Regenerate web API types
-        working-directory: web
-        run: |
-          npm ci
-          npm run gen:api
-
-      - name: Check for drift (generated vs committed)
-        run: |
-          # 三道检查，各拦一类绕过（#61 / review F1）：
-          # 1. ls-files：生成物必须在 index（拦"PR 删除/漏提交 api.ts"）
-          # 2. status --porcelain（含 untracked）：重生成的文件必须与提交一致
-          #    （拦"删除后重生成 untracked 同名文件"——git diff 对 untracked 是盲的）
-          # 3. diff --exit-code：tracked 内容漂移（拦"改 yaml 未重跑 gen:api"）
-          git ls-files --error-unmatch agent-runtime/src/generated/api.ts
-          git ls-files --error-unmatch web/src/api/types.ts
-          test -z "$(git status --porcelain --untracked-files=all -- agent-runtime/src/generated web/src/api)"
-          git diff --exit-code -- agent-runtime/src/generated web/src/api
-
-  # web 前端门禁（#137）：typecheck + vite build 产出静态构建产物。
-  # 与 verify / contract-gen 并行，不阻塞镜像构建关键路径（web 不进任何镜像）。
-  web-build:
-    name: web typecheck · build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Typecheck
-        working-directory: web
         run: |
           npm ci
           npm run typecheck
+          npm test
 
-      - name: Build
-        working-directory: web
-        run: npm run build
-
-  # 镜像构建按输入变化触发（#14）：codex / paseo CLI 是发行包安装——
-  # 输入不变就没有重建理由。
-  # ci.yml 自身列进全部过滤器（workflow 改动影响所有构建路径，宁可多建）。
-  changes:
-    name: detect changed images
+  # 契约漂移闸门 + 前端构建 + 镜像变更判定，合成一个 job（#148）。
+  # 计费按 job 向上取整到分钟：detect(真实 6s) / contract-gen(13s) / web-build(17s)
+  # 三个 sub-minute job 实测白占周期用量约 31%（16 天窗口里 sub-minute job 合计
+  # 521 分钟 = 全部用量的 31%），合并后只记 1 分钟；三者共用 checkout 与 node 安装。
+  # 与 verify 并行，不阻塞镜像构建关键路径（web 不进任何镜像）。
+  preflight:
+    name: preflight · contract drift + web build + image changes
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    timeout-minutes: 15
+    # 事件门控与 draft 门控（#148）。语义收紧：tag push 上本 job 不再运行
+    # （tag 触发下只有 verify 与 release-retag 有意义），已写进 project-conventions §7。
+    if: >-
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
+      (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
     # PR 事件下 paths-filter 走 PR files API，需要 pull-requests: read
-    # （workflow 级只给了 contents: read，会压掉其它 scope）
+    # （workflow 级只给了 contents: read，会压掉其它 scope）——合并 job 时随迁，#148
     permissions:
       contents: read
       pull-requests: read
@@ -154,10 +114,22 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
       - name: Path filter
         uses: dorny/paths-filter@v4
         id: filter
         with:
+          # 判定真源（#148）：默认 'some' 把取反规则也当命中条件——`!internal/gateway/**`
+          # 对"不在该目录下"的所有文件都算匹配，于是带取反的过滤器恒真（实测
+          # control-plane 在 15/15 个 PR 上都构建了镜像）。'some-with-excludes' =
+          # 命中任意正向且不命中任何取反，才是"这个镜像真需要重建"。
+          # 不能用 'every'：它要求单个文件匹配全部规则，多条并列正向下恒为 false
+          # → push-ghcr 走 alias 分支把旧镜像打成新 sha tag（CI 全绿但发错版本）。
+          predicate-quantifier: 'some-with-excludes'
           filters: |
             # 网关 v2 源码（cmd/llm-gateway + internal/gateway）不进 control-plane
             # 镜像（Dockerfile 只 COPY 各自目录），排除以免无谓联动重建
@@ -190,17 +162,48 @@ jobs:
               - cmd/llm-gateway/**
               - internal/gateway/**
 
-  # PR：仅对受影响镜像做 no-push 验证。
+      - name: Regenerate agent-runtime API types
+        working-directory: agent-runtime
+        run: |
+          npm ci
+          npm run gen:api
+
+      - name: Regenerate web API types
+        working-directory: web
+        run: |
+          npm ci
+          npm run gen:api
+
+      - name: Check for drift (generated vs committed)
+        # 三道检查原样搬家（#61 / review F1）：合并 job 只换容器，不改判定
+        run: |
+          # 三道检查，各拦一类绕过（#61 / review F1）：
+          # 1. ls-files：生成物必须在 index（拦"PR 删除/漏提交 api.ts"）
+          # 2. status --porcelain（含 untracked）：重生成的文件必须与提交一致
+          #    （拦"删除后重生成 untracked 同名文件"——git diff 对 untracked 是盲的）
+          # 3. diff --exit-code：tracked 内容漂移（拦"改 yaml 未重跑 gen:api"）
+          git ls-files --error-unmatch agent-runtime/src/generated/api.ts
+          git ls-files --error-unmatch web/src/api/types.ts
+          test -z "$(git status --porcelain --untracked-files=all -- agent-runtime/src/generated web/src/api)"
+          git diff --exit-code -- agent-runtime/src/generated web/src/api
+
+      - name: Web build
+        # 原先 web-build job 把 typecheck 跑了两遍（本步骤 + npm run build 内部的
+        # typecheck），删掉独立那步（#148，整洁性改动，不计收益）
+        working-directory: web
+        run: npm run build
+
   image-build:
     name: docker build (no push)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    needs: [verify, changes]
+    needs: [verify, preflight]
     if: >-
       github.event_name == 'pull_request' &&
-      (needs.changes.outputs.control-plane == 'true' ||
-      needs.changes.outputs.codex-worker == 'true' ||
-      needs.changes.outputs.llm-gateway-v2 == 'true')
+      !github.event.pull_request.draft &&
+      (needs.preflight.outputs.control-plane == 'true' ||
+      needs.preflight.outputs.codex-worker == 'true' ||
+      needs.preflight.outputs.llm-gateway-v2 == 'true')
 
     steps:
       - name: Checkout
@@ -209,38 +212,44 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
+      # 缓存 scope 逐镜像独立（#148）：原先三个镜像共用默认 buildkit scope
+      # （同一次 run 里两条 build 打印同一个 gha:<id>，index-buildkit-1-<hash>#N
+      # 已累计到 24），互相挤占。scope 与 push-ghcr 同名才能跨侧复用。
+      # PR 侧 mode=min 是有意取舍：只导出最终镜像层，不导出 builder 中间阶段，
+      # 避免把缓存池撑爆（实测池子 11.20GB / 543 条 > 10GB 上限，持续 LRU 驱逐）；
+      # 代价是该 PR 后续 push 不会命中 builder 中间层。勿改回 mode=max。
       - name: Build control-plane image
-        if: needs.changes.outputs.control-plane == 'true'
+        if: needs.preflight.outputs.control-plane == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
           file: deploy/platform/Dockerfile.control-plane
           push: false
           tags: agent-platform/control-plane:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=control-plane
+          cache-to: type=gha,scope=control-plane,mode=min
 
       - name: Build codex-worker image
-        if: needs.changes.outputs.codex-worker == 'true'
+        if: needs.preflight.outputs.codex-worker == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
           file: deploy/baseline/Dockerfile.codex-worker
           push: false
           tags: agent-platform/codex-worker:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=codex-worker
+          cache-to: type=gha,scope=codex-worker,mode=min
 
       - name: Build llm-gateway-v2 image
-        if: needs.changes.outputs.llm-gateway-v2 == 'true'
+        if: needs.preflight.outputs.llm-gateway-v2 == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
           file: deploy/baseline/Dockerfile.llm-gateway-v2
           push: false
           tags: agent-platform/llm-gateway-v2:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=llm-gateway-v2
+          cache-to: type=gha,scope=llm-gateway-v2,mode=min
 
   # main：受影响镜像一次 build+push（不再先 no-push 再重建，#14）；
   # tag 双打 main + sha-<short>；本轮未重建的镜像把 main digest 别名为
@@ -250,7 +259,7 @@ jobs:
     name: build & push images (main)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    needs: [verify, changes]
+    needs: [verify, preflight]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
 
     permissions:
@@ -270,6 +279,14 @@ jobs:
           echo "IMAGE_REPOSITORY=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
           echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
 
+      - name: Log image change decisions
+        # filter 判定留痕（#148）：决定"重建还是复用 main digest"的就是 preflight 的
+        # 过滤器输出，判错会静默复用旧镜像（CI 全绿、却被 release-retag 发布出去）。
+        run: |
+          echo ">> changes: control-plane=${{ needs.preflight.outputs.control-plane }}" \
+               "codex-worker=${{ needs.preflight.outputs.codex-worker }}" \
+               "llm-gateway-v2=${{ needs.preflight.outputs.llm-gateway-v2 }}"
+
       - name: Login to GHCR
         uses: docker/login-action@v4
         with:
@@ -277,8 +294,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # main 侧 cache-to（#148）：原先只有 cache-from、从不写缓存 → main 构建几乎
+      # 每次冷编（镜像内 go build 单步实测 108s），且 PR 读默认分支缓存也读不到东西。
+      # 重档用 mode=max：main 是唯一的暖基线来源，导出中间层值得。
       - name: Build and push control-plane
-        if: needs.changes.outputs.control-plane == 'true'
+        if: needs.preflight.outputs.control-plane == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -287,22 +307,29 @@ jobs:
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/control-plane:main
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/control-plane:sha-${{ env.SHORT_SHA }}
-          cache-from: type=gha
+          cache-from: type=gha,scope=control-plane
+          cache-to: type=gha,scope=control-plane,mode=max
 
       - name: Alias control-plane sha tag (no rebuild)
-        if: needs.changes.outputs.control-plane != 'true'
+        if: needs.preflight.outputs.control-plane != 'true'
         run: |
-          docker buildx imagetools create \
-            -t "ghcr.io/${IMAGE_REPOSITORY}/control-plane:sha-${SHORT_SHA}" \
-            "ghcr.io/${IMAGE_REPOSITORY}/control-plane:main"
+          set -euo pipefail
+          SRC="ghcr.io/${IMAGE_REPOSITORY}/control-plane:main"
+          DST="ghcr.io/${IMAGE_REPOSITORY}/control-plane:sha-${SHORT_SHA}"
+          # 源 digest 留痕（#148）：走 alias ＝ 该 commit 复用 main 已有镜像，
+          # 事后可据 digest 核对这个 sha tag 到底指向谁
+          SRC_DIGEST=$(docker buildx imagetools inspect "$SRC" \
+            --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || echo unknown)
+          echo ">> alias ${DST} <- ${SRC} (src-digest=${SRC_DIGEST})"
+          docker buildx imagetools create -t "$DST" "$SRC"
 
       # 多镜像共享一个 runner：构建间 prune 释放本地 layer，防磁盘耗尽
       - name: Free build cache
-        if: needs.changes.outputs.codex-worker == 'true'
+        if: needs.preflight.outputs.codex-worker == 'true'
         run: docker buildx prune --all --force
 
       - name: Build and push codex-worker image
-        if: needs.changes.outputs.codex-worker == 'true'
+        if: needs.preflight.outputs.codex-worker == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -311,17 +338,22 @@ jobs:
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/codex-worker:main
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/codex-worker:sha-${{ env.SHORT_SHA }}
-          cache-from: type=gha
+          cache-from: type=gha,scope=codex-worker
+          cache-to: type=gha,scope=codex-worker,mode=max
 
       - name: Alias codex-worker sha tag (no rebuild)
-        if: needs.changes.outputs.codex-worker != 'true'
+        if: needs.preflight.outputs.codex-worker != 'true'
         run: |
-          docker buildx imagetools create \
-            -t "ghcr.io/${IMAGE_REPOSITORY}/codex-worker:sha-${SHORT_SHA}" \
-            "ghcr.io/${IMAGE_REPOSITORY}/codex-worker:main"
+          set -euo pipefail
+          SRC="ghcr.io/${IMAGE_REPOSITORY}/codex-worker:main"
+          DST="ghcr.io/${IMAGE_REPOSITORY}/codex-worker:sha-${SHORT_SHA}"
+          SRC_DIGEST=$(docker buildx imagetools inspect "$SRC" \
+            --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || echo unknown)
+          echo ">> alias ${DST} <- ${SRC} (src-digest=${SRC_DIGEST})"
+          docker buildx imagetools create -t "$DST" "$SRC"
 
       - name: Build and push llm-gateway-v2 image
-        if: needs.changes.outputs.llm-gateway-v2 == 'true'
+        if: needs.preflight.outputs.llm-gateway-v2 == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -330,14 +362,19 @@ jobs:
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/llm-gateway-v2:main
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/llm-gateway-v2:sha-${{ env.SHORT_SHA }}
-          cache-from: type=gha
+          cache-from: type=gha,scope=llm-gateway-v2
+          cache-to: type=gha,scope=llm-gateway-v2,mode=max
 
       - name: Alias llm-gateway-v2 sha tag (no rebuild)
-        if: needs.changes.outputs.llm-gateway-v2 != 'true'
+        if: needs.preflight.outputs.llm-gateway-v2 != 'true'
         run: |
-          docker buildx imagetools create \
-            -t "ghcr.io/${IMAGE_REPOSITORY}/llm-gateway-v2:sha-${SHORT_SHA}" \
-            "ghcr.io/${IMAGE_REPOSITORY}/llm-gateway-v2:main"
+          set -euo pipefail
+          SRC="ghcr.io/${IMAGE_REPOSITORY}/llm-gateway-v2:main"
+          DST="ghcr.io/${IMAGE_REPOSITORY}/llm-gateway-v2:sha-${SHORT_SHA}"
+          SRC_DIGEST=$(docker buildx imagetools inspect "$SRC" \
+            --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || echo unknown)
+          echo ">> alias ${DST} <- ${SRC} (src-digest=${SRC_DIGEST})"
+          docker buildx imagetools create -t "$DST" "$SRC"
 
   # tag（baseline-*）：零构建、零上游 clone——把该 commit 的 sha-<short> 复制为
   # release tag（#14：发布复用 main 已验证产物，不再重复编译同一固定 SHA）。
