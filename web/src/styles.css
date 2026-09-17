@@ -235,6 +235,12 @@ h3 {
   color: #1e40af;
 }
 
+.banner-warn {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+}
+
 .banner-title {
   font-weight: 600;
 }
@@ -918,6 +924,25 @@ input:focus, select:focus, textarea:focus { border-color: #8aa6ff; }
 .clear-filter { margin-left: auto; }
 .filter-result { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .framework-chip { display: inline-flex; padding: 3px 9px; border: 1px solid #d8e1fa; border-radius: 999px; color: #4161a7; background: #f2f5ff; font-size: 12px; font-weight: 600; }
+
+/* framework 分组列表（#144）：provider 扩展位——组头 = 框架 chip + 数量 */
+.catalog-groups { display: flex; flex-direction: column; gap: 20px; }
+.catalog-group { display: flex; flex-direction: column; gap: 9px; }
+.catalog-group-head { display: flex; align-items: center; gap: 8px; padding: 0 2px; }
+
+/* 激活软校验（#144）：不命中清单 + 风险确认勾选（checkbox 需复位全局 input 规则：width/min-height/padding） */
+.model-unmatched { margin-top: 3px; word-break: break-all; }
+.confirm-check { display: inline-flex; align-items: center; gap: 7px; margin-top: 8px; cursor: pointer; }
+.confirm-check input[type='checkbox'] {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--primary);
+}
+.model-source-note { font-size: 12px; }
 .table-actions { white-space: nowrap; text-align: right !important; }
 
 .profile-editor-page { max-width: 1060px; margin: 0 auto; }
@@ -1151,18 +1176,6 @@ input:focus, select:focus, textarea:focus { border-color: #8aa6ff; }
 .model-chip:hover:not(:disabled) { border-color: #8aa6ff; background: #f3f6ff; }
 .model-chip.added { color: var(--ok); background: #f1fbf4; border-color: #bce7c7; cursor: default; }
 .model-chip .mono { max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.readonly-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border: 1px solid #bfe5cb;
-  border-radius: 999px;
-  color: #22824a;
-  background: #f0fbf3;
-  font-size: 12px;
-  font-weight: 600;
-}
 .banner-title-icon { display: inline-flex; align-items: center; gap: 6px; }
 .banner-title-icon .icon { flex: 0 0 auto; }
 

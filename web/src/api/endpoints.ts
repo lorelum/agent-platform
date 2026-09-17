@@ -1,7 +1,7 @@
-// 端点封装（#137 消费面）：仅运维控制台范围——auth / containers(只读+release+purge)
-// / catalog(CRUD+激活) / gateway(只读)。
-// 反向边界：不封装任何会话端点（session/threads/steer/interrupt/stream/message/
-// approval）与网关写端点（PUT /gateway/config、probe、metrics）——issue #137 非目标。
+// 端点封装：#137 消费面（auth / containers / catalog / gateway 只读）+
+// #144 上游写切片（PUT /v1/gateway/config、POST /v1/gateway/probe——维护者
+// 显式反转 #137「网关写零调用」边界，限这两个端点，见 issue #144；metrics 仍不封装）。
+// 反向边界：不封装任何会话端点（session/threads/steer/interrupt/stream/message/approval）。
 import {
   ApiError,
   authedFetch,
@@ -148,17 +148,47 @@ export async function activateProfile(
   return readJson(res);
 }
 
-// ---- gateway（只读）----
+// ---- gateway（GET 只读 + #144 上游写两端点）----
 
 /**
- * Gateway 上游健康。特殊纪律：503 仍解析 body（GatewayHealthView 脱敏
- * 上游不可用详情）完整返回；仅 502/504 及其它错误走 ErrorResponse。
- * 503 body 有两种形态（冒烟实测）：网关侧返回的 GatewayHealthView，
- * 以及 CP 侧网关集成未配置时的 ErrorResponse envelope——按字段形状
- * 窄化区分，后者抛 ApiError（非静默）。
+ * Gateway 上游健康。解析纪律与 probe 共用（见 parseGatewayHealthOrThrow）：
+ * 503 仍按 GatewayHealthView 脱敏详情返回，不泛化为错误。
  */
 export async function gatewayHealth(): Promise<Schemas['GatewayHealthView']> {
-  const res = await authedFetch('/v1/gateway/health');
+  return parseGatewayHealthOrThrow(await authedFetch('/v1/gateway/health'));
+}
+
+/**
+ * 强制探测**已生效**上游（POST 无请求体；服务端不收候选值）。因此只适用于
+ * 写入后验证新上游；作为表单的前置校验只会验到旧上游（#144）。
+ */
+export async function probeGateway(): Promise<Schemas['GatewayHealthView']> {
+  return parseGatewayHealthOrThrow(await authedFetch('/v1/gateway/probe', { method: 'POST' }));
+}
+
+/**
+ * 更新全局上游配置（#144）。缺省字段 = 不修改；显式空字符串会被后端 400 拒绝，
+ * 因此调用方只传非空字段；apiKey 只写不回显（响应只含 configured + 脱敏指纹）。
+ */
+export async function updateGatewayConfig(
+  req: Schemas['GatewayConfigUpdate'],
+): Promise<Schemas['GatewayConfigView']> {
+  const res = await authedFetch('/v1/gateway/config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+  return readJson(res);
+}
+
+/**
+ * health / probe 共用解析纪律：200 与 503 都可能是 GatewayHealthView
+ * （503 = 脱敏的上游不可用详情）；body 有两种形态（冒烟实测）：网关侧返回的
+ * GatewayHealthView，以及 CP 侧网关集成未配置时的 ErrorResponse envelope——
+ * 按字段形状窄化区分，后者抛 ApiError（复用已读 body，不二次读取）；
+ * 其余状态码（502/504 等）走 ErrorResponse。
+ */
+async function parseGatewayHealthOrThrow(res: Response): Promise<Schemas['GatewayHealthView']> {
   if (res.ok || res.status === 503) {
     let body: unknown = null;
     try {
@@ -167,7 +197,6 @@ export async function gatewayHealth(): Promise<Schemas['GatewayHealthView']> {
       // body 非 JSON：走下方错误路径
     }
     if (isGatewayHealthView(body)) return body;
-    //ErrorResponse 形态 → 抛 ApiError（复用已读 body，不二次读取）
     throw errorFromBody(res, body);
   }
   throw await parseErrorResponse(res);

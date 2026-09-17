@@ -1,8 +1,9 @@
 # @agent-platform/web
 
-AgentPlatform 运维控制台（issue #137）：vite + react + typescript（`strict: true`），
-只连 Go 编排面（control-plane）。定位为**运维者**的查看与操作面——容器管理、
-catalog profile CRUD 与按容器激活、网关只读；**不含任何会话/对话功能**。
+AgentPlatform 运维控制台（issue #137，网关写面由 #144 放开）：vite + react +
+typescript（`strict: true`），只连 Go 编排面（control-plane）。定位为**运维者**的
+查看与操作面——容器管理、catalog profile CRUD 与按容器激活、网关查看 + 全局上游
+切换；**不含任何会话/对话功能**。
 
 ## 命令
 
@@ -57,5 +58,6 @@ src/
 ## 纪律（issue #137 非目标，反向验收）
 
 - 不调用任何会话端点（session / threads / steer / interrupt / stream / message / approval）。
-- 不调用网关写端点（`PUT /gateway/config`、probe、metrics）。
+- 网关写端点仅 `PUT /gateway/config` 与 `POST /gateway/probe`（#144 显式反转 #137：
+  上游编辑 + 独立探测 + 切换前二次确认）；metrics 仍不接入。
 - 202 异步操作（release / purge / catalog 激活）只展示"已受理"，不自动轮询。
