@@ -1,27 +1,46 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { Schemas } from '../api/client';
 import { isRecord, withNetworkGuard } from '../api/client';
 import {
   activateProfile,
   createProfile,
   deleteProfile,
+  getProfile,
   listAllContainers,
   listProfiles,
   listUpstreamModels,
   updateProfile,
 } from '../api/endpoints';
-import { Dialog, EmptyState, ErrorBanner, InfoBanner, Loading, statusLabel } from '../ui';
+import {
+  Dialog,
+  EmptyState,
+  ErrorBanner,
+  Icon,
+  InfoBanner,
+  Loading,
+  SelectMenu,
+  statusLabel,
+  useDismissPanel,
+  useFloatingPanel,
+} from '../ui';
+import { navigate } from '../router';
 
 type CatalogProfile = Schemas['CatalogProfile'];
+
+// 编辑页保存成功后的跨页提示（一次性）：编辑页 navigate 前写入，列表页挂载时消费。
+let pendingNotice: string | null = null;
 
 export default function Catalog() {
   const [profiles, setProfiles] = useState<CatalogProfile[]>([]);
   const [error, setError] = useState<unknown>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(() => {
+    const carried = pendingNotice;
+    pendingNotice = null;
+    return carried;
+  });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  // 编辑/创建对话框：mode=null 关闭；create 无 profile；edit 带 profile
-  const [editing, setEditing] = useState<{ mode: 'create' } | { mode: 'edit'; profile: CatalogProfile } | null>(null);
   const [deleting, setDeleting] = useState<CatalogProfile | null>(null);
   const [activating, setActivating] = useState<CatalogProfile | null>(null);
   const inFlight = useRef(false);
@@ -52,14 +71,15 @@ export default function Catalog() {
       <div className="page-head">
         <div>
           <p className="eyebrow">模型目录</p>
-          <h2>Catalog Profiles</h2>
-          <p className="muted">管理可复用的模型目录，并将目录受理到运行中的容器。</p>
+          <h2>模型目录</h2>
         </div>
         <div className="row">
           <button type="button" className="btn" onClick={() => void refresh()} disabled={refreshing}>
+            <Icon name="refresh" />
             {refreshing ? '刷新中…' : '刷新'}
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => setEditing({ mode: 'create' })}>
+          <button type="button" className="btn btn-primary" onClick={() => navigate('/catalog/new')}>
+            <Icon name="plus" />
             新建 profile
           </button>
         </div>
@@ -72,7 +92,7 @@ export default function Catalog() {
         <EmptyState>
           <strong>{error === null ? '暂无 profile' : '暂时无法读取 profile'}</strong>
           <span>{error === null ? '可以先新建一个模型目录。' : '请检查控制面连接后重试。'}</span>
-          {error !== null ? <button type="button" className="btn btn-small" onClick={() => void refresh()} disabled={refreshing}>重试</button> : null}
+          {error !== null ? <button type="button" className="btn btn-small" onClick={() => void refresh()} disabled={refreshing}><Icon name="refresh" size={14} /> 重试</button> : null}
         </EmptyState>
       ) : (
         <div className="table-scroll">
@@ -96,14 +116,16 @@ export default function Catalog() {
                   <td>{p.updatedAt}</td>
                   <td>{entryCount(p)}</td>
                   <td className="row">
-                    <button type="button" className="btn btn-small" onClick={() => setEditing({ mode: 'edit', profile: p })}>
+                    <button type="button" className="btn btn-small" onClick={() => navigate(`/catalog/${encodeURIComponent(p.id)}`)}>
+                      <Icon name="edit" size={14} />
                       查看 / 编辑
                     </button>
                     <button type="button" className="btn btn-small" onClick={() => setActivating(p)}>
+                      <Icon name="download" size={14} />
                       激活到容器
                     </button>
-                    <button type="button" className="btn btn-small btn-danger" onClick={() => setDeleting(p)}>
-                      删除
+                    <button type="button" className="btn btn-small btn-danger btn-icon-only" onClick={() => setDeleting(p)} title={`删除 profile ${p.id}`} aria-label={`删除 profile ${p.id}`}>
+                      <Icon name="trash" size={14} />
                     </button>
                   </td>
                 </tr>
@@ -113,17 +135,6 @@ export default function Catalog() {
         </div>
       )}
 
-      {editing !== null ? (
-        <ProfileFormDialog
-          editing={editing}
-          onDone={(message) => {
-            setEditing(null);
-            setNotice(message);
-            void refresh();
-          }}
-          onCancel={() => setEditing(null)}
-        />
-      ) : null}
       {deleting !== null ? (
         <DeleteProfileDialog
           profile={deleting}
@@ -144,6 +155,60 @@ export default function Catalog() {
   );
 }
 
+export function CatalogProfileEditor({ id }: { id: string }) {
+  const isNew = id === 'new';
+  const [profile, setProfile] = useState<CatalogProfile | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [loading, setLoading] = useState(!isNew);
+
+  useEffect(() => {
+    if (isNew) return;
+    void (async () => {
+      try {
+        setProfile(await withNetworkGuard(() => getProfile(id)));
+      } catch (err) {
+        setError(err);
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, [id, isNew]);
+
+  const editing = isNew ? { mode: 'create' as const } : profile === null ? null : { mode: 'edit' as const, profile };
+
+  return (
+    <div className="page profile-editor-page">
+      <div className="profile-editor-head">
+        <button type="button" className="back-link back-button" onClick={() => navigate('/catalog')}>
+          <Icon name="arrow-left" size={15} /> 返回模型目录
+        </button>
+        <div>
+          <p className="eyebrow">模型目录</p>
+          <h2>{isNew ? '新建 profile' : profile?.name ?? '编辑 profile'}</h2>
+        </div>
+      </div>
+      {loading ? <Loading label="正在读取 profile…" /> : null}
+      {error !== null ? <ErrorBanner error={error} /> : null}
+      {editing !== null ? (
+        <ProfileForm
+          editing={editing}
+          layout="page"
+          onDone={(message) => {
+            if (message !== undefined) pendingNotice = message;
+            navigate('/catalog');
+          }}
+          onCancel={() => navigate('/catalog')}
+        />
+      ) : !loading && error === null ? (
+        <EmptyState>
+          <strong>找不到这个 profile</strong>
+          <button type="button" className="btn" onClick={() => navigate('/catalog')}>返回模型目录</button>
+        </EmptyState>
+      ) : null}
+    </div>
+  );
+}
+
 /** codex 框架 data 为 entries 容器；其它框架为任意对象。 */
 function entryCount(p: CatalogProfile): number | string {
   if (p.data && typeof p.data === 'object' && 'entries' in p.data && Array.isArray(p.data.entries)) {
@@ -154,46 +219,167 @@ function entryCount(p: CatalogProfile): number | string {
 
 // ---- 创建 / 编辑对话框 ----
 
-function ProfileFormDialog({
+const DEFAULT_CONTEXT_WINDOW = 400000;
+const DEFAULT_REASONING_LEVELS = ['low', 'medium', 'high', 'xhigh'];
+const REASONING_LEVEL_OPTIONS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+
+type ModelEntryRow = {
+  key: string;
+  displayName: string;
+  model: string;
+  contextWindow: string;
+  reasoningLevels: string[];
+  defaultReasoning: string;
+};
+
+type CatalogModel = Schemas['UpstreamModel'];
+
+let nextModelRowKey = 0;
+
+function newModelEntryRow(seed: Partial<Omit<ModelEntryRow, 'key'>> = {}): ModelEntryRow {
+  nextModelRowKey += 1;
+  const rawContextWindow = seed.contextWindow ?? String(DEFAULT_CONTEXT_WINDOW);
+  return {
+    key: `model-row-${nextModelRowKey}`,
+    displayName: seed.displayName ?? '',
+    model: seed.model ?? '',
+    contextWindow: formatContextWindow(rawContextWindow),
+    reasoningLevels: seed.reasoningLevels ?? [...DEFAULT_REASONING_LEVELS],
+    defaultReasoning: seed.defaultReasoning ?? 'high',
+  };
+}
+
+function parseObjectJSON(text: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 上下文窗口解析：支持纯数字与 k/M 单位（400k / 1M / 1.5M），非法返回 null。 */
+function parseContextWindow(text: string): number | null {
+  const trimmed = text.trim().toLowerCase();
+  const match = /^(\d+(?:\.\d+)?)([km]?)$/.exec(trimmed);
+  if (match === null) return null;
+  const base = Number(match[1]);
+  const unit = match[2];
+  const value = unit === 'k' ? base * 1000 : unit === 'm' ? base * 1_000_000 : base;
+  if (!Number.isFinite(value) || !Number.isInteger(value) || value < 1) return null;
+  return value;
+}
+
+/** 上下文窗口展示：能整除就用紧凑单位（400000 → 400k、1000000 → 1M），否则原样。 */
+function formatContextWindow(text: string): string {
+  const value = parseContextWindow(text);
+  if (value === null) return text;
+  if (value % 1_000_000 === 0) return `${value / 1_000_000}M`;
+  if (value % 1000 === 0) return `${value / 1000}k`;
+  return String(value);
+}
+
+function modelRowsFromData(data: unknown): ModelEntryRow[] | null {
+  if (!isRecord(data) || !Array.isArray(data.entries)) return null;
+  return data.entries.map((entry) => {
+    if (!isRecord(entry)) return newModelEntryRow();
+    const reasoningLevels = Array.isArray(entry.reasoningLevels)
+      ? entry.reasoningLevels.filter((value): value is string => typeof value === 'string' && value !== '')
+      : [...DEFAULT_REASONING_LEVELS];
+    const defaultReasoning =
+      typeof entry.defaultReasoning === 'string' && reasoningLevels.includes(entry.defaultReasoning)
+        ? entry.defaultReasoning
+        : reasoningLevels.includes('high')
+          ? 'high'
+          : reasoningLevels[0] ?? '';
+    return newModelEntryRow({
+      displayName: typeof entry.displayName === 'string' ? entry.displayName : '',
+      model: typeof entry.model === 'string' ? entry.model : '',
+      contextWindow: typeof entry.contextWindow === 'number' ? formatContextWindow(String(entry.contextWindow)) : '',
+      reasoningLevels,
+      defaultReasoning,
+    });
+  });
+}
+
+function modelEntryToJSON(row: ModelEntryRow): Record<string, unknown> {
+  // 校验（validateModelRows）先行，此处 parse 必成功；进 JSON 前换算回纯数字。
+  const entry: Record<string, unknown> = {
+    displayName: row.displayName.trim(),
+    model: row.model.trim(),
+    contextWindow: parseContextWindow(row.contextWindow) ?? 0,
+    reasoningLevels: row.reasoningLevels,
+  };
+  if (row.defaultReasoning !== '') entry.defaultReasoning = row.defaultReasoning;
+  return entry;
+}
+
+function validateModelRows(rows: ModelEntryRow[]): { data: Record<string, unknown> | null; error: string | null } {
+  if (rows.length === 0) return { data: null, error: '至少保留一个模型条目。' };
+  for (const [index, row] of rows.entries()) {
+    const number = index + 1;
+    if (row.displayName.trim() === '') return { data: null, error: `第 ${number} 行的菜单显示名不能为空。` };
+    if (row.model.trim() === '') return { data: null, error: `第 ${number} 行的实际请求模型不能为空。` };
+    if (parseContextWindow(row.contextWindow) === null) {
+      return { data: null, error: `第 ${number} 行的上下文窗口需为大于 0 的整数或带单位（如 400k / 1M）。` };
+    }
+    if (row.reasoningLevels.length === 0) return { data: null, error: `第 ${number} 行至少选择一个思考等级。` };
+    if (row.defaultReasoning !== '' && !row.reasoningLevels.includes(row.defaultReasoning)) {
+      return { data: null, error: `第 ${number} 行的默认思考等级必须包含在思考等级列表中。` };
+    }
+  }
+  return { data: { entries: rows.map(modelEntryToJSON) }, error: null };
+}
+
+function ProfileForm({
   editing,
   onDone,
   onCancel,
+  layout = 'dialog',
 }: {
   editing: { mode: 'create' } | { mode: 'edit'; profile: CatalogProfile };
   onDone: (message: string) => void;
   onCancel: () => void;
+  layout?: 'dialog' | 'page';
 }) {
   const isEdit = editing.mode === 'edit';
+  const initialDataText = isEdit ? JSON.stringify(editing.profile.data, null, 2) : JSON.stringify({ entries: [] }, null, 2);
+  const initialData = parseObjectJSON(initialDataText);
   const [id, setId] = useState(isEdit ? editing.profile.id : '');
   const [framework, setFramework] = useState(isEdit ? editing.profile.framework : 'codex');
   const [name, setName] = useState(isEdit ? editing.profile.name : '');
-  // 创建默认模板：codex 四字段 entries（契约 minItems 1——空 entries 会被服务端 422 拒绝）
-  const [dataText, setDataText] = useState(
-    isEdit
-      ? JSON.stringify(editing.profile.data, null, 2)
-      : JSON.stringify(
-          {
-            entries: [
-              {
-                displayName: 'deepseek-v4-flash',
-                model: 'deepseek/deepseek-v4-flash',
-                contextWindow: 400000,
-                reasoningLevels: ['low', 'medium', 'high', 'xhigh'],
-                defaultReasoning: 'medium',
-              },
-            ],
-          },
-          null,
-          2,
-        ),
-  );
+  const [dataText, setDataText] = useState(initialDataText);
+  const [modelRows, setModelRows] = useState<ModelEntryRow[]>(() => modelRowsFromData(initialData) ?? [newModelEntryRow()]);
   const [error, setError] = useState<unknown>(null);
   const [parseError, setParseError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const saveInFlight = useRef(false);
 
-  // data 纪律（#137）：raw JSON textarea——前端 JSON.parse 错误本地可见（不发请求），
-  // 服务端校验 400/422 经 ErrorBanner 可见；不做结构化表单。
+  useEffect(() => {
+    if (framework.trim() !== 'codex') return;
+    setDataText(JSON.stringify({ entries: modelRows.map(modelEntryToJSON) }, null, 2));
+  }, [framework, modelRows]);
+
+  function updateModelRow(index: number, patch: Partial<ModelEntryRow>) {
+    setModelRows((rows) =>
+      rows.map((row, rowIndex) => {
+        if (rowIndex !== index) return row;
+        const next = { ...row, ...patch };
+        if (patch.model !== undefined && (row.displayName.trim() === '' || row.displayName === row.model)) {
+          next.displayName = patch.model;
+        }
+        if (patch.reasoningLevels !== undefined && next.defaultReasoning !== '' && !patch.reasoningLevels.includes(next.defaultReasoning)) {
+          next.defaultReasoning = patch.reasoningLevels.includes('high') ? 'high' : patch.reasoningLevels[0] ?? '';
+        }
+        return next;
+      }),
+    );
+  }
+
+  function removeModel(index: number) {
+    setModelRows((rows) => rows.filter((_, rowIndex) => rowIndex !== index));
+  }
+
   async function onSave() {
     if (saveInFlight.current) return;
     setParseError(null);
@@ -205,23 +391,28 @@ function ProfileFormDialog({
       setParseError('ID、框架和名称都不能为空。');
       return;
     }
+
     let data: Record<string, unknown>;
-    try {
-      const parsed: unknown = JSON.parse(dataText);
-      if (!isRecord(parsed)) {
-        setParseError('data 必须是 JSON 对象（如 {"entries": [...]}）');
+    if (cleanFramework === 'codex') {
+      const result = validateModelRows(modelRows);
+      if (result.error !== null || result.data === null) {
+        setParseError(result.error ?? '模型条目无效。');
+        return;
+      }
+      data = result.data;
+    } else {
+      const parsed = parseObjectJSON(dataText);
+      if (parsed === null) {
+        setParseError('data 必须是 JSON 对象（如 {"entries": [...]}）。');
         return;
       }
       data = parsed;
-    } catch (err) {
-      setParseError(`JSON 解析失败：${err instanceof Error ? err.message : String(err)}`);
-      return;
     }
+
     saveInFlight.current = true;
     setBusy(true);
     try {
       if (isEdit) {
-        // 编辑：id 只读不可改；组装 CatalogProfileUpdateRequest（无 id 字段）
         await withNetworkGuard(() =>
           updateProfile(editing.profile.id, { framework: cleanFramework, name: cleanName, data }),
         );
@@ -237,8 +428,7 @@ function ProfileFormDialog({
     }
   }
 
-  return (
-    <Dialog title={isEdit ? `编辑 profile · ${editing.profile.id}` : '新建 profile'} onDismiss={onCancel} dismissDisabled={busy}>
+  const formBody = (
       <div className="stack">
         <label className="field-label">
           ID{isEdit ? '（只读，不可修改）' : ''}
@@ -247,60 +437,331 @@ function ProfileFormDialog({
             value={id}
             onChange={(e) => setId(e.target.value)}
             disabled={isEdit}
-            placeholder="如 gpt-5.2-codex"
+            placeholder="如 codex-default"
           />
         </label>
-        <label className="field-label" htmlFor="profile-framework">
+        <div className="field-label">
           框架
-          <input
-            id="profile-framework"
-            list="framework-options"
+          <SelectMenu
+            ariaLabel="框架"
+            className="form-select"
             value={framework}
-            onChange={(e) => setFramework(e.target.value)}
-            placeholder="codex / pi / opencode"
+            onChange={setFramework}
+            options={[
+              { value: 'codex', label: 'codex' },
+              { value: 'pi', label: 'pi' },
+              { value: 'opencode', label: 'opencode' },
+            ]}
           />
-          <datalist id="framework-options">
-            <option value="codex" />
-            <option value="pi" />
-            <option value="opencode" />
-          </datalist>
-        </label>
+        </div>
         <label className="field-label">
           名称
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="展示名" />
         </label>
-        <label className="field-label">
-          data（raw JSON）
-          <span className="muted">示例来自当前 baseline；保存前请确认模型 slug 和上游名单一致。</span>
-          <textarea
-            className="mono textarea"
-            value={dataText}
-            onChange={(e) => setDataText(e.target.value)}
-            rows={12}
-            spellCheck={false}
+
+        {framework.trim() === 'codex' ? (
+          <ModelMappingEditor
+            rows={modelRows}
+            onUpdate={updateModelRow}
+            onAdd={(seed) => setModelRows((rows) => [...rows, newModelEntryRow(seed)])}
+            onRemove={removeModel}
           />
-        </label>
+        ) : (
+          <label className="field-label">
+            data（raw JSON）
+            <span className="muted">当前后端只为 codex 定义模型条目字段，其他框架保留原始 JSON。</span>
+            <textarea
+              className="mono textarea"
+              value={dataText}
+              onChange={(e) => setDataText(e.target.value)}
+              rows={12}
+              spellCheck={false}
+            />
+          </label>
+        )}
+
         {parseError !== null ? (
           <div className="banner banner-error" role="alert">
             {parseError}
           </div>
         ) : null}
         <ErrorBanner error={error} />
-        <div className="row">
+        <div className={`row form-actions${layout === 'page' ? ' form-actions-sticky' : ''}`}>
           <button
             type="button"
             className="btn btn-primary"
             onClick={() => void onSave()}
             disabled={busy || id.trim() === '' || framework.trim() === '' || name.trim() === ''}
           >
-            {busy ? '保存中…' : '保存'}
+            <Icon name={busy ? 'refresh' : 'check'} size={14} className={busy ? 'spin' : undefined} /> {busy ? '保存中…' : '保存'}
           </button>
           <button type="button" className="btn" onClick={onCancel} disabled={busy}>
-            取消
+            <Icon name="x" size={14} /> 取消
           </button>
         </div>
       </div>
+  );
+
+  if (layout === 'page') return <section className="card profile-form-card">{formBody}</section>;
+  return (
+    <Dialog title={isEdit ? `编辑 profile · ${editing.profile.id}` : '新建 profile'} onDismiss={onCancel} dismissDisabled={busy}>
+      {formBody}
     </Dialog>
+  );
+}
+
+function ModelMappingEditor({
+  rows,
+  onUpdate,
+  onAdd,
+  onRemove,
+}: {
+  rows: ModelEntryRow[];
+  onUpdate: (index: number, patch: Partial<ModelEntryRow>) => void;
+  onAdd: (seed?: Partial<Omit<ModelEntryRow, 'key'>>) => void;
+  onRemove: (index: number) => void;
+}) {
+  const [upstreamModels, setUpstreamModels] = useState<CatalogModel[] | null>(null);
+  const [selectedModel, setSelectedModel] = useState('');
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const modelListId = useId();
+
+  async function loadModels() {
+    if (loadingModels) return;
+    setLoadingModels(true);
+    setError(null);
+    try {
+      const result = await withNetworkGuard(() => listUpstreamModels());
+      setUpstreamModels(result.models);
+      setSelectedModel('');
+    } catch (err) {
+      setError(err);
+    } finally {
+      setLoadingModels(false);
+    }
+  }
+
+  function addSelectedModel() {
+    const model = selectedModel.trim();
+    if (model === '') return;
+    if (rows.some((row) => row.model.trim() === model)) {
+      setError(new Error(`模型「${model}」已经添加。`));
+      return;
+    }
+    onAdd({ displayName: model, model });
+    setSelectedModel('');
+  }
+
+  return (
+    <section className="model-mapping" aria-labelledby="model-mapping-title">
+      <div className="model-mapping-head">
+        <div>
+          <h3 id="model-mapping-title">模型映射</h3>
+          <p className="muted">编辑模型映射，保存时自动生成 <span className="mono">data.entries</span>。</p>
+        </div>
+        <div className="row">
+          <button type="button" className="btn btn-small" onClick={() => void loadModels()} disabled={loadingModels}>
+            <Icon name="refresh" size={14} className={loadingModels ? 'spin' : undefined} /> {loadingModels ? '获取中…' : '获取上游模型'}
+          </button>
+          <button type="button" className="btn btn-small btn-primary" onClick={() => onAdd()}>
+            <Icon name="plus" size={14} /> 添加模型
+          </button>
+        </div>
+      </div>
+      {upstreamModels !== null ? (
+        <div className="model-quick-add">
+          <label className="field-label" htmlFor={modelListId}>快速添加上游模型</label>
+          <input
+            id={modelListId}
+            value={selectedModel}
+            onChange={(event) => setSelectedModel(event.target.value)}
+            placeholder="搜索或输入模型 ID"
+          />
+          <button
+            type="button"
+            className="btn btn-small btn-primary"
+            onClick={addSelectedModel}
+            disabled={selectedModel.trim() === ''}
+          >
+            <Icon name="plus" size={14} /> 添加所选模型
+          </button>
+          {upstreamModels.length > 0 ? (
+            <div className="model-quick-list" aria-label="上游模型快速添加">
+              {[...new Set(upstreamModels.map((model) => model.id))].map((model) => {
+                const added = rows.some((row) => row.model.trim() === model);
+                return (
+                  <button
+                    key={model}
+                    type="button"
+                    className={`model-chip${added ? ' added' : ''}`}
+                    onClick={() => {
+                      if (!added) onAdd({ displayName: model, model });
+                    }}
+                    disabled={added}
+                    title={added ? '已添加' : `添加 ${model}`}
+                  >
+                    <span className="mono">{model}</span>
+                    <Icon name={added ? 'check' : 'plus'} size={13} />
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      <ErrorBanner error={error} />
+      <div className="model-mapping-scroll">
+        <table className="model-mapping-table">
+          <thead>
+            <tr>
+              <th>菜单显示名</th>
+              <th>实际请求模型</th>
+              <th>上下文窗口</th>
+              <th>思考等级（可多选）</th>
+              <th>默认思考</th>
+              <th aria-label="操作" />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, index) => (
+              <ModelMappingRow key={row.key} row={row} onUpdate={(patch) => onUpdate(index, patch)} onRemove={() => onRemove(index)} />
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {rows.length === 0 ? <p className="muted">暂无条目，请添加模型。</p> : null}
+      {/* 自动生成的 JSON 直接展示（无折叠、无独立滚动条——整页只有一个滚动条） */}
+      <section className="model-json-preview" aria-label="自动生成的 JSON">
+        <div className="model-json-head">
+          <Icon name="check" size={14} />
+          <span>自动生成 <span className="mono">data.entries</span> JSON</span>
+        </div>
+        <pre className="json-preview mono">{JSON.stringify({ entries: rows.map(modelEntryToJSON) }, null, 2)}</pre>
+      </section>
+    </section>
+  );
+}
+
+function ModelMappingRow({
+  row,
+  onUpdate,
+  onRemove,
+}: {
+  row: ModelEntryRow;
+  onUpdate: (patch: Partial<ModelEntryRow>) => void;
+  onRemove: () => void;
+}) {
+  return (
+    <tr>
+      <td>
+        <input aria-label="菜单显示名" value={row.displayName} onChange={(e) => onUpdate({ displayName: e.target.value })} placeholder="例如 DeepSeek V4 Flash" />
+      </td>
+      <td>
+        <input aria-label="实际请求模型" value={row.model} onChange={(e) => onUpdate({ model: e.target.value })} placeholder="例如 deepseek/deepseek-v4-flash" />
+      </td>
+      <td>
+        <input
+          aria-label="上下文窗口"
+          inputMode="text"
+          value={row.contextWindow}
+          onChange={(e) => onUpdate({ contextWindow: e.target.value })}
+          onBlur={(e) => onUpdate({ contextWindow: formatContextWindow(e.target.value) })}
+          placeholder="400k / 1M"
+        />
+      </td>
+      <td>
+        <ReasoningLevelsPicker value={row.reasoningLevels} onChange={(reasoningLevels) => onUpdate({ reasoningLevels })} />
+      </td>
+      <td>
+        <SelectMenu
+          ariaLabel="默认思考等级"
+          className="select-inline"
+          value={row.defaultReasoning}
+          onChange={(value) => onUpdate({ defaultReasoning: value })}
+          placeholder="未设置"
+          disabled={row.reasoningLevels.length === 0}
+          options={row.reasoningLevels.map((level) => ({ value: level, label: level }))}
+        />
+      </td>
+      <td>
+        <button type="button" className="btn btn-small btn-danger btn-icon-only" onClick={onRemove} aria-label={`删除模型 ${row.model || '空白条目'}`} title="删除模型"><Icon name="trash" size={14} /></button>
+      </td>
+    </tr>
+  );
+}
+
+/** 思考等级多选：与 SelectMenu 同一套浮层机制（portal + fixed + 一律向下），
+ *  不再用 details 内联撑开——那会把表格行拉高、菜单与行内容错位。 */
+function ReasoningLevelsPicker({ value, onChange }: { value: string[]; onChange: (value: string[]) => void }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const { panelRef, panelPos } = useFloatingPanel(open, triggerRef);
+  useDismissPanel(
+    open,
+    () => {
+      setOpen(false);
+      triggerRef.current?.focus();
+    },
+    [rootRef, panelRef],
+  );
+
+  return (
+    <div ref={rootRef} className={`reasoning-select${open ? ' open' : ''}`}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={`select-trigger${value.length > 0 ? '' : ' placeholder'}`}
+        aria-label="思考等级（可多选）"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        title={value.join(', ')}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <span className="select-trigger-value">{value.length > 0 ? value.join(', ') : '未设置'}</span>
+        <Icon name="chevron-down" size={16} className="select-caret" />
+      </button>
+      {open && panelPos !== null
+        ? createPortal(
+            <div
+              ref={panelRef}
+              className="select-panel select-panel-portal"
+              style={{
+                left: panelPos.left,
+                top: panelPos.top,
+                minWidth: panelPos.minWidth,
+                maxHeight: panelPos.maxHeight,
+              }}
+            >
+              <div className="select-options">
+                {(() => {
+                  // 预设档位 ∪ 当前值：已存的旧档位（如 none/minimal）即使不在预设里
+                  // 也保留在列表中，保证能取消勾选；新勾选只能从预设里来。
+                  const levels = [...REASONING_LEVEL_OPTIONS];
+                  for (const level of value) {
+                    if (!levels.includes(level)) levels.push(level);
+                  }
+                  return levels.map((level) => {
+                    const checked = value.includes(level);
+                    return (
+                      <label key={level} className="select-option reasoning-option">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => onChange(checked ? value.filter((item) => item !== level) : [...value, level])}
+                        />
+                        <span>{level}</span>
+                      </label>
+                    );
+                  });
+                })()}
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
+    </div>
   );
 }
 
@@ -347,7 +808,7 @@ function DeleteProfileDialog({
             {busy ? '删除中…' : '确认删除'}
           </button>
           <button type="button" className="btn" onClick={onCancel} disabled={busy}>
-            取消
+            <Icon name="x" size={14} /> 取消
           </button>
         </div>
       </div>
@@ -403,7 +864,7 @@ function ActivateDialog({ profile, onCancel }: { profile: CatalogProfile; onCanc
   }
 
   return (
-    <Dialog title={`激活 profile · ${profile.id}`} onDismiss={onCancel} dismissDisabled={busy}>
+    <Dialog title={`激活 profile · ${profile.id}`} onDismiss={onCancel} dismissDisabled={busy} wide>
       {accepted !== null ? (
         <div className="stack">
           {/* 展示纪律（#137）：无"已生效"回读源（契约边界）——只显示处理中（已受理），不自动轮询 */}
@@ -415,7 +876,7 @@ function ActivateDialog({ profile, onCancel }: { profile: CatalogProfile; onCanc
           </InfoBanner>
           <div className="row">
             <button type="button" className="btn" onClick={onCancel}>
-              关闭
+              <Icon name="x" size={14} /> 关闭
             </button>
           </div>
         </div>
@@ -431,27 +892,42 @@ function ActivateDialog({ profile, onCancel }: { profile: CatalogProfile; onCanc
             ) : containers === null ? (
               <div className="stack">
                 <span className="muted">容器列表读取失败。</span>
-                <button type="button" className="btn btn-small" onClick={() => void loadContainers()} disabled={loading}>重试</button>
+                <button type="button" className="btn btn-small" onClick={() => void loadContainers()} disabled={loading}><Icon name="refresh" size={14} /> 重试</button>
               </div>
             ) : (
-              <select value={selected} onChange={(e) => setSelected(e.target.value)}>
-                <option value="">— 选择容器 —</option>
-                {containers.map((c) => {
+              <SelectMenu
+                ariaLabel="选择目标容器"
+                className="activate-container-select"
+                value={selected}
+                onChange={setSelected}
+                placeholder="— 选择容器 —"
+                searchable
+                searchPlaceholder="搜索容器名称或 ID"
+                emptyText="没有匹配的容器"
+                options={containers.map((c) => {
                   const statusAvailable = c.status === 'running';
                   const frameworkAvailable = c.framework === profile.framework;
                   const available = statusAvailable && frameworkAvailable;
-                  const reason = !statusAvailable
-                    ? `${statusLabel(c.status)}，不可用`
+                  const note = !statusAvailable
+                    ? statusLabel(c.status)
                     : !frameworkAvailable
                       ? `框架 ${c.framework} 不匹配`
                       : statusLabel(c.status);
-                  return (
-                    <option key={c.id} value={c.id} disabled={!available}>
-                      {c.name}（{c.id}，{reason}）
-                    </option>
-                  );
+                  return {
+                    value: c.id,
+                    disabled: !available,
+                    triggerLabel: `${c.name}（${c.id}）`,
+                    searchText: `${c.name} ${c.id} ${c.status}`,
+                    label: (
+                      <>
+                        <span className="select-option-main">{c.name}</span>
+                        <span className="select-option-sub mono">{c.id}</span>
+                      </>
+                    ),
+                    note,
+                  };
                 })}
-              </select>
+              />
             )}
           </label>
           {containers !== null && !containers.some((c) => c.status === 'running' && c.framework === profile.framework) ? (
@@ -465,7 +941,7 @@ function ActivateDialog({ profile, onCancel }: { profile: CatalogProfile; onCanc
               onClick={() => void onActivate()}
               disabled={busy || selected === ''}
             >
-              {busy ? '提交中…' : '激活'}
+              <Icon name={busy ? 'refresh' : 'download'} size={14} className={busy ? 'spin' : undefined} /> {busy ? '提交中…' : '激活'}
             </button>
             <button type="button" className="btn" onClick={onCancel} disabled={busy}>
               取消
@@ -501,21 +977,14 @@ function UpstreamModels() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
-
   return (
     <section className="card">
-      <h3>当前上游模型名单</h3>
-      <p className="muted">
-        控制面代理拉取网关当前上游的 /v1/models（与网关页的「Gateway 当前可用模型」是两个不同名单）。
-      </p>
+      <div className="section-title"><Icon name="network" size={17} /><h3>当前上游模型名单</h3></div>
       {models === null && busy ? <Loading label="正在读取上游模型名单…" /> : null}
       {models === null && !busy ? (
         <div className="row">
-          <button type="button" className="btn" onClick={() => void load()} disabled={busy}>
-            拉取名单
+          <button type="button" className="btn btn-soft" onClick={() => void load()} disabled={busy}>
+            <Icon name="download" size={14} /> 拉取名单
           </button>
         </div>
       ) : null}
@@ -523,7 +992,7 @@ function UpstreamModels() {
         <>
           <div className="row">
             <button type="button" className="btn" onClick={() => void load()} disabled={busy}>
-              {busy ? '刷新中…' : '刷新'}
+              <Icon name="refresh" size={14} className={busy ? 'spin' : undefined} /> {busy ? '刷新中…' : '刷新'}
             </button>
           </div>
           {models.models.length === 0 ? (

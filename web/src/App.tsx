@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { clearToken, getStoredToken } from './auth';
-import Catalog from './pages/Catalog';
+import { Icon } from './ui';
+import Catalog, { CatalogProfileEditor } from './pages/Catalog';
 import ContainerDetail from './pages/ContainerDetail';
 import Containers from './pages/Containers';
 import Gateway from './pages/Gateway';
@@ -12,6 +13,7 @@ type Route =
   | { name: 'containers' }
   | { name: 'containerDetail'; id: string }
   | { name: 'catalog' }
+  | { name: 'catalogProfileEditor'; id: string }
   | { name: 'gateway' }
   | { name: 'notFound'; path: string };
 
@@ -23,14 +25,15 @@ function parseRoute(hash: string): Route {
   if (seg[0] === 'containers' && seg.length === 1) return { name: 'containers' };
   if (seg[0] === 'containers' && seg.length === 2) return { name: 'containerDetail', id: safeDecode(seg[1]) };
   if (seg[0] === 'catalog' && seg.length === 1) return { name: 'catalog' };
+  if (seg[0] === 'catalog' && seg.length === 2) return { name: 'catalogProfileEditor', id: safeDecode(seg[1]) };
   if (seg[0] === 'gateway' && seg.length === 1) return { name: 'gateway' };
   return { name: 'notFound', path };
 }
 
-const NAV_ITEMS: Array<{ href: string; label: string }> = [
-  { href: '/containers', label: '容器' },
-  { href: '/catalog', label: 'Catalog' },
-  { href: '/gateway', label: '网关' },
+const NAV_ITEMS: Array<{ href: string; label: string; icon: 'server' | 'filter' | 'network' }> = [
+  { href: '/containers', label: '容器', icon: 'server' },
+  { href: '/catalog', label: '模型目录', icon: 'filter' },
+  { href: '/gateway', label: '网关', icon: 'network' },
 ];
 
 export default function App() {
@@ -63,6 +66,9 @@ export default function App() {
       case 'catalog':
         page = <Catalog />;
         break;
+      case 'catalogProfileEditor':
+        page = <CatalogProfileEditor id={route.id} />;
+        break;
       case 'gateway':
         page = <Gateway />;
         break;
@@ -77,12 +83,14 @@ export default function App() {
     }
   }
 
+  const compactHeader = route.name === 'catalogProfileEditor';
+
   return (
     <div className="app">
-      <header className="topbar">
-        <div className="topbar-brand">AgentPlatform 控制台</div>
-        {authed ? (
-          <nav className="topbar-nav">
+      <header className={`topbar${compactHeader ? ' topbar-compact' : ''}`}>
+        <div className="topbar-brand"><Icon name="server" size={17} /> AgentPlatform 控制台</div>
+        {authed && !compactHeader ? (
+          <nav className="topbar-nav" aria-label="主导航">
             {NAV_ITEMS.map((item) => (
               <a
                 key={item.href}
@@ -90,17 +98,20 @@ export default function App() {
                 aria-current={isActive(route, item.href) ? 'page' : undefined}
                 href={`#${item.href}`}
               >
+                <Icon name={item.icon} size={15} />
                 {item.label}
               </a>
             ))}
             <button
               type="button"
               className="btn btn-ghost"
+              title="退出登录"
               onClick={() => {
                 clearToken();
                 navigate('/login');
               }}
             >
+              <Icon name="log-out" size={15} />
               登出
             </button>
           </nav>
@@ -114,7 +125,10 @@ export default function App() {
 function isActive(route: Route, href: string): boolean {
   const base = `/${href.split('/')[1]}`;
   const routeBase =
-    route.name === 'containerDetail' ? '/containers' : route.name === 'notFound' ? '' : `/${route.name}`;
+    route.name === 'containerDetail' ? '/containers'
+      : route.name === 'catalogProfileEditor' ? '/catalog'
+      : route.name === 'notFound' ? ''
+      : `/${route.name}`;
   return routeBase === base;
 }
 

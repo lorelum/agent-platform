@@ -3,7 +3,7 @@ import { withNetworkGuard } from '../api/client';
 import { login } from '../api/endpoints';
 import { storeToken } from '../auth';
 import { navigate } from '../router';
-import { ErrorBanner } from '../ui';
+import { ErrorBanner, Icon } from '../ui';
 
 export default function Login() {
   const [token, setToken] = useState('');
@@ -30,7 +30,7 @@ export default function Login() {
 
   return (
     <div className="page page-narrow">
-      <h2>登录</h2>
+      <div className="login-title"><span className="login-mark"><Icon name="server" size={20} /></span><h2>登录控制台</h2></div>
       <p id="login-help" className="muted">输入管理员 token（CONTROL_PLANE_TOKEN）校验后进入运维控制台。</p>
       <form onSubmit={onSubmit} className="stack">
         <label htmlFor="admin-token" className="field-label">管理员 token</label>
@@ -47,7 +47,7 @@ export default function Login() {
           required
         />
         <button type="submit" className="btn btn-primary" disabled={busy || token.trim() === ''}>
-          {busy ? '校验中…' : '登录'}
+          <Icon name={busy ? 'refresh' : 'check'} size={14} className={busy ? 'spin' : undefined} /> {busy ? '校验中…' : '登录'}
         </button>
       </form>
       {error !== null ? (

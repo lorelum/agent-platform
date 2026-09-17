@@ -88,6 +88,11 @@ export async function listProfiles(): Promise<Schemas['CatalogProfileList']> {
   return readJson(res);
 }
 
+export async function getProfile(id: string): Promise<Schemas['CatalogProfile']> {
+  const res = await authedFetch(`/v1/catalog/profiles/${encodeURIComponent(id)}`);
+  return readJson(res);
+}
+
 export async function createProfile(
   req: Schemas['CatalogProfileCreateRequest'],
 ): Promise<Schemas['CatalogProfile']> {

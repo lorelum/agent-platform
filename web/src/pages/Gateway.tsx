@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Schemas } from '../api/client';
 import { isRecord, withNetworkGuard } from '../api/client';
 import { gatewayConfig, gatewayHealth, gatewayModels } from '../api/endpoints';
-import { ErrorBanner, Field, InfoBanner, Loading, StatusBadge } from '../ui';
+import { ErrorBanner, Field, Icon, Loading, StatusBadge } from '../ui';
 
 // 网关页（只读，#137）：health / models / config 三个 GET。
 // 写操作（PUT /gateway/config、probe、metrics）不进前端——密钥纪律 + 全局爆炸半径。
@@ -10,13 +10,14 @@ import { ErrorBanner, Field, InfoBanner, Loading, StatusBadge } from '../ui';
 export default function Gateway() {
   return (
     <div className="page">
-      <h2>网关（只读）</h2>
-      <p className="muted">
-        排障入口：health 看上游状态、models 看 Gateway 当前可用模型、config 看生效配置（key 仅指纹脱敏展示）。
-      </p>
-      <InfoBanner title="只读页面">
-        <div>这里不会修改 Gateway 配置，也不会触发主动 probe；异常会保留后端返回的状态和 traceId。</div>
-      </InfoBanner>
+      <div className="page-head">
+        <div>
+          <p className="eyebrow"><Icon name="network" size={13} /> 连接与配置</p>
+          <h2>网关</h2>
+          <p className="muted">查看上游状态、可用模型和生效配置。</p>
+        </div>
+        <span className="readonly-pill"><Icon name="check" size={13} /> 只读</span>
+      </div>
       <HealthCard />
       <ModelsCard />
       <ConfigCard />
@@ -57,7 +58,7 @@ function HealthCard() {
           <span className="muted">异常时 Gateway 仍可能返回 503 + 健康视图。</span>
         </div>
         <button type="button" className="btn btn-small" onClick={() => void load()} disabled={busy}>
-          {busy ? '检查中…' : '刷新'}
+          <Icon name="refresh" size={14} className={busy ? 'spin' : undefined} /> {busy ? '检查中…' : '刷新'}
         </button>
       </div>
       {health === null && busy ? <Loading label="正在检查 Gateway…" /> : null}
@@ -113,7 +114,7 @@ function ModelsCard() {
           <span className="muted">来自 Gateway 数据面 /v1/models。</span>
         </div>
         <button type="button" className="btn btn-small" onClick={() => void load()} disabled={busy}>
-          {busy ? '刷新中…' : '刷新'}
+          <Icon name="refresh" size={14} className={busy ? 'spin' : undefined} /> {busy ? '刷新中…' : '刷新'}
         </button>
       </div>
       {models === null && busy ? <Loading label="正在读取模型…" /> : null}
@@ -180,7 +181,7 @@ function ConfigCard() {
           <span className="muted">API key 只显示是否配置和脱敏指纹。</span>
         </div>
         <button type="button" className="btn btn-small" onClick={() => void load()} disabled={busy}>
-          {busy ? '刷新中…' : '刷新'}
+          <Icon name="refresh" size={14} className={busy ? 'spin' : undefined} /> {busy ? '刷新中…' : '刷新'}
         </button>
       </div>
       {config === null && busy ? <Loading label="正在读取配置…" /> : null}

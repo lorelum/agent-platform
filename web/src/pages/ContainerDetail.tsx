@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Schemas } from '../api/client';
 import { withNetworkGuard } from '../api/client';
 import { getContainer, getContainerLogs, purgeContainer, releaseContainer } from '../api/endpoints';
-import { EmptyState, ErrorBanner, Field, InfoBanner, Loading, StatusBadge, statusLabel } from '../ui';
+import { EmptyState, ErrorBanner, Field, Icon, InfoBanner, Loading, StatusBadge, statusLabel } from '../ui';
 
 type Accepted = { action: string; note: string };
 
@@ -80,12 +80,12 @@ export default function ContainerDetail({ id }: { id: string }) {
     <div className="page">
       <div className="page-head">
         <div>
-          <a className="back-link" href="#/containers">← 返回容器列表</a>
+          <a className="back-link" href="#/containers"><Icon name="arrow-left" size={15} /> 返回容器列表</a>
           <p className="eyebrow">Worker 详情</p>
           <h2>{detail?.name ?? id}</h2>
         </div>
         <button type="button" className="btn" onClick={() => void refresh()} disabled={loading}>
-          {loading ? '刷新中…' : '刷新'}
+          <Icon name="refresh" size={14} className={loading ? 'spin' : undefined} /> {loading ? '刷新中…' : '刷新'}
         </button>
       </div>
       <ErrorBanner error={error} />
@@ -151,7 +151,7 @@ export default function ContainerDetail({ id }: { id: string }) {
                 onClick={() => void onRelease()}
                 disabled={busy || detail.status === 'creating' || detail.status === 'released' || detail.status === 'deleting'}
               >
-                {detail.status === 'creating' ? '创建中不可释放' : detail.status === 'released' ? '已释放' : '释放（停算力）'}
+                <Icon name="power" size={14} /> {detail.status === 'creating' ? '创建中不可释放' : detail.status === 'released' ? '已释放' : '释放（停算力）'}
               </button>
               <button
                 type="button"
@@ -159,7 +159,7 @@ export default function ContainerDetail({ id }: { id: string }) {
                 onClick={() => setConfirmPurge(true)}
                 disabled={busy || detail.status !== 'released'}
               >
-                真删除（不可逆）
+                <Icon name="trash" size={14} /> 真删除（不可逆）
               </button>
             </div>
             <p className="muted">
@@ -201,9 +201,9 @@ function DialogConfirmPurge({
       </div>
       <div className="row mt">
         <button type="button" className="btn btn-danger" onClick={onConfirm} disabled={busy}>
-          {busy ? '执行中…' : '确认永久删除'}
+          <Icon name={busy ? 'refresh' : 'trash'} size={14} className={busy ? 'spin' : undefined} /> {busy ? '执行中…' : '确认永久删除'}
         </button>
-        <button type="button" className="btn" onClick={onCancel} disabled={busy}>取消</button>
+        <button type="button" className="btn" onClick={onCancel} disabled={busy}><Icon name="x" size={14} /> 取消</button>
       </div>
     </div>
   );

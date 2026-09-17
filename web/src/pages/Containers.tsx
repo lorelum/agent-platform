@@ -1,14 +1,27 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Schemas } from '../api/client';
 import { withNetworkGuard } from '../api/client';
-import { listContainers } from '../api/endpoints';
-import { EmptyState, ErrorBanner, Loading, StatusBadge, statusLabel } from '../ui';
+import { listAllContainers } from '../api/endpoints';
+import { EmptyState, ErrorBanner, Icon, Loading, SelectMenu, StatusBadge, statusLabel } from '../ui';
 
 type ContainerSummary = Schemas['ContainerSummary'];
 
+const STATUS_ORDER: Record<string, number> = {
+  running: 0,
+  creating: 1,
+  failed: 2,
+  deleting: 3,
+  released: 4,
+};
+
+const FRAMEWORKS = ['codex', 'pi', 'opencode'] as const;
+const STATUSES = ['running', 'creating', 'failed', 'deleting', 'released'] as const;
+
 export default function Containers() {
   const [items, setItems] = useState<ContainerSummary[]>([]);
-  const [nextToken, setNextToken] = useState('');
+  const [query, setQuery] = useState('');
+  const [framework, setFramework] = useState('');
+  const [status, setStatus] = useState('');
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -20,9 +33,8 @@ export default function Containers() {
     setRefreshing(true);
     setError(null);
     try {
-      const res = await withNetworkGuard(() => listContainers());
-      setItems(res.items);
-      setNextToken(res.next_page_token);
+      // 管理页面需要搜索和排序全量数据，不能只拿第一页。
+      setItems(await withNetworkGuard(() => listAllContainers()));
     } catch (err) {
       // 刷新失败时保留旧数据，避免短暂网络抖动让页面变成空白。
       setError(err);
@@ -37,57 +49,130 @@ export default function Containers() {
     void refresh();
   }, [refresh]);
 
-  async function loadMore() {
-    if (inFlight.current || nextToken === '') return;
-    inFlight.current = true;
-    setRefreshing(true);
-    setError(null);
-    try {
-      const res = await withNetworkGuard(() => listContainers(nextToken));
-      setItems((prev) => [...prev, ...res.items]);
-      setNextToken(res.next_page_token);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setRefreshing(false);
-      inFlight.current = false;
-    }
-  }
+  const filteredItems = useMemo(() => {
+    const needle = query.trim().toLocaleLowerCase();
+    return [...items]
+      .filter((container) => {
+        const matchesQuery = needle === ''
+          || container.id.toLocaleLowerCase().includes(needle)
+          || container.name.toLocaleLowerCase().includes(needle);
+        const matchesFramework = framework === '' || container.framework === framework;
+        const matchesStatus = status === '' || container.status === status;
+        return matchesQuery && matchesFramework && matchesStatus;
+      })
+      .sort((a, b) => {
+        const byStatus = (STATUS_ORDER[a.status] ?? 99) - (STATUS_ORDER[b.status] ?? 99);
+        if (byStatus !== 0) return byStatus;
+        return a.name.localeCompare(b.name, 'zh-CN') || a.id.localeCompare(b.id);
+      });
+  }, [framework, items, query, status]);
 
   const counts = countStatuses(items);
+  const hasFilters = query.trim() !== '' || framework !== '' || status !== '';
+
+  function clearFilters() {
+    setQuery('');
+    setFramework('');
+    setStatus('');
+  }
 
   return (
     <div className="page">
-      <div className="page-head">
+      <div className="page-head page-head-hero">
         <div>
-          <p className="eyebrow">运行资源</p>
+          <p className="eyebrow"><Icon name="server" size={13} /> 运行资源</p>
           <h2>容器</h2>
-          <p className="muted">查看控制面登记的 worker 状态。创建容器暂通过 API/协作路径完成。</p>
         </div>
-        <button type="button" className="btn" onClick={() => void refresh()} disabled={refreshing}>
-          {refreshing ? '刷新中…' : '刷新'}
+        <button
+          type="button"
+          className="btn btn-soft"
+          onClick={() => void refresh()}
+          disabled={refreshing}
+          title="刷新容器列表"
+        >
+          <Icon name="refresh" className={refreshing ? 'spin' : undefined} />
+          <span>{refreshing ? '刷新中…' : '刷新'}</span>
         </button>
       </div>
       <ErrorBanner error={error} />
       {!loading ? (
         <div className="summary-grid">
-          <SummaryCard label="已加载" value={items.length} />
+          <SummaryCard label="全部" value={items.length} />
           <SummaryCard label="运行中" value={counts.running} tone="ok" />
           <SummaryCard label="处理中" value={counts.creating} tone="info" />
           <SummaryCard label="需关注" value={counts.failed + counts.deleting} tone="warn" />
         </div>
       ) : null}
+
+      {!loading && items.length > 0 ? (
+        <section className="card container-toolbar" aria-label="筛选容器">
+          <div className="search-field">
+            <Icon name="search" size={17} />
+            <input
+              aria-label="搜索容器 ID 或名称"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="搜索名称或容器 ID"
+            />
+            {query !== '' ? (
+              <button type="button" className="icon-button" onClick={() => setQuery('')} title="清空搜索" aria-label="清空搜索">
+                <Icon name="x" size={15} />
+              </button>
+            ) : null}
+          </div>
+          <div className="filter-field">
+            <Icon name="filter" size={15} />
+            <SelectMenu
+              ariaLabel="按框架筛选"
+              className="filter-select"
+              value={framework}
+              onChange={setFramework}
+              options={[
+                { value: '', label: '全部框架' },
+                ...FRAMEWORKS.map((value) => ({ value, label: value })),
+              ]}
+            />
+          </div>
+          <div className="filter-field">
+            <SelectMenu
+              ariaLabel="按状态筛选"
+              className="filter-select"
+              value={status}
+              onChange={setStatus}
+              options={[
+                { value: '', label: '全部状态' },
+                ...STATUSES.map((value) => ({ value, label: statusLabel(value) })),
+              ]}
+            />
+          </div>
+          {hasFilters ? (
+            <button type="button" className="btn btn-ghost btn-small clear-filter" onClick={clearFilters}>
+              <Icon name="x" size={14} /> 清空筛选
+            </button>
+          ) : null}
+          <span className="filter-result">显示 {filteredItems.length} / {items.length}</span>
+        </section>
+      ) : null}
+
       {loading ? (
         <Loading label="正在读取容器列表…" />
       ) : items.length === 0 ? (
         <EmptyState>
+          <Icon name="server" size={26} />
           <strong>{error === null ? '暂无容器' : '暂时无法读取容器'}</strong>
           <span>{error === null ? '当前控制面还没有登记 worker。' : '请检查控制面连接后重试。'}</span>
-          {error !== null ? <button type="button" className="btn btn-small" onClick={() => void refresh()} disabled={refreshing}>重试</button> : null}
+          {error !== null ? <button type="button" className="btn btn-small" onClick={() => void refresh()} disabled={refreshing}><Icon name="refresh" size={14} /> 重试</button> : null}
+        </EmptyState>
+      ) : filteredItems.length === 0 ? (
+        <EmptyState>
+          <Icon name="search" size={26} />
+          <strong>没有匹配的容器</strong>
+          <span>换个关键词或清空筛选条件。</span>
+          <button type="button" className="btn btn-small" onClick={clearFilters}><Icon name="x" size={14} /> 清空筛选</button>
         </EmptyState>
       ) : (
         <div className="table-scroll">
-          <table className="table">
+          <table className="table container-table">
             <thead>
               <tr>
                 <th>名称</th>
@@ -95,24 +180,27 @@ export default function Containers() {
                 <th>框架</th>
                 <th>状态</th>
                 <th>失败原因</th>
-                <th />
+                <th aria-label="操作" />
               </tr>
             </thead>
             <tbody>
-              {items.map((c) => (
-                <tr key={c.id}>
-                  <td className="strong">{c.name}</td>
-                  <td className="mono">{c.id}</td>
-                  <td>{c.framework}</td>
-                  <td><StatusBadge value={c.status} /></td>
+              {filteredItems.map((container) => (
+                <tr
+                  key={container.id}
+                  className={container.status === 'deleting' || container.status === 'failed' ? 'row-tombstone' : undefined}
+                >
+                  <td className="strong">{container.name}</td>
+                  <td className="mono muted">{container.id}</td>
+                  <td><span className="framework-chip">{container.framework}</span></td>
+                  <td><StatusBadge value={container.status} /></td>
                   <td>
-                    {c.failureReason ? (
-                      <span title={c.failureReason}>{statusLabel(c.failureReason)}</span>
-                    ) : c.status === 'failed' ? '未知原因' : '—'}
+                    {container.failureReason ? (
+                      <span title={container.failureReason}>{statusLabel(container.failureReason)}</span>
+                    ) : container.status === 'failed' ? '未知原因' : '—'}
                   </td>
-                  <td>
-                    <a className="btn btn-small" href={`#/containers/${encodeURIComponent(c.id)}`}>
-                      查看详情
+                  <td className="table-actions">
+                    <a className="btn btn-small" href={`#/containers/${encodeURIComponent(container.id)}`} title="查看容器详情">
+                      <Icon name="arrow-right" size={14} /> 查看详情
                     </a>
                   </td>
                 </tr>
@@ -121,14 +209,6 @@ export default function Containers() {
           </table>
         </div>
       )}
-      {nextToken !== '' ? (
-        <div className="pagination-bar">
-          <span className="muted">列表还有更多结果</span>
-          <button type="button" className="btn" onClick={() => void loadMore()} disabled={refreshing}>
-            {refreshing ? '加载中…' : '继续加载'}
-          </button>
-        </div>
-      ) : null}
     </div>
   );
 }
