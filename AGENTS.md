@@ -29,6 +29,14 @@ AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi
 - 前端契约生成：`cd web && npm ci && npm run gen:api`
 - 契约：`openapi/openapi.yaml`（control-plane HTTP，生成 `agent-runtime/src/generated/api.ts` 与 `web/src/api/types.ts`）、`openapi/gateway.yaml`（网关管理 API，无生成物）、`ipc/ipc.schema.json`（IPC）——改动需两侧同步
 
+## CI（.github/workflows/ci.yml）
+
+- **草稿 PR 不跑 CI**：PR 以 draft 打开时全部 job skipped，点 `Ready for review` 才跑（之后每次 push 自动重跑；转回草稿会取消在飞 run）。分支先开 draft、做完再 Ready。
+- **仅文档变更的 PR 整体跳过**（`paths-ignore`: `docs/**`、`**/*.md`）。本仓库是 Free 私有库、**无 branch protection**：合并前全绿纯靠人守约定，docs-only PR 没有任何自动门禁兜底。
+- **计费按 job 向上取整到分钟**（GitHub 托管 runner）：6 秒的 job 也记 1 分钟，同一 job 内加速不省额度——要省只能"减少 job 数"或"让 job 被跳过"。新增 job 前先想能不能并进 `preflight`。
+- **job 结构**：`verify`（go build/vet/test-race + ts typecheck + npm test）与 `preflight`（OpenAPI 生成物 gen+diff、web build、镜像变更判定）并行 → `image-build`（PR 侧 no-push）→ `push-ghcr`（main）→ `release-retag`（tag）。tag push 上只跑 `verify` 与 `release-retag`。
+- **TS 测试文件清单唯一真源 = `agent-runtime/package.json` 的 test 脚本**，CI 只调 `npm test`，不在 ci.yml 里硬编码文件列表（硬编码曾漏跑两个文件）。
+
 ## 代码规则（Go）
 
 - typed error：`fmt.Errorf` + `%w` wrap，不抛裸字符串；可失败操作显式 signalling，不静默吞错
@@ -56,5 +64,5 @@ AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi
 - **密钥仅存集群 Secret**：模型 key/中转站 key/token 值不入代码/测试/文档/manifests/日志；仓库只留占位模板（`*.example`）；轮换 = 集群侧 live patch（零 PR）。引用（`$ENV_VAR`）与值区分
 - 不跑任何 publish 类命令（发版走 CI）；不手动 docker push 公共 registry
 - `deploy/baseline/` 既有 manifests 是已验证基线，改动需回归安排；不"顺手"改
-- 生成物禁手改：agent-runtime/dist 不入库（.gitignore）；OpenAPI 生成物 = `agent-runtime/src/generated/api.ts` 与 `web/src/api/types.ts`（各自 `npm run gen:api` 生成，提交入库），改 openapi.yaml 后必须重跑两个目标再提交，CI `contract-gen` job 校验双目标漂移
+- 生成物禁手改：agent-runtime/dist 不入库（.gitignore）；OpenAPI 生成物 = `agent-runtime/src/generated/api.ts` 与 `web/src/api/types.ts`（各自 `npm run gen:api` 生成，提交入库），改 openapi.yaml 后必须重跑两个目标再提交，CI `preflight` job 校验双目标漂移
 - 不提交与 issue 无关文件（临时脚本/.bak/构建产物）
