@@ -3,11 +3,10 @@ import { createPortal } from 'react-dom';
 import type { Schemas } from '../api/client';
 import { isRecord, withNetworkGuard } from '../api/client';
 import {
-  activateProfile,
   createProfile,
   deleteProfile,
+  gatewayConfig,
   getProfile,
-  listAllContainers,
   listProfiles,
   listUpstreamModels,
   updateProfile,
@@ -20,16 +19,29 @@ import {
   InfoBanner,
   Loading,
   SelectMenu,
-  statusLabel,
   useDismissPanel,
   useFloatingPanel,
 } from '../ui';
+import { ActivateDialog } from './CatalogActivateDialog';
+import { entriesOf } from '../catalog';
 import { navigate } from '../router';
 
 type CatalogProfile = Schemas['CatalogProfile'];
 
 // 编辑页保存成功后的跨页提示（一次性）：编辑页 navigate 前写入，列表页挂载时消费。
 let pendingNotice: string | null = null;
+
+/** 列表按 framework 分组（provider 扩展位）：组序与组内序都保持后端排序
+ *  （服务端 `ORDER BY framework, name, id`）——不在客户端再排一次，避免两套排序规则。 */
+function groupProfilesByFramework(profiles: CatalogProfile[]): Array<[string, CatalogProfile[]]> {
+  const groups = new Map<string, CatalogProfile[]>();
+  for (const profile of profiles) {
+    const bucket = groups.get(profile.framework);
+    if (bucket !== undefined) bucket.push(profile);
+    else groups.set(profile.framework, [profile]);
+  }
+  return [...groups.entries()];
+}
 
 export default function Catalog() {
   const [profiles, setProfiles] = useState<CatalogProfile[]>([]);
@@ -44,6 +56,9 @@ export default function Catalog() {
   const [deleting, setDeleting] = useState<CatalogProfile | null>(null);
   const [activating, setActivating] = useState<CatalogProfile | null>(null);
   const inFlight = useRef(false);
+  // 当前全局上游（列表头部对照用，#144：profile 的模型名单需与该上游匹配）。
+  const [upstream, setUpstream] = useState<string | null>(null);
+  const [upstreamFailed, setUpstreamFailed] = useState(false);
 
   const refresh = useCallback(async () => {
     if (inFlight.current) return;
@@ -66,12 +81,26 @@ export default function Catalog() {
     void refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    void (async () => {
+      try {
+        setUpstream((await withNetworkGuard(() => gatewayConfig())).upstreamBaseURL);
+      } catch {
+        setUpstreamFailed(true);
+      }
+    })();
+  }, []);
+
   return (
     <div className="page">
       <div className="page-head">
         <div>
           <p className="eyebrow">模型目录</p>
           <h2>模型目录</h2>
+          <p className="muted">
+            当前全局上游：
+            {upstream !== null ? <span className="mono">{upstream}</span> : upstreamFailed ? '读取失败' : '读取中…'}
+          </p>
         </div>
         <div className="row">
           <button type="button" className="btn" onClick={() => void refresh()} disabled={refreshing}>
@@ -95,43 +124,53 @@ export default function Catalog() {
           {error !== null ? <button type="button" className="btn btn-small" onClick={() => void refresh()} disabled={refreshing}><Icon name="refresh" size={14} /> 重试</button> : null}
         </EmptyState>
       ) : (
-        <div className="table-scroll">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>框架</th>
-                <th>名称</th>
-                <th>更新时间</th>
-                <th>模型条目</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {profiles.map((p) => (
-                <tr key={p.id}>
-                  <td className="mono">{p.id}</td>
-                  <td>{p.framework}</td>
-                  <td>{p.name}</td>
-                  <td>{p.updatedAt}</td>
-                  <td>{entryCount(p)}</td>
-                  <td className="row">
-                    <button type="button" className="btn btn-small" onClick={() => navigate(`/catalog/${encodeURIComponent(p.id)}`)}>
-                      <Icon name="edit" size={14} />
-                      查看 / 编辑
-                    </button>
-                    <button type="button" className="btn btn-small" onClick={() => setActivating(p)}>
-                      <Icon name="download" size={14} />
-                      激活到容器
-                    </button>
-                    <button type="button" className="btn btn-small btn-danger btn-icon-only" onClick={() => setDeleting(p)} title={`删除 profile ${p.id}`} aria-label={`删除 profile ${p.id}`}>
-                      <Icon name="trash" size={14} />
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="catalog-groups">
+          {groupProfilesByFramework(profiles).map(([framework, items]) => (
+            <section key={framework} className="catalog-group">
+              <div className="catalog-group-head">
+                <span className="framework-chip">{framework}</span>
+                <span className="muted">{items.length} 个 profile</span>
+              </div>
+              <div className="table-scroll">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>名称</th>
+                      <th>关联上游</th>
+                      <th>更新时间</th>
+                      <th>模型条目</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {items.map((p) => (
+                      <tr key={p.id}>
+                        <td className="mono">{p.id}</td>
+                        <td>{p.name}</td>
+                        <td className="muted" title="v2 接入 upstreamAlias 后显示关联的上游别名">—</td>
+                        <td>{p.updatedAt}</td>
+                        <td>{entryCount(p)}</td>
+                        <td className="row">
+                          <button type="button" className="btn btn-small" onClick={() => navigate(`/catalog/${encodeURIComponent(p.id)}`)}>
+                            <Icon name="edit" size={14} />
+                            查看 / 编辑
+                          </button>
+                          <button type="button" className="btn btn-small" onClick={() => setActivating(p)}>
+                            <Icon name="download" size={14} />
+                            激活到容器
+                          </button>
+                          <button type="button" className="btn btn-small btn-danger btn-icon-only" onClick={() => setDeleting(p)} title={`删除 profile ${p.id}`} aria-label={`删除 profile ${p.id}`}>
+                            <Icon name="trash" size={14} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ))}
         </div>
       )}
 
@@ -147,7 +186,12 @@ export default function Catalog() {
         />
       ) : null}
       {activating !== null ? (
-        <ActivateDialog profile={activating} onCancel={() => setActivating(null)} />
+        <ActivateDialog
+          profile={activating}
+          upstream={upstream}
+          upstreamFailed={upstreamFailed}
+          onCancel={() => setActivating(null)}
+        />
       ) : null}
 
       <UpstreamModels />
@@ -206,12 +250,10 @@ export function CatalogProfileEditor({ id }: { id: string }) {
   );
 }
 
-/** codex 框架 data 为 entries 容器；其它框架为任意对象。 */
+/** codex 框架 data 为 entries 容器；其它框架为任意对象（形状规则见 ../catalog.ts）。 */
 function entryCount(p: CatalogProfile): number | string {
-  if (p.data && typeof p.data === 'object' && 'entries' in p.data && Array.isArray(p.data.entries)) {
-    return p.data.entries.length;
-  }
-  return '—';
+  const entries = entriesOf(p.data);
+  return entries === null ? '—' : entries.length;
 }
 
 // ---- 创建 / 编辑对话框 ----
@@ -288,8 +330,9 @@ function formatContextWindow(text: string): string {
 }
 
 function modelRowsFromData(data: unknown): ModelEntryRow[] | null {
-  if (!isRecord(data) || !Array.isArray(data.entries)) return null;
-  return data.entries.map((entry) => {
+  const entries = entriesOf(data);
+  if (entries === null) return null;
+  return entries.map((entry) => {
     if (!isRecord(entry)) return newModelEntryRow();
     const reasoningLevels = Array.isArray(entry.reasoningLevels)
       ? entry.reasoningLevels.filter((value): value is string => typeof value === 'string' && value !== '')
@@ -575,6 +618,8 @@ function ModelMappingEditor({
           <button type="button" className="btn btn-small btn-primary" onClick={() => onAdd()}>
             <Icon name="plus" size={14} /> 添加模型
           </button>
+          {/* 取数来源明示（#144）：端点无参数，恒取当前生效上游——与该 profile 的预期上游不一定一致 */}
+          <span className="muted model-source-note" title="该端点恒取当前生效的全局上游，不随 profile 变化">名单取自当前全局上游</span>
         </div>
       </div>
       {upstreamModels !== null ? (
@@ -824,143 +869,6 @@ function DeleteProfileDialog({
           </button>
         </div>
       </div>
-    </Dialog>
-  );
-}
-
-// ---- 激活对话框（202 受理制）----
-
-function ActivateDialog({ profile, onCancel }: { profile: CatalogProfile; onCancel: () => void }) {
-  const [containers, setContainers] = useState<Schemas['ContainerSummary'][] | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [accepted, setAccepted] = useState<string | null>(null);
-  const [selected, setSelected] = useState('');
-  const [busy, setBusy] = useState(false);
-  const activateInFlight = useRef(false);
-  const loadContainersInFlight = useRef(false);
-  const [loading, setLoading] = useState(true);
-  const loadContainers = useCallback(async () => {
-    if (loadContainersInFlight.current) return;
-    loadContainersInFlight.current = true;
-    setLoading(true);
-    setError(null);
-    try {
-      setContainers(await withNetworkGuard(() => listAllContainers()));
-    } catch (err) {
-      setError(err);
-    } finally {
-      setLoading(false);
-      loadContainersInFlight.current = false;
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadContainers();
-  }, [loadContainers]);
-
-  async function onActivate() {
-    if (activateInFlight.current || selected === '') return;
-    activateInFlight.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      // 202 受理制：受理校验通过即返回，链体后台执行（DB 期望态 → ConfigMap → pod 重建）
-      await withNetworkGuard(() => activateProfile(selected, profile.id));
-      setAccepted(selected);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-      activateInFlight.current = false;
-    }
-  }
-
-  return (
-    <Dialog title={`激活 profile · ${profile.id}`} onDismiss={onCancel} dismissDisabled={busy} wide>
-      {accepted !== null ? (
-        <div className="stack">
-          {/* 展示纪律（#137）：无"已生效"回读源（契约边界）——只显示处理中（已受理），不自动轮询 */}
-          <InfoBanner title="激活已受理（202），处理中">
-            <div>容器 {accepted} 的 catalog 下发链体在后台执行（可能触发一次 pod 重建，重建窗口内服务短暂中断）。</div>
-            <div className="banner-meta">
-              激活无"已生效"回读源——最终生效以容器实际行为为准，可在容器详情页手动刷新确认运行状态。
-            </div>
-          </InfoBanner>
-          <div className="row">
-            <button type="button" className="btn" onClick={onCancel}>
-              <Icon name="x" size={14} /> 关闭
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="stack">
-          <p className="muted">
-            把「{profile.name}」（{profile.id}）下发到目标容器。
-          </p>
-          <label className="field-label">
-            目标容器
-            {containers === null && loading ? (
-              <Loading label="容器列表加载中…" />
-            ) : containers === null ? (
-              <div className="stack">
-                <span className="muted">容器列表读取失败。</span>
-                <button type="button" className="btn btn-small" onClick={() => void loadContainers()} disabled={loading}><Icon name="refresh" size={14} /> 重试</button>
-              </div>
-            ) : (
-              <SelectMenu
-                ariaLabel="选择目标容器"
-                className="activate-container-select"
-                value={selected}
-                onChange={setSelected}
-                placeholder="— 选择容器 —"
-                searchable
-                searchPlaceholder="搜索容器名称或 ID"
-                emptyText="没有匹配的容器"
-                options={containers.map((c) => {
-                  const statusAvailable = c.status === 'running';
-                  const frameworkAvailable = c.framework === profile.framework;
-                  const available = statusAvailable && frameworkAvailable;
-                  const note = !statusAvailable
-                    ? statusLabel(c.status)
-                    : !frameworkAvailable
-                      ? `框架 ${c.framework} 不匹配`
-                      : statusLabel(c.status);
-                  return {
-                    value: c.id,
-                    disabled: !available,
-                    triggerLabel: `${c.name}（${c.id}）`,
-                    searchText: `${c.name} ${c.id} ${c.status}`,
-                    label: (
-                      <>
-                        <span className="select-option-main">{c.name}</span>
-                        <span className="select-option-sub mono">{c.id}</span>
-                      </>
-                    ),
-                    note,
-                  };
-                })}
-              />
-            )}
-          </label>
-          {containers !== null && !containers.some((c) => c.status === 'running' && c.framework === profile.framework) ? (
-            <p className="muted">当前没有与 profile 框架匹配的运行中容器，只有 running 且框架为 {profile.framework} 的容器可以激活。</p>
-          ) : null}
-          <ErrorBanner error={error} />
-          <div className="row">
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => void onActivate()}
-              disabled={busy || selected === ''}
-            >
-              <Icon name={busy ? 'refresh' : 'download'} size={14} className={busy ? 'spin' : undefined} /> {busy ? '提交中…' : '激活'}
-            </button>
-            <button type="button" className="btn" onClick={onCancel} disabled={busy}>
-              取消
-            </button>
-          </div>
-        </div>
-      )}
     </Dialog>
   );
 }
