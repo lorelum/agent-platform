@@ -143,8 +143,11 @@ jobs:
               - '!internal/gateway/**'
               - agent-runtime/**
               - ipc/**
-              - openapi/**
-              - deploy/platform/**
+              # 只有 openapi/openapi.yaml 进 gen:api → agent-runtime/src/generated/api.ts
+              # → 镜像；openapi/gateway.yaml 不进任何镜像（#148：原写法 openapi/** 会在
+              # 网关契约变更时无谓重建最重的镜像）
+              - openapi/openapi.yaml
+              - deploy/platform/Dockerfile.control-plane
             codex-worker:
               - .github/workflows/ci.yml
               # ts-builder 阶段编译构建上下文的 agent-runtime 源码进镜像

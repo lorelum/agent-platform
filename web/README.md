@@ -45,7 +45,7 @@ ADR 0008 后续）。
 ```
 src/
   api/
-    types.ts        openapi-typescript 生成物（禁手改，CI contract-gen 校验漂移）
+    types.ts        openapi-typescript 生成物（禁手改，CI preflight job 校验漂移）
     client.ts       fetch wrapper：Bearer 注入 + ErrorResponse 统一解析 + 401 全局登出
     endpoints.ts    端点封装（响应解析纪律按端点区分：204/text/health-503）
   pages/            Login / Containers / ContainerDetail / Catalog / Gateway

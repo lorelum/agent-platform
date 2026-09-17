@@ -4,7 +4,7 @@
 #
 # 边界：本文件只覆盖 llm-gateway；control-plane API 在
 # openapi/openapi.yaml。两者独立演进，互不生成对方代码：
-# 本文件不经 gen:api 生成 TS 类型（contract-gen 只针对 openapi.yaml），
+# 本文件不经 gen:api 生成 TS 类型（CI 的 preflight job 只对 openapi.yaml 做生成物漂移检查），
 # 一致性由 internal/gateway 的测试逐字段核对（Issue #66 验收标准）。
 #
 # 两个监听面（同一 Pod，不同 Service）：
