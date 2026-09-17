@@ -65,15 +65,15 @@ spec:
         fsGroup: 1000
       containers:
       - name: control-plane
-        # baseline-v2.4：CA 根证书修复发布位（控制面直连 HTTPS 上游所需，
-        # 详见 Dockerfile.control-plane runtime 段注释）。tag 命名空间全仓库
+        # baseline-v2.5：#146 上游预置组线（upstream_alias 迁移 + alias 取数 /
+        # 激活转发路由）发布位（CA 根证书修复见 v2.4）。tag 命名空间全仓库
         # 统一（retag job 一个 tag 同时 stamp control-plane/codex-worker/
         # llm-gateway 三镜像）——v1.x 系 worker/旧 Bun CP 线、v2.0–v2.3 均已
         # 占用，复用会静默拉到旧镜像。SOP：发布 PR 内预引 next tag → merge →
         # main CI 绿 → git tag（打在 merge commit）→ release-retag → apply
         # （仅 retag 完成后；提前 apply = 镜像不存在，ImagePullBackOff
         # 响亮失败非静默）。
-        image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.4
+        image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.5
         imagePullPolicy: IfNotPresent
         ports:
         - name: api

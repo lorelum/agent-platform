@@ -182,8 +182,12 @@ func (c *Client) ListUpstreamAliases(ctx context.Context) (aliases []string, act
 			continue // 半配置的组不对外可见（列表只列可用组）
 		}
 		aliases = append(aliases, alias)
-		if activeAlias == "" && activeBase != "" && activeKey != "" && presetBase == activeBase && presetKey == activeKey {
-			activeAlias = alias
+		// 双同值组（两个别名配了相同的 baseURL+key）取字典序最小者：map 迭代序
+		// 不确定，取「首个命中」会让 activeAlias 在两组之间漂移（ADR 0010 承诺确定）。
+		if activeBase != "" && activeKey != "" && presetBase == activeBase && presetKey == activeKey {
+			if activeAlias == "" || alias < activeAlias {
+				activeAlias = alias
+			}
 		}
 	}
 	sort.Strings(aliases)

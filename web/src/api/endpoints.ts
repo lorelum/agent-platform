@@ -234,16 +234,6 @@ export async function gatewayUpstreams(): Promise<Schemas['GatewayUpstreamsView'
   return readJson(res);
 }
 
-/**
- * 切换到预置上游组（#146）：只传别名，凭据拷贝在网关进程内完成——
- * key 不经过浏览器与控制面。别名未定义 → 404。
- */
-export async function activateGatewayUpstream(alias: string): Promise<Schemas['GatewayConfigView']> {
-  const res = await authedFetch(`/v1/gateway/upstreams/${encodeURIComponent(alias)}/activate`, {
-    method: 'POST',
-  });
-  return readJson(res);
-}
 
 // 便于页面统一 import：把 ApiError 类型再导出一次
 export type { ApiError };

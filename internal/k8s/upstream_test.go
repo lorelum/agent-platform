@@ -126,6 +126,26 @@ func TestListUpstreamAliases(t *testing.T) {
 		t.Fatalf("activeAlias = %q, 期望 corp（生效槽取值与 corp 组一致）", active)
 	}
 
+	// 双同值组（两个别名配同一 baseURL+key）：activeAlias 必须稳定取字典序首个
+	// （map 迭代序不确定，ADR 0010 承诺确定性）。多轮采样逼迫随机序暴露漂移。
+	seedGatewaySecretFields(t, c, map[string]string{
+		GatewayKeyUpstreamBase:    "https://dup.example",
+		GatewayKeyUpstreamKey:     "sk-test-dup",
+		PresetBaseURLKey("zeta"):  "https://dup.example",
+		PresetAPIKeyKey("zeta"):   "sk-test-dup",
+		PresetBaseURLKey("alpha"): "https://dup.example",
+		PresetAPIKeyKey("alpha"):  "sk-test-dup",
+	})
+	for i := 0; i < 20; i++ {
+		_, activeDup, err := c.ListUpstreamAliases(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if activeDup != "alpha" {
+			t.Fatalf("双同值组 activeAlias = %q, 期望字典序首个 alpha（第 %d 轮）", activeDup, i+1)
+		}
+	}
+
 	// 手工切换后：生效槽取值不属于任何组 → active 为空，列表不变
 	seedGatewaySecretFields(t, c, map[string]string{
 		GatewayKeyUpstreamBase:   "https://manual.example",
