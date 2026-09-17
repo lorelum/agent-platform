@@ -1,0 +1,236 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Schemas } from '../api/client';
+import { withNetworkGuard } from '../api/client';
+import { listAllContainers } from '../api/endpoints';
+import { EmptyState, ErrorBanner, Icon, Loading, SelectMenu, StatusBadge, statusLabel } from '../ui';
+
+type ContainerSummary = Schemas['ContainerSummary'];
+
+const STATUS_ORDER: Record<string, number> = {
+  running: 0,
+  creating: 1,
+  failed: 2,
+  deleting: 3,
+  released: 4,
+};
+
+const FRAMEWORKS = ['codex', 'pi', 'opencode'] as const;
+const STATUSES = ['running', 'creating', 'failed', 'deleting', 'released'] as const;
+
+export default function Containers() {
+  const [items, setItems] = useState<ContainerSummary[]>([]);
+  const [query, setQuery] = useState('');
+  const [framework, setFramework] = useState('');
+  const [status, setStatus] = useState('');
+  const [error, setError] = useState<unknown>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const inFlight = useRef(false);
+
+  const refresh = useCallback(async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setRefreshing(true);
+    setError(null);
+    try {
+      // 管理页面需要搜索和排序全量数据，不能只拿第一页。
+      setItems(await withNetworkGuard(() => listAllContainers()));
+    } catch (err) {
+      // 刷新失败时保留旧数据，避免短暂网络抖动让页面变成空白。
+      setError(err);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+      inFlight.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const filteredItems = useMemo(() => {
+    const needle = query.trim().toLocaleLowerCase();
+    return [...items]
+      .filter((container) => {
+        const matchesQuery = needle === ''
+          || container.id.toLocaleLowerCase().includes(needle)
+          || container.name.toLocaleLowerCase().includes(needle);
+        const matchesFramework = framework === '' || container.framework === framework;
+        const matchesStatus = status === '' || container.status === status;
+        return matchesQuery && matchesFramework && matchesStatus;
+      })
+      .sort((a, b) => {
+        const byStatus = (STATUS_ORDER[a.status] ?? 99) - (STATUS_ORDER[b.status] ?? 99);
+        if (byStatus !== 0) return byStatus;
+        return a.name.localeCompare(b.name, 'zh-CN') || a.id.localeCompare(b.id);
+      });
+  }, [framework, items, query, status]);
+
+  const counts = countStatuses(items);
+  const hasFilters = query.trim() !== '' || framework !== '' || status !== '';
+
+  function clearFilters() {
+    setQuery('');
+    setFramework('');
+    setStatus('');
+  }
+
+  return (
+    <div className="page">
+      <div className="page-head page-head-hero">
+        <div>
+          <p className="eyebrow"><Icon name="server" size={13} /> 运行资源</p>
+          <h2>容器</h2>
+        </div>
+        <button
+          type="button"
+          className="btn btn-soft"
+          onClick={() => void refresh()}
+          disabled={refreshing}
+          title="刷新容器列表"
+        >
+          <Icon name="refresh" className={refreshing ? 'spin' : undefined} />
+          <span>{refreshing ? '刷新中…' : '刷新'}</span>
+        </button>
+      </div>
+      <ErrorBanner error={error} />
+      {!loading ? (
+        <div className="summary-grid">
+          <SummaryCard label="全部" value={items.length} />
+          <SummaryCard label="运行中" value={counts.running} tone="ok" />
+          <SummaryCard label="处理中" value={counts.creating} tone="info" />
+          <SummaryCard label="需关注" value={counts.failed + counts.deleting} tone="warn" />
+        </div>
+      ) : null}
+
+      {!loading && items.length > 0 ? (
+        <section className="card container-toolbar" aria-label="筛选容器">
+          <div className="search-field">
+            <Icon name="search" size={17} />
+            <input
+              aria-label="搜索容器 ID 或名称"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="搜索名称或容器 ID"
+            />
+            {query !== '' ? (
+              <button type="button" className="icon-button" onClick={() => setQuery('')} title="清空搜索" aria-label="清空搜索">
+                <Icon name="x" size={15} />
+              </button>
+            ) : null}
+          </div>
+          <div className="filter-field">
+            <Icon name="filter" size={15} />
+            <SelectMenu
+              ariaLabel="按框架筛选"
+              className="filter-select"
+              value={framework}
+              onChange={setFramework}
+              options={[
+                { value: '', label: '全部框架' },
+                ...FRAMEWORKS.map((value) => ({ value, label: value })),
+              ]}
+            />
+          </div>
+          <div className="filter-field">
+            <SelectMenu
+              ariaLabel="按状态筛选"
+              className="filter-select"
+              value={status}
+              onChange={setStatus}
+              options={[
+                { value: '', label: '全部状态' },
+                ...STATUSES.map((value) => ({ value, label: statusLabel(value) })),
+              ]}
+            />
+          </div>
+          {hasFilters ? (
+            <button type="button" className="btn btn-ghost btn-small clear-filter" onClick={clearFilters}>
+              <Icon name="x" size={14} /> 清空筛选
+            </button>
+          ) : null}
+          <span className="filter-result">显示 {filteredItems.length} / {items.length}</span>
+        </section>
+      ) : null}
+
+      {loading ? (
+        <Loading label="正在读取容器列表…" />
+      ) : items.length === 0 ? (
+        <EmptyState>
+          <Icon name="server" size={26} />
+          <strong>{error === null ? '暂无容器' : '暂时无法读取容器'}</strong>
+          <span>{error === null ? '当前控制面还没有登记 worker。' : '请检查控制面连接后重试。'}</span>
+          {error !== null ? <button type="button" className="btn btn-small" onClick={() => void refresh()} disabled={refreshing}><Icon name="refresh" size={14} /> 重试</button> : null}
+        </EmptyState>
+      ) : filteredItems.length === 0 ? (
+        <EmptyState>
+          <Icon name="search" size={26} />
+          <strong>没有匹配的容器</strong>
+          <span>换个关键词或清空筛选条件。</span>
+          <button type="button" className="btn btn-small" onClick={clearFilters}><Icon name="x" size={14} /> 清空筛选</button>
+        </EmptyState>
+      ) : (
+        <div className="table-scroll">
+          <table className="table container-table">
+            <thead>
+              <tr>
+                <th>名称</th>
+                <th>ID</th>
+                <th>框架</th>
+                <th>状态</th>
+                <th>失败原因</th>
+                <th aria-label="操作" />
+              </tr>
+            </thead>
+            <tbody>
+              {filteredItems.map((container) => (
+                <tr
+                  key={container.id}
+                  className={container.status === 'deleting' || container.status === 'failed' ? 'row-tombstone' : undefined}
+                >
+                  <td className="strong">{container.name}</td>
+                  <td className="mono muted">{container.id}</td>
+                  <td><span className="framework-chip">{container.framework}</span></td>
+                  <td><StatusBadge value={container.status} /></td>
+                  <td>
+                    {container.failureReason ? (
+                      <span title={container.failureReason}>{statusLabel(container.failureReason)}</span>
+                    ) : container.status === 'failed' ? '未知原因' : '—'}
+                  </td>
+                  <td className="table-actions">
+                    <a className="btn btn-small" href={`#/containers/${encodeURIComponent(container.id)}`} title="查看容器详情">
+                      <Icon name="arrow-right" size={14} /> 查看详情
+                    </a>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function countStatuses(items: ContainerSummary[]) {
+  return items.reduce(
+    (counts, item) => {
+      if (item.status === 'running') counts.running += 1;
+      if (item.status === 'creating') counts.creating += 1;
+      if (item.status === 'failed') counts.failed += 1;
+      if (item.status === 'deleting') counts.deleting += 1;
+      return counts;
+    },
+    { running: 0, creating: 0, failed: 0, deleting: 0 },
+  );
+}
+
+function SummaryCard({ label, value, tone = 'neutral' }: { label: string; value: number; tone?: string }) {
+  return (
+    <div className={`summary-card summary-${tone}`}>
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </div>
+  );
+}

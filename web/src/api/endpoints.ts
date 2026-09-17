@@ -1,0 +1,198 @@
+// 端点封装（#137 消费面）：仅运维控制台范围——auth / containers(只读+release+purge)
+// / catalog(CRUD+激活) / gateway(只读)。
+// 反向边界：不封装任何会话端点（session/threads/steer/interrupt/stream/message/
+// approval）与网关写端点（PUT /gateway/config、probe、metrics）——issue #137 非目标。
+import {
+  ApiError,
+  authedFetch,
+  errorFromBody,
+  expectNoContent,
+  isRecord,
+  parseErrorResponse,
+  readJson,
+  readText,
+  type Schemas,
+} from './client';
+
+// ---- auth ----
+
+/** 校验管理员 token。成功 204 无 body（不得调 json()）；失败 401/400。 */
+export async function login(token: string): Promise<void> {
+  const res = await fetch('/v1/auth/login', {
+    cache: 'no-store',
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token } satisfies Schemas['LoginRequest']),
+  });
+  if (res.status === 204) return;
+  throw await parseErrorResponse(res);
+}
+
+// ---- containers ----
+
+export async function listContainers(pageToken?: string): Promise<Schemas['ContainerList']> {
+  const query = new URLSearchParams();
+  if (pageToken) query.set('page_token', pageToken);
+  const res = await authedFetch(`/v1/containers${query.size > 0 ? `?${query}` : ''}`);
+  return readJson(res);
+}
+
+/** 读取全部容器页。调用方只需要展示选择器时使用，避免静默漏掉后续页。 */
+export async function listAllContainers(): Promise<Schemas['ContainerSummary'][]> {
+  const items: Schemas['ContainerSummary'][] = [];
+  let pageToken: string | undefined;
+  do {
+    const page = await listContainers(pageToken);
+    items.push(...page.items);
+    pageToken = page.next_page_token || undefined;
+  } while (pageToken !== undefined);
+  return items;
+}
+
+export async function getContainer(id: string): Promise<Schemas['ContainerDetail']> {
+  const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}`);
+  return readJson(res);
+}
+
+/** 释放容器（Scale 0）。202 受理制：返回只代表"已受理"，released 状态刷新后可见。 */
+export async function releaseContainer(id: string): Promise<Schemas['ContainerOperationResponse']> {
+  const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}/release`, { method: 'POST' });
+  return readJson(res);
+}
+
+/**
+ * 真删除（PVC×3 与 Secret，不可逆）。二段确认：query confirm 必须等于
+ * containerId；缺失时后端 400 CONFIRM_REQUIRED 并指引先 /release。
+ */
+export async function purgeContainer(id: string): Promise<Schemas['ContainerOperationResponse']> {
+  const query = new URLSearchParams({ confirm: id });
+  const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}?${query}`, {
+    method: 'DELETE',
+  });
+  // purge 与 profile delete 不同：契约返回 202 + ContainerOperationResponse，
+  // 不能复用只接受 204 的 expectNoContent。
+  return readJson(res);
+}
+
+/** 容器日志（text/plain）。本期仅 tail 拉取 + 手动刷新，无 follow。 */
+export async function getContainerLogs(id: string, tail: number): Promise<string> {
+  const query = new URLSearchParams({ tail: String(tail) });
+  const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}/logs?${query}`);
+  return readText(res);
+}
+
+// ---- catalog ----
+
+export async function listProfiles(): Promise<Schemas['CatalogProfileList']> {
+  const res = await authedFetch('/v1/catalog/profiles');
+  return readJson(res);
+}
+
+export async function getProfile(id: string): Promise<Schemas['CatalogProfile']> {
+  const res = await authedFetch(`/v1/catalog/profiles/${encodeURIComponent(id)}`);
+  return readJson(res);
+}
+
+export async function createProfile(
+  req: Schemas['CatalogProfileCreateRequest'],
+): Promise<Schemas['CatalogProfile']> {
+  const res = await authedFetch('/v1/catalog/profiles', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+  return readJson(res);
+}
+
+/** 编辑：组装 CatalogProfileUpdateRequest（无 id 字段；id 只读不可改）。 */
+export async function updateProfile(
+  id: string,
+  req: Schemas['CatalogProfileUpdateRequest'],
+): Promise<Schemas['CatalogProfile']> {
+  const res = await authedFetch(`/v1/catalog/profiles/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+  return readJson(res);
+}
+
+/** 删除。204 成功；被容器引用时 409（契约：引用时拒绝删除）。 */
+export async function deleteProfile(id: string): Promise<void> {
+  const res = await authedFetch(`/v1/catalog/profiles/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  await expectNoContent(res);
+}
+
+/** 当前上游的模型名单（控制面代理，id 最小投影）。503=凭据未配置 / 502=被拒 / 504=超时。 */
+export async function listUpstreamModels(): Promise<Schemas['UpstreamModelList']> {
+  const res = await authedFetch('/v1/catalog/upstream-models');
+  return readJson(res);
+}
+
+/**
+ * 按容器激活 profile。202 受理制：受理校验通过即返回，链体（DB 期望态 →
+ * ConfigMap patch → pod 重建）后台执行；无"已生效"回读源（契约边界，#137），
+ * 最终生效以容器实际行为为准。
+ */
+export async function activateProfile(
+  containerId: string,
+  profileId: string,
+): Promise<Schemas['ActivateCatalogProfileResponse']> {
+  const res = await authedFetch(`/v1/containers/${encodeURIComponent(containerId)}/catalog-profile`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profileId } satisfies Schemas['ActivateCatalogProfileRequest']),
+  });
+  return readJson(res);
+}
+
+// ---- gateway（只读）----
+
+/**
+ * Gateway 上游健康。特殊纪律：503 仍解析 body（GatewayHealthView 脱敏
+ * 上游不可用详情）完整返回；仅 502/504 及其它错误走 ErrorResponse。
+ * 503 body 有两种形态（冒烟实测）：网关侧返回的 GatewayHealthView，
+ * 以及 CP 侧网关集成未配置时的 ErrorResponse envelope——按字段形状
+ * 窄化区分，后者抛 ApiError（非静默）。
+ */
+export async function gatewayHealth(): Promise<Schemas['GatewayHealthView']> {
+  const res = await authedFetch('/v1/gateway/health');
+  if (res.ok || res.status === 503) {
+    let body: unknown = null;
+    try {
+      body = await res.json();
+    } catch {
+      // body 非 JSON：走下方错误路径
+    }
+    if (isGatewayHealthView(body)) return body;
+    //ErrorResponse 形态 → 抛 ApiError（复用已读 body，不二次读取）
+    throw errorFromBody(res, body);
+  }
+  throw await parseErrorResponse(res);
+}
+
+function isGatewayHealthView(v: unknown): v is Schemas['GatewayHealthView'] {
+  return (
+    isRecord(v) &&
+    (v.status === 'ok' || v.status === 'upstream-error') &&
+    typeof v.checkedAt === 'string' &&
+    typeof v.cached === 'boolean' &&
+    typeof v.configGeneration === 'number'
+  );
+}
+
+/** Gateway 当前可用模型（数据面 /v1/models 透传，形状为上游原生 JSON）。 */
+export async function gatewayModels(): Promise<Schemas['GatewayModelsResponse']> {
+  const res = await authedFetch('/v1/gateway/models');
+  return readJson(res);
+}
+
+export async function gatewayConfig(): Promise<Schemas['GatewayConfigView']> {
+  const res = await authedFetch('/v1/gateway/config');
+  return readJson(res);
+}
+
+// 便于页面统一 import：把 ApiError 类型再导出一次
+export type { ApiError };
