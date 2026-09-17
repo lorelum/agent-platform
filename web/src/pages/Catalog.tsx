@@ -182,10 +182,7 @@ export function CatalogProfileEditor({ id }: { id: string }) {
         <button type="button" className="back-link back-button" onClick={() => navigate('/catalog')}>
           <Icon name="arrow-left" size={15} /> 返回模型目录
         </button>
-        <div>
-          <p className="eyebrow">模型目录</p>
-          <h2>{isNew ? '新建 profile' : profile?.name ?? '编辑 profile'}</h2>
-        </div>
+        {isNew ? <h2>新建 profile</h2> : null}
       </div>
       {loading ? <Loading label="正在读取 profile…" /> : null}
       {error !== null ? <ErrorBanner error={error} /> : null}
@@ -222,6 +219,17 @@ function entryCount(p: CatalogProfile): number | string {
 const DEFAULT_CONTEXT_WINDOW = 400000;
 const DEFAULT_REASONING_LEVELS = ['low', 'medium', 'high', 'xhigh'];
 const REASONING_LEVEL_OPTIONS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+/** 思考等级规范顺序（低→高）：展示、勾选与持久化都用它，不受点击先后影响。
+ *  含历史档位 none/minimal（旧数据可取消不可新增）；未知值保持相对次序排在末尾。 */
+const REASONING_LEVEL_ORDER = ['none', 'minimal', ...REASONING_LEVEL_OPTIONS];
+
+function sortReasoningLevels(levels: string[]): string[] {
+  const rankOf = (level: string) => {
+    const index = REASONING_LEVEL_ORDER.indexOf(level);
+    return index === -1 ? REASONING_LEVEL_ORDER.length : index;
+  };
+  return [...levels].sort((a, b) => rankOf(a) - rankOf(b));
+}
 
 type ModelEntryRow = {
   key: string;
@@ -244,7 +252,7 @@ function newModelEntryRow(seed: Partial<Omit<ModelEntryRow, 'key'>> = {}): Model
     displayName: seed.displayName ?? '',
     model: seed.model ?? '',
     contextWindow: formatContextWindow(rawContextWindow),
-    reasoningLevels: seed.reasoningLevels ?? [...DEFAULT_REASONING_LEVELS],
+    reasoningLevels: sortReasoningLevels(seed.reasoningLevels ?? [...DEFAULT_REASONING_LEVELS]),
     defaultReasoning: seed.defaultReasoning ?? 'high',
   };
 }
@@ -431,7 +439,7 @@ function ProfileForm({
   const formBody = (
       <div className="stack">
         <label className="field-label">
-          ID{isEdit ? '（只读，不可修改）' : ''}
+          ID
           <input
             className="mono"
             value={id}
@@ -738,10 +746,8 @@ function ReasoningLevelsPicker({ value, onChange }: { value: string[]; onChange:
                 {(() => {
                   // 预设档位 ∪ 当前值：已存的旧档位（如 none/minimal）即使不在预设里
                   // 也保留在列表中，保证能取消勾选；新勾选只能从预设里来。
-                  const levels = [...REASONING_LEVEL_OPTIONS];
-                  for (const level of value) {
-                    if (!levels.includes(level)) levels.push(level);
-                  }
+                  // 列表顺序恒为低→高（与勾选先后无关）。
+                  const levels = sortReasoningLevels([...new Set([...REASONING_LEVEL_OPTIONS, ...value])]);
                   return levels.map((level) => {
                     const checked = value.includes(level);
                     return (
@@ -749,7 +755,13 @@ function ReasoningLevelsPicker({ value, onChange }: { value: string[]; onChange:
                         <input
                           type="checkbox"
                           checked={checked}
-                          onChange={() => onChange(checked ? value.filter((item) => item !== level) : [...value, level])}
+                          onChange={() =>
+                            onChange(
+                              sortReasoningLevels(
+                                checked ? value.filter((item) => item !== level) : [...value, level],
+                              ),
+                            )
+                          }
                         />
                         <span>{level}</span>
                       </label>

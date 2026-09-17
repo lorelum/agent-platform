@@ -509,9 +509,9 @@ textarea {
 .model-mapping-table th:nth-child(2),
 .model-mapping-table td:nth-child(2) { width: 24%; }   /* 实际请求模型 */
 .model-mapping-table th:nth-child(3),
-.model-mapping-table td:nth-child(3) { width: 118px; }  /* 上下文窗口（400k/1M 带单位） */
+.model-mapping-table td:nth-child(3) { width: 150px; }  /* 上下文窗口（400k/1M 带单位） */
 .model-mapping-table th:nth-child(5),
-.model-mapping-table td:nth-child(5) { width: 92px; }   /* 默认思考等级 */
+.model-mapping-table td:nth-child(5) { width: 100px; }  /* 默认思考等级 */
 .model-mapping-table th:nth-child(6),
 .model-mapping-table td:nth-child(6) { width: 44px; }   /* 删除 */
 
@@ -544,10 +544,25 @@ textarea {
 .reasoning-select { min-width: 0; }
 .reasoning-select .select-trigger { min-height: 36px; }
 
-/* 选项行距收紧（多选列表项多，比通用下拉更紧凑） */
-.reasoning-option { padding: 3px 10px; line-height: 1.5; cursor: pointer; }
-.reasoning-option input { width: auto; margin: 0; accent-color: var(--primary); }
-.reasoning-option:hover { background: #f1f5ff; }
+/* 选项行高收紧：复合选择器压过后段通用 .select-option 内边距；
+   checkbox 归位——全局 input 规则（min-height:38px/padding/width）会把原生复选框撑成大白块，
+   这正是"选项间距过大"的根源。 */
+.select-option.reasoning-option {
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 4px 10px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.select-option.reasoning-option input[type='checkbox'] {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--primary);
+}
 
 .model-json-preview {
   border-top: 1px solid var(--border);
@@ -1075,9 +1090,9 @@ input:focus, select:focus, textarea:focus { border-color: #8aa6ff; }
   .model-mapping-head .row .btn { flex: 1; }
 }
 
-/* 下拉控件统一走自绘 SelectMenu（原生 select/datalist 面板不可控，已全部替换） */
-.model-mapping-table .select-inline { min-width: 128px; }
-.reasoning-option input { accent-color: var(--primary); }
+/* 下拉控件统一走自绘 SelectMenu（原生 select/datalist 面板不可控，已全部替换）；
+   行内 select 撑满单元格但可收窄——128px 的 min-width 会把"默认思考"列顶宽。 */
+.model-mapping-table .select-inline { min-width: 0; width: 100%; }
 
 /* 表单操作栏：页面布局下固定在屏幕底部（长表单不用滚到底找保存） */
 .form-actions-sticky {
