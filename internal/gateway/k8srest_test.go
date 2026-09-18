@@ -503,7 +503,7 @@ func TestK8sRESTPatchMergePatchSemantics(t *testing.T) {
 	tokenFile := writeToken(t, "t0")
 	src, _ := NewK8sRESTStore(api.srv.URL, "agents", "llm-gateway-secrets", tokenFile, "")
 
-	rv, err := src.Patch(context.Background(), map[string][]byte{SecretKeyUpstreamAPIKey: []byte("test-upstream-key-2")})
+	rv, err := src.Patch(context.Background(), map[string][]byte{SecretKeyUpstreamAPIKey: []byte("test-upstream-key-2")}, nil)
 	if err != nil || rv != "2" {
 		t.Fatalf("patch: rv=%s err=%v", rv, err)
 	}

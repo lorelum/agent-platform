@@ -28,4 +28,5 @@
 | 0007 | [worker 公网暴露面——中心通配 tunnel + control-plane vhost 分发](./0007-worker-exposure-paseo-vhost.md) | Accepted（2026-09-16，Issue #127 复审重定位，实现随 #127 PR 合入）；入口层被 0009 取代 |
 | 0008 | [control-plane 常驻化——集群内单副本 Deployment，host 形态退役为回滚包](./0008-control-plane-residency.md) | Accepted（2026-09-16，Issue #132 两轮拍板） |
 | 0009 | [paseo 暴露面入口切 Traefik——cloudflared/tunnel 全线退役](./0009-paseo-ingress-traefik.md) | Accepted（2026-09-16，Issue #139 对齐，实现随 #139 PR 合入） |
-| 0010 | [上游预置组与 profile 的引用式绑定——全局单上游、凭据不出 Secret](./0010-upstream-alias-preset-groups.md) | Accepted（2026-09-17，Issue #144 结论定稿 / #146 实现） |
+| 0010 | [上游预置组与 profile 的引用式绑定——全局单上游、凭据不出 Secret](./0010-upstream-alias-preset-groups.md) | Accepted（2026-09-17，Issue #144 结论定稿 / #146 实现）；组维护方式与一处表述由 0011 修订 |
+| 0011 | [预置上游组的自助管理——写路径的信任边界、整对值唯一与改名语义](./0011-preset-upstream-group-self-service.md) | Accepted（2026-09-18，Issue #156 讨论定稿，实现随 #156 PR 合入） |

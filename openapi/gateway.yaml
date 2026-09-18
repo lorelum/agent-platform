@@ -315,6 +315,170 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /admin/upstreams/{alias}:
+    put:
+      operationId: putAdminUpstreamGroup
+      summary: 建/整体替换一个预置上游组
+      description: >
+        写入预置组键 upstream-<alias>-base-url / upstream-<alias>-api-key
+        （JSON Merge Patch，只动这两个键，不碰生效槽与 Secret 其它键）。取值
+        校验与 PUT /admin/config 同一矩阵（origin 形状 + key 校验）。**整对值
+        唯一**：若 baseURL+key（两侧 TrimSpace 后）与另一组全等 → 409 并点名
+        冲突组——同值两组会让生效组判定落到字典序兜底、「生效中」标记漂移。
+        同值重复提交幂等（不改变任何键）。组操作不触碰生效槽：generation 不变、
+        数据面不重载。
+      security:
+        - AdminBearer: []
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpstreamGroupPut"
+      responses:
+        "200":
+          description: 已写入（含同值幂等提交）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpstreamGroupView"
+        "400":
+          description: 别名非法 / 请求体非法 / 取值校验不过（同 /admin/config 矩阵）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: 缺少或错误的 Bearer admin-token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: >
+            与另一组整对值相同（报文点名冲突别名，不含凭据值）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: 网关配置 Secret 不存在（平台未 bootstrap）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      operationId: deleteAdminUpstreamGroup
+      summary: 删除一个预置上游组
+      description: >
+        删除该组两键（JSON Merge Patch 置 null，一次请求内完成——RBAC 只有单
+        对象 get/watch/patch，不引入 update）。键不存在也返回 200 且
+        existed=false（幂等）。不触碰生效槽：若删的正是当前生效组的源，运行中
+        的上游不受影响（生效槽持有的是值的拷贝），仅使生效组判定变为"无匹配组"。
+      security:
+        - AdminBearer: []
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+      responses:
+        "200":
+          description: 已删除（existed=false 表示该组此前不存在）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpstreamAliasResult"
+        "400":
+          description: 别名非法
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: 缺少或错误的 Bearer admin-token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: 网关配置 Secret 不存在（平台未 bootstrap）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /admin/upstreams/{alias}/rename:
+    post:
+      operationId: postAdminRenameUpstreamGroup
+      summary: 原子改预置组别名（键名）
+      description: >
+        单次 JSON Merge Patch 内「写新键 + 置 null 删旧键」= 一次写入事务，
+        不存在只改一半的中间态；目标别名已存在或源组未定义即拒。改名不改值、
+        不触碰生效槽：生效槽持有值的拷贝，且生效组判定按值全等会**自动跟到
+        新名**。控制面侧的 profile 引用由控制面编排重绑，网关不管引用。
+      security:
+        - AdminBearer: []
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpstreamGroupRename"
+      responses:
+        "200":
+          description: 已改名（返回新名下的组视图）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpstreamGroupView"
+        "400":
+          description: 源别名或 newAlias 形状非法 / 请求体非法
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: 缺少或错误的 Bearer admin-token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: 源组未定义（键缺失或值为空）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: 目标别名已存在
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: 网关配置 Secret 不存在（平台未 bootstrap）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /healthz:
     get:
       operationId: getHealthz
@@ -372,6 +536,59 @@ components:
             - "null"
           description: 'key 指纹：原始字节 SHA-256 hex 前 8 位 + "…" + 后 4 位'
           pattern: '^sha256:[0-9a-f]{8}…[0-9a-f]{4}$'
+
+    UpstreamGroupPut:
+      type: object
+      additionalProperties: false
+      required: [baseURL, apiKey]
+      description: >
+        预置组的整体取值（不是字段级合并）：两个字段都必填，缺一即 400——
+        控制台更新单个字段时会把另一个字段的现值一并提交，避免出现"只改一半"
+        的语义。
+      properties:
+        baseURL:
+          type: string
+          minLength: 1
+          description: origin-only 上游地址；矩阵与 /admin/config 同一函数
+        apiKey:
+          type: string
+          minLength: 1
+          description: 上游 key 明文；只进 Secret，不回显（响应只有指纹）
+
+    UpstreamGroupRename:
+      type: object
+      additionalProperties: false
+      required: [newAlias]
+      properties:
+        newAlias:
+          type: string
+          pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+          description: 新别名（形状同上限 63 字符）；已存在 → 409
+
+    UpstreamGroupView:
+      type: object
+      required: [alias, baseURL, keyFingerprint]
+      description: 预置组的非敏感视图（凭据值不出接口）
+      properties:
+        alias:
+          type: string
+        baseURL:
+          type: string
+          description: 该组的上游 origin（与生效槽视图同口径，非机密）
+        keyFingerprint:
+          type: string
+          description: '该组 key 的指纹：原始字节 SHA-256 hex 前 8 位 + "…" + 后 4 位'
+          pattern: '^sha256:[0-9a-f]{8}…[0-9a-f]{4}$'
+
+    UpstreamAliasResult:
+      type: object
+      required: [alias, existed]
+      properties:
+        alias:
+          type: string
+        existed:
+          type: boolean
+          description: 操作前该组是否存在（删除的幂等语义：false 表示本来就为空）
 
     Persistence:
       type: object

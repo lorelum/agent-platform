@@ -9,8 +9,10 @@ import {
   updateGatewayConfig,
 } from '../api/endpoints';
 import { Dialog, ErrorBanner, Field, Icon, Loading, StatusBadge } from '../ui';
+import { UpstreamGroupsCard } from './GatewayUpstreamGroups';
 
-// 网关页：#137 只读三卡（health / models / config）+ #144 上游编辑卡。
+// 网关页：#137 只读三卡（health / models / config）+ #144 上游编辑卡
+// + #156 预置组自助管理卡（建 / 改名 / 删 / 切，见 GatewayUpstreamGroups.tsx）。
 // #144 经维护者拍板解除 #137「网关写零调用」边界——限 PUT /v1/gateway/config
 // 与 POST /v1/gateway/probe 两端点（显式反转，见 issue #144）；metrics 仍不接入。
 
@@ -68,6 +70,7 @@ export default function Gateway() {
       <HealthCard />
       <ConfigCard config={config} error={configError} busy={configBusy} onRefresh={loadConfig} />
       <UpstreamEditCard config={config} onSaved={setConfig} />
+      <UpstreamGroupsCard config={config} onConfigChanged={setConfig} />
       <ModelsCard reloadKey={modelsReloadKey} />
     </div>
   );

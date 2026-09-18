@@ -100,9 +100,10 @@ func TestFetchUpstreamModelsWithAlias(t *testing.T) {
 	}
 }
 
-// TestListUpstreamAliases 列表与生效组判定（#146 / ADR 0010）：active 由取值
-// 一致判定；半配置组不出现在列表；手工切换（生效槽无匹配组）→ active 空。
-func TestListUpstreamAliases(t *testing.T) {
+// TestListUpstreamGroups 列表（别名 + baseURL + key 指纹）与生效组判定
+// （#146 / #156 / ADR 0010）：active 由取值一致判定；半配置组不出现在列表；
+// 手工切换（生效槽无匹配组）→ active 空。
+func TestListUpstreamGroups(t *testing.T) {
 	c, _ := newFakeOperator(t)
 	seedGatewaySecretFields(t, c, map[string]string{
 		GatewayKeyUpstreamBase:    "https://active.example",
@@ -115,12 +116,19 @@ func TestListUpstreamAliases(t *testing.T) {
 		PresetBaseURLKey("half"):  "https://half.example", // 缺 key 键 → 半配置不可见
 		"unrelated-key":           "x",
 	})
-	aliases, active, err := c.ListUpstreamAliases(context.Background())
+	groups, active, err := c.ListUpstreamGroups(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(aliases) != 2 || aliases[0] != "azure" || aliases[1] != "corp" {
-		t.Fatalf("别名列表错（应升序且排除半配置组）: %+v", aliases)
+	if len(groups) != 2 || groups[0].Alias != "azure" || groups[1].Alias != "corp" {
+		t.Fatalf("组列表错（应升序且排除半配置组）: %+v", groups)
+	}
+	// 指纹与 baseURL 必须逐组给出（中转站场景 baseURL 恒定，指纹是唯一区分依据）
+	if groups[1].BaseURL != "https://active.example" || groups[1].KeyFingerprint != KeyFingerprint("sk-test-active") {
+		t.Fatalf("corp 组视图错: %+v", groups[1])
+	}
+	if groups[0].BaseURL != "https://azure.example" || groups[0].KeyFingerprint != KeyFingerprint("sk-test-azure") {
+		t.Fatalf("azure 组视图错: %+v", groups[0])
 	}
 	if active != "corp" {
 		t.Fatalf("activeAlias = %q, 期望 corp（生效槽取值与 corp 组一致）", active)
@@ -137,7 +145,7 @@ func TestListUpstreamAliases(t *testing.T) {
 		PresetAPIKeyKey("alpha"):  "sk-test-dup",
 	})
 	for i := 0; i < 20; i++ {
-		_, activeDup, err := c.ListUpstreamAliases(context.Background())
+		_, activeDup, err := c.ListUpstreamGroups(context.Background())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -153,12 +161,26 @@ func TestListUpstreamAliases(t *testing.T) {
 		PresetBaseURLKey("corp"): "https://active.example",
 		PresetAPIKeyKey("corp"):  "sk-test-active",
 	})
-	aliases2, active2, err := c.ListUpstreamAliases(context.Background())
+	groups2, active2, err := c.ListUpstreamGroups(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(aliases2) != 1 || aliases2[0] != "corp" || active2 != "" {
-		t.Fatalf("手工切换后 aliases=%+v active=%q, 期望 [corp] 与空 active", aliases2, active2)
+	if len(groups2) != 1 || groups2[0].Alias != "corp" || active2 != "" {
+		t.Fatalf("手工切换后 groups=%+v active=%q, 期望 [corp] 与空 active", groups2, active2)
+	}
+}
+
+// TestKeyFingerprintPinnedToGatewayVector 固定向量：与 internal/gateway/fingerprint.go
+// 的实现必须是同一算法（两侧各自实现、互不依赖，靠同一组向量钉住不漂移）。
+func TestKeyFingerprintPinnedToGatewayVector(t *testing.T) {
+	if got := KeyFingerprint("test-key"); got != "sha256:62af8704…b0ef" {
+		t.Fatalf("KeyFingerprint(test-key) = %q, 期望 sha256:62af8704…b0ef（网关侧同向量）", got)
+	}
+	if got := KeyFingerprint("test-upstream-key-1"); got != "sha256:68d2c873…049c" {
+		t.Fatalf("KeyFingerprint(test-upstream-key-1) = %q", got)
+	}
+	if KeyFingerprint("a") == KeyFingerprint("b") {
+		t.Fatal("不同 key 指纹不应相同")
 	}
 }
 

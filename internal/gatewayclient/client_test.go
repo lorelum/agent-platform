@@ -96,9 +96,9 @@ func TestHTTPClientDoesNotRetainRemoteErrorBody(t *testing.T) {
 	}
 }
 
-// TestHTTPClientRemoteStatusMapping pin 远端状态 → Error.Status 的映射（#152）：
-// 400/404 透传（http 层据此返回 INVALID_ARGUMENT / UPSTREAM_ALIAS_NOT_FOUND），
-// 401/405/5xx 保持 502；Remote 保留原值。
+// TestHTTPClientRemoteStatusMapping pin 远端状态 → Error.Status 的映射（#152/#156）：
+// 400/404/409 透传（http 层据此返回 INVALID_ARGUMENT / UPSTREAM_ALIAS_NOT_FOUND /
+// CONFLICT——409 是组操作的取值或名字冲突），401/405/5xx 保持 502；Remote 保留原值。
 // live 反例：未定义别名回 502「gateway request failed」而非 404。
 func TestHTTPClientRemoteStatusMapping(t *testing.T) {
 	cases := []struct {
@@ -107,6 +107,7 @@ func TestHTTPClientRemoteStatusMapping(t *testing.T) {
 	}{
 		{http.StatusBadRequest, http.StatusBadRequest},
 		{http.StatusNotFound, http.StatusNotFound},
+		{http.StatusConflict, http.StatusConflict},
 		{http.StatusUnauthorized, http.StatusBadGateway},
 		{http.StatusMethodNotAllowed, http.StatusBadGateway},
 		{http.StatusInternalServerError, http.StatusBadGateway},
