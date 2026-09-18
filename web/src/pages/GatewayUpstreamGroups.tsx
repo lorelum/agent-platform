@@ -476,7 +476,7 @@ function GroupForm({
         {duplicated !== null ? (
           <div className="banner banner-warn" role="note">
             <strong>该名字已存在</strong>：组「{duplicated.alias}」（{duplicated.baseURL}，指纹 {duplicated.keyFingerprint}）。要改它的凭据请关掉本弹窗用「编辑」；要新建请换个名字。
-            <label className="row" style={{ marginTop: 6 }}>
+            <label className="confirm-check">
               <input type="checkbox" checked={overwriteAck} onChange={(e) => setOverwriteAck(e.target.checked)} /> 我确认<strong>覆盖</strong>组「{duplicated.alias}」的凭据（指纹 {duplicated.keyFingerprint} → 新值）
             </label>
           </div>
@@ -489,7 +489,7 @@ function GroupForm({
         {mode === 'edit' && !renaming && isActiveGroup ? (
           <div className="banner banner-warn" role="note">
             这是<strong>当前生效组</strong>：生效槽持有的是旧值的拷贝，改完不切换的话运行中的上游仍是旧凭据。
-            <label className="row" style={{ marginTop: 6 }}>
+            <label className="confirm-check">
               <input type="checkbox" checked={alsoSwitch} onChange={(e) => setAlsoSwitch(e.target.checked)} /> 保存后同时切换（让新凭据立即生效；全局动作，影响所有 worker）
             </label>
           </div>
@@ -518,7 +518,7 @@ function GroupForm({
           />
         </label>
         {mode === 'create' ? (
-          <label className="row">
+          <label className="confirm-check">
             <input type="checkbox" checked={alsoSwitch} onChange={(e) => setAlsoSwitch(e.target.checked)} /> 创建后同时切换到此组（全局动作，影响所有 worker）
           </label>
         ) : null}

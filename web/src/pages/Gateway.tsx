@@ -14,7 +14,8 @@ import { UpstreamGroupsCard } from './GatewayUpstreamGroups';
 // 网关页：#137 只读三卡（health / models / config）+ #144 上游编辑卡
 // + #156 预置组自助管理卡（建 / 改名 / 删 / 切，见 GatewayUpstreamGroups.tsx）。
 // #144 经维护者拍板解除 #137「网关写零调用」边界——限 PUT /v1/gateway/config
-// 与 POST /v1/gateway/probe 两端点（显式反转，见 issue #144）；metrics 仍不接入。
+// 与 POST /v1/gateway/probe 两端点（显式反转，见 issue #144）；#154 接入
+// POST /v1/gateway/upstreams/{alias}/activate（只传别名，ADR 0010）；metrics 仍不接入。
 
 export default function Gateway() {
   // config 状态提升到页面：生效配置卡与上游编辑卡共用同一份（编辑卡保存后

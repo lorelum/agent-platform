@@ -958,6 +958,9 @@ input:focus, select:focus, textarea:focus { border-color: #8aa6ff; }
 /* 预置组列表的站点分隔行（#156）：同一 baseURL 的多组（中转站按 key 区分套餐）聚在一起 */
 .site-row td { background: #f7f9fc; color: var(--muted); font-size: 12px; padding-top: 5px; padding-bottom: 5px; }
 
+/* 容器详情页头（#155 live 反馈）：返回链接与紧随其后的 .eyebrow 都是 inline-flex，
+   不换行会挤在同一行——这里把返回链接放进独立的块，单独占一行。 */
+.detail-head-back { display: flex; margin-bottom: 6px; }
 .profile-editor-page { max-width: 1060px; margin: 0 auto; }
 .profile-editor-head { display: flex; flex-direction: column; gap: 10px; }
 .back-link { display: inline-flex; align-items: center; gap: 6px; width: fit-content; margin-bottom: 0; font-weight: 600; }
