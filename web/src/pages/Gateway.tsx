@@ -70,7 +70,7 @@ export default function Gateway() {
       <HealthCard />
       <ConfigCard config={config} error={configError} busy={configBusy} onRefresh={loadConfig} />
       <UpstreamEditCard config={config} onSaved={setConfig} />
-      <UpstreamGroupsCard config={config} onConfigChanged={setConfig} />
+      <UpstreamGroupsCard config={config} onConfigChanged={setConfig} onConfigRefresh={() => void loadConfig()} />
       <ModelsCard reloadKey={modelsReloadKey} />
     </div>
   );

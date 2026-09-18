@@ -43,10 +43,13 @@ function siteRows(groups: Group[]): Array<{ site: string | null; group: Group }>
 export function UpstreamGroupsCard({
   config,
   onConfigChanged,
+  onConfigRefresh,
 }: {
   config: Schemas['GatewayConfigView'] | null;
   /** 切换成功后把新的脱敏配置视图交回页面（与上游编辑卡共用同一份）。 */
   onConfigChanged: (next: Schemas['GatewayConfigView']) => void;
+  /** 组操作（建/改/删/改名）后重读页面级 config：生效槽指纹与「生效中」判定都要跟着动（#158）。 */
+  onConfigRefresh: () => void;
 }) {
   const [view, setView] = useState<UpstreamsView | null>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
@@ -99,10 +102,11 @@ export function UpstreamGroupsCard({
       setSwitching(null);
       setNotice(`已切到预置组「${group.alias}」（generation ${next.generation}）；下一次请求起生效`);
       await load();
+      onConfigRefresh();
     });
   }
 
-  async function onCreate(alias: string, baseURL: string, apiKey: string, alsoSwitch: boolean) {
+  async function onCreate(alias: string, baseURL: string, apiKey: string, alsoSwitch: boolean, replaced: Group | null) {
     await run(async () => {
       const created = await withNetworkGuard(() => putGatewayUpstreamGroup(alias, { baseURL, apiKey }));
       if (alsoSwitch) {
@@ -110,12 +114,16 @@ export function UpstreamGroupsCard({
         onConfigChanged(next);
       }
       setCreating(false);
-      setNotice(`已保存预置组「${created.alias}」（指纹 ${created.keyFingerprint}）${alsoSwitch ? '，并已切换' : '；未切换，需要时点「切换到此组」'}`);
+      const head = replaced !== null
+        ? `已覆盖组「${created.alias}」的凭据（指纹 ${replaced.keyFingerprint} → ${created.keyFingerprint}）`
+        : `已保存预置组「${created.alias}」（指纹 ${created.keyFingerprint}）`;
+      setNotice(`${head}${alsoSwitch ? '，并已切换到该组' : '；未切换，需要时点「切换到此组」'}`);
       await load();
+      onConfigRefresh();
     });
   }
 
-  async function onEditSave(group: Group, alias: string, baseURL: string, apiKey: string) {
+  async function onEditSave(group: Group, alias: string, baseURL: string, apiKey: string, alsoSwitch: boolean) {
     await run(async () => {
       if (alias !== group.alias) {
         const res = await withNetworkGuard(() => renameGatewayUpstream(group.alias, { newAlias: alias }));
@@ -125,9 +133,16 @@ export function UpstreamGroupsCard({
       } else {
         const saved = await withNetworkGuard(() => putGatewayUpstreamGroup(group.alias, { baseURL, apiKey }));
         setEditing(null);
-        setNotice(`已更新组「${saved.alias}」的凭据（指纹 ${saved.keyFingerprint}）；当前生效上游不受影响`);
+        if (alsoSwitch) {
+          const next = await withNetworkGuard(() => activateGatewayUpstream(saved.alias));
+          onConfigChanged(next);
+          setNotice(`已更新组「${saved.alias}」的凭据（指纹 ${group.keyFingerprint} → ${saved.keyFingerprint}）并已切换到新凭据（generation ${next.generation}）；下一次请求起生效`);
+        } else {
+          setNotice(`已更新组「${saved.alias}」的凭据（指纹 ${group.keyFingerprint} → ${saved.keyFingerprint}）；生效槽仍是旧值，需点「切换到此组」才会生效`);
+        }
       }
       await load();
+      onConfigRefresh();
     });
   }
 
@@ -135,8 +150,9 @@ export function UpstreamGroupsCard({
     await run(async () => {
       const res = await withNetworkGuard(() => deleteGatewayUpstreamGroup(group.alias));
       setDeleting(null);
-      setNotice(res.existed ? `已删除组「${res.alias}」；运行中的上游不受影响` : `组「${res.alias}」此前已不存在`);
+      setNotice(res.existed ? `已删除组「${res.alias}」；运行中的上游不受影响（生效槽持有的是值的拷贝）` : `组「${res.alias}」此前已不存在`);
       await load();
+      onConfigRefresh();
     });
   }
 
@@ -252,7 +268,7 @@ export function UpstreamGroupsCard({
           </div>
         )
       ) : null}
-      {view !== null && activeAlias === null ? (
+      {view !== null && groups.length > 0 && activeAlias === null ? (
         <p className="muted">
           当前生效槽与任何组都不同（手工切换态）：生效 key 指纹 {activeFingerprint ?? '—'}。可用「切换上游」改回某组的值，或直接切到上面任一组。
         </p>
@@ -270,10 +286,15 @@ export function UpstreamGroupsCard({
           initialAlias=""
           initialBaseURL=""
           mode="create"
+          existingGroups={groups}
+          isActiveGroup={false}
           busy={busy}
           error={error}
           onCancel={() => setCreating(false)}
-          onSubmit={(alias, baseURL, apiKey, alsoSwitch) => void onCreate(alias, baseURL, apiKey, alsoSwitch)}
+          onSubmit={(alias, baseURL, apiKey, alsoSwitch) => {
+            const replaced = groups.find((g) => g.alias === alias) ?? null;
+            void onCreate(alias, baseURL, apiKey, alsoSwitch, replaced);
+          }}
         />
       ) : null}
       {editing !== null ? (
@@ -282,10 +303,12 @@ export function UpstreamGroupsCard({
           initialAlias={editing.alias}
           initialBaseURL={editing.baseURL}
           mode="edit"
+          existingGroups={groups}
+          isActiveGroup={editing.alias === activeAlias}
           busy={busy}
           error={error}
           onCancel={() => setEditing(null)}
-          onSubmit={(alias, baseURL, apiKey) => void onEditSave(editing, alias, baseURL, apiKey)}
+          onSubmit={(alias, baseURL, apiKey, alsoSwitch) => void onEditSave(editing, alias, baseURL, apiKey, alsoSwitch)}
         />
       ) : null}
       {deleting !== null ? (
@@ -368,12 +391,21 @@ function isConflict(err: unknown): boolean {
   return err instanceof ApiError && err.status === 409;
 }
 
-/** 新建 / 编辑共用的表单弹窗：编辑时「改了别名 = 只改名（值字段禁用）」，否则「只改值」。 */
+/** 新建 / 编辑共用的表单弹窗。
+ *
+ *  三条"别让人猜"的纪律（#158 live 反馈）：
+ *   - 新建时别名已存在 → **不静默覆盖**：默认拦下并给出「编辑该组 / 换名」两条出路，
+ *     想覆盖必须勾选确认（文案里摊开被覆盖组的现状指纹 → 新值指纹）；
+ *   - 编辑"当前生效组"改值 → 生效槽持的是旧值的拷贝（ADR 0011 决策 5），所以默认勾选
+ *     「保存后同时切换」并显式说明；取消勾选时提示词会明写"生效槽仍是旧值"；
+ *   - 改名态禁改值（改名不改值），两条保存路径二选一。 */
 function GroupForm({
   title,
   initialAlias,
   initialBaseURL,
   mode,
+  existingGroups,
+  isActiveGroup,
   busy,
   error,
   onCancel,
@@ -383,6 +415,9 @@ function GroupForm({
   initialAlias: string;
   initialBaseURL: string;
   mode: 'create' | 'edit';
+  existingGroups: Group[];
+  /** 编辑对象是否就是当前生效组（决定是否给出「保存后同时切换」）。 */
+  isActiveGroup: boolean;
   busy: boolean;
   error: unknown;
   onCancel: () => void;
@@ -391,18 +426,30 @@ function GroupForm({
   const [alias, setAlias] = useState(initialAlias);
   const [baseURL, setBaseURL] = useState(initialBaseURL);
   const [apiKey, setApiKey] = useState('');
-  const [alsoSwitch, setAlsoSwitch] = useState(false);
+  const [alsoSwitch, setAlsoSwitch] = useState(mode === 'edit' && isActiveGroup);
+  const [overwriteAck, setOverwriteAck] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   const renaming = mode === 'edit' && alias.trim() !== initialAlias;
   const aliasValid = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(alias.trim());
+  // 同名组（新建时）：不静默覆盖，必须先显式确认
+  const duplicated = mode === 'create' ? existingGroups.find((g) => g.alias === alias.trim()) ?? null : null;
 
   function submit() {
     if (!aliasValid) {
       setFormError('别名须匹配 ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$（小写字母/数字/中划线，≤63）。');
       return;
     }
+    if (duplicated !== null && !overwriteAck) {
+      setFormError('该名字已存在。要改它的凭据请用「编辑」；确实要覆盖请勾选下方确认。');
+      return;
+    }
     if (renaming) {
+      // 改名撞名不会覆盖对方（网关侧 409），在这里先拦下：少一次必失败的往返，文案也更直白。
+      if (existingGroups.some((g) => g.alias === alias.trim())) {
+        setFormError(`名字「${alias.trim()}」已被另一组占用。改名不会覆盖它——请换个名字，或先处理那一组。`);
+        return;
+      }
       setFormError(null);
       onSubmit(alias.trim(), initialBaseURL, '', false);
       return;
@@ -426,9 +473,25 @@ function GroupForm({
           别名
           <input className="mono" value={alias} onChange={(e) => setAlias(e.target.value)} placeholder="如 tg-pro / corp" autoComplete="off" spellCheck={false} />
         </label>
+        {duplicated !== null ? (
+          <div className="banner banner-warn" role="note">
+            <strong>该名字已存在</strong>：组「{duplicated.alias}」（{duplicated.baseURL}，指纹 {duplicated.keyFingerprint}）。要改它的凭据请关掉本弹窗用「编辑」；要新建请换个名字。
+            <label className="row" style={{ marginTop: 6 }}>
+              <input type="checkbox" checked={overwriteAck} onChange={(e) => setOverwriteAck(e.target.checked)} /> 我确认<strong>覆盖</strong>组「{duplicated.alias}」的凭据（指纹 {duplicated.keyFingerprint} → 新值）
+            </label>
+          </div>
+        ) : null}
         {renaming ? (
           <div className="banner banner-info" role="note">
             改名不改值：保存只换键名，并自动把引用旧名的 catalog profile 重绑到新名字。
+          </div>
+        ) : null}
+        {mode === 'edit' && !renaming && isActiveGroup ? (
+          <div className="banner banner-warn" role="note">
+            这是<strong>当前生效组</strong>：生效槽持有的是旧值的拷贝，改完不切换的话运行中的上游仍是旧凭据。
+            <label className="row" style={{ marginTop: 6 }}>
+              <input type="checkbox" checked={alsoSwitch} onChange={(e) => setAlsoSwitch(e.target.checked)} /> 保存后同时切换（让新凭据立即生效；全局动作，影响所有 worker）
+            </label>
           </div>
         ) : null}
         <label className="field-label">
@@ -466,14 +529,14 @@ function GroupForm({
         ) : null}
         {isConflict(error) ? (
           <div className="banner banner-error" role="alert">
-            取值与已有组冲突（同 baseURL + 同 key 的两组会让「生效中」判定歧义）：{(error as ApiError).message}
+            与已有组冲突（同 baseURL + 同 key 的两组会让「生效中」判定歧义；改名撞名也会冲突）：{(error as ApiError).message}
           </div>
         ) : (
           <ErrorBanner error={error} />
         )}
         <div className="row">
           <button type="button" className="btn btn-primary" onClick={submit} disabled={busy}>
-            <Icon name={busy ? 'refresh' : 'check'} size={14} className={busy ? 'spin' : undefined} /> {busy ? '保存中…' : renaming ? '保存（改名）' : '保存'}
+            <Icon name={busy ? 'refresh' : 'check'} size={14} className={busy ? 'spin' : undefined} /> {busy ? '保存中…' : renaming ? '保存（改名）' : duplicated !== null ? '覆盖保存' : '保存'}
           </button>
           <button type="button" className="btn" onClick={onCancel} disabled={busy}>
             取消
