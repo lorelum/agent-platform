@@ -1,6 +1,8 @@
 // 端点封装：#137 消费面（auth / containers / catalog / gateway 只读）+
 // #144 上游写切片（PUT /v1/gateway/config、POST /v1/gateway/probe——维护者
-// 显式反转 #137「网关写零调用」边界，限这两个端点，见 issue #144；metrics 仍不封装）。
+// 显式反转 #137「网关写零调用」边界，限这两个端点，见 issue #144；metrics 仍不封装）+
+// #154 容器运维闭环（POST /v1/containers 创建、期望配置 GET/PUT、idle 策略 GET/POST、
+// 预置组 activate）——全部消费既有端点，零契约变更。
 // 反向边界：不封装任何会话端点（session/threads/steer/interrupt/stream/message/approval）。
 import {
   ApiError,
@@ -51,6 +53,63 @@ export async function listAllContainers(): Promise<Schemas['ContainerSummary'][]
 
 export async function getContainer(id: string): Promise<Schemas['ContainerDetail']> {
   const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}`);
+  return readJson(res);
+}
+
+/**
+ * 创建容器（#154）：202 受理制，`Idempotency-Key` **required**。
+ * 重放语义（后端实现边界）：同 key 同 body → 与新建**同样报文**（202 + Location，
+ * 不返回 replay 标志）→ 调用方只能提示「已受理」；同 key 不同 body → 409。
+ * 因此 key 的生命周期 = 一次表单实例（重试复用，新表单重新生成）。
+ */
+export async function createContainer(
+  req: Schemas['CreateContainerRequest'],
+  idempotencyKey: string,
+): Promise<Schemas['ContainerOperationResponse']> {
+  const res = await authedFetch('/v1/containers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
+    body: JSON.stringify(req),
+  });
+  return readJson(res);
+}
+
+/** 容器期望配置 + revision（未设置过时 config=null；version 恒返回）。 */
+export async function getContainerConfig(id: string): Promise<Schemas['ContainerConfig']> {
+  const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}/config`);
+  return readJson(res);
+}
+
+/**
+ * 以版本号更新期望配置（乐观并发）。409 = version 过期（他处已更新）→ 调用方须
+ * 重新拉取 version/config 后重试。注意：只写期望态，**不触发生效**（codex 的
+ * config/catalog 是 startup-only，需重建/下次激活链才进容器）。
+ */
+export async function updateContainerConfig(
+  id: string,
+  req: Schemas['ConfigUpdateRequest'],
+): Promise<Schemas['ConfigUpdateResponse']> {
+  const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}/config`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+  return readJson(res);
+}
+
+/** idle 策略（未设置过时后端返回默认 exempt=false / idleForMinutes=30）。 */
+export async function getIdlePolicy(id: string): Promise<Schemas['IdlePolicy']> {
+  const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}/idle-policy`);
+  return readJson(res);
+}
+
+/** 设置 idle 策略（idleForMinutes ≥ 1；0 / 非整数 → 422）。 */
+export async function setIdlePolicy(id: string, req: Schemas['IdlePolicy']): Promise<Schemas['IdlePolicy']> {
+  const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}/idle-policy`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
   return readJson(res);
 }
 

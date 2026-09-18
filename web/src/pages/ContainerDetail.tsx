@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Schemas } from '../api/client';
-import { withNetworkGuard } from '../api/client';
-import { getContainer, getContainerLogs, purgeContainer, releaseContainer } from '../api/endpoints';
+import { ApiError, withNetworkGuard } from '../api/client';
+import {
+  getContainer,
+  getContainerConfig,
+  getContainerLogs,
+  getIdlePolicy,
+  purgeContainer,
+  releaseContainer,
+  setIdlePolicy,
+  updateContainerConfig,
+} from '../api/endpoints';
 import { EmptyState, ErrorBanner, Field, Icon, InfoBanner, Loading, StatusBadge, statusLabel } from '../ui';
 
 type Accepted = { action: string; note: string };
@@ -175,10 +184,266 @@ export default function ContainerDetail({ id }: { id: string }) {
             ) : null}
           </section>
 
+          <ExpectedConfigCard id={id} />
+          <IdlePolicyCard id={id} />
+
           <LogsSection id={id} />
         </>
       )}
     </div>
+  );
+}
+
+/**
+ * 期望配置卡（#154）：`config` 是自由 object（契约 additionalProperties）→ raw JSON
+ * 编辑器而非受控表单；提交体必须带 `version`（乐观并发），409 = 版本过期 → 重新拉取。
+ * **生效语义**：PUT 只写期望态，不触发生效——codex 的 config/catalog 是 startup-only
+ * （需重建 / 下次激活链），卡片固定文案说明，禁止暗示即时生效。
+ */
+function ExpectedConfigCard({ id }: { id: string }) {
+  const [loaded, setLoaded] = useState<Schemas['ContainerConfig'] | null>(null);
+  const [text, setText] = useState('');
+  const [dirty, setDirty] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+
+  const load = useCallback(async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await withNetworkGuard(() => getContainerConfig(id));
+      setLoaded(next);
+      setText(next.config === null ? '' : JSON.stringify(next.config, null, 2));
+      setDirty(false);
+    } catch (err) {
+      setError(err);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function onSave() {
+    if (busyRef.current || loaded === null) return;
+    setFormError(null);
+    setNotice(null);
+    setError(null);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text === '' ? '{}' : text);
+    } catch {
+      setFormError('config 必须是合法 JSON 对象。');
+      return;
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      setFormError('config 必须是 JSON 对象。');
+      return;
+    }
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      const result = await withNetworkGuard(() =>
+        updateContainerConfig(id, { version: loaded.version, config: parsed as Record<string, unknown> }),
+      );
+      setNotice(`已保存期望配置（version ${result.version}）`);
+      await load(); // 回读刷新：version 与规范化后的 config 以服务端为准
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setFormError('配置已被他处更新（版本过期），已重新拉取最新值，请确认后再次保存。');
+        await load();
+      } else {
+        setError(err);
+      }
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card">
+      <div className="section-head">
+        <div>
+          <h3>期望配置</h3>
+          <span className="muted">
+            当前 revision {loaded !== null ? loaded.version : '—'}（保存须带此版本号，避免覆盖他处更新）
+          </span>
+        </div>
+        <button type="button" className="btn btn-small" onClick={() => void load()} disabled={busy}>
+          <Icon name="refresh" size={14} className={busy ? 'spin' : undefined} /> {busy ? '读取中…' : '刷新'}
+        </button>
+      </div>
+      <div className="banner banner-warn" role="note">
+        保存只改「期望态」：codex 的配置与 catalog 在容器启动时注入，<strong>需重建 / 下次激活才在容器内生效</strong>，不会即时生效。
+      </div>
+      {loaded === null && busy ? <Loading label="正在读取期望配置…" /> : null}
+      {loaded !== null ? (
+        <div className="stack">
+          <label className="field-label">
+            config（JSON；空对象 = 无期望配置）
+            <textarea
+              className="textarea"
+              rows={8}
+              value={text}
+              onChange={(e) => {
+                setText(e.target.value);
+                setDirty(true);
+                setFormError(null);
+              }}
+              spellCheck={false}
+            />
+          </label>
+          {formError !== null ? (
+            <div className="banner banner-error" role="alert">
+              {formError}
+            </div>
+          ) : null}
+          {notice !== null ? (
+            <div className="banner banner-info" role="status">
+              {notice}
+            </div>
+          ) : null}
+          <div className="row">
+            <button type="button" className="btn btn-primary" onClick={() => void onSave()} disabled={busy || !dirty}>
+              <Icon name={busy ? 'refresh' : 'check'} size={14} className={busy ? 'spin' : undefined} /> {busy ? '保存中…' : '保存期望配置'}
+            </button>
+            <span className="muted">未修改时保存不可用。</span>
+          </div>
+        </div>
+      ) : null}
+      <ErrorBanner error={error} />
+    </section>
+  );
+}
+
+/** idle 策略卡（#154）：契约是 typed（exempt + idleForMinutes ≥ 1）→ 受控表单。 */
+function IdlePolicyCard({ id }: { id: string }) {
+  const [loaded, setLoaded] = useState<Schemas['IdlePolicy'] | null>(null);
+  const [exempt, setExempt] = useState(false);
+  const [minutesText, setMinutesText] = useState('30');
+  const [error, setError] = useState<unknown>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+
+  const load = useCallback(async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await withNetworkGuard(() => getIdlePolicy(id));
+      setLoaded(next);
+      setExempt(next.exempt);
+      setMinutesText(String(next.idleForMinutes));
+    } catch (err) {
+      setError(err);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const minutes = Number(minutesText);
+  const minutesValid = Number.isInteger(minutes) && minutes >= 1;
+
+  async function onSave() {
+    if (busyRef.current) return;
+    setFormError(null);
+    setNotice(null);
+    setError(null);
+    if (!minutesValid) {
+      setFormError('idleForMinutes 必须是 ≥ 1 的整数（后端对 0 / 非整数返回 422）。');
+      return;
+    }
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      const next = await withNetworkGuard(() => setIdlePolicy(id, { exempt, idleForMinutes: minutes }));
+      setLoaded(next); // 回读刷新：以服务端返回为准
+      setExempt(next.exempt);
+      setMinutesText(String(next.idleForMinutes));
+      setNotice('idle 策略已保存。');
+    } catch (err) {
+      setError(err);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card">
+      <div className="section-head">
+        <div>
+          <h3>idle 策略</h3>
+          <span className="muted">空闲超时后自动 release（Scale 0）；未设置过时默认 false / 30 分钟</span>
+        </div>
+        <button type="button" className="btn btn-small" onClick={() => void load()} disabled={busy}>
+          <Icon name="refresh" size={14} className={busy ? 'spin' : undefined} /> {busy ? '读取中…' : '刷新'}
+        </button>
+      </div>
+      {loaded === null && busy ? <Loading label="正在读取 idle 策略…" /> : null}
+      {loaded !== null ? (
+        <div className="stack">
+          <label className="confirm-check">
+            <input
+              type="checkbox"
+              checked={exempt}
+              onChange={(e) => {
+                setExempt(e.target.checked);
+                setNotice(null);
+              }}
+            />
+            豁免自动释放（exempt，不受 idle 回收影响）
+          </label>
+          <label className="field-label">
+            空闲分钟数（≥ 1）
+            <input
+              className="input-number"
+              type="number"
+              min={1}
+              value={minutesText}
+              onChange={(e) => {
+                setMinutesText(e.target.value);
+                setFormError(null);
+                setNotice(null);
+              }}
+            />
+          </label>
+          {formError !== null ? (
+            <div className="banner banner-error" role="alert">
+              {formError}
+            </div>
+          ) : null}
+          {notice !== null ? (
+            <div className="banner banner-info" role="status">
+              {notice}
+            </div>
+          ) : null}
+          <div className="row">
+            <button type="button" className="btn btn-primary" onClick={() => void onSave()} disabled={busy || !minutesValid}>
+              <Icon name={busy ? 'refresh' : 'check'} size={14} className={busy ? 'spin' : undefined} /> {busy ? '保存中…' : '保存 idle 策略'}
+            </button>
+          </div>
+        </div>
+      ) : null}
+      <ErrorBanner error={error} />
+    </section>
   );
 }
 
@@ -214,35 +479,51 @@ function LogsSection({ id }: { id: string }) {
   const [logs, setLogs] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  // 自动刷新（#154）：30s 轮询，默认关；切路由即卸载（effect 清理）不留后台常驻请求，
+  // 页面不可见时跳过本轮（省一次 k8s 日志读取）。tail 上限 10000，默认 200 不拉全量。
+  const [auto, setAuto] = useState(false);
   const loadInFlight = useRef(false);
+  const tailRef = useRef(tailText);
+  tailRef.current = tailText;
 
-  async function loadLogs() {
-    if (loadInFlight.current) return;
-    const tail = Number(tailText);
-    if (!Number.isInteger(tail) || tail < 1 || tail > 10000) {
-      setError(new Error('tail 必须是 1 到 10000 之间的整数。'));
-      return;
-    }
-    loadInFlight.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      const text = await withNetworkGuard(() => getContainerLogs(id, tail));
-      setLogs(text);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-      loadInFlight.current = false;
-    }
-  }
+  const loadLogs = useCallback(
+    async (overrideTail?: string) => {
+      if (loadInFlight.current) return;
+      const tail = Number(overrideTail ?? tailRef.current);
+      if (!Number.isInteger(tail) || tail < 1 || tail > 10000) {
+        setError(new Error('tail 必须是 1 到 10000 之间的整数。'));
+        return;
+      }
+      loadInFlight.current = true;
+      setBusy(true);
+      setError(null);
+      try {
+        const text = await withNetworkGuard(() => getContainerLogs(id, tail));
+        setLogs(text);
+      } catch (err) {
+        setError(err);
+      } finally {
+        setBusy(false);
+        loadInFlight.current = false;
+      }
+    },
+    [id],
+  );
+
+  useEffect(() => {
+    if (!auto) return undefined;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadLogs();
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [auto, loadLogs]);
 
   return (
     <section className="card">
       <div className="section-head">
         <div>
           <h3>容器日志</h3>
-          <span className="muted">当前显示最近一段日志；本期不建立长连接 follow。</span>
+          <span className="muted">当前显示最近一段日志；本期不建立长连接 follow（后端已支持，前端未接）。</span>
         </div>
       </div>
       <form
@@ -267,8 +548,15 @@ function LogsSection({ id }: { id: string }) {
         <button type="submit" className="btn btn-small" disabled={busy}>
           {busy ? '拉取中…' : logs === null ? '拉取日志' : '刷新日志'}
         </button>
+        <label className="confirm-check inline-check">
+          <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
+          自动刷新（30s）
+        </label>
         <span className="muted">1–10000</span>
       </form>
+      {auto ? (
+        <p className="muted">每 30s 自动拉取一次；离开本页即停止，页面不可见时跳过本轮。</p>
+      ) : null}
       <ErrorBanner error={error} />
       {logs !== null ? <pre className="logs">{logs === '' ? '（空日志）' : logs}</pre> : <p className="muted">尚未拉取。</p>}
     </section>

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Schemas } from '../api/client';
 import { withNetworkGuard } from '../api/client';
 import { listAllContainers } from '../api/endpoints';
-import { EmptyState, ErrorBanner, Icon, Loading, SelectMenu, StatusBadge, statusLabel } from '../ui';
+import { EmptyState, ErrorBanner, Icon, InfoBanner, Loading, SelectMenu, StatusBadge, statusLabel } from '../ui';
+import { CreateContainerDialog } from './CreateContainerDialog';
 
 type ContainerSummary = Schemas['ContainerSummary'];
 
@@ -25,6 +26,9 @@ export default function Containers() {
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [creating, setCreating] = useState(false);
+  // 创建受理回执（#154）：202 无完成信号源，只提示已受理 + 刷新一次，不轮询。
+  const [createdNotice, setCreatedNotice] = useState<{ id: string; status: string } | null>(null);
   const inFlight = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -93,7 +97,19 @@ export default function Containers() {
           <Icon name="refresh" className={refreshing ? 'spin' : undefined} />
           <span>{refreshing ? '刷新中…' : '刷新'}</span>
         </button>
+        <button type="button" className="btn btn-primary" onClick={() => setCreating(true)} title="新建容器">
+          <Icon name="plus" size={14} />
+          <span>新建容器</span>
+        </button>
       </div>
+      {createdNotice !== null ? (
+        <InfoBanner title="创建已受理（202）">
+          <div>
+            容器 <span className="mono">{createdNotice.id}</span>（状态 {createdNotice.status}）已登记；列表已刷新，供应链就绪后转为 running。
+          </div>
+          <div className="banner-meta">无完成信号源——不自动轮询，可点「刷新」查看最新状态。</div>
+        </InfoBanner>
+      ) : null}
       <ErrorBanner error={error} />
       {!loading ? (
         <div className="summary-grid">
@@ -209,6 +225,17 @@ export default function Containers() {
           </table>
         </div>
       )}
+      {creating ? (
+        <CreateContainerDialog
+          onCancel={() => setCreating(false)}
+          onCreated={(id, status) => {
+            setCreating(false);
+            setCreatedNotice({ id, status });
+            // 受理后立刻刷新一次：列表出现 creating 行（202 的可见回执）。
+            void refresh();
+          }}
+        />
+      ) : null}
     </div>
   );
 }
