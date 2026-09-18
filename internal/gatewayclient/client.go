@@ -25,12 +25,16 @@ const (
 
 var ErrNotConfigured = errors.New("gateway: admin token is not configured")
 
-// Error 表示 Gateway 依赖调用失败。Status 是对外映射的建议 HTTP 状态；
-// gateway 原始错误 body 不保存在该类型中，避免错误链持有敏感内容。
+// Error 表示 Gateway 依赖调用失败。Status 是对外映射的建议 HTTP 状态。
+//
+// Detail 是网关错误报文的可读原因（`{"error":{"message":…}}` 里的 message，截断后保存）：
+// 网关的报错文案固定成句、只含别名与原因（`writeError`/`writeUpstreamGroupError` 从不拼凭据值），
+// 所以按需透传不会把 key 带进错误链；原始 body 仍不入结构体（只留这一条解析后的字符串）。
 type Error struct {
 	Operation string
 	Status    int
 	Remote    int
+	Detail    string
 	Err       error
 }
 
@@ -38,13 +42,17 @@ func (e *Error) Error() string {
 	if e == nil {
 		return "gateway request failed"
 	}
-	if e.Err != nil {
-		return fmt.Sprintf("gateway %s: %v", e.Operation, e.Err)
+	base := fmt.Sprintf("gateway %s failed", e.Operation)
+	switch {
+	case e.Err != nil:
+		base = fmt.Sprintf("gateway %s: %v", e.Operation, e.Err)
+	case e.Remote != 0:
+		base = fmt.Sprintf("gateway %s: remote status %d", e.Operation, e.Remote)
 	}
-	if e.Remote != 0 {
-		return fmt.Sprintf("gateway %s: remote status %d", e.Operation, e.Remote)
+	if e.Detail != "" {
+		return base + ": " + e.Detail
 	}
-	return fmt.Sprintf("gateway %s failed", e.Operation)
+	return base
 }
 func (e *Error) Unwrap() error {
 	if e == nil {
@@ -364,13 +372,56 @@ func decodeJSONResponse[T any](resp *http.Response, op string) (T, error) {
 	var out T
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		err := remoteStatus(op, resp.StatusCode)
+		if gatewayErr, ok := err.(*Error); ok {
+			gatewayErr.Detail = remoteStatusDetail(resp.StatusCode, resp.Body)
+		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
-		return out, remoteStatus(op, resp.StatusCode)
+		return out, err
 	}
 	if err := decodeLimited(resp.Body, &out); err != nil {
 		return out, badResponse(op, err)
 	}
 	return out, nil
+}
+
+// readRemoteDetail 从网关错误响应体里取可读原因（`{"error":{"message":…}}` 的 message）。
+// 解析失败或形状不符返回空串——诊断信息的缺失绝不该让错误映射本身失败。#156 验收反馈：
+// 组操作的 409（整对值重复/改名撞名）要点名冲突组，而点名只存在于网关报文里。
+func readRemoteDetail(body io.Reader) string {
+	raw, err := io.ReadAll(io.LimitReader(body, 4<<10))
+	if err != nil {
+		return ""
+	}
+	var envelope struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(raw, &envelope) != nil {
+		return ""
+	}
+	return truncateRunes(strings.TrimSpace(envelope.Error.Message), 300)
+}
+
+// remoteStatusDetail 只在「透传」的状态上取远端报文（与 remoteStatus 的 switch 同集合）：
+// 塌缩成 502 的状态一律不读 body——那类故障调用方不该据远端细节行事，报文也不该进错误链。
+// 透传的 400/404/409 才是有语义、界面上要展示原因的那几种（#156 的 409 点名冲突组）。
+func remoteStatusDetail(status int, body io.Reader) string {
+	switch status {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict:
+		return readRemoteDetail(body)
+	}
+	return ""
+}
+
+// truncateRunes 按字符（非字节）截断，避免把多字节字符切成半个。
+func truncateRunes(s string, limit int) string {
+	runes := []rune(s)
+	if len(runes) <= limit {
+		return s
+	}
+	return string(runes[:limit]) + "…"
 }
 
 func decodeRawJSONResponse(resp *http.Response, op string) (json.RawMessage, error) {

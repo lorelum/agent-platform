@@ -97,8 +97,14 @@ func classifyAPIError(err error) (status int, code, message string) {
 		}
 		// 网关 409 = 组操作的取值/名字冲突（#156：整对值重复、改名目标已存在）：
 		// 保持冲突语义，不降级成 502——调用方要能区分「换个名字/换组取值」与「网关坏了」。
+		// 网关报文里点名了冲突组（「取值与预置组 "x" 完全相同」），这里原样带上：只给通用
+		// 文案的话界面上看不出跟哪一组撞了（#156 live 验收反馈）。
 		if gatewayErr.Status == http.StatusConflict {
-			return http.StatusConflict, "CONFLICT", "gateway reports a conflicting preset upstream group"
+			message := "gateway reports a conflicting preset upstream group"
+			if gatewayErr.Detail != "" {
+				message = message + ": " + gatewayErr.Detail
+			}
+			return http.StatusConflict, "CONFLICT", message
 		}
 		if gatewayErr.Status == http.StatusGatewayTimeout {
 			return http.StatusGatewayTimeout, "INTERNAL", "gateway request timed out"

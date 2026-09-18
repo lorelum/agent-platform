@@ -100,17 +100,21 @@ func TestHTTPClientDoesNotRetainRemoteErrorBody(t *testing.T) {
 // 400/404/409 透传（http 层据此返回 INVALID_ARGUMENT / UPSTREAM_ALIAS_NOT_FOUND /
 // CONFLICT——409 是组操作的取值或名字冲突），401/405/5xx 保持 502；Remote 保留原值。
 // live 反例：未定义别名回 502「gateway request failed」而非 404。
+//
+// Detail（#156 验收反馈）：只有透传状态的 message 会被留下并进错误文案——界面上要点名
+// 冲突组；塌缩成 502 的状态一律不读 body，错误链不持远端报文。
 func TestHTTPClientRemoteStatusMapping(t *testing.T) {
 	cases := []struct {
-		remote int
-		want   int
+		remote     int
+		want       int
+		wantDetail bool
 	}{
-		{http.StatusBadRequest, http.StatusBadRequest},
-		{http.StatusNotFound, http.StatusNotFound},
-		{http.StatusConflict, http.StatusConflict},
-		{http.StatusUnauthorized, http.StatusBadGateway},
-		{http.StatusMethodNotAllowed, http.StatusBadGateway},
-		{http.StatusInternalServerError, http.StatusBadGateway},
+		{http.StatusBadRequest, http.StatusBadRequest, true},
+		{http.StatusNotFound, http.StatusNotFound, true},
+		{http.StatusConflict, http.StatusConflict, true},
+		{http.StatusUnauthorized, http.StatusBadGateway, false},
+		{http.StatusMethodNotAllowed, http.StatusBadGateway, false},
+		{http.StatusInternalServerError, http.StatusBadGateway, false},
 	}
 	for _, tc := range cases {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -131,8 +135,20 @@ func TestHTTPClientRemoteStatusMapping(t *testing.T) {
 		if gatewayErr.Status != tc.want || gatewayErr.Remote != tc.remote {
 			t.Fatalf("remote=%d Status=%d Remote=%d, want Status=%d Remote=%d", tc.remote, gatewayErr.Status, gatewayErr.Remote, tc.want, tc.remote)
 		}
-		if strings.Contains(err.Error(), "sensitive-body") {
-			t.Fatalf("remote=%d error retained remote body: %v", tc.remote, err)
+		if tc.wantDetail {
+			if gatewayErr.Detail != "sensitive-body" {
+				t.Fatalf("remote=%d Detail=%q, want 网关报文的 message", tc.remote, gatewayErr.Detail)
+			}
+			if !strings.Contains(err.Error(), "sensitive-body") {
+				t.Fatalf("remote=%d 透传状态的报文原因应进错误文案: %v", tc.remote, err)
+			}
+			if strings.Contains(err.Error(), `{"error"`) {
+				t.Fatalf("remote=%d 错误链保留了原始 body: %v", tc.remote, err)
+			}
+			continue
+		}
+		if gatewayErr.Detail != "" || strings.Contains(err.Error(), "sensitive-body") {
+			t.Fatalf("remote=%d 塌缩状态不应读/留远端报文: Detail=%q err=%v", tc.remote, gatewayErr.Detail, err)
 		}
 	}
 }
