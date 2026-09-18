@@ -87,20 +87,23 @@ export default function Containers() {
           <p className="eyebrow"><Icon name="server" size={13} /> 运行资源</p>
           <h2>容器</h2>
         </div>
-        <button
-          type="button"
-          className="btn btn-soft"
-          onClick={() => void refresh()}
-          disabled={refreshing}
-          title="刷新容器列表"
-        >
-          <Icon name="refresh" className={refreshing ? 'spin' : undefined} />
-          <span>{refreshing ? '刷新中…' : '刷新'}</span>
-        </button>
-        <button type="button" className="btn btn-primary" onClick={() => setCreating(true)} title="新建容器">
-          <Icon name="plus" size={14} />
-          <span>新建容器</span>
-        </button>
+        {/* 两个动作按钮同组靠右（#155 live 反馈：page-head 三子元素 space-between 会把刷新推到中间） */}
+        <div className="row">
+          <button
+            type="button"
+            className="btn btn-soft"
+            onClick={() => void refresh()}
+            disabled={refreshing}
+            title="刷新容器列表"
+          >
+            <Icon name="refresh" className={refreshing ? 'spin' : undefined} />
+            <span>{refreshing ? '刷新中…' : '刷新'}</span>
+          </button>
+          <button type="button" className="btn btn-primary" onClick={() => setCreating(true)} title="新建容器">
+            <Icon name="plus" size={14} />
+            <span>新建容器</span>
+          </button>
+        </div>
       </div>
       {createdNotice !== null ? (
         <InfoBanner title="创建已受理（202）">

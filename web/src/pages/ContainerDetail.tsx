@@ -89,7 +89,9 @@ export default function ContainerDetail({ id }: { id: string }) {
     <div className="page">
       <div className="page-head">
         <div>
-          <a className="back-link" href="#/containers"><Icon name="arrow-left" size={15} /> 返回容器列表</a>
+          <div className="detail-head-back">
+            <a className="back-link" href="#/containers"><Icon name="arrow-left" size={15} /> 返回容器列表</a>
+          </div>
           <p className="eyebrow">Worker 详情</p>
           <h2>{detail?.name ?? id}</h2>
         </div>
@@ -548,7 +550,7 @@ function LogsSection({ id }: { id: string }) {
         <button type="submit" className="btn btn-small" disabled={busy}>
           {busy ? '拉取中…' : logs === null ? '拉取日志' : '刷新日志'}
         </button>
-        <label className="confirm-check inline-check">
+        <label className="confirm-check">
           <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
           自动刷新（30s）
         </label>
