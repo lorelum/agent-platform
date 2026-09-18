@@ -14,7 +14,7 @@ import (
 type fakeUpstreamFetcher struct {
 	models      []k8s.UpstreamModel
 	err         error
-	aliases     []string
+	groups      []k8s.UpstreamGroup
 	activeAlias string
 	aliasErr    error
 	gotAlias    string
@@ -25,8 +25,8 @@ func (f *fakeUpstreamFetcher) FetchUpstreamModels(_ context.Context, alias strin
 	return f.models, f.err
 }
 
-func (f *fakeUpstreamFetcher) ListUpstreamAliases(context.Context) ([]string, string, error) {
-	return f.aliases, f.activeAlias, f.aliasErr
+func (f *fakeUpstreamFetcher) ListUpstreamGroups(context.Context) ([]k8s.UpstreamGroup, string, error) {
+	return f.groups, f.activeAlias, f.aliasErr
 }
 
 // TestUpstreamModelsRoute 上游名单端点：200 名单投影 / 各错误分类可区分 /
@@ -102,33 +102,43 @@ func TestUpstreamModelsAliasRoute(t *testing.T) {
 	}
 }
 
-// TestGatewayUpstreamsRoute 预置组列表（#146）：只回别名与 active 标记；
-// 未装配 503；读取失败按映射错误返回。
+// TestGatewayUpstreamsRoute 预置组列表（#146 / #156）：每组回别名 + baseURL +
+// key 指纹与 active 标记；未装配 503；读取失败按映射错误返回。
 func TestGatewayUpstreamsRoute(t *testing.T) {
 	s := newTestServer(t, "test-token")
 	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/upstreams", "test-token"); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("未装配=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	s.SetUpstreamFetcher(&fakeUpstreamFetcher{aliases: []string{"corp", "azure"}, activeAlias: "azure"})
+	s.SetUpstreamFetcher(&fakeUpstreamFetcher{
+		groups: []k8s.UpstreamGroup{
+			{Alias: "azure", BaseURL: "https://azure.example", KeyFingerprint: k8s.KeyFingerprint("sk-azure")},
+			{Alias: "corp", BaseURL: "https://relay.example", KeyFingerprint: k8s.KeyFingerprint("sk-corp")},
+		},
+		activeAlias: "azure",
+	})
 	rec := doReq(t, s.Handler(), "GET", "/v1/gateway/upstreams", "test-token")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("upstreams=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var body struct {
-		Aliases     []string `json:"aliases"`
-		ActiveAlias *string  `json:"activeAlias"`
+		Groups      []k8s.UpstreamGroup `json:"groups"`
+		ActiveAlias *string             `json:"activeAlias"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body.Aliases) != 2 || body.ActiveAlias == nil || *body.ActiveAlias != "azure" {
+	if len(body.Groups) != 2 || body.ActiveAlias == nil || *body.ActiveAlias != "azure" {
 		t.Fatalf("upstreams body=%s", rec.Body.String())
 	}
-	// 无匹配组（手工切换后）：activeAlias 为 null，aliases 仍为数组（不是 null）
-	s.SetUpstreamFetcher(&fakeUpstreamFetcher{aliases: nil})
+	if body.Groups[1].Alias != "corp" || body.Groups[1].BaseURL != "https://relay.example" ||
+		body.Groups[1].KeyFingerprint != k8s.KeyFingerprint("sk-corp") {
+		t.Fatalf("组视图缺字段: %+v", body.Groups[1])
+	}
+	// 无匹配组（手工切换后）：activeAlias 为 null，groups 仍为数组（不是 null）
+	s.SetUpstreamFetcher(&fakeUpstreamFetcher{groups: nil})
 	rec = doReq(t, s.Handler(), "GET", "/v1/gateway/upstreams", "test-token")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"aliases":[]`) || !strings.Contains(rec.Body.String(), `"activeAlias":null`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"groups":[]`) || !strings.Contains(rec.Body.String(), `"activeAlias":null`) {
 		t.Fatalf("空列表形状错: %s", rec.Body.String())
 	}
 

@@ -95,6 +95,11 @@ func classifyAPIError(err error) (status int, code, message string) {
 		if gatewayErr.Status == http.StatusNotFound {
 			return http.StatusNotFound, "UPSTREAM_ALIAS_NOT_FOUND", "preset upstream alias is not configured"
 		}
+		// 网关 409 = 组操作的取值/名字冲突（#156：整对值重复、改名目标已存在）：
+		// 保持冲突语义，不降级成 502——调用方要能区分「换个名字/换组取值」与「网关坏了」。
+		if gatewayErr.Status == http.StatusConflict {
+			return http.StatusConflict, "CONFLICT", "gateway reports a conflicting preset upstream group"
+		}
 		if gatewayErr.Status == http.StatusGatewayTimeout {
 			return http.StatusGatewayTimeout, "INTERNAL", "gateway request timed out"
 		}

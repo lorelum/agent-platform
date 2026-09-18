@@ -87,6 +87,30 @@ type ConfigView struct {
 	Persistence     Persistence `json:"persistence"`
 }
 
+// UpstreamGroupView 是网关管理面 PUT/DELETE/rename 的预置组视图（#156）。
+type UpstreamGroupView struct {
+	Alias          string `json:"alias"`
+	BaseURL        string `json:"baseURL"`
+	KeyFingerprint string `json:"keyFingerprint"`
+}
+
+// UpstreamGroupPut 是两个字段都必填的整体替换体（不是字段级合并）。
+type UpstreamGroupPut struct {
+	BaseURL string `json:"baseURL"`
+	APIKey  string `json:"apiKey"`
+}
+
+// UpstreamGroupRename 只改名，不改值。
+type UpstreamGroupRename struct {
+	NewAlias string `json:"newAlias"`
+}
+
+// UpstreamAliasResult 是删除结果：existed=false 表示该组此前不存在（幂等）。
+type UpstreamAliasResult struct {
+	Alias   string `json:"alias"`
+	Existed bool   `json:"existed"`
+}
+
 type HealthView struct {
 	Status           string    `json:"status"`
 	CheckedAt        time.Time `json:"checkedAt"`
@@ -107,6 +131,11 @@ type Client interface {
 	// ActivateUpstream 切换到一个预置上游组（ADR 0010）：只传别名，凭据拷贝在
 	// 网关进程内完成（key 不经过控制面）；别名未定义时网关返回 404。
 	ActivateUpstream(context.Context, string) (ConfigView, error)
+	// PutUpstreamGroup / DeleteUpstreamGroup / RenameUpstreamGroup 维护预置组本身
+	// （#156）：值经控制面转发、由网关写 Secret；改名在网关内一次写入内改键名。
+	PutUpstreamGroup(context.Context, string, string, string) (UpstreamGroupView, error)
+	DeleteUpstreamGroup(context.Context, string) (bool, error)
+	RenameUpstreamGroup(context.Context, string, string) (UpstreamGroupView, error)
 	GetHealth(context.Context) (HealthResult, error)
 	Probe(context.Context) (HealthResult, error)
 	ListModels(context.Context) (json.RawMessage, error)
@@ -218,6 +247,60 @@ func (c *HTTPClient) ActivateUpstream(ctx context.Context, alias string) (Config
 	return decodeJSONResponse[ConfigView](resp, path)
 }
 
+// PutUpstreamGroup 调用管理面 PUT /admin/upstreams/{alias}（#156）：建/整体替换一组。
+// 值经控制面转发到网关，由网关写入 Secret 的预置组键（CP 不落库、不回显）。
+func (c *HTTPClient) PutUpstreamGroup(ctx context.Context, alias, baseURL, apiKey string) (UpstreamGroupView, error) {
+	op := "/admin/upstreams/{alias}"
+	if !validAlias(alias) {
+		return UpstreamGroupView{}, &Error{Operation: op, Status: http.StatusBadRequest, Err: errors.New("invalid upstream alias")}
+	}
+	raw, err := json.Marshal(UpstreamGroupPut{BaseURL: baseURL, APIKey: apiKey})
+	if err != nil {
+		return UpstreamGroupView{}, fmt.Errorf("encode upstream group: %w", err)
+	}
+	resp, err := c.adminRequest(ctx, http.MethodPut, "/admin/upstreams/"+alias, strings.NewReader(string(raw)))
+	if err != nil {
+		return UpstreamGroupView{}, err
+	}
+	return decodeJSONResponse[UpstreamGroupView](resp, op)
+}
+
+// DeleteUpstreamGroup 调用管理面 DELETE /admin/upstreams/{alias}（#156）：删该组两键。
+// existed=false 表示该组此前不存在（幂等）。
+func (c *HTTPClient) DeleteUpstreamGroup(ctx context.Context, alias string) (bool, error) {
+	op := "/admin/upstreams/{alias}"
+	if !validAlias(alias) {
+		return false, &Error{Operation: op, Status: http.StatusBadRequest, Err: errors.New("invalid upstream alias")}
+	}
+	resp, err := c.adminRequest(ctx, http.MethodDelete, "/admin/upstreams/"+alias, nil)
+	if err != nil {
+		return false, err
+	}
+	view, decErr := decodeJSONResponse[UpstreamAliasResult](resp, op)
+	if decErr != nil {
+		return false, decErr
+	}
+	return view.Existed, nil
+}
+
+// RenameUpstreamGroup 调用管理面 POST /admin/upstreams/{alias}/rename（#156）：
+// 网关在单次写入内改键名（只改名、不改值、不碰生效槽）。
+func (c *HTTPClient) RenameUpstreamGroup(ctx context.Context, alias, newAlias string) (UpstreamGroupView, error) {
+	op := "/admin/upstreams/{alias}/rename"
+	if !validAlias(alias) || !validAlias(newAlias) {
+		return UpstreamGroupView{}, &Error{Operation: op, Status: http.StatusBadRequest, Err: errors.New("invalid upstream alias")}
+	}
+	raw, err := json.Marshal(UpstreamGroupRename{NewAlias: newAlias})
+	if err != nil {
+		return UpstreamGroupView{}, fmt.Errorf("encode upstream rename: %w", err)
+	}
+	resp, err := c.adminRequest(ctx, http.MethodPost, "/admin/upstreams/"+alias+"/rename", strings.NewReader(string(raw)))
+	if err != nil {
+		return UpstreamGroupView{}, err
+	}
+	return decodeJSONResponse[UpstreamGroupView](resp, op)
+}
+
 // validAlias 与网关侧 ValidUpstreamAlias / storage 侧同规则（ADR 0010）。
 func validAlias(alias string) bool {
 	if alias == "" || len(alias) > 63 {
@@ -321,18 +404,23 @@ func decodeLimited(r io.Reader, dst any) error {
 	}
 	return nil
 }
+
 // remoteStatus 把网关非 2xx 响应翻译为对外映射建议（Error.Status）。
 // 只透传「语义明确且调用方需要区分」的状态：#152 教训——一律塌缩 502 会让
 // http 层声明的 400/404 分支永远不可达（openapi 的 404 契约随之失守）。
-//   400：请求/配置非法，调用方要能区分「我发错了」与「网关坏了」
-//   404：请求的目标不存在（当前只有「预置上游组未定义」一种，ADR 0010）
+//
+//	400：请求/配置非法，调用方要能区分「我发错了」与「网关坏了」
+//	404：请求的目标不存在（当前只有「预置上游组未定义」一种，ADR 0010）
+//
 // 其余保持 502：401（admin token 错）是平台侧配置问题，透传成 401 会看起来像
 // 调用方未授权；405/413/5xx 属实现或远端故障，调用方不应据远端细节行事。
 // Remote 始终保留原始状态供诊断（Error() 文案含 "remote status N"）。
 func remoteStatus(op string, status int) error {
 	mapped := http.StatusBadGateway
 	switch status {
-	case http.StatusBadRequest, http.StatusNotFound:
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict:
+		// 409 也直通：组操作（#156）的"目标名已存在/整对值重复"要能传成冲突语义，
+		// 塌缩成 502 会让调用方分不清"取值冲突"和"网关坏了"（#152 同类教训）。
 		mapped = status
 	}
 	return &Error{Operation: op, Status: mapped, Remote: status, Err: fmt.Errorf("remote status %d", status)}

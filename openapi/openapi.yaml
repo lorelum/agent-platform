@@ -224,9 +224,9 @@ paths:
       operationId: listGatewayUpstreams
       summary: 列出预置上游组与当前生效组
       description: >-
-        预置组由网关 Secret 的可选键 upstream-<alias>-base-url / -api-key 定义
-        （集群侧维护）。只返回别名与生效标记，不返回任何凭据或 baseURL 值；
-        active 由「生效槽与预置组取值一致」判定（手工切换后无匹配组则为 null）。
+        预置组由网关 Secret 的可选键 upstream-<alias>-base-url / -api-key 定义。
+        每组返回别名、baseURL 与非可逆的 key 指纹（凭据明文不出接口）；active
+        由「生效槽与预置组取值一致」判定（手工切换后无匹配组则为 null）。
       responses:
         '200':
           description: 预置组列表（按别名升序）+ 当前生效组
@@ -274,6 +274,133 @@ paths:
           $ref: '#/components/responses/NotFound'
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
+        '502':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Internal'
+        '504':
+          $ref: '#/components/responses/Internal'
+  /v1/gateway/upstreams/{alias}:
+    put:
+      tags: [gateway]
+      operationId: putGatewayUpstreamGroup
+      summary: 建/整体替换一个预置上游组
+      description: >-
+        值经控制面转发给网关管理面，由网关写入 Secret 的预置组键（key 明文只过
+        转发路径，不落库、不回显；与 POST /v1/gateway/config 同一条信任边界）。
+        整对值唯一：与另一组 baseURL+key 全等 → 409（报文点名冲突别名）。同值
+        重复提交幂等。组操作不触碰生效槽：generation 不变、数据面不重载。
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GatewayUpstreamGroupPut'
+      responses:
+        '200':
+          description: 已写入（含同值幂等提交）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayUpstreamGroup'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Internal'
+        '504':
+          $ref: '#/components/responses/Internal'
+    delete:
+      tags: [gateway]
+      operationId: deleteGatewayUpstreamGroup
+      summary: 删除一个预置上游组
+      description: >-
+        若仍有 catalog profile 的 upstreamAlias 指向该别名 → 409 并点名 profile
+        （先重绑再删）；否则转发网关删除该组两键（幂等：键不存在也成功）。
+        不触碰生效槽——若删的是当前生效组的源，运行中的上游不受影响，只是生效组
+        判定变为「无匹配组」。
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+      responses:
+        '200':
+          description: 已删除（existed=false 表示该组此前不存在）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayUpstreamAliasResult'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Internal'
+        '504':
+          $ref: '#/components/responses/Internal'
+  /v1/gateway/upstreams/{alias}/rename:
+    post:
+      tags: [gateway]
+      operationId: renameGatewayUpstream
+      summary: 改预置上游组别名（键名原子改 + 引用重绑）
+      description: >-
+        网关在单次写入内「增新键 + 删旧键」完成改名（不改值、不触碰生效槽；
+        生效组判定按值全等会自动跟到新名），随后控制面把引用旧名的 catalog
+        profile 重绑到新名。目标别名已存在 → 409；源组未定义 → 404。重绑失败
+        不回滚，逐条列在 failed 里由调用方重试。
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GatewayUpstreamGroupRename'
+      responses:
+        '200':
+          description: 已改名（含引用重绑结果）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayUpstreamRenameResult'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '502':
           $ref: '#/components/responses/Internal'
         '503':
@@ -1242,19 +1369,87 @@ components:
             - 'null'
     GatewayUpstreamsView:
       type: object
-      required: [aliases, activeAlias]
+      required: [groups, activeAlias]
       properties:
-        aliases:
-          description: Secret 中定义的预置上游组别名（升序；只含名字，不含凭据）。
+        groups:
+          description: >-
+            Secret 中定义的预置上游组（按别名升序）。每组给 baseURL 与非可逆的
+            key 指纹——中转站场景 baseURL 恒定、套餐差别只在 key，指纹是界面上
+            区分与对账的唯一依据；凭据明文不出接口。
           type: array
           items:
-            type: string
+            $ref: '#/components/schemas/GatewayUpstreamGroup'
         activeAlias:
           description: >-
             当前生效槽与哪个预置组一致（无匹配 = null，例如手工 PUT 切换后）。
           type:
             - string
             - 'null'
+    GatewayUpstreamGroup:
+      type: object
+      required: [alias, baseURL, keyFingerprint]
+      properties:
+        alias:
+          type: string
+          pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+        baseURL:
+          type: string
+          description: 该组的上游 origin（非机密，与生效槽视图同口径）
+        keyFingerprint:
+          type: string
+          description: '该组 key 的指纹：原始字节 SHA-256 hex 前 8 位 + "…" + 后 4 位'
+          pattern: '^sha256:[0-9a-f]{8}…[0-9a-f]{4}$'
+    GatewayUpstreamGroupPut:
+      type: object
+      additionalProperties: false
+      required: [baseURL, apiKey]
+      properties:
+        baseURL:
+          type: string
+          minLength: 1
+        apiKey:
+          type: string
+          minLength: 1
+    GatewayUpstreamGroupRename:
+      type: object
+      additionalProperties: false
+      required: [newAlias]
+      properties:
+        newAlias:
+          type: string
+          pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+    GatewayUpstreamAliasResult:
+      type: object
+      required: [alias, existed]
+      properties:
+        alias:
+          type: string
+        existed:
+          type: boolean
+    GatewayUpstreamRenameResult:
+      type: object
+      required: [group, rebound, failed]
+      description: >-
+        改名结果：键名在网关内原子改完后，控制面把引用旧名的 profile 重绑到新名；
+        失败项逐条列出（不回滚——键名已改，回滚只会制造二次悬空引用）。
+      properties:
+        group:
+          $ref: '#/components/schemas/GatewayUpstreamGroup'
+        rebound:
+          type: array
+          items:
+            type: string
+          description: 已重绑的 profile id
+        failed:
+          type: array
+          items:
+            type: object
+            required: [profileId, reason]
+            properties:
+              profileId:
+                type: string
+              reason:
+                type: string
     GatewayHealthView:
       type: object
       required: [status, checkedAt, cached, configGeneration]

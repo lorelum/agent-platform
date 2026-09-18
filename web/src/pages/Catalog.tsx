@@ -234,7 +234,7 @@ export function CatalogProfileEditor({ id }: { id: string }) {
   useEffect(() => {
     void (async () => {
       try {
-        setAliasOptions((await withNetworkGuard(() => gatewayUpstreams())).aliases);
+        setAliasOptions((await withNetworkGuard(() => gatewayUpstreams())).groups.map((g) => g.alias));
       } catch {
         setAliasOptions(null);
       }

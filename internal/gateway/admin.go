@@ -82,8 +82,22 @@ func (a *AdminPlane) Handler() http.Handler {
 			a.auth(a.handleHealth)(w, r)
 		case r.Method == http.MethodPost && r.URL.Path == "/admin/probe":
 			a.auth(a.handleProbe)(w, r)
-		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/admin/upstreams/") && strings.HasSuffix(r.URL.Path, "/activate"):
-			a.auth(a.handleActivateUpstream)(w, r)
+		case strings.HasPrefix(r.URL.Path, "/admin/upstreams/"):
+			// 预置组三段式：/{alias}（PUT/DELETE，恰一段）与 /{alias}/activate|rename
+			// （POST）。后缀式匹配沿用既有语义：形状不合规的别名（含 %2F 穿越）
+			// 仍进 handler 拿 400，而不是在这里变成 404。
+			switch {
+			case r.Method == http.MethodPut && upstreamAliasPathShape(r.URL.Path):
+				a.auth(a.handlePutUpstreamGroup)(w, r)
+			case r.Method == http.MethodDelete && upstreamAliasPathShape(r.URL.Path):
+				a.auth(a.handleDeleteUpstreamGroup)(w, r)
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/activate"):
+				a.auth(a.handleActivateUpstream)(w, r)
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/rename"):
+				a.auth(a.handleRenameUpstreamGroup)(w, r)
+			default:
+				writeError(w, http.StatusNotFound, "not_found", "白名单外路径/方法")
+			}
 		default:
 			writeError(w, http.StatusNotFound, "not_found", "白名单外路径/方法")
 		}
@@ -260,6 +274,144 @@ func (a *AdminPlane) handleActivateUpstream(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, view) // 幂等：生效槽已是该组取值
+}
+
+// handlePutUpstreamGroup 处理 PUT /admin/upstreams/{alias}（#156）：建/整体替换一组。
+// 请求体两个字段都必填（不是字段级合并：单改一个字段时控制台会把另一个现值一并提交，
+// 避免"只改一半"的语义）。取值校验走与 /admin/config 同一矩阵；整对值唯一。
+func (a *AdminPlane) handlePutUpstreamGroup(w http.ResponseWriter, r *http.Request) {
+	alias := upstreamAliasFromPath(r.URL.Path)
+	if !ValidUpstreamAlias(alias) {
+		writeError(w, http.StatusBadRequest, "invalid_argument", "别名须匹配 ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
+		return
+	}
+	var req struct {
+		BaseURL string `json:"baseURL"`
+		APIKey  string `json:"apiKey"`
+	}
+	if err := decodeStrictBody(w, r, a.opts.MaxUpdateBytes, &req, "baseURL", "apiKey"); err != nil {
+		return
+	}
+	if req.BaseURL == "" || req.APIKey == "" {
+		// 整体替换语义：两个字段都必填（契约 UpstreamGroupPut required）
+		writeError(w, http.StatusBadRequest, "invalid_argument", "baseURL 与 apiKey 都必填（整体替换，不是字段级合并）")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	view, err := a.store.PutUpstreamGroup(ctx, alias, req.BaseURL, req.APIKey)
+	if err != nil {
+		a.writeUpstreamGroupError(w, err, alias, "写入预置上游组失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+// handleDeleteUpstreamGroup 处理 DELETE /admin/upstreams/{alias}（#156）：删该组两键。
+// 幂等（existed=false 表示该组此前就不存在）；不触碰生效槽，运行中的上游不受影响。
+func (a *AdminPlane) handleDeleteUpstreamGroup(w http.ResponseWriter, r *http.Request) {
+	alias := upstreamAliasFromPath(r.URL.Path)
+	if !ValidUpstreamAlias(alias) {
+		writeError(w, http.StatusBadRequest, "invalid_argument", "别名须匹配 ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	existed, err := a.store.DeleteUpstreamGroup(ctx, alias)
+	if err != nil {
+		a.writeUpstreamGroupError(w, err, alias, "删除预置上游组失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"alias": alias, "existed": existed})
+}
+
+// handleRenameUpstreamGroup 处理 POST /admin/upstreams/{alias}/rename（#156）：原子改键名。
+// 只改名字不改值、不触碰生效槽；profile 引用由控制面编排重绑（网关不管引用）。
+func (a *AdminPlane) handleRenameUpstreamGroup(w http.ResponseWriter, r *http.Request) {
+	alias := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/admin/upstreams/"), "/rename")
+	if !ValidUpstreamAlias(alias) {
+		writeError(w, http.StatusBadRequest, "invalid_argument", "别名须匹配 ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
+		return
+	}
+	var req struct {
+		NewAlias string `json:"newAlias"`
+	}
+	if err := decodeStrictBody(w, r, a.opts.MaxUpdateBytes, &req, "newAlias"); err != nil {
+		return
+	}
+	if req.NewAlias == "" {
+		writeError(w, http.StatusBadRequest, "invalid_argument", "newAlias 必填")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	view, err := a.store.RenameUpstreamGroup(ctx, alias, req.NewAlias)
+	if err != nil {
+		a.writeUpstreamGroupError(w, err, alias, "改名预置上游组失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+// upstreamAliasFromPath 取 /admin/upstreams/{alias} 的别名段。
+func upstreamAliasFromPath(path string) string {
+	return strings.TrimPrefix(path, "/admin/upstreams/")
+}
+
+// upstreamAliasPathShape：恰为 /admin/upstreams/<一段> 才走 PUT/DELETE（多段留给
+// 后缀式路由或默认 404）。别名形状本身仍由 handler 校验（400 语义在这里统一）。
+func upstreamAliasPathShape(path string) bool {
+	rest := strings.TrimPrefix(path, "/admin/upstreams/")
+	return rest != "" && !strings.Contains(rest, "/")
+}
+
+// decodeStrictBody 解 JSON 对象到 dst：顶层必须是对象、未知字段拒绝（allowed 白名单）、
+// 字段类型由 dst 决定（类型不符即 JSON 解码错误）。组端点的请求体很小，直接整体解码。
+func decodeStrictBody(w http.ResponseWriter, r *http.Request, limit int64, dst any, allowed ...string) error {
+	body := http.MaxBytesReader(w, r.Body, limit)
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "请求体超过上限")
+		return err
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		writeError(w, http.StatusBadRequest, "invalid_argument", "请求体必须是 JSON 对象（顶层 null 不接受）")
+		return errors.New("invalid body")
+	}
+	ok := make(map[string]bool, len(allowed))
+	for _, k := range allowed {
+		ok[k] = true
+	}
+	for k := range m {
+		if !ok[k] {
+			writeError(w, http.StatusBadRequest, "invalid_argument", fmt.Sprintf("未知字段: %s", k))
+			return errors.New("unknown field")
+		}
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_argument", "字段类型非法（须为字符串）")
+		return err
+	}
+	return nil
+}
+
+// writeUpstreamGroupError 把组操作的错误映射到管理面语义（不含任何凭据值）。
+func (a *AdminPlane) writeUpstreamGroupError(w http.ResponseWriter, err error, alias, fallback string) {
+	switch {
+	case errors.Is(err, ErrUpstreamAliasNotFound):
+		writeError(w, http.StatusNotFound, "upstream_alias_not_found", fmt.Sprintf("预置上游组 %q 未定义（键缺失或值为空）", alias))
+	case errors.Is(err, ErrUpstreamGroupConflict):
+		// 冲突报文点名冲突组（别名不是凭据）；具体原因已在错误串里
+		writeError(w, http.StatusConflict, "upstream_group_conflict", strings.TrimPrefix(err.Error(), ErrUpstreamGroupConflict.Error()+": "))
+	case errors.Is(err, ErrUpstreamConfigInvalid):
+		writeError(w, http.StatusBadRequest, "invalid_argument", strings.TrimPrefix(err.Error(), ErrUpstreamConfigInvalid.Error()+": "))
+	case errors.Is(err, ErrSecretNotFound):
+		writeError(w, http.StatusServiceUnavailable, "no_configuration", "网关配置 Secret 不存在")
+	default:
+		a.store.log.Printf("gateway: %s（alias=%s）: %s", fallback, alias, truncateErr(err))
+		writeError(w, http.StatusInternalServerError, "internal", fallback)
+	}
 }
 
 // decodeUpdateFields 解出 (baseURL, apiKey) 更新指针。

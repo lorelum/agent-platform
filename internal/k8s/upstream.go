@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -105,8 +106,17 @@ type UpstreamFetcher interface {
 	// FetchUpstreamModels 拉取模型名单；alias 为空 = 当前生效上游（生效槽凭据），
 	// 非空 = 预置组 upstream-<alias>-* 凭据（未定义 → ErrUpstreamAliasNotFound）。
 	FetchUpstreamModels(ctx context.Context, alias string) ([]UpstreamModel, error)
-	// ListUpstreamAliases 列出预置组别名（升序）与当前生效组（无匹配 = 空串）。
-	ListUpstreamAliases(ctx context.Context) (aliases []string, activeAlias string, err error)
+	// ListUpstreamGroups 列出预置组（含 baseURL 与 key 指纹）与当前生效组别名
+	// （无匹配 = 空串）。
+	ListUpstreamGroups(ctx context.Context) (groups []UpstreamGroup, activeAlias string, err error)
+}
+
+// UpstreamGroup 是一个预置上游组的非敏感视图（#156）：名字 + baseURL + key 指纹。
+// 凭据明文只在网关进程与 Secret 之间流转，不经过控制面接口。
+type UpstreamGroup struct {
+	Alias          string `json:"alias"`
+	BaseURL        string `json:"baseURL"`
+	KeyFingerprint string `json:"keyFingerprint"`
 }
 
 // FetchUpstreamModels 代理拉取模型名单（#111 范围④；#146 加 alias）：读网关
@@ -158,10 +168,13 @@ func (c *Client) upstreamCredentials(ctx context.Context, baseKey, keyKey string
 	return baseURL, apiKey, nil
 }
 
-// ListUpstreamAliases 列出 Secret 中定义的预置上游组别名（升序）与当前生效组
-// （#146 / ADR 0010）：active 由「生效槽取值与某预置组完全一致」判定，不持久化
-// 「上次激活了谁」——手工 PUT 切换后无匹配组，返回空串。只回名字，凭据不出。
-func (c *Client) ListUpstreamAliases(ctx context.Context) (aliases []string, activeAlias string, err error) {
+// ListUpstreamGroups 列出 Secret 中定义的预置上游组（按别名升序）与当前生效组的
+// 别名（#146 / #156 / ADR 0010）：active 由「生效槽取值与某预置组完全一致」判定，
+// 不持久化「上次激活了谁」——手工 PUT 切换后无匹配组，返回空串。
+//
+// 每组返回 baseURL 与 key 指纹：中转站场景 baseURL 恒定、套餐差别只在 key，指纹是
+// 界面上区分组与对账「生效槽属于哪个组」的唯一依据；凭据明文不出接口。
+func (c *Client) ListUpstreamGroups(ctx context.Context) (groups []UpstreamGroup, activeAlias string, err error) {
 	sec, err := c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, GatewaySecretName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil, "", fmt.Errorf("%w: secret %s/%s", ErrUpstreamConfigMissing, c.namespace, GatewaySecretName)
@@ -181,7 +194,13 @@ func (c *Client) ListUpstreamAliases(ctx context.Context) (aliases []string, act
 		if presetBase == "" || presetKey == "" {
 			continue // 半配置的组不对外可见（列表只列可用组）
 		}
-		aliases = append(aliases, alias)
+		groups = append(groups, UpstreamGroup{
+			Alias:   alias,
+			BaseURL: presetBase,
+			// 指纹按 TrimSpace 后的值算——与网关激活路径一致（activate 也 trim 后拷入
+			// 生效槽），保证「组列表指纹 == 激活后生效槽指纹」这条对账口径成立。
+			KeyFingerprint: KeyFingerprint(presetKey),
+		})
 		// 双同值组（两个别名配了相同的 baseURL+key）取字典序最小者：map 迭代序
 		// 不确定，取「首个命中」会让 activeAlias 在两组之间漂移（ADR 0010 承诺确定）。
 		if activeBase != "" && activeKey != "" && presetBase == activeBase && presetKey == activeKey {
@@ -190,8 +209,18 @@ func (c *Client) ListUpstreamAliases(ctx context.Context) (aliases []string, act
 			}
 		}
 	}
-	sort.Strings(aliases)
-	return aliases, activeAlias, nil
+	sort.Slice(groups, func(i, j int) bool { return groups[i].Alias < groups[j].Alias })
+	return groups, activeAlias, nil
+}
+
+// KeyFingerprint 返回 key 的非可逆摘要（同 internal/gateway/fingerprint.go 的算法：
+// "sha256:<hex 前 8 位>…<hex 后 4 位>"）——网关与 CP 各自持有一份实现（不共享包是为
+// 守住 ADR 0003 的 stdlib-only 依赖闭包），两侧测试用同一组固定向量钉住不漂移。
+// 口径：对传给本函数的值直接取摘要（调用方按 TrimSpace 后的值传入）。
+func KeyFingerprint(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	hex := fmt.Sprintf("%x", sum)
+	return "sha256:" + hex[:8] + "…" + hex[len(hex)-4:]
 }
 
 func fetchUpstreamModelList(ctx context.Context, baseURL, apiKey string) ([]UpstreamModel, error) {

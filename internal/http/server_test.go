@@ -444,6 +444,12 @@ type fakeGatewayClient struct {
 	models    json.RawMessage
 	gotUpdate gatewayclient.ConfigUpdate
 	gotAlias  string
+	group     gatewayclient.UpstreamGroupView
+	gotPut    gatewayclient.UpstreamGroupPut
+	gotRename string
+	gotDelete string
+	deleteHit bool
+	groupErr  error
 	err       error
 }
 
@@ -457,6 +463,31 @@ func (f *fakeGatewayClient) UpdateConfig(_ context.Context, update gatewayclient
 func (f *fakeGatewayClient) ActivateUpstream(_ context.Context, alias string) (gatewayclient.ConfigView, error) {
 	f.gotAlias = alias
 	return f.config, f.err
+}
+
+func (f *fakeGatewayClient) PutUpstreamGroup(_ context.Context, alias, baseURL, apiKey string) (gatewayclient.UpstreamGroupView, error) {
+	f.gotAlias = alias
+	f.gotPut = gatewayclient.UpstreamGroupPut{BaseURL: baseURL, APIKey: apiKey}
+	if f.groupErr != nil {
+		return gatewayclient.UpstreamGroupView{}, f.groupErr
+	}
+	return gatewayclient.UpstreamGroupView{Alias: alias, BaseURL: baseURL, KeyFingerprint: "sha256:aaaaaaaa…bbbb"}, nil
+}
+func (f *fakeGatewayClient) DeleteUpstreamGroup(_ context.Context, alias string) (bool, error) {
+	f.gotAlias = alias
+	f.deleteHit = true
+	if f.groupErr != nil {
+		return false, f.groupErr
+	}
+	return true, nil
+}
+func (f *fakeGatewayClient) RenameUpstreamGroup(_ context.Context, alias, newAlias string) (gatewayclient.UpstreamGroupView, error) {
+	f.gotAlias = alias
+	f.gotRename = newAlias
+	if f.groupErr != nil {
+		return gatewayclient.UpstreamGroupView{}, f.groupErr
+	}
+	return gatewayclient.UpstreamGroupView{Alias: newAlias, BaseURL: "https://relay.example", KeyFingerprint: "sha256:aaaaaaaa…bbbb"}, nil
 }
 
 func (f *fakeGatewayClient) GetHealth(context.Context) (gatewayclient.HealthResult, error) {

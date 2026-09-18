@@ -955,6 +955,8 @@ input:focus, select:focus, textarea:focus { border-color: #8aa6ff; }
 
 .model-source-note { font-size: 12px; }
 .table-actions { white-space: nowrap; text-align: right !important; }
+/* 预置组列表的站点分隔行（#156）：同一 baseURL 的多组（中转站按 key 区分套餐）聚在一起 */
+.site-row td { background: #f7f9fc; color: var(--muted); font-size: 12px; padding-top: 5px; padding-bottom: 5px; }
 
 .profile-editor-page { max-width: 1060px; margin: 0 auto; }
 .profile-editor-head { display: flex; flex-direction: column; gap: 10px; }

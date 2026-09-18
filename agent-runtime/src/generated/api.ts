@@ -139,7 +139,7 @@ export interface paths {
         };
         /**
          * 列出预置上游组与当前生效组
-         * @description 预置组由网关 Secret 的可选键 upstream-<alias>-base-url / -api-key 定义 （集群侧维护）。只返回别名与生效标记，不返回任何凭据或 baseURL 值； active 由「生效槽与预置组取值一致」判定（手工切换后无匹配组则为 null）。
+         * @description 预置组由网关 Secret 的可选键 upstream-<alias>-base-url / -api-key 定义。 每组返回别名、baseURL 与非可逆的 key 指纹（凭据明文不出接口）；active 由「生效槽与预置组取值一致」判定（手工切换后无匹配组则为 null）。
          */
         get: operations["listGatewayUpstreams"];
         put?: never;
@@ -164,6 +164,50 @@ export interface paths {
          * @description 只转发别名；凭据拷贝在网关进程内完成（预置组键 → 生效槽），key 不经过 控制面内存、不进日志、不回显。未定义的别名 404。
          */
         post: operations["activateGatewayUpstream"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/gateway/upstreams/{alias}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * 建/整体替换一个预置上游组
+         * @description 值经控制面转发给网关管理面，由网关写入 Secret 的预置组键（key 明文只过 转发路径，不落库、不回显；与 POST /v1/gateway/config 同一条信任边界）。 整对值唯一：与另一组 baseURL+key 全等 → 409（报文点名冲突别名）。同值 重复提交幂等。组操作不触碰生效槽：generation 不变、数据面不重载。
+         */
+        put: operations["putGatewayUpstreamGroup"];
+        post?: never;
+        /**
+         * 删除一个预置上游组
+         * @description 若仍有 catalog profile 的 upstreamAlias 指向该别名 → 409 并点名 profile （先重绑再删）；否则转发网关删除该组两键（幂等：键不存在也成功）。 不触碰生效槽——若删的是当前生效组的源，运行中的上游不受影响，只是生效组 判定变为「无匹配组」。
+         */
+        delete: operations["deleteGatewayUpstreamGroup"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/gateway/upstreams/{alias}/rename": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 改预置上游组别名（键名原子改 + 引用重绑）
+         * @description 网关在单次写入内「增新键 + 删旧键」完成改名（不改值、不触碰生效槽； 生效组判定按值全等会自动跟到新名），随后控制面把引用旧名的 catalog profile 重绑到新名。目标别名已存在 → 409；源组未定义 → 404。重绑失败 不回滚，逐条列在 failed 里由调用方重试。
+         */
+        post: operations["renameGatewayUpstream"];
         delete?: never;
         options?: never;
         head?: never;
@@ -610,10 +654,38 @@ export interface components {
             apiKey?: string | null;
         };
         GatewayUpstreamsView: {
-            /** @description Secret 中定义的预置上游组别名（升序；只含名字，不含凭据）。 */
-            aliases: string[];
+            /** @description Secret 中定义的预置上游组（按别名升序）。每组给 baseURL 与非可逆的 key 指纹——中转站场景 baseURL 恒定、套餐差别只在 key，指纹是界面上 区分与对账的唯一依据；凭据明文不出接口。 */
+            groups: components["schemas"]["GatewayUpstreamGroup"][];
             /** @description 当前生效槽与哪个预置组一致（无匹配 = null，例如手工 PUT 切换后）。 */
             activeAlias: string | null;
+        };
+        GatewayUpstreamGroup: {
+            alias: string;
+            /** @description 该组的上游 origin（非机密，与生效槽视图同口径） */
+            baseURL: string;
+            /** @description 该组 key 的指纹：原始字节 SHA-256 hex 前 8 位 + "…" + 后 4 位 */
+            keyFingerprint: string;
+        };
+        GatewayUpstreamGroupPut: {
+            baseURL: string;
+            apiKey: string;
+        };
+        GatewayUpstreamGroupRename: {
+            newAlias: string;
+        };
+        GatewayUpstreamAliasResult: {
+            alias: string;
+            existed: boolean;
+        };
+        /** @description 改名结果：键名在网关内原子改完后，控制面把引用旧名的 profile 重绑到新名； 失败项逐条列出（不回滚——键名已改，回滚只会制造二次悬空引用）。 */
+        GatewayUpstreamRenameResult: {
+            group: components["schemas"]["GatewayUpstreamGroup"];
+            /** @description 已重绑的 profile id */
+            rebound: string[];
+            failed: {
+                profileId: string;
+                reason: string;
+            }[];
         };
         GatewayHealthView: {
             /** @enum {string} */
@@ -1267,6 +1339,102 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
+            502: components["responses"]["Internal"];
+            503: components["responses"]["Internal"];
+            504: components["responses"]["Internal"];
+        };
+    };
+    putGatewayUpstreamGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                alias: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatewayUpstreamGroupPut"];
+            };
+        };
+        responses: {
+            /** @description 已写入（含同值幂等提交） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayUpstreamGroup"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            502: components["responses"]["Internal"];
+            503: components["responses"]["Internal"];
+            504: components["responses"]["Internal"];
+        };
+    };
+    deleteGatewayUpstreamGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                alias: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已删除（existed=false 表示该组此前不存在） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayUpstreamAliasResult"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            502: components["responses"]["Internal"];
+            503: components["responses"]["Internal"];
+            504: components["responses"]["Internal"];
+        };
+    };
+    renameGatewayUpstream: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                alias: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatewayUpstreamGroupRename"];
+            };
+        };
+        responses: {
+            /** @description 已改名（含引用重绑结果） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayUpstreamRenameResult"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             502: components["responses"]["Internal"];
             503: components["responses"]["Internal"];
             504: components["responses"]["Internal"];

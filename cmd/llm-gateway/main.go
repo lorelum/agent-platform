@@ -242,7 +242,7 @@ func (s *staticSecretStore) Watch(ctx context.Context, sinceRV string, events ch
 	return ctx.Err()
 }
 
-func (s *staticSecretStore) Patch(ctx context.Context, fields map[string][]byte) (string, error) {
+func (s *staticSecretStore) Patch(ctx context.Context, set map[string][]byte, remove []string) (string, error) {
 	return "", errors.New("static 源不支持 Secret 写回（本地冒烟专用）")
 }
 

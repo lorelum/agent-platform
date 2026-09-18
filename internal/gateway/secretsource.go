@@ -60,6 +60,11 @@ func ValidUpstreamAlias(alias string) bool {
 // ErrUpstreamAliasNotFound —— 预置组未定义（键缺失或值为空）；管理面映射 404。
 var ErrUpstreamAliasNotFound = errors.New("gateway: preset upstream alias not found")
 
+// ErrUpstreamGroupConflict —— 组名占位冲突：改名目标已存在，或 PUT 的整对取值与
+// 另一组全等（ADR 0010 的不变式「整对值唯一」）；管理面映射 409，报文点名冲突组，
+// 不含任何凭据值。
+var ErrUpstreamGroupConflict = errors.New("gateway: upstream group conflict")
+
 // ErrUpstreamConfigInvalid —— 预置组取值非法（origin 形状 / key 校验不过）。
 // 管理面映射 400：是集群侧配置错误，不是请求方错误，但同样是「不能生效」。
 var ErrUpstreamConfigInvalid = errors.New("gateway: preset upstream config invalid")
@@ -100,11 +105,12 @@ type Event struct {
 //   - Get：单对象读（初始加载与 relist）；
 //   - Watch：从 sinceRV 起向 events 推送事件，阻塞至 ctx 取消或出错返回
 //     （重连退避与 410 relist 由 Store 的 watch 循环负责）；
-//   - Patch：JSON Merge Patch 只写自有字段，返回新 resourceVersion。
+//   - Patch：JSON Merge Patch：set 写键、remove 删键（同一请求内完成，改名 =
+//     增新键 + 删旧键，不存在只改一半的中间态），返回新 resourceVersion。
 type SecretStore interface {
 	Get(ctx context.Context) (SecretData, string, error)
 	Watch(ctx context.Context, sinceRV string, events chan<- Event) error
-	Patch(ctx context.Context, fields map[string][]byte) (string, error)
+	Patch(ctx context.Context, set map[string][]byte, remove []string) (string, error)
 }
 
 // FakeSecretStore 是内存版 SecretStore（单元 A 测试专用，不碰网络）。
@@ -175,7 +181,7 @@ func (f *FakeSecretStore) Get(ctx context.Context) (SecretData, string, error) {
 }
 
 // Patch implements SecretStore.
-func (f *FakeSecretStore) Patch(ctx context.Context, fields map[string][]byte) (string, error) {
+func (f *FakeSecretStore) Patch(ctx context.Context, set map[string][]byte, remove []string) (string, error) {
 	f.mu.Lock()
 	if f.patchErr != nil {
 		err := f.patchErr
@@ -192,8 +198,11 @@ func (f *FakeSecretStore) Patch(ctx context.Context, fields map[string][]byte) (
 	if f.BlockPatch != nil {
 		<-f.BlockPatch
 	}
-	for k, v := range fields {
+	for k, v := range set {
 		f.fields[k] = append([]byte(nil), v...)
+	}
+	for _, k := range remove {
+		delete(f.fields, k)
 	}
 	f.rv++
 	rv := strconv.Itoa(f.rv)

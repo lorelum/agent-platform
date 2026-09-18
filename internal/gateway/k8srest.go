@@ -238,14 +238,23 @@ func watchEvent(typ string, obj secretObject) (Event, error) {
 	}
 }
 
-// Patch implements SecretStore：JSON Merge Patch 只写自有字段，不覆盖
-// Secret 的其他键或元数据（map[string][]byte 的 JSON 编码即 base64 data 形态）。
-func (s *K8sRESTStore) Patch(ctx context.Context, fields map[string][]byte) (string, error) {
+// Patch implements SecretStore：JSON Merge Patch 只写自有字段，不覆盖 Secret 的
+// 其他键或元数据（map[string][]byte 的 JSON 编码即 base64 data 形态）。remove 中的
+// 键以 null 置删——改名靠"同一次请求内增新键 + 删旧键"拿原子性（一次 PATCH = 一次
+// 写入事务；RBAC 只有单对象 get/watch/patch，用不了 update）。
+func (s *K8sRESTStore) Patch(ctx context.Context, set map[string][]byte, remove []string) (string, error) {
 	tok, err := s.token()
 	if err != nil {
 		return "", err
 	}
-	body, err := json.Marshal(map[string]map[string][]byte{"data": fields})
+	fields := make(map[string]any, len(set)+len(remove))
+	for k, v := range set {
+		fields[k] = v
+	}
+	for _, k := range remove {
+		fields[k] = nil
+	}
+	body, err := json.Marshal(map[string]map[string]any{"data": fields})
 	if err != nil {
 		return "", fmt.Errorf("编码 merge patch: %w", err)
 	}

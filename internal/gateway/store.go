@@ -283,7 +283,7 @@ func (s *Store) handleApply(ctx context.Context, req applyRequest) {
 	newRV, err := s.secret.Patch(patchCtx, map[string][]byte{
 		SecretKeyUpstreamBaseURL: []byte(origin.String()),
 		SecretKeyUpstreamAPIKey:  []byte(newKey),
-	})
+	}, nil)
 	if err != nil {
 		if ctx.Err() != nil {
 			return // 停机中，不再改状态

@@ -228,9 +228,64 @@ export async function gatewayConfig(): Promise<Schemas['GatewayConfigView']> {
   return readJson(res);
 }
 
-/** 预置上游组与当前生效组（#146）：只含别名与 active 标记，凭据不出接口。 */
+/**
+ * 预置上游组与当前生效组（#146 / #156）：每组给别名 + baseURL + key 指纹
+ * （中转站场景 baseURL 恒定、套餐差别只在 key，指纹是界面上区分与对账的依据）；
+ * 凭据明文不出接口。
+ */
 export async function gatewayUpstreams(): Promise<Schemas['GatewayUpstreamsView']> {
   const res = await authedFetch('/v1/gateway/upstreams');
+  return readJson(res);
+}
+
+/**
+ * 建/整体替换一个预置上游组（#156）：两个字段都必填（整体替换，不是字段级合并）——
+ * 只改一项时把另一项的现值一并提交。值经 CP 转发给网关写 Secret，不回显明文；
+ * 与另一组取值完全相同 → 409 CONFLICT。
+ */
+export async function putGatewayUpstreamGroup(
+  alias: string,
+  req: Schemas['GatewayUpstreamGroupPut'],
+): Promise<Schemas['GatewayUpstreamGroup']> {
+  const res = await authedFetch(`/v1/gateway/upstreams/${encodeURIComponent(alias)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+  return readJson(res);
+}
+
+/**
+ * 切换到指定预置上游组（#146 / ADR 0010）：只传别名——凭据拷贝在网关进程内完成
+ * （key 不经过控制面，也不回显）。全局动作，影响所有 framework 的 worker。
+ */
+export async function activateGatewayUpstream(alias: string): Promise<Schemas['GatewayConfigView']> {
+  const res = await authedFetch(`/v1/gateway/upstreams/${encodeURIComponent(alias)}/activate`, { method: 'POST' });
+  return readJson(res);
+}
+
+/**
+ * 删除一个预置上游组（#156）：仍有 profile 引用该别名 → 409（先重绑再删）；
+ * 否则转发网关删除（existed=false 表示该组此前不存在，幂等）。
+ */
+export async function deleteGatewayUpstreamGroup(alias: string): Promise<Schemas['GatewayUpstreamAliasResult']> {
+  const res = await authedFetch(`/v1/gateway/upstreams/${encodeURIComponent(alias)}`, { method: 'DELETE' });
+  return readJson(res);
+}
+
+/**
+ * 改预置上游组别名（#156）：网关先原子改键名（不改值、不碰生效槽），CP 随后把引用
+ * 旧名的 profile 重绑到新名——失败项在 failed 里逐条返回，不回滚（键名已改）。
+ */
+export async function renameGatewayUpstream(
+  alias: string,
+  req: Schemas['GatewayUpstreamGroupRename'],
+): Promise<Schemas['GatewayUpstreamRenameResult']> {
+  const res = await authedFetch(`/v1/gateway/upstreams/${encodeURIComponent(alias)}/rename`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
   return readJson(res);
 }
 
