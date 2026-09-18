@@ -96,6 +96,46 @@ func TestHTTPClientDoesNotRetainRemoteErrorBody(t *testing.T) {
 	}
 }
 
+// TestHTTPClientRemoteStatusMapping pin 远端状态 → Error.Status 的映射（#152）：
+// 400/404 透传（http 层据此返回 INVALID_ARGUMENT / UPSTREAM_ALIAS_NOT_FOUND），
+// 401/405/5xx 保持 502；Remote 保留原值。
+// live 反例：未定义别名回 502「gateway request failed」而非 404。
+func TestHTTPClientRemoteStatusMapping(t *testing.T) {
+	cases := []struct {
+		remote int
+		want   int
+	}{
+		{http.StatusBadRequest, http.StatusBadRequest},
+		{http.StatusNotFound, http.StatusNotFound},
+		{http.StatusUnauthorized, http.StatusBadGateway},
+		{http.StatusMethodNotAllowed, http.StatusBadGateway},
+		{http.StatusInternalServerError, http.StatusBadGateway},
+	}
+	for _, tc := range cases {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.remote)
+			_, _ = w.Write([]byte("{\"error\":{\"code\":\"x\",\"message\":\"sensitive-body\"}}"))
+		}))
+		client, err := NewHTTPClient(server.URL, server.URL, "fixture-value", server.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.ActivateUpstream(context.Background(), "corp")
+		server.Close()
+
+		var gatewayErr *Error
+		if !errors.As(err, &gatewayErr) {
+			t.Fatalf("remote=%d err=%v", tc.remote, err)
+		}
+		if gatewayErr.Status != tc.want || gatewayErr.Remote != tc.remote {
+			t.Fatalf("remote=%d Status=%d Remote=%d, want Status=%d Remote=%d", tc.remote, gatewayErr.Status, gatewayErr.Remote, tc.want, tc.remote)
+		}
+		if strings.Contains(err.Error(), "sensitive-body") {
+			t.Fatalf("remote=%d error retained remote body: %v", tc.remote, err)
+		}
+	}
+}
+
 func TestNewHTTPClientRejectsURLPath(t *testing.T) {
 	if _, err := NewHTTPClient("http://gateway:8081/admin", "http://gateway:8080", "token", nil); err == nil {
 		t.Fatal("URL path should be rejected")
