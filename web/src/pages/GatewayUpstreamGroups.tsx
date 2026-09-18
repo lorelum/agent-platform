@@ -138,7 +138,7 @@ export function UpstreamGroupsCard({
           onConfigChanged(next);
           setNotice(`已更新组「${saved.alias}」的凭据（指纹 ${group.keyFingerprint} → ${saved.keyFingerprint}）并已切换到新凭据（generation ${next.generation}）；下一次请求起生效`);
         } else {
-          setNotice(`已更新组「${saved.alias}」的凭据（指纹 ${group.keyFingerprint} → ${saved.keyFingerprint}）；**生效槽仍是旧值**，需点「切换到此组」才会生效`);
+          setNotice(`已更新组「${saved.alias}」的凭据（指纹 ${group.keyFingerprint} → ${saved.keyFingerprint}）；生效槽仍是旧值，需点「切换到此组」才会生效`);
         }
       }
       await load();
