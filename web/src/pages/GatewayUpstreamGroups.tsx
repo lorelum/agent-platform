@@ -268,7 +268,7 @@ export function UpstreamGroupsCard({
           </div>
         )
       ) : null}
-      {view !== null && activeAlias === null ? (
+      {view !== null && groups.length > 0 && activeAlias === null ? (
         <p className="muted">
           当前生效槽与任何组都不同（手工切换态）：生效 key 指纹 {activeFingerprint ?? '—'}。可用「切换上游」改回某组的值，或直接切到上面任一组。
         </p>
@@ -445,6 +445,11 @@ function GroupForm({
       return;
     }
     if (renaming) {
+      // 改名撞名不会覆盖对方（网关侧 409），在这里先拦下：少一次必失败的往返，文案也更直白。
+      if (existingGroups.some((g) => g.alias === alias.trim())) {
+        setFormError(`名字「${alias.trim()}」已被另一组占用。改名不会覆盖它——请换个名字，或先处理那一组。`);
+        return;
+      }
       setFormError(null);
       onSubmit(alias.trim(), initialBaseURL, '', false);
       return;
