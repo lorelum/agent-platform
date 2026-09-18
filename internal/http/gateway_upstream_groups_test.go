@@ -76,11 +76,20 @@ func TestPutGatewayUpstreamGroupForwardsValues(t *testing.T) {
 
 func TestPutGatewayUpstreamGroupMapsGatewayConflict(t *testing.T) {
 	s, fake, _ := newGroupServer(t)
-	fake.groupErr = &gatewayclient.Error{Operation: "/admin/upstreams/{alias}", Status: http.StatusConflict, Err: errors.New("conflict")}
+	// #156 验收反馈：网关报文点名了冲突组，CP 必须原样带上——只给通用文案时
+	// 界面（以及调用方）看不出跟哪一组撞了。
+	fake.groupErr = &gatewayclient.Error{
+		Operation: "/admin/upstreams/{alias}", Status: http.StatusConflict,
+		Detail: `upstream group "relay-2" has the same base-url and api-key pair`,
+		Err:    errors.New("conflict"),
+	}
 	rec := doBodyReq(t, s.Handler(), "PUT", "/v1/gateway/upstreams/relay", "test-token",
 		`{"baseURL":"http://upstream.example:3000","apiKey":"sk-new"}`)
 	if rec.Code != http.StatusConflict || decodeError(t, rec).Error.Code != "CONFLICT" {
 		t.Fatalf("网关 409 映射 = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "relay-2") {
+		t.Fatalf("409 应带上网关点名的冲突组: %s", rec.Body.String())
 	}
 }
 
