@@ -34,13 +34,24 @@ concurrency:
 permissions:
   contents: read
 
+# 执行面（#150）：所有 job 的 runs-on 由 repo variable CI_RUNNER 决定——
+#   未设置 → GitHub 托管机（与切换前完全一致，即默认态）；
+#   设为 ["self-hosted","Linux","X64","ap-ci"] → 自托管 runner（运行分钟不计费）。
+# 切换与回滚都是改/删这一个变量：零 PR、零代码改动。必需性：runner 掉线时匹配
+# 不到标签的 job 是排队等待而非快速失败，逃生门只能是"把变量删回默认"。
+# 标签大小写照 runner 实报写（API 报 Linux/X64，与文档示例的 linux/x64 不同）。
 jobs:
   verify:
     name: go build · vet · test · ts typecheck
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
     timeout-minutes: 15
     # 草稿 PR 零 CI（#148）：唯一能砍 run 数的杠杆；push / tag 事件不受影响
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # fork 守卫（#150）：fork 来源的 PR 不落自托管机（PR 代码 = 该机等价 root）；
+    # 非 PR 事件下 pull_request 对象为空，故整段以 event_name 短路
+    if: >-
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
 
     steps:
       - name: Checkout
@@ -93,13 +104,16 @@ jobs:
   # 与 verify 并行，不阻塞镜像构建关键路径（web 不进任何镜像）。
   preflight:
     name: preflight · contract drift + web build + image changes
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
     timeout-minutes: 15
     # 事件门控与 draft 门控（#148）。语义收紧：tag push 上本 job 不再运行
     # （tag 触发下只有 verify 与 release-retag 有意义），已写进 project-conventions §7。
+    # fork 守卫同 verify（#150）。
     if: >-
       (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
-      (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
+      (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
     # PR 事件下 paths-filter 走 PR files API，需要 pull-requests: read
     # （workflow 级只给了 contents: read，会压掉其它 scope）——合并 job 时随迁，#148
     permissions:
@@ -198,12 +212,13 @@ jobs:
 
   image-build:
     name: docker build (no push)
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
     timeout-minutes: 20
     needs: [verify, preflight]
     if: >-
       github.event_name == 'pull_request' &&
       !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
       (needs.preflight.outputs.control-plane == 'true' ||
       needs.preflight.outputs.codex-worker == 'true' ||
       needs.preflight.outputs.llm-gateway-v2 == 'true')
@@ -260,7 +275,7 @@ jobs:
   # sha tag——release-retag 的输入。
   push-ghcr:
     name: build & push images (main)
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
     timeout-minutes: 30
     needs: [verify, preflight]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -385,7 +400,7 @@ jobs:
   # 前置条件见 deploy/baseline/README（定版 SOP：commit 的 main CI 先绿）。
   release-retag:
     name: retag release from sha digest (no build)
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
     timeout-minutes: 10
     needs: [verify]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')

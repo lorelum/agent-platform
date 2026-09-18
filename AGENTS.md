@@ -35,6 +35,7 @@ AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi
 - **仅文档变更的 PR 整体跳过**（`paths-ignore`: `docs/**`、`**/*.md`）。本仓库是 Free 私有库、**无 branch protection**：合并前全绿纯靠人守约定，docs-only PR 没有任何自动门禁兜底。
 - **计费按 job 向上取整到分钟**（GitHub 托管 runner）：6 秒的 job 也记 1 分钟，同一 job 内加速不省额度——要省只能"减少 job 数"或"让 job 被跳过"。新增 job 前先想能不能并进 `preflight`。
 - **job 结构**：`verify`（go build/vet/test-race + ts typecheck + npm test）与 `preflight`（OpenAPI 生成物 gen+diff、web build、镜像变更判定）并行 → `image-build`（PR 侧 no-push）→ `push-ghcr`（main）→ `release-retag`（tag）。tag push 上只跑 `verify` 与 `release-retag`。
+- **执行面由 repo variable `CI_RUNNER` 决定**（#150）：5 处 `runs-on` 都是 `${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}`——变量未设置 = GitHub 托管机（默认态），设为 `["self-hosted","Linux","X64","ap-ci"]` = 自托管 runner（分钟不计费）。**切换与回滚都只改/删这个变量，零 PR**；逃生门必需，因为 runner 掉线时匹配不到标签的 job 是排队等待而不是失败。标签大小写照 runner 实报写（API 报 `Linux`/`X64`，不是文档示例的小写）。PR 侧 job 带 fork 守卫：fork 来源的 PR 不落自托管机（PR 代码 = 那台机器的等价 root）。
 - **TS 测试文件清单唯一真源 = `agent-runtime/package.json` 的 test 脚本**，CI 只调 `npm test`，不在 ci.yml 里硬编码文件列表（硬编码曾漏跑两个文件）。
 
 ## 代码规则（Go）
