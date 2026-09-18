@@ -80,6 +80,24 @@ export function UpstreamGroupsCard({
     void load();
   }, [load]);
 
+  // 生效槽 generation 变化（外部改上游：上游配置卡保存等）→ 「生效中」是按值判定，槽一变
+  // 就必须重算，否则组卡停留在旧标记、要手动刷页面（#162）。首次取到不算变化（同
+  // ModelsCard 的纪律），避免冷启动多发一次；组卡自身的操作也会带来一次 generation 变化
+  // → 这里多拉一次（一次小 GET），换掉一条「自己操作时要记得同步 ref」的隐式约定。
+  const seenGenerationRef = useRef<number | null>(null);
+  useEffect(() => {
+    const generation = config?.generation ?? null;
+    if (generation === null) return;
+    if (seenGenerationRef.current === null) {
+      seenGenerationRef.current = generation;
+      return;
+    }
+    if (seenGenerationRef.current !== generation) {
+      seenGenerationRef.current = generation;
+      void load();
+    }
+  }, [config?.generation, load]);
+
   async function run(action: () => Promise<void>) {
     if (busyRef.current) return;
     busyRef.current = true;
