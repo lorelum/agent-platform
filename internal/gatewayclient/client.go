@@ -385,23 +385,23 @@ func decodeJSONResponse[T any](resp *http.Response, op string) (T, error) {
 	return out, nil
 }
 
-// readRemoteDetail 从网关错误响应体里取可读原因（`{"error":{"message":…}}` 的 message）。
-// 解析失败或形状不符返回空串——诊断信息的缺失绝不该让错误映射本身失败。#156 验收反馈：
-// 组操作的 409（整对值重复/改名撞名）要点名冲突组，而点名只存在于网关报文里。
+// readRemoteDetail 从网关管理面错误体里取可读原因（`{"code":…,"message":…}` 的 message）。
+// 形状真源 = internal/gateway 的 writeError（扁平两键，**没有** CP 那种 {"error":{…}} 信封；
+// live 教训：按信封解析会静默拿到空串，界面上仍只有通用文案）。解析失败或 message 为空返回
+// 空串——诊断信息的缺失绝不该让错误映射本身失败。#156 验收反馈：组操作的 409（整对值重复/
+// 改名撞名）要点名冲突组，而点名只存在于网关报文里。
 func readRemoteDetail(body io.Reader) string {
 	raw, err := io.ReadAll(io.LimitReader(body, 4<<10))
 	if err != nil {
 		return ""
 	}
-	var envelope struct {
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
+	var payload struct {
+		Message string `json:"message"`
 	}
-	if json.Unmarshal(raw, &envelope) != nil {
+	if json.Unmarshal(raw, &payload) != nil {
 		return ""
 	}
-	return truncateRunes(strings.TrimSpace(envelope.Error.Message), 300)
+	return truncateRunes(strings.TrimSpace(payload.Message), 300)
 }
 
 // remoteStatusDetail 只在「透传」的状态上取远端报文（与 remoteStatus 的 switch 同集合）：

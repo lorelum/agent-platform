@@ -400,3 +400,23 @@ func TestAdminOverlongPutBody(t *testing.T) {
 		t.Fatalf("超限 PUT body: %d", code)
 	}
 }
+
+// TestWriteErrorBodyShape pin 管理面错误体形状 = 扁平 `{"code","message"}`，**没有**
+// `{"error":{…}}` 信封。跨仓依赖方：control-plane 的 gatewayclient.readRemoteDetail
+// 按这个形状取 message 拼进对外 409 文案（#164）——形状一改，那边会静默拿到空串，
+// 界面上就只剩通用文案（live 踩过：客户端曾按信封解析）。
+func TestWriteErrorBodyShape(t *testing.T) {
+	const message = `取值与预置组 "relay-2" 完全相同`
+	rec := httptest.NewRecorder()
+	writeError(rec, http.StatusConflict, "upstream_group_conflict", message)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status=%d", rec.Code)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body=%s err=%v", rec.Body.String(), err)
+	}
+	if len(body) != 2 || body["code"] != "upstream_group_conflict" || body["message"] != message {
+		t.Fatalf("错误体不再是扁平 {code,message}（会打破 gatewayclient.readRemoteDetail）: %s", rec.Body.String())
+	}
+}

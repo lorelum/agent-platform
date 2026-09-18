@@ -96,6 +96,14 @@ func TestHTTPClientDoesNotRetainRemoteErrorBody(t *testing.T) {
 	}
 }
 
+// gatewayErrorFixture 是网关管理面错误体的**真实形状**：扁平 {"code","message"}，
+// 没有 CP 那种 {"error":{…}} 信封（真源 internal/gateway 的 writeError，同侧由
+// TestWriteErrorBodyShape pin 住）。曾经这里写的是信封形状 → 客户端 Detail 恒空、
+// live 上 409 仍只有通用文案（#164 的 live 复验暴露，属 #119 同类：fixture 自造形状
+// 掩盖真实行为）。
+const gatewayErrorFixture = `{"code":"upstream_group_conflict","message":"取值与预置组 \"relay-2\" 完全相同"}`
+const gatewayErrorFixtureMessage = `取值与预置组 "relay-2" 完全相同`
+
 // TestHTTPClientRemoteStatusMapping pin 远端状态 → Error.Status 的映射（#152/#156）：
 // 400/404/409 透传（http 层据此返回 INVALID_ARGUMENT / UPSTREAM_ALIAS_NOT_FOUND /
 // CONFLICT——409 是组操作的取值或名字冲突），401/405/5xx 保持 502；Remote 保留原值。
@@ -119,7 +127,7 @@ func TestHTTPClientRemoteStatusMapping(t *testing.T) {
 	for _, tc := range cases {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(tc.remote)
-			_, _ = w.Write([]byte("{\"error\":{\"code\":\"x\",\"message\":\"sensitive-body\"}}"))
+			_, _ = w.Write([]byte(gatewayErrorFixture))
 		}))
 		client, err := NewHTTPClient(server.URL, server.URL, "fixture-value", server.Client())
 		if err != nil {
@@ -136,18 +144,18 @@ func TestHTTPClientRemoteStatusMapping(t *testing.T) {
 			t.Fatalf("remote=%d Status=%d Remote=%d, want Status=%d Remote=%d", tc.remote, gatewayErr.Status, gatewayErr.Remote, tc.want, tc.remote)
 		}
 		if tc.wantDetail {
-			if gatewayErr.Detail != "sensitive-body" {
-				t.Fatalf("remote=%d Detail=%q, want 网关报文的 message", tc.remote, gatewayErr.Detail)
+			if gatewayErr.Detail != gatewayErrorFixtureMessage {
+				t.Fatalf("remote=%d Detail=%q, want %q（网关真实形状是扁平 {code,message}）", tc.remote, gatewayErr.Detail, gatewayErrorFixtureMessage)
 			}
-			if !strings.Contains(err.Error(), "sensitive-body") {
+			if !strings.Contains(err.Error(), "relay-2") {
 				t.Fatalf("remote=%d 透传状态的报文原因应进错误文案: %v", tc.remote, err)
 			}
-			if strings.Contains(err.Error(), `{"error"`) {
-				t.Fatalf("remote=%d 错误链保留了原始 body: %v", tc.remote, err)
+			if strings.Contains(err.Error(), `"code"`) {
+				t.Fatalf("remote=%d 只应留 message，原始 body 不入错误链: %v", tc.remote, err)
 			}
 			continue
 		}
-		if gatewayErr.Detail != "" || strings.Contains(err.Error(), "sensitive-body") {
+		if gatewayErr.Detail != "" || strings.Contains(err.Error(), "relay-2") {
 			t.Fatalf("remote=%d 塌缩状态不应读/留远端报文: Detail=%q err=%v", tc.remote, gatewayErr.Detail, err)
 		}
 	}
