@@ -212,23 +212,29 @@ function ExpectedConfigCard({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
 
+  // fetchConfig 只做「拉一次并落状态」，不带重入守卫：保存成功与 409 重拉都必须绕过守卫
+  // 直接调用（在 busy 作用域里调 load() 会被守卫静默吞掉——issue #160 的根因）。
+  const fetchConfig = useCallback(async () => {
+    const next = await withNetworkGuard(() => getContainerConfig(id));
+    setLoaded(next);
+    setText(next.config === null ? '' : JSON.stringify(next.config, null, 2));
+    setDirty(false);
+  }, [id]);
+
   const load = useCallback(async () => {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
-      const next = await withNetworkGuard(() => getContainerConfig(id));
-      setLoaded(next);
-      setText(next.config === null ? '' : JSON.stringify(next.config, null, 2));
-      setDirty(false);
+      await fetchConfig();
     } catch (err) {
       setError(err);
     } finally {
       busyRef.current = false;
       setBusy(false);
     }
-  }, [id]);
+  }, [fetchConfig]);
 
   useEffect(() => {
     void load();
@@ -257,11 +263,20 @@ function ExpectedConfigCard({ id }: { id: string }) {
         updateContainerConfig(id, { version: loaded.version, config: parsed as Record<string, unknown> }),
       );
       setNotice(`已保存期望配置（version ${result.version}）`);
-      await load(); // 回读刷新：version 与规范化后的 config 以服务端为准
+      try {
+        await fetchConfig(); // 回读刷新：version 与规范化后的 config 以服务端为准
+      } catch (reloadErr) {
+        setError(reloadErr); // 保存已成功；回读失败按读取错误呈现（可点「刷新」重试）
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        setFormError('配置已被他处更新（版本过期），已重新拉取最新值，请确认后再次保存。');
-        await load();
+        try {
+          await fetchConfig();
+          setFormError('配置已被他处更新（版本过期），已重新拉取最新值，请确认后再次保存。');
+        } catch (reloadErr) {
+          setError(reloadErr);
+          setFormError('配置已被他处更新（版本过期）；重新拉取失败，请点「刷新」后再保存。');
+        }
       } else {
         setError(err);
       }
