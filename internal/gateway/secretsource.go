@@ -16,6 +16,54 @@ const (
 	SecretKeyAdminToken      = "admin-token"
 )
 
+// 预置上游组键（ADR 0010）：upstream-<alias>-base-url / upstream-<alias>-api-key，
+// 可选键、集群侧维护；激活 = 把这一对值拷入上面的生效槽。同一命名规则在
+// control-plane 侧有一份等价实现（internal/k8s/upstream.go，注释对齐），
+// 两侧各自测试钉住——不共享包是为了守住 ADR 0003 的 stdlib-only 依赖闭包。
+const (
+	presetBaseURLPrefix = "upstream-"
+	presetBaseURLSuffix = "-base-url"
+	presetAPIKeySuffix  = "-api-key"
+)
+
+// PresetBaseURLKey / PresetAPIKeyKey 返回别名的预置组键名。
+func PresetBaseURLKey(alias string) string {
+	return presetBaseURLPrefix + alias + presetBaseURLSuffix
+}
+
+// PresetAPIKeyKey 返回别名的预置 key 键名。
+func PresetAPIKeyKey(alias string) string {
+	return presetBaseURLPrefix + alias + presetAPIKeySuffix
+}
+
+// ValidUpstreamAlias 校验别名形状（ADR 0010：^[a-z0-9]([a-z0-9-]*[a-z0-9])?$，<=63）——
+// 别名会被拼进 Secret 键名，形状不合规即拒（含路径穿越形状的输入）。
+func ValidUpstreamAlias(alias string) bool {
+	if alias == "" || len(alias) > 63 {
+		return false
+	}
+	for i := 0; i < len(alias); i++ {
+		c := alias[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		case c == '-':
+			if i == 0 || i == len(alias)-1 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// ErrUpstreamAliasNotFound —— 预置组未定义（键缺失或值为空）；管理面映射 404。
+var ErrUpstreamAliasNotFound = errors.New("gateway: preset upstream alias not found")
+
+// ErrUpstreamConfigInvalid —— 预置组取值非法（origin 形状 / key 校验不过）。
+// 管理面映射 400：是集群侧配置错误，不是请求方错误，但同样是「不能生效」。
+var ErrUpstreamConfigInvalid = errors.New("gateway: preset upstream config invalid")
+
 // ErrSecretNotFound —— Get 时 Secret 不存在（启动时 fail-closed 报错；
 // relist 时转译为 DELETED 语义：保留 last-known-good 继续服务）。
 var ErrSecretNotFound = errors.New("secret not found")

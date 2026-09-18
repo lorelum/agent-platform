@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"math/rand"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -177,6 +178,37 @@ func (s *Store) Apply(ctx context.Context, baseURL, apiKey *string) (changed boo
 	case <-ctx.Done():
 		return false, 0, fmt.Errorf("apply 处理超时/取消: %w", ctx.Err())
 	}
+}
+
+// ActivateUpstreamAlias 把预置组 upstream-<alias>-base-url / -api-key 拷入生效槽
+// （ADR 0010）：只接受别名，凭据值只在网关进程与 Secret 之间流转。读取失败/键缺失
+// 返回 ErrUpstreamAliasNotFound；写回走与 PUT /admin/config 相同的 Apply 语义
+// （幂等比对、generation 递增、异步写回 Secret）。
+func (s *Store) ActivateUpstreamAlias(ctx context.Context, alias string) (changed bool, generation uint64, err error) {
+	if !ValidUpstreamAlias(alias) {
+		return false, 0, fmt.Errorf("非法上游别名（须匹配 ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$）")
+	}
+	// 预置组必须现读 Secret：内存快照只持有生效槽（预置组变化不需要热载）。
+	getCtx, cancel := context.WithTimeout(ctx, s.opts.PatchTimeout)
+	defer cancel()
+	data, _, err := s.secret.Get(getCtx)
+	if err != nil {
+		return false, 0, fmt.Errorf("读取预置上游组: %w", err)
+	}
+	baseURL := strings.TrimSpace(string(data.Fields[PresetBaseURLKey(alias)]))
+	apiKey := strings.TrimSpace(string(data.Fields[PresetAPIKeyKey(alias)]))
+	if baseURL == "" || apiKey == "" {
+		return false, 0, fmt.Errorf("%w: %s", ErrUpstreamAliasNotFound, alias)
+	}
+	// 先就地校验再进 Apply：预置组取值非法要能与管理面 400 对上（Apply 内还会再校验一次，
+	// 同一矩阵同一函数，无第二套规则）。
+	if _, err := validateUpstreamOrigin(baseURL, s.opts.Matrix); err != nil {
+		return false, 0, fmt.Errorf("%w: origin 校验不过", ErrUpstreamConfigInvalid)
+	}
+	if err := ValidateUpstreamAPIKey(apiKey); err != nil {
+		return false, 0, fmt.Errorf("%w: key 校验不过", ErrUpstreamConfigInvalid)
+	}
+	return s.Apply(ctx, &baseURL, &apiKey)
 }
 
 func (s *Store) setPersist(st PersistState) { s.persist.Store(&st) }

@@ -125,9 +125,14 @@ export async function deleteProfile(id: string): Promise<void> {
   await expectNoContent(res);
 }
 
-/** 当前上游的模型名单（控制面代理，id 最小投影）。503=凭据未配置 / 502=被拒 / 504=超时。 */
-export async function listUpstreamModels(): Promise<Schemas['UpstreamModelList']> {
-  const res = await authedFetch('/v1/catalog/upstream-models');
+/**
+ * 模型名单（控制面代理，id 最小投影）。alias 缺省 = 当前生效上游；
+ * 指定 = 该预置上游组（#146）。503=生效槽凭据未配置 / 404=别名未定义 /
+ * 502=被拒或端点不支持 / 504=超时。
+ */
+export async function listUpstreamModels(alias?: string): Promise<Schemas['UpstreamModelList']> {
+  const query = alias === undefined || alias === '' ? '' : `?alias=${encodeURIComponent(alias)}`;
+  const res = await authedFetch(`/v1/catalog/upstream-models${query}`);
   return readJson(res);
 }
 
@@ -222,6 +227,13 @@ export async function gatewayConfig(): Promise<Schemas['GatewayConfigView']> {
   const res = await authedFetch('/v1/gateway/config');
   return readJson(res);
 }
+
+/** 预置上游组与当前生效组（#146）：只含别名与 active 标记，凭据不出接口。 */
+export async function gatewayUpstreams(): Promise<Schemas['GatewayUpstreamsView']> {
+  const res = await authedFetch('/v1/gateway/upstreams');
+  return readJson(res);
+}
+
 
 // 便于页面统一 import：把 ApiError 类型再导出一次
 export type { ApiError };

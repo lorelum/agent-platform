@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -81,6 +82,8 @@ func (a *AdminPlane) Handler() http.Handler {
 			a.auth(a.handleHealth)(w, r)
 		case r.Method == http.MethodPost && r.URL.Path == "/admin/probe":
 			a.auth(a.handleProbe)(w, r)
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/admin/upstreams/") && strings.HasSuffix(r.URL.Path, "/activate"):
+			a.auth(a.handleActivateUpstream)(w, r)
 		default:
 			writeError(w, http.StatusNotFound, "not_found", "白名单外路径/方法")
 		}
@@ -219,6 +222,44 @@ func (a *AdminPlane) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, view) // 幂等：无变化
+}
+
+// handleActivateUpstream 处理 POST /admin/upstreams/{alias}/activate（ADR 0010）：
+// 只接受别名，预置组凭据在 Store 内拷入生效槽——key 值不进日志、不回显。
+func (a *AdminPlane) handleActivateUpstream(w http.ResponseWriter, r *http.Request) {
+	const prefix, suffix = "/admin/upstreams/", "/activate"
+	alias := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, prefix), suffix)
+	if !ValidUpstreamAlias(alias) {
+		// 形状不合规（含路径穿越、大写、空别名）——直接 400，不落到 Secret 读取
+		writeError(w, http.StatusBadRequest, "invalid_argument", "别名须匹配 ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	changed, _, err := a.store.ActivateUpstreamAlias(ctx, alias)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrUpstreamAliasNotFound):
+			writeError(w, http.StatusNotFound, "upstream_alias_not_found", fmt.Sprintf("预置上游组 %q 未定义（Secret 缺少 %s / %s 或值为空）", alias, PresetBaseURLKey(alias), PresetAPIKeyKey(alias)))
+		case errors.Is(err, ErrSecretNotFound):
+			writeError(w, http.StatusNotFound, "upstream_alias_not_found", "网关配置 Secret 不存在")
+		case errors.Is(err, ErrUpstreamConfigInvalid):
+			writeError(w, http.StatusBadRequest, "invalid_argument", "预置组取值非法（origin 形状或 key 校验不通过）")
+		default:
+			writeError(w, http.StatusInternalServerError, "internal", "上游激活失败")
+		}
+		return
+	}
+	view, ok := a.configView()
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "no_configuration", "无生效配置")
+		return
+	}
+	if changed {
+		writeJSON(w, http.StatusAccepted, view) // 有效变更：202（与 PUT /admin/config 同语义）
+		return
+	}
+	writeJSON(w, http.StatusOK, view) // 幂等：生效槽已是该组取值
 }
 
 // decodeUpdateFields 解出 (baseURL, apiKey) 更新指针。

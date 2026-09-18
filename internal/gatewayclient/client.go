@@ -104,6 +104,9 @@ type HealthResult struct {
 type Client interface {
 	GetConfig(context.Context) (ConfigView, error)
 	UpdateConfig(context.Context, ConfigUpdate) (ConfigView, error)
+	// ActivateUpstream 切换到一个预置上游组（ADR 0010）：只传别名，凭据拷贝在
+	// 网关进程内完成（key 不经过控制面）；别名未定义时网关返回 404。
+	ActivateUpstream(context.Context, string) (ConfigView, error)
 	GetHealth(context.Context) (HealthResult, error)
 	Probe(context.Context) (HealthResult, error)
 	ListModels(context.Context) (json.RawMessage, error)
@@ -199,6 +202,40 @@ func (c *HTTPClient) UpdateConfig(ctx context.Context, update ConfigUpdate) (Con
 		return ConfigView{}, err
 	}
 	return decodeJSONResponse[ConfigView](resp, "/admin/config")
+}
+
+// ActivateUpstream 调用管理面 POST /admin/upstreams/{alias}/activate。
+// 别名形状在 CP 侧已校验；此处只做路径拼接（不做转义/规范化，拒非法形状）。
+func (c *HTTPClient) ActivateUpstream(ctx context.Context, alias string) (ConfigView, error) {
+	if !validAlias(alias) {
+		return ConfigView{}, &Error{Operation: "/admin/upstreams/{alias}/activate", Status: http.StatusBadRequest, Err: errors.New("invalid upstream alias")}
+	}
+	path := "/admin/upstreams/" + alias + "/activate"
+	resp, err := c.adminRequest(ctx, http.MethodPost, path, nil)
+	if err != nil {
+		return ConfigView{}, err
+	}
+	return decodeJSONResponse[ConfigView](resp, path)
+}
+
+// validAlias 与网关侧 ValidUpstreamAlias / storage 侧同规则（ADR 0010）。
+func validAlias(alias string) bool {
+	if alias == "" || len(alias) > 63 {
+		return false
+	}
+	for i := 0; i < len(alias); i++ {
+		ch := alias[i]
+		switch {
+		case ch >= 'a' && ch <= 'z', ch >= '0' && ch <= '9':
+		case ch == '-':
+			if i == 0 || i == len(alias)-1 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (c *HTTPClient) GetHealth(ctx context.Context) (HealthResult, error) {

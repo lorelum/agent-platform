@@ -329,6 +329,40 @@ func TestDesiredConfigAndJSONValidation(t *testing.T) {
 	if err := s.CreateCatalogProfile(ctx, &CatalogProfile{ID: "p5", Framework: "codex", Name: "scalar", DataJSON: `true`}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("scalar data err=%v", err)
 	}
+	// upstreamAlias（#146 / ADR 0010）：可空列往返 + 形状校验 + 解除关联
+	if err := s.CreateCatalogProfile(ctx, &CatalogProfile{ID: "p-alias", Framework: "codex", Name: "bound", DataJSON: `{}`, UpstreamAlias: "corp"}); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := s.GetCatalogProfile(ctx, "p-alias")
+	if err != nil || bound.UpstreamAlias != "corp" {
+		t.Fatalf("alias 往返失败: %+v err=%v", bound, err)
+	}
+	if err := s.UpdateCatalogProfile(ctx, "p-alias", &CatalogProfile{ID: "p-alias", Framework: "codex", Name: "bound", DataJSON: `{}`, UpstreamAlias: ""}); err != nil {
+		t.Fatal(err)
+	}
+	unbound, err := s.GetCatalogProfile(ctx, "p-alias")
+	if err != nil || unbound.UpstreamAlias != "" {
+		t.Fatalf("解除关联后 alias 应为空: %+v err=%v", unbound, err)
+	}
+	if err := s.UpdateCatalogProfile(ctx, "p-alias", &CatalogProfile{ID: "p-alias", Framework: "codex", Name: "bound", DataJSON: `{}`, UpstreamAlias: "Corp"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("大写别名应被拒: err=%v", err)
+	}
+	if err := s.CreateCatalogProfile(ctx, &CatalogProfile{ID: "p-bad-alias", Framework: "codex", Name: "bad-alias", DataJSON: `{}`, UpstreamAlias: "-x"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("中划线开头别名应被拒: err=%v", err)
+	}
+	listed, err := s.ListCatalogProfiles(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, p := range listed {
+		if p.ID == "p-alias" {
+			found = p.UpstreamAlias == ""
+		}
+	}
+	if !found {
+		t.Fatalf("列表未反映解除关联后的 alias: %+v", listed)
+	}
 	if err := s.CreateCatalogProfile(ctx, &CatalogProfile{ID: "p-ref", Framework: "codex", Name: "referenced", DataJSON: `{}`}); err != nil {
 		t.Fatal(err)
 	}

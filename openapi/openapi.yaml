@@ -218,6 +218,68 @@ paths:
           $ref: '#/components/responses/Internal'
         '504':
           $ref: '#/components/responses/Internal'
+  /v1/gateway/upstreams:
+    get:
+      tags: [gateway]
+      operationId: listGatewayUpstreams
+      summary: 列出预置上游组与当前生效组
+      description: >-
+        预置组由网关 Secret 的可选键 upstream-<alias>-base-url / -api-key 定义
+        （集群侧维护）。只返回别名与生效标记，不返回任何凭据或 baseURL 值；
+        active 由「生效槽与预置组取值一致」判定（手工切换后无匹配组则为 null）。
+      responses:
+        '200':
+          description: 预置组列表（按别名升序）+ 当前生效组
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayUpstreamsView'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '502':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Internal'
+        '504':
+          $ref: '#/components/responses/Internal'
+  /v1/gateway/upstreams/{alias}/activate:
+    post:
+      tags: [gateway]
+      operationId: activateGatewayUpstream
+      summary: 切换到指定预置上游组
+      description: >-
+        只转发别名；凭据拷贝在网关进程内完成（预置组键 → 生效槽），key 不经过
+        控制面内存、不进日志、不回显。未定义的别名 404。
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+      responses:
+        '200':
+          description: 切换成功（返回脱敏配置视图）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayConfigView'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '502':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Internal'
+        '504':
+          $ref: '#/components/responses/Internal'
   /v1/gateway/metrics:
     x-implementation-status: planned
     get:
@@ -356,11 +418,20 @@ paths:
     get:
       tags: [catalog]
       operationId: listUpstreamModels
-      summary: 当前上游的模型名单
+      summary: 上游（或指定预置组）的模型名单
       description: >-
-        控制面代理拉取网关当前上游的 /v1/models（凭据 = 网关 Secret 当前值）。
-        v1 只支持查当前上游。错误可区分：503 凭据未配置 / 502 凭据被拒或
-        端点不支持 / 504 超时。
+        控制面代理拉取上游 /v1/models：缺省用网关 Secret 生效槽凭据（当前上游），
+        带 alias 时用预置组 upstream-<alias>-base-url / -api-key 凭据。凭据只进
+        请求头，不进日志与响应。错误可区分：503 生效槽凭据未配置 / 404 指定别名
+        未配置 / 502 凭据被拒或端点不支持 / 504 超时。
+      parameters:
+        - name: alias
+          in: query
+          required: false
+          description: 预置上游组别名；缺省 = 当前生效上游。
+          schema:
+            type: string
+            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
       responses:
         '200':
           description: 上游模型名单（id 最小投影）
@@ -370,6 +441,8 @@ paths:
                 $ref: '#/components/schemas/UpstreamModelList'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
         '502':
@@ -1167,6 +1240,21 @@ components:
           type:
             - string
             - 'null'
+    GatewayUpstreamsView:
+      type: object
+      required: [aliases, activeAlias]
+      properties:
+        aliases:
+          description: Secret 中定义的预置上游组别名（升序；只含名字，不含凭据）。
+          type: array
+          items:
+            type: string
+        activeAlias:
+          description: >-
+            当前生效槽与哪个预置组一致（无匹配 = null，例如手工 PUT 切换后）。
+          type:
+            - string
+            - 'null'
     GatewayHealthView:
       type: object
       required: [status, checkedAt, cached, configGeneration]
@@ -1348,6 +1436,14 @@ components:
           type: string
         name:
           type: string
+        upstreamAlias:
+          description: >-
+            关联的预置上游组别名（引用而非拥有：凭据只在网关 Secret）；
+            null = 未关联。
+          type:
+            - string
+            - 'null'
+          pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
         data:
           description: codex 框架为四字段 entries 容器（见 CatalogProfileData）。
           oneOf:
@@ -1420,6 +1516,12 @@ components:
         name:
           type: string
           minLength: 1
+        upstreamAlias:
+          description: 关联的预置上游组别名；缺省/null = 未关联。
+          type:
+            - string
+            - 'null'
+          pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
         data:
           type: object
           additionalProperties: true
@@ -1434,6 +1536,12 @@ components:
         name:
           type: string
           minLength: 1
+        upstreamAlias:
+          description: 关联的预置上游组别名；缺省/null = 解除关联。
+          type:
+            - string
+            - 'null'
+          pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
         data:
           type: object
           additionalProperties: true
