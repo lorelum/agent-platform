@@ -13,6 +13,7 @@ import {
   activateGatewayUpstream,
   deleteGatewayUpstreamGroup,
   gatewayUpstreams,
+  listProfiles,
   putGatewayUpstreamGroup,
   renameGatewayUpstream,
 } from '../api/endpoints';
@@ -63,6 +64,10 @@ export function UpstreamGroupsCard({
   const [editing, setEditing] = useState<Group | null>(null);
   const [deleting, setDeleting] = useState<Group | null>(null);
   const [switching, setSwitching] = useState<Group | null>(null);
+  // 改名弹窗先列「引用旧名的 profile 数量」（#156 验收）：改名只换键名、引用由 CP 重绑，
+  // 数量先摆出来，避免盲改；null = 读取中，failed = 读不到（不阻塞保存）。
+  const [refCount, setRefCount] = useState<number | null>(null);
+  const [refCountFailed, setRefCountFailed] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -97,6 +102,29 @@ export function UpstreamGroupsCard({
       void load();
     }
   }, [config?.generation, load]);
+
+  // 打开「编辑」时数一遍引用该别名的 profile（改名保存后会由 CP 重绑到新名）。
+  useEffect(() => {
+    if (editing === null) {
+      setRefCount(null);
+      setRefCountFailed(false);
+      return;
+    }
+    let cancelled = false;
+    setRefCount(null);
+    setRefCountFailed(false);
+    void (async () => {
+      try {
+        const res = await withNetworkGuard(() => listProfiles());
+        if (!cancelled) setRefCount(res.items.filter((p) => (p.upstreamAlias ?? '') === editing.alias).length);
+      } catch {
+        if (!cancelled) setRefCountFailed(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [editing]);
 
   async function run(action: () => Promise<void>) {
     if (busyRef.current) return;
@@ -323,6 +351,8 @@ export function UpstreamGroupsCard({
           mode="edit"
           existingGroups={groups}
           isActiveGroup={editing.alias === activeAlias}
+          refCount={refCount}
+          refCountFailed={refCountFailed}
           busy={busy}
           error={error}
           onCancel={() => setEditing(null)}
@@ -424,6 +454,8 @@ function GroupForm({
   mode,
   existingGroups,
   isActiveGroup,
+  refCount = null,
+  refCountFailed = false,
   busy,
   error,
   onCancel,
@@ -436,6 +468,9 @@ function GroupForm({
   existingGroups: Group[];
   /** 编辑对象是否就是当前生效组（决定是否给出「保存后同时切换」）。 */
   isActiveGroup: boolean;
+  /** 引用该别名的 catalog profile 数量（改名弹窗先列引用者；null = 读取中）。 */
+  refCount?: number | null;
+  refCountFailed?: boolean;
   busy: boolean;
   error: unknown;
   onCancel: () => void;
@@ -501,7 +536,13 @@ function GroupForm({
         ) : null}
         {renaming ? (
           <div className="banner banner-info" role="note">
-            改名不改值：保存只换键名，并自动把引用旧名的 catalog profile 重绑到新名字。
+            改名不改值：保存只换键名，并自动把引用旧名的 catalog profile 重绑到新名字
+            {refCountFailed
+              ? '（引用数读取失败，不影响保存）'
+              : refCount === null
+                ? '（引用数读取中…）'
+                : `（当前被 ${refCount} 个 profile 引用）`}
+            。
           </div>
         ) : null}
         {mode === 'edit' && !renaming && isActiveGroup ? (
