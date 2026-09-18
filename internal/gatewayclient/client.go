@@ -321,8 +321,21 @@ func decodeLimited(r io.Reader, dst any) error {
 	}
 	return nil
 }
+// remoteStatus 把网关非 2xx 响应翻译为对外映射建议（Error.Status）。
+// 只透传「语义明确且调用方需要区分」的状态：#152 教训——一律塌缩 502 会让
+// http 层声明的 400/404 分支永远不可达（openapi 的 404 契约随之失守）。
+//   400：请求/配置非法，调用方要能区分「我发错了」与「网关坏了」
+//   404：请求的目标不存在（当前只有「预置上游组未定义」一种，ADR 0010）
+// 其余保持 502：401（admin token 错）是平台侧配置问题，透传成 401 会看起来像
+// 调用方未授权；405/413/5xx 属实现或远端故障，调用方不应据远端细节行事。
+// Remote 始终保留原始状态供诊断（Error() 文案含 "remote status N"）。
 func remoteStatus(op string, status int) error {
-	return &Error{Operation: op, Status: http.StatusBadGateway, Remote: status, Err: fmt.Errorf("remote status %d", status)}
+	mapped := http.StatusBadGateway
+	switch status {
+	case http.StatusBadRequest, http.StatusNotFound:
+		mapped = status
+	}
+	return &Error{Operation: op, Status: mapped, Remote: status, Err: fmt.Errorf("remote status %d", status)}
 }
 func badResponse(op string, err error) error {
 	return &Error{Operation: op, Status: http.StatusBadGateway, Err: err}

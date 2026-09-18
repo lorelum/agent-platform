@@ -564,6 +564,55 @@ func TestGatewayDependencyFailureUses502Envelope(t *testing.T) {
 	}
 }
 
+// TestGatewayUpstreamActivateThroughRealClient（#152）：走**真实** gatewayclient.HTTPClient
+// 对接 httptest 网关，证明远端状态经客户端映射后仍保持对外语义。
+// 上方 fake 直给 Error.Status 的写法曾掩盖 remoteStatus 一律塌缩 502 的缺陷——
+// live 上「别名未定义」回 502 而非 openapi 声明的 404（AGENTS.md「真 fake」纪律）。
+func TestGatewayUpstreamActivateThroughRealClient(t *testing.T) {
+	cases := []struct {
+		name      string
+		remote    int
+		wantCode  int
+		wantError string
+	}{
+		{"远端 404（别名未定义）保持 404", http.StatusNotFound, http.StatusNotFound, "UPSTREAM_ALIAS_NOT_FOUND"},
+		{"远端 400（预置组取值非法）保持 400", http.StatusBadRequest, http.StatusBadRequest, "INVALID_ARGUMENT"},
+		{"远端 401（admin token 错）不冒泡成 401", http.StatusUnauthorized, http.StatusBadGateway, "INTERNAL"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/admin/upstreams/corp/activate" || r.Method != http.MethodPost {
+					t.Errorf("网关收到意外请求 %s %s", r.Method, r.URL.Path)
+				}
+				w.WriteHeader(tc.remote)
+				_, _ = w.Write([]byte("{\"error\":{\"code\":\"upstream_alias_not_found\",\"message\":\"remote-body\"}}"))
+			}))
+			defer gateway.Close()
+
+			client, err := gatewayclient.NewHTTPClient(gateway.URL, gateway.URL, "fixture-value", gateway.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token"}
+			store, err := storage.Open(context.Background(), cfg.DBPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			s := NewServerWithGateway(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), client)
+
+			rec := doReq(t, s.Handler(), "POST", "/v1/gateway/upstreams/corp/activate", "test-token")
+			if rec.Code != tc.wantCode {
+				t.Fatalf("远端 %d → 对外 %d, want %d body=%s", tc.remote, rec.Code, tc.wantCode, rec.Body.String())
+			}
+			if got := decodeError(t, rec); got.Error.Code != tc.wantError {
+				t.Fatalf("远端 %d → code=%q, want %q", tc.remote, got.Error.Code, tc.wantError)
+			}
+		})
+	}
+}
+
 func TestRecordAuditUsesIndependentContext(t *testing.T) {
 	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token"}
 	store, err := storage.Open(context.Background(), cfg.DBPath)
