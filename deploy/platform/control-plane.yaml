@@ -66,17 +66,17 @@ spec:
         fsGroup: 1000
       containers:
       - name: control-plane
-        # baseline-v2.7：#156 预置组自助管理（groups 视图带 baseURL/key 指纹 +
-        # 建/删/改名转发 + 删除守卫与改名重绑编排；网关侧三端点同 tag 发布）；
-        # 业务线基线见 v2.6（#152 远端状态映射修复）、v2.5（#146 预置组 +
-        # alias 取数/激活路由）、v2.4（CA 根证书修复）。tag 命名空间全仓库
-        # 统一（retag job 一个 tag 同时 stamp control-plane/codex-worker/
-        # llm-gateway 三镜像）——v1.x 系 worker/旧 Bun CP 线、v2.0–v2.6 均已
+        # baseline-v2.8：#166 paseo 暴露面一级化（worker-<hex12>.lorelum.com +
+        # CF 橙云复用 zone * 通配；前缀常量 PaseoHostnamePrefix 进二进制，
+        # worker-router 改名随同 tag）；业务线基线见 v2.7（#156 预置组自助
+        # 管理）、v2.6（#152 远端状态映射修复）。tag 命名空间全仓库统一
+        # （retag job 一个 tag 同时 stamp control-plane/codex-worker/
+        # llm-gateway 三镜像）——v1.x 系 worker/旧 Bun CP 线、v2.0–v2.7 均已
         # 占用，复用会静默拉到旧镜像。SOP：发布 PR 内预引 next tag → merge →
         # main CI 绿 → git tag（打在 merge commit）→ release-retag → apply
         # （仅 retag 完成后；提前 apply = 镜像不存在，ImagePullBackOff
         # 响亮失败非静默）。
-        image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.7
+        image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.8
         imagePullPolicy: IfNotPresent
         ports:
         - name: api
