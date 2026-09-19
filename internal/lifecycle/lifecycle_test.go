@@ -105,9 +105,6 @@ func (f *fakeOperator) DeleteWithPVCs(_ context.Context, ref k8s.ObjectRefs) err
 	f.deleteWithPVCCalls++
 	return nil
 }
-func (f *fakeOperator) Observe(context.Context, k8s.ObjectRefs, func(k8s.Observation)) error {
-	return nil
-}
 func (f *fakeOperator) calls() (int, int, k8s.ObjectRefs) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -572,40 +569,6 @@ func TestReleaseDifferentContainerIsNotBlockedByProvision(t *testing.T) {
 	}
 	close(release)
 	waitForStatus(t, store, creating.ID, "running")
-}
-
-func TestSweepAuditsAffectedContainers(t *testing.T) {
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "store.db")
-	store, err := storage.Open(context.Background(), dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-sweep", Name: "sweep-worker", Framework: "codex", Status: "creating"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-running", Name: "running-worker", Framework: "codex", Status: "running"}); err != nil {
-		t.Fatal(err)
-	}
-	creator := NewCreator(store, nil, nil, nil, lifecycleConfig(), nil)
-	if err := creator.Sweep(ctx); err != nil {
-		t.Fatal(err)
-	}
-
-	db, err := sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var action, target, detail string
-	if err := db.QueryRow(`SELECT action, target, detail_json FROM audit_logs WHERE action = ?`, "container.create.failed").Scan(&action, &target, &detail); err != nil {
-		t.Fatal(err)
-	}
-	if action != "container.create.failed" || target != "containers" || !strings.Contains(detail, `"stage":"sweep"`) || !strings.Contains(detail, `"affected":1`) {
-		t.Fatalf("sweep audit = %s/%s/%s", action, target, detail)
-	}
 }
 
 func TestReconcileContinuesCreatingResidue(t *testing.T) {

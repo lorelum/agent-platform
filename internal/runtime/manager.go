@@ -70,8 +70,6 @@ type TokenSource interface {
 	// GetOrCreate 读回或生成：owned Secret 已存在 → 读回复用（不覆盖——覆盖
 	// 等于隐式轮换）；不存在 → crypto/rand 生成并写入。
 	GetOrCreate(ctx context.Context, containerID string) (string, error)
-	// Get 读取现值（不存在显式报错）。
-	Get(ctx context.Context, containerID string) (string, error)
 	// Watch 注册 token 变化回调（轮换触发）；返回取消函数。
 	Watch(containerID string, onChange func()) (cancel func())
 	// Delete 撤销 owned Secret（Release 路径；与引用型共享 Secret 保留语义区分）。

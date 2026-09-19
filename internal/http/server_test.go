@@ -715,9 +715,6 @@ func (f *httpFakeOperator) DeleteWithPVCs(context.Context, k8s.ObjectRefs) error
 	f.mu.Unlock()
 	return nil
 }
-func (*httpFakeOperator) Observe(context.Context, k8s.ObjectRefs, func(k8s.Observation)) error {
-	return nil
-}
 func (f *httpFakeOperator) counts() (int, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -60,10 +60,6 @@ var ipv4Broadcast = netip.MustParseAddr("255.255.255.255")
 // 裸尾斜杠（"http://h:3000/"）视作 origin，规范化为无 path。
 // 网关对入站 path/query 原样透传，因此上游地址带 path 会产生 /v1/v1 类事故——
 // 在校验期拒绝，而不是靠拼接规则容错。
-func ValidateUpstreamOrigin(raw string) (*url.URL, error) {
-	return validateUpstreamOrigin(raw, UpstreamMatrixPolicy{})
-}
-
 // validateUpstreamOrigin 按给定矩阵策略校验（策略语义见 UpstreamMatrixPolicy）。
 func validateUpstreamOrigin(raw string, matrix UpstreamMatrixPolicy) (*url.URL, error) {
 	u, err := url.Parse(raw)

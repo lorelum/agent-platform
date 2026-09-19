@@ -34,7 +34,7 @@ func TestValidateUpstreamOrigin(t *testing.T) {
 		{"带 query", "http://h:3000?q=1", "query", ""},
 		{"带 fragment", "http://h:3000#f", "fragment", ""},
 		{"空串", "", "scheme", ""},
-		// 端口矩阵（ADR 0004，生产策略 = ValidateUpstreamOrigin 默认）：
+		// 端口矩阵（ADR 0004，零值策略 = 生产默认）：
 		// http 仅显式 :3000；https 仅默认/显式 443
 		{"http 无端口（默认 80）拒绝", "http://h", "3000", ""},
 		{"http :80 拒绝", "http://h:80", "3000", ""},
@@ -60,7 +60,7 @@ func TestValidateUpstreamOrigin(t *testing.T) {
 		{"http mapped IPv6 DNAT 网段仍拒绝", "http://[::ffff:172.18.0.5]:3000", "IPv6", ""},
 	}
 	for _, tc := range cases {
-		u, err := ValidateUpstreamOrigin(tc.in)
+		u, err := validateUpstreamOrigin(tc.in, UpstreamMatrixPolicy{})
 		if tc.wantErrContains == "" {
 			if err != nil {
 				t.Errorf("%s: 意外报错: %v", tc.name, err)

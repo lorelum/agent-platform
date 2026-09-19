@@ -53,34 +53,42 @@ func TestStartPersistsModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	sessions, err := store.ListSessions(context.Background())
+	sess, err := store.GetSession(context.Background(), sessionID)
 	if err != nil {
-		t.Fatalf("list sessions: %v", err)
+		t.Fatalf("get session: %v", err)
 	}
-	if len(sessions) != 1 || sessions[0].ID != sessionID {
-		t.Fatalf("sessions=%+v", sessions)
-	}
-	if sessions[0].Model != "gpt-test" {
-		t.Fatalf("model=%q, want %q", sessions[0].Model, "gpt-test")
+	if sess.Model != "gpt-test" {
+		t.Fatalf("model=%q, want %q", sess.Model, "gpt-test")
 	}
 }
 
 func TestStartFailureClosesSession(t *testing.T) {
 	startErr := errors.New("runtime unavailable")
+	var startedID string
 	manager, store := newSessionTestManager(t, &fakeRuntime{
-		callFn: func(context.Context, string, any) (json.RawMessage, error) {
+		callFn: func(_ context.Context, method string, params any) (json.RawMessage, error) {
+			if method == "session/start" {
+				if m, ok := params.(map[string]any); ok {
+					if id, ok := m["sessionId"].(string); ok {
+						startedID = id
+					}
+				}
+			}
 			return nil, startErr
 		},
 	})
 	if _, err := manager.Start(context.Background(), StartParams{Agent: "agent-1", Input: "hello"}); !errors.Is(err, startErr) {
 		t.Fatalf("start err=%v, want wrapped runtime error", err)
 	}
-	sessions, err := store.ListSessions(context.Background())
-	if err != nil {
-		t.Fatalf("list sessions: %v", err)
+	if startedID == "" {
+		t.Fatal("fake 未捕获 sessionId")
 	}
-	if len(sessions) != 1 || sessions[0].Status != "failed" || sessions[0].ClosedAt == "" {
-		t.Fatalf("failed session=%+v", sessions)
+	sess, err := store.GetSession(context.Background(), startedID)
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if sess.Status != "failed" || sess.ClosedAt == "" {
+		t.Fatalf("failed session=%+v", sess)
 	}
 }
 
@@ -107,12 +115,12 @@ func TestHandleEventClosesTerminalSessions(t *testing.T) {
 				Method: tc.method,
 				Params: json.RawMessage(`{"sessionId":"session-1"}`),
 			})
-			sessions, err := store.ListSessions(context.Background())
+			sess, err := store.GetSession(context.Background(), "session-1")
 			if err != nil {
-				t.Fatalf("list sessions: %v", err)
+				t.Fatalf("get session: %v", err)
 			}
-			if len(sessions) != 1 || sessions[0].Status != tc.status || sessions[0].ClosedAt == "" {
-				t.Fatalf("terminal session=%+v", sessions)
+			if sess.Status != tc.status || sess.ClosedAt == "" {
+				t.Fatalf("terminal session=%+v", sess)
 			}
 		})
 	}

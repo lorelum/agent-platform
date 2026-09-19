@@ -61,15 +61,6 @@ func startTestRuntime(t *testing.T) *Runtime {
 	return rt
 }
 
-func TestPing(t *testing.T) {
-	rt := startTestRuntime(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := rt.Ping(ctx); err != nil {
-		t.Fatalf("Ping: %v", err)
-	}
-}
-
 func TestRuntimeReadyEvent(t *testing.T) {
 	// WaitReady 已隐含验证 runtime.ready（startTestRuntime 里）
 	// 这里额外验证事件处理器被调用
@@ -134,7 +125,7 @@ func TestAutorestart(t *testing.T) {
 	defer cancel()
 	deadline := time.Now().Add(8 * time.Second)
 	for {
-		if err := rt.Ping(ctx); err == nil {
+		if _, err := rt.Call(ctx, "ping", nil); err == nil {
 			t.Log("autorestart 后 ping 恢复 ✓")
 			break
 		}
@@ -167,7 +158,7 @@ func TestOversizedFrameRestarts(t *testing.T) {
 	}
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		if err := rt.Ping(ctx); err == nil {
+		if _, err := rt.Call(ctx, "ping", nil); err == nil {
 			t.Log("超限重启后 ping 恢复 ✓")
 			break
 		}

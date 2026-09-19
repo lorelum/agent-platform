@@ -102,7 +102,7 @@ func TestTCPHelloSuccess(t *testing.T) {
 		t.Fatalf("DialTCP: %v", err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	c.On("session.started", func(evt Event) { events <- evt })
+	c.OnDefault(func(evt Event) { events <- evt })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

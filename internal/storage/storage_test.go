@@ -139,16 +139,13 @@ func TestLegacyMigrationWithData(t *testing.T) {
 			}
 		}
 	}
-	sessions, err := s.ListSessions(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(sessions) != len(agents) {
-		t.Fatalf("sessions=%d, want %d", len(sessions), len(agents))
-	}
-	for _, sess := range sessions {
-		if !strings.HasPrefix(sess.ContainerID, "c-") {
-			t.Errorf("session container_id=%q", sess.ContainerID)
+	for _, a := range agents {
+		sess, err := s.GetSession(ctx, "s-"+a.id)
+		if err != nil {
+			t.Fatalf("get session s-%s: %v", a.id, err)
+		}
+		if sess.ContainerID != a.id {
+			t.Errorf("session s-%s container_id=%q", a.id, sess.ContainerID)
 		}
 	}
 	var skillsTableCount int
@@ -275,7 +272,7 @@ func TestDesiredConfigAndJSONValidation(t *testing.T) {
 		t.Fatal("sensitive config key should fail")
 	}
 	cfg := DesiredConfig(`{"model":"model-a","effort":"high","context_window":8192,"max_tokens":128}`)
-	revision, err := s.SetDesiredConfig(ctx, "c1", cfg)
+	revision, err := s.SetDesiredConfigIfRevision(ctx, "c1", 0, cfg)
 	if err != nil || revision != 1 {
 		t.Fatalf("revision=%d err=%v", revision, err)
 	}
@@ -485,16 +482,12 @@ func TestSessionLifecycle(t *testing.T) {
 	if err := s.CloseSession(ctx, "s1", "completed"); err != nil {
 		t.Fatal(err)
 	}
-	sessions, err := s.ListSessions(ctx)
-	if err != nil || len(sessions) != 1 {
-		t.Fatalf("sessions=%+v err=%v", sessions, err)
-	}
-	if sessions[0].ContainerID != "c1" || sessions[0].ClosedAt == "" || sessions[0].Status != "completed" {
-		t.Fatalf("session=%+v", sessions[0])
-	}
 	got, err := s.GetSession(ctx, "s1")
 	if err != nil || got.Model != "model-a" || got.ThreadID != "thread-1" {
 		t.Fatalf("get session=%+v err=%v", got, err)
+	}
+	if got.ContainerID != "c1" || got.ClosedAt == "" || got.Status != "completed" {
+		t.Fatalf("session=%+v", got)
 	}
 	if _, err := s.GetSession(ctx, "nope"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("get session not found err=%v", err)
@@ -504,7 +497,7 @@ func TestSessionLifecycle(t *testing.T) {
 	}
 }
 
-func TestAuditAppendOnlyAndTransactionRollback(t *testing.T) {
+func TestAuditAppendOnlyAndSensitiveRejection(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 	if err := s.CreateContainer(ctx, &Container{ID: "c1", Name: "worker-1", Framework: "codex"}); err != nil {
@@ -519,21 +512,8 @@ func TestAuditAppendOnlyAndTransactionRollback(t *testing.T) {
 	if _, err := s.db.Exec(`DELETE FROM audit_logs WHERE id='log-1'`); err == nil {
 		t.Fatal("audit delete should be rejected")
 	}
-	err := s.WithTx(ctx, func(tx *Tx) error {
-		if err := tx.SetContainerStatus(ctx, "c1", "running"); err != nil {
-			return err
-		}
-		return tx.AppendAuditLog(ctx, &AuditLog{ID: "log-2", Who: "system", Action: "update", Target: "c1", DetailJSON: `{"token":"must-not-store"}`})
-	})
-	if err == nil {
-		t.Fatal("sensitive audit detail should abort transaction")
-	}
-	c, err := s.GetContainer(ctx, "c1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.Status != "creating" {
-		t.Fatalf("status should roll back, got %q", c.Status)
+	if err := s.AppendAuditLog(ctx, &AuditLog{ID: "log-2", Who: "system", Action: "update", Target: "c1", DetailJSON: `{"token":"must-not-store"}`}); err == nil {
+		t.Fatal("sensitive audit detail should be rejected")
 	}
 }
 
@@ -633,22 +613,6 @@ func TestCreateContainerLimitExcludesReleased(t *testing.T) {
 	}
 	if _, _, err := s.CreateContainerIdempotent(ctx, &Container{ID: "ctr-over", Name: "over", Framework: "codex"}, "", "", 1); !errors.Is(err, ErrLimit) {
 		t.Fatalf("limit err=%v, want ErrLimit", err)
-	}
-}
-
-func TestMarkCreatingFailed(t *testing.T) {
-	s := openTestStore(t)
-	ctx := context.Background()
-	if err := s.CreateContainer(ctx, &Container{ID: "ctr-sweep", Name: "sweep", Framework: "codex", Status: "creating"}); err != nil {
-		t.Fatal(err)
-	}
-	n, err := s.MarkCreatingFailed(ctx)
-	if err != nil || n != 1 {
-		t.Fatalf("marked=%d err=%v", n, err)
-	}
-	c, err := s.GetContainer(ctx, "ctr-sweep")
-	if err != nil || c.Status != "failed" {
-		t.Fatalf("container=%+v err=%v", c, err)
 	}
 }
 

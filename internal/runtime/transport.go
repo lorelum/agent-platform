@@ -72,9 +72,6 @@ func (c *TCPClient) serve() {
 	close(c.done)
 }
 
-// On 注册事件处理器（TS → Go 通知）。
-func (c *TCPClient) On(method string, h EventHandler) { c.engine.On(method, h) }
-
 // OnDefault 注册通知帧兜底处理器（未被 On 命中的方法走此分发）。
 func (c *TCPClient) OnDefault(h EventHandler) { c.engine.OnDefault(h) }
 
@@ -93,9 +90,6 @@ func (c *TCPClient) Hello(ctx context.Context, token string) (HelloResult, error
 
 // Done 连接断开信号（readLoop 结束）。
 func (c *TCPClient) Done() <-chan struct{} { return c.done }
-
-// Addr 拨号地址（诊断用）。
-func (c *TCPClient) Addr() string { return c.addr }
 
 // Close 主动关闭连接（幂等：重复 Close 由底层语义吸收）。
 func (c *TCPClient) Close() error { return c.conn.Close() }

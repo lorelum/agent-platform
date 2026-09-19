@@ -221,20 +221,6 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (storage.Contai
 	return created, false, nil
 }
 
-// Sweep 在控制面启动后收敛上一次进程遗留的 creating 记录；不碰 Kubernetes 对象。
-func (c *Creator) Sweep(ctx context.Context) error {
-	count, err := c.store.MarkCreatingFailed(ctx)
-	if err != nil {
-		return err
-	}
-	if count > 0 {
-		c.audit("container.create.failed", "containers", map[string]any{
-			"stage": "sweep", "affected": count, "reason": "process restart",
-		})
-	}
-	return nil
-}
-
 func (c *Creator) namespace() string {
 	if c.cfg != nil && c.cfg.K8sNamespace != "" {
 		return c.cfg.K8sNamespace
