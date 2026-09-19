@@ -44,15 +44,16 @@ func TestPaseoVhostHostValidation(t *testing.T) {
 		host        string
 		wantBlocked bool
 	}{
-		{"paseo-8ac18cbbc01a.lorelum.com", false},
-		{"PASEO-8AC18CBBC01A.LORELUM.COM", false}, // DNS 大小写不敏感（整体 ToLower 后匹配）
-		{"paseo-8AC18CBBC01A.lorelum.com", false}, // 同上（hex 大小写归一）
-		{"paseo-8ac18cbbc01a.lorelum.com:443", false},
-		{"paseo-1.lorelum.com", true},             // 既有显式记录形态（非 12hex）——结构性拒绝
-		{"paseo-8ac18cbbc01.lorelum.com", true},   // 11 位
-		{"paseo-8ac18cbbc01aa.lorelum.com", true}, // 13 位
-		{"paseo-8ac18cbbc01g.lorelum.com", true},  // 非 hex 字符
-		{"paseo-8ac18cbbc01a.example.com", true},  // 域后缀不符
+		{"worker-8ac18cbbc01a.lorelum.com", false},
+		{"WORKER-8AC18CBBC01A.LORELUM.COM", false}, // DNS 大小写不敏感（整体 ToLower 后匹配）
+		{"worker-8AC18CBBC01A.lorelum.com", false}, // 同上（hex 大小写归一）
+		{"worker-8ac18cbbc01a.lorelum.com:443", false},
+		{"paseo-8ac18cbbc01a.lorelum.com", true},   // 旧命名线（#139 二级线）全格式——一级化后拒绝
+		{"paseo-1.lorelum.com", true},              // 旧线显式记录形态（非 12hex）——结构性拒绝
+		{"worker-8ac18cbbc01.lorelum.com", true},   // 11 位
+		{"worker-8ac18cbbc01aa.lorelum.com", true}, // 13 位
+		{"worker-8ac18cbbc01g.lorelum.com", true},  // 非 hex 字符
+		{"worker-8ac18cbbc01a.example.com", true},  // 域后缀不符
 		{"8ac18cbbc01a.lorelum.com", true},        // 缺前缀
 		{"anything.else.lorelum.com", true},       // 扫描流量
 		{"", true},
@@ -100,7 +101,7 @@ func TestPaseoVhostProxiesToTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Host = "paseo-" + testVhostHex + ".lorelum.com"
+	req.Host = "worker-" + testVhostHex + ".lorelum.com"
 	resp, err := front.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -110,7 +111,7 @@ func TestPaseoVhostProxiesToTarget(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("X-Backend") != "yes" {
 		t.Fatalf("反代未达 backend: %d %v", resp.StatusCode, resp.Header)
 	}
-	if gotHost != "paseo-"+testVhostHex+".lorelum.com" {
+	if gotHost != "worker-"+testVhostHex+".lorelum.com" {
 		t.Fatalf("Host 头未保真透传（daemon hostnames 白名单依赖）: %q", gotHost)
 	}
 	if gotPath != "/api/health" || gotMethod != http.MethodPost {
@@ -159,7 +160,7 @@ func TestPaseoVhostWebSocketUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	fmt.Fprintf(conn, "GET /ws HTTP/1.1\r\nHost: paseo-%s.lorelum.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n", testVhostHex)
+	fmt.Fprintf(conn, "GET /ws HTTP/1.1\r\nHost: worker-%s.lorelum.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n", testVhostHex)
 	br := bufio.NewReader(conn)
 	statusLine, err := br.ReadString('\n')
 	if err != nil {
@@ -202,7 +203,7 @@ func TestPaseoVhostRefusedIs502(t *testing.T) {
 
 	h := newTestVhost(t, func(string) string { return addr })
 	req := httptest.NewRequest(http.MethodGet, "http://placeholder/", nil)
-	req.Host = "paseo-" + testVhostHex + ".lorelum.com"
+	req.Host = "worker-" + testVhostHex + ".lorelum.com"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadGateway {

@@ -1,7 +1,7 @@
 package lifecycle
 
 // paseo hostnames 派生测试（#127）：启用暴露面时 workerSpec 投影的
-// paseo-config.json 注入 paseo-<hex12>.<域>（其余键保留）、采用名容器不派生、
+// paseo-config.json 注入 worker-<hex12>.<域>（其余键保留）、采用名容器不派生、
 // 形态意外 fail-closed。
 
 import (
@@ -39,7 +39,7 @@ func TestDerivePaseoHostnames(t *testing.T) {
 		t.Fatal(err)
 	}
 	hostnames, doc := parseHostnames(t, proj.PaseoConfigJSON)
-	if len(hostnames) != 2 || hostnames[0] != "localhost" || hostnames[1] != "paseo-8ac18cbbc01a.lorelum.com" {
+	if len(hostnames) != 2 || hostnames[0] != "localhost" || hostnames[1] != "worker-8ac18cbbc01a.lorelum.com" {
 		t.Fatalf("hostnames 派生不符: %v", hostnames)
 	}
 	// 其他键保留（map 往返不丢 cors/relay/app）
@@ -95,7 +95,7 @@ func TestWorkerSpecDerivesPaseoHostnames(t *testing.T) {
 	hostnames, _ := parseHostnames(t, spec.Config.PaseoConfigJSON)
 	found := false
 	for _, h := range hostnames {
-		if h == "paseo-8ac18cbbc01a.lorelum.com" {
+		if h == "worker-8ac18cbbc01a.lorelum.com" {
 			found = true
 		}
 	}

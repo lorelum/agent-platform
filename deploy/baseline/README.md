@@ -7,11 +7,13 @@
 ## 架构
 
 ```text
-手机 Paseo App ──► *.worker.lorelum.com（A 记录，灰云直连）
+手机 Paseo App ──► worker-<hex12>.lorelum.com（命中 zone 既有 * 通配，橙云）
                       ↓
-                 k3s Traefik 443（TLS 终止；Ingress 通配 host，#139/ADR 0009）
+                 CF 边缘（Universal SSL 覆盖 *.lorelum.com；源站真 IP 不暴露）
                       ↓
-                 paseo-router:8091（control-plane vhost 按 Host 分发，#127 核心延用）
+                 k3s Traefik 443（TLS 终止；Ingress 通配 host，#166/ADR 0012）
+                      ↓
+                 worker-router:8091（control-plane vhost 按 Host 分发，#127 核心延用）
                       ↓
                  <cid>.agents.svc:6767（kube-dns 实时解析，零路由状态）
                                                    │ supervisord 双实例（happy 退役 #56）:
@@ -36,7 +38,7 @@
 - codex 的 `--listen` 单传输绑定：平台通道（ws 4500 实例）与 paseo 通道（paseo daemon spawn 的 stdio 实例）必须各自独立进程，supervisord 各自独立重启（B1）
 - codex CLI 的 wire_api 只支持 responses；new-api 收到 /v1/responses 后自动转上游 chat.completions，codex 直连即可，无需 codex login / cc-switch 本地路由
 - 两实例共享 `/root/.codex`（凭证 + rollout 会话，PVC）与 `/workspace`（PVC）；paseo 状态在 `/root/.paseo`（独立 PVC，spawn 的 codex 会话独立于 app-server）
-- paseo daemon 绑 `0.0.0.0:6767`（pod 内），公网经 Traefik Ingress → paseo-router → control-plane vhost 按 Host 分发到 worker Service（#139/ADR 0009；cloudflared/tunnel 已全线退役）；鉴权 PASEO_PASSWORD 由 Secret 注入，`/api/health` 免鉴权供探针
+- paseo daemon 绑 `0.0.0.0:6767`（pod 内），公网经 CF 橙云（zone `*` 通配）→ Traefik Ingress → worker-router → control-plane vhost 按 Host 分发到 worker Service（#166/ADR 0012；cloudflared/tunnel 已全线退役 #139）；鉴权 PASEO_PASSWORD 由 Secret 注入，`/api/health` 免鉴权供探针
 
 ## 目录结构
 
@@ -53,8 +55,8 @@
 | `manifests/llm-gateway-v2.yaml` | 网关 Deployment + 双 Service（gateway 数据面/gateway-admin-v2 管理面）+ RBAC + 双 NetworkPolicy（`__NODE_IP__` 由 apply.sh 渲染） |
 | `manifests/llm-gateway-secrets.yaml.example` | 网关上游配置模板（真实对象集群侧 bootstrap，仓库零密钥） |
 | `manifests/secrets.yaml.example` | happy-secrets 模板（worker 共享密钥；对象名历史遗留，happy 已退役 #56） |
-| `manifests/paseo-ingress.yaml` | paseo 暴露面公网入口：Traefik 通配 Ingress（*.worker.lorelum.com → paseo-router:8091，#139） |
-| `manifests/paseo-router.yaml` | vhost 接线 Service（selector → 常驻化 control-plane pod:8091，#132；文件头含从 host 形态切换的七步 runbook 与回滚步骤） |
+| `manifests/paseo-ingress.yaml` | paseo 暴露面公网入口：Traefik 通配 Ingress（*.lorelum.com → worker-router:8091，#166 一级化） |
+| `manifests/worker-router.yaml` | vhost 接线 Service（selector → 常驻化 control-plane pod:8091，#132；#166 自 paseo-router 改名；文件头含切换 runbook 与回滚步骤） |
 | `users.txt.example` | 用户名清单模板（真实 users.txt 不入库） |
 | ~~`manifests/codex-worker*.yaml`~~ | 已删除（#110 供给面退役：worker 由控制面供给，不再有 baseline manifest） |
 | ~~`scripts/gen-workers.sh`~~ | 已删除（同上） |
@@ -95,40 +97,39 @@ vi config/codex-config.toml       # 改后同步 internal/k8s/defaults/ embed �
 
 worker 扩缩容 / 镜像升级：走控制面（容器 API / env digest，见下方「关键注意」升级路径）。
 
-## paseo 暴露面（#139：Traefik 入口，控制面供给 worker 的手机通道）
+## paseo 暴露面（#166 一级化：CF 橙云 + Traefik 入口，控制面供给 worker 的手机通道）
 
-> 形态：**k3s Traefik 443 通配 Ingress + control-plane vhost 分发**（ADR 0009，取代 #130 的 cloudflared tunnel 入口——tunnel 在本环境无实际收益且一级通配 catch-all 不可接受；vhost 分发/hex12 校验/生命周期语义为 ADR 0007 核心延用）。路由表 = kube-dns，零自维护路由状态；worker 增删/wake/release/purge 零路由动作。
+> 形态：**CF 橙云（zone 既有 `*` 通配）→ k3s Traefik 443 通配 Ingress（`*.lorelum.com`，证书复用 `tls-lorelum-com`）→ worker-router → control-plane vhost 分发**（ADR 0012，取代 #139 的二级灰云线——灰云 DNS 答案暴露源站真 IP；二级通配 `*.worker` 不被 Universal SSL 覆盖、无法开橙云是当初灰云的硬约束）。路由表 = kube-dns，零自维护路由状态；worker 增删/wake/release/purge 零路由动作。
 >
-> 历史形态（cloudflared A/B 二选一 + B 通配遮蔽限制）随 tunnel 全线退役消亡，见 ADR 0007「实施形态」注记与 ADR 0009 背景。
+> 对外 hostname：`worker-<hex12>.lorelum.com`（前缀 `worker-` 为代码单一真源 `lifecycle.PaseoHostnamePrefix`；hex12 = 容器 ID 去掉 `ctr-`）。
 
-bootstrap（一次性；顺序即零中断切换序——先新线可用，后撤旧承载）：
+前置（集群侧一次性核对，正常集群已满足——notify 等既有服务即此形态）：
 
-0. **前置清理存量测试容器**：hostnames 首启派生不回写（见下注意），切换前创建的容器白名单固化老域名（`paseo-<hex12>.lorelum.com`）——purge 存量后切换窗口即零存量
-1. **证书**（手动 certbot DNS-01，与既有 `tls-lorelum-com` 同法；CF DNS token 仅宿主侧使用，不入库不入集群）：
-   ```bash
-   certbot certonly --manual --preferred-challenges dns -d '*.worker.lorelum.com'
-   # 按提示在 CF DNS 加 _acme-challenge.worker TXT 记录（token 有 DNS edit 权限）
-   kubectl -n agents create secret tls tls-worker-lorelum-com      --cert=/etc/letsencrypt/live/worker.lorelum.com/fullchain.pem      --key=/etc/letsencrypt/live/worker.lorelum.com/privkey.pem
-   ```
-   ⚠️ 90 天手动续期（certbot 重跑 + `kubectl create secret tls … --dry-run=client -o yaml | kubectl apply -f -` 覆盖；Traefik watch Secret 自动热载）
-   > **实测注记（2026-09-17，本 VPS）**：实际落地走 1Panel（lego）DNS-01 + CF DNS 账号——国内/华为云 VPS → CF 权威 NS 的 **UDP 53 丢包**，lego 传播自检会 30 分钟超时，须勾选 1Panel「**跳过 DNS 校验**」（验证在 LE 服务端完成，不受影响，秒过）；证书导出路径与续期三步流程见 `docs/acceptance/ops-runbook.md`
-2. **DNS**：`*.worker.lorelum.com A <Traefik LB 公网IP>`（灰云/DNS only；IP 查询 `kubectl -n kube-system get svc traefik`）。⚠️ 勿开橙云——`*.worker` 二级通配不被 Universal SSL 覆盖，SNI 握手即失败
-3. **apply Ingress**：`kubectl -n agents apply -f manifests/paseo-ingress.yaml`（apply.sh infra 链含此步）
-4. **CP 域后缀切换**（manifest 已带 `worker.lorelum.com`；集群侧 `kubectl -n agents set env deploy/control-plane CONTROL_PLANE_PASEO_DOMAIN_SUFFIX=worker.lorelum.com` + Recreate 重启，闪断几秒）——此后新建 worker 派生 `paseo-<hex12>.worker.lorelum.com`
-5. **验证新线**：新建 worker → 手机（或 curl）访问新子域全链路 + WS；`docs/acceptance` 记录
-6. **老线退役**（顺序敏感——遮蔽解除会令老规则复活）：
-   - CF 面板先删 `paseo-1` 显式规则，再删 `*.lorelum.com` 通配规则
-   - CF DNS 删 zone 既有 `*` A 记录（此后未定义子域恢复 NXDOMAIN）
-   - `kubectl -n agents delete deployment/cloudflared --ignore-not-found` + CF 侧删除 tunnel
-   - `happy-secrets` 的 `tunnel-token` 键已退出必需集（bootstrap-secrets.sh 不再校验）；存量键可 `kubectl patch` 清理
+1. zone 已有 `*` 通配 A 记录且**橙云**（源站 = Traefik LB 公网 IP）——worker-<hex12> 命中它，**CF 面板零新增零改动**
+2. `tls-lorelum-com` Secret 存在且 SAN 含 `*.lorelum.com`（与 notify / headlamp 等既有服务共用；续期走 ops-runbook）
+   > **实测注记（2026-09-17，本 VPS）**：证书签发/续期实际走 1Panel（lego）DNS-01 + CF DNS 账号——本 VPS → CF 权威 NS 的 **UDP 53 丢包**，lego 传播自检会 30 分钟超时，须勾选 1Panel「**跳过 DNS 校验**」（验证在 LE 服务端完成，不受影响，秒过）；导出路径与续期三步流程见 `docs/acceptance/ops-runbook.md`
 
-手机配对：paseo app 添加 daemon，地址 `paseo-<容器ID去掉ctr->.worker.lorelum.com`（如 `paseo-8ac18cbbc01a.worker.lorelum.com`）+ PASEO_PASSWORD（worker 共享 Secret `happy-secrets` 的 `paseo-password`）。
+上线切换（零中断顺序）：
+
+0. **存量容器**：hostnames 首启派生不回写（见下注意），二级线创建的容器白名单固化 `paseo-<hex12>.worker.lorelum.com`——切换后逐个改写（步骤 4）
+1. `kubectl -n agents apply -f manifests/worker-router.yaml`（新 Service 先就位；apply.sh infra 链含 ingress 步骤）
+2. `kubectl -n agents apply -f manifests/paseo-ingress.yaml`（backend 切 worker-router、host/tls 切 `*.lorelum.com`/`tls-lorelum-com`，Traefik 热载）
+3. **CP 域后缀切换**：`kubectl -n agents set env deploy/control-plane CONTROL_PLANE_PASEO_DOMAIN_SUFFIX=lorelum.com`（manifest 已带该值；Recreate 重启闪断几秒）——此后新建 worker 派生 `worker-<hex12>.lorelum.com`
+4. **存量 worker 白名单改写**（#139 已演练同款）：release → 改 PVC 内 `/root/.paseo/config.json` 的 hostnames（旧域名 → `worker-<hex12>.lorelum.com`，sed 或 exec）→ 删 pod 重建 → 手机重新配对（地址已变）
+5. **验证新线**：新建 worker → 手机（或 curl）访问 `worker-<hex12>.lorelum.com` 全链 + WS；既有服务（notify 等）不受影响；`docs/acceptance` 记录
+6. **老线退役**：
+   - CF 面板删 `*.worker.lorelum.com` 灰云 A 记录（**真 IP 泄漏源，删除即达标**）
+   - `kubectl -n agents delete secret tls-worker-lorelum-com --ignore-not-found`（退出 90 天续期清单）
+   - `kubectl -n agents delete svc paseo-router --ignore-not-found`（改名残留旧对象）
+
+手机配对：paseo app 添加 daemon，地址 `worker-<容器ID去掉ctr->.lorelum.com`（如 `worker-8ac18cbbc01a.lorelum.com`）+ PASEO_PASSWORD（worker 共享 Secret `happy-secrets` 的 `paseo-password`）。
 
 注意：
 
 - **存量 worker 的 paseo hostname 不会自动回写**：daemon 的 `config.json` 首启后固化在 PVC，hostnames 派生仅对**新供给** worker 生成（reconcile 不回写存量）。手动改 pod 内 `/root/.paseo/config.json` 只能用于临时验证（live 实测：修补 hostnames 并重启后手机连接仍 403 被拒）。正式处理：新建 worker 自动生成；存量重新供给并重新配对
-- catch-all 面仅限 `*.worker.lorelum.com` 子树：该子树外未定义子域恢复 NXDOMAIN（zone 根通配已随 tunnel 退役撤销）
-- released（Scale 0）期间子域 502（endpoints 空）；wake 自动恢复；purge 删 Service 立即断
+- 通配面 = `*.lorelum.com`：vhost 正则（`^worker-[0-9a-f]{12}\.`）是最终门禁，杂名/旧格式一律 404 不拨号；既有服务为显式 host Ingress，Traefik 优先级显式恒胜通配，互不影响（#166 前置已核全集群无通配 host）
+- 大陆 → CF 免费版路由可能绕远：手机延迟若明显回退，回滚 = env + ingress 回滚（分钟级；CF 侧零改动故零成本）
+- released（Scale 0）期间子域 502（endpoints 空）；wake 自动恢复；purge 删 Service 立即断（404）
 - control-plane 重启 = 手机通道断几秒（CP 为数据面组件；#132 Recreate 单副本，频率 = 镜像发布节奏）
 
 ## control-plane 常驻化（#132）
@@ -142,7 +143,7 @@ bootstrap（一次性；顺序即零中断切换序——先新线可用，后�
 3. WAL 收口：`sqlite3 /root/.agent-platform/control-plane.db "PRAGMA wal_checkpoint(TRUNCATE);"`——`.db-wal`/`.db-shm` 应清零/消失；仍在则按合并后状态一并备份
 4. 建 PVC 灌数据：`kubectl -n agents apply -f deploy/platform/control-plane.yaml`（PVC 创建、Deployment 以空库起；对象已显式 `namespace: agents`，命令再带 `-n` 双保险）→ `kubectl -n agents scale deploy control-plane --replicas=0` → 向 PVC 灌入迁移 DB（local-path 节点目录直拷或临时 pod kubectl cp，覆盖空库并删除其 `-wal`/`-shm`）→ scale 1
 5. 核对迁移一致性：容器 / session / catalog / 审计记录与迁移前快照逐项对拍
-6. paseo-router 切 selector（七步 runbook 见 `manifests/paseo-router.yaml` 头注释）
+6. worker-router 切 selector（runbook 见 `manifests/worker-router.yaml` 头注释）
 7. 验收：API healthz/readyz、worker provision/release/wake/purge 冒烟、手机通道探针 + 实连
 
 **回滚（单写者纪律——任何时刻只允许一个 control-plane 写同一 SQLite）**：
@@ -150,7 +151,7 @@ bootstrap（一次性；顺序即零中断切换序——先新线可用，后�
 1. `kubectl -n agents scale deploy control-plane --replicas=0`，确认 Pod 退出
 2. 从 PVC 导出 DB（临时 pod kubectl cp）+ WAL checkpoint（同上）
 3. 确认无集群 CP Pod 运行后，启动 host CP（cp-env.sh，DB 指回宿主机路径）
-4. paseo-router 恢复 manual-Endpoints 形态（无 selector Service + 节点内网 IP:8091）
+4. worker-router 恢复 manual-Endpoints 形态（无 selector Service + 节点内网 IP:8091）
 
 **升级（镜像发布节奏）**：发布 PR 内 manifest 已预引 next tag（共享发布序列的空闲位，如 `baseline-v2.3`）→ merge → main CI 绿 → `git tag` 打在 merge commit → release-retag 从该 commit 的 `sha-*` 零重建复制 → `kubectl -n agents apply`（**仅 retag 完成后执行**——提前 apply = 镜像不存在，ImagePullBackOff 响亮失败；Recreate 重启 = 手机通道断几秒）。⚠️ tag 命名空间全仓库统一（一个 tag 同时 stamp 三镜像），**严禁复用已占用 tag**（v1.x = worker/旧 Bun CP 线、v2.0–v2.2 = 网关线）——复用会静默拉到旧镜像。
 
@@ -174,7 +175,7 @@ bootstrap（一次性；顺序即零中断切换序——先新线可用，后�
 - 密钥出库（#22 / AP-11 §6.7）：真实密钥仅存集群 Secret（bootstrap 创建），仓库只留 `*.example`；轮换 = live patch 零 PR。回滚到出库前 tag（≤v1.1）后，旧密文 key 可能已轮换作废——需要密钥操作时用 `bootstrap-secrets.sh` / `kubectl patch` 恢复，勿重放旧密文。
 - 模型通道：用中转站 OpenAI 协议通道的模型；Anthropic 通道无法接 codex（responses→messages 转换不支持）。
 - **llm-gateway-v2（Go 自研网关，ADR 0003 / Issue #66）**：**已接管稳定服务名 `gateway:8080`**（worker 调用地址零变化；切换 = apply_gateway 分阶段——工作负载 Ready 后才切同名 Service selector 并校验 endpoints，异常自动弹回 selector，最后幂等退役 nginx 对象）。配置热载（Secret watch——集合路径 + fieldSelector；k8s 1.36 单对象路径 watch 被当作 get，v2.0 live 教训 #68）；管理面 `gateway-admin-v2:8081`（Bearer admin-token，Secret 第三键，bootstrap 创建）；轮换 = kubectl patch 零重启。nginx 版已退役（镜像 `baseline-v1.x` 留存 GHCR，回滚走 `rollback.sh tag`）。镜像 tag `baseline-v2.7`（#156：预置组自助管理——网关侧 PUT/DELETE + rename 原子改键名 + 整对值唯一守卫，CP 侧 groups 视图带 baseURL/key 指纹、删除守卫与改名重绑；此前 v2.5 = #146 上游预置组 + profile 引用式绑定、v2.6 = #152 客户端远端状态映射修复，v2.2 为 443 直连矩阵 + 生效审计，v2.3/v2.4 为 CP 常驻化与 CA 根证书修复线——tag 命名空间共享，**网关与 CP 两条内容线同 PR 变更时取同一空闲 tag**；tag 经 main sha retag 创建，见版本清单），基础镜像 digest 已 pin。
-- ws 4500 与 paseo 6767 仅集群内 Service；公网入口唯一经 k3s Traefik 443（#139 起；cloudflared/tunnel 全线退役）。
+- ws 4500 与 paseo 6767 仅集群内 Service；公网入口唯一经 CF 橙云 → k3s Traefik 443（#166 起；cloudflared/tunnel 全线退役 #139）。
 - paseo 手机通道的 **agent 会话**（draft → provider 选 codex）经 `codex app-server` 协议驱动——不弹 CLI trust 询问、不写回 config.toml（未预置 trust 的新目录实测可建 agent），故无需独立 CODEX_HOME/自定义 provider（codex-paseo 曾验证后判定冗余移除）。**terminal 会话**（跑 `codex` CLI TUI）才会弹 trust 询问并撞只读 config——已弃用，手机走 agent 会话。主 codex 的 trust 预置段（`projects."/"` + `projects."/workspace"`，精确匹配不继承父目录）为 CLI/terminal 兜底保留。
 - 模型名注意：llm-gateway 转发的模型带 provider 前缀（`deepseek/deepseek-v4-flash`，非 `deepseek-v4-flash`）；paseo 建 agent 须显式指定模型（CLI `--model` 或 app 选自定义模型——paseo 默认 gpt-6-astra 网关无此 channel）。codex `model_reasoning_effort` 由 paseo 经 `config/read` 读 config.toml 后随 thread 传递（模型不支持则忽略）。
 - 上下文窗口：codex 本地模型表不认识网关自定义模型（fallback 272k×95%≈258k）；`config/model-catalog.json`（model_catalog_json 指向）提供真实窗口/思考档位，改其中 context_window 即调窗口（显示 = 值×95%；deepseek/GLM 真实 1M，默认 400k）。catalog 的 `apply_patch_tool_type` 必须 null（freeform → new-api 非 function 工具 400，#5938 同族）。

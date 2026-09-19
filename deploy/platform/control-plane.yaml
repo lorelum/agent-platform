@@ -14,8 +14,9 @@
 #     CONTROL_PLANE_GATEWAY_ADMIN_TOKEN 经 secretKeyRef 注入，占位模板见
 #     control-plane-secrets.yaml.example；漏注症状 = API 认证未配置 /
 #     网关管理代理 503（config fail-closed 或运行期 503，非静默）
-#   - vhost（#127/#139）：POD_IP 经 downward API 注入——满足「具体 IP 字面量」
-#     校验（禁 0.0.0.0 守卫零改动；Pod IP 仅集群内可达，公网入口为 Traefik 443）
+#   - vhost（#127/#166）：POD_IP 经 downward API 注入——满足「具体 IP 字面量」
+#     校验（禁 0.0.0.0 守卫零改动；Pod IP 仅集群内可达，公网入口为 CF 橙云
+#     → Traefik 443）
 #   - DB：/data PVC（WAL 迁移与回滚 runbook 见 deploy/baseline/README）
 #   - 镜像：不可变 baseline tag（git tag → CI release-retag 从 main sha 复制，
 #     SOP 同 gateway 线）。升级流程：merge → main CI 绿 → git tag
@@ -128,13 +129,13 @@ spec:
         # live 已 set env 20，本文件同步真源消除漂移
         - name: CONTROL_PLANE_MAX_CONTAINERS
           value: "20"
-        # paseo 暴露面（#127 / #139）：vhost 监听 = Pod IP 字面量 + 8091；
-        # 域后缀 = worker.lorelum.com（Traefik 入口切换，ADR 0009——
-        # hostname 形态 paseo-<hex12>.worker.lorelum.com，live patch 后生效）
+        # paseo 暴露面（#127 / #166 一级化）：vhost 监听 = Pod IP 字面量 + 8091；
+        # 域后缀 = lorelum.com（CF 橙云 + Traefik 通配，ADR 0012——
+        # hostname 形态 worker-<hex12>.lorelum.com，live patch 后生效）
         - name: CONTROL_PLANE_PASEO_EXPOSURE_ENABLED
           value: "true"
         - name: CONTROL_PLANE_PASEO_DOMAIN_SUFFIX
-          value: worker.lorelum.com
+          value: lorelum.com
         - name: CONTROL_PLANE_PASEO_VHOST_LISTEN
           value: "$(POD_IP):8091"
         volumeMounts:
