@@ -17,6 +17,12 @@ import (
 // #91 adopt 存量纳管与拨号模板的测试（自 lifecycle_test.go 纯移动拆出，
 // 共享 fakes 见 lifecycle_test.go；#92 live 后清理）。
 
+// fakeAdoptSource 组合快照与 token 读回（原两个单能力 fake 的合并形态）。
+type fakeAdoptSource struct {
+	fakeInspector
+	*fakeTokenEnsurer
+}
+
 func TestAdoptExistingRegistersRunning(t *testing.T) {
 	store := openLifecycleStore(t)
 	ctx := context.Background()
@@ -24,7 +30,7 @@ func TestAdoptExistingRegistersRunning(t *testing.T) {
 	tok := &fakeTokenEnsurer{}
 	spec := adoptSpec()
 
-	if err := AdoptExisting(ctx, store, op, &fakeInspector{spec: spec}, tok, "ctr-live", nil); err != nil {
+	if err := AdoptExisting(ctx, store, op, &fakeAdoptSource{fakeInspector{spec: spec}, tok}, "ctr-live", nil); err != nil {
 		t.Fatalf("AdoptExisting: %v", err)
 	}
 	got, err := store.GetContainer(ctx, "ctr-live")
@@ -56,7 +62,7 @@ func TestAdoptExistingIdempotentGuard(t *testing.T) {
 	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-live", Name: "live", Framework: "codex", Status: "running"}); err != nil {
 		t.Fatal(err)
 	}
-	err := AdoptExisting(ctx, store, &fakeOperator{}, &fakeInspector{spec: adoptSpec()}, &fakeTokenEnsurer{}, "ctr-live", nil)
+	err := AdoptExisting(ctx, store, &fakeOperator{}, &fakeAdoptSource{fakeInspector{spec: adoptSpec()}, &fakeTokenEnsurer{}}, "ctr-live", nil)
 	if err == nil || !strings.Contains(err.Error(), "已登记") {
 		t.Fatalf("重复 adopt 应显式失败: %v", err)
 	}
@@ -65,8 +71,8 @@ func TestAdoptExistingIdempotentGuard(t *testing.T) {
 func TestAdoptExistingValidationFailureNoWrite(t *testing.T) {
 	store := openLifecycleStore(t)
 	ctx := context.Background()
-	insp := &fakeInspector{err: errors.New("boom")}
-	if err := AdoptExisting(ctx, store, &fakeOperator{}, insp, &fakeTokenEnsurer{}, "ctr-live", nil); err == nil {
+	insp := &fakeAdoptSource{fakeInspector{err: errors.New("boom")}, &fakeTokenEnsurer{}}
+	if err := AdoptExisting(ctx, store, &fakeOperator{}, insp, "ctr-live", nil); err == nil {
 		t.Fatal("快照读取失败应上抛")
 	}
 	if _, err := store.GetContainer(ctx, "ctr-live"); err == nil {
@@ -78,7 +84,7 @@ func TestAdoptExistingSecretReadbackFails(t *testing.T) {
 	store := openLifecycleStore(t)
 	ctx := context.Background()
 	tok := &fakeTokenEnsurer{err: errors.New("归属不符")}
-	if err := AdoptExisting(ctx, store, &fakeOperator{}, &fakeInspector{spec: adoptSpec()}, tok, "ctr-live", nil); err == nil {
+	if err := AdoptExisting(ctx, store, &fakeOperator{}, &fakeAdoptSource{fakeInspector{spec: adoptSpec()}, tok}, "ctr-live", nil); err == nil {
 		t.Fatal("owned secret 读回失败应上抛（fail-closed）")
 	}
 	if _, err := store.GetContainer(ctx, "ctr-live"); err == nil {

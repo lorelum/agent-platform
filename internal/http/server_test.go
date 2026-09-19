@@ -44,6 +44,12 @@ func (testRuntime) Call(context.Context, string, any) (json.RawMessage, error) {
 
 func (testRuntime) On(string, runtime.EventHandler) {}
 
+// newServerWithGatewayFake 注入 Gateway client 的测试构造（原生产构造器
+// NewServerWithGateway 仅测试使用，已归位测试侧）。
+func newServerWithGatewayFake(cfg *config.Config, store *storage.Store, sessMgr *session.Manager, logger *slog.Logger, gw gatewayclient.Client) *Server {
+	return newServer(cfg, store, sessMgr, logger, gw, nil)
+}
+
 func newTestServer(t *testing.T, apiToken string) *Server {
 	t.Helper()
 	cfg := &config.Config{
@@ -58,7 +64,7 @@ func newTestServer(t *testing.T, apiToken string) *Server {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return NewServer(cfg, store, nil, logger)
+	return newServer(cfg, store, nil, logger, nil, nil)
 }
 
 func newSessionTestServer(t *testing.T, apiToken string) *Server {
@@ -76,7 +82,7 @@ func newSessionTestServer(t *testing.T, apiToken string) *Server {
 	t.Cleanup(func() { _ = store.Close() })
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	mgr := session.NewManager(testRuntime{}, store, logger)
-	return NewServer(cfg, store, mgr, logger)
+	return newServer(cfg, store, mgr, logger, nil, nil)
 }
 
 func doReq(t *testing.T, h http.Handler, method, path, token string) *httptest.ResponseRecorder {
@@ -507,7 +513,7 @@ func TestGatewayRoutesAndContainerConfigRead(t *testing.T) {
 		health: gatewayclient.HealthResult{View: gatewayclient.HealthView{Status: "ok", ConfigGeneration: 3}, StatusCode: http.StatusOK},
 		models: json.RawMessage("{\"data\":[{\"id\":\"model-a\"}]}"),
 	}
-	s := NewServerWithGateway(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), fake)
+	s := newServerWithGatewayFake(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), fake)
 
 	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/config", "test-token"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), fingerprint) {
 		t.Fatalf("gateway config = %d %s", rec.Code, rec.Body.String())
@@ -573,7 +579,7 @@ func TestGatewayDependencyFailureUses502Envelope(t *testing.T) {
 	}
 	defer store.Close()
 	fake := &fakeGatewayClient{err: &gatewayclient.Error{Status: http.StatusBadGateway, Remote: http.StatusUnauthorized, Err: errors.New("remote status 401")}}
-	s := NewServerWithGateway(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), fake)
+	s := newServerWithGatewayFake(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), fake)
 	rec := doReq(t, s.Handler(), "GET", "/v1/gateway/config", "test-token")
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("gateway error = %d body=%s", rec.Code, rec.Body.String())
@@ -622,7 +628,7 @@ func TestGatewayUpstreamActivateThroughRealClient(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			s := NewServerWithGateway(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), client)
+			s := newServerWithGatewayFake(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), client)
 
 			rec := doReq(t, s.Handler(), "POST", "/v1/gateway/upstreams/corp/activate", "test-token")
 			if rec.Code != tc.wantCode {
@@ -642,7 +648,7 @@ func TestRecordAuditUsesIndependentContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	s := NewServer(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := newServer(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	s.recordAudit(ctx, "test.audit", "container:c1", map[string]any{"version": 1})

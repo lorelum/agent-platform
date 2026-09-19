@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// DefaultMaxBodyBytes 对齐 nginx 基线 client_max_body_size 32m
-// （codex 请求体携带完整会话上下文，默认 1m 会 413，见 nginx.conf.template）。
+// DefaultMaxBodyBytes = 32m：codex 请求体携带完整会话上下文，Go 默认无限制
+// 但历史 nginx 基线（已退役）即按 32m 定容，沿用该容量口径。
 const DefaultMaxBodyBytes int64 = 32 << 20
 
 // ConfigSnapshot 是某一刻的完整生效配置：构造后不可变。

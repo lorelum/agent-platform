@@ -16,22 +16,13 @@ import (
 	"net"
 )
 
-// Transport 一条 IPC 通道的建立方式。stdio spawn 由 Runtime 内联实现；
-// TCP 经本接口（Dial 语义，控制面是连接发起方）。
-type Transport interface {
-	Connect(ctx context.Context) (io.ReadWriteCloser, error)
-}
-
-// TCPTransport 部署态传输：拨号 worker :4600。鉴权不在传输层（无 TLS，
+// dialConn 拨号 worker :4600（遵循 ctx 取消/超时）。鉴权不在传输层（无 TLS，
 // 集群内信任域——ADR 0005 accepted risk），在帧协议内（hello 首帧）。
-type TCPTransport struct{ Addr string }
-
-// Connect 拨号（遵循 ctx 取消/超时）。
-func (t TCPTransport) Connect(ctx context.Context) (io.ReadWriteCloser, error) {
+func dialConn(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
 	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", t.Addr)
+	conn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return nil, fmt.Errorf("dial %s: %w", t.Addr, err)
+		return nil, fmt.Errorf("dial %s: %w", addr, err)
 	}
 	return conn, nil
 }
@@ -49,7 +40,7 @@ type TCPClient struct {
 // DialTCP 建立一条 TCP 连接（不做 hello——由调用方显式握手，区分连接失败
 // 与认证/版本失败两类错误）。
 func DialTCP(ctx context.Context, logger *slog.Logger, addr string) (*TCPClient, error) {
-	conn, err := TCPTransport{Addr: addr}.Connect(ctx)
+	conn, err := dialConn(ctx, addr)
 	if err != nil {
 		return nil, err
 	}

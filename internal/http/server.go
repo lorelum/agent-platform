@@ -50,16 +50,6 @@ type Server struct {
 	upstream k8s.UpstreamFetcher
 }
 
-// NewServer 组装 HTTP 服务（路由 + 中间件）。
-func NewServer(cfg *config.Config, store *storage.Store, sessMgr *session.Manager, logger *slog.Logger) *Server {
-	return newServer(cfg, store, sessMgr, logger, nil, nil)
-}
-
-// NewServerWithGateway 允许测试注入 Gateway client；生产调用使用 cfg 中的地址和 token。
-func NewServerWithGateway(cfg *config.Config, store *storage.Store, sessMgr *session.Manager, logger *slog.Logger, gw gatewayclient.Client) *Server {
-	return newServer(cfg, store, sessMgr, logger, gw, nil)
-}
-
 // NewServerWithCreator 组装真实的容器创建编排器。
 func NewServerWithCreator(cfg *config.Config, store *storage.Store, sessMgr *session.Manager, logger *slog.Logger, creator *lifecycle.Creator) *Server {
 	return newServer(cfg, store, sessMgr, logger, nil, creator)

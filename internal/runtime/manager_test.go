@@ -26,6 +26,13 @@ type tokenFake struct {
 	watchCancels int
 }
 
+// setTestParams 注入循环参数（测试专用；原 Manager.SetParams 的半导出
+// setter 已随清理移到测试侧——同包直写未导出字段）。
+func setTestParams(m *Manager, p handleParams) { m.params = p }
+
+// setTestDialFunc 注入拨号实现（测试专用，同上）。
+func setTestDialFunc(m *Manager, f DialFunc) { m.dial = f }
+
 func (f *tokenFake) GetOrCreate(_ context.Context, _ string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -125,7 +132,7 @@ func tokenTS(hellos, pings *atomic.Int64) (func(net.Conn, []byte) bool, func(str
 func fastManager(t *testing.T, tok *tokenFake) *Manager {
 	t.Helper()
 	m := NewManager(testLogger(), tok)
-	m.SetParams(handleParams{backoffBase: 5 * time.Millisecond, backoffCap: 40 * time.Millisecond, pingEvery: 20 * time.Millisecond, pingTimeout: 500 * time.Millisecond})
+	setTestParams(m, handleParams{backoffBase: 5 * time.Millisecond, backoffCap: 40 * time.Millisecond, pingEvery: 20 * time.Millisecond, pingTimeout: 500 * time.Millisecond})
 	return m
 }
 
@@ -329,7 +336,7 @@ func TestManagerWatchResetsBackoffOnce(t *testing.T) {
 	tok := &tokenFake{token: "tok-1"}
 	const capBackoff = 400 * time.Millisecond
 	m := NewManager(testLogger(), tok)
-	m.SetParams(handleParams{backoffBase: 50 * time.Millisecond, backoffCap: capBackoff, pingEvery: 50 * time.Millisecond, pingTimeout: time.Second})
+	setTestParams(m, handleParams{backoffBase: 50 * time.Millisecond, backoffCap: capBackoff, pingEvery: 50 * time.Millisecond, pingTimeout: time.Second})
 
 	regCtx, regCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer regCancel()
@@ -372,7 +379,7 @@ func TestManagerUnregisterDuringDial(t *testing.T) {
 	m := fastManager(t, tok)
 	// 慢拨号：晚于 Register 超时与 Unregister 完成（不感知 ctx——模拟拨号
 	// 已发出、结果迟到）
-	m.SetDialFunc(func(ctx context.Context, logger *slog.Logger, a string) (*TCPClient, error) {
+	setTestDialFunc(m, func(ctx context.Context, logger *slog.Logger, a string) (*TCPClient, error) {
 		time.Sleep(300 * time.Millisecond)
 		return DialTCP(context.Background(), logger, a)
 	})
@@ -416,7 +423,7 @@ func (b *blockTokens) Watch(string, func()) func()                 { return func
 func TestManagerUnregisterCancelsTokenFetch(t *testing.T) {
 	bt := &blockTokens{started: make(chan struct{}), cancelled: make(chan struct{})}
 	m := NewManager(testLogger(), bt)
-	m.SetParams(handleParams{backoffBase: 5 * time.Millisecond, backoffCap: 20 * time.Millisecond, pingEvery: 20 * time.Millisecond, pingTimeout: time.Second})
+	setTestParams(m, handleParams{backoffBase: 5 * time.Millisecond, backoffCap: 20 * time.Millisecond, pingEvery: 20 * time.Millisecond, pingTimeout: time.Second})
 
 	regDone := make(chan error, 1)
 	go func() {
@@ -456,7 +463,7 @@ func TestManagerBackoffSchedule(t *testing.T) {
 	addr, _ := startFakeTS(t, handler)
 	tok := &tokenFake{token: "tok-1"}
 	m := NewManager(testLogger(), tok)
-	m.SetParams(handleParams{backoffBase: 50 * time.Millisecond, backoffCap: 400 * time.Millisecond, pingEvery: 50 * time.Millisecond, pingTimeout: time.Second})
+	setTestParams(m, handleParams{backoffBase: 50 * time.Millisecond, backoffCap: 400 * time.Millisecond, pingEvery: 50 * time.Millisecond, pingTimeout: time.Second})
 
 	regCtx, regCancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer regCancel()
@@ -500,7 +507,7 @@ func TestManagerServeDropBackoff(t *testing.T) {
 
 	tok := &tokenFake{token: "tok-1"}
 	m := NewManager(testLogger(), tok)
-	m.SetParams(handleParams{backoffBase: 120 * time.Millisecond, backoffCap: 400 * time.Millisecond, pingEvery: 20 * time.Millisecond, pingTimeout: 500 * time.Millisecond})
+	setTestParams(m, handleParams{backoffBase: 120 * time.Millisecond, backoffCap: 400 * time.Millisecond, pingEvery: 20 * time.Millisecond, pingTimeout: 500 * time.Millisecond})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -568,7 +575,7 @@ func TestManagerOnEventBridgeDeliversNotifications(t *testing.T) {
 		default:
 		}
 	})
-	m.SetParams(handleParams{backoffBase: 5 * time.Millisecond, backoffCap: 40 * time.Millisecond, pingEvery: 20 * time.Millisecond, pingTimeout: 500 * time.Millisecond})
+	setTestParams(m, handleParams{backoffBase: 5 * time.Millisecond, backoffCap: 40 * time.Millisecond, pingEvery: 20 * time.Millisecond, pingTimeout: 500 * time.Millisecond})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -626,7 +633,7 @@ func TestManagerOnEventBridgeSurvivesReconnect(t *testing.T) {
 		default:
 		}
 	})
-	m.SetParams(handleParams{backoffBase: 5 * time.Millisecond, backoffCap: 40 * time.Millisecond, pingEvery: 20 * time.Millisecond, pingTimeout: 500 * time.Millisecond})
+	setTestParams(m, handleParams{backoffBase: 5 * time.Millisecond, backoffCap: 40 * time.Millisecond, pingEvery: 20 * time.Millisecond, pingTimeout: 500 * time.Millisecond})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -673,7 +680,7 @@ func TestManagerServeDropSetsReconnectingDuringBackoff(t *testing.T) {
 	tok := &tokenFake{token: "tok-1"}
 	m := NewManager(testLogger(), tok)
 	// base 放大：jitter 下限 0.8×300=240ms，退避窗口内可稳定采样
-	m.SetParams(handleParams{backoffBase: 300 * time.Millisecond, backoffCap: time.Second, pingEvery: 20 * time.Millisecond, pingTimeout: 500 * time.Millisecond})
+	setTestParams(m, handleParams{backoffBase: 300 * time.Millisecond, backoffCap: time.Second, pingEvery: 20 * time.Millisecond, pingTimeout: 500 * time.Millisecond})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

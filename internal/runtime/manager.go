@@ -119,12 +119,6 @@ func NewManager(logger *slog.Logger, tokens TokenSource) *Manager {
 	}
 }
 
-// SetDialFunc 注入拨号实现（测试）。
-func (m *Manager) SetDialFunc(f DialFunc) { m.dial = f }
-
-// SetParams 注入循环参数（测试）。
-func (m *Manager) SetParams(p handleParams) { m.params = p }
-
 // OnEvent 设置事件回调（containerID 标签 + 事件；session 路由消费）。
 func (m *Manager) OnEvent(f func(containerID string, evt Event)) {
 	m.eventMu.Lock()
