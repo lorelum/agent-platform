@@ -640,7 +640,7 @@ export interface components {
              */
             channelState: "healthy" | "connecting" | "reconnecting" | "unavailable" | "unregistered";
         };
-        /** @description 容器的 IPC 通道快照（#88）。以下字段仅描述控制面 ↔ worker 的 IPC 通道维度——healthy 不蕴含会话可附着（会话交互能力还需 app-server 维度，见 session/status / agent/status）；state=unavailable 是展示标签 非终态（退避封顶后仍按 cap 周期持续重试）。 */
+        /** @description 容器的 IPC 通道快照（#88）。以下字段仅描述控制面 ↔ worker 的 IPC 通道维度——healthy 不蕴含会话可附着（会话交互能力还需 app-server 维度，见 agent/status）；state=unavailable 是展示标签 非终态（退避封顶后仍按 cap 周期持续重试）。 */
         RuntimeSnapshot: {
             /** @enum {string} */
             state: "unregistered" | "connecting" | "healthy" | "reconnecting" | "unavailable";

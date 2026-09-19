@@ -427,7 +427,7 @@ func (c *Creator) activateCatalogProfileChain(containerID, profileID string) err
 
 // RetryRegister 注册恢复轻路径（#88）：refs 完整时只重试注册，不重跑
 // Provision/WaitReady。容器锁由调用方持有。活体证明：runtime 在 pod 内应答
-// 即蕴含 Service 存在、Pod 调度与进程健康——不额外调 Observe。
+// 即蕴含 Service 存在、Pod 调度与进程健康——注册成功即足证，无需额外探测。
 func (c *Creator) RetryRegister(ctx context.Context, container storage.Container) {
 	regCtx, cancel := context.WithTimeout(ctx, registerTimeout)
 	err := c.runtime.Register(regCtx, container.ID, refsFromStoredOrID(container, c.namespace()))
