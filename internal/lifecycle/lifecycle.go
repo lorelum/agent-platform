@@ -637,6 +637,36 @@ func (c *Creator) Release(ctx context.Context, id string) error {
 	return nil
 }
 
+// Restart 重启 running 容器：annotation 触发 Deployment 滚动重建（PVC 与
+// 对象全保留），状态保持 running——**非状态迁移**，不经 transitionWhitelist、
+// 不写 DB 期望态。收敛场景：激活链断在 ConfigMap patch 后、Restart 前时，
+// 期望配置已写入但 pod 仍是旧的，人工 restart 让其生效。非 running 拒绝
+//（ErrConflict → 409 INVALID_STATE）：released 的恢复入口是 session start
+// 唤醒（语义不合并），creating/deleting 各有自己的收敛路径。
+func (c *Creator) Restart(ctx context.Context, id string) error {
+	unlock := c.ops.lock(id)
+	defer unlock()
+	container, err := c.store.GetContainer(ctx, id)
+	if err != nil {
+		return err
+	}
+	if container.Status != "running" {
+		return fmt.Errorf("%w: 容器状态 %q，仅 running 可重启", storage.ErrConflict, container.Status)
+	}
+	if c.operator == nil {
+		return ErrOperatorUnavailable
+	}
+	refs := refsFromStoredOrID(container, c.namespace())
+	restartCtx, restartCancel := context.WithTimeout(ctx, activateOpTimeout)
+	err = c.operator.Restart(restartCtx, refs)
+	restartCancel()
+	if err != nil {
+		return err
+	}
+	c.audit("container.restart", "container:"+id, nil)
+	return nil
+}
+
 // Wake 唤醒（#117）：released → running 并恢复算力。CAS（先）→ 复用 provision
 // 重路径（Provision 幂等 create-or-update——此时 workerSpec 已推导 replicas=1
 // 即 Scale 1；内含 WaitReady → Register → running，失败走 fail(runtime_unavailable)

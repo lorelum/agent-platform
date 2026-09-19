@@ -3,7 +3,7 @@
 // 显式反转 #137「网关写零调用」边界，限这两个端点，见 issue #144；metrics 仍不封装）+
 // #154 容器运维闭环（POST /v1/containers 创建、期望配置 GET/PUT、idle 策略 GET/POST、
 // 预置组 activate）——全部消费既有端点，零契约变更。
-// 反向边界：不封装任何会话端点（session/threads/steer/interrupt/stream/message/approval）。
+// 反向边界：不封装任何会话端点（session/stream/message/approval）。
 import {
   ApiError,
   authedFetch,
@@ -110,6 +110,15 @@ export async function setIdlePolicy(id: string, req: Schemas['IdlePolicy']): Pro
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
   });
+  return readJson(res);
+}
+
+/**
+ * 重启 running 容器（滚动重建，状态不变）。202 受理制；非 running 409——
+ * released 容器的恢复入口是 session start 唤醒，不走 restart。
+ */
+export async function restartContainer(id: string): Promise<Schemas['ContainerOperationResponse']> {
+  const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}`, { method: 'POST' });
   return readJson(res);
 }
 

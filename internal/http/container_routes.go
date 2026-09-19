@@ -69,6 +69,27 @@ func (s *Server) handlePurge(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"containerId": id, "status": "deleting"})
 }
 
+// handleRestart 重启 running 容器（滚动重建，状态不变）。非 running 409
+// INVALID_STATE（对齐 purge 的守卫映射风格；released 的恢复入口是 session
+// start 唤醒，语义不合并）。
+func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("containerID")
+	if s.creator == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "container restart unavailable")
+		return
+	}
+	if err := s.creator.Restart(r.Context(), id); err != nil {
+		if errors.Is(err, storage.ErrConflict) {
+			writeAPIError(w, http.StatusConflict, "INVALID_STATE",
+				"restart requires running status; released containers wake via session start")
+			return
+		}
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"containerId": id, "status": "running"})
+}
+
 // errInvalidContainerState 会话入口的容器状态拒绝（409 映射）。
 var errInvalidContainerState = errors.New("container state rejects session start")
 

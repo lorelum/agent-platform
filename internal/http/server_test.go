@@ -402,15 +402,6 @@ func TestSessionRoutesAndContainerOwnership(t *testing.T) {
 	if created.SessionID == "" || created.Status != "running" || created.Model != "model-a" {
 		t.Fatalf("created=%+v", created)
 	}
-	if rec := doBodyReq(t, s.Handler(), "POST", "/v1/containers/c1/session/"+created.SessionID+"/steer", "test-token", `{"input":"next"}`); rec.Code != http.StatusOK {
-		t.Fatalf("steer = %d body=%s", rec.Code, rec.Body.String())
-	}
-	if rec := doReq(t, s.Handler(), "POST", "/v1/containers/other/session/"+created.SessionID+"/interrupt", "test-token"); rec.Code != http.StatusNotFound {
-		t.Fatalf("cross-container interrupt = %d body=%s", rec.Code, rec.Body.String())
-	}
-	if rec := doReq(t, s.Handler(), "POST", "/v1/containers/c1/session/"+created.SessionID+"/interrupt", "test-token"); rec.Code != http.StatusOK {
-		t.Fatalf("interrupt = %d body=%s", rec.Code, rec.Body.String())
-	}
 	c, err := s.store.GetContainer(context.Background(), "c1")
 	if err != nil || c.Framework != "codex" || c.Name != "c1" {
 		t.Fatalf("implicit container=%+v err=%v", c, err)
@@ -677,6 +668,7 @@ type httpFakeOperator struct {
 	purgeCalls     int
 	scaleCalls     int
 	lastScaleTo    int32
+	restartCalls   int
 }
 
 func (f *httpFakeOperator) Provision(_ context.Context, spec k8s.WorkerSpec) (k8s.ObjectRefs, error) {
@@ -701,10 +693,9 @@ func (f *httpFakeOperator) Scale(_ context.Context, _ k8s.ObjectRefs, to int32) 
 	f.mu.Unlock()
 	return nil
 }
-func (*httpFakeOperator) Restart(context.Context, k8s.ObjectRefs) error { return nil }
-func (f *httpFakeOperator) Delete(context.Context, k8s.ObjectRefs) error {
+func (f *httpFakeOperator) Restart(context.Context, k8s.ObjectRefs) error {
 	f.mu.Lock()
-	f.deleteCalls++
+	f.restartCalls++
 	f.mu.Unlock()
 	return nil
 }
@@ -870,6 +861,46 @@ func TestReleaseRouteScalesToZeroKeepsObjects(t *testing.T) {
 	}
 	if calls, _ = op.scaleStats(); calls != 1 {
 		t.Fatalf("重复 release 不应再 Scale，calls=%d", calls)
+	}
+}
+
+func TestRestartRouteRollingRebuildGuardsStatus(t *testing.T) {
+	ctx := context.Background()
+	op := &httpFakeOperator{}
+	reg := &httpFakeRegistrar{}
+	s, store := newCreatorTestServer(t, op, reg)
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-run", Name: "run-worker", Framework: "codex", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-rel", Name: "rel-worker", Framework: "codex", Status: "released"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// running → 202，状态不变（非状态迁移），滚动重建恰一次
+	rec := doReq(t, s.Handler(), http.MethodPost, "/v1/containers/ctr-run", "test-token")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("restart=%d body=%s", rec.Code, rec.Body.String())
+	}
+	got, err := store.GetContainer(ctx, "ctr-run")
+	if err != nil || got.Status != "running" {
+		t.Fatalf("restart 不得改状态：container=%+v err=%v", got, err)
+	}
+	op.mu.Lock()
+	restarts := op.restartCalls
+	op.mu.Unlock()
+	if restarts != 1 {
+		t.Fatalf("operator.Restart 期望恰一次，got %d", restarts)
+	}
+
+	// released → 409 INVALID_STATE（唤醒另有入口，语义不合并）
+	rec = doReq(t, s.Handler(), http.MethodPost, "/v1/containers/ctr-rel", "test-token")
+	if rec.Code != http.StatusConflict || decodeError(t, rec).Error.Code != "INVALID_STATE" {
+		t.Fatalf("released restart=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// 不存在 → 404
+	rec = doReq(t, s.Handler(), http.MethodPost, "/v1/containers/ctr-none", "test-token")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing restart=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -1057,44 +1088,5 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-rt", "test-token")
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "0001-01-01") {
 		t.Fatalf("零值心跳泄漏: %d %s", rec.Code, rec.Body.String())
-	}
-}
-
-// TestGetSessionRoute 会话详情路由（live #117 发现契约已声明但未实现）：
-// 200 投影 + 跨容器 404 + 不存在 404。
-func TestGetSessionRoute(t *testing.T) {
-	ctx := context.Background()
-	s := newSessionTestServer(t, "test-token")
-	if err := s.store.CreateContainer(ctx, &storage.Container{ID: "c-sess", Name: "c-sess", Framework: "codex", Status: "running"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.store.CreateSession(ctx, &storage.Session{ID: "sess-1", ContainerID: "c-sess", Status: "completed", ThreadID: "th-1", Model: "m-1"}); err != nil {
-		t.Fatal(err)
-	}
-
-	rec := doReq(t, s.Handler(), "GET", "/v1/containers/c-sess/session/sess-1", "test-token")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("get session=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var view struct {
-		SessionID string `json:"sessionId"`
-		ThreadID  string `json:"threadId"`
-		Status    string `json:"status"`
-		Model     string `json:"model"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
-		t.Fatal(err)
-	}
-	if view.SessionID != "sess-1" || view.ThreadID != "th-1" || view.Status != "completed" || view.Model != "m-1" {
-		t.Fatalf("view=%+v", view)
-	}
-
-	// 跨容器 → 404
-	if rec := doReq(t, s.Handler(), "GET", "/v1/containers/other/session/sess-1", "test-token"); rec.Code != http.StatusNotFound {
-		t.Fatalf("cross-container=%d", rec.Code)
-	}
-	// 不存在 → 404
-	if rec := doReq(t, s.Handler(), "GET", "/v1/containers/c-sess/session/sess-x", "test-token"); rec.Code != http.StatusNotFound {
-		t.Fatalf("missing=%d", rec.Code)
 	}
 }

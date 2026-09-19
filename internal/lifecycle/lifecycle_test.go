@@ -32,6 +32,8 @@ type fakeOperator struct {
 	scaleCalls         int
 	lastScaleTo        int32
 	lastScaleRefs      k8s.ObjectRefs
+	restartCalls       int
+	lastRestartRefs    k8s.ObjectRefs
 	// 观测钩子（#117 顺序反例）：装配后置，调用时无锁读——测试先行设置。
 	scaleObserver     func(refs k8s.ObjectRefs, to int32)
 	provisionObserver func(spec k8s.WorkerSpec)
@@ -87,7 +89,13 @@ func (f *fakeOperator) Scale(_ context.Context, refs k8s.ObjectRefs, to int32) e
 	f.mu.Unlock()
 	return nil
 }
-func (f *fakeOperator) Restart(context.Context, k8s.ObjectRefs) error { return nil }
+func (f *fakeOperator) Restart(_ context.Context, refs k8s.ObjectRefs) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.restartCalls++
+	f.lastRestartRefs = refs
+	return nil
+}
 func (f *fakeOperator) Delete(_ context.Context, ref k8s.ObjectRefs) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

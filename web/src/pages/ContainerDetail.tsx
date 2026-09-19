@@ -8,6 +8,7 @@ import {
   getIdlePolicy,
   purgeContainer,
   releaseContainer,
+  restartContainer,
   setIdlePolicy,
   updateContainerConfig,
 } from '../api/endpoints';
@@ -22,6 +23,7 @@ export default function ContainerDetail({ id }: { id: string }) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [confirmPurge, setConfirmPurge] = useState(false);
+  const [confirmRestart, setConfirmRestart] = useState(false);
   const refreshInFlight = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -56,6 +58,25 @@ export default function ContainerDetail({ id }: { id: string }) {
       setAccepted({
         action: '释放已受理',
         note: `控制面返回状态：${result.status || 'accepted'}。副本将缩到 0，保留对象与 PVC。`,
+      });
+      await refresh();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onRestart() {
+    if (busy || detail === null || detail.status !== 'running') return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await withNetworkGuard(() => restartContainer(id));
+      setConfirmRestart(false);
+      setAccepted({
+        action: '重启已受理',
+        note: `控制面返回状态：${result.status || 'running'}。Pod 滚动重建中，PVC 与对象全保留；生效信号是运行时实例 ID 变化。`,
       });
       await refresh();
     } catch (err) {
@@ -159,6 +180,14 @@ export default function ContainerDetail({ id }: { id: string }) {
               <button
                 type="button"
                 className="btn"
+                onClick={() => setConfirmRestart(true)}
+                disabled={busy || detail.status !== 'running'}
+              >
+                <Icon name="refresh" size={14} /> 重启（滚动重建）
+              </button>
+              <button
+                type="button"
+                className="btn"
                 onClick={() => void onRelease()}
                 disabled={busy || detail.status === 'creating' || detail.status === 'released' || detail.status === 'deleting'}
               >
@@ -174,8 +203,23 @@ export default function ContainerDetail({ id }: { id: string }) {
               </button>
             </div>
             <p className="muted">
-              release 会 Scale 0 但保留对象和 PVC；purge 只有 released 状态可用，会删除 PVC 与所属 Secret。
+              restart 滚动重建 Pod（PVC 与对象全保留，仅 running 可用）；release 会 Scale 0 但保留对象和
+              PVC；purge 只有 released 状态可用，会删除 PVC 与所属 Secret。
             </p>
+            {confirmRestart ? (
+              <div className="confirm-box">
+                <div className="confirm-title">确认重启「{detail.name}」？</div>
+                <div className="muted">
+                  Pod 滚动重建：在途会话会被中断（与模型档位激活同窗口口径），PVC 与对象全保留，状态保持 running。
+                </div>
+                <div className="row mt">
+                  <button type="button" className="btn" onClick={() => void onRestart()} disabled={busy}>
+                    <Icon name={busy ? 'refresh' : 'refresh'} size={14} className={busy ? 'spin' : undefined} /> {busy ? '执行中…' : '确认重启'}
+                  </button>
+                  <button type="button" className="btn" onClick={() => setConfirmRestart(false)} disabled={busy}><Icon name="x" size={14} /> 取消</button>
+                </div>
+              </div>
+            ) : null}
             {confirmPurge ? (
               <DialogConfirmPurge
                 detail={detail}
