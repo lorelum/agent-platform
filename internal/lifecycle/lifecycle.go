@@ -663,7 +663,7 @@ func (c *Creator) Restart(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	c.audit("container.restart", "container:"+id, nil)
+	c.audit("container.restart", "container:"+id, map[string]any{"status": "running", "mode": "rolling-rebuild"})
 	return nil
 }
 
