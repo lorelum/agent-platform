@@ -37,13 +37,13 @@ spec:
       serviceAccountName: llm-gateway-v2
       containers:
       - name: gateway
-        # baseline-v2.9：随 #169 清理线同 tag（本线源码变更：ValidateUpstreamOrigin
-        # 导出包装删除 + FakeSecretStore 归位测试文件——行为零变化）；业务内容基线
-        # 仍是 v2.7（#156 预置组写端点）。tag 命名空间全仓库统一（retag job 一个
-        # tag 同时 stamp 三镜像）——v2.5–v2.8 已被占用，复用会静默拉到旧镜像。
-        # SOP：发布 PR 内预引 next tag → merge → main CI 绿 → git tag → release-retag
-        # → apply（仅 retag 完成后；提前 apply = ImagePullBackOff 响亮失败）。
-        image: ghcr.io/lorelum/agent-platform/llm-gateway-v2:baseline-v2.9
+        # baseline-v2.10：随 #172 purge 真删行同 tag（本线源码零变更，镜像与
+        # v2.9 同内容）；业务内容基线仍是 v2.7（#156 预置组写端点）。tag 命名
+        # 空间全仓库统一（retag job 一个 tag 同时 stamp 三镜像）——v2.5–v2.9
+        # 已被占用，复用会静默拉到旧镜像。SOP：发布 PR 内预引 next tag →
+        # merge → main CI 绿 → git tag → release-retag → apply（仅 retag 完成
+        # 后；提前 apply = ImagePullBackOff 响亮失败）。
+        image: ghcr.io/lorelum/agent-platform/llm-gateway-v2:baseline-v2.10
         imagePullPolicy: IfNotPresent
         ports:
         - name: data

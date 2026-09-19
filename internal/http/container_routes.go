@@ -36,7 +36,8 @@ func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"containerId": id, "status": "released"})
 }
 
-// handlePurge 真删除（deleting：删对象 + PVC×3 + owned Secret）。二次确认：
+// handlePurge 真删除（删对象 + PVC×3 + owned Secret；ADR 0013 起容器行随
+// purge 删除，deleting 为瞬态，后续 GET 404）。二次确认：
 // query 参数 confirm 必须等于 containerId（否则 400 并指引 /release——旧
 // DELETE 语义的 breaking 变更，#117 契约对齐）；非 released 状态 409 指引先释放。
 func (s *Server) handlePurge(w http.ResponseWriter, r *http.Request) {

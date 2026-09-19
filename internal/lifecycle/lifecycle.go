@@ -724,9 +724,11 @@ func (c *Creator) Wake(ctx context.Context, id string) error {
 	return fmt.Errorf("wake: 容器状态 %q（原因 %q，将由重试循环收敛）", after.Status, after.FailureReason)
 }
 
-// Purge 真删除（#117 deleting 路径）：released → deleting → 删全部对象含
-// PVC×3 与 owned Secret（两阶段归属校验）。终态 deleting 为墓碑行（保留 DB
-// 行：sessions.container_id NOT NULL FK 约束，历史会话/审计完整）。
+// Purge 真删除（#117 deleting 路径；ADR 0013 起真删行）：released →
+// deleting → 删全部对象含 PVC×3 与 owned Secret（两阶段归属校验）→ 单事务
+// 先删关联 sessions 再删 containers 行（名字/幂等键随之释放；audit_logs 无
+// FK，历史审计完整）。deleting 为瞬态——仅执行中/失败残留可见，重入幂等
+// 补完 DB 收尾（对象在首次执行已删净）。
 func (c *Creator) Purge(ctx context.Context, id string) error {
 	unlock := c.ops.lock(id)
 	defer unlock()
@@ -735,7 +737,9 @@ func (c *Creator) Purge(ctx context.Context, id string) error {
 		return err
 	}
 	if container.Status == "deleting" {
-		return nil // 幂等：重入完成清理
+		// 幂等重入（ADR 0013）：deleting 仅在 DeleteWithPVCs 成功后写入，
+		// 对象已删净，补完 DB 收尾即完成
+		return c.finishPurge(id)
 	}
 	if container.Status != "released" {
 		return fmt.Errorf("%w: 容器状态 %q，需先 release（真删除仅接受 released）", storage.ErrConflict, container.Status)
@@ -759,6 +763,19 @@ func (c *Creator) Purge(ctx context.Context, id string) error {
 		return err
 	}
 	c.audit("container.transition", "container:"+id, map[string]any{"from": "released", "to": "deleting"})
+	return c.finishPurge(id)
+}
+
+// finishPurge 真删行收尾（ADR 0013）：单事务删容器行与关联 sessions，成功后
+// 记完成审计。失败窗口重入幂等——行已删时 Purge 入口 GetContainer 先行返回
+// ErrNotFound（HTTP 404），不会重复走到这里。与 Purge 其余清理写一致用
+// Background 派生 ctx：客户端断连不阻断收尾（残留行由重入补完）。
+func (c *Creator) finishPurge(id string) error {
+	delCtx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+	defer cancel()
+	if err := c.store.DeleteContainerWithSessions(delCtx, id); err != nil {
+		return err
+	}
 	c.audit("container.purge.completed", "container:"+id, nil)
 	return nil
 }

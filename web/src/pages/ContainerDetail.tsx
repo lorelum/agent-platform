@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { navigate } from '../router';
 import type { Schemas } from '../api/client';
 import { ApiError, withNetworkGuard } from '../api/client';
 import {
@@ -92,13 +93,10 @@ export default function ContainerDetail({ id }: { id: string }) {
     setError(null);
     try {
       // purge 契约返回 202 + ContainerOperationResponse，不是 204。
-      const result = await withNetworkGuard(() => purgeContainer(id));
+      await withNetworkGuard(() => purgeContainer(id));
       setConfirmPurge(false);
-      setAccepted({
-        action: '真删除已受理',
-        note: `控制面返回状态：${result.status || 'deleting'}。对象正在删除，历史记录会保留为墓碑。`,
-      });
-      await refresh();
+      // 容器行随 purge 删除（ADR 0013）：详情页已无数据可刷新，回列表。
+      navigate('/containers');
     } catch (err) {
       setError(err);
     } finally {

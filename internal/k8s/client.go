@@ -317,8 +317,8 @@ func (c *Client) Restart(ctx context.Context, ref ObjectRefs) error {
 
 // DeleteWithPVCs 真删除（#117 deleting 路径）：三对象（先停 Pod）+ 三块 PVC +
 // owned IPC Secret，同款两阶段归属校验（任一不符全部中止）。PVC 删除带
-// pvc-protection finalizer，Pod 终止后异步完成——终态语义（deleting 墓碑）
-// 不依赖其同步完成。
+// pvc-protection finalizer，Pod 终止后异步完成——deleting 为瞬态（ADR 0013
+// 行随 purge 删除），不依赖其同步完成。
 //
 // 两阶段（review #82 F2）：先读取全部目标并校验归属标签（managed-by /
 // container-id / worker——ObjectRefs 不含 framework，以 container-id 唯一
