@@ -58,9 +58,6 @@ func (r *Runtime) Call(ctx context.Context, method string, params any) (json.Raw
 	return r.engine.Call(ctx, method, params)
 }
 
-// Ping 健康检查（带超时）。
-func (r *Runtime) Ping(ctx context.Context) error { return r.engine.Ping(ctx) }
-
 // Hello stdio 握手（免 token——同进程树信任，ADR 0005）。
 func (r *Runtime) Hello(ctx context.Context) (HelloResult, error) { return r.engine.Hello(ctx, "") }
 

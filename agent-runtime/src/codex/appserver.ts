@@ -14,10 +14,6 @@ import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { existsSync } from 'node:fs';
 
-export type AppServerEvents = {
-  onNotification: (method: string, params: unknown) => void;
-};
-
 type Pending = {
   resolve: (result: unknown) => void;
   reject: (err: Error) => void;

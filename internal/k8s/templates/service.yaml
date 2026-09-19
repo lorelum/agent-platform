@@ -1,6 +1,7 @@
 # codex worker Service 模板（对齐 baseline；selector 拍板为 worker 单键）。
 # 4500: codex app-server ws（平台/电脑直连）；6767: paseo daemon（手机，隧道反代）。
-# 均为 ClusterIP，公网入口只走 Tunnel（AP-06）。多端口 Service 必须命名端口。
+# 均为 ClusterIP；公网入口只经集群 Traefik 443（ADR 0009/0012：手机通道经
+# CP vhost 分发，平台/电脑直连 4500 不对公网暴露）。多端口 Service 必须命名端口。
 # 4600: agent-runtime IPC（控制面 → worker TCP，ADR 0005；随监听者一起加——issue #81/#87）。
 apiVersion: v1
 kind: Service

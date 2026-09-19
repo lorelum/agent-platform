@@ -50,16 +50,6 @@ type Server struct {
 	upstream k8s.UpstreamFetcher
 }
 
-// NewServer 组装 HTTP 服务（路由 + 中间件）。
-func NewServer(cfg *config.Config, store *storage.Store, sessMgr *session.Manager, logger *slog.Logger) *Server {
-	return newServer(cfg, store, sessMgr, logger, nil, nil)
-}
-
-// NewServerWithGateway 允许测试注入 Gateway client；生产调用使用 cfg 中的地址和 token。
-func NewServerWithGateway(cfg *config.Config, store *storage.Store, sessMgr *session.Manager, logger *slog.Logger, gw gatewayclient.Client) *Server {
-	return newServer(cfg, store, sessMgr, logger, gw, nil)
-}
-
 // NewServerWithCreator 组装真实的容器创建编排器。
 func NewServerWithCreator(cfg *config.Config, store *storage.Store, sessMgr *session.Manager, logger *slog.Logger, creator *lifecycle.Creator) *Server {
 	return newServer(cfg, store, sessMgr, logger, nil, creator)
@@ -128,16 +118,12 @@ func (s *Server) routes() {
 
 	// 资源路径不携带 method，让错误 method 也能返回统一 JSON envelope。
 	s.mux.Handle("/v1/containers", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListContainers, http.MethodPost: s.handleCreateContainer})))
-	s.mux.Handle("/v1/containers/{containerID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainer, http.MethodDelete: s.handlePurge}, http.MethodPost)))
+	s.mux.Handle("/v1/containers/{containerID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainer, http.MethodPost: s.handleRestart, http.MethodDelete: s.handlePurge})))
 	s.mux.Handle("/v1/containers/{containerID}/release", s.requireAuth(methodHandler("POST", s.handleRelease)))
 	s.mux.Handle("/v1/containers/{containerID}/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainerConfig, http.MethodPut: s.handleUpdateContainerConfig})))
 	s.mux.Handle("/v1/containers/{containerID}/logs", s.requireAuth(methodHandler("GET", s.handleContainerLogs)))
 	s.mux.Handle("/v1/containers/{containerID}/idle-policy", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetIdlePolicy, http.MethodPost: s.handleSetIdlePolicy})))
 	s.mux.Handle("/v1/containers/{containerID}/session", s.requireAuth(methodHandler("POST", s.handleCreateSession)))
-	s.mux.Handle("/v1/containers/{containerID}/threads", s.requireAuth(methodHandler("GET", s.handleListThreads)))
-	s.mux.Handle("/v1/containers/{containerID}/session/{sessionID}", s.requireAuth(methodHandler("GET", s.handleGetSession)))
-	s.mux.Handle("/v1/containers/{containerID}/session/{sessionID}/steer", s.requireAuth(methodHandler("POST", s.handleSteerSession)))
-	s.mux.Handle("/v1/containers/{containerID}/session/{sessionID}/interrupt", s.requireAuth(methodHandler("POST", s.handleInterruptSession)))
 
 	s.mux.Handle("/v1/gateway/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGatewayConfig, http.MethodPut: s.handleGatewayConfigUpdate})))
 	s.mux.Handle("/v1/gateway/health", s.requireAuth(methodHandler("GET", s.handleGatewayHealth)))
@@ -650,90 +636,6 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"sessionId": sessionID, "status": "running", "model": req.Model})
-}
-
-func (s *Server) sessionInContainer(ctx context.Context, containerID, sessionID string) error {
-	sess, err := s.store.GetSession(ctx, sessionID)
-	if err != nil {
-		return err
-	}
-	if sess.ContainerID != containerID {
-		return fmt.Errorf("session %s: %w", sessionID, storage.ErrNotFound)
-	}
-	return nil
-}
-
-// sessionDetailView 契约 Session schema 投影（getSession）。detached 机制
-// 不存在（a1 契约遗留维度），恒 false 按 omitempty 省略——机制不进数据模型。
-type sessionDetailView struct {
-	SessionID string `json:"sessionId"`
-	ThreadID  string `json:"threadId,omitempty"`
-	Status    string `json:"status"`
-	Detached  bool   `json:"detached,omitempty"`
-	Model     string `json:"model,omitempty"`
-}
-
-// handleGetSession 会话详情（live #117 发现契约已声明但路由未实现——404）。
-func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
-	if err := s.sessionInContainer(r.Context(), r.PathValue("containerID"), r.PathValue("sessionID")); err != nil {
-		writeMappedAPIError(w, err)
-		return
-	}
-	sess, err := s.store.GetSession(r.Context(), r.PathValue("sessionID"))
-	if err != nil {
-		writeMappedAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, sessionDetailView{
-		SessionID: sess.ID, ThreadID: sess.ThreadID, Status: sess.Status, Model: sess.Model,
-	})
-}
-
-func (s *Server) handleSteerSession(w http.ResponseWriter, r *http.Request) {
-	containerID, sessionID := r.PathValue("containerID"), r.PathValue("sessionID")
-	if err := s.sessionInContainer(r.Context(), containerID, sessionID); err != nil {
-		writeMappedAPIError(w, err)
-		return
-	}
-	var req struct {
-		Input string `json:"input"`
-	}
-	if err := decodeJSON(w, r, &req); err != nil || req.Input == "" {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "input is required")
-		return
-	}
-	if s.sessMgr == nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "session manager unavailable")
-		return
-	}
-	if err := s.sessMgr.Steer(r.Context(), sessionID, req.Input); err != nil {
-		if s.logger != nil {
-			s.logger.Error("steer session", "session", sessionID, "err", err)
-		}
-		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "session steer failed")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "steered"})
-}
-
-func (s *Server) handleInterruptSession(w http.ResponseWriter, r *http.Request) {
-	containerID, sessionID := r.PathValue("containerID"), r.PathValue("sessionID")
-	if err := s.sessionInContainer(r.Context(), containerID, sessionID); err != nil {
-		writeMappedAPIError(w, err)
-		return
-	}
-	if s.sessMgr == nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "session manager unavailable")
-		return
-	}
-	if err := s.sessMgr.Interrupt(r.Context(), sessionID); err != nil {
-		if s.logger != nil {
-			s.logger.Error("interrupt session", "session", sessionID, "err", err)
-		}
-		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "session interrupt failed")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "interrupted"})
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {

@@ -28,7 +28,6 @@ export type SessionEvents = {
 export class CodexSession {
   private client: AppServerBackend;
   private threadId: string | null = null;
-  private turnId: string | null = null;
   private turnActive = false;
 
   constructor(client: AppServerBackend) {
@@ -53,24 +52,16 @@ export class CodexSession {
         if (evt.threadId !== threadId) return;
         if (evt.delta) events.onDelta(evt.delta);
       });
-      // turn/started：记 turnId（interrupt 需要）
-      this.client.onNotification('turn/started', (p) => {
-        const evt = p as { threadId: string; turn?: { id: string } };
-        if (evt.threadId !== threadId) return;
-        if (evt.turn?.id) this.turnId = evt.turn.id;
-      });
       this.client.onNotification('turn/completed', (p) => {
         const evt = p as { threadId: string; usage?: unknown };
         if (evt.threadId !== threadId) return;
         this.turnActive = false;
-        this.turnId = null;
         events.onEnded({ usage: evt.usage });
       });
       this.client.onNotification('turn/failed', (p) => {
         const evt = p as { threadId: string; error?: { message?: string } };
         if (evt.threadId !== threadId) return;
         this.turnActive = false;
-        this.turnId = null;
         events.onError(new Error(evt.error?.message ?? 'turn failed'));
       });
 
@@ -83,28 +74,8 @@ export class CodexSession {
     }
   }
 
-  /** steer：中途插话（当前 turn 进行中）。 */
-  async steer(input: string): Promise<void> {
-    if (!this.threadId) throw new Error('会话未启动');
-    if (!this.turnActive) throw new Error('当前无进行中 turn，无法 steer');
-    await this.client.steer(this.threadId, [{ type: 'text', text: input }]);
-  }
-
-  /** interrupt：打断当前 turn。 */
-  async interrupt(): Promise<void> {
-    if (!this.threadId) throw new Error('会话未启动');
-    if (!this.turnActive || !this.turnId) throw new Error('当前无进行中 turn，无法 interrupt');
-    await this.client.interrupt(this.threadId, this.turnId);
-  }
-
   getThreadId(): string | null {
     return this.threadId;
-  }
-
-  /** 当前 turn（session/status，#88）：active 返回对象（turnId 可能尚未观察到），
-   * 非 active 返回 null——与「无法确认」的 unknown 语义区分（live+null=已知无）。 */
-  currentTurn(): { turnId: string | null } | null {
-    return this.turnActive ? { turnId: this.turnId } : null;
   }
 
   /** 是否有进行中 turn（agent/status 的 activeTurnCount 计数）。 */

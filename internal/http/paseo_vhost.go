@@ -102,7 +102,7 @@ func NewPaseoVhostHandler(v PaseoVhost) (http.Handler, error) {
 	}), nil
 }
 
-// paseoHostOnly 剥离 Host 头可能携带的端口（cloudflared 透传原始 Host）。
+// paseoHostOnly 剥离 Host 头可能携带的端口（反代链路可能透传带端口的 Host）。
 func paseoHostOnly(host string) string {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		return h

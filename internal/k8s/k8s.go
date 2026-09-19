@@ -99,8 +99,9 @@ type ObjectRefs struct {
 	PVCs        []string
 	// Secret owned IPC Secret（<containerID>-ipc，ADR 0005 决策 4）。
 	// 名字确定：Provision 创建（先于 Deployment 卷引用），Adopt 不校验其存在
-	//（dial 路径 GetOrCreate 自愈）；WorkerOperator.Delete 不删它——Release
-	// 由 registrar.Unregister 清理（refs 记录供孤儿扫描覆盖五类对象）。
+	//（dial 路径 GetOrCreate 自愈）；Release 不删它——由 registrar.Unregister
+	// 清理（refs 记录供孤儿扫描覆盖五类对象）；purge（DeleteWithPVCs）随真删除
+	// 一并删除。
 	Secret string
 }
 
@@ -108,20 +109,6 @@ type ObjectRefs struct {
 type ReconcileResult struct {
 	Refs    ObjectRefs
 	Changed bool
-}
-
-// Observation watch 事件的项目内投影：Deployment 事件填 Replicas/Available，
-// Pod 事件填 PodName/Phase/Ready；Deleted 表示对象被删除。watch 流自身的
-// 错误走 Observe 返回值，不进 Observation。
-type Observation struct {
-	Deployment string
-	PodName    string
-	Phase      string // Pod phase（Pod 事件）
-	Ready      bool   // Pod Ready 条件（Pod 事件）
-	Failure    string // Pod 已进入不可恢复等待时的结构化原因
-	Deleted    bool
-	Replicas   int32 // spec.replicas（Deployment 事件）
-	Available  int32 // status.availableReplicas（Deployment 事件）
 }
 
 // WorkerOperator 面向业务动作的窄接口（issue #81 操作语义）：
@@ -133,11 +120,11 @@ type Observation struct {
 //     不完整返回 ErrIncomplete，不静默覆盖。
 //   - Scale：仅 0 ↔ 1（0 保留全部对象与 PVC，只停 Pod）。
 //   - Restart：更新 AnnotationRestartedAt 触发滚动重建，不手工删 Pod。
-//   - Delete：删 Deployment/Service/ConfigMap，保留三块 PVC、Secret（含 owned
-//     ipc Secret——由 registrar.Unregister 清理）、数据库记录。
-//   - Observe：watch 事件转 Observation；context 取消正常退出，watch 断开显式返回。
 //   - Reconcile：只修复允许变更的字段，不修改不可变字段、不删除对象。
 //   - ListManaged/MarkOrphan：列出并幂等标记平台对象（五类），绝不自动删除。
+//   - DeleteWithPVCs：真删除（#117 deleting）——三对象 + PVC×3 + owned Secret。
+//     （历史上有过"删三对象保 PVC"的 Delete 中间语义——Release 定型为 Scale 0、
+//     purge 定型为 DeleteWithPVCs 后该语义无消费方，已删。）
 type WorkerOperator interface {
 	Provision(ctx context.Context, spec WorkerSpec) (ObjectRefs, error)
 	Adopt(ctx context.Context, spec WorkerSpec) (ObjectRefs, error)
@@ -146,9 +133,7 @@ type WorkerOperator interface {
 	MarkOrphan(ctx context.Context, ref ObjectRefs) (bool, error)
 	Scale(ctx context.Context, ref ObjectRefs, replicas int32) error
 	Restart(ctx context.Context, ref ObjectRefs) error
-	Delete(ctx context.Context, ref ObjectRefs) error
-	// DeleteWithPVCs 真删除（#117 deleting）：Delete 三对象 + PVC×3 + owned
+	// DeleteWithPVCs 真删除（#117 deleting）：三对象 + PVC×3 + owned
 	// Secret，同款两阶段归属校验。
 	DeleteWithPVCs(ctx context.Context, ref ObjectRefs) error
-	Observe(ctx context.Context, ref ObjectRefs, onEvent func(Observation)) error
 }

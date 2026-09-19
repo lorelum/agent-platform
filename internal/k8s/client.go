@@ -315,21 +315,15 @@ func (c *Client) Restart(ctx context.Context, ref ObjectRefs) error {
 	return nil
 }
 
-// Delete 删 Deployment → Service → ConfigMap（先停 Pod）；三块 PVC、Secret、
-// 数据库记录与历史 session 保留。
+// DeleteWithPVCs 真删除（#117 deleting 路径）：三对象（先停 Pod）+ 三块 PVC +
+// owned IPC Secret，同款两阶段归属校验（任一不符全部中止）。PVC 删除带
+// pvc-protection finalizer，Pod 终止后异步完成——终态语义（deleting 墓碑）
+// 不依赖其同步完成。
 //
 // 两阶段（review #82 F2）：先读取全部目标并校验归属标签（managed-by /
 // container-id / worker——ObjectRefs 不含 framework，以 container-id 唯一
 // 锚定归属），全部通过才执行删除；归属不一致返回 ErrConflict 且不删任何
 // 对象（防过期/损坏引用误删陌生对象）；对象不存在保持幂等。
-func (c *Client) Delete(ctx context.Context, ref ObjectRefs) error {
-	return c.deleteTargets(ctx, ref, c.deleteTargetsBase(ctx, ref))
-}
-
-// DeleteWithPVCs 真删除（#117 deleting 路径）：Delete 的三对象 + 三块 PVC +
-// owned IPC Secret，同款两阶段归属校验（任一不符全部中止）。PVC 删除带
-// pvc-protection finalizer，Pod 终止后异步完成——终态语义（deleting 墓碑）
-// 不依赖其同步完成。
 func (c *Client) DeleteWithPVCs(ctx context.Context, ref ObjectRefs) error {
 	targets := c.deleteTargetsBase(ctx, ref)
 	for _, pvc := range ref.PVCs {
@@ -568,83 +562,6 @@ func waitReadyEvents(ctx context.Context, dep *appsv1.Deployment, pods []corev1.
 					pods = append(pods, *got)
 				}
 			}
-		}
-	}
-}
-
-// Observe 监听 Deployment（fieldSelector 按名）与 worker Pod（labelSelector
-// worker=<deployment>，与日志读取同键）双流合流，转成 Observation。context
-// 取消正常返回 nil；任一 watch 流关闭即显式返回错误，不静默吞掉。
-func (c *Client) Observe(ctx context.Context, ref ObjectRefs, onEvent func(Observation)) error {
-	if err := c.checkRef(ref); err != nil {
-		return err
-	}
-	depWatch, err := c.clientset.AppsV1().Deployments(c.namespace).Watch(ctx, metav1.ListOptions{
-		FieldSelector: "metadata.name=" + ref.Deployment,
-	})
-	if err != nil {
-		return fmt.Errorf("watch deployments: %w", err)
-	}
-	defer depWatch.Stop()
-	podWatch, err := c.clientset.CoreV1().Pods(c.namespace).Watch(ctx, metav1.ListOptions{
-		LabelSelector: labels.Set{LabelWorker: ref.Deployment}.AsSelector().String(),
-	})
-	if err != nil {
-		return fmt.Errorf("watch pods: %w", err)
-	}
-	defer podWatch.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case ev, ok := <-depWatch.ResultChan():
-			if !ok {
-				return errors.New("k8s: deployment watch 流意外关闭")
-			}
-			if ev.Type == watch.Error {
-				// watch.Error 事件携带 *metav1.Status（resourceVersion 过期等），
-				// 静默跳过会让上层永久失明——显式返回（review #82 F1）。
-				return fmt.Errorf("k8s: deployment watch 错误事件: %v", ev.Object)
-			}
-			if ev.Type == watch.Bookmark {
-				continue
-			}
-			dep, valid := ev.Object.(*appsv1.Deployment)
-			if !valid {
-				continue
-			}
-			obs := Observation{Deployment: dep.Name}
-			if ev.Type == watch.Deleted {
-				obs.Deleted = true
-			} else {
-				if dep.Spec.Replicas != nil {
-					obs.Replicas = *dep.Spec.Replicas
-				}
-				obs.Available = dep.Status.AvailableReplicas
-			}
-			onEvent(obs)
-		case ev, ok := <-podWatch.ResultChan():
-			if !ok {
-				return errors.New("k8s: pod watch 流意外关闭")
-			}
-			if ev.Type == watch.Error {
-				return fmt.Errorf("k8s: pod watch 错误事件: %v", ev.Object)
-			}
-			if ev.Type == watch.Bookmark {
-				continue
-			}
-			pod, valid := ev.Object.(*corev1.Pod)
-			if !valid {
-				continue
-			}
-			obs := Observation{Deployment: ref.Deployment, PodName: pod.Name, Phase: string(pod.Status.Phase)}
-			if ev.Type == watch.Deleted {
-				obs.Deleted = true
-			} else {
-				obs.Ready = podIsReady(pod)
-			}
-			onEvent(obs)
 		}
 	}
 }

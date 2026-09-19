@@ -15,7 +15,6 @@ import { AppServerWsClient } from './codex/appserver-ws.js';
 import { reconcileActiveTurns } from './codex/reconcile.js';
 import { CodexSession, type SessionStartParams } from './codex/session.js';
 import { registerStatusHandlers } from './handlers/status.js';
-import { registerThreadsHandlers } from './handlers/threads.js';
 import { IpcServer } from './ipc/index.js';
 
 const VERSION = '0.1.0';
@@ -55,18 +54,14 @@ const server = new IpcServer(VERSION);
 // ADR 0002 选项 A——与电脑端同 token 同路径，断线退避重连）
 const appServer = transport === 'stdio' ? new AppServerClient() : new AppServerWsClient();
 
-// 会话注册表：sessionId → CodexSession（跟踪 thread，供 steer/interrupt）
+// 会话注册表：sessionId → CodexSession（跟踪 thread，供状态与对账）
 const sessions = new Map<string, CodexSession>();
 
 // ping：健康检查
 server.on('ping', async () => ({ pong: true, version: VERSION }));
 
-// 状态方法（#88）：session/status 三态 + agent/status（可测的独立模块）
+// 状态方法（#88）：agent/status（idle 评估器的活动源，可测的独立模块）
 registerStatusHandlers(server, { appServer, sessions });
-
-// 会话列表（#114）：session/list 透传 app-server thread/list（rollout 全量，
-// 覆盖手机通道会话），最小投影 + 分页游标
-registerThreadsHandlers(server, { appServer });
 
 // 断连对账（#126）：app-server ws 断开期间通知不重放、崩溃则 turn 随进程
 // 死亡——重连后对在飞会话经 thread/list 对账，终结者收敛为 session.error
@@ -117,24 +112,6 @@ server.on('session/start', async (params) => {
 
   // 立即返回 sessionId（会话异步跑，事件流回）
   return { sessionId };
-});
-
-// session/steer：中途插话（进行中 turn）
-server.on('session/steer', async (params) => {
-  const p = params as { sessionId?: string; input?: string };
-  const session = p.sessionId ? sessions.get(p.sessionId) : undefined;
-  if (!session) throw new Error(`session ${p.sessionId} 不存在或已结束`);
-  await session.steer(p.input ?? '');
-  return { ok: true };
-});
-
-// session/interrupt：打断当前 turn
-server.on('session/interrupt', async (params) => {
-  const p = params as { sessionId?: string };
-  const session = p.sessionId ? sessions.get(p.sessionId) : undefined;
-  if (!session) throw new Error(`session ${p.sessionId} 不存在或已结束`);
-  await session.interrupt();
-  return { ok: true };
 });
 
 if (transport === 'stdio') {

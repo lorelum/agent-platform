@@ -44,6 +44,12 @@ func (testRuntime) Call(context.Context, string, any) (json.RawMessage, error) {
 
 func (testRuntime) On(string, runtime.EventHandler) {}
 
+// newServerWithGatewayFake 注入 Gateway client 的测试构造（原生产构造器
+// NewServerWithGateway 仅测试使用，已归位测试侧）。
+func newServerWithGatewayFake(cfg *config.Config, store *storage.Store, sessMgr *session.Manager, logger *slog.Logger, gw gatewayclient.Client) *Server {
+	return newServer(cfg, store, sessMgr, logger, gw, nil)
+}
+
 func newTestServer(t *testing.T, apiToken string) *Server {
 	t.Helper()
 	cfg := &config.Config{
@@ -58,7 +64,7 @@ func newTestServer(t *testing.T, apiToken string) *Server {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return NewServer(cfg, store, nil, logger)
+	return newServer(cfg, store, nil, logger, nil, nil)
 }
 
 func newSessionTestServer(t *testing.T, apiToken string) *Server {
@@ -76,7 +82,7 @@ func newSessionTestServer(t *testing.T, apiToken string) *Server {
 	t.Cleanup(func() { _ = store.Close() })
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	mgr := session.NewManager(testRuntime{}, store, logger)
-	return NewServer(cfg, store, mgr, logger)
+	return newServer(cfg, store, mgr, logger, nil, nil)
 }
 
 func doReq(t *testing.T, h http.Handler, method, path, token string) *httptest.ResponseRecorder {
@@ -402,15 +408,6 @@ func TestSessionRoutesAndContainerOwnership(t *testing.T) {
 	if created.SessionID == "" || created.Status != "running" || created.Model != "model-a" {
 		t.Fatalf("created=%+v", created)
 	}
-	if rec := doBodyReq(t, s.Handler(), "POST", "/v1/containers/c1/session/"+created.SessionID+"/steer", "test-token", `{"input":"next"}`); rec.Code != http.StatusOK {
-		t.Fatalf("steer = %d body=%s", rec.Code, rec.Body.String())
-	}
-	if rec := doReq(t, s.Handler(), "POST", "/v1/containers/other/session/"+created.SessionID+"/interrupt", "test-token"); rec.Code != http.StatusNotFound {
-		t.Fatalf("cross-container interrupt = %d body=%s", rec.Code, rec.Body.String())
-	}
-	if rec := doReq(t, s.Handler(), "POST", "/v1/containers/c1/session/"+created.SessionID+"/interrupt", "test-token"); rec.Code != http.StatusOK {
-		t.Fatalf("interrupt = %d body=%s", rec.Code, rec.Body.String())
-	}
 	c, err := s.store.GetContainer(context.Background(), "c1")
 	if err != nil || c.Framework != "codex" || c.Name != "c1" {
 		t.Fatalf("implicit container=%+v err=%v", c, err)
@@ -516,7 +513,7 @@ func TestGatewayRoutesAndContainerConfigRead(t *testing.T) {
 		health: gatewayclient.HealthResult{View: gatewayclient.HealthView{Status: "ok", ConfigGeneration: 3}, StatusCode: http.StatusOK},
 		models: json.RawMessage("{\"data\":[{\"id\":\"model-a\"}]}"),
 	}
-	s := NewServerWithGateway(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), fake)
+	s := newServerWithGatewayFake(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), fake)
 
 	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/config", "test-token"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), fingerprint) {
 		t.Fatalf("gateway config = %d %s", rec.Code, rec.Body.String())
@@ -582,7 +579,7 @@ func TestGatewayDependencyFailureUses502Envelope(t *testing.T) {
 	}
 	defer store.Close()
 	fake := &fakeGatewayClient{err: &gatewayclient.Error{Status: http.StatusBadGateway, Remote: http.StatusUnauthorized, Err: errors.New("remote status 401")}}
-	s := NewServerWithGateway(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), fake)
+	s := newServerWithGatewayFake(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), fake)
 	rec := doReq(t, s.Handler(), "GET", "/v1/gateway/config", "test-token")
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("gateway error = %d body=%s", rec.Code, rec.Body.String())
@@ -631,7 +628,7 @@ func TestGatewayUpstreamActivateThroughRealClient(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			s := NewServerWithGateway(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), client)
+			s := newServerWithGatewayFake(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), client)
 
 			rec := doReq(t, s.Handler(), "POST", "/v1/gateway/upstreams/corp/activate", "test-token")
 			if rec.Code != tc.wantCode {
@@ -651,7 +648,7 @@ func TestRecordAuditUsesIndependentContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	s := NewServer(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := newServer(cfg, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	s.recordAudit(ctx, "test.audit", "container:c1", map[string]any{"version": 1})
@@ -677,6 +674,7 @@ type httpFakeOperator struct {
 	purgeCalls     int
 	scaleCalls     int
 	lastScaleTo    int32
+	restartCalls   int
 }
 
 func (f *httpFakeOperator) Provision(_ context.Context, spec k8s.WorkerSpec) (k8s.ObjectRefs, error) {
@@ -701,10 +699,9 @@ func (f *httpFakeOperator) Scale(_ context.Context, _ k8s.ObjectRefs, to int32) 
 	f.mu.Unlock()
 	return nil
 }
-func (*httpFakeOperator) Restart(context.Context, k8s.ObjectRefs) error { return nil }
-func (f *httpFakeOperator) Delete(context.Context, k8s.ObjectRefs) error {
+func (f *httpFakeOperator) Restart(context.Context, k8s.ObjectRefs) error {
 	f.mu.Lock()
-	f.deleteCalls++
+	f.restartCalls++
 	f.mu.Unlock()
 	return nil
 }
@@ -713,9 +710,6 @@ func (f *httpFakeOperator) DeleteWithPVCs(context.Context, k8s.ObjectRefs) error
 	f.deleteCalls++
 	f.purgeCalls++
 	f.mu.Unlock()
-	return nil
-}
-func (*httpFakeOperator) Observe(context.Context, k8s.ObjectRefs, func(k8s.Observation)) error {
 	return nil
 }
 func (f *httpFakeOperator) counts() (int, int) {
@@ -873,6 +867,46 @@ func TestReleaseRouteScalesToZeroKeepsObjects(t *testing.T) {
 	}
 	if calls, _ = op.scaleStats(); calls != 1 {
 		t.Fatalf("重复 release 不应再 Scale，calls=%d", calls)
+	}
+}
+
+func TestRestartRouteRollingRebuildGuardsStatus(t *testing.T) {
+	ctx := context.Background()
+	op := &httpFakeOperator{}
+	reg := &httpFakeRegistrar{}
+	s, store := newCreatorTestServer(t, op, reg)
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-run", Name: "run-worker", Framework: "codex", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-rel", Name: "rel-worker", Framework: "codex", Status: "released"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// running → 202，状态不变（非状态迁移），滚动重建恰一次
+	rec := doReq(t, s.Handler(), http.MethodPost, "/v1/containers/ctr-run", "test-token")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("restart=%d body=%s", rec.Code, rec.Body.String())
+	}
+	got, err := store.GetContainer(ctx, "ctr-run")
+	if err != nil || got.Status != "running" {
+		t.Fatalf("restart 不得改状态：container=%+v err=%v", got, err)
+	}
+	op.mu.Lock()
+	restarts := op.restartCalls
+	op.mu.Unlock()
+	if restarts != 1 {
+		t.Fatalf("operator.Restart 期望恰一次，got %d", restarts)
+	}
+
+	// released → 409 INVALID_STATE（唤醒另有入口，语义不合并）
+	rec = doReq(t, s.Handler(), http.MethodPost, "/v1/containers/ctr-rel", "test-token")
+	if rec.Code != http.StatusConflict || decodeError(t, rec).Error.Code != "INVALID_STATE" {
+		t.Fatalf("released restart=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// 不存在 → 404
+	rec = doReq(t, s.Handler(), http.MethodPost, "/v1/containers/ctr-none", "test-token")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing restart=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -1060,44 +1094,5 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-rt", "test-token")
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "0001-01-01") {
 		t.Fatalf("零值心跳泄漏: %d %s", rec.Code, rec.Body.String())
-	}
-}
-
-// TestGetSessionRoute 会话详情路由（live #117 发现契约已声明但未实现）：
-// 200 投影 + 跨容器 404 + 不存在 404。
-func TestGetSessionRoute(t *testing.T) {
-	ctx := context.Background()
-	s := newSessionTestServer(t, "test-token")
-	if err := s.store.CreateContainer(ctx, &storage.Container{ID: "c-sess", Name: "c-sess", Framework: "codex", Status: "running"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.store.CreateSession(ctx, &storage.Session{ID: "sess-1", ContainerID: "c-sess", Status: "completed", ThreadID: "th-1", Model: "m-1"}); err != nil {
-		t.Fatal(err)
-	}
-
-	rec := doReq(t, s.Handler(), "GET", "/v1/containers/c-sess/session/sess-1", "test-token")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("get session=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var view struct {
-		SessionID string `json:"sessionId"`
-		ThreadID  string `json:"threadId"`
-		Status    string `json:"status"`
-		Model     string `json:"model"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
-		t.Fatal(err)
-	}
-	if view.SessionID != "sess-1" || view.ThreadID != "th-1" || view.Status != "completed" || view.Model != "m-1" {
-		t.Fatalf("view=%+v", view)
-	}
-
-	// 跨容器 → 404
-	if rec := doReq(t, s.Handler(), "GET", "/v1/containers/other/session/sess-1", "test-token"); rec.Code != http.StatusNotFound {
-		t.Fatalf("cross-container=%d", rec.Code)
-	}
-	// 不存在 → 404
-	if rec := doReq(t, s.Handler(), "GET", "/v1/containers/c-sess/session/sess-x", "test-token"); rec.Code != http.StatusNotFound {
-		t.Fatalf("missing=%d", rec.Code)
 	}
 }

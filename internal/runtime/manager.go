@@ -70,8 +70,6 @@ type TokenSource interface {
 	// GetOrCreate 读回或生成：owned Secret 已存在 → 读回复用（不覆盖——覆盖
 	// 等于隐式轮换）；不存在 → crypto/rand 生成并写入。
 	GetOrCreate(ctx context.Context, containerID string) (string, error)
-	// Get 读取现值（不存在显式报错）。
-	Get(ctx context.Context, containerID string) (string, error)
 	// Watch 注册 token 变化回调（轮换触发）；返回取消函数。
 	Watch(containerID string, onChange func()) (cancel func())
 	// Delete 撤销 owned Secret（Release 路径；与引用型共享 Secret 保留语义区分）。
@@ -120,12 +118,6 @@ func NewManager(logger *slog.Logger, tokens TokenSource) *Manager {
 		handles: map[string]*Handle{},
 	}
 }
-
-// SetDialFunc 注入拨号实现（测试）。
-func (m *Manager) SetDialFunc(f DialFunc) { m.dial = f }
-
-// SetParams 注入循环参数（测试）。
-func (m *Manager) SetParams(p handleParams) { m.params = p }
 
 // OnEvent 设置事件回调（containerID 标签 + 事件；session 路由消费）。
 func (m *Manager) OnEvent(f func(containerID string, evt Event)) {

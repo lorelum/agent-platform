@@ -602,19 +602,6 @@ func (s *Store) GetContainerByIdempotencyKey(ctx context.Context, key string) (C
 	return c, nil
 }
 
-// MarkCreatingFailed 将进程重启时遗留的创建中记录收敛到 failed。
-func (s *Store) MarkCreatingFailed(ctx context.Context) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE containers SET status = 'failed', failure_reason = 'provision_failed', updated_at = datetime('now') WHERE status = 'creating'`)
-	if err != nil {
-		return 0, fmt.Errorf("mark creating failed: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("mark creating failed rows affected: %w", err)
-	}
-	return n, nil
-}
-
 // EnsureContainer 仅对同 id 且 name/framework 一致的调用幂等。
 func (s *Store) EnsureContainer(ctx context.Context, id, name, framework string) error {
 	existing, err := s.GetContainer(ctx, id)
@@ -876,25 +863,6 @@ func (s *Store) ConditionalWake(ctx context.Context, id string) (bool, error) {
 	return n == 1, nil
 }
 
-func setContainerStatus(q queryer, ctx context.Context, id, status string) error {
-	reason := ""
-	if status == "failed" {
-		reason = FailureReasonProvisionFailed
-	}
-	res, err := q.ExecContext(ctx, `UPDATE containers SET status = ?, failure_reason = ?, updated_at = datetime('now') WHERE id = ?`, status, nullableString(reason), id)
-	if err != nil {
-		return fmt.Errorf("set container status: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("set container status rows affected: %w", err)
-	}
-	if n == 0 {
-		return fmt.Errorf("set container status %s: %w", id, ErrNotFound)
-	}
-	return nil
-}
-
 // SetK8sRefs 写入 Kubernetes 引用快照，不写入 Secret 内容。
 func (s *Store) SetK8sRefs(ctx context.Context, id string, refs K8sRefs) error {
 	raw, err := json.Marshal(refs)
@@ -937,23 +905,6 @@ func (s *Store) GetDesiredConfig(ctx context.Context, id string) (DesiredConfig,
 		return nil, 0, fmt.Errorf("decode stored desired config: %w", err)
 	}
 	return cfg, revision, nil
-}
-func (s *Store) SetDesiredConfig(ctx context.Context, id string, cfg DesiredConfig) (int64, error) {
-	if _, err := ParseDesiredConfig(cfg); err != nil {
-		return 0, err
-	}
-	var revision int64
-	err := s.db.QueryRowContext(ctx, `UPDATE containers
-		SET config_json = ?, desired_revision = desired_revision + 1, updated_at = datetime('now')
-		WHERE id = ?
-		RETURNING desired_revision`, string(cfg), id).Scan(&revision)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("set desired config %s: %w", id, ErrNotFound)
-	}
-	if err != nil {
-		return 0, fmt.Errorf("set desired config: %w", err)
-	}
-	return revision, nil
 }
 
 // SetDesiredConfigIfRevision 使用 expectedRevision 做原子配置更新。
@@ -1052,26 +1003,6 @@ func (s *Store) CloseSession(ctx context.Context, id, status string) error {
 	}
 	return nil
 }
-func (s *Store) ListSessions(ctx context.Context) ([]Session, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, container_id, COALESCE(thread_id,''), status, COALESCE(model,''), created_at, updated_at, COALESCE(closed_at,'') FROM sessions ORDER BY created_at, id`)
-	if err != nil {
-		return nil, fmt.Errorf("list sessions: %w", err)
-	}
-	defer rows.Close()
-	result := make([]Session, 0)
-	for rows.Next() {
-		var sess Session
-		if err := rows.Scan(&sess.ID, &sess.ContainerID, &sess.ThreadID, &sess.Status, &sess.Model, &sess.CreatedAt, &sess.UpdatedAt, &sess.ClosedAt); err != nil {
-			return nil, fmt.Errorf("scan session: %w", err)
-		}
-		result = append(result, sess)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list sessions rows: %w", err)
-	}
-	return result, nil
-}
-
 func validateCatalogProfile(profile *CatalogProfile) error {
 	if profile == nil {
 		return errors.New("storage: nil catalog profile")
@@ -1231,34 +1162,4 @@ func appendAuditLog(q queryer, ctx context.Context, entry *AuditLog) error {
 		return mapStorageError("append audit log", err)
 	}
 	return nil
-}
-
-// Tx 是 storage 事务写入上下文。
-type Tx struct{ tx *sql.Tx }
-
-func (s *Store) WithTx(ctx context.Context, fn func(*Tx) error) error {
-	if fn == nil {
-		return errors.New("storage: nil transaction function")
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin storage transaction: %w", err)
-	}
-	if err := fn(&Tx{tx: tx}); err != nil {
-		_ = tx.Rollback()
-		return fmt.Errorf("storage transaction: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit storage transaction: %w", err)
-	}
-	return nil
-}
-func (t *Tx) SetContainerStatus(ctx context.Context, id, status string) error {
-	if err := validateContainerStatus(status); err != nil {
-		return err
-	}
-	return setContainerStatus(t.tx, ctx, id, status)
-}
-func (t *Tx) AppendAuditLog(ctx context.Context, entry *AuditLog) error {
-	return appendAuditLog(t.tx, ctx, entry)
 }

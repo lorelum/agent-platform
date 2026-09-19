@@ -1,5 +1,5 @@
 /**
- * 状态方法测试（#88 验收）：session/status 三态矩阵（unknown ≠ 已知无）、
+ * 状态方法测试（#88 验收）：agent/status（unknown ≠ 已知无 的语义在 activeTurnCount null 上）、
  * agent/status（activeTurnCount null=unknown / appServer 三态 / connections 0|1）、
  * 响应不含凭据。
  */
@@ -22,7 +22,6 @@ function resultOf(frame: Frame): Record<string, unknown> {
 /** 会话 fake：直接构造三态所需的最小行为。 */
 function fakeSession(active: boolean, turnId: string | null = null): StatusSession {
   return {
-    currentTurn: () => (active ? { turnId } : null),
     hasActiveTurn: () => active,
   };
 }
@@ -62,37 +61,8 @@ function setup(deps: { appServer: { connected: boolean } | null; sessions: Map<s
   };
 }
 
-test('session/status：live + active turn', async () => {
-  const sessions = new Map([['s1', fakeSession(true, 'turn-9')]]);
-  const { send, next } = setup({ appServer: { connected: true }, sessions });
-  send({ id: 1, method: 'session/status', params: { sessionId: 's1' } });
-  const res = resultOf(JSON.parse(await next()) as Frame);
-  assert.equal(res.state, 'live');
-  assert.deepEqual(res.currentTurn, { turnId: 'turn-9' });
-});
 
-test('session/status：live + null = 已知无活跃 turn', async () => {
-  const sessions = new Map([['s1', fakeSession(false)]]);
-  const { send, next } = setup({ appServer: { connected: true }, sessions });
-  send({ id: 1, method: 'session/status', params: { sessionId: 's1' } });
-  const res = resultOf(JSON.parse(await next()) as Frame);
-  assert.equal(res.state, 'live');
-  assert.equal(res.currentTurn, null);
-});
 
-test('session/status 三态矩阵：unknown + null = 无法确认（≠ 已知无）', async () => {
-  const sessions = new Map<string, StatusSession>(); // 空册：重启后丢失 / 从未存在
-  const { send, next } = setup({ appServer: { connected: true }, sessions });
-  send({ id: 1, method: 'session/status', params: { sessionId: 'gone' } });
-  const gone = resultOf(JSON.parse(await next()) as Frame);
-  assert.equal(gone.state, 'unknown');
-  assert.equal(gone.currentTurn, null);
-
-  send({ id: 2, method: 'session/status', params: {} }); // 无 sessionId：同样无法确认
-  const noId = resultOf(JSON.parse(await next()) as Frame);
-  assert.equal(noId.state, 'unknown');
-  assert.equal(noId.currentTurn, null);
-});
 
 test('agent/status：appServer connected → activeTurnCount 数值', async () => {
   const sessions = new Map([
@@ -128,13 +98,10 @@ test('agent/status：tcp 形态（appServer=null）→ unknown', async () => {
 test('状态响应不含凭据（无 token 字段）', async () => {
   const { send, next } = setup({ appServer: { connected: true }, sessions: new Map() });
   send({ id: 1, method: 'agent/status', params: {} });
-  send({ id: 2, method: 'session/status', params: { sessionId: 'x' } });
-  for (const raw of [await next(), await next()]) {
-    assert.ok(!/token|secret|credential/i.test(raw), `状态响应疑似含凭据: ${raw}`);
-    const res = JSON.parse(raw) as Frame;
-    const result = resultOf(res);
-    assert.ok(!('token' in result));
-  }
+  const raw = await next();
+  assert.ok(!/token|secret|credential/i.test(raw), `状态响应疑似含凭据: ${raw}`);
+  const result = resultOf(JSON.parse(raw) as Frame);
+  assert.ok(!('token' in result));
 });
 
 test('tcp 形态：connections 随认证连接 0|1', async () => {

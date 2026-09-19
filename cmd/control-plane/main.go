@@ -161,10 +161,10 @@ func main() {
 		Handler: srv.Handler(),
 	}
 
-	// paseo vhost 分发监听（#127）：中心 cloudflared 通配 ingress 的落点，
-	// 按 Host 分发到 worker Service :6767。独立端口独立 mux（与 API 鉴权面
-	// fail-closed 分离）；监听地址已由 config 层禁通配（AP-06：公网入口唯一
-	// 走 Tunnel，此端口仅集群内 cloudflared 经 paseo-router Service 可达）。
+	// paseo vhost 分发监听（#127 起）：按 Host 分发到 worker Service :6767。
+	// 公网链路 = Traefik 443 → worker-router Service → 此端口（ADR 0009/0012）。
+	// 独立端口独立 mux（与 API 鉴权面 fail-closed 分离）；监听地址已由 config
+	// 层禁通配——此端口仅集群内可达。
 	if cfg.PaseoExposureEnabled {
 		vhostHandler, err := httpsrv.NewPaseoVhostHandler(httpsrv.PaseoVhost{
 			DomainSuffix: cfg.PaseoDomainSuffix,
@@ -270,7 +270,7 @@ func runAdopt(ctx context.Context, cfg *config.Config, containerID string) {
 		logger.Error("Kubernetes client 初始化失败", "err", err)
 		os.Exit(1)
 	}
-	if err := lifecycle.AdoptExisting(ctx, store, client, client, client, containerID, logger); err != nil {
+	if err := lifecycle.AdoptExisting(ctx, store, client, client, containerID, logger); err != nil {
 		logger.Error("纳管失败", "container", containerID, "err", err)
 		os.Exit(1)
 	}

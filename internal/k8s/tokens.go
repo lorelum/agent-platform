@@ -147,10 +147,6 @@ func (s *IPCTokenSource) GetOrCreate(ctx context.Context, containerID string) (s
 	return s.client.GetOrCreateIPCToken(ctx, containerID)
 }
 
-func (s *IPCTokenSource) Get(ctx context.Context, containerID string) (string, error) {
-	return s.client.GetIPCToken(ctx, containerID)
-}
-
 func (s *IPCTokenSource) Delete(ctx context.Context, containerID string) error {
 	return s.client.DeleteIPCToken(ctx, containerID)
 }

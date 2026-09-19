@@ -1,0 +1,225 @@
+package gateway
+
+// FakeSecretStore 与其全部辅助（测试专用，原在生产文件 secretsource.go 内——
+// 仅测试引用的代码归测试文件，行为零变化）。
+
+import (
+	"context"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// FakeSecretStore 是内存版 SecretStore（单元 A 测试专用，不碰网络）。
+// rv 单调递增模拟 apiserver resourceVersion；watcher 收到 patch 的 echo，
+// ExternalPatch/ExternalDelete/Emit 模拟外部事件。
+// 事件投递保序（rv 序 FIFO，同真实 watch 流）：deliverMu 在释放 f.mu 之前
+// 获取，投递权顺序与 rv 递增顺序一致——并发 goroutine 投递会让 echo 越过
+// 后续外部写入，曾致 TestLWWExternalWinsWhenWrittenLater 在 -race 下随机失败。
+type FakeSecretStore struct {
+	mu       sync.Mutex
+	fields   map[string][]byte
+	rv       int
+	deleted  bool
+	watchers map[*fakeWatcher]struct{}
+
+	deliverMu sync.Mutex // 事件投递串行化（获取顺序 = rv 顺序，见上）
+
+	patchErr error // 一次性故障
+	getErr   error // 一次性故障
+	watchErr error // 一次性故障
+
+	// OnPatchEnter 非空时，每次 Patch 进入时发一个信号（非阻塞）——
+	// 用于测试「PUT 202 已返回而写回仍 pending」的窗口。
+	OnPatchEnter chan struct{}
+	// BlockPatch 非空时，Patch 阻塞直到该 chan 关闭（测试用）。
+	BlockPatch chan struct{}
+	// DelayGet 非空时，Get 先等待该时长（或 ctx 取消）——BootTimeout 测试用。
+	DelayGet time.Duration
+
+	watchCalls atomic.Int32
+}
+
+type fakeWatcher struct {
+	ch   chan<- Event
+	done chan struct{}
+}
+
+// NewFakeSecretStore 用初始字段构造（字段在 rv=1 上）。
+func NewFakeSecretStore(fields map[string]string) *FakeSecretStore {
+	f := &FakeSecretStore{fields: map[string][]byte{}, watchers: map[*fakeWatcher]struct{}{}}
+	for k, v := range fields {
+		f.fields[k] = []byte(v)
+	}
+	f.rv = 1
+	return f
+}
+
+// Get implements SecretStore.
+func (f *FakeSecretStore) Get(ctx context.Context) (SecretData, string, error) {
+	if f.DelayGet > 0 {
+		select {
+		case <-time.After(f.DelayGet):
+		case <-ctx.Done():
+			return SecretData{}, "", ctx.Err()
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.getErr != nil {
+		err := f.getErr
+		f.getErr = nil
+		return SecretData{}, "", err
+	}
+	if f.deleted {
+		return SecretData{}, strconv.Itoa(f.rv), ErrSecretNotFound
+	}
+	return SecretData{Fields: copyBytes(f.fields)}, strconv.Itoa(f.rv), nil
+}
+
+// Patch implements SecretStore.
+func (f *FakeSecretStore) Patch(ctx context.Context, set map[string][]byte, remove []string) (string, error) {
+	f.mu.Lock()
+	if f.patchErr != nil {
+		err := f.patchErr
+		f.patchErr = nil
+		f.mu.Unlock()
+		return "", err
+	}
+	if f.OnPatchEnter != nil {
+		select {
+		case f.OnPatchEnter <- struct{}{}:
+		default:
+		}
+	}
+	if f.BlockPatch != nil {
+		<-f.BlockPatch
+	}
+	for k, v := range set {
+		f.fields[k] = append([]byte(nil), v...)
+	}
+	for _, k := range remove {
+		delete(f.fields, k)
+	}
+	f.rv++
+	rv := strconv.Itoa(f.rv)
+	data := SecretData{Fields: copyBytes(f.fields)}
+	deleted := f.deleted
+	ws := f.snapshotWatchersLocked()
+	if deleted {
+		f.mu.Unlock()
+		return rv, nil
+	}
+	f.orderedDeliverLocked(ws, Event{Type: EventModified, RV: rv, Data: data})
+	return rv, nil
+}
+
+// Watch implements SecretStore：注册 watcher 后阻塞至 ctx 取消。
+func (f *FakeSecretStore) Watch(ctx context.Context, sinceRV string, events chan<- Event) error {
+	f.mu.Lock()
+	f.watchCalls.Add(1)
+	if f.watchErr != nil {
+		err := f.watchErr
+		f.watchErr = nil
+		f.mu.Unlock()
+		return err
+	}
+	w := &fakeWatcher{ch: events, done: make(chan struct{})}
+	f.watchers[w] = struct{}{}
+	f.mu.Unlock()
+
+	<-ctx.Done()
+
+	f.mu.Lock()
+	delete(f.watchers, w)
+	f.mu.Unlock()
+	close(w.done)
+	return ctx.Err()
+}
+
+// ExternalPatch 模拟外部 kubectl patch（不经网关，rv 递增并通知 watcher）。
+func (f *FakeSecretStore) ExternalPatch(fields map[string]string) {
+	f.mu.Lock()
+	for k, v := range fields {
+		f.fields[k] = []byte(v)
+	}
+	f.rv++
+	rv := strconv.Itoa(f.rv)
+	data := SecretData{Fields: copyBytes(f.fields)}
+	ws := f.snapshotWatchersLocked()
+	f.orderedDeliverLocked(ws, Event{Type: EventModified, RV: rv, Data: data})
+}
+
+// ExternalDelete 模拟 Secret 被删除。
+func (f *FakeSecretStore) ExternalDelete() {
+	f.mu.Lock()
+	f.deleted = true
+	f.rv++
+	rv := strconv.Itoa(f.rv)
+	ws := f.snapshotWatchersLocked()
+	f.orderedDeliverLocked(ws, Event{Type: EventDeleted, RV: rv})
+}
+
+// ExternalRestore 恢复 Secret 并应用字段（delete 后恢复场景）。
+func (f *FakeSecretStore) ExternalRestore(fields map[string]string) {
+	f.mu.Lock()
+	f.deleted = false
+	f.mu.Unlock()
+	f.ExternalPatch(fields)
+}
+
+// Emit 注入任意事件（BOOKMARK/ERROR/非法内容等场景）。
+func (f *FakeSecretStore) Emit(ev Event) {
+	f.mu.Lock()
+	ws := f.snapshotWatchersLocked()
+	f.orderedDeliverLocked(ws, ev)
+}
+
+// FailNextPatch / FailNextGet / FailNextWatch 注入一次性故障。
+func (f *FakeSecretStore) FailNextPatch(err error) { f.mu.Lock(); f.patchErr = err; f.mu.Unlock() }
+func (f *FakeSecretStore) FailNextGet(err error)   { f.mu.Lock(); f.getErr = err; f.mu.Unlock() }
+func (f *FakeSecretStore) FailNextWatch(err error) { f.mu.Lock(); f.watchErr = err; f.mu.Unlock() }
+
+// WatchCallCount 返回 Watch 建立次数（重连测试）。
+func (f *FakeSecretStore) WatchCallCount() int32 { return f.watchCalls.Load() }
+
+// WatcherCount 返回当前已注册的 watcher 数（测试等待 watch 建立后再注入事件）。
+func (f *FakeSecretStore) WatcherCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.watchers)
+}
+
+func (f *FakeSecretStore) snapshotWatchersLocked() []*fakeWatcher {
+	ws := make([]*fakeWatcher, 0, len(f.watchers))
+	for w := range f.watchers {
+		ws = append(ws, w)
+	}
+	return ws
+}
+
+// orderedDeliverLocked 按 rv 序投递事件。调用方必须持 f.mu；本方法在取得
+// deliverMu 之后才释放 f.mu——多个发布者（Patch echo / 外部写入）因此按
+// rv 递增顺序依次获得投递权，与真实 watch 流的 FIFO 语义一致。
+// 阻塞发送到 watcher channel（容量充足、controller 持续消费；watcher 已
+// 注销时经 done 立即放弃）。
+func (f *FakeSecretStore) orderedDeliverLocked(ws []*fakeWatcher, ev Event) {
+	f.deliverMu.Lock()
+	defer f.deliverMu.Unlock()
+	f.mu.Unlock()
+	for _, w := range ws {
+		select {
+		case w.ch <- ev:
+		case <-w.done:
+		}
+	}
+}
+
+func copyBytes(m map[string][]byte) map[string][]byte {
+	out := make(map[string][]byte, len(m))
+	for k, v := range m {
+		out[k] = append([]byte(nil), v...)
+	}
+	return out
+}

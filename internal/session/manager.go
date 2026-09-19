@@ -52,18 +52,6 @@ func (m *Manager) call(ctx context.Context, containerID, method string, params a
 	return m.rt.Call(ctx, method, params)
 }
 
-// containerFor 解析会话所属容器（tcp 路由需要；stdio 返回空——本地单 runtime）。
-func (m *Manager) containerFor(ctx context.Context, sessionID string) (string, error) {
-	if m.router == nil {
-		return "", nil
-	}
-	sess, err := m.store.GetSession(ctx, sessionID)
-	if err != nil {
-		return "", fmt.Errorf("lookup session container: %w", err)
-	}
-	return sess.ContainerID, nil
-}
-
 // StartParams 发起会话的参数（对齐 IPC session/start）。
 type StartParams struct {
 	Agent string `json:"agent"`
@@ -124,37 +112,6 @@ func (m *Manager) Start(ctx context.Context, p StartParams) (string, error) {
 		m.logger.Warn("set session running", "session", sessionID, "err", err)
 	}
 	return sessionID, nil
-}
-
-// Steer 中途插话（进行中 turn）：经 IPC 发 session/steer。
-func (m *Manager) Steer(ctx context.Context, sessionID, input string) error {
-	containerID, err := m.containerFor(ctx, sessionID)
-	if err != nil {
-		return err
-	}
-	_, err = m.call(ctx, containerID, "session/steer", map[string]any{
-		"sessionId": sessionID,
-		"input":     input,
-	})
-	if err != nil {
-		return fmt.Errorf("session/steer: %w", err)
-	}
-	return nil
-}
-
-// Interrupt 打断当前 turn：经 IPC 发 session/interrupt。
-func (m *Manager) Interrupt(ctx context.Context, sessionID string) error {
-	containerID, err := m.containerFor(ctx, sessionID)
-	if err != nil {
-		return err
-	}
-	_, err = m.call(ctx, containerID, "session/interrupt", map[string]any{
-		"sessionId": sessionID,
-	})
-	if err != nil {
-		return fmt.Errorf("session/interrupt: %w", err)
-	}
-	return nil
 }
 
 // HandleEvent 处理 TS 事件（订阅方回调；更新状态机）。

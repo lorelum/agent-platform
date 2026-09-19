@@ -61,15 +61,6 @@ func (e *Error) Unwrap() error {
 	return e.Err
 }
 
-func IsTimeout(err error) bool {
-	var e *Error
-	if errors.As(err, &e) && e.Status == http.StatusGatewayTimeout {
-		return true
-	}
-	var ne net.Error
-	return errors.As(err, &ne) && ne.Timeout()
-}
-
 // ConfigUpdate 与 gateway.yaml 的管理面 PUT 语义一致：nil 表示缺省/null，不修改。
 type ConfigUpdate struct {
 	UpstreamBaseURL *string `json:"upstreamBaseURL,omitempty"`

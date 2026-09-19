@@ -54,8 +54,8 @@ func TestPaseoVhostHostValidation(t *testing.T) {
 		{"worker-8ac18cbbc01aa.lorelum.com", true}, // 13 位
 		{"worker-8ac18cbbc01g.lorelum.com", true},  // 非 hex 字符
 		{"worker-8ac18cbbc01a.example.com", true},  // 域后缀不符
-		{"8ac18cbbc01a.lorelum.com", true},        // 缺前缀
-		{"anything.else.lorelum.com", true},       // 扫描流量
+		{"8ac18cbbc01a.lorelum.com", true},         // 缺前缀
+		{"anything.else.lorelum.com", true},        // 扫描流量
 		{"", true},
 	}
 	// 目标恒指向已关闭端口：合法形态 → 502（代理层错误）；被拒形态 → 校验层 404

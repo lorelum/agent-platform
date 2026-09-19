@@ -74,7 +74,7 @@ fi
 
 echo "== ④ 人工项（无法脚本化）=="
 echo "  - 手机 Paseo app 配对（fresh namespace 首次）：paseo-1.lorelum.com + 密码"
-echo "  - 发一条消息并收到回复（链路: Tunnel → paseo daemon → worker → 中转站 → 模型）"
+echo "  - 发一条消息并收到回复（链路: Traefik 443 → control-plane vhost → paseo daemon → worker → 网关 → 模型）"
 
 if [ "${fail}" -eq 0 ]; then
   echo "== 冒烟结果: 全绿 =="

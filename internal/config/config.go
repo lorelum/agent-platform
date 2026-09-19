@@ -30,8 +30,6 @@ type Config struct {
 	// 占位符；空 = 默认集群内 FQDN——常驻化（#132）即默认形态。host 形态
 	// （回滚包）经 env 覆盖（#91 桥接保留）。
 	RuntimeDialTemplate string
-	// Kubeconfig k8s 配置文件路径（空 = 集群内/默认加载）
-	Kubeconfig string
 	// APIToken 控制面 API 访问 token（Bearer 认证；env CONTROL_PLANE_TOKEN 注入，
 	// 集群 Secret 提供——密钥不入仓库，AP-11 红线）
 	APIToken string
@@ -96,7 +94,6 @@ func Load() (*Config, error) {
 		// TS 会话面传输形态（ADR 0005）：stdio=开发态本地 spawn（默认）；
 		// tcp=部署态拨号 worker :4600。与 Kubernetes 配置双向互斥（见 validate）。
 		RuntimeTransport: envOr("CONTROL_PLANE_RUNTIME_TRANSPORT", "stdio"),
-		Kubeconfig:       os.Getenv("KUBECONFIG"), // 空 = client-go 默认加载
 		APIToken:         os.Getenv("CONTROL_PLANE_TOKEN"),
 		// agent-runtime 路径：默认仓库内相对（dev 从仓库根跑）；部署时 env 覆盖
 		NodePath:              envOr("CONTROL_PLANE_NODE", "node"),

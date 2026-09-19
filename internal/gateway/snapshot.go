@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// DefaultMaxBodyBytes 对齐 nginx 基线 client_max_body_size 32m
-// （codex 请求体携带完整会话上下文，默认 1m 会 413，见 nginx.conf.template）。
+// DefaultMaxBodyBytes = 32m：codex 请求体携带完整会话上下文，Go 默认无限制
+// 但历史 nginx 基线（已退役）即按 32m 定容，沿用该容量口径。
 const DefaultMaxBodyBytes int64 = 32 << 20
 
 // ConfigSnapshot 是某一刻的完整生效配置：构造后不可变。
@@ -60,10 +60,6 @@ var ipv4Broadcast = netip.MustParseAddr("255.255.255.255")
 // 裸尾斜杠（"http://h:3000/"）视作 origin，规范化为无 path。
 // 网关对入站 path/query 原样透传，因此上游地址带 path 会产生 /v1/v1 类事故——
 // 在校验期拒绝，而不是靠拼接规则容错。
-func ValidateUpstreamOrigin(raw string) (*url.URL, error) {
-	return validateUpstreamOrigin(raw, UpstreamMatrixPolicy{})
-}
-
 // validateUpstreamOrigin 按给定矩阵策略校验（策略语义见 UpstreamMatrixPolicy）。
 func validateUpstreamOrigin(raw string, matrix UpstreamMatrixPolicy) (*url.URL, error) {
 	u, err := url.Parse(raw)

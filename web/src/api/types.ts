@@ -214,26 +214,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/gateway/metrics": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * 获取 Gateway 指标（planned）
-         * @description 当前 Gateway 尚无 metrics 埋点和管理 API；本期不注册路由、不返回伪造数据。
-         */
-        get: operations["getGatewayMetrics"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/catalog/profiles": {
         parameters: {
             query?: never;
@@ -329,7 +309,10 @@ export interface paths {
         /** 容器详情 */
         get: operations["getContainer"];
         put?: never;
-        /** 重启容器（滚动重建） */
+        /**
+         * 重启容器（滚动重建）
+         * @description 更新 restart annotation 触发 Deployment 滚动重建（不手工删 Pod）， PVC 与对象全保留，状态保持 running。仅 running 容器可重启； released/creating/deleting 等非 running 态返回 409（唤醒另有入口： 对 released 容器发起 session start）。
+         */
         post: operations["restartContainer"];
         /**
          * 真删除容器（含 PVC 与 Secret）
@@ -472,49 +455,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/containers/{containerId}/threads": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-            };
-            cookie?: never;
-        };
-        /**
-         * 容器全部 codex 会话列表
-         * @description 实时透传 codex thread/list（rollout 磁盘全量）——覆盖所有入口的会话 （含手机通道；与编排面 sessions 表互补，不落库）。limit/cursor 为 codex 原生分页参数透传。
-         */
-        get: operations["listContainerThreads"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/containers/{containerId}/session/{sessionId}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-                sessionId: components["parameters"]["SessionId"];
-            };
-            cookie?: never;
-        };
-        /** 获取会话详情 */
-        get: operations["getSession"];
-        put?: never;
-        post?: never;
-        /** 关闭会话 */
-        delete: operations["closeSession"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/containers/{containerId}/session/{sessionId}/stream": {
         parameters: {
             query?: never;
@@ -569,46 +509,6 @@ export interface paths {
         put?: never;
         /** 处理 approval */
         post: operations["decideApproval"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/containers/{containerId}/session/{sessionId}/steer": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-                sessionId: components["parameters"]["SessionId"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** 中途插话 */
-        post: operations["steerSession"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/containers/{containerId}/session/{sessionId}/interrupt": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-                sessionId: components["parameters"]["SessionId"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** 打断当前 turn */
-        post: operations["interruptSession"];
         delete?: never;
         options?: never;
         head?: never;
@@ -740,7 +640,7 @@ export interface components {
              */
             channelState: "healthy" | "connecting" | "reconnecting" | "unavailable" | "unregistered";
         };
-        /** @description 容器的 IPC 通道快照（#88）。以下字段仅描述控制面 ↔ worker 的 IPC 通道维度——healthy 不蕴含会话可附着（会话交互能力还需 app-server 维度，见 session/status / agent/status）；state=unavailable 是展示标签 非终态（退避封顶后仍按 cap 周期持续重试）。 */
+        /** @description 容器的 IPC 通道快照（#88）。以下字段仅描述控制面 ↔ worker 的 IPC 通道维度——healthy 不蕴含会话可附着（会话交互能力还需 app-server 维度，见 agent/status）；state=unavailable 是展示标签 非终态（退避封顶后仍按 cap 周期持续重试）。 */
         RuntimeSnapshot: {
             /** @enum {string} */
             state: "unregistered" | "connecting" | "healthy" | "reconnecting" | "unavailable";
@@ -864,26 +764,6 @@ export interface components {
             cwd?: string;
             input?: string;
         };
-        /** @description 单条 codex 会话摘要（最小投影，rollout path / cwd / git 等本地细节不透出）；status 为 codex 侧 opaque 对象（如 notLoaded）。 */
-        ThreadSummary: {
-            threadId: string;
-            name?: string | null;
-            /** @description 首条消息预览 */
-            preview?: string | null;
-            model?: string | null;
-            reasoningEffort?: string | null;
-            /** Format: int64 */
-            createdAt?: number | null;
-            /** Format: int64 */
-            updatedAt?: number | null;
-            status?: Record<string, never>;
-        };
-        ThreadListResult: {
-            threads: components["schemas"]["ThreadSummary"][];
-            /** @description 下一页游标（null = 已到尾） */
-            nextCursor?: string | null;
-            backwardsCursor?: string | null;
-        };
         SessionCreatedResponse: {
             sessionId: string;
             threadId?: string;
@@ -898,9 +778,6 @@ export interface components {
             detached?: boolean;
             model?: string;
         };
-        InputRequest: {
-            input: string;
-        };
         MessageRequest: {
             input: string;
             model?: string;
@@ -913,9 +790,6 @@ export interface components {
             approvalId: string;
             /** @enum {string} */
             decision: "approve" | "reject";
-        };
-        ActionResponse: {
-            status: string;
         };
         LoginRequest: {
             token: string;
@@ -1440,18 +1314,6 @@ export interface operations {
             504: components["responses"]["Internal"];
         };
     };
-    getGatewayMetrics: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            404: components["responses"]["NotFound"];
-        };
-    };
     listCatalogProfiles: {
         parameters: {
             query?: never;
@@ -1728,6 +1590,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["InvalidState"];
         };
     };
     purgeContainer: {
@@ -2001,86 +1864,6 @@ export interface operations {
             500: components["responses"]["Internal"];
         };
     };
-    listContainerThreads: {
-        parameters: {
-            query?: {
-                /** @description 单页条数（透传 codex thread/list） */
-                limit?: number;
-                /** @description 分页游标（上一页响应的 nextCursor） */
-                cursor?: string;
-            };
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description 会话列表（最小投影；不含 rollout 文件路径等本地细节） */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ThreadListResult"];
-                };
-            };
-            400: components["responses"]["InvalidArgument"];
-            401: components["responses"]["Unauthorized"];
-            405: components["responses"]["MethodNotAllowed"];
-            500: components["responses"]["Internal"];
-            503: components["responses"]["Internal"];
-        };
-    };
-    getSession: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-                sessionId: components["parameters"]["SessionId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description 会话详情 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Session"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            404: components["responses"]["NotFound"];
-        };
-    };
-    closeSession: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-                sessionId: components["parameters"]["SessionId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description 会话已关闭 */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            401: components["responses"]["Unauthorized"];
-            404: components["responses"]["NotFound"];
-        };
-    };
     streamSession: {
         parameters: {
             query?: never;
@@ -2162,65 +1945,6 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
-        };
-    };
-    steerSession: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-                sessionId: components["parameters"]["SessionId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["InputRequest"];
-            };
-        };
-        responses: {
-            /** @description 插话请求已接受 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ActionResponse"];
-                };
-            };
-            400: components["responses"]["InvalidArgument"];
-            401: components["responses"]["Unauthorized"];
-            404: components["responses"]["NotFound"];
-            405: components["responses"]["MethodNotAllowed"];
-            500: components["responses"]["Internal"];
-        };
-    };
-    interruptSession: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-                sessionId: components["parameters"]["SessionId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description 打断请求已接受 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ActionResponse"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            404: components["responses"]["NotFound"];
-            405: components["responses"]["MethodNotAllowed"];
-            500: components["responses"]["Internal"];
         };
     };
 }

@@ -221,20 +221,6 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (storage.Contai
 	return created, false, nil
 }
 
-// Sweep 在控制面启动后收敛上一次进程遗留的 creating 记录；不碰 Kubernetes 对象。
-func (c *Creator) Sweep(ctx context.Context) error {
-	count, err := c.store.MarkCreatingFailed(ctx)
-	if err != nil {
-		return err
-	}
-	if count > 0 {
-		c.audit("container.create.failed", "containers", map[string]any{
-			"stage": "sweep", "affected": count, "reason": "process restart",
-		})
-	}
-	return nil
-}
-
 func (c *Creator) namespace() string {
 	if c.cfg != nil && c.cfg.K8sNamespace != "" {
 		return c.cfg.K8sNamespace
@@ -441,7 +427,7 @@ func (c *Creator) activateCatalogProfileChain(containerID, profileID string) err
 
 // RetryRegister 注册恢复轻路径（#88）：refs 完整时只重试注册，不重跑
 // Provision/WaitReady。容器锁由调用方持有。活体证明：runtime 在 pod 内应答
-// 即蕴含 Service 存在、Pod 调度与进程健康——不额外调 Observe。
+// 即蕴含 Service 存在、Pod 调度与进程健康——注册成功即足证，无需额外探测。
 func (c *Creator) RetryRegister(ctx context.Context, container storage.Container) {
 	regCtx, cancel := context.WithTimeout(ctx, registerTimeout)
 	err := c.runtime.Register(regCtx, container.ID, refsFromStoredOrID(container, c.namespace()))
@@ -648,6 +634,36 @@ func (c *Creator) Release(ctx context.Context, id string) error {
 	}
 	c.clearFailureAudit(id)
 	c.audit("container.release", "container:"+id, map[string]any{"status": "released", "replicas": 0})
+	return nil
+}
+
+// Restart 重启 running 容器：annotation 触发 Deployment 滚动重建（PVC 与
+// 对象全保留），状态保持 running——**非状态迁移**，不经 transitionWhitelist、
+// 不写 DB 期望态。收敛场景：激活链断在 ConfigMap patch 后、Restart 前时，
+// 期望配置已写入但 pod 仍是旧的，人工 restart 让其生效。非 running 拒绝
+//（ErrConflict → 409 INVALID_STATE）：released 的恢复入口是 session start
+// 唤醒（语义不合并），creating/deleting 各有自己的收敛路径。
+func (c *Creator) Restart(ctx context.Context, id string) error {
+	unlock := c.ops.lock(id)
+	defer unlock()
+	container, err := c.store.GetContainer(ctx, id)
+	if err != nil {
+		return err
+	}
+	if container.Status != "running" {
+		return fmt.Errorf("%w: 容器状态 %q，仅 running 可重启", storage.ErrConflict, container.Status)
+	}
+	if c.operator == nil {
+		return ErrOperatorUnavailable
+	}
+	refs := refsFromStoredOrID(container, c.namespace())
+	restartCtx, restartCancel := context.WithTimeout(ctx, activateOpTimeout)
+	err = c.operator.Restart(restartCtx, refs)
+	restartCancel()
+	if err != nil {
+		return err
+	}
+	c.audit("container.restart", "container:"+id, map[string]any{"status": "running", "mode": "rolling-rebuild"})
 	return nil
 }
 
