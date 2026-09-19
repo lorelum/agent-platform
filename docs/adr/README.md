@@ -24,10 +24,11 @@
 
 - 设计真源：飞书 AP-xx 系列（调研层决策，ADR 是其仓库内固化）
 - 对齐流程：触及契约面/部署形态的决策先 issue 对齐（见 AGENTS.md / project-conventions）
-| 0006 | [容器生命周期状态机——released 停算力、deleting 墓碑与迁移白名单](./0006-container-lifecycle-state-machine.md) | Accepted（2026-09-13，Issue #117 两轮拍板，实现随 #117 PR 合入） |
+| 0006 | [容器生命周期状态机——released 停算力、deleting 墓碑与迁移白名单](./0006-container-lifecycle-state-machine.md) | Accepted（2026-09-13，Issue #117 两轮拍板，实现随 #117 PR 合入）；决策点 4（deleting 墓碑）被 0013 取代 |
 | 0007 | [worker 公网暴露面——中心通配 tunnel + control-plane vhost 分发](./0007-worker-exposure-paseo-vhost.md) | Accepted（2026-09-16，Issue #127 复审重定位，实现随 #127 PR 合入）；入口层被 0009 取代 |
 | 0008 | [control-plane 常驻化——集群内单副本 Deployment，host 形态退役为回滚包](./0008-control-plane-residency.md) | Accepted（2026-09-16，Issue #132 两轮拍板） |
 | 0009 | [paseo 暴露面入口切 Traefik——cloudflared/tunnel 全线退役](./0009-paseo-ingress-traefik.md) | Accepted（2026-09-16，Issue #139 对齐，实现随 #139 PR 合入）；命名/证书决策被 0012 取代 |
 | 0010 | [上游预置组与 profile 的引用式绑定——全局单上游、凭据不出 Secret](./0010-upstream-alias-preset-groups.md) | Accepted（2026-09-17，Issue #144 结论定稿 / #146 实现）；组维护方式与一处表述由 0011 修订 |
 | 0011 | [预置上游组的自助管理——写路径的信任边界、整对值唯一与改名语义](./0011-preset-upstream-group-self-service.md) | Accepted（2026-09-18，Issue #156 讨论定稿，实现随 #156 PR 合入） |
 | 0012 | [paseo 暴露面一级化——CF 橙云复用 * 通配，消除源站真 IP 暴露](./0012-paseo-exposure-first-level.md) | Accepted（2026-09-19，Issue #166 对齐，实现随 #166 PR 合入） |
+| 0013 | [purge 真删容器行——deleting 从墓碑终态降为瞬态](./0013-purge-delete-container-row.md) | Accepted（2026-09-20，Issue #172 拍板；取代 0006 决策点 4） |

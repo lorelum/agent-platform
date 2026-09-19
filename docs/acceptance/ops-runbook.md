@@ -36,14 +36,15 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/v1/containers" \
 ```
 
 状态语义：`running` / `released`（Scale 0 停算力，对象与 PVC 全保留）/ `deleting`
-（purge 后墓碑行，历史 sessions FK 依赖，会累积——正常现象）。
+（purge 执行中/失败残留的瞬态——完成后容器行删除，GET 返回 404，容器名与
+幂等键释放；残留行重入 purge 幂等补完清理，ADR 0013）。
 
 ### release（停算力；幂等）
 
 ```bash
 curl -s -w "\nHTTP %{http_code}\n" -X POST -H "Authorization: Bearer $TOKEN" \
   "$BASE/v1/containers/<id>/release"
-# 已 released 再调 → 202（幂等，live 实测）；对 deleting 终态调 → 409（正确拒绝）
+# 已 released 再调 → 202（幂等，live 实测）；对 deleting 残留行调 → 409（正确拒绝）
 ```
 
 ### 唤醒
@@ -51,14 +52,15 @@ curl -s -w "\nHTTP %{http_code}\n" -X POST -H "Authorization: Bearer $TOKEN" \
 无独立端点：对 released 容器**发起 session start 自动唤醒**（Scale 1 重供给，ADR 0006）。
 验证：`kubectl -n agents get pods -l worker=<id>` 重新 Running。
 
-### purge（真删除，不可逆——连 PVC×3）
+### purge（真删除，不可逆——连 PVC×3 与容器行）
 
 ```bash
 # 前置 released；二次确认 confirm=容器ID
 curl -s -X POST -H "Authorization: Bearer $TOKEN" "$BASE/v1/containers/<id>/release"
 curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
   "$BASE/v1/containers/<id>?confirm=<id>"
-# 对 deleting 墓碑重复调用幂等（返回 {"status":"deleting"}）
+# 202 后行即删除：GET → 404，列表不再出现，同名可复用
+# deleting 残留行重入幂等（补完清理）；行删除后重调 → 404
 # 验证零残留：kubectl -n agents get deploy,svc,pvc | grep <id>
 ```
 

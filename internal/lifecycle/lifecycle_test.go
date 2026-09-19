@@ -318,8 +318,63 @@ func TestPurgePartialRefsRebuildsMissingNames(t *testing.T) {
 		t.Fatalf("rebuilt refs=%+v", refs)
 	}
 	got, err := store.GetContainer(ctx, "ctr-partial")
-	if err != nil || got.Status != "deleting" {
-		t.Fatalf("purge 后墓碑行=%+v err=%v", got, err)
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		t.Fatal(err)
+	}
+	if err == nil {
+		t.Fatalf("purge 后应真删行（ADR 0013），残留行=%+v", got)
+	}
+}
+
+// ADR 0013 复现测试：purge 真删行——容器行与关联 sessions 一并移除，容器
+// 名释放可复用（修复前：终态墓碑行保留，containers.name UNIQUE 被永久占用）。
+func TestPurgeDeletesRowSessionsAndFreesName(t *testing.T) {
+	store := openLifecycleStore(t)
+	ctx := context.Background()
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-delrow", Name: "delrow-worker", Framework: "codex", Status: "failed"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateSession(ctx, &storage.Session{ID: "sess-delrow", ContainerID: "ctr-delrow", Status: "active"}); err != nil {
+		t.Fatal(err)
+	}
+	op := &fakeOperator{}
+	creator := NewCreator(store, op, fakeWaiter{}, &releaseOnlyRegistrar{}, lifecycleConfig(), nil)
+	if err := creator.Release(ctx, "ctr-delrow"); err != nil {
+		t.Fatal(err)
+	}
+	if err := creator.Purge(ctx, "ctr-delrow"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetContainer(ctx, "ctr-delrow"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("purge 后容器行应删除，got err=%v", err)
+	}
+	if _, err := store.GetSession(ctx, "sess-delrow"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("purge 后关联 session 行应删除，got err=%v", err)
+	}
+	// 名字释放：同名新建不再撞 containers.name UNIQUE
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-delrow-2", Name: "delrow-worker", Framework: "codex", Status: "creating"}); err != nil {
+		t.Fatalf("purge 后同名复用应成功: %v", err)
+	}
+}
+
+// deleting 残留行重入幂等（ADR 0013）：补完 DB 收尾，且不再触发集群删除——
+// deleting 仅在 DeleteWithPVCs 成功后写入，对象已删净。
+func TestPurgeReentryOnDeletingRowFinishesWithoutClusterCall(t *testing.T) {
+	store := openLifecycleStore(t)
+	ctx := context.Background()
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-stuck", Name: "stuck-worker", Framework: "codex", Status: "deleting"}); err != nil {
+		t.Fatal(err)
+	}
+	op := &fakeOperator{}
+	creator := NewCreator(store, op, fakeWaiter{}, &releaseOnlyRegistrar{}, lifecycleConfig(), nil)
+	if err := creator.Purge(ctx, "ctr-stuck"); err != nil {
+		t.Fatal(err)
+	}
+	if op.deleteWithPVCCalls != 0 {
+		t.Fatalf("deleting 重入不应再删集群对象，calls=%d", op.deleteWithPVCCalls)
+	}
+	if _, err := store.GetContainer(ctx, "ctr-stuck"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("重入后行应删除，got err=%v", err)
 	}
 }
 
@@ -504,12 +559,13 @@ func TestPurgeGuardsAndIdempotency(t *testing.T) {
 	if op.deleteWithPVCCallsCount() != 1 {
 		t.Fatalf("DeleteWithPVCs 恰一次，got %d", op.deleteWithPVCCallsCount())
 	}
-	// deleting 重入幂等
-	if err := creator.Purge(ctx, "ctr-pg"); err != nil {
-		t.Fatalf("deleting 重入应幂等：%v", err)
+	// 完成后重入：行已删除（ADR 0013）→ ErrNotFound（HTTP 404）；
+	// deleting 残留行的补完收尾另见 TestPurgeReentryOnDeletingRowFinishesWithoutClusterCall
+	if err := creator.Purge(ctx, "ctr-pg"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("完成后重入应 ErrNotFound，got %v", err)
 	}
 	if op.deleteWithPVCCallsCount() != 1 {
-		t.Fatalf("幂等重入不得重复删除，got %d", op.deleteWithPVCCallsCount())
+		t.Fatalf("重入不得重复删除，got %d", op.deleteWithPVCCallsCount())
 	}
 }
 

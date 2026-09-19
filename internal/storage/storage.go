@@ -549,9 +549,10 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, c *Container, ide
 	}
 	if maxActive > 0 {
 		var count int
-		// 配额只数占真实容量的状态：deleting 墓碑（ADR 0006 永久留痕，集群对象
-		// 已删零占用）与 released（已缩容）不占位——含墓碑会让历史 purge 永久
-		// 侵蚀配额（#134 live 事故：2 活 + 8 墓碑触顶 409）。
+		// 配额只数占真实容量的状态：deleting（瞬态——purge 执行中/失败残留，
+		// ADR 0013 起行随 purge 删除，集群对象已删零占用）与 released（已缩
+		// 容）不占位——计入会让历史 purge 侵蚀配额（#134 live 事故：2 活 +
+		// 8 墓碑触顶 409）。
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM containers WHERE status NOT IN ('released', 'deleting')`).Scan(&count); err != nil {
 			return Container{}, false, fmt.Errorf("count active containers: %w", err)
 		}
@@ -731,6 +732,35 @@ func (s *Store) ListContainersPage(ctx context.Context, pageToken string, pageSi
 		}
 	}
 	return page, nil
+}
+
+// DeleteContainerWithSessions 真删容器行（ADR 0013）：单事务先删关联 sessions
+// （FK 子行）再删 containers 行——容器名与幂等键随之释放；audit_logs 无 FK，
+// 历史审计不受影响。行不存在返回 ErrNotFound（调用方按幂等语义处理）。
+func (s *Store) DeleteContainerWithSessions(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin delete container %s: %w", id, err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE container_id = ?`, id); err != nil {
+		return fmt.Errorf("delete sessions of container %s: %w", id, err)
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM containers WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("delete container %s: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("delete container %s rows affected: %w", id, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("delete container %s: %w", id, ErrNotFound)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit delete container %s: %w", id, err)
+	}
+	return nil
 }
 
 // SetContainerStatus 更新容器状态；非 failed 状态会清空失败原因。

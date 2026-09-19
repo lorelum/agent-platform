@@ -678,9 +678,10 @@ func TestRetryFailedContainerCoversAllRetryableReasons(t *testing.T) {
 	}
 }
 
-// TestCreateContainerLimitExcludesDeletingTombstones 墓碑不占配额（#134 live 事故：
-// 2 活 + 8 墓碑触发 409）。deleting 为永久留痕行（ADR 0006），集群对象已删、
-// 零资源占用；released（已缩容）同不计数；creating/running/failed 占真实容量。
+// TestCreateContainerLimitExcludesDeletingTombstones deleting 行不占配额（#134
+// live 事故：2 活 + 8 墓碑触发 409）。deleting 为瞬态（purge 执行中/失败残留，
+// ADR 0013——行随 purge 删除），集群对象已删、零资源占用；released（已缩容）
+// 同不计数；creating/running/failed 占真实容量。
 func TestCreateContainerLimitExcludesDeletingTombstones(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
@@ -707,5 +708,50 @@ func TestCreateContainerLimitExcludesDeletingTombstones(t *testing.T) {
 	// 配额放宽到 3 应成功——墓碑与 released 不占位（live 事故点：修复前 8 墓碑被计入，此处 ErrLimit）
 	if _, _, err := s.CreateContainerIdempotent(ctx, &Container{ID: "ctr-ok", Name: "ok", Framework: "codex"}, "", "", 3); err != nil {
 		t.Fatalf("墓碑/released 不应占配额（max=3 应成功）: %v", err)
+	}
+}
+
+// TestDeleteContainerWithSessions 真删行（ADR 0013）：单事务先删关联 sessions
+// 再删 containers 行；行不存在返回 ErrNotFound；删除后容器名可复用。
+func TestDeleteContainerWithSessions(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	if err := s.CreateContainer(ctx, &Container{ID: "ctr-del", Name: "del-worker", Framework: "codex", Status: "released"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, sess := range []*Session{
+		{ID: "sess-a", ContainerID: "ctr-del", Status: "completed"},
+		{ID: "sess-b", ContainerID: "ctr-del", Status: "active"},
+	} {
+		if err := s.CreateSession(ctx, sess); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 容器历史审计（target 为字符串，非 FK）
+	if err := s.AppendAuditLog(ctx, &AuditLog{ID: "audit-del", Who: "admin", Action: "container.purge.completed", Target: "container:ctr-del", DetailJSON: `{"ok":true}`}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteContainerWithSessions(ctx, "ctr-del"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetContainer(ctx, "ctr-del"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("容器行应已删除: %v", err)
+	}
+	for _, id := range []string{"sess-a", "sess-b"} {
+		if _, err := s.GetSession(ctx, id); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("会话 %s 应随容器删除: %v", id, err)
+		}
+	}
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_logs WHERE target = ?`, "container:ctr-del").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("容器删除后审计应保留（audit_logs 无 FK），count=%d err=%v", count, err)
+	}
+	// 幂等语义：行已不存在 → ErrNotFound
+	if err := s.DeleteContainerWithSessions(ctx, "ctr-del"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("重复删除应返回 ErrNotFound: %v", err)
+	}
+	// 名字释放：同名新建不再撞 containers.name UNIQUE
+	if err := s.CreateContainer(ctx, &Container{ID: "ctr-del-2", Name: "del-worker", Framework: "codex", Status: "creating"}); err != nil {
+		t.Fatalf("删除后名字应可复用: %v", err)
 	}
 }

@@ -947,7 +947,7 @@ func TestPurgeRouteConfirmGateAndTombstone(t *testing.T) {
 		t.Fatalf("purge 状态拒绝 code=%s, want INVALID_STATE", code)
 	}
 
-	// released + confirm → 202，墓碑行 deleting，DeleteWithPVCs 恰一次
+	// released + confirm → 202，行真删（ADR 0013：后续 GET 404），DeleteWithPVCs 恰一次
 	if err := s.creator.Release(ctx, "ctr-purge"); err != nil {
 		t.Fatal(err)
 	}
@@ -958,9 +958,13 @@ func TestPurgeRouteConfirmGateAndTombstone(t *testing.T) {
 	if op.purgeCount() != 1 {
 		t.Fatalf("DeleteWithPVCs calls=%d", op.purgeCount())
 	}
-	got, err := store.GetContainer(ctx, "ctr-purge")
-	if err != nil || got.Status != "deleting" {
-		t.Fatalf("purge 后应保留 deleting 墓碑行，got=%+v err=%v", got, err)
+	if _, err := store.GetContainer(ctx, "ctr-purge"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("purge 后容器行应删除（ADR 0013），got err=%v", err)
+	}
+	// 行已删除后重复 purge → 404（资源不存在）
+	rec = doReq(t, s.Handler(), http.MethodDelete, "/v1/containers/ctr-purge?confirm=ctr-purge", "test-token")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("重复 purge=%d body=%s，want 404", rec.Code, rec.Body.String())
 	}
 }
 

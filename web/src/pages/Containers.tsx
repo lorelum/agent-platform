@@ -206,7 +206,7 @@ export default function Containers() {
               {filteredItems.map((container) => (
                 <tr
                   key={container.id}
-                  className={container.status === 'deleting' || container.status === 'failed' ? 'row-tombstone' : undefined}
+                  className={container.status === 'deleting' || container.status === 'failed' ? 'row-muted' : undefined}
                 >
                   <td className="strong">{container.name}</td>
                   <td className="mono muted">{container.id}</td>

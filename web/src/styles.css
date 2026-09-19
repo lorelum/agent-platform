@@ -1099,8 +1099,8 @@ input:focus, select:focus, textarea:focus { border-color: #8aa6ff; }
 .select-inline .select-panel { min-width: 150px; }
 
 /* 墓碑行（deleting / failed 终态）：行弱化，“过程感”不靠文案靠视觉层级 */
-.table tr.row-tombstone { opacity: .62; }
-.table tr.row-tombstone:hover { opacity: 1; }
+.table tr.row-muted { opacity: .62; }
+.table tr.row-muted:hover { opacity: 1; }
 
 .sr-only {
   position: absolute;

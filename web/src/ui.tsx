@@ -66,9 +66,9 @@ const STATUS_LABELS: Record<string, string> = {
   running: '运行中',
   creating: '创建中',
   released: '已释放',
-  // deleting 是终态墓碑（物理资源已删、行保留供 FK 与审计），不是"进行中"——
-  // 文案用"已删除"；过程感由行弱化样式承担（见 .row-tombstone）。
-  deleting: '已删除',
+  // deleting 是瞬态（purge 执行中/失败残留，ADR 0013）——容器行随 purge
+  // 删除，列表不会长期保留；文案用「删除中」。
+  deleting: '删除中',
   failed: '失败',
   healthy: '健康',
   ok: '正常',

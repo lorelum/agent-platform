@@ -316,7 +316,7 @@ export interface paths {
         post: operations["restartContainer"];
         /**
          * 真删除容器（含 PVC 与 Secret）
-         * @description 物理删除 Deployment、Service、ConfigMap、PVC×3 与容器所属 Secret（不可逆）； 前置条件为 released（先释放停算力，再确认删除）。容器行保留为 deleting 终态墓碑（历史 sessions 与审计的 FK 依赖）。二次确认：query 参数 confirm 必须等于 containerId，缺失返回 400 CONFIRM_REQUIRED 并指引 /release。#117 起为 breaking 变更——旧 DELETE 的「删对象保 PVC」语义 已拆分为 release（Scale 0）与本端点。
+         * @description 物理删除 Deployment、Service、ConfigMap、PVC×3 与容器所属 Secret（不可逆）； 前置条件为 released（先释放停算力，再确认删除）。删除完成后容器行与 关联会话记录一并移除——后续 GET 返回 404，容器名与幂等键释放，历史 审计保留（audit 不依赖容器行）。deleting 仅作为执行中/失败残留的瞬态 出现（残留行重入幂等补完清理；行删除后重调返回 404）。二次确认： query 参数 confirm 必须等于 containerId，缺失返回 400 CONFIRM_REQUIRED 并指引 /release。#117 起为 breaking 变更——旧 DELETE 的「删对象保 PVC」 语义已拆分为 release（Scale 0）与本端点。
          */
         delete: operations["purgeContainer"];
         options?: never;
@@ -1607,7 +1607,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 删除操作已接受（终态 deleting） */
+            /** @description 删除已执行——集群对象与容器行（含关联会话记录）一并移除，后续 GET 该容器返回 404 */
             202: {
                 headers: {
                     [name: string]: unknown;
