@@ -66,7 +66,8 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
 
 ### 手机配对
 
-地址 `paseo-<hex12>.worker.lorelum.com`（hex12 = 容器 ID 去 `ctr-` 前缀）+
+地址 `worker-<hex12>.lorelum.com`（hex12 = 容器 ID 去 `ctr-` 前缀；#166 一级化，
+经 CF 橙云 `*` 通配 → Traefik 443）+
 PASEO_PASSWORD（Secret `happy-secrets` 的 `paseo-password`）。**新建容器零操作**
 （hostnames 自动派生，kube-dns 实时路由）。
 
@@ -93,26 +94,29 @@ kubectl -n agents delete pod $POD   # 重建重读配置
 
 ## paseo 证书续期（90 天；日历建议每 2 个月）
 
-证书：`*.worker.lorelum.com`（Let's Encrypt，1Panel/lego 签发）。⚠️ 华为云/国内 VPS →
+证书：`*.lorelum.com`（Let's Encrypt，1Panel/lego 签发；**与 notify / headlamp
+等既有服务共用**同一 Secret `tls-lorelum-com`——续期即全体受益）。⚠️ 本 VPS →
 CF 权威 NS 的 UDP 53 丢包，lego 传播自检会 30 分钟超时——1Panel 申请项须保持勾选
 **「跳过 DNS 校验」**（验证在 LE 服务端完成，不受影响，实测秒过）。
 
 ```bash
 # ① 1Panel 证书已自动续期 → 重新导出到固定路径（tmp 可能被 1Panel 清理，
 #    导出后 ls -l 核对时间戳是新的；目录没了就重新导出）
-ls -l /opt/1panel/tmp/ssl/worker-certs/
+ls -l /opt/1panel/tmp/ssl/lorelum-certs/
 
 # ② 覆盖集群 Secret（Traefik watch 自动热载，零重启）：
-kubectl -n agents create secret tls tls-worker-lorelum-com \
-  --cert=/opt/1panel/tmp/ssl/worker-certs/fullchain.pem \
-  --key=/opt/1panel/tmp/ssl/worker-certs/privkey.pem \
+kubectl -n agents create secret tls tls-lorelum-com \
+  --cert=/opt/1panel/tmp/ssl/lorelum-certs/fullchain.pem \
+  --key=/opt/1panel/tmp/ssl/lorelum-certs/privkey.pem \
   --dry-run=client -o yaml | kubectl apply -f -
 
-# ③ 验证线上真的换了：
-echo | openssl s_client -connect paseo-<hex12>.worker.lorelum.com:443 \
-  -servername paseo-<hex12>.worker.lorelum.com 2>/dev/null \
+# ③ 验证线上真的换了（worker 子域或 notify 均可）：
+echo | openssl s_client -connect worker-<hex12>.lorelum.com:443 \
+  -servername worker-<hex12>.lorelum.com 2>/dev/null \
   | openssl x509 -noout -dates
 # notAfter 应显示新的到期日（+90 天）
 ```
 
 ⚠️ 只跑 ② 而文件还是旧的 = 白跑（旧证书原样覆盖一遍）——① 的时间戳核对别省。
+（历史：#139 线曾单管 `*.worker.lorelum.com` 证书 `tls-worker-lorelum-com`，
+#166 一级化后随老线退役删除，退出续期清单。）

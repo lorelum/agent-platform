@@ -112,13 +112,14 @@ apply_gateway() {
 }
 
 apply_paseo_ingress() {
-  # cloudflared 已全线退役（#139）：paseo 手机通道公网入口 = k3s Traefik 443
-  # （Ingress 通配 host + 手管证书 Secret，接线见 manifests/paseo-ingress.yaml）
-  # fail-closed：证书 Secret 前置校验——缺失时 Ingress 仍 apply 成功，但 Traefik
-  # 仅日志报 secret not found、症状在手机侧 TLS 失败（错误离症状远）；签发
-  # 与创建步骤见 README「paseo 暴露面」bootstrap 步骤 1
-  if ! "${KUBECTL}" -n "${NS}" get secret tls-worker-lorelum-com >/dev/null 2>&1; then
-    echo "缺 Secret tls-worker-lorelum-com（Traefik 通配证书）——先按 README『paseo 暴露面』步骤 1 签发并创建" >&2
+  # paseo 手机通道公网入口 = CF 橙云（zone * 通配）→ k3s Traefik 443
+  # （#166 一级化：Ingress 通配 host *.lorelum.com，证书复用既有
+  # tls-lorelum-com，接线见 manifests/paseo-ingress.yaml）
+  # fail-closed：证书 Secret 前置校验——缺失时 Ingress 仍 apply 成功，但
+  # Traefik 仅日志报 secret not found、症状在手机侧 TLS 失败（错误离症状远）；
+  # 该 Secret 与 notify 等既有服务共用，正常集群常在（补建步骤见 README）
+  if ! "${KUBECTL}" -n "${NS}" get secret tls-lorelum-com >/dev/null 2>&1; then
+    echo "缺 Secret tls-lorelum-com（*.lorelum.com 通配证书，与既有服务共用）——先按 README『paseo 暴露面』前置说明补建" >&2
     exit 1
   fi
   "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/paseo-ingress.yaml"
