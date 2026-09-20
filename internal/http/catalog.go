@@ -210,6 +210,63 @@ func (s *Server) handleActivateCatalogProfile(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusAccepted, map[string]any{"containerId": containerID, "profileId": req.ProfileID, "status": "accepted"})
 }
 
+// handleGetCatalogActivation 激活生效状态回读（#174）：从 append-only 审计流
+// 推导——accepted → activating、activated → 终态成功（mode/restarted）、
+// failed → 终态失败（failedReason）。前端受理（POST 202）后轮询本端点至
+// 终态（替代旧「无已生效回读源」契约边界，#137）。
+func (s *Server) handleGetCatalogActivation(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "storage unavailable")
+		return
+	}
+	containerID := r.PathValue("containerID")
+	if _, err := s.store.GetContainer(r.Context(), containerID); err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	resp := map[string]any{"containerId": containerID, "status": "none"}
+	rec, found, err := s.store.LatestCatalogActivation(r.Context(), containerID)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "read catalog activation status failed")
+		return
+	}
+	if found {
+		resp["at"] = rec.CreatedAt
+		var d struct {
+			Profile   string `json:"profile"`
+			Mode      string `json:"mode"`
+			Restarted *bool  `json:"restarted"`
+			Err       string `json:"err"`
+		}
+		// detail 为可选字段组合；坏 JSON 不阻断回读（按缺省呈现）
+		if jsonErr := json.Unmarshal([]byte(rec.DetailJSON), &d); jsonErr != nil {
+			d = struct {
+				Profile   string `json:"profile"`
+				Mode      string `json:"mode"`
+				Restarted *bool  `json:"restarted"`
+				Err       string `json:"err"`
+			}{}
+		}
+		switch rec.Action {
+		case "container.catalog.accepted":
+			resp["status"] = "activating"
+			resp["profileId"] = d.Profile
+		case "container.catalog.activated":
+			resp["status"] = "activated"
+			resp["profileId"] = d.Profile
+			resp["mode"] = d.Mode
+			if d.Restarted != nil {
+				resp["restarted"] = *d.Restarted
+			}
+		case "container.catalog.failed":
+			resp["status"] = "failed"
+			resp["profileId"] = d.Profile
+			resp["failedReason"] = d.Err
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 type upstreamModelsResponse struct {
 	Models []k8s.UpstreamModel `json:"models"`
 }

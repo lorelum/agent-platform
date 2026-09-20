@@ -7,11 +7,43 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Schemas } from '../api/client';
 import { isRecord, withNetworkGuard } from '../api/client';
-import { activateProfile, listAllContainers, listUpstreamModels } from '../api/endpoints';
+import { activateProfile, getCatalogActivationStatus, listAllContainers, listUpstreamModels } from '../api/endpoints';
 import { Dialog, ErrorBanner, Icon, InfoBanner, Loading, SelectMenu, statusLabel } from '../ui';
 import { entriesOf } from '../catalog';
 
 type CatalogProfile = Schemas['CatalogProfile'];
+
+/** 终态渲染（#174）：mode × restarted → 语义化标题与说明（activated/failed）。 */
+function ActivationOutcome({ status }: { status: Schemas['CatalogActivationStatus'] }) {
+  if (status.status === 'failed') {
+    return (
+      <div className="banner banner-warn" role="alert">
+        <div className="banner-title">激活失败</div>
+        <div>链体失败：{status.failedReason ?? '未知原因（见审计 container.catalog.failed）'}。期望态已写、不自动回滚——修正后可重新激活。</div>
+      </div>
+    );
+  }
+  if (status.mode === 'full-rebuild') {
+    return (
+      <div className="banner banner-warn" role="note">
+        <div className="banner-title">已生效：退回了一次 pod 重建</div>
+        <div>热载通道不可用（如 worker 镜像未升级 / 通道超时），链体已退回全量 pod 重建完成——PVC 与对象保留，容器可写层（手装工具）会丢失。</div>
+      </div>
+    );
+  }
+  if (status.restarted === false) {
+    return (
+      <InfoBanner title="已生效：内容已一致，未重启">
+        <div>期望 catalog 与当前生效内容相同（幂等重入），未触发任何重启，服务零中断。</div>
+      </InfoBanner>
+    );
+  }
+  return (
+    <InfoBanner title="已生效：pod 内重启完成">
+      <div>codex/paseo 进程已在 pod 内重启并加载新 catalog——pod 未重建、容器内已装工具保留；在途对话曾被短暂中断。</div>
+    </InfoBanner>
+  );
+}
 
 /** profile 声明的请求模型列表（软校验对象）：取 data.entries[].model（形状见 ../catalog.ts，
  *  任何含该容器的 framework 都比对——data 是任意 JSON，非 codex 也可能保留同形数据）；
@@ -49,6 +81,10 @@ export function ActivateDialog({
   const [containers, setContainers] = useState<Schemas['ContainerSummary'][] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [accepted, setAccepted] = useState<string | null>(null);
+  // 生效结果回读（#174）：受理后轮询至终态（activated/failed）；终态缺失的
+  // 极端情况（审计写失败）由超时兜底提示，不代表链体失败。
+  const [finalStatus, setFinalStatus] = useState<Schemas['CatalogActivationStatus'] | null>(null);
+  const [pollTimedOut, setPollTimedOut] = useState(false);
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -79,6 +115,39 @@ export function ActivateDialog({
     void loadContainers();
   }, [loadContainers]);
 
+  // 生效结果轮询（#174）：2s 间隔回读审计推导状态至终态；4min 兜底超时
+  //（热载预算 ~3.5min、兜底全量重建更长——超时只降级提示）。单次读取失败
+  // 不终止轮询（网络抖动容忍）；弹窗关闭即清理，不留后台常驻请求。
+  useEffect(() => {
+    if (accepted === null || finalStatus !== null) return;
+    let cancelled = false;
+    const startedAt = Date.now();
+    const timer = setInterval(() => {
+      if (cancelled) return;
+      if (Date.now() - startedAt > 4 * 60_000) {
+        clearInterval(timer);
+        setPollTimedOut(true);
+        return;
+      }
+      void (async () => {
+        try {
+          const st = await withNetworkGuard(() => getCatalogActivationStatus(accepted));
+          if (cancelled) return;
+          if (st.status === 'activated' || st.status === 'failed') {
+            clearInterval(timer);
+            setFinalStatus(st);
+          }
+        } catch {
+          /* 单次读取失败继续轮询；持续失败由 4min 超时兜底 */
+        }
+      })();
+    }, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [accepted, finalStatus]);
+
   // 模型存在性软校验：拉当前上游名单比对；失败 fail-open，不阻断。
   useEffect(() => {
     const slugs = profileModelSlugs(profile);
@@ -104,6 +173,8 @@ export function ActivateDialog({
       // 202 受理制：受理校验通过即返回，链体后台执行（DB 期望态 → ConfigMap →
       // pod 内热载，IPC 不可用退回 pod 重建，#174 / ADR 0014）
       await withNetworkGuard(() => activateProfile(selected, profile.id));
+      setFinalStatus(null);
+      setPollTimedOut(false);
       setAccepted(selected);
     } catch (err) {
       setError(err);
@@ -123,16 +194,21 @@ export function ActivateDialog({
     <Dialog title={`激活 profile · ${profile.id}`} onDismiss={onCancel} dismissDisabled={busy} wide>
       {accepted !== null ? (
         <div className="stack">
-          {/* 展示纪律（#137）：无"已生效"回读源（契约边界）——只显示处理中（已受理），不自动轮询 */}
-          <InfoBanner title="激活已受理（202），处理中">
-            <div>
-              容器 {accepted} 的 catalog 下发链体在后台执行：在 pod 内重启 codex/paseo 进程生效——pod 不重建、容器内已装工具不丢失，在途对话会被短暂中断。
-              仅当热载通道不可用（如 worker 镜像未升级）时才退回一次 pod 重建（窗口内服务短暂中断）。
-            </div>
-            <div className="banner-meta">
-              激活无"已生效"回读源——最终生效以容器实际行为为准，可在容器详情页手动刷新确认运行状态。
-            </div>
-          </InfoBanner>
+          {finalStatus !== null ? (
+            <ActivationOutcome status={finalStatus} />
+          ) : (
+            <InfoBanner title="激活已受理（202），正在生效…">
+              <div>
+                容器 {accepted} 的 catalog 链体在后台执行：在 pod 内重启 codex/paseo 进程生效——
+                pod 不重建、容器内已装工具不丢失；仅热载通道不可用（如 worker 镜像未升级）时退回一次 pod 重建。
+              </div>
+              <div className="banner-meta">
+                {pollTimedOut
+                  ? '回读超时（4 分钟）——链体可能仍在执行（兜底 pod 重建路径较慢），结果可稍后在容器详情页刷新确认。'
+                  : '每 2 秒回读一次生效状态，终态（成功 / 失败）自动展示。'}
+              </div>
+            </InfoBanner>
+          )}
           <div className="row">
             <button type="button" className="btn" onClick={onCancel}>
               <Icon name="x" size={14} /> 关闭

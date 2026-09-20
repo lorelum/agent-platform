@@ -891,6 +891,33 @@ paths:
   /v1/containers/{containerId}/catalog-profile:
     parameters:
       - $ref: '#/components/parameters/ContainerId'
+    get:
+      tags: [containers]
+      operationId: getCatalogActivationStatus
+      summary: 激活生效状态回读（审计推导）
+      description: >-
+        返回容器 catalog 激活链的最新观测（issue #174）：从 append-only 审计
+        事件（container.catalog.accepted / activated / failed）推导——
+        none=从未激活、activating=已受理链体执行中、activated=终态成功
+        （含 mode：in-pod / full-rebuild / none 与 restarted）、failed=终态
+        失败（含 failedReason）。前端受理（POST 202）后轮询本端点至终态。
+        at 为 SQLite datetime('now')（UTC 秒级）；审计写失败时终态可能缺失，
+        轮询方按超时兜底。
+      responses:
+        '200':
+          description: 最新激活观测
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogActivationStatus'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '503':
+          $ref: '#/components/responses/Internal'
     post:
       tags: [containers]
       operationId: activateCatalogProfile
@@ -1634,6 +1661,32 @@ components:
         status:
           type: string
           enum: [accepted]
+    CatalogActivationStatus:
+      type: object
+      required: [containerId, status]
+      properties:
+        containerId:
+          type: string
+        status:
+          type: string
+          enum: [none, activating, activated, failed]
+          description: none=从未激活；activating=已受理链体执行中；activated=终态成功；failed=终态失败
+        profileId:
+          type: string
+          description: 最新激活涉及的 profile（activating/activated/failed 时存在）
+        mode:
+          type: string
+          enum: [in-pod, full-rebuild, none]
+          description: 生效模式（仅 activated）：in-pod=pod 内进程重启（#174）；full-rebuild=热载不可用退回全量 pod 重建；none=内容已一致未重启
+        restarted:
+          type: boolean
+          description: 是否实际执行了重启（仅 activated）
+        failedReason:
+          type: string
+          description: 失败原因摘要（仅 failed；来自链体审计，非敏感载荷）
+        at:
+          type: string
+          description: 最新观测审计时间（SQLite datetime('now')，UTC 秒级）
     UpstreamModel:
       type: object
       required: [id]

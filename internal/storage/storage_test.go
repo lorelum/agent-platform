@@ -755,3 +755,38 @@ func TestDeleteContainerWithSessions(t *testing.T) {
 		t.Fatalf("删除后名字应可复用: %v", err)
 	}
 }
+
+// TestLatestCatalogActivation（#174）：激活链审计回读——最新事件定状态，
+// 无记录 found=false；同秒多行按插入序（rowid）取最新；他容器审计不干扰。
+func TestLatestCatalogActivation(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	if _, found, err := s.LatestCatalogActivation(ctx, "ctr-x"); err != nil || found {
+		t.Fatalf("无记录期望 found=false，got %v err=%v", found, err)
+	}
+	put := func(id, action, detail, target string) {
+		t.Helper()
+		if err := s.AppendAuditLog(ctx, &AuditLog{ID: id, Who: "admin", Action: action, Target: target, DetailJSON: detail}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("a1", "container.catalog.accepted", `{"profile":"prof-1"}`, "container:ctr-x")
+	rec, found, err := s.LatestCatalogActivation(ctx, "ctr-x")
+	if err != nil || !found || rec.Action != "container.catalog.accepted" {
+		t.Fatalf("accepted 期望最新，got %+v found=%v err=%v", rec, found, err)
+	}
+	// 同秒内追加终态 → rowid 定序取 activated（created_at 秒级分辨率不区分先后）
+	put("a2", "container.catalog.activated", `{"profile":"prof-1","mode":"in-pod","restarted":true}`, "container:ctr-x")
+	rec, found, err = s.LatestCatalogActivation(ctx, "ctr-x")
+	if err != nil || !found || rec.Action != "container.catalog.activated" || rec.DetailJSON == "" || rec.CreatedAt == "" {
+		t.Fatalf("activated 期望最新，got %+v found=%v err=%v", rec, found, err)
+	}
+	// 他容器 / 非激活链审计不干扰
+	put("a3", "container.catalog.accepted", `{}`, "container:ctr-y")
+	put("a4", "container.restart", `{}`, "container:ctr-x")
+	rec, _, err = s.LatestCatalogActivation(ctx, "ctr-x")
+	if err != nil || rec.Action != "container.catalog.activated" {
+		t.Fatalf("无关审计不应干扰: %+v err=%v", rec, err)
+	}
+}

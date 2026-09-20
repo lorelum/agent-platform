@@ -208,7 +208,8 @@ export async function listUpstreamModels(alias?: string): Promise<Schemas['Upstr
 /**
  * 按容器激活 profile。202 受理制：受理校验通过即返回，链体（DB 期望态 →
  * ConfigMap patch → pod 内热载，IPC 不可用退回 pod 重建，#174）后台执行；
- * 无"已生效"回读源（契约边界，#137），最终生效以容器实际行为为准。
+ * 生效结果经 getCatalogActivationStatus 轮询回读（#174 新增，取代旧「无
+ * 已生效回读源」契约边界 #137）。
  */
 export async function activateProfile(
   containerId: string,
@@ -219,6 +220,18 @@ export async function activateProfile(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ profileId } satisfies Schemas['ActivateCatalogProfileRequest']),
   });
+  return readJson(res);
+}
+
+/**
+ * 激活生效状态回读（审计推导，#174）：none / activating / activated（含
+ * mode：in-pod | full-rebuild | none 与 restarted）/ failed（failedReason）。
+ * 受理后轮询至终态；at 为 UTC 秒级，单次读取失败不应终止轮询（超时兜底）。
+ */
+export async function getCatalogActivationStatus(
+  containerId: string,
+): Promise<Schemas['CatalogActivationStatus']> {
+  const res = await authedFetch(`/v1/containers/${encodeURIComponent(containerId)}/catalog-profile`);
   return readJson(res);
 }
 

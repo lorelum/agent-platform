@@ -196,3 +196,53 @@ func TestActivateCatalogProfileRoute(t *testing.T) {
 		t.Fatalf("creator 未装配=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+// TestGetCatalogActivationRoute（#174）：生效状态回读——none → activating →
+// activated（mode/restarted）→ failed（failedReason）；容器不存在 404。
+func TestGetCatalogActivationRoute(t *testing.T) {
+	op := &httpFakeOperator{}
+	reg := &httpFakeRegistrar{}
+	s, store := newCreatorTestServer(t, op, reg)
+	ctx := context.Background()
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "c-run", Name: "r", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// none：容器存在但从未激活
+	rec := doReq(t, s.Handler(), "GET", "/v1/containers/c-run/catalog-profile", "test-token")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"none"`) {
+		t.Fatalf("none=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	put := func(id, action, detail string) {
+		t.Helper()
+		if err := store.AppendAuditLog(ctx, &storage.AuditLog{ID: id, Who: "admin", Action: action, Target: "container:c-run", DetailJSON: detail}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// activating（最新 = accepted）
+	put("b1", "container.catalog.accepted", `{"profile":"prof-1"}`)
+	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-run/catalog-profile", "test-token")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"activating"`) || !strings.Contains(rec.Body.String(), `"profileId":"prof-1"`) {
+		t.Fatalf("activating=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// activated：pod 内热载终态（mode/restarted 透出）
+	put("b2", "container.catalog.activated", `{"profile":"prof-1","mode":"in-pod","restarted":true}`)
+	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-run/catalog-profile", "test-token")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"activated"`) ||
+		!strings.Contains(rec.Body.String(), `"mode":"in-pod"`) || !strings.Contains(rec.Body.String(), `"restarted":true`) {
+		t.Fatalf("activated=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// failed 终态（最新事件定状态）
+	put("b3", "container.catalog.failed", `{"profile":"prof-2","err":"boom"}`)
+	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-run/catalog-profile", "test-token")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"failed"`) || !strings.Contains(rec.Body.String(), `"failedReason":"boom"`) {
+		t.Fatalf("failed=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 容器不存在 → 404（存在性校验先于审计回读）
+	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-none/catalog-profile", "test-token")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("404=%d body=%s", rec.Code, rec.Body.String())
+	}
+}

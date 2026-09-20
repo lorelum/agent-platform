@@ -420,7 +420,11 @@ export interface paths {
             };
             cookie?: never;
         };
-        get?: never;
+        /**
+         * 激活生效状态回读（审计推导）
+         * @description 返回容器 catalog 激活链的最新观测（issue #174）：从 append-only 审计 事件（container.catalog.accepted / activated / failed）推导—— none=从未激活、activating=已受理链体执行中、activated=终态成功 （含 mode：in-pod / full-rebuild / none 与 restarted）、failed=终态 失败（含 failedReason）。前端受理（POST 202）后轮询本端点至终态。 at 为 SQLite datetime('now')（UTC 秒级）；审计写失败时终态可能缺失， 轮询方按超时兜底。
+         */
+        get: operations["getCatalogActivationStatus"];
         put?: never;
         /**
          * 激活 catalog profile（异步）
@@ -748,6 +752,27 @@ export interface components {
             profileId: string;
             /** @enum {string} */
             status: "accepted";
+        };
+        CatalogActivationStatus: {
+            containerId: string;
+            /**
+             * @description none=从未激活；activating=已受理链体执行中；activated=终态成功；failed=终态失败
+             * @enum {string}
+             */
+            status: "none" | "activating" | "activated" | "failed";
+            /** @description 最新激活涉及的 profile（activating/activated/failed 时存在） */
+            profileId?: string;
+            /**
+             * @description 生效模式（仅 activated）：in-pod=pod 内进程重启（#174）；full-rebuild=热载不可用退回全量 pod 重建；none=内容已一致未重启
+             * @enum {string}
+             */
+            mode?: "in-pod" | "full-rebuild" | "none";
+            /** @description 是否实际执行了重启（仅 activated） */
+            restarted?: boolean;
+            /** @description 失败原因摘要（仅 failed；来自链体审计，非敏感载荷） */
+            failedReason?: string;
+            /** @description 最新观测审计时间（SQLite datetime('now')，UTC 秒级） */
+            at?: string;
         };
         UpstreamModel: {
             id: string;
@@ -1797,6 +1822,32 @@ export interface operations {
             405: components["responses"]["MethodNotAllowed"];
             503: components["responses"]["Internal"];
             504: components["responses"]["Internal"];
+        };
+    };
+    getCatalogActivationStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 最新激活观测 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogActivationStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            503: components["responses"]["Internal"];
         };
     };
     activateCatalogProfile: {
