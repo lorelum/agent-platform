@@ -75,9 +75,12 @@ export class AppServerWsClient implements AppServerBackend {
           }
           this.hadConnection = true;
           return ws;
-        } catch {
+        } catch (err) {
           const delay = this.reconnectDelay;
           this.reconnectDelay = Math.min(this.reconnectDelay * 2, RECONNECT_CAP_MS);
+          // 每次失败一行（cap 30s → ≤2 行/min）：建连卡死时现场可查——
+          // #174 live 教训：静默重试让"判据为何恒 false"只能靠事后推断
+          process.stderr.write(`[appserver-ws] 建连失败（${err instanceof Error ? err.message : String(err)}），${delay / 1000}s 后重试\n`);
           await new Promise<void>((resolve) => {
             setTimeout(resolve, delay).unref(); // 重试计时不得持住进程
           });
@@ -171,6 +174,7 @@ export class AppServerWsClient implements AppServerBackend {
     if (this.stopped) return;
     const delay = this.reconnectDelay;
     this.reconnectDelay = Math.min(this.reconnectDelay * 2, RECONNECT_CAP_MS);
+    process.stderr.write(`[appserver-ws] 连接断开，${delay / 1000}s 后重连\n`);
     setTimeout(() => {
       if (!this.stopped) void this.open().catch(() => {
         /* 失败已在 open 循环内退避重试 */
@@ -235,6 +239,23 @@ export class AppServerWsClient implements AppServerBackend {
 
   onReconnected(handler: () => void): void {
     this.reconnectedHandlers.add(handler);
+  }
+
+  /**
+   * 启动即预热建连（#174 v2.12 live 教训）：懒连接下空闲容器的 connected
+   * 恒为 false——agent/status 对健康容器谎报 disconnected，agent/reload-catalog
+   * 的生效判据误判失败退回全量 pod 重建（实际重启早已成功，45s/90s 预算怎么
+   * 加都烧完）。open() 的无限退避天然容忍 app-server 未就绪的启动窗口。
+   */
+  warmup(): void {
+    if (this.stopped) return;
+    void this.open().then(
+      () => process.stderr.write('[appserver-ws] 预热建连成功\n'),
+      (err) => {
+        // open() 仅在 stopped 时抛出——stop 与 warmup 并发的收尾，非故障
+        process.stderr.write(`[appserver-ws] 预热终止：${err instanceof Error ? err.message : String(err)}\n`);
+      },
+    );
   }
 
   stop(): void {

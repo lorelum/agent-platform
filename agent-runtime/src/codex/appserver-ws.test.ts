@@ -216,3 +216,24 @@ test('initialize 被拒：不假成功，connected 保持 false（退避重试�
   client.stop();
   await assert.rejects(() => pending);
 });
+
+// #174 v2.12 live 假失败的根因回归：懒连接下空闲容器 connected 恒 false
+// （无任何业务调用 → 从未拨号），reload-catalog 的生效判据空转烧完预算。
+// warmup 修复：启动即建连；首连非重连，不触发 #126 对账钩子。
+test('warmup 预热：懒连接不拨号（bug 形态存档）→ warmup 后 connected 翻真、首连不触发对账钩子', async () => {
+  const t = test;
+  const { client } = await startClient(t, 'ws-secret');
+  let fired = 0;
+  client.onReconnected(() => fired++);
+  // bug 形态存档：服务端健康、客户端空闲 → 无连接（此前判据在此空转）
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(client.connected, false);
+  client.warmup();
+  let deadline = Date.now() + 3_000;
+  while (Date.now() < deadline && !client.connected) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(client.connected, true);
+  assert.equal(fired, 0); // 首连不触发（hadConnection 语义）
+  assert.deepEqual(await client.call('after-warmup', {}), {}); // 预热后业务调用直达
+});
