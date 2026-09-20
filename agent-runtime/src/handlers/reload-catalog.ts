@@ -76,9 +76,17 @@ async function waitCatalogHash(deps: ReloadCatalogDeps, want: string): Promise<v
 
 async function waitReconnected(deps: ReloadCatalogDeps): Promise<void> {
   const start = Date.now();
+  let lastReport = start;
   while (!deps.appServer.connected) {
-    if (Date.now() - start >= deps.reconnectWaitMs) {
+    const now = Date.now();
+    if (now - start >= deps.reconnectWaitMs) {
       throw new Error(`等待 app-server 重连超时（${deps.reconnectWaitMs}ms）`);
+    }
+    // forensics（#174 live 教训：兜底重建会删旧 pod 日志，重连等待的现场必须在
+    // 当时就落到 stderr）：每 10s 一条进度，超时后回看有据可查
+    if (now - lastReport >= 10_000) {
+      process.stderr.write(`[reload-catalog] 仍在等待 app-server 重连（已等 ${Math.round((now - start) / 1000)}s / 预算 ${Math.round(deps.reconnectWaitMs / 1000)}s）\n`);
+      lastReport = now;
     }
     await deps.sleep(deps.pollIntervalMs);
   }

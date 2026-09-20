@@ -145,7 +145,10 @@ server.tokenProvider = () => {
 };
 // catalog 热载（#174）：仅 tcp 部署态注册（stdio 开发态无 supervisord——CP
 // 侧调用得 -32601 methodNotFound，落全量 pod 重建兜底）。时间预算与 CP 侧
-// reloadTimeout 呼应：hash 120s + supervisorctl 30s + 重连 45s。
+// reloadTimeout 呼应：hash 120s + supervisorctl 30s + 重连 90s。
+// 重连预算 90s（v2.11 live 教训：supervisord 默认 stopwaitsecs=10×两程序串行
+// stop 把 4500 重监听推到 ~25s+，叠加 ws 指数退避节奏 1/3/7/15/31/63s，45s
+// 预算会在 31s 窗口错过时直接撞死——90s 覆盖到 63s 窗口 + 余量）。
 const catalogFile = '/etc/codex-config/model-catalog.json';
 registerReloadCatalog(server, {
   appServer,
@@ -166,7 +169,7 @@ registerReloadCatalog(server, {
     setTimeout(resolve, ms).unref();
   }),
   hashWaitMs: 120_000,
-  reconnectWaitMs: 45_000,
+  reconnectWaitMs: 90_000,
   pollIntervalMs: 2_000,
 });
 const boundPort = await server.listen(port);

@@ -66,19 +66,17 @@ spec:
         fsGroup: 1000
       containers:
       - name: control-plane
-        # baseline-v2.11：#174 catalog 激活降级为 pod 内重启（IPC
-        # agent/reload-catalog + supervisorctl 只重启 codex/paseo 进程，IPC
-        # 不可用退回全量重建兜底；CP 激活链 + worker agent-runtime 双侧改动，
-        # 升级顺序要求 worker 先于/同批于 CP——本 tag 经 retag job 同时 stamp
-        # 三镜像，一次 tag 即双侧齐）；业务线基线见 v2.10（#172 purge 真删行）、
-        # v2.9（#169 清理线 + restart 转正）、v2.8（#166 paseo 一级化）。
-        # tag 命名空间全仓库统一（retag job 一个 tag 同时 stamp
-        # control-plane/codex-worker/llm-gateway 三镜像）——v1.x 系 worker/旧
-        # Bun CP 线、v2.0–v2.10 均已占用，复用会静默拉到旧镜像。SOP：发布 PR
-        # 内预引 next tag → merge → main CI 绿 → git tag（打在 merge commit）→
-        # release-retag → apply（仅 retag 完成后；提前 apply = 镜像不存在，
-        # ImagePullBackOff 响亮失败非静默）。
-        image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.11
+        # baseline-v2.12：#174 live 修复——catalog 热载重连预算 45→90s（CP
+        # reloadTimeout 210→260s 同步）+ supervisord stopwaitsecs=3（两程序串行
+        # stop 从默认 ~20s 缩到 ~6s）+ 重连等待 forensics 日志；v2.11 首次 live
+        # 激活因重连超预算退回全量重建（审计 mode=full-rebuild，可写层证物丢失，
+        # 属兑底语义非正确性事故）。业务线基线见 v2.11（#174 主体）、v2.10
+        #（#172 purge 真删行）。tag 命名空间全仓库统一（retag job 一个 tag 同时
+        # stamp 三镜像）——v1.x 系 worker/旧 Bun CP 线、v2.0–v2.11 均已占用，复用
+        # 会静默拉到旧镜像。SOP：发布 PR 内预引 next tag → merge → main CI 绿 →
+        # git tag（打在 merge commit）→ release-retag → apply（仅 retag 完成后；
+        # 提前 apply = 镜像不存在，ImagePullBackOff 响亮失败非静默）。
+        image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.12
         imagePullPolicy: IfNotPresent
         ports:
         - name: api
