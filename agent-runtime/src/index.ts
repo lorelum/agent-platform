@@ -146,9 +146,11 @@ server.tokenProvider = () => {
 // catalog 热载（#174）：仅 tcp 部署态注册（stdio 开发态无 supervisord——CP
 // 侧调用得 -32601 methodNotFound，落全量 pod 重建兜底）。时间预算与 CP 侧
 // reloadTimeout 呼应：hash 120s + supervisorctl 30s + 重连 90s。
-// 重连预算 90s（v2.11 live 教训：supervisord 默认 stopwaitsecs=10×两程序串行
-// stop 把 4500 重监听推到 ~25s+，叠加 ws 指数退避节奏 1/3/7/15/31/63s，45s
-// 预算会在 31s 窗口错过时直接撞死——90s 覆盖到 63s 窗口 + 余量）。
+// 重连预算 90s 的两次 live 假失败教训（v2.11 45s / v2.12 90s 同结局）：
+// 真因是懒连接——空闲容器 ws 从未首连，connected 恒 false，判据空转烧完
+// 预算→误判退回全量重建（app-server 重启实际已成功）。修复 = 下方 warmup
+// 预热建连；90s 只作为真实重连场景的余量（退避 base 1s 翻倍 cap 30s +
+// stopwaitsecs 3s×2）。
 const catalogFile = '/etc/codex-config/model-catalog.json';
 registerReloadCatalog(server, {
   appServer,
@@ -173,6 +175,10 @@ registerReloadCatalog(server, {
   pollIntervalMs: 2_000,
 });
 const boundPort = await server.listen(port);
+// 预热建连（#174 v2.12 live 教训，tcp 形态）：懒连接让空闲容器的
+// agent/status 谎报 disconnected、reload-catalog 生效判据恒 false（见上）。
+// 启动即拨号，open() 无限退避容忍 app-server 的启动窗口。
+if (appServer instanceof AppServerWsClient) appServer.warmup();
 process.stderr.write(`[runtime] ipc listening on :${boundPort}（instance ${server.info.runtimeInstanceId}）\n`);
 await server.runUntilClosed();
 process.exit(0);
