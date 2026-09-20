@@ -36,6 +36,8 @@ type Harness = {
   ctlErr: Error | null;
   /** 重启后是否模拟 ws 重连成功（false = 制造重连超时）。 */
   connectOnRestart: boolean;
+  /** 第 N 次 sleep 后才重连成功（模拟 stop 慢/退避节奏下的晚重连；0 = supervisorctl 返回即已连）。 */
+  reconnectAfterSleeps: number;
   /** 注入 pod 内 catalog 文件内容。 */
   catalog: Buffer;
 };
@@ -45,11 +47,13 @@ function setup(opts?: { hashWaitMs?: number; reconnectWaitMs?: number }): Harnes
     ctlCalls: [],
     ctlErr: null,
     connectOnRestart: true,
+    reconnectAfterSleeps: 0,
     catalog: Buffer.from('{"models":[{"slug":"gpt-test"}]}'),
     send: () => undefined,
     next: () => Promise.resolve(''),
   };
   let connected = false;
+  let sleeps = 0;
   const server = new IpcServer('test');
   registerReloadCatalog(server, {
     appServer: {
@@ -62,11 +66,13 @@ function setup(opts?: { hashWaitMs?: number; reconnectWaitMs?: number }): Harnes
     supervisorctl: async (args) => {
       h.ctlCalls.push(args);
       if (h.ctlErr) throw h.ctlErr;
-      if (h.connectOnRestart) connected = true;
+      if (h.connectOnRestart && h.reconnectAfterSleeps === 0) connected = true;
     },
     readCatalog: () => h.catalog,
     sleep: (ms) => new Promise((resolve) => {
       setTimeout(resolve, Math.min(ms, 1)); // 测试假时钟：压平等待，超时判据不受影响
+      sleeps += 1;
+      if (h.reconnectAfterSleeps > 0 && sleeps >= h.reconnectAfterSleeps) connected = true;
     }),
     hashWaitMs: opts?.hashWaitMs ?? 50,
     reconnectWaitMs: opts?.reconnectWaitMs ?? 50,
@@ -166,4 +172,13 @@ test('重连等待超时（supervisorctl 成功但 ws 未回）→ -32000', asyn
   assert.equal(err.code, -32000);
   assert.match(err.message, /重连超时/);
   assert.equal(h.ctlCalls.length, 1); // 重启已发生（进程侧状态由 CP 兜底收敛）
+});
+
+test('晚重连（stop 慢/退避节奏下第 N 次轮询才连上）仍在预算内 → restarted:true（v2.11 live 回归）', async () => {
+  const h = setup();
+  h.reconnectAfterSleeps = 3; // supervisorctl 返回后 ws 尚未连上，等 3 个轮询周期才翻转
+  h.send({ id: 1, method: 'agent/reload-catalog', params: { catalogSHA256: sha(h.catalog) } });
+  const res = resultOf(JSON.parse(await h.next()) as Frame);
+  assert.equal(res.restarted, true);
+  assert.deepEqual(h.ctlCalls, [SUPERVISORCTL_ARGS]);
 });

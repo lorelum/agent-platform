@@ -42,9 +42,11 @@ const (
 	writeTimeout      = 10 * time.Second
 	activateOpTimeout = 30 * time.Second
 	// reloadTimeout pod 内热载（#174）的 CP 侧预算：覆盖 TS 侧分段预算
-	//（hash 等待 120s + supervisorctl 30s + 重连等待 45s）+ 轮询/往返余量。
+	//（hash 等待 120s + supervisorctl 30s + 重连等待 90s）+ 轮询/往返余量。
+	// 重连预算 v2.12 起 90s（v2.11 live 教训：supervisord stopwaitsecs 默认 10s
+	// ×两程序串行 stop + ws 指数退避节奏，45s 预算被 31s/63s 尝试窗口跨过）。
 	// 链体在后台 goroutine（202 异步语义），长预算不占请求连接。
-	reloadTimeout = 210 * time.Second
+	reloadTimeout = 260 * time.Second
 )
 
 // RuntimeRegistrar 是部署态 runtime 连接管理器的窄接口。M2-d 提供真实实现；
