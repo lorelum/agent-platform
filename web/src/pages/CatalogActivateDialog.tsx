@@ -101,7 +101,8 @@ export function ActivateDialog({
     setBusy(true);
     setError(null);
     try {
-      // 202 受理制：受理校验通过即返回，链体后台执行（DB 期望态 → ConfigMap → pod 重建）
+      // 202 受理制：受理校验通过即返回，链体后台执行（DB 期望态 → ConfigMap →
+      // pod 内热载，IPC 不可用退回 pod 重建，#174 / ADR 0014）
       await withNetworkGuard(() => activateProfile(selected, profile.id));
       setAccepted(selected);
     } catch (err) {
@@ -124,7 +125,10 @@ export function ActivateDialog({
         <div className="stack">
           {/* 展示纪律（#137）：无"已生效"回读源（契约边界）——只显示处理中（已受理），不自动轮询 */}
           <InfoBanner title="激活已受理（202），处理中">
-            <div>容器 {accepted} 的 catalog 下发链体在后台执行（可能触发一次 pod 重建，重建窗口内服务短暂中断）。</div>
+            <div>
+              容器 {accepted} 的 catalog 下发链体在后台执行：在 pod 内重启 codex/paseo 进程生效——pod 不重建、容器内已装工具不丢失，在途对话会被短暂中断。
+              仅当热载通道不可用（如 worker 镜像未升级）时才退回一次 pod 重建（窗口内服务短暂中断）。
+            </div>
             <div className="banner-meta">
               激活无"已生效"回读源——最终生效以容器实际行为为准，可在容器详情页手动刷新确认运行状态。
             </div>

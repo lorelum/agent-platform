@@ -83,7 +83,8 @@ export async function getContainerConfig(id: string): Promise<Schemas['Container
 /**
  * 以版本号更新期望配置（乐观并发）。409 = version 过期（他处已更新）→ 调用方须
  * 重新拉取 version/config 后重试。注意：只写期望态，**不触发生效**（codex 的
- * config/catalog 是 startup-only，需重建/下次激活链才进容器）。
+ * config/catalog 是 startup-only，需下次激活链才进容器——激活以 pod 内进程
+ * 重启生效、pod 不重建，#174）。
  */
 export async function updateContainerConfig(
   id: string,
@@ -206,8 +207,8 @@ export async function listUpstreamModels(alias?: string): Promise<Schemas['Upstr
 
 /**
  * 按容器激活 profile。202 受理制：受理校验通过即返回，链体（DB 期望态 →
- * ConfigMap patch → pod 重建）后台执行；无"已生效"回读源（契约边界，#137），
- * 最终生效以容器实际行为为准。
+ * ConfigMap patch → pod 内热载，IPC 不可用退回 pod 重建，#174）后台执行；
+ * 无"已生效"回读源（契约边界，#137），最终生效以容器实际行为为准。
  */
 export async function activateProfile(
   containerId: string,
