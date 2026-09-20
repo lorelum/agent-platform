@@ -185,8 +185,9 @@ type activateCatalogProfileRequest struct {
 }
 
 // handleActivateCatalogProfile 激活 catalog profile（异步 202 语义）：受理
-// 校验通过即返回，链体（DB 期望态 → CM patch → pod 重建 → Ready → IPC 重注册）
-// 在后台执行，完成/失败经审计事件（container.catalog.activated / failed）可查。
+// 校验通过即返回，链体（DB 期望态 → CM patch → pod 内热载；IPC 不可用退回
+// pod 重建 → Ready → IPC 重注册，#174 / ADR 0014）在后台执行，完成/失败经
+// 审计事件（container.catalog.activated / failed / reload_fallback）可查。
 func (s *Server) handleActivateCatalogProfile(w http.ResponseWriter, r *http.Request) {
 	if s.creator == nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "container orchestration unavailable")
