@@ -8,6 +8,7 @@ package lifecycle
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -40,6 +41,10 @@ const (
 	registerTimeout   = 60 * time.Second
 	writeTimeout      = 10 * time.Second
 	activateOpTimeout = 30 * time.Second
+	// reloadTimeout pod 内热载（#174）的 CP 侧预算：覆盖 TS 侧分段预算
+	//（hash 等待 120s + supervisorctl 30s + 重连等待 45s）+ 轮询/往返余量。
+	// 链体在后台 goroutine（202 异步语义），长预算不占请求连接。
+	reloadTimeout = 210 * time.Second
 )
 
 // RuntimeRegistrar 是部署态 runtime 连接管理器的窄接口。M2-d 提供真实实现；
@@ -61,6 +66,18 @@ func (unavailableRuntimeRegistrar) Unregister(context.Context, string) error {
 
 type ReadyWaiter interface {
 	WaitReady(context.Context, k8s.ObjectRefs) error
+}
+
+// CatalogReloader 是 catalog 生效的 pod 内热载通道（#174，ActivitySource
+// 同款 consumer 接口模式：lifecycle 不 import internal/runtime 的调用面；
+// main 以适配器装配真实现，测试注入 fake）。nil（未装配）时激活链走既有
+// 全量 pod 重建路径。三类失败（旧 worker 的 methodNotFound / 通道断与超时 /
+// supervisorctl 失败）经 error 统一上抛，由激活链落全量重建兜底。
+type CatalogReloader interface {
+	// ReloadCatalog 让 worker 内 codex/paseo 进程加载期望 catalog：agent-runtime
+	// 等 ConfigMap 文件 hash 与 catalogSHA256 匹配后 supervisorctl 重启两程序
+	// 并等 app-server 重连。restarted=false = 期望内容已生效（幂等重入）。
+	ReloadCatalog(ctx context.Context, containerID, catalogSHA256 string) (restarted bool, err error)
 }
 
 // CreateRequest 是 HTTP 层解码后的创建请求。JSON 原文由调用方先规范化并
@@ -119,6 +136,7 @@ type Creator struct {
 	operator k8s.WorkerOperator
 	waiter   ReadyWaiter
 	runtime  RuntimeRegistrar
+	reloader CatalogReloader
 	cfg      *config.Config
 	logger   *slog.Logger
 	ops      containerOperationLocks
@@ -126,6 +144,10 @@ type Creator struct {
 	failureMu        sync.Mutex
 	failureAuditSeen map[string]string
 }
+
+// SetCatalogReloader 装配 catalog pod 内热载通道（#174；main 在 tcp 部署态
+// 装配 ManagerRegistrar，stdio 开发态不装 = 激活链走全量重建）。
+func (c *Creator) SetCatalogReloader(r CatalogReloader) { c.reloader = r }
 
 func NewCreator(store *storage.Store, operator k8s.WorkerOperator, waiter ReadyWaiter, runtime RuntimeRegistrar, cfg *config.Config, logger *slog.Logger) *Creator {
 	if runtime == nil {
@@ -306,12 +328,14 @@ func (c *Creator) provisionLockedWithContext(parent context.Context, container s
 	c.audit("container.create.running", "container:"+container.ID, map[string]any{"status": "running"})
 }
 
-// ActivateCatalogProfile 受理 catalog profile 激活（issue #111，异步 202 语义）：
-// 同步段只做受理校验（容器 running、profile 存在、framework 匹配、data_json
-// 可渲染），链体在后台 goroutine 执行——pod 重建 30s+ 不占 HTTP 连接。
-// 链：DB 写期望态 → Reconcile patch CM → （Changed 时）一次 pod 重建 →
-// WaitReady → IPC 重注册。失败显式审计（container.catalog.failed），不自动
-// 回滚、不静默半完成（mid-chain 人工介入）。
+// ActivateCatalogProfile 受理 catalog profile 激活（issue #111，异步 202 语义；
+// 生效机制 #174）：同步段只做受理校验（容器 running、profile 存在、framework
+// 匹配、data_json 可渲染），链体在后台 goroutine 执行——生效等待（pod 内热载
+// 最长 ~3.5min / 全量重建 30s+）不占 HTTP 连接。
+// 链：DB 写期望态 → Reconcile patch CM → 生效（#174：优先 pod 内热载，IPC
+// 不可用退回一次 pod 重建 → WaitReady → IPC 重注册）。失败显式审计
+//（container.catalog.failed / reload_fallback），不自动回滚、不静默半完成
+//（mid-chain 人工介入）。
 func (c *Creator) ActivateCatalogProfile(ctx context.Context, containerID, profileID string) error {
 	if c.store == nil {
 		return errors.New("lifecycle: nil storage")
@@ -380,7 +404,8 @@ func (c *Creator) activateCatalogProfileChain(containerID, profileID string) err
 	if err != nil {
 		return err
 	}
-	if _, err := k8s.RenderModelCatalog(k8s.DefaultConfigProjection().ModelCatalogJSON, entries); err != nil {
+	rendered, err := k8s.RenderModelCatalog(k8s.DefaultConfigProjection().ModelCatalogJSON, entries)
+	if err != nil {
 		// 不可达兜底：受理段已做同源校验；防御 embed 模板与 entries 组合漂移。
 		return fmt.Errorf("render model catalog from profile %s: %w", profileID, err)
 	}
@@ -391,15 +416,34 @@ func (c *Creator) activateCatalogProfileChain(containerID, profileID string) err
 		return fmt.Errorf("reconcile configmap: %w", err)
 	}
 	refs := refsFromStoredOrID(container, c.namespace())
-	if !result.Changed {
+	// pod 内热载（#174）：IPC 指示 agent-runtime 等文件 hash 匹配（kubelet 刷新
+	// 窗口内不重读旧 catalog）后 supervisorctl 只重启 codex-app-server 与
+	// paseo-daemon——pod 与可写层不动、IPC/paseo 通道不断，在途 turn 中断由
+	// #126/#129 重连对账收敛。无论 CM 是否变化都调用：TS 侧按上次生效 hash
+	// 幂等判定（CM 未变且已生效 → restarted=false 零重启；上次链断在 CM patch
+	// 后、生效前 → 本次补齐收敛，优于旧口径的人工 restart）。
+	if c.reloader != nil {
+		reloadCtx, reloadCancel := context.WithTimeout(ctx, reloadTimeout)
+		restarted, reloadErr := c.reloader.ReloadCatalog(reloadCtx, containerID, sha256Hex(rendered))
+		reloadCancel()
+		if reloadErr == nil {
+			c.audit("container.catalog.activated", "container:"+containerID, map[string]any{"profile": profileID, "mode": "in-pod", "restarted": restarted})
+			return nil
+		}
+		// 三类失败（旧 worker 的 methodNotFound / 通道断与超时 / supervisorctl
+		// 失败）统一退回下方全量重建，不静默半完成；降级显式留痕。
+		c.logger.Warn("catalog pod 内热载失败，退回全量 pod 重建", "container", containerID, "profile", profileID, "err", reloadErr)
+		c.audit("container.catalog.reload_fallback", "container:"+containerID, map[string]any{"profile": profileID, "err": reloadErr.Error()})
+	} else if !result.ConfigMapChanged {
 		// CM 已与期望态一致 = 重复激活：不吃重建窗口直接完成（幂等，#111 验收）。
-		// 已知边界：上次链在 CM patch 后、Restart 前中断时，本次不会隐式补挂
-		// 重启——该失败形态显式审计、人工触发 restart 收敛（issue 拍板）。
-		c.audit("container.catalog.activated", "container:"+containerID, map[string]any{"profile": profileID, "restarted": false})
+		// ConfigMapChanged（#174）替代旧 Changed 粗粒度信号：Deployment/Service
+		// 的 drift 修复不再误触发生效语义。已知边界：上次链在 CM patch 后、
+		// Restart 前中断时，本次不隐式补挂——人工 restart 收敛（issue 拍板）。
+		c.audit("container.catalog.activated", "container:"+containerID, map[string]any{"profile": profileID, "mode": "none", "restarted": false})
 		return nil
 	}
-	// catalog 对 codex 为 startup-only：变更必须一次 pod 重建才生效（#92 一次
-	// 重建窗口口径：4500/6767/4600 全断一次、在途 turn 中断）。
+	// 全量 pod 重建（#111 原生效口径；#174 起退为兜底路径）：catalog 对 codex
+	// 为 startup-only，一次重建窗口 4500/6767/4600 全断一次、在途 turn 中断（#92）。
 	restartCtx, restartCancel := context.WithTimeout(ctx, activateOpTimeout)
 	err = c.operator.Restart(restartCtx, refs)
 	restartCancel()
@@ -421,7 +465,7 @@ func (c *Creator) activateCatalogProfileChain(containerID, profileID string) err
 	if err != nil {
 		return fmt.Errorf("re-register runtime: %w", err)
 	}
-	c.audit("container.catalog.activated", "container:"+containerID, map[string]any{"profile": profileID, "restarted": true})
+	c.audit("container.catalog.activated", "container:"+containerID, map[string]any{"profile": profileID, "mode": "full-rebuild", "restarted": true})
 	return nil
 }
 
@@ -859,6 +903,14 @@ func (c *Creator) audit(action, target string, detail any) {
 
 func defaultResourcesJSON() string {
 	return fmt.Sprintf(`{"requests":{"cpu":%q,"memory":%q},"limits":{"cpu":%q,"memory":%q}}`, DefaultCPURequest, DefaultMemoryRequest, DefaultCPULimit, DefaultMemoryLimit)
+}
+
+// sha256Hex 内容 hash（hex 小写）。CM data 值与 pod 内挂载文件字节一致
+//（renderConfigMap 四键原样透传 + ConfigMap 卷挂载 verbatim 写入），CP 侧
+// 渲染串与 TS 侧文件 hash 可比（#174 生效闭环判据）。
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
 }
 
 // containerIDHexRe CP 生成形态的容器 ID：ctr- + 12 位小写 hex（newContainerID

@@ -93,6 +93,7 @@ func main() {
 	// 占位 registrar（Register 仅存在于 k8s 供给链）。tcp ⇒ K8sConfigured 由
 	// config 双向禁则保证，k8sClient 在此非 nil。
 	var ipcManager *runtime.Manager
+	var mgrRegistrar *lifecycle.ManagerRegistrar
 	registrar := lifecycle.NewUnavailableRuntimeRegistrar()
 	if cfg.RuntimeTransport == "tcp" {
 		tokenSrc, err := k8s.NewIPCTokenSource(k8sClient)
@@ -101,9 +102,15 @@ func main() {
 			os.Exit(1)
 		}
 		ipcManager = runtime.NewManager(logger, tokenSrc)
-		registrar = lifecycle.NewManagerRegistrar(ipcManager, tokenSrc, cfg.K8sNamespace, cfg.RuntimeDialTemplate, logger)
+		mgrRegistrar = lifecycle.NewManagerRegistrar(ipcManager, tokenSrc, cfg.K8sNamespace, cfg.RuntimeDialTemplate, logger)
+		registrar = mgrRegistrar
 	}
 	creator := lifecycle.NewCreator(store, operator, waiter, registrar, cfg, logger)
+	if mgrRegistrar != nil {
+		// catalog pod 内热载（#174）：tcp 部署态装配 CatalogReloader；
+		// stdio 开发态不装 = 激活链走全量重建（#111 原口径）
+		creator.SetCatalogReloader(mgrRegistrar)
+	}
 
 	// #92：adopt CLI 与 server 是独立进程，DB 的 running 容器（含 adopted）
 	// 启动时恢复到 Manager——尽力注册（单容器失败保持退避重连，不阻塞监听）。

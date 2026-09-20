@@ -537,6 +537,53 @@ func TestReconcileRepairsMutableFields(t *testing.T) {
 	}
 }
 
+// TestReconcileConfigMapChangedGranularity（#174）：ConfigMapChanged 为 CM
+// 单对象细分信号——无漂移两者皆 false；仅 Deployment 漂移时 Changed=true 而
+// ConfigMapChanged=false（激活链据此判定「catalog 内容是否变化」，Deployment
+// drift 修复不误触发生效语义）；CM data 漂移两者皆 true。
+func TestReconcileConfigMapChangedGranularity(t *testing.T) {
+	c, cs := newFakeOperator(t)
+	spec := testSpec()
+	ctx := context.Background()
+	if _, err := c.Provision(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	// 无漂移：两者皆 false
+	result, err := c.Reconcile(ctx, spec)
+	if err != nil || result.Changed || result.ConfigMapChanged {
+		t.Fatalf("无漂移 result=%+v err=%v", result, err)
+	}
+
+	// 仅 Deployment 漂移：Changed=true、ConfigMapChanged=false
+	dep, err := cs.AppsV1().Deployments("agents").Get(ctx, spec.ContainerID, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep.Spec.Template.Spec.Containers[0].Image = "registry.invalid/old:tag"
+	if _, err := cs.AppsV1().Deployments("agents").Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	result, err = c.Reconcile(ctx, spec)
+	if err != nil || !result.Changed || result.ConfigMapChanged {
+		t.Fatalf("仅 Deployment 漂移 result=%+v err=%v", result, err)
+	}
+
+	// 仅 CM data 漂移：两者皆 true
+	cm, err := cs.CoreV1().ConfigMaps("agents").Get(ctx, spec.ContainerID+"-config", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm.Data[CMKeyModelCatalogJSON] = `{"models":[{"slug":"stale"}]}`
+	if _, err := cs.CoreV1().ConfigMaps("agents").Update(ctx, cm, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	result, err = c.Reconcile(ctx, spec)
+	if err != nil || !result.Changed || !result.ConfigMapChanged {
+		t.Fatalf("CM data 漂移 result=%+v err=%v", result, err)
+	}
+}
+
 func TestReconcileRejectsDeploymentSelectorDrift(t *testing.T) {
 	c, cs := newFakeOperator(t)
 	spec := testSpec()
