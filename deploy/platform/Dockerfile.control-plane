@@ -5,6 +5,8 @@
 
 # --- builder: 构建 Go 二进制 ---
 FROM golang:1.26-alpine AS go-builder
+# GOPROXY 走国内镜像（#150 自托管 runner 提速）；go.sum 校验保证模块内容不变
+ENV GOPROXY=https://goproxy.cn,direct
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -15,10 +17,11 @@ COPY ipc/ ipc/
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/control-plane ./cmd/control-plane
 
 # --- builder: 构建 agent-runtime (TS dist) ---
+# npm 源走 npmmirror（#150 自托管 runner 提速；lockfile integrity 校验保证内容不变）
 FROM node:24-slim AS ts-builder
 WORKDIR /src
 COPY agent-runtime/package.json agent-runtime/package-lock.json ./agent-runtime/
-RUN cd agent-runtime && npm ci
+RUN cd agent-runtime && npm ci --registry=https://registry.npmmirror.com
 COPY agent-runtime/tsconfig.json agent-runtime/
 COPY agent-runtime/src/ agent-runtime/src/
 RUN cd agent-runtime && npx tsc
