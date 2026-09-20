@@ -1180,6 +1180,34 @@ func (s *Store) ListCatalogProfiles(ctx context.Context) ([]CatalogProfile, erro
 func (s *Store) AppendAuditLog(ctx context.Context, entry *AuditLog) error {
 	return appendAuditLog(s.db, ctx, entry)
 }
+
+// CatalogActivationRecord catalog 激活链的最新观测（生效回读端点用，#174）：
+// 从 append-only 审计流推导——accepted=activating、activated=终态成功（detail
+// 携带 profile/mode/restarted）、failed=终态失败（detail 携带 profile/err）。
+type CatalogActivationRecord struct {
+	Action     string
+	DetailJSON string
+	CreatedAt  string
+}
+
+// LatestCatalogActivation 取容器最近一条激活链审计（accepted/activated/failed
+// 三类）。排序双键：created_at 为 SQLite datetime('now')（UTC 秒级分辨率），
+// 同秒多行以 rowid（插入序，单调）定先后。
+func (s *Store) LatestCatalogActivation(ctx context.Context, containerID string) (CatalogActivationRecord, bool, error) {
+	var rec CatalogActivationRecord
+	err := s.db.QueryRowContext(ctx, `SELECT action, COALESCE(detail_json,''), created_at FROM audit_logs
+		WHERE target = ? AND action IN ('container.catalog.accepted','container.catalog.activated','container.catalog.failed')
+		ORDER BY created_at DESC, rowid DESC LIMIT 1`, "container:"+containerID).
+		Scan(&rec.Action, &rec.DetailJSON, &rec.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CatalogActivationRecord{}, false, nil
+	}
+	if err != nil {
+		return CatalogActivationRecord{}, false, fmt.Errorf("latest catalog activation: %w", err)
+	}
+	return rec, true, nil
+}
+
 func appendAuditLog(q queryer, ctx context.Context, entry *AuditLog) error {
 	if entry == nil {
 		return errors.New("storage: nil audit log")

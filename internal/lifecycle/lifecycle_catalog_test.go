@@ -38,7 +38,7 @@ func (o *catalogOperator) Reconcile(_ context.Context, spec k8s.WorkerSpec) (k8s
 	if err != nil {
 		return k8s.ReconcileResult{}, err
 	}
-	return k8s.ReconcileResult{Refs: refsFor(spec), Changed: changed}, nil
+	return k8s.ReconcileResult{Refs: refsFor(spec), Changed: changed, ConfigMapChanged: changed}, nil
 }
 
 func (o *catalogOperator) Restart(_ context.Context, _ k8s.ObjectRefs) error {
@@ -63,6 +63,29 @@ func (o *catalogOperator) spec() k8s.WorkerSpec {
 
 func refsFor(spec k8s.WorkerSpec) k8s.ObjectRefs {
 	return k8s.ObjectRefs{Namespace: spec.Namespace, Deployment: spec.ContainerID, Service: spec.ContainerID, ConfigMap: spec.ContainerID + "-config"}
+}
+
+// fakeReloader 记录调用并可控 restarted/err（#174 pod 内热载测试）。
+type fakeReloader struct {
+	mu        sync.Mutex
+	calls     int
+	lastSHA   string
+	restarted bool
+	err       error
+}
+
+func (f *fakeReloader) ReloadCatalog(_ context.Context, containerID, catalogSHA256 string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	f.lastSHA = catalogSHA256
+	return f.restarted, f.err
+}
+
+func (f *fakeReloader) snapshot() (int, string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls, f.lastSHA
 }
 
 type countingWaiter struct {
@@ -340,6 +363,125 @@ func TestActivateValidationRejects(t *testing.T) {
 	got, err := store.GetContainer(ctx, "ctr-run")
 	if err != nil || got.CatalogProfileID != "" {
 		t.Fatalf("受理失败不应写绑定: %+v err=%v", got, err)
+	}
+}
+
+// TestActivateInPodReload（#174）：装配 CatalogReloader 时激活链走 pod 内热载
+//——无 pod 重建（restart/WaitReady/Register 全不触达），热载参数为渲染后
+// catalog（= CM data 值）的 sha256（hash 生效闭环）。
+func TestActivateInPodReload(t *testing.T) {
+	store := openLifecycleStore(t)
+	seedProfile(t, store, "prof-a")
+	ctx := context.Background()
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-run", Name: "runner", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	op := &catalogOperator{fakeOperator: &fakeOperator{}}
+	waiter := &countingWaiter{}
+	reg := &fakeRegistrar{}
+	reloader := &fakeReloader{restarted: true}
+	creator := NewCreator(store, op, waiter, reg, lifecycleConfig(), nil)
+	creator.SetCatalogReloader(reloader)
+
+	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-a"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if calls, _ := reloader.snapshot(); calls == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("pod 内热载未被调用")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond) // 链应已完成（无后续 restart/wait/register）
+	if calls := op.calls(); len(calls) != 1 {
+		t.Fatalf("热载路径不应触发 pod 重建，调用序=%v", calls)
+	}
+	if waiter.count() != 0 {
+		t.Fatalf("热载路径不应 WaitReady，count=%d", waiter.count())
+	}
+	if registered, _ := reg.counts(); registered != 0 {
+		t.Fatalf("热载路径不应重注册，register=%d", registered)
+	}
+	// hash 闭环：参数与渲染期望态（Reconcile 收到的 CM 内容）一致
+	_, sha := reloader.snapshot()
+	if want := sha256Hex(op.spec().Config.ModelCatalogJSON); sha != want {
+		t.Fatalf("hash 参数与渲染期望态不一致: got %s want %s", sha, want)
+	}
+}
+
+// TestActivateReloadFallbackToRebuild（#174）：热载失败（IPC 不可用/超时/
+// supervisorctl 失败统一形态）→ 退回全量 pod 重建（restart + WaitReady +
+// 重注册），不静默半完成。
+func TestActivateReloadFallbackToRebuild(t *testing.T) {
+	store := openLifecycleStore(t)
+	seedProfile(t, store, "prof-a")
+	ctx := context.Background()
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-run", Name: "runner", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	op := &catalogOperator{fakeOperator: &fakeOperator{}}
+	waiter := &countingWaiter{}
+	reg := &fakeRegistrar{}
+	reloader := &fakeReloader{err: errors.New("ipc unavailable")}
+	creator := NewCreator(store, op, waiter, reg, lifecycleConfig(), nil)
+	creator.SetCatalogReloader(reloader)
+
+	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-a"); err != nil {
+		t.Fatal(err)
+	}
+	waitCalls(t, op.calls, "reconcile", "restart")
+	deadline := time.Now().Add(2 * time.Second)
+	registered, _ := reg.counts()
+	for waiter.count() < 1 || registered < 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("WaitReady=%d Register=%d，兜底重建未走完", waiter.count(), registered)
+		}
+		time.Sleep(5 * time.Millisecond)
+		registered, _ = reg.counts()
+	}
+}
+
+// TestActivateReloadIdempotent（#174）：重复激活且 TS 侧已生效（restarted=false
+// 应答，CM 未变）→ 热载通道被调用但零重启零重建——幂等判定在 TS lastApplied，
+// CP 不吃重建窗口。
+func TestActivateReloadIdempotent(t *testing.T) {
+	store := openLifecycleStore(t)
+	seedProfile(t, store, "prof-a")
+	ctx := context.Background()
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-run", Name: "runner", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	op := &catalogOperator{fakeOperator: &fakeOperator{}, changed: []bool{false}}
+	waiter := &countingWaiter{}
+	reg := &fakeRegistrar{}
+	reloader := &fakeReloader{restarted: false}
+	creator := NewCreator(store, op, waiter, reg, lifecycleConfig(), nil)
+	creator.SetCatalogReloader(reloader)
+
+	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-a"); err != nil {
+		t.Fatal(err)
+	}
+	waitCalls(t, op.calls, "reconcile")
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if calls, _ := reloader.snapshot(); calls == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("热载通道未被调用（CM 未变也应调用——幂等判定在 TS 侧）")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if calls := op.calls(); len(calls) != 1 {
+		t.Fatalf("幂等重入不应重建，调用序=%v", calls)
+	}
+	if registered, _ := reg.counts(); registered != 0 || waiter.count() != 0 {
+		t.Fatalf("幂等重入不应 WaitReady/Register：wait=%d register=%d", waiter.count(), registered)
 	}
 }
 

@@ -13,7 +13,7 @@
         "id": { "type": "integer" },
         "method": {
           "type": "string",
-          "enum": ["hello", "ping", "session/start", "agent/status"]
+          "enum": ["hello", "ping", "session/start", "agent/status", "agent/reload-catalog"]
         },
         "params": { "$ref": "#/definitions/params" }
       }
@@ -68,7 +68,12 @@
         "input": { "type": "array", "items": { "type": "object" } },
         "threadId": { "type": "string" },
         "protocolVersion": { "type": "integer", "description": "hello 兼容性检查（严格相等）" },
-        "token": { "type": "string", "description": "IPC token（仅 tcp 首帧 hello 携带；值不落日志/测试/文档——密钥红线）" }
+        "token": { "type": "string", "description": "IPC token（仅 tcp 首帧 hello 携带；值不落日志/测试/文档——密钥红线）" },
+        "catalogSHA256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "期望 model-catalog.json 内容的 sha256（hex，仅 agent/reload-catalog）。agent-runtime 以 pod 内文件 hash 匹配为进程重启前置——kubelet 刷新窗口内不得重读旧 catalog（#174）。"
+        }
       }
     },
     "eventParams": {

@@ -420,11 +420,15 @@ export interface paths {
             };
             cookie?: never;
         };
-        get?: never;
+        /**
+         * 激活生效状态回读（审计推导）
+         * @description 返回容器 catalog 激活链的最新观测（issue #174）：从 append-only 审计 事件（container.catalog.accepted / activated / failed）推导—— none=从未激活、activating=已受理链体执行中、activated=终态成功 （含 mode：in-pod / full-rebuild / none 与 restarted）、failed=终态 失败（含 failedReason）。前端受理（POST 202）后轮询本端点至终态。 at 为 SQLite datetime('now')（UTC 秒级）；审计写失败时终态可能缺失， 轮询方按超时兜底。
+         */
+        get: operations["getCatalogActivationStatus"];
         put?: never;
         /**
          * 激活 catalog profile（异步）
-         * @description 把 catalog profile 绑定到容器并下发模型目录（issue #111）。受理校验 通过即返回 202，链体在后台执行：写 DB 期望态 → patch per-worker ConfigMap →（catalog 变更时）一次 pod 重建 → Ready + IPC 重注册。 catalog 对 codex 为 startup-only，重建窗口内 4500/6767/4600 全断一次、 在途 turn 中断（#92 口径）。完成/失败经审计事件 container.catalog.activated / failed 可查。重复激活幂等：catalog 已 生效时不再触发重建。
+         * @description 把 catalog profile 绑定到容器并下发模型目录（issue #111，生效机制 #174）。受理校验通过即返回 202，链体在后台执行：写 DB 期望态 → patch per-worker ConfigMap → 生效。生效优先 pod 内热载：IPC 指示 agent-runtime 等 ConfigMap 刷新到位（内容 hash 闭环）后 supervisorctl 只重启 codex/paseo 进程——pod 与可写层不动，IPC 通道不断，在途 turn 中断由断连对账收敛。IPC 不可用（worker 镜像未升级 / 通道断 / 超时） 时退回一次 pod 重建（Ready + IPC 重注册；重建窗口内 4500/6767/4600 全断、在途 turn 中断，#92 口径）。完成/失败经审计事件 container.catalog.activated / failed / reload_fallback 可查 （activated 含 mode 字段：in-pod / full-rebuild / none）。重复激活 幂等：catalog 已生效时不重启。
          */
         post: operations["activateCatalogProfile"];
         delete?: never;
@@ -748,6 +752,27 @@ export interface components {
             profileId: string;
             /** @enum {string} */
             status: "accepted";
+        };
+        CatalogActivationStatus: {
+            containerId: string;
+            /**
+             * @description none=从未激活；activating=已受理链体执行中；activated=终态成功；failed=终态失败
+             * @enum {string}
+             */
+            status: "none" | "activating" | "activated" | "failed";
+            /** @description 最新激活涉及的 profile（activating/activated/failed 时存在） */
+            profileId?: string;
+            /**
+             * @description 生效模式（仅 activated）：in-pod=pod 内进程重启（#174）；full-rebuild=热载不可用退回全量 pod 重建；none=内容已一致未重启
+             * @enum {string}
+             */
+            mode?: "in-pod" | "full-rebuild" | "none";
+            /** @description 是否实际执行了重启（仅 activated） */
+            restarted?: boolean;
+            /** @description 失败原因摘要（仅 failed；来自链体审计，非敏感载荷） */
+            failedReason?: string;
+            /** @description 最新观测审计时间（SQLite datetime('now')，UTC 秒级） */
+            at?: string;
         };
         UpstreamModel: {
             id: string;
@@ -1797,6 +1822,32 @@ export interface operations {
             405: components["responses"]["MethodNotAllowed"];
             503: components["responses"]["Internal"];
             504: components["responses"]["Internal"];
+        };
+    };
+    getCatalogActivationStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 最新激活观测 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogActivationStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            503: components["responses"]["Internal"];
         };
     };
     activateCatalogProfile: {

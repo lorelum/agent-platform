@@ -32,3 +32,4 @@
 | 0011 | [预置上游组的自助管理——写路径的信任边界、整对值唯一与改名语义](./0011-preset-upstream-group-self-service.md) | Accepted（2026-09-18，Issue #156 讨论定稿，实现随 #156 PR 合入） |
 | 0012 | [paseo 暴露面一级化——CF 橙云复用 * 通配，消除源站真 IP 暴露](./0012-paseo-exposure-first-level.md) | Accepted（2026-09-19，Issue #166 对齐，实现随 #166 PR 合入） |
 | 0013 | [purge 真删容器行——deleting 从墓碑终态降为瞬态](./0013-purge-delete-container-row.md) | Accepted（2026-09-20，Issue #172 拍板；取代 0006 决策点 4） |
+| 0014 | [catalog 激活生效降级为 pod 内进程重启——IPC 控制方法 + supervisorctl](./0014-catalog-inpod-reload.md) | Accepted（2026-09-20，Issue #174 拍板） |

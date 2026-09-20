@@ -10,12 +10,17 @@
  */
 
 import { readFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { AppServerClient } from './codex/appserver.js';
 import { AppServerWsClient } from './codex/appserver-ws.js';
 import { reconcileActiveTurns } from './codex/reconcile.js';
 import { CodexSession, type SessionStartParams } from './codex/session.js';
+import { registerReloadCatalog } from './handlers/reload-catalog.js';
 import { registerStatusHandlers } from './handlers/status.js';
 import { IpcServer } from './ipc/index.js';
+
+const execFileAsync = promisify(execFile);
 
 const VERSION = '0.1.0';
 const DEFAULT_TCP_PORT = 4600;
@@ -138,6 +143,32 @@ server.tokenProvider = () => {
     return null; // 读失败 = 拒绝（fail-closed，不降级）
   }
 };
+// catalog 热载（#174）：仅 tcp 部署态注册（stdio 开发态无 supervisord——CP
+// 侧调用得 -32601 methodNotFound，落全量 pod 重建兜底）。时间预算与 CP 侧
+// reloadTimeout 呼应：hash 120s + supervisorctl 30s + 重连 45s。
+const catalogFile = '/etc/codex-config/model-catalog.json';
+registerReloadCatalog(server, {
+  appServer,
+  catalogFile,
+  supervisorConfig: '/etc/supervisor/supervisord.conf',
+  supervisorctl: async (args) => {
+    try {
+      const { stdout, stderr } = await execFileAsync('supervisorctl', args, { timeout: 30_000 });
+      // 输出只回 stderr（IPC 纪律：stdout 是帧通道）
+      if (stdout.trim()) process.stderr.write(`[reload-catalog] supervisorctl: ${stdout.trim()}\n`);
+      if (stderr.trim()) process.stderr.write(`[reload-catalog] supervisorctl stderr: ${stderr.trim()}\n`);
+    } catch (err) {
+      throw new Error(`supervisorctl ${args.join(' ')} 失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+  readCatalog: () => readFileSync(catalogFile),
+  sleep: (ms) => new Promise<void>((resolve) => {
+    setTimeout(resolve, ms).unref();
+  }),
+  hashWaitMs: 120_000,
+  reconnectWaitMs: 45_000,
+  pollIntervalMs: 2_000,
+});
 const boundPort = await server.listen(port);
 process.stderr.write(`[runtime] ipc listening on :${boundPort}（instance ${server.info.runtimeInstanceId}）\n`);
 await server.runUntilClosed();

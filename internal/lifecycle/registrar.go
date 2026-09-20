@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -76,4 +77,29 @@ func (r *ManagerRegistrar) Unregister(ctx context.Context, containerID string) e
 		return fmt.Errorf("清理 owned ipc secret: %w", err)
 	}
 	return nil
+}
+
+// ReloadCatalog 经 IPC agent/reload-catalog 做 catalog pod 内热载（#174，
+// CatalogReloader 真实现）。catalogSHA256 为期望 model-catalog.json 内容的
+// sha256 hex——与 per-worker CM data 值字节一致，agent-runtime 以文件 hash
+// 匹配为进程重启前置。错误（含未升级 worker 的 -32601 methodNotFound、通道
+// 断/超时）统一上抛，由激活链落全量 pod 重建兜底。
+func (r *ManagerRegistrar) ReloadCatalog(ctx context.Context, containerID, catalogSHA256 string) (bool, error) {
+	raw, err := r.manager.Call(ctx, containerID, "agent/reload-catalog", map[string]any{"catalogSHA256": catalogSHA256})
+	if err != nil {
+		return false, fmt.Errorf("ipc reload-catalog: %w", err)
+	}
+	return decodeReloadResult(raw)
+}
+
+// decodeReloadResult 解析 TS 侧应答 {restarted}（restarted=false = 期望内容
+// 已生效的幂等重入，非失败）。
+func decodeReloadResult(raw json.RawMessage) (bool, error) {
+	var res struct {
+		Restarted bool `json:"restarted"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return false, fmt.Errorf("unmarshal reload-catalog result: %w", err)
+	}
+	return res.Restarted, nil
 }

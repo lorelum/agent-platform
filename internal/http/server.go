@@ -139,7 +139,10 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/catalog/profiles", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListCatalogProfiles, http.MethodPost: s.handleCreateCatalogProfile})))
 	s.mux.Handle("/v1/catalog/profiles/{profileID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetCatalogProfile, http.MethodPut: s.handleUpdateCatalogProfile, http.MethodDelete: s.handleDeleteCatalogProfile})))
 	s.mux.Handle("/v1/catalog/upstream-models", s.requireAuth(methodHandler("GET", s.handleUpstreamModels)))
-	s.mux.Handle("/v1/containers/{containerID}/catalog-profile", s.requireAuth(methodHandler("POST", s.handleActivateCatalogProfile)))
+	s.mux.Handle("/v1/containers/{containerID}/catalog-profile", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{
+		http.MethodPost: s.handleActivateCatalogProfile,
+		http.MethodGet:  s.handleGetCatalogActivation,
+	})))
 
 	// 未注册的 planned 端点和旧 /api/* 路径都走统一 404。
 	s.mux.Handle("/", http.HandlerFunc(s.handleNotFound))

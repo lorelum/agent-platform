@@ -208,7 +208,8 @@ export default function ContainerDetail({ id }: { id: string }) {
               <div className="confirm-box">
                 <div className="confirm-title">确认重启「{detail.name}」？</div>
                 <div className="muted">
-                  Pod 滚动重建：在途会话会被中断（与模型档位激活同窗口口径），PVC 与对象全保留，状态保持 running。
+                  Pod 滚动重建：在途会话会被中断，PVC 与对象全保留，状态保持 running。
+                  （catalog 激活已不走此路径——pod 内进程重启生效，pod 不重建，#174）
                 </div>
                 <div className="row mt">
                   <button type="button" className="btn" onClick={() => void onRestart()} disabled={busy}>
@@ -242,7 +243,8 @@ export default function ContainerDetail({ id }: { id: string }) {
  * 期望配置卡（#154）：`config` 是自由 object（契约 additionalProperties）→ raw JSON
  * 编辑器而非受控表单；提交体必须带 `version`（乐观并发），409 = 版本过期 → 重新拉取。
  * **生效语义**：PUT 只写期望态，不触发生效——codex 的 config/catalog 是 startup-only
- * （需重建 / 下次激活链），卡片固定文案说明，禁止暗示即时生效。
+ * （需下次激活链；激活以 pod 内进程重启生效、pod 不重建，#174），卡片固定文案
+ * 说明，禁止暗示即时生效。
  */
 function ExpectedConfigCard({ id }: { id: string }) {
   const [loaded, setLoaded] = useState<Schemas['ContainerConfig'] | null>(null);
@@ -342,7 +344,7 @@ function ExpectedConfigCard({ id }: { id: string }) {
         </button>
       </div>
       <div className="banner banner-warn" role="note">
-        保存只改「期望态」：codex 的配置与 catalog 在容器启动时注入，<strong>需重建 / 下次激活才在容器内生效</strong>，不会即时生效。
+        保存只改「期望态」：codex 的配置与 catalog 在容器启动时注入，<strong>需下次激活才在容器内生效</strong>（激活 = pod 内进程重启，pod 与已装工具不丢，#174），不会即时生效。
       </div>
       {loaded === null && busy ? <Loading label="正在读取期望配置…" /> : null}
       {loaded !== null ? (

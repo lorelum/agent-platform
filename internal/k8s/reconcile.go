@@ -108,9 +108,10 @@ func (c *Client) Reconcile(ctx context.Context, spec WorkerSpec) (ReconcileResul
 	}
 	if configMapChanged {
 		if _, err := c.clientset.CoreV1().ConfigMaps(c.namespace).Update(ctx, cm, metav1.UpdateOptions{}); err != nil {
-			return result, fmt.Errorf("reconcile configmap: %w", err)
+			return result, fmt.Errorf("reconcile configmap: %w", classifyProvisionError("configmap", err))
 		}
 		result.Changed = true
+		result.ConfigMapChanged = true
 	}
 
 	for i := range bundle.PVCs {

@@ -105,10 +105,13 @@ type ObjectRefs struct {
 	Secret string
 }
 
-// ReconcileResult 是一次对拍的结果，Changed 表示本次实际更新了对象。
+// ReconcileResult 是一次对拍的结果，Changed 表示本次实际更新了对象；
+// ConfigMapChanged（#174）为 CM 单对象细分信号——激活链据此判定「catalog
+// 内容是否变化」（Deployment/Service 的 drift 修复不应误触发生效语义）。
 type ReconcileResult struct {
-	Refs    ObjectRefs
-	Changed bool
+	Refs             ObjectRefs
+	Changed          bool
+	ConfigMapChanged bool
 }
 
 // WorkerOperator 面向业务动作的窄接口（issue #81 操作语义）：
