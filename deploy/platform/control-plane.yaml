@@ -76,7 +76,7 @@ spec:
         # 会静默拉到旧镜像。SOP：发布 PR 内预引 next tag → merge → main CI 绿 →
         # git tag（打在 merge commit）→ release-retag → apply（仅 retag 完成后；
         # 提前 apply = 镜像不存在，ImagePullBackOff 响亮失败非静默）。
-        image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.12
+        image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.13
         imagePullPolicy: IfNotPresent
         ports:
         - name: api
@@ -120,9 +120,10 @@ spec:
             secretKeyRef:
               name: control-plane-secrets
               key: gateway-admin-token
-        # worker 供给配置（非密钥）：镜像 digest = 当前 live 版本
+        # worker 供给配置（非密钥）：镜像 digest = 当前 live 版本（v2.13，
+        # #180 warmup 修复版；本轮起 live 与 repo 同值，apply 不再需要紧跟 set env 补丁）
         - name: CONTROL_PLANE_WORKER_IMAGE_DIGEST
-          value: sha256:b6974dda084ee3aae41d84b70cbae4d2f0cb24cc1e68f22279d7d452c8351df8
+          value: sha256:4777867efc3bbbd1a6f432dee9c443c4049b567a3072d1aa83d3c8e278cd076c
         - name: CONTROL_PLANE_WORKER_SECRET_NAME
           value: happy-secrets
         # 活容量上限（#134：墓碑/released 不占配额，此处为真实活容量）——
