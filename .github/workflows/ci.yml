@@ -98,7 +98,7 @@ jobs:
           npm test
 
   # 契约漂移闸门 + 前端构建 + 镜像变更判定，合成一个 job（#148）。
-  # 计费按 job 向上取整到分钟：detect(真实 6s) / contract-gen(13s) / web-build(17s)
+  # 计费按 job 向上取整到分钟：detect(真实 6s) / contract-gen(13s，现并为 preflight) / web-build(17s)
   # 三个 sub-minute job 实测白占周期用量约 31%（16 天窗口里 sub-minute job 合计
   # 521 分钟 = 全部用量的 31%），合并后只记 1 分钟；三者共用 checkout 与 node 安装。
   # 与 verify 并行，不阻塞镜像构建关键路径（web 不进任何镜像）。
@@ -157,11 +157,11 @@ jobs:
               - '!internal/gateway/**'
               - agent-runtime/**
               - ipc/**
-              # 只有 openapi/openapi.yaml 进 gen:api → agent-runtime/src/generated/api.ts
-              # → 镜像；openapi/gateway.yaml 不进任何镜像（#148：原写法 openapi/** 会在
-              # 网关契约变更时无谓重建最重的镜像）
-              - openapi/openapi.yaml
-              - deploy/platform/Dockerfile.control-plane
+            # openapi/gateway.yaml 不进任何镜像（#148：原写法 openapi/** 会在
+            # 网关契约变更时无谓重建最重的镜像）；openapi/openapi.yaml 的唯一
+            # 生成物 web/src/api/types.ts 不进镜像（#183 后 agent-runtime 侧
+            # gen 目标已移除，yaml 变更不再改变任何镜像内容）
+            - deploy/platform/Dockerfile.control-plane
             codex-worker:
               - .github/workflows/ci.yml
               # ts-builder 阶段编译构建上下文的 agent-runtime 源码进镜像
@@ -179,13 +179,9 @@ jobs:
               - cmd/llm-gateway/**
               - internal/gateway/**
 
-      - name: Regenerate agent-runtime API types
-        working-directory: agent-runtime
-        run: |
-          npm ci
-          npm run gen:api
-
       - name: Regenerate web API types
+        # 唯一 gen:api 目标（#183 移除了 agent-runtime 侧零使用目标：
+        # src/generated/api.ts 全量代码零 import，纯流程税）
         working-directory: web
         run: |
           npm ci
@@ -195,14 +191,13 @@ jobs:
         # 三道检查原样搬家（#61 / review F1）：合并 job 只换容器，不改判定
         run: |
           # 三道检查，各拦一类绕过（#61 / review F1）：
-          # 1. ls-files：生成物必须在 index（拦"PR 删除/漏提交 api.ts"）
+          # 1. ls-files：生成物必须在 index（拦"PR 删除/漏提交 types.ts"）
           # 2. status --porcelain（含 untracked）：重生成的文件必须与提交一致
           #    （拦"删除后重生成 untracked 同名文件"——git diff 对 untracked 是盲的）
           # 3. diff --exit-code：tracked 内容漂移（拦"改 yaml 未重跑 gen:api"）
-          git ls-files --error-unmatch agent-runtime/src/generated/api.ts
           git ls-files --error-unmatch web/src/api/types.ts
-          test -z "$(git status --porcelain --untracked-files=all -- agent-runtime/src/generated web/src/api)"
-          git diff --exit-code -- agent-runtime/src/generated web/src/api
+          test -z "$(git status --porcelain --untracked-files=all -- web/src/api)"
+          git diff --exit-code -- web/src/api
 
       - name: Web build
         # 原先 web-build job 把 typecheck 跑了两遍（本步骤 + npm run build 内部的

@@ -3,7 +3,9 @@
 // 显式反转 #137「网关写零调用」边界，限这两个端点，见 issue #144；metrics 仍不封装）+
 // #154 容器运维闭环（POST /v1/containers 创建、期望配置 GET/PUT、idle 策略 GET/POST、
 // 预置组 activate）——全部消费既有端点，零契约变更。
-// 反向边界：不封装任何会话端点（session/stream/message/approval）。
+// 反向边界：不封装任何会话端点（会话交互走 paseo 通道直连 worker；
+// 原 planned 的 stream/message/approval 三端点已随 #183 从契约删除，
+// 未来需要时按契约流程重新立项）。
 import {
   ApiError,
   authedFetch,

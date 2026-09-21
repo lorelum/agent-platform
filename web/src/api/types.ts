@@ -459,66 +459,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/containers/{containerId}/session/{sessionId}/stream": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-                sessionId: components["parameters"]["SessionId"];
-            };
-            cookie?: never;
-        };
-        /** 订阅会话 SSE 事件 */
-        get: operations["streamSession"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/containers/{containerId}/session/{sessionId}/message": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-                sessionId: components["parameters"]["SessionId"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** 触发 turn */
-        post: operations["sendMessage"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/containers/{containerId}/session/{sessionId}/approval": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-                sessionId: components["parameters"]["SessionId"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** 处理 approval */
-        post: operations["decideApproval"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -803,29 +743,8 @@ export interface components {
             detached?: boolean;
             model?: string;
         };
-        MessageRequest: {
-            input: string;
-            model?: string;
-            effort?: string;
-        };
-        TurnAcceptedResponse: {
-            turnId: string;
-        };
-        ApprovalRequest: {
-            approvalId: string;
-            /** @enum {string} */
-            decision: "approve" | "reject";
-        };
         LoginRequest: {
             token: string;
-        };
-        SSEEvent: {
-            /** @enum {string} */
-            event: "session_created" | "turn_started" | "agent_message" | "tool_call_started" | "tool_call_result" | "approval_requested" | "turn_complete" | "error" | "session_closed";
-            /** @description 九类事件的具体 payload 由 M4 定稿 */
-            data: {
-                [key: string]: unknown;
-            };
         };
     };
     responses: {
@@ -867,24 +786,6 @@ export interface components {
         };
         /** @description 容器状态拒绝该操作（如 failed/deleting 不接受 session start、非 released 不接受真删除） */
         InvalidState: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["ErrorResponse"];
-            };
-        };
-        /** @description 会话单写者冲突（当前仅作为预留契约码） */
-        SessionBusy: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["ErrorResponse"];
-            };
-        };
-        /** @description 模型不可用（当前仅作为预留契约码） */
-        ModelUnavailable: {
             headers: {
                 [name: string]: unknown;
             };
@@ -949,7 +850,6 @@ export interface components {
     };
     parameters: {
         ContainerId: string;
-        SessionId: string;
         PageToken: string;
         PageSize: number;
         IdempotencyKey: string;
@@ -1913,89 +1813,6 @@ export interface operations {
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Conflict"];
             500: components["responses"]["Internal"];
-        };
-    };
-    streamSession: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-                sessionId: components["parameters"]["SessionId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description SSE 事件流；a2 只固定 envelope，payload 由 M4 定稿 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "text/event-stream": components["schemas"]["SSEEvent"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            404: components["responses"]["NotFound"];
-        };
-    };
-    sendMessage: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-                sessionId: components["parameters"]["SessionId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["MessageRequest"];
-            };
-        };
-        responses: {
-            /** @description turn 已接受 */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TurnAcceptedResponse"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["SessionBusy"];
-            422: components["responses"]["ModelUnavailable"];
-        };
-    };
-    decideApproval: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-                sessionId: components["parameters"]["SessionId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ApprovalRequest"];
-            };
-        };
-        responses: {
-            /** @description approval 已处理 */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            401: components["responses"]["Unauthorized"];
-            404: components["responses"]["NotFound"];
         };
     };
 }
