@@ -194,8 +194,10 @@ func (s *K8sRESTStore) Watch(ctx context.Context, sinceRV string, events chan<- 
 		// 200 但帧里没有 object 字段 = 对端没按 watch 流处理（2026-09-09 live：
 		// 单对象路径 watch 被 1.36 当作 get，返回明文 Secret 对象）。
 		// 带上下文报错，避免退化成无信息的 "unexpected end of JSON input"。
+		// 内容零回显（#183 P0）：该异常响应可能是明文 Secret JSON，base64
+		// 不是脱敏——只报帧类型与长度，绝不把原始字节拼进错误串。
 		if len(frame.Object) == 0 {
-			return fmt.Errorf("watch 帧缺 object 字段（type=%q，响应疑似非 watch 流）: %.200s", frame.Type, raw)
+			return fmt.Errorf("watch 帧缺 object 字段（type=%q，帧长 %d 字节，响应疑似非 watch 流，内容已省略）", frame.Type, len(raw))
 		}
 		// ERROR 帧是本流的终止信号：立即结束 watch 交由上层 relist——
 		// 不继续读同一流（PR #67 review S2；410 类返回 ErrWatchGone 走立即 relist）

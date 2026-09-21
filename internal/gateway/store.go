@@ -31,6 +31,19 @@ type PersistState struct {
 	UpdatedAt       time.Time     `json:"-"`
 }
 
+// Metrics —— /admin/metrics 只读快照（#183 P4）：热载健康的事件计数。
+// 全部为进程内计数器（重启清零），不含任何配置值/密钥；是「先证据后扩张」
+// 决策的数据底座：切换频率、watch 稳定性、写回失败率、relist 静默回滚次数。
+type Metrics struct {
+	Generation        uint64 `json:"generation"`        // 当前生效快照代数
+	SwitchAdmin       uint64 `json:"switchAdmin"`       // 管理面 Apply 引发的配置切换数
+	SwitchSecretWatch uint64 `json:"switchSecretWatch"` // watch 流内事件引发的热载数（外部 kubectl patch 等）
+	WatchReconnects   uint64 `json:"watchReconnects"`   // watch 断开后重连次数（含 410 立即 relist）
+	WatchErrors       uint64 `json:"watchErrors"`       // watch ERROR 事件 + relist 失败次数
+	WritebackFailures uint64 `json:"writebackFailures"` // Apply 受理后 Secret 写回失败次数
+	RelistOverwrites  uint64 `json:"relistOverwrites"`  // relist 结果覆盖内存次数（P1 分歧的静默回滚观测面）
+}
+
 // StoreOptions 注入点：超时/时钟可注入，测试用短值验证语义而不真实等待（Issue #66 验收）。
 type StoreOptions struct {
 	Log          *log.Logger          // 默认 io.Discard（stderr 由 main 注入）
@@ -80,6 +93,15 @@ type Store struct {
 	snap       atomic.Pointer[ConfigSnapshot]
 	persist    atomic.Pointer[PersistState]
 	adminToken atomic.Pointer[string]
+
+	// metrics 计数器（#183 P4）：写点在 controller/watch 两个 goroutine，读点在
+	// Metrics()（管理面）——atomic 计数免锁，不参与任何判定逻辑（纯观测）。
+	switchAdmin       atomic.Uint64
+	switchSecretWatch atomic.Uint64
+	watchReconnects   atomic.Uint64
+	watchErrors       atomic.Uint64
+	writebackFailures atomic.Uint64
+	relistOverwrites  atomic.Uint64
 
 	applies chan applyRequest
 	events  chan Event
@@ -163,6 +185,23 @@ func (s *Store) AdminToken() string {
 // Persist 返回当前持久化状态快照。
 func (s *Store) Persist() PersistState { return *s.persist.Load() }
 
+// Metrics 返回热载健康计数快照（#183 P4；纯观测，不含配置值）。
+func (s *Store) Metrics() Metrics {
+	gen := uint64(0)
+	if snap := s.snap.Load(); snap != nil {
+		gen = snap.Generation
+	}
+	return Metrics{
+		Generation:        gen,
+		SwitchAdmin:       s.switchAdmin.Load(),
+		SwitchSecretWatch: s.switchSecretWatch.Load(),
+		WatchReconnects:   s.watchReconnects.Load(),
+		WatchErrors:       s.watchErrors.Load(),
+		WritebackFailures: s.writebackFailures.Load(),
+		RelistOverwrites:  s.relistOverwrites.Load(),
+	}
+}
+
 // Apply 提交一次配置变更（管理面 PUT）。baseURL/apiKey 为 nil 表示不修改该字段；
 // 值已由 handler 按 400 语义校验，controller 侧防御性复验（失败 = 内部错误）。
 func (s *Store) Apply(ctx context.Context, baseURL, apiKey *string) (changed bool, generation uint64, err error) {
@@ -230,6 +269,11 @@ func (s *Store) runController(ctx context.Context) {
 // handleApply：幂等比对 → 原子替换内存 → 立即回复（202/pending 语义在 handler）→
 // 同步写回 Secret。写回在 controller 内串行执行：多次 PUT 的 Secret 写入顺序
 // 与受理顺序一致；「最后写入 Secret 成功的配置获胜」由 resourceVersion 序保证。
+//
+// 同值收敛语义（#183 P1）：幂等跳过只在 persistence=synced 时成立。写回失败后
+// 内存=新值、Secret=旧值，同值重提必须强制重发 patch（不推进 generation——配置
+// 内容未变），否则用户的「重试保存」永远命中跳过，分歧只能等 Pod 重启或 relist
+// 把生效配置静默回滚到旧值。
 func (s *Store) handleApply(ctx context.Context, req applyRequest) {
 	cur := s.snap.Load()
 	if cur == nil { // fail-closed 启动后不可能；防御性显式 signalling
@@ -255,29 +299,37 @@ func (s *Store) handleApply(ctx context.Context, req applyRequest) {
 		req.result <- applyResult{err: err}
 		return
 	}
-	if origin.String() == cur.UpstreamOrigin.String() && newKey == cur.UpstreamAPIKey {
+	sameValue := origin.String() == cur.UpstreamOrigin.String() && newKey == cur.UpstreamAPIKey
+	if sameValue && s.Persist().Status == PersistSynced {
 		// 幂等：不递增 generation、不触发 Secret patch（Issue #66）
 		req.result <- applyResult{changed: false, generation: cur.Generation}
 		return
 	}
-	next := &ConfigSnapshot{
-		Generation:     cur.Generation + 1,
-		UpstreamOrigin: origin,
-		UpstreamAPIKey: newKey,
-		MaxBodyBytes:   cur.MaxBodyBytes,
-		LoadedAt:       s.now(),
+	changed := !sameValue
+	gen := cur.Generation
+	if changed {
+		gen = cur.Generation + 1
+		next := &ConfigSnapshot{
+			Generation:     gen,
+			UpstreamOrigin: origin,
+			UpstreamAPIKey: newKey,
+			MaxBodyBytes:   cur.MaxBodyBytes,
+			LoadedAt:       s.now(),
+		}
+		s.snap.Store(next)
+		s.auditLog("admin", next)
+		s.switchAdmin.Add(1)
 	}
 	prev := s.Persist()
-	s.snap.Store(next)
-	s.auditLog("admin", next)
 	s.setPersist(PersistState{
 		Status:          PersistPending,
 		ResourceVersion: prev.ResourceVersion,
 		UpdatedAt:       s.now(),
 	})
-	req.result <- applyResult{changed: true, generation: next.Generation}
+	req.result <- applyResult{changed: changed, generation: gen}
 
-	// 写回（受 PatchTimeout 约束；controller 在此期间不处理后续输入——保序的代价）
+	// 写回（受 PatchTimeout 约束；controller 在此期间不处理后续输入——保序的代价）。
+	// sameValue 时这是收敛重试：patch 的就是当前生效值，成功即修复内存/Secret 分歧。
 	patchCtx, cancel := context.WithTimeout(ctx, s.opts.PatchTimeout)
 	defer cancel()
 	newRV, err := s.secret.Patch(patchCtx, map[string][]byte{
@@ -294,6 +346,7 @@ func (s *Store) handleApply(ctx context.Context, req applyRequest) {
 			LastError:       truncateErr(err),
 			UpdatedAt:       s.now(),
 		})
+		s.writebackFailures.Add(1)
 		s.log.Printf("gateway: admin apply 写回 Secret 失败: %s", truncateErr(err))
 		return
 	}
@@ -337,6 +390,7 @@ func (s *Store) handleEvent(ev Event) {
 		p.LastError = truncateString(ev.Reason, 200)
 		p.UpdatedAt = s.now()
 		s.setPersist(p)
+		s.watchErrors.Add(1)
 		return
 	case EventAdded, EventModified:
 		// 统一路径，见下
@@ -373,6 +427,12 @@ func (s *Store) handleEvent(ev Event) {
 	s.snap.Store(snap)
 	s.adminToken.Store(&tok)
 	s.auditLog("secret-watch", snap)
+	s.switchSecretWatch.Add(1)
+	if ev.Relist {
+		// relist 收敛覆盖内存（#183 P4 观测面）：典型场景 = 写回失败后重连，
+		// Secret 旧值静默回滚生效配置——auditLog 有痕但 persistence 只显 synced
+		s.relistOverwrites.Add(1)
+	}
 	p := s.Persist()
 	p.Status = PersistSynced
 	p.ResourceVersion = ev.RV // opaque 游标
@@ -424,9 +484,13 @@ func (s *Store) runWatch(ctx context.Context, sinceRV string) {
 		if ctx.Err() != nil {
 			return
 		}
+		s.watchReconnects.Add(1)
 		if errors.Is(err, ErrWatchGone) {
 			backoff = s.opts.BackoffBase // 410：不退避，立即 relist
 		} else {
+			// 日志只打错误串本身（截断保行长上限）。内容安全由 SecretStore 实现方
+			// 的「错误内容无关」不变式保证（k8srest 回归测试钉住，#183 P0）——
+			// truncateString 是截断不是脱敏，不能依赖它兜底。
 			s.log.Printf("gateway: secret watch 断开（%s），%v 后重连", truncateString(fmt.Sprint(err), 200), backoff)
 			if !sleepCtx(ctx, backoff) {
 				return
@@ -454,11 +518,12 @@ func (s *Store) runWatch(ctx context.Context, sinceRV string) {
 			p.LastError = truncateString("relist 失败: "+err.Error(), 200)
 			p.UpdatedAt = s.now()
 			s.setPersist(p)
+			s.watchErrors.Add(1)
 			continue
 		}
 		rv = newRV
 		select {
-		case s.events <- Event{Type: EventModified, RV: newRV, Data: data}:
+		case s.events <- Event{Type: EventModified, RV: newRV, Data: data, Relist: true}:
 		case <-ctx.Done():
 			return
 		}

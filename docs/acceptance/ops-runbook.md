@@ -64,6 +64,22 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
 # 验证零残留：kubectl -n agents get deploy,svc,pvc | grep <id>
 ```
 
+### 灾难恢复：DB 丢失后的存量 worker 重新登记（--adopt-worker）
+
+DB PVC 丢失/重建后，存量 worker 的集群对象（Deployment/PVC/Service/IPC Secret）仍在，
+但不在新 DB——`RestoreRunning` 只能恢复 DB 已有的行，不会发现集群孤儿。此时用
+control-plane 入口二进制的一次性 CLI 重新登记（#91 引入；执行后即退出，
+不动集群对象）：
+
+```bash
+kubectl -n agents exec deploy/control-plane -- \
+  control-plane --adopt-worker <container-id>
+# 按现网快照做归属校验 → 读回 owned IPC Secret → DB 落 running + refs(adopted)
+```
+
+日常运维不经过该入口（供给与对拍由 API + Reconciler 负责）；它只在
+「集群对象在、DB 行没了」的恢复场景使用。
+
 ## paseo 手机通道
 
 ### 手机配对

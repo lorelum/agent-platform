@@ -47,7 +47,7 @@ TS agent-runtime 子进程（会话面）：codex app-server 会话（steer/inte
 - 编排面冒烟：`go run ./cmd/control-plane`（env: CONTROL_PLANE_DB / CONTROL_PLANE_TOKEN）
 - TS 会话面：`cd agent-runtime && npm run typecheck / build`
 - 前端契约生成：`cd web && npm ci && npm run gen:api`
-- 契约源：`openapi/openapi.yaml`（HTTP，生成 runtime/web 两个类型目标）；`ipc/ipc.schema.json`（IPC）
+- 契约源：`openapi/openapi.yaml`（HTTP，生成 web 类型目标）；`ipc/ipc.schema.json`（IPC）
 
 ## 部署
 

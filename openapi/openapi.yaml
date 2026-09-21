@@ -1000,78 +1000,6 @@ paths:
           $ref: '#/components/responses/Internal'
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
-  /v1/containers/{containerId}/session/{sessionId}/stream:
-    x-implementation-status: planned
-    parameters:
-      - $ref: '#/components/parameters/ContainerId'
-      - $ref: '#/components/parameters/SessionId'
-    get:
-      tags: [sessions]
-      operationId: streamSession
-      summary: 订阅会话 SSE 事件
-      responses:
-        '200':
-          description: SSE 事件流；a2 只固定 envelope，payload 由 M4 定稿
-          content:
-            text/event-stream:
-              schema:
-                $ref: '#/components/schemas/SSEEvent'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
-  /v1/containers/{containerId}/session/{sessionId}/message:
-    x-implementation-status: planned
-    parameters:
-      - $ref: '#/components/parameters/ContainerId'
-      - $ref: '#/components/parameters/SessionId'
-    post:
-      tags: [sessions]
-      operationId: sendMessage
-      summary: 触发 turn
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/MessageRequest'
-      responses:
-        '202':
-          description: turn 已接受
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/TurnAcceptedResponse'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/SessionBusy'
-        '422':
-          $ref: '#/components/responses/ModelUnavailable'
-  /v1/containers/{containerId}/session/{sessionId}/approval:
-    x-implementation-status: planned
-    parameters:
-      - $ref: '#/components/parameters/ContainerId'
-      - $ref: '#/components/parameters/SessionId'
-    post:
-      tags: [sessions]
-      operationId: decideApproval
-      summary: 处理 approval
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ApprovalRequest'
-      responses:
-        '204':
-          description: approval 已处理
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
 components:
   securitySchemes:
     bearerAuth:
@@ -1081,13 +1009,6 @@ components:
   parameters:
     ContainerId:
       name: containerId
-      in: path
-      required: true
-      schema:
-        type: string
-        minLength: 1
-    SessionId:
-      name: sessionId
       in: path
       required: true
       schema:
@@ -1140,18 +1061,6 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
     InvalidState:
       description: 容器状态拒绝该操作（如 failed/deleting 不接受 session start、非 released 不接受真删除）
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ErrorResponse'
-    SessionBusy:
-      description: 会话单写者冲突（当前仅作为预留契约码）
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ErrorResponse'
-    ModelUnavailable:
-      description: 模型不可用（当前仅作为预留契约码）
       content:
         application/json:
           schema:
@@ -1750,34 +1659,6 @@ components:
           type: boolean
         model:
           type: string
-    MessageRequest:
-      type: object
-      required: [input]
-      additionalProperties: false
-      properties:
-        input:
-          type: string
-          minLength: 1
-        model:
-          type: string
-        effort:
-          type: string
-    TurnAcceptedResponse:
-      type: object
-      required: [turnId]
-      properties:
-        turnId:
-          type: string
-    ApprovalRequest:
-      type: object
-      required: [approvalId, decision]
-      additionalProperties: false
-      properties:
-        approvalId:
-          type: string
-        decision:
-          type: string
-          enum: [approve, reject]
     LoginRequest:
       type: object
       required: [token]
@@ -1786,14 +1667,3 @@ components:
         token:
           type: string
           minLength: 1
-    SSEEvent:
-      type: object
-      required: [event, data]
-      properties:
-        event:
-          type: string
-          enum: [session_created, turn_started, agent_message, tool_call_started, tool_call_result, approval_requested, turn_complete, error, session_closed]
-        data:
-          type: object
-          description: 九类事件的具体 payload 由 M4 定稿
-          additionalProperties: true
