@@ -123,7 +123,9 @@ spec:
         # worker 供给配置（非密钥）：镜像 digest = 当前 live 版本（v2.13，
         # #180 warmup 修复版；本轮起 live 与 repo 同值，apply 不再需要紧跟 set env 补丁）
         - name: CONTROL_PLANE_WORKER_IMAGE_DIGEST
-          value: sha256:4777867efc3bbbd1a6f432dee9c443c4049b567a3072d1aa83d3c8e278cd076c
+          # baseline-v2.14（merge 5df441d，retag run 产物权威值；行为与 v2.13
+          # 一致——agent-runtime 生成物/依赖清理，worker 升级为低紧迫）
+          value: sha256:097728014d7018d9ee814c4cb6f410ee328f0eddcdae42e479b1e152944b3da7
         - name: CONTROL_PLANE_WORKER_SECRET_NAME
           value: happy-secrets
         # 活容量上限（#134：墓碑/released 不占配额，此处为真实活容量）——
