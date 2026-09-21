@@ -151,5 +151,5 @@ esac
 
 echo ">> 完成。"
 echo ">> 提示: 网关镜像内容变更须按 SOP 在同一 PR 内 bump manifest tag"
-echo "        （llm-gateway-v2.yaml）；worker 镜像变更无 manifest tag，升级链见"
-echo "        README「worker 镜像升级路径」（git tag → CI retag → env digest）。"
+echo "        （llm-gateway-v2.yaml）；worker 镜像升级 = 发布 PR 内预引"
+echo "        CONTROL_PLANE_WORKER_IMAGE_TAG（v2.15 起三线统一 tag pin）。"
