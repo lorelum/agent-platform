@@ -197,7 +197,7 @@ func openLifecycleStore(t *testing.T) *storage.Store {
 }
 
 func lifecycleConfig() *config.Config {
-	return &config.Config{K8sNamespace: "agents", WorkerImageRepository: "ghcr.io/example/codex-worker", WorkerImageDigest: "sha256:" + strings.Repeat("a", 64), WorkerSecretName: "happy-secrets", MaxContainers: 10}
+	return &config.Config{K8sNamespace: "agents", WorkerImageRepository: "ghcr.io/example/codex-worker", WorkerImageTag: "baseline-v2.15", WorkerSecretName: "happy-secrets", MaxContainers: 10}
 }
 
 func waitForStatus(t *testing.T, store *storage.Store, id, want string) storage.Container {
@@ -1017,7 +1017,7 @@ func (f *fakeTokenEnsurer) GetOrCreateIPCToken(context.Context, string) (string,
 func adoptSpec() k8s.WorkerSpec {
 	return k8s.WorkerSpec{
 		ContainerID: "ctr-live", Name: "live-worker", Framework: "codex", Namespace: "agents",
-		Image:     k8s.ImageSpec{Repository: "ghcr.io/example/codex-worker", Digest: "sha256:" + strings.Repeat("a", 64)},
+		Image:     k8s.ImageSpec{Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"},
 		Resources: k8s.ResourceSpec{Requests: k8s.ResourceValues{CPU: "500m", Memory: "1Gi"}, Limits: k8s.ResourceValues{CPU: "2", Memory: "4Gi"}},
 		Config:    k8s.ConfigProjection{DesiredConfigJSON: `{"revision":7}`},
 	}

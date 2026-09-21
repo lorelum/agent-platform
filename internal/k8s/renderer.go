@@ -40,8 +40,10 @@ var (
 	// Secret 名（DNS-1123 subdomain，允许 '.' 分段）与 Secret key（[-._a-zA-Z0-9]）。
 	dns1123SubdomainRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 	secretKeyRe        = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
-	digestRe           = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	envVarNameRe       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	// 共享发布 tag 形态（baseline-vX.Y）：与 config.workerImageTagPattern 同源
+	// 规则——tag pin 的纪律锚点，非发布形态（latest/自造 tag/digest）拒绝。
+	imageTagRe   = regexp.MustCompile(`^baseline-v[0-9]+\.[0-9]+$`)
+	envVarNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 const (
@@ -145,13 +147,14 @@ func validateSpec(spec *WorkerSpec) error {
 		repoTail = repoTail[idx:]
 	}
 	if strings.Contains(repoTail, ":") {
-		return fmt.Errorf("%w: image repository %q 携带了 tag（digest pin 下不应有 tag 载体）",
+		return fmt.Errorf("%w: image repository %q 携带了 tag（tag 载体在 Image.Tag，repository 不携带）",
 			ErrInvalidSpec, spec.Image.Repository)
 	}
-	if !digestRe.MatchString(spec.Image.Digest) {
-		// 结构上 mutable tag 无载体；此处同时拒绝空/非 sha256/非 64 位十六进制。
-		return fmt.Errorf("%w: image digest %q 不合法（需 sha256:<64 位十六进制>，mutable tag 不被接受）",
-			ErrInvalidSpec, spec.Image.Digest)
+	if !imageTagRe.MatchString(spec.Image.Tag) {
+		// 共享发布 tag 形态（baseline-vX.Y）：不可变性由发布纪律保证（tag 仅
+		// CI 写入且严禁复用）；latest/digest/自造 tag 一律拒绝（fail-closed）。
+		return fmt.Errorf("%w: image tag %q 不合法（需共享发布 tag 形态 baseline-vX.Y）",
+			ErrInvalidSpec, spec.Image.Tag)
 	}
 	for _, q := range []struct{ what, val string }{
 		{"requests.cpu", spec.Resources.Requests.CPU},
@@ -221,7 +224,7 @@ type deploymentParams struct {
 func renderDeployment(spec WorkerSpec) (appsv1.Deployment, error) {
 	params := deploymentParams{
 		ID:            spec.ContainerID,
-		Image:         spec.Image.Repository + "@" + spec.Image.Digest,
+		Image:         spec.Image.Repository + ":" + spec.Image.Tag,
 		CPURequest:    spec.Resources.Requests.CPU,
 		MemoryRequest: spec.Resources.Requests.Memory,
 		CPULimit:      spec.Resources.Limits.CPU,

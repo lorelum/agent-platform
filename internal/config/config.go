@@ -55,9 +55,11 @@ type Config struct {
 	K8sCAFile     string
 	K8sNamespace  string
 	K8sConfigured bool
-	// Worker 创建默认值；镜像 digest 必须由平台环境显式提供。
+	// Worker 创建默认值；镜像经共享发布 tag pin（baseline-vX.Y，发布 PR 内
+	// 预引——与网关/CP 线统一，无事后回填；不可变性由「tag 仅 CI 写入 +
+	// 严禁复用」纪律保证）。
 	WorkerImageRepository string
-	WorkerImageDigest     string
+	WorkerImageTag        string
 	WorkerSecretName      string
 	MaxContainers         int
 	// Paseo 暴露面（#127 中心分发 + CP vhost；入口见 ADR 0012 一级化）：启用后
@@ -109,7 +111,7 @@ func Load() (*Config, error) {
 		K8sNamespace:          envOr("CONTROL_PLANE_K8S_NAMESPACE", "agents"),
 		RuntimeDialTemplate:   os.Getenv("CONTROL_PLANE_RUNTIME_DIAL_TEMPLATE"),
 		WorkerImageRepository: envOr("CONTROL_PLANE_WORKER_IMAGE_REPOSITORY", "ghcr.io/lorelum/agent-platform/codex-worker"),
-		WorkerImageDigest:     os.Getenv("CONTROL_PLANE_WORKER_IMAGE_DIGEST"),
+		WorkerImageTag:        os.Getenv("CONTROL_PLANE_WORKER_IMAGE_TAG"),
 		WorkerSecretName:      envOr("CONTROL_PLANE_WORKER_SECRET_NAME", "happy-secrets"),
 		MaxContainers:         maxContainers,
 		PaseoExposureEnabled:  paseoExposure,
@@ -155,7 +157,9 @@ func applyInClusterDefaults(c *Config) {
 	c.K8sTokenFile = tokenFile
 }
 
-var sha256DigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+// workerImageTagPattern 共享发布 tag 形态（baseline-vX.Y）：全仓三镜像同一
+// tag 命名空间、仅 CI 写入且严禁复用——tag pin 的不可变性由发布纪律保证。
+var workerImageTagPattern = regexp.MustCompile(`^baseline-v[0-9]+\.[0-9]+$`)
 
 // domainSuffixRe 多标签域名（如 lorelum.com）：小写字母数字/连字符标签，
 // 至少两级——paseo 暴露面的 hostname 后缀形态。
@@ -203,8 +207,8 @@ func (c *Config) validate() error {
 		return fmt.Errorf("Kubernetes namespace 不能为空")
 	}
 	if c.K8sConfigured {
-		if !sha256DigestPattern.MatchString(c.WorkerImageDigest) {
-			return fmt.Errorf("非法 worker image digest %q（必须匹配 sha256:<64 位小写十六进制>）", c.WorkerImageDigest)
+		if !workerImageTagPattern.MatchString(c.WorkerImageTag) {
+			return fmt.Errorf("非法 worker image tag %q（必须为共享发布 tag 形态 baseline-vX.Y，如 baseline-v2.15）", c.WorkerImageTag)
 		}
 		u, err := url.Parse(c.K8sAPIURL)
 		if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "http" && u.Scheme != "https") {

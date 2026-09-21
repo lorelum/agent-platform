@@ -540,16 +540,16 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 		}
 	}
 	secretName := "happy-secrets"
-	repository, digest := "ghcr.io/lorelum/agent-platform/codex-worker", ""
+	repository, tag := "ghcr.io/lorelum/agent-platform/codex-worker", ""
 	namespace := "agents"
 	if c.cfg != nil {
 		secretName = c.cfg.WorkerSecretName
-		repository, digest = c.cfg.WorkerImageRepository, c.cfg.WorkerImageDigest
+		repository, tag = c.cfg.WorkerImageRepository, c.cfg.WorkerImageTag
 		namespace = c.cfg.K8sNamespace
 	}
 	return k8s.WorkerSpec{
 		ContainerID: container.ID, Name: container.Name, Framework: container.Framework, Namespace: namespace,
-		Image: k8s.ImageSpec{Repository: repository, Digest: digest},
+		Image: k8s.ImageSpec{Repository: repository, Tag: tag},
 		Resources: k8s.ResourceSpec{
 			Requests: k8s.ResourceValues{CPU: resources.Requests.CPU, Memory: resources.Requests.Memory},
 			Limits:   k8s.ResourceValues{CPU: resources.Limits.CPU, Memory: resources.Limits.Memory},

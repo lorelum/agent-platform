@@ -25,7 +25,7 @@ func testSpec() WorkerSpec {
 		Namespace:   "agents",
 		Image: ImageSpec{
 			Repository: "ghcr.io/lorelum/agent-platform/codex-worker",
-			Digest:     "sha256:" + strings.Repeat("a1", 32),
+			Tag:        "baseline-v2.15",
 		},
 		Resources: ResourceSpec{
 			Requests: ResourceValues{CPU: "250m", Memory: "512Mi"},
@@ -63,7 +63,7 @@ func marshalBundle(t *testing.T, b *renderedBundle) string {
 	return sb.String()
 }
 
-// TestRenderGolden 结构对拍 baseline（已解释差异：digest pin 测试值、
+// TestRenderGolden 结构对拍 baseline（已解释差异：tag pin 测试值、
 // worker 单键 selector、per-worker ConfigMap——issue #81）。
 func TestRenderGolden(t *testing.T) {
 	bundle, err := renderWorker(testSpec())
@@ -194,7 +194,7 @@ func TestRenderLabels(t *testing.T) {
 	}
 }
 
-// TestRenderBaselineContract baseline 运行契约：digest 拼接、探针时序、
+// TestRenderBaselineContract baseline 运行契约：tag 拼接、探针时序、
 // /healthz 端口、Unconfined 安全上下文、启动脚本关键行、端口、卷挂载。
 func TestRenderBaselineContract(t *testing.T) {
 	bundle, err := renderWorker(testSpec())
@@ -202,7 +202,7 @@ func TestRenderBaselineContract(t *testing.T) {
 		t.Fatalf("renderWorker: %v", err)
 	}
 	c := bundle.Deployment.Spec.Template.Spec.Containers[0]
-	wantImage := "ghcr.io/lorelum/agent-platform/codex-worker@sha256:" + strings.Repeat("a1", 32)
+	wantImage := "ghcr.io/lorelum/agent-platform/codex-worker:baseline-v2.15"
 	if c.Image != wantImage {
 		t.Errorf("image = %q，应为 %q", c.Image, wantImage)
 	}
@@ -369,12 +369,12 @@ func TestRenderInvalidSpec(t *testing.T) {
 		{"repository 带 digest 分隔", func(s *WorkerSpec) { s.Image.Repository = "repo/x@sha256:abc" }},
 		{"repository 夹带 tag", func(s *WorkerSpec) { s.Image.Repository = "ghcr.io/lorelum/codex-worker:baseline-v1.7" }},
 		{"无路径 repository 夹带 tag", func(s *WorkerSpec) { s.Image.Repository = "codex-worker:latest" }},
-		{"mutable tag 形态", func(s *WorkerSpec) { s.Image.Digest = "baseline-v1.7" }},
-		{"latest tag", func(s *WorkerSpec) { s.Image.Digest = "latest" }},
-		{"空 digest", func(s *WorkerSpec) { s.Image.Digest = "" }},
-		{"digest 不足 64 位", func(s *WorkerSpec) { s.Image.Digest = "sha256:" + strings.Repeat("a1", 31) }},
-		{"digest 非十六进制", func(s *WorkerSpec) { s.Image.Digest = "sha256:" + strings.Repeat("zz", 32) }},
-		{"digest 算法非 sha256", func(s *WorkerSpec) { s.Image.Digest = "sha512:" + strings.Repeat("a1", 32) }},
+		{"digest pin 形态（已退役）", func(s *WorkerSpec) { s.Image.Tag = "sha256:" + strings.Repeat("a1", 32) }},
+		{"latest tag", func(s *WorkerSpec) { s.Image.Tag = "latest" }},
+		{"空 tag", func(s *WorkerSpec) { s.Image.Tag = "" }},
+		{"缺次版本号", func(s *WorkerSpec) { s.Image.Tag = "baseline-v2" }},
+		{"缺 baseline 前缀", func(s *WorkerSpec) { s.Image.Tag = "v2.15" }},
+		{"tag 带后缀", func(s *WorkerSpec) { s.Image.Tag = "baseline-v2.15-beta" }},
 		{"非法 cpu quantity", func(s *WorkerSpec) { s.Resources.Requests.CPU = "fast" }},
 		{"非法 memory quantity", func(s *WorkerSpec) { s.Resources.Limits.Memory = "4GB内存" }},
 		{"空 cpu quantity", func(s *WorkerSpec) { s.Resources.Requests.CPU = "" }},

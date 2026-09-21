@@ -12,7 +12,8 @@ import (
 
 // InspectWorker 读现网 worker 对象快照反推 WorkerSpec（adopt 纳管用，#91）。
 // 纯读：不校验归属标签（那是 Adopt 的职责）、不修改任何对象。镜像必须是
-// digest 形态（repo@sha256:…）——tag 形态会在后续 Adopt 的渲染校验中被拒。
+// 共享发布 tag 形态（repo:baseline-vX.Y）——其他形态会在后续 Adopt 的
+// 渲染校验中被拒。
 func (c *Client) InspectWorker(ctx context.Context, containerID string) (WorkerSpec, error) {
 	if containerID == "" {
 		return WorkerSpec{}, fmt.Errorf("%w: inspect 缺少 container id", ErrInvalidSpec)
@@ -29,10 +30,17 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (WorkerS
 	}
 	ctn := dep.Spec.Template.Spec.Containers[0]
 
-	// 镜像拆分 repo@digest（无 "@" = tag/latest 形态，留给 Adopt 校验拒绝）。
-	repository, digest := ctn.Image, ""
-	if at := strings.LastIndex(ctn.Image, "@"); at > 0 {
-		repository, digest = ctn.Image[:at], ctn.Image[at+1:]
+	// 镜像拆分 repo:tag（tag 载体 = 最后一个 '/' 之后的 ':'——registry 的
+	// host:port 在 '/' 之前不受影响）。无 ':' = latest 形态 Tag 留空；旧
+	// digest pin 形态会拆出非发布 tag——两者都交渲染入口校验拒绝（Image
+	// 字段不落库，adopt 只做归属校验，无扩散面）。
+	repository, tag := ctn.Image, ""
+	tail := ctn.Image
+	if slash := strings.LastIndex(ctn.Image, "/"); slash >= 0 {
+		tail = ctn.Image[slash+1:]
+	}
+	if colon := strings.LastIndex(tail, ":"); colon >= 0 {
+		repository, tag = ctn.Image[:len(ctn.Image)-len(tail)+colon], tail[colon+1:]
 	}
 
 	// Secret 引用：env.valueFrom.secretKeyRef 反推（IPC_TOKEN_FILE 是静态值，
@@ -66,7 +74,7 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (WorkerS
 		Name:        name,
 		Framework:   dep.Labels[LabelFramework],
 		Namespace:   c.namespace,
-		Image:       ImageSpec{Repository: repository, Digest: digest},
+		Image:       ImageSpec{Repository: repository, Tag: tag},
 		Resources: ResourceSpec{
 			Requests: ResourceValues{CPU: ctn.Resources.Requests.Cpu().String(), Memory: ctn.Resources.Requests.Memory().String()},
 			Limits:   ResourceValues{CPU: ctn.Resources.Limits.Cpu().String(), Memory: ctn.Resources.Limits.Memory().String()},

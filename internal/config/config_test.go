@@ -10,7 +10,7 @@ import (
 // 用 t.Setenv 隔离 env（自动恢复），测 env 覆盖与默认值。
 func TestLoadDefaults(t *testing.T) {
 	// 清掉相关 env 测默认
-	for _, k := range []string{"CONTROL_PLANE_LISTEN", "CONTROL_PLANE_DB", "CONTROL_PLANE_LOG_LEVEL", "CONTROL_PLANE_GATEWAY_ADMIN_URL", "CONTROL_PLANE_GATEWAY_DATA_URL", "CONTROL_PLANE_GATEWAY_ADMIN_TOKEN", "CONTROL_PLANE_K8S_API_URL", "CONTROL_PLANE_K8S_TOKEN", "CONTROL_PLANE_K8S_CA_FILE", "CONTROL_PLANE_K8S_NAMESPACE", "CONTROL_PLANE_WORKER_IMAGE_DIGEST"} {
+	for _, k := range []string{"CONTROL_PLANE_LISTEN", "CONTROL_PLANE_DB", "CONTROL_PLANE_LOG_LEVEL", "CONTROL_PLANE_GATEWAY_ADMIN_URL", "CONTROL_PLANE_GATEWAY_DATA_URL", "CONTROL_PLANE_GATEWAY_ADMIN_TOKEN", "CONTROL_PLANE_K8S_API_URL", "CONTROL_PLANE_K8S_TOKEN", "CONTROL_PLANE_K8S_CA_FILE", "CONTROL_PLANE_K8S_NAMESPACE", "CONTROL_PLANE_WORKER_IMAGE_TAG"} {
 		t.Setenv(k, "")
 	}
 	c, err := Load()
@@ -73,7 +73,7 @@ func setKubernetesEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", ca)
-	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_DIGEST", "sha256:"+strings.Repeat("a", 64))
+	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_TAG", "baseline-v2.15")
 }
 
 func TestLoadKubernetesConfig(t *testing.T) {
@@ -90,7 +90,7 @@ func TestLoadRejectsPartialKubernetesConfig(t *testing.T) {
 	t.Setenv("CONTROL_PLANE_K8S_API_URL", "http://127.0.0.1:6443")
 	t.Setenv("CONTROL_PLANE_K8S_TOKEN", "")
 	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", "")
-	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_DIGEST", "")
+	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_TAG", "")
 	if _, err := Load(); err == nil {
 		t.Fatal("partial Kubernetes config should fail")
 	}
@@ -108,7 +108,7 @@ func TestLoadRejectsKubernetesURLPath(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsInvalidWorkerImageDigest(t *testing.T) {
+func TestLoadRejectsInvalidWorkerImageTag(t *testing.T) {
 	ca := t.TempDir() + "/ca.pem"
 	if err := os.WriteFile(ca, []byte("not-a-certificate"), 0600); err != nil {
 		t.Fatal(err)
@@ -116,11 +116,16 @@ func TestLoadRejectsInvalidWorkerImageDigest(t *testing.T) {
 	t.Setenv("CONTROL_PLANE_K8S_API_URL", "http://127.0.0.1:6443")
 	t.Setenv("CONTROL_PLANE_K8S_TOKEN", "test-token")
 	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", ca)
-	for _, digest := range []string{"sha256:abc", "sha256:" + strings.Repeat("G", 64), "sha256:" + strings.Repeat("a", 63)} {
-		t.Run(digest, func(t *testing.T) {
-			t.Setenv("CONTROL_PLANE_WORKER_IMAGE_DIGEST", digest)
+	for _, tag := range []string{
+		"baseline-v2",                       // 缺次版本号
+		"v2.15",                             // 缺 baseline- 前缀（非共享发布命名空间）
+		"baseline-v2.15-beta",               // 非发布形态（发布 tag 无后缀）
+		"sha256:" + strings.Repeat("a", 64), // 旧 digest pin 形态（v2.15 起不再接受）
+	} {
+		t.Run(tag, func(t *testing.T) {
+			t.Setenv("CONTROL_PLANE_WORKER_IMAGE_TAG", tag)
 			if _, err := Load(); err == nil {
-				t.Fatalf("digest %q should be rejected", digest)
+				t.Fatalf("tag %q should be rejected", tag)
 			}
 		})
 	}
@@ -163,7 +168,7 @@ func setK8sEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", ca)
-	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_DIGEST", "sha256:"+strings.Repeat("a", 64))
+	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_TAG", "baseline-v2.15")
 }
 
 func TestLoadK8sIncompleteFails(t *testing.T) {
@@ -270,7 +275,7 @@ func clearK8sEnv(t *testing.T) {
 	} {
 		t.Setenv(k, "")
 	}
-	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_DIGEST", "")
+	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_TAG", "")
 }
 
 // fakeInClusterSADir 覆写包级投影目录为临时目录（token + ca.crt 就位）。
@@ -293,7 +298,7 @@ func TestLoadInClusterDefaults(t *testing.T) {
 	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
 	t.Setenv("KUBERNETES_SERVICE_HOST", "10.43.0.1")
 	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
-	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_DIGEST", "sha256:"+strings.Repeat("a", 64))
+	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_TAG", "baseline-v2.15")
 	dir := fakeInClusterSADir(t)
 
 	c, err := Load()
@@ -350,7 +355,7 @@ func TestLoadK8sTokenFileForms(t *testing.T) {
 	t.Setenv("CONTROL_PLANE_K8S_API_URL", "https://127.0.0.1:6443")
 	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", ca)
 	t.Setenv("CONTROL_PLANE_K8S_TOKEN_FILE", tf)
-	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_DIGEST", "sha256:"+strings.Repeat("a", 64))
+	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_TAG", "baseline-v2.15")
 	c, err := Load()
 	if err != nil {
 		t.Fatalf("token 文件形态应通过: %v", err)

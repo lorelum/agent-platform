@@ -528,7 +528,7 @@ func TestReconcileRepairsMutableFields(t *testing.T) {
 		t.Fatalf("reconcile result=%+v err=%v", result, err)
 	}
 	dep, _ = cs.AppsV1().Deployments("agents").Get(ctx, spec.ContainerID, metav1.GetOptions{})
-	if dep.Spec.Template.Spec.Containers[0].Image != spec.Image.Repository+"@"+spec.Image.Digest {
+	if dep.Spec.Template.Spec.Containers[0].Image != spec.Image.Repository+":"+spec.Image.Tag {
 		t.Fatalf("image=%q was not repaired", dep.Spec.Template.Spec.Containers[0].Image)
 	}
 	cm, _ = cs.CoreV1().ConfigMaps("agents").Get(ctx, spec.ContainerID+"-config", metav1.GetOptions{})
@@ -780,7 +780,7 @@ func TestReconcileRepairsDriftAndKeepsServerDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := dep.Spec.Template.Spec.Containers[0].Image; got != spec.Image.Repository+"@"+spec.Image.Digest {
+	if got := dep.Spec.Template.Spec.Containers[0].Image; got != spec.Image.Repository+":"+spec.Image.Tag {
 		t.Fatalf("image=%q was not repaired", got)
 	}
 	pod := dep.Spec.Template.Spec
