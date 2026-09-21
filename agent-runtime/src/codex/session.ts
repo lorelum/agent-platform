@@ -21,7 +21,9 @@ export type SessionEvents = {
   onStarted: (threadId: string) => void;
   onDelta: (delta: string) => void;
   onEnded: (info: { usage?: unknown }) => void;
-  onError: (err: Error) => void;
+  /** source：turn=turn/failed 通知（确定失败）；start=thread/turn 启动异常
+   * （RPC 拒绝与传输失败不可分，结果未知）——分类依据（#187 期1）。 */
+  onError: (err: Error, source: 'turn' | 'start') => void;
 };
 
 /** 一个 codex 会话（一个 thread）。 */
@@ -62,7 +64,7 @@ export class CodexSession {
         const evt = p as { threadId: string; error?: { message?: string } };
         if (evt.threadId !== threadId) return;
         this.turnActive = false;
-        events.onError(new Error(evt.error?.message ?? 'turn failed'));
+        events.onError(new Error(evt.error?.message ?? 'turn failed'), 'turn');
       });
 
       // turn/start（发消息，事件异步流回）
@@ -70,7 +72,7 @@ export class CodexSession {
       const input = params.input ? [{ type: 'text', text: params.input }] : [];
       await this.client.startTurn(threadId, input);
     } catch (err) {
-      events.onError(err instanceof Error ? err : new Error(String(err)));
+      events.onError(err instanceof Error ? err : new Error(String(err)), 'start');
     }
   }
 

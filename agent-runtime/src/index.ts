@@ -15,6 +15,7 @@ import { promisify } from 'node:util';
 import { AppServerClient } from './codex/appserver.js';
 import { AppServerWsClient } from './codex/appserver-ws.js';
 import { reconcileActiveTurns } from './codex/reconcile.js';
+import { sessionErrorPayload } from './codex/errors.js';
 import { CodexSession, type SessionStartParams } from './codex/session.js';
 import { registerReloadCatalog } from './handlers/reload-catalog.js';
 import { registerStatusHandlers } from './handlers/status.js';
@@ -71,14 +72,15 @@ registerStatusHandlers(server, { appServer, sessions });
 // 断连对账（#126）：app-server ws 断开期间通知不重放、崩溃则 turn 随进程
 // 死亡——重连后对在飞会话经 thread/list 对账，终结者收敛为 session.error
 // （CP 侧 CloseSession(failed)），防会话行与 idle 评估双搁浅（#122 发现 1）。
-// 日志走 stderr（IPC 纪律：stdout 是帧通道）。
+// error.code=unknown（#187 期1）：turn 终态在断连黑洞里，可能已计费/已触发
+// 工具副作用，勿归 terminal。日志走 stderr（IPC 纪律：stdout 是帧通道）。
 appServer.onReconnected(() => {
   void reconcileActiveTurns(
     appServer,
     sessions,
     (sessionId, reason) => {
       sessions.delete(sessionId);
-      server.emit('session.error', { sessionId, error: { message: reason } });
+      server.emit('session.error', { sessionId, error: sessionErrorPayload('reconcile', reason) });
     },
     (msg) => process.stderr.write(`[reconcile] ${msg}\n`),
   ).then(
@@ -108,9 +110,11 @@ server.on('session/start', async (params) => {
         sessions.delete(sessionId);
         server.emit('session.ended', { sessionId, status: 'completed', usage: info.usage });
       },
-      onError: (err) => {
+      onError: (err, source) => {
         sessions.delete(sessionId);
-        server.emit('session.error', { sessionId, error: { message: err.message } });
+        // error.code 按来源分类（#187 期1）：turn=确定失败/网关码透传；
+        // start=RPC 拒绝与传输失败不可分 → 结果未知
+        server.emit('session.error', { sessionId, error: sessionErrorPayload(source, err.message) });
       },
     },
   );
