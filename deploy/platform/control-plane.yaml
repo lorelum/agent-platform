@@ -125,9 +125,11 @@ spec:
         # worker 供给配置（非密钥）：镜像 tag pin，预引本 PR 将打的 next tag
         # （v2.15 起与网关/CP 线统一预引机制——tag 在 merge+retag 后即可用，
         # 无 digest 回填环节；不可变性由「tag 仅 CI 写入 + 严禁复用」纪律保证。
-        # v2.16：#187 agent-runtime 发射侧变更与 CP 消费侧同 PR 同版）
+        # v2.17：turn/completed 带 error 判别——失败 turn 不再记 completed，
+        # session.error 错误码链路（#187）live 全线接通；CP 代码未动，
+        # image 维持 v2.16）
         - name: CONTROL_PLANE_WORKER_IMAGE_TAG
-          value: baseline-v2.16
+          value: baseline-v2.17
         - name: CONTROL_PLANE_WORKER_SECRET_NAME
           value: happy-secrets
         # 活容量上限（#134：墓碑/released 不占配额，此处为真实活容量）——

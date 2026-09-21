@@ -54,17 +54,25 @@ export class CodexSession {
         if (evt.threadId !== threadId) return;
         if (evt.delta) events.onDelta(evt.delta);
       });
+      // turn 终结（成功与失败同一条通知）：codex 0.153.4 **不存在 turn/failed**
+      // （二进制 0 处，live 双故障注入实证），失败 turn 也走 turn/completed，
+      // 携带 turn.status="failed" + turn.error（协议生成 schema：Turn.error
+      // 「Only populated when the Turn's status is failed」；TurnStatus 枚举
+      // completed/interrupted/failed/inProgress）。live 后果（修前）：401/502
+      // 失败一律记 session.ended(completed)——终态错 + session.error 零发射。
+      // interrupted = 用户主动打断，不是失败，维持 ended 语义。
       this.client.onNotification('turn/completed', (p) => {
-        const evt = p as { threadId: string; usage?: unknown };
+        const evt = p as {
+          threadId: string;
+          turn?: { status?: string; error?: { message?: string } | null };
+        };
         if (evt.threadId !== threadId) return;
         this.turnActive = false;
-        events.onEnded({ usage: evt.usage });
-      });
-      this.client.onNotification('turn/failed', (p) => {
-        const evt = p as { threadId: string; error?: { message?: string } };
-        if (evt.threadId !== threadId) return;
-        this.turnActive = false;
-        events.onError(new Error(evt.error?.message ?? 'turn failed'), 'turn');
+        if (evt.turn?.status === 'failed') {
+          events.onError(new Error(evt.turn.error?.message ?? 'turn failed'), 'turn');
+          return;
+        }
+        events.onEnded({});
       });
 
       // turn/start（发消息，事件异步流回）
