@@ -126,6 +126,7 @@ func (m *Manager) HandleEvent(evt runtime.Event) {
 		Status    string `json:"status"`
 		Delta     string `json:"delta"`
 		Error     *struct {
+			Code    string `json:"code"`
 			Message string `json:"message"`
 		} `json:"error"`
 	}
@@ -160,11 +161,19 @@ func (m *Manager) HandleEvent(evt runtime.Event) {
 			if err := m.store.CloseSession(ctx, p.SessionID, "failed"); err != nil {
 				m.logger.Warn("close failed session", "session", p.SessionID, "err", err)
 			}
-			msg := "unknown"
+			msg, code := "unknown", ""
 			if p.Error != nil {
-				msg = p.Error.Message
+				msg, code = p.Error.Message, p.Error.Code
 			}
-			m.logger.Error("session error", "session", p.SessionID, "err", msg)
+			// 分类记录（#187 期1）：枚举外/缺失 code fail-closed 按 terminal
+			// 处理并保留原码。行为不变（仍 CloseSession failed）——unknown
+			// 挂起 / retriable 重试是期 2/3 的状态机边界。
+			effective, raw := classifySessionError(code)
+			attrs := []any{"session", p.SessionID, "err", msg, "code", effective}
+			if raw != "" {
+				attrs = append(attrs, "code_raw", raw)
+			}
+			m.logger.Error("session error", attrs...)
 		}
 	}
 }
@@ -183,4 +192,28 @@ func (m *Manager) Subscribe() {
 	m.rt.On("item.delta", m.HandleEvent)
 	m.rt.On("session.ended", m.HandleEvent)
 	m.rt.On("session.error", m.HandleEvent)
+}
+
+// session.error 错误码封闭枚举（ipc.schema.json eventParams.error.code，
+// #187 期1）。upstream_*=网关数据面错误码透传；retriable=确定未受理的瞬时
+// 失败（期 1 TS 侧无发射点）；unknown=结果未知（reconcile 对账收敛/启动异常
+// ——可能已计费/已触发工具副作用）；terminal=确定失败。
+const (
+	errCodeUpstreamTimeout     = "upstream_timeout"
+	errCodeUpstreamUnavailable = "upstream_unavailable"
+	errCodeRetriable           = "retriable"
+	errCodeUnknown             = "unknown"
+	errCodeTerminal            = "terminal"
+)
+
+// classifySessionError 把 IPC 错误码收敛到封闭枚举：枚举外/缺失（含旧版 TS
+// 只发 message 的跨版本共存窗口——worker 与 CP 可能短暂不同版）fail-closed
+// 按 terminal 处理；raw 返回非空原码供日志保留（空 = 缺失或本就是枚举值）。
+func classifySessionError(code string) (effective, raw string) {
+	switch code {
+	case errCodeUpstreamTimeout, errCodeUpstreamUnavailable, errCodeRetriable, errCodeUnknown, errCodeTerminal:
+		return code, ""
+	default:
+		return errCodeTerminal, code
+	}
 }

@@ -9,7 +9,7 @@
     "build": "tsc",
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
-    "test": "tsx --test src/ipc/index.test.ts src/handlers/status.test.ts src/handlers/reload-catalog.test.ts src/codex/appserver-ws.test.ts src/codex/reconcile.test.ts"
+    "test": "tsx --test src/ipc/index.test.ts src/handlers/status.test.ts src/handlers/reload-catalog.test.ts src/codex/appserver-ws.test.ts src/codex/reconcile.test.ts src/codex/errors.test.ts"
   },
   "devDependencies": {
     "@types/node": "^26.4.1",
