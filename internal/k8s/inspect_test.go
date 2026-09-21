@@ -3,7 +3,6 @@ package k8s
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -28,7 +27,7 @@ func seedLiveWorker(t *testing.T) (*Client, *fake.Clientset) {
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{Containers: []corev1.Container{{
 					Name:  "codex",
-					Image: "ghcr.io/lorelum/agent-platform/codex-worker@sha256:" + strings.Repeat("ab", 32),
+					Image: "ghcr.io/lorelum/agent-platform/codex-worker:baseline-v2.15",
 					Resources: corev1.ResourceRequirements{
 						Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("1Gi")},
 						Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi")},
@@ -70,7 +69,7 @@ func TestInspectWorkerDerivesSpec(t *testing.T) {
 	if spec.ContainerID != "ctr-live" || spec.Name != "live-worker" || spec.Framework != "codex" || spec.Namespace != "agents" {
 		t.Fatalf("基础字段不符: %+v", spec)
 	}
-	if spec.Image.Repository != "ghcr.io/lorelum/agent-platform/codex-worker" || spec.Image.Digest != "sha256:"+strings.Repeat("ab", 32) {
+	if spec.Image.Repository != "ghcr.io/lorelum/agent-platform/codex-worker" || spec.Image.Tag != "baseline-v2.15" {
 		t.Fatalf("镜像拆分不符: %+v", spec.Image)
 	}
 	if spec.Resources.Requests.CPU != "500m" || spec.Resources.Limits.Memory != "4Gi" {

@@ -352,7 +352,8 @@ paths:
         唯一**：若 baseURL+key（两侧 TrimSpace 后）与另一组全等 → 409 并点名
         冲突组——同值两组会让生效组判定落到字典序兜底、「生效中」标记漂移。
         同值重复提交幂等（不改变任何键）。组操作不触碰生效槽：generation 不变、
-        数据面不重载。
+        数据面不重载。写路径带 resourceVersion 前置条件（并发安全）：读-判-写
+        窗口内出现并发写时自动重读重判一次，仍冲突 → 409 提示重试。
       security:
         - AdminBearer: []
       parameters:
@@ -389,7 +390,8 @@ paths:
                 $ref: "#/components/schemas/Error"
         "409":
           description: >
-            与另一组整对值相同（报文点名冲突别名，不含凭据值）
+            与另一组整对值相同（报文点名冲突别名，不含凭据值）；或读-判-写
+            窗口内并发修改冲突（已自动重读重判一次仍冲突，提示重试）
           content:
             application/json:
               schema:
@@ -493,7 +495,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: 目标别名已存在
+          description: >
+            目标别名已存在（含读-判-写窗口内被并发占用的情形——写路径带
+            resourceVersion 前置条件并自动重读重判一次）；或窗口内并发修改
+            冲突仍冲突，提示重试
           content:
             application/json:
               schema:

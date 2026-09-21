@@ -95,7 +95,7 @@ vi config/codex-config.toml       # 改后同步 internal/k8s/defaults/ embed �
 ./scripts/rollback.sh tag baseline-v0.9                       # 慢档
 ```
 
-worker 扩缩容 / 镜像升级：走控制面（容器 API / env digest，见下方「关键注意」升级路径）。
+worker 扩缩容 / 镜像升级：走控制面（容器 API / env tag，见下方「关键注意」升级路径）。
 
 ## paseo 暴露面（#166 一级化：CF 橙云 + Traefik 入口，控制面供给 worker 的手机通道）
 
@@ -179,8 +179,11 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / env digest，见�
 - paseo 手机通道的 **agent 会话**（draft → provider 选 codex）经 `codex app-server` 协议驱动——不弹 CLI trust 询问、不写回 config.toml（未预置 trust 的新目录实测可建 agent），故无需独立 CODEX_HOME/自定义 provider（codex-paseo 曾验证后判定冗余移除）。**terminal 会话**（跑 `codex` CLI TUI）才会弹 trust 询问并撞只读 config——已弃用，手机走 agent 会话。主 codex 的 trust 预置段（`projects."/"` + `projects."/workspace"`，精确匹配不继承父目录）为 CLI/terminal 兜底保留。
 - 模型名注意：llm-gateway 转发的模型带 provider 前缀（`deepseek/deepseek-v4-flash`，非 `deepseek-v4-flash`）；paseo 建 agent 须显式指定模型（CLI `--model` 或 app 选自定义模型——paseo 默认 gpt-6-astra 网关无此 channel）。codex `model_reasoning_effort` 由 paseo 经 `config/read` 读 config.toml 后随 thread 传递（模型不支持则忽略）。
 - 上下文窗口：codex 本地模型表不认识网关自定义模型（fallback 272k×95%≈258k）；`config/model-catalog.json`（model_catalog_json 指向）提供真实窗口/思考档位，改其中 context_window 即调窗口（显示 = 值×95%；deepseek/GLM 真实 1M，默认 400k）。catalog 的 `apply_patch_tool_type` 必须 null（freeform → new-api 非 function 工具 400，#5938 同族）。
-- 镜像 tag 策略（供给面退役 #110 后分两线）：
-  - **网关线**：manifest 引用不可变 tag `:baseline-v2.x` + `IfNotPresent`。**硬规则：网关镜像内容变更（Dockerfile.llm-gateway-v2）必须在同一 PR 内 bump manifest image tag 到 v-next**（#52/#54/#59 三次补漏教训的规则本源）；merge → CI 构建 v-next → 打 `baseline-v-next` tag（release-retag 复用 main 产物）→ VPS apply 滚动。
-  - **worker 线**：manifests 已删（#110），版本线 = git tag `baseline-v1.x`（CI 构建并 retag）。worker 镜像内容变更（Dockerfile.codex-worker/supervisord.conf/worker-package）无 manifest tag 可 bump——升级全链 = merge → 打 `baseline-v1.x` tag → CI retag → VPS 更新控制面 env `CONTROL_PLANE_WORKER_IMAGE_DIGEST` → reconcile 自动 rollout（见下方「worker 镜像升级路径」）。
+- 镜像 tag 策略（v2.15 起三线统一预引机制；worker 线此前为 digest pin + 事后回填，已随本版退役）：
+  - **网关线**：manifest 引用不可变 tag `:baseline-v2.x` + `IfNotPresent`。**硬规则：网关镜像内容变更（Dockerfile.llm-gateway-v2）必须在同一 PR 内 bump manifest image tag 到 v-next**（#52/#54/#59 三次补漏教训的规则本源）。
+  - **CP 线**：同规则——CP 镜像内容变更（Go 代码面 / agent-runtime 依赖面）同 PR bump `deploy/platform/control-plane.yaml` 的 image tag。
+  - **worker 线（v2.15 起 tag pin）**：无 manifest（#110），期望态 = CP env `CONTROL_PLANE_WORKER_IMAGE_TAG`。worker 镜像内容变更（Dockerfile.codex-worker / supervisord.conf / worker-package*）或 CP 侧供给代码变更时，**同 PR 把该 env 预引到 v-next**——tag 随 merge + release-retag 即可用，**digest 回填环节消灭**（旧 digest 流的「retag 后才能从 CI 产物抄 64 位 digest、手抄易截断、回填要等下一个发布 PR」三个痛点一并消除）。不可变性由纪律保证：tag 仅 CI 写入、**严禁复用**（复用 + IfNotPresent 会静默拉到旧镜像）。
+  - 共同 SOP：发布 PR 内预引 next tag → merge → main CI 绿 → `git tag` 打在 merge commit → release-retag（零重建）→ VPS apply。
 - 定版打 tag 前置条件：tag 指向的 commit 其 main CI 须已完成（CI 会把该 commit 的 `sha-<short>` 镜像复制为 `baseline-*` tag，零重建；main CI 未跑完或产物缺失时 tag run 显式失败）。
-- **worker 镜像升级路径（控制面接管供给后，#91 adopt 起；manifests 已删 #110，无 manifest tag 可 bump）**：worker image 的期望态真源是 control-plane 的 env `CONTROL_PLANE_WORKER_IMAGE_DIGEST`（digest pin，启动即校验 `sha256:<64 位>`）。正确入口 = 改镜像相关内容（Dockerfile.codex-worker / supervisord.conf / worker-package*）→ merge（CI 构建出该 commit 镜像）→ 打 `baseline-vX.Y` tag（release-retag，零重建）→ **从 CI run 产物复制权威 64 位 digest**（手抄日志易截断成 62 位，live 踩过；截断 digest 会被控制面启动校验拒收）→ 更新 `deploy/platform/control-plane.yaml` 的 digest env 并 apply（CP 随 Recreate 重启；host 回滚形态则是改 cp-env.sh 后重启进程）→ 60s reconcile 按期望态自动 rollout worker（生效信号 = pod 换血 + runtime instance id 变化）。**反模式：`kubectl set image` / `kubectl edit` 直接改集群镜像**——reconcile 下一轮按 env 期望态修回（live 实测：手动 rollout 白做一轮还误判超时失败）。同理 `kubectl scale` 改副本数也会被 released⇒0 / running⇒1 对拍修回（#117）。
+- **worker 镜像升级路径（v2.15 起 tag pin；manifests 已删 #110，无 manifest tag 可 bump）**：worker image 的期望态真源是 control-plane 的 env `CONTROL_PLANE_WORKER_IMAGE_TAG`（共享发布 tag `baseline-vX.Y`，启动即校验形态）。正确入口 = 改镜像相关内容（Dockerfile.codex-worker / supervisord.conf / worker-package*）或 CP 侧供给代码 → **发布 PR 内把 env 预引到 next tag（如 `baseline-v2.16`）并提交** → merge（CI 构建出该 commit 镜像）→ 打同名 `baseline-vX.Y` tag（release-retag，零重建）→ VPS `kubectl -n agents apply -f deploy/platform/control-plane.yaml`（CP 随 Recreate 重启；host 回滚形态则是改 cp-env.sh 后重启进程）→ 60s reconcile 按期望态自动 rollout worker（生效信号 = pod 换血 + runtime instance id 变化）。**反模式：`kubectl set image` / `kubectl edit` 直接改集群镜像**——reconcile 下一轮按 env 期望态修回（live 实测：手动 rollout 白做一轮还误判超时失败）。同理 `kubectl scale` 改副本数也会被 released⇒0 / running⇒1 对拍修回（#117）。
+  > 历史（digest pin 时代，v2.14 及以前）：期望态 env 为 `CONTROL_PLANE_WORKER_IMAGE_DIGEST`，tag 打完后需从 CI run 产物复制权威 64 位 digest 再回填 manifest（手抄日志易截断，live 踩过）——回填必须随下一个发布 PR 提交。该环节已随 tag pin 退役，事故形态（截断 digest 被启动校验拒收）一并消灭。

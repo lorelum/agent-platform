@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -190,5 +191,99 @@ func TestUpstreamGroupLifecycleKeepsActiveSlotIntact(t *testing.T) {
 		after.UpstreamOrigin.String() != before.UpstreamOrigin.String() {
 		t.Fatalf("生效槽被扰动: before=%+v after generation=%d key=%q origin=%s",
 			before.Generation, after.Generation, after.UpstreamAPIKey, after.UpstreamOrigin)
+	}
+}
+
+// ---- #186 并发契约：读-判-写窗口内的外部写不得穿透守卫 ----
+// 手法：MutateBeforePatch 在「读取通过检查之后、PATCH 落盘之前」注入一次外部
+// 写（rv 递增）——前置条件失效 → rvWrite 重读重判 → 守卫在最新字段上重新裁决。
+
+// 窗口内出现同值组：本方写入不得穿透唯一性守卫（旧 best-effort 实现会双双
+// 落盘，activeAlias 判定回到字典序兜底——ADR 0011 决策 3 的不变式被穿透）。
+func TestPutUpstreamGroupConcurrentDuplicateRejected(t *testing.T) {
+	fake := NewFakeSecretStore(testFields())
+	s := startTestStore(t, fake)
+	fake.MutateBeforePatch(map[string]string{
+		PresetBaseURLKey("relay-c"): "https://relay.example.com",
+		PresetAPIKeyKey("relay-c"):  "relay-key-a",
+	})
+
+	_, err := s.PutUpstreamGroup(context.Background(), "relay-b", "https://relay.example.com", "relay-key-a")
+	if !errors.Is(err, ErrUpstreamGroupConflict) {
+		t.Fatalf("窗口内出现同值组应 409: %v", err)
+	}
+	if !strings.Contains(err.Error(), `"relay-c"`) {
+		t.Fatalf("冲突文案应点名窗口内出现的 relay-c: %v", err)
+	}
+	fields := secretFields(t, fake)
+	if _, ok := fields[PresetBaseURLKey("relay-b")]; ok {
+		t.Fatal("被拒绝的写入不得落盘（relay-b 不应存在）")
+	}
+	if string(fields[PresetAPIKeyKey("relay-c")]) != "relay-key-a" {
+		t.Fatal("外部写入的 relay-c 应保持（重读重判基于它拒绝本方）")
+	}
+}
+
+// 窗口内目标别名被占用：rename 在重读重判后拒绝，源组保持原状。
+func TestRenameUpstreamGroupTargetTakenConcurrently(t *testing.T) {
+	fake := NewFakeSecretStore(testFields())
+	s := startTestStore(t, fake)
+	groupFieldsWith(fake)
+	fake.MutateBeforePatch(map[string]string{
+		PresetBaseURLKey("relay-b"): "https://other.example.com",
+		PresetAPIKeyKey("relay-b"):  "other-key",
+	})
+
+	_, err := s.RenameUpstreamGroup(context.Background(), "relay-a", "relay-b")
+	if !errors.Is(err, ErrUpstreamGroupConflict) {
+		t.Fatalf("窗口内目标被占用应 409: %v", err)
+	}
+	fields := secretFields(t, fake)
+	if _, ok := fields[PresetBaseURLKey("relay-a")]; !ok {
+		t.Fatal("被拒绝的 rename 不得动源组（relay-a 应保持）")
+	}
+	if string(fields[PresetBaseURLKey("relay-b")]) != "https://other.example.com" {
+		t.Fatal("外部写入的 relay-b 应保持原值（非本方搬迁值）")
+	}
+}
+
+// 窗口内源组值被并发更新：重读重判后搬迁的是**最新值**，不是过期读取值。
+func TestRenameUpstreamGroupSourceMutatedConcurrently(t *testing.T) {
+	fake := NewFakeSecretStore(testFields())
+	s := startTestStore(t, fake)
+	groupFieldsWith(fake)
+	fake.MutateBeforePatch(map[string]string{
+		PresetAPIKeyKey("relay-a"): "relay-key-new", // 源值在窗口内被外部更新
+	})
+
+	view, err := s.RenameUpstreamGroup(context.Background(), "relay-a", "relay-b")
+	if err != nil {
+		t.Fatalf("源值被并发更新后 rename 应以最新值成功: %v", err)
+	}
+	if view.KeyFingerprint != KeyFingerprint("relay-key-new") {
+		t.Fatalf("视图指纹应为最新值: %s", view.KeyFingerprint)
+	}
+	fields := secretFields(t, fake)
+	if string(fields[PresetAPIKeyKey("relay-b")]) != "relay-key-new" {
+		t.Fatalf("搬迁值应为窗口内更新后的最新值: %s", fields[PresetAPIKeyKey("relay-b")])
+	}
+	if _, ok := fields[PresetAPIKeyKey("relay-a")]; ok {
+		t.Fatal("源键应已删除（同一次 PATCH 原子搬迁）")
+	}
+}
+
+// 冲突耗尽：重读重判后仍冲突（外部写密集）→ 409 交回 UI，不无限竞争。
+func TestRvWriteConflictExhaustionSurfaces409(t *testing.T) {
+	fake := NewFakeSecretStore(testFields())
+	s := startTestStore(t, fake)
+
+	err := s.rvWrite(context.Background(), func(fields map[string][]byte, rv string) error {
+		return ErrSecretConflict // 模拟每一轮 PATCH 都撞前置条件
+	})
+	if !errors.Is(err, ErrUpstreamGroupConflict) {
+		t.Fatalf("冲突耗尽应映射为 ErrUpstreamGroupConflict（409）: %v", err)
+	}
+	if !strings.Contains(err.Error(), "重试") {
+		t.Fatalf("文案应提示重试: %v", err)
 	}
 }

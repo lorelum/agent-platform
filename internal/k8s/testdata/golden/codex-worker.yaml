@@ -63,7 +63,7 @@ spec:
             secretKeyRef:
               key: paseo-password
               name: happy-secrets
-        image: ghcr.io/lorelum/agent-platform/codex-worker@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
+        image: ghcr.io/lorelum/agent-platform/codex-worker:baseline-v2.15
         imagePullPolicy: IfNotPresent
         livenessProbe:
           httpGet:

@@ -39,6 +39,7 @@ type fakeAPIServer struct {
 	namedWatchCalls        int      // 单对象路径上 watch=true 的命中（契约断言：必须为 0）
 	watchQueries           []string // 集合 watch 的原始 query（fieldSelector/RV 契约断言）
 	plainOnCollectionWatch bool     // 集合 watch 返回明文对象（live 事故回归）
+	patchPreconditions     []string // 每次 PATCH 携带的 metadata.resourceVersion（""=未带）
 	watchCalls             int
 }
 
@@ -75,10 +76,29 @@ func (f *fakeAPIServer) handleNamed(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(f.secretLocked())
 	case http.MethodPatch:
 		var body struct {
+			Metadata struct {
+				ResourceVersion string `json:"resourceVersion"`
+			} `json:"metadata"`
 			Data map[string][]byte `json:"data"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.mu.Lock()
+		// merge-patch 携带 resourceVersion = 乐观并发前置条件（对齐真实
+		// apiserver 语义，#186）：与当前 rv 不一致 → 409，写入不落盘。
+		// 被拒绝的写入不推进 rv（真实 apiserver 只有成功写入才产生新版本）。
+		if body.Metadata.ResourceVersion != "" && body.Metadata.ResourceVersion != strconv.Itoa(f.rv) {
+			f.patchPreconditions = append(f.patchPreconditions, body.Metadata.ResourceVersion)
+			f.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"kind":   "Status",
+				"code":   http.StatusConflict,
+				"reason": "Conflict",
+			})
+			return
+		}
+		f.patchPreconditions = append(f.patchPreconditions, body.Metadata.ResourceVersion)
 		f.patches = append(f.patches, body.Data)
 		f.patchCT = r.Header.Get("Content-Type")
 		for k, v := range body.Data { // merge-patch 语义：只改给出的键
@@ -570,7 +590,7 @@ func TestK8sRESTPatchMergePatchSemantics(t *testing.T) {
 	tokenFile := writeToken(t, "t0")
 	src, _ := NewK8sRESTStore(api.srv.URL, "agents", "llm-gateway-secrets", tokenFile, "")
 
-	rv, err := src.Patch(context.Background(), map[string][]byte{SecretKeyUpstreamAPIKey: []byte("test-upstream-key-2")}, nil)
+	rv, err := src.Patch(context.Background(), map[string][]byte{SecretKeyUpstreamAPIKey: []byte("test-upstream-key-2")}, nil, "")
 	if err != nil || rv != "2" {
 		t.Fatalf("patch: rv=%s err=%v", rv, err)
 	}
@@ -588,6 +608,42 @@ func TestK8sRESTPatchMergePatchSemantics(t *testing.T) {
 	}
 	if baseURL != "http://upstream.example:3000" || adminTok != "a" {
 		t.Fatal("patch 不得覆盖未涉及的键")
+	}
+}
+
+// TestK8sRESTPatchPreconditionConflict（#186）：merge-patch 携带
+// metadata.resourceVersion 作为前置条件——与当前 rv 不一致 → 409 →
+// ErrSecretConflict，写入不落盘；不带前置条件（空串）不受影响。
+func TestK8sRESTPatchPreconditionConflict(t *testing.T) {
+	api := newFakeAPIServer(t, map[string][]byte{
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example:3000"),
+		SecretKeyUpstreamAPIKey:  []byte("k"),
+		SecretKeyAdminToken:      []byte("a"),
+	})
+	tokenFile := writeToken(t, "t0")
+	src, _ := NewK8sRESTStore(api.srv.URL, "agents", "llm-gateway-secrets", tokenFile, "")
+
+	// 初始 rv=1：不带前置条件的写入成功（rv→2），body 不含 metadata
+	if rv, err := src.Patch(context.Background(), map[string][]byte{SecretKeyUpstreamAPIKey: []byte("k2")}, nil, ""); err != nil || rv != "2" {
+		t.Fatalf("无前置条件 patch: rv=%s err=%v", rv, err)
+	}
+	// 携带过期 rv=1（当前 2）→ 409 → ErrSecretConflict，写入不落盘
+	if _, err := src.Patch(context.Background(), map[string][]byte{SecretKeyUpstreamAPIKey: []byte("k3")}, nil, "1"); !errors.Is(err, ErrSecretConflict) {
+		t.Fatalf("过期前置条件应报 ErrSecretConflict: %v", err)
+	}
+	// 携带当前 rv=2 → 成功
+	if _, err := src.Patch(context.Background(), map[string][]byte{SecretKeyUpstreamAPIKey: []byte("k4")}, nil, "2"); err != nil {
+		t.Fatalf("最新前置条件应成功: %v", err)
+	}
+	api.mu.Lock()
+	key := string(api.data[SecretKeyUpstreamAPIKey])
+	preconds := append([]string(nil), api.patchPreconditions...)
+	api.mu.Unlock()
+	if key != "k4" {
+		t.Fatalf("冲突写入不得落盘（期望最终 k4）: %s", key)
+	}
+	if len(preconds) != 3 || preconds[0] != "" || preconds[1] != "1" || preconds[2] != "2" {
+		t.Fatalf("前置条件携带序列应为 [空,1,2]: %v", preconds)
 	}
 }
 

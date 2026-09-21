@@ -760,7 +760,7 @@ func (f *httpFakeRegistrar) counts() (int, int) {
 
 func newCreatorTestServer(t *testing.T, op *httpFakeOperator, reg lifecycle.RuntimeRegistrar) (*Server, *storage.Store) {
 	t.Helper()
-	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token", K8sNamespace: "agents", WorkerImageRepository: "ghcr.io/example/codex-worker", WorkerImageDigest: "sha256:" + strings.Repeat("a", 64), WorkerSecretName: "happy-secrets", MaxContainers: 10}
+	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token", K8sNamespace: "agents", WorkerImageRepository: "ghcr.io/example/codex-worker", WorkerImageTag: "baseline-v2.15", WorkerSecretName: "happy-secrets", MaxContainers: 10}
 	store, err := storage.Open(context.Background(), cfg.DBPath)
 	if err != nil {
 		t.Fatal(err)

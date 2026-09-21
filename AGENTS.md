@@ -56,6 +56,7 @@ AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi
 ## Git
 
 - 不直接提交 `main`；一律 PR；一个 issue 一个 PR（功能单元粒度，不按阶段拆）
+- **发布 PR 必须预引本 PR 将打的 `baseline-vX.Y` tag**（三线统一，v2.15 起）：网关 manifest image tag、CP manifest image tag、CP manifest 的 worker env `CONTROL_PLANE_WORKER_IMAGE_TAG`——merge + release-retag 后 tag 即可用，不存在事后回填环节（worker 线旧 digest pin 的回填类目已随 tag pin 退役，v2.14 及以前的历史见 deploy/baseline/README「worker 镜像升级路径」）
 - 分支命名：`feat/<scope>-<简述>` / `fix/<scope>-<简述>` / `docs/<主题>` / `chore/<主题>`，从最新 `origin/main` 切出（与 project-conventions §6 / ap-pr-create 一致）
 - Conventional Commits（`feat: ...` / `fix: ...` / `chore: ...` / `docs(adr): ...`）；PR 链接 issue
 - 行为变更（API 契约/部署形态/架构）先 issue 对齐再实现

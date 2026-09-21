@@ -34,11 +34,12 @@ const (
 	AnnotationDisplayName = "agentplatform.io/name"
 )
 
-// ImageSpec digest-pinned 镜像。mutable tag 在结构上没有载体（tag 不是
-// 字段），Digest 为空或非法同样在渲染入口被拒绝（fail-closed）。
+// ImageSpec tag-pinned 镜像（共享发布 tag baseline-vX.Y）。不可变性由发布
+// 纪律保证：tag 仅 CI 写入且严禁复用（见 deploy/baseline/README 升级路径）；
+// Tag 为空或非发布形态在渲染入口被拒绝（fail-closed）。
 type ImageSpec struct {
 	Repository string // 如 ghcr.io/lorelum/agent-platform/codex-worker（不含 tag/digest）
-	Digest     string // sha256:<64 位十六进制>
+	Tag        string // baseline-vX.Y（共享发布 tag）
 }
 
 // ResourceValues 资源量（Kubernetes quantity 字符串，如 250m / 2 / 512Mi / 4Gi）。

@@ -330,12 +330,14 @@ func (s *Store) handleApply(ctx context.Context, req applyRequest) {
 
 	// 写回（受 PatchTimeout 约束；controller 在此期间不处理后续输入——保序的代价）。
 	// sameValue 时这是收敛重试：patch 的就是当前生效值，成功即修复内存/Secret 分歧。
+	// 不带 resourceVersion 前置条件（空串）——生效槽走 LWW 语义（ADR 0003：
+	// 以 Secret 成功写入顺序为准），且 P1 的收敛重发不能被并发外部写卡死。
 	patchCtx, cancel := context.WithTimeout(ctx, s.opts.PatchTimeout)
 	defer cancel()
 	newRV, err := s.secret.Patch(patchCtx, map[string][]byte{
 		SecretKeyUpstreamBaseURL: []byte(origin.String()),
 		SecretKeyUpstreamAPIKey:  []byte(newKey),
-	}, nil)
+	}, nil, "")
 	if err != nil {
 		if ctx.Err() != nil {
 			return // 停机中，不再改状态

@@ -242,8 +242,8 @@ func (s *staticSecretStore) Watch(ctx context.Context, sinceRV string, events ch
 	return ctx.Err()
 }
 
-func (s *staticSecretStore) Patch(ctx context.Context, set map[string][]byte, remove []string) (string, error) {
-	return "", errors.New("static 源不支持 Secret 写回（本地冒烟专用）")
+func (s *staticSecretStore) Patch(ctx context.Context, set map[string][]byte, remove []string, preconditionRV string) (string, error) {
+	return "", errors.New("static 源不支持 Secret 写回（本地冒烟专用；前置条件随接口扩展，静态源无并发面）")
 }
 
 func envStr(key, def string) string {

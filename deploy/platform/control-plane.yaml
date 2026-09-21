@@ -66,17 +66,20 @@ spec:
         fsGroup: 1000
       containers:
       - name: control-plane
-        # baseline-v2.14：#183——agent-runtime 侧生成物/依赖清理（零使用的
-        # src/generated/api.ts 与 openapi-typescript devDep 移除，运行时行为
-        # 零变更；镜像内容随 ts-builder 上下文变化）。业务线基线：v2.13（#180
-        # ws 懒连接预热）、v2.12（#174 live 修复）、v2.11（#174 catalog 热载
-        # 主体）、v2.10（#172 purge 真删行）。tag 命名空间全仓库统一（retag
-        # job 一个 tag 同时 stamp 三镜像）——v1.x 系 worker/旧 Bun CP 线、
-        # v2.0–v2.13 均已占用，复用会静默拉到旧镜像。SOP：发布 PR 内预引
-        # next tag → merge → main CI 绿 → git tag（打在 merge commit）→
-        # release-retag → apply（仅 retag 完成后；提前 apply = 镜像不存在，
-        # ImagePullBackOff 响亮失败非静默）。
-        image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.14
+        # baseline-v2.15：#186 + worker tag pin——本 PR 变更 CP 代码面
+        # （config/k8s/lifecycle：worker 镜像 digest pin → 共享发布 tag pin，
+        # env 换名 CONTROL_PLANE_WORKER_IMAGE_TAG），CP 镜像必须与 env 同版
+        # 切换（旧代码不认新 env 名，fail-closed 拒启）。baseline-v2.14：
+        # #183——agent-runtime
+        # 侧生成物/依赖清理。业务线基线：v2.13（#180 ws 懒连接预热）、v2.12
+        # （#174 live 修复）、v2.11（#174 catalog 热载主体）、v2.10（#172
+        # purge 真删行）。tag 命名空间全仓库统一（retag job 一个 tag 同时
+        # stamp 三镜像）——v1.x 系 worker/旧 Bun CP 线、v2.0–v2.14 均已占用，
+        # 复用会静默拉到旧镜像。SOP：发布 PR 内预引 next tag → merge →
+        # main CI 绿 → git tag（打在 merge commit）→ release-retag →
+        # apply（仅 retag 完成后；提前 apply = 镜像不存在，ImagePullBackOff
+        # 响亮失败非静默）。
+        image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.15
         imagePullPolicy: IfNotPresent
         ports:
         - name: api
@@ -120,12 +123,12 @@ spec:
             secretKeyRef:
               name: control-plane-secrets
               key: gateway-admin-token
-        # worker 供给配置（非密钥）：镜像 digest = 当前 live 版本（v2.13，
-        # #180 warmup 修复版；本轮起 live 与 repo 同值，apply 不再需要紧跟 set env 补丁）
-        - name: CONTROL_PLANE_WORKER_IMAGE_DIGEST
-          # baseline-v2.14（merge 5df441d，retag run 产物权威值；行为与 v2.13
-          # 一致——agent-runtime 生成物/依赖清理，worker 升级为低紧迫）
-          value: sha256:097728014d7018d9ee814c4cb6f410ee328f0eddcdae42e479b1e152944b3da7
+        # worker 供给配置（非密钥）：镜像 tag pin，预引本 PR 将打的 next tag
+        # （v2.15 起与网关/CP 线统一预引机制——tag 在 merge+retag 后即可用，
+        # 无 digest 回填环节；不可变性由「tag 仅 CI 写入 + 严禁复用」纪律保证。
+        # v2.14 digest 回填 #185 是该机制下最后一次回填，随本版退役）
+        - name: CONTROL_PLANE_WORKER_IMAGE_TAG
+          value: baseline-v2.15
         - name: CONTROL_PLANE_WORKER_SECRET_NAME
           value: happy-secrets
         # 活容量上限（#134：墓碑/released 不占配额，此处为真实活容量）——
