@@ -545,17 +545,20 @@ func TestK8sRESTPlainObjectWatchRedactedThroughStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartStore: %v", err)
 	}
-	defer s.Close()
-	eventually(t, "断开日志至少出现一次", func() bool {
-		return strings.Contains(buf.String(), "secret watch 断开")
+	// 等待条件走原子计数器（bytes.Buffer 非并发安全，轮询读它与 runWatch
+	// 的日志写构成 data race——CI -race 实测抓到过）；日志内容断言在 Close()
+	// join 掉 watch goroutine 之后进行，happens-before 已建立。
+	eventually(t, "watch 持续失败重连（计数≥2，覆盖真实重连循环）", func() bool {
+		return s.Metrics().WatchReconnects >= 2
 	})
-	if leaked := containsSecret(buf.String(), marker); leaked != "" {
-		t.Fatalf("watch 断开日志携带了 Secret 内容（%s 形态），red-line 违规:\n%s", leaked, buf.String())
+	s.Close()
+	out := buf.String()
+	if !strings.Contains(out, "secret watch 断开") {
+		t.Fatalf("断开日志未出现，无法验证 redaction:\n%s", out)
 	}
-	// 重连计数（#183 P4）：明文对象异常让 watch 持续失败重连，计数必须推进
-	// （本测试因此同时覆盖 runWatch 真实重连循环与计数器——fake 的已建立
-	// watch 不会自行断线，重连路径只有这里以真 REST 源走到）
-	eventually(t, "watch 重连计数推进", func() bool { return s.Metrics().WatchReconnects >= 2 })
+	if leaked := containsSecret(out, marker); leaked != "" {
+		t.Fatalf("watch 断开日志携带了 Secret 内容（%s 形态），red-line 违规:\n%s", leaked, out)
+	}
 }
 
 func TestK8sRESTPatchMergePatchSemantics(t *testing.T) {
