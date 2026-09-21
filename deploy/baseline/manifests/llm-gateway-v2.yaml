@@ -37,15 +37,15 @@ spec:
       serviceAccountName: llm-gateway-v2
       containers:
       - name: gateway
-        # baseline-v2.14：#183——watch 异常报错零携带 Secret 内容（red-line）、
-        # 写回失败同值重提强制收敛（幂等跳过仅 synced 成立）、/admin/metrics
-        # 只读计数端点。v2.11–v2.13 本线零变更（v2.10 与 v2.9 同内容，业务
-        # 内容基线仍是 v2.7 #156 预置组写端点）。tag 命名空间全仓库统一
-        #（retag job 一个 tag 同时 stamp 三镜像）——v2.5–v2.13 已被占用，复用
-        # 会静默拉到旧镜像。SOP：发布 PR 内预引 next tag → merge → main CI 绿
-        # → git tag → release-retag → apply（仅 retag 完成后；提前 apply =
-        # ImagePullBackOff 响亮失败）。
-        image: ghcr.io/lorelum/agent-platform/llm-gateway-v2:baseline-v2.14
+        # baseline-v2.15：#186——预置组写路径带 resourceVersion 前置条件，
+        # 唯一性/rename 守卫从 best-effort 升级为机制保证（冲突重读重判一次，
+        # 仍冲突 409）；生效槽 LWW 写回不受影响。业务线基线：v2.14（#183
+        # 脱敏/收敛/metrics）、v2.7（#156 预置组写端点）。tag 命名空间全仓库
+        # 统一（retag job 一个 tag 同时 stamp 三镜像）——v2.5–v2.14 已被占用，
+        # 复用会静默拉到旧镜像。SOP：发布 PR 内预引 next tag → merge → main
+        # CI 绿 → git tag → release-retag → apply（仅 retag 完成后；提前
+        # apply = ImagePullBackOff 响亮失败）。
+        image: ghcr.io/lorelum/agent-platform/llm-gateway-v2:baseline-v2.15
         imagePullPolicy: IfNotPresent
         ports:
         - name: data
