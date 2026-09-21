@@ -27,7 +27,7 @@ AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi
 - 编排面冒烟：`go run ./cmd/control-plane`（env: CONTROL_PLANE_DB / CONTROL_PLANE_TOKEN / CONTROL_PLANE_LOG_LEVEL）
 - TS 会话面：`cd agent-runtime && npm run typecheck` / `npm run build`（dist 产物不入库）
 - 前端契约生成：`cd web && npm ci && npm run gen:api`
-- 契约：`openapi/openapi.yaml`（control-plane HTTP，生成 `agent-runtime/src/generated/api.ts` 与 `web/src/api/types.ts`）、`openapi/gateway.yaml`（网关管理 API，无生成物）、`ipc/ipc.schema.json`（IPC）——改动需两侧同步
+- 契约：`openapi/openapi.yaml`（control-plane HTTP，生成 `web/src/api/types.ts`；agent-runtime 侧零使用目标已随 #183 移除）、`openapi/gateway.yaml`（网关管理 API，无生成物）、`ipc/ipc.schema.json`（IPC）——改动需两侧同步
 
 ## CI（.github/workflows/ci.yml）
 
@@ -65,5 +65,5 @@ AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi
 - **密钥仅存集群 Secret**：模型 key/中转站 key/token 值不入代码/测试/文档/manifests/日志；仓库只留占位模板（`*.example`）；轮换 = 集群侧 live patch（零 PR）。引用（`$ENV_VAR`）与值区分
 - 不跑任何 publish 类命令（发版走 CI）；不手动 docker push 公共 registry
 - `deploy/baseline/` 既有 manifests 是已验证基线，改动需回归安排；不"顺手"改
-- 生成物禁手改：agent-runtime/dist 不入库（.gitignore）；OpenAPI 生成物 = `agent-runtime/src/generated/api.ts` 与 `web/src/api/types.ts`（各自 `npm run gen:api` 生成，提交入库），改 openapi.yaml 后必须重跑两个目标再提交，CI `preflight` job 校验双目标漂移
+- 生成物禁手改：agent-runtime/dist 不入库（.gitignore）；OpenAPI 生成物 = `web/src/api/types.ts`（`cd web && npm run gen:api` 生成，提交入库），改 openapi.yaml 后必须重跑再提交，CI `preflight` job 校验漂移。agent-runtime 侧生成目标（零 import 的 src/generated/api.ts）已随 #183 移除——恢复须有真实消费方，不以「对称」为由
 - 不提交与 issue 无关文件（临时脚本/.bak/构建产物）
