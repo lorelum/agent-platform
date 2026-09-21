@@ -72,6 +72,11 @@ var ErrSecretNotFound = errors.New("secret not found")
 // ErrWatchGone —— watch 的 resourceVersion 已过期（HTTP 410），需立即 relist。
 var ErrWatchGone = errors.New("watch resourceVersion gone")
 
+// ErrSecretConflict —— PATCH 携带的 resourceVersion 前置条件与 apiserver 当前值
+// 不一致（409）：读-判-写窗口内发生了并发外部写。上层可据此重读重判或报冲突
+// （#186 预置组并发契约；生效槽写回不使用前置条件，不受影响）。
+var ErrSecretConflict = errors.New("secret resourceVersion conflict")
+
 // SecretData 是 Secret 的原始字段字节（未校验；校验与快照构造在 Store controller）。
 type SecretData struct {
 	Fields map[string][]byte
@@ -106,8 +111,12 @@ type Event struct {
 //     （重连退避与 410 relist 由 Store 的 watch 循环负责）；
 //   - Patch：JSON Merge Patch：set 写键、remove 删键（同一请求内完成，改名 =
 //     增新键 + 删旧键，不存在只改一半的中间态），返回新 resourceVersion。
+//     preconditionRV 非空时作为乐观并发前置条件（merge-patch 携带
+//     metadata.resourceVersion，与 apiserver 当前值不一致即 409 →
+//     ErrSecretConflict，本次写入不落盘）；空串 = 不带前置条件（生效槽
+//     写回路径，LWW 语义不变）。
 type SecretStore interface {
 	Get(ctx context.Context) (SecretData, string, error)
 	Watch(ctx context.Context, sinceRV string, events chan<- Event) error
-	Patch(ctx context.Context, set map[string][]byte, remove []string) (string, error)
+	Patch(ctx context.Context, set map[string][]byte, remove []string, preconditionRV string) (string, error)
 }

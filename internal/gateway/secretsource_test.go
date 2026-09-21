@@ -5,6 +5,7 @@ package gateway
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,11 @@ type FakeSecretStore struct {
 	BlockPatch chan struct{}
 	// DelayGet 非空时，Get 先等待该时长（或 ctx 取消）——BootTimeout 测试用。
 	DelayGet time.Duration
+
+	// mutateBeforePatch 非空时，下一次 Patch 在前置条件检查前先应用这组
+	// 外部变更（rv 递增）——模拟「读-判之后、写之前」窗口内的并发外部写，
+	// 制造前置条件失效（#186 竞态回归）。一次性。
+	mutateBeforePatch map[string]string
 
 	watchCalls atomic.Int32
 }
@@ -78,14 +84,29 @@ func (f *FakeSecretStore) Get(ctx context.Context) (SecretData, string, error) {
 	return SecretData{Fields: copyBytes(f.fields)}, strconv.Itoa(f.rv), nil
 }
 
-// Patch implements SecretStore.
-func (f *FakeSecretStore) Patch(ctx context.Context, set map[string][]byte, remove []string) (string, error) {
+// Patch implements SecretStore。
+// preconditionRV 非空且与当前 rv 不一致 → ErrSecretConflict，本次写入不应用
+// （#186：对齐真实 apiserver 的 merge-patch 前置条件语义）。mutateBeforePatch
+// 钩子在前置条件检查前生效（模拟读-判-写窗口内的并发外部写）。
+func (f *FakeSecretStore) Patch(ctx context.Context, set map[string][]byte, remove []string, preconditionRV string) (string, error) {
 	f.mu.Lock()
 	if f.patchErr != nil {
 		err := f.patchErr
 		f.patchErr = nil
 		f.mu.Unlock()
 		return "", err
+	}
+	if f.mutateBeforePatch != nil {
+		for k, v := range f.mutateBeforePatch {
+			f.fields[k] = append([]byte(nil), v...)
+		}
+		f.mutateBeforePatch = nil
+		f.rv++
+	}
+	if preconditionRV != "" && preconditionRV != strconv.Itoa(f.rv) {
+		cur := strconv.Itoa(f.rv)
+		f.mu.Unlock()
+		return "", fmt.Errorf("%w: 前置条件 rv=%s != 当前 rv=%s（窗口内并发写）", ErrSecretConflict, preconditionRV, cur)
 	}
 	if f.OnPatchEnter != nil {
 		select {
@@ -113,6 +134,14 @@ func (f *FakeSecretStore) Patch(ctx context.Context, set map[string][]byte, remo
 	}
 	f.orderedDeliverLocked(ws, Event{Type: EventModified, RV: rv, Data: data})
 	return rv, nil
+}
+
+// MutateBeforePatch 设定一次性注入：下一次 Patch 在前置条件检查前先应用这组
+// 外部变更并递增 rv（#186 竞态回归——制造「读取之后、写入之前」的并发写）。
+func (f *FakeSecretStore) MutateBeforePatch(fields map[string]string) {
+	f.mu.Lock()
+	f.mutateBeforePatch = fields
+	f.mu.Unlock()
 }
 
 // Watch implements SecretStore：注册 watcher 后阻塞至 ctx 取消。

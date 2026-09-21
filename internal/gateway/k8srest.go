@@ -244,7 +244,11 @@ func watchEvent(typ string, obj secretObject) (Event, error) {
 // 其他键或元数据（map[string][]byte 的 JSON 编码即 base64 data 形态）。remove 中的
 // 键以 null 置删——改名靠"同一次请求内增新键 + 删旧键"拿原子性（一次 PATCH = 一次
 // 写入事务；RBAC 只有单对象 get/watch/patch，用不了 update）。
-func (s *K8sRESTStore) Patch(ctx context.Context, set map[string][]byte, remove []string) (string, error) {
+// preconditionRV 非空时携带 metadata.resourceVersion 作为乐观并发前置条件：
+// 与 apiserver 当前值不一致 → 409 → ErrSecretConflict（写入不落盘）。这是
+// k8s API 的标准 PATCH 语义（patch 中包含 resourceVersion 即视为前置条件）；
+// #186 起预置组写路径使用，live 行为验证项见该 issue。
+func (s *K8sRESTStore) Patch(ctx context.Context, set map[string][]byte, remove []string, preconditionRV string) (string, error) {
 	tok, err := s.token()
 	if err != nil {
 		return "", err
@@ -256,11 +260,15 @@ func (s *K8sRESTStore) Patch(ctx context.Context, set map[string][]byte, remove 
 	for _, k := range remove {
 		fields[k] = nil
 	}
-	body, err := json.Marshal(map[string]map[string]any{"data": fields})
+	body := map[string]any{"data": fields}
+	if preconditionRV != "" {
+		body["metadata"] = map[string]any{"resourceVersion": preconditionRV}
+	}
+	raw, err := json.Marshal(body)
 	if err != nil {
 		return "", fmt.Errorf("编码 merge patch: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, s.apiBase.String()+s.secretPath(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, s.apiBase.String()+s.secretPath(), bytes.NewReader(raw))
 	if err != nil {
 		return "", err
 	}
@@ -273,7 +281,11 @@ func (s *K8sRESTStore) Patch(ctx context.Context, set map[string][]byte, remove 
 		return "", fmt.Errorf("patch secret: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	switch {
+	case resp.StatusCode == http.StatusOK:
+	case resp.StatusCode == http.StatusConflict:
+		return "", fmt.Errorf("%w: %s/%s（读-判-写窗口内有并发写）", ErrSecretConflict, s.namespace, s.secretName)
+	default:
 		return "", fmt.Errorf("patch secret: HTTP %d", resp.StatusCode)
 	}
 	var obj secretObject
