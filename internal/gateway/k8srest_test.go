@@ -1,9 +1,12 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -473,10 +476,13 @@ func TestK8sRESTWatchUsesCollectionWithFieldSelector(t *testing.T) {
 // 回归（live 事故第二层教训）：watch 响应 200 但内容是明文对象（无
 // type/object 包装）时，必须报出可定位的错误，而不是无信息的
 // "unexpected end of JSON input"。
+// （#183 P0 追加）错误串必须零携带 Secret 内容——明文与 base64 形态都算泄露
+// （base64 不是脱敏）。
 func TestK8sRESTWatchPlainObjectResponseFailsLoudly(t *testing.T) {
+	marker := "marker-upstream-key-do-not-leak"
 	api := newFakeAPIServer(t, map[string][]byte{
 		SecretKeyUpstreamBaseURL: []byte("http://upstream.example:3000"),
-		SecretKeyUpstreamAPIKey:  []byte("k"),
+		SecretKeyUpstreamAPIKey:  []byte(marker),
 		SecretKeyAdminToken:      []byte("a"),
 	})
 	api.mu.Lock()
@@ -492,6 +498,64 @@ func TestK8sRESTWatchPlainObjectResponseFailsLoudly(t *testing.T) {
 	if strings.Contains(err.Error(), "unexpected end of JSON input") {
 		t.Fatalf("错误不应退化为无信息 EOF 字样: %v", err)
 	}
+	if !strings.Contains(err.Error(), "帧长") {
+		t.Fatalf("错误应保留帧长度等可定位信息: %v", err)
+	}
+	if leaked := containsSecret(err.Error(), marker); leaked != "" {
+		t.Fatalf("错误串携带了 Secret 内容（%s 形态），red-line 违规: %v", leaked, err)
+	}
+}
+
+// containsSecret 判断 s 是否携带 marker 的明文或 base64 形态——redaction 断言
+// 的统一口径（异常响应对端是 JSON 时，正文里出现的是 base64 编码的 data 值）。
+func containsSecret(s, marker string) string {
+	if strings.Contains(s, marker) {
+		return "明文"
+	}
+	if enc := base64.StdEncoding.EncodeToString([]byte(marker)); strings.Contains(s, enc) {
+		return "base64"
+	}
+	return ""
+}
+
+// TestK8sRESTPlainObjectWatchRedactedThroughStore —— P0 全链路泄露回归：
+// 明文 Secret 对象的 watch 异常 → k8srest 错误串 → store.go runWatch 断开日志，
+// 任何一环都不得携带 Secret 内容（k8srest 错误串的内容无关不变式 + 日志聚合链）。
+func TestK8sRESTPlainObjectWatchRedactedThroughStore(t *testing.T) {
+	marker := "marker-upstream-key-do-not-leak"
+	api := newFakeAPIServer(t, map[string][]byte{
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example:3000"),
+		SecretKeyUpstreamAPIKey:  []byte(marker),
+		SecretKeyAdminToken:      []byte("a"),
+	})
+	api.mu.Lock()
+	api.plainOnCollectionWatch = true
+	api.mu.Unlock()
+	tokenFile := writeToken(t, "t0")
+	src, err := NewK8sRESTStore(api.srv.URL, "agents", "llm-gateway-secrets", tokenFile, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	s, err := StartStore(context.Background(), src, StoreOptions{
+		Log:         log.New(&buf, "", 0),
+		BackoffBase: time.Millisecond, BackoffMax: 5 * time.Millisecond,
+		PatchTimeout: time.Second,
+	})
+	if err != nil {
+		t.Fatalf("StartStore: %v", err)
+	}
+	defer s.Close()
+	eventually(t, "断开日志至少出现一次", func() bool {
+		return strings.Contains(buf.String(), "secret watch 断开")
+	})
+	if leaked := containsSecret(buf.String(), marker); leaked != "" {
+		t.Fatalf("watch 断开日志携带了 Secret 内容（%s 形态），red-line 违规:\n%s", leaked, buf.String())
+	}
+	// 重连计数（#183 P4）：明文对象异常让 watch 持续失败重连，计数必须推进
+	// （本测试因此同时覆盖 runWatch 真实重连循环与计数器——fake 的已建立
+	// watch 不会自行断线，重连路径只有这里以真 REST 源走到）
+	eventually(t, "watch 重连计数推进", func() bool { return s.Metrics().WatchReconnects >= 2 })
 }
 
 func TestK8sRESTPatchMergePatchSemantics(t *testing.T) {

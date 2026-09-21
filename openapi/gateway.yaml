@@ -235,6 +235,32 @@ paths:
               schema:
                 $ref: "#/components/schemas/HealthView"
 
+  /admin/metrics:
+    get:
+      operationId: getAdminMetrics
+      summary: 热载健康事件计数（只读，不含配置值）
+      description: >
+        进程内计数器快照（重启清零）：上游切换次数（按来源分管理面 Apply
+        与 secret-watch 热载）、watch 重连与错误、Apply 写回 Secret 失败、
+        以及 relist 结果覆盖内存次数——后者是「写回失败后生效配置被
+        Secret 旧值静默回滚」的观测面。字段全部为非负整数计数，不含任何
+        配置值或密钥。
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: 计数快照
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MetricsView"
+        "401":
+          description: 缺少或错误的 Bearer admin-token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /admin/probe:
     post:
       operationId: postAdminProbe
@@ -689,6 +715,41 @@ components:
             脱敏摘要（如"上游返回 502"、"链路可达：上游对 /v1/models
             返回 HTTP 404（能力探测非 2xx，/v1/responses 可用性以数据面
             实测为准）"；不含 key/完整 URL）
+
+    MetricsView:
+      type: object
+      required:
+        - generation
+        - switchAdmin
+        - switchSecretWatch
+        - watchReconnects
+        - watchErrors
+        - writebackFailures
+        - relistOverwrites
+      properties:
+        generation:
+          type: integer
+          description: 当前生效配置代数
+        switchAdmin:
+          type: integer
+          description: 管理面 Apply 引发的配置切换次数（受理即生效口径）
+        switchSecretWatch:
+          type: integer
+          description: watch 流内事件引发的热载次数（外部 kubectl patch 等）
+        watchReconnects:
+          type: integer
+          description: watch 断开后重连次数（含 410 触发的立即 relist）
+        watchErrors:
+          type: integer
+          description: watch ERROR 事件与 relist 失败次数
+        writebackFailures:
+          type: integer
+          description: Apply 受理后写回 Secret 失败次数（失败后同值重提会强制重发）
+        relistOverwrites:
+          type: integer
+          description: >
+            relist 结果覆盖内存次数——写回失败后重连时，生效配置被 Secret
+            旧值回滚的静默路径计数（auditLog 有痕，此处量化）
 
     HealthzView:
       type: object
