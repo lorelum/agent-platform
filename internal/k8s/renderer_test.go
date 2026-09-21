@@ -374,6 +374,7 @@ func TestRenderInvalidSpec(t *testing.T) {
 		{"空 tag", func(s *WorkerSpec) { s.Image.Tag = "" }},
 		{"缺次版本号", func(s *WorkerSpec) { s.Image.Tag = "baseline-v2" }},
 		{"缺 baseline 前缀", func(s *WorkerSpec) { s.Image.Tag = "v2.15" }},
+		{"大写 V 前缀", func(s *WorkerSpec) { s.Image.Tag = "baseline-V2.15" }},
 		{"tag 带后缀", func(s *WorkerSpec) { s.Image.Tag = "baseline-v2.15-beta" }},
 		{"非法 cpu quantity", func(s *WorkerSpec) { s.Resources.Requests.CPU = "fast" }},
 		{"非法 memory quantity", func(s *WorkerSpec) { s.Resources.Limits.Memory = "4GB内存" }},

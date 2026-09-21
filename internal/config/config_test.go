@@ -119,6 +119,7 @@ func TestLoadRejectsInvalidWorkerImageTag(t *testing.T) {
 	for _, tag := range []string{
 		"baseline-v2",                       // 缺次版本号
 		"v2.15",                             // 缺 baseline- 前缀（非共享发布命名空间）
+		"baseline-V2.15",                    // 大写 V（git tag 大小写敏感，纪律形态唯一）
 		"baseline-v2.15-beta",               // 非发布形态（发布 tag 无后缀）
 		"sha256:" + strings.Repeat("a", 64), // 旧 digest pin 形态（v2.15 起不再接受）
 	} {
