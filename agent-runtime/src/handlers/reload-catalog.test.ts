@@ -175,7 +175,12 @@ test('重连等待超时（supervisorctl 成功但 ws 未回）→ -32000', asyn
 });
 
 test('晚重连（stop 慢/退避节奏下第 N 次轮询才连上）仍在预算内 → restarted:true（v2.11 live 回归）', async () => {
-  const h = setup();
+  // 预算放大（50ms → 5s）：假时钟只压平 sleep（每轮 1ms），预算判据仍是
+  // 真实墙钟（waitReconnected 用 Date.now）——默认 50ms 在 loaded runner 上
+  // 单个 setTimeout(1ms) 就可能超支（2026-09-26 CI 实锤：两个 suite 并发
+  // 跑同一自托管 runner，3 个轮询拖过预算 → 假超时失败）。轮询本身仍 1ms
+  // 翻转，用例耗时不变；超时路径的用例继续用默认小预算快进快出。
+  const h = setup({ reconnectWaitMs: 5_000 });
   h.reconnectAfterSleeps = 3; // supervisorctl 返回后 ws 尚未连上，等 3 个轮询周期才翻转
   h.send({ id: 1, method: 'agent/reload-catalog', params: { catalogSHA256: sha(h.catalog) } });
   const res = resultOf(JSON.parse(await h.next()) as Frame);
