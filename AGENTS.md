@@ -16,7 +16,7 @@ AgentPlatform：自托管 Agent 运行平台（K8s 集群上以容器运行 code
 - `web/` — 前端 OpenAPI 类型生成目标（独立 npm 包，页面实现后续任务接入）
 - `ipc/` — IPC 契约（Go↔TS NDJSON JSON-RPC，`ipc.schema.json` 唯一源）
 - `openapi/` — HTTP 契约目录：`openapi.yaml`（control-plane，gen:api 源）+ `gateway.yaml`（llm-gateway 管理 API，不走 gen:api，由 internal/gateway 测试核对）
-- `deploy/baseline/` — 基础设施 + worker 镜像构建线（密钥集群侧 bootstrap/版本全 pin；worker 供给面已退役 #110——manifest 生成/部署归控制面）
+- `deploy/baseline/` — 网关过渡载体 + 密钥脚本 + worker 镜像构建线（**静态面已移库 infra-gitops `apps/prod/agents/`，ADR 0016**；worker 供给面已退役 #110）
 - `deploy/platform/` — 平台自身镜像与部署（control-plane Dockerfile）
 - `docs/adr/` — 架构决策记录（Nygard 格式）
 - `docs/acceptance/` — 里程碑集成验收记录（live 实测证据，过程留痕在对应 issue）
@@ -56,7 +56,7 @@ AgentPlatform：自托管 Agent 运行平台（K8s 集群上以容器运行 code
 ## Git
 
 - 不直接提交 `main`；一律 PR；一个 issue 一个 PR（功能单元粒度，不按阶段拆）
-- **发布 PR 必须预引本 PR 将打的 `baseline-vX.Y` tag**（三线统一，v2.15 起）：网关 manifest image tag、CP manifest image tag、CP manifest 的 worker env `CONTROL_PLANE_WORKER_IMAGE_TAG`——merge + release-retag 后 tag 即可用，不存在事后回填环节（worker 线旧 digest pin 的回填类目已随 tag pin 退役，v2.14 及以前的历史见 deploy/baseline/README「worker 镜像升级路径」）
+- **发布 PR 预引规则（ADR 0016 双仓 SOP，过渡态）**：网关线仍预引本仓 `llm-gateway-v2.yaml` image tag（PR2 移库后同转 infra-gitops）；CP image tag 与 worker env `CONTROL_PLANE_WORKER_IMAGE_TAG` 已随静态面移库 **infra-gitops `apps/prod/agents/`**——merge + release-retag 后在 infra-gitops 侧提 **bump PR** → Flux rollout（顺序纪律：tag 先、bump 后；提前 bump = ImagePullBackOff 自愈但有告警噪音）。tag 不可复用纪律不变（v2.14 及以前 digest pin 历史见 deploy/baseline/README「worker 镜像升级路径」）
 - 分支命名：`feat/<scope>-<简述>` / `fix/<scope>-<简述>` / `docs/<主题>` / `chore/<主题>`，从最新 `origin/main` 切出（与 project-conventions §6 / ap-pr-create 一致）
 - Conventional Commits（`feat: ...` / `fix: ...` / `chore: ...` / `docs(adr): ...`）；PR 链接 issue
 - 行为变更（API 契约/部署形态/架构）先 issue 对齐再实现

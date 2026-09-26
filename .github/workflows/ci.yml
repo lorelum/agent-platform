@@ -441,7 +441,9 @@ jobs:
         run: |
           set -euo pipefail
           # nginx 版 llm-gateway 已退役（#66 切换）：镜像不再构建/retag，
-          # 既有 baseline-v1.x tag 留存 GHCR 供 rollback.sh tag 慢档回滚
+          # 既有 baseline-v1.x tag 留存 GHCR 供手动 tag 直拉回滚
+          # （rollback.sh 已随静态面接管退役，ADR 0016——回滚 = infra-gitops
+          #   git revert / kubectl set image，见 deploy/baseline/README）
           for img in control-plane codex-worker llm-gateway-v2; do
             echo ">> ${img}:${RELEASE_TAG} <- sha-${SHORT_SHA}"
             docker buildx imagetools create \
