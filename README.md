@@ -1,6 +1,6 @@
 # AgentPlatform
 
-自托管 Agent 运行平台：在 k3s 集群中以容器运行 codex / pi 等 coding agent，由控制面（control-plane）统一负责生命周期调度、会话交互与任务队列；外部入口经 Cloudflare Tunnel 进入，模型流量经中转站接入。
+自托管 Agent 运行平台：在 Kubernetes 集群中以容器运行 codex / pi 等 coding agent，由控制面（control-plane）统一负责生命周期调度、会话交互与任务队列；入口为集群私有内网域 `*.agent.internal.lorelum.com`（RKE2 / ADR 0015），模型流量经集群内中转（newapi）接入。
 
 > 当前状态：Go 化框架完成（混合架构：Go 编排面 + TS 会话面，ADR 0001）。仓库为 Go 结构 + agent-runtime（TS 会话面）。`deploy/` 是已验证的部署基线（见 [deploy/README.md](./deploy/README.md)）。
 

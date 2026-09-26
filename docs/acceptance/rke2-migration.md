@@ -89,8 +89,11 @@ done
 ### 1.3 paseo 入口（证书 READY 后）
 
 ```bash
+kubectl --kubeconfig <新KUBECONFIG> -n agents apply -f manifests/worker-router.yaml
 kubectl --kubeconfig <新KUBECONFIG> -n agents apply -f manifests/paseo-ingress.yaml
-# IngressRoute（websecureinternal 通配）+ TLSOption internal
+# worker-router Service（selector → CP pod:8091 vhost）先于 IngressRoute：
+# 后端 Service 缺失 = Traefik 无 endpoint、手机 ws 直接 1006（窗口实测缺口；
+# apply.sh 的 paseo ingress 步已同步补 apply）
 ```
 
 ## 阶段 2：数据迁移（维护窗口，单写者纪律）
@@ -114,9 +117,21 @@ kubectl -n agents --kubeconfig <老KUBECONFIG> run wal-checkpoint --rm -it \
 # .db-wal/.db-shm 应清零/消失；随后导出单文件（kubectl cp）+ md5 留档
 ```
 
+- 临时 pod 必须 `securityContext: runAsUser/runAsGroup/fsGroup 1000`（CP 镜像
+  USER node=1000；默认 uid 错位 → SQLite 退只读打开 → checkpoint 报 readonly，
+  窗口实测）
+- **checkpoint 输出未核验（busy=0）且 `-wal` 清零确认前，禁止 `kubectl cp`**：
+  窗口实测曾在 checkpoint 报错后继续导出，拿到缺 WAL 的旧快照——`integrity_check`
+  对旧快照同样返回 ok，只有源头核验能兜住。`0|N|N` 与 `0|0|0` 均为成功形态
+  （后者 = WAL 已在连接打开时自动恢复进主库：主库 mtime 前跳 + `-wal`/`-shm`
+  消失即证据）
+
 ### 2.3 新集群灌库
 
 ```bash
+kubectl --kubeconfig <新KUBECONFIG> -n agents apply -f ../../platform/control-plane-rbac.yaml
+# ^ SA/Role/RoleBinding——漏 apply 则 Pod 因 SA 不存在卡创建（窗口实测缺口；
+#   老集群为历史存量，runbook 初版漏引）
 kubectl --kubeconfig <新KUBECONFIG> -n agents apply -f ../../platform/control-plane.yaml
 kubectl --kubeconfig <新KUBECONFIG> -n agents scale deploy control-plane --replicas=0
 # 临时 pod 挂 control-plane-data，kubectl cp 灌入覆盖空库，并删除空库残留的 -wal/-shm
@@ -134,14 +149,30 @@ reconcile 会立刻把 DB 内 worker 行改写为 ctr- 域形态并触发重建�
 
 ## 阶段 3：接线与验证
 
-### 3.1 reconcile 自动重建 worker
+### 3.1 worker 重建——release → session start 接力（reconcile 是 repair-only）
 
-CP 起来后 60s 内 reconcile 按 DB 期望态重建 3 个 worker（空 PVC、新域 hostnames
-自动派生、镜像经节点凭据拉取）：
+初版此处写"reconcile 自动重建"，窗口实测证伪：reconcile 对 NotFound 只报错不
+创建（`internal/k8s/reconcile.go`），迁移过来的 running 行 + 对象缺失会被打
+`failed/object_missing`（不在重试白名单）。真实路径（窗口实测走通，纯 API、
+CP 保持运行）：
 
 ```bash
-kubectl --kubeconfig <新KUBECONFIG> -n agents get pods -w   # 等 ctr-* 全部 Ready
+# ① 逐台 release——Release 接受 running/failed（storage CAS 顺带清
+#    failure_reason），Scale 对 missing object 显式容忍
+curl -sS -X POST -H "Authorization: Bearer <api-token>" \
+  http://control-plane.agents.svc.cluster.local:8090/v1/containers/<ctr-id>/release
+# ② 逐台 session start（body {}）——唤醒钩子同步重供给：同 ID 全新对象
+#    （Deployment/Service/PVC×3/ConfigMap/IPC Secret）、空 PVC、hostname 自动
+#    派生 ctr-<hex12>.agent.internal.lorelum.com；session 调用本身可能因
+#    runtime 未就绪报错——无妨，唤醒副作用已完成
+curl -sS -X POST -H "Authorization: Bearer <api-token>" -d '{}' \
+  http://control-plane.agents.svc.cluster.local:8090/v1/containers/<ctr-id>/session
+# ③ watch 等 3 个 ctr-* Ready
+kubectl --kubeconfig <新KUBECONFIG> -n agents get pods -w
 ```
+
+CP API Service 端口 = **8090**（targetPort 8080）——直打 ClusterIP:8080 不通
+（窗口实测踩坑）。
 
 ### 3.2 网关上游切换三动作（Secret watch 热载零重启）
 
@@ -190,3 +221,26 @@ Traefik → vhost → paseo daemon → worker → 网关 → newapi → 模型�
 | 阶段 2.3 scale 1 之后 | **fix-forward**（老线无法服务 ctr- 域 worker 行） | 接受割接后写入丢失 |
 | 网关上游 | patch 回老值（热载秒级） | 独立于 DB 回滚 |
 | 手机 | 配回老地址（老集群未销毁期间） | 逐台操作 |
+
+## 验收记录（2026-09-26，live）
+
+**结论：迁移成功。** 自动化项全绿 + 手机三台实连通过。窗口全程四项障碍全部
+fix-forward（均经门禁停下—取证—决策—授权流程处置）：
+
+| # | 障碍 | 处置 |
+|---|---|---|
+| 1 | apply.sh 双栈节点渲染非法 CIDR；网关对迁移老值（IP literal）fail-closed 起不来 | 热修取 IPv4（#199 回库）；生效槽 + goat/zai 预置组 base-url 提前 patch 域名形态（预置组本不阻塞启动，属激活期 latent 陷阱顺手修） |
+| 2 | v2.16/v2.17 CP 镜像均载 worker- 前缀（#194 改码未 bump 镜像；ctr- 是编译期常量，无 env 通路） | 补切 baseline-v2.18（PR #199，发布 SOP 全链演练：预引→merge→tag→retag） |
+| 3 | reconcile 是 repair-only：running 行 + 对象缺失 → failed/object_missing（不在重试白名单） | release×3 → session×3 唤醒钩子重供给（3.1 已按实改写） |
+| 4 | worker-router Service / control-plane-rbac.yaml 被引用但从未部署（老集群历史存量，apply.sh 与 runbook 双漏） | 窗口内补 apply；本 PR 补录接线与步骤 |
+
+关键证据：证书 LE DNS-01 80 秒签发；DB md5 三方一致（checkpoint 收口后
+integrity ok、containers=3、WAL 全量并入）；网关 E2E `/v1/models` 由 401 → 200 +
+模型列表（数据面全链闭环：探针→网关→NP→newapi）；3 worker Ready + 9 PVC Bound；
+手机 `ctr-<hex12>.agent.internal.lorelum.com`（phone / test-2 / smoke-v210）三台
+实连成功。最终镜像形态：CP baseline-v2.18 / 网关 v2.15 / worker v2.17。
+
+遗留（不阻塞验收）：goat/zai 预置组 api-key 待 newapi 侧重发后 patch（激活前
+完成即可）；网关 v2.15 二进制（矩阵语义已由 env 退役达成，更严代码随下次 tag
+自然带入）；阶段 4 老集群退役（观察期；CF `*` 通配与 `tls-lorelum-com` 为共用
+设施不随删）；worker PVC 数据不迁 = 方案 B 既定语义，验收时确认无捞取需求。

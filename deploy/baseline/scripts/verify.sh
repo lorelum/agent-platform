@@ -72,6 +72,16 @@ else
   bad "RBAC verbs 异常: ${verbs:-未读取到}"
 fi
 
+# paseo 接线：worker-router Service 必须有 endpoint——缺失 = IngressRoute 无后端，
+# 手机 ws 直接 1006（迁移窗口实测缺口，症状离原因两级远）
+wr_ep="$("${KUBECTL}" -n "${NS}" get endpoints worker-router \
+  -o jsonpath='{.subsets[0].addresses[0].ip}' 2>/dev/null || true)"
+if [ -n "${wr_ep}" ]; then
+  ok "worker-router endpoints 非空（IngressRoute → CP vhost 接线在位）"
+else
+  bad "worker-router 无 endpoints（手机将 1006——先 apply manifests/worker-router.yaml）"
+fi
+
 echo "== ④ 人工项（无法脚本化）=="
 echo "  - 手机 Paseo app 配对（fresh namespace 首次）：ctr-<hex12>.agent.internal.lorelum.com + 密码"
 echo "  - 发一条消息并收到回复（链路: 私有 Traefik websecureinternal → control-plane vhost → paseo daemon → worker → 网关 → 模型）"

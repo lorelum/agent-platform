@@ -10,7 +10,7 @@
 ```bash
 TOKEN=$(kubectl -n agents get secret control-plane-secrets -o jsonpath='{.data.api-token}' | base64 -d)
 CP=$(kubectl -n agents get svc control-plane -o jsonpath='{.spec.clusterIP}')
-BASE="http://${CP}:8090"   # Service 8090 → 容器 8080；k3s 节点宿主可直连 ClusterIP
+BASE="http://${CP}:8090"   # Service 8090 → 容器 8080；单节点宿主可直连 ClusterIP（RKE2 实测）
 
 # 冒烟：
 curl -s -H "Authorization: Bearer $TOKEN" "$BASE/healthz"

@@ -4,7 +4,7 @@
 
 ## 项目
 
-AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi 等 agent，控制面统一调度）。
+AgentPlatform：自托管 Agent 运行平台（K8s 集群上以容器运行 codex / pi 等 agent，控制面统一调度；现部署 RKE2，ADR 0015）。
 混合架构（ADR 0001）：**Go 编排面**（cmd/control-plane + internal/）+ **TS 会话面**（agent-runtime，node 子进程）。
 
 ## 布局
