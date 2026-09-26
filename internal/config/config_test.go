@@ -221,6 +221,21 @@ func TestLoadPaseoExposureValid(t *testing.T) {
 	}
 }
 
+// TestLoadPaseoExposureValidMultiLabelSuffix 多标签域后缀正例（#193 迁移形态
+// agent.internal.lorelum.com）——锁定 domainSuffixRe 对多标签后缀的放行，
+// 防 vhost 域名派生与 live 值被未来收紧悄悄拒掉。
+func TestLoadPaseoExposureValidMultiLabelSuffix(t *testing.T) {
+	setPaseoExposureEnv(t)
+	t.Setenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX", "agent.internal.lorelum.com")
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("合法暴露面配置应通过（多标签后缀）: %v", err)
+	}
+	if c.PaseoDomainSuffix != "agent.internal.lorelum.com" {
+		t.Fatalf("配置未生效: %+v", c)
+	}
+}
+
 func TestLoadPaseoExposureRequiresKubernetes(t *testing.T) {
 	// 未配置 K8s（stdio 默认）而启用暴露面 → fail-closed
 	t.Setenv("CONTROL_PLANE_PASEO_EXPOSURE_ENABLED", "true")

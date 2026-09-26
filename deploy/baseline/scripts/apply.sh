@@ -120,8 +120,12 @@ apply_paseo_ingress() {
   # 症状远）。证书由 infra-gitops 侧 cert-manager Certificate 签发落位
   #（*.agent.internal.lorelum.com 通配，单一源自动续期——就位检查见迁移
   # runbook；apply.sh 只消费不创建）
-  if ! "${KUBECTL}" -n "${NS}" get secret agents-agent-internal-tls >/dev/null 2>&1; then
-    echo "缺 Secret agents-agent-internal-tls（*.agent.internal.lorelum.com 通配证书，cert-manager 经 infra-gitops Certificate 供给）——就位步骤见迁移 runbook 前置项" >&2
+  # 空的对象（无 tls.crt）也拒绝——存在性 + 内容双重校验
+  local cert
+  cert="$("${KUBECTL}" -n "${NS}" get secret agents-agent-internal-tls \
+    -o jsonpath='{.data.tls\.crt}' 2>/dev/null || true)"
+  if [ -z "${cert}" ]; then
+    echo "缺 Secret agents-agent-internal-tls 或 tls.crt 为空（*.agent.internal.lorelum.com 通配证书，cert-manager 经 infra-gitops Certificate 供给）——就位步骤见迁移 runbook 前置项" >&2
     exit 1
   fi
   "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/paseo-ingress.yaml"

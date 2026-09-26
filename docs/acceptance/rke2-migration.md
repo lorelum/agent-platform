@@ -95,9 +95,7 @@ kubectl -n agents --kubeconfig <老KUBECONFIG> get pods -l app.kubernetes.io/nam
 ### 2.2 WAL 收口与导出（live 实测 WAL 曾为主文件 15 倍——裸拷必丢数据）
 
 ```bash
-# 老 PVC 上 checkpoint（节点 local-path 目录直跑，或临时 pod 挂 PVC 执行）：
-kubectl -n agents --kubeconfig <老KUBECONFIG> exec deploy/control-plane -- ls -la /data/ 2>/dev/null || true
-# CP 已停——用临时 pod（镜像含 sqlite3，如 keinos/sqlite3）挂 control-plane-data：
+# 老 PVC 上 checkpoint（CP 已停——用临时 pod 挂 PVC 执行，镜像含 sqlite3）：
 kubectl -n agents --kubeconfig <老KUBECONFIG> run wal-checkpoint --rm -it \
   --image=keinos/sqlite3 --restart=Never \
   --overrides='{"spec":{"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"control-plane-data"}}],"containers":[{"name":"c","image":"keenos/sqlite3","command":["sqlite3","/data/control-plane.db","PRAGMA wal_checkpoint(TRUNCATE);"],"volumeMounts":[{"name":"data","mountPath":"/data"}]}]}}'
@@ -140,10 +138,14 @@ kubectl --kubeconfig <新KUBECONFIG> -n agents get pods -w   # 等 ctr-* 全部 
 # ② patch Secret（域名形态 + :3000——IP literal 会被配置面矩阵拒绝）：
 kubectl --kubeconfig <新KUBECONFIG> -n agents patch secret llm-gateway-secrets \
   -p '{"stringData":{"upstream-base-url":"http://newapi.infra-prod.svc.cluster.local:3000","upstream-api-key":"<token>"}}'
-# ③ 经网关数据面 E2E 实测（死窗至此关闭）：
-kubectl --kubeconfig <新KUBECONFIG> -n agents run gw-e2e --rm -it --image=curlimages/curl --restart=Never -- \
-  curl -s -H "Authorization: Bearer $(kubectl --kubeconfig <新KUBECONFIG> -n agents get secret llm-gateway-secrets -o jsonpath='{.data.upstream-api-key}' | base64 -d)" \
-  http://gateway:8080/v1/models
+# ③ 经网关数据面 E2E 实测（死窗至此关闭）。
+# 探针必须带 app=codex-worker label：网关 ingress NP 对数据面 :8080 仅放行
+# worker 与 control-plane 来源，无标签 pod 会被 NP 拒（超时——极易误报成
+# "切换失败"）。无需 Authorization 头：数据面丢弃入站凭据，上游 Bearer 由
+# 网关注入
+kubectl --kubeconfig <新KUBECONFIG> -n agents run gw-e2e --rm -it \
+  --labels="app=codex-worker" --image=curlimages/curl --restart=Never -- \
+  curl -s http://gateway:8080/v1/models
 ```
 
 ### 3.3 冒烟与手机重配对
