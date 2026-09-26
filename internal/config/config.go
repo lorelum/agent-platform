@@ -64,13 +64,13 @@ type Config struct {
 	MaxContainers         int
 	// Paseo 暴露面（#127 中心分发 + CP vhost；入口见 ADR 0012 一级化）：启用后
 	// CP 监听 vhost 端口按 Host 分发到 worker Service :6767，worker 的 paseo
-	// config hostnames 派生 worker-<hex12>.<域>。未启用 = 不监听、不派生
+	// config hostnames 派生 ctr-<hex12>.<域>。未启用 = 不监听、不派生
 	//（零行为变化）。
 	PaseoExposureEnabled bool
-	PaseoDomainSuffix    string // hostname = worker-<hex12>.<suffix>，一级域如 lorelum.com
+	PaseoDomainSuffix    string // hostname = ctr-<hex12>.<suffix>，多标签域，如 agent.internal.lorelum.com
 	// PaseoVhostListen vhost 监听地址：必须为具体 IP 字面量:port（常驻化后
-	// 经 downward API 注入 Pod IP；禁通配地址——vhost 仅集群内可达，公网
-	// 入口为 CF 橙云 → Traefik 443，ADR 0012）。
+	// 经 downward API 注入 Pod IP；禁通配地址——vhost 仅集群内可达，入口为
+	// 集群私有内网 Traefik，ADR 0012 修订）。
 	PaseoVhostListen string
 }
 
