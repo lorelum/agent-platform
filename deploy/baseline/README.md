@@ -1,6 +1,6 @@
 # Codex Worker + Paseo 基线（RKE2 core-01 部署基线；k3s 线历史见 git 与 ADR）
 
-> 已验证并固化的部署基线。**worker 供给面已退役（#110，2026-09）**；**静态面已移库 infra-gitops `apps/prod/agents/` 并由 Flux 接管（ADR 0016，infra-gitops PR #9，2026-09-26）——ns/CP/router/paseo ingress 的 manifest 与部署职责不在本目录**。现存内容 = 网关过渡载体（PR2 移库后 apply.sh 退役）+ 密钥脚本 + worker 镜像构建线（Dockerfile/依赖/supervisord，控制面供给的就是这个镜像）。
+> 已验证并固化的部署基线。**worker 供给面已退役（#110，2026-09）**；**静态面（含网关线）已全部移库 infra-gitops `apps/prod/agents/` 并由 Flux 接管（ADR 0016，infra-gitops PR #9 / #10，2026-09-26/27）——ns/CP/router/paseo ingress/网关的 manifest 与部署职责不在本目录**。现存内容 = 密钥脚本 + worker 镜像构建线（Dockerfile/依赖/supervisord，控制面供给的就是这个镜像）。
 > 改动需走 PR 并在验证计划内回归。
 > happy 已退役（#56，2026-09-07）；手机通道 = paseo。
 
@@ -53,16 +53,16 @@
 | `config/model-catalog.json` | codex 模型目录参照（同上，embed 对源；网关自定义模型窗口/思考档位） |
 | `config/paseo-config.json` | paseo daemon 配置模板（同上，embed 对源） |
 | ~~`manifests/namespace.yaml` / `paseo-ingress.yaml` / `worker-router.yaml`~~ | 已移库 infra-gitops `apps/prod/agents/`（ADR 0016 静态面接管，Flux reconcile；~~`deploy/platform/control-plane.yaml` / `control-plane-rbac.yaml`~~ 同） |
-| `manifests/llm-gateway-v2.yaml` | 网关 Deployment + 双 Service（gateway 数据面/gateway-admin-v2 管理面）+ RBAC + 双 NetworkPolicy（`__NODE_IP__` 由 apply.sh 渲染；PR2 移库后换节点 IP 字面值，ADR 0016 决策 3） |
+| ~~`manifests/llm-gateway-v2.yaml`~~ | 已移库 infra-gitops `apps/prod/agents/llm-gateway-v2.yaml`（ADR 0016 决策 7 第二步，PR #10；`__NODE_IP__` 已换节点 IP 字面值 ×2——决策 3，节点更换清单落该仓 README） |
 | `manifests/llm-gateway-secrets.yaml.example` | 网关上游配置模板（真实对象集群侧 bootstrap，仓库零密钥） |
 | `manifests/secrets.yaml.example` | happy-secrets 模板（worker 共享密钥；对象名历史遗留，happy 已退役 #56） |
 | ~~`manifests/codex-worker*.yaml`~~ | 已删除（#110 供给面退役：worker 由控制面供给，不再有 baseline manifest） |
 | ~~`scripts/gen-workers.sh`~~ | 已删除（同上） |
 | ~~`users.txt.example`~~ | 已删除（#110：唯一消费者 gen-workers.sh 已退役） |
 | `scripts/bootstrap-secrets.sh` | 集群侧密钥引导/校验（逐对象逐键；`--fix` 才写） |
-| `scripts/apply.sh` | 过渡态：secrets 校验 + 网关（静态面已归 Flux，ADR 0016；PR2 网关移库后本脚本退役） |
+| ~~`scripts/apply.sh`~~ | 已删除（ADR 0016 决策 6/7：网关线随 PR #10 移库后整体退役——静态面部署职责全归 Flux；secrets 校验入口 = `bootstrap-secrets.sh` 直调） |
 | `scripts/verify.sh` | 基础设施冒烟（pod/PVC/网关鉴权/paseo 接线；worker 冒烟由平台侧 live 验证承担） |
-| ~~`scripts/rollback.sh`~~ | 已删除（ADR 0016 决策 6：回滚语义 git 化——静态面 = infra-gitops git revert；网关过渡期手动 `kubectl set image`） |
+| ~~`scripts/rollback.sh`~~ | 已删除（ADR 0016 决策 6：回滚语义 git 化——infra-gitops git revert / bump PR 回退旧 tag） |
 | `scripts/build-images.sh` | 本地开发构建推 GHCR（正式镜像流 = CI） |
 
 ## 部署（RKE2 core-01）
@@ -82,17 +82,16 @@
 
 ```bash
 cd agent-platform/deploy/baseline
-./scripts/apply.sh all            # 过渡态：secrets 校验 + 网关（静态面归 Flux，ADR 0016）
-./scripts/verify.sh               # 基础设施冒烟（人工项除外）
+./scripts/bootstrap-secrets.sh     # 密钥存在性校验（不写值；--fix 才写）
+./scripts/verify.sh                # 基础设施冒烟（人工项除外）
 ```
 
 改配置 / 回滚：
 
 ```bash
 vi config/codex-config.toml       # 改后同步 internal/k8s/defaults/ embed 副本（控制面投影真源）
-# 静态面（ns/CP/router/ingress）回滚 = infra-gitops 对应 PR 的 git revert（ADR 0016）
-# 网关过渡期回滚 = kubectl -n agents set image deploy/llm-gateway-v2 \
-#   llm-gateway-v2=ghcr.io/lorelum/agent-platform/llm-gateway-v2:baseline-v<旧版>
+# 静态面（ns/CP/router/ingress/网关）回滚 = infra-gitops 对应 PR 的 git revert，
+# 或 bump PR 回退旧 image tag（ADR 0016）
 ```
 
 worker 扩缩容 / 镜像升级：走控制面（容器 API / env tag，见下方「关键注意」升级路径）。
@@ -140,7 +139,7 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / env tag，见下�
 3. 确认无集群 CP Pod 运行后，启动 host CP（cp-env.sh，DB 指回宿主机路径）
 4. worker-router 恢复 manual-Endpoints 形态（无 selector Service + 节点内网 IP:8091）
 
-**升级（ADR 0016 双仓 SOP）**：本仓发布 PR（网关线仍预引本仓 manifest tag；PR2 移库后同转 infra-gitops）→ merge → main CI 绿 → `git tag` 打在 merge commit → release-retag 从该 commit 的 `sha-*` 零重建复制 → **infra-gitops bump PR**（CP image tag / `CONTROL_PLANE_WORKER_IMAGE_TAG`）→ merge → Flux rollout（CP Recreate 重启 = 手机通道断几秒，reconcile 随后滚 worker；提前 bump = 镜像不存在，ImagePullBackOff 响亮失败自愈）。⚠️ tag 命名空间全仓库统一（一个 tag 同时 stamp 三镜像），**严禁复用已占用 tag**（v1.x = worker/旧 Bun CP 线、v2.0–v2.2 = 网关线）——复用会静默拉到旧镜像。
+**升级（ADR 0016 双仓 SOP）**：本仓发布 PR（不预引 manifest tag——三线 manifest 均已移库 infra-gitops）→ merge → main CI 绿 → `git tag` 打在 merge commit → release-retag 从该 commit 的 `sha-*` 零重建复制 → **infra-gitops bump PR**（CP/网关 image tag + `CONTROL_PLANE_WORKER_IMAGE_TAG`；网关无内容变更可不 bump 网关 tag）→ merge → Flux rollout（CP Recreate 重启 = 手机通道断几秒，reconcile 随后滚 worker；提前 bump = 镜像不存在，ImagePullBackOff 响亮失败自愈）。⚠️ tag 命名空间全仓库统一（一个 tag 同时 stamp 三镜像），**严禁复用已占用 tag**（v1.x = worker/旧 Bun CP 线、v2.0–v2.2 = 网关线）——复用会静默拉到旧镜像。
 
 ## 版本 pin 清单（实测验证过的组合）
 
@@ -161,16 +160,16 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / env tag，见下�
 - 共享一个中转站 key：全部会话共享配额/计费。网关化后（PR② 起）key 仅网关 pod 持有，上游换血对 worker 透明。
 - 密钥出库（#22 / AP-11 §6.7）：真实密钥仅存集群 Secret（bootstrap 创建），仓库只留 `*.example`；轮换 = live patch 零 PR。回滚到出库前 tag（≤v1.1）后，旧密文 key 可能已轮换作废——需要密钥操作时用 `bootstrap-secrets.sh` / `kubectl patch` 恢复，勿重放旧密文。
 - 模型通道：用中转站 OpenAI 协议通道的模型；Anthropic 通道无法接 codex（responses→messages 转换不支持）。
-- **llm-gateway-v2（Go 自研网关，ADR 0003 / Issue #66）**：**已接管稳定服务名 `gateway:8080`**（worker 调用地址零变化；切换 = apply_gateway 分阶段——工作负载 Ready 后才切同名 Service selector 并校验 endpoints，异常自动弹回 selector，最后幂等退役 nginx 对象）。配置热载（Secret watch——集合路径 + fieldSelector；k8s 1.36 单对象路径 watch 被当作 get，v2.0 live 教训 #68）；管理面 `gateway-admin-v2:8081`（Bearer admin-token，Secret 第三键，bootstrap 创建）；轮换 = kubectl patch 零重启。nginx 版已退役（镜像 `baseline-v1.x` 留存 GHCR；回滚 = 过渡期 `kubectl set image`，ADR 0016 后归 infra-gitops git revert）。镜像 tag `baseline-v2.7`（#156：预置组自助管理——网关侧 PUT/DELETE + rename 原子改键名 + 整对值唯一守卫，CP 侧 groups 视图带 baseURL/key 指纹、删除守卫与改名重绑；此前 v2.5 = #146 上游预置组 + profile 引用式绑定、v2.6 = #152 客户端远端状态映射修复，v2.2 为 443 直连矩阵 + 生效审计，v2.3/v2.4 为 CP 常驻化与 CA 根证书修复线——tag 命名空间共享，**网关与 CP 两条内容线同 PR 变更时取同一空闲 tag**；tag 经 main sha retag 创建，见版本清单），基础镜像 digest 已 pin。
+- **llm-gateway-v2（Go 自研网关，ADR 0003 / Issue #66）**：**已接管稳定服务名 `gateway:8080`**（worker 调用地址零变化；切换 = apply_gateway 分阶段——工作负载 Ready 后才切同名 Service selector 并校验 endpoints，异常自动弹回 selector，最后幂等退役 nginx 对象）。配置热载（Secret watch——集合路径 + fieldSelector；k8s 1.36 单对象路径 watch 被当作 get，v2.0 live 教训 #68）；管理面 `gateway-admin-v2:8081`（Bearer admin-token，Secret 第三键，bootstrap 创建）；轮换 = kubectl patch 零重启。nginx 版已退役（镜像 `baseline-v1.x` 留存 GHCR）。**manifest 已移库 infra-gitops `apps/prod/agents/`（ADR 0016 PR2，接管验收 2026-09-27 五项全过：零重启/零漂移/管理者纯正/探针不变/字面值对拍）；镜像 tag 现为该仓 pin（baseline-v2.15，#186 起业务线见 git 史）**，基础镜像 digest 已 pin（builder Dockerfile 仍在本目录）。
 - ws 4500 与 paseo 6767 仅集群内 Service；paseo 入口唯一经集群私有内网链路（CoreDNS rewrite → 私有 Traefik websecureinternal → IngressRoute，ADR 0015）。
 - paseo 手机通道的 **agent 会话**（draft → provider 选 codex）经 `codex app-server` 协议驱动——不弹 CLI trust 询问、不写回 config.toml（未预置 trust 的新目录实测可建 agent），故无需独立 CODEX_HOME/自定义 provider（codex-paseo 曾验证后判定冗余移除）。**terminal 会话**（跑 `codex` CLI TUI）才会弹 trust 询问并撞只读 config——已弃用，手机走 agent 会话。主 codex 的 trust 预置段（`projects."/"` + `projects."/workspace"`，精确匹配不继承父目录）为 CLI/terminal 兜底保留。
 - 模型名注意：llm-gateway 转发的模型带 provider 前缀（`deepseek/deepseek-v4-flash`，非 `deepseek-v4-flash`）；paseo 建 agent 须显式指定模型（CLI `--model` 或 app 选自定义模型——paseo 默认 gpt-6-astra 网关无此 channel）。codex `model_reasoning_effort` 由 paseo 经 `config/read` 读 config.toml 后随 thread 传递（模型不支持则忽略）。
 - 上下文窗口：codex 本地模型表不认识网关自定义模型（fallback 272k×95%≈258k）；`config/model-catalog.json`（model_catalog_json 指向）提供真实窗口/思考档位，改其中 context_window 即调窗口（显示 = 值×95%；deepseek/GLM 真实 1M，默认 400k）。catalog 的 `apply_patch_tool_type` 必须 null（freeform → new-api 非 function 工具 400，#5938 同族）。
-- 镜像 tag 策略（v2.15 起三线统一预引机制；worker 线此前为 digest pin + 事后回填，已随本版退役）：
-  - **网关线**：manifest 引用不可变 tag `:baseline-v2.x` + `IfNotPresent`。**硬规则：网关镜像内容变更（Dockerfile.llm-gateway-v2）必须在同一 PR 内 bump manifest image tag 到 v-next**（#52/#54/#59 三次补漏教训的规则本源）。
-  - **CP 线（ADR 0016 后）**：CP manifest 已移库 infra-gitops——本仓 PR 只管代码与预引 tag；merge + retag 后在 infra-gitops 侧 bump `control-plane` image tag（双仓 SOP）。
-  - **worker 线（v2.15 起 tag pin）**：无 manifest（#110），期望态 = CP env `CONTROL_PLANE_WORKER_IMAGE_TAG`（ADR 0016 后该 env 在 infra-gitops `apps/prod/agents/control-plane.yaml`）。worker 镜像内容变更（Dockerfile.codex-worker / supervisord.conf / worker-package*）或 CP 侧供给代码变更时，**发布 PR 内预引到 v-next**——tag 随 merge + release-retag 即可用。不可变性由纪律保证：tag 仅 CI 写入、**严禁复用**（复用 + IfNotPresent 会静默拉到旧镜像）。
-  - 共同 SOP：发布 PR 内预引 next tag → merge → main CI 绿 → `git tag` 打在 merge commit → release-retag（零重建）→ infra-gitops bump PR → Flux rollout（ADR 0016；网关过渡期由本仓 apply.sh 承载，PR2 后全部归 Flux）。
+- 镜像 tag 策略（v2.15 起三线统一；worker 线此前为 digest pin + 事后回填，已随该版退役；ADR 0016 后三线 manifest 全在 infra-gitops，本仓只剩 builder Dockerfile 与代码）：
+  - **网关线（ADR 0016 后）**：manifest 与 image tag pin 均在 infra-gitops `apps/prod/agents/llm-gateway-v2.yaml`。网关镜像内容变更（Dockerfile.llm-gateway-v2 / cmd/llm-gateway / internal/gateway）走双仓发布链：本仓 PR → tag → retag → infra-gitops bump PR 改 image tag（#52/#54/#59 三次补漏教训的"变更必须伴随 tag 前进"语义，由 bump PR 承载）。
+  - **CP 线（ADR 0016 后）**：CP manifest 已移库 infra-gitops——本仓 PR 只管代码；merge + retag 后在 infra-gitops 侧 bump `control-plane` image tag（双仓 SOP）。
+  - **worker 线（v2.15 起 tag pin）**：无 manifest（#110），期望态 = CP env `CONTROL_PLANE_WORKER_IMAGE_TAG`（ADR 0016 后该 env 在 infra-gitops `apps/prod/agents/control-plane.yaml`）。worker 镜像内容变更（Dockerfile.codex-worker / supervisord.conf / worker-package*）或 CP 侧供给代码变更时走同一发布链。不可变性由纪律保证：tag 仅 CI 写入、**严禁复用**（复用 + IfNotPresent 会静默拉到旧镜像）。
+  - 共同 SOP：发布 PR → merge → main CI 绿 → `git tag` 打在 merge commit → release-retag（零重建）→ infra-gitops bump PR（三线 pin）→ Flux rollout（ADR 0016；全部归 Flux）。
 - 定版打 tag 前置条件：tag 指向的 commit 其 main CI 须已完成（CI 会把该 commit 的 `sha-<short>` 镜像复制为 `baseline-*` tag，零重建；main CI 未跑完或产物缺失时 tag run 显式失败）。
-- **worker 镜像升级路径（v2.15 起 tag pin；manifests 已删 #110，无 manifest tag 可 bump）**：worker image 的期望态真源是 control-plane 的 env `CONTROL_PLANE_WORKER_IMAGE_TAG`（共享发布 tag `baseline-vX.Y`，启动即校验形态）。正确入口 = 改镜像相关内容（Dockerfile.codex-worker / supervisord.conf / worker-package*）或 CP 侧供给代码 → **发布 PR 内把 env 预引到 next tag（如 `baseline-v2.16`）并提交** → merge（CI 构建出该 commit 镜像）→ 打同名 `baseline-vX.Y` tag（release-retag，零重建）→ **infra-gitops bump PR**（env 同在该仓 manifest）→ merge → Flux rollout CP（Recreate 重启）→ 60s reconcile 按期望态自动 rollout worker（生效信号 = pod 换血 + runtime instance id 变化）。**反模式：`kubectl set image` / `kubectl edit` 直接改集群镜像**——reconcile 下一轮按 env 期望态修回（live 实测：手动 rollout 白做一轮还误判超时失败）。同理 `kubectl scale` 改副本数也会被 released⇒0 / running⇒1 对拍修回（#117；**ADR 0016 后静态面 scale 由 Flux 纪律接管：replicas 不入 Git，scale 0/1 是一等动作不被顶回**）。
+- **worker 镜像升级路径（v2.15 起 tag pin；manifests 已删 #110，无 manifest tag 可 bump）**：worker image 的期望态真源是 control-plane 的 env `CONTROL_PLANE_WORKER_IMAGE_TAG`（共享发布 tag `baseline-vX.Y`，启动即校验形态）。正确入口 = 改镜像相关内容（Dockerfile.codex-worker / supervisord.conf / worker-package*）或 CP 侧供给代码 → **本仓发布 PR（纯代码，不带 tag）** → merge（CI 构建出该 commit 镜像）→ 打 `baseline-vX.Y` tag（release-retag，零重建）→ **infra-gitops bump PR**（更新 `CONTROL_PLANE_WORKER_IMAGE_TAG`，该 env 在 infra-gitops manifest）→ merge → Flux rollout CP（Recreate 重启）→ 60s reconcile 按期望态自动 rollout worker（生效信号 = pod 换血 + runtime instance id 变化）。**反模式：`kubectl set image` / `kubectl edit` 直接改集群镜像**——reconcile 下一轮按 env 期望态修回（live 实测：手动 rollout 白做一轮还误判超时失败）。同理 `kubectl scale` 改副本数也会被 released⇒0 / running⇒1 对拍修回（#117；**ADR 0016 后静态面 scale 由 Flux 纪律接管：replicas 不入 Git，scale 0/1 是一等动作不被顶回**）。
   > 历史（digest pin 时代，v2.14 及以前）：期望态 env 为 `CONTROL_PLANE_WORKER_IMAGE_DIGEST`，tag 打完后需从 CI run 产物复制权威 64 位 digest 再回填 manifest（手抄日志易截断，live 踩过）——回填必须随下一个发布 PR 提交。该环节已随 tag pin 退役，事故形态（截断 digest 被启动校验拒收）一并消灭。

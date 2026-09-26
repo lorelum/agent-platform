@@ -1,5 +1,5 @@
-# codex worker Deployment 模板（结构对齐 deploy/baseline codex-worker 模板，issue #81）。
-# 差异（已拍板）：镜像 digest pin（调用方传 Repository+Digest）；selector 用
+# codex worker Deployment 模板（源自已随 #110 退役的 baseline codex-worker 模板，issue #81）。
+# 差异（已拍板）：镜像 tag pin（调用方传 Repository+Tag，baseline-vX.Y）；selector 用
 # worker 单键（app=codex-worker 不再进 selector，仅保留在 Pod template 普通
 # 标签——llm-gateway-v2 数据面 NP 依赖它，M2-c 迁移）；ConfigMap 引用 per-worker。
 # 统一标签（managed-by/container-id/framework/worker）由 renderer 解码后注入。

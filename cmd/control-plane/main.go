@@ -1,8 +1,7 @@
-// control-plane —— AgentPlatform 控制面服务入口（Go 化 P1 骨架）
-//
-// P0: 最小可 build 入口 + /healthz。
-// P1: 接入 config（env 加载）+ storage（SQLite 迁移）+ http（探针 + 认证 + agents API）。
-// 模块落地顺序见 docs/adr/0001-go-migration.md。
+// control-plane —— AgentPlatform 控制面服务入口：HTTP API（探针/认证/
+// agents 与容器 API）+ paseo vhost 分发 + agent-runtime（TS 会话面）子进程
+// 管理。生产形态 = 集群内单副本 Deployment（ADR 0008；manifest 归
+// infra-gitops，ADR 0016）；模块划分见 docs/adr/0001-go-migration.md。
 package main
 
 import (
@@ -169,7 +168,7 @@ func main() {
 	}
 
 	// paseo vhost 分发监听（#127 起）：按 Host 分发到 worker Service :6767。
-	// 入口链路 = 集群私有内网 Traefik → worker-router Service → 此端口（ADR 0012 修订）。
+	// 入口链路 = 集群私有内网 Traefik → worker-router Service → 此端口（ADR 0015）。
 	// 独立端口独立 mux（与 API 鉴权面 fail-closed 分离）；监听地址已由 config
 	// 层禁通配——此端口仅集群内可达。
 	if cfg.PaseoExposureEnabled {

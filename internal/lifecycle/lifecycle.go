@@ -1,8 +1,8 @@
 // Package lifecycle 负责容器供给的最小编排。
 //
 // 创建链路由本包统一串联 storage、k8s WorkerOperator 与 runtime 注册器；
-// client-go 类型只停留在 internal/k8s。完整 reconcile、idle 回收和 runtime
-// 部署化由后续任务负责。
+// client-go 类型只停留在 internal/k8s。reconcile（repair-only）、idle 回收
+// 与 IPC 部署化（TCP transport）均已落地（ADR 0005/0006）。
 package lifecycle
 
 import (
@@ -923,7 +923,7 @@ var containerIDHexRe = regexp.MustCompile(`^ctr-([0-9a-f]{12})$`)
 // PaseoHostnamePrefix 对外 hostname 前缀：ctr-<hex12>——与容器 ID、k8s 对象名
 // 三合一（DNS label 不得以数字开头，裸 hex12 有 10/16 概率非法，须字母前缀
 // 锚点）。<suffix> 由 config 注入（迁移后 = 集群私有域 *.agent.internal.…，
-// ADR 0012 修订）。vhost 分发正则与本派生共用此前缀（internal/http 引用，
+// ADR 0015）。vhost 分发正则与本派生共用此前缀（internal/http 引用，
 // 防两处漂移）。
 const PaseoHostnamePrefix = "ctr-"
 

@@ -2,7 +2,7 @@
 //
 // 数据面：集群私有内网域（CoreDNS rewrite *.agent.internal.…）→ Traefik
 // 私有入口（websecureinternal，TLS 终止）→ IngressRoute（*.<域> →
-// worker-router Service → 本监听，ADR 0012 修订）→ 本 handler
+// worker-router Service → 本监听，ADR 0015）→ 本 handler
 // 按 Host 头把 ctr-<hex12>.<域> 的请求反代到对应 worker Service :6767。
 // 路由表 = kube-dns，无自维护路由状态：
 //   - Service 不存在（purge 后）→ DNS NXDOMAIN → 404

@@ -257,5 +257,20 @@ ingress 的 manifest 与部署）随 infra-gitops PR #9 移库并由 Flux 接管
 验收全过（apps Ready / 接管零重启 / scale-0 存活 / env 收敛，managedFields 归
 kustomize-controller）。**1.1 / 1.3 / 2.3 的 apply 命令自此为历史记录**，现状
 真源 = infra-gitops `apps/prod/agents/`（回滚 = 该仓 git revert）；apply.sh 退为
-网关过渡载体 + 密钥校验（PR2 网关移库后退役）。发布链改双仓 SOP：本仓 tag →
+网关过渡载体 + 密钥校验（已随 PR2 网关移库退役，见后记二）。发布链改双仓 SOP：本仓 tag →
 infra-gitops bump PR → Flux rollout。
+
+## 接管后记二（2026-09-26/27，ADR 0016 PR2 落地——网关线，双段接管完结）
+
+网关线（llm-gateway-v2 Deployment / 双 Service / RBAC / 双 NetworkPolicy）随
+infra-gitops PR #10 移库并由 Flux SSA 接管，`__NODE_IP__` 运行时渲染随之退役
+（两处换节点 IP 字面值 `/32`——决策 3 判定实验定稿，节点更换清单落该仓 agents
+README）。接管验收五项全过：apps Ready@3d5ec5b / **网关零重启**（同一只 pod、
+RESTARTS 历史计数不增、template revision=1）/ managedFields 归 kustomize-controller
+且 kubectl 残留为零 / verify.sh ③ G1 探针全绿（apiserver proxy 路径不变）/
+节点 IP 字面值与 live InternalIP 对拍一致；另附 clone 到 main@3d5ec5b 后的只读
+`flux diff --path ./apps` 零差异（Git 与 live 完全一致，接管无任何 spec 动作）。
+日志实证接管时段零进程扰动（全天 40-60 分钟一次的 watch EOF→重连为 apiserver
+轮换常规形态，非报错）。**apply.sh 自此整体退役**（ADR 0016 决策 6/7 完全体；
+密钥校验入口 = bootstrap-secrets.sh 直调），本仓 `deploy/` 仅存镜像构建线与密钥
+脚本；三线 image tag pin 全在 infra-gitops bump PR。

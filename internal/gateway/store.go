@@ -471,7 +471,8 @@ func (s *Store) auditLog(source string, snap *ConfigSnapshot) {
 		source, snap.UpstreamOrigin.Host, KeyFingerprint(snap.UpstreamAPIKey), snap.Generation)
 }
 
-// runWatch：watch 循环——断开退避重连（上限+jitter），410 立即 relist；
+// runWatch：watch 循环——断开退避重连（上限+jitter；watch 周期健康存活
+// ≥ 当前退避则回基，快速失败单调增长），410 立即 relist；
 // relist 用单对象 GET，结果作为 MODIFIED 事件进 controller 统一裁决；
 // GET 404 转译为 DELETED。
 func (s *Store) runWatch(ctx context.Context, sinceRV string) {
@@ -482,6 +483,7 @@ func (s *Store) runWatch(ctx context.Context, sinceRV string) {
 		if ctx.Err() != nil {
 			return
 		}
+		watchStart := s.now()
 		err := s.secret.Watch(ctx, rv, s.events)
 		if ctx.Err() != nil {
 			return
@@ -490,6 +492,14 @@ func (s *Store) runWatch(ctx context.Context, sinceRV string) {
 		if errors.Is(err, ErrWatchGone) {
 			backoff = s.opts.BackoffBase // 410：不退避，立即 relist
 		} else {
+			// 健康存活 ≥ 当前退避 = 非快速失败循环：本次断开视为新故障，
+			// 退避回基。常规 watch 轮换（apiserver 40-60min EOF，live 实测）
+			// 不该按进程年龄累积恢复延迟——那会把配置热载的不可观测窗口
+			// 放大到 BackoffMax（#205 审阅）。存活 < backoff 的快速失败
+			// 维持增长语义：无条件回基会把错误循环退化成 base 热轮询。
+			if healthy := s.now().Sub(watchStart); healthy >= backoff {
+				backoff = s.opts.BackoffBase
+			}
 			// 日志只打错误串本身（截断保行长上限）。内容安全由 SecretStore 实现方
 			// 的「错误内容无关」不变式保证（k8srest 回归测试钉住，#183 P0）——
 			// truncateString 是截断不是脱敏，不能依赖它兜底。

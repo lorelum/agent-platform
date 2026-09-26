@@ -53,7 +53,7 @@ worker 供给面切到控制面（#110）后，手机 paseo 通道对 CP 供给�
 
 - **A · 独立隧道（manifest 形态，决策 1 的原始描述）**：新建 locally-managed tunnel + DNS 通配 CNAME + `deploy/baseline/manifests/cloudflared-paseo.yaml`。
 - **B · 复用既有隧道（面板规则形态，生产现行，live 验证）**：老 remotely-managed tunnel 不动，CF 面板加一条 Public Hostname 通配规则 `*.lorelum.com → http://paseo-router:8091`；无需新建 tunnel/credentials/DNS 记录（面板规则在 CF 边缘"认领"主机名，zone 既有 `*` A 记录承载解析）。
-- ⚠️ B 实测限制：remotely-managed tunnel 的**通配规则会遮蔽同 tunnel 显式规则**（老线 `paseo-1` 即被遮蔽退役）；A 不受此影响（DNS 层显式记录优先于通配，机制不同）。A 的 manifest 保留为独立隧道/多集群场景备选。
+- ⚠️ B 实测限制：remotely-managed tunnel 的**通配规则会遮蔽同 tunnel 显式规则**（老线 `paseo-1` 即被遮蔽退役）；A 不受此影响（DNS 层显式记录优先于通配，机制不同）。A 的 manifest 保留为独立隧道/多集群场景备选（注：该 manifest 已随 tunnel 退役与静态面移库删除，此为决策时点记录）。
 
 ## 后果
 
