@@ -1,6 +1,6 @@
 # ADR 0012: paseo 暴露面一级化——CF 橙云复用 * 通配，消除源站真 IP 暴露
 
-- **状态**：Accepted（方案经 Issue #166 对齐——三项 live 前置实测拍板，实现随 #166 PR 合入）
+- **状态**：Superseded by 0015（2026-09-26 RKE2 迁移：CF 橙云公网暴露线整体退役，暴露面切集群私有域 `*.agent.internal.lorelum.com`；原方案经 Issue #166 对齐，实现随 #166 PR 合入）
 - **日期**：2026-09-19
 - **决策者**：jianghan（Issue #166：命名一级化、橙云入口、证书复用拍板）
 - **关联**：Issue #166（对齐与验收）、Issue #139 / ADR 0009（二级灰云线，被本决策部分取代）、ADR 0007（vhost 分发核心，继续有效）、`deploy/baseline/manifests/paseo-ingress.yaml`、`internal/http/paseo_vhost.go`、`internal/lifecycle/lifecycle.go`

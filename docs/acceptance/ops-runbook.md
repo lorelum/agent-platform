@@ -1,7 +1,7 @@
 # 运维手册——容器操作与 paseo 通道日常命令
 
-> 来源：2026-09-16/17 paseo 暴露面入口切 Traefik（#139 / PR #141）的 live 实测沉淀。
-> 命令均在 VPS（k3s 节点）执行；契约真源为 `openapi/openapi.yaml`，本文是运维速查不替代契约。
+> 来源：#139 Traefik 切换的 live 实测沉淀，随 #193 RKE2 迁移更新。
+> 命令在集群节点执行（RKE2：kubeconfig = `/etc/rancher/rke2/rke2.yaml`，kubectl 在 `/var/lib/rancher/rke2/bin`）；契约真源为 `openapi/openapi.yaml`，本文是运维速查不替代契约。
 > 本次切换 live 验收结论：新建零操作接入 / 两 worker 并发 200 / release→502 隔离 /
 > purge→404 / 手机实连成功（证据见 issue #139 评论）。
 
@@ -84,8 +84,8 @@ kubectl -n agents exec deploy/control-plane -- \
 
 ### 手机配对
 
-地址 `worker-<hex12>.lorelum.com`（hex12 = 容器 ID 去 `ctr-` 前缀；#166 一级化，
-经 CF 橙云 `*` 通配 → Traefik 443）+
+地址 `ctr-<hex12>.agent.internal.lorelum.com`（= 容器 ID = kubectl 对象名，三合一零转换；
+#193 内网化，经集群内网代理 → CoreDNS rewrite → 私有 Traefik websecureinternal）+
 PASEO_PASSWORD（Secret `happy-secrets` 的 `paseo-password`）。**新建容器零操作**
 （hostnames 自动派生，kube-dns 实时路由）。
 
@@ -93,13 +93,14 @@ PASEO_PASSWORD（Secret `happy-secrets` 的 `paseo-password`）。**新建容器
 
 | 响应 | 含义 | 处置 |
 | --- | --- | --- |
-| `unknown paseo host`（404） | 前缀/格式不符，或 Service 已删（purge 后） | 核对 hex12；purge 后属预期 |
+| `unknown paseo host`（404） | 前缀/格式不符（含 `worker-`/`paseo-` 旧前缀），或 Service 已删（purge 后） | 核对 hex12；purge 后属预期 |
 | `paseo worker unreachable`（502） | released（endpoints 空）或拨号失败 | wake 或排查 worker pod |
 | `Invalid Host header` | daemon 白名单不含该域名 | 存量容器语义，见下 |
 
 ### 存量容器接入（hostnames 固化，供给链不回写）
 
-daemon `config.json` 首启固化在 PVC、reconcile 不回写——切换/换域名后的存量容器需手动修补：
+daemon `config.json` 首启固化在 PVC、reconcile 不回写——换域名后的存量容器需手动修补
+（迁移方案 B 下全部 worker 重新供给、自动按新形态派生，本节仅保留通用机制）：
 
 ```bash
 POD=$(kubectl -n agents get pod -l worker=<id> -o jsonpath='{.items[0].metadata.name}')
@@ -110,31 +111,21 @@ kubectl -n agents delete pod $POD   # 重建重读配置
 数据语义（live 实测）：`/workspace`、`/root/.codex`（会话）、`/root/.paseo`（配对）
 三块 PVC 随容器 ID 走、pod 重建**不丢**；丢的只有容器层（手动 apt 安装、`/root` 散文件）。
 
-## paseo 证书续期（90 天；日历建议每 2 个月）
+## paseo 证书（cert-manager 全自动，无手动续期项）
 
-证书：`*.lorelum.com`（Let's Encrypt，1Panel/lego 签发；**与 notify / headlamp
-等既有服务共用**同一 Secret `tls-lorelum-com`——续期即全体受益）。⚠️ 本 VPS →
-CF 权威 NS 的 UDP 53 丢包，lego 传播自检会 30 分钟超时——1Panel 申请项须保持勾选
-**「跳过 DNS 校验」**（验证在 LE 服务端完成，不受影响，实测秒过）。
+证书：`*.agent.internal.lorelum.com`（Let's Encrypt DNS-01；cert-manager Certificate
+由 infra-gitops 登记落 agents ns，单一源——**签发与续期全自动**，60 天窗口自动轮换，
+替代老集群的 1Panel 手动 90 天流程，ADR 0015）。
 
 ```bash
-# ① 1Panel 证书已自动续期 → 重新导出到固定路径（tmp 可能被 1Panel 清理，
-#    导出后 ls -l 核对时间戳是新的；目录没了就重新导出）
-ls -l /opt/1panel/tmp/ssl/lorelum-certs/
-
-# ② 覆盖集群 Secret（Traefik watch 自动热载，零重启）：
-kubectl -n agents create secret tls tls-lorelum-com \
-  --cert=/opt/1panel/tmp/ssl/lorelum-certs/fullchain.pem \
-  --key=/opt/1panel/tmp/ssl/lorelum-certs/privkey.pem \
-  --dry-run=client -o yaml | kubectl apply -f -
-
-# ③ 验证线上真的换了（worker 子域或 notify 均可）：
-echo | openssl s_client -connect worker-<hex12>.lorelum.com:443 \
-  -servername worker-<hex12>.lorelum.com 2>/dev/null \
-  | openssl x509 -noout -dates
-# notAfter 应显示新的到期日（+90 天）
+# 证书状态巡检（READY 应为 True；Not After 为下次自动续期后到期日）：
+kubectl -n agents get certificate agents-agent-internal-tls
+kubectl -n agents get secret agents-agent-internal-tls -o jsonpath='{.data.tls\.crt}' \
+  | base64 -d | openssl x509 -noout -dates
 ```
 
-⚠️ 只跑 ② 而文件还是旧的 = 白跑（旧证书原样覆盖一遍）——① 的时间戳核对别省。
-（历史：#139 线曾单管 `*.worker.lorelum.com` 证书 `tls-worker-lorelum-com`，
-#166 一级化后随老线退役删除，退出续期清单。）
+异常处置：Certificate 非 Ready 时按 cert-manager 事件排查（`kubectl -n agents get
+events --field-selector reason=cert-manager 的事件名`；DNS-01 依赖 ClusterIssuer
+的 CF token，属 infra-gitops 管辖面）。
+（历史：`*.lorelum.com`（tls-lorelum-com，1Panel 手动签发）与
+`*.worker.lorelum.com` 两条证书线已随 #193 内网化退役，退出续期清单。）

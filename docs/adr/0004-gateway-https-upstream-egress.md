@@ -1,6 +1,6 @@
 # ADR 0004: 网关直连 HTTPS 上游与 443 出向
 
-- **状态**：Accepted
+- **状态**：Accepted（http 上游矩阵——决策 2 的 http literal 放行集合、决策 3 的 NP `:3000` ipBlock 形态与决策 6 的对应"不做"项——被 0015 部分取代，2026-09-26 RKE2 迁移收口；https 矩阵/origin-only/审计/IPv4-only 不变）
 - **日期**：2026-09-09
 - **决策者**：OutsrYingq
 - **关联**：Issue #71、ADR 0003、`deploy/baseline/manifests/llm-gateway-v2.yaml`、`internal/gateway/snapshot.go`
