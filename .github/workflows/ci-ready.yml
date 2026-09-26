@@ -59,4 +59,13 @@ jobs:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       needs.changes.outputs.code == 'true'
+    # 权限必须给到与被复用 workflow 各 job 声明的并集等值：GitHub 对 workflow_call
+    # 在调用校验期静态核对 called 侧的 job 级 permissions，caller 授权不足即整体
+    # startup_failure（零 job）——即便越权声明的 job（push-ghcr / release-retag 的
+    # packages: write）在该事件下恒 skip 也会拒绝（实测，#195）。实际运行面上，
+    # ready 事件只会执行 verify / preflight / image-build，packages: write 无人消费
+    permissions:
+      contents: read
+      pull-requests: read
+      packages: write
     uses: ./.github/workflows/ci.yml
