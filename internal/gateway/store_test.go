@@ -176,7 +176,7 @@ func TestApplyUpstreamPortMatrix(t *testing.T) {
 		"https://api.example.com:3000", // https 非 443
 		"https://api.example.com:8443", // https 非 443
 		// 地址类别矩阵（F2/F5）：静态可知的部署外目标一律拒绝
-		"http://10.1.2.3:3000",      // http 私网 literal（172.18 DNAT 例外之外）
+		"http://10.1.2.3:3000",      // http IP literal 一律拒绝（#193 后仅域名形态）
 		"https://192.168.1.5",       // https 私网 literal
 		"https://[2001:db8::1]",     // IPv6 literal（IPv4-only）
 		"https://[2001:db8::1]:443", // IPv6 literal 显式 443

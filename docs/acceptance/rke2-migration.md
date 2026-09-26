@@ -257,7 +257,7 @@ ingress 的 manifest 与部署）随 infra-gitops PR #9 移库并由 Flux 接管
 验收全过（apps Ready / 接管零重启 / scale-0 存活 / env 收敛，managedFields 归
 kustomize-controller）。**1.1 / 1.3 / 2.3 的 apply 命令自此为历史记录**，现状
 真源 = infra-gitops `apps/prod/agents/`（回滚 = 该仓 git revert）；apply.sh 退为
-网关过渡载体 + 密钥校验（PR2 网关移库后退役）。发布链改双仓 SOP：本仓 tag →
+网关过渡载体 + 密钥校验（已随 PR2 网关移库退役，见后记二）。发布链改双仓 SOP：本仓 tag →
 infra-gitops bump PR → Flux rollout。
 
 ## 接管后记二（2026-09-26/27，ADR 0016 PR2 落地——网关线，双段接管完结）
