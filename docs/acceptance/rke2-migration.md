@@ -84,7 +84,8 @@ done
   同实例多账号（老集群同源同端口不同令牌），重指新源即保真
 - 网关步成功即止：**paseo ingress 步在证书 READY 前必然 fail-closed（设计使然，非故障）**——顺序为 ns → bootstrap 密钥 → 网关，证书 READY（阶段 0.2）后再补 ingress 步
 - NP 的 `__NODE_IP__` 由 apply.sh 自动渲染为节点 IPv4 InternalIP（单节点 = 公网 IP；
-  manifest 零明文 IP）。**双栈节点**（core-01 实测）jsonpath 会空格连接返回 v4+v6 两个
+  manifest 零明文 IP——**ADR 0016 PR2 后此句过期：改为节点 IP 字面值入 Git**）。
+  **双栈节点**（core-01 实测）jsonpath 会空格连接返回 v4+v6 两个
   InternalIP——apply.sh 过滤取 IPv4（矩阵 IPv4-only，ADR 0004），整体 sed 会渲染非法 CIDR
 - **网关上游死窗（预期，勿误判）**：本步起至阶段 3.2 上游切换之间有两种设计内形态——
   ① base-url 未 patch（或 patch 前）：网关 fail-closed **起不来**；② patch 后：网关运行
