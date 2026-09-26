@@ -249,3 +249,13 @@ integrity ok、containers=3、WAL 全量并入）；网关 E2E `/v1/models` 由 
 完成即可）；网关 v2.15 二进制（矩阵语义已由 env 退役达成，更严代码随下次 tag
 自然带入）；阶段 4 老集群退役（观察期；CF `*` 通配与 `tls-lorelum-com` 为共用
 设施不随删）；worker PVC 数据不迁 = 方案 B 既定语义，验收时确认无捞取需求。
+
+## 接管后记（2026-09-26，ADR 0016 PR1 落地）
+
+本 runbook 的执行载体已部分退役：静态面（ns / CP / worker-router / paseo
+ingress 的 manifest 与部署）随 infra-gitops PR #9 移库并由 Flux 接管——B 段四项
+验收全过（apps Ready / 接管零重启 / scale-0 存活 / env 收敛，managedFields 归
+kustomize-controller）。**1.1 / 1.3 / 2.3 的 apply 命令自此为历史记录**，现状
+真源 = infra-gitops `apps/prod/agents/`（回滚 = 该仓 git revert）；apply.sh 退为
+网关过渡载体 + 密钥校验（PR2 网关移库后退役）。发布链改双仓 SOP：本仓 tag →
+infra-gitops bump PR → Flux rollout。

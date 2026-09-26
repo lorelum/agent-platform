@@ -79,7 +79,7 @@ wr_ep="$("${KUBECTL}" -n "${NS}" get endpoints worker-router \
 if [ -n "${wr_ep}" ]; then
   ok "worker-router endpoints 非空（IngressRoute → CP vhost 接线在位）"
 else
-  bad "worker-router 无 endpoints（手机将 1006——先 apply manifests/worker-router.yaml）"
+  bad "worker-router 无 endpoints（手机将 1006——该对象已归 infra-gitops Flux 管理，检查其 kustomization 状态）"
 fi
 
 echo "== ④ 人工项（无法脚本化）=="

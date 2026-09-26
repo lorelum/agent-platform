@@ -2,7 +2,7 @@
 # llm-gateway-v2 —— Go 自研 LLM 网关（ADR 0003 / Issue #66）
 # 自切换 PR 起接管稳定服务名：数据面 Service 即 gateway:8080（worker 调用
 # 地址零变化）；nginx 版 llm-gateway 已退役（镜像 baseline-v1.x 留存 GHCR
-# 供 rollback.sh tag 慢档回滚）。
+# 供手动 tag 直拉回滚——rollback.sh 已随静态面接管退役，ADR 0016）。
 #
 # 形态：
 #   :8080 数据面 —— 白名单代理（POST /v1/responses、GET /v1/models），

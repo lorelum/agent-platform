@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # ============================================================
-# apply.sh —— 部署基线到 namespace agents
+# apply.sh —— 部署基线到 namespace agents（过渡态）
 # 用法:
-#   ./apply.sh all      ns + secrets 校验 + 网关 + paseo ingress
-#   ./apply.sh infra    ns + secrets 校验 + 网关 + paseo ingress
+#   ./apply.sh all      secrets 校验 + 网关
+#   ./apply.sh infra    同 all
 #   ./apply.sh status   概览
+# 静态面（ns/CP/router/paseo ingress）已移库 infra-gitops apps/prod/agents/
+#   并由 Flux 接管（ADR 0016，infra-gitops PR #9）——本脚本退为网关过渡
+#   载体（PR2 网关移库后此脚本退役）+ 密钥校验入口。期间勿对已接管对象
+#   任何形式的 apply（半 Git 半手动，ADR 0016 决策 4 的禁则）
 # 前置: kubectl 上下文正确；密钥由 bootstrap-secrets.sh 在集群侧创建
 #       （密钥出库 #22：apply 不再触碰 Secret，只做存在性校验）
 # 网关 = Go 版 v2（ADR 0003 / #66；自切换 PR 起接管稳定名，nginx 已退役）
-# worker 供给面已退役（#110：控制面接管；存量 worker 经 adopt 纳管，
-# apply 不再部署 worker——本脚本只管基础设施）
+# worker 供给面已退役（#110：控制面接管）
 # ============================================================
 set -euo pipefail
 
@@ -19,10 +22,6 @@ MANIFESTS="${BASELINE}/manifests"
 NS="${NS:-agents}"
 KUBECTL="${KUBECTL:-kubectl}"
 TARGET="${1:-all}"
-
-apply_namespace() {
-  "${KUBECTL}" apply -f "${MANIFESTS}/namespace.yaml"
-}
 
 check_secrets() {
   # 逐对象逐键校验（缺则报错并指向 bootstrap；不写任何值）
@@ -113,29 +112,6 @@ apply_gateway() {
     networkpolicy/llm-gateway-egress --ignore-not-found
 }
 
-apply_paseo_ingress() {
-  # paseo 手机通道入口 = 集群私有内网域（#193 迁移）：CoreDNS rewrite
-  # *.internal.lorelum.com → 私有 Traefik websecureinternal → IngressRoute
-  # 通配 *.agent.internal.lorelum.com（接线见 manifests/paseo-ingress.yaml）
-  # fail-closed：证书 Secret 前置校验——缺失时 IngressRoute 仍 apply 成功，
-  # 但 Traefik 仅日志报 secret not found、症状在手机侧 TLS 失败（错误离
-  # 症状远）。证书由 infra-gitops 侧 cert-manager Certificate 签发落位
-  #（*.agent.internal.lorelum.com 通配，单一源自动续期——就位检查见迁移
-  # runbook；apply.sh 只消费不创建）
-  # 空的对象（无 tls.crt）也拒绝——存在性 + 内容双重校验
-  local cert
-  cert="$("${KUBECTL}" -n "${NS}" get secret agents-agent-internal-tls \
-    -o jsonpath='{.data.tls\.crt}' 2>/dev/null || true)"
-  if [ -z "${cert}" ]; then
-    echo "缺 Secret agents-agent-internal-tls 或 tls.crt 为空（*.agent.internal.lorelum.com 通配证书，cert-manager 经 infra-gitops Certificate 供给）——就位步骤见迁移 runbook 前置项" >&2
-    exit 1
-  fi
-  # worker-router Service 先于 IngressRoute：后端 Service 缺失 = Traefik 无
-  # endpoint、手机侧 ws 直接 1006（迁移窗口实测缺口，service-before-route）
-  "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/worker-router.yaml"
-  "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/paseo-ingress.yaml"
-}
-
 show_status() {
   echo ">> pods:";      "${KUBECTL}" -n "${NS}" get pods -o wide
   echo ">> services:";  "${KUBECTL}" -n "${NS}" get svc
@@ -143,13 +119,9 @@ show_status() {
 }
 
 case "${TARGET}" in
-  infra)
-    echo ">> 部署基础设施（ns/secrets 校验/网关/paseo ingress）..."
-    apply_namespace; check_secrets; apply_gateway; apply_paseo_ingress
-    ;;
-  all)
-    echo ">> 部署基线基础设施全套..."
-    apply_namespace; check_secrets; apply_gateway; apply_paseo_ingress
+  infra|all)
+    echo ">> secrets 校验 + 网关（静态面已归 Flux，ADR 0016）..."
+    check_secrets; apply_gateway
     ;;
   status)
     show_status
