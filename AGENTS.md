@@ -29,13 +29,13 @@ AgentPlatform：自托管 Agent 运行平台（k3s 上以容器运行 codex / pi
 - 前端契约生成：`cd web && npm ci && npm run gen:api`
 - 契约：`openapi/openapi.yaml`（control-plane HTTP，生成 `web/src/api/types.ts`；agent-runtime 侧零使用目标已随 #183 移除）、`openapi/gateway.yaml`（网关管理 API，无生成物）、`ipc/ipc.schema.json`（IPC）——改动需两侧同步
 
-## CI（.github/workflows/ci.yml）
+## CI（.github/workflows/ci.yml，ready 入口在 ci-ready.yml）
 
-- **草稿 PR 不跑 CI**：PR 以 draft 打开时全部 job skipped，点 `Ready for review` 才跑（之后每次 push 自动重跑；转回草稿会取消在飞 run）。分支先开 draft、做完再 Ready。
-- **仅文档变更的 PR 整体跳过**（`paths-ignore`: `docs/**`、`**/*.md`）。本仓库是 Free 私有库、**无 branch protection**：合并前全绿纯靠人守约定，docs-only PR 没有任何自动门禁兜底。
+- **草稿 PR 不跑 CI**：PR 以 draft 打开时全部 job skipped；点 `Ready for review` 才跑——ready 事件由 `ci-ready.yml` 专属入口接住（ready 无 push diff，`ci.yml` 触发器级 paths-ignore 会按空 diff 吞掉整个 workflow，#195），按 PR 全量 diff 判 docs-only 后复用 `ci.yml` 跑全量。Ready 之后每次 push 自动重跑；转回草稿会取消在飞 run。分支先开 draft、做完再 Ready。
+- **仅文档变更的 PR 跳过**（`paths-ignore`: `docs/**`、`**/*.md`）：push 侧整体跳过；ready 时刻只跑 `ci-ready.yml` 的 docs-only 判定 job（按分钟取整 1 分钟），不进全量。本仓库是 Free 私有库、**无 branch protection**：合并前全绿纯靠人守约定，docs-only PR 没有任何自动门禁兜底。
 - **计费按 job 向上取整到分钟**（GitHub 托管 runner）：6 秒的 job 也记 1 分钟，同一 job 内加速不省额度——要省只能"减少 job 数"或"让 job 被跳过"。新增 job 前先想能不能并进 `preflight`。
 - **job 结构**：`verify`（go build/vet/test-race + ts typecheck + npm test）与 `preflight`（OpenAPI 生成物 gen+diff、web build、镜像变更判定）并行 → `image-build`（PR 侧 no-push）→ `push-ghcr`（main）→ `release-retag`（tag）。tag push 上只跑 `verify` 与 `release-retag`。
-- **执行面由 repo variable `CI_RUNNER` 决定**（#150）：5 处 `runs-on` 都是 `${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}`——变量未设置 = GitHub 托管机（默认态），设为 `["self-hosted","Linux","X64","ap-ci"]` = 自托管 runner（分钟不计费）。**切换与回滚都只改/删这个变量，零 PR**；逃生门必需，因为 runner 掉线时匹配不到标签的 job 是排队等待而不是失败。标签大小写照 runner 实报写（API 报 `Linux`/`X64`，不是文档示例的小写）。PR 侧 job 带 fork 守卫：fork 来源的 PR 不落自托管机（PR 代码 = 那台机器的等价 root）。
+- **执行面由 repo variable `CI_RUNNER` 决定**（#150）：全部 `runs-on` 都是 `${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}`（ci.yml 5 处 + ci-ready.yml 的 changes job 1 处）——变量未设置 = GitHub 托管机（默认态），设为 `["self-hosted","Linux","X64","ap-ci"]` = 自托管 runner（分钟不计费）。**切换与回滚都只改/删这个变量，零 PR**；逃生门必需，因为 runner 掉线时匹配不到标签的 job 是排队等待而不是失败。标签大小写照 runner 实报写（API 报 `Linux`/`X64`，不是文档示例的小写）。PR 侧 job 带 fork 守卫：fork 来源的 PR 不落自托管机（PR 代码 = 那台机器的等价 root）。
 - **TS 测试文件清单唯一真源 = `agent-runtime/package.json` 的 test 脚本**，CI 只调 `npm test`，不在 ci.yml 里硬编码文件列表（硬编码曾漏跑两个文件）。
 
 ## 代码规则（Go）

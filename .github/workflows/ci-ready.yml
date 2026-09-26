@@ -1,0 +1,62 @@
+name: CI (ready for review)
+
+# ready_for_review 专属入口（#195）：ready 事件没有 push diff，ci.yml 触发器级的
+# paths-ignore 会按空 diff 判定吞掉整个 workflow（skipped 且 rerun 无效，创建时还会
+# 经同组 concurrency 反杀在飞的正常 run——PR #194 实测：draft 期最后一次代码 push
+# 零 CI 合入）。本入口不设路径过滤，docs-only 判定下沉到 job 级（changes 按 PR
+# 全量 diff），含代码变更才复用 ci.yml 跑全量。
+on:
+  pull_request:
+    types: [ready_for_review]
+    branches: [main]
+
+# 与 ci.yml 同组：Ready 时取消 draft 期遗留 / 在飞的 superseded run
+# （cancel-in-progress 只计已跑部分）
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# changes job 判定要走 PR files API，需要 pull-requests: read（只给 contents: read
+# 会压掉其它 scope）；复用 ci.yml 时权限沿链只能维持或收窄
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  changes:
+    name: docs-only check (PR full diff)
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
+    timeout-minutes: 5
+    # fork 守卫（#150）：fork 来源的 PR 不落自托管机（PR 代码 = 那机等价 root）。
+    # fork ready 时本 job skip → ci job 的 needs 输出为空 → 全链不跑，
+    # 与 ci.yml 各 job 的 fork 守卫同语义
+    if: github.event.pull_request.head.repo.full_name == github.repository
+
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+
+    steps:
+      # 判定按 PR 全量 diff（REST API 列 PR 变更文件），不依赖本次事件的 push diff
+      # ——ready 事件本来就没有。量化器沿用 preflight 的 'some-with-excludes'：
+      # 取反规则是最终判定，'**' 正向 + docs 排除 = "存在任一非文档文件"。
+      # 只有取反规则的 filter 恒 false（dorny README），正向 '**' 不能省
+      - name: Path filter
+        uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          predicate-quantifier: 'some-with-excludes'
+          filters: |
+            code:
+              - '**'
+              - '!docs/**'
+              - '!**/*.md'
+
+  ci:
+    name: full CI
+    needs: [changes]
+    # changes 被 fork 守卫 skip 时其 outputs 为空 → 不调用；changes 失败（API 抖动）
+    # 时 needs 失败默认拦截下游 → fail-closed，rerun 即恢复
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.changes.outputs.code == 'true'
+    uses: ./.github/workflows/ci.yml
