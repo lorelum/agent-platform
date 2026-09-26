@@ -22,8 +22,12 @@ sudo crictl pull ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.18   #
 ### 0.2 集群侧前置（infra-gitops#6）
 
 newapi Service 加 3000 端口 + `*.agent.internal.lorelum.com` 通配 Certificate 落 agents ns。
-合入 PR 前确认 agents ns 已建（阶段 1.1）——ns 未建时 Flux 会持续报
-`namespaces "agents" not found`（自愈型失败，无数据风险）。
+合入 PR 前确认 agents ns 已建（阶段 1.1）——ns 未建时 Flux 持续报
+`namespaces "agents" not found`，且**同 root 普通资源整批 dry-run 失败，其他服务
+的待发布变更一并 withheld**（迁移窗口实测：PR #7 已合入的 newapi `:3000` 端口
+在 ns 建立前始终未被应用，ns 建好 + `flux reconcile` 后 10 秒收敛落位——不是
+"自愈型失败，无数据风险"的轻量故障，是 apps root 级发布停摆）。ADR 0016 起 ns
+随静态面入 Git（cluster-definition staged apply 先行批），此失败模式被结构性消除。
 
 ```bash
 kubectl --kubeconfig <新KUBECONFIG> -n agents get certificate agents-agent-internal-tls -w
