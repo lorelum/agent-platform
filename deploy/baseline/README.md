@@ -63,7 +63,7 @@
 | ~~`scripts/gen-workers.sh`~~ | 已删除（同上） |
 | ~~`users.txt.example`~~ | 已删除（#110：唯一消费者 gen-workers.sh 已退役） |
 | `scripts/bootstrap-secrets.sh` | 集群侧密钥引导/校验（逐对象逐键；`--fix` 才写） |
-| `scripts/apply.sh` | ns → ConfigMap 校验 → 网关 → paseo ingress（`all`/`infra`/`status`；worker 不在部署范围，#110；cloudflared 已退役 #139） |
+| `scripts/apply.sh` | ns → secrets 校验 → 网关 → paseo ingress（worker-router Service + IngressRoute；`all`/`infra`/`status`；worker 不在部署范围，#110） |
 | `scripts/verify.sh` | 基础设施冒烟（pod/PVC/网关鉴权；worker 冒烟由平台侧 live 验证承担） |
 | `scripts/rollback.sh` | 双档回滚（rollout undo 快 / tag+apply 慢，secrets-exclude；**只回滚基础设施**，worker 归控制面管）；PVC/Secret 永不回滚 |
 | `scripts/build-images.sh` | 本地开发构建推 GHCR（正式镜像流 = CI） |

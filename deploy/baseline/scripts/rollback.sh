@@ -120,7 +120,10 @@ apply_without_secrets() {
   done
 
   # happy-server 已退役（#56，manifest 删除）；cloudflared 已全线退役（#139，
-  # manifest 删除）——paseo 公网入口 = Traefik Ingress（回滚基线一并恢复）
+  # manifest 删除）——paseo 入口 = worker-router Service + Traefik IngressRoute
+  # （#193 集群私有内网线；老 tag 树内为其历史形态，按"若有"守卫自适应）
+  [ -f "${MANIFESTS}/worker-router.yaml" ] \
+    && "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/worker-router.yaml"
   [ -f "${MANIFESTS}/paseo-ingress.yaml" ] \
     && "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/paseo-ingress.yaml"
   # worker manifest 不 apply（#110：控制面管辖；旧 tag 树内的 worker 文件跳过）
