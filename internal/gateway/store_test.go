@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -656,6 +658,101 @@ func TestUnknownEventTypeNotSilentlyApplied(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if s.Load().Generation != 1 {
 		t.Fatal("未知事件类型不得改变配置")
+	}
+}
+
+// parseReconnectBackoffs 从日志提取「…，<duration> 后重连」的退避值。
+// 日志打的是 backoff 变量本身（非墙钟测量），断言无调度噪声——loaded
+// runner 上计时型断言会假失败（reload-catalog 晚重连用例的教训）。
+func parseReconnectBackoffs(t *testing.T, logBuf *bytes.Buffer) []time.Duration {
+	t.Helper()
+	re := regexp.MustCompile(`，(\S+) 后重连`)
+	var ds []time.Duration
+	for _, line := range strings.Split(logBuf.String(), "\n") {
+		m := re.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		d, err := time.ParseDuration(m[1])
+		if err != nil {
+			t.Fatalf("日志退避时长不可解析: %q", line)
+		}
+		ds = append(ds, d)
+	}
+	return ds
+}
+
+// 回归（#205 审阅，2026-09-27 live 实测 40-60min 一次常规 EOF 轮换）：健康
+// watch 周期断开后 backoff 不回基——恢复延迟（= 配置热载不可观测窗口）随
+// 进程年龄增长至 BackoffMax 封顶。修复语义：watch 周期健康存活 ≥ 当前退避
+// 时回基（断开视为新故障）。旧代码第 4 次断开 ≥4.096ms（1.6^3×1ms 下限），
+// 本用例在其下失败；新代码 4 次恒为基值 1ms（≤3ms 容差为解析余量）。
+func TestRunWatchBackoffResetsAfterHealthyCycle(t *testing.T) {
+	fake := NewFakeSecretStore(testFields())
+	fake.SetWatchLifetime(30 * time.Millisecond) // 健康期恒 ≥ 退避上限 24ms
+	var buf bytes.Buffer
+	s, err := StartStore(context.Background(), fake, StoreOptions{
+		Log:          log.New(&buf, "", 0),
+		BackoffBase:  time.Millisecond,
+		BackoffMax:   24 * time.Millisecond,
+		PatchTimeout: 2 * time.Second,
+		Matrix:       UpstreamMatrixPolicy{Permissive: true},
+	})
+	if err != nil {
+		t.Fatalf("StartStore: %v", err)
+	}
+	defer s.Close()
+	eventually(t, "5 轮 watch 轮换", func() bool { return fake.WatchCallCount() >= 5 })
+	s.Close()
+
+	ds := parseReconnectBackoffs(t, &buf)
+	if len(ds) < 4 {
+		t.Fatalf("至少应有 4 次断开日志, got %d: %v", len(ds), ds)
+	}
+	for i, d := range ds {
+		if d > 3*time.Millisecond {
+			t.Fatalf("健康轮换后第 %d 次断开退避 %v 未回基（应恒为基值 1ms）", i+1, d)
+		}
+	}
+}
+
+// 守卫：快速失败（存活 ≈ 0 < 当前退避）不得回基——无条件回基会把错误
+// 循环退化成 base 热轮询。退避须单调增长（nextBackoff 每轮 ≥1.6× 前值，
+// jitter 下限 0.8），第 4 次 ≥ 1.6^3×1ms = 4.096ms。
+func TestRunWatchBackoffGrowsOnFastFail(t *testing.T) {
+	fake := NewFakeSecretStore(testFields())
+	fake.SetStickyWatchErr(io.EOF) // Watch 立即失败，健康期 ≈ 0
+	var buf bytes.Buffer
+	s, err := StartStore(context.Background(), fake, StoreOptions{
+		Log:          log.New(&buf, "", 0),
+		BackoffBase:  time.Millisecond,
+		BackoffMax:   32 * time.Millisecond,
+		PatchTimeout: 2 * time.Second,
+		Matrix:       UpstreamMatrixPolicy{Permissive: true},
+	})
+	if err != nil {
+		t.Fatalf("StartStore: %v", err)
+	}
+	defer s.Close()
+	eventually(t, "5 次快速失败重连", func() bool { return fake.WatchCallCount() >= 5 })
+	s.Close()
+
+	ds := parseReconnectBackoffs(t, &buf)
+	// barrier 与 Close 之间 fast-fail 循环可能多转一圈——只保证至少 4 条，
+	// 语义断言（首条基值/单调/第 4 条 ≥4ms）对多余条目免疫。
+	if len(ds) < 4 {
+		t.Fatalf("至少应有 4 次断开日志, got %d: %v", len(ds), ds)
+	}
+	if ds[0] != time.Millisecond {
+		t.Fatalf("首次退避应为基值 1ms, got %v", ds[0])
+	}
+	for i := 1; i < len(ds); i++ {
+		if ds[i] < ds[i-1] {
+			t.Fatalf("快速失败下退避须单调增长: %v", ds)
+		}
+	}
+	if ds[3] < 4*time.Millisecond {
+		t.Fatalf("第 4 次退避应 ≥4ms（1.6^3×1ms 下限，防止无条件回基退化热轮询）: %v", ds)
 	}
 }
 

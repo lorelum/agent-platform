@@ -6,6 +6,7 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"io"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -30,6 +31,14 @@ type FakeSecretStore struct {
 	patchErr error // 一次性故障
 	getErr   error // 一次性故障
 	watchErr error // 一次性故障
+
+	// watchErrSticky 非 nil 时每次 Watch 立即失败且不清除（快速失败循环），
+	// 与一次性的 watchErr 相对——runWatch 退避增长语义测试用。
+	watchErrSticky error
+	// watchLifetime > 0 时，Watch 在该真实时长后自行断开（io.EOF，非 410
+	// 常规断开形态），模拟 apiserver 40-60min 的常规 watch 轮换；
+	// 0 = 阻塞至 ctx 取消（旧行为）。
+	watchLifetime time.Duration
 
 	// OnPatchEnter 非空时，每次 Patch 进入时发一个信号（非阻塞）——
 	// 用于测试「PUT 202 已返回而写回仍 pending」的窗口。
@@ -144,10 +153,16 @@ func (f *FakeSecretStore) MutateBeforePatch(fields map[string]string) {
 	f.mu.Unlock()
 }
 
-// Watch implements SecretStore：注册 watcher 后阻塞至 ctx 取消。
+// Watch implements SecretStore：注册 watcher 后阻塞至 ctx 取消；
+// watchLifetime > 0 时在存活该时长后自行断开（io.EOF）；watchErrSticky
+// 立即失败（快速失败循环）——runWatch 退避语义测试注入点。
 func (f *FakeSecretStore) Watch(ctx context.Context, sinceRV string, events chan<- Event) error {
 	f.mu.Lock()
 	f.watchCalls.Add(1)
+	if f.watchErrSticky != nil {
+		f.mu.Unlock()
+		return f.watchErrSticky
+	}
 	if f.watchErr != nil {
 		err := f.watchErr
 		f.watchErr = nil
@@ -156,15 +171,30 @@ func (f *FakeSecretStore) Watch(ctx context.Context, sinceRV string, events chan
 	}
 	w := &fakeWatcher{ch: events, done: make(chan struct{})}
 	f.watchers[w] = struct{}{}
+	lifetime := f.watchLifetime
 	f.mu.Unlock()
 
-	<-ctx.Done()
+	if lifetime > 0 {
+		timer := time.NewTimer(lifetime)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+			f.unregisterWatcher(w)
+			return io.EOF
+		}
+	} else {
+		<-ctx.Done()
+	}
+	f.unregisterWatcher(w)
+	return ctx.Err()
+}
 
+func (f *FakeSecretStore) unregisterWatcher(w *fakeWatcher) {
 	f.mu.Lock()
 	delete(f.watchers, w)
 	f.mu.Unlock()
 	close(w.done)
-	return ctx.Err()
 }
 
 // ExternalPatch 模拟外部 kubectl patch（不经网关，rv 递增并通知 watcher）。
@@ -209,6 +239,19 @@ func (f *FakeSecretStore) Emit(ev Event) {
 func (f *FakeSecretStore) FailNextPatch(err error) { f.mu.Lock(); f.patchErr = err; f.mu.Unlock() }
 func (f *FakeSecretStore) FailNextGet(err error)   { f.mu.Lock(); f.getErr = err; f.mu.Unlock() }
 func (f *FakeSecretStore) FailNextWatch(err error) { f.mu.Lock(); f.watchErr = err; f.mu.Unlock() }
+
+// SetStickyWatchErr 设定持续 Watch 故障（nil 清除）；SetWatchLifetime 设定
+// Watch 自行断开时长（0 = 阻塞至 ctx 取消）。
+func (f *FakeSecretStore) SetStickyWatchErr(err error) {
+	f.mu.Lock()
+	f.watchErrSticky = err
+	f.mu.Unlock()
+}
+func (f *FakeSecretStore) SetWatchLifetime(d time.Duration) {
+	f.mu.Lock()
+	f.watchLifetime = d
+	f.mu.Unlock()
+}
 
 // WatchCallCount 返回 Watch 建立次数（重连测试）。
 func (f *FakeSecretStore) WatchCallCount() int32 { return f.watchCalls.Load() }
