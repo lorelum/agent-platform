@@ -3,7 +3,7 @@
 - **状态**：Accepted（http 上游矩阵——决策 2 的 http literal 放行集合、决策 3 的 NP `:3000` ipBlock 形态与决策 6 的对应"不做"项——被 0015 部分取代，2026-09-26 RKE2 迁移收口；https 矩阵/origin-only/审计/IPv4-only 不变）
 - **日期**：2026-09-09
 - **决策者**：OutsrYingq
-- **关联**：Issue #71、ADR 0003、`deploy/baseline/manifests/llm-gateway-v2.yaml`、`internal/gateway/snapshot.go`
+- **关联**：Issue #71、ADR 0003、`deploy/baseline/manifests/llm-gateway-v2.yaml`（NP 规则，已移库 infra-gitops `apps/prod/agents/`，ADR 0016）、`internal/gateway/snapshot.go`
 
 ## 背景
 
@@ -95,5 +95,5 @@ ADR 0003 承诺：上游配置（baseURL/apiKey）经 Secret watch 热载，"换
 
 - Issue #71（对齐与验收标准）
 - ADR 0003（被本 ADR 更新网络决策的基线）
-- `internal/gateway/snapshot.go`（URL 矩阵校验）、`deploy/baseline/manifests/llm-gateway-v2.yaml`（NP 规则）
+- `internal/gateway/snapshot.go`（URL 矩阵校验）、`deploy/baseline/manifests/llm-gateway-v2.yaml`（NP 规则；文件已移库 infra-gitops `apps/prod/agents/llm-gateway-v2.yaml`，ADR 0016）
 - D1-E egress 实测记录：Issue #66 comment（default-deny 生效证据）

@@ -4,7 +4,7 @@
 
 | 区          | 定位                                                                                                           | 生命周期                                           |
 | ----------- | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| `baseline/` | 网关过渡载体（PR2 移库后 apply.sh 退役）+ 密钥集群侧 bootstrap + worker 镜像构建线（codex-worker 镜像，控制面供给的镜像源）；**静态面已移库 infra-gitops `apps/prod/agents/`（ADR 0016）**；worker 供给面已退役（#110）；happy 已退役（#56） | 网关移库后仅剩镜像构建线与密钥脚本，长期保留 |
+| `baseline/` | 密钥集群侧 bootstrap（bootstrap-secrets.sh）+ worker 镜像构建线（codex-worker 镜像，控制面供给的镜像源）；**静态面（含网关线）已全部移库 infra-gitops `apps/prod/agents/`（ADR 0016，infra-gitops PR #9/#10），apply.sh 已退役**；worker 供给面已退役（#110）；happy 已退役（#56） | 镜像构建线与密钥脚本长期保留 |
 | `platform/` | 平台自身镜像构建线：control-plane Dockerfile 与 Secret 模板（**manifests 已移库 infra-gitops，ADR 0016**）                                                                 | 随控制面能力逐步生长                               |
 
 - 基线操作手册见 [baseline/README.md](./baseline/README.md)
