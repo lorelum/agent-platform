@@ -25,10 +25,6 @@ REQUIRED_llm="upstream-base-url upstream-api-key admin-token"
 # 敏感键（read -s 不回显）；upstream-base-url 非密钥，可见输入且带默认值
 SENSITIVE="codex-ws-token paseo-password upstream-api-key admin-token"
 
-node_ip() {
-  "${KUBECTL}" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null || true
-}
-
 # key_present <secret> <key>：data.<key> 存在、非空、非 base64("")
 key_present() {
   local v
@@ -72,12 +68,13 @@ if [ "${FIX}" != "--fix" ]; then
 fi
 
 # --fix：逐项补（patch 优先；对象整体缺失时退回 create）
-NODE_IP="$(node_ip)"
 for id in "${!MISSING[@]}"; do
   obj="${id%%/*}"; key="${id#*/}"
   echo ">> 补 ${obj}: ${key}"
   if [ "${key}" = "upstream-base-url" ]; then
-    default="http://${NODE_IP}:3000"
+    # 集群内中转 Service（#193 迁移形态：http 仅域名 + :3000，NP 按 pod
+    # selector 放行——IP literal 会被网关配置面拒绝，勿填节点地址）
+    default="http://newapi.infra-prod.svc.cluster.local:3000"
     read -r -p "  值（回车用默认 ${default}）: " val
     val="${val:-${default}}"
   elif echo "${SENSITIVE}" | grep -qw "${key}"; then

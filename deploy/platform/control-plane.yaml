@@ -136,13 +136,15 @@ spec:
         # live 已 set env 20，本文件同步真源消除漂移
         - name: CONTROL_PLANE_MAX_CONTAINERS
           value: "20"
-        # paseo 暴露面（#127 / #166 一级化）：vhost 监听 = Pod IP 字面量 + 8091；
-        # 域后缀 = lorelum.com（CF 橙云 + Traefik 通配，ADR 0012——
-        # hostname 形态 worker-<hex12>.lorelum.com，live patch 后生效）
+        # paseo 暴露面（#127 / #193 RKE2 内网化）：vhost 监听 = Pod IP 字面量
+        # + 8091；域后缀 = 集群私有域 agent.internal.lorelum.com（CoreDNS
+        # rewrite → 私有 Traefik websecureinternal → IngressRoute 通配，
+        # ADR 0012 修订——hostname 形态 ctr-<hex12>.agent.internal.lorelum.com，
+        # 前缀=容器 ID 三合一；手机重配对随迁移完成）
         - name: CONTROL_PLANE_PASEO_EXPOSURE_ENABLED
           value: "true"
         - name: CONTROL_PLANE_PASEO_DOMAIN_SUFFIX
-          value: lorelum.com
+          value: agent.internal.lorelum.com
         - name: CONTROL_PLANE_PASEO_VHOST_LISTEN
           value: "$(POD_IP):8091"
         volumeMounts:

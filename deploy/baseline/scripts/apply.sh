@@ -112,14 +112,16 @@ apply_gateway() {
 }
 
 apply_paseo_ingress() {
-  # paseo 手机通道公网入口 = CF 橙云（zone * 通配）→ k3s Traefik 443
-  # （#166 一级化：Ingress 通配 host *.lorelum.com，证书复用既有
-  # tls-lorelum-com，接线见 manifests/paseo-ingress.yaml）
-  # fail-closed：证书 Secret 前置校验——缺失时 Ingress 仍 apply 成功，但
-  # Traefik 仅日志报 secret not found、症状在手机侧 TLS 失败（错误离症状远）；
-  # 该 Secret 与 notify 等既有服务共用，正常集群常在（补建步骤见 README）
-  if ! "${KUBECTL}" -n "${NS}" get secret tls-lorelum-com >/dev/null 2>&1; then
-    echo "缺 Secret tls-lorelum-com（*.lorelum.com 通配证书，与既有服务共用）——先按 README『paseo 暴露面』前置说明补建" >&2
+  # paseo 手机通道入口 = 集群私有内网域（#193 迁移）：CoreDNS rewrite
+  # *.internal.lorelum.com → 私有 Traefik websecureinternal → IngressRoute
+  # 通配 *.agent.internal.lorelum.com（接线见 manifests/paseo-ingress.yaml）
+  # fail-closed：证书 Secret 前置校验——缺失时 IngressRoute 仍 apply 成功，
+  # 但 Traefik 仅日志报 secret not found、症状在手机侧 TLS 失败（错误离
+  # 症状远）。证书由 infra-gitops 侧 cert-manager Certificate 签发落位
+  #（*.agent.internal.lorelum.com 通配，单一源自动续期——就位检查见迁移
+  # runbook；apply.sh 只消费不创建）
+  if ! "${KUBECTL}" -n "${NS}" get secret agents-agent-internal-tls >/dev/null 2>&1; then
+    echo "缺 Secret agents-agent-internal-tls（*.agent.internal.lorelum.com 通配证书，cert-manager 经 infra-gitops Certificate 供给）——就位步骤见迁移 runbook 前置项" >&2
     exit 1
   fi
   "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/paseo-ingress.yaml"

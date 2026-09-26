@@ -1,35 +1,34 @@
 # ============================================================
-# paseo 暴露面公网入口（#166 一级化）：CF 橙云 + k3s Traefik 443 通配 Ingress。
-#   手机 → worker-<hex12>.lorelum.com（命中 zone 既有 * 通配 A 记录，橙云）
-#        → CF 边缘（Universal SSL 覆盖 *.lorelum.com，源站真 IP 不暴露）
-#        → 本 Ingress（TLS 终止，证书 Secret tls-lorelum-com，与 notify 等
-#          既有服务共用）
-#        → worker-router:8091 → control-plane vhost（hex12 校验/分发，ADR 0007 核心）
+# paseo 暴露面入口（#193 RKE2 迁移）：集群私有内网域 + Traefik IngressRoute。
+#   手机（浏览器 web app，经集群既有内网代理链路）
+#        → CoreDNS rewrite *.internal.lorelum.com（多标签已覆盖，零改动）
+#        → lorelum-internal-traefik → websecureinternal（8444，TLS 终止，
+#          证书 = *.agent.internal.lorelum.com 通配，cert-manager 自动签续，
+#          由 infra-gitops 侧 Certificate 供给——单一源，本仓库只消费）
+#        → 本 IngressRoute（Host 通配 *.agent.internal.lorelum.com）
+#        → worker-router:8091 → control-plane vhost（ctr-<hex12> 门禁分发，
+#          hex12 白名单仍是最终门禁——不匹配即 404 不拨号）
 #        → ctr-<hex12>.agents.svc:6767
 #
-# 形态依据（2026-09 集群实态）：
-#   - Traefik = k3s 自带 v3.7.8（kube-system），既有服务均为标准 Ingress
-#     （traefik class）——本接线随既有风格，不引入 IngressRoute CRD 用法
-#   - host 通配 *.lorelum.com：v3 语法（Traefik 3.7.8 默认，无 ruleSyntax
-#     覆盖）下 Host 匹配器原生支持 `*.` 单标签通配——官方建议优先于
-#     HostRegexp。既有服务（notify / headlamp-internal 等）均为显式 host：
-#     Traefik 优先级 = 规则串长度，显式恒胜通配，零冲突（#166 前置已核
-#     全集群无通配 host Ingress）。hex12 白名单在 vhost 层仍是最终门禁
-#     ——不匹配即 404 不拨号
-#   - 证书 = 复用既有 tls-lorelum-com（SAN：lorelum.com + *.lorelum.com；
-#     手动 certbot DNS-01 签发、90 天续期，续期流程见 docs/acceptance/ops-runbook）
-#   - DNS 零新增：zone 既有 * 通配（橙云 A → LB 公网 IP）即入口——
-#     worker-<12hex> 与任何显式记录结构性不撞；不新建、不改动任何 CF 记录
-#   - 二级灰云线（*.worker.lorelum.com 灰云 A + tls-worker-lorelum-com，
-#     #139）随本线 live 验证后退役：删灰云记录与该 Secret（真 IP 泄漏源）
+# 形态依据（core-01 集群实态，与 infra-gitops 既有 internal 线同款）：
+#   - IngressRoute CRD（traefik.io/v1alpha1）而非标准 Ingress——集群 internal
+#     暴露面统一此形态（k3s 时期标准 Ingress 随集群风格，RKE2 反转为 CRD）
+#   - entryPoints: [websecureinternal]——仅加密入口：手机端为 https 页面，
+#     浏览器 mixed content 拦截明文 ws（http 路由无消费者，不建）
+#   - Host(`*.agent.internal.lorelum.com`)：Traefik v3 通配（单标签语义，
+#     agent 层在下一标签）；该域全集群仅此一条通配路由（infra-gitops
+#     「Agent 专属 Host」约定，不与 *.internal.lorelum.com 冲突）
+#   - tls.options: internal——同 ns 自建 TLSOption（minVersion TLS12），
+#     与集群既有 internal 线同款；不可引用 kube-system 的 default TLSOption
+#     （那是公网线 CF mTLS，会拒绝无客户端证书的连接）
 #
-# bootstrap（一次性，步骤与顺序见 deploy/baseline/README「paseo 暴露面」）：
-#   1. 前置：zone 已有 * 通配 A 记录（橙云）且 tls-lorelum-com SAN 含
-#      *.lorelum.com（notify 等既有服务在用即已满足；缺则先按 README 补）
-#   2. apply 本文件（apply.sh infra 链含此步）
+# 前置（apply 前必须就位，fail-closed 校验见 apply.sh apply_paseo_ingress）：
+#   1. Secret agents-agent-internal-tls（tls 类型）——infra-gitops#6 的
+#      Certificate 签发落位（名称以其定名为准，暂定此名）
+#   2. worker-router Service（deploy/baseline/manifests/worker-router.yaml）
 # ============================================================
-apiVersion: networking.k8s.io/v1
-kind: Ingress
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
 metadata:
   name: paseo-worker
   labels:
@@ -37,18 +36,27 @@ metadata:
     app.kubernetes.io/managed-by: agent-platform
 spec:
   ingressClassName: traefik
+  entryPoints:
+    - websecureinternal
+  routes:
+    - kind: Rule
+      match: Host(`*.agent.internal.lorelum.com`)
+      services:
+        - name: worker-router
+          port: 8091
   tls:
-    - hosts:
-        - "*.lorelum.com"
-      secretName: tls-lorelum-com
-  rules:
-    - host: "*.lorelum.com"
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: worker-router
-                port:
-                  number: 8091
+    secretName: agents-agent-internal-tls
+    options:
+      name: internal
+---
+# TLSOption internal（agents ns 自建同款）：集群既有 internal 线均为
+# minVersion TLS12（无 clientAuth——CF mTLS 是公网线语义，不适用内网）。
+apiVersion: traefik.io/v1alpha1
+kind: TLSOption
+metadata:
+  name: internal
+  labels:
+    app.kubernetes.io/name: paseo-worker
+    app.kubernetes.io/managed-by: agent-platform
+spec:
+  minVersion: VersionTLS12
