@@ -61,7 +61,7 @@ infra-gitops#6 / PR #7（治理登记）与本仓库 `deploy/` 基线确立的�
 - 收益与发布频率正相关：agent-platform 处于高频迭代期，恰是手动部署风险最大、Flux 收益最大的阶段
 - 灾难重建与审计统一到 infra-gitops 的 Flux 能力（reconcile 记录、健康检查）
 - 双层模型的边界在 git 里显式（kustomization 文件列表），比"整 ns 飞地"的 README 段落描述更精确、更可校验
-- `__NODE_IP__` 的选择器化即使不纳入也值得（manifest 纯静态化）——纳入使它成为必然而非可选
+- `__NODE_IP__` 的占位符退役（manifest 纯静态化）即使不纳入也值得——纳入使它成为必然而非可选（原设想"选择器化"已实验证伪，定稿形态 = 字面值进 Git，见决策 3）
 
 ## 后果
 
