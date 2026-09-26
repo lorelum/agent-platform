@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/netip"
 	"os"
 	"os/signal"
 	"strconv"
@@ -39,7 +38,6 @@ const (
 	envStaticBaseURL  = "GATEWAY_STATIC_BASE_URL"
 	envStaticAPIKey   = "GATEWAY_STATIC_API_KEY"
 	envStaticAdminTok = "GATEWAY_STATIC_ADMIN_TOKEN"
-	envLegacyNodeIP   = "GATEWAY_LEGACY_NODE_IP"
 )
 
 func main() {
@@ -142,16 +140,6 @@ func loadConfig() (runtimeConfig, error) {
 	c := runtimeConfig{
 		dataAddr:  envStr(envDataAddr, ":8080"),
 		adminAddr: envStr(envAdminAddr, ":8081"),
-	}
-	// 生产节点地址（ADR 0004 / 评审 F1）：manifest 经 Downward API
-	// status.hostIP 注入（与 NP __NODE_IP__/32:3000 同源）；未注入时 http
-	// literal 仅 172.18.0.0/16 可用；注入了但值非法 → fail-closed。
-	if v := os.Getenv(envLegacyNodeIP); v != "" {
-		ip, err := netip.ParseAddr(v)
-		if err != nil || !ip.Is4() {
-			return c, fmt.Errorf("%s 必须是 IPv4 地址: %q", envLegacyNodeIP, v)
-		}
-		c.matrix.LegacyNodeIP = ip
 	}
 	var err error
 	if c.maxBodyBytes, err = envInt64(envMaxBodyBytes, gateway.DefaultMaxBodyBytes); err != nil {

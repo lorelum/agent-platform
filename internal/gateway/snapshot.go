@@ -23,17 +23,16 @@ type ConfigSnapshot struct {
 	LoadedAt       time.Time
 }
 
-// UpstreamMatrixPolicy 是上游目标矩阵（ADR 0004）：端口矩阵 + 部署地址类别矩阵，
-// 与 egress NetworkPolicy 同源冻结——校验即契约，配置面不接受部署网络外的目标。
-// 零值 = 生产矩阵（fail-closed 默认）：
-//   - 端口：http 仅显式 :3000（legacy 中转回退）；https 仅默认/显式 443
-//     （显式 :443 规范化为裸 host，二者等价）
+// UpstreamMatrixPolicy 是上游目标矩阵（ADR 0004，#193 迁移修订）：端口矩阵 +
+// 部署地址类别矩阵，与 egress NetworkPolicy 同源冻结——校验即契约，配置面
+// 不接受部署网络外的目标。零值 = 生产矩阵（fail-closed 默认）：
+//   - 端口：http 仅显式 :3000（#193 迁移后 = 集群内中转 Service 语义）；
+//     https 仅默认/显式 443（显式 :443 规范化为裸 host，二者等价）
 //   - 地址类别：IPv6 literal（含 IPv4-mapped ::ffff:x，Is4 为假）一律拒绝
 //     （IPv4-only）；https 的 IPv4 literal 须公网单播，私网/环回/链路本地/
-//     组播/未指定/广播拒绝（对应 NP except）；http 的 IPv4 literal 仅放行
-//     注入的节点 IP（LegacyNodeIP，manifest 经 Downward API status.hostIP
-//     注入，与 NP __NODE_IP__/32:3000 同源）与 172.18.0.0/16（NP :3000 规则
-//     的 DNAT 网段），其余 http literal（含公网非节点）拒绝
+//     组播/未指定/广播拒绝（对应 NP except）；http 仅接受域名形态——集群
+//     内上游经 Service DNS 寻址（NP 按目标 pod selector 放行，无 ipBlock
+//     规则），http IP literal 一律拒绝
 //
 // 域名不做校验期判定（解析结果随时间变化）：实际目的 IP 由 NP 连接期强制；
 // 「公网域名解析到私网地址」是明示的残留缺口（ADR 0004）。
@@ -41,15 +40,7 @@ type ConfigSnapshot struct {
 // 矩阵，origin-only / userinfo / path / query / fragment 检查仍然全部生效。
 type UpstreamMatrixPolicy struct {
 	Permissive bool
-	// LegacyNodeIP：http :3000 唯一放行的节点地址（生产由 env 注入，见
-	// cmd/llm-gateway/main.go 与 manifest Downward API）；零值（IsInvalid）
-	// = 未注入——此时 http literal 仅 172.18.0.0/16 可用（fail-closed）。
-	LegacyNodeIP netip.Addr
 }
-
-// legacyDockerPrefix：NP :3000 规则放行的 docker 网段（节点端口 DNAT 后的真实
-// 目的地，见 llm-gateway-v2.yaml egress 与 #25 教训）——http 唯一放行的私网段。
-var legacyDockerPrefix = netip.MustParsePrefix("172.18.0.0/16")
 
 // ipv4Broadcast：255.255.255.255，netip 无类别判定，显式拒绝。
 var ipv4Broadcast = netip.MustParseAddr("255.255.255.255")
@@ -104,18 +95,14 @@ func validateUpstreamOrigin(raw string, matrix UpstreamMatrixPolicy) (*url.URL, 
 			if !addr.Is4() {
 				return nil, fmt.Errorf("上游 IPv6 literal 不受支持（ADR 0004：IPv4-only，含 IPv4-mapped 表示）")
 			}
-			legacyTarget := u.Scheme == "http" &&
-				(legacyDockerPrefix.Contains(addr) || (matrix.LegacyNodeIP.IsValid() && addr == matrix.LegacyNodeIP))
 			private := addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() ||
 				addr.IsMulticast() || addr.IsUnspecified() || addr == ipv4Broadcast
-			// https：公网单播放行，其余拒绝；http：仅节点 IP 与 DNAT 网段放行
-			//（公网非节点的 http literal 不在 NP :3000 允许集合内，拒绝——评审 F1）
+			// https：公网单播放行，其余拒绝；http：仅域名形态（集群内中转
+			// Service，NP 按目标 pod selector 放行，无 ipBlock 规则）——IP
+			// literal 一律拒绝，保持校验即契约（#193 迁移修订）
 			allowed := u.Scheme == "https" && !private
-			if legacyTarget {
-				allowed = true
-			}
 			if !allowed {
-				return nil, fmt.Errorf("上游 IP literal 在部署放行矩阵外（http :3000 仅限注入的节点 IP 与 172.18.0.0/16；https 仅公网，私网/环回/链路本地对应 NP except，ADR 0004）")
+				return nil, fmt.Errorf("上游 IP literal 在部署放行矩阵外（http 仅集群内中转 Service 域名形态；https 仅公网，私网/环回/链路本地对应 NP except，ADR 0004）")
 			}
 		}
 		// 端口矩阵（ADR 0004，与 egress NetworkPolicy 同源冻结）：

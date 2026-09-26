@@ -1,7 +1,6 @@
 package main
 
 import (
-	"net/netip"
 	"testing"
 )
 
@@ -23,9 +22,6 @@ func TestLoadConfigStaticSourceUsesPermissiveMatrix(t *testing.T) {
 	if !cfg.matrix.Permissive {
 		t.Fatal("static 源应为 Permissive 矩阵（本地冒烟）")
 	}
-	if cfg.matrix.LegacyNodeIP.IsValid() {
-		t.Fatal("static 源不应注入节点 IP（与部署形态无关）")
-	}
 }
 
 func TestLoadConfigK8sSourceKeepsProductionMatrix(t *testing.T) {
@@ -39,34 +35,5 @@ func TestLoadConfigK8sSourceKeepsProductionMatrix(t *testing.T) {
 	}
 	if cfg.matrix.Permissive {
 		t.Fatal("k8s 源不得使用 Permissive 矩阵")
-	}
-	if cfg.matrix.LegacyNodeIP.IsValid() {
-		t.Fatal("未注入节点 IP 时应为零值")
-	}
-}
-
-func TestLoadConfigLegacyNodeIPFailClosed(t *testing.T) {
-	t.Setenv(envSecretSource, "k8s")
-	t.Setenv(envK8sAPI, "http://kubernetes.default.svc")
-
-	for _, val := range []string{
-		"not-an-ip",       // 非 IP 文本
-		"::1",             // IPv6（IPv4-only）
-		"10.0.0.5:3000",   // 带端口（非裸地址）
-		"::ffff:10.0.0.5", // IPv4-mapped IPv6
-	} {
-		t.Setenv(envLegacyNodeIP, val)
-		if _, err := loadConfig(); err == nil {
-			t.Errorf("%s=%q 应 fail-closed", envLegacyNodeIP, val)
-		}
-	}
-
-	t.Setenv(envLegacyNodeIP, "10.0.0.5")
-	cfg, err := loadConfig()
-	if err != nil {
-		t.Fatalf("合法节点 IP 应成功: %v", err)
-	}
-	if got := cfg.matrix.LegacyNodeIP; !got.IsValid() || got != netip.MustParseAddr("10.0.0.5") {
-		t.Fatalf("LegacyNodeIP: %v", got)
 	}
 }
