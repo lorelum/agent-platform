@@ -1,6 +1,6 @@
 # ADR 0009: paseo 暴露面入口切 Traefik——cloudflared/tunnel 全线退役
 
-- **状态**：Accepted（方案经 Issue #139 对齐，实现随 #139 PR 合入）；命名与证书决策已被 [ADR 0012](./0012-paseo-exposure-first-level.md) 取代（一级化 + 橙云），Traefik 入口形态与 vhost 核心继续有效
+- **状态**：Accepted（方案经 Issue #139 对齐，实现随 #139 PR 合入）；命名与证书决策已被 [ADR 0012](./0012-paseo-exposure-first-level.md) 取代（一级化 + 橙云）；0012 连同本决策的入口接线（公网 443 标准 Ingress + 手动证书）已被 [ADR 0015](./0015-rke2-internal-exposure-and-upstream.md) 取代（集群私有域 IngressRoute + cert-manager）——vhost 分发核心继续有效
 - **日期**：2026-09-16
 - **决策者**：jianghan（Issue #139：入口重决策 + 命名拍板；两待确认项拍板——Traefik 集群内接线 / 老线一并退役）
 - **关联**：Issue #139（设计与验收）、Issue #127 / PR #130（前身方案与 vhost 实现）、ADR 0007（被取代入口层；其 vhost 分发核心由本决策延用）、ADR 0008（control-plane 常驻化——paseo-router selector 接线）、`deploy/baseline/manifests/paseo-ingress.yaml`、`internal/http/paseo_vhost.go`

@@ -55,14 +55,14 @@ type Config struct {
 	K8sCAFile     string
 	K8sNamespace  string
 	K8sConfigured bool
-	// Worker 创建默认值；镜像经共享发布 tag pin（baseline-vX.Y，发布 PR 内
-	// 预引——与网关/CP 线统一，无事后回填；不可变性由「tag 仅 CI 写入 +
-	// 严禁复用」纪律保证）。
+	// Worker 创建默认值；镜像经共享发布 tag pin（baseline-vX.Y，不可变性由
+	// 「tag 仅 CI 写入 + 严禁复用」纪律保证；tag 值经 infra-gitops bump PR
+	// 更新——双仓 SOP，ADR 0016）。
 	WorkerImageRepository string
 	WorkerImageTag        string
 	WorkerSecretName      string
 	MaxContainers         int
-	// Paseo 暴露面（#127 中心分发 + CP vhost；入口见 ADR 0012 一级化）：启用后
+	// Paseo 暴露面（#127 中心分发 + CP vhost；入口见 ADR 0015 内网化）：启用后
 	// CP 监听 vhost 端口按 Host 分发到 worker Service :6767，worker 的 paseo
 	// config hostnames 派生 ctr-<hex12>.<域>。未启用 = 不监听、不派生
 	//（零行为变化）。
@@ -70,12 +70,12 @@ type Config struct {
 	PaseoDomainSuffix    string // hostname = ctr-<hex12>.<suffix>，多标签域，如 agent.internal.lorelum.com
 	// PaseoVhostListen vhost 监听地址：必须为具体 IP 字面量:port（常驻化后
 	// 经 downward API 注入 Pod IP；禁通配地址——vhost 仅集群内可达，入口为
-	// 集群私有内网 Traefik，ADR 0012 修订）。
+	// 集群私有内网 Traefik，ADR 0015）。
 	PaseoVhostListen string
 }
 
 // Load 从 env + flags 加载配置（env 优先，未设用默认值）。
-// 当前为 env 驱动（P1 最小集）；file 加载 P1 后期按需加。
+// env 驱动为常态形态（ADR 0008 常驻化后 env 全量即真源）；file 加载按需再加。
 func Load() (*Config, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -234,10 +234,10 @@ func (c *Config) validate() error {
 		if err != nil || port == "" {
 			return fmt.Errorf("非法 paseo vhost 监听地址 %q（须为 IP:port）", c.PaseoVhostListen)
 		}
-		// 通配地址 = 全部接口可达，破坏「vhost 仅集群内、公网入口唯一经
-		// Traefik 443」的边界（ADR 0009）——启动即拒。
+		// 通配地址 = 全部接口可达，破坏「vhost 仅集群内可达（私有 Traefik
+		// 入口，ADR 0015），无公网入口」的边界——启动即拒。
 		if host == "" || host == "0.0.0.0" || host == "::" || strings.EqualFold(host, "[::]") {
-			return fmt.Errorf("paseo vhost 监听地址 %q 必须绑定具体 IP（禁通配地址——vhost 仅集群内可达，公网入口为 CF 橙云 → Traefik 443）", c.PaseoVhostListen)
+			return fmt.Errorf("paseo vhost 监听地址 %q 必须绑定具体 IP（禁通配地址——vhost 仅集群内可达，入口为集群私有内网 Traefik（ADR 0015），无公网入口）", c.PaseoVhostListen)
 		}
 		// 必须 IP 字面量（review S2）：localhost/主机名能 bind 成功，但
 		// Traefik 经 worker-router Service 转发到的是具体 pod IP——非字面量

@@ -3,8 +3,9 @@
 // ADR 0001 / issue #81：本包是仓库唯一允许直接 import k8s.io/* 的包；
 // 上层（http/lifecycle/session/storage/cmd）只见本文件定义的项目自有模型
 // 与 WorkerOperator 窄接口，不接触 client-go 类型。worker 对象结构由
-// embed 模板渲染（结构对齐 deploy/baseline 的 codex-worker 模板，已解释
-// 差异见 issue #81：digest pin、per-worker ConfigMap、worker 单键 selector）。
+// embed 模板渲染（源自已随 #110 退役的 baseline codex-worker 模板，差异
+// 见 issue #81：镜像 tag pin（baseline-vX.Y）、per-worker ConfigMap、
+// worker 单键 selector）。
 package k8s
 
 import "context"

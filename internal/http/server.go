@@ -1,7 +1,7 @@
 // Package http 控制面 HTTP 层：版本化路由、统一错误 envelope、健康探针和认证。
 //
-// ADR 0001：net/http（stdlib 1.22+ ServeMux），Go 编排面只通过领域接口访问
-// session/storage；未接入 lifecycle、k8s、SSE Hub 的目标端点不在本包注册。
+// ADR 0001：net/http（stdlib 1.22+ ServeMux），Go 编排面经领域接口访问
+// session/storage/lifecycle/gateway client；SSE Hub 端点未接入。
 package http
 
 import (

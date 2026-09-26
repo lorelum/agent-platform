@@ -181,10 +181,10 @@ paths:
         "400":
           description: >
             字段值非法：显式空字符串、非字符串类型、未知字段、
-            upstreamBaseURL 非 origin-only、目标在矩阵外（http 仅 :3000 且
-            literal 限节点 IP/172.18.0.0/16；https 仅默认/显式 443；IPv6
+            upstreamBaseURL 非 origin-only、目标在矩阵外（http 仅域名形态
+            + 显式 :3000，IP literal 一律拒绝；https 仅默认/显式 443；IPv6
             literal（含 ::ffff:x）与私网/环回/链路本地 literal 拒绝，
-            ADR 0004）等。
+            ADR 0004 状态行 / ADR 0015）等。
           content:
             application/json:
               schema:
