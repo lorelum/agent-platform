@@ -56,7 +56,6 @@
 | `manifests/llm-gateway-v2.yaml` | 网关 Deployment + 双 Service（gateway 数据面/gateway-admin-v2 管理面）+ RBAC + 双 NetworkPolicy（`__NODE_IP__` 由 apply.sh 渲染；PR2 移库后换节点 IP 字面值，ADR 0016 决策 3） |
 | `manifests/llm-gateway-secrets.yaml.example` | 网关上游配置模板（真实对象集群侧 bootstrap，仓库零密钥） |
 | `manifests/secrets.yaml.example` | happy-secrets 模板（worker 共享密钥；对象名历史遗留，happy 已退役 #56） |
-| `users.txt.example` | 用户名清单模板（真实 users.txt 不入库） |
 | ~~`manifests/codex-worker*.yaml`~~ | 已删除（#110 供给面退役：worker 由控制面供给，不再有 baseline manifest） |
 | ~~`scripts/gen-workers.sh`~~ | 已删除（同上） |
 | ~~`users.txt.example`~~ | 已删除（#110：唯一消费者 gen-workers.sh 已退役） |
@@ -125,15 +124,14 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / env tag，见下�
 
 正式生产入口 = 集群内 Deployment（manifest 现归 infra-gitops，接管验收 2026-09-26 B 段四项全过）：replicas=1 + Recreate（SQLite 单写者 + reconcile 单所有权，禁双活）、in-cluster 认证（**不设任何 `CONTROL_PLANE_K8S_*` env**，config 层自动发现 SA 投影，token 轮换由 client/RESTLogReader 按文件跟随）、dial FQDN 与网关地址走代码默认（零桥接 env）、业务 Secret 经 `control-plane-secrets` secretKeyRef 注入（`CONTROL_PLANE_TOKEN` / `CONTROL_PLANE_GATEWAY_ADMIN_TOKEN`）、DB 落 `/data` PVC、vhost 监听 `$(POD_IP):8091`（downward API，具体 IP 字面量校验零改动）。RBAC 同库（`control-plane-rbac.yaml`）。
 
-**首次迁移（DB 为 WAL 模式——不能只拷主文件）**：
+**灾难重建 / 首次迁移（DB 为 WAL 模式——不能只拷主文件；ADR 0016 后对象面由 Flux 拉回，手工只剩灌库）**：
 
-1. 集群侧创建业务 Secret（占位模板 `deploy/platform/control-plane-secrets.yaml.example`，值与 cp-env.sh 同源同值）
-2. 停 host CP → 确认进程退出（`pgrep -af control-plane` 为空）
-3. WAL 收口：`sqlite3 /root/.agent-platform/control-plane.db "PRAGMA wal_checkpoint(TRUNCATE);"`——`.db-wal`/`.db-shm` 应清零/消失；仍在则按合并后状态一并备份
-4. 建 PVC 灌数据：`kubectl -n agents apply -f deploy/platform/control-plane.yaml`（PVC 创建、Deployment 以空库起；对象已显式 `namespace: agents`，命令再带 `-n` 双保险）→ `kubectl -n agents scale deploy control-plane --replicas=0` → 向 PVC 灌入迁移 DB（local-path 节点目录直拷或临时 pod kubectl cp，覆盖空库并删除其 `-wal`/`-shm`）→ scale 1
+1. 集群侧创建业务 Secret（占位模板 `deploy/platform/control-plane-secrets.yaml.example`，经 bootstrap-secrets.sh）
+2. infra-gitops 侧恢复静态面：`apps/prod/agents/` 在 Flux 管理下即自愈拉回（ns/CP/PVC/router/ingress 全部对象；无需手工 apply）
+3. 对象就位后：`kubectl -n agents scale deploy control-plane --replicas=0` → 向 PVC 灌入迁移 DB（临时 pod kubectl cp，WAL 先收口——见下；覆盖空库并删除其 `-wal`/`-shm`）→ `kubectl -n agents scale deploy control-plane --replicas=1`（scale 0/1 是一等动作，replicas 不入 Git 不被顶回，ADR 0016）
+4. WAL 收口（源库侧）：`sqlite3 <源库> "PRAGMA wal_checkpoint(TRUNCATE);"`——`.db-wal`/`.db-shm` 应清零/消失
 5. 核对迁移一致性：容器 / session / catalog / 审计记录与迁移前快照逐项对拍
-6. worker-router 切 selector（runbook 见 `manifests/worker-router.yaml` 头注释）
-7. 验收：API healthz/readyz、worker provision/release/wake/purge 冒烟、手机通道探针 + 实连
+6. 验收：API healthz/readyz、worker provision/release/wake/purge 冒烟、手机通道探针 + 实连（worker-router 与 ingress 均归 Flux，无需手工接线）
 
 **回滚（单写者纪律——任何时刻只允许一个 control-plane 写同一 SQLite）**：
 

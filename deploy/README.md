@@ -4,8 +4,8 @@
 
 | 区          | 定位                                                                                                           | 生命周期                                           |
 | ----------- | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| `baseline/` | 基础设施 + worker 镜像构建线：网关 / 隧道 / 密钥集群侧 bootstrap（版本全 pin）+ codex-worker 镜像（控制面供给的镜像源）；**worker 供给面已退役（#110）——manifest 生成/部署不再由本目录负责**；happy 已退役（#56） | 基础设施部分随平台演进（常驻化时网关等再议并入）；镜像构建线长期保留 |
-| `platform/` | 平台自身的部署：control-plane 镜像与 manifests                                                                 | 随控制面能力逐步生长                               |
+| `baseline/` | 网关过渡载体（PR2 移库后 apply.sh 退役）+ 密钥集群侧 bootstrap + worker 镜像构建线（codex-worker 镜像，控制面供给的镜像源）；**静态面已移库 infra-gitops `apps/prod/agents/`（ADR 0016）**；worker 供给面已退役（#110）；happy 已退役（#56） | 网关移库后仅剩镜像构建线与密钥脚本，长期保留 |
+| `platform/` | 平台自身镜像构建线：control-plane Dockerfile 与 Secret 模板（**manifests 已移库 infra-gitops，ADR 0016**）                                                                 | 随控制面能力逐步生长                               |
 
 - 基线操作手册见 [baseline/README.md](./baseline/README.md)
 - **密钥仅存集群 Secret**（密钥出库 #22）：真实密钥由 `baseline/scripts/bootstrap-secrets.sh` 在集群侧创建/轮换（live patch，零 PR）；仓库只持有 `*.example` 模板，任何明文/密文 Secret 不入库（`baseline/manifests/secrets.yaml` 仍被 gitignore 拦截兜底）

@@ -22,7 +22,7 @@ internal/
 ipc/                    IPC 契约（Go↔TS NDJSON JSON-RPC schema）
 openapi/               HTTP 契约唯一事实源
 web/                    前端 OpenAPI 类型生成目标
-deploy/                baseline/（已验证手操基线）+ platform/（平台自身部署）
+deploy/                baseline/（网关过渡载体+密钥脚本+worker 镜像构建线）+ platform/（镜像构建线；静态面已移库 infra-gitops，ADR 0016）
 docs/adr/              架构决策记录
 ```
 
