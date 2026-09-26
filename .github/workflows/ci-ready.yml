@@ -10,10 +10,12 @@ on:
     types: [ready_for_review]
     branches: [main]
 
-# 与 ci.yml 同组：Ready 时取消 draft 期遗留 / 在飞的 superseded run
-# （cancel-in-progress 只计已跑部分）
+# caller 侧必须用独立组名：与 ci.yml 的 ci-<ref> 同组会让 workflow_call 调用瞬间
+# 失败（run failure、零 job、无日志，实测）。"Ready 取消遗留 run"的语义由 called
+# 侧 ci.yml 的 concurrency（ci-<ref> 组）承担：ready 触发的全量实例加入该组，
+# cancel-in-progress 取消同组在飞的 superseded run（draft 期 run 本就全 skip 无在飞）
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-ready-${{ github.ref }}
   cancel-in-progress: true
 
 # changes job 判定要走 PR files API，需要 pull-requests: read（只给 contents: read
