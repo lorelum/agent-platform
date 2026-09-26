@@ -56,7 +56,7 @@
 | `manifests/llm-gateway-v2.yaml` | 网关 Deployment + 双 Service（gateway 数据面/gateway-admin-v2 管理面）+ RBAC + 双 NetworkPolicy（`__NODE_IP__` 由 apply.sh 渲染） |
 | `manifests/llm-gateway-secrets.yaml.example` | 网关上游配置模板（真实对象集群侧 bootstrap，仓库零密钥） |
 | `manifests/secrets.yaml.example` | happy-secrets 模板（worker 共享密钥；对象名历史遗留，happy 已退役 #56） |
-| `manifests/paseo-ingress.yaml` | paseo 暴露面公网入口：Traefik 通配 Ingress（*.lorelum.com → worker-router:8091，#166 一级化） |
+| `manifests/paseo-ingress.yaml` | paseo 暴露面入口：Traefik IngressRoute 通配（`*.agent.internal.lorelum.com`，websecureinternal 集群私有内网线，#193）→ worker-router:8091 |
 | `manifests/worker-router.yaml` | vhost 接线 Service（selector → 常驻化 control-plane pod:8091，#132；#166 自 paseo-router 改名；文件头含切换 runbook 与回滚步骤） |
 | `users.txt.example` | 用户名清单模板（真实 users.txt 不入库） |
 | ~~`manifests/codex-worker*.yaml`~~ | 已删除（#110 供给面退役：worker 由控制面供给，不再有 baseline manifest） |

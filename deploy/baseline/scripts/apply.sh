@@ -130,6 +130,9 @@ apply_paseo_ingress() {
     echo "缺 Secret agents-agent-internal-tls 或 tls.crt 为空（*.agent.internal.lorelum.com 通配证书，cert-manager 经 infra-gitops Certificate 供给）——就位步骤见迁移 runbook 前置项" >&2
     exit 1
   fi
+  # worker-router Service 先于 IngressRoute：后端 Service 缺失 = Traefik 无
+  # endpoint、手机侧 ws 直接 1006（迁移窗口实测缺口，service-before-route）
+  "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/worker-router.yaml"
   "${KUBECTL}" -n "${NS}" apply -f "${MANIFESTS}/paseo-ingress.yaml"
 }
 
