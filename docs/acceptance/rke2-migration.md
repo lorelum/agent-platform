@@ -1,0 +1,180 @@
+# k3s → RKE2（core-01）迁移 runbook（#193 / ADR 0015）
+
+> 数据迁移 = **方案 B**：只迁 control-plane SQLite，worker 全部重新供给（PVC 不迁）、
+> hostnames 自动按新形态（`ctr-<hex12>.agent.internal.lorelum.com`）派生、手机逐台重配对。
+> 全程单写者纪律：**任何时刻只允许一个 control-plane 写同一 SQLite**。
+> 命令中 `<老KUBECONFIG>` / `<新KUBECONFIG>` 为两集群 kubeconfig 路径（新集群 =
+> `/etc/rancher/rke2/rke2.yaml`，需 root；`kubectl` 在 `/var/lib/rancher/rke2/bin`）。
+
+## 阶段 0：前置检查（迁移日前完成，三项独立并行）
+
+### 0.1 节点镜像凭据（infra-clusters#1）
+
+```bash
+# core-01：值取自老 VPS /etc/rancher/k3s/registries.yaml（凭据不进任何 Git 产物）
+sudo systemctl restart rke2-server   # 单节点控制面 1-2 分钟不可用，挑 CI 空闲时段
+sudo crictl pull ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.16   # 验证
+```
+
+### 0.2 集群侧前置（infra-gitops#6）
+
+newapi Service 加 3000 端口 + `*.agent.internal.lorelum.com` 通配 Certificate 落 agents ns。
+合入 PR 前确认 agents ns 已建（阶段 1.1）——ns 未建时 Flux 会持续报
+`namespaces "agents" not found`（自愈型失败，无数据风险）。
+
+```bash
+kubectl --kubeconfig <新KUBECONFIG> -n agents get certificate agents-agent-internal-tls -w
+# 等 READY=True（cert-manager LE DNS-01，约 1-2 分钟）
+```
+
+### 0.3 REALITY 链路预检（手机链路唯一无法从 Git 证明的假设）
+
+从任一已登记内网设备（手机/桌面浏览器经既有内网代理）访问一个**从未使用过的随机域**：
+
+```text
+https://precheck-<随机6位>.agent.internal.lorelum.com
+```
+
+- 预期：**Traefik 404**（证明设备侧 `internal.lorelum.com` 后缀分流 + 远端解析 + 多标签
+  域名命中 CoreDNS rewrite，一次到位）
+- 解析失败 / 超时 = 假设不成立，**停止迁移**先解决设备侧路由（既有内网服务均为静态
+  单标签域，动态多标签只有此预检能实证）
+
+## 阶段 1：新集群基础设施（无停机，可白天执行）
+
+### 1.1 namespace 与密钥
+
+```bash
+cd deploy/baseline
+kubectl --kubeconfig <新KUBECONFIG> apply -f manifests/namespace.yaml
+
+# 三 Secret 集群间管道（含 llm-gateway-secrets 的全部上游预置组键）：
+# 值不落盘；jq 清洗跨集群元数据（uid/resourceVersion/managedFields 等会被
+# apiserver 拒绝或留下脏 last-applied 状态）
+for s in happy-secrets llm-gateway-secrets control-plane-secrets; do
+  kubectl -n agents --kubeconfig <老KUBECONFIG> get secret "$s" -o json \
+    | jq 'del(.metadata.uid,.metadata.resourceVersion,.metadata.creationTimestamp,.metadata.annotations,.metadata.managedFields)' \
+    | kubectl -n agents --kubeconfig <新KUBECONFIG> apply -f -
+done
+./scripts/bootstrap-secrets.sh   # 复核逐对象逐键就绪（NS/KUBECTL 按 env 覆盖）
+```
+
+### 1.2 网关（apply.sh 首跑拆步之一）
+
+```bash
+./scripts/apply.sh infra   # ns → secrets 校验 → 网关 → paseo ingress 步
+```
+
+- 网关步成功即止：**paseo ingress 步在证书 READY 前必然 fail-closed（设计使然，
+  非故障）**——顺序为 ns → bootstrap 密钥 → 网关，证书 READY（阶段 0.2）后再补
+  ingress 步
+- NP 的 `__NODE_IP__` 由 apply.sh 自动渲染为 core-01 节点 InternalIP（单节点 = 公网
+  IP；manifest 零明文 IP）
+- **网关上游死窗（预期，勿误判）**：本步起至阶段 3.2 上游切换之间，Secret 老值
+  （老节点 `:3000`）与新 NP 规则（仅放行集群内 newapi）不匹配——上游不通属设计内
+  死窗，切换前一切上游报错都先对照此说明
+
+### 1.3 paseo 入口（证书 READY 后）
+
+```bash
+kubectl --kubeconfig <新KUBECONFIG> -n agents apply -f manifests/paseo-ingress.yaml
+# IngressRoute（websecureinternal 通配）+ TLSOption internal
+```
+
+## 阶段 2：数据迁移（维护窗口，单写者纪律）
+
+### 2.1 停老写者
+
+```bash
+kubectl -n agents --kubeconfig <老KUBECONFIG> scale deploy control-plane --replicas=0
+kubectl -n agents --kubeconfig <老KUBECONFIG> get pods -l app.kubernetes.io/name=control-plane -w
+# 确认 Pod 退出（Terminating 消失）后才进入下一步
+# 老集群 worker 保持运行不受影响（独立进程；模型流量走老网关）
+```
+
+### 2.2 WAL 收口与导出（live 实测 WAL 曾为主文件 15 倍——裸拷必丢数据）
+
+```bash
+# 老 PVC 上 checkpoint（CP 已停——用临时 pod 挂 PVC 执行，镜像含 sqlite3）：
+kubectl -n agents --kubeconfig <老KUBECONFIG> run wal-checkpoint --rm -it \
+  --image=keinos/sqlite3 --restart=Never \
+  --overrides='{"spec":{"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"control-plane-data"}}],"containers":[{"name":"c","image":"keenos/sqlite3","command":["sqlite3","/data/control-plane.db","PRAGMA wal_checkpoint(TRUNCATE);"],"volumeMounts":[{"name":"data","mountPath":"/data"}]}]}}'
+# .db-wal/.db-shm 应清零/消失；随后导出单文件（kubectl cp）+ md5 留档
+```
+
+### 2.3 新集群灌库
+
+```bash
+kubectl --kubeconfig <新KUBECONFIG> -n agents apply -f ../../platform/control-plane.yaml
+kubectl --kubeconfig <新KUBECONFIG> -n agents scale deploy control-plane --replicas=0
+# 临时 pod 挂 control-plane-data，kubectl cp 灌入覆盖空库，并删除空库残留的 -wal/-shm
+kubectl --kubeconfig <新KUBECONFIG> -n agents scale deploy control-plane --replicas=1
+kubectl --kubeconfig <新KUBECONFIG> -n agents rollout status deploy/control-plane --timeout=300s
+```
+
+### ⚠️ 回滚 checkpoint（终审修正，执行人必读）
+
+**DB 级干净回滚窗口截止于此步 scale 1 之前**（灌库完成、未起写）。CP 起写后
+reconcile 会立刻把 DB 内 worker 行改写为 ctr- 域形态并触发重建——此后 DB 反灌
+老集群无法被老暴露线（`worker-*.lorelum.com` + 旧 vhost 白名单）服务，回滚语义
+变为 **fix-forward 或接受割接后写入丢失**。本 runbook 任何阶段都不得按
+"分钟级可退"执行——起写前想清楚。
+
+## 阶段 3：接线与验证
+
+### 3.1 reconcile 自动重建 worker
+
+CP 起来后 60s 内 reconcile 按 DB 期望态重建 3 个 worker（空 PVC、新域 hostnames
+自动派生、镜像经节点凭据拉取）：
+
+```bash
+kubectl --kubeconfig <新KUBECONFIG> -n agents get pods -w   # 等 ctr-* 全部 Ready
+```
+
+### 3.2 网关上游切换三动作（Secret watch 热载零重启）
+
+```bash
+# ① newapi 侧为网关签发专用 token（newapi 管理界面，token 值不进任何记录）
+# ② patch Secret（域名形态 + :3000——IP literal 会被配置面矩阵拒绝）：
+kubectl --kubeconfig <新KUBECONFIG> -n agents patch secret llm-gateway-secrets \
+  -p '{"stringData":{"upstream-base-url":"http://newapi.infra-prod.svc.cluster.local:3000","upstream-api-key":"<token>"}}'
+# ③ 经网关数据面 E2E 实测（死窗至此关闭）。
+# 探针必须带 app=codex-worker label：网关 ingress NP 对数据面 :8080 仅放行
+# worker 与 control-plane 来源，无标签 pod 会被 NP 拒（超时——极易误报成
+# "切换失败"）。无需 Authorization 头：数据面丢弃入站凭据，上游 Bearer 由
+# 网关注入
+kubectl --kubeconfig <新KUBECONFIG> -n agents run gw-e2e --rm -it \
+  --labels="app=codex-worker" --image=curlimages/curl --restart=Never -- \
+  curl -s http://gateway:8080/v1/models
+```
+
+### 3.3 冒烟与手机重配对
+
+```bash
+./scripts/verify.sh
+# CP API 冒烟（ops-runbook 命令）：healthz / 容器列表
+```
+
+手机逐台重新配对：`ctr-<hex12>.agent.internal.lorelum.com`（hex12 = 容器 ID 去
+`ctr-` 前缀 = kubectl 里看到的对象名）+ PASEO_PASSWORD（`happy-secrets` 的
+`paseo-password`，随阶段 1.1 管道已同值迁移）。每台发一条消息确认全链（私有
+Traefik → vhost → paseo daemon → worker → 网关 → newapi → 模型）。
+
+## 阶段 4：观察期与老集群退役（验收后另议，此处仅登记）
+
+- 老集群 worker scale 0 / 留档；观察期后销毁
+- **CF `*` 通配 A 记录与 `tls-lorelum-com` 为 notify 等既有服务共用设施——不随迁移
+  删除**；退役清单单独评审时一并复核观察项：public DNS 上存在若干
+  `*.internal.lorelum.com` 的 CF 代理记录（非 REALITY 客户端辅助线，CoreDNS 路径
+  独立故不影响本迁移）与 infra-clusters 文档不变量的边界
+- 老集群 1Panel 证书续期流程退出平台依赖面（新线证书全自动续期）
+
+## 回滚路径汇总
+
+| 阶段 | 回滚 | 语义 |
+|---|---|---|
+| 阶段 1（未灌库） | 直接中止，新集群对象可留可删 | 老集群未动，零成本 |
+| 阶段 2.3 scale 1 之前 | 删新库重灌，或整体中止 | DB 级干净回滚（唯一窗口） |
+| 阶段 2.3 scale 1 之后 | **fix-forward**（老线无法服务 ctr- 域 worker 行） | 接受割接后写入丢失 |
+| 网关上游 | patch 回老值（热载秒级） | 独立于 DB 回滚 |
+| 手机 | 配回老地址（老集群未销毁期间） | 逐台操作 |

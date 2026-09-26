@@ -12,8 +12,9 @@
 # 配置：Secret watch 热载（ServiceAccount + get/watch/patch 单对象 RBAC）；
 #       轮换 = kubectl patch Secret，零 rollout restart（ADR 0003）。
 # __NODE_IP__ 占位符由 apply.sh 渲染（ingress: kubelet 探针/port-forward；
-# egress: 上游 :3000 与 kube-apiserver :6443——k3s apiserver 经 Service
-# DNAT 后真实目的地是节点 IP，规则必须写节点 IP，教训同 #25；
+# egress: kube-apiserver :6443——apiserver 经 Service DNAT 后真实目的地是
+# 节点 IP，规则必须写节点 IP，教训同 #25；上游 :3000 不依赖节点 IP——按
+# 目标 pod selector 放行（#193 迁移：集群内 newapi，ADR 0004 修订）；
 # 公网 443 直连上游不依赖节点 IP——0.0.0.0/0 + except 私网，ADR 0004）。
 # 镜像：定版 baseline-v2.5（不可变 tag + IfNotPresent；#146 预置上游组 + admin activate 线；
 # tag 经 main sha retag 创建，见版本清单）
@@ -59,14 +60,10 @@ spec:
               fieldPath: metadata.namespace
         - name: GATEWAY_SECRET_NAME
           value: llm-gateway-secrets
-        # legacy http :3000 的唯一节点地址（ADR 0004 / 评审 F1）：与 NP
-        # __NODE_IP__/32:3000 同源（apply.sh 渲染 InternalIP = kubelet hostIP）
-        - name: GATEWAY_LEGACY_NODE_IP
-          valueFrom:
-            fieldRef:
-              fieldPath: status.hostIP
         # 数据面/管理面地址与全部超时用内置默认（:8080/:8081、60s/300s/8s/30s、
         # 32MiB），显式覆盖仅运维决策后追加——不在 manifest 里堆配置面
+        #（GATEWAY_LEGACY_NODE_IP 已随 #193 迁移退役：http 上游仅集群内
+        #  Service 域名形态，NP 按 pod selector 放行，无 ipBlock 规则）
         readinessProbe:
           httpGet:
             path: /healthz   # 进程级（管理监听，无 Bearer）；不耦合上游健康（ADR 0003）
@@ -200,10 +197,12 @@ spec:
     - ipBlock:
         cidr: __NODE_IP__/32
 ---
-# egress：上游中转站（:3000，DNAT 后含 docker 网段，同 #25）+
-# kube-apiserver（:6443——watch/patch 必需，v2 相对 nginx 的新增出向面，
-# ADR 0003 已与 RBAC 一并评审）+ 公网 443 直连上游（ADR 0004：except
-# 私网/链路本地/环回——配置面端口矩阵与网络面放行冻结为同一矩阵）。
+# egress：上游中转站（集群内 newapi，infra-prod ns，:3000 = pod 端口，NP 按
+# 目标 pod selector 放行——#193 迁移，ADR 0004 修订：与配置面「http 仅域名
+# 形态 + :3000」同源冻结）+ kube-apiserver（:6443——watch/patch 必需，v2
+# 相对 nginx 的新增出向面，ADR 0003 已与 RBAC 一并评审）+ 公网 443 直连上游
+# （ADR 0004：except 私网/链路本地/环回——配置面端口矩阵与网络面放行冻结为
+# 同一矩阵）。
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -228,10 +227,15 @@ spec:
     - protocol: TCP
       port: 53
   - to:
-    - ipBlock:
-        cidr: __NODE_IP__/32
-    - ipBlock:
-        cidr: 172.18.0.0/16
+    # 集群内中转（#193 迁移）：infra-prod ns 的 newapi pod（label 与其
+    # deployment selector 同源）。端口语义 = 目标 pod 端口（Service :3000
+    # DNAT 后真实目的地 pod:3000）
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: infra-prod
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: newapi
     ports:
     - protocol: TCP
       port: 3000

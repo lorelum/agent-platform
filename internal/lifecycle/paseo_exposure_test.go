@@ -1,7 +1,7 @@
 package lifecycle
 
 // paseo hostnames 派生测试（#127）：启用暴露面时 workerSpec 投影的
-// paseo-config.json 注入 worker-<hex12>.<域>（其余键保留）、采用名容器不派生、
+// paseo-config.json 注入 ctr-<hex12>.<域>（其余键保留）、采用名容器不派生、
 // 形态意外 fail-closed。
 
 import (
@@ -34,12 +34,12 @@ func parseHostnames(t *testing.T, raw string) (hostnames []string, doc map[strin
 
 func TestDerivePaseoHostnames(t *testing.T) {
 	proj := k8s.DefaultConfigProjection()
-	err := derivePaseoHostnames(&proj, "ctr-8ac18cbbc01a", "lorelum.com")
+	err := derivePaseoHostnames(&proj, "ctr-8ac18cbbc01a", "agent.internal.lorelum.com")
 	if err != nil {
 		t.Fatal(err)
 	}
 	hostnames, doc := parseHostnames(t, proj.PaseoConfigJSON)
-	if len(hostnames) != 2 || hostnames[0] != "localhost" || hostnames[1] != "worker-8ac18cbbc01a.lorelum.com" {
+	if len(hostnames) != 2 || hostnames[0] != "localhost" || hostnames[1] != "ctr-8ac18cbbc01a.agent.internal.lorelum.com" {
 		t.Fatalf("hostnames 派生不符: %v", hostnames)
 	}
 	// 其他键保留（map 往返不丢 cors/relay/app）
@@ -59,7 +59,7 @@ func TestDerivePaseoHostnamesAdoptedNameNoop(t *testing.T) {
 	proj := k8s.DefaultConfigProjection()
 	before := proj.PaseoConfigJSON
 	// 采用名形态（baseline 遗留）不派生——原样透传
-	if err := derivePaseoHostnames(&proj, "codex-worker-1", "lorelum.com"); err != nil {
+	if err := derivePaseoHostnames(&proj, "codex-worker-1", "agent.internal.lorelum.com"); err != nil {
 		t.Fatal(err)
 	}
 	if proj.PaseoConfigJSON != before {
@@ -69,11 +69,11 @@ func TestDerivePaseoHostnamesAdoptedNameNoop(t *testing.T) {
 
 func TestDerivePaseoHostnamesFailClosed(t *testing.T) {
 	proj := k8s.ConfigProjection{PaseoConfigJSON: `{not-json`}
-	if err := derivePaseoHostnames(&proj, "ctr-8ac18cbbc01a", "lorelum.com"); err == nil {
+	if err := derivePaseoHostnames(&proj, "ctr-8ac18cbbc01a", "agent.internal.lorelum.com"); err == nil {
 		t.Fatal("非法 JSON 应报错")
 	}
 	proj = k8s.ConfigProjection{PaseoConfigJSON: `{"version":1}`}
-	if err := derivePaseoHostnames(&proj, "ctr-8ac18cbbc01a", "lorelum.com"); err == nil || !strings.Contains(err.Error(), "daemon") {
+	if err := derivePaseoHostnames(&proj, "ctr-8ac18cbbc01a", "agent.internal.lorelum.com"); err == nil || !strings.Contains(err.Error(), "daemon") {
 		t.Fatalf("缺 daemon 对象应 fail-closed 报错, got %v", err)
 	}
 }
@@ -84,7 +84,7 @@ func TestWorkerSpecDerivesPaseoHostnames(t *testing.T) {
 	store := openLifecycleStore(t)
 	creator := NewCreator(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
 	creator.cfg.PaseoExposureEnabled = true
-	creator.cfg.PaseoDomainSuffix = "lorelum.com"
+	creator.cfg.PaseoDomainSuffix = "agent.internal.lorelum.com"
 
 	spec, err := creator.workerSpec(context.Background(), storage.Container{
 		ID: "ctr-8ac18cbbc01a", Name: "m", Framework: "codex", Status: "running",
@@ -95,7 +95,7 @@ func TestWorkerSpecDerivesPaseoHostnames(t *testing.T) {
 	hostnames, _ := parseHostnames(t, spec.Config.PaseoConfigJSON)
 	found := false
 	for _, h := range hostnames {
-		if h == "worker-8ac18cbbc01a.lorelum.com" {
+		if h == "ctr-8ac18cbbc01a.agent.internal.lorelum.com" {
 			found = true
 		}
 	}

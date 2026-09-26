@@ -531,7 +531,7 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 		projection.ModelCatalogJSON = rendered
 	}
 	// paseo hostnames 白名单派生（#127）：启用暴露面时 daemon 的 DNS
-	// rebinding 白名单必须含 worker-<hex12>.<域>——vhost 透传 Host，白名单
+	// rebinding 白名单必须含 ctr-<hex12>.<域>——vhost 透传 Host，白名单
 	// 不在列 daemon 即拒收（供给链断点，issue 审查项）。首启语义：config.json
 	// 仅在 PVC 不存在时初始化，存量容器不回写（发布说明提示）。
 	if c.cfg != nil && c.cfg.PaseoExposureEnabled {
@@ -920,14 +920,15 @@ func sha256Hex(s string) string {
 // 12 位 hex 与 zone 内任何显式 DNS 记录结构性不撞。
 var containerIDHexRe = regexp.MustCompile(`^ctr-([0-9a-f]{12})$`)
 
-// PaseoHostnamePrefix 对外 hostname 前缀（#166 一级化）：worker-<hex12>。
-// <suffix>（一级域，如 lorelum.com）由 config 注入。此形态命中 zone 既有
-// 橙云 * 通配记录，边缘证书由 Universal SSL 覆盖（不再暴露源站真 IP）。
-// vhost 分发正则与本派生共用此前缀（internal/http 引用，防两处漂移）。
-const PaseoHostnamePrefix = "worker-"
+// PaseoHostnamePrefix 对外 hostname 前缀：ctr-<hex12>——与容器 ID、k8s 对象名
+// 三合一（DNS label 不得以数字开头，裸 hex12 有 10/16 概率非法，须字母前缀
+// 锚点）。<suffix> 由 config 注入（迁移后 = 集群私有域 *.agent.internal.…，
+// ADR 0012 修订）。vhost 分发正则与本派生共用此前缀（internal/http 引用，
+// 防两处漂移）。
+const PaseoHostnamePrefix = "ctr-"
 
 // derivePaseoHostnames 启用暴露面时把 paseo-config.json 的 daemon.hostnames
-// 替换为 [localhost, worker-<hex12>.<suffix>]（map 往返保留其他键；替换而非
+// 替换为 [localhost, ctr-<hex12>.<suffix>]（map 往返保留其他键；替换而非
 // 追加——默认模板的历史值不残留）。采用名形态容器（如 baseline 遗留
 // codex-worker-1，非 ctr-hex12）不派生（fail-soft：该形态不参与新暴露面）。
 func derivePaseoHostnames(p *k8s.ConfigProjection, containerID, domainSuffix string) error {

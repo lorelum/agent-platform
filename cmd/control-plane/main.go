@@ -169,7 +169,7 @@ func main() {
 	}
 
 	// paseo vhost 分发监听（#127 起）：按 Host 分发到 worker Service :6767。
-	// 公网链路 = Traefik 443 → worker-router Service → 此端口（ADR 0009/0012）。
+	// 入口链路 = 集群私有内网 Traefik → worker-router Service → 此端口（ADR 0012 修订）。
 	// 独立端口独立 mux（与 API 鉴权面 fail-closed 分离）；监听地址已由 config
 	// 层禁通配——此端口仅集群内可达。
 	if cfg.PaseoExposureEnabled {

@@ -19,7 +19,7 @@ const testVhostHex = "8ac18cbbc01a"
 func newTestVhost(t *testing.T, target func(hex12 string) string) http.Handler {
 	t.Helper()
 	h, err := NewPaseoVhostHandler(PaseoVhost{
-		DomainSuffix: "lorelum.com",
+		DomainSuffix: "agent.internal.lorelum.com",
 		Namespace:    "agents",
 		TargetFor:    target,
 	})
@@ -44,18 +44,19 @@ func TestPaseoVhostHostValidation(t *testing.T) {
 		host        string
 		wantBlocked bool
 	}{
-		{"worker-8ac18cbbc01a.lorelum.com", false},
-		{"WORKER-8AC18CBBC01A.LORELUM.COM", false}, // DNS 大小写不敏感（整体 ToLower 后匹配）
-		{"worker-8AC18CBBC01A.lorelum.com", false}, // 同上（hex 大小写归一）
-		{"worker-8ac18cbbc01a.lorelum.com:443", false},
-		{"paseo-8ac18cbbc01a.lorelum.com", true},   // 旧命名线（#139 二级线）全格式——一级化后拒绝
-		{"paseo-1.lorelum.com", true},              // 旧线显式记录形态（非 12hex）——结构性拒绝
-		{"worker-8ac18cbbc01.lorelum.com", true},   // 11 位
-		{"worker-8ac18cbbc01aa.lorelum.com", true}, // 13 位
-		{"worker-8ac18cbbc01g.lorelum.com", true},  // 非 hex 字符
-		{"worker-8ac18cbbc01a.example.com", true},  // 域后缀不符
-		{"8ac18cbbc01a.lorelum.com", true},         // 缺前缀
-		{"anything.else.lorelum.com", true},        // 扫描流量
+		{"ctr-8ac18cbbc01a.agent.internal.lorelum.com", false},
+		{"CTR-8AC18CBBC01A.AGENT.INTERNAL.LORELUM.COM", false}, // DNS 大小写不敏感（整体 ToLower 后匹配）
+		{"ctr-8AC18CBBC01A.agent.internal.lorelum.com", false}, // 同上（hex 大小写归一）
+		{"ctr-8ac18cbbc01a.agent.internal.lorelum.com:443", false},
+		{"worker-8ac18cbbc01a.agent.internal.lorelum.com", true}, // 旧前缀线（#166 一级化形态）——迁移后拒绝
+		{"paseo-8ac18cbbc01a.agent.internal.lorelum.com", true},  // 旧命名线（#139 二级线）全格式——拒绝
+		{"paseo-1.agent.internal.lorelum.com", true},             // 旧线显式记录形态（非 12hex）——结构性拒绝
+		{"ctr-8ac18cbbc01.agent.internal.lorelum.com", true},     // 11 位
+		{"ctr-8ac18cbbc01aa.agent.internal.lorelum.com", true},   // 13 位
+		{"ctr-8ac18cbbc01g.agent.internal.lorelum.com", true},    // 非 hex 字符
+		{"ctr-8ac18cbbc01a.example.com", true},                   // 域后缀不符
+		{"8ac18cbbc01a.agent.internal.lorelum.com", true},        // 缺前缀（裸 hex12；DNS label 数字开头形态亦非法）
+		{"anything.else.lorelum.com", true},                      // 扫描流量
 		{"", true},
 	}
 	// 目标恒指向已关闭端口：合法形态 → 502（代理层错误）；被拒形态 → 校验层 404
@@ -101,7 +102,7 @@ func TestPaseoVhostProxiesToTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Host = "worker-" + testVhostHex + ".lorelum.com"
+	req.Host = "ctr-" + testVhostHex + ".agent.internal.lorelum.com"
 	resp, err := front.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +112,7 @@ func TestPaseoVhostProxiesToTarget(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("X-Backend") != "yes" {
 		t.Fatalf("反代未达 backend: %d %v", resp.StatusCode, resp.Header)
 	}
-	if gotHost != "worker-"+testVhostHex+".lorelum.com" {
+	if gotHost != "ctr-"+testVhostHex+".agent.internal.lorelum.com" {
 		t.Fatalf("Host 头未保真透传（daemon hostnames 白名单依赖）: %q", gotHost)
 	}
 	if gotPath != "/api/health" || gotMethod != http.MethodPost {
@@ -160,7 +161,7 @@ func TestPaseoVhostWebSocketUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	fmt.Fprintf(conn, "GET /ws HTTP/1.1\r\nHost: worker-%s.lorelum.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n", testVhostHex)
+	fmt.Fprintf(conn, "GET /ws HTTP/1.1\r\nHost: ctr-%s.agent.internal.lorelum.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n", testVhostHex)
 	br := bufio.NewReader(conn)
 	statusLine, err := br.ReadString('\n')
 	if err != nil {
@@ -203,7 +204,7 @@ func TestPaseoVhostRefusedIs502(t *testing.T) {
 
 	h := newTestVhost(t, func(string) string { return addr })
 	req := httptest.NewRequest(http.MethodGet, "http://placeholder/", nil)
-	req.Host = "worker-" + testVhostHex + ".lorelum.com"
+	req.Host = "ctr-" + testVhostHex + ".agent.internal.lorelum.com"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadGateway {
