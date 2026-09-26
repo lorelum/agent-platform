@@ -71,9 +71,11 @@ apply_gateway() {
   #   阶段 4  endpoints 校验：空则 selector 自动弹回 nginx 并报错（nginx 未动，继续服务）
   #   阶段 5  幂等退役 nginx 对象（svc gateway 不删——同名接管对象）
   local rendered base sw node_ip orig_selector now_sel
-  node_ip="$("${KUBECTL}" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
+  # 双栈节点 jsonpath 会空格连接返回 v4+v6 两个 InternalIP（RKE2 core-01 实测），
+  # 整体塞进 sed 会渲染非法 CIDR——NP 矩阵 IPv4-only（ADR 0004），确定性取 v4
+  node_ip="$("${KUBECTL}" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -1)"
   if [ -z "${node_ip}" ]; then
-    echo "无法解析节点 InternalIP（llm-gateway-v2 的 NetworkPolicy 渲染需要它）" >&2
+    echo "无法解析节点 IPv4 InternalIP（llm-gateway-v2 的 NetworkPolicy 渲染需要它）" >&2
     exit 1
   fi
   rendered="$(mktemp)"; base="$(mktemp)"; sw="$(mktemp)"

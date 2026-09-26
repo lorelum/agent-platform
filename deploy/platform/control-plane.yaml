@@ -66,6 +66,10 @@ spec:
         fsGroup: 1000
       containers:
       - name: control-plane
+        # baseline-v2.18：#193 RKE2 迁移——PaseoHostnamePrefix worker-→ctr-
+        # 三合一（hostname=容器ID=对象名）。v2.16/v2.17 的 CP 二进制仍是
+        # worker- 前缀（#194 改代码未 bump CP 镜像，迁移窗口实测发现）：
+        # 前缀是编译期常量无 env 通路，ctr- 必须由本 tag 起的镜像承载。
         # baseline-v2.16：#187——session.error 错误码穿透（CP 消费侧分类
         # 记录 internal/session；agent-runtime 发射侧同 PR 变更 → worker env
         # 同 bump，三线预引机制 #188 后首次实践）。baseline-v2.15：#186 +
@@ -78,7 +82,7 @@ spec:
         # merge → main CI 绿 → git tag（打在 merge commit）→ release-retag
         # → apply（仅 retag 完成后；提前 apply = 镜像不存在，ImagePullBackOff
         # 响亮失败非静默）。
-        image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.16
+        image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.18
         imagePullPolicy: IfNotPresent
         ports:
         - name: api

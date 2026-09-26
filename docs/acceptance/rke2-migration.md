@@ -13,7 +13,10 @@
 ```bash
 # core-01：值取自老 VPS /etc/rancher/k3s/registries.yaml（凭据不进任何 Git 产物）
 sudo systemctl restart rke2-server   # 单节点控制面 1-2 分钟不可用，挑 CI 空闲时段
-sudo crictl pull ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.16   # 验证
+# CP 必须 ≥ baseline-v2.18：#193 的 ctr- 前缀是编译期常量（无 env 通路），
+# v2.16/v2.17 二进制仍派生 worker- 前缀（#194 改码未 bump CP 镜像，迁移窗口
+# 实测发现，release #199 补切）
+sudo crictl pull ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.18   # 验证
 ```
 
 ### 0.2 集群侧前置（infra-gitops#6）
@@ -65,14 +68,23 @@ done
 ./scripts/apply.sh infra   # ns → secrets 校验 → 网关 → paseo ingress 步
 ```
 
-- 网关步成功即止：**paseo ingress 步在证书 READY 前必然 fail-closed（设计使然，
-  非故障）**——顺序为 ns → bootstrap 密钥 → 网关，证书 READY（阶段 0.2）后再补
-  ingress 步
-- NP 的 `__NODE_IP__` 由 apply.sh 自动渲染为 core-01 节点 InternalIP（单节点 = 公网
-  IP；manifest 零明文 IP）
-- **网关上游死窗（预期，勿误判）**：本步起至阶段 3.2 上游切换之间，Secret 老值
-  （老节点 `:3000`）与新 NP 规则（仅放行集群内 newapi）不匹配——上游不通属设计内
-  死窗，切换前一切上游报错都先对照此说明
+- **网关步前置（live 修正，#193 迁移窗口实测）**：阶段 1.1 Secret 管道完成后**立即把
+  `upstream-base-url` patch 为域名形态**（`http://newapi.infra-prod.svc.cluster.local:3000`，
+  `upstream-api-key` 暂留老值）——迁移过来的老值是 IP literal，而注入机制已随 #193 退役，
+  v2.15 二进制对未注入的 http literal 一律 fail-closed：不 patch 则网关进程起不来
+  （崩溃循环），apply.sh 网关步的 rollout 就绪门禁必卡 300s 超时
+- **预置组 base-url 的 literal 老值不阻塞启动**（启动只校验生效槽三项：`StartStore`
+  →`buildSnapshot`；预置组仅在管理面写/激活时矩阵校验，v2.15 源码实证）——但激活或改组
+  时会矩阵 400（latent 陷阱）：建议同窗口把 `upstream-<alias>-base-url` 的 literal 老值
+  一并 patch 为域名形态（api-key 留老值，激活前经 newapi 重发令牌再补）；组语义 =
+  同实例多账号（老集群同源同端口不同令牌），重指新源即保真
+- 网关步成功即止：**paseo ingress 步在证书 READY 前必然 fail-closed（设计使然，非故障）**——顺序为 ns → bootstrap 密钥 → 网关，证书 READY（阶段 0.2）后再补 ingress 步
+- NP 的 `__NODE_IP__` 由 apply.sh 自动渲染为节点 IPv4 InternalIP（单节点 = 公网 IP；
+  manifest 零明文 IP）。**双栈节点**（core-01 实测）jsonpath 会空格连接返回 v4+v6 两个
+  InternalIP——apply.sh 过滤取 IPv4（矩阵 IPv4-only，ADR 0004），整体 sed 会渲染非法 CIDR
+- **网关上游死窗（预期，勿误判）**：本步起至阶段 3.2 上游切换之间有两种设计内形态——
+  ① base-url 未 patch（或 patch 前）：网关 fail-closed **起不来**；② patch 后：网关运行
+  但 api-key 为老值，上游 401 **不通**。切换前一切上游报错先对照此说明
 
 ### 1.3 paseo 入口（证书 READY 后）
 
@@ -98,7 +110,7 @@ kubectl -n agents --kubeconfig <老KUBECONFIG> get pods -l app.kubernetes.io/nam
 # 老 PVC 上 checkpoint（CP 已停——用临时 pod 挂 PVC 执行，镜像含 sqlite3）：
 kubectl -n agents --kubeconfig <老KUBECONFIG> run wal-checkpoint --rm -it \
   --image=keinos/sqlite3 --restart=Never \
-  --overrides='{"spec":{"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"control-plane-data"}}],"containers":[{"name":"c","image":"keenos/sqlite3","command":["sqlite3","/data/control-plane.db","PRAGMA wal_checkpoint(TRUNCATE);"],"volumeMounts":[{"name":"data","mountPath":"/data"}]}]}}'
+  --overrides='{"spec":{"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"control-plane-data"}}],"containers":[{"name":"c","image":"keinos/sqlite3","command":["sqlite3","/data/control-plane.db","PRAGMA wal_checkpoint(TRUNCATE);"],"volumeMounts":[{"name":"data","mountPath":"/data"}]}]}}'
 # .db-wal/.db-shm 应清零/消失；随后导出单文件（kubectl cp）+ md5 留档
 ```
 
