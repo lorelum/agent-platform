@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
-	"github.com/lorelum/agent-platform/internal/k8s"
 	"github.com/lorelum/agent-platform/internal/lifecycle"
 	"github.com/lorelum/agent-platform/internal/storage"
 	"sigs.k8s.io/yaml"
@@ -103,12 +102,12 @@ func TestMappedAPIErrorContract(t *testing.T) {
 		{"container limit", storage.ErrLimit, 409, "CONFLICT", "container limit reached"},
 		{"runtime unavailable", lifecycle.ErrRuntimeUnavailable, 503, "INTERNAL", "runtime integration is unavailable"},
 		{"session container state", errInvalidContainerState, 409, "INVALID_STATE", "container state rejects session start"},
-		{"upstream alias", k8s.ErrUpstreamAliasNotFound, 404, "UPSTREAM_ALIAS_NOT_FOUND", "preset upstream alias is not configured"},
-		{"upstream unconfigured", k8s.ErrUpstreamConfigMissing, 503, "UPSTREAM_NOT_CONFIGURED", "gateway upstream credentials are not configured"},
-		{"upstream auth", k8s.ErrUpstreamAuth, 502, "UPSTREAM_AUTH_FAILED", "upstream rejected the configured credentials"},
-		{"upstream unsupported", k8s.ErrUpstreamUnsupported, 502, "UPSTREAM_ENDPOINT_UNSUPPORTED", "upstream does not expose /v1/models"},
-		{"upstream timeout", k8s.ErrUpstreamTimeout, 504, "UPSTREAM_TIMEOUT", "upstream models request timed out"},
-		{"upstream unreachable", k8s.ErrUpstreamUnreachable, 502, "UPSTREAM_UNREACHABLE", "upstream models request failed"},
+		{"upstream alias", &gatewayclient.Error{Status: 404, Code: "upstream_alias_not_found"}, 404, "UPSTREAM_ALIAS_NOT_FOUND", "preset upstream alias is not configured"},
+		{"upstream unconfigured", &gatewayclient.Error{Status: 503, Code: "upstream_not_configured"}, 503, "UPSTREAM_NOT_CONFIGURED", "gateway upstream credentials are not configured"},
+		{"upstream auth", &gatewayclient.Error{Status: 502, Code: "upstream_auth_failed"}, 502, "UPSTREAM_AUTH_FAILED", "upstream rejected the configured credentials"},
+		{"upstream unsupported", &gatewayclient.Error{Status: 502, Code: "upstream_endpoint_unsupported"}, 502, "UPSTREAM_ENDPOINT_UNSUPPORTED", "upstream does not expose /v1/models"},
+		{"upstream timeout", &gatewayclient.Error{Status: 504, Code: "upstream_timeout"}, 504, "UPSTREAM_TIMEOUT", "upstream models request timed out"},
+		{"upstream unreachable", &gatewayclient.Error{Status: 502, Code: "upstream_unreachable"}, 502, "UPSTREAM_UNREACHABLE", "upstream models request failed"},
 		{"gateway unconfigured", &gatewayclient.Error{Status: 503, Err: gatewayclient.ErrNotConfigured}, 503, "INTERNAL", "gateway integration is not configured"},
 		{"gateway invalid", &gatewayclient.Error{Status: 400}, 400, "INVALID_ARGUMENT", "invalid gateway request"},
 		{"gateway alias", &gatewayclient.Error{Status: 404}, 404, "UPSTREAM_ALIAS_NOT_FOUND", "preset upstream alias is not configured"},
@@ -152,19 +151,19 @@ func TestHTTPHandlerErrorContract(t *testing.T) {
 		status   int
 		code     string
 	}{
-		{"alias", http.MethodGet, "/v1/catalog/upstream-models?alias=missing", k8s.ErrUpstreamAliasNotFound, 404, "UPSTREAM_ALIAS_NOT_FOUND"},
-		{"unconfigured", http.MethodGet, "/v1/catalog/upstream-models", k8s.ErrUpstreamConfigMissing, 503, "UPSTREAM_NOT_CONFIGURED"},
-		{"auth", http.MethodGet, "/v1/catalog/upstream-models", k8s.ErrUpstreamAuth, 502, "UPSTREAM_AUTH_FAILED"},
-		{"unsupported", http.MethodGet, "/v1/catalog/upstream-models", k8s.ErrUpstreamUnsupported, 502, "UPSTREAM_ENDPOINT_UNSUPPORTED"},
-		{"timeout", http.MethodGet, "/v1/catalog/upstream-models", k8s.ErrUpstreamTimeout, 504, "UPSTREAM_TIMEOUT"},
-		{"unreachable", http.MethodGet, "/v1/catalog/upstream-models", k8s.ErrUpstreamUnreachable, 502, "UPSTREAM_UNREACHABLE"},
+		{"alias", http.MethodGet, "/v1/catalog/upstream-models?alias=missing", &gatewayclient.Error{Status: 404, Code: "upstream_alias_not_found"}, 404, "UPSTREAM_ALIAS_NOT_FOUND"},
+		{"unconfigured", http.MethodGet, "/v1/catalog/upstream-models", &gatewayclient.Error{Status: 503, Code: "upstream_not_configured"}, 503, "UPSTREAM_NOT_CONFIGURED"},
+		{"auth", http.MethodGet, "/v1/catalog/upstream-models", &gatewayclient.Error{Status: 502, Code: "upstream_auth_failed"}, 502, "UPSTREAM_AUTH_FAILED"},
+		{"unsupported", http.MethodGet, "/v1/catalog/upstream-models", &gatewayclient.Error{Status: 502, Code: "upstream_endpoint_unsupported"}, 502, "UPSTREAM_ENDPOINT_UNSUPPORTED"},
+		{"timeout", http.MethodGet, "/v1/catalog/upstream-models", &gatewayclient.Error{Status: 504, Code: "upstream_timeout"}, 504, "UPSTREAM_TIMEOUT"},
+		{"unreachable", http.MethodGet, "/v1/catalog/upstream-models", &gatewayclient.Error{Status: 502, Code: "upstream_unreachable"}, 502, "UPSTREAM_UNREACHABLE"},
 		{"purge confirmation missing", http.MethodDelete, "/v1/containers/ctr-contract", nil, 400, "CONFIRM_REQUIRED"},
 		{"purge confirmation mismatch", http.MethodDelete, "/v1/containers/ctr-contract?confirm=other", nil, 400, "INVALID_ARGUMENT"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newTestServer(t, "test-token")
-			s.SetUpstreamFetcher(&fakeUpstreamFetcher{err: tc.upstream})
+			s.gateway = &fakeGatewayClient{err: tc.upstream}
 			rec := doReq(t, s.Handler(), tc.method, tc.path, "test-token")
 			body := decodeError(t, rec)
 			if rec.Code != tc.status || body.Error.Code != tc.code {

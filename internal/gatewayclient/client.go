@@ -32,6 +32,7 @@ var ErrNotConfigured = errors.New("gateway: admin token is not configured")
 // 所以按需透传不会把 key 带进错误链；原始 body 仍不入结构体（只留这一条解析后的字符串）。
 type Error struct {
 	Operation string
+	Code      string // 仅新读取路径：经精确status+code验证的受控分类
 	Status    int
 	Remote    int
 	Detail    string
@@ -125,6 +126,8 @@ type HealthResult struct {
 
 // Client 是 HTTP 层需要的最小 Gateway 能力。
 type Client interface {
+	ListUpstreams(context.Context) (UpstreamsView, error)
+	FetchUpstreamModels(context.Context, string) (UpstreamModelList, error)
 	GetConfig(context.Context) (ConfigView, error)
 	UpdateConfig(context.Context, ConfigUpdate) (ConfigView, error)
 	// ActivateUpstream 切换到一个预置上游组（ADR 0010）：只传别名，凭据拷贝在

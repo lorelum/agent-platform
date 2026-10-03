@@ -425,18 +425,38 @@ func TestLegacyAndUnsupportedRoutesUseErrorEnvelope(t *testing.T) {
 }
 
 type fakeGatewayClient struct {
-	config    gatewayclient.ConfigView
-	health    gatewayclient.HealthResult
-	models    json.RawMessage
-	gotUpdate gatewayclient.ConfigUpdate
-	gotAlias  string
-	group     gatewayclient.UpstreamGroupView
-	gotPut    gatewayclient.UpstreamGroupPut
-	gotRename string
-	gotDelete string
-	deleteHit bool
-	groupErr  error
-	err       error
+	readModels  []gatewayclient.UpstreamModel
+	groups      []gatewayclient.UpstreamGroupView
+	activeAlias string
+	aliasErr    error
+	config      gatewayclient.ConfigView
+	health      gatewayclient.HealthResult
+	models      json.RawMessage
+	gotUpdate   gatewayclient.ConfigUpdate
+	gotAlias    string
+	group       gatewayclient.UpstreamGroupView
+	gotPut      gatewayclient.UpstreamGroupPut
+	gotRename   string
+	gotDelete   string
+	deleteHit   bool
+	groupErr    error
+	err         error
+}
+
+func (f *fakeGatewayClient) FetchUpstreamModels(_ context.Context, alias string) (gatewayclient.UpstreamModelList, error) {
+	f.gotAlias = alias
+	return gatewayclient.UpstreamModelList{Models: f.readModels}, f.err
+}
+func (f *fakeGatewayClient) ListUpstreams(context.Context) (gatewayclient.UpstreamsView, error) {
+	view := gatewayclient.UpstreamsView{Groups: f.groups}
+	if view.Groups == nil {
+		view.Groups = []gatewayclient.UpstreamGroupView{}
+	}
+	if f.activeAlias != "" {
+		alias := f.activeAlias
+		view.ActiveAlias = &alias
+	}
+	return view, f.aliasErr
 }
 
 func (f *fakeGatewayClient) GetConfig(context.Context) (gatewayclient.ConfigView, error) {

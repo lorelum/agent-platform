@@ -144,10 +144,6 @@ func main() {
 
 	// 6. http server（探针 + 认证 + API）
 	srv := httpsrv.NewServerWithCreator(cfg, store, sessMgr, logger, creator)
-	if k8sClient != nil {
-		// 上游名单拉取（#111）：同一 Client 读网关 Secret + 代理 GET /v1/models。
-		srv.SetUpstreamFetcher(k8sClient)
-	}
 	if ipcManager != nil {
 		mgr := ipcManager
 		// 容器详情 runtime 一等字段：无句柄 → unregistered（tcp 态恒有该对象）

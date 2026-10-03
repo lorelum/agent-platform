@@ -139,7 +139,7 @@ export interface paths {
         };
         /**
          * 列出预置上游组与当前生效组
-         * @description 预置组由网关 Secret 的可选键 upstream-<alias>-base-url / -api-key 定义。 每组返回别名、baseURL 与非可逆的 key 指纹（凭据明文不出接口）；active 由「生效槽与预置组取值一致」判定（手工切换后无匹配组则为 null）。
+         * @description 经网关管理GET读取脱敏组列表，CP不读上游Secret或直连上游。 安全完整组按alias排序，baseURL为规范origin；activeAlias匹配入口捕获的 实际生效Store快照，同值取最小alias，无快照/无匹配为null，无组为[]。 新CP配旧网关返回502 GATEWAY_CAPABILITY_UNSUPPORTED，无CP fallback。 Secret不存在503 UPSTREAM_NOT_CONFIGURED；读取失败503 INTERNAL，超时504 INTERNAL。 管理鉴权/协议错误502 INTERNAL；CP未配置网关503 INTERNAL。
          */
         get: operations["listGatewayUpstreams"];
         put?: never;
@@ -268,7 +268,7 @@ export interface paths {
         };
         /**
          * 上游（或指定预置组）的模型名单
-         * @description 控制面代理拉取上游 /v1/models：缺省用网关 Secret 生效槽凭据（当前上游）， 带 alias 时用预置组 upstream-<alias>-base-url / -api-key 凭据。凭据只进 请求头，不进日志与响应。错误可区分：503 生效槽凭据未配置 / 404 指定别名 未配置 / 502 凭据被拒或端点不支持 / 504 超时。
+         * @description 经网关管理GET读取模型id投影；缺省/空alias用实际生效Store快照，非空alias 只读取指定组，不切换全局上游。凭据解释/指纹/上游直连仅在网关。 查询捕获值不受之后组改名/替换/删除影响。网关总预算15s，上游最多12s，CP读取20s。 所有成功响应最多1MiB。保留模型UPSTREAM分类；旧网关502 GATEWAY_CAPABILITY_UNSUPPORTED， 无CP fallback。管理鉴权/非法协议502 INTERNAL；Secret读取失败503 INTERNAL， Secret超时或CP到网关超时504 INTERNAL，未配置admin token503 INTERNAL。
          */
         get: operations["listUpstreamModels"];
         put?: never;
@@ -448,7 +448,7 @@ export interface components {
              * @description control-plane 当前实际发射的错误码；不声明未来能力占位。
              * @enum {string}
              */
-            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "CONFIG_INVALID" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE";
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "CONFIG_INVALID" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CAPABILITY_UNSUPPORTED";
             message: string;
             status: number;
             traceId: string;
@@ -478,9 +478,9 @@ export interface components {
             apiKey?: string | null;
         };
         GatewayUpstreamsView: {
-            /** @description Secret 中定义的预置上游组（按别名升序）。每组给 baseURL 与非可逆的 key 指纹——中转站场景 baseURL 恒定、套餐差别只在 key，指纹是界面上 区分与对账的唯一依据；凭据明文不出接口。 */
+            /** @description 网关筛选的完整合法预置上游组（按别名升序）。每组给规范 origin 与非可逆的 key 指纹——中转站场景 baseURL 恒定、套餐差别只在 key，指纹是界面上 区分与对账的唯一依据；凭据明文不出接口。 */
             groups: components["schemas"]["GatewayUpstreamGroup"][];
-            /** @description 当前生效槽与哪个预置组一致（无匹配 = null，例如手工 PUT 切换后）。 */
+            /** @description 入口捕获的实际网关 Store 快照与哪个预置组一致；无快照或无匹配为 null。 */
             activeAlias: string | null;
         };
         GatewayUpstreamGroup: {
@@ -784,7 +784,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
-        /** @description 网关上游凭据未配置（Secret/键缺失） */
+        /** @description 网关生效快照或上游Secret未配置（UPSTREAM_NOT_CONFIGURED） */
         UpstreamNotConfigured: {
             headers: {
                 [name: string]: unknown;
@@ -1343,7 +1343,7 @@ export interface operations {
     listUpstreamModels: {
         parameters: {
             query?: {
-                /** @description 预置上游组别名；缺省 = 当前生效上游。 */
+                /** @description 预置上游组别名；缺省或空 = 当前实际生效上游。 */
                 alias?: string;
             };
             header?: never;
@@ -1361,6 +1361,7 @@ export interface operations {
                     "application/json": components["schemas"]["UpstreamModelList"];
                 };
             };
+            400: components["responses"]["InvalidArgument"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];

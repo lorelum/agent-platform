@@ -13,9 +13,7 @@ const (
 )
 
 // 预置上游组键（ADR 0010）：upstream-<alias>-base-url / upstream-<alias>-api-key，
-// 可选键、集群侧维护；激活 = 把这一对值拷入上面的生效槽。同一命名规则在
-// control-plane 侧有一份等价实现（internal/k8s/upstream.go，注释对齐），
-// 两侧各自测试钉住——不共享包是为了守住 ADR 0003 的 stdlib-only 依赖闭包。
+// 可选键、网关独占布局解释；CP只经管理面读脱敏结果（#212）。
 const (
 	presetBaseURLPrefix = "upstream-"
 	presetBaseURLSuffix = "-base-url"
