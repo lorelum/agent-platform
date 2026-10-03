@@ -1,7 +1,7 @@
 // Package storage 持久化控制面元数据（SQLite，modernc 纯 Go 无 cgo）。
 //
-// DB 保存控制面期望态与登记信息，Kubernetes 保存实际运行态；任务队列由
-// internal/taskqueue 独立管理。SQLite 按单副本/单写者使用，迁移由 goose 执行。
+// DB 保存控制面期望态与登记信息，Kubernetes 保存实际运行态。
+// SQLite 按单副本/单写者使用，迁移由 goose 执行。
 package storage
 
 import (

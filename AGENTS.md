@@ -11,7 +11,7 @@ AgentPlatform：自托管 Agent 运行平台（K8s 集群上以容器运行 code
 
 - `cmd/control-plane` — Go 编排面入口（HTTP + TS runtime 子进程管理）
 - `cmd/llm-gateway` — Go LLM 网关入口（数据面 :8080 代理 + 管理面 :8081，ADR 0003）
-- `internal/` — Go 编排面模块：config / http / storage(SQLite) / runtime(TS 子进程) / session / taskqueue / lifecycle(接口) / k8s(接口) / gateway(网关 v2：代理内核/配置快照/Secret watch，stdlib-only)
+- `internal/` — Go 编排面模块：config / http / storage(SQLite) / runtime(TS 子进程) / session / taskqueue(仅目录占位，无队列能力；是否保留待 pi 适配方案确定) / lifecycle(接口) / k8s(接口) / gateway(网关 v2：代理内核/配置快照/Secret watch，stdlib-only)
 - `agent-runtime/` — TS 会话面（node）：codex app-server 会话 + IPC 边界（独立 npm 包）
 - `web/` — 前端 OpenAPI 类型生成目标（独立 npm 包，页面实现后续任务接入）
 - `ipc/` — IPC 契约（Go↔TS NDJSON JSON-RPC，`ipc.schema.json` 唯一源）

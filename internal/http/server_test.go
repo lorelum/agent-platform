@@ -1100,3 +1100,33 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 		t.Fatalf("零值心跳泄漏: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestRouteMethodsAndAllow(t *testing.T) {
+	s := newTestServer(t, "test-token")
+	for _, tt := range []struct {
+		method, path string
+		status       int
+		allow        string
+	}{
+		{"GET", "/healthz", http.StatusOK, ""},
+		{"POST", "/healthz", http.StatusMethodNotAllowed, "GET"},
+		{"HEAD", "/healthz", http.StatusMethodNotAllowed, "GET"},
+		{"PATCH", "/v1/containers", http.StatusMethodNotAllowed, "GET, POST"},
+		{"POST", "/v1/containers/c1/config", http.StatusMethodNotAllowed, "GET, PUT"},
+		{"PATCH", "/v1/containers/c1", http.StatusMethodNotAllowed, "DELETE, GET, POST"},
+		{"GET", "/api/agents", http.StatusNotFound, ""},
+		{"POST", "/v1/containers/c1/session/s1/message", http.StatusNotFound, ""},
+	} {
+		t.Run(tt.method+" "+tt.path, func(t *testing.T) {
+			rec := doReq(t, s.Handler(), tt.method, tt.path, "test-token")
+			if rec.Code != tt.status || rec.Header().Get("Allow") != tt.allow {
+				t.Fatalf("status=%d Allow=%q, want %d %q", rec.Code, rec.Header().Get("Allow"), tt.status, tt.allow)
+			}
+			if tt.status >= 400 {
+				if got := decodeError(t, rec); got.Error.Status != tt.status {
+					t.Fatalf("error envelope=%+v", got.Error)
+				}
+			}
+		})
+	}
+}

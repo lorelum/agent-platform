@@ -96,15 +96,8 @@ func (f *fakeOperator) Restart(_ context.Context, refs k8s.ObjectRefs) error {
 	f.lastRestartRefs = refs
 	return nil
 }
-func (f *fakeOperator) Delete(_ context.Context, ref k8s.ObjectRefs) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.deleteCalls++
-	f.lastDelete = ref
-	return nil
-}
 
-// deleteWithPVCCalls 记录真删除调用（#117 Purge 验收：PVC 路径与普通 Delete 区分）。
+// deleteWithPVCCalls 记录真删除调用（#117 Purge 验收：包含 PVC 的 purge 路径）。
 func (f *fakeOperator) DeleteWithPVCs(_ context.Context, ref k8s.ObjectRefs) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
