@@ -1,33 +1,24 @@
-/**
- * 状态方法测试（#88 验收）：agent/status（unknown ≠ 已知无 的语义在 activeTurnCount null 上）、
- * agent/status（activeTurnCount null=unknown / appServer 三态 / connections 0|1）、
- * 响应不含凭据。
- */
+/** agent/status diagnostics: exact response shape, app-server states and authenticated connections. */
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { PassThrough } from 'node:stream';
 import { IpcServer } from '../ipc/index.js';
-import { registerStatusHandlers, type StatusSession } from './status.js';
+import { registerStatusHandlers } from './status.js';
 
 type Frame = Record<string, unknown>;
 
 /** 响应 result 窄化（Frame 的 value 是 unknown）。 */
-function resultOf(frame: Frame): Record<string, unknown> {
+function resultOf(line: string): Record<string, unknown> {
+  const frame: unknown = JSON.parse(line);
+  assert.ok(frame !== null && typeof frame === 'object' && 'result' in frame);
   assert.ok(frame.result !== null && typeof frame.result === 'object', `帧缺 result: ${JSON.stringify(frame)}`);
-  return frame.result as Record<string, unknown>;
-}
-
-/** 会话 fake：直接构造三态所需的最小行为。 */
-function fakeSession(active: boolean, turnId: string | null = null): StatusSession {
-  return {
-    hasActiveTurn: () => active,
-  };
+  return { ...frame.result };
 }
 
 /** stdio 形态挂载（免鉴权）+ 状态方法注册。 */
-function setup(deps: { appServer: { connected: boolean } | null; sessions: Map<string, StatusSession> }): {
+function setup(deps: { appServer: { connected: boolean } | null }): {
   server: IpcServer;
   send: (frame: Frame) => void;
   next: () => Promise<string>;
@@ -61,46 +52,26 @@ function setup(deps: { appServer: { connected: boolean } | null; sessions: Map<s
   };
 }
 
-
-
-
-test('agent/status：appServer connected → activeTurnCount 数值', async () => {
-  const sessions = new Map([
-    ['s1', fakeSession(true, 't1')],
-    ['s2', fakeSession(false)],
-    ['s3', fakeSession(true, 't3')],
-  ]);
-  const { send, next } = setup({ appServer: { connected: true }, sessions });
-  send({ id: 1, method: 'agent/status', params: {} });
-  const res = resultOf(JSON.parse(await next()) as Frame);
-  assert.equal(res.activeTurnCount, 2);
-  assert.equal(res.appServer, 'connected');
-  assert.equal(res.connections, 1); // stdio attach 即 active
-});
-
-test('agent/status：appServer disconnected → activeTurnCount null（unknown）', async () => {
-  const sessions = new Map([['s1', fakeSession(true, 't1')]]);
-  const { send, next } = setup({ appServer: { connected: false }, sessions });
-  send({ id: 1, method: 'agent/status', params: {} });
-  const res = resultOf(JSON.parse(await next()) as Frame);
-  assert.equal(res.activeTurnCount, null); // 断连时本进程计数不可信
-  assert.equal(res.appServer, 'disconnected');
-});
-
-test('agent/status：tcp 形态（appServer=null）→ unknown', async () => {
-  const { send, next } = setup({ appServer: null, sessions: new Map() });
-  send({ id: 1, method: 'agent/status', params: {} });
-  const res = resultOf(JSON.parse(await next()) as Frame);
-  assert.equal(res.activeTurnCount, null);
-  assert.equal(res.appServer, 'unknown');
-});
+// The exact shape is the IPC retirement promise, not a worker-idleness claim.
+for (const [appServer, state] of [
+  [{ connected: true }, 'connected'],
+  [{ connected: false }, 'disconnected'],
+  [null, 'unknown'],
+] as const) {
+  test(`agent/status: ${state}, no local activity counter`, async () => {
+    const { send, next } = setup({ appServer });
+    send({ id: 1, method: 'agent/status', params: {} });
+    const res = resultOf(await next());
+    assert.deepEqual(res, { appServer: state, connections: 1 });
+  });
+}
 
 test('状态响应不含凭据（无 token 字段）', async () => {
-  const { send, next } = setup({ appServer: { connected: true }, sessions: new Map() });
+  const { send, next } = setup({ appServer: { connected: true } });
   send({ id: 1, method: 'agent/status', params: {} });
   const raw = await next();
   assert.ok(!/token|secret|credential/i.test(raw), `状态响应疑似含凭据: ${raw}`);
-  const result = resultOf(JSON.parse(raw) as Frame);
+  const result = resultOf(raw);
   assert.ok(!('token' in result));
 });
 
@@ -110,7 +81,8 @@ test('tcp 形态：connections 随认证连接 0|1', async () => {
   server.requireAuth = true;
   const token = 'secret-token';
   server.tokenProvider = () => Buffer.from(token);
-  registerStatusHandlers(server, { appServer: null, sessions: new Map() });
+  registerStatusHandlers(server, { appServer: null });
+  assert.equal(server.authenticatedConnections, 0);
   const port = await server.listen(0, '127.0.0.1');
 
   const sock = net.connect(port, '127.0.0.1');
@@ -135,9 +107,8 @@ test('tcp 形态：connections 随认证连接 0|1', async () => {
   sock.write(JSON.stringify({ id: 1, method: 'hello', params: { protocolVersion: 1, token } }) + '\n');
   await readLine(); // hello-ok
   sock.write(JSON.stringify({ id: 2, method: 'agent/status', params: {} }) + '\n');
-  const res = resultOf(JSON.parse(await readLine()) as Frame);
-  assert.equal(res.connections, 1);
-  assert.equal(res.appServer, 'unknown');
+  const res = resultOf(await readLine());
+  assert.deepEqual(res, { appServer: 'unknown', connections: 1 });
 
   sock.destroy();
   await server.close();

@@ -1,7 +1,7 @@
 // Package lifecycle 负责容器供给的最小编排。
 //
 // 创建链路由本包统一串联 storage、k8s WorkerOperator 与 runtime 注册器；
-// client-go 类型只停留在 internal/k8s。reconcile（repair-only）、idle 回收
+// client-go 类型只停留在 internal/k8s。reconcile（repair-only）、手动释放
 // 与 IPC 部署化（TCP transport）均已落地（ADR 0005/0006）。
 package lifecycle
 
@@ -70,8 +70,8 @@ type ReadyWaiter interface {
 	WaitReady(context.Context, k8s.ObjectRefs) error
 }
 
-// CatalogReloader 是 catalog 生效的 pod 内热载通道（#174，ActivitySource
-// 同款 consumer 接口模式：lifecycle 不 import internal/runtime 的调用面；
+// CatalogReloader 是 catalog 生效的 pod 内热载通道（#174，
+// consumer 接口模式：lifecycle 不 import internal/runtime 的调用面；
 // main 以适配器装配真实现，测试注入 fake）。nil（未装配）时激活链走既有
 // 全量 pod 重建路径。三类失败（旧 worker 的 methodNotFound / 通道断与超时 /
 // supervisorctl 失败）经 error 统一上抛，由激活链落全量重建兜底。
@@ -607,33 +607,6 @@ func (c *Creator) setStatusGuarded(ctx context.Context, id, from, to string) err
 		return fmt.Errorf("%w: 非法状态迁移 %s → %s（白名单拒绝，未写入）", storage.ErrConflict, from, to)
 	}
 	return c.store.SetContainerStatus(ctx, id, to)
-}
-
-// ActivitySnapshot 保守活动快照（#117，两字段——机制不存在的维度不进数据
-// 模型，M4 接 SSE/Action 时字段才出现）：Turns nil = unknown（agent/status
-// activeTurnCount 为 null 或通道不可查询）；ChannelState 为 IPC 通道五态
-// （unregistered/connecting/healthy/reconnecting/unavailable）。
-type ActivitySnapshot struct {
-	Turns        *int   `json:"turns"`
-	ChannelState string `json:"channelState"`
-}
-
-// ActivitySource 活动快照提供方（#88 TokenSource 同款 consumer 接口模式：
-// lifecycle 不 import internal/runtime；main 以适配器装配真实实现，测试注入 fake）。
-type ActivitySource interface {
-	ActivitySnapshot(ctx context.Context, containerID string) (ActivitySnapshot, error)
-}
-
-// Idle 判断快照是否全闲（保守）：任一字段 unknown / 非健康即不闲——
-// unknown ≠ 已知无活动，不得默认为空（issue #117 拍板）。
-func (s ActivitySnapshot) Idle() (idle bool, blockedField string) {
-	if s.Turns == nil {
-		return false, "turns"
-	}
-	if s.ChannelState != "healthy" {
-		return false, "channelState"
-	}
-	return *s.Turns == 0, ""
 }
 
 // Release 释放（#117 重定义：停算力保对象）：Unregister → ConditionalRelease

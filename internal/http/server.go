@@ -42,9 +42,6 @@ type Server struct {
 	mux       *http.ServeMux
 	// runtimeSnap IPC 通道快照提供方（tcp 部署态 = runtime.Manager；nil = stdio 本地形态）。
 	runtimeSnap func(containerID string) (runtime.Snapshot, bool)
-	// activity 活动快照提供方（#117：tcp 部署态 = main 适配器包装 Manager；
-	// nil = 未装配，详情 API 省略 activitySnapshot 字段）。
-	activity func(ctx context.Context, containerID string) (lifecycle.ActivitySnapshot, error)
 	// upstream 上游名单拉取（k8s.Client 读网关 Secret + 代理 GET /v1/models）；
 	// nil = 未装配 Kubernetes，端点显式 503。
 	upstream k8s.UpstreamFetcher
@@ -122,7 +119,6 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/containers/{containerID}/release", s.requireAuth(methodHandler("POST", s.handleRelease)))
 	s.mux.Handle("/v1/containers/{containerID}/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainerConfig, http.MethodPut: s.handleUpdateContainerConfig})))
 	s.mux.Handle("/v1/containers/{containerID}/logs", s.requireAuth(methodHandler("GET", s.handleContainerLogs)))
-	s.mux.Handle("/v1/containers/{containerID}/idle-policy", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetIdlePolicy, http.MethodPost: s.handleSetIdlePolicy})))
 	s.mux.Handle("/v1/containers/{containerID}/session", s.requireAuth(methodHandler("POST", s.handleCreateSession)))
 
 	s.mux.Handle("/v1/gateway/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGatewayConfig, http.MethodPut: s.handleGatewayConfigUpdate})))
@@ -256,8 +252,6 @@ type ContainerDetailView struct {
 	Version int64 `json:"version"`
 	// Runtime IPC 通道快照（tcp 部署态；nil = stdio 本地形态，省略字段）。
 	Runtime *runtime.Snapshot `json:"runtime,omitempty"`
-	// Activity 活动快照（#117）：Turns nil = unknown；nil = 未装配提供方，省略字段。
-	Activity *lifecycle.ActivitySnapshot `json:"activitySnapshot,omitempty"`
 }
 
 type containerListResponse struct {
@@ -387,14 +381,6 @@ func (s *Server) handleGetContainer(w http.ResponseWriter, r *http.Request) {
 			detail.Runtime = &snap
 		}
 	}
-	if s.activity != nil {
-		if snap, err := s.activity(r.Context(), c.ID); err == nil {
-			detail.Activity = &snap
-		} else if s.logger != nil {
-			// 快照拉取失败不阻塞详情（机制不可用 ≠ 数据 unknown），仅留痕。
-			s.logger.Error("activity snapshot", "container", c.ID, "err", err)
-		}
-	}
 	writeJSON(w, http.StatusOK, detail)
 }
 
@@ -427,7 +413,7 @@ func (s *Server) handleUpdateContainerConfig(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]int64{"version": version})
 }
 
-// ---- Container logs / idle policy ----
+// ---- Container logs ----
 
 func (s *Server) handleContainerLogs(w http.ResponseWriter, r *http.Request) {
 	if s.logReader == nil {
@@ -505,35 +491,6 @@ func (s *Server) handleContainerLogs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-}
-
-func (s *Server) handleGetIdlePolicy(w http.ResponseWriter, r *http.Request) {
-	policy, err := s.store.GetIdlePolicy(r.Context(), r.PathValue("containerID"))
-	if err != nil {
-		writeMappedAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, policy)
-}
-
-func (s *Server) handleSetIdlePolicy(w http.ResponseWriter, r *http.Request) {
-	var policy storage.IdlePolicy
-	if err := decodeJSON(w, r, &policy); err != nil {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid idle policy request")
-		return
-	}
-	if err := s.store.SetIdlePolicy(r.Context(), r.PathValue("containerID"), policy); err != nil {
-		if errors.Is(err, storage.ErrInvalid) {
-			writeAPIError(w, http.StatusUnprocessableEntity, "CONFIG_INVALID", "idle policy is invalid")
-			return
-		}
-		writeMappedAPIError(w, err)
-		return
-	}
-	s.recordAudit(r.Context(), "container.idle_policy.update", "container:"+r.PathValue("containerID"), map[string]any{
-		"exempt": policy.Exempt, "idleForMinutes": policy.IdleForMinutes,
-	})
-	writeJSON(w, http.StatusOK, policy)
 }
 
 // ---- Container config ----

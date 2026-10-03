@@ -129,26 +129,17 @@ func (f *fakeLogReader) ReadContainerLogs(_ context.Context, deployment, framewo
 	return io.NopCloser(strings.NewReader(f.body)), nil
 }
 
-func TestIdlePolicyRoutes(t *testing.T) {
+// Retired policy clients must not silently re-enable automatic release.
+func TestIdlePolicyRoutesRetired(t *testing.T) {
 	s := newTestServer(t, "test-token")
-	if err := s.store.CreateContainer(context.Background(), &storage.Container{ID: "c-idle", Name: "idle", Framework: "codex", ConfigJSON: `{"model":"m"}`}); err != nil {
+	if err := s.store.CreateContainer(context.Background(), &storage.Container{ID: "c-idle", Name: "idle", Framework: "codex"}); err != nil {
 		t.Fatal(err)
 	}
-	get := doReq(t, s.Handler(), "GET", "/v1/containers/c-idle/idle-policy", "test-token")
-	if get.Code != http.StatusOK {
-		t.Fatalf("default idle policy=%d body=%s", get.Code, get.Body.String())
-	}
-	var defaultPolicy storage.IdlePolicy
-	if err := json.Unmarshal(get.Body.Bytes(), &defaultPolicy); err != nil || defaultPolicy != (storage.IdlePolicy{IdleForMinutes: 30}) {
-		t.Fatalf("default policy=%+v err=%v", defaultPolicy, err)
-	}
-	post := doBodyReq(t, s.Handler(), "POST", "/v1/containers/c-idle/idle-policy", "test-token", `{"exempt":true,"idleForMinutes":45}`)
-	if post.Code != http.StatusOK {
-		t.Fatalf("set idle policy=%d body=%s", post.Code, post.Body.String())
-	}
-	bad := doBodyReq(t, s.Handler(), "POST", "/v1/containers/c-idle/idle-policy", "test-token", `{"exempt":false,"idleForMinutes":0}`)
-	if bad.Code != http.StatusUnprocessableEntity || decodeError(t, bad).Error.Code != "CONFIG_INVALID" {
-		t.Fatalf("invalid idle policy=%d body=%s", bad.Code, bad.Body.String())
+	for _, method := range []string{"GET", "POST"} {
+		rec := doBodyReq(t, s.Handler(), method, "/v1/containers/c-idle/idle-policy", "test-token", `{"exempt":false,"idleForMinutes":1}`)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s retired policy: %d %s", method, rec.Code, rec.Body.String())
+		}
 	}
 }
 
@@ -1005,42 +996,6 @@ func TestSessionStartWakesReleased(t *testing.T) {
 	}
 }
 
-// TestContainerDetailActivitySnapshot 活动快照一等字段（#117）：
-// 未装配提供方省略；装配后两字段完整（turns null = unknown）。
-func TestContainerDetailActivitySnapshot(t *testing.T) {
-	ctx := context.Background()
-	s := newTestServer(t, "test-token")
-	if err := s.store.CreateContainer(ctx, &storage.Container{ID: "c-act", Name: "act", Framework: "codex", Status: "running"}); err != nil {
-		t.Fatal(err)
-	}
-
-	rec := doReq(t, s.Handler(), "GET", "/v1/containers/c-act", "test-token")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("detail = %d", rec.Code)
-	}
-	if strings.Contains(rec.Body.String(), `"activitySnapshot"`) {
-		t.Fatalf("未装配提供方不应含 activitySnapshot: %s", rec.Body.String())
-	}
-
-	turns := 2
-	s.SetActivityProvider(func(_ context.Context, _ string) (lifecycle.ActivitySnapshot, error) {
-		return lifecycle.ActivitySnapshot{Turns: &turns, ChannelState: "healthy"}, nil
-	})
-	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-act", "test-token")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("detail = %d", rec.Code)
-	}
-	var detail struct {
-		Activity *lifecycle.ActivitySnapshot `json:"activitySnapshot"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
-		t.Fatal(err)
-	}
-	if detail.Activity == nil || detail.Activity.Turns == nil || *detail.Activity.Turns != 2 || detail.Activity.ChannelState != "healthy" {
-		t.Fatalf("activity=%+v", detail.Activity)
-	}
-}
-
 // TestContainerDetailRuntimeSnapshot 容器详情 runtime 一等字段：tcp 态提供方
 // 注入快照（无句柄 → unregistered 也返回）；stdio 态未装配则省略字段（#88）。
 func TestContainerDetailRuntimeSnapshot(t *testing.T) {
@@ -1054,6 +1009,9 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 	rec := doReq(t, s.Handler(), "GET", "/v1/containers/c-rt", "test-token")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("detail = %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), `"activitySnapshot"`) {
+		t.Fatalf("retired activity snapshot present: %s", rec.Body.String())
 	}
 	if strings.Contains(rec.Body.String(), `"runtime"`) {
 		t.Fatalf("stdio 形态不应含 runtime 字段: %s", rec.Body.String())
@@ -1074,6 +1032,9 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-rt", "test-token")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("detail = %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), `"activitySnapshot"`) {
+		t.Fatalf("runtime diagnostics must not restore activity snapshot: %s", rec.Body.String())
 	}
 	var detail struct {
 		Runtime *runtime.Snapshot `json:"runtime"`

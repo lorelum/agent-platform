@@ -377,36 +377,6 @@ func TestDesiredConfigAndJSONValidation(t *testing.T) {
 	}
 }
 
-func TestIdlePolicy(t *testing.T) {
-	s := openTestStore(t)
-	ctx := context.Background()
-	if err := s.CreateContainer(ctx, &Container{ID: "c-idle", Name: "idle", Framework: "codex", ConfigJSON: `{"model":"m"}`}); err != nil {
-		t.Fatal(err)
-	}
-	policy, err := s.GetIdlePolicy(ctx, "c-idle")
-	if err != nil || policy != (IdlePolicy{IdleForMinutes: DefaultIdleForMinutes}) {
-		t.Fatalf("default policy=%+v err=%v", policy, err)
-	}
-	want := IdlePolicy{Exempt: true, IdleForMinutes: 45}
-	if err := s.SetIdlePolicy(ctx, "c-idle", want); err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.GetIdlePolicy(ctx, "c-idle")
-	if err != nil || got != want {
-		t.Fatalf("stored policy=%+v err=%v", got, err)
-	}
-	c, err := s.GetContainer(ctx, "c-idle")
-	if err != nil || c.ConfigJSON != `{"model":"m"}` {
-		t.Fatalf("config polluted: %+v err=%v", c, err)
-	}
-	if err := s.SetIdlePolicy(ctx, "c-idle", IdlePolicy{IdleForMinutes: 0}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("invalid policy err=%v", err)
-	}
-	if _, err := s.GetIdlePolicy(ctx, "missing"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("missing policy err=%v", err)
-	}
-}
-
 func TestContainerPagination(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()

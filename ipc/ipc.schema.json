@@ -13,7 +13,8 @@
         "id": { "type": "integer" },
         "method": {
           "type": "string",
-          "enum": ["hello", "ping", "session/start", "agent/status", "agent/reload-catalog"]
+          "enum": ["hello", "ping", "session/start", "agent/status", "agent/reload-catalog"],
+          "description": "agent/status returns only appServer (connected/disconnected/unknown) and authenticated connections. Local activeTurnCount is retired (#209, ADR 0017); absence is not zero. CP must retire its evaluator before upgrading workers; protocolVersion remains 1 for this field retirement."
         },
         "params": { "$ref": "#/definitions/params" }
       }

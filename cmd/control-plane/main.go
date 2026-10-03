@@ -6,7 +6,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"log"
 	"log/slog"
@@ -156,9 +155,7 @@ func main() {
 			snap, _ := mgr.Snapshot(containerID)
 			return snap, true
 		})
-		// 活动快照（#117）：详情 API 与 idle 评估器共用同一适配器
-		activity := managerActivitySource{mgr: mgr}
-		srv.SetActivityProvider(activity.ActivitySnapshot)
+
 	}
 	httpServer := &http.Server{
 		Addr:    cfg.ListenAddr,
@@ -202,22 +199,7 @@ func main() {
 
 	// 7. listener 先绑定，reconcile 在后台执行，避免首轮 WaitReady 阻塞探针。
 	if cfg.K8sConfigured {
-		reconciler := lifecycle.NewReconciler(creator, logger)
-		go func() {
-			if err := reconciler.Run(ctx); err != nil {
-				logger.Error("reconcile stopped", "err", err)
-			}
-		}()
-		// idle 评估器（#117）：仅 tcp 部署态有活动源；stdio 形态不评估
-		// （idle_policy 配置了也不生效，列表/详情照常展示）。
-		if ipcManager != nil {
-			idleEval := lifecycle.NewIdleEvaluator(creator, managerActivitySource{mgr: ipcManager}, logger)
-			go func() {
-				if err := idleEval.Run(ctx); err != nil {
-					logger.Error("idle evaluator stopped", "err", err)
-				}
-			}()
-		}
+		go runLifecycleBackground(ctx, creator, logger)
 	}
 	logger.Info("control-plane listening", "addr", cfg.ListenAddr)
 	if err := httpServer.Serve(listener); err != nil && err != http.ErrServerClosed {
@@ -226,29 +208,12 @@ func main() {
 	}
 }
 
-// managerActivitySource 适配 #117 两字段活动快照（lifecycle 不 import runtime）：
-// channelState 取 IPC 通道状态（无句柄 = unregistered）；turns 取 agent/status
-// 的 activeTurnCount——app-server 断连时其为 null（unknown），调用失败同样按
-// unknown 处理（fail-closed：无法证明全闲即不判定全闲）。
-type managerActivitySource struct {
-	mgr *runtime.Manager
-}
-
-func (s managerActivitySource) ActivitySnapshot(ctx context.Context, containerID string) (lifecycle.ActivitySnapshot, error) {
-	snap, ok := s.mgr.Snapshot(containerID)
-	if !ok {
-		return lifecycle.ActivitySnapshot{ChannelState: "unregistered"}, nil
+// runLifecycleBackground is shared by production and its lifecycle regression test.
+// Automatic idle reclamation has no background task or activity source.
+func runLifecycleBackground(ctx context.Context, creator *lifecycle.Creator, logger *slog.Logger) {
+	if err := lifecycle.NewReconciler(creator, logger).Run(ctx); err != nil {
+		logger.Error("reconcile stopped", "err", err)
 	}
-	var turns *int
-	if raw, err := s.mgr.Call(ctx, containerID, "agent/status", nil); err == nil {
-		var res struct {
-			ActiveTurnCount *int `json:"activeTurnCount"`
-		}
-		if json.Unmarshal(raw, &res) == nil {
-			turns = res.ActiveTurnCount
-		}
-	}
-	return lifecycle.ActivitySnapshot{Turns: turns, ChannelState: string(snap.State)}, nil
 }
 
 // runAdopt 存量 worker 纳管登记 CLI 路径（#91）：复用 server 同源的 config /

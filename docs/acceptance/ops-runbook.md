@@ -39,6 +39,14 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/v1/containers" \
 （purge 执行中/失败残留的瞬态——完成后容器行删除，GET 返回 404，容器名与
 幂等键释放；残留行重入 purge 幂等补完清理，ADR 0013）。
 
+### 自动 idle 回收已退役
+
+worker 不再按空闲或旧策略自动释放，停算力需显式 release；released⇒0 漂移修复、现有唤醒、runtime 诊断与 catalog 保留。旧策略 API/UI 与活动计数字段的删除边界见 [ADR 0017](../adr/0017-retire-automatic-idle.md)，控制台升级后刷新，旧脚本按新契约更新。
+
+- **先 CP 后 worker**：停旧 CP 并排除其它旧写者，作 SQLite 一致性备份（SQLite backup 或停写后按 WAL 纪律处理，不能只复制活跃主文件）；先部署无 evaluator 的 CP/控制台并核对迁移，再更新 worker。仅改镜像 tag 不代表存量 pod 已更新；发布仍走 ADR 0016。
+- **回退**：迁移 9 已删除策略值，Down 仅恢复全 NULL 列，不能直接用旧镜像配新 schema。停新 CP、恢复对应升级前 DB、核对升级后元数据差异，且在启动旧 CP 前明确禁用旧 idle 配置；否则备份中的旧策略会恢复自动回收。回填列方案须单独验证旧版本兼容性。
+- **部署后检查**：running worker 不因旧策略变 released/Scale 0；手动 release/现有唤醒、released 副本收敛、IPC 诊断与 catalog 正常。
+
 ### release（停算力；幂等）
 
 ```bash
