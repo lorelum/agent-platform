@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,57 +17,76 @@ import (
 	"github.com/lorelum/agent-platform/internal/lifecycle"
 	"github.com/lorelum/agent-platform/internal/storage"
 	"github.com/pressly/goose/v3"
-	appsv1 "k8s.io/api/apps/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes/fake"
-	ktesting "k8s.io/client-go/testing"
 )
 
-// Test-only replica adapter uses the official fake's real object state and errors.
-// Unused WorkerOperator operations are intentionally not implemented; calling them fails.
-// Full production operator behavior is covered in internal/k8s client tests.
+// replicaOperator 是只经 WorkerOperator 窄接口的内存替身（issue #81：cmd 包
+// 不得 import k8s.io/*，client-go fake 只在 internal/k8s 使用）。断言对象是
+// lifecycle 编排本身——后台对哪些副本期望发起收敛、是否把 running worker
+// 缩到 0；真实 REST 语义由 internal/k8s 的 client 测试覆盖。未实现的
+// WorkerOperator 操作保持 panic（测试路径不触碰）。
 type replicaOperator struct {
 	k8s.WorkerOperator
-	cs        *fake.Clientset
-	cycleDone chan struct{}
+
+	mu        sync.Mutex
+	replicas  map[string]int32 // deployment 名 -> 当前副本（伪对象态）
+	reads     int              // Reconcile 实际对拍次数（证明多轮真实执行）
+	zeroed    int              // 任何路径把副本写成 0 的次数（自动回收哨兵）
+	cycleDone chan struct{}    // ListManaged 完成一轮 reconcile 的信号
 }
 
-func (o *replicaOperator) Reconcile(ctx context.Context, spec k8s.WorkerSpec) (k8s.ReconcileResult, error) {
-	dep, err := o.cs.AppsV1().Deployments(spec.Namespace).Get(ctx, spec.ContainerID, metav1.GetOptions{})
-	if err != nil {
-		return k8s.ReconcileResult{}, err
+func (o *replicaOperator) Reconcile(_ context.Context, spec k8s.WorkerSpec) (k8s.ReconcileResult, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	current, ok := o.replicas[spec.ContainerID]
+	if !ok {
+		return k8s.ReconcileResult{}, fmt.Errorf("deployment %q not found", spec.ContainerID)
 	}
-	changed := dep.Spec.Replicas == nil || *dep.Spec.Replicas != *spec.Replicas
-	if changed {
-		dep.Spec.Replicas = spec.Replicas
-		if _, err := o.cs.AppsV1().Deployments(spec.Namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
-			return k8s.ReconcileResult{}, err
-		}
+	o.reads++
+	want := int32(1)
+	if spec.Replicas != nil {
+		want = *spec.Replicas
 	}
-	return k8s.ReconcileResult{Changed: changed}, nil
+	if want == current {
+		return k8s.ReconcileResult{}, nil
+	}
+	o.replicas[spec.ContainerID] = want
+	if want == 0 {
+		o.zeroed++
+	}
+	return k8s.ReconcileResult{Changed: true}, nil
 }
 
-func (o *replicaOperator) Scale(ctx context.Context, refs k8s.ObjectRefs, to int32) error {
-	dep, err := o.cs.AppsV1().Deployments(refs.Namespace).Get(ctx, refs.Deployment, metav1.GetOptions{})
-	if err != nil {
-		return err
+func (o *replicaOperator) Scale(_ context.Context, refs k8s.ObjectRefs, to int32) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if _, ok := o.replicas[refs.Deployment]; !ok {
+		return fmt.Errorf("deployment %q not found", refs.Deployment)
 	}
-	dep.Spec.Replicas = &to
-	_, err = o.cs.AppsV1().Deployments(refs.Namespace).Update(ctx, dep, metav1.UpdateOptions{})
-	return err
+	o.replicas[refs.Deployment] = to
+	if to == 0 {
+		o.zeroed++
+	}
+	return nil
 }
 
-func (o *replicaOperator) ListManaged(ctx context.Context) ([]k8s.ObjectRefs, error) {
-	list, err := o.cs.AppsV1().Deployments("agents").List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, err
+func (o *replicaOperator) ListManaged(_ context.Context) ([]k8s.ObjectRefs, error) {
+	o.mu.Lock()
+	refs := make([]k8s.ObjectRefs, 0, len(o.replicas))
+	for name := range o.replicas {
+		refs = append(refs, k8s.ObjectRefs{Namespace: "agents", ContainerID: name, Deployment: name})
 	}
-	refs := make([]k8s.ObjectRefs, 0, len(list.Items))
-	for _, dep := range list.Items {
-		refs = append(refs, k8s.ObjectRefs{Namespace: "agents", ContainerID: dep.Name, Deployment: dep.Name})
-	}
+	o.mu.Unlock()
+	// cycleDone 在持锁外发送：ReconcileOnce 的 wg.Wait() 已保证本轮所有
+	// Reconcile 完成，收到信号即一轮完整对拍（含内存态可见性）。
 	o.cycleDone <- struct{}{}
 	return refs, nil
+}
+
+// state 快照伪对象态与计数（cycleDone 之后调用，goroutine 已同步）。
+func (o *replicaOperator) state() (replicas int32, reads, zeroed int) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.replicas["worker-id"], o.reads, o.zeroed
 }
 
 func TestProductionBackgroundAfterIdlePolicyUpgrade(t *testing.T) {
@@ -97,9 +118,7 @@ func TestProductionBackgroundAfterIdlePolicyUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	one := int32(1)
-	cs := fake.NewSimpleClientset(&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "worker-id", Namespace: "agents"}, Spec: appsv1.DeploymentSpec{Replicas: &one}})
-	operator := &replicaOperator{cs: cs, cycleDone: make(chan struct{}, 1)}
+	operator := &replicaOperator{replicas: map[string]int32{"worker-id": 1}, cycleDone: make(chan struct{}, 1)}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	creator := lifecycle.NewCreator(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, logger)
 	// Run exactly the production background entry; wait for an observed completed
@@ -132,31 +151,27 @@ func TestProductionBackgroundAfterIdlePolicyUpgrade(t *testing.T) {
 	if c.Status != "running" {
 		t.Fatalf("background released running worker: %+v", c)
 	}
-	var reads int
-	for _, action := range cs.Actions() {
-		if action.Matches("get", "deployments") {
-			reads++
-		}
-		if update, ok := action.(ktesting.UpdateAction); ok {
-			if dep, ok := update.GetObject().(*appsv1.Deployment); ok && dep.Spec.Replicas != nil && *dep.Spec.Replicas == 0 {
-				t.Fatal("automatic background requested Scale 0")
-			}
-		}
+	replicas, reads, zeroed := operator.state()
+	if replicas != 1 {
+		t.Fatalf("running replica drift: %d", replicas)
+	}
+	if zeroed != 0 {
+		t.Fatal("automatic background requested Scale 0")
 	}
 	if reads < 3 {
-		t.Fatalf("expected repeated real fake reads, got %d", reads)
+		t.Fatalf("expected repeated reconcile reads, got %d", reads)
 	}
 	// Positive control: explicitly released desired state must still repair 1=>0.
 	if ok, err := store.ConditionalRelease(ctx, "worker-id"); err != nil || !ok {
 		t.Fatalf("manual desired release: %v %v", ok, err)
 	}
 	runCycle()
-	dep, err := cs.AppsV1().Deployments("agents").Get(ctx, "worker-id", metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 0 {
+	replicas, _, zeroed = operator.state()
+	if replicas != 0 {
 		t.Fatal("released replica drift was not repaired")
+	}
+	if zeroed != 1 {
+		t.Fatalf("positive control must zero exactly once, got %d", zeroed)
 	}
 	// Only the historical blocked record may remain; retirement must not append ticks.
 	check, err := sql.Open("sqlite", path)
