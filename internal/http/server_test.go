@@ -109,9 +109,7 @@ func decodeError(t *testing.T, rec *httptest.ResponseRecorder) testErrorEnvelope
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode error body: %v; body=%s", err, rec.Body.String())
 	}
-	if body.Error.TraceID == "" || body.Error.Status != rec.Code {
-		t.Fatalf("error envelope=%+v status=%d", body, rec.Code)
-	}
+	assertAPIErrorContract(t, rec, body)
 	return body
 }
 

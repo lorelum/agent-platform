@@ -467,8 +467,11 @@ export interface components {
             error: components["schemas"]["Error"];
         };
         Error: {
-            /** @enum {string} */
-            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "TOKEN_ROTATING" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "SESSION_BUSY" | "MODEL_UNAVAILABLE" | "CONFIG_INVALID" | "RATE_LIMITED" | "INTERNAL";
+            /**
+             * @description control-plane 当前实际发射的错误码；不声明未来能力占位。
+             * @enum {string}
+             */
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "CONFIG_INVALID" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE";
             message: string;
             status: number;
             traceId: string;
