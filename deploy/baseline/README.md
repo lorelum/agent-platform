@@ -132,6 +132,10 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / env tag，见下�
 5. 核对迁移一致性：容器 / session / catalog / 审计记录与迁移前快照逐项对拍
 6. 验收：API healthz/readyz、worker provision/release/wake/purge 冒烟、手机通道探针 + 实连（worker-router 与 ingress 均归 Flux，无需手工接线）
 
+**CP 镜像瘦身（#211）**：生产 CP 只包含静态 Go 二进制、系统 CA 与 UID/GID 1000 的 `/data`，默认 TCP；worker 的 Node/TS runtime 不变。源码 stdio 开发自备 Node，并先构建 `agent-runtime/dist`，不使用生产 CP 镜像。PVC 挂载的写权限仍由 infra-gitops 的 runAsUser/runAsGroup/fsGroup 1000 保证。
+
+本次回退以 infra-gitops 将 CP image pin 改回已验证旧 tag 为主，保持 Recreate 与 SQLite 单写者，不删 PVC。镜像瘦身不改变 DB schema；若同时发布其他 DB 变更，须单独确认旧二进制兼容性。下述历史 host 路径保持原状，本单不新增或撤销其支持，也不以调查该路径作为镜像瘦身的前置条件。
+
 **回滚（单写者纪律——任何时刻只允许一个 control-plane 写同一 SQLite）**：
 
 1. `kubectl -n agents scale deploy control-plane --replicas=0`，确认 Pod 退出
