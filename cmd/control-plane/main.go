@@ -71,9 +71,7 @@ func main() {
 
 	// 3b. 容器供给依赖；未配置 Kubernetes 时创建接口显式返回 503。
 	var operator k8s.WorkerOperator
-	var waiter interface {
-		WaitReady(context.Context, k8s.ObjectRefs) error
-	}
+	var waiter lifecycle.ReadyWaiter
 	var k8sClient *k8s.Client
 	if cfg.K8sConfigured {
 		client, err := k8s.NewClient(cfg.K8sAPIURL, k8s.ClientAuth{

@@ -66,7 +66,7 @@ func prepareLegacyDB(t *testing.T, path string) *sql.DB {
 
 func TestOpenAndMigrate(t *testing.T) {
 	s := openTestStore(t)
-	for _, table := range []string{"containers", "sessions", "tasks", "catalog_profiles", "audit_logs"} {
+	for _, table := range []string{"containers", "sessions", "catalog_profiles", "audit_logs"} {
 		var count int
 		if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&count); err != nil {
 			t.Fatalf("table %s: %v", table, err)
@@ -75,7 +75,7 @@ func TestOpenAndMigrate(t *testing.T) {
 			t.Errorf("table %s missing", table)
 		}
 	}
-	for _, table := range []string{"agents", "skills"} {
+	for _, table := range []string{"agents", "skills", "tasks"} {
 		var count int
 		if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&count); err != nil {
 			t.Fatalf("legacy table %s: %v", table, err)
@@ -520,7 +520,7 @@ func TestAuditAppendOnlyAndSensitiveRejection(t *testing.T) {
 func TestSchemaHasNoSensitiveColumns(t *testing.T) {
 	s := openTestStore(t)
 	forbidden := map[string]struct{}{"api_key": {}, "apikey": {}, "secret": {}, "token": {}, "password": {}, "authorization": {}, "base_url": {}, "bearer": {}}
-	for _, table := range []string{"containers", "sessions", "tasks", "catalog_profiles", "audit_logs"} {
+	for _, table := range []string{"containers", "sessions", "catalog_profiles", "audit_logs"} {
 		rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
 		if err != nil {
 			t.Fatal(err)

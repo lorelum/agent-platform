@@ -144,19 +144,15 @@ func (s *Server) routes() {
 		http.MethodGet:  s.handleGetCatalogActivation,
 	})))
 
-	// 未注册的 planned 端点和旧 /api/* 路径都走统一 404。
+	// 未注册的端点和旧 /api/* 路径都走统一 404。
 	s.mux.Handle("/", http.HandlerFunc(s.handleNotFound))
 }
 
-func methodHandler(allowed string, next http.HandlerFunc, planned ...string) http.Handler {
-	return methodHandlers(map[string]http.HandlerFunc{allowed: next}, planned...)
+func methodHandler(allowed string, next http.HandlerFunc) http.Handler {
+	return methodHandlers(map[string]http.HandlerFunc{allowed: next})
 }
 
-func methodHandlers(handlers map[string]http.HandlerFunc, planned ...string) http.Handler {
-	plannedMethods := make(map[string]struct{}, len(planned))
-	for _, method := range planned {
-		plannedMethods[method] = struct{}{}
-	}
+func methodHandlers(handlers map[string]http.HandlerFunc) http.Handler {
 	allowed := make([]string, 0, len(handlers))
 	for method := range handlers {
 		allowed = append(allowed, method)
@@ -165,10 +161,6 @@ func methodHandlers(handlers map[string]http.HandlerFunc, planned ...string) htt
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if next, ok := handlers[r.Method]; ok {
 			next(w, r)
-			return
-		}
-		if _, ok := plannedMethods[r.Method]; ok {
-			writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "resource not found")
 			return
 		}
 		w.Header().Set("Allow", strings.Join(allowed, ", "))
