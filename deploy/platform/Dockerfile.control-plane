@@ -1,58 +1,28 @@
 # syntax=docker/dockerfile:1
-# control-plane 镜像（Go 化后，ADR 0001 混合架构）
-# 双运行时：Go 主进程（编排面）+ node（agent-runtime TS 会话面子进程）
-# 多阶段：builder(Go + node 构建) → runtime(精简 node + Go 二进制 + dist)
-
-# --- builder: 构建 Go 二进制 ---
+# 生产 CP 仅运行 Go；stdio 开发从源码运行，Node/runtime 留在 worker（ADR 0005）。
 FROM golang:1.26-alpine AS go-builder
-# GOPROXY 走国内镜像（#150 自托管 runner 提速）；go.sum 校验保证模块内容不变
+# GOPROXY 走国内镜像（#150）；go.sum 校验保证模块内容不变。
 ENV GOPROXY=https://goproxy.cn,direct
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/ cmd/
 COPY internal/ internal/
-COPY ipc/ ipc/
-# CGO_ENABLED=0 静态二进制（modernc sqlite 纯 Go，无 cgo）
-RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/control-plane ./cmd/control-plane
+# modernc SQLite 为纯 Go；同时准备无 PVC 挂载时的可写 DB 目录。
+RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/control-plane ./cmd/control-plane \
+    && mkdir -p /out/data
 
-# --- builder: 构建 agent-runtime (TS dist) ---
-# npm 源走 npmmirror（#150 自托管 runner 提速；lockfile integrity 校验保证内容不变）
-FROM node:24-slim AS ts-builder
-WORKDIR /src
-COPY agent-runtime/package.json agent-runtime/package-lock.json ./agent-runtime/
-RUN cd agent-runtime && npm ci --registry=https://registry.npmmirror.com
-COPY agent-runtime/tsconfig.json agent-runtime/
-COPY agent-runtime/src/ agent-runtime/src/
-RUN cd agent-runtime && npx tsc
-
-# --- runtime: 精简 ---
-FROM node:24-slim
+# 沿用网关线已固定的 static 基础镜像：含系统 CA，不带 Node 或 shell。
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 WORKDIR /app
-# 系统 CA 根证书：控制面直连 HTTPS 上游（GET {upstream-base-url}/v1/models，
-# 供 /v1/catalog/upstream-models）需要。Debian slim 默认不含 ca-certificates
-# ——live 实证：容器内 /etc/ssl/certs 不存在，CP 日志报
-# "x509: certificate signed by unknown authority"，该端点恒 502；网关镜像
-# （distroless/static-debian12 自带 ca-certificates）同一上游正常，可作对照。
-# 只装公共根证书，不涉任何上游凭据（密钥纪律不受影响）。
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-# Go 二进制
 COPY --from=go-builder /out/control-plane /usr/local/bin/control-plane
-# agent-runtime（node 跑 TS 会话面）
-COPY --from=ts-builder /src/agent-runtime /app/agent-runtime
-# node_modules 只需 runtime 依赖（@openai/codex-sdk 等）
-COPY --from=ts-builder /src/agent-runtime/node_modules /app/agent-runtime/node_modules
+COPY --from=go-builder --chown=1000:1000 /out/data /data
 
-# control-plane 配置经 env 注入（密钥集群 Secret，AP-11）
-# DB 存 /data（root 建好再降权——USER node 需可写）
-RUN mkdir -p /data && chown node:node /data
-ENV CONTROL_PLANE_NODE=node \
-    CONTROL_PLANE_AGENT_RUNTIME=/app/agent-runtime/dist/index.js \
+# 生产默认 TCP；源码配置默认仍为 stdio，不改变本地开发能力。
+# PVC 挂载覆盖镜像内目录权限，GitOps runAsUser/runAsGroup/fsGroup 均保持 1000。
+ENV CONTROL_PLANE_RUNTIME_TRANSPORT=tcp \
     CONTROL_PLANE_LISTEN=:8080 \
     CONTROL_PLANE_DB=/data/control-plane.db
-
 EXPOSE 8080
-USER node
-CMD ["control-plane"]
+USER 1000:1000
+ENTRYPOINT ["/usr/local/bin/control-plane"]

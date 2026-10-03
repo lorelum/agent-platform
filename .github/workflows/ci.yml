@@ -164,13 +164,15 @@ jobs:
               - '!cmd/llm-gateway/**'
               - internal/**
               - '!internal/gateway/**'
-              - agent-runtime/**
+              # TS 已不进入 CP；IPC schema 也不是镜像内容输入，保留额外契约守卫。
               - ipc/**
               # openapi/gateway.yaml 不进任何镜像（#148：原写法 openapi/** 会在
               # 网关契约变更时无谓重建最重的镜像）；openapi/openapi.yaml 的唯一
               # 生成物 web/src/api/types.ts 不进镜像（#183 后 agent-runtime 侧
               # gen 目标已移除，yaml 变更不再改变任何镜像内容）
               - deploy/platform/Dockerfile.control-plane
+              # 验收用例变化也需构建，以便实际执行镜像回归。
+              - deploy/platform/*_test.go
             codex-worker:
               - .github/workflows/ci.yml
               # ts-builder 阶段编译构建上下文的 agent-runtime 源码进镜像
@@ -249,9 +251,23 @@ jobs:
           context: .
           file: deploy/platform/Dockerfile.control-plane
           push: false
+          load: true
           tags: agent-platform/control-plane:ci
           cache-from: type=gha,scope=control-plane
           cache-to: type=gha,scope=control-plane,mode=min
+
+      # 同一 no-push job 内验证最终 rootfs、1000:1000、CA 与挂载 SQLite/WAL。
+      - name: Setup Go for control-plane image smoke
+        if: needs.preflight.outputs.control-plane == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Smoke control-plane image
+        if: needs.preflight.outputs.control-plane == 'true'
+        env:
+          CONTROL_PLANE_TEST_IMAGE: agent-platform/control-plane:ci
+        run: go test -v ./deploy/platform -run TestControlPlaneImage -count=1
 
       - name: Build codex-worker image
         if: needs.preflight.outputs.codex-worker == 'true'
