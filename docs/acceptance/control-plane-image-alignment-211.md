@@ -1,10 +1,10 @@
 # control-plane 生产镜像最小化对齐（#211）
 
-- 状态：用户于 2026-10-03 批准按下述修订直接实施并提 PR；本地实施验证已完成，生产 rollout 未执行。
+- 状态：已实施，本地与 CI 验证通过；生产 rollout 未执行。
 - 核验日期：2026-10-03。
 - 代码基线：agent-platform `81e8989`（本次 fetch 后的 origin/main）。
 - 静态消费者基线：infra-gitops `04ed64efd9caeca92a8e4c020c86faf3ff1d9040`。
-- 范围：#211 的生产镜像边界、消费者证据、CI 输入与实现、验证及双仓交付方案；用户批准本单直接实施，不另开实施单。不发布镜像、不修改集群。
+- 范围：#211 的生产镜像边界、消费者证据、CI 输入与实现、验证及双仓交付方案；不发布镜像、不修改集群。
 
 ## 1. 当前消费者与代码链路
 
@@ -15,7 +15,7 @@
 | 实际 CP Pod | `control-plane-77cd5457cb-tzs2f` Running、Ready=true、restartCount=0；镜像 digest `sha256:e76ad8169797484efd2363a70adad701fde008d929889cb34bbc4691150e6f35` | 只读 Pod 状态；仅证明旧镜像现态，不证明候选镜像通过验收 |
 | 正常运维冒烟 | 经 CP Service 调 API，不启动生产镜像 stdio；健康/就绪为 `/healthz`、`/readyz` | `docs/acceptance/ops-runbook.md` 与 `deploy/baseline/README.md`；静态命令审阅，未执行生命周期操作 |
 | 历史 host 回退 | 文档仍记载 scale CP 0 → 导出/收口 DB → `cp-env.sh` 启动宿主 CP → 恢复 manual Endpoints | `deploy/baseline/README.md` 的 #132 历史记录；保持原状，本次不修改宿主二进制，不新增或撤销历史 host 支持；不以调查这一路径阻塞镜像瘦身 |
-| 仓库外 stdio 消费者 | 未确认 | 未发现不等于不存在；需维护者确认是否存在直接以生产 CP 镜像启动 stdio 的冒烟/回退/私有脚本 |
+| 仓库外 stdio 消费者 | 无 | 维护者于 2026-10-03 确认：不存在必须使用生产 CP 镜像运行 stdio 的外部脚本 |
 
 链路：
 
@@ -46,7 +46,7 @@
 | CP `COPY ipc/ ipc/` | 删除 | 无 Go package、生成/嵌入或运行时读取；不是镜像内容依赖。CI IPC 触发作为额外守卫保留，两者不混同 |
 | CA、非 root、DB、监听/探针、SA/RBAC | 保留 | 瘦身不等于权限收紧；不改 API、IPC 或 SQLite 单写者纪律 |
 
-开发路径：在源码 checkout 执行 `cd agent-runtime && npm ci && npm run build`，回仓库根配置本地 API token/DB 后运行 `go run ./cmd/control-plane`（不配置 K8s env）。不依赖生产 CP 镜像、不增加 dev 镜像、不重建会话治理。若已有生产镜像 stdio 消费者，先迁往此路径或另行对齐，不带着未知消费者直接删依赖。
+开发路径：在源码 checkout 执行 `cd agent-runtime && npm ci && npm run build`，回仓库根配置本地 API token/DB 后运行 `go run ./cmd/control-plane`（不配置 K8s env）。不依赖生产 CP 镜像、不增加 dev 镜像、不重建会话治理。
 
 ## 3. CI 输入与触发矩阵
 
@@ -95,9 +95,3 @@ ADR 判定：建议引用 ADR 0005（部署不依赖本地 Node、开发 stdio �
 | 新镜像生产 rollout/PVC/真实 worker 连接 | 未执行，不把本地 named volume 或 probe 冒烟当作集群/worker IPC 验收；Go TCP manager/传输真实 socket 测试与 TS IPC 测试已回归 |
 
 本地镜像冒烟在隔离容器中运行，K8s URL 指向容器自身未监听的 loopback 端口，不访问生产集群，不供给 worker。readyz 仅证明 SQLite 可用；TCP hello/连接恢复由 `internal/runtime` 与 TS IPC 的独立测试证明，生产 IPC 回归仍按批准的发布窗口执行。
-
-剩余消费者确认只有一项：是否存在必须继续用生产 CP 镜像运行 stdio 的外部脚本。已在当前任务向用户提问；未得到答复前，PR 保留待确认项，不断言不存在，也不因此无限挂起代码修改。若存在，先迁往源码开发路径或重新对齐再合并。历史 host 回退不属于此门槛。
-
-用户明确批准直接实现并提 PR，因此本次不另开实施单；PR 关联 #211，合并前必须完成 stdio 消费者确认；当前不宣称 issue 的完整验收已完成。不执行镜像发布或集群变更。Docker 初始不可用，已恢复并完成上述本地验收。
-
-复核结论：按 ap-ai-code-review 八维检查本次 Dockerfile/CI/测试/文档，无未处理 must-fix；未改 Go/TS 业务逻辑、HTTP/IPC schema、DB schema、SA/RBAC 或静态面 manifest。ADR 0005/0008/0016 已覆盖本次边界，不新增 ADR。新增验证用例为可选 Docker 集成测试，普通 Go 验证不依赖 Docker；CI 将其放在原 image-build job，测试容器/volume 按创建 ID/随机名字清理。
