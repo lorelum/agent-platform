@@ -1,0 +1,49 @@
+# control-plane HTTP 错误契约
+
+## 信封与处理链路
+
+CP 的结构化错误响应为 `{error: {code, message, status, traceId}}`：
+
+- `code` 属于 [OpenAPI Error.code](../openapi/openapi.yaml) 的封闭枚举。
+- `status` 与 HTTP 状态码一致，`message`、`traceId` 非空。
+- `Content-Type` 为 `application/json`，`X-Trace-ID` 与 `error.traceId` 相同。
+
+[HTTP 层](../internal/http/errors.go) 有两条输出路径：handler 直接调用 `writeAPIError`；领域或依赖错误经 `writeMappedAPIError -> classifyAPIError -> writeAPIError`。分类使用 `errors.Is` / `errors.As`，支持包装后的错误。
+
+## 当前错误分类
+
+| code | HTTP status | 场景 |
+| --- | --- | --- |
+| `INVALID_ARGUMENT` | 400 / 405 | 请求参数或格式错误、方法拒绝、gateway 请求无效 |
+| `UNAUTHORIZED` | 401 | token 未配置或认证失败 |
+| `NOT_FOUND` | 404 | 路由或资源不存在 |
+| `CONFLICT` | 409 | 资源冲突、容器数量限制、上游组冲突 |
+| `INVALID_STATE` | 409 | purge/restart 或会话启动被容器状态拒绝 |
+| `MODEL_UNAVAILABLE` | 422 | 容器创建使用不支持的 framework |
+| `CONFIG_INVALID` | 422 | 配置、模型目录或 idle policy 无效 |
+| `INTERNAL` | 500 / 502 / 503 / 504 | 未知错误、依赖不可用或通用代理失败 |
+| `CONFIRM_REQUIRED` | 400 | purge 缺少 `confirm` 参数 |
+| `UPSTREAM_ALIAS_NOT_FOUND` | 404 | 指定的预置上游 alias 不存在 |
+| `UPSTREAM_NOT_CONFIGURED` | 503 | 模型上游凭据未配置 |
+| `UPSTREAM_AUTH_FAILED` | 502 | 模型上游拒绝凭据 |
+| `UPSTREAM_ENDPOINT_UNSUPPORTED` | 502 | 模型上游不支持 `/v1/models` |
+| `UPSTREAM_TIMEOUT` | 504 | 上游模型名单请求超时 |
+| `UPSTREAM_UNREACHABLE` | 502 | 上游模型名单请求失败 |
+
+上游模型名单由 [catalog handler](../internal/http/catalog.go) 获取并分类。[gateway 管理调用](../internal/http/gateway_routes.go)的 400/404/409 分别映射为 `INVALID_ARGUMENT`、`UPSTREAM_ALIAS_NOT_FOUND`、`CONFLICT`；通用 gateway 超时为 `504 INTERNAL`，不是 `UPSTREAM_TIMEOUT`。[容器 purge handler](../internal/http/container_routes.go) 直接发射 `CONFIRM_REQUIRED`。
+
+## 适用边界与维护入口
+
+- 该信封不包含 Paseo vhost 的纯文本代理错误、gateway health 的健康视图、gateway 原生管理错误或 IPC `session.error`。
+- [前端类型](../web/src/api/types.ts) 由 OpenAPI 生成；[客户端](../web/src/api/client.ts) 在运行时解析信封，`ApiError.code` 为 `string | null`。
+- [契约回归测试](../internal/http/errors_contract_test.go)读取真实 OpenAPI 枚举，校验 handler 与分类器实际输出；共有 `decodeError` helper 将同样的断言用于既有 HTTP 测试。
+
+修改错误词表时同步契约与行为测试，并重生成前端类型，禁止手改生成物：
+
+```sh
+go test ./internal/http
+npm --prefix web run gen:api
+npm --prefix web run build
+```
+
+CI 的 `verify` 运行 Go race 等测试，`preflight` 检查生成物漂移并构建 web。
