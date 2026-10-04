@@ -88,7 +88,7 @@ export class CodexSession {
     return this.threadId;
   }
 
-  /** 是否有进行中 turn（agent/status 的 activeTurnCount 计数）。 */
+  /** 是否有进行中 turn（断连后的会话对账消费者）。 */
   hasActiveTurn(): boolean {
     return this.turnActive;
   }

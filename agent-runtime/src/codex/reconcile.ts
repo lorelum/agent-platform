@@ -1,8 +1,8 @@
 /**
  * 断连对账（#126）：app-server ws 断开期间，turn 终态通知随旧连接丢失
  * （app-server 不重放通知）；app-server 崩溃重启则 turn 随进程死亡。
- * 重连成功后对本进程在飞（turnActive）会话逐个对账，防止会话行与
- * idle 评估双搁浅（#122 验收发现 1：stale turns=1 → idle 永不触发）。
+ * 重连成功后对本进程在飞（turnActive）会话逐个对账，防止终态丢失后
+ * 会话元数据与 turnActive 长期搁浅（#122）。
  *
  * 判据（live 实测 2026-09-15，VPS，gpt-5.6-luna 经网关链路）：
  * thread/list 的 status 为内存态对象 {type}——

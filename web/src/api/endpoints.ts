@@ -1,7 +1,7 @@
 // 端点封装：#137 消费面（auth / containers / catalog / gateway 只读）+
 // #144 上游写切片（PUT /v1/gateway/config、POST /v1/gateway/probe——维护者
 // 显式反转 #137「网关写零调用」边界，限这两个端点，见 issue #144；metrics 仍不封装）+
-// #154 容器运维闭环（POST /v1/containers 创建、期望配置 GET/PUT、idle 策略 GET/POST、
+// #154 容器运维闭环（POST /v1/containers 创建、期望配置 GET/PUT、
 // 预置组 activate）——全部消费既有端点，零契约变更。
 // 反向边界：不封装任何会话端点（会话交互走 paseo 通道直连 worker；
 // 原 planned 的 stream/message/approval 三端点已随 #183 从契约删除，
@@ -94,22 +94,6 @@ export async function updateContainerConfig(
 ): Promise<Schemas['ConfigUpdateResponse']> {
   const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}/config`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(req),
-  });
-  return readJson(res);
-}
-
-/** idle 策略（未设置过时后端返回默认 exempt=false / idleForMinutes=30）。 */
-export async function getIdlePolicy(id: string): Promise<Schemas['IdlePolicy']> {
-  const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}/idle-policy`);
-  return readJson(res);
-}
-
-/** 设置 idle 策略（idleForMinutes ≥ 1；0 / 非整数 → 422）。 */
-export async function setIdlePolicy(id: string, req: Schemas['IdlePolicy']): Promise<Schemas['IdlePolicy']> {
-  const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}/idle-policy`, {
-    method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
   });

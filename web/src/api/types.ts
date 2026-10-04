@@ -369,29 +369,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/containers/{containerId}/idle-policy": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-            };
-            cookie?: never;
-        };
-        /**
-         * 获取 idle 策略
-         * @description 未设置过策略时返回默认值 exempt=false、idleForMinutes=30。
-         */
-        get: operations["getIdlePolicy"];
-        put?: never;
-        /** 设置 idle 策略 */
-        post: operations["updateIdlePolicy"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/containers/{containerId}/logs": {
         parameters: {
             query?: never;
@@ -574,18 +551,6 @@ export interface components {
             version: number;
             /** @description IPC 通道快照（tcp 部署态恒有；stdio 本地形态省略） */
             runtime?: components["schemas"]["RuntimeSnapshot"];
-            /** @description 活动快照（#117，idle 判定依据；未装配提供方时省略） */
-            activitySnapshot?: components["schemas"]["ActivitySnapshot"];
-        };
-        /** @description 容器活动快照（#117 两字段模型——机制不存在的维度不进数据模型； 阻塞即「无法证明全闲」）。SSE/Action 等维度首版不采集。 */
-        ActivitySnapshot: {
-            /** @description 活跃会话 turn 数；null = unknown（机制不可用） */
-            turns?: number | null;
-            /**
-             * @description IPC 通道状态（复用 RuntimeSnapshot.state 维度）
-             * @enum {string}
-             */
-            channelState: "healthy" | "connecting" | "reconnecting" | "unavailable" | "unregistered";
         };
         /** @description 容器的 IPC 通道快照（#88）。以下字段仅描述控制面 ↔ worker 的 IPC 通道维度——healthy 不蕴含会话可附着（会话交互能力还需 app-server 维度，见 agent/status）；state=unavailable 是展示标签 非终态（退避封顶后仍按 cap 周期持续重试）。 */
         RuntimeSnapshot: {
@@ -722,10 +687,6 @@ export interface components {
         };
         UpstreamModelList: {
             models: components["schemas"]["UpstreamModel"][];
-        };
-        IdlePolicy: {
-            exempt: boolean;
-            idleForMinutes: number;
         };
         CreateSessionRequest: {
             model?: string;
@@ -1636,63 +1597,6 @@ export interface operations {
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Conflict"];
-            422: components["responses"]["ConfigInvalid"];
-            500: components["responses"]["Internal"];
-        };
-    };
-    getIdlePolicy: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description 当前 idle 期望策略 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IdlePolicy"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            404: components["responses"]["NotFound"];
-            405: components["responses"]["MethodNotAllowed"];
-            500: components["responses"]["Internal"];
-        };
-    };
-    updateIdlePolicy: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["IdlePolicy"];
-            };
-        };
-        responses: {
-            /** @description idle 策略 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IdlePolicy"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            404: components["responses"]["NotFound"];
-            405: components["responses"]["MethodNotAllowed"];
             422: components["responses"]["ConfigInvalid"];
             500: components["responses"]["Internal"];
         };

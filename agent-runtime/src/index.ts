@@ -67,7 +67,7 @@ const sessions = new Map<string, CodexSession>();
 server.on('ping', async () => ({ pong: true, version: VERSION }));
 
 // 状态方法（#88）：agent/status（idle 评估器的活动源，可测的独立模块）
-registerStatusHandlers(server, { appServer, sessions });
+registerStatusHandlers(server, { appServer });
 
 // 断连对账（#126）：app-server ws 断开期间通知不重放、崩溃则 turn 随进程
 // 死亡——重连后对在飞会话经 thread/list 对账，终结者收敛为 session.error

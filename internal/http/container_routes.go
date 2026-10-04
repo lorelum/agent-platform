@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/lorelum/agent-platform/internal/lifecycle"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
@@ -124,10 +123,4 @@ func (s *Server) wakeContainerIfReleased(ctx context.Context, id string) error {
 	default:
 		return fmt.Errorf("%w: status %q（failed 由重试循环恢复，deleting 已不可用）", errInvalidContainerState, container.Status)
 	}
-}
-
-// SetActivityProvider 装配活动快照提供方（tcp 部署态 = main 适配器；nil =
-// stdio/未装配，详情 API 省略字段）。
-func (s *Server) SetActivityProvider(f func(ctx context.Context, containerID string) (lifecycle.ActivitySnapshot, error)) {
-	s.activity = f
 }

@@ -6,11 +6,9 @@ import {
   getContainer,
   getContainerConfig,
   getContainerLogs,
-  getIdlePolicy,
   purgeContainer,
   releaseContainer,
   restartContainer,
-  setIdlePolicy,
   updateContainerConfig,
 } from '../api/endpoints';
 import { EmptyState, ErrorBanner, Field, Icon, InfoBanner, Loading, StatusBadge, statusLabel } from '../ui';
@@ -160,12 +158,6 @@ export default function ContainerDetail({ id }: { id: string }) {
                   <Field label="最近失败分类">{detail.runtime.lastErrorClass ?? '—'}</Field>
                 </>
               ) : null}
-              {detail.activitySnapshot ? (
-                <>
-                  <Field label="活跃 turn 数">{detail.activitySnapshot.turns ?? '未知'}</Field>
-                  <Field label="通道状态"><StatusBadge value={detail.activitySnapshot.channelState} /></Field>
-                </>
-              ) : null}
             </div>
           </section>
 
@@ -230,7 +222,6 @@ export default function ContainerDetail({ id }: { id: string }) {
           </section>
 
           <ExpectedConfigCard id={id} />
-          <IdlePolicyCard id={id} />
 
           <LogsSection id={id} />
         </>
@@ -378,128 +369,6 @@ function ExpectedConfigCard({ id }: { id: string }) {
               <Icon name={busy ? 'refresh' : 'check'} size={14} className={busy ? 'spin' : undefined} /> {busy ? '保存中…' : '保存期望配置'}
             </button>
             <span className="muted">未修改时保存不可用。</span>
-          </div>
-        </div>
-      ) : null}
-      <ErrorBanner error={error} />
-    </section>
-  );
-}
-
-/** idle 策略卡（#154）：契约是 typed（exempt + idleForMinutes ≥ 1）→ 受控表单。 */
-function IdlePolicyCard({ id }: { id: string }) {
-  const [loaded, setLoaded] = useState<Schemas['IdlePolicy'] | null>(null);
-  const [exempt, setExempt] = useState(false);
-  const [minutesText, setMinutesText] = useState('30');
-  const [error, setError] = useState<unknown>(null);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
-
-  const load = useCallback(async () => {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      const next = await withNetworkGuard(() => getIdlePolicy(id));
-      setLoaded(next);
-      setExempt(next.exempt);
-      setMinutesText(String(next.idleForMinutes));
-    } catch (err) {
-      setError(err);
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-    }
-  }, [id]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const minutes = Number(minutesText);
-  const minutesValid = Number.isInteger(minutes) && minutes >= 1;
-
-  async function onSave() {
-    if (busyRef.current) return;
-    setFormError(null);
-    setNotice(null);
-    setError(null);
-    if (!minutesValid) {
-      setFormError('idleForMinutes 必须是 ≥ 1 的整数（后端对 0 / 非整数返回 422）。');
-      return;
-    }
-    busyRef.current = true;
-    setBusy(true);
-    try {
-      const next = await withNetworkGuard(() => setIdlePolicy(id, { exempt, idleForMinutes: minutes }));
-      setLoaded(next); // 回读刷新：以服务端返回为准
-      setExempt(next.exempt);
-      setMinutesText(String(next.idleForMinutes));
-      setNotice('idle 策略已保存。');
-    } catch (err) {
-      setError(err);
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-    }
-  }
-
-  return (
-    <section className="card">
-      <div className="section-head">
-        <div>
-          <h3>idle 策略</h3>
-          <span className="muted">空闲超时后自动 release（Scale 0）；未设置过时默认 false / 30 分钟</span>
-        </div>
-        <button type="button" className="btn btn-small" onClick={() => void load()} disabled={busy}>
-          <Icon name="refresh" size={14} className={busy ? 'spin' : undefined} /> {busy ? '读取中…' : '刷新'}
-        </button>
-      </div>
-      {loaded === null && busy ? <Loading label="正在读取 idle 策略…" /> : null}
-      {loaded !== null ? (
-        <div className="stack">
-          <label className="confirm-check">
-            <input
-              type="checkbox"
-              checked={exempt}
-              onChange={(e) => {
-                setExempt(e.target.checked);
-                setNotice(null);
-              }}
-            />
-            豁免自动释放（exempt，不受 idle 回收影响）
-          </label>
-          <label className="field-label">
-            空闲分钟数（≥ 1）
-            <input
-              className="input-number"
-              type="number"
-              min={1}
-              value={minutesText}
-              onChange={(e) => {
-                setMinutesText(e.target.value);
-                setFormError(null);
-                setNotice(null);
-              }}
-            />
-          </label>
-          {formError !== null ? (
-            <div className="banner banner-error" role="alert">
-              {formError}
-            </div>
-          ) : null}
-          {notice !== null ? (
-            <div className="banner banner-info" role="status">
-              {notice}
-            </div>
-          ) : null}
-          <div className="row">
-            <button type="button" className="btn btn-primary" onClick={() => void onSave()} disabled={busy || !minutesValid}>
-              <Icon name={busy ? 'refresh' : 'check'} size={14} className={busy ? 'spin' : undefined} /> {busy ? '保存中…' : '保存 idle 策略'}
-            </button>
           </div>
         </div>
       ) : null}
