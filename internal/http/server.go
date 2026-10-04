@@ -1,7 +1,7 @@
 // Package http 控制面 HTTP 层：版本化路由、统一错误 envelope、健康探针和认证。
 //
 // ADR 0001：net/http（stdlib 1.22+ ServeMux），Go 编排面经领域接口访问
-// session/storage/lifecycle/gateway client；SSE Hub 端点未接入。
+// storage/lifecycle/gateway client；SSE Hub 端点未接入。
 package http
 
 import (
@@ -24,7 +24,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/k8s"
 	"github.com/lorelum/agent-platform/internal/lifecycle"
 	"github.com/lorelum/agent-platform/internal/runtime"
-	"github.com/lorelum/agent-platform/internal/session"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
@@ -34,7 +33,6 @@ const maxJSONBodyBytes = 1 << 20
 type Server struct {
 	cfg       *config.Config
 	store     *storage.Store
-	sessMgr   *session.Manager
 	gateway   gatewayclient.Client
 	logReader k8s.LogReader
 	creator   *lifecycle.Creator
@@ -45,11 +43,11 @@ type Server struct {
 }
 
 // NewServerWithCreator 组装真实的容器创建编排器。
-func NewServerWithCreator(cfg *config.Config, store *storage.Store, sessMgr *session.Manager, logger *slog.Logger, creator *lifecycle.Creator) *Server {
-	return newServer(cfg, store, sessMgr, logger, nil, creator)
+func NewServerWithCreator(cfg *config.Config, store *storage.Store, logger *slog.Logger, creator *lifecycle.Creator) *Server {
+	return newServer(cfg, store, logger, nil, creator)
 }
 
-func newServer(cfg *config.Config, store *storage.Store, sessMgr *session.Manager, logger *slog.Logger, gw gatewayclient.Client, creator *lifecycle.Creator) *Server {
+func newServer(cfg *config.Config, store *storage.Store, logger *slog.Logger, gw gatewayclient.Client, creator *lifecycle.Creator) *Server {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
@@ -87,7 +85,7 @@ func newServer(cfg *config.Config, store *storage.Store, sessMgr *session.Manage
 			logReader = reader
 		}
 	}
-	s := &Server{cfg: cfg, store: store, sessMgr: sessMgr, gateway: gw, logReader: logReader, creator: creator, logger: logger, mux: http.NewServeMux()}
+	s := &Server{cfg: cfg, store: store, gateway: gw, logReader: logReader, creator: creator, logger: logger, mux: http.NewServeMux()}
 	s.routes()
 	return s
 }
@@ -112,7 +110,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/containers/{containerID}/release", s.requireAuth(methodHandler("POST", s.handleRelease)))
 	s.mux.Handle("/v1/containers/{containerID}/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainerConfig, http.MethodPut: s.handleUpdateContainerConfig})))
 	s.mux.Handle("/v1/containers/{containerID}/logs", s.requireAuth(methodHandler("GET", s.handleContainerLogs)))
-	s.mux.Handle("/v1/containers/{containerID}/session", s.requireAuth(methodHandler("POST", s.handleCreateSession)))
+	s.mux.Handle("/v1/containers/{containerID}/wake", s.requireAuth(methodHandler("POST", s.handleWake)))
 
 	s.mux.Handle("/v1/gateway/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGatewayConfig, http.MethodPut: s.handleGatewayConfigUpdate})))
 	s.mux.Handle("/v1/gateway/health", s.requireAuth(methodHandler("GET", s.handleGatewayHealth)))
@@ -543,44 +541,6 @@ func (s *Server) logAuditError(action string, err error) {
 	if s.logger != nil {
 		s.logger.Error("audit log failed", "action", action, "err", err)
 	}
-}
-
-// ---- Session ----
-
-func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Model string `json:"model,omitempty"`
-		Cwd   string `json:"cwd,omitempty"`
-		Input string `json:"input,omitempty"`
-	}
-	if err := decodeJSON(w, r, &req); err != nil {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid session request")
-		return
-	}
-	if s.sessMgr == nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "session manager unavailable")
-		return
-	}
-	// 唤醒钩子（#117）：released 容器的 session start 同步唤醒（Scale 1 + 重供给）
-	// 再开新会话；failed/deleting 拒 409。
-	if err := s.wakeContainerIfReleased(r.Context(), r.PathValue("containerID")); err != nil {
-		if s.logger != nil {
-			s.logger.Error("wake container for session", "err", err)
-		}
-		writeMappedAPIError(w, err)
-		return
-	}
-	sessionID, err := s.sessMgr.Start(r.Context(), session.StartParams{
-		Agent: r.PathValue("containerID"), Cwd: req.Cwd, Model: req.Model, Input: req.Input,
-	})
-	if err != nil {
-		if s.logger != nil {
-			s.logger.Error("start session", "err", err)
-		}
-		writeMappedAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"sessionId": sessionID, "status": "running", "model": req.Model})
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {

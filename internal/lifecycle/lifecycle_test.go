@@ -20,6 +20,8 @@ import (
 )
 
 type fakeOperator struct {
+	resumeCalls        int
+	resumeErr          error
 	mu                 sync.Mutex
 	provisionCalls     int
 	deleteCalls        int
@@ -51,6 +53,17 @@ func (f *fakeOperator) Provision(ctx context.Context, spec k8s.WorkerSpec) (k8s.
 	refs := k8s.ObjectRefs{Namespace: "agents", Deployment: spec.ContainerID, Service: spec.ContainerID, ConfigMap: spec.ContainerID + "-config", PVCs: []string{spec.ContainerID + "-workspace", spec.ContainerID + "-codex", spec.ContainerID + "-paseo"}}
 	return refs, f.provisionErr
 }
+func (f *fakeOperator) Resume(ctx context.Context, spec k8s.WorkerSpec, refs k8s.ObjectRefs) (k8s.ObjectRefs, error) {
+	f.mu.Lock()
+	f.resumeCalls++
+	err := f.resumeErr
+	f.mu.Unlock()
+	if f.provisionObserver != nil {
+		f.provisionObserver(spec)
+	}
+	return refs, err
+}
+
 func (f *fakeOperator) Adopt(_ context.Context, spec k8s.WorkerSpec) (k8s.ObjectRefs, error) {
 	refs := k8s.ObjectRefs{Namespace: "agents", Deployment: spec.ContainerID, Service: spec.ContainerID, ConfigMap: spec.ContainerID + "-config", PVCs: []string{spec.ContainerID + "-workspace", spec.ContainerID + "-codex", spec.ContainerID + "-paseo"}, Secret: spec.ContainerID + "-ipc"}
 	return refs, nil
@@ -319,15 +332,12 @@ func TestPurgePartialRefsRebuildsMissingNames(t *testing.T) {
 	}
 }
 
-// ADR 0013 复现测试：purge 真删行——容器行与关联 sessions 一并移除，容器
+// ADR 0013 回归：purge 真删容器行，容器
 // 名释放可复用（修复前：终态墓碑行保留，containers.name UNIQUE 被永久占用）。
-func TestPurgeDeletesRowSessionsAndFreesName(t *testing.T) {
+func TestPurgeDeletesRowAndFreesName(t *testing.T) {
 	store := openLifecycleStore(t)
 	ctx := context.Background()
 	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-delrow", Name: "delrow-worker", Framework: "codex", Status: "failed"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.CreateSession(ctx, &storage.Session{ID: "sess-delrow", ContainerID: "ctr-delrow", Status: "active"}); err != nil {
 		t.Fatal(err)
 	}
 	op := &fakeOperator{}
@@ -340,9 +350,6 @@ func TestPurgeDeletesRowSessionsAndFreesName(t *testing.T) {
 	}
 	if _, err := store.GetContainer(ctx, "ctr-delrow"); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("purge 后容器行应删除，got err=%v", err)
-	}
-	if _, err := store.GetSession(ctx, "sess-delrow"); !errors.Is(err, storage.ErrNotFound) {
-		t.Fatalf("purge 后关联 session 行应删除，got err=%v", err)
 	}
 	// 名字释放：同名新建不再撞 containers.name UNIQUE
 	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-delrow-2", Name: "delrow-worker", Framework: "codex", Status: "creating"}); err != nil {
@@ -414,63 +421,6 @@ func TestReleaseCASPrecedesScaleZero(t *testing.T) {
 
 // 顺序反例（方向相反）：Wake 的 ConditionalWake CAS 必须先于重供给——
 // Provision 被调用的那一刻 DB 必须已 running，reconcile 才能按 running⇒1 兜底。
-func TestWakeCASPrecedesProvision(t *testing.T) {
-	store := openLifecycleStore(t)
-	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-wake", Name: "wake-worker", Framework: "codex", Status: "released"}); err != nil {
-		t.Fatal(err)
-	}
-	op := &fakeOperator{}
-	statusAtProvision := ""
-	op.provisionObserver = func(spec k8s.WorkerSpec) {
-		if spec.ContainerID != "ctr-wake" {
-			return
-		}
-		if c, err := store.GetContainer(ctx, "ctr-wake"); err == nil {
-			statusAtProvision = c.Status
-		}
-	}
-	reg := &fakeRegistrar{}
-	creator := NewCreator(store, op, fakeWaiter{}, reg, lifecycleConfig(), nil)
-	if err := creator.Wake(ctx, "ctr-wake"); err != nil {
-		t.Fatal(err)
-	}
-	if statusAtProvision != "running" {
-		t.Fatalf("Provision 时 DB 状态=%q，CAS 必须先于重供给", statusAtProvision)
-	}
-	got, err := store.GetContainer(ctx, "ctr-wake")
-	if err != nil || got.Status != "running" {
-		t.Fatalf("唤醒后=%+v err=%v", got, err)
-	}
-	if registers, _ := reg.counts(); registers != 1 {
-		t.Fatalf("唤醒重路径应注册 IPC，registers=%d", registers)
-	}
-	// workerSpec 按状态推导 replicas：唤醒后重供给应带 replicas=1（fake
-	// Provision 收到的 spec 经 observer 断言——存 lastSpec）
-	if got := op.lastProvisionSpec(); got == nil || got.Replicas == nil || *got.Replicas != 1 {
-		t.Fatalf("唤醒重供给 replicas 期望 &1，got %+v", got)
-	}
-}
-
-// Wake 链任一步失败：置 failed(runtime_unavailable) 并显式报错——与 #88 轻路径
-// 自愈约定一致（refs 完整时 reconciler 只重注册）。
-func TestWakeProvisionFailureMarksRuntimeUnavailable(t *testing.T) {
-	store := openLifecycleStore(t)
-	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-wakefail", Name: "wakefail-worker", Framework: "codex", Status: "released"}); err != nil {
-		t.Fatal(err)
-	}
-	op := &fakeOperator{}
-	creator := NewCreator(store, op, fakeWaiter{}, &releaseOnlyRegistrar{}, lifecycleConfig(), nil)
-	if err := creator.Wake(ctx, "ctr-wakefail"); err == nil {
-		t.Fatal("wake 失败必须显式报错（同步语义：调用方能感知）")
-	}
-	got, err := store.GetContainer(ctx, "ctr-wakefail")
-	if err != nil || got.Status != "failed" || got.FailureReason != storage.FailureReasonRuntimeUnavailable {
-		t.Fatalf("唤醒失败应 failed(runtime_unavailable)（可重试自愈），got=%+v err=%v", got, err)
-	}
-}
-
 // 白名单拒非法迁移（transitionAllowed 纯函数表驱动）；自环 = 幂等重写放行
 //（wake 路径 CAS 先置 running，重供给完成后再写一次 running）。
 func TestTransitionWhitelist(t *testing.T) {
@@ -478,7 +428,7 @@ func TestTransitionWhitelist(t *testing.T) {
 		{"creating", "running"}, {"creating", "failed"},
 		{"running", "released"}, {"running", "failed"},
 		{"failed", "creating"}, {"failed", "released"},
-		{"released", "running"}, {"released", "deleting"},
+		{"released", "creating"}, {"released", "deleting"},
 		{"running", "running"}, {"creating", "creating"},
 	}
 	for _, tr := range legal {
@@ -490,7 +440,7 @@ func TestTransitionWhitelist(t *testing.T) {
 		{"creating", "released"}, {"creating", "deleting"},
 		{"running", "creating"}, {"running", "deleting"},
 		{"failed", "running"}, {"failed", "deleting"},
-		{"released", "creating"}, {"released", "failed"},
+		{"released", "running"}, {"released", "failed"},
 		{"deleting", "running"}, {"deleting", "released"},
 		{"unknown-future", "running"},
 	}
@@ -840,12 +790,13 @@ func TestRetryRegisterAbandonsWhenSuperseded(t *testing.T) {
 	if err := store.SetK8sRefs(ctx, "ctr-ab", completeRefs()); err != nil {
 		t.Fatal(err)
 	}
-	// 注册成功返回前，状态被抢先迁移（模拟 Release 并发）
-	if err := store.SetContainerStatus(ctx, "ctr-ab", "released"); err != nil {
-		t.Fatal(err)
-	}
 	reg := &fakeRegistrar{}
-	creator := NewCreator(store, &fakeOperator{}, fakeWaiter{}, reg, lifecycleConfig(), nil)
+	op := &fakeOperator{provisionObserver: func(k8s.WorkerSpec) {
+		if err := store.SetContainerStatus(ctx, "ctr-ab", "released"); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	creator := NewCreator(store, op, fakeWaiter{}, reg, lifecycleConfig(), nil)
 
 	container, err := store.GetContainer(ctx, "ctr-ab")
 	if err != nil {

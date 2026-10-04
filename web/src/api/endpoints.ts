@@ -100,9 +100,15 @@ export async function updateContainerConfig(
   return readJson(res);
 }
 
+/** 唤醒只受理准备请求；202 creating / 200 running，不创建原生会话。 */
+export async function wakeContainer(id: string): Promise<Schemas['ContainerOperationResponse']> {
+  const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}/wake`, { method: 'POST' });
+  return readJson(res);
+}
+
 /**
  * 重启 running 容器（滚动重建，状态不变）。202 受理制；非 running 409——
- * released 容器的恢复入口是 session start 唤醒，不走 restart。
+ * released 容器的恢复入口是显式 wake，不走 restart。
  */
 export async function restartContainer(id: string): Promise<Schemas['ContainerOperationResponse']> {
   const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}`, { method: 'POST' });

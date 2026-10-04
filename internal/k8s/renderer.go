@@ -79,12 +79,12 @@ func (b *renderedBundle) refs(namespace string) ObjectRefs {
 	}
 	return ObjectRefs{
 		Namespace:   namespace,
-		ContainerID: b.Deployment.Name,
+		ContainerID: b.Deployment.Labels[LabelContainerID],
 		Deployment:  b.Deployment.Name,
 		Service:     b.Service.Name,
 		ConfigMap:   b.ConfigMap.Name,
 		PVCs:        pvcs,
-		Secret:      IPCSecretName(b.Deployment.Name),
+		Secret:      IPCSecretName(b.Deployment.Labels[LabelContainerID]),
 	}
 }
 
@@ -116,6 +116,31 @@ func renderWorker(spec WorkerSpec) (*renderedBundle, error) {
 	pvcs, err := renderPVCs(spec)
 	if err != nil {
 		return nil, err
+	}
+	if spec.ExistingRefs != nil {
+		refs := spec.ExistingRefs
+		if err := validateExistingRefs(spec, *refs); err != nil {
+			return nil, err
+		}
+		dep.Name, svc.Name, cm.Name = refs.Deployment, refs.Service, refs.ConfigMap
+		dep.Spec.Selector.MatchLabels[LabelWorker] = refs.Deployment
+		svc.Spec.Selector[LabelWorker] = refs.Deployment
+		for i := range pvcs {
+			pvcs[i].Name = refs.PVCs[i]
+		}
+		for i := range dep.Spec.Template.Spec.Volumes {
+			v := &dep.Spec.Template.Spec.Volumes[i]
+			switch v.Name {
+			case "workspace":
+				v.PersistentVolumeClaim.ClaimName = refs.PVCs[0]
+			case "codex-home":
+				v.PersistentVolumeClaim.ClaimName = refs.PVCs[1]
+			case "paseo-home":
+				v.PersistentVolumeClaim.ClaimName = refs.PVCs[2]
+			case "codex-config":
+				v.ConfigMap.Name = refs.ConfigMap
+			}
+		}
 	}
 	return &renderedBundle{Deployment: dep, Service: svc, ConfigMap: cm, PVCs: pvcs}, nil
 }
@@ -200,14 +225,18 @@ func validateSpec(spec *WorkerSpec) error {
 }
 
 // platformLabels 平台统一标签（renderer 注入与 Adopt 归属校验的单一来源）。
-// worker 标签值 = deployment 名 = container ID，与日志读取（worker=<deployment>）
+// worker 标签值 = deployment 名（默认 container ID），与日志读取（worker=<deployment>）
 // 及 Service selector 保持一致。
 func platformLabels(spec WorkerSpec) map[string]string {
+	worker := spec.ContainerID
+	if spec.ExistingRefs != nil {
+		worker = spec.ExistingRefs.Deployment
+	}
 	return map[string]string{
 		LabelManagedBy:   ManagedByValue,
 		LabelContainerID: spec.ContainerID,
 		LabelFramework:   spec.Framework,
-		LabelWorker:      spec.ContainerID,
+		LabelWorker:      worker,
 	}
 }
 

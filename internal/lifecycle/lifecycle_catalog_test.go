@@ -367,7 +367,7 @@ func TestActivateValidationRejects(t *testing.T) {
 }
 
 // TestActivateInPodReload（#174）：装配 CatalogReloader 时激活链走 pod 内热载
-//——无 pod 重建（restart/WaitReady/Register 全不触达），热载参数为渲染后
+// ——无 pod 重建（restart/WaitReady/Register 全不触达），热载参数为渲染后
 // catalog（= CM data 值）的 sha256（hash 生效闭环）。
 func TestActivateInPodReload(t *testing.T) {
 	store := openLifecycleStore(t)

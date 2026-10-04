@@ -9,6 +9,7 @@ import {
   purgeContainer,
   releaseContainer,
   restartContainer,
+  wakeContainer,
   updateContainerConfig,
 } from '../api/endpoints';
 import { EmptyState, ErrorBanner, Field, Icon, InfoBanner, Loading, StatusBadge, statusLabel } from '../ui';
@@ -47,6 +48,24 @@ export default function ContainerDetail({ id }: { id: string }) {
     setAccepted(null);
     void refresh();
   }, [refresh]);
+
+  async function onWake() {
+    if (busy || detail === null || detail.status !== 'released') return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await withNetworkGuard(() => wakeContainer(id));
+      setAccepted({
+        action: result.status === 'running' ? '容器已运行' : '唤醒已受理',
+        note: `控制面返回状态：${result.status}。准备仅确认 Kubernetes Ready 与 IPC 注册，不保证原生服务完整健康。可手动刷新查看进展。`,
+      });
+      await refresh();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function onRelease() {
     if (busy || detail === null || detail.status === 'released' || detail.status === 'deleting') return;
@@ -170,6 +189,14 @@ export default function ContainerDetail({ id }: { id: string }) {
               <button
                 type="button"
                 className="btn"
+                onClick={() => void onWake()}
+                disabled={busy || detail.status !== 'released'}
+              >
+                <Icon name="power" size={14} /> {detail.status === 'creating' ? '准备中…' : '唤醒（恢复算力）'}
+              </button>
+              <button
+                type="button"
+                className="btn"
                 onClick={() => setConfirmRestart(true)}
                 disabled={busy || detail.status !== 'running'}
               >
@@ -181,7 +208,7 @@ export default function ContainerDetail({ id }: { id: string }) {
                 onClick={() => void onRelease()}
                 disabled={busy || detail.status === 'creating' || detail.status === 'released' || detail.status === 'deleting'}
               >
-                <Icon name="power" size={14} /> {detail.status === 'creating' ? '创建中不可释放' : detail.status === 'released' ? '已释放' : '释放（停算力）'}
+                <Icon name="power" size={14} /> {detail.status === 'creating' ? '准备中不可释放' : detail.status === 'released' ? '已释放' : '释放（停算力）'}
               </button>
               <button
                 type="button"
@@ -192,9 +219,19 @@ export default function ContainerDetail({ id }: { id: string }) {
                 <Icon name="trash" size={14} /> 真删除（不可逆）
               </button>
             </div>
+            {detail.status === 'failed' && detail.failureReason === 'object_missing' ? (
+              <div className="banner warning" role="alert">
+                <strong>保留资源缺失或身份不符。</strong>
+                <span className="muted">
+                  系统不会自动重建原生 PVC 或反复重试；请先核对 Kubernetes 对象、PVC、DB refs 与备份，
+                  再决定专项恢复或显式 purge。
+                </span>
+              </div>
+            ) : null}
             <p className="muted">
               restart 滚动重建 Pod（PVC 与对象全保留，仅 running 可用）；release 会 Scale 0 但保留对象和
-              PVC；purge 只有 released 状态可用，会删除 PVC 与所属 Secret。
+              PVC；wake 显式恢复算力，不创建原生会话；purge 只有 released 状态可用，会删除 PVC 与所属 Secret。
+              running 仅表示 Kubernetes Ready 与 IPC 注册，不保证原生服务完整健康。
             </p>
             {confirmRestart ? (
               <div className="confirm-box">
@@ -392,7 +429,7 @@ function DialogConfirmPurge({
     <div className="confirm-box">
       <div className="confirm-title">确认永久删除「{detail.name}」？</div>
       <div className="muted">
-        将删除 Deployment、Service、ConfigMap、PVC×3 和容器 Secret，不可逆；历史 sessions 和审计记录会保留。
+        将删除 Deployment、Service、ConfigMap、PVC×3 和容器 Secret，不可逆；容器行与平台关联记录会删除，历史审计记录保留。
       </div>
       <div className="row mt">
         <button type="button" className="btn btn-danger" onClick={onConfirm} disabled={busy}>

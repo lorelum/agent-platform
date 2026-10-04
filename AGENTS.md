@@ -5,15 +5,15 @@
 ## 项目
 
 AgentPlatform：自托管 Agent 运行平台（K8s 集群上以容器运行 codex / pi 等 agent，控制面统一调度；现部署 RKE2，ADR 0015）。
-混合架构（ADR 0001）：**Go 编排面**（cmd/control-plane + internal/）+ **TS 会话面**（agent-runtime，node 子进程）。
+当前职责（ADR 0018，部分取代 ADR 0001）：**Go 资源编排/运维面** + **TS worker 运维 runtime**；Paseo/原生客户端负责会话交互，CP 不拥有 thread/turn/session 治理。
 
 ## 布局
 
 - `cmd/control-plane` — Go 编排面入口（HTTP + TS runtime 子进程管理）
 - `cmd/llm-gateway` — Go LLM 网关入口（数据面 :8080 代理 + 管理面 :8081，ADR 0003）
-- `internal/` — Go 编排面模块：config / http / storage(SQLite) / runtime(TS 子进程) / session / taskqueue(仅目录占位，无队列能力；是否保留待 pi 适配方案确定) / lifecycle(接口) / k8s(接口) / gateway(网关 v2：代理内核/配置快照/Secret watch，stdlib-only)
-- `agent-runtime/` — TS 会话面（node）：codex app-server 会话 + IPC 边界（独立 npm 包）
-- `web/` — 前端 OpenAPI 类型生成目标（独立 npm 包，页面实现后续任务接入）
+- `internal/` — Go 编排面模块：config / http / storage(SQLite) / runtime(TS 运维 IPC 子进程) / lifecycle(资源编排/独立 wake/对拍) / k8s(client-go 供给与保留资源恢复) / gateway(网关 v2：代理内核/配置快照/Secret watch，stdlib-only)
+- `agent-runtime/` — TS worker 运维面（node）：IPC、app-server WS 连接诊断 + catalog reload（独立 npm 包）
+- `web/` — React 运维控制台（独立 npm 包，容器/目录/网关及登录、详情/编辑路由）与 OpenAPI 类型生成
 - `ipc/` — IPC 契约（Go↔TS NDJSON JSON-RPC，`ipc.schema.json` 唯一源）
 - `openapi/` — HTTP 契约目录：`openapi.yaml`（control-plane，gen:api 源）+ `gateway.yaml`（llm-gateway 管理 API，不走 gen:api，由 internal/gateway 测试核对）
 - `deploy/baseline/` — 密钥脚本 + worker 镜像构建线（**静态面（含网关线）已全部移库 infra-gitops `apps/prod/agents/`，ADR 0016；apply.sh 已退役**；worker 供给面已退役 #110）
@@ -25,7 +25,7 @@ AgentPlatform：自托管 Agent 运行平台（K8s 集群上以容器运行 code
 
 - Go 测试：`go test ./...`；构建：`go build ./cmd/...`；vet：`go vet ./...`
 - 编排面冒烟：`go run ./cmd/control-plane`（env: CONTROL_PLANE_DB / CONTROL_PLANE_TOKEN / CONTROL_PLANE_LOG_LEVEL）
-- TS 会话面：`cd agent-runtime && npm run typecheck` / `npm run build`（dist 产物不入库）
+- TS 运维 runtime：`cd agent-runtime && npm run typecheck` / `npm run build`（dist 产物不入库）
 - 前端契约生成：`cd web && npm ci && npm run gen:api`
 - 契约：`openapi/openapi.yaml`（control-plane HTTP，生成 `web/src/api/types.ts`；agent-runtime 侧零使用目标已随 #183 移除）、`openapi/gateway.yaml`（网关管理 API，无生成物）、`ipc/ipc.schema.json`（IPC）——改动需两侧同步
 

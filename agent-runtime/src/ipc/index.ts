@@ -19,7 +19,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import net from 'node:net';
 import type { Readable, Writable } from 'node:stream';
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const MAX_FRAME_BYTES = 1024 * 1024;
 export const DEFAULT_HELLO_DEADLINE_MS = 10_000;
 
@@ -266,7 +266,7 @@ export class IpcServer {
     };
   }
 
-  /** 注册方法处理器（如 ping、session/start）。 */
+  /** 注册方法处理器（如 ping、agent/status）。 */
   on(method: string, handler: Handler): void {
     this.handlers.set(method, handler);
   }

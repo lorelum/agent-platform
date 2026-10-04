@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { PassThrough } from 'node:stream';
-import { IpcServer } from '../ipc/index.js';
+import { IpcServer, PROTOCOL_VERSION } from '../ipc/index.js';
 import { registerStatusHandlers } from './status.js';
 
 type Frame = Record<string, unknown>;
@@ -104,7 +104,7 @@ test('tcp 形态：connections 随认证连接 0|1', async () => {
       poll();
     });
 
-  sock.write(JSON.stringify({ id: 1, method: 'hello', params: { protocolVersion: 1, token } }) + '\n');
+  sock.write(JSON.stringify({ id: 1, method: 'hello', params: { protocolVersion: PROTOCOL_VERSION, token } }) + '\n');
   await readLine(); // hello-ok
   sock.write(JSON.stringify({ id: 2, method: 'agent/status', params: {} }) + '\n');
   const res = resultOf(await readLine());

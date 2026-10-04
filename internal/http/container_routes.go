@@ -4,9 +4,7 @@ package http
 // 旧 DELETE「删对象保 PVC」语义已废弃——release 与 purge 拆分为两个动作。
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"net/http"
 
 	"github.com/lorelum/agent-platform/internal/storage"
@@ -70,8 +68,7 @@ func (s *Server) handlePurge(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleRestart 重启 running 容器（滚动重建，状态不变）。非 running 409
-// INVALID_STATE（对齐 purge 的守卫映射风格；released 的恢复入口是 session
-// start 唤醒，语义不合并）。
+// INVALID_STATE（对齐 purge 的守卫映射风格；released 的恢复入口是 /wake，语义不合并）。
 func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("containerID")
 	if s.creator == nil {
@@ -81,7 +78,7 @@ func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
 	if err := s.creator.Restart(r.Context(), id); err != nil {
 		if errors.Is(err, storage.ErrConflict) {
 			writeAPIError(w, http.StatusConflict, "INVALID_STATE",
-				"restart requires running status; released containers wake via session start")
+				"restart requires running status; released containers wake via POST /v1/containers/"+id+"/wake")
 			return
 		}
 		writeMappedAPIError(w, err)
@@ -90,37 +87,21 @@ func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"containerId": id, "status": "running"})
 }
 
-// errInvalidContainerState 会话入口的容器状态拒绝（409 映射）。
-var errInvalidContainerState = errors.New("container state rejects session start")
-
-// wakeContainerIfReleased 唤醒钩子（#117）：session start 打到 released 容器时
-// 同步触发唤醒（等待为链路各段上限之和：对象供给 120s + 就绪等待 300s +
-// 注册 60s，最坏串行 ~8min，失败由 reconcile 兜底；唤醒即开新会话——历史
-// 接续属 thread/resume 非目标）。creating/running 放行；failed/deleting
-// 显式拒绝。返回错误时已保证语义完整（含 wake 失败原因），由调用方统一映射。
-func (s *Server) wakeContainerIfReleased(ctx context.Context, id string) error {
-	if s.store == nil {
-		return nil
+// handleWake 只受理容器准备请求，不创建或接续原生会话，也不等待 Ready/IPC 注册。
+func (s *Server) handleWake(w http.ResponseWriter, r *http.Request) {
+	if s.creator == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "container wake unavailable")
+		return
 	}
-	container, err := s.store.GetContainer(ctx, id)
+	container, err := s.creator.RequestWake(r.Context(), r.PathValue("containerID"))
 	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil // 容器不存在交由后续 Start/EnsureContainer 路径按既有语义处理
-		}
-		return fmt.Errorf("load container for wake check: %w", err)
+		writeMappedAPIError(w, err)
+		return
 	}
-	switch container.Status {
-	case "running", "creating":
-		return nil // creating：供给在途，会话调用按既有语义排队/失败
-	case "released":
-		if s.creator == nil {
-			return errInvalidContainerState
-		}
-		if err := s.creator.Wake(ctx, id); err != nil {
-			return fmt.Errorf("wake released container: %w", err)
-		}
-		return nil
-	default:
-		return fmt.Errorf("%w: status %q（failed 由重试循环恢复，deleting 已不可用）", errInvalidContainerState, container.Status)
+	code := http.StatusAccepted
+	if container.Status == "running" {
+		// 已 running 仅回读当前状态；不是新的健康探测或原生端口保证。
+		code = http.StatusOK
 	}
+	writeJSON(w, code, map[string]any{"containerId": container.ID, "status": container.Status})
 }

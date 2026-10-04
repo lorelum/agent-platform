@@ -101,9 +101,6 @@ type Manager struct {
 	dial   DialFunc
 	params handleParams
 
-	eventMu sync.Mutex
-	onEvent func(containerID string, evt Event)
-
 	mu      sync.Mutex
 	handles map[string]*Handle
 }
@@ -116,22 +113,6 @@ func NewManager(logger *slog.Logger, tokens TokenSource) *Manager {
 		dial:    DialTCP,
 		params:  defaultHandleParams(),
 		handles: map[string]*Handle{},
-	}
-}
-
-// OnEvent 设置事件回调（containerID 标签 + 事件；session 路由消费）。
-func (m *Manager) OnEvent(f func(containerID string, evt Event)) {
-	m.eventMu.Lock()
-	defer m.eventMu.Unlock()
-	m.onEvent = f
-}
-
-func (m *Manager) emitEvent(containerID string, evt Event) {
-	m.eventMu.Lock()
-	f := m.onEvent
-	m.eventMu.Unlock()
-	if f != nil {
-		f(containerID, evt)
 	}
 }
 
@@ -422,11 +403,6 @@ func (h *Handle) attemptOnce(ctx context.Context) bool {
 		hr, err = client.Hello(helloCtx, tok)
 		if err == nil {
 			cancel()
-			// 事件桥（tcp 部署态会话事件回传）：本连接收到的通知帧经
-			// emitEvent 打 containerID 标签送 OnEvent 消费方（main 装配
-			// sessMgr.HandleContainerEvent）。每次 dial 是新 engine，
-			// 必须逐连接注册——漏在此处即静默丢事件（#92 live 复盘）。
-			client.OnDefault(func(evt Event) { h.m.emitEvent(h.id, evt) })
 			// make-before-break：新连接认证成功才接管；旧连接由 TS 驱逐，
 			// 此处主动关闭本地旧客户端释放资源
 			h.mu.Lock()

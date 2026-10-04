@@ -311,14 +311,36 @@ export interface paths {
         put?: never;
         /**
          * 重启容器（滚动重建）
-         * @description 更新 restart annotation 触发 Deployment 滚动重建（不手工删 Pod）， PVC 与对象全保留，状态保持 running。仅 running 容器可重启； released/creating/deleting 等非 running 态返回 409（唤醒另有入口： 对 released 容器发起 session start）。
+         * @description 更新 restart annotation 触发 Deployment 滚动重建（不手工删 Pod）， PVC 与对象全保留，状态保持 running。仅 running 容器可重启； released/creating/deleting 等非 running 态返回 409（唤醒另有入口： 对 released 容器发起 POST /v1/containers/{containerId}/wake）。
          */
         post: operations["restartContainer"];
         /**
          * 真删除容器（含 PVC 与 Secret）
-         * @description 物理删除 Deployment、Service、ConfigMap、PVC×3 与容器所属 Secret（不可逆）； 前置条件为 released（先释放停算力，再确认删除）。删除完成后容器行与 关联会话记录一并移除——后续 GET 返回 404，容器名与幂等键释放，历史 审计保留（audit 不依赖容器行）。deleting 仅作为执行中/失败残留的瞬态 出现（残留行重入幂等补完清理；行删除后重调返回 404）。二次确认： query 参数 confirm 必须等于 containerId，缺失返回 400 CONFIRM_REQUIRED 并指引 /release。#117 起为 breaking 变更——旧 DELETE 的「删对象保 PVC」 语义已拆分为 release（Scale 0）与本端点。
+         * @description 物理删除 Deployment、Service、ConfigMap、PVC×3 与容器所属 Secret（不可逆）； 前置条件为 released（先释放停算力，再确认删除）。删除完成后容器行与 平台关联记录一并移除——后续 GET 返回 404，容器名与幂等键释放，历史 审计保留（audit 不依赖容器行）。deleting 仅作为执行中/失败残留的瞬态 出现（残留行重入幂等补完清理；行删除后重调返回 404）。二次确认： query 参数 confirm 必须等于 containerId，缺失返回 400 CONFIRM_REQUIRED 并指引 /release。#117 起为 breaking 变更——旧 DELETE 的「删对象保 PVC」 语义已拆分为 release（Scale 0）与本端点。
          */
         delete: operations["purgeContainer"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerId}/wake": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 显式唤醒容器（异步准备）
+         * @description 无请求 body。released 通过 CAS 转为 creating 后立即返回 202； creating 幂等返回 202，不等待供给、Ready 或 IPC 注册；running 返回 200， 仅回读已有状态，不承诺当前健康或原生端口健康。running 的准备判据仅为 Kubernetes Ready 与 IPC 注册，不是原生服务的完整健康保证。 missing 返回 404，failed/deleting 返回 409 INVALID_STATE，操作锁忙返回 409 CONFLICT，依赖未配置返回 503 INTERNAL。不登记缺失容器，不创建原生会话。
+         */
+        post: operations["wakeContainer"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -337,7 +359,7 @@ export interface paths {
         put?: never;
         /**
          * 释放容器（Scale 0 停算力保对象）
-         * @description 副本缩到 0（停算力），保留全部对象与 PVC、containers 行和历史 sessions， 状态置 released；幂等（已 released 仍 202）。reconcile 按 released⇒0 对拍防漂移。session start 打到 released 容器会同步唤醒（Scale 1 重供给） 后开新会话。Kubernetes operator 未配置时，尚未 released 的容器返回 503。
+         * @description 副本缩到 0（停算力），保留全部对象与 PVC、containers 行， 状态置 released；幂等（已 released 仍 202）。reconcile 按 released⇒0 对拍防漂移。显式 POST /wake 受理 released 容器的准备请求，不创建原生会话。Kubernetes operator 未配置时，尚未 released 的容器返回 503。
          */
         post: operations["releaseContainer"];
         delete?: never;
@@ -408,28 +430,6 @@ export interface paths {
          * @description 把 catalog profile 绑定到容器并下发模型目录（issue #111，生效机制 #174）。受理校验通过即返回 202，链体在后台执行：写 DB 期望态 → patch per-worker ConfigMap → 生效。生效优先 pod 内热载：IPC 指示 agent-runtime 等 ConfigMap 刷新到位（内容 hash 闭环）后 supervisorctl 只重启 codex/paseo 进程——pod 与可写层不动，IPC 通道不断，在途 turn 中断由断连对账收敛。IPC 不可用（worker 镜像未升级 / 通道断 / 超时） 时退回一次 pod 重建（Ready + IPC 重注册；重建窗口内 4500/6767/4600 全断、在途 turn 中断，#92 口径）。完成/失败经审计事件 container.catalog.activated / failed / reload_fallback 可查 （activated 含 mode 字段：in-pod / full-rebuild / none）。重复激活 幂等：catalog 已生效时不重启。
          */
         post: operations["activateCatalogProfile"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/containers/{containerId}/session": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * 创建会话
-         * @description 在供给链未接入前，未登记 container id 会临时隐式登记为 codex 容器； 已登记容器的 name/framework 不一致时返回冲突。容器为 released 时先 同步唤醒（Scale 1 重供给）再创建新会话——同步等待为链路各段上限之和 （对象供给 120s、就绪等待上限 300s，最坏串行约 8 分钟；失败由 reconcile 兜底收敛）。历史会话接续属 thread/resume 非目标； failed/deleting 返回 409 INVALID_STATE。
-         */
-        post: operations["createSession"];
         delete?: never;
         options?: never;
         head?: never;
@@ -688,25 +688,6 @@ export interface components {
         UpstreamModelList: {
             models: components["schemas"]["UpstreamModel"][];
         };
-        CreateSessionRequest: {
-            model?: string;
-            cwd?: string;
-            input?: string;
-        };
-        SessionCreatedResponse: {
-            sessionId: string;
-            threadId?: string;
-            /** @enum {string} */
-            status: "pending" | "running" | "completed" | "failed" | "canceled";
-            model: string;
-        };
-        Session: {
-            sessionId: string;
-            threadId?: string;
-            status: string;
-            detached?: boolean;
-            model?: string;
-        };
         LoginRequest: {
             token: string;
         };
@@ -748,7 +729,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
-        /** @description 容器状态拒绝该操作（如 failed/deleting 不接受 session start、非 released 不接受真删除） */
+        /** @description 容器状态拒绝该操作（如 failed/deleting 不接受 wake、非 released 不接受真删除） */
         InvalidState: {
             headers: {
                 [name: string]: unknown;
@@ -1497,7 +1478,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 删除已执行——集群对象与容器行（含关联会话记录）一并移除，后续 GET 该容器返回 404 */
+            /** @description 删除已执行——集群对象与容器行（含平台关联记录）一并移除，后续 GET 该容器返回 404 */
             202: {
                 headers: {
                     [name: string]: unknown;
@@ -1511,6 +1492,51 @@ export interface operations {
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["InvalidState"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Internal"];
+        };
+    };
+    wakeContainer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已 running（不是健康探测） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContainerOperationResponse"];
+                };
+            };
+            /** @description 准备已受理或进行中（creating） */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContainerOperationResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description 状态拒绝（INVALID_STATE）或操作锁忙（CONFLICT） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             500: components["responses"]["Internal"];
             503: components["responses"]["Internal"];
         };
@@ -1690,37 +1716,6 @@ export interface operations {
             422: components["responses"]["ConfigInvalid"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Internal"];
-        };
-    };
-    createSession: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CreateSessionRequest"];
-            };
-        };
-        responses: {
-            /** @description 会话已创建 */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionCreatedResponse"];
-                };
-            };
-            400: components["responses"]["InvalidArgument"];
-            401: components["responses"]["Unauthorized"];
-            405: components["responses"]["MethodNotAllowed"];
-            409: components["responses"]["Conflict"];
-            500: components["responses"]["Internal"];
         };
     };
 }

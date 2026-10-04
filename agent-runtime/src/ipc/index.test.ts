@@ -119,15 +119,18 @@ test('hello 认证失败：-32001 且连接被关闭', async () => {
   await server.close();
 });
 
-test('hello 版本不符：-32002 且连接被关闭', async () => {
-  const { server, port } = await startServer();
-  const c = await connect(port);
-  c.send({ id: 1, method: 'hello', params: { protocolVersion: 2, token: 'secret-token' } });
-  const res = await c.next();
-  assert.equal(errCode(res), -32002);
-  await c.closed;
-  await server.close();
-});
+for (const version of [1, 3, '2', null, undefined]) {
+  test(`hello strict version mismatch (${String(version)}): -32002 and closed`, async (t) => {
+    assert.equal(PROTOCOL_VERSION, 2);
+    const { server, port } = await startServer();
+    t.after(() => server.close());
+    const c = await connect(port);
+    c.send({ id: 1, method: 'hello', params: { protocolVersion: version, token: 'secret-token' } });
+    assert.equal(errCode(await c.next()), -32002);
+    await c.closed;
+    assert.equal(server.authenticatedConnections, 0);
+  });
+}
 
 test('未认证先发他法：连接被关闭且无任何响应', async () => {
   const { server, port } = await startServer();
@@ -153,9 +156,9 @@ test('单活跃驱逐：新认证成功关闭旧 active，事件只达新连接'
   const c2 = await connect(port);
   assert.equal(helloOk((await c2.helloOk(1, 'secret-token'))), true);
   await c1.closed; // 旧 active 被驱逐
-  server.emit('session.started', { sessionId: 's1' });
+  server.emit('runtime.ready', { version: 'test' });
   const evt = await c2.next();
-  assert.equal(evt.method, 'session.started');
+  assert.equal(evt.method, 'runtime.ready');
   assert.equal(c1.pending, 0); // 旧连接不再收到事件
   await server.close();
 });
@@ -172,9 +175,9 @@ test('认证失败不扰动在途 active', async () => {
   c1.send({ id: 2, method: 'ping', params: {} });
   const pong = await c1.next();
   assert.equal((pong.result as { pong?: boolean }).pong, true);
-  server.emit('session.started', { sessionId: 's1' });
+  server.emit('runtime.ready', { version: 'test' });
   const evt = await c1.next();
-  assert.equal(evt.method, 'session.started');
+  assert.equal(evt.method, 'runtime.ready');
   await server.close();
 });
 

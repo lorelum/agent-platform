@@ -23,7 +23,7 @@ type Config struct {
 	DBPath string
 	// LogLevel 日志级别（debug|info|warn|error，默认 info）
 	LogLevel string
-	// RuntimeTransport TS 会话面传输形态（ADR 0005）：stdio=开发态本地 spawn；
+	// RuntimeTransport TS 运维 runtime传输形态（ADR 0005）：stdio=开发态本地 spawn；
 	// tcp=部署态拨号 worker :4600。与 Kubernetes 配置构成双向禁则（见 validate）。
 	RuntimeTransport string
 	// RuntimeDialTemplate runtime 拨号地址模板（{{service}}/{{namespace}}/{{port}}
@@ -33,7 +33,7 @@ type Config struct {
 	// APIToken 控制面 API 访问 token（Bearer 认证；env CONTROL_PLANE_TOKEN 注入，
 	// 集群 Secret 提供——密钥不入仓库，AP-11 红线）
 	APIToken string
-	// NodePath node 可执行路径（跑 agent-runtime TS 会话面，默认 "node"）
+	// NodePath node 可执行路径（跑 agent-runtime TS 运维 runtime，默认 "node"）
 	NodePath string
 	// AgentRuntimeEntry agent-runtime 入口 JS（默认 agent-runtime/dist/index.js）
 	AgentRuntimeEntry string
@@ -93,7 +93,7 @@ func Load() (*Config, error) {
 		ListenAddr: envOr("CONTROL_PLANE_LISTEN", ":8080"),
 		DBPath:     envOr("CONTROL_PLANE_DB", home+"/.agent-platform/control-plane.db"),
 		LogLevel:   envOr("CONTROL_PLANE_LOG_LEVEL", "info"),
-		// TS 会话面传输形态（ADR 0005）：stdio=开发态本地 spawn（默认）；
+		// TS 运维 runtime传输形态（ADR 0005）：stdio=开发态本地 spawn（默认）；
 		// tcp=部署态拨号 worker :4600。与 Kubernetes 配置双向互斥（见 validate）。
 		RuntimeTransport: envOr("CONTROL_PLANE_RUNTIME_TRANSPORT", "stdio"),
 		APIToken:         os.Getenv("CONTROL_PLANE_TOKEN"),

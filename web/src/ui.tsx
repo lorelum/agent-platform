@@ -64,7 +64,7 @@ const STATUS_TONES: Record<string, string> = {
 
 const STATUS_LABELS: Record<string, string> = {
   running: '运行中',
-  creating: '创建中',
+  creating: '准备中',
   released: '已释放',
   // deleting 是瞬态（purge 执行中/失败残留，ADR 0013）——容器行随 purge
   // 删除，列表不会长期保留；文案用「删除中」。

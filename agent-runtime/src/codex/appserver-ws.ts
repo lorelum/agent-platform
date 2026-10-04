@@ -6,14 +6,13 @@
  * S6 验证：无/错 token → HTTP 401；浏览器形态 WebSocket API 做不到自定义
  * 头，故用 ws 包）。token 每次连接尝试重读 token 文件（轮换友好）。
  *
- * 传输层改造（#92）：对 CodexSession 暴露 AppServerBackend 形态，与 stdio
- * spawn 版同接口；断线自动退避重连（1s×2 cap 30s）——进行中请求失败上抛，
- * 由调用方（编排面 session 状态机）收敛，不做请求重放。
+ * Only observes connection health for status/catalog reload; no session RPC or subscriptions.
  */
 
 import { readFileSync } from 'node:fs';
 import WebSocket from 'ws';
-import { CLIENT_INFO, type AppServerBackend } from './appserver.js';
+
+const CLIENT_INFO = { name: 'agent-runtime', version: '0.1.0' } as const;
 
 const DEFAULT_WS_URL = 'ws://127.0.0.1:4500';
 const DEFAULT_TOKEN_FILE = '/run/codex-ws-token';
@@ -22,20 +21,17 @@ const RECONNECT_CAP_MS = 30_000;
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void };
 
-export class AppServerWsClient implements AppServerBackend {
+export class AppServerWsClient {
   private url: string;
   private tokenFile: string;
   private ws: WebSocket | null = null;
+  // Also track the socket before initialize completes, so stop closes it.
+  private socket: WebSocket | null = null;
   private nextId = 0;
   private pending = new Map<number, Pending>();
-  private handlers = new Map<string, Set<(params: unknown) => void>>();
   private stopped = false;
   private reconnectDelay = RECONNECT_BASE_MS;
   private opening: Promise<WebSocket> | null = null;
-  /** 断连对账钩子（#126）：断开后再次成功建连时触发。 */
-  private reconnectedHandlers = new Set<() => void>();
-  /** 是否已成功建连过——区分首连（不触发对账）与重连。 */
-  private hadConnection = false;
 
   constructor(url = DEFAULT_WS_URL, tokenFile = DEFAULT_TOKEN_FILE) {
     this.url = url;
@@ -57,25 +53,24 @@ export class AppServerWsClient implements AppServerBackend {
         try {
           const ws = await this.handshake(this.readToken());
           // 逐连接 initialize 握手（live 实测修复）：app-server 视每条连接为
-          // 新客户端，未握手即调 thread/start 会被拒以 "Not initialized"——
+          // 新客户端，必须 initialize 完成后才视为 connected——
           // #94 传输层改造时 stdio 版构造函数内的握手语义未被带上。失败
           // 视为本次连接失败（关连接走既有退避），成功才发布 this.ws。
           try {
-            await this.rpcOver(ws, 'initialize', { clientInfo: CLIENT_INFO });
+            if (this.stopped) throw new Error('app-server ws 客户端已停止');
+            await this.initialize(ws);
+            if (this.stopped || ws.readyState !== WebSocket.OPEN) {
+              throw new Error('app-server ws 握手后连接已关闭');
+            }
           } catch (err) {
             ws.terminate(); // 未握手连接不可用；close 事件由 onClose 收尾
             throw err;
           }
           this.ws = ws;
           this.reconnectDelay = RECONNECT_BASE_MS;
-          if (this.hadConnection) {
-            // 断后重连：通知对账钩子（#126）——断连窗口内的通知不重放，
-            // 在飞 turn 的终态须由上层经 thread/list 对账收敛
-            for (const h of this.reconnectedHandlers) h();
-          }
-          this.hadConnection = true;
           return ws;
         } catch (err) {
+          if (this.stopped) throw err;
           const delay = this.reconnectDelay;
           this.reconnectDelay = Math.min(this.reconnectDelay * 2, RECONNECT_CAP_MS);
           // 每次失败一行（cap 30s → ≤2 行/min）：建连卡死时现场可查——
@@ -100,7 +95,9 @@ export class AppServerWsClient implements AppServerBackend {
       const ws = new WebSocket(this.url, {
         headers: token ? { Authorization: `Bearer ${token.toString('utf8')}` } : {},
       });
+      this.socket = ws;
       const fail = (err: Error) => {
+        if (this.socket === ws) this.socket = null;
         // CONNECTING 态被拒（HTTP 401 等）时 terminate 会抛——逐项防御，
         // 拒绝值恒为调用方给的 err，不带 ws 内部噪音
         try {
@@ -144,7 +141,7 @@ export class AppServerWsClient implements AppServerBackend {
   private onMessage(line: string): void {
     const trimmed = line.trim();
     if (!trimmed) return;
-    let msg: { id?: number; method?: string; result?: unknown; error?: { message: string }; params?: unknown };
+    let msg: { id?: number; result?: unknown; error?: { message: string } };
     try {
       msg = JSON.parse(trimmed) as typeof msg;
     } catch {
@@ -159,18 +156,15 @@ export class AppServerWsClient implements AppServerBackend {
       }
       return;
     }
-    if (msg.method) {
-      const set = this.handlers.get(msg.method);
-      if (set) for (const h of set) h(msg.params);
-    }
   }
 
-  /** 断线：清在途（显式失败）+ 退避后自动重连（连接由下次调用/定时器重建）。 */
+  /** 断线：清握手配对 + 退避后自动重连，不请求/重放会话数据。 */
   private onClose(): void {
     const err = new Error('app-server ws 连接断开');
     for (const p of this.pending.values()) p.reject(err);
     this.pending.clear();
     this.ws = null;
+    this.socket = null;
     if (this.stopped) return;
     const delay = this.reconnectDelay;
     this.reconnectDelay = Math.min(this.reconnectDelay * 2, RECONNECT_CAP_MS);
@@ -182,63 +176,18 @@ export class AppServerWsClient implements AppServerBackend {
     }, delay).unref();
   }
 
-  /** 指定 socket 上的裸调用（不经 open——initialize 自身使用，防递归）。 */
-  private rpcOver(ws: WebSocket, method: string, params: unknown): Promise<unknown> {
+  /** Only internal initialize requests have response pairing. */
+  private initialize(ws: WebSocket): Promise<unknown> {
     const id = ++this.nextId;
     return new Promise<unknown>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      ws.send(JSON.stringify({ id, method, params }), (err) => {
+      ws.send(JSON.stringify({ id, method: 'initialize', params: { clientInfo: CLIENT_INFO } }), (err) => {
         if (err) {
           this.pending.delete(id);
           reject(err);
         }
       });
     });
-  }
-
-  async call(method: string, params: unknown): Promise<unknown> {
-    const ws = await this.open();
-    const id = ++this.nextId;
-    return new Promise<unknown>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      ws.send(JSON.stringify({ id, method, params }), (err) => {
-        if (err) {
-          this.pending.delete(id);
-          reject(err);
-        }
-      });
-    });
-  }
-
-  // 领域方法与 stdio 版同协议形态（thread/turn JSON-RPC，#43 定义的调用面）
-  async startThread(params: Record<string, unknown>): Promise<string> {
-    const res = (await this.call('thread/start', params)) as { thread: { id: string } };
-    return res.thread.id;
-  }
-
-  async startTurn(threadId: string, input: unknown[]): Promise<void> {
-    await this.call('turn/start', { threadId, input });
-  }
-
-  async steer(threadId: string, input: unknown[]): Promise<void> {
-    await this.call('turn/steer', { threadId, input });
-  }
-
-  async interrupt(threadId: string, turnId: string): Promise<void> {
-    await this.call('turn/interrupt', { threadId, turnId });
-  }
-
-  onNotification(method: string, handler: (params: unknown) => void): void {
-    let set = this.handlers.get(method);
-    if (!set) {
-      set = new Set();
-      this.handlers.set(method, set);
-    }
-    set.add(handler);
-  }
-
-  onReconnected(handler: () => void): void {
-    this.reconnectedHandlers.add(handler);
   }
 
   /**
@@ -263,7 +212,8 @@ export class AppServerWsClient implements AppServerBackend {
     const err = new Error('app-server ws 客户端已停止');
     for (const p of this.pending.values()) p.reject(err);
     this.pending.clear();
-    if (this.ws) this.ws.terminate();
+    this.socket?.terminate();
+    this.socket = null;
     this.ws = null;
   }
 }
