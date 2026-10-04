@@ -14,7 +14,7 @@ func TestPersistFirstBlocksPublicationUntilWriteConfirmed(t *testing.T) {
 	fake.BlockPatch = make(chan struct{})
 	s := startTestStore(t, fake)
 	done := make(chan error, 1)
-	go func() { _, _, err := s.Apply(context.Background(), nil, ptr("new-confirmed-key")); done <- err }()
+	go func() { _, err := s.ApplyConfirmed(context.Background(), nil, ptr("new-confirmed-key")); done <- err }()
 	select {
 	case <-fake.OnPatchEnter:
 	case <-time.After(time.Second):
@@ -42,7 +42,7 @@ func TestPersistFirstWriteFailureNeverPublishesCandidate(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	fake.FailNextPatch(errors.New("transport outcome unavailable"))
 	s := startTestStore(t, fake)
-	_, _, err := s.Apply(context.Background(), nil, ptr("new-unconfirmed-key"))
+	_, err := s.ApplyConfirmed(context.Background(), nil, ptr("new-unconfirmed-key"))
 	if err == nil {
 		t.Fatal("unconfirmed write must not return success")
 	}

@@ -685,8 +685,8 @@ func TestK8sRESTStoreIntegrationWithStore(t *testing.T) {
 	})
 
 	// admin PUT → 服务端收到 merge patch；echo 不误增 generation
-	if changed, gen, err := s.Apply(context.Background(), nil, ptr("test-upstream-key-2")); err != nil || !changed || gen != 2 {
-		t.Fatalf("apply: changed=%v gen=%d err=%v", changed, gen, err)
+	if result, err := s.ApplyConfirmed(context.Background(), nil, ptr("test-upstream-key-2")); err != nil || !result.Changed || result.Snapshot.Generation != 2 {
+		t.Fatalf("apply: changed=%v gen=%d err=%v", result.Changed, result.Snapshot.Generation, err)
 	}
 	eventually(t, "写回完成 + echo 去重", func() bool {
 		return s.Persist().Status == PersistSynced && s.Persist().ResourceVersion == "2" && s.Load().Generation == 2
@@ -729,9 +729,12 @@ func TestK8sRESTActivateUpstreamAlias(t *testing.T) {
 		return api.watchCalls >= 1
 	})
 
-	changed, gen, err := s.ActivateUpstreamAlias(context.Background(), "corp")
-	if err != nil || !changed || gen != 2 {
-		t.Fatalf("激活预置组: changed=%v gen=%d err=%v", changed, gen, err)
+	result, err := s.ActivateUpstreamAliasConfirmed(context.Background(), "corp")
+	if err != nil || !result.Changed || result.Snapshot.Generation != 2 {
+		t.Fatalf("激活预置组: changed=%v gen=%d err=%v", result.Changed, result.Snapshot.Generation, err)
+	}
+	if result.Snapshot.ResourceVersion != "2" || result.Persistence.ResourceVersion != "2" {
+		t.Fatalf("activation must return its confirmed source version: %+v", result.Persistence)
 	}
 	if got := s.Load().UpstreamOrigin.String(); got != "http://preset.example:3000" {
 		t.Fatalf("快照未切到预置组: %s", got)
@@ -752,12 +755,12 @@ func TestK8sRESTActivateUpstreamAlias(t *testing.T) {
 	}
 
 	// 幂等：再次激活同组不递增 generation
-	if changed, gen, err := s.ActivateUpstreamAlias(context.Background(), "corp"); err != nil || changed || gen != 2 {
-		t.Fatalf("重复激活应为幂等: changed=%v gen=%d err=%v", changed, gen, err)
+	if result, err := s.ActivateUpstreamAliasConfirmed(context.Background(), "corp"); err != nil || result.Changed || result.Snapshot.Generation != 2 {
+		t.Fatalf("重复激活应为幂等: changed=%v gen=%d err=%v", result.Changed, result.Snapshot.Generation, err)
 	}
 
 	// 半配置组视为未定义
-	if _, _, err := s.ActivateUpstreamAlias(context.Background(), "half"); !errors.Is(err, ErrUpstreamAliasNotFound) {
+	if _, err := s.ActivateUpstreamAliasConfirmed(context.Background(), "half"); !errors.Is(err, ErrUpstreamAliasNotFound) {
 		t.Fatalf("半配置组应报未定义, got %v", err)
 	}
 }

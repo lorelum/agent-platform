@@ -146,7 +146,7 @@ export function UpstreamGroupsCard({
       const next = await withNetworkGuard(() => activateGatewayUpstream(group.alias));
       onConfigChanged(next);
       setSwitching(null);
-      setNotice(`已确认保存并切到预置组「${group.alias}」（generation ${next.generation}）；下一次请求起生效`);
+      setNotice(`已确认保存并切到预置组「${group.alias}」（generation ${next.generation}）；本次配置已确认写入 Secret，并在处理本次请求的网关实例完成生效`);
       await load();
       onConfigRefresh();
     });
@@ -192,7 +192,7 @@ export function UpstreamGroupsCard({
           setNotice('第一步：组凭据已保存；第二步激活进行中，若失败则组仍已保存，请刷新核验。');
           const next = await activateAfterSave(saved.alias);
           onConfigChanged(next);
-          setNotice(`已更新组「${saved.alias}」的凭据（指纹 ${group.keyFingerprint} → ${saved.keyFingerprint}）并已切换到新凭据（generation ${next.generation}）；下一次请求起生效`);
+          setNotice(`已更新组「${saved.alias}」的凭据（指纹 ${group.keyFingerprint} → ${saved.keyFingerprint}）并已切换到新凭据（generation ${next.generation}）；本次配置已确认写入 Secret，并在处理本次请求的网关实例完成生效`);
         } else {
           setNotice(`已更新组「${saved.alias}」的凭据（指纹 ${group.keyFingerprint} → ${saved.keyFingerprint}）；生效槽仍是旧值，需点「切换到此组」才会生效`);
         }
@@ -243,7 +243,7 @@ export function UpstreamGroupsCard({
         </div>
       </div>
       <div className="banner banner-warn" role="note">
-        「切换到此组」是全局动作——影响所有 framework 的 worker，下一次请求起生效，不自动回滚；建组与改凭据不动当前生效上游。
+        「切换到此组」是全局动作——修改共享上游配置；成功只确认处理请求的网关实例已生效，不自动回滚；建组与改凭据不动当前生效上游。
       </div>
       {view === null && loading ? <Loading label="正在读取预置组…" /> : null}
       <ErrorBanner error={loadError} />
@@ -425,10 +425,10 @@ export function UpstreamGroupsCard({
                   {activeFingerprint ?? '—'} → {switching.keyFingerprint}
                 </span>
               </Field>
-              <Field label="生效方式">下一次请求起（Secret watch 热生效）</Field>
+              <Field label="生效方式">确认 Secret 写入后在处理请求的实例生效</Field>
             </div>
             <div className="banner banner-warn" role="note">
-              全局动作——影响所有 framework 的 worker；<strong>不自动回滚</strong>，如需回退请切回原组。
+              共享配置修改，仅确认处理请求的网关实例生效；<strong>不自动回滚</strong>，如需回退请切回原组。
             </div>
             <ErrorBanner error={error} />
             <div className="row">
@@ -560,7 +560,7 @@ function GroupForm({
           <div className="banner banner-warn" role="note">
             这是<strong>当前生效组</strong>：生效槽持有的是旧值的拷贝，改完不切换的话运行中的上游仍是旧凭据。
             <label className="confirm-check">
-              <input type="checkbox" checked={alsoSwitch} onChange={(e) => setAlsoSwitch(e.target.checked)} /> 保存后同时切换（让新凭据立即生效；全局动作，影响所有 worker）
+              <input type="checkbox" checked={alsoSwitch} onChange={(e) => setAlsoSwitch(e.target.checked)} /> 保存后同时切换（确认写入 Secret 并在处理请求的网关实例生效）
             </label>
           </div>
         ) : null}
@@ -589,7 +589,7 @@ function GroupForm({
         </label>
         {mode === 'create' ? (
           <label className="confirm-check">
-            <input type="checkbox" checked={alsoSwitch} onChange={(e) => setAlsoSwitch(e.target.checked)} /> 创建后同时切换到此组（全局动作，影响所有 worker）
+            <input type="checkbox" checked={alsoSwitch} onChange={(e) => setAlsoSwitch(e.target.checked)} /> 创建后同时切换到此组（共享配置修改，仅确认处理请求的网关实例生效）
           </label>
         ) : null}
         {formError !== null ? (

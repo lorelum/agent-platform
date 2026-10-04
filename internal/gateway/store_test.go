@@ -122,9 +122,9 @@ func TestStartStoreBootstrapCtxExpiryDoesNotKillStore(t *testing.T) {
 		return s.Load().UpstreamAPIKey == "test-upstream-key-2"
 	})
 
-	changed, _, err := s.Apply(context.Background(), nil, ptr("test-upstream-key-3"))
-	if err != nil || !changed {
-		t.Fatalf("PUT 写回应存活: changed=%v err=%v", changed, err)
+	result, err := s.ApplyConfirmed(context.Background(), nil, ptr("test-upstream-key-3"))
+	if err != nil || !result.Changed {
+		t.Fatalf("PUT 写回应存活: changed=%v err=%v", result.Changed, err)
 	}
 	eventually(t, "写回 synced", func() bool {
 		return s.Persist().Status == PersistSynced && s.Persist().ResourceVersion == "3"
@@ -136,13 +136,13 @@ func TestApplyIdenticalNoOp(t *testing.T) {
 	s := startTestStore(t, fake)
 
 	sameURL := testFields()[SecretKeyUpstreamBaseURL]
-	changed, gen, err := s.Apply(context.Background(), nil, nil)
-	if err != nil || changed || gen != 1 {
-		t.Fatalf("空 apply 应幂等: changed=%v gen=%d err=%v", changed, gen, err)
+	result, err := s.ApplyConfirmed(context.Background(), nil, nil)
+	if err != nil || result.Changed || result.Snapshot.Generation != 1 {
+		t.Fatalf("空 apply 应幂等: changed=%v gen=%d err=%v", result.Changed, result.Snapshot.Generation, err)
 	}
-	changed, gen, err = s.Apply(context.Background(), &sameURL, nil)
-	if err != nil || changed || gen != 1 {
-		t.Fatalf("同值 apply 应幂等: changed=%v gen=%d err=%v", changed, gen, err)
+	result, err = s.ApplyConfirmed(context.Background(), &sameURL, nil)
+	if err != nil || result.Changed || result.Snapshot.Generation != 1 {
+		t.Fatalf("同值 apply 应幂等: changed=%v gen=%d err=%v", result.Changed, result.Snapshot.Generation, err)
 	}
 	if p := s.Persist(); p.Status != PersistSynced || p.ResourceVersion != "1" {
 		t.Fatalf("幂等 apply 不应触发 patch: %+v", p)
@@ -181,7 +181,7 @@ func TestApplyUpstreamPortMatrix(t *testing.T) {
 		"https://[2001:db8::1]",     // IPv6 literal（IPv4-only）
 		"https://[2001:db8::1]:443", // IPv6 literal 显式 443
 	} {
-		if _, _, err := s.Apply(context.Background(), ptr(bad), nil); err == nil {
+		if _, err := s.ApplyConfirmed(context.Background(), ptr(bad), nil); err == nil {
 			t.Errorf("Apply(%q) 应被目标矩阵拒绝", bad)
 		}
 	}
@@ -190,9 +190,9 @@ func TestApplyUpstreamPortMatrix(t *testing.T) {
 	}
 
 	direct := "https://api.example.com"
-	changed, gen, err := s.Apply(context.Background(), ptr(direct), nil)
-	if err != nil || !changed || gen != 2 {
-		t.Fatalf("https 直连应接受: changed=%v gen=%d err=%v", changed, gen, err)
+	result, err := s.ApplyConfirmed(context.Background(), ptr(direct), nil)
+	if err != nil || !result.Changed || result.Snapshot.Generation != 2 {
+		t.Fatalf("https 直连应接受: changed=%v gen=%d err=%v", result.Changed, result.Snapshot.Generation, err)
 	}
 	if got := s.Load().UpstreamOrigin.String(); got != direct {
 		t.Fatalf("生效 origin: %q", got)
@@ -202,9 +202,9 @@ func TestApplyUpstreamPortMatrix(t *testing.T) {
 	// 真变更触发的写回一律写规范形（上一步已把 Secret 收敛为裸 host），
 	// 纯等价 PUT 不触发写回——Secret 保留原文（见 TestStartStoreExplicit443InMemory）。
 	explicit443 := "https://api.example.com:443"
-	changed, gen, err = s.Apply(context.Background(), ptr(explicit443), nil)
-	if err != nil || changed || gen != 2 {
-		t.Fatalf("等价 :443 应幂等: changed=%v gen=%d err=%v", changed, gen, err)
+	result, err = s.ApplyConfirmed(context.Background(), ptr(explicit443), nil)
+	if err != nil || result.Changed || result.Snapshot.Generation != 2 {
+		t.Fatalf("等价 :443 应幂等: changed=%v gen=%d err=%v", result.Changed, result.Snapshot.Generation, err)
 	}
 	eventually(t, "写回完成", func() bool { return s.Persist().Status == PersistSynced })
 	if data, _, _ := fake.Get(context.Background()); string(data.Fields[SecretKeyUpstreamBaseURL]) != direct {
@@ -239,8 +239,8 @@ func TestStartStoreExplicit443InMemory(t *testing.T) {
 		t.Fatalf("初始 generation 应为 1（不为规范化增加）: %d", s.Load().Generation)
 	}
 	// 纯等价 PUT 幂等：不触发 Secret patch（rv 保持 1）
-	if changed, gen, err := s.Apply(context.Background(), ptr("https://api.example.com:443"), nil); err != nil || changed || gen != 1 {
-		t.Fatalf("等价 PUT 应幂等: changed=%v gen=%d err=%v", changed, gen, err)
+	if result, err := s.ApplyConfirmed(context.Background(), ptr("https://api.example.com:443"), nil); err != nil || result.Changed || result.Snapshot.Generation != 1 {
+		t.Fatalf("等价 PUT 应幂等: changed=%v gen=%d err=%v", result.Changed, result.Snapshot.Generation, err)
 	}
 	if data, rv, _ := fake.Get(context.Background()); rv != "1" || string(data.Fields[SecretKeyUpstreamBaseURL]) != "https://api.example.com:443" {
 		t.Fatalf("Secret 应保留原文 :443（不为格式收敛单独写回）: rv=%s url=%q", rv, data.Fields[SecretKeyUpstreamBaseURL])
@@ -268,7 +268,7 @@ func TestUpstreamChangeAuditLog(t *testing.T) {
 	eventually(t, "watch 建立", func() bool { return fake.WatcherCount() > 0 })
 
 	// 来源一：admin apply（https 直连 + 换 key）
-	if _, _, err := s.Apply(context.Background(), ptr("https://api.example.com"), ptr("test-upstream-key-2")); err != nil {
+	if _, err := s.ApplyConfirmed(context.Background(), ptr("https://api.example.com"), ptr("test-upstream-key-2")); err != nil {
 		t.Fatal(err)
 	}
 	adminLine := "source=admin upstream=api.example.com key=" + KeyFingerprint("test-upstream-key-2") + " generation=2"
@@ -312,9 +312,9 @@ func TestApplyChangePersists(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	s := startTestStore(t, fake)
 
-	changed, gen, err := s.Apply(context.Background(), nil, ptr("test-upstream-key-2"))
-	if err != nil || !changed || gen != 2 {
-		t.Fatalf("有效变更: changed=%v gen=%d err=%v", changed, gen, err)
+	result, err := s.ApplyConfirmed(context.Background(), nil, ptr("test-upstream-key-2"))
+	if err != nil || !result.Changed || result.Snapshot.Generation != 2 {
+		t.Fatalf("有效变更: changed=%v gen=%d err=%v", result.Changed, result.Snapshot.Generation, err)
 	}
 	eventually(t, "写回完成转 synced", func() bool { return s.Persist().Status == PersistSynced })
 	if p := s.Persist(); p.ResourceVersion != "2" {
@@ -390,7 +390,7 @@ func TestWatchEchoDedupByContentAndOpaqueRVStreamOrder(t *testing.T) {
 	s := startTestStore(t, fake)
 
 	// 自身写回 echo（内容与当前一致；RV 任意形式）不 bump generation
-	if changed, _, _ := s.Apply(context.Background(), nil, ptr("test-upstream-key-2")); !changed {
+	if result, _ := s.ApplyConfirmed(context.Background(), nil, ptr("test-upstream-key-2")); !result.Changed {
 		t.Fatal("首次应变更")
 	}
 	eventually(t, "写回完成", func() bool { return s.Persist().Status == PersistSynced })
@@ -452,7 +452,7 @@ func TestLWWExternalWinsWhenWrittenLater(t *testing.T) {
 	// admin apply 写入 rv2；随后外部写入 rv3 —— 最后写入 Secret 成功者获胜。
 	// key 生效与 rv 游标推进是两个独立 atomic：轮询谓词必须同时覆盖两者，
 	// 否则观测可能落在 snap.Store 与 setPersist 之间（TOCTOU，瞬时误报）。
-	if _, _, err := s.Apply(context.Background(), nil, ptr("test-upstream-key-2")); err != nil {
+	if _, err := s.ApplyConfirmed(context.Background(), nil, ptr("test-upstream-key-2")); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "apply 写回完成", func() bool { return s.Persist().Status == PersistSynced })
@@ -469,7 +469,7 @@ func TestPatchFailureThenExternalConvergeRecoversSynced(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	fake.FailNextPatch(errors.New("transport failed"))
 	s := startTestStore(t, fake)
-	if _, _, err := s.Apply(context.Background(), nil, ptr("test-upstream-key-2")); err == nil {
+	if _, err := s.ApplyConfirmed(context.Background(), nil, ptr("test-upstream-key-2")); err == nil {
 		t.Fatal("unknown write must not succeed")
 	}
 	if s.Load().UpstreamAPIKey != "test-upstream-key-1" {

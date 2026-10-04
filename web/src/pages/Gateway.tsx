@@ -371,7 +371,7 @@ function UpstreamEditCard({
         </div>
       </div>
       <div className="banner banner-warn" role="note">
-        全局动作——影响所有 framework 的 worker，下一次请求起生效；不自动回滚，如需回退请改回原值重新提交。
+        全局动作——修改共享上游配置；成功只确认处理请求的网关实例已生效；不自动回滚，如需回退请改回原值重新提交。
       </div>
       <div className="stack">
         <label className="field-label">
@@ -435,7 +435,7 @@ function UpstreamEditCard({
         {savedGeneration !== null ? (
           <div className="banner banner-info" role="status">
             <div className="banner-title banner-title-icon"><Icon name="check" size={15} /> 已确认保存全局上游（generation {savedGeneration}）</div>
-            <div>下一次请求起全部 framework 的 worker 走新上游；已注入容器的 catalog 快照不受影响。</div>
+            <div>本次配置已确认写入 Secret，并在处理本次请求的网关实例完成生效；已注入容器的 catalog 快照不受影响。</div>
             <div className="banner-meta">可用性需另点「探测」验证；不自动回滚，如需回退把上游改回原值重新提交。</div>
           </div>
         ) : null}
@@ -497,10 +497,10 @@ function ConfirmSwitchDialog({
             )}
           </Field>
           <Field label="API key">{pending.apiKey !== null ? '将更新为新值（只写不回显）' : '不变'}</Field>
-          <Field label="生效方式">下一次请求起（Secret watch 热生效）</Field>
+          <Field label="生效方式">确认 Secret 写入后在处理请求的实例生效</Field>
         </div>
         <div className="banner banner-warn" role="note">
-          全局动作，影响所有 framework 的 worker；<strong>不自动回滚</strong>，如需回退只能改回原值再切一次。
+          共享配置修改，仅确认处理请求的网关实例生效；<strong>不自动回滚</strong>，如需回退只能改回原值再切一次。
         </div>
         <ErrorBanner error={error} />
         <div className="row">
