@@ -134,7 +134,7 @@ func (s *Store) PutUpstreamGroup(ctx context.Context, alias, baseURL, apiKey str
 		}
 		patchCtx, cancel := context.WithTimeout(ctx, s.opts.PatchTimeout)
 		defer cancel()
-		if _, err := s.secret.Patch(patchCtx, map[string][]byte{
+		if _, _, err := s.secret.Patch(patchCtx, map[string][]byte{
 			PresetBaseURLKey(alias): []byte(normalized),
 			PresetAPIKeyKey(alias):  []byte(apiKey),
 		}, nil, rv); err != nil {
@@ -171,7 +171,7 @@ func (s *Store) DeleteUpstreamGroup(ctx context.Context, alias string) (bool, er
 		}
 		patchCtx, cancel := context.WithTimeout(ctx, s.opts.PatchTimeout)
 		defer cancel()
-		if _, err := s.secret.Patch(patchCtx, nil, remove, rv); err != nil {
+		if _, _, err := s.secret.Patch(patchCtx, nil, remove, rv); err != nil {
 			return err
 		}
 		existed = true
@@ -211,7 +211,7 @@ func (s *Store) RenameUpstreamGroup(ctx context.Context, alias, newAlias string)
 		}
 		patchCtx, cancel := context.WithTimeout(ctx, s.opts.PatchTimeout)
 		defer cancel()
-		if _, err := s.secret.Patch(patchCtx, map[string][]byte{
+		if _, _, err := s.secret.Patch(patchCtx, map[string][]byte{
 			PresetBaseURLKey(newAlias): rawBase,
 			PresetAPIKeyKey(newAlias):  rawKey,
 		}, []string{PresetBaseURLKey(alias), PresetAPIKeyKey(alias)}, rv); err != nil {

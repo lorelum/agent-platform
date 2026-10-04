@@ -54,6 +54,7 @@ export function errorFromBody(res: Response, body: unknown): ApiError {
     }
     if (typeof body.error.traceId === 'string') traceId = body.error.traceId;
   }
+  if (code === 'GATEWAY_CONFIG_WRITE_UNKNOWN') message = '保存结果未知：实际配置可能已变更。草稿已保留，请刷新核验，不要自动重试。';
   return new ApiError(res.status, code, message, traceId);
 }
 

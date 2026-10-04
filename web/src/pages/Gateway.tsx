@@ -239,9 +239,14 @@ function ConfigCard({
           </Field>
           <Field label="generation">{config.generation}</Field>
           <Field label="加载时间">{config.loadedAt}</Field>
-          <Field label="Secret 持久化">
+          <Field label="已发布源版本">
+            <span className="mono">{config.confirmation?.resourceVersion ?? '—（旧网关未提供确认）'}</span>
+            <div className="muted">当前已发布配置快照的源版本；读取结果不是本次保存操作凭证。</div>
+          </Field>
+          <Field label="配置源健康">
             <StatusBadge value={config.persistence.status} />
-            <span className="muted"> resourceVersion: {config.persistence.resourceVersion ?? '—'}</span>
+            <span className="muted"> 观察游标: {config.persistence.resourceVersion ?? '—'}</span>
+            <div className="muted">配置源最近观测的 resourceVersion，不是已发布源版本或保存操作凭证。</div>
             {config.persistence.lastError ? <div className="text-danger">最近错误：{config.persistence.lastError}</div> : null}
           </Field>
         </div>
@@ -366,7 +371,7 @@ function UpstreamEditCard({
         </div>
       </div>
       <div className="banner banner-warn" role="note">
-        全局动作——影响所有 framework 的 worker，下一次请求起生效；不自动回滚，如需回退请改回原值重新提交。
+        全局动作——修改共享上游配置；成功只确认处理请求的网关实例已生效；不自动回滚，如需回退请改回原值重新提交。
       </div>
       <div className="stack">
         <label className="field-label">
@@ -429,8 +434,8 @@ function UpstreamEditCard({
         </p>
         {savedGeneration !== null ? (
           <div className="banner banner-info" role="status">
-            <div className="banner-title banner-title-icon"><Icon name="check" size={15} /> 已写入全局上游（generation {savedGeneration}）</div>
-            <div>下一次请求起全部 framework 的 worker 走新上游；已注入容器的 catalog 快照不受影响。</div>
+            <div className="banner-title banner-title-icon"><Icon name="check" size={15} /> 已确认保存全局上游（generation {savedGeneration}）</div>
+            <div>本次配置已确认写入 Secret，并在处理本次请求的网关实例完成生效；已注入容器的 catalog 快照不受影响。</div>
             <div className="banner-meta">可用性需另点「探测」验证；不自动回滚，如需回退把上游改回原值重新提交。</div>
           </div>
         ) : null}
@@ -492,10 +497,10 @@ function ConfirmSwitchDialog({
             )}
           </Field>
           <Field label="API key">{pending.apiKey !== null ? '将更新为新值（只写不回显）' : '不变'}</Field>
-          <Field label="生效方式">下一次请求起（Secret watch 热生效）</Field>
+          <Field label="生效方式">确认 Secret 写入后在处理请求的实例生效</Field>
         </div>
         <div className="banner banner-warn" role="note">
-          全局动作，影响所有 framework 的 worker；<strong>不自动回滚</strong>，如需回退只能改回原值再切一次。
+          共享配置修改，仅确认处理请求的网关实例生效；<strong>不自动回滚</strong>，如需回退只能改回原值再切一次。
         </div>
         <ErrorBanner error={error} />
         <div className="row">

@@ -163,7 +163,7 @@ func TestInflightKeepsOldSnapshot(t *testing.T) {
 
 	// 配置切换（URL+key 同时换）
 	newURL := "http://upstream2.example:3000"
-	if _, _, err := store.Apply(context.Background(), &newURL, ptr("test-upstream-key-2")); err != nil {
+	if _, err := store.ApplyConfirmed(context.Background(), &newURL, ptr("test-upstream-key-2")); err != nil {
 		t.Fatal(err)
 	}
 

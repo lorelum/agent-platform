@@ -214,7 +214,7 @@ func defaultNamespace() string {
 }
 
 // staticSecretStore —— env 提供的静态源（仅本地开发冒烟）。
-// Watch 不产生事件；Patch 明确报错（静态源无持久化，persist 会如实转 failed）。
+// Watch 不产生事件；Patch 明确拒绝（无写入且候选不发布）。
 type staticSecretStore struct{ fields map[string][]byte }
 
 func (s *staticSecretStore) Get(ctx context.Context) (gateway.SecretData, string, error) {
@@ -230,8 +230,8 @@ func (s *staticSecretStore) Watch(ctx context.Context, sinceRV string, events ch
 	return ctx.Err()
 }
 
-func (s *staticSecretStore) Patch(ctx context.Context, set map[string][]byte, remove []string, preconditionRV string) (string, error) {
-	return "", errors.New("static 源不支持 Secret 写回（本地冒烟专用；前置条件随接口扩展，静态源无并发面）")
+func (s *staticSecretStore) Patch(ctx context.Context, set map[string][]byte, remove []string, preconditionRV string) (gateway.SecretData, string, error) {
+	return gateway.SecretData{}, "", fmt.Errorf("%w: static source does not support persistence", gateway.ErrSecretWriteRejected)
 }
 
 func envStr(key, def string) string {

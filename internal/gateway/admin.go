@@ -159,11 +159,17 @@ type ApiKeyView struct {
 }
 
 type ConfigView struct {
-	UpstreamBaseURL string       `json:"upstreamBaseURL"`
-	ApiKey          ApiKeyView   `json:"apiKey"`
-	Generation      uint64       `json:"generation"`
-	LoadedAt        time.Time    `json:"loadedAt"`
-	Persistence     PersistState `json:"persistence"`
+	UpstreamBaseURL string              `json:"upstreamBaseURL"`
+	ApiKey          ApiKeyView          `json:"apiKey"`
+	Generation      uint64              `json:"generation"`
+	LoadedAt        time.Time           `json:"loadedAt"`
+	Persistence     PersistState        `json:"persistence"`
+	Confirmation    *ConfigConfirmation `json:"confirmation,omitempty"`
+}
+
+type ConfigConfirmation struct {
+	Semantics       string `json:"semantics"`
+	ResourceVersion string `json:"resourceVersion"`
 }
 
 type HealthView struct {
@@ -179,14 +185,19 @@ func (a *AdminPlane) configView() (ConfigView, bool) {
 	if snap == nil {
 		return ConfigView{}, false
 	}
+	return configViewFor(snap, a.store.Persist()), true
+}
+
+func configViewFor(snap *ConfigSnapshot, persistence PersistState) ConfigView {
 	fp := KeyFingerprint(snap.UpstreamAPIKey)
 	return ConfigView{
 		UpstreamBaseURL: snap.UpstreamOrigin.String(),
 		ApiKey:          ApiKeyView{Configured: true, Fingerprint: &fp},
 		Generation:      snap.Generation,
 		LoadedAt:        snap.LoadedAt,
-		Persistence:     a.store.Persist(),
-	}, true
+		Persistence:     persistence,
+		Confirmation:    &ConfigConfirmation{Semantics: "persist-first", ResourceVersion: snap.ResourceVersion},
+	}
 }
 
 // ---- handlers ----
@@ -236,22 +247,12 @@ func (a *AdminPlane) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	changed, _, err := a.store.Apply(ctx, baseURL, apiKey)
+	result, err := a.store.ApplyConfirmed(ctx, baseURL, apiKey)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "配置应用失败")
+		writeApplyError(w, err)
 		return
 	}
-	view, ok := a.configView()
-	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "no_configuration", "无生效配置")
-		return
-	}
-	if changed {
-		// 有效变更：202 + 受理后状态（persistence 通常为 pending，写回完成后转 synced）
-		writeJSON(w, http.StatusAccepted, view)
-		return
-	}
-	writeJSON(w, http.StatusOK, view) // 幂等：无变化
+	writeJSON(w, http.StatusOK, configViewFor(result.Snapshot, result.Persistence))
 }
 
 // handleActivateUpstream 处理 POST /admin/upstreams/{alias}/activate（ADR 0010）：
@@ -266,7 +267,7 @@ func (a *AdminPlane) handleActivateUpstream(w http.ResponseWriter, r *http.Reque
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	changed, _, err := a.store.ActivateUpstreamAlias(ctx, alias)
+	result, err := a.store.ActivateUpstreamAliasConfirmed(ctx, alias)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrUpstreamAliasNotFound):
@@ -276,20 +277,27 @@ func (a *AdminPlane) handleActivateUpstream(w http.ResponseWriter, r *http.Reque
 		case errors.Is(err, ErrUpstreamConfigInvalid):
 			writeError(w, http.StatusBadRequest, "invalid_argument", "预置组取值非法（origin 形状或 key 校验不通过）")
 		default:
-			writeError(w, http.StatusInternalServerError, "internal", "上游激活失败")
+			writeApplyError(w, err)
 		}
 		return
 	}
-	view, ok := a.configView()
-	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "no_configuration", "无生效配置")
-		return
+	writeJSON(w, http.StatusOK, configViewFor(result.Snapshot, result.Persistence))
+}
+
+// Errors describe this HTTP operation, not a durable pending state.
+func writeApplyError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrConfigWriteRejected):
+		writeError(w, 503, "config_write_rejected", "配置写入被拒绝；本次候选未发布")
+	case errors.Is(err, ErrConfigWriteUnknown):
+		writeError(w, 504, "config_write_unknown", "无法确认写入结果；配置可能已变化，请刷新核验")
+	case errors.Is(err, ErrConfigPublishFailed):
+		writeError(w, 503, "config_publish_failed", "目标已持久化但无法安全发布；保留旧配置")
+	case errors.Is(err, ErrConfigApplyTimeout):
+		writeError(w, 504, "config_apply_timeout", "配置操作未在期限内开始")
+	default:
+		writeError(w, 500, "internal", "配置操作失败")
 	}
-	if changed {
-		writeJSON(w, http.StatusAccepted, view) // 有效变更：202（与 PUT /admin/config 同语义）
-		return
-	}
-	writeJSON(w, http.StatusOK, view) // 幂等：生效槽已是该组取值
 }
 
 // handlePutUpstreamGroup 处理 PUT /admin/upstreams/{alias}（#156）：建/整体替换一组。

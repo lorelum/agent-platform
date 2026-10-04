@@ -66,7 +66,7 @@ export interface paths {
         get: operations["getGatewayConfig"];
         /**
          * 更新 Gateway 上游配置
-         * @description upstreamBaseURL 与 apiKey 均可缺省或为 JSON null（表示不修改）； 显式空字符串和未知字段拒绝。apiKey 只写不回显，控制面不记录请求体。
+         * @description persist-first 写预算：CP端到端20s包含能力GET，Gateway处理总15s。 写前GET缺少或非法confirmation时CP返回503 GATEWAY_CAPABILITY_UNSUPPORTED且不发写请求。 503 config_write_rejected/GATEWAY_CONFIG_WRITE_REJECTED为明确拒绝； 504 config_write_unknown/GATEWAY_CONFIG_WRITE_UNKNOWN为结果未知，可能已变更，刷新核验且不自动重试； 503 config_publish_failed/GATEWAY_CONFIG_PUBLISH_FAILED为已持久化但发布失败； 504 config_apply_timeout/GATEWAY_CONFIG_APPLY_TIMEOUT为未开始处理即超时。 upstreamBaseURL 与 apiKey 均可缺省或为 JSON null（表示不修改）； 显式空字符串和未知字段拒绝。apiKey 只写不回显，控制面不记录请求体。
          */
         put: operations["updateGatewayConfig"];
         post?: never;
@@ -161,7 +161,7 @@ export interface paths {
         put?: never;
         /**
          * 切换到指定预置上游组
-         * @description 只转发别名；凭据拷贝在网关进程内完成（预置组键 → 生效槽），key 不经过 控制面内存、不进日志、不回显。未定义的别名 404。
+         * @description persist-first 写预算：CP端到端20s包含能力GET，Gateway处理总15s。 写前GET缺少或非法confirmation时CP返回503 GATEWAY_CAPABILITY_UNSUPPORTED且不发写请求。 503 config_write_rejected/GATEWAY_CONFIG_WRITE_REJECTED为明确拒绝； 504 config_write_unknown/GATEWAY_CONFIG_WRITE_UNKNOWN为结果未知，可能已变更，刷新核验且不自动重试； 503 config_publish_failed/GATEWAY_CONFIG_PUBLISH_FAILED为已持久化但发布失败； 504 config_apply_timeout/GATEWAY_CONFIG_APPLY_TIMEOUT为未开始处理即超时。 只转发别名；凭据拷贝在网关进程内完成，不回显。未定义的别名404。
          */
         post: operations["activateGatewayUpstream"];
         delete?: never;
@@ -499,7 +499,7 @@ export interface components {
              * @description control-plane 当前实际发射的错误码；不声明未来能力占位。
              * @enum {string}
              */
-            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "CONFIG_INVALID" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CAPABILITY_UNSUPPORTED";
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "CONFIG_INVALID" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CAPABILITY_UNSUPPORTED" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
             message: string;
             status: number;
             traceId: string;
@@ -510,12 +510,22 @@ export interface components {
             fingerprint: string | null;
         };
         GatewayPersistence: {
-            /** @enum {string} */
+            /**
+             * @description 配置源健康；synced/failed 为新网关状态，pending 仅兼容旧网关读取，与本次写操作结果独立。
+             * @enum {string}
+             */
             status: "synced" | "pending" | "failed";
             resourceVersion: string | null;
             lastError: string | null;
         };
+        /** @description 响应捕获快照的配置源版本；与顶层 generation 绑定。确认已持久化且本实例发布，不承诺全副本或上游可用。 */
+        GatewayConfirmation: {
+            /** @enum {string} */
+            semantics: "persist-first";
+            resourceVersion: string;
+        };
         GatewayConfigView: {
+            confirmation?: components["schemas"]["GatewayConfirmation"];
             upstreamBaseURL: string;
             apiKey: components["schemas"]["GatewayAPIKeyView"];
             /** Format: int64 */
@@ -767,6 +777,24 @@ export interface components {
         };
     };
     responses: {
+        /** @description 明确拒绝或已持久化但无法安全发布；错误码为 GATEWAY_CONFIG_WRITE_REJECTED 或 GATEWAY_CONFIG_PUBLISH_FAILED。 */
+        GatewayConfigWriteRejected: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description 写结果未知或未开始处理即超时；错误码为 GATEWAY_CONFIG_WRITE_UNKNOWN 或 GATEWAY_CONFIG_APPLY_TIMEOUT，刷新核验且不自动重试。 */
+        GatewayConfigWriteUnknown: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
         /** @description 参数非法 */
         InvalidArgument: {
             headers: {
@@ -983,8 +1011,8 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             405: components["responses"]["MethodNotAllowed"];
             502: components["responses"]["Internal"];
-            503: components["responses"]["Internal"];
-            504: components["responses"]["Internal"];
+            503: components["responses"]["GatewayConfigWriteRejected"];
+            504: components["responses"]["GatewayConfigWriteUnknown"];
         };
     };
     updateGatewayConfig: {
@@ -1013,8 +1041,8 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             405: components["responses"]["MethodNotAllowed"];
             502: components["responses"]["Internal"];
-            503: components["responses"]["Internal"];
-            504: components["responses"]["Internal"];
+            503: components["responses"]["GatewayConfigWriteRejected"];
+            504: components["responses"]["GatewayConfigWriteUnknown"];
         };
     };
     getGatewayHealth: {
@@ -1158,8 +1186,8 @@ export interface operations {
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
             502: components["responses"]["Internal"];
-            503: components["responses"]["Internal"];
-            504: components["responses"]["Internal"];
+            503: components["responses"]["GatewayConfigWriteRejected"];
+            504: components["responses"]["GatewayConfigWriteUnknown"];
         };
     };
     putGatewayUpstreamGroup: {

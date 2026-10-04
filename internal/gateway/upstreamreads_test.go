@@ -33,7 +33,7 @@ func (s *countedReadSecret) Get(ctx context.Context) (SecretData, string, error)
 	}
 	return d, rv, err
 }
-func (s *countedReadSecret) Patch(ctx context.Context, set map[string][]byte, remove []string, rv string) (string, error) {
+func (s *countedReadSecret) Patch(ctx context.Context, set map[string][]byte, remove []string, rv string) (SecretData, string, error) {
 	s.patches.Add(1)
 	return s.FakeSecretStore.Patch(ctx, set, remove, rv)
 }

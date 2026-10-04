@@ -243,3 +243,15 @@ done < "$MAINT_DIR/workers.txt"
 先停新CP/排除写者并再备份升级后的DB用于差异核对。按 `workers.txt` 和每个 `*-before.json` 用 `kubectl set image` 恢复旧worker镜像，保持当前需要的副本数、PVC和归属；零副本仍只改模板。恢复一致性升级前DB（不是goose Down冒充数据恢复），核对升级后container/config变动；将CP镜像一并回退；若回退目标仍依赖旧 worker image env，恢复其升级前配置，并与当前 `framework_images` / 实际Pod镜像对齐后再启旧CP。若回退到#209之前，启动前必须禁用恢复库中的idle策略。不要恢复原生PVC旧快照，不回滚Codex/Paseo历史和配对；无法安全对齐元数据差异时保持CP停机人工处理。
 
 本节是操作步骤，不是live验收记录；实际tag、模板清单、备份、交叉版本与原生通道检查结果记录在实施issue。
+
+## 网关 persist-first 管理写升级与回退（#224 / #213，ADR 0019）
+
+
+- **升级**：冻结管理写（配置 PUT、activate）→ 新 CP → 新 Gateway → live 核验后解除冻结。旧 CP 严格 JSON 解码拒绝 confirmation，禁止先升级网关；不得套用 #212 的 gateway → CP 读取迁移顺序。镜像/tag/infra-gitops 仍遵守 ADR 0016。
+- **混版核验**：新 CP 兼容旧 GET；写前 GET preflight 必须识别 `confirmation: {semantics: 'persist-first', resourceVersion: string}`，缺失/非法拒绝写。新网关配置 GET 与成功写必须有 confirmation；CP 验证写 200 的结果/generation 与确认源版本绑定，无 memory-first fallback。client 20s 总预算含 preflight；gateway 15s 含 alias GET、排队与确认，单次源操作默认 10s 且不超过剩余预算。
+- **成功/未知边界**：目标合法、确认持久化且本实例发布或已发布才成功。明确拒绝不发布；未知只做一次有界 GET，其他值不证明未写，合法目标确认可成功。无后台补写或操作账本。queued→started/canceled CAS 区分未开始超时与开始后提交未知；超时不得导致已取消排队请求迟到执行。
+- **版本巡检**：`persistence` 旧 shape 的 synced/failed 是源健康，resourceVersion 是含 bookmark 的观察游标；组-only event 可推进游标而不换活跃配置。confirmation RV 是本次/当前快照发布确认源版本；同值确认可更新源版本而不变 generation/LoadedAt，不能用观察游标代替操作确认。
+- **回滚**：冻结写 → Gateway 先回退 → CP 后回退 → live 核验后解除冻结。混版继续拒绝不支持的写；完整回退明确恢复旧版本语义，不以静默 fallback 代替回滚。
+- 成功不承诺全副本同步、上游可用或不被后续覆盖。真实集群与生产发布证据待补至 #224/#213 和实现 PR；本次文档更新不操作 manifests、密钥或生产环境。
+
+同一发布若组合两种迁移：先冻结全部网关管理写，并停止 CP 写者；按上一节完成 DB 备份、framework_images 离线初始化和 IPC v2 worker/CP 升级，再升级 Gateway。新的 CP 就位前不切换 Gateway。核验 IPC、原生通道和 persist-first 确认后才解除冻结；回退保持冻结，先回退 Gateway，再按上一节恢复 worker/DB/CP，分别核验两套迁移，不将两种顺序推广为通用升级顺序。

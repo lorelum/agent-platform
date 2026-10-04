@@ -29,6 +29,7 @@ type fakeAPIServer struct {
 
 	mu       sync.Mutex
 	rv       int
+	history  []secretObject
 	data     map[string][]byte
 	watchers []http.ResponseWriter
 	tokens   []string            // 每次请求的 Bearer（token 重读断言）
@@ -106,6 +107,7 @@ func (f *fakeAPIServer) handleNamed(w http.ResponseWriter, r *http.Request) {
 		}
 		f.rv++
 		secret := f.secretLocked()
+		f.history = append(f.history, secret)
 		f.mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
@@ -149,6 +151,16 @@ func (f *fakeAPIServer) handleCollection(w http.ResponseWriter, r *http.Request)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
+	if fl, ok := w.(http.Flusher); ok {
+		fl.Flush()
+	}
+	since, _ := strconv.Atoi(r.URL.Query().Get("resourceVersion"))
+	for _, obj := range f.history {
+		version, _ := strconv.Atoi(obj.Metadata.ResourceVersion)
+		if version > since {
+			_ = json.NewEncoder(w).Encode(map[string]any{"type": "MODIFIED", "object": obj})
+		}
+	}
 	if fl, ok := w.(http.Flusher); ok {
 		fl.Flush()
 	}
@@ -200,6 +212,7 @@ func (f *fakeAPIServer) ExternalPatch(fields map[string][]byte) {
 	}
 	f.rv++
 	secret := f.secretLocked()
+	f.history = append(f.history, secret)
 	f.mu.Unlock()
 	f.broadcastFrame("MODIFIED", secret)
 }
@@ -590,7 +603,7 @@ func TestK8sRESTPatchMergePatchSemantics(t *testing.T) {
 	tokenFile := writeToken(t, "t0")
 	src, _ := NewK8sRESTStore(api.srv.URL, "agents", "llm-gateway-secrets", tokenFile, "")
 
-	rv, err := src.Patch(context.Background(), map[string][]byte{SecretKeyUpstreamAPIKey: []byte("test-upstream-key-2")}, nil, "")
+	_, rv, err := src.Patch(context.Background(), map[string][]byte{SecretKeyUpstreamAPIKey: []byte("test-upstream-key-2")}, nil, "")
 	if err != nil || rv != "2" {
 		t.Fatalf("patch: rv=%s err=%v", rv, err)
 	}
@@ -624,15 +637,15 @@ func TestK8sRESTPatchPreconditionConflict(t *testing.T) {
 	src, _ := NewK8sRESTStore(api.srv.URL, "agents", "llm-gateway-secrets", tokenFile, "")
 
 	// 初始 rv=1：不带前置条件的写入成功（rv→2），body 不含 metadata
-	if rv, err := src.Patch(context.Background(), map[string][]byte{SecretKeyUpstreamAPIKey: []byte("k2")}, nil, ""); err != nil || rv != "2" {
+	if _, rv, err := src.Patch(context.Background(), map[string][]byte{SecretKeyUpstreamAPIKey: []byte("k2")}, nil, ""); err != nil || rv != "2" {
 		t.Fatalf("无前置条件 patch: rv=%s err=%v", rv, err)
 	}
 	// 携带过期 rv=1（当前 2）→ 409 → ErrSecretConflict，写入不落盘
-	if _, err := src.Patch(context.Background(), map[string][]byte{SecretKeyUpstreamAPIKey: []byte("k3")}, nil, "1"); !errors.Is(err, ErrSecretConflict) {
+	if _, _, err := src.Patch(context.Background(), map[string][]byte{SecretKeyUpstreamAPIKey: []byte("k3")}, nil, "1"); !errors.Is(err, ErrSecretConflict) {
 		t.Fatalf("过期前置条件应报 ErrSecretConflict: %v", err)
 	}
 	// 携带当前 rv=2 → 成功
-	if _, err := src.Patch(context.Background(), map[string][]byte{SecretKeyUpstreamAPIKey: []byte("k4")}, nil, "2"); err != nil {
+	if _, _, err := src.Patch(context.Background(), map[string][]byte{SecretKeyUpstreamAPIKey: []byte("k4")}, nil, "2"); err != nil {
 		t.Fatalf("最新前置条件应成功: %v", err)
 	}
 	api.mu.Lock()
@@ -672,8 +685,8 @@ func TestK8sRESTStoreIntegrationWithStore(t *testing.T) {
 	})
 
 	// admin PUT → 服务端收到 merge patch；echo 不误增 generation
-	if changed, gen, err := s.Apply(context.Background(), nil, ptr("test-upstream-key-2")); err != nil || !changed || gen != 2 {
-		t.Fatalf("apply: changed=%v gen=%d err=%v", changed, gen, err)
+	if result, err := s.ApplyConfirmed(context.Background(), nil, ptr("test-upstream-key-2")); err != nil || !result.Changed || result.Snapshot.Generation != 2 {
+		t.Fatalf("apply: changed=%v gen=%d err=%v", result.Changed, result.Snapshot.Generation, err)
 	}
 	eventually(t, "写回完成 + echo 去重", func() bool {
 		return s.Persist().Status == PersistSynced && s.Persist().ResourceVersion == "2" && s.Load().Generation == 2
@@ -716,9 +729,12 @@ func TestK8sRESTActivateUpstreamAlias(t *testing.T) {
 		return api.watchCalls >= 1
 	})
 
-	changed, gen, err := s.ActivateUpstreamAlias(context.Background(), "corp")
-	if err != nil || !changed || gen != 2 {
-		t.Fatalf("激活预置组: changed=%v gen=%d err=%v", changed, gen, err)
+	result, err := s.ActivateUpstreamAliasConfirmed(context.Background(), "corp")
+	if err != nil || !result.Changed || result.Snapshot.Generation != 2 {
+		t.Fatalf("激活预置组: changed=%v gen=%d err=%v", result.Changed, result.Snapshot.Generation, err)
+	}
+	if result.Snapshot.ResourceVersion != "2" || result.Persistence.ResourceVersion != "2" {
+		t.Fatalf("activation must return its confirmed source version: %+v", result.Persistence)
 	}
 	if got := s.Load().UpstreamOrigin.String(); got != "http://preset.example:3000" {
 		t.Fatalf("快照未切到预置组: %s", got)
@@ -739,12 +755,12 @@ func TestK8sRESTActivateUpstreamAlias(t *testing.T) {
 	}
 
 	// 幂等：再次激活同组不递增 generation
-	if changed, gen, err := s.ActivateUpstreamAlias(context.Background(), "corp"); err != nil || changed || gen != 2 {
-		t.Fatalf("重复激活应为幂等: changed=%v gen=%d err=%v", changed, gen, err)
+	if result, err := s.ActivateUpstreamAliasConfirmed(context.Background(), "corp"); err != nil || result.Changed || result.Snapshot.Generation != 2 {
+		t.Fatalf("重复激活应为幂等: changed=%v gen=%d err=%v", result.Changed, result.Snapshot.Generation, err)
 	}
 
 	// 半配置组视为未定义
-	if _, _, err := s.ActivateUpstreamAlias(context.Background(), "half"); !errors.Is(err, ErrUpstreamAliasNotFound) {
+	if _, err := s.ActivateUpstreamAliasConfirmed(context.Background(), "half"); !errors.Is(err, ErrUpstreamAliasNotFound) {
 		t.Fatalf("半配置组应报未定义, got %v", err)
 	}
 }

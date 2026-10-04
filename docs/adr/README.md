@@ -16,14 +16,14 @@
 |---|---|---|
 | 0001 | [迁移 Go——混合架构（Go 编排面 + TS 会话面）](./0001-go-migration.md) | Accepted（2026-09-05 重写） |
 | 0002 | [worker 内 agent-runtime 复用常驻 codex app-server 的部署拓扑](./0002-worker-runtime-appserver-topology.md) | Accepted（2026-09-08，S0 spike #63 验证） |
-| 0003 | [llm-gateway v2 的数据面、管理面与 Secret 热载边界](./0003-llm-gateway-v2.md) | Accepted（2026-09-09，Issue #66 对齐） |
+| 0003 | [llm-gateway v2 的数据面、管理面与 Secret 热载边界](./0003-llm-gateway-v2.md) | Accepted（2026-09-09，Issue #66 对齐）；管理写 memory-first / 异步确认被 0019 部分取代 |
 | 0004 | [网关直连 HTTPS 上游与 443 出向](./0004-gateway-https-upstream-egress.md) | Accepted（2026-09-09，Issue #71 对齐；更新 0003 的出向面决策）；http 矩阵被 0015 部分取代 |
 | 0005 | [IPC 部署化——stdio/TCP 双传输、单活跃连接与通道健康分层](./0005-ipc-deploy-transport.md) | Accepted（2026-09-12，实现随 #87/#89 与 #88 PR 合入） |
 | 0006 | [容器生命周期状态机——released 停算力、deleting 墓碑与迁移白名单](./0006-container-lifecycle-state-machine.md) | Accepted（2026-09-13，Issue #117 两轮拍板，实现随 #117 PR 合入）；决策点 4（deleting 墓碑）被 0013 取代；点 6/7（活动快照/idle 评估）被 0017 取代 |
 | 0007 | [worker 公网暴露面——中心通配 tunnel + control-plane vhost 分发](./0007-worker-exposure-paseo-vhost.md) | Accepted（2026-09-16，Issue #127 复审重定位，实现随 #127 PR 合入）；入口层被 0009 取代 |
 | 0008 | [control-plane 常驻化——集群内单副本 Deployment，host 形态退役为回滚包](./0008-control-plane-residency.md) | Accepted（2026-09-16，Issue #132 两轮拍板） |
 | 0009 | [paseo 暴露面入口切 Traefik——cloudflared/tunnel 全线退役](./0009-paseo-ingress-traefik.md) | Accepted（2026-09-16，Issue #139 对齐，实现随 #139 PR 合入）；命名/证书决策被 0012 取代，入口接线被 0015 取代 |
-| 0010 | [上游预置组与 profile 的引用式绑定——全局单上游、凭据不出 Secret](./0010-upstream-alias-preset-groups.md) | Accepted（2026-09-17，Issue #144 结论定稿 / #146 实现）；组维护方式与一处表述由 0011 修订；模型读取责任调整见 [#212](https://github.com/lorelum/agent-platform/issues/212) |
+| 0010 | [上游预置组与 profile 的引用式绑定——全局单上游、凭据不出 Secret](./0010-upstream-alias-preset-groups.md) | Accepted（2026-09-17，Issue #144 结论定稿 / #146 实现）；activate 异步写回承诺被 0019 部分取代；组维护方式与一处表述由 0011 修订；模型读取责任调整见 [#212](https://github.com/lorelum/agent-platform/issues/212) |
 | 0011 | [预置上游组的自助管理——写路径的信任边界、整对值唯一与改名语义](./0011-preset-upstream-group-self-service.md) | Accepted（2026-09-18，Issue #156 讨论定稿，实现随 #156 PR 合入）；CP 读路径及双侧指纹说明已由 [#212](https://github.com/lorelum/agent-platform/issues/212) 调整 |
 | 0012 | [paseo 暴露面一级化——CF 橙云复用 * 通配，消除源站真 IP 暴露](./0012-paseo-exposure-first-level.md) | Accepted（2026-09-19，Issue #166 对齐，实现随 #166 PR 合入）；被 0015 取代 |
 | 0013 | [purge 真删容器行——deleting 从墓碑终态降为瞬态](./0013-purge-delete-container-row.md) | Accepted（2026-09-20，Issue #172 拍板；取代 0006 决策点 4） |
@@ -32,6 +32,8 @@
 | 0016 | [部署治理边界重构——静态面纳入 infra-gitops（Flux），动态面留控制面](./0016-static-plane-into-gitops.md) | Accepted（2026-09-26，Issue #198 对齐；修订 infra-gitops#6/#7 登记的飞地边界，无 ADR 级取代；执行时点 = RKE2 迁移验收后；决策 5 的 worker 镜像映射内化由 [#206](https://github.com/lorelum/agent-platform/issues/206) 落实，操作见[运维手册](../acceptance/ops-runbook.md#worker-镜像映射初始化升级与回退206)） |
 | 0017 | [退役自动 idle 回收](./0017-retire-automatic-idle.md) | Accepted |
 | 0018 | [退役 CP 会话治理与独立 worker wake](./0018-retire-cp-sessions.md) | Accepted（2026-10-04，#208/#223）；部分取代 0001/0002/0005/0006，会话职责退出、IPC v2与迁移10 |
+
+| 0019 | [网关管理写采用 persist-first 确认](./0019-gateway-persist-first.md) | Accepted（2026-10-04，#224 关联 #213，产品 B 获批） |
 
 ## 关联
 

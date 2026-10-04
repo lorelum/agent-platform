@@ -108,7 +108,7 @@ type Event struct {
 //   - Watch：从 sinceRV 起向 events 推送事件，阻塞至 ctx 取消或出错返回
 //     （重连退避与 410 relist 由 Store 的 watch 循环负责）；
 //   - Patch：JSON Merge Patch：set 写键、remove 删键（同一请求内完成，改名 =
-//     增新键 + 删旧键，不存在只改一半的中间态），返回新 resourceVersion。
+//     增新键 + 删旧键，不存在只改一半的中间态），返回已确认的完整 Secret 与 resourceVersion。
 //     preconditionRV 非空时作为乐观并发前置条件（merge-patch 携带
 //     metadata.resourceVersion，与 apiserver 当前值不一致即 409 →
 //     ErrSecretConflict，本次写入不落盘）；空串 = 不带前置条件（生效槽
@@ -116,5 +116,9 @@ type Event struct {
 type SecretStore interface {
 	Get(ctx context.Context) (SecretData, string, error)
 	Watch(ctx context.Context, sinceRV string, events chan<- Event) error
-	Patch(ctx context.Context, set map[string][]byte, remove []string, preconditionRV string) (string, error)
+	Patch(ctx context.Context, set map[string][]byte, remove []string, preconditionRV string) (SecretData, string, error)
 }
+
+// ErrSecretWriteRejected means a write was definitively rejected before commitment.
+// Other transport/server/response errors do not prove that a write did not happen.
+var ErrSecretWriteRejected = errors.New("secret write rejected")

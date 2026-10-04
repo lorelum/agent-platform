@@ -252,12 +252,12 @@ export async function probeGateway(): Promise<Schemas['GatewayHealthView']> {
 export async function updateGatewayConfig(
   req: Schemas['GatewayConfigUpdate'],
 ): Promise<Schemas['GatewayConfigView']> {
-  const res = await authedFetch('/v1/gateway/config', {
+  const res = await configWriteFetch('/v1/gateway/config', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
   });
-  return readJson(res);
+  return confirmedConfig(res);
 }
 
 /**
@@ -334,8 +334,8 @@ export async function putGatewayUpstreamGroup(
  * （key 不经过控制面，也不回显）。全局动作，影响所有 framework 的 worker。
  */
 export async function activateGatewayUpstream(alias: string): Promise<Schemas['GatewayConfigView']> {
-  const res = await authedFetch(`/v1/gateway/upstreams/${encodeURIComponent(alias)}/activate`, { method: 'POST' });
-  return readJson(res);
+  const res = await configWriteFetch(`/v1/gateway/upstreams/${encodeURIComponent(alias)}/activate`, { method: 'POST' });
+  return confirmedConfig(res);
 }
 
 /**
@@ -366,3 +366,52 @@ export async function renameGatewayUpstream(
 
 // 便于页面统一 import：把 ApiError 类型再导出一次
 export type { ApiError };
+
+function isConfirmedConfig(view: unknown): view is Schemas['GatewayConfigView'] {
+  if (!isRecord(view) || !isRecord(view.confirmation) || !isRecord(view.apiKey) || !isRecord(view.persistence)) return false;
+  const confirmation = view.confirmation;
+  const apiKey = view.apiKey;
+  const persistence = view.persistence;
+  if (confirmation.semantics !== 'persist-first' || typeof confirmation.resourceVersion !== 'string' || !confirmation.resourceVersion.trim() ||
+      typeof view.generation !== 'number' || !Number.isSafeInteger(view.generation) || view.generation <= 0 ||
+      typeof view.loadedAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(view.loadedAt) ||
+      !Number.isFinite(Date.parse(view.loadedAt)) || Date.parse(view.loadedAt) === Date.parse('0001-01-01T00:00:00Z') ||
+      typeof view.upstreamBaseURL !== 'string' || !/^https?:\/\/[^/?#]+\/?$/.test(view.upstreamBaseURL) ||
+      apiKey.configured !== true || typeof apiKey.fingerprint !== 'string' || !apiKey.fingerprint.trim() ||
+      persistence.status !== 'synced' || persistence.resourceVersion !== confirmation.resourceVersion ||
+      (persistence.lastError !== null && typeof persistence.lastError !== 'string')) return false;
+  try {
+    const origin = new URL(view.upstreamBaseURL);
+    return !!origin.hostname && !origin.username && !origin.password && !view.upstreamBaseURL.includes('@') &&
+      (origin.pathname === '' || origin.pathname === '/') && !origin.search && !origin.hash;
+  } catch {
+    return false;
+  }
+}
+
+async function confirmedConfig(res: Response): Promise<Schemas['GatewayConfigView']> {
+  if (!res.ok) throw await parseErrorResponse(res);
+  let view: unknown;
+  try {
+    view = await res.json();
+  } catch {
+    throw unknownConfigWrite();
+  }
+  if (res.status !== 200 || !isConfirmedConfig(view)) throw unknownConfigWrite();
+  return view;
+}
+
+function unknownConfigWrite(): ApiError {
+  return new ApiError(504, 'GATEWAY_CONFIG_WRITE_UNKNOWN', '保存结果未知：实际配置可能已变更。草稿已保留，请刷新核验，不要自动重试。', null);
+}
+
+async function configWriteFetch(path: string, init: RequestInit): Promise<Response> {
+  try {
+    return await authedFetch(path, init);
+  } catch (err) {
+    // CP already returned a controlled rejection (for example invalid input or
+    // capability unsupported): preserve it instead of relabeling as unknown.
+    if (err instanceof ApiError) throw err;
+    throw unknownConfigWrite();
+  }
+}

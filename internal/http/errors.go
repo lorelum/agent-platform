@@ -68,6 +68,14 @@ func classifyAPIError(err error) (status int, code, message string) {
 	var gatewayErr *gatewayclient.Error
 	if errors.As(err, &gatewayErr) {
 		switch gatewayErr.Code {
+		case "config_write_rejected":
+			return 503, "GATEWAY_CONFIG_WRITE_REJECTED", "configuration write was rejected; previous configuration remains active"
+		case "config_write_unknown":
+			return 504, "GATEWAY_CONFIG_WRITE_UNKNOWN", "configuration may have changed; refresh to verify before any retry"
+		case "config_publish_failed":
+			return 503, "GATEWAY_CONFIG_PUBLISH_FAILED", "configuration was persisted but could not be safely published; refresh to verify"
+		case "config_apply_timeout":
+			return 504, "GATEWAY_CONFIG_APPLY_TIMEOUT", "configuration processing did not start before its deadline"
 		case "upstream_alias_not_found":
 			return 404, "UPSTREAM_ALIAS_NOT_FOUND", "preset upstream alias is not configured"
 		case "upstream_not_configured":
@@ -81,7 +89,7 @@ func classifyAPIError(err error) (status int, code, message string) {
 		case "upstream_config_invalid", "upstream_unreachable":
 			return 502, "UPSTREAM_UNREACHABLE", "upstream models request failed"
 		case "gateway_capability_unsupported":
-			return 502, "GATEWAY_CAPABILITY_UNSUPPORTED", "gateway read capability is unsupported"
+			return gatewayErr.Status, "GATEWAY_CAPABILITY_UNSUPPORTED", "gateway capability is unsupported"
 		}
 		if gatewayErr.Status == http.StatusServiceUnavailable && errors.Is(gatewayErr.Err, gatewayclient.ErrNotConfigured) {
 			return http.StatusServiceUnavailable, "INTERNAL", "gateway integration is not configured"
