@@ -143,21 +143,58 @@ func TestControlPlaneImage(t *testing.T) {
 			token := hex.EncodeToString(tokenBytes)
 			// Only synthetic per-run credentials, passed by environment, never logged.
 			env := []string{"CONTROL_PLANE_TOKEN=" + token, "CONTROL_PLANE_K8S_TOKEN=" + token}
-			args := []string{"run", "-d", "-p", "127.0.0.1::8080", "--env", "CONTROL_PLANE_TOKEN", "--env", "CONTROL_PLANE_K8S_TOKEN",
+			serviceEnv := []string{"--env", "CONTROL_PLANE_TOKEN", "--env", "CONTROL_PLANE_K8S_TOKEN",
 				"--env", "CONTROL_PLANE_K8S_API_URL=http://127.0.0.1:9",
-				"--env", "CONTROL_PLANE_K8S_CA_FILE=/etc/ssl/certs/ca-certificates.crt",
-				"--env", "CONTROL_PLANE_WORKER_IMAGE_TAG=baseline-v2.19"}
-			// No live cluster/worker is contacted. TCP hello/reconnect behavior is
-			// separately exercised by internal/runtime's real socket tests.
+				"--env", "CONTROL_PLANE_K8S_CA_FILE=/etc/ssl/certs/ca-certificates.crt"}
+			// A K8s-enabled CP fail-closes without a worker image mapping. Exercise
+			// the supported offline initialization path before starting the service.
+			initID := "cp-image-init-" + token[:12]
+			initArgs := []string{"run", "--name", initID}
+			var serviceMount []string
 			if mounted {
 				volume := "cp-image-test-" + token[:12]
 				docker(t, nil, "volume", "create", volume)
 				t.Cleanup(func() { docker(t, nil, "volume", "rm", volume) })
-				args = append(args, "--mount", "type=volume,src="+volume+",dst=/data")
+				mount := []string{"--mount", "type=volume,src=" + volume + ",dst=/data"}
+				initArgs = append(initArgs, mount...)
+				serviceMount = mount
 			}
-			args = append(args, image)
-			id := strings.TrimSpace(string(docker(t, env, args...)))
+			initArgs = append(initArgs, image,
+				"--configure-worker-image=codex",
+				"--image-repository=ghcr.io/example/codex-worker",
+				"--image-tag=baseline-v2.19", "--db=/data/control-plane.db")
+			dir := t.TempDir()
+			t.Cleanup(func() { docker(t, nil, "rm", "-f", initID) })
+			_ = docker(t, nil, initArgs...)
+			waitStopped(t, initID)
+			logs := string(docker(t, nil, "logs", initID))
+			if !strings.Contains(logs, "worker image configured:") {
+				t.Fatalf("worker image initialization output: %s", logs)
+			}
+			if !mounted {
+				// The image's ephemeral /data is private to each container. Export the
+				// initialized DB from the stopped init container into the service.
+				docker(t, nil, "cp", initID+":/data/.", dir)
+			}
+
+			// No live cluster/worker is contacted. TCP hello/reconnect behavior is
+			// separately exercised by internal/runtime's real socket tests.
+			serviceArgs := []string{"-p", "127.0.0.1::8080"}
+			serviceArgs = append(serviceArgs, serviceEnv...)
+			serviceArgs = append(serviceArgs, serviceMount...)
+			serviceArgs = append(serviceArgs, image)
+			if mounted {
+				serviceArgs = append([]string{"run", "-d"}, serviceArgs...)
+			} else {
+				serviceArgs = append([]string{"create"}, serviceArgs...)
+			}
+			id := strings.TrimSpace(string(docker(t, env, serviceArgs...)))
 			t.Cleanup(func() { docker(t, nil, "rm", "-f", id) })
+			if !mounted {
+				copyRuntimeOwnedData(t, dir, id+":/data")
+				docker(t, nil, "start", id)
+			}
+
 			client := &http.Client{Timeout: time.Second}
 			waitReady := func() {
 				t.Helper()
@@ -186,7 +223,10 @@ func TestControlPlaneImage(t *testing.T) {
 			}
 			waitReady()
 			data := docker(t, nil, "cp", id+":/data/.", "-")
-			files := make(map[string]bool)
+			type sqliteFile struct {
+				present, writable bool
+			}
+			files := make(map[string]sqliteFile)
 			tr := tar.NewReader(bytes.NewReader(data))
 			for {
 				h, err := tr.Next()
@@ -196,18 +236,29 @@ func TestControlPlaneImage(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				files[filepath.Base(h.Name)] = h.Size > 0 && h.Uid == 1000 && h.Gid == 1000
+				file := files[filepath.Base(h.Name)]
+				file.present = true
+				file.writable = h.Uid == 1000 && h.Gid == 1000
+				if h.Name == "control-plane.db" {
+					file.writable = file.writable && h.Size > 0
+				}
+				files[filepath.Base(h.Name)] = file
 			}
-			for _, name := range []string{"control-plane.db", "control-plane.db-wal", "control-plane.db-shm"} {
-				if !files[name] {
-					t.Errorf("missing/non-writable SQLite artifact for uid/gid 1000: %s", name)
+			if !files["control-plane.db"].present || !files["control-plane.db"].writable {
+				t.Errorf("missing/non-writable SQLite database for uid/gid 1000: %+v", files["control-plane.db"])
+			}
+			// Session retirement removed the recurring writer that used to keep
+			// WAL/SHM alive; if sidecars remain after shutdown they must still be
+			// owned by the runtime user.
+			for _, name := range []string{"control-plane.db-wal", "control-plane.db-shm"} {
+				if file, ok := files[name]; ok && !file.writable {
+					t.Errorf("non-writable SQLite artifact for uid/gid 1000: %s %+v", name, file)
 				}
 			}
 			docker(t, nil, "stop", "--time", "2", id)
 			docker(t, nil, "start", id)
 			waitReady() // Same directory/volume: SQLite migrations and recovery rerun.
 			docker(t, nil, "stop", "--time", "2", id)
-			dir := t.TempDir()
 			docker(t, nil, "cp", id+":/data/.", dir)
 			db, err := sql.Open("sqlite", filepath.Join(dir, "control-plane.db"))
 			if err != nil {
@@ -238,4 +289,93 @@ func docker(t *testing.T, env []string, args ...string) []byte {
 		out = append(out, stderr.Bytes()...)
 	}
 	return out
+}
+
+func waitStopped(t *testing.T, id string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		state := strings.TrimSpace(string(docker(t, nil, "inspect", "-f", "{{.State.Status}}", id)))
+		if state == "exited" {
+			exitCode := strings.TrimSpace(string(docker(t, nil, "inspect", "-f", "{{.State.ExitCode}}", id)))
+			if exitCode != "0" {
+				t.Fatalf("worker image initialization failed; exit=%s logs: %s", exitCode, docker(t, nil, "logs", id))
+			}
+			return
+		}
+		if state != "created" && state != "running" || time.Now().After(deadline) {
+			t.Fatalf("worker image initialization did not stop; state=%s logs: %s", state, docker(t, nil, "logs", id))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// docker cp from a host temp directory uses the host uid and can make the DB
+// unwritable. Encode the initialized SQLite data as a tar with production
+// ownership so the distroless runtime needs no shell/chown step.
+func copyRuntimeOwnedData(t *testing.T, source, destination string) {
+	t.Helper()
+	var archive bytes.Buffer
+	writer := tar.NewWriter(&archive)
+	if err := filepath.WalkDir(source, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(source, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		header := &tar.Header{
+			Name:    filepath.ToSlash(rel),
+			Mode:    int64(info.Mode().Perm()),
+			Size:    info.Size(),
+			ModTime: info.ModTime(),
+			Uid:     1000,
+			Gid:     1000,
+			Format:  tar.FormatPAX,
+		}
+		if entry.IsDir() {
+			header.Name += "/"
+			header.Typeflag = tar.TypeDir
+		} else if info.Mode().IsRegular() {
+			header.Typeflag = tar.TypeReg
+		} else {
+			return fmt.Errorf("unexpected SQLite artifact %q (%v)", rel, info.Mode())
+		}
+		if err := writer.WriteHeader(header); err != nil {
+			return err
+		}
+		if entry.IsDir() || !info.Mode().IsRegular() {
+			return nil
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		_, err = io.Copy(writer, file)
+		return err
+	}); err != nil {
+		t.Fatalf("encode initialized SQLite data: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("finish initialized SQLite archive: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "docker", "cp", "-", destination)
+	cmd.Stdin = &archive
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("docker cp stdin: %v; %s", err, output.String())
+	}
 }
