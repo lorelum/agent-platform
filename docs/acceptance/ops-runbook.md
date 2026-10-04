@@ -137,3 +137,15 @@ events --field-selector reason=cert-manager 的事件名`；DNS-01 依赖 Cluste
 的 CF token，属 infra-gitops 管辖面）。
 （历史：`*.lorelum.com`（tls-lorelum-com，1Panel 手动签发）与
 `*.worker.lorelum.com` 两条证书线已随 #193 内网化退役，退出续期清单。）
+
+## 上游读取迁移的升级与回退（[#212](https://github.com/lorelum/agent-platform/issues/212)）
+
+- 依 ADR 0016 先发布 tag/CI retag，再在 infra-gitops 分阶段升级 **gateway → CP**。
+  升 CP 前检查新管理 GET 的鉴权、脱敏组列表/生效标记、指定 alias 模型查询与错误分类；
+  升 CP 后检查两条 CP 读取接口，确认查询其它 alias 不切换数据面上游。
+- 新 CP 配旧 gateway 明确返回 `GATEWAY_CAPABILITY_UNSUPPORTED`，不直读 Secret 或直连 fallback。
+  回退优先只退 CP；两者都退时 **CP → gateway**。旧 CP 会恢复历史直读行为。
+- 本迁移不改 RBAC。CP 仍需 `tokens.go` 的 owned IPC Secret create/get/delete/watch，
+  `reconcile.go` 的托管 Secret list、孤儿 get/update/清理；`renderer.go` 仍渲染 Secret 引用。
+  不可删除整个 secrets rule，也不宣称 CP 已无 Secret 权限；若未来另做权限隔离，旧 CP
+  回退前需恢复相应权限。详细读取契约见两份 OpenAPI。

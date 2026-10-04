@@ -7,30 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lorelum/agent-platform/internal/k8s"
+	"github.com/lorelum/agent-platform/internal/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
-type fakeUpstreamFetcher struct {
-	models      []k8s.UpstreamModel
-	err         error
-	groups      []k8s.UpstreamGroup
-	activeAlias string
-	aliasErr    error
-	gotAlias    string
-}
-
-func (f *fakeUpstreamFetcher) FetchUpstreamModels(_ context.Context, alias string) ([]k8s.UpstreamModel, error) {
-	f.gotAlias = alias
-	return f.models, f.err
-}
-
-func (f *fakeUpstreamFetcher) ListUpstreamGroups(context.Context) ([]k8s.UpstreamGroup, string, error) {
-	return f.groups, f.activeAlias, f.aliasErr
-}
-
-// TestUpstreamModelsRoute 上游名单端点：200 名单投影 / 各错误分类可区分 /
-// 未装配 503。
+// TestUpstreamModelsRoute 上游名单端点：200 名单投影 / 未装配 503。
 func TestUpstreamModelsRoute(t *testing.T) {
 	s := newTestServer(t, "test-token")
 
@@ -40,45 +21,28 @@ func TestUpstreamModelsRoute(t *testing.T) {
 		t.Fatalf("未装配 upstream=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	fetcher := &fakeUpstreamFetcher{models: []k8s.UpstreamModel{{ID: "gpt-5.6-luna"}, {ID: "glm-5"}}}
-	s.SetUpstreamFetcher(fetcher)
+	fetcher := &fakeGatewayClient{readModels: []gatewayclient.UpstreamModel{{ID: "gpt-5.6-luna"}, {ID: "glm-5"}}}
+	s.gateway = fetcher
 	rec = doReq(t, s.Handler(), "GET", "/v1/catalog/upstream-models", "test-token")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("upstream=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var body struct {
-		Models []k8s.UpstreamModel `json:"models"`
+		Models []gatewayclient.UpstreamModel `json:"models"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || len(body.Models) != 2 || body.Models[0].ID != "gpt-5.6-luna" {
 		t.Fatalf("upstream body=%s err=%v", rec.Body.String(), err)
 	}
 
-	for _, tc := range []struct {
-		name string
-		err  error
-		code int
-		want string
-	}{
-		{"凭据未配置", k8s.ErrUpstreamConfigMissing, http.StatusServiceUnavailable, "UPSTREAM_NOT_CONFIGURED"},
-		{"凭据被拒", k8s.ErrUpstreamAuth, http.StatusBadGateway, "UPSTREAM_AUTH_FAILED"},
-		{"端点不支持", k8s.ErrUpstreamUnsupported, http.StatusBadGateway, "UPSTREAM_ENDPOINT_UNSUPPORTED"},
-		{"超时", k8s.ErrUpstreamTimeout, http.StatusGatewayTimeout, "UPSTREAM_TIMEOUT"},
-		{"不可达", k8s.ErrUpstreamUnreachable, http.StatusBadGateway, "UPSTREAM_UNREACHABLE"},
-	} {
-		s.SetUpstreamFetcher(&fakeUpstreamFetcher{err: tc.err})
-		rec := doReq(t, s.Handler(), "GET", "/v1/catalog/upstream-models", "test-token")
-		if rec.Code != tc.code || decodeError(t, rec).Error.Code != tc.want {
-			t.Fatalf("%s: code=%d body=%s", tc.name, rec.Code, rec.Body.String())
-		}
-	}
+	// Full public error mapping is covered by TestHTTPHandlerErrorContract.
 }
 
 // TestUpstreamModelsAliasRoute alias 参数（#146）：透传到取数器；未定义 404；
 // 形状非法 400（不落到取数器）。
 func TestUpstreamModelsAliasRoute(t *testing.T) {
 	s := newTestServer(t, "test-token")
-	fetcher := &fakeUpstreamFetcher{models: []k8s.UpstreamModel{{ID: "deepseek-v4"}}}
-	s.SetUpstreamFetcher(fetcher)
+	fetcher := &fakeGatewayClient{readModels: []gatewayclient.UpstreamModel{{ID: "deepseek-v4"}}}
+	s.gateway = fetcher
 
 	rec := doReq(t, s.Handler(), "GET", "/v1/catalog/upstream-models?alias=corp", "test-token")
 	if rec.Code != http.StatusOK || fetcher.gotAlias != "corp" {
@@ -89,7 +53,7 @@ func TestUpstreamModelsAliasRoute(t *testing.T) {
 		t.Fatalf("缺省应回落当前上游: code=%d gotAlias=%q", rec.Code, fetcher.gotAlias)
 	}
 
-	fetcher.err = k8s.ErrUpstreamAliasNotFound
+	fetcher.err = &gatewayclient.Error{Status: 404, Code: "upstream_alias_not_found"}
 	rec = doReq(t, s.Handler(), "GET", "/v1/catalog/upstream-models?alias=nope", "test-token")
 	if rec.Code != http.StatusNotFound || decodeError(t, rec).Error.Code != "UPSTREAM_ALIAS_NOT_FOUND" {
 		t.Fatalf("alias 未配置: code=%d body=%s", rec.Code, rec.Body.String())
@@ -110,20 +74,20 @@ func TestGatewayUpstreamsRoute(t *testing.T) {
 		t.Fatalf("未装配=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	s.SetUpstreamFetcher(&fakeUpstreamFetcher{
-		groups: []k8s.UpstreamGroup{
-			{Alias: "azure", BaseURL: "https://azure.example", KeyFingerprint: k8s.KeyFingerprint("sk-azure")},
-			{Alias: "corp", BaseURL: "https://relay.example", KeyFingerprint: k8s.KeyFingerprint("sk-corp")},
+	s.gateway = &fakeGatewayClient{
+		groups: []gatewayclient.UpstreamGroupView{
+			{Alias: "azure", BaseURL: "https://azure.example", KeyFingerprint: "sha256:aaaaaaaa…aaaa"},
+			{Alias: "corp", BaseURL: "https://relay.example", KeyFingerprint: "sha256:cccccccc…cccc"},
 		},
 		activeAlias: "azure",
-	})
+	}
 	rec := doReq(t, s.Handler(), "GET", "/v1/gateway/upstreams", "test-token")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("upstreams=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var body struct {
-		Groups      []k8s.UpstreamGroup `json:"groups"`
-		ActiveAlias *string             `json:"activeAlias"`
+		Groups      []gatewayclient.UpstreamGroupView `json:"groups"`
+		ActiveAlias *string                           `json:"activeAlias"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
@@ -132,17 +96,17 @@ func TestGatewayUpstreamsRoute(t *testing.T) {
 		t.Fatalf("upstreams body=%s", rec.Body.String())
 	}
 	if body.Groups[1].Alias != "corp" || body.Groups[1].BaseURL != "https://relay.example" ||
-		body.Groups[1].KeyFingerprint != k8s.KeyFingerprint("sk-corp") {
+		body.Groups[1].KeyFingerprint != "sha256:cccccccc…cccc" {
 		t.Fatalf("组视图缺字段: %+v", body.Groups[1])
 	}
 	// 无匹配组（手工切换后）：activeAlias 为 null，groups 仍为数组（不是 null）
-	s.SetUpstreamFetcher(&fakeUpstreamFetcher{groups: nil})
+	s.gateway = &fakeGatewayClient{groups: nil}
 	rec = doReq(t, s.Handler(), "GET", "/v1/gateway/upstreams", "test-token")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"groups":[]`) || !strings.Contains(rec.Body.String(), `"activeAlias":null`) {
 		t.Fatalf("空列表形状错: %s", rec.Body.String())
 	}
 
-	s.SetUpstreamFetcher(&fakeUpstreamFetcher{aliasErr: k8s.ErrUpstreamConfigMissing})
+	s.gateway = &fakeGatewayClient{aliasErr: &gatewayclient.Error{Status: 503, Code: "upstream_not_configured"}}
 	rec = doReq(t, s.Handler(), "GET", "/v1/gateway/upstreams", "test-token")
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("读取失败=%d body=%s", rec.Code, rec.Body.String())

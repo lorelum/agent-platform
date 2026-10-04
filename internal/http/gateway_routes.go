@@ -2,7 +2,7 @@ package http
 
 // 网关集成面（HTTP 边界）：配置读写 / 健康与探测 / 模型名单 / 预置上游组（切换、
 // 建删改名与引用编排）。与 server.go 的 Container / Session 面并列——依赖经 Server
-// 注入（gateway / upstream / store），不持有额外状态。#156 拆分：新端点让 server.go
+// 注入（gateway / store），不持有额外状态。#156 拆分：新端点让 server.go
 // 越过 1000 行，按职责边界（网关面 vs 容器面）切开，便于单独阅读与测试。
 
 import (
@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
-	"github.com/lorelum/agent-platform/internal/k8s"
+	"github.com/lorelum/agent-platform/internal/storage"
 )
 
 // ---- Gateway ----
@@ -111,34 +111,27 @@ func (s *Server) handleGatewayModels(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(raw)
 }
 
-// handleGatewayUpstreams 列出预置上游组与当前生效组（#146 / #156 / ADR 0010）：
-// 每组给别名 + baseURL + key 指纹（中转站场景 baseURL 恒定、套餐差别只在 key，
-// 指纹是界面上区分与对账的依据）；凭据明文不出接口（Secret 由 CP 直读，既有做法）。
+// Groups and activeAlias are gateway-owned; CP never interprets credential keys.
 func (s *Server) handleGatewayUpstreams(w http.ResponseWriter, r *http.Request) {
-	if s.upstream == nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "upstream integration is unavailable")
+	gw, ok := s.gatewayClientOrError(w)
+	if !ok {
 		return
 	}
-	groups, activeAlias, err := s.upstream.ListUpstreamGroups(r.Context())
+	view, err := gw.ListUpstreams(r.Context())
 	if err != nil {
-		if s.logger != nil {
-			s.logger.Error("list gateway upstreams", "err", err)
-		}
+		s.logUpstreamReadError("list gateway upstreams", err)
 		writeMappedAPIError(w, err)
 		return
 	}
-	type upstreamsView struct {
-		Groups      []k8s.UpstreamGroup `json:"groups"`
-		ActiveAlias *string             `json:"activeAlias"`
-	}
-	view := upstreamsView{Groups: groups}
-	if view.Groups == nil {
-		view.Groups = []k8s.UpstreamGroup{}
-	}
-	if activeAlias != "" {
-		view.ActiveAlias = &activeAlias
-	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+// New reads never log raw dependency errors/URLs or remote message text.
+func (s *Server) logUpstreamReadError(operation string, err error) {
+	if s.logger != nil {
+		status, code, _ := classifyAPIError(err)
+		s.logger.Error(operation, "status", status, "code", code)
+	}
 }
 
 // handleGatewayUpstreamActivate 切换预置上游组：只把别名转发给网关管理面，
@@ -149,7 +142,7 @@ func (s *Server) handleGatewayUpstreamActivate(w http.ResponseWriter, r *http.Re
 		return
 	}
 	alias := r.PathValue("alias")
-	if !k8s.ValidUpstreamAlias(alias) {
+	if !storage.IsValidUpstreamAlias(alias) {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "alias must match ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ (<=63 chars)")
 		return
 	}
@@ -183,7 +176,7 @@ func (s *Server) handlePutGatewayUpstreamGroup(w http.ResponseWriter, r *http.Re
 		return
 	}
 	alias := r.PathValue("alias")
-	if !k8s.ValidUpstreamAlias(alias) {
+	if !storage.IsValidUpstreamAlias(alias) {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "alias must match ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ (<=63 chars)")
 		return
 	}
@@ -219,7 +212,7 @@ func (s *Server) handleDeleteGatewayUpstreamGroup(w http.ResponseWriter, r *http
 		return
 	}
 	alias := r.PathValue("alias")
-	if !k8s.ValidUpstreamAlias(alias) {
+	if !storage.IsValidUpstreamAlias(alias) {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "alias must match ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ (<=63 chars)")
 		return
 	}
@@ -253,7 +246,7 @@ func (s *Server) handleRenameGatewayUpstream(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	alias := r.PathValue("alias")
-	if !k8s.ValidUpstreamAlias(alias) {
+	if !storage.IsValidUpstreamAlias(alias) {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "alias must match ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ (<=63 chars)")
 		return
 	}
@@ -262,7 +255,7 @@ func (s *Server) handleRenameGatewayUpstream(w http.ResponseWriter, r *http.Requ
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid upstream rename request")
 		return
 	}
-	if !k8s.ValidUpstreamAlias(req.NewAlias) {
+	if !storage.IsValidUpstreamAlias(req.NewAlias) {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "newAlias must match ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ (<=63 chars)")
 		return
 	}

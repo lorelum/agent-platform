@@ -32,6 +32,7 @@ var ErrNotConfigured = errors.New("gateway: admin token is not configured")
 // 所以按需透传不会把 key 带进错误链；原始 body 仍不入结构体（只留这一条解析后的字符串）。
 type Error struct {
 	Operation string
+	Code      string // 仅新读取路径：经精确status+code验证的受控分类
 	Status    int
 	Remote    int
 	Detail    string
@@ -125,6 +126,8 @@ type HealthResult struct {
 
 // Client 是 HTTP 层需要的最小 Gateway 能力。
 type Client interface {
+	ListUpstreams(context.Context) (UpstreamsView, error)
+	FetchUpstreamModels(context.Context, string) (UpstreamModelList, error)
 	GetConfig(context.Context) (ConfigView, error)
 	UpdateConfig(context.Context, ConfigUpdate) (ConfigView, error)
 	// ActivateUpstream 切换到一个预置上游组（ADR 0010）：只传别名，凭据拷贝在
@@ -183,7 +186,8 @@ func (c *HTTPClient) dataRequest(ctx context.Context, method, path string, body 
 	return c.do(ctx, c.dataURL, method, path, body, false)
 }
 
-func (c *HTTPClient) do(ctx context.Context, base *url.URL, method, requestPath string, body io.Reader, admin bool) (*http.Response, error) {
+// newRequest owns URL construction and credentials for both existing calls and upstream reads.
+func (c *HTTPClient) newRequest(ctx context.Context, base *url.URL, method, requestPath string, body io.Reader, admin bool) (*http.Request, error) {
 	u := *base
 	u.Path = strings.TrimRight(base.Path, "/") + requestPath
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
@@ -195,6 +199,14 @@ func (c *HTTPClient) do(ctx context.Context, base *url.URL, method, requestPath 
 	}
 	if admin {
 		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	return req, nil
+}
+
+func (c *HTTPClient) do(ctx context.Context, base *url.URL, method, requestPath string, body io.Reader, admin bool) (*http.Response, error) {
+	req, err := c.newRequest(ctx, base, method, requestPath, body, admin)
+	if err != nil {
+		return nil, err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

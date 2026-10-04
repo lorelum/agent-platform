@@ -267,28 +267,22 @@ func (s *Server) handleGetCatalogActivation(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, resp)
 }
 
-type upstreamModelsResponse struct {
-	Models []k8s.UpstreamModel `json:"models"`
-}
-
-// handleUpstreamModels 代理拉取模型名单（#111；#146 加 alias）：缺省用生效槽
-// 凭据（当前上游），alias 非空时用预置组凭据（ADR 0010）。错误分类：
-// 503 生效槽未配置 / 404 指定别名未配置 / 502 凭据或端点 / 504 超时。
+// Models reads are gateway-owned even without Kubernetes integration.
 func (s *Server) handleUpstreamModels(w http.ResponseWriter, r *http.Request) {
-	if s.upstream == nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "upstream models integration is unavailable")
-		return
-	}
 	alias := strings.TrimSpace(r.URL.Query().Get("alias"))
 	if alias != "" && !storage.IsValidUpstreamAlias(alias) {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "alias must match ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ (<=63 chars)")
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid upstream alias")
 		return
 	}
-	models, err := s.upstream.FetchUpstreamModels(r.Context(), alias)
+	gw, ok := s.gatewayClientOrError(w)
+	if !ok {
+		return
+	}
+	view, err := gw.FetchUpstreamModels(r.Context(), alias)
 	if err != nil {
-		s.logger.Error("fetch upstream models failed", "err", err)
+		s.logUpstreamReadError("fetch upstream models", err)
 		writeMappedAPIError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, upstreamModelsResponse{Models: models})
+	writeJSON(w, http.StatusOK, view)
 }

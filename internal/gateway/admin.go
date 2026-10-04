@@ -17,6 +17,8 @@ import (
 
 // AdminOptions：探测/缓存参数可注入（测试用短值，不真实等待 8s/30s）。
 type AdminOptions struct {
+	ReadTimeout    time.Duration // 只读查询总预算；默认15s
+	ModelsTimeout  time.Duration // 上游模型单次预算；默认12s
 	ProbeTimeout   time.Duration // 上游探测短超时；默认 8s
 	HealthTTL      time.Duration // 健康缓存 TTL；默认 30s
 	MaxUpdateBytes int64         // PUT 请求体上限；默认 64KiB
@@ -25,6 +27,12 @@ type AdminOptions struct {
 }
 
 func (o *AdminOptions) applyDefaults() {
+	if o.ReadTimeout <= 0 {
+		o.ReadTimeout = 15 * time.Second
+	}
+	if o.ModelsTimeout <= 0 {
+		o.ModelsTimeout = 12 * time.Second
+	}
 	if o.ProbeTimeout <= 0 {
 		o.ProbeTimeout = 8 * time.Second
 	}
@@ -45,10 +53,11 @@ func (o *AdminOptions) applyDefaults() {
 // AdminPlane 是 :8081 管理面（契约 openapi/gateway.yaml）：
 // 除 /healthz 外全部 Bearer admin-token；token 比较走 SHA-256 摘要 + 常量时间。
 type AdminPlane struct {
-	store       *Store
-	opts        AdminOptions
-	probeClient *http.Client
-	health      atomic.Pointer[healthEntry]
+	store        *Store
+	opts         AdminOptions
+	probeClient  *http.Client
+	modelsClient *http.Client
+	health       atomic.Pointer[healthEntry]
 }
 
 type healthEntry struct {
@@ -61,9 +70,10 @@ type healthEntry struct {
 func NewAdminPlane(store *Store, opts AdminOptions) *AdminPlane {
 	opts.applyDefaults()
 	return &AdminPlane{
-		store:       store,
-		opts:        opts,
-		probeClient: &http.Client{Transport: &http.Transport{Proxy: nil}},
+		store:        store,
+		opts:         opts,
+		probeClient:  &http.Client{Transport: &http.Transport{Proxy: nil}},
+		modelsClient: &http.Client{Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 }
 
@@ -84,6 +94,10 @@ func (a *AdminPlane) Handler() http.Handler {
 			a.auth(a.handleGetMetrics)(w, r)
 		case r.Method == http.MethodPost && r.URL.Path == "/admin/probe":
 			a.auth(a.handleProbe)(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/admin/upstreams":
+			a.auth(a.handleGetUpstreams)(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/admin/upstream-models":
+			a.auth(a.handleGetUpstreamModels)(w, r)
 		case strings.HasPrefix(r.URL.Path, "/admin/upstreams/"):
 			// 预置组三段式：/{alias}（PUT/DELETE，恰一段）与 /{alias}/activate|rename
 			// （POST）。后缀式匹配沿用既有语义：形状不合规的别名（含 %2F 穿越）

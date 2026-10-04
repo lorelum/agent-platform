@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
-	"github.com/lorelum/agent-platform/internal/k8s"
 	"github.com/lorelum/agent-platform/internal/lifecycle"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
@@ -63,27 +62,24 @@ func classifyAPIError(err error) (status int, code, message string) {
 	if errors.Is(err, errInvalidContainerState) {
 		return http.StatusConflict, "INVALID_STATE", "container state rejects session start"
 	}
-	// 上游名单拉取（#111）：调用方能区分凭据错误 / 端点不支持 / 超时。
-	if errors.Is(err, k8s.ErrUpstreamAliasNotFound) {
-		return http.StatusNotFound, "UPSTREAM_ALIAS_NOT_FOUND", "preset upstream alias is not configured"
-	}
-	if errors.Is(err, k8s.ErrUpstreamConfigMissing) {
-		return http.StatusServiceUnavailable, "UPSTREAM_NOT_CONFIGURED", "gateway upstream credentials are not configured"
-	}
-	if errors.Is(err, k8s.ErrUpstreamAuth) {
-		return http.StatusBadGateway, "UPSTREAM_AUTH_FAILED", "upstream rejected the configured credentials"
-	}
-	if errors.Is(err, k8s.ErrUpstreamUnsupported) {
-		return http.StatusBadGateway, "UPSTREAM_ENDPOINT_UNSUPPORTED", "upstream does not expose /v1/models"
-	}
-	if errors.Is(err, k8s.ErrUpstreamTimeout) {
-		return http.StatusGatewayTimeout, "UPSTREAM_TIMEOUT", "upstream models request timed out"
-	}
-	if errors.Is(err, k8s.ErrUpstreamUnreachable) {
-		return http.StatusBadGateway, "UPSTREAM_UNREACHABLE", "upstream models request failed"
-	}
 	var gatewayErr *gatewayclient.Error
 	if errors.As(err, &gatewayErr) {
+		switch gatewayErr.Code {
+		case "upstream_alias_not_found":
+			return 404, "UPSTREAM_ALIAS_NOT_FOUND", "preset upstream alias is not configured"
+		case "upstream_not_configured":
+			return 503, "UPSTREAM_NOT_CONFIGURED", "gateway upstream credentials are not configured"
+		case "upstream_auth_failed":
+			return 502, "UPSTREAM_AUTH_FAILED", "upstream rejected the configured credentials"
+		case "upstream_endpoint_unsupported":
+			return 502, "UPSTREAM_ENDPOINT_UNSUPPORTED", "upstream does not expose /v1/models"
+		case "upstream_timeout":
+			return 504, "UPSTREAM_TIMEOUT", "upstream models request timed out"
+		case "upstream_config_invalid", "upstream_unreachable":
+			return 502, "UPSTREAM_UNREACHABLE", "upstream models request failed"
+		case "gateway_capability_unsupported":
+			return 502, "GATEWAY_CAPABILITY_UNSUPPORTED", "gateway read capability is unsupported"
+		}
 		if gatewayErr.Status == http.StatusServiceUnavailable && errors.Is(gatewayErr.Err, gatewayclient.ErrNotConfigured) {
 			return http.StatusServiceUnavailable, "INTERNAL", "gateway integration is not configured"
 		}

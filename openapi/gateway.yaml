@@ -291,6 +291,73 @@ paths:
               schema:
                 $ref: "#/components/schemas/HealthView"
 
+  /admin/upstreams:
+    get:
+      operationId: getAdminUpstreams
+      summary: 安全预置组列表与实际生效快照匹配
+      description: >-
+        Bearer admin-token。总预算15s；一次Secret GET与入口一次Store快照。
+        完整且origin/key合法的组按alias排序，baseURL规范化，双同值取最小alias。
+        无快照仍返回列表且activeAlias=null；无组为[]。不是跨存储事务。
+        不修改generation/Apply/Patch。成功全响应最大1MiB，超限503 upstream_config_unavailable。
+        503 upstream_not_configured=Secret不存在；503 upstream_config_unavailable=读取失败；
+        504 upstream_config_timeout=Secret超时。401 unauthorized=管理鉴权失败。
+      responses:
+        '200':
+          description: 脱敏组列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpstreamsView'
+        '401':
+          $ref: '#/components/responses/UpstreamReadError'
+        '503':
+          $ref: '#/components/responses/UpstreamReadError'
+        '504':
+          $ref: '#/components/responses/UpstreamReadError'
+  /admin/upstream-models:
+    get:
+      operationId: getAdminUpstreamModels
+      summary: 只读模型id投影，不激活alias
+      description: >-
+        Bearer admin-token。缺省或空alias捕获实际Store快照；非空alias仅一次Secret GET，
+        捕获组凭据供在途请求使用，并发改名/替换/删除不改变捕获值，不重试/不Apply/不Patch。
+        总预算15s含Secret读取，单次上游最多12s；固定GET /v1/models，不转发调用者请求。
+        Proxy=nil，不跟随重定向。origin/key沿用生产矩阵，不放宽。
+        全响应最大1MiB，必须单个JSON文档；仅投影非空trim后id，保留顺序和重复。
+        错误固定脱敏：400 invalid_argument；404 upstream_alias_not_found；
+        503 upstream_not_configured（快照或Secret缺失）；503 upstream_config_unavailable；
+        504 upstream_config_timeout（Secret）；502 upstream_config_invalid（组值非法）；
+        502 upstream_auth_failed（上游401/403）；502 upstream_endpoint_unsupported（404/405）；
+        504 upstream_timeout（请求/读体）；502 upstream_unreachable（网络/TLS/其它状态/非法或过大JSON/无id）。
+        401 unauthorized仅管理鉴权失败。未知路径404 not_found不等于alias缺失。
+      parameters:
+        - name: alias
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 63
+            pattern: '^([a-z0-9]([a-z0-9-]*[a-z0-9])?)?$'
+      responses:
+        '200':
+          description: id最小投影
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpstreamModelList'
+        '400':
+          $ref: '#/components/responses/UpstreamReadError'
+        '401':
+          $ref: '#/components/responses/UpstreamReadError'
+        '404':
+          $ref: '#/components/responses/UpstreamReadError'
+        '502':
+          $ref: '#/components/responses/UpstreamReadError'
+        '503':
+          $ref: '#/components/responses/UpstreamReadError'
+        '504':
+          $ref: '#/components/responses/UpstreamReadError'
   /admin/upstreams/{alias}/activate:
     post:
       operationId: postAdminActivateUpstream
@@ -542,7 +609,40 @@ components:
         集群 Secret llm-gateway-secrets 的 admin-token（与上游 API key 分离，
         不可经 PUT /admin/config 修改；轮换走集群侧 Secret patch，经 watch 生效）。
 
+  responses:
+    UpstreamReadError:
+      description: 固定code/message，精确状态与code组合见端点描述；不含凭据、URL或原始错误
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
   schemas:
+    UpstreamsView:
+      type: object
+      additionalProperties: false
+      required: [groups, activeAlias]
+      properties:
+        groups:
+          type: array
+          items:
+            $ref: '#/components/schemas/UpstreamGroupView'
+        activeAlias:
+          type: [string, 'null']
+    UpstreamModelList:
+      type: object
+      additionalProperties: false
+      required: [models]
+      properties:
+        models:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id]
+            properties:
+              id:
+                type: string
+                minLength: 1
     Error:
       type: object
       required: [code, message]

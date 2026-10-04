@@ -42,9 +42,6 @@ type Server struct {
 	mux       *http.ServeMux
 	// runtimeSnap IPC 通道快照提供方（tcp 部署态 = runtime.Manager；nil = stdio 本地形态）。
 	runtimeSnap func(containerID string) (runtime.Snapshot, bool)
-	// upstream 上游名单拉取（k8s.Client 读网关 Secret + 代理 GET /v1/models）；
-	// nil = 未装配 Kubernetes，端点显式 503。
-	upstream k8s.UpstreamFetcher
 }
 
 // NewServerWithCreator 组装真实的容器创建编排器。
@@ -100,10 +97,6 @@ func newServer(cfg *config.Config, store *storage.Store, sessMgr *session.Manage
 func (s *Server) SetRuntimeSnapshotProvider(f func(containerID string) (runtime.Snapshot, bool)) {
 	s.runtimeSnap = f
 }
-
-// SetUpstreamFetcher 装配上游名单拉取（tcp/k8s 部署态 = k8s.Client）。
-// 未装配时 /v1/catalog/upstream-models 显式 503。
-func (s *Server) SetUpstreamFetcher(f k8s.UpstreamFetcher) { s.upstream = f }
 
 func (s *Server) routes() {
 	// 健康探针：不走业务鉴权；路径保持不变。
