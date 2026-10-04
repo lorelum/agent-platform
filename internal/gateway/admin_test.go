@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -159,8 +158,8 @@ func TestAdminPutChangeAccepted(t *testing.T) {
 	srv := newAdminServer(t, fake, nil)
 
 	code, m := adminDo(t, srv, "PUT", "/admin/config", `{"apiKey": "test-upstream-key-2"}`, true)
-	if code != http.StatusAccepted {
-		t.Fatalf("有效变更应 202, got %d（%v）", code, m)
+	if code != http.StatusOK {
+		t.Fatalf("有效变更应 200, got %d（%v）", code, m)
 	}
 	if m["generation"] != float64(2) {
 		t.Fatalf("generation: %v", m["generation"])
@@ -185,49 +184,34 @@ func TestAdminPutChangeAccepted(t *testing.T) {
 	}
 }
 
-func TestAdminPutPendingWindow(t *testing.T) {
+func TestAdminPutConfirmedResult(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
-	fake.OnPatchEnter = make(chan struct{}, 1)
-	fake.BlockPatch = make(chan struct{})
 	srv := newAdminServer(t, fake, nil)
-
-	code, m := adminDo(t, srv, "PUT", "/admin/config", `{"apiKey": "test-upstream-key-2"}`, true)
-	if code != http.StatusAccepted {
-		t.Fatalf("got %d", code)
+	code, m := adminDo(t, srv, "PUT", "/admin/config", `{"apiKey":"test-upstream-key-2"}`, true)
+	if code != 200 {
+		t.Fatalf("code=%d body=%v", code, m)
 	}
-	persist, _ := m["persistence"].(map[string]any)
-	if persist == nil || persist["status"] != "pending" {
-		t.Fatalf("202 响应应表达 pending（不得伪装已持久化）: %v", m["persistence"])
+	p, _ := m["persistence"].(map[string]any)
+	c, _ := m["confirmation"].(map[string]any)
+	if p["status"] != "synced" || c["semantics"] != "persist-first" || c["resourceVersion"] != "2" {
+		t.Fatalf("not confirmed: %v", m)
 	}
-	close(fake.BlockPatch)
-	eventually(t, "写回完成转 synced", func() bool {
-		_, m := adminDo(t, srv, "GET", "/admin/config", "", true)
-		p, _ := m["persistence"].(map[string]any)
-		return p != nil && p["status"] == "synced"
-	})
 }
 
 func TestAdminPutPatchFailureObservable(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
-	fake.FailNextPatch(errors.New("patch 网络错误"))
+	fake.FailNextPatch(ErrSecretWriteRejected)
 	srv := newAdminServer(t, fake, nil)
-
-	if code, _ := adminDo(t, srv, "PUT", "/admin/config", `{"apiKey": "test-upstream-key-2"}`, true); code != http.StatusAccepted {
-		t.Fatal("受理仍是 202（内存已生效）")
+	code, body := adminDo(t, srv, "PUT", "/admin/config", `{"apiKey":"test-upstream-key-2"}`, true)
+	if code != 503 || body["code"] != "config_write_rejected" {
+		t.Fatalf("code=%d body=%v", code, body)
 	}
-	eventually(t, "失败可观测", func() bool {
-		_, m := adminDo(t, srv, "GET", "/admin/config", "", true)
-		p, _ := m["persistence"].(map[string]any)
-		return p != nil && p["status"] == "failed"
-	})
-	_, m := adminDo(t, srv, "GET", "/admin/config", "", true)
-	p, _ := m["persistence"].(map[string]any)
-	if le, _ := p["lastError"].(string); le == "" {
-		t.Fatal("failed 状态必须携带非敏感 lastError")
+	_, current := adminDo(t, srv, "GET", "/admin/config", "", true)
+	if current["generation"] != float64(1) {
+		t.Fatal("rejected write changed generation")
 	}
-	// admin-token 不可经 PUT 修改：字段不在契约，属未知字段
-	if code, _ := adminDo(t, srv, "PUT", "/admin/config", `{"adminToken": "x"}`, true); code != http.StatusBadRequest {
-		t.Fatalf("adminToken 应作为未知字段拒绝: %d", code)
+	if code, _ := adminDo(t, srv, "PUT", "/admin/config", `{"adminToken":"x"}`, true); code != 400 {
+		t.Fatalf("adminToken not rejected: %d", code)
 	}
 }
 

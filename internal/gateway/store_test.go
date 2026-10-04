@@ -329,130 +329,8 @@ func TestApplyChangePersists(t *testing.T) {
 	}
 }
 
-func TestApplyPendingWindow(t *testing.T) {
-	fake := NewFakeSecretStore(testFields())
-	fake.OnPatchEnter = make(chan struct{}, 1)
-	fake.BlockPatch = make(chan struct{})
-	s := startTestStore(t, fake)
-
-	changed, _, err := s.Apply(context.Background(), nil, ptr("test-upstream-key-2"))
-	if err != nil || !changed {
-		t.Fatalf("apply: changed=%v err=%v", changed, err)
-	}
-	// patch 被阻塞期间：persistence 停留在 pending（202 语义的窗口证据）
-	if p := s.Persist(); p.Status != PersistPending {
-		t.Fatalf("写回阻塞期间应为 pending: %+v", p)
-	}
-	select {
-	case <-fake.OnPatchEnter:
-	case <-time.After(time.Second):
-		t.Fatal("patch 未进入")
-	}
-	close(fake.BlockPatch)
-	eventually(t, "patch 完成转 synced", func() bool { return s.Persist().Status == PersistSynced })
-}
-
-func TestApplyPatchFailureKeepsMemory(t *testing.T) {
-	fake := NewFakeSecretStore(testFields())
-	fake.FailNextPatch(errors.New("patch 网络错误"))
-	s := startTestStore(t, fake)
-
-	changed, _, err := s.Apply(context.Background(), nil, ptr("test-upstream-key-2"))
-	if err != nil || !changed {
-		t.Fatalf("apply: changed=%v err=%v", changed, err)
-	}
-	eventually(t, "写回失败标记 failed", func() bool { return s.Persist().Status == PersistFailed })
-	if p := s.Persist(); !strings.Contains(p.LastError, "patch 网络错误") {
-		t.Fatalf("LastError 应含非敏感摘要: %+v", p)
-	}
-	if s.Load().UpstreamAPIKey != "test-upstream-key-2" {
-		t.Fatal("内存应保持新配置（运行期不回滚）")
-	}
-	data, _, _ := fake.Get(context.Background())
-	if string(data.Fields[SecretKeyUpstreamAPIKey]) != "test-upstream-key-1" {
-		t.Fatal("Secret 应保持旧值（写回失败）")
-	}
-}
-
-// #183 P1：写回失败后（内存=新值、Secret=旧值），同值重提不得命中幂等跳过——
-// 必须以当前生效值强制重发 patch 并收敛，否则用户的「重试保存」永远无效，
-// 分歧只能等 Pod 重启或 relist 静默回滚。收敛重试不推进 generation（内容未变）。
-func TestApplySameValueAfterPatchFailureRepatches(t *testing.T) {
-	fake := NewFakeSecretStore(testFields())
-	fake.FailNextPatch(errors.New("patch 网络错误"))
-	s := startTestStore(t, fake)
-
-	changed, _, err := s.Apply(context.Background(), nil, ptr("test-upstream-key-2"))
-	if err != nil || !changed {
-		t.Fatalf("apply: changed=%v err=%v", changed, err)
-	}
-	eventually(t, "写回失败标记 failed", func() bool { return s.Persist().Status == PersistFailed })
-
-	// 同值重提：changed=false、generation 不变，但必须重发 patch
-	changed2, gen2, err := s.Apply(context.Background(), nil, ptr("test-upstream-key-2"))
-	if err != nil {
-		t.Fatalf("同值重提: %v", err)
-	}
-	if changed2 {
-		t.Fatal("同值重提不应视为配置变更（changed=false）")
-	}
-	if gen2 != s.Load().Generation {
-		t.Fatalf("收敛重试不应推进 generation: gen=%d current=%d", gen2, s.Load().Generation)
-	}
-	eventually(t, "同值重提收敛为 synced", func() bool { return s.Persist().Status == PersistSynced })
-	data, _, _ := fake.Get(context.Background())
-	if string(data.Fields[SecretKeyUpstreamAPIKey]) != "test-upstream-key-2" {
-		t.Fatalf("Secret 应收敛到生效值（修复内存/Secret 分歧）: %s", data.Fields[SecretKeyUpstreamAPIKey])
-	}
-	// 计数器口径（#183 P4）：一次切换（首次 Apply）、一次写回失败、无 relist 覆盖
-	m := s.Metrics()
-	if m.SwitchAdmin != 1 || m.WritebackFailures != 1 || m.RelistOverwrites != 0 {
-		t.Fatalf("计数器：switchAdmin=%d writebackFailures=%d relistOverwrites=%d", m.SwitchAdmin, m.WritebackFailures, m.RelistOverwrites)
-	}
-}
-
-// #183 P1 全链路（现状钉住）：写回失败 → watch 断线 relist 以 Secret 旧值覆盖
-// 内存（生效配置静默回滚、失败信号消失、persistence 翻回 synced）→ 回滚后再
-// 保存同值走正常变更路径收敛。relistOverwrites 计数器是这条静默路径的观测面。
-func TestApplyWritebackFailureRelistRollbackChain(t *testing.T) {
-	fake := NewFakeSecretStore(testFields())
-	fake.FailNextPatch(errors.New("patch 网络错误"))
-	s := startTestStore(t, fake)
-
-	if _, _, err := s.Apply(context.Background(), nil, ptr("test-upstream-key-2")); err != nil {
-		t.Fatalf("apply: %v", err)
-	}
-	eventually(t, "写回失败标记 failed", func() bool { return s.Persist().Status == PersistFailed })
-	if got := s.Load().UpstreamAPIKey; got != "test-upstream-key-2" {
-		t.Fatalf("失败后内存应保持新值: %s", got)
-	}
-
-	// 触发 relist 收敛：注入 runWatch 断线重连后合成的 Relist 事件（Secret 现值
-	// = 旧 key-1，patch 未落）→ controller 以 Secret 覆盖内存。fake 的已建立
-	// watch 不会自行断线（FailNextWatch 只影响下一次调用），在 controller 边界
-	// 用带 Relist 标记的事件等价模拟；runWatch 的重连合成链路由
-	// TestK8sRESTPlainObjectWatchRedactedThroughStore 以真 REST 源覆盖。
-	cur, _, _ := fake.Get(context.Background())
-	fake.Emit(Event{Type: EventModified, RV: "1", Data: cur, Relist: true})
-	eventually(t, "relist 静默回滚到 Secret 旧值且转 synced", func() bool {
-		return s.Load().UpstreamAPIKey == "test-upstream-key-1" && s.Persist().Status == PersistSynced
-	})
-	m := s.Metrics()
-	if m.RelistOverwrites < 1 || m.SwitchSecretWatch < 1 {
-		t.Fatalf("计数器：relistOverwrites=%d switchSecretWatch=%d", m.RelistOverwrites, m.SwitchSecretWatch)
-	}
-
-	// 回滚后再保存同值：内存=旧值 → 正常变更路径 → Secret 收敛
-	changed, _, err := s.Apply(context.Background(), nil, ptr("test-upstream-key-2"))
-	if err != nil || !changed {
-		t.Fatalf("回滚后重提应走正常变更路径: changed=%v err=%v", changed, err)
-	}
-	eventually(t, "重提收敛为 synced", func() bool { return s.Persist().Status == PersistSynced })
-	data, _, _ := fake.Get(context.Background())
-	if string(data.Fields[SecretKeyUpstreamAPIKey]) != "test-upstream-key-2" {
-		t.Fatal("Secret 应收敛到重提值")
-	}
-}
+// The former memory-first pending/repatch/relist-rollback cases are superseded
+// by persistfirst_test.go: no unconfirmed candidate is published.
 
 func TestWatchExternalPatchHotReload(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
@@ -589,34 +467,20 @@ func TestLWWExternalWinsWhenWrittenLater(t *testing.T) {
 // 必须把 failed 收敛回 synced（旧实现只认 pending，failed 永不清除）。
 func TestPatchFailureThenExternalConvergeRecoversSynced(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
-	fake.FailNextPatch(errors.New("patch 网络错误"))
+	fake.FailNextPatch(errors.New("transport failed"))
 	s := startTestStore(t, fake)
-
-	if changed, _, err := s.Apply(context.Background(), nil, ptr("test-upstream-key-2")); err != nil || !changed {
-		t.Fatalf("apply: changed=%v err=%v", changed, err)
+	if _, _, err := s.Apply(context.Background(), nil, ptr("test-upstream-key-2")); err == nil {
+		t.Fatal("unknown write must not succeed")
 	}
-	eventually(t, "写回失败标记 failed", func() bool { return s.Persist().Status == PersistFailed })
-	if s.Persist().LastError == "" {
-		t.Fatal("failed 应携带 lastError")
+	if s.Load().UpstreamAPIKey != "test-upstream-key-1" {
+		t.Fatal("failed candidate must not publish")
 	}
-
-	// 运维补写与内存一致的正确值（fake: 失败 patch 不递增 rv → ExternalPatch 到 2）
 	fake.ExternalPatch(map[string]string{SecretKeyUpstreamAPIKey: "test-upstream-key-2"})
-	eventually(t, "同内容补写收敛回 synced", func() bool { return s.Persist().Status == PersistSynced })
-	p := s.Persist()
-	if p.LastError != "" {
-		t.Fatalf("lastError 应清除: %+v", p)
-	}
-	if p.ResourceVersion != "2" {
-		t.Fatalf("游标应随同内容事件推进: %+v", p)
-	}
-	if s.Load().Generation != 2 || s.Load().UpstreamAPIKey != "test-upstream-key-2" {
-		t.Fatal("内容一致不得 bump generation / 不得改变内存")
-	}
+	eventually(t, "external persisted update is applied", func() bool {
+		return s.Load().UpstreamAPIKey == "test-upstream-key-2" && s.Persist().Status == PersistSynced
+	})
 }
 
-// 删除/坏内容 failed 后恢复原值（内容与内存一致）同样收敛 synced；
-// relist 合成 MODIFIED 与 watch 事件走同一 handleEvent 路径，分支级覆盖即端到端覆盖。
 func TestFailedStateRecoversOnSameContentRestore(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	s := startTestStore(t, fake)

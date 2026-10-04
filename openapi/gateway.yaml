@@ -44,8 +44,7 @@ info:
     - 请求体上限默认 32 MiB：Content-Length 超限在建立上游请求前返回 413，
       未知长度由 MaxBytesReader 兜底截断。
 
-    管理面写回语义：PUT 生效于内存快照（原子替换，在途请求持旧快照完成），
-    随后异步写回 Secret；生效顺序以 Secret 成功写入顺序（resourceVersion）为准。
+    管理面 persist-first：先持久化再发布；成功统一200，confirmation 与 generation 属于响应捕获快照。
 servers:
   - name: data-plane
     url: http://gateway:8080
@@ -153,7 +152,14 @@ paths:
                 $ref: "#/components/schemas/Error"
     put:
       operationId: putAdminConfig
-      summary: 更新配置（内存原子替换 + 异步写回 Secret）
+      description: >
+        persist-first 写预算：CP端到端20s包含能力GET，Gateway处理总15s。
+        写前GET缺少或非法confirmation时CP返回503 GATEWAY_CAPABILITY_UNSUPPORTED且不发写请求。
+        503 config_write_rejected/GATEWAY_CONFIG_WRITE_REJECTED为明确拒绝；
+        504 config_write_unknown/GATEWAY_CONFIG_WRITE_UNKNOWN为结果未知，可能已变更，刷新核验且不自动重试；
+        503 config_publish_failed/GATEWAY_CONFIG_PUBLISH_FAILED为已持久化但发布失败；
+        504 config_apply_timeout/GATEWAY_CONFIG_APPLY_TIMEOUT为未开始处理即超时。
+      summary: 更新配置（persist-first 确认保存）
       security:
         - AdminBearer: []
       requestBody:
@@ -163,17 +169,22 @@ paths:
             schema:
               $ref: "#/components/schemas/ConfigUpdate"
       responses:
-        "200":
-          description: >
-            与当前配置完全相同（幂等）：generation 不变，不触发 Secret patch。
+        "503":
+          description: config_write_rejected（明确拒绝）或 config_publish_failed（已持久化但不能安全发布）。
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ConfigView"
-        "202":
+                $ref: "#/components/schemas/Error"
+        "504":
+          description: config_write_unknown（提交或写结果不能确认，可能已变更）或 config_apply_timeout（未开始处理即期限耗尽）；刷新核验，不自动重试。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+        "200":
           description: >
-            有效变更已接受：内存快照已原子替换（generation+1），Secret 写回
-            进行中（persistence=pending），响应体反映受理后状态。
+            已确认持久化且本实例发布，confirmation 绑定本次源版本与 generation；同值仍核验持久化。
           content:
             application/json:
               schema:
@@ -242,10 +253,10 @@ paths:
       summary: 热载健康事件计数（只读，不含配置值）
       description: >
         进程内计数器快照（重启清零）：上游切换次数（按来源分管理面 Apply
-        与 secret-watch 热载）、watch 重连与错误、Apply 写回 Secret 失败、
-        以及 relist 结果覆盖内存次数——后者是「写回失败后生效配置被
-        Secret 旧值静默回滚」的观测面。字段全部为非负整数计数，不含任何
-        配置值或密钥。
+        与 secret-watch 热载）、watch 重连与错误、同步 Patch 未确认/拒绝次数
+        （writebackFailures）、relist 实际生效内容变更次数（relistOverwrites）。
+        保留既有 wire 字段名，不表示异步补写或未持久化配置回滚。
+        字段全部为非负整数计数，不含任何配置值或密钥。
       security:
         - AdminBearer: []
       responses:
@@ -367,7 +378,7 @@ paths:
         upstream-<alias>-api-key，把两个值拷入生效槽 upstream-base-url /
         upstream-api-key（key 值只在网关进程与 Secret 之间流转，不进日志、
         不回显）。走与 PUT /admin/config 相同的 Store.Apply 语义：有效变更
-        generation +1 并在数据面秒级热生效，异步写回 Secret。
+        先持久化，再安全发布；成功统一 200。处理总预算 15s 含 alias GET、排队、patch 与核验。
       security:
         - AdminBearer: []
       parameters:
@@ -378,14 +389,21 @@ paths:
             type: string
             pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
       responses:
-        "200":
-          description: 幂等（生效槽已是该组取值，未变更）
+        "503":
+          description: config_write_rejected（明确拒绝）或 config_publish_failed（已持久化但不能安全发布）。
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ConfigView"
-        "202":
-          description: 已切换（generation 递增）
+                $ref: "#/components/schemas/Error"
+        "504":
+          description: config_write_unknown（提交或写结果不能确认，可能已变更）或 config_apply_timeout（未开始处理即期限耗尽）；刷新核验，不自动重试。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+        "200":
+          description: 已确认持久化且本实例发布，返回本次确认快照。
           content:
             application/json:
               schema:
@@ -650,7 +668,7 @@ components:
         code:
           type: string
           description: 机器可读错误码
-          examples: [unauthorized, invalid_argument, payload_too_large, upstream_unavailable, upstream_timeout]
+          examples: [unauthorized, invalid_argument, payload_too_large, config_write_rejected, config_write_unknown, config_publish_failed, config_apply_timeout, upstream_unavailable, upstream_timeout]
         message:
           type: string
           description: 人可读错误说明（脱敏：不含 key/token/完整上游 URL）
@@ -729,25 +747,37 @@ components:
         status:
           type: string
           enum: [synced, pending, failed]
-          description: >
-            synced=内存与 Secret 一致；pending=PUT 已受理、写回进行中；
-            failed=写回失败或 Secret 不可读/内容非法（此时数据面持
-            last-known-good 继续服务，ADR 0003）。
+          description: 配置源健康；synced/failed 为新网关状态，pending 仅兼容旧网关读取，与本次写操作结果独立。
+
         resourceVersion:
           type:
             - string
             - "null"
-          description: 当前生效配置对应的 Secret resourceVersion
+          description: 配置源健康最近观测的 Secret resourceVersion，不是本次保存凭证。
         lastError:
           type:
             - string
             - "null"
-          description: 最近一次持久化/加载失败的非敏感摘要（不含任何值）
+          description: 最近一次配置源读取/加载失败的非敏感摘要（不含任何值）
+
+    Confirmation:
+      type: object
+      required: [semantics, resourceVersion]
+      properties:
+        semantics:
+          type: string
+          enum: [persist-first]
+        resourceVersion:
+          type: string
+          minLength: 1
+      description: 响应捕获快照的配置源版本；与顶层 generation 绑定。确认已持久化且本实例发布，不承诺全副本或上游可用。
 
     ConfigView:
       type: object
       required: [upstreamBaseURL, apiKey, generation, loadedAt, persistence]
       properties:
+        confirmation:
+          $ref: "#/components/schemas/Confirmation"
         upstreamBaseURL:
           type: string
           description: >
@@ -782,7 +812,7 @@ components:
           description: >
             新的 origin-only 上游地址；空字符串=400；目标矩阵外=400
             （http 仅 :3000；https 仅默认/显式 443——显式 :443 与裸 host
-            等价，等价 PUT 幂等不触发写回；IPv6 与私网/环回/链路本地
+            等价，等价 PUT 仍核验持久化，不虚增 generation；IPv6 与私网/环回/链路本地
             literal 拒绝，ADR 0004）
         apiKey:
           type:
@@ -838,7 +868,7 @@ components:
           description: 当前生效配置代数
         switchAdmin:
           type: integer
-          description: 管理面 Apply 引发的配置切换次数（受理即生效口径）
+          description: 管理面 Apply 确认持久化后发布引发的配置切换次数
         switchSecretWatch:
           type: integer
           description: watch 流内事件引发的热载次数（外部 kubectl patch 等）
@@ -850,12 +880,11 @@ components:
           description: watch ERROR 事件与 relist 失败次数
         writebackFailures:
           type: integer
-          description: Apply 受理后写回 Secret 失败次数（失败后同值重提会强制重发）
+          description: 同步 Patch 未确认/拒绝次数；保留既有 wire 字段名，不表示最终写入必定失败，无后台补写。
         relistOverwrites:
           type: integer
           description: >
-            relist 结果覆盖内存次数——写回失败后重连时，生效配置被 Secret
-            旧值回滚的静默路径计数（auditLog 有痕，此处量化）
+            relist 实际生效内容变更次数；保留既有 wire 字段名，同内容重放不计数，不表示未持久化配置回滚。
 
     HealthzView:
       type: object

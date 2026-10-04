@@ -25,8 +25,8 @@ func TestAdminActivateUpstreamAlias(t *testing.T) {
 	srv := newAdminServer(t, fake, nil)
 
 	status, body := adminDo(t, srv, "POST", "/admin/upstreams/corp/activate", "", true)
-	if status != 202 {
-		t.Fatalf("首次激活状态码 = %d, 期望 202；body=%v", status, body)
+	if status != 200 {
+		t.Fatalf("首次激活状态码 = %d, 期望 200；body=%v", status, body)
 	}
 	if got := body["upstreamBaseURL"]; got != "http://upstream.example:3010" {
 		t.Fatalf("生效 baseURL = %v, 期望预置组取值", got)
@@ -148,12 +148,12 @@ func TestManualPutThenAliasActivate(t *testing.T) {
 	fake := NewFakeSecretStore(presetFields())
 	srv := newAdminServer(t, fake, nil)
 
-	if status, _ := adminDo(t, srv, "PUT", "/admin/config", `{"upstreamBaseURL":"http://upstream.example:3001"}`, true); status != 202 {
-		t.Fatalf("手工 PUT 状态码 = %d, 期望 202", status)
+	if status, _ := adminDo(t, srv, "PUT", "/admin/config", `{"upstreamBaseURL":"http://upstream.example:3001"}`, true); status != 200 {
+		t.Fatalf("手工 PUT 状态码 = %d, 期望 200", status)
 	}
 	status, body := adminDo(t, srv, "POST", "/admin/upstreams/corp/activate", "", true)
-	if status != 202 {
-		t.Fatalf("手工切换后激活预置组状态码 = %d, 期望 202；body=%v", status, body)
+	if status != 200 {
+		t.Fatalf("手工切换后激活预置组状态码 = %d, 期望 200；body=%v", status, body)
 	}
 	if got := body["upstreamBaseURL"]; got != "http://upstream.example:3010" {
 		t.Fatalf("生效 baseURL = %v, 期望预置组取值", got)

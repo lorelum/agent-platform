@@ -146,17 +146,27 @@ export function UpstreamGroupsCard({
       const next = await withNetworkGuard(() => activateGatewayUpstream(group.alias));
       onConfigChanged(next);
       setSwitching(null);
-      setNotice(`已切到预置组「${group.alias}」（generation ${next.generation}）；下一次请求起生效`);
+      setNotice(`已确认保存并切到预置组「${group.alias}」（generation ${next.generation}）；下一次请求起生效`);
       await load();
       onConfigRefresh();
     });
+  }
+
+  async function activateAfterSave(alias: string) {
+    try {
+      return await withNetworkGuard(() => activateGatewayUpstream(alias));
+    } catch (err) {
+      setNotice('第一步保存组已成功；第二步激活未确认成功。组已保存，生效配置可能已变更，请刷新核验，不要自动重试。');
+      throw err;
+    }
   }
 
   async function onCreate(alias: string, baseURL: string, apiKey: string, alsoSwitch: boolean, replaced: Group | null) {
     await run(async () => {
       const created = await withNetworkGuard(() => putGatewayUpstreamGroup(alias, { baseURL, apiKey }));
       if (alsoSwitch) {
-        const next = await withNetworkGuard(() => activateGatewayUpstream(alias));
+        setNotice('第一步：预置组已保存；第二步激活进行中，若失败则组仍已保存，请刷新核验。');
+        const next = await activateAfterSave(alias);
         onConfigChanged(next);
       }
       setCreating(false);
@@ -178,15 +188,16 @@ export function UpstreamGroupsCard({
         setNotice(`已改名为「${res.group.alias}」，重绑 ${res.rebound.length} 个 profile${failed}`);
       } else {
         const saved = await withNetworkGuard(() => putGatewayUpstreamGroup(group.alias, { baseURL, apiKey }));
-        setEditing(null);
         if (alsoSwitch) {
-          const next = await withNetworkGuard(() => activateGatewayUpstream(saved.alias));
+          setNotice('第一步：组凭据已保存；第二步激活进行中，若失败则组仍已保存，请刷新核验。');
+          const next = await activateAfterSave(saved.alias);
           onConfigChanged(next);
           setNotice(`已更新组「${saved.alias}」的凭据（指纹 ${group.keyFingerprint} → ${saved.keyFingerprint}）并已切换到新凭据（generation ${next.generation}）；下一次请求起生效`);
         } else {
           setNotice(`已更新组「${saved.alias}」的凭据（指纹 ${group.keyFingerprint} → ${saved.keyFingerprint}）；生效槽仍是旧值，需点「切换到此组」才会生效`);
         }
       }
+      setEditing(null);
       await load();
       onConfigRefresh();
     });

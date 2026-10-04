@@ -16,11 +16,13 @@ const DefaultMaxBodyBytes int64 = 32 << 20
 // 请求入口捕获后全程只读——这是「在途请求持旧配置完成」的机制本体；
 // 替换 = 构造新快照 + atomic store（见 store.go），绝不原地修改。
 type ConfigSnapshot struct {
-	Generation     uint64
-	UpstreamOrigin *url.URL // 已校验 origin-only：scheme+host[:port]，无 path/query/fragment/userinfo
-	UpstreamAPIKey string   // 原始字节（不 trim；指纹与注入上游的值同源）
-	MaxBodyBytes   int64
-	LoadedAt       time.Time
+	Generation      uint64
+	ResourceVersion string   // Version of the complete Secret used for this publication, not watch cursor.
+	adminToken      string   // Kept in the same immutable snapshot as the upstream pair.
+	UpstreamOrigin  *url.URL // 已校验 origin-only：scheme+host[:port]，无 path/query/fragment/userinfo
+	UpstreamAPIKey  string   // 原始字节（不 trim；指纹与注入上游的值同源）
+	MaxBodyBytes    int64
+	LoadedAt        time.Time
 }
 
 // UpstreamMatrixPolicy 是上游目标矩阵（ADR 0004，#193 迁移修订）：端口矩阵 +

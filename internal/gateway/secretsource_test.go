@@ -25,6 +25,7 @@ type FakeSecretStore struct {
 	rv       int
 	deleted  bool
 	watchers map[*fakeWatcher]struct{}
+	history  []Event
 
 	deliverMu sync.Mutex // 事件投递串行化（获取顺序 = rv 顺序，见上）
 
@@ -41,7 +42,7 @@ type FakeSecretStore struct {
 	watchLifetime time.Duration
 
 	// OnPatchEnter 非空时，每次 Patch 进入时发一个信号（非阻塞）——
-	// 用于测试「PUT 202 已返回而写回仍 pending」的窗口。
+	// 用于测试 persist-first 写调用保持等待，不提前返回。
 	OnPatchEnter chan struct{}
 	// BlockPatch 非空时，Patch 阻塞直到该 chan 关闭（测试用）。
 	BlockPatch chan struct{}
@@ -97,13 +98,17 @@ func (f *FakeSecretStore) Get(ctx context.Context) (SecretData, string, error) {
 // preconditionRV 非空且与当前 rv 不一致 → ErrSecretConflict，本次写入不应用
 // （#186：对齐真实 apiserver 的 merge-patch 前置条件语义）。mutateBeforePatch
 // 钩子在前置条件检查前生效（模拟读-判-写窗口内的并发外部写）。
-func (f *FakeSecretStore) Patch(ctx context.Context, set map[string][]byte, remove []string, preconditionRV string) (string, error) {
+func (f *FakeSecretStore) Patch(ctx context.Context, set map[string][]byte, remove []string, preconditionRV string) (SecretData, string, error) {
 	f.mu.Lock()
+	if f.deleted {
+		f.mu.Unlock()
+		return SecretData{}, "", fmt.Errorf("%w: Secret missing", ErrSecretWriteRejected)
+	}
 	if f.patchErr != nil {
 		err := f.patchErr
 		f.patchErr = nil
 		f.mu.Unlock()
-		return "", err
+		return SecretData{}, "", err
 	}
 	if f.mutateBeforePatch != nil {
 		for k, v := range f.mutateBeforePatch {
@@ -115,7 +120,7 @@ func (f *FakeSecretStore) Patch(ctx context.Context, set map[string][]byte, remo
 	if preconditionRV != "" && preconditionRV != strconv.Itoa(f.rv) {
 		cur := strconv.Itoa(f.rv)
 		f.mu.Unlock()
-		return "", fmt.Errorf("%w: 前置条件 rv=%s != 当前 rv=%s（窗口内并发写）", ErrSecretConflict, preconditionRV, cur)
+		return SecretData{}, "", fmt.Errorf("%w: 前置条件 rv=%s != 当前 rv=%s（窗口内并发写）", ErrSecretConflict, preconditionRV, cur)
 	}
 	if f.OnPatchEnter != nil {
 		select {
@@ -124,7 +129,12 @@ func (f *FakeSecretStore) Patch(ctx context.Context, set map[string][]byte, remo
 		}
 	}
 	if f.BlockPatch != nil {
-		<-f.BlockPatch
+		select {
+		case <-f.BlockPatch:
+		case <-ctx.Done():
+			f.mu.Unlock()
+			return SecretData{}, "", ctx.Err()
+		}
 	}
 	for k, v := range set {
 		f.fields[k] = append([]byte(nil), v...)
@@ -135,14 +145,9 @@ func (f *FakeSecretStore) Patch(ctx context.Context, set map[string][]byte, remo
 	f.rv++
 	rv := strconv.Itoa(f.rv)
 	data := SecretData{Fields: copyBytes(f.fields)}
-	deleted := f.deleted
 	ws := f.snapshotWatchersLocked()
-	if deleted {
-		f.mu.Unlock()
-		return rv, nil
-	}
 	f.orderedDeliverLocked(ws, Event{Type: EventModified, RV: rv, Data: data})
-	return rv, nil
+	return data, rv, nil
 }
 
 // MutateBeforePatch 设定一次性注入：下一次 Patch 在前置条件检查前先应用这组
@@ -172,7 +177,20 @@ func (f *FakeSecretStore) Watch(ctx context.Context, sinceRV string, events chan
 	w := &fakeWatcher{ch: events, done: make(chan struct{})}
 	f.watchers[w] = struct{}{}
 	lifetime := f.watchLifetime
+	history := append([]Event(nil), f.history...)
+	f.deliverMu.Lock()
 	f.mu.Unlock()
+	since, _ := strconv.Atoi(sinceRV)
+	for _, ev := range history {
+		version, _ := strconv.Atoi(ev.RV)
+		if version > since {
+			select {
+			case events <- ev:
+			case <-ctx.Done():
+			}
+		}
+	}
+	f.deliverMu.Unlock()
 
 	if lifetime > 0 {
 		timer := time.NewTimer(lifetime)
@@ -279,6 +297,9 @@ func (f *FakeSecretStore) snapshotWatchersLocked() []*fakeWatcher {
 func (f *FakeSecretStore) orderedDeliverLocked(ws []*fakeWatcher, ev Event) {
 	f.deliverMu.Lock()
 	defer f.deliverMu.Unlock()
+	if ev.Type == EventModified || ev.Type == EventDeleted {
+		f.history = append(f.history, ev)
+	}
 	f.mu.Unlock()
 	for _, w := range ws {
 		select {

@@ -17,9 +17,9 @@ func TestHTTPClientRoutesAndAuth(t *testing.T) {
 		case "/admin/config":
 			adminAuth = r.Header.Get("Authorization")
 			if r.Method == http.MethodPut {
-				w.WriteHeader(http.StatusAccepted)
+				w.WriteHeader(http.StatusOK)
 			}
-			_, _ = w.Write([]byte("{\"upstreamBaseURL\":\"https://api.example.com\",\"apiKey\":{\"configured\":true,\"fingerprint\":\"sha256:12345678…abcd\"},\"generation\":2,\"loadedAt\":\"2026-09-10T00:00:00Z\",\"persistence\":{\"status\":\"pending\",\"resourceVersion\":\"2\",\"lastError\":\"\"}}"))
+			_, _ = w.Write([]byte("{\"upstreamBaseURL\":\"https://api.example.com\",\"apiKey\":{\"configured\":true,\"fingerprint\":\"sha256:12345678…abcd\"},\"generation\":2,\"loadedAt\":\"2026-09-10T00:00:00Z\",\"confirmation\":{\"semantics\":\"persist-first\",\"resourceVersion\":\"2\"},\"persistence\":{\"status\":\"synced\",\"resourceVersion\":\"2\",\"lastError\":\"\"}}"))
 		case "/v1/models":
 			dataAuth = r.Header.Get("Authorization")
 			_, _ = w.Write([]byte("{\"data\":[{\"id\":\"model-a\"}]}"))

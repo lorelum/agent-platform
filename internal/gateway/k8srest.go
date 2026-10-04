@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -70,7 +71,7 @@ func NewK8sRESTStore(apiBase, namespace, secretName, tokenFile, caFile string) (
 		namespace:  namespace,
 		secretName: secretName,
 		tokenFile:  tokenFile,
-		client:     &http.Client{Transport: transport},
+		client:     &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}, nil
 }
 
@@ -248,10 +249,10 @@ func watchEvent(typ string, obj secretObject) (Event, error) {
 // 与 apiserver 当前值不一致 → 409 → ErrSecretConflict（写入不落盘）。这是
 // k8s API 的标准 PATCH 语义（patch 中包含 resourceVersion 即视为前置条件）；
 // #186 起预置组写路径使用，live 行为验证项见该 issue。
-func (s *K8sRESTStore) Patch(ctx context.Context, set map[string][]byte, remove []string, preconditionRV string) (string, error) {
+func (s *K8sRESTStore) Patch(ctx context.Context, set map[string][]byte, remove []string, preconditionRV string) (SecretData, string, error) {
 	tok, err := s.token()
 	if err != nil {
-		return "", err
+		return SecretData{}, "", fmt.Errorf("%w: request could not be prepared", ErrSecretWriteRejected)
 	}
 	fields := make(map[string]any, len(set)+len(remove))
 	for k, v := range set {
@@ -266,11 +267,11 @@ func (s *K8sRESTStore) Patch(ctx context.Context, set map[string][]byte, remove 
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
-		return "", fmt.Errorf("编码 merge patch: %w", err)
+		return SecretData{}, "", fmt.Errorf("%w: patch encoding", ErrSecretWriteRejected)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, s.apiBase.String()+s.secretPath(), bytes.NewReader(raw))
 	if err != nil {
-		return "", err
+		return SecretData{}, "", fmt.Errorf("%w: request could not be prepared", ErrSecretWriteRejected)
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", "application/merge-patch+json")
@@ -278,19 +279,25 @@ func (s *K8sRESTStore) Patch(ctx context.Context, set map[string][]byte, remove 
 
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("patch secret: %w", err)
+		return SecretData{}, "", fmt.Errorf("patch secret: %w", err)
 	}
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusOK:
-	case resp.StatusCode == http.StatusConflict:
-		return "", fmt.Errorf("%w: %s/%s（读-判-写窗口内有并发写）", ErrSecretConflict, s.namespace, s.secretName)
+	case resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout:
+		if resp.StatusCode != http.StatusConflict {
+			return SecretData{}, "", fmt.Errorf("%w: HTTP %d", ErrSecretWriteRejected, resp.StatusCode)
+		}
+		return SecretData{}, "", fmt.Errorf("%w: %s/%s（读-判-写窗口内有并发写）", ErrSecretConflict, s.namespace, s.secretName)
 	default:
-		return "", fmt.Errorf("patch secret: HTTP %d", resp.StatusCode)
+		return SecretData{}, "", fmt.Errorf("patch secret: HTTP %d", resp.StatusCode)
 	}
 	var obj secretObject
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&obj); err != nil {
-		return "", fmt.Errorf("解析 patch 响应: %w", err)
+		return SecretData{}, "", fmt.Errorf("解析 patch 响应: %w", err)
 	}
-	return obj.Metadata.ResourceVersion, nil
+	if strings.TrimSpace(obj.Metadata.ResourceVersion) == "" {
+		return SecretData{}, "", errors.New("patch response missing resourceVersion")
+	}
+	return SecretData{Fields: obj.Data}, obj.Metadata.ResourceVersion, nil
 }

@@ -79,12 +79,18 @@ type Persistence struct {
 	LastError       *string `json:"lastError"`
 }
 
+type Confirmation struct {
+	Semantics       string `json:"semantics"`
+	ResourceVersion string `json:"resourceVersion"`
+}
+
 type ConfigView struct {
-	UpstreamBaseURL string      `json:"upstreamBaseURL"`
-	APIKey          APIKeyView  `json:"apiKey"`
-	Generation      uint64      `json:"generation"`
-	LoadedAt        time.Time   `json:"loadedAt"`
-	Persistence     Persistence `json:"persistence"`
+	Confirmation    *Confirmation `json:"confirmation,omitempty"`
+	UpstreamBaseURL string        `json:"upstreamBaseURL"`
+	APIKey          APIKeyView    `json:"apiKey"`
+	Generation      uint64        `json:"generation"`
+	LoadedAt        time.Time     `json:"loadedAt"`
+	Persistence     Persistence   `json:"persistence"`
 }
 
 // UpstreamGroupView 是网关管理面 PUT/DELETE/rename 的预置组视图（#156）。
@@ -237,11 +243,7 @@ func (c *HTTPClient) UpdateConfig(ctx context.Context, update ConfigUpdate) (Con
 	if len(raw) > MaxConfigBodyBytes {
 		return ConfigView{}, &Error{Operation: "/admin/config", Status: http.StatusBadRequest, Err: errors.New("request body too large")}
 	}
-	resp, err := c.adminRequest(ctx, http.MethodPut, "/admin/config", strings.NewReader(string(raw)))
-	if err != nil {
-		return ConfigView{}, err
-	}
-	return decodeJSONResponse[ConfigView](resp, "/admin/config")
+	return c.writeConfig(ctx, http.MethodPut, "/admin/config", strings.NewReader(string(raw)))
 }
 
 // ActivateUpstream 调用管理面 POST /admin/upstreams/{alias}/activate。
@@ -251,11 +253,7 @@ func (c *HTTPClient) ActivateUpstream(ctx context.Context, alias string) (Config
 		return ConfigView{}, &Error{Operation: "/admin/upstreams/{alias}/activate", Status: http.StatusBadRequest, Err: errors.New("invalid upstream alias")}
 	}
 	path := "/admin/upstreams/" + alias + "/activate"
-	resp, err := c.adminRequest(ctx, http.MethodPost, path, nil)
-	if err != nil {
-		return ConfigView{}, err
-	}
-	return decodeJSONResponse[ConfigView](resp, path)
+	return c.writeConfig(ctx, http.MethodPost, path, nil)
 }
 
 // PutUpstreamGroup 调用管理面 PUT /admin/upstreams/{alias}（#156）：建/整体替换一组。

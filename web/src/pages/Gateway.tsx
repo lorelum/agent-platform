@@ -239,9 +239,14 @@ function ConfigCard({
           </Field>
           <Field label="generation">{config.generation}</Field>
           <Field label="加载时间">{config.loadedAt}</Field>
-          <Field label="Secret 持久化">
+          <Field label="已发布源版本">
+            <span className="mono">{config.confirmation?.resourceVersion ?? '—（旧网关未提供确认）'}</span>
+            <div className="muted">当前已发布配置快照的源版本；读取结果不是本次保存操作凭证。</div>
+          </Field>
+          <Field label="配置源健康">
             <StatusBadge value={config.persistence.status} />
-            <span className="muted"> resourceVersion: {config.persistence.resourceVersion ?? '—'}</span>
+            <span className="muted"> 观察游标: {config.persistence.resourceVersion ?? '—'}</span>
+            <div className="muted">配置源最近观测的 resourceVersion，不是已发布源版本或保存操作凭证。</div>
             {config.persistence.lastError ? <div className="text-danger">最近错误：{config.persistence.lastError}</div> : null}
           </Field>
         </div>
@@ -429,7 +434,7 @@ function UpstreamEditCard({
         </p>
         {savedGeneration !== null ? (
           <div className="banner banner-info" role="status">
-            <div className="banner-title banner-title-icon"><Icon name="check" size={15} /> 已写入全局上游（generation {savedGeneration}）</div>
+            <div className="banner-title banner-title-icon"><Icon name="check" size={15} /> 已确认保存全局上游（generation {savedGeneration}）</div>
             <div>下一次请求起全部 framework 的 worker 走新上游；已注入容器的 catalog 快照不受影响。</div>
             <div className="banner-meta">可用性需另点「探测」验证；不自动回滚，如需回退把上游改回原值重新提交。</div>
           </div>

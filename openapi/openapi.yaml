@@ -108,14 +108,20 @@ paths:
         '502':
           $ref: '#/components/responses/Internal'
         '503':
-          $ref: '#/components/responses/Internal'
+          $ref: '#/components/responses/GatewayConfigWriteRejected'
         '504':
-          $ref: '#/components/responses/Internal'
+          $ref: '#/components/responses/GatewayConfigWriteUnknown'
     put:
       tags: [gateway]
       operationId: updateGatewayConfig
       summary: 更新 Gateway 上游配置
       description: >
+        persist-first 写预算：CP端到端20s包含能力GET，Gateway处理总15s。
+        写前GET缺少或非法confirmation时CP返回503 GATEWAY_CAPABILITY_UNSUPPORTED且不发写请求。
+        503 config_write_rejected/GATEWAY_CONFIG_WRITE_REJECTED为明确拒绝；
+        504 config_write_unknown/GATEWAY_CONFIG_WRITE_UNKNOWN为结果未知，可能已变更，刷新核验且不自动重试；
+        503 config_publish_failed/GATEWAY_CONFIG_PUBLISH_FAILED为已持久化但发布失败；
+        504 config_apply_timeout/GATEWAY_CONFIG_APPLY_TIMEOUT为未开始处理即超时。
         upstreamBaseURL 与 apiKey 均可缺省或为 JSON null（表示不修改）；
         显式空字符串和未知字段拒绝。apiKey 只写不回显，控制面不记录请求体。
       requestBody:
@@ -140,9 +146,9 @@ paths:
         '502':
           $ref: '#/components/responses/Internal'
         '503':
-          $ref: '#/components/responses/Internal'
+          $ref: '#/components/responses/GatewayConfigWriteRejected'
         '504':
-          $ref: '#/components/responses/Internal'
+          $ref: '#/components/responses/GatewayConfigWriteUnknown'
   /v1/gateway/health:
     get:
       tags: [gateway]
@@ -251,10 +257,15 @@ paths:
     post:
       tags: [gateway]
       operationId: activateGatewayUpstream
+      description: >
+        persist-first 写预算：CP端到端20s包含能力GET，Gateway处理总15s。
+        写前GET缺少或非法confirmation时CP返回503 GATEWAY_CAPABILITY_UNSUPPORTED且不发写请求。
+        503 config_write_rejected/GATEWAY_CONFIG_WRITE_REJECTED为明确拒绝；
+        504 config_write_unknown/GATEWAY_CONFIG_WRITE_UNKNOWN为结果未知，可能已变更，刷新核验且不自动重试；
+        503 config_publish_failed/GATEWAY_CONFIG_PUBLISH_FAILED为已持久化但发布失败；
+        504 config_apply_timeout/GATEWAY_CONFIG_APPLY_TIMEOUT为未开始处理即超时。
+        只转发别名；凭据拷贝在网关进程内完成，不回显。未定义的别名404。
       summary: 切换到指定预置上游组
-      description: >-
-        只转发别名；凭据拷贝在网关进程内完成（预置组键 → 生效槽），key 不经过
-        控制面内存、不进日志、不回显。未定义的别名 404。
       parameters:
         - name: alias
           in: path
@@ -280,9 +291,9 @@ paths:
         '502':
           $ref: '#/components/responses/Internal'
         '503':
-          $ref: '#/components/responses/Internal'
+          $ref: '#/components/responses/GatewayConfigWriteRejected'
         '504':
-          $ref: '#/components/responses/Internal'
+          $ref: '#/components/responses/GatewayConfigWriteUnknown'
   /v1/gateway/upstreams/{alias}:
     put:
       tags: [gateway]
@@ -1124,6 +1135,18 @@ components:
         type: string
         minLength: 1
   responses:
+    GatewayConfigWriteRejected:
+      description: 明确拒绝或已持久化但无法安全发布；错误码为 GATEWAY_CONFIG_WRITE_REJECTED 或 GATEWAY_CONFIG_PUBLISH_FAILED。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    GatewayConfigWriteUnknown:
+      description: 写结果未知或未开始处理即超时；错误码为 GATEWAY_CONFIG_WRITE_UNKNOWN 或 GATEWAY_CONFIG_APPLY_TIMEOUT，刷新核验且不自动重试。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     InvalidArgument:
       description: 参数非法
       content:
@@ -1221,6 +1244,10 @@ components:
             - UPSTREAM_TIMEOUT
             - UPSTREAM_UNREACHABLE
             - GATEWAY_CAPABILITY_UNSUPPORTED
+            - GATEWAY_CONFIG_WRITE_REJECTED
+            - GATEWAY_CONFIG_WRITE_UNKNOWN
+            - GATEWAY_CONFIG_PUBLISH_FAILED
+            - GATEWAY_CONFIG_APPLY_TIMEOUT
         message:
           type: string
         status:
@@ -1248,6 +1275,7 @@ components:
         status:
           type: string
           enum: [synced, pending, failed]
+          description: 配置源健康；synced/failed 为新网关状态，pending 仅兼容旧网关读取，与本次写操作结果独立。
         resourceVersion:
           type:
             - string
@@ -1256,10 +1284,24 @@ components:
           type:
             - string
             - 'null'
+    GatewayConfirmation:
+      type: object
+      required: [semantics, resourceVersion]
+      properties:
+        semantics:
+          type: string
+          enum: [persist-first]
+        resourceVersion:
+          type: string
+          minLength: 1
+      description: 响应捕获快照的配置源版本；与顶层 generation 绑定。确认已持久化且本实例发布，不承诺全副本或上游可用。
+
     GatewayConfigView:
       type: object
       required: [upstreamBaseURL, apiKey, generation, loadedAt, persistence]
       properties:
+        confirmation:
+          $ref: "#/components/schemas/GatewayConfirmation"
         upstreamBaseURL:
           type: string
         apiKey:
