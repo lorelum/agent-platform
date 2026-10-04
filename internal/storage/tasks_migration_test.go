@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"context"
 	"database/sql"
 	"path/filepath"
 	"strings"
@@ -46,10 +45,9 @@ func TestRetireTasksMigration(t *testing.T) {
 			if populated {
 				exec(`INSERT INTO tasks (id, status, payload_json) VALUES ('t1', 'pending', '{"input":"preserve"}')`)
 			}
-			s, err := Open(context.Background(), path)
+			err = goose.UpTo(db, "migrations", 8)
 			if populated {
 				if err == nil {
-					s.Close()
 					t.Fatal("nonempty tasks must block migration")
 				}
 				if !strings.Contains(err.Error(), "tasks_nonempty_requires_explicit_disposition") {
@@ -67,7 +65,6 @@ func TestRetireTasksMigration(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer s.Close()
 				var count int
 				if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='tasks'`).Scan(&count); err != nil || count != 0 {
 					t.Fatalf("tasks remains: %d, %v", count, err)
@@ -91,11 +88,10 @@ func TestRetireTasksMigration(t *testing.T) {
 			if populated {
 				// 模拟操作者已备份、确认用途并显式清除后重试，而非自动丢弃数据。
 				exec(`DELETE FROM tasks`)
-				s, err := Open(context.Background(), path)
+				err = goose.UpTo(db, "migrations", 8)
 				if err != nil {
 					t.Fatalf("retry after explicit disposition: %v", err)
 				}
-				defer s.Close()
 			}
 			if err := goose.DownTo(db, "migrations", 7); err != nil {
 				t.Fatal(err)

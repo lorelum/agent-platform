@@ -82,7 +82,6 @@ type errWriter struct{}
 func (errWriter) Write([]byte) (int, error) { return 0, errors.New("write boom") }
 
 func TestTCPHelloSuccess(t *testing.T) {
-	events := make(chan Event, 4)
 	addr, _ := startFakeTS(t, func(conn net.Conn, line []byte) bool {
 		req := parseFakeReq(line)
 		switch req.Method {
@@ -93,7 +92,6 @@ func TestTCPHelloSuccess(t *testing.T) {
 			})
 		case "ping":
 			respondFake(conn, *req.ID, map[string]any{"pong": true, "version": "0.1.0"})
-			writeFakeFrame(conn, map[string]any{"method": "session.started", "params": map[string]any{"sessionId": "s1"}})
 		}
 		return true
 	})
@@ -102,7 +100,6 @@ func TestTCPHelloSuccess(t *testing.T) {
 		t.Fatalf("DialTCP: %v", err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	c.OnDefault(func(evt Event) { events <- evt })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -116,14 +113,7 @@ func TestTCPHelloSuccess(t *testing.T) {
 	if err := c.Ping(ctx); err != nil {
 		t.Fatalf("Ping: %v", err)
 	}
-	select {
-	case evt := <-events:
-		if evt.Method != "session.started" {
-			t.Errorf("事件 method = %q", evt.Method)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("未收到事件推送")
-	}
+
 }
 
 func TestTCPHelloAuthRejected(t *testing.T) {
@@ -179,7 +169,7 @@ func TestTCPHelloVersionMismatch(t *testing.T) {
 		addr, _ := startFakeTS(t, func(conn net.Conn, line []byte) bool {
 			req := parseFakeReq(line)
 			if req.Method == "hello" {
-				respondFake(conn, *req.ID, map[string]any{"ok": true, "protocolVersion": 2})
+				respondFake(conn, *req.ID, map[string]any{"ok": true, "protocolVersion": 1})
 				return true
 			}
 			return true
@@ -190,7 +180,7 @@ func TestTCPHelloVersionMismatch(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = c.Close() })
 		if _, err := c.Hello(context.Background(), "tok"); !errors.Is(err, ErrVersionMismatch) {
-			t.Fatalf("对端 protocolVersion=2 应严格校验失败（非协商），得到 %v", err)
+			t.Fatalf("对端 protocolVersion=1 应严格校验失败（非协商），得到 %v", err)
 		}
 	})
 }

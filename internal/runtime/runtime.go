@@ -1,4 +1,4 @@
-// Package runtime 管理 TS 会话面连接（agent-runtime）。
+// Package runtime 管理 TS 运维 runtime 连接（agent-runtime）。
 //
 // ADR 0001 / #39 / ADR 0005：帧协议为 NDJSON JSON-RPC（ipc/ipc.schema.json），
 // 传输双形态同构——dev = 本地 spawn（stdio），部署 = TCP（控制面拨号
@@ -28,7 +28,7 @@ import (
 // helloTimeout stdio spawn 后 hello 兼容性检查的时限。
 const helloTimeout = 5 * time.Second
 
-// Runtime 开发态 TS 会话面（stdio）：spawn 子进程，崩溃自动重启（带 backoff）。
+// Runtime 开发态 TS 运维 runtime（stdio）：spawn 子进程，崩溃自动重启（带 backoff）。
 type Runtime struct {
 	engine *frameEngine
 	logger *slog.Logger
@@ -49,9 +49,6 @@ func New(logger *slog.Logger) *Runtime {
 		stopCh: make(chan struct{}),
 	}
 }
-
-// On 注册事件处理器（TS → Go 通知；跨重启保留）。
-func (r *Runtime) On(method string, h EventHandler) { r.engine.On(method, h) }
 
 // Call 发请求（Go → TS），等响应（带超时）。
 func (r *Runtime) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {

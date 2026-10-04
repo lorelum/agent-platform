@@ -11,7 +11,6 @@ tags:
   - name: health
   - name: auth
   - name: containers
-  - name: sessions
   - name: gateway
   - name: catalog
 security:
@@ -667,7 +666,7 @@ paths:
       description: >
         物理删除 Deployment、Service、ConfigMap、PVC×3 与容器所属 Secret（不可逆）；
         前置条件为 released（先释放停算力，再确认删除）。删除完成后容器行与
-        关联会话记录一并移除——后续 GET 返回 404，容器名与幂等键释放，历史
+        平台关联记录一并移除——后续 GET 返回 404，容器名与幂等键释放，历史
         审计保留（audit 不依赖容器行）。deleting 仅作为执行中/失败残留的瞬态
         出现（残留行重入幂等补完清理；行删除后重调返回 404）。二次确认：
         query 参数 confirm 必须等于 containerId，缺失返回 400 CONFIRM_REQUIRED
@@ -683,7 +682,7 @@ paths:
             minLength: 1
       responses:
         '202':
-          description: 删除已执行——集群对象与容器行（含关联会话记录）一并移除，后续 GET 该容器返回 404
+          description: 删除已执行——集群对象与容器行（含平台关联记录）一并移除，后续 GET 该容器返回 404
           content:
             application/json:
               schema:
@@ -710,7 +709,7 @@ paths:
         更新 restart annotation 触发 Deployment 滚动重建（不手工删 Pod），
         PVC 与对象全保留，状态保持 running。仅 running 容器可重启；
         released/creating/deleting 等非 running 态返回 409（唤醒另有入口：
-        对 released 容器发起 session start）。
+        对 released 容器发起 POST /v1/containers/{containerId}/wake）。
       responses:
         '202':
           description: 重启操作已接受
@@ -724,6 +723,49 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/InvalidState'
+  /v1/containers/{containerId}/wake:
+    parameters:
+      - $ref: '#/components/parameters/ContainerId'
+    post:
+      tags: [containers]
+      operationId: wakeContainer
+      summary: 显式唤醒容器（异步准备）
+      description: >-
+        无请求 body。released 通过 CAS 转为 creating 后立即返回 202；
+        creating 幂等返回 202，不等待供给、Ready 或 IPC 注册；running 返回 200，
+        仅回读已有状态，不承诺当前健康或原生端口健康。running 的准备判据仅为
+        Kubernetes Ready 与 IPC 注册，不是原生服务的完整健康保证。
+        missing 返回 404，failed/deleting 返回 409 INVALID_STATE，操作锁忙返回
+        409 CONFLICT，依赖未配置返回 503 INTERNAL。不登记缺失容器，不创建原生会话。
+      responses:
+        '200':
+          description: 已 running（不是健康探测）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContainerOperationResponse'
+        '202':
+          description: 准备已受理或进行中（creating）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContainerOperationResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          description: 状态拒绝（INVALID_STATE）或操作锁忙（CONFLICT）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Internal'
   /v1/containers/{containerId}/release:
     parameters:
       - $ref: '#/components/parameters/ContainerId'
@@ -732,10 +774,9 @@ paths:
       operationId: releaseContainer
       summary: 释放容器（Scale 0 停算力保对象）
       description: >
-        副本缩到 0（停算力），保留全部对象与 PVC、containers 行和历史 sessions，
+        副本缩到 0（停算力），保留全部对象与 PVC、containers 行，
         状态置 released；幂等（已 released 仍 202）。reconcile 按 released⇒0
-        对拍防漂移。session start 打到 released 容器会同步唤醒（Scale 1 重供给）
-        后开新会话。Kubernetes operator 未配置时，尚未 released 的容器返回 503。
+        对拍防漂移。显式 POST /wake 受理 released 容器的准备请求，不创建原生会话。Kubernetes operator 未配置时，尚未 released 的容器返回 503。
       responses:
         '202':
           description: 释放操作已接受
@@ -921,43 +962,7 @@ paths:
           $ref: '#/components/responses/Internal'
         '503':
           $ref: '#/components/responses/Internal'
-  /v1/containers/{containerId}/session:
-    parameters:
-      - $ref: '#/components/parameters/ContainerId'
-    post:
-      tags: [sessions]
-      operationId: createSession
-      summary: 创建会话
-      description: >
-        在供给链未接入前，未登记 container id 会临时隐式登记为 codex 容器；
-        已登记容器的 name/framework 不一致时返回冲突。容器为 released 时先
-        同步唤醒（Scale 1 重供给）再创建新会话——同步等待为链路各段上限之和
-        （对象供给 120s、就绪等待上限 300s，最坏串行约 8 分钟；失败由
-        reconcile 兜底收敛）。历史会话接续属 thread/resume 非目标；
-        failed/deleting 返回 409 INVALID_STATE。
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CreateSessionRequest'
-      responses:
-        '201':
-          description: 会话已创建
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SessionCreatedResponse'
-        '400':
-          $ref: '#/components/responses/InvalidArgument'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '500':
-          $ref: '#/components/responses/Internal'
-        '405':
-          $ref: '#/components/responses/MethodNotAllowed'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1018,7 +1023,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     InvalidState:
-      description: 容器状态拒绝该操作（如 failed/deleting 不接受 session start、非 released 不接受真删除）
+      description: 容器状态拒绝该操作（如 failed/deleting 不接受 wake、非 released 不接受真删除）
       content:
         application/json:
           schema:
@@ -1568,45 +1573,6 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/UpstreamModel'
-    CreateSessionRequest:
-      type: object
-      additionalProperties: false
-      properties:
-        model:
-          type: string
-        cwd:
-          type: string
-        input:
-          type: string
-    SessionCreatedResponse:
-      type: object
-      required: [sessionId, status, model]
-      properties:
-        sessionId:
-          type: string
-        threadId:
-          type: string
-        status:
-          type: string
-          enum: [pending, running, completed, failed, canceled]
-        model:
-          type: string
-    Session:
-      # 无路径引用（原 GET session 端点已删）。有意保留：detached 维度是
-      # 任务型会话（提交后断开/回连取结果）的预留语义，去留由 pi 适配拍板。
-      type: object
-      required: [sessionId, status]
-      properties:
-        sessionId:
-          type: string
-        threadId:
-          type: string
-        status:
-          type: string
-        detached:
-          type: boolean
-        model:
-          type: string
     LoginRequest:
       type: object
       required: [token]

@@ -18,14 +18,26 @@ func (c *Client) Reconcile(ctx context.Context, spec WorkerSpec) (ReconcileResul
 	if spec.Namespace != c.namespace {
 		return ReconcileResult{}, fmt.Errorf("%w: spec namespace %q 与 client 绑定的 %q 不符", ErrInvalidSpec, spec.Namespace, c.namespace)
 	}
+	if spec.ExistingRefs != nil {
+		ordered, err := c.resolveRetainedRefs(ctx, spec, *spec.ExistingRefs)
+		if err != nil {
+			return ReconcileResult{}, err
+		}
+		spec.ExistingRefs = &ordered
+	}
 	bundle, err := renderWorker(spec)
 	if err != nil {
 		return ReconcileResult{}, err
 	}
+	if spec.ExistingRefs != nil {
+		if err := c.validateRetained(ctx, spec, bundle); err != nil {
+			return ReconcileResult{}, err
+		}
+	}
 	refs := bundle.refs(spec.Namespace)
 	result := ReconcileResult{Refs: refs}
 	// 这些标签用于归属和 selector 身份；漂移不能安全地自动修复。
-	ownership := map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: spec.ContainerID, LabelWorker: spec.ContainerID}
+	ownership := map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: spec.ContainerID, LabelWorker: bundle.Deployment.Name}
 
 	dep, err := c.clientset.AppsV1().Deployments(c.namespace).Get(ctx, bundle.Deployment.Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -39,6 +51,17 @@ func (c *Client) Reconcile(ctx context.Context, spec WorkerSpec) (ReconcileResul
 	}
 	if !selectorMatches(dep.Spec.Selector, bundle.Deployment.Spec.Selector) || !selectorTemplateMatches(dep.Spec.Selector, dep.Spec.Template.Labels) {
 		return result, fmt.Errorf("%w: deployment selector or selector label drift", ErrSpecDrift)
+	}
+	if spec.ExistingRefs != nil {
+		if err := validateRetainedDeployment(spec, bundle, dep); err != nil {
+			return result, err
+		}
+		// Retained data topology is not a reconciliation target. Keep extra
+		// volumes, mounts and API defaults rather than normalizing adopted pods.
+		bundle.Deployment.Spec.Template.Spec.Volumes = dep.DeepCopy().Spec.Template.Spec.Volumes
+		for i := range dep.Spec.Template.Spec.Containers {
+			bundle.Deployment.Spec.Template.Spec.Containers[i].VolumeMounts = dep.Spec.Template.Spec.Containers[i].VolumeMounts
+		}
 	}
 	depChanged := false
 	if mergeLabelsInto(&dep.Labels, bundle.Deployment.Labels) {
@@ -60,7 +83,7 @@ func (c *Client) Reconcile(ctx context.Context, spec WorkerSpec) (ReconcileResul
 	}
 	if depChanged {
 		if _, err := c.clientset.AppsV1().Deployments(c.namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
-			return result, fmt.Errorf("reconcile deployment: %w", classifyProvisionError("deployment", err))
+			return result, fmt.Errorf("reconcile deployment: %w", classifyRetainedError("deployment", err))
 		}
 		result.Changed = true
 	}
@@ -86,7 +109,7 @@ func (c *Client) Reconcile(ctx context.Context, spec WorkerSpec) (ReconcileResul
 	}
 	if serviceChanged {
 		if _, err := c.clientset.CoreV1().Services(c.namespace).Update(ctx, svc, metav1.UpdateOptions{}); err != nil {
-			return result, fmt.Errorf("reconcile service: %w", err)
+			return result, fmt.Errorf("reconcile service: %w", classifyRetainedError("service", err))
 		}
 		result.Changed = true
 	}
@@ -108,7 +131,7 @@ func (c *Client) Reconcile(ctx context.Context, spec WorkerSpec) (ReconcileResul
 	}
 	if configMapChanged {
 		if _, err := c.clientset.CoreV1().ConfigMaps(c.namespace).Update(ctx, cm, metav1.UpdateOptions{}); err != nil {
-			return result, fmt.Errorf("reconcile configmap: %w", classifyProvisionError("configmap", err))
+			return result, fmt.Errorf("reconcile configmap: %w", classifyRetainedError("configmap", err))
 		}
 		result.Changed = true
 		result.ConfigMapChanged = true
@@ -126,7 +149,7 @@ func (c *Client) Reconcile(ctx context.Context, spec WorkerSpec) (ReconcileResul
 		if err := verifyOwnership("pvc", pvc.Name, pvc.Labels, ownership); err != nil {
 			return result, classifyProvisionError("pvc "+pvc.Name, err)
 		}
-		if !reflect.DeepEqual(pvc.Spec.AccessModes, wantPVC.Spec.AccessModes) || !reflect.DeepEqual(pvc.Spec.Resources.Requests, wantPVC.Spec.Resources.Requests) {
+		if spec.ExistingRefs == nil && (!reflect.DeepEqual(pvc.Spec.AccessModes, wantPVC.Spec.AccessModes) || !reflect.DeepEqual(pvc.Spec.Resources.Requests, wantPVC.Spec.Resources.Requests)) {
 			return result, fmt.Errorf("%w: pvc %s immutable spec drift", ErrSpecDrift, pvc.Name)
 		}
 	}

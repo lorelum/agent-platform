@@ -132,7 +132,7 @@ func (l *containerOperationLocks) lock(id string) func() {
 	}
 }
 
-// Creator 是容器创建与 release 编排器。
+// Creator 是容器资源生命周期编排器。
 type Creator struct {
 	store    *storage.Store
 	operator k8s.WorkerOperator
@@ -262,7 +262,15 @@ func (c *Creator) maxContainers() int {
 func (c *Creator) provision(container storage.Container) {
 	unlock := c.ops.lock(container.ID)
 	defer unlock()
-	c.provisionLocked(container)
+	current, err := c.store.GetContainer(context.Background(), container.ID)
+	if err != nil {
+		c.logger.Error("reload accepted container", "container", container.ID, "err", err)
+		return
+	}
+	if current.Status != "creating" {
+		return
+	}
+	c.provisionLocked(current)
 }
 
 func (c *Creator) provisionLocked(container storage.Container) {
@@ -277,22 +285,32 @@ func (c *Creator) provisionLockedWithContext(parent context.Context, container s
 		c.fail(container.ID, "spec", err)
 		return
 	}
-	refs, err := c.operator.Provision(ctx, spec)
+	var refs k8s.ObjectRefs
+	if spec.ExistingRefs != nil {
+		// Retained-resource recovery: NEVER downgrade the persisted identity or create PVCs.
+		refs, err = c.operator.Resume(ctx, spec, *spec.ExistingRefs)
+	} else {
+		refs, err = c.operator.Provision(ctx, spec)
+		if parent.Err() != nil {
+			return
+		}
+		storageRefs := storageRefsFromK8s(refs, false)
+		if writeErr := c.writeRefsWithContext(parent, container.ID, storageRefs); writeErr != nil {
+			c.logger.Error("write partial Kubernetes refs", "container", container.ID, "err", writeErr)
+		}
+		if err == nil {
+			storageRefs.Complete = true
+			if writeErr := c.writeRefsWithContext(parent, container.ID, storageRefs); writeErr != nil {
+				c.fail(container.ID, "refs", writeErr)
+				return
+			}
+		}
+	}
 	if parent.Err() != nil {
 		return
 	}
-	storageRefs := storageRefsFromK8s(refs, false)
-	if writeErr := c.writeRefsWithContext(parent, container.ID, storageRefs); writeErr != nil {
-		c.logger.Error("write partial Kubernetes refs", "container", container.ID, "err", writeErr)
-	}
 	if err != nil {
 		c.fail(container.ID, "provision", err)
-		return
-	}
-	storageRefs.Complete = true
-	storageRefs.Source = "provisioned"
-	if err := c.writeRefs(container.ID, storageRefs); err != nil {
-		c.fail(container.ID, "refs", err)
 		return
 	}
 
@@ -472,11 +490,34 @@ func (c *Creator) activateCatalogProfileChain(containerID, profileID string) err
 }
 
 // RetryRegister 注册恢复轻路径（#88）：refs 完整时只重试注册，不重跑
-// Provision/WaitReady。容器锁由调用方持有。活体证明：runtime 在 pod 内应答
+// Provision/WaitReady；先核验/恢复保留资源，不创建数据卷。容器锁由调用方持有。
+// 活体证明：runtime 在 pod 内应答
 // 即蕴含 Service 存在、Pod 调度与进程健康——注册成功即足证，无需额外探测。
 func (c *Creator) RetryRegister(ctx context.Context, container storage.Container) {
+	if container.Status != "failed" || container.FailureReason != storage.FailureReasonRuntimeUnavailable {
+		return
+	}
+	spec, err := c.workerSpec(ctx, container)
+	if err != nil {
+		c.fail(container.ID, "spec", err)
+		return
+	}
+	if spec.ExistingRefs == nil {
+		c.fail(container.ID, "refs", fmt.Errorf("%w: retry requires retained references", k8s.ErrSpecDrift))
+		return
+	}
+	checkCtx, checkCancel := context.WithTimeout(ctx, provisionTimeout)
+	_, err = c.operator.Resume(checkCtx, spec, *spec.ExistingRefs)
+	checkCancel()
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		c.fail(container.ID, "provision", err)
+		return
+	}
 	regCtx, cancel := context.WithTimeout(ctx, registerTimeout)
-	err := c.runtime.Register(regCtx, container.ID, refsFromStoredOrID(container, c.namespace()))
+	err = c.runtime.Register(regCtx, container.ID, refsFromStoredOrID(container, c.namespace()))
 	cancel()
 	if err != nil {
 		c.logger.Debug("轻路径注册未成功（下轮重试）", "container", container.ID, "err", err)
@@ -547,8 +588,23 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 		repository, tag = c.cfg.WorkerImageRepository, c.cfg.WorkerImageTag
 		namespace = c.cfg.K8sNamespace
 	}
+	var existingRefs *k8s.ObjectRefs
+	if container.K8sRefsJSON != "" {
+		var saved storage.K8sRefs
+		if err := json.Unmarshal([]byte(container.K8sRefsJSON), &saved); err != nil {
+			return k8s.WorkerSpec{}, fmt.Errorf("%w: malformed stored refs: %v", k8s.ErrSpecDrift, err)
+		}
+		if saved.Complete {
+			refs := k8s.ObjectRefs{Namespace: c.namespace(), ContainerID: container.ID, Deployment: saved.Deployment, Service: saved.Service, ConfigMap: saved.ConfigMap, PVCs: append([]string(nil), saved.PVCs...), Secret: k8s.IPCSecretName(container.ID)}
+			if len(saved.SecretRefs) > 0 {
+				refs.Secret = saved.SecretRefs[0]
+			}
+			existingRefs = &refs
+		}
+	}
 	return k8s.WorkerSpec{
-		ContainerID: container.ID, Name: container.Name, Framework: container.Framework, Namespace: namespace,
+		ExistingRefs: existingRefs,
+		ContainerID:  container.ID, Name: container.Name, Framework: container.Framework, Namespace: namespace,
 		Image: k8s.ImageSpec{Repository: repository, Tag: tag},
 		Resources: k8s.ResourceSpec{
 			Requests: k8s.ResourceValues{CPU: resources.Requests.CPU, Memory: resources.Requests.Memory},
@@ -586,7 +642,7 @@ var transitionWhitelist = map[string]map[string]bool{
 	"creating": {"running": true, "failed": true},
 	"running":  {"released": true, "failed": true},
 	"failed":   {"creating": true, "released": true},
-	"released": {"running": true, "deleting": true},
+	"released": {"creating": true, "deleting": true},
 }
 
 // transitionAllowed 白名单判定；自环 = 幂等重写放行（wake 路径 CAS 先置
@@ -660,8 +716,8 @@ func (c *Creator) Release(ctx context.Context, id string) error {
 // 对象全保留），状态保持 running——**非状态迁移**，不经 transitionWhitelist、
 // 不写 DB 期望态。收敛场景：激活链断在 ConfigMap patch 后、Restart 前时，
 // 期望配置已写入但 pod 仍是旧的，人工 restart 让其生效。非 running 拒绝
-//（ErrConflict → 409 INVALID_STATE）：released 的恢复入口是 session start
-// 唤醒（语义不合并），creating/deleting 各有自己的收敛路径。
+//（ErrConflict → 409 INVALID_STATE）：released 的恢复入口是独立 wake
+// 操作（语义不合并），creating/deleting 各有自己的收敛路径。
 func (c *Creator) Restart(ctx context.Context, id string) error {
 	unlock := c.ops.lock(id)
 	defer unlock()
@@ -686,66 +742,9 @@ func (c *Creator) Restart(ctx context.Context, id string) error {
 	return nil
 }
 
-// Wake 唤醒（#117）：released → running 并恢复算力。CAS（先）→ 复用 provision
-// 重路径（Provision 幂等 create-or-update——此时 workerSpec 已推导 replicas=1
-// 即 Scale 1；内含 WaitReady → Register → running，失败走 fail(runtime_unavailable)
-// → #88 轻路径 60s 重试自愈）。任何一步失败不回滚 running：reconcile 按
-// running⇒1 兜底拉起 pod。同步语义：等待为链路各段上限之和（provision 120s
-// + WaitReady 300s + Register 60s，最坏串行 ~8min）。
-func (c *Creator) Wake(ctx context.Context, id string) error {
-	unlock := c.ops.lock(id)
-	defer unlock()
-	container, err := c.store.GetContainer(ctx, id)
-	if err != nil {
-		return err
-	}
-	switch container.Status {
-	case "running":
-		return nil // 幂等：已唤醒（并发会话触发）
-	case "released":
-	default:
-		return fmt.Errorf("%w: 容器状态 %q，仅 released 可唤醒", storage.ErrConflict, container.Status)
-	}
-	if c.operator == nil {
-		return ErrOperatorUnavailable
-	}
-	wakeCtx, wakeCancel := context.WithTimeout(context.Background(), writeTimeout)
-	ok, err := c.store.ConditionalWake(wakeCtx, id)
-	wakeCancel()
-	if err != nil {
-		return err
-	}
-	if !ok {
-		// 并发唤醒抢先：对已 running 视为成功，其余（deleting 抢先）冲突
-		latestCtx, latestCancel := context.WithTimeout(context.Background(), writeTimeout)
-		latest, latestErr := c.store.GetContainer(latestCtx, id)
-		latestCancel()
-		if latestErr == nil && latest.Status == "running" {
-			return nil
-		}
-		return fmt.Errorf("%w: 唤醒竞态失败（状态已变化）", storage.ErrConflict)
-	}
-	c.audit("container.transition", "container:"+id, map[string]any{"from": "released", "to": "running", "via": "wake"})
-	latest := container
-	latest.Status = "running"
-	c.provisionLockedWithContext(ctx, latest)
-	// provision 链内已置 running / failed(runtime_unavailable 走轻路径自愈)；
-	// 上抛当前状态供调用方判断
-	statusCtx, statusCancel := context.WithTimeout(context.Background(), writeTimeout)
-	after, err := c.store.GetContainer(statusCtx, id)
-	statusCancel()
-	if err != nil {
-		return err
-	}
-	if after.Status == "running" {
-		return nil
-	}
-	return fmt.Errorf("wake: 容器状态 %q（原因 %q，将由重试循环收敛）", after.Status, after.FailureReason)
-}
-
 // Purge 真删除（#117 deleting 路径；ADR 0013 起真删行）：released →
-// deleting → 删全部对象含 PVC×3 与 owned Secret（两阶段归属校验）→ 单事务
-// 先删关联 sessions 再删 containers 行（名字/幂等键随之释放；audit_logs 无
+// deleting → 删全部对象含 PVC×3 与 owned Secret（两阶段归属校验）→ 删除
+// containers 行（名字/幂等键随之释放；audit_logs 无
 // FK，历史审计完整）。deleting 为瞬态——仅执行中/失败残留可见，重入幂等
 // 补完 DB 收尾（对象在首次执行已删净）。
 func (c *Creator) Purge(ctx context.Context, id string) error {
@@ -785,14 +784,14 @@ func (c *Creator) Purge(ctx context.Context, id string) error {
 	return c.finishPurge(id)
 }
 
-// finishPurge 真删行收尾（ADR 0013）：单事务删容器行与关联 sessions，成功后
+// finishPurge 真删行收尾（ADR 0013）：删除容器行，成功后
 // 记完成审计。失败窗口重入幂等——行已删时 Purge 入口 GetContainer 先行返回
 // ErrNotFound（HTTP 404），不会重复走到这里。与 Purge 其余清理写一致用
 // Background 派生 ctx：客户端断连不阻断收尾（残留行由重入补完）。
 func (c *Creator) finishPurge(id string) error {
 	delCtx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 	defer cancel()
-	if err := c.store.DeleteContainerWithSessions(delCtx, id); err != nil {
+	if err := c.store.DeleteContainer(delCtx, id); err != nil {
 		return err
 	}
 	c.audit("container.purge.completed", "container:"+id, nil)

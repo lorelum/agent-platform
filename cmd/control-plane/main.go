@@ -1,5 +1,5 @@
 // control-plane —— AgentPlatform 控制面服务入口：HTTP API（探针/认证/
-// agents 与容器 API）+ paseo vhost 分发 + agent-runtime（TS 会话面）子进程
+// containers/catalog/gateway 运维 API）+ paseo vhost 分发 + agent-runtime 子进程
 // 管理。生产形态 = 集群内单副本 Deployment（ADR 0008；manifest 归
 // infra-gitops，ADR 0016）；模块划分见 docs/adr/0001-go-migration.md。
 package main
@@ -19,7 +19,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/k8s"
 	"github.com/lorelum/agent-platform/internal/lifecycle"
 	"github.com/lorelum/agent-platform/internal/runtime"
-	"github.com/lorelum/agent-platform/internal/session"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
@@ -114,17 +113,12 @@ func main() {
 		go lifecycle.RestoreRunning(ctx, store, registrar, cfg.K8sNamespace, logger)
 	}
 
-	// 4. TS runtime（会话面）——按传输形态装配（ADR 0005）：
-	// stdio = 本地 spawn + 等 ready（开发态，会话走本地 handle，行为不变）；
-	// tcp = 连接管理器按容器路由（部署态），事件经 containerID 标签分发。
-	var sessMgr *session.Manager
+	// 4. 只管理 TS runtime 进程 / IPC 通道，不订阅事件治理原生会话。
 	if cfg.RuntimeTransport == "tcp" {
-		sessMgr = session.NewManager(nil, store, logger)
-		sessMgr.SetRouter(ipcManager)
-		ipcManager.OnEvent(sessMgr.HandleContainerEvent)
-		logger.Info("runtime transport=tcp：连接管理器已装配（按容器路由会话调用）")
+		logger.Info("runtime transport=tcp：连接管理器已装配（容器 IPC 通道）")
 	} else {
 		rt := runtime.New(logger)
+		defer rt.Stop()
 		if err := rt.Start(ctx, cfg.NodePath, cfg.AgentRuntimeEntry, cfg.AgentRuntimeCwd); err != nil {
 			logger.Error("agent-runtime 启动失败", "err", err)
 			os.Exit(1)
@@ -137,13 +131,10 @@ func main() {
 		}
 		cancelReady()
 		logger.Info("agent-runtime 就绪")
-		sessMgr = session.NewManager(rt, store, logger)
-		// 5. session manager（编排会话，订阅本地 TS 事件；tcp 形态经 OnEvent 标签分发）
-		sessMgr.Subscribe()
 	}
 
 	// 6. http server（探针 + 认证 + API）
-	srv := httpsrv.NewServerWithCreator(cfg, store, sessMgr, logger, creator)
+	srv := httpsrv.NewServerWithCreator(cfg, store, logger, creator)
 	if ipcManager != nil {
 		mgr := ipcManager
 		// 容器详情 runtime 一等字段：无句柄 → unregistered（tcp 态恒有该对象）

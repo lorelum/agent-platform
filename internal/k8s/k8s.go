@@ -75,7 +75,7 @@ type ConfigProjection struct {
 
 // WorkerSpec 一个 worker 的期望状态（对齐 storage.Container + 部署面参数）。
 type WorkerSpec struct {
-	ContainerID string // 对象命名主键：Deployment/Service=<id>，ConfigMap=<id>-config，PVC=<id>-{workspace,codex,paseo}
+	ContainerID string // 默认对象命名主键（ExistingRefs 可覆盖）：Deployment/Service=<id>，ConfigMap=<id>-config，PVC=<id>-{workspace,codex,paseo}
 	Name        string // 展示名（仅进 annotation）
 	Framework   string // 当前仅 codex
 	Namespace   string // 由 control-plane 配置提供，不落 storage.K8sRefs
@@ -89,12 +89,17 @@ type WorkerSpec struct {
 	// 既有构造方与 golden 不感知）；released 容器由 workerSpec 显式置 &0，
 	// reconcile Replicas 对拍据此收敛（防 drift 第五起：CAS 先行 + 期望态推导）。
 	Replicas *int32
+
+	// ExistingRefs targets retained/adopted objects instead of deriving names from ID.
+	// Rendering uses workspace, codex-home, paseo-home PVC order. Resume and
+	// Reconcile resolve roles from the live Deployment for unordered saved lists.
+	ExistingRefs *ObjectRefs
 }
 
 // ObjectRefs 创建/接管成功后的对象引用（namespace 来自 control-plane 配置）。
 type ObjectRefs struct {
 	Namespace   string
-	ContainerID string // ListManaged 使用；创建引用由 deployment 名确定
+	ContainerID string // 所有权主键；不必与保存的 deployment 名相同
 	Deployment  string
 	Service     string
 	ConfigMap   string
@@ -132,6 +137,8 @@ type ReconcileResult struct {
 //     purge 定型为 DeleteWithPVCs 后该语义无消费方，已删。）
 type WorkerOperator interface {
 	Provision(ctx context.Context, spec WorkerSpec) (ObjectRefs, error)
+	// Resume validates retained resources before writes; only IPC Secret may be created.
+	Resume(ctx context.Context, spec WorkerSpec, refs ObjectRefs) (ObjectRefs, error)
 	Adopt(ctx context.Context, spec WorkerSpec) (ObjectRefs, error)
 	Reconcile(ctx context.Context, spec WorkerSpec) (ReconcileResult, error)
 	ListManaged(ctx context.Context) ([]ObjectRefs, error)

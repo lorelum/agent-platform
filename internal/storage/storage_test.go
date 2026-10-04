@@ -66,7 +66,7 @@ func prepareLegacyDB(t *testing.T, path string) *sql.DB {
 
 func TestOpenAndMigrate(t *testing.T) {
 	s := openTestStore(t)
-	for _, table := range []string{"containers", "sessions", "catalog_profiles", "audit_logs"} {
+	for _, table := range []string{"containers", "catalog_profiles", "audit_logs"} {
 		var count int
 		if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&count); err != nil {
 			t.Fatalf("table %s: %v", table, err)
@@ -137,15 +137,6 @@ func TestLegacyMigrationWithData(t *testing.T) {
 			if refs.Complete || refs.Source != "v1-migration" {
 				t.Errorf("partial refs %s=%+v", c.ID, refs)
 			}
-		}
-	}
-	for _, a := range agents {
-		sess, err := s.GetSession(ctx, "s-"+a.id)
-		if err != nil {
-			t.Fatalf("get session s-%s: %v", a.id, err)
-		}
-		if sess.ContainerID != a.id {
-			t.Errorf("session s-%s container_id=%q", a.id, sess.ContainerID)
 		}
 	}
 	var skillsTableCount int
@@ -236,15 +227,6 @@ func TestContainerCRUDAndConflicts(t *testing.T) {
 	}
 	if err := s.CreateContainer(ctx, &Container{ID: "c2", Name: "worker-1", Framework: "pi"}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("duplicate name err=%v", err)
-	}
-	if err := s.EnsureContainer(ctx, "c1", "worker-1", "codex"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.EnsureContainer(ctx, "c1", "other", "codex"); !errors.Is(err, ErrConflict) {
-		t.Fatalf("same id mismatch err=%v", err)
-	}
-	if err := s.EnsureContainer(ctx, "c2", "worker-1", "pi"); !errors.Is(err, ErrConflict) {
-		t.Fatalf("other id name conflict err=%v", err)
 	}
 	if err := s.SetContainerStatus(ctx, "c1", "running"); err != nil {
 		t.Fatal(err)
@@ -433,40 +415,6 @@ func TestDesiredConfigCAS(t *testing.T) {
 	}
 }
 
-func TestSessionLifecycle(t *testing.T) {
-	s := openTestStore(t)
-	ctx := context.Background()
-	if err := s.CreateContainer(ctx, &Container{ID: "c1", Name: "worker-1", Framework: "codex"}); err != nil {
-		t.Fatal(err)
-	}
-	sess := &Session{ID: "s1", ContainerID: "c1", Status: "pending", Model: "model-a"}
-	if err := s.CreateSession(ctx, sess); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SetSessionStatus(ctx, "s1", "running"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SetSessionThread(ctx, "s1", "thread-1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.CloseSession(ctx, "s1", "completed"); err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.GetSession(ctx, "s1")
-	if err != nil || got.Model != "model-a" || got.ThreadID != "thread-1" {
-		t.Fatalf("get session=%+v err=%v", got, err)
-	}
-	if got.ContainerID != "c1" || got.ClosedAt == "" || got.Status != "completed" {
-		t.Fatalf("session=%+v", got)
-	}
-	if _, err := s.GetSession(ctx, "nope"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("get session not found err=%v", err)
-	}
-	if err := s.SetSessionThread(ctx, "nope", "thread"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("not found err=%v", err)
-	}
-}
-
 func TestAuditAppendOnlyAndSensitiveRejection(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
@@ -490,7 +438,7 @@ func TestAuditAppendOnlyAndSensitiveRejection(t *testing.T) {
 func TestSchemaHasNoSensitiveColumns(t *testing.T) {
 	s := openTestStore(t)
 	forbidden := map[string]struct{}{"api_key": {}, "apikey": {}, "secret": {}, "token": {}, "password": {}, "authorization": {}, "base_url": {}, "bearer": {}}
-	for _, table := range []string{"containers", "sessions", "catalog_profiles", "audit_logs"} {
+	for _, table := range []string{"containers", "catalog_profiles", "audit_logs"} {
 		rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
 		if err != nil {
 			t.Fatal(err)
@@ -681,43 +629,29 @@ func TestCreateContainerLimitExcludesDeletingTombstones(t *testing.T) {
 	}
 }
 
-// TestDeleteContainerWithSessions 真删行（ADR 0013）：单事务先删关联 sessions
-// 再删 containers 行；行不存在返回 ErrNotFound；删除后容器名可复用。
-func TestDeleteContainerWithSessions(t *testing.T) {
+// TestDeleteContainer removes the row, preserves audit history and frees its name.
+func TestDeleteContainer(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 	if err := s.CreateContainer(ctx, &Container{ID: "ctr-del", Name: "del-worker", Framework: "codex", Status: "released"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, sess := range []*Session{
-		{ID: "sess-a", ContainerID: "ctr-del", Status: "completed"},
-		{ID: "sess-b", ContainerID: "ctr-del", Status: "active"},
-	} {
-		if err := s.CreateSession(ctx, sess); err != nil {
-			t.Fatal(err)
-		}
-	}
 	// 容器历史审计（target 为字符串，非 FK）
 	if err := s.AppendAuditLog(ctx, &AuditLog{ID: "audit-del", Who: "admin", Action: "container.purge.completed", Target: "container:ctr-del", DetailJSON: `{"ok":true}`}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteContainerWithSessions(ctx, "ctr-del"); err != nil {
+	if err := s.DeleteContainer(ctx, "ctr-del"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.GetContainer(ctx, "ctr-del"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("容器行应已删除: %v", err)
-	}
-	for _, id := range []string{"sess-a", "sess-b"} {
-		if _, err := s.GetSession(ctx, id); !errors.Is(err, ErrNotFound) {
-			t.Fatalf("会话 %s 应随容器删除: %v", id, err)
-		}
 	}
 	var count int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_logs WHERE target = ?`, "container:ctr-del").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("容器删除后审计应保留（audit_logs 无 FK），count=%d err=%v", count, err)
 	}
 	// 幂等语义：行已不存在 → ErrNotFound
-	if err := s.DeleteContainerWithSessions(ctx, "ctr-del"); !errors.Is(err, ErrNotFound) {
+	if err := s.DeleteContainer(ctx, "ctr-del"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("重复删除应返回 ErrNotFound: %v", err)
 	}
 	// 名字释放：同名新建不再撞 containers.name UNIQUE

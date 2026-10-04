@@ -57,8 +57,14 @@ curl -s -w "\nHTTP %{http_code}\n" -X POST -H "Authorization: Bearer $TOKEN" \
 
 ### 唤醒
 
-无独立端点：对 released 容器**发起 session start 自动唤醒**（Scale 1 重供给，ADR 0006）。
-验证：`kubectl -n agents get pods -l worker=<id>` 重新 Running。
+```bash
+curl -s -w "\nHTTP %{http_code}\n" -X POST -H "Authorization: Bearer $TOKEN" \
+  "$BASE/v1/containers/<id>/wake"
+# released→creating 202；creating 202/running 200幂等；failed/deleting409；missing404。
+# 操作锁忙409 CONFLICT，未提交受理；可读取详情再重试，不制造会话。
+```
+
+202后读取容器详情：已有reconciler下一轮（默认60s）核验保留资源、恢复副本、WaitReady和IPC注册，成功进入running；失败查看failureReason。running不证明Paseo/Codex交互健康，另外检查原生通道与agent/status。缺失PVC/资源身份失败不自动建空数据卷；完整refs缺失的登记需人工核验，不能靠隐式登记绕过。
 
 ### purge（真删除，不可逆——连 PVC×3 与容器行）
 
@@ -149,3 +155,46 @@ events --field-selector reason=cert-manager 的事件名`；DNS-01 依赖 Cluste
   `reconcile.go` 的托管 Secret list、孤儿 get/update/清理；`renderer.go` 仍渲染 Secret 引用。
   不可删除整个 secrets rule，也不宣称 CP 已无 Secret 权限；若未来另做权限隔离，旧 CP
   回退前需恢复相应权限。详细读取契约见两份 OpenAPI。
+
+## IPC v2 与会话退役升级窗口
+
+此步骤只由获授权的集群操作者执行；本仓CI发布镜像，静态CP/GitOps变更仍在infra-gitops。新旧IPC互相拒绝，不依赖CP在停机时给自己升级worker，也不使用catalog fallback完成跨协议升级。
+
+1. 先确认目标环境已部署无idle evaluator的CP（#209）。已确认CP session入口无实际消费者；关闭旧入口用途，不做临时会话补丁。按ADR0016先merge/CI绿/tag/release-retag，再准备GitOps bump；不要预引未发布tag。
+2. 记录CP/GitOps原镜像与副本数，暂停相关Flux Kustomization的调谐（操作者填实际名字），停止CP并确认无旧写者。SQLite一致性备份：通过可访问DB卷的维护环境执行SQLite `.backup`，或停写并正确checkpoint WAL后备份；不得只复制活跃主文件。以下 `DB_BACKUP` 是维护环境可读的一致性备份路径，不是生产CP镜像内工具。
+3. 从备份提取**DB管理的动态worker**身份与Deployment名，逐一保存实际容器名、旧镜像和副本数。不要按显示name、通配标签或GitOps静态worker清单猜测。所需工具：sqlite3、jq、kubectl；所有占位变量由操作者确认，禁止把凭据写入脚本/日志。
+
+```bash
+# 停旧CP前保存CP副本数；Flux先暂停，防自动扩回。
+kubectl -n "$NS" get deploy "$CP_DEPLOYMENT" -o json > "$MAINT_DIR/cp-before.json"
+kubectl -n "$NS" scale deploy "$CP_DEPLOYMENT" --replicas=0
+# 确认CP Pod终止、无其它写者，然后在维护环境完成DB_BACKUP一致性备份。
+sqlite3 -separator '|' "$DB_BACKUP" \
+ 'SELECT id,status,json_extract(k8s_refs_json,"$.deployment") FROM containers WHERE status != "deleting";' \
+ > "$MAINT_DIR/workers.txt"
+while IFS='|' read -r id status deployment; do
+  test -n "$deployment" || { echo "incomplete refs: $id" >&2; exit 1; }
+  kubectl -n "$NS" get deploy "$deployment" -o json > "$MAINT_DIR/$id-before.json"
+  jq -e --arg id "$id" '.metadata.labels["app.kubernetes.io/managed-by"] == "agent-platform" and .metadata.labels["agentplatform.io/container-id"] == $id' \
+    "$MAINT_DIR/$id-before.json" >/dev/null || exit 1
+  # 由模板确认承载worker镜像的container名；现有worker为单容器，非单容器停下来人工核验。
+  test "$(jq '.spec.template.spec.containers | length' "$MAINT_DIR/$id-before.json")" = 1 || exit 1
+  container=$(jq -r '.spec.template.spec.containers[0].name' "$MAINT_DIR/$id-before.json")
+  kubectl -n "$NS" set image "deployment/$deployment" "$container=$NEW_WORKER_IMAGE" || exit 1
+  # set image不修改replicas、PVC、labels/selectors；明确核验原副本数不变。
+  before=$(jq '.spec.replicas // 1' "$MAINT_DIR/$id-before.json")
+  actual=$(kubectl -n "$NS" get deploy "$deployment" -o jsonpath='{.spec.replicas}')
+  test "$before" = "$actual" || exit 1
+  if test "$before" != 0; then kubectl -n "$NS" rollout status "deployment/$deployment" --timeout=300s || exit 1; fi
+  test "$(kubectl -n "$NS" get deploy "$deployment" -o jsonpath='{.spec.template.spec.containers[0].image}')" = "$NEW_WORKER_IMAGE" || exit 1
+done < "$MAINT_DIR/workers.txt"
+```
+
+4. 对running worker确认实际Pod image/imageID已升级；released必须保持0副本，仅确认Deployment模板，不要求不存在的hello。记录PVC UID与挂载不变，不删除/重新申请卷。部分失败保持CP停机，修复或执行下述配套回退；不把部分成功当成兼容。
+5. 更新GitOps CP镜像及 `CONTROL_PLANE_WORKER_IMAGE_REPOSITORY` / `CONTROL_PLANE_WORKER_IMAGE_TAG`，使拼出的镜像等于 `NEW_WORKER_IMAGE`；恢复CP期望副本数及Flux调谐。新CP启动迁移10，确认schema版本、running worker IPC v2健康、status/catalog与鉴权旧session路径404。逐个released worker按需要wake，验v2 hello及PVC/原生历史仍在。只有运维通道healthy后才开放catalog激活；检查原生客户端另作记录，不把running当端到端证明。
+
+### 配套回退
+
+先停新CP/排除写者并再备份升级后的DB用于差异核对。按 `workers.txt` 和每个 `*-before.json` 用 `kubectl set image` 恢复旧worker镜像，保持当前需要的副本数、PVC和归属；零副本仍只改模板。恢复一致性升级前DB（不是goose Down冒充数据恢复），核对升级后container/config变动；将CP镜像、worker image env一并回退，再启旧CP。若回退到#209之前，启动前必须禁用恢复库中的idle策略。不要恢复原生PVC旧快照，不回滚Codex/Paseo历史和配对；无法安全对齐元数据差异时保持CP停机人工处理。
+
+本节是操作步骤，不是live验收记录；实际tag、模板清单、备份、交叉版本与原生通道检查结果记录在实施issue。

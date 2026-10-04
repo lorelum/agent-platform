@@ -21,7 +21,7 @@ const maxFrameBytes = 1024 * 1024
 
 // ProtocolVersion IPC 协议版本。严格相等校验（兼容性检查，非协商）：
 // 不匹配即握手失败，不做降级。ipc.schema.json 顶部声明同一数值。
-const ProtocolVersion = 1
+const ProtocolVersion = 2
 
 // JSON-RPC 错误码（契约内约定；-32601/-32000 为既有语义）。
 const (
@@ -90,10 +90,7 @@ type frameEngine struct {
 	nextID   int
 	pending  map[int]chan rpcResponse
 	handlers map[string]EventHandler
-	// defaultHandler 未被 On 命中的通知帧的兜底分发（tcp 部署态事件桥，
-	// 见 Manager.attemptOnce）；nil = 维持丢弃（stdio 形态不设）。
-	defaultHandler EventHandler
-	writer         io.Writer
+	writer   io.Writer
 
 	writeMu sync.Mutex // 帧写入串行化（并发 Call 的整行原子性不靠运气）
 }
@@ -111,15 +108,6 @@ func (e *frameEngine) On(method string, h EventHandler) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.handlers[method] = h
-}
-
-// OnDefault 注册通知帧兜底处理器：方法未被 On 命中时走此分发。
-// 事件演进纪律「只增不删」（ipc.schema.json）——新事件方法无需双侧同步
-// 注册清单即可达上层，由消费方按 method 自行过滤。
-func (e *frameEngine) OnDefault(h EventHandler) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.defaultHandler = h
 }
 
 // attach 挂载新连接写端，返回代数（供 detach 校验）。新连接无法应答旧请求：
@@ -214,12 +202,10 @@ func (e *frameEngine) readLoop(r io.Reader) error {
 		if raw.Method != nil {
 			e.mu.Lock()
 			h, ok := e.handlers[*raw.Method]
-			fallback := e.defaultHandler
 			e.mu.Unlock()
 			if ok {
 				h(Event{Method: *raw.Method, Params: raw.Params})
-			} else if fallback != nil {
-				fallback(Event{Method: *raw.Method, Params: raw.Params})
+
 			}
 		}
 	}

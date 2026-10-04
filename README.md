@@ -1,44 +1,39 @@
 # AgentPlatform
 
-自托管 Agent 运行平台：在 Kubernetes 集群中以容器运行 codex / pi 等 coding agent，由控制面（control-plane）统一负责生命周期调度与会话交互；入口为集群私有内网域 `*.agent.internal.lorelum.com`（RKE2 / ADR 0015），模型流量经集群内中转（newapi）接入。
-
-> 当前状态：Go 化框架完成（混合架构：Go 编排面 + TS 会话面，ADR 0001）。仓库为 Go 结构 + agent-runtime（TS 会话面）。`deploy/` 是已验证的部署基线（见 [deploy/README.md](./deploy/README.md)）。
+自托管 Agent 运行平台：Go 控制面负责 Kubernetes worker 资源生命周期、配置和运维；实际会话交互由 Paseo / 原生客户端直接访问 agent。入口为集群私有内网域 `*.agent.internal.lorelum.com`（RKE2 / ADR 0015），模型流量经集群内网关与中转接入。
 
 ## 布局
 
 ```
-cmd/
-  control-plane/        Go 编排面主进程入口（HTTP + TS runtime 子进程管理）
-agent-runtime/          TS 会话面（node 子进程：codex app-server 会话 + IPC）
-internal/
-  config/              配置（env 加载，fail-closed）
-  http/                HTTP 层：探针 / 认证 / /v1 containers / sessions API
-  storage/             SQLite（modernc 纯 Go）+ goose 迁移（控制面元数据）
-  runtime/             TS 子进程管理（spawn/supervisor 崩溃重启/NDJSON IPC）
-  session/             会话编排（session/start/steer/interrupt + 状态机落 storage）
-  taskqueue/           目录占位（无队列能力，是否保留待 pi 适配方案确定）
-  lifecycle/           生命周期编排接口骨架（create/start/stop/recycle）
-  k8s/                 k8s 交互接口骨架（list/watch/apply/delete）
-ipc/                    IPC 契约（Go↔TS NDJSON JSON-RPC schema）
-openapi/               HTTP 契约唯一事实源
-web/                    前端 OpenAPI 类型生成目标
-deploy/                baseline/（密钥脚本+worker 镜像构建线）+ platform/（CP 镜像构建线；静态面含网关已移库 infra-gitops，ADR 0016）
-docs/adr/              架构决策记录
+cmd/control-plane/     Go 运维 API、资源编排与 runtime 通道装配
+cmd/llm-gateway/       Go 模型网关数据面与管理面
+internal/config/      env 配置（fail-closed）
+internal/http/        认证、containers/catalog/gateway 运维 API
+internal/storage/     SQLite 资源元数据、catalog、审计与 goose 迁移
+internal/runtime/     TCP 运维 IPC 通道；stdio 本地开发子进程管理
+internal/lifecycle/   创建、独立 wake、release/restart/purge 与资源对拍
+internal/k8s/         client-go 供给、保留资源恢复与归属校验
+internal/gateway/     网关代理、配置与 Secret 热载
+agent-runtime/        TS worker 运维 IPC、app-server 连接诊断与 catalog reload
+ipc/                  NDJSON JSON-RPC v2（stdio/TCP）
+openapi/              控制面与网关 HTTP 契约
+web/                  React 运维控制台（容器、目录、网关；含登录和详情/编辑路由）
+deploy/               worker/CP 镜像构建与密钥模板；静态 manifests 在 infra-gitops
 ```
 
-## 架构（ADR 0001 混合架构）
+## 架构
 
 ```
-Go control-plane（编排面）：agent 生老病死/调度/状态/API/存储
-   │  NDJSON stdio JSON-RPC（ipc/ 契约）
-   ▼
-TS agent-runtime 子进程（会话面）：codex app-server 会话（steer/interrupt）
+React 运维控制台 → Go control-plane → Kubernetes worker 生命周期
+                              │ TCP NDJSON IPC :4600
+                              ▼
+                      TS worker 运维 runtime
+                        ├─ app-server WS 连接诊断
+                        └─ catalog 文件生效与受控进程重启
+Paseo / 原生客户端 ───────────→ 原生 agent 会话（worker PVC 保存历史）
 ```
 
-- **Go = 编排面**：生命周期/调度/状态（SQLite authoritative）/API/存储
-- **TS = 会话面**：codex 会话（app-server 常驻）+ 未来 MCP
-- 当前 codex 会话交互由 TS 会话面承接；pi 尚未适配，其任务/会话模式与是否需要队列由实际适配方案确定
-- 密钥边界（AP-11）：模型 key/上游地址走 llm-gateway，仓库零明文密文
+CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 worker 的算力，异步 `released→creating→running`；running 表示 Kubernetes 就绪及运维 IPC 握手成功，不保证原生交互健康。`agent/status` 的 appServer 状态独立诊断。会话治理退出与历史决策边界见 [ADR 0018](docs/adr/0018-retire-cp-sessions.md)。
 
 ## 存储升级注意事项
 
@@ -47,12 +42,14 @@ TS agent-runtime 子进程（会话面）：codex app-server 会话（steer/inte
 操作者应先备份数据库、核验数据用途并确认处置；只有确认可清除后，才显式清空 `tasks` 并重启控制面重试迁移。
 独立的 `taskqueue` 表不在本次迁移范围内，若存在则原样保留；回退迁移仅恢复空 `tasks` 表，不恢复数据。
 
+迁移 `00010_retire_sessions.sql` 不可逆删除 CP 会话元数据，不触碰原生历史/PVC。升级与配套回退遵循 [运维手册](docs/acceptance/ops-runbook.md#ipc-v2-与会话退役升级窗口)，不能将旧 CP 直接连接新 schema。
+
 ## 命令
 
 - Go 测试：`go test ./...`
 - Go 构建：`go build ./cmd/...`
 - 编排面冒烟：`go run ./cmd/control-plane`（env: CONTROL_PLANE_DB / CONTROL_PLANE_TOKEN）
-- TS 会话面：`cd agent-runtime && npm run typecheck / build`
+- TS 运维 runtime：`cd agent-runtime && npm run typecheck / build`
 - 前端契约生成：`cd web && npm ci && npm run gen:api`
 - 契约源：`openapi/openapi.yaml`（HTTP，生成 web 类型目标）；`ipc/ipc.schema.json`（IPC）
 

@@ -3,13 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "TS 会话面：codex/opencode 会话 + MCP（ADR 0001 混合架构）。经 NDJSON stdio IPC 与 Go 编排面通信。",
+  "description": "Worker IPC diagnostics and catalog reload; observes the resident Codex WebSocket connection.",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "tsc",
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
-    "test": "tsx --test src/ipc/index.test.ts src/handlers/status.test.ts src/handlers/reload-catalog.test.ts src/codex/appserver-ws.test.ts src/codex/reconcile.test.ts src/codex/errors.test.ts src/codex/session.test.ts"
+    "test": "npm run build && tsx --test src/index.test.ts src/ipc/index.test.ts src/handlers/status.test.ts src/handlers/reload-catalog.test.ts src/codex/appserver-ws.test.ts"
   },
   "devDependencies": {
     "@types/node": "^26.4.1",

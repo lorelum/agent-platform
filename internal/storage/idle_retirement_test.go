@@ -93,7 +93,6 @@ func TestIdleRetirementUpgradeAndSchemaOnlyDown(t *testing.T) {
 	}
 	var retained int
 	for _, query := range []string{
-		`SELECT count(*) FROM sessions WHERE id='session' AND container_id='enabled' AND status='running' AND thread_id='native-thread'`,
 		`SELECT count(*) FROM catalog_profiles WHERE id='catalog' AND data_json='{"model":"m"}'`,
 		`SELECT count(*) FROM audit_logs WHERE id='historic' AND action='container.idle.blocked' AND detail_json='{"field":"turns"}'`,
 	} {

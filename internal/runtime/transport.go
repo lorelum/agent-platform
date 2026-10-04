@@ -63,9 +63,6 @@ func (c *TCPClient) serve() {
 	close(c.done)
 }
 
-// OnDefault 注册通知帧兜底处理器（未被 On 命中的方法走此分发）。
-func (c *TCPClient) OnDefault(h EventHandler) { c.engine.OnDefault(h) }
-
 // Call 发请求并等响应。
 func (c *TCPClient) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	return c.engine.Call(ctx, method, params)

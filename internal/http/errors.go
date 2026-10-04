@@ -58,9 +58,9 @@ func classifyAPIError(err error) (status int, code, message string) {
 	if errors.Is(err, lifecycle.ErrRuntimeUnavailable) {
 		return http.StatusServiceUnavailable, "INTERNAL", "runtime integration is unavailable"
 	}
-	// 会话入口的容器状态拒绝（#117）：failed/deleting 不接受 session start。
-	if errors.Is(err, errInvalidContainerState) {
-		return http.StatusConflict, "INVALID_STATE", "container state rejects session start"
+	// 生命周期拒绝状态与操作锁忙分别映射 INVALID_STATE / CONFLICT。
+	if errors.Is(err, lifecycle.ErrInvalidState) {
+		return http.StatusConflict, "INVALID_STATE", "container state rejects operation"
 	}
 	var gatewayErr *gatewayclient.Error
 	if errors.As(err, &gatewayErr) {

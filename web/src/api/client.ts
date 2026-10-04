@@ -1,7 +1,7 @@
 // API 客户端层（#137）：fetch wrapper——Bearer token 注入 + 统一错误解析。
 //
 // 响应解析纪律（按端点区分，不统一按 JSON 处理；具体见 endpoints.ts）：
-// - 204 无 body 不得调用 response.json()（login / purge / profile delete）
+// - 204 无 body 不得调用 response.json()（login / profile delete）
 // - logs 为 text/plain，用 response.text()
 // - gateway health 的 503 仍解析 body（GatewayHealthView 脱敏详情）
 // - 其余错误统一按 ErrorResponse {error:{code,message,traceId}} 解析呈现

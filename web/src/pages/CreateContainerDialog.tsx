@@ -143,13 +143,13 @@ export function CreateContainerDialog({
     return (
       <Dialog title="创建容器" onDismiss={onCancel}>
         <div className="stack">
-          <InfoBanner title="创建已受理（202），处理中">
+          <InfoBanner title="创建已受理（202），准备中">
             <div>
               容器 <span className="mono">{accepted.id}</span>（状态 {accepted.status}）已登记，供给链在后台执行。
             </div>
             <div className="banner-meta">
-              无完成信号源——列表里会先出现 creating，running 需等供应链就绪（约 30s+ 量级，就绪等待上限
-              300s），可手动刷新查看。
+              列表里会先出现 creating（准备中），running 仅表示 Kubernetes Ready 与 IPC 注册，
+              不保证原生服务完整健康；可手动刷新查看进展。
             </div>
           </InfoBanner>
           <div className="row">

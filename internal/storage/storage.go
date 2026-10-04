@@ -193,18 +193,6 @@ type AuditLog struct {
 	CreatedAt  string `json:"created_at"`
 }
 
-// Session 是控制面会话登记。
-type Session struct {
-	ID          string `json:"id"`
-	ContainerID string `json:"container_id"`
-	ThreadID    string `json:"thread_id,omitempty"`
-	Status      string `json:"status"`
-	Model       string `json:"model,omitempty"`
-	CreatedAt   string `json:"created_at"`
-	UpdatedAt   string `json:"updated_at"`
-	ClosedAt    string `json:"closed_at,omitempty"`
-}
-
 // ParseDesiredConfig 校验可演进的期望配置 JSON，拒绝语法错误和敏感字段。
 func ParseDesiredConfig(raw []byte) (DesiredConfig, error) {
 	if err := validateJSONContent(raw); err != nil {
@@ -517,25 +505,6 @@ func (s *Store) GetContainerByIdempotencyKey(ctx context.Context, key string) (C
 	return c, nil
 }
 
-// EnsureContainer 仅对同 id 且 name/framework 一致的调用幂等。
-func (s *Store) EnsureContainer(ctx context.Context, id, name, framework string) error {
-	existing, err := s.GetContainer(ctx, id)
-	if err == nil {
-		if existing.Name == name && existing.Framework == framework {
-			return nil
-		}
-		return fmt.Errorf("ensure container %s: %w", id, ErrConflict)
-	}
-	if !errors.Is(err, ErrNotFound) {
-		return fmt.Errorf("ensure container lookup: %w", err)
-	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO containers (id, name, framework, status) VALUES (?, ?, ?, 'creating')`, id, name, framework)
-	if err != nil {
-		return mapStorageError("ensure container", err)
-	}
-	return nil
-}
-
 // GetContainer 获取容器。
 func (s *Store) GetContainer(ctx context.Context, id string) (Container, error) {
 	c, err := scanContainer(s.db.QueryRowContext(ctx, containerSelect+` WHERE id = ?`, id))
@@ -648,19 +617,9 @@ func (s *Store) ListContainersPage(ctx context.Context, pageToken string, pageSi
 	return page, nil
 }
 
-// DeleteContainerWithSessions 真删容器行（ADR 0013）：单事务先删关联 sessions
-// （FK 子行）再删 containers 行——容器名与幂等键随之释放；audit_logs 无 FK，
-// 历史审计不受影响。行不存在返回 ErrNotFound（调用方按幂等语义处理）。
-func (s *Store) DeleteContainerWithSessions(ctx context.Context, id string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin delete container %s: %w", id, err)
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE container_id = ?`, id); err != nil {
-		return fmt.Errorf("delete sessions of container %s: %w", id, err)
-	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM containers WHERE id = ?`, id)
+// DeleteContainer removes CP resource metadata; append-only audit history survives.
+func (s *Store) DeleteContainer(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM containers WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete container %s: %w", id, err)
 	}
@@ -670,9 +629,6 @@ func (s *Store) DeleteContainerWithSessions(ctx context.Context, id string) erro
 	}
 	if n == 0 {
 		return fmt.Errorf("delete container %s: %w", id, ErrNotFound)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit delete container %s: %w", id, err)
 	}
 	return nil
 }
@@ -789,12 +745,12 @@ func (s *Store) ConditionalRelease(ctx context.Context, id string) (bool, error)
 	return n == 1, nil
 }
 
-// ConditionalWake 唤醒条件迁移（#117）：仅 released → running。CAS 语义——
+// ConditionalWake 唤醒条件迁移（#117）：仅 released → creating。CAS 语义——
 // 先于 Scale 1（同 ConditionalRelease 的 drift 防序，方向相反）。影响行数 0 =
 // 状态已变（并发唤醒/已 running/被 deleting），调用方按冲突处理。
 func (s *Store) ConditionalWake(ctx context.Context, id string) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `UPDATE containers
-        SET status = 'running', failure_reason = NULL, updated_at = datetime('now')
+        SET status = 'creating', failure_reason = NULL, updated_at = datetime('now')
         WHERE id = ? AND status = 'released'`,
 		id)
 	if err != nil {
@@ -876,76 +832,6 @@ func (s *Store) SetDesiredConfigIfRevision(ctx context.Context, id string, expec
 		return 0, fmt.Errorf("check desired config revision %s: %w", id, err)
 	}
 	return 0, fmt.Errorf("set desired config %s revision %d (current %d): %w", id, expectedRevision, currentRevision, ErrConflict)
-}
-func (s *Store) CreateSession(ctx context.Context, sess *Session) error {
-	if sess == nil {
-		return errors.New("storage: nil session")
-	}
-	if _, err := s.GetContainer(ctx, sess.ContainerID); err != nil {
-		return fmt.Errorf("create session container: %w", err)
-	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (id, container_id, thread_id, status, model) VALUES (?, ?, ?, ?, ?)`, sess.ID, sess.ContainerID, nullableString(sess.ThreadID), sess.Status, nullableString(sess.Model))
-	if err != nil {
-		return mapStorageError("create session", err)
-	}
-	return nil
-}
-
-// GetSession 获取会话登记。
-func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
-	var sess Session
-	err := s.db.QueryRowContext(ctx, `SELECT id, container_id, COALESCE(thread_id,''), status, COALESCE(model,''), created_at, updated_at, COALESCE(closed_at,'') FROM sessions WHERE id = ?`, id).
-		Scan(&sess.ID, &sess.ContainerID, &sess.ThreadID, &sess.Status, &sess.Model, &sess.CreatedAt, &sess.UpdatedAt, &sess.ClosedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Session{}, fmt.Errorf("get session %s: %w", id, ErrNotFound)
-	}
-	if err != nil {
-		return Session{}, fmt.Errorf("get session %s: %w", id, err)
-	}
-	return sess, nil
-}
-
-func (s *Store) SetSessionStatus(ctx context.Context, id, status string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET status = ?, updated_at = datetime('now') WHERE id = ?`, status, id)
-	if err != nil {
-		return fmt.Errorf("set session status: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("set session status rows affected: %w", err)
-	}
-	if n == 0 {
-		return fmt.Errorf("set session status %s: %w", id, ErrNotFound)
-	}
-	return nil
-}
-func (s *Store) SetSessionThread(ctx context.Context, id, threadID string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET thread_id = ?, updated_at = datetime('now') WHERE id = ?`, threadID, id)
-	if err != nil {
-		return fmt.Errorf("set session thread: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("set session thread rows affected: %w", err)
-	}
-	if n == 0 {
-		return fmt.Errorf("set session thread %s: %w", id, ErrNotFound)
-	}
-	return nil
-}
-func (s *Store) CloseSession(ctx context.Context, id, status string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET status = ?, closed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`, status, id)
-	if err != nil {
-		return fmt.Errorf("close session: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("close session rows affected: %w", err)
-	}
-	if n == 0 {
-		return fmt.Errorf("close session %s: %w", id, ErrNotFound)
-	}
-	return nil
 }
 func validateCatalogProfile(profile *CatalogProfile) error {
 	if profile == nil {
