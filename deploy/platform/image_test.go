@@ -171,11 +171,6 @@ func TestControlPlaneImage(t *testing.T) {
 			if !strings.Contains(logs, "worker image configured:") {
 				t.Fatalf("worker image initialization output: %s", logs)
 			}
-			if !mounted {
-				// The image's ephemeral /data is private to each container. Export the
-				// initialized DB from the stopped init container into the service.
-				docker(t, nil, "cp", initID+":/data/.", dir)
-			}
 
 			// No live cluster/worker is contacted. TCP hello/reconnect behavior is
 			// separately exercised by internal/runtime's real socket tests.
@@ -191,7 +186,7 @@ func TestControlPlaneImage(t *testing.T) {
 			id := strings.TrimSpace(string(docker(t, env, serviceArgs...)))
 			t.Cleanup(func() { docker(t, nil, "rm", "-f", id) })
 			if !mounted {
-				copyRuntimeOwnedData(t, dir, id+":/data")
+				copyContainerData(t, initID, id)
 				docker(t, nil, "start", id)
 			}
 
@@ -236,13 +231,14 @@ func TestControlPlaneImage(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				file := files[filepath.Base(h.Name)]
+				name := filepath.Base(h.Name)
+				file := files[name]
 				file.present = true
 				file.writable = h.Uid == 1000 && h.Gid == 1000
-				if h.Name == "control-plane.db" {
+				if name == "control-plane.db" {
 					file.writable = file.writable && h.Size > 0
 				}
-				files[filepath.Base(h.Name)] = file
+				files[name] = file
 			}
 			if !files["control-plane.db"].present || !files["control-plane.db"].writable {
 				t.Errorf("missing/non-writable SQLite database for uid/gid 1000: %+v", files["control-plane.db"])
@@ -310,72 +306,16 @@ func waitStopped(t *testing.T, id string) {
 	}
 }
 
-// docker cp from a host temp directory uses the host uid and can make the DB
-// unwritable. Encode the initialized SQLite data as a tar with production
-// ownership so the distroless runtime needs no shell/chown step.
-func copyRuntimeOwnedData(t *testing.T, source, destination string) {
+// Transfer Docker's native archive unchanged to preserve runtime ownership.
+func copyContainerData(t *testing.T, source, destination string) {
 	t.Helper()
-	var archive bytes.Buffer
-	writer := tar.NewWriter(&archive)
-	if err := filepath.WalkDir(source, func(path string, entry os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(source, path)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			return nil
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		header := &tar.Header{
-			Name:    filepath.ToSlash(rel),
-			Mode:    int64(info.Mode().Perm()),
-			Size:    info.Size(),
-			ModTime: info.ModTime(),
-			Uid:     1000,
-			Gid:     1000,
-			Format:  tar.FormatPAX,
-		}
-		if entry.IsDir() {
-			header.Name += "/"
-			header.Typeflag = tar.TypeDir
-		} else if info.Mode().IsRegular() {
-			header.Typeflag = tar.TypeReg
-		} else {
-			return fmt.Errorf("unexpected SQLite artifact %q (%v)", rel, info.Mode())
-		}
-		if err := writer.WriteHeader(header); err != nil {
-			return err
-		}
-		if entry.IsDir() || !info.Mode().IsRegular() {
-			return nil
-		}
-		file, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer file.Close()
-		_, err = io.Copy(writer, file)
-		return err
-	}); err != nil {
-		t.Fatalf("encode initialized SQLite data: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("finish initialized SQLite archive: %v", err)
-	}
+	archive := docker(t, nil, "cp", source+":/data/.", "-")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "docker", "cp", "-", destination)
-	cmd.Stdin = &archive
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("docker cp stdin: %v; %s", err, output.String())
+	cmd := exec.CommandContext(ctx, "docker", "cp", "-", destination+":/data")
+	cmd.Stdin = bytes.NewReader(archive)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("docker cp stdin: %v; %s", err, out)
 	}
 }
