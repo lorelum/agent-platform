@@ -11,8 +11,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
-// TestUpstreamModelsRoute 上游名单端点：200 名单投影 / 各错误分类可区分 /
-// 未装配 503。
+// TestUpstreamModelsRoute 上游名单端点：200 名单投影 / 未装配 503。
 func TestUpstreamModelsRoute(t *testing.T) {
 	s := newTestServer(t, "test-token")
 
@@ -35,24 +34,7 @@ func TestUpstreamModelsRoute(t *testing.T) {
 		t.Fatalf("upstream body=%s err=%v", rec.Body.String(), err)
 	}
 
-	for _, tc := range []struct {
-		name string
-		err  error
-		code int
-		want string
-	}{
-		{"凭据未配置", &gatewayclient.Error{Status: 503, Code: "upstream_not_configured"}, http.StatusServiceUnavailable, "UPSTREAM_NOT_CONFIGURED"},
-		{"凭据被拒", &gatewayclient.Error{Status: 502, Code: "upstream_auth_failed"}, http.StatusBadGateway, "UPSTREAM_AUTH_FAILED"},
-		{"端点不支持", &gatewayclient.Error{Status: 502, Code: "upstream_endpoint_unsupported"}, http.StatusBadGateway, "UPSTREAM_ENDPOINT_UNSUPPORTED"},
-		{"超时", &gatewayclient.Error{Status: 504, Code: "upstream_timeout"}, http.StatusGatewayTimeout, "UPSTREAM_TIMEOUT"},
-		{"不可达", &gatewayclient.Error{Status: 502, Code: "upstream_unreachable"}, http.StatusBadGateway, "UPSTREAM_UNREACHABLE"},
-	} {
-		s.gateway = &fakeGatewayClient{err: tc.err}
-		rec := doReq(t, s.Handler(), "GET", "/v1/catalog/upstream-models", "test-token")
-		if rec.Code != tc.code || decodeError(t, rec).Error.Code != tc.want {
-			t.Fatalf("%s: code=%d body=%s", tc.name, rec.Code, rec.Body.String())
-		}
-	}
+	// Full public error mapping is covered by TestHTTPHandlerErrorContract.
 }
 
 // TestUpstreamModelsAliasRoute alias 参数（#146）：透传到取数器；未定义 404；

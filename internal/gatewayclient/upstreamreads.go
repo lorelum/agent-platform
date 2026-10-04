@@ -30,7 +30,7 @@ func (c *HTTPClient) ListUpstreams(ctx context.Context) (UpstreamsView, error) {
 	if err != nil {
 		return view, err
 	}
-	if err := decodeUpstreamRead(raw, &view); err != nil {
+	if err := decodeLimited(bytes.NewReader(raw), &view); err != nil {
 		return view, readProtocolError("/admin/upstreams")
 	}
 	var fields map[string]json.RawMessage
@@ -59,7 +59,7 @@ func (c *HTTPClient) FetchUpstreamModels(ctx context.Context, alias string) (Ups
 		return UpstreamModelList{}, err
 	}
 	var view UpstreamModelList
-	if decodeUpstreamRead(raw, &view) != nil || len(view.Models) == 0 {
+	if decodeLimited(bytes.NewReader(raw), &view) != nil || len(view.Models) == 0 {
 		return UpstreamModelList{}, readProtocolError(op)
 	}
 	for _, m := range view.Models {
@@ -71,14 +71,6 @@ func (c *HTTPClient) FetchUpstreamModels(ctx context.Context, alias string) (Ups
 }
 func readProtocolError(op string) error {
 	return &Error{Operation: op, Status: 502, Err: errors.New("gateway read protocol mismatch")}
-}
-func decodeUpstreamRead(raw []byte, out any) error {
-	if !json.Valid(raw) {
-		return errors.New("invalid JSON")
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	return dec.Decode(out)
 }
 
 // Only these two reads have a 20s budget. Clone rather than mutate the injected
@@ -93,14 +85,11 @@ func (c *HTTPClient) upstreamRead(ctx context.Context, op, query string) ([]byte
 	if err := ctx.Err(); err != nil {
 		return nil, &Error{Operation: op, Status: 504, Err: context.Canceled}
 	}
-	u := *c.adminURL
-	u.Path = op
-	u.RawQuery = query
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	req, err := c.newRequest(ctx, c.adminURL, http.MethodGet, op, nil, true)
 	if err != nil {
 		return nil, readProtocolError(op)
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.URL.RawQuery = query
 	req.Header.Set("Accept", "application/json")
 	hc := *c.http
 	hc.Timeout = upstreamReadTimeout
@@ -131,7 +120,7 @@ func (c *HTTPClient) upstreamRead(ctx context.Context, op, query string) ([]byte
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	}
-	if decodeUpstreamRead(raw, &payload) != nil || payload.Message == "" {
+	if decodeLimited(bytes.NewReader(raw), &payload) != nil || payload.Message == "" {
 		return nil, readProtocolError(op)
 	}
 	status := resp.StatusCode

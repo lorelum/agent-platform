@@ -186,7 +186,8 @@ func (c *HTTPClient) dataRequest(ctx context.Context, method, path string, body 
 	return c.do(ctx, c.dataURL, method, path, body, false)
 }
 
-func (c *HTTPClient) do(ctx context.Context, base *url.URL, method, requestPath string, body io.Reader, admin bool) (*http.Response, error) {
+// newRequest owns URL construction and credentials for both existing calls and upstream reads.
+func (c *HTTPClient) newRequest(ctx context.Context, base *url.URL, method, requestPath string, body io.Reader, admin bool) (*http.Request, error) {
 	u := *base
 	u.Path = strings.TrimRight(base.Path, "/") + requestPath
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
@@ -198,6 +199,14 @@ func (c *HTTPClient) do(ctx context.Context, base *url.URL, method, requestPath 
 	}
 	if admin {
 		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	return req, nil
+}
+
+func (c *HTTPClient) do(ctx context.Context, base *url.URL, method, requestPath string, body io.Reader, admin bool) (*http.Response, error) {
+	req, err := c.newRequest(ctx, base, method, requestPath, body, admin)
+	if err != nil {
+		return nil, err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

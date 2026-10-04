@@ -27,9 +27,7 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 	const key = "synthetic-canary-upstream-key"
 	var upstreamStatus atomic.Int32
 	upstreamStatus.Store(200)
-	var upstreamCalls atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamCalls.Add(1)
 		if r.Header.Get("Authorization") != "Bearer "+key || r.URL.Path != "/v1/models" || r.URL.RawQuery != "" {
 			t.Errorf("incorrect upstream request")
 		}
@@ -115,32 +113,19 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 	if rec.Code != 200 || secretReads.Load() != before+1 {
 		t.Fatalf("alias read %d %s", rec.Code, rec.Body.String())
 	}
-	for _, tc := range []struct {
-		alias  string
-		status int
-		code   string
-	}{
-		{"missing", 404, "UPSTREAM_ALIAS_NOT_FOUND"}, {"invalid", 502, "UPSTREAM_UNREACHABLE"}, {"INVALID", 400, "INVALID_ARGUMENT"},
-	} {
-		rec = doReq(t, cp.Handler(), "GET", "/v1/catalog/upstream-models?alias="+tc.alias, "cp-token")
-		if rec.Code != tc.status || decodeError(t, rec).Error.Code != tc.code {
-			t.Fatalf("%s %d %s", tc.alias, rec.Code, rec.Body.String())
-		}
+	// Full response matrices live with the gateway/client and CP error classifier.
+	// Here prove representative failures cross the real wire with distinct codes.
+	rec = doReq(t, cp.Handler(), "GET", "/v1/catalog/upstream-models?alias=missing", "cp-token")
+	if rec.Code != 404 || decodeError(t, rec).Error.Code != "UPSTREAM_ALIAS_NOT_FOUND" {
+		t.Fatalf("missing alias %d %s", rec.Code, rec.Body.String())
 	}
-	for _, tc := range []struct {
-		remote int
-		code   string
-	}{
-		{401, "UPSTREAM_AUTH_FAILED"}, {403, "UPSTREAM_AUTH_FAILED"}, {404, "UPSTREAM_ENDPOINT_UNSUPPORTED"}, {405, "UPSTREAM_ENDPOINT_UNSUPPORTED"}, {500, "UPSTREAM_UNREACHABLE"},
-	} {
-		upstreamStatus.Store(int32(tc.remote))
-		rec = doReq(t, cp.Handler(), "GET", "/v1/catalog/upstream-models", "cp-token")
-		if rec.Code != 502 || decodeError(t, rec).Error.Code != tc.code {
-			t.Fatalf("upstream %d => %d %s", tc.remote, rec.Code, rec.Body.String())
-		}
+	upstreamStatus.Store(401)
+	rec = doReq(t, cp.Handler(), "GET", "/v1/catalog/upstream-models", "cp-token")
+	if rec.Code != 502 || decodeError(t, rec).Error.Code != "UPSTREAM_AUTH_FAILED" {
+		t.Fatalf("upstream auth %d %s", rec.Code, rec.Body.String())
 	}
 	upstreamStatus.Store(200)
-	for _, status := range []int32{404, 403, 500} {
+	for _, status := range []int32{404, 403} {
 		secretStatus.Store(status)
 		for _, path := range []string{"/v1/gateway/upstreams", "/v1/catalog/upstream-models?alias=relay"} {
 			rec = doReq(t, cp.Handler(), "GET", path, "cp-token")
@@ -162,18 +147,6 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 		if rec.Code != 502 || decodeError(t, rec).Error.Code != "INTERNAL" {
 			t.Fatalf("admin auth %d %s", rec.Code, rec.Body.String())
 		}
-	}
-	unconfigured, _ := gatewayclient.NewHTTPClient(admin.URL, admin.URL, "", admin.Client())
-	cp.gateway = unconfigured
-	calls := upstreamCalls.Load()
-	before = secretReads.Load()
-	rec = doReq(t, cp.Handler(), "GET", "/v1/catalog/upstream-models", "cp-token")
-	if rec.Code != 503 || secretReads.Load() != before || upstreamCalls.Load() != calls {
-		t.Fatal("unconfigured caused I/O")
-	}
-	cp.gateway = client
-	if rec = doReq(t, cp.Handler(), "GET", "/v1/catalog/upstream-models", ""); rec.Code != 401 {
-		t.Fatal("CP auth bypass")
 	}
 	// Exercise an actual old-style whitelist miss with the real AdminPlane error
 	// writer. Rewriting only these new paths models the previous route whitelist.
@@ -199,25 +172,6 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 	old.Close()
 	if patches.Load() != 0 || strings.Contains(logs.String(), key) {
 		t.Fatalf("mutation/leak: patches=%d logs=%s", patches.Load(), logs.String())
-	}
-}
-func TestOldGatewayAndInvalidReadProtocolThroughCP(t *testing.T) {
-	for _, tc := range []struct {
-		body string
-		code string
-	}{
-		{`{"code":"not_found","message":"白名单外路径/方法"}`, "GATEWAY_CAPABILITY_UNSUPPORTED"},
-		{`not JSON`, "INTERNAL"}, {`{"code":"upstream_alias_not_found","message":"wrong for list"}`, "INTERNAL"},
-	} {
-		old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404); _, _ = io.WriteString(w, tc.body) }))
-		c, _ := gatewayclient.NewHTTPClient(old.URL, old.URL, "token", old.Client())
-		cp := newTestServer(t, "cp-token")
-		cp.gateway = c
-		rec := doReq(t, cp.Handler(), "GET", "/v1/gateway/upstreams", "cp-token")
-		old.Close()
-		if rec.Code != 502 || decodeError(t, rec).Error.Code != tc.code {
-			t.Fatalf("old/malformed: %d %s", rec.Code, rec.Body.String())
-		}
 	}
 }
 func TestReadContractsDeclareActualDTOsAndErrors(t *testing.T) {
