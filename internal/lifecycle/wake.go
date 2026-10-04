@@ -97,6 +97,10 @@ func (c *Creator) RequestWake(ctx context.Context, id string) (storage.Container
 	if _, unavailable := c.runtime.(unavailableRuntimeRegistrar); unavailable {
 		return storage.Container{}, ErrRuntimeUnavailable
 	}
+	// No CAS or queued reconcile if the released container lost its image mapping.
+	if err := c.requireFrameworkImage(ctx, container.Framework); err != nil {
+		return storage.Container{}, err
+	}
 	// "Complete implies fully populated refs" is the storage writer invariant
 	// (storageRefsFromK8s); field-level authority stays in k8s.validateExistingRefs.
 	// Same basis as the reconciler retry light path (refsComplete).

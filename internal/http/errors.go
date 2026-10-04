@@ -52,6 +52,9 @@ func classifyAPIError(err error) (status int, code, message string) {
 	if errors.Is(err, lifecycle.ErrUnsupportedFramework) {
 		return http.StatusUnprocessableEntity, "MODEL_UNAVAILABLE", "framework is unavailable"
 	}
+	if errors.Is(err, storage.ErrFrameworkImageUnavailable) {
+		return http.StatusUnprocessableEntity, "MODEL_UNAVAILABLE", "framework image is unavailable"
+	}
 	if errors.Is(err, storage.ErrLimit) {
 		return http.StatusConflict, "CONFLICT", "container limit reached"
 	}

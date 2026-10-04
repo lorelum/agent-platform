@@ -199,11 +199,21 @@ func openLifecycleStore(t *testing.T) *storage.Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+	if err := s.CreateFrameworkImage(context.Background(), &storage.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"}); err != nil {
+		t.Fatalf("seed codex framework image: %v", err)
+	}
 	return s
 }
 
+func seedLifecycleImage(t *testing.T, store *storage.Store, framework, repository, tag string) {
+	t.Helper()
+	if err := store.CreateFrameworkImage(context.Background(), &storage.FrameworkImage{Framework: framework, Repository: repository, Tag: tag}); err != nil {
+		t.Fatalf("seed %s framework image: %v", framework, err)
+	}
+}
+
 func lifecycleConfig() *config.Config {
-	return &config.Config{K8sNamespace: "agents", WorkerImageRepository: "ghcr.io/example/codex-worker", WorkerImageTag: "baseline-v2.15", WorkerSecretName: "happy-secrets", MaxContainers: 10}
+	return &config.Config{K8sNamespace: "agents", WorkerSecretName: "happy-secrets", MaxContainers: 10}
 }
 
 func waitForStatus(t *testing.T, store *storage.Store, id, want string) storage.Container {
@@ -658,6 +668,7 @@ func TestReconcileRetriesOldFailedContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	seedLifecycleImage(t, store, "codex", "ghcr.io/example/codex-worker", "baseline-v2.15")
 	ctx := context.Background()
 	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-retry", Name: "retry-worker", Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonProvisionFailed}); err != nil {
 		t.Fatal(err)
@@ -694,6 +705,7 @@ func TestFailureAuditDeduplicatesSameReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	seedLifecycleImage(t, store, "codex", "ghcr.io/example/codex-worker", "baseline-v2.15")
 	if err := store.CreateContainer(context.Background(), &storage.Container{ID: "ctr-audit", Name: "audit-worker", Framework: "codex", Status: "creating"}); err != nil {
 		t.Fatal(err)
 	}
@@ -828,6 +840,7 @@ func TestReconcileLightPathDispatch(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = store.Close() })
+		seedLifecycleImage(t, store, "codex", "ghcr.io/example/codex-worker", "baseline-v2.15")
 		if err := store.CreateContainer(ctx, &storage.Container{ID: id, Name: id, Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonRuntimeUnavailable}); err != nil {
 			t.Fatal(err)
 		}

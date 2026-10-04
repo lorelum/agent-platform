@@ -12,6 +12,7 @@ tags:
   - name: auth
   - name: containers
   - name: gateway
+  - name: framework-images
   - name: catalog
 security:
   - bearerAuth: []
@@ -408,6 +409,131 @@ paths:
         '503':
           $ref: '#/components/responses/Internal'
         '504':
+          $ref: '#/components/responses/Internal'
+  /v1/framework-images:
+    get:
+      tags: [framework-images]
+      operationId: listFrameworkImages
+      summary: 按 framework 升序列出框架 worker 镜像映射
+      description: 未登记框架不会从其他框架回退；登记镜像不表示框架 adapter 已可用。无记录时 items 为 []。
+      responses:
+        '200':
+          description: 镜像映射列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FrameworkImageList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Internal'
+    post:
+      tags: [framework-images]
+      operationId: createFrameworkImage
+      summary: 登记框架 worker 镜像
+      description: framework 必填；重复登记返回 409。repository 不含 tag/digest，tag 遵循 baseline-vX.Y 版本纪律。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FrameworkImageCreateRequest'
+      responses:
+        '201':
+          description: 已登记（含 updatedAt）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FrameworkImage'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/framework-images/{framework}:
+    parameters:
+      - name: framework
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: '^[a-z][a-z0-9-]{0,62}$'
+    get:
+      tags: [framework-images]
+      operationId: getFrameworkImage
+      summary: 获取框架 worker 镜像映射
+      responses:
+        '200':
+          description: 映射详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FrameworkImage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Internal'
+    put:
+      tags: [framework-images]
+      operationId: updateFrameworkImage
+      summary: 更新已有框架 worker 镜像映射
+      description: >-
+        成功只保证 DB 提交，不保证 rollout 完成。更新后该 framework 下所有受管 worker
+        的镜像期望态改变：running 在后续 reconcile 滚动；released 更新模板但保持零副本。
+        未登记框架返回 404；无跨框架回退。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FrameworkImageUpdateRequest'
+      responses:
+        '200':
+          description: DB 中更新后的映射（rollout 异步）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FrameworkImage'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Internal'
+    delete:
+      tags: [framework-images]
+      operationId: deleteFrameworkImage
+      summary: 删除框架 worker 镜像映射
+      description: 默认 codex 映射或仍有容器引用时返回 409；引用检查与删除在同一事务内完成。
+      responses:
+        '204':
+          description: 删除成功（无响应体）
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
           $ref: '#/components/responses/Internal'
   /v1/catalog/profiles:
     get:
@@ -1395,6 +1521,63 @@ components:
         version:
           type: integer
           format: int64
+    FrameworkImage:
+      type: object
+      required: [framework, repository, tag, updatedAt]
+      properties:
+        framework:
+          type: string
+          maxLength: 63
+          pattern: '^[a-z][a-z0-9-]{0,62}$'
+        repository:
+          type: string
+          description: 小写镜像 repository，不含 tag/digest、凭据、URL scheme、空白或控制字符；允许 registry host:port。
+        tag:
+          type: string
+          pattern: '^baseline-v[0-9]+\.[0-9]+$'
+          description: baseline-vX.Y 发布版本
+        updatedAt:
+          type: string
+          description: DB 提交的 UTC 时间戳
+    FrameworkImageList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/FrameworkImage'
+    FrameworkImageCreateRequest:
+      type: object
+      required: [framework, repository, tag]
+      additionalProperties: false
+      properties:
+        framework:
+          type: string
+          maxLength: 63
+          pattern: '^[a-z][a-z0-9-]{0,62}$'
+          minLength: 1
+        repository:
+          type: string
+          minLength: 1
+          description: 小写镜像 repository，不含 tag/digest、凭据、URL scheme、空白或控制字符；允许 registry host:port。
+        tag:
+          type: string
+          pattern: '^baseline-v[0-9]+\.[0-9]+$'
+          minLength: 1
+    FrameworkImageUpdateRequest:
+      type: object
+      required: [repository, tag]
+      additionalProperties: false
+      properties:
+        repository:
+          type: string
+          minLength: 1
+          description: 小写镜像 repository，不含 tag/digest、凭据、URL scheme、空白或控制字符；允许 registry host:port。
+        tag:
+          type: string
+          pattern: '^baseline-v[0-9]+\.[0-9]+$'
+          minLength: 1
     CatalogProfile:
       type: object
       required: [id, framework, name, data, updatedAt]

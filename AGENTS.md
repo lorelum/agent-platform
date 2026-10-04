@@ -56,7 +56,7 @@ AgentPlatform：自托管 Agent 运行平台（K8s 集群上以容器运行 code
 ## Git
 
 - 不直接提交 `main`；一律 PR；一个 issue 一个 PR（功能单元粒度，不按阶段拆）
-- **发布链（ADR 0016 双仓 SOP）**：本仓发布 PR **不预引任何 manifest tag**（三线 manifest 均已移库 **infra-gitops `apps/prod/agents/`**）→ merge → main CI 绿 → `git tag baseline-vX.Y` → CI release-retag 三镜像 → **infra-gitops bump PR**（CP/网关 image tag + worker env `CONTROL_PLANE_WORKER_IMAGE_TAG`；网关无内容变更的发布可不 bump 网关 tag）→ merge → Flux rollout（顺序纪律：tag 先、bump 后；提前 bump = ImagePullBackOff 自愈但有告警噪音）。tag 不可复用纪律不变（v2.14 及以前 digest pin 历史见 deploy/baseline/README「worker 镜像升级路径」）
+- **发布链（ADR 0016 / #206）**：本仓发布 PR 不预引 manifest tag → merge → main CI 绿 → `git tag baseline-vX.Y` → CI release-retag 三镜像。CP/网关自身升级经 **infra-gitops bump PR**（只改对应 image tag；网关无变更可不 bump）→ merge → Flux rollout；worker 镜像期望态归 CP DB `framework_images`，tag 可拉取后通过 `/v1/framework-images/{framework}` 更新 → reconcile 滚动该框架 running worker、released 保持零副本。**不再新增/维护 per-framework image env**；首次升级先停 CP、备份并离线初始化 DB 映射，再部署清理旧 env 的 CP（操作见 `docs/acceptance/ops-runbook.md`）。tag 先、bump/映射更新后；严禁复用 tag（v2.14 及以前 digest pin 历史见 deploy/baseline/README）。
 - 分支命名：`feat/<scope>-<简述>` / `fix/<scope>-<简述>` / `docs/<主题>` / `chore/<主题>`，从最新 `origin/main` 切出（与 project-conventions §6 / ap-pr-create 一致）
 - Conventional Commits（`feat: ...` / `fix: ...` / `chore: ...` / `docs(adr): ...`）；PR 链接 issue
 - 行为变更（API 契约/部署形态/架构）先 issue 对齐再实现

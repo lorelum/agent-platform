@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -38,6 +39,19 @@ func AdoptExisting(ctx context.Context, store *storage.Store, operator k8s.Worke
 	spec, err := source.InspectWorker(ctx, containerID)
 	if err != nil {
 		return fmt.Errorf("读取现网快照: %w", err)
+	}
+	// Precheck before any operator/token calls; CreateContainer repeats the check
+	// in its write transaction to close the mapping-delete race.
+	image, err := store.GetFrameworkImage(ctx, spec.Framework)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return fmt.Errorf("framework %q image mapping unavailable: %w: %w", spec.Framework, storage.ErrFrameworkImageUnavailable, err)
+		}
+		return fmt.Errorf("load framework %q image mapping: %w", spec.Framework, err)
+	}
+	if spec.Image.Repository != image.Repository || spec.Image.Tag != image.Tag {
+		logger.Warn("现网 worker 镜像与全局映射不一致；纳管后将按全局映射收敛", "container", containerID,
+			"mapped_image", image.Repository+":"+image.Tag)
 	}
 	refs, err := operator.Adopt(ctx, spec)
 	if err != nil {

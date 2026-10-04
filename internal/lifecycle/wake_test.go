@@ -103,6 +103,9 @@ func TestRetainedRecoverySurvivesRestartAndRetry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if err := store.CreateFrameworkImage(ctx, &storage.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"}); err != nil {
+				t.Fatal(err)
+			}
 			if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-original", Name: "display-not-id", Framework: "codex", Status: "released"}); err != nil {
 				t.Fatal(err)
 			}

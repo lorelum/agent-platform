@@ -7,8 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"strings"
 	"text/template"
+
+	"github.com/lorelum/agent-platform/internal/workerimage"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -40,10 +41,7 @@ var (
 	// Secret 名（DNS-1123 subdomain，允许 '.' 分段）与 Secret key（[-._a-zA-Z0-9]）。
 	dns1123SubdomainRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 	secretKeyRe        = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
-	// 共享发布 tag 形态（baseline-vX.Y）：与 config.workerImageTagPattern 同源
-	// 规则——tag pin 的纪律锚点，非发布形态（latest/自造 tag/digest）拒绝。
-	imageTagRe   = regexp.MustCompile(`^baseline-v[0-9]+\.[0-9]+$`)
-	envVarNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	envVarNameRe       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 const (
@@ -161,25 +159,8 @@ func validateSpec(spec *WorkerSpec) error {
 	default:
 		return fmt.Errorf("%w: framework %q（当前仅支持 codex）", ErrUnsupportedFramework, spec.Framework)
 	}
-	if spec.Image.Repository == "" || strings.ContainsAny(spec.Image.Repository, "@ \t") {
-		return fmt.Errorf("%w: image repository %q 不合法（不含 tag/digest，不允许空白与 @）",
-			ErrInvalidSpec, spec.Image.Repository)
-	}
-	// repository 不携带 tag（review #82 F4）：最后一个路径段之后不允许出现
-	// ':'——registry 的 host:port 在最后一个 '/' 之前，不受影响。
-	repoTail := spec.Image.Repository
-	if idx := strings.LastIndex(repoTail, "/"); idx >= 0 {
-		repoTail = repoTail[idx:]
-	}
-	if strings.Contains(repoTail, ":") {
-		return fmt.Errorf("%w: image repository %q 携带了 tag（tag 载体在 Image.Tag，repository 不携带）",
-			ErrInvalidSpec, spec.Image.Repository)
-	}
-	if !imageTagRe.MatchString(spec.Image.Tag) {
-		// 共享发布 tag 形态（baseline-vX.Y）：不可变性由发布纪律保证（tag 仅
-		// CI 写入且严禁复用）；latest/digest/自造 tag 一律拒绝（fail-closed）。
-		return fmt.Errorf("%w: image tag %q 不合法（需共享发布 tag 形态 baseline-vX.Y）",
-			ErrInvalidSpec, spec.Image.Tag)
+	if err := workerimage.Validate(spec.Image.Repository, spec.Image.Tag); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidSpec, err)
 	}
 	for _, q := range []struct{ what, val string }{
 		{"requests.cpu", spec.Resources.Requests.CPU},

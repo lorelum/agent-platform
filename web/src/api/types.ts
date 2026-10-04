@@ -214,6 +214,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/framework-images": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 按 framework 升序列出框架 worker 镜像映射
+         * @description 未登记框架不会从其他框架回退；登记镜像不表示框架 adapter 已可用。无记录时 items 为 []。
+         */
+        get: operations["listFrameworkImages"];
+        put?: never;
+        /**
+         * 登记框架 worker 镜像
+         * @description framework 必填；重复登记返回 409。repository 不含 tag/digest，tag 遵循 baseline-vX.Y 版本纪律。
+         */
+        post: operations["createFrameworkImage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/framework-images/{framework}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                framework: string;
+            };
+            cookie?: never;
+        };
+        /** 获取框架 worker 镜像映射 */
+        get: operations["getFrameworkImage"];
+        /**
+         * 更新已有框架 worker 镜像映射
+         * @description 成功只保证 DB 提交，不保证 rollout 完成。更新后该 framework 下所有受管 worker 的镜像期望态改变：running 在后续 reconcile 滚动；released 更新模板但保持零副本。 未登记框架返回 404；无跨框架回退。
+         */
+        put: operations["updateFrameworkImage"];
+        post?: never;
+        /**
+         * 删除框架 worker 镜像映射
+         * @description 默认 codex 映射或仍有容器引用时返回 409；引用检查与删除在同一事务内完成。
+         */
+        delete: operations["deleteFrameworkImage"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/catalog/profiles": {
         parameters: {
             query?: never;
@@ -600,6 +651,29 @@ export interface components {
         ConfigUpdateResponse: {
             /** Format: int64 */
             version: number;
+        };
+        FrameworkImage: {
+            framework: string;
+            /** @description 小写镜像 repository，不含 tag/digest、凭据、URL scheme、空白或控制字符；允许 registry host:port。 */
+            repository: string;
+            /** @description baseline-vX.Y 发布版本 */
+            tag: string;
+            /** @description DB 提交的 UTC 时间戳 */
+            updatedAt: string;
+        };
+        FrameworkImageList: {
+            items: components["schemas"]["FrameworkImage"][];
+        };
+        FrameworkImageCreateRequest: {
+            framework: string;
+            /** @description 小写镜像 repository，不含 tag/digest、凭据、URL scheme、空白或控制字符；允许 registry host:port。 */
+            repository: string;
+            tag: string;
+        };
+        FrameworkImageUpdateRequest: {
+            /** @description 小写镜像 repository，不含 tag/digest、凭据、URL scheme、空白或控制字符；允许 registry host:port。 */
+            repository: string;
+            tag: string;
         };
         CatalogProfile: {
             id: string;
@@ -1182,6 +1256,140 @@ export interface operations {
             502: components["responses"]["Internal"];
             503: components["responses"]["Internal"];
             504: components["responses"]["Internal"];
+        };
+    };
+    listFrameworkImages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 镜像映射列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FrameworkImageList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    createFrameworkImage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FrameworkImageCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description 已登记（含 updatedAt） */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FrameworkImage"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    getFrameworkImage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                framework: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 映射详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FrameworkImage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    updateFrameworkImage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                framework: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FrameworkImageUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description DB 中更新后的映射（rollout 异步） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FrameworkImage"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    deleteFrameworkImage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                framework: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 删除成功（无响应体） */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
         };
     };
     listCatalogProfiles: {
