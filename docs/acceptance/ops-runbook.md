@@ -64,7 +64,9 @@ curl -s -w "\nHTTP %{http_code}\n" -X POST -H "Authorization: Bearer $TOKEN" \
 # 操作锁忙409 CONFLICT，未提交受理；可读取详情再重试，不制造会话。
 ```
 
-202后读取容器详情：已有reconciler下一轮（默认60s）核验保留资源、恢复副本、WaitReady和IPC注册，成功进入running；失败查看failureReason。running不证明Paseo/Codex交互健康，另外检查原生通道与agent/status。缺失PVC/资源身份失败不自动建空数据卷；完整refs缺失的登记需人工核验，不能靠隐式登记绕过。
+202后读取容器详情：已有reconciler下一轮（默认60s）核验保留资源、恢复副本、WaitReady和IPC注册，成功进入running；失败查看failureReason。running不证明Paseo/Codex交互健康，另外检查原生通道与agent/status。
+
+`failed/object_missing` 表示保留对象或 PVC 缺失/身份不符，为避免重建空原生数据，不在自动重试白名单。不要反复 wake 或改 refs 猜测恢复：先人工核对 Kubernetes 对象、PVC、DB `k8s_refs_json` 与备份；确认资源确实丢失后，只能显式选择 purge 放弃该 worker，或走专项数据恢复流程。
 
 ### purge（真删除，不可逆——连 PVC×3 与容器行）
 

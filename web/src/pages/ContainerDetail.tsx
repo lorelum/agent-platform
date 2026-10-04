@@ -219,6 +219,15 @@ export default function ContainerDetail({ id }: { id: string }) {
                 <Icon name="trash" size={14} /> 真删除（不可逆）
               </button>
             </div>
+            {detail.status === 'failed' && detail.failureReason === 'object_missing' ? (
+              <div className="banner warning" role="alert">
+                <strong>保留资源缺失或身份不符。</strong>
+                <span className="muted">
+                  系统不会自动重建原生 PVC 或反复重试；请先核对 Kubernetes 对象、PVC、DB refs 与备份，
+                  再决定专项恢复或显式 purge。
+                </span>
+              </div>
+            ) : null}
             <p className="muted">
               restart 滚动重建 Pod（PVC 与对象全保留，仅 running 可用）；release 会 Scale 0 但保留对象和
               PVC；wake 显式恢复算力，不创建原生会话；purge 只有 released 状态可用，会删除 PVC 与所属 Secret。

@@ -37,10 +37,7 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 
 ## 存储升级注意事项
 
-迁移 `00008_retire_tasks.sql` 删除未接线的 `tasks` 表，仅在空表时自动执行。
-若已有数据，迁移会以 `tasks_nonempty_requires_explicit_disposition` 报错并保留数据，控制面启动失败。
-操作者应先备份数据库、核验数据用途并确认处置；只有确认可清除后，才显式清空 `tasks` 并重启控制面重试迁移。
-独立的 `taskqueue` 表不在本次迁移范围内，若存在则原样保留；回退迁移仅恢复空 `tasks` 表，不恢复数据。
+迁移 8 删除未接线的空 `tasks` 表；若仍有数据需先备份、确认处置并显式清空。
 
 迁移 `00010_retire_sessions.sql` 不可逆删除 CP 会话元数据，不触碰原生历史/PVC。升级与配套回退遵循 [运维手册](docs/acceptance/ops-runbook.md#ipc-v2-与会话退役升级窗口)，不能将旧 CP 直接连接新 schema。
 
