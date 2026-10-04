@@ -55,13 +55,9 @@ type Config struct {
 	K8sCAFile     string
 	K8sNamespace  string
 	K8sConfigured bool
-	// Worker 创建默认值；镜像经共享发布 tag pin（baseline-vX.Y，不可变性由
-	// 「tag 仅 CI 写入 + 严禁复用」纪律保证；tag 值经 infra-gitops bump PR
-	// 更新——双仓 SOP，ADR 0016）。
-	WorkerImageRepository string
-	WorkerImageTag        string
-	WorkerSecretName      string
-	MaxContainers         int
+	// Worker 镜像期望态由 DB framework_images 管理（#206，ADR 0016）。
+	WorkerSecretName string
+	MaxContainers    int
 	// Paseo 暴露面（#127 中心分发 + CP vhost；入口见 ADR 0015 内网化）：启用后
 	// CP 监听 vhost 端口按 Host 分发到 worker Service :6767，worker 的 paseo
 	// config hostnames 派生 ctr-<hex12>.<域>。未启用 = 不监听、不派生
@@ -98,25 +94,23 @@ func Load() (*Config, error) {
 		RuntimeTransport: envOr("CONTROL_PLANE_RUNTIME_TRANSPORT", "stdio"),
 		APIToken:         os.Getenv("CONTROL_PLANE_TOKEN"),
 		// agent-runtime 路径：默认仓库内相对（dev 从仓库根跑）；部署时 env 覆盖
-		NodePath:              envOr("CONTROL_PLANE_NODE", "node"),
-		AgentRuntimeEntry:     envOr("CONTROL_PLANE_AGENT_RUNTIME", "agent-runtime/dist/index.js"),
-		AgentRuntimeCwd:       cwdOr(""),
-		GatewayAdminURL:       envOr("CONTROL_PLANE_GATEWAY_ADMIN_URL", "http://gateway-admin-v2:8081"),
-		GatewayDataURL:        envOr("CONTROL_PLANE_GATEWAY_DATA_URL", "http://gateway:8080"),
-		GatewayAdminToken:     os.Getenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN"),
-		K8sAPIURL:             os.Getenv("CONTROL_PLANE_K8S_API_URL"),
-		K8sToken:              os.Getenv("CONTROL_PLANE_K8S_TOKEN"),
-		K8sTokenFile:          os.Getenv("CONTROL_PLANE_K8S_TOKEN_FILE"),
-		K8sCAFile:             os.Getenv("CONTROL_PLANE_K8S_CA_FILE"),
-		K8sNamespace:          envOr("CONTROL_PLANE_K8S_NAMESPACE", "agents"),
-		RuntimeDialTemplate:   os.Getenv("CONTROL_PLANE_RUNTIME_DIAL_TEMPLATE"),
-		WorkerImageRepository: envOr("CONTROL_PLANE_WORKER_IMAGE_REPOSITORY", "ghcr.io/lorelum/agent-platform/codex-worker"),
-		WorkerImageTag:        os.Getenv("CONTROL_PLANE_WORKER_IMAGE_TAG"),
-		WorkerSecretName:      envOr("CONTROL_PLANE_WORKER_SECRET_NAME", "happy-secrets"),
-		MaxContainers:         maxContainers,
-		PaseoExposureEnabled:  paseoExposure,
-		PaseoDomainSuffix:     os.Getenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX"),
-		PaseoVhostListen:      os.Getenv("CONTROL_PLANE_PASEO_VHOST_LISTEN"),
+		NodePath:             envOr("CONTROL_PLANE_NODE", "node"),
+		AgentRuntimeEntry:    envOr("CONTROL_PLANE_AGENT_RUNTIME", "agent-runtime/dist/index.js"),
+		AgentRuntimeCwd:      cwdOr(""),
+		GatewayAdminURL:      envOr("CONTROL_PLANE_GATEWAY_ADMIN_URL", "http://gateway-admin-v2:8081"),
+		GatewayDataURL:       envOr("CONTROL_PLANE_GATEWAY_DATA_URL", "http://gateway:8080"),
+		GatewayAdminToken:    os.Getenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN"),
+		K8sAPIURL:            os.Getenv("CONTROL_PLANE_K8S_API_URL"),
+		K8sToken:             os.Getenv("CONTROL_PLANE_K8S_TOKEN"),
+		K8sTokenFile:         os.Getenv("CONTROL_PLANE_K8S_TOKEN_FILE"),
+		K8sCAFile:            os.Getenv("CONTROL_PLANE_K8S_CA_FILE"),
+		K8sNamespace:         envOr("CONTROL_PLANE_K8S_NAMESPACE", "agents"),
+		RuntimeDialTemplate:  os.Getenv("CONTROL_PLANE_RUNTIME_DIAL_TEMPLATE"),
+		WorkerSecretName:     envOr("CONTROL_PLANE_WORKER_SECRET_NAME", "happy-secrets"),
+		MaxContainers:        maxContainers,
+		PaseoExposureEnabled: paseoExposure,
+		PaseoDomainSuffix:    os.Getenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX"),
+		PaseoVhostListen:     os.Getenv("CONTROL_PLANE_PASEO_VHOST_LISTEN"),
 	}
 	// in-cluster 发现仅 tcp 部署形态启用（#132 判定规则：stdio + 无显式 env =
 	// 本地开发——即便进程恰在带 ServiceAccount 的 Pod 内也不自动纳管，否则
@@ -156,10 +150,6 @@ func applyInClusterDefaults(c *Config) {
 	c.K8sCAFile = caFile
 	c.K8sTokenFile = tokenFile
 }
-
-// workerImageTagPattern 共享发布 tag 形态（baseline-vX.Y）：全仓三镜像同一
-// tag 命名空间、仅 CI 写入且严禁复用——tag pin 的不可变性由发布纪律保证。
-var workerImageTagPattern = regexp.MustCompile(`^baseline-v[0-9]+\.[0-9]+$`)
 
 // domainSuffixRe 多标签域名（如 lorelum.com）：小写字母数字/连字符标签，
 // 至少两级——paseo 暴露面的 hostname 后缀形态。
@@ -207,9 +197,6 @@ func (c *Config) validate() error {
 		return fmt.Errorf("Kubernetes namespace 不能为空")
 	}
 	if c.K8sConfigured {
-		if !workerImageTagPattern.MatchString(c.WorkerImageTag) {
-			return fmt.Errorf("非法 worker image tag %q（必须为共享发布 tag 形态 baseline-vX.Y，如 baseline-v2.15）", c.WorkerImageTag)
-		}
 		u, err := url.Parse(c.K8sAPIURL)
 		if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "http" && u.Scheme != "https") {
 			return fmt.Errorf("非法 Kubernetes API URL %q", c.K8sAPIURL)

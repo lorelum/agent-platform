@@ -29,7 +29,7 @@
 | 0013 | [purge 真删容器行——deleting 从墓碑终态降为瞬态](./0013-purge-delete-container-row.md) | Accepted（2026-09-20，Issue #172 拍板；取代 0006 决策点 4） |
 | 0014 | [catalog 激活生效降级为 pod 内进程重启——IPC 控制方法 + supervisorctl](./0014-catalog-inpod-reload.md) | Accepted（2026-09-20，Issue #174 拍板） |
 | 0015 | [RKE2 迁移——paseo 暴露面集群内网化与网关上游矩阵收口](./0015-rke2-internal-exposure-and-upstream.md) | Accepted（2026-09-26，Issue #193 两轮评审定稿；取代 0012、部分取代 0004 http 矩阵） |
-| 0016 | [部署治理边界重构——静态面纳入 infra-gitops（Flux），动态面留控制面](./0016-static-plane-into-gitops.md) | Accepted（2026-09-26，Issue #198 对齐；修订 infra-gitops#6/#7 登记的飞地边界，无 ADR 级取代；执行时点 = RKE2 迁移验收后） |
+| 0016 | [部署治理边界重构——静态面纳入 infra-gitops（Flux），动态面留控制面](./0016-static-plane-into-gitops.md) | Accepted（2026-09-26，Issue #198 对齐；修订 infra-gitops#6/#7 登记的飞地边界，无 ADR 级取代；执行时点 = RKE2 迁移验收后；决策 5 的 worker 镜像映射内化由 [#206](https://github.com/lorelum/agent-platform/issues/206) 落实，操作见[运维手册](../acceptance/ops-runbook.md#worker-镜像映射初始化升级与回退206)） |
 | 0017 | [退役自动 idle 回收](./0017-retire-automatic-idle.md) | Accepted |
 | 0018 | [退役 CP 会话治理与独立 worker wake](./0018-retire-cp-sessions.md) | Accepted（2026-10-04，#208/#223）；部分取代 0001/0002/0005/0006，会话职责退出、IPC v2与迁移10 |
 

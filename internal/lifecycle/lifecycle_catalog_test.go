@@ -202,6 +202,7 @@ func TestWorkerSpecProfileFailClosed(t *testing.T) {
 	if _, err := creator.workerSpec(ctx, storage.Container{ID: "ctr-x", Framework: "codex", CatalogProfileID: "prof-missing"}); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("缺失 profile 期望 ErrNotFound，got %v", err)
 	}
+	seedLifecycleImage(t, store, "pi", "ghcr.io/example/pi-worker", "baseline-v2.15")
 	pi := &storage.Container{ID: "ctr-x", Framework: "pi", CatalogProfileID: "prof-codex"}
 	if _, err := creator.workerSpec(ctx, *pi); !errors.Is(err, storage.ErrConflict) {
 		t.Fatalf("framework 漂移期望 ErrConflict，got %v", err)

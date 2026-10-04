@@ -175,6 +175,9 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (storage.Contai
 	if req.Framework != "codex" {
 		return storage.Container{}, false, fmt.Errorf("framework %q unavailable: %w", req.Framework, ErrUnsupportedFramework)
 	}
+	if err := c.requireFrameworkImage(ctx, req.Framework); err != nil {
+		return storage.Container{}, false, err
+	}
 	if req.ResourcesJSON == "" {
 		req.ResourcesJSON = defaultResourcesJSON()
 	}
@@ -544,6 +547,10 @@ func (c *Creator) RetryRegister(ctx context.Context, container storage.Container
 // 两条链天然对同一期望态收敛。profile 读取/渲染失败显式返回错误（fail-closed，
 // 不静默回落 baseline catalog——否则集群侧与 DB 期望态各执一词）。
 func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (k8s.WorkerSpec, error) {
+	image, err := c.frameworkImage(ctx, container.Framework)
+	if err != nil {
+		return k8s.WorkerSpec{}, err
+	}
 	resources, err := storage.ParseResourceSpec([]byte(container.ResourcesJSON))
 	if err != nil {
 		c.logger.Error("decode stored worker resources", "container", container.ID, "err", err)
@@ -581,11 +588,9 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 		}
 	}
 	secretName := "happy-secrets"
-	repository, tag := "ghcr.io/lorelum/agent-platform/codex-worker", ""
 	namespace := "agents"
 	if c.cfg != nil {
 		secretName = c.cfg.WorkerSecretName
-		repository, tag = c.cfg.WorkerImageRepository, c.cfg.WorkerImageTag
 		namespace = c.cfg.K8sNamespace
 	}
 	var existingRefs *k8s.ObjectRefs
@@ -605,7 +610,7 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 	return k8s.WorkerSpec{
 		ExistingRefs: existingRefs,
 		ContainerID:  container.ID, Name: container.Name, Framework: container.Framework, Namespace: namespace,
-		Image: k8s.ImageSpec{Repository: repository, Tag: tag},
+		Image: k8s.ImageSpec{Repository: image.Repository, Tag: image.Tag},
 		Resources: k8s.ResourceSpec{
 			Requests: k8s.ResourceValues{CPU: resources.Requests.CPU, Memory: resources.Requests.Memory},
 			Limits:   k8s.ResourceValues{CPU: resources.Limits.CPU, Memory: resources.Limits.Memory},
@@ -971,4 +976,22 @@ func refsFromStoredOrID(container storage.Container, namespace string) k8s.Objec
 		refs.Secret = stored.SecretRefs[0]
 	}
 	return refs
+}
+
+// frameworkImage reads the current mapping on every supply/reconcile pass. No
+// config or codex fallback is permitted if it has been removed.
+func (c *Creator) frameworkImage(ctx context.Context, framework string) (storage.FrameworkImage, error) {
+	image, err := c.store.GetFrameworkImage(ctx, framework)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return storage.FrameworkImage{}, fmt.Errorf("framework %q image mapping unavailable: %w: %w", framework, storage.ErrFrameworkImageUnavailable, err)
+		}
+		return storage.FrameworkImage{}, fmt.Errorf("load framework %q image mapping: %w", framework, err)
+	}
+	return image, nil
+}
+
+func (c *Creator) requireFrameworkImage(ctx context.Context, framework string) error {
+	_, err := c.frameworkImage(ctx, framework)
+	return err
 }

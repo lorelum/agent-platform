@@ -51,7 +51,9 @@ func TestIdleRetirementUpgradeAndSchemaOnlyDown(t *testing.T) {
 	legacy := &Store{db: db}
 	for i, policy := range []any{nil, "", `{"exempt":false,"idleForMinutes":1}`, "{broken"} {
 		id := []string{"null", "empty", "enabled", "malformed"}[i]
-		if err := legacy.CreateContainer(ctx, &Container{ID: id, Name: id, Framework: "codex", ConfigJSON: `{"model":"m"}`}); err != nil {
+		// Legacy schema predates framework_images: seed historical rows with SQL,
+		// not the current registration method whose invariant did not exist then.
+		if _, err := db.Exec(`INSERT INTO containers(id,name,framework,status,config_json) VALUES(?,?,'codex','creating','{"model":"m"}')`, id, id); err != nil {
 			t.Fatal(err)
 		}
 		if err := legacy.SetContainerStatus(ctx, id, "running"); err != nil {

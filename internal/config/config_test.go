@@ -108,27 +108,14 @@ func TestLoadRejectsKubernetesURLPath(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsInvalidWorkerImageTag(t *testing.T) {
-	ca := t.TempDir() + "/ca.pem"
-	if err := os.WriteFile(ca, []byte("not-a-certificate"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CONTROL_PLANE_K8S_API_URL", "http://127.0.0.1:6443")
-	t.Setenv("CONTROL_PLANE_K8S_TOKEN", "test-token")
-	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", ca)
-	for _, tag := range []string{
-		"baseline-v2",                       // 缺次版本号
-		"v2.15",                             // 缺 baseline- 前缀（非共享发布命名空间）
-		"baseline-V2.15",                    // 大写 V（git tag 大小写敏感，纪律形态唯一）
-		"baseline-v2.15-beta",               // 非发布形态（发布 tag 无后缀）
-		"sha256:" + strings.Repeat("a", 64), // 旧 digest pin 形态（v2.15 起不再接受）
-	} {
-		t.Run(tag, func(t *testing.T) {
-			t.Setenv("CONTROL_PLANE_WORKER_IMAGE_TAG", tag)
-			if _, err := Load(); err == nil {
-				t.Fatalf("tag %q should be rejected", tag)
-			}
-		})
+// Retired image env must not supply or validate worker desired state.
+func TestLoadIgnoresRetiredWorkerImageEnv(t *testing.T) {
+	setKubernetesEnv(t)
+	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_REPOSITORY", "not an image")
+	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_TAG", "latest")
+	if _, err := Load(); err != nil {
+		t.Fatalf("retired env should not affect config: %v", err)
 	}
 }
 

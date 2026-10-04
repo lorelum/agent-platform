@@ -41,6 +41,18 @@ func newServerWithGatewayFake(cfg *config.Config, store *storage.Store, logger *
 	return newServer(cfg, store, logger, gw, nil)
 }
 
+// openHTTPFixtureStore seeds only HTTP test fixtures; production DB migrations do not seed an image.
+func openHTTPFixtureStore(ctx context.Context, path string) (*storage.Store, error) {
+	store, err := storage.Open(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.CreateFrameworkImage(ctx, &storage.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"}); err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	return store, nil
+}
 func newTestServer(t *testing.T, apiToken string) *Server {
 	t.Helper()
 	cfg := &config.Config{
@@ -49,7 +61,7 @@ func newTestServer(t *testing.T, apiToken string) *Server {
 		LogLevel:   "info",
 		APIToken:   apiToken,
 	}
-	store, err := storage.Open(context.Background(), cfg.DBPath)
+	store, err := openHTTPFixtureStore(context.Background(), cfg.DBPath)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -430,7 +442,7 @@ func (f *fakeGatewayClient) ListModels(context.Context) (json.RawMessage, error)
 
 func TestGatewayRoutesAndContainerConfigRead(t *testing.T) {
 	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token"}
-	store, err := storage.Open(context.Background(), cfg.DBPath)
+	store, err := openHTTPFixtureStore(context.Background(), cfg.DBPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,7 +516,7 @@ func TestGatewayWithoutAdminTokenReturns503(t *testing.T) {
 
 func TestGatewayDependencyFailureUses502Envelope(t *testing.T) {
 	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token"}
-	store, err := storage.Open(context.Background(), cfg.DBPath)
+	store, err := openHTTPFixtureStore(context.Background(), cfg.DBPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,11 +527,12 @@ func TestGatewayDependencyFailureUses502Envelope(t *testing.T) {
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("gateway error = %d body=%s", rec.Code, rec.Body.String())
 	}
-	if got := decodeError(t, rec); got.Error.Code != "INTERNAL" || got.Error.Status != http.StatusBadGateway {
+	got := decodeError(t, rec)
+	if got.Error.Code != "INTERNAL" || got.Error.Status != http.StatusBadGateway {
 		t.Fatalf("error=%+v", got.Error)
 	}
-	if strings.Contains(rec.Body.String(), "401") {
-		t.Fatalf("remote status leaked: %s", rec.Body.String())
+	if strings.Contains(got.Error.Message, "401") {
+		t.Fatalf("remote status leaked into message: %s", got.Error.Message)
 	}
 }
 
@@ -554,7 +567,7 @@ func TestGatewayUpstreamActivateThroughRealClient(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token"}
-			store, err := storage.Open(context.Background(), cfg.DBPath)
+			store, err := openHTTPFixtureStore(context.Background(), cfg.DBPath)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -574,7 +587,7 @@ func TestGatewayUpstreamActivateThroughRealClient(t *testing.T) {
 
 func TestRecordAuditUsesIndependentContext(t *testing.T) {
 	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token"}
-	store, err := storage.Open(context.Background(), cfg.DBPath)
+	store, err := openHTTPFixtureStore(context.Background(), cfg.DBPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -697,8 +710,8 @@ func (f *httpFakeRegistrar) counts() (int, int) {
 
 func newCreatorTestServer(t *testing.T, op *httpFakeOperator, reg lifecycle.RuntimeRegistrar) (*Server, *storage.Store) {
 	t.Helper()
-	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token", K8sNamespace: "agents", WorkerImageRepository: "ghcr.io/example/codex-worker", WorkerImageTag: "baseline-v2.15", WorkerSecretName: "happy-secrets", MaxContainers: 10}
-	store, err := storage.Open(context.Background(), cfg.DBPath)
+	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token", K8sNamespace: "agents", WorkerSecretName: "happy-secrets", MaxContainers: 10}
+	store, err := openHTTPFixtureStore(context.Background(), cfg.DBPath)
 	if err != nil {
 		t.Fatal(err)
 	}

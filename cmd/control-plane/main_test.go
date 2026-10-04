@@ -118,6 +118,9 @@ func TestProductionBackgroundAfterIdlePolicyUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
+	if err := store.CreateFrameworkImage(ctx, &storage.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"}); err != nil {
+		t.Fatal(err)
+	}
 	operator := &replicaOperator{replicas: map[string]int32{"worker-id": 1}, cycleDone: make(chan struct{}, 1)}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	creator := lifecycle.NewCreator(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, logger)

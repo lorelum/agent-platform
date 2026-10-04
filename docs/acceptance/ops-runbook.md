@@ -16,6 +16,49 @@ BASE="http://${CP}:8090"   # Service 8090 → 容器 8080；单节点宿主可�
 curl -s -H "Authorization: Bearer $TOKEN" "$BASE/healthz"
 ```
 
+## Worker 镜像映射：初始化、升级与回退（#206）
+
+镜像期望态归 CP SQLite `framework_images`，不再读取 `CONTROL_PLANE_WORKER_IMAGE_REPOSITORY` / `CONTROL_PLANE_WORKER_IMAGE_TAG`。创建请求的 `framework` 仍必填；未知/未登记框架不回退 codex。当前 runtime adapter 仅 codex，预登记 pi 等映射不代表已完成其运行时适配。codex 映射不可删除；有任意存量容器引用（含 released/failed）的映射也不可删除。
+
+### 首次内化与离线恢复
+
+1. 记录升级前**实际生效**的 repository/tag；repository 未显式配置时核对旧版本默认值。新版本不得猜测 tag 或从一台 worker 的镜像覆盖全局映射。
+2. 确认新 CP/worker 镜像经 tag → CI release-retag 已存在；suspend 对应 Flux Kustomization，再 scale CP 0，确认没有其它 CP/host 写者。
+3. 对 PVC DB 做 SQLite 一致性备份（backup API 或停写并完成 WAL checkpoint），不能只复制活跃主文件。**离线命令打开 DB 会执行该二进制携带的全部待执行迁移**，不只是映射建表；发布组合如含 task/idle 或 #208 sessions 退役，备份、丢失数据范围与回退判断必须覆盖它们。
+4. 使用新 CP 二进制及同一 PVC 路径初始化；下面命令应在已挂载该 PVC 的单一离线执行环境运行，不与服务并行：
+
+   ```bash
+   control-plane --configure-worker-image=codex \
+     --image-repository="$OLD_REPOSITORY" --image-tag="$OLD_TAG" \
+     --db=/data/control-plane.db
+   ```
+
+   `--configure-worker-image` / `--image-repository` / `--image-tag` / `--db` 全部必需且显式提供，不依赖旧 image env；相同值重入幂等，已有不同值默认拒绝。恢复/更改不同值须加 `--overwrite-worker-image`，**覆盖后会影响该框架全部 worker**。命令执行后退出，不启动网络、K8s client 或 runtime；停止写者仍是人工前置条件。
+5. 如历史 DB 登记了其它框架，逐个初始化其有效映射。K8s 服务启动前检查 codex 与存量容器的映射，缺失/非法则失败退出，不用默认镜像补齐。
+6. infra-gitops bump PR 更新 CP image 并删除旧 image env（有变更时同时 bump 网关），**不得仅删 env 却继续运行旧 CP**。merge 后按既有 SOP 恢复 CP 副本与 Flux，核对 `/readyz`、映射查询、容器状态及 IPC。
+
+### 常态升级与影响
+
+worker-only 升级无需修改 CP manifest 或重启 CP。先完成不可复用的 `baseline-vX.Y` tag/retag，再更新期望态：
+
+```bash
+curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/framework-images"
+curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d "{\"repository\":\"$REPOSITORY\",\"tag\":\"$TAG\"}" \
+  "$BASE/v1/framework-images/$FRAMEWORK"
+```
+
+**更新某框架映射就是修改该框架所有受管 worker 的镜像期望态。** running worker 在后续 reconcile 滚动；released worker 更新模板但保持零副本。HTTP 成功只证明 DB 提交，**不证明 rollout 完成**；检查实际 Deployment/Pod image、ready 状态、released 副本 0、runtime/IPC 重连。CRUD 用现有管理 Bearer 身份，变更留审计。
+
+纳管时实际镜像与映射不同会明确告警：**纳管后按全局映射收敛**，不是无影响提示，也不会自动覆盖全局映射。禁止用 `kubectl set image` 替代更新 DB；下一轮 reconcile 会修回。
+
+### 回退验证与动作
+
+- 只退 worker 版本：管理 API 将该框架映射改回此前已验证、仍可拉取的 repository/tag；不复用 tag，不改变 released 副本。
+- 退 CP 二进制前：在 DB **副本**上，用实际回退目标的旧二进制测试 `storage.Open`、服务启动、相关资源读写以及该旧版本依赖的字段/API；正常 `/readyz` 不能替代业务兼容性证据。测试应基于实际发布组合，不能只验证新增表。
+- 验证通过且无其它不兼容迁移：停新 CP，恢复旧版本必需的 image env，并将旧 env pin 与当前 DB 期望态对齐；不执行 goose down、不删除新表。后续重新升级必须核对离线映射与回退期间的实际镜像是否一致。
+- 验证失败或未覆盖发布组合：恢复升级前一致性备份及对应旧部署配置；恢复前导出并处理升级后的容器、映射、catalog/session 等差异，明确丢失范围，不能盲目覆盖新数据。含自动 idle 退役时还须遵守下节禁止恢复旧自动回收的纪律；含 sessions 退役时按其升级说明处理。不要建设通用降 schema 路径或把“新增表向后兼容”当作已验证结论。
+
 ## 容器生命周期（ADR 0006 状态机）
 
 ### 创建（202 异步供给）
@@ -193,10 +236,10 @@ done < "$MAINT_DIR/workers.txt"
 ```
 
 4. 对running worker确认实际Pod image/imageID已升级；released必须保持0副本，仅确认Deployment模板，不要求不存在的hello。记录PVC UID与挂载不变，不删除/重新申请卷。部分失败保持CP停机，修复或执行下述配套回退；不把部分成功当成兼容。
-5. 更新GitOps CP镜像及 `CONTROL_PLANE_WORKER_IMAGE_REPOSITORY` / `CONTROL_PLANE_WORKER_IMAGE_TAG`，使拼出的镜像等于 `NEW_WORKER_IMAGE`；恢复CP期望副本数及Flux调谐。新CP启动迁移10，确认schema版本、running worker IPC v2健康、status/catalog与鉴权旧session路径404。逐个released worker按需要wake，验v2 hello及PVC/原生历史仍在。只有运维通道healthy后才开放catalog激活；检查原生客户端另作记录，不把running当端到端证明。
+5. 在同一停写窗口按上方 #206 流程记录并离线初始化 `framework_images`，使 codex 映射等于 `NEW_WORKER_IMAGE`（执行新二进制会应用全部待迁移，最终 schema 版本为 11）。GitOps bump 只更新 CP/网关 image 并清理已退役 worker image env，不再设置 `CONTROL_PLANE_WORKER_IMAGE_REPOSITORY` / `CONTROL_PLANE_WORKER_IMAGE_TAG`；随后恢复 CP 期望副本数与 Flux 调谐。新 CP 启动后用 `/v1/framework-images` 核验映射，确认 running worker IPC v2 健康、status/catalog 与鉴权旧 session 路径 404。逐个 released worker 按需要 wake，验 v2 hello 及 PVC/原生历史仍在。只有运维通道 healthy 后才开放 catalog 激活；检查原生客户端另作记录，不把 running 当端到端证明。
 
 ### 配套回退
 
-先停新CP/排除写者并再备份升级后的DB用于差异核对。按 `workers.txt` 和每个 `*-before.json` 用 `kubectl set image` 恢复旧worker镜像，保持当前需要的副本数、PVC和归属；零副本仍只改模板。恢复一致性升级前DB（不是goose Down冒充数据恢复），核对升级后container/config变动；将CP镜像、worker image env一并回退，再启旧CP。若回退到#209之前，启动前必须禁用恢复库中的idle策略。不要恢复原生PVC旧快照，不回滚Codex/Paseo历史和配对；无法安全对齐元数据差异时保持CP停机人工处理。
+先停新CP/排除写者并再备份升级后的DB用于差异核对。按 `workers.txt` 和每个 `*-before.json` 用 `kubectl set image` 恢复旧worker镜像，保持当前需要的副本数、PVC和归属；零副本仍只改模板。恢复一致性升级前DB（不是goose Down冒充数据恢复），核对升级后container/config变动；将CP镜像一并回退；若回退目标仍依赖旧 worker image env，恢复其升级前配置，并与当前 `framework_images` / 实际Pod镜像对齐后再启旧CP。若回退到#209之前，启动前必须禁用恢复库中的idle策略。不要恢复原生PVC旧快照，不回滚Codex/Paseo历史和配对；无法安全对齐元数据差异时保持CP停机人工处理。
 
 本节是操作步骤，不是live验收记录；实际tag、模板清单、备份、交叉版本与原生通道检查结果记录在实施issue。

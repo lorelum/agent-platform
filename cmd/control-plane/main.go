@@ -26,9 +26,19 @@ func main() {
 	// --adopt-worker <id>：存量 worker 纳管登记（#91，一次执行退出）——
 	// 读现网快照 → 归属校验 → owned Secret 读回 → DB（running + refs adopted）。
 	adoptID := flag.String("adopt-worker", "", "存量 worker 纳管登记（container id；执行后退出）")
+	imageOptions := registerWorkerImageFlags(flag.CommandLine)
 	flag.Parse()
 
 	ctx := context.Background()
+	if imageOptions.requested() {
+		if *adoptID != "" {
+			log.Fatal("worker image configuration and adopt-worker are mutually exclusive")
+		}
+		if err := configureWorkerImage(ctx, imageOptions, os.Stdout); err != nil {
+			log.Fatalf("configure worker image: %v", err)
+		}
+		return
+	}
 
 	// 1. config（env 加载；fail-closed：非法值启动即退出）
 	cfg, err := config.Load()
@@ -66,6 +76,12 @@ func main() {
 	}
 	defer store.Close()
 	logger.Info("storage 就绪", "path", cfg.DBPath)
+	if cfg.K8sConfigured {
+		if err := validateWorkerImages(ctx, store); err != nil {
+			logger.Error("worker image configuration invalid; initialize DB before starting", "err", err)
+			os.Exit(1)
+		}
+	}
 
 	// 3b. 容器供给依赖；未配置 Kubernetes 时创建接口显式返回 503。
 	var operator k8s.WorkerOperator

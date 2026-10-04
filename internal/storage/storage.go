@@ -398,11 +398,22 @@ func (s *Store) CreateContainer(ctx context.Context, c *Container) error {
 	if err := validateJSONContent([]byte(c.K8sRefsJSON)); err != nil {
 		return fmt.Errorf("validate k8s refs: %w", err)
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO containers
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin create container: %w", err)
+	}
+	defer tx.Rollback()
+	if err := requireFrameworkImage(ctx, tx, c.Framework); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO containers
         (id, name, framework, status, failure_reason, resources_json, catalog_profile_id, config_json, desired_revision, k8s_refs_json)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.Name, c.Framework, c.Status, nullableString(c.FailureReason), nullableString(c.ResourcesJSON), nullableString(c.CatalogProfileID), nullableString(c.ConfigJSON), c.DesiredRevision, nullableString(c.K8sRefsJSON))
 	if err != nil {
 		return mapStorageError("create container", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit create container: %w", err)
 	}
 	return nil
 }
@@ -448,6 +459,9 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, c *Container, ide
 		} else if !errors.Is(scanErr, sql.ErrNoRows) {
 			return Container{}, false, fmt.Errorf("lookup idempotency key: %w", scanErr)
 		}
+	}
+	if err := requireFrameworkImage(ctx, tx, c.Framework); err != nil {
+		return Container{}, false, err
 	}
 	if maxActive > 0 {
 		var count int

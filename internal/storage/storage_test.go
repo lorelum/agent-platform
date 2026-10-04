@@ -21,6 +21,11 @@ func openTestStore(t *testing.T) *Store {
 		t.Fatalf("Open test DB: %v", err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+	for _, framework := range []string{"codex", "pi"} {
+		if err := s.CreateFrameworkImage(context.Background(), &FrameworkImage{Framework: framework, Repository: "ghcr.io/example/" + framework + "-worker", Tag: "baseline-v2.15"}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return s
 }
 
