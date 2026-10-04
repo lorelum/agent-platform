@@ -2,7 +2,6 @@ package lifecycle
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -42,6 +41,21 @@ func (l *containerOperationLocks) tryLock(id string) (func(), bool) {
 	}, true
 }
 
+// wakeOutcome is the single status matrix shared by all three RequestWake
+// paths (unlocked fast path, lock-busy reread, locked reread): running/creating
+// are idempotent (done), everything except released is rejected — err == nil
+// && !done therefore means proceed with the wake.
+func wakeOutcome(c storage.Container) (done bool, err error) {
+	switch c.Status {
+	case "running", "creating":
+		return true, nil
+	case "released":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%w: wake rejects %s", ErrInvalidState, c.Status)
+	}
+}
+
 // RequestWake persists released -> creating and lets the existing reconciler
 // finish preparation. running/creating are idempotent, without taking a long lock.
 func (c *Creator) RequestWake(ctx context.Context, id string) (storage.Container, error) {
@@ -49,11 +63,10 @@ func (c *Creator) RequestWake(ctx context.Context, id string) (storage.Container
 	if err != nil {
 		return storage.Container{}, err
 	}
-	if container.Status == "running" || container.Status == "creating" {
+	if done, err := wakeOutcome(container); err != nil {
+		return storage.Container{}, err
+	} else if done {
 		return container, nil
-	}
-	if container.Status != "released" {
-		return storage.Container{}, fmt.Errorf("%w: wake rejects %s", ErrInvalidState, container.Status)
 	}
 	unlock, ok := c.ops.tryLock(id)
 	if !ok {
@@ -61,11 +74,10 @@ func (c *Creator) RequestWake(ctx context.Context, id string) (storage.Container
 		if err != nil {
 			return storage.Container{}, err
 		}
-		if latest.Status == "running" || latest.Status == "creating" {
+		if done, err := wakeOutcome(latest); err != nil {
+			return storage.Container{}, err
+		} else if done {
 			return latest, nil
-		}
-		if latest.Status != "released" {
-			return storage.Container{}, fmt.Errorf("%w: wake rejects %s", ErrInvalidState, latest.Status)
 		}
 		return storage.Container{}, fmt.Errorf("%w: container operation in progress", storage.ErrConflict)
 	}
@@ -74,11 +86,10 @@ func (c *Creator) RequestWake(ctx context.Context, id string) (storage.Container
 	if err != nil {
 		return storage.Container{}, err
 	}
-	if container.Status == "running" || container.Status == "creating" {
+	if done, err := wakeOutcome(container); err != nil {
+		return storage.Container{}, err
+	} else if done {
 		return container, nil
-	}
-	if container.Status != "released" {
-		return storage.Container{}, fmt.Errorf("%w: wake rejects %s", ErrInvalidState, container.Status)
 	}
 	if c.operator == nil || c.waiter == nil {
 		return storage.Container{}, ErrOperatorUnavailable
@@ -86,8 +97,10 @@ func (c *Creator) RequestWake(ctx context.Context, id string) (storage.Container
 	if _, unavailable := c.runtime.(unavailableRuntimeRegistrar); unavailable {
 		return storage.Container{}, ErrRuntimeUnavailable
 	}
-	var refs storage.K8sRefs
-	if err := json.Unmarshal([]byte(container.K8sRefsJSON), &refs); err != nil || !refs.Complete || refs.Deployment == "" || refs.Service == "" || refs.ConfigMap == "" || len(refs.PVCs) != 3 {
+	// "Complete implies fully populated refs" is the storage writer invariant
+	// (storageRefsFromK8s); field-level authority stays in k8s.validateExistingRefs.
+	// Same basis as the reconciler retry light path (refsComplete).
+	if !refsComplete(container.K8sRefsJSON) {
 		return storage.Container{}, fmt.Errorf("%w: wake requires complete retained resource references", ErrInvalidState)
 	}
 	wakeCtx, cancel := context.WithTimeout(ctx, writeTimeout)
