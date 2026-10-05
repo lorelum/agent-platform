@@ -181,6 +181,7 @@ jobs:
               # 走 Alias 分支复制了陈旧 :main，initialize 修复未进镜像
               - agent-runtime/**
               - deploy/baseline/Dockerfile.codex-worker
+              - deploy/baseline/scripts/smoke-worker.py
               - deploy/baseline/supervisord.conf
               - deploy/baseline/worker-package.json
               - deploy/baseline/worker-package-lock.json
@@ -276,9 +277,19 @@ jobs:
           context: .
           file: deploy/baseline/Dockerfile.codex-worker
           push: false
+          load: true
           tags: agent-platform/codex-worker:ci
           cache-from: type=gha,scope=codex-worker
           cache-to: type=gha,scope=codex-worker,mode=min
+
+      - name: Smoke codex-worker image
+        if: needs.preflight.outputs.codex-worker == 'true'
+        timeout-minutes: 3
+        run: |
+          name="worker-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          docker run --name "$name" --network none -i --entrypoint python3 \
+            agent-platform/codex-worker:ci < deploy/baseline/scripts/smoke-worker.py
 
       - name: Build llm-gateway-v2 image
         if: needs.preflight.outputs.llm-gateway-v2 == 'true'
