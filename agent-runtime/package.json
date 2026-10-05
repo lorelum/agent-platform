@@ -12,12 +12,15 @@
     "test": "npm run build && tsx --test src/index.test.ts src/ipc/index.test.ts src/handlers/status.test.ts src/handlers/reload-catalog.test.ts src/codex/appserver-ws.test.ts"
   },
   "devDependencies": {
-    "@types/node": "^26.4.1",
+    "@types/node": "^24.0.0",
     "@types/ws": "^8.5.0",
     "tsx": "^4.20.0",
     "typescript": "^5.7.0"
   },
   "dependencies": {
     "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": "24.x"
   }
 }

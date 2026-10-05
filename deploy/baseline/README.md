@@ -45,7 +45,7 @@
 
 | 文件/目录 | 说明 |
 | --- | --- |
-| `Dockerfile.codex-worker` | node:20-slim digest pin + supervisord + bubblewrap；依赖经 worker-package*.json lockfile 全图安装（**控制面供给的 worker 镜像构建线，保留**） |
+| `Dockerfile.codex-worker` | node:24-trixie-slim digest pin + supervisord + bubblewrap；依赖经 worker-package*.json lockfile 全图安装（**控制面供给的 worker 镜像构建线，保留**） |
 | `worker-package.json` / `worker-package-lock.json` | codex/paseo 依赖图真源（npm ci 精确安装；版本变更改 package 后重新生成 lock） |
 | `Dockerfile.llm-gateway-v2` | Go 网关 v2 镜像（stdlib-only 二进制 + distroless 运行时，digest pin；ADR 0003；nginx 版已退役） |
 | `supervisord.conf` | 双实例进程拓扑定义（codex-app-server / paseo-daemon）——worker 镜像内容（改 = 镜像内容变更，走 SOP） |
@@ -145,11 +145,13 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / env tag，见下�
 
 **升级（ADR 0016 / #206）**：本仓发布 PR（不预引 manifest tag）→ merge → main CI 绿 → `git tag` 打在 merge commit → release-retag 从该 commit 的 `sha-*` 零重建复制。CP/网关镜像变更经 **infra-gitops bump PR** → merge → Flux rollout；worker 镜像可拉取后，更新 CP 管理 API `/v1/framework-images/{framework}` 的 DB 映射 → reconcile 滚动 worker。首次配置内化必须先停 CP、备份并离线初始化有效旧映射，再升级 CP 和移除旧 image env，见[运维手册](../../docs/acceptance/ops-runbook.md#worker-镜像映射初始化升级与回退206)。⚠️ 全仓统一 tag 同时 stamp 三镜像，**严禁复用已占用 tag**；提前 bump/更新映射会导致 ImagePullBackOff。
 
-## 版本 pin 清单（实测验证过的组合）
+## 版本 pin 清单
+
+项目 Node 基线统一为 24：本地开发按根目录 `.nvmrc` 选择版本，CI 使用 Node 24，worker builder/runtime 固定同一 Debian 13 镜像 digest。PR CI 在最终 worker 镜像内检查 CLI、supervisord、Paseo health 和 runtime IPC；这不替代生产配对、语音模型与集群沙箱验收。
 
 | 项 | 值 | 出处 |
 | --- | --- | --- |
-| node 基础镜像 | `node:20-trixie-slim@sha256:abfbe12c…`（worker builder/runtime，Debian 13） | Docker Hub registry 解析 |
+| node 基础镜像 | `node:24-trixie-slim@sha256:8ec5d755…`（worker builder/runtime，Debian 13） | Docker Hub registry 解析 |
 | codex CLI（上游版本） | `@openai/codex@0.153.4`（v1.3 起；0.147 为 v1.1 及以前） | VPS 运行版本采集（= AP-03 实测版本）；真源 `worker-package.json`；paseo 0.7.2 兼容线 spike 验证 |
 | paseo CLI（v1.3 新增） | `@getpaseo/cli@0.7.2` | paseo daemon 接入 worker（#33，方案 A）；真源 `worker-package.json` |
 | codex/paseo 传递依赖 | `worker-package-lock.json` 全图锁定（含 integrity） | `npm install --package-lock-only` 生成；镜像内 `npm ci` 精确安装 |
