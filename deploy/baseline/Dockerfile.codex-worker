@@ -11,7 +11,8 @@
 # npm 源走 npmmirror（#150 自托管 runner 实测：ap-ci-1 上本镜像构建 10m37s，
 # 大头是 npmjs 国际链路下载）。lockfile 的 integrity 字段由 npm ci 逐包校验，
 # 换源只改下载通道、不改安装内容（镜像 bytes 不受影响）。
-FROM node:20-slim AS ts-builder
+# Debian 13；builder/runtime 使用同一基础镜像，避免发行版漂移。
+FROM node:20-trixie-slim@sha256:abfbe12cc943141a0c9e8c0a57d710df1dadd95d35e8662cc02958b284d1f35b AS ts-builder
 WORKDIR /src
 COPY agent-runtime/package.json agent-runtime/package-lock.json ./agent-runtime/
 RUN cd agent-runtime && npm ci --registry=https://registry.npmmirror.com
@@ -20,7 +21,10 @@ COPY agent-runtime/src/ agent-runtime/src/
 RUN cd agent-runtime && npx tsc && npm ci --omit=dev --registry=https://registry.npmmirror.com
 
 # --- runtime ---
-FROM node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0
+FROM node:20-trixie-slim@sha256:abfbe12cc943141a0c9e8c0a57d710df1dadd95d35e8662cc02958b284d1f35b
+
+# 构建时验证发行版；由 CI image-build 执行，不依赖宿主机系统版本。
+RUN . /etc/os-release && test "$VERSION_ID" = 13 && test "$VERSION_CODENAME" = trixie
 
 # 基本工具 + supervisord（进程托管）+ bubblewrap（codex 沙箱依赖，AP-03 §5）
 #   psmisc: fuser —— app-server 重启前按端口清场（孤儿进程继承监听 FD 问题，B1 实测）
