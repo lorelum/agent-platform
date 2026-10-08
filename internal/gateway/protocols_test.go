@@ -105,6 +105,9 @@ func TestProtocolWritesShareGenerationAndKeepAdminConfigShape(t *testing.T) {
 	if code, _ := adminDo(t, srv, "GET", "/admin/protocols/other/config", "", true); code != 404 {
 		t.Fatalf("未知协议: %d", code)
 	}
+	if code, _ := adminDo(t, srv, "POST", "/admin/protocols/chat/upstreams/activate", "", true); code != 404 {
+		t.Fatalf("缺别名段: %d", code)
+	}
 
 	fake.mu.Lock()
 	chatKey, messagesKey := string(fake.fields["chat-upstream-api-key"]), string(fake.fields["messages-upstream-api-key"])

@@ -128,13 +128,14 @@ func (a *AdminPlane) Handler() http.Handler {
 func (a *AdminPlane) routeProtocol(w http.ResponseWriter, r *http.Request) {
 	name, sub, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/admin/protocols/"), "/")
 	p, ok := parseProtocol(name)
+	rest, isUpstream := strings.CutPrefix(sub, "upstreams/")
+	alias, isActivate := strings.CutSuffix(rest, "/activate")
 	switch {
 	case ok && sub == "config" && r.Method == http.MethodGet:
 		a.auth(func(w http.ResponseWriter, r *http.Request) { a.handleGetConfig(w, p) })(w, r)
 	case ok && sub == "config" && r.Method == http.MethodPut:
 		a.auth(func(w http.ResponseWriter, r *http.Request) { a.handlePutConfig(w, r, p) })(w, r)
-	case ok && r.Method == http.MethodPost && strings.HasPrefix(sub, "upstreams/") && strings.HasSuffix(sub, "/activate"):
-		alias := strings.TrimSuffix(strings.TrimPrefix(sub, "upstreams/"), "/activate")
+	case ok && r.Method == http.MethodPost && isUpstream && isActivate:
 		a.auth(func(w http.ResponseWriter, r *http.Request) { a.handleActivateUpstream(w, r, p, alias) })(w, r)
 	default:
 		writeError(w, http.StatusNotFound, "not_found", "白名单外路径/方法")

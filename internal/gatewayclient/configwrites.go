@@ -47,11 +47,12 @@ func (c *HTTPClient) writeConfig(ctx context.Context, probePath, method, path st
 	if err != nil {
 		return ConfigView{}, err
 	}
-	probeStatus := probe.StatusCode
-	view, err := decodeJSONResponse[ConfigView](probe, probePath)
-	if probeStatus == http.StatusNotFound {
+	if probe.StatusCode == http.StatusNotFound {
+		probe.Body.Close()
 		return ConfigView{}, capabilityUnsupported(path)
 	}
+	probeStatus := probe.StatusCode
+	view, err := decodeJSONResponse[ConfigView](probe, probePath)
 	if err != nil && probeStatus != http.StatusOK {
 		return ConfigView{}, err
 	}

@@ -178,8 +178,21 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 			t.Fatalf("old whitelist %d %s", rec.Code, rec.Body.String())
 		}
 	}
-	// New CP against an old gateway: protocol endpoints are absent (404) and the CP
-	// fails explicitly instead of falling back to the responses slot (/admin/config).
+	old.Close()
+	// New CP against an old gateway that still serves /admin/config but not the
+	// protocol endpoints: the CP fails explicitly; a fallback to the responses slot
+	// would reach the Secret PATCH (counted below) or return a write error code.
+	preProtocol := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/admin/protocols/") {
+			r = r.Clone(r.Context())
+			r.URL.Path = "/admin/unsupported-read"
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer preProtocol.Close()
+	if cp.gateway, err = gatewayclient.NewHTTPClient(preProtocol.URL, preProtocol.URL, "synthetic-admin-token", preProtocol.Client()); err != nil {
+		t.Fatal(err)
+	}
 	for _, req := range []struct{ method, path, body string }{
 		{"GET", "/v1/gateway/protocols/chat/config", ""},
 		{"PUT", "/v1/gateway/protocols/chat/config", `{"apiKey":"synthetic-chat-key"}`},
@@ -190,7 +203,9 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 			t.Fatalf("old gateway %s %s => %d %s", req.method, req.path, rec.Code, rec.Body.String())
 		}
 	}
-	old.Close()
+	if store.Load().Generation != 1 {
+		t.Fatalf("responses slot republished: generation=%d", store.Load().Generation)
+	}
 	if patches.Load() != 0 || strings.Contains(logs.String(), key) {
 		t.Fatalf("mutation/leak: patches=%d logs=%s", patches.Load(), logs.String())
 	}
