@@ -483,7 +483,7 @@ function ConfirmSwitchDialog({
     pending.upstreamBaseURL !== null &&
     (current === null || normalizeOrigin(pending.upstreamBaseURL) !== current.upstreamBaseURL);
   return (
-    <Dialog title="确认切换全局上游？" onDismiss={onCancel} dismissDisabled={busy}>
+    <Dialog title="确认切换 responses 上游？" onDismiss={onCancel} dismissDisabled={busy}>
       <div className="stack">
         <div className="field-grid">
           <Field label="当前生效">
@@ -500,7 +500,7 @@ function ConfirmSwitchDialog({
           <Field label="生效方式">确认 Secret 写入后在处理请求的实例生效</Field>
         </div>
         <div className="banner banner-warn" role="note">
-          共享配置修改，仅确认处理请求的网关实例生效；<strong>不自动回滚</strong>，如需回退只能改回原值再切一次。
+          responses 槽会同时影响 Codex worker；共享配置修改，仅确认处理请求的网关实例生效；<strong>不自动回滚</strong>，如需回退只能改回原值再切一次。
         </div>
         <ErrorBanner error={error} />
         <div className="row">

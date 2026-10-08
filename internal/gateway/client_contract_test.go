@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -41,5 +42,64 @@ func TestUpstreamGroupConflictReachesClientDetail(t *testing.T) {
 	}
 	if !strings.Contains(gatewayErr.Detail, `"relay-a"`) {
 		t.Fatalf("Detail 应点名冲突组 relay-a（客户端解析网关实际 body）: %q", gatewayErr.Detail)
+	}
+}
+
+// 旧 CP 的严格解码（DisallowUnknownFields 的 gatewayclient.ConfigView）读写新网关的
+// /admin/config：新槽已配置时也不出现新字段，且只代表 responses 槽（ADR 0021 §4）。
+func TestLegacyConfigEndpointStaysStrictDecodable(t *testing.T) {
+	fields := testFields()
+	fields["chat-upstream-base-url"] = "http://chat.example:3000"
+	fields["chat-upstream-api-key"] = "test-chat-key"
+	srv := newAdminServer(t, NewFakeSecretStore(fields), nil)
+	client, err := gatewayclient.NewHTTPClient(srv.URL, srv.URL, testAdminToken, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := client.GetConfig(context.Background())
+	if err != nil || view.UpstreamBaseURL != "http://upstream.example:3000" || *view.APIKey.Fingerprint != KeyFingerprint("test-upstream-key-1") {
+		t.Fatalf("GET /admin/config: %+v %v", view, err)
+	}
+	view, err = client.UpdateConfig(context.Background(), gatewayclient.ConfigUpdate{APIKey: ptr("test-upstream-key-2")})
+	if err != nil || view.Generation != 2 || *view.APIKey.Fingerprint != KeyFingerprint("test-upstream-key-2") {
+		t.Fatalf("PUT /admin/config: %+v %v", view, err)
+	}
+}
+
+// 新 CP 对接旧网关：按协议端点不存在（旧白名单 404），客户端明确报能力不支持，
+// 不回落 /admin/config——responses 槽在网关内存与 Secret 中都未被改写。
+func TestProtocolClientAgainstOldGatewayNeverWritesResponses(t *testing.T) {
+	fake := NewFakeSecretStore(presetFields())
+	store := startTestStore(t, fake)
+	handler := NewAdminPlane(store, AdminOptions{}).Handler()
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/admin/protocols/") {
+			writeError(w, http.StatusNotFound, "not_found", "白名单外路径/方法")
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(old.Close)
+	client, err := gatewayclient.NewHTTPClient(old.URL, old.URL, testAdminToken, old.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for name, call := range map[string]func() error{
+		"get": func() error { _, err := client.GetProtocolConfig(ctx, "responses"); return err },
+		"put": func() error {
+			_, err := client.UpdateProtocolConfig(ctx, "responses", gatewayclient.ConfigUpdate{APIKey: ptr("test-new-key")})
+			return err
+		},
+		"activate": func() error { _, err := client.ActivateProtocolUpstream(ctx, "responses", "corp"); return err },
+	} {
+		var gatewayErr *gatewayclient.Error
+		if err := call(); !errors.As(err, &gatewayErr) || gatewayErr.Code != "gateway_capability_unsupported" {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	data, rv, _ := fake.Get(ctx)
+	if rv != "1" || string(data.Fields[SecretKeyUpstreamAPIKey]) != "test-upstream-key-1" || store.Load().Generation != 1 || store.Load().UpstreamAPIKey != "test-upstream-key-1" {
+		t.Fatalf("responses 槽被改写: rv=%s generation=%d", rv, store.Load().Generation)
 	}
 }

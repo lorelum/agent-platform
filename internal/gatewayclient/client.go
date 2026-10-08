@@ -139,6 +139,11 @@ type Client interface {
 	// ActivateUpstream 切换到一个预置上游组（ADR 0010）：只传别名，凭据拷贝在
 	// 网关进程内完成（key 不经过控制面）；别名未定义时网关返回 404。
 	ActivateUpstream(context.Context, string) (ConfigView, error)
+	// 按协议槽（ADR 0021 §4）读取/写入/激活：responses|chat|messages。旧网关对这些
+	// 端点返回 404，映射为 gateway_capability_unsupported，绝不回落写 /admin/config。
+	GetProtocolConfig(context.Context, string) (ConfigView, error)
+	UpdateProtocolConfig(context.Context, string, ConfigUpdate) (ConfigView, error)
+	ActivateProtocolUpstream(context.Context, string, string) (ConfigView, error)
 	// PutUpstreamGroup / DeleteUpstreamGroup / RenameUpstreamGroup 维护预置组本身
 	// （#156）：值经控制面转发、由网关写 Secret；改名在网关内一次写入内改键名。
 	PutUpstreamGroup(context.Context, string, string, string) (UpstreamGroupView, error)
@@ -236,14 +241,18 @@ func (c *HTTPClient) GetConfig(ctx context.Context) (ConfigView, error) {
 }
 
 func (c *HTTPClient) UpdateConfig(ctx context.Context, update ConfigUpdate) (ConfigView, error) {
+	return c.updateConfig(ctx, "/admin/config", update)
+}
+
+func (c *HTTPClient) updateConfig(ctx context.Context, path string, update ConfigUpdate) (ConfigView, error) {
 	raw, err := json.Marshal(update)
 	if err != nil {
 		return ConfigView{}, fmt.Errorf("encode gateway config: %w", err)
 	}
 	if len(raw) > MaxConfigBodyBytes {
-		return ConfigView{}, &Error{Operation: "/admin/config", Status: http.StatusBadRequest, Err: errors.New("request body too large")}
+		return ConfigView{}, &Error{Operation: path, Status: http.StatusBadRequest, Err: errors.New("request body too large")}
 	}
-	return c.writeConfig(ctx, http.MethodPut, "/admin/config", strings.NewReader(string(raw)))
+	return c.writeConfig(ctx, path, http.MethodPut, path, strings.NewReader(string(raw)))
 }
 
 // ActivateUpstream 调用管理面 POST /admin/upstreams/{alias}/activate。
@@ -253,7 +262,51 @@ func (c *HTTPClient) ActivateUpstream(ctx context.Context, alias string) (Config
 		return ConfigView{}, &Error{Operation: "/admin/upstreams/{alias}/activate", Status: http.StatusBadRequest, Err: errors.New("invalid upstream alias")}
 	}
 	path := "/admin/upstreams/" + alias + "/activate"
-	return c.writeConfig(ctx, http.MethodPost, path, nil)
+	return c.writeConfig(ctx, "/admin/config", http.MethodPost, path, nil)
+}
+
+// protocolPath 只接受网关的三个协议组（ADR 0021 §1）。
+func protocolPath(protocol string) (string, error) {
+	switch protocol {
+	case "responses", "chat", "messages":
+		return "/admin/protocols/" + protocol, nil
+	}
+	return "", &Error{Operation: "/admin/protocols/{protocol}", Status: http.StatusBadRequest, Err: errors.New("invalid gateway protocol")}
+}
+
+func (c *HTTPClient) GetProtocolConfig(ctx context.Context, protocol string) (ConfigView, error) {
+	base, err := protocolPath(protocol)
+	if err != nil {
+		return ConfigView{}, err
+	}
+	resp, err := c.adminRequest(ctx, http.MethodGet, base+"/config", nil)
+	if err != nil {
+		return ConfigView{}, err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		return ConfigView{}, capabilityUnsupported(base + "/config")
+	}
+	return decodeJSONResponse[ConfigView](resp, base+"/config")
+}
+
+func (c *HTTPClient) UpdateProtocolConfig(ctx context.Context, protocol string, update ConfigUpdate) (ConfigView, error) {
+	base, err := protocolPath(protocol)
+	if err != nil {
+		return ConfigView{}, err
+	}
+	return c.updateConfig(ctx, base+"/config", update)
+}
+
+func (c *HTTPClient) ActivateProtocolUpstream(ctx context.Context, protocol, alias string) (ConfigView, error) {
+	base, err := protocolPath(protocol)
+	if err != nil {
+		return ConfigView{}, err
+	}
+	if !validAlias(alias) {
+		return ConfigView{}, &Error{Operation: base + "/upstreams/{alias}/activate", Status: http.StatusBadRequest, Err: errors.New("invalid upstream alias")}
+	}
+	return c.writeConfig(ctx, base+"/config", http.MethodPost, base+"/upstreams/"+alias+"/activate", nil)
 }
 
 // PutUpstreamGroup 调用管理面 PUT /admin/upstreams/{alias}（#156）：建/整体替换一组。

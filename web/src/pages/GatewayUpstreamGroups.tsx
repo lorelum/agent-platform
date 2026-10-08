@@ -7,11 +7,13 @@
 //   - 列表按站点分隔（同一 baseURL 的多个套餐排在一起），行内以 key 指纹区分：
 //     中转站场景 baseURL 恒定、套餐差别只在 key，指纹是唯一可辨依据。
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
-import type { Schemas } from '../api/client';
+import type { GatewayProtocol, Schemas } from '../api/client';
 import { ApiError, withNetworkGuard } from '../api/client';
 import {
+  activateGatewayProtocolUpstream,
   activateGatewayUpstream,
   deleteGatewayUpstreamGroup,
+  gatewayProtocolConfig,
   gatewayUpstreams,
   listProfiles,
   putGatewayUpstreamGroup,
@@ -21,6 +23,12 @@ import { Dialog, ErrorBanner, Field, Icon, Loading } from '../ui';
 
 type Group = Schemas['GatewayUpstreamGroup'];
 type UpstreamsView = Schemas['GatewayUpstreamsView'];
+type ConfigView = Schemas['GatewayConfigView'];
+
+// ADR 0021：三个协议各一个生效槽；预置组是全局别名，可分别设为各协议的默认项。
+// responses 槽沿用旧端点（同时服务 Codex worker）；chat / messages 走按协议端点。
+const PROTOCOLS: GatewayProtocol[] = ['responses', 'chat', 'messages'];
+const RESPONSES_WARNING = '会同时影响 Codex worker';
 
 /** 站点分组：同一 baseURL 出现多组时才插站点分隔行（非中转站场景保持朴素一行一组）。 */
 function siteRows(groups: Group[]): Array<{ site: string | null; group: Group }> {
@@ -55,6 +63,9 @@ export function UpstreamGroupsCard({
   const [view, setView] = useState<UpstreamsView | null>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
+  // chat / messages 槽视图（responses 用页面级 config）；旧网关无按协议端点时 slotsError 非空。
+  const [slots, setSlots] = useState<Partial<Record<GatewayProtocol, ConfigView>>>({});
+  const [slotsError, setSlotsError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
@@ -63,7 +74,7 @@ export function UpstreamGroupsCard({
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Group | null>(null);
   const [deleting, setDeleting] = useState<Group | null>(null);
-  const [switching, setSwitching] = useState<Group | null>(null);
+  const [switching, setSwitching] = useState<{ group: Group; protocol: GatewayProtocol } | null>(null);
   // 改名弹窗先列「引用旧名的 profile 数量」（#156 验收）：改名只换键名、引用由 CP 重绑，
   // 数量先摆出来，避免盲改；null = 读取中，failed = 读不到（不阻塞保存）。
   const [refCount, setRefCount] = useState<number | null>(null);
@@ -72,10 +83,20 @@ export function UpstreamGroupsCard({
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
+    setSlotsError(null);
     try {
       setView(await withNetworkGuard(() => gatewayUpstreams()));
     } catch (err) {
       setLoadError(err);
+    }
+    try {
+      const [chat, messages] = await Promise.all([
+        withNetworkGuard(() => gatewayProtocolConfig('chat')),
+        withNetworkGuard(() => gatewayProtocolConfig('messages')),
+      ]);
+      setSlots({ chat, messages });
+    } catch (err) {
+      setSlotsError(err);
     } finally {
       setLoading(false);
     }
@@ -141,12 +162,14 @@ export function UpstreamGroupsCard({
     }
   }
 
-  async function onSwitch(group: Group) {
+  async function onSwitch(group: Group, protocol: GatewayProtocol) {
     await run(async () => {
-      const next = await withNetworkGuard(() => activateGatewayUpstream(group.alias));
-      onConfigChanged(next);
+      const next = await withNetworkGuard(() =>
+        protocol === 'responses' ? activateGatewayUpstream(group.alias) : activateGatewayProtocolUpstream(protocol, group.alias),
+      );
+      if (protocol === 'responses') onConfigChanged(next);
       setSwitching(null);
-      setNotice(`已确认保存并切到预置组「${group.alias}」（generation ${next.generation}）；本次配置已确认写入 Secret，并在处理本次请求的网关实例完成生效`);
+      setNotice(`已确认保存并把预置组「${group.alias}」设为 ${protocol} 的默认项（generation ${next.generation}）；本次配置已确认写入 Secret，并在处理本次请求的网关实例完成生效`);
       await load();
       onConfigRefresh();
     });
@@ -216,6 +239,9 @@ export function UpstreamGroupsCard({
   const groups = view?.groups ?? [];
   const activeAlias = view?.activeAlias ?? null;
   const activeFingerprint = config?.apiKey.fingerprint ?? null;
+  // 旧网关不返回 activeAliases：只有 responses 可判定。
+  const actives = view?.activeAliases ?? { responses: activeAlias, chat: null, messages: null };
+  const slotViews: Record<GatewayProtocol, ConfigView | null> = { responses: config, chat: slots.chat ?? null, messages: slots.messages ?? null };
 
   return (
     <section className="card">
@@ -243,10 +269,36 @@ export function UpstreamGroupsCard({
         </div>
       </div>
       <div className="banner banner-warn" role="note">
-        「切换到此组」是全局动作——修改共享上游配置；成功只确认处理请求的网关实例已生效，不自动回滚；建组与改凭据不动当前生效上游。
+        「设为默认」是全局动作——修改该协议的共享生效槽（responses 槽{RESPONSES_WARNING}）；成功只确认处理请求的网关实例已生效，不自动回滚；建组与改凭据不动当前生效上游。
+      </div>
+      <div className="table-scroll">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>协议</th>
+              <th>baseURL</th>
+              <th>key 指纹</th>
+              <th>默认组</th>
+            </tr>
+          </thead>
+          <tbody>
+            {PROTOCOLS.map((p) => {
+              const slot = slotViews[p];
+              return (
+                <tr key={p}>
+                  <td className="mono strong">{p}</td>
+                  <td className="mono">{slot === null ? '—' : slot.apiKey.configured ? slot.upstreamBaseURL : <span className="muted">未配置</span>}</td>
+                  <td className="mono muted">{slot?.apiKey.fingerprint ?? '—'}</td>
+                  <td className="mono">{actives[p] ?? <span className="muted">无匹配组</span>}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
       </div>
       {view === null && loading ? <Loading label="正在读取预置组…" /> : null}
       <ErrorBanner error={loadError} />
+      <ErrorBanner error={slotsError} />
       {view !== null ? (
         groups.length === 0 ? (
           <p className="muted">还没有预置组。用「新建预置组」存一组（需要别名 + baseURL + key）。</p>
@@ -277,7 +329,13 @@ export function UpstreamGroupsCard({
                         {group.keyFingerprint}
                       </td>
                       <td>
-                        {group.alias === activeAlias ? <span className="alias-hit" title="该组就是当前生效的预置上游组">生效中</span> : <span className="muted">非生效组</span>}
+                        {PROTOCOLS.some((p) => actives[p] === group.alias) ? (
+                          <span className="alias-hit" title="该组是这些协议当前的默认项">
+                            默认：{PROTOCOLS.filter((p) => actives[p] === group.alias).join(' / ')}
+                          </span>
+                        ) : (
+                          <span className="muted">非默认组</span>
+                        )}
                       </td>
                       <td className="table-actions">
                         <button
@@ -286,11 +344,11 @@ export function UpstreamGroupsCard({
                           onClick={() => {
                             setNotice(null);
                             setError(null);
-                            setSwitching(group);
+                            setSwitching({ group, protocol: PROTOCOLS.find((p) => actives[p] !== group.alias) ?? 'responses' });
                           }}
-                          disabled={group.alias === activeAlias || busy}
+                          disabled={PROTOCOLS.every((p) => actives[p] === group.alias) || busy}
                         >
-                          <Icon name="power" size={14} /> {group.alias === activeAlias ? '当前生效' : '切换到此组'}
+                          <Icon name="power" size={14} /> 设为默认…
                         </button>
                         <button
                           type="button"
@@ -387,9 +445,9 @@ export function UpstreamGroupsCard({
                 <span>删除这组凭据；<strong>当前生效上游不受影响</strong>（生效槽持有的是值的拷贝）</span>
               </Field>
             </div>
-            {deleting.alias === activeAlias ? (
+            {PROTOCOLS.some((p) => actives[p] === deleting.alias) ? (
               <div className="banner banner-warn" role="note">
-                这是当前生效组的源：删除后「生效中」标记消失（生效槽的值仍在，但不再匹配任何组）。
+                这是协议默认组的源：删除后默认标记消失（各生效槽的值仍在，但不再匹配任何组）。
               </div>
             ) : null}
             {isConflict(error) ? (
@@ -411,28 +469,47 @@ export function UpstreamGroupsCard({
         </Dialog>
       ) : null}
       {switching !== null ? (
-        <Dialog title={`确认切到预置组「${switching.alias}」？`} onDismiss={() => setSwitching(null)} dismissDisabled={busy}>
+        <Dialog title={`确认把预置组「${switching.group.alias}」设为默认？`} onDismiss={() => setSwitching(null)} dismissDisabled={busy}>
           <div className="stack">
+            <div className="row">
+              {PROTOCOLS.map((p) => (
+                <label key={p} className="confirm-check">
+                  <input
+                    type="radio"
+                    name="switch-protocol"
+                    checked={switching.protocol === p}
+                    disabled={busy || actives[p] === switching.group.alias}
+                    onChange={() => setSwitching({ ...switching, protocol: p })}
+                  />{' '}
+                  {p}
+                </label>
+              ))}
+            </div>
             <div className="field-grid">
               <Field label="当前生效">
-                <span className="mono">{config !== null ? config.upstreamBaseURL : '读取中…'}</span>
+                <span className="mono">{slotViews[switching.protocol]?.upstreamBaseURL || '未配置'}</span>
               </Field>
               <Field label="切换为">
-                <span className="mono">{switching.baseURL}</span>
+                <span className="mono">{switching.group.baseURL}</span>
               </Field>
               <Field label="key 指纹">
                 <span className="mono">
-                  {activeFingerprint ?? '—'} → {switching.keyFingerprint}
+                  {slotViews[switching.protocol]?.apiKey.fingerprint ?? '—'} → {switching.group.keyFingerprint}
                 </span>
               </Field>
               <Field label="生效方式">确认 Secret 写入后在处理请求的实例生效</Field>
             </div>
+            {switching.protocol === 'responses' ? (
+              <div className="banner banner-warn" role="note">
+                responses 槽{RESPONSES_WARNING}：Codex 的全部请求都改用这组凭据。
+              </div>
+            ) : null}
             <div className="banner banner-warn" role="note">
               共享配置修改，仅确认处理请求的网关实例生效；<strong>不自动回滚</strong>，如需回退请切回原组。
             </div>
             <ErrorBanner error={error} />
             <div className="row">
-              <button type="button" className="btn btn-primary" onClick={() => void onSwitch(switching)} disabled={busy}>
+              <button type="button" className="btn btn-primary" onClick={() => void onSwitch(switching.group, switching.protocol)} disabled={busy}>
                 <Icon name={busy ? 'refresh' : 'power'} size={14} className={busy ? 'spin' : undefined} /> {busy ? '切换中…' : '确认切换'}
               </button>
               <button type="button" className="btn" onClick={() => setSwitching(null)} disabled={busy}>
@@ -560,7 +637,7 @@ function GroupForm({
           <div className="banner banner-warn" role="note">
             这是<strong>当前生效组</strong>：生效槽持有的是旧值的拷贝，改完不切换的话运行中的上游仍是旧凭据。
             <label className="confirm-check">
-              <input type="checkbox" checked={alsoSwitch} onChange={(e) => setAlsoSwitch(e.target.checked)} /> 保存后同时切换（确认写入 Secret 并在处理请求的网关实例生效）
+              <input type="checkbox" checked={alsoSwitch} onChange={(e) => setAlsoSwitch(e.target.checked)} /> 保存后同时切换 responses 槽（{RESPONSES_WARNING}；确认写入 Secret 并在处理请求的网关实例生效）
             </label>
           </div>
         ) : null}
@@ -589,7 +666,7 @@ function GroupForm({
         </label>
         {mode === 'create' ? (
           <label className="confirm-check">
-            <input type="checkbox" checked={alsoSwitch} onChange={(e) => setAlsoSwitch(e.target.checked)} /> 创建后同时切换到此组（共享配置修改，仅确认处理请求的网关实例生效）
+            <input type="checkbox" checked={alsoSwitch} onChange={(e) => setAlsoSwitch(e.target.checked)} /> 创建后同时设为 responses 默认项（{RESPONSES_WARNING}；共享配置修改，仅确认处理请求的网关实例生效）
           </label>
         ) : null}
         {formError !== null ? (

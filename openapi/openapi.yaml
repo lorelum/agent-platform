@@ -149,6 +149,105 @@ paths:
           $ref: '#/components/responses/GatewayConfigWriteRejected'
         '504':
           $ref: '#/components/responses/GatewayConfigWriteUnknown'
+  /v1/gateway/protocols/{protocol}/config:
+    parameters:
+      - $ref: '#/components/parameters/GatewayProtocol'
+    get:
+      tags: [gateway]
+      operationId: getGatewayProtocolConfig
+      summary: 获取 Gateway 协议生效槽（ADR 0021）
+      description: >
+        responses 与 /v1/gateway/config 相同；未配置的槽返回 200，upstreamBaseURL="" 且 apiKey.configured=false。
+        generation 为三槽共享。旧网关无按协议端点时返回 503 GATEWAY_CAPABILITY_UNSUPPORTED，不回落 responses 槽。
+      responses:
+        '200':
+          description: 协议槽配置（API key 仅返回指纹）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayConfigView'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '502':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/GatewayConfigWriteRejected'
+        '504':
+          $ref: '#/components/responses/GatewayConfigWriteUnknown'
+    put:
+      tags: [gateway]
+      operationId: updateGatewayProtocolConfig
+      summary: 更新 Gateway 协议生效槽（ADR 0021）
+      description: >
+        语义、预算与错误码同 PUT /v1/gateway/config（ADR 0019 persist-first），只写该协议槽；写前能力 GET
+        使用同协议 GET 端点，旧网关（404）返回 503 GATEWAY_CAPABILITY_UNSUPPORTED 且不发写请求、不回落 responses 槽。
+        未配置的槽须同时提供 upstreamBaseURL 与 apiKey，否则网关明确拒绝（503 GATEWAY_CONFIG_WRITE_REJECTED）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GatewayConfigUpdate'
+      responses:
+        '200':
+          description: 配置更新成功（返回脱敏协议槽视图）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayConfigView'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '502':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/GatewayConfigWriteRejected'
+        '504':
+          $ref: '#/components/responses/GatewayConfigWriteUnknown'
+  /v1/gateway/protocols/{protocol}/upstreams/{alias}/activate:
+    post:
+      tags: [gateway]
+      operationId: activateGatewayProtocolUpstream
+      summary: 把预置上游组设为某协议的默认项（ADR 0021）
+      description: >
+        语义同 /v1/gateway/upstreams/{alias}/activate，目标为该协议槽；预置组是全局别名。
+        旧网关返回 503 GATEWAY_CAPABILITY_UNSUPPORTED，不回落 responses 槽。未定义的别名404。
+      parameters:
+        - $ref: '#/components/parameters/GatewayProtocol'
+        - name: alias
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+      responses:
+        '200':
+          description: 切换成功（返回脱敏协议槽视图）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayConfigView'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '502':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/GatewayConfigWriteRejected'
+        '504':
+          $ref: '#/components/responses/GatewayConfigWriteUnknown'
   /v1/gateway/health:
     get:
       tags: [gateway]
@@ -1134,6 +1233,13 @@ components:
       schema:
         type: string
         minLength: 1
+    GatewayProtocol:
+      name: protocol
+      in: path
+      required: true
+      schema:
+        type: string
+        enum: [responses, chat, messages]
   responses:
     GatewayConfigWriteRejected:
       description: 明确拒绝或已持久化但无法安全发布；错误码为 GATEWAY_CONFIG_WRITE_REJECTED 或 GATEWAY_CONFIG_PUBLISH_FAILED。
@@ -1340,10 +1446,23 @@ components:
             $ref: '#/components/schemas/GatewayUpstreamGroup'
         activeAlias:
           description: >-
-            入口捕获的实际网关 Store 快照与哪个预置组一致；无快照或无匹配为 null。
+            入口捕获的实际网关 Store 快照中 responses 槽与哪个预置组一致；无快照或无匹配为 null。
           type:
             - string
             - 'null'
+        activeAliases:
+          description: >-
+            按协议槽分别判定的生效组（ADR 0021）；旧网关不返回此字段。
+          type: object
+          additionalProperties: false
+          required: [responses, chat, messages]
+          properties:
+            responses:
+              type: [string, 'null']
+            chat:
+              type: [string, 'null']
+            messages:
+              type: [string, 'null']
     GatewayUpstreamGroup:
       type: object
       required: [alias, baseURL, keyFingerprint]

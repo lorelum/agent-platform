@@ -34,7 +34,8 @@ func validWriteConfig(v ConfigView) bool {
 
 // One end-to-end budget includes capability detection. Clone the client so its
 // legacy 15s timeout cannot truncate writes, without mutating a shared client.
-func (c *HTTPClient) writeConfig(ctx context.Context, method, path string, body io.Reader) (ConfigView, error) {
+// probePath 是同一槽的 GET 端点；404 = 网关不提供该端点（旧网关），写请求绝不发出。
+func (c *HTTPClient) writeConfig(ctx context.Context, probePath, method, path string, body io.Reader) (ConfigView, error) {
 	ctx, cancel := context.WithTimeout(ctx, configWriteTimeout)
 	defer cancel()
 	hc := *c.http
@@ -42,17 +43,20 @@ func (c *HTTPClient) writeConfig(ctx context.Context, method, path string, body 
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	client := *c
 	client.http = &hc
-	probe, err := client.adminRequest(ctx, http.MethodGet, "/admin/config", nil)
+	probe, err := client.adminRequest(ctx, http.MethodGet, probePath, nil)
 	if err != nil {
 		return ConfigView{}, err
 	}
 	probeStatus := probe.StatusCode
-	view, err := decodeJSONResponse[ConfigView](probe, "/admin/config")
+	view, err := decodeJSONResponse[ConfigView](probe, probePath)
+	if probeStatus == http.StatusNotFound {
+		return ConfigView{}, capabilityUnsupported(path)
+	}
 	if err != nil && probeStatus != http.StatusOK {
 		return ConfigView{}, err
 	}
 	if err != nil || !validConfirmation(view.Confirmation) {
-		return ConfigView{}, &Error{Operation: path, Status: 503, Code: "gateway_capability_unsupported"}
+		return ConfigView{}, capabilityUnsupported(path)
 	}
 	resp, err := client.adminRequest(ctx, method, path, body)
 	if err != nil {
@@ -89,4 +93,8 @@ func (c *HTTPClient) writeConfig(ctx context.Context, method, path string, body 
 
 func unknownWrite(path string) error {
 	return &Error{Operation: path, Status: 504, Code: "config_write_unknown", Err: errors.New("configuration write confirmation is invalid or unavailable")}
+}
+
+func capabilityUnsupported(op string) error {
+	return &Error{Operation: op, Status: 503, Code: "gateway_capability_unsupported"}
 }

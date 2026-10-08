@@ -85,9 +85,11 @@ func (a *AdminPlane) Handler() http.Handler {
 		case r.Method == http.MethodGet && r.URL.Path == "/healthz":
 			a.handleHealthz(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/admin/config":
-			a.auth(a.handleGetConfig)(w, r)
+			a.auth(func(w http.ResponseWriter, r *http.Request) { a.handleGetConfig(w, ProtocolResponses) })(w, r)
 		case r.Method == http.MethodPut && r.URL.Path == "/admin/config":
-			a.auth(a.handlePutConfig)(w, r)
+			a.auth(func(w http.ResponseWriter, r *http.Request) { a.handlePutConfig(w, r, ProtocolResponses) })(w, r)
+		case strings.HasPrefix(r.URL.Path, "/admin/protocols/"):
+			a.routeProtocol(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/admin/health":
 			a.auth(a.handleHealth)(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/admin/metrics":
@@ -108,7 +110,8 @@ func (a *AdminPlane) Handler() http.Handler {
 			case r.Method == http.MethodDelete && upstreamAliasPathShape(r.URL.Path):
 				a.auth(a.handleDeleteUpstreamGroup)(w, r)
 			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/activate"):
-				a.auth(a.handleActivateUpstream)(w, r)
+				alias := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/admin/upstreams/"), "/activate")
+				a.auth(func(w http.ResponseWriter, r *http.Request) { a.handleActivateUpstream(w, r, ProtocolResponses, alias) })(w, r)
 			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/rename"):
 				a.auth(a.handleRenameUpstreamGroup)(w, r)
 			default:
@@ -118,6 +121,24 @@ func (a *AdminPlane) Handler() http.Handler {
 			writeError(w, http.StatusNotFound, "not_found", "白名单外路径/方法")
 		}
 	})
+}
+
+// routeProtocol 分发 ADR 0021 §4 的按协议端点：/admin/protocols/{protocol}/config（GET/PUT）
+// 与 /admin/protocols/{protocol}/upstreams/{alias}/activate（POST）；未知协议同白名单外 404。
+func (a *AdminPlane) routeProtocol(w http.ResponseWriter, r *http.Request) {
+	name, sub, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/admin/protocols/"), "/")
+	p, ok := parseProtocol(name)
+	switch {
+	case ok && sub == "config" && r.Method == http.MethodGet:
+		a.auth(func(w http.ResponseWriter, r *http.Request) { a.handleGetConfig(w, p) })(w, r)
+	case ok && sub == "config" && r.Method == http.MethodPut:
+		a.auth(func(w http.ResponseWriter, r *http.Request) { a.handlePutConfig(w, r, p) })(w, r)
+	case ok && r.Method == http.MethodPost && strings.HasPrefix(sub, "upstreams/") && strings.HasSuffix(sub, "/activate"):
+		alias := strings.TrimSuffix(strings.TrimPrefix(sub, "upstreams/"), "/activate")
+		a.auth(func(w http.ResponseWriter, r *http.Request) { a.handleActivateUpstream(w, r, p, alias) })(w, r)
+	default:
+		writeError(w, http.StatusNotFound, "not_found", "白名单外路径/方法")
+	}
 }
 
 func (a *AdminPlane) auth(next http.HandlerFunc) http.HandlerFunc {
@@ -180,24 +201,21 @@ type HealthView struct {
 	Detail           string    `json:"detail,omitempty"`
 }
 
-func (a *AdminPlane) configView() (ConfigView, bool) {
-	snap := a.store.Load()
-	if snap == nil {
-		return ConfigView{}, false
+// configViewFor 渲染协议槽视图；未配置槽为 upstreamBaseURL="" 且 apiKey.configured=false。
+// generation / persistence / confirmation 属于共享快照，三个槽相同。
+func configViewFor(snap *ConfigSnapshot, p Protocol, persistence PersistState) ConfigView {
+	view := ConfigView{
+		Generation:   snap.Generation,
+		LoadedAt:     snap.LoadedAt,
+		Persistence:  persistence,
+		Confirmation: &ConfigConfirmation{Semantics: "persist-first", ResourceVersion: snap.ResourceVersion},
 	}
-	return configViewFor(snap, a.store.Persist()), true
-}
-
-func configViewFor(snap *ConfigSnapshot, persistence PersistState) ConfigView {
-	fp := KeyFingerprint(snap.UpstreamAPIKey)
-	return ConfigView{
-		UpstreamBaseURL: snap.UpstreamOrigin.String(),
-		ApiKey:          ApiKeyView{Configured: true, Fingerprint: &fp},
-		Generation:      snap.Generation,
-		LoadedAt:        snap.LoadedAt,
-		Persistence:     persistence,
-		Confirmation:    &ConfigConfirmation{Semantics: "persist-first", ResourceVersion: snap.ResourceVersion},
+	if slot, ok := snap.slot(p); ok {
+		fp := KeyFingerprint(slot.APIKey)
+		view.UpstreamBaseURL = slot.Origin.String()
+		view.ApiKey = ApiKeyView{Configured: true, Fingerprint: &fp}
 	}
+	return view
 }
 
 // ---- handlers ----
@@ -210,16 +228,16 @@ func (a *AdminPlane) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (a *AdminPlane) handleGetConfig(w http.ResponseWriter, r *http.Request) {
-	view, ok := a.configView()
-	if !ok {
+func (a *AdminPlane) handleGetConfig(w http.ResponseWriter, p Protocol) {
+	snap := a.store.Load()
+	if snap == nil {
 		writeError(w, http.StatusServiceUnavailable, "no_configuration", "无生效配置")
 		return
 	}
-	writeJSON(w, http.StatusOK, view)
+	writeJSON(w, http.StatusOK, configViewFor(snap, p, a.store.Persist()))
 }
 
-func (a *AdminPlane) handlePutConfig(w http.ResponseWriter, r *http.Request) {
+func (a *AdminPlane) handlePutConfig(w http.ResponseWriter, r *http.Request, p Protocol) {
 	body := http.MaxBytesReader(w, r.Body, a.opts.MaxUpdateBytes)
 	raw, err := io.ReadAll(body)
 	if err != nil {
@@ -247,19 +265,18 @@ func (a *AdminPlane) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	result, err := a.store.ApplyConfirmed(ctx, baseURL, apiKey)
+	result, err := a.store.ApplyConfirmed(ctx, p, baseURL, apiKey)
 	if err != nil {
 		writeApplyError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, configViewFor(result.Snapshot, result.Persistence))
+	writeJSON(w, http.StatusOK, configViewFor(result.Snapshot, p, result.Persistence))
 }
 
-// handleActivateUpstream 处理 POST /admin/upstreams/{alias}/activate（ADR 0010）：
-// 只接受别名，预置组凭据在 Store 内拷入生效槽——key 值不进日志、不回显。
-func (a *AdminPlane) handleActivateUpstream(w http.ResponseWriter, r *http.Request) {
-	const prefix, suffix = "/admin/upstreams/", "/activate"
-	alias := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, prefix), suffix)
+// handleActivateUpstream 处理 /admin/upstreams/{alias}/activate（responses，ADR 0010）与
+// /admin/protocols/{protocol}/upstreams/{alias}/activate（ADR 0021）：只接受别名，
+// 预置组凭据在 Store 内拷入协议槽——key 值不进日志、不回显。
+func (a *AdminPlane) handleActivateUpstream(w http.ResponseWriter, r *http.Request, p Protocol, alias string) {
 	if !ValidUpstreamAlias(alias) {
 		// 形状不合规（含路径穿越、大写、空别名）——直接 400，不落到 Secret 读取
 		writeError(w, http.StatusBadRequest, "invalid_argument", "别名须匹配 ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
@@ -267,7 +284,7 @@ func (a *AdminPlane) handleActivateUpstream(w http.ResponseWriter, r *http.Reque
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	result, err := a.store.ActivateUpstreamAliasConfirmed(ctx, alias)
+	result, err := a.store.ActivateUpstreamAliasConfirmed(ctx, p, alias)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrUpstreamAliasNotFound):
@@ -281,7 +298,7 @@ func (a *AdminPlane) handleActivateUpstream(w http.ResponseWriter, r *http.Reque
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, configViewFor(result.Snapshot, result.Persistence))
+	writeJSON(w, http.StatusOK, configViewFor(result.Snapshot, p, result.Persistence))
 }
 
 // Errors describe this HTTP operation, not a durable pending state.

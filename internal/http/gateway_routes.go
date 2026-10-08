@@ -25,12 +25,20 @@ func (s *Server) gatewayClientOrError(w http.ResponseWriter) (gatewayclient.Clie
 	return s.gateway, true
 }
 
+// 无 {protocol} 路径段的旧端点只代表 responses 槽并继续调用网关 /admin/config；
+// 按协议端点（ADR 0021 §4）调用 /admin/protocols/{protocol}/*，二者互不回落。
 func (s *Server) handleGatewayConfig(w http.ResponseWriter, r *http.Request) {
 	gw, ok := s.gatewayClientOrError(w)
 	if !ok {
 		return
 	}
-	view, err := gw.GetConfig(r.Context())
+	var view gatewayclient.ConfigView
+	var err error
+	if protocol := r.PathValue("protocol"); protocol != "" {
+		view, err = gw.GetProtocolConfig(r.Context(), protocol)
+	} else {
+		view, err = gw.GetConfig(r.Context())
+	}
 	if err != nil {
 		s.logGatewayError("get gateway config", err)
 		writeMappedAPIError(w, err)
@@ -53,13 +61,21 @@ func (s *Server) handleGatewayConfigUpdate(w http.ResponseWriter, r *http.Reques
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "gateway config values must not be empty")
 		return
 	}
-	view, err := gw.UpdateConfig(r.Context(), req)
+	var view gatewayclient.ConfigView
+	var err error
+	protocol := r.PathValue("protocol")
+	if protocol != "" {
+		view, err = gw.UpdateProtocolConfig(r.Context(), protocol, req)
+	} else {
+		view, err = gw.UpdateConfig(r.Context(), req)
+	}
 	if err != nil {
 		s.logGatewayError("update gateway config", err)
 		writeMappedAPIError(w, err)
 		return
 	}
 	s.recordAudit(r.Context(), "gateway.config.update", "gateway", map[string]any{
+		"protocol":    auditProtocol(protocol),
 		"generation":  view.Generation,
 		"fingerprint": view.APIKey.Fingerprint,
 		"upstream":    safeGatewayHost(view.UpstreamBaseURL),
@@ -146,13 +162,21 @@ func (s *Server) handleGatewayUpstreamActivate(w http.ResponseWriter, r *http.Re
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "alias must match ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ (<=63 chars)")
 		return
 	}
-	view, err := gw.ActivateUpstream(r.Context(), alias)
+	var view gatewayclient.ConfigView
+	var err error
+	protocol := r.PathValue("protocol")
+	if protocol != "" {
+		view, err = gw.ActivateProtocolUpstream(r.Context(), protocol, alias)
+	} else {
+		view, err = gw.ActivateUpstream(r.Context(), alias)
+	}
 	if err != nil {
 		s.logGatewayError("activate gateway upstream", err)
 		writeMappedAPIError(w, err)
 		return
 	}
 	s.recordAudit(r.Context(), "gateway.upstream.activate", "gateway", map[string]any{
+		"protocol":    auditProtocol(protocol),
 		"alias":       alias,
 		"generation":  view.Generation,
 		"fingerprint": view.APIKey.Fingerprint,
@@ -165,6 +189,14 @@ func (s *Server) logGatewayError(operation string, err error) {
 	if s.logger != nil {
 		s.logger.Error(operation, "err", err)
 	}
+}
+
+// auditProtocol：旧端点写的是 responses 槽。
+func auditProtocol(protocol string) string {
+	if protocol == "" {
+		return "responses"
+	}
+	return protocol
 }
 
 // handlePutGatewayUpstreamGroup 建/整体替换一个预置上游组（#156）：值经本层转发给

@@ -45,6 +45,12 @@ info:
       未知长度由 MaxBytesReader 兜底截断。
 
     管理面 persist-first：先持久化再发布；成功统一200，confirmation 与 generation 属于响应捕获快照。
+
+    三协议生效槽（ADR 0021 §1/§4）：responses 槽 = Secret upstream-base-url / upstream-api-key（零迁移，
+    /admin/config 只代表它，响应结构不变）；chat 槽 = chat-upstream-base-url / chat-upstream-api-key；
+    messages 槽 = messages-upstream-base-url / messages-upstream-api-key。新槽可缺省（两键都缺省或为空），
+    只配一半或取值非法与 responses 同规则：启动拒绝、热载保留 last-known-good。三个槽在同一不可变快照，
+    共用一个 generation；按协议端点见 /admin/protocols/{protocol}/*。数据面路由不随本契约变化。
 servers:
   - name: data-plane
     url: http://gateway:8080
@@ -208,6 +214,145 @@ paths:
                 $ref: "#/components/schemas/Error"
         "404":
           description: 白名单 fail-closed（对已知路径使用未注册方法）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /admin/protocols/{protocol}/config:
+    parameters:
+      - $ref: "#/components/parameters/Protocol"
+    get:
+      operationId: getAdminProtocolConfig
+      summary: 读取协议生效槽（非敏感视图）
+      description: >
+        responses 的响应与 GET /admin/config 相同。未配置的槽返回 200：upstreamBaseURL=""、
+        apiKey={configured:false, fingerprint:null}；generation/persistence/confirmation 属于共享快照。
+        旧网关无此端点（404），新 CP 据此返回 503 GATEWAY_CAPABILITY_UNSUPPORTED，不回落 /admin/config。
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: 协议槽视图
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigView"
+        "401":
+          description: 缺少或错误的 Bearer admin-token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: 未知协议或白名单外方法（not_found）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    put:
+      operationId: putAdminProtocolConfig
+      summary: 更新协议生效槽（persist-first 确认保存）
+      description: >
+        字段语义、预算与成功/拒绝/未知三类结果同 PUT /admin/config（ADR 0019），只写该协议槽两个键。
+        未配置槽没有可沿用的另一半，部分更新返回 503 config_write_rejected 且不写 Secret。
+        任一槽的有效变更都推进共享 generation。写前能力 GET 使用同一协议的 GET 端点，404 时 CP 不发写请求。
+      security:
+        - AdminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfigUpdate"
+      responses:
+        "200":
+          description: 已确认持久化且本实例发布，confirmation 绑定本次源版本与 generation。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigView"
+        "400":
+          description: 字段值非法（同 PUT /admin/config）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: 缺少或错误的 Bearer admin-token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: 未知协议或白名单外方法（not_found）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: config_write_rejected（明确拒绝，含未配置槽的部分更新）或 config_publish_failed。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "504":
+          description: config_write_unknown 或 config_apply_timeout；刷新核验，不自动重试。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /admin/protocols/{protocol}/upstreams/{alias}/activate:
+    post:
+      operationId: postAdminProtocolActivateUpstream
+      summary: 把预置上游组拷入协议生效槽
+      description: >
+        与 POST /admin/upstreams/{alias}/activate 相同（预置组是全局别名，无协议字段），只是目标为该协议槽；
+        persist-first 语义、预算与错误码同 ADR 0019。任一槽的有效变更都推进共享 generation。
+      security:
+        - AdminBearer: []
+      parameters:
+        - $ref: "#/components/parameters/Protocol"
+        - name: alias
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+      responses:
+        "200":
+          description: 已确认持久化且本实例发布，返回本次确认快照的该协议槽视图。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigView"
+        "400":
+          description: 别名非法或预置组取值非法
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: 缺少或错误的 Bearer admin-token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: 预置组未定义（upstream_alias_not_found），或未知协议（not_found）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: config_write_rejected 或 config_publish_failed。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "504":
+          description: config_write_unknown 或 config_apply_timeout；刷新核验，不自动重试。
           content:
             application/json:
               schema:
@@ -627,6 +772,16 @@ components:
         集群 Secret llm-gateway-secrets 的 admin-token（与上游 API key 分离，
         不可经 PUT /admin/config 修改；轮换走集群侧 Secret patch，经 watch 生效）。
 
+  parameters:
+    Protocol:
+      name: protocol
+      in: path
+      required: true
+      description: ADR 0021 §1 的固定协议组
+      schema:
+        type: string
+        enum: [responses, chat, messages]
+
   responses:
     UpstreamReadError:
       description: 固定code/message，精确状态与code组合见端点描述；不含凭据、URL或原始错误
@@ -638,7 +793,7 @@ components:
     UpstreamsView:
       type: object
       additionalProperties: false
-      required: [groups, activeAlias]
+      required: [groups, activeAlias, activeAliases]
       properties:
         groups:
           type: array
@@ -646,6 +801,19 @@ components:
             $ref: '#/components/schemas/UpstreamGroupView'
         activeAlias:
           type: [string, 'null']
+          description: 与 activeAliases.responses 相同（旧读者兼容）
+        activeAliases:
+          type: object
+          additionalProperties: false
+          required: [responses, chat, messages]
+          description: 按协议槽分别判定的生效组（取值全等，双同值取最小 alias）；未配置或无匹配为 null
+          properties:
+            responses:
+              type: [string, 'null']
+            chat:
+              type: [string, 'null']
+            messages:
+              type: [string, 'null']
     UpstreamModelList:
       type: object
       additionalProperties: false
@@ -783,7 +951,7 @@ components:
           description: >
             origin-only 上游地址（scheme+host[:port]）；目标矩阵见 ADR 0004
             （http 仅 :3000；https 仅默认/显式 443，显式 :443 展示为裸 host；
-            IPv6/私网/环回/链路本地 literal 拒绝）
+            IPv6/私网/环回/链路本地 literal 拒绝）。按协议端点读取未配置的槽时为空字符串。
         apiKey:
           $ref: "#/components/schemas/ApiKeyView"
         generation:

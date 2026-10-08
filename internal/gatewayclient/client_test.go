@@ -133,7 +133,8 @@ func TestHTTPClientRemoteStatusMapping(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = client.ActivateUpstream(context.Background(), "corp")
+		// 不经写前 GET 探测的调用：探测端点 404 另有语义（能力不支持，见 configwrites_test）。
+		_, err = client.PutUpstreamGroup(context.Background(), "corp", "https://relay.example.com", "fixture-key")
 		server.Close()
 
 		var gatewayErr *Error

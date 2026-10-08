@@ -24,12 +24,13 @@ type ApplyConfirmation struct {
 	Changed     bool
 }
 
-func (s *Store) ApplyConfirmed(ctx context.Context, baseURL, apiKey *string) (ApplyConfirmation, error) {
+// ApplyConfirmed 按 ADR 0019 persist-first 写入协议生效槽；三个槽共用同一快照与 generation。
+func (s *Store) ApplyConfirmed(ctx context.Context, p Protocol, baseURL, apiKey *string) (ApplyConfirmation, error) {
 	if err := ctx.Err(); err != nil {
 		return ApplyConfirmation{}, fmt.Errorf("%w: %w", ErrConfigApplyTimeout, err)
 	}
 	state := new(atomic.Uint32)
-	req := applyRequest{ctx: ctx, state: state, baseURL: baseURL, apiKey: apiKey, result: make(chan applyResult, 1)}
+	req := applyRequest{ctx: ctx, state: state, protocol: p, baseURL: baseURL, apiKey: apiKey, result: make(chan applyResult, 1)}
 	select {
 	case s.applies <- req:
 	case <-ctx.Done():
@@ -77,7 +78,8 @@ func (s *Store) confirmApply(lifetime context.Context, req applyRequest) (ApplyC
 	if cur == nil {
 		return ApplyConfirmation{}, ErrConfigWriteRejected
 	}
-	origin := cur.UpstreamOrigin
+	slot, configured := cur.slot(req.protocol)
+	origin := slot.Origin
 	if req.baseURL != nil {
 		var err error
 		origin, err = validateUpstreamOrigin(*req.baseURL, s.opts.Matrix)
@@ -85,14 +87,17 @@ func (s *Store) confirmApply(lifetime context.Context, req applyRequest) (ApplyC
 			return ApplyConfirmation{}, ErrConfigWriteRejected
 		}
 	}
-	key := cur.UpstreamAPIKey
+	key := slot.APIKey
 	if req.apiKey != nil {
 		key = *req.apiKey
 	}
-	if ValidateUpstreamAPIKey(key) != nil {
+	// 未配置槽的部分更新没有可沿用的另一半，明确拒绝。
+	if origin == nil || ValidateUpstreamAPIKey(key) != nil {
 		return ApplyConfirmation{}, ErrConfigWriteRejected
 	}
-	target := map[string][]byte{SecretKeyUpstreamBaseURL: []byte(origin.String()), SecretKeyUpstreamAPIKey: []byte(key)}
+	want := UpstreamSlot{Origin: origin, APIKey: key}
+	baseKey, keyKey := req.protocol.slotKeys()
+	target := map[string][]byte{baseKey: []byte(origin.String()), keyKey: []byte(key)}
 
 	// Stop the entire producer (including in-flight relist) and abandon its channel.
 	// A late send may win its cancellation select, but it can only reach the old channel.
@@ -107,10 +112,10 @@ func (s *Store) confirmApply(lifetime context.Context, req applyRequest) (ApplyC
 		return ApplyConfirmation{}, ErrConfigApplyTimeout
 	}
 
-	same := origin.String() == cur.UpstreamOrigin.String() && key == cur.UpstreamAPIKey
+	same := configured && origin.String() == slot.Origin.String() && key == slot.APIKey
 	if same {
 		data, rv, err := s.readForConfirmation(ctx)
-		if err == nil && s.matchesTarget(data, target) {
+		if err == nil && s.matchesTarget(data, req.protocol, want) {
 			if strings.TrimSpace(rv) == "" {
 				s.sourceFailed("Secret confirmation version unavailable")
 				return ApplyConfirmation{}, ErrConfigWriteUnknown
@@ -140,14 +145,14 @@ func (s *Store) confirmApply(lifetime context.Context, req applyRequest) (ApplyC
 		// One bounded read only, never a background write retry. Different current
 		// values cannot prove that this operation was not committed and overwritten.
 		data, rv, err = s.readForConfirmation(ctx)
-		if err != nil || !s.matchesTarget(data, target) {
+		if err != nil || !s.matchesTarget(data, req.protocol, want) {
 			if err != nil {
 				s.sourceFailed("Secret confirmation unavailable")
 			}
 			return ApplyConfirmation{}, ErrConfigWriteUnknown
 		}
 	}
-	if !s.matchesTarget(data, target) || strings.TrimSpace(rv) == "" {
+	if !s.matchesTarget(data, req.protocol, want) || strings.TrimSpace(rv) == "" {
 		return ApplyConfirmation{}, ErrConfigWriteUnknown
 	}
 	result, err := s.publish(data, rv, "admin", false)
@@ -165,9 +170,8 @@ func (s *Store) readForConfirmation(ctx context.Context) (SecretData, string, er
 	return s.secret.Get(getCtx)
 }
 
-func (s *Store) matchesTarget(data SecretData, target map[string][]byte) bool {
-	origin, err := validateUpstreamOrigin(string(data.Fields[SecretKeyUpstreamBaseURL]), s.opts.Matrix)
-	return err == nil && origin.String() == string(target[SecretKeyUpstreamBaseURL]) && string(data.Fields[SecretKeyUpstreamAPIKey]) == string(target[SecretKeyUpstreamAPIKey])
+func (s *Store) matchesTarget(data SecretData, p Protocol, want UpstreamSlot) bool {
+	return slotMatches(data.Fields, p, want, true, s.opts.Matrix)
 }
 
 // publish has exactly one caller goroutine: the controller. The complete Secret

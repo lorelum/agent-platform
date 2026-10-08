@@ -114,11 +114,12 @@ type Store struct {
 }
 
 type applyRequest struct {
-	ctx     context.Context
-	state   *atomic.Uint32 // queued -> started or canceled-before-start, operation-local.
-	baseURL *string        // nil = 不修改（absent / JSON null）
-	apiKey  *string
-	result  chan applyResult // 容量 1：同步确认后返回；取消的调用方不会阻塞 controller
+	ctx      context.Context
+	state    *atomic.Uint32 // queued -> started or canceled-before-start, operation-local.
+	protocol Protocol
+	baseURL  *string // nil = 不修改（absent / JSON null）
+	apiKey   *string
+	result   chan applyResult // 容量 1：同步确认后返回；取消的调用方不会阻塞 controller
 }
 
 type applyResult struct {
@@ -213,8 +214,8 @@ func (s *Store) Metrics() Metrics {
 	}
 }
 
-// ActivateUpstreamAliasConfirmed 从 Secret 读取预置组并确认持久化及本实例发布。
-func (s *Store) ActivateUpstreamAliasConfirmed(ctx context.Context, alias string) (ApplyConfirmation, error) {
+// ActivateUpstreamAliasConfirmed 从 Secret 读取预置组拷入协议槽，并确认持久化及本实例发布。
+func (s *Store) ActivateUpstreamAliasConfirmed(ctx context.Context, p Protocol, alias string) (ApplyConfirmation, error) {
 	if !ValidUpstreamAlias(alias) {
 		return ApplyConfirmation{}, fmt.Errorf("非法上游别名（须匹配 ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$）")
 	}
@@ -238,7 +239,7 @@ func (s *Store) ActivateUpstreamAliasConfirmed(ctx context.Context, alias string
 	if err := ValidateUpstreamAPIKey(apiKey); err != nil {
 		return ApplyConfirmation{}, fmt.Errorf("%w: key 校验不过", ErrUpstreamConfigInvalid)
 	}
-	return s.ApplyConfirmed(ctx, &baseURL, &apiKey)
+	return s.ApplyConfirmed(ctx, p, &baseURL, &apiKey)
 }
 
 func (s *Store) setPersist(st PersistState) { s.persist.Store(&st) }
@@ -307,31 +308,32 @@ func (s *Store) handleEvent(ev Event) {
 	}
 }
 
-// sameSecretContent —— echo/重放去重判据：字段内容与当前生效配置一致
-// （URL 经 origin-only 规范化后比较，容忍裸尾斜杠、显式 :443 等等价写法；
-// key/admin-token 按原始字节精确比较）。不依赖 resourceVersion（opaque，不得比较）。
+// sameSecretContent —— echo/重放去重判据：三个协议槽与 admin-token 均与当前生效配置一致
+// （规则见 slotMatches）。不依赖 resourceVersion（opaque，不得比较）。
 func sameSecretContent(cur *ConfigSnapshot, adminToken string, fields map[string][]byte, matrix UpstreamMatrixPolicy) bool {
-	if string(fields[SecretKeyUpstreamAPIKey]) != cur.UpstreamAPIKey {
-		return false
-	}
 	if string(fields[SecretKeyAdminToken]) != adminToken {
 		return false
 	}
-	base := string(fields[SecretKeyUpstreamBaseURL])
-	if base == cur.UpstreamOrigin.String() {
-		return true
+	for _, p := range protocols {
+		slot, ok := cur.slot(p)
+		if !slotMatches(fields, p, slot, ok, matrix) {
+			return false
+		}
 	}
-	u, err := validateUpstreamOrigin(base, matrix)
-	return err == nil && u.String() == cur.UpstreamOrigin.String()
+	return true
 }
 
 // auditLog 记录一次上游配置生效（ADR 0004 审计要求）：来源（admin API /
-// secret-watch）、目标 host、key 指纹、generation。只落 host 与非可逆指纹——
-// 绝不落明文 key 或完整 URL。记录点 = 内存快照切换（generation 推进）：
+// secret-watch）、目标 host、key 指纹、generation，每个已配置协议槽一行。只落 host
+// 与非可逆指纹——绝不落明文 key 或完整 URL。记录点 = 内存快照切换（generation 推进）：
 // 只有合法持久状态发布后才记录生效事实；未知写结果不记录候选生效。
 func (s *Store) auditLog(source string, snap *ConfigSnapshot) {
-	s.log.Printf("gateway: 上游配置变更生效 source=%s upstream=%s key=%s generation=%d",
-		source, snap.UpstreamOrigin.Host, KeyFingerprint(snap.UpstreamAPIKey), snap.Generation)
+	for _, p := range protocols {
+		if slot, ok := snap.slot(p); ok {
+			s.log.Printf("gateway: 上游配置变更生效 source=%s upstream=%s key=%s generation=%d protocol=%s",
+				source, slot.Origin.Host, KeyFingerprint(slot.APIKey), snap.Generation, p)
+		}
+	}
 }
 
 // runWatch：watch 循环——断开退避重连（上限+jitter；watch 周期健康存活

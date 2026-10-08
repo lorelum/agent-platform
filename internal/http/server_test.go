@@ -405,6 +405,15 @@ func (f *fakeGatewayClient) ActivateUpstream(_ context.Context, alias string) (g
 	f.gotAlias = alias
 	return f.config, f.err
 }
+func (f *fakeGatewayClient) GetProtocolConfig(context.Context, string) (gatewayclient.ConfigView, error) {
+	return f.config, f.err
+}
+func (f *fakeGatewayClient) UpdateProtocolConfig(context.Context, string, gatewayclient.ConfigUpdate) (gatewayclient.ConfigView, error) {
+	return f.config, f.err
+}
+func (f *fakeGatewayClient) ActivateProtocolUpstream(context.Context, string, string) (gatewayclient.ConfigView, error) {
+	return f.config, f.err
+}
 
 func (f *fakeGatewayClient) PutUpstreamGroup(_ context.Context, alias, baseURL, apiKey string) (gatewayclient.UpstreamGroupView, error) {
 	f.gotAlias = alias

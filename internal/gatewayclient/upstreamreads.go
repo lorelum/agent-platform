@@ -13,9 +13,11 @@ import (
 
 const upstreamReadTimeout = 20 * time.Second
 
+// ActiveAliases 是按协议槽的生效组（ADR 0021）；旧网关不返回该字段，故可缺省。
 type UpstreamsView struct {
-	Groups      []UpstreamGroupView `json:"groups"`
-	ActiveAlias *string             `json:"activeAlias"`
+	Groups        []UpstreamGroupView `json:"groups"`
+	ActiveAlias   *string             `json:"activeAlias"`
+	ActiveAliases map[string]*string  `json:"activeAliases,omitempty"`
 }
 type UpstreamModel struct {
 	ID string `json:"id"`

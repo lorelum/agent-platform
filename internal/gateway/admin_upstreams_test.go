@@ -195,7 +195,7 @@ func TestActivateUpstreamAliasSecretReadFailure(t *testing.T) {
 	fake := NewFakeSecretStore(presetFields())
 	store := startTestStore(t, fake)
 	fake.FailNextGet(errors.New("apiserver 不可达"))
-	if _, err := store.ActivateUpstreamAliasConfirmed(context.Background(), "corp"); err == nil {
+	if _, err := store.ActivateUpstreamAliasConfirmed(context.Background(), ProtocolResponses, "corp"); err == nil {
 		t.Fatal("Secret 读取失败应返回错误")
 	}
 }

@@ -14,8 +14,29 @@ import (
 	"time"
 )
 
+type configWriteOp struct {
+	name, probePath, writePath string
+	call                       func(*HTTPClient) (ConfigView, error)
+}
+
+// 旧端点（responses）与按协议端点（ADR 0021 §4）共用同一 persist-first 写路径。
+var configWriteOps = []configWriteOp{
+	{"update", "/admin/config", "/admin/config", func(c *HTTPClient) (ConfigView, error) {
+		return c.UpdateConfig(context.Background(), ConfigUpdate{})
+	}},
+	{"activate", "/admin/config", "/admin/upstreams/corp/activate", func(c *HTTPClient) (ConfigView, error) {
+		return c.ActivateUpstream(context.Background(), "corp")
+	}},
+	{"protocol-update", "/admin/protocols/chat/config", "/admin/protocols/chat/config", func(c *HTTPClient) (ConfigView, error) {
+		return c.UpdateProtocolConfig(context.Background(), "chat", ConfigUpdate{})
+	}},
+	{"protocol-activate", "/admin/protocols/messages/config", "/admin/protocols/messages/upstreams/corp/activate", func(c *HTTPClient) (ConfigView, error) {
+		return c.ActivateProtocolUpstream(context.Background(), "messages", "corp")
+	}},
+}
+
 func TestConfigWriteConfirmationAndErrors(t *testing.T) {
-	for _, activate := range []bool{false, true} {
+	for _, op := range configWriteOps {
 		for _, tc := range []struct {
 			name, probe, response string
 			status, wantStatus    int
@@ -23,6 +44,7 @@ func TestConfigWriteConfirmationAndErrors(t *testing.T) {
 			writes                int
 		}{
 			{"legacy", `{}`, `{}`, 200, 503, "gateway_capability_unsupported", 0},
+			{"old gateway without endpoint", "not_found", `{}`, 200, 503, "gateway_capability_unsupported", 0},
 			{"invalid capability", `{"confirmation":{"semantics":"other","resourceVersion":"1"}}`, `{}`, 200, 503, "gateway_capability_unsupported", 0},
 			{"malformed capability", `{"confirmation":{"semantics":1,"resourceVersion":"1"}}`, `{}`, 200, 503, "gateway_capability_unsupported", 0},
 			{"empty capability", `{"confirmation":{"semantics":"persist-first","resourceVersion":""}}`, `{}`, 200, 503, "gateway_capability_unsupported", 0},
@@ -36,16 +58,26 @@ func TestConfigWriteConfirmationAndErrors(t *testing.T) {
 			{"wrong status", "", `{"code":"config_write_unknown"}`, 503, 502, "", 1},
 			{"success", "", completeWriteConfigJSON, 200, 0, "", 1},
 		} {
-			t.Run(fmt.Sprintf("%t/%s", activate, tc.name), func(t *testing.T) {
+			t.Run(op.name+"/"+tc.name, func(t *testing.T) {
 				writes := 0
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.Method == "GET" {
+						if r.URL.Path != op.probePath {
+							t.Errorf("probe path=%s want %s", r.URL.Path, op.probePath)
+						}
 						probe := tc.probe
-						if probe == "" {
+						switch probe {
+						case "":
 							probe = `{"confirmation":{"semantics":"persist-first","resourceVersion":"1"}}`
+						case "not_found":
+							w.WriteHeader(http.StatusNotFound)
+							probe = `{"code":"not_found","message":"白名单外路径/方法"}`
 						}
 						fmt.Fprint(w, probe)
 						return
+					}
+					if r.URL.Path != op.writePath {
+						t.Errorf("write path=%s want %s", r.URL.Path, op.writePath)
 					}
 					writes++
 					w.WriteHeader(tc.status)
@@ -53,13 +85,7 @@ func TestConfigWriteConfirmationAndErrors(t *testing.T) {
 				}))
 				defer server.Close()
 				c, _ := NewHTTPClient(server.URL, server.URL, "fixture", server.Client())
-				var view ConfigView
-				var err error
-				if activate {
-					view, err = c.ActivateUpstream(context.Background(), "corp")
-				} else {
-					view, err = c.UpdateConfig(context.Background(), ConfigUpdate{})
-				}
+				view, err := op.call(c)
 				if tc.wantStatus == 0 {
 					if err != nil || view.Generation != 3 || view.Confirmation.ResourceVersion != "2" {
 						t.Fatalf("view=%+v err=%v", view, err)
@@ -79,31 +105,35 @@ func TestConfigWriteConfirmationAndErrors(t *testing.T) {
 }
 
 func TestConfigWriteBudgetIncludesProbeAndClonesClient(t *testing.T) {
-	var probeDeadline time.Time
-	calls := 0
-	hc := &http.Client{Timeout: time.Millisecond, Transport: writeRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-		calls++
-		deadline, ok := r.Context().Deadline()
-		if !ok {
-			t.Fatal("missing deadline")
-		}
-		if calls == 1 {
-			probeDeadline = deadline
-			if remaining := time.Until(deadline); remaining > 20*time.Second || remaining < 19*time.Second {
-				t.Fatalf("budget=%v", remaining)
+	for _, op := range configWriteOps {
+		t.Run(op.name, func(t *testing.T) {
+			var probeDeadline time.Time
+			calls := 0
+			hc := &http.Client{Timeout: time.Millisecond, Transport: writeRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				deadline, ok := r.Context().Deadline()
+				if !ok {
+					t.Fatal("missing deadline")
+				}
+				if calls == 1 {
+					probeDeadline = deadline
+					if remaining := time.Until(deadline); remaining > 20*time.Second || remaining < 19*time.Second {
+						t.Fatalf("budget=%v", remaining)
+					}
+				} else if !deadline.Equal(probeDeadline) {
+					t.Fatal("write renewed budget")
+				}
+				time.Sleep(5 * time.Millisecond)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(completeWriteConfigJSON)), Header: make(http.Header)}, nil
+			})}
+			c, _ := NewHTTPClient("http://gateway.test", "http://gateway.test", "fixture", hc)
+			if _, err := op.call(c); err != nil {
+				t.Fatal(err)
 			}
-		} else if !deadline.Equal(probeDeadline) {
-			t.Fatal("write renewed budget")
-		}
-		time.Sleep(5 * time.Millisecond)
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(completeWriteConfigJSON)), Header: make(http.Header)}, nil
-	})}
-	c, _ := NewHTTPClient("http://gateway.test", "http://gateway.test", "fixture", hc)
-	if _, err := c.UpdateConfig(context.Background(), ConfigUpdate{}); err != nil {
-		t.Fatal(err)
-	}
-	if hc.Timeout != time.Millisecond || calls != 2 {
-		t.Fatalf("timeout=%v calls=%d", hc.Timeout, calls)
+			if hc.Timeout != time.Millisecond || calls != 2 {
+				t.Fatalf("timeout=%v calls=%d", hc.Timeout, calls)
+			}
+		})
 	}
 }
 

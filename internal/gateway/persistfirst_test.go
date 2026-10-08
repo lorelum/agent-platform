@@ -14,7 +14,10 @@ func TestPersistFirstBlocksPublicationUntilWriteConfirmed(t *testing.T) {
 	fake.BlockPatch = make(chan struct{})
 	s := startTestStore(t, fake)
 	done := make(chan error, 1)
-	go func() { _, err := s.ApplyConfirmed(context.Background(), nil, ptr("new-confirmed-key")); done <- err }()
+	go func() {
+		_, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, nil, ptr("new-confirmed-key"))
+		done <- err
+	}()
 	select {
 	case <-fake.OnPatchEnter:
 	case <-time.After(time.Second):
@@ -38,16 +41,27 @@ func TestPersistFirstBlocksPublicationUntilWriteConfirmed(t *testing.T) {
 	}
 }
 
+// loadedSlotKey 返回当前发布快照中协议槽的 key（未配置为空串）。
+func loadedSlotKey(s *Store, p Protocol) string {
+	slot, _ := s.Load().slot(p)
+	return slot.APIKey
+}
+
 func TestPersistFirstWriteFailureNeverPublishesCandidate(t *testing.T) {
-	fake := NewFakeSecretStore(testFields())
-	fake.FailNextPatch(errors.New("transport outcome unavailable"))
-	s := startTestStore(t, fake)
-	_, err := s.ApplyConfirmed(context.Background(), nil, ptr("new-unconfirmed-key"))
-	if err == nil {
-		t.Fatal("unconfirmed write must not return success")
-	}
-	if got := s.Load().UpstreamAPIKey; got != "test-upstream-key-1" {
-		t.Fatalf("unconfirmed candidate published: %q", got)
+	for _, p := range protocols {
+		t.Run(string(p), func(t *testing.T) {
+			fake := NewFakeSecretStore(testFields())
+			fake.FailNextPatch(errors.New("transport outcome unavailable"))
+			s := startTestStore(t, fake)
+			before := loadedSlotKey(s, p)
+			_, err := s.ApplyConfirmed(context.Background(), p, ptr("http://upstream.example:3000"), ptr("new-unconfirmed-key"))
+			if err == nil {
+				t.Fatal("unconfirmed write must not return success")
+			}
+			if got := loadedSlotKey(s, p); got != before || s.Load().Generation != 1 {
+				t.Fatalf("unconfirmed candidate published: %q", got)
+			}
+		})
 	}
 }
 
@@ -81,42 +95,45 @@ func startConfirmationStore(t *testing.T, src SecretStore) *Store {
 }
 
 func TestPersistFirstLostConfirmationHasNoWriteRetry(t *testing.T) {
-	for _, mode := range []string{"target", "overwritten", "unreachable"} {
-		t.Run(mode, func(t *testing.T) {
-			src := &confirmationFaultSource{FakeSecretStore: NewFakeSecretStore(testFields())}
-			var writes atomic.Int32
-			src.afterPatch = func(data SecretData, rv string) (SecretData, string, error) {
-				writes.Add(1)
+	for _, p := range protocols {
+		_, keyKey := p.slotKeys()
+		for _, mode := range []string{"target", "overwritten", "unreachable"} {
+			t.Run(string(p)+"/"+mode, func(t *testing.T) {
+				src := &confirmationFaultSource{FakeSecretStore: NewFakeSecretStore(testFields())}
+				var writes atomic.Int32
+				src.afterPatch = func(data SecretData, rv string) (SecretData, string, error) {
+					writes.Add(1)
+					if mode == "overwritten" {
+						src.ExternalPatch(map[string]string{keyKey: "external-later-key"})
+					}
+					if mode == "unreachable" {
+						src.failVerification.Store(true)
+					}
+					return SecretData{}, "", errors.New("patch reply lost")
+				}
+				s := startConfirmationStore(t, src)
+				result, err := s.ApplyConfirmed(context.Background(), p, ptr("http://upstream.example:3000"), ptr("target-persisted-key"))
+				if mode == "target" {
+					if err != nil || result.Snapshot.ResourceVersion != "2" || result.Snapshot.Generation != 2 || loadedSlotKey(s, p) != "target-persisted-key" {
+						t.Fatalf("target confirmation: result=%+v err=%v", result.Persistence, err)
+					}
+				} else if !errors.Is(err, ErrConfigWriteUnknown) {
+					t.Fatalf("expected unknown, got %v", err)
+				}
 				if mode == "overwritten" {
-					src.ExternalPatch(map[string]string{SecretKeyUpstreamAPIKey: "external-later-key"})
+					eventually(t, "real subsequent writer preserved", func() bool { return loadedSlotKey(s, p) == "external-later-key" })
 				}
-				if mode == "unreachable" {
-					src.failVerification.Store(true)
+				src.failVerification.Store(false)
+				time.Sleep(20 * time.Millisecond)
+				if writes.Load() != 1 {
+					t.Fatal("unknown outcome started background write retry")
 				}
-				return SecretData{}, "", errors.New("patch reply lost")
-			}
-			s := startConfirmationStore(t, src)
-			result, err := s.ApplyConfirmed(context.Background(), nil, ptr("target-persisted-key"))
-			if mode == "target" {
-				if err != nil || result.Snapshot.ResourceVersion != "2" || result.Snapshot.Generation != 2 {
-					t.Fatalf("target confirmation: result=%+v err=%v", result.Persistence, err)
+				data, _, getErr := src.FakeSecretStore.Get(context.Background())
+				if getErr != nil || (mode != "overwritten" && string(data.Fields[keyKey]) != "target-persisted-key") {
+					t.Fatal("test did not commit the target")
 				}
-			} else if !errors.Is(err, ErrConfigWriteUnknown) {
-				t.Fatalf("expected unknown, got %v", err)
-			}
-			if mode == "overwritten" {
-				eventually(t, "real subsequent writer preserved", func() bool { return s.Load().UpstreamAPIKey == "external-later-key" })
-			}
-			src.failVerification.Store(false)
-			time.Sleep(20 * time.Millisecond)
-			if writes.Load() != 1 {
-				t.Fatal("unknown outcome started background write retry")
-			}
-			data, _, getErr := src.FakeSecretStore.Get(context.Background())
-			if getErr != nil || (mode != "overwritten" && string(data.Fields[SecretKeyUpstreamAPIKey]) != "target-persisted-key") {
-				t.Fatal("test did not commit the target")
-			}
-		})
+			})
+		}
 	}
 }
 
@@ -125,7 +142,7 @@ func TestPersistFirstEqualMemoryRequiresDurableSource(t *testing.T) {
 	s := startTestStore(t, fake)
 	fake.ExternalDelete()
 	eventually(t, "source deletion diagnosed", func() bool { return s.Persist().Status == PersistFailed })
-	if _, err := s.ApplyConfirmed(context.Background(), nil, nil); !errors.Is(err, ErrConfigWriteRejected) {
+	if _, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, nil, nil); !errors.Is(err, ErrConfigWriteRejected) {
 		t.Fatalf("same memory with missing Secret must not succeed: %v", err)
 	}
 	if s.Load().Generation != 1 {
@@ -133,7 +150,7 @@ func TestPersistFirstEqualMemoryRequiresDurableSource(t *testing.T) {
 	}
 	fake.ExternalRestore(testFields())
 	eventually(t, "deleted source recreated", func() bool { return s.Persist().Status == PersistSynced })
-	result, err := s.ApplyConfirmed(context.Background(), nil, nil)
+	result, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, nil, nil)
 	if err != nil || result.Changed || result.Snapshot.Generation != 1 || result.Snapshot.ResourceVersion != "3" {
 		t.Fatalf("same-value confirmed result=%+v err=%v", result.Persistence, err)
 	}
@@ -145,7 +162,7 @@ func TestPersistFirstCompletePatchSnapshotCarriesTokenAndRejectsInvalidSource(t 
 			fake := NewFakeSecretStore(testFields())
 			s := startTestStore(t, fake)
 			fake.MutateBeforePatch(map[string]string{SecretKeyAdminToken: token})
-			result, err := s.ApplyConfirmed(context.Background(), nil, ptr("target-key"))
+			result, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, nil, ptr("target-key"))
 			if token == "" {
 				if !errors.Is(err, ErrConfigPublishFailed) || s.Load().Generation != 1 {
 					t.Fatalf("invalid persisted source published: %v", err)
@@ -178,7 +195,7 @@ func TestPersistFirstLateOldWatchCannotUndoConfirmation(t *testing.T) {
 	src := &lateWatchSource{FakeSecretStore: NewFakeSecretStore(testFields()), entered: make(chan struct{})}
 	s := startConfirmationStore(t, src)
 	<-src.entered
-	result, err := s.ApplyConfirmed(context.Background(), nil, ptr("confirmed-new-key"))
+	result, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, nil, ptr("confirmed-new-key"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +236,7 @@ func TestPersistFirstLateRelistCannotUndoConfirmation(t *testing.T) {
 	src := &lateRelistSource{FakeSecretStore: NewFakeSecretStore(testFields()), entered: make(chan struct{})}
 	s := startConfirmationStore(t, src)
 	<-src.entered
-	result, err := s.ApplyConfirmed(context.Background(), nil, ptr("confirmed-new-key"))
+	result, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, nil, ptr("confirmed-new-key"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,21 +248,28 @@ func TestPersistFirstLateRelistCannotUndoConfirmation(t *testing.T) {
 	}
 }
 
+// 三个槽共用 generation：任一槽写入都推进它，响应绑定本次操作的槽与确认版本。
 func TestPersistFirstResponseBoundToOwnResult(t *testing.T) {
-	fake := NewFakeSecretStore(testFields())
-	s := startTestStore(t, fake)
-	a, err := s.ApplyConfirmed(context.Background(), nil, ptr("request-a-key"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := s.ApplyConfirmed(context.Background(), nil, ptr("request-b-key"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	viewA := configViewFor(a.Snapshot, a.Persistence)
-	viewB := configViewFor(b.Snapshot, b.Persistence)
-	if viewA.Generation != 2 || viewA.Confirmation.ResourceVersion != "2" || *viewA.ApiKey.Fingerprint != KeyFingerprint("request-a-key") || viewB.Generation != 3 || viewB.Confirmation.ResourceVersion != "3" {
-		t.Fatal("completion response used a later operation's state")
+	for i, pa := range protocols {
+		pb := protocols[(i+1)%len(protocols)]
+		t.Run(string(pa)+"-then-"+string(pb), func(t *testing.T) {
+			s := startTestStore(t, NewFakeSecretStore(testFields()))
+			base := ptr("http://upstream.example:3000")
+			a, err := s.ApplyConfirmed(context.Background(), pa, base, ptr("request-a-key"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := s.ApplyConfirmed(context.Background(), pb, base, ptr("request-b-key"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			viewA := configViewFor(a.Snapshot, pa, a.Persistence)
+			viewB := configViewFor(b.Snapshot, pb, b.Persistence)
+			if viewA.Generation != 2 || viewA.Confirmation.ResourceVersion != "2" || *viewA.ApiKey.Fingerprint != KeyFingerprint("request-a-key") ||
+				viewB.Generation != 3 || viewB.Confirmation.ResourceVersion != "3" || *viewB.ApiKey.Fingerprint != KeyFingerprint("request-b-key") {
+				t.Fatal("completion response used a later operation's state")
+			}
+		})
 	}
 }
 
@@ -256,7 +280,7 @@ func TestPersistFirstCancellationAndShutdownDoNotDeadlock(t *testing.T) {
 	s := startTestStore(t, fake)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { _, err := s.ApplyConfirmed(ctx, nil, ptr("canceled-key")); done <- err }()
+	go func() { _, err := s.ApplyConfirmed(ctx, ProtocolResponses, nil, ptr("canceled-key")); done <- err }()
 	<-fake.OnPatchEnter
 	cancel()
 	select {
@@ -285,11 +309,14 @@ func TestPersistFirstQueuedTimeoutIsNotUnknownOrLateWrite(t *testing.T) {
 	fake.BlockPatch = make(chan struct{})
 	s := startTestStore(t, fake)
 	a := make(chan error, 1)
-	go func() { _, err := s.ApplyConfirmed(context.Background(), nil, ptr("request-a-key")); a <- err }()
+	go func() {
+		_, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, nil, ptr("request-a-key"))
+		a <- err
+	}()
 	<-fake.OnPatchEnter
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	_, err := s.ApplyConfirmed(ctx, nil, ptr("request-b-expired-key"))
+	_, err := s.ApplyConfirmed(ctx, ProtocolResponses, nil, ptr("request-b-expired-key"))
 	close(fake.BlockPatch)
 	if !errors.Is(err, ErrConfigApplyTimeout) {
 		t.Fatalf("not-started request mislabeled: %v", err)
@@ -298,7 +325,7 @@ func TestPersistFirstQueuedTimeoutIsNotUnknownOrLateWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A subsequent confirmed no-op has passed the expired request in the FIFO.
-	result, err := s.ApplyConfirmed(context.Background(), nil, nil)
+	result, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, nil, nil)
 	if err != nil || result.Snapshot.ResourceVersion != "2" || result.Snapshot.UpstreamAPIKey != "request-a-key" {
 		t.Fatalf("expired queued request wrote late: %v", err)
 	}
@@ -311,7 +338,7 @@ func TestPersistFirstLaterCommitBeforeObserverRestartStillWins(t *testing.T) {
 		return data, rv, nil
 	}
 	s := startConfirmationStore(t, src)
-	result, err := s.ApplyConfirmed(context.Background(), nil, ptr("this-operation-key"))
+	result, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, nil, ptr("this-operation-key"))
 	if err != nil || result.Snapshot.ResourceVersion != "2" || result.Snapshot.Generation != 2 || result.Snapshot.UpstreamAPIKey != "this-operation-key" {
 		t.Fatalf("own confirmation changed: %v", err)
 	}
@@ -333,7 +360,7 @@ func (f *missingConfirmationVersionSource) Get(ctx context.Context) (SecretData,
 func TestPersistFirstSameValueMissingSourceVersionIsUnknown(t *testing.T) {
 	src := &missingConfirmationVersionSource{FakeSecretStore: NewFakeSecretStore(testFields())}
 	s := startConfirmationStore(t, src)
-	if _, err := s.ApplyConfirmed(context.Background(), nil, nil); !errors.Is(err, ErrConfigWriteUnknown) {
+	if _, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, nil, nil); !errors.Is(err, ErrConfigWriteUnknown) {
 		t.Fatalf("invalid confirmation version accepted: %v", err)
 	}
 	if s.Load().Generation != 1 {

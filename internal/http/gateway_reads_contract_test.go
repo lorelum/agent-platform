@@ -101,8 +101,17 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 		t.Fatalf("list %d %s", rec.Code, rec.Body.String())
 	}
 	var groups gatewayclient.UpstreamsView
-	if json.Unmarshal(rec.Body.Bytes(), &groups) != nil || len(groups.Groups) != 1 || groups.ActiveAlias == nil || *groups.ActiveAlias != "relay" {
+	if json.Unmarshal(rec.Body.Bytes(), &groups) != nil || len(groups.Groups) != 1 || groups.ActiveAlias == nil || *groups.ActiveAlias != "relay" ||
+		groups.ActiveAliases["responses"] == nil || *groups.ActiveAliases["responses"] != "relay" || groups.ActiveAliases["chat"] != nil || groups.ActiveAliases["messages"] != nil {
 		t.Fatalf("invalid groups %s", rec.Body.String())
+	}
+	rec = doReq(t, cp.Handler(), "GET", "/v1/gateway/protocols/chat/config", "cp-token")
+	var chat gatewayclient.ConfigView
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &chat) != nil || chat.APIKey.Configured || chat.UpstreamBaseURL != "" || chat.Generation != 1 {
+		t.Fatalf("unconfigured chat slot %d %s", rec.Code, rec.Body.String())
+	}
+	if rec = doReq(t, cp.Handler(), "GET", "/v1/gateway/protocols/other/config", "cp-token"); rec.Code != 400 {
+		t.Fatalf("unknown protocol %d %s", rec.Code, rec.Body.String())
 	}
 	before = secretReads.Load()
 	rec = doReq(t, cp.Handler(), "GET", "/v1/catalog/upstream-models", "cp-token")
@@ -167,6 +176,18 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 		rec = doReq(t, cp.Handler(), "GET", path, "cp-token")
 		if rec.Code != 502 || decodeError(t, rec).Error.Code != "GATEWAY_CAPABILITY_UNSUPPORTED" {
 			t.Fatalf("old whitelist %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	// New CP against an old gateway: protocol endpoints are absent (404) and the CP
+	// fails explicitly instead of falling back to the responses slot (/admin/config).
+	for _, req := range []struct{ method, path, body string }{
+		{"GET", "/v1/gateway/protocols/chat/config", ""},
+		{"PUT", "/v1/gateway/protocols/chat/config", `{"apiKey":"synthetic-chat-key"}`},
+		{"POST", "/v1/gateway/protocols/responses/upstreams/relay/activate", ""},
+	} {
+		rec = doBodyReq(t, cp.Handler(), req.method, req.path, "cp-token", req.body)
+		if rec.Code != 503 || decodeError(t, rec).Error.Code != "GATEWAY_CAPABILITY_UNSUPPORTED" {
+			t.Fatalf("old gateway %s %s => %d %s", req.method, req.path, rec.Code, rec.Body.String())
 		}
 	}
 	old.Close()
