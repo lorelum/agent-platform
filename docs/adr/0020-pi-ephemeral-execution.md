@@ -62,10 +62,14 @@ ADR 0018 把「CP 承担无人值守执行、交付结果或跨进程执行恢�
   - 镜像平台为 `linux/amd64`，与节点一致；
   - glibc 基线：运行时按 glibc 构建，musl（如 alpine）镜像不支持；
   - 存在 `bash`，可以非 root 运行。
-  - CP 读取镜像 manifest 核对平台；再起一个无网络、无凭据的准入 Pod，在该镜像中用注入的运行时执行 `node --version`、`pi --version` 和 `bash -c true`。任一失败都拒绝登记。运行时镜像升级后，已登记环境需重新准入。
-  - execution 引用环境名，受理时固定 digest，之后不随新的登记或 `framework_images` 变化。
-  - 登记和执行都不运行安装脚本；执行网络只开放模型出口。
-  - benchmark 现在每次执行的 `bun install` 需移到它的环境构建里。
+  - CP 读取镜像 manifest 核对平台；再起一个无网络、无凭据的准入 Pod，在该镜像中用注入的运行时执行 `node --version`、`pi --version` 和 `bash -c true`。任一失败都拒绝登记。
+- **准入按组合记录。** 准入结果以（环境 digest，运行时 digest）为单位记录。execution 受理时，如果当前运行时与该环境的组合尚未通过准入，就拒绝执行。升级 Pi 后，须先对新组合重新准入，不在未验证的组合上跑付费执行。
+- **固定与安装。** execution 引用环境名，受理时固定两个 digest，之后不随新的登记或 `framework_images` 变化。登记和执行都不运行安装脚本；执行网络只开放模型出口。
+- **预装依赖接入 workspace。** 镜像里预装的依赖不能直接用：放在 `/workspace` 会被挂载的卷盖住；放在别处时，Node/bun 按 workspace 目录查找模块，而 `NODE_PATH` 对 ESM 和 bun 基本不生效。做法：
+  - 环境登记时声明依赖映射：镜像内的绝对路径 → workspace 内的相对路径，例如 `/opt/deps/app/node_modules → app/node_modules`。
+  - wrapper 在启动 Pi 前把它们复制到 workspace。用复制而不用链接：镜像根文件系统是只读的，而构建工具会写 `node_modules/.cache`、`.vite` 等目录。这与 benchmark profile runner 现在把 staging 的 `node_modules` 复制进工作区的做法一致（`profile-diagnostic-runner.ts`）。
+  - 映射的目标路径始终不进入候选产物；复制占用计入工作卷的 sizeLimit。
+  - benchmark 现在每次执行的 `bun install` 移到环境构建，产出放在声明的镜像路径下。
 
 ### 4. 执行授权生命周期
 
@@ -92,6 +96,7 @@ ADR 0018 把「CP 承担无人值守执行、交付结果或跨进程执行恢�
   - 工作卷是带 sizeLimit 的 emptyDir。`shareProcessNamespace: true` 只是为了让 `collector` 能停止任务进程。
   - 不用 native sidecar：所有普通容器退出后，kubelet 会终止 sidecar，任务退出后就没有可靠的收集窗口。
 - **安全上下文。** 全部容器：非 root、`allowPrivilegeEscalation: false`、seccomp `RuntimeDefault`、只读根文件系统、drop ALL。只有 `collector` 加回 `KILL`。这些由 CP 渲染，并有测试钉住。
+- **可写目录。** 只读根文件系统下，`task` 的 HOME（含 `~/.cache`）、`PI_CODING_AGENT_DIR` 和 `/tmp` 由单独的 emptyDir 提供，计入同一个大小上限。这些目录不进入产物，产物只包括声明的候选目录、session 和日志。
 - **终止事实。** 以 kubelet 上报的 `task` 容器状态为准：退出码、信号、OOMKilled。wrapper 记录的 Pi 退出码只是标明来源的补充；Pi 退出 0 不代表任务成功。
 - **停止。**
   - 取消或 Pi 期限到达时，CP 调用 `collector` 的 stop：对任务 UID 的全部进程发 SIGKILL，再通过 kubelet 状态确认 `task` 已终止。
@@ -101,7 +106,7 @@ ADR 0018 把「CP 承担无人值守执行、交付结果或跨进程执行恢�
   - 任务共享网络命名空间，可能抢占 `collector` 的端口，但读不到密钥，所以抢占只会让收集失败（记为产物不可用），不能伪造产物。
   - `collector` 在 CP 确认 `task` 已终止之前拒绝 collect。
 - **收集。** CP 确认 `task` 终止后调用 `collector`：
-  - 只遍历声明的候选目录、session 目录和日志；
+  - 只遍历声明的候选目录、session 目录和日志，排除依赖映射的目标路径；
   - 只收常规文件和目录，拒绝符号链接和特殊文件；
   - 限制路径、数量、单文件大小和总大小，超限直接失败，不截断；
   - 生成清单和单个 tar.gz。CP 拉取、计算摘要并写入产物卷后，通知 `collector` 退出，再删除 Pod 和 Secret。
@@ -141,7 +146,8 @@ ADR 0018 把「CP 承担无人值守执行、交付结果或跨进程执行恢�
    - `baseline` 命名空间接受 CP 渲染的 Pod，`restricted` 的其余各项在 Pod 上实际生效；
    - CP 推送输入后 `task` 才启动；`task` 退出后 `collector` 一直存活到 CP 拉取完成；
    - OOM、Pi 期限、取消、`activeDeadlineSeconds` 四种情况下终止事实正确；
-   - 注入的运行时能在 benchmark formal 镜像上运行 Pi；musl 镜像在登记时被拒绝。
+   - 注入的运行时能在 benchmark formal 镜像上运行 Pi；musl 镜像在登记时被拒绝；未准入的（环境，运行时）组合在受理时被拒绝；
+   - 用 formal 镜像（预装 profile 任务的依赖）加上 profile 任务的 starter，在不联网的情况下能完成构建；依赖目录和 HOME、`/tmp` 都不出现在候选产物中。
 2. **授权**：依次验证登记、使用、超限、撤销、到期，以及网关重启后旧令牌被拒绝、CP 把在途 execution 标为 `authorization_lost`。CP 离线期间，在途执行能继续。
 3. **链式 staged**：两次 execution 在不同 Pod 中，用 session 目录恢复同一会话；runtime card 只出现在事件流和 session 产物里，不出现在候选文件包里。
 4. **版本兼容**：CP 升级后，旧版本 `collector` 的在途 Pod 仍能完成收集。
