@@ -17,7 +17,7 @@ ADR 0018 把「CP 承担无人值守执行、交付结果或跨进程执行恢�
 - **依赖**：profile runner 每次执行前在 staging 跑 `bun install --frozen-lockfile --ignore-scripts`，需要访问包仓库。
 - **凭据**：formal 路径目前把真实上游 key 传进容器。
 
-实际使用的约束：Pi 跟随平台发布时的最新版，Node 统一为 24，模型由调用方按次选择、不固定。
+实际使用的约束：Pi 用 `@earendil-works/pi-coding-agent` 1.1.0（npm 当前最新，2026-10-07 发布），Node 统一为 24，模型由调用方按次选择、不固定。
 
 平台事实：
 
