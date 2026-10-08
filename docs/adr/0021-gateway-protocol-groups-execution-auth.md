@@ -13,7 +13,7 @@
 
 - **数据面现状。** `:8080` 只放行 `POST /v1/responses` 和 `GET /v1/models`（`proxy.go:70`），丢弃入站 `Authorization`，注入上游 Bearer（`proxy.go:104-107`）。ingress 只允许 `codex-worker` 和 CP 访问。Deployment 在 infra-gitops 中固定 `replicas: 1`，采用默认的 RollingUpdate。
 - **Secret 现状。** 只有一个生效槽 `upstream-base-url`/`upstream-api-key`，外加预置组 `upstream-<alias>-*`；activeAlias 按值全等判定，同一对值只能有一个别名（ADR 0011）。管理写采用 persist-first（ADR 0019），旧 CP 严格解码，遇到新字段会拒绝。
-- **协议需求。** 首批 benchmark 只用 Chat Completions（DeepSeek，`openai-completions`），Codex 用 Responses，Messages 目前没有消费者。#232 在旧凭据上发现了针对 Codex 客户端的限制。
+- **协议需求。** 模型由调用方按次选择、不固定，所以协议也随模型变化，三种协议都需要可用。现状是 Codex 用 Responses，benchmark 现有实验用 Chat Completions。#232 在旧凭据上发现了针对 Codex 客户端的限制。
 - **授权语义。** 生命周期由 ADR 0020 决策 4 定义：CP 签发、网关本地校验、状态只在内存、丢失后旧令牌失效。本 ADR 只负责落实。
 
 ## 决策
@@ -112,4 +112,4 @@ CP 受理时只检查本次执行获准的协议、模型和额度，不根据�
   - 未配置的组返回 503；
   - 从执行命名空间访问 `:8080` 和公网会被拒绝；
   - 旧 CP 读取新网关的 `/admin/config` 不出错。
-- `chat` 组需在真实渠道上跑通一次 Pi 原生工具轮。
+- 每个启用的协议组都需在其默认渠道上跑通一次 Pi 原生工具轮。

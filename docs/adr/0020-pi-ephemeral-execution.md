@@ -9,15 +9,15 @@
 
 ADR 0018 把「CP 承担无人值守执行、交付结果或跨进程执行恢复」列为重新立项条件。#234 确认 benchmark 是首个消费者，CP 需新增这类职责。
 
-首批消费者事实（benchmark `1c288d3`）：
+首批消费者的使用模式（benchmark `1c288d3`）。本 ADR 只依赖下列结构性模式；benchmark 仓库里固定的 Pi/Node 版本和模型名只是其历史实验快照，不构成平台约束：
 
-- **运行时**：Pi 0.85.1 / Node 24.21.0 / Bun 1.4.2。`Dockerfile.formal-pi` 由 benchmark CI 构建，合并了 Pi、Bun 和 Playwright Chromium。
 - **调用**：都是一次性 `pi --print [--mode json]`。skill 通过 `--skill` 交付，extension 通过 `--extension` 交付（`checkpoint-stop-extension.ts`、`lorelum-extension.ts`）。
 - **staged 有实际消费**：#197/#201（同会话三节点，9 次）和 #192（两阶段，15 次）都是多次 CLI 调用，共享 `--session-dir`/`--session`；阶段之间由 harness 交付新提示和 runtime card。
 - **treatment**：practice-card 通过 `--append-system-prompt` 交付，内容是 workspace 外的文件路径（staged）或 argv 内联文本（profile runner），两种方式 Pi 工具进程都能读到。现有审计只核验卡片没有进入 workspace。
-- **环境**：starter 声明 Node 22.19.x，Pi 用 Node 24。profile runner 每次执行前在 staging 跑 `bun install --frozen-lockfile --ignore-scripts`，需要访问包仓库。
-- **模型**：只用 `deepseek/deepseek-v4-pro|flash`，Pi provider 为 `api: "openai-completions"`。formal 路径目前把真实 `DEEPSEEK_API_KEY` 传进容器。
-- **规模**：单次 200–600 s（#201），9 次合计约 123 万 tokens。formal 环境限制为 2 GiB 内存、256 pids。
+- **依赖**：profile runner 每次执行前在 staging 跑 `bun install --frozen-lockfile --ignore-scripts`，需要访问包仓库。
+- **凭据**：formal 路径目前把真实上游 key 传进容器。
+
+实际使用的约束：Pi 跟随平台发布时的最新版，Node 统一为 24，模型由调用方按次选择、不固定。
 
 平台事实：
 
@@ -50,7 +50,7 @@ ADR 0018 把「CP 承担无人值守执行、交付结果或跨进程执行恢�
 
 ### 3. 环境归属
 
-- **运行时镜像归平台**：Pi/Node 运行时加 wrapper，由 AP CI 构建，发布线遵循 ADR 0016。
+- **运行时镜像归平台**：Node 24 + 发布时最新的 Pi + wrapper，由 AP CI 构建，发布线遵循 ADR 0016。升级 Pi 即发布新运行时镜像；execution 受理时固定当时的运行时 digest。
 - **任务环境镜像归调用方**：在调用方自己的隔离 CI 中构建，带工具链和预装依赖，准备过程不带模型或管理凭据。benchmark 已有 formal 镜像流水线。
 - **不构建合并镜像。** Pod 以任务环境镜像作主容器；init 容器把自包含的 Node+Pi+wrapper 从运行时镜像复制到 emptyDir，主容器只读挂载后执行。wrapper 生成指向网关执行入口的 Pi 模型配置。
   - 回退方案：如果验证不通过，由调用方基于平台运行时镜像构建合并镜像，但这不成为契约。
