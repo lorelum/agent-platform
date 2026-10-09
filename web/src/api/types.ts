@@ -87,7 +87,7 @@ export interface paths {
         };
         /**
          * 获取 Gateway 协议生效槽（ADR 0021）
-         * @description responses 与 /v1/gateway/config 相同；未配置的槽返回 200，upstreamBaseURL="" 且 apiKey.configured=false。 generation 为三槽共享。旧网关无按协议端点时返回 503 GATEWAY_CAPABILITY_UNSUPPORTED，不回落 responses 槽。
+         * @description responses 与 /v1/gateway/config 相同；未配置的槽返回 200，upstreamBaseURL="" 且 apiKey.configured=false。 generation 为三槽共享。旧网关无按协议端点时返回 503 GATEWAY_CAPABILITY_UNSUPPORTED，不回落 responses 槽 （config 读写与 activate 走写前能力检查的 503；upstreams 读取沿用上游读取映射为 502。调用方以 code 判断能力不支持，不以状态码判断）。
          */
         get: operations["getGatewayProtocolConfig"];
         /**
@@ -111,7 +111,7 @@ export interface paths {
         };
         /**
          * 列出预置上游组与某协议槽的生效组（ADR 0021）
-         * @description 结构与错误同 /v1/gateway/upstreams，activeAlias 按该协议槽判定（槽未配置或无匹配为 null）。 旧网关无此端点时返回502 GATEWAY_CAPABILITY_UNSUPPORTED，不回落 /v1/gateway/upstreams。
+         * @description 结构与错误同 /v1/gateway/upstreams，activeAlias 按该协议槽判定（槽未配置或无匹配为 null）。 旧网关无此端点时返回502 GATEWAY_CAPABILITY_UNSUPPORTED（沿用 /v1/gateway/upstreams 的读取映射； config 与 activate 为 503，同一 code，调用方以 code 判断），不回落 /v1/gateway/upstreams。
          */
         get: operations["listGatewayProtocolUpstreams"];
         put?: never;
