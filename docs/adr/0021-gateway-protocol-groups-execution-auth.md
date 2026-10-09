@@ -27,7 +27,7 @@
   - 启动时仍只要求 `responses` 槽合法。另外两组未配置时，对应路由返回 503，不访问上游。
 - **预置组保持全局别名**，ADR 0011 的整对值唯一不变。按协议激活：任意预置组都可以成为某个协议的默认项，这就实现了「每组可保存多条、只有一个默认」。
   - 不给预置组加协议字段：同一中转站 key 通常同时服务多种协议，按组复制值会违反整对值唯一。
-  - activeAlias 按每个槽分别比较取值。
+  - activeAlias 按每个槽分别比较取值（读取端点见 §4）。
 - **凭据注入。** 先删除全部入站凭据头（`Authorization`、`Proxy-Authorization`、`x-api-key`）；`responses`/`chat` 注入 Bearer，`messages` 注入 `x-api-key`。
 - **不选路。** 不做同协议多 key 选路、轮询或失败换 key；上游拒绝原样返回。
 - **快照。** 三个槽放在同一个不可变快照里，共用一个 generation，请求开始时捕获（沿用 ADR 0003）。
@@ -66,10 +66,11 @@
 
 ### 4. 管理写保持 persist-first
 
-- **新槽走新端点。** `/admin/config` 及其响应结构不变，只代表 `responses` 槽，以免旧 CP 因严格解码而失败。新槽使用：
+- **新槽走新端点。** `/admin/config`、`/admin/upstreams` 及其响应结构不变，只代表 `responses` 槽，以免旧 CP 因严格解码而失败。新槽使用：
   - `GET/PUT /admin/protocols/{protocol}/config`
+  - `GET /admin/protocols/{protocol}/upstreams`：结构与 `/admin/upstreams` 相同，`activeAlias` 按该槽判定。按槽的 activeAlias 只走这个端点，不向 `/admin/upstreams` 加字段。
   - `POST /admin/protocols/{protocol}/upstreams/{alias}/activate`
-  - 旧网关对这些路径返回 404，新 CP 因此直接失败，不会误写 `responses` 槽。
+  - 旧网关对这些路径返回 404，新 CP 因此直接失败，不会误写 `responses` 槽，也不回落旧端点读取。
 - **语义全部沿用 ADR 0019**：先确认 Secret、再发布；confirmation、预算、未知态处理和迁移冻结都不变。
 - **契约同步**：`openapi/gateway.yaml` 和 `openapi/openapi.yaml` 一起改。
 
@@ -115,7 +116,7 @@ CP 受理时只检查本次执行获准的协议、模型和额度，不根据�
   - 三个协议的路由与凭据头注入；
   - 未配置的组返回 503；
   - 从执行命名空间访问 `:8080` 和公网会被拒绝；
-  - 旧 CP 读取新网关的 `/admin/config` 不出错；
+  - 旧 CP 读取新网关的 `/admin/config` 和 `/admin/upstreams` 不出错；
   - 网关重启后 `instanceId` 变化，并被 CP 识别；
   - 全局缓冲上限触发后返回 503，且不访问上游。
 - 每个启用的协议组都需在其默认渠道上跑通一次 Pi 原生工具轮。
