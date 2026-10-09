@@ -421,7 +421,7 @@ export function UpstreamGroupsCard({
           initialBaseURL=""
           mode="create"
           existingGroups={groups}
-          isActiveGroup={false}
+          activeProtocols={[]}
           busy={busy}
           error={error}
           onCancel={() => setCreating(false)}
@@ -438,7 +438,7 @@ export function UpstreamGroupsCard({
           initialBaseURL={editing.baseURL}
           mode="edit"
           existingGroups={groups}
-          isActiveGroup={editing.alias === activeAlias}
+          activeProtocols={PROTOCOLS.filter((p) => actives[p] === editing.alias)}
           refCount={refCount}
           refCountFailed={refCountFailed}
           busy={busy}
@@ -565,7 +565,7 @@ function GroupForm({
   initialBaseURL,
   mode,
   existingGroups,
-  isActiveGroup,
+  activeProtocols,
   refCount = null,
   refCountFailed = false,
   busy,
@@ -578,8 +578,8 @@ function GroupForm({
   initialBaseURL: string;
   mode: 'create' | 'edit';
   existingGroups: Group[];
-  /** 编辑对象是否就是当前生效组（决定是否给出「保存后同时切换」）。 */
-  isActiveGroup: boolean;
+  /** 编辑对象当前是哪些协议槽的默认组（保存只改组，不更新这些生效槽）。 */
+  activeProtocols: GatewayProtocol[];
   /** 引用该别名的 catalog profile 数量（改名弹窗先列引用者；null = 读取中）。 */
   refCount?: number | null;
   refCountFailed?: boolean;
@@ -591,7 +591,8 @@ function GroupForm({
   const [alias, setAlias] = useState(initialAlias);
   const [baseURL, setBaseURL] = useState(initialBaseURL);
   const [apiKey, setApiKey] = useState('');
-  const [alsoSwitch, setAlsoSwitch] = useState(mode === 'edit' && isActiveGroup);
+  const switchesResponses = mode === 'edit' && activeProtocols.includes('responses');
+  const [alsoSwitch, setAlsoSwitch] = useState(switchesResponses);
   const [overwriteAck, setOverwriteAck] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -657,12 +658,17 @@ function GroupForm({
             。
           </div>
         ) : null}
-        {mode === 'edit' && !renaming && isActiveGroup ? (
+        {mode === 'edit' && !renaming && activeProtocols.length > 0 ? (
           <div className="banner banner-warn" role="note">
-            这是<strong>当前生效组</strong>：生效槽持有的是旧值的拷贝，改完不切换的话运行中的上游仍是旧凭据。
-            <label className="confirm-check">
-              <input type="checkbox" checked={alsoSwitch} onChange={(e) => setAlsoSwitch(e.target.checked)} /> 保存后同时切换 responses 槽（{RESPONSES_WARNING}；确认写入 Secret 并在处理请求的网关实例生效）
-            </label>
+            这是 <strong>{activeProtocols.join(' / ')}</strong> 的默认组：生效槽持有的是旧值的拷贝，保存只改组，不会更新这些生效槽，运行中的上游仍是旧凭据。
+            {activeProtocols.some((p) => p !== 'responses')
+              ? ` ${activeProtocols.filter((p) => p !== 'responses').join(' / ')} 需要保存后在列表里逐个「设为默认…」重新激活。`
+              : null}
+            {switchesResponses ? (
+              <label className="confirm-check">
+                <input type="checkbox" checked={alsoSwitch} onChange={(e) => setAlsoSwitch(e.target.checked)} /> 保存后同时切换 responses 槽（{RESPONSES_WARNING}；确认写入 Secret 并在处理请求的网关实例生效）
+              </label>
+            ) : null}
           </div>
         ) : null}
         <label className="field-label">
