@@ -31,9 +31,10 @@
 | 0015 | [RKE2 迁移——paseo 暴露面集群内网化与网关上游矩阵收口](./0015-rke2-internal-exposure-and-upstream.md) | Accepted（2026-09-26，Issue #193 两轮评审定稿；取代 0012、部分取代 0004 http 矩阵） |
 | 0016 | [部署治理边界重构——静态面纳入 infra-gitops（Flux），动态面留控制面](./0016-static-plane-into-gitops.md) | Accepted（2026-09-26，Issue #198 对齐；修订 infra-gitops#6/#7 登记的飞地边界，无 ADR 级取代；执行时点 = RKE2 迁移验收后；决策 5 的 worker 镜像映射内化由 [#206](https://github.com/lorelum/agent-platform/issues/206) 落实，操作见[运维手册](../acceptance/ops-runbook.md#worker-镜像映射初始化升级与回退206)） |
 | 0017 | [退役自动 idle 回收](./0017-retire-automatic-idle.md) | Accepted |
-| 0018 | [退役 CP 会话治理与独立 worker wake](./0018-retire-cp-sessions.md) | Accepted（2026-10-04，#208/#223）；部分取代 0001/0002/0005/0006，会话职责退出、IPC v2与迁移10 |
-
+| 0018 | [退役 CP 会话治理与独立 worker wake](./0018-retire-cp-sessions.md) | Accepted（2026-10-04，#208/#223）；部分取代 0001/0002/0005/0006，会话职责退出、IPC v2与迁移10；无人值守执行职责被 0020 部分取代 |
 | 0019 | [网关管理写采用 persist-first 确认](./0019-gateway-persist-first.md) | Accepted（2026-10-04，#224 关联 #213，产品 B 获批） |
+| 0020 | [Pi 临时执行——信任边界、执行授权生命周期与运行/收集/交付分阶段](./0020-pi-ephemeral-execution.md) | Proposed（2026-10-08，#234；验证门槛未过） |
+| 0021 | [网关三协议分组与执行授权校验](./0021-gateway-protocol-groups-execution-auth.md) | Proposed（2026-10-08，#234；部分取代 0003/0010/0011，保留 0019） |
 
 ## 关联
 
