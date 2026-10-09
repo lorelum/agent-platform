@@ -115,6 +115,9 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/containers/{containerID}/wake", s.requireAuth(methodHandler("POST", s.handleWake)))
 
 	s.mux.Handle("/v1/gateway/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGatewayConfig, http.MethodPut: s.handleGatewayConfigUpdate})))
+	s.mux.Handle("/v1/gateway/protocols/{protocol}/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGatewayProtocolConfig, http.MethodPut: s.handleGatewayProtocolConfigUpdate})))
+	s.mux.Handle("/v1/gateway/protocols/{protocol}/upstreams", s.requireAuth(methodHandler("GET", s.handleGatewayProtocolUpstreams)))
+	s.mux.Handle("/v1/gateway/protocols/{protocol}/upstreams/{alias}/activate", s.requireAuth(methodHandler("POST", s.handleGatewayProtocolUpstreamActivate)))
 	s.mux.Handle("/v1/gateway/health", s.requireAuth(methodHandler("GET", s.handleGatewayHealth)))
 	s.mux.Handle("/v1/gateway/probe", s.requireAuth(methodHandler("POST", s.handleGatewayProbe)))
 	s.mux.Handle("/v1/gateway/models", s.requireAuth(methodHandler("GET", s.handleGatewayModels)))

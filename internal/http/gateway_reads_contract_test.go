@@ -104,6 +104,19 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 	if json.Unmarshal(rec.Body.Bytes(), &groups) != nil || len(groups.Groups) != 1 || groups.ActiveAlias == nil || *groups.ActiveAlias != "relay" {
 		t.Fatalf("invalid groups %s", rec.Body.String())
 	}
+	rec = doReq(t, cp.Handler(), "GET", "/v1/gateway/protocols/chat/upstreams", "cp-token")
+	var chatGroups gatewayclient.UpstreamsView
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &chatGroups) != nil || len(chatGroups.Groups) != 1 || chatGroups.ActiveAlias != nil {
+		t.Fatalf("chat groups %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, cp.Handler(), "GET", "/v1/gateway/protocols/chat/config", "cp-token")
+	var chat gatewayclient.ConfigView
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &chat) != nil || chat.APIKey.Configured || chat.UpstreamBaseURL != "" || chat.Generation != 1 {
+		t.Fatalf("unconfigured chat slot %d %s", rec.Code, rec.Body.String())
+	}
+	if rec = doReq(t, cp.Handler(), "GET", "/v1/gateway/protocols/other/config", "cp-token"); rec.Code != 400 {
+		t.Fatalf("unknown protocol %d %s", rec.Code, rec.Body.String())
+	}
 	before = secretReads.Load()
 	rec = doReq(t, cp.Handler(), "GET", "/v1/catalog/upstream-models", "cp-token")
 	if rec.Code != 200 || rec.Body.String() != "{\"models\":[{\"id\":\"model-a\"}]}\n" || secretReads.Load() != before {
@@ -170,6 +183,37 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 		}
 	}
 	old.Close()
+	// New CP against an old gateway that still serves /admin/config but not the
+	// protocol endpoints: the CP fails explicitly; a fallback to the responses slot
+	// would reach the Secret PATCH (counted below) or return a write error code.
+	preProtocol := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/admin/protocols/") {
+			r = r.Clone(r.Context())
+			r.URL.Path = "/admin/unsupported-read"
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer preProtocol.Close()
+	if cp.gateway, err = gatewayclient.NewHTTPClient(preProtocol.URL, preProtocol.URL, "synthetic-admin-token", preProtocol.Client()); err != nil {
+		t.Fatal(err)
+	}
+	for _, req := range []struct{ method, path, body string }{
+		{"GET", "/v1/gateway/protocols/chat/config", ""},
+		{"PUT", "/v1/gateway/protocols/chat/config", `{"apiKey":"synthetic-chat-key"}`},
+		{"POST", "/v1/gateway/protocols/responses/upstreams/relay/activate", ""},
+	} {
+		rec = doBodyReq(t, cp.Handler(), req.method, req.path, "cp-token", req.body)
+		if rec.Code != 503 || decodeError(t, rec).Error.Code != "GATEWAY_CAPABILITY_UNSUPPORTED" {
+			t.Fatalf("old gateway %s %s => %d %s", req.method, req.path, rec.Code, rec.Body.String())
+		}
+	}
+	rec = doReq(t, cp.Handler(), "GET", "/v1/gateway/protocols/chat/upstreams", "cp-token")
+	if rec.Code != 502 || decodeError(t, rec).Error.Code != "GATEWAY_CAPABILITY_UNSUPPORTED" {
+		t.Fatalf("old gateway protocol upstreams => %d %s", rec.Code, rec.Body.String())
+	}
+	if store.Load().Generation != 1 {
+		t.Fatalf("responses slot republished: generation=%d", store.Load().Generation)
+	}
 	if patches.Load() != 0 || strings.Contains(logs.String(), key) {
 		t.Fatalf("mutation/leak: patches=%d logs=%s", patches.Load(), logs.String())
 	}

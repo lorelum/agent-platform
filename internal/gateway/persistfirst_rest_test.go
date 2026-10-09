@@ -49,7 +49,7 @@ func TestPersistFirstRESTCommittedButReplyLost(t *testing.T) {
 				t.Fatal(err)
 			}
 			store := startConfirmationStore(t, source)
-			result, err := store.ApplyConfirmed(context.Background(), nil, ptr("persisted-target"))
+			result, err := store.ApplyConfirmed(context.Background(), ProtocolResponses, nil, ptr("persisted-target"))
 			if mode == "target" {
 				if err != nil || result.Snapshot.ResourceVersion != "2" || result.Snapshot.UpstreamAPIKey != "persisted-target" {
 					t.Fatalf("lost response target verification: %v", err)
@@ -94,7 +94,7 @@ func TestPersistFirstRESTRejectedWriteKeepsOldSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := startConfirmationStore(t, src)
-	if _, err := s.ApplyConfirmed(context.Background(), nil, ptr("not-persisted")); !errors.Is(err, ErrConfigWriteRejected) {
+	if _, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, nil, ptr("not-persisted")); !errors.Is(err, ErrConfigWriteRejected) {
 		t.Fatalf("expected rejection: %v", err)
 	}
 	if s.Load().Generation != 1 {

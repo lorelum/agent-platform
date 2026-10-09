@@ -685,7 +685,7 @@ func TestK8sRESTStoreIntegrationWithStore(t *testing.T) {
 	})
 
 	// admin PUT → 服务端收到 merge patch；echo 不误增 generation
-	if result, err := s.ApplyConfirmed(context.Background(), nil, ptr("test-upstream-key-2")); err != nil || !result.Changed || result.Snapshot.Generation != 2 {
+	if result, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, nil, ptr("test-upstream-key-2")); err != nil || !result.Changed || result.Snapshot.Generation != 2 {
 		t.Fatalf("apply: changed=%v gen=%d err=%v", result.Changed, result.Snapshot.Generation, err)
 	}
 	eventually(t, "写回完成 + echo 去重", func() bool {
@@ -729,7 +729,7 @@ func TestK8sRESTActivateUpstreamAlias(t *testing.T) {
 		return api.watchCalls >= 1
 	})
 
-	result, err := s.ActivateUpstreamAliasConfirmed(context.Background(), "corp")
+	result, err := s.ActivateUpstreamAliasConfirmed(context.Background(), ProtocolResponses, "corp")
 	if err != nil || !result.Changed || result.Snapshot.Generation != 2 {
 		t.Fatalf("激活预置组: changed=%v gen=%d err=%v", result.Changed, result.Snapshot.Generation, err)
 	}
@@ -755,12 +755,12 @@ func TestK8sRESTActivateUpstreamAlias(t *testing.T) {
 	}
 
 	// 幂等：再次激活同组不递增 generation
-	if result, err := s.ActivateUpstreamAliasConfirmed(context.Background(), "corp"); err != nil || result.Changed || result.Snapshot.Generation != 2 {
+	if result, err := s.ActivateUpstreamAliasConfirmed(context.Background(), ProtocolResponses, "corp"); err != nil || result.Changed || result.Snapshot.Generation != 2 {
 		t.Fatalf("重复激活应为幂等: changed=%v gen=%d err=%v", result.Changed, result.Snapshot.Generation, err)
 	}
 
 	// 半配置组视为未定义
-	if _, err := s.ActivateUpstreamAliasConfirmed(context.Background(), "half"); !errors.Is(err, ErrUpstreamAliasNotFound) {
+	if _, err := s.ActivateUpstreamAliasConfirmed(context.Background(), ProtocolResponses, "half"); !errors.Is(err, ErrUpstreamAliasNotFound) {
 		t.Fatalf("半配置组应报未定义, got %v", err)
 	}
 }

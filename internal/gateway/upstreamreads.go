@@ -13,6 +13,9 @@ import (
 
 const upstreamReadLimit int64 = 1 << 20
 
+// UpstreamsView：activeAlias 是某一协议槽与哪个预置组取值全等（ADR 0021 §1 按槽判定）。
+// /admin/upstreams 只代表 responses 槽且结构不变（旧 CP 严格解码）；其余槽经
+// /admin/protocols/{protocol}/upstreams 读取同一结构。
 type UpstreamsView struct {
 	Groups      []UpstreamGroupView `json:"groups"`
 	ActiveAlias *string             `json:"activeAlias"`
@@ -77,7 +80,7 @@ func (s *Store) readGroup(fields map[string][]byte, alias string) (string, strin
 	}
 	return origin.String(), key, nil
 }
-func (a *AdminPlane) handleGetUpstreams(w http.ResponseWriter, r *http.Request) {
+func (a *AdminPlane) handleGetUpstreams(w http.ResponseWriter, r *http.Request, p Protocol) {
 	snap := a.store.Load() // one actual snapshot captured at ingress
 	ctx, cancel := context.WithTimeout(r.Context(), a.opts.ReadTimeout)
 	defer cancel()
@@ -87,6 +90,11 @@ func (a *AdminPlane) handleGetUpstreams(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	view := UpstreamsView{Groups: make([]UpstreamGroupView, 0)}
+	var slot UpstreamSlot
+	configured := false
+	if snap != nil {
+		slot, configured = snap.slot(p)
+	}
 	for k := range fields {
 		alias := aliasFromPresetBaseURLKey(k)
 		if alias == "" {
@@ -97,7 +105,7 @@ func (a *AdminPlane) handleGetUpstreams(w http.ResponseWriter, r *http.Request) 
 			continue
 		} // malformed/incomplete groups are never echoed
 		view.Groups = append(view.Groups, UpstreamGroupView{Alias: alias, BaseURL: base, KeyFingerprint: KeyFingerprint(key)})
-		if snap != nil && base == snap.UpstreamOrigin.String() && key == snap.UpstreamAPIKey && (view.ActiveAlias == nil || alias < *view.ActiveAlias) {
+		if configured && base == slot.Origin.String() && key == slot.APIKey && (view.ActiveAlias == nil || alias < *view.ActiveAlias) {
 			match := alias
 			view.ActiveAlias = &match
 		}

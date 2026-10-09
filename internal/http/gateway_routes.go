@@ -25,12 +25,28 @@ func (s *Server) gatewayClientOrError(w http.ResponseWriter) (gatewayclient.Clie
 	return s.gateway, true
 }
 
+// 旧端点与按协议端点（ADR 0021 §4）在路由注册时就是两组 handler：旧端点只调网关
+// /admin/config、/admin/upstreams（= responses 槽），协议端点只调 /admin/protocols/{protocol}/*，
+// 二者互不回落。共享部分只有请求校验、错误映射与审计。
 func (s *Server) handleGatewayConfig(w http.ResponseWriter, r *http.Request) {
+	s.serveGatewayConfig(w, func(gw gatewayclient.Client) (gatewayclient.ConfigView, error) {
+		return gw.GetConfig(r.Context())
+	})
+}
+
+func (s *Server) handleGatewayProtocolConfig(w http.ResponseWriter, r *http.Request) {
+	protocol := r.PathValue("protocol")
+	s.serveGatewayConfig(w, func(gw gatewayclient.Client) (gatewayclient.ConfigView, error) {
+		return gw.GetProtocolConfig(r.Context(), protocol)
+	})
+}
+
+func (s *Server) serveGatewayConfig(w http.ResponseWriter, get func(gatewayclient.Client) (gatewayclient.ConfigView, error)) {
 	gw, ok := s.gatewayClientOrError(w)
 	if !ok {
 		return
 	}
-	view, err := gw.GetConfig(r.Context())
+	view, err := get(gw)
 	if err != nil {
 		s.logGatewayError("get gateway config", err)
 		writeMappedAPIError(w, err)
@@ -40,6 +56,19 @@ func (s *Server) handleGatewayConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGatewayConfigUpdate(w http.ResponseWriter, r *http.Request) {
+	s.serveGatewayConfigUpdate(w, r, "responses", func(gw gatewayclient.Client, req gatewayclient.ConfigUpdate) (gatewayclient.ConfigView, error) {
+		return gw.UpdateConfig(r.Context(), req)
+	})
+}
+
+func (s *Server) handleGatewayProtocolConfigUpdate(w http.ResponseWriter, r *http.Request) {
+	protocol := r.PathValue("protocol")
+	s.serveGatewayConfigUpdate(w, r, protocol, func(gw gatewayclient.Client, req gatewayclient.ConfigUpdate) (gatewayclient.ConfigView, error) {
+		return gw.UpdateProtocolConfig(r.Context(), protocol, req)
+	})
+}
+
+func (s *Server) serveGatewayConfigUpdate(w http.ResponseWriter, r *http.Request, protocol string, update func(gatewayclient.Client, gatewayclient.ConfigUpdate) (gatewayclient.ConfigView, error)) {
 	gw, ok := s.gatewayClientOrError(w)
 	if !ok {
 		return
@@ -53,13 +82,14 @@ func (s *Server) handleGatewayConfigUpdate(w http.ResponseWriter, r *http.Reques
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "gateway config values must not be empty")
 		return
 	}
-	view, err := gw.UpdateConfig(r.Context(), req)
+	view, err := update(gw, req)
 	if err != nil {
 		s.logGatewayError("update gateway config", err)
 		writeMappedAPIError(w, err)
 		return
 	}
 	s.recordAudit(r.Context(), "gateway.config.update", "gateway", map[string]any{
+		"protocol":    protocol,
 		"generation":  view.Generation,
 		"fingerprint": view.APIKey.Fingerprint,
 		"upstream":    safeGatewayHost(view.UpstreamBaseURL),
@@ -113,11 +143,24 @@ func (s *Server) handleGatewayModels(w http.ResponseWriter, r *http.Request) {
 
 // Groups and activeAlias are gateway-owned; CP never interprets credential keys.
 func (s *Server) handleGatewayUpstreams(w http.ResponseWriter, r *http.Request) {
+	s.serveGatewayUpstreams(w, func(gw gatewayclient.Client) (gatewayclient.UpstreamsView, error) {
+		return gw.ListUpstreams(r.Context())
+	})
+}
+
+func (s *Server) handleGatewayProtocolUpstreams(w http.ResponseWriter, r *http.Request) {
+	protocol := r.PathValue("protocol")
+	s.serveGatewayUpstreams(w, func(gw gatewayclient.Client) (gatewayclient.UpstreamsView, error) {
+		return gw.ListProtocolUpstreams(r.Context(), protocol)
+	})
+}
+
+func (s *Server) serveGatewayUpstreams(w http.ResponseWriter, list func(gatewayclient.Client) (gatewayclient.UpstreamsView, error)) {
 	gw, ok := s.gatewayClientOrError(w)
 	if !ok {
 		return
 	}
-	view, err := gw.ListUpstreams(r.Context())
+	view, err := list(gw)
 	if err != nil {
 		s.logUpstreamReadError("list gateway upstreams", err)
 		writeMappedAPIError(w, err)
@@ -137,6 +180,19 @@ func (s *Server) logUpstreamReadError(operation string, err error) {
 // handleGatewayUpstreamActivate 切换预置上游组：只把别名转发给网关管理面，
 // 凭据拷贝在网关进程内完成（key 不经过控制面内存，ADR 0010）。
 func (s *Server) handleGatewayUpstreamActivate(w http.ResponseWriter, r *http.Request) {
+	s.serveGatewayUpstreamActivate(w, r, "responses", func(gw gatewayclient.Client, alias string) (gatewayclient.ConfigView, error) {
+		return gw.ActivateUpstream(r.Context(), alias)
+	})
+}
+
+func (s *Server) handleGatewayProtocolUpstreamActivate(w http.ResponseWriter, r *http.Request) {
+	protocol := r.PathValue("protocol")
+	s.serveGatewayUpstreamActivate(w, r, protocol, func(gw gatewayclient.Client, alias string) (gatewayclient.ConfigView, error) {
+		return gw.ActivateProtocolUpstream(r.Context(), protocol, alias)
+	})
+}
+
+func (s *Server) serveGatewayUpstreamActivate(w http.ResponseWriter, r *http.Request, protocol string, activate func(gatewayclient.Client, string) (gatewayclient.ConfigView, error)) {
 	gw, ok := s.gatewayClientOrError(w)
 	if !ok {
 		return
@@ -146,13 +202,14 @@ func (s *Server) handleGatewayUpstreamActivate(w http.ResponseWriter, r *http.Re
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "alias must match ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ (<=63 chars)")
 		return
 	}
-	view, err := gw.ActivateUpstream(r.Context(), alias)
+	view, err := activate(gw, alias)
 	if err != nil {
 		s.logGatewayError("activate gateway upstream", err)
 		writeMappedAPIError(w, err)
 		return
 	}
 	s.recordAudit(r.Context(), "gateway.upstream.activate", "gateway", map[string]any{
+		"protocol":    protocol,
 		"alias":       alias,
 		"generation":  view.Generation,
 		"fingerprint": view.APIKey.Fingerprint,

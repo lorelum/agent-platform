@@ -17,12 +17,36 @@ const DefaultMaxBodyBytes int64 = 32 << 20
 // 替换 = 构造新快照 + atomic store（见 store.go），绝不原地修改。
 type ConfigSnapshot struct {
 	Generation      uint64
-	ResourceVersion string   // Version of the complete Secret used for this publication, not watch cursor.
-	adminToken      string   // Kept in the same immutable snapshot as the upstream pair.
-	UpstreamOrigin  *url.URL // 已校验 origin-only：scheme+host[:port]，无 path/query/fragment/userinfo
-	UpstreamAPIKey  string   // 原始字节（不 trim；指纹与注入上游的值同源）
+	ResourceVersion string        // Version of the complete Secret used for this publication, not watch cursor.
+	adminToken      string        // Kept in the same immutable snapshot as the upstream pair.
+	UpstreamOrigin  *url.URL      // responses 槽；已校验 origin-only：scheme+host[:port]，无 path/query/fragment/userinfo
+	UpstreamAPIKey  string        // 原始字节（不 trim；指纹与注入上游的值同源）
+	Chat, Messages  *UpstreamSlot // 可缺省的新槽（ADR 0021 §1）；nil = 未配置
 	MaxBodyBytes    int64
 	LoadedAt        time.Time
+}
+
+// UpstreamSlot 是一个协议生效槽的已校验取值。
+type UpstreamSlot struct {
+	Origin *url.URL
+	APIKey string
+}
+
+// slot 返回协议生效槽；ok=false 表示未配置（responses 恒配置）。
+func (s *ConfigSnapshot) slot(p Protocol) (UpstreamSlot, bool) {
+	var opt *UpstreamSlot
+	switch p {
+	case ProtocolResponses:
+		return UpstreamSlot{Origin: s.UpstreamOrigin, APIKey: s.UpstreamAPIKey}, true
+	case ProtocolChat:
+		opt = s.Chat
+	case ProtocolMessages:
+		opt = s.Messages
+	}
+	if opt == nil {
+		return UpstreamSlot{}, false
+	}
+	return *opt, true
 }
 
 // UpstreamMatrixPolicy 是上游目标矩阵（ADR 0004，#193 迁移修订）：端口矩阵 +
@@ -165,11 +189,57 @@ func buildSnapshot(fields map[string][]byte, generation uint64, maxBody int64, n
 	if err := ValidateAdminToken(adminToken); err != nil {
 		return nil, "", err
 	}
+	chat, err := optionalSlot(fields, ProtocolChat, matrix)
+	if err != nil {
+		return nil, "", err
+	}
+	messages, err := optionalSlot(fields, ProtocolMessages, matrix)
+	if err != nil {
+		return nil, "", err
+	}
 	return &ConfigSnapshot{
 		Generation:     generation,
 		UpstreamOrigin: origin,
 		UpstreamAPIKey: apiKey,
+		Chat:           chat,
+		Messages:       messages,
 		MaxBodyBytes:   maxBody,
 		LoadedAt:       now,
 	}, adminToken, nil
+}
+
+// optionalSlot 解析可缺省的新槽：两键都缺省（或为空）= 未配置；其余情况按
+// responses 槽同一规则校验，只配一半或取值非法即报错（启动拒绝、热载保留 LKG）。
+func optionalSlot(fields map[string][]byte, p Protocol, matrix UpstreamMatrixPolicy) (*UpstreamSlot, error) {
+	baseKey, keyKey := p.slotKeys()
+	base, key := string(fields[baseKey]), string(fields[keyKey])
+	if base == "" && key == "" {
+		return nil, nil
+	}
+	origin, err := validateUpstreamOrigin(base, matrix)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", baseKey, err)
+	}
+	if err := ValidateUpstreamAPIKey(key); err != nil {
+		return nil, fmt.Errorf("%s: %w", keyKey, err)
+	}
+	return &UpstreamSlot{Origin: origin, APIKey: key}, nil
+}
+
+// slotMatches 判定 Secret 字段中的协议槽是否等于 want（configured=false 表示期望未配置）。
+// URL 经 origin-only 规范化后比较（容忍裸尾斜杠、显式 :443），key 按原始字节比较。
+func slotMatches(fields map[string][]byte, p Protocol, want UpstreamSlot, configured bool, matrix UpstreamMatrixPolicy) bool {
+	baseKey, keyKey := p.slotKeys()
+	base, key := string(fields[baseKey]), string(fields[keyKey])
+	if !configured {
+		return base == "" && key == ""
+	}
+	if key != want.APIKey {
+		return false
+	}
+	if base == want.Origin.String() {
+		return true
+	}
+	u, err := validateUpstreamOrigin(base, matrix)
+	return err == nil && u.String() == want.Origin.String()
 }

@@ -12,6 +12,37 @@ const (
 	SecretKeyAdminToken      = "admin-token"
 )
 
+// Protocol 是 ADR 0021 §1 的固定三协议组，每组一个生效槽，共用一个快照与 generation。
+type Protocol string
+
+const (
+	ProtocolResponses Protocol = "responses"
+	ProtocolChat      Protocol = "chat"
+	ProtocolMessages  Protocol = "messages"
+)
+
+// protocols 是全部协议组（遍历顺序固定）。
+var protocols = [...]Protocol{ProtocolResponses, ProtocolChat, ProtocolMessages}
+
+func parseProtocol(s string) (Protocol, bool) {
+	for _, p := range protocols {
+		if string(p) == s {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// slotKeys 返回协议生效槽的 Secret 键。responses 沿用 ADR 0003 原键（零迁移）；
+// 新槽为 <protocol>-upstream-base-url / -api-key——不以预置组前缀 "upstream-"
+// 开头，不会被解析成预置组，任何合法别名的组键也不会等于新槽键。
+func (p Protocol) slotKeys() (baseURLKey, apiKeyKey string) {
+	if p == ProtocolResponses {
+		return SecretKeyUpstreamBaseURL, SecretKeyUpstreamAPIKey
+	}
+	return string(p) + "-" + SecretKeyUpstreamBaseURL, string(p) + "-" + SecretKeyUpstreamAPIKey
+}
+
 // 预置上游组键（ADR 0010）：upstream-<alias>-base-url / upstream-<alias>-api-key，
 // 可选键、网关独占布局解释；CP只经管理面读脱敏结果（#212）。
 const (

@@ -13,6 +13,7 @@ import (
 
 const upstreamReadTimeout = 20 * time.Second
 
+// UpstreamsView.ActiveAlias 是单个协议槽的生效组（/admin/upstreams = responses）。
 type UpstreamsView struct {
 	Groups      []UpstreamGroupView `json:"groups"`
 	ActiveAlias *string             `json:"activeAlias"`
@@ -25,22 +26,36 @@ type UpstreamModelList struct {
 }
 
 func (c *HTTPClient) ListUpstreams(ctx context.Context) (UpstreamsView, error) {
+	return c.listUpstreams(ctx, "/admin/upstreams")
+}
+
+// ListProtocolUpstreams 读 /admin/protocols/{protocol}/upstreams（ADR 0021）；旧网关 404
+// 映射为 gateway_capability_unsupported（upstreamRead 既有规则），不回落 /admin/upstreams。
+func (c *HTTPClient) ListProtocolUpstreams(ctx context.Context, protocol string) (UpstreamsView, error) {
+	base, err := protocolPath(protocol)
+	if err != nil {
+		return UpstreamsView{}, err
+	}
+	return c.listUpstreams(ctx, base+"/upstreams")
+}
+
+func (c *HTTPClient) listUpstreams(ctx context.Context, op string) (UpstreamsView, error) {
 	var view UpstreamsView
-	raw, err := c.upstreamRead(ctx, "/admin/upstreams", "")
+	raw, err := c.upstreamRead(ctx, op, "")
 	if err != nil {
 		return view, err
 	}
 	if err := decodeLimited(bytes.NewReader(raw), &view); err != nil {
-		return view, readProtocolError("/admin/upstreams")
+		return view, readProtocolError(op)
 	}
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &fields)
 	if view.Groups == nil || fields["activeAlias"] == nil {
-		return UpstreamsView{}, readProtocolError("/admin/upstreams")
+		return UpstreamsView{}, readProtocolError(op)
 	}
 	for _, g := range view.Groups {
 		if g.Alias == "" || g.BaseURL == "" || g.KeyFingerprint == "" {
-			return UpstreamsView{}, readProtocolError("/admin/upstreams")
+			return UpstreamsView{}, readProtocolError(op)
 		}
 	}
 	return view, nil

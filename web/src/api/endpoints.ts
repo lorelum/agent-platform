@@ -15,6 +15,7 @@ import {
   parseErrorResponse,
   readJson,
   readText,
+  type GatewayProtocol,
   type Schemas,
 } from './client';
 
@@ -335,6 +336,30 @@ export async function putGatewayUpstreamGroup(
  */
 export async function activateGatewayUpstream(alias: string): Promise<Schemas['GatewayConfigView']> {
   const res = await configWriteFetch(`/v1/gateway/upstreams/${encodeURIComponent(alias)}/activate`, { method: 'POST' });
+  return confirmedConfig(res);
+}
+
+/** 协议生效槽（ADR 0021）：未配置的槽 upstreamBaseURL="" 且 apiKey.configured=false。 */
+export async function gatewayProtocolConfig(protocol: GatewayProtocol): Promise<Schemas['GatewayConfigView']> {
+  const res = await authedFetch(`/v1/gateway/protocols/${protocol}/config`);
+  return readJson(res);
+}
+
+/** 预置组列表 + 该协议槽的生效组（ADR 0021）；responses 与 gatewayUpstreams() 相同。 */
+export async function gatewayProtocolUpstreams(protocol: GatewayProtocol): Promise<Schemas['GatewayUpstreamsView']> {
+  const res = await authedFetch(`/v1/gateway/protocols/${protocol}/upstreams`);
+  return readJson(res);
+}
+
+/** 把预置组设为某协议的默认项（预置组是全局别名；responses 槽同时服务 Codex worker）。 */
+export async function activateGatewayProtocolUpstream(
+  protocol: GatewayProtocol,
+  alias: string,
+): Promise<Schemas['GatewayConfigView']> {
+  const res = await configWriteFetch(
+    `/v1/gateway/protocols/${protocol}/upstreams/${encodeURIComponent(alias)}/activate`,
+    { method: 'POST' },
+  );
   return confirmedConfig(res);
 }
 
