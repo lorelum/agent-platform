@@ -311,7 +311,13 @@ export function UpstreamGroupsCard({
       </div>
       {view === null && loading ? <Loading label="正在读取预置组…" /> : null}
       <ErrorBanner error={loadError} />
-      <ErrorBanner error={slotsError} />
+      {isCapabilityUnsupported(slotsError) ? (
+        <div className="banner banner-info" role="status">
+          网关尚未升级到支持按协议生效槽的版本：chat / messages 暂不可用，responses 不受影响。
+        </div>
+      ) : (
+        <ErrorBanner error={slotsError} />
+      )}
       {view !== null ? (
         groups.length === 0 ? (
           <p className="muted">还没有预置组。用「新建预置组」存一组（需要别名 + baseURL + key）。</p>
@@ -538,6 +544,11 @@ export function UpstreamGroupsCard({
 
 function isConflict(err: unknown): boolean {
   return err instanceof ApiError && err.status === 409;
+}
+
+/** 新 CP + 旧网关的升级窗口：按协议端点不存在是预期状态，不是故障。 */
+function isCapabilityUnsupported(err: unknown): boolean {
+  return err instanceof ApiError && err.code === 'GATEWAY_CAPABILITY_UNSUPPORTED';
 }
 
 /** 新建 / 编辑共用的表单弹窗。

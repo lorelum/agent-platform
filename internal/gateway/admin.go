@@ -85,9 +85,9 @@ func (a *AdminPlane) Handler() http.Handler {
 		case r.Method == http.MethodGet && r.URL.Path == "/healthz":
 			a.handleHealthz(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/admin/config":
-			a.auth(func(w http.ResponseWriter, r *http.Request) { a.handleGetConfig(w, ProtocolResponses) })(w, r)
+			a.withProtocol(ProtocolResponses, a.handleGetConfig)(w, r)
 		case r.Method == http.MethodPut && r.URL.Path == "/admin/config":
-			a.auth(func(w http.ResponseWriter, r *http.Request) { a.handlePutConfig(w, r, ProtocolResponses) })(w, r)
+			a.withProtocol(ProtocolResponses, a.handlePutConfig)(w, r)
 		case strings.HasPrefix(r.URL.Path, "/admin/protocols/"):
 			a.routeProtocol(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/admin/health":
@@ -97,7 +97,7 @@ func (a *AdminPlane) Handler() http.Handler {
 		case r.Method == http.MethodPost && r.URL.Path == "/admin/probe":
 			a.auth(a.handleProbe)(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/admin/upstreams":
-			a.auth(func(w http.ResponseWriter, r *http.Request) { a.handleGetUpstreams(w, r, ProtocolResponses) })(w, r)
+			a.withProtocol(ProtocolResponses, a.handleGetUpstreams)(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/admin/upstream-models":
 			a.auth(a.handleGetUpstreamModels)(w, r)
 		case strings.HasPrefix(r.URL.Path, "/admin/upstreams/"):
@@ -133,16 +133,21 @@ func (a *AdminPlane) routeProtocol(w http.ResponseWriter, r *http.Request) {
 	alias, isActivate := strings.CutSuffix(rest, "/activate")
 	switch {
 	case ok && sub == "config" && r.Method == http.MethodGet:
-		a.auth(func(w http.ResponseWriter, r *http.Request) { a.handleGetConfig(w, p) })(w, r)
+		a.withProtocol(p, a.handleGetConfig)(w, r)
 	case ok && sub == "config" && r.Method == http.MethodPut:
-		a.auth(func(w http.ResponseWriter, r *http.Request) { a.handlePutConfig(w, r, p) })(w, r)
+		a.withProtocol(p, a.handlePutConfig)(w, r)
 	case ok && sub == "upstreams" && r.Method == http.MethodGet:
-		a.auth(func(w http.ResponseWriter, r *http.Request) { a.handleGetUpstreams(w, r, p) })(w, r)
+		a.withProtocol(p, a.handleGetUpstreams)(w, r)
 	case ok && r.Method == http.MethodPost && isUpstream && isActivate:
 		a.auth(func(w http.ResponseWriter, r *http.Request) { a.handleActivateUpstream(w, r, p, alias) })(w, r)
 	default:
 		writeError(w, http.StatusNotFound, "not_found", "白名单外路径/方法")
 	}
+}
+
+// withProtocol 在路由处固定协议槽（旧端点固定 responses），handler 不从路径推断模式。
+func (a *AdminPlane) withProtocol(p Protocol, h func(http.ResponseWriter, *http.Request, Protocol)) http.HandlerFunc {
+	return a.auth(func(w http.ResponseWriter, r *http.Request) { h(w, r, p) })
 }
 
 func (a *AdminPlane) auth(next http.HandlerFunc) http.HandlerFunc {
@@ -232,7 +237,7 @@ func (a *AdminPlane) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (a *AdminPlane) handleGetConfig(w http.ResponseWriter, p Protocol) {
+func (a *AdminPlane) handleGetConfig(w http.ResponseWriter, _ *http.Request, p Protocol) {
 	snap := a.store.Load()
 	if snap == nil {
 		writeError(w, http.StatusServiceUnavailable, "no_configuration", "无生效配置")

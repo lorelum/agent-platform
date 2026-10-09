@@ -204,7 +204,7 @@ func (s *Store) publish(data SecretData, rv, source string, relist bool) (ApplyC
 	s.adminToken.Store(&token)
 	s.setPersist(state)
 	if changed {
-		s.auditLog(source, next)
+		s.auditLog(source, cur, next)
 		if source == "admin" {
 			s.switchAdmin.Add(1)
 		} else {

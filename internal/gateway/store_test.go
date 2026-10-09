@@ -281,6 +281,15 @@ func TestUpstreamChangeAuditLog(t *testing.T) {
 	watchLine := "source=secret-watch upstream=api2.example.com key=" + KeyFingerprint("test-upstream-key-3") + " generation=3"
 	eventually(t, "watch 审计行落盘", func() bool { return strings.Contains(lb.String(), watchLine) })
 	eventually(t, "写回/watch 收敛", func() bool { return s.Persist().Status == PersistSynced })
+	// 只记录变化的槽：改 chat 不应再输出未变的 responses 行。
+	if _, err := s.ApplyConfirmed(context.Background(), ProtocolChat, ptr("https://chat.example.com"), ptr("test-chat-key-1")); err != nil {
+		t.Fatal(err)
+	}
+	chatLine := "source=admin upstream=chat.example.com key=" + KeyFingerprint("test-chat-key-1") + " generation=4 protocol=chat"
+	eventually(t, "chat 审计行落盘", func() bool { return strings.Contains(lb.String(), chatLine) })
+	if strings.Contains(lb.String(), "generation=4 protocol=responses") {
+		t.Errorf("未变化的 responses 槽不应记审计行:\n%s", lb.String())
+	}
 
 	got := lb.String()
 	for _, plaintext := range []string{"test-upstream-key-2", "test-upstream-key-3"} {
