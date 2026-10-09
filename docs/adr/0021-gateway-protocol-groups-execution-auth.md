@@ -98,16 +98,20 @@ CP 受理时只检查本次执行获准的协议、模型和额度，不根据�
 
 ## 迁移
 
-**升级顺序：**
+前置：infra-gitops 中网关 Deployment 改为 `strategy: Recreate`。之后按依赖方向分两类、分两次发布：
 
-1. infra-gitops：把网关 Deployment 改为 `strategy: Recreate`。
-2. 网关：新槽可以缺省，`:8080` 不变。
-3. infra-gitops：`:8082` 的 Service 和 NetworkPolicy。
-4. CP。
+**1. 协议槽与管理写端点（§1 槽、§4，#236）：遵循 ADR 0019。**
 
-**回滚顺序**：CP、网关、infra-gitops。
+- 升级：冻结管理写 → 新 CP → 新网关（新槽可缺省，`:8080` 不变）→ 核验后解冻。
+- 回滚：冻结管理写 → 先回退网关 → 再回退 CP → 核验后解冻。
+- 两个混版方向都安全：新网关的 `/admin/config`、`/admin/upstreams` 结构不变；新 CP 遇到旧网关的 §4 端点（404）会明确失败，不写 `responses` 槽。仍按 ADR 0019 的顺序执行，以便将来管理写契约变化时沿用同一纪律。
 
-管理写的冻结步骤遵循 ADR 0019。
+**2. 执行入口与授权登记（§2、§3）：CP 依赖网关新端点，网关先、CP 后。**
+
+- 升级：网关（含 `:8082` 与授权登记端点）→ infra-gitops 的 `:8082` Service 和 NetworkPolicy → CP。
+- 回滚：CP → infra-gitops → 网关。
+
+两类不在同一窗口合并发布：先完成第 1 类并核验，再发布第 2 类；回滚时先退第 2 类，再退第 1 类。
 
 ## 验证
 
