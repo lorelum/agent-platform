@@ -102,6 +102,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/gateway/protocols/{protocol}/upstreams": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 列出预置上游组与某协议槽的生效组（ADR 0021）
+         * @description 结构与错误同 /v1/gateway/upstreams，activeAlias 按该协议槽判定（槽未配置或无匹配为 null）。 旧网关无此端点时返回502 GATEWAY_CAPABILITY_UNSUPPORTED，不回落 /v1/gateway/upstreams。
+         */
+        get: operations["listGatewayProtocolUpstreams"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/gateway/protocols/{protocol}/upstreams/{alias}/activate": {
         parameters: {
             query?: never;
@@ -587,14 +607,8 @@ export interface components {
         GatewayUpstreamsView: {
             /** @description 网关筛选的完整合法预置上游组（按别名升序）。每组给规范 origin 与非可逆的 key 指纹——中转站场景 baseURL 恒定、套餐差别只在 key，指纹是界面上 区分与对账的唯一依据；凭据明文不出接口。 */
             groups: components["schemas"]["GatewayUpstreamGroup"][];
-            /** @description 入口捕获的实际网关 Store 快照中 responses 槽与哪个预置组一致；无快照或无匹配为 null。 */
+            /** @description 入口捕获的实际网关 Store 快照中所请求的协议槽（/v1/gateway/upstreams 为 responses）与哪个预置组一致；无快照、槽未配置或无匹配为 null。 */
             activeAlias: string | null;
-            /** @description 按协议槽分别判定的生效组（ADR 0021）；旧网关不返回此字段。 */
-            activeAliases?: {
-                responses: string | null;
-                chat: string | null;
-                messages: string | null;
-            };
         };
         GatewayUpstreamGroup: {
             alias: string;
@@ -1156,6 +1170,34 @@ export interface operations {
             502: components["responses"]["Internal"];
             503: components["responses"]["GatewayConfigWriteRejected"];
             504: components["responses"]["GatewayConfigWriteUnknown"];
+        };
+    };
+    listGatewayProtocolUpstreams: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                protocol: components["parameters"]["GatewayProtocol"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 预置组列表（按别名升序）+ 该协议槽的生效组 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayUpstreamsView"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            502: components["responses"]["Internal"];
+            503: components["responses"]["Internal"];
+            504: components["responses"]["Internal"];
         };
     };
     activateGatewayProtocolUpstream: {

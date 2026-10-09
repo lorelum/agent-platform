@@ -303,6 +303,38 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /admin/protocols/{protocol}/upstreams:
+    get:
+      operationId: getAdminProtocolUpstreams
+      summary: 预置组列表与该协议槽的生效组
+      description: >-
+        与 GET /admin/upstreams 相同的结构、预算与错误矩阵，activeAlias 按该协议槽判定（ADR 0021 §1）；
+        槽未配置或无匹配为 null。responses 的响应与 GET /admin/upstreams 相同。
+        旧网关无此端点（404 not_found），新 CP 据此返回 502 GATEWAY_CAPABILITY_UNSUPPORTED，不回落 /admin/upstreams。
+      security:
+        - AdminBearer: []
+      parameters:
+        - $ref: "#/components/parameters/Protocol"
+      responses:
+        '200':
+          description: 脱敏组列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpstreamsView'
+        '401':
+          $ref: '#/components/responses/UpstreamReadError'
+        '404':
+          description: 未知协议（not_found）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        '503':
+          $ref: '#/components/responses/UpstreamReadError'
+        '504':
+          $ref: '#/components/responses/UpstreamReadError'
+
   /admin/protocols/{protocol}/upstreams/{alias}/activate:
     post:
       operationId: postAdminProtocolActivateUpstream
@@ -793,7 +825,7 @@ components:
     UpstreamsView:
       type: object
       additionalProperties: false
-      required: [groups, activeAlias, activeAliases]
+      required: [groups, activeAlias]
       properties:
         groups:
           type: array
@@ -801,19 +833,7 @@ components:
             $ref: '#/components/schemas/UpstreamGroupView'
         activeAlias:
           type: [string, 'null']
-          description: 与 activeAliases.responses 相同（旧读者兼容）
-        activeAliases:
-          type: object
-          additionalProperties: false
-          required: [responses, chat, messages]
-          description: 按协议槽分别判定的生效组（取值全等，双同值取最小 alias）；未配置或无匹配为 null
-          properties:
-            responses:
-              type: [string, 'null']
-            chat:
-              type: [string, 'null']
-            messages:
-              type: [string, 'null']
+          description: 请求所针对的协议槽与哪个预置组取值全等（/admin/upstreams 为 responses 槽）
     UpstreamModelList:
       type: object
       additionalProperties: false

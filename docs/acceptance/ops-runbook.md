@@ -261,9 +261,9 @@ done < "$MAINT_DIR/workers.txt"
 - **Secret 零迁移**：`responses` 槽仍是 `upstream-base-url` / `upstream-api-key`；新槽 `chat-upstream-base-url` / `chat-upstream-api-key`、`messages-upstream-base-url` / `messages-upstream-api-key` 可缺省。新槽只配一半或取值非法与 `responses` 同规则：网关启动拒绝、运行期热载保留 last-known-good。新槽键不以 `upstream-` 开头，不会被解析为预置组。本单不改 `:8080` 数据面，新槽暂不服务任何请求。
 - **前置**：infra-gitops 中网关 Deployment 已是 `strategy: Recreate`。
 - **升级**：冻结管理写（`/v1/gateway/config` PUT、所有 activate，含新的 `/v1/gateway/protocols/*`）→ 新 CP → 新 Gateway（infra-gitops bump 网关 image tag）→ 核验后解除冻结。
-  - 新 CP 配旧网关：`/v1/gateway/config`、`/v1/gateway/upstreams` 与旧行为一致（无 `activeAliases`）；`/v1/gateway/protocols/{protocol}/*` 返回 503 `GATEWAY_CAPABILITY_UNSUPPORTED`，不发写请求，不回落 `responses` 槽。
+  - 新 CP 配旧网关：`/v1/gateway/config`、`/v1/gateway/upstreams` 与旧行为一致；`/v1/gateway/protocols/{protocol}/config` 写与 activate 返回 503 `GATEWAY_CAPABILITY_UNSUPPORTED`（读返回 502 同码），不发写请求，不回落 `responses` 槽。
   - 网关是 Recreate：旧 Pod 退出到新 Pod Ready 之间 `:8080` 不可用，Codex 请求在该窗口失败；选低峰执行。
-  - 核验：`GET /v1/gateway/config` 字段与升级前一致；`GET /v1/gateway/protocols/chat/config` 与 `messages` 返回 `apiKey.configured=false`；`GET /v1/gateway/upstreams` 含 `activeAliases` 且 `activeAliases.responses == activeAlias`。
-- **回退**：冻结管理写 → 先回退 Gateway → 再回退 CP → 核验后解除冻结。旧 CP 严格解码，新网关的 `/admin/upstreams` 带 `activeAliases`，所以不能出现“旧 CP + 新网关”。已写入的 `chat-*` / `messages-*` 键留在 Secret 中，旧网关不读取，也不把它们当作预置组；需要清理时由集群侧 patch 删除。
+  - 核验：`GET /v1/gateway/config` 与 `GET /v1/gateway/upstreams` 字段与升级前一致；`GET /v1/gateway/protocols/chat/config` 与 `messages` 返回 `apiKey.configured=false`；`GET /v1/gateway/protocols/responses/upstreams` 与 `GET /v1/gateway/upstreams` 相同。
+- **回退**：冻结管理写 → 先回退 Gateway → 再回退 CP → 核验后解除冻结。新网关的 `/admin/config`、`/admin/upstreams` 结构不变，混版窗口内旧 CP 读写不受影响，但按 ADR 0019 仍保持该顺序。已写入的 `chat-*` / `messages-*` 键留在 Secret 中，旧网关不读取，也不把它们当作预置组；已配置的 chat/messages 槽没有清空接口（本 PR 不提供），需要清理时由集群侧 patch 删除这两对键。
 - **轮换 key**：同一预置组可能同时是多个协议的默认项；改组凭据后，对每个引用它的协议分别重新 activate（ADR 0021 代价段）。
 - 真实集群升级、回退与 Recreate 中断时长未在本仓验证，证据补到 #236 / 发布 PR。

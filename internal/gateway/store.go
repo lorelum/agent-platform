@@ -324,7 +324,8 @@ func sameSecretContent(cur *ConfigSnapshot, adminToken string, fields map[string
 }
 
 // auditLog 记录一次上游配置生效（ADR 0004 审计要求）：来源（admin API /
-// secret-watch）、目标 host、key 指纹、generation，每个已配置协议槽一行。只落 host
+// secret-watch）、目标 host、key 指纹、generation，每个已配置协议槽一行：generation 推进时
+// 输出全部已配置槽的当前值，不只是被改的那个（日志即该代完整快照）。只落 host
 // 与非可逆指纹——绝不落明文 key 或完整 URL。记录点 = 内存快照切换（generation 推进）：
 // 只有合法持久状态发布后才记录生效事实；未知写结果不记录候选生效。
 func (s *Store) auditLog(source string, snap *ConfigSnapshot) {

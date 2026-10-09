@@ -14,6 +14,7 @@ import {
   activateGatewayUpstream,
   deleteGatewayUpstreamGroup,
   gatewayProtocolConfig,
+  gatewayProtocolUpstreams,
   gatewayUpstreams,
   listProfiles,
   putGatewayUpstreamGroup,
@@ -63,8 +64,9 @@ export function UpstreamGroupsCard({
   const [view, setView] = useState<UpstreamsView | null>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
-  // chat / messages 槽视图（responses 用页面级 config）；旧网关无按协议端点时 slotsError 非空。
-  const [slots, setSlots] = useState<Partial<Record<GatewayProtocol, ConfigView>>>({});
+  // chat / messages 槽视图与生效组（responses 用页面级 config 与 /v1/gateway/upstreams）；
+  // 旧网关无按协议端点时 slotsError 非空。
+  const [slots, setSlots] = useState<Partial<Record<GatewayProtocol, { config: ConfigView; activeAlias: string | null }>>>({});
   const [slotsError, setSlotsError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -90,10 +92,14 @@ export function UpstreamGroupsCard({
       setLoadError(err);
     }
     try {
-      const [chat, messages] = await Promise.all([
-        withNetworkGuard(() => gatewayProtocolConfig('chat')),
-        withNetworkGuard(() => gatewayProtocolConfig('messages')),
-      ]);
+      const loadSlot = async (p: GatewayProtocol) => {
+        const [config, upstreams] = await Promise.all([
+          withNetworkGuard(() => gatewayProtocolConfig(p)),
+          withNetworkGuard(() => gatewayProtocolUpstreams(p)),
+        ]);
+        return { config, activeAlias: upstreams.activeAlias };
+      };
+      const [chat, messages] = await Promise.all([loadSlot('chat'), loadSlot('messages')]);
       setSlots({ chat, messages });
     } catch (err) {
       setSlotsError(err);
@@ -239,9 +245,16 @@ export function UpstreamGroupsCard({
   const groups = view?.groups ?? [];
   const activeAlias = view?.activeAlias ?? null;
   const activeFingerprint = config?.apiKey.fingerprint ?? null;
-  // 旧网关不返回 activeAliases：只有 responses 可判定。
-  const actives = view?.activeAliases ?? { responses: activeAlias, chat: null, messages: null };
-  const slotViews: Record<GatewayProtocol, ConfigView | null> = { responses: config, chat: slots.chat ?? null, messages: slots.messages ?? null };
+  const actives: Record<GatewayProtocol, string | null> = {
+    responses: activeAlias,
+    chat: slots.chat?.activeAlias ?? null,
+    messages: slots.messages?.activeAlias ?? null,
+  };
+  const slotViews: Record<GatewayProtocol, ConfigView | null> = {
+    responses: config,
+    chat: slots.chat?.config ?? null,
+    messages: slots.messages?.config ?? null,
+  };
 
   return (
     <section className="card">

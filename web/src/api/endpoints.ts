@@ -345,6 +345,12 @@ export async function gatewayProtocolConfig(protocol: GatewayProtocol): Promise<
   return readJson(res);
 }
 
+/** 预置组列表 + 该协议槽的生效组（ADR 0021）；responses 与 gatewayUpstreams() 相同。 */
+export async function gatewayProtocolUpstreams(protocol: GatewayProtocol): Promise<Schemas['GatewayUpstreamsView']> {
+  const res = await authedFetch(`/v1/gateway/protocols/${protocol}/upstreams`);
+  return readJson(res);
+}
+
 /** 把预置组设为某协议的默认项（预置组是全局别名；responses 槽同时服务 Codex worker）。 */
 export async function activateGatewayProtocolUpstream(
   protocol: GatewayProtocol,

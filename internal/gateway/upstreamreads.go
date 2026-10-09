@@ -13,12 +13,12 @@ import (
 
 const upstreamReadLimit int64 = 1 << 20
 
-// UpstreamsView：activeAlias 保持为 responses 槽（旧读者兼容）；activeAliases 按协议槽
-// 分别判定（ADR 0021 §1），三个键恒在，无匹配组为 null。
+// UpstreamsView：activeAlias 是某一协议槽与哪个预置组取值全等（ADR 0021 §1 按槽判定）。
+// /admin/upstreams 只代表 responses 槽且结构不变（旧 CP 严格解码）；其余槽经
+// /admin/protocols/{protocol}/upstreams 读取同一结构。
 type UpstreamsView struct {
-	Groups        []UpstreamGroupView  `json:"groups"`
-	ActiveAlias   *string              `json:"activeAlias"`
-	ActiveAliases map[Protocol]*string `json:"activeAliases"`
+	Groups      []UpstreamGroupView `json:"groups"`
+	ActiveAlias *string             `json:"activeAlias"`
 }
 type UpstreamModel struct {
 	ID string `json:"id"`
@@ -80,7 +80,7 @@ func (s *Store) readGroup(fields map[string][]byte, alias string) (string, strin
 	}
 	return origin.String(), key, nil
 }
-func (a *AdminPlane) handleGetUpstreams(w http.ResponseWriter, r *http.Request) {
+func (a *AdminPlane) handleGetUpstreams(w http.ResponseWriter, r *http.Request, p Protocol) {
 	snap := a.store.Load() // one actual snapshot captured at ingress
 	ctx, cancel := context.WithTimeout(r.Context(), a.opts.ReadTimeout)
 	defer cancel()
@@ -89,9 +89,11 @@ func (a *AdminPlane) handleGetUpstreams(w http.ResponseWriter, r *http.Request) 
 		writeReadFailure(w, err)
 		return
 	}
-	view := UpstreamsView{Groups: make([]UpstreamGroupView, 0), ActiveAliases: make(map[Protocol]*string, len(protocols))}
-	for _, p := range protocols {
-		view.ActiveAliases[p] = nil
+	view := UpstreamsView{Groups: make([]UpstreamGroupView, 0)}
+	var slot UpstreamSlot
+	configured := false
+	if snap != nil {
+		slot, configured = snap.slot(p)
 	}
 	for k := range fields {
 		alias := aliasFromPresetBaseURLKey(k)
@@ -103,18 +105,11 @@ func (a *AdminPlane) handleGetUpstreams(w http.ResponseWriter, r *http.Request) 
 			continue
 		} // malformed/incomplete groups are never echoed
 		view.Groups = append(view.Groups, UpstreamGroupView{Alias: alias, BaseURL: base, KeyFingerprint: KeyFingerprint(key)})
-		if snap == nil {
-			continue
-		}
-		for _, p := range protocols {
-			slot, ok := snap.slot(p)
-			if cur := view.ActiveAliases[p]; ok && base == slot.Origin.String() && key == slot.APIKey && (cur == nil || alias < *cur) {
-				match := alias
-				view.ActiveAliases[p] = &match
-			}
+		if configured && base == slot.Origin.String() && key == slot.APIKey && (view.ActiveAlias == nil || alias < *view.ActiveAlias) {
+			match := alias
+			view.ActiveAlias = &match
 		}
 	}
-	view.ActiveAlias = view.ActiveAliases[ProtocolResponses]
 	sort.Slice(view.Groups, func(i, j int) bool { return view.Groups[i].Alias < view.Groups[j].Alias })
 	a.writeReadJSON(w, view, "upstream_config_unavailable")
 }

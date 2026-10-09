@@ -128,12 +128,19 @@ func (s *Server) handleGatewayModels(w http.ResponseWriter, r *http.Request) {
 }
 
 // Groups and activeAlias are gateway-owned; CP never interprets credential keys.
+// 无 {protocol} 段 = responses 槽（旧网关兼容）；有则读该协议槽的生效组（ADR 0021）。
 func (s *Server) handleGatewayUpstreams(w http.ResponseWriter, r *http.Request) {
 	gw, ok := s.gatewayClientOrError(w)
 	if !ok {
 		return
 	}
-	view, err := gw.ListUpstreams(r.Context())
+	var view gatewayclient.UpstreamsView
+	var err error
+	if protocol := r.PathValue("protocol"); protocol != "" {
+		view, err = gw.ListProtocolUpstreams(r.Context(), protocol)
+	} else {
+		view, err = gw.ListUpstreams(r.Context())
+	}
 	if err != nil {
 		s.logUpstreamReadError("list gateway upstreams", err)
 		writeMappedAPIError(w, err)

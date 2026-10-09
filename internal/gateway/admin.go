@@ -97,7 +97,7 @@ func (a *AdminPlane) Handler() http.Handler {
 		case r.Method == http.MethodPost && r.URL.Path == "/admin/probe":
 			a.auth(a.handleProbe)(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/admin/upstreams":
-			a.auth(a.handleGetUpstreams)(w, r)
+			a.auth(func(w http.ResponseWriter, r *http.Request) { a.handleGetUpstreams(w, r, ProtocolResponses) })(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/admin/upstream-models":
 			a.auth(a.handleGetUpstreamModels)(w, r)
 		case strings.HasPrefix(r.URL.Path, "/admin/upstreams/"):
@@ -123,8 +123,9 @@ func (a *AdminPlane) Handler() http.Handler {
 	})
 }
 
-// routeProtocol 分发 ADR 0021 §4 的按协议端点：/admin/protocols/{protocol}/config（GET/PUT）
-// 与 /admin/protocols/{protocol}/upstreams/{alias}/activate（POST）；未知协议同白名单外 404。
+// routeProtocol 分发 ADR 0021 §4 的按协议端点：/admin/protocols/{protocol}/config（GET/PUT）、
+// /upstreams（GET，按该槽判定 activeAlias）与 /upstreams/{alias}/activate（POST）；
+// 未知协议同白名单外 404。
 func (a *AdminPlane) routeProtocol(w http.ResponseWriter, r *http.Request) {
 	name, sub, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/admin/protocols/"), "/")
 	p, ok := parseProtocol(name)
@@ -135,6 +136,8 @@ func (a *AdminPlane) routeProtocol(w http.ResponseWriter, r *http.Request) {
 		a.auth(func(w http.ResponseWriter, r *http.Request) { a.handleGetConfig(w, p) })(w, r)
 	case ok && sub == "config" && r.Method == http.MethodPut:
 		a.auth(func(w http.ResponseWriter, r *http.Request) { a.handlePutConfig(w, r, p) })(w, r)
+	case ok && sub == "upstreams" && r.Method == http.MethodGet:
+		a.auth(func(w http.ResponseWriter, r *http.Request) { a.handleGetUpstreams(w, r, p) })(w, r)
 	case ok && r.Method == http.MethodPost && isUpstream && isActivate:
 		a.auth(func(w http.ResponseWriter, r *http.Request) { a.handleActivateUpstream(w, r, p, alias) })(w, r)
 	default:

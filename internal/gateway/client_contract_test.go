@@ -45,12 +45,13 @@ func TestUpstreamGroupConflictReachesClientDetail(t *testing.T) {
 	}
 }
 
-// 旧 CP 的严格解码（DisallowUnknownFields 的 gatewayclient.ConfigView）读写新网关的
-// /admin/config：新槽已配置时也不出现新字段，且只代表 responses 槽（ADR 0021 §4）。
-func TestLegacyConfigEndpointStaysStrictDecodable(t *testing.T) {
-	fields := testFields()
-	fields["chat-upstream-base-url"] = "http://chat.example:3000"
-	fields["chat-upstream-api-key"] = "test-chat-key"
+// 旧 CP 的严格解码（DisallowUnknownFields 的 gatewayclient 视图）读写新网关的旧端点：
+// 新槽已配置且命中预置组时，/admin/config 与 /admin/upstreams 也不出现新字段，
+// 且只代表 responses 槽（ADR 0021 §4）——新旧 CP/网关任意组合可互通。
+func TestLegacyEndpointsStayStrictDecodable(t *testing.T) {
+	fields := presetFields()
+	fields["chat-upstream-base-url"] = fields[PresetBaseURLKey("corp")]
+	fields["chat-upstream-api-key"] = fields[PresetAPIKeyKey("corp")]
 	srv := newAdminServer(t, NewFakeSecretStore(fields), nil)
 	client, err := gatewayclient.NewHTTPClient(srv.URL, srv.URL, testAdminToken, srv.Client())
 	if err != nil {
@@ -59,6 +60,10 @@ func TestLegacyConfigEndpointStaysStrictDecodable(t *testing.T) {
 	view, err := client.GetConfig(context.Background())
 	if err != nil || view.UpstreamBaseURL != "http://upstream.example:3000" || *view.APIKey.Fingerprint != KeyFingerprint("test-upstream-key-1") {
 		t.Fatalf("GET /admin/config: %+v %v", view, err)
+	}
+	groups, err := client.ListUpstreams(context.Background())
+	if err != nil || len(groups.Groups) != 1 || groups.ActiveAlias != nil {
+		t.Fatalf("GET /admin/upstreams（responses 不命中 corp）: %+v %v", groups, err)
 	}
 	view, err = client.UpdateConfig(context.Background(), gatewayclient.ConfigUpdate{APIKey: ptr("test-upstream-key-2")})
 	if err != nil || view.Generation != 2 || *view.APIKey.Fingerprint != KeyFingerprint("test-upstream-key-2") {

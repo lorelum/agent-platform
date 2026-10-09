@@ -211,6 +211,35 @@ paths:
           $ref: '#/components/responses/GatewayConfigWriteRejected'
         '504':
           $ref: '#/components/responses/GatewayConfigWriteUnknown'
+  /v1/gateway/protocols/{protocol}/upstreams:
+    get:
+      tags: [gateway]
+      operationId: listGatewayProtocolUpstreams
+      summary: 列出预置上游组与某协议槽的生效组（ADR 0021）
+      description: >-
+        结构与错误同 /v1/gateway/upstreams，activeAlias 按该协议槽判定（槽未配置或无匹配为 null）。
+        旧网关无此端点时返回502 GATEWAY_CAPABILITY_UNSUPPORTED，不回落 /v1/gateway/upstreams。
+      parameters:
+        - $ref: '#/components/parameters/GatewayProtocol'
+      responses:
+        '200':
+          description: 预置组列表（按别名升序）+ 该协议槽的生效组
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayUpstreamsView'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '502':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Internal'
+        '504':
+          $ref: '#/components/responses/Internal'
   /v1/gateway/protocols/{protocol}/upstreams/{alias}/activate:
     post:
       tags: [gateway]
@@ -1446,23 +1475,10 @@ components:
             $ref: '#/components/schemas/GatewayUpstreamGroup'
         activeAlias:
           description: >-
-            入口捕获的实际网关 Store 快照中 responses 槽与哪个预置组一致；无快照或无匹配为 null。
+            入口捕获的实际网关 Store 快照中所请求的协议槽（/v1/gateway/upstreams 为 responses）与哪个预置组一致；无快照、槽未配置或无匹配为 null。
           type:
             - string
             - 'null'
-        activeAliases:
-          description: >-
-            按协议槽分别判定的生效组（ADR 0021）；旧网关不返回此字段。
-          type: object
-          additionalProperties: false
-          required: [responses, chat, messages]
-          properties:
-            responses:
-              type: [string, 'null']
-            chat:
-              type: [string, 'null']
-            messages:
-              type: [string, 'null']
     GatewayUpstreamGroup:
       type: object
       required: [alias, baseURL, keyFingerprint]

@@ -142,6 +142,7 @@ type Client interface {
 	// 按协议槽（ADR 0021 §4）读取/写入/激活：responses|chat|messages。旧网关对这些
 	// 端点返回 404，映射为 gateway_capability_unsupported，绝不回落写 /admin/config。
 	GetProtocolConfig(context.Context, string) (ConfigView, error)
+	ListProtocolUpstreams(context.Context, string) (UpstreamsView, error)
 	UpdateProtocolConfig(context.Context, string, ConfigUpdate) (ConfigView, error)
 	ActivateProtocolUpstream(context.Context, string, string) (ConfigView, error)
 	// PutUpstreamGroup / DeleteUpstreamGroup / RenameUpstreamGroup 维护预置组本身

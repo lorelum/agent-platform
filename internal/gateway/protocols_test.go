@@ -72,12 +72,12 @@ func TestProtocolSlotKeysAreNotPresetGroups(t *testing.T) {
 	fields[PresetBaseURLKey("chat")] = "http://group.example:3000"
 	fields[PresetAPIKeyKey("chat")] = "test-chat-group-key"
 	srv := newAdminServer(t, NewFakeSecretStore(fields), nil)
-	view := getUpstreams(t, srv)
+	view := getUpstreams(t, srv, "/admin/upstreams")
 	if len(view.Groups) != 1 || view.Groups[0].Alias != "chat" || view.Groups[0].KeyFingerprint != KeyFingerprint("test-chat-group-key") {
 		t.Fatalf("新槽键不应被列为预置组: %+v", view.Groups)
 	}
-	if view.ActiveAliases[ProtocolChat] != nil {
-		t.Fatalf("取值不同的同名组不应判为 chat 生效组: %v", *view.ActiveAliases[ProtocolChat])
+	if chat := getUpstreams(t, srv, "/admin/protocols/chat/upstreams"); chat.ActiveAlias != nil {
+		t.Fatalf("取值不同的同名组不应判为 chat 生效组: %v", *chat.ActiveAlias)
 	}
 }
 
@@ -142,18 +142,24 @@ func TestActiveAliasesPerSlotFollowRenameAndDelete(t *testing.T) {
 	}
 	assertActive := func(step string, want map[Protocol]string) {
 		t.Helper()
-		view := getUpstreams(t, srv)
 		for _, p := range protocols {
+			view := getUpstreams(t, srv, "/admin/protocols/"+string(p)+"/upstreams")
 			got := ""
-			if a := view.ActiveAliases[p]; a != nil {
-				got = *a
+			if view.ActiveAlias != nil {
+				got = *view.ActiveAlias
 			}
 			if got != want[p] {
 				t.Fatalf("%s: %s activeAlias=%q want %q", step, p, got, want[p])
 			}
 		}
-		if (view.ActiveAlias == nil) != (want[ProtocolResponses] == "") || view.ActiveAlias != nil && *view.ActiveAlias != want[ProtocolResponses] {
-			t.Fatalf("%s: activeAlias 应等于 responses 槽", step)
+		// /admin/upstreams 结构不变（旧 CP 严格解码），且与 responses 槽视图逐字节相同。
+		legacy := adminGetRaw(t, srv, "/admin/upstreams")
+		if string(legacy) != string(adminGetRaw(t, srv, "/admin/protocols/responses/upstreams")) {
+			t.Fatalf("%s: /admin/upstreams 应等于 responses 槽视图", step)
+		}
+		var m map[string]json.RawMessage
+		if json.Unmarshal(legacy, &m) != nil || !slices.Equal(sortedKeys(m), []string{"activeAlias", "groups"}) {
+			t.Fatalf("%s: /admin/upstreams 字段集合变化: %s", step, legacy)
 		}
 	}
 	assertActive("激活", map[Protocol]string{ProtocolResponses: "corp", ProtocolChat: "corp"})
@@ -172,11 +178,11 @@ func TestActiveAliasesPerSlotFollowRenameAndDelete(t *testing.T) {
 	}
 }
 
-func getUpstreams(t *testing.T, srv *httptest.Server) UpstreamsView {
+func getUpstreams(t *testing.T, srv *httptest.Server, path string) UpstreamsView {
 	t.Helper()
 	var view UpstreamsView
-	raw := adminGetRaw(t, srv, "/admin/upstreams")
-	if err := json.Unmarshal(raw, &view); err != nil || view.ActiveAliases == nil {
+	raw := adminGetRaw(t, srv, path)
+	if err := json.Unmarshal(raw, &view); err != nil {
 		t.Fatalf("decode upstreams: %v %s", err, raw)
 	}
 	return view

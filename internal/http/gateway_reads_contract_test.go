@@ -101,9 +101,13 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 		t.Fatalf("list %d %s", rec.Code, rec.Body.String())
 	}
 	var groups gatewayclient.UpstreamsView
-	if json.Unmarshal(rec.Body.Bytes(), &groups) != nil || len(groups.Groups) != 1 || groups.ActiveAlias == nil || *groups.ActiveAlias != "relay" ||
-		groups.ActiveAliases["responses"] == nil || *groups.ActiveAliases["responses"] != "relay" || groups.ActiveAliases["chat"] != nil || groups.ActiveAliases["messages"] != nil {
+	if json.Unmarshal(rec.Body.Bytes(), &groups) != nil || len(groups.Groups) != 1 || groups.ActiveAlias == nil || *groups.ActiveAlias != "relay" {
 		t.Fatalf("invalid groups %s", rec.Body.String())
+	}
+	rec = doReq(t, cp.Handler(), "GET", "/v1/gateway/protocols/chat/upstreams", "cp-token")
+	var chatGroups gatewayclient.UpstreamsView
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &chatGroups) != nil || len(chatGroups.Groups) != 1 || chatGroups.ActiveAlias != nil {
+		t.Fatalf("chat groups %d %s", rec.Code, rec.Body.String())
 	}
 	rec = doReq(t, cp.Handler(), "GET", "/v1/gateway/protocols/chat/config", "cp-token")
 	var chat gatewayclient.ConfigView
@@ -202,6 +206,10 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 		if rec.Code != 503 || decodeError(t, rec).Error.Code != "GATEWAY_CAPABILITY_UNSUPPORTED" {
 			t.Fatalf("old gateway %s %s => %d %s", req.method, req.path, rec.Code, rec.Body.String())
 		}
+	}
+	rec = doReq(t, cp.Handler(), "GET", "/v1/gateway/protocols/chat/upstreams", "cp-token")
+	if rec.Code != 502 || decodeError(t, rec).Error.Code != "GATEWAY_CAPABILITY_UNSUPPORTED" {
+		t.Fatalf("old gateway protocol upstreams => %d %s", rec.Code, rec.Body.String())
 	}
 	if store.Load().Generation != 1 {
 		t.Fatalf("responses slot republished: generation=%d", store.Load().Generation)
