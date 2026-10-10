@@ -92,10 +92,6 @@ func (ep *ExecPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snap := ep.store.Load()
-	if snap == nil {
-		writeError(w, http.StatusServiceUnavailable, "no_configuration", "无生效配置")
-		return
-	}
 	slot, configured := snap.slot(p)
 	if !configured {
 		writeError(w, http.StatusServiceUnavailable, "protocol_not_configured", "该协议组未配置上游")

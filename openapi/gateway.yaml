@@ -787,7 +787,7 @@ paths:
       - name: id
         in: path
         required: true
-        description: execution ID，形状 ^[A-Za-z0-9._-]{1,128}$
+        description: execution ID（路径单段）
         schema: { type: string }
     put:
       operationId: putAdminExecutionAuthorization
@@ -833,12 +833,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-        "413":
-          description: payload_too_large
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
         "503":
           description: registry_full —— 登记总数已达固定上限
           content:
@@ -862,12 +856,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ExecRegistrationView"
-        "400":
-          description: invalid_authorization —— execution id 形状非法
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
         "401":
           description: 缺少或错误的 Bearer admin-token
           content:
@@ -910,7 +898,7 @@ x-execution-entry:
     受理即计数（上游失败也计），并发槽在响应结束（含客户端断开）时释放。拒绝体同 Error 信封，
     code 为机器可读错误码：invalid_token / authorization_revoked / authorization_expired（401）、
     protocol_not_allowed / model_not_allowed（403）、request_limit_exceeded / concurrency_limit_exceeded（429）、
-    protocol_not_configured / buffer_limit_exceeded / no_configuration（503）、invalid_request（400）、
+    protocol_not_configured / buffer_limit_exceeded（503）、invalid_request（400）、
     payload_too_large（413）。上游错误原样透传。
   routes:
     /v1/responses: &execRoute
@@ -923,7 +911,7 @@ x-execution-entry:
         "403": { description: protocol_not_allowed / model_not_allowed }
         "413": { description: payload_too_large }
         "429": { description: request_limit_exceeded / concurrency_limit_exceeded }
-        "503": { description: protocol_not_configured / buffer_limit_exceeded / no_configuration }
+        "503": { description: protocol_not_configured / buffer_limit_exceeded }
     /v1/chat/completions:
       <<: *execRoute
       protocol: chat
@@ -978,8 +966,7 @@ components:
         models:
           type: array
           minItems: 1
-          maxItems: 64
-          items: { type: string, minLength: 1, maxLength: 256 }
+          items: { type: string, minLength: 1 }
         maxRequests:
           type: integer
           minimum: 1

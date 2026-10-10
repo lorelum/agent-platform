@@ -1,10 +1,8 @@
 package gateway
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 )
@@ -37,10 +35,6 @@ func (a *AdminPlane) handleExecutionAuthorization(w http.ResponseWriter, r *http
 	case http.MethodPut:
 		a.handlePutExecutionAuthorization(w, r, id)
 	case http.MethodDelete:
-		if !execIDPattern.MatchString(id) {
-			writeError(w, http.StatusBadRequest, "invalid_authorization", "execution id 形状非法")
-			return
-		}
 		a.opts.Exec.Revoke(id)
 		writeJSON(w, http.StatusOK, ExecRegistrationView{ExecutionID: id, InstanceID: a.opts.Exec.InstanceID(), Revoked: true})
 	default:
@@ -49,15 +43,10 @@ func (a *AdminPlane) handleExecutionAuthorization(w http.ResponseWriter, r *http
 }
 
 func (a *AdminPlane) handlePutExecutionAuthorization(w http.ResponseWriter, r *http.Request, id string) {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, a.opts.MaxUpdateBytes))
-	if err != nil {
-		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "请求体超过上限")
-		return
-	}
 	var in ExecAuthorization
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, a.opts.MaxUpdateBytes))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil || dec.More() {
+	if err := dec.Decode(&in); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_authorization", "登记体不是合法的授权 JSON")
 		return
 	}
@@ -68,9 +57,7 @@ func (a *AdminPlane) handlePutExecutionAuthorization(w http.ResponseWriter, r *h
 		writeError(w, http.StatusBadRequest, "invalid_authorization", err.Error())
 	case errors.Is(err, ErrExecConflict):
 		writeError(w, http.StatusConflict, "authorization_conflict", "登记冲突：内容不同、令牌已被占用或授权已撤销")
-	case errors.Is(err, ErrExecRegistryFull):
+	default: // ErrExecRegistryFull
 		writeError(w, http.StatusServiceUnavailable, "registry_full", "授权登记已达上限")
-	default:
-		writeError(w, http.StatusInternalServerError, "internal", "登记失败")
 	}
 }

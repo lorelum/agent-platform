@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"sync"
 	"time"
@@ -21,8 +20,6 @@ const (
 	MaxExecRegistrations    = 4096      // 登记总数（含已撤销、未到期的墓碑）
 	MaxExecRequestsLimit    = 10000     // 单执行请求数上限的最大值
 	MaxExecConcurrencyLimit = 32        // 单执行并发上限的最大值
-	MaxExecModels           = 64        // 单登记授权模型数上限
-	MaxExecModelNameLen     = 256       // 模型名长度上限
 	MaxExecBufferBytes      = 256 << 20 // :8082 全局在途缓冲字节上限
 
 	// InstanceIDHeader 携带网关实例 ID。/admin/health 的响应体必须保持原结构
@@ -31,11 +28,9 @@ const (
 )
 
 var (
-	ErrExecConflict      = errors.New("execution authorization conflict")
-	ErrExecRegistryFull  = errors.New("execution authorization registry full")
-	ErrExecInvalid       = errors.New("invalid execution authorization")
-	execIDPattern        = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
-	tokenDigestHexRegexp = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	ErrExecConflict     = errors.New("execution authorization conflict")
+	ErrExecRegistryFull = errors.New("execution authorization registry full")
+	ErrExecInvalid      = errors.New("invalid execution authorization")
 )
 
 // ExecAuthorization 是登记内容（线上结构）。令牌本体不经登记接口，只传 SHA-256 摘要。
@@ -100,40 +95,27 @@ func (a *ExecAuth) InstanceID() string { return a.instanceID }
 
 // validate 校验并规范化登记内容（协议/模型去重排序，便于幂等比较）。
 func (a *ExecAuth) validate(id string, in ExecAuthorization) (*execEntry, error) {
-	if !execIDPattern.MatchString(id) {
-		return nil, fmt.Errorf("%w: execution id 形状非法", ErrExecInvalid)
-	}
-	if !tokenDigestHexRegexp.MatchString(in.TokenSHA256) {
-		return nil, fmt.Errorf("%w: tokenSha256 须为 64 位小写十六进制", ErrExecInvalid)
-	}
 	e := &execEntry{id: id, maxReq: in.MaxRequests, maxConc: in.MaxConcurrent, expiresAt: in.ExpiresAt.UTC()}
-	raw, _ := hex.DecodeString(in.TokenSHA256)
-	copy(e.digest[:], raw)
-	if len(in.Protocols) == 0 {
-		return nil, fmt.Errorf("%w: protocols 不能为空", ErrExecInvalid)
+	raw, err := hex.DecodeString(in.TokenSHA256)
+	if err != nil || len(raw) != sha256.Size {
+		return nil, fmt.Errorf("%w: tokenSha256 须为 SHA-256 十六进制", ErrExecInvalid)
 	}
+	copy(e.digest[:], raw)
 	for _, s := range in.Protocols {
 		p, ok := parseProtocol(s)
 		if !ok {
 			return nil, fmt.Errorf("%w: 未知协议 %q", ErrExecInvalid, s)
 		}
-		if !slices.Contains(e.protocols, p) {
-			e.protocols = append(e.protocols, p)
-		}
+		e.protocols = append(e.protocols, p)
 	}
 	slices.Sort(e.protocols)
-	if len(in.Models) == 0 || len(in.Models) > MaxExecModels {
-		return nil, fmt.Errorf("%w: models 数量须在 1..%d", ErrExecInvalid, MaxExecModels)
+	e.protocols = slices.Compact(e.protocols)
+	if len(e.protocols) == 0 || len(in.Models) == 0 || slices.Contains(in.Models, "") {
+		return nil, fmt.Errorf("%w: protocols 与 models 不能为空", ErrExecInvalid)
 	}
-	for _, m := range in.Models {
-		if m == "" || len(m) > MaxExecModelNameLen {
-			return nil, fmt.Errorf("%w: 模型名为空或超过 %d 字节", ErrExecInvalid, MaxExecModelNameLen)
-		}
-		if !slices.Contains(e.models, m) {
-			e.models = append(e.models, m)
-		}
-	}
+	e.models = slices.Clone(in.Models)
 	slices.Sort(e.models)
+	e.models = slices.Compact(e.models)
 	if in.MaxRequests < 1 || in.MaxRequests > MaxExecRequestsLimit {
 		return nil, fmt.Errorf("%w: maxRequests 须在 1..%d", ErrExecInvalid, MaxExecRequestsLimit)
 	}
@@ -207,13 +189,6 @@ func (a *ExecAuth) sweepLocked() int {
 	return n
 }
 
-// Len 返回当前登记数（含墓碑）。
-func (a *ExecAuth) Len() int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return len(a.byID)
-}
-
 // RunSweeper 周期清扫直到 ctx 结束。
 func (a *ExecAuth) RunSweeper(ctx context.Context, interval time.Duration) {
 	t := time.NewTicker(interval)
@@ -268,15 +243,11 @@ func (e *execEntry) stateRejectLocked(now time.Time) *execReject {
 
 func (e *execEntry) modelAllowed(m string) bool { return slices.Contains(e.models, m) }
 
-// acquire 受理一次请求（ADR 0021 §2 步骤 5-6）：重新校验撤销/到期（lookup 之后、
-// 缓冲期间可能发生），请求数与并发都未超限才同时计数；任一超限都不计数。
-// 受理即计数——之后上游失败也不退还。返回的 release 在响应结束时调用且只释放并发。
+// acquire 受理一次请求（ADR 0021 §2 步骤 5-6）：请求数与并发都未超限才同时计数；
+// 任一超限都不计数。受理即计数——之后上游失败也不退还。release 在响应结束时只释放并发。
 func (a *ExecAuth) acquire(e *execEntry) (release func(), rej *execReject) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if rej := e.stateRejectLocked(a.now()); rej != nil {
-		return nil, rej
-	}
 	if e.used >= e.maxReq {
 		return nil, &execReject{429, "request_limit_exceeded", "请求数已达授权上限"}
 	}
@@ -285,12 +256,9 @@ func (a *ExecAuth) acquire(e *execEntry) (release func(), rej *execReject) {
 	}
 	e.used++
 	e.inflight++
-	var once sync.Once
 	return func() {
-		once.Do(func() {
-			a.mu.Lock()
-			e.inflight--
-			a.mu.Unlock()
-		})
+		a.mu.Lock()
+		e.inflight--
+		a.mu.Unlock()
 	}, nil
 }
