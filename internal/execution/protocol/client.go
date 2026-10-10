@@ -1,4 +1,4 @@
-package execproto
+package protocol
 
 import (
 	"bytes"
@@ -52,7 +52,7 @@ type StatusError struct {
 }
 
 func (e *StatusError) Error() string {
-	return fmt.Sprintf("execproto: %s: HTTP %d %s: %s", e.Path, e.Status, e.Code, e.Msg)
+	return fmt.Sprintf("protocol: %s: HTTP %d %s: %s", e.Path, e.Status, e.Code, e.Msg)
 }
 
 // BundleMismatchError 表示 /bundle 取回的字节与 collect 声明的摘要不一致。携带期望/
@@ -63,7 +63,7 @@ type BundleMismatchError struct {
 }
 
 func (e *BundleMismatchError) Error() string {
-	return fmt.Sprintf("execproto: bundle mismatch: expected sha256=%s bytes=%d, got sha256=%s bytes=%d",
+	return fmt.Sprintf("protocol: bundle mismatch: expected sha256=%s bytes=%d, got sha256=%s bytes=%d",
 		e.ExpectedSHA256, e.ExpectedBytes, e.ActualSHA256, e.ActualBytes)
 }
 
@@ -84,7 +84,7 @@ func (c *Client) do(ctx context.Context, path string, body []byte, limit int64) 
 	ts := strconv.FormatInt(c.now().Unix(), 10)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+path, bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("execproto: build request: %w", err)
+		return nil, fmt.Errorf("protocol: build request: %w", err)
 	}
 	req.Header.Set(HeaderVersion, strconv.Itoa(ProtocolVersion))
 	req.Header.Set(HeaderTimestamp, ts)
@@ -97,18 +97,18 @@ func (c *Client) do(ctx context.Context, path string, body []byte, limit int64) 
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("execproto: %s: %w", path, err)
+		return nil, fmt.Errorf("protocol: %s: %w", path, err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("execproto: %s: read response: %w", path, err)
+		return nil, fmt.Errorf("protocol: %s: read response: %w", path, err)
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("execproto: %s: response exceeds %d bytes", path, limit)
+		return nil, fmt.Errorf("protocol: %s: response exceeds %d bytes", path, limit)
 	}
 	if err := VerifyResponse(c.Key, path, ts, resp.Header.Get(HeaderTimestamp), resp.StatusCode, data, resp.Header.Get(HeaderSignature)); err != nil {
-		return nil, fmt.Errorf("execproto: %s: HTTP %d: %w", path, resp.StatusCode, err)
+		return nil, fmt.Errorf("protocol: %s: HTTP %d: %w", path, resp.StatusCode, err)
 	}
 	out := &Response{Status: resp.StatusCode, Body: data, Header: resp.Header}
 	if resp.StatusCode/100 != 2 {
@@ -133,7 +133,7 @@ func (c *Client) call(ctx context.Context, path string, body []byte, out any) er
 		return nil
 	}
 	if err := json.Unmarshal(resp.Body, out); err != nil {
-		return fmt.Errorf("execproto: %s: decode response: %w", path, err)
+		return fmt.Errorf("protocol: %s: decode response: %w", path, err)
 	}
 	return nil
 }

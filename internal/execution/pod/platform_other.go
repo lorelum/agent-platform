@@ -1,6 +1,6 @@
 //go:build !linux
 
-package execpod
+package pod
 
 import "errors"
 

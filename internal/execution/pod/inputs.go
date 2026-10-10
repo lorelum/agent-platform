@@ -1,4 +1,4 @@
-package execpod
+package pod
 
 import (
 	"archive/tar"
@@ -16,7 +16,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/lorelum/agent-platform/internal/execproto"
+	"github.com/lorelum/agent-platform/internal/execution/protocol"
 )
 
 // inputTopDirs 是输入包允许的顶层目录：workspace、session 与只读输入卷。
@@ -49,9 +49,9 @@ func NewInputs(cfg InputsConfig, log *slog.Logger) (*Inputs, error) {
 func (in *Inputs) Close() error { return in.root.Close() }
 
 // Server 返回签名 HTTP 入口。
-func (in *Inputs) Server() *execproto.Server {
-	return &execproto.Server{Key: in.cfg.Key, Routes: map[string]execproto.Route{
-		execproto.PathInputs: {MaxBody: in.cfg.Limits.MaxArchiveBytes, Handle: in.handleInputs},
+func (in *Inputs) Server() *protocol.Server {
+	return &protocol.Server{Key: in.cfg.Key, Routes: map[string]protocol.Route{
+		protocol.PathInputs: {MaxBody: in.cfg.Limits.MaxArchiveBytes, Handle: in.handleInputs},
 	}}
 }
 
@@ -60,11 +60,11 @@ func (in *Inputs) Serve(ctx context.Context, ln net.Listener) error {
 	return serveUntil(ctx, in.Server(), ln, in.done)
 }
 
-func (in *Inputs) handleInputs(_ *http.Request, body []byte) execproto.Result {
+func (in *Inputs) handleInputs(_ *http.Request, body []byte) protocol.Result {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	if in.received {
-		return execproto.ErrResult(http.StatusConflict, execproto.CodeInputsReceived, "inputs already received", nil)
+		return protocol.ErrResult(http.StatusConflict, protocol.CodeInputsReceived, "inputs already received", nil)
 	}
 	resp, err := ExtractInputs(in.root, body, in.cfg.Limits)
 	if err != nil {
@@ -74,12 +74,12 @@ func (in *Inputs) handleInputs(_ *http.Request, body []byte) execproto.Result {
 			return rej.result()
 		}
 		in.log.Error("inputs failed", "err", err, "archive_bytes", len(body))
-		return execproto.ErrResult(http.StatusInternalServerError, execproto.CodeInternal, err.Error(), nil)
+		return protocol.ErrResult(http.StatusInternalServerError, protocol.CodeInternal, err.Error(), nil)
 	}
 	in.received = true
 	in.log.Info("inputs extracted", "entries", resp.Entries, "bytes", resp.Bytes, "archive_bytes", len(body))
 	close(in.done)
-	return execproto.JSONResult(http.StatusOK, resp)
+	return protocol.JSONResult(http.StatusOK, resp)
 }
 
 // ExtractInputs 校验并解包 tgz 到 root。
@@ -87,8 +87,8 @@ func (in *Inputs) handleInputs(_ *http.Request, body []byte) execproto.Result {
 // 两遍：第一遍只校验（路径、类型、数量、大小、冲突），任何违规都在写入前整体拒绝；
 // 第二遍写入，写入过程失败（如卷满）则回滚本次创建的全部文件与目录。因此无论哪种
 // 失败，root 下都没有本次请求的残留。仅接受常规文件与目录；链接、设备、FIFO 拒绝。
-func ExtractInputs(root *os.Root, tgz []byte, lim InputLimits) (execproto.InputsResponse, error) {
-	var stats execproto.InputsResponse
+func ExtractInputs(root *os.Root, tgz []byte, lim InputLimits) (protocol.InputsResponse, error) {
+	var stats protocol.InputsResponse
 	if err := scanArchive(tgz, lim, func(e archiveEntry) error {
 		stats.Entries++
 		if !e.dir {
@@ -96,7 +96,7 @@ func ExtractInputs(root *os.Root, tgz []byte, lim InputLimits) (execproto.Inputs
 		}
 		return nil // 第一遍不读正文
 	}); err != nil {
-		return execproto.InputsResponse{}, err
+		return protocol.InputsResponse{}, err
 	}
 
 	w := &extractor{root: root}
@@ -107,13 +107,13 @@ func ExtractInputs(root *os.Root, tgz []byte, lim InputLimits) (execproto.Inputs
 			// 第二遍不应出现校验类拒绝（同一份字节），出现即内部不一致。
 			err = fmt.Errorf("archive validated but rejected on write pass: %w", err)
 		}
-		return execproto.InputsResponse{}, writeFailure(err, rollbackErr)
+		return protocol.InputsResponse{}, writeFailure(err, rollbackErr)
 	}
 	return stats, nil
 }
 
 func writeFailure(err, rollbackErr error) error {
-	e := &RejectError{Status: http.StatusInternalServerError, Code: execproto.CodeWriteFailed, Msg: err.Error()}
+	e := &RejectError{Status: http.StatusInternalServerError, Code: protocol.CodeWriteFailed, Msg: err.Error()}
 	if rollbackErr != nil {
 		e.Msg += "; rollback incomplete: " + rollbackErr.Error()
 	}
@@ -132,7 +132,7 @@ type archiveEntry struct {
 func scanArchive(tgz []byte, lim InputLimits, fn func(archiveEntry) error) error {
 	gz, err := gzip.NewReader(bytes.NewReader(tgz))
 	if err != nil {
-		return reject422(execproto.CodeBadArchive, "", "gzip: %v", err)
+		return reject422(protocol.CodeBadArchive, "", "gzip: %v", err)
 	}
 	defer gz.Close()
 	tr := tar.NewReader(gz)
@@ -146,7 +146,7 @@ func scanArchive(tgz []byte, lim InputLimits, fn func(archiveEntry) error) error
 			return nil
 		}
 		if err != nil {
-			return reject422(execproto.CodeBadArchive, "", "tar: %v", err)
+			return reject422(protocol.CodeBadArchive, "", "tar: %v", err)
 		}
 
 		var isDir bool
@@ -155,9 +155,9 @@ func scanArchive(tgz []byte, lim InputLimits, fn func(archiveEntry) error) error
 		case tar.TypeDir:
 			isDir = true
 		case tar.TypeSymlink, tar.TypeLink:
-			return reject422(execproto.CodeLinkEntry, h.Name, "link entries are not allowed")
+			return reject422(protocol.CodeLinkEntry, h.Name, "link entries are not allowed")
 		default:
-			return reject422(execproto.CodeEntryType, h.Name, "entry type %q is not allowed", h.Typeflag)
+			return reject422(protocol.CodeEntryType, h.Name, "entry type %q is not allowed", h.Typeflag)
 		}
 
 		name, err := checkEntryName(h.Name, isDir)
@@ -167,7 +167,7 @@ func scanArchive(tgz []byte, lim InputLimits, fn func(archiveEntry) error) error
 
 		entries++
 		if entries > lim.MaxEntries {
-			return reject422(execproto.CodeTooManyEntries, "", "more than %d entries", lim.MaxEntries)
+			return reject422(protocol.CodeTooManyEntries, "", "more than %d entries", lim.MaxEntries)
 		}
 		if err := recordKind(kinds, name, isDir); err != nil {
 			return err
@@ -176,11 +176,11 @@ func scanArchive(tgz []byte, lim InputLimits, fn func(archiveEntry) error) error
 		e := archiveEntry{name: name, dir: isDir}
 		if !isDir {
 			if h.Size < 0 || h.Size > lim.MaxFileBytes {
-				return reject422(execproto.CodeEntryTooLarge, name, "size %d exceeds per-file limit %d", h.Size, lim.MaxFileBytes)
+				return reject422(protocol.CodeEntryTooLarge, name, "size %d exceeds per-file limit %d", h.Size, lim.MaxFileBytes)
 			}
 			total += h.Size
 			if total > lim.MaxTotalBytes {
-				return reject422(execproto.CodeExpandedTooBig, name, "total expanded size exceeds %d", lim.MaxTotalBytes)
+				return reject422(protocol.CodeExpandedTooBig, name, "total expanded size exceeds %d", lim.MaxTotalBytes)
 			}
 			e.size = h.Size
 			e.body = io.LimitReader(tr, h.Size)
@@ -203,11 +203,11 @@ func checkEntryName(raw string, isDir bool) (string, error) {
 		name = strings.TrimSuffix(name, "/")
 	}
 	if err := validateRel(name); err != nil {
-		return "", reject422(execproto.CodePathEscape, raw, "%v", err)
+		return "", reject422(protocol.CodePathEscape, raw, "%v", err)
 	}
 	top, _, _ := strings.Cut(name, "/")
 	if !inputTopDirs[top] {
-		return "", reject422(execproto.CodeTopDirNotAllow, name, "top-level directory %q is not allowed", top)
+		return "", reject422(protocol.CodeTopDirNotAllow, name, "top-level directory %q is not allowed", top)
 	}
 	return name, nil
 }
@@ -219,7 +219,7 @@ func recordKind(kinds map[string]byte, name string, isDir bool) error {
 		anc := strings.Join(parts[:i], "/")
 		switch kinds[anc] {
 		case 'f':
-			return reject422(execproto.CodeDuplicatePath, name, "parent %q is a file", anc)
+			return reject422(protocol.CodeDuplicatePath, name, "parent %q is a file", anc)
 		case 0:
 			kinds[anc] = 'd'
 		}
@@ -229,9 +229,9 @@ func recordKind(kinds map[string]byte, name string, isDir bool) error {
 	case isDir && prev != 'f':
 		kinds[name] = 'd' // 重复目录条目无害
 	case isDir:
-		return reject422(execproto.CodeDuplicatePath, name, "directory conflicts with file")
+		return reject422(protocol.CodeDuplicatePath, name, "directory conflicts with file")
 	case prev != 0:
-		return reject422(execproto.CodeDuplicatePath, name, "duplicate or conflicting path")
+		return reject422(protocol.CodeDuplicatePath, name, "duplicate or conflicting path")
 	default:
 		kinds[name] = 'f'
 	}

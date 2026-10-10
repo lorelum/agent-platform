@@ -1,4 +1,4 @@
-package execpod
+package pod
 
 import (
 	"context"
@@ -7,14 +7,14 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/execproto"
+	"github.com/lorelum/agent-platform/internal/execution/protocol"
 )
 
 const shutdownGrace = 5 * time.Second
 
 // serveUntil 在 ln 上提供 s，直到 done 关闭（正常结束，返回 nil）或 ctx 取消。
 // 退出前用 Shutdown 等在途响应写完，保证触发退出的那个响应已送达 CP。
-func serveUntil(ctx context.Context, s *execproto.Server, ln net.Listener, done <-chan struct{}) error {
+func serveUntil(ctx context.Context, s *protocol.Server, ln net.Listener, done <-chan struct{}) error {
 	srv := &http.Server{
 		Handler:           s,
 		ReadHeaderTimeout: 10 * time.Second,

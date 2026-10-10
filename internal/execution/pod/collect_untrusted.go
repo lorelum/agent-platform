@@ -17,7 +17,7 @@
 // 改动本文件须重新做专门审查。
 // ============================================================================
 
-package execpod
+package pod
 
 import (
 	"archive/tar"
@@ -36,7 +36,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/execproto"
+	"github.com/lorelum/agent-platform/internal/execution/protocol"
 )
 
 // manifestName 是 bundle 内清单文件名；候选路径都在声明目录之下，不会与之冲突。
@@ -51,7 +51,7 @@ type collectHooks struct {
 
 type collected struct {
 	bundle []byte
-	files  []execproto.ManifestEntry
+	files  []protocol.ManifestEntry
 }
 
 type collectWalker struct {
@@ -63,7 +63,7 @@ type collectWalker struct {
 	tw      *tar.Writer
 	entries int
 	total   int64
-	files   []execproto.ManifestEntry
+	files   []protocol.ManifestEntry
 }
 
 // collectBundle 遍历声明的候选目录，生成清单与单个 tar.gz。dirs 与 exclude 须已通过
@@ -136,30 +136,30 @@ func (w *collectWalker) visitEntry(rel string, li fs.FileInfo) error {
 	mode := li.Mode()
 	switch {
 	case mode&fs.ModeSymlink != 0:
-		return reject422(execproto.CodeSymlink, rel, "symbolic links are not allowed")
+		return reject422(protocol.CodeSymlink, rel, "symbolic links are not allowed")
 	case mode.IsDir():
 		return w.visitDir(rel, li)
 	case mode.IsRegular():
 		return w.visitFile(rel, li)
 	default:
-		return reject422(execproto.CodeSpecialFile, rel, "special file (%s) is not allowed", mode.Type())
+		return reject422(protocol.CodeSpecialFile, rel, "special file (%s) is not allowed", mode.Type())
 	}
 }
 
 func (w *collectWalker) countEntry(rel string) error {
 	w.entries++
 	if w.entries > w.lim.MaxEntries {
-		return reject422(execproto.CodeTooManyFiles, rel, "more than %d entries", w.lim.MaxEntries)
+		return reject422(protocol.CodeTooManyFiles, rel, "more than %d entries", w.lim.MaxEntries)
 	}
 	return nil
 }
 
 func (w *collectWalker) visitDir(rel string, li fs.FileInfo) error {
 	if li.Mode()&fs.ModeSymlink != 0 {
-		return reject422(execproto.CodeSymlink, rel, "symbolic links are not allowed")
+		return reject422(protocol.CodeSymlink, rel, "symbolic links are not allowed")
 	}
 	if !li.IsDir() {
-		return reject422(execproto.CodeSpecialFile, rel, "declared directory is not a directory")
+		return reject422(protocol.CodeSpecialFile, rel, "declared directory is not a directory")
 	}
 	if err := w.countEntry(rel); err != nil {
 		return err
@@ -177,7 +177,7 @@ func (w *collectWalker) visitDir(rel string, li fs.FileInfo) error {
 		return classifyFSError(rel, err)
 	}
 	if !di.IsDir() || !os.SameFile(li, di) {
-		return reject422(execproto.CodeChanged, rel, "directory was replaced during collection")
+		return reject422(protocol.CodeChanged, rel, "directory was replaced during collection")
 	}
 	budget := w.lim.MaxEntries - w.entries // 每个子条目至少占一个名额；多读一个即可判定超限
 	names, err := d.Readdirnames(budget + 1)
@@ -185,7 +185,7 @@ func (w *collectWalker) visitDir(rel string, li fs.FileInfo) error {
 		return classifyFSError(rel, err)
 	}
 	if len(names) > budget {
-		return reject422(execproto.CodeTooManyFiles, rel, "more than %d entries", w.lim.MaxEntries)
+		return reject422(protocol.CodeTooManyFiles, rel, "more than %d entries", w.lim.MaxEntries)
 	}
 	sort.Strings(names)
 
@@ -214,10 +214,10 @@ func (w *collectWalker) visitFile(rel string, li fs.FileInfo) error {
 	}
 	size := li.Size()
 	if size > w.lim.MaxFileBytes {
-		return reject422(execproto.CodeFileTooLarge, rel, "size %d exceeds per-file limit %d", size, w.lim.MaxFileBytes)
+		return reject422(protocol.CodeFileTooLarge, rel, "size %d exceeds per-file limit %d", size, w.lim.MaxFileBytes)
 	}
 	if w.total+size > w.lim.MaxTotal {
-		return reject422(execproto.CodeTotalTooLarge, rel, "total size would exceed %d", w.lim.MaxTotal)
+		return reject422(protocol.CodeTotalTooLarge, rel, "total size would exceed %d", w.lim.MaxTotal)
 	}
 
 	if w.hooks.beforeOpen != nil {
@@ -238,7 +238,7 @@ func (w *collectWalker) visitFile(rel string, li fs.FileInfo) error {
 		return classifyFSError(rel, err)
 	}
 	if !fi.Mode().IsRegular() || fi.Size() != size || !os.SameFile(li, fi) {
-		return reject422(execproto.CodeChanged, rel, "file was replaced or resized between stat and open")
+		return reject422(protocol.CodeChanged, rel, "file was replaced or resized between stat and open")
 	}
 
 	mode := int64(0o644)
@@ -254,23 +254,23 @@ func (w *collectWalker) visitFile(rel string, li fs.FileInfo) error {
 		return classifyFSError(rel, err)
 	}
 	if n != size {
-		return reject422(execproto.CodeChanged, rel, "file shrank during read: read %d of %d bytes", n, size)
+		return reject422(protocol.CodeChanged, rel, "file shrank during read: read %d of %d bytes", n, size)
 	}
 	if w.hooks.afterRead != nil {
 		w.hooks.afterRead(rel)
 	}
 	var extra [1]byte
 	if k, _ := f.Read(extra[:]); k > 0 {
-		return reject422(execproto.CodeChanged, rel, "file grew during read")
+		return reject422(protocol.CodeChanged, rel, "file grew during read")
 	}
 	if fi2, err := f.Stat(); err != nil {
 		return classifyFSError(rel, err)
 	} else if fi2.Size() != size {
-		return reject422(execproto.CodeChanged, rel, "file size changed during read: %d -> %d", size, fi2.Size())
+		return reject422(protocol.CodeChanged, rel, "file size changed during read: %d -> %d", size, fi2.Size())
 	}
 
 	w.total += size
-	w.files = append(w.files, execproto.ManifestEntry{Path: rel, Size: size, SHA256: hex.EncodeToString(sum.Sum(nil))})
+	w.files = append(w.files, protocol.ManifestEntry{Path: rel, Size: size, SHA256: hex.EncodeToString(sum.Sum(nil))})
 	return nil
 }
 
@@ -279,13 +279,13 @@ func (w *collectWalker) visitFile(rel string, li fs.FileInfo) error {
 func classifyFSError(rel string, err error) error {
 	switch {
 	case errors.Is(err, syscall.ELOOP), errors.Is(err, syscall.ENOTDIR):
-		return reject422(execproto.CodeChanged, rel, "path was replaced during collection: %v", err)
+		return reject422(protocol.CodeChanged, rel, "path was replaced during collection: %v", err)
 	case errors.Is(err, fs.ErrNotExist):
-		return reject422(execproto.CodeChanged, rel, "path disappeared during collection: %v", err)
+		return reject422(protocol.CodeChanged, rel, "path disappeared during collection: %v", err)
 	case errors.Is(err, fs.ErrPermission):
-		return reject422(execproto.CodeUnreadable, rel, "permission denied: %v", err)
+		return reject422(protocol.CodeUnreadable, rel, "permission denied: %v", err)
 	default:
-		return reject422(execproto.CodeUnreadable, rel, "read failed: %v", err)
+		return reject422(protocol.CodeUnreadable, rel, "read failed: %v", err)
 	}
 }
 
@@ -296,7 +296,7 @@ func classifyFSError(rel string, err error) error {
 func (w *collectWalker) openError(rel string, li fs.FileInfo, err error) error {
 	if !errors.Is(err, fs.ErrPermission) {
 		if cur, lerr := w.root.Lstat(rel); lerr == nil && (cur.Mode().Type() != li.Mode().Type() || !os.SameFile(li, cur)) {
-			return reject422(execproto.CodeChanged, rel, "path was replaced during collection: %v", err)
+			return reject422(protocol.CodeChanged, rel, "path was replaced during collection: %v", err)
 		}
 	}
 	return classifyFSError(rel, err)
@@ -316,7 +316,7 @@ func (w *collectWalker) checkAncestors(d string) error {
 			return classifyFSError(p, err)
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 {
-			return reject422(execproto.CodeSymlink, p, "ancestor of a declared directory is a symbolic link")
+			return reject422(protocol.CodeSymlink, p, "ancestor of a declared directory is a symbolic link")
 		}
 	}
 	return nil

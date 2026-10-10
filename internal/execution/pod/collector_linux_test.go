@@ -1,6 +1,6 @@
 //go:build linux
 
-package execpod
+package pod
 
 import (
 	"archive/tar"
@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/execproto"
+	"github.com/lorelum/agent-platform/internal/execution/protocol"
 )
 
 // fakeProcs 是可控的任务进程表：Kill 让进程“死亡”，immortal 里的 PID 杀不掉。
@@ -55,7 +55,7 @@ func (p *fakeProcs) Kill(pid int) error {
 
 type collectorEnv struct {
 	c      *Collector
-	cl     *execproto.Client
+	cl     *protocol.Client
 	root   string
 	procs  *fakeProcs
 	hooks  *collectHooks
@@ -107,7 +107,7 @@ func newCollectorEnv(t *testing.T, opts ...envOpt) *collectorEnv {
 	}
 	srv := httptest.NewServer(c.Server())
 	t.Cleanup(func() { srv.Close(); c.Close() })
-	return &collectorEnv{c: c, cl: &execproto.Client{BaseURL: srv.URL, Key: testKey}, root: root, procs: procs, hooks: hooks}
+	return &collectorEnv{c: c, cl: &protocol.Client{BaseURL: srv.URL, Key: testKey}, root: root, procs: procs, hooks: hooks}
 }
 
 func (e *collectorEnv) write(t *testing.T, rel, body string) string {
@@ -122,7 +122,7 @@ func (e *collectorEnv) write(t *testing.T, rel, body string) string {
 	return p
 }
 
-func (e *collectorEnv) collect(t *testing.T) (execproto.CollectResponse, error) {
+func (e *collectorEnv) collect(t *testing.T) (protocol.CollectResponse, error) {
 	t.Helper()
 	return e.cl.Collect(context.Background())
 }
@@ -165,11 +165,11 @@ func TestCollectSuccessBundleAndManifest(t *testing.T) {
 		t.Fatalf("manifest = %v, resp.Files = %v", manifest, resp.Files)
 	}
 	for _, m := range manifest {
-		if m.SHA256 != execproto.BodyHash([]byte(want[m.Path])) || m.Size != int64(len(want[m.Path])) {
+		if m.SHA256 != protocol.BodyHash([]byte(want[m.Path])) || m.Size != int64(len(want[m.Path])) {
 			t.Errorf("manifest entry wrong: %+v", m)
 		}
 	}
-	if resp.BundleSHA256 != execproto.BodyHash(data) || resp.BundleBytes != int64(len(data)) {
+	if resp.BundleSHA256 != protocol.BodyHash(data) || resp.BundleBytes != int64(len(data)) {
 		t.Fatalf("resp = %+v", resp)
 	}
 }
@@ -186,52 +186,52 @@ func TestCollectRejections(t *testing.T) {
 		{"symlink to file", func(t *testing.T, e *collectorEnv) {
 			e.write(t, "workspace/candidate/real", "x")
 			mustSymlink(t, "real", filepath.Join(e.root, "workspace/candidate/ln"))
-		}, nil, execproto.CodeSymlink},
+		}, nil, protocol.CodeSymlink},
 		{"symlink out of root", func(t *testing.T, e *collectorEnv) {
 			mustSymlink(t, "/etc/passwd", filepath.Join(e.root, "session/passwd"))
-		}, nil, execproto.CodeSymlink},
+		}, nil, protocol.CodeSymlink},
 		{"symlink to directory", func(t *testing.T, e *collectorEnv) {
 			mustSymlink(t, "/", filepath.Join(e.root, "logs/rootdir"))
-		}, nil, execproto.CodeSymlink},
+		}, nil, protocol.CodeSymlink},
 		{"ancestor of declared dir is a symlink", func(t *testing.T, e *collectorEnv) {
 			e.write(t, "inputs/candidate/runtime-card", "secret")
 			if err := os.RemoveAll(filepath.Join(e.root, "workspace")); err != nil {
 				t.Fatal(err)
 			}
 			mustSymlink(t, "inputs", filepath.Join(e.root, "workspace"))
-		}, nil, execproto.CodeSymlink},
+		}, nil, protocol.CodeSymlink},
 		{"declared dir is a symlink", func(t *testing.T, e *collectorEnv) {
 			if err := os.RemoveAll(filepath.Join(e.root, "session")); err != nil {
 				t.Fatal(err)
 			}
 			mustSymlink(t, "/etc", filepath.Join(e.root, "session"))
-		}, nil, execproto.CodeSymlink},
+		}, nil, protocol.CodeSymlink},
 		{"fifo", func(t *testing.T, e *collectorEnv) {
 			if err := syscall.Mkfifo(filepath.Join(e.root, "workspace/candidate/pipe"), 0o644); err != nil {
 				t.Skipf("mkfifo: %v", err)
 			}
-		}, nil, execproto.CodeSpecialFile},
+		}, nil, protocol.CodeSpecialFile},
 		{"unix socket", func(t *testing.T, e *collectorEnv) {
 			l, err := net.Listen("unix", filepath.Join(e.root, "logs/sock"))
 			if err != nil {
 				t.Skipf("unix socket: %v", err)
 			}
 			t.Cleanup(func() { l.Close() })
-		}, nil, execproto.CodeSpecialFile},
+		}, nil, protocol.CodeSpecialFile},
 		{"single file too large", func(t *testing.T, e *collectorEnv) {
 			e.write(t, "workspace/candidate/small", "ok")
 			e.write(t, "workspace/candidate/big", big)
-		}, []envOpt{func(c *CollectorConfig) { c.Limits.MaxFileBytes = 32 }}, execproto.CodeFileTooLarge},
+		}, []envOpt{func(c *CollectorConfig) { c.Limits.MaxFileBytes = 32 }}, protocol.CodeFileTooLarge},
 		{"total too large", func(t *testing.T, e *collectorEnv) {
 			e.write(t, "workspace/candidate/a", "0123456789")
 			e.write(t, "session/b", "0123456789")
 			e.write(t, "logs/c", "0123456789")
-		}, []envOpt{func(c *CollectorConfig) { c.Limits.MaxTotal = 25 }}, execproto.CodeTotalTooLarge},
+		}, []envOpt{func(c *CollectorConfig) { c.Limits.MaxTotal = 25 }}, protocol.CodeTotalTooLarge},
 		{"too many files", func(t *testing.T, e *collectorEnv) {
 			for i := range 6 {
 				e.write(t, "logs/f"+strconv.Itoa(i), "x")
 			}
-		}, []envOpt{func(c *CollectorConfig) { c.Limits.MaxEntries = 5 }}, execproto.CodeTooManyFiles},
+		}, []envOpt{func(c *CollectorConfig) { c.Limits.MaxEntries = 5 }}, protocol.CodeTooManyFiles},
 	}
 	seen := map[string]bool{}
 	for _, tc := range cases {
@@ -241,7 +241,7 @@ func TestCollectRejections(t *testing.T) {
 			_, err := e.collect(t)
 			wantStatus(t, err, 422, tc.code)
 			// 整体拒绝：没有任何 bundle 可取。
-			if _, err := e.cl.Do(context.Background(), execproto.PathBundle, nil); !execproto.IsStatus(err, 409, execproto.CodeBundleNotReady) {
+			if _, err := e.cl.Do(context.Background(), protocol.PathBundle, nil); !protocol.IsStatus(err, 409, protocol.CodeBundleNotReady) {
 				t.Fatalf("bundle after rejection: %v", err)
 			}
 			seen[tc.code] = true
@@ -298,8 +298,8 @@ func TestCollectUnreadableFile(t *testing.T) {
 		}
 		return
 	}
-	wantStatus(t, err, 422, execproto.CodeUnreadable)
-	var se *execproto.StatusError
+	wantStatus(t, err, 422, protocol.CodeUnreadable)
+	var se *protocol.StatusError
 	if !errors.As(err, &se) || !bytes.Contains([]byte(se.Msg), []byte("permission denied")) {
 		t.Fatalf("message = %v", err)
 	}
@@ -360,7 +360,7 @@ func TestCollectUnreadableDirectory(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(d, 0o755) })
 	_, err := e.collect(t)
-	wantStatus(t, err, 422, execproto.CodeUnreadable)
+	wantStatus(t, err, 422, protocol.CodeUnreadable)
 }
 
 // 竞态窗口：lstat 之后、open 之后、读完之后被替换/改变，都必须整体失败。
@@ -381,7 +381,7 @@ func TestCollectDetectsReplacementRaces(t *testing.T) {
 			}
 		}
 		_, err := e.collect(t)
-		wantStatus(t, err, 422, execproto.CodeChanged)
+		wantStatus(t, err, 422, protocol.CodeChanged)
 	})
 	t.Run("replaced by different inode same size", func(t *testing.T) {
 		e, p := setup(t)
@@ -393,7 +393,7 @@ func TestCollectDetectsReplacementRaces(t *testing.T) {
 			}
 		}
 		_, err := e.collect(t)
-		wantStatus(t, err, 422, execproto.CodeChanged)
+		wantStatus(t, err, 422, protocol.CodeChanged)
 	})
 	t.Run("resized before open", func(t *testing.T) {
 		e, p := setup(t)
@@ -403,7 +403,7 @@ func TestCollectDetectsReplacementRaces(t *testing.T) {
 			}
 		}
 		_, err := e.collect(t)
-		wantStatus(t, err, 422, execproto.CodeChanged)
+		wantStatus(t, err, 422, protocol.CodeChanged)
 	})
 	t.Run("swapped to fifo before open does not hang", func(t *testing.T) {
 		e, p := setup(t)
@@ -417,7 +417,7 @@ func TestCollectDetectsReplacementRaces(t *testing.T) {
 		go func() { _, err := e.collect(t); done <- err }()
 		select {
 		case err := <-done:
-			wantStatus(t, err, 422, execproto.CodeChanged)
+			wantStatus(t, err, 422, protocol.CodeChanged)
 		case <-time.After(10 * time.Second):
 			t.Fatal("collect hung on FIFO")
 		}
@@ -432,7 +432,7 @@ func TestCollectDetectsReplacementRaces(t *testing.T) {
 			}
 		}
 		_, err := e.collect(t)
-		wantStatus(t, err, 422, execproto.CodeChanged)
+		wantStatus(t, err, 422, protocol.CodeChanged)
 	})
 	t.Run("grown after read", func(t *testing.T) {
 		e, p := setup(t)
@@ -444,7 +444,7 @@ func TestCollectDetectsReplacementRaces(t *testing.T) {
 			}
 		}
 		_, err := e.collect(t)
-		wantStatus(t, err, 422, execproto.CodeChanged)
+		wantStatus(t, err, 422, protocol.CodeChanged)
 	})
 	t.Run("directory swapped to symlink", func(t *testing.T) {
 		e, _ := setup(t)
@@ -456,7 +456,7 @@ func TestCollectDetectsReplacementRaces(t *testing.T) {
 			}
 		}
 		_, err := e.collect(t)
-		wantStatus(t, err, 422, execproto.CodeChanged)
+		wantStatus(t, err, 422, protocol.CodeChanged)
 	})
 }
 
@@ -467,7 +467,7 @@ func TestCollectConflictWhileAliveStopUnaffected(t *testing.T) {
 	e.procs.alive = []int{101, 102, 103}
 
 	_, err := e.collect(t)
-	wantStatus(t, err, 409, execproto.CodeProcessesAlive)
+	wantStatus(t, err, 409, protocol.CodeProcessesAlive)
 
 	stop, err := e.cl.Stop(context.Background())
 	if err != nil {
@@ -495,13 +495,13 @@ func TestStopReportsSurvivors(t *testing.T) {
 	}
 	// 仍有存活者：collect 保持 409。
 	_, err = e.collect(t)
-	wantStatus(t, err, 409, execproto.CodeProcessesAlive)
+	wantStatus(t, err, 409, protocol.CodeProcessesAlive)
 }
 
 func TestBundleBeforeCollectAndAfterDone(t *testing.T) {
 	e := newCollectorEnv(t)
-	_, err := e.cl.Do(context.Background(), execproto.PathBundle, nil)
-	wantStatus(t, err, 409, execproto.CodeBundleNotReady)
+	_, err := e.cl.Do(context.Background(), protocol.PathBundle, nil)
+	wantStatus(t, err, 409, protocol.CodeBundleNotReady)
 }
 
 func TestDoneStopsServe(t *testing.T) {
@@ -512,7 +512,7 @@ func TestDoneStopsServe(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- e.c.Serve(context.Background(), ln) }()
-	cl := &execproto.Client{BaseURL: "http://" + ln.Addr().String(), Key: testKey}
+	cl := &protocol.Client{BaseURL: "http://" + ln.Addr().String(), Key: testKey}
 	if err := cl.Done(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -647,7 +647,7 @@ func TestRealProcessesStopAndCollect(t *testing.T) {
 	})
 
 	_, err := e.collect(t)
-	wantStatus(t, err, 409, execproto.CodeProcessesAlive)
+	wantStatus(t, err, 409, protocol.CodeProcessesAlive)
 
 	stop, err := e.cl.Stop(context.Background())
 	if err != nil {

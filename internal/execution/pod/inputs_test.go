@@ -1,4 +1,4 @@
-package execpod
+package pod
 
 import (
 	"archive/tar"
@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/execproto"
+	"github.com/lorelum/agent-platform/internal/execution/protocol"
 )
 
 var testKey = []byte("0123456789abcdef0123456789abcdef")
@@ -143,28 +143,28 @@ func TestExtractInputsRejectsWithoutResidue(t *testing.T) {
 		limits InputLimits
 		code   string
 	}{
-		{"parent traversal", []tent{f("workspace/../../etc/passwd", "x")}, smallLimits, execproto.CodePathEscape},
-		{"leading traversal", []tent{f("../workspace/x", "x")}, smallLimits, execproto.CodePathEscape},
-		{"absolute", []tent{f("/etc/passwd", "x")}, smallLimits, execproto.CodePathEscape},
-		{"dot component", []tent{f("workspace/./x", "x")}, smallLimits, execproto.CodePathEscape},
-		{"empty component", []tent{f("workspace//x", "x")}, smallLimits, execproto.CodePathEscape},
-		{"symlink entry", []tent{f("workspace/ok", "ok"), {name: "workspace/ln", typ: tar.TypeSymlink, link: "/etc"}}, smallLimits, execproto.CodeLinkEntry},
-		{"hardlink entry", []tent{{name: "workspace/hl", typ: tar.TypeLink, link: "workspace/ok"}}, smallLimits, execproto.CodeLinkEntry},
-		{"fifo entry", []tent{{name: "workspace/p", typ: tar.TypeFifo}}, smallLimits, execproto.CodeEntryType},
-		{"char device", []tent{{name: "workspace/c", typ: tar.TypeChar}}, smallLimits, execproto.CodeEntryType},
-		{"top dir not allowed", []tent{f("etc/x", "x")}, smallLimits, execproto.CodeTopDirNotAllow},
-		{"duplicate file", []tent{f("workspace/a", "1"), f("workspace/a", "2")}, smallLimits, execproto.CodeDuplicatePath},
-		{"file then child", []tent{f("workspace/a", "1"), f("workspace/a/b", "2")}, smallLimits, execproto.CodeDuplicatePath},
-		{"child then file", []tent{f("workspace/a/b", "2"), f("workspace/a", "1")}, smallLimits, execproto.CodeDuplicatePath},
+		{"parent traversal", []tent{f("workspace/../../etc/passwd", "x")}, smallLimits, protocol.CodePathEscape},
+		{"leading traversal", []tent{f("../workspace/x", "x")}, smallLimits, protocol.CodePathEscape},
+		{"absolute", []tent{f("/etc/passwd", "x")}, smallLimits, protocol.CodePathEscape},
+		{"dot component", []tent{f("workspace/./x", "x")}, smallLimits, protocol.CodePathEscape},
+		{"empty component", []tent{f("workspace//x", "x")}, smallLimits, protocol.CodePathEscape},
+		{"symlink entry", []tent{f("workspace/ok", "ok"), {name: "workspace/ln", typ: tar.TypeSymlink, link: "/etc"}}, smallLimits, protocol.CodeLinkEntry},
+		{"hardlink entry", []tent{{name: "workspace/hl", typ: tar.TypeLink, link: "workspace/ok"}}, smallLimits, protocol.CodeLinkEntry},
+		{"fifo entry", []tent{{name: "workspace/p", typ: tar.TypeFifo}}, smallLimits, protocol.CodeEntryType},
+		{"char device", []tent{{name: "workspace/c", typ: tar.TypeChar}}, smallLimits, protocol.CodeEntryType},
+		{"top dir not allowed", []tent{f("etc/x", "x")}, smallLimits, protocol.CodeTopDirNotAllow},
+		{"duplicate file", []tent{f("workspace/a", "1"), f("workspace/a", "2")}, smallLimits, protocol.CodeDuplicatePath},
+		{"file then child", []tent{f("workspace/a", "1"), f("workspace/a/b", "2")}, smallLimits, protocol.CodeDuplicatePath},
+		{"child then file", []tent{f("workspace/a/b", "2"), f("workspace/a", "1")}, smallLimits, protocol.CodeDuplicatePath},
 		{"too many entries", func() []tent {
 			var e []tent
 			for i := range 9 {
 				e = append(e, f("workspace/f"+string(rune('a'+i)), "x"))
 			}
 			return e
-		}(), smallLimits, execproto.CodeTooManyEntries},
-		{"single file too large", []tent{f("workspace/ok", "ok"), f("workspace/big", bigBody)}, smallLimits, execproto.CodeEntryTooLarge},
-		{"total too large", []tent{f("workspace/a", strings.Repeat("x", 60)), f("workspace/b", strings.Repeat("x", 60))}, smallLimits, execproto.CodeExpandedTooBig},
+		}(), smallLimits, protocol.CodeTooManyEntries},
+		{"single file too large", []tent{f("workspace/ok", "ok"), f("workspace/big", bigBody)}, smallLimits, protocol.CodeEntryTooLarge},
+		{"total too large", []tent{f("workspace/a", strings.Repeat("x", 60)), f("workspace/b", strings.Repeat("x", 60))}, smallLimits, protocol.CodeExpandedTooBig},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -181,7 +181,7 @@ func TestExtractInputsRejectsWithoutResidue(t *testing.T) {
 func TestExtractInputsRejectsMalformedArchive(t *testing.T) {
 	root, dir := openTestRoot(t)
 	_, err := ExtractInputs(root, []byte("not gzip"), smallLimits)
-	wantRejectCode(t, err, 422, execproto.CodeBadArchive)
+	wantRejectCode(t, err, 422, protocol.CodeBadArchive)
 
 	// 不可压缩正文，截断落在文件内容中间。
 	noise := make([]byte, 4000)
@@ -190,7 +190,7 @@ func TestExtractInputsRejectsMalformedArchive(t *testing.T) {
 	}
 	good := buildTgz(t, f("workspace/a", string(noise)), f("workspace/b", string(noise)))
 	_, err = ExtractInputs(root, good[:len(good)/2], DefaultInputLimits)
-	wantRejectCode(t, err, 422, execproto.CodeBadArchive)
+	wantRejectCode(t, err, 422, protocol.CodeBadArchive)
 	if left := listAll(t, dir); len(left) != 0 {
 		t.Fatalf("residue: %v", left)
 	}
@@ -212,7 +212,7 @@ func TestExtractInputsRollsBackOnWriteFailure(t *testing.T) {
 		f("workspace/blocker/child", "boom"),
 	)
 	_, err := ExtractInputs(root, tgz, DefaultInputLimits)
-	wantRejectCode(t, err, 500, execproto.CodeWriteFailed)
+	wantRejectCode(t, err, 500, protocol.CodeWriteFailed)
 	left := listAll(t, dir)
 	if len(left) != 2 || left[0] != "workspace" || left[1] != "workspace/blocker" {
 		t.Fatalf("after rollback: %v", left)
@@ -259,10 +259,10 @@ func startInputs(t *testing.T, lim InputLimits) (*Inputs, string, string, <-chan
 
 func TestInputsServeRejectsThenAcceptsThenExits(t *testing.T) {
 	_, dir, url, done := startInputs(t, DefaultInputLimits)
-	c := &execproto.Client{BaseURL: url, Key: testKey}
+	c := &protocol.Client{BaseURL: url, Key: testKey}
 
 	_, err := c.Inputs(context.Background(), buildTgz(t, f("workspace/ok", "ok"), tent{name: "workspace/ln", typ: tar.TypeSymlink, link: "/"}))
-	if !execproto.IsStatus(err, 422, execproto.CodeLinkEntry) {
+	if !protocol.IsStatus(err, 422, protocol.CodeLinkEntry) {
 		t.Fatalf("err = %v, want 422 link_entry", err)
 	}
 	if left := listAll(t, dir); len(left) != 0 {
@@ -293,12 +293,12 @@ func TestInputsServeRejectsThenAcceptsThenExits(t *testing.T) {
 
 func TestInputsServeRejectsOversizeAndUnsigned(t *testing.T) {
 	_, dir, url, _ := startInputs(t, InputLimits{MaxArchiveBytes: 200, MaxEntries: 8, MaxFileBytes: 64, MaxTotalBytes: 100})
-	c := &execproto.Client{BaseURL: url, Key: testKey}
-	if _, err := c.Inputs(context.Background(), bytes.Repeat([]byte("z"), 201)); !execproto.IsStatus(err, http.StatusRequestEntityTooLarge, execproto.CodeBodyTooLarge) {
+	c := &protocol.Client{BaseURL: url, Key: testKey}
+	if _, err := c.Inputs(context.Background(), bytes.Repeat([]byte("z"), 201)); !protocol.IsStatus(err, http.StatusRequestEntityTooLarge, protocol.CodeBodyTooLarge) {
 		t.Fatalf("err = %v, want 413", err)
 	}
 	// 未签名请求不得触达解包。
-	req, _ := http.NewRequest(http.MethodPost, url+execproto.PathInputs, bytes.NewReader(buildTgz(t, f("workspace/evil", "x"))))
+	req, _ := http.NewRequest(http.MethodPost, url+protocol.PathInputs, bytes.NewReader(buildTgz(t, f("workspace/evil", "x"))))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -313,13 +313,13 @@ func TestInputsServeRejectsOversizeAndUnsigned(t *testing.T) {
 }
 func wantStatus(t *testing.T, err error, status int, code string) {
 	t.Helper()
-	if !execproto.IsStatus(err, status, code) {
+	if !protocol.IsStatus(err, status, code) {
 		t.Fatalf("err = %v, want HTTP %d %s", err, status, code)
 	}
 }
 
 // 收集成功后 bundle 必须是合法 tar.gz，MANIFEST 与摘要自洽。
-func readBundle(t *testing.T, data []byte) (map[string]string, []execproto.ManifestEntry) {
+func readBundle(t *testing.T, data []byte) (map[string]string, []protocol.ManifestEntry) {
 	t.Helper()
 	gz, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
@@ -327,7 +327,7 @@ func readBundle(t *testing.T, data []byte) (map[string]string, []execproto.Manif
 	}
 	tr := tar.NewReader(gz)
 	files := map[string]string{}
-	var manifest []execproto.ManifestEntry
+	var manifest []protocol.ManifestEntry
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {

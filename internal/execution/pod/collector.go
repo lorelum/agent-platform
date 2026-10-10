@@ -1,4 +1,4 @@
-package execpod
+package pod
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/execproto"
+	"github.com/lorelum/agent-platform/internal/execution/protocol"
 )
 
 // Procs 抽象“任务 UID 的存活进程”的枚举与终止。
@@ -66,15 +66,15 @@ func NewCollector(cfg CollectorConfig, procs Procs, log *slog.Logger) (*Collecto
 func (c *Collector) Close() error { return c.root.Close() }
 
 // Server 返回签名 HTTP 入口。
-func (c *Collector) Server() *execproto.Server {
-	route := func(h func() execproto.Result) execproto.Route {
-		return execproto.Route{MaxBody: 1 << 10, Handle: func(*http.Request, []byte) execproto.Result { return h() }}
+func (c *Collector) Server() *protocol.Server {
+	route := func(h func() protocol.Result) protocol.Route {
+		return protocol.Route{MaxBody: 1 << 10, Handle: func(*http.Request, []byte) protocol.Result { return h() }}
 	}
-	return &execproto.Server{Key: c.cfg.Key, Routes: map[string]execproto.Route{
-		execproto.PathStop:    route(c.handleStop),
-		execproto.PathCollect: route(c.handleCollect),
-		execproto.PathBundle:  route(c.handleBundle),
-		execproto.PathDone:    route(c.handleDone),
+	return &protocol.Server{Key: c.cfg.Key, Routes: map[string]protocol.Route{
+		protocol.PathStop:    route(c.handleStop),
+		protocol.PathCollect: route(c.handleCollect),
+		protocol.PathBundle:  route(c.handleBundle),
+		protocol.PathDone:    route(c.handleDone),
 	}}
 }
 
@@ -83,20 +83,20 @@ func (c *Collector) Serve(ctx context.Context, ln net.Listener) error {
 	return serveUntil(ctx, c.Server(), ln, c.done)
 }
 
-func internalErr(err error) execproto.Result {
-	return execproto.ErrResult(http.StatusInternalServerError, execproto.CodeInternal, err.Error(), nil)
+func internalErr(err error) protocol.Result {
+	return protocol.ErrResult(http.StatusInternalServerError, protocol.CodeInternal, err.Error(), nil)
 }
 
 // handleStop 对任务 UID 全部进程循环 SIGKILL，直到枚举为空或轮次耗尽。不受 409 限制。
-func (c *Collector) handleStop() execproto.Result {
-	resp := execproto.StopResponse{Remaining: []int{}}
+func (c *Collector) handleStop() protocol.Result {
+	resp := protocol.StopResponse{Remaining: []int{}}
 	for range c.killRounds {
 		pids, err := c.procs.UIDPIDs(c.cfg.TaskUID)
 		if err != nil {
 			return internalErr(err)
 		}
 		if len(pids) == 0 {
-			return execproto.JSONResult(http.StatusOK, resp)
+			return protocol.JSONResult(http.StatusOK, resp)
 		}
 		for _, pid := range pids {
 			if err := c.procs.Kill(pid); err != nil {
@@ -117,11 +117,11 @@ func (c *Collector) handleStop() execproto.Result {
 		resp.Remaining = rem
 	}
 	c.log.Warn("stop: processes remain after kill rounds", "killed", resp.Killed, "remaining", len(rem))
-	return execproto.JSONResult(http.StatusOK, resp)
+	return protocol.JSONResult(http.StatusOK, resp)
 }
 
 // handleCollect：任务 UID 仍有存活进程 → 409；否则收集，违规 → 422。
-func (c *Collector) handleCollect() execproto.Result {
+func (c *Collector) handleCollect() protocol.Result {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -130,7 +130,7 @@ func (c *Collector) handleCollect() execproto.Result {
 		return internalErr(err)
 	}
 	if len(pids) > 0 {
-		return execproto.ErrResult(http.StatusConflict, execproto.CodeProcessesAlive, "task processes still alive",
+		return protocol.ErrResult(http.StatusConflict, protocol.CodeProcessesAlive, "task processes still alive",
 			map[string]any{"pids": pids})
 	}
 
@@ -146,26 +146,26 @@ func (c *Collector) handleCollect() execproto.Result {
 	}
 
 	c.bundle = res.bundle
-	sha := execproto.BodyHash(res.bundle)
+	sha := protocol.BodyHash(res.bundle)
 	// 诊断（#234 未闭合的 bundleVerified=false）：期望摘要与实际字节数。
 	c.log.Info("collect ok", "files", len(res.files), "bundle_sha256", sha, "bundle_bytes", len(res.bundle))
-	return execproto.JSONResult(http.StatusOK, execproto.CollectResponse{
+	return protocol.JSONResult(http.StatusOK, protocol.CollectResponse{
 		Files: res.files, BundleSHA256: sha, BundleBytes: int64(len(res.bundle)),
 	})
 }
 
 // handleBundle 返回最近一次成功 collect 的 bundle。
-func (c *Collector) handleBundle() execproto.Result {
+func (c *Collector) handleBundle() protocol.Result {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.bundle == nil {
-		return execproto.ErrResult(http.StatusConflict, execproto.CodeBundleNotReady, "no successful collect yet", nil)
+		return protocol.ErrResult(http.StatusConflict, protocol.CodeBundleNotReady, "no successful collect yet", nil)
 	}
-	c.log.Info("bundle served", "bundle_sha256", execproto.BodyHash(c.bundle), "bundle_bytes", len(c.bundle))
-	return execproto.Result{Status: http.StatusOK, Body: c.bundle}
+	c.log.Info("bundle served", "bundle_sha256", protocol.BodyHash(c.bundle), "bundle_bytes", len(c.bundle))
+	return protocol.Result{Status: http.StatusOK, Body: c.bundle}
 }
 
-func (c *Collector) handleDone() execproto.Result {
+func (c *Collector) handleDone() protocol.Result {
 	c.doneOnce.Do(func() { close(c.done) })
-	return execproto.JSONResult(http.StatusOK, map[string]string{"status": "bye"})
+	return protocol.JSONResult(http.StatusOK, map[string]string{"status": "bye"})
 }

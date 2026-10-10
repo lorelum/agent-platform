@@ -1,4 +1,4 @@
-package execproto
+package protocol
 
 import (
 	"bytes"

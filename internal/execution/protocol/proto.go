@@ -1,4 +1,4 @@
-// Package execproto 定义 CP 与执行 Pod 内 inputs / collector 之间的签名协议
+// Package protocol 定义 CP 与执行 Pod 内 inputs / collector 之间的签名协议
 // （ADR 0020 决策 5/6）：CP → Pod 单向，每个请求与响应都用收集密钥做 HMAC 认证。
 //
 // 版本（决策 6）：请求带 HeaderVersion；首版只实现 ProtocolVersion 一个版本，
@@ -12,7 +12,7 @@
 //
 // ts 为 Unix 秒，由请求方选定并在响应中回显；响应签名因此同时绑定路径、时间戳、
 // 状态码与体摘要。
-package execproto
+package protocol
 
 import (
 	"crypto/hmac"
@@ -119,10 +119,10 @@ type CollectResponse struct {
 
 // 签名校验错误。
 var (
-	ErrUnsupportedVersion = errors.New("execproto: unsupported protocol version")
-	ErrMissingSignature   = errors.New("execproto: missing signature or timestamp")
-	ErrBadTimestamp       = errors.New("execproto: timestamp outside allowed window")
-	ErrBadSignature       = errors.New("execproto: signature mismatch")
+	ErrUnsupportedVersion = errors.New("protocol: unsupported protocol version")
+	ErrMissingSignature   = errors.New("protocol: missing signature or timestamp")
+	ErrBadTimestamp       = errors.New("protocol: timestamp outside allowed window")
+	ErrBadSignature       = errors.New("protocol: signature mismatch")
 )
 
 // BodyHash 返回 sha256(b) 的十六进制。

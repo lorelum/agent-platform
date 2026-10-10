@@ -7,7 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/lorelum/agent-platform/internal/execpod"
+	"github.com/lorelum/agent-platform/internal/execution/pod"
 )
 
 // runExecPodCommand 处理执行 Pod 里的 `inputs` / `collector` 子命令（ADR 0020 决策 5）。
@@ -20,9 +20,9 @@ func runExecPodCommand(args []string) (handled bool, exitCode int) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	run := execpod.RunInputs
+	run := pod.RunInputs
 	if args[0] == "collector" {
-		run = execpod.RunCollector
+		run = pod.RunCollector
 	}
 	if err := run(ctx, os.Getenv, log); err != nil {
 		log.Error("exited with error", "err", err)

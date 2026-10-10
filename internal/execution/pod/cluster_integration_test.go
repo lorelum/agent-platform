@@ -4,11 +4,11 @@
 // 验证 collector 的安全上下文。需要真实集群与 kubectl，仅在 -tags clusterit 且
 // AP_EXEC_CLUSTER_IT=1 时运行：
 //
-//	AP_EXEC_CLUSTER_IT=1 go test -tags clusterit -run TestClusterCollector -v -timeout 15m ./internal/execpod
+//	AP_EXEC_CLUSTER_IT=1 go test -tags clusterit -run TestClusterCollector -v -timeout 15m ./internal/execution/pod
 //
 // 规模有界：每个 Pod 40 个 sleep 进程。命名空间名固定前缀 ap-exec-it-，测完删除；
 // 不触碰其它命名空间。
-package execpod
+package pod
 
 import (
 	"bytes"
@@ -30,7 +30,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
-	"github.com/lorelum/agent-platform/internal/execproto"
+	"github.com/lorelum/agent-platform/internal/execution/protocol"
 )
 
 const (
@@ -168,7 +168,7 @@ func TestClusterCollector(t *testing.T) {
 		{"no-dac", 0, []corev1.Capability{"KILL"}},
 		{"nonroot-kill", 2000, []corev1.Capability{"KILL"}},
 	}
-	clients := map[string]*execproto.Client{}
+	clients := map[string]*protocol.Client{}
 	for _, v := range variants {
 		if _, err := kc.CoreV1().Pods(ns).Create(ctx, podFor(v, ns), metav1.CreateOptions{}); err != nil {
 			t.Fatalf("PSA baseline rejected pod %s: %v", v.name, err)
@@ -190,7 +190,7 @@ func TestClusterCollector(t *testing.T) {
 			}
 			return false
 		})
-		clients[v.name] = &execproto.Client{
+		clients[v.name] = &protocol.Client{
 			BaseURL: fmt.Sprintf("%s/api/v1/namespaces/%s/pods/%s:9001/proxy", strings.TrimRight(cfg.Host, "/"), ns, v.name),
 			HTTP:    httpc, Key: key,
 		}
@@ -199,7 +199,7 @@ func TestClusterCollector(t *testing.T) {
 	t.Run("spec: stops every task process and reads chmod 000", func(t *testing.T) {
 		c := clients["spec"]
 		_, err := c.Collect(ctx)
-		wantStatus(t, err, http.StatusConflict, execproto.CodeProcessesAlive)
+		wantStatus(t, err, http.StatusConflict, protocol.CodeProcessesAlive)
 
 		stop, err := c.Stop(ctx)
 		if err != nil {
@@ -240,7 +240,7 @@ func TestClusterCollector(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := c.Collect(ctx)
-		wantStatus(t, err, 422, execproto.CodeUnreadable)
+		wantStatus(t, err, 422, protocol.CodeUnreadable)
 	})
 
 	t.Run("non-root + KILL cannot stop", func(t *testing.T) {
@@ -253,7 +253,7 @@ func TestClusterCollector(t *testing.T) {
 			t.Fatalf("stop = %+v, want killed=0 and survivors", stop)
 		}
 		_, err = c.Collect(ctx)
-		wantStatus(t, err, http.StatusConflict, execproto.CodeProcessesAlive)
+		wantStatus(t, err, http.StatusConflict, protocol.CodeProcessesAlive)
 	})
 }
 

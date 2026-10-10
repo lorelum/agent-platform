@@ -1,10 +1,10 @@
-package execpod
+package pod
 
 import (
 	"fmt"
 	"net/http"
 
-	"github.com/lorelum/agent-platform/internal/execproto"
+	"github.com/lorelum/agent-platform/internal/execution/protocol"
 )
 
 // RejectError 是整体拒绝（无截断、无部分结果）：携带 HTTP 状态与可区分的错误码。
@@ -26,10 +26,10 @@ func reject422(code, path, format string, args ...any) *RejectError {
 	return &RejectError{Status: http.StatusUnprocessableEntity, Code: code, Path: path, Msg: fmt.Sprintf(format, args...)}
 }
 
-func (e *RejectError) result() execproto.Result {
+func (e *RejectError) result() protocol.Result {
 	var detail map[string]any
 	if e.Path != "" {
 		detail = map[string]any{"path": e.Path}
 	}
-	return execproto.ErrResult(e.Status, e.Code, e.Msg, detail)
+	return protocol.ErrResult(e.Status, e.Code, e.Msg, detail)
 }
