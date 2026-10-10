@@ -38,7 +38,7 @@ ADR 0018 把「CP 承担无人值守执行、交付结果或跨进程执行恢�
 - 一个 execution 对应一次有界 Pi CLI 调用（`--print --mode json`），不设 attempt/stage 状态。
 - **staged 通过链式 execution 支持。** 这是 #234 要求的显式重新对齐，原因是首批消费者依赖 staged。
   - Pi session 目录作为产物交付。下一次 execution 可以把上一次的 workspace 和 session 作为输入。
-  - wrapper 在固定路径 `/workspace`、`/session` 还原这两份输入，再传 `--session`。
+  - 输入由 `inputs` 容器解包到固定路径 `/workspace`、`/session`（决策 5）；wrapper 不解包、不校验输入，只负责生成模型配置、复制预装依赖、启动 Pi（带 `--session`）。
   - 阶段调度、checkpoint 判定和阶段输入都归 benchmark。平台不关联两次 execution。
 - **输入。** 包括：
   - workspace 包、提示文件；
