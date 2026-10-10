@@ -1,6 +1,6 @@
 # Codex Worker + Paseo 基线（RKE2 core-01 部署基线；k3s 线历史见 git 与 ADR）
 
-> 已验证并固化的部署基线。**worker 供给面已退役（#110，2026-09）**；**静态面（含网关线）已全部移库 infra-gitops `apps/prod/agents/` 并由 Flux 接管（ADR 0016，infra-gitops PR #9 / #10，2026-09-26/27）——ns/CP/router/paseo ingress/网关的 manifest 与部署职责不在本目录**。现存内容 = 密钥脚本 + worker 镜像构建线（Dockerfile/依赖/supervisord，控制面供给的就是这个镜像）。
+> 已验证并固化的部署基线。**worker 供给面已退役（#110，2026-09）**；**静态面（含网关线）已全部移库 infra-gitops `apps/prod/agents/` 并由 Flux 接管（ADR 0016，infra-gitops PR #9 / #10，2026-09-26/27）——ns/CP/router/paseo ingress/网关的 manifest 与部署职责不在本目录**。现存内容 = 密钥脚本、模板、基线配置参照与验证脚本；Codex 镜像资产已迁到 `agents/codex/`，网关 Dockerfile 位于 `deploy/platform/`。
 > 改动需走 PR 并在验证计划内回归。
 > happy 已退役（#56，2026-09-07）；手机通道 = paseo。
 
@@ -45,10 +45,10 @@
 
 | 文件/目录 | 说明 |
 | --- | --- |
-| `Dockerfile.codex-worker` | node:24-trixie-slim digest pin + supervisord + bubblewrap；依赖经 worker-package*.json lockfile 全图安装（**控制面供给的 worker 镜像构建线，保留**） |
-| `worker-package.json` / `worker-package-lock.json` | codex/paseo 依赖图真源（npm ci 精确安装；版本变更改 package 后重新生成 lock） |
-| `Dockerfile.llm-gateway-v2` | Go 网关 v2 镜像（stdlib-only 二进制 + distroless 运行时，digest pin；ADR 0003；nginx 版已退役） |
-| `supervisord.conf` | 双实例进程拓扑定义（codex-app-server / paseo-daemon）——worker 镜像内容（改 = 镜像内容变更，走 SOP） |
+| `../../agents/codex/Dockerfile` | node:24-trixie-slim digest pin + supervisord + bubblewrap；依赖经 worker-package*.json lockfile 全图安装（**控制面供给的 worker 镜像构建线，保留**） |
+| `../../agents/codex/worker-package.json` / `../../agents/codex/worker-package-lock.json` | codex/paseo 依赖图真源（npm ci 精确安装；版本变更改 package 后重新生成 lock） |
+| `../platform/Dockerfile.llm-gateway-v2` | Go 网关 v2 镜像（stdlib-only 二进制 + distroless 运行时，digest pin；ADR 0003；nginx 版已退役） |
+| `../../agents/codex/supervisord.conf` | 双实例进程拓扑定义（codex-app-server / paseo-daemon）——worker 镜像内容（改 = 镜像内容变更，走 SOP） |
 | `config/codex-config.toml` | codex 配置参照（`internal/k8s/defaults/` embed 副本的对源；控制面投影用 embed 副本） |
 | `config/model-catalog.json` | codex 模型目录参照（同上，embed 对源；网关自定义模型窗口/思考档位） |
 | `config/paseo-config.json` | paseo daemon 配置模板（同上，embed 对源） |
@@ -94,7 +94,7 @@ vi config/codex-config.toml       # 改后同步 internal/k8s/defaults/ embed �
 # 或 bump PR 回退旧 image tag（ADR 0016）
 ```
 
-worker 扩缩容 / 镜像升级：走控制面（容器 API / env tag，见下方「关键注意」升级路径）。
+worker 扩缩容 / 镜像升级：走控制面（容器 API / framework_images，见下方「关键注意」升级路径）。
 
 ## paseo 暴露面（#193 RKE2 内网化：集群私有域 + IngressRoute，控制面供给 worker 的手机通道）
 
@@ -132,7 +132,7 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / env tag，见下�
 5. 核对迁移一致性：容器 / session / catalog / 审计记录与迁移前快照逐项对拍
 6. 验收：API healthz/readyz、worker provision/release/wake/purge 冒烟、手机通道探针 + 实连（worker-router 与 ingress 均归 Flux，无需手工接线）
 
-**CP 镜像瘦身（#211）**：生产 CP 只包含静态 Go 二进制、系统 CA 与 UID/GID 1000 的 `/data`，默认 TCP；worker 的 Node/TS runtime 不变。源码 stdio 开发自备 Node，并先构建 `agent-runtime/dist`，不使用生产 CP 镜像。PVC 挂载的写权限仍由 infra-gitops 的 runAsUser/runAsGroup/fsGroup 1000 保证。
+**CP 镜像瘦身（#211）**：生产 CP 只包含静态 Go 二进制、系统 CA 与 UID/GID 1000 的 `/data`，默认 TCP；worker 的 Node/TS runtime 不变。源码 stdio 开发自备 Node，并先构建 `agents/codex/ops-runtime/dist`，不使用生产 CP 镜像。PVC 挂载的写权限仍由 infra-gitops 的 runAsUser/runAsGroup/fsGroup 1000 保证。
 
 本次回退以 infra-gitops 将 CP image pin 改回已验证旧 tag 为主，保持 Recreate 与 SQLite 单写者，不删 PVC。镜像瘦身不改变 DB schema；若同时发布其他 DB 变更，须单独确认旧二进制兼容性。下述历史 host 路径保持原状，本单不新增或撤销其支持，也不以调查该路径作为镜像瘦身的前置条件。
 
@@ -152,9 +152,9 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / env tag，见下�
 | 项 | 值 | 出处 |
 | --- | --- | --- |
 | node 基础镜像 | `node:24-trixie-slim@sha256:8ec5d755…`（worker builder/runtime，Debian 13） | Docker Hub registry 解析 |
-| codex CLI（上游版本） | `@openai/codex@0.153.4`（v1.3 起；0.147 为 v1.1 及以前） | VPS 运行版本采集（= AP-03 实测版本）；真源 `worker-package.json`；paseo 0.7.2 兼容线 spike 验证 |
-| paseo CLI（v1.3 新增） | `@getpaseo/cli@0.7.2` | paseo daemon 接入 worker（#33，方案 A）；真源 `worker-package.json` |
-| codex/paseo 传递依赖 | `worker-package-lock.json` 全图锁定（含 integrity） | `npm install --package-lock-only` 生成；镜像内 `npm ci` 精确安装 |
+| codex CLI（上游版本） | `@openai/codex@0.153.4`（v1.3 起；0.147 为 v1.1 及以前） | VPS 运行版本采集（= AP-03 实测版本）；真源 `../../agents/codex/worker-package.json`；paseo 0.7.2 兼容线 spike 验证 |
+| paseo CLI（v1.3 新增） | `@getpaseo/cli@0.7.2` | paseo daemon 接入 worker（#33，方案 A）；真源 `../../agents/codex/worker-package.json` |
+| codex/paseo 传递依赖 | `../../agents/codex/worker-package-lock.json` 全图锁定（含 integrity） | `npm install --package-lock-only` 生成；镜像内 `npm ci` 精确安装 |
 | 封装版本（本仓镜像） | git tag（如 `baseline-v1.0`），CI 双打 `main` + `sha-<short>` | 发布流见 ci.yml（retag 复用 main 产物） |
 | llm-gateway-v2 基础镜像 | `golang:1.26-alpine@sha256:ce864e72…`（builder）、`gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872…`（runtime） | Docker Hub / gcr.io registry 解析（PR #67 review M2；static 含 ca-certificates 供 apiserver https） |
 
@@ -166,7 +166,7 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / env tag，见下�
 - 共享一个中转站 key：全部会话共享配额/计费。网关化后（PR② 起）key 仅网关 pod 持有，上游换血对 worker 透明。
 - 密钥出库（#22 / AP-11 §6.7）：真实密钥仅存集群 Secret（bootstrap 创建），仓库只留 `*.example`；轮换 = live patch 零 PR。回滚到出库前 tag（≤v1.1）后，旧密文 key 可能已轮换作废——需要密钥操作时用 `bootstrap-secrets.sh` / `kubectl patch` 恢复，勿重放旧密文。
 - 模型通道：用中转站 OpenAI 协议通道的模型；Anthropic 通道无法接 codex（responses→messages 转换不支持）。
-- **llm-gateway-v2（Go 自研网关，ADR 0003 / Issue #66）**：**已接管稳定服务名 `gateway:8080`**（worker 调用地址零变化；切换 = apply_gateway 分阶段——工作负载 Ready 后才切同名 Service selector 并校验 endpoints，异常自动弹回 selector，最后幂等退役 nginx 对象）。配置热载（Secret watch——集合路径 + fieldSelector；k8s 1.36 单对象路径 watch 被当作 get，v2.0 live 教训 #68）；管理面 `gateway-admin-v2:8081`（Bearer admin-token，Secret 第三键，bootstrap 创建）；轮换 = kubectl patch 零重启。nginx 版已退役（镜像 `baseline-v1.x` 留存 GHCR）。**manifest 已移库 infra-gitops `apps/prod/agents/`（ADR 0016 PR2，接管验收 2026-09-27 五项全过：零重启/零漂移/管理者纯正/探针不变/字面值对拍）；镜像 tag 现为该仓 pin（baseline-v2.15，#186 起业务线见 git 史）**，基础镜像 digest 已 pin（builder Dockerfile 仍在本目录）。
+- **llm-gateway-v2（Go 自研网关，ADR 0003 / Issue #66）**：**已接管稳定服务名 `gateway:8080`**（worker 调用地址零变化；切换 = apply_gateway 分阶段——工作负载 Ready 后才切同名 Service selector 并校验 endpoints，异常自动弹回 selector，最后幂等退役 nginx 对象）。配置热载（Secret watch——集合路径 + fieldSelector；k8s 1.36 单对象路径 watch 被当作 get，v2.0 live 教训 #68）；管理面 `gateway-admin-v2:8081`（Bearer admin-token，Secret 第三键，bootstrap 创建）；轮换 = kubectl patch 零重启。nginx 版已退役（镜像 `baseline-v1.x` 留存 GHCR）。**manifest 已移库 infra-gitops `apps/prod/agents/`（ADR 0016 PR2，接管验收 2026-09-27 五项全过：零重启/零漂移/管理者纯正/探针不变/字面值对拍）；镜像 tag 现为该仓 pin（baseline-v2.15，#186 起业务线见 git 史）**，基础镜像 digest 已 pin（builder Dockerfile 位于 deploy/platform）。
 - ws 4500 与 paseo 6767 仅集群内 Service；paseo 入口唯一经集群私有内网链路（CoreDNS rewrite → 私有 Traefik websecureinternal → IngressRoute，ADR 0015）。
 - paseo 手机通道的 **agent 会话**（draft → provider 选 codex）经 `codex app-server` 协议驱动——不弹 CLI trust 询问、不写回 config.toml（未预置 trust 的新目录实测可建 agent），故无需独立 CODEX_HOME/自定义 provider（codex-paseo 曾验证后判定冗余移除）。**terminal 会话**（跑 `codex` CLI TUI）才会弹 trust 询问并撞只读 config——已弃用，手机走 agent 会话。主 codex 的 trust 预置段（`projects."/"` + `projects."/workspace"`，精确匹配不继承父目录）为 CLI/terminal 兜底保留。
 - 模型名注意：llm-gateway 转发的模型带 provider 前缀（`deepseek/deepseek-v4-flash`，非 `deepseek-v4-flash`）；paseo 建 agent 须显式指定模型（CLI `--model` 或 app 选自定义模型——paseo 默认 gpt-6-astra 网关无此 channel）。codex `model_reasoning_effort` 由 paseo 经 `config/read` 读 config.toml 后随 thread 传递（模型不支持则忽略）。
@@ -177,5 +177,5 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / env tag，见下�
   - **worker 线（#206 配置内化）**：无 worker manifest（#110）；期望态为 CP SQLite `framework_images`，不再经 `CONTROL_PLANE_WORKER_IMAGE_REPOSITORY` / `CONTROL_PLANE_WORKER_IMAGE_TAG` 环境变量配置。worker 镜像构建与共享 `baseline-vX.Y` tag 纪律不变；登记映射不代表实现该框架 runtime adapter。
   - 共同顺序：发布 PR → merge → main CI 绿 → `git tag` → release-retag（零重建）→ CP/网关有变更时 infra-gitops bump；worker 有变更时通过管理 API 更新框架映射。worker-only 升级不触碰静态面、不重启 CP。
 - 定版打 tag 前置条件：tag 指向的 commit 其 main CI 须已完成（CI 会把该 commit 的 `sha-<short>` 镜像复制为 `baseline-*` tag，零重建；main CI 未跑完或产物缺失时 tag run 显式失败）。
-- **worker 镜像升级路径（#206，DB 期望态）**：镜像相关内容（Dockerfile.codex-worker / supervisord.conf / worker-package*）→ 本仓 PR → merge / CI → 不可复用的 `baseline-vX.Y` tag → release-retag → 管理 API 更新该框架 repository/tag。这是**该框架全部受管 worker**的期望态变更：running 在后续 60s reconcile 中滚动；released 更新模板但保持 0 副本。HTTP 200 仅证明 DB 提交，不证明 rollout 完成，需核对实际 pod image、副本与 IPC。**反模式：`kubectl set image` / `kubectl edit` worker 镜像**——下一轮会按 DB 映射修回；纳管镜像不同的 worker 也会按该全局映射收敛，不自动改写映射。
+- **worker 镜像升级路径（#206，DB 期望态）**：镜像相关内容（agents/codex/Dockerfile / supervisord.conf / worker-package*）→ 本仓 PR → merge / CI → 不可复用的 `baseline-vX.Y` tag → release-retag → 管理 API 更新该框架 repository/tag。这是**该框架全部受管 worker**的期望态变更：running 在后续 60s reconcile 中滚动；released 更新模板但保持 0 副本。HTTP 200 仅证明 DB 提交，不证明 rollout 完成，需核对实际 pod image、副本与 IPC。**反模式：`kubectl set image` / `kubectl edit` worker 镜像**——下一轮会按 DB 映射修回；纳管镜像不同的 worker 也会按该全局映射收敛，不自动改写映射。
   > 历史（digest pin 时代，v2.14 及以前）：期望态 env 为 `CONTROL_PLANE_WORKER_IMAGE_DIGEST`，tag 打完后需从 CI run 产物复制权威 64 位 digest 再回填 manifest（手抄日志易截断，live 踩过）——回填必须随下一个发布 PR 提交。该环节已随 tag pin 退役，事故形态（截断 digest 被启动校验拒收）一并消灭。

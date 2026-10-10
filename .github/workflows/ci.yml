@@ -97,10 +97,10 @@ jobs:
           node-version: 24
 
       - name: TS typecheck and tests
-        # 测试文件清单的唯一真源是 agent-runtime/package.json 的 test 脚本（#148）：
+        # 测试文件清单的唯一真源是 agents/codex/ops-runtime/package.json 的 test 脚本（#148）：
         # 原先此处硬编码 3 个文件、package.json 列 4 个，仓库实有 5 个
         # → src/handlers/threads.test.ts 与 src/codex/reconcile.test.ts 从未在 CI 运行过
-        working-directory: agent-runtime
+        working-directory: agents/codex/ops-runtime
         run: |
           npm ci
           npm run typecheck
@@ -177,18 +177,18 @@ jobs:
             codex-worker:
               - .github/workflows/ci.yml
               # ts-builder 阶段编译构建上下文的 agent-runtime 源码进镜像
-              # （Dockerfile COPY agent-runtime/{package*,tsconfig,src}→tsc），
+              # （Dockerfile COPY agents/codex/ops-runtime/{package*,tsconfig,src}→tsc），
               # TS 改动即镜像内容变更——v1.10 live 实证：漏配导致 #105 merge
               # 走 Alias 分支复制了陈旧 :main，initialize 修复未进镜像
-              - agent-runtime/**
-              - deploy/baseline/Dockerfile.codex-worker
-              - deploy/baseline/scripts/smoke-worker.py
-              - deploy/baseline/supervisord.conf
-              - deploy/baseline/worker-package.json
-              - deploy/baseline/worker-package-lock.json
+              - agents/codex/ops-runtime/**
+              - agents/codex/Dockerfile
+              - agents/codex/test/smoke-worker.py
+              - agents/codex/supervisord.conf
+              - agents/codex/worker-package.json
+              - agents/codex/worker-package-lock.json
             llm-gateway-v2:
               - .github/workflows/ci.yml
-              - deploy/baseline/Dockerfile.llm-gateway-v2
+              - deploy/platform/Dockerfile.llm-gateway-v2
               - cmd/llm-gateway/**
               - internal/gateway/**
             pi-runtime:
@@ -288,7 +288,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: deploy/baseline/Dockerfile.codex-worker
+          file: agents/codex/Dockerfile
           push: false
           load: true
           tags: agent-platform/codex-worker:ci
@@ -302,14 +302,14 @@ jobs:
           name="worker-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
           docker run --name "$name" --network none -i --entrypoint python3 \
-            agent-platform/codex-worker:ci < deploy/baseline/scripts/smoke-worker.py
+            agent-platform/codex-worker:ci < agents/codex/test/smoke-worker.py
 
       - name: Build llm-gateway-v2 image
         if: needs.preflight.outputs.llm-gateway-v2 == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: deploy/baseline/Dockerfile.llm-gateway-v2
+          file: deploy/platform/Dockerfile.llm-gateway-v2
           push: false
           tags: agent-platform/llm-gateway-v2:ci
           cache-from: type=gha,scope=llm-gateway-v2
@@ -439,7 +439,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: deploy/baseline/Dockerfile.codex-worker
+          file: agents/codex/Dockerfile
           push: true
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/codex-worker:main
@@ -463,7 +463,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: deploy/baseline/Dockerfile.llm-gateway-v2
+          file: deploy/platform/Dockerfile.llm-gateway-v2
           push: true
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/llm-gateway-v2:main

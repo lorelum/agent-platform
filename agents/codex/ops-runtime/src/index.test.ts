@@ -43,7 +43,7 @@ function startRuntime(t: TestContext) {
 }
 
 test('protocol v2 matches schema and only retained methods/events', () => {
-  const schema = JSON.parse(readFileSync(new URL('../../ipc/ipc.schema.json', import.meta.url), 'utf8'));
+  const schema = JSON.parse(readFileSync(new URL('../../../../ipc/ipc.schema.json', import.meta.url), 'utf8'));
   assert.equal(PROTOCOL_VERSION, 2);
   assert.equal(schema.protocolVersion, 2);
   assert.deepEqual(schema.oneOf[0].properties.method.enum, ['hello', 'ping', 'agent/status', 'agent/reload-catalog']);

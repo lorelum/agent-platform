@@ -14,10 +14,10 @@
 # Debian 13；builder/runtime 使用同一基础镜像，避免发行版漂移。
 FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS ts-builder
 WORKDIR /src
-COPY agent-runtime/package.json agent-runtime/package-lock.json ./agent-runtime/
+COPY agents/codex/ops-runtime/package.json agents/codex/ops-runtime/package-lock.json ./agent-runtime/
 RUN cd agent-runtime && npm ci --registry=https://registry.npmmirror.com
-COPY agent-runtime/tsconfig.json agent-runtime/
-COPY agent-runtime/src/ agent-runtime/src/
+COPY agents/codex/ops-runtime/tsconfig.json agent-runtime/
+COPY agents/codex/ops-runtime/src/ agent-runtime/src/
 RUN cd agent-runtime && npx tsc && npm ci --omit=dev --registry=https://registry.npmmirror.com
 
 # --- runtime ---
@@ -37,12 +37,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # 依赖按 lockfile 全图安装（可复现）；bin 经 PATH 供 supervisord 裸命令解析。
 # 注意：npm ci 只认标准文件名，COPY 时重命名（仓库名保持 worker-* 前缀防歧义）
-COPY deploy/baseline/worker-package.json /opt/worker-deps/package.json
-COPY deploy/baseline/worker-package-lock.json /opt/worker-deps/package-lock.json
+COPY agents/codex/worker-package.json /opt/worker-deps/package.json
+COPY agents/codex/worker-package-lock.json /opt/worker-deps/package-lock.json
 RUN npm ci --prefix /opt/worker-deps --omit=dev --registry=https://registry.npmmirror.com
 ENV PATH="/opt/worker-deps/node_modules/.bin:${PATH}"
 
-COPY deploy/baseline/supervisord.conf /etc/supervisor/supervisord.conf
+COPY agents/codex/supervisord.conf /etc/supervisor/supervisord.conf
 # agent-runtime（会话面 TCP 形态，ADR 0002 选项 A）
 COPY --from=ts-builder /src/agent-runtime/dist /opt/agent-runtime/dist
 COPY --from=ts-builder /src/agent-runtime/node_modules /opt/agent-runtime/node_modules
