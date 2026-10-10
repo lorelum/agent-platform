@@ -193,12 +193,12 @@ jobs:
               - internal/gateway/**
             pi-runtime:
               - .github/workflows/ci.yml
-              - executors/pi/**
+              - agents/pi/**
 
       # 只在 Pi 运行时相关改动时跑，不拖累其它 PR 的 verify；真 Pi 1.1.0 对模拟模型端点
       - name: Pi runtime wrapper tests
         if: steps.filter.outputs.pi-runtime == 'true'
-        working-directory: executors/pi
+        working-directory: agents/pi
         run: |
           npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmmirror.com
           npm test
@@ -319,8 +319,8 @@ jobs:
         if: needs.preflight.outputs.pi-runtime == 'true'
         uses: docker/build-push-action@v7
         with:
-          context: executors/pi
-          file: executors/pi/Dockerfile
+          context: agents/pi
+          file: agents/pi/Dockerfile
           push: false
           load: true
           tags: agent-platform/pi-runtime:ci
@@ -338,7 +338,7 @@ jobs:
       - name: Smoke pi-runtime image
         if: needs.preflight.outputs.pi-runtime == 'true'
         timeout-minutes: 10
-        working-directory: executors/pi
+        working-directory: agents/pi
         env:
           RUNTIME_IMAGE: agent-platform/pi-runtime:ci
           APSMOKE_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
@@ -486,8 +486,8 @@ jobs:
         if: needs.preflight.outputs.pi-runtime == 'true'
         uses: docker/build-push-action@v7
         with:
-          context: executors/pi
-          file: executors/pi/Dockerfile
+          context: agents/pi
+          file: agents/pi/Dockerfile
           push: true
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/pi-runtime:main

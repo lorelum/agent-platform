@@ -1,4 +1,4 @@
-// Wrapper behaviour tests (issue #242). Real Pi 1.1.0 (installed by `npm ci` in executors/pi)
+// Wrapper behaviour tests (issue #242). Real Pi 1.1.0 (installed by `npm ci` in agents/pi)
 // against a mock model endpoint; no real model is called. Linux only (Pi's bash tool + POSIX modes).
 
 import assert from "node:assert/strict";

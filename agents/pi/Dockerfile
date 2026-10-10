@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Pi 运行时镜像（ADR 0020 决策 3，#242）：init 容器把 /rt 复制进 emptyDir，任务容器只读挂载后执行。
 # 自包含：Node 24（含 libstdc++/libgcc_s，rpath=$ORIGIN/../lib）+ Pi（锁定版本）+ wrapper。
-# glibc 基线，linux/amd64；musl 任务镜像不支持。build context = executors/pi。
+# glibc 基线，linux/amd64；musl 任务镜像不支持。build context = agents/pi。
 FROM node:24.21.0-bookworm-slim@sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc2ca920407d46d7ec7f87b20 AS build
 RUN apt-get update \
     && apt-get install -y --no-install-recommends patchelf \
