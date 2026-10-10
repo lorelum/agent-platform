@@ -10,7 +10,7 @@ AgentPlatform：自托管 Agent 运行平台（K8s 集群上以容器运行 code
 ## 布局
 
 - `cmd/control-plane` — Go 编排面入口（HTTP + TS runtime 子进程管理）
-- `cmd/llm-gateway` — Go LLM 网关入口（数据面 :8080 代理 + 管理面 :8081，ADR 0003）
+- `cmd/llm-gateway` — Go LLM 网关入口（数据面 :8080 代理 + 执行入口 :8082（逐请求授权，ADR 0021）+ 管理面 :8081，ADR 0003）
 - `internal/` — Go 编排面模块：config / http / storage(SQLite) / runtime(TS 运维 IPC 子进程) / lifecycle(资源编排/独立 wake/对拍) / k8s(client-go 供给与保留资源恢复) / gateway(网关 v2：代理内核/配置快照/Secret watch，stdlib-only)
 - `agent-runtime/` — TS worker 运维面（node）：IPC、app-server WS 连接诊断 + catalog reload（独立 npm 包）
 - `web/` — React 运维控制台（独立 npm 包，容器/目录/网关及登录、详情/编辑路由）与 OpenAPI 类型生成
