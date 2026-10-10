@@ -23,6 +23,9 @@ import (
 )
 
 func main() {
+	if handled, code := runExecPodCommand(os.Args[1:]); handled {
+		os.Exit(code)
+	}
 	// --adopt-worker <id>：存量 worker 纳管登记（#91，一次执行退出）——
 	// 读现网快照 → 归属校验 → owned Secret 读回 → DB（running + refs adopted）。
 	adoptID := flag.String("adopt-worker", "", "存量 worker 纳管登记（container id；执行后退出）")
