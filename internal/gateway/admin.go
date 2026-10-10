@@ -23,6 +23,7 @@ type AdminOptions struct {
 	HealthTTL      time.Duration // 健康缓存 TTL；默认 30s
 	MaxUpdateBytes int64         // PUT 请求体上限；默认 64KiB
 	Now            func() time.Time
+	Exec           *ExecAuth // 执行授权登记；nil 则自建（与 :8082 共享须显式传入同一个）
 	Log            *log.Logger
 }
 
@@ -44,6 +45,9 @@ func (o *AdminOptions) applyDefaults() {
 	}
 	if o.Now == nil {
 		o.Now = time.Now
+	}
+	if o.Exec == nil {
+		o.Exec = NewExecAuth(ExecAuthOptions{Now: o.Now})
 	}
 	if o.Log == nil {
 		o.Log = log.New(io.Discard, "", 0)
@@ -81,7 +85,12 @@ func NewAdminPlane(store *Store, opts AdminOptions) *AdminPlane {
 // 一律 404，与数据面白名单语义保持一致，不使用 ServeMux 的 405 行为。
 func (a *AdminPlane) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 实例 ID 走响应头（所有管理面响应）：health/probe 响应体必须保持原结构，
+		// 旧 CP 严格解码，多一个字段即 bad_response（#241）。
+		w.Header().Set(InstanceIDHeader, a.opts.Exec.InstanceID())
 		switch {
+		case executionAuthPath(r.URL.Path):
+			a.auth(a.handleExecutionAuthorization)(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/healthz":
 			a.handleHealthz(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/admin/config":

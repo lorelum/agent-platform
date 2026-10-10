@@ -60,7 +60,7 @@
   - `DELETE` 同一路径：撤销，幂等。
   - 只接受 admin token。
 - **只存在于进程内存**，不写 Secret，不在 ADR 0019 的范围内。返回 200 表示本进程已登记。
-- **实例 ID。** 网关每次启动随机生成 `instanceId`，登记响应和 `GET /admin/health` 都会返回。CP 据此发现登记丢失，并把在途 execution 标记为 `authorization_lost`（ADR 0020 决策 4），而不是让它表现为模型错误。
+- **实例 ID。** 网关每次启动随机生成 `instanceId`，登记响应体带该字段，并以响应头 `X-Gateway-Instance-Id` 出现在 `:8081` 的全部响应中（含 `GET /admin/health`、`POST /admin/probe`）。**`GET /admin/health` 与 `POST /admin/probe` 的响应体保持原结构不变**：旧 CP 的 `gatewayclient.decodeLimited` 开了 `DisallowUnknownFields`，响应体多一个字段会让旧 CP 的 health/probe 报 bad_response，与「网关先升级」（见迁移）冲突。CP 据此发现登记丢失，并把在途 execution 标记为 `authorization_lost`（ADR 0020 决策 4），而不是让它表现为模型错误。
 - **到期清理。** 网关按到期时间清除登记，并限制登记总数，防止内存无界增长。
 - **单副本 + `Recreate`。** 网关 Deployment 改用 `Recreate`，与 CP 一致。不这样做的话，RollingUpdate 期间新旧 Pod 同时在 Service 后面：登记可能落在即将退出的旧 Pod，请求却被分到没有登记的新 Pod，形成随机 401。改成多副本前须重新评估本 ADR。
 
@@ -121,6 +121,7 @@ CP 受理时只检查本次执行获准的协议、模型和额度，不根据�
   - 未配置的组返回 503；
   - 从执行命名空间访问 `:8080` 和公网会被拒绝；
   - 旧 CP 读取新网关的 `/admin/config` 和 `/admin/upstreams` 不出错；
-  - 网关重启后 `instanceId` 变化，并被 CP 识别；
+  - 网关重启后 `instanceId` 变化（响应头与登记响应体），旧令牌 401，并被 CP 识别；
+  - 旧 CP 的严格解码（`DisallowUnknownFields`）读取新网关的 `/admin/health` 与 `/admin/probe` 不出错，响应体字段与现状一致，实例 ID 只在响应头；
   - 全局缓冲上限触发后返回 503，且不访问上游。
 - 每个启用的协议组都需在其默认渠道上跑通一次 Pi 原生工具轮。

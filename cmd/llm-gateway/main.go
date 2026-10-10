@@ -1,5 +1,6 @@
 // llm-gateway —— LLM 网关 v2 入口（ADR 0003 / Issue #66）。
-// 双监听：数据面 :8080 白名单代理；管理面 :8081 管理 API + 进程级 /healthz。
+// 三监听：数据面 :8080 白名单代理；执行入口 :8082（三协议，逐请求授权，ADR 0021）；
+// 管理面 :8081 管理 API + 授权登记 + 进程级 /healthz。
 // 配置来源默认 k8s（ServiceAccount 读 Secret，watch 热载）；
 // static 源仅限本地开发冒烟（值经 env 注入，绝不写入 manifests/仓库）。
 package main
@@ -22,6 +23,7 @@ import (
 
 const (
 	envDataAddr       = "GATEWAY_DATA_ADDR"
+	envExecAddr       = "GATEWAY_EXEC_ADDR"
 	envAdminAddr      = "GATEWAY_ADMIN_ADDR"
 	envSecretSource   = "GATEWAY_SECRET_SOURCE"
 	envNamespace      = "GATEWAY_NAMESPACE"
@@ -75,16 +77,30 @@ func run() error {
 		DialTimeout:   cfg.dialTimeout,
 		IdleTimeout:   cfg.idleTimeout,
 	})
+	execAuth := gateway.NewExecAuth(gateway.ExecAuthOptions{})
+	exec := gateway.NewExecPlane(store, execAuth, gateway.ExecPlaneOptions{DataPlaneOptions: gateway.DataPlaneOptions{
+		HeaderTimeout: cfg.headerTimeout,
+		DialTimeout:   cfg.dialTimeout,
+		IdleTimeout:   cfg.idleTimeout,
+	}})
 	admin := gateway.NewAdminPlane(store, gateway.AdminOptions{
 		ProbeTimeout: cfg.probeTimeout,
 		HealthTTL:    cfg.healthTTL,
+		Exec:         execAuth,
 		Log:          logger,
 	})
+	go execAuth.RunSweeper(ctx, time.Minute)
 
 	// 不设 WriteTimeout：SSE 流式响应无总时长上限（ADR 0003）
 	dataSrv := &http.Server{
 		Addr:              cfg.dataAddr,
 		Handler:           data,
+		ReadHeaderTimeout: 30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	execSrv := &http.Server{
+		Addr:              cfg.execAddr,
+		Handler:           exec,
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
@@ -95,14 +111,16 @@ func run() error {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 3)
 	go func() { errCh <- dataSrv.ListenAndServe() }()
+	go func() { errCh <- execSrv.ListenAndServe() }()
 	go func() { errCh <- adminSrv.ListenAndServe() }()
 
 	select {
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			_ = dataSrv.Close()
+			_ = execSrv.Close()
 			_ = adminSrv.Close()
 			return fmt.Errorf("监听失败: %w", err)
 		}
@@ -112,7 +130,7 @@ func run() error {
 	shCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var firstErr error
-	for _, srv := range []*http.Server{dataSrv, adminSrv} {
+	for _, srv := range []*http.Server{dataSrv, execSrv, adminSrv} {
 		if err := srv.Shutdown(shCtx); err != nil {
 			_ = srv.Close() // drain 超限则强制断开（SSE 在途流有界收尾）
 			if firstErr == nil {
@@ -124,21 +142,22 @@ func run() error {
 }
 
 type runtimeConfig struct {
-	dataAddr, adminAddr string
-	source              gateway.SecretStore
-	matrix              gateway.UpstreamMatrixPolicy
-	maxBodyBytes        int64
-	headerTimeout       time.Duration
-	dialTimeout         time.Duration
-	idleTimeout         time.Duration
-	probeTimeout        time.Duration
-	healthTTL           time.Duration
+	dataAddr, adminAddr, execAddr string
+	source                        gateway.SecretStore
+	matrix                        gateway.UpstreamMatrixPolicy
+	maxBodyBytes                  int64
+	headerTimeout                 time.Duration
+	dialTimeout                   time.Duration
+	idleTimeout                   time.Duration
+	probeTimeout                  time.Duration
+	healthTTL                     time.Duration
 }
 
 // loadConfig 全部 fail-closed：非法 env 启动即报错，不降级默认继续。
 func loadConfig() (runtimeConfig, error) {
 	c := runtimeConfig{
 		dataAddr:  envStr(envDataAddr, ":8080"),
+		execAddr:  envStr(envExecAddr, ":8082"),
 		adminAddr: envStr(envAdminAddr, ":8081"),
 	}
 	var err error
