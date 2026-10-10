@@ -43,9 +43,9 @@
 
 ## 测试
 
-- `npm ci --ignore-scripts && npm test`：真 Pi 1.1.0 对 `test/mock-model.mjs`（模拟 OpenAI 兼容端点，不调用真实模型）；仅 Linux。CI 在 `verify` job 运行。
-- `docker build -f deploy/platform/Dockerfile.pi-runtime -t ap-pi-runtime:dev .`（仓库根为上下文），然后 `RUNTIME_IMAGE=ap-pi-runtime:dev node test/image-smoke.mjs`：需 docker。把运行时注入 Node 22 / glibc 任务镜像，在非 root、drop ALL、no-new-privileges、只读根文件系统下跑 Pi 工具调用与 `--session` 恢复，并检查 musl 失败形态。CI 在 `image-build` job 运行。
+- `npm ci --ignore-scripts && npm test`：真 Pi 1.1.0 对 `test/mock-model.mjs`（模拟 OpenAI 兼容端点，不调用真实模型）；仅 Linux。CI 在 `preflight` job 中、仅 `executors/pi/**` 变更时运行。
+- `docker build -t ap-pi-runtime:dev .`（本目录为上下文），然后 `RUNTIME_IMAGE=ap-pi-runtime:dev node test/image-smoke.mjs`：需 docker。把运行时注入 Node 22 / glibc 任务镜像，在非 root、drop ALL、no-new-privileges、只读根文件系统下跑 Pi 工具调用与 `--session` 恢复，并检查 musl 失败形态。CI 在 `image-build` job 运行；脚本创建的容器/卷/网络带 `apsmoke=1` label，CI 末尾兜底清理。
 
 ## 发布
 
-遵循 ADR 0016：本仓发布 PR 不预引 tag → merge → main CI 构建并推 `pi-runtime:main` / `sha-<short>` → `git tag baseline-vX.Y` → release-retag 零重建复制为同名 tag。镜像引用以 tag 或 digest 固定，tag 不可复用。升级 Pi = 改 `package.json`/`package-lock.json` 并发布新镜像；升级后须对（环境，运行时）组合重新准入（ADR 0020 决策 3）。不手动 `docker push`。
+遵循 ADR 0016：本仓发布 PR 不预引 tag → merge → main CI 构建并推 `pi-runtime:main` / `sha-<short>` → `git tag baseline-vX.Y` → release-retag 零重建复制为同名 tag。镜像引用以 tag 或 digest 固定，tag 不可复用。升级 Pi = 改 `package.json`/`package-lock.json` 并发布新镜像；升级后须对（环境，运行时）组合重新准入（ADR 0020 决策 3）。不手动 `docker push`。注意：对未改动本目录的提交，`push-ghcr` 走 alias 分支，依赖 `pi-runtime:main` 已存在（首次随本目录合入时由构建分支产生）；缺失时显式失败，不静默重建。

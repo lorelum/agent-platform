@@ -106,13 +106,6 @@ jobs:
           npm run typecheck
           npm test
 
-      - name: Pi runtime wrapper tests
-        # 真 Pi 1.1.0（pi-runtime/package-lock.json 锁定）对模拟模型端点；覆盖 wrapper 行为
-        working-directory: pi-runtime
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm test
-
   # 契约漂移闸门 + 前端构建 + 镜像变更判定，合成一个 job（#148）。
   # 计费按 job 向上取整到分钟：detect(真实 6s) / contract-gen(13s，现并为 preflight) / web-build(17s)
   # 三个 sub-minute job 实测白占周期用量约 31%（16 天窗口里 sub-minute job 合计
@@ -200,8 +193,15 @@ jobs:
               - internal/gateway/**
             pi-runtime:
               - .github/workflows/ci.yml
-              - pi-runtime/**
-              - deploy/platform/Dockerfile.pi-runtime
+              - executors/pi/**
+
+      # 只在 Pi 运行时相关改动时跑，不拖累其它 PR 的 verify；真 Pi 1.1.0 对模拟模型端点
+      - name: Pi runtime wrapper tests
+        if: steps.filter.outputs.pi-runtime == 'true'
+        working-directory: executors/pi
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmmirror.com
+          npm test
 
       - name: Regenerate web API types
         # 唯一 gen:api 目标（#183 移除了 agent-runtime 侧零使用目标：
@@ -319,8 +319,8 @@ jobs:
         if: needs.preflight.outputs.pi-runtime == 'true'
         uses: docker/build-push-action@v7
         with:
-          context: .
-          file: deploy/platform/Dockerfile.pi-runtime
+          context: executors/pi
+          file: executors/pi/Dockerfile
           push: false
           load: true
           tags: agent-platform/pi-runtime:ci
@@ -338,10 +338,18 @@ jobs:
       - name: Smoke pi-runtime image
         if: needs.preflight.outputs.pi-runtime == 'true'
         timeout-minutes: 10
-        working-directory: pi-runtime
+        working-directory: executors/pi
         env:
           RUNTIME_IMAGE: agent-platform/pi-runtime:ci
         run: node test/image-smoke.mjs
+
+      # runner 被强杀时 finally 清理不会执行；自托管机与生产共用，按 label 兜底清理
+      - name: Cleanup pi-runtime smoke leftovers
+        if: always() && needs.preflight.outputs.pi-runtime == 'true'
+        run: |
+          docker ps -aq --filter label=apsmoke=1 | xargs -r docker rm -f
+          docker network ls -q --filter label=apsmoke=1 | xargs -r docker network rm
+          docker volume ls -q --filter label=apsmoke=1 | xargs -r docker volume rm -f
 
   # main：受影响镜像一次 build+push（不再先 no-push 再重建，#14）；
   # tag 双打 main + sha-<short>；本轮未重建的镜像把 main digest 别名为
@@ -475,8 +483,8 @@ jobs:
         if: needs.preflight.outputs.pi-runtime == 'true'
         uses: docker/build-push-action@v7
         with:
-          context: .
-          file: deploy/platform/Dockerfile.pi-runtime
+          context: executors/pi
+          file: executors/pi/Dockerfile
           push: true
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/pi-runtime:main

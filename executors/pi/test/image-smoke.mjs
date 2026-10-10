@@ -2,7 +2,7 @@
 // the way the Pod will do it (init copy -> read-only mount), run with the execution security
 // context (non-root, drop ALL, no-new-privileges, read-only rootfs) against a mock model.
 //
-//   RUNTIME_IMAGE=ap-pi-runtime:dev node test/image-smoke.mjs
+//   docker build -t ap-pi-runtime:dev . && RUNTIME_IMAGE=ap-pi-runtime:dev node test/image-smoke.mjs
 //
 // Needs docker only; nothing is pushed anywhere. Prints a JSON summary (sizes, copy timings).
 
@@ -14,8 +14,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const RUNTIME = process.env.RUNTIME_IMAGE || "ap-pi-runtime:dev";
-const TASK_BASE = process.env.TASK_BASE_IMAGE || "node:22.23.3-bookworm-slim";
-const MUSL = process.env.MUSL_IMAGE || "alpine:3.20";
+// Pinned like the Dockerfile base images: a moving tag must not break CI.
+const TASK_BASE = process.env.TASK_BASE_IMAGE || "node:22.23.3-bookworm-slim@sha256:c3de60bf2f9dd0ac6370e6117950ff62d6e339527e7472301c9c78a017978392";
+const MUSL = process.env.MUSL_IMAGE || "alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const id = `${process.pid}-${Date.now().toString(36)}`;
 const n = (s) => `apsmoke-${id}-${s}`;
@@ -23,8 +24,11 @@ const UID = "10001:10001";
 const CARD = "PRACTICE-CARD-7f3a91";
 const TOKEN = "tok-exec-smoke-0123456789";
 
-const docker = (args, opts = {}) => execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...opts });
-const dockerTry = (args, opts = {}) => spawnSync("docker", args, { encoding: "utf8", ...opts });
+// Everything created here carries label apsmoke=1 so CI can sweep leftovers if the runner is killed.
+const L = ["--label", "apsmoke=1"];
+const label = (a) => (a[0] === "run" ? ["run", ...L, ...a.slice(1)] : ["volume", "network"].includes(a[0]) && a[1] === "create" ? [a[0], "create", ...L, ...a.slice(2)] : a);
+const docker = (args, opts = {}) => execFileSync("docker", label(args), { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...opts });
+const dockerTry = (args, opts = {}) => spawnSync("docker", label(args), { encoding: "utf8", ...opts });
 const vols = ["rt", "workspace", "session", "logs", "scratch", "scratch2", "logs2", "inputs"].map(n);
 const [rt, workspace, session, logs, scratch, scratch2, logs2, inputs] = vols;
 const net = n("net");
