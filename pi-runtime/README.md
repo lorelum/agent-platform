@@ -44,7 +44,7 @@
 ## 测试
 
 - `npm ci --ignore-scripts && npm test`：真 Pi 1.1.0 对 `test/mock-model.mjs`（模拟 OpenAI 兼容端点，不调用真实模型）；仅 Linux。CI 在 `verify` job 运行。
-- `RUNTIME_IMAGE=<tag> node test/image-smoke.mjs`：需 docker。把运行时注入 Node 22 / glibc 任务镜像，在非 root、drop ALL、no-new-privileges、只读根文件系统下跑 Pi 工具调用与 `--session` 恢复，并检查 musl 失败形态。CI 在 `image-build` job 运行。
+- `docker build -f deploy/platform/Dockerfile.pi-runtime -t ap-pi-runtime:dev .`（仓库根为上下文），然后 `RUNTIME_IMAGE=ap-pi-runtime:dev node test/image-smoke.mjs`：需 docker。把运行时注入 Node 22 / glibc 任务镜像，在非 root、drop ALL、no-new-privileges、只读根文件系统下跑 Pi 工具调用与 `--session` 恢复，并检查 musl 失败形态。CI 在 `image-build` job 运行。
 
 ## 发布
 

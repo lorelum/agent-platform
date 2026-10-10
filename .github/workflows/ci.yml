@@ -107,8 +107,8 @@ jobs:
           npm test
 
       - name: Pi runtime wrapper tests
-        # 真 Pi 1.1.0（deploy/runtime/package-lock.json 锁定）对模拟模型端点；覆盖 wrapper 行为
-        working-directory: deploy/runtime
+        # 真 Pi 1.1.0（pi-runtime/package-lock.json 锁定）对模拟模型端点；覆盖 wrapper 行为
+        working-directory: pi-runtime
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm test
@@ -200,7 +200,8 @@ jobs:
               - internal/gateway/**
             pi-runtime:
               - .github/workflows/ci.yml
-              - deploy/runtime/**
+              - pi-runtime/**
+              - deploy/platform/Dockerfile.pi-runtime
 
       - name: Regenerate web API types
         # 唯一 gen:api 目标（#183 移除了 agent-runtime 侧零使用目标：
@@ -318,8 +319,8 @@ jobs:
         if: needs.preflight.outputs.pi-runtime == 'true'
         uses: docker/build-push-action@v7
         with:
-          context: deploy/runtime
-          file: deploy/runtime/Dockerfile
+          context: .
+          file: deploy/platform/Dockerfile.pi-runtime
           push: false
           load: true
           tags: agent-platform/pi-runtime:ci
@@ -337,7 +338,7 @@ jobs:
       - name: Smoke pi-runtime image
         if: needs.preflight.outputs.pi-runtime == 'true'
         timeout-minutes: 10
-        working-directory: deploy/runtime
+        working-directory: pi-runtime
         env:
           RUNTIME_IMAGE: agent-platform/pi-runtime:ci
         run: node test/image-smoke.mjs
@@ -474,8 +475,8 @@ jobs:
         if: needs.preflight.outputs.pi-runtime == 'true'
         uses: docker/build-push-action@v7
         with:
-          context: deploy/runtime
-          file: deploy/runtime/Dockerfile
+          context: .
+          file: deploy/platform/Dockerfile.pi-runtime
           push: true
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/pi-runtime:main
