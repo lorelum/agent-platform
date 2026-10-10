@@ -95,7 +95,7 @@ ADR 0018 把「CP 承担无人值守执行、交付结果或跨进程执行恢�
   - 收集密钥只挂载到 `inputs` 和 `collector`；模型令牌的 Secret 只挂载到 `task`。
   - 工作卷是带 sizeLimit 的 emptyDir。`shareProcessNamespace: true` 只是为了让 `collector` 能停止任务进程。
   - 不用 native sidecar：所有普通容器退出后，kubelet 会终止 sidecar，任务退出后就没有可靠的收集窗口。
-- **安全上下文。** `runtime`、`inputs`、`task` 非 root。`collector` 以 UID 0 运行：它要对任务 UID 的进程发信号，并读取任务写下的受限文件，非 root 在 PSA 与 `no_new_privs` 下不能依靠客器 cap 拿到 `KILL`（门槛 1 实测了非 root + `KILL` 无效）。全部容器：`allowPrivilegeEscalation: false`、seccomp `RuntimeDefault`、只读根文件系统、drop ALL；只有 `collector` 加回 `KILL` 与 `DAC_OVERRIDE`。这些由 CP 渲染，并有测试钉住。
+- **安全上下文。** `runtime`、`inputs`、`task` 非 root。`collector` 以 UID 0 运行：它要对任务 UID 的进程发信号，并读取任务写下的受限文件，非 root 在 PSA 与 `no_new_privs` 下不能依靠容器 cap 拿到 `KILL`（门槛 1 实测了非 root + `KILL` 无效）。全部容器：`allowPrivilegeEscalation: false`、seccomp `RuntimeDefault`、只读根文件系统、drop ALL；只有 `collector` 加回 `KILL` 与 `DAC_OVERRIDE`。这些由 CP 渲染，并有测试钉住。
 - **可写目录。** 只读根文件系统下，`task` 的 HOME（含 `~/.cache`）、`PI_CODING_AGENT_DIR` 和 `/tmp` 由单独的 emptyDir 提供，计入同一个大小上限。这些目录不进入产物，产物只包括声明的候选目录、session 和日志。
 - **终止事实。** 以 kubelet 上报的 `task` 容器状态为准：退出码、信号、OOMKilled。wrapper 记录的 Pi 退出码只是标明来源的补充；Pi 退出 0 不代表任务成功。
 - **停止。**
@@ -104,7 +104,7 @@ ADR 0018 把「CP 承担无人值守执行、交付结果或跨进程执行恢�
 - **通信。** 只有一个方向：CP → Pod，包括推送输入、调用 stop/collect、拉取产物。执行命名空间不能主动访问 CP；NetworkPolicy 只允许 CP 进入该端口。
   - 每个请求和响应都用收集密钥做 HMAC 认证。
   - 任务共享网络命名空间，可能抢占 `collector` 的端口，但读不到密钥，所以抢占只会让收集失败（记为产物不可用），不能伪造产物。
-  - `collector` 的 collect 与 stop 都要求两个条件同时成立：CP 通过 kubelet 状态确认 `task` 已终止；collector 本身确认任务 UID 下已无存活进程，否则返回 409。collector 侧的进程检查在原型中已实现，但未单独测试；kubelet 侧的条件由 CP 实现。
+  - collect 要求两个条件同时成立：CP 通过 kubelet 状态确认 `task` 已终止；collector 本身确认任务 UID 下已无存活进程，否则返回 409。stop 不受此限制，它就是用来终止这些进程的。collector 侧的进程检查在原型中已实现，但未单独测试；kubelet 侧的条件由 CP 实现。
 - **收集。** CP 确认 `task` 终止后调用 `collector`：
   - 只遍历声明的候选目录、session 目录和日志，排除依赖映射的目标路径；
   - 只收常规文件和目录，拒绝符号链接和特殊文件；
@@ -148,7 +148,8 @@ ADR 0018 把「CP 承担无人值守执行、交付结果或跨进程执行恢�
 - 门槛 1、2、3 原型通过，并据此修正了决策 1 与 5。
 - 门槛 1 补测（替代镜像，script 模式）：依赖目录（`workspace/app/node_modules`，含构建缓存 `node_modules/.cache`）经排除后不进入候选产物，不排除的对照组则会进入；`$HOME` 与 `/tmp` 中的写入不进入产物；rootfs 只读。task 启动时输入已就位且 collector 的 9001 已监听，kubelet 时间顺序为 inputs 完成 → collector 启动 → task 启动（秒级精度）。
 - 门槛 1 未闭合：首次 probe 的 bundle 校验失败，根因仍未查明。同一场景补测 5 次全部通过，并记录了原始与期望 SHA，复发时可直接定位。收集结果以签名 + SHA 校验，失败时不解包，产物不可用，属于失败封闭。
-- Pi 模式未在补测中重跑：清理时误删了 wrapper 源码，补测使用按 script 模式重建的 wrapper。Pi 相关结论（S1、S3、S5）来自重建前的运行，无法从仓库复现。
+- Pi 模式未在补测中重跑：原型 wrapper 是一次性脚本，未留存，补测用 script 模式重建。Pi 相关结论来自先前的运行，不能从仓库复现，需在运行时镜像实现时用 CI 重新验证。
+- 门槛 2 是本地原型，不涉及集群。“CP 离线时在途请求继续”只证明数据面路径上没有 CP 调用，没有真实断开 CP 进程，需在实现验收中补真实的离线演练。
 - 门槛 4 未做，已移到实现验收。
 - 以上都在平台替代镜像上完成，benchmark formal 镜像未测；Pi 为 1.1.0。
 
