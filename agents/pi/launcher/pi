@@ -1,0 +1,4 @@
+#!/bin/sh
+# `pi` entry for PATH=/rt/bin:$PATH (admission probe: `pi --version`).
+d=$(cd "$(dirname "$0")/.." && pwd) || exit 1
+exec "$d/bin/node" "$d/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js" "$@"

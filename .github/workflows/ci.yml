@@ -132,6 +132,7 @@ jobs:
       control-plane: ${{ steps.filter.outputs.control-plane }}
       codex-worker: ${{ steps.filter.outputs.codex-worker }}
       llm-gateway-v2: ${{ steps.filter.outputs.llm-gateway-v2 }}
+      pi-runtime: ${{ steps.filter.outputs.pi-runtime }}
 
     steps:
       - name: Checkout
@@ -190,6 +191,17 @@ jobs:
               - deploy/baseline/Dockerfile.llm-gateway-v2
               - cmd/llm-gateway/**
               - internal/gateway/**
+            pi-runtime:
+              - .github/workflows/ci.yml
+              - agents/pi/**
+
+      # 只在 Pi 运行时相关改动时跑，不拖累其它 PR 的 verify；真 Pi 1.1.0 对模拟模型端点
+      - name: Pi runtime wrapper tests
+        if: steps.filter.outputs.pi-runtime == 'true'
+        working-directory: agents/pi
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmmirror.com
+          npm test
 
       - name: Regenerate web API types
         # 唯一 gen:api 目标（#183 移除了 agent-runtime 侧零使用目标：
@@ -230,7 +242,8 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       (needs.preflight.outputs.control-plane == 'true' ||
       needs.preflight.outputs.codex-worker == 'true' ||
-      needs.preflight.outputs.llm-gateway-v2 == 'true')
+      needs.preflight.outputs.llm-gateway-v2 == 'true' ||
+      needs.preflight.outputs.pi-runtime == 'true')
 
     steps:
       - name: Checkout
@@ -302,6 +315,45 @@ jobs:
           cache-from: type=gha,scope=llm-gateway-v2
           cache-to: type=gha,scope=llm-gateway-v2,mode=min
 
+      - name: Build pi-runtime image
+        if: needs.preflight.outputs.pi-runtime == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: agents/pi
+          file: agents/pi/Dockerfile
+          push: false
+          load: true
+          tags: agent-platform/pi-runtime:ci
+          cache-from: type=gha,scope=pi-runtime
+          cache-to: type=gha,scope=pi-runtime,mode=min
+
+      # 把运行时注入 Node 22 / glibc 任务镜像，在 非 root + drop ALL + 只读根文件系统 下
+      # 对模拟模型端点跑 Pi 工具调用、--session 恢复、musl 失败可区分（不调用真实模型）
+      - name: Setup Node for pi-runtime smoke
+        if: needs.preflight.outputs.pi-runtime == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Smoke pi-runtime image
+        if: needs.preflight.outputs.pi-runtime == 'true'
+        timeout-minutes: 10
+        working-directory: agents/pi
+        env:
+          RUNTIME_IMAGE: agent-platform/pi-runtime:ci
+          APSMOKE_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: node test/image-smoke.mjs
+
+      # runner 被强杀时 finally 清理不会执行；自托管机与生产共用，按 label 兜底清理
+      - name: Cleanup pi-runtime smoke leftovers
+        if: always() && needs.preflight.outputs.pi-runtime == 'true'
+        env:
+          APSMOKE_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          docker ps -aq --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker rm -f
+          docker network ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker network rm
+          docker volume ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker volume rm -f
+
   # main：受影响镜像一次 build+push（不再先 no-push 再重建，#14）；
   # tag 双打 main + sha-<short>；本轮未重建的镜像把 main digest 别名为
   # sha-<short>（秒级、零构建），保证每个 main commit 都有全量不可变
@@ -338,7 +390,8 @@ jobs:
         run: |
           echo ">> changes: control-plane=${{ needs.preflight.outputs.control-plane }}" \
                "codex-worker=${{ needs.preflight.outputs.codex-worker }}" \
-               "llm-gateway-v2=${{ needs.preflight.outputs.llm-gateway-v2 }}"
+               "llm-gateway-v2=${{ needs.preflight.outputs.llm-gateway-v2 }}" \
+               "pi-runtime=${{ needs.preflight.outputs.pi-runtime }}"
 
       - name: Login to GHCR
         uses: docker/login-action@v4
@@ -429,6 +482,30 @@ jobs:
           echo ">> alias ${DST} <- ${SRC} (src-digest=${SRC_DIGEST})"
           docker buildx imagetools create -t "$DST" "$SRC"
 
+      - name: Build and push pi-runtime image
+        if: needs.preflight.outputs.pi-runtime == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: agents/pi
+          file: agents/pi/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/pi-runtime:main
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/pi-runtime:sha-${{ env.SHORT_SHA }}
+          cache-from: type=gha,scope=pi-runtime
+          cache-to: type=gha,scope=pi-runtime,mode=max
+
+      - name: Alias pi-runtime sha tag (no rebuild)
+        if: needs.preflight.outputs.pi-runtime != 'true'
+        run: |
+          set -euo pipefail
+          SRC="ghcr.io/${IMAGE_REPOSITORY}/pi-runtime:main"
+          DST="ghcr.io/${IMAGE_REPOSITORY}/pi-runtime:sha-${SHORT_SHA}"
+          SRC_DIGEST=$(docker buildx imagetools inspect "$SRC" \
+            --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || echo unknown)
+          echo ">> alias ${DST} <- ${SRC} (src-digest=${SRC_DIGEST})"
+          docker buildx imagetools create -t "$DST" "$SRC"
+
   # tag（baseline-*）：零构建、零上游 clone——把该 commit 的 sha-<short> 复制为
   # release tag（#14：发布复用 main 已验证产物，不再重复编译同一固定 SHA）。
   # 源 tag 缺失时 imagetools 非零退出、job 显式失败，不静默重建；
@@ -473,7 +550,7 @@ jobs:
           #   git revert / bump PR 回退旧 tag；紧急路径 kubectl set image 须先
           #   flux suspend，否则下轮 reconcile（≤10m）顶回，见 infra-gitops
           #   apps/prod/agents/README 紧急刹车条目）
-          for img in control-plane codex-worker llm-gateway-v2; do
+          for img in control-plane codex-worker llm-gateway-v2 pi-runtime; do
             echo ">> ${img}:${RELEASE_TAG} <- sha-${SHORT_SHA}"
             docker buildx imagetools create \
               -t "ghcr.io/${IMAGE_REPOSITORY}/${img}:${RELEASE_TAG}" \

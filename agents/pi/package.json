@@ -1,0 +1,14 @@
+{
+  "name": "ap-pi-runtime",
+  "version": "0.0.0",
+  "private": true,
+  "description": "AgentPlatform Pi runtime image (ADR 0020 decision 3): pinned Pi + wrapper",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "node --test test/wrapper.test.mjs"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.1.0"
+  }
+}

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Task container entrypoint: ap-run <wrapper args>. The wrapper reads its config from env.
+d=$(cd "$(dirname "$0")/.." && pwd) || exit 1
+exec "$d/bin/node" "$d/wrapper/wrapper.mjs" "$@"
