@@ -267,3 +267,7 @@ done < "$MAINT_DIR/workers.txt"
 - **回退**：冻结管理写 → 先回退 Gateway → 再回退 CP → 核验后解除冻结。新网关的 `/admin/config`、`/admin/upstreams` 结构不变，混版窗口内旧 CP 读写不受影响，但按 ADR 0019 仍保持该顺序。已写入的 `chat-*` / `messages-*` 键留在 Secret 中，旧网关不读取，也不把它们当作预置组；已配置的 chat/messages 槽没有清空接口（本 PR 不提供），需要清理时由集群侧 patch 删除这两对键。
 - **轮换 key**：同一预置组可能同时是多个协议的默认项；改组凭据后，对每个引用它的协议分别重新 activate（ADR 0021 代价段）。
 - 真实集群升级、回退与 Recreate 中断时长未在本仓验证，证据补到 #236 / 发布 PR。
+
+## 执行 Pod 协议升级（ADR 0020 决策 6，#243）
+
+`inputs` / `collector` 与 CP 的签名协议带版本字段，首版只有一个版本，未知版本被拒绝。因此**协议版本变化的 CP 升级**须先停止受理新 execution，等在途 execution 全部结束（或其 Pod 被删除）后再升级 CP；否则在途 Pod 里的旧 `collector` 会拒绝新 CP 的请求，产物不可用。协议版本未变的升级不受此限。出现第二个版本时，若选择保持兼容，则本节作废。
