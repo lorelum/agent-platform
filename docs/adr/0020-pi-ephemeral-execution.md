@@ -146,7 +146,9 @@ ADR 0018 把「CP 承担无人值守执行、交付结果或跨进程执行恢�
 **当前状态（2026-10-10）**，原型结果见 [#234 评论](https://github.com/lorelum/agent-platform/issues/234#issuecomment-6097593816)：
 
 - 门槛 1、2、3 原型通过，并据此修正了决策 1 与 5。
-- 门槛 1 未闭合的部分：首次 probe 的 bundle 校验失败，根因未查明，复跑通过；候选产物不含依赖目录/HOME/`/tmp`、输入先于 task 启动这两项未单独核实。
+- 门槛 1 补测（替代镜像，script 模式）：依赖目录（`workspace/app/node_modules`，含构建缓存 `node_modules/.cache`）经排除后不进入候选产物，不排除的对照组则会进入；`$HOME` 与 `/tmp` 中的写入不进入产物；rootfs 只读。task 启动时输入已就位且 collector 的 9001 已监听，kubelet 时间顺序为 inputs 完成 → collector 启动 → task 启动（秒级精度）。
+- 门槛 1 未闭合：首次 probe 的 bundle 校验失败，根因仍未查明。同一场景补测 5 次全部通过，并记录了原始与期望 SHA，复发时可直接定位。收集结果以签名 + SHA 校验，失败时不解包，产物不可用，属于失败封闭。
+- Pi 模式未在补测中重跑：清理时误删了 wrapper 源码，补测使用按 script 模式重建的 wrapper。Pi 相关结论（S1、S3、S5）来自重建前的运行，无法从仓库复现。
 - 门槛 4 未做，已移到实现验收。
 - 以上都在平台替代镜像上完成，benchmark formal 镜像未测；Pi 为 1.1.0。
 
