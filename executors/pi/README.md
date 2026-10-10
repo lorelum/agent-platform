@@ -30,12 +30,13 @@
 | `AP_GATEWAY_BASE_URL` / `AP_GATEWAY_API` / `AP_MODEL_ID` | 是 | 网关执行入口、协议（`openai-completions`/`openai-responses`/`anthropic-messages`）、模型 |
 | `AP_EXEC_TOKEN` | 是 | 执行令牌；models.json 只写 `$AP_EXEC_TOKEN` 引用，值不落盘 |
 | `AP_DEP_MAP` | 否 | JSON：`[{"from":"/abs/image/path","to":"workspace/relative/path"}]`；复制（不链接），目标已存在或越出 workspace 则失败 |
-| `AP_WORKSPACE` `AP_SESSION_DIR` `AP_LOG_DIR` `AP_SCRATCH_DIR` | 否 | 默认 `/workspace` `/session` `/logs` `/scratch` |
 
-- HOME、`PI_CODING_AGENT_DIR`、`TMPDIR` 分别为 `$AP_SCRATCH_DIR/{home,pi-agent,tmp}`，不在任何产物目录内。Pod 另需把 `/tmp` 挂成 emptyDir（只读根文件系统；CP 渲染，#246）。
-- Pi 以 `PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0` 启动，`--session-dir $AP_SESSION_DIR`，cwd 为 workspace。
-- 日志：`$AP_LOG_DIR/pi.stdout.jsonl`（JSON 事件流）、`pi.stderr.log`。
-- 退出记录 `$AP_LOG_DIR/wrapper-exit.json`：`{"source":"wrapper","phase":"usage|setup|pi","exitCode":N,"signal":null}`。Pi 退出码透传；64 = 调用/配置错误，70 = Pi 启动前的准备失败；Pi 被信号终止时 `exitCode` 为 null、wrapper 退出 128+n。该记录只是补充，终止事实以 kubelet 上报的容器状态为准（ADR 0020 决策 5）。
+固定挂载点 `/workspace` `/session` `/logs` `/scratch`（ADR 0020 决策 5，不可配置；`AP_ROOT` 仅供测试整体平移）。
+
+- HOME、`PI_CODING_AGENT_DIR`、`TMPDIR` 分别为 `/scratch/{home,pi-agent,tmp}`，不在任何产物目录内。Pod 另需把 `/tmp` 挂成 emptyDir（只读根文件系统；CP 渲染，#246）。
+- Pi 以 `PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0` 启动，`--session-dir /session`，cwd 为 `/workspace`。
+- 日志：`/logs/pi.stdout.jsonl`（JSON 事件流）、`pi.stderr.log`。
+- 退出记录 `/logs/wrapper-exit.json`：`{"source":"wrapper","phase":"usage|setup|pi","exitCode":N,"signal":null}`。Pi 退出码透传；64 = 调用/配置错误，70 = Pi 启动前的准备失败；Pi 被信号终止时 `exitCode` 为 null、wrapper 退出 128+n。该记录只是补充，终止事实以 kubelet 上报的容器状态为准（ADR 0020 决策 5）。
 
 ### 失败可区分
 
@@ -44,7 +45,7 @@
 ## 测试
 
 - `npm ci --ignore-scripts && npm test`：真 Pi 1.1.0 对 `test/mock-model.mjs`（模拟 OpenAI 兼容端点，不调用真实模型）；仅 Linux。CI 在 `preflight` job 中、仅 `executors/pi/**` 变更时运行。
-- `docker build -t ap-pi-runtime:dev .`（本目录为上下文），然后 `RUNTIME_IMAGE=ap-pi-runtime:dev node test/image-smoke.mjs`：需 docker。把运行时注入 Node 22 / glibc 任务镜像，在非 root、drop ALL、no-new-privileges、只读根文件系统下跑 Pi 工具调用与 `--session` 恢复，并检查 musl 失败形态。CI 在 `image-build` job 运行；脚本创建的容器/卷/网络带 `apsmoke=1` label，CI 末尾兜底清理。
+- `docker build -t ap-pi-runtime:dev .`（本目录为上下文），然后 `RUNTIME_IMAGE=ap-pi-runtime:dev node test/image-smoke.mjs`：需 docker。把运行时注入 Node 22 / glibc 任务镜像，在非 root、drop ALL、no-new-privileges、只读根文件系统下跑 Pi 工具调用与 `--session` 恢复，并检查 musl 失败形态。CI 在 `image-build` job 运行；脚本创建的容器/卷/网络带 `apsmoke=<APSMOKE_RUN>` label，CI 末尾只清理本次 run 的残留。
 
 ## 发布
 

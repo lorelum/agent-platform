@@ -24,8 +24,9 @@ const UID = "10001:10001";
 const CARD = "PRACTICE-CARD-7f3a91";
 const TOKEN = "tok-exec-smoke-0123456789";
 
-// Everything created here carries label apsmoke=1 so CI can sweep leftovers if the runner is killed.
-const L = ["--label", "apsmoke=1"];
+// Everything created here carries label apsmoke=<run> so CI can sweep this run's leftovers if the
+// runner is killed, without touching other runs on a shared Docker host.
+const L = ["--label", `apsmoke=${process.env.APSMOKE_RUN || id}`];
 const label = (a) => (a[0] === "run" ? ["run", ...L, ...a.slice(1)] : ["volume", "network"].includes(a[0]) && a[1] === "create" ? [a[0], "create", ...L, ...a.slice(2)] : a);
 const docker = (args, opts = {}) => execFileSync("docker", label(args), { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...opts });
 const dockerTry = (args, opts = {}) => spawnSync("docker", label(args), { encoding: "utf8", ...opts });
@@ -166,7 +167,7 @@ RUN mkdir -p /workspace /session /logs /scratch && chown 10001:10001 /workspace 
   // 9. musl environment: the runtime cannot start; no wrapper record exists, so it is
   //    distinguishable from any task failure (those always leave wrapper-exit.json).
   vol(logs2, "rm -f /v/wrapper-exit.json", false);
-  const musl = dockerTry(["run", "--rm", ...secCtx, "-v", `${rt}:/rt:ro`, "-v", `${logs2}:/logs`, "-e", "AP_LOG_DIR=/logs", MUSL, "/rt/bin/ap-run", "--prompt-file", "/x"]);
+  const musl = dockerTry(["run", "--rm", ...secCtx, "-v", `${rt}:/rt:ro`, "-v", `${logs2}:/logs`, MUSL, "/rt/bin/ap-run", "--prompt-file", "/x"]);
   assert.notEqual(musl.status, 0);
   assert.equal(vol(logs2, "ls -A /v | grep -c wrapper-exit || true").trim(), "0");
   summary.muslExitCode = musl.status;

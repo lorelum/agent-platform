@@ -11,10 +11,11 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { startMock } from "./mock-model.mjs";
+import { copyFileSync } from "node:fs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const WRAPPER = path.join(here, "..", "wrapper", "wrapper.mjs");
-const PI_CLI = path.join(here, "..", "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js");
+const WRAPPER_SRC = path.join(here, "..", "wrapper", "wrapper.mjs");
+const PI_DIR = path.join(here, "..");
 const TOKEN = "tok-exec-0123456789abcdef";
 const CARD = "PRACTICE-CARD-7f3a91";
 
@@ -30,29 +31,40 @@ const walk = (dir) => {
 const files = (dir) => walk(dir).filter((p) => lstatSync(p).isFile());
 const jsonl = (p) => readFileSync(p, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
+// The wrapper finds Pi at ../pi/node_modules relative to itself (image layout); recreate that in a temp root.
+function install(root, piDir) {
+  mkdirSync(path.join(root, "wrapper"), { recursive: true });
+  copyFileSync(WRAPPER_SRC, path.join(root, "wrapper", "wrapper.mjs"));
+  symlinkSync(piDir, path.join(root, "pi"));
+  return path.join(root, "wrapper", "wrapper.mjs");
+}
+
 function layout() {
   const root = mkdtempSync(path.join(os.tmpdir(), "ap-wrapper-"));
   const d = Object.fromEntries(["workspace", "session", "logs", "scratch", "inputs", "deps"].map((n) => [n, path.join(root, n)]));
   for (const p of Object.values(d)) mkdirSync(p);
-  return { root, ...d };
+  return { root, ...d, wrapper: install(root, PI_DIR) };
+}
+
+function layoutLike(l) {
+  const root = mkdtempSync(path.join(os.tmpdir(), "ap-wrapper-"));
+  for (const n of ["workspace", "session", "inputs"]) symlinkSync(l[n], path.join(root, n));
+  mkdirSync(path.join(root, "logs"));
+  return { ...l, root, logs: path.join(root, "logs"), scratch: path.join(root, "scratch"), wrapper: install(root, PI_DIR) };
 }
 
 function runWrapper(l, mock, argv, extraEnv = {}) {
   const env = {
     PATH: process.env.PATH,
+    AP_ROOT: l.root,
     AP_GATEWAY_BASE_URL: mock?.url ?? "http://127.0.0.1:1/v1",
     AP_GATEWAY_API: "openai-completions",
     AP_MODEL_ID: "mock-model",
     AP_EXEC_TOKEN: TOKEN,
-    AP_WORKSPACE: l.workspace,
-    AP_SESSION_DIR: l.session,
-    AP_LOG_DIR: l.logs,
-    AP_SCRATCH_DIR: l.scratch,
-    AP_PI_CLI: PI_CLI,
     ...extraEnv,
   };
   return new Promise((resolve) => {
-    const c = spawn(process.execPath, [WRAPPER, ...argv], { env, stdio: ["ignore", "pipe", "pipe"] });
+    const c = spawn(process.execPath, [l.wrapper, ...argv], { env, stdio: ["ignore", "pipe", "pipe"] });
     let stderr = "";
     c.stderr.on("data", (b) => (stderr += b));
     c.on("close", (code, signal) => resolve({ code, signal, stderr }));
@@ -104,8 +116,8 @@ describe("wrapper with real Pi and a mock model", { skip: process.platform !== "
     const [file] = sessionFiles(l);
     const id = jsonl(file)[0].id;
     const before = jsonl(file).length;
-    // different "Pod": fresh scratch/logs, same session volume and workspace
-    const l2 = { ...l, scratch: path.join(l.root, "scratch2"), logs: path.join(l.root, "logs2") };
+    // different "Pod": same workspace/session/inputs volumes, fresh logs and scratch
+    const l2 = layoutLike(l);
 
     mock.requests.length = 0;
     const r = await runWrapper(l2, mock, ["--prompt-file", p2, "--session", id]);
@@ -181,14 +193,18 @@ describe("wrapper with real Pi and a mock model", { skip: process.platform !== "
     const l = mk();
     const prompt = path.join(l.inputs, "prompt.md");
     writeFileSync(prompt, "x\n");
-    const fake = path.join(l.root, "fake-pi.mjs");
-    writeFileSync(fake, "process.exit(3)\n");
-    let r = await runWrapper(l, null, ["--prompt-file", prompt], { AP_PI_CLI: fake });
+    // fake Pi at the location the wrapper resolves (../pi/node_modules/.../cli.js relative to itself)
+    const fakePi = path.join(l.root, "fake-pi");
+    const cli = path.join(fakePi, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js");
+    mkdirSync(path.dirname(cli), { recursive: true });
+    const fakeWrapper = install(path.join(l.root, "fake-root"), fakePi);
+    writeFileSync(cli, "process.exit(3)\n");
+    let r = await runWrapper({ ...l, wrapper: fakeWrapper }, null, ["--prompt-file", prompt]);
     assert.equal(r.code, 3);
     assert.deepEqual(record(l), { source: "wrapper", phase: "pi", exitCode: 3, signal: null });
 
-    writeFileSync(fake, "process.kill(process.pid, 'SIGKILL')\n");
-    r = await runWrapper(l, null, ["--prompt-file", prompt], { AP_PI_CLI: fake });
+    writeFileSync(cli, "process.kill(process.pid, 'SIGKILL')\n");
+    r = await runWrapper({ ...l, wrapper: fakeWrapper }, null, ["--prompt-file", prompt]);
     assert.equal(r.code, 137);
     assert.deepEqual(record(l), { source: "wrapper", phase: "pi", exitCode: null, signal: "SIGKILL" });
   });

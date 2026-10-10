@@ -341,15 +341,18 @@ jobs:
         working-directory: executors/pi
         env:
           RUNTIME_IMAGE: agent-platform/pi-runtime:ci
+          APSMOKE_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
         run: node test/image-smoke.mjs
 
       # runner 被强杀时 finally 清理不会执行；自托管机与生产共用，按 label 兜底清理
       - name: Cleanup pi-runtime smoke leftovers
         if: always() && needs.preflight.outputs.pi-runtime == 'true'
+        env:
+          APSMOKE_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
-          docker ps -aq --filter label=apsmoke=1 | xargs -r docker rm -f
-          docker network ls -q --filter label=apsmoke=1 | xargs -r docker network rm
-          docker volume ls -q --filter label=apsmoke=1 | xargs -r docker volume rm -f
+          docker ps -aq --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker rm -f
+          docker network ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker network rm
+          docker volume ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker volume rm -f
 
   # main：受影响镜像一次 build+push（不再先 no-push 再重建，#14）；
   # tag 双打 main + sha-<short>；本轮未重建的镜像把 main digest 别名为

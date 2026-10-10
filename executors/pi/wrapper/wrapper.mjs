@@ -14,6 +14,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// Fixed mount points (ADR 0020 decision 5). AP_ROOT only relocates them, for tests.
+const ROOT = process.env.AP_ROOT ?? "";
+const [WORKSPACE, SESSION, LOGS, SCRATCH] = ["workspace", "session", "logs", "scratch"].map((d) => `${ROOT}/${d}`);
 const PROVIDER = "ap-gateway";
 const TOKEN_ENV = "AP_EXEC_TOKEN";
 // wrapper flag -> Pi flag (repeatable flags accumulate)
@@ -48,11 +51,11 @@ function loadConfig(env) {
     baseUrl: env.AP_GATEWAY_BASE_URL,
     api: env.AP_GATEWAY_API,
     modelId: env.AP_MODEL_ID,
-    workspace: env.AP_WORKSPACE || "/workspace",
-    sessionDir: env.AP_SESSION_DIR || "/session",
-    logDir: env.AP_LOG_DIR || "/logs",
-    scratch: env.AP_SCRATCH_DIR || "/scratch",
-    piCli: env.AP_PI_CLI || path.join(here, "..", "pi", "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js"),
+    workspace: WORKSPACE,
+    sessionDir: SESSION,
+    logDir: LOGS,
+    scratch: SCRATCH,
+    piCli: path.join(here, "..", "pi", "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js"),
     depMap: env.AP_DEP_MAP ? JSON.parse(env.AP_DEP_MAP) : [], // [{from: /abs/image/path, to: workspace/relative}]
   };
   for (const k of ["AP_GATEWAY_BASE_URL", "AP_GATEWAY_API", "AP_MODEL_ID", TOKEN_ENV]) if (!env[k]) throw usage(`${k} is required`);
@@ -86,7 +89,7 @@ function record(logDir, rec) {
 }
 
 async function run(argv, env) {
-  const logDir = env.AP_LOG_DIR || "/logs";
+  const logDir = LOGS;
   const fds = [];
   try {
     const piArgs = parseArgs(argv);
