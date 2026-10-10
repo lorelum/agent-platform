@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httputil"
 	"strings"
 	"sync"
 )
@@ -21,9 +20,9 @@ type ExecPlaneOptions struct {
 // ExecPlane 是 :8082 执行入口（ADR 0021 §2）：三个协议的 POST 路径，逐请求授权校验。
 // 数据面路径只依赖进程内登记与配置快照，不调用 CP（CP 离线不影响在途与新请求）。
 type ExecPlane struct {
-	store *Store
-	auth  *ExecAuth
-	dp    *DataPlane // 仅复用其上游 transport 与错误映射，:8080 本身不受影响
+	store     *Store
+	auth      *ExecAuth
+	transport http.RoundTripper
 
 	bufMu  sync.Mutex
 	bufCap int64
@@ -34,7 +33,7 @@ func NewExecPlane(store *Store, auth *ExecAuth, opts ExecPlaneOptions) *ExecPlan
 	if opts.MaxBufferBytes <= 0 {
 		opts.MaxBufferBytes = MaxExecBufferBytes
 	}
-	return &ExecPlane{store: store, auth: auth, dp: NewDataPlane(store, opts.DataPlaneOptions), bufCap: opts.MaxBufferBytes}
+	return &ExecPlane{store: store, auth: auth, transport: newUpstreamTransport(opts.DataPlaneOptions), bufCap: opts.MaxBufferBytes}
 }
 
 func execRoute(method, path string) (Protocol, bool) {
@@ -151,23 +150,15 @@ func (ep *ExecPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	r.ContentLength = int64(len(body))
 	r.TransferEncoding = nil
-	(&httputil.ReverseProxy{
-		Director: func(req *http.Request) {
-			req.URL.Scheme = slot.Origin.Scheme
-			req.URL.Host = slot.Origin.Host
-			req.Host = slot.Origin.Host
-			// 先删全部入站凭据头（含执行令牌），再按协议注入上游凭据
-			req.Header.Del("Authorization")
-			req.Header.Del("Proxy-Authorization")
-			req.Header.Del("x-api-key")
-			if p == ProtocolMessages {
-				req.Header.Set("x-api-key", slot.APIKey)
-			} else {
-				req.Header.Set("Authorization", "Bearer "+slot.APIKey)
-			}
-		},
-		Transport:     ep.dp.transport,
-		FlushInterval: -1,
-		ErrorHandler:  ep.dp.errorHandler,
+	newUpstreamProxy(ep.transport, slot.Origin, func(h http.Header) {
+		// 先删全部入站凭据头（含执行令牌），再按协议注入上游凭据
+		h.Del("Authorization")
+		h.Del("Proxy-Authorization")
+		h.Del("x-api-key")
+		if p == ProtocolMessages {
+			h.Set("x-api-key", slot.APIKey)
+		} else {
+			h.Set("Authorization", "Bearer "+slot.APIKey)
+		}
 	}).ServeHTTP(w, r)
 }

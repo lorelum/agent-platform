@@ -341,6 +341,46 @@ func TestExecClientDisconnectReleasesConcurrencySlot(t *testing.T) {
 	})
 }
 
+func (env *execEnv) bufInUse() int64 {
+	env.plane.bufMu.Lock()
+	defer env.plane.bufMu.Unlock()
+	return env.plane.bufUse
+}
+
+// 读请求体期间授权被撤销/到期：请求不得再转发上游。
+func TestExecAuthChangedWhileBufferingBodyIsRejected(t *testing.T) {
+	for name, change := range map[string]func(*execEnv){
+		"revoked": func(e *execEnv) { e.auth.Revoke("e") },
+		"expired": func(e *execEnv) { e.clock.Advance(2 * time.Hour) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newExecEnv(t, execEnvOpts{})
+			env.register(t, "e", authSpec{token: "tok"})
+			pr, pw := io.Pipe()
+			req, _ := http.NewRequest("POST", env.exec.URL+"/v1/responses", pr) // 未知长度：chunked
+			req.Header.Set("Authorization", "Bearer tok")
+			status := make(chan int, 1)
+			go func() {
+				resp, err := env.exec.Client().Do(req)
+				if err != nil {
+					status <- -1
+					return
+				}
+				resp.Body.Close()
+				status <- resp.StatusCode
+			}()
+			pw.Write([]byte(`{"model":"m1",`))
+			eventually(t, "服务端进入缓冲", func() bool { return env.bufInUse() > 0 })
+			change(env)
+			pw.Write([]byte(`"input":"hi"}`))
+			pw.Close()
+			if code := <-status; code != 401 || env.hits.Load() != 0 {
+				t.Fatalf("status=%d upstreamHits=%d", code, env.hits.Load())
+			}
+		})
+	}
+}
+
 // ---- 缓冲上限 ----
 
 func TestExecGlobalBufferLimitReturns503WithoutUpstream(t *testing.T) {
@@ -355,9 +395,7 @@ func TestExecGlobalBufferLimitReturns503WithoutUpstream(t *testing.T) {
 	if code, _, _ := env.call(t, "/v1/responses", "tok", reqBody); code != 200 {
 		t.Fatalf("小请求: %d", code)
 	}
-	if env.plane.bufUse != 0 {
-		t.Fatalf("缓冲预留泄漏: %d", env.plane.bufUse)
-	}
+	eventually(t, "缓冲预留归还", func() bool { return env.bufInUse() == 0 })
 }
 
 func TestExecBodyLargerThanDeclaredIsCut(t *testing.T) {

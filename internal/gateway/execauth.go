@@ -243,11 +243,15 @@ func (e *execEntry) stateRejectLocked(now time.Time) *execReject {
 
 func (e *execEntry) modelAllowed(m string) bool { return slices.Contains(e.models, m) }
 
-// acquire 受理一次请求（ADR 0021 §2 步骤 5-6）：请求数与并发都未超限才同时计数；
-// 任一超限都不计数。受理即计数——之后上游失败也不退还。release 在响应结束时只释放并发。
+// acquire 受理一次请求（ADR 0021 §2 步骤 5-6）。读请求体期间授权可能已被撤销或到期，
+// 故在同一把锁内重验状态，再检查请求数与并发；全部通过才同时计数，任一失败都不计数。
+// 受理即计数——之后上游失败也不退还。release 在响应结束时只释放并发。
 func (a *ExecAuth) acquire(e *execEntry) (release func(), rej *execReject) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if rej := e.stateRejectLocked(a.now()); rej != nil {
+		return nil, rej
+	}
 	if e.used >= e.maxReq {
 		return nil, &execReject{429, "request_limit_exceeded", "请求数已达授权上限"}
 	}

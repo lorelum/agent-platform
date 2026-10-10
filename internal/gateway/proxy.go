@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
 	"time"
 )
 
@@ -41,13 +42,16 @@ func (o *DataPlaneOptions) applyDefaults() {
 // Director 闭包捕获请求入口的快照——严格保证「在途请求持旧配置完成」。
 type DataPlane struct {
 	store     *Store
-	opts      DataPlaneOptions
 	transport http.RoundTripper
 }
 
 func NewDataPlane(store *Store, opts DataPlaneOptions) *DataPlane {
+	return &DataPlane{store: store, transport: newUpstreamTransport(opts)}
+}
+
+// newUpstreamTransport 构造上游 RoundTripper（含空闲看门狗），:8080 与 :8082 共用。
+func newUpstreamTransport(opts DataPlaneOptions) http.RoundTripper {
 	opts.applyDefaults()
-	dp := &DataPlane{store: store, opts: opts}
 	base := opts.Transport
 	if base == nil {
 		base = &http.Transport{
@@ -60,8 +64,7 @@ func NewDataPlane(store *Store, opts DataPlaneOptions) *DataPlane {
 			ResponseHeaderTimeout: opts.HeaderTimeout,
 		}
 	}
-	dp.transport = &idleWatchRT{base: base, idle: opts.IdleTimeout}
-	return dp
+	return &idleWatchRT{base: base, idle: opts.IdleTimeout}
 }
 
 // allowedRoutes 是数据面白名单（其余一律 404——白名单 fail-closed 语义，
@@ -95,26 +98,33 @@ func (dp *DataPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // proxyFor 构造捕获 snap 的转发器（每请求一个轻量 struct；SSE 长流下开销可忽略）。
 func (dp *DataPlane) proxyFor(snap *ConfigSnapshot) http.Handler {
+	return newUpstreamProxy(dp.transport, snap.UpstreamOrigin, func(h http.Header) {
+		// 凭据重写：丢弃入站凭据（Set 而非 Add，杜绝双 Authorization header）
+		h.Del("Authorization")
+		h.Del("Proxy-Authorization")
+		h.Set("Authorization", "Bearer "+snap.UpstreamAPIKey)
+	})
+}
+
+// newUpstreamProxy 是 :8080 与 :8082 共用的转发内核：上游 URL = origin-only 基址 +
+// 入站 path/query 原样透传（无拼接/补全）；setCredential 负责删除入站凭据并注入上游凭据。
+func newUpstreamProxy(rt http.RoundTripper, origin *url.URL, setCredential func(http.Header)) http.Handler {
 	return &httputil.ReverseProxy{
 		Director: func(req *http.Request) {
-			// 上游 URL = origin-only 基址 + 入站 path/query 原样透传（无拼接/补全）
-			req.URL.Scheme = snap.UpstreamOrigin.Scheme
-			req.URL.Host = snap.UpstreamOrigin.Host
-			req.Host = snap.UpstreamOrigin.Host
-			// 凭据重写：丢弃入站凭据（Set 而非 Add，杜绝双 Authorization header）
-			req.Header.Del("Authorization")
-			req.Header.Del("Proxy-Authorization")
-			req.Header.Set("Authorization", "Bearer "+snap.UpstreamAPIKey)
+			req.URL.Scheme = origin.Scheme
+			req.URL.Host = origin.Host
+			req.Host = origin.Host
+			setCredential(req.Header)
 		},
-		Transport:     dp.transport,
+		Transport:     rt,
 		FlushInterval: -1, // SSE 逐块下发（等价 nginx proxy_buffering off）
-		ErrorHandler:  dp.errorHandler,
+		ErrorHandler:  upstreamError,
 	}
 }
 
-// errorHandler 把上游错误映射为脱敏 JSON（不含 key/URL/上游错误 body）。
+// upstreamError 把上游错误映射为脱敏 JSON（不含 key/URL/上游错误 body）。
 // 超时类（net.Error.Timeout / ctx Deadline）→ 504，其余 → 502。
-func (dp *DataPlane) errorHandler(w http.ResponseWriter, r *http.Request, err error) {
+func upstreamError(w http.ResponseWriter, r *http.Request, err error) {
 	if r.Context().Err() != nil {
 		return // 客户端已断开：无需（也无法）回写
 	}
