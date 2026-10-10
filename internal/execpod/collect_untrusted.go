@@ -179,9 +179,13 @@ func (w *collectWalker) visitDir(rel string, li fs.FileInfo) error {
 	if !di.IsDir() || !os.SameFile(li, di) {
 		return reject422(execproto.CodeChanged, rel, "directory was replaced during collection")
 	}
-	names, err := d.Readdirnames(-1)
-	if err != nil {
+	budget := w.lim.MaxEntries - w.entries // 每个子条目至少占一个名额；多读一个即可判定超限
+	names, err := d.Readdirnames(budget + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
 		return classifyFSError(rel, err)
+	}
+	if len(names) > budget {
+		return reject422(execproto.CodeTooManyFiles, rel, "more than %d entries", w.lim.MaxEntries)
 	}
 	sort.Strings(names)
 
@@ -237,7 +241,11 @@ func (w *collectWalker) visitFile(rel string, li fs.FileInfo) error {
 		return reject422(execproto.CodeChanged, rel, "file was replaced or resized between stat and open")
 	}
 
-	if err := w.writeHeader(&tar.Header{Name: rel, Typeflag: tar.TypeReg, Mode: 0o644, Size: size}); err != nil {
+	mode := int64(0o644)
+	if li.Mode()&0o111 != 0 {
+		mode = 0o755 // 只保留是否可执行；属主与 setuid/setgid 等特殊位不带出
+	}
+	if err := w.writeHeader(&tar.Header{Name: rel, Typeflag: tar.TypeReg, Mode: mode, Size: size}); err != nil {
 		return err
 	}
 	sum := sha256.New()

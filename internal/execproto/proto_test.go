@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -250,5 +251,25 @@ func TestStatusErrorsAreDistinguishable(t *testing.T) {
 	_, err := c.Collect(context.Background())
 	if !IsStatus(err, 409, CodeProcessesAlive) || IsStatus(err, 422, "") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// 控制类响应（stop 等）有 1 MiB 上限；bundle 走自己的上限。
+func TestResponseLimitsPerOperation(t *testing.T) {
+	big := bytes.Repeat([]byte("x"), maxControlResponse+1)
+	_, c := newFake(t, func(f *Fake) {
+		f.OnStop = func() Result { return Result{Status: 200, Body: big} }
+		f.OnBundle = func() Result { return Result{Status: 200, Body: big} }
+	})
+	if _, err := c.Stop(context.Background()); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversized control response accepted: %v", err)
+	}
+	want := CollectResponse{BundleSHA256: BodyHash(big), BundleBytes: int64(len(big))}
+	if _, err := c.Bundle(context.Background(), want); err != nil {
+		t.Fatalf("bundle within its own limit rejected: %v", err)
+	}
+	c.MaxBundleBytes = int64(len(big)) - 1
+	if _, err := c.Bundle(context.Background(), want); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("bundle over MaxBundleBytes accepted: %v", err)
 	}
 }

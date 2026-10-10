@@ -14,12 +14,14 @@ import (
 	"strings"
 )
 
-// 环境变量名（CP 渲染 Pod spec 时设置，#246）。
+// 部署布局固定（CP 渲染 Pod 时照此挂载，#246），不做成配置：密钥文件、工作根、监听端口。
 const (
-	EnvKeyFile = "AP_EXEC_KEY_FILE" // 默认 /etc/ap-exec/key
-	EnvRoot    = "AP_EXEC_ROOT"     // 默认 /work：workspace/session/inputs/logs 的父目录
-	EnvListen  = "AP_EXEC_LISTEN"   // inputs 默认 :9000，collector 默认 :9001
+	keyFile  = "/etc/ap-exec/key"
+	workRoot = "/work" // workspace/session/inputs/logs 的父目录
+)
 
+// 环境变量名（CP 渲染 Pod spec 时设置，#246）：只保留执行相关的数据与限制。
+const (
 	EnvInputMaxArchiveBytes = "AP_EXEC_INPUT_MAX_ARCHIVE_BYTES"
 	EnvInputMaxEntries      = "AP_EXEC_INPUT_MAX_ENTRIES"
 	EnvInputMaxFileBytes    = "AP_EXEC_INPUT_MAX_FILE_BYTES"
@@ -77,14 +79,14 @@ type CollectorConfig struct {
 
 // InputsConfigFromEnv 从 getenv 加载并校验 inputs 配置。
 func InputsConfigFromEnv(getenv func(string) string) (InputsConfig, error) {
-	key, err := loadKey(getenv)
+	key, err := loadKey()
 	if err != nil {
 		return InputsConfig{}, err
 	}
 	cfg := InputsConfig{
 		Key:    key,
-		Root:   envOr(getenv, EnvRoot, "/work"),
-		Listen: envOr(getenv, EnvListen, ":9000"),
+		Root:   workRoot,
+		Listen: ":9000",
 		Limits: DefaultInputLimits,
 	}
 	var errs []error
@@ -100,14 +102,14 @@ func InputsConfigFromEnv(getenv func(string) string) (InputsConfig, error) {
 
 // CollectorConfigFromEnv 从 getenv 加载并校验 collector 配置。
 func CollectorConfigFromEnv(getenv func(string) string) (CollectorConfig, error) {
-	key, err := loadKey(getenv)
+	key, err := loadKey()
 	if err != nil {
 		return CollectorConfig{}, err
 	}
 	cfg := CollectorConfig{
 		Key:    key,
-		Root:   envOr(getenv, EnvRoot, "/work"),
-		Listen: envOr(getenv, EnvListen, ":9001"),
+		Root:   workRoot,
+		Listen: ":9001",
 		Limits: DefaultCollectLimits,
 	}
 	var errs []error
@@ -189,24 +191,16 @@ func validateRel(p string) error {
 	return nil
 }
 
-func loadKey(getenv func(string) string) ([]byte, error) {
-	path := envOr(getenv, EnvKeyFile, "/etc/ap-exec/key")
-	b, err := os.ReadFile(path)
+func loadKey() ([]byte, error) {
+	b, err := os.ReadFile(keyFile)
 	if err != nil {
 		return nil, fmt.Errorf("read key file: %w", err)
 	}
 	b = bytes.TrimSpace(b)
 	if len(b) < minKeyBytes {
-		return nil, fmt.Errorf("key file %s: key shorter than %d bytes", path, minKeyBytes)
+		return nil, fmt.Errorf("key file %s: key shorter than %d bytes", keyFile, minKeyBytes)
 	}
 	return b, nil
-}
-
-func envOr(getenv func(string) string, k, def string) string {
-	if v := getenv(k); v != "" {
-		return v
-	}
-	return def
 }
 
 func positiveInt64(getenv func(string) string, k string, def int64, errs *[]error) int64 {

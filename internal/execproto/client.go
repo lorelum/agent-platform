@@ -12,8 +12,14 @@ import (
 	"time"
 )
 
-// DefaultMaxResponseBytes 是客户端读取响应体的默认上限。
-const DefaultMaxResponseBytes = 256 << 20
+const (
+	maxControlResponse = 1 << 20
+	// DefaultMaxBundleBytes 默认 bundle 上限，高于 collector 默认总量上限 32 MiB（含 tar/gzip 开销）。
+	DefaultMaxBundleBytes = 64 << 20
+)
+
+// defaultHTTP 在调用方没给 HTTP 客户端时使用：整体超时有界，不用无超时的 http.DefaultClient。
+var defaultHTTP = &http.Client{Timeout: 2 * time.Minute}
 
 // Client 是 CP 侧客户端：对每个请求签名，并在返回前校验响应签名。
 // 响应签名无效（篡改、缺失、时间戳不符）一律返回错误，不交出响应体。
@@ -25,7 +31,8 @@ type Client struct {
 	Key     []byte
 	Now     func() time.Time // 默认 time.Now
 
-	MaxResponseBytes int64
+	// MaxBundleBytes 是 /bundle 响应上限，默认 DefaultMaxBundleBytes；须不小于 collector 的总量上限。
+	MaxBundleBytes int64
 }
 
 // Response 是已通过签名校验的响应。
@@ -67,8 +74,13 @@ func (c *Client) now() time.Time {
 	return time.Now()
 }
 
-// Do 向 path 发送 POST 并验签。非 2xx 响应以 *StatusError 返回（响应本身已验签）。
+// Do 向 path 发送 POST 并验签，响应体上限 maxControlResponse（stop/collect/done/inputs 的小响应）。
+// 非 2xx 响应以 *StatusError 返回（响应本身已验签）。
 func (c *Client) Do(ctx context.Context, path string, body []byte) (*Response, error) {
+	return c.do(ctx, path, body, maxControlResponse)
+}
+
+func (c *Client) do(ctx context.Context, path string, body []byte, limit int64) (*Response, error) {
 	ts := strconv.FormatInt(c.now().Unix(), 10)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+path, bytes.NewReader(body))
 	if err != nil {
@@ -81,17 +93,13 @@ func (c *Client) Do(ctx context.Context, path string, body []byte) (*Response, e
 
 	hc := c.HTTP
 	if hc == nil {
-		hc = http.DefaultClient
+		hc = defaultHTTP
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("execproto: %s: %w", path, err)
 	}
 	defer resp.Body.Close()
-	limit := c.MaxResponseBytes
-	if limit <= 0 {
-		limit = DefaultMaxResponseBytes
-	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("execproto: %s: read response: %w", path, err)
@@ -155,7 +163,11 @@ func (c *Client) Collect(ctx context.Context) (CollectResponse, error) {
 // Bundle 取回 bundle 并按 collect 响应里的摘要与字节数校验；不一致返回
 // *BundleMismatchError 且不返回数据。
 func (c *Client) Bundle(ctx context.Context, want CollectResponse) ([]byte, error) {
-	resp, err := c.Do(ctx, PathBundle, nil)
+	limit := c.MaxBundleBytes
+	if limit <= 0 {
+		limit = DefaultMaxBundleBytes
+	}
+	resp, err := c.do(ctx, PathBundle, nil, limit)
 	if err != nil {
 		return nil, err
 	}

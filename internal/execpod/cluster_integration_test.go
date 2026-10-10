@@ -102,8 +102,6 @@ touch /work/ready; wait`, itProcs)
 					Name: "collector", Image: itImage, SecurityContext: collectorSC,
 					Command: []string{"/bin-vol/cp", "collector"},
 					Env: []corev1.EnvVar{
-						{Name: EnvKeyFile, Value: "/etc/ap-exec/key"},
-						{Name: EnvRoot, Value: "/work"},
 						{Name: EnvTaskUID, Value: fmt.Sprint(itTaskUID)},
 						{Name: EnvCollectDirs, Value: "workspace/candidate"},
 					},

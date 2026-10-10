@@ -7,9 +7,9 @@ import (
 	"time"
 )
 
-// Fake 是内存版 Pod 端（inputs + collector 合一）签名服务，供 CP 侧测试使用
-// （#246）。它走与真实组件相同的 Server 验签路径，行为通过 On* 钩子注入；
-// 未设置的钩子给出成功默认值。
+// Fake 是内存版 Pod 端（inputs + collector 合一）签名服务，仅供本包测试使用。
+// 它走与真实组件相同的 Server 验签路径，行为通过 On* 钩子注入；
+// 未设置的钩子给出成功默认值。#246 若需共享，再决定怎么共享。
 type Fake struct {
 	Key []byte
 	URL string

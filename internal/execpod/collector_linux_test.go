@@ -3,7 +3,9 @@
 package execpod
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"net"
@@ -300,6 +302,44 @@ func TestCollectUnreadableFile(t *testing.T) {
 	var se *execproto.StatusError
 	if !errors.As(err, &se) || !bytes.Contains([]byte(se.Msg), []byte("permission denied")) {
 		t.Fatalf("message = %v", err)
+	}
+}
+
+// 普通文件只保留“是否可执行”：0755 → 0755，其余 → 0644；setuid 等特殊位不带出。
+func TestCollectKeepsOnlyExecutableBit(t *testing.T) {
+	e := newCollectorEnv(t)
+	script := e.write(t, "workspace/candidate/build.sh", "#!/bin/sh")
+	plain := e.write(t, "workspace/candidate/data.txt", "x")
+	suid := e.write(t, "workspace/candidate/suid", "x")
+	for p, m := range map[string]os.FileMode{script: 0o755, plain: 0o600, suid: os.ModeSetuid | 0o755} {
+		if err := os.Chmod(p, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp, err := e.collect(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := e.cl.Bundle(context.Background(), resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz, _ := gzip.NewReader(bytes.NewReader(data))
+	modes := map[string]int64{}
+	for tr := tar.NewReader(gz); ; {
+		h, err := tr.Next()
+		if err != nil {
+			break
+		}
+		modes[h.Name] = h.Mode
+	}
+	want := map[string]int64{
+		"workspace/candidate/build.sh": 0o755, "workspace/candidate/data.txt": 0o644, "workspace/candidate/suid": 0o755,
+	}
+	for name, m := range want {
+		if modes[name] != m {
+			t.Errorf("%s mode = %o, want %o", name, modes[name], m)
+		}
 	}
 }
 
