@@ -17,7 +17,7 @@ ADR 0018 把「CP 承担无人值守执行、交付结果或跨进程执行恢�
 - **依赖**：profile runner 每次执行前在 staging 跑 `bun install --frozen-lockfile --ignore-scripts`，需要访问包仓库。
 - **凭据**：formal 路径目前把真实上游 key 传进容器。
 
-实际使用的约束：Pi 用最新稳定版 `@earendil-works/pi-coding-agent` 1.0.4，Node 统一为 24，模型由调用方按次选择、不固定。
+实际使用的约束：Pi 用最新稳定版 `@earendil-works/pi-coding-agent` 1.1.0，Node 统一为 24，模型由调用方按次选择、不固定。
 
 平台事实：
 
@@ -31,7 +31,7 @@ ADR 0018 把「CP 承担无人值守执行、交付结果或跨进程执行恢�
 
 - **单一 CP、单管理域。** 新增执行凭据，与 `CONTROL_PLANE_TOKEN` 分开，只能调用执行 API。幂等作用域用配置里绑定该凭据的固定调用方 ID，不用 token 值或 hash。首版只配一个执行凭据。
 - **可信与不可信。** 可信：CP、收集器（CP 镜像的子命令）、网关。不可信：任务代码、Pi 及其工具进程、任务环境镜像的内容。
-- **专用执行命名空间。** 由 infra-gitops 静态管理：PSA `baseline`、ResourceQuota、默认拒绝的 NetworkPolicy、不挂载 SA token。不用 `restricted`，因为它只允许加回 `NET_BIND_SERVICE`，而收集器需要 `KILL`；`restricted` 的其余要求由 CP 渲染的 Pod spec 显式满足（见决策 5）。CP 在该命名空间只增加两类权限：pods 的 create/get/list/watch/delete，secrets 的 create/get/delete。不授予 exec，不改 `agents` 的现有权限。
+- **专用执行命名空间。** 由 infra-gitops 静态管理：PSA `baseline`、ResourceQuota、默认拒绝的 NetworkPolicy、不挂载 SA token。不用 `restricted`，因为它只允许加回 `NET_BIND_SERVICE`，而收集器需要 `KILL` 与 `DAC_OVERRIDE`；`restricted` 的其余要求由 CP 渲染的 Pod spec 显式满足（见决策 5）。CP 在该命名空间只增加两类权限：pods 的 create/get/list/watch/delete，secrets 的 create/get/delete。不授予 exec，不改 `agents` 的现有权限。
 
 ### 2. 执行单元
 
@@ -46,7 +46,7 @@ ADR 0018 把「CP 承担无人值守执行、交付结果或跨进程执行恢�
   - runtime card，放在 workspace 外；
   - 白名单内的 Pi 参数、协议/模型和各项限制。
   - 拒绝：任意 manifest、镜像引用、宿主路径、启动 shell。
-- **treatment 保密范围。** 本地实测 Pi 1.0.4：session 文件和 `--mode json` 事件流都会原样记录包含 runtime card 的 system 消息。因此：
+- **treatment 保密范围。** 本地实测（Pi 1.1.0，门槛原型）：session 文件和 `--mode json` 事件流都会原样记录包含 runtime card 的 system 消息。因此：
   - 保证 runtime card 不写入 workspace，也不进入候选文件包；
   - 事件流和 session 产物会包含它，只交还给提供它的调用方，盲评前由调用方剔除；
   - 链式 staged 把 session 作为下一次输入时，卡片随会话一起进入，符合同会话语义；
@@ -95,7 +95,7 @@ ADR 0018 把「CP 承担无人值守执行、交付结果或跨进程执行恢�
   - 收集密钥只挂载到 `inputs` 和 `collector`；模型令牌的 Secret 只挂载到 `task`。
   - 工作卷是带 sizeLimit 的 emptyDir。`shareProcessNamespace: true` 只是为了让 `collector` 能停止任务进程。
   - 不用 native sidecar：所有普通容器退出后，kubelet 会终止 sidecar，任务退出后就没有可靠的收集窗口。
-- **安全上下文。** 全部容器：非 root、`allowPrivilegeEscalation: false`、seccomp `RuntimeDefault`、只读根文件系统、drop ALL。只有 `collector` 加回 `KILL`。这些由 CP 渲染，并有测试钉住。
+- **安全上下文。** `runtime`、`inputs`、`task` 非 root。`collector` 以 UID 0 运行：它要对任务 UID 的进程发信号，并读取任务写下的受限文件，非 root 在 PSA 与 `no_new_privs` 下不能依靠客器 cap 拿到 `KILL`（门槛 1 实测了非 root + `KILL` 无效）。全部容器：`allowPrivilegeEscalation: false`、seccomp `RuntimeDefault`、只读根文件系统、drop ALL；只有 `collector` 加回 `KILL` 与 `DAC_OVERRIDE`。这些由 CP 渲染，并有测试钉住。
 - **可写目录。** 只读根文件系统下，`task` 的 HOME（含 `~/.cache`）、`PI_CODING_AGENT_DIR` 和 `/tmp` 由单独的 emptyDir 提供，计入同一个大小上限。这些目录不进入产物，产物只包括声明的候选目录、session 和日志。
 - **终止事实。** 以 kubelet 上报的 `task` 容器状态为准：退出码、信号、OOMKilled。wrapper 记录的 Pi 退出码只是标明来源的补充；Pi 退出 0 不代表任务成功。
 - **停止。**
@@ -104,7 +104,7 @@ ADR 0018 把「CP 承担无人值守执行、交付结果或跨进程执行恢�
 - **通信。** 只有一个方向：CP → Pod，包括推送输入、调用 stop/collect、拉取产物。执行命名空间不能主动访问 CP；NetworkPolicy 只允许 CP 进入该端口。
   - 每个请求和响应都用收集密钥做 HMAC 认证。
   - 任务共享网络命名空间，可能抢占 `collector` 的端口，但读不到密钥，所以抢占只会让收集失败（记为产物不可用），不能伪造产物。
-  - `collector` 在 CP 确认 `task` 已终止之前拒绝 collect。
+  - `collector` 的 collect 与 stop 都要求两个条件同时成立：CP 通过 kubelet 状态确认 `task` 已终止；collector 本身确认任务 UID 下已无存活进程，否则返回 409。collector 侧的进程检查在原型中已实现，但未单独测试；kubelet 侧的条件由 CP 实现。
 - **收集。** CP 确认 `task` 终止后调用 `collector`：
   - 只遍历声明的候选目录、session 目录和日志，排除依赖映射的目标路径；
   - 只收常规文件和目录，拒绝符号链接和特殊文件；
@@ -135,6 +135,7 @@ ADR 0018 把「CP 承担无人值守执行、交付结果或跨进程执行恢�
 - **PSA 降为 `baseline`**：命名空间准入比 `restricted` 宽，加固依赖 CP 渲染的 Pod spec。只有 CP 能在该命名空间创建 Pod，所以这只在 CP 失守时扩大影响面。
 - **共享进程命名空间**：任务能看到 `collector` 的进程。阻止 signal、ptrace 和读取 `/proc/<pid>/root` 依赖 UID 隔离。
 - **DNS 出口**：执行 Pod 只放行网关和集群 DNS，但仍可能通过集群 DNS 递归查询以隧道方式带出数据。这不影响额度控制，但「执行 Pod 不能访问公网」只对 TCP 直连成立。
+- **收集器以 root 运行**：它解析任务写下的文件（tar 生成、路径检查），处在特权进程中。缓解：只在任务终止后读取，拒绝符号链接与特殊文件，限制大小，drop ALL 后只保留两个能力。这仍是新增的特权攻击面，需要在实现时对解析代码做单独审查。
 - **网关重启**会让在途 execution 失败，标记为 `authorization_lost`。
 - **产物不耐久**：节点或卷丢失后不恢复。
 
@@ -142,15 +143,22 @@ ADR 0018 把「CP 承担无人值守执行、交付结果或跨进程执行恢�
 
 在 #234 内完成，证据写在评论里。
 
+**当前状态（2026-10-10）**，原型结果见 [#234 评论](https://github.com/lorelum/agent-platform/issues/234#issuecomment-6097593816)：
+
+- 门槛 1、2、3 原型通过，并据此修正了决策 1 与 5。
+- 门槛 1 未闭合的部分：首次 probe 的 bundle 校验失败，根因未查明，复跑通过；候选产物不含依赖目录/HOME/`/tmp`、输入先于 task 启动这两项未单独核实。
+- 门槛 4 未做，已移到实现验收。
+- 以上都在平台替代镜像上完成，benchmark formal 镜像未测；Pi 为 1.1.0。
+
 1. **收集结构**：在一次性命名空间中构造恶意任务，覆盖以下行为：符号链接、FIFO、超大文件、抢占 `collector` 端口、SIGSTOP wrapper、fork 后台进程、读取收集密钥。这些都不能伪造清单或逃逸。还需验证：
    - `baseline` 命名空间接受 CP 渲染的 Pod，`restricted` 的其余各项在 Pod 上实际生效；
    - CP 推送输入后 `task` 才启动；`task` 退出后 `collector` 一直存活到 CP 拉取完成；
    - OOM、Pi 期限、取消、`activeDeadlineSeconds` 四种情况下终止事实正确；
-   - 注入的运行时能在 benchmark formal 镜像上运行 Pi；musl 镜像在登记时被拒绝；未准入的（环境，运行时）组合在受理时被拒绝；
-   - 用 formal 镜像（预装 profile 任务的依赖）加上 profile 任务的 starter，在不联网的情况下能完成构建；依赖目录和 HOME、`/tmp` 都不出现在候选产物中。
+   - 注入的运行时能在任务镜像上运行 Pi（替代镜像上已验证，formal 镜像由消费端验收）；musl 镜像在登记时被拒绝；未准入的（环境，运行时）组合在受理时被拒绝；
+   - 用带预装依赖的任务镜像（替代镜像上已验证，formal 镜像由消费端验收）在不联网的情况下能完成构建；依赖目录和 HOME、`/tmp` 都不出现在候选产物中。
 2. **授权**：依次验证登记、使用、超限、撤销、到期，以及网关重启后旧令牌被拒绝、CP 把在途 execution 标为 `authorization_lost`。CP 离线期间，在途执行能继续。
 3. **链式 staged**：两次 execution 在不同 Pod 中，用 session 目录恢复同一会话；runtime card 只出现在事件流和 session 产物里，不出现在候选文件包里。
-4. **版本兼容**：CP 升级后，旧版本 `collector` 的在途 Pod 仍能完成收集。
+4. **版本兼容**（实现验收项，不作为实现前门槛）：CP 升级后，旧版本 `collector` 的在途 Pod 仍能完成收集。
 
 任何一项失败都回到本 ADR 修订，不带着缺口进入实现。
 
