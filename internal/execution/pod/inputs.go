@@ -151,7 +151,7 @@ func scanArchive(tgz []byte, lim InputLimits, fn func(archiveEntry) error) error
 
 		var isDir bool
 		switch h.Typeflag {
-		case tar.TypeReg, tar.TypeRegA:
+		case tar.TypeReg:
 		case tar.TypeDir:
 			isDir = true
 		case tar.TypeSymlink, tar.TypeLink:

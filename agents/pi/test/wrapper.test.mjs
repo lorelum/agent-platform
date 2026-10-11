@@ -229,4 +229,17 @@ describe("wrapper with real Pi and a mock model", { skip: process.platform !== "
       assert.ok(!existsSync(path.join(l.logs, "pi.stdout.jsonl")), "Pi must not have started");
     }
   });
+
+  test("flag names that match inherited Object keys are rejected, not passed to Pi", async () => {
+    const l = mk();
+    const prompt = path.join(l.inputs, "prompt.md");
+    writeFileSync(prompt, "x\n");
+    for (const flag of ["constructor", "toString", "__proto__"]) {
+      rmSync(path.join(l.logs, "pi.stdout.jsonl"), { force: true });
+      const r = await runWrapper(l, null, ["--prompt-file", prompt, flag, "x"], undefined);
+      assert.equal(r.code, 64, flag);
+      assert.equal(record(l).phase, "usage");
+      assert.ok(!existsSync(path.join(l.logs, "pi.stdout.jsonl")), "Pi must not have started");
+    }
+  });
 });

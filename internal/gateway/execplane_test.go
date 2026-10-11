@@ -79,7 +79,7 @@ func newExecEnv(t *testing.T, o execEnvOpts) *execEnv {
 		fields["messages-upstream-api-key"] = "messages-slot-key"
 	}
 	store := startTestStore(t, NewFakeSecretStore(fields))
-	env.auth = NewExecAuth(ExecAuthOptions{Now: env.clock.Now})
+	env.auth = NewExecAuth(env.clock.Now)
 	env.plane = NewExecPlane(store, env.auth, ExecPlaneOptions{MaxBufferBytes: o.maxBufferBytes})
 	env.exec = httptest.NewServer(env.plane)
 	t.Cleanup(env.exec.Close)
@@ -546,7 +546,7 @@ func TestExecRestartChangesInstanceIDAndInvalidatesTokens(t *testing.T) {
 	}
 
 	// "重启"：同一份配置上新进程（新 ExecAuth，登记为空）
-	restarted := NewExecAuth(ExecAuthOptions{Now: env.clock.Now})
+	restarted := NewExecAuth(env.clock.Now)
 	if restarted.InstanceID() == oldID {
 		t.Fatal("新进程 instanceId 必须变化")
 	}

@@ -13,8 +13,6 @@ import (
 type Result struct {
 	Status int
 	Body   []byte
-	// Header 为附加（未签名、仅诊断）响应头。
-	Header map[string]string
 }
 
 // JSONResult 把 v 编为 JSON 响应体。
@@ -58,9 +56,6 @@ func (s *Server) reply(w http.ResponseWriter, path, ts string, res Result) {
 	w.Header().Set(HeaderTimestamp, ts)
 	w.Header().Set(HeaderSignature, SignResponse(s.Key, path, ts, res.Status, res.Body))
 	w.Header().Set("Content-Type", "application/octet-stream")
-	for k, v := range res.Header {
-		w.Header().Set(k, v)
-	}
 	w.WriteHeader(res.Status)
 	_, _ = w.Write(res.Body)
 }

@@ -54,12 +54,11 @@ func (p *fakeProcs) Kill(pid int) error {
 }
 
 type collectorEnv struct {
-	c      *Collector
-	cl     *protocol.Client
-	root   string
-	procs  *fakeProcs
-	hooks  *collectHooks
-	closed func()
+	c     *Collector
+	cl    *protocol.Client
+	root  string
+	procs *fakeProcs
+	hooks *collectHooks
 }
 
 type envOpt func(*CollectorConfig)

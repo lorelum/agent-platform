@@ -172,7 +172,7 @@ func (c CollectorConfig) Validate() error {
 	return nil
 }
 
-// validateRel 要求干净的相对路径：非空、非绝对、无 "."/".."/空分量、无 NUL、UTF-8。
+// validateRel 要求干净的相对路径：非空、非绝对、无 "."/".."/空分量、无 NUL。
 func validateRel(p string) error {
 	if p == "" {
 		return errors.New("empty path")

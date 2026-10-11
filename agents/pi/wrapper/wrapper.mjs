@@ -19,15 +19,9 @@ const ROOT = process.env.AP_ROOT ?? "";
 const [WORKSPACE, SESSION, LOGS, SCRATCH] = ["workspace", "session", "logs", "scratch"].map((d) => `${ROOT}/${d}`);
 const PROVIDER = "ap-gateway";
 const TOKEN_ENV = "AP_EXEC_TOKEN";
-// wrapper flag -> Pi flag (repeatable flags accumulate)
-const FLAGS = {
-  "--session": "--session",
-  "--thinking": "--thinking",
-  "--tools": "--tools",
-  "--append-system-prompt": "--append-system-prompt",
-  "--skill": "--skill",
-  "--extension": "--extension",
-};
+// Pass-through flags (repeatable flags accumulate). A Set, not an object: `FLAGS[flag]` would
+// also match inherited keys such as `constructor`.
+const ALLOWED_FLAGS = new Set(["--session", "--thinking", "--tools", "--append-system-prompt", "--skill", "--extension"]);
 
 const fail = (code, phase, msg) => Object.assign(new Error(msg), { code, phase });
 const usage = (msg) => fail(64, "usage", msg);
@@ -39,7 +33,7 @@ function parseArgs(argv) {
     const [flag, val] = [argv[i], argv[i + 1]];
     if (val === undefined) throw usage(`${flag} requires a value`);
     if (flag === "--prompt-file") promptFile = val;
-    else if (FLAGS[flag]) piArgs.push(FLAGS[flag], val);
+    else if (ALLOWED_FLAGS.has(flag)) piArgs.push(flag, val);
     else throw usage(`argument not allowed: ${flag}`);
   }
   if (!promptFile) throw usage("--prompt-file is required");

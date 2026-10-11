@@ -47,7 +47,7 @@ func (o *AdminOptions) applyDefaults() {
 		o.Now = time.Now
 	}
 	if o.Exec == nil {
-		o.Exec = NewExecAuth(ExecAuthOptions{Now: o.Now})
+		o.Exec = NewExecAuth(o.Now)
 	}
 	if o.Log == nil {
 		o.Log = log.New(io.Discard, "", 0)
