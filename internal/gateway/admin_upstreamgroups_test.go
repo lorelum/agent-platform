@@ -12,7 +12,7 @@ import (
 // newAdminServerForStore 用调用方建好的 Store 起管理面（需要读同一实例的 generation）。
 func newAdminServerForStore(t *testing.T, store *Store) *httptest.Server {
 	t.Helper()
-	admin := NewAdminPlane(store, AdminOptions{})
+	admin := NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(nil)})
 	srv := httptest.NewServer(admin.Handler())
 	t.Cleanup(srv.Close)
 	return srv

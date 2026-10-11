@@ -128,7 +128,7 @@ func TestAdminActivateUpstreamAliasInvalidPresetOrigin(t *testing.T) {
 	}
 	t.Cleanup(store.Close)
 	eventually(t, "watch 建立", func() bool { return fake.WatcherCount() > 0 })
-	srv := httptest.NewServer(NewAdminPlane(store, AdminOptions{}).Handler())
+	srv := httptest.NewServer(NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(nil)}).Handler())
 	t.Cleanup(srv.Close)
 
 	if status, body := adminDo(t, srv, "POST", "/admin/upstreams/bad/activate", "", true); status != 400 {

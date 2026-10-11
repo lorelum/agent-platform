@@ -793,8 +793,8 @@ paths:
       operationId: putAdminExecutionAuthorization
       summary: 登记执行授权（仅进程内存；ADR 0021 §3）
       description: >
-        同 id 同内容幂等；内容不同、同令牌换 execution、已撤销后重登记均 409 authorization_conflict
-        （撤销条目保留到到期，同令牌不能复活）。登记总数固定上限 4096（含已撤销未到期条目），
+        同 id 同内容幂等；内容不同、同令牌换 execution、重登记已登记并被撤销的条目均 409 authorization_conflict
+        （已登记条目撤销后保留到到期，其令牌不能复活；未知 id 的撤销不产生状态，见 DELETE）。登记总数固定上限 4096（含已撤销未到期条目），
         超出 503 registry_full；到期条目由网关清扫。200 表示本进程已登记；响应头
         X-Gateway-Instance-Id 与响应体 instanceId 相同，CP 据此发现网关重启（登记丢失）。
         仅 admin token；不写 Secret，不在 ADR 0019 范围内。
@@ -843,8 +843,9 @@ paths:
       operationId: deleteAdminExecutionAuthorization
       summary: 撤销执行授权（幂等）
       description: >
-        撤销后该令牌立即 401（authorization_revoked），在途请求不受影响。未知 id 同样返回 200
-        （网关重启后 CP 补做撤销不应失败）。条目保留到到期，同令牌不能重新登记。
+        撤销后该令牌立即 401（authorization_revoked），在途请求不受影响。撤销只作用于本进程已登记的条目。
+        未知 id 返回 200 且不产生任何状态（网关重启后 CP 补做撤销不应失败），之后同 id 的 PUT 可以正常登记。
+        已登记条目撤销后保留到到期，其令牌不能重新登记。
       security:
         - AdminBearer: []
       responses:

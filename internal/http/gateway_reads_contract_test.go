@@ -86,7 +86,7 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	admin := httptest.NewServer(gateway.NewAdminPlane(store, gateway.AdminOptions{Log: log.New(&logs, "", 0)}).Handler())
+	admin := httptest.NewServer(gateway.NewAdminPlane(store, gateway.AdminOptions{Exec: gateway.NewExecAuth(nil), Log: log.New(&logs, "", 0)}).Handler())
 	defer admin.Close()
 	client, err := gatewayclient.NewHTTPClient(admin.URL, admin.URL, "synthetic-admin-token", admin.Client())
 	if err != nil {
@@ -163,7 +163,7 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 	}
 	// Exercise an actual old-style whitelist miss with the real AdminPlane error
 	// writer. Rewriting only these new paths models the previous route whitelist.
-	handler := gateway.NewAdminPlane(store, gateway.AdminOptions{}).Handler()
+	handler := gateway.NewAdminPlane(store, gateway.AdminOptions{Exec: gateway.NewExecAuth(nil)}).Handler()
 	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		clone := r.Clone(r.Context())
 		u := *r.URL
