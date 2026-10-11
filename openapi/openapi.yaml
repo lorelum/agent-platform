@@ -601,8 +601,11 @@ paths:
       summary: 完整准入后登记或替换任务环境
       description: >
         只接受允许 registry 前缀内的 SHA-256 digest 引用。运行时来自 framework_images 的 pi 项，
-        解析为固定 linux/amd64 镜像 digest。准入失败保存组合结果但不改变已有名称指向；
-        同名同内容且当前组合已准入时幂等返回。没有版本目录，不改变已受理 execution 的 digest。
+        解析为固定 linux/amd64 镜像 digest。平台拒绝或探针失败保存组合结果但不改变已有名称指向及依赖映射；
+        同名同内容且当前组合已准入时幂等返回，不运行探针。探针返回任何错误（含基础设施不可用、超时、取消）
+        都将该 image/runtime 组合标为未通过，覆盖此前成功；重新准入成功前 Resolve 拒绝受理。
+        输入校验、镜像元数据读取、runtime 解析及排队取消等探针前错误不覆盖已有组合结果。
+        没有版本目录，不改变已受理 execution 的 digest。
         超时有界；无网络、无凭据、非 root 的探针必须在独立准入命名空间运行。
       requestBody:
         required: true
@@ -659,7 +662,7 @@ paths:
       tags: [environments]
       operationId: admitEnvironment
       summary: 对已登记环境与当前运行时重新执行准入
-      description: 无请求体；与登记相同的隔离、错误和清理规则。失败不切换名称，并将此组合标为未通过。
+      description: 无请求体；对当前名称重新运行准入，与登记相同的隔离、错误和清理规则。平台拒绝或探针失败不切换名称及依赖映射，并覆盖此组合此前成功的结果；探针前错误不覆盖已有组合结果。
       responses:
         '200':
           description: 当前组合准入成功

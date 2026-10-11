@@ -287,9 +287,9 @@ done < "$MAINT_DIR/workers.txt"
 
 ### 登记与重新准入
 
-- `PUT /v1/environments/{name}`：`image` 为规范 SHA-256 digest 引用，`dependencies` 为绝对来源路径到 workspace 相对目标路径的映射。目标不可逃逸、重复或嵌套重叠。完整准入通过后才切换名称；失败保存组合失败码但保持原指向。同内容且当前组合已通过时幂等返回。
+- `PUT /v1/environments/{name}`：`image` 为规范 SHA-256 digest 引用，`dependencies` 为绝对来源路径到 workspace 相对目标路径的映射。目标不可逃逸、重复或嵌套重叠。完整准入通过后才切换名称；平台拒绝或探针失败保存组合失败码但保持原指向及依赖映射。同内容且当前组合已通过时幂等返回，不运行探针。
 - `GET /v1/environments` 查询当前名称；`GET /v1/environments/{name}` 同时返回该 image 的组合准入结果。
-- 更新 Pi runtime 后，旧环境/新 runtime 组合不自动通过。用 `POST /v1/environments/{name}/admission` 对当前组合重新准入；无需请求体。
+- 更新 Pi runtime 后，旧环境/新 runtime 组合不自动通过。用 `POST /v1/environments/{name}/admission` 对当前组合重新准入；无需请求体。探针返回任何错误（含基础设施不可用、超时、客户端取消）都会覆盖该 image/runtime 组合此前成功的结果；同镜像仅改依赖映射的 PUT 也遵循此规则。重新准入成功前 `Resolve` 返回 `ENVIRONMENT_NOT_ADMITTED`，但不改变已受理 execution 的 digest。输入校验、镜像元数据读取、runtime 解析及排队取消等探针前错误不覆盖已有组合结果。
 - 每次准入由 init 复制运行时，然后在环境镜像中依次执行 `node --version`、`pi --version`、`bash -c true`，固定非 root UID 10001；失败原因由可信 kubelet 状态分类，不保存镜像可控输出。Pod deadline 为 120 秒，成功、失败、取消及创建回复丢失均尝试删除，清理错误不会报告成功。
 - 受理核验返回环境和 runtime 的固定 digest 快照。后续名称更新不改变已有快照；本 PR 没有新增 execution 端点。
 

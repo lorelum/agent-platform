@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -157,5 +158,129 @@ func TestRegistryPrefixConfiguration(t *testing.T) {
 		if err := ValidatePrefixes([]string{prefix}); err == nil {
 			t.Fatalf("invalid prefix %q", prefix)
 		}
+	}
+}
+
+func TestProbeFailureInvalidatesPreviouslyAdmittedCombination(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		reason string
+	}{
+		{"unavailable", reject("ENVIRONMENT_ADMISSION_UNAVAILABLE", "policy unavailable"), "ENVIRONMENT_ADMISSION_UNAVAILABLE"},
+		{"timeout", reject("ENVIRONMENT_ADMISSION_TIMEOUT", "probe timed out"), "ENVIRONMENT_ADMISSION_TIMEOUT"},
+		{"canceled", context.Canceled, "ENVIRONMENT_ADMISSION_FAILED"},
+		{"infrastructure", errors.New("apiserver unavailable"), "ENVIRONMENT_ADMISSION_FAILED"},
+	} {
+		for _, force := range []bool{true, false} {
+			operation := "changed-dependencies"
+			if force {
+				operation = "readmission"
+			}
+			t.Run(operation+"/"+tc.name, func(t *testing.T) {
+				store := admissionStore(t)
+				runtimeImage := digestImage("a")
+				registry := registryFunc(func(_ context.Context, ref string) (Image, error) {
+					if strings.Contains(ref, ":baseline-") {
+						ref = runtimeImage
+					}
+					return Image{Reference: ref, OS: "linux", Architecture: "amd64"}, nil
+				})
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var failure error
+				service := New(store, registry, probeFunc(func(ctx context.Context, _, _, _ string) error {
+					if errors.Is(failure, context.Canceled) {
+						cancel()
+						return ctx.Err()
+					}
+					return failure
+				}), "admission", []string{"ghcr.io/tasks/"})
+				original := storage.Environment{Name: "task", Image: digestImage("1"), Dependencies: []storage.DependencyMapping{{From: "/opt/deps", To: "app/node_modules"}}}
+				if _, err := service.Register(t.Context(), original, false); err != nil {
+					t.Fatal(err)
+				}
+				candidate := original
+				if !force {
+					candidate.Dependencies = []storage.DependencyMapping{{From: "/other/deps", To: "app/node_modules"}}
+				}
+				failure = tc.err
+				if _, err := service.Register(ctx, candidate, force); !errors.Is(err, tc.err) {
+					t.Fatalf("probe error not returned: %v", err)
+				}
+				admission, err := store.GetEnvironmentAdmission(t.Context(), original.Image, runtimeImage)
+				if err != nil || admission.Passed || admission.Reason != tc.reason {
+					t.Fatalf("previous success not invalidated: %+v %v", admission, err)
+				}
+				current, err := store.GetEnvironment(t.Context(), original.Name)
+				if err != nil || current.Image != original.Image || !slices.Equal(current.Dependencies, original.Dependencies) {
+					t.Fatalf("failed probe changed registration: %+v %v", current, err)
+				}
+				_, _, err = service.Resolve(t.Context(), original.Name)
+				var rejected *AdmissionError
+				if !errors.As(err, &rejected) || rejected.Code != "ENVIRONMENT_NOT_ADMITTED" {
+					t.Fatalf("failed combination still resolves: %v", err)
+				}
+				failure = nil
+				if _, err := service.Register(t.Context(), original, true); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := service.Resolve(t.Context(), original.Name); err != nil {
+					t.Fatalf("successful readmission did not restore resolution: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestPreProbeFailurePreservesAdmission(t *testing.T) {
+	for _, stage := range []string{"validation", "runtime", "metadata", "queue"} {
+		t.Run(stage, func(t *testing.T) {
+			store := admissionStore(t)
+			failing := false
+			registry := registryFunc(func(_ context.Context, ref string) (Image, error) {
+				isRuntime := strings.Contains(ref, ":baseline-")
+				if failing && ((stage == "runtime" && isRuntime) || (stage == "metadata" && !isRuntime)) {
+					return Image{}, errors.New("registry unavailable")
+				}
+				if isRuntime {
+					ref = digestImage("a")
+				}
+				return Image{Reference: ref, OS: "linux", Architecture: "amd64"}, nil
+			})
+			probes := 0
+			service := New(store, registry, probeFunc(func(context.Context, string, string, string) error { probes++; return nil }), "admission", []string{"ghcr.io/tasks/"})
+			e := storage.Environment{Name: "task", Image: digestImage("1")}
+			if _, err := service.Register(t.Context(), e, false); err != nil {
+				t.Fatal(err)
+			}
+			failing = true
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			force := true
+			if stage == "validation" {
+				e.Image = "invalid"
+				force = false
+			}
+			if stage == "queue" {
+				service.gate <- struct{}{}
+				defer func() { <-service.gate }()
+				cancel()
+			}
+			if _, err := service.Register(ctx, e, force); err == nil {
+				t.Fatal("pre-probe failure accepted")
+			}
+			if probes != 1 {
+				t.Fatalf("pre-probe failure ran probe: %d", probes)
+			}
+			admission, err := store.GetEnvironmentAdmission(t.Context(), digestImage("1"), digestImage("a"))
+			if err != nil || !admission.Passed {
+				t.Fatalf("pre-probe failure overwrote success: %+v %v", admission, err)
+			}
+			failing = false
+			if _, _, err := service.Resolve(t.Context(), "task"); err != nil {
+				t.Fatalf("previous admission no longer resolves: %v", err)
+			}
+		})
 	}
 }
