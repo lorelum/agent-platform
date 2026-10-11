@@ -165,6 +165,9 @@ func TestExtractInputsRejectsWithoutResidue(t *testing.T) {
 		}(), smallLimits, protocol.CodeTooManyEntries},
 		{"single file too large", []tent{f("workspace/ok", "ok"), f("workspace/big", bigBody)}, smallLimits, protocol.CodeEntryTooLarge},
 		{"total too large", []tent{f("workspace/a", strings.Repeat("x", 60)), f("workspace/b", strings.Repeat("x", 60))}, smallLimits, protocol.CodeExpandedTooBig},
+		// 路径长度与深度有界：路径前缀表的内存与名长×深度的平方相关（tgz 178 字节可至 69MB）。
+		{"name too long", []tent{f("workspace/"+strings.Repeat("a", maxEntryNameBytes), "x")}, smallLimits, protocol.CodePathTooLong},
+		{"too deep", []tent{f("workspace/"+strings.Repeat("d/", maxEntryDepth)+"x", "x")}, smallLimits, protocol.CodePathTooDeep},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

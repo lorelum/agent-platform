@@ -528,14 +528,19 @@ func TestDoneStopsServe(t *testing.T) {
 func TestCollectorConfigValidation(t *testing.T) {
 	base := CollectorConfig{Key: testKey, Root: "/x", TaskUID: 1000, Dirs: []string{"workspace/candidate"}, Limits: DefaultCollectLimits}
 	cases := map[string]func(*CollectorConfig){
-		"uid zero":          func(c *CollectorConfig) { c.TaskUID = 0 },
-		"short key":         func(c *CollectorConfig) { c.Key = []byte("short") },
-		"no dirs":           func(c *CollectorConfig) { c.Dirs = nil },
-		"dir escapes":       func(c *CollectorConfig) { c.Dirs = []string{"../etc"} },
-		"dir absolute":      func(c *CollectorConfig) { c.Dirs = []string{"/etc"} },
-		"dir dot":           func(c *CollectorConfig) { c.Dirs = []string{"./workspace"} },
-		"exclude escapes":   func(c *CollectorConfig) { c.Exclude = []string{"a/../../b"} },
-		"nested dirs":       func(c *CollectorConfig) { c.Dirs = []string{"workspace", "workspace/candidate"} },
+		"uid zero":           func(c *CollectorConfig) { c.TaskUID = 0 },
+		"short key":          func(c *CollectorConfig) { c.Key = []byte("short") },
+		"no dirs":            func(c *CollectorConfig) { c.Dirs = nil },
+		"dir escapes":        func(c *CollectorConfig) { c.Dirs = []string{"../etc"} },
+		"dir absolute":       func(c *CollectorConfig) { c.Dirs = []string{"/etc"} },
+		"dir dot":            func(c *CollectorConfig) { c.Dirs = []string{"./workspace"} },
+		"exclude escapes":    func(c *CollectorConfig) { c.Exclude = []string{"a/../../b"} },
+		"nested dirs":        func(c *CollectorConfig) { c.Dirs = []string{"workspace", "workspace/candidate"} },
+		"exclude equals dir": func(c *CollectorConfig) { c.Exclude = []string{"workspace/candidate"} },
+		"exclude covers dir": func(c *CollectorConfig) {
+			c.Dirs = []string{"workspace/candidate/app"}
+			c.Exclude = []string{"workspace/candidate"}
+		},
 		"non-positive size": func(c *CollectorConfig) { c.Limits.MaxTotal = 0 },
 	}
 	if err := base.Validate(); err != nil {

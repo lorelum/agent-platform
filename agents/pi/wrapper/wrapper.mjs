@@ -4,7 +4,8 @@
 // start Pi with `--print --mode json` and whitelisted args, log to disk, record the exit code.
 // It does NOT unpack or validate inputs (`inputs` container, #243).
 //
-// Exit: Pi's code passes through; 64 = bad invocation/config, 70 = setup failed before Pi.
+// Exit: Pi's code passes through; 64 = bad invocation/config, 70 = setup failed before Pi,
+// 71 = wrapper-exit.json could not be written (outcome not recorded; treat as failure).
 // Every wrapper-reached outcome leaves wrapper-exit.json; no record = wrapper never ran.
 
 import { spawn } from "node:child_process";
@@ -83,8 +84,9 @@ function record(logDir, rec) {
 }
 
 async function run(argv, env) {
-  const logDir = LOGS;
   const fds = [];
+  // 结果在 try 之外落盘：pi 阶段的记录若失败，不会被 catch 改写成 setup/70（pi 实际已运行）。
+  let outcome;
   try {
     const piArgs = parseArgs(argv);
     const cfg = loadConfig(env);
@@ -111,16 +113,22 @@ async function run(argv, env) {
       child.once("error", reject);
       child.once("close", (code, signal) => resolve({ code, signal }));
     });
-    record(cfg.logDir, { phase: "pi", exitCode: code, signal });
-    return signal ? 128 + os.constants.signals[signal] : code;
+    const exit = signal ? 128 + os.constants.signals[signal] : code;
+    outcome = { logDir: cfg.logDir, rec: { phase: "pi", exitCode: code, signal }, exit };
   } catch (e) {
     process.stderr.write(`wrapper: ${e.message}\n`);
-    const code = e.code === 64 ? 64 : 70;
-    record(logDir, { phase: e.phase ?? "setup", exitCode: code, signal: null, message: e.message });
-    return code;
+    const exit = e.code === 64 ? 64 : 70;
+    outcome = { logDir: LOGS, rec: { phase: e.phase ?? "setup", exitCode: exit, signal: null, message: e.message }, exit };
   } finally {
     fds.forEach(closeSync);
   }
+  try {
+    record(outcome.logDir, outcome.rec);
+  } catch (e) {
+    process.stderr.write(`wrapper: cannot write wrapper-exit.json: ${e.message}\n`);
+    return 71;
+  }
+  return outcome.exit;
 }
 
 process.exitCode = await run(process.argv.slice(2), process.env);

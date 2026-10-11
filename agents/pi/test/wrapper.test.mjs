@@ -230,6 +230,18 @@ describe("wrapper with real Pi and a mock model", { skip: process.platform !== "
     }
   });
 
+  test("record failure after Pi ran gets its own exit code (71), not a rewritten setup failure", async () => {
+    const l = mk();
+    const prompt = path.join(l.inputs, "prompt.md");
+    writeFileSync(prompt, "x\n");
+    // wrapper-exit.json 被一个非空目录占住：原子替换必然失败。
+    mkdirSync(path.join(l.logs, "wrapper-exit.json"));
+    writeFileSync(path.join(l.logs, "wrapper-exit.json", "keep"), "");
+    const r = await runWrapper(l, mock, ["--prompt-file", prompt]);
+    assert.equal(r.code, 71, r.stderr);
+    assert.match(r.stderr, /wrapper-exit\.json/);
+  });
+
   test("flag names that match inherited Object keys are rejected, not passed to Pi", async () => {
     const l = mk();
     const prompt = path.join(l.inputs, "prompt.md");

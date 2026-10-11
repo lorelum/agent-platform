@@ -124,6 +124,8 @@ func (c *Collector) handleStop() protocol.Result {
 func (c *Collector) handleCollect() protocol.Result {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// 任何一次 collect 都先作废上一次的 bundle：失败（409/422）后 /bundle 必须是 409，不能返回旧产物。
+	c.bundle = nil
 
 	pids, err := c.procs.UIDPIDs(c.cfg.TaskUID)
 	if err != nil {

@@ -179,13 +179,27 @@ func (w *collectWalker) visitDir(rel string, li fs.FileInfo) error {
 	if !di.IsDir() || !os.SameFile(li, di) {
 		return reject422(protocol.CodeChanged, rel, "directory was replaced during collection")
 	}
-	budget := w.lim.MaxEntries - w.entries // 每个子条目至少占一个名额；多读一个即可判定超限
-	names, err := d.Readdirnames(budget + 1)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return classifyFSError(rel, err)
-	}
-	if len(names) > budget {
-		return reject422(protocol.CodeTooManyFiles, rel, "more than %d entries", w.lim.MaxEntries)
+	// 每个保留的子条目占一个名额。被排除的名字不计入预算（它们不进入 bundle），
+	// 因此分批读取并只累计保留项，超出预算即拒绝。
+	budget := w.lim.MaxEntries - w.entries
+	var names []string
+	for {
+		batch, err := d.Readdirnames(256)
+		for _, name := range batch {
+			if w.excluded(rel + "/" + name) {
+				continue
+			}
+			names = append(names, name)
+			if len(names) > budget {
+				return reject422(protocol.CodeTooManyFiles, rel, "more than %d entries", w.lim.MaxEntries)
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return classifyFSError(rel, err)
+		}
 	}
 	sort.Strings(names)
 
@@ -194,9 +208,6 @@ func (w *collectWalker) visitDir(rel string, li fs.FileInfo) error {
 	}
 	for _, name := range names {
 		child := rel + "/" + name
-		if w.excluded(child) {
-			continue
-		}
 		ci, err := w.root.Lstat(child)
 		if err != nil {
 			return classifyFSError(child, err)

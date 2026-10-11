@@ -158,6 +158,13 @@ func (c CollectorConfig) Validate() error {
 		if err := validateRel(e); err != nil {
 			return fmt.Errorf("exclude path %q: %w", e, err)
 		}
+		// 排除项等于或覆盖候选目录 = 整个目录被排除，配置矛盾（目录仍会入包、子项全被跳过）。
+		// 排除项位于候选目录之内（如 node_modules）是正常用法，不在此列。
+		for _, d := range c.Dirs {
+			if e == d || strings.HasPrefix(d, e+"/") {
+				return fmt.Errorf("exclude path %q covers candidate dir %q", e, d)
+			}
+		}
 	}
 	for i, a := range c.Dirs {
 		for j, b := range c.Dirs {
