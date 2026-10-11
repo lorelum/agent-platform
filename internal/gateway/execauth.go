@@ -58,11 +58,6 @@ type execEntry struct {
 	inflight int
 }
 
-// ExecAuthOptions：时钟可注入（测试不真实等待到期）。
-type ExecAuthOptions struct {
-	Now func() time.Time
-}
-
 // ExecAuth 是内存授权登记。
 type ExecAuth struct {
 	instanceID string
@@ -73,11 +68,11 @@ type ExecAuth struct {
 	byDigest map[[sha256.Size]byte]*execEntry
 }
 
-// NewExecAuth 生成随机 instanceId（128 bit）。crypto/rand 失败即 panic：
-// 无随机源时无法保证重启后 ID 变化，fail-closed。
-func NewExecAuth(opts ExecAuthOptions) *ExecAuth {
-	if opts.Now == nil {
-		opts.Now = time.Now
+// NewExecAuth 生成随机 instanceId（128 bit）。now 为 nil 时用 time.Now（测试可注入时钟）。
+// crypto/rand 失败即 panic：无随机源时无法保证重启后 ID 变化，fail-closed。
+func NewExecAuth(now func() time.Time) *ExecAuth {
+	if now == nil {
+		now = time.Now
 	}
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -85,7 +80,7 @@ func NewExecAuth(opts ExecAuthOptions) *ExecAuth {
 	}
 	return &ExecAuth{
 		instanceID: hex.EncodeToString(b[:]),
-		now:        opts.Now,
+		now:        now,
 		byID:       map[string]*execEntry{},
 		byDigest:   map[[sha256.Size]byte]*execEntry{},
 	}

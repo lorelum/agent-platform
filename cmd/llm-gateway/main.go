@@ -77,7 +77,7 @@ func run() error {
 		DialTimeout:   cfg.dialTimeout,
 		IdleTimeout:   cfg.idleTimeout,
 	})
-	execAuth := gateway.NewExecAuth(gateway.ExecAuthOptions{})
+	execAuth := gateway.NewExecAuth(nil)
 	exec := gateway.NewExecPlane(store, execAuth, gateway.ExecPlaneOptions{DataPlaneOptions: gateway.DataPlaneOptions{
 		HeaderTimeout: cfg.headerTimeout,
 		DialTimeout:   cfg.dialTimeout,

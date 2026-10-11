@@ -76,7 +76,7 @@ func TestLegacyEndpointsStayStrictDecodable(t *testing.T) {
 func TestProtocolClientAgainstOldGatewayNeverWritesResponses(t *testing.T) {
 	fake := NewFakeSecretStore(presetFields())
 	store := startTestStore(t, fake)
-	handler := NewAdminPlane(store, AdminOptions{}).Handler()
+	handler := NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(nil)}).Handler()
 	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/admin/protocols/") {
 			writeError(w, http.StatusNotFound, "not_found", "白名单外路径/方法")

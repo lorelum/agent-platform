@@ -23,7 +23,7 @@ type AdminOptions struct {
 	HealthTTL      time.Duration // 健康缓存 TTL；默认 30s
 	MaxUpdateBytes int64         // PUT 请求体上限；默认 64KiB
 	Now            func() time.Time
-	Exec           *ExecAuth // 执行授权登记；nil 则自建（与 :8082 共享须显式传入同一个）
+	Exec           *ExecAuth // 必填：执行授权登记，必须与 :8082 共享同一个实例（否则登记与执行入口分叉）
 	Log            *log.Logger
 }
 
@@ -45,9 +45,6 @@ func (o *AdminOptions) applyDefaults() {
 	}
 	if o.Now == nil {
 		o.Now = time.Now
-	}
-	if o.Exec == nil {
-		o.Exec = NewExecAuth(ExecAuthOptions{Now: o.Now})
 	}
 	if o.Log == nil {
 		o.Log = log.New(io.Discard, "", 0)
@@ -71,7 +68,12 @@ type healthEntry struct {
 	detail     string
 }
 
+// NewAdminPlane 要求 opts.Exec 非 nil：缺失即 panic（fail-closed）。静默自建会让管理面写入的
+// 登记对 :8082 不可见，表现为随机 401，且难以定位。
 func NewAdminPlane(store *Store, opts AdminOptions) *AdminPlane {
+	if opts.Exec == nil {
+		panic("gateway: AdminOptions.Exec is required and must be shared with the :8082 execution plane")
+	}
 	opts.applyDefaults()
 	return &AdminPlane{
 		store:        store,

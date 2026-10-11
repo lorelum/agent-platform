@@ -9,7 +9,7 @@ RUN apt-get update \
 WORKDIR /rt/pi
 COPY package.json package-lock.json ./
 # --ignore-scripts：与 Pi 官方容器化文档一致；npm 缓存在 /root/.npm，不进 /rt
-# --registry：同 Dockerfile.codex-worker，国际链路慢；lockfile 的 integrity 仍逐包校验
+# --registry：同 agents/codex/Dockerfile，国际链路慢；lockfile 的 integrity 仍逐包校验
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund --registry=https://registry.npmmirror.com
 RUN mkdir -p /rt/bin /rt/lib /rt/wrapper \
     && cp /usr/local/bin/node /rt/bin/node \

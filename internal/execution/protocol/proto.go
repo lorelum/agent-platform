@@ -75,6 +75,8 @@ const (
 	CodeDuplicatePath  = "duplicate_path"
 	CodeTooManyEntries = "too_many_entries"
 	CodeEntryTooLarge  = "entry_too_large"
+	CodePathTooLong    = "path_too_long"
+	CodePathTooDeep    = "path_too_deep"
 	CodeExpandedTooBig = "expanded_too_large"
 	CodeWriteFailed    = "write_failed"
 	CodeInputsReceived = "inputs_already_received"

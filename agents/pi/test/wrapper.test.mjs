@@ -229,4 +229,29 @@ describe("wrapper with real Pi and a mock model", { skip: process.platform !== "
       assert.ok(!existsSync(path.join(l.logs, "pi.stdout.jsonl")), "Pi must not have started");
     }
   });
+
+  test("record failure after Pi ran gets its own exit code (71), not a rewritten setup failure", async () => {
+    const l = mk();
+    const prompt = path.join(l.inputs, "prompt.md");
+    writeFileSync(prompt, "x\n");
+    // wrapper-exit.json 被一个非空目录占住：原子替换必然失败。
+    mkdirSync(path.join(l.logs, "wrapper-exit.json"));
+    writeFileSync(path.join(l.logs, "wrapper-exit.json", "keep"), "");
+    const r = await runWrapper(l, mock, ["--prompt-file", prompt]);
+    assert.equal(r.code, 71, r.stderr);
+    assert.match(r.stderr, /wrapper-exit\.json/);
+  });
+
+  test("flag names that match inherited Object keys are rejected, not passed to Pi", async () => {
+    const l = mk();
+    const prompt = path.join(l.inputs, "prompt.md");
+    writeFileSync(prompt, "x\n");
+    for (const flag of ["constructor", "toString", "__proto__"]) {
+      rmSync(path.join(l.logs, "pi.stdout.jsonl"), { force: true });
+      const r = await runWrapper(l, null, ["--prompt-file", prompt, flag, "x"], undefined);
+      assert.equal(r.code, 64, flag);
+      assert.equal(record(l).phase, "usage");
+      assert.ok(!existsSync(path.join(l.logs, "pi.stdout.jsonl")), "Pi must not have started");
+    }
+  });
 });

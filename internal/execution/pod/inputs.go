@@ -22,6 +22,13 @@ import (
 // inputTopDirs 是输入包允许的顶层目录：workspace、session 与只读输入卷。
 var inputTopDirs = map[string]bool{"workspace": true, "session": true, "inputs": true}
 
+// 路径长度与深度上限。kinds 表为每个前缀建键，内存随名长×深度增长（实测 178 字节 tgz 分配 69MB），
+// 因此限定单条名长与分量数，使总开销有界：最坏约 MaxEntries×maxEntryDepth 个键、每键 ≤ maxEntryNameBytes。
+const (
+	maxEntryNameBytes = 512
+	maxEntryDepth     = 32
+)
+
 // Inputs 是 init 容器 `inputs`：接收一个已验签的 tar.gz，校验后解包，随即退出。
 type Inputs struct {
 	cfg  InputsConfig
@@ -151,7 +158,7 @@ func scanArchive(tgz []byte, lim InputLimits, fn func(archiveEntry) error) error
 
 		var isDir bool
 		switch h.Typeflag {
-		case tar.TypeReg, tar.TypeRegA:
+		case tar.TypeReg:
 		case tar.TypeDir:
 			isDir = true
 		case tar.TypeSymlink, tar.TypeLink:
@@ -204,6 +211,12 @@ func checkEntryName(raw string, isDir bool) (string, error) {
 	}
 	if err := validateRel(name); err != nil {
 		return "", reject422(protocol.CodePathEscape, raw, "%v", err)
+	}
+	if len(name) > maxEntryNameBytes {
+		return "", reject422(protocol.CodePathTooLong, raw, "name is %d bytes, limit %d", len(name), maxEntryNameBytes)
+	}
+	if depth := strings.Count(name, "/") + 1; depth > maxEntryDepth {
+		return "", reject422(protocol.CodePathTooDeep, raw, "depth %d, limit %d", depth, maxEntryDepth)
 	}
 	top, _, _ := strings.Cut(name, "/")
 	if !inputTopDirs[top] {
