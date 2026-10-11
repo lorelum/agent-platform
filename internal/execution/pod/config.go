@@ -2,7 +2,7 @@
 // `inputs`（接收并解包输入）与普通容器 `collector`（stop / collect / bundle / done）。
 // 二者都是 CP 镜像的子命令，经 internal/execution/protocol 的签名协议与 CP 通信。
 //
-// 配置只来自环境变量，非法即启动失败（fail-closed）。密钥只从文件读取，不记日志。
+// 布局与限额固定；执行参数来自环境变量，非法即启动失败（fail-closed）。密钥只从文件读取，不记日志。
 package pod
 
 import (
@@ -20,19 +20,11 @@ const (
 	workRoot = "/work" // workspace/session/inputs/logs 的父目录
 )
 
-// 环境变量名（CP 渲染 Pod spec 时设置，#246）：只保留执行相关的数据与限制。
+// 环境变量名（CP 渲染 Pod spec 时设置，#246）：只保留执行相关的数据。
 const (
-	EnvInputMaxArchiveBytes = "AP_EXEC_INPUT_MAX_ARCHIVE_BYTES"
-	EnvInputMaxEntries      = "AP_EXEC_INPUT_MAX_ENTRIES"
-	EnvInputMaxFileBytes    = "AP_EXEC_INPUT_MAX_FILE_BYTES"
-	EnvInputMaxTotalBytes   = "AP_EXEC_INPUT_MAX_TOTAL_BYTES"
-
-	EnvTaskUID             = "AP_EXEC_TASK_UID"     // 必填，且不得为 0
-	EnvCollectDirs         = "AP_EXEC_COLLECT_DIRS" // 必填，逗号分隔，相对 root
-	EnvCollectExclude      = "AP_EXEC_COLLECT_EXCLUDE"
-	EnvCollectMaxEntries   = "AP_EXEC_COLLECT_MAX_ENTRIES"
-	EnvCollectMaxFileBytes = "AP_EXEC_COLLECT_MAX_FILE_BYTES"
-	EnvCollectMaxTotal     = "AP_EXEC_COLLECT_MAX_TOTAL_BYTES"
+	EnvTaskUID        = "AP_EXEC_TASK_UID"     // 必填，且不得为 0
+	EnvCollectDirs    = "AP_EXEC_COLLECT_DIRS" // 必填，逗号分隔，相对 root
+	EnvCollectExclude = "AP_EXEC_COLLECT_EXCLUDE"
 )
 
 const minKeyBytes = 32
@@ -52,7 +44,7 @@ type CollectLimits struct {
 	MaxTotal     int64 // 文件总大小上限
 }
 
-// DefaultInputLimits / DefaultCollectLimits 是环境变量未设置时的默认值。
+// DefaultInputLimits / DefaultCollectLimits 是 CP 与 Pod 共用的固定生产限额。
 var (
 	DefaultInputLimits   = InputLimits{MaxArchiveBytes: 64 << 20, MaxEntries: 5000, MaxFileBytes: 64 << 20, MaxTotalBytes: 256 << 20}
 	DefaultCollectLimits = CollectLimits{MaxEntries: 2000, MaxFileBytes: 8 << 20, MaxTotal: 32 << 20}
@@ -77,30 +69,18 @@ type CollectorConfig struct {
 	Limits  CollectLimits
 }
 
-// InputsConfigFromEnv 从 getenv 加载并校验 inputs 配置。
-func InputsConfigFromEnv(getenv func(string) string) (InputsConfig, error) {
+// InputsConfigFromEnv 加载 inputs 密钥并使用固定布局与限额；签名保持与 collector 一致。
+func InputsConfigFromEnv(_ func(string) string) (InputsConfig, error) {
 	key, err := loadKey()
 	if err != nil {
 		return InputsConfig{}, err
 	}
-	cfg := InputsConfig{
+	return InputsConfig{
 		Key:    key,
 		Root:   workRoot,
 		Listen: ":9000",
 		Limits: DefaultInputLimits,
-	}
-	var errs []error
-	cfg.Limits.MaxArchiveBytes = positiveInt64(getenv, EnvInputMaxArchiveBytes, cfg.Limits.MaxArchiveBytes, &errs)
-	cfg.Limits.MaxEntries = int(positiveInt64(getenv, EnvInputMaxEntries, int64(cfg.Limits.MaxEntries), &errs))
-	cfg.Limits.MaxFileBytes = positiveInt64(getenv, EnvInputMaxFileBytes, cfg.Limits.MaxFileBytes, &errs)
-	cfg.Limits.MaxTotalBytes = positiveInt64(getenv, EnvInputMaxTotalBytes, cfg.Limits.MaxTotalBytes, &errs)
-	if err := errors.Join(errs...); err != nil {
-		return InputsConfig{}, err
-	}
-	if _, err := expandedArchiveBudget(cfg.Limits); err != nil {
-		return InputsConfig{}, err
-	}
-	return cfg, nil
+	}, nil
 }
 
 // CollectorConfigFromEnv 从 getenv 加载并校验 collector 配置。
@@ -126,9 +106,6 @@ func CollectorConfigFromEnv(getenv func(string) string) (CollectorConfig, error)
 	default:
 		cfg.TaskUID = uint32(uid)
 	}
-	cfg.Limits.MaxEntries = int(positiveInt64(getenv, EnvCollectMaxEntries, int64(cfg.Limits.MaxEntries), &errs))
-	cfg.Limits.MaxFileBytes = positiveInt64(getenv, EnvCollectMaxFileBytes, cfg.Limits.MaxFileBytes, &errs)
-	cfg.Limits.MaxTotal = positiveInt64(getenv, EnvCollectMaxTotal, cfg.Limits.MaxTotal, &errs)
 	cfg.Dirs = splitList(getenv(EnvCollectDirs))
 	cfg.Exclude = splitList(getenv(EnvCollectExclude))
 	if err := errors.Join(errs...); err != nil {
@@ -211,19 +188,6 @@ func loadKey() ([]byte, error) {
 		return nil, fmt.Errorf("key file %s: key shorter than %d bytes", keyFile, minKeyBytes)
 	}
 	return b, nil
-}
-
-func positiveInt64(getenv func(string) string, k string, def int64, errs *[]error) int64 {
-	v := getenv(k)
-	if v == "" {
-		return def
-	}
-	n, err := strconv.ParseInt(v, 10, 64)
-	if err != nil || n <= 0 {
-		*errs = append(*errs, fmt.Errorf("%s: want positive integer, got %q", k, v))
-		return def
-	}
-	return n
 }
 
 func splitList(s string) []string {
