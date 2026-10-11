@@ -630,7 +630,13 @@ func TestRecoverRemovesFreshCrashResidueBeforeServing(t *testing.T) {
 func TestCleanupSkipsRegisteredWritersOnly(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
-	release := f.svc.beginWrite(KindInput, "exe-writing")
+	release, ok := f.svc.beginWrite(KindInput, "exe-writing")
+	if !ok {
+		t.Fatal("first registration must succeed")
+	}
+	if _, dup := f.svc.beginWrite(KindInput, "exe-writing"); dup {
+		t.Fatal("duplicate registration must be rejected")
+	}
 	writeOrphan(t, f, KindInput, "exe-writing")
 	writeOrphan(t, f, KindInput, "exe-orphan")
 	if err := f.svc.Cleanup(ctx); err != nil {
@@ -736,5 +742,61 @@ func TestRejectedAcceptWritesNothingToTheVolume(t *testing.T) {
 				t.Fatalf("want an admission rejection before any write, got %v", err)
 			}
 		})
+	}
+}
+
+// 读到一半阻塞的 reader：文件已创建，写入者尚未标记可用。
+type blockingReader struct {
+	started, allow chan struct{}
+	done           bool
+}
+
+func (b *blockingReader) Read(p []byte) (int, error) {
+	if b.done {
+		return 0, io.EOF
+	}
+	close(b.started)
+	<-b.allow
+	b.done = true
+	return copy(p, "owner payload"), nil
+}
+
+// 同 id 的重复写入者必须被原子拒绝，且不能释放持有者的保护：持有者阻塞期间清理不得删它的文件，
+// 恢复后标记可用的产物必须真实存在。
+func TestDuplicateArtifactWriterCannotUnregisterOwner(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	e, _, err := f.svc.Accept(ctx, "bench", "a", goodRequest(), goodInput(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminateAtClock(t, f, e.ID)
+
+	owner := &blockingReader{started: make(chan struct{}), allow: make(chan struct{})}
+	ownerErr := make(chan error, 1)
+	go func() { ownerErr <- f.svc.PutArtifact(ctx, e.ID, owner) }()
+	<-owner.started
+
+	if err := f.svc.PutArtifact(ctx, e.ID, strings.NewReader("intruder")); !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("duplicate writer: %v", err)
+	}
+	if err := f.svc.Cleanup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !onDisk(f, KindArtifact, e.ID) {
+		t.Fatal("cleanup deleted the live owner's file")
+	}
+
+	close(owner.allow)
+	if err := <-ownerErr; err != nil {
+		t.Fatal(err)
+	}
+	file, _, err := f.svc.OpenArtifact(ctx, "bench", e.ID)
+	if err != nil {
+		t.Fatalf("available artifact must be readable: %v", err)
+	}
+	defer file.Close()
+	if body, _ := io.ReadAll(file); string(body) != "owner payload" {
+		t.Fatalf("body=%q", body)
 	}
 }

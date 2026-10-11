@@ -160,7 +160,11 @@ func (s *Service) Accept(ctx context.Context, callerID, key string, req Request,
 		}
 		return e, false, err
 	}
-	defer s.beginWrite(KindInput, id)()
+	release, ok := s.beginWrite(KindInput, id)
+	if !ok {
+		return e, false, fmt.Errorf("input write for %s already in progress: %w", id, storage.ErrConflict)
+	}
+	defer release()
 	n, _, err := s.files.Put(KindInput, id, bytes.NewReader(tgz), InputArchiveLimit())
 	if err != nil {
 		return e, false, err
@@ -314,7 +318,11 @@ func (s *Service) Terminate(ctx context.Context, id string, t storage.Terminatio
 // PutArtifact 写入产物并标记可用；收集已有结论（或记录不存在）时回收本次写入的文件并返回错误。
 // 写入失败（含超出预留）不改变记账：预留保持到收集得出结论。
 func (s *Service) PutArtifact(ctx context.Context, id string, r io.Reader) error {
-	defer s.beginWrite(KindArtifact, id)()
+	release, ok := s.beginWrite(KindArtifact, id)
+	if !ok {
+		return fmt.Errorf("artifact write for %s already in progress: %w", id, storage.ErrConflict)
+	}
+	defer release()
 	n, sum, err := s.files.Put(KindArtifact, id, r, ReservedArtifactBytes)
 	if err != nil {
 		return err
@@ -387,18 +395,22 @@ func (s *Service) Cleanup(ctx context.Context) error {
 // 都是崩溃残留，直接删除（与文件年龄无关），使磁盘字节与 DB 记账一致。失败即启动失败。
 func (s *Service) Recover(ctx context.Context) error { return s.reclaimOrphans(ctx) }
 
-// beginWrite 登记一次进行中的写入（落盘到 DB 登记/标记之间），返回结束登记的函数。
-// 运行期清理跳过这些文件；其余无 DB 引用的文件才是残留。
-func (s *Service) beginWrite(kind Kind, id string) func() {
+// beginWrite 原子登记一次进行中的写入（落盘到 DB 登记/标记之间）。同 kind/id 已有写入者时拒绝（ok=false），
+// 因此只有登记成功的写入者持有保护并负责释放；失败的重复写入者不会碰别人的登记。
+// 运行期清理跳过已登记的文件；其余无 DB 引用的文件才是残留。
+func (s *Service) beginWrite(kind Kind, id string) (release func(), ok bool) {
 	k := string(kind) + "/" + id
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, busy := s.writing[k]; busy {
+		return nil, false
+	}
 	s.writing[k] = struct{}{}
-	s.mu.Unlock()
 	return func() {
 		s.mu.Lock()
 		delete(s.writing, k)
 		s.mu.Unlock()
-	}
+	}, true
 }
 
 func (s *Service) isWriting(kind Kind, id string) bool {
