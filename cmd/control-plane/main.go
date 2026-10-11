@@ -16,6 +16,7 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/config"
 	"github.com/lorelum/agent-platform/internal/execution/environment"
+	execservice "github.com/lorelum/agent-platform/internal/execution/service"
 	httpsrv "github.com/lorelum/agent-platform/internal/http"
 	"github.com/lorelum/agent-platform/internal/k8s"
 	"github.com/lorelum/agent-platform/internal/lifecycle"
@@ -155,8 +156,26 @@ func main() {
 
 	// 6. http server（探针 + 认证 + API）
 	srv := httpsrv.NewServerWithCreator(cfg, store, logger, creator)
+	var envService *environment.Service
 	if cfg.AdmissionNamespace != "" {
-		srv.SetEnvironmentService(environment.New(store, environment.RegistryClient{}, k8sClient, cfg.AdmissionNamespace, cfg.EnvironmentRegistries))
+		envService = environment.New(store, environment.RegistryClient{}, k8sClient, cfg.AdmissionNamespace, cfg.EnvironmentRegistries)
+		srv.SetEnvironmentService(envService)
+	}
+	if cfg.ExecutionToken != "" {
+		files, err := execservice.OpenFileStore(execservice.StoreRoot)
+		if err != nil {
+			logger.Error("execution store 打开失败", "err", err)
+			os.Exit(1)
+		}
+		defer files.Close()
+		execSvc := execservice.New(store, files, envService, logger)
+		// 在提供执行服务之前同步回收崩溃残留：此时没有活跃写入者。
+		if err := execSvc.Recover(ctx); err != nil {
+			logger.Error("execution 残留回收失败", "err", err)
+			os.Exit(1)
+		}
+		srv.SetExecutionService(execSvc)
+		go execSvc.RunCleanup(ctx, time.Hour)
 	}
 	if ipcManager != nil {
 		mgr := ipcManager

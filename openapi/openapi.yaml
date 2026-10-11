@@ -13,6 +13,7 @@ tags:
   - name: containers
   - name: gateway
   - name: environments
+  - name: executions
   - name: framework-images
   - name: catalog
 security:
@@ -702,6 +703,219 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /v1/executions:
+    post:
+      tags: [executions]
+      operationId: startExecution
+      summary: 受理并启动一次 execution（幂等）
+      description: >
+        以（调用方 ID，Idempotency-Key，规范化请求摘要）识别：同键同内容在记录保留期内返回同一 execution（200），
+        同键不同内容 409；记录按固定期限删除后键失效，同键视为新请求。受理校验：环境与运行时组合已准入、
+        协议/模型/请求数/并发上限、输入包路径/数量/大小。并发 execution 数或存储容量
+        （已存数据加已受理 execution 的最大产物预留）超限直接拒绝，不排队。
+        在 Pod 编排接入前（#246）恒返回 503 EXECUTION_UNAVAILABLE。
+      security:
+        - executionBearer: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ExecutionStartForm'
+            encoding:
+              request:
+                contentType: application/json
+              input:
+                contentType: application/gzip
+      responses:
+        '200':
+          description: 保留期内的重复请求，返回同一 execution
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Execution'
+        '202':
+          description: 已受理
+          headers:
+            Location: {schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Execution'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          description: EXECUTION_IDEMPOTENCY_CONFLICT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: EXECUTION_INPUT_TOO_LARGE（请求体超过上限）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: >
+            EXECUTION_PROTOCOL_NOT_ALLOWED / EXECUTION_MODEL_NOT_ALLOWED / EXECUTION_REQUEST_LIMIT_EXCEEDED /
+            EXECUTION_CONCURRENCY_LIMIT_EXCEEDED / EXECUTION_INPUT_INVALID / EXECUTION_INPUT_PATH_INVALID /
+            EXECUTION_INPUT_TOO_MANY_ENTRIES / EXECUTION_INPUT_TOO_LARGE / ENVIRONMENT_NOT_ADMITTED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: EXECUTION_CONCURRENCY_FULL / EXECUTION_STORAGE_FULL；直接拒绝，不排队
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '502':
+          description: ENVIRONMENT_REGISTRY_UNAVAILABLE（解析运行时 digest 失败）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: EXECUTION_UNAVAILABLE（编排未接线）或 ENVIRONMENT_ADMISSION_UNAVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: ENVIRONMENT_ADMISSION_TIMEOUT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/executions/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      tags: [executions]
+      operationId: getExecution
+      summary: 查询 execution 的状态、终止事实与产物可用性
+      description: 记录自终止起保留 7 天，之后返回 404。
+      security:
+        - executionBearer: []
+      responses:
+        '200':
+          description: execution 记录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Execution'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          description: EXECUTION_UNAVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/executions/{id}/cancel:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+    post:
+      tags: [executions]
+      operationId: cancelExecution
+      summary: 取消 execution
+      description: >
+        以 CP 判定写入取消事实。已终止的 execution（含与完成竞态落败、重复取消）原样返回既有记录，不改写终止事实。
+        运行中 Pod 的停止由编排按终止记录执行（#246）。
+      security:
+        - executionBearer: []
+      responses:
+        '200':
+          description: 取消后的记录（或既有终止记录）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Execution'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          description: EXECUTION_UNAVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/executions/{id}/artifact:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      tags: [executions]
+      operationId: retrieveExecutionArtifact
+      summary: 取回产物 tar.gz
+      description: >
+        不设 ack，下载不续期；产物自终止起保留 24 小时，之后返回 410，调用方离线超期不触发重跑。
+        产物 SHA-256 在响应头 X-Artifact-SHA256。
+      security:
+        - executionBearer: []
+      responses:
+        '200':
+          description: 产物 tar.gz
+          headers:
+            X-Artifact-SHA256: {schema: {type: string}}
+          content:
+            application/gzip:
+              schema: {type: string, format: binary}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          description: EXECUTION_ARTIFACT_NOT_READY（尚无收集结论）/ EXECUTION_ARTIFACT_UNAVAILABLE（收集失败、Pod 丢失、期限到达、取消等；原因见记录的 artifact.reason）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '410':
+          description: EXECUTION_ARTIFACT_EXPIRED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          description: EXECUTION_UNAVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /v1/framework-images:
     get:
       tags: [framework-images]
@@ -1387,6 +1601,11 @@ components:
       type: http
       scheme: bearer
       bearerFormat: opaque
+    executionBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+      description: 执行凭据，只能调用 /v1/executions*；与管理 token 分开，管理 token 对这些端点同样无效。幂等作用域为配置里绑定该凭据的调用方 ID。
   parameters:
     ContainerId:
       name: containerId
@@ -1532,6 +1751,21 @@ components:
             - ENVIRONMENT_ADMISSION_UNAVAILABLE
             - ENVIRONMENT_ADMISSION_TIMEOUT
             - ENVIRONMENT_NOT_ADMITTED
+            - EXECUTION_UNAVAILABLE
+            - EXECUTION_IDEMPOTENCY_CONFLICT
+            - EXECUTION_CONCURRENCY_FULL
+            - EXECUTION_STORAGE_FULL
+            - EXECUTION_PROTOCOL_NOT_ALLOWED
+            - EXECUTION_MODEL_NOT_ALLOWED
+            - EXECUTION_REQUEST_LIMIT_EXCEEDED
+            - EXECUTION_CONCURRENCY_LIMIT_EXCEEDED
+            - EXECUTION_INPUT_INVALID
+            - EXECUTION_INPUT_PATH_INVALID
+            - EXECUTION_INPUT_TOO_MANY_ENTRIES
+            - EXECUTION_INPUT_TOO_LARGE
+            - EXECUTION_ARTIFACT_NOT_READY
+            - EXECUTION_ARTIFACT_UNAVAILABLE
+            - EXECUTION_ARTIFACT_EXPIRED
             - CONFIG_INVALID
             - INTERNAL
             - CONFIRM_REQUIRED
@@ -1917,6 +2151,101 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Environment'
+    ExecutionRequest:
+      type: object
+      required: [environment, protocols, models, maxRequests, maxConcurrent]
+      additionalProperties: false
+      description: >
+        受理字段。上限为服务端固定值（超出以可区分的错误码拒绝），通过校验的限额即后续向网关登记的授权限额；
+        不依据上游凭据的客户端兼容元数据预拒绝。protocols 与 models 按集合处理（排序去重后参与幂等摘要）。
+      properties:
+        environment: {type: string, pattern: '^[a-z][a-z0-9-]{0,62}$'}
+        protocols:
+          type: array
+          minItems: 1
+          items: {type: string, enum: [responses, chat, messages]}
+        models:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$'}
+        maxRequests: {type: integer, minimum: 1, maximum: 10000}
+        maxConcurrent: {type: integer, minimum: 1, maximum: 8}
+    ExecutionStartForm:
+      type: object
+      required: [request, input]
+      properties:
+        request:
+          $ref: '#/components/schemas/ExecutionRequest'
+        input:
+          type: string
+          format: binary
+          description: 输入包 tar.gz（顶层目录仅 workspace/session/inputs；压缩包 64 MiB、5000 条目、单文件 64 MiB、展开总计 256 MiB；拒绝链接与特殊文件）。
+    ExecutionTermination:
+      type: object
+      required: [at, source, reason, oomKilled]
+      description: >
+        终止事实，一经写入不再改写（完成与取消竞态、重复取消、取消已终止的 execution 都返回既有事实）。
+        没有“成功”字段：wrapper 记录的 Pi 退出码 0 只是标明来源的补充，不代表任务成功。
+      properties:
+        at: {type: string}
+        source: {type: string, enum: [kubelet, wrapper, cp]}
+        reason:
+          type: string
+          enum: [exited, signaled, oom_killed, cancelled, deadline_exceeded, authorization_lost, pod_lost]
+        exitCode: {type: integer}
+        signal: {type: string}
+        oomKilled: {type: boolean}
+    ExecutionArtifact:
+      type: object
+      required: [state]
+      description: >
+        产物可用性，与终止事实互相独立（任务成功也可能无产物）。unavailable 的 reason：
+        not_collected（尚无收集结论）/ collect_failed / pod_lost / deadline_exceeded / cancelled / authorization_lost /
+        collection_timeout（产物期限结束时仍无收集结论，此后迟到的产物写入被拒绝）；
+        expired 的 reason 为 retention_elapsed。
+      properties:
+        state: {type: string, enum: [available, unavailable, expired]}
+        reason: {type: string}
+        bytes: {type: integer}
+        sha256: {type: string}
+    Execution:
+      type: object
+      required: [id, state, environment, protocols, models, limits, input, createdAt, artifact]
+      properties:
+        id: {type: string}
+        state: {type: string, enum: [accepted, running, terminated]}
+        environment:
+          type: object
+          required: [name, image, runtimeImage]
+          description: 受理时固定的两个 digest，之后不随新的登记或 framework_images 变化。
+          properties:
+            name: {type: string}
+            image: {type: string}
+            runtimeImage: {type: string}
+        protocols:
+          type: array
+          items: {type: string}
+        models:
+          type: array
+          items: {type: string}
+        limits:
+          type: object
+          required: [maxRequests, maxConcurrent]
+          properties:
+            maxRequests: {type: integer}
+            maxConcurrent: {type: integer}
+        input:
+          type: object
+          required: [sha256, bytes]
+          properties:
+            sha256: {type: string}
+            bytes: {type: integer}
+        createdAt: {type: string}
+        termination:
+          $ref: '#/components/schemas/ExecutionTermination'
+        artifact:
+          $ref: '#/components/schemas/ExecutionArtifact'
     FrameworkImage:
       type: object
       required: [framework, repository, tag, updatedAt]

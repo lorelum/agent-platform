@@ -90,6 +90,11 @@ func (in *Inputs) handleInputs(_ *http.Request, body []byte) protocol.Result {
 	return protocol.JSONResult(http.StatusOK, resp)
 }
 
+// ValidateInputs 只运行 ExtractInputs 的校验遍、不写盘：CP 受理时用与 Pod 内 inputs 同一套规则预拒绝。
+func ValidateInputs(tgz []byte, lim InputLimits) error {
+	return scanArchive(tgz, lim, func(archiveEntry) error { return nil })
+}
+
 // ExtractInputs 校验并解包 tgz 到 root。
 //
 // 两遍：第一遍只校验（路径、类型、数量、大小、冲突），任何违规都在写入前整体拒绝；
