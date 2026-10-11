@@ -15,7 +15,7 @@ const testAdminToken = "test-admin-token-1"
 
 func newAdminServer(t *testing.T, fake *FakeSecretStore, mutate func(*AdminOptions)) *httptest.Server {
 	t.Helper()
-	var opts AdminOptions
+	opts := AdminOptions{Exec: NewExecAuth(ExecAuthOptions{})}
 	if mutate != nil {
 		mutate(&opts)
 	}

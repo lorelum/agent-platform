@@ -97,7 +97,7 @@ func TestReadGroupsSnapshotAndFiltering(t *testing.T) {
 	other.UpstreamAPIKey = "other-key"
 	secret.afterGet = func() { store.snap.Store(&other) }
 	before := secret.gets.Load()
-	client := readTestClient(t, NewAdminPlane(store, AdminOptions{}))
+	client := readTestClient(t, NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(ExecAuthOptions{})}))
 	view, err := client.ListUpstreams(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +132,7 @@ func TestReadGroupsSnapshotAndFiltering(t *testing.T) {
 func TestReadSecretAndAliasFailures(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	store := startTestStore(t, fake)
-	client := readTestClient(t, NewAdminPlane(store, AdminOptions{ReadTimeout: 20 * time.Millisecond}))
+	client := readTestClient(t, NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(ExecAuthOptions{}), ReadTimeout: 20 * time.Millisecond}))
 	for _, op := range []string{"list", "alias"} {
 		for _, tc := range []struct {
 			err    error
@@ -203,7 +203,7 @@ func TestModelsStatusBodyAndSecurity(t *testing.T) {
 			fields[SecretKeyUpstreamBaseURL] = up.URL
 			fields[SecretKeyUpstreamAPIKey] = "canary-key"
 			var logs bytes.Buffer
-			a := NewAdminPlane(startTestStore(t, NewFakeSecretStore(fields)), AdminOptions{Log: log.New(&logs, "", 0)})
+			a := NewAdminPlane(startTestStore(t, NewFakeSecretStore(fields)), AdminOptions{Exec: NewExecAuth(ExecAuthOptions{}), Log: log.New(&logs, "", 0)})
 			if a.modelsClient.Transport.(*http.Transport).Proxy != nil {
 				t.Fatal("environment proxy enabled")
 			}
@@ -247,7 +247,7 @@ func TestModelsTimeoutAndCancellation(t *testing.T) {
 			defer up.Close()
 			fields := testFields()
 			fields[SecretKeyUpstreamBaseURL] = up.URL
-			a := NewAdminPlane(startTestStore(t, NewFakeSecretStore(fields)), AdminOptions{ModelsTimeout: 25 * time.Millisecond})
+			a := NewAdminPlane(startTestStore(t, NewFakeSecretStore(fields)), AdminOptions{Exec: NewExecAuth(ExecAuthOptions{}), ModelsTimeout: 25 * time.Millisecond})
 			_, err := readTestClient(t, a).FetchUpstreamModels(context.Background(), "")
 			assertReadError(t, err, 504, "upstream_timeout")
 			select {
@@ -260,7 +260,7 @@ func TestModelsTimeoutAndCancellation(t *testing.T) {
 	// Cancellation before entry must not cause Secret or upstream I/O.
 	secret := &countedReadSecret{FakeSecretStore: NewFakeSecretStore(testFields())}
 	store := startCountedReadStore(t, secret)
-	a := NewAdminPlane(store, AdminOptions{})
+	a := NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(ExecAuthOptions{})})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	req := httptest.NewRequest("GET", "/admin/upstream-models?alias=a", nil).WithContext(ctx)
@@ -301,7 +301,7 @@ func TestAliasReadsNeverActivateAndCaptureConcurrentWrites(t *testing.T) {
 			persist := store.Persist()
 			metrics := store.Metrics()
 			rv := secretRV(t, fake)
-			client := readTestClient(t, NewAdminPlane(store, AdminOptions{}))
+			client := readTestClient(t, NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(ExecAuthOptions{})}))
 			done := make(chan error, 1)
 			go func() {
 				v, e := client.FetchUpstreamModels(context.Background(), "b")
@@ -367,14 +367,14 @@ func TestReadListResponseLimit(t *testing.T) {
 	fake.fields[PresetBaseURLKey("huge")] = []byte("https://" + strings.Repeat("a", 1<<20) + ".example")
 	fake.fields[PresetAPIKeyKey("huge")] = []byte("key")
 	fake.mu.Unlock()
-	_, err := readTestClient(t, NewAdminPlane(store, AdminOptions{})).ListUpstreams(context.Background())
+	_, err := readTestClient(t, NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(ExecAuthOptions{})})).ListUpstreams(context.Background())
 	assertReadError(t, err, 503, "upstream_config_unavailable")
 }
 
 func TestReadManagementAuthenticationAndIngressShape(t *testing.T) {
 	secret := &countedReadSecret{FakeSecretStore: NewFakeSecretStore(testFields())}
 	store := startCountedReadStore(t, secret)
-	admin := NewAdminPlane(store, AdminOptions{}).Handler()
+	admin := NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(ExecAuthOptions{})}).Handler()
 	for _, path := range []string{"/admin/upstreams", "/admin/upstream-models?alias=a"} {
 		for _, auth := range []string{"", "Bearer wrong-admin-canary"} {
 			req := httptest.NewRequest("GET", path, nil)
@@ -426,7 +426,7 @@ func TestModelsTotalBudgetIncludesSecretAndCallerCancellation(t *testing.T) {
 	store := startTestStore(t, fake)
 	// Secret GET takes part of the total budget, not a separate additional budget.
 	fake.DelayGet = 15 * time.Millisecond
-	admin := NewAdminPlane(store, AdminOptions{ReadTimeout: 40 * time.Millisecond, ModelsTimeout: time.Second})
+	admin := NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(ExecAuthOptions{}), ReadTimeout: 40 * time.Millisecond, ModelsTimeout: time.Second})
 	client := readTestClient(t, admin)
 	started := time.Now()
 	_, err := client.FetchUpstreamModels(context.Background(), "a")
