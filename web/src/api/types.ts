@@ -342,6 +342,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/executions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 受理并启动一次 execution（幂等）
+         * @description 以（调用方 ID，Idempotency-Key，规范化请求摘要）识别：同键同内容在记录保留期内返回同一 execution（200）， 同键不同内容 409；记录按固定期限删除后键失效，同键视为新请求。受理校验：环境与运行时组合已准入、 协议/模型/请求数/并发上限、输入包路径/数量/大小。并发 execution 数或存储容量 （已存数据加已受理 execution 的最大产物预留）超限直接拒绝，不排队。 在 Pod 编排接入前（#246）恒返回 503 EXECUTION_UNAVAILABLE。
+         */
+        post: operations["startExecution"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/executions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * 查询 execution 的状态、终止事实与产物可用性
+         * @description 记录自终止起保留 7 天，之后返回 404。
+         */
+        get: operations["getExecution"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/executions/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 取消 execution
+         * @description 以 CP 判定写入取消事实。已终止的 execution（含与完成竞态落败、重复取消）原样返回既有记录，不改写终止事实。 运行中 Pod 的停止由编排按终止记录执行（#246）。
+         */
+        post: operations["cancelExecution"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/executions/{id}/artifact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * 取回产物 tar.gz
+         * @description 不设 ack，下载不续期；产物自终止起保留 24 小时，之后返回 410，调用方离线超期不触发重跑。 产物 SHA-256 在响应头 X-Artifact-SHA256。
+         */
+        get: operations["retrieveExecutionArtifact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/framework-images": {
         parameters: {
             query?: never;
@@ -627,7 +713,7 @@ export interface components {
              * @description control-plane 当前实际发射的错误码；不声明未来能力占位。
              * @enum {string}
              */
-            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "CONFIG_INVALID" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CAPABILITY_UNSUPPORTED" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "CONFIG_INVALID" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CAPABILITY_UNSUPPORTED" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
             message: string;
             status: number;
             traceId: string;
@@ -823,6 +909,65 @@ export interface components {
         };
         EnvironmentList: {
             items: components["schemas"]["Environment"][];
+        };
+        /** @description 受理字段。上限为服务端固定值（超出以可区分的错误码拒绝），通过校验的限额即后续向网关登记的授权限额； 不依据上游凭据的客户端兼容元数据预拒绝。protocols 与 models 按集合处理（排序去重后参与幂等摘要）。 */
+        ExecutionRequest: {
+            environment: string;
+            protocols: ("responses" | "chat" | "messages")[];
+            models: string[];
+            maxRequests: number;
+            maxConcurrent: number;
+        };
+        ExecutionStartForm: {
+            request: components["schemas"]["ExecutionRequest"];
+            /**
+             * Format: binary
+             * @description 输入包 tar.gz（顶层目录仅 workspace/session/inputs；压缩包 64 MiB、5000 条目、单文件 64 MiB、展开总计 256 MiB；拒绝链接与特殊文件）。
+             */
+            input: string;
+        };
+        /** @description 终止事实，一经写入不再改写（完成与取消竞态、重复取消、取消已终止的 execution 都返回既有事实）。 没有“成功”字段：wrapper 记录的 Pi 退出码 0 只是标明来源的补充，不代表任务成功。 */
+        ExecutionTermination: {
+            at: string;
+            /** @enum {string} */
+            source: "kubelet" | "wrapper" | "cp";
+            /** @enum {string} */
+            reason: "exited" | "signaled" | "oom_killed" | "cancelled" | "deadline_exceeded" | "authorization_lost" | "pod_lost";
+            exitCode?: number;
+            signal?: string;
+            oomKilled: boolean;
+        };
+        /** @description 产物可用性，与终止事实互相独立（任务成功也可能无产物）。unavailable 的 reason： not_collected（尚无收集结论）/ collect_failed / pod_lost / deadline_exceeded / cancelled / authorization_lost； expired 的 reason 为 retention_elapsed。 */
+        ExecutionArtifact: {
+            /** @enum {string} */
+            state: "available" | "unavailable" | "expired";
+            reason?: string;
+            bytes?: number;
+            sha256?: string;
+        };
+        Execution: {
+            id: string;
+            /** @enum {string} */
+            state: "accepted" | "running" | "terminated";
+            /** @description 受理时固定的两个 digest，之后不随新的登记或 framework_images 变化。 */
+            environment: {
+                name: string;
+                image: string;
+                runtimeImage: string;
+            };
+            protocols: string[];
+            models: string[];
+            limits: {
+                maxRequests: number;
+                maxConcurrent: number;
+            };
+            input: {
+                sha256: string;
+                bytes: number;
+            };
+            createdAt: string;
+            termination?: components["schemas"]["ExecutionTermination"];
+            artifact: components["schemas"]["ExecutionArtifact"];
         };
         FrameworkImage: {
             framework: string;
@@ -1735,6 +1880,233 @@ export interface operations {
             };
             /** @description ENVIRONMENT_ADMISSION_TIMEOUT */
             504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    startExecution: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["ExecutionStartForm"];
+            };
+        };
+        responses: {
+            /** @description 保留期内的重复请求，返回同一 execution */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Execution"];
+                };
+            };
+            /** @description 已受理 */
+            202: {
+                headers: {
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Execution"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description EXECUTION_IDEMPOTENCY_CONFLICT */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description EXECUTION_INPUT_TOO_LARGE（请求体超过上限） */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description EXECUTION_PROTOCOL_NOT_ALLOWED / EXECUTION_MODEL_NOT_ALLOWED / EXECUTION_REQUEST_LIMIT_EXCEEDED / EXECUTION_CONCURRENCY_LIMIT_EXCEEDED / EXECUTION_INPUT_INVALID / EXECUTION_INPUT_PATH_INVALID / EXECUTION_INPUT_TOO_MANY_ENTRIES / EXECUTION_INPUT_TOO_LARGE / ENVIRONMENT_NOT_ADMITTED */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description EXECUTION_CONCURRENCY_FULL / EXECUTION_STORAGE_FULL；直接拒绝，不排队 */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            500: components["responses"]["Internal"];
+            /** @description ENVIRONMENT_REGISTRY_UNAVAILABLE（解析运行时 digest 失败） */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description EXECUTION_UNAVAILABLE（编排未接线）或 ENVIRONMENT_ADMISSION_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description ENVIRONMENT_ADMISSION_TIMEOUT */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getExecution: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description execution 记录 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Execution"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["Internal"];
+            /** @description EXECUTION_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    cancelExecution: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 取消后的记录（或既有终止记录） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Execution"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["Internal"];
+            /** @description EXECUTION_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    retrieveExecutionArtifact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 产物 tar.gz */
+            200: {
+                headers: {
+                    "X-Artifact-SHA256"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/gzip": string;
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description EXECUTION_ARTIFACT_NOT_READY（尚无收集结论）/ EXECUTION_ARTIFACT_UNAVAILABLE（收集失败、Pod 丢失、期限到达、取消等；原因见记录的 artifact.reason） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description EXECUTION_ARTIFACT_EXPIRED */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            500: components["responses"]["Internal"];
+            /** @description EXECUTION_UNAVAILABLE */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

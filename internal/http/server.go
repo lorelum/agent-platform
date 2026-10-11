@@ -21,6 +21,7 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/config"
 	"github.com/lorelum/agent-platform/internal/execution/environment"
+	"github.com/lorelum/agent-platform/internal/execution/service"
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/k8s"
 	"github.com/lorelum/agent-platform/internal/lifecycle"
@@ -33,6 +34,7 @@ const maxJSONBodyBytes = 1 << 20
 // Server 控制面 HTTP 服务。
 type Server struct {
 	environments *environment.Service
+	executions   *service.Service
 	cfg          *config.Config
 	store        *storage.Store
 	gateway      gatewayclient.Client
@@ -110,6 +112,10 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/environments", s.requireAuth(methodHandler("GET", s.handleListEnvironments)))
 	s.mux.Handle("/v1/environments/{name}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetEnvironment, http.MethodPut: s.handleRegisterEnvironment})))
 	s.mux.Handle("/v1/environments/{name}/admission", s.requireAuth(methodHandler("POST", s.handleAdmitEnvironment)))
+	s.mux.Handle("/v1/executions", s.requireExecutionAuth(methodHandler("POST", s.handleStartExecution)))
+	s.mux.Handle("/v1/executions/{id}", s.requireExecutionAuth(s.requireExecutions(methodHandler("GET", s.handleGetExecution))))
+	s.mux.Handle("/v1/executions/{id}/cancel", s.requireExecutionAuth(s.requireExecutions(methodHandler("POST", s.handleCancelExecution))))
+	s.mux.Handle("/v1/executions/{id}/artifact", s.requireExecutionAuth(s.requireExecutions(methodHandler("GET", s.handleRetrieveArtifact))))
 	s.mux.Handle("/v1/framework-images", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListFrameworkImages, http.MethodPost: s.handleCreateFrameworkImage})))
 	s.mux.Handle("/v1/framework-images/{framework}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetFrameworkImage, http.MethodPut: s.handleUpdateFrameworkImage, http.MethodDelete: s.handleDeleteFrameworkImage})))
 	s.mux.Handle("/v1/containers", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListContainers, http.MethodPost: s.handleCreateContainer})))

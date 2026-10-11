@@ -19,7 +19,11 @@ import (
 
 // Config 控制面运行时配置。
 type Config struct {
-	AdmissionNamespace    string
+	AdmissionNamespace string
+	// ExecutionToken 执行 API 专用 Bearer（ADR 0020 决策 1），与 APIToken 分开，只能调用 /v1/executions*；
+	// ExecutionCallerID 是绑定该凭据的固定调用方 ID，幂等作用域用它而不是 token 值。二者全有或全无。
+	ExecutionToken        string
+	ExecutionCallerID     string
 	EnvironmentRegistries []string
 	// ListenAddr HTTP 监听地址（默认 :8080）
 	ListenAddr string
@@ -91,6 +95,8 @@ func Load() (*Config, error) {
 	}
 	c := &Config{
 		AdmissionNamespace:    os.Getenv("CONTROL_PLANE_ADMISSION_NAMESPACE"),
+		ExecutionToken:        os.Getenv("CONTROL_PLANE_EXECUTION_TOKEN"),
+		ExecutionCallerID:     os.Getenv("CONTROL_PLANE_EXECUTION_CALLER_ID"),
 		EnvironmentRegistries: splitEnvironmentRegistries(os.Getenv("CONTROL_PLANE_ENVIRONMENT_REGISTRIES")),
 		ListenAddr:            envOr("CONTROL_PLANE_LISTEN", ":8080"),
 		DBPath:                envOr("CONTROL_PLANE_DB", home+"/.agent-platform/control-plane.db"),
@@ -161,6 +167,8 @@ func applyInClusterDefaults(c *Config) {
 // 至少两级——paseo 暴露面的 hostname 后缀形态。
 var domainSuffixRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
+var callerIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
 // validate 校验配置合法性（fail-closed：非法值启动即报错，不静默）。
 func (c *Config) validate() error {
 	if c.MaxContainers < 1 {
@@ -214,6 +222,17 @@ func (c *Config) validate() error {
 	// 拨号模板（#91）：非空时须可构成带端口的地址（含 ":" 或 {{port}} 占位符）。
 	if c.RuntimeDialTemplate != "" && !strings.Contains(c.RuntimeDialTemplate, ":") && !strings.Contains(c.RuntimeDialTemplate, "{{port}}") {
 		return fmt.Errorf("非法 runtime 拨号模板 %q（须含端口或 {{port}} 占位符）", c.RuntimeDialTemplate)
+	}
+	if (c.ExecutionToken == "") != (c.ExecutionCallerID == "") {
+		return fmt.Errorf("execution token 与 caller id 必须同时设置")
+	}
+	if c.ExecutionToken != "" {
+		if len(c.ExecutionToken) < 32 || c.ExecutionToken == c.APIToken {
+			return fmt.Errorf("execution token 至少 32 字节且必须不同于 CONTROL_PLANE_TOKEN")
+		}
+		if !callerIDRe.MatchString(c.ExecutionCallerID) {
+			return fmt.Errorf("非法 execution caller id %q", c.ExecutionCallerID)
+		}
 	}
 	if c.AdmissionNamespace != "" || len(c.EnvironmentRegistries) > 0 {
 		if c.AdmissionNamespace == "" || len(c.EnvironmentRegistries) == 0 || !c.K8sConfigured {
