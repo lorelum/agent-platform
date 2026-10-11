@@ -256,7 +256,7 @@ func TestStatusErrorsAreDistinguishable(t *testing.T) {
 
 // 控制类响应（stop 等）有 1 MiB 上限；bundle 走自己的上限。
 func TestResponseLimitsPerOperation(t *testing.T) {
-	big := bytes.Repeat([]byte("x"), maxControlResponse+1)
+	big := bytes.Repeat([]byte("x"), MaxControlResponseBytes+1)
 	_, c := newFake(t, func(f *Fake) {
 		f.OnStop = func() Result { return Result{Status: 200, Body: big} }
 		f.OnBundle = func() Result { return Result{Status: 200, Body: big} }

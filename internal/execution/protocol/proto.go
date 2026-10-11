@@ -58,13 +58,14 @@ const (
 	CodeProcessesAlive = "processes_alive"
 
 	// collect 422（整体拒绝，不截断、不静默跳过）。
-	CodeSymlink       = "symlink"
-	CodeSpecialFile   = "special_file"
-	CodeFileTooLarge  = "file_too_large"
-	CodeTotalTooLarge = "total_too_large"
-	CodeTooManyFiles  = "too_many_files"
-	CodeUnreadable    = "unreadable"
-	CodeChanged       = "changed_during_collection"
+	CodeSymlink          = "symlink"
+	CodeSpecialFile      = "special_file"
+	CodeFileTooLarge     = "file_too_large"
+	CodeTotalTooLarge    = "total_too_large"
+	CodeTooManyFiles     = "too_many_files"
+	CodeUnreadable       = "unreadable"
+	CodeChanged          = "changed_during_collection"
+	CodeManifestTooLarge = "manifest_too_large"
 
 	// inputs 422。
 	CodeBadArchive     = "bad_archive"

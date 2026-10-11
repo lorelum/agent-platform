@@ -97,6 +97,9 @@ func InputsConfigFromEnv(getenv func(string) string) (InputsConfig, error) {
 	if err := errors.Join(errs...); err != nil {
 		return InputsConfig{}, err
 	}
+	if _, err := expandedArchiveBudget(cfg.Limits); err != nil {
+		return InputsConfig{}, err
+	}
 	return cfg, nil
 }
 
