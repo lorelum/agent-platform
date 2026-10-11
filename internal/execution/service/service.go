@@ -17,7 +17,6 @@ import (
 	"regexp"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/execution/environment"
@@ -93,7 +92,7 @@ type Service struct {
 	files        *FileStore
 	environments *environment.Service
 	adm          storage.ExecutionAdmission
-	inflight     atomic.Int64
+	admission    chan struct{}
 	mu           sync.Mutex
 	writing      map[string]struct{}
 	now          func() time.Time
@@ -104,7 +103,7 @@ func New(store *storage.Store, files *FileStore, environments *environment.Servi
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Service{store: store, files: files, environments: environments, now: time.Now, logger: logger, writing: map[string]struct{}{},
+	return &Service{store: store, files: files, environments: environments, now: time.Now, logger: logger, writing: map[string]struct{}{}, admission: make(chan struct{}, 1),
 		adm: storage.ExecutionAdmission{MaxActive: MaxActiveExecutions, CapacityBytes: StorageCapacityBytes}}
 }
 
@@ -143,21 +142,24 @@ func (s *Service) Accept(ctx context.Context, callerID, key string, req Request,
 		return e, false, err
 	}
 
-	id, err := newID()
-	if err != nil {
+	// 单 CP 内串行本地受理，避免单独记账未登记输入；registry 调用不持有该临界区。
+	select {
+	case s.admission <- struct{}{}:
+		defer func() { <-s.admission }()
+	case <-ctx.Done():
+		return e, false, ctx.Err()
+	}
+	// Registry 解析期间可能已被同键请求抢先登记，容量检查前复查。
+	if existing, found, err := s.findReplay(ctx, callerID, key, hash); err != nil {
+		return e, false, err
+	} else if found {
+		return existing, false, nil
+	}
+	if err := s.store.CheckExecutionAdmission(ctx, int64(len(tgz))+ReservedArtifactBytes, s.adm); err != nil {
 		return e, false, err
 	}
-	// 写盘前预检：容量或并发已满时不产生任何落盘字节；进行中的写入计入预检，使未记账的瞬时字节有界。
-	extra := int64(len(tgz)) + ReservedArtifactBytes
-	others := s.inflight.Add(extra) - extra
-	defer s.inflight.Add(-extra)
-	if err := s.store.CheckExecutionAdmission(ctx, extra+others, s.adm); err != nil {
-		// 并发的同键请求可能刚登记并占满名额：已登记的结果优先于容量/并发拒绝。
-		if existing, found, lerr := s.findReplay(ctx, callerID, key, hash); lerr != nil {
-			return e, false, lerr
-		} else if found {
-			return existing, false, nil
-		}
+	id, err := newID()
+	if err != nil {
 		return e, false, err
 	}
 	release, ok := s.beginWrite(KindInput, id)
