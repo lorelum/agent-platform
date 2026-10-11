@@ -326,8 +326,12 @@ func (s *Service) finishExecution(ctx context.Context, e storage.Execution) erro
 	if err := s.gateway.RevokeExecution(ctx, e.ID); err != nil {
 		return err
 	}
+	var secret k8s.ExecutionSecret
+	var readErr error
+	secretRead := false
 	if e.SecretUID == "" && e.CreationStarted {
-		secret, readErr := s.kube.ReadExecutionSecret(ctx, e.ID, "", e.TokenSHA256)
+		secret, readErr = s.kube.ReadExecutionSecret(ctx, e.ID, "", e.TokenSHA256)
+		secretRead = true
 		if readErr != nil && !errors.Is(readErr, k8s.ErrObjectNotFound) {
 			return readErr
 		}
@@ -350,9 +354,14 @@ func (s *Service) finishExecution(ctx context.Context, e storage.Execution) erro
 	if err != nil && !missing {
 		return err
 	}
+	needsSecret := !missing && (e.Artifact.Reason == storage.ArtifactNotCollected ||
+		(e.Artifact.State == storage.ArtifactAvailable && o.IP != "") ||
+		(o.TaskStarted && o.Termination == nil && !o.Deadline))
+	if needsSecret && !secretRead {
+		secret, readErr = s.kube.ReadExecutionSecret(ctx, e.ID, e.SecretUID, e.TokenSHA256)
+	}
 	if !missing && e.Artifact.Reason == storage.ArtifactNotCollected {
-		secret, err := s.kube.ReadExecutionSecret(ctx, e.ID, e.SecretUID, e.TokenSHA256)
-		if err == nil && o.Termination != nil && !o.Deadline && o.IP != "" {
+		if readErr == nil && o.Termination != nil && !o.Deadline && o.IP != "" {
 			client := s.podClient(o.IP, 9001, secret.Key)
 			collected, collectErr := client.Collect(ctx)
 			if collectErr == nil {
@@ -393,7 +402,6 @@ func (s *Service) finishExecution(ctx context.Context, e storage.Execution) erro
 	}
 	var controlErr error
 	if !missing && e.Artifact.State == storage.ArtifactAvailable && o.IP != "" {
-		secret, readErr := s.kube.ReadExecutionSecret(ctx, e.ID, e.SecretUID, e.TokenSHA256)
 		if readErr == nil {
 			controlErr = s.podClient(o.IP, 9001, secret.Key).Done(ctx)
 		} else {
@@ -401,7 +409,6 @@ func (s *Service) finishExecution(ctx context.Context, e storage.Execution) erro
 		}
 	}
 	if !missing && o.TaskStarted && o.Termination == nil && !o.Deadline {
-		secret, readErr := s.kube.ReadExecutionSecret(ctx, e.ID, e.SecretUID, e.TokenSHA256)
 		if readErr == nil && o.IP != "" {
 			_, controlErr = s.podClient(o.IP, 9001, secret.Key).Stop(ctx)
 		}

@@ -334,3 +334,5 @@ inputs/collector 必须使用创建时 CP 镜像 digest，不能用可变 tag �
 - **资源归属冲突保持 fail-closed**：不同 UID 或不匹配 spec 不被接管，不删除无法确认归属的替代对象；需人工核验并处理冲突后再恢复清理。不要以重复受理、重签或强制改 DB 的方式恢复任务。
 
 真实任务/取消/超时、链式 staged、真实 CP 离线、网络防绕过、RKE2 ephemeral-storage 计量及第一次协议升级均未实测；静态资源先按 infra-gitops #33 生效，再按本节核验并启用。不得据局部测试关闭 #246。
+
+执行失败原因排查：当前 `authorization_lost` 也可能表示执行 Secret 创建失败，`pod_lost` 也可能表示 Pod 创建失败，并非只表示既有授权或 Pod 丢失；排查时同时核对 API Server 可用性、RBAC 与准入拒绝事件。
