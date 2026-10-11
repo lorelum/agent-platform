@@ -114,12 +114,17 @@ func (s *Server) startExecution(w http.ResponseWriter, r *http.Request) {
 	if !readPart(w, mr, "request", maxExecutionRequestPartBytes, func(b []byte) bool {
 		dec := json.NewDecoder(bytes.NewReader(b))
 		dec.DisallowUnknownFields()
-		return dec.Decode(&req) == nil && !dec.More()
+		// 必须恰好一个 JSON 值直到 EOF：多余的 '}' 或尾随垃圾都拒绝。
+		return dec.Decode(&req) == nil && dec.Decode(&struct{}{}) == io.EOF
 	}) {
 		return
 	}
 	var tgz []byte
-	if !readPart(w, mr, "input", inputLimit+1, func(b []byte) bool { tgz = b; return true }) {
+	if !readPart(w, mr, "input", inputLimit, func(b []byte) bool { tgz = b; return true }) {
+		return
+	}
+	if _, err := mr.NextPart(); err != io.EOF {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "unexpected extra multipart parts")
 		return
 	}
 	e, created, err := s.executions.Accept(r.Context(), callerID(r), key, req, tgz)
@@ -135,14 +140,18 @@ func (s *Server) startExecution(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, viewOf(e))
 }
 
-// readPart 读取下一个 multipart 部分：名称须匹配 want，至多读 limit 字节。
+// readPart 读取下一个 multipart 部分：名称须匹配 want，内容超过 limit 字节显式拒绝（不截断）。
 func readPart(w http.ResponseWriter, mr *multipart.Reader, want string, limit int64, use func([]byte) bool) bool {
 	part, err := mr.NextPart()
 	if err != nil || part.FormName() != want {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "multipart parts must be request then input")
 		return false
 	}
-	b, err := io.ReadAll(io.LimitReader(part, limit))
+	b, err := io.ReadAll(io.LimitReader(part, limit+1))
+	if err == nil && int64(len(b)) > limit {
+		writeAPIError(w, http.StatusRequestEntityTooLarge, service.CodeInputTooLarge, want+" part exceeds "+strconv.FormatInt(limit, 10)+" bytes")
+		return false
+	}
 	var tooBig *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooBig):

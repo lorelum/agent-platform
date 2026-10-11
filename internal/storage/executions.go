@@ -144,6 +144,46 @@ func (s *Store) ExecutionAccounting(ctx context.Context) (active int, usedBytes 
 	return executionAccounting(ctx, s.db)
 }
 
+func checkAdmission(active int, used, extra int64, adm ExecutionAdmission) error {
+	if active >= adm.MaxActive {
+		return fmt.Errorf("%d active executions: %w", active, ErrConcurrencyFull)
+	}
+	if used+extra > adm.CapacityBytes {
+		return fmt.Errorf("%d bytes in use: %w", used, ErrStorageFull)
+	}
+	return nil
+}
+
+// CheckExecutionAdmission 是写盘前的非权威预检：extra 为本次及进行中写入将占用的字节。
+// 权威检查仍在 AcceptExecution 的写事务内；预检让常见的拒绝不产生任何落盘字节。
+func (s *Store) CheckExecutionAdmission(ctx context.Context, extra int64, adm ExecutionAdmission) error {
+	active, used, err := executionAccounting(ctx, s.db)
+	if err != nil {
+		return err
+	}
+	return checkAdmission(active, used, extra, adm)
+}
+
+// ExecutionFileRefs 返回 DB 是否仍引用该 execution 的输入文件与产物文件；无记录则都为 false。
+func (s *Store) ExecutionFileRefs(ctx context.Context, id string) (input, artifact bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT input_present = 1, artifact_state = 'available' FROM executions WHERE id = ?`, id).Scan(&input, &artifact)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	return input, artifact, err
+}
+
+// FinalizeUncollectedArtifacts 在产物期限结束时结束仍无收集结论的终止记录：标为不可用并释放预留。
+// 单条条件更新，与迟到的 SetExecutionArtifact 互斥（谁先到谁生效），不会留下已记可用却被删的文件。
+func (s *Store) FinalizeUncollectedArtifacts(ctx context.Context, cutoff string) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE executions SET artifact_reason = 'collection_timeout'
+WHERE state = 'terminated' AND terminated_at < ? AND artifact_state = 'unavailable' AND artifact_reason = 'not_collected'`, cutoff)
+	if err != nil {
+		return 0, fmt.Errorf("finalize uncollected artifacts: %w", err)
+	}
+	return res.RowsAffected()
+}
+
 func executionAccounting(ctx context.Context, q queryer) (active int, usedBytes int64, err error) {
 	err = q.QueryRowContext(ctx, `SELECT
   COALESCE(SUM(CASE WHEN state != 'terminated' THEN 1 ELSE 0 END), 0),
@@ -185,11 +225,8 @@ func (s *Store) AcceptExecution(ctx context.Context, e Execution, adm ExecutionA
 		if err != nil {
 			return err
 		}
-		if active >= adm.MaxActive {
-			return fmt.Errorf("%d active executions: %w", active, ErrConcurrencyFull)
-		}
-		if used+e.InputBytes+e.ReservedArtifact > adm.CapacityBytes {
-			return fmt.Errorf("%d bytes in use: %w", used, ErrStorageFull)
+		if err := checkAdmission(active, used, e.InputBytes+e.ReservedArtifact, adm); err != nil {
+			return err
 		}
 		if _, err := q.ExecContext(ctx, `INSERT INTO executions
  (id, caller_id, idempotency_key, request_hash, environment_name, environment_image, runtime_image, protocols, models,

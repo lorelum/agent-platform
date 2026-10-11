@@ -311,7 +311,8 @@ done < "$MAINT_DIR/workers.txt"
 - **执行凭据**：env `CONTROL_PLANE_EXECUTION_TOKEN`（≥32 字节、不得等于 `CONTROL_PLANE_TOKEN`，由集群 Secret 提供）与 `CONTROL_PLANE_EXECUTION_CALLER_ID`（`^[a-z0-9][a-z0-9._-]{0,63}$`）必须同时设置或同时缺省；缺省时 `/v1/executions*` 全部 401。凭据只能调用 `/v1/executions*`，管理 token 对这些端点同样 401。幂等作用域是调用方 ID，不是 token 值。
 - **产物卷**：设置执行凭据后，CP 要求独立 PVC 挂载在固定路径 `/var/lib/agent-platform/executions`（不与 SQLite 共用，由 infra-gitops 管理），不可写则启动失败。
 - **固定限额（代码常量，改值走发布）**：单 execution 最多 8 个模型、10000 次请求、并发 8；活跃（未终止）execution ≤ 4；输入包沿用 Pod `inputs` 默认限制（压缩包 64 MiB、5000 条目、单文件 64 MiB、展开 256 MiB）；存储容量 8 GiB，每个活跃 execution 预留 48 MiB 产物空间。超限直接拒绝（429，不排队）。
-- **保留期限（自终止起算）**：产物 24 小时、记录 7 天。到期的产物（与输入包）先删，记录后删，每小时清理一次；记录删除后幂等键失效，同键视为新请求。到期后取回返回 `410 EXECUTION_ARTIFACT_EXPIRED`，记录删除后返回 404；从不重跑。未终止的 execution 不会被清理。
+- **保留期限（自终止起算）**：产物 24 小时、记录 7 天。到期的产物（与输入包）先删，记录后删，每小时清理一次；记录删除后幂等键失效，同键视为新请求。产物期限结束时仍无收集结论的记录标为 `unavailable / collection_timeout` 并释放预留，迟到的产物写入被拒绝。到期后取回返回 `410 EXECUTION_ARTIFACT_EXPIRED`，记录删除后返回 404；从不重跑。未终止的 execution 不会被清理。
+- **崩溃残留**：输入先落盘、后登记。启动后的首次清理及之后每小时，回收没有 DB 引用且修改时间早于 1 小时的输入/产物文件；更新的文件视为进行中的写入而保留。写盘前先做容量/并发预检，拒绝不产生落盘字节。
 - **记账**：已落盘输入 + 可用产物 + 尚无收集结论（`artifact.reason = not_collected`）或未终止 execution 的产物预留，每次受理从 DB 重新计算，CP 重启后无需重建。
 - 迁移新增 `executions` 表（含终止事实不可改写触发器）。回滚 CP 可保留该表，不对运行中 DB 手工执行 down。
 

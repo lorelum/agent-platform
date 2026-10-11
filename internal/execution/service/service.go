@@ -16,6 +16,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/execution/environment"
@@ -90,6 +91,8 @@ type Service struct {
 	store        *storage.Store
 	files        *FileStore
 	environments *environment.Service
+	adm          storage.ExecutionAdmission
+	inflight     atomic.Int64
 	now          func() time.Time
 	logger       *slog.Logger
 }
@@ -98,7 +101,8 @@ func New(store *storage.Store, files *FileStore, environments *environment.Servi
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Service{store: store, files: files, environments: environments, now: time.Now, logger: logger}
+	return &Service{store: store, files: files, environments: environments, now: time.Now, logger: logger,
+		adm: storage.ExecutionAdmission{MaxActive: MaxActiveExecutions, CapacityBytes: StorageCapacityBytes}}
 }
 
 // InputArchiveLimit 是输入包请求体的字节上限，HTTP 层按它限读。
@@ -144,6 +148,13 @@ func (s *Service) Accept(ctx context.Context, callerID, key string, req Request,
 	if err != nil {
 		return e, false, err
 	}
+	// 写盘前预检：容量或并发已满时不产生任何落盘字节；进行中的写入计入预检，使未记账的瞬时字节有界。
+	extra := int64(len(tgz)) + ReservedArtifactBytes
+	others := s.inflight.Add(extra) - extra
+	defer s.inflight.Add(-extra)
+	if err := s.store.CheckExecutionAdmission(ctx, extra+others, s.adm); err != nil {
+		return e, false, err
+	}
 	n, _, err := s.files.Put(KindInput, id, bytes.NewReader(tgz), InputArchiveLimit())
 	if err != nil {
 		return e, false, err
@@ -154,13 +165,15 @@ func (s *Service) Accept(ctx context.Context, callerID, key string, req Request,
 		Protocols: req.Protocols, Models: req.Models, MaxRequests: req.MaxRequests, MaxConcurrent: req.MaxConcurrent,
 		InputSHA256: inputSHA, InputBytes: n, ReservedArtifact: ReservedArtifactBytes,
 		CreatedAt: storage.FormatTime(s.now()),
-	}, storage.ExecutionAdmission{MaxActive: MaxActiveExecutions, CapacityBytes: StorageCapacityBytes})
+	}, s.adm)
 	if err != nil || !created {
-		// 登记未成功（拒绝、冲突或并发重放）：本次写下的输入不属于任何记录，立即回收，记账不变。
+		// 登记未成功（拒绝、冲突）或被并发的同键请求抢先：本次写下的输入不属于任何记录，立即回收。
 		s.discard(KindInput, id)
+	}
+	if err != nil {
 		return storage.Execution{}, false, err
 	}
-	return e, true, nil
+	return e, created, nil
 }
 
 func (s *Service) discard(kind Kind, id string) {
@@ -322,6 +335,10 @@ func (s *Service) OpenArtifact(ctx context.Context, callerID, id string) (*os.Fi
 // 再删过记录期限且已不持有文件的记录。文件删除失败的记录保持原样，下次重试。
 func (s *Service) Cleanup(ctx context.Context) error {
 	now := s.now()
+	// 先结束到期仍无收集结论的记录（释放预留），之后迟到的 PutArtifact 因条件更新落败并回收自己的文件。
+	if _, err := s.store.FinalizeUncollectedArtifacts(ctx, storage.FormatTime(now.Add(-ArtifactRetention))); err != nil {
+		return err
+	}
 	due, err := s.store.ListExecutionsPastArtifactRetention(ctx, storage.FormatTime(now.Add(-ArtifactRetention)))
 	if err != nil {
 		return err
@@ -338,6 +355,38 @@ func (s *Service) Cleanup(ctx context.Context) error {
 	}
 	if _, err := s.store.DeleteExecutionsPastRecordRetention(ctx, storage.FormatTime(now.Add(-RecordRetention))); err != nil {
 		errs = append(errs, err)
+	}
+	if err := s.reclaimOrphans(ctx, now); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// OrphanGrace 是无 DB 引用的文件被视为残留前的宽限：正在进行的写入（落盘到登记之间）总是更新的文件，
+// 因此不会被误删；崩溃留下的文件超过宽限后在下一次清理（含 CP 启动后的第一次）回收。
+const OrphanGrace = time.Hour
+
+func (s *Service) reclaimOrphans(ctx context.Context, now time.Time) error {
+	var errs []error
+	for _, kind := range []Kind{KindInput, KindArtifact} {
+		entries, err := s.files.List(kind)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, f := range entries {
+			if f.ModTime.After(now.Add(-OrphanGrace)) {
+				continue
+			}
+			input, artifact, err := s.store.ExecutionFileRefs(ctx, f.ID)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if kind == KindInput && !input || kind == KindArtifact && !artifact {
+				errs = append(errs, s.files.Delete(kind, f.ID))
+			}
+		}
 	}
 	return errors.Join(errs...)
 }

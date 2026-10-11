@@ -346,3 +346,54 @@ func TestMarkExecutionRunning(t *testing.T) {
 		t.Fatalf("missing: %v", err)
 	}
 }
+
+func TestFinalizeUncollectedArtifactsReleasesReservationOnly(t *testing.T) {
+	s := openExecutionStore(t, filepath.Join(t.TempDir(), "a.db"))
+	ctx := t.Context()
+	for _, k := range []string{"stale", "fresh", "running", "collected"} {
+		if _, _, err := s.AcceptExecution(ctx, testExecution("c", k, k), roomy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	term := func(id, at string) {
+		t.Helper()
+		if _, _, err := s.TerminateExecution(ctx, id, Termination{At: at, Source: "kubelet", Reason: "exited"}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	term("exe-c-stale", "2026-01-01T00:00:00.000Z")
+	term("exe-c-fresh", "2026-01-03T00:00:00.000Z")
+	term("exe-c-collected", "2026-01-01T00:00:00.000Z")
+	if err := s.SetExecutionArtifact(ctx, "exe-c-collected", 300, "sha"); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.FinalizeUncollectedArtifacts(ctx, "2026-01-02T00:00:00.000Z")
+	if err != nil || n != 1 {
+		t.Fatalf("finalized %d: %v", n, err)
+	}
+	reason := func(id string) ArtifactStatus {
+		e, err := s.GetExecution(ctx, "c", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.Artifact
+	}
+	if a := reason("exe-c-stale"); a.State != ArtifactUnavailable || a.Reason != "collection_timeout" {
+		t.Fatalf("stale: %+v", a)
+	}
+	for _, id := range []string{"exe-c-fresh", "exe-c-running"} {
+		if a := reason(id); a.Reason != ArtifactNotCollected {
+			t.Fatalf("%s: %+v", id, a)
+		}
+	}
+	if a := reason("exe-c-collected"); a.State != ArtifactAvailable {
+		t.Fatalf("collected: %+v", a)
+	}
+	if err := s.SetExecutionArtifact(ctx, "exe-c-stale", 1, "late"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("late publish after finalize: %v", err)
+	}
+	// 4 份输入；产物：stale 已释放，collected 记 300，fresh 与 running 仍各留 1000 预留。
+	if _, used, _ := s.ExecutionAccounting(ctx); used != 4*testInput+300+2*testReserved {
+		t.Fatalf("used=%d", used)
+	}
+}

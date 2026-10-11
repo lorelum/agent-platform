@@ -311,3 +311,48 @@ func TestExecutionQueryCancelAndRetrieve(t *testing.T) {
 		t.Fatalf("expired: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func multipartParts(t *testing.T, parts [][2]string) (*bytes.Buffer, string) {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	for _, p := range parts {
+		w, err := mw.CreateFormFile(p[0], p[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write([]byte(p[1]))
+	}
+	_ = mw.Close()
+	return &body, mw.FormDataContentType()
+}
+
+func TestStartExecutionRejectsMalformedBodies(t *testing.T) {
+	s, h := newExecutionServer(t)
+	input := string(inputTgz(t, map[string]string{"workspace/a": "x"}))
+	good := goodStart("task")
+	cases := []struct {
+		name   string
+		parts  [][2]string
+		status int
+		code   string
+	}{
+		{"extra closing brace", [][2]string{{"request", good + "}"}, {"input", input}}, 400, "INVALID_ARGUMENT"},
+		{"second json value", [][2]string{{"request", good + good}, {"input", input}}, 400, "INVALID_ARGUMENT"},
+		{"valid json then whitespace beyond limit then garbage", [][2]string{{"request", good + strings.Repeat(" ", maxExecutionRequestPartBytes) + "x"}, {"input", input}}, 413, "EXECUTION_INPUT_TOO_LARGE"},
+		{"extra part", [][2]string{{"request", good}, {"input", input}, {"extra", "x"}}, 400, "INVALID_ARGUMENT"},
+		{"parts out of order", [][2]string{{"input", input}, {"request", good}}, 400, "INVALID_ARGUMENT"},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body, ctype := multipartParts(t, tc.parts)
+			rec := execDo(t, h, "POST", "/v1/executions", execToken, fmt.Sprintf("bad-%d", i), body, ctype)
+			if got := decodeError(t, rec); rec.Code != tc.status || got.Error.Code != tc.code {
+				t.Fatalf("%d %+v", rec.Code, got.Error)
+			}
+		})
+	}
+	if active, used, err := s.store.ExecutionAccounting(t.Context()); err != nil || active != 0 || used != 0 {
+		t.Fatalf("malformed bodies created state: %d %d %v", active, used, err)
+	}
+}

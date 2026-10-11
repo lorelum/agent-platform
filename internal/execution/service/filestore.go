@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"strings"
+	"time"
 )
 
 // Kind 区分同一 execution 下的两类落盘文件。
@@ -73,4 +76,31 @@ func (f *FileStore) Delete(kind Kind, id string) error {
 		return fmt.Errorf("delete %s file: %w", kind, err)
 	}
 	return nil
+}
+
+// FileEntry 是目录里的一个文件：ID 为去掉 .tgz 后缀的名称。
+type FileEntry struct {
+	ID      string
+	ModTime time.Time
+}
+
+// List 列出某类文件，用于回收没有 DB 引用的残留。
+func (f *FileStore) List(kind Kind) ([]FileEntry, error) {
+	entries, err := fs.ReadDir(f.root.FS(), string(kind))
+	if err != nil {
+		return nil, fmt.Errorf("list %s files: %w", kind, err)
+	}
+	var out []FileEntry
+	for _, e := range entries {
+		id, ok := strings.CutSuffix(e.Name(), ".tgz")
+		if !ok || e.IsDir() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue // 列举与读取之间被删除
+		}
+		out = append(out, FileEntry{ID: id, ModTime: info.ModTime()})
+	}
+	return out, nil
 }

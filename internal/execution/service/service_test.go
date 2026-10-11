@@ -478,3 +478,185 @@ func TestCleanupAppliesIndependentRetention(t *testing.T) {
 		t.Fatalf("key after record retention: %+v created=%v err=%v", again, created, err)
 	}
 }
+
+func TestAcceptConcurrentSameKeyAllReturnTheExecution(t *testing.T) {
+	f := newFixture(t)
+	input := goodInput(t)
+	const n = 16
+	type result struct {
+		e       storage.Execution
+		created bool
+		err     error
+	}
+	results := make(chan result, n)
+	for range n {
+		go func() {
+			e, created, err := f.svc.Accept(t.Context(), "bench", "same", goodRequest(), input)
+			results <- result{e, created, err}
+		}()
+	}
+	var id string
+	created := 0
+	for range n {
+		r := <-results
+		if r.err != nil || r.e.ID == "" {
+			t.Fatalf("concurrent replay must return the existing execution: %+v err=%v", r.e, r.err)
+		}
+		if id == "" {
+			id = r.e.ID
+		}
+		if r.e.ID != id {
+			t.Fatalf("different executions for one key: %s vs %s", r.e.ID, id)
+		}
+		if r.created {
+			created++
+		}
+	}
+	if created != 1 || fileCount(t, f.dir, KindInput) != 1 {
+		t.Fatalf("created=%d input files=%d", created, fileCount(t, f.dir, KindInput))
+	}
+}
+
+func terminateAtClock(t *testing.T, f *fixture, id string) {
+	t.Helper()
+	exit := 0
+	at := storage.FormatTime(*f.clock)
+	if _, _, err := f.svc.Terminate(t.Context(), id, storage.Termination{At: at, Source: "kubelet", Reason: "exited", ExitCode: &exit}, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCleanupEndsUncollectedArtifactAndLatePutLoses(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	e, _, err := f.svc.Accept(ctx, "bench", "a", goodRequest(), goodInput(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminateAtClock(t, f, e.ID)
+	*f.clock = f.clock.Add(ArtifactRetention + time.Minute)
+	if err := f.svc.Cleanup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.svc.Get(ctx, "bench", e.ID)
+	if err != nil || got.Artifact.State != storage.ArtifactUnavailable || got.Artifact.Reason != "collection_timeout" {
+		t.Fatalf("uncollected artifact must end with an explicit reason: %+v %v", got.Artifact, err)
+	}
+	if _, used, err := f.store.ExecutionAccounting(ctx); err != nil || used != 0 {
+		t.Fatalf("reservation and input must be released: used=%d %v", used, err)
+	}
+	if err := f.svc.PutArtifact(ctx, e.ID, strings.NewReader("late")); !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("late publish: %v", err)
+	}
+	if n := fileCount(t, f.dir, KindArtifact); n != 0 {
+		t.Fatalf("late publish left %d artifact files", n)
+	}
+	if _, _, err := f.svc.OpenArtifact(ctx, "bench", e.ID); rejectCode(err) != CodeArtifactUnavailable || !strings.Contains(err.Error(), "collection_timeout") {
+		t.Fatalf("open: %v", err)
+	}
+}
+
+func TestCleanupRacingPutArtifactKeepsFilesAndRecordsConsistent(t *testing.T) {
+	for i := range 25 {
+		f := newFixture(t)
+		ctx := t.Context()
+		e, _, err := f.svc.Accept(ctx, "bench", "a", goodRequest(), goodInput(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		terminateAtClock(t, f, e.ID)
+		*f.clock = f.clock.Add(ArtifactRetention + time.Minute)
+		done := make(chan struct{}, 2)
+		go func() { _ = f.svc.PutArtifact(ctx, e.ID, strings.NewReader("payload")); done <- struct{}{} }()
+		go func() {
+			if err := f.svc.Cleanup(ctx); err != nil {
+				t.Error(err)
+			}
+			done <- struct{}{}
+		}()
+		<-done
+		<-done
+		got, err := f.svc.Get(ctx, "bench", e.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := fileCount(t, f.dir, KindArtifact)
+		if (got.Artifact.State == storage.ArtifactAvailable) != (files == 1) || files > 1 {
+			t.Fatalf("iteration %d: artifact %+v but %d artifact files", i, got.Artifact, files)
+		}
+	}
+}
+
+func TestCrashResidueIsReclaimedAfterGraceAndActiveWritesSurvive(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	live, _, err := f.svc.Accept(ctx, "bench", "live", goodRequest(), goodInput(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 崩溃残留：Put 成功后没来得及登记（输入），以及写完未标记可用的产物。
+	stale := []struct {
+		kind Kind
+		id   string
+	}{{KindInput, "exe-crashed"}, {KindArtifact, live.ID}}
+	for _, s := range stale {
+		if _, _, err := f.svc.files.Put(s.kind, s.id, strings.NewReader("orphan"), 1<<20); err != nil {
+			t.Fatal(err)
+		}
+		old := f.clock.Add(-2 * OrphanGrace)
+		if err := os.Chtimes(filepath.Join(f.dir, string(s.kind), s.id+".tgz"), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 正在进行的写入：文件很新，必须保留。
+	if _, _, err := f.svc.files.Put(KindInput, "exe-writing", strings.NewReader("in flight"), 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	_, usedBefore, _ := f.store.ExecutionAccounting(ctx)
+
+	// 重启：新 Service 实例，首次清理即回收。
+	restarted := New(f.store, f.svc.files, f.svc.environments, nil)
+	restarted.now = f.svc.now
+	if err := restarted.Cleanup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	exists := func(kind Kind, id string) bool {
+		_, err := os.Stat(filepath.Join(f.dir, string(kind), id+".tgz"))
+		return err == nil
+	}
+	if exists(KindInput, "exe-crashed") || exists(KindArtifact, live.ID) {
+		t.Fatal("crash residue was not reclaimed")
+	}
+	if !exists(KindInput, "exe-writing") {
+		t.Fatal("active write was reclaimed as an orphan")
+	}
+	if !exists(KindInput, live.ID) {
+		t.Fatal("referenced input was deleted")
+	}
+	if _, used, err := f.store.ExecutionAccounting(ctx); err != nil || used != usedBefore {
+		t.Fatalf("accounting is DB-derived and must not change: %d -> %d %v", usedBefore, used, err)
+	}
+}
+
+func TestRejectedAcceptWritesNothingToTheVolume(t *testing.T) {
+	for name, adm := range map[string]storage.ExecutionAdmission{
+		"capacity":    {MaxActive: 10, CapacityBytes: 1000},
+		"concurrency": {MaxActive: 0, CapacityBytes: 1 << 30},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.svc.adm = adm
+			// 把 inputs 目录换成普通文件：任何写入都会以路径错误失败，因此拒绝若来自预检就证明没有尝试落盘。
+			if err := os.RemoveAll(filepath.Join(f.dir, "inputs")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(f.dir, "inputs"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := f.svc.Accept(t.Context(), "bench", "k", goodRequest(), goodInput(t))
+			if !errors.Is(err, storage.ErrStorageFull) && !errors.Is(err, storage.ErrConcurrencyFull) {
+				t.Fatalf("want an admission rejection before any write, got %v", err)
+			}
+		})
+	}
+}
