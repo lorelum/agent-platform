@@ -280,6 +280,68 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/environments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询已登记任务环境 */
+        get: operations["listEnvironments"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/environments/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        /** 查询环境与各运行时 digest 的准入结果 */
+        get: operations["getEnvironment"];
+        /**
+         * 完整准入后登记或替换任务环境
+         * @description 只接受允许 registry 前缀内的 SHA-256 digest 引用。运行时来自 framework_images 的 pi 项， 解析为固定 linux/amd64 镜像 digest。平台拒绝或探针失败保存组合结果但不改变已有名称指向及依赖映射； 同名同内容且当前组合已准入时幂等返回，不运行探针。探针返回任何错误（含基础设施不可用、超时、取消） 都将该 image/runtime 组合标为未通过，覆盖此前成功；重新准入成功前 Resolve 拒绝受理。 输入校验、镜像元数据读取、runtime 解析及排队取消等探针前错误不覆盖已有组合结果。 没有版本目录，不改变已受理 execution 的 digest。 超时有界；无网络、无凭据、非 root 的探针必须在独立准入命名空间运行。
+         */
+        put: operations["registerEnvironment"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/environments/{name}/admission": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 对已登记环境与当前运行时重新执行准入
+         * @description 无请求体；对当前名称重新运行准入，与登记相同的隔离、错误和清理规则。平台拒绝或探针失败不切换名称及依赖映射，并覆盖此组合此前成功的结果；探针前错误不覆盖已有组合结果。
+         */
+        post: operations["admitEnvironment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/framework-images": {
         parameters: {
             query?: never;
@@ -565,7 +627,7 @@ export interface components {
              * @description control-plane 当前实际发射的错误码；不声明未来能力占位。
              * @enum {string}
              */
-            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "CONFIG_INVALID" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CAPABILITY_UNSUPPORTED" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "CONFIG_INVALID" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CAPABILITY_UNSUPPORTED" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
             message: string;
             status: number;
             traceId: string;
@@ -727,6 +789,40 @@ export interface components {
         ConfigUpdateResponse: {
             /** Format: int64 */
             version: number;
+        };
+        DependencyMapping: {
+            /** @description 镜像内干净的绝对路径 */
+            from: string;
+            /** @description workspace 内干净的非空相对路径；目标之间不得重叠 */
+            to: string;
+        };
+        EnvironmentRequest: {
+            /** @description 规范 registry/repository@sha256 引用，不接受 tag */
+            image: string;
+            /** @default [] */
+            dependencies: components["schemas"]["DependencyMapping"][];
+        };
+        Environment: {
+            name: string;
+            image: string;
+            dependencies: components["schemas"]["DependencyMapping"][];
+            /** @description DB 提交的 UTC 时间戳 */
+            updatedAt: string;
+        };
+        EnvironmentAdmission: {
+            image: string;
+            /** @description 固定的运行时 digest 引用 */
+            runtimeImage: string;
+            passed: boolean;
+            /** @description 失败机器码；成功为空字符串，不保存镜像可控日志或凭据 */
+            reason: string;
+            checkedAt: string;
+        };
+        EnvironmentView: components["schemas"]["Environment"] & {
+            admissions: components["schemas"]["EnvironmentAdmission"][];
+        };
+        EnvironmentList: {
+            items: components["schemas"]["Environment"][];
         };
         FrameworkImage: {
             framework: string;
@@ -1469,6 +1565,183 @@ export interface operations {
             502: components["responses"]["Internal"];
             503: components["responses"]["Internal"];
             504: components["responses"]["Internal"];
+        };
+    };
+    listEnvironments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前名称指向；准入结果由详情端点返回 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvironmentList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    getEnvironment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已登记环境及组合结果 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvironmentView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    registerEnvironment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnvironmentRequest"];
+            };
+        };
+        responses: {
+            /** @description 已登记或已有同内容且组合已准入 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvironmentView"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description ENVIRONMENT_REGISTRY_DENIED / ENVIRONMENT_PLATFORM_UNSUPPORTED / ENVIRONMENT_RUNTIME_INCOMPATIBLE / ENVIRONMENT_PI_UNAVAILABLE / ENVIRONMENT_BASH_UNAVAILABLE / ENVIRONMENT_ADMISSION_FAILED */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            500: components["responses"]["Internal"];
+            /** @description ENVIRONMENT_REGISTRY_UNAVAILABLE；镜像 manifest/config 读取失败 */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description ENVIRONMENT_ADMISSION_UNAVAILABLE；配置、运行时或隔离条件缺失 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description ENVIRONMENT_ADMISSION_TIMEOUT */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    admitEnvironment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前组合准入成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvironmentView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description 准入探针失败，错误码同登记 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            500: components["responses"]["Internal"];
+            /** @description ENVIRONMENT_REGISTRY_UNAVAILABLE */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description ENVIRONMENT_ADMISSION_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description ENVIRONMENT_ADMISSION_TIMEOUT */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     listFrameworkImages: {

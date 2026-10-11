@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	maxControlResponse = 1 << 20
+	MaxControlResponseBytes = 1 << 20
 	// DefaultMaxBundleBytes 默认 bundle 上限，高于 collector 默认总量上限 32 MiB（含 tar/gzip 开销）。
 	DefaultMaxBundleBytes = 64 << 20
 )
@@ -74,10 +74,10 @@ func (c *Client) now() time.Time {
 	return time.Now()
 }
 
-// Do 向 path 发送 POST 并验签，响应体上限 maxControlResponse（stop/collect/done/inputs 的小响应）。
+// Do 向 path 发送 POST 并验签，响应体上限 MaxControlResponseBytes（stop/collect/done/inputs 的小响应）。
 // 非 2xx 响应以 *StatusError 返回（响应本身已验签）。
 func (c *Client) Do(ctx context.Context, path string, body []byte) (*Response, error) {
-	return c.do(ctx, path, body, maxControlResponse)
+	return c.do(ctx, path, body, MaxControlResponseBytes)
 }
 
 func (c *Client) do(ctx context.Context, path string, body []byte, limit int64) (*Response, error) {

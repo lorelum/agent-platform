@@ -147,13 +147,15 @@ func (c *Collector) handleCollect() protocol.Result {
 		return internalErr(err)
 	}
 
-	c.bundle = res.bundle
 	sha := protocol.BodyHash(res.bundle)
+	response := protocol.JSONResult(http.StatusOK, protocol.CollectResponse{Files: res.files, BundleSHA256: sha, BundleBytes: int64(len(res.bundle))})
+	if len(response.Body) > protocol.MaxControlResponseBytes {
+		return protocol.ErrResult(http.StatusUnprocessableEntity, protocol.CodeManifestTooLarge, "manifest exceeds control response limit", nil)
+	}
+	c.bundle = res.bundle
 	// 诊断（#234 未闭合的 bundleVerified=false）：期望摘要与实际字节数。
 	c.log.Info("collect ok", "files", len(res.files), "bundle_sha256", sha, "bundle_bytes", len(res.bundle))
-	return protocol.JSONResult(http.StatusOK, protocol.CollectResponse{
-		Files: res.files, BundleSHA256: sha, BundleBytes: int64(len(res.bundle)),
-	})
+	return response
 }
 
 // handleBundle 返回最近一次成功 collect 的 bundle。

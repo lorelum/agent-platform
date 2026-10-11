@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/config"
+	"github.com/lorelum/agent-platform/internal/execution/environment"
 	httpsrv "github.com/lorelum/agent-platform/internal/http"
 	"github.com/lorelum/agent-platform/internal/k8s"
 	"github.com/lorelum/agent-platform/internal/lifecycle"
@@ -154,6 +155,9 @@ func main() {
 
 	// 6. http server（探针 + 认证 + API）
 	srv := httpsrv.NewServerWithCreator(cfg, store, logger, creator)
+	if cfg.AdmissionNamespace != "" {
+		srv.SetEnvironmentService(environment.New(store, environment.RegistryClient{}, k8sClient, cfg.AdmissionNamespace, cfg.EnvironmentRegistries))
+	}
 	if ipcManager != nil {
 		mgr := ipcManager
 		// 容器详情 runtime 一等字段：无句柄 → unregistered（tcp 态恒有该对象）

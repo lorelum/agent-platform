@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -142,7 +143,22 @@ func scanArchive(tgz []byte, lim InputLimits, fn func(archiveEntry) error) error
 		return reject422(protocol.CodeBadArchive, "", "gzip: %v", err)
 	}
 	defer gz.Close()
-	tr := tar.NewReader(gz)
+	// Count bytes fed to tar, including extension headers hidden by Next.
+	budget, err := expandedArchiveBudget(lim)
+	if err != nil {
+		return err
+	}
+	expanded := &io.LimitedReader{R: gz, N: budget + 1}
+	tr := tar.NewReader(expanded)
+	archiveError := func(err error) error {
+		if expanded.N == 0 {
+			return reject422(protocol.CodeExpandedTooBig, "", "expanded archive exceeds %d bytes", budget)
+		}
+		if err != nil {
+			return reject422(protocol.CodeBadArchive, "", "tar/gzip: %v", err)
+		}
+		return nil
+	}
 
 	kinds := map[string]byte{} // name → 'f' | 'd'（含隐式父目录）
 	var entries int
@@ -150,10 +166,11 @@ func scanArchive(tgz []byte, lim InputLimits, fn func(archiveEntry) error) error
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			_, err = io.Copy(io.Discard, expanded)
+			return archiveError(err)
 		}
 		if err != nil {
-			return reject422(protocol.CodeBadArchive, "", "tar: %v", err)
+			return archiveError(err)
 		}
 
 		var isDir bool
@@ -318,4 +335,14 @@ func (x *extractor) rollback() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// Allow bounded tar headers/padding in addition to file contents. This also
+// bounds repeated PAX/GNU records, rather than only the logical file sizes.
+func expandedArchiveBudget(lim InputLimits) (int64, error) {
+	const overheadPerEntry = 4096
+	if lim.MaxEntries <= 0 || lim.MaxTotalBytes <= 0 || lim.MaxTotalBytes > math.MaxInt64-1025 || int64(lim.MaxEntries) > (math.MaxInt64-1025-lim.MaxTotalBytes)/overheadPerEntry {
+		return 0, fmt.Errorf("input archive limits are invalid or overflow")
+	}
+	return lim.MaxTotalBytes + int64(lim.MaxEntries)*overheadPerEntry + 1024, nil
 }

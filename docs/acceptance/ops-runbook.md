@@ -271,3 +271,35 @@ done < "$MAINT_DIR/workers.txt"
 ## 执行 Pod 协议升级（ADR 0020 决策 6，#243）
 
 `inputs` / `collector` 与 CP 的签名协议带版本字段，首版只有一个版本，未知版本被拒绝。因此**协议版本变化的 CP 升级**须先停止受理新 execution，等在途 execution 全部结束（或其 Pod 被删除）后再升级 CP；否则在途 Pod 里的旧 `collector` 会拒绝新 CP 的请求，产物不可用。协议版本未变的升级不受此限。出现第二个版本时，若选择保持兼容，则本节作废。
+
+
+## 任务环境登记与组合准入
+
+本节只启用环境管理与准入，不开放 execution（受理和生命周期由后续实现接入）。准入不会构建镜像或运行安装脚本。
+
+### 启用前置
+
+- 通过现有 `/v1/framework-images` 管理 `pi` 项：repository 指向发布的 `pi-runtime`，tag 使用已完成 main CI 与 release-retag 的不可复用 `baseline-vX.Y`。CP 在准入/受理核验时解析为 linux/amd64 的固定 digest，不新增 per-framework image env。
+- infra-gitops 提供独立的准入命名空间（例如 `execution-admission`），与 worker 命名空间分离；不得为准入探针设置任何网络放行策略。预先生效的 NetworkPolicy 必须同时隔离 ingress 与 egress（包括 DNS），例如空 `podSelector`、`policyTypes: [Ingress, Egress]`、空 ingress/egress。CP 检查匹配探针的全部策略；匹配的任一方向放行规则或缺少 deny-all 都使准入失败。
+- CP ServiceAccount 在准入命名空间需要 `pods` 的 create/get/delete 和 `networkpolicies` 的 list 权限。准入 Pod 不挂载 CP/模型/收集密钥，关闭 ServiceAccount token 自动挂载、无 hostNetwork/hostPID，非 root、drop ALL、只读根、seccomp RuntimeDefault；只使用有容量上限的 emptyDir。
+- CP 的单个 registry 元数据响应上限为 4 MiB，读取与重试受 30 秒总超时约束；CP 需要访问 registry（及其认证端点），节点需要能拉取两个镜像；这是控制面/节点的网络权限，不是探针容器的出口。私有 registry 的 CP 读取凭据只能来自 Secret 挂载的标准 Docker config（`DOCKER_CONFIG`）；生产镜像不带 credential helper。节点拉取身份可由准入命名空间的 imagePullSecrets 提供，凭据不得挂进探针容器。
+- 配置 `CONTROL_PLANE_ADMISSION_NAMESPACE` 与逗号分隔的 `CONTROL_PLANE_ENVIRONMENT_REGISTRIES`（例如 `ghcr.io/example/tasks/`，必须带尾 `/`）。两者必须同时设置且 Kubernetes 已配置；部分配置或非法前缀启动失败。完全未配置时读接口可用，准入写接口返回 `ENVIRONMENT_ADMISSION_UNAVAILABLE`。
+
+### 登记与重新准入
+
+- `PUT /v1/environments/{name}`：`image` 为规范 SHA-256 digest 引用，`dependencies` 为绝对来源路径到 workspace 相对目标路径的映射。目标不可逃逸、重复或嵌套重叠。完整准入通过后才切换名称；平台拒绝或探针失败保存组合失败码但保持原指向及依赖映射。同内容且当前组合已通过时幂等返回，不运行探针。
+- `GET /v1/environments` 查询当前名称；`GET /v1/environments/{name}` 同时返回该 image 的组合准入结果。
+- 更新 Pi runtime 后，旧环境/新 runtime 组合不自动通过。用 `POST /v1/environments/{name}/admission` 对当前组合重新准入；无需请求体。探针返回任何错误（含基础设施不可用、超时、客户端取消）都会覆盖该 image/runtime 组合此前成功的结果；同镜像仅改依赖映射的 PUT 也遵循此规则。重新准入成功前 `Resolve` 返回 `ENVIRONMENT_NOT_ADMITTED`，但不改变已受理 execution 的 digest。输入校验、镜像元数据读取、runtime 解析及排队取消等探针前错误不覆盖已有组合结果。
+- 每次准入由 init 复制运行时，然后在环境镜像中依次执行 `node --version`、`pi --version`、`bash -c true`，固定非 root UID 10001；失败原因由可信 kubelet 状态分类，不保存镜像可控输出。Pod deadline 为 120 秒，成功、失败、取消及创建回复丢失均尝试删除，清理错误不会报告成功。
+- 受理核验返回环境和 runtime 的固定 digest 快照。后续名称更新不改变已有快照；本 PR 没有新增 execution 端点。
+
+### 发布核验与回滚
+
+- 先落地静态 namespace/policy/RBAC 与 registry 网络权限，再升级 CP 并配置 Pi 映射；已有环境可逐个准入。不手动 publish/push 镜像，沿 ADR 0016 发布链。
+- **fake 仅验证 API 行为与 Pod spec，不证明 CNI 已隔离。** 启用前须在该命名空间真实验证探针不能连接 DNS、公网、网关或 kube-apiserver，并确认无 token/Secret 挂载；网络策略变更期间停止准入。还须以 glibc+bash、musl、缺 bash 三类实际镜像核验成功/失败分类。
+- CP 异常退出会打断同步准入；Pod deadline 停止探针但不负责物理删除。恢复后先按 `app.kubernetes.io/name=ap-environment-admission` 检查并清理遗留探针，再重新发起准入；不自动重跑。
+- 迁移新增 `environments` 与 `environment_admissions` 两表，不预置环境。回滚 CP 可保留表；停止准入并清理探针后回退配置/镜像，不对运行中 DB 手工执行 down。
+
+### 输入与清单预算
+
+输入总文件内容上限之外，tar 解析器的展开预算为 `MaxTotalBytes + MaxEntries × 4096 + 1024`，覆盖扩展头、padding 与尾块；超过预算整体拒绝且不留解包残留。正常路径/文件大小/条目数限制仍独立生效。collector 的控制响应（含完整清单）不得超过协议 1 MiB 上限，超限以 `manifest_too_large` 返回 422，不提供 bundle；客户端仍保持有界读取。

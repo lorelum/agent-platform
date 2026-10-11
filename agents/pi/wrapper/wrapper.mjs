@@ -6,7 +6,7 @@
 //
 // Exit: Pi's code passes through; 64 = bad invocation/config, 70 = setup failed before Pi,
 // 71 = wrapper-exit.json could not be written (outcome not recorded; treat as failure).
-// Every wrapper-reached outcome leaves wrapper-exit.json; no record = wrapper never ran.
+// Missing records leave the wrapper outcome unknown; kubelet owns termination facts.
 
 import { spawn } from "node:child_process";
 import { chmodSync, closeSync, cpSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, writeFileSync } from "node:fs";
@@ -20,8 +20,7 @@ const ROOT = process.env.AP_ROOT ?? "";
 const [WORKSPACE, SESSION, LOGS, SCRATCH] = ["workspace", "session", "logs", "scratch"].map((d) => `${ROOT}/${d}`);
 const PROVIDER = "ap-gateway";
 const TOKEN_ENV = "AP_EXEC_TOKEN";
-// Pass-through flags (repeatable flags accumulate). A Set, not an object: `FLAGS[flag]` would
-// also match inherited keys such as `constructor`.
+// Repeatable flags accumulate.
 const ALLOWED_FLAGS = new Set(["--session", "--thinking", "--tools", "--append-system-prompt", "--skill", "--extension"]);
 
 const fail = (code, phase, msg) => Object.assign(new Error(msg), { code, phase });

@@ -36,11 +36,11 @@
 - HOME、`PI_CODING_AGENT_DIR`、`TMPDIR` 分别为 `/scratch/{home,pi-agent,tmp}`，不在任何产物目录内。Pod 另需把 `/tmp` 挂成 emptyDir（只读根文件系统；CP 渲染，#246）。
 - Pi 以 `PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0` 启动，`--session-dir /session`，cwd 为 `/workspace`。
 - 日志：`/logs/pi.stdout.jsonl`（JSON 事件流）、`pi.stderr.log`。
-- 退出记录 `/logs/wrapper-exit.json`：`{"source":"wrapper","phase":"usage|setup|pi","exitCode":N,"signal":null}`。Pi 退出码透传；64 = 调用/配置错误，70 = Pi 启动前的准备失败；Pi 被信号终止时 `exitCode` 为 null、wrapper 退出 128+n。该记录只是补充，终止事实以 kubelet 上报的容器状态为准（ADR 0020 决策 5）。
+- 退出记录 `/logs/wrapper-exit.json`：`{"source":"wrapper","phase":"usage|setup|pi","exitCode":N,"signal":null}`。Pi 退出码透传；64 = 调用/配置错误，70 = Pi 启动前的准备失败，71 = 退出记录写入失败；Pi 被信号终止时 `exitCode` 为 null、wrapper 退出 128+n。该记录只是补充，终止事实以 kubelet 上报的容器状态为准（ADR 0020 决策 5）。
 
 ### 失败可区分
 
-任何经过 wrapper 的失败都留有 `wrapper-exit.json`。运行时本身无法启动（如 musl：`/rt/bin/node: not found`，shell 退出 127）时 wrapper 没有运行，记录不存在——据此区分「运行时不可用」与「任务失败」。准入拒绝逻辑在 #244。
+wrapper 尽力写入 `wrapper-exit.json`，但写入失败（退出 71）、wrapper 被 SIGKILL 或 OOM 终止时，可能没有有效记录。运行时本身无法启动（如 musl：`/rt/bin/node: not found`，shell 退出 127）也不会产生记录。**记录缺失只表示 wrapper 结果未知**，不能单独证明运行时未启动；须结合 kubelet 状态与日志判断。准入拒绝逻辑在 #244。
 
 ## 测试
 
