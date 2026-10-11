@@ -12,6 +12,7 @@ tags:
   - name: auth
   - name: containers
   - name: gateway
+  - name: environments
   - name: framework-images
   - name: catalog
 security:
@@ -551,6 +552,153 @@ paths:
           $ref: '#/components/responses/Internal'
         '504':
           $ref: '#/components/responses/Internal'
+  /v1/environments:
+    get:
+      tags: [environments]
+      operationId: listEnvironments
+      summary: 查询已登记任务环境
+      responses:
+        '200':
+          description: 当前名称指向；准入结果由详情端点返回
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvironmentList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/environments/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema: {type: string, pattern: '^[a-z][a-z0-9-]{0,62}$'}
+    get:
+      tags: [environments]
+      operationId: getEnvironment
+      summary: 查询环境与各运行时 digest 的准入结果
+      responses:
+        '200':
+          description: 已登记环境及组合结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvironmentView'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Internal'
+    put:
+      tags: [environments]
+      operationId: registerEnvironment
+      summary: 完整准入后登记或替换任务环境
+      description: >
+        只接受允许 registry 前缀内的 SHA-256 digest 引用。运行时来自 framework_images 的 pi 项，
+        解析为固定 linux/amd64 镜像 digest。准入失败保存组合结果但不改变已有名称指向；
+        同名同内容且当前组合已准入时幂等返回。没有版本目录，不改变已受理 execution 的 digest。
+        超时有界；无网络、无凭据、非 root 的探针必须在独立准入命名空间运行。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnvironmentRequest'
+      responses:
+        '200':
+          description: 已登记或已有同内容且组合已准入
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvironmentView'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '422':
+          description: ENVIRONMENT_REGISTRY_DENIED / ENVIRONMENT_PLATFORM_UNSUPPORTED / ENVIRONMENT_RUNTIME_INCOMPATIBLE / ENVIRONMENT_PI_UNAVAILABLE / ENVIRONMENT_BASH_UNAVAILABLE / ENVIRONMENT_ADMISSION_FAILED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '502':
+          description: ENVIRONMENT_REGISTRY_UNAVAILABLE；镜像 manifest/config 读取失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: ENVIRONMENT_ADMISSION_UNAVAILABLE；配置、运行时或隔离条件缺失
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: ENVIRONMENT_ADMISSION_TIMEOUT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/environments/{name}/admission:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema: {type: string, pattern: '^[a-z][a-z0-9-]{0,62}$'}
+    post:
+      tags: [environments]
+      operationId: admitEnvironment
+      summary: 对已登记环境与当前运行时重新执行准入
+      description: 无请求体；与登记相同的隔离、错误和清理规则。失败不切换名称，并将此组合标为未通过。
+      responses:
+        '200':
+          description: 当前组合准入成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvironmentView'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '422':
+          description: 准入探针失败，错误码同登记
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '502':
+          description: ENVIRONMENT_REGISTRY_UNAVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: ENVIRONMENT_ADMISSION_UNAVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: ENVIRONMENT_ADMISSION_TIMEOUT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /v1/framework-images:
     get:
       tags: [framework-images]
@@ -1371,6 +1519,16 @@ components:
             - CONFLICT
             - INVALID_STATE
             - MODEL_UNAVAILABLE
+            - ENVIRONMENT_REGISTRY_DENIED
+            - ENVIRONMENT_PLATFORM_UNSUPPORTED
+            - ENVIRONMENT_RUNTIME_INCOMPATIBLE
+            - ENVIRONMENT_PI_UNAVAILABLE
+            - ENVIRONMENT_BASH_UNAVAILABLE
+            - ENVIRONMENT_ADMISSION_FAILED
+            - ENVIRONMENT_REGISTRY_UNAVAILABLE
+            - ENVIRONMENT_ADMISSION_UNAVAILABLE
+            - ENVIRONMENT_ADMISSION_TIMEOUT
+            - ENVIRONMENT_NOT_ADMITTED
             - CONFIG_INVALID
             - INTERNAL
             - CONFIRM_REQUIRED
@@ -1700,6 +1858,62 @@ components:
         version:
           type: integer
           format: int64
+    DependencyMapping:
+      type: object
+      additionalProperties: false
+      required: [from, to]
+      properties:
+        from: {type: string, description: 镜像内干净的绝对路径}
+        to: {type: string, description: workspace 内干净的非空相对路径；目标之间不得重叠}
+    EnvironmentRequest:
+      type: object
+      additionalProperties: false
+      required: [image]
+      properties:
+        image: {type: string, description: 规范 registry/repository@sha256 引用，不接受 tag}
+        dependencies:
+          type: array
+          default: []
+          items:
+            $ref: '#/components/schemas/DependencyMapping'
+    Environment:
+      type: object
+      required: [name, image, dependencies, updatedAt]
+      properties:
+        name: {type: string, pattern: '^[a-z][a-z0-9-]{0,62}$'}
+        image: {type: string}
+        dependencies:
+          type: array
+          items:
+            $ref: '#/components/schemas/DependencyMapping'
+        updatedAt: {type: string, description: DB 提交的 UTC 时间戳}
+    EnvironmentAdmission:
+      type: object
+      required: [image, runtimeImage, passed, reason, checkedAt]
+      properties:
+        image: {type: string}
+        runtimeImage: {type: string, description: 固定的运行时 digest 引用}
+        passed: {type: boolean}
+        reason: {type: string, description: 失败机器码；成功为空字符串，不保存镜像可控日志或凭据}
+        checkedAt: {type: string}
+    EnvironmentView:
+      allOf:
+        - $ref: '#/components/schemas/Environment'
+        - type: object
+          required: [admissions]
+          properties:
+            admissions:
+              type: array
+              items:
+                $ref: '#/components/schemas/EnvironmentAdmission'
+    EnvironmentList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Environment'
     FrameworkImage:
       type: object
       required: [framework, repository, tag, updatedAt]

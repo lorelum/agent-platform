@@ -13,10 +13,14 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/lorelum/agent-platform/internal/execution/environment"
 )
 
 // Config 控制面运行时配置。
 type Config struct {
+	AdmissionNamespace    string
+	EnvironmentRegistries []string
 	// ListenAddr HTTP 监听地址（默认 :8080）
 	ListenAddr string
 	// DBPath SQLite 存储路径（默认 ~/.agent-platform/control-plane.db）
@@ -86,9 +90,11 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	c := &Config{
-		ListenAddr: envOr("CONTROL_PLANE_LISTEN", ":8080"),
-		DBPath:     envOr("CONTROL_PLANE_DB", home+"/.agent-platform/control-plane.db"),
-		LogLevel:   envOr("CONTROL_PLANE_LOG_LEVEL", "info"),
+		AdmissionNamespace:    os.Getenv("CONTROL_PLANE_ADMISSION_NAMESPACE"),
+		EnvironmentRegistries: splitEnvironmentRegistries(os.Getenv("CONTROL_PLANE_ENVIRONMENT_REGISTRIES")),
+		ListenAddr:            envOr("CONTROL_PLANE_LISTEN", ":8080"),
+		DBPath:                envOr("CONTROL_PLANE_DB", home+"/.agent-platform/control-plane.db"),
+		LogLevel:              envOr("CONTROL_PLANE_LOG_LEVEL", "info"),
 		// TS 运维 runtime传输形态（ADR 0005）：stdio=开发态本地 spawn（默认）；
 		// tcp=部署态拨号 worker :4600。与 Kubernetes 配置双向互斥（见 validate）。
 		RuntimeTransport: envOr("CONTROL_PLANE_RUNTIME_TRANSPORT", "stdio"),
@@ -209,6 +215,20 @@ func (c *Config) validate() error {
 	if c.RuntimeDialTemplate != "" && !strings.Contains(c.RuntimeDialTemplate, ":") && !strings.Contains(c.RuntimeDialTemplate, "{{port}}") {
 		return fmt.Errorf("非法 runtime 拨号模板 %q（须含端口或 {{port}} 占位符）", c.RuntimeDialTemplate)
 	}
+	if c.AdmissionNamespace != "" || len(c.EnvironmentRegistries) > 0 {
+		if c.AdmissionNamespace == "" || len(c.EnvironmentRegistries) == 0 || !c.K8sConfigured {
+			return fmt.Errorf("environment admission requires namespace, registry prefixes and Kubernetes configuration")
+		}
+		if !regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`).MatchString(c.AdmissionNamespace) {
+			return fmt.Errorf("invalid admission namespace")
+		}
+		if c.AdmissionNamespace == c.K8sNamespace {
+			return fmt.Errorf("admission namespace must be separate from worker namespace")
+		}
+		if err := environment.ValidatePrefixes(c.EnvironmentRegistries); err != nil {
+			return err
+		}
+	}
 	// Paseo 暴露面（#127）：启用即要求齐全且收口（fail-closed，不静默降级）。
 	if c.PaseoExposureEnabled {
 		if !c.K8sConfigured {
@@ -288,4 +308,15 @@ func cwdOr(def string) string {
 		return "."
 	}
 	return cwd
+}
+
+func splitEnvironmentRegistries(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	result := strings.Split(raw, ",")
+	for i := range result {
+		result[i] = strings.TrimSpace(result[i])
+	}
+	return result
 }

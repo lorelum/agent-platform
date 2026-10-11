@@ -143,7 +143,7 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / framework_images�
 3. 确认无集群 CP Pod 运行后，启动 host CP（cp-env.sh，DB 指回宿主机路径）
 4. worker-router 恢复 manual-Endpoints 形态（无 selector Service + 节点内网 IP:8091）
 
-**升级（ADR 0016 / #206）**：本仓发布 PR（不预引 manifest tag）→ merge → main CI 绿 → `git tag` 打在 merge commit → release-retag 从该 commit 的 `sha-*` 零重建复制。CP/网关镜像变更经 **infra-gitops bump PR** → merge → Flux rollout；worker 镜像可拉取后，更新 CP 管理 API `/v1/framework-images/{framework}` 的 DB 映射 → reconcile 滚动 worker。首次配置内化必须先停 CP、备份并离线初始化有效旧映射，再升级 CP 和移除旧 image env，见[运维手册](../../docs/acceptance/ops-runbook.md#worker-镜像映射初始化升级与回退206)。⚠️ 全仓统一 tag 同时 stamp 三镜像，**严禁复用已占用 tag**；提前 bump/更新映射会导致 ImagePullBackOff。
+**升级（ADR 0016 / #206）**：本仓发布 PR（不预引 manifest tag）→ merge → main CI 绿 → `git tag` 打在 merge commit → release-retag 从该 commit 的 `sha-*` 零重建复制。CP/网关镜像变更经 **infra-gitops bump PR** → merge → Flux rollout；worker 镜像可拉取后，更新 CP 管理 API `/v1/framework-images/{framework}` 的 DB 映射 → reconcile 滚动 worker。首次配置内化必须先停 CP、备份并离线初始化有效旧映射，再升级 CP 和移除旧 image env，见[运维手册](../../docs/acceptance/ops-runbook.md#worker-镜像映射初始化升级与回退206)。⚠️ 全仓统一 tag 同时 stamp 发布镜像（清单以 CI release-retag 为准），**严禁复用已占用 tag**；提前 bump/更新映射会导致 ImagePullBackOff。
 
 ## 版本 pin 清单
 
