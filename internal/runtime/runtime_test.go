@@ -31,12 +31,12 @@ func runtimeEntry(t *testing.T) string {
 	_, file, _, _ := runtime.Caller(0)
 	root := filepath.Dir(filepath.Dir(filepath.Dir(file)))
 	// 优先 dist（已构建），否则 src（经 node --experimental-strip-types 或 tsx）
-	dist := filepath.Join(root, "agent-runtime", "dist", "index.js")
+	dist := filepath.Join(root, "agents", "codex", "ops-runtime", "dist", "index.js")
 	if _, err := os.Stat(dist); err == nil {
 		return dist
 	}
 	// 未构建：用 node 跑 TS？不行——需要 tsx。测试要求先构建 dist（见 README）
-	t.Skip("agent-runtime 未构建（需先 cd agent-runtime && npm run build）；跳过")
+	t.Skip("agent-runtime 未构建（需先 cd agents/codex/ops-runtime && npm run build）；跳过")
 	return ""
 }
 

@@ -14,11 +14,12 @@ internal/runtime/     TCP 运维 IPC 通道；stdio 本地开发子进程管理
 internal/lifecycle/   创建、独立 wake、release/restart/purge 与资源对拍
 internal/k8s/         client-go 供给、保留资源恢复与归属校验
 internal/gateway/     网关代理、配置与 Secret 热载
-agent-runtime/        TS worker 运维 IPC、app-server 连接诊断与 catalog reload
+agents/codex/         Codex 镜像、依赖、supervisor、ops-runtime 运维 IPC 与测试
+agents/pi/            Pi 镜像、launcher/wrapper、依赖与测试
 ipc/                  NDJSON JSON-RPC v2（stdio/TCP）
 openapi/              控制面与网关 HTTP 契约
 web/                  React 运维控制台（容器、目录、网关；含登录和详情/编辑路由）
-deploy/               worker/CP 镜像构建与密钥模板；静态 manifests 在 infra-gitops
+deploy/               CP/网关镜像构建、密钥模板与基线参照；静态 manifests 在 infra-gitops
 ```
 
 ## 架构
@@ -46,14 +47,14 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 - Go 测试：`go test ./...`
 - Go 构建：`go build ./cmd/...`
 - 编排面冒烟：`go run ./cmd/control-plane`（env: CONTROL_PLANE_DB / CONTROL_PLANE_TOKEN）
-- TS 运维 runtime：`cd agent-runtime && npm run typecheck / build`
+- TS 运维 runtime：`cd agents/codex/ops-runtime && npm ci && npm run typecheck && npm run build && npm test`
 - 前端契约生成：`cd web && npm ci && npm run gen:api`
 - 契约源：`openapi/openapi.yaml`（HTTP，生成 web 类型目标）；`ipc/ipc.schema.json`（IPC）
 
 ## 部署
 
 - control-plane 镜像：`deploy/platform/Dockerfile.control-plane`（静态 Go + distroless，生产默认 TCP；不携带 Node/agent-runtime）
-- 本地 stdio 开发：先在 `agent-runtime/` 执行 `npm ci && npm run build`，再从仓库根运行 Go 控制面（配置本地 token/DB，不配置 K8s env）。Node 与 TS runtime 来自开发 checkout，不使用生产 CP 镜像。
+- 本地 stdio 开发：先在 `agents/codex/ops-runtime/` 执行 `npm ci && npm run build`，再从仓库根运行 Go 控制面（配置本地 token/DB，不配置 K8s env）。Node 与 TS runtime 来自开发 checkout，不使用生产 CP 镜像。
 - 基线部署见 [deploy/README.md](./deploy/README.md)
 
 ## 许可

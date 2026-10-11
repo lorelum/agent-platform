@@ -1,11 +1,10 @@
-# 两个 Dockerfile（control-plane / codex-worker）的构建上下文都是仓库根，
-# 这里排除一切镜像不需要的重量。codex-worker 需要 deploy/baseline 下的
-# supervisord/依赖清单（#92 起上下文从 ./deploy/baseline 切根）——保留。
+# 平台与 Codex 镜像构建上下文为仓库根；Codex 资产位于 agents/codex。
+# 排除本地编译产物/依赖，Dockerfile 从源码和锁文件重建。
 .git
 .github
 .vscode
-node_modules
-dist
+**/node_modules
+**/dist
 build
 out
 coverage

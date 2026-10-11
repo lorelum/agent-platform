@@ -35,7 +35,7 @@ type Config struct {
 	APIToken string
 	// NodePath node 可执行路径（跑 agent-runtime TS 运维 runtime，默认 "node"）
 	NodePath string
-	// AgentRuntimeEntry agent-runtime 入口 JS（默认 agent-runtime/dist/index.js）
+	// AgentRuntimeEntry agent-runtime 入口 JS（默认 agents/codex/ops-runtime/dist/index.js）
 	AgentRuntimeEntry string
 	// AgentRuntimeCwd agent-runtime 工作目录
 	AgentRuntimeCwd string
@@ -95,7 +95,7 @@ func Load() (*Config, error) {
 		APIToken:         os.Getenv("CONTROL_PLANE_TOKEN"),
 		// agent-runtime 路径：默认仓库内相对（dev 从仓库根跑）；部署时 env 覆盖
 		NodePath:             envOr("CONTROL_PLANE_NODE", "node"),
-		AgentRuntimeEntry:    envOr("CONTROL_PLANE_AGENT_RUNTIME", "agent-runtime/dist/index.js"),
+		AgentRuntimeEntry:    envOr("CONTROL_PLANE_AGENT_RUNTIME", "agents/codex/ops-runtime/dist/index.js"),
 		AgentRuntimeCwd:      cwdOr(""),
 		GatewayAdminURL:      envOr("CONTROL_PLANE_GATEWAY_ADMIN_URL", "http://gateway-admin-v2:8081"),
 		GatewayDataURL:       envOr("CONTROL_PLANE_GATEWAY_DATA_URL", "http://gateway:8080"),
