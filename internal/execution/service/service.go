@@ -62,11 +62,11 @@ const (
 	CodeArtifactExpired          = "EXECUTION_ARTIFACT_EXPIRED"
 )
 
-// 终止原因与产物不可用原因。authorization_lost 与 pod_lost 属基础设施失败，与模型/任务失败分开。
+// 终止原因与产物不可用原因；基础设施失败与模型/任务失败分开。
 var (
-	terminationReasons = []string{"exited", "signaled", "oom_killed", "cancelled", "deadline_exceeded", "authorization_lost", "pod_lost"}
-	cpOnlyReasons      = []string{"cancelled", "authorization_lost", "pod_lost"}
-	artifactReasons    = []string{"collect_failed", "pod_lost", "deadline_exceeded", "cancelled", "authorization_lost"}
+	terminationReasons = []string{"exited", "signaled", "oom_killed", "cancelled", "deadline_exceeded", "authorization_lost", "pod_lost", "create_failed"}
+	cpOnlyReasons      = []string{"cancelled", "authorization_lost", "pod_lost", "create_failed"}
+	artifactReasons    = []string{"collect_failed", "pod_lost", "deadline_exceeded", "cancelled", "authorization_lost", "create_failed"}
 	protocols          = []string{"responses", "chat", "messages"}
 	modelPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
 )

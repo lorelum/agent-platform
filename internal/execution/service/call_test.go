@@ -1,7 +1,11 @@
 package service
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -101,5 +105,45 @@ func TestPiScalarArgumentsPreserveNativeSemantics(t *testing.T) {
 	r.PiArgs = []string{"--tools", ""}
 	if _, _, err := f.svc.Accept(t.Context(), "bench", "no-tools", r, goodInput(t)); err != nil {
 		t.Fatalf("native empty tools selection rejected: %v", err)
+	}
+}
+
+func TestCallInputLegacyRegularFile(t *testing.T) {
+	var raw bytes.Buffer
+	tw := tar.NewWriter(&raw)
+	if err := tw.WriteHeader(&tar.Header{Name: "inputs/prompt.md", Mode: 0600, Size: 1, Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Writer promotes TypeRegA itself; construct a legacy header on the wire.
+	wire := raw.Bytes()
+	wire[156] = tar.TypeRegA
+	for i := 148; i < 156; i++ {
+		wire[i] = ' '
+	}
+	checksum := 0
+	for _, b := range wire[:512] {
+		checksum += int(b)
+	}
+	copy(wire[148:156], fmt.Sprintf("%06o\x00 ", checksum))
+	header, err := tar.NewReader(bytes.NewReader(wire)).Next()
+	if err != nil || header.Typeflag != tar.TypeReg {
+		t.Fatalf("legacy header normalization: %+v %v", header, err)
+	}
+	var packed bytes.Buffer
+	gz := gzip.NewWriter(&packed)
+	if _, err := gz.Write(wire); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateCallInput(storage.ExecutionCall{PromptFile: "inputs/prompt.md"}, packed.Bytes()); err != nil {
+		t.Fatalf("legacy regular prompt rejected: %v", err)
 	}
 }

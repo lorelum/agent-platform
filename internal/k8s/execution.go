@@ -38,6 +38,7 @@ type ExecutionOperator interface {
 	DeleteExecutionPod(context.Context, string, string) error
 	DeleteExecutionSecret(context.Context, string, string) error
 	ListExecutionPods(context.Context) (map[string]string, error)
+	ListExecutionSecrets(context.Context) (map[string]string, error)
 }
 
 func executionName(id string) string { return "ap-" + id }
@@ -197,6 +198,21 @@ func (c *Client) ListExecutionPods(ctx context.Context) (map[string]string, erro
 	for _, p := range list.Items {
 		if executionOwned(p.Labels, p.Labels["execution-id"]) && p.Name == executionName(p.Labels["execution-id"]) {
 			out[p.Labels["execution-id"]] = string(p.UID)
+		}
+	}
+	return out, nil
+}
+
+func (c *Client) ListExecutionSecrets(ctx context.Context) (map[string]string, error) {
+	list, err := c.clientset.CoreV1().Secrets(ExecutionNamespace).List(ctx, metav1.ListOptions{LabelSelector: executionSelector})
+	if err != nil {
+		return nil, fmt.Errorf("list execution secrets: %w", err)
+	}
+	out := map[string]string{}
+	for _, secret := range list.Items {
+		id := secret.Labels["execution-id"]
+		if secret.UID != "" && executionOwned(secret.Labels, id) && secret.Name == executionName(id) {
+			out[id] = string(secret.UID)
 		}
 	}
 	return out, nil

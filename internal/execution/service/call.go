@@ -69,7 +69,7 @@ func validateCallInput(c storage.ExecutionCall, tgz []byte) error {
 			return fmt.Errorf("read validated input: %w", err)
 		}
 		if _, ok := wanted[h.Name]; ok {
-			if h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeRegA {
+			if h.Typeflag != tar.TypeReg {
 				return reject(CodeInputPathInvalid, "argument must reference a regular file")
 			}
 			wanted[h.Name] = true

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"time"
 
+	execpod "github.com/lorelum/agent-platform/internal/execution/pod"
 	"github.com/lorelum/agent-platform/internal/execution/protocol"
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/k8s"
@@ -123,6 +124,41 @@ func (s *Service) Reconcile(ctx context.Context) error {
 			}
 		}
 	}
+	secrets, err := s.kube.ListExecutionSecrets(orphanCtx)
+	if err != nil {
+		errs = append(errs, err)
+	} else if pods != nil {
+		for id, uid := range secrets {
+			if known[id] || pods[id] != "" {
+				continue
+			}
+			record, recordErr := s.store.ExecutionByID(orphanCtx, id)
+			if recordErr == nil {
+				if !record.CreationStarted || record.State != storage.ExecutionTerminated {
+					continue
+				}
+				if record.SecretUID != "" && record.SecretUID != uid {
+					errs = append(errs, k8s.ErrConflict)
+					continue
+				}
+				if err := s.store.SetExecutionResourcesCleaned(orphanCtx, id, false); err != nil {
+					errs = append(errs, err)
+					continue
+				}
+				errs = append(errs, s.finishExecution(orphanCtx, record))
+				continue
+			}
+			if !errors.Is(recordErr, storage.ErrNotFound) {
+				errs = append(errs, recordErr)
+				continue
+			}
+			if err := s.gateway.RevokeExecution(orphanCtx, id); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			errs = append(errs, s.kube.DeleteExecutionSecret(orphanCtx, id, uid))
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -217,7 +253,7 @@ func (s *Service) reconcileExecution(ctx context.Context, e storage.Execution) e
 		if o.IP == "" {
 			return fmt.Errorf("running execution has no Pod IP")
 		}
-		_, err = s.podClient(o.IP, 9001, secret.Key).Stop(ctx)
+		_, err = s.podClient(o.IP, execpod.CollectorPort, secret.Key).Stop(ctx)
 		return err // stop acknowledgement is not a kubelet termination fact.
 	}
 	instance, err := s.gateway.ExecutionInstance(ctx)
@@ -237,7 +273,7 @@ func (s *Service) reconcileExecution(ctx context.Context, e storage.Execution) e
 		if err != nil {
 			return err
 		}
-		_, err = s.podClient(o.IP, 9000, secret.Key).Inputs(ctx, input)
+		_, err = s.podClient(o.IP, execpod.InputsPort, secret.Key).Inputs(ctx, input)
 		if protocol.IsStatus(err, http.StatusConflict, protocol.CodeInputsReceived) {
 			return nil
 		}
@@ -294,7 +330,7 @@ func (s *Service) startExecutionPod(ctx context.Context, e storage.Execution, de
 	}
 	secretUID, err := s.kube.CreateExecutionSecret(ctx, e.ID, token, key)
 	if err != nil {
-		return s.failExecution(ctx, e, "authorization_lost")
+		return s.failExecution(ctx, e, "create_failed")
 	}
 	e.SecretUID = secretUID
 	if err := s.store.SetExecutionResourceUIDs(ctx, e.ID, "", secretUID); err != nil {
@@ -306,7 +342,11 @@ func (s *Service) startExecutionPod(ctx context.Context, e storage.Execution, de
 	}
 	o, err := s.kube.CreateExecutionPod(ctx, s.executionPodSpec(e, remaining+int64(CleanupGrace/time.Second)))
 	if err != nil {
-		return s.failExecution(ctx, e, "pod_lost")
+		cleanupErr := s.failExecution(ctx, e, "create_failed")
+		if errors.Is(err, k8s.ErrConflict) {
+			return errors.Join(err, cleanupErr)
+		}
+		return cleanupErr
 	}
 	return s.store.SetExecutionResourceUIDs(ctx, e.ID, o.UID, secretUID)
 }
@@ -362,7 +402,7 @@ func (s *Service) finishExecution(ctx context.Context, e storage.Execution) erro
 	}
 	if !missing && e.Artifact.Reason == storage.ArtifactNotCollected {
 		if readErr == nil && o.Termination != nil && !o.Deadline && o.IP != "" {
-			client := s.podClient(o.IP, 9001, secret.Key)
+			client := s.podClient(o.IP, execpod.CollectorPort, secret.Key)
 			collected, collectErr := client.Collect(ctx)
 			if collectErr == nil {
 				bundle, bundleErr := client.Bundle(ctx, collected)
@@ -403,14 +443,14 @@ func (s *Service) finishExecution(ctx context.Context, e storage.Execution) erro
 	var controlErr error
 	if !missing && e.Artifact.State == storage.ArtifactAvailable && o.IP != "" {
 		if readErr == nil {
-			controlErr = s.podClient(o.IP, 9001, secret.Key).Done(ctx)
+			controlErr = s.podClient(o.IP, execpod.CollectorPort, secret.Key).Done(ctx)
 		} else {
 			controlErr = readErr
 		}
 	}
 	if !missing && o.TaskStarted && o.Termination == nil && !o.Deadline {
 		if readErr == nil && o.IP != "" {
-			_, controlErr = s.podClient(o.IP, 9001, secret.Key).Stop(ctx)
+			_, controlErr = s.podClient(o.IP, execpod.CollectorPort, secret.Key).Stop(ctx)
 		}
 	}
 	// Infrastructure termination cannot authorize another run; physical deletion also stops an unresponsive task.

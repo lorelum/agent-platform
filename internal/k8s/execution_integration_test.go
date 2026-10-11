@@ -546,7 +546,7 @@ func TestExecutionLostCreateReplyDoesNotAdoptDriftedPod(t *testing.T) {
 		t.Fatalf("drift accepted: %v", err)
 	}
 	e := f.record(t)
-	if e.PodUID != "" || e.ResourcesCleaned || e.Termination.Reason != "pod_lost" {
+	if e.PodUID != "" || e.ResourcesCleaned || e.Termination.Reason != "create_failed" {
 		t.Fatalf("unknown UID was adopted: %+v", e)
 	}
 }
@@ -745,5 +745,156 @@ func TestExecutionLatePodAfterAbsenceCheckUsesExistingCleanupOwner(t *testing.T)
 	}
 	if f.registrations.Load() != 1 {
 		t.Fatal("late Pod was reauthorized")
+	}
+}
+
+func TestExecutionResourceCreateFailure(t *testing.T) {
+	for _, resource := range []string{"secrets", "pods"} {
+		t.Run(resource, func(t *testing.T) {
+			f := newExecFixture(t)
+			f.kube.PrependReactor("create", resource, func(a kt.Action) (bool, runtime.Object, error) {
+				return true, nil, apierrors.NewForbidden(a.GetResource().GroupResource(), "resource", errors.New("admission denied"))
+			})
+			f.reconcile(t)
+			e := f.record(t)
+			if e.Termination == nil || e.Termination.Reason != "create_failed" || e.Artifact.Reason != "create_failed" {
+				t.Fatalf("creation failure classification: %+v", e)
+			}
+			f.assertClean(t)
+			f.reconcile(t)
+			if f.registrations.Load() != 1 {
+				t.Fatal("creation failure reauthorized")
+			}
+		})
+	}
+}
+
+func TestExecutionOrphanSecretIsDiscovered(t *testing.T) {
+	f := newExecFixture(t)
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ap-exe-orphan", Namespace: k8s.ExecutionNamespace, Labels: map[string]string{"app.kubernetes.io/name": "ap-execution", "app.kubernetes.io/part-of": "agent-platform", "execution-id": "exe-orphan"}}}
+	created, err := f.kube.CoreV1().Secrets(k8s.ExecutionNamespace).Create(t.Context(), secret, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.kube.PrependReactor("delete", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+		if a.(kt.DeleteAction).GetName() == created.Name {
+			p := a.(kt.DeleteAction).GetDeleteOptions().Preconditions
+			if p == nil || p.UID == nil || *p.UID != created.UID {
+				t.Error("orphan deletion lacks discovered UID")
+			}
+		}
+		return false, nil, nil
+	})
+	f.reconcile(t)
+	if _, err := f.kube.CoreV1().Secrets(k8s.ExecutionNamespace).Get(t.Context(), created.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("orphan survives: %v", err)
+	}
+	if f.revocations.Load() == 0 {
+		t.Fatal("orphan authorization not revoked")
+	}
+	if _, err := f.kube.CoreV1().Secrets(k8s.ExecutionNamespace).Get(t.Context(), "ap-"+f.e.ID, metav1.GetOptions{}); err != nil {
+		t.Fatal("active Secret deleted")
+	}
+}
+
+func TestExecutionSecretDiscoveryDoesNotDeleteReplacement(t *testing.T) {
+	f := newExecFixture(t)
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ap-exe-orphan", Namespace: k8s.ExecutionNamespace, Labels: map[string]string{"app.kubernetes.io/name": "ap-execution", "app.kubernetes.io/part-of": "agent-platform", "execution-id": "exe-orphan"}}}
+	if _, err := f.kube.CoreV1().Secrets(k8s.ExecutionNamespace).Create(t.Context(), secret, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	f.kube.PrependReactor("list", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+		obj, err := f.kube.Tracker().Get(corev1.SchemeGroupVersion.WithResource("secrets"), k8s.ExecutionNamespace, secret.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := obj.(*corev1.Secret).DeepCopy()
+		replacement := old.DeepCopy()
+		replacement.UID = "replacement"
+		if err := f.kube.Tracker().Update(corev1.SchemeGroupVersion.WithResource("secrets"), replacement, k8s.ExecutionNamespace); err != nil {
+			t.Fatal(err)
+		}
+		return true, &corev1.SecretList{Items: []corev1.Secret{*old}}, nil
+	})
+	if err := f.svc.Reconcile(t.Context()); !errors.Is(err, k8s.ErrConflict) {
+		t.Fatalf("replacement not rejected: %v", err)
+	}
+	if _, err := f.kube.CoreV1().Secrets(k8s.ExecutionNamespace).Get(t.Context(), secret.Name, metav1.GetOptions{}); err != nil {
+		t.Fatal("replacement deleted")
+	}
+}
+
+func TestExecutionSecretCreateConflictPreservesObject(t *testing.T) {
+	f := newExecFixture(t)
+	f.kube.PrependReactor("create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+		secret := a.(kt.CreateAction).GetObject().(*corev1.Secret).DeepCopy()
+		secret.UID = "unverified"
+		secret.Data = nil
+		if err := f.kube.Tracker().Create(a.GetResource(), secret, a.GetNamespace()); err != nil {
+			t.Fatal(err)
+		}
+		return true, nil, apierrors.NewAlreadyExists(a.GetResource().GroupResource(), secret.Name)
+	})
+	if err := f.svc.Reconcile(t.Context()); !errors.Is(err, k8s.ErrConflict) {
+		t.Fatalf("Secret conflict swallowed: %v", err)
+	}
+	e := f.record(t)
+	if e.Termination.Reason != "create_failed" || e.SecretUID != "" || e.ResourcesCleaned {
+		t.Fatalf("conflicting Secret adopted: %+v", e)
+	}
+	if _, err := f.kube.CoreV1().Secrets(k8s.ExecutionNamespace).Get(t.Context(), "ap-"+e.ID, metav1.GetOptions{}); err != nil {
+		t.Fatal("conflicting Secret deleted")
+	}
+}
+
+func TestExecutionLateSecretUsesExistingCleanupOwner(t *testing.T) {
+	f := newExecFixture(t)
+	f.reconcile(t)
+	secret, err := f.kube.CoreV1().Secrets(k8s.ExecutionNamespace).Get(t.Context(), "ap-"+f.e.ID, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.kube.CoreV1().Pods(k8s.ExecutionNamespace).Delete(t.Context(), "ap-"+f.e.ID, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile(t)
+	f.assertClean(t)
+	secret.ResourceVersion = ""
+	if _, err := f.kube.CoreV1().Secrets(k8s.ExecutionNamespace).Create(t.Context(), secret, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile(t)
+	f.assertClean(t)
+	if f.record(t).Termination.Reason != "pod_lost" || f.registrations.Load() != 1 {
+		t.Fatal("late Secret changed termination or authorization")
+	}
+}
+
+func TestExecutionLateSecretReplacementKeepsDBOwner(t *testing.T) {
+	f := newExecFixture(t)
+	f.reconcile(t)
+	secret, err := f.kube.CoreV1().Secrets(k8s.ExecutionNamespace).Get(t.Context(), "ap-"+f.e.ID, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.kube.CoreV1().Pods(k8s.ExecutionNamespace).Delete(t.Context(), "ap-"+f.e.ID, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile(t)
+	f.assertClean(t)
+	before := f.record(t)
+	secret.UID = "replacement"
+	if err := f.kube.Tracker().Create(corev1.SchemeGroupVersion.WithResource("secrets"), secret, k8s.ExecutionNamespace); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.Reconcile(t.Context()); !errors.Is(err, k8s.ErrConflict) {
+		t.Fatalf("DB owner conflict swallowed: %v", err)
+	}
+	after := f.record(t)
+	if after.SecretUID != before.SecretUID || !after.ResourcesCleaned || after.Termination.Reason != before.Termination.Reason {
+		t.Fatalf("DB cleanup owner changed: %+v", after)
+	}
+	if _, err := f.kube.CoreV1().Secrets(k8s.ExecutionNamespace).Get(t.Context(), secret.Name, metav1.GetOptions{}); err != nil {
+		t.Fatal("replacement deleted")
 	}
 }

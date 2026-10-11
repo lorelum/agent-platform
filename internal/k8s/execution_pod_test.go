@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -161,5 +162,25 @@ func TestExecutionGatewayBaseURLMatchesNativeSDKPaths(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestExecutionSecretListOwnership(t *testing.T) {
+	labels := map[string]string{"app.kubernetes.io/name": "ap-execution", "app.kubernetes.io/part-of": "agent-platform", "execution-id": "exec-one"}
+	valid := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ap-exec-one", Namespace: ExecutionNamespace, UID: types.UID("owned"), Labels: labels}}
+	wrongName := valid.DeepCopy()
+	wrongName.Name = "wrong-name"
+	wrongLabels := valid.DeepCopy()
+	wrongLabels.Name = "ap-exec-other"
+	wrongLabels.Labels["execution-id"] = "exec-other"
+	wrongLabels.Labels["app.kubernetes.io/part-of"] = "other"
+	noUID := valid.DeepCopy()
+	noUID.Name = "ap-exec-no-uid"
+	noUID.Labels["execution-id"] = "exec-no-uid"
+	noUID.UID = ""
+	client := NewExecutionTestClient(fake.NewClientset(valid, wrongName, wrongLabels, noUID))
+	got, err := client.ListExecutionSecrets(t.Context())
+	if err != nil || !reflect.DeepEqual(got, map[string]string{"exec-one": "owned"}) {
+		t.Fatalf("ownership discovery: %v %v", got, err)
 	}
 }

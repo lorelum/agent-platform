@@ -953,12 +953,12 @@ export interface components {
             /** @enum {string} */
             source: "kubelet" | "wrapper" | "cp";
             /** @enum {string} */
-            reason: "exited" | "signaled" | "oom_killed" | "cancelled" | "deadline_exceeded" | "authorization_lost" | "pod_lost";
+            reason: "exited" | "signaled" | "oom_killed" | "cancelled" | "deadline_exceeded" | "authorization_lost" | "pod_lost" | "create_failed";
             exitCode?: number;
             signal?: string;
             oomKilled: boolean;
         };
-        /** @description 产物可用性，与终止事实互相独立（任务成功也可能无产物）。unavailable 的 reason： not_collected（尚无收集结论）/ collect_failed / pod_lost / deadline_exceeded / cancelled / authorization_lost / collection_timeout（产物期限结束时仍无收集结论，此后迟到的产物写入被拒绝）； expired 的 reason 为 retention_elapsed。 */
+        /** @description 产物可用性，与终止事实互相独立（任务成功也可能无产物）。unavailable 的 reason： not_collected（尚无收集结论）/ collect_failed / pod_lost / deadline_exceeded / cancelled / authorization_lost / create_failed / collection_timeout（产物期限结束时仍无收集结论，此后迟到的产物写入被拒绝）； expired 的 reason 为 retention_elapsed。 */
         ExecutionArtifact: {
             /** @enum {string} */
             state: "available" | "unavailable" | "expired";

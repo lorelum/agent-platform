@@ -16,8 +16,10 @@ import (
 
 // 部署布局固定（CP 渲染 Pod 时照此挂载，#246），不做成配置：密钥文件、工作根、监听端口。
 const (
-	keyFile  = "/etc/ap-exec/key"
-	workRoot = "/work" // workspace/session/inputs/logs 的父目录
+	InputsPort    = 9000
+	CollectorPort = 9001
+	keyFile       = "/etc/ap-exec/key"
+	workRoot      = "/work" // workspace/session/inputs/logs 的父目录
 )
 
 // 环境变量名（CP 渲染 Pod spec 时设置，#246）：只保留执行相关的数据。
@@ -78,7 +80,7 @@ func InputsConfigFromEnv(_ func(string) string) (InputsConfig, error) {
 	return InputsConfig{
 		Key:    key,
 		Root:   workRoot,
-		Listen: ":9000",
+		Listen: ":" + strconv.Itoa(InputsPort),
 		Limits: DefaultInputLimits,
 	}, nil
 }
@@ -92,7 +94,7 @@ func CollectorConfigFromEnv(getenv func(string) string) (CollectorConfig, error)
 	cfg := CollectorConfig{
 		Key:    key,
 		Root:   workRoot,
-		Listen: ":9001",
+		Listen: ":" + strconv.Itoa(CollectorPort),
 		Limits: DefaultCollectLimits,
 	}
 	var errs []error

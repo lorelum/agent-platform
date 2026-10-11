@@ -330,9 +330,9 @@ inputs/collector 必须使用创建时 CP 镜像 digest，不能用可变 tag �
 - `timeoutSeconds` 为 1..3600 秒，从受理开始包含准备时间。CP 到期请求停止；Pod deadline 使用创建时剩余预算（向上取整至秒）加固定 **30 秒清理宽限**，不提供配置档位。网关授权到运行期限即过期，不因清理宽限续期；过期任务不建 Pod。CP 离线时 deadline 由 kubelet 执行，但其磁盘计量、时序及网络效果仍需集群实测。
 - 创建前先持久化创建意图、授权摘要及 instanceId，再登记授权、创建每执行 Secret、创建 Pod。登记失败不建 Pod；创建回复丢失只按稳定名核验 spec/UID，不发第二次 create。重启后已存在创建意图但无法确认 Pod 时记录 `pod_lost`，不重签、重建或重跑；instanceId 变化记录 `authorization_lost` 并停止/删除旧 Pod。
 - task 终止事实取 kubelet 的退出码、信号和 OOM。stop 回执不等于终止；取消意图与自然完成独立。Pod deadline 若仅终止 collector，不改写更早的 task 自然退出事实，产物仍标为期限不可用。任务未启动时取消按 CP 判定记录；无可信 task 终止状态不伪造退出码。
-- 产物必须经签名和 SHA 校验、写盘登记后才交付；摘要不符时只记录期望/实际摘要，不记录响应正文或密钥。完成/失败清理均撤销授权，使用 UID precondition 删除 Pod，并确认其不存在后删除 Secret。清理未完成的已创建记录不进入记录保留删除；孤儿 Pod 按固定 labels 发现，孤立 Secret 按仍保留的 DB 稳定名称回收，不扩大 Secret list 权限。
+- 产物必须经签名和 SHA 校验、写盘登记后才交付；摘要不符时只记录期望/实际摘要，不记录响应正文或密钥。完成/失败清理均撤销授权，使用 UID precondition 删除 Pod，并确认其不存在后删除 Secret。清理未完成的已创建记录不进入记录保留删除；孤儿 Pod 按固定 labels 发现，孤儿 Secret 也按固定 labels/稳定名发现；存在 DB 时复用既有清理所有权，无 DB 时核验 UID 后撤销授权并删除。执行 namespace 的 Secret list 权限仅用于此发现。
 - **资源归属冲突保持 fail-closed**：不同 UID 或不匹配 spec 不被接管，不删除无法确认归属的替代对象；需人工核验并处理冲突后再恢复清理。不要以重复受理、重签或强制改 DB 的方式恢复任务。
 
 真实任务/取消/超时、链式 staged、真实 CP 离线、网络防绕过、RKE2 ephemeral-storage 计量及第一次协议升级均未实测；静态资源先按 infra-gitops #33 生效，再按本节核验并启用。不得据局部测试关闭 #246。
 
-执行失败原因排查：当前 `authorization_lost` 也可能表示执行 Secret 创建失败，`pod_lost` 也可能表示 Pod 创建失败，并非只表示既有授权或 Pod 丢失；排查时同时核对 API Server 可用性、RBAC 与准入拒绝事件。
+执行失败原因排查：Secret/Pod 创建失败记录 `create_failed`，排查 API Server、RBAC 与准入拒绝；`authorization_lost` 和 `pod_lost` 分别表示授权与已创建 Pod 丢失。真实 UID/spec 冲突仍需人工处理，不收养或误删替换资源。
