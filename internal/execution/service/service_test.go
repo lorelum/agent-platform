@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -587,54 +588,131 @@ func TestCleanupRacingPutArtifactKeepsFilesAndRecordsConsistent(t *testing.T) {
 	}
 }
 
-func TestCrashResidueIsReclaimedAfterGraceAndActiveWritesSurvive(t *testing.T) {
+func writeOrphan(t *testing.T, f *fixture, kind Kind, id string) {
+	t.Helper()
+	if _, _, err := f.svc.files.Put(kind, id, strings.NewReader("orphan"), 1<<20); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func onDisk(f *fixture, kind Kind, id string) bool {
+	_, err := os.Stat(filepath.Join(f.dir, string(kind), id+".tgz"))
+	return err == nil
+}
+
+// 重启时没有旧进程的活跃写入者：无 DB 引用的文件即使刚写下（mtime 很新）也必须在提供服务前清掉，
+// 否则反复崩溃/重启会堆积未记账字节、绕过容量。
+func TestRecoverRemovesFreshCrashResidueBeforeServing(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
 	live, _, err := f.svc.Accept(ctx, "bench", "live", goodRequest(), goodInput(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 崩溃残留：Put 成功后没来得及登记（输入），以及写完未标记可用的产物。
-	stale := []struct {
-		kind Kind
-		id   string
-	}{{KindInput, "exe-crashed"}, {KindArtifact, live.ID}}
-	for _, s := range stale {
-		if _, _, err := f.svc.files.Put(s.kind, s.id, strings.NewReader("orphan"), 1<<20); err != nil {
-			t.Fatal(err)
-		}
-		old := f.clock.Add(-2 * OrphanGrace)
-		if err := os.Chtimes(filepath.Join(f.dir, string(s.kind), s.id+".tgz"), old, old); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// 正在进行的写入：文件很新，必须保留。
-	if _, _, err := f.svc.files.Put(KindInput, "exe-writing", strings.NewReader("in flight"), 1<<20); err != nil {
-		t.Fatal(err)
-	}
 	_, usedBefore, _ := f.store.ExecutionAccounting(ctx)
-
-	// 重启：新 Service 实例，首次清理即回收。
-	restarted := New(f.store, f.svc.files, f.svc.environments, nil)
-	restarted.now = f.svc.now
-	if err := restarted.Cleanup(ctx); err != nil {
-		t.Fatal(err)
+	for cycle := range 3 {
+		writeOrphan(t, f, KindInput, fmt.Sprintf("exe-crashed-%d", cycle))
+		writeOrphan(t, f, KindArtifact, live.ID) // 写完未来得及标记可用
+		restarted := New(f.store, f.svc.files, f.svc.environments, nil)
+		if err := restarted.Recover(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
-	exists := func(kind Kind, id string) bool {
-		_, err := os.Stat(filepath.Join(f.dir, string(kind), id+".tgz"))
-		return err == nil
-	}
-	if exists(KindInput, "exe-crashed") || exists(KindArtifact, live.ID) {
-		t.Fatal("crash residue was not reclaimed")
-	}
-	if !exists(KindInput, "exe-writing") {
-		t.Fatal("active write was reclaimed as an orphan")
-	}
-	if !exists(KindInput, live.ID) {
-		t.Fatal("referenced input was deleted")
+	if fileCount(t, f.dir, KindInput) != 1 || !onDisk(f, KindInput, live.ID) || fileCount(t, f.dir, KindArtifact) != 0 {
+		t.Fatalf("residue left: inputs=%d artifacts=%d", fileCount(t, f.dir, KindInput), fileCount(t, f.dir, KindArtifact))
 	}
 	if _, used, err := f.store.ExecutionAccounting(ctx); err != nil || used != usedBefore {
-		t.Fatalf("accounting is DB-derived and must not change: %d -> %d %v", usedBefore, used, err)
+		t.Fatalf("accounting changed: %d -> %d %v", usedBefore, used, err)
+	}
+}
+
+// 运行期靠明确的写入登记保护活跃写入者，而不是文件年龄：登记期间保留，结束后无引用才回收。
+func TestCleanupSkipsRegisteredWritersOnly(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	release := f.svc.beginWrite(KindInput, "exe-writing")
+	writeOrphan(t, f, KindInput, "exe-writing")
+	writeOrphan(t, f, KindInput, "exe-orphan")
+	if err := f.svc.Cleanup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !onDisk(f, KindInput, "exe-writing") || onDisk(f, KindInput, "exe-orphan") {
+		t.Fatal("registered writer must survive and unregistered orphan must go")
+	}
+	release()
+	if err := f.svc.Cleanup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if onDisk(f, KindInput, "exe-writing") {
+		t.Fatal("finished unreferenced write must be reclaimed")
+	}
+}
+
+type gateRegistry struct {
+	calls          atomic.Int32
+	entered, allow chan struct{}
+}
+
+func (g *gateRegistry) Inspect(context.Context, string) (environment.Image, error) {
+	if g.calls.Add(1) == 1 {
+		close(g.entered)
+		<-g.allow
+	}
+	return environment.Image{Reference: rtImage, OS: "linux", Architecture: "amd64"}, nil
+}
+
+// A 通过重放查找后停在环境解析；B 同键先登记并占满名额。A 之后被预检拒绝时，已登记的结果优先，
+// 内容不同则仍是 409。
+func TestRegisteredKeyWinsOverAdmissionRejection(t *testing.T) {
+	cases := []struct {
+		name     string
+		capacity func(inputLen int64) int64
+		active   int
+		change   func(*Request)
+		conflict bool
+	}{
+		{"concurrency full", func(int64) int64 { return 1 << 30 }, 1, nil, false},
+		{"storage full", func(n int64) int64 { return n + ReservedArtifactBytes }, 10, nil, false},
+		{"concurrency full different content", func(int64) int64 { return 1 << 30 }, 1, func(r *Request) { r.MaxRequests++ }, true},
+		{"storage full different content", func(n int64) int64 { return n + ReservedArtifactBytes }, 10, func(r *Request) { r.MaxRequests++ }, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			in := goodInput(t)
+			f.svc.adm = storage.ExecutionAdmission{MaxActive: tc.active, CapacityBytes: tc.capacity(int64(len(in)))}
+			gate := &gateRegistry{entered: make(chan struct{}), allow: make(chan struct{})}
+			f.svc.environments = environment.New(f.store, gate, nil, "admission", []string{"ghcr.io/tasks/"})
+			reqA := goodRequest()
+			if tc.change != nil {
+				tc.change(&reqA)
+			}
+			type result struct {
+				e   storage.Execution
+				err error
+			}
+			a := make(chan result, 1)
+			go func() {
+				e, _, err := f.svc.Accept(t.Context(), "bench", "k", reqA, in)
+				a <- result{e, err}
+			}()
+			<-gate.entered
+			winner, created, err := f.svc.Accept(t.Context(), "bench", "k", goodRequest(), in)
+			if err != nil || !created {
+				t.Fatalf("winner: %v created=%v", err, created)
+			}
+			close(gate.allow)
+			r := <-a
+			if tc.conflict {
+				if !errors.Is(r.err, storage.ErrIdempotencyConflict) {
+					t.Fatalf("different content must stay 409, got %v", r.err)
+				}
+				return
+			}
+			if r.err != nil || r.e.ID != winner.ID {
+				t.Fatalf("registered result must win: %+v err=%v", r.e, r.err)
+			}
+		})
 	}
 }
 

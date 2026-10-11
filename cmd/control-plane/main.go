@@ -169,6 +169,11 @@ func main() {
 		}
 		defer files.Close()
 		execSvc := execservice.New(store, files, envService, logger)
+		// 在提供执行服务之前同步回收崩溃残留：此时没有活跃写入者。
+		if err := execSvc.Recover(ctx); err != nil {
+			logger.Error("execution 残留回收失败", "err", err)
+			os.Exit(1)
+		}
 		srv.SetExecutionService(execSvc)
 		go execSvc.RunCleanup(ctx, time.Hour)
 	}

@@ -16,6 +16,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -93,6 +94,8 @@ type Service struct {
 	environments *environment.Service
 	adm          storage.ExecutionAdmission
 	inflight     atomic.Int64
+	mu           sync.Mutex
+	writing      map[string]struct{}
 	now          func() time.Time
 	logger       *slog.Logger
 }
@@ -101,7 +104,7 @@ func New(store *storage.Store, files *FileStore, environments *environment.Servi
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Service{store: store, files: files, environments: environments, now: time.Now, logger: logger,
+	return &Service{store: store, files: files, environments: environments, now: time.Now, logger: logger, writing: map[string]struct{}{},
 		adm: storage.ExecutionAdmission{MaxActive: MaxActiveExecutions, CapacityBytes: StorageCapacityBytes}}
 }
 
@@ -124,14 +127,10 @@ func (s *Service) Accept(ctx context.Context, callerID, key string, req Request,
 		return e, false, err
 	}
 	// 先查重放：已受理的请求不因环境之后失效而无法取回同一 execution。
-	switch existing, err := s.store.FindExecutionByKey(ctx, callerID, key); {
-	case err == nil:
-		if existing.RequestHash != hash {
-			return e, false, storage.ErrIdempotencyConflict
-		}
-		return existing, false, nil
-	case !errors.Is(err, storage.ErrNotFound):
+	if existing, found, err := s.findReplay(ctx, callerID, key, hash); err != nil {
 		return e, false, err
+	} else if found {
+		return existing, false, nil
 	}
 	if s.environments == nil {
 		return e, false, &environment.AdmissionError{Code: "ENVIRONMENT_ADMISSION_UNAVAILABLE", Err: errors.New("environment admission is not configured")}
@@ -153,8 +152,15 @@ func (s *Service) Accept(ctx context.Context, callerID, key string, req Request,
 	others := s.inflight.Add(extra) - extra
 	defer s.inflight.Add(-extra)
 	if err := s.store.CheckExecutionAdmission(ctx, extra+others, s.adm); err != nil {
+		// 并发的同键请求可能刚登记并占满名额：已登记的结果优先于容量/并发拒绝。
+		if existing, found, lerr := s.findReplay(ctx, callerID, key, hash); lerr != nil {
+			return e, false, lerr
+		} else if found {
+			return existing, false, nil
+		}
 		return e, false, err
 	}
+	defer s.beginWrite(KindInput, id)()
 	n, _, err := s.files.Put(KindInput, id, bytes.NewReader(tgz), InputArchiveLimit())
 	if err != nil {
 		return e, false, err
@@ -174,6 +180,20 @@ func (s *Service) Accept(ctx context.Context, callerID, key string, req Request,
 		return storage.Execution{}, false, err
 	}
 	return e, created, nil
+}
+
+// findReplay 按（调用方，键）查已登记记录：同内容返回它，不同内容返回 ErrIdempotencyConflict。
+func (s *Service) findReplay(ctx context.Context, callerID, key, hash string) (storage.Execution, bool, error) {
+	existing, err := s.store.FindExecutionByKey(ctx, callerID, key)
+	switch {
+	case err == nil && existing.RequestHash != hash:
+		return storage.Execution{}, false, storage.ErrIdempotencyConflict
+	case err == nil:
+		return existing, true, nil
+	case errors.Is(err, storage.ErrNotFound):
+		return storage.Execution{}, false, nil
+	}
+	return storage.Execution{}, false, err
 }
 
 func (s *Service) discard(kind Kind, id string) {
@@ -294,6 +314,7 @@ func (s *Service) Terminate(ctx context.Context, id string, t storage.Terminatio
 // PutArtifact 写入产物并标记可用；收集已有结论（或记录不存在）时回收本次写入的文件并返回错误。
 // 写入失败（含超出预留）不改变记账：预留保持到收集得出结论。
 func (s *Service) PutArtifact(ctx context.Context, id string, r io.Reader) error {
+	defer s.beginWrite(KindArtifact, id)()
 	n, sum, err := s.files.Put(KindArtifact, id, r, ReservedArtifactBytes)
 	if err != nil {
 		return err
@@ -356,17 +377,38 @@ func (s *Service) Cleanup(ctx context.Context) error {
 	if _, err := s.store.DeleteExecutionsPastRecordRetention(ctx, storage.FormatTime(now.Add(-RecordRetention))); err != nil {
 		errs = append(errs, err)
 	}
-	if err := s.reclaimOrphans(ctx, now); err != nil {
+	if err := s.reclaimOrphans(ctx); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
 
-// OrphanGrace 是无 DB 引用的文件被视为残留前的宽限：正在进行的写入（落盘到登记之间）总是更新的文件，
-// 因此不会被误删；崩溃留下的文件超过宽限后在下一次清理（含 CP 启动后的第一次）回收。
-const OrphanGrace = time.Hour
+// Recover 在提供执行服务之前同步运行：此时没有任何活跃写入者，所有没有 DB 引用的输入/产物文件
+// 都是崩溃残留，直接删除（与文件年龄无关），使磁盘字节与 DB 记账一致。失败即启动失败。
+func (s *Service) Recover(ctx context.Context) error { return s.reclaimOrphans(ctx) }
 
-func (s *Service) reclaimOrphans(ctx context.Context, now time.Time) error {
+// beginWrite 登记一次进行中的写入（落盘到 DB 登记/标记之间），返回结束登记的函数。
+// 运行期清理跳过这些文件；其余无 DB 引用的文件才是残留。
+func (s *Service) beginWrite(kind Kind, id string) func() {
+	k := string(kind) + "/" + id
+	s.mu.Lock()
+	s.writing[k] = struct{}{}
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.writing, k)
+		s.mu.Unlock()
+	}
+}
+
+func (s *Service) isWriting(kind Kind, id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.writing[string(kind)+"/"+id]
+	return ok
+}
+
+func (s *Service) reclaimOrphans(ctx context.Context) error {
 	var errs []error
 	for _, kind := range []Kind{KindInput, KindArtifact} {
 		entries, err := s.files.List(kind)
@@ -374,17 +416,17 @@ func (s *Service) reclaimOrphans(ctx context.Context, now time.Time) error {
 			errs = append(errs, err)
 			continue
 		}
-		for _, f := range entries {
-			if f.ModTime.After(now.Add(-OrphanGrace)) {
+		for _, id := range entries {
+			if s.isWriting(kind, id) {
 				continue
 			}
-			input, artifact, err := s.store.ExecutionFileRefs(ctx, f.ID)
+			input, artifact, err := s.store.ExecutionFileRefs(ctx, id)
 			if err != nil {
 				errs = append(errs, err)
 				continue
 			}
 			if kind == KindInput && !input || kind == KindArtifact && !artifact {
-				errs = append(errs, s.files.Delete(kind, f.ID))
+				errs = append(errs, s.files.Delete(kind, id))
 			}
 		}
 	}
