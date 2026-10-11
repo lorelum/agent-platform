@@ -273,3 +273,11 @@ func TestResponseLimitsPerOperation(t *testing.T) {
 		t.Fatalf("bundle over MaxBundleBytes accepted: %v", err)
 	}
 }
+
+func TestClientRejectsUnknownResponseVersion(t *testing.T) {
+	_, c := newFake(t, nil)
+	withMutator(c, &mutator{resp: func(r *http.Response) { r.Header.Set(HeaderVersion, "2") }})
+	if _, err := c.Stop(t.Context()); !errors.Is(err, ErrUnsupportedVersion) {
+		t.Fatalf("unknown response version accepted: %v", err)
+	}
+}

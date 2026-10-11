@@ -48,26 +48,41 @@ type ArtifactStatus struct {
 	SHA256 string `json:"sha256,omitempty"`
 }
 
+type ExecutionCall struct {
+	Protocol       string   `json:"protocol"`
+	Model          string   `json:"model"`
+	PromptFile     string   `json:"promptFile"`
+	TimeoutSeconds int      `json:"timeoutSeconds"`
+	PiArgs         []string `json:"piArgs,omitempty"`
+}
+
 type Execution struct {
-	ID               string
-	CallerID         string
-	IdempotencyKey   string
-	RequestHash      string
-	EnvironmentName  string
-	EnvironmentImage string
-	RuntimeImage     string
-	Protocols        []string
-	Models           []string
-	MaxRequests      int
-	MaxConcurrent    int
-	InputSHA256      string
-	InputBytes       int64
-	InputPresent     bool
-	ReservedArtifact int64
-	State            string
-	CreatedAt        string
-	Termination      *Termination
-	Artifact         ArtifactStatus
+	ID                                              string
+	CallerID                                        string
+	IdempotencyKey                                  string
+	RequestHash                                     string
+	EnvironmentName                                 string
+	EnvironmentImage                                string
+	RuntimeImage                                    string
+	Protocols                                       []string
+	Models                                          []string
+	MaxRequests                                     int
+	MaxConcurrent                                   int
+	InputSHA256                                     string
+	InputBytes                                      int64
+	InputPresent                                    bool
+	ReservedArtifact                                int64
+	State                                           string
+	CreatedAt                                       string
+	Call                                            ExecutionCall
+	Dependencies                                    []DependencyMapping
+	CPImage                                         string
+	CreationStarted                                 bool
+	TokenSHA256, GatewayInstance, PodUID, SecretUID string
+	ResourcesCleaned                                bool
+	CancelRequestedAt                               string
+	Termination                                     *Termination
+	Artifact                                        ArtifactStatus
 }
 
 // ExecutionAdmission 是受理时的固定限额：并发 execution 数与存储容量。
@@ -82,18 +97,18 @@ func FormatTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05
 const executionColumns = `id, caller_id, idempotency_key, request_hash, environment_name, environment_image, runtime_image,
  protocols, models, max_requests, max_concurrent, input_sha256, input_bytes, input_present, reserved_artifact_bytes,
  state, created_at, terminated_at, term_source, term_reason, exit_code, term_signal, oom_killed,
- artifact_state, artifact_reason, artifact_bytes, artifact_sha256`
+ artifact_state, artifact_reason, artifact_bytes, artifact_sha256, cancel_requested_at, call_snapshot, dependencies, cp_image, creation_started, token_sha256, gateway_instance, pod_uid, secret_uid, resources_cleaned`
 
 func scanExecution(row interface{ Scan(...any) error }) (Execution, error) {
 	var e Execution
-	var protocols, models string
+	var protocols, models, call, deps string
 	var terminatedAt, source, reason, signal sql.NullString
 	var exitCode sql.NullInt64
 	var oom bool
 	if err := row.Scan(&e.ID, &e.CallerID, &e.IdempotencyKey, &e.RequestHash, &e.EnvironmentName, &e.EnvironmentImage, &e.RuntimeImage,
 		&protocols, &models, &e.MaxRequests, &e.MaxConcurrent, &e.InputSHA256, &e.InputBytes, &e.InputPresent, &e.ReservedArtifact,
 		&e.State, &e.CreatedAt, &terminatedAt, &source, &reason, &exitCode, &signal, &oom,
-		&e.Artifact.State, &e.Artifact.Reason, &e.Artifact.Bytes, &e.Artifact.SHA256); err != nil {
+		&e.Artifact.State, &e.Artifact.Reason, &e.Artifact.Bytes, &e.Artifact.SHA256, &e.CancelRequestedAt, &call, &deps, &e.CPImage, &e.CreationStarted, &e.TokenSHA256, &e.GatewayInstance, &e.PodUID, &e.SecretUID, &e.ResourcesCleaned); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return e, fmt.Errorf("execution: %w", ErrNotFound)
 		}
@@ -104,6 +119,12 @@ func scanExecution(row interface{ Scan(...any) error }) (Execution, error) {
 	}
 	if err := json.Unmarshal([]byte(models), &e.Models); err != nil {
 		return e, fmt.Errorf("read execution models: %w", err)
+	}
+	if err := json.Unmarshal([]byte(call), &e.Call); err != nil {
+		return e, fmt.Errorf("read execution call: %w", err)
+	}
+	if err := json.Unmarshal([]byte(deps), &e.Dependencies); err != nil {
+		return e, fmt.Errorf("read execution dependencies: %w", err)
 	}
 	if terminatedAt.Valid {
 		t := &Termination{At: terminatedAt.String, Source: source.String, Reason: reason.String, Signal: signal.String, OOM: oom}
@@ -209,6 +230,14 @@ func (s *Store) AcceptExecution(ctx context.Context, e Execution, adm ExecutionA
 	if err != nil {
 		return Execution{}, false, fmt.Errorf("encode models: %w", err)
 	}
+	call, err := json.Marshal(e.Call)
+	if err != nil {
+		return Execution{}, false, err
+	}
+	deps, err := json.Marshal(e.Dependencies)
+	if err != nil {
+		return Execution{}, false, err
+	}
 	err = s.withImmediateTx(ctx, func(q queryer) error {
 		existing, err := scanExecution(q.QueryRowContext(ctx, `SELECT `+executionColumns+` FROM executions WHERE caller_id = ? AND idempotency_key = ?`, e.CallerID, e.IdempotencyKey))
 		switch {
@@ -230,10 +259,10 @@ func (s *Store) AcceptExecution(ctx context.Context, e Execution, adm ExecutionA
 		}
 		if _, err := q.ExecContext(ctx, `INSERT INTO executions
  (id, caller_id, idempotency_key, request_hash, environment_name, environment_image, runtime_image, protocols, models,
-  max_requests, max_concurrent, input_sha256, input_bytes, reserved_artifact_bytes, created_at)
- VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  max_requests, max_concurrent, input_sha256, input_bytes, reserved_artifact_bytes, created_at, call_snapshot, dependencies, cp_image)
+ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			e.ID, e.CallerID, e.IdempotencyKey, e.RequestHash, e.EnvironmentName, e.EnvironmentImage, e.RuntimeImage, string(protocols), string(models),
-			e.MaxRequests, e.MaxConcurrent, e.InputSHA256, e.InputBytes, e.ReservedArtifact, e.CreatedAt); err != nil {
+			e.MaxRequests, e.MaxConcurrent, e.InputSHA256, e.InputBytes, e.ReservedArtifact, e.CreatedAt, string(call), string(deps), e.CPImage); err != nil {
 			return fmt.Errorf("insert execution: %w", err)
 		}
 		stored, created = e, true
@@ -257,7 +286,7 @@ func (s *Store) GetExecution(ctx context.Context, callerID, id string) (Executio
 	return scanExecution(s.db.QueryRowContext(ctx, `SELECT `+executionColumns+` FROM executions WHERE caller_id = ? AND id = ?`, callerID, id))
 }
 
-func (s *Store) getExecutionByID(ctx context.Context, id string) (Execution, error) {
+func (s *Store) ExecutionByID(ctx context.Context, id string) (Execution, error) {
 	return scanExecution(s.db.QueryRowContext(ctx, `SELECT `+executionColumns+` FROM executions WHERE id = ?`, id))
 }
 
@@ -270,7 +299,7 @@ func (s *Store) MarkExecutionRunning(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 1 {
 		return nil
 	}
-	if _, err := s.getExecutionByID(ctx, id); err != nil {
+	if _, err := s.ExecutionByID(ctx, id); err != nil {
 		return err
 	}
 	return fmt.Errorf("execution %s is not accepted: %w", id, ErrConflict)
@@ -293,7 +322,7 @@ WHERE id = ? AND state != 'terminated'`,
 		return Execution{}, false, fmt.Errorf("terminate execution: %w", err)
 	}
 	n, _ := res.RowsAffected()
-	e, err = s.getExecutionByID(ctx, id)
+	e, err = s.ExecutionByID(ctx, id)
 	return e, n == 1, err
 }
 
@@ -317,7 +346,7 @@ func (s *Store) setArtifact(ctx context.Context, id, query string, args ...any) 
 	if n, _ := res.RowsAffected(); n == 1 {
 		return nil
 	}
-	if _, err := s.getExecutionByID(ctx, id); err != nil {
+	if _, err := s.ExecutionByID(ctx, id); err != nil {
 		return err
 	}
 	return fmt.Errorf("execution %s artifact outcome already recorded: %w", id, ErrConflict)
@@ -365,9 +394,58 @@ WHERE id = ? AND state = 'terminated'`, id)
 // DeleteExecutionsPastRecordRetention 删除终止早于 cutoff 且已不持有文件的记录；幂等键随记录一并失效。
 func (s *Store) DeleteExecutionsPastRecordRetention(ctx context.Context, cutoff string) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM executions
-WHERE state = 'terminated' AND terminated_at < ? AND input_present = 0 AND artifact_state != 'available'`, cutoff)
+WHERE state = 'terminated' AND terminated_at < ? AND input_present = 0 AND artifact_state != 'available' AND (creation_started = 0 OR resources_cleaned = 1)`, cutoff)
 	if err != nil {
 		return 0, fmt.Errorf("delete expired executions: %w", err)
 	}
 	return res.RowsAffected()
+}
+
+// RequestExecutionCancel records the first intent without changing termination or admission accounting.
+func (s *Store) RequestExecutionCancel(ctx context.Context, callerID, id, at string) (Execution, error) {
+	if _, err := s.db.ExecContext(ctx, `UPDATE executions SET cancel_requested_at = ? WHERE caller_id = ? AND id = ? AND state != 'terminated' AND cancel_requested_at = ''`, at, callerID, id); err != nil {
+		return Execution{}, fmt.Errorf("request execution cancellation: %w", err)
+	}
+	return s.GetExecution(ctx, callerID, id)
+}
+
+func (s *Store) ListExecutionWork(ctx context.Context) ([]Execution, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+executionColumns+` FROM executions WHERE resources_cleaned = 0 ORDER BY created_at`)
+	if err != nil {
+		return nil, fmt.Errorf("list execution work: %w", err)
+	}
+	defer rows.Close()
+	var out []Execution
+	for rows.Next() {
+		e, err := scanExecution(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+func (s *Store) BeginExecutionCreation(ctx context.Context, id, hash, instance string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE executions SET creation_started = 1, token_sha256 = ?, gateway_instance = ? WHERE id = ? AND creation_started = 0 AND state = 'accepted' AND cancel_requested_at = ''`, hash, instance, id)
+	if err != nil {
+		return fmt.Errorf("begin execution creation: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrConflict
+	}
+	return nil
+}
+func (s *Store) SetExecutionResourceUIDs(ctx context.Context, id, pod, secret string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE executions SET pod_uid = CASE WHEN pod_uid = '' THEN ? ELSE pod_uid END, secret_uid = CASE WHEN secret_uid = '' THEN ? ELSE secret_uid END WHERE id = ?`, pod, secret, id)
+	if err != nil {
+		return fmt.Errorf("save execution resource identity: %w", err)
+	}
+	return nil
+}
+func (s *Store) SetExecutionResourcesCleaned(ctx context.Context, id string, cleaned bool) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE executions SET resources_cleaned = ? WHERE id = ? AND state = 'terminated'`, cleaned, id)
+	if err != nil {
+		return fmt.Errorf("mark execution cleanup: %w", err)
+	}
+	return nil
 }

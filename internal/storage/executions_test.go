@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -395,5 +396,104 @@ func TestFinalizeUncollectedArtifactsReleasesReservationOnly(t *testing.T) {
 	// 4 份输入；产物：stale 已释放，collected 记 300，fresh 与 running 仍各留 1000 预留。
 	if _, used, _ := s.ExecutionAccounting(ctx); used != 4*testInput+300+2*testReserved {
 		t.Fatalf("used=%d", used)
+	}
+}
+
+func TestExecutionCancelIntentSurvivesRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "intent.db")
+	s := openExecutionStore(t, path)
+	ctx := t.Context()
+	e, _, err := s.AcceptExecution(ctx, testExecution("bench", "cancel", "h"), roomy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := FormatTime(time.Now())
+	if _, err := s.RequestExecutionCancel(ctx, "other", e.ID, at); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross caller: %v", err)
+	}
+	first, err := s.RequestExecutionCancel(ctx, "bench", e.ID, at)
+	if err != nil || first.CancelRequestedAt != at || first.Termination != nil || first.State != ExecutionAccepted {
+		t.Fatalf("intent: %+v %v", first, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openExecutionStore(t, path)
+	again, err := reopened.RequestExecutionCancel(ctx, "bench", e.ID, FormatTime(time.Now().Add(time.Hour)))
+	if err != nil || again.CancelRequestedAt != at || again.Termination != nil {
+		t.Fatalf("restarted intent: %+v %v", again, err)
+	}
+	if active, _, err := reopened.ExecutionAccounting(ctx); err != nil || active != 1 {
+		t.Fatalf("intent released active slot: %d %v", active, err)
+	}
+	exit := 137
+	fact := Termination{At: FormatTime(time.Now()), Source: "kubelet", Reason: "oom_killed", ExitCode: &exit, Signal: "9", OOM: true}
+	sealed, applied, err := reopened.TerminateExecution(ctx, e.ID, fact, "")
+	if err != nil || !applied || sealed.Termination == nil || !reflect.DeepEqual(*sealed.Termination, fact) || sealed.CancelRequestedAt != at {
+		t.Fatalf("kubelet fact: %+v %v", sealed, err)
+	}
+	again, err = reopened.RequestExecutionCancel(ctx, "bench", e.ID, FormatTime(time.Now().Add(2*time.Hour)))
+	if err != nil || again.CancelRequestedAt != at || !reflect.DeepEqual(*again.Termination, fact) {
+		t.Fatalf("cancel after termination: %+v %v", again, err)
+	}
+}
+
+func TestExecutionCancelCompletionRace(t *testing.T) {
+	s := openExecutionStore(t, filepath.Join(t.TempDir(), "race.db"))
+	ctx := t.Context()
+	e, _, err := s.AcceptExecution(ctx, testExecution("bench", "race", "h"), roomy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exit := 0
+	fact := Termination{At: FormatTime(time.Now()), Source: "kubelet", Reason: "exited", ExitCode: &exit}
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, err := s.RequestExecutionCancel(ctx, "bench", e.ID, FormatTime(time.Now()))
+		errs <- err
+	}()
+	go func() { defer wg.Done(); _, _, err := s.TerminateExecution(ctx, e.ID, fact, ""); errs <- err }()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.GetExecution(ctx, "bench", e.ID)
+	if err != nil || got.Termination == nil || !reflect.DeepEqual(*got.Termination, fact) || got.Artifact.Reason != ArtifactNotCollected {
+		t.Fatalf("race rewrote fact: %+v %v", got, err)
+	}
+}
+
+func TestExecutionRecordRetentionWaitsForResourceCleanup(t *testing.T) {
+	s := openExecutionStore(t, filepath.Join(t.TempDir(), "cleanup.db"))
+	ctx := t.Context()
+	e, _, err := s.AcceptExecution(ctx, testExecution("bench", "cleanup", "h"), roomy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BeginExecutionCreation(ctx, e.ID, "digest", "instance"); err != nil {
+		t.Fatal(err)
+	}
+	old := FormatTime(time.Now().Add(-8 * 24 * time.Hour))
+	if _, _, err := s.TerminateExecution(ctx, e.ID, Termination{At: old, Source: "cp", Reason: "pod_lost"}, "pod_lost"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkExecutionFilesRemoved(ctx, e.ID); err != nil {
+		t.Fatal(err)
+	}
+	cutoff := FormatTime(time.Now().Add(-7 * 24 * time.Hour))
+	if n, err := s.DeleteExecutionsPastRecordRetention(ctx, cutoff); err != nil || n != 0 {
+		t.Fatalf("uncleaned resource lost its record: %d %v", n, err)
+	}
+	if err := s.SetExecutionResourcesCleaned(ctx, e.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.DeleteExecutionsPastRecordRetention(ctx, cutoff); err != nil || n != 1 {
+		t.Fatalf("cleaned record did not expire: %d %v", n, err)
 	}
 }

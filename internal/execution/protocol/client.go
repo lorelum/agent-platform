@@ -107,6 +107,9 @@ func (c *Client) do(ctx context.Context, path string, body []byte, limit int64) 
 	if int64(len(data)) > limit {
 		return nil, fmt.Errorf("protocol: %s: response exceeds %d bytes", path, limit)
 	}
+	if err := CheckVersion(resp.Header.Get(HeaderVersion)); err != nil {
+		return nil, fmt.Errorf("protocol: %s: %w", path, err)
+	}
 	if err := VerifyResponse(c.Key, path, ts, resp.Header.Get(HeaderTimestamp), resp.StatusCode, data, resp.Header.Get(HeaderSignature)); err != nil {
 		return nil, fmt.Errorf("protocol: %s: HTTP %d: %w", path, resp.StatusCode, err)
 	}

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/lorelum/agent-platform/internal/execution/environment"
 )
 
@@ -24,6 +25,7 @@ type Config struct {
 	// ExecutionCallerID 是绑定该凭据的固定调用方 ID，幂等作用域用它而不是 token 值。二者全有或全无。
 	ExecutionToken        string
 	ExecutionCallerID     string
+	ExecutionCPImage      string
 	EnvironmentRegistries []string
 	// ListenAddr HTTP 监听地址（默认 :8080）
 	ListenAddr string
@@ -97,6 +99,7 @@ func Load() (*Config, error) {
 		AdmissionNamespace:    os.Getenv("CONTROL_PLANE_ADMISSION_NAMESPACE"),
 		ExecutionToken:        os.Getenv("CONTROL_PLANE_EXECUTION_TOKEN"),
 		ExecutionCallerID:     os.Getenv("CONTROL_PLANE_EXECUTION_CALLER_ID"),
+		ExecutionCPImage:      os.Getenv("CONTROL_PLANE_EXECUTION_CP_IMAGE"),
 		EnvironmentRegistries: splitEnvironmentRegistries(os.Getenv("CONTROL_PLANE_ENVIRONMENT_REGISTRIES")),
 		ListenAddr:            envOr("CONTROL_PLANE_LISTEN", ":8080"),
 		DBPath:                envOr("CONTROL_PLANE_DB", home+"/.agent-platform/control-plane.db"),
@@ -227,6 +230,13 @@ func (c *Config) validate() error {
 		return fmt.Errorf("execution token 与 caller id 必须同时设置")
 	}
 	if c.ExecutionToken != "" {
+		ref, imageErr := name.NewDigest(c.ExecutionCPImage, name.StrictValidation)
+		if imageErr != nil || ref.Name() != c.ExecutionCPImage || !regexp.MustCompile(`^sha256:[a-f0-9]{64}$`).MatchString(ref.DigestStr()) {
+			return fmt.Errorf("execution CP image must be an immutable repository@sha256:digest reference")
+		}
+		if !c.K8sConfigured || c.AdmissionNamespace == "" || c.GatewayAdminToken == "" {
+			return fmt.Errorf("execution requires Kubernetes, environment admission and gateway admin credentials")
+		}
 		if len(c.ExecutionToken) < 32 || c.ExecutionToken == c.APIToken {
 			return fmt.Errorf("execution token 至少 32 字节且必须不同于 CONTROL_PLANE_TOKEN")
 		}
