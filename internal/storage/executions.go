@@ -154,7 +154,7 @@ func checkAdmission(active int, used, extra int64, adm ExecutionAdmission) error
 	return nil
 }
 
-// CheckExecutionAdmission 是写盘前的非权威预检：extra 为本次及进行中写入将占用的字节。
+// CheckExecutionAdmission 是写盘前的非权威预检：extra 为本次输入与产物预留。
 // 权威检查仍在 AcceptExecution 的写事务内；预检让常见的拒绝不产生任何落盘字节。
 func (s *Store) CheckExecutionAdmission(ctx context.Context, extra int64, adm ExecutionAdmission) error {
 	active, used, err := executionAccounting(ctx, s.db)

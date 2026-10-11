@@ -800,3 +800,51 @@ func TestDuplicateArtifactWriterCannotUnregisterOwner(t *testing.T) {
 		t.Fatalf("body=%q", body)
 	}
 }
+
+func TestAcceptAdmissionWaitIsCancelable(t *testing.T) {
+	f := newFixture(t)
+	f.svc.admission <- struct{}{}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	_, _, err := f.svc.Accept(ctx, "bench", "waiting", goodRequest(), goodInput(t))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("admission wait: %v", err)
+	}
+	if active, used, err := f.store.ExecutionAccounting(t.Context()); err != nil || active != 0 || used != 0 {
+		t.Fatalf("canceled wait changed accounting: active=%d used=%d err=%v", active, used, err)
+	}
+	if fileCount(t, f.dir, KindInput) != 0 {
+		t.Fatal("canceled wait wrote input")
+	}
+	<-f.svc.admission
+	if _, created, err := f.svc.Accept(t.Context(), "bench", "waiting", goodRequest(), goodInput(t)); err != nil || !created {
+		t.Fatalf("retry after canceled wait: created=%v err=%v", created, err)
+	}
+}
+
+func TestInputWriteFailureReleasesAdmission(t *testing.T) {
+	f := newFixture(t)
+	input := goodInput(t)
+	f.svc.adm = storage.ExecutionAdmission{MaxActive: 1, CapacityBytes: int64(len(input)) + ReservedArtifactBytes}
+	inputs := filepath.Join(f.dir, string(KindInput))
+	if err := os.Remove(inputs); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(inputs, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.svc.Accept(t.Context(), "bench", "retry", goodRequest(), input); err == nil {
+		t.Fatal("input write unexpectedly succeeded")
+	}
+	if err := os.Remove(inputs); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(inputs, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, created, err := f.svc.Accept(ctx, "bench", "retry", goodRequest(), input); err != nil || !created {
+		t.Fatalf("retry after write failure: created=%v err=%v", created, err)
+	}
+}
