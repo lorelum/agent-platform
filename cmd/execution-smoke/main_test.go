@@ -294,6 +294,13 @@ func TestRunReportsNonSuccessfulOutcomes(t *testing.T) {
 			wantStatus: "expired",
 		},
 		{
+			name:       "record digest tampered",
+			seq:        []execution{finished("exited", "wrapper", new(0), artifact{State: "available", SHA256: strings.Repeat("0", 64)})},
+			artSHA:     sha256Hex(good),
+			wantReason: "exited",
+			wantStatus: "refused",
+		},
+		{
 			name:       "digest tampered",
 			seq:        []execution{finished("exited", "wrapper", new(0), artifact{State: "available", SHA256: sha256Hex(good)})},
 			artSHA:     strings.Repeat("0", 64),
@@ -442,4 +449,30 @@ func TestToolImportsStdlibOnly(t *testing.T) {
 			t.Fatalf("non-standard dependency %s", dep)
 		}
 	}
+}
+
+func TestReadEventLogAllowsCollectorLimitsPlusManifest(t *testing.T) {
+	t.Run("entries", func(t *testing.T) {
+		members := []member{{name: eventLogName, typeflag: tar.TypeReg, body: []byte(okEvents)}}
+		for i := 1; i < 2000; i++ {
+			members = append(members, member{name: fmt.Sprintf("logs/f%d", i), typeflag: tar.TypeReg})
+		}
+		members = append(members, member{name: "MANIFEST.json", typeflag: tar.TypeReg, body: []byte("[]")})
+		if _, err := readEventLog(archive(t, members...)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("bytes", func(t *testing.T) {
+		members := []member{{name: eventLogName, typeflag: tar.TypeReg, body: []byte(okEvents)}}
+		remaining := (32 << 20) - len(okEvents)
+		for i := 0; remaining > 0; i++ {
+			size := min(remaining, 8<<20)
+			members = append(members, member{name: fmt.Sprintf("logs/f%d", i), typeflag: tar.TypeReg, body: make([]byte, size)})
+			remaining -= size
+		}
+		members = append(members, member{name: "MANIFEST.json", typeflag: tar.TypeReg, body: []byte("[]")})
+		if _, err := readEventLog(archive(t, members...)); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

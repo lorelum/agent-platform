@@ -18,9 +18,9 @@ import (
 // Tool-side safety bounds for reading the artifact. They are not part of the public contract.
 const (
 	maxArtifactBytes = 64 << 20 // compressed download
-	maxEntries       = 2000
+	maxEntries       = 2001     // collector entries plus MANIFEST.json
 	maxMemberBytes   = 8 << 20
-	maxTotalBytes    = 32 << 20 // sum of declared member sizes
+	maxTotalBytes    = 33 << 20 // collector content plus manifest headroom
 	eventLogName     = "logs/pi.stdout.jsonl"
 )
 
