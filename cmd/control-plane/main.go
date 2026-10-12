@@ -179,11 +179,9 @@ func main() {
 			logger.Error("execution dependencies missing")
 			os.Exit(1)
 		}
-		instanceCtx, cancelInstance := context.WithTimeout(ctx, 10*time.Second)
-		_, instanceErr := gateway.ExecutionInstance(instanceCtx)
-		cancelInstance()
+		_, instanceErr := waitExecutionGatewayInstance(ctx, gateway.ExecutionInstance, executionGatewayBudget, executionGatewayInterval)
 		if instanceErr != nil {
-			logger.Error("execution gateway unavailable or incompatible")
+			logger.Error("execution gateway instance unavailable", "reason", executionGatewayReason(instanceErr))
 			os.Exit(1)
 		}
 		// 在提供执行服务之前同步回收崩溃残留：此时没有活跃写入者。

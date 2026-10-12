@@ -325,6 +325,7 @@ inputs/collector 必须使用创建时 CP 镜像 digest，不能用可变 tag �
 ### Execution 编排配置与发布核验（#246）
 
 - 启用执行功能时，必须同时具备 Kubernetes 配置、环境准入配置、网关管理凭据、独立产物卷，以及 `CONTROL_PLANE_EXECUTION_CP_IMAGE`。后者必须是完整的 `repository@sha256:digest`，不接受可变 tag 或非法 digest；执行功能禁用时不要求该值。启动时核验网关执行 instanceId 可读取，缺失/不兼容即失败。所有凭据值只由集群 Secret 提供。
+- 启动期实例核验：经受管理鉴权保护的 `GET /admin/config` 响应头读取 instanceId，不读正文、不探测上游。连接失败、单次超时与网关 503 在固定 30 秒总预算内重试；401/403、缺 ID 与其它状态（含 500/404）立即退出。日志 `reason` 为安全分类（如 `budget_exhausted/unavailable`），不含凭据、配置或响应正文；均 fail-closed，不提供执行 API。
 - **发布时人工核验 CP 部署镜像与该配置引用一致。** 配置格式校验不自动证明运行镜像一致；本实现不查询自身 Pod/imageID。该引用与环境/runtime digest、依赖映射和实际调用一同固定在受理快照中，CP 更新不修改旧 execution 的镜像。
 - 调用必须显式提供 `protocol/model/promptFile/timeoutSeconds`，协议/模型分别属于授权集合。提示与文件型 Pi 参数只能引用输入包内受控常规文件；参数顺序、输入摘要及固定快照参与幂等判断。重放使用原受理快照，不随环境名称、依赖或 CP 镜像更新。
 - `timeoutSeconds` 为 1..3600 秒，从受理开始包含准备时间。CP 到期请求停止；Pod deadline 使用创建时剩余预算（向上取整至秒）加固定 **30 秒清理宽限**，不提供配置档位。网关授权到运行期限即过期，不因清理宽限续期；过期任务不建 Pod。CP 离线时 deadline 由 kubelet 执行，但其磁盘计量、时序及网络效果仍需集群实测。
