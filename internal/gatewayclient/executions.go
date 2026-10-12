@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,8 +27,9 @@ type ExecutionRegistration struct {
 	Revoked     bool   `json:"revoked,omitempty"`
 }
 
+// ExecutionInstance 只读 GET /admin/config 的实例 ID 响应头：不解析正文，不探测 /admin/health（会连带探测上游）。
 func (c *HTTPClient) ExecutionInstance(ctx context.Context) (string, error) {
-	resp, err := c.adminRequest(ctx, http.MethodGet, "/admin/health", nil)
+	resp, err := c.adminRequest(ctx, http.MethodGet, "/admin/config", nil)
 	if err != nil {
 		return "", err
 	}
@@ -40,7 +42,7 @@ func (c *HTTPClient) ExecutionInstance(ctx context.Context) (string, error) {
 	}
 	instance := resp.Header.Get("X-Gateway-Instance-Id")
 	if instance == "" {
-		return "", fmt.Errorf("gateway execution instance missing")
+		return "", &Error{Operation: "execution instance", Status: http.StatusBadGateway, Code: "instance_missing", Err: errors.New("gateway execution instance missing")}
 	}
 	return instance, nil
 }

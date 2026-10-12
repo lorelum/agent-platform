@@ -82,7 +82,7 @@ func newExecFixture(t *testing.T) *execFixture {
 			return
 		}
 		w.Header().Set(gateway.InstanceIDHeader, f.auth.Load().InstanceID())
-		if r.URL.Path == "/admin/health" {
+		if r.URL.Path == "/admin/config" {
 			w.Write([]byte("{}"))
 			return
 		}
