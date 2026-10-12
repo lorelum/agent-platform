@@ -15,10 +15,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
-// executionOrchestrationWired 在 #246 把 Pod 编排接入前为 false：启动接口受理后无人执行，
-// 因此内部拒绝并返回 503。这是临时的代码内判断，#246 接线时删除；不是配置、环境变量或运行期 flag。
-const executionOrchestrationWired = false
-
 const (
 	maxExecutionRequestPartBytes = 1 << 20
 	maxIdempotencyKeyBytes       = 128
@@ -58,12 +54,15 @@ func (s *Server) requireExecutionAuth(next http.Handler) http.Handler {
 func callerID(r *http.Request) string { return r.Context().Value(callerIDKey{}).(string) }
 
 type executionView struct {
-	ID          string `json:"id"`
-	State       string `json:"state"`
+	Call        storage.ExecutionCall `json:"call"`
+	ID          string                `json:"id"`
+	State       string                `json:"state"`
 	Environment struct {
-		Name         string `json:"name"`
-		Image        string `json:"image"`
-		RuntimeImage string `json:"runtimeImage"`
+		Name         string                      `json:"name"`
+		Image        string                      `json:"image"`
+		RuntimeImage string                      `json:"runtimeImage"`
+		CPImage      string                      `json:"cpImage"`
+		Dependencies []storage.DependencyMapping `json:"dependencies"`
 	} `json:"environment"`
 	Protocols []string `json:"protocols"`
 	Models    []string `json:"models"`
@@ -75,21 +74,23 @@ type executionView struct {
 		SHA256 string `json:"sha256"`
 		Bytes  int64  `json:"bytes"`
 	} `json:"input"`
-	CreatedAt   string                 `json:"createdAt"`
-	Termination *storage.Termination   `json:"termination,omitempty"`
-	Artifact    storage.ArtifactStatus `json:"artifact"`
+	CancelRequestedAt string                 `json:"cancelRequestedAt,omitempty"`
+	CreatedAt         string                 `json:"createdAt"`
+	Termination       *storage.Termination   `json:"termination,omitempty"`
+	Artifact          storage.ArtifactStatus `json:"artifact"`
 }
 
 func viewOf(e storage.Execution) executionView {
-	v := executionView{ID: e.ID, State: e.State, Protocols: e.Protocols, Models: e.Models, CreatedAt: e.CreatedAt, Termination: e.Termination, Artifact: e.Artifact}
+	v := executionView{Call: e.Call, ID: e.ID, State: e.State, Protocols: e.Protocols, Models: e.Models, CreatedAt: e.CreatedAt, CancelRequestedAt: e.CancelRequestedAt, Termination: e.Termination, Artifact: e.Artifact}
 	v.Environment.Name, v.Environment.Image, v.Environment.RuntimeImage = e.EnvironmentName, e.EnvironmentImage, e.RuntimeImage
+	v.Environment.CPImage, v.Environment.Dependencies = e.CPImage, e.Dependencies
 	v.Limits.MaxRequests, v.Limits.MaxConcurrent = e.MaxRequests, e.MaxConcurrent
 	v.Input.SHA256, v.Input.Bytes = e.InputSHA256, e.InputBytes
 	return v
 }
 
 func (s *Server) handleStartExecution(w http.ResponseWriter, r *http.Request) {
-	if !executionOrchestrationWired || s.executions == nil {
+	if s.executions == nil || !s.executions.OrchestrationReady() {
 		writeAPIError(w, http.StatusServiceUnavailable, "EXECUTION_UNAVAILABLE", "execution orchestration is not available")
 		return
 	}

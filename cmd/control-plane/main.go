@@ -17,6 +17,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/config"
 	"github.com/lorelum/agent-platform/internal/execution/environment"
 	execservice "github.com/lorelum/agent-platform/internal/execution/service"
+	"github.com/lorelum/agent-platform/internal/gatewayclient"
 	httpsrv "github.com/lorelum/agent-platform/internal/http"
 	"github.com/lorelum/agent-platform/internal/k8s"
 	"github.com/lorelum/agent-platform/internal/lifecycle"
@@ -169,6 +170,22 @@ func main() {
 		}
 		defer files.Close()
 		execSvc := execservice.New(store, files, envService, logger)
+		gateway, err := gatewayclient.NewHTTPClient(cfg.GatewayAdminURL, cfg.GatewayDataURL, cfg.GatewayAdminToken, nil)
+		if err != nil {
+			logger.Error("execution gateway client invalid")
+			os.Exit(1)
+		}
+		if err := execSvc.SetOrchestration(k8sClient, gateway, cfg.ExecutionCPImage); err != nil {
+			logger.Error("execution dependencies missing")
+			os.Exit(1)
+		}
+		instanceCtx, cancelInstance := context.WithTimeout(ctx, 10*time.Second)
+		_, instanceErr := gateway.ExecutionInstance(instanceCtx)
+		cancelInstance()
+		if instanceErr != nil {
+			logger.Error("execution gateway unavailable or incompatible")
+			os.Exit(1)
+		}
 		// 在提供执行服务之前同步回收崩溃残留：此时没有活跃写入者。
 		if err := execSvc.Recover(ctx); err != nil {
 			logger.Error("execution 残留回收失败", "err", err)
@@ -176,6 +193,7 @@ func main() {
 		}
 		srv.SetExecutionService(execSvc)
 		go execSvc.RunCleanup(ctx, time.Hour)
+		go execSvc.RunReconcile(ctx)
 	}
 	if ipcManager != nil {
 		mgr := ipcManager

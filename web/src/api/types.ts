@@ -397,7 +397,7 @@ export interface paths {
         put?: never;
         /**
          * 取消 execution
-         * @description 以 CP 判定写入取消事实。已终止的 execution（含与完成竞态落败、重复取消）原样返回既有记录，不改写终止事实。 运行中 Pod 的停止由编排按终止记录执行（#246）。
+         * @description 幂等记录首次 cancelRequestedAt，返回当前记录（仍可能 accepted/running），不提前写入终止事实。 已终止的 execution 原样返回且不新增取消意图；取消与自然完成竞态不改写 kubelet 事实。 运行中 Pod 的停止由编排按终止记录执行（#246）。
          */
         post: operations["cancelExecution"];
         delete?: never;
@@ -917,6 +917,27 @@ export interface components {
             models: string[];
             maxRequests: number;
             maxConcurrent: number;
+            /**
+             * @description 实际调用协议，必须属于 protocols。
+             * @enum {string}
+             */
+            protocol: "responses" | "chat" | "messages";
+            /** @description 实际调用模型，必须属于 models。 */
+            model: string;
+            /** @description inputs/ 下规范相对常规文件路径，必须存在于输入包中；容器内转换为 /inputs/...。 */
+            promptFile: string;
+            /** @description 从受理开始计时，包含准备；已耗尽预算不创建 Pod。 */
+            timeoutSeconds: number;
+            /** @description 按顺序的 flag/value 数组，仅允许 --session/--thinking/--tools/--append-system-prompt/--skill/--extension。文件参数只引用 inputs/（session 文件为 session/）内常规文件；不允许覆盖 prompt-file、命令、shell 或 env。 */
+            piArgs?: string[];
+        };
+        ExecutionCall: {
+            /** @enum {string} */
+            protocol: "responses" | "chat" | "messages";
+            model: string;
+            promptFile: string;
+            timeoutSeconds: number;
+            piArgs?: string[];
         };
         ExecutionStartForm: {
             request: components["schemas"]["ExecutionRequest"];
@@ -932,12 +953,12 @@ export interface components {
             /** @enum {string} */
             source: "kubelet" | "wrapper" | "cp";
             /** @enum {string} */
-            reason: "exited" | "signaled" | "oom_killed" | "cancelled" | "deadline_exceeded" | "authorization_lost" | "pod_lost";
+            reason: "exited" | "signaled" | "oom_killed" | "cancelled" | "deadline_exceeded" | "authorization_lost" | "pod_lost" | "create_failed";
             exitCode?: number;
             signal?: string;
             oomKilled: boolean;
         };
-        /** @description 产物可用性，与终止事实互相独立（任务成功也可能无产物）。unavailable 的 reason： not_collected（尚无收集结论）/ collect_failed / pod_lost / deadline_exceeded / cancelled / authorization_lost / collection_timeout（产物期限结束时仍无收集结论，此后迟到的产物写入被拒绝）； expired 的 reason 为 retention_elapsed。 */
+        /** @description 产物可用性，与终止事实互相独立（任务成功也可能无产物）。unavailable 的 reason： not_collected（尚无收集结论）/ collect_failed / pod_lost / deadline_exceeded / cancelled / authorization_lost / create_failed / collection_timeout（产物期限结束时仍无收集结论，此后迟到的产物写入被拒绝）； expired 的 reason 为 retention_elapsed。 */
         ExecutionArtifact: {
             /** @enum {string} */
             state: "available" | "unavailable" | "expired";
@@ -954,7 +975,13 @@ export interface components {
                 name: string;
                 image: string;
                 runtimeImage: string;
+                cpImage: string;
+                dependencies: {
+                    from: string;
+                    to: string;
+                }[];
             };
+            call: components["schemas"]["ExecutionCall"];
             protocols: string[];
             models: string[];
             limits: {
@@ -966,6 +993,8 @@ export interface components {
                 bytes: number;
             };
             createdAt: string;
+            /** @description 首次取消意图时间，与终止事实独立；终止前的重复取消不改变它。 */
+            cancelRequestedAt?: string;
             termination?: components["schemas"]["ExecutionTermination"];
             artifact: components["schemas"]["ExecutionArtifact"];
         };
@@ -2038,7 +2067,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 取消后的记录（或既有终止记录） */
+            /** @description 已记录取消意图的当前记录（或既有终止记录） */
             200: {
                 headers: {
                     [name: string]: unknown;

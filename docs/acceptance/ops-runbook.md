@@ -306,7 +306,7 @@ done < "$MAINT_DIR/workers.txt"
 
 ## Execution 记录、契约与存储记账（ADR 0020 决策 1/5/7，#245）
 
-本节只覆盖记录与 HTTP 契约；Pod 创建、网关授权、reconcile 归 #246。启动接口在代码内恒返回 `503 EXECUTION_UNAVAILABLE`（#246 接线时删除该判断，不是配置项）；查询、取消、取回可用。
+执行服务已接入 Pod 编排、网关授权和 reconcile；未装配必要依赖时启动操作返回 `503 EXECUTION_UNAVAILABLE`。代码接线与局部 fake 测试不代表静态边界已部署或集群验收通过。
 
 - **执行凭据**：env `CONTROL_PLANE_EXECUTION_TOKEN`（≥32 字节、不得等于 `CONTROL_PLANE_TOKEN`，由集群 Secret 提供）与 `CONTROL_PLANE_EXECUTION_CALLER_ID`（`^[a-z0-9][a-z0-9._-]{0,63}$`）必须同时设置或同时缺省；缺省时 `/v1/executions*` 全部 401。凭据只能调用 `/v1/executions*`，管理 token 对这些端点同样 401。幂等作用域是调用方 ID，不是 token 值。
 - **产物卷**：设置执行凭据后，CP 要求独立 PVC 挂载在固定路径 `/var/lib/agent-platform/executions`（不与 SQLite 共用，由 infra-gitops 管理），不可写则启动失败。
@@ -314,5 +314,25 @@ done < "$MAINT_DIR/workers.txt"
 - **保留期限（自终止起算）**：产物 24 小时、记录 7 天。到期的产物（与输入包）先删，记录后删，每小时清理一次；记录删除后幂等键失效，同键视为新请求。产物期限结束时仍无收集结论的记录标为 `unavailable / collection_timeout` 并释放预留，迟到的产物写入被拒绝。到期后取回返回 `410 EXECUTION_ARTIFACT_EXPIRED`，记录删除后返回 404；从不重跑。未终止的 execution 不会被清理。
 - **崩溃残留**：输入先落盘、后登记。CP 启动时在提供执行服务之前同步删除所有没有 DB 引用的输入/产物文件（不看文件年龄，失败即启动失败）；运行期每小时清理同样回收无引用文件，但跳过登记为进行中的写入（受理的落盘到登记之间、产物写入到标记可用之间）。当前单 CP 进程内的本地受理临界区串行执行幂等复查、容量/并发预检、输入落盘与 DB 登记，不再单独累计未登记输入的 inflight 字节；等待临界区可由请求上下文取消，registry 网络调用不持有该临界区。容量/并发超限仍直接拒绝，不等待在途 execution 结束，拒绝不产生落盘字节。
 - **记账**：已落盘输入 + 可用产物 + 尚无收集结论（`artifact.reason = not_collected`）或未终止 execution 的产物预留，每次受理从 DB 重新计算，CP 重启后无需重建。
-- 迁移新增 `executions` 表（含终止事实不可改写触发器）。回滚 CP 可保留该表，不对运行中 DB 手工执行 down。
+- 迁移新增 `executions` 表（含终止事实不可改写触发器）；14/15 补充取消意图、调用/依赖/CP 镜像快照和创建/资源清理记录。回滚 CP 可保留这些列，不对运行中 DB 手工执行 down；回滚前须停止受理并排空，旧版本不能接管新编排。
 
+- **取消意图（#246 契约补齐）**：Cancel 仍返回 200 当前记录，只持久化首次 `cancelRequestedAt`，不提前终止或释放活跃名额；重复取消保持原时间。对已终止记录的取消不新增意图、不改写事实。取消意图不保证抢先于自然退出或 OOM；原始终止事实须由编排核验 kubelet 后一次性写入。该字段持久化在 migration 14，CP 重启后仍可查询；不能以取消请求成功替代 Pod 已停止的证据。
+
+### 执行协议升级
+
+inputs/collector 必须使用创建时 CP 镜像 digest，不能用可变 tag 替代。第一次升级前先证明新 CP 兼容在途 Pod 的签名协议；无法证明时，停止外部受理，等待所有在途 execution 终止、产物交付及 Pod/Secret 清理完成，再升级 CP 并恢复受理。首版协议仅支持 v1，未知版本拒绝，不自动协商、重签或重跑。此处是操作要求，不是已完成的集群升级验证。
+
+### Execution 编排配置与发布核验（#246）
+
+- 启用执行功能时，必须同时具备 Kubernetes 配置、环境准入配置、网关管理凭据、独立产物卷，以及 `CONTROL_PLANE_EXECUTION_CP_IMAGE`。后者必须是完整的 `repository@sha256:digest`，不接受可变 tag 或非法 digest；执行功能禁用时不要求该值。启动时核验网关执行 instanceId 可读取，缺失/不兼容即失败。所有凭据值只由集群 Secret 提供。
+- **发布时人工核验 CP 部署镜像与该配置引用一致。** 配置格式校验不自动证明运行镜像一致；本实现不查询自身 Pod/imageID。该引用与环境/runtime digest、依赖映射和实际调用一同固定在受理快照中，CP 更新不修改旧 execution 的镜像。
+- 调用必须显式提供 `protocol/model/promptFile/timeoutSeconds`，协议/模型分别属于授权集合。提示与文件型 Pi 参数只能引用输入包内受控常规文件；参数顺序、输入摘要及固定快照参与幂等判断。重放使用原受理快照，不随环境名称、依赖或 CP 镜像更新。
+- `timeoutSeconds` 为 1..3600 秒，从受理开始包含准备时间。CP 到期请求停止；Pod deadline 使用创建时剩余预算（向上取整至秒）加固定 **30 秒清理宽限**，不提供配置档位。网关授权到运行期限即过期，不因清理宽限续期；过期任务不建 Pod。CP 离线时 deadline 由 kubelet 执行，但其磁盘计量、时序及网络效果仍需集群实测。
+- 创建前先持久化创建意图、授权摘要及 instanceId，再登记授权、创建每执行 Secret、创建 Pod。登记失败不建 Pod；创建回复丢失只按稳定名核验 spec/UID，不发第二次 create。重启后已存在创建意图但无法确认 Pod 时记录 `pod_lost`，不重签、重建或重跑；instanceId 变化记录 `authorization_lost` 并停止/删除旧 Pod。
+- task 终止事实取 kubelet 的退出码、信号和 OOM。stop 回执不等于终止；取消意图与自然完成独立。Pod deadline 若仅终止 collector，不改写更早的 task 自然退出事实，产物仍标为期限不可用。任务未启动时取消按 CP 判定记录；无可信 task 终止状态不伪造退出码。
+- 产物必须经签名和 SHA 校验、写盘登记后才交付；摘要不符时只记录期望/实际摘要，不记录响应正文或密钥。完成/失败清理均撤销授权，使用 UID precondition 删除 Pod，并确认其不存在后删除 Secret。清理未完成的已创建记录不进入记录保留删除；孤儿 Pod 按固定 labels 发现，孤儿 Secret 也按固定 labels/稳定名发现；存在 DB 时复用既有清理所有权，无 DB 时核验 UID 后撤销授权并删除。执行 namespace 的 Secret list 权限仅用于此发现。
+- **资源归属冲突保持 fail-closed**：不同 UID 或不匹配 spec 不被接管，不删除无法确认归属的替代对象；需人工核验并处理冲突后再恢复清理。不要以重复受理、重签或强制改 DB 的方式恢复任务。
+
+真实任务/取消/超时、链式 staged、真实 CP 离线、网络防绕过、RKE2 ephemeral-storage 计量及第一次协议升级均未实测；静态资源先按 infra-gitops #33 生效，再按本节核验并启用。不得据局部测试关闭 #246。
+
+执行失败原因排查：Secret/Pod 创建失败记录 `create_failed`，排查 API Server、RBAC 与准入拒绝；`authorization_lost` 和 `pod_lost` 分别表示授权与已创建 Pod 丢失。真实 UID/spec 冲突仍需人工处理，不收养或误删替换资源。

@@ -39,6 +39,16 @@ AgentPlatform：自托管 Agent 运行平台（K8s 集群上以容器运行 code
 - **执行面由 repo variable `CI_RUNNER` 决定**（#150）：全部 `runs-on` 都是 `${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}`（ci.yml 5 处 + ci-ready.yml 的 changes job 1 处）——变量未设置 = GitHub 托管机（默认态），设为 `["self-hosted","Linux","X64","ap-ci"]` = 自托管 runner（分钟不计费）。**切换与回滚都只改/删这个变量，零 PR**；逃生门必需，因为 runner 掉线时匹配不到标签的 job 是排队等待而不是失败。标签大小写照 runner 实报写（API 报 `Linux`/`X64`，不是文档示例的小写）。PR 侧 job 带 fork 守卫：fork 来源的 PR 不落自托管机（PR 代码 = 那台机器的等价 root）。
 - **TS 测试文件清单唯一真源 = `agents/codex/ops-runtime/package.json` 的 test 脚本**，CI 只调 `npm test`，不在 ci.yml 里硬编码文件列表（硬编码曾漏跑两个文件）。
 
+## 执行约束：最小充分
+
+共享细则见 `.agents/skills/references/project-conventions.md` §1、§7；本仓关键约束如下：
+
+- 开工前短述复用能力、必要新增与不做项，小任务一句话即可，不新增审批或设计子任务。
+- 新增持久化状态、配置、后台循环、队列、锁、接口/扩展点或外部协调，须指出哪项当前验收或已观察风险要求它，以及更简单替代为何不足；未来灵活性不是理由。
+- 复杂度增长先减少机制、缩减非必要范围或复用，不默认补 guard、Manager 或拆文件，不以行数/评分优化；必要安全、一致性、恢复与 fail-closed 保护不删。已定方案与验收内自主收敛，超出方案/验收或契约变更才回报对齐。
+- 审核意见先核实，分清纯收敛、正确性修复与能力/恢复边界扩展；扩展不能作为小收尾自动实现，可选优化默认不做。不每次自动 review，不设修复后再审批；审查按显式请求或具体行为风险选择。
+- 验证匹配本次行为风险，小改不默认全量 build/test；用户明确跳过测试时如实说明未验证项，只报告当前 diff 实际验证，不把历史通过当最新通过。必要红线与生成物要求不变。
+
 ## 代码规则（Go）
 
 - typed error：`fmt.Errorf` + `%w` wrap，不抛裸字符串；可失败操作显式 signalling，不静默吞错

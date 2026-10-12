@@ -47,7 +47,7 @@ func newExecutionServer(t *testing.T) (*Server, http.Handler) {
 	}
 	t.Cleanup(func() { _ = files.Close() })
 	s.SetExecutionService(service.New(s.store, files, envs, nil))
-	// 生产路由里启动操作被未接线判断拦下；这里直接挂载操作本体以覆盖受理契约。
+	// 此 fixture 未装配编排依赖；直接挂载操作本体以覆盖受理契约。
 	mux := http.NewServeMux()
 	mux.Handle("POST /v1/executions", s.requireExecutionAuth(http.HandlerFunc(s.startExecution)))
 	mux.Handle("/", s.Handler())
@@ -59,6 +59,9 @@ func inputTgz(t *testing.T, files map[string]string) []byte {
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
+	if _, ok := files["inputs/prompt.md"]; !ok {
+		files["inputs/prompt.md"] = "do it"
+	}
 	for name, body := range files {
 		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
 			t.Fatal(err)
@@ -90,7 +93,7 @@ func startBody(t *testing.T, request string, input []byte) (*bytes.Buffer, strin
 }
 
 func goodStart(environment string) string {
-	return fmt.Sprintf(`{"environment":%q,"protocols":["responses"],"models":["gpt-x"],"maxRequests":50,"maxConcurrent":2}`, environment)
+	return fmt.Sprintf(`{"environment":%q,"protocols":["responses"],"models":["gpt-x"],"maxRequests":50,"maxConcurrent":2,"protocol":"responses","model":"gpt-x","promptFile":"inputs/prompt.md","timeoutSeconds":120}`, environment)
 }
 
 func execDo(t *testing.T, h http.Handler, method, path, token, key string, body *bytes.Buffer, ctype string) *httptest.ResponseRecorder {
@@ -176,7 +179,7 @@ func TestExecutionCredentialIsolation(t *testing.T) {
 	}
 }
 
-func TestStartExecutionUnwiredReturns503(t *testing.T) {
+func TestStartExecutionMissingOrchestrationReturns503(t *testing.T) {
 	s, _ := newExecutionServer(t)
 	body, ctype := startBody(t, goodStart("task"), inputTgz(t, map[string]string{"workspace/a": "x"}))
 	rec := execDo(t, s.Handler(), "POST", "/v1/executions", execToken, "k", body, ctype)
@@ -184,7 +187,7 @@ func TestStartExecutionUnwiredReturns503(t *testing.T) {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
 	if active, _, err := s.store.ExecutionAccounting(t.Context()); err != nil || active != 0 {
-		t.Fatalf("unwired start created a record: %d %v", active, err)
+		t.Fatalf("unavailable start created a record: %d %v", active, err)
 	}
 	// 凭据校验先于未接线判断。
 	body, ctype = startBody(t, goodStart("task"), nil)
@@ -277,14 +280,14 @@ func TestExecutionQueryCancelAndRetrieve(t *testing.T) {
 
 	cancelled := execDo(t, h, "POST", "/v1/executions/"+id+"/cancel", execToken, "", nil, "")
 	cv := decodeView(t, cancelled)
-	if cancelled.Code != 200 || cv.State != "terminated" || cv.Termination == nil || cv.Termination.Source != "cp" || cv.Termination.Reason != "cancelled" || cv.Artifact.Reason != "cancelled" {
+	if cancelled.Code != 200 || cv.State != "accepted" || cv.Termination != nil || cv.CancelRequestedAt == "" || cv.Artifact.Reason != storage.ArtifactNotCollected {
 		t.Fatalf("cancel: %d %s", cancelled.Code, cancelled.Body.String())
 	}
 	repeat := decodeView(t, execDo(t, h, "POST", "/v1/executions/"+id+"/cancel", execToken, "", nil, ""))
-	if repeat.Termination == nil || *repeat.Termination != *cv.Termination {
+	if repeat.Termination != nil || repeat.CancelRequestedAt != cv.CancelRequestedAt {
 		t.Fatalf("repeat cancel rewrote the fact: %+v", repeat.Termination)
 	}
-	if rec := execDo(t, h, "GET", "/v1/executions/"+id+"/artifact", execToken, "", nil, ""); rec.Code != 409 || decodeError(t, rec).Error.Code != "EXECUTION_ARTIFACT_UNAVAILABLE" || !strings.Contains(rec.Body.String(), "cancelled") {
+	if rec := execDo(t, h, "GET", "/v1/executions/"+id+"/artifact", execToken, "", nil, ""); rec.Code != 409 || decodeError(t, rec).Error.Code != "EXECUTION_ARTIFACT_NOT_READY" {
 		t.Fatalf("cancelled artifact: %d %s", rec.Code, rec.Body.String())
 	}
 

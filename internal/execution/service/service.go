@@ -1,5 +1,5 @@
 // Package service 实现 execution 的受理、幂等、取消、产物存取与保留清理（ADR 0020 决策 5/7）。
-// 不创建 Pod，不签发网关授权（#246）。
+// 编排按持久化快照驱动一次 Pod 执行，不重签、不重建、不重跑。
 package service
 
 import (
@@ -21,7 +21,9 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/execution/environment"
 	"github.com/lorelum/agent-platform/internal/execution/pod"
+	"github.com/lorelum/agent-platform/internal/k8s"
 	"github.com/lorelum/agent-platform/internal/storage"
+	"net/http"
 )
 
 // 服务端固定限额与期限。受理校验通过的限额就是 #246 向网关登记的内容，因此只设上限、不做策略。
@@ -60,11 +62,11 @@ const (
 	CodeArtifactExpired          = "EXECUTION_ARTIFACT_EXPIRED"
 )
 
-// 终止原因与产物不可用原因。authorization_lost 与 pod_lost 属基础设施失败，与模型/任务失败分开。
+// 终止原因与产物不可用原因；基础设施失败与模型/任务失败分开。
 var (
-	terminationReasons = []string{"exited", "signaled", "oom_killed", "cancelled", "deadline_exceeded", "authorization_lost", "pod_lost"}
-	cpOnlyReasons      = []string{"cancelled", "authorization_lost", "pod_lost"}
-	artifactReasons    = []string{"collect_failed", "pod_lost", "deadline_exceeded", "cancelled", "authorization_lost"}
+	terminationReasons = []string{"exited", "signaled", "oom_killed", "cancelled", "deadline_exceeded", "authorization_lost", "pod_lost", "create_failed"}
+	cpOnlyReasons      = []string{"cancelled", "authorization_lost", "pod_lost", "create_failed"}
+	artifactReasons    = []string{"collect_failed", "pod_lost", "deadline_exceeded", "cancelled", "authorization_lost", "create_failed"}
 	protocols          = []string{"responses", "chat", "messages"}
 	modelPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
 )
@@ -80,6 +82,7 @@ func reject(code, format string, args ...any) error {
 
 // Request 是启动请求里的受理字段；输入包另行传入。
 type Request struct {
+	storage.ExecutionCall
 	Environment   string   `json:"environment"`
 	Protocols     []string `json:"protocols"`
 	Models        []string `json:"models"`
@@ -97,13 +100,17 @@ type Service struct {
 	writing      map[string]struct{}
 	now          func() time.Time
 	logger       *slog.Logger
+	cpImage      string
+	kube         k8s.ExecutionOperator
+	gateway      executionGateway
+	podHTTP      *http.Client
 }
 
 func New(store *storage.Store, files *FileStore, environments *environment.Service, logger *slog.Logger) *Service {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Service{store: store, files: files, environments: environments, now: time.Now, logger: logger, writing: map[string]struct{}{}, admission: make(chan struct{}, 1),
+	return &Service{store: store, files: files, environments: environments, now: time.Now, logger: logger, writing: map[string]struct{}{}, admission: make(chan struct{}, 1), podHTTP: &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		adm: storage.ExecutionAdmission{MaxActive: MaxActiveExecutions, CapacityBytes: StorageCapacityBytes}}
 }
 
@@ -120,13 +127,12 @@ func (s *Service) Accept(ctx context.Context, callerID, key string, req Request,
 		return e, false, err
 	}
 	sum := sha256.Sum256(tgz)
-	inputSHA := hex.EncodeToString(sum[:])
-	hash, err := requestHash(req, inputSHA)
-	if err != nil {
+	if err := validateCallInput(req.ExecutionCall, tgz); err != nil {
 		return e, false, err
 	}
+	inputSHA := hex.EncodeToString(sum[:])
 	// 先查重放：已受理的请求不因环境之后失效而无法取回同一 execution。
-	if existing, found, err := s.findReplay(ctx, callerID, key, hash); err != nil {
+	if existing, found, err := s.findReplay(ctx, callerID, key, req, inputSHA); err != nil {
 		return e, false, err
 	} else if found {
 		return existing, false, nil
@@ -142,6 +148,10 @@ func (s *Service) Accept(ctx context.Context, callerID, key string, req Request,
 		return e, false, err
 	}
 
+	hash, err := requestHash(req, inputSHA, storage.Execution{EnvironmentImage: env.Image, RuntimeImage: runtimeImage, CPImage: s.cpImage, Dependencies: env.Dependencies})
+	if err != nil {
+		return e, false, err
+	}
 	// 单 CP 内串行本地受理，避免单独记账未登记输入；registry 调用不持有该临界区。
 	select {
 	case s.admission <- struct{}{}:
@@ -150,7 +160,7 @@ func (s *Service) Accept(ctx context.Context, callerID, key string, req Request,
 		return e, false, ctx.Err()
 	}
 	// Registry 解析期间可能已被同键请求抢先登记，容量检查前复查。
-	if existing, found, err := s.findReplay(ctx, callerID, key, hash); err != nil {
+	if existing, found, err := s.findReplay(ctx, callerID, key, req, inputSHA); err != nil {
 		return e, false, err
 	} else if found {
 		return existing, false, nil
@@ -176,7 +186,7 @@ func (s *Service) Accept(ctx context.Context, callerID, key string, req Request,
 		EnvironmentName: env.Name, EnvironmentImage: env.Image, RuntimeImage: runtimeImage,
 		Protocols: req.Protocols, Models: req.Models, MaxRequests: req.MaxRequests, MaxConcurrent: req.MaxConcurrent,
 		InputSHA256: inputSHA, InputBytes: n, ReservedArtifact: ReservedArtifactBytes,
-		CreatedAt: storage.FormatTime(s.now()),
+		CreatedAt: storage.FormatTime(s.now()), Call: req.ExecutionCall, Dependencies: env.Dependencies, CPImage: s.cpImage,
 	}, s.adm)
 	if err != nil || !created {
 		// 登记未成功（拒绝、冲突）或被并发的同键请求抢先：本次写下的输入不属于任何记录，立即回收。
@@ -189,17 +199,22 @@ func (s *Service) Accept(ctx context.Context, callerID, key string, req Request,
 }
 
 // findReplay 按（调用方，键）查已登记记录：同内容返回它，不同内容返回 ErrIdempotencyConflict。
-func (s *Service) findReplay(ctx context.Context, callerID, key, hash string) (storage.Execution, bool, error) {
+func (s *Service) findReplay(ctx context.Context, callerID, key string, req Request, inputSHA string) (storage.Execution, bool, error) {
 	existing, err := s.store.FindExecutionByKey(ctx, callerID, key)
-	switch {
-	case err == nil && existing.RequestHash != hash:
-		return storage.Execution{}, false, storage.ErrIdempotencyConflict
-	case err == nil:
-		return existing, true, nil
-	case errors.Is(err, storage.ErrNotFound):
-		return storage.Execution{}, false, nil
+	if errors.Is(err, storage.ErrNotFound) {
+		return existing, false, nil
 	}
-	return storage.Execution{}, false, err
+	if err != nil {
+		return existing, false, err
+	}
+	hash, err := requestHash(req, inputSHA, existing)
+	if err != nil {
+		return existing, false, err
+	}
+	if existing.RequestHash != hash {
+		return storage.Execution{}, false, storage.ErrIdempotencyConflict
+	}
+	return existing, true, nil
 }
 
 func (s *Service) discard(kind Kind, id string) {
@@ -209,6 +224,9 @@ func (s *Service) discard(kind Kind, id string) {
 }
 
 func normalizeRequest(r *Request) error {
+	if r.TimeoutSeconds < 1 || r.TimeoutSeconds > 3600 {
+		return reject(CodeInputInvalid, "timeoutSeconds must be between 1 and 3600")
+	}
 	r.Protocols, r.Models = sortedUnique(r.Protocols), sortedUnique(r.Models)
 	if len(r.Protocols) == 0 {
 		return reject(CodeProtocolNotAllowed, "at least one protocol is required")
@@ -231,6 +249,12 @@ func normalizeRequest(r *Request) error {
 	}
 	if r.MaxConcurrent < 1 || r.MaxConcurrent > MaxConcurrentPerExecution {
 		return reject(CodeConcurrencyLimitExceeded, "maxConcurrent must be between 1 and %d", MaxConcurrentPerExecution)
+	}
+	if !slices.Contains(r.Protocols, r.Protocol) {
+		return reject(CodeProtocolNotAllowed, "protocol must belong to protocols")
+	}
+	if !slices.Contains(r.Models, r.Model) {
+		return reject(CodeModelNotAllowed, "model must belong to models")
 	}
 	return nil
 }
@@ -264,11 +288,15 @@ func validateInput(tgz []byte) error {
 	return &RejectError{Code: code, Msg: rej.Error()}
 }
 
-func requestHash(r Request, inputSHA string) (string, error) {
+func requestHash(r Request, inputSHA string, e storage.Execution) (string, error) {
 	canonical, err := json.Marshal(struct {
 		Request
-		InputSHA256 string `json:"inputSha256"`
-	}{r, inputSHA})
+		InputSHA256      string                      `json:"inputSha256"`
+		EnvironmentImage string                      `json:"environmentImage"`
+		RuntimeImage     string                      `json:"runtimeImage"`
+		CPImage          string                      `json:"cpImage"`
+		Dependencies     []storage.DependencyMapping `json:"dependencies"`
+	}{r, inputSHA, e.EnvironmentImage, e.RuntimeImage, e.CPImage, e.Dependencies})
 	if err != nil {
 		return "", fmt.Errorf("canonicalize execution request: %w", err)
 	}
@@ -289,14 +317,9 @@ func (s *Service) Get(ctx context.Context, callerID, id string) (storage.Executi
 	return s.store.GetExecution(ctx, callerID, id)
 }
 
-// Cancel 以 CP 判定写入取消事实。已终止（含完成与取消竞态、重复取消）时返回已有记录，不改写。
-// 运行中的 Pod 由 #246 的 reconcile 依据终止记录停止。
+// Cancel records a durable intent. Only reconcile may seal a termination fact after resource verification.
 func (s *Service) Cancel(ctx context.Context, callerID, id string) (storage.Execution, error) {
-	if _, err := s.store.GetExecution(ctx, callerID, id); err != nil {
-		return storage.Execution{}, err
-	}
-	e, _, err := s.Terminate(ctx, id, storage.Termination{Source: "cp", Reason: "cancelled"}, "cancelled")
-	return e, err
+	return s.store.RequestExecutionCancel(ctx, callerID, id, storage.FormatTime(s.now()))
 }
 
 // Terminate 写入终止事实（调用方：取消、#246 的 reconcile）。At 为空时取当前时间。

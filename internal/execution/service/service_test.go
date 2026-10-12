@@ -65,7 +65,7 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func goodRequest() Request {
-	return Request{Environment: "task", Protocols: []string{"responses", "chat"}, Models: []string{"gpt-x"}, MaxRequests: 100, MaxConcurrent: 2}
+	return Request{ExecutionCall: storage.ExecutionCall{Protocol: "responses", Model: "gpt-x", PromptFile: "inputs/prompt.md", TimeoutSeconds: 120}, Environment: "task", Protocols: []string{"responses", "chat"}, Models: []string{"gpt-x"}, MaxRequests: 100, MaxConcurrent: 2}
 }
 
 func tgz(t *testing.T, entries map[string]string) []byte {
@@ -152,7 +152,7 @@ func TestAcceptPinsDigestsAndIsIdempotent(t *testing.T) {
 	if _, _, err := f.svc.Accept(ctx, "bench", "key-1", changed, input); !errors.Is(err, storage.ErrIdempotencyConflict) {
 		t.Fatalf("changed request: %v", err)
 	}
-	if _, _, err := f.svc.Accept(ctx, "bench", "key-1", goodRequest(), tgz(t, map[string]string{"workspace/b": "x"})); !errors.Is(err, storage.ErrIdempotencyConflict) {
+	if _, _, err := f.svc.Accept(ctx, "bench", "key-1", goodRequest(), tgz(t, map[string]string{"workspace/b": "x", "inputs/prompt.md": "do it"})); !errors.Is(err, storage.ErrIdempotencyConflict) {
 		t.Fatalf("changed input: %v", err)
 	}
 	if fileCount(t, f.dir, KindInput) != 1 {
@@ -271,8 +271,14 @@ func TestAcceptConcurrencyLimitRejectsWithoutQueueingOrLeaks(t *testing.T) {
 	if n := fileCount(t, f.dir, KindInput); n != MaxActiveExecutions {
 		t.Fatalf("input files=%d", n)
 	}
-	// 取消释放并发名额。
+	// 取消意图不释放并发名额，确认终止后才释放。
 	if _, err := f.svc.Cancel(t.Context(), "bench", mustFind(t, f, "k0").ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.svc.Accept(t.Context(), "bench", "overflow", goodRequest(), goodInput(t)); !errors.Is(err, storage.ErrConcurrencyFull) {
+		t.Fatalf("intent released capacity: %v", err)
+	}
+	if _, _, err := f.svc.Terminate(t.Context(), mustFind(t, f, "k0").ID, storage.Termination{Source: "cp", Reason: "cancelled"}, "cancelled"); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := f.svc.Accept(t.Context(), "bench", "overflow", goodRequest(), goodInput(t)); err != nil {
@@ -297,17 +303,17 @@ func TestCancelNeverRewritesTerminationFact(t *testing.T) {
 		t.Fatal(err)
 	}
 	cancelled, err := f.svc.Cancel(ctx, "bench", a.ID)
-	if err != nil || cancelled.State != storage.ExecutionTerminated || cancelled.Termination.Source != "cp" || cancelled.Termination.Reason != "cancelled" {
+	if err != nil || cancelled.State != storage.ExecutionAccepted || cancelled.Termination != nil || cancelled.CancelRequestedAt == "" {
 		t.Fatalf("cancel: %+v %v", cancelled, err)
 	}
 	again, err := f.svc.Cancel(ctx, "bench", a.ID)
-	if err != nil || *again.Termination != *cancelled.Termination {
+	if err != nil || again.Termination != nil || again.CancelRequestedAt != cancelled.CancelRequestedAt {
 		t.Fatalf("repeat cancel: %+v %v", again, err)
 	}
-	// 取消之后才到的完成事实不能改写。
+	// 取消只是意图，之后确认的自然完成仍是 kubelet 原始事实。
 	exit := 0
 	late, applied, err := f.svc.Terminate(ctx, a.ID, storage.Termination{Source: "kubelet", Reason: "exited", ExitCode: &exit}, "")
-	if err != nil || applied || late.Termination.Reason != "cancelled" {
+	if err != nil || !applied || late.Termination.Reason != "exited" || late.CancelRequestedAt != cancelled.CancelRequestedAt {
 		t.Fatalf("late completion: applied=%v %+v %v", applied, late.Termination, err)
 	}
 
@@ -320,7 +326,7 @@ func TestCancelNeverRewritesTerminationFact(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := f.svc.Cancel(ctx, "bench", b.ID)
-	if err != nil || got.Termination.Source != "kubelet" || got.Termination.Reason != "exited" || got.Artifact.Reason != storage.ArtifactNotCollected {
+	if err != nil || got.Termination.Source != "kubelet" || got.Termination.Reason != "exited" || got.Artifact.Reason != storage.ArtifactNotCollected || got.CancelRequestedAt != "" {
 		t.Fatalf("cancel after completion: %+v %v", got, err)
 	}
 	if _, err := f.svc.Cancel(ctx, "someone-else", b.ID); !errors.Is(err, storage.ErrNotFound) {
