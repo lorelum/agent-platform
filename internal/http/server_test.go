@@ -564,24 +564,12 @@ func TestGatewayUpstreamActivateThroughRealClient(t *testing.T) {
 		{"结果未知", 504, 504, "GATEWAY_CONFIG_WRITE_UNKNOWN"},
 		{"发布失败", 503, 503, "GATEWAY_CONFIG_PUBLISH_FAILED"},
 		{"排队超时", 504, 504, "GATEWAY_CONFIG_APPLY_TIMEOUT"},
-		{"旧网关拒写", 200, 503, "GATEWAY_CAPABILITY_UNSUPPORTED"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == "GET" && r.URL.Path == "/admin/config" {
-					if tc.wantError == "GATEWAY_CAPABILITY_UNSUPPORTED" {
-						fmt.Fprint(w, `{}`)
-						return
-					}
-					_, _ = w.Write([]byte(`{"confirmation":{"semantics":"persist-first","resourceVersion":"1"}}`))
-					return
-				}
 				if r.URL.Path != "/admin/upstreams/corp/activate" || r.Method != http.MethodPost {
 					t.Errorf("网关收到意外请求 %s %s", r.Method, r.URL.Path)
-				}
-				if tc.wantError == "GATEWAY_CAPABILITY_UNSUPPORTED" {
-					t.Error("legacy gateway received write")
 				}
 				w.WriteHeader(tc.remote)
 				if strings.HasPrefix(tc.wantError, "GATEWAY_CONFIG_") {

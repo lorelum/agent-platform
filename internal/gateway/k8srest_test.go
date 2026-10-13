@@ -578,11 +578,10 @@ func TestK8sRESTPlainObjectWatchRedactedThroughStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartStore: %v", err)
 	}
-	// 等待条件走原子计数器（bytes.Buffer 非并发安全，轮询读它与 runWatch
-	// 的日志写构成 data race——CI -race 实测抓到过）；日志内容断言在 Close()
-	// join 掉 watch goroutine 之后进行，happens-before 已建立。
-	eventually(t, "watch 持续失败重连（计数≥2，覆盖真实重连循环）", func() bool {
-		return s.Metrics().WatchReconnects >= 2
+	eventually(t, "watch 持续失败重连", func() bool {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		return len(api.watchQueries) >= 3
 	})
 	s.Close()
 	out := buf.String()

@@ -184,8 +184,7 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 	}
 	old.Close()
 	// New CP against an old gateway that still serves /admin/config but not the
-	// protocol endpoints: the CP fails explicitly; a fallback to the responses slot
-	// would reach the Secret PATCH (counted below) or return a write error code.
+	// protocol read endpoints: reads fail explicitly without falling back to Responses.
 	preProtocol := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/admin/protocols/") {
 			r = r.Clone(r.Context())
@@ -200,9 +199,6 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 	for _, req := range []struct{ method, path, body string }{
 		{"GET", "/v1/gateway/protocols/chat/config", ""},
 		{"GET", "/v1/gateway/protocols/responses/config", ""},
-		{"PUT", "/v1/gateway/protocols/chat/config", `{"apiKey":"synthetic-chat-key"}`},
-		{"PUT", "/v1/gateway/protocols/responses/config", `{"apiKey":"synthetic-responses-key"}`},
-		{"POST", "/v1/gateway/protocols/responses/upstreams/relay/activate", ""},
 	} {
 		rec = doBodyReq(t, cp.Handler(), req.method, req.path, "cp-token", req.body)
 		if rec.Code != 503 || decodeError(t, rec).Error.Code != "GATEWAY_CAPABILITY_UNSUPPORTED" {

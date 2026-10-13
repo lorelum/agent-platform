@@ -164,6 +164,11 @@ func TestAdminPutChangeAccepted(t *testing.T) {
 	if m["generation"] != float64(2) {
 		t.Fatalf("generation: %v", m["generation"])
 	}
+	p, _ := m["persistence"].(map[string]any)
+	c, _ := m["confirmation"].(map[string]any)
+	if p["status"] != "synced" || c["semantics"] != "persist-first" || c["resourceVersion"] != "2" {
+		t.Fatalf("not confirmed: %v", m)
+	}
 	apiKey, _ := m["apiKey"].(map[string]any)
 	if fp, _ := apiKey["fingerprint"].(string); fp != KeyFingerprint("test-upstream-key-2") {
 		t.Fatalf("响应指纹应反映新 key: %q", fp)
@@ -181,20 +186,6 @@ func TestAdminPutChangeAccepted(t *testing.T) {
 	data, rv, _ := fake.Get(t.Context())
 	if rv != "2" || string(data.Fields[SecretKeyUpstreamAPIKey]) != "test-upstream-key-2" {
 		t.Fatalf("Secret: rv=%s key=%q", rv, data.Fields[SecretKeyUpstreamAPIKey])
-	}
-}
-
-func TestAdminPutConfirmedResult(t *testing.T) {
-	fake := NewFakeSecretStore(testFields())
-	srv := newAdminServer(t, fake, nil)
-	code, m := adminDo(t, srv, "PUT", "/admin/config", `{"apiKey":"test-upstream-key-2"}`, true)
-	if code != 200 {
-		t.Fatalf("code=%d body=%v", code, m)
-	}
-	p, _ := m["persistence"].(map[string]any)
-	c, _ := m["confirmation"].(map[string]any)
-	if p["status"] != "synced" || c["semantics"] != "persist-first" || c["resourceVersion"] != "2" {
-		t.Fatalf("not confirmed: %v", m)
 	}
 }
 
@@ -402,34 +393,5 @@ func TestWriteErrorBodyShape(t *testing.T) {
 	}
 	if len(body) != 2 || body["code"] != "upstream_group_conflict" || body["message"] != message {
 		t.Fatalf("错误体不再是扁平 {code,message}（会打破 gatewayclient.readRemoteDetail）: %s", rec.Body.String())
-	}
-}
-
-// #183 P4：GET /admin/metrics 只读计数端点——鉴权同 /admin/*（Bearer admin-token），
-// 响应为全字段非负整数快照，不含任何配置值/密钥（契约 openapi/gateway.yaml MetricsView）。
-func TestAdminMetricsEndpoint(t *testing.T) {
-	fake := NewFakeSecretStore(testFields())
-	srv := newAdminServer(t, fake, nil)
-
-	// 未带 token → 401（白名单内路径，不落 404）
-	if code, _ := adminDo(t, srv, "GET", "/admin/metrics", "", false); code != http.StatusUnauthorized {
-		t.Fatalf("无 token 应 401: %d", code)
-	}
-	// 错误方法 → 404（白名单外路径/方法语义）
-	if code, _ := adminDo(t, srv, "POST", "/admin/metrics", "{}", true); code != http.StatusNotFound {
-		t.Fatalf("错误方法应 404: %d", code)
-	}
-	// 带 token → 200 + 七字段计数快照
-	code, body := adminDo(t, srv, "GET", "/admin/metrics", "", true)
-	if code != http.StatusOK {
-		t.Fatalf("status=%d", code)
-	}
-	for _, k := range []string{"generation", "switchAdmin", "switchSecretWatch", "watchReconnects", "watchErrors", "writebackFailures", "relistOverwrites"} {
-		if _, ok := body[k]; !ok {
-			t.Fatalf("metrics 响应缺字段 %q: %v", k, body)
-		}
-	}
-	if len(body) != 7 {
-		t.Fatalf("metrics 响应应恰为 7 个计数字段（不携带配置值）: %v", body)
 	}
 }

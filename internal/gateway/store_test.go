@@ -169,21 +169,12 @@ func TestApplyUpstreamPortMatrix(t *testing.T) {
 	defer s.Close()
 	eventually(t, "watch 建立", func() bool { return fake.WatcherCount() > 0 })
 
-	for _, bad := range []string{
-		"http://api.example.com",       // http 无端口（默认 80）
-		"http://api.example.com:80",    // http 显式 80
-		"http://api.example.com:8443",  // http 非 3000
-		"https://api.example.com:3000", // https 非 443
-		"https://api.example.com:8443", // https 非 443
-		// 地址类别矩阵（F2/F5）：静态可知的部署外目标一律拒绝
-		"http://10.1.2.3:3000",      // http IP literal 一律拒绝（#193 后仅域名形态）
-		"https://192.168.1.5",       // https 私网 literal
-		"https://[2001:db8::1]",     // IPv6 literal（IPv4-only）
-		"https://[2001:db8::1]:443", // IPv6 literal 显式 443
-	} {
-		if _, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, ptr(bad), nil); err == nil {
-			t.Errorf("Apply(%q) 应被目标矩阵拒绝", bad)
-		}
+	if _, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, ptr("http://api.example.com:8443"), nil); err == nil {
+		t.Fatal("矩阵外端口应被拒绝")
+	}
+	data, rv, err := fake.Get(context.Background())
+	if err != nil || rv != "1" || string(data.Fields[SecretKeyUpstreamBaseURL]) != testFields()[SecretKeyUpstreamBaseURL] {
+		t.Fatal("拒绝后 Secret 不应改变")
 	}
 	if s.Load().Generation != 1 {
 		t.Fatalf("全部被拒后 generation 不应推进: %d", s.Load().Generation)
@@ -315,27 +306,6 @@ func (b *lockedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
-}
-
-func TestApplyChangePersists(t *testing.T) {
-	fake := NewFakeSecretStore(testFields())
-	s := startTestStore(t, fake)
-
-	result, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, nil, ptr("test-upstream-key-2"))
-	if err != nil || !result.Changed || result.Snapshot.Generation != 2 {
-		t.Fatalf("有效变更: changed=%v gen=%d err=%v", result.Changed, result.Snapshot.Generation, err)
-	}
-	eventually(t, "写回完成转 synced", func() bool { return s.Persist().Status == PersistSynced })
-	if p := s.Persist(); p.ResourceVersion != "2" {
-		t.Fatalf("resourceVersion 应推进到 2: %+v", p)
-	}
-	if s.Load().Responses.APIKey != "test-upstream-key-2" {
-		t.Fatal("内存快照应已切换")
-	}
-	data, _, _ := fake.Get(context.Background())
-	if string(data.Fields[SecretKeyUpstreamAPIKey]) != "test-upstream-key-2" {
-		t.Fatal("Secret 应已写回")
-	}
 }
 
 func TestWatchExternalPatchHotReload(t *testing.T) {

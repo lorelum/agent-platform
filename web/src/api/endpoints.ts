@@ -1,6 +1,6 @@
 // 端点封装：#137 消费面（auth / containers / catalog / gateway 只读）+
 // #144 上游写切片（PUT /v1/gateway/config、POST /v1/gateway/probe——维护者
-// 显式反转 #137「网关写零调用」边界，限这两个端点，见 issue #144；metrics 仍不封装）+
+// 显式反转 #137「网关写零调用」边界，限这两个端点，见 issue #144）+
 // #154 容器运维闭环（POST /v1/containers 创建、期望配置 GET/PUT、
 // 预置组 activate）——全部消费既有端点，零契约变更。
 // 反向边界：不封装任何会话端点（会话交互走 paseo 通道直连 worker；

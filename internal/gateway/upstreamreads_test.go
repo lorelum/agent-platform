@@ -299,7 +299,6 @@ func TestAliasReadsNeverActivateAndCaptureConcurrentWrites(t *testing.T) {
 			store := startCountedReadStore(t, secret)
 			before := *store.Load()
 			persist := store.Persist()
-			metrics := store.Metrics()
 			rv := secretRV(t, fake)
 			client := readTestClient(t, NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(nil)}))
 			done := make(chan error, 1)
@@ -332,7 +331,7 @@ func TestAliasReadsNeverActivateAndCaptureConcurrentWrites(t *testing.T) {
 			if err := <-done; err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(before, *store.Load()) || (operation == "none" && !reflect.DeepEqual(persist, store.Persist())) || metrics.SwitchAdmin != store.Metrics().SwitchAdmin {
+			if !reflect.DeepEqual(before, *store.Load()) || (operation == "none" && !reflect.DeepEqual(persist, store.Persist())) {
 				t.Fatal("query/group write changed active state")
 			}
 			if operation == "none" && (secret.patches.Load() != 0 || secretRV(t, fake) != rv || secret.gets.Load() != 1) {

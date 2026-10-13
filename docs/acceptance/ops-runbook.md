@@ -248,10 +248,10 @@ done < "$MAINT_DIR/workers.txt"
 
 
 - **升级**：冻结管理写（配置 PUT、activate）→ 新 CP → 新 Gateway → live 核验后解除冻结。旧 CP 严格 JSON 解码拒绝 confirmation，禁止先升级网关；不得套用 #212 的 gateway → CP 读取迁移顺序。镜像/tag/infra-gitops 仍遵守 ADR 0016。
-- **混版核验**：新 CP 兼容旧 GET；写前 GET preflight 必须识别 `confirmation: {semantics: 'persist-first', resourceVersion: string}`，缺失/非法拒绝写。新网关配置 GET 与成功写必须有 confirmation；CP 验证写 200 的结果/generation 与确认源版本绑定，无 memory-first fallback。client 20s 总预算含 preflight；gateway 15s 含 alias GET、排队与确认，单次源操作默认 10s 且不超过剩余预算。
+- **写确认**：CP 直接写入，不再探测旧网关能力，不支持 persist-first 之前的网关。成功响应须包含有效 confirmation，且与配置/generation 和确认源版本绑定。client 写请求预算 20s；gateway 15s 含 alias GET、排队与确认，单次源操作默认 10s 且不超过剩余预算。
 - **成功/未知边界**：目标合法、确认持久化且本实例发布或已发布才成功。明确拒绝不发布；未知只做一次有界 GET，其他值不证明未写，合法目标确认可成功。无后台补写或操作账本。queued→started/canceled CAS 区分未开始超时与开始后提交未知；超时不得导致已取消排队请求迟到执行。
 - **版本巡检**：`persistence` 旧 shape 的 synced/failed 是源健康，resourceVersion 是含 bookmark 的观察游标；组-only event 可推进游标而不换活跃配置。confirmation RV 是本次/当前快照发布确认源版本；同值确认可更新源版本而不变 generation/LoadedAt，不能用观察游标代替操作确认。
-- **回滚**：冻结写 → Gateway 先回退 → CP 后回退 → live 核验后解除冻结。混版继续拒绝不支持的写；完整回退明确恢复旧版本语义，不以静默 fallback 代替回滚。
+- **回滚**：冻结写 → Gateway 先回退 → CP 后回退 → live 核验后解除冻结。CP/Gateway 必须配套回退；完整回退明确恢复旧版本语义，不以静默 fallback 代替回滚。
 - 成功不承诺全副本同步、上游可用或不被后续覆盖。真实集群与生产发布证据待补至 #224/#213 和实现 PR；本次文档更新不操作 manifests、密钥或生产环境。
 
 同一发布若组合两种迁移：先冻结全部网关管理写，并停止 CP 写者；按上一节完成 DB 备份、framework_images 离线初始化和 IPC v2 worker/CP 升级，再升级 Gateway。新的 CP 就位前不切换 Gateway。核验 IPC、原生通道和 persist-first 确认后才解除冻结；回退保持冻结，先回退 Gateway，再按上一节恢复 worker/DB/CP，分别核验两套迁移，不将两种顺序推广为通用升级顺序。
@@ -364,3 +364,5 @@ inputs/collector 必须使用创建时 CP 镜像 digest，不能用可变 tag �
 真实任务/取消/超时、链式 staged、真实 CP 离线、网络防绕过、RKE2 ephemeral-storage 计量及第一次协议升级均未实测；静态资源先按 infra-gitops #33 生效，再按本节核验并启用。不得据局部测试关闭 #246。
 
 执行失败原因排查：Secret/Pod 创建失败记录 `create_failed`，排查 API Server、RBAC 与准入拒绝；`authorization_lost` 和 `pod_lost` 分别表示授权与已创建 Pod 丢失。真实 UID/spec 冲突仍需人工处理，不收养或误删替换资源。
+
+网关收尾约束（PR #271）：配置仅来自 K8s Secret，static 启动方式和 `/admin/metrics` 已删除；配置源状态、健康探测与错误日志仍保留。CP 不再写前探测旧网关能力，仅支持 persist-first 网关，写后确认和结果未知表达保留。此清理尚未部署，以上 v2.24 live 记录不代表清理后版本的实机验收。
