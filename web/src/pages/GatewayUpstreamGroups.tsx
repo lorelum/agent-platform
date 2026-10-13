@@ -1,7 +1,7 @@
 // 预置上游组自助管理（#156）：列表 + 新建 + 编辑（改名 或 改值，二选一）+ 删除 + 切换。
 //
 // 三条纪律（对应 #156 的操作模型）：
-//   - 建组默认「只存不切换」——切换是全局动作（影响所有 framework 的 worker），必须显式勾选；
+//   - 保存只修改组；列表中按协议显式设为默认。
 //   - 「编辑」一个弹窗两种保存路径，二选一：改了别名 → 只改名（值字段禁用，改名不改值）；
 //     没改别名 → 只改值（整体替换，需重填 key——接口不回显明文）；
 //   - 列表按站点分隔（同一 baseURL 的多个套餐排在一起），行内以 key 指纹区分：
@@ -11,7 +11,6 @@ import type { GatewayProtocol, Schemas } from '../api/client';
 import { ApiError, withNetworkGuard } from '../api/client';
 import {
   activateGatewayProtocolUpstream,
-  activateGatewayUpstream,
   deleteGatewayUpstreamGroup,
   gatewayProtocolConfig,
   gatewayProtocolUpstreams,
@@ -27,9 +26,7 @@ type UpstreamsView = Schemas['GatewayUpstreamsView'];
 type ConfigView = Schemas['GatewayConfigView'];
 
 // ADR 0021：三个协议各一个生效槽；预置组是全局别名，可分别设为各协议的默认项。
-// responses 槽沿用旧端点（同时服务 Codex worker）；chat / messages 走按协议端点。
 const PROTOCOLS: GatewayProtocol[] = ['responses', 'chat', 'messages'];
-const RESPONSES_WARNING = '会同时影响 Codex worker';
 
 /** 站点分组：同一 baseURL 出现多组时才插站点分隔行（非中转站场景保持朴素一行一组）。 */
 function siteRows(groups: Group[]): Array<{ site: string | null; group: Group }> {
@@ -65,7 +62,6 @@ export function UpstreamGroupsCard({
   const [loadError, setLoadError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
   // chat / messages 槽视图与生效组（responses 用页面级 config 与 /v1/gateway/upstreams）；
-  // 旧网关无按协议端点时 slotsError 非空。
   const [slots, setSlots] = useState<Partial<Record<GatewayProtocol, { config: ConfigView; activeAlias: string | null }>>>({});
   const [slotsError, setSlotsError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -171,7 +167,7 @@ export function UpstreamGroupsCard({
   async function onSwitch(group: Group, protocol: GatewayProtocol) {
     await run(async () => {
       const next = await withNetworkGuard(() =>
-        protocol === 'responses' ? activateGatewayUpstream(group.alias) : activateGatewayProtocolUpstream(protocol, group.alias),
+        activateGatewayProtocolUpstream(protocol, group.alias),
       );
       if (protocol === 'responses') onConfigChanged(next);
       setSwitching(null);
@@ -181,34 +177,20 @@ export function UpstreamGroupsCard({
     });
   }
 
-  async function activateAfterSave(alias: string) {
-    try {
-      return await withNetworkGuard(() => activateGatewayUpstream(alias));
-    } catch (err) {
-      setNotice('第一步保存组已成功；第二步激活未确认成功。组已保存，生效配置可能已变更，请刷新核验，不要自动重试。');
-      throw err;
-    }
-  }
-
-  async function onCreate(alias: string, baseURL: string, apiKey: string, alsoSwitch: boolean, replaced: Group | null) {
+  async function onCreate(alias: string, baseURL: string, apiKey: string, replaced: Group | null) {
     await run(async () => {
       const created = await withNetworkGuard(() => putGatewayUpstreamGroup(alias, { baseURL, apiKey }));
-      if (alsoSwitch) {
-        setNotice('第一步：预置组已保存；第二步激活进行中，若失败则组仍已保存，请刷新核验。');
-        const next = await activateAfterSave(alias);
-        onConfigChanged(next);
-      }
       setCreating(false);
       const head = replaced !== null
         ? `已覆盖组「${created.alias}」的凭据（指纹 ${replaced.keyFingerprint} → ${created.keyFingerprint}）`
         : `已保存预置组「${created.alias}」（指纹 ${created.keyFingerprint}）`;
-      setNotice(`${head}${alsoSwitch ? '，并已切换到该组' : '；未切换，需要时点「切换到此组」'}`);
+      setNotice(`${head}；未切换，需要时在列表中按协议「设为默认」`);
       await load();
       onConfigRefresh();
     });
   }
 
-  async function onEditSave(group: Group, alias: string, baseURL: string, apiKey: string, alsoSwitch: boolean) {
+  async function onEditSave(group: Group, alias: string, baseURL: string, apiKey: string) {
     await run(async () => {
       if (alias !== group.alias) {
         const res = await withNetworkGuard(() => renameGatewayUpstream(group.alias, { newAlias: alias }));
@@ -217,14 +199,7 @@ export function UpstreamGroupsCard({
         setNotice(`已改名为「${res.group.alias}」，重绑 ${res.rebound.length} 个 profile${failed}`);
       } else {
         const saved = await withNetworkGuard(() => putGatewayUpstreamGroup(group.alias, { baseURL, apiKey }));
-        if (alsoSwitch) {
-          setNotice('第一步：组凭据已保存；第二步激活进行中，若失败则组仍已保存，请刷新核验。');
-          const next = await activateAfterSave(saved.alias);
-          onConfigChanged(next);
-          setNotice(`已更新组「${saved.alias}」的凭据（指纹 ${group.keyFingerprint} → ${saved.keyFingerprint}）并已切换到新凭据（generation ${next.generation}）；本次配置已确认写入 Secret，并在处理本次请求的网关实例完成生效`);
-        } else {
-          setNotice(`已更新组「${saved.alias}」的凭据（指纹 ${group.keyFingerprint} → ${saved.keyFingerprint}）；生效槽仍是旧值，需点「切换到此组」才会生效`);
-        }
+        setNotice(`已更新组「${saved.alias}」的凭据（指纹 ${group.keyFingerprint} → ${saved.keyFingerprint}）；默认槽不变，需要时在列表中按协议「设为默认」`);
       }
       setEditing(null);
       await load();
@@ -282,7 +257,7 @@ export function UpstreamGroupsCard({
         </div>
       </div>
       <div className="banner banner-warn" role="note">
-        「设为默认」是全局动作——修改该协议的共享生效槽（responses 槽{RESPONSES_WARNING}）；成功只确认处理请求的网关实例已生效，不自动回滚；建组与改凭据不动当前生效上游。
+        「设为默认」影响所有使用该协议的调用方；成功只确认处理请求的网关实例已生效，不自动回滚；建组与改凭据不动当前生效上游。
       </div>
       <div className="table-scroll">
         <table className="table">
@@ -311,13 +286,7 @@ export function UpstreamGroupsCard({
       </div>
       {view === null && loading ? <Loading label="正在读取预置组…" /> : null}
       <ErrorBanner error={loadError} />
-      {isCapabilityUnsupported(slotsError) ? (
-        <div className="banner banner-info" role="status">
-          网关尚未升级到支持按协议生效槽的版本：chat / messages 暂不可用，responses 不受影响。
-        </div>
-      ) : (
-        <ErrorBanner error={slotsError} />
-      )}
+      <ErrorBanner error={slotsError} />
       {view !== null ? (
         groups.length === 0 ? (
           <p className="muted">还没有预置组。用「新建预置组」存一组（需要别名 + baseURL + key）。</p>
@@ -404,7 +373,7 @@ export function UpstreamGroupsCard({
       ) : null}
       {view !== null && groups.length > 0 && activeAlias === null ? (
         <p className="muted">
-          当前生效槽与任何组都不同（手工切换态）：生效 key 指纹 {activeFingerprint ?? '—'}。可用「切换上游」改回某组的值，或直接切到上面任一组。
+          Responses 默认槽与任何组都不同：生效 key 指纹 {activeFingerprint ?? '—'}。需要时可在列表中将某组设为 Responses 默认。
         </p>
       ) : null}
       {notice !== null ? (
@@ -425,9 +394,9 @@ export function UpstreamGroupsCard({
           busy={busy}
           error={error}
           onCancel={() => setCreating(false)}
-          onSubmit={(alias, baseURL, apiKey, alsoSwitch) => {
+          onSubmit={(alias, baseURL, apiKey) => {
             const replaced = groups.find((g) => g.alias === alias) ?? null;
-            void onCreate(alias, baseURL, apiKey, alsoSwitch, replaced);
+            void onCreate(alias, baseURL, apiKey, replaced);
           }}
         />
       ) : null}
@@ -444,7 +413,7 @@ export function UpstreamGroupsCard({
           busy={busy}
           error={error}
           onCancel={() => setEditing(null)}
-          onSubmit={(alias, baseURL, apiKey, alsoSwitch) => void onEditSave(editing, alias, baseURL, apiKey, alsoSwitch)}
+          onSubmit={(alias, baseURL, apiKey) => void onEditSave(editing, alias, baseURL, apiKey)}
         />
       ) : null}
       {deleting !== null ? (
@@ -518,13 +487,8 @@ export function UpstreamGroupsCard({
               </Field>
               <Field label="生效方式">确认 Secret 写入后在处理请求的实例生效</Field>
             </div>
-            {switching.protocol === 'responses' ? (
-              <div className="banner banner-warn" role="note">
-                responses 槽{RESPONSES_WARNING}：Codex 的全部请求都改用这组凭据。
-              </div>
-            ) : null}
             <div className="banner banner-warn" role="note">
-              共享配置修改，仅确认处理请求的网关实例生效；<strong>不自动回滚</strong>，如需回退请切回原组。
+              修改 {switching.protocol} 默认槽，影响所有使用该协议的调用方；仅确认处理请求的网关实例生效；<strong>不自动回滚</strong>，如需回退请切回原组。
             </div>
             <ErrorBanner error={error} />
             <div className="row">
@@ -546,19 +510,7 @@ function isConflict(err: unknown): boolean {
   return err instanceof ApiError && err.status === 409;
 }
 
-/** 新 CP + 旧网关的升级窗口：按协议端点不存在是预期状态，不是故障。 */
-function isCapabilityUnsupported(err: unknown): boolean {
-  return err instanceof ApiError && err.code === 'GATEWAY_CAPABILITY_UNSUPPORTED';
-}
-
-/** 新建 / 编辑共用的表单弹窗。
- *
- *  三条"别让人猜"的纪律（#158 live 反馈）：
- *   - 新建时别名已存在 → **不静默覆盖**：默认拦下并给出「编辑该组 / 换名」两条出路，
- *     想覆盖必须勾选确认（文案里摊开被覆盖组的现状指纹 → 新值指纹）；
- *   - 编辑"当前生效组"改值 → 生效槽持的是旧值的拷贝（ADR 0011 决策 5），所以默认勾选
- *     「保存后同时切换」并显式说明；取消勾选时提示词会明写"生效槽仍是旧值"；
- *   - 改名态禁改值（改名不改值），两条保存路径二选一。 */
+/** 保存只改预置组；改名与改值分开提交。 */
 function GroupForm({
   title,
   initialAlias,
@@ -586,13 +538,11 @@ function GroupForm({
   busy: boolean;
   error: unknown;
   onCancel: () => void;
-  onSubmit: (alias: string, baseURL: string, apiKey: string, alsoSwitch: boolean) => void;
+  onSubmit: (alias: string, baseURL: string, apiKey: string) => void;
 }) {
   const [alias, setAlias] = useState(initialAlias);
   const [baseURL, setBaseURL] = useState(initialBaseURL);
   const [apiKey, setApiKey] = useState('');
-  const switchesResponses = mode === 'edit' && activeProtocols.includes('responses');
-  const [alsoSwitch, setAlsoSwitch] = useState(switchesResponses);
   const [overwriteAck, setOverwriteAck] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -617,7 +567,7 @@ function GroupForm({
         return;
       }
       setFormError(null);
-      onSubmit(alias.trim(), initialBaseURL, '', false);
+      onSubmit(alias.trim(), initialBaseURL, '');
       return;
     }
     if (baseURL.trim() === '') {
@@ -629,7 +579,7 @@ function GroupForm({
       return;
     }
     setFormError(null);
-    onSubmit(alias.trim(), baseURL.trim(), apiKey.trim(), alsoSwitch);
+    onSubmit(alias.trim(), baseURL.trim(), apiKey.trim());
   }
 
   return (
@@ -661,14 +611,7 @@ function GroupForm({
         {mode === 'edit' && !renaming && activeProtocols.length > 0 ? (
           <div className="banner banner-warn" role="note">
             这是 <strong>{activeProtocols.join(' / ')}</strong> 的默认组：生效槽持有的是旧值的拷贝，保存只改组，不会更新这些生效槽，运行中的上游仍是旧凭据。
-            {activeProtocols.some((p) => p !== 'responses')
-              ? ` ${activeProtocols.filter((p) => p !== 'responses').join(' / ')} 需要保存后在列表里逐个「设为默认…」重新激活。`
-              : null}
-            {switchesResponses ? (
-              <label className="confirm-check">
-                <input type="checkbox" checked={alsoSwitch} onChange={(e) => setAlsoSwitch(e.target.checked)} /> 保存后同时切换 responses 槽（{RESPONSES_WARNING}；确认写入 Secret 并在处理请求的网关实例生效）
-              </label>
-            ) : null}
+            需要更新默认槽时，保存后在列表中按协议「设为默认」。
           </div>
         ) : null}
         <label className="field-label">
@@ -694,11 +637,6 @@ function GroupForm({
             autoComplete="new-password"
           />
         </label>
-        {mode === 'create' ? (
-          <label className="confirm-check">
-            <input type="checkbox" checked={alsoSwitch} onChange={(e) => setAlsoSwitch(e.target.checked)} /> 创建后同时设为 responses 默认项（{RESPONSES_WARNING}；共享配置修改，仅确认处理请求的网关实例生效）
-          </label>
-        ) : null}
         {formError !== null ? (
           <div className="banner banner-error" role="alert">
             {formError}
