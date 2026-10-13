@@ -119,7 +119,7 @@ func TestReadGroupsSnapshotAndFiltering(t *testing.T) {
 	if err != nil || len(view.Groups) != 2 || view.ActiveAlias != nil {
 		t.Fatalf("no snapshot: %+v %v", view, err)
 	}
-	_, err = client.FetchUpstreamModels(context.Background(), "")
+	_, err = client.FetchUpstreamModels(context.Background(), "", "responses")
 	assertReadError(t, err, 503, "upstream_not_configured")
 	secret.mu.Lock()
 	secret.fields = map[string][]byte{}
@@ -148,7 +148,7 @@ func TestReadSecretAndAliasFailures(t *testing.T) {
 			if op == "list" {
 				_, err = client.ListUpstreams(context.Background())
 			} else {
-				_, err = client.FetchUpstreamModels(context.Background(), "a")
+				_, err = client.FetchUpstreamModels(context.Background(), "a", "responses")
 			}
 			assertReadError(t, err, tc.status, tc.code)
 			if strings.Contains(err.Error(), "canary") {
@@ -156,13 +156,13 @@ func TestReadSecretAndAliasFailures(t *testing.T) {
 			}
 		}
 	}
-	_, err := client.FetchUpstreamModels(context.Background(), "missing")
+	_, err := client.FetchUpstreamModels(context.Background(), "missing", "responses")
 	assertReadError(t, err, 404, "upstream_alias_not_found")
 	fake.mu.Lock()
 	fake.fields[PresetBaseURLKey("invalid")] = []byte("https://canary:key@bad.example")
 	fake.fields[PresetAPIKeyKey("invalid")] = []byte("key")
 	fake.mu.Unlock()
-	_, err = client.FetchUpstreamModels(context.Background(), "invalid")
+	_, err = client.FetchUpstreamModels(context.Background(), "invalid", "responses")
 	assertReadError(t, err, 502, "upstream_config_invalid")
 	fake.DelayGet = time.Second
 	_, err = client.ListUpstreams(context.Background())
@@ -208,7 +208,7 @@ func TestModelsStatusBodyAndSecurity(t *testing.T) {
 				t.Fatal("environment proxy enabled")
 			}
 			client := readTestClient(t, a)
-			view, err := client.FetchUpstreamModels(context.Background(), "")
+			view, err := client.FetchUpstreamModels(context.Background(), "", "responses")
 			if tc.want == 200 {
 				if err != nil || len(view.Models) == 0 || view.Models[0].ID != "m" {
 					t.Fatalf("view=%+v err=%v", view, err)
@@ -248,7 +248,7 @@ func TestModelsTimeoutAndCancellation(t *testing.T) {
 			fields := testFields()
 			fields[SecretKeyUpstreamBaseURL] = up.URL
 			a := NewAdminPlane(startTestStore(t, NewFakeSecretStore(fields)), AdminOptions{Exec: NewExecAuth(nil), ModelsTimeout: 25 * time.Millisecond})
-			_, err := readTestClient(t, a).FetchUpstreamModels(context.Background(), "")
+			_, err := readTestClient(t, a).FetchUpstreamModels(context.Background(), "", "responses")
 			assertReadError(t, err, 504, "upstream_timeout")
 			select {
 			case <-canceled:
@@ -304,7 +304,7 @@ func TestAliasReadsNeverActivateAndCaptureConcurrentWrites(t *testing.T) {
 			client := readTestClient(t, NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(nil)}))
 			done := make(chan error, 1)
 			go func() {
-				v, e := client.FetchUpstreamModels(context.Background(), "b")
+				v, e := client.FetchUpstreamModels(context.Background(), "b", "responses")
 				if e == nil && (len(v.Models) != 1 || v.Models[0].ID != "b") {
 					e = errors.New("wrong captured models")
 				}
@@ -339,11 +339,11 @@ func TestAliasReadsNeverActivateAndCaptureConcurrentWrites(t *testing.T) {
 				t.Fatalf("read mutation/I/O counts %d %d", secret.patches.Load(), secret.gets.Load())
 			}
 			if operation == "delete" || operation == "rename" {
-				_, err := client.FetchUpstreamModels(context.Background(), "b")
+				_, err := client.FetchUpstreamModels(context.Background(), "b", "responses")
 				assertReadError(t, err, 404, "upstream_alias_not_found")
 			}
 			if operation == "replace" {
-				view, err := client.FetchUpstreamModels(context.Background(), "b")
+				view, err := client.FetchUpstreamModels(context.Background(), "b", "responses")
 				if err != nil || view.Models[0].ID != "a" {
 					t.Fatalf("next read should see replacement: %+v %v", view, err)
 				}
@@ -429,7 +429,7 @@ func TestModelsTotalBudgetIncludesSecretAndCallerCancellation(t *testing.T) {
 	admin := NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(nil), ReadTimeout: 40 * time.Millisecond, ModelsTimeout: time.Second})
 	client := readTestClient(t, admin)
 	started := time.Now()
-	_, err := client.FetchUpstreamModels(context.Background(), "a")
+	_, err := client.FetchUpstreamModels(context.Background(), "a", "responses")
 	assertReadError(t, err, 504, "upstream_timeout")
 	if time.Since(started) > 500*time.Millisecond {
 		t.Fatal("total read budget ignored")

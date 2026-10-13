@@ -31,8 +31,12 @@ func TestReadPreciseStatusCodeMatrix(t *testing.T) {
 			{201, "upstream_not_configured", 502, ""}, {502, "new_code", 502, ""},
 		} {
 			t.Run(path+"/"+tc.code+"/"+http.StatusText(tc.status), func(t *testing.T) {
+				wantQuery := ""
+				if path == "/admin/upstream-models" {
+					wantQuery = "protocol=responses"
+				}
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path != path || r.URL.RawQuery != "" || r.Header.Get("Authorization") != "Bearer admin-canary" {
+					if r.URL.Path != path || r.URL.RawQuery != wantQuery || r.Header.Get("Authorization") != "Bearer admin-canary" {
 						t.Error("wrong request")
 					}
 					w.WriteHeader(tc.status)
@@ -46,7 +50,7 @@ func TestReadPreciseStatusCodeMatrix(t *testing.T) {
 				if path == "/admin/upstreams" {
 					_, err = c.ListUpstreams(context.Background())
 				} else {
-					_, err = c.FetchUpstreamModels(context.Background(), "")
+					_, err = c.FetchUpstreamModels(context.Background(), "", "responses")
 				}
 				want, mapped := tc.want, tc.mapped
 				if path == "/admin/upstreams" && (tc.status == 400 || tc.status == 404 && tc.code == "upstream_alias_not_found" || tc.status == 502 || tc.code == "upstream_timeout") {
@@ -107,7 +111,7 @@ func TestNewReadTimeoutDoesNotMutateOrInheritOldClientBudget(t *testing.T) {
 		rt := &deadlineCaptureRT{}
 		hc := &http.Client{Transport: rt, Timeout: oldTimeout}
 		c, _ := NewHTTPClient("http://gateway-admin:8081", "http://gateway:8080", "token", hc)
-		if _, err := c.FetchUpstreamModels(context.Background(), "relay-a"); err != nil {
+		if _, err := c.FetchUpstreamModels(context.Background(), "relay-a", "responses"); err != nil {
 			t.Fatal(err)
 		}
 		if rt.deadline < 19*time.Second || rt.deadline > 20*time.Second || hc.Timeout != oldTimeout {
@@ -125,7 +129,7 @@ func TestNewReadTimeoutDoesNotMutateOrInheritOldClientBudget(t *testing.T) {
 	c, _ := NewHTTPClient("http://gateway-admin:8081", "http://gateway:8080", "token", &http.Client{Transport: rt})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	_, _ = c.FetchUpstreamModels(ctx, "relay-a")
+	_, _ = c.FetchUpstreamModels(ctx, "relay-a", "responses")
 	if rt.deadline > time.Second {
 		t.Fatal("caller deadline ignored")
 	}
@@ -165,5 +169,38 @@ func TestReadErrorMalformedAndBodyTimeout(t *testing.T) {
 	var e *Error
 	if !errors.As(err, &e) || e.Status != 504 {
 		t.Fatalf("body timeout: %v", err)
+	}
+}
+
+// protocol 本地校验：空/未知值不触达网关；合法值带 alias 时 alias 与 protocol 原样转发。
+func TestFetchUpstreamModelsValidatesProtocolLocally(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.RawQuery != "alias=corp&protocol=messages" {
+			t.Errorf("query %q", r.URL.RawQuery)
+		}
+		_, _ = io.WriteString(w, `{"models":[{"id":"m"}]}`)
+	}))
+	defer srv.Close()
+	c, err := NewHTTPClient(srv.URL, srv.URL, "admin-canary", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, protocol := range []string{"", "other", "Chat"} {
+		_, err := c.FetchUpstreamModels(context.Background(), "", protocol)
+		var e *Error
+		if !errors.As(err, &e) || e.Status != 400 || e.Code != "invalid_argument" {
+			t.Fatalf("protocol %q: %v", protocol, err)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatal("invalid protocol reached gateway")
+	}
+	if _, err := c.FetchUpstreamModels(context.Background(), "corp", "messages"); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("valid query calls=%d", calls.Load())
 	}
 }

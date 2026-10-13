@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -95,25 +96,46 @@ func setUpstreamCredential(h http.Header, p Protocol, slot UpstreamSlot) {
 	h.Set("Authorization", "Bearer "+slot.APIKey)
 }
 
-// dataRoute 在 protocolRoute 之上加 :8080 独有的 GET /v1/models（沿用 Responses 槽）；:8082 不暴露此路径。
-func dataRoute(method, path string) (Protocol, bool) {
+// dataRoute 在 protocolRoute 之上加 :8080 独有的 GET /v1/models；models=true 时目标协议由 protocol 查询参数选定。
+func dataRoute(method, path string) (p Protocol, models, ok bool) {
 	if method == http.MethodGet && path == "/v1/models" {
-		return ProtocolResponses, true
+		return ProtocolResponses, true, true
 	}
-	return protocolRoute(method, path)
+	p, ok = protocolRoute(method, path)
+	return p, false, ok
 }
 
 func (dp *DataPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	p, ok := dataRoute(r.Method, r.URL.Path)
+	p, models, ok := dataRoute(r.Method, r.URL.Path)
 	if !ok {
 		writeError(w, http.StatusNotFound, "not_found", "白名单外路径/方法")
 		return
+	}
+	if models {
+		var valid bool
+		if p, valid = catalogProtocol(r.URL.Query()); !valid {
+			writeError(w, http.StatusBadRequest, "invalid_argument", "protocol 须为 responses、chat 或 messages")
+			return
+		}
 	}
 	snap := dp.store.Load()
 	slot, configured := snap.slot(p)
 	if !configured {
 		writeError(w, http.StatusServiceUnavailable, "protocol_not_configured", "该协议未配置上游")
 		return
+	}
+	if models && r.URL.Query().Has("protocol") {
+		// 只删除网关参数，保留其他参数的原始编码和顺序。
+		parts := strings.Split(r.URL.RawQuery, "&")
+		kept := parts[:0]
+		for _, part := range parts {
+			key, _, _ := strings.Cut(part, "=")
+			key, _ = url.QueryUnescape(key)
+			if key != "protocol" {
+				kept = append(kept, part)
+			}
+		}
+		r.URL.RawQuery = strings.Join(kept, "&")
 	}
 	// 请求体上限：已知 Content-Length 在建立上游请求前拒绝（上游零字节）；
 	// 未知长度（chunked/撒谎）由 MaxBytesReader 兜底截断。
@@ -126,6 +148,9 @@ func (dp *DataPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	newUpstreamProxy(dp.transport, slot.Origin, func(h http.Header) {
 		setUpstreamCredential(h, p, slot)
+		if models && p == ProtocolMessages && h.Get("anthropic-version") == "" {
+			h.Set("anthropic-version", anthropicVersion)
+		}
 	}).ServeHTTP(w, r)
 }
 

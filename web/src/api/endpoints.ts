@@ -188,12 +188,15 @@ export async function deleteProfile(id: string): Promise<void> {
 }
 
 /**
- * 模型名单（控制面代理，id 最小投影）。alias 缺省 = 当前生效上游；
- * 指定 = 该预置上游组（#146）。503=生效槽凭据未配置 / 404=别名未定义 /
- * 502=被拒或端点不支持 / 504=超时。
+ * 模型名单（控制面代理，id 最小投影）。protocol 缺省 = responses；alias 缺省或空 = 该协议默认槽，
+ * 指定 = 该预置上游组（#146）。两者均与激活状态无关，只读、不激活。
+ * 400=protocol 非法 / 503=协议槽未配置 / 404=别名未定义 / 502=被拒或端点不支持 / 504=超时。
  */
-export async function listUpstreamModels(alias?: string): Promise<Schemas['UpstreamModelList']> {
-  const query = alias === undefined || alias === '' ? '' : `?alias=${encodeURIComponent(alias)}`;
+export async function listUpstreamModels(alias?: string, protocol?: GatewayProtocol): Promise<Schemas['UpstreamModelList']> {
+  const params = new URLSearchParams();
+  if (alias !== undefined && alias !== '') params.set('alias', alias);
+  if (protocol !== undefined) params.set('protocol', protocol);
+  const query = params.toString() === '' ? '' : `?${params.toString()}`;
   const res = await authedFetch(`/v1/catalog/upstream-models${query}`);
   return readJson(res);
 }

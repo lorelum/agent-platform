@@ -369,6 +369,7 @@ type fakeGatewayClient struct {
 	models      json.RawMessage
 	gotUpdate   gatewayclient.ConfigUpdate
 	gotAlias    string
+	gotProtocol string
 	group       gatewayclient.UpstreamGroupView
 	gotPut      gatewayclient.UpstreamGroupPut
 	gotRename   string
@@ -378,8 +379,9 @@ type fakeGatewayClient struct {
 	err         error
 }
 
-func (f *fakeGatewayClient) FetchUpstreamModels(_ context.Context, alias string) (gatewayclient.UpstreamModelList, error) {
+func (f *fakeGatewayClient) FetchUpstreamModels(_ context.Context, alias, protocol string) (gatewayclient.UpstreamModelList, error) {
 	f.gotAlias = alias
+	f.gotProtocol = protocol
 	return gatewayclient.UpstreamModelList{Models: f.readModels}, f.err
 }
 func (f *fakeGatewayClient) ListUpstreams(context.Context) (gatewayclient.UpstreamsView, error) {

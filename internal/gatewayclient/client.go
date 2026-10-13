@@ -133,7 +133,7 @@ type HealthResult struct {
 // Client 是 HTTP 层需要的最小 Gateway 能力。
 type Client interface {
 	ListUpstreams(context.Context) (UpstreamsView, error)
-	FetchUpstreamModels(context.Context, string) (UpstreamModelList, error)
+	FetchUpstreamModels(context.Context, string, string) (UpstreamModelList, error)
 	GetConfig(context.Context) (ConfigView, error)
 	UpdateConfig(context.Context, ConfigUpdate) (ConfigView, error)
 	// ActivateUpstream 切换到一个预置上游组（ADR 0010）：只传别名，凭据拷贝在

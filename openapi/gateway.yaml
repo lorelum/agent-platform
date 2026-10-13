@@ -161,8 +161,22 @@ paths:
   /v1/models:
     get:
       operationId: proxyModels
-      summary: 代理 GET /v1/models
+      summary: 代理 GET /v1/models（按协议默认槽）
+      description: >-
+        无调用鉴权（受控内部网络）。protocol 缺省 responses；responses|chat|messages 选择对应协议的当前默认槽，
+        未配置返回 503 protocol_not_configured，不从其他槽补位。protocol 只用于选槽，转发前删除；其余查询参数原样透传
+        （原生代理，不聚合，分页由调用方按上游契约继续）。Responses/Chat 注入上游 Bearer；Messages 注入 x-api-key，
+        缺省补 anthropic-version: 2023-06-01。入站 Authorization、x-api-key 一律不转发。
       security: []
+      parameters:
+        - name: protocol
+          in: query
+          required: false
+          description: 缺省 responses；显式空、未知或重复值返回 400 invalid_argument，上游零触达。
+          schema:
+            type: string
+            enum: [responses, chat, messages]
+            default: responses
       responses:
         "200":
           description: 上游响应原样透传（JSON）
@@ -180,6 +194,12 @@ paths:
                 $ref: "#/components/schemas/Error"
         "503":
           description: protocol_not_configured（对应协议槽未配置，上游零触达）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "400":
+          description: protocol 未知、为空或重复（invalid_argument），上游零触达
           content:
             application/json:
               schema:
@@ -570,18 +590,31 @@ paths:
       operationId: getAdminUpstreamModels
       summary: 只读模型id投影，不激活alias
       description: >-
-        Bearer admin-token。缺省或空alias捕获实际Store快照；非空alias仅一次Secret GET，
-        捕获组凭据供在途请求使用，并发改名/替换/删除不改变捕获值，不重试/不Apply/不Patch。
-        总预算15s含Secret读取，单次上游最多12s；固定GET /v1/models，不转发调用者请求。
-        Proxy=nil，不跟随重定向。origin/key沿用生产矩阵，不放宽。
-        全响应最大1MiB，必须单个JSON文档；仅投影非空trim后id，保留顺序和重复。
+        Bearer admin-token。protocol 缺省 responses，显式值只能是 responses|chat|messages；未知、为空或重复 → 400 invalid_argument，上游零触达。
+        alias 非空：仅一次 Secret GET 捕获该预置组凭据；alias 缺省或空：捕获该协议当前默认槽快照。两者都与激活状态无关，
+        不激活、不改生效槽，不跨槽补位（协议槽未配置 → 503 upstream_not_configured）。
+        目录方式由 protocol 决定：responses/chat 为 OpenAI 目录，GET {origin}/v1/models，Authorization: Bearer，单请求，忽略分页字段；
+        messages 为 Anthropic 目录，GET {origin}/v1/models?limit=1000[&after_id=游标]，x-api-key + anthropic-version: 2023-06-01，
+        按 has_more/last_id 翻页直到 has_more=false；has_more 必须为布尔值，缺失或 null 均失败；
+        has_more=true 且 last_id 为空或与本次游标相同 → 502 upstream_unreachable。
+        预算：总预算15s含Secret读取，各页共享、不随页重置；单次上游请求最多12s；全部页响应体累计读取上限1MiB（超出 → 502 upstream_unreachable）。
+        任一页失败整体失败，不返回部分结果，不重试、不换鉴权、不换协议或组。Proxy=nil，不跟随重定向。origin/key沿用生产矩阵，不放宽。
+        投影：仅保留非空trim后的id，保留顺序与重复，不去重、不聚合跨组或跨协议结果；投影响应同样不超过1MiB。
         错误固定脱敏：400 invalid_argument；404 upstream_alias_not_found；
-        503 upstream_not_configured（快照或Secret缺失）；503 upstream_config_unavailable；
+        503 upstream_not_configured（协议槽或Secret缺失）；503 upstream_config_unavailable；
         504 upstream_config_timeout（Secret）；502 upstream_config_invalid（组值非法）；
         502 upstream_auth_failed（上游401/403）；502 upstream_endpoint_unsupported（404/405）；
-        504 upstream_timeout（请求/读体）；502 upstream_unreachable（网络/TLS/其它状态/非法或过大JSON/无id）。
+        504 upstream_timeout（请求/读体/总预算）；502 upstream_unreachable（网络/TLS/其它状态/非法或过大JSON/分页异常/无id）。
         401 unauthorized仅管理鉴权失败。未知路径404 not_found不等于alias缺失。
       parameters:
+        - name: protocol
+          in: query
+          required: false
+          description: 查询协议，缺省 responses。
+          schema:
+            type: string
+            enum: [responses, chat, messages]
+            default: responses
         - name: alias
           in: query
           required: false
