@@ -23,7 +23,7 @@ func TestPersistFirstBlocksPublicationUntilWriteConfirmed(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("patch did not start")
 	}
-	old := s.Load().UpstreamAPIKey
+	old := s.Load().Responses.APIKey
 	returned := false
 	select {
 	case <-done:
@@ -202,11 +202,11 @@ func TestPersistFirstLateOldWatchCannotUndoConfirmation(t *testing.T) {
 	eventually(t, "new observation registered", func() bool { return src.WatcherCount() > 0 })
 	src.ExternalPatch(map[string]string{PresetBaseURLKey("x"): "https://preset.example"})
 	eventually(t, "new stream event handled", func() bool { return s.Persist().ResourceVersion == "3" })
-	if s.Load().UpstreamAPIKey != "confirmed-new-key" || s.Load().Generation != result.Snapshot.Generation || s.Persist().Status != PersistSynced {
+	if s.Load().Responses.APIKey != "confirmed-new-key" || s.Load().Generation != result.Snapshot.Generation || s.Persist().Status != PersistSynced {
 		t.Fatal("old observer crossed publication barrier")
 	}
 	src.ExternalPatch(map[string]string{SecretKeyUpstreamAPIKey: "real-later-key"})
-	eventually(t, "real later update retained", func() bool { return s.Load().UpstreamAPIKey == "real-later-key" })
+	eventually(t, "real later update retained", func() bool { return s.Load().Responses.APIKey == "real-later-key" })
 }
 
 type lateRelistSource struct {
@@ -243,7 +243,7 @@ func TestPersistFirstLateRelistCannotUndoConfirmation(t *testing.T) {
 	eventually(t, "new observation registered", func() bool { return src.WatcherCount() > 0 })
 	src.ExternalPatch(map[string]string{PresetAPIKeyKey("x"): "preset-key"})
 	eventually(t, "new observation processed", func() bool { return s.Persist().ResourceVersion == "3" })
-	if s.Load().Generation != result.Snapshot.Generation || s.Load().UpstreamAPIKey != "confirmed-new-key" {
+	if s.Load().Generation != result.Snapshot.Generation || s.Load().Responses.APIKey != "confirmed-new-key" {
 		t.Fatal("late relist replaced newer confirmation")
 	}
 }
@@ -326,7 +326,7 @@ func TestPersistFirstQueuedTimeoutIsNotUnknownOrLateWrite(t *testing.T) {
 	}
 	// A subsequent confirmed no-op has passed the expired request in the FIFO.
 	result, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, nil, nil)
-	if err != nil || result.Snapshot.ResourceVersion != "2" || result.Snapshot.UpstreamAPIKey != "request-a-key" {
+	if err != nil || result.Snapshot.ResourceVersion != "2" || result.Snapshot.Responses.APIKey != "request-a-key" {
 		t.Fatalf("expired queued request wrote late: %v", err)
 	}
 }
@@ -339,10 +339,10 @@ func TestPersistFirstLaterCommitBeforeObserverRestartStillWins(t *testing.T) {
 	}
 	s := startConfirmationStore(t, src)
 	result, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, nil, ptr("this-operation-key"))
-	if err != nil || result.Snapshot.ResourceVersion != "2" || result.Snapshot.Generation != 2 || result.Snapshot.UpstreamAPIKey != "this-operation-key" {
+	if err != nil || result.Snapshot.ResourceVersion != "2" || result.Snapshot.Generation != 2 || result.Snapshot.Responses.APIKey != "this-operation-key" {
 		t.Fatalf("own confirmation changed: %v", err)
 	}
-	eventually(t, "update committed while watch paused is replayed", func() bool { return s.Load().UpstreamAPIKey == "later-committed-key" && s.Load().Generation == 3 })
+	eventually(t, "update committed while watch paused is replayed", func() bool { return s.Load().Responses.APIKey == "later-committed-key" && s.Load().Generation == 3 })
 }
 
 type missingConfirmationVersionSource struct {

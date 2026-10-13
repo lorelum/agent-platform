@@ -35,7 +35,7 @@
 | 0019 | [网关管理写采用 persist-first 确认](./0019-gateway-persist-first.md) | Accepted（2026-10-04，#224 关联 #213，产品 B 获批） |
 | 0020 | [Pi 临时执行——信任边界、执行授权生命周期与运行/收集/交付分阶段](./0020-pi-ephemeral-execution.md) | Proposed（2026-10-08，#234；验证门槛未过） |
 | 0021 | [网关三协议分组与执行授权校验](./0021-gateway-protocol-groups-execution-auth.md) | Proposed（2026-10-08，#234；部分取代 0003/0010/0011，保留 0019） |
-| 0022 | [llm-gateway 按协议服务，不适配 agent](./0022-client-neutral-gateway.md) | Accepted（2026-10-13，#264；部分取代 0003/0021，实现与 live 验收未完成） |
+| 0022 | [llm-gateway 按协议服务，不适配 agent](./0022-client-neutral-gateway.md) | Accepted（2026-10-13，#264；部分取代 0003/0021，完整实现与 live 验收未完成） |
 
 ## 关联
 

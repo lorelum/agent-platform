@@ -18,10 +18,9 @@ const DefaultMaxBodyBytes int64 = 32 << 20
 type ConfigSnapshot struct {
 	Generation      uint64
 	ResourceVersion string        // Version of the complete Secret used for this publication, not watch cursor.
-	adminToken      string        // Kept in the same immutable snapshot as the upstream pair.
-	UpstreamOrigin  *url.URL      // responses 槽；已校验 origin-only：scheme+host[:port]，无 path/query/fragment/userinfo
-	UpstreamAPIKey  string        // 原始字节（不 trim；指纹与注入上游的值同源）
-	Chat, Messages  *UpstreamSlot // 可缺省的新槽（ADR 0021 §1）；nil = 未配置
+	adminToken      string        // Kept in the same immutable snapshot as the upstream slots.
+	Responses       *UpstreamSlot // 三槽均可缺省（ADR 0022）；nil = 未配置
+	Chat, Messages  *UpstreamSlot // 同上（ADR 0021 §1）
 	MaxBodyBytes    int64
 	LoadedAt        time.Time
 }
@@ -32,12 +31,12 @@ type UpstreamSlot struct {
 	APIKey string
 }
 
-// slot 返回协议生效槽；ok=false 表示未配置（responses 恒配置）。
+// slot 返回协议生效槽；ok=false 表示未配置。
 func (s *ConfigSnapshot) slot(p Protocol) (UpstreamSlot, bool) {
 	var opt *UpstreamSlot
 	switch p {
 	case ProtocolResponses:
-		return UpstreamSlot{Origin: s.UpstreamOrigin, APIKey: s.UpstreamAPIKey}, true
+		opt = s.Responses
 	case ProtocolChat:
 		opt = s.Chat
 	case ProtocolMessages:
@@ -176,17 +175,14 @@ func validateSecretString(name, v string) error {
 // buildSnapshot 从 Secret 原始字段构造快照；任一字段非法即报错（fail-closed）。
 // 错误只含键名与原因，绝不含字段值。返回的 adminToken 独立于数据面快照
 // （admin token 不参与代理，但缺失即配置不完整，同样 fail-closed）。
+// 三个协议槽均可缺省（ADR 0022）：缺省即未配置，不阻止快照构造。
 func buildSnapshot(fields map[string][]byte, generation uint64, maxBody int64, now time.Time, matrix UpstreamMatrixPolicy) (*ConfigSnapshot, string, error) {
-	origin, err := validateUpstreamOrigin(string(fields[SecretKeyUpstreamBaseURL]), matrix)
-	if err != nil {
-		return nil, "", err
-	}
-	apiKey := string(fields[SecretKeyUpstreamAPIKey])
-	if err := ValidateUpstreamAPIKey(apiKey); err != nil {
-		return nil, "", err
-	}
 	adminToken := string(fields[SecretKeyAdminToken])
 	if err := ValidateAdminToken(adminToken); err != nil {
+		return nil, "", err
+	}
+	responses, err := optionalSlot(fields, ProtocolResponses, matrix)
+	if err != nil {
 		return nil, "", err
 	}
 	chat, err := optionalSlot(fields, ProtocolChat, matrix)
@@ -198,13 +194,12 @@ func buildSnapshot(fields map[string][]byte, generation uint64, maxBody int64, n
 		return nil, "", err
 	}
 	return &ConfigSnapshot{
-		Generation:     generation,
-		UpstreamOrigin: origin,
-		UpstreamAPIKey: apiKey,
-		Chat:           chat,
-		Messages:       messages,
-		MaxBodyBytes:   maxBody,
-		LoadedAt:       now,
+		Generation:   generation,
+		Responses:    responses,
+		Chat:         chat,
+		Messages:     messages,
+		MaxBodyBytes: maxBody,
+		LoadedAt:     now,
 	}, adminToken, nil
 }
 

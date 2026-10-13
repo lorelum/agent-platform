@@ -510,3 +510,44 @@ func upstreamFields(origin string) map[string]string {
 		SecretKeyAdminToken:      "test-admin-token-1",
 	}
 }
+
+// :8080 三协议 POST 各走自己的槽；入站凭据（Bearer/x-api-key/Proxy-Authorization）全部丢弃，
+// 上游凭据按协议注入：responses/chat 用 Bearer，messages 用 x-api-key。
+func TestDataPlaneProtocolRoutesUseOwnSlotAndRewriteCredentials(t *testing.T) {
+	rt := &captureRT{}
+	fields := testFields()
+	fields["chat-upstream-base-url"] = "http://chat.example:3000"
+	fields["chat-upstream-api-key"] = "chat-key"
+	fields["messages-upstream-base-url"] = "http://messages.example:3000"
+	fields["messages-upstream-api-key"] = "messages-key"
+	dp := NewDataPlane(startTestStore(t, NewFakeSecretStore(fields)), DataPlaneOptions{Transport: rt, IdleTimeout: 0})
+	srv := httptest.NewServer(dp)
+	defer srv.Close()
+
+	for _, tc := range []struct {
+		path, host, header, value string
+	}{
+		{"/v1/responses", "upstream.example:3000", "Authorization", "Bearer test-upstream-key-1"},
+		{"/v1/chat/completions", "chat.example:3000", "Authorization", "Bearer chat-key"},
+		{"/v1/messages", "messages.example:3000", "x-api-key", "messages-key"},
+	} {
+		req, _ := http.NewRequest("POST", srv.URL+tc.path, strings.NewReader("{}"))
+		req.Header.Set("Authorization", "Bearer client-junk")
+		req.Header.Set("x-api-key", "client-junk")
+		req.Header.Set("Proxy-Authorization", "Basic client-junk")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		out := rt.at(rt.count() - 1)
+		if out.URL.Host != tc.host || out.Header.Get(tc.header) != tc.value {
+			t.Fatalf("%s: host=%s %s=%q", tc.path, out.URL.Host, tc.header, out.Header.Get(tc.header))
+		}
+		for _, h := range []string{"Authorization", "x-api-key", "Proxy-Authorization"} {
+			if h != tc.header && out.Header.Get(h) != "" {
+				t.Fatalf("%s: 凭据头 %s 泄漏到上游", tc.path, h)
+			}
+		}
+	}
+}

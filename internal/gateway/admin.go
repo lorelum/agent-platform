@@ -583,7 +583,11 @@ func (a *AdminPlane) probe(ctx context.Context) *healthEntry {
 		return e
 	}
 	e.generation = snap.Generation
-	url := snap.UpstreamOrigin.String() + "/v1/models"
+	if snap.Responses == nil {
+		e.detail = "responses 槽未配置，未探测"
+		return e
+	}
+	url := snap.Responses.Origin.String() + "/v1/models"
 
 	pctx, cancel := context.WithTimeout(ctx, a.opts.ProbeTimeout)
 	defer cancel()
@@ -592,7 +596,7 @@ func (a *AdminPlane) probe(ctx context.Context) *healthEntry {
 		e.detail = "探测请求构造失败"
 		return e
 	}
-	req.Header.Set("Authorization", "Bearer "+snap.UpstreamAPIKey)
+	req.Header.Set("Authorization", "Bearer "+snap.Responses.APIKey)
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := a.probeClient.Do(req)

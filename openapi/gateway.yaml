@@ -17,7 +17,7 @@
 #              实例 ID 走响应头 X-Gateway-Instance-Id（所有 :8081 响应），
 #              /admin/health 与 /admin/probe 的响应体保持原结构（旧 CP 严格解码，#241）。
 #
-# 数据面白名单语义：仅 (POST /v1/responses) 与 (GET /v1/models) 精确匹配；
+# 数据面白名单语义：仅 (POST /v1/responses)、(POST /v1/chat/completions)、(POST /v1/messages) 与 (GET /v1/models) 精确匹配；
 # 其余路径、方法、尾斜杠组合一律 404（fail-closed 的白名单选择，
 # 与 control-plane API 对已知路径错误方法返回 405 的约定有意不同）。
 # ============================================================
@@ -41,10 +41,10 @@ info:
       已随 #193 RKE2 迁移收口退役（ADR 0004 状态行 / ADR 0015）。域名解析
       出的实际目的 IP 由 NP 连接期强制（"公网域名解析到私网地址"为明示
       残留缺口）；
-    - 入站 Authorization / Proxy-Authorization 被丢弃，上游 Bearer 由网关注入；
+    - 入站 Authorization / Proxy-Authorization / x-api-key 全部丢弃，上游凭据由网关按协议注入（responses/chat 用 Bearer，messages 用 x-api-key）；
     - SSE 逐块转发：ResponseHeaderTimeout 60s，响应无总时长上限，
       默认 300s 无字节空闲超时（非总时长限制）；
-    - POST /v1/responses 零重试（连接失败/超时/错误均不自动重发）；
+    - 三种协议 POST 请求零重试（连接失败/超时/错误均不自动重发）；
     - 请求体上限默认 32 MiB：Content-Length 超限在建立上游请求前返回 413，
       未知长度由 MaxBytesReader 兜底截断。
 
@@ -52,9 +52,9 @@ info:
 
     三协议生效槽（ADR 0021 §1/§4）：responses 槽 = Secret upstream-base-url / upstream-api-key（零迁移，
     /admin/config 只代表它，响应结构不变）；chat 槽 = chat-upstream-base-url / chat-upstream-api-key；
-    messages 槽 = messages-upstream-base-url / messages-upstream-api-key。新槽可缺省（两键都缺省或为空），
+    messages 槽 = messages-upstream-base-url / messages-upstream-api-key。三个槽均可缺省（两键都缺省或为空），
     只配一半或取值非法与 responses 同规则：启动拒绝、热载保留 last-known-good。三个槽在同一不可变快照，
-    共用一个 generation；按协议端点见 /admin/protocols/{protocol}/*。数据面路由不随本契约变化。
+    共用一个 generation；按协议端点见 /admin/protocols/{protocol}/*。数据面三协议 POST 路由见 paths，各走同名槽。
 servers:
   - name: data-plane
     url: http://gateway:8080
@@ -70,7 +70,7 @@ paths:
   /v1/responses:
     post:
       operationId: proxyResponses
-      summary: 代理 POST /v1/responses（codex wire_api=responses）
+      summary: 代理 POST /v1/responses（Responses 默认槽）
       security: []
       requestBody:
         required: true
@@ -102,6 +102,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "503":
+          description: protocol_not_configured（对应协议槽未配置，上游零触达）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
           description: >
             白名单 fail-closed 的可观察面：未注册的（方法, 路径）组合、尾斜杠、
@@ -111,6 +117,47 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /v1/chat/completions:
+    post:
+      operationId: proxyChatCompletions
+      summary: 代理 POST /v1/chat/completions（Chat 默认槽）
+      security: []
+      requestBody:
+        $ref: '#/paths/~1v1~1responses/post/requestBody'
+      responses:
+        "200":
+          $ref: '#/paths/~1v1~1responses/post/responses/200'
+        "413":
+          $ref: '#/paths/~1v1~1responses/post/responses/413'
+        "502":
+          $ref: '#/paths/~1v1~1responses/post/responses/502'
+        "503":
+          $ref: '#/paths/~1v1~1responses/post/responses/503'
+        "504":
+          $ref: '#/paths/~1v1~1responses/post/responses/504'
+        "404":
+          $ref: '#/paths/~1v1~1responses/post/responses/404'
+
+  /v1/messages:
+    post:
+      operationId: proxyMessages
+      summary: 代理 POST /v1/messages（Messages 默认槽）
+      security: []
+      requestBody:
+        $ref: '#/paths/~1v1~1responses/post/requestBody'
+      responses:
+        "200":
+          $ref: '#/paths/~1v1~1responses/post/responses/200'
+        "413":
+          $ref: '#/paths/~1v1~1responses/post/responses/413'
+        "502":
+          $ref: '#/paths/~1v1~1responses/post/responses/502'
+        "503":
+          $ref: '#/paths/~1v1~1responses/post/responses/503'
+        "504":
+          $ref: '#/paths/~1v1~1responses/post/responses/504'
+        "404":
+          $ref: '#/paths/~1v1~1responses/post/responses/404'
   /v1/models:
     get:
       operationId: proxyModels
@@ -127,6 +174,12 @@ paths:
                 $ref: "#/components/schemas/Error"
         "504":
           description: 等待上游响应头超时
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: protocol_not_configured（对应协议槽未配置，上游零触达）
           content:
             application/json:
               schema:
@@ -886,8 +939,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/HealthzView"
 
-# 执行入口 :8082（ADR 0021 §2）。路径与 :8080 的 /v1/responses 重名，OpenAPI 的
-# paths 无法按端口区分，故用扩展块声明；:8080 的 paths 条目不随之变化。
+# 执行入口 :8082（ADR 0021 §2）。三个路径与 :8080 同名，OpenAPI 的 paths 无法按端口区分，故用扩展块声明。
 x-execution-entry:
   server: { name: exec-plane, url: "http://gateway-exec:8082" }
   description: >

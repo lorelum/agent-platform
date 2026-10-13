@@ -119,7 +119,7 @@ func TestStartStoreBootstrapCtxExpiryDoesNotKillStore(t *testing.T) {
 
 	fake.ExternalPatch(map[string]string{SecretKeyUpstreamAPIKey: "test-upstream-key-2"})
 	eventually(t, "bootstrap ctx 取消后热载仍工作", func() bool {
-		return s.Load().UpstreamAPIKey == "test-upstream-key-2"
+		return s.Load().Responses.APIKey == "test-upstream-key-2"
 	})
 
 	result, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, nil, ptr("test-upstream-key-3"))
@@ -194,7 +194,7 @@ func TestApplyUpstreamPortMatrix(t *testing.T) {
 	if err != nil || !result.Changed || result.Snapshot.Generation != 2 {
 		t.Fatalf("https 直连应接受: changed=%v gen=%d err=%v", result.Changed, result.Snapshot.Generation, err)
 	}
-	if got := s.Load().UpstreamOrigin.String(); got != direct {
+	if got := s.Load().Responses.Origin.String(); got != direct {
 		t.Fatalf("生效 origin: %q", got)
 	}
 
@@ -232,7 +232,7 @@ func TestStartStoreExplicit443InMemory(t *testing.T) {
 	}
 	defer s.Close()
 
-	if got := s.Load().UpstreamOrigin.String(); got != "https://api.example.com" {
+	if got := s.Load().Responses.Origin.String(); got != "https://api.example.com" {
 		t.Fatalf("内存应为规范形（裸 host）: %q", got)
 	}
 	if s.Load().Generation != 1 {
@@ -329,7 +329,7 @@ func TestApplyChangePersists(t *testing.T) {
 	if p := s.Persist(); p.ResourceVersion != "2" {
 		t.Fatalf("resourceVersion 应推进到 2: %+v", p)
 	}
-	if s.Load().UpstreamAPIKey != "test-upstream-key-2" {
+	if s.Load().Responses.APIKey != "test-upstream-key-2" {
 		t.Fatal("内存快照应已切换")
 	}
 	data, _, _ := fake.Get(context.Background())
@@ -350,7 +350,7 @@ func TestWatchExternalPatchHotReload(t *testing.T) {
 		SecretKeyAdminToken:     "test-admin-token-2",
 	})
 	eventually(t, "外部 patch 热载", func() bool {
-		return s.Load().UpstreamAPIKey == "test-upstream-key-2" && s.AdminToken() == "test-admin-token-2"
+		return s.Load().Responses.APIKey == "test-upstream-key-2" && s.AdminToken() == "test-admin-token-2"
 	})
 	if s.Load().Generation != 2 || s.Persist().Status != PersistSynced || s.Persist().ResourceVersion != "2" {
 		t.Fatalf("热载后状态: gen=%d persist=%+v", s.Load().Generation, s.Persist())
@@ -366,14 +366,14 @@ func TestWatchInvalidContentKeepsLastKnownGood(t *testing.T) {
 	if !strings.Contains(s.Persist().LastError, "内容非法") {
 		t.Fatalf("LastError: %+v", s.Persist())
 	}
-	if s.Load().UpstreamOrigin.String() != "http://upstream.example:3000" || s.Load().Generation != 1 {
+	if s.Load().Responses.Origin.String() != "http://upstream.example:3000" || s.Load().Generation != 1 {
 		t.Fatal("应保留 last-known-good")
 	}
 
 	// 恢复后自动重新 ready
 	fake.ExternalPatch(map[string]string{SecretKeyUpstreamBaseURL: "http://upstream2.example:3000"})
 	eventually(t, "恢复后重新 synced 且生效", func() bool {
-		return s.Persist().Status == PersistSynced && s.Load().UpstreamOrigin.String() == "http://upstream2.example:3000"
+		return s.Persist().Status == PersistSynced && s.Load().Responses.Origin.String() == "http://upstream2.example:3000"
 	})
 }
 
@@ -386,7 +386,7 @@ func TestWatchDeleteKeepsLastKnownGood(t *testing.T) {
 	if !strings.Contains(s.Persist().LastError, "删除") {
 		t.Fatalf("LastError 应说明删除: %+v", s.Persist())
 	}
-	if s.Load() == nil || s.Load().UpstreamAPIKey != "test-upstream-key-1" {
+	if s.Load() == nil || s.Load().Responses.APIKey != "test-upstream-key-1" {
 		t.Fatal("删除后应继续持 last-known-good 服务")
 	}
 }
@@ -422,7 +422,7 @@ func TestWatchEchoDedupByContentAndOpaqueRVStreamOrder(t *testing.T) {
 		fake.Emit(Event{Type: EventModified, RV: tc.rv, Data: SecretData{Fields: fieldsToBytes(fields)}})
 		want := uint64(3 + i)
 		eventually(t, "非数字 RV 事件按流序生效 "+tc.rv, func() bool {
-			return s.Load().UpstreamAPIKey == tc.key && s.Load().Generation == want
+			return s.Load().Responses.APIKey == tc.key && s.Load().Generation == want
 		})
 	}
 }
@@ -442,7 +442,7 @@ func TestBookmarkUpdatesOpaqueCursor(t *testing.T) {
 	fields[SecretKeyUpstreamAPIKey] = "test-upstream-key-2"
 	fake.Emit(Event{Type: EventModified, RV: "rv-2", Data: SecretData{Fields: fieldsToBytes(fields)}})
 	eventually(t, "游标后事件仍生效", func() bool {
-		return s.Load().UpstreamAPIKey == "test-upstream-key-2" && s.Load().Generation == 2
+		return s.Load().Responses.APIKey == "test-upstream-key-2" && s.Load().Generation == 2
 	})
 }
 
@@ -467,7 +467,7 @@ func TestLWWExternalWinsWhenWrittenLater(t *testing.T) {
 	eventually(t, "apply 写回完成", func() bool { return s.Persist().Status == PersistSynced })
 	fake.ExternalPatch(map[string]string{SecretKeyUpstreamAPIKey: "test-upstream-key-3"})
 	eventually(t, "外部后写获胜", func() bool {
-		return s.Load().UpstreamAPIKey == "test-upstream-key-3" && s.Persist().ResourceVersion == "3"
+		return s.Load().Responses.APIKey == "test-upstream-key-3" && s.Persist().ResourceVersion == "3"
 	})
 }
 
@@ -481,12 +481,12 @@ func TestPatchFailureThenExternalConvergeRecoversSynced(t *testing.T) {
 	if _, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, nil, ptr("test-upstream-key-2")); err == nil {
 		t.Fatal("unknown write must not succeed")
 	}
-	if s.Load().UpstreamAPIKey != "test-upstream-key-1" {
+	if s.Load().Responses.APIKey != "test-upstream-key-1" {
 		t.Fatal("failed candidate must not publish")
 	}
 	fake.ExternalPatch(map[string]string{SecretKeyUpstreamAPIKey: "test-upstream-key-2"})
 	eventually(t, "external persisted update is applied", func() bool {
-		return s.Load().UpstreamAPIKey == "test-upstream-key-2" && s.Persist().Status == PersistSynced
+		return s.Load().Responses.APIKey == "test-upstream-key-2" && s.Persist().Status == PersistSynced
 	})
 }
 
@@ -521,7 +521,7 @@ func TestWatchErrorTriggersRelist(t *testing.T) {
 	eventually(t, "watch 重连（第二次 Watch 建立）", func() bool { return fake.WatchCallCount() >= 2 })
 	// 重连后 live watch 正常传播外部变更
 	fake.ExternalPatch(map[string]string{SecretKeyUpstreamAPIKey: "test-upstream-key-2"})
-	eventually(t, "重连后事件生效", func() bool { return s.Load().UpstreamAPIKey == "test-upstream-key-2" })
+	eventually(t, "重连后事件生效", func() bool { return s.Load().Responses.APIKey == "test-upstream-key-2" })
 }
 
 func TestUnknownEventTypeNotSilentlyApplied(t *testing.T) {

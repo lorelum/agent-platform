@@ -51,14 +51,14 @@ func TestPersistFirstRESTCommittedButReplyLost(t *testing.T) {
 			store := startConfirmationStore(t, source)
 			result, err := store.ApplyConfirmed(context.Background(), ProtocolResponses, nil, ptr("persisted-target"))
 			if mode == "target" {
-				if err != nil || result.Snapshot.ResourceVersion != "2" || result.Snapshot.UpstreamAPIKey != "persisted-target" {
+				if err != nil || result.Snapshot.ResourceVersion != "2" || result.Snapshot.Responses.APIKey != "persisted-target" {
 					t.Fatalf("lost response target verification: %v", err)
 				}
 			} else if !errors.Is(err, ErrConfigWriteUnknown) {
 				t.Fatalf("expected unknown, got %v", err)
 			}
 			if mode == "overwritten" {
-				eventually(t, "subsequent writer survives stream restart", func() bool { return store.Load().UpstreamAPIKey == "external-after-commit" })
+				eventually(t, "subsequent writer survives stream restart", func() bool { return store.Load().Responses.APIKey == "external-after-commit" })
 			}
 			time.Sleep(20 * time.Millisecond)
 			if writes.Load() != 1 {
