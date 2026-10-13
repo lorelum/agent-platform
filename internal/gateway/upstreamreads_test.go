@@ -94,7 +94,7 @@ func TestReadGroupsSnapshotAndFiltering(t *testing.T) {
 	// Change memory *during* the one Secret GET: the view must use ingress capture.
 	captured := store.Load()
 	other := *captured
-	other.UpstreamAPIKey = "other-key"
+	other.Responses = &UpstreamSlot{Origin: captured.Responses.Origin, APIKey: "other-key"}
 	secret.afterGet = func() { store.snap.Store(&other) }
 	before := secret.gets.Load()
 	client := readTestClient(t, NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(nil)}))

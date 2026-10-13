@@ -124,11 +124,11 @@ func (a *AdminPlane) handleGetUpstreamModels(w http.ResponseWriter, r *http.Requ
 	}
 	var base, key string
 	if alias == "" {
-		if snap == nil {
+		if snap == nil || snap.Responses == nil {
 			writeReadFailure(w, readFail(503, "upstream_not_configured"))
 			return
 		}
-		base, key = snap.UpstreamOrigin.String(), snap.UpstreamAPIKey
+		base, key = snap.Responses.Origin.String(), snap.Responses.APIKey
 	} else {
 		fields, err := a.store.readUpstreamFields(ctx)
 		if err != nil {

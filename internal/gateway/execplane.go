@@ -36,21 +36,6 @@ func NewExecPlane(store *Store, auth *ExecAuth, opts ExecPlaneOptions) *ExecPlan
 	return &ExecPlane{store: store, auth: auth, transport: newUpstreamTransport(opts.DataPlaneOptions), bufCap: opts.MaxBufferBytes}
 }
 
-func execRoute(method, path string) (Protocol, bool) {
-	if method != http.MethodPost {
-		return "", false
-	}
-	switch path {
-	case "/v1/responses":
-		return ProtocolResponses, true
-	case "/v1/chat/completions":
-		return ProtocolChat, true
-	case "/v1/messages":
-		return ProtocolMessages, true
-	}
-	return "", false
-}
-
 // bearerOrAPIKey 取执行令牌：Authorization: Bearer 优先，其次 x-api-key。
 func bearerOrAPIKey(r *http.Request) string {
 	const prefix = "Bearer "
@@ -79,7 +64,7 @@ func (ep *ExecPlane) unreserve(n int64) {
 func reject(w http.ResponseWriter, rej *execReject) { writeError(w, rej.status, rej.code, rej.msg) }
 
 func (ep *ExecPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	p, ok := execRoute(r.Method, r.URL.Path)
+	p, ok := protocolRoute(r.Method, r.URL.Path)
 	if !ok {
 		writeError(w, http.StatusNotFound, "not_found", "白名单外路径/方法")
 		return
@@ -151,14 +136,6 @@ func (ep *ExecPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.ContentLength = int64(len(body))
 	r.TransferEncoding = nil
 	newUpstreamProxy(ep.transport, slot.Origin, func(h http.Header) {
-		// 先删全部入站凭据头（含执行令牌），再按协议注入上游凭据
-		h.Del("Authorization")
-		h.Del("Proxy-Authorization")
-		h.Del("x-api-key")
-		if p == ProtocolMessages {
-			h.Set("x-api-key", slot.APIKey)
-		} else {
-			h.Set("Authorization", "Bearer "+slot.APIKey)
-		}
+		setUpstreamCredential(h, p, slot)
 	}).ServeHTTP(w, r)
 }

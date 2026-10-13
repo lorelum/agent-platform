@@ -104,7 +104,7 @@ func TestProtocolClientAgainstOldGatewayNeverWritesResponses(t *testing.T) {
 		}
 	}
 	data, rv, _ := fake.Get(ctx)
-	if rv != "1" || string(data.Fields[SecretKeyUpstreamAPIKey]) != "test-upstream-key-1" || store.Load().Generation != 1 || store.Load().UpstreamAPIKey != "test-upstream-key-1" {
+	if rv != "1" || string(data.Fields[SecretKeyUpstreamAPIKey]) != "test-upstream-key-1" || store.Load().Generation != 1 || store.Load().Responses.APIKey != "test-upstream-key-1" {
 		t.Fatalf("responses 槽被改写: rv=%s generation=%d", rv, store.Load().Generation)
 	}
 }

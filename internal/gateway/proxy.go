@@ -37,9 +37,8 @@ func (o *DataPlaneOptions) applyDefaults() {
 	}
 }
 
-// DataPlane 是 :8080 数据面：严格白名单代理。
-// 每个（方法, 路径）精确匹配的组合各自构造 per-request ReverseProxy，
-// Director 闭包捕获请求入口的快照——严格保证「在途请求持旧配置完成」。
+// DataPlane 是 :8080 常驻入口：三协议 POST 与 GET /v1/models 白名单代理，无调用鉴权。
+// 每个请求捕获入口快照，在途请求持旧配置完成。
 type DataPlane struct {
 	store     *Store
 	transport http.RoundTripper
@@ -67,21 +66,53 @@ func newUpstreamTransport(opts DataPlaneOptions) http.RoundTripper {
 	return &idleWatchRT{base: base, idle: opts.IdleTimeout}
 }
 
-// allowedRoutes 是数据面白名单（其余一律 404——白名单 fail-closed 语义，
-// 与 control-plane API 的 405 约定有意不同，见 ADR 0003）。
-func allowedRoute(method, path string) bool {
-	return (method == http.MethodPost && path == "/v1/responses") ||
-		(method == http.MethodGet && path == "/v1/models")
+// protocolRoute 是 :8080 与 :8082 共用的协议路由：三个协议的 POST 路径，其余一律拒绝（白名单
+// fail-closed，与 control-plane API 的 405 约定有意不同，见 ADR 0003）。
+func protocolRoute(method, path string) (Protocol, bool) {
+	if method != http.MethodPost {
+		return "", false
+	}
+	switch path {
+	case "/v1/responses":
+		return ProtocolResponses, true
+	case "/v1/chat/completions":
+		return ProtocolChat, true
+	case "/v1/messages":
+		return ProtocolMessages, true
+	}
+	return "", false
+}
+
+// setUpstreamCredential 先删全部入站凭据（Set 而非 Add，杜绝双头），再按协议注入上游凭据：messages 用 x-api-key，其余 Bearer。
+func setUpstreamCredential(h http.Header, p Protocol, slot UpstreamSlot) {
+	h.Del("Authorization")
+	h.Del("Proxy-Authorization")
+	h.Del("x-api-key")
+	if p == ProtocolMessages {
+		h.Set("x-api-key", slot.APIKey)
+		return
+	}
+	h.Set("Authorization", "Bearer "+slot.APIKey)
+}
+
+// dataRoute 在 protocolRoute 之上加 :8080 独有的 GET /v1/models（沿用 Responses 槽）；:8082 不暴露此路径。
+func dataRoute(method, path string) (Protocol, bool) {
+	if method == http.MethodGet && path == "/v1/models" {
+		return ProtocolResponses, true
+	}
+	return protocolRoute(method, path)
 }
 
 func (dp *DataPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !allowedRoute(r.Method, r.URL.Path) {
+	p, ok := dataRoute(r.Method, r.URL.Path)
+	if !ok {
 		writeError(w, http.StatusNotFound, "not_found", "白名单外路径/方法")
 		return
 	}
 	snap := dp.store.Load()
-	if snap == nil { // fail-closed 启动后不应出现；防御性拒绝而非裸转
-		writeError(w, http.StatusServiceUnavailable, "no_configuration", "无生效配置")
+	slot, configured := snap.slot(p)
+	if !configured {
+		writeError(w, http.StatusServiceUnavailable, "protocol_not_configured", "该协议未配置上游")
 		return
 	}
 	// 请求体上限：已知 Content-Length 在建立上游请求前拒绝（上游零字节）；
@@ -93,17 +124,9 @@ func (dp *DataPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, snap.MaxBodyBytes)
 	}
-	dp.proxyFor(snap).ServeHTTP(w, r)
-}
-
-// proxyFor 构造捕获 snap 的转发器（每请求一个轻量 struct；SSE 长流下开销可忽略）。
-func (dp *DataPlane) proxyFor(snap *ConfigSnapshot) http.Handler {
-	return newUpstreamProxy(dp.transport, snap.UpstreamOrigin, func(h http.Header) {
-		// 凭据重写：丢弃入站凭据（Set 而非 Add，杜绝双 Authorization header）
-		h.Del("Authorization")
-		h.Del("Proxy-Authorization")
-		h.Set("Authorization", "Bearer "+snap.UpstreamAPIKey)
-	})
+	newUpstreamProxy(dp.transport, slot.Origin, func(h http.Header) {
+		setUpstreamCredential(h, p, slot)
+	}).ServeHTTP(w, r)
 }
 
 // newUpstreamProxy 是 :8080 与 :8082 共用的转发内核：上游 URL = origin-only 基址 +

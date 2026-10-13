@@ -200,9 +200,9 @@ func loadConfig() (runtimeConfig, error) {
 		baseURL := os.Getenv(envStaticBaseURL)
 		apiKey := os.Getenv(envStaticAPIKey)
 		adminToken := os.Getenv(envStaticAdminTok)
-		if baseURL == "" || apiKey == "" || adminToken == "" {
-			return c, fmt.Errorf("static 源需要 %s/%s/%s 全部设置（仅本地开发冒烟）",
-				envStaticBaseURL, envStaticAPIKey, envStaticAdminTok)
+		if adminToken == "" || (baseURL == "") != (apiKey == "") {
+			return c, fmt.Errorf("static 源需要 %s；%s 与 %s 须同时设置或同时留空（responses 槽可缺省）",
+				envStaticAdminTok, envStaticBaseURL, envStaticAPIKey)
 		}
 		// static 是显式选择的本地冒烟源：上游通常是 localhost/httptest 随机
 		// 端口，在生产矩阵（环回拒绝 + 端口白名单）下必然 fail-closed——

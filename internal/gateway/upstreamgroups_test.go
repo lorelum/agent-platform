@@ -55,7 +55,7 @@ func TestPutUpstreamGroupIsIdempotentAndKeepsGeneration(t *testing.T) {
 		t.Fatalf("Secret 未写入该组: %q", got)
 	}
 	// 组操作不碰生效槽：generation 与快照取值都不变
-	if after := store.Load(); after.Generation != before || after.UpstreamAPIKey != "test-upstream-key-1" {
+	if after := store.Load(); after.Generation != before || after.Responses.APIKey != "test-upstream-key-1" {
 		t.Fatalf("生效槽被扰动: before=%d after=%+v", before, after.Generation)
 	}
 
@@ -187,10 +187,10 @@ func TestUpstreamGroupLifecycleKeepsActiveSlotIntact(t *testing.T) {
 		t.Fatal(err)
 	}
 	after := store.Load()
-	if after.Generation != before.Generation || after.UpstreamAPIKey != before.UpstreamAPIKey ||
-		after.UpstreamOrigin.String() != before.UpstreamOrigin.String() {
+	if after.Generation != before.Generation || after.Responses.APIKey != before.Responses.APIKey ||
+		after.Responses.Origin.String() != before.Responses.Origin.String() {
 		t.Fatalf("生效槽被扰动: before=%+v after generation=%d key=%q origin=%s",
-			before.Generation, after.Generation, after.UpstreamAPIKey, after.UpstreamOrigin)
+			before.Generation, after.Generation, after.Responses.APIKey, after.Responses.Origin)
 	}
 }
 

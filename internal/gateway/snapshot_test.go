@@ -148,8 +148,8 @@ func TestBuildSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildSnapshot: %v", err)
 	}
-	if snap.Generation != 7 || snap.UpstreamOrigin.String() != "http://upstream.example:3000" ||
-		snap.UpstreamAPIKey != "test-upstream-key-1" || snap.MaxBodyBytes != 4096 || !snap.LoadedAt.Equal(now) {
+	if snap.Generation != 7 || snap.Responses.Origin.String() != "http://upstream.example:3000" ||
+		snap.Responses.APIKey != "test-upstream-key-1" || snap.MaxBodyBytes != 4096 || !snap.LoadedAt.Equal(now) {
 		t.Fatalf("快照字段不符: %+v", snap)
 	}
 	if tok != "test-admin-token-1" {

@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+
+	"github.com/lorelum/agent-platform/internal/gatewayclient"
 )
 
 // ADR 0021 §1/§4：chat / messages 两个可缺省槽与 responses 共用一个快照与 generation。
@@ -220,4 +222,85 @@ func sortedKeys(m map[string]json.RawMessage) []string {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+func TestEmptyResponsesKeepsAdminAndOtherProtocolsServing(t *testing.T) {
+	for _, messagesConfigured := range []bool{false, true} {
+		name := "all-empty"
+		if messagesConfigured {
+			name = "messages-only"
+		}
+		t.Run(name, func(t *testing.T) {
+			fields := map[string]string{SecretKeyAdminToken: testAdminToken}
+			if messagesConfigured {
+				fields["messages-upstream-base-url"] = "http://messages.example:3000"
+				fields["messages-upstream-api-key"] = "test-messages-key"
+			}
+			fake := NewFakeSecretStore(fields)
+			store := startTestStore(t, fake)
+			probeRT := &captureRT{}
+			admin := NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(nil)})
+			admin.probeClient.Transport = probeRT
+			srv := httptest.NewServer(admin.Handler())
+			defer srv.Close()
+			if code, _ := adminDo(t, srv, "GET", "/healthz", "", false); code != http.StatusOK {
+				t.Fatalf("/healthz = %d", code)
+			}
+			client, err := gatewayclient.NewHTTPClient(srv.URL, srv.URL, testAdminToken, srv.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			view, err := client.GetConfig(t.Context())
+			if err != nil || view.UpstreamBaseURL != "" || view.APIKey.Configured {
+				t.Fatalf("empty config: %+v, %v", view, err)
+			}
+			for _, health := range []func(context.Context) (gatewayclient.HealthResult, error){client.GetHealth, client.Probe} {
+				result, err := health(t.Context())
+				if err != nil || result.StatusCode != http.StatusServiceUnavailable || result.View.Status != "upstream-error" || result.View.Detail == nil || *result.View.Detail != "responses 槽未配置，未探测" {
+					t.Fatalf("unconfigured health: %+v, %v", result, err)
+				}
+			}
+			if probeRT.count() != 0 {
+				t.Fatal("unconfigured Responses must not be probed")
+			}
+			rt := &captureRT{}
+			dp := httptest.NewServer(NewDataPlane(store, DataPlaneOptions{Transport: rt}))
+			defer dp.Close()
+			for _, route := range []struct{ method, path string }{
+				{"POST", "/v1/responses"}, {"POST", "/v1/chat/completions"}, {"GET", "/v1/models"}, {"POST", "/v1/messages"},
+			} {
+				req, err := http.NewRequest(route.method, dp.URL+route.path, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp, err := dp.Client().Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if messagesConfigured && route.path == "/v1/messages" {
+					resp.Body.Close()
+					if resp.StatusCode != http.StatusOK || rt.count() != 1 || rt.at(0).URL.Host != "messages.example:3000" {
+						t.Fatalf("configured Messages: status=%d, upstream=%d", resp.StatusCode, rt.count())
+					}
+					continue
+				}
+				var body map[string]string
+				err = json.NewDecoder(resp.Body).Decode(&body)
+				resp.Body.Close()
+				if err != nil || resp.StatusCode != http.StatusServiceUnavailable || body["code"] != "protocol_not_configured" || rt.count() != 0 {
+					t.Fatalf("%s: status=%d, body=%v, upstream=%d, error=%v", route.path, resp.StatusCode, body, rt.count(), err)
+				}
+			}
+			view, err = client.UpdateConfig(t.Context(), gatewayclient.ConfigUpdate{
+				UpstreamBaseURL: ptr("http://responses.example:3000"), APIKey: ptr("test-responses-key"),
+			})
+			if err != nil || view.UpstreamBaseURL != "http://responses.example:3000" || !view.APIKey.Configured {
+				t.Fatalf("configure empty Responses: %+v, %v", view, err)
+			}
+			data, _, err := fake.Get(t.Context())
+			if err != nil || string(data.Fields[SecretKeyUpstreamBaseURL]) != view.UpstreamBaseURL || store.Load().Responses == nil {
+				t.Fatal("successful config must be persisted and published")
+			}
+		})
+	}
 }

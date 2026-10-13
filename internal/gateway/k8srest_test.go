@@ -446,7 +446,7 @@ func TestK8sRESTStoreRecoversAfterErrorFrame(t *testing.T) {
 	})
 	// 重建后热载仍工作
 	api.ExternalPatch(map[string][]byte{SecretKeyUpstreamAPIKey: []byte("test-upstream-key-2")})
-	eventually(t, "恢复后热载", func() bool { return s.Load().UpstreamAPIKey == "test-upstream-key-2" })
+	eventually(t, "恢复后热载", func() bool { return s.Load().Responses.APIKey == "test-upstream-key-2" })
 }
 
 func TestK8sRESTWatch410Gone(t *testing.T) {
@@ -736,7 +736,7 @@ func TestK8sRESTActivateUpstreamAlias(t *testing.T) {
 	if result.Snapshot.ResourceVersion != "2" || result.Persistence.ResourceVersion != "2" {
 		t.Fatalf("activation must return its confirmed source version: %+v", result.Persistence)
 	}
-	if got := s.Load().UpstreamOrigin.String(); got != "http://preset.example:3000" {
+	if got := s.Load().Responses.Origin.String(); got != "http://preset.example:3000" {
 		t.Fatalf("快照未切到预置组: %s", got)
 	}
 	eventually(t, "写回同步", func() bool { return s.Persist().Status == PersistSynced })
