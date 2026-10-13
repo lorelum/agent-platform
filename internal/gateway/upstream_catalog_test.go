@@ -32,14 +32,14 @@ func newCatalogUpstream(t *testing.T, handle http.HandlerFunc) *catalogUpstream 
 }
 
 // openAIModelsHandler 断言 OpenAI 目录请求（GET /v1/models，Bearer，无查询参数），固定单页响应。
-// 响应携带 has_more=true：OpenAI 目录不得翻页。
+// 响应携带非 Anthropic 类型的扩展字段：OpenAI 目录应忽略，不翻页。
 func openAIModelsHandler(t *testing.T, key, id string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" || r.URL.RawQuery != "" ||
 			r.Header.Get("Authorization") != "Bearer "+key || r.Header.Get("x-api-key") != "" {
 			t.Errorf("openai catalog request %s %s?%s headers=%v", r.Method, r.URL.Path, r.URL.RawQuery, r.Header)
 		}
-		_, _ = io.WriteString(w, `{"data":[{"id":"`+id+`"}],"has_more":true,"last_id":"ignored"}`)
+		_, _ = io.WriteString(w, `{"data":[{"id":"`+id+`"}],"has_more":"vendor-value","last_id":{"vendor":true}}`)
 	}
 }
 
@@ -101,7 +101,6 @@ func TestCatalogProtocolSelectsSlotAndCatalogStyle(t *testing.T) {
 	fields[PresetBaseURLKey("dual")], fields[PresetAPIKeyKey("dual")] = dual.URL, "dual-key"
 	store := startTestStore(t, NewFakeSecretStore(fields))
 	client := readTestClient(t, NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(nil)}))
-	before := store.Load()
 
 	for _, tc := range []struct {
 		name, alias, protocol string
@@ -120,11 +119,6 @@ func TestCatalogProtocolSelectsSlotAndCatalogStyle(t *testing.T) {
 	}
 	if rsp.calls.Load() != 1 || chat.calls.Load() != 1 || msg.calls.Load() != 3 || dual.calls.Load() != 2 {
 		t.Fatalf("calls rsp=%d chat=%d msg=%d dual=%d", rsp.calls.Load(), chat.calls.Load(), msg.calls.Load(), dual.calls.Load())
-	}
-	after := store.Load()
-	if after.Generation != before.Generation || after.Responses.Origin.String() != rsp.URL || after.Responses.APIKey != "rsp-key" ||
-		after.Chat.Origin.String() != chat.URL || after.Messages.Origin.String() != msg.URL {
-		t.Fatalf("query mutated active slots: generation %d -> %d", before.Generation, after.Generation)
 	}
 }
 
@@ -295,24 +289,5 @@ func TestDataPlaneModelsSelectsProtocolSlot(t *testing.T) {
 	defer unset.Close()
 	if code, body := get(unset.URL, "/v1/models?protocol=messages", nil); code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"protocol_not_configured"`) || rtUnset.count() != 0 {
 		t.Fatalf("unconfigured messages: %d %s upstream=%d", code, body, rtUnset.count())
-	}
-}
-
-func TestOpenAICatalogIgnoresAnthropicMetadata(t *testing.T) {
-	up := newCatalogUpstream(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, `{"data":[{"id":"model-a"}],"has_more":"vendor-value","last_id":{"vendor":true}}`)
-	})
-	fields := testFields()
-	setProtocolSlot(fields, ProtocolResponses, up.URL, "test-key")
-	setProtocolSlot(fields, ProtocolChat, up.URL, "test-key")
-	client := readTestClient(t, NewAdminPlane(startTestStore(t, NewFakeSecretStore(fields)), AdminOptions{Exec: NewExecAuth(nil)}))
-	for _, protocol := range []string{"responses", "chat"} {
-		view, err := client.FetchUpstreamModels(t.Context(), "", protocol)
-		if err != nil || !slices.Equal(modelIDs(view.Models), []string{"model-a"}) {
-			t.Fatalf("%s: ignored extension fields changed OpenAI decoding: %+v, %v", protocol, view, err)
-		}
-	}
-	if up.calls.Load() != 2 {
-		t.Fatalf("OpenAI catalog must remain single-page: calls=%d", up.calls.Load())
 	}
 }

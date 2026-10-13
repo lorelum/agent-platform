@@ -96,18 +96,10 @@ func setUpstreamCredential(h http.Header, p Protocol, slot UpstreamSlot) {
 	h.Set("Authorization", "Bearer "+slot.APIKey)
 }
 
-// dataRoute 在 protocolRoute 之上加 :8080 独有的 GET /v1/models；models=true 时目标协议由 protocol 查询参数选定。
-func dataRoute(method, path string) (p Protocol, models, ok bool) {
-	if method == http.MethodGet && path == "/v1/models" {
-		return ProtocolResponses, true, true
-	}
-	p, ok = protocolRoute(method, path)
-	return p, false, ok
-}
-
 func (dp *DataPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	p, models, ok := dataRoute(r.Method, r.URL.Path)
-	if !ok {
+	p, ok := protocolRoute(r.Method, r.URL.Path)
+	models := r.Method == http.MethodGet && r.URL.Path == "/v1/models"
+	if !ok && !models {
 		writeError(w, http.StatusNotFound, "not_found", "白名单外路径/方法")
 		return
 	}

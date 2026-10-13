@@ -61,13 +61,8 @@ func (c *HTTPClient) listUpstreams(ctx context.Context, op string) (UpstreamsVie
 	return view, nil
 }
 
-// FetchUpstreamModels 读 /admin/upstream-models。protocol 必须是三协议之一（本地校验，不触达网关）；
-// alias 为空即该协议的默认槽。
 func (c *HTTPClient) FetchUpstreamModels(ctx context.Context, alias, protocol string) (UpstreamModelList, error) {
 	op := "/admin/upstream-models"
-	if !validProtocol(protocol) || (alias != "" && !validAlias(alias)) {
-		return UpstreamModelList{}, &Error{Operation: op, Status: 400, Code: "invalid_argument"}
-	}
 	query := url.Values{"protocol": {protocol}}
 	if alias != "" {
 		query.Set("alias", alias)
@@ -88,13 +83,6 @@ func (c *HTTPClient) FetchUpstreamModels(ctx context.Context, alias, protocol st
 	return view, nil
 }
 
-func validProtocol(protocol string) bool {
-	switch protocol {
-	case "responses", "chat", "messages":
-		return true
-	}
-	return false
-}
 func readProtocolError(op string) error {
 	return &Error{Operation: op, Status: 502, Err: errors.New("gateway read protocol mismatch")}
 }

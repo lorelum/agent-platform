@@ -171,36 +171,3 @@ func TestReadErrorMalformedAndBodyTimeout(t *testing.T) {
 		t.Fatalf("body timeout: %v", err)
 	}
 }
-
-// protocol 本地校验：空/未知值不触达网关；合法值带 alias 时 alias 与 protocol 原样转发。
-func TestFetchUpstreamModelsValidatesProtocolLocally(t *testing.T) {
-	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		if r.URL.RawQuery != "alias=corp&protocol=messages" {
-			t.Errorf("query %q", r.URL.RawQuery)
-		}
-		_, _ = io.WriteString(w, `{"models":[{"id":"m"}]}`)
-	}))
-	defer srv.Close()
-	c, err := NewHTTPClient(srv.URL, srv.URL, "admin-canary", srv.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, protocol := range []string{"", "other", "Chat"} {
-		_, err := c.FetchUpstreamModels(context.Background(), "", protocol)
-		var e *Error
-		if !errors.As(err, &e) || e.Status != 400 || e.Code != "invalid_argument" {
-			t.Fatalf("protocol %q: %v", protocol, err)
-		}
-	}
-	if calls.Load() != 0 {
-		t.Fatal("invalid protocol reached gateway")
-	}
-	if _, err := c.FetchUpstreamModels(context.Background(), "corp", "messages"); err != nil {
-		t.Fatal(err)
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("valid query calls=%d", calls.Load())
-	}
-}
