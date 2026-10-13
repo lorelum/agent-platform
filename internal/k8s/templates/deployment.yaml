@@ -21,6 +21,8 @@ spec:
       labels:
         worker: {{ .ID }}
     spec:
+      # 用户命名空间：procMount: Unmasked 的前置条件（apiserver 校验）。
+      hostUsers: false
       containers:
       - name: codex
         image: {{ .Image }}
@@ -28,11 +30,14 @@ spec:
         # bwrap（codex 沙箱）需要 userns/mount 系统调用，容器默认 seccomp+AppArmor
         # 会拦截（B3.5 实测：Failed to make / slave: Permission denied → 只读降级）。
         # 双放行换取内层沙箱可用；容器保持非特权，外层隔离由 k8s 容器边界承担。
+        # bubblewrap 0.12（trixie）的 codex 沙箱会挂载新 procfs（--proc）；被运行时屏蔽的
+        # /proc 使内核拒绝该挂载（EPERM）。hostUsers:false + procMount Unmasked 实测可用。
         securityContext:
           seccompProfile:
             type: Unconfined
           appArmorProfile:
             type: Unconfined
+          procMount: Unmasked
         command: ["/bin/sh", "-c"]
         args:
         - |
