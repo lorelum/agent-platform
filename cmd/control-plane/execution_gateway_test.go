@@ -32,7 +32,7 @@ func execGatewayStub(t *testing.T, reply func(n int32) (status int, withInstance
 		w.WriteHeader(status)
 	}))
 	t.Cleanup(server.Close)
-	client, err := gatewayclient.NewHTTPClient(server.URL, server.URL, "test-admin-token", server.Client())
+	client, err := gatewayclient.NewHTTPClient(server.URL, "test-admin-token", server.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func hangingGatewayStub(t *testing.T, hangs int32, timeout time.Duration) (*gate
 	}))
 	t.Cleanup(server.Close)
 	t.Cleanup(func() { close(release) })
-	client, err := gatewayclient.NewHTTPClient(server.URL, server.URL, "test-admin-token", &http.Client{Timeout: timeout})
+	client, err := gatewayclient.NewHTTPClient(server.URL, "test-admin-token", &http.Client{Timeout: timeout})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestWaitExecutionGatewayInstanceRetriesConnectionFailureWithinBudget(t *tes
 	closed := httptest.NewServer(http.NotFoundHandler())
 	url := closed.URL
 	closed.Close()
-	gw, err := gatewayclient.NewHTTPClient(url, url, "test-admin-token", nil)
+	gw, err := gatewayclient.NewHTTPClient(url, "test-admin-token", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

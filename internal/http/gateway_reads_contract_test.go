@@ -88,7 +88,7 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 	defer store.Close()
 	admin := httptest.NewServer(gateway.NewAdminPlane(store, gateway.AdminOptions{Exec: gateway.NewExecAuth(nil), Log: log.New(&logs, "", 0)}).Handler())
 	defer admin.Close()
-	client, err := gatewayclient.NewHTTPClient(admin.URL, admin.URL, "synthetic-admin-token", admin.Client())
+	client, err := gatewayclient.NewHTTPClient(admin.URL, "synthetic-admin-token", admin.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 	}
 	secretStatus.Store(200)
 	// Management auth does not become a caller 401 or an upstream credential error.
-	badClient, _ := gatewayclient.NewHTTPClient(admin.URL, admin.URL, "wrong-admin-token", admin.Client())
+	badClient, _ := gatewayclient.NewHTTPClient(admin.URL, "wrong-admin-token", admin.Client())
 	cp.gateway = badClient
 	for _, path := range []string{"/v1/gateway/upstreams", "/v1/catalog/upstream-models"} {
 		rec = doReq(t, cp.Handler(), "GET", path, "cp-token")
@@ -171,7 +171,7 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 		clone.URL = &u
 		handler.ServeHTTP(w, clone)
 	}))
-	oldClient, err := gatewayclient.NewHTTPClient(old.URL, old.URL, "synthetic-admin-token", old.Client())
+	oldClient, err := gatewayclient.NewHTTPClient(old.URL, "synthetic-admin-token", old.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,12 +194,14 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 		handler.ServeHTTP(w, r)
 	}))
 	defer preProtocol.Close()
-	if cp.gateway, err = gatewayclient.NewHTTPClient(preProtocol.URL, preProtocol.URL, "synthetic-admin-token", preProtocol.Client()); err != nil {
+	if cp.gateway, err = gatewayclient.NewHTTPClient(preProtocol.URL, "synthetic-admin-token", preProtocol.Client()); err != nil {
 		t.Fatal(err)
 	}
 	for _, req := range []struct{ method, path, body string }{
 		{"GET", "/v1/gateway/protocols/chat/config", ""},
+		{"GET", "/v1/gateway/protocols/responses/config", ""},
 		{"PUT", "/v1/gateway/protocols/chat/config", `{"apiKey":"synthetic-chat-key"}`},
+		{"PUT", "/v1/gateway/protocols/responses/config", `{"apiKey":"synthetic-responses-key"}`},
 		{"POST", "/v1/gateway/protocols/responses/upstreams/relay/activate", ""},
 	} {
 		rec = doBodyReq(t, cp.Handler(), req.method, req.path, "cp-token", req.body)
@@ -264,7 +266,7 @@ func TestReadContractsDeclareActualDTOsAndErrors(t *testing.T) {
 func TestGatewayReadDependencyTimeoutThroughCP(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 	defer srv.Close()
-	c, _ := gatewayclient.NewHTTPClient(srv.URL, srv.URL, "token", srv.Client())
+	c, _ := gatewayclient.NewHTTPClient(srv.URL, "token", srv.Client())
 	cp := newTestServer(t, "cp-token")
 	cp.gateway = c
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)

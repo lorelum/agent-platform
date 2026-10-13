@@ -34,7 +34,7 @@ func TestExecutionInstanceReadsHeaderFromAdminConfigOnly(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	client, err := NewHTTPClient(server.URL, server.URL, "fixture-token", server.Client())
+	client, err := NewHTTPClient(server.URL, "fixture-token", server.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestExecutionInstanceErrorsKeepRemoteStatusOrCode(t *testing.T) {
 				w.WriteHeader(tc.status)
 			}))
 			t.Cleanup(server.Close)
-			client, err := NewHTTPClient(server.URL, server.URL, "fixture-token", server.Client())
+			client, err := NewHTTPClient(server.URL, "fixture-token", server.Client())
 			if err != nil {
 				t.Fatal(err)
 			}

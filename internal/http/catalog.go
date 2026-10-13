@@ -274,11 +274,23 @@ func (s *Server) handleUpstreamModels(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid upstream alias")
 		return
 	}
+	protocol := "responses"
+	if vals, given := r.URL.Query()["protocol"]; given {
+		if len(vals) != 1 {
+			writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "protocol must be given once")
+			return
+		}
+		protocol = vals[0]
+	}
+	if protocol != "responses" && protocol != "chat" && protocol != "messages" {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid query protocol")
+		return
+	}
 	gw, ok := s.gatewayClientOrError(w)
 	if !ok {
 		return
 	}
-	view, err := gw.FetchUpstreamModels(r.Context(), alias)
+	view, err := gw.FetchUpstreamModels(r.Context(), alias, protocol)
 	if err != nil {
 		s.logUpstreamReadError("fetch upstream models", err)
 		writeMappedAPIError(w, err)

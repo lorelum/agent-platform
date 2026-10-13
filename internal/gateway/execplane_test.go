@@ -593,7 +593,7 @@ func TestExecInflightCompletesWhenControlPlaneAndAdminAreGone(t *testing.T) {
 // 响应体逐字段与现状一致，实例 ID 只在响应头。
 func TestLegacyCPStrictDecodeReadsHealthAndProbe(t *testing.T) {
 	env := newExecEnv(t, execEnvOpts{})
-	client, err := gatewayclient.NewHTTPClient(env.admin.URL, env.admin.URL, testAdminToken, env.admin.Client())
+	client, err := gatewayclient.NewHTTPClient(env.admin.URL, testAdminToken, env.admin.Client())
 	if err != nil {
 		t.Fatal(err)
 	}

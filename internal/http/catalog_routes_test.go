@@ -3,8 +3,11 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
@@ -208,5 +211,70 @@ func TestGetCatalogActivationRoute(t *testing.T) {
 	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-none/catalog-profile", "test-token")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("404=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// protocol 查询参数（#266）：CP 缺省 responses，显式值经真实 gatewayclient 原样到达网关；
+// 重复或空值在边界拒绝，网关零触达。
+func TestUpstreamModelsProtocolForwarding(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		queries []string
+	)
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		queries = append(queries, r.URL.RawQuery)
+		mu.Unlock()
+		if r.Header.Get("Authorization") != "Bearer gw-admin" {
+			t.Errorf("admin token not sent to gateway")
+		}
+		_, _ = io.WriteString(w, `{"models":[{"id":"m"}]}`)
+	}))
+	defer gw.Close()
+	calls := func() int { mu.Lock(); defer mu.Unlock(); return len(queries) }
+	last := func() string { mu.Lock(); defer mu.Unlock(); return queries[len(queries)-1] }
+	client, err := gatewayclient.NewHTTPClient(gw.URL, "gw-admin", gw.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServer(t, "test-token")
+	s.gateway = client
+	for _, tc := range []struct {
+		path, wantQuery string
+		status          int
+		code            string
+	}{
+		{"/v1/catalog/upstream-models", "protocol=responses", http.StatusOK, ""},
+		{"/v1/catalog/upstream-models?protocol=messages", "protocol=messages", http.StatusOK, ""},
+		{"/v1/catalog/upstream-models?alias=corp&protocol=chat", "alias=corp&protocol=chat", http.StatusOK, ""},
+		{"/v1/catalog/upstream-models?protocol=", "", http.StatusBadRequest, "INVALID_ARGUMENT"},
+		{"/v1/catalog/upstream-models?protocol=bogus", "", http.StatusBadRequest, "INVALID_ARGUMENT"},
+		{"/v1/catalog/upstream-models?protocol=chat&protocol=messages", "", http.StatusBadRequest, "INVALID_ARGUMENT"},
+	} {
+		before := calls()
+		rec := doReq(t, s.Handler(), "GET", tc.path, "test-token")
+		if rec.Code != tc.status || (tc.code != "" && decodeError(t, rec).Error.Code != tc.code) {
+			t.Fatalf("%s: %d %s", tc.path, rec.Code, rec.Body.String())
+		}
+		if tc.wantQuery == "" {
+			if calls() != before {
+				t.Fatalf("%s reached gateway", tc.path)
+			}
+			continue
+		}
+		if calls() != before+1 || last() != tc.wantQuery {
+			t.Fatalf("%s: gateway calls=%d query=%q", tc.path, calls()-before, last())
+		}
+	}
+}
+
+func TestUpstreamModelsInvalidProtocolBeforeGatewayDependency(t *testing.T) {
+	s := newTestServer(t, "test-token")
+	s.gateway = nil
+	for _, query := range []string{"protocol=", "protocol=unknown"} {
+		rec := doReq(t, s.Handler(), "GET", "/v1/catalog/upstream-models?"+query, "test-token")
+		if rec.Code != http.StatusBadRequest || decodeError(t, rec).Error.Code != "INVALID_ARGUMENT" {
+			t.Fatalf("%s: invalid protocol returned dependency failure: %d %s", query, rec.Code, rec.Body.String())
+		}
 	}
 }

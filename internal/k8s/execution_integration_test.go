@@ -145,7 +145,7 @@ func newExecFixture(t *testing.T) *execFixture {
 		return false, nil, nil
 	})
 	f.svc = service.New(db, files, environment.New(db, nil, nil, "agent-admission", nil), slog.New(slog.NewTextHandler(&f.logs, nil)))
-	client, err := gatewayclient.NewHTTPClient(admin.URL, admin.URL, f.adminToken, nil)
+	client, err := gatewayclient.NewHTTPClient(admin.URL, f.adminToken, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +317,7 @@ func TestExecutionLostCreateReplyAndRestart(t *testing.T) {
 	if saved.PodUID == "" || !saved.CreationStarted {
 		t.Fatal("lost create reply not recovered")
 	}
-	client, err := gatewayclient.NewHTTPClient(f.adminURL, f.adminURL, f.adminToken, nil)
+	client, err := gatewayclient.NewHTTPClient(f.adminURL, f.adminToken, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -583,7 +583,7 @@ func TestExecutionProductionHTTPRouteAcceptsWhenWired(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := service.New(f.db, f.files, environment.New(f.db, executionRegistry{f.e.RuntimeImage}, nil, "agent-admission", []string{"ghcr.io/example/"}), nil)
-	client, err := gatewayclient.NewHTTPClient(f.adminURL, f.adminURL, f.adminToken, nil)
+	client, err := gatewayclient.NewHTTPClient(f.adminURL, f.adminToken, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -667,7 +667,7 @@ func TestExecutionRestartConsumesPendingCancelWithoutResigning(t *testing.T) {
 	}
 	f.db = reopened
 	t.Cleanup(func() { reopened.Close() })
-	client, err := gatewayclient.NewHTTPClient(f.adminURL, f.adminURL, f.adminToken, nil)
+	client, err := gatewayclient.NewHTTPClient(f.adminURL, f.adminToken, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

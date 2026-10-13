@@ -176,26 +176,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/gateway/models": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * 获取 Gateway 可用模型
-         * @description 通过 Gateway 数据面 GET /v1/models 获取模型列表，不携带 admin token。
-         */
-        get: operations["listGatewayModels"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/gateway/upstreams": {
         parameters: {
             query?: never;
@@ -533,7 +513,7 @@ export interface paths {
         };
         /**
          * 上游（或指定预置组）的模型名单
-         * @description 经网关管理GET读取模型id投影；缺省/空alias用实际生效Store快照，非空alias 只读取指定组，不切换全局上游。凭据解释/指纹/上游直连仅在网关。 查询捕获值不受之后组改名/替换/删除影响。网关总预算15s，上游最多12s，CP读取20s。 所有成功响应最多1MiB。保留模型UPSTREAM分类；旧网关502 GATEWAY_CAPABILITY_UNSUPPORTED， 无CP fallback。管理鉴权/非法协议502 INTERNAL；Secret读取失败503 INTERNAL， Secret超时或CP到网关超时504 INTERNAL，未配置admin token503 INTERNAL。
+         * @description 经网关管理GET /admin/upstream-models 读取模型id投影，目录方式、分页、预算与失败映射同网关契约。 protocol 缺省 responses；未知、为空或重复 → 400 INVALID_ARGUMENT（不触达网关）。alias 缺省或空 = 该协议当前默认槽； 非空 = 该预置组。两者均与激活状态无关：只读，不激活、不改生效槽，不跨组或跨协议并集。 responses/chat 为 OpenAI 目录（单请求）；messages 为 Anthropic 目录（after_id 翻页，15s 总预算跨页共享，1MiB 累计读取上限）。 CP 只转发参数，不读 Secret、不直连上游；凭据解释/指纹/上游直连仅在网关。成功响应最多1MiB。 保留模型UPSTREAM分类；旧网关502 GATEWAY_CAPABILITY_UNSUPPORTED，无CP fallback。 管理鉴权失败502 INTERNAL；Secret读取失败503 INTERNAL，Secret超时或CP到网关超时504 INTERNAL，未配置admin token503 INTERNAL。
          */
         get: operations["listUpstreamModels"];
         put?: never;
@@ -795,9 +775,6 @@ export interface components {
             /** Format: int64 */
             configGeneration: number;
             detail?: string | null;
-        };
-        GatewayModelsResponse: {
-            [key: string]: unknown;
         };
         ContainerConfig: {
             /** Format: int64 */
@@ -1563,31 +1540,6 @@ export interface operations {
                     "application/json": components["schemas"]["GatewayHealthView"];
                 };
             };
-            504: components["responses"]["Internal"];
-        };
-    };
-    listGatewayModels: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description 上游模型列表 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GatewayModelsResponse"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            405: components["responses"]["MethodNotAllowed"];
-            502: components["responses"]["Internal"];
-            503: components["responses"]["Internal"];
             504: components["responses"]["Internal"];
         };
     };
@@ -2419,7 +2371,9 @@ export interface operations {
     listUpstreamModels: {
         parameters: {
             query?: {
-                /** @description 预置上游组别名；缺省或空 = 当前实际生效上游。 */
+                /** @description 查询协议，缺省 responses；responses 与 chat 用 OpenAI 目录，messages 用 Anthropic 目录。 */
+                protocol?: "responses" | "chat" | "messages";
+                /** @description 预置上游组别名；缺省或空 = 所查 protocol 的默认槽。 */
                 alias?: string;
             };
             header?: never;

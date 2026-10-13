@@ -84,7 +84,7 @@ func TestConfigWriteConfirmationAndErrors(t *testing.T) {
 					fmt.Fprint(w, tc.response)
 				}))
 				defer server.Close()
-				c, _ := NewHTTPClient(server.URL, server.URL, "fixture", server.Client())
+				c, _ := NewHTTPClient(server.URL, "fixture", server.Client())
 				view, err := op.call(c)
 				if tc.wantStatus == 0 {
 					if err != nil || view.Generation != 3 || view.Confirmation.ResourceVersion != "2" {
@@ -126,7 +126,7 @@ func TestConfigWriteBudgetIncludesProbeAndClonesClient(t *testing.T) {
 				time.Sleep(5 * time.Millisecond)
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(completeWriteConfigJSON)), Header: make(http.Header)}, nil
 			})}
-			c, _ := NewHTTPClient("http://gateway.test", "http://gateway.test", "fixture", hc)
+			c, _ := NewHTTPClient("http://gateway.test", "fixture", hc)
 			if _, err := op.call(c); err != nil {
 				t.Fatal(err)
 			}
@@ -159,7 +159,7 @@ func TestConfigWriteRealHTTPClientTimeoutAndCancellation(t *testing.T) {
 			defer server.Close()
 			hc := server.Client()
 			hc.Timeout = time.Millisecond
-			c, _ := NewHTTPClient(server.URL, server.URL, "fixture", hc)
+			c, _ := NewHTTPClient(server.URL, "fixture", hc)
 			ctx := context.Background()
 			if cancelProbe {
 				var cancel context.CancelFunc
@@ -254,7 +254,7 @@ func TestConfigWriteRejectsIncompleteOrContradictorySuccess(t *testing.T) {
 					w.Write(raw)
 				}))
 				defer server.Close()
-				c, _ := NewHTTPClient(server.URL, server.URL, "fixture", server.Client())
+				c, _ := NewHTTPClient(server.URL, "fixture", server.Client())
 				if activate {
 					_, err = c.ActivateUpstream(context.Background(), "corp")
 				} else {
@@ -274,7 +274,7 @@ func TestConfigWriteAcceptsOriginWithBareTrailingSlash(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, strings.Replace(completeWriteConfigJSON, "https://api.example.com", origin, 1))
 		}))
-		c, _ := NewHTTPClient(server.URL, server.URL, "fixture", server.Client())
+		c, _ := NewHTTPClient(server.URL, "fixture", server.Client())
 		_, err := c.UpdateConfig(context.Background(), ConfigUpdate{})
 		server.Close()
 		if err != nil {

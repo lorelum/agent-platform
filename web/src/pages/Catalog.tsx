@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { Schemas } from '../api/client';
+import type { GatewayProtocol, Schemas } from '../api/client';
 import { isRecord, withNetworkGuard } from '../api/client';
 import {
   createProfile,
   deleteProfile,
   gatewayConfig,
+  gatewayProtocolUpstreams,
   getProfile,
   listProfiles,
   gatewayUpstreams,
@@ -20,6 +21,7 @@ import {
   InfoBanner,
   Loading,
   SelectMenu,
+  type SelectOption,
   useDismissPanel,
   useFloatingPanel,
 } from '../ui';
@@ -956,62 +958,134 @@ function DeleteProfileDialog({
   );
 }
 
-// ---- 当前上游模型名单（只读）----
+// ---- 上游模型查询（只读）：按预置组与协议分别查询；各来源结果与失败独立，不做跨组并集 ----
+
+const PROTOCOLS: GatewayProtocol[] = ['responses', 'chat', 'messages'];
+const PROTOCOL_LABEL: Record<GatewayProtocol, string> = {
+  responses: 'Responses',
+  chat: 'Chat Completions',
+  messages: 'Messages',
+};
+// 默认槽的用途：该协议调用方实际走的端点；切换默认组影响此后的请求。
+const PROTOCOL_PURPOSE: Record<GatewayProtocol, string> = {
+  responses: '/v1/responses（常驻 /v1/models 缺省）',
+  chat: '/v1/chat/completions',
+  messages: '/v1/messages（Anthropic 目录分页）',
+};
+
+type ModelQueryResult = {
+  key: string;
+  source: string;
+  outcome: { ok: true; models: string[] } | { ok: false; error: unknown };
+};
 
 function UpstreamModels() {
-  const [models, setModels] = useState<Schemas['UpstreamModelList'] | null>(null);
-  const [error, setError] = useState<unknown>(null);
+  const [protocol, setProtocol] = useState<GatewayProtocol>('responses');
+  const [group, setGroup] = useState(''); // '' = 所选协议的默认槽
+  const [view, setView] = useState<Schemas['GatewayUpstreamsView'] | null>(null);
+  const [viewError, setViewError] = useState<unknown>(null);
+  const [results, setResults] = useState<ModelQueryResult[]>([]);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
 
-  const load = useCallback(async () => {
+  // 当前协议的预置组列表与默认槽当前组（只读）。
+  useEffect(() => {
+    let cancelled = false;
+    setView(null);
+    setViewError(null);
+    const load = async () => {
+      try {
+        const res = await withNetworkGuard(() => gatewayProtocolUpstreams(protocol));
+        if (!cancelled) setView(res);
+      } catch (err) {
+        if (!cancelled) setViewError(err);
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [protocol]);
+
+  const query = async () => {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
-    setError(null);
+    const key = `${group}|${protocol}`;
+    const source = group === ''
+      ? `默认槽 · ${PROTOCOL_LABEL[protocol]}`
+      : `预置组「${group}」 · ${PROTOCOL_LABEL[protocol]}`;
+    let outcome: ModelQueryResult['outcome'];
     try {
-      const res = await withNetworkGuard(() => listUpstreamModels());
-      setModels(res);
+      const res = await withNetworkGuard(() => listUpstreamModels(group === '' ? undefined : group, protocol));
+      outcome = { ok: true, models: res.models.map((m) => m.id) };
     } catch (err) {
-      setError(err);
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
+      outcome = { ok: false, error: err };
     }
-  }, []);
+    setResults((prev) => [...prev.filter((r) => r.key !== key), { key, source, outcome }]);
+    busyRef.current = false;
+    setBusy(false);
+  };
+
+  const protocolOptions = PROTOCOLS.map((p) => ({ value: p, label: PROTOCOL_LABEL[p] }));
+  const groupOptions: SelectOption[] = [
+    { value: '', label: `默认槽（${PROTOCOL_LABEL[protocol]}）` },
+    ...(view?.groups ?? []).map((g) => ({ value: g.alias, label: g.alias })),
+  ];
+  const activeText = view === null ? (viewError === null ? '读取中…' : '读取失败') : view.activeAlias ?? '无匹配预置组';
 
   return (
     <section className="card">
-      <div className="section-title"><Icon name="network" size={17} /><h3>当前上游模型名单</h3></div>
-      {models === null && busy ? <Loading label="正在读取上游模型名单…" /> : null}
-      {models === null && !busy ? (
+      <div className="section-title"><Icon name="network" size={17} /><h3>上游模型查询（只读）</h3></div>
+      <div className="row">
+        <SelectMenu
+          ariaLabel="查询协议"
+          value={protocol}
+          options={protocolOptions}
+          onChange={(value) => {
+            const next = PROTOCOLS.find((p) => p === value);
+            if (next !== undefined) setProtocol(next);
+          }}
+        />
+        <SelectMenu ariaLabel="查询预置组" value={group} options={groupOptions} onChange={setGroup} />
+        <button type="button" className="btn btn-soft" onClick={() => void query()} disabled={busy}>
+          <Icon name="download" size={14} /> {busy ? '查询中…' : '拉取名单'}
+        </button>
+      </div>
+      <p className="muted">
+        {PROTOCOL_LABEL[protocol]} 默认用途：{PROTOCOL_PURPOSE[protocol]}；配置读取时的默认组：{activeText}。查询只读，不激活组，不影响保存或推理。
+      </p>
+      <ErrorBanner error={viewError} />
+      {busy ? <Loading label="正在读取上游模型名单…" /> : null}
+      <div className="stack">
+        {results.map((r) => (
+          <div key={r.key} className="stack">
+            <div className="muted">来源：{r.source}</div>
+            {r.outcome.ok ? (
+              r.outcome.models.length === 0 ? (
+                <p className="muted">（空名单）</p>
+              ) : (
+                <ul className="list">
+                  {r.outcome.models.map((id, index) => (
+                    <li key={index} className="mono">
+                      {id}
+                    </li>
+                  ))}
+                </ul>
+              )
+            ) : (
+              <ErrorBanner error={r.outcome.error} />
+            )}
+          </div>
+        ))}
+      </div>
+      {results.length > 0 ? (
         <div className="row">
-          <button type="button" className="btn btn-soft" onClick={() => void load()} disabled={busy}>
-            <Icon name="download" size={14} /> 拉取名单
+          <button type="button" className="btn" onClick={() => setResults([])} disabled={busy}>
+            清空结果
           </button>
         </div>
       ) : null}
-      {models !== null ? (
-        <>
-          <div className="row">
-            <button type="button" className="btn" onClick={() => void load()} disabled={busy}>
-              <Icon name="refresh" size={14} className={busy ? 'spin' : undefined} /> {busy ? '刷新中…' : '刷新'}
-            </button>
-          </div>
-          {models.models.length === 0 ? (
-            <p className="muted">（空名单）</p>
-          ) : (
-            <ul className="list">
-              {models.models.map((m) => (
-                <li key={m.id} className="mono">
-                  {m.id}
-                </li>
-              ))}
-            </ul>
-          )}
-        </>
-      ) : null}
-      <ErrorBanner error={error} />
     </section>
   );
 }

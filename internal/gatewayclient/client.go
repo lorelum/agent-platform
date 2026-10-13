@@ -1,6 +1,6 @@
 // Package gatewayclient 是 control-plane 到 llm-gateway 的窄适配边界。
 //
-// 它只允许调用固定的 admin/data 路径，并负责超时、响应大小和脱敏错误处理。
+// 它只允许调用固定的 admin 路径，并负责超时、响应大小和脱敏错误处理。
 package gatewayclient
 
 import (
@@ -18,7 +18,6 @@ import (
 
 const (
 	DefaultAdminURL    = "http://gateway-admin-v2:8081"
-	DefaultDataURL     = "http://gateway:8080"
 	MaxConfigBodyBytes = 64 << 10
 	maxResponseBytes   = 1 << 20
 )
@@ -133,7 +132,7 @@ type HealthResult struct {
 // Client 是 HTTP 层需要的最小 Gateway 能力。
 type Client interface {
 	ListUpstreams(context.Context) (UpstreamsView, error)
-	FetchUpstreamModels(context.Context, string) (UpstreamModelList, error)
+	FetchUpstreamModels(context.Context, string, string) (UpstreamModelList, error)
 	GetConfig(context.Context) (ConfigView, error)
 	UpdateConfig(context.Context, ConfigUpdate) (ConfigView, error)
 	// ActivateUpstream 切换到一个预置上游组（ADR 0010）：只传别名，凭据拷贝在
@@ -152,31 +151,25 @@ type Client interface {
 	RenameUpstreamGroup(context.Context, string, string) (UpstreamGroupView, error)
 	GetHealth(context.Context) (HealthResult, error)
 	Probe(context.Context) (HealthResult, error)
-	ListModels(context.Context) (json.RawMessage, error)
 }
 
 // HTTPClient 只保存地址和 admin token 引用，不把 token 写入请求错误。
 type HTTPClient struct {
 	adminURL   *url.URL
-	dataURL    *url.URL
 	token      string
 	http       *http.Client
 	configured bool
 }
 
-func NewHTTPClient(adminURL, dataURL, token string, hc *http.Client) (*HTTPClient, error) {
+func NewHTTPClient(adminURL, token string, hc *http.Client) (*HTTPClient, error) {
 	admin, err := parseBaseURL(adminURL)
 	if err != nil {
 		return nil, fmt.Errorf("gateway admin URL: %w", err)
 	}
-	data, err := parseBaseURL(dataURL)
-	if err != nil {
-		return nil, fmt.Errorf("gateway data URL: %w", err)
-	}
 	if hc == nil {
 		hc = &http.Client{Timeout: 15 * time.Second}
 	}
-	return &HTTPClient{adminURL: admin, dataURL: data, token: token, http: hc, configured: token != ""}, nil
+	return &HTTPClient{adminURL: admin, token: token, http: hc, configured: token != ""}, nil
 }
 
 func parseBaseURL(raw string) (*url.URL, error) {
@@ -187,21 +180,10 @@ func parseBaseURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-func (c *HTTPClient) adminRequest(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
-	if !c.configured {
-		return nil, &Error{Operation: path, Status: http.StatusServiceUnavailable, Err: ErrNotConfigured}
-	}
-	return c.do(ctx, c.adminURL, method, path, body, true)
-}
-
-func (c *HTTPClient) dataRequest(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
-	return c.do(ctx, c.dataURL, method, path, body, false)
-}
-
 // newRequest owns URL construction and credentials for both existing calls and upstream reads.
-func (c *HTTPClient) newRequest(ctx context.Context, base *url.URL, method, requestPath string, body io.Reader, admin bool) (*http.Request, error) {
-	u := *base
-	u.Path = strings.TrimRight(base.Path, "/") + requestPath
+func (c *HTTPClient) newRequest(ctx context.Context, method, requestPath string, body io.Reader) (*http.Request, error) {
+	u := *c.adminURL
+	u.Path = strings.TrimRight(c.adminURL.Path, "/") + requestPath
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
 		return nil, &Error{Operation: requestPath, Status: http.StatusBadGateway, Err: err}
@@ -209,14 +191,15 @@ func (c *HTTPClient) newRequest(ctx context.Context, base *url.URL, method, requ
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if admin {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
 	return req, nil
 }
 
-func (c *HTTPClient) do(ctx context.Context, base *url.URL, method, requestPath string, body io.Reader, admin bool) (*http.Response, error) {
-	req, err := c.newRequest(ctx, base, method, requestPath, body, admin)
+func (c *HTTPClient) adminRequest(ctx context.Context, method, requestPath string, body io.Reader) (*http.Response, error) {
+	if !c.configured {
+		return nil, &Error{Operation: requestPath, Status: http.StatusServiceUnavailable, Err: ErrNotConfigured}
+	}
+	req, err := c.newRequest(ctx, method, requestPath, body)
 	if err != nil {
 		return nil, err
 	}
@@ -402,14 +385,6 @@ func (c *HTTPClient) healthRequest(ctx context.Context, method, path string) (He
 	return HealthResult{View: view, StatusCode: resp.StatusCode}, nil
 }
 
-func (c *HTTPClient) ListModels(ctx context.Context) (json.RawMessage, error) {
-	resp, err := c.dataRequest(ctx, http.MethodGet, "/v1/models", nil)
-	if err != nil {
-		return nil, err
-	}
-	return decodeRawJSONResponse(resp, "/v1/models")
-}
-
 func decodeHealth(resp *http.Response, op string) (HealthView, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusServiceUnavailable {
@@ -477,25 +452,6 @@ func truncateRunes(s string, limit int) string {
 		return s
 	}
 	return string(runes[:limit]) + "…"
-}
-
-func decodeRawJSONResponse(resp *http.Response, op string) (json.RawMessage, error) {
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
-		return nil, remoteStatus(op, resp.StatusCode)
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	if err != nil {
-		return nil, badResponse(op, err)
-	}
-	if int64(len(raw)) > maxResponseBytes {
-		return nil, badResponse(op, errors.New("response body too large"))
-	}
-	if !json.Valid(raw) {
-		return nil, badResponse(op, errors.New("response is not JSON"))
-	}
-	return json.RawMessage(raw), nil
 }
 
 func decodeLimited(r io.Reader, dst any) error {

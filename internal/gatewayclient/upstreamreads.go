@@ -60,16 +60,14 @@ func (c *HTTPClient) listUpstreams(ctx context.Context, op string) (UpstreamsVie
 	}
 	return view, nil
 }
-func (c *HTTPClient) FetchUpstreamModels(ctx context.Context, alias string) (UpstreamModelList, error) {
+
+func (c *HTTPClient) FetchUpstreamModels(ctx context.Context, alias, protocol string) (UpstreamModelList, error) {
 	op := "/admin/upstream-models"
-	if alias != "" && !validAlias(alias) {
-		return UpstreamModelList{}, &Error{Operation: op, Status: 400, Code: "invalid_argument"}
-	}
-	query := ""
+	query := url.Values{"protocol": {protocol}}
 	if alias != "" {
-		query = url.Values{"alias": {alias}}.Encode()
+		query.Set("alias", alias)
 	}
-	raw, err := c.upstreamRead(ctx, op, query)
+	raw, err := c.upstreamRead(ctx, op, query.Encode())
 	if err != nil {
 		return UpstreamModelList{}, err
 	}
@@ -84,6 +82,7 @@ func (c *HTTPClient) FetchUpstreamModels(ctx context.Context, alias string) (Ups
 	}
 	return view, nil
 }
+
 func readProtocolError(op string) error {
 	return &Error{Operation: op, Status: 502, Err: errors.New("gateway read protocol mismatch")}
 }
@@ -100,7 +99,7 @@ func (c *HTTPClient) upstreamRead(ctx context.Context, op, query string) ([]byte
 	if err := ctx.Err(); err != nil {
 		return nil, &Error{Operation: op, Status: 504, Err: context.Canceled}
 	}
-	req, err := c.newRequest(ctx, c.adminURL, http.MethodGet, op, nil, true)
+	req, err := c.newRequest(ctx, http.MethodGet, op, nil)
 	if err != nil {
 		return nil, readProtocolError(op)
 	}

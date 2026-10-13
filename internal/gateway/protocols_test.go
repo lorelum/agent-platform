@@ -246,7 +246,7 @@ func TestEmptyResponsesKeepsAdminAndOtherProtocolsServing(t *testing.T) {
 			if code, _ := adminDo(t, srv, "GET", "/healthz", "", false); code != http.StatusOK {
 				t.Fatalf("/healthz = %d", code)
 			}
-			client, err := gatewayclient.NewHTTPClient(srv.URL, srv.URL, testAdminToken, srv.Client())
+			client, err := gatewayclient.NewHTTPClient(srv.URL, testAdminToken, srv.Client())
 			if err != nil {
 				t.Fatal(err)
 			}

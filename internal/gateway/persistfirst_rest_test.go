@@ -106,7 +106,7 @@ func TestPersistFirstRESTRejectedWriteKeepsOldSnapshot(t *testing.T) {
 func TestPersistFirstRealAdminClientConfirmationAndUnknown(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	srv := newAdminServer(t, fake, nil)
-	client, err := gatewayclient.NewHTTPClient(srv.URL, srv.URL, testAdminToken, srv.Client())
+	client, err := gatewayclient.NewHTTPClient(srv.URL, testAdminToken, srv.Client())
 	if err != nil {
 		t.Fatal(err)
 	}

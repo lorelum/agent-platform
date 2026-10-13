@@ -41,10 +41,10 @@ func TestValidateUpstreamOrigin(t *testing.T) {
 		{"https :8443 拒绝", "https://h:8443", "443", ""},
 		{"https :3000 拒绝", "https://h:3000", "443", ""},
 		// 地址类别矩阵（ADR 0004，#193 迁移修订，与 NP 同源；http 仅域名
-		// 形态——集群内中转 Service，任何 IP literal 一律拒绝，详见
-		// TestValidateUpstreamOriginHTTPLiteralRejected）
+		// 形态——集群内中转 Service，任何 IP literal 一律拒绝）
 		{"http 集群内中转域名放行（迁移形态）", "http://newapi.infra-prod.svc.cluster.local:3000", "", "http://newapi.infra-prod.svc.cluster.local:3000"},
 		{"http 172.18 literal 拒绝（legacy DNAT 段已退役）", "http://172.18.0.5:3000", "矩阵", ""},
+		{"http 环回 literal 拒绝", "http://127.0.0.1:3000", "矩阵", ""},
 		{"http 公网 literal 拒绝", "http://203.0.113.7:3000", "矩阵", ""},
 		{"http 私网 literal 拒绝", "http://10.1.2.3:3000", "矩阵", ""},
 		{"https 172.18 拒绝（私网 except）", "https://172.18.0.5", "矩阵", ""},
@@ -91,27 +91,6 @@ func TestValidateUpstreamOriginPermissive(t *testing.T) {
 		if _, err := validateUpstreamOrigin(tc.in, UpstreamMatrixPolicy{Permissive: true}); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 			t.Errorf("permissive(%q): 期望错误含 %q, got %v", tc.in, tc.wantErr, err)
 		}
-	}
-}
-
-// TestValidateUpstreamOriginHTTPLiteralRejected（#193 迁移矩阵收口）：
-// http 仅域名形态——集群内中转 Service 经 NP 按 pod selector 放行（无
-// ipBlock :3000 规则），任何 http IP literal（私网/公网/legacy DNAT 段/
-// 环回）一律拒绝，与 egress NP 同源冻结（校验即契约）。
-func TestValidateUpstreamOriginHTTPLiteralRejected(t *testing.T) {
-	for _, in := range []string{
-		"http://10.0.0.5:3000",    // 私网
-		"http://203.0.113.7:3000", // 公网
-		"http://172.18.0.5:3000",  // legacy DNAT 网段（旧节点中转线残留语义）
-		"http://127.0.0.1:3000",   // 环回
-	} {
-		if _, err := validateUpstreamOrigin(in, UpstreamMatrixPolicy{}); err == nil {
-			t.Errorf("http literal 应一律拒绝（仅域名形态）: %q", in)
-		}
-	}
-	// https 公网 literal 照常放行（与 http 收口无耦合）
-	if _, err := validateUpstreamOrigin("https://203.0.113.7", UpstreamMatrixPolicy{}); err != nil {
-		t.Errorf("https 公网 literal 应放行: %v", err)
 	}
 }
 

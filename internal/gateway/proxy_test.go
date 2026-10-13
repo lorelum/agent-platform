@@ -65,26 +65,13 @@ func TestDataPlaneRouteWhitelist(t *testing.T) {
 	client := srv.Client()
 
 	for _, tc := range []struct{ method, path string }{
-		{"POST", "/v1/responses"}, {"GET", "/v1/models"},
-	} {
-		req, _ := http.NewRequest(tc.method, srv.URL+tc.path, nil)
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatalf("%s %s: %v", tc.method, tc.path, err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Errorf("%s %s = %d, want 200", tc.method, tc.path, resp.StatusCode)
-		}
-	}
-	for _, tc := range []struct{ method, path string }{
 		{"POST", "/v1/models"},          // 已知路径错误方法 → 404（白名单语义）
 		{"GET", "/v1/responses"},        // 同上
 		{"POST", "/v1/responses/"},      // 尾斜杠 → 404
 		{"DELETE", "/v1/responses"},     // 未注册方法 → 404
 		{"GET", "/health"},              // v2 白名单下无 /health（切换后探针走 :8081/healthz）
 		{"GET", "/"},                    // 兜底 → 404
-		{"GET", "/v1/chat/completions"}, // 未开放端点 → 404
+		{"GET", "/v1/chat/completions"}, // 已知路径错误方法 → 404
 	} {
 		req, _ := http.NewRequest(tc.method, srv.URL+tc.path, nil)
 		resp, err := client.Do(req)
@@ -96,47 +83,8 @@ func TestDataPlaneRouteWhitelist(t *testing.T) {
 			t.Errorf("%s %s = %d, want 404", tc.method, tc.path, resp.StatusCode)
 		}
 	}
-	if n := rt.count(); n != 2 {
-		t.Fatalf("上游只应被请求白名单的 2 次, got %d", n)
-	}
-}
-
-func TestUpstreamRequestRewrite(t *testing.T) {
-	rt := &captureRT{}
-	fake := NewFakeSecretStore(testFields())
-	dp := NewDataPlane(startTestStore(t, fake), DataPlaneOptions{Transport: rt, IdleTimeout: 0})
-	srv := httptest.NewServer(dp)
-	defer srv.Close()
-
-	req, _ := http.NewRequest("POST", srv.URL+"/v1/responses?a=b&c=d", strings.NewReader("{}"))
-	req.Header.Set("Authorization", "Bearer client-junk-value")
-	req.Header.Set("Proxy-Authorization", "Basic zzz")
-	req.Host = "evil.example"
-	resp, err := srv.Client().Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-
-	out := rt.at(0)
-	if out.URL.Scheme != "http" || out.URL.Host != "upstream.example:3000" {
-		t.Fatalf("上游 scheme/host: %s://%s", out.URL.Scheme, out.URL.Host)
-	}
-	if out.URL.Path != "/v1/responses" || out.URL.RawQuery != "a=b&c=d" {
-		t.Fatalf("入站 path/query 应原样透传: path=%q query=%q", out.URL.Path, out.URL.RawQuery)
-	}
-	if out.Host != "upstream.example:3000" {
-		t.Fatalf("上游 Host: %q", out.Host)
-	}
-	auths := out.Header.Values("Authorization")
-	if len(auths) != 1 || auths[0] != "Bearer test-upstream-key-1" {
-		t.Fatalf("Authorization 必须只有网关注入的单值: %v", auths)
-	}
-	if _, ok := out.Header["Proxy-Authorization"]; ok {
-		t.Fatal("Proxy-Authorization 不应转发")
-	}
-	if _, ok := out.Header["X-Forwarded-For"]; ok {
-		t.Fatal("不应对齐 nginx 基线外新增 X-Forwarded-For")
+	if n := rt.count(); n != 0 {
+		t.Fatalf("白名单外请求不应触达上游, got %d", n)
 	}
 }
 
@@ -527,7 +475,7 @@ func TestDataPlaneProtocolRoutesUseOwnSlotAndRewriteCredentials(t *testing.T) {
 	for _, tc := range []struct {
 		path, host, header, value string
 	}{
-		{"/v1/responses", "upstream.example:3000", "Authorization", "Bearer test-upstream-key-1"},
+		{"/v1/responses?a=b&c=d", "upstream.example:3000", "Authorization", "Bearer test-upstream-key-1"},
 		{"/v1/chat/completions", "chat.example:3000", "Authorization", "Bearer chat-key"},
 		{"/v1/messages", "messages.example:3000", "x-api-key", "messages-key"},
 	} {
@@ -535,16 +483,19 @@ func TestDataPlaneProtocolRoutesUseOwnSlotAndRewriteCredentials(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer client-junk")
 		req.Header.Set("x-api-key", "client-junk")
 		req.Header.Set("Proxy-Authorization", "Basic client-junk")
+		req.Host = "evil.example"
 		resp, err := srv.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
 		out := rt.at(rt.count() - 1)
-		if out.URL.Host != tc.host || out.Header.Get(tc.header) != tc.value {
+		if out.URL.Scheme != "http" || out.URL.Host != tc.host || out.Host != tc.host ||
+			out.URL.Path != req.URL.Path || out.URL.RawQuery != req.URL.RawQuery ||
+			len(out.Header.Values(tc.header)) != 1 || out.Header.Get(tc.header) != tc.value {
 			t.Fatalf("%s: host=%s %s=%q", tc.path, out.URL.Host, tc.header, out.Header.Get(tc.header))
 		}
-		for _, h := range []string{"Authorization", "x-api-key", "Proxy-Authorization"} {
+		for _, h := range []string{"Authorization", "x-api-key", "Proxy-Authorization", "X-Forwarded-For"} {
 			if h != tc.header && out.Header.Get(h) != "" {
 				t.Fatalf("%s: 凭据头 %s 泄漏到上游", tc.path, h)
 			}
