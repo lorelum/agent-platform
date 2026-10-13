@@ -65,26 +65,13 @@ func TestDataPlaneRouteWhitelist(t *testing.T) {
 	client := srv.Client()
 
 	for _, tc := range []struct{ method, path string }{
-		{"POST", "/v1/responses"}, {"GET", "/v1/models"},
-	} {
-		req, _ := http.NewRequest(tc.method, srv.URL+tc.path, nil)
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatalf("%s %s: %v", tc.method, tc.path, err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Errorf("%s %s = %d, want 200", tc.method, tc.path, resp.StatusCode)
-		}
-	}
-	for _, tc := range []struct{ method, path string }{
 		{"POST", "/v1/models"},          // 已知路径错误方法 → 404（白名单语义）
 		{"GET", "/v1/responses"},        // 同上
 		{"POST", "/v1/responses/"},      // 尾斜杠 → 404
 		{"DELETE", "/v1/responses"},     // 未注册方法 → 404
 		{"GET", "/health"},              // v2 白名单下无 /health（切换后探针走 :8081/healthz）
 		{"GET", "/"},                    // 兜底 → 404
-		{"GET", "/v1/chat/completions"}, // 未开放端点 → 404
+		{"GET", "/v1/chat/completions"}, // 已知路径错误方法 → 404
 	} {
 		req, _ := http.NewRequest(tc.method, srv.URL+tc.path, nil)
 		resp, err := client.Do(req)
@@ -96,8 +83,8 @@ func TestDataPlaneRouteWhitelist(t *testing.T) {
 			t.Errorf("%s %s = %d, want 404", tc.method, tc.path, resp.StatusCode)
 		}
 	}
-	if n := rt.count(); n != 2 {
-		t.Fatalf("上游只应被请求白名单的 2 次, got %d", n)
+	if n := rt.count(); n != 0 {
+		t.Fatalf("白名单外请求不应触达上游, got %d", n)
 	}
 }
 

@@ -338,9 +338,6 @@ func TestApplyChangePersists(t *testing.T) {
 	}
 }
 
-// The former memory-first pending/repatch/relist-rollback cases are superseded
-// by persistfirst_test.go: no unconfirmed candidate is published.
-
 func TestWatchExternalPatchHotReload(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	s := startTestStore(t, fake)

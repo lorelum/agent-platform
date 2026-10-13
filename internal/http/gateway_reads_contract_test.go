@@ -199,7 +199,9 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 	}
 	for _, req := range []struct{ method, path, body string }{
 		{"GET", "/v1/gateway/protocols/chat/config", ""},
+		{"GET", "/v1/gateway/protocols/responses/config", ""},
 		{"PUT", "/v1/gateway/protocols/chat/config", `{"apiKey":"synthetic-chat-key"}`},
+		{"PUT", "/v1/gateway/protocols/responses/config", `{"apiKey":"synthetic-responses-key"}`},
 		{"POST", "/v1/gateway/protocols/responses/upstreams/relay/activate", ""},
 	} {
 		rec = doBodyReq(t, cp.Handler(), req.method, req.path, "cp-token", req.body)
