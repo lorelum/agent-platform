@@ -268,7 +268,7 @@ done < "$MAINT_DIR/workers.txt"
 - **轮换 key**：同一预置组可能同时是多个协议的默认项；改组凭据后，对每个引用它的协议分别重新 activate（ADR 0021 代价段）。
 - 真实集群升级、回退与 Recreate 中断时长未在本仓验证，证据补到 #236 / 发布 PR。
 
-## 网关常驻三协议入口与空槽迁移（#265，ADR 0022 / 0023）
+## 网关常驻三协议入口与空槽迁移（#265，ADR 0022）
 
 - **常驻入口无调用鉴权**：`:8080` 不校验调用方 token，隔离只靠 ingress NetworkPolicy（infra-gitops，#267 承接）。升级前确认只有获准常驻客户端可达 `:8080`；执行 Pod 必须只能走受授权的 `:8082`，不能访问常驻入口、管理面或直连上游绕过授权。chat/messages 槽一经配置即对获准来源开放。
 - **空槽**：三槽可全部未配置，管理面（`:8081`）仍运行。未配置协议的推理请求返回 `503 protocol_not_configured` 且不触达上游；`/admin/health` 在 responses 未配置时 `detail` 为「responses 槽未配置，未探测」，不发探测。静态源（`GATEWAY_STATIC_*`，仅本地）同样允许 responses 留空，base/key 须成对。
