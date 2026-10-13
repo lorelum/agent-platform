@@ -161,7 +161,7 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / framework_images�
 ## 关键注意
 
 - codex app-server 非回环 ws 监听强制鉴权（0.147.0 实测）：token 在 happy-secrets（worker 共享 secrets，名历史遗留）的 `codex-ws-token`，容器启动经 env 写 `/run/codex-ws-token`；平台期控制面复用同值连 ws。
-- codex 沙箱（bwrap）在容器内可用需要 `seccompProfile` + `appArmorProfile` 双 Unconfined（B3.5 实测三轮定位）；容器保持非特权，内层沙箱承担模型命令执行隔离。`codex exec` 默认 read-only 沙箱，写操作需显式 `--sandbox workspace-write`。
+- codex 沙箱（bwrap）在容器内可用需要 `seccompProfile` + `appArmorProfile` 双 Unconfined（B3.5 实测），以及 `hostUsers: false` + `procMount: Unmasked`（bubblewrap 0.12 需挂载未屏蔽的 /proc）。`procMount: Unmasked` 属安全面变化。容器保持非特权，内层沙箱承担模型命令执行隔离。`codex exec` 默认 read-only 沙箱，写操作需显式 `--sandbox workspace-write`。
 - 每个 worker 独立 PVC ×3：/workspace、/root/.codex（凭证+会话）、/root/.paseo（paseo daemon 状态/配对）。**PVC 别删、回滚永不触碰**。（/root/.happy PVC 随 happy 退役 #56 清理）
 - 共享一个中转站 key：全部会话共享配额/计费。网关化后（PR② 起）key 仅网关 pod 持有，上游换血对 worker 透明。
 - 密钥出库（#22 / AP-11 §6.7）：真实密钥仅存集群 Secret（bootstrap 创建），仓库只留 `*.example`；轮换 = live patch 零 PR。回滚到出库前 tag（≤v1.1）后，旧密文 key 可能已轮换作废——需要密钥操作时用 `bootstrap-secrets.sh` / `kubectl patch` 恢复，勿重放旧密文。

@@ -92,6 +92,7 @@ spec:
         securityContext:
           appArmorProfile:
             type: Unconfined
+          procMount: Unmasked
           seccompProfile:
             type: Unconfined
         volumeMounts:
@@ -107,6 +108,7 @@ spec:
         - mountPath: /etc/ipc
           name: ipc-token
           readOnly: true
+      hostUsers: false
       volumes:
       - name: workspace
         persistentVolumeClaim:

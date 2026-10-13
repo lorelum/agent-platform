@@ -799,6 +799,61 @@ func TestReconcileRepairsDriftAndKeepsServerDefaults(t *testing.T) {
 	}
 }
 
+// TestReconcileConvergesPreUpgradeSandboxSpec 存量 worker 的 Deployment 缺
+// hostUsers/procMount（修复前模板）时 reconcile 必须收敛到渲染期望；既有的
+// seccomp/appArmor 与 apiserver 默认值保持不变。
+func TestReconcileConvergesPreUpgradeSandboxSpec(t *testing.T) {
+	c, cs := newFakeOperator(t)
+	spec := testSpec()
+	ctx := context.Background()
+	if _, err := c.Provision(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	injectServerDefaults(t, cs, ctx, spec.ContainerID)
+	dep, err := cs.AppsV1().Deployments("agents").Get(ctx, spec.ContainerID, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultProcMount := corev1.DefaultProcMount
+	dep.Spec.Template.Spec.HostUsers = nil
+	dep.Spec.Template.Spec.Containers[0].SecurityContext.ProcMount = &defaultProcMount
+	if _, err := cs.AppsV1().Deployments("agents").Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := c.Reconcile(ctx, spec)
+	if err != nil || !result.Changed {
+		t.Fatalf("reconcile result=%+v err=%v", result, err)
+	}
+	dep, err = cs.AppsV1().Deployments("agents").Get(ctx, spec.ContainerID, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := dep.Spec.Template.Spec
+	if pod.HostUsers == nil || *pod.HostUsers {
+		t.Fatalf("hostUsers=%v，应收敛为 false", pod.HostUsers)
+	}
+	sc := pod.Containers[0].SecurityContext
+	if sc == nil || sc.ProcMount == nil || *sc.ProcMount != corev1.UnmaskedProcMount {
+		t.Fatalf("procMount 未收敛为 Unmasked: %+v", sc)
+	}
+	if sc.SeccompProfile == nil || sc.SeccompProfile.Type != corev1.SeccompProfileTypeUnconfined ||
+		sc.AppArmorProfile == nil || sc.AppArmorProfile.Type != corev1.AppArmorProfileTypeUnconfined {
+		t.Fatalf("既有 seccomp/appArmor 被改写: %+v", sc)
+	}
+
+	actionsBefore := len(cs.Actions())
+	result, err = c.Reconcile(ctx, spec)
+	if err != nil || result.Changed {
+		t.Fatalf("二次 reconcile 应无变更: result=%+v err=%v", result, err)
+	}
+	for _, action := range cs.Actions()[actionsBefore:] {
+		if verb := action.GetVerb(); verb == "update" || verb == "patch" {
+			t.Fatalf("收敛后仍写入: %s %s", verb, action.GetResource().Resource)
+		}
+	}
+}
+
 // TestReconcileBaselineDualKeySelectorNotDrift baseline 存量双键 selector
 // （app legacy + worker）包含期望单键——子集语义不判 drift（review #94 F1：
 // adopt 后首轮 reconcile 不得把刚纳管的容器判成 spec_drift）。

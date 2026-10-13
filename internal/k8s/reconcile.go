@@ -194,6 +194,9 @@ func selectorMatches(got, want *metav1.LabelSelector) bool {
 // terminationMessagePath 等），整体 DeepEqual 会把默认值当 drift，导致每轮
 // 空转 Update 与审计刷量（VPS live 实测发现），因此对拍范围排除非渲染面字段。
 func podSpecDrifts(live, want corev1.PodSpec) bool {
+	if !reflect.DeepEqual(live.HostUsers, want.HostUsers) {
+		return true
+	}
 	if volumesDrift(live.Volumes, want.Volumes) {
 		return true
 	}
@@ -206,11 +209,20 @@ func podSpecDrifts(live, want corev1.PodSpec) bool {
 			!reflect.DeepEqual(lc.Command, wc.Command) || !reflect.DeepEqual(lc.Args, wc.Args) ||
 			!reflect.DeepEqual(lc.Env, wc.Env) || !reflect.DeepEqual(lc.Resources, wc.Resources) ||
 			!reflect.DeepEqual(lc.VolumeMounts, wc.VolumeMounts) ||
+			procMountOf(lc.SecurityContext) != procMountOf(wc.SecurityContext) ||
 			containerPortsDrift(lc.Ports, wc.Ports) {
 			return true
 		}
 	}
 	return false
+}
+
+// procMountOf 获取 procMount；未设置时返回空值。
+func procMountOf(sc *corev1.SecurityContext) corev1.ProcMountType {
+	if sc == nil || sc.ProcMount == nil {
+		return ""
+	}
+	return *sc.ProcMount
 }
 
 // volumesDrift 只比较渲染面引用（volume name、PVC claimName、ConfigMap name）。
@@ -277,8 +289,9 @@ func containerPortsDrift(live, want []corev1.ContainerPort) bool {
 }
 
 // mergePodSpecInto 把渲染期望的白名单字段合并进 live spec，保留 apiserver 注入
-// 的默认值（probes/securityContext 等非白名单字段维持集群现值）。
+// 的默认值（probes 等非白名单字段，以及 securityContext 中除 procMount 外的字段，维持集群现值）。
 func mergePodSpecInto(live *corev1.PodSpec, want corev1.PodSpec) {
+	live.HostUsers = want.HostUsers
 	mergeVolumesInto(&live.Volumes, want.Volumes)
 	if len(live.Containers) != len(want.Containers) {
 		live.Containers = want.Containers
@@ -294,6 +307,12 @@ func mergePodSpecInto(live *corev1.PodSpec, want corev1.PodSpec) {
 		lc.Env = wc.Env
 		lc.Resources = wc.Resources
 		lc.VolumeMounts = wc.VolumeMounts
+		if wc.SecurityContext != nil {
+			if lc.SecurityContext == nil {
+				lc.SecurityContext = &corev1.SecurityContext{}
+			}
+			lc.SecurityContext.ProcMount = wc.SecurityContext.ProcMount
+		}
 		if len(lc.Ports) != len(wc.Ports) {
 			lc.Ports = wc.Ports
 			continue
