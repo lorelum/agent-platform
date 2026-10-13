@@ -10,7 +10,7 @@ import (
 )
 
 func TestHTTPClientRoutesAndAuth(t *testing.T) {
-	var adminAuth, dataAuth string
+	var adminAuth string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -20,16 +20,13 @@ func TestHTTPClientRoutesAndAuth(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			}
 			_, _ = w.Write([]byte("{\"upstreamBaseURL\":\"https://api.example.com\",\"apiKey\":{\"configured\":true,\"fingerprint\":\"sha256:12345678…abcd\"},\"generation\":2,\"loadedAt\":\"2026-09-10T00:00:00Z\",\"confirmation\":{\"semantics\":\"persist-first\",\"resourceVersion\":\"2\"},\"persistence\":{\"status\":\"synced\",\"resourceVersion\":\"2\",\"lastError\":\"\"}}"))
-		case "/v1/models":
-			dataAuth = r.Header.Get("Authorization")
-			_, _ = w.Write([]byte("{\"data\":[{\"id\":\"model-a\"}]}"))
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer server.Close()
 
-	client, err := NewHTTPClient(server.URL, server.URL, "fixture-value", server.Client())
+	client, err := NewHTTPClient(server.URL, "fixture-value", server.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,20 +40,13 @@ func TestHTTPClientRoutesAndAuth(t *testing.T) {
 	if err != nil || updated.Generation != 2 {
 		t.Fatalf("updated=%+v err=%v", updated, err)
 	}
-	models, err := client.ListModels(context.Background())
-	if err != nil || string(models) != "{\"data\":[{\"id\":\"model-a\"}]}" {
-		t.Fatalf("models=%s err=%v", models, err)
-	}
 	if adminAuth != "Bearer fixture-value" {
 		t.Fatalf("admin auth=%q", adminAuth)
-	}
-	if dataAuth != "" {
-		t.Fatalf("data request unexpectedly had auth=%q", dataAuth)
 	}
 }
 
 func TestHTTPClientMissingTokenFailsClosed(t *testing.T) {
-	client, err := NewHTTPClient("http://gateway-admin-v2:8081", "http://gateway:8080", "", nil)
+	client, err := NewHTTPClient("http://gateway-admin-v2:8081", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +58,7 @@ func TestHTTPClientMissingTokenFailsClosed(t *testing.T) {
 }
 
 func TestHTTPClientRejectsOversizeConfig(t *testing.T) {
-	client, err := NewHTTPClient("http://gateway-admin-v2:8081", "http://gateway:8080", "fixture-value", nil)
+	client, err := NewHTTPClient("http://gateway-admin-v2:8081", "fixture-value", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +76,7 @@ func TestHTTPClientDoesNotRetainRemoteErrorBody(t *testing.T) {
 		_, _ = w.Write([]byte("sensitive-body-should-not-appear"))
 	}))
 	defer server.Close()
-	client, err := NewHTTPClient(server.URL, server.URL, "fixture-value", server.Client())
+	client, err := NewHTTPClient(server.URL, "fixture-value", server.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +119,7 @@ func TestHTTPClientRemoteStatusMapping(t *testing.T) {
 			w.WriteHeader(tc.remote)
 			_, _ = w.Write([]byte(gatewayErrorFixture))
 		}))
-		client, err := NewHTTPClient(server.URL, server.URL, "fixture-value", server.Client())
+		client, err := NewHTTPClient(server.URL, "fixture-value", server.Client())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -163,7 +153,7 @@ func TestHTTPClientRemoteStatusMapping(t *testing.T) {
 }
 
 func TestNewHTTPClientRejectsURLPath(t *testing.T) {
-	if _, err := NewHTTPClient("http://gateway:8081/admin", "http://gateway:8080", "token", nil); err == nil {
+	if _, err := NewHTTPClient("http://gateway:8081/admin", "token", nil); err == nil {
 		t.Fatal("URL path should be rejected")
 	}
 }

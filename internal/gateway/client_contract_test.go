@@ -22,7 +22,7 @@ import (
 func TestUpstreamGroupConflictReachesClientDetail(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	srv := newAdminServer(t, fake, nil)
-	client, err := gatewayclient.NewHTTPClient(srv.URL, srv.URL, testAdminToken, srv.Client())
+	client, err := gatewayclient.NewHTTPClient(srv.URL, testAdminToken, srv.Client())
 	if err != nil {
 		t.Fatalf("NewHTTPClient: %v", err)
 	}
@@ -53,7 +53,7 @@ func TestLegacyEndpointsStayStrictDecodable(t *testing.T) {
 	fields["chat-upstream-base-url"] = fields[PresetBaseURLKey("corp")]
 	fields["chat-upstream-api-key"] = fields[PresetAPIKeyKey("corp")]
 	srv := newAdminServer(t, NewFakeSecretStore(fields), nil)
-	client, err := gatewayclient.NewHTTPClient(srv.URL, srv.URL, testAdminToken, srv.Client())
+	client, err := gatewayclient.NewHTTPClient(srv.URL, testAdminToken, srv.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestProtocolClientAgainstOldGatewayNeverWritesResponses(t *testing.T) {
 		handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(old.Close)
-	client, err := gatewayclient.NewHTTPClient(old.URL, old.URL, testAdminToken, old.Client())
+	client, err := gatewayclient.NewHTTPClient(old.URL, testAdminToken, old.Client())
 	if err != nil {
 		t.Fatal(err)
 	}

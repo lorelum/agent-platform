@@ -10,7 +10,7 @@ import (
 // 用 t.Setenv 隔离 env（自动恢复），测 env 覆盖与默认值。
 func TestLoadDefaults(t *testing.T) {
 	// 清掉相关 env 测默认
-	for _, k := range []string{"CONTROL_PLANE_AGENT_RUNTIME", "CONTROL_PLANE_LISTEN", "CONTROL_PLANE_DB", "CONTROL_PLANE_LOG_LEVEL", "CONTROL_PLANE_GATEWAY_ADMIN_URL", "CONTROL_PLANE_GATEWAY_DATA_URL", "CONTROL_PLANE_GATEWAY_ADMIN_TOKEN", "CONTROL_PLANE_K8S_API_URL", "CONTROL_PLANE_K8S_TOKEN", "CONTROL_PLANE_K8S_CA_FILE", "CONTROL_PLANE_K8S_NAMESPACE", "CONTROL_PLANE_WORKER_IMAGE_TAG"} {
+	for _, k := range []string{"CONTROL_PLANE_AGENT_RUNTIME", "CONTROL_PLANE_LISTEN", "CONTROL_PLANE_DB", "CONTROL_PLANE_LOG_LEVEL", "CONTROL_PLANE_GATEWAY_ADMIN_URL", "CONTROL_PLANE_GATEWAY_ADMIN_TOKEN", "CONTROL_PLANE_K8S_API_URL", "CONTROL_PLANE_K8S_TOKEN", "CONTROL_PLANE_K8S_CA_FILE", "CONTROL_PLANE_K8S_NAMESPACE", "CONTROL_PLANE_WORKER_IMAGE_TAG"} {
 		t.Setenv(k, "")
 	}
 	c, err := Load()
@@ -32,8 +32,8 @@ func TestLoadDefaults(t *testing.T) {
 	if c.RuntimeTransport != "stdio" {
 		t.Errorf("默认 RuntimeTransport = %q, want stdio", c.RuntimeTransport)
 	}
-	if c.GatewayAdminURL != "http://gateway-admin-v2:8081" || c.GatewayDataURL != "http://gateway:8080" {
-		t.Errorf("gateway defaults = %q/%q", c.GatewayAdminURL, c.GatewayDataURL)
+	if c.GatewayAdminURL != "http://gateway-admin-v2:8081" {
+		t.Errorf("gateway admin default = %q", c.GatewayAdminURL)
 	}
 }
 

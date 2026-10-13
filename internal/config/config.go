@@ -51,8 +51,6 @@ type Config struct {
 	AgentRuntimeCwd string
 	// GatewayAdminURL llm-gateway 管理面地址（默认 gateway-admin-v2:8081）。
 	GatewayAdminURL string
-	// GatewayDataURL llm-gateway 数据面地址（默认 gateway:8080）。
-	GatewayDataURL string
 	// GatewayAdminToken llm-gateway 管理面 Bearer token；只来自 Secret/env，不入库。
 	GatewayAdminToken string
 	// Kubernetes REST 访问配置，三形态（#132 判定规则）：
@@ -113,7 +111,6 @@ func Load() (*Config, error) {
 		AgentRuntimeEntry:    envOr("CONTROL_PLANE_AGENT_RUNTIME", "agents/codex/ops-runtime/dist/index.js"),
 		AgentRuntimeCwd:      cwdOr(""),
 		GatewayAdminURL:      envOr("CONTROL_PLANE_GATEWAY_ADMIN_URL", "http://gateway-admin-v2:8081"),
-		GatewayDataURL:       envOr("CONTROL_PLANE_GATEWAY_DATA_URL", "http://gateway:8080"),
 		GatewayAdminToken:    os.Getenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN"),
 		K8sAPIURL:            os.Getenv("CONTROL_PLANE_K8S_API_URL"),
 		K8sToken:             os.Getenv("CONTROL_PLANE_K8S_TOKEN"),
@@ -283,14 +280,9 @@ func (c *Config) validate() error {
 		}
 	}
 
-	for name, raw := range map[string]string{
-		"gateway admin URL": c.GatewayAdminURL,
-		"gateway data URL":  c.GatewayDataURL,
-	} {
-		u, err := url.Parse(raw)
-		if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "http" && u.Scheme != "https") {
-			return fmt.Errorf("非法 %s %q", name, raw)
-		}
+	u, err := url.Parse(c.GatewayAdminURL)
+	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "http" && u.Scheme != "https") {
+		return fmt.Errorf("非法 gateway admin URL %q", c.GatewayAdminURL)
 	}
 	return nil
 }

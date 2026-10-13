@@ -366,7 +366,6 @@ type fakeGatewayClient struct {
 	aliasErr    error
 	config      gatewayclient.ConfigView
 	health      gatewayclient.HealthResult
-	models      json.RawMessage
 	gotUpdate   gatewayclient.ConfigUpdate
 	gotAlias    string
 	gotProtocol string
@@ -451,10 +450,6 @@ func (f *fakeGatewayClient) GetHealth(context.Context) (gatewayclient.HealthResu
 func (f *fakeGatewayClient) Probe(context.Context) (gatewayclient.HealthResult, error) {
 	return f.health, f.err
 }
-func (f *fakeGatewayClient) ListModels(context.Context) (json.RawMessage, error) {
-	return f.models, f.err
-}
-
 func TestGatewayRoutesAndContainerConfigRead(t *testing.T) {
 	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token"}
 	store, err := openHTTPFixtureStore(context.Background(), cfg.DBPath)
@@ -469,7 +464,6 @@ func TestGatewayRoutesAndContainerConfigRead(t *testing.T) {
 	fake := &fakeGatewayClient{
 		config: gatewayclient.ConfigView{UpstreamBaseURL: "https://upstream.example.com", APIKey: gatewayclient.APIKeyView{Configured: true, Fingerprint: &fingerprint}, Generation: 3},
 		health: gatewayclient.HealthResult{View: gatewayclient.HealthView{Status: "ok", ConfigGeneration: 3}, StatusCode: http.StatusOK},
-		models: json.RawMessage("{\"data\":[{\"id\":\"model-a\"}]}"),
 	}
 	s := newServerWithGatewayFake(cfg, store, slog.New(slog.NewTextHandler(io.Discard, nil)), fake)
 
@@ -482,8 +476,9 @@ func TestGatewayRoutesAndContainerConfigRead(t *testing.T) {
 	if rec := doReq(t, s.Handler(), "POST", "/v1/gateway/probe", "test-token"); rec.Code != http.StatusOK {
 		t.Fatalf("gateway probe = %d", rec.Code)
 	}
-	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/models", "test-token"); rec.Code != http.StatusOK || rec.Body.String() != "{\"data\":[{\"id\":\"model-a\"}]}" {
-		t.Fatalf("gateway models = %d %s", rec.Code, rec.Body.String())
+
+	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/models", "test-token"); rec.Code != http.StatusNotFound {
+		t.Fatalf("retired model proxy = %d, want 404", rec.Code)
 	}
 	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/gateway/config", "test-token", "{\"apiKey\":\"\"}"); rec.Code != http.StatusBadRequest || decodeError(t, rec).Error.Code != "INVALID_ARGUMENT" {
 		t.Fatalf("empty gateway value = %d body=%s", rec.Code, rec.Body.String())
@@ -597,7 +592,7 @@ func TestGatewayUpstreamActivateThroughRealClient(t *testing.T) {
 			}))
 			defer gateway.Close()
 
-			client, err := gatewayclient.NewHTTPClient(gateway.URL, gateway.URL, "fixture-value", gateway.Client())
+			client, err := gatewayclient.NewHTTPClient(gateway.URL, "fixture-value", gateway.Client())
 			if err != nil {
 				t.Fatal(err)
 			}

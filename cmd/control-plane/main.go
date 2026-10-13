@@ -170,7 +170,7 @@ func main() {
 		}
 		defer files.Close()
 		execSvc := execservice.New(store, files, envService, logger)
-		gateway, err := gatewayclient.NewHTTPClient(cfg.GatewayAdminURL, cfg.GatewayDataURL, cfg.GatewayAdminToken, nil)
+		gateway, err := gatewayclient.NewHTTPClient(cfg.GatewayAdminURL, cfg.GatewayAdminToken, nil)
 		if err != nil {
 			logger.Error("execution gateway client invalid")
 			os.Exit(1)

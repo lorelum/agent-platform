@@ -125,22 +125,6 @@ func (s *Server) handleGatewayProbe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, result.StatusCode, result.View)
 }
 
-func (s *Server) handleGatewayModels(w http.ResponseWriter, r *http.Request) {
-	gw, ok := s.gatewayClientOrError(w)
-	if !ok {
-		return
-	}
-	raw, err := gw.ListModels(r.Context())
-	if err != nil {
-		s.logGatewayError("list gateway models", err)
-		writeMappedAPIError(w, err)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(raw)
-}
-
 // Groups and activeAlias are gateway-owned; CP never interprets credential keys.
 func (s *Server) handleGatewayUpstreams(w http.ResponseWriter, r *http.Request) {
 	s.serveGatewayUpstreams(w, func(gw gatewayclient.Client) (gatewayclient.UpstreamsView, error) {

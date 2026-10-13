@@ -333,29 +333,6 @@ paths:
                 $ref: '#/components/schemas/GatewayHealthView'
         '504':
           $ref: '#/components/responses/Internal'
-  /v1/gateway/models:
-    get:
-      tags: [gateway]
-      operationId: listGatewayModels
-      summary: 获取 Gateway 可用模型
-      description: 通过 Gateway 数据面 GET /v1/models 获取模型列表，不携带 admin token。
-      responses:
-        '200':
-          description: 上游模型列表
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GatewayModelsResponse'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '405':
-          $ref: '#/components/responses/MethodNotAllowed'
-        '502':
-          $ref: '#/components/responses/Internal'
-        '503':
-          $ref: '#/components/responses/Internal'
-        '504':
-          $ref: '#/components/responses/Internal'
   /v1/gateway/upstreams:
     get:
       tags: [gateway]
@@ -1970,9 +1947,6 @@ components:
           type:
             - string
             - 'null'
-    GatewayModelsResponse:
-      type: object
-      additionalProperties: true
     ContainerConfig:
       type: object
       required: [version, config]

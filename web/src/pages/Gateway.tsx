@@ -1,21 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Schemas } from '../api/client';
-import { isRecord, withNetworkGuard } from '../api/client';
+import { withNetworkGuard } from '../api/client';
 import {
   gatewayConfig,
   gatewayHealth,
-  gatewayModels,
   probeGateway,
   updateGatewayConfig,
 } from '../api/endpoints';
 import { Dialog, ErrorBanner, Field, Icon, Loading, StatusBadge } from '../ui';
 import { UpstreamGroupsCard } from './GatewayUpstreamGroups';
-
-// 网关页：#137 只读三卡（health / models / config）+ #144 上游编辑卡
-// + #156 预置组自助管理卡（建 / 改名 / 删 / 切，见 GatewayUpstreamGroups.tsx）。
-// #144 经维护者拍板解除 #137「网关写零调用」边界——限 PUT /v1/gateway/config
-// 与 POST /v1/gateway/probe 两端点（显式反转，见 issue #144）；#154 接入
-// POST /v1/gateway/upstreams/{alias}/activate（只传别名，ADR 0010）；metrics 仍不接入。
 
 export default function Gateway() {
   // config 状态提升到页面：生效配置卡与上游编辑卡共用同一份（编辑卡保存后
@@ -24,23 +17,6 @@ export default function Gateway() {
   const [configError, setConfigError] = useState<unknown>(null);
   const [configBusy, setConfigBusy] = useState(false);
   const configBusyRef = useRef(false);
-  // 模型名单随上游变：以**观察到的 generation 变化**为失效信号（PUT 保存、
-  // 生效配置卡刷新带来的外部变更都覆盖），而不是让保存路径去敲计数器。
-  const [modelsReloadKey, setModelsReloadKey] = useState(0);
-  const seenGenerationRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    if (config === null) return;
-    if (seenGenerationRef.current === null) {
-      seenGenerationRef.current = config.generation; // 首次取到不算变化，避免冷启动多发一次
-      return;
-    }
-    if (seenGenerationRef.current !== config.generation) {
-      seenGenerationRef.current = config.generation;
-      setModelsReloadKey((k) => k + 1);
-    }
-  }, [config]);
-
   const loadConfig = useCallback(async () => {
     if (configBusyRef.current) return;
     configBusyRef.current = true;
@@ -72,7 +48,6 @@ export default function Gateway() {
       <ConfigCard config={config} error={configError} busy={configBusy} onRefresh={loadConfig} />
       <UpstreamEditCard config={config} onSaved={setConfig} />
       <UpstreamGroupsCard config={config} onConfigChanged={setConfig} onConfigRefresh={() => void loadConfig()} />
-      <ModelsCard reloadKey={modelsReloadKey} />
     </div>
   );
 }
@@ -130,83 +105,6 @@ function HealthCard() {
       <ErrorBanner error={error} />
     </section>
   );
-}
-
-/** reloadKey 变化（上游切换）时重取——模型名单随上游变，缓存旧列表会误导。 */
-function ModelsCard({ reloadKey }: { reloadKey: number }) {
-  const [models, setModels] = useState<Schemas['GatewayModelsResponse'] | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
-  // 请求在飞时到达的重取不丢：标记 pending，本次结束后补一次（否则切换上游后
-  // 名单可能停在旧上游状态，正是本卡要消除的误导）。
-  const reloadPendingRef = useRef(false);
-
-  const load = useCallback(async () => {
-    if (busyRef.current) {
-      reloadPendingRef.current = true;
-      return;
-    }
-    busyRef.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      setModels(await withNetworkGuard(() => gatewayModels()));
-    } catch (err) {
-      setError(err);
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-      if (reloadPendingRef.current) {
-        reloadPendingRef.current = false;
-        void load();
-      }
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load, reloadKey]);
-
-  return (
-    <section className="card">
-      <div className="section-head">
-        <div>
-          <h3>Gateway 当前可用模型</h3>
-        </div>
-        <button type="button" className="btn btn-small" onClick={() => void load()} disabled={busy}>
-          <Icon name="refresh" size={14} className={busy ? 'spin' : undefined} /> {busy ? '刷新中…' : '刷新'}
-        </button>
-      </div>
-      {models === null && busy ? <Loading label="正在读取模型…" /> : null}
-      {models !== null ? <GatewayModelsView models={models} /> : null}
-      {!busy && models === null && error === null ? <p className="muted">暂无模型数据。</p> : null}
-      <ErrorBanner error={error} />
-    </section>
-  );
-}
-
-/** 上游 /v1/models 原生 JSON 透传（形状未在契约定死）：data[].id 存在则列表化，否则整体 JSON 展示。 */
-function GatewayModelsView({ models }: { models: Schemas['GatewayModelsResponse'] }) {
-  const data: unknown = models.data;
-  if (Array.isArray(data)) {
-    const ids = data
-      .map((item) => (isRecord(item) && typeof item.id === 'string' ? item.id : null))
-      .filter((id): id is string => id !== null);
-    const uniqueIds = [...new Set(ids)];
-    if (uniqueIds.length > 0) {
-      return (
-        <ul className="list">
-          {uniqueIds.map((id) => (
-            <li key={id} className="mono">
-              {id}
-            </li>
-          ))}
-        </ul>
-      );
-    }
-  }
-  return <pre className="logs">{JSON.stringify(models, null, 2)}</pre>;
 }
 
 function ConfigCard({

@@ -99,7 +99,7 @@ func (c *HTTPClient) upstreamRead(ctx context.Context, op, query string) ([]byte
 	if err := ctx.Err(); err != nil {
 		return nil, &Error{Operation: op, Status: 504, Err: context.Canceled}
 	}
-	req, err := c.newRequest(ctx, c.adminURL, http.MethodGet, op, nil, true)
+	req, err := c.newRequest(ctx, http.MethodGet, op, nil)
 	if err != nil {
 		return nil, readProtocolError(op)
 	}

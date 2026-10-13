@@ -52,7 +52,7 @@ func readTestClient(t *testing.T, a *AdminPlane) *gatewayclient.HTTPClient {
 	t.Helper()
 	srv := httptest.NewServer(a.Handler())
 	t.Cleanup(srv.Close)
-	c, err := gatewayclient.NewHTTPClient(srv.URL, srv.URL, testAdminToken, srv.Client())
+	c, err := gatewayclient.NewHTTPClient(srv.URL, testAdminToken, srv.Client())
 	if err != nil {
 		t.Fatal(err)
 	}

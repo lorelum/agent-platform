@@ -56,19 +56,16 @@ func newServer(cfg *config.Config, store *storage.Store, logger *slog.Logger, gw
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	if gw == nil {
-		adminURL, dataURL := gatewayclient.DefaultAdminURL, gatewayclient.DefaultDataURL
+		adminURL := gatewayclient.DefaultAdminURL
 		var token string
 		if cfg != nil {
 			if cfg.GatewayAdminURL != "" {
 				adminURL = cfg.GatewayAdminURL
 			}
-			if cfg.GatewayDataURL != "" {
-				dataURL = cfg.GatewayDataURL
-			}
 			token = cfg.GatewayAdminToken
 		}
 		var err error
-		gw, err = gatewayclient.NewHTTPClient(adminURL, dataURL, token, nil)
+		gw, err = gatewayclient.NewHTTPClient(adminURL, token, nil)
 		if err != nil {
 			logger.Error("gateway client 配置非法", "err", err)
 			gw = nil
@@ -131,7 +128,6 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/gateway/protocols/{protocol}/upstreams/{alias}/activate", s.requireAuth(methodHandler("POST", s.handleGatewayProtocolUpstreamActivate)))
 	s.mux.Handle("/v1/gateway/health", s.requireAuth(methodHandler("GET", s.handleGatewayHealth)))
 	s.mux.Handle("/v1/gateway/probe", s.requireAuth(methodHandler("POST", s.handleGatewayProbe)))
-	s.mux.Handle("/v1/gateway/models", s.requireAuth(methodHandler("GET", s.handleGatewayModels)))
 	s.mux.Handle("/v1/gateway/upstreams", s.requireAuth(methodHandler("GET", s.handleGatewayUpstreams)))
 	s.mux.Handle("/v1/gateway/upstreams/{alias}/activate", s.requireAuth(methodHandler("POST", s.handleGatewayUpstreamActivate)))
 	s.mux.Handle("/v1/gateway/upstreams/{alias}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{

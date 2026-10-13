@@ -176,26 +176,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/gateway/models": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * 获取 Gateway 可用模型
-         * @description 通过 Gateway 数据面 GET /v1/models 获取模型列表，不携带 admin token。
-         */
-        get: operations["listGatewayModels"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/gateway/upstreams": {
         parameters: {
             query?: never;
@@ -795,9 +775,6 @@ export interface components {
             /** Format: int64 */
             configGeneration: number;
             detail?: string | null;
-        };
-        GatewayModelsResponse: {
-            [key: string]: unknown;
         };
         ContainerConfig: {
             /** Format: int64 */
@@ -1563,31 +1540,6 @@ export interface operations {
                     "application/json": components["schemas"]["GatewayHealthView"];
                 };
             };
-            504: components["responses"]["Internal"];
-        };
-    };
-    listGatewayModels: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description 上游模型列表 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GatewayModelsResponse"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            405: components["responses"]["MethodNotAllowed"];
-            502: components["responses"]["Internal"];
-            503: components["responses"]["Internal"];
             504: components["responses"]["Internal"];
         };
     };

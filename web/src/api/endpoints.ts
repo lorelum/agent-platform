@@ -295,12 +295,6 @@ function isGatewayHealthView(v: unknown): v is Schemas['GatewayHealthView'] {
   );
 }
 
-/** Gateway 当前可用模型（数据面 /v1/models 透传，形状为上游原生 JSON）。 */
-export async function gatewayModels(): Promise<Schemas['GatewayModelsResponse']> {
-  const res = await authedFetch('/v1/gateway/models');
-  return readJson(res);
-}
-
 export async function gatewayConfig(): Promise<Schemas['GatewayConfigView']> {
   const res = await authedFetch('/v1/gateway/config');
   return readJson(res);

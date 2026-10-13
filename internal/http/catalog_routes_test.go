@@ -233,7 +233,7 @@ func TestUpstreamModelsProtocolForwarding(t *testing.T) {
 	defer gw.Close()
 	calls := func() int { mu.Lock(); defer mu.Unlock(); return len(queries) }
 	last := func() string { mu.Lock(); defer mu.Unlock(); return queries[len(queries)-1] }
-	client, err := gatewayclient.NewHTTPClient(gw.URL, gw.URL, "gw-admin", gw.Client())
+	client, err := gatewayclient.NewHTTPClient(gw.URL, "gw-admin", gw.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
