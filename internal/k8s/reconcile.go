@@ -217,8 +217,7 @@ func podSpecDrifts(live, want corev1.PodSpec) bool {
 	return false
 }
 
-// procMountOf 归一化 procMount：apiserver 默认补 Default，渲染显式 Unmasked，
-// 缺省按 "" 比较，避免把 apiserver 默认值误判为 drift。
+// procMountOf 获取 procMount；未设置时返回空值。
 func procMountOf(sc *corev1.SecurityContext) corev1.ProcMountType {
 	if sc == nil || sc.ProcMount == nil {
 		return ""

@@ -841,6 +841,17 @@ func TestReconcileConvergesPreUpgradeSandboxSpec(t *testing.T) {
 		sc.AppArmorProfile == nil || sc.AppArmorProfile.Type != corev1.AppArmorProfileTypeUnconfined {
 		t.Fatalf("既有 seccomp/appArmor 被改写: %+v", sc)
 	}
+
+	actionsBefore := len(cs.Actions())
+	result, err = c.Reconcile(ctx, spec)
+	if err != nil || result.Changed {
+		t.Fatalf("二次 reconcile 应无变更: result=%+v err=%v", result, err)
+	}
+	for _, action := range cs.Actions()[actionsBefore:] {
+		if verb := action.GetVerb(); verb == "update" || verb == "patch" {
+			t.Fatalf("收敛后仍写入: %s %s", verb, action.GetResource().Resource)
+		}
+	}
 }
 
 // TestReconcileBaselineDualKeySelectorNotDrift baseline 存量双键 selector
