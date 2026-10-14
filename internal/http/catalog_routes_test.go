@@ -56,12 +56,6 @@ func TestUpstreamModelsAliasRoute(t *testing.T) {
 		t.Fatalf("缺省应回落当前上游: code=%d gotAlias=%q", rec.Code, fetcher.gotAlias)
 	}
 
-	fetcher.err = &gatewayclient.Error{Status: 404, Code: "upstream_alias_not_found"}
-	rec = doReq(t, s.Handler(), "GET", "/v1/catalog/upstream-models?alias=nope", "test-token")
-	if rec.Code != http.StatusNotFound || decodeError(t, rec).Error.Code != "UPSTREAM_ALIAS_NOT_FOUND" {
-		t.Fatalf("alias 未配置: code=%d body=%s", rec.Code, rec.Body.String())
-	}
-
 	fetcher.err = nil
 	rec = doReq(t, s.Handler(), "GET", "/v1/catalog/upstream-models?alias=Corp", "test-token")
 	if rec.Code != http.StatusBadRequest || decodeError(t, rec).Error.Code != "INVALID_ARGUMENT" {

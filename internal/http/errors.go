@@ -88,8 +88,6 @@ func classifyAPIError(err error) (status int, code, message string) {
 			return 504, "UPSTREAM_TIMEOUT", "upstream models request timed out"
 		case "upstream_config_invalid", "upstream_unreachable":
 			return 502, "UPSTREAM_UNREACHABLE", "upstream models request failed"
-		case "gateway_capability_unsupported":
-			return gatewayErr.Status, "GATEWAY_CAPABILITY_UNSUPPORTED", "gateway capability is unsupported"
 		}
 		if gatewayErr.Status == http.StatusServiceUnavailable && errors.Is(gatewayErr.Err, gatewayclient.ErrNotConfigured) {
 			return http.StatusServiceUnavailable, "INTERNAL", "gateway integration is not configured"

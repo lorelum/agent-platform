@@ -155,8 +155,17 @@ func main() {
 		logger.Info("agent-runtime 就绪")
 	}
 
-	// 6. http server（探针 + 认证 + API）
-	srv := httpsrv.NewServerWithCreator(cfg, store, logger, creator)
+	// gateway 客户端：启动期构造一次，HTTP 管理代理与 execution 共用。
+	gateway, err := gatewayclient.NewHTTPClient(cfg.GatewayAdminURL, cfg.GatewayAdminToken, nil)
+	if err != nil {
+		logger.Error("gateway client 配置非法", "err", err)
+		os.Exit(1)
+	}
+	if cfg.GatewayAdminToken == "" {
+		logger.Warn("gateway admin token 未配置；gateway 管理代理将返回 503")
+	}
+	// http server（探针 + 认证 + API）
+	srv := httpsrv.NewServerWithCreator(cfg, store, logger, gateway, creator)
 	var envService *environment.Service
 	if cfg.AdmissionNamespace != "" {
 		envService = environment.New(store, environment.RegistryClient{}, k8sClient, cfg.AdmissionNamespace, cfg.EnvironmentRegistries)
@@ -170,11 +179,6 @@ func main() {
 		}
 		defer files.Close()
 		execSvc := execservice.New(store, files, envService, logger)
-		gateway, err := gatewayclient.NewHTTPClient(cfg.GatewayAdminURL, cfg.GatewayAdminToken, nil)
-		if err != nil {
-			logger.Error("execution gateway client invalid")
-			os.Exit(1)
-		}
 		if err := execSvc.SetOrchestration(k8sClient, gateway, cfg.ExecutionCPImage); err != nil {
 			logger.Error("execution dependencies missing")
 			os.Exit(1)

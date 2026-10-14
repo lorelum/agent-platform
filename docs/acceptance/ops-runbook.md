@@ -194,7 +194,7 @@ events --field-selector reason=cert-manager 的事件名`；DNS-01 依赖 Cluste
 - 依 ADR 0016 先发布 tag/CI retag，再在 infra-gitops 分阶段升级 **gateway → CP**。
   升 CP 前检查新管理 GET 的鉴权、脱敏组列表/生效标记、指定 alias 模型查询与错误分类；
   升 CP 后检查两条 CP 读取接口，确认查询其它 alias 不切换数据面上游。
-- 新 CP 配旧 gateway 明确返回 `GATEWAY_CAPABILITY_UNSUPPORTED`，不直读 Secret 或直连 fallback。
+- 网关管理读取失败使用普通远端错误映射，不再提供旧版本能力错误码；不直读 Secret 或直连 fallback。
   回退优先只退 CP；两者都退时 **CP → gateway**。旧 CP 会恢复历史直读行为。
 - 本迁移不改 RBAC。CP 仍需 `tokens.go` 的 owned IPC Secret create/get/delete/watch，
   `reconcile.go` 的托管 Secret list、孤儿 get/update/清理；`renderer.go` 仍渲染 Secret 引用。
@@ -261,7 +261,7 @@ done < "$MAINT_DIR/workers.txt"
 - **Secret 零迁移**：`responses` 槽仍是 `upstream-base-url` / `upstream-api-key`；新槽 `chat-upstream-base-url` / `chat-upstream-api-key`、`messages-upstream-base-url` / `messages-upstream-api-key` 可缺省。新槽只配一半或取值非法与 `responses` 同规则：网关启动拒绝、运行期热载保留 last-known-good。新槽键不以 `upstream-` 开头，不会被解析为预置组。#265 起 `:8080` 按协议路由 chat/messages 槽（见下节），已配置的新槽即接收该入口流量。
 - **前置**：infra-gitops 中网关 Deployment 已是 `strategy: Recreate`。
 - **升级**：冻结管理写（`/v1/gateway/config` PUT、所有 activate，含新的 `/v1/gateway/protocols/*`）→ 新 CP → 新 Gateway（infra-gitops bump 网关 image tag）→ 核验后解除冻结。
-  - 新 CP 配旧网关：`/v1/gateway/config`、`/v1/gateway/upstreams` 与旧行为一致；`/v1/gateway/protocols/{protocol}/config` 写与 activate 返回 503 `GATEWAY_CAPABILITY_UNSUPPORTED`（读返回 502 同码），不发写请求，不回落 `responses` 槽。
+  - CP/Gateway 配套升级；不再支持旧网关混版，不做能力探测或协议回落。
   - 网关是 Recreate：旧 Pod 退出到新 Pod Ready 之间 `:8080`、`:8082` 均不可用，Codex 请求与在途临时执行在该窗口失败；选低峰执行。
   - 核验：`GET /v1/gateway/config` 与 `GET /v1/gateway/upstreams` 字段与升级前一致；`GET /v1/gateway/protocols/chat/config` 与 `messages` 返回 `apiKey.configured=false`；`GET /v1/gateway/protocols/responses/upstreams` 与 `GET /v1/gateway/upstreams` 相同。
 - **回退**：冻结管理写 → 先回退 Gateway → 再回退 CP → 核验后解除冻结。新网关的 `/admin/config`、`/admin/upstreams` 结构不变，混版窗口内旧 CP 读写不受影响，但按 ADR 0019 仍保持该顺序。已写入的 `chat-*` / `messages-*` 键留在 Secret 中，旧网关不读取，也不把它们当作预置组；已配置的 chat/messages 槽当前无清空接口，需要清理时由集群侧 patch 删除这两对键。

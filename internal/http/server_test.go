@@ -36,12 +36,6 @@ type testErrorEnvelope struct {
 	} `json:"error"`
 }
 
-// newServerWithGatewayFake 注入 Gateway client 的测试构造（原生产构造器
-// NewServerWithGateway 仅测试使用，已归位测试侧）。
-func newServerWithGatewayFake(cfg *config.Config, store *storage.Store, logger *slog.Logger, gw gatewayclient.Client) *Server {
-	return newServer(cfg, store, logger, gw, nil)
-}
-
 // openHTTPFixtureStore seeds only HTTP test fixtures; production DB migrations do not seed an image.
 func openHTTPFixtureStore(ctx context.Context, path string) (*storage.Store, error) {
 	store, err := storage.Open(ctx, path)
@@ -465,7 +459,7 @@ func TestGatewayRoutesAndContainerConfigRead(t *testing.T) {
 		config: gatewayclient.ConfigView{UpstreamBaseURL: "https://upstream.example.com", APIKey: gatewayclient.APIKeyView{Configured: true, Fingerprint: &fingerprint}, Generation: 3},
 		health: gatewayclient.HealthResult{View: gatewayclient.HealthView{Status: "ok", ConfigGeneration: 3}, StatusCode: http.StatusOK},
 	}
-	s := newServerWithGatewayFake(cfg, store, slog.New(slog.NewTextHandler(io.Discard, nil)), fake)
+	s := NewServerWithCreator(cfg, store, slog.New(slog.NewTextHandler(io.Discard, nil)), fake, nil)
 
 	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/config", "test-token"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), fingerprint) {
 		t.Fatalf("gateway config = %d %s", rec.Code, rec.Body.String())
@@ -532,7 +526,7 @@ func TestGatewayDependencyFailureUses502Envelope(t *testing.T) {
 	}
 	defer store.Close()
 	fake := &fakeGatewayClient{err: &gatewayclient.Error{Status: http.StatusBadGateway, Remote: http.StatusUnauthorized, Err: errors.New("remote status 401")}}
-	s := newServerWithGatewayFake(cfg, store, slog.New(slog.NewTextHandler(io.Discard, nil)), fake)
+	s := NewServerWithCreator(cfg, store, slog.New(slog.NewTextHandler(io.Discard, nil)), fake, nil)
 	rec := doReq(t, s.Handler(), "GET", "/v1/gateway/config", "test-token")
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("gateway error = %d body=%s", rec.Code, rec.Body.String())
@@ -590,7 +584,7 @@ func TestGatewayUpstreamActivateThroughRealClient(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			s := newServerWithGatewayFake(cfg, store, slog.New(slog.NewTextHandler(io.Discard, nil)), client)
+			s := NewServerWithCreator(cfg, store, slog.New(slog.NewTextHandler(io.Discard, nil)), client, nil)
 
 			rec := doReq(t, s.Handler(), "POST", "/v1/gateway/upstreams/corp/activate", "test-token")
 			if rec.Code != tc.wantCode {
@@ -736,7 +730,7 @@ func newCreatorTestServer(t *testing.T, op *httpFakeOperator, reg lifecycle.Runt
 	t.Cleanup(func() { _ = store.Close() })
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	creator := lifecycle.NewCreator(store, op, httpFakeWaiter{}, reg, cfg, logger)
-	return NewServerWithCreator(cfg, store, logger, creator), store
+	return NewServerWithCreator(cfg, store, logger, nil, creator), store
 }
 
 func TestCreateContainerRouteAndIdempotency(t *testing.T) {

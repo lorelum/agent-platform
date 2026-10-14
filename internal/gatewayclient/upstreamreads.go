@@ -29,8 +29,7 @@ func (c *HTTPClient) ListUpstreams(ctx context.Context) (UpstreamsView, error) {
 	return c.listUpstreams(ctx, "/admin/upstreams")
 }
 
-// ListProtocolUpstreams 读 /admin/protocols/{protocol}/upstreams（ADR 0021）；旧网关 404
-// 映射为 gateway_capability_unsupported（upstreamRead 既有规则），不回落 /admin/upstreams。
+// ListProtocolUpstreams 读取指定协议的预置组视图，不回落到其它协议。
 func (c *HTTPClient) ListProtocolUpstreams(ctx context.Context, protocol string) (UpstreamsView, error) {
 	base, err := protocolPath(protocol)
 	if err != nil {
@@ -111,7 +110,7 @@ func (c *HTTPClient) upstreamRead(ctx context.Context, op, query string) ([]byte
 	resp, err := hc.Do(req)
 	if err != nil {
 		status := 502
-		if ctx.Err() != nil || IsNetTimeout(err) {
+		if ctx.Err() != nil || isNetTimeout(err) {
 			status = 504
 		}
 		return nil, &Error{Operation: op, Status: status, Err: errors.New("gateway read request failed")}
@@ -119,7 +118,7 @@ func (c *HTTPClient) upstreamRead(ctx context.Context, op, query string) ([]byte
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		if ctx.Err() != nil || IsNetTimeout(err) {
+		if ctx.Err() != nil || isNetTimeout(err) {
 			return nil, &Error{Operation: op, Status: 504, Err: errors.New("gateway read timed out")}
 		}
 		return nil, readProtocolError(op)
@@ -144,9 +143,6 @@ func (c *HTTPClient) upstreamRead(ctx context.Context, op, query string) ([]byte
 	case 400:
 		valid = op == "/admin/upstream-models" && code == "invalid_argument"
 	case 404:
-		if code == "not_found" {
-			return nil, &Error{Operation: op, Status: 502, Remote: 404, Code: "gateway_capability_unsupported"}
-		}
 		valid = op == "/admin/upstream-models" && code == "upstream_alias_not_found"
 	case 401:
 		valid = code == "unauthorized"

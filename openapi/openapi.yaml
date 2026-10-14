@@ -160,8 +160,7 @@ paths:
       summary: 获取 Gateway 协议生效槽（ADR 0021）
       description: >
         responses 与 /v1/gateway/config 相同；未配置的槽返回 200，upstreamBaseURL="" 且 apiKey.configured=false。
-        generation 为三槽共享。旧网关无按协议端点时返回 503 GATEWAY_CAPABILITY_UNSUPPORTED，不回落 responses 槽
-        （config 读取为 503；upstreams 读取为 502，不进行协议回落）。
+        generation 为三槽共享。缺失配置读取端点按普通远端故障返回 502 INTERNAL，不回落 responses 槽。
       responses:
         '200':
           description: 协议槽配置（API key 仅返回指纹）
@@ -221,8 +220,7 @@ paths:
       summary: 列出预置上游组与某协议槽的生效组（ADR 0021）
       description: >-
         结构与错误同 /v1/gateway/upstreams，activeAlias 按该协议槽判定（槽未配置或无匹配为 null）。
-        旧网关无此端点时返回502 GATEWAY_CAPABILITY_UNSUPPORTED（沿用 /v1/gateway/upstreams 的读取映射；
-        config 读取为 503，同一 code，调用方以 code 判断），不回落 /v1/gateway/upstreams。
+        读取失败沿用 /v1/gateway/upstreams 的普通远端错误映射，不回落到其它协议。
       parameters:
         - $ref: '#/components/parameters/GatewayProtocol'
       responses:
@@ -342,7 +340,7 @@ paths:
         经网关管理GET读取脱敏组列表，CP不读上游Secret或直连上游。
         安全完整组按alias排序，baseURL为规范origin；activeAlias匹配入口捕获的
         实际生效Store快照，同值取最小alias，无快照/无匹配为null，无组为[]。
-        新CP配旧网关返回502 GATEWAY_CAPABILITY_UNSUPPORTED，无CP fallback。
+        非约定远端错误返回502 INTERNAL，无CP fallback。
         Secret不存在503 UPSTREAM_NOT_CONFIGURED；读取失败503 INTERNAL，超时504 INTERNAL。
         管理鉴权/协议错误502 INTERNAL；CP未配置网关503 INTERNAL。
       responses:
@@ -1154,7 +1152,7 @@ paths:
         非空 = 该预置组。两者均与激活状态无关：只读，不激活、不改生效槽，不跨组或跨协议并集。
         responses/chat 为 OpenAI 目录（单请求）；messages 为 Anthropic 目录（after_id 翻页，15s 总预算跨页共享，1MiB 累计读取上限）。
         CP 只转发参数，不读 Secret、不直连上游；凭据解释/指纹/上游直连仅在网关。成功响应最多1MiB。
-        保留模型UPSTREAM分类；旧网关502 GATEWAY_CAPABILITY_UNSUPPORTED，无CP fallback。
+        保留模型UPSTREAM分类；非约定远端错误返回502 INTERNAL，无CP fallback。
         管理鉴权失败502 INTERNAL；Secret读取失败503 INTERNAL，Secret超时或CP到网关超时504 INTERNAL，未配置admin token503 INTERNAL。
       parameters:
         - name: protocol
@@ -1762,7 +1760,6 @@ components:
             - UPSTREAM_ENDPOINT_UNSUPPORTED
             - UPSTREAM_TIMEOUT
             - UPSTREAM_UNREACHABLE
-            - GATEWAY_CAPABILITY_UNSUPPORTED
             - GATEWAY_CONFIG_WRITE_REJECTED
             - GATEWAY_CONFIG_WRITE_UNKNOWN
             - GATEWAY_CONFIG_PUBLISH_FAILED
