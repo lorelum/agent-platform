@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"flag"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -85,6 +87,51 @@ func TestRenderGolden(t *testing.T) {
 	}
 	if got != string(want) {
 		t.Errorf("渲染结果与 golden 不一致（-update 重写后人工 diff）：\n--- got ---\n%s\n--- want ---\n%s", got, want)
+	}
+}
+
+// Exercise the rendered startup script against a persistent home, not string fragments.
+func TestCodexConfigInitialization(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX symlink semantics; run on Linux")
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires POSIX sh")
+	}
+	bundle, err := renderWorker(testSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, _, ok := strings.Cut(bundle.Deployment.Spec.Template.Spec.Containers[0].Args[0], "# ws 鉴权 token")
+	if !ok {
+		t.Fatal("startup initialization boundary missing")
+	}
+	script = strings.NewReplacer("/root/.codex", "./home", "/root/.paseo", "./paseo", "/etc/codex-config", "./config").Replace(script)
+	for _, tc := range []struct{ name, setup, want string }{
+		{"first start", "", "baseline"},
+		{"legacy link", "ln -s ../config/config.toml home/config.toml", "baseline"},
+		{"existing user file", "printf user > home/config.toml", "user"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command(sh, "-c", `set -eu
+mkdir home config
+printf baseline > config/config.toml
+`+tc.setup+"\n"+script+`
+test -f home/config.toml && test ! -L home/config.toml
+test "$(cat home/config.toml)" = "$1"
+printf user-change > home/config.toml
+printf new-baseline > config/config.toml
+`+script+`
+test ! -L home/config.toml
+test "$(cat home/config.toml)" = user-change
+test "$(cat config/config.toml)" = new-baseline
+`, "startup-test", tc.want)
+			cmd.Dir = t.TempDir()
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("startup: %v\n%s", err, out)
+			}
+		})
 	}
 }
 
@@ -227,7 +274,6 @@ func TestRenderBaselineContract(t *testing.T) {
 	}
 	script := c.Args[0]
 	for _, frag := range []string{
-		"ln -sf /etc/codex-config/config.toml /root/.codex/config.toml",
 		"CODEX_WS_TOKEN",
 		"> /run/codex-ws-token",
 		"PASEOCFG=/etc/codex-config/paseo-config.json",
@@ -413,10 +459,31 @@ func TestRenderEmptyConfigAllowed(t *testing.T) {
 
 func TestDefaultConfigProjectionIsPopulated(t *testing.T) {
 	projection := DefaultConfigProjection()
+	var catalog struct {
+		Models []struct {
+			Slug string `json:"slug"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal([]byte(projection.ModelCatalogJSON), &catalog); err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Models) != 1 || catalog.Models[0].Slug != "deepseek/deepseek-v4-flash" ||
+		!strings.Contains(projection.ConfigTOML, `model = "`+catalog.Models[0].Slug+`"`) {
+		t.Fatal("default catalog must contain only the TOML default model")
+	}
+	for name, embedded := range map[string]string{"codex-config.toml": projection.ConfigTOML, "model-catalog.json": projection.ModelCatalogJSON} {
+		baseline, err := os.ReadFile(filepath.Join("../../deploy/baseline/config", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(baseline) != embedded {
+			t.Fatalf("baseline/embed drift: %s", name)
+		}
+	}
 	if projection.ConfigTOML == "" || projection.ModelCatalogJSON == "" || projection.PaseoConfigJSON == "" || projection.DesiredConfigJSON == "" {
 		t.Fatalf("default projection has empty field: %+v", projection)
 	}
-	if !strings.Contains(projection.ConfigTOML, "http://gateway:8080/v1") || !json.Valid([]byte(projection.ModelCatalogJSON)) || !json.Valid([]byte(projection.PaseoConfigJSON)) {
+	if !strings.Contains(projection.ConfigTOML, "http://gateway:8080/v1") || !json.Valid([]byte(projection.PaseoConfigJSON)) {
 		t.Fatal("embedded defaults are not aligned with expected baseline shape")
 	}
 }

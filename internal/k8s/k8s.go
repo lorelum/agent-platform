@@ -64,7 +64,7 @@ type SecretRef struct {
 // b1 只做原样透传，渲染器不合并、不转换格式；catalog profile 到
 // config.toml / model-catalog.json 的语义投影归 M2-f。
 type ConfigProjection struct {
-	ConfigTOML        string // config.toml（codex 配置，启动脚本 symlink 目标）
+	ConfigTOML        string // config.toml（Codex 初始配置模板，启动时复制到 PVC）
 	ModelCatalogJSON  string // model-catalog.json（config.toml 的 model_catalog_json 指向）
 	PaseoConfigJSON   string // paseo-config.json（daemon 首启初始化模板）
 	DesiredConfigJSON string // desired-config.json（L3 desired config 整体存放）
