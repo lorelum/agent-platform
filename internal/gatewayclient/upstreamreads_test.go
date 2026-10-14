@@ -21,7 +21,7 @@ func TestReadPreciseStatusCodeMatrix(t *testing.T) {
 			mapped string
 		}{
 			{400, "invalid_argument", 400, "invalid_argument"}, {404, "upstream_alias_not_found", 404, "upstream_alias_not_found"},
-			{404, "not_found", 502, "gateway_capability_unsupported"}, {401, "unauthorized", 502, "unauthorized"},
+			{404, "not_found", 502, ""}, {401, "unauthorized", 502, "unauthorized"},
 			{503, "upstream_not_configured", 503, "upstream_not_configured"}, {503, "upstream_config_unavailable", 503, "upstream_config_unavailable"},
 			{504, "upstream_config_timeout", 504, "upstream_config_timeout"}, {504, "upstream_timeout", 504, "upstream_timeout"},
 			{502, "upstream_config_invalid", 502, "upstream_config_invalid"}, {502, "upstream_auth_failed", 502, "upstream_auth_failed"},

@@ -33,7 +33,7 @@ func newGroupServer(t *testing.T) (*Server, *fakeGatewayClient, *storage.Store) 
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	fake := &fakeGatewayClient{}
-	s := newServerWithGatewayFake(cfg, store, slog.New(slog.NewTextHandler(io.Discard, nil)), fake)
+	s := NewServerWithCreator(cfg, store, slog.New(slog.NewTextHandler(io.Discard, nil)), fake, nil)
 	return s, fake, store
 }
 

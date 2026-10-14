@@ -239,8 +239,7 @@ paths:
     put:
       operationId: putAdminConfig
       description: >
-        persist-first 写预算：CP端到端20s包含能力GET，Gateway处理总15s。
-        写前GET缺少或非法confirmation时CP返回503 GATEWAY_CAPABILITY_UNSUPPORTED且不发写请求。
+        persist-first 写预算：CP端到端20s，Gateway处理总15s。
         503 config_write_rejected/GATEWAY_CONFIG_WRITE_REJECTED为明确拒绝；
         504 config_write_unknown/GATEWAY_CONFIG_WRITE_UNKNOWN为结果未知，可能已变更，刷新核验且不自动重试；
         503 config_publish_failed/GATEWAY_CONFIG_PUBLISH_FAILED为已持久化但发布失败；
@@ -308,7 +307,7 @@ paths:
       description: >
         responses 的响应与 GET /admin/config 相同。未配置的槽返回 200：upstreamBaseURL=""、
         apiKey={configured:false, fingerprint:null}；generation/persistence/confirmation 属于共享快照。
-        旧网关无此端点（404），新 CP 据此返回 503 GATEWAY_CAPABILITY_UNSUPPORTED，不回落 /admin/config。
+        CP 将缺失的配置读取端点视为普通远端故障，不回落到其它协议。
       security:
         - AdminBearer: []
       responses:
@@ -336,7 +335,7 @@ paths:
       description: >
         字段语义、预算与成功/拒绝/未知三类结果同 PUT /admin/config（ADR 0019），只写该协议槽两个键。
         未配置槽没有可沿用的另一半，部分更新返回 503 config_write_rejected 且不写 Secret。
-        任一槽的有效变更都推进共享 generation。写前能力 GET 使用同一协议的 GET 端点，404 时 CP 不发写请求。
+        任一槽的有效变更都推进共享 generation。
       security:
         - AdminBearer: []
       requestBody:
@@ -390,7 +389,7 @@ paths:
       description: >-
         与 GET /admin/upstreams 相同的结构、预算与错误矩阵，activeAlias 按该协议槽判定（ADR 0021 §1）；
         槽未配置或无匹配为 null。responses 的响应与 GET /admin/upstreams 相同。
-        旧网关无此端点（404 not_found），新 CP 据此返回 502 GATEWAY_CAPABILITY_UNSUPPORTED，不回落 /admin/upstreams。
+        CP 对非约定远端错误使用普通错误映射，不回落到其它协议。
       security:
         - AdminBearer: []
       parameters:

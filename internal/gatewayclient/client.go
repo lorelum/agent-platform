@@ -17,7 +17,6 @@ import (
 )
 
 const (
-	DefaultAdminURL    = "http://gateway-admin-v2:8081"
 	MaxConfigBodyBytes = 64 << 10
 	maxResponseBytes   = 1 << 20
 )
@@ -138,8 +137,7 @@ type Client interface {
 	// ActivateUpstream 切换到一个预置上游组（ADR 0010）：只传别名，凭据拷贝在
 	// 网关进程内完成（key 不经过控制面）；别名未定义时网关返回 404。
 	ActivateUpstream(context.Context, string) (ConfigView, error)
-	// 按协议槽（ADR 0021 §4）读取/写入/激活：responses|chat|messages。旧网关对这些
-	// 端点返回 404，映射为 gateway_capability_unsupported，绝不回落写 /admin/config。
+	// 按协议槽（ADR 0021 §4）读取/写入/激活：responses|chat|messages，不回落写 /admin/config。
 	GetProtocolConfig(context.Context, string) (ConfigView, error)
 	ListProtocolUpstreams(context.Context, string) (UpstreamsView, error)
 	UpdateProtocolConfig(context.Context, string, ConfigUpdate) (ConfigView, error)
@@ -206,7 +204,7 @@ func (c *HTTPClient) adminRequest(ctx context.Context, method, requestPath strin
 	resp, err := c.http.Do(req)
 	if err != nil {
 		status := http.StatusBadGateway
-		if ctx.Err() != nil || IsNetTimeout(err) {
+		if ctx.Err() != nil || isNetTimeout(err) {
 			status = http.StatusGatewayTimeout
 		}
 		return nil, &Error{Operation: requestPath, Status: status, Err: err}
@@ -214,7 +212,7 @@ func (c *HTTPClient) adminRequest(ctx context.Context, method, requestPath strin
 	return resp, nil
 }
 
-func IsNetTimeout(err error) bool { var ne net.Error; return errors.As(err, &ne) && ne.Timeout() }
+func isNetTimeout(err error) bool { var ne net.Error; return errors.As(err, &ne) && ne.Timeout() }
 
 func (c *HTTPClient) GetConfig(ctx context.Context) (ConfigView, error) {
 	resp, err := c.adminRequest(ctx, http.MethodGet, "/admin/config", nil)
@@ -269,7 +267,10 @@ func (c *HTTPClient) GetProtocolConfig(ctx context.Context, protocol string) (Co
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		resp.Body.Close()
-		return ConfigView{}, &Error{Operation: base + "/config", Status: 503, Code: "gateway_capability_unsupported"}
+		// 配置读取不查别名，404 不能解释为预置组不存在。
+		err := remoteStatus(base+"/config", resp.StatusCode)
+		err.Status = http.StatusBadGateway
+		return ConfigView{}, err
 	}
 	return decodeJSONResponse[ConfigView](resp, base+"/config")
 }
@@ -402,12 +403,10 @@ func decodeJSONResponse[T any](resp *http.Response, op string) (T, error) {
 	var out T
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		err := remoteStatus(op, resp.StatusCode)
-		if gatewayErr, ok := err.(*Error); ok {
-			gatewayErr.Detail = remoteStatusDetail(resp.StatusCode, resp.Body)
-		}
+		gatewayErr := remoteStatus(op, resp.StatusCode)
+		gatewayErr.Detail = remoteStatusDetail(resp.StatusCode, resp.Body)
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
-		return out, err
+		return out, gatewayErr
 	}
 	if err := decodeLimited(resp.Body, &out); err != nil {
 		return out, badResponse(op, err)
@@ -477,7 +476,7 @@ func decodeLimited(r io.Reader, dst any) error {
 // 其余保持 502：401（admin token 错）是平台侧配置问题，透传成 401 会看起来像
 // 调用方未授权；405/413/5xx 属实现或远端故障，调用方不应据远端细节行事。
 // Remote 始终保留原始状态供诊断（Error() 文案含 "remote status N"）。
-func remoteStatus(op string, status int) error {
+func remoteStatus(op string, status int) *Error {
 	mapped := http.StatusBadGateway
 	switch status {
 	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict:

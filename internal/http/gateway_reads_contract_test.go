@@ -161,53 +161,30 @@ func TestGatewayOwnedReadsThroughCP(t *testing.T) {
 			t.Fatalf("admin auth %d %s", rec.Code, rec.Body.String())
 		}
 	}
-	// Exercise an actual old-style whitelist miss with the real AdminPlane error
-	// writer. Rewriting only these new paths models the previous route whitelist.
+	// 缺失读取端点是远端故障，不是别名不存在，也不能回落到可用的 Responses config。
 	handler := gateway.NewAdminPlane(store, gateway.AdminOptions{Exec: gateway.NewExecAuth(nil)}).Handler()
-	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		clone := r.Clone(r.Context())
-		u := *r.URL
-		u.Path = "/admin/unsupported-read"
-		clone.URL = &u
-		handler.ServeHTTP(w, clone)
-	}))
-	oldClient, err := gatewayclient.NewHTTPClient(old.URL, "synthetic-admin-token", old.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
-	cp.gateway = oldClient
-	for _, path := range []string{"/v1/gateway/upstreams", "/v1/catalog/upstream-models"} {
-		rec = doReq(t, cp.Handler(), "GET", path, "cp-token")
-		if rec.Code != 502 || decodeError(t, rec).Error.Code != "GATEWAY_CAPABILITY_UNSUPPORTED" {
-			t.Fatalf("old whitelist %d %s", rec.Code, rec.Body.String())
-		}
-	}
-	old.Close()
-	// New CP against an old gateway that still serves /admin/config but not the
-	// protocol read endpoints: reads fail explicitly without falling back to Responses.
-	preProtocol := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/admin/protocols/") {
+	missing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/admin/config" {
 			r = r.Clone(r.Context())
-			r.URL.Path = "/admin/unsupported-read"
+			u := *r.URL
+			u.Path = "/admin/unsupported-read"
+			r.URL = &u
 		}
 		handler.ServeHTTP(w, r)
 	}))
-	defer preProtocol.Close()
-	if cp.gateway, err = gatewayclient.NewHTTPClient(preProtocol.URL, "synthetic-admin-token", preProtocol.Client()); err != nil {
+	defer missing.Close()
+	if cp.gateway, err = gatewayclient.NewHTTPClient(missing.URL, "synthetic-admin-token", missing.Client()); err != nil {
 		t.Fatal(err)
 	}
-	for _, req := range []struct{ method, path, body string }{
-		{"GET", "/v1/gateway/protocols/chat/config", ""},
-		{"GET", "/v1/gateway/protocols/responses/config", ""},
+	for _, path := range []string{
+		"/v1/gateway/upstreams", "/v1/catalog/upstream-models",
+		"/v1/gateway/protocols/chat/config", "/v1/gateway/protocols/responses/config",
+		"/v1/gateway/protocols/chat/upstreams",
 	} {
-		rec = doBodyReq(t, cp.Handler(), req.method, req.path, "cp-token", req.body)
-		if rec.Code != 503 || decodeError(t, rec).Error.Code != "GATEWAY_CAPABILITY_UNSUPPORTED" {
-			t.Fatalf("old gateway %s %s => %d %s", req.method, req.path, rec.Code, rec.Body.String())
+		rec = doReq(t, cp.Handler(), "GET", path, "cp-token")
+		if rec.Code != 502 || decodeError(t, rec).Error.Code != "INTERNAL" {
+			t.Fatalf("missing endpoint %s => %d %s", path, rec.Code, rec.Body.String())
 		}
-	}
-	rec = doReq(t, cp.Handler(), "GET", "/v1/gateway/protocols/chat/upstreams", "cp-token")
-	if rec.Code != 502 || decodeError(t, rec).Error.Code != "GATEWAY_CAPABILITY_UNSUPPORTED" {
-		t.Fatalf("old gateway protocol upstreams => %d %s", rec.Code, rec.Body.String())
 	}
 	if store.Load().Generation != 1 {
 		t.Fatalf("responses slot republished: generation=%d", store.Load().Generation)

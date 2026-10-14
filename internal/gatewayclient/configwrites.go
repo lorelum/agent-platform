@@ -61,9 +61,7 @@ func (c *HTTPClient) writeConfig(ctx context.Context, method, path string, body 
 			return ConfigView{}, unknownWrite(path)
 		}
 		e := remoteStatus(path, resp.StatusCode)
-		if ge, ok := e.(*Error); ok {
-			ge.Detail = remoteStatusDetail(resp.StatusCode, strings.NewReader(string(raw)))
-		}
+		e.Detail = remoteStatusDetail(resp.StatusCode, strings.NewReader(string(raw)))
 		return ConfigView{}, e
 	}
 	view, err := decodeJSONResponse[ConfigView](resp, path)

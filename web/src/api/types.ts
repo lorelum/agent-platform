@@ -87,7 +87,7 @@ export interface paths {
         };
         /**
          * 获取 Gateway 协议生效槽（ADR 0021）
-         * @description responses 与 /v1/gateway/config 相同；未配置的槽返回 200，upstreamBaseURL="" 且 apiKey.configured=false。 generation 为三槽共享。旧网关无按协议端点时返回 503 GATEWAY_CAPABILITY_UNSUPPORTED，不回落 responses 槽 （config 读取为 503；upstreams 读取为 502，不进行协议回落）。
+         * @description responses 与 /v1/gateway/config 相同；未配置的槽返回 200，upstreamBaseURL="" 且 apiKey.configured=false。 generation 为三槽共享。缺失配置读取端点按普通远端故障返回 502 INTERNAL，不回落 responses 槽。
          */
         get: operations["getGatewayProtocolConfig"];
         /**
@@ -111,7 +111,7 @@ export interface paths {
         };
         /**
          * 列出预置上游组与某协议槽的生效组（ADR 0021）
-         * @description 结构与错误同 /v1/gateway/upstreams，activeAlias 按该协议槽判定（槽未配置或无匹配为 null）。 旧网关无此端点时返回502 GATEWAY_CAPABILITY_UNSUPPORTED（沿用 /v1/gateway/upstreams 的读取映射； config 读取为 503，同一 code，调用方以 code 判断），不回落 /v1/gateway/upstreams。
+         * @description 结构与错误同 /v1/gateway/upstreams，activeAlias 按该协议槽判定（槽未配置或无匹配为 null）。 读取失败沿用 /v1/gateway/upstreams 的普通远端错误映射，不回落到其它协议。
          */
         get: operations["listGatewayProtocolUpstreams"];
         put?: never;
@@ -185,7 +185,7 @@ export interface paths {
         };
         /**
          * 列出预置上游组与当前生效组
-         * @description 经网关管理GET读取脱敏组列表，CP不读上游Secret或直连上游。 安全完整组按alias排序，baseURL为规范origin；activeAlias匹配入口捕获的 实际生效Store快照，同值取最小alias，无快照/无匹配为null，无组为[]。 新CP配旧网关返回502 GATEWAY_CAPABILITY_UNSUPPORTED，无CP fallback。 Secret不存在503 UPSTREAM_NOT_CONFIGURED；读取失败503 INTERNAL，超时504 INTERNAL。 管理鉴权/协议错误502 INTERNAL；CP未配置网关503 INTERNAL。
+         * @description 经网关管理GET读取脱敏组列表，CP不读上游Secret或直连上游。 安全完整组按alias排序，baseURL为规范origin；activeAlias匹配入口捕获的 实际生效Store快照，同值取最小alias，无快照/无匹配为null，无组为[]。 非约定远端错误返回502 INTERNAL，无CP fallback。 Secret不存在503 UPSTREAM_NOT_CONFIGURED；读取失败503 INTERNAL，超时504 INTERNAL。 管理鉴权/协议错误502 INTERNAL；CP未配置网关503 INTERNAL。
          */
         get: operations["listGatewayUpstreams"];
         put?: never;
@@ -513,7 +513,7 @@ export interface paths {
         };
         /**
          * 上游（或指定预置组）的模型名单
-         * @description 经网关管理GET /admin/upstream-models 读取模型id投影，目录方式、分页、预算与失败映射同网关契约。 protocol 缺省 responses；未知、为空或重复 → 400 INVALID_ARGUMENT（不触达网关）。alias 缺省或空 = 该协议当前默认槽； 非空 = 该预置组。两者均与激活状态无关：只读，不激活、不改生效槽，不跨组或跨协议并集。 responses/chat 为 OpenAI 目录（单请求）；messages 为 Anthropic 目录（after_id 翻页，15s 总预算跨页共享，1MiB 累计读取上限）。 CP 只转发参数，不读 Secret、不直连上游；凭据解释/指纹/上游直连仅在网关。成功响应最多1MiB。 保留模型UPSTREAM分类；旧网关502 GATEWAY_CAPABILITY_UNSUPPORTED，无CP fallback。 管理鉴权失败502 INTERNAL；Secret读取失败503 INTERNAL，Secret超时或CP到网关超时504 INTERNAL，未配置admin token503 INTERNAL。
+         * @description 经网关管理GET /admin/upstream-models 读取模型id投影，目录方式、分页、预算与失败映射同网关契约。 protocol 缺省 responses；未知、为空或重复 → 400 INVALID_ARGUMENT（不触达网关）。alias 缺省或空 = 该协议当前默认槽； 非空 = 该预置组。两者均与激活状态无关：只读，不激活、不改生效槽，不跨组或跨协议并集。 responses/chat 为 OpenAI 目录（单请求）；messages 为 Anthropic 目录（after_id 翻页，15s 总预算跨页共享，1MiB 累计读取上限）。 CP 只转发参数，不读 Secret、不直连上游；凭据解释/指纹/上游直连仅在网关。成功响应最多1MiB。 保留模型UPSTREAM分类；非约定远端错误返回502 INTERNAL，无CP fallback。 管理鉴权失败502 INTERNAL；Secret读取失败503 INTERNAL，Secret超时或CP到网关超时504 INTERNAL，未配置admin token503 INTERNAL。
          */
         get: operations["listUpstreamModels"];
         put?: never;
@@ -693,7 +693,7 @@ export interface components {
              * @description control-plane 当前实际发射的错误码；不声明未来能力占位。
              * @enum {string}
              */
-            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "CONFIG_INVALID" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CAPABILITY_UNSUPPORTED" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "CONFIG_INVALID" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
             message: string;
             status: number;
             traceId: string;

@@ -422,8 +422,7 @@ async function configWriteFetch(path: string, init: RequestInit): Promise<Respon
   try {
     return await authedFetch(path, init);
   } catch (err) {
-    // CP already returned a controlled rejection (for example invalid input or
-    // capability unsupported): preserve it instead of relabeling as unknown.
+    // Preserve controlled CP responses; only transport failures become unknown.
     if (err instanceof ApiError) throw err;
     throw unknownConfigWrite();
   }

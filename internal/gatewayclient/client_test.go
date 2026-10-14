@@ -123,7 +123,7 @@ func TestHTTPClientRemoteStatusMapping(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// 不经写前 GET 探测的调用：探测端点 404 另有语义（能力不支持，见 configwrites_test）。
+		// 写请求直接发送，不做写前 GET 探测（ADR 0019 persist-first）。
 		_, err = client.PutUpstreamGroup(context.Background(), "corp", "https://relay.example.com", "fixture-key")
 		server.Close()
 

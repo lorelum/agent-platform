@@ -590,7 +590,7 @@ func TestExecutionProductionHTTPRouteAcceptsWhenWired(t *testing.T) {
 	if err := svc.SetOrchestration(k8s.NewExecutionTestClient(f.kube), client, f.e.CPImage); err != nil {
 		t.Fatal(err)
 	}
-	srv := httpsrv.NewServerWithCreator(&config.Config{ExecutionToken: f.adminToken, ExecutionCallerID: "bench"}, f.db, nil, nil)
+	srv := httpsrv.NewServerWithCreator(&config.Config{ExecutionToken: f.adminToken, ExecutionCallerID: "bench"}, f.db, nil, nil, nil)
 	srv.SetExecutionService(svc)
 	var input bytes.Buffer
 	gz := gzip.NewWriter(&input)

@@ -46,33 +46,14 @@ type Server struct {
 	runtimeSnap func(containerID string) (runtime.Snapshot, bool)
 }
 
-// NewServerWithCreator 组装真实的容器创建编排器。
-func NewServerWithCreator(cfg *config.Config, store *storage.Store, logger *slog.Logger, creator *lifecycle.Creator) *Server {
-	return newServer(cfg, store, logger, nil, creator)
+// NewServerWithCreator 组装真实的容器创建编排器；gw 由调用方启动期构造并注入（nil 时网关面返回 503）。
+func NewServerWithCreator(cfg *config.Config, store *storage.Store, logger *slog.Logger, gw gatewayclient.Client, creator *lifecycle.Creator) *Server {
+	return newServer(cfg, store, logger, gw, creator)
 }
 
 func newServer(cfg *config.Config, store *storage.Store, logger *slog.Logger, gw gatewayclient.Client, creator *lifecycle.Creator) *Server {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
-	}
-	if gw == nil {
-		adminURL := gatewayclient.DefaultAdminURL
-		var token string
-		if cfg != nil {
-			if cfg.GatewayAdminURL != "" {
-				adminURL = cfg.GatewayAdminURL
-			}
-			token = cfg.GatewayAdminToken
-		}
-		var err error
-		gw, err = gatewayclient.NewHTTPClient(adminURL, token, nil)
-		if err != nil {
-			logger.Error("gateway client 配置非法", "err", err)
-			gw = nil
-		}
-		if token == "" {
-			logger.Warn("gateway admin token 未配置；gateway 管理代理将返回 503")
-		}
 	}
 	var logReader k8s.LogReader
 	if cfg != nil && cfg.K8sConfigured {
