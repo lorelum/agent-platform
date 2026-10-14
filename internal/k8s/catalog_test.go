@@ -150,6 +150,7 @@ func TestRenderModelCatalogFailClosed(t *testing.T) {
 func TestRenderModelCatalogAgainstEmbeddedBaseline(t *testing.T) {
 	entries := []CatalogEntry{
 		{DisplayName: "GLM-5", Model: "glm-5", ContextWindow: 200000, ReasoningLevels: []string{"low", "medium", "high", "xhigh"}, DefaultReasoning: "medium"},
+		{DisplayName: "Other", Model: "other", ContextWindow: 128000, ReasoningLevels: []string{"low"}},
 	}
 	out, err := RenderModelCatalog(DefaultConfigProjection().ModelCatalogJSON, entries)
 	if err != nil {
@@ -160,6 +161,9 @@ func TestRenderModelCatalogAgainstEmbeddedBaseline(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(out), &doc); err != nil {
 		t.Fatalf("真实模板渲染产物不是合法 JSON: %v", err)
+	}
+	if len(doc.Models) != 2 || doc.Models[1]["slug"] != "other" || doc.Models[1]["model_messages"] == nil {
+		t.Fatalf("single template must render multiple profile models: %v", doc.Models)
 	}
 	m := doc.Models[0]
 	if m["slug"] != "glm-5" || m["apply_patch_tool_type"] != nil {

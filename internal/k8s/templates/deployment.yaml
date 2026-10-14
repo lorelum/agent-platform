@@ -42,8 +42,13 @@ spec:
         - |
           set -e
           mkdir -p /root/.codex /root/.paseo
-          # 状态在 PVC；config.toml 始终读 ConfigMap 最新内容（热读路径）
-          ln -sf /etc/codex-config/config.toml /root/.codex/config.toml
+          # 首次初始化或迁移旧平台链接；PVC 上的用户配置不覆盖。
+          if [ -L /root/.codex/config.toml ]; then
+            rm /root/.codex/config.toml
+          fi
+          if [ ! -e /root/.codex/config.toml ]; then
+            cp /etc/codex-config/config.toml /root/.codex/config.toml
+          fi
           # ws 鉴权 token：Secret env → 临时文件（不落 PVC/镜像）；缺失即启动失败
           printf '%s' "${CODEX_WS_TOKEN:?happy-secrets missing codex-ws-token}" > /run/codex-ws-token
           chmod 600 /run/codex-ws-token
