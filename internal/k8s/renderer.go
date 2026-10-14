@@ -255,7 +255,7 @@ func renderDeployment(spec WorkerSpec) (appsv1.Deployment, error) {
 		replicas := *spec.Replicas
 		dep.Spec.Replicas = &replicas
 	}
-	// Pod template = 统一标签 + app legacy（codex 专属普通标签，NP 依赖，见 k8s.go）。
+	// Pod template = 统一标签 + app legacy（保留以避免 worker 滚动，见 k8s.go）。
 	podLabels := make(map[string]string, len(dep.Labels)+1)
 	for k, v := range dep.Labels {
 		podLabels[k] = v

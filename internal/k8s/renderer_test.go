@@ -145,7 +145,7 @@ func TestRenderSelectors(t *testing.T) {
 		t.Errorf("Deployment selector = %v，应为 worker 单键", dep.Spec.Selector.MatchLabels)
 	}
 	if _, ok := dep.Spec.Selector.MatchLabels[LabelAppLegacy]; ok {
-		t.Errorf("Deployment selector 含 app 键（NP 兼容标签不得进 selector）")
+		t.Errorf("Deployment selector 含 app 键（普通标签不得进 selector）")
 	}
 	for k, v := range dep.Spec.Selector.MatchLabels {
 		if dep.Spec.Template.Labels[k] != v {
@@ -153,7 +153,7 @@ func TestRenderSelectors(t *testing.T) {
 		}
 	}
 	if dep.Spec.Template.Labels[LabelAppLegacy] != AppLegacyCodex {
-		t.Errorf("Pod template 缺少 app=%s 兼容标签（llm-gateway-v2 NP 依赖）", AppLegacyCodex)
+		t.Errorf("Pod template 缺少 app=%s 保留标签", AppLegacyCodex)
 	}
 	svc := bundle.Service
 	if len(svc.Spec.Selector) != 1 || svc.Spec.Selector[LabelWorker] != "ctr-golden" {

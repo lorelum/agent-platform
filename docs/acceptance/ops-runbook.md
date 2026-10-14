@@ -248,10 +248,10 @@ done < "$MAINT_DIR/workers.txt"
 
 
 - **升级**：冻结管理写（配置 PUT、activate）→ 新 CP → 新 Gateway → live 核验后解除冻结。旧 CP 严格 JSON 解码拒绝 confirmation，禁止先升级网关；不得套用 #212 的 gateway → CP 读取迁移顺序。镜像/tag/infra-gitops 仍遵守 ADR 0016。
-- **混版核验**：新 CP 兼容旧 GET；写前 GET preflight 必须识别 `confirmation: {semantics: 'persist-first', resourceVersion: string}`，缺失/非法拒绝写。新网关配置 GET 与成功写必须有 confirmation；CP 验证写 200 的结果/generation 与确认源版本绑定，无 memory-first fallback。client 20s 总预算含 preflight；gateway 15s 含 alias GET、排队与确认，单次源操作默认 10s 且不超过剩余预算。
+- **写确认**：CP 直接写入，不再探测旧网关能力，不支持 persist-first 之前的网关。成功响应须包含有效 confirmation，且与配置/generation 和确认源版本绑定。client 写请求预算 20s；gateway 15s 含 alias GET、排队与确认，单次源操作默认 10s 且不超过剩余预算。
 - **成功/未知边界**：目标合法、确认持久化且本实例发布或已发布才成功。明确拒绝不发布；未知只做一次有界 GET，其他值不证明未写，合法目标确认可成功。无后台补写或操作账本。queued→started/canceled CAS 区分未开始超时与开始后提交未知；超时不得导致已取消排队请求迟到执行。
 - **版本巡检**：`persistence` 旧 shape 的 synced/failed 是源健康，resourceVersion 是含 bookmark 的观察游标；组-only event 可推进游标而不换活跃配置。confirmation RV 是本次/当前快照发布确认源版本；同值确认可更新源版本而不变 generation/LoadedAt，不能用观察游标代替操作确认。
-- **回滚**：冻结写 → Gateway 先回退 → CP 后回退 → live 核验后解除冻结。混版继续拒绝不支持的写；完整回退明确恢复旧版本语义，不以静默 fallback 代替回滚。
+- **回滚**：冻结写 → Gateway 先回退 → CP 后回退 → live 核验后解除冻结。CP/Gateway 必须配套回退；完整回退明确恢复旧版本语义，不以静默 fallback 代替回滚。
 - 成功不承诺全副本同步、上游可用或不被后续覆盖。真实集群与生产发布证据待补至 #224/#213 和实现 PR；本次文档更新不操作 manifests、密钥或生产环境。
 
 同一发布若组合两种迁移：先冻结全部网关管理写，并停止 CP 写者；按上一节完成 DB 备份、framework_images 离线初始化和 IPC v2 worker/CP 升级，再升级 Gateway。新的 CP 就位前不切换 Gateway。核验 IPC、原生通道和 persist-first 确认后才解除冻结；回退保持冻结，先回退 Gateway，再按上一节恢复 worker/DB/CP，分别核验两套迁移，不将两种顺序推广为通用升级顺序。
@@ -262,19 +262,38 @@ done < "$MAINT_DIR/workers.txt"
 - **前置**：infra-gitops 中网关 Deployment 已是 `strategy: Recreate`。
 - **升级**：冻结管理写（`/v1/gateway/config` PUT、所有 activate，含新的 `/v1/gateway/protocols/*`）→ 新 CP → 新 Gateway（infra-gitops bump 网关 image tag）→ 核验后解除冻结。
   - 新 CP 配旧网关：`/v1/gateway/config`、`/v1/gateway/upstreams` 与旧行为一致；`/v1/gateway/protocols/{protocol}/config` 写与 activate 返回 503 `GATEWAY_CAPABILITY_UNSUPPORTED`（读返回 502 同码），不发写请求，不回落 `responses` 槽。
-  - 网关是 Recreate：旧 Pod 退出到新 Pod Ready 之间 `:8080` 不可用，Codex 请求在该窗口失败；选低峰执行。
+  - 网关是 Recreate：旧 Pod 退出到新 Pod Ready 之间 `:8080`、`:8082` 均不可用，Codex 请求与在途临时执行在该窗口失败；选低峰执行。
   - 核验：`GET /v1/gateway/config` 与 `GET /v1/gateway/upstreams` 字段与升级前一致；`GET /v1/gateway/protocols/chat/config` 与 `messages` 返回 `apiKey.configured=false`；`GET /v1/gateway/protocols/responses/upstreams` 与 `GET /v1/gateway/upstreams` 相同。
-- **回退**：冻结管理写 → 先回退 Gateway → 再回退 CP → 核验后解除冻结。新网关的 `/admin/config`、`/admin/upstreams` 结构不变，混版窗口内旧 CP 读写不受影响，但按 ADR 0019 仍保持该顺序。已写入的 `chat-*` / `messages-*` 键留在 Secret 中，旧网关不读取，也不把它们当作预置组；已配置的 chat/messages 槽没有清空接口（本 PR 不提供），需要清理时由集群侧 patch 删除这两对键。
+- **回退**：冻结管理写 → 先回退 Gateway → 再回退 CP → 核验后解除冻结。新网关的 `/admin/config`、`/admin/upstreams` 结构不变，混版窗口内旧 CP 读写不受影响，但按 ADR 0019 仍保持该顺序。已写入的 `chat-*` / `messages-*` 键留在 Secret 中，旧网关不读取，也不把它们当作预置组；已配置的 chat/messages 槽当前无清空接口，需要清理时由集群侧 patch 删除这两对键。
 - **轮换 key**：同一预置组可能同时是多个协议的默认项；改组凭据后，对每个引用它的协议分别重新 activate（ADR 0021 代价段）。
 - 真实集群升级、回退与 Recreate 中断时长未在本仓验证，证据补到 #236 / 发布 PR。
 
-## 网关常驻三协议入口与空槽迁移（#265，ADR 0022）
+## 网关常驻三协议、空槽与模型查询（#265/#266，ADR 0022）
 
-- **常驻入口无调用鉴权**：`:8080` 不校验调用方 token，隔离只靠 ingress NetworkPolicy（infra-gitops，#267 承接）。升级前确认只有获准常驻客户端可达 `:8080`；执行 Pod 必须只能走受授权的 `:8082`，不能访问常驻入口、管理面或直连上游绕过授权。chat/messages 槽一经配置即对获准来源开放。
-- **空槽**：三槽可全部未配置，管理面（`:8081`）仍运行。未配置协议的推理请求返回 `503 protocol_not_configured` 且不触达上游；`/admin/health` 在 responses 未配置时 `detail` 为「responses 槽未配置，未探测」，不发探测。静态源（`GATEWAY_STATIC_*`，仅本地）同样允许 responses 留空，base/key 须成对。
-- **升级顺序**：先发布网关（infra-gitops bump image tag；Recreate 窗口同 #236），再按需经 `/v1/gateway/protocols/{protocol}/config` 配置 chat/messages 槽。
-- **回退**：旧网关启动快照强制 responses 槽存在，回退前 responses 必须已配置；旧网关忽略 chat/messages 键，无需清理。
-- 真实集群 NetworkPolicy 与切换时长未在本仓验证，证据补到 #267。
+- `:8080` 无调用 token，服务三协议及 `/v1/models`；`:8081` 管理鉴权、`:8082` 临时授权不变。不配置常驻 token Secret、env 或 worker provider 接线。
+- 仅获准常驻来源可达 `:8080`。execution Pod 不能访问常驻入口、管理面或直连上游；核对全部暴露路径和匹配的 NetworkPolicy，并实际测试，不能用策略文本代替阻断证据。CP 已不查询常驻数据面，应删除其 `:8080` 放行；替换旧 worker 标签前须同步核对供给侧与有效策略，避免断网或扩大允许集合。
+- 三槽均可为空，管理面仍可用；未配置协议推理返回 `503 protocol_not_configured`。health/probe 仍只代表 Responses，未配置时不探测。静态源同样允许空槽，base/key 须成对。
+- 模型查询统一在目录页，经 `/v1/catalog/upstream-models` 按 alias/protocol 查询，不聚合、不激活组；网关 `/v1/models` 查询协议默认槽。protocol 缺省 Responses，空、未知或重复值拒绝。CP `/v1/gateway/models` 已删除；GitOps 若残留 `CONTROL_PLANE_GATEWAY_DATA_URL`，删除该设置。
+- 发布前确认正常 CI release-retag 的目标镜像可拉取及明确操作窗口。已完成 ADR 0019 persist-first 迁移的部署，先升级网关，再升级 CP/UI；回退先 CP/UI，再网关，避免新客户端对旧网关的 protocol 查询被忽略。尚未完成 persist-first 迁移的部署先按该节完成迁移，不混用两个版本边界的顺序。
+- 网关 Recreate 会中断两个数据入口并丢失临时授权。升级前停止受理新 execution，等待在途结束；CP 离线和网关重启故障测试另在获准窗口进行。重启后的旧任务由 CP 按 instanceId 变化停止，不重签。
+- 回退到 Responses 必配的旧网关前，须先配置该槽；回退旧 CP 时同步恢复其8080入站（旧模型代理依赖）。查询失败不阻止保存、切换或推理；核验完成前不要将混版模型查询结果当成有效目录。
+### #267 live 验收（2026-10-14，Asia/Shanghai）
+
+目标 `lorelum-core-01-admin`。`baseline-v2.24` 对应 `c6d694e`，main/tag CI 通过，经 infra-gitops #39/#40 分阶段上线；CP、网关均 Ready=1。CP 实际 imageID 与执行镜像 digest 引用一致。仅获准停止 CP/网关，不暂停共享 Flux `apps`，不改 worker 或其他服务。
+
+| 验证 | 实测结果 |
+|---|---|
+| 暴露与允许来源 | 三个网关 Service 均为 ClusterIP，无 externalIPs/hostPort/hostNetwork，无指向网关的 IngressRoute；通用 worker 标签探针无 token 查询、推理均 200，未获准来源访问数据入口超时；CP 标签探针只能到管理入口，8080 超时。 |
+| execution 防绕过 | 8082 可达；8080、8081、网关 Pod IP、上游、公网、节点443、API Server、两个 Traefik Service 的80/443均超时。 |
+| 授权边界 | 无/错 token 401，协议/模型越权403，额度429；撤销与到期401。并发请求一个推理200、另一个429 concurrency_limit_exceeded。管理无token仍401。 |
+| 模型目录 | deepseek/test-gpt 各自返回1/3个模型，不合并且默认组不变；显式chat+alias查询200，未配置chat/messages的默认目录503；空protocol400，旧CP模型端点404。 |
+| 真实 Pi execution | `exe-254b3c3bde0e8f85022c2d34` 退出码0，产物available；固定CP镜像引用与部署一致。 |
+| CP 离线 | 停CP后常驻和已有execution授权的真实推理均200，测试execution Pod UID不变；随后恢复CP。 |
+| 网关重启 | instanceId改变，旧token401 invalid_token；CP将运行中的 `exe-d76265eabf853f2c1aa5d026` 终止为authorization_lost，旧Pod/Secret清理，无重签或重跑。 |
+| 全空槽冷启动 | 临时清空默认槽并重启，三个管理视图200且configured=false；healthz200、Responses health/probe503且明确未配置、推理503；CP管理和显式alias目录查询仍200。 |
+| 恢复与清理 | 原默认槽地址/指纹及默认组恢复，常驻推理再次200；CP readyz与网关healthz均200。现有worker Pod UID/Ready及核对的其他既有服务Pod未变；临时探针、备份Secret与port-forward均清理。 |
+
+当前仅 Responses 启用，Chat/Messages 的真实上游推理未验证；没有连续采样 Recreate 中断时长。execution DNS无法解析浏览器内部域名，不将 ENOTFOUND 当作策略阻断证据；对应 ingress Service 与节点入口已做TCP阻断测试。详细脱敏证据留在 #267，凭据不落盘或日志。
 
 ## 执行 Pod 协议升级（ADR 0020 决策 6，#243）
 
@@ -345,3 +364,5 @@ inputs/collector 必须使用创建时 CP 镜像 digest，不能用可变 tag �
 真实任务/取消/超时、链式 staged、真实 CP 离线、网络防绕过、RKE2 ephemeral-storage 计量及第一次协议升级均未实测；静态资源先按 infra-gitops #33 生效，再按本节核验并启用。不得据局部测试关闭 #246。
 
 执行失败原因排查：Secret/Pod 创建失败记录 `create_failed`，排查 API Server、RBAC 与准入拒绝；`authorization_lost` 和 `pod_lost` 分别表示授权与已创建 Pod 丢失。真实 UID/spec 冲突仍需人工处理，不收养或误删替换资源。
+
+网关收尾约束（PR #271）：配置仅来自 K8s Secret，static 启动方式和 `/admin/metrics` 已删除；配置源状态、健康探测与错误日志仍保留。CP 不再写前探测旧网关能力，仅支持 persist-first 网关，写后确认和结果未知表达保留。此清理尚未部署，以上 v2.24 live 记录不代表清理后版本的实机验收。

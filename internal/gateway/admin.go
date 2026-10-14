@@ -103,8 +103,6 @@ func (a *AdminPlane) Handler() http.Handler {
 			a.routeProtocol(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/admin/health":
 			a.auth(a.handleHealth)(w, r)
-		case r.Method == http.MethodGet && r.URL.Path == "/admin/metrics":
-			a.auth(a.handleGetMetrics)(w, r)
 		case r.Method == http.MethodPost && r.URL.Path == "/admin/probe":
 			a.auth(a.handleProbe)(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/admin/upstreams":
@@ -521,13 +519,6 @@ func (a *AdminPlane) handleHealth(w http.ResponseWriter, r *http.Request) {
 		a.health.Store(e)
 	}
 	a.writeHealth(w, e, cached)
-}
-
-// handleGetMetrics —— GET /admin/metrics（#183 P4）：进程内热载健康计数器的
-// 只读快照，不含任何配置值/密钥。为「先证据后扩张」提供切换频率、watch
-// 稳定性、写回失败率与 relist 静默回滚次数的量化底座。
-func (a *AdminPlane) handleGetMetrics(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, a.store.Metrics())
 }
 
 func (a *AdminPlane) handleProbe(w http.ResponseWriter, r *http.Request) {

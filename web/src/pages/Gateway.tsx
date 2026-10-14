@@ -81,12 +81,13 @@ function HealthCard() {
     <section className="card">
       <div className="section-head">
         <div>
-          <h3>上游健康</h3>
+          <h3>Responses 上游健康</h3>
         </div>
         <button type="button" className="btn btn-small" onClick={() => void load()} disabled={busy}>
           <Icon name="refresh" size={14} className={busy ? 'spin' : undefined} /> {busy ? '检查中…' : '刷新'}
         </button>
       </div>
+      <p className="muted">仅检查 Responses 默认槽，不代表其他协议或网关服务整体状态。</p>
       {health === null && busy ? <Loading label="正在检查 Gateway…" /> : null}
       {health !== null ? (
         <>
@@ -122,7 +123,7 @@ function ConfigCard({
     <section className="card">
       <div className="section-head">
         <div>
-          <h3>生效配置</h3>
+          <h3>Responses 默认槽配置</h3>
         </div>
         <button type="button" className="btn btn-small" onClick={onRefresh} disabled={busy}>
           <Icon name="refresh" size={14} className={busy ? 'spin' : undefined} /> {busy ? '刷新中…' : '刷新'}
@@ -138,7 +139,7 @@ function ConfigCard({
           <Field label="generation">{config.generation}</Field>
           <Field label="加载时间">{config.loadedAt}</Field>
           <Field label="已发布源版本">
-            <span className="mono">{config.confirmation?.resourceVersion ?? '—（旧网关未提供确认）'}</span>
+            <span className="mono">{config.confirmation?.resourceVersion ?? '—'}</span>
             <div className="muted">当前已发布配置快照的源版本；读取结果不是本次保存操作凭证。</div>
           </Field>
           <Field label="配置源健康">
@@ -155,14 +156,7 @@ function ConfigCard({
   );
 }
 
-/**
- * 上游编辑卡（#144 v1）：PUT 全局上游 + 独立探测（POST probe）。
- * 保存与探测是两个显式动作，不做串联：probe 无请求体、只探测**已生效**上游，
- * 存在未保存改动时探测只会验到旧上游（绿灯误导），故 dirty 时禁用探测并说明
- * 原因；保存成功后旧探测结果作废——它描述的是切换前的上游。
- * 保存前必经二次确认（从 → 到 + key 是否更新）：切上游是全局不可逆动作，
- * 误触一次即全线断供（2026-09-17 实测事故 76 秒），无改动时保存直接禁用。
- */
+/** Responses 默认槽编辑与独立探测；探测仅针对已保存配置。 */
 function UpstreamEditCard({
   config,
   onSaved,
@@ -171,8 +165,7 @@ function UpstreamEditCard({
   onSaved: (next: Schemas['GatewayConfigView']) => void;
 }) {
   // baseURL 草稿：null = 未编辑（跟随生效配置），而非一次性回填——否则配置刷新
-  // 后输入框会停在旧值、与同卡「当前生效」互相矛盾（切上游是不可逆全局动作，
-  // 表单展示值与生效值必须同源）。key 恒不回填、不回显——只写。
+  // 后输入框会停在旧值、与同卡「当前生效」互相矛盾（表单展示值与生效值必须同源）。key 恒不回填、不回显——只写。
   const [baseURLDraft, setBaseURLDraft] = useState<string | null>(null);
   const [apiKey, setApiKey] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
@@ -265,11 +258,11 @@ function UpstreamEditCard({
     <section className="card">
       <div className="section-head">
         <div>
-          <h3>切换上游</h3>
+          <h3>修改 Responses 默认槽</h3>
         </div>
       </div>
       <div className="banner banner-warn" role="note">
-        全局动作——修改共享上游配置；成功只确认处理请求的网关实例已生效；不自动回滚，如需回退请改回原值重新提交。
+        修改 Responses 默认槽，影响所有使用 Responses 的调用方；成功只确认处理请求的网关实例已生效；不自动回滚，如需回退请改回原值重新提交。
       </div>
       <div className="stack">
         <label className="field-label">
@@ -324,7 +317,7 @@ function UpstreamEditCard({
           </button>
         </div>
         <p className="muted">
-          探测无请求体，只验当前已生效上游
+          仅探测 Responses 默认槽，不代表其他协议状态
           {config !== null ? <span className="mono">{` ${config.upstreamBaseURL}`}</span> : null}
           {dirty
             ? '——有未保存的改动，先保存再探测（保存与探测互相独立，探测失败不回滚）。'
@@ -332,7 +325,7 @@ function UpstreamEditCard({
         </p>
         {savedGeneration !== null ? (
           <div className="banner banner-info" role="status">
-            <div className="banner-title banner-title-icon"><Icon name="check" size={15} /> 已确认保存全局上游（generation {savedGeneration}）</div>
+            <div className="banner-title banner-title-icon"><Icon name="check" size={15} /> 已确认保存 Responses 默认槽（generation {savedGeneration}）</div>
             <div>本次配置已确认写入 Secret，并在处理本次请求的网关实例完成生效；已注入容器的 catalog 快照不受影响。</div>
             <div className="banner-meta">可用性需另点「探测」验证；不自动回滚，如需回退把上游改回原值重新提交。</div>
           </div>
@@ -398,7 +391,7 @@ function ConfirmSwitchDialog({
           <Field label="生效方式">确认 Secret 写入后在处理请求的实例生效</Field>
         </div>
         <div className="banner banner-warn" role="note">
-          responses 槽会同时影响 Codex worker；共享配置修改，仅确认处理请求的网关实例生效；<strong>不自动回滚</strong>，如需回退只能改回原值再切一次。
+          修改 Responses 默认槽，影响所有使用 Responses 的调用方；仅确认处理请求的网关实例生效；<strong>不自动回滚</strong>，如需回退只能改回原值再切一次。
         </div>
         <ErrorBanner error={error} />
         <div className="row">

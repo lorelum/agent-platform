@@ -506,32 +506,6 @@ paths:
               schema:
                 $ref: "#/components/schemas/HealthView"
 
-  /admin/metrics:
-    get:
-      operationId: getAdminMetrics
-      summary: 热载健康事件计数（只读，不含配置值）
-      description: >
-        进程内计数器快照（重启清零）：上游切换次数（按来源分管理面 Apply
-        与 secret-watch 热载）、watch 重连与错误、同步 Patch 未确认/拒绝次数
-        （writebackFailures）、relist 实际生效内容变更次数（relistOverwrites）。
-        保留既有 wire 字段名，不表示异步补写或未持久化配置回滚。
-        字段全部为非负整数计数，不含任何配置值或密钥。
-      security:
-        - AdminBearer: []
-      responses:
-        "200":
-          description: 计数快照
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MetricsView"
-        "401":
-          description: 缺少或错误的 Bearer admin-token
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-
   /admin/probe:
     post:
       operationId: postAdminProbe
@@ -1296,40 +1270,6 @@ components:
             脱敏摘要（如"上游返回 502"、"链路可达：上游对 /v1/models
             返回 HTTP 404（能力探测非 2xx，/v1/responses 可用性以数据面
             实测为准）"；不含 key/完整 URL）
-
-    MetricsView:
-      type: object
-      required:
-        - generation
-        - switchAdmin
-        - switchSecretWatch
-        - watchReconnects
-        - watchErrors
-        - writebackFailures
-        - relistOverwrites
-      properties:
-        generation:
-          type: integer
-          description: 当前生效配置代数
-        switchAdmin:
-          type: integer
-          description: 管理面 Apply 确认持久化后发布引发的配置切换次数
-        switchSecretWatch:
-          type: integer
-          description: watch 流内事件引发的热载次数（外部 kubectl patch 等）
-        watchReconnects:
-          type: integer
-          description: watch 断开后重连次数（含 410 触发的立即 relist）
-        watchErrors:
-          type: integer
-          description: watch ERROR 事件与 relist 失败次数
-        writebackFailures:
-          type: integer
-          description: 同步 Patch 未确认/拒绝次数；保留既有 wire 字段名，不表示最终写入必定失败，无后台补写。
-        relistOverwrites:
-          type: integer
-          description: >
-            relist 实际生效内容变更次数；保留既有 wire 字段名，同内容重放不计数，不表示未持久化配置回滚。
 
     HealthzView:
       type: object

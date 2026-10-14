@@ -17,8 +17,7 @@ func validConfirmation(v *Confirmation) bool {
 	return v != nil && v.Semantics == "persist-first" && strings.TrimSpace(v.ResourceVersion) != ""
 }
 
-// Write confirmation is stronger than GET capability detection: all fields are
-// captured from the confirmed publication, including its synced source version.
+// Validate the confirmed publication, including its synced source version.
 func validWriteConfig(v ConfigView) bool {
 	if !validConfirmation(v.Confirmation) || v.Generation == 0 || v.LoadedAt.IsZero() ||
 		!v.APIKey.Configured || v.APIKey.Fingerprint == nil || strings.TrimSpace(*v.APIKey.Fingerprint) == "" ||
@@ -32,10 +31,8 @@ func validWriteConfig(v ConfigView) bool {
 		u.Fragment == "" && !strings.Contains(v.UpstreamBaseURL, "#")
 }
 
-// One end-to-end budget includes capability detection. Clone the client so its
-// legacy 15s timeout cannot truncate writes, without mutating a shared client.
-// probePath 是同一槽的 GET 端点；404 = 网关不提供该端点（旧网关），写请求绝不发出。
-func (c *HTTPClient) writeConfig(ctx context.Context, probePath, method, path string, body io.Reader) (ConfigView, error) {
+// Use the write budget without mutating the shared client; never replay via redirects.
+func (c *HTTPClient) writeConfig(ctx context.Context, method, path string, body io.Reader) (ConfigView, error) {
 	ctx, cancel := context.WithTimeout(ctx, configWriteTimeout)
 	defer cancel()
 	hc := *c.http
@@ -43,22 +40,6 @@ func (c *HTTPClient) writeConfig(ctx context.Context, probePath, method, path st
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	client := *c
 	client.http = &hc
-	probe, err := client.adminRequest(ctx, http.MethodGet, probePath, nil)
-	if err != nil {
-		return ConfigView{}, err
-	}
-	if probe.StatusCode == http.StatusNotFound {
-		probe.Body.Close()
-		return ConfigView{}, capabilityUnsupported(path)
-	}
-	probeStatus := probe.StatusCode
-	view, err := decodeJSONResponse[ConfigView](probe, probePath)
-	if err != nil && probeStatus != http.StatusOK {
-		return ConfigView{}, err
-	}
-	if err != nil || !validConfirmation(view.Confirmation) {
-		return ConfigView{}, capabilityUnsupported(path)
-	}
 	resp, err := client.adminRequest(ctx, method, path, body)
 	if err != nil {
 		return ConfigView{}, &Error{Operation: path, Status: 504, Code: "config_write_unknown", Err: errors.New("configuration write result is unknown")}
@@ -85,7 +66,7 @@ func (c *HTTPClient) writeConfig(ctx context.Context, probePath, method, path st
 		}
 		return ConfigView{}, e
 	}
-	view, err = decodeJSONResponse[ConfigView](resp, path)
+	view, err := decodeJSONResponse[ConfigView](resp, path)
 	if err != nil || !validWriteConfig(view) {
 		return ConfigView{}, unknownWrite(path)
 	}
@@ -94,8 +75,4 @@ func (c *HTTPClient) writeConfig(ctx context.Context, probePath, method, path st
 
 func unknownWrite(path string) error {
 	return &Error{Operation: path, Status: 504, Code: "config_write_unknown", Err: errors.New("configuration write confirmation is invalid or unavailable")}
-}
-
-func capabilityUnsupported(op string) error {
-	return &Error{Operation: op, Status: 503, Code: "gateway_capability_unsupported"}
 }

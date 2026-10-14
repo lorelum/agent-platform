@@ -31,19 +31,6 @@ type PersistState struct {
 	UpdatedAt       time.Time     `json:"-"`
 }
 
-// Metrics —— /admin/metrics 只读快照（#183 P4）：热载健康的事件计数。
-// 全部为进程内计数器（重启清零），不含任何配置值/密钥；是「先证据后扩张」
-// 决策的数据底座：切换频率、watch 稳定性、Patch 未确认/拒绝率、relist 生效变更。
-type Metrics struct {
-	Generation        uint64 `json:"generation"`        // 当前生效快照代数
-	SwitchAdmin       uint64 `json:"switchAdmin"`       // 管理面 Apply 引发的配置切换数
-	SwitchSecretWatch uint64 `json:"switchSecretWatch"` // watch 流内事件引发的热载数（外部 kubectl patch 等）
-	WatchReconnects   uint64 `json:"watchReconnects"`   // watch 断开后重连次数（含 410 立即 relist）
-	WatchErrors       uint64 `json:"watchErrors"`       // watch ERROR 事件 + relist 失败次数
-	WritebackFailures uint64 `json:"writebackFailures"` // 同步 Patch 未确认或被拒绝次数（保留旧字段名）
-	RelistOverwrites  uint64 `json:"relistOverwrites"`  // relist 引发的实际生效内容变更次数（保留旧字段名）
-}
-
 // StoreOptions 注入点：超时/时钟可注入，测试用短值验证语义而不真实等待（Issue #66 验收）。
 type StoreOptions struct {
 	Log          *log.Logger          // 默认 io.Discard（stderr 由 main 注入）
@@ -93,15 +80,6 @@ type Store struct {
 	snap       atomic.Pointer[ConfigSnapshot]
 	persist    atomic.Pointer[PersistState]
 	adminToken atomic.Pointer[string]
-
-	// metrics 计数器（#183 P4）：写点在 controller/watch 两个 goroutine，读点在
-	// Metrics()（管理面）——atomic 计数免锁，不参与任何判定逻辑（纯观测）。
-	switchAdmin       atomic.Uint64
-	switchSecretWatch atomic.Uint64
-	watchReconnects   atomic.Uint64
-	watchErrors       atomic.Uint64
-	writebackFailures atomic.Uint64
-	relistOverwrites  atomic.Uint64
 
 	applies        chan applyRequest
 	events         chan Event
@@ -197,23 +175,6 @@ func (s *Store) AdminToken() string {
 // Persist 返回当前持久化状态快照。
 func (s *Store) Persist() PersistState { return *s.persist.Load() }
 
-// Metrics 返回热载健康计数快照（#183 P4；纯观测，不含配置值）。
-func (s *Store) Metrics() Metrics {
-	gen := uint64(0)
-	if snap := s.snap.Load(); snap != nil {
-		gen = snap.Generation
-	}
-	return Metrics{
-		Generation:        gen,
-		SwitchAdmin:       s.switchAdmin.Load(),
-		SwitchSecretWatch: s.switchSecretWatch.Load(),
-		WatchReconnects:   s.watchReconnects.Load(),
-		WatchErrors:       s.watchErrors.Load(),
-		WritebackFailures: s.writebackFailures.Load(),
-		RelistOverwrites:  s.relistOverwrites.Load(),
-	}
-}
-
 // ActivateUpstreamAliasConfirmed 从 Secret 读取预置组拷入协议槽，并确认持久化及本实例发布。
 func (s *Store) ActivateUpstreamAliasConfirmed(ctx context.Context, p Protocol, alias string) (ApplyConfirmation, error) {
 	if !ValidUpstreamAlias(alias) {
@@ -293,7 +254,6 @@ func (s *Store) handleEvent(ev Event) {
 		p.LastError = truncateString(ev.Reason, 200)
 		p.UpdatedAt = s.now()
 		s.setPersist(p)
-		s.watchErrors.Add(1)
 		return
 	case EventAdded, EventModified:
 		// 统一路径，见下
@@ -303,7 +263,7 @@ func (s *Store) handleEvent(ev Event) {
 		return
 	}
 
-	if _, err := s.publish(ev.Data, ev.RV, "secret-watch", ev.Relist); err != nil {
+	if _, err := s.publish(ev.Data, ev.RV, "secret-watch"); err != nil {
 		s.sourceFailed("Secret 内容非法；保留 last-known-good")
 	}
 }
@@ -360,7 +320,6 @@ func (s *Store) runWatch(ctx context.Context, sinceRV string, events chan<- Even
 		if ctx.Err() != nil {
 			return
 		}
-		s.watchReconnects.Add(1)
 		if errors.Is(err, ErrWatchGone) {
 			backoff = s.opts.BackoffBase // 410：不退避，立即 relist
 		} else {
@@ -409,7 +368,7 @@ func (s *Store) runWatch(ctx context.Context, sinceRV string, events chan<- Even
 		}
 		rv = newRV
 		select {
-		case events <- Event{Type: EventModified, RV: newRV, Data: data, Relist: true}:
+		case events <- Event{Type: EventModified, RV: newRV, Data: data}:
 		case <-ctx.Done():
 			return
 		}

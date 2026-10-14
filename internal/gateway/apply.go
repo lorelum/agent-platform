@@ -120,7 +120,7 @@ func (s *Store) confirmApply(lifetime context.Context, req applyRequest) (ApplyC
 				s.sourceFailed("Secret confirmation version unavailable")
 				return ApplyConfirmation{}, ErrConfigWriteUnknown
 			}
-			result, err := s.publish(data, rv, "admin", false)
+			result, err := s.publish(data, rv, "admin")
 			if err != nil {
 				s.sourceFailed("Secret invalid; target publication unavailable")
 				return ApplyConfirmation{}, ErrConfigPublishFailed
@@ -138,7 +138,6 @@ func (s *Store) confirmApply(lifetime context.Context, req applyRequest) (ApplyC
 	data, rv, err := s.secret.Patch(patchCtx, target, nil, "")
 	patchCancel()
 	if err != nil {
-		s.writebackFailures.Add(1)
 		if errors.Is(err, ErrSecretWriteRejected) || errors.Is(err, ErrSecretConflict) {
 			return ApplyConfirmation{}, ErrConfigWriteRejected
 		}
@@ -155,7 +154,7 @@ func (s *Store) confirmApply(lifetime context.Context, req applyRequest) (ApplyC
 	if !s.matchesTarget(data, req.protocol, want) || strings.TrimSpace(rv) == "" {
 		return ApplyConfirmation{}, ErrConfigWriteUnknown
 	}
-	result, err := s.publish(data, rv, "admin", false)
+	result, err := s.publish(data, rv, "admin")
 	if err != nil {
 		s.sourceFailed("Persisted Secret invalid; last-known-good retained")
 		return ApplyConfirmation{}, ErrConfigPublishFailed
@@ -176,7 +175,7 @@ func (s *Store) matchesTarget(data SecretData, p Protocol, want UpstreamSlot) bo
 
 // publish has exactly one caller goroutine: the controller. The complete Secret
 // response supplies both upstream credentials and admin-token for the same RV.
-func (s *Store) publish(data SecretData, rv, source string, relist bool) (ApplyConfirmation, error) {
+func (s *Store) publish(data SecretData, rv, source string) (ApplyConfirmation, error) {
 	if strings.TrimSpace(rv) == "" {
 		return ApplyConfirmation{}, errors.New("missing source version")
 	}
@@ -205,14 +204,6 @@ func (s *Store) publish(data SecretData, rv, source string, relist bool) (ApplyC
 	s.setPersist(state)
 	if changed {
 		s.auditLog(source, cur, next)
-		if source == "admin" {
-			s.switchAdmin.Add(1)
-		} else {
-			s.switchSecretWatch.Add(1)
-		}
-		if relist {
-			s.relistOverwrites.Add(1)
-		}
 	}
 	return ApplyConfirmation{Snapshot: next, Persistence: state, Changed: changed}, nil
 }

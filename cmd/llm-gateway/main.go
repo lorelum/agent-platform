@@ -1,8 +1,7 @@
 // llm-gateway —— LLM 网关 v2 入口（ADR 0003 / Issue #66）。
 // 三监听：数据面 :8080 白名单代理；执行入口 :8082（三协议，逐请求授权，ADR 0021）；
 // 管理面 :8081 管理 API + 授权登记 + 进程级 /healthz。
-// 配置来源默认 k8s（ServiceAccount 读 Secret，watch 热载）；
-// static 源仅限本地开发冒烟（值经 env 注入，绝不写入 manifests/仓库）。
+// 配置由 K8s Secret 提供，ServiceAccount 读取并 watch 热载。
 package main
 
 import (
@@ -22,24 +21,20 @@ import (
 )
 
 const (
-	envDataAddr       = "GATEWAY_DATA_ADDR"
-	envExecAddr       = "GATEWAY_EXEC_ADDR"
-	envAdminAddr      = "GATEWAY_ADMIN_ADDR"
-	envSecretSource   = "GATEWAY_SECRET_SOURCE"
-	envNamespace      = "GATEWAY_NAMESPACE"
-	envSecretName     = "GATEWAY_SECRET_NAME"
-	envK8sAPI         = "GATEWAY_K8S_API"
-	envK8sTokenFile   = "GATEWAY_K8S_TOKEN_FILE"
-	envK8sCAFile      = "GATEWAY_K8S_CA_FILE"
-	envMaxBodyBytes   = "GATEWAY_MAX_BODY_BYTES"
-	envHeaderTimeout  = "GATEWAY_HEADER_TIMEOUT"
-	envDialTimeout    = "GATEWAY_DIAL_TIMEOUT"
-	envIdleTimeout    = "GATEWAY_IDLE_TIMEOUT"
-	envProbeTimeout   = "GATEWAY_PROBE_TIMEOUT"
-	envHealthTTL      = "GATEWAY_HEALTH_TTL"
-	envStaticBaseURL  = "GATEWAY_STATIC_BASE_URL"
-	envStaticAPIKey   = "GATEWAY_STATIC_API_KEY"
-	envStaticAdminTok = "GATEWAY_STATIC_ADMIN_TOKEN"
+	envDataAddr      = "GATEWAY_DATA_ADDR"
+	envExecAddr      = "GATEWAY_EXEC_ADDR"
+	envAdminAddr     = "GATEWAY_ADMIN_ADDR"
+	envNamespace     = "GATEWAY_NAMESPACE"
+	envSecretName    = "GATEWAY_SECRET_NAME"
+	envK8sAPI        = "GATEWAY_K8S_API"
+	envK8sTokenFile  = "GATEWAY_K8S_TOKEN_FILE"
+	envK8sCAFile     = "GATEWAY_K8S_CA_FILE"
+	envMaxBodyBytes  = "GATEWAY_MAX_BODY_BYTES"
+	envHeaderTimeout = "GATEWAY_HEADER_TIMEOUT"
+	envDialTimeout   = "GATEWAY_DIAL_TIMEOUT"
+	envIdleTimeout   = "GATEWAY_IDLE_TIMEOUT"
+	envProbeTimeout  = "GATEWAY_PROBE_TIMEOUT"
+	envHealthTTL     = "GATEWAY_HEALTH_TTL"
 )
 
 func main() {
@@ -65,7 +60,6 @@ func run() error {
 	store, err := gateway.StartStore(ctx, cfg.source, gateway.StoreOptions{
 		Log:          logger,
 		MaxBodyBytes: cfg.maxBodyBytes,
-		Matrix:       cfg.matrix,
 	})
 	if err != nil {
 		return err
@@ -144,7 +138,6 @@ func run() error {
 type runtimeConfig struct {
 	dataAddr, adminAddr, execAddr string
 	source                        gateway.SecretStore
-	matrix                        gateway.UpstreamMatrixPolicy
 	maxBodyBytes                  int64
 	headerTimeout                 time.Duration
 	dialTimeout                   time.Duration
@@ -183,40 +176,17 @@ func loadConfig() (runtimeConfig, error) {
 		return c, err
 	}
 
-	switch strings.ToLower(envStr(envSecretSource, "k8s")) {
-	case "k8s":
-		store, err := gateway.NewK8sRESTStore(
-			envStr(envK8sAPI, "https://kubernetes.default.svc"),
-			envStr(envNamespace, defaultNamespace()),
-			envStr(envSecretName, "llm-gateway-secrets"),
-			envStr(envK8sTokenFile, "/var/run/secrets/kubernetes.io/serviceaccount/token"),
-			envStr(envK8sCAFile, "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"),
-		)
-		if err != nil {
-			return c, err
-		}
-		c.source = store
-	case "static":
-		baseURL := os.Getenv(envStaticBaseURL)
-		apiKey := os.Getenv(envStaticAPIKey)
-		adminToken := os.Getenv(envStaticAdminTok)
-		if adminToken == "" || (baseURL == "") != (apiKey == "") {
-			return c, fmt.Errorf("static 源需要 %s；%s 与 %s 须同时设置或同时留空（responses 槽可缺省）",
-				envStaticAdminTok, envStaticBaseURL, envStaticAPIKey)
-		}
-		// static 是显式选择的本地冒烟源：上游通常是 localhost/httptest 随机
-		// 端口，在生产矩阵（环回拒绝 + 端口白名单）下必然 fail-closed——
-		// 仅对本分支放宽矩阵（评审 R3 F1）。k8s 分支恒为生产矩阵，
-		// 不存在把生产模式切到 Permissive 的 env。
-		c.matrix.Permissive = true
-		c.source = &staticSecretStore{fields: map[string][]byte{
-			gateway.SecretKeyUpstreamBaseURL: []byte(baseURL),
-			gateway.SecretKeyUpstreamAPIKey:  []byte(apiKey),
-			gateway.SecretKeyAdminToken:      []byte(adminToken),
-		}}
-	default:
-		return c, fmt.Errorf("%s 必须是 k8s 或 static: %q", envSecretSource, envStr(envSecretSource, ""))
+	store, err := gateway.NewK8sRESTStore(
+		envStr(envK8sAPI, "https://kubernetes.default.svc"),
+		envStr(envNamespace, defaultNamespace()),
+		envStr(envSecretName, "llm-gateway-secrets"),
+		envStr(envK8sTokenFile, "/var/run/secrets/kubernetes.io/serviceaccount/token"),
+		envStr(envK8sCAFile, "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"),
+	)
+	if err != nil {
+		return c, err
 	}
+	c.source = store
 	return c, nil
 }
 
@@ -230,27 +200,6 @@ func defaultNamespace() string {
 		return ns
 	}
 	return "agents"
-}
-
-// staticSecretStore —— env 提供的静态源（仅本地开发冒烟）。
-// Watch 不产生事件；Patch 明确拒绝（无写入且候选不发布）。
-type staticSecretStore struct{ fields map[string][]byte }
-
-func (s *staticSecretStore) Get(ctx context.Context) (gateway.SecretData, string, error) {
-	out := make(map[string][]byte, len(s.fields))
-	for k, v := range s.fields {
-		out[k] = append([]byte(nil), v...)
-	}
-	return gateway.SecretData{Fields: out}, "0", nil
-}
-
-func (s *staticSecretStore) Watch(ctx context.Context, sinceRV string, events chan<- gateway.Event) error {
-	<-ctx.Done()
-	return ctx.Err()
-}
-
-func (s *staticSecretStore) Patch(ctx context.Context, set map[string][]byte, remove []string, preconditionRV string) (gateway.SecretData, string, error) {
-	return gateway.SecretData{}, "", fmt.Errorf("%w: static source does not support persistence", gateway.ErrSecretWriteRejected)
 }
 
 func envStr(key, def string) string {

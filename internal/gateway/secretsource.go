@@ -124,14 +124,11 @@ const (
 
 // Event 是一次 Secret watch 事件；RV 为 apiserver resourceVersion（LWW 判据）。
 // Reason 只放非敏感信息（键名/错误码），绝不放字段值。
-// Relist 标记该事件由断线重连后的单对象 GET 合成（非 watch 流内事件）——
-// Store 用它区分「relist 收敛覆盖内存」（静默回滚观测面）与普通流内变更。
 type Event struct {
 	Type   EventType
 	RV     string
 	Data   SecretData
 	Reason string
-	Relist bool
 }
 
 // SecretStore 抽象配置来源（Issue #66）：

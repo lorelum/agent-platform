@@ -66,7 +66,7 @@ export interface paths {
         get: operations["getGatewayConfig"];
         /**
          * 更新 Gateway 上游配置
-         * @description persist-first 写预算：CP端到端20s包含能力GET，Gateway处理总15s。 写前GET缺少或非法confirmation时CP返回503 GATEWAY_CAPABILITY_UNSUPPORTED且不发写请求。 503 config_write_rejected/GATEWAY_CONFIG_WRITE_REJECTED为明确拒绝； 504 config_write_unknown/GATEWAY_CONFIG_WRITE_UNKNOWN为结果未知，可能已变更，刷新核验且不自动重试； 503 config_publish_failed/GATEWAY_CONFIG_PUBLISH_FAILED为已持久化但发布失败； 504 config_apply_timeout/GATEWAY_CONFIG_APPLY_TIMEOUT为未开始处理即超时。 upstreamBaseURL 与 apiKey 均可缺省或为 JSON null（表示不修改）； 显式空字符串和未知字段拒绝。apiKey 只写不回显，控制面不记录请求体。
+         * @description persist-first 写预算：CP写请求20s，Gateway处理总15s。 CP直接发送写请求，不探测旧网关能力；仅支持persist-first网关，成功响应必须通过写后确认。 503 config_write_rejected/GATEWAY_CONFIG_WRITE_REJECTED为明确拒绝； 504 config_write_unknown/GATEWAY_CONFIG_WRITE_UNKNOWN为结果未知，可能已变更，刷新核验且不自动重试； 503 config_publish_failed/GATEWAY_CONFIG_PUBLISH_FAILED为已持久化但发布失败； 504 config_apply_timeout/GATEWAY_CONFIG_APPLY_TIMEOUT为未开始处理即超时。 upstreamBaseURL 与 apiKey 均可缺省或为 JSON null（表示不修改）； 显式空字符串和未知字段拒绝。apiKey 只写不回显，控制面不记录请求体。
          */
         put: operations["updateGatewayConfig"];
         post?: never;
@@ -87,12 +87,12 @@ export interface paths {
         };
         /**
          * 获取 Gateway 协议生效槽（ADR 0021）
-         * @description responses 与 /v1/gateway/config 相同；未配置的槽返回 200，upstreamBaseURL="" 且 apiKey.configured=false。 generation 为三槽共享。旧网关无按协议端点时返回 503 GATEWAY_CAPABILITY_UNSUPPORTED，不回落 responses 槽 （config 读写与 activate 走写前能力检查的 503；upstreams 读取沿用上游读取映射为 502。调用方以 code 判断能力不支持，不以状态码判断）。
+         * @description responses 与 /v1/gateway/config 相同；未配置的槽返回 200，upstreamBaseURL="" 且 apiKey.configured=false。 generation 为三槽共享。旧网关无按协议端点时返回 503 GATEWAY_CAPABILITY_UNSUPPORTED，不回落 responses 槽 （config 读取为 503；upstreams 读取为 502，不进行协议回落）。
          */
         get: operations["getGatewayProtocolConfig"];
         /**
          * 更新 Gateway 协议生效槽（ADR 0021）
-         * @description 语义、预算与错误码同 PUT /v1/gateway/config（ADR 0019 persist-first），只写该协议槽；写前能力 GET 使用同协议 GET 端点，旧网关（404）返回 503 GATEWAY_CAPABILITY_UNSUPPORTED 且不发写请求、不回落 responses 槽。 未配置的槽须同时提供 upstreamBaseURL 与 apiKey，否则网关明确拒绝（503 GATEWAY_CONFIG_WRITE_REJECTED）。
+         * @description 语义、预算与错误码同 PUT /v1/gateway/config（ADR 0019 persist-first），直接写该协议槽， 不进行写前能力探测、不回落 responses 槽。 未配置的槽须同时提供 upstreamBaseURL 与 apiKey，否则网关明确拒绝（503 GATEWAY_CONFIG_WRITE_REJECTED）。
          */
         put: operations["updateGatewayProtocolConfig"];
         post?: never;
@@ -111,7 +111,7 @@ export interface paths {
         };
         /**
          * 列出预置上游组与某协议槽的生效组（ADR 0021）
-         * @description 结构与错误同 /v1/gateway/upstreams，activeAlias 按该协议槽判定（槽未配置或无匹配为 null）。 旧网关无此端点时返回502 GATEWAY_CAPABILITY_UNSUPPORTED（沿用 /v1/gateway/upstreams 的读取映射； config 与 activate 为 503，同一 code，调用方以 code 判断），不回落 /v1/gateway/upstreams。
+         * @description 结构与错误同 /v1/gateway/upstreams，activeAlias 按该协议槽判定（槽未配置或无匹配为 null）。 旧网关无此端点时返回502 GATEWAY_CAPABILITY_UNSUPPORTED（沿用 /v1/gateway/upstreams 的读取映射； config 读取为 503，同一 code，调用方以 code 判断），不回落 /v1/gateway/upstreams。
          */
         get: operations["listGatewayProtocolUpstreams"];
         put?: never;
@@ -133,7 +133,7 @@ export interface paths {
         put?: never;
         /**
          * 把预置上游组设为某协议的默认项（ADR 0021）
-         * @description 语义同 /v1/gateway/upstreams/{alias}/activate，目标为该协议槽；预置组是全局别名。 旧网关返回 503 GATEWAY_CAPABILITY_UNSUPPORTED，不回落 responses 槽。未定义的别名404。
+         * @description 语义同 /v1/gateway/upstreams/{alias}/activate，目标为该协议槽；预置组是全局别名。 直接写入目标协议槽，不进行写前能力探测或协议回落。未定义的别名404。
          */
         post: operations["activateGatewayProtocolUpstream"];
         delete?: never;
@@ -207,7 +207,7 @@ export interface paths {
         put?: never;
         /**
          * 切换到指定预置上游组
-         * @description persist-first 写预算：CP端到端20s包含能力GET，Gateway处理总15s。 写前GET缺少或非法confirmation时CP返回503 GATEWAY_CAPABILITY_UNSUPPORTED且不发写请求。 503 config_write_rejected/GATEWAY_CONFIG_WRITE_REJECTED为明确拒绝； 504 config_write_unknown/GATEWAY_CONFIG_WRITE_UNKNOWN为结果未知，可能已变更，刷新核验且不自动重试； 503 config_publish_failed/GATEWAY_CONFIG_PUBLISH_FAILED为已持久化但发布失败； 504 config_apply_timeout/GATEWAY_CONFIG_APPLY_TIMEOUT为未开始处理即超时。 只转发别名；凭据拷贝在网关进程内完成，不回显。未定义的别名404。
+         * @description persist-first 写预算：CP写请求20s，Gateway处理总15s。 CP直接发送写请求，不探测旧网关能力；仅支持persist-first网关，成功响应必须通过写后确认。 503 config_write_rejected/GATEWAY_CONFIG_WRITE_REJECTED为明确拒绝； 504 config_write_unknown/GATEWAY_CONFIG_WRITE_UNKNOWN为结果未知，可能已变更，刷新核验且不自动重试； 503 config_publish_failed/GATEWAY_CONFIG_PUBLISH_FAILED为已持久化但发布失败； 504 config_apply_timeout/GATEWAY_CONFIG_APPLY_TIMEOUT为未开始处理即超时。 只转发别名；凭据拷贝在网关进程内完成，不回显。未定义的别名404。
          */
         post: operations["activateGatewayUpstream"];
         delete?: never;

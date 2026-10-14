@@ -19,10 +19,7 @@ const (
 	LabelOrphan      = "agentplatform.io/orphan"
 	ManagedByValue   = "agent-platform"
 
-	// LabelAppLegacy / AppLegacyCodex：codex Pod template 额外保留的普通标签
-	// （不进 selector）。当前 llm-gateway-v2 数据面 NetworkPolicy 依赖
-	// app: codex-worker 放行 worker → gateway:8080；M2-c 重构 NP 时再随
-	// framework 标签迁移，此前不得移除（issue #81 已知差异）。
+	// 保留已有 Pod template 标签，避免仅为清理标签滚动 worker；不进 selector。
 	LabelAppLegacy = "app"
 	AppLegacyCodex = "codex-worker"
 

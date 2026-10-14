@@ -1,6 +1,6 @@
 // 端点封装：#137 消费面（auth / containers / catalog / gateway 只读）+
 // #144 上游写切片（PUT /v1/gateway/config、POST /v1/gateway/probe——维护者
-// 显式反转 #137「网关写零调用」边界，限这两个端点，见 issue #144；metrics 仍不封装）+
+// 显式反转 #137「网关写零调用」边界，限这两个端点，见 issue #144）+
 // #154 容器运维闭环（POST /v1/containers 创建、期望配置 GET/PUT、
 // 预置组 activate）——全部消费既有端点，零契约变更。
 // 反向边界：不封装任何会话端点（会话交互走 paseo 通道直连 worker；
@@ -234,7 +234,7 @@ export async function getCatalogActivationStatus(
 // ---- gateway（GET 只读 + #144 上游写两端点）----
 
 /**
- * Gateway 上游健康。解析纪律与 probe 共用（见 parseGatewayHealthOrThrow）：
+ * Responses 默认槽健康。解析纪律与 probe 共用（见 parseGatewayHealthOrThrow）：
  * 503 仍按 GatewayHealthView 脱敏详情返回，不泛化为错误。
  */
 export async function gatewayHealth(): Promise<Schemas['GatewayHealthView']> {
@@ -242,7 +242,7 @@ export async function gatewayHealth(): Promise<Schemas['GatewayHealthView']> {
 }
 
 /**
- * 强制探测**已生效**上游（POST 无请求体；服务端不收候选值）。因此只适用于
+ * 强制探测**已生效的 Responses 默认槽**（POST 无请求体；服务端不收候选值）。因此只适用于
  * 写入后验证新上游；作为表单的前置校验只会验到旧上游（#144）。
  */
 export async function probeGateway(): Promise<Schemas['GatewayHealthView']> {
@@ -325,15 +325,6 @@ export async function putGatewayUpstreamGroup(
     body: JSON.stringify(req),
   });
   return readJson(res);
-}
-
-/**
- * 切换到指定预置上游组（#146 / ADR 0010）：只传别名——凭据拷贝在网关进程内完成
- * （key 不经过控制面，也不回显）。全局动作，影响所有 framework 的 worker。
- */
-export async function activateGatewayUpstream(alias: string): Promise<Schemas['GatewayConfigView']> {
-  const res = await configWriteFetch(`/v1/gateway/upstreams/${encodeURIComponent(alias)}/activate`, { method: 'POST' });
-  return confirmedConfig(res);
 }
 
 /** 协议生效槽（ADR 0021）：未配置的槽 upstreamBaseURL="" 且 apiKey.configured=false。 */
