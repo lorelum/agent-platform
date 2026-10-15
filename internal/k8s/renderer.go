@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"text/template"
 
-	"github.com/lorelum/agent-platform/internal/resident/paseo"
+	"github.com/lorelum/agent-platform/internal/paseo"
 	"github.com/lorelum/agent-platform/internal/workerimage"
 
 	appsv1 "k8s.io/api/apps/v1"

@@ -37,11 +37,11 @@ func ValidateIdentity(data []byte) error {
 	if json.Unmarshal(data, &id) != nil || id.Version != 2 {
 		return invalid
 	}
-	public, err := base64.StdEncoding.DecodeString(id.PublicKey)
+	public, err := base64.StdEncoding.Strict().DecodeString(id.PublicKey)
 	if err != nil || len(public) != 32 {
 		return invalid
 	}
-	secret, err := base64.StdEncoding.DecodeString(id.SecretKey)
+	secret, err := base64.StdEncoding.Strict().DecodeString(id.SecretKey)
 	if err != nil {
 		return invalid
 	}

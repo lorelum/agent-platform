@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/lorelum/agent-platform/internal/resident/paseo"
+	"github.com/lorelum/agent-platform/internal/paseo"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"

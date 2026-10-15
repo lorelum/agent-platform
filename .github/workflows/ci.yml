@@ -184,7 +184,7 @@ jobs:
               # 走 Alias 分支复制了陈旧 :main，initialize 修复未进镜像
               - workers/ops-runtime/**
               # Go-native identity encoding must be checked against the pinned worker.
-              - internal/resident/paseo/**
+              - internal/paseo/**
               - deploy/tools/import*paseo*identity*.py
               - agents/codex/resident/Dockerfile
               - agents/codex/resident/test/smoke-worker.py
@@ -309,7 +309,7 @@ jobs:
           docker run --name "$name" --network none -i --entrypoint python3 \
             --mount type=bind,src="${GITHUB_WORKSPACE}/internal/agents/codex/defaults/model-catalog.json",dst=/tmp/source-model-catalog.json,readonly \
             agent-platform/codex-worker:ci < agents/codex/resident/test/smoke-worker.py
-          PASEO_IDENTITY_TEST_IMAGE=agent-platform/codex-worker:ci go test -v ./internal/resident/paseo -run '^TestIdentityImage$' -count=1
+          PASEO_IDENTITY_TEST_IMAGE=agent-platform/codex-worker:ci go test -v ./internal/paseo -run '^TestIdentityImage$' -count=1
           PASEO_IDENTITY_TEST_IMAGE=agent-platform/codex-worker:ci python3 -B -m unittest discover -s deploy/tools -p '*_test.py' -v
 
       - name: Build llm-gateway-v2 image

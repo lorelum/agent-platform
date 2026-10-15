@@ -25,7 +25,7 @@
 
 ## 决策
 
-新建实例在持久化工作数据前生成符合锁定 Paseo v2 格式的 X25519 身份，存入 `<container-id>-paseo-identity` Opaque immutable Secret，按现有 managed-by/container-id/framework/worker 标签管理。原生编码/配对校验归 `internal/resident/paseo`（无集群依赖），集群操作仍只在 `internal/k8s`。
+新建实例在持久化工作数据前生成符合锁定 Paseo v2 格式的 X25519 身份，存入 `<container-id>-paseo-identity` Opaque immutable Secret，按现有 managed-by/container-id/framework/worker 标签管理。原生编码/配对校验归 `internal/paseo`（无集群依赖），集群操作仍只在 `internal/k8s`。
 
 只读 subPath 文件挂载到 `/root/.paseo/daemon-keypair.json`，静态 PASEO_HOME 固定原生读取位置，拒绝重定向绕过挂载，普通配置/历史留原 PVC。Secret 是唯一持久真源，不复制回盘、不存入 DB/ConfigMap，不自动捕获任意原生凭据。immutable 将校验后材料固定；worker 启动前只读校验实际挂载输入，避免原生解析失败时先尝试生成并写临时文件，再因只读目标替换失败。校验成功后 exec 官方入口，不加守护进程、不搬运文件。身份更换是显式维护，不依赖热更新。
 

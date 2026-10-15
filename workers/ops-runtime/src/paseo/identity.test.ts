@@ -47,3 +47,21 @@ test('startup check fails closed, writes no state and redacts malformed credenti
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+
+test('identity Base64 policy rejects nonzero padding bits for both keys and permits CRLF', () => {
+  const good = identity();
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  for (const field of ['publicKeyB64', 'secretKeyB64'] as const) {
+    const original = good[field];
+    const index = alphabet.indexOf(original[42]);
+    const changed = original.slice(0, 42) + alphabet[index | 1] + '=';
+    assert.deepEqual(Buffer.from(changed, 'base64'), Buffer.from(original, 'base64'));
+    for (const invalid of [changed, original.slice(0, 43), original.slice(0, 8) + ' ' + original.slice(8)]) {
+      assert.throws(() => validatePaseoIdentity(Buffer.from(JSON.stringify({ ...good, [field]: invalid }))),
+        { message: 'Paseo identity input is missing or invalid' });
+    }
+    validatePaseoIdentity(Buffer.from(JSON.stringify({ ...good,
+      [field]: original.slice(0, 8) + '\r\n' + original.slice(8) })));
+  }
+});
