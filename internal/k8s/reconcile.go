@@ -39,7 +39,7 @@ func (c *Client) reconcile(ctx context.Context, spec WorkerSpec, configOnly bool
 		return ReconcileResult{}, err
 	}
 	if spec.ExistingRefs != nil {
-		if err := c.validateRetained(ctx, spec, bundle); err != nil {
+		if _, err := c.validateRetained(ctx, spec, bundle); err != nil {
 			return ReconcileResult{}, err
 		}
 	}
