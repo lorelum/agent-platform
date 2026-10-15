@@ -26,7 +26,7 @@ func TestLoadDefaults(t *testing.T) {
 	if c.LogLevel != "info" {
 		t.Errorf("默认 LogLevel = %q, want info", c.LogLevel)
 	}
-	if c.AgentRuntimeEntry != "agents/codex/ops-runtime/dist/index.js" {
+	if c.AgentRuntimeEntry != "workers/ops-runtime/dist/index.js" {
 		t.Errorf("默认 AgentRuntimeEntry = %q", c.AgentRuntimeEntry)
 	}
 	if c.RuntimeTransport != "stdio" {

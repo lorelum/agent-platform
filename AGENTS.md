@@ -11,14 +11,14 @@ AgentPlatform：自托管 Agent 运行平台（K8s 集群上以容器运行 code
 
 - `cmd/control-plane` — Go 编排面入口（HTTP + TS runtime 子进程管理）
 - `cmd/llm-gateway` — Go LLM 网关入口（数据面 :8080 代理 + 执行入口 :8082（逐请求授权，ADR 0021）+ 管理面 :8081，ADR 0003）
-- `internal/` — Go 编排面模块：config / http / storage(SQLite) / runtime(TS 运维 IPC 子进程) / lifecycle(资源编排/独立 wake/对拍) / k8s(client-go 供给与保留资源恢复) / gateway(网关 v2：代理内核/配置快照/Secret watch，stdlib-only)
+- `internal/` — Go 编排面模块：config / http / storage(SQLite) / workerops(TS 运维 IPC 子进程) / resident(资源编排/独立 wake/对拍) / k8s(client-go 供给与保留资源恢复) / gateway(网关 v2：代理内核/配置快照/Secret watch，stdlib-only)
 - `internal/execution/` — 临时执行领域（ADR 0020）：`pod/` 实现 inputs/collector 子命令、进程停止与文件收集；`protocol/` 定义 CP↔Pod 签名协议与客户端；`environment/` 管理任务环境登记与环境/运行时 digest 组合准入。执行组件仍复用 control-plane 二进制，不新增服务或兼容转发包。
-- `agents/codex/` — Codex worker 镜像、supervisor、依赖锁与冒烟；`ops-runtime/` 为 TS 运维面（IPC、WS 连接诊断、catalog reload，独立 npm 包）
+- `agents/codex/resident/` — Codex worker 镜像、supervisor、依赖锁与冒烟；`workers/ops-runtime/` 为公共 TS 运维面（IPC 连接诊断及专属 Codex catalog 操作，独立 npm 包）
 - `web/` — React 运维控制台（独立 npm 包，容器/目录/网关及登录、详情/编辑路由）与 OpenAPI 类型生成
 - `ipc/` — IPC 契约（Go↔TS NDJSON JSON-RPC，`ipc.schema.json` 唯一源）
 - `openapi/` — HTTP 契约目录：`openapi.yaml`（control-plane，gen:api 源）+ `gateway.yaml`（llm-gateway 管理 API，不走 gen:api，由 internal/gateway 测试核对）
 - `deploy/baseline/` — 密钥脚本、模板、基线配置参照与验证脚本（worker 镜像资产在 `agents/`）（**静态面（含网关线）已全部移库 infra-gitops `apps/prod/agents/`，ADR 0016；apply.sh 已退役**；worker 供给面已退役 #110）
-- `agents/pi/execution/` — Pi agent 的运行时镜像、启动代码（wrapper）、依赖锁与测试（ADR 0020 决策 3）：自包含目录，Dockerfile 构建上下文即该目录；运行在任务容器内，与 `agents/codex/ops-runtime/` 无关。测试：`cd agents/pi/execution && npm ci --ignore-scripts && npm test`，镜像冒烟 `node test/image-smoke.mjs`
+- `agents/pi/execution/` — Pi agent 的运行时镜像、启动代码（wrapper）、依赖锁与测试（ADR 0020 决策 3）：自包含目录，Dockerfile 构建上下文即该目录；运行在任务容器内，与 `workers/ops-runtime/` 无关。测试：`cd agents/pi/execution && npm ci --ignore-scripts && npm test`，镜像冒烟 `node test/image-smoke.mjs`
 - `docs/adr/` — 架构决策记录（Nygard 格式）
 - `docs/acceptance/` — 里程碑集成验收记录（live 实测证据，过程留痕在对应 issue）
 
@@ -26,7 +26,7 @@ AgentPlatform：自托管 Agent 运行平台（K8s 集群上以容器运行 code
 
 - Go 测试：`go test ./...`；构建：`go build ./cmd/...`；vet：`go vet ./...`
 - 编排面冒烟：`go run ./cmd/control-plane`（env: CONTROL_PLANE_DB / CONTROL_PLANE_TOKEN / CONTROL_PLANE_LOG_LEVEL）
-- TS 运维 runtime：`cd agents/codex/ops-runtime && npm run typecheck` / `npm run build`（dist 产物不入库）
+- TS 运维 runtime：`cd workers/ops-runtime && npm run typecheck` / `npm run build`（dist 产物不入库）
 - 前端契约生成：`cd web && npm ci && npm run gen:api`
 - 契约：`openapi/openapi.yaml`（control-plane HTTP，生成 `web/src/api/types.ts`；agent-runtime 侧零使用目标已随 #183 移除）、`openapi/gateway.yaml`（网关管理 API，无生成物）、`ipc/ipc.schema.json`（IPC）——改动需两侧同步
 
@@ -37,7 +37,7 @@ AgentPlatform：自托管 Agent 运行平台（K8s 集群上以容器运行 code
 - **计费按 job 向上取整到分钟**（GitHub 托管 runner）：6 秒的 job 也记 1 分钟，同一 job 内加速不省额度——要省只能"减少 job 数"或"让 job 被跳过"。新增 job 前先想能不能并进 `preflight`。
 - **job 结构**：`verify`（go build/vet/test-race + ts typecheck + npm test）与 `preflight`（OpenAPI 生成物 gen+diff、web build、镜像变更判定）并行 → `image-build`（PR 侧 no-push）→ `push-ghcr`（main）→ `release-retag`（tag）。tag push 上只跑 `verify` 与 `release-retag`。
 - **执行面由 repo variable `CI_RUNNER` 决定**（#150）：全部 `runs-on` 都是 `${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}`（ci.yml 5 处 + ci-ready.yml 的 changes job 1 处）——变量未设置 = GitHub 托管机（默认态），设为 `["self-hosted","Linux","X64","ap-ci"]` = 自托管 runner（分钟不计费）。**切换与回滚都只改/删这个变量，零 PR**；逃生门必需，因为 runner 掉线时匹配不到标签的 job 是排队等待而不是失败。标签大小写照 runner 实报写（API 报 `Linux`/`X64`，不是文档示例的小写）。PR 侧 job 带 fork 守卫：fork 来源的 PR 不落自托管机（PR 代码 = 那台机器的等价 root）。
-- **TS 测试文件清单唯一真源 = `agents/codex/ops-runtime/package.json` 的 test 脚本**，CI 只调 `npm test`，不在 ci.yml 里硬编码文件列表（硬编码曾漏跑两个文件）。
+- **TS 测试文件清单唯一真源 = `workers/ops-runtime/package.json` 的 test 脚本**，CI 只调 `npm test`，不在 ci.yml 里硬编码文件列表（硬编码曾漏跑两个文件）。
 
 ## 执行约束：最小充分
 
@@ -77,5 +77,5 @@ AgentPlatform：自托管 Agent 运行平台（K8s 集群上以容器运行 code
 - **密钥仅存集群 Secret**：模型 key/中转站 key/token 值不入代码/测试/文档/manifests/日志；仓库只留占位模板（`*.example`）；轮换 = 集群侧 live patch（零 PR）。引用（`$ENV_VAR`）与值区分
 - 不跑任何 publish 类命令（发版走 CI）；不手动 docker push 公共 registry
 - `deploy/baseline/` 既有 manifests 是已验证基线，改动需回归安排；不"顺手"改
-- 生成物禁手改：agents/codex/ops-runtime/dist 不入库（.gitignore）；OpenAPI 生成物 = `web/src/api/types.ts`（`cd web && npm run gen:api` 生成，提交入库），改 openapi.yaml 后必须重跑再提交，CI `preflight` job 校验漂移。agent-runtime 侧生成目标（零 import 的 src/generated/api.ts）已随 #183 移除——恢复须有真实消费方，不以「对称」为由
+- 生成物禁手改：workers/ops-runtime/dist 不入库（.gitignore）；OpenAPI 生成物 = `web/src/api/types.ts`（`cd web && npm run gen:api` 生成，提交入库），改 openapi.yaml 后必须重跑再提交，CI `preflight` job 校验漂移。agent-runtime 侧生成目标（零 import 的 src/generated/api.ts）已随 #183 移除——恢复须有真实消费方，不以「对称」为由
 - 不提交与 issue 无关文件（临时脚本/.bak/构建产物）

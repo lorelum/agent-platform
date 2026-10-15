@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
-	"github.com/lorelum/agent-platform/internal/lifecycle"
+	"github.com/lorelum/agent-platform/internal/resident"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
@@ -46,10 +46,10 @@ func writeMappedAPIError(w http.ResponseWriter, err error) {
 }
 
 func classifyAPIError(err error) (status int, code, message string) {
-	if errors.Is(err, lifecycle.ErrOperatorUnavailable) {
+	if errors.Is(err, resident.ErrOperatorUnavailable) {
 		return http.StatusServiceUnavailable, "INTERNAL", "Kubernetes integration is unavailable"
 	}
-	if errors.Is(err, lifecycle.ErrUnsupportedFramework) {
+	if errors.Is(err, resident.ErrUnsupportedFramework) {
 		return http.StatusUnprocessableEntity, "MODEL_UNAVAILABLE", "framework is unavailable"
 	}
 	if errors.Is(err, storage.ErrFrameworkImageUnavailable) {
@@ -58,11 +58,11 @@ func classifyAPIError(err error) (status int, code, message string) {
 	if errors.Is(err, storage.ErrLimit) {
 		return http.StatusConflict, "CONFLICT", "container limit reached"
 	}
-	if errors.Is(err, lifecycle.ErrRuntimeUnavailable) {
+	if errors.Is(err, resident.ErrRuntimeUnavailable) {
 		return http.StatusServiceUnavailable, "INTERNAL", "runtime integration is unavailable"
 	}
 	// 生命周期拒绝状态与操作锁忙分别映射 INVALID_STATE / CONFLICT。
-	if errors.Is(err, lifecycle.ErrInvalidState) {
+	if errors.Is(err, resident.ErrInvalidState) {
 		return http.StatusConflict, "INVALID_STATE", "container state rejects operation"
 	}
 	var gatewayErr *gatewayclient.Error

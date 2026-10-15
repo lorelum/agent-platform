@@ -20,9 +20,9 @@ import (
 	"github.com/lorelum/agent-platform/internal/config"
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/k8s"
-	"github.com/lorelum/agent-platform/internal/lifecycle"
-	"github.com/lorelum/agent-platform/internal/runtime"
+	"github.com/lorelum/agent-platform/internal/resident"
 	"github.com/lorelum/agent-platform/internal/storage"
+	"github.com/lorelum/agent-platform/internal/workerops"
 
 	_ "modernc.org/sqlite"
 )
@@ -720,7 +720,7 @@ func (f *httpFakeRegistrar) counts() (int, int) {
 	return f.registerCalls, f.unregisterCalls
 }
 
-func newCreatorTestServer(t *testing.T, op *httpFakeOperator, reg lifecycle.RuntimeRegistrar) (*Server, *storage.Store) {
+func newCreatorTestServer(t *testing.T, op *httpFakeOperator, reg resident.RuntimeRegistrar) (*Server, *storage.Store) {
 	t.Helper()
 	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token", K8sNamespace: "agents", WorkerSecretName: "happy-secrets", MaxContainers: 10}
 	store, err := openHTTPFixtureStore(context.Background(), cfg.DBPath)
@@ -729,7 +729,7 @@ func newCreatorTestServer(t *testing.T, op *httpFakeOperator, reg lifecycle.Runt
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	creator := lifecycle.NewCreator(store, op, httpFakeWaiter{}, reg, cfg, logger)
+	creator := resident.NewCreator(store, op, httpFakeWaiter{}, reg, cfg, logger)
 	return NewServerWithCreator(cfg, store, logger, nil, creator), store
 }
 
@@ -951,12 +951,12 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 
 	// 装配提供方（tcp 形态）：快照一等字段
 	hb := time.Unix(1700000000, 0).UTC()
-	s.SetRuntimeSnapshotProvider(func(containerID string) (runtime.Snapshot, bool) {
+	s.SetRuntimeSnapshotProvider(func(containerID string) (workerops.Snapshot, bool) {
 		if containerID != "c-rt" {
-			return runtime.Snapshot{State: runtime.StateUnregistered, Transport: "tcp"}, false
+			return workerops.Snapshot{State: workerops.StateUnregistered, Transport: "tcp"}, false
 		}
-		return runtime.Snapshot{
-			State: runtime.StateHealthy, Transport: "tcp",
+		return workerops.Snapshot{
+			State: workerops.StateHealthy, Transport: "tcp",
 			RuntimeInstanceID: "ri-1", RuntimeVersion: "0.1.0", PodUID: "pod-1",
 			LastHeartbeatAt: &hb, LastErrorClass: "",
 		}, true
@@ -969,12 +969,12 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 		t.Fatalf("runtime diagnostics must not restore activity snapshot: %s", rec.Body.String())
 	}
 	var detail struct {
-		Runtime *runtime.Snapshot `json:"runtime"`
+		Runtime *workerops.Snapshot `json:"runtime"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
 		t.Fatal(err)
 	}
-	if detail.Runtime == nil || detail.Runtime.State != runtime.StateHealthy ||
+	if detail.Runtime == nil || detail.Runtime.State != workerops.StateHealthy ||
 		detail.Runtime.RuntimeInstanceID != "ri-1" || detail.Runtime.Transport != "tcp" {
 		t.Fatalf("runtime 快照不符: %+v", detail.Runtime)
 	}
@@ -983,8 +983,8 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 	}
 	// 无心跳（connecting 零值快照）：lastHeartbeatAt 省略——不输出
 	// 0001-01-01 伪时间（review #90 F4）
-	s.SetRuntimeSnapshotProvider(func(string) (runtime.Snapshot, bool) {
-		return runtime.Snapshot{State: runtime.StateConnecting, Transport: "tcp"}, true
+	s.SetRuntimeSnapshotProvider(func(string) (workerops.Snapshot, bool) {
+		return workerops.Snapshot{State: workerops.StateConnecting, Transport: "tcp"}, true
 	})
 	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-rt", "test-token")
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "0001-01-01") {

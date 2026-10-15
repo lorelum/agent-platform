@@ -1,4 +1,4 @@
-# 平台与 Codex 镜像构建上下文为仓库根；Codex 资产位于 agents/codex。
+# 平台与 Codex 镜像构建上下文为仓库根；Codex 资产位于 agents/codex/resident，公共运维源码位于 workers/ops-runtime。
 # 排除本地编译产物/依赖，Dockerfile 从源码和锁文件重建。
 .git
 .github

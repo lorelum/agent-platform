@@ -32,7 +32,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/lifecycle"
+	"github.com/lorelum/agent-platform/internal/resident"
 )
 
 // paseoTargetPort worker 上 paseo daemon 的 Service 端口。
@@ -62,7 +62,7 @@ func NewPaseoVhostHandler(v PaseoVhost) (http.Handler, error) {
 	}
 	// 前缀与 lifecycle 白名单派生共用同一常量（PaseoHostnamePrefix）——
 	// 分发面与派生面必须同形，白名单才能命中透传的 Host。
-	hostRe := regexp.MustCompile(`^` + regexp.QuoteMeta(lifecycle.PaseoHostnamePrefix) + `([0-9a-f]{12})\.` + regexp.QuoteMeta(suffix) + `$`)
+	hostRe := regexp.MustCompile(`^` + regexp.QuoteMeta(resident.PaseoHostnamePrefix) + `([0-9a-f]{12})\.` + regexp.QuoteMeta(suffix) + `$`)
 
 	transport := &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: paseoVhostDialTimeout, KeepAlive: 30 * time.Second}).DialContext,
