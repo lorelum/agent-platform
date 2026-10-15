@@ -66,6 +66,4 @@ Apache-2.0，见 [LICENSE](./LICENSE)。
 
 ## 常驻环境保留边界
 
-工作区、原生普通配置/历史与必要 Paseo 状态按实际挂载保留；平台必需工具来自镜像，非持久化路径的手装工具与临时配置不保证跨容器替换或释放/唤醒恢复。敏感认证材料仅以集群 Secret 为持久真源，不能以整个 HOME/PVC 保留代替隔离。现有初始化链接覆盖和原生私钥混存缺口分别见 #284、#285，尚未修复。
-
-实际路径、初始化与保留矩阵见[常驻数据保留说明](docs/acceptance/resident-data-retention.md)，责任决策见 [ADR 0025](docs/adr/0025-resident-data-and-assets.md)。
+工作区、普通配置与必要原生状态通过持久卷保留，敏感凭据以集群 Secret 为持久真源。平台必需工具来自镜像；非持久化路径的手装工具不保证跨容器替换或释放/唤醒保留。详见[常驻数据保留说明](docs/acceptance/resident-data-retention.md)。

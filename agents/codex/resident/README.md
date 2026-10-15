@@ -55,4 +55,4 @@ SIGTERM 只到持有 PID lock 的 Paseo supervisor，由其完成 graceful shutd
 
 ## 数据保留
 
-实际 PVC、初始化与可写层丢失边界见[常驻数据保留说明](../../../docs/acceptance/resident-data-retention.md)。普通用户配置首次复制后不自动跟随 ConfigMap 模板更新；现有符号链接处理与敏感身份落盘仍有 #284/#285 缺口，不承诺整个 HOME 或所有配对/任务自动恢复。
+普通用户配置仅在路径不存在时初始化，不自动跟随 ConfigMap 更新。存储位置、身份凭据和容器替换的保留边界见[常驻数据保留说明](../../../docs/acceptance/resident-data-retention.md)。
