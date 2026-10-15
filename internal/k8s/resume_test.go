@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -340,5 +341,53 @@ func TestRenderWorkerExistingRefs(t *testing.T) {
 	}
 	if volumes[3].ConfigMap.Name != refs.ConfigMap || volumes[4].Secret.SecretName != refs.Secret {
 		t.Fatal("saved CM/owned secret not projected")
+	}
+}
+
+func TestResumeReusesPreflightDeployment(t *testing.T) {
+	c, cs, spec, refs := retainedWorker(t, false)
+	if _, err := c.Resume(context.Background(), spec, refs); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	for _, action := range cs.Actions() {
+		if action.GetVerb() == "get" && action.GetResource().Resource == "deployments" {
+			reads++
+		}
+		if action.GetVerb() == "create" && action.GetResource().Resource == "secrets" {
+			if reads != 2 {
+				t.Fatalf("deployment reads before token creation = %d, want role resolution + retained preflight", reads)
+			}
+			return
+		}
+	}
+	t.Fatal("IPC token was not recreated")
+}
+
+func TestResumeRechecksIdentityAfterTokenRecovery(t *testing.T) {
+	c, cs, spec, refs := retainedWorker(t, false)
+	cs.PrependReactor("create", "secrets", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.(k8stesting.CreateAction).GetObject().(*corev1.Secret).Name != IPCSecretName(spec.ContainerID) {
+			return false, nil, nil
+		}
+		resource := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+		obj, err := cs.Tracker().Get(resource, spec.Namespace, refs.Deployment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dep := obj.(*appsv1.Deployment).DeepCopy()
+		dep.Spec.Template.Spec.Containers[0].VolumeMounts = nil
+		if err := cs.Tracker().Update(resource, dep, spec.Namespace); err != nil {
+			t.Fatal(err)
+		}
+		return false, nil, nil
+	})
+	if _, err := c.Resume(context.Background(), spec, refs); !errors.Is(err, ErrSpecDrift) {
+		t.Fatalf("identity drift after token recovery must fail: %v", err)
+	}
+	for _, action := range cs.Actions() {
+		if action.GetResource().Resource == "deployments" && action.GetVerb() != "get" {
+			t.Fatal("deployment mutated after identity drift")
+		}
 	}
 }

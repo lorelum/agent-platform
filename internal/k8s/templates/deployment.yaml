@@ -74,6 +74,8 @@ spec:
               name: {{ .SecretName }}
               key: {{ .Key }}
         {{- end }}
+        - name: PASEO_HOME
+          value: {{ .PaseoHome }}
         ports:
         - containerPort: 6767   # paseo daemon（隧道反代目标，#32）
         - containerPort: 4600   # agent-runtime IPC（控制面 TCP 接入，ADR 0005）
@@ -97,6 +99,10 @@ spec:
           mountPath: /root/.codex
         - name: paseo-home
           mountPath: /root/.paseo
+        - name: paseo-identity
+          mountPath: {{ .PaseoIdentityPath }}
+          subPath: {{ .PaseoIdentityFilename }}
+          readOnly: true
         - name: codex-config
           mountPath: /etc/codex-config
           readOnly: true
@@ -126,3 +132,10 @@ spec:
       - name: ipc-token
         secret:
           secretName: {{ .ID }}-ipc
+      - name: paseo-identity
+        secret:
+          secretName: {{ .PaseoIdentitySecret }}
+          defaultMode: 0400
+          items:
+          - key: {{ .PaseoIdentityFilename }}
+            path: {{ .PaseoIdentityFilename }}

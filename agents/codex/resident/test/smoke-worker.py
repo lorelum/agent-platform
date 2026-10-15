@@ -51,9 +51,14 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
     os.makedirs(home + "/.codex", exist_ok=True)
     with open(home + "/.codex/config.toml", "w") as target:
         target.write('model = "ap275-smoke-before"\nmodel_catalog_json = "' + catalog_file + '"\n')
+    # Test-only native identity fixture; production receives a read-only Secret file.
+    os.makedirs(home + "/.paseo", exist_ok=True)
+    run("node", "--input-type=module", "-e",
+        "import {loadOrCreateDaemonKeyPair} from '/opt/worker-deps/node_modules/@getpaseo/server/dist/server/server/daemon-keypair.js'; "
+        "await loadOrCreateDaemonKeyPair(process.argv[1]);", home + "/.paseo")
     password = secrets.token_hex(32)
     env = dict(os.environ, HOME=home, IPC_TOKEN_FILE=token_file,
-               PASEO_PASSWORD=password)
+               PASEO_PASSWORD=password, PASEO_HOME=home + "/.paseo")
     log = open(home + "/supervisor.log", "w+b")
     process = subprocess.Popen(
         ["supervisord", "-n", "-c", "/etc/supervisor/supervisord.conf"],

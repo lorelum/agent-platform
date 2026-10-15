@@ -119,7 +119,7 @@ type ReconcileResult struct {
 }
 
 // WorkerOperator 面向业务动作的窄接口（issue #81 操作语义）：
-//   - Provision：按 ConfigMap → PVC×3 → Service → owned IPC Secret → Deployment
+//   - Provision：按身份 Secret → ConfigMap → PVC×3 → Service → owned IPC Secret → Deployment
 //     顺序创建（Deployment 最后，避免 Pod 在依赖缺失时启动——卷引用的 ipc
 //     Secret 同理先建）；对已存在且归属一致的对象只校验不 patch（spec drift
 //     修复归 M2-b3）；中途失败不跨对象回滚，靠幂等重试收敛。

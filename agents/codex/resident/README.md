@@ -55,4 +55,6 @@ SIGTERM 只到持有 PID lock 的 Paseo supervisor，由其完成 graceful shutd
 
 ## 数据保留
 
-普通用户配置仅在路径不存在时初始化，不自动跟随 ConfigMap 更新。存储位置、身份凭据和容器替换的保留边界见[常驻数据保留说明](../../../docs/acceptance/resident-data-retention.md)。
+Codex 普通用户配置仅在路径不存在时初始化，不自动跟随 ConfigMap 更新。存储位置、身份凭据和容器替换的保留边界见[常驻数据保留说明](../../../docs/acceptance/resident-data-retention.md)。
+
+Paseo 身份由每实例独立 immutable Secret 只读挂载，启动前校验，释放保留；恢复时不重新生成。已有实例需按[身份迁移手册](../../../docs/acceptance/paseo-identity.md)显式迁移，日常协调不会自动补挂载。

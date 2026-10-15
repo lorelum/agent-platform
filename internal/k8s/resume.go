@@ -28,7 +28,14 @@ func (c *Client) Resume(ctx context.Context, spec WorkerSpec, refs ObjectRefs) (
 	if err != nil {
 		return ObjectRefs{}, err
 	}
-	if err := c.validateRetained(ctx, spec, bundle); err != nil {
+	dep, err := c.validateRetained(ctx, spec, bundle)
+	if err != nil {
+		return ObjectRefs{}, err
+	}
+	if err := validatePaseoIdentityMount(dep, spec.ContainerID); err != nil {
+		return ObjectRefs{}, err
+	}
+	if err := c.readPaseoIdentity(ctx, spec); err != nil {
 		return ObjectRefs{}, err
 	}
 	// Release deliberately revokes this owned, disposable credential only.
@@ -77,20 +84,20 @@ func samePVCs(a, b []string) bool {
 
 // validateRetained is a read-only preflight: every retained object and identity
 // is checked before the first write. Reconcile repeats it after token recovery.
-func (c *Client) validateRetained(ctx context.Context, spec WorkerSpec, bundle *renderedBundle) error {
+func (c *Client) validateRetained(ctx context.Context, spec WorkerSpec, bundle *renderedBundle) (*appsv1.Deployment, error) {
 	ownership := map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: spec.ContainerID, LabelWorker: bundle.Deployment.Name}
 	dep, err := c.getDeployment(ctx, bundle.refs(spec.Namespace))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := verifyOwnership("deployment", dep.Name, dep.Labels, ownership); err != nil {
-		return err
+		return nil, err
 	}
 	if !selectorMatches(dep.Spec.Selector, bundle.Deployment.Spec.Selector) || !selectorTemplateMatches(dep.Spec.Selector, dep.Spec.Template.Labels) {
-		return fmt.Errorf("%w: retained deployment selector drift", ErrSpecDrift)
+		return nil, fmt.Errorf("%w: retained deployment selector drift", ErrSpecDrift)
 	}
 	if err := validateRetainedDeployment(spec, bundle, dep); err != nil {
-		return err
+		return nil, err
 	}
 	targets := []struct {
 		what, name string
@@ -115,24 +122,27 @@ func (c *Client) validateRetained(ctx context.Context, spec WorkerSpec, bundle *
 	for _, target := range targets {
 		obj, err := target.get()
 		if apierrors.IsNotFound(err) {
-			return fmt.Errorf("%w: %s %s", ErrObjectNotFound, target.what, target.name)
+			return nil, fmt.Errorf("%w: %s %s", ErrObjectNotFound, target.what, target.name)
 		}
 		if err != nil {
-			return fmt.Errorf("get retained %s %s: %w", target.what, target.name, err)
+			return nil, fmt.Errorf("get retained %s %s: %w", target.what, target.name, err)
 		}
 		if err := verifyOwnership(target.what, obj.GetName(), obj.GetLabels(), ownership); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	sec, err := c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, IPCSecretName(spec.ContainerID), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return nil
+		return dep, nil
 	}
 	if err != nil {
-		return fmt.Errorf("get retained IPC secret: %w", err)
+		return nil, fmt.Errorf("get retained IPC secret: %w", err)
 	}
 	_, err = tokenFromSecret(spec.ContainerID, sec)
-	return err
+	if err != nil {
+		return nil, err
+	}
+	return dep, nil
 }
 
 // A disappearance on Update is just as terminal as a disappearance on Get.
@@ -207,6 +217,11 @@ func validateRetainedDeployment(spec WorkerSpec, bundle *renderedBundle, dep *ap
 		return fmt.Errorf("%w: retained deployment PVC identities drift", ErrSpecDrift)
 	}
 	for _, want := range wantPod.Volumes {
+		// Identity is checked separately before Pod mutations; config-only updates
+		// must remain available to unmigrated workers without changing their Pod.
+		if want.Name == paseoIdentityVolume {
+			continue
+		}
 		if want.PersistentVolumeClaim == nil && want.ConfigMap == nil && want.Secret == nil {
 			continue
 		}
