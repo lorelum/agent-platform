@@ -1,6 +1,6 @@
 # Codex worker
 
-本目录拥有 Codex worker 镜像、进程配置、依赖锁与测试；与 [Pi](../pi/README.md) 按实际框架归属并列，不新增通用 runtime 框架。
+本目录拥有 Codex worker 镜像、进程配置、依赖锁与测试；与 [Pi](../pi/execution/README.md) 按实际框架归属并列，不新增通用 runtime 框架。
 
 - `Dockerfile`：构建上下文为**仓库根**；镜像名仍为 `codex-worker`。
 - `supervisord.conf`：直接托管 Paseo 官方 server supervisor 入口和运维 runtime，不经 CLI 的前台包装进程；所有常驻交互（含电脑端）走 Paseo，保留其原生 Codex stdio 子进程。

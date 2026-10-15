@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/agents/pi"
 	"github.com/lorelum/agent-platform/internal/execution/environment"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -24,20 +25,25 @@ var admissionLabels = map[string]string{"app.kubernetes.io/name": "ap-environmen
 func admissionPod(namespace, name, image, runtimeImage string) *corev1.Pod {
 	security := &corev1.SecurityContext{RunAsNonRoot: ptr.To(true), RunAsUser: ptr.To(int64(10001)), RunAsGroup: ptr.To(int64(10001)), ReadOnlyRootFilesystem: ptr.To(true), AllowPrivilegeEscalation: ptr.To(false), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}, SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}}
 	resources := corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("128Mi")}, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("512Mi")}}
-	env := []corev1.EnvVar{{Name: "HOME", Value: "/scratch"}, {Name: "PI_CODING_AGENT_DIR", Value: "/scratch/pi-agent"}, {Name: "TMPDIR", Value: "/tmp"}, {Name: "PI_OFFLINE", Value: "1"}, {Name: "PI_SKIP_VERSION_CHECK", Value: "1"}, {Name: "PI_TELEMETRY", Value: "0"}}
+	var env []corev1.EnvVar
+	for _, variable := range pi.AdmissionEnvironment() {
+		env = append(env, corev1.EnvVar{Name: variable.Name, Value: variable.Value})
+	}
 	mounts := []corev1.VolumeMount{{Name: "runtime", MountPath: "/rt", ReadOnly: true}, {Name: "scratch", MountPath: "/scratch"}, {Name: "tmp", MountPath: "/tmp"}}
-	probe := func(n string, command []string) corev1.Container {
-		return corev1.Container{Name: n, Image: image, ImagePullPolicy: corev1.PullIfNotPresent, Command: command, SecurityContext: security.DeepCopy(), Resources: *resources.DeepCopy(), Env: env, VolumeMounts: mounts}
+	probe := func(check pi.Probe) corev1.Container {
+		return corev1.Container{Name: check.Name, Image: image, ImagePullPolicy: corev1.PullIfNotPresent, Command: check.Command, SecurityContext: security.DeepCopy(), Resources: *resources.DeepCopy(), Env: env, VolumeMounts: mounts}
+	}
+	init := []corev1.Container{
+		{Name: "runtime", Image: runtimeImage, ImagePullPolicy: corev1.PullIfNotPresent, Command: []string{"cp", "-R", "/rt/.", "/rt-out/"}, SecurityContext: security.DeepCopy(), Resources: *resources.DeepCopy(), VolumeMounts: []corev1.VolumeMount{{Name: "runtime", MountPath: "/rt-out"}}},
+	}
+	for _, check := range pi.RuntimeProbes() {
+		init = append(init, probe(check))
 	}
 	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: admissionLabels}, Spec: corev1.PodSpec{
 		RestartPolicy: corev1.RestartPolicyNever, AutomountServiceAccountToken: ptr.To(false), EnableServiceLinks: ptr.To(false), ActiveDeadlineSeconds: ptr.To(int64(120)),
 		NodeSelector:    map[string]string{"kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64"},
 		SecurityContext: &corev1.PodSecurityContext{FSGroup: ptr.To(int64(10001))},
-		InitContainers: []corev1.Container{
-			{Name: "runtime", Image: runtimeImage, ImagePullPolicy: corev1.PullIfNotPresent, Command: []string{"cp", "-R", "/rt/.", "/rt-out/"}, SecurityContext: security.DeepCopy(), Resources: *resources.DeepCopy(), VolumeMounts: []corev1.VolumeMount{{Name: "runtime", MountPath: "/rt-out"}}},
-			probe("node-probe", []string{"/rt/bin/node", "--version"}),
-			probe("pi-probe", []string{"/rt/bin/pi", "--version"}),
-		}, Containers: []corev1.Container{probe("bash-probe", []string{"bash", "-c", "true"})},
+		InitContainers:  init, Containers: []corev1.Container{probe(pi.EnvironmentProbe())},
 		Volumes: []corev1.Volume{{Name: "runtime", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: ptr.To(resource.MustParse("512Mi"))}}}, {Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: ptr.To(resource.MustParse("64Mi"))}}}, {Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: ptr.To(resource.MustParse("64Mi"))}}}},
 	}}
 }
@@ -94,15 +100,7 @@ func admissionFailure(p *corev1.Pod) error {
 		if !failed {
 			continue
 		}
-		code := "ENVIRONMENT_ADMISSION_FAILED"
-		switch s.Name {
-		case "node-probe":
-			code = "ENVIRONMENT_RUNTIME_INCOMPATIBLE"
-		case "pi-probe":
-			code = "ENVIRONMENT_PI_UNAVAILABLE"
-		case "bash-probe":
-			code = "ENVIRONMENT_BASH_UNAVAILABLE"
-		}
+		code := pi.AdmissionFailureCode(s.Name)
 		return &environment.AdmissionError{Code: code, Err: fmt.Errorf("probe %s failed", s.Name)}
 	}
 	if p.Status.Phase == corev1.PodFailed {

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/agents/pi"
 	execpod "github.com/lorelum/agent-platform/internal/execution/pod"
 	"github.com/lorelum/agent-platform/internal/execution/protocol"
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
@@ -495,8 +496,8 @@ func (s *Service) executionPodSpec(e storage.Execution, seconds int64) k8s.Execu
 	for _, d := range e.Dependencies {
 		excludes = append(excludes, "workspace/"+d.To)
 	}
-	api := map[string]string{"responses": "openai-responses", "chat": "openai-completions", "messages": "anthropic-messages"}[e.Call.Protocol]
-	return k8s.ExecutionPodSpec{ID: e.ID, Name: "ap-" + e.ID, SecretName: "ap-" + e.ID, RuntimeImage: e.RuntimeImage, EnvironmentImage: e.EnvironmentImage, CPImage: e.CPImage, TokenSecretKey: "token", CollectionSecretKey: "key", DeadlineSeconds: seconds, WrapperArgs: wrapperArgs(e.Call), GatewayAPI: api, ModelID: e.Call.Model, DependencyMap: string(deps), CollectDirs: []string{"workspace", "session", "logs"}, CollectExclude: excludes}
+	api := pi.GatewayAPI(e.Call.Protocol)
+	return k8s.ExecutionPodSpec{ID: e.ID, Name: "ap-" + e.ID, SecretName: "ap-" + e.ID, RuntimeImage: e.RuntimeImage, EnvironmentImage: e.EnvironmentImage, CPImage: e.CPImage, TokenSecretKey: "token", CollectionSecretKey: "key", DeadlineSeconds: seconds, WrapperArgs: pi.WrapperArgs(e.Call.PromptFile, e.Call.PiArgs), GatewayAPI: api, ModelID: e.Call.Model, DependencyMap: string(deps), CollectDirs: []string{"workspace", "session", "logs"}, CollectExclude: excludes}
 }
 func (s *Service) observeExecution(ctx context.Context, e storage.Execution) (k8s.ExecutionObservation, error) {
 	return s.kube.ObserveExecution(ctx, s.executionPodSpec(e, int64(e.Call.TimeoutSeconds)+int64(CleanupGrace/time.Second)), e.PodUID)

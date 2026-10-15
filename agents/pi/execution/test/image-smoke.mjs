@@ -168,7 +168,8 @@ RUN mkdir -p /workspace /session /logs /scratch && chown 10001:10001 /workspace 
   //    distinguishable from any task failure (those always leave wrapper-exit.json).
   vol(logs2, "rm -f /v/wrapper-exit.json", false);
   const musl = dockerTry(["run", "--rm", ...secCtx, "-v", `${rt}:/rt:ro`, "-v", `${logs2}:/logs`, MUSL, "/rt/bin/ap-run", "--prompt-file", "/x"]);
-  assert.notEqual(musl.status, 0);
+  assert.equal(musl.status, 127, `musl must reach the launcher and fail to load Node, not fail in Docker: ${musl.stderr}`);
+  assert.match(musl.stderr, /\/rt\/bin\/node: not found/);
   assert.equal(vol(logs2, "ls -A /v | grep -c wrapper-exit || true").trim(), "0");
   summary.muslExitCode = musl.status;
   summary.muslStderr = musl.stderr.trim();

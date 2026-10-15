@@ -18,7 +18,7 @@ AgentPlatform：自托管 Agent 运行平台（K8s 集群上以容器运行 code
 - `ipc/` — IPC 契约（Go↔TS NDJSON JSON-RPC，`ipc.schema.json` 唯一源）
 - `openapi/` — HTTP 契约目录：`openapi.yaml`（control-plane，gen:api 源）+ `gateway.yaml`（llm-gateway 管理 API，不走 gen:api，由 internal/gateway 测试核对）
 - `deploy/baseline/` — 密钥脚本、模板、基线配置参照与验证脚本（worker 镜像资产在 `agents/`）（**静态面（含网关线）已全部移库 infra-gitops `apps/prod/agents/`，ADR 0016；apply.sh 已退役**；worker 供给面已退役 #110）
-- `agents/pi/` — Pi agent 的运行时镜像、启动代码（wrapper）、依赖锁与测试（ADR 0020 决策 3）：自包含目录，Dockerfile 构建上下文即该目录；运行在任务容器内，与 `agents/codex/ops-runtime/` 无关。测试：`cd agents/pi && npm ci --ignore-scripts && npm test`，镜像冒烟 `node test/image-smoke.mjs`
+- `agents/pi/execution/` — Pi agent 的运行时镜像、启动代码（wrapper）、依赖锁与测试（ADR 0020 决策 3）：自包含目录，Dockerfile 构建上下文即该目录；运行在任务容器内，与 `agents/codex/ops-runtime/` 无关。测试：`cd agents/pi/execution && npm ci --ignore-scripts && npm test`，镜像冒烟 `node test/image-smoke.mjs`
 - `docs/adr/` — 架构决策记录（Nygard 格式）
 - `docs/acceptance/` — 里程碑集成验收记录（live 实测证据，过程留痕在对应 issue）
 

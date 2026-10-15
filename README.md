@@ -15,7 +15,7 @@ internal/lifecycle/   创建、独立 wake、release/restart/purge 与资源对�
 internal/k8s/         client-go 供给、保留资源恢复与归属校验
 internal/gateway/     网关代理、配置与 Secret 热载
 agents/codex/         Codex 镜像、依赖、supervisor、ops-runtime 运维 IPC 与测试
-agents/pi/            Pi 镜像、launcher/wrapper、依赖与测试
+agents/pi/execution/            Pi 镜像、launcher/wrapper、依赖与测试
 ipc/                  NDJSON JSON-RPC v2（stdio/TCP）
 openapi/              控制面与网关 HTTP 契约
 web/                  React 运维控制台（容器、目录、网关；含登录和详情/编辑路由）

@@ -148,23 +148,6 @@ func TestExecutionPodSpec(t *testing.T) {
 	}
 }
 
-func TestExecutionGatewayBaseURLMatchesNativeSDKPaths(t *testing.T) {
-	for _, tc := range []struct{ api, base string }{
-		{"openai-responses", "http://gateway-exec.agents.svc.cluster.local:8082/v1"},
-		{"openai-completions", "http://gateway-exec.agents.svc.cluster.local:8082/v1"},
-		{"anthropic-messages", "http://gateway-exec.agents.svc.cluster.local:8082"},
-	} {
-		t.Run(tc.api, func(t *testing.T) {
-			p := executionPod(ExecutionPodSpec{GatewayAPI: tc.api})
-			for _, env := range p.Spec.Containers[0].Env {
-				if env.Name == "AP_GATEWAY_BASE_URL" && env.Value != tc.base {
-					t.Fatalf("base URL: %q want %q", env.Value, tc.base)
-				}
-			}
-		})
-	}
-}
-
 func TestExecutionSecretListOwnership(t *testing.T) {
 	labels := map[string]string{"app.kubernetes.io/name": "ap-execution", "app.kubernetes.io/part-of": "agent-platform", "execution-id": "exec-one"}
 	valid := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ap-exec-one", Namespace: ExecutionNamespace, UID: types.UID("owned"), Labels: labels}}
