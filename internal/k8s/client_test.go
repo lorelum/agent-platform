@@ -15,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
@@ -75,9 +76,16 @@ func TestProvisionCreatesAllObjects(t *testing.T) {
 		t.Fatalf("get dep: %v", err)
 	}
 	env := dep.Spec.Template.Spec.Containers[0].Env
-	if len(env) != 3 || env[0].Name != "IPC_TOKEN_FILE" ||
-		env[1].ValueFrom == nil || env[1].ValueFrom.SecretKeyRef == nil {
-		t.Errorf("env Secret 引用形态不符: %+v", env)
+	if len(env) != 2 {
+		t.Fatalf("env 数量 = %d，应为 2（IPC_TOKEN_FILE + PASEO_PASSWORD）", len(env))
+	}
+	if env[0].Name != "IPC_TOKEN_FILE" || env[0].Value != "/etc/ipc/token" || env[0].ValueFrom != nil {
+		t.Errorf("IPC token 文件配置不符: %+v", env[0])
+	}
+	if env[1].Name != "PASEO_PASSWORD" || env[1].Value != "" ||
+		env[1].ValueFrom == nil || env[1].ValueFrom.SecretKeyRef == nil ||
+		env[1].ValueFrom.SecretKeyRef.Name != "happy-secrets" || env[1].ValueFrom.SecretKeyRef.Key != "paseo-password" {
+		t.Errorf("Paseo Secret 引用形态不符: %+v", env[1])
 	}
 	// owned ipc Secret 随 Provision 创建（先于 Deployment 卷引用）。
 	if refs.Secret != "ctr-golden-ipc" {
@@ -714,6 +722,7 @@ func injectServerDefaults(t *testing.T, cs *fake.Clientset, ctx context.Context,
 	ct.LivenessProbe.FailureThreshold = 3
 	ct.LivenessProbe.SuccessThreshold = 1
 	ct.LivenessProbe.TimeoutSeconds = 1
+	ct.ReadinessProbe.HTTPGet.Scheme = corev1.URISchemeHTTP
 	ct.ReadinessProbe.FailureThreshold = 3
 	ct.ReadinessProbe.TimeoutSeconds = 1
 	if _, err := cs.AppsV1().Deployments("agents").Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
@@ -789,7 +798,7 @@ func TestReconcileRepairsDriftAndKeepsServerDefaults(t *testing.T) {
 		t.Fatalf("server-side defaults were clobbered: dnsPolicy=%q restartPolicy=%q scheduler=%q grace=%v",
 			pod.DNSPolicy, pod.RestartPolicy, pod.SchedulerName, pod.TerminationGracePeriodSeconds)
 	}
-	if ct := pod.Containers[0]; len(ct.Ports) != 3 || ct.Ports[0].Protocol != corev1.ProtocolTCP {
+	if ct := pod.Containers[0]; len(ct.Ports) != 2 || ct.Ports[0].Protocol != corev1.ProtocolTCP {
 		t.Fatalf("container ports lost defaults: %+v", ct.Ports)
 	}
 	for _, vol := range pod.Volumes {
@@ -1087,5 +1096,47 @@ func TestNewClientAuthForms(t *testing.T) {
 	}
 	if _, err := NewClient("https://127.0.0.1:6443", ClientAuth{BearerTokenFile: tf}, "", "agents"); err != nil {
 		t.Fatalf("token 文件形态应构造成功, got %v", err)
+	}
+}
+
+// Configuration activation must not normalize an old/mixed worker's Pod or Service.
+func TestReconcileConfigPreservesMixedWorker(t *testing.T) {
+	c, cs := newFakeOperator(t)
+	ctx := context.Background()
+	spec := testSpec()
+	if _, err := c.Provision(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	dep, err := cs.AppsV1().Deployments("agents").Get(ctx, spec.ContainerID, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep.Spec.Template.Spec.Containers[0].Image = "registry.invalid/old:tag"
+	dep.Spec.Template.Spec.Containers[0].LivenessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(4500)}}}
+	if _, err := cs.AppsV1().Deployments("agents").Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	spec.Config.ModelCatalogJSON = `{"models":[{"slug":"updated"}]}`
+	before := len(cs.Actions())
+	if result, err := c.ReconcileConfig(ctx, spec); err != nil || !result.ConfigMapChanged {
+		t.Fatalf("%+v %v", result, err)
+	}
+	for _, action := range cs.Actions()[before:] {
+		if action.GetVerb() == "create" || action.GetVerb() == "delete" || action.GetVerb() == "patch" || action.GetVerb() == "update" {
+			if action.GetVerb() != "update" || action.GetResource().Resource != "configmaps" {
+				t.Fatalf("activation mutated resource: %v", action)
+			}
+		}
+	}
+	// Normal resource/image reconciliation must update the retired probe at upgrade.
+	if _, err := c.Reconcile(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	dep, err = cs.AppsV1().Deployments("agents").Get(ctx, spec.ContainerID, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probe := dep.Spec.Template.Spec.Containers[0].LivenessProbe; probe.TCPSocket == nil || probe.TCPSocket.Port.IntValue() != 4600 {
+		t.Fatalf("upgrade retained destructive old probe: %+v", probe)
 	}
 }

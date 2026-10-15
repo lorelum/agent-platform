@@ -1,9 +1,4 @@
-# codex worker Service 模板（对齐 baseline；selector 拍板为 worker 单键）。
-# 4500: codex app-server ws（平台/电脑直连）；6767: paseo daemon（手机）。
-# 均为 ClusterIP；入口仅集群私有内网 Traefik（websecureinternal →
-# IngressRoute，ADR 0015：手机通道经 CP vhost 分发），4500 不对外。
-# 多端口 Service 必须命名端口。
-# 4600: agent-runtime IPC（控制面 → worker TCP，ADR 0005；随监听者一起加——issue #81/#87）。
+# Paseo interaction and authenticated operations IPC only.
 apiVersion: v1
 kind: Service
 metadata:
@@ -12,9 +7,6 @@ spec:
   selector:
     worker: {{ .ID }}
   ports:
-  - name: ws
-    port: 4500
-    targetPort: 4500
   - name: paseo
     port: 6767
     targetPort: 6767

@@ -34,7 +34,7 @@ func seedLiveWorker(t *testing.T) (*Client, *fake.Clientset) {
 					},
 					Env: []corev1.EnvVar{
 						{Name: "IPC_TOKEN_FILE", Value: "/etc/ipc/token"},
-						{Name: "CODEX_WS_TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "happy-secrets"}, Key: "codex-ws-token"}}},
+						{Name: "PASEO_PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "happy-secrets"}, Key: "paseo-password"}}},
 					},
 				}}},
 			},
@@ -78,7 +78,7 @@ func TestInspectWorkerDerivesSpec(t *testing.T) {
 	if spec.Config.DesiredConfigJSON != `{"revision":7}` || spec.Config.ConfigTOML == "" {
 		t.Fatalf("配置反推不符: %+v", spec.Config)
 	}
-	if len(spec.SecretRefs) != 1 || spec.SecretRefs[0].EnvVar != "CODEX_WS_TOKEN" || spec.SecretRefs[0].SecretName != "happy-secrets" {
+	if len(spec.SecretRefs) != 1 || spec.SecretRefs[0].EnvVar != "PASEO_PASSWORD" || spec.SecretRefs[0].SecretName != "happy-secrets" {
 		t.Fatalf("secretRefs 反推不符（IPC_TOKEN_FILE 静态值应跳过）: %+v", spec.SecretRefs)
 	}
 }

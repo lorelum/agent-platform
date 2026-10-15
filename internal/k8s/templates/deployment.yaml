@@ -49,9 +49,6 @@ spec:
           if [ ! -e /root/.codex/config.toml ]; then
             cp /etc/codex-config/config.toml /root/.codex/config.toml
           fi
-          # ws 鉴权 token：Secret env → 临时文件（不落 PVC/镜像）；缺失即启动失败
-          printf '%s' "${CODEX_WS_TOKEN:?happy-secrets missing codex-ws-token}" > /run/codex-ws-token
-          chmod 600 /run/codex-ws-token
           # —— paseo daemon 配置初始化（手机通道，#32）——
           # config.json 首启从 ConfigMap 模板写入 /root/.paseo（PVC 持久；
           # 已存在则保留运行期修改如配对/密码，不覆盖）。模板只做保守配置：
@@ -77,22 +74,19 @@ spec:
               key: {{ .Key }}
         {{- end }}
         ports:
-        - containerPort: 4500   # codex app-server（ws）
         - containerPort: 6767   # paseo daemon（隧道反代目标，#32）
         - containerPort: 4600   # agent-runtime IPC（控制面 TCP 接入，ADR 0005）
-        # 探针用 /healthz 而非 tcpSocket：tcpSocket 对"进程 FATAL 但孤儿持有
-        # 监听 FD"全盲（内核在 backlog 代答握手，READY 仍 1/1）；/healthz 要求
-        # app-server 真实响应才能通过（B1 实测）。
+        # Readiness follows Paseo; liveness checks the independent IPC process.
+        # Catalog restarts must not trip container liveness.
         readinessProbe:
           httpGet:
-            path: /healthz
-            port: 4500
+            path: /api/health
+            port: 6767
           initialDelaySeconds: 15
           periodSeconds: 15
         livenessProbe:
-          httpGet:
-            path: /healthz
-            port: 4500
+          tcpSocket:
+            port: 4600
           initialDelaySeconds: 30
           periodSeconds: 30
         volumeMounts:

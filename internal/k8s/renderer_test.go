@@ -40,7 +40,6 @@ func testSpec() WorkerSpec {
 			DesiredConfigJSON: `{"revision":1}`,
 		},
 		SecretRefs: []SecretRef{
-			{EnvVar: "CODEX_WS_TOKEN", SecretName: "happy-secrets", Key: "codex-ws-token"},
 			{EnvVar: "PASEO_PASSWORD", SecretName: "happy-secrets", Key: "paseo-password"},
 		},
 	}
@@ -103,7 +102,7 @@ func TestCodexConfigInitialization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, _, ok := strings.Cut(bundle.Deployment.Spec.Template.Spec.Containers[0].Args[0], "# ws 鉴权 token")
+	script, _, ok := strings.Cut(bundle.Deployment.Spec.Template.Spec.Containers[0].Args[0], "# —— paseo daemon 配置初始化")
 	if !ok {
 		t.Fatal("startup initialization boundary missing")
 	}
@@ -263,19 +262,19 @@ func TestRenderBaselineContract(t *testing.T) {
 		t.Errorf("securityContext 不符（bwrap 沙箱需要双 Unconfined）: %+v", c.SecurityContext)
 	}
 	rp := c.ReadinessProbe
-	if rp == nil || rp.HTTPGet == nil || rp.HTTPGet.Path != "/healthz" || rp.HTTPGet.Port.IntValue() != 4500 ||
+	if rp == nil || rp.HTTPGet == nil || rp.HTTPGet.Path != "/api/health" || rp.HTTPGet.Port.IntValue() != 6767 ||
 		rp.InitialDelaySeconds != 15 || rp.PeriodSeconds != 15 {
-		t.Errorf("readinessProbe 不符（/healthz:4500 15/15）: %+v", rp)
+		t.Errorf("readinessProbe 不符（Paseo /api/health:6767）: %+v", rp)
 	}
 	lp := c.LivenessProbe
-	if lp == nil || lp.HTTPGet == nil || lp.HTTPGet.Path != "/healthz" || lp.HTTPGet.Port.IntValue() != 4500 ||
-		lp.InitialDelaySeconds != 30 || lp.PeriodSeconds != 30 {
-		t.Errorf("livenessProbe 不符（/healthz:4500 30/30）: %+v", lp)
+	if lp == nil || lp.TCPSocket == nil || lp.TCPSocket.Port.IntValue() != 4600 {
+		t.Errorf("liveness must target IPC, independent of expected Paseo restart: %+v", lp)
 	}
 	script := c.Args[0]
+	if strings.Contains(script, "4500") || strings.Contains(script, "CODEX_WS_TOKEN") {
+		t.Fatal("retired direct server dependency in startup")
+	}
 	for _, frag := range []string{
-		"CODEX_WS_TOKEN",
-		"> /run/codex-ws-token",
 		"PASEOCFG=/etc/codex-config/paseo-config.json",
 		"exec supervisord -n -c /etc/supervisor/supervisord.conf",
 	} {
@@ -283,8 +282,8 @@ func TestRenderBaselineContract(t *testing.T) {
 			t.Errorf("启动脚本缺少关键片段 %q", frag)
 		}
 	}
-	if len(c.Ports) != 3 || c.Ports[0].ContainerPort != 4500 || c.Ports[1].ContainerPort != 6767 || c.Ports[2].ContainerPort != 4600 {
-		t.Errorf("container ports 不符（4500/6767/4600）: %+v", c.Ports)
+	if len(c.Ports) != 2 || c.Ports[0].ContainerPort != 6767 || c.Ports[1].ContainerPort != 4600 {
+		t.Errorf("container ports 不符（6767/4600）: %+v", c.Ports)
 	}
 	if rq := c.Resources.Requests; rq.Cpu().String() != "250m" || rq.Memory().String() != "512Mi" {
 		t.Errorf("resources.requests 不符: %v", rq)
@@ -325,9 +324,8 @@ func TestRenderBaselineContract(t *testing.T) {
 	}
 	// Service 端口（ws/paseo/ipc 命名；4600 随 IPC 监听者加入——#87）。
 	ports := bundle.Service.Spec.Ports
-	if len(ports) != 3 || ports[0].Name != "ws" || ports[0].Port != 4500 ||
-		ports[1].Name != "paseo" || ports[1].Port != 6767 ||
-		ports[2].Name != "ipc" || ports[2].Port != 4600 {
+	if len(ports) != 2 || ports[0].Name != "paseo" || ports[0].Port != 6767 ||
+		ports[1].Name != "ipc" || ports[1].Port != 4600 {
 		t.Errorf("Service ports 不符: %+v", ports)
 	}
 }
@@ -339,15 +337,14 @@ func TestRenderSecretRefs(t *testing.T) {
 		t.Fatalf("renderWorker: %v", err)
 	}
 	env := bundle.Deployment.Spec.Template.Spec.Containers[0].Env
-	if len(env) != 3 {
-		t.Fatalf("env 数量 = %d，应为 3（IPC_TOKEN_FILE + 2 个 secretKeyRef）", len(env))
+	if len(env) != 2 {
+		t.Fatalf("env 数量 = %d，应为 2（IPC_TOKEN_FILE + Paseo secretKeyRef）", len(env))
 	}
 	// 静态 env：IPC token 文件路径（值不是密钥——路径公开）。
 	if env[0].Name != "IPC_TOKEN_FILE" || env[0].Value != "/etc/ipc/token" || env[0].ValueFrom != nil {
 		t.Errorf("env[0] 不符（IPC_TOKEN_FILE 路径）: %+v", env[0])
 	}
 	for i, want := range []struct{ envVar, name, key string }{
-		{"CODEX_WS_TOKEN", "happy-secrets", "codex-ws-token"},
 		{"PASEO_PASSWORD", "happy-secrets", "paseo-password"},
 	} {
 		e := env[i+1]
@@ -426,7 +423,7 @@ func TestRenderInvalidSpec(t *testing.T) {
 		{"非法 memory quantity", func(s *WorkerSpec) { s.Resources.Limits.Memory = "4GB内存" }},
 		{"空 cpu quantity", func(s *WorkerSpec) { s.Resources.Requests.CPU = "" }},
 		{"secret env 名非法", func(s *WorkerSpec) { s.SecretRefs[0].EnvVar = "1BAD" }},
-		{"secret env 重复", func(s *WorkerSpec) { s.SecretRefs[1].EnvVar = "CODEX_WS_TOKEN" }},
+		{"secret env 重复", func(s *WorkerSpec) { s.SecretRefs = append(s.SecretRefs, s.SecretRefs[0]) }},
 		{"secret 名为空", func(s *WorkerSpec) { s.SecretRefs[0].SecretName = "" }},
 		{"secret key 为空", func(s *WorkerSpec) { s.SecretRefs[0].Key = "" }},
 		{"secret 名带冒号", func(s *WorkerSpec) { s.SecretRefs[0].SecretName = "happy-secrets:evil" }},

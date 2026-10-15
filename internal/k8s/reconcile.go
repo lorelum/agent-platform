@@ -15,6 +15,15 @@ import (
 // Reconcile 对平台归属一致的 worker 做有限 drift 修复；不可变字段漂移直接报错。
 // 不删除对象，不修改 Deployment selector、Service clusterIP 或 PVC 不可变字段。
 func (c *Client) Reconcile(ctx context.Context, spec WorkerSpec) (ReconcileResult, error) {
+	return c.reconcile(ctx, spec, false)
+}
+
+// ReconcileConfig changes only the owned ConfigMap, never the Pod template or Service.
+func (c *Client) ReconcileConfig(ctx context.Context, spec WorkerSpec) (ReconcileResult, error) {
+	return c.reconcile(ctx, spec, true)
+}
+
+func (c *Client) reconcile(ctx context.Context, spec WorkerSpec, configOnly bool) (ReconcileResult, error) {
 	if spec.Namespace != c.namespace {
 		return ReconcileResult{}, fmt.Errorf("%w: spec namespace %q 与 client 绑定的 %q 不符", ErrInvalidSpec, spec.Namespace, c.namespace)
 	}
@@ -81,7 +90,7 @@ func (c *Client) Reconcile(ctx context.Context, spec WorkerSpec) (ReconcileResul
 	if mergeLabelsInto(&dep.Spec.Template.Annotations, bundle.Deployment.Spec.Template.Annotations) {
 		depChanged = true
 	}
-	if depChanged {
+	if depChanged && !configOnly {
 		if _, err := c.clientset.AppsV1().Deployments(c.namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
 			return result, fmt.Errorf("reconcile deployment: %w", classifyRetainedError("deployment", err))
 		}
@@ -107,7 +116,7 @@ func (c *Client) Reconcile(ctx context.Context, spec WorkerSpec) (ReconcileResul
 		svc.Spec.Selector = bundle.Service.Spec.Selector
 		serviceChanged = true
 	}
-	if serviceChanged {
+	if serviceChanged && !configOnly {
 		if _, err := c.clientset.CoreV1().Services(c.namespace).Update(ctx, svc, metav1.UpdateOptions{}); err != nil {
 			return result, fmt.Errorf("reconcile service: %w", classifyRetainedError("service", err))
 		}
@@ -188,7 +197,7 @@ func selectorMatches(got, want *metav1.LabelSelector) bool {
 }
 
 // podSpecDrifts 只比较渲染模板真正设置的白名单字段（对齐 issue #85 的修复面：
-// 镜像/env/command/args/volumeMounts/resources，外加 volumes 与 ports 数值面）。
+// 镜像/env/command/args/volumeMounts/resources，外加 volumes、ports 与探针的受管字段）。
 // apiserver 会给提交后的对象注入默认值（dnsPolicy/restartPolicy/schedulerName/
 // terminationGracePeriodSeconds/serviceAccountName、probe 计数、protocol: TCP、
 // terminationMessagePath 等），整体 DeepEqual 会把默认值当 drift，导致每轮
@@ -210,11 +219,26 @@ func podSpecDrifts(live, want corev1.PodSpec) bool {
 			!reflect.DeepEqual(lc.Env, wc.Env) || !reflect.DeepEqual(lc.Resources, wc.Resources) ||
 			!reflect.DeepEqual(lc.VolumeMounts, wc.VolumeMounts) ||
 			procMountOf(lc.SecurityContext) != procMountOf(wc.SecurityContext) ||
-			containerPortsDrift(lc.Ports, wc.Ports) {
+			containerPortsDrift(lc.Ports, wc.Ports) ||
+			probeDrifts(lc.LivenessProbe, wc.LivenessProbe) || probeDrifts(lc.ReadinessProbe, wc.ReadinessProbe) {
 			return true
 		}
 	}
 	return false
+}
+
+// Compare only owned probe fields; kube-apiserver defaults must not cause rollouts.
+func probeDrifts(live, want *corev1.Probe) bool {
+	if live == nil || want == nil {
+		return (live == nil) != (want == nil)
+	}
+	liveHandler, wantHandler := live.ProbeHandler.DeepCopy(), want.ProbeHandler.DeepCopy()
+	for _, handler := range []*corev1.ProbeHandler{liveHandler, wantHandler} {
+		if handler.HTTPGet != nil && handler.HTTPGet.Scheme == "" {
+			handler.HTTPGet.Scheme = corev1.URISchemeHTTP
+		}
+	}
+	return !reflect.DeepEqual(liveHandler, wantHandler) || live.InitialDelaySeconds != want.InitialDelaySeconds || live.PeriodSeconds != want.PeriodSeconds
 }
 
 // procMountOf 获取 procMount；未设置时返回空值。
@@ -289,7 +313,7 @@ func containerPortsDrift(live, want []corev1.ContainerPort) bool {
 }
 
 // mergePodSpecInto 把渲染期望的白名单字段合并进 live spec，保留 apiserver 注入
-// 的默认值（probes 等非白名单字段，以及 securityContext 中除 procMount 外的字段，维持集群现值）。
+// 的默认值（probe 默认计数，以及 securityContext 中除 procMount 外的字段，维持集群现值）。
 func mergePodSpecInto(live *corev1.PodSpec, want corev1.PodSpec) {
 	live.HostUsers = want.HostUsers
 	mergeVolumesInto(&live.Volumes, want.Volumes)
@@ -307,6 +331,12 @@ func mergePodSpecInto(live *corev1.PodSpec, want corev1.PodSpec) {
 		lc.Env = wc.Env
 		lc.Resources = wc.Resources
 		lc.VolumeMounts = wc.VolumeMounts
+		if probeDrifts(lc.LivenessProbe, wc.LivenessProbe) {
+			lc.LivenessProbe = wc.LivenessProbe.DeepCopy()
+		}
+		if probeDrifts(lc.ReadinessProbe, wc.ReadinessProbe) {
+			lc.ReadinessProbe = wc.ReadinessProbe.DeepCopy()
+		}
 		if wc.SecurityContext != nil {
 			if lc.SecurityContext == nil {
 				lc.SecurityContext = &corev1.SecurityContext{}

@@ -237,7 +237,7 @@ export default function ContainerDetail({ id }: { id: string }) {
               <div className="confirm-box">
                 <div className="confirm-title">确认重启「{detail.name}」？</div>
                 <div className="muted">
-                  Pod 滚动重建：在途会话会被中断，PVC 与对象全保留，状态保持 running。
+                  Pod 重建会中断在途会话；PVC 数据与对象保留，但非 PVC 路径中的手装工具和临时配置可能丢失，状态保持 running。
                   （catalog 激活已不走此路径——pod 内进程重启生效，pod 不重建，#174）
                 </div>
                 <div className="row mt">

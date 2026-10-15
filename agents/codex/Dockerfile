@@ -1,12 +1,5 @@
-# ============================================================
-# codex-worker 镜像 —— supervisord 托管双实例（happy 退役 #56）
-#   实例A: codex app-server --listen ws://0.0.0.0:4500（电脑/平台 ws 通道）
-#   实例B: paseo daemon（手机 paseo 通道，方案 A，见 supervisord.conf）
-# 版本全 pin（AP-08 修复项「版本 pin」）：
-#   基础镜像 digest pin；codex/paseo 依赖图真源 =
-#   worker-package.json + worker-package-lock.json（npm ci 全图
-#   精确安装，传递依赖不漂移；版本变更改 package 后重生成 lock）
-# ============================================================
+# Codex resident worker: Paseo owns all interactive native agent processes.
+# Dependencies remain pinned by worker-package.json and worker-package-lock.json.
 # --- builder: agent-runtime（TS dist + 生产依赖，#92；构建上下文 = 仓库根）---
 # npm 源走 npmmirror（#150 自托管 runner 实测：ap-ci-1 上本镜像构建 10m37s，
 # 大头是 npmjs 国际链路下载）。lockfile 的 integrity 字段由 npm ci 逐包校验，
@@ -28,11 +21,10 @@ RUN . /etc/os-release && test "$VERSION_ID" = 13 && test "$VERSION_CODENAME" = t
     && node -e 'if (process.versions.node.split(".")[0] !== "24") process.exit(1)'
 
 # 基本工具 + supervisord（进程托管）+ bubblewrap（codex 沙箱依赖，AP-03 §5）
-#   psmisc: fuser —— app-server 重启前按端口清场（孤儿进程继承监听 FD 问题，B1 实测）
 #   procps: ps —— paseo daemon 进程注册表 reconcile 依赖（spike 实测：无 ps → spawn ps ENOENT crash，#32）
 #   lbzip2 —— paseo 本地语音模型包 .tar.bz2 解压（#92 live 实测缺包 → Model download failed）
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      git curl ca-certificates python3 supervisor bubblewrap psmisc procps lbzip2 \
+      git curl ca-certificates python3 supervisor bubblewrap procps lbzip2 \
     && rm -rf /var/lib/apt/lists/*
 
 # 依赖按 lockfile 全图安装（可复现）；bin 经 PATH 供 supervisord 裸命令解析。

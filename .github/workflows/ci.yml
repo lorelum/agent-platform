@@ -297,11 +297,12 @@ jobs:
 
       - name: Smoke codex-worker image
         if: needs.preflight.outputs.codex-worker == 'true'
-        timeout-minutes: 3
+        timeout-minutes: 5
         run: |
           name="worker-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
           docker run --name "$name" --network none -i --entrypoint python3 \
+            --mount type=bind,src="${GITHUB_WORKSPACE}/internal/k8s/defaults/model-catalog.json",dst=/tmp/source-model-catalog.json,readonly \
             agent-platform/codex-worker:ci < agents/codex/test/smoke-worker.py
 
       - name: Build llm-gateway-v2 image

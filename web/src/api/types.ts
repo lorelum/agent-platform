@@ -672,7 +672,7 @@ export interface paths {
         put?: never;
         /**
          * 激活 catalog profile（异步）
-         * @description 把 catalog profile 绑定到容器并下发模型目录（issue #111，生效机制 #174）。受理校验通过即返回 202，链体在后台执行：写 DB 期望态 → patch per-worker ConfigMap → 生效。生效优先 pod 内热载：IPC 指示 agent-runtime 等 ConfigMap 刷新到位（内容 hash 闭环）后 supervisorctl 只重启 codex/paseo 进程——pod 与可写层不动，IPC 通道不断，在途 turn 中断由断连对账收敛。IPC 不可用（worker 镜像未升级 / 通道断 / 超时） 时退回一次 pod 重建（Ready + IPC 重注册；重建窗口内 4500/6767/4600 全断、在途 turn 中断，#92 口径）。完成/失败经审计事件 container.catalog.activated / failed / reload_fallback 可查 （activated 含 mode 字段：in-pod / full-rebuild / none）。重复激活 幂等：catalog 已生效时不重启。
+         * @description 仅 Codex：写 DB 期望态并更新 owned ConfigMap，不修改 Pod 模板或替换容器。 worker 等文件内容 hash 匹配后重启 Paseo，再经 Paseo 的 Codex model/list 路径 确认期望模型可见。activated 代表这些观测已完成，不代表中断的任务自动续跑。 操作会中断交互，调用前必须提示用户。重复激活为显式重试，会再次重启 Paseo。 配置等待失败、进程操作失败、确认超时及旧 worker 不支持均记录 failed， failedReason 区分可观察阶段；结果可能未知。任何失败均保留 Pod，不自动回滚或重建。 显式重建是独立操作，会丢失容器可写层。完成/失败经审计事件 container.catalog.activated / failed 回读。历史审计模式仍可回读。
          */
         post: operations["activateCatalogProfile"];
         delete?: never;
@@ -1068,10 +1068,15 @@ export interface components {
             /** @description 最新激活涉及的 profile（activating/activated/failed 时存在） */
             profileId?: string;
             /**
-             * @description 生效模式（仅 activated）：in-pod=pod 内进程重启（#174）；full-rebuild=热载不可用退回全量 pod 重建；none=内容已一致未重启
+             * @description 生效模式（仅 activated）：in-pod=Pod 内进程操作；模型可见性确认以 verification 为准；full-rebuild/none 仅用于历史审计，不由新激活产生
              * @enum {string}
              */
             mode?: "in-pod" | "full-rebuild" | "none";
+            /**
+             * @description 新激活的确认依据；文件 hash 匹配、Paseo 重启命令完成、期望模型 ID 集合可见。历史结果可能缺失，不证明既有任务恢复或所有模型字段的运行时取值。
+             * @enum {string}
+             */
+            verification?: "paseo-model-list";
             /** @description 是否实际执行了重启（仅 activated） */
             restarted?: boolean;
             /** @description 失败原因摘要（仅 failed；来自链体审计，非敏感载荷） */

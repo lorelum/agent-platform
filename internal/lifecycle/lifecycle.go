@@ -41,11 +41,8 @@ const (
 	registerTimeout   = 60 * time.Second
 	writeTimeout      = 10 * time.Second
 	activateOpTimeout = 30 * time.Second
-	// reloadTimeout pod 内热载（#174）的 CP 侧预算：覆盖 TS 侧分段预算
-	//（hash 等待 120s + supervisorctl 30s + 重连等待 90s）+ 轮询/往返余量。
-	// 重连预算 v2.12 起 90s（v2.11 live 教训：supervisord stopwaitsecs 默认 10s
-	// ×两程序串行 stop + ws 指数退避节奏，45s 预算被 31s/63s 尝试窗口跨过）。
-	// 链体在后台 goroutine（202 异步语义），长预算不占请求连接。
+	// File projection 120s + process operation 30s + confirmation 90s,
+	// including one bounded CLI request (15s) and IPC overhead.
 	reloadTimeout = 260 * time.Second
 )
 
@@ -70,15 +67,10 @@ type ReadyWaiter interface {
 	WaitReady(context.Context, k8s.ObjectRefs) error
 }
 
-// CatalogReloader 是 catalog 生效的 pod 内热载通道（#174，
-// consumer 接口模式：lifecycle 不 import internal/runtime 的调用面；
-// main 以适配器装配真实现，测试注入 fake）。nil（未装配）时激活链走既有
-// 全量 pod 重建路径。三类失败（旧 worker 的 methodNotFound / 通道断与超时 /
-// supervisorctl 失败）经 error 统一上抛，由激活链落全量重建兜底。
+// CatalogReloader confirms Codex catalog visibility through Paseo in the existing Pod.
+// Missing or incompatible workers return errors, never permission to rebuild.
 type CatalogReloader interface {
-	// ReloadCatalog 让 worker 内 codex/paseo 进程加载期望 catalog：agent-runtime
-	// 等 ConfigMap 文件 hash 与 catalogSHA256 匹配后 supervisorctl 重启两程序
-	// 并等 app-server 重连。restarted=false = 期望内容已生效（幂等重入）。
+	// ReloadCatalog requires file hash match, Paseo process operation and model-list confirmation.
 	ReloadCatalog(ctx context.Context, containerID, catalogSHA256 string) (restarted bool, err error)
 }
 
@@ -351,19 +343,14 @@ func (c *Creator) provisionLockedWithContext(parent context.Context, container s
 	c.audit("container.create.running", "container:"+container.ID, map[string]any{"status": "running"})
 }
 
-// ActivateCatalogProfile 受理 catalog profile 激活（issue #111，异步 202 语义；
-// 生效机制 #174）：同步段只做受理校验（容器 running、profile 存在、framework
-// 匹配、data_json 可渲染），链体在后台 goroutine 执行——生效等待（pod 内热载
-// 最长 ~3.5min / 全量重建 30s+）不占 HTTP 连接。
-// 链：DB 写期望态 → Reconcile patch CM → 生效（#174：优先 pod 内热载，IPC
-// 不可用退回一次 pod 重建 → WaitReady → IPC 重注册）。失败显式审计
-//（container.catalog.failed / reload_fallback），不自动回滚、不静默半完成
-//（mid-chain 人工介入）。
+// ActivateCatalogProfile asynchronously applies the desired Codex catalog in this Pod.
+// File delivery, process operation and Paseo model visibility are separate evidence.
+// Failures preserve the Pod; explicit rebuild remains a separate operation.
 func (c *Creator) ActivateCatalogProfile(ctx context.Context, containerID, profileID string) error {
 	if c.store == nil {
 		return errors.New("lifecycle: nil storage")
 	}
-	if c.operator == nil || c.waiter == nil {
+	if c.operator == nil {
 		return ErrOperatorUnavailable
 	}
 	container, err := c.store.GetContainer(ctx, containerID)
@@ -377,7 +364,7 @@ func (c *Creator) ActivateCatalogProfile(ctx context.Context, containerID, profi
 	if err != nil {
 		return err
 	}
-	if profile.Framework != container.Framework {
+	if container.Framework != "codex" || profile.Framework != container.Framework {
 		return fmt.Errorf("%w: catalog profile framework %q 与容器 %q 不符", storage.ErrConflict, profile.Framework, container.Framework)
 	}
 	if err := k8s.ValidateCatalogData(profile.DataJSON); err != nil {
@@ -410,7 +397,7 @@ func (c *Creator) activateCatalogProfileChain(containerID, profileID string) err
 	if err != nil {
 		return err
 	}
-	if profile.Framework != container.Framework {
+	if container.Framework != "codex" || profile.Framework != container.Framework {
 		return fmt.Errorf("%w: catalog profile framework %q 与容器 %q 不符", storage.ErrConflict, profile.Framework, container.Framework)
 	}
 	entries, err := k8s.ParseCatalogEntries(profile.DataJSON)
@@ -433,62 +420,21 @@ func (c *Creator) activateCatalogProfileChain(containerID, profileID string) err
 		return fmt.Errorf("render model catalog from profile %s: %w", profileID, err)
 	}
 	opCtx, opCancel := context.WithTimeout(ctx, activateOpTimeout)
-	result, err := c.operator.Reconcile(opCtx, spec)
+	_, err = c.operator.ReconcileConfig(opCtx, spec)
 	opCancel()
 	if err != nil {
 		return fmt.Errorf("reconcile configmap: %w", err)
 	}
-	refs := refsFromStoredOrID(container, c.namespace())
-	// pod 内热载（#174）：IPC 指示 agent-runtime 等文件 hash 匹配（kubelet 刷新
-	// 窗口内不重读旧 catalog）后 supervisorctl 只重启 codex-app-server 与
-	// paseo-daemon——pod 与可写层不动、IPC/paseo 通道不断，在途 turn 中断由
-	// #126/#129 重连对账收敛。无论 CM 是否变化都调用：TS 侧按上次生效 hash
-	// 幂等判定（CM 未变且已生效 → restarted=false 零重启；上次链断在 CM patch
-	// 后、生效前 → 本次补齐收敛，优于旧口径的人工 restart）。
-	if c.reloader != nil {
-		reloadCtx, reloadCancel := context.WithTimeout(ctx, reloadTimeout)
-		restarted, reloadErr := c.reloader.ReloadCatalog(reloadCtx, containerID, sha256Hex(rendered))
-		reloadCancel()
-		if reloadErr == nil {
-			c.audit("container.catalog.activated", "container:"+containerID, map[string]any{"profile": profileID, "mode": "in-pod", "restarted": restarted})
-			return nil
-		}
-		// 三类失败（旧 worker 的 methodNotFound / 通道断与超时 / supervisorctl
-		// 失败）统一退回下方全量重建，不静默半完成；降级显式留痕。
-		c.logger.Warn("catalog pod 内热载失败，退回全量 pod 重建", "container", containerID, "profile", profileID, "err", reloadErr)
-		c.audit("container.catalog.reload_fallback", "container:"+containerID, map[string]any{"profile": profileID, "err": reloadErr.Error()})
-	} else if !result.ConfigMapChanged {
-		// CM 已与期望态一致 = 重复激活：不吃重建窗口直接完成（幂等，#111 验收）。
-		// ConfigMapChanged（#174）替代旧 Changed 粗粒度信号：Deployment/Service
-		// 的 drift 修复不再误触发生效语义。已知边界：上次链在 CM patch 后、
-		// Restart 前中断时，本次不隐式补挂——人工 restart 收敛（issue 拍板）。
-		c.audit("container.catalog.activated", "container:"+containerID, map[string]any{"profile": profileID, "mode": "none", "restarted": false})
-		return nil
+	if c.reloader == nil {
+		return fmt.Errorf("catalog configuration delivered; activation unavailable; Pod preserved")
 	}
-	// 全量 pod 重建（#111 原生效口径；#174 起退为兜底路径）：catalog 对 codex
-	// 为 startup-only，一次重建窗口 4500/6767/4600 全断一次、在途 turn 中断（#92）。
-	restartCtx, restartCancel := context.WithTimeout(ctx, activateOpTimeout)
-	err = c.operator.Restart(restartCtx, refs)
-	restartCancel()
+	reloadCtx, reloadCancel := context.WithTimeout(ctx, reloadTimeout)
+	defer reloadCancel()
+	restarted, err := c.reloader.ReloadCatalog(reloadCtx, containerID, sha256Hex(rendered))
 	if err != nil {
-		return fmt.Errorf("restart deployment: %w", err)
+		return fmt.Errorf("catalog activation failed or unknown; Pod preserved: %w", err)
 	}
-	// 完成判据（#111）：pod Ready + IPC 重注册。WaitReady 在 rollout 早期可能
-	// 看到旧 pod Ready 立即通过——重注册后的断线重连（Manager serve 循环）保证
-	// 最终落在新 pod；runtime instance id 变化是生效的外部观察信号。
-	readyCtx, readyCancel := context.WithTimeout(ctx, readyTimeout)
-	err = c.waiter.WaitReady(readyCtx, refs)
-	readyCancel()
-	if err != nil {
-		return fmt.Errorf("wait ready: %w", err)
-	}
-	registerCtx, registerCancel := context.WithTimeout(ctx, registerTimeout)
-	err = c.runtime.Register(registerCtx, containerID, refs)
-	registerCancel()
-	if err != nil {
-		return fmt.Errorf("re-register runtime: %w", err)
-	}
-	c.audit("container.catalog.activated", "container:"+containerID, map[string]any{"profile": profileID, "mode": "full-rebuild", "restarted": true})
+	c.audit("container.catalog.activated", "container:"+containerID, map[string]any{"profile": profileID, "mode": "in-pod", "restarted": restarted, "verification": "paseo-model-list"})
 	return nil
 }
 
@@ -565,7 +511,7 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 		}
 		// Create 时已校验 framework 匹配，但 profile 此后可被 update 改 framework；
 		// 渲染前再校验，防跨 framework 投影（codex 条目格式套 pi profile）。
-		if profile.Framework != container.Framework {
+		if container.Framework != "codex" || profile.Framework != container.Framework {
 			return k8s.WorkerSpec{}, fmt.Errorf("catalog profile %s framework %q 与容器 %q 不符: %w", profile.ID, profile.Framework, container.Framework, storage.ErrConflict)
 		}
 		entries, err := k8s.ParseCatalogEntries(profile.DataJSON)
@@ -617,7 +563,6 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 		},
 		Config: projection,
 		SecretRefs: []k8s.SecretRef{
-			{EnvVar: "CODEX_WS_TOKEN", SecretName: secretName, Key: "codex-ws-token"},
 			{EnvVar: "PASEO_PASSWORD", SecretName: secretName, Key: "paseo-password"},
 		},
 		// replicas 期望由状态推导（#117，不加列）：released ⇒ 0（停算力保对象），

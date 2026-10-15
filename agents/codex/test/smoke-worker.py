@@ -1,4 +1,5 @@
-"""CI-only smoke of the final worker image; no credentials, models or PVCs."""
+"""Final-image smoke: real local catalog discovery, no external credentials/model calls/PVCs."""
+import hashlib
 import json
 import os
 import secrets
@@ -15,12 +16,18 @@ def run(*args):
     return subprocess.check_output(args, text=True, timeout=10, stderr=subprocess.STDOUT)
 
 
+def program_pid(name):
+    pid = int(run("supervisorctl", "-c", "/etc/supervisor/supervisord.conf", "pid", name).strip())
+    assert pid > 0, f"{name} has no running PID"
+    return pid
+
+
 def deadline(_signum, _frame):
-    raise TimeoutError("worker smoke exceeded 90 seconds")
+    raise TimeoutError("worker smoke exceeded 240 seconds")
 
 
 signal.signal(signal.SIGALRM, deadline)
-signal.alarm(90)
+signal.alarm(240)
 assert run("node", "-p", "process.versions.node.split('.')[0]").strip() == "24"
 with open("/etc/os-release") as source:
     assert 'VERSION_ID="13"' in source.read()
@@ -31,9 +38,20 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
     token_file = home + "/ipc-token"
     with open(token_file, "w") as target:
         target.write(token)
-    # supervisor config uses this fixed app-server token path in production too.
-    with open("/run/codex-ws-token", "w") as target:
-        target.write(token)
+    # Derive valid native catalog bytes from the repository's pinned baseline, not a mock provider.
+    with open("/tmp/source-model-catalog.json") as source:
+        catalog = json.load(source)
+    model = catalog["models"][0]
+    model["slug"] = "ap275-smoke-before"
+    model["display_name"] = "AP275 before"
+    catalog["models"] = [model]
+    catalog_file = "/etc/codex-config/model-catalog.json"
+    os.makedirs(os.path.dirname(catalog_file), exist_ok=True)
+    with open(catalog_file, "w") as target:
+        json.dump(catalog, target)
+    os.makedirs(home + "/.codex", exist_ok=True)
+    with open(home + "/.codex/config.toml", "w") as target:
+        target.write('model = "ap275-smoke-before"\nmodel_catalog_json = "' + catalog_file + '"\n')
     password = secrets.token_hex(32)
     env = dict(os.environ, HOME=home, IPC_TOKEN_FILE=token_file,
                PASEO_PASSWORD=password)
@@ -52,11 +70,11 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
                 status = run("supervisorctl", "-c", "/etc/supervisor/supervisord.conf", "status")
                 states = {line.split()[0]: line.split()[1] for line in status.splitlines()}
                 assert all(states.get(name) == "RUNNING" for name in
-                           ("codex-app-server", "paseo-daemon", "agent-runtime")), "expected worker processes are not all RUNNING"
+                           ("paseo-daemon", "agent-runtime")), "expected worker processes are not all RUNNING"
                 with urllib.request.urlopen("http://127.0.0.1:6767/api/health", timeout=2) as response:
                     assert response.status == 200
-                with socket.create_connection(("127.0.0.1", 4500), timeout=2):
-                    pass
+                assert "codex-app-server" not in states
+                assert socket.socket().connect_ex(("127.0.0.1", 4500)) != 0, "retired direct port is listening"
                 with socket.create_connection(("127.0.0.1", 4600), timeout=2) as connection:
                     stream = connection.makefile("rwb")
                     for ident, method, params in [(1, "hello", {"protocolVersion": 2, "token": token}),
@@ -79,10 +97,52 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
                 if time.monotonic() >= end:
                     raise TimeoutError(f"worker did not become ready in 60 seconds; supervisor status:\n{status}") from error
                 time.sleep(1)
+        # Exercise real IPC -> supervisorctl -> Paseo -> native Codex model/list.
+        # No model request or external network is needed (--network none in CI).
+        model["slug"] = "ap275-smoke-after"
+        model["display_name"] = "AP275 after"
+        content = json.dumps(catalog).encode()
+        with open(catalog_file + ".next", "wb") as target:
+            target.write(content)
+        os.replace(catalog_file + ".next", catalog_file)
+        marker = home + "/writable-layer-marker"
+        with open(marker, "w") as target:
+            target.write("preserve")
+        supervisor_pid = process.pid
+        ipc_pid = program_pid("agent-runtime")
+        paseo_pid = program_pid("paseo-daemon")
+        with socket.create_connection(("127.0.0.1", 4600), timeout=140) as connection:
+            stream = connection.makefile("rwb")
+            for ident, method, params in [
+                (10, "hello", {"protocolVersion": 2, "token": token}),
+                (11, "agent/apply-codex-catalog", {"catalogSHA256": hashlib.sha256(content).hexdigest()}),
+                (12, "agent/status", {}),
+                # Explicit same-hash retry must restart again without leaking the PID-lock owner.
+                (13, "agent/apply-codex-catalog", {"catalogSHA256": hashlib.sha256(content).hexdigest()}),
+                (14, "agent/status", {}),
+            ]:
+                stream.write((json.dumps({"id": ident, "method": method, "params": params}) + "\n").encode())
+                stream.flush()
+                reply = json.loads(stream.readline())
+                assert reply.get("id") == ident and "error" not in reply, "activation IPC rejected"
+                if ident in (11, 13):
+                    assert reply["result"] == {"restarted": True, "catalogSHA256": hashlib.sha256(content).hexdigest(), "verification": "paseo-model-list"}
+                    next_paseo_pid = program_pid("paseo-daemon")
+                    assert next_paseo_pid != paseo_pid, "Paseo owner was not restarted"
+                    assert not os.path.exists(f"/proc/{paseo_pid}"), "previous Paseo PID-lock owner survived restart"
+                    paseo_pid = next_paseo_pid
+                    assert program_pid("agent-runtime") == ipc_pid, "catalog activation restarted IPC"
+                if ident in (12, 14):
+                    assert reply["result"] == {"connections": 1}
+        assert process.poll() is None and process.pid == supervisor_pid
+        assert program_pid("agent-runtime") == ipc_pid, "IPC PID changed across explicit retry"
+        with open(marker) as source:
+            assert source.read() == "preserve"
+        assert socket.socket().connect_ex(("127.0.0.1", 4500)) != 0
         time.sleep(3)
         status = run("supervisorctl", "-c", "/etc/supervisor/supervisord.conf", "status")
         assert all("RUNNING" in line for line in status.splitlines())
-        print("Node 24 / Debian 13 / CLI / supervisor / Paseo health / IPC smoke passed")
+        print("Node 24 / Debian 13 / CLI / supervisor / Paseo-only activation + same-hash retry / stable IPC PID smoke passed")
     except Exception:
         # Bound output and redact ephemeral credentials before exposing child logs.
         log.seek(0, os.SEEK_END)

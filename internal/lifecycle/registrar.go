@@ -79,27 +79,27 @@ func (r *ManagerRegistrar) Unregister(ctx context.Context, containerID string) e
 	return nil
 }
 
-// ReloadCatalog 经 IPC agent/reload-catalog 做 catalog pod 内热载（#174，
-// CatalogReloader 真实现）。catalogSHA256 为期望 model-catalog.json 内容的
-// sha256 hex——与 per-worker CM data 值字节一致，agent-runtime 以文件 hash
-// 匹配为进程重启前置。错误（含未升级 worker 的 -32601 methodNotFound、通道
-// 断/超时）统一上抛，由激活链落全量 pod 重建兜底。
+// ReloadCatalog requires the Paseo-specific confirmation method. Old workers fail closed.
 func (r *ManagerRegistrar) ReloadCatalog(ctx context.Context, containerID, catalogSHA256 string) (bool, error) {
-	raw, err := r.manager.Call(ctx, containerID, "agent/reload-catalog", map[string]any{"catalogSHA256": catalogSHA256})
+	raw, err := r.manager.Call(ctx, containerID, "agent/apply-codex-catalog", map[string]any{"catalogSHA256": catalogSHA256})
 	if err != nil {
 		return false, fmt.Errorf("ipc reload-catalog: %w", err)
 	}
-	return decodeReloadResult(raw)
+	return decodeReloadResult(raw, catalogSHA256)
 }
 
-// decodeReloadResult 解析 TS 侧应答 {restarted}（restarted=false = 期望内容
-// 已生效的幂等重入，非失败）。
-func decodeReloadResult(raw json.RawMessage) (bool, error) {
+// decodeReloadResult rejects legacy command-only success responses.
+func decodeReloadResult(raw json.RawMessage, expectedSHA string) (bool, error) {
 	var res struct {
-		Restarted bool `json:"restarted"`
+		Restarted     bool   `json:"restarted"`
+		CatalogSHA256 string `json:"catalogSHA256"`
+		Verification  string `json:"verification"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return false, fmt.Errorf("unmarshal reload-catalog result: %w", err)
+	}
+	if res.CatalogSHA256 != expectedSHA || res.Verification != "paseo-model-list" || !res.Restarted {
+		return false, fmt.Errorf("catalog activation unconfirmed (old or incompatible worker); Pod preserved")
 	}
 	return res.Restarted, nil
 }

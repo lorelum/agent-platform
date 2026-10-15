@@ -194,6 +194,14 @@ func TestGetCatalogActivationRoute(t *testing.T) {
 		!strings.Contains(rec.Body.String(), `"mode":"in-pod"`) || !strings.Contains(rec.Body.String(), `"restarted":true`) {
 		t.Fatalf("activated=%d body=%s", rec.Code, rec.Body.String())
 	}
+	if strings.Contains(rec.Body.String(), `"verification"`) {
+		t.Fatal("historical activation must not acquire new evidence")
+	}
+	put("b2a", "container.catalog.activated", `{"profile":"prof-1","mode":"in-pod","restarted":true,"verification":"paseo-model-list"}`)
+	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-run/catalog-profile", "test-token")
+	if !strings.Contains(rec.Body.String(), `"verification":"paseo-model-list"`) {
+		t.Fatalf("missing confirmation evidence: %s", rec.Body.String())
+	}
 	// failed 终态（最新事件定状态）
 	put("b3", "container.catalog.failed", `{"profile":"prof-2","err":"boom"}`)
 	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-run/catalog-profile", "test-token")
