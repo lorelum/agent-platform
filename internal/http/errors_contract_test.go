@@ -12,8 +12,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/lorelum/agent-platform/internal/agents/codex"
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
-	"github.com/lorelum/agent-platform/internal/lifecycle"
+	"github.com/lorelum/agent-platform/internal/resident"
 	"github.com/lorelum/agent-platform/internal/storage"
 	"sigs.k8s.io/yaml"
 )
@@ -97,11 +98,14 @@ func TestMappedAPIErrorContract(t *testing.T) {
 		code    string
 		message string
 	}{
-		{"operator unavailable", lifecycle.ErrOperatorUnavailable, 503, "INTERNAL", "Kubernetes integration is unavailable"},
-		{"unsupported framework", lifecycle.ErrUnsupportedFramework, 422, "MODEL_UNAVAILABLE", "framework is unavailable"},
+		// Invalid stored native specs previously propagated k8s.ErrInvalidSpec
+		// through the default INTERNAL mapping; moving ownership is not an API change.
+		{"native invalid spec", fmt.Errorf("catalog profile: %w", codex.ErrInvalidSpec), 500, "INTERNAL", "internal server error"},
+		{"operator unavailable", resident.ErrOperatorUnavailable, 503, "INTERNAL", "Kubernetes integration is unavailable"},
+		{"unsupported framework", resident.ErrUnsupportedFramework, 422, "MODEL_UNAVAILABLE", "framework is unavailable"},
 		{"container limit", storage.ErrLimit, 409, "CONFLICT", "container limit reached"},
-		{"runtime unavailable", lifecycle.ErrRuntimeUnavailable, 503, "INTERNAL", "runtime integration is unavailable"},
-		{"container state", lifecycle.ErrInvalidState, 409, "INVALID_STATE", "container state rejects operation"},
+		{"runtime unavailable", resident.ErrRuntimeUnavailable, 503, "INTERNAL", "runtime integration is unavailable"},
+		{"container state", resident.ErrInvalidState, 409, "INVALID_STATE", "container state rejects operation"},
 		{"upstream alias", &gatewayclient.Error{Status: 404, Code: "upstream_alias_not_found"}, 404, "UPSTREAM_ALIAS_NOT_FOUND", "preset upstream alias is not configured"},
 		{"upstream unconfigured", &gatewayclient.Error{Status: 503, Code: "upstream_not_configured"}, 503, "UPSTREAM_NOT_CONFIGURED", "gateway upstream credentials are not configured"},
 		{"upstream auth", &gatewayclient.Error{Status: 502, Code: "upstream_auth_failed"}, 502, "UPSTREAM_AUTH_FAILED", "upstream rejected the configured credentials"},

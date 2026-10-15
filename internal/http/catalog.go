@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/lorelum/agent-platform/internal/k8s"
+	"github.com/lorelum/agent-platform/internal/agents/codex"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
@@ -95,7 +95,7 @@ func decodeCatalogProfile(w http.ResponseWriter, r *http.Request, requireID bool
 	// pod 形成静默半完成。framework 非 codex 不校验（未来框架的 data 语义
 	// 未定，激活/绑定时 lifecycle 再 fail-closed）。
 	if req.Framework == "codex" {
-		if err := k8s.ValidateCatalogData(string(req.Data)); err != nil {
+		if err := codex.ValidateCatalogData(string(req.Data)); err != nil {
 			writeAPIError(w, http.StatusUnprocessableEntity, "CONFIG_INVALID", "catalog profile data must be renderable four-field entries")
 			return storage.CatalogProfile{}, false
 		}

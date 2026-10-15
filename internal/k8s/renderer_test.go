@@ -1,7 +1,6 @@
 package k8s
 
 import (
-	"encoding/json"
 	"flag"
 	"os"
 	"os/exec"
@@ -451,37 +450,6 @@ func TestRenderEmptyConfigAllowed(t *testing.T) {
 	}
 	if len(bundle.ConfigMap.Data) != 4 {
 		t.Errorf("空 config 时 ConfigMap keys = %v，四键应恒存在", bundle.ConfigMap.Data)
-	}
-}
-
-func TestDefaultConfigProjectionIsPopulated(t *testing.T) {
-	projection := DefaultConfigProjection()
-	var catalog struct {
-		Models []struct {
-			Slug string `json:"slug"`
-		} `json:"models"`
-	}
-	if err := json.Unmarshal([]byte(projection.ModelCatalogJSON), &catalog); err != nil {
-		t.Fatal(err)
-	}
-	if len(catalog.Models) != 1 || catalog.Models[0].Slug != "deepseek/deepseek-v4-flash" ||
-		!strings.Contains(projection.ConfigTOML, `model = "`+catalog.Models[0].Slug+`"`) {
-		t.Fatal("default catalog must contain only the TOML default model")
-	}
-	for name, embedded := range map[string]string{"codex-config.toml": projection.ConfigTOML, "model-catalog.json": projection.ModelCatalogJSON} {
-		baseline, err := os.ReadFile(filepath.Join("../../deploy/baseline/config", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(baseline) != embedded {
-			t.Fatalf("baseline/embed drift: %s", name)
-		}
-	}
-	if projection.ConfigTOML == "" || projection.ModelCatalogJSON == "" || projection.PaseoConfigJSON == "" || projection.DesiredConfigJSON == "" {
-		t.Fatalf("default projection has empty field: %+v", projection)
-	}
-	if !strings.Contains(projection.ConfigTOML, "http://gateway:8080/v1") || !json.Valid([]byte(projection.PaseoConfigJSON)) {
-		t.Fatal("embedded defaults are not aligned with expected baseline shape")
 	}
 }
 

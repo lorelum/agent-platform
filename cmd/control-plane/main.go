@@ -20,9 +20,9 @@ import (
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
 	httpsrv "github.com/lorelum/agent-platform/internal/http"
 	"github.com/lorelum/agent-platform/internal/k8s"
-	"github.com/lorelum/agent-platform/internal/lifecycle"
-	"github.com/lorelum/agent-platform/internal/runtime"
+	"github.com/lorelum/agent-platform/internal/resident"
 	"github.com/lorelum/agent-platform/internal/storage"
+	"github.com/lorelum/agent-platform/internal/workerops"
 )
 
 func main() {
@@ -91,7 +91,7 @@ func main() {
 
 	// 3b. 容器供给依赖；未配置 Kubernetes 时创建接口显式返回 503。
 	var operator k8s.WorkerOperator
-	var waiter lifecycle.ReadyWaiter
+	var waiter resident.ReadyWaiter
 	var k8sClient *k8s.Client
 	if cfg.K8sConfigured {
 		client, err := k8s.NewClient(cfg.K8sAPIURL, k8s.ClientAuth{
@@ -109,37 +109,36 @@ func main() {
 	// k8s TokenSource（owned Secret <cid>-ipc）+ 真实 registrar；stdio 开发态 =
 	// 占位 registrar（Register 仅存在于 k8s 供给链）。tcp ⇒ K8sConfigured 由
 	// config 双向禁则保证，k8sClient 在此非 nil。
-	var ipcManager *runtime.Manager
-	var mgrRegistrar *lifecycle.ManagerRegistrar
-	registrar := lifecycle.NewUnavailableRuntimeRegistrar()
+	var ipcManager *workerops.Manager
+	var mgrRegistrar *resident.ManagerRegistrar
+	registrar := resident.NewUnavailableRuntimeRegistrar()
 	if cfg.RuntimeTransport == "tcp" {
 		tokenSrc, err := k8s.NewIPCTokenSource(k8sClient)
 		if err != nil {
 			logger.Error("ipc token source 初始化失败", "err", err)
 			os.Exit(1)
 		}
-		ipcManager = runtime.NewManager(logger, tokenSrc)
-		mgrRegistrar = lifecycle.NewManagerRegistrar(ipcManager, tokenSrc, cfg.K8sNamespace, cfg.RuntimeDialTemplate, logger)
+		ipcManager = workerops.NewManager(logger, tokenSrc)
+		mgrRegistrar = resident.NewManagerRegistrar(ipcManager, tokenSrc, cfg.K8sNamespace, cfg.RuntimeDialTemplate, logger)
 		registrar = mgrRegistrar
 	}
-	creator := lifecycle.NewCreator(store, operator, waiter, registrar, cfg, logger)
+	creator := resident.NewCreator(store, operator, waiter, registrar, cfg, logger)
 	if mgrRegistrar != nil {
-		// catalog pod 内热载（#174）：tcp 部署态装配 CatalogReloader；
-		// stdio 开发态不装 = 激活链走全量重建（#111 原口径）
+		// TCP 部署态装配 Codex catalog 激活；未装配时保留 Pod 并明确失败。
 		creator.SetCatalogReloader(mgrRegistrar)
 	}
 
 	// #92：adopt CLI 与 server 是独立进程，DB 的 running 容器（含 adopted）
 	// 启动时恢复到 Manager——尽力注册（单容器失败保持退避重连，不阻塞监听）。
 	if cfg.RuntimeTransport == "tcp" {
-		go lifecycle.RestoreRunning(ctx, store, registrar, cfg.K8sNamespace, logger)
+		go resident.RestoreRunning(ctx, store, registrar, cfg.K8sNamespace, logger)
 	}
 
 	// 4. 只管理 TS runtime 进程 / IPC 通道，不订阅事件治理原生会话。
 	if cfg.RuntimeTransport == "tcp" {
 		logger.Info("runtime transport=tcp：连接管理器已装配（容器 IPC 通道）")
 	} else {
-		rt := runtime.New(logger)
+		rt := workerops.New(logger)
 		defer rt.Stop()
 		if err := rt.Start(ctx, cfg.NodePath, cfg.AgentRuntimeEntry, cfg.AgentRuntimeCwd); err != nil {
 			logger.Error("agent-runtime 启动失败", "err", err)
@@ -200,7 +199,7 @@ func main() {
 	if ipcManager != nil {
 		mgr := ipcManager
 		// 容器详情 runtime 一等字段：无句柄 → unregistered（tcp 态恒有该对象）
-		srv.SetRuntimeSnapshotProvider(func(containerID string) (runtime.Snapshot, bool) {
+		srv.SetRuntimeSnapshotProvider(func(containerID string) (workerops.Snapshot, bool) {
 			snap, _ := mgr.Snapshot(containerID)
 			return snap, true
 		})
@@ -259,14 +258,14 @@ func main() {
 
 // runLifecycleBackground is shared by production and its lifecycle regression test.
 // Automatic idle reclamation has no background task or activity source.
-func runLifecycleBackground(ctx context.Context, creator *lifecycle.Creator, logger *slog.Logger) {
-	if err := lifecycle.NewReconciler(creator, logger).Run(ctx); err != nil {
+func runLifecycleBackground(ctx context.Context, creator *resident.Creator, logger *slog.Logger) {
+	if err := resident.NewReconciler(creator, logger).Run(ctx); err != nil {
 		logger.Error("reconcile stopped", "err", err)
 	}
 }
 
 // runAdopt 存量 worker 纳管登记 CLI 路径（#91）：复用 server 同源的 config /
-// storage / k8s 装配，调 lifecycle.AdoptExisting 后退出。要求 Kubernetes 已
+// storage / k8s 装配，调 resident.AdoptExisting 后退出。要求 Kubernetes 已
 // 配置（Bearer token）；纯登记不占端口、不启动 reconciler。
 func runAdopt(ctx context.Context, cfg *config.Config, containerID string) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -288,7 +287,7 @@ func runAdopt(ctx context.Context, cfg *config.Config, containerID string) {
 		logger.Error("Kubernetes client 初始化失败", "err", err)
 		os.Exit(1)
 	}
-	if err := lifecycle.AdoptExisting(ctx, store, client, client, containerID, logger); err != nil {
+	if err := resident.AdoptExisting(ctx, store, client, client, containerID, logger); err != nil {
 		logger.Error("纳管失败", "container", containerID, "err", err)
 		os.Exit(1)
 	}

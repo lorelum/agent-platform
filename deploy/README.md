@@ -11,4 +11,4 @@
 - **密钥仅存集群 Secret**（密钥出库 #22）：真实密钥由 `baseline/scripts/bootstrap-secrets.sh` 在集群侧创建/轮换（live patch，零 PR）；仓库只持有 `*.example` 模板，任何明文/密文 Secret 不入库（`baseline/manifests/secrets.yaml` 仍被 gitignore 拦截兜底）
 - 基线快照不做格式化（.prettierignore 拦截）
 
-- Agent 镜像与运行代码按框架归属：[`agents/codex/`](../agents/codex/README.md)、[`agents/pi/`](../agents/pi/README.md)；平台镜像构建上下文仍为仓库根。
+- Agent 镜像与运行代码按框架归属：[`agents/codex/resident/`](../agents/codex/resident/README.md)、[`agents/pi/`](../agents/pi/README.md)；平台镜像构建上下文仍为仓库根。

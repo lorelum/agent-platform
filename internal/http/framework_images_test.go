@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/lorelum/agent-platform/internal/config"
-	"github.com/lorelum/agent-platform/internal/lifecycle"
+	"github.com/lorelum/agent-platform/internal/resident"
 	"github.com/lorelum/agent-platform/internal/storage"
 	"sigs.k8s.io/yaml"
 )
@@ -143,7 +143,7 @@ func TestFrameworkImageErrorsAndEmptyList(t *testing.T) {
 	}
 	// The HTTP creation route exposes a missing mapping as MODEL_UNAVAILABLE,
 	// without silently selecting a codex image from an env/default value.
-	s.creator = lifecycle.NewCreator(db, &httpFakeOperator{}, httpFakeWaiter{}, &httpFakeRegistrar{}, &config.Config{MaxContainers: 10}, nil)
+	s.creator = resident.NewCreator(db, &httpFakeOperator{}, httpFakeWaiter{}, &httpFakeRegistrar{}, &config.Config{MaxContainers: 10}, nil)
 	rec = doBodyReq(t, s.Handler(), "POST", "/v1/containers", "test-token", `{"name":"worker","framework":"codex"}`)
 	if rec.Code != 422 || decodeError(t, rec).Error.Code != "MODEL_UNAVAILABLE" {
 		t.Fatalf("unmapped codex: %d %s", rec.Code, rec.Body.String())

@@ -280,3 +280,30 @@ func TestUpstreamModelsInvalidProtocolBeforeGatewayDependency(t *testing.T) {
 		}
 	}
 }
+
+// Keep the existing distinction: bad CRUD input is CONFIG_INVALID, while an
+// invalid stored profile propagated by resident retains its INTERNAL mapping.
+func TestNativeCatalogErrorsKeepHTTPContract(t *testing.T) {
+	s, store := newCreatorTestServer(t, &httpFakeOperator{}, &httpFakeRegistrar{})
+	invalid := `{"entries":[{"displayName":"x","model":"m","contextWindow":0,"reasoningLevels":["low"]}]}`
+	rec := doBodyReq(t, s.Handler(), "POST", "/v1/catalog/profiles", "test-token", `{"id":"prof-invalid","framework":"codex","name":"invalid","data":`+invalid+`}`)
+	if rec.Code != http.StatusUnprocessableEntity || decodeError(t, rec).Error.Code != "CONFIG_INVALID" {
+		t.Fatalf("CRUD validation: %d %s", rec.Code, rec.Body.String())
+	}
+	ctx := context.Background()
+	if err := store.CreateCatalogProfile(ctx, &storage.CatalogProfile{ID: "prof-invalid", Framework: "codex", Name: "invalid", DataJSON: invalid}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "c-invalid", Name: "invalid", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ path, body string }{
+		{"/v1/containers/c-invalid/catalog-profile", `{"profileId":"prof-invalid"}`},
+		{"/v1/containers", `{"name":"invalid-create","framework":"codex","resources":{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}},"catalogProfileId":"prof-invalid"}`},
+	} {
+		rec := doBodyReq(t, s.Handler(), "POST", tc.path, "test-token", tc.body)
+		if rec.Code != http.StatusInternalServerError || decodeError(t, rec).Error.Code != "INTERNAL" {
+			t.Fatalf("stored native spec (%s): %d %s", tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}

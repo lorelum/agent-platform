@@ -14,7 +14,7 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/config"
 	"github.com/lorelum/agent-platform/internal/k8s"
-	"github.com/lorelum/agent-platform/internal/lifecycle"
+	"github.com/lorelum/agent-platform/internal/resident"
 	"github.com/lorelum/agent-platform/internal/storage"
 	"github.com/pressly/goose/v3"
 )
@@ -123,7 +123,7 @@ func TestProductionBackgroundAfterIdlePolicyUpgrade(t *testing.T) {
 	}
 	operator := &replicaOperator{replicas: map[string]int32{"worker-id": 1}, cycleDone: make(chan struct{}, 1)}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	creator := lifecycle.NewCreator(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, logger)
+	creator := resident.NewCreator(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, logger)
 	// Run exactly the production background entry; wait for an observed completed
 	// reconcile cycle, never use sleep as a claim about arbitrary idle durations.
 	runCycle := func() {
