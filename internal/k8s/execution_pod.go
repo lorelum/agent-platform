@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lorelum/agent-platform/internal/agents/pi"
 	execpod "github.com/lorelum/agent-platform/internal/execution/pod"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -25,10 +26,6 @@ type ExecutionPodSpec struct {
 func executionPod(s ExecutionPodSpec) *corev1.Pod {
 	const uid int64 = 10001
 	gatewayBase := "http://gateway-exec.agents.svc.cluster.local:8082"
-	// OpenAI SDK paths are relative to /v1; Anthropic SDK appends /v1/messages itself.
-	if s.GatewayAPI == "openai-responses" || s.GatewayAPI == "openai-completions" {
-		gatewayBase += "/v1"
-	}
 	security := func(root bool) *corev1.SecurityContext {
 		sc := &corev1.SecurityContext{RunAsNonRoot: ptr.To(!root), RunAsUser: ptr.To(uid), RunAsGroup: ptr.To(uid), ReadOnlyRootFilesystem: ptr.To(true), AllowPrivilegeEscalation: ptr.To(false), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}, SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}}
 		if root {
@@ -45,13 +42,14 @@ func executionPod(s ExecutionPodSpec) *corev1.Pod {
 	keyMount := corev1.VolumeMount{Name: "collection-key", MountPath: "/etc/ap-exec", ReadOnly: true}
 	// The trusted runtime image supplies BusyBox. Create subPaths as the task UID
 	// before kubelet mounts them; kubelet-created missing subPaths can be root-owned.
-	runtime := corev1.Container{Name: "runtime", Image: s.RuntimeImage, ImagePullPolicy: corev1.PullIfNotPresent, Command: []string{"/bin/sh", "-ec", "cp -R /rt/. /rt-out/; mkdir -p /work/workspace /work/session /work/inputs /work/logs /scratch/home /scratch/pi-agent /scratch/tmp"}, SecurityContext: security(false), Resources: initBudget, VolumeMounts: []corev1.VolumeMount{{Name: "runtime", MountPath: "/rt-out"}, {Name: "work", MountPath: "/work"}, {Name: "scratch", MountPath: "/scratch"}}}
+	runtime := corev1.Container{Name: "runtime", Image: s.RuntimeImage, ImagePullPolicy: corev1.PullIfNotPresent, Command: []string{"/bin/sh", "-ec", "cp -R /rt/. /rt-out/; mkdir -p /work/workspace /work/session /work/inputs /work/logs " + strings.Join(pi.ExecutionDirectories(), " ")}, SecurityContext: security(false), Resources: initBudget, VolumeMounts: []corev1.VolumeMount{{Name: "runtime", MountPath: "/rt-out"}, {Name: "work", MountPath: "/work"}, {Name: "scratch", MountPath: "/scratch"}}}
 	inputs := corev1.Container{Name: "inputs", Image: s.CPImage, ImagePullPolicy: corev1.PullIfNotPresent, Command: []string{"/usr/local/bin/control-plane", "inputs"}, SecurityContext: security(false), Resources: *initBudget.DeepCopy(), Ports: []corev1.ContainerPort{{Name: "inputs", ContainerPort: execpod.InputsPort}}, VolumeMounts: []corev1.VolumeMount{{Name: "work", MountPath: "/work"}, keyMount}}
-	task := corev1.Container{Name: "task", Image: s.EnvironmentImage, ImagePullPolicy: corev1.PullIfNotPresent, Command: []string{"/rt/bin/ap-run"}, Args: append([]string(nil), s.WrapperArgs...), WorkingDir: "/workspace", SecurityContext: security(false), Resources: budget("500m", "2", "1Gi", "4Gi", "1Gi", "4Gi"), Env: []corev1.EnvVar{
-		{Name: "AP_GATEWAY_BASE_URL", Value: gatewayBase}, {Name: "AP_GATEWAY_API", Value: s.GatewayAPI}, {Name: "AP_MODEL_ID", Value: s.ModelID}, {Name: "AP_DEP_MAP", Value: s.DependencyMap},
-		{Name: "AP_EXEC_TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: s.SecretName}, Key: s.TokenSecretKey, Optional: ptr.To(false)}}},
-		{Name: "HOME", Value: "/scratch/home"}, {Name: "PI_CODING_AGENT_DIR", Value: "/scratch/pi-agent"}, {Name: "TMPDIR", Value: "/scratch/tmp"},
-	}, VolumeMounts: []corev1.VolumeMount{{Name: "runtime", MountPath: "/rt", ReadOnly: true}, {Name: "work", MountPath: "/workspace", SubPath: "workspace"}, {Name: "work", MountPath: "/session", SubPath: "session"}, {Name: "work", MountPath: "/inputs", SubPath: "inputs", ReadOnly: true}, {Name: "work", MountPath: "/logs", SubPath: "logs"}, {Name: "scratch", MountPath: "/scratch"}, {Name: "scratch", MountPath: "/tmp", SubPath: "tmp"}}}
+	taskEnv := make([]corev1.EnvVar, 0, 8)
+	for _, variable := range pi.ExecutionEnvironment(gatewayBase, s.GatewayAPI, s.ModelID, s.DependencyMap) {
+		taskEnv = append(taskEnv, corev1.EnvVar{Name: variable.Name, Value: variable.Value})
+	}
+	taskEnv = append(taskEnv, corev1.EnvVar{Name: "AP_EXEC_TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: s.SecretName}, Key: s.TokenSecretKey, Optional: ptr.To(false)}}})
+	task := corev1.Container{Name: "task", Image: s.EnvironmentImage, ImagePullPolicy: corev1.PullIfNotPresent, Command: []string{"/rt/bin/ap-run"}, Args: append([]string(nil), s.WrapperArgs...), WorkingDir: "/workspace", SecurityContext: security(false), Resources: budget("500m", "2", "1Gi", "4Gi", "1Gi", "4Gi"), Env: taskEnv, VolumeMounts: []corev1.VolumeMount{{Name: "runtime", MountPath: "/rt", ReadOnly: true}, {Name: "work", MountPath: "/workspace", SubPath: "workspace"}, {Name: "work", MountPath: "/session", SubPath: "session"}, {Name: "work", MountPath: "/inputs", SubPath: "inputs", ReadOnly: true}, {Name: "work", MountPath: "/logs", SubPath: "logs"}, {Name: "scratch", MountPath: "/scratch"}, {Name: "scratch", MountPath: "/tmp", SubPath: "tmp"}}}
 	collector := corev1.Container{Name: "collector", Image: s.CPImage, ImagePullPolicy: corev1.PullIfNotPresent, Command: []string{"/usr/local/bin/control-plane", "collector"}, SecurityContext: security(true), Resources: budget("100m", "250m", "128Mi", "256Mi", "128Mi", "256Mi"), Ports: []corev1.ContainerPort{{Name: "collector", ContainerPort: execpod.CollectorPort}}, Env: []corev1.EnvVar{{Name: execpod.EnvTaskUID, Value: strconv.FormatInt(uid, 10)}, {Name: execpod.EnvCollectDirs, Value: strings.Join(s.CollectDirs, ",")}, {Name: execpod.EnvCollectExclude, Value: strings.Join(s.CollectExclude, ",")}}, VolumeMounts: []corev1.VolumeMount{{Name: "work", MountPath: "/work", ReadOnly: true}, keyMount}}
 	empty := func(name, size string) corev1.Volume {
 		return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: ptr.To(resource.MustParse(size))}}}

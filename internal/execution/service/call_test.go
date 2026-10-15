@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/lorelum/agent-platform/internal/agents/pi"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
@@ -16,28 +17,40 @@ func TestExecutionCallValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		change func(*Request)
-		input  map[string]string
+		code   string
 	}{
-		{"missing timeout", func(r *Request) { r.TimeoutSeconds = 0 }, nil},
-		{"excess timeout", func(r *Request) { r.TimeoutSeconds = 3601 }, nil},
-		{"protocol membership", func(r *Request) { r.Protocol = "messages" }, nil},
-		{"model membership", func(r *Request) { r.Model = "other" }, nil},
-		{"absolute prompt", func(r *Request) { r.PromptFile = "/inputs/prompt.md" }, nil},
-		{"prompt traversal", func(r *Request) { r.PromptFile = "inputs/../workspace/a.txt" }, nil},
-		{"missing prompt", func(r *Request) { r.PromptFile = "inputs/missing" }, nil},
-		{"odd args", func(r *Request) { r.PiArgs = []string{"--skill"} }, nil},
-		{"prompt override", func(r *Request) { r.PiArgs = []string{"--prompt-file", "inputs/prompt.md"} }, nil},
-		{"arbitrary command", func(r *Request) { r.PiArgs = []string{"--command", "sh"} }, nil},
-		{"workspace skill", func(r *Request) { r.PiArgs = []string{"--skill", "workspace/a.txt"} }, nil},
-		{"escaped session", func(r *Request) { r.PiArgs = []string{"--session", "../session/a"} }, nil},
-		{"missing session file", func(r *Request) { r.PiArgs = []string{"--session", "session/missing"} }, nil},
+		{"missing timeout", func(r *Request) { r.TimeoutSeconds = 0 }, CodeInputInvalid},
+		{"excess timeout", func(r *Request) { r.TimeoutSeconds = 3601 }, CodeInputInvalid},
+		{"protocol membership", func(r *Request) { r.Protocol = "messages" }, CodeProtocolNotAllowed},
+		{"model membership", func(r *Request) { r.Model = "other" }, CodeModelNotAllowed},
+		{"absolute prompt", func(r *Request) { r.PromptFile = "/inputs/prompt.md" }, CodeInputPathInvalid},
+		{"prompt traversal", func(r *Request) { r.PromptFile = "inputs/../workspace/a.txt" }, CodeInputPathInvalid},
+		{"missing prompt", func(r *Request) { r.PromptFile = "inputs/missing" }, CodeInputPathInvalid},
+		{"odd args", func(r *Request) { r.PiArgs = []string{"--skill"} }, CodeInputInvalid},
+		{"prompt override", func(r *Request) { r.PiArgs = []string{"--prompt-file", "inputs/prompt.md"} }, CodeInputInvalid},
+		{"arbitrary command", func(r *Request) { r.PiArgs = []string{"--command", "sh"} }, CodeInputInvalid},
+		{"workspace skill", func(r *Request) { r.PiArgs = []string{"--skill", "workspace/a.txt"} }, CodeInputPathInvalid},
+		{"escaped session", func(r *Request) { r.PiArgs = []string{"--session", "../session/a"} }, CodeInputPathInvalid},
+		{"invalid session ID", func(r *Request) { r.PiArgs = []string{"--session", ".."} }, CodeInputPathInvalid},
+		{"NUL scalar", func(r *Request) { r.PiArgs = []string{"--tools", "read\x00"} }, CodeInputInvalid},
+		{"extension traversal", func(r *Request) { r.PiArgs = []string{"--extension", "inputs/../workspace/a.txt"} }, CodeInputPathInvalid},
+		{"absolute system prompt", func(r *Request) { r.PiArgs = []string{"--append-system-prompt", "/inputs/prompt.md"} }, CodeInputPathInvalid},
+		{"backslash skill", func(r *Request) { r.PiArgs = []string{"--skill", `inputs\skill.md`} }, CodeInputPathInvalid},
+		{"path before bad flag", func(r *Request) { r.PiArgs = []string{"--skill", "workspace/a.txt", "--unknown", "x"} }, CodeInputPathInvalid},
+		{"bad flag before path", func(r *Request) { r.PiArgs = []string{"--unknown", "x", "--skill", "workspace/a.txt"} }, CodeInputInvalid},
+		{"path before NUL", func(r *Request) { r.PiArgs = []string{"--skill", "workspace/a.txt", "--tools", "x\x00"} }, CodeInputPathInvalid},
+		{"odd args before path", func(r *Request) { r.PiArgs = []string{"--skill", "workspace/a.txt", "--tools"} }, CodeInputInvalid},
+		{"missing extension", func(r *Request) { r.PiArgs = []string{"--extension", "inputs/missing"} }, CodeInputPathInvalid},
+		{"missing session file", func(r *Request) { r.PiArgs = []string{"--session", "session/missing"} }, CodeInputPathInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			r := goodRequest()
 			tc.change(&r)
-			if _, _, err := f.svc.Accept(t.Context(), "bench", tc.name, r, goodInput(t)); err == nil {
-				t.Fatal("invalid call accepted")
+			_, _, err := f.svc.Accept(t.Context(), "bench", tc.name, r, goodInput(t))
+			var rejected *RejectError
+			if !errors.As(err, &rejected) || rejected.Code != tc.code {
+				t.Fatalf("rejection: %v, want %s", err, tc.code)
 			}
 			if active, used, err := f.store.ExecutionAccounting(t.Context()); err != nil || active != 0 || used != 0 {
 				t.Fatalf("invalid call changed accounting: %d %d %v", active, used, err)
@@ -67,7 +80,7 @@ func TestCallSnapshotAndIdempotency(t *testing.T) {
 	if !reflect.DeepEqual(e.Call, r.ExecutionCall) || !reflect.DeepEqual(e.Dependencies, deps) || e.CPImage != envImage {
 		t.Fatalf("snapshot: %+v", e)
 	}
-	args := wrapperArgs(e.Call)
+	args := pi.WrapperArgs(e.Call.PromptFile, e.Call.PiArgs)
 	if !reflect.DeepEqual(args, []string{"--prompt-file", "/inputs/prompt.md", "--session", "/session/state.jsonl", "--skill", "/inputs/skill.md", "--thinking", "low"}) {
 		t.Fatalf("paths: %v", args)
 	}
@@ -145,5 +158,38 @@ func TestCallInputLegacyRegularFile(t *testing.T) {
 	}
 	if err := validateCallInput(storage.ExecutionCall{PromptFile: "inputs/prompt.md"}, packed.Bytes()); err != nil {
 		t.Fatalf("legacy regular prompt rejected: %v", err)
+	}
+}
+
+func TestCallInputReferencesRequireRegularFiles(t *testing.T) {
+	for _, flag := range []string{"--append-system-prompt", "--skill", "--extension", "--session"} {
+		t.Run(flag, func(t *testing.T) {
+			ref := "inputs/directory"
+			if flag == "--session" {
+				ref = "session/directory"
+			}
+			var packed bytes.Buffer
+			gz := gzip.NewWriter(&packed)
+			tw := tar.NewWriter(gz)
+			for _, h := range []*tar.Header{
+				{Name: "inputs/prompt.md", Typeflag: tar.TypeReg, Mode: 0600},
+				{Name: ref, Typeflag: tar.TypeDir, Mode: 0700},
+			} {
+				if err := tw.WriteHeader(h); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := gz.Close(); err != nil {
+				t.Fatal(err)
+			}
+			err := validateCallInput(storage.ExecutionCall{PromptFile: "inputs/prompt.md", PiArgs: []string{flag, ref}}, packed.Bytes())
+			var rejected *RejectError
+			if !errors.As(err, &rejected) || rejected.Code != CodeInputPathInvalid {
+				t.Fatalf("nonregular reference accepted: %v", err)
+			}
+		})
 	}
 }
