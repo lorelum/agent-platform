@@ -36,6 +36,8 @@ Paseo 客户端 ─────→ Paseo daemon → 原生 agent 会话（worker
 
 CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 worker 的算力，异步 `released→creating→running`；running 表示 Kubernetes 就绪及运维 IPC 握手成功，不保证原生交互健康。`agent/status` 仅报告已认证 IPC 连接，不表示原生交互健康。catalog 激活失败不自动重建 Pod；升级/回退边界见 [ADR 0023](docs/adr/0023-paseo-resident-catalog.md)。会话治理退出与历史决策边界见 [ADR 0018](docs/adr/0018-retire-cp-sessions.md)。
 
+目录与依赖边界的目标及迁移对应见 [ADR 0024](docs/adr/0024-agent-module-boundaries.md)。该决策已确认；常驻与临时路径的实施和验收分别由 #279、#280 跟踪，不改变运行契约。
+
 ## 存储升级注意事项
 
 迁移 8 删除未接线的空 `tasks` 表；若仍有数据需先备份、确认处置并显式清空。
