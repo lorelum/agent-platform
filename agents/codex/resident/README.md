@@ -52,3 +52,7 @@ SIGTERM 只到持有 PID lock 的 Paseo supervisor，由其完成 graceful shutd
 镜像 smoke 验证真实链路及相同 hash 显式重试：每次旧 Paseo owner 退出，运维 IPC PID/连接和可写层标记保持，4500 不监听。集群 live 验收仍需独立执行。
 
 升级与回退及版本源码证据见 [ADR 0023](../../../docs/adr/0023-paseo-resident-catalog.md)。
+
+## 数据保留
+
+实际 PVC、初始化与可写层丢失边界见[常驻数据保留说明](../../../docs/acceptance/resident-data-retention.md)。普通用户配置首次复制后不自动跟随 ConfigMap 模板更新；现有符号链接处理与敏感身份落盘仍有 #284/#285 缺口，不承诺整个 HOME 或所有配对/任务自动恢复。
