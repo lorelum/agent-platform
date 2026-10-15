@@ -39,6 +39,8 @@
 
 | 0023 | [常驻 Codex 只经 Paseo 交互，catalog 失败保留 Pod](./0023-paseo-resident-catalog.md) | Proposed（2026-10-15，#275；产品边界已授权，本地镜像验证通过，集群 live 待验） |
 
+| 0024 | [按运行形态编排，按 agent 隔离原生知识](./0024-agent-module-boundaries.md) | Accepted（2026-10-15，#276；实施与验收见 #279、#280） |
+
 ## 关联
 
 - 设计真源：飞书 AP-xx 系列（调研层决策，ADR 是其仓库内固化）
