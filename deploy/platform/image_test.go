@@ -173,7 +173,7 @@ func TestControlPlaneImage(t *testing.T) {
 			}
 
 			// No live cluster/worker is contacted. TCP hello/reconnect behavior is
-			// separately exercised by internal/runtime's real socket tests.
+			// separately exercised by internal/workerops's real socket tests.
 			serviceArgs := []string{"-p", "127.0.0.1::8080"}
 			serviceArgs = append(serviceArgs, serviceEnv...)
 			serviceArgs = append(serviceArgs, serviceMount...)

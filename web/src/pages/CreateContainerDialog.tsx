@@ -15,7 +15,7 @@ import { withNetworkGuard } from '../api/client';
 import { createContainer, listProfiles } from '../api/endpoints';
 import { Dialog, ErrorBanner, Icon, InfoBanner, Loading, SelectMenu } from '../ui';
 
-/** 资源模板 = 后端默认（internal/lifecycle/lifecycle.go Default*）；改动需与后端同步。 */
+/** 资源模板 = 后端默认（internal/resident/lifecycle.go Default*）；改动需与后端同步。 */
 const RESOURCES_TEMPLATE = JSON.stringify(
   { requests: { cpu: '250m', memory: '512Mi' }, limits: { cpu: '2', memory: '4Gi' } },
   null,

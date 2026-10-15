@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/k8s"
-	"github.com/lorelum/agent-platform/internal/lifecycle"
+	"github.com/lorelum/agent-platform/internal/resident"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
@@ -94,12 +94,12 @@ func TestWakeDependenciesAndAuth(t *testing.T) {
 		t.Run(unavailable, func(t *testing.T) {
 			s, store := newCreatorTestServer(t, &httpFakeOperator{}, &httpFakeRegistrar{})
 			var op k8s.WorkerOperator = &httpFakeOperator{}
-			var reg lifecycle.RuntimeRegistrar = lifecycle.NewUnavailableRuntimeRegistrar()
+			var reg resident.RuntimeRegistrar = resident.NewUnavailableRuntimeRegistrar()
 			if unavailable == "operator" {
 				op = nil
 				reg = &httpFakeRegistrar{}
 			}
-			s.creator = lifecycle.NewCreator(store, op, httpFakeWaiter{}, reg, s.cfg, s.logger)
+			s.creator = resident.NewCreator(store, op, httpFakeWaiter{}, reg, s.cfg, s.logger)
 			if err := store.CreateContainer(context.Background(), &storage.Container{ID: "c1", Name: "c1", Framework: "codex", Status: "released"}); err != nil {
 				t.Fatal(err)
 			}
@@ -131,7 +131,7 @@ func (o *wakeBusyOperator) DeleteWithPVCs(ctx context.Context, _ k8s.ObjectRefs)
 func TestWakeBusyReturnsConflictWithoutWaiting(t *testing.T) {
 	s, store := newCreatorTestServer(t, &httpFakeOperator{}, &httpFakeRegistrar{})
 	op := &wakeBusyOperator{httpFakeOperator: &httpFakeOperator{}, entered: make(chan struct{}), resume: make(chan struct{})}
-	s.creator = lifecycle.NewCreator(store, op, httpFakeWaiter{}, &httpFakeRegistrar{}, s.cfg, s.logger)
+	s.creator = resident.NewCreator(store, op, httpFakeWaiter{}, &httpFakeRegistrar{}, s.cfg, s.logger)
 	if err := store.CreateContainer(context.Background(), &storage.Container{ID: "busy", Name: "busy", Framework: "codex", Status: "released"}); err != nil {
 		t.Fatal(err)
 	}

@@ -12,7 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
 
-	"github.com/lorelum/agent-platform/internal/runtime"
+	"github.com/lorelum/agent-platform/internal/workerops"
 )
 
 // owned IPC Secret（ADR 0005 决策 4）：per-worker <containerID>-ipc，key token。
@@ -54,7 +54,7 @@ func (c *Client) GetOrCreateIPCToken(ctx context.Context, containerID string) (s
 	sec, err := c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, name, metav1.GetOptions{})
 	switch {
 	case apierrors.IsNotFound(err):
-		token, err := runtime.NewIPCToken()
+		token, err := workerops.NewIPCToken()
 		if err != nil {
 			return "", err
 		}
@@ -129,7 +129,7 @@ func (c *Client) DeleteIPCToken(ctx context.Context, containerID string) error {
 	return nil
 }
 
-// IPCTokenSource runtime.TokenSource 的集群实现：包装 Client 的 Secret 操作
+// IPCTokenSource workerops.TokenSource 的集群实现：包装 Client 的 Secret 操作
 // （main 装配，Manager 与 registrar 共用同一 Client）。
 type IPCTokenSource struct {
 	client *Client

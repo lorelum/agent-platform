@@ -9,7 +9,7 @@ set -euo pipefail
 
 SELF="$(cd "$(dirname "$0")" && pwd)"
 BASELINE="$(cd "${SELF}/.." && pwd)"
-# agents/codex/Dockerfile 的 ts-builder COPY agents/codex/ops-runtime/（#92）——构建上下文
+# agents/codex/resident/Dockerfile 的 ts-builder COPY workers/ops-runtime/（#92）——构建上下文
 # 必须是仓库根（CI 同款）；baseline 目录不含 Codex 资产，作 context 会构建失败
 REPO_ROOT="$(cd "${BASELINE}/../.." && pwd)"
 
@@ -17,7 +17,7 @@ REGISTRY="${REGISTRY:-ghcr.io/lorelum/agent-platform}"
 TAG="${TAG:-main}"
 
 echo ">> 构建 codex-worker..."
-docker build -f "${REPO_ROOT}/agents/codex/Dockerfile" \
+docker build -f "${REPO_ROOT}/agents/codex/resident/Dockerfile" \
   -t "${REGISTRY}/codex-worker:${TAG}" "${REPO_ROOT}"
 
 echo ">> push..."

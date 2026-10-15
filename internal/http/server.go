@@ -24,9 +24,9 @@ import (
 	"github.com/lorelum/agent-platform/internal/execution/service"
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/k8s"
-	"github.com/lorelum/agent-platform/internal/lifecycle"
-	"github.com/lorelum/agent-platform/internal/runtime"
+	"github.com/lorelum/agent-platform/internal/resident"
 	"github.com/lorelum/agent-platform/internal/storage"
+	"github.com/lorelum/agent-platform/internal/workerops"
 )
 
 const maxJSONBodyBytes = 1 << 20
@@ -39,19 +39,19 @@ type Server struct {
 	store        *storage.Store
 	gateway      gatewayclient.Client
 	logReader    k8s.LogReader
-	creator      *lifecycle.Creator
+	creator      *resident.Creator
 	logger       *slog.Logger
 	mux          *http.ServeMux
-	// runtimeSnap IPC 通道快照提供方（tcp 部署态 = runtime.Manager；nil = stdio 本地形态）。
-	runtimeSnap func(containerID string) (runtime.Snapshot, bool)
+	// runtimeSnap IPC 通道快照提供方（tcp 部署态 = workerops.Manager；nil = stdio 本地形态）。
+	runtimeSnap func(containerID string) (workerops.Snapshot, bool)
 }
 
 // NewServerWithCreator 组装真实的容器创建编排器；gw 由调用方启动期构造并注入（nil 时网关面返回 503）。
-func NewServerWithCreator(cfg *config.Config, store *storage.Store, logger *slog.Logger, gw gatewayclient.Client, creator *lifecycle.Creator) *Server {
+func NewServerWithCreator(cfg *config.Config, store *storage.Store, logger *slog.Logger, gw gatewayclient.Client, creator *resident.Creator) *Server {
 	return newServer(cfg, store, logger, gw, creator)
 }
 
-func newServer(cfg *config.Config, store *storage.Store, logger *slog.Logger, gw gatewayclient.Client, creator *lifecycle.Creator) *Server {
+func newServer(cfg *config.Config, store *storage.Store, logger *slog.Logger, gw gatewayclient.Client, creator *resident.Creator) *Server {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
@@ -72,9 +72,9 @@ func newServer(cfg *config.Config, store *storage.Store, logger *slog.Logger, gw
 	return s
 }
 
-// SetRuntimeSnapshotProvider 装配 IPC 通道快照提供方（tcp 部署态 = runtime.Manager；
+// SetRuntimeSnapshotProvider 装配 IPC 通道快照提供方（tcp 部署态 = workerops.Manager；
 // 容器详情的 runtime 一等字段）。stdio 本地形态不调用（字段省略）。
-func (s *Server) SetRuntimeSnapshotProvider(f func(containerID string) (runtime.Snapshot, bool)) {
+func (s *Server) SetRuntimeSnapshotProvider(f func(containerID string) (workerops.Snapshot, bool)) {
 	s.runtimeSnap = f
 }
 
@@ -235,7 +235,7 @@ type ContainerDetailView struct {
 	ContainerView
 	Version int64 `json:"version"`
 	// Runtime IPC 通道快照（tcp 部署态；nil = stdio 本地形态，省略字段）。
-	Runtime *runtime.Snapshot `json:"runtime,omitempty"`
+	Runtime *workerops.Snapshot `json:"runtime,omitempty"`
 }
 
 type containerListResponse struct {
@@ -275,7 +275,7 @@ func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid container request")
 		return
 	}
-	container, _, err := s.creator.Submit(r.Context(), lifecycle.CreateRequest{
+	container, _, err := s.creator.Submit(r.Context(), resident.CreateRequest{
 		Name: req.Name, Framework: req.Framework, ResourcesJSON: rawOrEmpty(req.Resources), ConfigJSON: rawOrEmpty(req.Config), CatalogProfileID: req.CatalogProfileID, IdempotencyKey: key, RequestHash: hash,
 	})
 	if err != nil {

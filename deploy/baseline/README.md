@@ -45,11 +45,11 @@
 
 | 文件/目录 | 说明 |
 | --- | --- |
-| `../../agents/codex/Dockerfile` | node:24-trixie-slim digest pin + supervisord + bubblewrap；依赖经 worker-package*.json lockfile 全图安装（**控制面供给的 worker 镜像构建线，保留**） |
+| `../../agents/codex/resident/Dockerfile` | node:24-trixie-slim digest pin + supervisord + bubblewrap；依赖经 worker-package*.json lockfile 全图安装（**控制面供给的 worker 镜像构建线，保留**） |
 | `../../agents/codex/worker-package.json` / `../../agents/codex/worker-package-lock.json` | codex/paseo 依赖图真源（npm ci 精确安装；版本变更改 package 后重新生成 lock） |
 | `../platform/Dockerfile.llm-gateway-v2` | Go 网关 v2 镜像（stdlib-only 二进制 + distroless 运行时，digest pin；ADR 0003；nginx 版已退役） |
 | `../../agents/codex/supervisord.conf` | 双实例进程拓扑定义（codex-app-server / paseo-daemon）——worker 镜像内容（改 = 镜像内容变更，走 SOP） |
-| `config/codex-config.toml` | codex 配置参照（`internal/k8s/defaults/` embed 副本的对源；控制面投影用 embed 副本） |
+| `config/codex-config.toml` | codex 配置参照（`internal/agents/codex/defaults/` embed 副本的对源；控制面投影用 embed 副本） |
 | `config/model-catalog.json` | codex 模型目录参照（同上，embed 对源；网关自定义模型窗口/思考档位） |
 | `config/paseo-config.json` | paseo daemon 配置模板（同上，embed 对源） |
 | ~~`manifests/namespace.yaml` / `paseo-ingress.yaml` / `worker-router.yaml`~~ | 已移库 infra-gitops `apps/prod/agents/`（ADR 0016 静态面接管，Flux reconcile；~~`deploy/platform/control-plane.yaml` / `control-plane-rbac.yaml`~~ 同） |
@@ -89,7 +89,7 @@ cd agent-platform/deploy/baseline
 改配置 / 回滚：
 
 ```bash
-vi config/codex-config.toml       # 改后同步 internal/k8s/defaults/ embed 副本（控制面投影真源）
+vi config/codex-config.toml       # 改后同步 internal/agents/codex/defaults/ embed 副本（控制面投影真源）
 # 静态面（ns/CP/router/ingress/网关）回滚 = infra-gitops 对应 PR 的 git revert，
 # 或 bump PR 回退旧 image tag（ADR 0016）
 ```
@@ -132,7 +132,7 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / framework_images�
 5. 核对迁移一致性：容器 / session / catalog / 审计记录与迁移前快照逐项对拍
 6. 验收：API healthz/readyz、worker provision/release/wake/purge 冒烟、手机通道探针 + 实连（worker-router 与 ingress 均归 Flux，无需手工接线）
 
-**CP 镜像瘦身（#211）**：生产 CP 只包含静态 Go 二进制、系统 CA 与 UID/GID 1000 的 `/data`，默认 TCP；worker 的 Node/TS runtime 不变。源码 stdio 开发自备 Node，并先构建 `agents/codex/ops-runtime/dist`，不使用生产 CP 镜像。PVC 挂载的写权限仍由 infra-gitops 的 runAsUser/runAsGroup/fsGroup 1000 保证。
+**CP 镜像瘦身（#211）**：生产 CP 只包含静态 Go 二进制、系统 CA 与 UID/GID 1000 的 `/data`，默认 TCP；worker 的 Node/TS runtime 不变。源码 stdio 开发自备 Node，并先构建 `workers/ops-runtime/dist`，不使用生产 CP 镜像。PVC 挂载的写权限仍由 infra-gitops 的 runAsUser/runAsGroup/fsGroup 1000 保证。
 
 本次回退以 infra-gitops 将 CP image pin 改回已验证旧 tag 为主，保持 Recreate 与 SQLite 单写者，不删 PVC。镜像瘦身不改变 DB schema；若同时发布其他 DB 变更，须单独确认旧二进制兼容性。下述历史 host 路径保持原状，本单不新增或撤销其支持，也不以调查该路径作为镜像瘦身的前置条件。
 
@@ -180,5 +180,5 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / framework_images�
   - **worker 线（#206 配置内化）**：无 worker manifest（#110）；期望态为 CP SQLite `framework_images`，不再经 `CONTROL_PLANE_WORKER_IMAGE_REPOSITORY` / `CONTROL_PLANE_WORKER_IMAGE_TAG` 环境变量配置。worker 镜像构建与共享 `baseline-vX.Y` tag 纪律不变；登记映射不代表实现该框架 runtime adapter。
   - 共同顺序：发布 PR → merge → main CI 绿 → `git tag` → release-retag（零重建）→ CP/网关有变更时 infra-gitops bump；worker 有变更时通过管理 API 更新框架映射。worker-only 升级不触碰静态面、不重启 CP。
 - 定版打 tag 前置条件：tag 指向的 commit 其 main CI 须已完成（CI 会把该 commit 的 `sha-<short>` 镜像复制为 `baseline-*` tag，零重建；main CI 未跑完或产物缺失时 tag run 显式失败）。
-- **worker 镜像升级路径（#206，DB 期望态）**：镜像相关内容（agents/codex/Dockerfile / supervisord.conf / worker-package*）→ 本仓 PR → merge / CI → 不可复用的 `baseline-vX.Y` tag → release-retag → 管理 API 更新该框架 repository/tag。这是**该框架全部受管 worker**的期望态变更：running 在后续 60s reconcile 中滚动；released 更新模板但保持 0 副本。HTTP 200 仅证明 DB 提交，不证明 rollout 完成，需核对实际 pod image、副本与 IPC。**反模式：`kubectl set image` / `kubectl edit` worker 镜像**——下一轮会按 DB 映射修回；纳管镜像不同的 worker 也会按该全局映射收敛，不自动改写映射。
+- **worker 镜像升级路径（#206，DB 期望态）**：镜像相关内容（agents/codex/resident/Dockerfile / supervisord.conf / worker-package*）→ 本仓 PR → merge / CI → 不可复用的 `baseline-vX.Y` tag → release-retag → 管理 API 更新该框架 repository/tag。这是**该框架全部受管 worker**的期望态变更：running 在后续 60s reconcile 中滚动；released 更新模板但保持 0 副本。HTTP 200 仅证明 DB 提交，不证明 rollout 完成，需核对实际 pod image、副本与 IPC。**反模式：`kubectl set image` / `kubectl edit` worker 镜像**——下一轮会按 DB 映射修回；纳管镜像不同的 worker 也会按该全局映射收敛，不自动改写映射。
   > 历史（digest pin 时代，v2.14 及以前）：期望态 env 为 `CONTROL_PLANE_WORKER_IMAGE_DIGEST`，tag 打完后需从 CI run 产物复制权威 64 位 digest 再回填 manifest（手抄日志易截断，live 踩过）——回填必须随下一个发布 PR 提交。该环节已随 tag pin 退役，事故形态（截断 digest 被启动校验拒收）一并消灭。
