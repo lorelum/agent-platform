@@ -72,6 +72,14 @@ func (c *Client) reconcile(ctx context.Context, spec WorkerSpec, configOnly bool
 			bundle.Deployment.Spec.Template.Spec.Containers[i].VolumeMounts = dep.Spec.Template.Spec.Containers[i].VolumeMounts
 		}
 	}
+	if !configOnly {
+		if err := validatePaseoIdentityMount(dep, spec.ContainerID); err != nil {
+			return result, err
+		}
+		if err := c.readPaseoIdentity(ctx, spec); err != nil {
+			return result, err
+		}
+	}
 	depChanged := false
 	if mergeLabelsInto(&dep.Labels, bundle.Deployment.Labels) {
 		depChanged = true
@@ -456,7 +464,10 @@ func (c *Client) ListManaged(ctx context.Context) ([]ObjectRefs, error) {
 	}
 	for _, obj := range secrets.Items {
 		if id := obj.Labels[LabelContainerID]; id != "" {
-			get(id).Secret = obj.Name
+			ref := get(id)
+			if obj.Name == IPCSecretName(id) {
+				ref.Secret = obj.Name
+			}
 		}
 	}
 	pvcs, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
@@ -568,13 +579,17 @@ func (c *Client) MarkOrphan(ctx context.Context, ref ObjectRefs) (bool, error) {
 			}
 		}
 	}
-	if ref.Secret != "" {
-		obj, err := c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, ref.Secret, metav1.GetOptions{})
+	secretNames := []string{PaseoIdentitySecretName(containerID)}
+	if ref.Secret != "" && ref.Secret != secretNames[0] {
+		secretNames = append(secretNames, ref.Secret)
+	}
+	for _, name := range secretNames {
+		obj, err := c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil && !apierrors.IsNotFound(err) {
 			return changed, fmt.Errorf("get orphan secret: %w", err)
 		}
 		if err == nil {
-			if err := verifyOwnership("ipc secret", obj.Name, obj.Labels, map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: containerID}); err != nil {
+			if err := verifyOwnership("secret", obj.Name, obj.Labels, map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: containerID}); err != nil {
 				return changed, err
 			}
 			if mark(obj) {

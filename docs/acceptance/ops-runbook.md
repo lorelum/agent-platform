@@ -366,3 +366,7 @@ inputs/collector 必须使用创建时 CP 镜像 digest，不能用可变 tag �
 执行失败原因排查：Secret/Pod 创建失败记录 `create_failed`，排查 API Server、RBAC 与准入拒绝；`authorization_lost` 和 `pod_lost` 分别表示授权与已创建 Pod 丢失。真实 UID/spec 冲突仍需人工处理，不收养或误删替换资源。
 
 网关收尾约束（PR #271）：配置仅来自 K8s Secret，static 启动方式和 `/admin/metrics` 已删除；配置源状态、健康探测与错误日志仍保留。CP 不再写前探测旧网关能力，仅支持 persist-first 网关，写后确认和结果未知表达保留。此清理尚未部署，以上 v2.24 live 记录不代表清理后版本的实机验收。
+
+## 常驻 Paseo 身份升级（#285）
+
+部署带 #285 的 CP 前，停止 CP 写者并按[Paseo 身份迁移手册](paseo-identity.md)处理已有实例：原身份导入 immutable Secret、显式停算力切换只读文件挂载、核验后清理旧 PVC 副本。旧实例不会由日常协调自动迁移；切换前告知 Pod 替换及非 PVC 环境丢失风险。缺失/冲突不得通过生成新身份或自动重建兜底。该手册记录源码/本地镜像验证，不是现网迁移已完成的证明。

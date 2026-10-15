@@ -31,6 +31,16 @@ func (c *Client) Resume(ctx context.Context, spec WorkerSpec, refs ObjectRefs) (
 	if err := c.validateRetained(ctx, spec, bundle); err != nil {
 		return ObjectRefs{}, err
 	}
+	dep, err := c.getDeployment(ctx, ordered)
+	if err != nil {
+		return ObjectRefs{}, err
+	}
+	if err := validatePaseoIdentityMount(dep, spec.ContainerID); err != nil {
+		return ObjectRefs{}, err
+	}
+	if err := c.readPaseoIdentity(ctx, spec); err != nil {
+		return ObjectRefs{}, err
+	}
 	// Release deliberately revokes this owned, disposable credential only.
 	if _, err := c.GetOrCreateIPCToken(ctx, spec.ContainerID); err != nil {
 		return ObjectRefs{}, err
@@ -207,6 +217,11 @@ func validateRetainedDeployment(spec WorkerSpec, bundle *renderedBundle, dep *ap
 		return fmt.Errorf("%w: retained deployment PVC identities drift", ErrSpecDrift)
 	}
 	for _, want := range wantPod.Volumes {
+		// Identity is checked separately before Pod mutations; config-only updates
+		// must remain available to unmigrated workers without changing their Pod.
+		if want.Name == paseoIdentityVolume {
+			continue
+		}
 		if want.PersistentVolumeClaim == nil && want.ConfigMap == nil && want.Secret == nil {
 			continue
 		}

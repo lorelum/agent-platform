@@ -61,6 +61,8 @@ spec:
             secretKeyRef:
               key: paseo-password
               name: happy-secrets
+        - name: PASEO_HOME
+          value: /root/.paseo
         image: ghcr.io/lorelum/agent-platform/codex-worker:baseline-v2.15
         imagePullPolicy: IfNotPresent
         livenessProbe:
@@ -98,6 +100,10 @@ spec:
           name: codex-home
         - mountPath: /root/.paseo
           name: paseo-home
+        - mountPath: /root/.paseo/daemon-keypair.json
+          name: paseo-identity
+          readOnly: true
+          subPath: daemon-keypair.json
         - mountPath: /etc/codex-config
           name: codex-config
           readOnly: true
@@ -121,6 +127,13 @@ spec:
       - name: ipc-token
         secret:
           secretName: ctr-golden-ipc
+      - name: paseo-identity
+        secret:
+          defaultMode: 256
+          items:
+          - key: daemon-keypair.json
+            path: daemon-keypair.json
+          secretName: ctr-golden-paseo-identity
 status: {}
 ---
 apiVersion: v1
