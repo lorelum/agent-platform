@@ -31,10 +31,11 @@ spec:
           set -e
           mkdir -p /root/.codex /root/.paseo
           # 首次初始化或迁移旧平台链接；PVC 上的用户配置不覆盖。
-          if [ -L /root/.codex/config.toml ]; then
+          if [ -L /root/.codex/config.toml ] &&
+             [ "$(readlink /root/.codex/config.toml)" = /etc/codex-config/config.toml ]; then
             rm /root/.codex/config.toml
           fi
-          if [ ! -e /root/.codex/config.toml ]; then
+          if [ ! -e /root/.codex/config.toml ] && [ ! -L /root/.codex/config.toml ]; then
             cp /etc/codex-config/config.toml /root/.codex/config.toml
           fi
           # —— paseo daemon 配置初始化（手机通道，#32）——

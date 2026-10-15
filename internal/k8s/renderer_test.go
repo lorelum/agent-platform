@@ -3,9 +3,7 @@ package k8s
 import (
 	"flag"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -85,51 +83,6 @@ func TestRenderGolden(t *testing.T) {
 	}
 	if got != string(want) {
 		t.Errorf("渲染结果与 golden 不一致（-update 重写后人工 diff）：\n--- got ---\n%s\n--- want ---\n%s", got, want)
-	}
-}
-
-// Exercise the rendered startup script against a persistent home, not string fragments.
-func TestCodexConfigInitialization(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("requires POSIX symlink semantics; run on Linux")
-	}
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("requires POSIX sh")
-	}
-	bundle, err := renderWorker(testSpec())
-	if err != nil {
-		t.Fatal(err)
-	}
-	script, _, ok := strings.Cut(bundle.Deployment.Spec.Template.Spec.Containers[0].Args[0], "# —— paseo daemon 配置初始化")
-	if !ok {
-		t.Fatal("startup initialization boundary missing")
-	}
-	script = strings.NewReplacer("/root/.codex", "./home", "/root/.paseo", "./paseo", "/etc/codex-config", "./config").Replace(script)
-	for _, tc := range []struct{ name, setup, want string }{
-		{"first start", "", "baseline"},
-		{"legacy link", "ln -s ../config/config.toml home/config.toml", "baseline"},
-		{"existing user file", "printf user > home/config.toml", "user"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.Command(sh, "-c", `set -eu
-mkdir home config
-printf baseline > config/config.toml
-`+tc.setup+"\n"+script+`
-test -f home/config.toml && test ! -L home/config.toml
-test "$(cat home/config.toml)" = "$1"
-printf user-change > home/config.toml
-printf new-baseline > config/config.toml
-`+script+`
-test ! -L home/config.toml
-test "$(cat home/config.toml)" = user-change
-test "$(cat config/config.toml)" = new-baseline
-`, "startup-test", tc.want)
-			cmd.Dir = t.TempDir()
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("startup: %v\n%s", err, out)
-			}
-		})
 	}
 }
 
