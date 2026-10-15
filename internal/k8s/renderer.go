@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"text/template"
 
+	"github.com/lorelum/agent-platform/internal/paseo"
 	"github.com/lorelum/agent-platform/internal/workerimage"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -174,6 +175,9 @@ func validateSpec(spec *WorkerSpec) error {
 	}
 	seen := map[string]bool{}
 	for _, ref := range spec.SecretRefs {
+		if ref.EnvVar == "PASEO_HOME" {
+			return fmt.Errorf("%w: PASEO_HOME is bound to the identity mount", ErrInvalidSpec)
+		}
 		if !envVarNameRe.MatchString(ref.EnvVar) {
 			return fmt.Errorf("%w: secret ref env var %q 不合法", ErrInvalidSpec, ref.EnvVar)
 		}
@@ -222,24 +226,32 @@ func platformLabels(spec WorkerSpec) map[string]string {
 }
 
 type deploymentParams struct {
-	ID            string
-	Image         string
-	CPURequest    string
-	MemoryRequest string
-	CPULimit      string
-	MemoryLimit   string
-	SecretRefs    []SecretRef
+	PaseoHome             string
+	PaseoIdentitySecret   string
+	PaseoIdentityPath     string
+	PaseoIdentityFilename string
+	ID                    string
+	Image                 string
+	CPURequest            string
+	MemoryRequest         string
+	CPULimit              string
+	MemoryLimit           string
+	SecretRefs            []SecretRef
 }
 
 func renderDeployment(spec WorkerSpec) (appsv1.Deployment, error) {
 	params := deploymentParams{
-		ID:            spec.ContainerID,
-		Image:         spec.Image.Repository + ":" + spec.Image.Tag,
-		CPURequest:    spec.Resources.Requests.CPU,
-		MemoryRequest: spec.Resources.Requests.Memory,
-		CPULimit:      spec.Resources.Limits.CPU,
-		MemoryLimit:   spec.Resources.Limits.Memory,
-		SecretRefs:    spec.SecretRefs,
+		PaseoHome:             paseo.IdentityHome,
+		PaseoIdentitySecret:   PaseoIdentitySecretName(spec.ContainerID),
+		PaseoIdentityPath:     paseo.IdentityPath,
+		PaseoIdentityFilename: paseo.IdentityFilename,
+		ID:                    spec.ContainerID,
+		Image:                 spec.Image.Repository + ":" + spec.Image.Tag,
+		CPURequest:            spec.Resources.Requests.CPU,
+		MemoryRequest:         spec.Resources.Requests.Memory,
+		CPULimit:              spec.Resources.Limits.CPU,
+		MemoryLimit:           spec.Resources.Limits.Memory,
+		SecretRefs:            spec.SecretRefs,
 	}
 	var buf bytes.Buffer
 	if err := deployTpl.Execute(&buf, params); err != nil {

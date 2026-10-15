@@ -76,8 +76,8 @@ func TestProvisionCreatesAllObjects(t *testing.T) {
 		t.Fatalf("get dep: %v", err)
 	}
 	env := dep.Spec.Template.Spec.Containers[0].Env
-	if len(env) != 2 {
-		t.Fatalf("env 数量 = %d，应为 2（IPC_TOKEN_FILE + PASEO_PASSWORD）", len(env))
+	if len(env) != 3 {
+		t.Fatalf("env 数量 = %d，应为 3（IPC_TOKEN_FILE + PASEO_PASSWORD + PASEO_HOME）", len(env))
 	}
 	if env[0].Name != "IPC_TOKEN_FILE" || env[0].Value != "/etc/ipc/token" || env[0].ValueFrom != nil {
 		t.Errorf("IPC token 文件配置不符: %+v", env[0])

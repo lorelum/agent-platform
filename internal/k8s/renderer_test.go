@@ -244,8 +244,8 @@ func TestRenderBaselineContract(t *testing.T) {
 		t.Errorf("resources.limits 不符: %v", lm)
 	}
 	vols := bundle.Deployment.Spec.Template.Spec.Volumes
-	if len(vols) != 5 {
-		t.Fatalf("volumes 数量 = %d，应为 5（3 PVC + configMap + ipc secret）", len(vols))
+	if len(vols) != 6 {
+		t.Fatalf("volumes 数量 = %d，应为 6（3 PVC + ConfigMap + IPC Secret + Paseo identity Secret）", len(vols))
 	}
 	for _, v := range vols {
 		if v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == "" {
@@ -258,7 +258,7 @@ func TestRenderBaselineContract(t *testing.T) {
 	// owned ipc Secret 卷：目录投影（非 subPath），名字确定性派生。
 	var ipcVol *corev1.Volume
 	for i := range vols {
-		if vols[i].Secret != nil {
+		if vols[i].Name == "ipc-token" {
 			v := vols[i]
 			ipcVol = &v
 		}
@@ -289,7 +289,7 @@ func TestRenderSecretRefs(t *testing.T) {
 		t.Fatalf("renderWorker: %v", err)
 	}
 	env := bundle.Deployment.Spec.Template.Spec.Containers[0].Env
-	if len(env) != 2 {
+	if len(env) != 3 {
 		t.Fatalf("env 数量 = %d，应为 2（IPC_TOKEN_FILE + Paseo secretKeyRef）", len(env))
 	}
 	// 静态 env：IPC token 文件路径（值不是密钥——路径公开）。

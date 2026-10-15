@@ -87,7 +87,7 @@ func newClient(cs kubernetes.Interface, namespace string) (*Client, error) {
 	return &Client{clientset: cs, namespace: namespace}, nil
 }
 
-// Provision 按 ConfigMap → PVC×3 → Service → owned IPC Secret → Deployment
+// Provision 按身份 Secret → ConfigMap → PVC×3 → Service → owned IPC Secret → Deployment
 // 顺序幂等创建。已存在且归属一致 → 校验即成功（不 patch spec，drift 修复归
 // M2-b3）；归属不一致 → ErrConflict；中途失败不回滚，重试从缺对象继续。
 func (c *Client) Provision(ctx context.Context, spec WorkerSpec) (ObjectRefs, error) {
@@ -100,6 +100,9 @@ func (c *Client) Provision(ctx context.Context, spec WorkerSpec) (ObjectRefs, er
 		return ObjectRefs{}, err
 	}
 	refs := bundle.refs(spec.Namespace)
+	if err := c.provisionPaseoIdentity(ctx, spec, bundle); err != nil {
+		return refs, err
+	}
 
 	if err := c.ensureObject(ctx, "configmap", bundle.ConfigMap.Name, bundle.ConfigMap.Labels,
 		func(ctx context.Context) (metav1.Object, error) {
@@ -165,6 +168,9 @@ func (c *Client) ensureDeployment(ctx context.Context, want *appsv1.Deployment) 
 	}
 	if err := verifyOwnership("deployment", dep.Name, dep.Labels, want.Labels); err != nil {
 		return classifyProvisionError("deployment", err)
+	}
+	if err := validatePaseoIdentityMount(dep, want.Labels[LabelContainerID]); err != nil {
+		return err
 	}
 	if !reflect.DeepEqual(dep.Spec.Replicas, want.Spec.Replicas) {
 		replicas := want.Spec.Replicas
@@ -275,6 +281,16 @@ func (c *Client) Adopt(ctx context.Context, spec WorkerSpec) (ObjectRefs, error)
 			return refs, err
 		}
 	}
+	dep, err := c.getDeployment(ctx, refs)
+	if err != nil {
+		return refs, err
+	}
+	if err := validatePaseoIdentityMount(dep, spec.ContainerID); err != nil {
+		return refs, err
+	}
+	if err := c.readPaseoIdentity(ctx, spec); err != nil {
+		return refs, err
+	}
 	return refs, nil
 }
 
@@ -304,6 +320,17 @@ func (c *Client) Restart(ctx context.Context, ref ObjectRefs) error {
 	if err != nil {
 		return err
 	}
+	id := ref.ContainerID
+	if id == "" {
+		id = ref.Deployment
+	}
+	if err := validatePaseoIdentityMount(dep, id); err != nil {
+		return err
+	}
+	spec := WorkerSpec{ContainerID: id, Framework: dep.Labels[LabelFramework], ExistingRefs: &ref}
+	if err := c.readPaseoIdentity(ctx, spec); err != nil {
+		return err
+	}
 	if dep.Spec.Template.Annotations == nil {
 		dep.Spec.Template.Annotations = map[string]string{}
 	}
@@ -316,7 +343,7 @@ func (c *Client) Restart(ctx context.Context, ref ObjectRefs) error {
 }
 
 // DeleteWithPVCs 真删除（#117 deleting 路径）：三对象（先停 Pod）+ 三块 PVC +
-// owned IPC Secret，同款两阶段归属校验（任一不符全部中止）。PVC 删除带
+// owned IPC 与 Paseo 身份 Secret，同款两阶段归属校验（任一不符全部中止）。PVC 删除带
 // pvc-protection finalizer，Pod 终止后异步完成——deleting 为瞬态（ADR 0013
 // 行随 purge 删除），不依赖其同步完成。
 //
@@ -326,6 +353,13 @@ func (c *Client) Restart(ctx context.Context, ref ObjectRefs) error {
 // 对象（防过期/损坏引用误删陌生对象）；对象不存在保持幂等。
 func (c *Client) DeleteWithPVCs(ctx context.Context, ref ObjectRefs) error {
 	targets := c.deleteTargetsBase(ctx, ref)
+	id := ref.ContainerID
+	if id == "" {
+		id = ref.Deployment
+	}
+	identityRef := ref
+	identityRef.Secret = PaseoIdentitySecretName(id)
+	targets = append(targets, c.secretTarget(ctx, identityRef))
 	for _, pvc := range ref.PVCs {
 		targets = append(targets, c.pvcTarget(ctx, ref, pvc))
 	}
@@ -398,6 +432,9 @@ func (c *Client) deleteTargets(ctx context.Context, ref ObjectRefs, targets []de
 		LabelManagedBy:   ManagedByValue,
 		LabelContainerID: ref.Deployment,
 		LabelWorker:      ref.Deployment,
+	}
+	if ref.ContainerID != "" {
+		want[LabelContainerID] = ref.ContainerID
 	}
 	// 阶段一：读取 + 归属校验；不存在 = 已删除（幂等跳过）。
 	var toDelete []int
