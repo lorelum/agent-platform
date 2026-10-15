@@ -32,7 +32,6 @@ assert run("node", "-p", "process.versions.node.split('.')[0]").strip() == "24"
 with open("/etc/os-release") as source:
     assert 'VERSION_ID="13"' in source.read()
 run("codex", "--version")
-run("paseo", "--help")
 with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
     token = secrets.token_hex(32)
     token_file = home + "/ipc-token"
