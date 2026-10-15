@@ -1014,3 +1014,7 @@ func TestReconcilerVisitsReleasedWithZeroReplicas(t *testing.T) {
 		t.Fatalf("对象缺失的 released 容器应保持 released（不打 failed），got=%+v err=%v", got, err)
 	}
 }
+
+func (f *fakeOperator) ReconcileConfig(ctx context.Context, spec k8s.WorkerSpec) (k8s.ReconcileResult, error) {
+	return f.Reconcile(ctx, spec)
+}

@@ -185,9 +185,9 @@ type activateCatalogProfileRequest struct {
 }
 
 // handleActivateCatalogProfile 激活 catalog profile（异步 202 语义）：受理
-// 校验通过即返回，链体（DB 期望态 → CM patch → pod 内热载；IPC 不可用退回
-// pod 重建 → Ready → IPC 重注册，#174 / ADR 0014）在后台执行，完成/失败经
-// 审计事件（container.catalog.activated / failed / reload_fallback）可查。
+// 校验通过即返回，链体（DB 期望态 → CM patch → Paseo 进程操作与模型可见性
+// 确认）在后台执行；失败或结果未知均保留 Pod，不回退重建。完成/失败经
+// 审计事件（container.catalog.activated / failed）可查。
 func (s *Server) handleActivateCatalogProfile(w http.ResponseWriter, r *http.Request) {
 	if s.creator == nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "container orchestration unavailable")
@@ -233,18 +233,20 @@ func (s *Server) handleGetCatalogActivation(w http.ResponseWriter, r *http.Reque
 	if found {
 		resp["at"] = rec.CreatedAt
 		var d struct {
-			Profile   string `json:"profile"`
-			Mode      string `json:"mode"`
-			Restarted *bool  `json:"restarted"`
-			Err       string `json:"err"`
+			Profile      string `json:"profile"`
+			Mode         string `json:"mode"`
+			Restarted    *bool  `json:"restarted"`
+			Verification string `json:"verification"`
+			Err          string `json:"err"`
 		}
 		// detail 为可选字段组合；坏 JSON 不阻断回读（按缺省呈现）
 		if jsonErr := json.Unmarshal([]byte(rec.DetailJSON), &d); jsonErr != nil {
 			d = struct {
-				Profile   string `json:"profile"`
-				Mode      string `json:"mode"`
-				Restarted *bool  `json:"restarted"`
-				Err       string `json:"err"`
+				Profile      string `json:"profile"`
+				Mode         string `json:"mode"`
+				Restarted    *bool  `json:"restarted"`
+				Verification string `json:"verification"`
+				Err          string `json:"err"`
 			}{}
 		}
 		switch rec.Action {
@@ -255,6 +257,9 @@ func (s *Server) handleGetCatalogActivation(w http.ResponseWriter, r *http.Reque
 			resp["status"] = "activated"
 			resp["profileId"] = d.Profile
 			resp["mode"] = d.Mode
+			if d.Verification == "paseo-model-list" {
+				resp["verification"] = d.Verification
+			}
 			if d.Restarted != nil {
 				resp["restarted"] = *d.Restarted
 			}

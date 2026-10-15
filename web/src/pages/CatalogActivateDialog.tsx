@@ -13,34 +13,26 @@ import { entriesOf } from '../catalog';
 
 type CatalogProfile = Schemas['CatalogProfile'];
 
-/** 终态渲染（#174）：mode × restarted → 语义化标题与说明（activated/failed）。 */
+/** New verification evidence must not be inferred from historical activation modes. */
 function ActivationOutcome({ status }: { status: Schemas['CatalogActivationStatus'] }) {
   if (status.status === 'failed') {
     return (
       <div className="banner banner-warn" role="alert">
         <div className="banner-title">激活失败</div>
-        <div>链体失败：{status.failedReason ?? '未知原因（见审计 container.catalog.failed）'}。期望态已写、不自动回滚——修正后可重新激活。</div>
+        <div>未确认生效：{status.failedReason ?? '未知原因（见审计 container.catalog.failed）'}。配置可能已下发或进程已重启；Pod 保留、不自动回滚或重建。修正后可显式重试，任务不会自动续跑。</div>
       </div>
     );
   }
-  if (status.mode === 'full-rebuild') {
+  if (status.verification !== 'paseo-model-list') {
     return (
-      <div className="banner banner-warn" role="note">
-        <div className="banner-title">已生效：退回了一次 pod 重建</div>
-        <div>热载通道不可用（如 worker 镜像未升级 / 通道超时），链体已退回全量 pod 重建完成——PVC 与对象保留，容器可写层（手装工具）会丢失。</div>
-      </div>
-    );
-  }
-  if (status.restarted === false) {
-    return (
-      <InfoBanner title="已生效：内容已一致，未重启">
-        <div>期望 catalog 与当前生效内容相同（幂等重入），未触发任何重启，服务零中断。</div>
+      <InfoBanner title="历史激活记录">
+        <div>模式：{status.mode ?? '未知'}；此记录没有 Paseo 模型目录可见性证据，不能据此确认当前目录生效。新激活不会自动重建 Pod。</div>
       </InfoBanner>
     );
   }
   return (
-    <InfoBanner title="已生效：pod 内重启完成">
-      <div>codex/paseo 进程已在 pod 内重启并加载新 catalog——pod 未重建、容器内已装工具保留；在途对话曾被短暂中断。</div>
+    <InfoBanner title="已确认：Paseo 模型目录可见">
+      <div>文件 hash 匹配、Paseo 重启命令完成，且通过 Paseo 确认期望模型可见。Pod 未重建；不代表中断的任务已续跑。</div>
     </InfoBanner>
   );
 }
@@ -116,7 +108,7 @@ export function ActivateDialog({
   }, [loadContainers]);
 
   // 生效结果轮询（#174）：2s 间隔回读审计推导状态至终态；4min 兜底超时
-  //（热载预算 ~3.5min、兜底全量重建更长——超时只降级提示）。单次读取失败
+  //（文件刷新与模型确认预算约 4min——超时只降级提示）。单次读取失败
   // 不终止轮询（网络抖动容忍）；弹窗关闭即清理，不留后台常驻请求。
   useEffect(() => {
     if (accepted === null || finalStatus !== null) return;
@@ -171,7 +163,7 @@ export function ActivateDialog({
     setError(null);
     try {
       // 202 受理制：受理校验通过即返回，链体后台执行（DB 期望态 → ConfigMap →
-      // pod 内热载，IPC 不可用退回 pod 重建，#174 / ADR 0014）
+      // 仅 Pod 内进程操作，不回退 Pod 重建，#275）
       await withNetworkGuard(() => activateProfile(selected, profile.id));
       setFinalStatus(null);
       setPollTimedOut(false);
@@ -199,12 +191,12 @@ export function ActivateDialog({
           ) : (
             <InfoBanner title="激活已受理（202），正在生效…">
               <div>
-                容器 {accepted} 的 catalog 链体在后台执行：在 pod 内重启 codex/paseo 进程生效——
-                pod 不重建、容器内已装工具不丢失；仅热载通道不可用（如 worker 镜像未升级）时退回一次 pod 重建。
+                容器 {accepted} 的 catalog 链体在后台执行：等待文件刷新、重启 Paseo、确认模型可见。
+                失败或结果未知均保留 Pod，不自动重建。
               </div>
               <div className="banner-meta">
                 {pollTimedOut
-                  ? '回读超时（4 分钟）——链体可能仍在执行（兜底 pod 重建路径较慢），结果可稍后在容器详情页刷新确认。'
+                  ? '回读超时（4 分钟）——链体可能仍在执行；尚未确认生效，不会自动重建 Pod，结果可稍后在容器详情页刷新确认。'
                   : '每 2 秒回读一次生效状态，终态（成功 / 失败）自动展示。'}
               </div>
             </InfoBanner>
@@ -218,7 +210,7 @@ export function ActivateDialog({
       ) : (
         <div className="stack">
           <p className="muted">
-            把「{profile.name}」（{profile.id}）下发到目标容器。
+            把「{profile.name}」（{profile.id}）下发到目标容器。此操作将重启 Paseo 并中断交互（包括电脑端）；正在执行的任务不会自动续跑。Pod 与容器可写层保留，失败或结果未知时不会自动重建。
           </p>
           <p className="muted">
             {boundAlias !== null ? (
@@ -258,7 +250,7 @@ export function ActivateDialog({
                 emptyText="没有匹配的容器"
                 options={containers.map((c) => {
                   const statusAvailable = c.status === 'running';
-                  const frameworkAvailable = c.framework === profile.framework;
+                  const frameworkAvailable = c.framework === 'codex' && profile.framework === 'codex';
                   const available = statusAvailable && frameworkAvailable;
                   const note = !statusAvailable
                     ? statusLabel(c.status)
@@ -282,8 +274,8 @@ export function ActivateDialog({
               />
             )}
           </label>
-          {containers !== null && !containers.some((c) => c.status === 'running' && c.framework === profile.framework) ? (
-            <p className="muted">当前没有与 profile 框架匹配的运行中容器，只有 running 且框架为 {profile.framework} 的容器可以激活。</p>
+          {containers !== null && !containers.some((c) => c.status === 'running' && c.framework === 'codex' && profile.framework === 'codex') ? (
+            <p className="muted">当前没有可激活的运行中 Codex 容器；catalog 激活仅支持 Codex。</p>
           ) : null}
 
           {checkPending ? <p className="muted">正在校验模型是否在当前上游名单中…校验完成前不可激活（拉取失败则不阻断）。</p> : null}

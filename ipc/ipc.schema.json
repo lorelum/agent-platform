@@ -13,8 +13,8 @@
         "id": { "type": "integer" },
         "method": {
           "type": "string",
-          "enum": ["hello", "ping", "agent/status", "agent/reload-catalog"],
-          "description": "Worker diagnostics/catalog reload only. agent/status reports appServer (connected/disconnected/unknown) and authenticated connections; absence of activity counters is not zero."
+          "enum": ["hello", "ping", "agent/status", "agent/apply-codex-catalog"],
+          "description": "Worker diagnostics/catalog reload only. agent/status reports only authenticated connections; apply-codex-catalog succeeds only with catalogSHA256 and verification=paseo-model-list after file hash match, Paseo process restart and model visibility confirmation; absence of activity counters is not zero."
         },
         "params": { "$ref": "#/definitions/params" }
       }
@@ -51,6 +51,17 @@
     }
   ],
   "definitions": {
+    "catalogActivationResult": {
+      "description": "agent/apply-codex-catalog result: only file hash match, Paseo process operation and matching provider model IDs constitute success. Not session recovery or verification of every catalog field. Legacy agent/reload-catalog is unsupported; never rebuild on error.",
+      "type": "object",
+      "required": ["restarted", "catalogSHA256", "verification"],
+      "properties": {
+        "restarted": { "const": true },
+        "catalogSHA256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "verification": { "const": "paseo-model-list" }
+      },
+      "additionalProperties": false
+    },
     "error": {
       "type": "object",
       "required": ["code", "message"],
@@ -67,7 +78,7 @@
         "catalogSHA256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$",
-          "description": "期望 model-catalog.json 内容的 sha256（hex，仅 agent/reload-catalog）。agent-runtime 以 pod 内文件 hash 匹配为进程重启前置——kubelet 刷新窗口内不得重读旧 catalog（#174）。"
+          "description": "期望 model-catalog.json 内容的 sha256（hex，仅 agent/apply-codex-catalog）。agent-runtime 以 pod 内文件 hash 匹配为进程重启前置——kubelet 刷新窗口内不得重读旧 catalog（#174）。"
         }
       }
     },

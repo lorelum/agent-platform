@@ -13,40 +13,32 @@ import (
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
-// catalogOperator 记录调用序并可控 Reconcile Changed / 错误（激活链测试）。
+// catalogOperator records orchestration intent; client-go fake tests cover actual resource writes.
 type catalogOperator struct {
 	*fakeOperator
 	mu           sync.Mutex
 	seq          []string
-	changed      []bool // 每次 Reconcile 的 Changed 返回（缺省 true）
 	reconcileErr error
-	restartErr   error
 	lastSpec     k8s.WorkerSpec
 }
 
-func (o *catalogOperator) Reconcile(_ context.Context, spec k8s.WorkerSpec) (k8s.ReconcileResult, error) {
+func (o *catalogOperator) ReconcileConfig(_ context.Context, spec k8s.WorkerSpec) (k8s.ReconcileResult, error) {
 	o.mu.Lock()
-	o.seq = append(o.seq, "reconcile")
+	o.seq = append(o.seq, "config")
 	o.lastSpec = spec
-	idx := len(o.seq) - 1
-	changed := true
-	if o.changed != nil {
-		changed = o.changed[min(idx, len(o.changed)-1)]
-	}
 	err := o.reconcileErr
 	o.mu.Unlock()
 	if err != nil {
 		return k8s.ReconcileResult{}, err
 	}
-	return k8s.ReconcileResult{Refs: refsFor(spec), Changed: changed, ConfigMapChanged: changed}, nil
+	return k8s.ReconcileResult{Refs: refsFor(spec), Changed: true, ConfigMapChanged: true}, nil
 }
 
 func (o *catalogOperator) Restart(_ context.Context, _ k8s.ObjectRefs) error {
 	o.mu.Lock()
 	o.seq = append(o.seq, "restart")
-	err := o.restartErr
 	o.mu.Unlock()
-	return err
+	return nil
 }
 
 func (o *catalogOperator) calls() []string {
@@ -213,91 +205,6 @@ func TestWorkerSpecProfileFailClosed(t *testing.T) {
 	}
 }
 
-// TestActivateCatalogProfileChain 完整激活链（#111）：DB 期望态 → Reconcile
-// patch CM → Changed 时一次重建 → Ready → IPC 重注册。
-func TestActivateCatalogProfileChain(t *testing.T) {
-	store := openLifecycleStore(t)
-	seedProfile(t, store, "prof-a")
-	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-run", Name: "runner", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
-		t.Fatal(err)
-	}
-	op := &catalogOperator{fakeOperator: &fakeOperator{}}
-	waiter := &countingWaiter{}
-	reg := &fakeRegistrar{}
-	creator := NewCreator(store, op, waiter, reg, lifecycleConfig(), nil)
-
-	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-a"); err != nil {
-		t.Fatal(err)
-	}
-	waitCalls(t, op.calls, "reconcile", "restart")
-
-	// DB 期望态已写（顺序硬约束的「先」半边，写后断言足够证明先于链完成）
-	got, err := store.GetContainer(ctx, "ctr-run")
-	if err != nil || got.CatalogProfileID != "prof-a" {
-		t.Fatalf("绑定未落库: %+v err=%v", got, err)
-	}
-	// Reconcile 收到的 spec 即渲染后的期望态（CM patch 与 DB 同源）
-	spec := op.spec()
-	var doc struct {
-		Models []struct {
-			Slug string `json:"slug"`
-		} `json:"models"`
-	}
-	if err := json.Unmarshal([]byte(spec.Config.ModelCatalogJSON), &doc); err != nil || len(doc.Models) != 1 || doc.Models[0].Slug != "gpt-5.6-luna" {
-		t.Fatalf("Reconcile spec 未携带 profile catalog: %v %s", err, spec.Config.ModelCatalogJSON)
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	registered, _ := reg.counts()
-	for waiter.count() < 1 || registered < 1 {
-		if time.Now().After(deadline) {
-			t.Fatalf("WaitReady=%d Register=%d，完成判据未走完", waiter.count(), registered)
-		}
-		time.Sleep(5 * time.Millisecond)
-		registered, _ = reg.counts()
-	}
-}
-
-// TestActivateIdempotentSkipsRestart 重复激活幂等（#111 验收）：CM 已与期望态
-// 一致（Changed=false）时不再触发重建窗口。
-func TestActivateIdempotentSkipsRestart(t *testing.T) {
-	store := openLifecycleStore(t)
-	seedProfile(t, store, "prof-a")
-	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-run", Name: "runner", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
-		t.Fatal(err)
-	}
-	op := &catalogOperator{fakeOperator: &fakeOperator{}, changed: []bool{false}}
-	reg := &fakeRegistrar{}
-	creator := NewCreator(store, op, &countingWaiter{}, reg, lifecycleConfig(), nil)
-
-	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-a"); err != nil {
-		t.Fatal(err)
-	}
-	waitCalls(t, op.calls, "reconcile")
-	deadline := time.Now().Add(1 * time.Second)
-	for {
-		c, err := store.GetContainer(ctx, "ctr-run")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if c.CatalogProfileID == "prof-a" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("绑定未落库")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	time.Sleep(50 * time.Millisecond) // 链应已完成（无 restart/wait/register 后续）
-	if calls := op.calls(); len(calls) != 1 {
-		t.Fatalf("重复激活不应重启，调用序=%v", calls)
-	}
-	if registered, _ := reg.counts(); registered != 0 {
-		t.Fatalf("不应重注册，register=%d", registered)
-	}
-}
-
 // TestActivateMidChainFailureSurfaced CM patch 失败：DB 绑定保留（不自动
 // 回滚）、无 restart/register（不静默半完成），失败显式暴露给调用方日志/审计。
 func TestActivateMidChainFailureSurfaced(t *testing.T) {
@@ -314,7 +221,7 @@ func TestActivateMidChainFailureSurfaced(t *testing.T) {
 	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-a"); err != nil {
 		t.Fatal(err) // 受理成功（202 语义），失败在后台链
 	}
-	waitCalls(t, op.calls, "reconcile")
+	waitCalls(t, op.calls, "config")
 	time.Sleep(50 * time.Millisecond)
 	got, err := store.GetContainer(ctx, "ctr-run")
 	if err != nil || got.CatalogProfileID != "prof-a" {
@@ -360,6 +267,16 @@ func TestActivateValidationRejects(t *testing.T) {
 	}
 	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-zero"); !errors.Is(err, k8s.ErrInvalidSpec) {
 		t.Fatalf("零值字段条目期望受理拒绝（全深度校验），got %v", err)
+	}
+	seedLifecycleImage(t, store, "pi", "ghcr.io/example/pi-worker", "baseline-v2.15")
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-pi", Name: "pi", Framework: "pi", Status: "running", ConfigJSON: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateCatalogProfile(ctx, &storage.CatalogProfile{ID: "prof-pi", Framework: "pi", Name: "pi", DataJSON: `{}`}); err != nil {
+		t.Fatal(err)
+	}
+	if err := creator.ActivateCatalogProfile(ctx, "ctr-pi", "prof-pi"); !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("non-Codex catalog activation must be rejected: %v", err)
 	}
 	got, err := store.GetContainer(ctx, "ctr-run")
 	if err != nil || got.CatalogProfileID != "" {
@@ -414,75 +331,36 @@ func TestActivateInPodReload(t *testing.T) {
 	}
 }
 
-// TestActivateReloadFallbackToRebuild（#174）：热载失败（IPC 不可用/超时/
-// supervisorctl 失败统一形态）→ 退回全量 pod 重建（restart + WaitReady +
-// 重注册），不静默半完成。
-func TestActivateReloadFallbackToRebuild(t *testing.T) {
-	store := openLifecycleStore(t)
-	seedProfile(t, store, "prof-a")
-	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-run", Name: "runner", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
-		t.Fatal(err)
-	}
-	op := &catalogOperator{fakeOperator: &fakeOperator{}}
-	waiter := &countingWaiter{}
-	reg := &fakeRegistrar{}
-	reloader := &fakeReloader{err: errors.New("ipc unavailable")}
-	creator := NewCreator(store, op, waiter, reg, lifecycleConfig(), nil)
-	creator.SetCatalogReloader(reloader)
-
-	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-a"); err != nil {
-		t.Fatal(err)
-	}
-	waitCalls(t, op.calls, "reconcile", "restart")
-	deadline := time.Now().Add(2 * time.Second)
-	registered, _ := reg.counts()
-	for waiter.count() < 1 || registered < 1 {
-		if time.Now().After(deadline) {
-			t.Fatalf("WaitReady=%d Register=%d，兜底重建未走完", waiter.count(), registered)
-		}
-		time.Sleep(5 * time.Millisecond)
-		registered, _ = reg.counts()
-	}
-}
-
-// TestActivateReloadIdempotent（#174）：重复激活且 TS 侧已生效（restarted=false
-// 应答，CM 未变）→ 热载通道被调用但零重启零重建——幂等判定在 TS lastApplied，
-// CP 不吃重建窗口。
-func TestActivateReloadIdempotent(t *testing.T) {
-	store := openLifecycleStore(t)
-	seedProfile(t, store, "prof-a")
-	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-run", Name: "runner", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
-		t.Fatal(err)
-	}
-	op := &catalogOperator{fakeOperator: &fakeOperator{}, changed: []bool{false}}
-	waiter := &countingWaiter{}
-	reg := &fakeRegistrar{}
-	reloader := &fakeReloader{restarted: false}
-	creator := NewCreator(store, op, waiter, reg, lifecycleConfig(), nil)
-	creator.SetCatalogReloader(reloader)
-
-	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-a"); err != nil {
-		t.Fatal(err)
-	}
-	waitCalls(t, op.calls, "reconcile")
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if calls, _ := reloader.snapshot(); calls == 1 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("热载通道未被调用（CM 未变也应调用——幂等判定在 TS 侧）")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	time.Sleep(50 * time.Millisecond)
-	if calls := op.calls(); len(calls) != 1 {
-		t.Fatalf("幂等重入不应重建，调用序=%v", calls)
-	}
-	if registered, _ := reg.counts(); registered != 0 || waiter.count() != 0 {
-		t.Fatalf("幂等重入不应 WaitReady/Register：wait=%d register=%d", waiter.count(), registered)
+// Catalog failure never escalates to destructive resource operations, including old workers.
+func TestActivateFailurePreservesPod(t *testing.T) {
+	for _, failure := range []string{"missing reloader", "worker failure"} {
+		t.Run(failure, func(t *testing.T) {
+			store := openLifecycleStore(t)
+			seedProfile(t, store, "prof-a")
+			ctx := context.Background()
+			if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-run", Name: "runner", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
+				t.Fatal(err)
+			}
+			op := &catalogOperator{fakeOperator: &fakeOperator{}}
+			waiter := &countingWaiter{}
+			reg := &fakeRegistrar{}
+			creator := NewCreator(store, op, waiter, reg, lifecycleConfig(), nil)
+			if failure != "missing reloader" {
+				creator.SetCatalogReloader(&fakeReloader{err: errors.New(failure)})
+			}
+			if err := creator.activateCatalogProfileChain("ctr-run", "prof-a"); err == nil {
+				t.Fatal("failure must not be success")
+			}
+			if calls := op.calls(); len(calls) != 1 || calls[0] != "config" {
+				t.Fatalf("destructive operations: %v", calls)
+			}
+			if n, _ := reg.counts(); n != 0 || waiter.count() != 0 {
+				t.Fatal("failure must not rebuild/wait/register")
+			}
+			if mustContainer(t, store, "ctr-run").CatalogProfileID != "prof-a" {
+				t.Fatal("desired state must remain available for retry")
+			}
+		})
 	}
 }
 

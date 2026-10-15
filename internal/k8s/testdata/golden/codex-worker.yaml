@@ -37,9 +37,6 @@ spec:
           if [ ! -e /root/.codex/config.toml ]; then
             cp /etc/codex-config/config.toml /root/.codex/config.toml
           fi
-          # ws 鉴权 token：Secret env → 临时文件（不落 PVC/镜像）；缺失即启动失败
-          printf '%s' "${CODEX_WS_TOKEN:?happy-secrets missing codex-ws-token}" > /run/codex-ws-token
-          chmod 600 /run/codex-ws-token
           # —— paseo daemon 配置初始化（手机通道，#32）——
           # config.json 首启从 ConfigMap 模板写入 /root/.paseo（PVC 持久；
           # 已存在则保留运行期修改如配对/密码，不覆盖）。模板只做保守配置：
@@ -58,11 +55,6 @@ spec:
         env:
         - name: IPC_TOKEN_FILE
           value: /etc/ipc/token
-        - name: CODEX_WS_TOKEN
-          valueFrom:
-            secretKeyRef:
-              key: codex-ws-token
-              name: happy-secrets
         - name: PASEO_PASSWORD
           valueFrom:
             secretKeyRef:
@@ -71,20 +63,18 @@ spec:
         image: ghcr.io/lorelum/agent-platform/codex-worker:baseline-v2.15
         imagePullPolicy: IfNotPresent
         livenessProbe:
-          httpGet:
-            path: /healthz
-            port: 4500
           initialDelaySeconds: 30
           periodSeconds: 30
+          tcpSocket:
+            port: 4600
         name: codex
         ports:
-        - containerPort: 4500
         - containerPort: 6767
         - containerPort: 4600
         readinessProbe:
           httpGet:
-            path: /healthz
-            port: 4500
+            path: /api/health
+            port: 6767
           initialDelaySeconds: 15
           periodSeconds: 15
         resources:
@@ -143,9 +133,6 @@ metadata:
   name: ctr-golden
 spec:
   ports:
-  - name: ws
-    port: 4500
-    targetPort: 4500
   - name: paseo
     port: 6767
     targetPort: 6767

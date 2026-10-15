@@ -55,7 +55,7 @@ type ResourceSpec struct {
 // SecretRef Secret 引用（三元组）。渲染为 env.valueFrom.secretKeyRef，
 // Secret 明文不进入模板 / 渲染结果 / 日志（红线）。
 type SecretRef struct {
-	EnvVar     string // 容器内 env 变量名，如 CODEX_WS_TOKEN
+	EnvVar     string // 容器内 env 变量名，如 PASEO_PASSWORD
 	SecretName string // 如 happy-secrets
 	Key        string // 如 codex-ws-token
 }
@@ -138,6 +138,7 @@ type WorkerOperator interface {
 	Resume(ctx context.Context, spec WorkerSpec, refs ObjectRefs) (ObjectRefs, error)
 	Adopt(ctx context.Context, spec WorkerSpec) (ObjectRefs, error)
 	Reconcile(ctx context.Context, spec WorkerSpec) (ReconcileResult, error)
+	ReconcileConfig(ctx context.Context, spec WorkerSpec) (ReconcileResult, error)
 	ListManaged(ctx context.Context) ([]ObjectRefs, error)
 	MarkOrphan(ctx context.Context, ref ObjectRefs) (bool, error)
 	Scale(ctx context.Context, ref ObjectRefs, replicas int32) error

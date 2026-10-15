@@ -1,4 +1,4 @@
-/** agent/status diagnostics: exact response shape, app-server states and authenticated connections. */
+/** agent/status diagnostics: authenticated IPC connections only. */
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -18,13 +18,13 @@ function resultOf(line: string): Record<string, unknown> {
 }
 
 /** stdio 形态挂载（免鉴权）+ 状态方法注册。 */
-function setup(deps: { appServer: { connected: boolean } | null }): {
+function setup(): {
   server: IpcServer;
   send: (frame: Frame) => void;
   next: () => Promise<string>;
 } {
   const server = new IpcServer('test');
-  registerStatusHandlers(server, deps);
+  registerStatusHandlers(server);
   const input = new PassThrough();
   const output = new PassThrough();
   server.attach(input, output, () => undefined);
@@ -52,27 +52,10 @@ function setup(deps: { appServer: { connected: boolean } | null }): {
   };
 }
 
-// The exact shape is the IPC retirement promise, not a worker-idleness claim.
-for (const [appServer, state] of [
-  [{ connected: true }, 'connected'],
-  [{ connected: false }, 'disconnected'],
-  [null, 'unknown'],
-] as const) {
-  test(`agent/status: ${state}, no local activity counter`, async () => {
-    const { send, next } = setup({ appServer });
-    send({ id: 1, method: 'agent/status', params: {} });
-    const res = resultOf(await next());
-    assert.deepEqual(res, { appServer: state, connections: 1 });
-  });
-}
-
-test('状态响应不含凭据（无 token 字段）', async () => {
-  const { send, next } = setup({ appServer: { connected: true } });
+test('status reports IPC connections only, without retired WS state or credentials', async () => {
+  const { send, next } = setup();
   send({ id: 1, method: 'agent/status', params: {} });
-  const raw = await next();
-  assert.ok(!/token|secret|credential/i.test(raw), `状态响应疑似含凭据: ${raw}`);
-  const result = resultOf(raw);
-  assert.ok(!('token' in result));
+  assert.deepEqual(resultOf(await next()), { connections: 1 });
 });
 
 test('tcp 形态：connections 随认证连接 0|1', async () => {
@@ -81,7 +64,7 @@ test('tcp 形态：connections 随认证连接 0|1', async () => {
   server.requireAuth = true;
   const token = 'secret-token';
   server.tokenProvider = () => Buffer.from(token);
-  registerStatusHandlers(server, { appServer: null });
+  registerStatusHandlers(server);
   assert.equal(server.authenticatedConnections, 0);
   const port = await server.listen(0, '127.0.0.1');
 
@@ -108,7 +91,7 @@ test('tcp 形态：connections 随认证连接 0|1', async () => {
   await readLine(); // hello-ok
   sock.write(JSON.stringify({ id: 2, method: 'agent/status', params: {} }) + '\n');
   const res = resultOf(await readLine());
-  assert.deepEqual(res, { appServer: 'unknown', connections: 1 });
+  assert.deepEqual(res, { connections: 1 });
 
   sock.destroy();
   await server.close();

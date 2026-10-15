@@ -1023,3 +1023,7 @@ func TestRouteMethodsAndAllow(t *testing.T) {
 		})
 	}
 }
+
+func (f *httpFakeOperator) ReconcileConfig(ctx context.Context, spec k8s.WorkerSpec) (k8s.ReconcileResult, error) {
+	return f.Reconcile(ctx, spec)
+}

@@ -37,6 +37,8 @@
 | 0021 | [网关三协议分组与执行授权校验](./0021-gateway-protocol-groups-execution-auth.md) | Proposed（2026-10-08，#234；部分取代 0003/0010/0011，保留 0019） |
 | 0022 | [llm-gateway 按协议服务，不适配 agent](./0022-client-neutral-gateway.md) | Accepted（2026-10-13，#264；部分取代 0003/0021） |
 
+| 0023 | [常驻 Codex 只经 Paseo 交互，catalog 失败保留 Pod](./0023-paseo-resident-catalog.md) | Proposed（2026-10-15，#275；产品边界已授权，本地镜像验证通过，集群 live 待验） |
+
 ## 关联
 
 - 设计真源：飞书 AP-xx 系列（调研层决策，ADR 是其仓库内固化）

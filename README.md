@@ -1,6 +1,6 @@
 # AgentPlatform
 
-自托管 Agent 运行平台：Go 控制面负责 Kubernetes worker 资源生命周期、配置和运维；实际会话交互由 Paseo / 原生客户端直接访问 agent。入口为集群私有内网域 `*.agent.internal.lorelum.com`（RKE2 / ADR 0015），模型流量经集群内网关与中转接入。
+自托管 Agent 运行平台：Go 控制面负责 Kubernetes worker 资源生命周期、配置和运维；常驻会话交互统一经 Paseo（含电脑端）访问 agent。入口为集群私有内网域 `*.agent.internal.lorelum.com`（RKE2 / ADR 0015），模型流量经集群内网关与中转接入。
 
 ## 布局
 
@@ -29,12 +29,12 @@ React 运维控制台 → Go control-plane → Kubernetes worker 生命周期
                               │ TCP NDJSON IPC :4600
                               ▼
                       TS worker 运维 runtime
-                        ├─ app-server WS 连接诊断
-                        └─ catalog 文件生效与受控进程重启
-Paseo / 原生客户端 ───────────→ 原生 agent 会话（worker PVC 保存历史）
+                        ├─ 已认证 IPC 通道诊断
+                        └─ Codex catalog 下发、Paseo 进程操作与模型可见性确认
+Paseo 客户端 ─────→ Paseo daemon → 原生 agent 会话（worker PVC 保存历史）
 ```
 
-CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 worker 的算力，异步 `released→creating→running`；running 表示 Kubernetes 就绪及运维 IPC 握手成功，不保证原生交互健康。`agent/status` 的 appServer 状态独立诊断。会话治理退出与历史决策边界见 [ADR 0018](docs/adr/0018-retire-cp-sessions.md)。
+CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 worker 的算力，异步 `released→creating→running`；running 表示 Kubernetes 就绪及运维 IPC 握手成功，不保证原生交互健康。`agent/status` 仅报告已认证 IPC 连接，不表示原生交互健康。catalog 激活失败不自动重建 Pod；升级/回退边界见 [ADR 0023](docs/adr/0023-paseo-resident-catalog.md)。会话治理退出与历史决策边界见 [ADR 0018](docs/adr/0018-retire-cp-sessions.md)。
 
 ## 存储升级注意事项
 

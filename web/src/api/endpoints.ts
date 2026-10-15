@@ -203,7 +203,7 @@ export async function listUpstreamModels(alias?: string, protocol?: GatewayProto
 
 /**
  * 按容器激活 profile。202 受理制：受理校验通过即返回，链体（DB 期望态 →
- * ConfigMap patch → pod 内热载，IPC 不可用退回 pod 重建，#174）后台执行；
+ * ConfigMap patch → Paseo 进程操作与模型可见性确认；失败保留 Pod，#275）后台执行；
  * 生效结果经 getCatalogActivationStatus 轮询回读（#174 新增，取代旧「无
  * 已生效回读源」契约边界 #137）。
  */
