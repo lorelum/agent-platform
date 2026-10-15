@@ -41,6 +41,7 @@
 
 | 0024 | [按运行形态编排，按 agent 隔离原生知识](./0024-agent-module-boundaries.md) | Accepted（2026-10-15，#276；实施与验收见 #279、#280） |
 
+| 0025 | [常驻数据、镜像资产与容器可写层的责任边界](./0025-resident-data-and-assets.md) | Accepted（2026-10-16，#277） |
 | 0026 | [Paseo 稳定身份以专属 Secret 持久化](./0026-paseo-identity-secret.md) | Accepted（2026-10-16，#285；现网迁移待验） |
 
 ## 关联

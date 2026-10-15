@@ -63,3 +63,7 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 ## 许可
 
 Apache-2.0，见 [LICENSE](./LICENSE)。
+
+## 常驻环境保留边界
+
+工作区、普通配置与必要原生状态通过持久卷保留，敏感凭据以集群 Secret 为持久真源。平台必需工具来自镜像；非持久化路径的手装工具不保证跨容器替换或释放/唤醒保留。详见[常驻数据保留说明](docs/acceptance/resident-data-retention.md)。
