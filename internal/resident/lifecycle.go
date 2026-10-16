@@ -527,9 +527,11 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 		namespace = c.cfg.K8sNamespace
 	}
 	// strict stored-refs interpretation for supply/reconcile/retry: Complete is
-	// required before refs become a resume spec, malformed JSON fails closed, and
-	// names come only from stored fields rather than defaults. The best-effort
-	// refsFromStoredOrID path below intentionally has different semantics.
+	// required before refs become a resume spec, malformed JSON fails closed.
+	// Deployment/Service/ConfigMap/PVC names come only from stored fields rather
+	// than defaults; the IPC Secret name is derived from the container ID. The
+	// best-effort refsFromStoredOrID path below intentionally has different
+	// semantics.
 	var existingRefs *k8s.ObjectRefs
 	if container.K8sRefsJSON != "" {
 		var saved storage.K8sRefs
