@@ -194,7 +194,15 @@ func (f *fakeRegistrar) counts() (int, int) {
 
 func openLifecycleStore(t *testing.T) *storage.Store {
 	t.Helper()
-	s, err := storage.Open(context.Background(), filepath.Join(t.TempDir(), "store.db"))
+	s, _ := openLifecycleStorePath(t)
+	return s
+}
+
+// openLifecycleStorePath 同 openLifecycleStore，并返回库路径（注入非法存储数据用）。
+func openLifecycleStorePath(t *testing.T) (*storage.Store, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "store.db")
+	s, err := storage.Open(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +210,7 @@ func openLifecycleStore(t *testing.T) *storage.Store {
 	if err := s.CreateFrameworkImage(context.Background(), &storage.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"}); err != nil {
 		t.Fatalf("seed codex framework image: %v", err)
 	}
-	return s
+	return s, path
 }
 
 func seedLifecycleImage(t *testing.T, store *storage.Store, framework, repository, tag string) {
@@ -1017,4 +1025,216 @@ func TestReconcilerVisitsReleasedWithZeroReplicas(t *testing.T) {
 
 func (f *fakeOperator) ReconcileConfig(ctx context.Context, spec k8s.WorkerSpec) (k8s.ReconcileResult, error) {
 	return f.Reconcile(ctx, spec)
+}
+
+const (
+	validResourcesJSON   = `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"1","memory":"1Gi"}}`
+	invalidResourcesJSON = `{"requests":{"cpu":"1"},"foo":"bar"}`
+)
+
+// injectStoredResources 绕过 CreateContainer 入口校验，直接写入非法 resources_json（临时测试库）。
+func injectStoredResources(t *testing.T, dbPath, id, raw string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE containers SET resources_json = ? WHERE id = ?`, raw, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// requireSpecFailure 断言非法期望态经既有 fail 通道落为 failed/provision_failed。
+func requireSpecFailure(t *testing.T, store *storage.Store, id string) {
+	t.Helper()
+	got, err := store.GetContainer(context.Background(), id)
+	if err != nil || got.Status != "failed" || got.FailureReason != storage.FailureReasonProvisionFailed {
+		t.Fatalf("container %s=%+v err=%v, want failed/provision_failed", id, got, err)
+	}
+}
+
+// 非空非法 resources_json 必须返回保留原因的错误且不产出 spec；空值保持缺省零资源。
+func TestWorkerSpecResourcesFailClosed(t *testing.T) {
+	ctx := context.Background()
+	creator := NewCreator(openLifecycleStore(t), &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	render := func(raw string) (k8s.WorkerSpec, error) {
+		return creator.workerSpec(ctx, storage.Container{ID: "ctr-res", Name: "res", Framework: "codex", Status: "running", ConfigJSON: `{}`, ResourcesJSON: raw})
+	}
+	if _, err := render(`{"requests":`); !errors.Is(err, storage.ErrInvalid) {
+		t.Fatalf("syntax error cause not preserved: %v", err)
+	}
+	for _, raw := range []string{`{"requests":`, invalidResourcesJSON} {
+		if spec, err := render(raw); err == nil || spec.ContainerID != "" {
+			t.Fatalf("invalid %s produced spec=%+v err=%v", raw, spec, err)
+		}
+	}
+	if spec, err := render(""); err != nil || spec.Resources != (k8s.ResourceSpec{}) {
+		t.Fatalf("empty default: resources=%+v err=%v", spec.Resources, err)
+	}
+	spec, err := render(validResourcesJSON)
+	want := k8s.ResourceSpec{Requests: k8s.ResourceValues{CPU: "250m", Memory: "512Mi"}, Limits: k8s.ResourceValues{CPU: "1", Memory: "1Gi"}}
+	if err != nil || spec.Resources != want {
+		t.Fatalf("valid resources: %+v err=%v", spec.Resources, err)
+	}
+}
+
+// 创建中：fresh 走 Provision，retained 走 Resume；非法期望态在 workerSpec 即失败，
+// operator 与 runtime 注册均不被调用。
+func TestProvisionInvalidStoredResourcesStopsBeforeOperator(t *testing.T) {
+	cases := []struct {
+		name     string
+		retained bool
+		retry    bool
+	}{{"fresh", false, false}, {"retained", true, false}, {"failed-retry", false, true}}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store, dbPath := openLifecycleStorePath(t)
+			seed := &storage.Container{ID: "ctr-bad", Name: "bad", Framework: "codex", Status: "creating", ResourcesJSON: validResourcesJSON}
+			if tc.retry {
+				seed.Status = "failed"
+				seed.FailureReason = storage.FailureReasonProvisionFailed
+			}
+			if err := store.CreateContainer(ctx, seed); err != nil {
+				t.Fatal(err)
+			}
+			if tc.retained {
+				if err := store.SetK8sRefs(ctx, "ctr-bad", completeRefs()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			injectStoredResources(t, dbPath, "ctr-bad", invalidResourcesJSON)
+			container, err := store.GetContainer(ctx, "ctr-bad")
+			if err != nil {
+				t.Fatal(err)
+			}
+			op := &fakeOperator{}
+			reg := &fakeRegistrar{}
+			creator := NewCreator(store, op, fakeWaiter{}, reg, lifecycleConfig(), nil)
+			if tc.retry {
+				container.UpdatedAt = time.Now().UTC().Add(-2 * retryMinimumAge).Format("2006-01-02 15:04:05")
+				NewReconciler(creator, nil).retryFailed(ctx, container)
+			} else {
+				creator.provisionLockedWithContext(ctx, container)
+			}
+			requireSpecFailure(t, store, "ctr-bad")
+			if provision, _, _ := op.calls(); provision != 0 || op.resumeCalls != 0 {
+				t.Fatalf("operator entered: provision=%d resume=%d", provision, op.resumeCalls)
+			}
+			if registered, _ := reg.counts(); registered != 0 {
+				t.Fatalf("runtime registered %d times", registered)
+			}
+		})
+	}
+}
+
+// failed(runtime_unavailable) 轻路径：非法期望态不 Resume、不注册，错误经既有 fail 通道记录。
+func TestRetryRegisterInvalidStoredResourcesDoesNotRegister(t *testing.T) {
+	ctx := context.Background()
+	store, dbPath := openLifecycleStorePath(t)
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-lpbad", Name: "lpbad", Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonRuntimeUnavailable, ResourcesJSON: validResourcesJSON}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetK8sRefs(ctx, "ctr-lpbad", completeRefs()); err != nil {
+		t.Fatal(err)
+	}
+	injectStoredResources(t, dbPath, "ctr-lpbad", invalidResourcesJSON)
+	container, err := store.GetContainer(ctx, "ctr-lpbad")
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := &fakeOperator{}
+	reg := &fakeRegistrar{}
+	creator := NewCreator(store, op, fakeWaiter{}, reg, lifecycleConfig(), nil)
+	creator.RetryRegister(ctx, container)
+	requireSpecFailure(t, store, "ctr-lpbad")
+	if op.resumeCalls != 0 {
+		t.Fatalf("retained resume entered: %d", op.resumeCalls)
+	}
+	if registered, _ := reg.counts(); registered != 0 {
+		t.Fatalf("runtime registered %d times", registered)
+	}
+}
+
+// running/released 对拍：非法期望态不调用 operator.Reconcile（Deployment 更新）与 Scale，
+// 状态与 failure 不变（配置级错误只记录，现有 Pod 保留）。
+func TestReconcileInvalidStoredResourcesLeavesPodUntouched(t *testing.T) {
+	for _, status := range []string{"running", "released"} {
+		t.Run(status, func(t *testing.T) {
+			ctx := context.Background()
+			store, dbPath := openLifecycleStorePath(t)
+			id := "ctr-" + status
+			if err := store.CreateContainer(ctx, &storage.Container{ID: id, Name: status, Framework: "codex", Status: status, ResourcesJSON: validResourcesJSON}); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.SetK8sRefs(ctx, id, completeRefs()); err != nil {
+				t.Fatal(err)
+			}
+			injectStoredResources(t, dbPath, id, invalidResourcesJSON)
+			op := &fakeOperator{}
+			creator := NewCreator(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+			if err := NewReconciler(creator, nil).ReconcileOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			got, err := store.GetContainer(ctx, id)
+			if err != nil || got.Status != status || got.FailureReason != "" {
+				t.Fatalf("status changed: %+v err=%v", got, err)
+			}
+			if provision, _, _ := op.calls(); provision != 0 {
+				t.Fatalf("Deployment reconcile entered: provision=%d", provision)
+			}
+			if scaleCalls, _, _ := op.scaleStats(); scaleCalls != 0 {
+				t.Fatalf("scale entered: %d", scaleCalls)
+			}
+		})
+	}
+}
+
+// wake 准入只转 creating（既定状态变化）；随后 reconcile 供给链在 workerSpec 失败，不 Resume、不 Provision。
+func TestWakeInvalidStoredResourcesFailsInReconcile(t *testing.T) {
+	ctx := context.Background()
+	store, dbPath := openLifecycleStorePath(t)
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-wake", Name: "wake", Framework: "codex", Status: "released", ResourcesJSON: validResourcesJSON}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetK8sRefs(ctx, "ctr-wake", completeRefs()); err != nil {
+		t.Fatal(err)
+	}
+	injectStoredResources(t, dbPath, "ctr-wake", invalidResourcesJSON)
+	op := &fakeOperator{}
+	creator := NewCreator(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	woken, err := creator.RequestWake(ctx, "ctr-wake")
+	if err != nil || woken.Status != "creating" {
+		t.Fatalf("wake admission: %+v err=%v", woken, err)
+	}
+	if err := NewReconciler(creator, nil).ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireSpecFailure(t, store, "ctr-wake")
+	if provision, _, _ := op.calls(); provision != 0 || op.resumeCalls != 0 {
+		t.Fatalf("operator entered: provision=%d resume=%d", provision, op.resumeCalls)
+	}
+}
+
+// 激活链在 ReconcileConfig 之前由 workerSpec 失败：非法存储资源不 patch ConfigMap。
+func TestCatalogActivationInvalidStoredResourcesSkipsConfigMap(t *testing.T) {
+	ctx := context.Background()
+	store, dbPath := openLifecycleStorePath(t)
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-cat", Name: "cat", Framework: "codex", Status: "running", ResourcesJSON: validResourcesJSON}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetK8sRefs(ctx, "ctr-cat", completeRefs()); err != nil {
+		t.Fatal(err)
+	}
+	injectStoredResources(t, dbPath, "ctr-cat", invalidResourcesJSON)
+	seedProfile(t, store, "prof-a")
+	op := &fakeOperator{}
+	creator := NewCreator(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	if err := creator.activateCatalogProfileChain("ctr-cat", "prof-a"); err == nil {
+		t.Fatal("activation with invalid stored resources must fail")
+	}
+	if provision, _, _ := op.calls(); provision != 0 {
+		t.Fatalf("ConfigMap reconcile entered: provision=%d", provision)
+	}
 }
