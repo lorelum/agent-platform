@@ -107,28 +107,40 @@ func newContainerOperationLocks() containerOperationLocks {
 	return containerOperationLocks{locks: make(map[string]*containerOperationLock)}
 }
 
-// lock serializes operations for one container only. Long-running Kubernetes
-// calls for different containers must remain independent.
-func (l *containerOperationLocks) lock(id string) func() {
+func (l *containerOperationLocks) acquire(id string) *containerOperationLock {
 	l.mu.Lock()
+	defer l.mu.Unlock()
 	op := l.locks[id]
 	if op == nil {
 		op = &containerOperationLock{}
 		l.locks[id] = op
 	}
 	op.refs++
-	l.mu.Unlock()
+	return op
+}
 
-	op.mu.Lock()
+func (l *containerOperationLocks) release(id string, op *containerOperationLock) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	op.refs--
+	if op.refs == 0 && l.locks[id] == op {
+		delete(l.locks, id)
+	}
+}
+
+func (l *containerOperationLocks) unlockFunc(id string, op *containerOperationLock) func() {
 	return func() {
 		op.mu.Unlock()
-		l.mu.Lock()
-		op.refs--
-		if op.refs == 0 && l.locks[id] == op {
-			delete(l.locks, id)
-		}
-		l.mu.Unlock()
+		l.release(id, op)
 	}
+}
+
+// lock serializes operations for one container only. Long-running Kubernetes
+// calls for different containers must remain independent.
+func (l *containerOperationLocks) lock(id string) func() {
+	op := l.acquire(id)
+	op.mu.Lock()
+	return l.unlockFunc(id, op)
 }
 
 // Creator 是容器资源生命周期编排器。
@@ -514,6 +526,10 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 		secretName = c.cfg.WorkerSecretName
 		namespace = c.cfg.K8sNamespace
 	}
+	// strict stored-refs interpretation for supply/reconcile/retry: Complete is
+	// required before refs become a resume spec, malformed JSON fails closed, and
+	// names come only from stored fields rather than defaults. The best-effort
+	// refsFromStoredOrID path below intentionally has different semantics.
 	var existingRefs *k8s.ObjectRefs
 	if container.K8sRefsJSON != "" {
 		var saved storage.K8sRefs
@@ -723,10 +739,6 @@ func (c *Creator) finishPurge(id string) error {
 	return nil
 }
 
-func (c *Creator) writeRefs(id string, refs storage.K8sRefs) error {
-	return c.writeRefsWithContext(context.Background(), id, refs)
-}
-
 func (c *Creator) writeRefsWithContext(parent context.Context, id string, refs storage.K8sRefs) error {
 	ctx, cancel := context.WithTimeout(parent, writeTimeout)
 	defer cancel()
@@ -870,6 +882,11 @@ func storageRefsFromK8s(refs k8s.ObjectRefs, complete bool) storage.K8sRefs {
 	return out
 }
 
+// refsFromStoredOrID is the best-effort counterpart to workerSpec: overlay
+// valid stored fields onto defaults and fall back silently on malformed JSON so
+// partial rows stay addressable. Destructive callers rely on k8s deleteTargets'
+// read-and-ownership-check-before-delete boundary, not on these names being
+// authoritative.
 func refsFromStoredOrID(container storage.Container, namespace string) k8s.ObjectRefs {
 	refs := k8s.DefaultRefs(namespace, container.ID)
 	var stored storage.K8sRefs
