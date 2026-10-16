@@ -44,4 +44,8 @@ func TestCatalogReloaderFailsClosed(t *testing.T) {
 	if _, err := NewCatalogReloader(&fakeCaller{err: transport}).ReloadCatalog(context.Background(), "ctr", "h"); !errors.Is(err, transport) {
 		t.Fatalf("transport error must surface: %v", err)
 	}
+	legacy := &fakeCaller{raw: json.RawMessage(`{"restarted":true}`)}
+	if _, err := NewCatalogReloader(legacy).ReloadCatalog(context.Background(), "ctr", "h"); err == nil {
+		t.Fatalf("legacy worker response must be rejected")
+	}
 }

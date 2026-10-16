@@ -251,6 +251,9 @@ func TestActivateValidationRejects(t *testing.T) {
 	if err := store.CreateCatalogProfile(ctx, &storage.CatalogProfile{ID: "prof-zero", Framework: "codex", Name: "zero", DataJSON: `{"entries":[{"displayName":"","model":"","contextWindow":0,"reasoningLevels":[]}]}`}); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.CreateCatalogProfile(ctx, &storage.CatalogProfile{ID: "prof-bad", Framework: "codex", Name: "bad", DataJSON: `{}`}); err != nil {
+		t.Fatal(err)
+	}
 	creator := NewCreator(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
 
 	if err := creator.ActivateCatalogProfile(ctx, "ctr-creating", "prof-codex"); !errors.Is(err, storage.ErrConflict) {
@@ -258,6 +261,9 @@ func TestActivateValidationRejects(t *testing.T) {
 	}
 	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-missing"); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("缺失 profile 期望 ErrNotFound，got %v", err)
+	}
+	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-bad"); !errors.Is(err, codex.ErrInvalidSpec) {
+		t.Fatalf("空条目 data_json 期望受理拒绝，got %v", err)
 	}
 	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-zero"); !errors.Is(err, codex.ErrInvalidSpec) {
 		t.Fatalf("零值字段条目期望受理拒绝（全深度校验），got %v", err)

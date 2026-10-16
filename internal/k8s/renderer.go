@@ -97,7 +97,7 @@ var pvcDefs = []struct{ suffix, storage string }{
 func configMapName(containerID string) string { return containerID + "-config" }
 
 // DefaultRefs 是按 container ID 推导的默认对象引用（未保存 refs 时的唯一来源）；
-// 渲染产物的命名与之一致由 TestDefaultRefsMatchRenderedNames 守护。
+// 渲染产物的命名与之一致由 TestDefaultRefsAndWorkerContainerMatchRendering 守护。
 func DefaultRefs(namespace, containerID string) ObjectRefs {
 	pvcs := make([]string, len(pvcDefs))
 	for i, d := range pvcDefs {
