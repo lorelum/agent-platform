@@ -1,5 +1,7 @@
 # Paseo 身份 Secret 与存量迁移（#285）
 
+> 迁移工具已退役：`deploy/tools/import-paseo-identity.py` 在全部存量实例迁移完成后删除。下文命令保留为执行记录，不再可直接运行；若未来出现极老存量实例需手工迁移，用`git log --diff-filter=D -- deploy/tools/import-paseo-identity.py` 找到删除提交，从历史取回脚本。
+
 ## 当前实现与边界
 
 新建常驻实例在任何 PVC/Deployment 创建前，生成 Paseo 0.7.2 v2 X25519 身份并保存到 `<container-id>-paseo-identity`（Opaque、immutable）Secret。`daemon-keypair.json` 以只读 `subPath` 文件挂到 `/root/.paseo/daemon-keypair.json`，静态 `PASEO_HOME=/root/.paseo` 绑定实际读取位置；普通 Paseo 状态仍用原 PVC。平台验证版本、编码、密钥长度及公私钥配对，不记录内容。
