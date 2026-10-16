@@ -63,7 +63,7 @@
 | ~~`scripts/apply.sh`~~ | 已删除（ADR 0016 决策 6/7：网关线随 PR #10 移库后整体退役——静态面部署职责全归 Flux；secrets 校验入口 = `bootstrap-secrets.sh` 直调） |
 | `scripts/verify.sh` | 基础设施冒烟（pod/PVC/网关鉴权/paseo 接线；worker 冒烟由平台侧 live 验证承担） |
 | ~~`scripts/rollback.sh`~~ | 已删除（ADR 0016 决策 6：回滚语义 git 化——infra-gitops git revert / bump PR 回退旧 tag） |
-| `scripts/build-images.sh` | 本地开发构建推 GHCR（正式镜像流 = CI） |
+| ~~`scripts/build-images.sh`~~ | 已删除（本地构建直推 `:main` 与发布链/红线冲突——正式镜像流只走 CI；镜像构建与冒烟由 CI 承担） |
 
 ## 部署（RKE2 core-01）
 
