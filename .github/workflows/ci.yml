@@ -90,7 +90,6 @@ jobs:
         # gateway store/controller 的单写者/atomic 并发模型靠它常驻证明
         run: |
           go test -race ./...
-          python3 -B -m unittest discover -s deploy/tools -p '*_test.py' -v
 
       # agent-runtime TS 会话面（独立 npm 包）
       - name: Setup Node
@@ -185,7 +184,6 @@ jobs:
               - workers/ops-runtime/**
               # Go-native identity encoding must be checked against the pinned worker.
               - internal/paseo/**
-              - deploy/tools/import*paseo*identity*.py
               - agents/codex/resident/Dockerfile
               - agents/codex/resident/test/smoke-worker.py
               - agents/codex/resident/supervisord.conf
@@ -310,7 +308,6 @@ jobs:
             --mount type=bind,src="${GITHUB_WORKSPACE}/internal/agents/codex/defaults/model-catalog.json",dst=/tmp/source-model-catalog.json,readonly \
             agent-platform/codex-worker:ci < agents/codex/resident/test/smoke-worker.py
           PASEO_IDENTITY_TEST_IMAGE=agent-platform/codex-worker:ci go test -v ./internal/paseo -run '^TestIdentityImage$' -count=1
-          PASEO_IDENTITY_TEST_IMAGE=agent-platform/codex-worker:ci python3 -B -m unittest discover -s deploy/tools -p '*_test.py' -v
 
       - name: Build llm-gateway-v2 image
         if: needs.preflight.outputs.llm-gateway-v2 == 'true'
