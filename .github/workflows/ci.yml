@@ -85,6 +85,11 @@ jobs:
         # 上层（http/lifecycle/session/storage/cmd）只见项目自有窄接口
         run: bash scripts/check-k8s-imports.sh
 
+      - name: image input boundary
+        # preflight 过滤器完备性（#296）：两个 Go 镜像用排除项收窄重建范围，
+        # 本检查保证排除项与二进制真实依赖一致，漏配时 fail-closed
+        run: bash scripts/check-image-inputs.sh
+
       # worker manifests regen gate 已随供给面退役移除（#110：gen-workers.sh 与
       # codex-worker manifests 删除；#95-#98 对策完成历史使命）
 
@@ -196,6 +201,10 @@ jobs:
               - agents/codex/resident/worker-package-lock.json
             llm-gateway-v2:
               - .github/workflows/ci.yml
+              # 网关二进制由 go.mod/go.sum 参与构建（Dockerfile 先 COPY 两者再
+              # go mod download）：依赖升级即镜像内容变更，必须触发重建（#296）
+              - go.mod
+              - go.sum
               - deploy/platform/Dockerfile.llm-gateway-v2
               - cmd/llm-gateway/**
               - internal/gateway/**
