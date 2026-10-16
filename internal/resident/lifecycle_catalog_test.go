@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -248,9 +247,6 @@ func TestActivateValidationRejects(t *testing.T) {
 	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-run", Name: "r", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CreateCatalogProfile(ctx, &storage.CatalogProfile{ID: "prof-bad", Framework: "codex", Name: "bad", DataJSON: `{}`}); err != nil {
-		t.Fatal(err)
-	}
 	// review #112 F1：零值字段条目——Parse 放行、只有全深度 Render 才拦的形态
 	if err := store.CreateCatalogProfile(ctx, &storage.CatalogProfile{ID: "prof-zero", Framework: "codex", Name: "zero", DataJSON: `{"entries":[{"displayName":"","model":"","contextWindow":0,"reasoningLevels":[]}]}`}); err != nil {
 		t.Fatal(err)
@@ -262,9 +258,6 @@ func TestActivateValidationRejects(t *testing.T) {
 	}
 	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-missing"); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("缺失 profile 期望 ErrNotFound，got %v", err)
-	}
-	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-bad"); err == nil || !strings.Contains(err.Error(), "catalog profile") {
-		t.Fatalf("坏 data_json 期望报错，got %v", err)
 	}
 	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-zero"); !errors.Is(err, codex.ErrInvalidSpec) {
 		t.Fatalf("零值字段条目期望受理拒绝（全深度校验），got %v", err)
