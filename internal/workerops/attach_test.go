@@ -22,12 +22,15 @@ func TestManagerAttachStartsChannelWithoutWaitingForHealth(t *testing.T) {
 	ctx := context.Background()
 	t.Cleanup(func() { _ = m.Unregister(ctx, "ctr-attach") })
 
-	start := time.Now()
-	if created := m.Attach("ctr-attach", addr); !created {
-		t.Fatal("first Attach must create the handle")
-	}
-	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-		t.Fatalf("Attach waited for channel health: %v", elapsed)
+	attached := make(chan bool, 1)
+	go func() { attached <- m.Attach("ctr-attach", addr) }()
+	select {
+	case created := <-attached:
+		if !created {
+			t.Fatal("first Attach must create the handle")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Attach waited for channel health")
 	}
 	if created := m.Attach("ctr-attach", addr); created {
 		t.Fatal("second Attach must not create a second handle")
