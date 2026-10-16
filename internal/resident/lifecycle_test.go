@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -194,7 +193,15 @@ func (f *fakeRegistrar) counts() (int, int) {
 
 func openLifecycleStore(t *testing.T) *storage.Store {
 	t.Helper()
-	s, err := storage.Open(context.Background(), filepath.Join(t.TempDir(), "store.db"))
+	s, _ := openLifecycleStorePath(t)
+	return s
+}
+
+// openLifecycleStorePath 同 openLifecycleStore，并返回库路径（注入非法存储数据用）。
+func openLifecycleStorePath(t *testing.T) (*storage.Store, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "store.db")
+	s, err := storage.Open(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +209,7 @@ func openLifecycleStore(t *testing.T) *storage.Store {
 	if err := s.CreateFrameworkImage(context.Background(), &storage.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"}); err != nil {
 		t.Fatalf("seed codex framework image: %v", err)
 	}
-	return s
+	return s, path
 }
 
 func seedLifecycleImage(t *testing.T, store *storage.Store, framework, repository, tag string) {
@@ -249,10 +256,6 @@ func TestSubmitIdempotentAndRunning(t *testing.T) {
 		t.Fatalf("replay=%+v replay=%v err=%v", second, replay, err)
 	}
 	waitForStatus(t, store, first.ID, "running")
-	stored, err := store.GetContainer(context.Background(), first.ID)
-	if err != nil || !strings.Contains(stored.ResourcesJSON, `"250m"`) || !strings.Contains(stored.ResourcesJSON, `"4Gi"`) {
-		t.Fatalf("default resources=%q err=%v", stored.ResourcesJSON, err)
-	}
 	provision, _, _ := op.calls()
 	if provision != 1 {
 		t.Fatalf("provision calls=%d, want 1", provision)
@@ -1017,4 +1020,145 @@ func TestReconcilerVisitsReleasedWithZeroReplicas(t *testing.T) {
 
 func (f *fakeOperator) ReconcileConfig(ctx context.Context, spec k8s.WorkerSpec) (k8s.ReconcileResult, error) {
 	return f.Reconcile(ctx, spec)
+}
+
+const (
+	validResourcesJSON   = `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"1","memory":"1Gi"}}`
+	invalidResourcesJSON = `{"requests":{"cpu":"1"},"foo":"bar"}`
+)
+
+// injectStoredResources 绕过 CreateContainer 入口校验，直接写入非法 resources_json（临时测试库）。
+func injectStoredResources(t *testing.T, dbPath, id, raw string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE containers SET resources_json = ? WHERE id = ?`, raw, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 非空非法 resources_json 必须返回保留原因的错误且不产出 spec；空值保持缺省零资源。
+func TestWorkerSpecResourcesFailClosed(t *testing.T) {
+	ctx := context.Background()
+	creator := NewCreator(openLifecycleStore(t), &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	render := func(raw string) (k8s.WorkerSpec, error) {
+		return creator.workerSpec(ctx, storage.Container{ID: "ctr-res", Name: "res", Framework: "codex", Status: "running", ConfigJSON: `{}`, ResourcesJSON: raw})
+	}
+	if _, err := render(`{"requests":`); !errors.Is(err, storage.ErrInvalid) {
+		t.Fatalf("syntax error cause not preserved: %v", err)
+	}
+	for _, raw := range []string{`{"requests":`, invalidResourcesJSON} {
+		if spec, err := render(raw); err == nil || spec.ContainerID != "" {
+			t.Fatalf("invalid %s produced spec=%+v err=%v", raw, spec, err)
+		}
+	}
+	if spec, err := render(""); err != nil || spec.Resources != (k8s.ResourceSpec{}) {
+		t.Fatalf("empty default: resources=%+v err=%v", spec.Resources, err)
+	}
+	spec, err := render(validResourcesJSON)
+	want := k8s.ResourceSpec{Requests: k8s.ResourceValues{CPU: "250m", Memory: "512Mi"}, Limits: k8s.ResourceValues{CPU: "1", Memory: "1Gi"}}
+	if err != nil || spec.Resources != want {
+		t.Fatalf("valid resources: %+v err=%v", spec.Resources, err)
+	}
+}
+
+// 非法存储资源在每条供给/对拍入口都必须于 workerSpec 失败：不进入 operator（无 Provision、
+// Resume、Reconcile、Scale）、不注册 runtime；失败沿用既有 fail 通道，running/released 保持。
+func TestInvalidStoredResourcesStopEverySupplyPath(t *testing.T) {
+	provisionRun := func(ctx context.Context, c *Creator, s *storage.Store, id string) error {
+		container, err := s.GetContainer(ctx, id)
+		if err != nil {
+			return err
+		}
+		c.provisionLockedWithContext(ctx, container)
+		return nil
+	}
+	failedRetryRun := func(ctx context.Context, c *Creator, s *storage.Store, id string) error {
+		container, err := s.GetContainer(ctx, id)
+		if err != nil {
+			return err
+		}
+		container.UpdatedAt = time.Now().UTC().Add(-2 * retryMinimumAge).Format("2006-01-02 15:04:05")
+		NewReconciler(c, nil).retryFailed(ctx, container)
+		return nil
+	}
+	registerRun := func(ctx context.Context, c *Creator, s *storage.Store, id string) error {
+		container, err := s.GetContainer(ctx, id)
+		if err != nil {
+			return err
+		}
+		c.RetryRegister(ctx, container)
+		return nil
+	}
+	reconcileRun := func(ctx context.Context, c *Creator, _ *storage.Store, _ string) error {
+		return NewReconciler(c, nil).ReconcileOnce(ctx)
+	}
+	wakeRun := func(ctx context.Context, c *Creator, _ *storage.Store, id string) error {
+		if _, err := c.RequestWake(ctx, id); err != nil {
+			return err
+		}
+		return NewReconciler(c, nil).ReconcileOnce(ctx)
+	}
+	activateRun := func(_ context.Context, c *Creator, _ *storage.Store, id string) error {
+		return c.activateCatalogProfileChain(id, "prof-a")
+	}
+	provisionFailed := storage.FailureReasonProvisionFailed
+	cases := []struct {
+		name       string
+		status     string
+		reason     string
+		refs       bool
+		run        func(context.Context, *Creator, *storage.Store, string) error
+		wantErr    bool
+		wantStatus string
+		wantReason string
+	}{
+		{name: "provision fresh", status: "creating", run: provisionRun, wantStatus: "failed", wantReason: provisionFailed},
+		{name: "provision retained", status: "creating", refs: true, run: provisionRun, wantStatus: "failed", wantReason: provisionFailed},
+		{name: "failed retry", status: "failed", reason: provisionFailed, run: failedRetryRun, wantStatus: "failed", wantReason: provisionFailed},
+		{name: "register light path", status: "failed", reason: storage.FailureReasonRuntimeUnavailable, refs: true, run: registerRun, wantStatus: "failed", wantReason: provisionFailed},
+		{name: "reconcile running", status: "running", refs: true, run: reconcileRun, wantStatus: "running"},
+		{name: "reconcile released", status: "released", refs: true, run: reconcileRun, wantStatus: "released"},
+		{name: "wake then reconcile", status: "released", refs: true, run: wakeRun, wantStatus: "failed", wantReason: provisionFailed},
+		{name: "catalog activation", status: "running", refs: true, run: activateRun, wantErr: true, wantStatus: "running"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store, dbPath := openLifecycleStorePath(t)
+			const id = "ctr-inv"
+			if err := store.CreateContainer(ctx, &storage.Container{ID: id, Name: "inv", Framework: "codex", Status: tc.status, FailureReason: tc.reason, ResourcesJSON: validResourcesJSON}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.refs {
+				if err := store.SetK8sRefs(ctx, id, completeRefs()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			injectStoredResources(t, dbPath, id, invalidResourcesJSON)
+			seedProfile(t, store, "prof-a")
+			op := &fakeOperator{}
+			reg := &fakeRegistrar{}
+			creator := NewCreator(store, op, fakeWaiter{}, reg, lifecycleConfig(), nil)
+			if err := tc.run(ctx, creator, store, id); (err != nil) != tc.wantErr {
+				t.Fatalf("run err=%v, wantErr=%v", err, tc.wantErr)
+			}
+			got, err := store.GetContainer(ctx, id)
+			if err != nil || got.Status != tc.wantStatus || got.FailureReason != tc.wantReason {
+				t.Fatalf("container=%+v err=%v, want status=%s reason=%q", got, err, tc.wantStatus, tc.wantReason)
+			}
+			if provision, _, _ := op.calls(); provision != 0 || op.resumeCalls != 0 {
+				t.Fatalf("operator entered: provision=%d resume=%d", provision, op.resumeCalls)
+			}
+			if scaleCalls, _, _ := op.scaleStats(); scaleCalls != 0 {
+				t.Fatalf("scale entered: %d", scaleCalls)
+			}
+			if registered, _ := reg.counts(); registered != 0 {
+				t.Fatalf("runtime registered %d times", registered)
+			}
+		})
+	}
 }

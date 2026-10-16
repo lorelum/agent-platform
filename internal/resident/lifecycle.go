@@ -492,10 +492,12 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 	if err != nil {
 		return k8s.WorkerSpec{}, err
 	}
-	resources, err := storage.ParseResourceSpec([]byte(container.ResourcesJSON))
-	if err != nil {
-		c.logger.Error("decode stored worker resources", "container", container.ID, "err", err)
-		resources = storage.ResourceSpec{}
+	var resources storage.ResourceSpec
+	if container.ResourcesJSON != "" {
+		resources, err = storage.ParseResourceSpec([]byte(container.ResourcesJSON))
+		if err != nil {
+			return k8s.WorkerSpec{}, fmt.Errorf("container %s resources: %w", container.ID, err)
+		}
 	}
 	var catalogData *string
 	if container.CatalogProfileID != "" {
