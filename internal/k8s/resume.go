@@ -50,6 +50,11 @@ func (c *Client) Resume(ctx context.Context, spec WorkerSpec, refs ObjectRefs) (
 	return refs, nil
 }
 
+// validateExistingRefs is the field-level authority for retained resume refs:
+// it checks namespace/container identity, DNS names, exactly three distinct
+// PVCs, and IPC secret identity before k8s uses the persisted names. Resident's
+// builders only select persisted values; cleanup safety is separate and comes
+// from deleteTargets' ownership check.
 func validateExistingRefs(spec WorkerSpec, refs ObjectRefs) error {
 	if refs.Namespace != spec.Namespace || (refs.ContainerID != "" && refs.ContainerID != spec.ContainerID) {
 		return fmt.Errorf("%w: retained namespace/container identity mismatch", ErrSpecDrift)

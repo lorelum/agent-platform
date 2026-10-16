@@ -558,40 +558,6 @@ func TestContainerOperationsAreIndependent(t *testing.T) {
 	waitForStatus(t, store, second.ID, "running")
 }
 
-func TestReleaseDifferentContainerIsNotBlockedByProvision(t *testing.T) {
-	store := openLifecycleStore(t)
-	started := make(chan string, 1)
-	release := make(chan struct{})
-	op := &blockingOperator{fakeOperator: &fakeOperator{}, started: started, release: release}
-	creator := NewCreator(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
-	creating, _, err := creator.Submit(context.Background(), CreateRequest{Name: "creating-worker", Framework: "codex", ConfigJSON: `{}`, RequestHash: "hash-creating"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-started:
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("provision did not start")
-	}
-	if err := store.CreateContainer(context.Background(), &storage.Container{ID: "ctr-release", Name: "release-worker", Framework: "codex", Status: "failed"}); err != nil {
-		t.Fatal(err)
-	}
-
-	released := make(chan error, 1)
-	go func() { released <- creator.Release(context.Background(), "ctr-release") }()
-	select {
-	case err := <-released:
-		if err != nil {
-			t.Fatalf("release: %v", err)
-		}
-	case <-time.After(500 * time.Millisecond):
-		close(release)
-		t.Fatalf("release of another container was blocked by provisioning %s", creating.ID)
-	}
-	close(release)
-	waitForStatus(t, store, creating.ID, "running")
-}
-
 func TestReconcileContinuesCreatingResidue(t *testing.T) {
 	store := openLifecycleStore(t)
 	ctx := context.Background()

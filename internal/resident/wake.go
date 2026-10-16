@@ -13,32 +13,12 @@ var ErrInvalidState = errors.New("lifecycle: invalid container state")
 
 // tryLock never queues behind a long-running Kubernetes operation.
 func (l *containerOperationLocks) tryLock(id string) (func(), bool) {
-	l.mu.Lock()
-	op := l.locks[id]
-	if op == nil {
-		op = &containerOperationLock{}
-		l.locks[id] = op
-	}
-	op.refs++
-	l.mu.Unlock()
+	op := l.acquire(id)
 	if !op.mu.TryLock() {
-		l.mu.Lock()
-		op.refs--
-		if op.refs == 0 && l.locks[id] == op {
-			delete(l.locks, id)
-		}
-		l.mu.Unlock()
+		l.release(id, op)
 		return nil, false
 	}
-	return func() {
-		op.mu.Unlock()
-		l.mu.Lock()
-		op.refs--
-		if op.refs == 0 && l.locks[id] == op {
-			delete(l.locks, id)
-		}
-		l.mu.Unlock()
-	}, true
+	return l.unlockFunc(id, op), true
 }
 
 // wakeOutcome is the single status matrix shared by all three RequestWake

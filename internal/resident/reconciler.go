@@ -34,7 +34,7 @@ type Reconciler struct {
 	orphanMu      sync.Mutex
 	auditedOrphan map[string]struct{}
 	retryMu       sync.Mutex
-	auditedRetry  map[string]struct{}
+	auditedRetry  map[string]map[string]struct{}
 }
 
 func NewReconciler(creator *Creator, logger *slog.Logger) *Reconciler {
@@ -46,7 +46,7 @@ func NewReconciler(creator *Creator, logger *slog.Logger) *Reconciler {
 		logger:        logger,
 		interval:      DefaultReconcileInterval,
 		auditedOrphan: make(map[string]struct{}),
-		auditedRetry:  make(map[string]struct{}),
+		auditedRetry:  make(map[string]map[string]struct{}),
 	}
 }
 
@@ -309,24 +309,28 @@ func (r *Reconciler) markedOrphan(id string) bool {
 func (r *Reconciler) clearRetryAudit(id string) {
 	r.retryMu.Lock()
 	defer r.retryMu.Unlock()
-	for key := range r.auditedRetry {
-		if len(key) > len(id) && key[:len(id)] == id && key[len(id)] == 0 {
-			delete(r.auditedRetry, key)
-		}
-	}
+	delete(r.auditedRetry, id)
 }
 
 func (r *Reconciler) auditRetry(id, reason string) {
 	r.retryMu.Lock()
 	defer r.retryMu.Unlock()
-	key := id + "\x00" + reason
-	if _, exists := r.auditedRetry[key]; exists {
+	reasons := r.auditedRetry[id]
+	if reasons == nil {
+		reasons = make(map[string]struct{})
+		r.auditedRetry[id] = reasons
+	}
+	if _, exists := reasons[reason]; exists {
 		return
 	}
-	r.auditedRetry[key] = struct{}{}
+	reasons[reason] = struct{}{}
 	r.creator.audit("container.reconcile.retry", "container:"+id, map[string]any{"reason": reason})
 }
 
+// refsComplete only reads the Complete policy bit used by the wake and retry
+// light paths. It trusts the storage writer's "Complete implies fully populated"
+// invariant and does not inspect or validate fields; k8s.validateExistingRefs is
+// the field-level authority before retained objects are used.
 func refsComplete(refsJSON string) bool {
 	if refsJSON == "" {
 		return false
