@@ -54,15 +54,23 @@ func NewManagerRegistrar(manager *workerops.Manager, tokens workerops.TokenSourc
 
 // Register 注册通道并等待一次完整握手（dial + hello，#87 语义：hello-ok 即注册）。
 func (r *ManagerRegistrar) Register(ctx context.Context, containerID string, refs k8s.ObjectRefs) error {
+	if err := r.manager.Register(ctx, containerID, r.dialAddr(refs)); err != nil {
+		return fmt.Errorf("%w: %v", ErrRuntimeUnavailable, err)
+	}
+	return nil
+}
+
+// Attach 只登记连接意图：handle 缺失即启动后台连接，不等待健康。
+func (r *ManagerRegistrar) Attach(containerID string, refs k8s.ObjectRefs) (bool, error) {
+	return r.manager.Attach(containerID, r.dialAddr(refs)), nil
+}
+
+func (r *ManagerRegistrar) dialAddr(refs k8s.ObjectRefs) string {
 	ns := refs.Namespace
 	if ns == "" {
 		ns = r.namespace
 	}
-	addr := formatDialAddr(r.dialTemplate, refs.Service, ns, ipcPort)
-	if err := r.manager.Register(ctx, containerID, addr); err != nil {
-		return fmt.Errorf("%w: %v", ErrRuntimeUnavailable, err)
-	}
-	return nil
+	return formatDialAddr(r.dialTemplate, refs.Service, ns, ipcPort)
 }
 
 // Unregister 注销通道并清理 owned ipc Secret（与引用型共享 Secret 的保留语义

@@ -185,6 +185,7 @@ func (f *fakeRegistrar) Unregister(context.Context, string) error {
 	f.mu.Unlock()
 	return f.err
 }
+func (f *fakeRegistrar) Attach(string, k8s.ObjectRefs) (bool, error) { return false, nil }
 func (f *fakeRegistrar) counts() (int, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -737,6 +738,9 @@ func (releaseOnlyRegistrar) Register(context.Context, string, k8s.ObjectRefs) er
 	return ErrRuntimeUnavailable
 }
 func (releaseOnlyRegistrar) Unregister(context.Context, string) error { return nil }
+func (releaseOnlyRegistrar) Attach(string, k8s.ObjectRefs) (bool, error) {
+	return false, ErrRuntimeUnavailable
+}
 
 // —— #88 注册恢复轻路径 ——
 

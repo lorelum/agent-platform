@@ -25,9 +25,9 @@ import (
 func newFakeOperator(t *testing.T) (*Client, *fake.Clientset) {
 	t.Helper()
 	cs := fake.NewSimpleClientset()
-	c, err := newClient(cs, "agents")
+	c, err := NewClientWithClientset(cs, "agents")
 	if err != nil {
-		t.Fatalf("newClient: %v", err)
+		t.Fatalf("NewClientWithClientset: %v", err)
 	}
 	return c, cs
 }
@@ -418,7 +418,7 @@ func TestWaitReadyUsesCurrentStateAndWatch(t *testing.T) {
 	podWatch := watch.NewFake()
 	cs.PrependWatchReactor("deployments", func(k8stesting.Action) (bool, watch.Interface, error) { return true, depWatch, nil })
 	cs.PrependWatchReactor("pods", func(k8stesting.Action) (bool, watch.Interface, error) { return true, podWatch, nil })
-	c, err := newClient(cs, "agents")
+	c, err := NewClientWithClientset(cs, "agents")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +440,7 @@ func TestWaitReadyReturnsImmediatelyForReadyCurrentState(t *testing.T) {
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "ctr-ready", Namespace: "agents"}, Status: appsv1.DeploymentStatus{AvailableReplicas: 1}}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "ctr-ready-pod", Namespace: "agents", Labels: map[string]string{LabelWorker: "ctr-ready"}}, Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}
 	cs := fake.NewSimpleClientset(dep, pod)
-	c, err := newClient(cs, "agents")
+	c, err := NewClientWithClientset(cs, "agents")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +469,7 @@ func TestWaitReadyRetriesGone(t *testing.T) {
 		}
 		return true, podWatch, nil
 	})
-	c, err := newClient(cs, "agents")
+	c, err := NewClientWithClientset(cs, "agents")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +496,7 @@ func TestWaitReadyReturnsContextTimeout(t *testing.T) {
 	cs := fake.NewSimpleClientset(dep, pod)
 	cs.PrependWatchReactor("deployments", func(k8stesting.Action) (bool, watch.Interface, error) { return true, watch.NewFake(), nil })
 	cs.PrependWatchReactor("pods", func(k8stesting.Action) (bool, watch.Interface, error) { return true, watch.NewFake(), nil })
-	c, err := newClient(cs, "agents")
+	c, err := NewClientWithClientset(cs, "agents")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -651,7 +651,7 @@ func TestWaitReadyReturnsImagePullBackoff(t *testing.T) {
 		Status:     corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}}}}},
 	}
 	cs := fake.NewSimpleClientset(dep, pod)
-	c, err := newClient(cs, "agents")
+	c, err := NewClientWithClientset(cs, "agents")
 	if err != nil {
 		t.Fatal(err)
 	}

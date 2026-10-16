@@ -143,6 +143,7 @@ func (r *Reconciler) reconcileContainer(ctx context.Context, snapshot storage.Co
 		r.retryFailed(ctx, current)
 	case "running":
 		r.clearRetryAudit(current.ID)
+		r.attachRunning(current)
 		r.reconcileRunning(ctx, current)
 	case "released":
 		r.reconcileReleased(ctx, current)
@@ -150,6 +151,19 @@ func (r *Reconciler) reconcileContainer(ctx context.Context, snapshot storage.Co
 		return
 	default:
 		r.logger.Warn("reconcile skipped unknown container status", "container", current.ID, "status", current.Status)
+	}
+}
+
+// attachRunning registers missing channels under the container lock without
+// waiting for health or invoking retained-resource recovery.
+func (r *Reconciler) attachRunning(current storage.Container) {
+	created, err := r.creator.runtime.Attach(current.ID, refsFromStoredOrID(current, r.creator.namespace()))
+	if err != nil {
+		r.logger.Warn("runtime 通道登记失败（下轮对拍重试）", "container", current.ID, "err", err)
+		return
+	}
+	if created {
+		r.logger.Info("runtime 通道登记已启动", "container", current.ID)
 	}
 }
 

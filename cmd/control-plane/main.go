@@ -128,12 +128,6 @@ func main() {
 		creator.SetCatalogReloader(mgrRegistrar)
 	}
 
-	// #92：adopt CLI 与 server 是独立进程，DB 的 running 容器（含 adopted）
-	// 启动时恢复到 Manager——尽力注册（单容器失败保持退避重连，不阻塞监听）。
-	if cfg.RuntimeTransport == "tcp" {
-		go resident.RestoreRunning(ctx, store, registrar, cfg.K8sNamespace, logger)
-	}
-
 	// 4. 只管理 TS runtime 进程 / IPC 通道，不订阅事件治理原生会话。
 	if cfg.RuntimeTransport == "tcp" {
 		logger.Info("runtime transport=tcp：连接管理器已装配（容器 IPC 通道）")

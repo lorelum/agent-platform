@@ -714,6 +714,7 @@ func (f *httpFakeRegistrar) Unregister(context.Context, string) error {
 	f.mu.Unlock()
 	return f.err
 }
+func (f *httpFakeRegistrar) Attach(string, k8s.ObjectRefs) (bool, error) { return false, nil }
 func (f *httpFakeRegistrar) counts() (int, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -126,7 +126,7 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
 ### 灾难恢复：DB 丢失后的存量 worker 重新登记（--adopt-worker）
 
 DB PVC 丢失/重建后，存量 worker 的集群对象（Deployment/PVC/Service/IPC Secret）仍在，
-但不在新 DB——`RestoreRunning` 只能恢复 DB 已有的行，不会发现集群孤儿。此时用
+但不在新 DB——reconciler 只为 DB 已有的 running 行补连接登记，不会发现集群孤儿。此时用
 control-plane 入口二进制的一次性 CLI 重新登记（#91 引入；执行后即退出，
 不动集群对象）：
 

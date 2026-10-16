@@ -76,8 +76,8 @@ func NewClient(apiURL string, auth ClientAuth, caFile, namespace string) (*Clien
 	return &Client{clientset: cs, namespace: namespace}, nil
 }
 
-// newClient 注入 clientset 的内部构造（fake 测试用）。
-func newClient(cs kubernetes.Interface, namespace string) (*Client, error) {
+// NewClientWithClientset 以注入的 clientset 构造 Client（官方 fake 测试用；生产装配使用 NewClient）。
+func NewClientWithClientset(cs kubernetes.Interface, namespace string) (*Client, error) {
 	if cs == nil {
 		return nil, errors.New("k8s: nil clientset")
 	}

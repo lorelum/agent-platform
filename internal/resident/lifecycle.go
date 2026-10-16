@@ -51,6 +51,9 @@ const (
 // b2 在此之前使用显式失败的 unavailable 实现，禁止用恒成功 noop 制造虚假 running。
 type RuntimeRegistrar interface {
 	Register(context.Context, string, k8s.ObjectRefs) error
+	// Attach 登记连接意图：handle 缺失则启动后台连接，立即返回、不等待健康；
+	// created 报告本次是否新建。无远程通道的实现显式返回 ErrRuntimeUnavailable。
+	Attach(containerID string, refs k8s.ObjectRefs) (created bool, err error)
 	Unregister(context.Context, string) error
 }
 
@@ -59,6 +62,9 @@ type unavailableRuntimeRegistrar struct{}
 func NewUnavailableRuntimeRegistrar() RuntimeRegistrar { return unavailableRuntimeRegistrar{} }
 func (unavailableRuntimeRegistrar) Register(context.Context, string, k8s.ObjectRefs) error {
 	return ErrRuntimeUnavailable
+}
+func (unavailableRuntimeRegistrar) Attach(string, k8s.ObjectRefs) (bool, error) {
+	return false, ErrRuntimeUnavailable
 }
 func (unavailableRuntimeRegistrar) Unregister(context.Context, string) error {
 	return ErrRuntimeUnavailable

@@ -116,9 +116,21 @@ func NewManager(logger *slog.Logger, tokens TokenSource) *Manager {
 	}
 }
 
-// Register 注册容器并阻塞等待一次完整握手（dial + hello；provision 链用，
+// Attach 登记连接意图：handle 缺失则新建并启动后台连接循环，立即返回，
+// 不等待健康。幂等；created 报告本次是否新建。断线重连仍由 handle 循环负责。
+func (m *Manager) Attach(containerID, addr string) (created bool) {
+	_, created = m.attach(containerID, addr)
+	return created
+}
+
+// Register 注册容器并阻塞等待一次完整握手（dial + hello；provision 与失败恢复链用，
 // 有界由调用方 ctx 保证）。已注册则等待当前连接健康。
 func (m *Manager) Register(ctx context.Context, containerID, addr string) error {
+	h, _ := m.attach(containerID, addr)
+	return h.waitHealthy(ctx)
+}
+
+func (m *Manager) attach(containerID, addr string) (*Handle, bool) {
 	m.mu.Lock()
 	h, ok := m.handles[containerID]
 	if !ok {
@@ -127,7 +139,7 @@ func (m *Manager) Register(ctx context.Context, containerID, addr string) error 
 	}
 	m.mu.Unlock()
 	h.start()
-	return h.waitHealthy(ctx)
+	return h, !ok
 }
 
 // Unregister 注销：tombstone → cancel（停退避与在途 dial）→ 关连接删 handle。
