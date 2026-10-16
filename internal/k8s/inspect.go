@@ -57,12 +57,12 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (WorkerS
 		})
 	}
 
-	cm, err := c.clientset.CoreV1().ConfigMaps(c.namespace).Get(ctx, containerID+"-config", metav1.GetOptions{})
+	cm, err := c.clientset.CoreV1().ConfigMaps(c.namespace).Get(ctx, configMapName(containerID), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return WorkerSpec{}, fmt.Errorf("%w: configmap %s-config", ErrObjectNotFound, containerID)
+		return WorkerSpec{}, fmt.Errorf("%w: configmap %s", ErrObjectNotFound, configMapName(containerID))
 	}
 	if err != nil {
-		return WorkerSpec{}, fmt.Errorf("get configmap %s-config: %w", containerID, err)
+		return WorkerSpec{}, fmt.Errorf("get configmap %s: %w", configMapName(containerID), err)
 	}
 
 	name := dep.Annotations[AnnotationDisplayName]

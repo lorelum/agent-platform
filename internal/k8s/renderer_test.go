@@ -4,6 +4,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -438,5 +439,21 @@ func TestRenderReplicasInjected(t *testing.T) {
 		if got == nil || *got != want {
 			t.Fatalf("replicas=%d 注入失败，got %v", want, got)
 		}
+	}
+}
+
+// 默认引用推导与渲染命名（含模板内的命名）是同一事实；日志容器选择与渲染的主容器一致。
+func TestDefaultRefsAndWorkerContainerMatchRendering(t *testing.T) {
+	spec := testSpec()
+	bundle, err := renderWorker(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := DefaultRefs(spec.Namespace, spec.ContainerID), bundle.refs(spec.Namespace); !reflect.DeepEqual(got, want) {
+		t.Fatalf("DefaultRefs = %+v, rendered = %+v", got, want)
+	}
+	name, ok := workerContainerName(spec.Framework)
+	if got := bundle.Deployment.Spec.Template.Spec.Containers[0].Name; !ok || got != name {
+		t.Fatalf("main container = %q, workerContainerName = %q (%v)", got, name, ok)
 	}
 }

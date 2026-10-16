@@ -14,6 +14,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/agents/codex"
 	"github.com/lorelum/agent-platform/internal/config"
 	"github.com/lorelum/agent-platform/internal/execution/environment"
 	execservice "github.com/lorelum/agent-platform/internal/execution/service"
@@ -123,9 +124,9 @@ func main() {
 		registrar = mgrRegistrar
 	}
 	creator := resident.NewCreator(store, operator, waiter, registrar, cfg, logger)
-	if mgrRegistrar != nil {
+	if ipcManager != nil {
 		// TCP 部署态装配 Codex catalog 激活；未装配时保留 Pod 并明确失败。
-		creator.SetCatalogReloader(mgrRegistrar)
+		creator.SetCatalogReloader(codex.NewCatalogReloader(ipcManager))
 	}
 
 	// 4. 只管理 TS runtime 进程 / IPC 通道，不订阅事件治理原生会话。
