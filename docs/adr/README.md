@@ -43,6 +43,7 @@
 
 | 0025 | [常驻数据、镜像资产与容器可写层的责任边界](./0025-resident-data-and-assets.md) | Accepted（2026-10-16，#277） |
 | 0026 | [Paseo 稳定身份以专属 Secret 持久化](./0026-paseo-identity-secret.md) | Accepted（2026-10-16，#285；现网迁移待验） |
+| 0027 | [运行中容器的 IPC 连接登记归 reconciler 持锁收敛](./0027-running-channel-registration.md) | Accepted（2026-10-16，Issue #289 对齐；实现随 #289 PR 合入） |
 
 ## 关联
 
