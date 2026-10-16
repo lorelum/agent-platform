@@ -34,10 +34,13 @@ on:
   workflow_call: {}
   workflow_dispatch: {}
 
-# Cancel superseded runs on the same ref.
+# Superseded PR runs cancel each other; main/tag publish runs never cancel:
+# push-ghcr 把 sha tag 绑定到"有序完成的直接前驱"的产物，取消在飞的 main run
+# 会让后一个 run 读到不确定的镜像（v2.25 教训）。false = 新 run 排队等前一个完成。
+# cancel-in-progress 接受布尔表达式（与 group 的表达式用法一致）。
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 
 # Least privilege by default; push 类 job 放宽到 packages:write。
 permissions:
@@ -363,9 +366,11 @@ jobs:
           docker volume ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker volume rm -f
 
   # main：受影响镜像一次 build+push（不再先 no-push 再重建，#14）；
-  # tag 双打 main + sha-<short>；本轮未重建的镜像把 main digest 别名为
-  # sha-<short>（秒级、零构建），保证每个 main commit 都有全量不可变
-  # sha tag——release-retag 的输入。
+  # tag 双打 main + sha-<short>；本轮未重建的镜像把"直接前驱提交的 sha tag"
+  # 别名为本提交的 sha-<short>（秒级、零构建），保证每个 main commit 都有全量
+  # 不可变 sha tag——release-retag 的输入。来源是前驱的不可变产物而非可变的
+  # :main：前驱 tag 缺失（前驱构建失败/未发布）时 create 非零退出、job 显式失败，
+  # 不静默复用旧镜像。有序性由顶层 concurrency 保证（main 只排队、不取消）。
   push-ghcr:
     name: build & push images (main)
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
@@ -391,9 +396,13 @@ jobs:
         run: |
           echo "IMAGE_REPOSITORY=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
           echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          # 别名来源绑定：push 事件的 before = 直接前驱提交，未重建镜像的
+          # sha tag 从它的 sha tag 别名而来，不读可变的 :main
+          BEFORE="${{ github.event.before }}"
+          echo "PARENT_SHORT_SHA=${BEFORE::7}" >> "$GITHUB_ENV"
 
       - name: Log image change decisions
-        # filter 判定留痕（#148）：决定"重建还是复用 main digest"的就是 preflight 的
+        # filter 判定留痕（#148）：决定"重建还是复用前驱 sha tag"的就是 preflight 的
         # 过滤器输出，判错会静默复用旧镜像（CI 全绿、却被 release-retag 发布出去）。
         run: |
           echo ">> changes: control-plane=${{ needs.preflight.outputs.control-plane }}" \
@@ -428,10 +437,15 @@ jobs:
         if: needs.preflight.outputs.control-plane != 'true'
         run: |
           set -euo pipefail
-          SRC="ghcr.io/${IMAGE_REPOSITORY}/control-plane:main"
+          if [[ "${PARENT_SHORT_SHA}" == "0000000" ]]; then
+            echo "::error::push has no parent commit; refusing to guess alias source"
+            exit 1
+          fi
+          SRC="ghcr.io/${IMAGE_REPOSITORY}/control-plane:sha-${PARENT_SHORT_SHA}"
           DST="ghcr.io/${IMAGE_REPOSITORY}/control-plane:sha-${SHORT_SHA}"
-          # 源 digest 留痕（#148）：走 alias ＝ 该 commit 复用 main 已有镜像，
-          # 事后可据 digest 核对这个 sha tag 到底指向谁
+          # 源 digest 留痕：走 alias ＝ 该 commit 复用前驱提交的同名镜像，
+          # 事后可据 digest 核对这个 sha tag 到底指向谁；前驱 tag 缺失时
+          # create 非零退出、job 显式失败（不回退读 :main）
           SRC_DIGEST=$(docker buildx imagetools inspect "$SRC" \
             --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || echo unknown)
           echo ">> alias ${DST} <- ${SRC} (src-digest=${SRC_DIGEST})"
@@ -459,7 +473,11 @@ jobs:
         if: needs.preflight.outputs.codex-worker != 'true'
         run: |
           set -euo pipefail
-          SRC="ghcr.io/${IMAGE_REPOSITORY}/codex-worker:main"
+          if [[ "${PARENT_SHORT_SHA}" == "0000000" ]]; then
+            echo "::error::push has no parent commit; refusing to guess alias source"
+            exit 1
+          fi
+          SRC="ghcr.io/${IMAGE_REPOSITORY}/codex-worker:sha-${PARENT_SHORT_SHA}"
           DST="ghcr.io/${IMAGE_REPOSITORY}/codex-worker:sha-${SHORT_SHA}"
           SRC_DIGEST=$(docker buildx imagetools inspect "$SRC" \
             --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || echo unknown)
@@ -483,7 +501,11 @@ jobs:
         if: needs.preflight.outputs.llm-gateway-v2 != 'true'
         run: |
           set -euo pipefail
-          SRC="ghcr.io/${IMAGE_REPOSITORY}/llm-gateway-v2:main"
+          if [[ "${PARENT_SHORT_SHA}" == "0000000" ]]; then
+            echo "::error::push has no parent commit; refusing to guess alias source"
+            exit 1
+          fi
+          SRC="ghcr.io/${IMAGE_REPOSITORY}/llm-gateway-v2:sha-${PARENT_SHORT_SHA}"
           DST="ghcr.io/${IMAGE_REPOSITORY}/llm-gateway-v2:sha-${SHORT_SHA}"
           SRC_DIGEST=$(docker buildx imagetools inspect "$SRC" \
             --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || echo unknown)
@@ -507,7 +529,11 @@ jobs:
         if: needs.preflight.outputs.pi-runtime != 'true'
         run: |
           set -euo pipefail
-          SRC="ghcr.io/${IMAGE_REPOSITORY}/pi-runtime:main"
+          if [[ "${PARENT_SHORT_SHA}" == "0000000" ]]; then
+            echo "::error::push has no parent commit; refusing to guess alias source"
+            exit 1
+          fi
+          SRC="ghcr.io/${IMAGE_REPOSITORY}/pi-runtime:sha-${PARENT_SHORT_SHA}"
           DST="ghcr.io/${IMAGE_REPOSITORY}/pi-runtime:sha-${SHORT_SHA}"
           SRC_DIGEST=$(docker buildx imagetools inspect "$SRC" \
             --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || echo unknown)
