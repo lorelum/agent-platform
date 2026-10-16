@@ -119,7 +119,7 @@ func (r *RESTLogReader) ReadContainerLogs(ctx context.Context, deployment, frame
 	if opts.TailLines < 1 || opts.TailLines > 10000 {
 		return nil, fmt.Errorf("invalid tail lines %d", opts.TailLines)
 	}
-	container, ok := map[string]string{"codex": "codex"}[strings.ToLower(framework)]
+	container, ok := workerContainerName(strings.ToLower(framework))
 	if !ok {
 		return nil, fmt.Errorf("framework %q: %w", framework, ErrUnsupportedFramework)
 	}

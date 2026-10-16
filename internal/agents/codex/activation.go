@@ -5,8 +5,8 @@ import (
 	"fmt"
 )
 
-// DecodeCatalogActivation rejects legacy command-only success responses.
-func DecodeCatalogActivation(raw json.RawMessage, expectedSHA string) (bool, error) {
+// decodeCatalogActivation rejects legacy command-only success responses.
+func decodeCatalogActivation(raw json.RawMessage, expectedSHA string) (bool, error) {
 	var res struct {
 		Restarted     bool   `json:"restarted"`
 		CatalogSHA256 string `json:"catalogSHA256"`

@@ -171,7 +171,7 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (storage.Contai
 	if req.Name == "" || len(req.Name) > 256 {
 		return storage.Container{}, false, fmt.Errorf("invalid container name: %w", storage.ErrInvalid)
 	}
-	if req.Framework != "codex" {
+	if req.Framework != codex.Framework {
 		return storage.Container{}, false, fmt.Errorf("framework %q unavailable: %w", req.Framework, ErrUnsupportedFramework)
 	}
 	if err := c.requireFrameworkImage(ctx, req.Framework); err != nil {
@@ -198,14 +198,10 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (storage.Contai
 		if err != nil {
 			return storage.Container{}, false, err
 		}
-		if profile.Framework != req.Framework {
-			return storage.Container{}, false, fmt.Errorf("catalog profile framework mismatch: %w", storage.ErrConflict)
-		}
 		// 渲染级校验前移（#111 / review #112 F1 全深度）：坏 data_json 在绑定
-		// 时即拒绝，不留到 provision/reconcile 才爆（那两条链会把容器打到
-		// failed / 周期报错）。
-		if err := codex.ValidateCatalogData(profile.DataJSON); err != nil {
-			return storage.Container{}, false, fmt.Errorf("catalog profile %s: %w", req.CatalogProfileID, err)
+		// 时即拒绝，不留到 provision/reconcile 才爆。
+		if err := validateCatalogProfile(req.Framework, profile); err != nil {
+			return storage.Container{}, false, err
 		}
 	}
 
@@ -371,11 +367,8 @@ func (c *Creator) ActivateCatalogProfile(ctx context.Context, containerID, profi
 	if err != nil {
 		return err
 	}
-	if container.Framework != "codex" || profile.Framework != container.Framework {
-		return fmt.Errorf("%w: catalog profile framework %q 与容器 %q 不符", storage.ErrConflict, profile.Framework, container.Framework)
-	}
-	if err := codex.ValidateCatalogData(profile.DataJSON); err != nil {
-		return fmt.Errorf("catalog profile %s: %w", profileID, err)
+	if err := validateCatalogProfile(container.Framework, profile); err != nil {
+		return err
 	}
 	c.audit("container.catalog.accepted", "container:"+containerID, map[string]any{"profile": profileID})
 	go func() {
@@ -404,11 +397,8 @@ func (c *Creator) activateCatalogProfileChain(containerID, profileID string) err
 	if err != nil {
 		return err
 	}
-	if container.Framework != "codex" || profile.Framework != container.Framework {
-		return fmt.Errorf("%w: catalog profile framework %q 与容器 %q 不符", storage.ErrConflict, profile.Framework, container.Framework)
-	}
-	if err := codex.ValidateCatalogData(profile.DataJSON); err != nil {
-		return fmt.Errorf("catalog profile %s: %w", profileID, err)
+	if err := validateCatalogProfile(container.Framework, profile); err != nil {
+		return err
 	}
 	// 顺序硬约束（#111）：先写 DB 期望态，再 patch CM——60s 周期 reconcile 以
 	// DB 期望态对拍 CM，顺序颠倒会把刚 patch 的 CM 当 drift 修回（仓库已三起）。
@@ -505,23 +495,10 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 			return k8s.WorkerSpec{}, fmt.Errorf("container %s resources: %w", container.ID, err)
 		}
 	}
-	var catalogData *string
-	if container.CatalogProfileID != "" {
-		profile, err := c.store.GetCatalogProfile(ctx, container.CatalogProfileID)
-		if err != nil {
-			return k8s.WorkerSpec{}, fmt.Errorf("load catalog profile %s: %w", container.CatalogProfileID, err)
-		}
-		// Recheck stored framework facts: profiles can change after binding.
-		if container.Framework != "codex" || profile.Framework != container.Framework {
-			return k8s.WorkerSpec{}, fmt.Errorf("catalog profile %s framework %q 与容器 %q 不符: %w", profile.ID, profile.Framework, container.Framework, storage.ErrConflict)
-		}
-		catalogData = &profile.DataJSON
-	}
-	prepared, err := codex.PrepareConfig(container.ConfigJSON, catalogData)
+	projection, err := c.preparedConfig(ctx, container)
 	if err != nil {
-		return k8s.WorkerSpec{}, fmt.Errorf("prepare catalog profile %s: %w", container.CatalogProfileID, err)
+		return k8s.WorkerSpec{}, err
 	}
-	projection := k8s.ConfigProjection(prepared)
 	// paseo hostnames 白名单派生（#127）：启用暴露面时 daemon 的 DNS
 	// rebinding 白名单必须含 ctr-<hex12>.<域>——vhost 透传 Host，白名单
 	// 不在列 daemon 即拒收（供给链断点，issue 审查项）。首启语义：config.json
@@ -894,11 +871,7 @@ func storageRefsFromK8s(refs k8s.ObjectRefs, complete bool) storage.K8sRefs {
 }
 
 func refsFromStoredOrID(container storage.Container, namespace string) k8s.ObjectRefs {
-	refs := k8s.ObjectRefs{
-		Namespace: namespace, ContainerID: container.ID, Deployment: container.ID, Service: container.ID, ConfigMap: container.ID + "-config",
-		PVCs:   []string{container.ID + "-workspace", container.ID + "-codex", container.ID + "-paseo"},
-		Secret: k8s.IPCSecretName(container.ID),
-	}
+	refs := k8s.DefaultRefs(namespace, container.ID)
 	var stored storage.K8sRefs
 	if container.K8sRefsJSON == "" || json.Unmarshal([]byte(container.K8sRefsJSON), &stored) != nil {
 		return refs

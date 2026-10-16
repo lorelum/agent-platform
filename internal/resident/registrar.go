@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/lorelum/agent-platform/internal/agents/codex"
 	"github.com/lorelum/agent-platform/internal/k8s"
 	"github.com/lorelum/agent-platform/internal/workerops"
 )
@@ -85,13 +84,4 @@ func (r *ManagerRegistrar) Unregister(ctx context.Context, containerID string) e
 		return fmt.Errorf("清理 owned ipc secret: %w", err)
 	}
 	return nil
-}
-
-// ReloadCatalog requires the Paseo-specific confirmation method. Old workers fail closed.
-func (r *ManagerRegistrar) ReloadCatalog(ctx context.Context, containerID, catalogSHA256 string) (bool, error) {
-	raw, err := r.manager.Call(ctx, containerID, "agent/apply-codex-catalog", map[string]any{"catalogSHA256": catalogSHA256})
-	if err != nil {
-		return false, fmt.Errorf("ipc reload-catalog: %w", err)
-	}
-	return codex.DecodeCatalogActivation(raw, catalogSHA256)
 }

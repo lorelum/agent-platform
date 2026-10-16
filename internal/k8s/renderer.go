@@ -87,6 +87,38 @@ func (b *renderedBundle) refs(namespace string) ObjectRefs {
 	}
 }
 
+// pvcDefs 固定顺序对应 workspace、codex-home、paseo-home 三个卷角色。
+var pvcDefs = []struct{ suffix, storage string }{
+	{"-workspace", pvcWorkspaceStorage},
+	{"-codex", pvcCodexStorage},
+	{"-paseo", pvcPaseoStorage},
+}
+
+func configMapName(containerID string) string { return containerID + "-config" }
+
+// DefaultRefs 是按 container ID 推导的默认对象引用（未保存 refs 时的唯一来源）；
+// 渲染产物的命名与之一致由 TestDefaultRefsAndWorkerContainerMatchRendering 守护。
+func DefaultRefs(namespace, containerID string) ObjectRefs {
+	pvcs := make([]string, len(pvcDefs))
+	for i, d := range pvcDefs {
+		pvcs[i] = containerID + d.suffix
+	}
+	return ObjectRefs{
+		Namespace: namespace, ContainerID: containerID,
+		Deployment: containerID, Service: containerID, ConfigMap: configMapName(containerID),
+		PVCs: pvcs, Secret: IPCSecretName(containerID),
+	}
+}
+
+// workerContainers 是受支持 framework 到其 Deployment 主容器名的唯一映射：
+// 准入（validateSpec）与日志容器选择共用。
+var workerContainers = map[string]string{"codex": "codex"}
+
+func workerContainerName(framework string) (string, bool) {
+	name, ok := workerContainers[framework]
+	return name, ok
+}
+
 var (
 	deployTpl  = template.Must(template.ParseFS(templateFS, "templates/deployment.yaml"))
 	serviceTpl = template.Must(template.ParseFS(templateFS, "templates/service.yaml"))
@@ -155,9 +187,7 @@ func validateSpec(spec *WorkerSpec) error {
 	if spec.Namespace == "" || !dns1123LabelRe.MatchString(spec.Namespace) {
 		return fmt.Errorf("%w: namespace %q 不合法（需 DNS-1123 label）", ErrInvalidSpec, spec.Namespace)
 	}
-	switch spec.Framework {
-	case "codex":
-	default:
+	if _, ok := workerContainerName(spec.Framework); !ok {
 		return fmt.Errorf("%w: framework %q（当前仅支持 codex）", ErrUnsupportedFramework, spec.Framework)
 	}
 	if err := workerimage.Validate(spec.Image.Repository, spec.Image.Tag); err != nil {
@@ -315,13 +345,8 @@ func renderConfigMap(spec WorkerSpec) (corev1.ConfigMap, error) {
 }
 
 func renderPVCs(spec WorkerSpec) ([]corev1.PersistentVolumeClaim, error) {
-	defs := []struct{ suffix, storage string }{
-		{"-workspace", pvcWorkspaceStorage},
-		{"-codex", pvcCodexStorage},
-		{"-paseo", pvcPaseoStorage},
-	}
-	pvcs := make([]corev1.PersistentVolumeClaim, 0, len(defs))
-	for _, d := range defs {
+	pvcs := make([]corev1.PersistentVolumeClaim, 0, len(pvcDefs))
+	for _, d := range pvcDefs {
 		var buf bytes.Buffer
 		if err := pvcTpl.Execute(&buf, struct{ Name, Storage string }{spec.ContainerID + d.suffix, d.storage}); err != nil {
 			return nil, fmt.Errorf("k8s: 执行 pvc 模板: %w", err)
