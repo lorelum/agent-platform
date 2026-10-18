@@ -476,7 +476,7 @@ func (a *AdminPlane) writeUpstreamGroupError(w http.ResponseWriter, err error, a
 // decodeUpdateFields 解出 (baseURL, apiKey) 更新指针。
 // 字段级语义（Issue #66 冻结）：absent 或 JSON null = 不修改（nil）；
 // 显式空字符串 = 拒绝；非字符串 = 拒绝。
-// baseURL 按 store 的目标矩阵校验（与 Secret 侧 buildSnapshot 同一矩阵，ADR 0004）。
+// baseURL 按 store 的目标矩阵校验（与 Secret 侧 buildSnapshot 同一矩阵，ADR 0028）。
 func decodeUpdateFields(m map[string]json.RawMessage, matrix UpstreamMatrixPolicy) (*string, *string, error) {
 	var baseURL, apiKey *string
 	for _, f := range []struct {

@@ -49,8 +49,8 @@ func (s *ConfigSnapshot) slot(p Protocol) (UpstreamSlot, bool) {
 }
 
 // UpstreamMatrixPolicy 是上游目标矩阵（ADR 0028，取代 ADR 0015 决策 4）：
-// 端口矩阵 + 部署地址类别矩阵，与 egress NetworkPolicy 同源冻结——校验即契约，
-// 配置面不接受部署网络外的目标。零值 = 生产矩阵（fail-closed 默认）：
+// 配置准入限制名称/IP 与入口端口；实际可达性由 Service 映射和 NetworkPolicy
+// 等共同决定。零值 = 生产矩阵（fail-closed 默认）：
 //   - 端口：http 接受 80/3000，无端口与 :80 等价并规范化为裸 host；https 仅
 //     默认/显式 443（显式 :443 规范化为裸 host，二者等价）
 //   - 地址类别：IPv6 literal（含 IPv4-mapped ::ffff:x，Is4 为假）一律拒绝
@@ -73,7 +73,7 @@ var ipv4Broadcast = netip.MustParseAddr("255.255.255.255")
 
 // ValidateUpstreamOrigin 校验并规范化 origin-only 上游地址（fail-closed，Issue #66）：
 // 仅 http/https；host 非空；拒绝 userinfo、非空 path、query、fragment；
-// 端口与地址类别按生产矩阵（见 UpstreamMatrixPolicy，ADR 0004）。
+// 端口与地址类别按生产矩阵（见 UpstreamMatrixPolicy，ADR 0028）。
 // 裸尾斜杠（"http://h:3000/"）视作 origin，规范化为无 path。
 // 网关对入站 path/query 原样透传，因此上游地址带 path 会产生 /v1/v1 类事故——
 // 在校验期拒绝，而不是靠拼接规则容错。
@@ -117,7 +117,7 @@ func validateUpstreamOrigin(raw string, matrix UpstreamMatrixPolicy) (*url.URL, 
 		// :443 规范化（Hostname() 去方括号会构造非法 Host）之前拒绝。
 		// 用 netip 而非 ip.To4()：IPv4-mapped IPv6（::ffff:8.8.8.8）Is4 为假，
 		// 仍按 IPv6 literal 拒绝——否则 IPv4-only 契约可被映射表示绕过（评审 F3）。
-		host := u.Hostname()
+		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 		if addr, err := netip.ParseAddr(host); err == nil {
 			if !addr.Is4() {
 				return nil, fmt.Errorf("上游 IPv6 literal 不受支持（ADR 0004：IPv4-only，含 IPv4-mapped 表示）")
@@ -137,18 +137,18 @@ func validateUpstreamOrigin(raw string, matrix UpstreamMatrixPolicy) (*url.URL, 
 		} else if u.Scheme == "http" && !isClusterServiceDNSName(host) {
 			return nil, fmt.Errorf("http 上游域名必须是集群内 Service DNS（*.svc / *.svc.cluster.local，ADR 0028）")
 		}
-		// 端口矩阵（ADR 0028，与 egress NetworkPolicy 同源冻结）：
+		// URL 限制入口端口；NetworkPolicy 限制 DNAT 后的 targetPort。
 		// http 接受 80/3000，无端口与 :80 规范化成同一裸 host；https 仅默认/显式 443。
 		port := u.Port()
 		switch {
 		case u.Scheme == "http" && port != "" && port != "80" && port != "3000":
 			return nil, fmt.Errorf("http 上游端口必须是 80 或 3000（ADR 0028），got %q", portDisplayName(port))
-		case u.Scheme == "http" && (port == "" || port == "80"):
-			u.Host = u.Hostname() // 无端口与 :80 等价，统一展示为裸 host
 		case u.Scheme == "https" && port != "" && port != "443":
 			return nil, fmt.Errorf("https 上游端口必须是 443（ADR 0004），got %q", portDisplayName(port))
-		case u.Scheme == "https" && port == "443":
-			u.Host = u.Hostname() // 显式 443 规范化掉：String() 与裸 host 一致
+		}
+		u.Host = host
+		if u.Scheme == "http" && port == "3000" {
+			u.Host += ":3000"
 		}
 	}
 	u.Path, u.RawPath = "", ""

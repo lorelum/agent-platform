@@ -99,6 +99,34 @@ func TestPutUpstreamGroupAcceptsClusterHTTPForms(t *testing.T) {
 	}
 }
 
+func TestPutUpstreamGroupRejectsEquivalentHosts(t *testing.T) {
+	for _, tc := range []struct {
+		name, stored, candidate string
+	}{
+		{"http 默认端口", "http://RELAY.NS.SVC.:80", "http://relay.ns.svc"},
+		{"http 3000", "http://RELAY.NS.SVC.:3000", "http://relay.ns.svc:3000"},
+		{"https 默认端口", "https://RELAY.EXAMPLE.COM.:443", "https://relay.example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := testFields()
+			fields[PresetBaseURLKey("existing")] = tc.stored
+			fields[PresetAPIKeyKey("existing")] = "same-key"
+			fake := NewFakeSecretStore(fields)
+			store, err := StartStore(context.Background(), fake, StoreOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(store.Close)
+			if _, err := store.PutUpstreamGroup(context.Background(), "copy", tc.candidate, "same-key"); !errors.Is(err, ErrUpstreamGroupConflict) {
+				t.Fatalf("等价 host 必须冲突，got %v", err)
+			}
+			if _, exists := secretFields(t, fake)[PresetBaseURLKey("copy")]; exists {
+				t.Fatal("冲突不得写入新组")
+			}
+		})
+	}
+}
+
 func TestPutUpstreamGroupRejectsDuplicatePair(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	store := startTestStore(t, fake)

@@ -92,6 +92,25 @@ func TestHTTP80EquivalentToBareHost(t *testing.T) {
 		t.Fatalf("bare=%q explicit=%q: 无端口与 :80 必须是同一规范形", bare.String(), explicit.String())
 	}
 }
+func TestUpstreamHostNormalization(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"http://RELAY.NS.SVC.", "http://relay.ns.svc"},
+		{"http://RELAY.NS.SVC.:80", "http://relay.ns.svc"},
+		{"http://RELAY.NS.SVC.:3000", "http://relay.ns.svc:3000"},
+		{"https://RELAY.EXAMPLE.COM.", "https://relay.example.com"},
+		{"https://RELAY.EXAMPLE.COM.:443", "https://relay.example.com"},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			got, err := validateUpstreamOrigin(tc.input, UpstreamMatrixPolicy{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.String() != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestClusterIPRequiresServiceCIDR(t *testing.T) {
 	_, err := validateUpstreamOrigin("http://10.43.229.28:3000", UpstreamMatrixPolicy{})
