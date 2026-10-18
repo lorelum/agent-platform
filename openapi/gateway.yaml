@@ -31,16 +31,15 @@ info:
     数据面代理语义（由网关实现并测试锁定，详见 ADR 0003）：
     - upstream-base-url 为 origin-only（禁 path/query/fragment/userinfo），
       入站 path 与 query 原样透传，不做 base path 拼接或 /v1 补全；
-    - upstream-base-url 目标矩阵（ADR 0004，与 egress NetworkPolicy 冻结一致）：
-      端口——http 仅显式 :3000（集群内 legacy 中转）；https 仅默认/显式 443
-      （"https://h:443" 规范化为 "https://h"，二者等价）；
-      地址类别——IPv6 literal 拒绝（IPv4-only，含 IPv4-mapped ::ffff:x）；
-      私网/环回/链路本地/组播/未指定 IPv4 literal 拒绝（对应 NP except）；
-      http 仅域名形态（集群内中转 Service，NP 按目标 pod selector 放行），
-      IP literal 一律拒绝——节点 IP / 172.18.0.0/16 的 http literal 放行集合
-      已随 #193 RKE2 迁移收口退役（ADR 0004 状态行 / ADR 0015）。域名解析
-      出的实际目的 IP 由 NP 连接期强制（"公网域名解析到私网地址"为明示
-      残留缺口）；
+    - upstream-base-url 目标矩阵（ADR 0028，与 egress NetworkPolicy 冻结一致）：
+      端口——http 接受 80/3000，无端口与 :80 等价并规范化为裸 host；https 仅
+      默认/显式 443（"https://h:443" 规范化为 "https://h"，二者等价）；
+      地址类别——http 仅接受 Kubernetes Service DNS（*.svc /
+      *.svc.cluster.local）或 GATEWAY_CLUSTER_SERVICE_CIDRS 内的 IPv4 ClusterIP；
+      https 的 IPv4 literal 须公网单播；IPv6 literal 拒绝（IPv4-only，含
+      IPv4-mapped ::ffff:x）；私网/环回/链路本地/组播/未指定 IPv4 literal 拒绝
+      （对应 NP except）。域名解析出的实际目的 IP 由 NP 连接期强制
+      （"公网域名解析到私网地址"为明示残留缺口）；
     - 入站 Authorization / Proxy-Authorization / x-api-key 全部丢弃，上游凭据由网关按协议注入（responses/chat 用 Bearer，messages 用 x-api-key）；
     - SSE 逐块转发：ResponseHeaderTimeout 60s，响应无总时长上限，
       默认 300s 无字节空闲超时（非总时长限制）；
@@ -277,10 +276,10 @@ paths:
         "400":
           description: >
             字段值非法：显式空字符串、非字符串类型、未知字段、
-            upstreamBaseURL 非 origin-only、目标在矩阵外（http 仅域名形态
-            + 显式 :3000，IP literal 一律拒绝；https 仅默认/显式 443；IPv6
-            literal（含 ::ffff:x）与私网/环回/链路本地 literal 拒绝，
-            ADR 0004 状态行 / ADR 0015）等。
+            upstreamBaseURL 非 origin-only、目标在矩阵外（http 仅集群 Service
+            DNS 或部署注入 Service CIDR 内 ClusterIP，端口 80/3000；https 仅
+            默认/显式 443；IPv6 literal（含 ::ffff:x）与非集群私网/环回/链路本地
+            literal 拒绝，ADR 0028）等。
           content:
             application/json:
               schema:
@@ -1117,7 +1116,10 @@ components:
         baseURL:
           type: string
           minLength: 1
-          description: origin-only 上游地址；矩阵与 /admin/config 同一函数
+          description: >-
+            origin-only 上游地址；矩阵与 /admin/config 同一函数（http 仅集群
+            Service DNS 或 Service CIDR 内 ClusterIP，端口 80/3000；https 仅
+            默认/显式 443）
         apiKey:
           type: string
           minLength: 1
@@ -1199,9 +1201,10 @@ components:
         upstreamBaseURL:
           type: string
           description: >
-            origin-only 上游地址（scheme+host[:port]）；目标矩阵见 ADR 0004
-            （http 仅 :3000；https 仅默认/显式 443，显式 :443 展示为裸 host；
-            IPv6/私网/环回/链路本地 literal 拒绝）。按协议端点读取未配置的槽时为空字符串。
+            origin-only 上游地址（scheme+host[:port]）；目标矩阵见 ADR 0028
+            （http 仅集群 Service DNS 或 Service CIDR 内 ClusterIP，端口 80/3000，
+            无端口展示为裸 host；https 仅默认/显式 443，显式 :443 展示为裸 host；
+            IPv6 与非集群私网/环回/链路本地 literal 拒绝）。按协议端点读取未配置的槽时为空字符串。
         apiKey:
           $ref: "#/components/schemas/ApiKeyView"
         generation:
@@ -1229,9 +1232,10 @@ components:
             - "null"
           description: >
             新的 origin-only 上游地址；空字符串=400；目标矩阵外=400
-            （http 仅 :3000；https 仅默认/显式 443——显式 :443 与裸 host
-            等价，等价 PUT 仍核验持久化，不虚增 generation；IPv6 与私网/环回/链路本地
-            literal 拒绝，ADR 0004）
+            （http 仅集群 Service DNS 或 Service CIDR 内 ClusterIP，端口 80/3000；
+            https 仅默认/显式 443——显式 :443 与裸 host 等价，等价 PUT 仍核验
+            持久化，不虚增 generation；IPv6 与非集群私网/环回/链路本地 literal
+            拒绝，ADR 0028）
         apiKey:
           type:
             - string

@@ -17,7 +17,7 @@
 | 0001 | [迁移 Go——混合架构（Go 编排面 + TS 会话面）](./0001-go-migration.md) | Accepted（2026-09-05 重写） |
 | 0002 | [worker 内 agent-runtime 复用常驻 codex app-server 的部署拓扑](./0002-worker-runtime-appserver-topology.md) | Accepted（2026-09-08，S0 spike #63 验证） |
 | 0003 | [llm-gateway v2 的数据面、管理面与 Secret 热载边界](./0003-llm-gateway-v2.md) | Accepted（2026-09-09，Issue #66 对齐）；管理写 memory-first / 异步确认被 0019 部分取代 |
-| 0004 | [网关直连 HTTPS 上游与 443 出向](./0004-gateway-https-upstream-egress.md) | Accepted（2026-09-09，Issue #71 对齐；更新 0003 的出向面决策）；http 矩阵被 0015 部分取代 |
+| 0004 | [网关直连 HTTPS 上游与 443 出向](./0004-gateway-https-upstream-egress.md) | Accepted（2026-09-09，Issue #71 对齐；更新 0003 的出向面决策）；http 矩阵被 0015 / 0028 部分取代 |
 | 0005 | [IPC 部署化——stdio/TCP 双传输、单活跃连接与通道健康分层](./0005-ipc-deploy-transport.md) | Accepted（2026-09-12，实现随 #87/#89 与 #88 PR 合入） |
 | 0006 | [容器生命周期状态机——released 停算力、deleting 墓碑与迁移白名单](./0006-container-lifecycle-state-machine.md) | Accepted（2026-09-13，Issue #117 两轮拍板，实现随 #117 PR 合入）；决策点 4（deleting 墓碑）被 0013 取代；点 6/7（活动快照/idle 评估）被 0017 取代 |
 | 0007 | [worker 公网暴露面——中心通配 tunnel + control-plane vhost 分发](./0007-worker-exposure-paseo-vhost.md) | Accepted（2026-09-16，Issue #127 复审重定位，实现随 #127 PR 合入）；入口层被 0009 取代 |
@@ -28,7 +28,7 @@
 | 0012 | [paseo 暴露面一级化——CF 橙云复用 * 通配，消除源站真 IP 暴露](./0012-paseo-exposure-first-level.md) | Accepted（2026-09-19，Issue #166 对齐，实现随 #166 PR 合入）；被 0015 取代 |
 | 0013 | [purge 真删容器行——deleting 从墓碑终态降为瞬态](./0013-purge-delete-container-row.md) | Accepted（2026-09-20，Issue #172 拍板；取代 0006 决策点 4） |
 | 0014 | [catalog 激活生效降级为 pod 内进程重启——IPC 控制方法 + supervisorctl](./0014-catalog-inpod-reload.md) | Accepted（2026-09-20，Issue #174 拍板） |
-| 0015 | [RKE2 迁移——paseo 暴露面集群内网化与网关上游矩阵收口](./0015-rke2-internal-exposure-and-upstream.md) | Accepted（2026-09-26，Issue #193 两轮评审定稿；取代 0012、部分取代 0004 http 矩阵） |
+| 0015 | [RKE2 迁移——paseo 暴露面集群内网化与网关上游矩阵收口](./0015-rke2-internal-exposure-and-upstream.md) | Accepted（2026-09-26，Issue #193 两轮评审定稿；取代 0012、部分取代 0004 http 矩阵）；决策 4 被 0028 取代 |
 | 0016 | [部署治理边界重构——静态面纳入 infra-gitops（Flux），动态面留控制面](./0016-static-plane-into-gitops.md) | Accepted（2026-09-26，Issue #198 对齐；修订 infra-gitops#6/#7 登记的飞地边界，无 ADR 级取代；执行时点 = RKE2 迁移验收后；决策 5 的 worker 镜像映射内化由 [#206](https://github.com/lorelum/agent-platform/issues/206) 落实，操作见[运维手册](../acceptance/ops-runbook.md#worker-镜像映射初始化升级与回退206)） |
 | 0017 | [退役自动 idle 回收](./0017-retire-automatic-idle.md) | Accepted |
 | 0018 | [退役 CP 会话治理与独立 worker wake](./0018-retire-cp-sessions.md) | Accepted（2026-10-04，#208/#223）；部分取代 0001/0002/0005/0006，会话职责退出、IPC v2与迁移10；无人值守执行职责被 0020 部分取代 |
@@ -44,6 +44,7 @@
 | 0025 | [常驻数据、镜像资产与容器可写层的责任边界](./0025-resident-data-and-assets.md) | Accepted（2026-10-16，#277） |
 | 0026 | [Paseo 稳定身份以专属 Secret 持久化](./0026-paseo-identity-secret.md) | Accepted（2026-10-16，#285；现网迁移待验） |
 | 0027 | [运行中容器的 IPC 连接登记归 reconciler 持锁收敛](./0027-running-channel-registration.md) | Accepted（2026-10-16，Issue #289 对齐；实现随 #289 PR 合入） |
+| 0028 | [网关集群内 HTTP 上游开放 Service DNS、ClusterIP 与 80/3000](./0028-cluster-http-upstreams.md) | Accepted（2026-10-18，Issue #300 请求方确认；取代 ADR 0015 决策 4） |
 
 ## 关联
 

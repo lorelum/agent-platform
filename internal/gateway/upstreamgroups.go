@@ -81,16 +81,17 @@ func (s *Store) readSecretFields(ctx context.Context) (map[string][]byte, string
 	return data.Fields, rv, nil
 }
 
-// conflictingGroup 返回与给定取值（TrimSpace 比较，与激活/取数路径的读取口径一致）
-// 完全相同的另一个组的别名；无冲突返回空串。同值两组会让生效组判定落到字典序
-// 兜底、「生效中」标记漂移——故在建/改时直接拒绝。
-func conflictingGroup(fields map[string][]byte, self, baseURL, apiKey string) string {
+// conflictingGroup 返回与给定取值规范形相同的另一个组的别名；无冲突返回空串。
+// 旧组可能保留 :80/:443 等非规范写法，必须经同一矩阵规范化后再比较，否则等价
+// 地址可绕过整对值唯一约束，令生效组判定歧义。
+func conflictingGroup(fields map[string][]byte, self, baseURL, apiKey string, matrix UpstreamMatrixPolicy) string {
 	for key := range fields {
 		alias := aliasFromPresetBaseURLKey(key)
 		if alias == "" || alias == self {
 			continue
 		}
-		if strings.TrimSpace(string(fields[key])) == baseURL &&
+		origin, err := validateUpstreamOrigin(strings.TrimSpace(string(fields[key])), matrix)
+		if err == nil && origin.String() == baseURL &&
 			strings.TrimSpace(string(fields[PresetAPIKeyKey(alias)])) == apiKey {
 			return alias
 		}
@@ -124,7 +125,7 @@ func (s *Store) PutUpstreamGroup(ctx context.Context, alias, baseURL, apiKey str
 	var view UpstreamGroupView
 	err = s.rvWrite(ctx, func(fields map[string][]byte, rv string) error {
 		normalized := origin.String()
-		if other := conflictingGroup(fields, alias, normalized, apiKey); other != "" {
+		if other := conflictingGroup(fields, alias, normalized, apiKey, s.opts.Matrix); other != "" {
 			return fmt.Errorf("%w: 取值与预置组 %q 完全相同（同 baseURL+key 的两组会让生效组判定歧义）", ErrUpstreamGroupConflict, other)
 		}
 		if strings.TrimSpace(string(fields[PresetBaseURLKey(alias)])) == normalized &&

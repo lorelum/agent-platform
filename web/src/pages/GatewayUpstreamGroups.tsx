@@ -620,7 +620,7 @@ function GroupForm({
             className="mono"
             value={baseURL}
             onChange={(e) => setBaseURL(e.target.value)}
-            placeholder="http://<节点IP>:3000（仅 origin，不含路径 / 查询）"
+            placeholder="https://relay.example.com 或 http://relay-service.namespace.svc:3000（仅 origin）"
             disabled={renaming}
             autoComplete="off"
             spellCheck={false}

@@ -226,7 +226,7 @@ export interface paths {
         get?: never;
         /**
          * 建/整体替换一个预置上游组
-         * @description 值经控制面转发给网关管理面，由网关写入 Secret 的预置组键（key 明文只过 转发路径，不落库、不回显；与 POST /v1/gateway/config 同一条信任边界）。 整对值唯一：与另一组 baseURL+key 全等 → 409（报文点名冲突别名）。同值 重复提交幂等。组操作不触碰生效槽：generation 不变、数据面不重载。
+         * @description 值经控制面转发给网关管理面，由网关写入 Secret 的预置组键（key 明文只过 转发路径，不落库、不回显；与 POST /v1/gateway/config 同一条信任边界）。 baseURL 为 origin-only：http 仅接受集群 Service DNS 或部署注入 Service CIDR 内的 ClusterIP，端口 80/3000（无端口等价 80）；https 仅默认/显式 443。 整对值唯一：与另一组 baseURL+key 全等 → 409（报文点名冲突别名）。同值 重复提交幂等。组操作不触碰生效槽：generation 不变、数据面不重载。
          */
         put: operations["putGatewayUpstreamGroup"];
         post?: never;
@@ -740,7 +740,7 @@ export interface components {
         };
         GatewayUpstreamGroup: {
             alias: string;
-            /** @description 该组的上游 origin（非机密，与生效槽视图同口径） */
+            /** @description 该组的上游 origin（非机密，与生效槽视图同口径）：http 仅接受集群 Service DNS 或部署注入 Service CIDR 内的 ClusterIP，端口 80/3000 （无端口等价 80）；https 仅默认/显式 443。 */
             baseURL: string;
             /** @description 该组 key 的指纹：原始字节 SHA-256 hex 前 8 位 + "…" + 后 4 位 */
             keyFingerprint: string;

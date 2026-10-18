@@ -3,6 +3,7 @@ package gateway
 import (
 	"crypto/sha256"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 )
 
 func TestValidateUpstreamOrigin(t *testing.T) {
+	matrix := UpstreamMatrixPolicy{ClusterServiceCIDRs: []netip.Prefix{netip.MustParsePrefix("10.43.0.0/16")}}
 	cases := []struct {
 		name            string
 		in              string
@@ -20,35 +22,37 @@ func TestValidateUpstreamOrigin(t *testing.T) {
 		{"https 公网 literal", "https://203.0.113.7", "", "https://203.0.113.7"},
 		{"https 显式 443 规范化为裸 host", "https://api.example.com:443", "", "https://api.example.com"},
 		{"https 裸尾斜杠", "https://api.example.com/", "", "https://api.example.com"},
-		{"裸尾斜杠视作 origin", "http://h:3000/", "", "http://h:3000"},
+		{"http 集群 Service DNS", "http://relay-service.namespace.svc", "", "http://relay-service.namespace.svc"},
+		{"http 集群 Service DNS 显式 80 规范化为裸 host", "http://relay-service.namespace.svc:80", "", "http://relay-service.namespace.svc"},
+		{"http 集群 Service DNS 3000", "http://relay-service.namespace.svc:3000", "", "http://relay-service.namespace.svc:3000"},
+		{"http cluster.local", "http://relay-service.namespace.svc.cluster.local", "", "http://relay-service.namespace.svc.cluster.local"},
+		{"http 裸尾斜杠", "http://relay-service.namespace.svc:3000/", "", "http://relay-service.namespace.svc:3000"},
+		{"http ClusterIP 无端口", "http://10.43.229.28", "", "http://10.43.229.28"},
+		{"http ClusterIP 80 规范化为裸 host", "http://10.43.229.28:80", "", "http://10.43.229.28"},
+		{"http ClusterIP 3000", "http://10.43.229.28:3000", "", "http://10.43.229.28:3000"},
 		{"非法 scheme", "ftp://h", "scheme", ""},
 		{"host 为空", "http://", "host", ""},
 		{"空 hostname（只有端口）拒绝", "http://:3000", "host", ""},
 		{"空 hostname https :443 拒绝", "https://:443", "host", ""},
 		{"空 hostname 裸 https 拒绝", "https://:", "host", ""},
 		{"https 显式空端口（尾冒号）拒绝", "https://api.example.com:", "端口为空", ""},
-		{"http 显式空端口（尾冒号）拒绝", "http://h:", "端口为空", ""},
-		{"userinfo", "http://u:p@h:3000", "userinfo", ""},
-		{"带 path", "http://h:3000/v1", "path", ""},
-		{"带 query", "http://h:3000?q=1", "query", ""},
-		{"带 fragment", "http://h:3000#f", "fragment", ""},
+		{"http 显式空端口（尾冒号）拒绝", "http://relay-service.namespace.svc:", "端口为空", ""},
+		{"userinfo", "http://u:p@relay-service.namespace.svc:3000", "userinfo", ""},
+		{"带 path", "http://relay-service.namespace.svc:3000/v1", "path", ""},
+		{"带 query", "http://relay-service.namespace.svc:3000?q=1", "query", ""},
+		{"带 fragment", "http://relay-service.namespace.svc:3000#f", "fragment", ""},
 		{"空串", "", "scheme", ""},
-		// 端口矩阵（ADR 0004，零值策略 = 生产默认）：
-		// http 仅显式 :3000；https 仅默认/显式 443
-		{"http 无端口（默认 80）拒绝", "http://h", "3000", ""},
-		{"http :80 拒绝", "http://h:80", "3000", ""},
-		{"http :8443 拒绝", "http://h:8443", "3000", ""},
+		{"http Service DNS 标签不足拒绝", "http://relay.svc", "Service DNS", ""},
+		{"http 公共域名拒绝", "http://api.example.com", "Service DNS", ""},
+		{"http 非集群私网 literal 拒绝", "http://10.1.2.3:3000", "ClusterIP", ""},
+		{"http Service CIDR 外 literal 拒绝", "http://10.44.1.2:3000", "ClusterIP", ""},
+		{"http 公网 literal 拒绝", "http://203.0.113.7:3000", "ClusterIP", ""},
+		{"http 环回 literal 拒绝", "http://127.0.0.1:3000", "ClusterIP", ""},
+		{"http 非法端口拒绝", "http://relay-service.namespace.svc:8443", "80 或 3000", ""},
 		{"https :8443 拒绝", "https://h:8443", "443", ""},
 		{"https :3000 拒绝", "https://h:3000", "443", ""},
-		// 地址类别矩阵（ADR 0004，#193 迁移修订，与 NP 同源；http 仅域名
-		// 形态——集群内中转 Service，任何 IP literal 一律拒绝）
-		{"http 集群内中转域名放行（迁移形态）", "http://newapi.infra-prod.svc.cluster.local:3000", "", "http://newapi.infra-prod.svc.cluster.local:3000"},
-		{"http 172.18 literal 拒绝（legacy DNAT 段已退役）", "http://172.18.0.5:3000", "矩阵", ""},
-		{"http 环回 literal 拒绝", "http://127.0.0.1:3000", "矩阵", ""},
-		{"http 公网 literal 拒绝", "http://203.0.113.7:3000", "矩阵", ""},
-		{"http 私网 literal 拒绝", "http://10.1.2.3:3000", "矩阵", ""},
+		{"https 私网 literal 拒绝", "https://10.43.229.28", "矩阵", ""},
 		{"https 172.18 拒绝（私网 except）", "https://172.18.0.5", "矩阵", ""},
-		{"https 10/8 literal 拒绝", "https://10.0.0.1", "矩阵", ""},
 		{"https 192.168/16 literal 拒绝", "https://192.168.1.5", "矩阵", ""},
 		{"https 环回 literal 拒绝", "https://127.0.0.1", "矩阵", ""},
 		{"https 链路本地 literal 拒绝", "https://169.254.1.1", "矩阵", ""},
@@ -56,11 +60,10 @@ func TestValidateUpstreamOrigin(t *testing.T) {
 		{"IPv6 literal 显式 443 拒绝", "https://[2001:db8::1]:443", "IPv6", ""},
 		{"IPv4-mapped IPv6 按 IPv6 拒绝（私网）", "https://[::ffff:10.0.0.1]", "IPv6", ""},
 		{"IPv4-mapped IPv6 公网拒绝", "https://[::ffff:8.8.8.8]", "IPv6", ""},
-		{"IPv4-mapped IPv6 公网拒绝 2", "https://[::ffff:203.0.113.7]", "IPv6", ""},
-		{"http mapped IPv6 网段仍拒绝（IPv6 判定在先）", "http://[::ffff:172.18.0.5]:3000", "IPv6", ""},
+		{"http mapped IPv6 网段仍拒绝（IPv6 判定在先）", "http://[::ffff:10.43.0.1]:3000", "IPv6", ""},
 	}
 	for _, tc := range cases {
-		u, err := validateUpstreamOrigin(tc.in, UpstreamMatrixPolicy{})
+		u, err := validateUpstreamOrigin(tc.in, matrix)
 		if tc.wantErrContains == "" {
 			if err != nil {
 				t.Errorf("%s: 意外报错: %v", tc.name, err)
@@ -72,6 +75,28 @@ func TestValidateUpstreamOrigin(t *testing.T) {
 		} else if err == nil || !strings.Contains(err.Error(), tc.wantErrContains) {
 			t.Errorf("%s: 期望错误含 %q, got %v", tc.name, tc.wantErrContains, err)
 		}
+	}
+}
+
+func TestHTTP80EquivalentToBareHost(t *testing.T) {
+	matrix := UpstreamMatrixPolicy{ClusterServiceCIDRs: []netip.Prefix{netip.MustParsePrefix("10.43.0.0/16")}}
+	bare, err := validateUpstreamOrigin("http://relay-service.namespace.svc", matrix)
+	if err != nil {
+		t.Fatalf("bare host: %v", err)
+	}
+	explicit, err := validateUpstreamOrigin("http://relay-service.namespace.svc:80", matrix)
+	if err != nil {
+		t.Fatalf("explicit :80: %v", err)
+	}
+	if bare.String() != explicit.String() {
+		t.Fatalf("bare=%q explicit=%q: 无端口与 :80 必须是同一规范形", bare.String(), explicit.String())
+	}
+}
+
+func TestClusterIPRequiresServiceCIDR(t *testing.T) {
+	_, err := validateUpstreamOrigin("http://10.43.229.28:3000", UpstreamMatrixPolicy{})
+	if err == nil || !strings.Contains(err.Error(), "ClusterIP") {
+		t.Fatalf("未注入 Service CIDR 时 ClusterIP 必须拒绝, got %v", err)
 	}
 }
 
@@ -119,7 +144,7 @@ func TestValidateSecretStrings(t *testing.T) {
 func TestBuildSnapshot(t *testing.T) {
 	now := time.Date(2026, 9, 9, 12, 0, 0, 0, time.UTC)
 	fields := map[string][]byte{
-		SecretKeyUpstreamBaseURL: []byte("http://upstream.example:3000"),
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.infra-prod.svc:3000"),
 		SecretKeyUpstreamAPIKey:  []byte("test-upstream-key-1"),
 		SecretKeyAdminToken:      []byte("test-admin-token-1"),
 	}
@@ -127,7 +152,7 @@ func TestBuildSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildSnapshot: %v", err)
 	}
-	if snap.Generation != 7 || snap.Responses.Origin.String() != "http://upstream.example:3000" ||
+	if snap.Generation != 7 || snap.Responses.Origin.String() != "http://upstream.infra-prod.svc:3000" ||
 		snap.Responses.APIKey != "test-upstream-key-1" || snap.MaxBodyBytes != 4096 || !snap.LoadedAt.Equal(now) {
 		t.Fatalf("快照字段不符: %+v", snap)
 	}
@@ -146,11 +171,11 @@ func TestBuildSnapshot(t *testing.T) {
 	if _, _, err := buildSnapshot(bad2, 1, 0, now, UpstreamMatrixPolicy{}); err == nil || !strings.Contains(err.Error(), "path") {
 		t.Errorf("带 path 的 URL 应报错, got %v", err)
 	}
-	// 端口矩阵外（生产策略）：http 无端口 / https 非 443 → fail-closed
+	// 端口矩阵外（生产策略）：http 非 80/3000 → fail-closed
 	bad3 := copyBytes(fields)
-	bad3[SecretKeyUpstreamBaseURL] = []byte("http://upstream.example")
-	if _, _, err := buildSnapshot(bad3, 1, 0, now, UpstreamMatrixPolicy{}); err == nil || !strings.Contains(err.Error(), "3000") {
-		t.Errorf("http 无端口应被端口矩阵拒绝, got %v", err)
+	bad3[SecretKeyUpstreamBaseURL] = []byte("http://upstream.infra-prod.svc:8080")
+	if _, _, err := buildSnapshot(bad3, 1, 0, now, UpstreamMatrixPolicy{}); err == nil || !strings.Contains(err.Error(), "80 或 3000") {
+		t.Errorf("http :8080 应被端口矩阵拒绝, got %v", err)
 	}
 	bad4 := copyBytes(fields)
 	bad4[SecretKeyUpstreamBaseURL] = []byte("https://upstream.example:8443")

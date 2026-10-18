@@ -3,8 +3,10 @@ package gateway
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 预置组 CRUD（#156）：三件事共同的纪律——不触碰生效槽（generation 不变）、
@@ -65,6 +67,35 @@ func TestPutUpstreamGroupIsIdempotentAndKeepsGeneration(t *testing.T) {
 	}
 	if rvAfter := secretRV(t, fake); rvAfter != rvBefore {
 		t.Fatalf("同值重复提交不应写 Secret（rv %s -> %s）", rvBefore, rvAfter)
+	}
+}
+
+func TestPutUpstreamGroupAcceptsClusterHTTPForms(t *testing.T) {
+	fake := NewFakeSecretStore(testFields())
+	store, err := StartStore(context.Background(), fake, StoreOptions{
+		Matrix:       UpstreamMatrixPolicy{ClusterServiceCIDRs: []netip.Prefix{netip.MustParsePrefix("10.43.0.0/16")}},
+		BackoffBase:  time.Millisecond,
+		BackoffMax:   5 * time.Millisecond,
+		PatchTimeout: time.Second,
+	})
+	if err != nil {
+		t.Fatalf("StartStore: %v", err)
+	}
+	t.Cleanup(store.Close)
+
+	view, err := store.PutUpstreamGroup(context.Background(), "relay-svc", "http://relay-service.namespace.svc:80", "relay-key-svc")
+	if err != nil || view.BaseURL != "http://relay-service.namespace.svc" {
+		t.Fatalf("Service DNS :80 = %+v, %v", view, err)
+	}
+	if _, err := store.PutUpstreamGroup(context.Background(), "relay-svc-copy", "http://relay-service.namespace.svc:80", "relay-key-svc"); !errors.Is(err, ErrUpstreamGroupConflict) {
+		t.Fatalf("无端口与 :80 的等价组应冲突, got %v", err)
+	}
+	view, err = store.PutUpstreamGroup(context.Background(), "relay-ip", "http://10.43.229.28:3000", "relay-key-ip")
+	if err != nil || view.BaseURL != "http://10.43.229.28:3000" {
+		t.Fatalf("ClusterIP :3000 = %+v, %v", view, err)
+	}
+	if _, err := store.PutUpstreamGroup(context.Background(), "relay-bad", "http://10.44.1.2:3000", "relay-key-bad"); !errors.Is(err, ErrUpstreamConfigInvalid) {
+		t.Fatalf("Service CIDR 外 literal 应拒绝, got %v", err)
 	}
 }
 

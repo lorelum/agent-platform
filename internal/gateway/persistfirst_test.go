@@ -54,7 +54,7 @@ func TestPersistFirstWriteFailureNeverPublishesCandidate(t *testing.T) {
 			fake.FailNextPatch(errors.New("transport outcome unavailable"))
 			s := startTestStore(t, fake)
 			before := loadedSlotKey(s, p)
-			_, err := s.ApplyConfirmed(context.Background(), p, ptr("http://upstream.example:3000"), ptr("new-unconfirmed-key"))
+			_, err := s.ApplyConfirmed(context.Background(), p, ptr("http://upstream.infra-prod.svc:3000"), ptr("new-unconfirmed-key"))
 			if err == nil {
 				t.Fatal("unconfirmed write must not return success")
 			}
@@ -112,7 +112,7 @@ func TestPersistFirstLostConfirmationHasNoWriteRetry(t *testing.T) {
 					return SecretData{}, "", errors.New("patch reply lost")
 				}
 				s := startConfirmationStore(t, src)
-				result, err := s.ApplyConfirmed(context.Background(), p, ptr("http://upstream.example:3000"), ptr("target-persisted-key"))
+				result, err := s.ApplyConfirmed(context.Background(), p, ptr("http://upstream.infra-prod.svc:3000"), ptr("target-persisted-key"))
 				if mode == "target" {
 					if err != nil || result.Snapshot.ResourceVersion != "2" || result.Snapshot.Generation != 2 || loadedSlotKey(s, p) != "target-persisted-key" {
 						t.Fatalf("target confirmation: result=%+v err=%v", result.Persistence, err)
@@ -254,7 +254,7 @@ func TestPersistFirstResponseBoundToOwnResult(t *testing.T) {
 		pb := protocols[(i+1)%len(protocols)]
 		t.Run(string(pa)+"-then-"+string(pb), func(t *testing.T) {
 			s := startTestStore(t, NewFakeSecretStore(testFields()))
-			base := ptr("http://upstream.example:3000")
+			base := ptr("http://upstream.infra-prod.svc:3000")
 			a, err := s.ApplyConfirmed(context.Background(), pa, base, ptr("request-a-key"))
 			if err != nil {
 				t.Fatal(err)
