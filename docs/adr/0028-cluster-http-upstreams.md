@@ -79,7 +79,8 @@ URL 校验与 NetworkPolicy 分别约束配置准入和实际连接，需配套�
 ### 迁移 / 运营影响
 
 - 新网关镜像需要先具备 CIDR 配置与校验，再在 infra-gitops 注入 `GATEWAY_CLUSTER_SERVICE_CIDRS` 并更新 egress NetworkPolicy。
-- 升级前审计现网 Secret 的生效槽和预置组 URL（只核对 URL，不输出 key）：旧矩阵接受的非 Service DNS HTTP 地址需先迁移。非法生效槽会阻断新镜像启动；非法预置组会被列表过滤并拒绝激活，不一定阻断启动。
+- **破坏性变更 / rollout 门禁**：HTTP 不再接受 Service 短名（例如 `http://newapi.infra-prod:3000`、`http://relay-service:3000`）或自定义域名，即使旧版本可解析并接受。部署新镜像前必须审计所有协议生效槽及预置组 URL，只核对 URL、不输出 key；将短名迁移为 `service.namespace.svc` 或 `service.namespace.svc.cluster.local`，自定义域名确认实际目标后迁移。审计或迁移未完成，不得 rollout；在部署 PR 留存脱敏预检结论。非法生效槽会阻断新镜像启动；非法预置组会被列表过滤并拒绝激活，不一定阻断启动。
+- 上游组改名仍原样搬迁 Secret 值，不因历史 URL 非法而新增拒绝条件；合法 URL 的改名响应使用与列表相同的规范形，非法历史 URL 仍返回原有值且不进入有效组列表。
 - 部署时核对 Service CIDR 与真实集群配置一致；合法但过宽的 CIDR（例如 `0.0.0.0/0`）会扩大 HTTP IPv4 literal 准入，语法校验不代替部署值审核。
 - live 验收分别覆盖 DNS/ClusterIP 的 80/3000、公网 HTTPS 443、非集群私网 HTTP 拒绝，并记录 Service 80 映射到未放行 targetPort 时不可用。
 - 回退时恢复旧镜像、旧矩阵和 newapi-only egress 规则；已配置的 ClusterIP/80 上游需要改回域名 + `:3000`。

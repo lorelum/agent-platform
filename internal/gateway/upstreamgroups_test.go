@@ -222,6 +222,58 @@ func TestRenameUpstreamGroupMovesKeysOnce(t *testing.T) {
 		t.Fatalf("同名改名应 400 语义, got %v", err)
 	}
 }
+func TestRenameUpstreamGroupPreservesValuesAndNormalizesResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, want string
+		listed          bool
+	}{
+		{"合法历史地址", "http://RELAY.NS.SVC.:3000", "http://relay.ns.svc:3000", true},
+		{"非法历史地址仍可改名", "http://relay-service:3000", "http://relay-service:3000", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := testFields()
+			fields[PresetBaseURLKey("old")] = tc.raw
+			fields[PresetAPIKeyKey("old")] = "rename-key"
+			fake := NewFakeSecretStore(fields)
+			store, err := StartStore(context.Background(), fake, StoreOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(store.Close)
+			srv := newAdminServerForStore(t, store)
+			code, body := adminDo(t, srv, "POST", "/admin/upstreams/old/rename", `{"newAlias":"renamed"}`, true)
+			if code != 200 || body["baseURL"] != tc.want {
+				t.Fatalf("rename: %d %v", code, body)
+			}
+			persisted := secretFields(t, fake)
+			if string(persisted[PresetBaseURLKey("renamed")]) != tc.raw ||
+				string(persisted[PresetAPIKeyKey("renamed")]) != "rename-key" {
+				t.Fatal("改名必须原样搬迁 URL 和 key")
+			}
+			code, body = adminDo(t, srv, "GET", "/admin/upstreams", "", true)
+			if code != 200 {
+				t.Fatalf("list: %d %v", code, body)
+			}
+			groups, ok := body["groups"].([]any)
+			if !ok {
+				t.Fatalf("invalid groups: %v", body)
+			}
+			found := false
+			for _, item := range groups {
+				group, ok := item.(map[string]any)
+				if ok && group["alias"] == "renamed" {
+					found = true
+					if group["baseURL"] != tc.want {
+						t.Fatalf("rename/list 不一致: %v", group)
+					}
+				}
+			}
+			if found != tc.listed {
+				t.Fatalf("listed=%v, want %v", found, tc.listed)
+			}
+		})
+	}
+}
 
 func TestUpstreamGroupLifecycleKeepsActiveSlotIntact(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())

@@ -210,6 +210,12 @@ func (s *Store) RenameUpstreamGroup(ctx context.Context, alias, newAlias string)
 		if _, ok := fields[PresetAPIKeyKey(newAlias)]; ok {
 			return fmt.Errorf("%w: 目标别名 %q 已存在", ErrUpstreamGroupConflict, newAlias)
 		}
+		view = upstreamGroupView(fields, alias)
+		view.Alias = newAlias
+		// 改名不收紧历史组准入；合法地址的响应与列表使用同一规范形。
+		if origin, err := validateUpstreamOrigin(view.BaseURL, s.opts.Matrix); err == nil {
+			view.BaseURL = origin.String()
+		}
 		patchCtx, cancel := context.WithTimeout(ctx, s.opts.PatchTimeout)
 		defer cancel()
 		if _, _, err := s.secret.Patch(patchCtx, map[string][]byte{
@@ -218,10 +224,6 @@ func (s *Store) RenameUpstreamGroup(ctx context.Context, alias, newAlias string)
 		}, []string{PresetBaseURLKey(alias), PresetAPIKeyKey(alias)}, rv); err != nil {
 			return err
 		}
-		view = upstreamGroupView(map[string][]byte{
-			PresetBaseURLKey(newAlias): rawBase,
-			PresetAPIKeyKey(newAlias):  rawKey,
-		}, newAlias)
 		return nil
 	})
 	if err != nil {
