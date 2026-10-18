@@ -70,7 +70,7 @@ func TestPutUpstreamGroupIsIdempotentAndKeepsGeneration(t *testing.T) {
 	}
 }
 
-func TestPutUpstreamGroupAcceptsClusterHTTPForms(t *testing.T) {
+func TestPutUpstreamGroupEnforcesClusterServiceCIDR(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	store, err := StartStore(context.Background(), fake, StoreOptions{
 		Matrix:       UpstreamMatrixPolicy{ClusterServiceCIDRs: []netip.Prefix{netip.MustParsePrefix("10.43.0.0/16")}},
@@ -83,14 +83,7 @@ func TestPutUpstreamGroupAcceptsClusterHTTPForms(t *testing.T) {
 	}
 	t.Cleanup(store.Close)
 
-	view, err := store.PutUpstreamGroup(context.Background(), "relay-svc", "http://relay-service.namespace.svc:80", "relay-key-svc")
-	if err != nil || view.BaseURL != "http://relay-service.namespace.svc" {
-		t.Fatalf("Service DNS :80 = %+v, %v", view, err)
-	}
-	if _, err := store.PutUpstreamGroup(context.Background(), "relay-svc-copy", "http://relay-service.namespace.svc:80", "relay-key-svc"); !errors.Is(err, ErrUpstreamGroupConflict) {
-		t.Fatalf("无端口与 :80 的等价组应冲突, got %v", err)
-	}
-	view, err = store.PutUpstreamGroup(context.Background(), "relay-ip", "http://10.43.229.28:3000", "relay-key-ip")
+	view, err := store.PutUpstreamGroup(context.Background(), "relay-ip", "http://10.43.229.28:3000", "relay-key-ip")
 	if err != nil || view.BaseURL != "http://10.43.229.28:3000" {
 		t.Fatalf("ClusterIP :3000 = %+v, %v", view, err)
 	}

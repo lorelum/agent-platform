@@ -30,6 +30,11 @@ func TestValidateUpstreamOrigin(t *testing.T) {
 		{"http ClusterIP 无端口", "http://10.43.229.28", "", "http://10.43.229.28"},
 		{"http ClusterIP 80 规范化为裸 host", "http://10.43.229.28:80", "", "http://10.43.229.28"},
 		{"http ClusterIP 3000", "http://10.43.229.28:3000", "", "http://10.43.229.28:3000"},
+		{"http host 小写与去尾点", "http://RELAY.NS.SVC.", "", "http://relay.ns.svc"},
+		{"http :80 host 小写与去尾点", "http://RELAY.NS.SVC.:80", "", "http://relay.ns.svc"},
+		{"http :3000 host 小写与去尾点", "http://RELAY.NS.SVC.:3000", "", "http://relay.ns.svc:3000"},
+		{"https host 小写与去尾点", "https://RELAY.EXAMPLE.COM.", "", "https://relay.example.com"},
+		{"https :443 host 小写与去尾点", "https://RELAY.EXAMPLE.COM.:443", "", "https://relay.example.com"},
 		{"非法 scheme", "ftp://h", "scheme", ""},
 		{"host 为空", "http://", "host", ""},
 		{"空 hostname（只有端口）拒绝", "http://:3000", "host", ""},
@@ -75,40 +80,6 @@ func TestValidateUpstreamOrigin(t *testing.T) {
 		} else if err == nil || !strings.Contains(err.Error(), tc.wantErrContains) {
 			t.Errorf("%s: 期望错误含 %q, got %v", tc.name, tc.wantErrContains, err)
 		}
-	}
-}
-
-func TestHTTP80EquivalentToBareHost(t *testing.T) {
-	matrix := UpstreamMatrixPolicy{ClusterServiceCIDRs: []netip.Prefix{netip.MustParsePrefix("10.43.0.0/16")}}
-	bare, err := validateUpstreamOrigin("http://relay-service.namespace.svc", matrix)
-	if err != nil {
-		t.Fatalf("bare host: %v", err)
-	}
-	explicit, err := validateUpstreamOrigin("http://relay-service.namespace.svc:80", matrix)
-	if err != nil {
-		t.Fatalf("explicit :80: %v", err)
-	}
-	if bare.String() != explicit.String() {
-		t.Fatalf("bare=%q explicit=%q: 无端口与 :80 必须是同一规范形", bare.String(), explicit.String())
-	}
-}
-func TestUpstreamHostNormalization(t *testing.T) {
-	for _, tc := range []struct{ input, want string }{
-		{"http://RELAY.NS.SVC.", "http://relay.ns.svc"},
-		{"http://RELAY.NS.SVC.:80", "http://relay.ns.svc"},
-		{"http://RELAY.NS.SVC.:3000", "http://relay.ns.svc:3000"},
-		{"https://RELAY.EXAMPLE.COM.", "https://relay.example.com"},
-		{"https://RELAY.EXAMPLE.COM.:443", "https://relay.example.com"},
-	} {
-		t.Run(tc.input, func(t *testing.T) {
-			got, err := validateUpstreamOrigin(tc.input, UpstreamMatrixPolicy{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got.String() != tc.want {
-				t.Fatalf("got %q, want %q", got, tc.want)
-			}
-		})
 	}
 }
 
