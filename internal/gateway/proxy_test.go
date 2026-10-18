@@ -135,7 +135,7 @@ func TestInflightKeepsOldSnapshot(t *testing.T) {
 	}
 	res.resp.Body.Close()
 	outA := rt.at(0)
-	if outA.URL.Host != "upstream.example:3000" || outA.Header.Get("Authorization") != "Bearer test-upstream-key-1" {
+	if outA.URL.Host != "upstream.infra-prod.svc:3000" || outA.Header.Get("Authorization") != "Bearer test-upstream-key-1" {
 		t.Fatalf("在途请求必须持旧快照完成: host=%s auth=%q", outA.URL.Host, outA.Header.Get("Authorization"))
 	}
 	// POST 不可重放（GetBody == nil 是 net/http Transport 重放的必要条件）
@@ -475,7 +475,7 @@ func TestDataPlaneProtocolRoutesUseOwnSlotAndRewriteCredentials(t *testing.T) {
 	for _, tc := range []struct {
 		path, host, header, value string
 	}{
-		{"/v1/responses?a=b&c=d", "upstream.example:3000", "Authorization", "Bearer test-upstream-key-1"},
+		{"/v1/responses?a=b&c=d", "upstream.infra-prod.svc:3000", "Authorization", "Bearer test-upstream-key-1"},
 		{"/v1/chat/completions", "chat.example:3000", "Authorization", "Bearer chat-key"},
 		{"/v1/messages", "messages.example:3000", "x-api-key", "messages-key"},
 	} {

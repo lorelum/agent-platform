@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strconv"
@@ -35,6 +36,7 @@ const (
 	envIdleTimeout   = "GATEWAY_IDLE_TIMEOUT"
 	envProbeTimeout  = "GATEWAY_PROBE_TIMEOUT"
 	envHealthTTL     = "GATEWAY_HEALTH_TTL"
+	envClusterCIDRs  = "GATEWAY_CLUSTER_SERVICE_CIDRS"
 )
 
 func main() {
@@ -60,6 +62,7 @@ func run() error {
 	store, err := gateway.StartStore(ctx, cfg.source, gateway.StoreOptions{
 		Log:          logger,
 		MaxBodyBytes: cfg.maxBodyBytes,
+		Matrix:       cfg.matrix,
 	})
 	if err != nil {
 		return err
@@ -144,6 +147,7 @@ type runtimeConfig struct {
 	idleTimeout                   time.Duration
 	probeTimeout                  time.Duration
 	healthTTL                     time.Duration
+	matrix                        gateway.UpstreamMatrixPolicy
 }
 
 // loadConfig 全部 fail-closed：非法 env 启动即报错，不降级默认继续。
@@ -175,6 +179,11 @@ func loadConfig() (runtimeConfig, error) {
 	if c.healthTTL, err = envDur(envHealthTTL, 30*time.Second); err != nil {
 		return c, err
 	}
+	clusterCIDRs, err := envPrefixes(envClusterCIDRs)
+	if err != nil {
+		return c, err
+	}
+	c.matrix = gateway.UpstreamMatrixPolicy{ClusterServiceCIDRs: clusterCIDRs}
 
 	store, err := gateway.NewK8sRESTStore(
 		envStr(envK8sAPI, "https://kubernetes.default.svc"),
@@ -222,6 +231,32 @@ func envDur(key string, def time.Duration) (time.Duration, error) {
 		return 0, fmt.Errorf("%s 必须为正: %q", key, v)
 	}
 	return d, nil
+}
+
+// envPrefixes 解析逗号分隔的 IPv4 CIDR；空值 = 不开放 ClusterIP。非法输入
+// 直接启动失败；带主机位的 CIDR 规范化为掩码，避免展示与匹配口径分叉。
+func envPrefixes(key string) ([]netip.Prefix, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	prefixes := make([]netip.Prefix, 0, len(parts))
+	for i, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return nil, fmt.Errorf("%s 第 %d 项为空", key, i+1)
+		}
+		prefix, err := netip.ParsePrefix(part)
+		if err != nil {
+			return nil, fmt.Errorf("%s 第 %d 项非法 %q: %w", key, i+1, part, err)
+		}
+		if !prefix.Addr().Is4() {
+			return nil, fmt.Errorf("%s 第 %d 项必须是 IPv4 CIDR: %q", key, i+1, part)
+		}
+		prefixes = append(prefixes, prefix.Masked())
+	}
+	return prefixes, nil
 }
 
 func envInt64(key string, def int64) (int64, error) {

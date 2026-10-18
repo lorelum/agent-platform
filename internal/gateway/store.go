@@ -40,7 +40,7 @@ type StoreOptions struct {
 	BootTimeout  time.Duration        // 初始读取 Secret 的超时；默认 30s（PR #67 review M1）
 	BackoffBase  time.Duration        // watch 重连退避基数；默认 500ms
 	BackoffMax   time.Duration        // 退避上限；默认 30s
-	Matrix       UpstreamMatrixPolicy // 上游目标矩阵；零值 = 生产矩阵（ADR 0004），测试可放宽
+	Matrix       UpstreamMatrixPolicy // 上游目标矩阵；零值 = 生产矩阵（ADR 0028），测试可放宽
 }
 
 func (o *StoreOptions) applyDefaults() {

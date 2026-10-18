@@ -3,8 +3,10 @@ package gateway
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 预置组 CRUD（#156）：三件事共同的纪律——不触碰生效槽（generation 不变）、
@@ -65,6 +67,56 @@ func TestPutUpstreamGroupIsIdempotentAndKeepsGeneration(t *testing.T) {
 	}
 	if rvAfter := secretRV(t, fake); rvAfter != rvBefore {
 		t.Fatalf("同值重复提交不应写 Secret（rv %s -> %s）", rvBefore, rvAfter)
+	}
+}
+
+func TestPutUpstreamGroupEnforcesClusterServiceCIDR(t *testing.T) {
+	fake := NewFakeSecretStore(testFields())
+	store, err := StartStore(context.Background(), fake, StoreOptions{
+		Matrix:       UpstreamMatrixPolicy{ClusterServiceCIDRs: []netip.Prefix{netip.MustParsePrefix("10.43.0.0/16")}},
+		BackoffBase:  time.Millisecond,
+		BackoffMax:   5 * time.Millisecond,
+		PatchTimeout: time.Second,
+	})
+	if err != nil {
+		t.Fatalf("StartStore: %v", err)
+	}
+	t.Cleanup(store.Close)
+
+	view, err := store.PutUpstreamGroup(context.Background(), "relay-ip", "http://10.43.229.28:3000", "relay-key-ip")
+	if err != nil || view.BaseURL != "http://10.43.229.28:3000" {
+		t.Fatalf("ClusterIP :3000 = %+v, %v", view, err)
+	}
+	if _, err := store.PutUpstreamGroup(context.Background(), "relay-bad", "http://10.44.1.2:3000", "relay-key-bad"); !errors.Is(err, ErrUpstreamConfigInvalid) {
+		t.Fatalf("Service CIDR 外 literal 应拒绝, got %v", err)
+	}
+}
+
+func TestPutUpstreamGroupRejectsEquivalentHosts(t *testing.T) {
+	for _, tc := range []struct {
+		name, stored, candidate string
+	}{
+		{"http 默认端口", "http://RELAY.NS.SVC.:80", "http://relay.ns.svc"},
+		{"http 3000", "http://RELAY.NS.SVC.:3000", "http://relay.ns.svc:3000"},
+		{"https 默认端口", "https://RELAY.EXAMPLE.COM.:443", "https://relay.example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := testFields()
+			fields[PresetBaseURLKey("existing")] = tc.stored
+			fields[PresetAPIKeyKey("existing")] = "same-key"
+			fake := NewFakeSecretStore(fields)
+			store, err := StartStore(context.Background(), fake, StoreOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(store.Close)
+			if _, err := store.PutUpstreamGroup(context.Background(), "copy", tc.candidate, "same-key"); !errors.Is(err, ErrUpstreamGroupConflict) {
+				t.Fatalf("等价 host 必须冲突，got %v", err)
+			}
+			if _, exists := secretFields(t, fake)[PresetBaseURLKey("copy")]; exists {
+				t.Fatal("冲突不得写入新组")
+			}
+		})
 	}
 }
 
@@ -168,6 +220,58 @@ func TestRenameUpstreamGroupMovesKeysOnce(t *testing.T) {
 	}
 	if _, err := store.RenameUpstreamGroup(context.Background(), "relay-pro", "relay-pro"); !errors.Is(err, ErrUpstreamConfigInvalid) {
 		t.Fatalf("同名改名应 400 语义, got %v", err)
+	}
+}
+func TestRenameUpstreamGroupPreservesValuesAndNormalizesResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, want string
+		listed          bool
+	}{
+		{"合法历史地址", "http://RELAY.NS.SVC.:3000", "http://relay.ns.svc:3000", true},
+		{"非法历史地址仍可改名", "http://relay-service:3000", "http://relay-service:3000", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := testFields()
+			fields[PresetBaseURLKey("old")] = tc.raw
+			fields[PresetAPIKeyKey("old")] = "rename-key"
+			fake := NewFakeSecretStore(fields)
+			store, err := StartStore(context.Background(), fake, StoreOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(store.Close)
+			srv := newAdminServerForStore(t, store)
+			code, body := adminDo(t, srv, "POST", "/admin/upstreams/old/rename", `{"newAlias":"renamed"}`, true)
+			if code != 200 || body["baseURL"] != tc.want {
+				t.Fatalf("rename: %d %v", code, body)
+			}
+			persisted := secretFields(t, fake)
+			if string(persisted[PresetBaseURLKey("renamed")]) != tc.raw ||
+				string(persisted[PresetAPIKeyKey("renamed")]) != "rename-key" {
+				t.Fatal("改名必须原样搬迁 URL 和 key")
+			}
+			code, body = adminDo(t, srv, "GET", "/admin/upstreams", "", true)
+			if code != 200 {
+				t.Fatalf("list: %d %v", code, body)
+			}
+			groups, ok := body["groups"].([]any)
+			if !ok {
+				t.Fatalf("invalid groups: %v", body)
+			}
+			found := false
+			for _, item := range groups {
+				group, ok := item.(map[string]any)
+				if ok && group["alias"] == "renamed" {
+					found = true
+					if group["baseURL"] != tc.want {
+						t.Fatalf("rename/list 不一致: %v", group)
+					}
+				}
+			}
+			if found != tc.listed {
+				t.Fatalf("listed=%v, want %v", found, tc.listed)
+			}
+		})
 	}
 }
 

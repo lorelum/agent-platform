@@ -48,23 +48,24 @@ func (s *ConfigSnapshot) slot(p Protocol) (UpstreamSlot, bool) {
 	return *opt, true
 }
 
-// UpstreamMatrixPolicy 是上游目标矩阵（ADR 0004，#193 迁移修订）：端口矩阵 +
-// 部署地址类别矩阵，与 egress NetworkPolicy 同源冻结——校验即契约，配置面
-// 不接受部署网络外的目标。零值 = 生产矩阵（fail-closed 默认）：
-//   - 端口：http 仅显式 :3000（#193 迁移后 = 集群内中转 Service 语义）；
-//     https 仅默认/显式 443（显式 :443 规范化为裸 host，二者等价）
+// UpstreamMatrixPolicy 是上游目标矩阵（ADR 0028，取代 ADR 0015 决策 4）：
+// 配置准入限制名称/IP 与入口端口；实际可达性由 Service 映射和 NetworkPolicy
+// 等共同决定。零值 = 生产矩阵（fail-closed 默认）：
+//   - 端口：http 接受 80/3000，无端口与 :80 等价并规范化为裸 host；https 仅
+//     默认/显式 443（显式 :443 规范化为裸 host，二者等价）
 //   - 地址类别：IPv6 literal（含 IPv4-mapped ::ffff:x，Is4 为假）一律拒绝
 //     （IPv4-only）；https 的 IPv4 literal 须公网单播，私网/环回/链路本地/
-//     组播/未指定/广播拒绝（对应 NP except）；http 仅接受域名形态——集群
-//     内上游经 Service DNS 寻址（NP 按目标 pod selector 放行，无 ipBlock
-//     规则），http IP literal 一律拒绝
+//     组播/未指定/广播拒绝（对应 NP except）；http 接受集群 Service DNS
+//     （*.svc / *.svc.cluster.local）或 ClusterServiceCIDRs 内的 IPv4 ClusterIP
 //
-// 域名不做校验期判定（解析结果随时间变化）：实际目的 IP 由 NP 连接期强制；
-// 「公网域名解析到私网地址」是明示的残留缺口（ADR 0004）。
+// ClusterServiceCIDRs 由部署注入（#300）；空值即不开放 ClusterIP，避免把任意
+// RFC1918 私网误当成集群内服务。域名不做校验期判定（解析结果随时间变化）：
+// 实际目的 IP 由 NP 连接期强制；「公网域名解析到私网地址」是明示的残留缺口。
 // 测试注入 Permissive=true 以接纳 httptest（随机端口 + 127.0.0.1）——仅逃逸
 // 矩阵，origin-only / userinfo / path / query / fragment 检查仍然全部生效。
 type UpstreamMatrixPolicy struct {
-	Permissive bool
+	Permissive          bool
+	ClusterServiceCIDRs []netip.Prefix
 }
 
 // ipv4Broadcast：255.255.255.255，netip 无类别判定，显式拒绝。
@@ -72,7 +73,7 @@ var ipv4Broadcast = netip.MustParseAddr("255.255.255.255")
 
 // ValidateUpstreamOrigin 校验并规范化 origin-only 上游地址（fail-closed，Issue #66）：
 // 仅 http/https；host 非空；拒绝 userinfo、非空 path、query、fragment；
-// 端口与地址类别按生产矩阵（见 UpstreamMatrixPolicy，ADR 0004）。
+// 端口与地址类别按生产矩阵（见 UpstreamMatrixPolicy，ADR 0028）。
 // 裸尾斜杠（"http://h:3000/"）视作 origin，规范化为无 path。
 // 网关对入站 path/query 原样透传，因此上游地址带 path 会产生 /v1/v1 类事故——
 // 在校验期拒绝，而不是靠拼接规则容错。
@@ -112,39 +113,71 @@ func validateUpstreamOrigin(raw string, matrix UpstreamMatrixPolicy) (*url.URL, 
 		return nil, fmt.Errorf("upstream URL 不允许携带 fragment")
 	}
 	if !matrix.Permissive {
-		// 地址类别矩阵（ADR 0004，与 NP 同源冻结）。先于端口矩阵：
-		// IPv6 literal 在 :443 规范化（Hostname() 去方括号会构造非法 Host）之前拒绝。
+		// 地址类别矩阵（ADR 0028）。先于端口矩阵：IPv6 literal 在
+		// :443 规范化（Hostname() 去方括号会构造非法 Host）之前拒绝。
 		// 用 netip 而非 ip.To4()：IPv4-mapped IPv6（::ffff:8.8.8.8）Is4 为假，
 		// 仍按 IPv6 literal 拒绝——否则 IPv4-only 契约可被映射表示绕过（评审 F3）。
-		if addr, err := netip.ParseAddr(u.Hostname()); err == nil {
+		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+		if addr, err := netip.ParseAddr(host); err == nil {
 			if !addr.Is4() {
 				return nil, fmt.Errorf("上游 IPv6 literal 不受支持（ADR 0004：IPv4-only，含 IPv4-mapped 表示）")
 			}
-			private := addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() ||
-				addr.IsMulticast() || addr.IsUnspecified() || addr == ipv4Broadcast
-			// https：公网单播放行，其余拒绝；http：仅域名形态（集群内中转
-			// Service，NP 按目标 pod selector 放行，无 ipBlock 规则）——IP
-			// literal 一律拒绝，保持校验即契约（#193 迁移修订）
-			allowed := u.Scheme == "https" && !private
-			if !allowed {
-				return nil, fmt.Errorf("上游 IP literal 在部署放行矩阵外（http 仅集群内中转 Service 域名形态；https 仅公网，私网/环回/链路本地对应 NP except，ADR 0004）")
+			switch u.Scheme {
+			case "https":
+				private := addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() ||
+					addr.IsMulticast() || addr.IsUnspecified() || addr == ipv4Broadcast
+				if private {
+					return nil, fmt.Errorf("上游 IP literal 在部署放行矩阵外（https 仅公网，私网/环回/链路本地对应 NP except，ADR 0004）")
+				}
+			case "http":
+				if !prefixContains(matrix.ClusterServiceCIDRs, addr) {
+					return nil, fmt.Errorf("http 上游 IP literal 必须是部署注入的集群 Service CIDR 内 ClusterIP（ADR 0028）")
+				}
 			}
+		} else if u.Scheme == "http" && !isClusterServiceDNSName(host) {
+			return nil, fmt.Errorf("http 上游域名必须是集群内 Service DNS（*.svc / *.svc.cluster.local，ADR 0028）")
 		}
-		// 端口矩阵（ADR 0004，与 egress NetworkPolicy 同源冻结）：
-		// http 仅 :3000（legacy 中转）；https 仅默认 443，显式 :443 规范化为裸 host
-		// （"https://h:443" ≡ "https://h"，echo 去重与配置展示取同一规范形）。
+		// URL 限制入口端口；NetworkPolicy 限制 DNAT 后的 targetPort。
+		// http 接受 80/3000，无端口与 :80 规范化成同一裸 host；https 仅默认/显式 443。
 		port := u.Port()
 		switch {
-		case u.Scheme == "http" && port != "3000":
-			return nil, fmt.Errorf("http 上游端口必须是 3000（ADR 0004：http 仅限集群内 legacy 中转），got %q", portDisplayName(port))
+		case u.Scheme == "http" && port != "" && port != "80" && port != "3000":
+			return nil, fmt.Errorf("http 上游端口必须是 80 或 3000（ADR 0028），got %q", portDisplayName(port))
 		case u.Scheme == "https" && port != "" && port != "443":
 			return nil, fmt.Errorf("https 上游端口必须是 443（ADR 0004），got %q", portDisplayName(port))
-		case u.Scheme == "https" && port == "443":
-			u.Host = u.Hostname() // 显式 443 规范化掉：String() 与裸 host 一致
+		}
+		u.Host = host
+		if u.Scheme == "http" && port == "3000" {
+			u.Host += ":3000"
 		}
 	}
 	u.Path, u.RawPath = "", ""
 	return u, nil
+}
+
+// isClusterServiceDNSName 只接受 Kubernetes Service 的 FQDN 形态：
+// service.namespace.svc 或 service.namespace.svc.cluster.local。
+func isClusterServiceDNSName(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if label == "" {
+			return false
+		}
+	}
+	if len(labels) >= 3 && labels[len(labels)-1] == "svc" {
+		return true
+	}
+	return len(labels) >= 5 && strings.Join(labels[len(labels)-3:], ".") == "svc.cluster.local"
+}
+
+func prefixContains(prefixes []netip.Prefix, addr netip.Addr) bool {
+	for _, prefix := range prefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // portDisplayName：空端口展示为「(默认)」而非空串，错误信息可自解释。
