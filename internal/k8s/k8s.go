@@ -77,36 +77,38 @@ type WorkerSpec struct {
 	Framework   string // 当前仅 codex
 	Namespace   string // 由 control-plane 配置提供，不落 storage.K8sRefs
 
-	Image      ImageSpec
-	Resources  ResourceSpec
-	Config     ConfigProjection
-	SecretRefs []SecretRef
+	Image       ImageSpec
+	AgentImages map[string]ImageSpec
+	Resources   ResourceSpec
+	Config      ConfigProjection
+	SecretRefs  []SecretRef
 
 	// Replicas 期望副本数覆盖（#117 释放/唤醒）：nil = 模板默认 1（零值安全，
 	// 既有构造方与 golden 不感知）；released 容器由 workerSpec 显式置 &0，
 	// reconcile Replicas 对拍据此收敛（防 drift 第五起：CAS 先行 + 期望态推导）。
 	Replicas *int32
 
-	// ExistingRefs targets retained/adopted objects instead of deriving names from ID.
-	// Rendering uses workspace, codex-home, paseo-home PVC order. Resume and
-	// Reconcile resolve roles from the live Deployment for unordered saved lists.
+	// ExistingRefs uses verified persisted volume roles and identity. Recovery
+	// does not need a surviving Deployment or an ordered PVC inventory.
 	ExistingRefs *ObjectRefs
 }
 
 // ObjectRefs 创建/接管成功后的对象引用（namespace 来自 control-plane 配置）。
 type ObjectRefs struct {
-	Namespace   string
-	ContainerID string // 所有权主键；不必与保存的 deployment 名相同
-	Deployment  string
-	Service     string
-	ConfigMap   string
-	PVCs        []string
+	Namespace      string            `json:"namespace"`
+	ContainerID    string            `json:"containerId"`
+	Deployment     string            `json:"deployment"`
+	Service        string            `json:"service"`
+	ConfigMap      string            `json:"configMap"`
+	PVCs           []string          `json:"pvcs,omitempty"` // Unclassified legacy/orphan inventory; not a supply layout.
+	VolumeClaims   map[string]string `json:"volumeClaims"`
+	IdentitySecret string            `json:"identitySecret"`
 	// Secret owned IPC Secret（<containerID>-ipc，ADR 0005 决策 4）。
 	// 名字确定：Provision 创建（先于 Deployment 卷引用），Adopt 不校验其存在
 	//（dial 路径 GetOrCreate 自愈）；Release 不删它——由 registrar.Unregister
 	// 清理（refs 记录供孤儿扫描覆盖五类对象）；purge（DeleteWithPVCs）随真删除
 	// 一并删除。
-	Secret string
+	Secret string `json:"secret,omitempty"`
 }
 
 // ReconcileResult 是一次对拍的结果，Changed 表示本次实际更新了对象；
@@ -119,7 +121,7 @@ type ReconcileResult struct {
 }
 
 // WorkerOperator 面向业务动作的窄接口（issue #81 操作语义）：
-//   - Provision：按身份 Secret → ConfigMap → PVC×3 → Service → owned IPC Secret → Deployment
+//   - Provision：按身份 Secret → ConfigMap → 所需角色 PVC → Service → owned IPC Secret → Deployment
 //     顺序创建（Deployment 最后，避免 Pod 在依赖缺失时启动——卷引用的 ipc
 //     Secret 同理先建）；对已存在且归属一致的对象只校验不 patch（spec drift
 //     修复归 M2-b3）；中途失败不跨对象回滚，靠幂等重试收敛。
@@ -129,12 +131,13 @@ type ReconcileResult struct {
 //   - Restart：更新 AnnotationRestartedAt 触发滚动重建，不手工删 Pod。
 //   - Reconcile：只修复允许变更的字段，不修改不可变字段、不删除对象。
 //   - ListManaged/MarkOrphan：列出并幂等标记平台对象（五类），绝不自动删除。
-//   - DeleteWithPVCs：真删除（#117 deleting）——三对象 + PVC×3 + owned Secret。
+//   - DeleteWithPVCs：真删除登记的对象、角色 PVC 与所属 Secret。
 //     （历史上有过"删三对象保 PVC"的 Delete 中间语义——Release 定型为 Scale 0、
 //     purge 定型为 DeleteWithPVCs 后该语义无消费方，已删。）
 type WorkerOperator interface {
 	Provision(ctx context.Context, spec WorkerSpec) (ObjectRefs, error)
-	// Resume validates retained resources before writes; only IPC Secret may be created.
+	// Resume validates original data/identity before writes; a missing Deployment
+	// may be restored, but PVCs and identity are never recreated.
 	Resume(ctx context.Context, spec WorkerSpec, refs ObjectRefs) (ObjectRefs, error)
 	Adopt(ctx context.Context, spec WorkerSpec) (ObjectRefs, error)
 	Reconcile(ctx context.Context, spec WorkerSpec) (ReconcileResult, error)
@@ -143,7 +146,6 @@ type WorkerOperator interface {
 	MarkOrphan(ctx context.Context, ref ObjectRefs) (bool, error)
 	Scale(ctx context.Context, ref ObjectRefs, replicas int32) error
 	Restart(ctx context.Context, ref ObjectRefs) error
-	// DeleteWithPVCs 真删除（#117 deleting）：三对象 + PVC×3 + owned
-	// Secret，同款两阶段归属校验。
+	// DeleteWithPVCs retains the two-phase ownership check for every saved reference.
 	DeleteWithPVCs(ctx context.Context, ref ObjectRefs) error
 }

@@ -18,6 +18,7 @@ import {
   type GatewayProtocol,
   type Schemas,
 } from './client';
+import type { operations } from './types';
 
 // ---- auth ----
 
@@ -57,6 +58,38 @@ export async function listAllContainers(): Promise<Schemas['ContainerSummary'][]
 export async function getContainer(id: string): Promise<Schemas['ContainerDetail']> {
   const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}`);
   return readJson(res);
+}
+
+export async function getResidentCandidate(): Promise<Schemas['ResidentCombination']> {
+  return readJson(await authedFetch('/v1/resident-candidate'));
+}
+
+export async function registerResidentCandidate(candidate: Schemas['ResidentCombination']): Promise<Schemas['ResidentCombination']> {
+  return readJson(await authedFetch('/v1/resident-candidate', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(candidate),
+  }));
+}
+
+export async function updateResidentCombination(
+  id: string,
+  request: operations['updateResidentCombination']['requestBody']['content']['application/json'],
+  key: string,
+): Promise<Schemas['ContainerDetail']> {
+  return readJson(await authedFetch(`/v1/containers/${encodeURIComponent(id)}/runtime-update`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+    body: JSON.stringify(request),
+  }));
+}
+
+export async function collectResidentFacts(id: string): Promise<Schemas['ResidentResources']> {
+  return readJson(await authedFetch(`/v1/containers/${encodeURIComponent(id)}/facts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  }));
 }
 
 /**

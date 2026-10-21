@@ -2,6 +2,7 @@ package resident
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -77,9 +78,10 @@ func (c *Creator) RequestWake(ctx context.Context, id string) (storage.Container
 	if _, unavailable := c.runtime.(unavailableRuntimeRegistrar); unavailable {
 		return storage.Container{}, ErrRuntimeUnavailable
 	}
-	// No CAS or queued reconcile if the released container lost its image mapping.
-	if err := c.requireFrameworkImage(ctx, container.Framework); err != nil {
-		return storage.Container{}, err
+	// Wake retains the accepted instance combination, never the shared candidate.
+	var target storage.K8sRefs
+	if err := json.Unmarshal([]byte(container.K8sRefsJSON), &target); err != nil || target.Combination == nil {
+		return storage.Container{}, fmt.Errorf("%w: verified fixed combination required before wake", ErrInvalidState)
 	}
 	// "Complete implies fully populated refs" is the storage writer invariant
 	// (storageRefsFromK8s); field-level authority stays in k8s.validateExistingRefs.

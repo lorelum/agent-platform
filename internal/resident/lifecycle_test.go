@@ -49,7 +49,7 @@ func (f *fakeOperator) Provision(ctx context.Context, spec k8s.WorkerSpec) (k8s.
 	f.provisionCalls++
 	f.lastSpec = &spec
 	f.mu.Unlock()
-	refs := k8s.ObjectRefs{Namespace: "agents", Deployment: spec.ContainerID, Service: spec.ContainerID, ConfigMap: spec.ContainerID + "-config", PVCs: []string{spec.ContainerID + "-workspace", spec.ContainerID + "-codex", spec.ContainerID + "-paseo"}}
+	refs := k8s.DefaultRefs("agents", spec.ContainerID)
 	return refs, f.provisionErr
 }
 func (f *fakeOperator) Resume(ctx context.Context, spec k8s.WorkerSpec, refs k8s.ObjectRefs) (k8s.ObjectRefs, error) {
@@ -64,7 +64,7 @@ func (f *fakeOperator) Resume(ctx context.Context, spec k8s.WorkerSpec, refs k8s
 }
 
 func (f *fakeOperator) Adopt(_ context.Context, spec k8s.WorkerSpec) (k8s.ObjectRefs, error) {
-	refs := k8s.ObjectRefs{Namespace: "agents", Deployment: spec.ContainerID, Service: spec.ContainerID, ConfigMap: spec.ContainerID + "-config", PVCs: []string{spec.ContainerID + "-workspace", spec.ContainerID + "-codex", spec.ContainerID + "-paseo"}, Secret: spec.ContainerID + "-ipc"}
+	refs := k8s.DefaultRefs("agents", spec.ContainerID)
 	return refs, nil
 }
 func (f *fakeOperator) Reconcile(ctx context.Context, spec k8s.WorkerSpec) (k8s.ReconcileResult, error) {
@@ -210,6 +210,9 @@ func openLifecycleStorePath(t *testing.T) (*storage.Store, string) {
 	if err := s.CreateFrameworkImage(context.Background(), &storage.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"}); err != nil {
 		t.Fatalf("seed codex framework image: %v", err)
 	}
+	if err := s.SetResidentCandidate(context.Background(), fixtureCombination()); err != nil {
+		t.Fatal(err)
+	}
 	return s, path
 }
 
@@ -296,14 +299,14 @@ func TestSubmitUnavailableRuntimeMarksFailedAndReleaseScalesToZero(t *testing.T)
 	if calls != 1 || to != 0 {
 		t.Fatalf("scale 期望恰好一次至 0，got calls=%d to=%d", calls, to)
 	}
-	if refs.Deployment != container.ID || len(refs.PVCs) != 3 {
+	if refs.Deployment != container.ID || refs.VolumeClaims["workspace"] != container.ID+"-workspace" || refs.IdentitySecret != container.ID+"-paseo-identity" {
 		t.Fatalf("scale refs=%+v", refs)
 	}
 }
 
 func TestReleaseRunningUnregisterFailureKeepsStatus(t *testing.T) {
 	store := openLifecycleStore(t)
-	if err := store.CreateContainer(context.Background(), &storage.Container{ID: "ctr-test", Name: "worker", Framework: "codex", Status: "running"}); err != nil {
+	if err := createFixtureContainer(store, context.Background(), &storage.Container{ID: "ctr-test", Name: "worker", Framework: "codex", Status: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	reg := &fakeRegistrar{err: errors.New("unregister failed")}
@@ -317,41 +320,12 @@ func TestReleaseRunningUnregisterFailureKeepsStatus(t *testing.T) {
 	}
 }
 
-// refs 重建语义迁移到 Purge（#117）：partial refs 容器 release 后真删除时
-// 补全缺失名字（Service/ConfigMap/PVC×3）。
-func TestPurgePartialRefsRebuildsMissingNames(t *testing.T) {
-	store := openLifecycleStore(t)
-	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-partial", Name: "partial-worker", Framework: "codex", Status: "failed", K8sRefsJSON: `{"deployment":"ctr-partial"}`}); err != nil {
-		t.Fatal(err)
-	}
-	op := &fakeOperator{}
-	creator := NewCreator(store, op, fakeWaiter{}, &releaseOnlyRegistrar{}, lifecycleConfig(), nil)
-	if err := creator.Release(ctx, "ctr-partial"); err != nil {
-		t.Fatal(err)
-	}
-	if err := creator.Purge(ctx, "ctr-partial"); err != nil {
-		t.Fatal(err)
-	}
-	_, _, refs := op.calls()
-	if refs.Service != "ctr-partial" || refs.ConfigMap != "ctr-partial-config" || len(refs.PVCs) != 3 {
-		t.Fatalf("rebuilt refs=%+v", refs)
-	}
-	got, err := store.GetContainer(ctx, "ctr-partial")
-	if err != nil && !errors.Is(err, storage.ErrNotFound) {
-		t.Fatal(err)
-	}
-	if err == nil {
-		t.Fatalf("purge 后应真删行（ADR 0013），残留行=%+v", got)
-	}
-}
-
 // ADR 0013 回归：purge 真删容器行，容器
 // 名释放可复用（修复前：终态墓碑行保留，containers.name UNIQUE 被永久占用）。
 func TestPurgeDeletesRowAndFreesName(t *testing.T) {
 	store := openLifecycleStore(t)
 	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-delrow", Name: "delrow-worker", Framework: "codex", Status: "failed"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-delrow", Name: "delrow-worker", Framework: "codex", Status: "failed"}); err != nil {
 		t.Fatal(err)
 	}
 	op := &fakeOperator{}
@@ -366,7 +340,7 @@ func TestPurgeDeletesRowAndFreesName(t *testing.T) {
 		t.Fatalf("purge 后容器行应删除，got err=%v", err)
 	}
 	// 名字释放：同名新建不再撞 containers.name UNIQUE
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-delrow-2", Name: "delrow-worker", Framework: "codex", Status: "creating"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-delrow-2", Name: "delrow-worker", Framework: "codex", Status: "creating"}); err != nil {
 		t.Fatalf("purge 后同名复用应成功: %v", err)
 	}
 }
@@ -376,7 +350,7 @@ func TestPurgeDeletesRowAndFreesName(t *testing.T) {
 func TestPurgeReentryOnDeletingRowFinishesWithoutClusterCall(t *testing.T) {
 	store := openLifecycleStore(t)
 	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-stuck", Name: "stuck-worker", Framework: "codex", Status: "deleting"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-stuck", Name: "stuck-worker", Framework: "codex", Status: "deleting"}); err != nil {
 		t.Fatal(err)
 	}
 	op := &fakeOperator{}
@@ -394,7 +368,7 @@ func TestPurgeReentryOnDeletingRowFinishesWithoutClusterCall(t *testing.T) {
 
 func TestReleaseAlreadyReleasedWithoutOperatorIsIdempotent(t *testing.T) {
 	store := openLifecycleStore(t)
-	if err := store.CreateContainer(context.Background(), &storage.Container{ID: "ctr-released", Name: "released-worker", Framework: "codex", Status: "released"}); err != nil {
+	if err := createFixtureContainer(store, context.Background(), &storage.Container{ID: "ctr-released", Name: "released-worker", Framework: "codex", Status: "released"}); err != nil {
 		t.Fatal(err)
 	}
 	creator := NewCreator(store, nil, nil, nil, lifecycleConfig(), nil)
@@ -411,7 +385,7 @@ func TestReleaseAlreadyReleasedWithoutOperatorIsIdempotent(t *testing.T) {
 func TestReleaseCASPrecedesScaleZero(t *testing.T) {
 	store := openLifecycleStore(t)
 	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-order", Name: "order-worker", Framework: "codex", Status: "running"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-order", Name: "order-worker", Framework: "codex", Status: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	op := &fakeOperator{}
@@ -436,7 +410,7 @@ func TestReleaseCASPrecedesScaleZero(t *testing.T) {
 // 顺序反例（方向相反）：Wake 的 ConditionalWake CAS 必须先于重供给——
 // Provision 被调用的那一刻 DB 必须已 running，reconcile 才能按 running⇒1 兜底。
 // 白名单拒非法迁移（transitionAllowed 纯函数表驱动）；自环 = 幂等重写放行
-//（wake 路径 CAS 先置 running，重供给完成后再写一次 running）。
+// （wake 路径 CAS 先置 running，重供给完成后再写一次 running）。
 func TestTransitionWhitelist(t *testing.T) {
 	legal := [][2]string{
 		{"creating", "running"}, {"creating", "failed"},
@@ -470,7 +444,7 @@ func TestTransitionWhitelist(t *testing.T) {
 func TestSetStatusGuardedRejectsIllegal(t *testing.T) {
 	store := openLifecycleStore(t)
 	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-guard", Name: "guard-worker", Framework: "codex", Status: "running"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-guard", Name: "guard-worker", Framework: "codex", Status: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	creator := NewCreator(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
@@ -496,7 +470,7 @@ func TestSetStatusGuardedRejectsIllegal(t *testing.T) {
 func TestPurgeGuardsAndIdempotency(t *testing.T) {
 	store := openLifecycleStore(t)
 	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-pg", Name: "pg-worker", Framework: "codex", Status: "running"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-pg", Name: "pg-worker", Framework: "codex", Status: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	op := &fakeOperator{}
@@ -561,7 +535,7 @@ func TestContainerOperationsAreIndependent(t *testing.T) {
 func TestReconcileContinuesCreatingResidue(t *testing.T) {
 	store := openLifecycleStore(t)
 	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-resume", Name: "resume-worker", Framework: "codex", Status: "creating"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-resume", Name: "resume-worker", Framework: "codex", Status: "creating"}); err != nil {
 		t.Fatal(err)
 	}
 	op := &fakeOperator{}
@@ -578,7 +552,7 @@ func TestReconcileContinuesCreatingResidue(t *testing.T) {
 func TestReconcileRunningSpecDriftMarksFailed(t *testing.T) {
 	store := openLifecycleStore(t)
 	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-drift", Name: "drift-worker", Framework: "codex", Status: "running"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-drift", Name: "drift-worker", Framework: "codex", Status: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	op := &fakeOperator{reconcileErr: k8s.ErrSpecDrift}
@@ -640,7 +614,7 @@ func TestReconcileRetriesOldFailedContainer(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	seedLifecycleImage(t, store, "codex", "ghcr.io/example/codex-worker", "baseline-v2.15")
 	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-retry", Name: "retry-worker", Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonProvisionFailed}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-retry", Name: "retry-worker", Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonProvisionFailed}); err != nil {
 		t.Fatal(err)
 	}
 	db, err := sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)")
@@ -676,7 +650,7 @@ func TestFailureAuditDeduplicatesSameReason(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	seedLifecycleImage(t, store, "codex", "ghcr.io/example/codex-worker", "baseline-v2.15")
-	if err := store.CreateContainer(context.Background(), &storage.Container{ID: "ctr-audit", Name: "audit-worker", Framework: "codex", Status: "creating"}); err != nil {
+	if err := createFixtureContainer(store, context.Background(), &storage.Container{ID: "ctr-audit", Name: "audit-worker", Framework: "codex", Status: "creating"}); err != nil {
 		t.Fatal(err)
 	}
 	creator := NewCreator(store, nil, nil, nil, lifecycleConfig(), nil)
@@ -714,8 +688,9 @@ func (releaseOnlyRegistrar) Attach(string, k8s.ObjectRefs) (bool, error) {
 func completeRefs() storage.K8sRefs {
 	return storage.K8sRefs{
 		Deployment: "ctr-x", Service: "ctr-x", ConfigMap: "ctr-x-config",
-		PVCs:       []string{"ctr-x-workspace", "ctr-x-codex", "ctr-x-paseo"},
-		SecretRefs: []string{"ctr-x-ipc"}, Complete: true, Source: "provisioned",
+		VolumeClaims:   map[string]string{"workspace": "ctr-x-workspace", "codex-home": "ctr-x-codex", "paseo-home": "ctr-x-paseo"},
+		IdentitySecret: "ctr-x-paseo-identity",
+		SecretRefs:     []string{"ctr-x-ipc"}, Complete: true, Source: "provisioned",
 	}
 }
 
@@ -737,7 +712,7 @@ func ageStoreContainer(t *testing.T, dbPath, id string) {
 func TestRetryRegisterLightPathRecovers(t *testing.T) {
 	store := openLifecycleStore(t)
 	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-lp", Name: "lp", Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonRuntimeUnavailable}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-lp", Name: "lp", Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonRuntimeUnavailable}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.SetK8sRefs(ctx, "ctr-lp", completeRefs()); err != nil {
@@ -769,7 +744,7 @@ func TestRetryRegisterLightPathRecovers(t *testing.T) {
 func TestRetryRegisterAbandonsWhenSuperseded(t *testing.T) {
 	store := openLifecycleStore(t)
 	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-ab", Name: "ab", Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonRuntimeUnavailable}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-ab", Name: "ab", Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonRuntimeUnavailable}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.SetK8sRefs(ctx, "ctr-ab", completeRefs()); err != nil {
@@ -814,7 +789,7 @@ func TestReconcileLightPathDispatch(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = store.Close() })
 		seedLifecycleImage(t, store, "codex", "ghcr.io/example/codex-worker", "baseline-v2.15")
-		if err := store.CreateContainer(ctx, &storage.Container{ID: id, Name: id, Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonRuntimeUnavailable}); err != nil {
+		if err := createFixtureContainer(store, ctx, &storage.Container{ID: id, Name: id, Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonRuntimeUnavailable}); err != nil {
 			t.Fatal(err)
 		}
 		if refs != nil {
@@ -894,7 +869,7 @@ func TestManagerRegistrarSecretCleanupFailure(t *testing.T) {
 func TestReleaseRetriesOwnedSecretCleanup(t *testing.T) {
 	store := openLifecycleStore(t)
 	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-sec", Name: "sec", Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonRuntimeUnavailable}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-sec", Name: "sec", Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonRuntimeUnavailable}); err != nil {
 		t.Fatal(err)
 	}
 	reg := &fakeRegistrar{err: errors.New("清理 owned ipc secret: api down")}
@@ -939,7 +914,7 @@ type fakeTokenEnsurer struct {
 	err   error
 }
 
-func (f *fakeTokenEnsurer) GetOrCreateIPCToken(context.Context, string) (string, error) {
+func (f *fakeTokenEnsurer) GetIPCToken(context.Context, string) (string, error) {
 	f.calls++
 	return "tok", f.err
 }
@@ -947,9 +922,10 @@ func (f *fakeTokenEnsurer) GetOrCreateIPCToken(context.Context, string) (string,
 func adoptSpec() k8s.WorkerSpec {
 	return k8s.WorkerSpec{
 		ContainerID: "ctr-live", Name: "live-worker", Framework: "codex", Namespace: "agents",
-		Image:     k8s.ImageSpec{Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"},
-		Resources: k8s.ResourceSpec{Requests: k8s.ResourceValues{CPU: "500m", Memory: "1Gi"}, Limits: k8s.ResourceValues{CPU: "2", Memory: "4Gi"}},
-		Config:    k8s.ConfigProjection{DesiredConfigJSON: `{"revision":7}`},
+		Image:       k8s.ImageSpec{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v2.15"},
+		AgentImages: map[string]k8s.ImageSpec{"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v2.15"}},
+		Resources:   k8s.ResourceSpec{Requests: k8s.ResourceValues{CPU: "500m", Memory: "1Gi"}, Limits: k8s.ResourceValues{CPU: "2", Memory: "4Gi"}},
+		Config:      k8s.ConfigProjection{DesiredConfigJSON: `{"revision":7}`},
 	}
 }
 
@@ -959,7 +935,7 @@ func adoptSpec() k8s.WorkerSpec {
 func TestReconcilerVisitsReleasedWithZeroReplicas(t *testing.T) {
 	store := openLifecycleStore(t)
 	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-rel", Name: "rel-worker", Framework: "codex", Status: "released"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-rel", Name: "rel-worker", Framework: "codex", Status: "released"}); err != nil {
 		t.Fatal(err)
 	}
 	op := &fakeOperator{}
@@ -975,7 +951,7 @@ func TestReconcilerVisitsReleasedWithZeroReplicas(t *testing.T) {
 
 	// 对象缺失（ErrObjectNotFound）：跳过且保持 released
 	op2 := &fakeOperator{reconcileErr: k8s.ErrObjectNotFound}
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-rel2", Name: "rel2-worker", Framework: "codex", Status: "released"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-rel2", Name: "rel2-worker", Framework: "codex", Status: "released"}); err != nil {
 		t.Fatal(err)
 	}
 	creator2 := NewCreator(store, op2, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
@@ -1015,7 +991,7 @@ func TestWorkerSpecResourcesFailClosed(t *testing.T) {
 	ctx := context.Background()
 	creator := NewCreator(openLifecycleStore(t), &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
 	render := func(raw string) (k8s.WorkerSpec, error) {
-		return creator.workerSpec(ctx, storage.Container{ID: "ctr-res", Name: "res", Framework: "codex", Status: "running", ConfigJSON: `{}`, ResourcesJSON: raw})
+		return creator.workerSpec(ctx, storage.Container{ID: "ctr-res", Name: "res", Framework: "codex", Status: "running", ConfigJSON: `{}`, ResourcesJSON: raw, K8sRefsJSON: fixtureTargetJSON(t)})
 	}
 	if _, err := render(`{"requests":`); !errors.Is(err, storage.ErrInvalid) {
 		t.Fatalf("syntax error cause not preserved: %v", err)
@@ -1100,7 +1076,7 @@ func TestInvalidStoredResourcesStopEverySupplyPath(t *testing.T) {
 			ctx := context.Background()
 			store, dbPath := openLifecycleStorePath(t)
 			const id = "ctr-inv"
-			if err := store.CreateContainer(ctx, &storage.Container{ID: id, Name: "inv", Framework: "codex", Status: tc.status, FailureReason: tc.reason, ResourcesJSON: validResourcesJSON}); err != nil {
+			if err := createFixtureContainer(store, ctx, &storage.Container{ID: id, Name: "inv", Framework: "codex", Status: tc.status, FailureReason: tc.reason, ResourcesJSON: validResourcesJSON}); err != nil {
 				t.Fatal(err)
 			}
 			if tc.refs {

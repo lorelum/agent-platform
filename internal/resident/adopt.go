@@ -3,7 +3,6 @@ package resident
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 
@@ -14,14 +13,14 @@ import (
 // WorkerAdoptSource adopt 的集群侧信息来源（k8s.Client 实现）：
 //   - InspectWorker：读现网 worker 对象快照反推 WorkerSpec（纳管的期望态
 //     来源——不校验归属，校验归 operator.Adopt）；
-//   - GetOrCreateIPCToken：owned IPC Secret 读回（#88 GetOrCreate 语义：
-//     存在即读回复用不覆盖）。adopt 只验证可用性，token 值不经手落库。
+//   - GetIPCToken：仅在 running 的拆分实例纳管时只读验证 owned IPC Secret，
+//     不创建或覆盖认证材料。旧事实采集不要求 released 已撤销的 token。
 //
 // 两个能力在现实里恒为同一实现者（k8s.Client），合并为单接口——调用方
 // 不再传三遍同一对象。
 type WorkerAdoptSource interface {
 	InspectWorker(ctx context.Context, containerID string) (k8s.WorkerSpec, error)
-	GetOrCreateIPCToken(ctx context.Context, containerID string) (string, error)
+	GetIPCToken(ctx context.Context, containerID string) (string, error)
 }
 
 // AdoptExisting 存量 worker 纳管登记（#91）：读现网快照反推期望态 →
@@ -40,27 +39,40 @@ func AdoptExisting(ctx context.Context, store *storage.Store, operator k8s.Worke
 	if err != nil {
 		return fmt.Errorf("读取现网快照: %w", err)
 	}
-	// Precheck before any operator/token calls; CreateContainer repeats the check
-	// in its write transaction to close the mapping-delete race.
-	image, err := store.GetFrameworkImage(ctx, spec.Framework)
-	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return fmt.Errorf("framework %q image mapping unavailable: %w: %w", spec.Framework, storage.ErrFrameworkImageUnavailable, err)
+	var legacy *storage.ResidentFacts
+	if len(spec.AgentImages) == 0 {
+		factsSource, ok := source.(residentFactSource)
+		if !ok {
+			return fmt.Errorf("verified legacy fact collection unavailable: %w", k8s.ErrIncomplete)
 		}
-		return fmt.Errorf("load framework %q image mapping: %w", spec.Framework, err)
+		if spec.ExistingRefs == nil {
+			return fmt.Errorf("verified resource roles unavailable: %w", k8s.ErrIncomplete)
+		}
+		released := spec.Replicas != nil && *spec.Replicas == 0
+		facts, err := factsSource.CollectResidentFacts(ctx, containerID, *spec.ExistingRefs, released, nil)
+		if err != nil {
+			return err
+		}
+		spec.ExistingRefs = &facts.Refs
+		legacy = &storage.ResidentFacts{Image: facts.Image, Evidence: facts.Evidence}
 	}
-	if spec.Image.Repository != image.Repository || spec.Image.Tag != image.Tag {
-		logger.Warn("现网 worker 镜像与全局映射不一致；纳管后将按全局映射收敛", "container", containerID,
-			"mapped_image", image.Repository+":"+image.Tag)
+	var refs k8s.ObjectRefs
+	if legacy != nil {
+		refs = *spec.ExistingRefs
+	} else {
+		refs, err = operator.Adopt(ctx, spec)
+		if err != nil {
+			return fmt.Errorf("validate adopted resources: %w", err)
+		}
 	}
-	refs, err := operator.Adopt(ctx, spec)
-	if err != nil {
-		return fmt.Errorf("归属校验（对象须已带平台标签——apply 新模板实现）: %w", err)
+	status := "running"
+	if spec.Replicas != nil && *spec.Replicas == 0 {
+		status = "released"
 	}
-	// owned Secret 读回：验证存在 + 归属 + token 键有效（fail-closed：缺失/
-	// 陌生/空值都会在此显式失败，而不是等 Pod 起不来或 hello 恒拒）。值丢弃。
-	if _, err := source.GetOrCreateIPCToken(ctx, containerID); err != nil {
-		return fmt.Errorf("owned ipc secret 读回: %w", err)
+	if legacy == nil && status == "running" {
+		if _, err := source.GetIPCToken(ctx, containerID); err != nil {
+			return fmt.Errorf("read owned IPC Secret: %w", err)
+		}
 	}
 
 	resourcesJSON, err := json.Marshal(storage.ResourceSpec{
@@ -72,12 +84,20 @@ func AdoptExisting(ctx context.Context, store *storage.Store, operator k8s.Worke
 	}
 	storageRefs := storageRefsFromK8s(refs, true)
 	storageRefs.Source = "adopted"
+	storageRefs.LegacyFacts = legacy
+	if legacy == nil {
+		agents := make(map[string]storage.ResidentImage, len(spec.AgentImages))
+		for agent, image := range spec.AgentImages {
+			agents[agent] = storage.ResidentImage{Repository: image.Repository, Tag: image.Tag}
+		}
+		storageRefs.Combination = &storage.ResidentCombination{Base: storage.ResidentImage{Repository: spec.Image.Repository, Tag: spec.Image.Tag}, Agents: agents}
+	}
 	refsJSON, err := json.Marshal(storageRefs)
 	if err != nil {
 		return fmt.Errorf("marshal refs: %w", err)
 	}
 	container := &storage.Container{
-		ID: containerID, Name: spec.Name, Framework: spec.Framework, Status: "running",
+		ID: containerID, Name: spec.Name, Framework: spec.Framework, Status: status,
 		ConfigJSON:    spec.Config.DesiredConfigJSON,
 		ResourcesJSON: string(resourcesJSON),
 		K8sRefsJSON:   string(refsJSON),

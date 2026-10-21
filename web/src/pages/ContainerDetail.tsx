@@ -11,6 +11,8 @@ import {
   restartContainer,
   wakeContainer,
   updateContainerConfig,
+  collectResidentFacts,
+  updateResidentCombination,
 } from '../api/endpoints';
 import { EmptyState, ErrorBanner, Field, Icon, InfoBanner, Loading, StatusBadge, statusLabel } from '../ui';
 
@@ -180,6 +182,8 @@ export default function ContainerDetail({ id }: { id: string }) {
             </div>
           </section>
 
+          <ResidentOperations key={id} detail={detail} onChanged={refresh} />
+
           <section className="card">
             <div className="section-head">
               <h3>生命周期操作</h3>
@@ -264,6 +268,83 @@ export default function ContainerDetail({ id }: { id: string }) {
         </>
       )}
     </div>
+  );
+}
+
+function ResidentOperations({ detail, onChanged }: {
+  detail: Schemas['ContainerDetail'];
+  onChanged: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [notice, setNotice] = useState('');
+  const pending = useRef<{ revision: number; maintenance: boolean; key: string } | null>(null);
+  const resident = detail.resident;
+  const maintenance = resident?.combination === undefined;
+
+  async function collect() {
+    setBusy(true);
+    setError(null);
+    try {
+      await withNetworkGuard(() => collectResidentFacts(detail.id));
+      setNotice('已登记可核实事实。未修改 Pod；仍需显式维护切换。');
+      await onChanged();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function update() {
+    setBusy(true);
+    setError(null);
+    const operation = pending.current ?? { revision: detail.version, maintenance, key: crypto.randomUUID() };
+    pending.current = operation;
+    try {
+      await withNetworkGuard(() => updateResidentCombination(detail.id, { revision: operation.revision, maintenance: operation.maintenance }, operation.key));
+      pending.current = null;
+      setConfirmed(false);
+      setNotice('完整目标已保存；后台按该目标替换，released 保持零副本。失败保留数据与身份，不自动回滚。');
+      await onChanged();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card">
+      <div className="section-head"><h3>固定运行组合</h3></div>
+      <ErrorBanner error={error} />
+      {notice ? <InfoBanner title="操作结果">{notice}</InfoBanner> : null}
+      {resident?.combination ? (
+        <pre className="mono">{JSON.stringify(resident.combination, null, 2)}</pre>
+      ) : (
+        <p className="muted">旧实例尚未切换。CP 升级、事实采集及候选登记均不会替换健康旧 Pod。</p>
+      )}
+      {resident?.legacyFacts ? <p className="mono">原镜像：{resident.legacyFacts.image}；依据：{resident.legacyFacts.evidence}</p> : null}
+      <pre className="mono">{JSON.stringify(resident?.volumeClaims ?? {}, null, 2)}</pre>
+      <p className="muted">身份 Secret：{resident?.identitySecret ?? '未核实'}。重启、恢复与 release/wake 沿用原组合；仅此操作采用最新完整候选。</p>
+      {maintenance ? (
+        <>
+          <button type="button" className="btn" disabled={busy} onClick={() => void collect()}>采集旧实例事实（不改 Pod）</button>
+          <p className="muted">released 或缺少运行证据时，按运行手册通过受鉴权 facts API 补充已核实外部事实；不能用模板冒充历史。</p>
+        </>
+      ) : null}
+      <label className="confirm-check">
+        <input type="checkbox" checked={confirmed} disabled={busy} onChange={(event) => setConfirmed(event.target.checked)} />
+        我已安排维护窗口，接受中断、运行内容变化及无自动回滚；复用原数据与身份。
+      </label>
+      <div className="row">
+        <button type="button" className="btn btn-danger" onClick={() => void update()}
+          disabled={busy || !confirmed || !['running', 'released', 'failed'].includes(detail.status) || (maintenance && !resident?.legacyFacts)}>
+          {pending.current ? '重试同一次整组更新' : maintenance ? '显式维护切换到拆分组合' : '更新整组到最新完整候选'}
+        </button>
+      </div>
+    </section>
   );
 }
 

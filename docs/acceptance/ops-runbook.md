@@ -16,48 +16,106 @@ BASE="http://${CP}:8090"   # Service 8090 → 容器 8080；单节点宿主可�
 curl -s -H "Authorization: Bearer $TOKEN" "$BASE/healthz"
 ```
 
-## Worker 镜像映射：初始化、升级与回退（#206）
+## 常驻完整候选、固定实例组合与维护切换（#303 / #304）
 
-镜像期望态归 CP SQLite `framework_images`，不再读取 `CONTROL_PLANE_WORKER_IMAGE_REPOSITORY` / `CONTROL_PLANE_WORKER_IMAGE_TAG`。创建请求的 `framework` 仍必填；未知/未登记框架不回退 codex。当前 runtime adapter 仅 codex，预登记 pi 等映射不代表已完成其运行时适配。codex 映射不可删除；有任意存量容器引用（含 released/failed）的映射也不可删除。
+常驻环境按 ADR 0029 使用公共 `resident-worker` 基座和独立 `codex-assets`。一个 Pod、一个常驻主容器；普通 init 调用资产镜像的 `/usr/local/bin/export-agent-assets /opt/agents/codex`，复制完整 npm prefix 到 `emptyDir`，基座以 `/usr/local/bin/resident-start` 启动。程序卷不是持久数据，不进入 PVC 备份、保留或删除清单。本次仅支持 Codex，不安装 OMP，不预建未来卷。
 
-### 首次内化与离线恢复
+实例的 `resident.combination` 保存基座与所选资产的确定引用。创建受理事务一次固定完整候选；同一请求重放、CP 中断后的重试与 reconcile 沿用该目标。重启、故障恢复和 release/wake 不解析共享最新引用。候选登记、`framework_images` 修改及 CP 升级不升级旧实例。
 
-1. 记录升级前**实际生效**的 repository/tag；repository 未显式配置时核对旧版本默认值。新版本不得猜测 tag 或从一台 worker 的镜像覆盖全局映射。
-2. 确认新 CP/worker 镜像经 tag → CI release-retag 已存在；suspend 对应 Flux Kustomization，再 scale CP 0，确认没有其它 CP/host 写者。
-3. 对 PVC DB 做 SQLite 一致性备份（backup API 或停写并完成 WAL checkpoint），不能只复制活跃主文件。**离线命令打开 DB 会执行该二进制携带的全部待执行迁移**，不只是映射建表；发布组合如含 task/idle 或 #208 sessions 退役，备份、丢失数据范围与回退判断必须覆盖它们。
-4. 使用新 CP 二进制及同一 PVC 路径初始化；下面命令应在已挂载该 PVC 的单一离线执行环境运行，不与服务并行：
+### 发布完成后原子登记完整候选
 
-   ```bash
-   control-plane --configure-worker-image=codex \
-     --image-repository="$OLD_REPOSITORY" --image-tag="$OLD_TAG" \
-     --db=/data/control-plane.db
-   ```
-
-   `--configure-worker-image` / `--image-repository` / `--image-tag` / `--db` 全部必需且显式提供，不依赖旧 image env；相同值重入幂等，已有不同值默认拒绝。恢复/更改不同值须加 `--overwrite-worker-image`，**覆盖后会影响该框架全部 worker**。命令执行后退出，不启动网络、K8s client 或 runtime；停止写者仍是人工前置条件。
-5. 如历史 DB 登记了其它框架，逐个初始化其有效映射。K8s 服务启动前检查 codex 与存量容器的映射，缺失/非法则失败退出，不用默认镜像补齐。
-6. infra-gitops bump PR 更新 CP image 并删除旧 image env（有变更时同时 bump 网关），**不得仅删 env 却继续运行旧 CP**。merge 后按既有 SOP 恢复 CP 副本与 Flux，核对 `/readyz`、映射查询、容器状态及 IPC。
-
-### 常态升级与影响
-
-worker-only 升级无需修改 CP manifest 或重启 CP。先完成不可复用的 `baseline-vX.Y` tag/retag，再更新期望态：
+先完成不可复用 tag 的 CI 发布，确认**基座与 Codex 资产均可拉取，并通过该实际组合的运行冒烟**。这份证据由 #303 发布侧提供；单独存在某个 tag 不足以登记。中途失败不调用登记接口，原完整候选保持不变。不手工 publish/push 镜像。
 
 ```bash
-curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/framework-images"
+# 四个变量来自同一份已完成且组合冒烟通过的发布记录，不从多条映射拼取。
+jq -n --arg br "$BASE_REPOSITORY" --arg bt "$BASE_TAG" \
+  --arg cr "$CODEX_REPOSITORY" --arg ct "$CODEX_TAG" \
+  '{base:{repository:$br,tag:$bt},agents:{codex:{repository:$cr,tag:$ct}}}' > "$MAINT_DIR/candidate.json"
 curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d "{\"repository\":\"$REPOSITORY\",\"tag\":\"$TAG\"}" \
-  "$BASE/v1/framework-images/$FRAMEWORK"
+  --data-binary @"$MAINT_DIR/candidate.json" "$BASE/v1/resident-candidate"
+curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/resident-candidate"
 ```
 
-**更新某框架映射就是修改该框架所有受管 worker 的镜像期望态。** running worker 在后续 reconcile 滚动；released worker 更新模板但保持零副本。HTTP 成功只证明 DB 提交，**不证明 rollout 完成**；检查实际 Deployment/Pod image、ready 状态、released 副本 0、runtime/IPC 重连。CRUD 用现有管理 Bearer 身份，变更留审计。
+登记是受鉴权管理员对发布证据的确认，不是 CP 逐镜像探测 tag 或自动执行组合冒烟。控制台「容器 → 常驻完整候选登记」提供同一入口。此时旧 worker 不变。
 
-纳管时实际镜像与映射不同会明确告警：**纳管后按全局映射收敛**，不是无影响提示，也不会自动覆盖全局映射。禁止用 `kubectl set image` 替代更新 DB；下一轮 reconcile 会修回。
+### 新建与显式整组更新
 
-### 回退验证与动作
+新建仍传 `framework=codex`，只从完整候选受理。无完整候选返回 `422 MODEL_UNAVAILABLE`；CP 可以先启动以提供候选登记与存量事实操作入口，不再要求先离线初始化 codex 映射。
 
-- 只退 worker 版本：管理 API 将该框架映射改回此前已验证、仍可拉取的 repository/tag；不复用 tag，不改变 released 副本。
-- 退 CP 二进制前：在 DB **副本**上，用实际回退目标的旧二进制测试 `storage.Open`、服务启动、相关资源读写以及该旧版本依赖的字段/API；正常 `/readyz` 不能替代业务兼容性证据。测试应基于实际发布组合，不能只验证新增表。
-- 验证通过且无其它不兼容迁移：停新 CP，恢复旧版本必需的 image env，并将旧 env pin 与当前 DB 期望态对齐；不执行 goose down、不删除新表。后续重新升级必须核对离线映射与回退期间的实际镜像是否一致。
-- 验证失败或未覆盖发布组合：恢复升级前一致性备份及对应旧部署配置；恢复前导出并处理升级后的容器、映射、catalog/session 等差异，明确丢失范围，不能盲目覆盖新数据。含自动 idle 退役时还须遵守下节禁止恢复旧自动回收的纪律；含 sessions 退役时按其升级说明处理。不要建设通用降 schema 路径或把“新增表向后兼容”当作已验证结论。
+更新前停止使用该实例的工作会话并安排维护窗口。GET 详情中的 `version` 是 CAS revision，`resident` 展示保存的组合、角色 PVC 和身份引用。`202` 只证明完整目标已持久化，后台 reconcile 才替换 Pod；不承诺活动进程或会话续接。
+
+```bash
+curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/containers/$ID" > "$MAINT_DIR/$ID-detail.json"
+REVISION=$(jq -r '.version' "$MAINT_DIR/$ID-detail.json")
+# OP_KEY 每次独立操作生成一次；网络中断/结果未知时复用原键和原请求体，不重新取 revision。
+jq -n --argjson revision "$REVISION" '{revision:$revision,maintenance:false}' > "$MAINT_DIR/$ID-update.json"
+curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $OP_KEY" --data-binary @"$MAINT_DIR/$ID-update.json" \
+  "$BASE/v1/containers/$ID/runtime-update"
+```
+
+running 按固定新目标替换；released 只更新目标/模板，保持零副本。后续新候选不改变已受理目标。重放旧操作不会覆盖其后另一次显式更新。控制台详情的「更新整组到最新完整候选」使用同一受鉴权接口；网络错误保留本次键与 revision 供手动重试。
+
+### 存量：先核实事实，后显式切换
+
+1. 暂停相关 Flux 调谐，停止旧 CP 并排除其它写者，防旧 reconcile 改写目标。作 SQLite 一致性备份（backup API，或停写并完成 WAL checkpoint）；不能只复制活跃主文件。新二进制打开 DB 会执行全部待迁移，回退评估须覆盖整个发布批次。
+2. 保存每个实例的 DB 登记、Deployment/实际 Pod 镜像与 imageID、卷角色和挂载路径、Service/ConfigMap、PVC 名称/UID/绑定卷、身份 Secret 引用与 UID。身份材料通过受限备份渠道保管，**不输出私钥/token、不放入仓库或普通 PVC**。三个已使用角色为 `workspace`、`codex-home`、`paseo-home`；不能用 PVC 列表位置或默认名字补角色。
+3. 如原实例尚未完成身份 Secret 迁移，先按[身份迁移手册](paseo-identity.md)导入原身份并核验挂载。缺原身份不能生成新身份冒充连续性。
+4. 部署新 CP/控制台并恢复必要的管理访问。未保存拆分组合的旧实例不进入新供给/对拍模板；健康旧 Pod 不因 CP 升级而替换。不要重新启用旧 CP 写者。
+5. **事实登记与切换是两次独立操作。** running 有实际运行 Pod/imageID 时可调用下列纯事实操作，它只写 DB，不修改任何集群对象：
+
+   ```bash
+   curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -d '{}' "$BASE/v1/containers/$ID/facts"
+   ```
+
+   released 的 Deployment 模板不能证明过去运行版本；没有运行 Pod 或 Deployment 缺失时，须使用此前已保存的已核实事实，或提交维护者明确核实的外部依据。没有依据返回缺项，停在事实阶段，不猜镜像、卷或身份。
+
+   外部事实文件的形状如下；所有引用均来自核实记录，`image` 是原一体镜像的真实引用，不从它推导两份拆分镜像：
+
+   ```json
+   {
+     "external": {
+       "image": "<verified-original-image>",
+       "evidence": "<backup-or-observation-record>",
+       "refs": {
+         "deployment": "<verified-deployment>",
+         "service": "<verified-service>",
+         "configMap": "<verified-configmap>",
+         "volumeClaims": {
+           "workspace": "<original-workspace-pvc>",
+           "codex-home": "<original-codex-pvc>",
+           "paseo-home": "<original-paseo-pvc>"
+         },
+         "identitySecret": "<original-paseo-identity-secret>"
+       }
+     }
+   }
+   ```
+
+   ```bash
+   curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     --data-binary @"$MAINT_DIR/$ID-facts.json" "$BASE/v1/containers/$ID/facts"
+   ```
+
+   有 Deployment 时角色/身份来自实际模板并验证归属；Deployment 缺失时使用明确提供或此前保存的角色，仍逐一验证原 PVC、身份 Secret、Service/ConfigMap 存在和归属。事实不足的 running/released/缺 Deployment 实例均阻断；登记的一体镜像证据不启用旧长期供给路径。
+6. 确认 #303 的完整候选已发布并实际组合冒烟通过；安排维护窗口，明确接受中断及运行内容变化。GET 最新 `version`，按上面的 `/runtime-update` 调用，但请求体显式使用 `maintenance:true`。此时才允许采用拆分目标替换 Pod，原 PVC 名称/内容/路径及 Paseo 身份继续复用。控制台「显式维护切换到拆分组合」同样要求已登记事实与中断确认。
+7. 核对 Deployment 主容器/资产 init 的实际镜像、Pod Ready、IPC 认证、Codex 真实执行与 catalog 激活；比较 PVC UID/挂载路径、原工作区/历史内容和 Paseo 配对身份。released 保持零副本，按需 wake 后再做原生验收。程序卷重建不应进入持久清单。
+
+切换后的恢复以已存组合和角色为依据，允许原 Deployment 缺失；**原 PVC、身份 Secret 缺失或归属不符时失败，不创建空卷或新身份**。缺少其它保留对象同样报告缺项，不自动伪造。
+
+### 失败与人工恢复边界
+
+事实采集失败不改 Pod；切换失败可能已保存新目标或部分替换模板。立即停止该实例的进一步维护操作；必要时停 CP 写者以阻止继续对拍，保存 DB/对象/事件证据，保留所有原数据卷和身份。修复缺项后沿用原操作键与请求体继续，不用改候选或重复新键让同一次操作换组。新候选失败也不自动回退。
+
+不承诺任意失败都能自动回到旧程序。源码/CP 镜像回退不等于数据或运行形态恢复；如需人工回退，先在 DB 副本验证旧版本兼容性，核对升级后元数据差异、原数据与身份连续性，再由维护者决定恢复一致性备份及匹配部署。禁止把 `goose down`、重建 PVC、新身份或旧 CP 的共享镜像收敛当作恢复方案。
+
+### Pi 临时执行镜像映射（保持原语义）
+
+`framework_images` 的 `pi` 项仍供 `internal/execution/environment` 解析/检查 `RuntimeImage` 与执行准入，更新规则和错误分类不变。`GET/POST/PUT/DELETE /v1/framework-images` 保留这一真实消费者；修改映射不触发常驻 rollout。旧 codex 映射不再被常驻消费，可移除；不能再用它升级 worker。
+
+Pi 离线初始化/恢复仍可用 `control-plane --configure-worker-image=pi --image-repository="$REPOSITORY" --image-tag="$TAG" --db=/data/control-plane.db`；须先停写、备份，打开 DB 会执行全部待迁移。不同值默认拒绝，明确恢复才加 `--overwrite-worker-image`。不得按框架拼接常驻候选。
+
 
 ## 容器生命周期（ADR 0006 状态机）
 
@@ -111,7 +169,7 @@ curl -s -w "\nHTTP %{http_code}\n" -X POST -H "Authorization: Bearer $TOKEN" \
 
 `failed/object_missing` 表示保留对象或 PVC 缺失/身份不符，为避免重建空原生数据，不在自动重试白名单。不要反复 wake 或改 refs 猜测恢复：先人工核对 Kubernetes 对象、PVC、DB `k8s_refs_json` 与备份；确认资源确实丢失后，只能显式选择 purge 放弃该 worker，或走专项数据恢复流程。
 
-### purge（真删除，不可逆——连 PVC×3 与容器行）
+### purge（真删除，不可逆——按保存角色删除 PVC、身份与容器行）
 
 ```bash
 # 前置 released；二次确认 confirm=容器ID
@@ -201,48 +259,10 @@ events --field-selector reason=cert-manager 的事件名`；DNS-01 依赖 Cluste
   不可删除整个 secrets rule，也不宣称 CP 已无 Secret 权限；若未来另做权限隔离，旧 CP
   回退前需恢复相应权限。详细读取契约见两份 OpenAPI。
 
-## IPC v2 与会话退役升级窗口
+## IPC v2 与会话退役历史窗口
 
-此步骤只由获授权的集群操作者执行；本仓CI发布镜像，静态CP/GitOps变更仍在infra-gitops。新旧IPC互相拒绝，不依赖CP在停机时给自己升级worker，也不使用catalog fallback完成跨协议升级。
+#208 的一体 worker/CP 配套升级步骤适用于其当时的发布形态，实施证据见对应 issue。当前常驻升级和存量维护切换必须使用上节 #303/#304 流程，不能再用 `kubectl set image` 或 codex `framework_images` 映射驱动实例升级。旧 session 入口不恢复，IPC healthy 仍不等于原生交互验收通过。
 
-1. 先确认目标环境已部署无idle evaluator的CP（#209）。已确认CP session入口无实际消费者；关闭旧入口用途，不做临时会话补丁。按ADR0016先merge/CI绿/tag/release-retag，再准备GitOps bump；不要预引未发布tag。
-2. 记录CP/GitOps原镜像与副本数，暂停相关Flux Kustomization的调谐（操作者填实际名字），停止CP并确认无旧写者。SQLite一致性备份：通过可访问DB卷的维护环境执行SQLite `.backup`，或停写并正确checkpoint WAL后备份；不得只复制活跃主文件。以下 `DB_BACKUP` 是维护环境可读的一致性备份路径，不是生产CP镜像内工具。
-3. 从备份提取**DB管理的动态worker**身份与Deployment名，逐一保存实际容器名、旧镜像和副本数。不要按显示name、通配标签或GitOps静态worker清单猜测。所需工具：sqlite3、jq、kubectl；所有占位变量由操作者确认，禁止把凭据写入脚本/日志。
-
-```bash
-# 停旧CP前保存CP副本数；Flux先暂停，防自动扩回。
-kubectl -n "$NS" get deploy "$CP_DEPLOYMENT" -o json > "$MAINT_DIR/cp-before.json"
-kubectl -n "$NS" scale deploy "$CP_DEPLOYMENT" --replicas=0
-# 确认CP Pod终止、无其它写者，然后在维护环境完成DB_BACKUP一致性备份。
-sqlite3 -separator '|' "$DB_BACKUP" \
- 'SELECT id,status,json_extract(k8s_refs_json,"$.deployment") FROM containers WHERE status != "deleting";' \
- > "$MAINT_DIR/workers.txt"
-while IFS='|' read -r id status deployment; do
-  test -n "$deployment" || { echo "incomplete refs: $id" >&2; exit 1; }
-  kubectl -n "$NS" get deploy "$deployment" -o json > "$MAINT_DIR/$id-before.json"
-  jq -e --arg id "$id" '.metadata.labels["app.kubernetes.io/managed-by"] == "agent-platform" and .metadata.labels["agentplatform.io/container-id"] == $id' \
-    "$MAINT_DIR/$id-before.json" >/dev/null || exit 1
-  # 由模板确认承载worker镜像的container名；现有worker为单容器，非单容器停下来人工核验。
-  test "$(jq '.spec.template.spec.containers | length' "$MAINT_DIR/$id-before.json")" = 1 || exit 1
-  container=$(jq -r '.spec.template.spec.containers[0].name' "$MAINT_DIR/$id-before.json")
-  kubectl -n "$NS" set image "deployment/$deployment" "$container=$NEW_WORKER_IMAGE" || exit 1
-  # set image不修改replicas、PVC、labels/selectors；明确核验原副本数不变。
-  before=$(jq '.spec.replicas // 1' "$MAINT_DIR/$id-before.json")
-  actual=$(kubectl -n "$NS" get deploy "$deployment" -o jsonpath='{.spec.replicas}')
-  test "$before" = "$actual" || exit 1
-  if test "$before" != 0; then kubectl -n "$NS" rollout status "deployment/$deployment" --timeout=300s || exit 1; fi
-  test "$(kubectl -n "$NS" get deploy "$deployment" -o jsonpath='{.spec.template.spec.containers[0].image}')" = "$NEW_WORKER_IMAGE" || exit 1
-done < "$MAINT_DIR/workers.txt"
-```
-
-4. 对running worker确认实际Pod image/imageID已升级；released必须保持0副本，仅确认Deployment模板，不要求不存在的hello。记录PVC UID与挂载不变，不删除/重新申请卷。部分失败保持CP停机，修复或执行下述配套回退；不把部分成功当成兼容。
-5. 在同一停写窗口按上方 #206 流程记录并离线初始化 `framework_images`，使 codex 映射等于 `NEW_WORKER_IMAGE`（执行新二进制会应用全部待迁移，最终 schema 版本为 11）。GitOps bump 只更新 CP/网关 image 并清理已退役 worker image env，不再设置 `CONTROL_PLANE_WORKER_IMAGE_REPOSITORY` / `CONTROL_PLANE_WORKER_IMAGE_TAG`；随后恢复 CP 期望副本数与 Flux 调谐。新 CP 启动后用 `/v1/framework-images` 核验映射，确认 running worker IPC v2 健康、status/catalog 与鉴权旧 session 路径 404。逐个 released worker 按需要 wake，验 v2 hello 及 PVC/原生历史仍在。只有运维通道 healthy 后才开放 catalog 激活；检查原生客户端另作记录，不把 running 当端到端证明。
-
-### 配套回退
-
-先停新CP/排除写者并再备份升级后的DB用于差异核对。按 `workers.txt` 和每个 `*-before.json` 用 `kubectl set image` 恢复旧worker镜像，保持当前需要的副本数、PVC和归属；零副本仍只改模板。恢复一致性升级前DB（不是goose Down冒充数据恢复），核对升级后container/config变动；将CP镜像一并回退；若回退目标仍依赖旧 worker image env，恢复其升级前配置，并与当前 `framework_images` / 实际Pod镜像对齐后再启旧CP。若回退到#209之前，启动前必须禁用恢复库中的idle策略。不要恢复原生PVC旧快照，不回滚Codex/Paseo历史和配对；无法安全对齐元数据差异时保持CP停机人工处理。
-
-本节是操作步骤，不是live验收记录；实际tag、模板清单、备份、交叉版本与原生通道检查结果记录在实施issue。
 
 ## 网关 persist-first 管理写升级与回退（#224 / #213，ADR 0019）
 
@@ -254,7 +274,7 @@ done < "$MAINT_DIR/workers.txt"
 - **回滚**：冻结写 → Gateway 先回退 → CP 后回退 → live 核验后解除冻结。CP/Gateway 必须配套回退；完整回退明确恢复旧版本语义，不以静默 fallback 代替回滚。
 - 成功不承诺全副本同步、上游可用或不被后续覆盖。真实集群与生产发布证据待补至 #224/#213 和实现 PR；本次文档更新不操作 manifests、密钥或生产环境。
 
-同一发布若组合两种迁移：先冻结全部网关管理写，并停止 CP 写者；按上一节完成 DB 备份、framework_images 离线初始化和 IPC v2 worker/CP 升级，再升级 Gateway。新的 CP 就位前不切换 Gateway。核验 IPC、原生通道和 persist-first 确认后才解除冻结；回退保持冻结，先回退 Gateway，再按上一节恢复 worker/DB/CP，分别核验两套迁移，不将两种顺序推广为通用升级顺序。
+同一发布若组合网关迁移和常驻迁移：先冻结全部管理写并停止旧 CP 写者，按 #303/#304 段完成一致性备份、事实核实、完整候选登记与显式维护切换，再按本节网关顺序升级和核验。新的 CP 就位前不切换 Gateway。回退保持冻结，先处理 Gateway，再人工核对 worker/DB/CP 的数据与身份恢复边界，不把旧共享映射流程当作当前常驻升级入口。
 
 ## 网关三协议生效槽升级与回退（[#236](https://github.com/lorelum/agent-platform/issues/236)，ADR 0021 §1/§4）
 

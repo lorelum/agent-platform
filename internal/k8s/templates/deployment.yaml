@@ -28,6 +28,14 @@ spec:
       # 一张集群 API 凭据放进执行模型生成代码的容器里；执行 Pod 与准入 Pod
       # 早已关闭 automount，此处补齐同一基线。
       automountServiceAccountToken: false
+      initContainers:
+      - name: codex-assets
+        image: {{ .CodexImage }}
+        command: ["/usr/local/bin/export-agent-assets"]
+        args: ["/opt/agents/codex"]
+        volumeMounts:
+        - name: codex-program
+          mountPath: /opt/agents/codex
       containers:
       - name: codex
         image: {{ .Image }}
@@ -42,31 +50,7 @@ spec:
           appArmorProfile:
             type: Unconfined
           procMount: Unmasked
-        command: ["/bin/sh", "-c"]
-        args:
-        - |
-          set -e
-          mkdir -p /root/.codex /root/.paseo
-          # 首次初始化或迁移旧平台链接；PVC 上的用户配置不覆盖。
-          if [ -L /root/.codex/config.toml ] &&
-             [ "$(readlink /root/.codex/config.toml)" = /etc/codex-config/config.toml ]; then
-            rm /root/.codex/config.toml
-          fi
-          if [ ! -e /root/.codex/config.toml ] && [ ! -L /root/.codex/config.toml ]; then
-            cp /etc/codex-config/config.toml /root/.codex/config.toml
-          fi
-          # —— paseo daemon 配置初始化（手机通道，#32）——
-          # config.json 首启从 ConfigMap 模板写入 /root/.paseo（PVC 持久；
-          # 已存在则保留运行期修改如配对/密码，不覆盖）。模板只做保守配置：
-          # hostnames（DNS rebinding 白名单）+ 禁用 copilot/claude provider；
-          # codex 走内置（agent 通道为 app-server 协议驱动，不经 CLI trust
-          # 询问，无需独立 CODEX_HOME——codex-paseo 已验证冗余后移除）
-          PASEOCFG=/etc/codex-config/paseo-config.json
-          if [ -f "$PASEOCFG" ] && [ ! -f /root/.paseo/config.json ]; then
-            cp "$PASEOCFG" /root/.paseo/config.json
-            echo "[startup] paseo config.json initialized from ConfigMap template"
-          fi
-          exec supervisord -n -c /etc/supervisor/supervisord.conf
+        command: ["/usr/local/bin/resident-start"]
         env:
         # agent-runtime TCP IPC 的 token 文件（ADR 0005）：owned Secret <id>-ipc
         # 目录投影（非 subPath——轮换时 kubelet 热更新，TS 侧每次握手重读）
@@ -98,6 +82,8 @@ spec:
           initialDelaySeconds: 30
           periodSeconds: 30
         volumeMounts:
+        - name: codex-program
+          mountPath: /opt/agents/codex
         - name: workspace
           mountPath: /workspace
         - name: codex-home
@@ -122,6 +108,8 @@ spec:
             cpu: {{ .CPULimit }}
             memory: {{ .MemoryLimit }}
       volumes:
+      - name: codex-program
+        emptyDir: {}
       - name: workspace
         persistentVolumeClaim:
           claimName: {{ .ID }}-workspace

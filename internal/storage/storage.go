@@ -148,13 +148,17 @@ type Container struct {
 
 // K8sRefs 是 Kubernetes 实态资源引用快照。v1 迁移产物为 partial refs。
 type K8sRefs struct {
-	Deployment string   `json:"deployment,omitempty"`
-	Service    string   `json:"service,omitempty"`
-	PVCs       []string `json:"pvcs,omitempty"`
-	ConfigMap  string   `json:"configMap,omitempty"`
-	SecretRefs []string `json:"secretRefs,omitempty"`
-	Complete   bool     `json:"complete"`
-	Source     string   `json:"source,omitempty"`
+	Deployment     string               `json:"deployment,omitempty"`
+	Service        string               `json:"service,omitempty"`
+	PVCs           []string             `json:"pvcs,omitempty"`
+	ConfigMap      string               `json:"configMap,omitempty"`
+	SecretRefs     []string             `json:"secretRefs,omitempty"`
+	Complete       bool                 `json:"complete"`
+	Source         string               `json:"source,omitempty"`
+	Combination    *ResidentCombination `json:"combination,omitempty"`
+	VolumeClaims   map[string]string    `json:"volumeClaims,omitempty"`
+	IdentitySecret string               `json:"identitySecret,omitempty"`
+	LegacyFacts    *ResidentFacts       `json:"legacyFacts,omitempty"`
 }
 
 // DesiredConfig 是可演进的 L3 非密钥 JSON。
@@ -403,8 +407,10 @@ func (s *Store) CreateContainer(ctx context.Context, c *Container) error {
 		return fmt.Errorf("begin create container: %w", err)
 	}
 	defer tx.Rollback()
-	if err := requireFrameworkImage(ctx, tx, c.Framework); err != nil {
-		return err
+	if c.Framework != "codex" {
+		if err := requireFrameworkImage(ctx, tx, c.Framework); err != nil {
+			return err
+		}
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO containers
         (id, name, framework, status, failure_reason, resources_json, catalog_profile_id, config_json, desired_revision, k8s_refs_json)
@@ -460,7 +466,7 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, c *Container, ide
 			return Container{}, false, fmt.Errorf("lookup idempotency key: %w", scanErr)
 		}
 	}
-	if err := requireFrameworkImage(ctx, tx, c.Framework); err != nil {
+	if err := pinResidentCandidate(ctx, tx, c); err != nil {
 		return Container{}, false, err
 	}
 	if maxActive > 0 {
@@ -786,7 +792,12 @@ func (s *Store) SetK8sRefs(ctx context.Context, id string, refs K8sRefs) error {
 	if err := validateJSONContent(raw); err != nil {
 		return fmt.Errorf("validate k8s refs: %w", err)
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE containers SET k8s_refs_json = ?, updated_at = datetime('now') WHERE id = ?`, string(raw), id)
+	// One SQL write preserves the admitted target without a read-to-write
+	// transaction upgrade (concurrent independent containers must not SQLITE_BUSY).
+	res, err := s.db.ExecContext(ctx, `UPDATE containers SET k8s_refs_json = json_patch(?, json_object(
+	    'combination', json(COALESCE(json_extract(k8s_refs_json,'$.combination'), json_extract(?,'$.combination'), 'null')),
+	    'legacyFacts', json(COALESCE(json_extract(?,'$.legacyFacts'), json_extract(k8s_refs_json,'$.legacyFacts'), 'null'))
+	)), updated_at = datetime('now') WHERE id = ?`, string(raw), string(raw), string(raw), id)
 	if err != nil {
 		return fmt.Errorf("set k8s refs: %w", err)
 	}

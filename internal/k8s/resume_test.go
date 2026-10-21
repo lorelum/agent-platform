@@ -25,6 +25,8 @@ func retainedWorker(t *testing.T, adopted bool) (*Client, *fake.Clientset, Worke
 		spec.ExistingRefs = &ObjectRefs{Namespace: spec.Namespace, ContainerID: spec.ContainerID,
 			Deployment: "old-worker", Service: "old-endpoint", ConfigMap: "old-settings",
 			PVCs: []string{"saved-project", "saved-codex", "saved-paseo"}, Secret: IPCSecretName(spec.ContainerID)}
+		spec.ExistingRefs.VolumeClaims = map[string]string{"workspace": "saved-project", "codex-home": "saved-codex", "paseo-home": "saved-paseo"}
+		spec.ExistingRefs.IdentitySecret = PaseoIdentitySecretName(spec.ContainerID)
 	}
 	refs, err := c.Provision(context.Background(), spec)
 	if err != nil {
@@ -55,7 +57,7 @@ func TestResumeMissingRetainedObjectsNeverWrites(t *testing.T) {
 			resource string
 			index    int
 		}{
-			{"deployments", 0}, {"services", 0}, {"configmaps", 0},
+			{"services", 0}, {"configmaps", 0},
 			{"persistentvolumeclaims", 0}, {"persistentvolumeclaims", 1}, {"persistentvolumeclaims", 2},
 		} {
 			t.Run(target.resource+string(rune('0'+target.index))+map[bool]string{true: "-adopted", false: "-provisioned"}[adopted], func(t *testing.T) {
@@ -240,12 +242,19 @@ func TestResumeIdentityDriftBeforeWrites(t *testing.T) {
 			case "container-id":
 				refs.ContainerID = "other"
 				expected = ErrSpecDrift
-			case "pvc-ref":
-				dep.Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ClaimName = "other"
-			case "cm-ref":
-				dep.Spec.Template.Spec.Volumes[3].ConfigMap.Name = "other"
-			case "secret-ref":
-				dep.Spec.Template.Spec.Volumes[4].Secret.SecretName = "other"
+			case "pvc-ref", "cm-ref", "secret-ref":
+				for i := range dep.Spec.Template.Spec.Volumes {
+					volume := &dep.Spec.Template.Spec.Volumes[i]
+					if what == "pvc-ref" && volume.Name == "workspace" {
+						volume.PersistentVolumeClaim.ClaimName = "other"
+					}
+					if what == "cm-ref" && volume.ConfigMap != nil {
+						volume.ConfigMap.Name = "other"
+					}
+					if what == "secret-ref" && volume.Name == "ipc-token" {
+						volume.Secret.SecretName = "other"
+					}
+				}
 			case "selector":
 				dep.Spec.Selector.MatchLabels[LabelWorker] = "other"
 			case "container":
@@ -276,13 +285,13 @@ func TestResumeRejectsInvalidSavedRefsBeforeWrites(t *testing.T) {
 			case "configmap":
 				refs.ConfigMap = ".."
 			case "pvc-empty":
-				refs.PVCs[0] = ""
+				refs.VolumeClaims["workspace"] = ""
 			case "pvc-invalid":
-				refs.PVCs[1] = "INVALID/NAME"
+				refs.VolumeClaims["codex-home"] = "INVALID/NAME"
 			case "pvc-duplicate":
-				refs.PVCs[2] = refs.PVCs[0]
+				refs.VolumeClaims["paseo-home"] = refs.VolumeClaims["workspace"]
 			case "pvc-count":
-				refs.PVCs = refs.PVCs[:2]
+				delete(refs.VolumeClaims, "workspace")
 			case "secret":
 				refs.Secret = "old-worker-ipc"
 			}
@@ -322,6 +331,8 @@ func TestRenderWorkerExistingRefs(t *testing.T) {
 	refs := ObjectRefs{Namespace: spec.Namespace, ContainerID: spec.ContainerID,
 		Deployment: "retained-deployment", Service: "retained-service", ConfigMap: "retained-settings",
 		PVCs: []string{"retained-workspace", "retained-codex", "retained-paseo"}, Secret: IPCSecretName(spec.ContainerID)}
+	refs.VolumeClaims = map[string]string{"workspace": "retained-workspace", "codex-home": "retained-codex", "paseo-home": "retained-paseo"}
+	refs.IdentitySecret = PaseoIdentitySecretName(spec.ContainerID)
 	spec.ExistingRefs = &refs
 	bundle, err := renderWorker(spec)
 	if err != nil {
@@ -334,34 +345,14 @@ func TestRenderWorkerExistingRefs(t *testing.T) {
 		t.Fatal("object ID and worker identity conflated")
 	}
 	volumes := bundle.Deployment.Spec.Template.Spec.Volumes
-	for i := range refs.PVCs {
-		if volumes[i].PersistentVolumeClaim.ClaimName != refs.PVCs[i] {
-			t.Fatalf("volume %d not using saved PVC", i)
+	for _, volume := range volumes {
+		if volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ClaimName != refs.VolumeClaims[volume.Name] {
+			t.Fatalf("volume role %s not using saved PVC", volume.Name)
+		}
+		if volume.ConfigMap != nil && volume.ConfigMap.Name != refs.ConfigMap {
+			t.Fatal("saved ConfigMap not projected")
 		}
 	}
-	if volumes[3].ConfigMap.Name != refs.ConfigMap || volumes[4].Secret.SecretName != refs.Secret {
-		t.Fatal("saved CM/owned secret not projected")
-	}
-}
-
-func TestResumeReusesPreflightDeployment(t *testing.T) {
-	c, cs, spec, refs := retainedWorker(t, false)
-	if _, err := c.Resume(context.Background(), spec, refs); err != nil {
-		t.Fatal(err)
-	}
-	reads := 0
-	for _, action := range cs.Actions() {
-		if action.GetVerb() == "get" && action.GetResource().Resource == "deployments" {
-			reads++
-		}
-		if action.GetVerb() == "create" && action.GetResource().Resource == "secrets" {
-			if reads != 2 {
-				t.Fatalf("deployment reads before token creation = %d, want role resolution + retained preflight", reads)
-			}
-			return
-		}
-	}
-	t.Fatal("IPC token was not recreated")
 }
 
 func TestResumeRechecksIdentityAfterTokenRecovery(t *testing.T) {

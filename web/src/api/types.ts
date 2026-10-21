@@ -4,6 +4,71 @@
  */
 
 export interface paths {
+    "/v1/resident-candidate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取完整常驻候选组合 */
+        get: operations["getResidentCandidate"];
+        /**
+         * 受信原子登记已发布且组合冒烟通过的完整候选
+         * @description 管理员确认 base 和 agents 中全部镜像均已发布且实际组合冒烟通过后登记； 不逐框架拼取，不以 tag 存在代替组合验收。发布中途失败不得调用此操作。 一次替换完整候选；不修改旧实例目标或 Pod，仅影响后续创建及显式整组更新。 本次只支持 agents.codex，不支持 OMP。
+         */
+        put: operations["registerResidentCandidate"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerId}/runtime-update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 显式更新实例完整运行组合
+         * @description 固定受理时完整候选并持久化实例目标，后续 reconcile 完成替换。 需接受进程中断和运行内容变化，不承诺会话续接或自动回滚。 released 保持零副本；重启、恢复和 release/wake 使用实例保存的原组合，不是升级。 旧记录必须先采集完整事实，再以 maintenance=true 明确确认维护切换； 事实登记、CP 升级及周期 reconcile 均不代表切换许可。 同一 Idempotency-Key 和相同 revision/maintenance 的重放沿用原目标； 新候选或依赖变更不改变已受理目标。其他请求复用键返回 409。
+         */
+        post: operations["updateResidentCombination"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerId}/facts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 核实并登记旧实例事实，不修改任何集群对象
+         * @description 从实际运行 Pod 采集镜像证据，从 Deployment 采集卷角色及身份引用， 验证 PVC、Service、ConfigMap 与身份 Secret 的存在和归属后保存。 released 模板不能证明历史运行版本；无当前 Pod 或 Deployment 缺失时， 必须提供维护者已核实的 external 镜像及证据；Deployment 缺失还需提供完整角色引用。 不从共享映射、默认卷名、无序 PVC 列表推断，不生成拆分组合，不替换 Pod。 事实不足返回缺项；已有拆分组合拒绝重复旧事实登记。
+         */
+        post: operations["collectResidentFacts"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/healthz": {
         parameters: {
             query?: never;
@@ -445,13 +510,13 @@ export interface paths {
         get: operations["getFrameworkImage"];
         /**
          * 更新已有框架 worker 镜像映射
-         * @description 成功只保证 DB 提交，不保证 rollout 完成。更新后该 framework 下所有受管 worker 的镜像期望态改变：running 在后续 reconcile 滚动；released 更新模板但保持零副本。 未登记框架返回 404；无跨框架回退。
+         * @description 仅提交共享映射，不滚动常驻实例，也不修改 released 模板。 常驻创建与整组更新使用独立原子候选 /v1/resident-candidate； Pi 临时执行 RuntimeImage 的解析、检查和准入继续消费 pi 映射，语义不变。 未登记框架返回 404；无跨框架回退。
          */
         put: operations["updateFrameworkImage"];
         post?: never;
         /**
          * 删除框架 worker 镜像映射
-         * @description 默认 codex 映射或仍有容器引用时返回 409；引用检查与删除在同一事务内完成。
+         * @description 仍有非常驻容器引用时返回 409；引用检查与删除在同一事务内完成。旧 codex 映射不再被常驻消费，可删除且不影响实例固定组合。
          */
         delete: operations["deleteFrameworkImage"];
         options?: never;
@@ -561,7 +626,7 @@ export interface paths {
         post: operations["restartContainer"];
         /**
          * 真删除容器（含 PVC 与 Secret）
-         * @description 物理删除 Deployment、Service、ConfigMap、PVC×3 与容器所属 Secret（不可逆）； 前置条件为 released（先释放停算力，再确认删除）。删除完成后容器行与 平台关联记录一并移除——后续 GET 返回 404，容器名与幂等键释放，历史 审计保留（audit 不依赖容器行）。deleting 仅作为执行中/失败残留的瞬态 出现（残留行重入幂等补完清理；行删除后重调返回 404）。二次确认： query 参数 confirm 必须等于 containerId，缺失返回 400 CONFIRM_REQUIRED 并指引 /release。#117 起为 breaking 变更——旧 DELETE 的「删对象保 PVC」 语义已拆分为 release（Scale 0）与本端点。
+         * @description 物理删除 Deployment、Service、ConfigMap、按保存角色引用的 PVC 与所属 Secret（不可逆，不包含临时程序卷）； 前置条件为 released（先释放停算力，再确认删除）。删除完成后容器行与 平台关联记录一并移除——后续 GET 返回 404，容器名与幂等键释放，历史 审计保留（audit 不依赖容器行）。deleting 仅作为执行中/失败残留的瞬态 出现（残留行重入幂等补完清理；行删除后重调返回 404）。二次确认： query 参数 confirm 必须等于 containerId，缺失返回 400 CONFIRM_REQUIRED 并指引 /release。#117 起为 breaking 变更——旧 DELETE 的「删对象保 PVC」 语义已拆分为 release（Scale 0）与本端点。
          */
         delete: operations["purgeContainer"];
         options?: never;
@@ -801,6 +866,7 @@ export interface components {
              * @description 期望配置 revision
              */
             version: number;
+            resident?: components["schemas"]["ResidentResources"];
             /** @description IPC 通道快照（tcp 部署态恒有；stdio 本地形态省略） */
             runtime?: components["schemas"]["RuntimeSnapshot"];
         };
@@ -998,6 +1064,53 @@ export interface components {
             repository: string;
             tag: string;
         };
+        ResidentImage: {
+            repository: string;
+            tag: string;
+        };
+        ResidentCombination: {
+            base: components["schemas"]["ResidentImage"];
+            agents: {
+                codex: components["schemas"]["ResidentImage"];
+            };
+        };
+        ResidentResources: {
+            deployment?: string;
+            service?: string;
+            configMap?: string;
+            /** @description 角色到实际 PVC 引用；程序 emptyDir 不在其中 */
+            volumeClaims?: {
+                [key: string]: string;
+            };
+            identitySecret?: string;
+            secretRefs?: string[];
+            /** @description 仅旧记录的未分类清单，不能作为恢复布局 */
+            pvcs?: string[];
+            complete: boolean;
+            source?: string;
+            combination?: components["schemas"]["ResidentCombination"];
+            legacyFacts?: {
+                image: string;
+                evidence: string;
+            };
+        };
+        ResidentExternalFacts: {
+            image: string;
+            /** @description 维护者核实的备份或外部观测依据，不含凭据 */
+            evidence: string;
+            refs: {
+                namespace?: string;
+                containerId?: string;
+                deployment: string;
+                service: string;
+                configMap: string;
+                volumeClaims: {
+                    [key: string]: string;
+                };
+                identitySecret: string;
+                secret?: string;
+            };
+        };
         CatalogProfile: {
             id: string;
             framework: string;
@@ -1149,6 +1262,15 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
+        /** @description 完整常驻候选不可用（MODEL_UNAVAILABLE） */
+        ModelUnavailable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
         /** @description 容器状态拒绝该操作（如 failed/deleting 不接受 wake、非 released 不接受真删除） */
         InvalidState: {
             headers: {
@@ -1226,6 +1348,131 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    getResidentCandidate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 单次原子读取的完整候选 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResidentCombination"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ModelUnavailable"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    registerResidentCandidate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResidentCombination"];
+            };
+        };
+        responses: {
+            /** @description 已原子登记的完整候选 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResidentCombination"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    updateResidentCombination: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Format: int64
+                     * @description GET 实例返回的 version
+                     */
+                    revision: number;
+                    /** @description 旧一体实例的显式维护切换确认 */
+                    maintenance: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description 完整目标已保存；替换异步，失败保留原数据与身份 */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContainerDetail"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["ModelUnavailable"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    collectResidentFacts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    external?: components["schemas"]["ResidentExternalFacts"];
+                };
+            };
+        };
+        responses: {
+            /** @description 已核实并保存的事实 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResidentResources"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+        };
+    };
     getHealth: {
         parameters: {
             query?: never;
@@ -2195,7 +2442,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description DB 中更新后的映射（rollout 异步） */
+            /** @description DB 中更新后的映射（不触发常驻 rollout） */
             200: {
                 headers: {
                     [name: string]: unknown;

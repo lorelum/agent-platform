@@ -40,6 +40,13 @@ func seedLiveWorker(t *testing.T) (*Client, *fake.Clientset) {
 			},
 		},
 	}
+	dep.Spec.Template.Spec.Volumes = []corev1.Volume{
+		{Name: "workspace", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "original-project"}}},
+		{Name: "codex-home", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "original-codex"}}},
+		{Name: "paseo-home", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "original-paseo"}}},
+		{Name: "codex-config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "ctr-live-config"}}}},
+	}
+	dep.Spec.Template.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "workspace", MountPath: "/workspace"}, {Name: "codex-home", MountPath: "/root/.codex"}, {Name: "paseo-home", MountPath: "/root/.paseo"}}
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "ctr-live-config", Namespace: "agents"},
 		Data: map[string]string{
@@ -55,6 +62,9 @@ func seedLiveWorker(t *testing.T) (*Client, *fake.Clientset) {
 		t.Fatal(err)
 	}
 	if _, err := cs.CoreV1().ConfigMaps("agents").Create(ctx, cm, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cs.CoreV1().Services("agents").Create(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "ctr-live", Labels: map[string]string{LabelWorker: "ctr-live"}}}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	return c, cs

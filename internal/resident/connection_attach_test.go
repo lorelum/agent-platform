@@ -71,13 +71,14 @@ func seedRunningContainer(t *testing.T, store *storage.Store, id string) {
 	t.Helper()
 	refs, err := json.Marshal(storage.K8sRefs{
 		Deployment: id, Service: id, ConfigMap: id + "-config",
-		PVCs:     []string{id + "-workspace", id + "-codex", id + "-paseo"},
-		Complete: true, Source: "provisioned",
+		VolumeClaims:   map[string]string{"workspace": id + "-workspace", "codex-home": id + "-codex", "paseo-home": id + "-paseo"},
+		IdentitySecret: id + "-paseo-identity",
+		Complete:       true, Source: "provisioned",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CreateContainer(context.Background(), &storage.Container{
+	if err := createFixtureContainer(store, context.Background(), &storage.Container{
 		ID: id, Name: id, Framework: "codex", Status: "running", K8sRefsJSON: string(refs),
 	}); err != nil {
 		t.Fatal(err)

@@ -177,6 +177,18 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (storage.Contai
 	if c.store == nil {
 		return storage.Container{}, false, errors.New("lifecycle: nil storage")
 	}
+	if req.IdempotencyKey != "" {
+		existing, err := c.store.GetContainerByIdempotencyKey(ctx, req.IdempotencyKey)
+		if err == nil {
+			if existing.CreateRequestHash != req.RequestHash {
+				return storage.Container{}, false, fmt.Errorf("idempotency key reused: %w", storage.ErrConflict)
+			}
+			return existing, true, nil
+		}
+		if !errors.Is(err, storage.ErrNotFound) {
+			return storage.Container{}, false, err
+		}
+	}
 	if c.operator == nil || c.waiter == nil {
 		return storage.Container{}, false, ErrOperatorUnavailable
 	}
@@ -185,9 +197,6 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (storage.Contai
 	}
 	if req.Framework != codex.Framework {
 		return storage.Container{}, false, fmt.Errorf("framework %q unavailable: %w", req.Framework, ErrUnsupportedFramework)
-	}
-	if err := c.requireFrameworkImage(ctx, req.Framework); err != nil {
-		return storage.Container{}, false, err
 	}
 	if req.ResourcesJSON == "" {
 		req.ResourcesJSON = defaultResourcesJSON()
@@ -496,10 +505,19 @@ func (c *Creator) RetryRegister(ctx context.Context, container storage.Container
 // 两条链天然对同一期望态收敛。profile 读取/渲染失败显式返回错误（fail-closed，
 // 不静默回落 baseline catalog——否则集群侧与 DB 期望态各执一词）。
 func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (k8s.WorkerSpec, error) {
-	image, err := c.frameworkImage(ctx, container.Framework)
-	if err != nil {
+	var savedTarget storage.K8sRefs
+	if err := json.Unmarshal([]byte(container.K8sRefsJSON), &savedTarget); err != nil || savedTarget.Combination == nil {
+		return k8s.WorkerSpec{}, fmt.Errorf("%w: resident requires fact collection and explicit maintenance switch", storage.ErrConflict)
+	}
+	if err := savedTarget.Combination.Validate(); err != nil {
 		return k8s.WorkerSpec{}, err
 	}
+	image := savedTarget.Combination.Base
+	agentImages := make(map[string]k8s.ImageSpec, len(savedTarget.Combination.Agents))
+	for agent, ref := range savedTarget.Combination.Agents {
+		agentImages[agent] = k8s.ImageSpec{Repository: ref.Repository, Tag: ref.Tag}
+	}
+	var err error
 	var resources storage.ResourceSpec
 	if container.ResourcesJSON != "" {
 		resources, err = storage.ParseResourceSpec([]byte(container.ResourcesJSON))
@@ -539,7 +557,7 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 			return k8s.WorkerSpec{}, fmt.Errorf("%w: malformed stored refs: %v", k8s.ErrSpecDrift, err)
 		}
 		if saved.Complete {
-			refs := k8s.ObjectRefs{Namespace: c.namespace(), ContainerID: container.ID, Deployment: saved.Deployment, Service: saved.Service, ConfigMap: saved.ConfigMap, PVCs: append([]string(nil), saved.PVCs...), Secret: k8s.IPCSecretName(container.ID)}
+			refs := k8s.ObjectRefs{Namespace: c.namespace(), ContainerID: container.ID, Deployment: saved.Deployment, Service: saved.Service, ConfigMap: saved.ConfigMap, VolumeClaims: saved.VolumeClaims, IdentitySecret: saved.IdentitySecret, Secret: k8s.IPCSecretName(container.ID)}
 			if len(saved.SecretRefs) > 0 {
 				refs.Secret = saved.SecretRefs[0]
 			}
@@ -549,7 +567,8 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 	return k8s.WorkerSpec{
 		ExistingRefs: existingRefs,
 		ContainerID:  container.ID, Name: container.Name, Framework: container.Framework, Namespace: namespace,
-		Image: k8s.ImageSpec{Repository: image.Repository, Tag: image.Tag},
+		Image:       k8s.ImageSpec{Repository: image.Repository, Tag: image.Tag},
+		AgentImages: agentImages,
 		Resources: k8s.ResourceSpec{
 			Requests: k8s.ResourceValues{CPU: resources.Requests.CPU, Memory: resources.Requests.Memory},
 			Limits:   k8s.ResourceValues{CPU: resources.Limits.CPU, Memory: resources.Limits.Memory},
@@ -590,7 +609,7 @@ var transitionWhitelist = map[string]map[string]bool{
 
 // transitionAllowed 白名单判定；自环 = 幂等重写放行（wake 路径 CAS 先置
 // running，重供给完成后再写一次 running）；未知状态（未来词汇）一律拒绝
-//（fail-closed）。
+// （fail-closed）。
 func transitionAllowed(from, to string) bool {
 	if from == to {
 		return true
@@ -659,7 +678,7 @@ func (c *Creator) Release(ctx context.Context, id string) error {
 // 对象全保留），状态保持 running——**非状态迁移**，不经 transitionWhitelist、
 // 不写 DB 期望态。收敛场景：激活链断在 ConfigMap patch 后、Restart 前时，
 // 期望配置已写入但 pod 仍是旧的，人工 restart 让其生效。非 running 拒绝
-//（ErrConflict → 409 INVALID_STATE）：released 的恢复入口是独立 wake
+// （ErrConflict → 409 INVALID_STATE）：released 的恢复入口是独立 wake
 // 操作（语义不合并），creating/deleting 各有自己的收敛路径。
 func (c *Creator) Restart(ctx context.Context, id string) error {
 	unlock := c.ops.lock(id)
@@ -673,6 +692,13 @@ func (c *Creator) Restart(ctx context.Context, id string) error {
 	}
 	if c.operator == nil {
 		return ErrOperatorUnavailable
+	}
+	spec, err := c.workerSpec(ctx, container)
+	if err != nil {
+		return err
+	}
+	if _, err := c.operator.Reconcile(ctx, spec); err != nil {
+		return err
 	}
 	refs := refsFromStoredOrID(container, c.namespace())
 	restartCtx, restartCancel := context.WithTimeout(ctx, activateOpTimeout)
@@ -708,11 +734,15 @@ func (c *Creator) Purge(ctx context.Context, id string) error {
 	if c.operator == nil {
 		return ErrOperatorUnavailable
 	}
+	retained := refsFromStoredOrID(container, c.namespace())
+	if len(retained.VolumeClaims) == 0 || retained.IdentitySecret == "" {
+		return fmt.Errorf("collect verified resource roles and identity before purge: %w", storage.ErrConflict)
+	}
 	unregCtx, cancel := context.WithTimeout(context.Background(), registerTimeout)
 	_ = c.runtime.Unregister(unregCtx, id) // 幂等：released 路径已注销，此处兜底
 	cancel()
 	deleteCtx, deleteCancel := context.WithTimeout(context.Background(), provisionTimeout)
-	err = c.operator.DeleteWithPVCs(deleteCtx, refsFromStoredOrID(container, c.namespace()))
+	err = c.operator.DeleteWithPVCs(deleteCtx, retained)
 	deleteCancel()
 	if err != nil {
 		return err
@@ -819,7 +849,7 @@ func defaultResourcesJSON() string {
 }
 
 // sha256Hex 内容 hash（hex 小写）。CM data 值与 pod 内挂载文件字节一致
-//（renderConfigMap 四键原样透传 + ConfigMap 卷挂载 verbatim 写入），CP 侧
+// （renderConfigMap 四键原样透传 + ConfigMap 卷挂载 verbatim 写入），CP 侧
 // 渲染串与 TS 侧文件 hash 可比（#174 生效闭环判据）。
 func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
@@ -877,20 +907,17 @@ var auditSequence atomic.Uint64
 func newAuditID() string { return fmt.Sprintf("%d-%d", time.Now().UnixNano(), auditSequence.Add(1)) }
 
 func storageRefsFromK8s(refs k8s.ObjectRefs, complete bool) storage.K8sRefs {
-	out := storage.K8sRefs{Deployment: refs.Deployment, Service: refs.Service, ConfigMap: refs.ConfigMap, PVCs: append([]string(nil), refs.PVCs...), Complete: complete, Source: "provisioned"}
+	out := storage.K8sRefs{Deployment: refs.Deployment, Service: refs.Service, ConfigMap: refs.ConfigMap, VolumeClaims: refs.VolumeClaims, IdentitySecret: refs.IdentitySecret, Complete: complete, Source: "provisioned"}
 	if refs.Secret != "" {
 		out.SecretRefs = []string{refs.Secret}
 	}
 	return out
 }
 
-// refsFromStoredOrID is the best-effort counterpart to workerSpec: overlay
-// valid stored fields onto defaults and fall back silently on malformed JSON so
-// partial rows stay addressable. Destructive callers rely on k8s deleteTargets'
-// read-and-ownership-check-before-delete boundary, not on these names being
-// authoritative.
+// refsFromStoredOrID uses ID only to locate a legacy Deployment for inspection.
+// Data and identity names are never invented for recovery or destruction.
 func refsFromStoredOrID(container storage.Container, namespace string) k8s.ObjectRefs {
-	refs := k8s.DefaultRefs(namespace, container.ID)
+	refs := k8s.ObjectRefs{Namespace: namespace, ContainerID: container.ID, Deployment: container.ID}
 	var stored storage.K8sRefs
 	if container.K8sRefsJSON == "" || json.Unmarshal([]byte(container.K8sRefsJSON), &stored) != nil {
 		return refs
@@ -904,29 +931,11 @@ func refsFromStoredOrID(container storage.Container, namespace string) k8s.Objec
 	if stored.ConfigMap != "" {
 		refs.ConfigMap = stored.ConfigMap
 	}
-	if len(stored.PVCs) == len(refs.PVCs) {
-		refs.PVCs = append([]string(nil), stored.PVCs...)
-	}
+	refs.PVCs = append([]string(nil), stored.PVCs...)
+	refs.VolumeClaims = stored.VolumeClaims
+	refs.IdentitySecret = stored.IdentitySecret
 	if len(stored.SecretRefs) > 0 && stored.SecretRefs[0] != "" {
 		refs.Secret = stored.SecretRefs[0]
 	}
 	return refs
-}
-
-// frameworkImage reads the current mapping on every supply/reconcile pass. No
-// config or codex fallback is permitted if it has been removed.
-func (c *Creator) frameworkImage(ctx context.Context, framework string) (storage.FrameworkImage, error) {
-	image, err := c.store.GetFrameworkImage(ctx, framework)
-	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return storage.FrameworkImage{}, fmt.Errorf("framework %q image mapping unavailable: %w: %w", framework, storage.ErrFrameworkImageUnavailable, err)
-		}
-		return storage.FrameworkImage{}, fmt.Errorf("load framework %q image mapping: %w", framework, err)
-	}
-	return image, nil
-}
-
-func (c *Creator) requireFrameworkImage(ctx context.Context, framework string) error {
-	_, err := c.frameworkImage(ctx, framework)
-	return err
 }

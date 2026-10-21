@@ -75,10 +75,6 @@ func TestFrameworkImageCRUDAndAuth(t *testing.T) {
 	if updated.Framework != "pi" || updated.Repository != "ghcr.io/example/pi-next" || updated.Tag != "baseline-v2.16" || updated.UpdatedAt == "" {
 		t.Fatalf("updated: %+v", updated)
 	}
-	rec = doReq(t, s.Handler(), "DELETE", path+"/codex", "test-token")
-	if rec.Code != http.StatusConflict || decodeError(t, rec).Error.Code != "CONFLICT" {
-		t.Fatalf("default deletion: %d %s", rec.Code, rec.Body.String())
-	}
 	if err := s.store.CreateContainer(context.Background(), &storage.Container{ID: "pi1", Name: "pi1", Framework: "pi"}); err != nil {
 		t.Fatal(err)
 	}

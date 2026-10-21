@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Schemas } from '../api/client';
 import { withNetworkGuard } from '../api/client';
-import { listAllContainers } from '../api/endpoints';
+import { getResidentCandidate, listAllContainers, registerResidentCandidate } from '../api/endpoints';
 import { EmptyState, ErrorBanner, Icon, InfoBanner, Loading, SelectMenu, StatusBadge, statusLabel } from '../ui';
 import { CreateContainerDialog } from './CreateContainerDialog';
 
@@ -114,6 +114,7 @@ export default function Containers() {
         </InfoBanner>
       ) : null}
       <ErrorBanner error={error} />
+      <ResidentCandidateRegistration />
       {!loading ? (
         <div className="summary-grid">
           <SummaryCard label="全部" value={items.length} />
@@ -240,6 +241,69 @@ export default function Containers() {
         />
       ) : null}
     </div>
+  );
+}
+
+function ResidentCandidateRegistration() {
+  const [baseRepository, setBaseRepository] = useState('');
+  const [baseTag, setBaseTag] = useState('');
+  const [codexRepository, setCodexRepository] = useState('');
+  const [codexTag, setCodexTag] = useState('');
+  const [verified, setVerified] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [notice, setNotice] = useState('');
+
+  async function load() {
+    setBusy(true);
+    setError(null);
+    try {
+      const candidate = await withNetworkGuard(getResidentCandidate);
+      setBaseRepository(candidate.base.repository);
+      setBaseTag(candidate.base.tag);
+      setCodexRepository(candidate.agents.codex.repository);
+      setCodexTag(candidate.agents.codex.tag);
+      setVerified(false);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function register() {
+    setBusy(true);
+    setError(null);
+    try {
+      await withNetworkGuard(() => registerResidentCandidate({
+        base: { repository: baseRepository, tag: baseTag },
+        agents: { codex: { repository: codexRepository, tag: codexTag } },
+      }));
+      setNotice('完整候选已原子登记。旧实例与 Pod 不变；仅后续创建和实例“更新整组”使用。');
+      setVerified(false);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <details className="card">
+      <summary>常驻完整候选登记（管理员）</summary>
+      <ErrorBanner error={error} />
+      {notice ? <InfoBanner title="登记完成">{notice}</InfoBanner> : null}
+      <p className="muted">基座 resident-worker 与 codex-assets 全部发布且实际组合冒烟通过后才可登记。部分 tag 不构成候选，不修改已有实例。</p>
+      <button type="button" className="btn" disabled={busy} onClick={() => void load()}>读取当前完整候选</button>
+      <div className="field-grid">
+        <label>基座 repository<input value={baseRepository} disabled={busy} onChange={(event) => { setBaseRepository(event.target.value); setVerified(false); }} /></label>
+        <label>基座 tag<input value={baseTag} disabled={busy} onChange={(event) => { setBaseTag(event.target.value); setVerified(false); }} /></label>
+        <label>Codex 资产 repository<input value={codexRepository} disabled={busy} onChange={(event) => { setCodexRepository(event.target.value); setVerified(false); }} /></label>
+        <label>Codex 资产 tag<input value={codexTag} disabled={busy} onChange={(event) => { setCodexTag(event.target.value); setVerified(false); }} /></label>
+      </div>
+      <label className="confirm-check"><input type="checkbox" checked={verified} disabled={busy} onChange={(event) => setVerified(event.target.checked)} />确认以上完整产物均已发布，且此组合已通过实际运行冒烟。</label>
+      <div className="row"><button type="button" className="btn btn-primary" disabled={busy || !verified} onClick={() => void register()}>原子登记完整候选</button></div>
+    </details>
   );
 }
 
