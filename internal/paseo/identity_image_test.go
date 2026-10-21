@@ -59,6 +59,21 @@ func TestIdentityImage(t *testing.T) {
 		}
 		return out
 	}
+	assets := os.Getenv("PASEO_IDENTITY_TEST_ASSETS_IMAGE")
+	if assets == "" {
+		t.Fatal("set PASEO_IDENTITY_TEST_ASSETS_IMAGE to test the resident image combination")
+	}
+	programs := "ap285-programs-" + strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	docker(t, nil, "volume", "create", programs)
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := exec.CommandContext(cleanup, "docker", "volume", "rm", "-f", programs).Run(); err != nil {
+			t.Error("cleanup test program volume failed")
+		}
+	})
+	programMount := "type=volume,src=" + programs + ",dst=/opt/agents/codex"
+	docker(t, nil, "run", "--rm", "--network=none", "--read-only", "--mount", programMount, assets, "/opt/agents/codex")
 	native := `import {loadOrCreateDaemonKeyPair} from '/opt/worker-deps/node_modules/@getpaseo/server/dist/server/server/daemon-keypair.js';`
 	for _, legacy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "new_identity", true: "legacy_import"}[legacy], func(t *testing.T) {
@@ -106,7 +121,7 @@ old.unlink()
 			script := []byte(identityDaemonProbe)
 			// Two new containers with the same state volume and immutable identity file.
 			for range 2 {
-				docker(t, script, "run", "--rm", "-i", "--network=none", "--env", "PASEO_PASSWORD", "--mount", stateMount, "--mount", secretMount, "--entrypoint", "python3", image)
+				docker(t, script, "run", "--rm", "-i", "--network=none", "--env", "PASEO_PASSWORD", "--mount", stateMount, "--mount", secretMount, "--mount", programMount+",readonly", "--entrypoint", "python3", image)
 			}
 			if !bytes.Equal(data, mustReadIdentityFile(t, secretFile)) {
 				t.Fatal("Paseo mutated the source identity")

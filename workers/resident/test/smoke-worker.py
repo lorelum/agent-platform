@@ -32,6 +32,53 @@ assert run("node", "-p", "process.versions.node.split('.')[0]").strip() == "24"
 with open("/etc/os-release") as source:
     assert 'VERSION_ID="13"' in source.read()
 run("codex", "--version")
+# Run the actual initialization entrypoint, substituting only the final process owner.
+# This checks file mutations without launching a daemon for every fixture.
+with tempfile.TemporaryDirectory(prefix="resident-init-") as fixtures:
+    os.makedirs("/etc/codex-config", exist_ok=True)
+    with open("/etc/codex-config/config.toml", "w") as target:
+        target.write("default")
+    paseo_template = json.dumps({"version": 1, "daemon": {"hostnames": ["localhost", "127.0.0.1"]}})
+    with open("/etc/codex-config/paseo-config.json", "w") as target:
+        target.write(paseo_template)
+    os.mkdir(fixtures + "/bin")
+    with open(fixtures + "/bin/supervisord", "w") as target:
+        target.write("#!/bin/sh\nexit 0\n")
+    os.chmod(fixtures + "/bin/supervisord", 0o755)
+    for case in ("new", "existing", "user-link", "dangling-link", "legacy-link"):
+        fixture = fixtures + "/" + case
+        os.makedirs(fixture + "/.codex")
+        os.makedirs(fixture + "/.paseo")
+        config = fixture + "/.codex/config.toml"
+        paseo = fixture + "/.paseo/config.json"
+        identity = fixture + "/.paseo/daemon-keypair.json"
+        with open(identity, "w") as target:
+            target.write("identity-must-not-change")
+        if case == "existing":
+            for path in (config, paseo):
+                with open(path, "w") as target:
+                    target.write("user-content")
+        elif case in ("user-link", "dangling-link"):
+            destination = fixture + "/user-config"
+            if case == "user-link":
+                with open(destination, "w") as target:
+                    target.write("user-content")
+            os.symlink(destination, config)
+            os.symlink(destination, paseo)
+        elif case == "legacy-link":
+            os.symlink("/etc/codex-config/config.toml", config)
+        for _ in range(2):
+            subprocess.run(["/usr/local/bin/resident-start"], check=True, timeout=10,
+                           env=dict(os.environ, HOME=fixture, PATH=fixtures + "/bin:" + os.environ["PATH"]))
+            assert open(identity).read() == "identity-must-not-change"
+            if case in ("user-link", "dangling-link"):
+                assert os.readlink(config) == destination and os.readlink(paseo) == destination
+                assert os.path.exists(destination) == (case == "user-link")
+            else:
+                assert not os.path.islink(config)
+                assert open(config).read() == ("user-content" if case == "existing" else "default")
+                assert open(paseo).read() == ("user-content" if case == "existing" else paseo_template)
+    print("Initialization: new/existing/user links/dangling links/legacy link/identity preservation passed")
 with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
     token = secrets.token_hex(32)
     token_file = home + "/ipc-token"
@@ -61,7 +108,7 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
                PASEO_PASSWORD=password, PASEO_HOME=home + "/.paseo")
     log = open(home + "/supervisor.log", "w+b")
     process = subprocess.Popen(
-        ["supervisord", "-n", "-c", "/etc/supervisor/supervisord.conf"],
+        ["/usr/local/bin/resident-start"],
         env=env, stdout=log, stderr=subprocess.STDOUT,
     )
     status = "supervisor status not yet available"
@@ -78,6 +125,11 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
                 with urllib.request.urlopen("http://127.0.0.1:6767/api/health", timeout=2) as response:
                     assert response.status == 200
                 assert "codex-app-server" not in states
+                with socket.create_connection(("127.0.0.1", 4600), timeout=2) as connection:
+                    connection.sendall((json.dumps({"id": 0, "method": "hello", "params": {
+                        "protocolVersion": 2, "token": "invalid-smoke-token"}}) + "\n").encode())
+                    denied = json.loads(connection.makefile("rb").readline())
+                    assert "error" in denied, "unauthenticated IPC accepted"
                 assert socket.socket().connect_ex(("127.0.0.1", 4500)) != 0, "retired direct port is listening"
                 with socket.create_connection(("127.0.0.1", 4600), timeout=2) as connection:
                     stream = connection.makefile("rwb")

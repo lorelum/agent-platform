@@ -139,7 +139,8 @@ jobs:
       pull-requests: read
     outputs:
       control-plane: ${{ steps.filter.outputs.control-plane }}
-      codex-worker: ${{ steps.filter.outputs.codex-worker }}
+      resident-worker: ${{ steps.filter.outputs.resident-worker }}
+      codex-assets: ${{ steps.filter.outputs.codex-assets }}
       llm-gateway-v2: ${{ steps.filter.outputs.llm-gateway-v2 }}
       pi-runtime: ${{ steps.filter.outputs.pi-runtime }}
 
@@ -183,20 +184,16 @@ jobs:
               - deploy/platform/Dockerfile.control-plane
               # 验收用例变化也需构建，以便实际执行镜像回归。
               - deploy/platform/*_test.go
-            codex-worker:
+            resident-worker:
               - .github/workflows/ci.yml
-              # ts-builder 阶段编译构建上下文的 agent-runtime 源码进镜像
-              # （Dockerfile COPY workers/ops-runtime/{package*,tsconfig,src}→tsc），
-              # TS 改动即镜像内容变更——v1.10 live 实证：漏配导致 #105 merge
-              # 走 Alias 分支复制了陈旧 :main，initialize 修复未进镜像
+              - workers/resident/**
               - workers/ops-runtime/**
-              # Go-native identity encoding must be checked against the pinned worker.
+              # Native identity and catalog fixtures are exercised by the combined smoke.
               - internal/paseo/**
-              - agents/codex/resident/Dockerfile
-              - agents/codex/resident/test/smoke-worker.py
-              - agents/codex/resident/supervisord.conf
-              - agents/codex/resident/worker-package.json
-              - agents/codex/resident/worker-package-lock.json
+              - internal/agents/codex/defaults/model-catalog.json
+            codex-assets:
+              - .github/workflows/ci.yml
+              - agents/codex/resident/**
             llm-gateway-v2:
               - .github/workflows/ci.yml
               # 网关二进制由 go.mod/go.sum 参与构建（Dockerfile 先 COPY 两者再
@@ -256,7 +253,8 @@ jobs:
       !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       (needs.preflight.outputs.control-plane == 'true' ||
-      needs.preflight.outputs.codex-worker == 'true' ||
+      needs.preflight.outputs.resident-worker == 'true' ||
+      needs.preflight.outputs.codex-assets == 'true' ||
       needs.preflight.outputs.llm-gateway-v2 == 'true' ||
       needs.preflight.outputs.pi-runtime == 'true')
 
@@ -287,7 +285,7 @@ jobs:
 
       # 同一 no-push job 内验证最终 rootfs、1000:1000、CA 与挂载 SQLite/WAL。
       - name: Setup Go for image smoke
-        if: needs.preflight.outputs.control-plane == 'true' || needs.preflight.outputs.codex-worker == 'true'
+        if: needs.preflight.outputs.control-plane == 'true' || needs.preflight.outputs.resident-worker == 'true' || needs.preflight.outputs.codex-assets == 'true'
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -298,28 +296,37 @@ jobs:
           CONTROL_PLANE_TEST_IMAGE: agent-platform/control-plane:ci
         run: go test -v ./deploy/platform -run TestControlPlaneImage -count=1
 
-      - name: Build codex-worker image
-        if: needs.preflight.outputs.codex-worker == 'true'
+      # Either input changing exercises the actual pair, not just the changed image.
+      - name: Build resident-worker image
+        if: needs.preflight.outputs.resident-worker == 'true' || needs.preflight.outputs.codex-assets == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: workers/resident/Dockerfile
+          push: false
+          load: true
+          tags: agent-platform/resident-worker:ci
+          cache-from: type=gha,scope=resident-worker
+          cache-to: type=gha,scope=resident-worker,mode=min
+
+      - name: Build codex-assets image
+        if: needs.preflight.outputs.resident-worker == 'true' || needs.preflight.outputs.codex-assets == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
           file: agents/codex/resident/Dockerfile
           push: false
           load: true
-          tags: agent-platform/codex-worker:ci
-          cache-from: type=gha,scope=codex-worker
-          cache-to: type=gha,scope=codex-worker,mode=min
+          tags: agent-platform/codex-assets:ci
+          cache-from: type=gha,scope=codex-assets
+          cache-to: type=gha,scope=codex-assets,mode=min
 
-      - name: Smoke codex-worker image
-        if: needs.preflight.outputs.codex-worker == 'true'
-        timeout-minutes: 9
+      - name: Smoke resident delivery
+        if: needs.preflight.outputs.resident-worker == 'true' || needs.preflight.outputs.codex-assets == 'true'
+        timeout-minutes: 10
         run: |
-          name="worker-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
-          docker run --name "$name" --network none -i --entrypoint python3 \
-            --mount type=bind,src="${GITHUB_WORKSPACE}/internal/agents/codex/defaults/model-catalog.json",dst=/tmp/source-model-catalog.json,readonly \
-            agent-platform/codex-worker:ci < agents/codex/resident/test/smoke-worker.py
-          PASEO_IDENTITY_TEST_IMAGE=agent-platform/codex-worker:ci go test -v ./internal/paseo -run '^TestIdentityImage$' -count=1
+          python3 workers/resident/test/image-smoke.py agent-platform/resident-worker:ci agent-platform/codex-assets:ci
+          PASEO_IDENTITY_TEST_IMAGE=agent-platform/resident-worker:ci PASEO_IDENTITY_TEST_ASSETS_IMAGE=agent-platform/codex-assets:ci go test -v ./internal/paseo -run '^TestIdentityImage$' -count=1
 
       - name: Build llm-gateway-v2 image
         if: needs.preflight.outputs.llm-gateway-v2 == 'true'
@@ -412,7 +419,8 @@ jobs:
         # 过滤器输出，判错会静默复用旧镜像（CI 全绿、却被 release-retag 发布出去）。
         run: |
           echo ">> changes: control-plane=${{ needs.preflight.outputs.control-plane }}" \
-               "codex-worker=${{ needs.preflight.outputs.codex-worker }}" \
+               "resident-worker=${{ needs.preflight.outputs.resident-worker }}" \
+               "codex-assets=${{ needs.preflight.outputs.codex-assets }}" \
                "llm-gateway-v2=${{ needs.preflight.outputs.llm-gateway-v2 }}" \
                "pi-runtime=${{ needs.preflight.outputs.pi-runtime }}"
 
@@ -457,38 +465,49 @@ jobs:
           echo ">> alias ${DST} <- ${SRC} (src-digest=${SRC_DIGEST})"
           docker buildx imagetools create -t "$DST" "$SRC"
 
-      # 多镜像共享一个 runner：构建间 prune 释放本地 layer，防磁盘耗尽
-      - name: Free build cache
-        if: needs.preflight.outputs.codex-worker == 'true'
-        run: docker buildx prune --all --force
+      - name: Build and push resident-worker image
+        if: needs.preflight.outputs.resident-worker == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: workers/resident/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/resident-worker:main
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/resident-worker:sha-${{ env.SHORT_SHA }}
+          cache-from: type=gha,scope=resident-worker
+          cache-to: type=gha,scope=resident-worker,mode=max
 
-      - name: Build and push codex-worker image
-        if: needs.preflight.outputs.codex-worker == 'true'
+      - name: Alias resident-worker sha tag (no rebuild)
+        if: needs.preflight.outputs.resident-worker != 'true'
+        run: |
+          set -euo pipefail
+          test "${PARENT_SHORT_SHA}" != "0000000"
+          docker buildx imagetools create \
+            -t "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${SHORT_SHA}" \
+            "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${PARENT_SHORT_SHA}"
+
+      - name: Build and push codex-assets image
+        if: needs.preflight.outputs.codex-assets == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
           file: agents/codex/resident/Dockerfile
           push: true
           tags: |
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}/codex-worker:main
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}/codex-worker:sha-${{ env.SHORT_SHA }}
-          cache-from: type=gha,scope=codex-worker
-          cache-to: type=gha,scope=codex-worker,mode=max
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/codex-assets:main
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/codex-assets:sha-${{ env.SHORT_SHA }}
+          cache-from: type=gha,scope=codex-assets
+          cache-to: type=gha,scope=codex-assets,mode=max
 
-      - name: Alias codex-worker sha tag (no rebuild)
-        if: needs.preflight.outputs.codex-worker != 'true'
+      - name: Alias codex-assets sha tag (no rebuild)
+        if: needs.preflight.outputs.codex-assets != 'true'
         run: |
           set -euo pipefail
-          if [[ "${PARENT_SHORT_SHA}" == "0000000" ]]; then
-            echo "::error::push has no parent commit; refusing to guess alias source"
-            exit 1
-          fi
-          SRC="ghcr.io/${IMAGE_REPOSITORY}/codex-worker:sha-${PARENT_SHORT_SHA}"
-          DST="ghcr.io/${IMAGE_REPOSITORY}/codex-worker:sha-${SHORT_SHA}"
-          SRC_DIGEST=$(docker buildx imagetools inspect "$SRC" \
-            --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || echo unknown)
-          echo ">> alias ${DST} <- ${SRC} (src-digest=${SRC_DIGEST})"
-          docker buildx imagetools create -t "$DST" "$SRC"
+          test "${PARENT_SHORT_SHA}" != "0000000"
+          docker buildx imagetools create \
+            -t "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${SHORT_SHA}" \
+            "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${PARENT_SHORT_SHA}"
 
       - name: Build and push llm-gateway-v2 image
         if: needs.preflight.outputs.llm-gateway-v2 == 'true'
@@ -546,6 +565,15 @@ jobs:
           echo ">> alias ${DST} <- ${SRC} (src-digest=${SRC_DIGEST})"
           docker buildx imagetools create -t "$DST" "$SRC"
 
+      - name: Smoke published resident pair
+        timeout-minutes: 10
+        run: |
+          docker pull "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${SHORT_SHA}"
+          docker pull "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${SHORT_SHA}"
+          python3 workers/resident/test/image-smoke.py \
+            "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${SHORT_SHA}" \
+            "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${SHORT_SHA}"
+
   # tag（baseline-*）：零构建、零上游 clone——把该 commit 的 sha-<short> 复制为
   # release tag（#14：发布复用 main 已验证产物，不再重复编译同一固定 SHA）。
   # 源 tag 缺失时 imagetools 非零退出、job 显式失败，不静默重建；
@@ -553,7 +581,7 @@ jobs:
   release-retag:
     name: retag release from sha digest (no build)
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     needs: [verify]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
 
@@ -562,6 +590,9 @@ jobs:
       packages: write
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
@@ -590,9 +621,31 @@ jobs:
           #   git revert / bump PR 回退旧 tag；紧急路径 kubectl set image 须先
           #   flux suspend，否则下轮 reconcile（≤10m）顶回，见 infra-gitops
           #   apps/prod/agents/README 紧急刹车条目）
-          for img in control-plane codex-worker llm-gateway-v2 pi-runtime; do
+          for img in control-plane resident-worker codex-assets llm-gateway-v2 pi-runtime; do
             echo ">> ${img}:${RELEASE_TAG} <- sha-${SHORT_SHA}"
             docker buildx imagetools create \
               -t "ghcr.io/${IMAGE_REPOSITORY}/${img}:${RELEASE_TAG}" \
               "ghcr.io/${IMAGE_REPOSITORY}/${img}:sha-${SHORT_SHA}"
           done
+
+      # A partial retag failure stops before smoke/artifact; old registered candidate remains.
+      - name: Verify published release and prepare complete candidate
+        timeout-minutes: 10
+        run: |
+          docker pull "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:${RELEASE_TAG}"
+          docker pull "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:${RELEASE_TAG}"
+          python3 workers/resident/test/image-smoke.py \
+            "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:${RELEASE_TAG}" \
+            "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:${RELEASE_TAG}" \
+            --candidate resident-candidate.json
+          docker image inspect \
+            "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:${RELEASE_TAG}" \
+            "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:${RELEASE_TAG}" \
+            --format '{{json .RepoDigests}}'
+
+      - name: Deliver verified complete candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: resident-candidate-${{ github.ref_name }}
+          path: resident-candidate.json
+          if-no-files-found: error
