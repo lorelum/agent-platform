@@ -23,6 +23,11 @@ spec:
     spec:
       # 用户命名空间：procMount: Unmasked 的前置条件（apiserver 校验）。
       hostUsers: false
+      # Worker 进程不调用 Kubernetes API：supervisord 只跑 codex/paseo，IPC 走
+      # 同 Pod 的 TCP，PVC 由 kubelet 挂载。默认会挂上 default SA token，等于把
+      # 一张集群 API 凭据放进执行模型生成代码的容器里；执行 Pod 与准入 Pod
+      # 早已关闭 automount，此处补齐同一基线。
+      automountServiceAccountToken: false
       containers:
       - name: codex
         image: {{ .Image }}

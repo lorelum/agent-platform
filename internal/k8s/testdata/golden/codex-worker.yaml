@@ -25,6 +25,7 @@ spec:
         app.kubernetes.io/managed-by: agent-platform
         worker: ctr-golden
     spec:
+      automountServiceAccountToken: false
       containers:
       - args:
         - |
