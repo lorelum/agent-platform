@@ -214,6 +214,11 @@ func podSpecDrifts(live, want corev1.PodSpec) bool {
 	if !reflect.DeepEqual(live.HostUsers, want.HostUsers) {
 		return true
 	}
+	// automount 是本模板显式设置的字段（false）；存量 Deployment 为 nil。
+	// 必须纳入对拍，否则已存在的 worker 永远收敛不到期望值。
+	if !reflect.DeepEqual(live.AutomountServiceAccountToken, want.AutomountServiceAccountToken) {
+		return true
+	}
 	if volumesDrift(live.Volumes, want.Volumes) {
 		return true
 	}
