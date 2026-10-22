@@ -31,8 +31,37 @@ if [ -n "$gw_extra" ]; then
   fail=1
 fi
 
-# codex-worker / pi-runtime 的过滤器即 Dockerfile 输入全集（整目录覆盖或逐文件
-# 列举），无排除项，无需机器检查；改 Dockerfile COPY 来源时记得同步过滤器。
+# resident-worker: workers/resident/** + workers/ops-runtime/**;
+# codex-assets: agents/codex/resident/**; pi-runtime: agents/pi/execution/**.
+# COPY inputs must stay inside these roots; the shared base must not install Codex.
+# Parse COPY sources so a cross-owner move cannot silently reuse a stale sha image.
+python3 - <<'PY'
+import json
+import shlex
+from pathlib import Path
+
+inputs = {
+    "workers/resident/Dockerfile": ("workers/resident/", "workers/ops-runtime/"),
+    "agents/codex/resident/Dockerfile": ("agents/codex/resident/",),
+}
+for filename, roots in inputs.items():
+    for line in Path(filename).read_text().splitlines():
+        if not line.lstrip().upper().startswith("COPY "):
+            continue
+        words = shlex.split(line, comments=True)
+        if not words or words[0].upper() != "COPY" or any(w.startswith("--from=") for w in words):
+            continue
+        sources = [w for w in words[1:] if not w.startswith("--")][:-1]
+        for source in sources:
+            if not source.startswith(roots):
+                raise SystemExit(f"{filename}: COPY {source} is outside its CI input filters {roots}")
+base = json.loads(Path("workers/resident/worker-package-lock.json").read_text())
+assets = json.loads(Path("agents/codex/resident/worker-package-lock.json").read_text())
+if any(name.startswith("node_modules/@openai/codex") for name in base["packages"]):
+    raise SystemExit("resident-worker must not install Codex")
+if any(name.startswith("node_modules/@getpaseo/") for name in assets["packages"]):
+    raise SystemExit("codex-assets must not duplicate Paseo")
+PY
 
 if [ "$fail" -ne 0 ]; then
   exit 1

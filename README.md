@@ -14,7 +14,8 @@ internal/workerops/     TCP 运维 IPC 通道；stdio 本地开发子进程管�
 internal/resident/   创建、独立 wake、release/restart/purge 与资源对拍
 internal/k8s/         client-go 供给、保留资源恢复与归属校验
 internal/gateway/     网关代理、配置与 Secret 热载
-agents/codex/resident/ Codex 常驻镜像、依赖、supervisor 与冒烟
+workers/resident/      公共常驻基座、初始化、supervisor 与组合冒烟
+agents/codex/resident/ Codex 独立程序资产、导出入口与专属依赖锁
 workers/ops-runtime/  公共 TS 运维 IPC 与明确隔离的 Codex 操作
 agents/pi/execution/            Pi 镜像、launcher/wrapper、依赖与测试
 ipc/                  NDJSON JSON-RPC v2（stdio/TCP）

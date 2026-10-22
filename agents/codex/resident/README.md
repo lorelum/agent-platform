@@ -1,60 +1,55 @@
-# Codex worker
+# Resident base 与 Codex 资产
 
-本目录拥有 Codex worker 镜像、进程配置、依赖锁与测试；与 [Pi](../../pi/execution/README.md) 按实际框架归属并列，不新增通用 runtime 框架。
+常驻环境由两个独立镜像交付，不再构建或发布旧一体 `codex-worker`：
 
-- `Dockerfile`：构建上下文为**仓库根**；镜像名仍为 `codex-worker`。
-- `supervisord.conf`：直接托管 Paseo 官方 server supervisor 入口和运维 runtime，不经 CLI 的前台包装进程；所有常驻交互（含电脑端）走 Paseo，保留其原生 Codex stdio 子进程。
-- `worker-package*.json`：Codex/Paseo 镜像依赖，独立于 ops-runtime 的 npm 包。
-- 仓库根 `workers/ops-runtime/`：TS 运维 IPC 与 Codex catalog 激活；不拥有 thread/turn/session 治理。
-- `test/smoke-worker.py`：CI 在构建后的 worker 容器内执行既有进程/IPC 冒烟。
+| 所有者 | 输入 | 镜像 / 职责 |
+| --- | --- | --- |
+| 公共层 | `workers/resident/Dockerfile`、`resident-start`、`supervisord.conf`、`worker-package*.json` | `resident-worker`：系统工具、Paseo、supervisor、公共 TS 运维 runtime |
+| Codex | 本目录 `Dockerfile`、`export-agent-assets`、`worker-package*.json` | `codex-assets`：固定 Codex 程序与专属依赖 |
+| 公共 TS 包 | `workers/ops-runtime/` | IPC 认证/诊断、Paseo 操作和 Codex catalog 激活；不拥有会话治理 |
 
-## 开发与验证
+两个 Dockerfile 的构建上下文均为**仓库根**。Paseo 依赖与锁仅归公共层，Codex 依赖与锁仅归专属层；本次移用原锁版本，不升级依赖。更新依赖时把对应 `worker-package*.json` 复制为标准 `package*.json`，正常运行 `npm install --package-lock-only` 后移回；镜像通过 `npm ci` 安装。
 
-从仓库根执行：
+## 构建与真实组合冒烟
 
-```sh
-cd workers/ops-runtime
-npm ci
-npm run typecheck
-npm run build
-npm test
-# 返回仓库根后，Go stdio 开发默认读取本目录的 dist/index.js
-```
-
-镜像构建及冒烟（仓库根；只构建、不推送）：
+仓库根执行（不推送）：
 
 ```sh
-docker build -f agents/codex/resident/Dockerfile -t agent-platform/codex-worker:ci .
-docker run --rm --network none -i --entrypoint python3 --mount type=bind,src="$(pwd)/internal/agents/codex/defaults/model-catalog.json",dst=/tmp/source-model-catalog.json,readonly agent-platform/codex-worker:ci < agents/codex/resident/test/smoke-worker.py
+docker build -f workers/resident/Dockerfile -t agent-platform/resident-worker:ci .
+docker build -f agents/codex/resident/Dockerfile -t agent-platform/codex-assets:ci .
+python3 workers/resident/test/image-smoke.py agent-platform/resident-worker:ci agent-platform/codex-assets:ci
 ```
 
-## 路径迁移与部署边界
+`/opt/agent-assets/codex` 是完整 npm prefix，含 `node_modules` 及其相对 `.bin` 链接。资产入口 `/usr/local/bin/export-agent-assets TARGET_DIRECTORY` 只导出该目录内容，不拼接 rootfs。普通 Kubernetes init 将 emptyDir 挂到 `/opt/agents/codex` 并传入该路径；全部 init 成功后主容器挂同一程序目录。公共 PATH 包含 `/opt/agents/codex/node_modules/.bin`，外部 `codex` 命令、`/root/.codex` 配置/历史和 `/opt/agent-runtime` 路径不变。不在启动时联网装包。
 
-原 `agents/codex/ops-runtime/` → `workers/ops-runtime/`；原 `agents/codex/` 中 Codex Dockerfile、supervisor、worker 依赖与 smoke 脚本迁至这里。历史 ADR/验收记录保留当时路径，可按此映射定位当前代码。包名、IPC 标识和容器内 `/opt/agent-runtime` 路径不变。
+组合冒烟实际运行资产镜像 init，把程序导出到临时 Docker volume，再由公共基座启动原生 Paseo/Codex 和运维 runtime。它验证错误 token 拒绝、正常认证 IPC、真实 `model/list`、catalog 激活及同 hash 重试；Paseo 重启时 IPC PID、主进程和可写层标记不变。只读程序卷模拟交付失败，同一启动链在 init 失败后不创建主容器。脚本始终清理临时容器和程序卷。
 
-基线密钥/配置参照仍在 [deploy/baseline](../../../deploy/baseline/README.md)；CP/网关镜像位于 `deploy/platform/`。发布仍走现有 CI 与不可复用 tag，worker 期望镜像通过 CP 的 `framework_images` 管理；本迁移不改发布、协议或生产配置。
+`workers/resident/test/smoke-worker.py` 同时执行 `/usr/local/bin/resident-start`，覆盖新目录、已有配置、有效/悬空用户链接和旧平台 Codex 链接；只迁移指向 `/etc/codex-config/config.toml` 的旧平台链接。Paseo 配置不覆盖已有文件/链接，身份文件不修改。真实启动仍由 supervisor 先校验 Secret-backed 身份，再启动 Paseo；不会生成替代身份。
 
-## Catalog 激活（#275）
+## CI 与完整候选交付
 
-配置激活只更新 owned ConfigMap，不修改 Deployment/Service。worker 等文件 SHA-256 匹配，
-执行 `supervisorctl restart paseo-daemon`，再执行
-`paseo provider models codex --json --host 127.0.0.1:6767`，确认期望模型 ID 集合可见。
-三阶段证据分别是文件到位、进程命令完成、Paseo 原生 provider 模型可见；并不代表既有任务恢复。
-失败/超时/旧 worker 不支持均保留 Pod，不自动重建。显式重试会再次中断所有 Paseo 交互。
+- PR：任一公共基座、ops-runtime 或 Codex 资产输入变化，都构建两个独立镜像并跑实际组合冒烟；Pi execution 保持独立。
+- main：各镜像按自己的输入独立构建，未变化者复用直接前驱的不可变 sha tag；全部发布完成后拉取本提交的基座/资产，运行组合冒烟。`main`/sha tag 本身不是可用候选。
+- baseline tag：复用已完成的 main 产物，完整 retag 清单为 `control-plane resident-worker codex-assets llm-gateway-v2 pi-runtime`。任一 retag/pull/组合冒烟失败，不生成/上传候选，不改变上一登记。
+- 只有上述步骤全部通过，CI 才交付 `resident-candidate-<baseline-tag>` artifact，内含 `resident-candidate.json`。同一 run 日志记录实际 pull digest 和组合运行证据。不得从部分存在的 tag 或不同批次手拼候选。
 
-Paseo 0.7.2 的托管入口是
-`/opt/worker-deps/node_modules/@getpaseo/server/dist/scripts/supervisor-entrypoint.js`，
-也是该 server 包的 `npm start` 入口。监听地址通过 `PASEO_LISTEN=0.0.0.0:6767`
-传入，保留 `--no-relay --no-inject-mcp --no-web-ui`。`stopasgroup=false` 让正常
-SIGTERM 只到持有 PID lock 的 Paseo supervisor，由其完成 graceful shutdown 和 10s
-有界子树清理；20s 后保留 `killasgroup=true` 兜底，不删除 PID 文件或另行按端口杀进程。
+候选文件仅有一个完整对象：
 
-镜像 smoke 验证真实链路及相同 hash 显式重试：每次旧 Paseo owner 退出，运维 IPC PID/连接和可写层标记保持，4500 不监听。集群 live 验收仍需独立执行。
+```json
+{
+  "base": {"repository": "ghcr.io/lorelum/agent-platform/resident-worker", "tag": "baseline-vX.Y"},
+  "agents": {"codex": {"repository": "ghcr.io/lorelum/agent-platform/codex-assets", "tag": "baseline-vX.Y"}}
+}
+```
 
-升级与回退及版本源码证据见 [ADR 0023](../../../docs/adr/0023-paseo-resident-catalog.md)。
+下载**成功 release run** 的 artifact，将整个对象交给 #304 的受信原子登记入口；本 CI 不直接接触集群/控制面凭据。`image-smoke.py --candidate PATH` 只在组合成功后原子替换文件，失败保留已有文件；本地 `:ci` 冒烟文件不构成已发布候选。不可复用 release tag，不逐仓库读取 latest。不建设发布引擎、组合镜像或兼容矩阵。
 
-## 数据保留
+候选登记不滚动旧实例；创建/显式整组更新的固定引用、running/released/Deployment 缺失旧记录事实核对、维护切换、原数据和身份恢复均归 #304。旧一体镜像不可能凭改记录转换为等价拆分资产；切换必须显式确认中断和程序变化。备份与迁移流程见 [运维手册](../../../docs/acceptance/ops-runbook.md)，架构边界见 [ADR 0029](../../../docs/adr/0029-multi-agent-resident-environment.md)。
 
-Codex 普通用户配置仅在路径不存在时初始化，不自动跟随 ConfigMap 更新。存储位置、身份凭据和容器替换的保留边界见[常驻数据保留说明](../../../docs/acceptance/resident-data-retention.md)。
+## Catalog 与身份边界
 
-Paseo 身份由每实例独立 immutable Secret 只读挂载，启动前校验，释放保留；恢复时不重新生成。已有实例需按[身份迁移手册](../../../docs/acceptance/paseo-identity.md)显式迁移，日常协调不会自动补挂载。
+显式 catalog 激活仍是文件 SHA-256 到位 → `supervisorctl restart paseo-daemon` → `paseo provider models codex --json --host 127.0.0.1:6767` 原生模型可见性确认。失败保留 Pod，不自动重建；重试仍会中断共享 Paseo 交互。
+
+公共 supervisor 直接运行 Paseo 官方 `/opt/worker-deps/node_modules/@getpaseo/server/dist/scripts/supervisor-entrypoint.js`，保留 `--no-relay --no-inject-mcp --no-web-ui`。正常 SIGTERM 仅发给 PID-lock owner，20s 后以进程组兜底；不删 PID lock、不按端口杀进程。
+
+普通数据保留边界见[常驻数据保留说明](../../../docs/acceptance/resident-data-retention.md)。程序卷可重建，不属于持久数据或备份；取消 agent 不删除其原数据。身份私钥仍以每实例 immutable Secret 为真源，普通初始化和程序交付均不写身份。
