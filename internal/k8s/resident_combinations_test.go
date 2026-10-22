@@ -163,3 +163,29 @@ func TestLegacyFactsEvidenceMatrixDoesNotMutateCluster(t *testing.T) {
 		}
 	}
 }
+
+func TestResidentFactsSelectsTheConfigurationRole(t *testing.T) {
+	c, cs, spec, refs := retainedWorker(t, true)
+	ctx := context.Background()
+	dep, err := cs.AppsV1().Deployments(spec.Namespace).Get(ctx, refs.Deployment, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "extra-config", Namespace: spec.Namespace, Labels: platformLabels(spec)}}
+	if _, err := cs.CoreV1().ConfigMaps(spec.Namespace).Create(ctx, extra, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	dep.Spec.Template.Spec.Volumes = append(dep.Spec.Template.Spec.Volumes, corev1.Volume{Name: "extra-config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: extra.Name}}}})
+	if _, err := cs.AppsV1().Deployments(spec.Namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	cs.ClearActions()
+	facts, err := c.CollectResidentFacts(ctx, spec.ContainerID, refs, true, &ResidentFacts{Image: "ghcr.io/example/legacy:baseline-v1.0", Evidence: "verified pre-release observation"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if facts.Refs.ConfigMap != refs.ConfigMap {
+		t.Fatalf("extra projection replaced the native configuration role: got %q want %q", facts.Refs.ConfigMap, refs.ConfigMap)
+	}
+	assertNoRetainedWrites(t, cs)
+}

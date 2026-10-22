@@ -11,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/k8s"
 	"github.com/lorelum/agent-platform/internal/k8s/k8stest"
 	"github.com/lorelum/agent-platform/internal/storage"
 	"github.com/lorelum/agent-platform/internal/workerops"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 // gateRegistrar 在下一次 Unregister 处阻塞（已持容器锁），用于构造 release/purge 交错。
@@ -257,5 +259,41 @@ func TestReconcileAttachesRunningChannelsWithoutResumeOrHealthWait(t *testing.T)
 	op.mu.Unlock()
 	if resumes != 0 {
 		t.Fatalf("channel attach must not Resume retained resources: %d", resumes)
+	}
+}
+
+func TestLegacyResidentDoesNotAcquireRuntimeRegistration(t *testing.T) {
+	ctx := context.Background()
+	store := openLifecycleStore(t)
+	id := "ctr-legacy"
+	raw, err := json.Marshal(storage.K8sRefs{Deployment: id, Service: id, ConfigMap: id + "-config", PVCs: []string{id + "-workspace", id + "-codex", id + "-paseo"}, Complete: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateContainer(ctx, &storage.Container{ID: id, Name: id, Framework: "codex", Status: "running", K8sRefsJSON: string(raw)}); err != nil {
+		t.Fatal(err)
+	}
+	cs := fake.NewClientset()
+	operator, err := k8s.NewClientWithClientset(cs, "agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx := k8stest.NewTokenFixture(t)
+	manager, registrar := newChannelRegistrar(t, fx.Source)
+	t.Cleanup(func() { _ = manager.Unregister(ctx, id) })
+	creator := NewCreator(store, operator, nil, registrar, lifecycleConfig(), nil)
+	if err := NewReconciler(creator, nil).ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := manager.Snapshot(id); exists {
+		t.Fatal("legacy record acquired a runtime registration before explicit maintenance switch")
+	}
+	if fx.Exists(t, id) {
+		t.Fatal("legacy record acquired a new IPC credential")
+	}
+	for _, action := range cs.Actions() {
+		if action.GetVerb() != "get" && action.GetVerb() != "list" {
+			t.Fatalf("legacy record caused a cluster mutation: %v", action)
+		}
 	}
 }

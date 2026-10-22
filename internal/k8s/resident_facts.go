@@ -47,7 +47,7 @@ func (c *Client) CollectResidentFacts(ctx context.Context, id string, refs Objec
 			if v.Name == paseoIdentityVolume && v.Secret != nil {
 				facts.Refs.IdentitySecret = v.Secret.SecretName
 			}
-			if v.ConfigMap != nil {
+			if v.Name == "codex-config" && v.ConfigMap != nil {
 				facts.Refs.ConfigMap = v.ConfigMap.Name
 			}
 		}

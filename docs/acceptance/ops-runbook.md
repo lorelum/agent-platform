@@ -54,7 +54,7 @@ curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: applicatio
   "$BASE/v1/containers/$ID/runtime-update"
 ```
 
-running 按固定新目标替换；released 只更新目标/模板，保持零副本。后续新候选不改变已受理目标。重放旧操作不会覆盖其后另一次显式更新。控制台详情的「更新整组到最新完整候选」使用同一受鉴权接口；网络错误保留本次键与 revision 供手动重试。
+running 按固定新目标替换；released 只更新目标/模板，保持零副本。后续新候选不改变已受理目标。重放旧操作不会覆盖其后另一次显式更新。控制台详情的「更新整组到最新完整候选」使用同一受鉴权接口；网络错误保留本次键与 revision 供手动重试，明确的 `409` 拒绝则清除未受理操作并刷新 revision，后续提交是新操作。
 
 ### 存量：先核实事实，后显式切换
 

@@ -31,17 +31,17 @@ type ResidentFacts struct {
 
 func (c ResidentCombination) Validate() error {
 	if err := workerimage.Validate(c.Base.Repository, c.Base.Tag); err != nil {
-		return fmt.Errorf("resident base: %w: %w", ErrInvalid, err)
+		return fmt.Errorf("resident base: %w", err)
 	}
 	if len(c.Agents) != 1 {
-		return fmt.Errorf("resident candidate requires codex only: %w", ErrInvalid)
+		return fmt.Errorf("resident candidate requires codex only: %w", workerimage.ErrInvalid)
 	}
 	image, ok := c.Agents["codex"]
 	if !ok {
-		return fmt.Errorf("resident candidate lacks codex: %w", ErrInvalid)
+		return fmt.Errorf("resident candidate lacks codex: %w", workerimage.ErrInvalid)
 	}
 	if err := workerimage.Validate(image.Repository, image.Tag); err != nil {
-		return fmt.Errorf("codex asset: %w: %w", ErrInvalid, err)
+		return fmt.Errorf("codex asset: %w", err)
 	}
 	return nil
 }
@@ -72,7 +72,7 @@ func (s *Store) GetResidentCandidate(ctx context.Context) (ResidentCombination, 
 
 func (s *Store) SetResidentCandidate(ctx context.Context, combination ResidentCombination) error {
 	if err := combination.Validate(); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	raw, err := json.Marshal(combination)
 	if err != nil {

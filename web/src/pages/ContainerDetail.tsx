@@ -310,6 +310,10 @@ function ResidentOperations({ detail, onChanged }: {
       await onChanged();
     } catch (err) {
       setError(err);
+      if (err instanceof ApiError && err.status === 409) {
+        pending.current = null;
+        await onChanged();
+      }
     } finally {
       setBusy(false);
     }

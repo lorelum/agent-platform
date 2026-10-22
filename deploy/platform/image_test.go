@@ -146,49 +146,24 @@ func TestControlPlaneImage(t *testing.T) {
 			serviceEnv := []string{"--env", "CONTROL_PLANE_TOKEN", "--env", "CONTROL_PLANE_K8S_TOKEN",
 				"--env", "CONTROL_PLANE_K8S_API_URL=http://127.0.0.1:9",
 				"--env", "CONTROL_PLANE_K8S_CA_FILE=/etc/ssl/certs/ca-certificates.crt"}
-			// A K8s-enabled CP fail-closes without a worker image mapping. Exercise
-			// the supported offline initialization path before starting the service.
-			initID := "cp-image-init-" + token[:12]
-			initArgs := []string{"run", "--name", initID}
+			// Management must start on a fresh DB before any resident candidate exists.
 			var serviceMount []string
 			if mounted {
 				volume := "cp-image-test-" + token[:12]
 				docker(t, nil, "volume", "create", volume)
 				t.Cleanup(func() { docker(t, nil, "volume", "rm", volume) })
-				mount := []string{"--mount", "type=volume,src=" + volume + ",dst=/data"}
-				initArgs = append(initArgs, mount...)
-				serviceMount = mount
+				serviceMount = []string{"--mount", "type=volume,src=" + volume + ",dst=/data"}
 			}
-			initArgs = append(initArgs, image,
-				"--configure-worker-image=codex",
-				"--image-repository=ghcr.io/example/codex-worker",
-				"--image-tag=baseline-v2.19", "--db=/data/control-plane.db")
 			dir := t.TempDir()
-			t.Cleanup(func() { docker(t, nil, "rm", "-f", initID) })
-			_ = docker(t, nil, initArgs...)
-			waitStopped(t, initID)
-			logs := string(docker(t, nil, "logs", initID))
-			if !strings.Contains(logs, "worker image configured:") {
-				t.Fatalf("worker image initialization output: %s", logs)
-			}
 
 			// No live cluster/worker is contacted. TCP hello/reconnect behavior is
 			// separately exercised by internal/workerops's real socket tests.
-			serviceArgs := []string{"-p", "127.0.0.1::8080"}
+			serviceArgs := []string{"run", "-d", "-p", "127.0.0.1::8080"}
 			serviceArgs = append(serviceArgs, serviceEnv...)
 			serviceArgs = append(serviceArgs, serviceMount...)
 			serviceArgs = append(serviceArgs, image)
-			if mounted {
-				serviceArgs = append([]string{"run", "-d"}, serviceArgs...)
-			} else {
-				serviceArgs = append([]string{"create"}, serviceArgs...)
-			}
 			id := strings.TrimSpace(string(docker(t, env, serviceArgs...)))
 			t.Cleanup(func() { docker(t, nil, "rm", "-f", id) })
-			if !mounted {
-				copyContainerData(t, initID, id)
-				docker(t, nil, "start", id)
-			}
 
 			client := &http.Client{Timeout: time.Second}
 			waitReady := func() {
@@ -287,35 +262,3 @@ func docker(t *testing.T, env []string, args ...string) []byte {
 	return out
 }
 
-func waitStopped(t *testing.T, id string) {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		state := strings.TrimSpace(string(docker(t, nil, "inspect", "-f", "{{.State.Status}}", id)))
-		if state == "exited" {
-			exitCode := strings.TrimSpace(string(docker(t, nil, "inspect", "-f", "{{.State.ExitCode}}", id)))
-			if exitCode != "0" {
-				t.Fatalf("worker image initialization failed; exit=%s logs: %s", exitCode, docker(t, nil, "logs", id))
-			}
-			return
-		}
-		if state != "created" && state != "running" || time.Now().After(deadline) {
-			t.Fatalf("worker image initialization did not stop; state=%s logs: %s", state, docker(t, nil, "logs", id))
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-}
-
-// Transfer Docker's native archive unchanged to preserve runtime ownership.
-func copyContainerData(t *testing.T, source, destination string) {
-	t.Helper()
-	archive := docker(t, nil, "cp", source+":/data/.", "-")
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "docker", "cp", "-", destination+":/data")
-	cmd.Stdin = bytes.NewReader(archive)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("docker cp stdin: %v; %s", err, out)
-	}
-}

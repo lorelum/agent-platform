@@ -213,3 +213,44 @@ func TestLegacyFactsRequireExplicitMaintenanceSwitch(t *testing.T) {
 		t.Fatalf("maintenance lost facts or data: %+v", saved)
 	}
 }
+
+func TestResidentUpdateReturnsAcceptedRecoveryState(t *testing.T) {
+	ctx := context.Background()
+	s := freshImageStore(t)
+	if err := s.SetResidentCandidate(ctx, releaseCandidate("baseline-v1.0")); err != nil {
+		t.Fatal(err)
+	}
+	c, _, err := s.CreateContainerIdempotent(ctx, &Container{ID: "recover", Name: "recover", Framework: "codex"}, "create", "hash", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := residentTarget(t, c)
+	refs.Complete = true
+	if err := s.SetK8sRefs(ctx, c.ID, refs); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetContainerFailure(ctx, c.ID, FailureReasonReadyTimeout); err != nil {
+		t.Fatal(err)
+	}
+	accepted, _, err := s.AcceptResidentUpdate(ctx, c.ID, "recover-update", 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if accepted.Status != "creating" || accepted.FailureReason != "" {
+		t.Fatalf("accepted recovery reports stale failure: status=%s reason=%s", accepted.Status, accepted.FailureReason)
+	}
+}
+
+func TestResidentCandidateCorruptionIsNotAdmissionError(t *testing.T) {
+	ctx := context.Background()
+	s := freshImageStore(t)
+	if err := s.SetResidentCandidate(ctx, releaseCandidate("baseline-v1.0")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE resident_candidate SET combination_json='{"base":{"repository":"invalid","tag":"latest"},"agents":{}}'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetResidentCandidate(ctx); err == nil || errors.Is(err, ErrInvalid) {
+		t.Fatalf("stored corruption must be a dependency failure, not a client input error: %v", err)
+	}
+}

@@ -36,6 +36,13 @@ spec:
         volumeMounts:
         - name: codex-program
           mountPath: /opt/agents/codex
+        resources:
+          requests:
+            cpu: {{ .CPURequest }}
+            memory: {{ .MemoryRequest }}
+          limits:
+            cpu: {{ .CPULimit }}
+            memory: {{ .MemoryLimit }}
       containers:
       - name: codex
         image: {{ .Image }}
