@@ -3,7 +3,6 @@ package k8s
 import (
 	"bytes"
 	"embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -234,16 +233,6 @@ func validateSpec(spec *WorkerSpec) error {
 		if len(ref.Key) > 253 || !secretKeyRe.MatchString(ref.Key) {
 			return fmt.Errorf("%w: secret ref %q 的 key %q 不合法（[-._a-zA-Z0-9]）",
 				ErrInvalidSpec, ref.EnvVar, ref.Key)
-		}
-	}
-	// 透传不合并，但 JSON 键内容必须可解析（防坏数据进 ConfigMap）。
-	for _, j := range []struct{ key, val string }{
-		{CMKeyModelCatalogJSON, spec.Config.ModelCatalogJSON},
-		{CMKeyPaseoConfigJSON, spec.Config.PaseoConfigJSON},
-		{CMKeyDesiredConfigJSON, spec.Config.DesiredConfigJSON},
-	} {
-		if j.val != "" && !json.Valid([]byte(j.val)) {
-			return fmt.Errorf("%w: config %s 不是合法 JSON", ErrInvalidSpec, j.key)
 		}
 	}
 	return nil

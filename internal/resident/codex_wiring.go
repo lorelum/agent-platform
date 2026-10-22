@@ -6,6 +6,7 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/agents/codex"
 	"github.com/lorelum/agent-platform/internal/k8s"
+	"github.com/lorelum/agent-platform/internal/paseo"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
@@ -31,8 +32,8 @@ func validateCatalogProfile(containerFramework string, profile storage.CatalogPr
 	return nil
 }
 
-// preparedConfig 读取容器绑定的 catalog profile 并交 codex 准备原生配置；
-// 绑定 profile 读取/渲染失败显式返回（不静默回落 baseline）。
+// preparedConfig combines native preparation with platform-owned desired bytes.
+// A bound profile failure must not fall back to native defaults.
 func (c *Creator) preparedConfig(ctx context.Context, container storage.Container) (k8s.ConfigProjection, error) {
 	var catalogData *string
 	if container.CatalogProfileID != "" {
@@ -46,9 +47,23 @@ func (c *Creator) preparedConfig(ctx context.Context, container storage.Containe
 		}
 		catalogData = &profile.DataJSON
 	}
-	prepared, err := codex.PrepareConfig(container.ConfigJSON, catalogData)
+	prepared, err := codex.PrepareConfig(catalogData)
 	if err != nil {
 		return k8s.ConfigProjection{}, fmt.Errorf("prepare catalog profile %s: %w", container.CatalogProfileID, err)
 	}
-	return k8s.ConfigProjection(prepared), nil
+	paseoConfig := paseo.DefaultConfig()
+	if c.cfg != nil && c.cfg.PaseoExposureEnabled {
+		if id := containerIDHexRe.FindStringSubmatch(container.ID); id != nil {
+			paseoConfig, err = paseo.WithHostnames(paseoConfig, []string{"localhost", PaseoHostnamePrefix + id[1] + "." + c.cfg.PaseoDomainSuffix})
+			if err != nil {
+				return k8s.ConfigProjection{}, fmt.Errorf("paseo hostnames: %w", err)
+			}
+		}
+	}
+	return k8s.ConfigProjection{
+		ConfigTOML:        prepared.ConfigTOML,
+		ModelCatalogJSON:  prepared.ModelCatalogJSON,
+		PaseoConfigJSON:   paseoConfig,
+		DesiredConfigJSON: container.ConfigJSON,
+	}, nil
 }
