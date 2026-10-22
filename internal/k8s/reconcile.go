@@ -27,13 +27,6 @@ func (c *Client) reconcile(ctx context.Context, spec WorkerSpec, configOnly bool
 	if spec.Namespace != c.namespace {
 		return ReconcileResult{}, fmt.Errorf("%w: spec namespace %q 与 client 绑定的 %q 不符", ErrInvalidSpec, spec.Namespace, c.namespace)
 	}
-	if spec.ExistingRefs != nil {
-		ordered, err := c.resolveRetainedRefs(ctx, spec, *spec.ExistingRefs)
-		if err != nil {
-			return ReconcileResult{}, err
-		}
-		spec.ExistingRefs = &ordered
-	}
 	bundle, err := renderWorker(spec)
 	if err != nil {
 		return ReconcileResult{}, err
@@ -250,7 +243,7 @@ func podSpecDrifts(live, want corev1.PodSpec) bool {
 		lc, wc := &live.InitContainers[i], &want.InitContainers[i]
 		if lc.Name != wc.Name || lc.Image != wc.Image ||
 			!reflect.DeepEqual(lc.Command, wc.Command) || !reflect.DeepEqual(lc.Args, wc.Args) ||
-			!reflect.DeepEqual(lc.VolumeMounts, wc.VolumeMounts) {
+			!reflect.DeepEqual(lc.VolumeMounts, wc.VolumeMounts) || !reflect.DeepEqual(lc.Resources, wc.Resources) {
 			return true
 		}
 	}

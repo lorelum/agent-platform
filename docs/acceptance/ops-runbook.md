@@ -20,6 +20,8 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/healthz"
 
 常驻环境按 ADR 0029 使用公共 `resident-worker` 基座和独立 `codex-assets`。一个 Pod、一个常驻主容器；普通 init 调用资产镜像的 `/usr/local/bin/export-agent-assets /opt/agents/codex`，复制完整 npm prefix 到 `emptyDir`，基座以 `/usr/local/bin/resident-start` 启动。程序卷不是持久数据，不进入 PVC 备份、保留或删除清单。本次仅支持 Codex，不安装 OMP，不预建未来卷。
 
+资产 init 与主容器顺序复用同一 CPU/内存预算；reconcile 同样校正 init 的 requests/limits 漂移。
+
 实例的 `resident.combination` 保存基座与所选资产的确定引用。创建受理事务一次固定完整候选；同一请求重放、CP 中断后的重试与 reconcile 沿用该目标。重启、故障恢复和 release/wake 不解析共享最新引用。候选登记、`framework_images` 修改及 CP 升级不升级旧实例。
 
 ### 发布完成后原子登记完整候选

@@ -18,11 +18,7 @@ func (c *Client) Resume(ctx context.Context, spec WorkerSpec, refs ObjectRefs) (
 	if spec.Namespace != c.namespace {
 		return ObjectRefs{}, fmt.Errorf("%w: resume namespace mismatch", ErrInvalidSpec)
 	}
-	ordered, err := c.resolveRetainedRefs(ctx, spec, refs)
-	if err != nil {
-		return ObjectRefs{}, err
-	}
-	spec.ExistingRefs = &ordered
+	spec.ExistingRefs = &refs
 	one := int32(1)
 	spec.Replicas = &one
 	bundle, err := renderWorker(spec)
@@ -53,7 +49,7 @@ func (c *Client) Resume(ctx context.Context, spec WorkerSpec, refs ObjectRefs) (
 	if _, err := c.Reconcile(ctx, spec); err != nil {
 		return ObjectRefs{}, err
 	}
-	return ordered, nil
+	return refs, nil
 }
 
 // validateExistingRefs is the field-level authority for retained resume refs:
@@ -172,15 +168,6 @@ func classifyRetainedError(what string, err error) error {
 		return fmt.Errorf("%w: %s: %v", ErrObjectNotFound, what, err)
 	}
 	return classifyProvisionError(what, err)
-}
-
-// resolveRetainedRefs establishes volume roles from the live object; persisted
-// PVC lists are identities, not an ordering contract.
-func (c *Client) resolveRetainedRefs(ctx context.Context, spec WorkerSpec, refs ObjectRefs) (ObjectRefs, error) {
-	if err := validateExistingRefs(spec, refs); err != nil {
-		return ObjectRefs{}, err
-	}
-	return refs, nil
 }
 
 // Recheck topology against the exact Deployment that will be updated, not only

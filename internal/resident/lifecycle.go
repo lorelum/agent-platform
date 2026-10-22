@@ -551,18 +551,12 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 	// best-effort refsFromStoredOrID path below intentionally has different
 	// semantics.
 	var existingRefs *k8s.ObjectRefs
-	if container.K8sRefsJSON != "" {
-		var saved storage.K8sRefs
-		if err := json.Unmarshal([]byte(container.K8sRefsJSON), &saved); err != nil {
-			return k8s.WorkerSpec{}, fmt.Errorf("%w: malformed stored refs: %v", k8s.ErrSpecDrift, err)
+	if savedTarget.Complete {
+		refs := k8s.ObjectRefs{Namespace: c.namespace(), ContainerID: container.ID, Deployment: savedTarget.Deployment, Service: savedTarget.Service, ConfigMap: savedTarget.ConfigMap, VolumeClaims: savedTarget.VolumeClaims, IdentitySecret: savedTarget.IdentitySecret, Secret: k8s.IPCSecretName(container.ID)}
+		if len(savedTarget.SecretRefs) > 0 {
+			refs.Secret = savedTarget.SecretRefs[0]
 		}
-		if saved.Complete {
-			refs := k8s.ObjectRefs{Namespace: c.namespace(), ContainerID: container.ID, Deployment: saved.Deployment, Service: saved.Service, ConfigMap: saved.ConfigMap, VolumeClaims: saved.VolumeClaims, IdentitySecret: saved.IdentitySecret, Secret: k8s.IPCSecretName(container.ID)}
-			if len(saved.SecretRefs) > 0 {
-				refs.Secret = saved.SecretRefs[0]
-			}
-			existingRefs = &refs
-		}
+		existingRefs = &refs
 	}
 	return k8s.WorkerSpec{
 		ExistingRefs: existingRefs,
