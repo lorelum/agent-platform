@@ -329,6 +329,9 @@ func containerPortsDrift(live, want []corev1.ContainerPort) bool {
 // 的默认值（probe 默认计数，以及 securityContext 中除 procMount 外的字段，维持集群现值）。
 func mergePodSpecInto(live *corev1.PodSpec, want corev1.PodSpec) {
 	live.HostUsers = want.HostUsers
+	// automount 是模板显式设置的字段（false）；存量 Deployment 为 nil。
+	// 必须在此合并，否则 drift 检测到了也写不回去，worker 永远收敛不到期望值。
+	live.AutomountServiceAccountToken = want.AutomountServiceAccountToken
 	mergeVolumesInto(&live.Volumes, want.Volumes)
 	if len(live.Containers) != len(want.Containers) {
 		live.Containers = want.Containers

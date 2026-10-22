@@ -457,3 +457,31 @@ func TestDefaultRefsAndWorkerContainerMatchRendering(t *testing.T) {
 		t.Fatalf("main container = %q, workerContainerName = %q (%v)", got, name, ok)
 	}
 }
+
+// 存量 Deployment 的 automount 为 nil（apiserver，从未显式设置），模板期望为
+// false：drift 必须检出且 merge 必须写回。#311 只修了 drift 侧、漏了 merge 侧，
+// 导致线上 worker 永远收敛不到 false；此测试锁住“检测+合并”两端一致。
+func TestPodSpecAutomountDriftMerges(t *testing.T) {
+	spec := testSpec()
+	bundle, err := renderWorker(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := bundle.Deployment.Spec.Template.Spec
+	if want.AutomountServiceAccountToken == nil || *want.AutomountServiceAccountToken {
+		t.Fatalf("模板未显式设置 automount=false，got %v", want.AutomountServiceAccountToken)
+	}
+	// 模拟存量：apiserver 返回的对象 automount 为 nil（从未设置）。
+	live := want.DeepCopy()
+	live.AutomountServiceAccountToken = nil
+	if !podSpecDrifts(*live, want) {
+		t.Fatal("存量 nil vs 期望 false 未检出 drift")
+	}
+	mergePodSpecInto(live, want)
+	if live.AutomountServiceAccountToken == nil || *live.AutomountServiceAccountToken {
+		t.Fatalf("merge 后 automount 未收敛到 false，got %v", live.AutomountServiceAccountToken)
+	}
+	if podSpecDrifts(*live, want) {
+		t.Fatal("merge 后仍有 drift，说明 merge 未覆盖 drift 检测的字段")
+	}
+}
