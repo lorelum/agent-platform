@@ -11,11 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/k8s"
 	"github.com/lorelum/agent-platform/internal/k8s/k8stest"
 	"github.com/lorelum/agent-platform/internal/storage"
 	"github.com/lorelum/agent-platform/internal/workerops"
-	"k8s.io/client-go/kubernetes/fake"
 )
 
 // gateRegistrar 在下一次 Unregister 处阻塞（已持容器锁），用于构造 release/purge 交错。
@@ -273,15 +271,10 @@ func TestLegacyResidentDoesNotAcquireRuntimeRegistration(t *testing.T) {
 	if err := store.CreateContainer(ctx, &storage.Container{ID: id, Name: id, Framework: "codex", Status: "running", K8sRefsJSON: string(raw)}); err != nil {
 		t.Fatal(err)
 	}
-	cs := fake.NewClientset()
-	operator, err := k8s.NewClientWithClientset(cs, "agents")
-	if err != nil {
-		t.Fatal(err)
-	}
 	fx := k8stest.NewTokenFixture(t)
 	manager, registrar := newChannelRegistrar(t, fx.Source)
 	t.Cleanup(func() { _ = manager.Unregister(ctx, id) })
-	creator := NewCreator(store, operator, nil, registrar, lifecycleConfig(), nil)
+	creator := NewCreator(store, fx.Client, nil, registrar, lifecycleConfig(), nil)
 	if err := NewReconciler(creator, nil).ReconcileOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -291,9 +284,5 @@ func TestLegacyResidentDoesNotAcquireRuntimeRegistration(t *testing.T) {
 	if fx.Exists(t, id) {
 		t.Fatal("legacy record acquired a new IPC credential")
 	}
-	for _, action := range cs.Actions() {
-		if action.GetVerb() != "get" && action.GetVerb() != "list" {
-			t.Fatalf("legacy record caused a cluster mutation: %v", action)
-		}
-	}
+	fx.AssertNoMutations(t)
 }
