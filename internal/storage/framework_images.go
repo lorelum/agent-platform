@@ -13,9 +13,7 @@ import (
 // from an ordinary management lookup miss.
 var ErrFrameworkImageUnavailable = errors.New("storage: framework image unavailable")
 
-const DefaultWorkerFramework = "codex"
-
-// FrameworkImage is the shared desired image for every worker of a framework.
+// FrameworkImage supplies execution runtime admission, not resident rollout.
 type FrameworkImage struct {
 	Framework  string `json:"framework"`
 	Repository string `json:"repository"`
@@ -153,11 +151,8 @@ func (s *Store) DeleteFrameworkImage(ctx context.Context, framework string) erro
 	if _, err := readFrameworkImage(ctx, tx, framework); err != nil {
 		return err
 	}
-	if framework == DefaultWorkerFramework {
-		return fmt.Errorf("default framework image cannot be deleted: %w", ErrConflict)
-	}
 	var count int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM containers WHERE framework = ?`, framework).Scan(&count); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM containers WHERE framework = ? AND framework <> 'codex'`, framework).Scan(&count); err != nil {
 		return fmt.Errorf("count framework references: %w", err)
 	}
 	if count != 0 {

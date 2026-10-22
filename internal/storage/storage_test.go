@@ -26,6 +26,12 @@ func openTestStore(t *testing.T) *Store {
 			t.Fatal(err)
 		}
 	}
+	if err := s.SetResidentCandidate(context.Background(), ResidentCombination{
+		Base:   ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v2.15"},
+		Agents: map[string]ResidentImage{"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v2.15"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	return s
 }
 

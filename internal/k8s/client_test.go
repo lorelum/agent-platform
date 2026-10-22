@@ -13,6 +13,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -542,6 +543,44 @@ func TestReconcileRepairsMutableFields(t *testing.T) {
 	cm, _ = cs.CoreV1().ConfigMaps("agents").Get(ctx, spec.ContainerID+"-config", metav1.GetOptions{})
 	if cm.Data[CMKeyDesiredConfigJSON] != spec.Config.DesiredConfigJSON {
 		t.Fatalf("desired config=%q was not repaired", cm.Data[CMKeyDesiredConfigJSON])
+	}
+}
+
+func TestReconcileRepairsInitResourceDrift(t *testing.T) {
+	c, cs := newFakeOperator(t)
+	spec := testSpec()
+	ctx := context.Background()
+	if _, err := c.Provision(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	dep, err := cs.AppsV1().Deployments(spec.Namespace).Get(ctx, spec.ContainerID, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep.Spec.Template.Spec.InitContainers[0].Resources.Limits[corev1.ResourceCPU] = resource.MustParse("999")
+	if _, err := cs.AppsV1().Deployments(spec.Namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := c.Reconcile(ctx, spec)
+	if err != nil || !result.Changed {
+		t.Fatalf("init resource drift not repaired: result=%+v err=%v", result, err)
+	}
+	dep, err = cs.AppsV1().Deployments(spec.Namespace).Get(ctx, spec.ContainerID, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dep.Spec.Template.Spec.InitContainers[0].Resources.Limits.Cpu(); got.Cmp(resource.MustParse(spec.Resources.Limits.CPU)) != 0 {
+		t.Fatalf("init CPU limit remains %s", got.String())
+	}
+	cs.ClearActions()
+	result, err = c.Reconcile(ctx, spec)
+	if err != nil || result.Changed {
+		t.Fatalf("repaired init did not converge: result=%+v err=%v", result, err)
+	}
+	for _, action := range cs.Actions() {
+		if verb := action.GetVerb(); verb != "get" && verb != "list" {
+			t.Fatalf("converged reconcile wrote %s %s", verb, action.GetResource().Resource)
+		}
 	}
 }
 

@@ -71,13 +71,14 @@ func seedRunningContainer(t *testing.T, store *storage.Store, id string) {
 	t.Helper()
 	refs, err := json.Marshal(storage.K8sRefs{
 		Deployment: id, Service: id, ConfigMap: id + "-config",
-		PVCs:     []string{id + "-workspace", id + "-codex", id + "-paseo"},
-		Complete: true, Source: "provisioned",
+		VolumeClaims:   map[string]string{"workspace": id + "-workspace", "codex-home": id + "-codex", "paseo-home": id + "-paseo"},
+		IdentitySecret: id + "-paseo-identity",
+		Complete:       true, Source: "provisioned",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CreateContainer(context.Background(), &storage.Container{
+	if err := createFixtureContainer(store, context.Background(), &storage.Container{
 		ID: id, Name: id, Framework: "codex", Status: "running", K8sRefsJSON: string(refs),
 	}); err != nil {
 		t.Fatal(err)
@@ -257,4 +258,31 @@ func TestReconcileAttachesRunningChannelsWithoutResumeOrHealthWait(t *testing.T)
 	if resumes != 0 {
 		t.Fatalf("channel attach must not Resume retained resources: %d", resumes)
 	}
+}
+
+func TestLegacyResidentDoesNotAcquireRuntimeRegistration(t *testing.T) {
+	ctx := context.Background()
+	store := openLifecycleStore(t)
+	id := "ctr-legacy"
+	raw, err := json.Marshal(storage.K8sRefs{Deployment: id, Service: id, ConfigMap: id + "-config", PVCs: []string{id + "-workspace", id + "-codex", id + "-paseo"}, Complete: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateContainer(ctx, &storage.Container{ID: id, Name: id, Framework: "codex", Status: "running", K8sRefsJSON: string(raw)}); err != nil {
+		t.Fatal(err)
+	}
+	fx := k8stest.NewTokenFixture(t)
+	manager, registrar := newChannelRegistrar(t, fx.Source)
+	t.Cleanup(func() { _ = manager.Unregister(ctx, id) })
+	creator := NewCreator(store, fx.Client, nil, registrar, lifecycleConfig(), nil)
+	if err := NewReconciler(creator, nil).ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := manager.Snapshot(id); exists {
+		t.Fatal("legacy record acquired a runtime registration before explicit maintenance switch")
+	}
+	if fx.Exists(t, id) {
+		t.Fatal("legacy record acquired a new IPC credential")
+	}
+	fx.AssertNoMutations(t)
 }

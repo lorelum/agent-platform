@@ -19,6 +19,150 @@ tags:
 security:
   - bearerAuth: []
 paths:
+  /v1/resident-candidate:
+    get:
+      tags: [containers]
+      operationId: getResidentCandidate
+      summary: 读取完整常驻候选组合
+      responses:
+        '200':
+          description: 单次原子读取的完整候选
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResidentCombination'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ModelUnavailable'
+        '500':
+          $ref: '#/components/responses/Internal'
+    put:
+      tags: [containers]
+      operationId: registerResidentCandidate
+      summary: 受信原子登记已发布且组合冒烟通过的完整候选
+      description: >-
+        管理员确认 base 和 agents 中全部镜像均已发布且实际组合冒烟通过后登记；
+        不逐框架拼取，不以 tag 存在代替组合验收。发布中途失败不得调用此操作。
+        一次替换完整候选；不修改旧实例目标或 Pod，仅影响后续创建及显式整组更新。
+        本次只支持 agents.codex，不支持 OMP。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResidentCombination'
+      responses:
+        '200':
+          description: 已原子登记的完整候选
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResidentCombination'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/containers/{containerId}/runtime-update:
+    parameters:
+      - $ref: '#/components/parameters/ContainerId'
+    post:
+      tags: [containers]
+      operationId: updateResidentCombination
+      summary: 显式更新实例完整运行组合
+      description: >-
+        固定受理时完整候选并持久化实例目标，后续 reconcile 完成替换。
+        需接受进程中断和运行内容变化，不承诺会话续接或自动回滚。
+        released 保持零副本；重启、恢复和 release/wake 使用实例保存的原组合，不是升级。
+        旧记录必须先采集完整事实，再以 maintenance=true 明确确认维护切换；
+        事实登记、CP 升级及周期 reconcile 均不代表切换许可。
+        同一 Idempotency-Key 和相同 revision/maintenance 的重放沿用原目标；
+        新候选或依赖变更不改变已受理目标。其他请求复用键返回 409。
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, maintenance]
+              properties:
+                revision:
+                  type: integer
+                  format: int64
+                  description: GET 实例返回的 version
+                maintenance:
+                  type: boolean
+                  description: 旧一体实例的显式维护切换确认
+      responses:
+        '202':
+          description: 完整目标已保存；替换异步，失败保留原数据与身份
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContainerDetail'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ModelUnavailable'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/containers/{containerId}/facts:
+    parameters:
+      - $ref: '#/components/parameters/ContainerId'
+    post:
+      tags: [containers]
+      operationId: collectResidentFacts
+      summary: 核实并登记旧实例事实，不修改任何集群对象
+      description: >-
+        从实际运行 Pod 采集镜像证据，从 Deployment 采集卷角色及身份引用，
+        验证 PVC、Service、ConfigMap 与身份 Secret 的存在和归属后保存。
+        released 模板不能证明历史运行版本；无当前 Pod 或 Deployment 缺失时，
+        必须提供维护者已核实的 external 镜像及证据；Deployment 缺失还需提供完整角色引用。
+        不从共享映射、默认卷名、无序 PVC 列表推断，不生成拆分组合，不替换 Pod。
+        事实不足返回缺项；已有拆分组合拒绝重复旧事实登记。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                external:
+                  $ref: '#/components/schemas/ResidentExternalFacts'
+      responses:
+        '200':
+          description: 已核实并保存的事实
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResidentResources'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
   /healthz:
     get:
       tags: [health]
@@ -975,8 +1119,9 @@ paths:
       operationId: updateFrameworkImage
       summary: 更新已有框架 worker 镜像映射
       description: >-
-        成功只保证 DB 提交，不保证 rollout 完成。更新后该 framework 下所有受管 worker
-        的镜像期望态改变：running 在后续 reconcile 滚动；released 更新模板但保持零副本。
+        仅提交共享映射，不滚动常驻实例，也不修改 released 模板。
+        常驻创建与整组更新使用独立原子候选 /v1/resident-candidate；
+        Pi 临时执行 RuntimeImage 的解析、检查和准入继续消费 pi 映射，语义不变。
         未登记框架返回 404；无跨框架回退。
       requestBody:
         required: true
@@ -986,7 +1131,7 @@ paths:
               $ref: '#/components/schemas/FrameworkImageUpdateRequest'
       responses:
         '200':
-          description: DB 中更新后的映射（rollout 异步）
+          description: DB 中更新后的映射（不触发常驻 rollout）
           content:
             application/json:
               schema:
@@ -1005,7 +1150,7 @@ paths:
       tags: [framework-images]
       operationId: deleteFrameworkImage
       summary: 删除框架 worker 镜像映射
-      description: 默认 codex 映射或仍有容器引用时返回 409；引用检查与删除在同一事务内完成。
+      description: 仍有非常驻容器引用时返回 409；引用检查与删除在同一事务内完成。旧 codex 映射不再被常驻消费，可删除且不影响实例固定组合。
       responses:
         '204':
           description: 删除成功（无响应体）
@@ -1283,7 +1428,7 @@ paths:
       operationId: purgeContainer
       summary: 真删除容器（含 PVC 与 Secret）
       description: >
-        物理删除 Deployment、Service、ConfigMap、PVC×3 与容器所属 Secret（不可逆）；
+        物理删除 Deployment、Service、ConfigMap、按保存角色引用的 PVC 与所属 Secret（不可逆，不包含临时程序卷）；
         前置条件为 released（先释放停算力，再确认删除）。删除完成后容器行与
         平台关联记录一并移除——后续 GET 返回 404，容器名与幂等键释放，历史
         审计保留（audit 不依赖容器行）。deleting 仅作为执行中/失败残留的瞬态
@@ -1662,6 +1807,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    ModelUnavailable:
+      description: 完整常驻候选不可用（MODEL_UNAVAILABLE）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     InvalidState:
       description: 容器状态拒绝该操作（如 failed/deleting 不接受 wake、非 released 不接受真删除）
       content:
@@ -1987,6 +2138,8 @@ components:
               type: integer
               format: int64
               description: 期望配置 revision
+            resident:
+              $ref: '#/components/schemas/ResidentResources'
             runtime:
               $ref: '#/components/schemas/RuntimeSnapshot'
               description: IPC 通道快照（tcp 部署态恒有；stdio 本地形态省略）
@@ -2330,6 +2483,106 @@ components:
           type: string
           pattern: '^baseline-v[0-9]+\.[0-9]+$'
           minLength: 1
+    ResidentImage:
+      type: object
+      additionalProperties: false
+      required: [repository, tag]
+      properties:
+        repository:
+          type: string
+          minLength: 1
+        tag:
+          type: string
+          pattern: '^baseline-v[0-9]+\.[0-9]+$'
+    ResidentCombination:
+      type: object
+      additionalProperties: false
+      required: [base, agents]
+      properties:
+        base:
+          $ref: '#/components/schemas/ResidentImage'
+        agents:
+          type: object
+          additionalProperties: false
+          required: [codex]
+          properties:
+            codex:
+              $ref: '#/components/schemas/ResidentImage'
+    ResidentResources:
+      type: object
+      required: [complete]
+      properties:
+        deployment:
+          type: string
+        service:
+          type: string
+        configMap:
+          type: string
+        volumeClaims:
+          type: object
+          additionalProperties:
+            type: string
+          description: 角色到实际 PVC 引用；程序 emptyDir 不在其中
+        identitySecret:
+          type: string
+        secretRefs:
+          type: array
+          items:
+            type: string
+        pvcs:
+          type: array
+          items:
+            type: string
+          description: 仅旧记录的未分类清单，不能作为恢复布局
+        complete:
+          type: boolean
+        source:
+          type: string
+        combination:
+          $ref: '#/components/schemas/ResidentCombination'
+        legacyFacts:
+          type: object
+          required: [image, evidence]
+          properties:
+            image:
+              type: string
+            evidence:
+              type: string
+    ResidentExternalFacts:
+      type: object
+      additionalProperties: false
+      required: [image, evidence, refs]
+      properties:
+        image:
+          type: string
+          minLength: 1
+        evidence:
+          type: string
+          minLength: 1
+          description: 维护者核实的备份或外部观测依据，不含凭据
+        refs:
+          type: object
+          additionalProperties: false
+          required: [deployment, service, configMap, volumeClaims, identitySecret]
+          properties:
+            namespace:
+              type: string
+            containerId:
+              type: string
+            deployment:
+              type: string
+            service:
+              type: string
+            configMap:
+              type: string
+            volumeClaims:
+              type: object
+              additionalProperties:
+                type: string
+            identitySecret:
+              type: string
+            secret:
+              type: string
     CatalogProfile:
       type: object
       required: [id, framework, name, data, updatedAt]

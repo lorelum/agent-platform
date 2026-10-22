@@ -26,7 +26,7 @@ func TestFrameworkImageProvisionAndReconcileReleased(t *testing.T) {
 		t.Fatalf("provision image: %q", got)
 	}
 
-	// A mapping update changes the desired image, including released workers.
+	// An explicit instance target update may change released templates without waking.
 	spec.Image.Tag = "baseline-v2.17"
 	zero := int32(0)
 	spec.Replicas = &zero

@@ -69,24 +69,6 @@ func TestConfigureWorkerImageRejectsIncompleteInputBeforeDBOpen(t *testing.T) {
 	}
 }
 
-func TestWorkerImageStartupValidation(t *testing.T) {
-	ctx := context.Background()
-	s, err := storage.Open(ctx, filepath.Join(t.TempDir(), "validate.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if err := validateWorkerImages(ctx, s); !errors.Is(err, storage.ErrNotFound) {
-		t.Fatalf("missing default accepted: %v", err)
-	}
-	if err := s.CreateFrameworkImage(ctx, &storage.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := validateWorkerImages(ctx, s); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestExplicitEmptyOfflineFlagDoesNotStartService(t *testing.T) {
 	fs := flag.NewFlagSet("empty", flag.ContinueOnError)
 	o := registerWorkerImageFlags(fs)

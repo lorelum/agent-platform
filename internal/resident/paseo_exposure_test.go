@@ -89,6 +89,7 @@ func TestWorkerSpecDerivesPaseoHostnames(t *testing.T) {
 
 	spec, err := creator.workerSpec(context.Background(), storage.Container{
 		ID: "ctr-8ac18cbbc01a", Name: "m", Framework: "codex", Status: "running",
+		K8sRefsJSON: fixtureTargetJSON(t),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -108,6 +109,7 @@ func TestWorkerSpecDerivesPaseoHostnames(t *testing.T) {
 	creator.cfg.PaseoExposureEnabled = false
 	spec2, err := creator.workerSpec(context.Background(), storage.Container{
 		ID: "ctr-8ac18cbbc01a", Name: "m", Framework: "codex", Status: "running",
+		K8sRefsJSON: fixtureTargetJSON(t),
 	})
 	if err != nil {
 		t.Fatal(err)

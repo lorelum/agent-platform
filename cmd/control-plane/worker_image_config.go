@@ -69,17 +69,15 @@ func configureWorkerImage(ctx context.Context, o *workerImageOptions, output io.
 	return nil
 }
 
-// Validate before restoring runtime registrations or starting any network plane.
-// Existing non-default frameworks must also retain valid mappings after upgrade.
+// Resident candidates are admitted by authenticated API after startup. Legacy
+// residents remain untouched until facts and an explicit maintenance switch.
+// Non-resident framework mappings retain their existing validation.
 func validateWorkerImages(ctx context.Context, store *storage.Store) error {
-	if _, err := store.GetFrameworkImage(ctx, storage.DefaultWorkerFramework); err != nil {
-		return fmt.Errorf("default framework image: %w", err)
-	}
 	containers, err := store.ListContainers(ctx)
 	if err != nil {
 		return err
 	}
-	seen := map[string]bool{storage.DefaultWorkerFramework: true}
+	seen := map[string]bool{"codex": true}
 	for _, c := range containers {
 		if seen[c.Framework] {
 			continue

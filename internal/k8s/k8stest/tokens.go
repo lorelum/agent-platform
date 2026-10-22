@@ -19,6 +19,7 @@ import (
 // 取消结束，清理时 Stop 以收尾 IPCTokenSource 的观察协程。
 type TokenFixture struct {
 	cs     *fake.Clientset
+	Client *k8s.Client
 	Source *k8s.IPCTokenSource
 }
 
@@ -38,7 +39,7 @@ func NewTokenFixture(t *testing.T) TokenFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return TokenFixture{cs: cs, Source: source}
+	return TokenFixture{cs: cs, Client: client, Source: source}
 }
 
 func (f TokenFixture) Exists(t *testing.T, id string) bool {
@@ -51,4 +52,15 @@ func (f TokenFixture) Exists(t *testing.T, id string) bool {
 		t.Fatal(err)
 	}
 	return true
+}
+
+func (f TokenFixture) AssertNoMutations(t *testing.T) {
+	t.Helper()
+	for _, action := range f.cs.Actions() {
+		switch action.GetVerb() {
+		case "get", "list", "watch":
+		default:
+			t.Fatalf("unexpected cluster mutation: %v", action)
+		}
+	}
 }

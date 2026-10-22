@@ -96,6 +96,9 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/executions/{id}/artifact", s.requireExecutionAuth(s.requireExecutions(methodHandler("GET", s.handleRetrieveArtifact))))
 	s.mux.Handle("/v1/framework-images", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListFrameworkImages, http.MethodPost: s.handleCreateFrameworkImage})))
 	s.mux.Handle("/v1/framework-images/{framework}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetFrameworkImage, http.MethodPut: s.handleUpdateFrameworkImage, http.MethodDelete: s.handleDeleteFrameworkImage})))
+	s.mux.Handle("/v1/resident-candidate", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetResidentCandidate, http.MethodPut: s.handleSetResidentCandidate})))
+	s.mux.Handle("/v1/containers/{containerID}/runtime-update", s.requireAuth(methodHandler("POST", s.handleUpdateResident)))
+	s.mux.Handle("/v1/containers/{containerID}/facts", s.requireAuth(methodHandler("POST", s.handleCollectResidentFacts)))
 	s.mux.Handle("/v1/containers", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListContainers, http.MethodPost: s.handleCreateContainer})))
 	s.mux.Handle("/v1/containers/{containerID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainer, http.MethodPost: s.handleRestart, http.MethodDelete: s.handlePurge})))
 	s.mux.Handle("/v1/containers/{containerID}/release", s.requireAuth(methodHandler("POST", s.handleRelease)))
@@ -233,7 +236,8 @@ type ContainerView struct {
 
 type ContainerDetailView struct {
 	ContainerView
-	Version int64 `json:"version"`
+	Version  int64            `json:"version"`
+	Resident *storage.K8sRefs `json:"resident,omitempty"`
 	// Runtime IPC 通道快照（tcp 部署态；nil = stdio 本地形态，省略字段）。
 	Runtime *workerops.Snapshot `json:"runtime,omitempty"`
 }
@@ -357,6 +361,14 @@ func (s *Server) handleGetContainer(w http.ResponseWriter, r *http.Request) {
 	detail := ContainerDetailView{
 		ContainerView: containerViewOf(c),
 		Version:       c.DesiredRevision,
+	}
+	if c.K8sRefsJSON != "" {
+		var refs storage.K8sRefs
+		if err := json.Unmarshal([]byte(c.K8sRefsJSON), &refs); err != nil {
+			writeMappedAPIError(w, err)
+			return
+		}
+		detail.Resident = &refs
 	}
 	if s.runtimeSnap != nil {
 		// tcp 部署态：通道快照一等字段（无句柄 → unregistered，非省略——

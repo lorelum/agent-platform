@@ -136,10 +136,10 @@ func TestWorkerSpecProjectsCatalogProfile(t *testing.T) {
 	store := openLifecycleStore(t)
 	seedProfile(t, store, "prof-direct")
 	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-bound", Name: "bound", Framework: "codex", Status: "running", ConfigJSON: "{}", CatalogProfileID: "prof-direct"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-bound", Name: "bound", Framework: "codex", Status: "running", ConfigJSON: "{}", CatalogProfileID: "prof-direct"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-free", Name: "free", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-free", Name: "free", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
 		t.Fatal(err)
 	}
 	creator := NewCreator(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
@@ -191,15 +191,15 @@ func TestWorkerSpecProfileFailClosed(t *testing.T) {
 	}
 	creator := NewCreator(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
 
-	if _, err := creator.workerSpec(ctx, storage.Container{ID: "ctr-x", Framework: "codex", CatalogProfileID: "prof-missing"}); !errors.Is(err, storage.ErrNotFound) {
+	if _, err := creator.workerSpec(ctx, storage.Container{ID: "ctr-x", Framework: "codex", CatalogProfileID: "prof-missing", K8sRefsJSON: fixtureTargetJSON(t)}); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("缺失 profile 期望 ErrNotFound，got %v", err)
 	}
 	seedLifecycleImage(t, store, "pi", "ghcr.io/example/pi-worker", "baseline-v2.15")
-	pi := &storage.Container{ID: "ctr-x", Framework: "pi", CatalogProfileID: "prof-codex"}
+	pi := &storage.Container{ID: "ctr-x", Framework: "pi", CatalogProfileID: "prof-codex", K8sRefsJSON: fixtureTargetJSON(t)}
 	if _, err := creator.workerSpec(ctx, *pi); !errors.Is(err, storage.ErrConflict) {
 		t.Fatalf("framework 漂移期望 ErrConflict，got %v", err)
 	}
-	bad := storage.Container{ID: "ctr-x", Framework: "codex", CatalogProfileID: "prof-bad"}
+	bad := storage.Container{ID: "ctr-x", Framework: "codex", CatalogProfileID: "prof-bad", K8sRefsJSON: fixtureTargetJSON(t)}
 	if _, err := creator.workerSpec(ctx, bad); !errors.Is(err, codex.ErrInvalidSpec) {
 		t.Fatalf("坏 data_json 期望 ErrInvalidSpec，got %v", err)
 	}
@@ -211,7 +211,7 @@ func TestActivateMidChainFailureSurfaced(t *testing.T) {
 	store := openLifecycleStore(t)
 	seedProfile(t, store, "prof-a")
 	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-run", Name: "runner", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-run", Name: "runner", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
 		t.Fatal(err)
 	}
 	op := &catalogOperator{fakeOperator: &fakeOperator{}, reconcileErr: errors.New("api down")}
@@ -241,10 +241,10 @@ func TestActivateValidationRejects(t *testing.T) {
 	store := openLifecycleStore(t)
 	seedProfile(t, store, "prof-codex")
 	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-creating", Name: "c", Framework: "codex", Status: "creating", ConfigJSON: "{}"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-creating", Name: "c", Framework: "codex", Status: "creating", ConfigJSON: "{}"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-run", Name: "r", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-run", Name: "r", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
 		t.Fatal(err)
 	}
 	// review #112 F1：零值字段条目——Parse 放行、只有全深度 Render 才拦的形态
@@ -269,7 +269,7 @@ func TestActivateValidationRejects(t *testing.T) {
 		t.Fatalf("零值字段条目期望受理拒绝（全深度校验），got %v", err)
 	}
 	seedLifecycleImage(t, store, "pi", "ghcr.io/example/pi-worker", "baseline-v2.15")
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-pi", Name: "pi", Framework: "pi", Status: "running", ConfigJSON: "{}"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-pi", Name: "pi", Framework: "pi", Status: "running", ConfigJSON: "{}"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.CreateCatalogProfile(ctx, &storage.CatalogProfile{ID: "prof-pi", Framework: "pi", Name: "pi", DataJSON: `{}`}); err != nil {
@@ -291,7 +291,7 @@ func TestActivateInPodReload(t *testing.T) {
 	store := openLifecycleStore(t)
 	seedProfile(t, store, "prof-a")
 	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-run", Name: "runner", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-run", Name: "runner", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
 		t.Fatal(err)
 	}
 	op := &catalogOperator{fakeOperator: &fakeOperator{}}
@@ -338,7 +338,7 @@ func TestActivateFailurePreservesPod(t *testing.T) {
 			store := openLifecycleStore(t)
 			seedProfile(t, store, "prof-a")
 			ctx := context.Background()
-			if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-run", Name: "runner", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
+			if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-run", Name: "runner", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
 				t.Fatal(err)
 			}
 			op := &catalogOperator{fakeOperator: &fakeOperator{}}

@@ -29,7 +29,7 @@ func TestWakeRouteStateMatrix(t *testing.T) {
 			reg := &httpFakeRegistrar{err: errors.New("native health is not probed")}
 			s, store := newCreatorTestServer(t, op, reg)
 			if tt.state != "missing" {
-				if err := store.CreateContainer(context.Background(), &storage.Container{ID: "wake-id", Name: "user-name", Framework: "codex", Status: tt.state}); err != nil {
+				if err := createHTTPFixtureContainer(store, context.Background(), &storage.Container{ID: "wake-id", Name: "user-name", Framework: "codex", Status: tt.state}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -100,7 +100,7 @@ func TestWakeDependenciesAndAuth(t *testing.T) {
 				reg = &httpFakeRegistrar{}
 			}
 			s.creator = resident.NewCreator(store, op, httpFakeWaiter{}, reg, s.cfg, s.logger)
-			if err := store.CreateContainer(context.Background(), &storage.Container{ID: "c1", Name: "c1", Framework: "codex", Status: "released"}); err != nil {
+			if err := createHTTPFixtureContainer(store, context.Background(), &storage.Container{ID: "c1", Name: "c1", Framework: "codex", Status: "released"}); err != nil {
 				t.Fatal(err)
 			}
 			setWakeTestRefs(t, store, "c1")
@@ -132,7 +132,7 @@ func TestWakeBusyReturnsConflictWithoutWaiting(t *testing.T) {
 	s, store := newCreatorTestServer(t, &httpFakeOperator{}, &httpFakeRegistrar{})
 	op := &wakeBusyOperator{httpFakeOperator: &httpFakeOperator{}, entered: make(chan struct{}), resume: make(chan struct{})}
 	s.creator = resident.NewCreator(store, op, httpFakeWaiter{}, &httpFakeRegistrar{}, s.cfg, s.logger)
-	if err := store.CreateContainer(context.Background(), &storage.Container{ID: "busy", Name: "busy", Framework: "codex", Status: "released"}); err != nil {
+	if err := createHTTPFixtureContainer(store, context.Background(), &storage.Container{ID: "busy", Name: "busy", Framework: "codex", Status: "released"}); err != nil {
 		t.Fatal(err)
 	}
 	restarted := make(chan error, 1)
@@ -168,7 +168,7 @@ func TestRetiredSessionDoesNotRegisterContainer(t *testing.T) {
 
 func setWakeTestRefs(t *testing.T, store *storage.Store, id string) {
 	t.Helper()
-	if err := store.SetK8sRefs(context.Background(), id, storage.K8sRefs{Deployment: id, Service: id, ConfigMap: id + "-config", PVCs: []string{id + "-workspace", id + "-codex", id + "-paseo"}, Complete: true, Source: "provisioned"}); err != nil {
+	if err := store.SetK8sRefs(context.Background(), id, storage.K8sRefs{Deployment: id, Service: id, ConfigMap: id + "-config", VolumeClaims: map[string]string{"workspace": id + "-workspace", "codex-home": id + "-codex", "paseo-home": id + "-paseo"}, IdentitySecret: id + "-paseo-identity", Complete: true, Source: "provisioned"}); err != nil {
 		t.Fatal(err)
 	}
 }

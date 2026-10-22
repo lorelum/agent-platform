@@ -59,7 +59,7 @@ func TestAdoptExistingRegistersRunning(t *testing.T) {
 func TestAdoptExistingIdempotentGuard(t *testing.T) {
 	store := openLifecycleStore(t)
 	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-live", Name: "live", Framework: "codex", Status: "running"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-live", Name: "live", Framework: "codex", Status: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	err := AdoptExisting(ctx, store, &fakeOperator{}, &fakeAdoptSource{fakeInspector{spec: adoptSpec()}, &fakeTokenEnsurer{}}, "ctr-live", nil)
