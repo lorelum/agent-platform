@@ -2,12 +2,14 @@
 # llm-gateway-v2 —— Go 自研网关（ADR 0003 / Issue #66）
 # 并行验证期与 nginx 版 llm-gateway 共存；切换 PR（v2 验收后）退役 nginx。
 # stdlib-only 静态二进制（CGO_ENABLED=0，依赖闭包由 internal/gateway/deps_test
-# 机器验证）→ distroless/static-debian12:nonroot（自带 ca-certificates，
+# 机器验证）→ distroless/static-debian13:nonroot（自带 ca-certificates，
 # apiserver https 所需；无 shell，readOnlyRootFilesystem 可用）。
+# debian12 变体的 CA 包停在 20250419~deb12u1，仍放行 Mozilla 已移除的
+# emSign ECC Root CA - G3（F-08）；debian13 变体 148 张证书、与宿主一致。
 # 只 COPY 网关相关源码：gateway 代码变更不触发 control-plane 镜像联动重建。
 # 基础镜像 digest pin（版本清单见 README；digest 由 registry 解析，
 # PR #67 review M2——定版路径的部署物不留浮动 tag）。
-FROM golang:1.26-alpine@sha256:ce864e7223ac17b1775e6fd0b4c0db580c2eb50e7953a427916379e4b92a1628 AS build
+FROM golang:1.26-alpine@sha256:5cb67f19c5e7994dcb80c074f7cfca8aeeada45bbdca035f73df269cefdcce61 AS build
 # GOPROXY 走国内镜像（#150 自托管 runner 提速）；go.sum 校验保证模块内容不变
 ENV GOPROXY=https://goproxy.cn,direct
 WORKDIR /src
@@ -17,7 +19,7 @@ COPY cmd/llm-gateway/ cmd/llm-gateway/
 COPY internal/gateway/ internal/gateway/
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/llm-gateway ./cmd/llm-gateway
 
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:d62067879de890a1def9da0e7766b7d20810a5e5555cef8506b752437d7a3e88
 COPY --from=build /out/llm-gateway /llm-gateway
 USER nonroot:nonroot
 EXPOSE 8080 8081
