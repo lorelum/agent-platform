@@ -1,5 +1,6 @@
-# k3s → RKE2（core-01）迁移 runbook（#193 / ADR 0015）
+# k3s → RKE2（core-01）历史迁移记录（#193 / ADR 0015）
 
+> 本文保留当时的迁移过程；当前部署与凭据配置以[部署说明](../../deploy/baseline/README.md#部署rke2-core-01)为准。
 > 数据迁移 = **方案 B**：只迁 control-plane SQLite，worker 全部重新供给（PVC 不迁）、
 > hostnames 自动按新形态（`ctr-<hex12>.agent.internal.lorelum.com`）派生、手机逐台重配对。
 > 全程单写者纪律：**任何时刻只允许一个 control-plane 写同一 SQLite**。

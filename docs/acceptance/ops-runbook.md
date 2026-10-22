@@ -329,9 +329,10 @@ events --field-selector reason=cert-manager 的事件名`；DNS-01 依赖 Cluste
 ### 启用前置
 
 - 通过现有 `/v1/framework-images` 管理 `pi` 项：repository 指向发布的 `pi-runtime`，tag 使用已完成 main CI 与 release-retag 的不可复用 `baseline-vX.Y`。CP 在准入/受理核验时解析为 linux/amd64 的固定 digest，不新增 per-framework image env。
-- infra-gitops 提供独立的准入命名空间（例如 `execution-admission`），与 worker 命名空间分离；不得为准入探针设置任何网络放行策略。预先生效的 NetworkPolicy 必须同时隔离 ingress 与 egress（包括 DNS），例如空 `podSelector`、`policyTypes: [Ingress, Egress]`、空 ingress/egress。CP 检查匹配探针的全部策略；匹配的任一方向放行规则或缺少 deny-all 都使准入失败。
+- infra-gitops 提供独立的 `agent-admission` 命名空间，与 worker 命名空间分离；不得为准入探针设置任何网络放行策略。预先生效的 NetworkPolicy 必须同时隔离 ingress 与 egress（包括 DNS），例如空 `podSelector`、`policyTypes: [Ingress, Egress]`、空 ingress/egress。CP 检查匹配探针的全部策略；匹配的任一方向放行规则或缺少 deny-all 都使准入失败。
 - CP ServiceAccount 在准入命名空间需要 `pods` 的 create/get/delete 和 `networkpolicies` 的 list 权限。准入 Pod 不挂载 CP/模型/收集密钥，关闭 ServiceAccount token 自动挂载、无 hostNetwork/hostPID，非 root、drop ALL、只读根、seccomp RuntimeDefault；只使用有容量上限的 emptyDir。
-- CP 的单个 registry 元数据响应上限为 4 MiB，读取与重试受 30 秒总超时约束；CP 需要访问 registry（及其认证端点），节点需要能拉取两个镜像；这是控制面/节点的网络权限，不是探针容器的出口。私有 registry 的 CP 读取凭据只能来自 Secret 挂载的标准 Docker config（`DOCKER_CONFIG`）；生产镜像不带 credential helper。节点拉取身份可由准入命名空间的 imagePullSecrets 提供，凭据不得挂进探针容器。
+- CP 通过 `DOCKER_CONFIG=/var/run/agent-platform/registry` 读取 `agents/ghcr-pull` 只读挂载的 `config.json`，用于私有镜像元数据检查；单响应上限 4 MiB，总超时 30 秒，镜像不带 credential helper。
+- kubelet 拉取镜像使用各 Namespace 的 `ghcr-pull`：`agents` 的 `control-plane`、`llm-gateway-v2`、`default` SA，以及 `agent-admission`、`agent-executions` 的 `default` SA 均通过 `imagePullSecrets` 引用。SA 变更只影响新 Pod；凭据不挂入任务容器，也不为拉镜像放宽任务网络策略。统一分发与轮换见 [GHCR 凭据指引](https://github.com/lorelum/infra-gitops/blob/main/docs/ghcr-pull-credential.md)，不依赖节点级 GHCR token。
 - 配置 `CONTROL_PLANE_ADMISSION_NAMESPACE` 与逗号分隔的 `CONTROL_PLANE_ENVIRONMENT_REGISTRIES`（例如 `ghcr.io/example/tasks/`，必须带尾 `/`）。两者必须同时设置且 Kubernetes 已配置；部分配置或非法前缀启动失败。完全未配置时读接口可用，准入写接口返回 `ENVIRONMENT_ADMISSION_UNAVAILABLE`。
 
 ### 登记与重新准入
@@ -344,7 +345,7 @@ events --field-selector reason=cert-manager 的事件名`；DNS-01 依赖 Cluste
 
 ### 发布核验与回滚
 
-- 先落地静态 namespace/policy/RBAC 与 registry 网络权限，再升级 CP 并配置 Pi 映射；已有环境可逐个准入。不手动 publish/push 镜像，沿 ADR 0016 发布链。
+- 先落地静态 namespace/policy/RBAC、registry 网络权限及有效 `ghcr-pull`，再启动 CP 并配置 Pi 映射；空 placeholder 不算凭据就绪。已有环境可逐个准入，不手动 publish/push 镜像，沿 ADR 0016 发布链。
 - **fake 仅验证 API 行为与 Pod spec，不证明 CNI 已隔离。** 启用前须在该命名空间真实验证探针不能连接 DNS、公网、网关或 kube-apiserver，并确认无 token/Secret 挂载；网络策略变更期间停止准入。还须以 glibc+bash、musl、缺 bash 三类实际镜像核验成功/失败分类。
 - CP 异常退出会打断同步准入；Pod deadline 停止探针但不负责物理删除。恢复后先按 `app.kubernetes.io/name=ap-environment-admission` 检查并清理遗留探针，再重新发起准入；不自动重跑。
 - 迁移新增 `environments` 与 `environment_admissions` 两表，不预置环境。回滚 CP 可保留表；停止准入并清理探针后回退配置/镜像，不对运行中 DB 手工执行 down。

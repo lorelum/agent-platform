@@ -70,11 +70,11 @@
 
 前置（一次性）：
 
-1. 节点可拉私有 GHCR 镜像：`/etc/rancher/rke2/registries.yaml` 写 ghcr.io 凭据后 `systemctl restart rke2-server`（节点配置归 infra-clusters 仓库管辖，见 lorelum/infra-clusters#1；重启 = 单节点控制面 1-2 分钟不可用，挑 CI 空闲时段）
+1. 私有镜像凭据由 infra-gitops 分发到 `agents`、`agent-admission`、`agent-executions` 的 `ghcr-pull`，通过各 Namespace 的 ServiceAccount 引用。部署或恢复前须确认有效凭据已落地，不能只检查空占位 Secret；不再配置节点级 GHCR token。配置与轮换见 [GHCR 凭据指引](https://github.com/lorelum/infra-gitops/blob/main/docs/ghcr-pull-credential.md)。
 2. `git clone https://github.com/lorelum/agent-platform`（具 repo 读权限的凭据）
-3. 密钥引导（密钥出库 #22：仓库零密钥，真实 Secret 仅存集群）：
+3. 业务密钥引导（不含上述 GHCR 凭据；真实值仅存集群）：
    `./scripts/bootstrap-secrets.sh --fix`（逐对象逐键；缺哪个列哪个再补，敏感值不回显）
-   轮换 = live patch 零 PR：`kubectl -n agents patch secret <name> -p '{"stringData":{"<key>":"<新值>"}}'`
+   业务密钥轮换 = live patch 零 PR：`kubectl -n agents patch secret <name> -p '{"stringData":{"<key>":"<新值>"}}'`
    （网关键经 Secret watch 热载零重启；happy-secrets 类键需对应 `rollout restart`。
    age/sops 不再用于入库密文；age 保留给离线加密备份）
    跨集群迁移管道（含 jq 元数据清洗）见 `docs/acceptance/rke2-migration.md` 阶段 1.1
