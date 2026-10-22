@@ -153,8 +153,36 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
                 if time.monotonic() >= end:
                     raise TimeoutError(f"worker did not become ready in 60 seconds; supervisor status:\n{status}") from error
                 time.sleep(1)
-        # Exercise real IPC -> supervisorctl -> Paseo -> native Codex model/list.
-        # No model request or external network is needed (--network none in CI).
+        supervisor_pid = process.pid
+        ipc_pid = program_pid("agent-runtime")
+        paseo_pid = program_pid("paseo-daemon")
+        # Real negative activation: the delivered hash matches, but the catalog has no
+        # usable model list. It must be refused before any process operation.
+        invalid = json.dumps({"models": [{"display_name": "invalid-without-slug"}]}).encode()
+        with open(catalog_file + ".next", "wb") as target:
+            target.write(invalid)
+        os.replace(catalog_file + ".next", catalog_file)
+        with socket.create_connection(("127.0.0.1", 4600), timeout=10) as connection:
+            stream = connection.makefile("rwb")
+            for ident, method, params in [
+                (5, "hello", {"protocolVersion": 2, "token": token}),
+                (6, "agent/apply-codex-catalog", {"catalogSHA256": hashlib.sha256(invalid).hexdigest()}),
+            ]:
+                stream.write((json.dumps({"id": ident, "method": method, "params": params}) + "\n").encode())
+                stream.flush()
+                reply = json.loads(stream.readline())
+                assert reply.get("id") == ident, "invalid activation reply id mismatch"
+                if ident == 6:
+                    assert "error" in reply and "result" not in reply, "invalid catalog activation did not fail"
+                else:
+                    assert "error" not in reply, "IPC request rejected"
+        assert program_pid("paseo-daemon") == paseo_pid, "invalid catalog activation restarted Paseo"
+        assert os.path.exists(f"/proc/{paseo_pid}"), "Paseo PID-lock owner did not survive refusal"
+        assert program_pid("agent-runtime") == ipc_pid, "invalid catalog activation restarted IPC"
+        assert process.poll() is None and process.pid == supervisor_pid
+        # Restore a valid fixture, then exercise real IPC -> supervisorctl -> Paseo ->
+        # native Codex model/list. No model request or external network is needed
+        # (--network none in CI).
         model["slug"] = "ap275-smoke-after"
         model["display_name"] = "AP275 after"
         content = json.dumps(catalog).encode()
@@ -164,9 +192,6 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
         marker = home + "/writable-layer-marker"
         with open(marker, "w") as target:
             target.write("preserve")
-        supervisor_pid = process.pid
-        ipc_pid = program_pid("agent-runtime")
-        paseo_pid = program_pid("paseo-daemon")
         with socket.create_connection(("127.0.0.1", 4600), timeout=140) as connection:
             stream = connection.makefile("rwb")
             for ident, method, params in [
@@ -198,7 +223,8 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
         time.sleep(3)
         status = run("supervisorctl", "-c", "/etc/supervisor/supervisord.conf", "status")
         assert all("RUNNING" in line for line in status.splitlines())
-        print("Node 24 / Debian 13 / CLI / supervisor / Paseo-only activation + same-hash retry / stable IPC PID smoke passed")
+        print("Node 24 / Debian 13 / CLI / supervisor / invalid-catalog refusal / "
+              "Paseo-only activation + same-hash retry / stable IPC PID smoke passed")
     except Exception:
         # Bound output and redact ephemeral credentials before exposing child logs.
         log.seek(0, os.SEEK_END)

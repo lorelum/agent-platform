@@ -7,11 +7,9 @@ package resident
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 
-	"github.com/lorelum/agent-platform/internal/agents/codex"
-	"github.com/lorelum/agent-platform/internal/k8s"
+	"github.com/lorelum/agent-platform/internal/paseo"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
@@ -31,52 +29,6 @@ func parseHostnames(t *testing.T, raw string) (hostnames []string, doc map[strin
 		}
 	}
 	return hostnames, doc
-}
-
-func TestDerivePaseoHostnames(t *testing.T) {
-	proj := k8s.ConfigProjection(codex.DefaultConfig())
-	err := derivePaseoHostnames(&proj, "ctr-8ac18cbbc01a", "agent.internal.lorelum.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	hostnames, doc := parseHostnames(t, proj.PaseoConfigJSON)
-	if len(hostnames) != 2 || hostnames[0] != "localhost" || hostnames[1] != "ctr-8ac18cbbc01a.agent.internal.lorelum.com" {
-		t.Fatalf("hostnames 派生不符: %v", hostnames)
-	}
-	// 其他键保留（map 往返不丢 cors/relay/app）
-	daemon := doc["daemon"].(map[string]any)
-	if _, ok := daemon["cors"]; !ok {
-		t.Fatal("daemon.cors 键丢失")
-	}
-	if _, ok := daemon["listen"]; !ok {
-		t.Fatal("daemon.listen 键丢失")
-	}
-	if _, ok := doc["app"]; !ok {
-		t.Fatal("顶层 app 键丢失")
-	}
-}
-
-func TestDerivePaseoHostnamesAdoptedNameNoop(t *testing.T) {
-	proj := k8s.ConfigProjection(codex.DefaultConfig())
-	before := proj.PaseoConfigJSON
-	// 采用名形态（baseline 遗留）不派生——原样透传
-	if err := derivePaseoHostnames(&proj, "codex-worker-1", "agent.internal.lorelum.com"); err != nil {
-		t.Fatal(err)
-	}
-	if proj.PaseoConfigJSON != before {
-		t.Fatal("采用名容器不应被派生改写")
-	}
-}
-
-func TestDerivePaseoHostnamesFailClosed(t *testing.T) {
-	proj := k8s.ConfigProjection{PaseoConfigJSON: `{not-json`}
-	if err := derivePaseoHostnames(&proj, "ctr-8ac18cbbc01a", "agent.internal.lorelum.com"); err == nil {
-		t.Fatal("非法 JSON 应报错")
-	}
-	proj = k8s.ConfigProjection{PaseoConfigJSON: `{"version":1}`}
-	if err := derivePaseoHostnames(&proj, "ctr-8ac18cbbc01a", "agent.internal.lorelum.com"); err == nil || !strings.Contains(err.Error(), "daemon") {
-		t.Fatalf("缺 daemon 对象应 fail-closed 报错, got %v", err)
-	}
 }
 
 // TestWorkerSpecDerivesPaseoHostnames 装配级：cfg 启用 → workerSpec 投影
@@ -114,7 +66,24 @@ func TestWorkerSpecDerivesPaseoHostnames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec2.Config.PaseoConfigJSON != codex.DefaultConfig().PaseoConfigJSON {
+	if spec2.Config.PaseoConfigJSON != paseo.DefaultConfig() {
 		t.Fatalf("未启用时投影应与默认模板一致（golden 零漂移口径），got %s", spec2.Config.PaseoConfigJSON)
+	}
+}
+
+func TestWorkerSpecAdoptedNameKeepsPaseoConfig(t *testing.T) {
+	store := openLifecycleStore(t)
+	creator := NewCreator(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	creator.cfg.PaseoExposureEnabled = true
+	creator.cfg.PaseoDomainSuffix = "agent.internal.lorelum.com"
+	spec, err := creator.workerSpec(context.Background(), storage.Container{
+		ID: "codex-worker-1", Name: "legacy", Framework: "codex", Status: "running",
+		K8sRefsJSON: fixtureTargetJSON(t),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Config.PaseoConfigJSON != paseo.DefaultConfig() {
+		t.Fatal("adopted names must not derive a new Paseo hostname")
 	}
 }

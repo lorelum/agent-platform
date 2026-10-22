@@ -2,23 +2,21 @@ package codex
 
 import (
 	"embed"
+	"encoding/json"
 	"fmt"
 )
 
 //go:embed defaults/*
 var defaultFiles embed.FS
 
-// Config contains prepared resident configuration bytes, without cluster or storage types.
+// Config contains prepared native Codex configuration bytes, without cluster or storage types.
 type Config struct {
-	ConfigTOML        string
-	ModelCatalogJSON  string
-	PaseoConfigJSON   string
-	DesiredConfigJSON string
+	ConfigTOML       string
+	ModelCatalogJSON string
 }
 
-// DefaultConfig 返回与 deploy/baseline/config 对齐的基础配置。
-// M2-f 接入动态投影后，这些文件仅作为 fallback；baseline 变更时必须同步更新
-// internal/agents/codex/defaults/ 下的 embed 副本。
+// DefaultConfig 返回与 deploy/baseline/config 对齐的 Codex 原生基础配置。
+// baseline 变更时必须同步更新 internal/agents/codex/defaults/ 下的 embed 副本。
 func DefaultConfig() Config {
 	read := func(name string) string {
 		data, err := defaultFiles.ReadFile("defaults/" + name)
@@ -28,18 +26,16 @@ func DefaultConfig() Config {
 		return string(data)
 	}
 	return Config{
-		ConfigTOML:        read("codex-config.toml"),
-		ModelCatalogJSON:  read("model-catalog.json"),
-		PaseoConfigJSON:   read("paseo-config.json"),
-		DesiredConfigJSON: "{}",
+		ConfigTOML:       read("codex-config.toml"),
+		ModelCatalogJSON: read("model-catalog.json"),
 	}
 }
 
-// PrepareConfig renders native bytes from platform-provided values. An absent
-// profile uses the pinned defaults; an explicitly bound invalid profile fails.
-func PrepareConfig(desiredJSON string, catalogData *string) (Config, error) {
+// PrepareConfig renders native Codex bytes from the bound catalog profile. An
+// absent profile uses the pinned defaults; an explicitly bound invalid profile
+// fails closed (no silent fallback to baseline).
+func PrepareConfig(catalogData *string) (Config, error) {
 	config := DefaultConfig()
-	config.DesiredConfigJSON = desiredJSON
 	if catalogData == nil {
 		return config, nil
 	}
@@ -52,4 +48,17 @@ func PrepareConfig(desiredJSON string, catalogData *string) (Config, error) {
 		return Config{}, err
 	}
 	return config, nil
+}
+
+// ValidateCatalogJSON 判定 ConfigMap 中 model catalog 内容可否解析：空串允许
+// （该键可缺省），非空必须是合法 JSON。仅语法判定，不校验模型条目 schema
+// （条目语义由 catalog profile 全深度校验负责）。
+func ValidateCatalogJSON(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if !json.Valid([]byte(raw)) {
+		return fmt.Errorf("%w: model catalog 不是合法 JSON", ErrInvalidSpec)
+	}
+	return nil
 }

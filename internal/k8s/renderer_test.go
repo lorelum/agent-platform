@@ -251,25 +251,6 @@ func TestRenderSecretRefs(t *testing.T) {
 	}
 }
 
-// TestRenderConfigMapKeys 四键固定 + 原样透传。
-func TestRenderConfigMapKeys(t *testing.T) {
-	spec := testSpec()
-	bundle, err := renderWorker(spec)
-	if err != nil {
-		t.Fatalf("renderWorker: %v", err)
-	}
-	data := bundle.ConfigMap.Data
-	if len(data) != 4 {
-		t.Fatalf("ConfigMap keys = %v，应为四键", data)
-	}
-	if data[CMKeyConfigTOML] != spec.Config.ConfigTOML ||
-		data[CMKeyModelCatalogJSON] != spec.Config.ModelCatalogJSON ||
-		data[CMKeyPaseoConfigJSON] != spec.Config.PaseoConfigJSON ||
-		data[CMKeyDesiredConfigJSON] != spec.Config.DesiredConfigJSON {
-		t.Errorf("ConfigMap data 未原样透传: %+v", data)
-	}
-}
-
 // TestRenderRegistryPortRepository registry host:port 形态合法（':' 在最后
 // 一个 '/' 之前，不是 tag——review #82 F4 的正向边界）。
 func TestRenderRegistryPortRepository(t *testing.T) {
@@ -317,8 +298,6 @@ func TestRenderInvalidSpec(t *testing.T) {
 		{"secret 名带冒号", func(s *WorkerSpec) { s.SecretRefs[0].SecretName = "happy-secrets:evil" }},
 		{"secret 名非法字符", func(s *WorkerSpec) { s.SecretRefs[0].SecretName = "Happy_Secrets" }},
 		{"secret key 含空格", func(s *WorkerSpec) { s.SecretRefs[0].Key = "bad key" }},
-		{"catalog JSON 非法", func(s *WorkerSpec) { s.Config.ModelCatalogJSON = "{broken" }},
-		{"desired config JSON 非法", func(s *WorkerSpec) { s.Config.DesiredConfigJSON = "{broken" }},
 	}
 	for _, tc := range cases {
 		spec := testSpec()
@@ -326,19 +305,6 @@ func TestRenderInvalidSpec(t *testing.T) {
 		if _, err := renderWorker(spec); err == nil {
 			t.Errorf("%s：期望 ErrInvalidSpec/ErrUnsupportedFramework，实际成功", tc.name)
 		}
-	}
-}
-
-// TestRenderEmptyConfigAllowed 空配置合法（ConfigMap 四键恒存在，值为空串）。
-func TestRenderEmptyConfigAllowed(t *testing.T) {
-	spec := testSpec()
-	spec.Config = ConfigProjection{}
-	bundle, err := renderWorker(spec)
-	if err != nil {
-		t.Fatalf("空 config 应可渲染: %v", err)
-	}
-	if len(bundle.ConfigMap.Data) != 4 {
-		t.Errorf("空 config 时 ConfigMap keys = %v，四键应恒存在", bundle.ConfigMap.Data)
 	}
 }
 

@@ -529,15 +529,6 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 	if err != nil {
 		return k8s.WorkerSpec{}, err
 	}
-	// paseo hostnames 白名单派生（#127）：启用暴露面时 daemon 的 DNS
-	// rebinding 白名单必须含 ctr-<hex12>.<域>——vhost 透传 Host，白名单
-	// 不在列 daemon 即拒收（供给链断点，issue 审查项）。首启语义：config.json
-	// 仅在 PVC 不存在时初始化，存量容器不回写（发布说明提示）。
-	if c.cfg != nil && c.cfg.PaseoExposureEnabled {
-		if err := derivePaseoHostnames(&projection, container.ID, c.cfg.PaseoDomainSuffix); err != nil {
-			return k8s.WorkerSpec{}, fmt.Errorf("paseo hostnames: %w", err)
-		}
-	}
 	secretName := "happy-secrets"
 	namespace := "agents"
 	if c.cfg != nil {
@@ -861,32 +852,6 @@ var containerIDHexRe = regexp.MustCompile(`^ctr-([0-9a-f]{12})$`)
 // ADR 0015）。vhost 分发正则与本派生共用此前缀（internal/http 引用，
 // 防两处漂移）。
 const PaseoHostnamePrefix = "ctr-"
-
-// derivePaseoHostnames 启用暴露面时把 paseo-config.json 的 daemon.hostnames
-// 替换为 [localhost, ctr-<hex12>.<suffix>]（map 往返保留其他键；替换而非
-// 追加——默认模板的历史值不残留）。采用名形态容器（如 baseline 遗留
-// codex-worker-1，非 ctr-hex12）不派生（fail-soft：该形态不参与新暴露面）。
-func derivePaseoHostnames(p *k8s.ConfigProjection, containerID, domainSuffix string) error {
-	m := containerIDHexRe.FindStringSubmatch(containerID)
-	if m == nil {
-		return nil
-	}
-	var doc map[string]any
-	if err := json.Unmarshal([]byte(p.PaseoConfigJSON), &doc); err != nil {
-		return fmt.Errorf("parse paseo-config.json: %w", err)
-	}
-	daemon, ok := doc["daemon"].(map[string]any)
-	if !ok {
-		return fmt.Errorf("paseo-config.json 缺 daemon 对象（形态意外，fail-closed 不静默跳过）")
-	}
-	daemon["hostnames"] = []string{"localhost", PaseoHostnamePrefix + m[1] + "." + domainSuffix}
-	out, err := json.Marshal(doc)
-	if err != nil {
-		return fmt.Errorf("marshal paseo-config.json: %w", err)
-	}
-	p.PaseoConfigJSON = string(out)
-	return nil
-}
 
 func newContainerID() (string, error) {
 	var raw [6]byte

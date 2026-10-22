@@ -10,9 +10,11 @@ cmd/llm-gateway/       Go 模型网关数据面与管理面
 internal/config/      env 配置（fail-closed）
 internal/http/        认证、containers/catalog/gateway 运维 API
 internal/storage/     SQLite 资源元数据、catalog、审计与 goose 迁移
+internal/agents/codex/ Codex 原生配置、catalog 准备与激活确认
+internal/paseo/       公共 Paseo 配置语义与身份
 internal/workerops/     TCP 运维 IPC 通道；stdio 本地开发子进程管理
-internal/resident/   创建、独立 wake、release/restart/purge 与资源对拍
-internal/k8s/         client-go 供给、保留资源恢复与归属校验
+internal/resident/    平台 desired、镜像/资源选择及原生配置组合；资源生命周期与对拍
+internal/k8s/         已准备文件投射、client-go 供给、保留资源恢复与归属校验
 internal/gateway/     网关代理、配置与 Secret 热载
 workers/resident/      公共常驻基座、初始化、supervisor 与组合冒烟
 agents/codex/resident/ Codex 独立程序资产、导出入口与专属依赖锁
@@ -32,13 +34,16 @@ React 运维控制台 → Go control-plane → Kubernetes worker 生命周期
                               ▼
                       TS worker 运维 runtime
                         ├─ 已认证 IPC 通道诊断
-                        └─ Codex catalog 下发、Paseo 进程操作与模型可见性确认
+                        ├─ 公共 Paseo 进程操作（paseo/restart.ts）
+                        └─ Codex 文件确认、原生模型查询与可见性确认
 Paseo 客户端 ─────→ Paseo daemon → 原生 agent 会话（worker PVC 保存历史）
 ```
 
 CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 worker 的算力，异步 `released→creating→running`；running 表示 Kubernetes 就绪及运维 IPC 握手成功，不保证原生交互健康。`agent/status` 仅报告已认证 IPC 连接，不表示原生交互健康。catalog 激活失败不自动重建 Pod；升级/回退边界见 [ADR 0023](docs/adr/0023-paseo-resident-catalog.md)。会话治理退出与历史决策边界见 [ADR 0018](docs/adr/0018-retire-cp-sessions.md)。
 
 目录与依赖边界的目标及迁移对应见 [ADR 0024](docs/adr/0024-agent-module-boundaries.md)。该决策已确认；常驻与临时路径的实施和验收分别由 #279、#280 跟踪，不改变运行契约。
+
+配置所有权：Codex 模块只准备 `config.toml` 和 `model-catalog.json`；Paseo 模块拥有 daemon 默认配置与 hostname JSON 语义；resident 决定平台 hostname、组合原生结果和平台 desired；Kubernetes 只投射准备好的内容。纳管读回的原生 JSON 仍由对应所有者校验语法，平台 desired 仍由存储入口校验；失败不登记、不修改集群资源。公共 Paseo 重启不包含 Codex 模型确认，catalog 激活仍须完成文件 SHA、重启和原生模型可见性确认。
 
 ## 存储升级注意事项
 
