@@ -156,7 +156,7 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / framework_images�
 | paseo CLI（v1.3 新增） | `@getpaseo/cli@0.7.2` | paseo daemon 接入 worker（#33，方案 A）；真源 `../../agents/codex/worker-package.json` |
 | codex/paseo 传递依赖 | `../../agents/codex/worker-package-lock.json` 全图锁定（含 integrity） | `npm install --package-lock-only` 生成；镜像内 `npm ci` 精确安装 |
 | 封装版本（本仓镜像） | git tag（如 `baseline-v1.0`），CI 双打 `main` + `sha-<short>` | 发布流见 ci.yml（retag 复用 main 产物） |
-| llm-gateway-v2 基础镜像 | `golang:1.26-alpine@sha256:ce864e72…`（builder）、`gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872…`（runtime） | Docker Hub / gcr.io registry 解析（PR #67 review M2；static 含 ca-certificates 供 apiserver https） |
+| llm-gateway-v2 基础镜像 | `golang:1.26-alpine@sha256:5cb67f19…`（builder，go1.26.10）、`gcr.io/distroless/static-debian13:nonroot@sha256:d6206787…`（runtime） | Docker Hub / gcr.io registry 解析（PR #67 review M2；static 含 ca-certificates 供 apiserver https）。builder 旧 digest `ce864e72…` 产出 go1.26.8，低于 CVE-2026-111943 要求的 1.26.10；runtime 旧 digest `afa5c872…` 为 debian12 分支，CA 包停在 20250419~deb12u1 仍放行 emSign ECC Root CA - G3（F-08），debian13 变体 148 张证书与宿主一致 |
 
 ## 关键注意
 
