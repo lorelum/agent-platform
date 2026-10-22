@@ -99,8 +99,7 @@ print('legacy identity removed or already absent')
 本地镜像验证：
 
 ```sh
-PASEO_IDENTITY_TEST_IMAGE=agent-platform/codex-worker:ci \
+PASEO_IDENTITY_TEST_IMAGE=agent-platform/resident-worker:ci \
+PASEO_IDENTITY_TEST_ASSETS_IMAGE=agent-platform/codex-assets:ci \
   go test -v ./internal/paseo -run '^TestIdentityImage$' -count=1
-PASEO_IDENTITY_TEST_IMAGE=agent-platform/codex-worker:ci \
-  python3 -B -m unittest discover -s deploy/tools -p '*_test.py' -v
 ```

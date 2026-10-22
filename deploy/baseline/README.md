@@ -45,10 +45,11 @@
 
 | 文件/目录 | 说明 |
 | --- | --- |
-| `../../agents/codex/resident/Dockerfile` | node:24-trixie-slim digest pin + supervisord + bubblewrap；依赖经 worker-package*.json lockfile 全图安装（**控制面供给的 worker 镜像构建线，保留**） |
-| `../../agents/codex/worker-package.json` / `../../agents/codex/worker-package-lock.json` | codex/paseo 依赖图真源（npm ci 精确安装；版本变更改 package 后重新生成 lock） |
+| `../../workers/resident/Dockerfile` | `resident-worker` 公共基座：Node 24 / Debian 13、Paseo、supervisor 与公共 TS runtime；仓库根构建上下文 |
+| `../../agents/codex/resident/Dockerfile` | `codex-assets` 固定程序资产；普通 init 导出完整 npm prefix 到临时程序卷；仓库根构建上下文 |
+| `../../workers/resident/worker-package*.json` / `../../agents/codex/resident/worker-package*.json` | 公共 Paseo 与专属 Codex 各自唯一依赖/锁；npm ci 精确安装，不重复维护 |
 | `../platform/Dockerfile.llm-gateway-v2` | Go 网关 v2 镜像（stdlib-only 二进制 + distroless 运行时，digest pin；ADR 0003；nginx 版已退役） |
-| `../../agents/codex/supervisord.conf` | 双实例进程拓扑定义（codex-app-server / paseo-daemon）——worker 镜像内容（改 = 镜像内容变更，走 SOP） |
+| `../../workers/resident/supervisord.conf` / `resident-start` | 公共进程拓扑（Paseo / 运维 IPC）及首次配置初始化 |
 | `config/codex-config.toml` | codex 配置参照（`internal/agents/codex/defaults/` embed 副本的对源；控制面投影用 embed 副本） |
 | `config/model-catalog.json` | codex 模型目录参照（同上，embed 对源；网关自定义模型窗口/思考档位） |
 | `config/paseo-config.json` | paseo daemon 配置模板（同上，embed 对源） |
@@ -147,14 +148,14 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / framework_images�
 
 ## 版本 pin 清单
 
-项目 Node 基线统一为 24：本地开发按根目录 `.nvmrc` 选择版本，CI 使用 Node 24，worker builder/runtime 固定同一 Debian 13 镜像 digest。PR CI 在最终 worker 镜像内检查 CLI、supervisord、Paseo health 和 runtime IPC；这不替代生产配对、语音模型与集群沙箱验收。
+项目 Node 基线统一为 24：本地开发按根目录 `.nvmrc` 选择版本，CI 使用 Node 24，公共基座和 Codex 资产固定同一 Debian 13 镜像 digest。PR CI 实际执行资产 init → 临时程序卷 → 公共基座，验证原生 Codex 模型目录、IPC 认证和 catalog 激活；这不替代生产配对、语音模型、集群切换与恢复验收。
 
 | 项 | 值 | 出处 |
 | --- | --- | --- |
 | node 基础镜像 | `node:24-trixie-slim@sha256:8ec5d755…`（worker builder/runtime，Debian 13） | Docker Hub registry 解析 |
-| codex CLI（上游版本） | `@openai/codex@0.153.4`（v1.3 起；0.147 为 v1.1 及以前） | VPS 运行版本采集（= AP-03 实测版本）；真源 `../../agents/codex/worker-package.json`；paseo 0.7.2 兼容线 spike 验证 |
-| paseo CLI（v1.3 新增） | `@getpaseo/cli@0.7.2` | paseo daemon 接入 worker（#33，方案 A）；真源 `../../agents/codex/worker-package.json` |
-| codex/paseo 传递依赖 | `../../agents/codex/worker-package-lock.json` 全图锁定（含 integrity） | `npm install --package-lock-only` 生成；镜像内 `npm ci` 精确安装 |
+| codex CLI（上游版本） | `@openai/codex@0.153.4`（沿用原锁版本） | 真源 `../../agents/codex/resident/worker-package.json` |
+| paseo CLI | `@getpaseo/cli@0.7.2`（沿用原锁版本） | 真源 `../../workers/resident/worker-package.json` |
+| 传递依赖 | 两层各自的 `worker-package-lock.json` 全图锁定（含 integrity） | 正常 npm 锁生成；镜像内 npm ci 精确安装 |
 | 封装版本（本仓镜像） | git tag（如 `baseline-v1.0`），CI 双打 `main` + `sha-<short>` | 发布流见 ci.yml（retag 复用 main 产物） |
 | llm-gateway-v2 基础镜像 | `golang:1.26-alpine@sha256:ce864e72…`（builder）、`gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872…`（runtime） | Docker Hub / gcr.io registry 解析（PR #67 review M2；static 含 ca-certificates 供 apiserver https） |
 
@@ -177,8 +178,8 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / framework_images�
 - 镜像 tag 策略（v2.15 起三线统一；worker 线此前为 digest pin + 事后回填，已随该版退役；ADR 0016 后三线 manifest 全在 infra-gitops，本仓只剩 builder Dockerfile 与代码）：
   - **网关线（ADR 0016 后）**：manifest 与 image tag pin 均在 infra-gitops `apps/prod/agents/llm-gateway-v2.yaml`。网关镜像内容变更（Dockerfile.llm-gateway-v2 / cmd/llm-gateway / internal/gateway）走双仓发布链：本仓 PR → tag → retag → infra-gitops bump PR 改 image tag（#52/#54/#59 三次补漏教训的"变更必须伴随 tag 前进"语义，由 bump PR 承载）。
   - **CP 线（ADR 0016 后）**：CP manifest 已移库 infra-gitops——本仓 PR 只管代码；merge + retag 后在 infra-gitops 侧 bump `control-plane` image tag（双仓 SOP）。
-  - **worker 线（#206 配置内化）**：无 worker manifest（#110）；期望态为 CP SQLite `framework_images`，不再经 `CONTROL_PLANE_WORKER_IMAGE_REPOSITORY` / `CONTROL_PLANE_WORKER_IMAGE_TAG` 环境变量配置。worker 镜像构建与共享 `baseline-vX.Y` tag 纪律不变；登记映射不代表实现该框架 runtime adapter。
-  - 共同顺序：发布 PR → merge → main CI 绿 → `git tag` → release-retag（零重建）→ CP/网关有变更时 infra-gitops bump；worker 有变更时通过管理 API 更新框架映射。worker-only 升级不触碰静态面、不重启 CP。
+  - **常驻资产线（#303 / #304）**：不再构建/发布一体 `codex-worker`，由 `resident-worker` 基座与 `codex-assets` 独立交付；完整发布且组合冒烟成功后，release run 才上传完整候选 artifact。单个 tag 存在不构成候选；不得从 `framework_images` 拼装常驻目标。Pi execution 的映射边界不变。
+  - 共同顺序：发布 PR → merge → main CI 绿 → 不可复用 baseline tag → release-retag → CP/网关有变更时 infra-gitops bump；常驻使用该成功 run 的完整候选 artifact，经 #304 受信入口一次登记。登记不更新旧实例。
 - 定版打 tag 前置条件：tag 指向的 commit 其 main CI 须已完成（CI 会把该 commit 的 `sha-<short>` 镜像复制为 `baseline-*` tag，零重建；main CI 未跑完或产物缺失时 tag run 显式失败）。
-- **worker 镜像升级路径（#206，DB 期望态）**：镜像相关内容（agents/codex/resident/Dockerfile / supervisord.conf / worker-package*）→ 本仓 PR → merge / CI → 不可复用的 `baseline-vX.Y` tag → release-retag → 管理 API 更新该框架 repository/tag。这是**该框架全部受管 worker**的期望态变更：running 在后续 60s reconcile 中滚动；released 更新模板但保持 0 副本。HTTP 200 仅证明 DB 提交，不证明 rollout 完成，需核对实际 pod image、副本与 IPC。**反模式：`kubectl set image` / `kubectl edit` worker 镜像**——下一轮会按 DB 映射修回；纳管镜像不同的 worker 也会按该全局映射收敛，不自动改写映射。
+- **常驻交付前提**：基座、Codex 资产及完整发布清单全部成功，再拉取实际 release 引用并执行组合冒烟，才交付 `resident-candidate-<baseline-tag>/resident-candidate.json`。任一步失败不交付半组、不改变原候选；固定 JSON 与命令见 [资产构建说明](../../agents/codex/resident/README.md)。显式整组更新、旧实例维护切换和数据/身份核对见 [运维手册](../../docs/acceptance/ops-runbook.md)（#304 所有）；不得把发布或 CP 升级当作维护确认。
   > 历史（digest pin 时代，v2.14 及以前）：期望态 env 为 `CONTROL_PLANE_WORKER_IMAGE_DIGEST`，tag 打完后需从 CI run 产物复制权威 64 位 digest 再回填 manifest（手抄日志易截断，live 踩过）——回填必须随下一个发布 PR 提交。该环节已随 tag pin 退役，事故形态（截断 digest 被启动校验拒收）一并消灭。
