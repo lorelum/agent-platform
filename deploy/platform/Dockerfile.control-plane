@@ -12,8 +12,10 @@ COPY internal/ internal/
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/control-plane ./cmd/control-plane \
     && mkdir -p /out/data
 
-# 沿用网关线已固定的 static 基础镜像：含系统 CA，不带 Node 或 shell。
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+# 沿用网关线的 static 基础镜像：含系统 CA，不带 Node 或 shell。
+# debian12 变体的 CA 包停在 20250419~deb12u1，仍放行 Mozilla 已移除的
+# emSign ECC Root CA - G3（F-08）；debian13 变体 148 张证书、与宿主一致。
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:d62067879de890a1def9da0e7766b7d20810a5e5555cef8506b752437d7a3e88
 WORKDIR /app
 COPY --from=go-builder /out/control-plane /usr/local/bin/control-plane
 COPY --from=go-builder --chown=1000:1000 /out/data /data
