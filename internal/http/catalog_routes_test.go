@@ -117,10 +117,10 @@ func TestActivateCatalogProfileRoute(t *testing.T) {
 	reg := &httpFakeRegistrar{}
 	s, store := newCreatorTestServer(t, op, reg)
 	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "c-run", Name: "r", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
+	if err := createHTTPFixtureContainer(store, ctx, &storage.Container{ID: "c-run", Name: "r", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "c-creating", Name: "c", Framework: "codex", Status: "creating", ConfigJSON: "{}"}); err != nil {
+	if err := createHTTPFixtureContainer(store, ctx, &storage.Container{ID: "c-creating", Name: "c", Framework: "codex", Status: "creating", ConfigJSON: "{}"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.CreateCatalogProfile(ctx, &storage.CatalogProfile{ID: "prof-1", Framework: "codex", Name: "direct", DataJSON: `{"entries":[{"displayName":"GPT-5.6","model":"gpt-5.6-luna","contextWindow":400000,"reasoningLevels":["low","medium","high"]}]}`}); err != nil {
@@ -165,7 +165,7 @@ func TestGetCatalogActivationRoute(t *testing.T) {
 	reg := &httpFakeRegistrar{}
 	s, store := newCreatorTestServer(t, op, reg)
 	ctx := context.Background()
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "c-run", Name: "r", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
+	if err := createHTTPFixtureContainer(store, ctx, &storage.Container{ID: "c-run", Name: "r", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -294,7 +294,7 @@ func TestNativeCatalogErrorsKeepHTTPContract(t *testing.T) {
 	if err := store.CreateCatalogProfile(ctx, &storage.CatalogProfile{ID: "prof-invalid", Framework: "codex", Name: "invalid", DataJSON: invalid}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "c-invalid", Name: "invalid", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
+	if err := createHTTPFixtureContainer(store, ctx, &storage.Container{ID: "c-invalid", Name: "invalid", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ path, body string }{

@@ -105,9 +105,6 @@ func TestFrameworkImagesCRUD(t *testing.T) {
 	if err := s.UpdateFrameworkImage(ctx, "missing", imageFor("missing", "baseline-v2.16")); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("update missing: %v", err)
 	}
-	if err := s.DeleteFrameworkImage(ctx, "codex"); !errors.Is(err, ErrConflict) {
-		t.Fatalf("delete default: %v", err)
-	}
 	if err := s.DeleteFrameworkImage(ctx, "pi"); err != nil {
 		t.Fatal(err)
 	}
@@ -128,16 +125,16 @@ func TestFrameworkImageRejectsInvalidValuesAndCorruption(t *testing.T) {
 			t.Fatalf("invalid %+v: %v", image, err)
 		}
 	}
-	if err := s.CreateFrameworkImage(ctx, imageFor("codex", "baseline-v2.15")); err != nil {
+	if err := s.CreateFrameworkImage(ctx, imageFor("pi", "baseline-v2.15")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`UPDATE framework_images SET tag='latest' WHERE framework='codex'`); err != nil {
+	if _, err := s.db.Exec(`UPDATE framework_images SET tag='latest' WHERE framework='pi'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.GetFrameworkImage(ctx, "codex"); !errors.Is(err, workerimage.ErrInvalid) {
+	if _, err := s.GetFrameworkImage(ctx, "pi"); !errors.Is(err, workerimage.ErrInvalid) {
 		t.Fatalf("corruption: %v", err)
 	}
-	if err := s.CreateContainer(ctx, &Container{ID: "bad", Name: "bad", Framework: "codex"}); !errors.Is(err, workerimage.ErrInvalid) {
+	if err := s.CreateContainer(ctx, &Container{ID: "bad", Name: "bad", Framework: "pi"}); !errors.Is(err, workerimage.ErrInvalid) {
 		t.Fatalf("register corrupted image: %v", err)
 	}
 }

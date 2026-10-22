@@ -77,21 +77,23 @@ func (b *renderedBundle) refs(namespace string) ObjectRefs {
 		pvcs[i] = p.Name
 	}
 	return ObjectRefs{
-		Namespace:   namespace,
-		ContainerID: b.Deployment.Labels[LabelContainerID],
-		Deployment:  b.Deployment.Name,
-		Service:     b.Service.Name,
-		ConfigMap:   b.ConfigMap.Name,
-		PVCs:        pvcs,
-		Secret:      IPCSecretName(b.Deployment.Labels[LabelContainerID]),
+		Namespace:      namespace,
+		ContainerID:    b.Deployment.Labels[LabelContainerID],
+		Deployment:     b.Deployment.Name,
+		Service:        b.Service.Name,
+		ConfigMap:      b.ConfigMap.Name,
+		PVCs:           pvcs,
+		VolumeClaims:   volumeClaims(b.Deployment.Spec.Template.Spec.Volumes),
+		IdentitySecret: PaseoIdentitySecretName(b.Deployment.Labels[LabelContainerID]),
+		Secret:         IPCSecretName(b.Deployment.Labels[LabelContainerID]),
 	}
 }
 
 // pvcDefs 固定顺序对应 workspace、codex-home、paseo-home 三个卷角色。
-var pvcDefs = []struct{ suffix, storage string }{
-	{"-workspace", pvcWorkspaceStorage},
-	{"-codex", pvcCodexStorage},
-	{"-paseo", pvcPaseoStorage},
+var pvcDefs = []struct{ role, suffix, storage string }{
+	{"workspace", "-workspace", pvcWorkspaceStorage},
+	{"codex-home", "-codex", pvcCodexStorage},
+	{"paseo-home", "-paseo", pvcPaseoStorage},
 }
 
 func configMapName(containerID string) string { return containerID + "-config" }
@@ -107,6 +109,8 @@ func DefaultRefs(namespace, containerID string) ObjectRefs {
 		Namespace: namespace, ContainerID: containerID,
 		Deployment: containerID, Service: containerID, ConfigMap: configMapName(containerID),
 		PVCs: pvcs, Secret: IPCSecretName(containerID),
+		VolumeClaims:   map[string]string{"workspace": containerID + "-workspace", "codex-home": containerID + "-codex", "paseo-home": containerID + "-paseo"},
+		IdentitySecret: PaseoIdentitySecretName(containerID),
 	}
 }
 
@@ -157,18 +161,14 @@ func renderWorker(spec WorkerSpec) (*renderedBundle, error) {
 		dep.Spec.Selector.MatchLabels[LabelWorker] = refs.Deployment
 		svc.Spec.Selector[LabelWorker] = refs.Deployment
 		for i := range pvcs {
-			pvcs[i].Name = refs.PVCs[i]
+			pvcs[i].Name = refs.VolumeClaims[pvcDefs[i].role]
 		}
 		for i := range dep.Spec.Template.Spec.Volumes {
 			v := &dep.Spec.Template.Spec.Volumes[i]
-			switch v.Name {
-			case "workspace":
-				v.PersistentVolumeClaim.ClaimName = refs.PVCs[0]
-			case "codex-home":
-				v.PersistentVolumeClaim.ClaimName = refs.PVCs[1]
-			case "paseo-home":
-				v.PersistentVolumeClaim.ClaimName = refs.PVCs[2]
-			case "codex-config":
+			if v.PersistentVolumeClaim != nil {
+				v.PersistentVolumeClaim.ClaimName = refs.VolumeClaims[v.Name]
+			}
+			if v.ConfigMap != nil {
 				v.ConfigMap.Name = refs.ConfigMap
 			}
 		}
@@ -192,6 +192,16 @@ func validateSpec(spec *WorkerSpec) error {
 	}
 	if err := workerimage.Validate(spec.Image.Repository, spec.Image.Tag); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidSpec, err)
+	}
+	if len(spec.AgentImages) != 1 {
+		return fmt.Errorf("%w: resident requires codex asset", ErrInvalidSpec)
+	}
+	asset, ok := spec.AgentImages["codex"]
+	if !ok {
+		return fmt.Errorf("%w: resident requires codex asset", ErrInvalidSpec)
+	}
+	if err := workerimage.Validate(asset.Repository, asset.Tag); err != nil {
+		return fmt.Errorf("%w: codex asset: %w", ErrInvalidSpec, err)
 	}
 	for _, q := range []struct{ what, val string }{
 		{"requests.cpu", spec.Resources.Requests.CPU},
@@ -262,6 +272,7 @@ type deploymentParams struct {
 	PaseoIdentityFilename string
 	ID                    string
 	Image                 string
+	CodexImage            string
 	CPURequest            string
 	MemoryRequest         string
 	CPULimit              string
@@ -277,6 +288,7 @@ func renderDeployment(spec WorkerSpec) (appsv1.Deployment, error) {
 		PaseoIdentityFilename: paseo.IdentityFilename,
 		ID:                    spec.ContainerID,
 		Image:                 spec.Image.Repository + ":" + spec.Image.Tag,
+		CodexImage:            spec.AgentImages["codex"].Repository + ":" + spec.AgentImages["codex"].Tag,
 		CPURequest:            spec.Resources.Requests.CPU,
 		MemoryRequest:         spec.Resources.Requests.Memory,
 		CPULimit:              spec.Resources.Limits.CPU,
@@ -359,4 +371,14 @@ func renderPVCs(spec WorkerSpec) ([]corev1.PersistentVolumeClaim, error) {
 		pvcs = append(pvcs, pvc)
 	}
 	return pvcs, nil
+}
+
+func volumeClaims(volumes []corev1.Volume) map[string]string {
+	claims := make(map[string]string)
+	for _, volume := range volumes {
+		if volume.PersistentVolumeClaim != nil {
+			claims[volume.Name] = volume.PersistentVolumeClaim.ClaimName
+		}
+	}
+	return claims
 }

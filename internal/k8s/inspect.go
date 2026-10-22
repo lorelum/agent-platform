@@ -29,6 +29,33 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (WorkerS
 		return WorkerSpec{}, fmt.Errorf("%w: deployment %s 无容器定义", ErrInvalidSpec, containerID)
 	}
 	ctn := dep.Spec.Template.Spec.Containers[0]
+	refs := ObjectRefs{Namespace: c.namespace, ContainerID: containerID, Deployment: dep.Name, VolumeClaims: volumeClaims(dep.Spec.Template.Spec.Volumes), Secret: IPCSecretName(containerID)}
+	refs.VolumeClaims, err = residentVolumeClaims(dep.Spec.Template.Spec)
+	if err != nil {
+		return WorkerSpec{}, err
+	}
+	for _, volume := range dep.Spec.Template.Spec.Volumes {
+		if volume.ConfigMap != nil {
+			refs.ConfigMap = volume.ConfigMap.Name
+		}
+		if volume.Name == paseoIdentityVolume && volume.Secret != nil {
+			refs.IdentitySecret = volume.Secret.SecretName
+		}
+	}
+	services, err := c.clientset.CoreV1().Services(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: LabelWorker + "=" + dep.Name})
+	if err != nil {
+		return WorkerSpec{}, fmt.Errorf("inspect service: %w", err)
+	}
+	if len(services.Items) != 1 {
+		return WorkerSpec{}, fmt.Errorf("%w: unique service reference required", ErrIncomplete)
+	}
+	refs.Service = services.Items[0].Name
+	agentImages := make(map[string]ImageSpec)
+	for _, init := range dep.Spec.Template.Spec.InitContainers {
+		if init.Name == "codex-assets" {
+			agentImages["codex"] = splitImage(init.Image)
+		}
+	}
 
 	// 镜像拆分 repo:tag（tag 载体 = 最后一个 '/' 之后的 ':'——registry 的
 	// host:port 在 '/' 之前不受影响）。无 ':' = latest 形态 Tag 留空；旧
@@ -57,7 +84,7 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (WorkerS
 		})
 	}
 
-	cm, err := c.clientset.CoreV1().ConfigMaps(c.namespace).Get(ctx, configMapName(containerID), metav1.GetOptions{})
+	cm, err := c.clientset.CoreV1().ConfigMaps(c.namespace).Get(ctx, refs.ConfigMap, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return WorkerSpec{}, fmt.Errorf("%w: configmap %s", ErrObjectNotFound, configMapName(containerID))
 	}
@@ -70,11 +97,14 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (WorkerS
 		name = containerID
 	}
 	return WorkerSpec{
-		ContainerID: containerID,
-		Name:        name,
-		Framework:   dep.Labels[LabelFramework],
-		Namespace:   c.namespace,
-		Image:       ImageSpec{Repository: repository, Tag: tag},
+		ContainerID:  containerID,
+		Name:         name,
+		Framework:    dep.Labels[LabelFramework],
+		Namespace:    c.namespace,
+		Image:        ImageSpec{Repository: repository, Tag: tag},
+		AgentImages:  agentImages,
+		ExistingRefs: &refs,
+		Replicas:     dep.Spec.Replicas,
 		Resources: ResourceSpec{
 			Requests: ResourceValues{CPU: ctn.Resources.Requests.Cpu().String(), Memory: ctn.Resources.Requests.Memory().String()},
 			Limits:   ResourceValues{CPU: ctn.Resources.Limits.Cpu().String(), Memory: ctn.Resources.Limits.Memory().String()},

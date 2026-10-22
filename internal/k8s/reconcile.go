@@ -27,13 +27,6 @@ func (c *Client) reconcile(ctx context.Context, spec WorkerSpec, configOnly bool
 	if spec.Namespace != c.namespace {
 		return ReconcileResult{}, fmt.Errorf("%w: spec namespace %q 与 client 绑定的 %q 不符", ErrInvalidSpec, spec.Namespace, c.namespace)
 	}
-	if spec.ExistingRefs != nil {
-		ordered, err := c.resolveRetainedRefs(ctx, spec, *spec.ExistingRefs)
-		if err != nil {
-			return ReconcileResult{}, err
-		}
-		spec.ExistingRefs = &ordered
-	}
 	bundle, err := renderWorker(spec)
 	if err != nil {
 		return ReconcileResult{}, err
@@ -49,6 +42,16 @@ func (c *Client) reconcile(ctx context.Context, spec WorkerSpec, configOnly bool
 	ownership := map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: spec.ContainerID, LabelWorker: bundle.Deployment.Name}
 
 	dep, err := c.clientset.AppsV1().Deployments(c.namespace).Get(ctx, bundle.Deployment.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) && spec.ExistingRefs != nil && !configOnly {
+		if err := c.readPaseoIdentity(ctx, spec); err != nil {
+			return result, err
+		}
+		if _, err := c.GetOrCreateIPCToken(ctx, spec.ContainerID); err != nil {
+			return result, err
+		}
+		dep, err = c.clientset.AppsV1().Deployments(c.namespace).Create(ctx, &bundle.Deployment, metav1.CreateOptions{})
+		result.Changed = err == nil
+	}
 	if apierrors.IsNotFound(err) {
 		return result, fmt.Errorf("%w: deployment %s", ErrObjectNotFound, bundle.Deployment.Name)
 	}
@@ -65,11 +68,22 @@ func (c *Client) reconcile(ctx context.Context, spec WorkerSpec, configOnly bool
 		if err := validateRetainedDeployment(spec, bundle, dep); err != nil {
 			return result, err
 		}
-		// Retained data topology is not a reconciliation target. Keep extra
-		// volumes, mounts and API defaults rather than normalizing adopted pods.
-		bundle.Deployment.Spec.Template.Spec.Volumes = dep.DeepCopy().Spec.Template.Spec.Volumes
-		for i := range dep.Spec.Template.Spec.Containers {
-			bundle.Deployment.Spec.Template.Spec.Containers[i].VolumeMounts = dep.Spec.Template.Spec.Containers[i].VolumeMounts
+		// Keep non-platform scratch mounts while adding the selected program volume.
+		wantPod := &bundle.Deployment.Spec.Template.Spec
+		for _, volume := range dep.Spec.Template.Spec.Volumes {
+			if volume.PersistentVolumeClaim != nil {
+				continue
+			}
+			if !slices.ContainsFunc(wantPod.Volumes, func(want corev1.Volume) bool { return want.Name == volume.Name }) {
+				wantPod.Volumes = append(wantPod.Volumes, volume)
+			}
+		}
+		for i, container := range dep.Spec.Template.Spec.Containers {
+			for _, mount := range container.VolumeMounts {
+				if !slices.ContainsFunc(wantPod.Containers[i].VolumeMounts, func(want corev1.VolumeMount) bool { return want.MountPath == mount.MountPath }) {
+					wantPod.Containers[i].VolumeMounts = append(wantPod.Containers[i].VolumeMounts, mount)
+				}
+			}
 		}
 	}
 	if !configOnly {
@@ -222,6 +236,17 @@ func podSpecDrifts(live, want corev1.PodSpec) bool {
 	if volumesDrift(live.Volumes, want.Volumes) {
 		return true
 	}
+	if len(live.InitContainers) != len(want.InitContainers) {
+		return true
+	}
+	for i := range want.InitContainers {
+		lc, wc := &live.InitContainers[i], &want.InitContainers[i]
+		if lc.Name != wc.Name || lc.Image != wc.Image ||
+			!reflect.DeepEqual(lc.Command, wc.Command) || !reflect.DeepEqual(lc.Args, wc.Args) ||
+			!reflect.DeepEqual(lc.VolumeMounts, wc.VolumeMounts) || !reflect.DeepEqual(lc.Resources, wc.Resources) {
+			return true
+		}
+	}
 	if len(live.Containers) != len(want.Containers) {
 		return true
 	}
@@ -333,6 +358,7 @@ func mergePodSpecInto(live *corev1.PodSpec, want corev1.PodSpec) {
 	// 必须在此合并，否则 drift 检测到了也写不回去，worker 永远收敛不到期望值。
 	live.AutomountServiceAccountToken = want.AutomountServiceAccountToken
 	mergeVolumesInto(&live.Volumes, want.Volumes)
+	live.InitContainers = want.InitContainers
 	if len(live.Containers) != len(want.Containers) {
 		live.Containers = want.Containers
 		return
@@ -475,6 +501,8 @@ func (c *Client) ListManaged(ctx context.Context) ([]ObjectRefs, error) {
 			ref := get(id)
 			if obj.Name == IPCSecretName(id) {
 				ref.Secret = obj.Name
+			} else if obj.Name == PaseoIdentitySecretName(id) {
+				ref.IdentitySecret = obj.Name
 			}
 		}
 	}
@@ -570,7 +598,7 @@ func (c *Client) MarkOrphan(ctx context.Context, ref ObjectRefs) (bool, error) {
 			}
 		}
 	}
-	for _, name := range ref.PVCs {
+	for _, name := range claimNames(&ref) {
 		obj, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil && !apierrors.IsNotFound(err) {
 			return changed, fmt.Errorf("get orphan pvc: %w", err)
@@ -587,8 +615,11 @@ func (c *Client) MarkOrphan(ctx context.Context, ref ObjectRefs) (bool, error) {
 			}
 		}
 	}
-	secretNames := []string{PaseoIdentitySecretName(containerID)}
-	if ref.Secret != "" && ref.Secret != secretNames[0] {
+	var secretNames []string
+	if ref.IdentitySecret != "" {
+		secretNames = append(secretNames, ref.IdentitySecret)
+	}
+	if ref.Secret != "" && ref.Secret != ref.IdentitySecret {
 		secretNames = append(secretNames, ref.Secret)
 	}
 	for _, name := range secretNames {

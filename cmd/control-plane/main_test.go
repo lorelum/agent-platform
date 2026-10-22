@@ -121,6 +121,11 @@ func TestProductionBackgroundAfterIdlePolicyUpgrade(t *testing.T) {
 	if err := store.CreateFrameworkImage(ctx, &storage.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"}); err != nil {
 		t.Fatal(err)
 	}
+	// Exercise the retired-idle regression on a resident already explicitly switched.
+	combination := storage.ResidentCombination{Base: storage.ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v3.0"}, Agents: map[string]storage.ResidentImage{"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v3.0"}}}
+	if err := store.SetK8sRefs(ctx, "worker-id", storage.K8sRefs{Deployment: "worker-id", Service: "worker-id", ConfigMap: "worker-id-config", VolumeClaims: map[string]string{"workspace": "project", "codex-home": "codex-data", "paseo-home": "paseo-data"}, IdentitySecret: "worker-id-paseo-identity", Combination: &combination, Complete: true}); err != nil {
+		t.Fatal(err)
+	}
 	operator := &replicaOperator{replicas: map[string]int32{"worker-id": 1}, cycleDone: make(chan struct{}, 1)}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	creator := resident.NewCreator(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, logger)

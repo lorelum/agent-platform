@@ -2,8 +2,10 @@ package resident
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -37,7 +39,7 @@ func TestWakeAdmissionDoesNotWaitForLongOperation(t *testing.T) {
 	store := openLifecycleStore(t)
 	creator := NewCreator(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
 	for _, state := range []string{"running", "creating", "released"} {
-		if err := store.CreateContainer(ctx, &storage.Container{ID: state, Name: "display-" + state, Framework: "codex", Status: state}); err != nil {
+		if err := createFixtureContainer(store, ctx, &storage.Container{ID: state, Name: "display-" + state, Framework: "codex", Status: state}); err != nil {
 			t.Fatal(err)
 		}
 		unlock := creator.ops.lock(state)
@@ -67,10 +69,10 @@ func TestWakeUsesPersistedRefsAndOnlyQueuesReconcile(t *testing.T) {
 	store := openLifecycleStore(t)
 	op := &fakeOperator{}
 	creator := NewCreator(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "c", Name: "different-name", Framework: "codex", Status: "released"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "c", Name: "different-name", Framework: "codex", Status: "released"}); err != nil {
 		t.Fatal(err)
 	}
-	refs := storage.K8sRefs{Deployment: "original", Service: "original-svc", ConfigMap: "original-cm", PVCs: []string{"w", "c", "p"}, Complete: true, Source: "adopted"}
+	refs := storage.K8sRefs{Deployment: "original", Service: "original-svc", ConfigMap: "original-cm", VolumeClaims: map[string]string{"workspace": "w", "codex-home": "c", "paseo-home": "p"}, IdentitySecret: "c-paseo-identity", Complete: true, Source: "adopted"}
 	if err := store.SetK8sRefs(ctx, "c", refs); err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +94,11 @@ func TestWakeUsesPersistedRefsAndOnlyQueuesReconcile(t *testing.T) {
 	if err != nil || got.Status != "running" {
 		t.Fatalf("reconcile: %+v %v", got, err)
 	}
-	if got.Name != "different-name" || got.K8sRefsJSON != `{"deployment":"original","service":"original-svc","pvcs":["w","c","p"],"configMap":"original-cm","complete":true,"source":"adopted"}` {
+	var saved storage.K8sRefs
+	if err := json.Unmarshal([]byte(got.K8sRefsJSON), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "different-name" || saved.Deployment != refs.Deployment || !reflect.DeepEqual(saved.VolumeClaims, refs.VolumeClaims) || saved.IdentitySecret != refs.IdentitySecret || saved.Combination == nil {
 		t.Fatalf("saved identity lost: %+v", got)
 	}
 }
@@ -104,7 +110,7 @@ func TestWakeRejectsAbsentIncompleteAndInvalidStates(t *testing.T) {
 		t.Fatalf("absent: %v", err)
 	}
 	for _, state := range []string{"released", "failed", "deleting"} {
-		if err := store.CreateContainer(ctx, &storage.Container{ID: state, Name: state, Framework: "codex", Status: state}); err != nil {
+		if err := createFixtureContainer(store, ctx, &storage.Container{ID: state, Name: state, Framework: "codex", Status: state}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := creator.RequestWake(ctx, state); !errors.Is(err, ErrInvalidState) {
@@ -127,10 +133,10 @@ func TestRetainedRecoverySurvivesRestartAndRetry(t *testing.T) {
 			if err := store.CreateFrameworkImage(ctx, &storage.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-original", Name: "display-not-id", Framework: "codex", Status: "released"}); err != nil {
+			if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-original", Name: "display-not-id", Framework: "codex", Status: "released"}); err != nil {
 				t.Fatal(err)
 			}
-			refs := storage.K8sRefs{Deployment: "original-dep", Service: "original-svc", ConfigMap: "original-cm", PVCs: []string{"original-w", "original-c", "original-p"}, Complete: true, Source: "adopted"}
+			refs := storage.K8sRefs{Deployment: "original-dep", Service: "original-svc", ConfigMap: "original-cm", VolumeClaims: map[string]string{"workspace": "original-w", "codex-home": "original-c", "paseo-home": "original-p"}, IdentitySecret: "ctr-original-paseo-identity", Complete: true, Source: "adopted"}
 			if err := store.SetK8sRefs(ctx, "ctr-original", refs); err != nil {
 				t.Fatal(err)
 			}
@@ -227,7 +233,7 @@ func TestStaleCreateSnapshotCannotReprovisionRetainedWorker(t *testing.T) {
 	ctx := context.Background()
 	store := openLifecycleStore(t)
 	op := &fakeOperator{}
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-stale", Name: "different", Framework: "codex", Status: "running"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-stale", Name: "different", Framework: "codex", Status: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	creator := NewCreator(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)

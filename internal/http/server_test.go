@@ -46,6 +46,13 @@ func openHTTPFixtureStore(ctx context.Context, path string) (*storage.Store, err
 		_ = store.Close()
 		return nil, err
 	}
+	if err := store.SetResidentCandidate(ctx, storage.ResidentCombination{
+		Base:   storage.ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v2.15"},
+		Agents: map[string]storage.ResidentImage{"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v2.15"}},
+	}); err != nil {
+		_ = store.Close()
+		return nil, err
+	}
 	return store, nil
 }
 func newTestServer(t *testing.T, apiToken string) *Server {
@@ -112,7 +119,7 @@ func (f *fakeLogReader) ReadContainerLogs(_ context.Context, deployment, framewo
 // Retired policy clients must not silently re-enable automatic release.
 func TestIdlePolicyRoutesRetired(t *testing.T) {
 	s := newTestServer(t, "test-token")
-	if err := s.store.CreateContainer(context.Background(), &storage.Container{ID: "c-idle", Name: "idle", Framework: "codex"}); err != nil {
+	if err := createHTTPFixtureContainer(s.store, context.Background(), &storage.Container{ID: "c-idle", Name: "idle", Framework: "codex"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, method := range []string{"GET", "POST"} {
@@ -167,7 +174,7 @@ func TestCatalogProfileRoutes(t *testing.T) {
 
 func TestContainerLogsRoute(t *testing.T) {
 	s := newTestServer(t, "test-token")
-	if err := s.store.CreateContainer(context.Background(), &storage.Container{ID: "c-logs", Name: "logs", Framework: "codex", K8sRefsJSON: `{"deployment":"worker-1"}`}); err != nil {
+	if err := createHTTPFixtureContainer(s.store, context.Background(), &storage.Container{ID: "c-logs", Name: "logs", Framework: "codex", K8sRefsJSON: `{"deployment":"worker-1"}`}); err != nil {
 		t.Fatal(err)
 	}
 	fake := &fakeLogReader{body: "first\nsecond\n"}
@@ -205,7 +212,7 @@ func TestContainerLogsErrorMapping(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newTestServer(t, "test-token")
-			if err := s.store.CreateContainer(context.Background(), &storage.Container{ID: "c-logs-error", Name: "logs-error", Framework: "codex", K8sRefsJSON: `{"deployment":"worker-1"}`}); err != nil {
+			if err := createHTTPFixtureContainer(s.store, context.Background(), &storage.Container{ID: "c-logs-error", Name: "logs-error", Framework: "codex", K8sRefsJSON: `{"deployment":"worker-1"}`}); err != nil {
 				t.Fatal(err)
 			}
 			if tc.readerErr != nil {
@@ -269,7 +276,7 @@ func TestAuthAndLogin(t *testing.T) {
 func TestListContainersAndDetail(t *testing.T) {
 	s := newTestServer(t, "test-token")
 	ctx := context.Background()
-	if err := s.store.CreateContainer(ctx, &storage.Container{
+	if err := createHTTPFixtureContainer(s.store, ctx, &storage.Container{
 		ID: "c1", Name: "codex-worker-1", Framework: "codex", Status: "failed", FailureReason: storage.FailureReasonQuotaExceeded,
 	}); err != nil {
 		t.Fatalf("seed container: %v", err)
@@ -307,7 +314,7 @@ func TestListContainersAndDetail(t *testing.T) {
 func TestConfigCASRoute(t *testing.T) {
 	s := newTestServer(t, "test-token")
 	ctx := context.Background()
-	if err := s.store.CreateContainer(ctx, &storage.Container{ID: "c1", Name: "c1", Framework: "codex"}); err != nil {
+	if err := createHTTPFixtureContainer(s.store, ctx, &storage.Container{ID: "c1", Name: "c1", Framework: "codex"}); err != nil {
 		t.Fatal(err)
 	}
 	rec := doBodyReq(t, s.Handler(), "PUT", "/v1/containers/c1/config", "test-token", `{"config":{"modelDefault":"missing-version"}}`)
@@ -451,7 +458,7 @@ func TestGatewayRoutesAndContainerConfigRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	if err := store.CreateContainer(context.Background(), &storage.Container{ID: "c1", Name: "c1", Framework: "codex"}); err != nil {
+	if err := createHTTPFixtureContainer(store, context.Background(), &storage.Container{ID: "c1", Name: "c1", Framework: "codex"}); err != nil {
 		t.Fatal(err)
 	}
 	fingerprint := "sha256:12345678…abcd"
@@ -637,7 +644,7 @@ func (f *httpFakeOperator) Provision(_ context.Context, spec k8s.WorkerSpec) (k8
 	f.mu.Lock()
 	f.provisionCalls++
 	f.mu.Unlock()
-	return k8s.ObjectRefs{Namespace: spec.Namespace, Deployment: spec.ContainerID, Service: spec.ContainerID, ConfigMap: spec.ContainerID + "-config", PVCs: []string{spec.ContainerID + "-workspace", spec.ContainerID + "-codex", spec.ContainerID + "-paseo"}}, nil
+	return k8s.DefaultRefs(spec.Namespace, spec.ContainerID), nil
 }
 
 // Resume is intentionally unsupported by this request-layer fake: wake must
@@ -801,7 +808,7 @@ func TestReleaseRouteScalesToZeroKeepsObjects(t *testing.T) {
 	reg := &httpFakeRegistrar{}
 	s, store := newCreatorTestServer(t, op, reg)
 	container := &storage.Container{ID: "ctr-release", Name: "release-worker", Framework: "codex", Status: "running"}
-	if err := store.CreateContainer(ctx, container); err != nil {
+	if err := createHTTPFixtureContainer(store, ctx, container); err != nil {
 		t.Fatal(err)
 	}
 	rec := doReq(t, s.Handler(), http.MethodPost, "/v1/containers/ctr-release/release", "test-token")
@@ -838,10 +845,10 @@ func TestRestartRouteRollingRebuildGuardsStatus(t *testing.T) {
 	op := &httpFakeOperator{}
 	reg := &httpFakeRegistrar{}
 	s, store := newCreatorTestServer(t, op, reg)
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-run", Name: "run-worker", Framework: "codex", Status: "running"}); err != nil {
+	if err := createHTTPFixtureContainer(store, ctx, &storage.Container{ID: "ctr-run", Name: "run-worker", Framework: "codex", Status: "running"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-rel", Name: "rel-worker", Framework: "codex", Status: "released"}); err != nil {
+	if err := createHTTPFixtureContainer(store, ctx, &storage.Container{ID: "ctr-rel", Name: "rel-worker", Framework: "codex", Status: "released"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -879,7 +886,7 @@ func TestPurgeRouteConfirmGateAndTombstone(t *testing.T) {
 	reg := &httpFakeRegistrar{}
 	s, store := newCreatorTestServer(t, op, reg)
 	running := &storage.Container{ID: "ctr-purge", Name: "purge-worker", Framework: "codex", Status: "running"}
-	if err := store.CreateContainer(ctx, running); err != nil {
+	if err := createHTTPFixtureContainer(store, ctx, running); err != nil {
 		t.Fatal(err)
 	}
 
@@ -934,7 +941,7 @@ func TestPurgeRouteConfirmGateAndTombstone(t *testing.T) {
 func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 	ctx := context.Background()
 	s := newTestServer(t, "test-token")
-	if err := s.store.CreateContainer(ctx, &storage.Container{ID: "c-rt", Name: "rt", Framework: "codex", Status: "running"}); err != nil {
+	if err := createHTTPFixtureContainer(s.store, ctx, &storage.Container{ID: "c-rt", Name: "rt", Framework: "codex", Status: "running"}); err != nil {
 		t.Fatal(err)
 	}
 

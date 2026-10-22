@@ -143,7 +143,6 @@ func (r *Reconciler) reconcileContainer(ctx context.Context, snapshot storage.Co
 		r.retryFailed(ctx, current)
 	case "running":
 		r.clearRetryAudit(current.ID)
-		r.attachRunning(current)
 		r.reconcileRunning(ctx, current)
 	case "released":
 		r.reconcileReleased(ctx, current)
@@ -222,6 +221,7 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, current storage.Conta
 		r.logger.Error("render worker spec from desired state failed", "container", current.ID, "err", err)
 		return
 	}
+	r.attachRunning(current)
 	opCtx, cancel := context.WithTimeout(ctx, reconcileOperationTimeout)
 	result, err := r.creator.operator.Reconcile(opCtx, spec)
 	cancel()

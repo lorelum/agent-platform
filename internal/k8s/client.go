@@ -353,14 +353,12 @@ func (c *Client) Restart(ctx context.Context, ref ObjectRefs) error {
 // 对象（防过期/损坏引用误删陌生对象）；对象不存在保持幂等。
 func (c *Client) DeleteWithPVCs(ctx context.Context, ref ObjectRefs) error {
 	targets := c.deleteTargetsBase(ctx, ref)
-	id := ref.ContainerID
-	if id == "" {
-		id = ref.Deployment
+	if ref.IdentitySecret != "" {
+		identityRef := ref
+		identityRef.Secret = ref.IdentitySecret
+		targets = append(targets, c.secretTarget(ctx, identityRef))
 	}
-	identityRef := ref
-	identityRef.Secret = PaseoIdentitySecretName(id)
-	targets = append(targets, c.secretTarget(ctx, identityRef))
-	for _, pvc := range ref.PVCs {
+	for _, pvc := range claimNames(&ref) {
 		targets = append(targets, c.pvcTarget(ctx, ref, pvc))
 	}
 	if ref.Secret != "" {
@@ -446,7 +444,11 @@ func (c *Client) deleteTargets(ctx context.Context, ref ObjectRefs, targets []de
 		if err != nil {
 			return fmt.Errorf("get %s: %w", t.what, err)
 		}
-		if err := verifyOwnership(t.what, t.name, obj.GetLabels(), want); err != nil {
+		expected := want
+		if t.what == "secret" && t.name == IPCSecretName(want[LabelContainerID]) {
+			expected = ipcSecretLabels(want[LabelContainerID])
+		}
+		if err := verifyOwnership(t.what, t.name, obj.GetLabels(), expected); err != nil {
 			return err
 		}
 		toDelete = append(toDelete, i)
