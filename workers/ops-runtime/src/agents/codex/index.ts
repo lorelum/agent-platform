@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { IpcServer } from '../../ipc/index.js';
+import { restartPaseo } from '../../paseo/restart.js';
 import { registerReloadCatalog } from './reload-catalog.js';
 
 const execFileAsync = promisify(execFile);
@@ -11,9 +12,7 @@ export function registerCodexOperations(server: IpcServer): void {
   const catalogFile = '/etc/codex-config/model-catalog.json';
   registerReloadCatalog(server, {
     readCatalog: () => readFileSync(catalogFile),
-    restartPaseo: async () => {
-      await execFileAsync('supervisorctl', ['-c', '/etc/supervisor/supervisord.conf', 'restart', 'paseo-daemon'], { timeout: 30_000 });
-    },
+    restartPaseo,
     listModels: async () => {
       const { stdout } = await execFileAsync('paseo', ['provider', 'models', 'codex', '--json', '--host', '127.0.0.1:6767'], { timeout: 15_000, maxBuffer: 1024 * 1024 });
       const models: unknown = JSON.parse(stdout);

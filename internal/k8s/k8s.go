@@ -60,9 +60,8 @@ type SecretRef struct {
 	Key        string // 如 codex-ws-token
 }
 
-// ConfigProjection per-worker ConfigMap 数据（issue #81 拍板的四个固定键）。
-// b1 只做原样透传，渲染器不合并、不转换格式；catalog profile 到
-// config.toml / model-catalog.json 的语义投影归 M2-f。
+// ConfigProjection carries prepared file contents for the fixed ConfigMap keys.
+// Native owners validate their formats; Kubernetes only projects these bytes.
 type ConfigProjection struct {
 	ConfigTOML        string // config.toml（Codex 初始配置模板，启动时复制到 PVC）
 	ModelCatalogJSON  string // model-catalog.json（config.toml 的 model_catalog_json 指向）

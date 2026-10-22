@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/lorelum/agent-platform/internal/agents/codex"
 	"github.com/lorelum/agent-platform/internal/k8s"
+	"github.com/lorelum/agent-platform/internal/paseo"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
@@ -60,6 +62,12 @@ func AdoptExisting(ctx context.Context, store *storage.Store, operator k8s.Worke
 	if legacy != nil {
 		refs = *spec.ExistingRefs
 	} else {
+		if err := codex.ValidateCatalogJSON(spec.Config.ModelCatalogJSON); err != nil {
+			return fmt.Errorf("validate adopted Codex catalog: %w", err)
+		}
+		if err := paseo.ValidateConfigJSON(spec.Config.PaseoConfigJSON); err != nil {
+			return fmt.Errorf("validate adopted Paseo config: %w", err)
+		}
 		refs, err = operator.Adopt(ctx, spec)
 		if err != nil {
 			return fmt.Errorf("validate adopted resources: %w", err)

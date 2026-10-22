@@ -3,6 +3,7 @@ package k8s_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -119,5 +120,56 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 	}
 	if err := store.DeleteFrameworkImage(ctx, "codex"); err != nil {
 		t.Fatalf("obsolete resident mapping retained as second authority: %v", err)
+	}
+}
+
+func TestAdoptRejectsMalformedConfigWithoutMutation(t *testing.T) {
+	for _, key := range []string{k8s.CMKeyModelCatalogJSON, k8s.CMKeyPaseoConfigJSON, k8s.CMKeyDesiredConfigJSON} {
+		t.Run(key, func(t *testing.T) {
+			ctx := context.Background()
+			store, err := storage.Open(ctx, filepath.Join(t.TempDir(), "adopt.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			cs := fake.NewClientset()
+			operator, err := k8s.NewClientWithClientset(cs, "agents")
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := k8s.WorkerSpec{
+				ContainerID: "ctr-import", Name: "import", Namespace: "agents", Framework: "codex",
+				Image:       k8s.ImageSpec{Repository: "example.invalid/resident", Tag: "baseline-v1.0"},
+				AgentImages: map[string]k8s.ImageSpec{"codex": {Repository: "example.invalid/codex", Tag: "baseline-v1.0"}},
+				Resources: k8s.ResourceSpec{
+					Requests: k8s.ResourceValues{CPU: "250m", Memory: "512Mi"},
+					Limits:   k8s.ResourceValues{CPU: "2", Memory: "4Gi"},
+				},
+			}
+			refs, err := operator.Provision(ctx, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cm, err := cs.CoreV1().ConfigMaps(spec.Namespace).Get(ctx, refs.ConfigMap, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cm.Data[key] = "{invalid"
+			if _, err := cs.CoreV1().ConfigMaps(spec.Namespace).Update(ctx, cm, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			cs.ClearActions()
+			if err := resident.AdoptExisting(ctx, store, operator, operator, spec.ContainerID, nil); err == nil {
+				t.Fatal("malformed configuration was accepted")
+			}
+			if _, err := store.GetContainer(ctx, spec.ContainerID); !errors.Is(err, storage.ErrNotFound) {
+				t.Fatalf("failed adoption wrote a record: %v", err)
+			}
+			for _, action := range cs.Actions() {
+				if verb := action.GetVerb(); verb != "get" && verb != "list" {
+					t.Fatalf("failed adoption mutated %s %s", verb, action.GetResource().Resource)
+				}
+			}
+		})
 	}
 }
