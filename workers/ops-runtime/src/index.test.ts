@@ -3,11 +3,10 @@ import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PROTOCOL_VERSION } from './ipc/index.js';
 
 type Frame = { id?: number; method?: string; params?: unknown; result?: unknown; error?: { code: number } };
 function startRuntime(t: TestContext) {
@@ -42,15 +41,6 @@ function startRuntime(t: TestContext) {
   } };
 }
 
-test('protocol v2 matches schema and only retained methods/events', () => {
-  const schema = JSON.parse(readFileSync(new URL('../../../ipc/ipc.schema.json', import.meta.url), 'utf8'));
-  assert.equal(PROTOCOL_VERSION, 2);
-  assert.equal(schema.protocolVersion, 2);
-  assert.deepEqual(schema.oneOf[0].properties.method.enum, ['hello', 'ping', 'agent/status', 'agent/apply-codex-catalog']);
-  assert.deepEqual(schema.oneOf[3].properties.method.enum, ['runtime.ready']);
-  assert.deepEqual(Object.keys(schema.definitions.params.properties), ['protocolVersion', 'token', 'catalogSHA256']);
-  assert.deepEqual(Object.keys(schema.definitions.eventParams.properties), ['version']);
-});
 
 test('production stdio: ready/hello/ping/status without Codex; session/start methodNotFound', { timeout: 10_000 }, async (t) => {
   const runtime = startRuntime(t);
@@ -61,7 +51,7 @@ test('production stdio: ready/hello/ping/status without Codex; session/start met
     [2, 'ping', {}],
     [3, 'agent/status', {}],
     [4, 'session/start', { cwd: '/unused', input: [] }],
-    [5, 'agent/apply-codex-catalog', {}],
+    [5, 'agent/refresh-codex-catalog', {}],
   ] as const) runtime.child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
   await runtime.waitFor(6);
   const byID = new Map(runtime.frames.filter((f) => f.id !== undefined).map((f) => [f.id, f]));

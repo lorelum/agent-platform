@@ -57,21 +57,20 @@ func refsFor(spec k8s.WorkerSpec) k8s.ObjectRefs {
 	return k8s.ObjectRefs{Namespace: spec.Namespace, Deployment: spec.ContainerID, Service: spec.ContainerID, ConfigMap: spec.ContainerID + "-config"}
 }
 
-// fakeReloader 记录调用并可控 restarted/err（#174 pod 内热载测试）。
 type fakeReloader struct {
-	mu        sync.Mutex
-	calls     int
-	lastSHA   string
-	restarted bool
-	err       error
+	mu      sync.Mutex
+	calls   int
+	lastSHA string
+	result  *codex.CatalogActivation
+	err     error
 }
 
-func (f *fakeReloader) ReloadCatalog(_ context.Context, containerID, catalogSHA256 string) (bool, error) {
+func (f *fakeReloader) ReloadCatalog(_ context.Context, containerID, catalogSHA256 string) (*codex.CatalogActivation, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
 	f.lastSHA = catalogSHA256
-	return f.restarted, f.err
+	return f.result, f.err
 }
 
 func (f *fakeReloader) snapshot() (int, string) {
@@ -297,7 +296,7 @@ func TestActivateInPodReload(t *testing.T) {
 	op := &catalogOperator{fakeOperator: &fakeOperator{}}
 	waiter := &countingWaiter{}
 	reg := &fakeRegistrar{}
-	reloader := &fakeReloader{restarted: true}
+	reloader := &fakeReloader{result: &codex.CatalogActivation{File: codex.ActivationOutcome{Status: "succeeded"}}}
 	creator := NewCreator(store, op, waiter, reg, lifecycleConfig(), nil)
 	creator.SetCatalogReloader(reloader)
 

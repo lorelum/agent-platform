@@ -1007,8 +1007,8 @@ func (s *Store) AppendAuditLog(ctx context.Context, entry *AuditLog) error {
 }
 
 // CatalogActivationRecord catalog 激活链的最新观测（生效回读端点用，#174）：
-// 从 append-only 审计流推导——accepted=activating、activated=终态成功（detail
-// 携带 profile/mode/restarted）、failed=终态失败（detail 携带 profile/err）。
+// 从 append-only 审计流推导；activated 的 result 包含逐阶段观测，
+// 可能部分失败或未知，不等同全部成功。failed 携带 profile/err/unknown。
 type CatalogActivationRecord struct {
 	Action     string
 	DetailJSON string

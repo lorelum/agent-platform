@@ -1,26 +1,16 @@
 import { readFileSync } from 'node:fs';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import type { IpcServer } from '../../ipc/index.js';
-import { restartPaseo } from '../../paseo/restart.js';
+import { connectLocalPaseo } from '../../paseo/client.js';
 import { registerReloadCatalog } from './reload-catalog.js';
 
-const execFileAsync = promisify(execFile);
-
 export function registerCodexOperations(server: IpcServer): void {
-  // Operations remain local to this Pod; failures never request a resource restart.
-  const catalogFile = '/etc/codex-config/model-catalog.json';
   registerReloadCatalog(server, {
-    readCatalog: () => readFileSync(catalogFile),
-    restartPaseo,
-    listModels: async () => {
-      const { stdout } = await execFileAsync('paseo', ['provider', 'models', 'codex', '--json', '--host', '127.0.0.1:6767'], { timeout: 15_000, maxBuffer: 1024 * 1024 });
-      const models: unknown = JSON.parse(stdout);
-      return models;
-    },
+    readCatalog: () => readFileSync('/etc/codex-config/model-catalog.json'),
+    connect: connectLocalPaseo,
     sleep: (ms) => new Promise<void>((resolve) => { setTimeout(resolve, ms).unref(); }),
     hashWaitMs: 120_000,
-    confirmWaitMs: 90_000,
+    operationWaitMs: 110_000,
+    requestWaitMs: 30_000,
     pollIntervalMs: 2_000,
   });
 }

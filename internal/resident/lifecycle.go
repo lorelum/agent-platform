@@ -42,8 +42,7 @@ const (
 	registerTimeout   = 60 * time.Second
 	writeTimeout      = 10 * time.Second
 	activateOpTimeout = 30 * time.Second
-	// File projection 120s + process operation 30s + confirmation 90s,
-	// including one bounded CLI request (15s) and IPC overhead.
+	// File projection 120s + native operations 110s + connection/IPC overhead.
 	reloadTimeout = 260 * time.Second
 )
 
@@ -77,8 +76,8 @@ type ReadyWaiter interface {
 // CatalogReloader confirms Codex catalog visibility through Paseo in the existing Pod.
 // Missing or incompatible workers return errors, never permission to rebuild.
 type CatalogReloader interface {
-	// ReloadCatalog requires file hash match, Paseo process operation and model-list confirmation.
-	ReloadCatalog(ctx context.Context, containerID, catalogSHA256 string) (restarted bool, err error)
+	// ReloadCatalog reports file, provider directory and individual native reload outcomes.
+	ReloadCatalog(ctx context.Context, containerID, catalogSHA256 string) (*codex.CatalogActivation, error)
 }
 
 // CreateRequest 是 HTTP 层解码后的创建请求。JSON 原文由调用方先规范化并
@@ -158,8 +157,7 @@ type Creator struct {
 	failureAuditSeen map[string]string
 }
 
-// SetCatalogReloader 装配 catalog pod 内热载通道（#174；main 在 tcp 部署态
-// 装配 ManagerRegistrar，stdio 开发态不装 = 激活链走全量重建）。
+// SetCatalogReloader installs the Pod-local activation path; absence never permits a rebuild.
 func (c *Creator) SetCatalogReloader(r CatalogReloader) { c.reloader = r }
 
 func NewCreator(store *storage.Store, operator k8s.WorkerOperator, waiter ReadyWaiter, runtime RuntimeRegistrar, cfg *config.Config, logger *slog.Logger) *Creator {
@@ -368,7 +366,7 @@ func (c *Creator) provisionLockedWithContext(parent context.Context, container s
 }
 
 // ActivateCatalogProfile asynchronously applies the desired Codex catalog in this Pod.
-// File delivery, process operation and Paseo model visibility are separate evidence.
+// File delivery, directory confirmation and native reload are separate evidence.
 // Failures preserve the Pod; explicit rebuild remains a separate operation.
 func (c *Creator) ActivateCatalogProfile(ctx context.Context, containerID, profileID string) error {
 	if c.store == nil {
@@ -396,7 +394,7 @@ func (c *Creator) ActivateCatalogProfile(ctx context.Context, containerID, profi
 		// 后台链不受请求生命周期约束；容器锁把链与 provision/reconcile 串行。
 		if err := c.activateCatalogProfileChain(containerID, profileID); err != nil {
 			c.logger.Error("catalog activation failed", "container", containerID, "profile", profileID, "err", err)
-			c.audit("container.catalog.failed", "container:"+containerID, map[string]any{"profile": profileID, "err": err.Error()})
+			c.audit("container.catalog.failed", "container:"+containerID, map[string]any{"profile": profileID, "err": err.Error(), "unknown": errors.Is(err, codex.ErrActivationUnknown)})
 		}
 	}()
 	return nil
@@ -442,11 +440,11 @@ func (c *Creator) activateCatalogProfileChain(containerID, profileID string) err
 	}
 	reloadCtx, reloadCancel := context.WithTimeout(ctx, reloadTimeout)
 	defer reloadCancel()
-	restarted, err := c.reloader.ReloadCatalog(reloadCtx, containerID, sha256Hex(spec.Config.ModelCatalogJSON))
+	result, err := c.reloader.ReloadCatalog(reloadCtx, containerID, sha256Hex(spec.Config.ModelCatalogJSON))
 	if err != nil {
-		return fmt.Errorf("catalog activation failed or unknown; Pod preserved: %w", err)
+		return fmt.Errorf("%w; Pod preserved: %w", codex.ErrActivationUnknown, err)
 	}
-	c.audit("container.catalog.activated", "container:"+containerID, map[string]any{"profile": profileID, "mode": "in-pod", "restarted": restarted, "verification": "paseo-model-list"})
+	c.audit("container.catalog.activated", "container:"+containerID, map[string]any{"profile": profileID, "result": result})
 	return nil
 }
 

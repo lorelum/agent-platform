@@ -158,8 +158,6 @@ func TestActivateCatalogProfileRoute(t *testing.T) {
 	}
 }
 
-// TestGetCatalogActivationRoute（#174）：生效状态回读——none → activating →
-// activated（mode/restarted）→ failed（failedReason）；容器不存在 404。
 func TestGetCatalogActivationRoute(t *testing.T) {
 	op := &httpFakeOperator{}
 	reg := &httpFakeRegistrar{}
@@ -187,20 +185,16 @@ func TestGetCatalogActivationRoute(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"activating"`) || !strings.Contains(rec.Body.String(), `"profileId":"prof-1"`) {
 		t.Fatalf("activating=%d body=%s", rec.Code, rec.Body.String())
 	}
-	// activated：pod 内热载终态（mode/restarted 透出）
-	put("b2", "container.catalog.activated", `{"profile":"prof-1","mode":"in-pod","restarted":true}`)
+	// Historical restart evidence must not become native reload success.
+	put("b2", "container.catalog.activated", `{"profile":"prof-1","restarted":true}`)
 	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-run/catalog-profile", "test-token")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"activated"`) ||
-		!strings.Contains(rec.Body.String(), `"mode":"in-pod"`) || !strings.Contains(rec.Body.String(), `"restarted":true`) {
-		t.Fatalf("activated=%d body=%s", rec.Code, rec.Body.String())
+	if !strings.Contains(rec.Body.String(), `"status":"unknown"`) {
+		t.Fatalf("historical result=%s", rec.Body.String())
 	}
-	if strings.Contains(rec.Body.String(), `"verification"`) {
-		t.Fatal("historical activation must not acquire new evidence")
-	}
-	put("b2a", "container.catalog.activated", `{"profile":"prof-1","mode":"in-pod","restarted":true,"verification":"paseo-model-list"}`)
+	put("b2a", "container.catalog.activated", `{"profile":"prof-1","result":{"catalogSHA256":"h","file":{"status":"succeeded"},"discovery":{"status":"succeeded"},"directories":[{"cwd":"/workspace","status":"succeeded"}],"sessions":[{"agentId":"a","cwd":"/workspace","status":"failed"}]}}`)
 	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-run/catalog-profile", "test-token")
-	if !strings.Contains(rec.Body.String(), `"verification":"paseo-model-list"`) {
-		t.Fatalf("missing confirmation evidence: %s", rec.Body.String())
+	if !strings.Contains(rec.Body.String(), `"status":"partial"`) {
+		t.Fatalf("partial result must not become success: %s", rec.Body.String())
 	}
 	// failed 终态（最新事件定状态）
 	put("b3", "container.catalog.failed", `{"profile":"prof-2","err":"boom"}`)
