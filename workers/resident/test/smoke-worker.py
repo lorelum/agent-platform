@@ -146,8 +146,21 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
                                 break
                         assert "error" not in reply, "IPC request rejected"
                         assert reply["result"].get("ok" if method == "hello" else "pong") is True
+                # Health and IPC can be ready while Paseo is still loading providers.
+                native = subprocess.check_output(
+                    ["node", "--input-type=module", "-e",
+                     "import {connectLocalPaseo} from '/opt/agent-runtime/dist/paseo/client.js'; "
+                     "const client = await connectLocalPaseo(); "
+                     "try { console.log(JSON.stringify(await client.listProviderModels('codex', {cwd:'/workspace'}))); } "
+                     "finally { await client.close(); }"],
+                    env=env, text=True, timeout=10, stderr=subprocess.STDOUT,
+                )
+                models = json.loads(native)
+                assert not models.get("error") and any(
+                    item["id"] == "ap275-smoke-before" for item in models["models"]
+                ), "native Codex catalog is not ready"
                 break
-            except (AssertionError, OSError, subprocess.CalledProcessError) as error:
+            except (AssertionError, OSError, subprocess.SubprocessError) as error:
                 if isinstance(error, subprocess.CalledProcessError):
                     status = error.output
                 if time.monotonic() >= end:
@@ -206,9 +219,9 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
                 assert reply.get("id") == ident and "error" not in reply, "activation IPC rejected"
                 if ident in (11, 13):
                     result = reply["result"]
-                    assert result["file"]["status"] == "succeeded"
-                    assert result["directories"] == [{"cwd": "/workspace", "status": "succeeded"}]
-                    assert result["sessions"] == []
+                    assert result["file"]["status"] == "succeeded", result
+                    assert result["directories"] == [{"cwd": "/workspace", "status": "succeeded"}], result
+                    assert result["sessions"] == [], result
                     assert program_pid("paseo-daemon") == paseo_pid, "catalog activation restarted shared Paseo"
                     assert program_pid("agent-runtime") == ipc_pid, "catalog activation restarted IPC"
                 if ident in (12, 14):
