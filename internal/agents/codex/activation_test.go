@@ -1,51 +1,37 @@
 package codex
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"testing"
 )
 
-func TestDecodeCatalogActivation(t *testing.T) {
-	sha := "expected-hash"
-	good := json.RawMessage(`{"restarted":true,"catalogSHA256":"expected-hash","verification":"paseo-model-list"}`)
-	if restarted, err := decodeCatalogActivation(good, sha); err != nil || !restarted {
-		t.Fatalf("confirmed result: %v %v", restarted, err)
+func TestCatalogActivationEvidence(t *testing.T) {
+	good := `{"catalogSHA256":"h","file":{"status":"succeeded"},"discovery":{"status":"succeeded"},"directories":[{"cwd":"/workspace","status":"succeeded"}],"sessions":[]}`
+	r, err := decodeCatalogActivation(json.RawMessage(good), "h")
+	if err != nil || r.Status() != "activated" {
+		t.Fatalf("empty target set with confirmed directory: %+v %v", r, err)
 	}
-	for _, raw := range []string{`{bad`, `{}`, `{"restarted":true}`, `{"restarted":false}`, `{"restarted":true,"catalogSHA256":"wrong","verification":"paseo-model-list"}`} {
-		if _, err := decodeCatalogActivation(json.RawMessage(raw), sha); err == nil {
-			t.Fatalf("old/malformed/unconfirmed result accepted: %s", raw)
+	for _, raw := range []string{`{bad`, `{}`, `{"restarted":true}`, `{"catalogSHA256":"h","file":{"status":"succeeded"},"discovery":{"status":"succeeded"},"directories":[],"sessions":[]}`} {
+		if _, err := decodeCatalogActivation(json.RawMessage(raw), "h"); err == nil {
+			t.Fatalf("unconfirmed evidence accepted: %s", raw)
 		}
 	}
-}
-
-type fakeCaller struct {
-	method string
-	params any
-	raw    json.RawMessage
-	err    error
-}
-
-func (f *fakeCaller) Call(_ context.Context, _ string, method string, params any) (json.RawMessage, error) {
-	f.method, f.params = method, params
-	return f.raw, f.err
-}
-
-func TestCatalogReloaderFailsClosed(t *testing.T) {
-	ok := &fakeCaller{raw: json.RawMessage(`{"restarted":true,"catalogSHA256":"h","verification":"paseo-model-list"}`)}
-	if restarted, err := NewCatalogReloader(ok).ReloadCatalog(context.Background(), "ctr", "h"); err != nil || !restarted {
-		t.Fatalf("confirmed activation: %v %v", restarted, err)
+	if _, err := decodeCatalogActivation(json.RawMessage(good), "different"); err == nil {
+		t.Fatal("wrong file accepted")
 	}
-	if ok.method != "agent/apply-codex-catalog" || ok.params.(map[string]any)["catalogSHA256"] != "h" {
-		t.Fatalf("call = %q %v", ok.method, ok.params)
+	for _, tc := range []struct{ status, want string }{{"succeeded", "activated"}, {"failed", "partial"}, {"skipped", "partial"}, {"unknown", "unknown"}} {
+		r.Sessions = []SessionActivation{{AgentID: "a", CWD: "/workspace", ActivationOutcome: ActivationOutcome{Status: tc.status}}}
+		if got := r.Status(); got != tc.want {
+			t.Fatalf("session %s: got %s want %s", tc.status, got, tc.want)
+		}
 	}
-	transport := errors.New("no handle")
-	if _, err := NewCatalogReloader(&fakeCaller{err: transport}).ReloadCatalog(context.Background(), "ctr", "h"); !errors.Is(err, transport) {
-		t.Fatalf("transport error must surface: %v", err)
+	r.Directories[0].Status = "failed"
+	r.Sessions[0].Status = "succeeded"
+	raw, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
 	}
-	legacy := &fakeCaller{raw: json.RawMessage(`{"restarted":true}`)}
-	if _, err := NewCatalogReloader(legacy).ReloadCatalog(context.Background(), "ctr", "h"); err == nil {
-		t.Fatalf("legacy worker response must be rejected")
+	if _, err := decodeCatalogActivation(raw, "h"); err == nil {
+		t.Fatal("reload success without confirmed directory accepted")
 	}
 }

@@ -185,8 +185,8 @@ type activateCatalogProfileRequest struct {
 }
 
 // handleActivateCatalogProfile 激活 catalog profile（异步 202 语义）：受理
-// 校验通过即返回，链体（DB 期望态 → CM patch → Paseo 进程操作与模型可见性
-// 确认）在后台执行；失败或结果未知均保留 Pod，不回退重建。完成/失败经
+// 校验通过即返回，链体（DB 期望态 → CM patch → 文件确认、目录刷新及定向
+// 原生 reload）在后台执行；失败或结果未知均保留 Pod，不回退重建。完成/失败经
 // 审计事件（container.catalog.activated / failed）可查。
 func (s *Server) handleActivateCatalogProfile(w http.ResponseWriter, r *http.Request) {
 	if s.creator == nil {
@@ -210,10 +210,8 @@ func (s *Server) handleActivateCatalogProfile(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusAccepted, map[string]any{"containerId": containerID, "profileId": req.ProfileID, "status": "accepted"})
 }
 
-// handleGetCatalogActivation 激活生效状态回读（#174）：从 append-only 审计流
-// 推导——accepted → activating、activated → 终态成功（mode/restarted）、
-// failed → 终态失败（failedReason）。前端受理（POST 202）后轮询本端点至
-// 终态（替代旧「无已生效回读源」契约边界，#137）。
+// handleGetCatalogActivation exposes the latest audit evidence without inventing
+// per-session success from historical process-restart records.
 func (s *Server) handleGetCatalogActivation(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "storage unavailable")
@@ -233,38 +231,30 @@ func (s *Server) handleGetCatalogActivation(w http.ResponseWriter, r *http.Reque
 	if found {
 		resp["at"] = rec.CreatedAt
 		var d struct {
-			Profile      string `json:"profile"`
-			Mode         string `json:"mode"`
-			Restarted    *bool  `json:"restarted"`
-			Verification string `json:"verification"`
-			Err          string `json:"err"`
+			Profile string                   `json:"profile"`
+			Result  *codex.CatalogActivation `json:"result"`
+			Err     string                   `json:"err"`
+			Unknown bool                     `json:"unknown"`
 		}
-		// detail 为可选字段组合；坏 JSON 不阻断回读（按缺省呈现）
-		if jsonErr := json.Unmarshal([]byte(rec.DetailJSON), &d); jsonErr != nil {
-			d = struct {
-				Profile      string `json:"profile"`
-				Mode         string `json:"mode"`
-				Restarted    *bool  `json:"restarted"`
-				Verification string `json:"verification"`
-				Err          string `json:"err"`
-			}{}
+		if json.Unmarshal([]byte(rec.DetailJSON), &d) != nil {
+			d.Result = nil
 		}
 		switch rec.Action {
 		case "container.catalog.accepted":
 			resp["status"] = "activating"
 			resp["profileId"] = d.Profile
 		case "container.catalog.activated":
-			resp["status"] = "activated"
+			resp["status"] = "unknown"
 			resp["profileId"] = d.Profile
-			resp["mode"] = d.Mode
-			if d.Verification == "paseo-model-list" {
-				resp["verification"] = d.Verification
-			}
-			if d.Restarted != nil {
-				resp["restarted"] = *d.Restarted
+			if d.Result != nil {
+				resp["status"] = d.Result.Status()
+				resp["result"] = d.Result
 			}
 		case "container.catalog.failed":
 			resp["status"] = "failed"
+			if d.Unknown {
+				resp["status"] = "unknown"
+			}
 			resp["profileId"] = d.Profile
 			resp["failedReason"] = d.Err
 		}

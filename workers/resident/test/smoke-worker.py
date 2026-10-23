@@ -1,4 +1,4 @@
-"""Final-image smoke: real local catalog discovery, no external credentials/model calls/PVCs."""
+"""Final-image smoke: real local Codex turns/reload with offline Responses, no external credentials/PVCs."""
 import hashlib
 import json
 import os
@@ -146,8 +146,21 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
                                 break
                         assert "error" not in reply, "IPC request rejected"
                         assert reply["result"].get("ok" if method == "hello" else "pong") is True
+                # Health and IPC can be ready while Paseo is still loading providers.
+                native = subprocess.check_output(
+                    ["node", "--input-type=module", "-e",
+                     "import {connectLocalPaseo} from '/opt/agent-runtime/dist/paseo/client.js'; "
+                     "const client = await connectLocalPaseo(); "
+                     "try { console.log(JSON.stringify(await client.listProviderModels('codex', {cwd:'/workspace'}))); } "
+                     "finally { await client.close(); }"],
+                    env=env, text=True, timeout=10, stderr=subprocess.STDOUT,
+                )
+                models = json.loads(native)
+                assert not models.get("error") and any(
+                    item["id"] == "ap275-smoke-before" for item in models["models"]
+                ), "native Codex catalog is not ready"
                 break
-            except (AssertionError, OSError, subprocess.CalledProcessError) as error:
+            except (AssertionError, OSError, subprocess.SubprocessError) as error:
                 if isinstance(error, subprocess.CalledProcessError):
                     status = error.output
                 if time.monotonic() >= end:
@@ -166,23 +179,21 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
             stream = connection.makefile("rwb")
             for ident, method, params in [
                 (5, "hello", {"protocolVersion": 2, "token": token}),
-                (6, "agent/apply-codex-catalog", {"catalogSHA256": hashlib.sha256(invalid).hexdigest()}),
+                (6, "agent/refresh-codex-catalog", {"catalogSHA256": hashlib.sha256(invalid).hexdigest()}),
             ]:
                 stream.write((json.dumps({"id": ident, "method": method, "params": params}) + "\n").encode())
                 stream.flush()
                 reply = json.loads(stream.readline())
                 assert reply.get("id") == ident, "invalid activation reply id mismatch"
                 if ident == 6:
-                    assert "error" in reply and "result" not in reply, "invalid catalog activation did not fail"
+                    assert reply["result"]["file"]["status"] == "failed", "invalid catalog activation did not fail"
                 else:
                     assert "error" not in reply, "IPC request rejected"
         assert program_pid("paseo-daemon") == paseo_pid, "invalid catalog activation restarted Paseo"
         assert os.path.exists(f"/proc/{paseo_pid}"), "Paseo PID-lock owner did not survive refusal"
         assert program_pid("agent-runtime") == ipc_pid, "invalid catalog activation restarted IPC"
         assert process.poll() is None and process.pid == supervisor_pid
-        # Restore a valid fixture, then exercise real IPC -> supervisorctl -> Paseo ->
-        # native Codex model/list. No model request or external network is needed
-        # (--network none in CI).
+        # Real IPC -> native provider refresh -> Codex model/list, including no sessions.
         model["slug"] = "ap275-smoke-after"
         model["display_name"] = "AP275 after"
         content = json.dumps(catalog).encode()
@@ -196,10 +207,10 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
             stream = connection.makefile("rwb")
             for ident, method, params in [
                 (10, "hello", {"protocolVersion": 2, "token": token}),
-                (11, "agent/apply-codex-catalog", {"catalogSHA256": hashlib.sha256(content).hexdigest()}),
+                (11, "agent/refresh-codex-catalog", {"catalogSHA256": hashlib.sha256(content).hexdigest()}),
                 (12, "agent/status", {}),
-                # Explicit same-hash retry must restart again without leaking the PID-lock owner.
-                (13, "agent/apply-codex-catalog", {"catalogSHA256": hashlib.sha256(content).hexdigest()}),
+                # Explicit same-hash retry refreshes without replacing the daemon.
+                (13, "agent/refresh-codex-catalog", {"catalogSHA256": hashlib.sha256(content).hexdigest()}),
                 (14, "agent/status", {}),
             ]:
                 stream.write((json.dumps({"id": ident, "method": method, "params": params}) + "\n").encode())
@@ -207,14 +218,16 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
                 reply = json.loads(stream.readline())
                 assert reply.get("id") == ident and "error" not in reply, "activation IPC rejected"
                 if ident in (11, 13):
-                    assert reply["result"] == {"restarted": True, "catalogSHA256": hashlib.sha256(content).hexdigest(), "verification": "paseo-model-list"}
-                    next_paseo_pid = program_pid("paseo-daemon")
-                    assert next_paseo_pid != paseo_pid, "Paseo owner was not restarted"
-                    assert not os.path.exists(f"/proc/{paseo_pid}"), "previous Paseo PID-lock owner survived restart"
-                    paseo_pid = next_paseo_pid
+                    result = reply["result"]
+                    assert result["file"]["status"] == "succeeded", result
+                    assert result["directories"] == [{"cwd": "/workspace", "status": "succeeded"}], result
+                    assert result["sessions"] == [], result
+                    assert program_pid("paseo-daemon") == paseo_pid, "catalog activation restarted shared Paseo"
                     assert program_pid("agent-runtime") == ipc_pid, "catalog activation restarted IPC"
                 if ident in (12, 14):
                     assert reply["result"] == {"connections": 1}
+        subprocess.run(["node", "/tmp/catalog-native-smoke.mjs"], env=env, check=True, timeout=180)
+        assert program_pid("paseo-daemon") == paseo_pid, "native reload changed the shared daemon owner"
         assert process.poll() is None and process.pid == supervisor_pid
         assert program_pid("agent-runtime") == ipc_pid, "IPC PID changed across explicit retry"
         with open(marker) as source:
@@ -224,7 +237,7 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
         status = run("supervisorctl", "-c", "/etc/supervisor/supervisord.conf", "status")
         assert all("RUNNING" in line for line in status.splitlines())
         print("Node 24 / Debian 13 / CLI / supervisor / invalid-catalog refusal / "
-              "Paseo-only activation + same-hash retry / stable IPC PID smoke passed")
+              "targeted catalog activation + native turn/reload / stable daemon and IPC smoke passed")
     except Exception:
         # Bound output and redact ephemeral credentials before exposing child logs.
         log.seek(0, os.SEEK_END)

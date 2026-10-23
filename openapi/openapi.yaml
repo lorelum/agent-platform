@@ -1659,13 +1659,11 @@ paths:
       operationId: getCatalogActivationStatus
       summary: 激活生效状态回读（审计推导）
       description: >-
-        返回容器 catalog 激活链的最新观测（issue #174）：从 append-only 审计
-        事件（container.catalog.accepted / activated / failed）推导——
-        none=从未激活、activating=已受理链体执行中、activated=终态成功
-        （含 mode：in-pod / full-rebuild / none 与 restarted）、failed=终态
-        失败（含 failedReason）。前端受理（POST 202）后轮询本端点至终态。
-        at 为 SQLite datetime('now')（UTC 秒级）；审计写失败时终态可能缺失，
-        轮询方按超时兜底。
+        从 append-only 审计推导最新观测。none=从未激活，activating=执行中，
+        activated=文件、目录及全部目标 reload 已确认，partial=部分失败或跳过，
+        failed=失败，unknown=超时、通道断开或缺少当前证据的历史记录。
+        result 分别报告文件、枚举、各 cwd 目录及逐会话结果；不证明推理可用。
+        审计写失败可能缺少终态，轮询超时只能报告未知。
       responses:
         '200':
           description: 最新激活观测
@@ -1687,13 +1685,12 @@ paths:
       summary: 激活 catalog profile（异步）
       description: >-
         仅 Codex：写 DB 期望态并更新 owned ConfigMap，不修改 Pod 模板或替换容器。
-        worker 等文件内容 hash 匹配后重启 Paseo，再经 Paseo 的 Codex model/list 路径
-        确认期望模型可见。activated 代表这些观测已完成，不代表中断的任务自动续跑。
-        操作会中断交互，调用前必须提示用户。重复激活为显式重试，会再次重启 Paseo。
-        配置等待失败、进程操作失败、确认超时及旧 worker 不支持均记录 failed，
-        failedReason 区分可观察阶段；结果可能未知。任何失败均保留 Pod，不自动回滚或重建。
-        显式重建是独立操作，会丢失容器可写层。完成/失败经审计事件
-        container.catalog.activated / failed 回读。历史审计模式仍可回读。
+        worker 等文件 hash 匹配后，只刷新本地目标 daemon 的 Codex 目录，
+        再逐项原生 reload 顶层 Codex 会话；完整分页、按 cwd 确认模型目录，
+        排除归档、后台 workspace、internal 和 parent label 子会话。
+        无会话仍刷新 /workspace。执行前复查范围，但不承诺原子消除竞争。
+        操作会中断 turn；期间不要并发创建、删除、归档会话。不自动换模或重放。
+        共享 Paseo 和 Pod 不重启；失败、部分失败、未知均保留现场，不自动重建。
       requestBody:
         required: true
         content:
@@ -2729,28 +2726,61 @@ components:
           type: string
         status:
           type: string
-          enum: [none, activating, activated, failed]
-          description: none=从未激活；activating=已受理链体执行中；activated=终态成功；failed=终态失败
+          enum: [none, activating, activated, partial, failed, unknown]
+          description: activated 只表示文件、目录及目标 reload 确认，不证明推理可用；无会话以 sessions 空数组表示
         profileId:
           type: string
-          description: 最新激活涉及的 profile（activating/activated/failed 时存在）
-        mode:
-          type: string
-          enum: [in-pod, full-rebuild, none]
-          description: 生效模式（仅 activated）：in-pod=Pod 内进程操作；模型可见性确认以 verification 为准；full-rebuild/none 仅用于历史审计，不由新激活产生
-        verification:
-          type: string
-          enum: [paseo-model-list]
-          description: 新激活的确认依据；文件 hash 匹配、Paseo 重启命令完成、期望模型 ID 集合可见。历史结果可能缺失，不证明既有任务恢复或所有模型字段的运行时取值。
-        restarted:
-          type: boolean
-          description: 是否实际执行了重启（仅 activated）
+          description: 最新激活涉及的 profile
+        result:
+          $ref: '#/components/schemas/CatalogActivationResult'
         failedReason:
           type: string
-          description: 失败原因摘要（仅 failed；来自链体审计，非敏感载荷）
+          description: 失败或未知原因摘要（非敏感载荷）
         at:
           type: string
           description: 最新观测审计时间（SQLite datetime('now')，UTC 秒级）
+    CatalogOutcome:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [succeeded, failed, unknown, skipped]
+        reason:
+          type: string
+          description: 脱敏原因代码，不包含原生错误载荷
+    CatalogActivationResult:
+      type: object
+      required: [catalogSHA256, file, discovery, directories, sessions]
+      properties:
+        catalogSHA256:
+          type: string
+        file:
+          $ref: '#/components/schemas/CatalogOutcome'
+        discovery:
+          $ref: '#/components/schemas/CatalogOutcome'
+        directories:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/CatalogOutcome'
+              - type: object
+                required: [cwd]
+                properties:
+                  cwd:
+                    type: string
+        sessions:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/CatalogOutcome'
+              - type: object
+                required: [agentId, cwd]
+                properties:
+                  agentId:
+                    type: string
+                  cwd:
+                    type: string
     UpstreamModel:
       type: object
       required: [id]

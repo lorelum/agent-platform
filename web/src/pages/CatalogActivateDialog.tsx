@@ -13,27 +13,25 @@ import { entriesOf } from '../catalog';
 
 type CatalogProfile = Schemas['CatalogProfile'];
 
-/** New verification evidence must not be inferred from historical activation modes. */
+const outcomeLabels: Record<Schemas['CatalogOutcome']['status'], string> = {
+  succeeded: '已确认', failed: '失败', unknown: '未知', skipped: '未执行',
+};
 function ActivationOutcome({ status }: { status: Schemas['CatalogActivationStatus'] }) {
-  if (status.status === 'failed') {
-    return (
-      <div className="banner banner-warn" role="alert">
-        <div className="banner-title">激活失败</div>
-        <div>未确认生效：{status.failedReason ?? '未知原因（见审计 container.catalog.failed）'}。配置可能已下发或进程已重启；Pod 保留、不自动回滚或重建。修正后可显式重试，任务不会自动续跑。</div>
-      </div>
-    );
-  }
-  if (status.verification !== 'paseo-model-list') {
-    return (
-      <InfoBanner title="历史激活记录">
-        <div>模式：{status.mode ?? '未知'}；此记录没有 Paseo 模型目录可见性证据，不能据此确认当前目录生效。新激活不会自动重建 Pod。</div>
-      </InfoBanner>
-    );
-  }
+  const result = status.result;
   return (
-    <InfoBanner title="已确认：Paseo 模型目录可见">
-      <div>文件 hash 匹配、Paseo 重启命令完成，且通过 Paseo 确认期望模型可见。Pod 未重建；不代表中断的任务已续跑。</div>
-    </InfoBanner>
+    <div className={`banner ${status.status === 'activated' ? 'banner-info' : 'banner-warn'}`} role="status">
+      <div className="banner-title">{status.status === 'activated' ? '应用并重载已确认' : status.status === 'partial' ? '部分完成' : '应用未确认完成'}</div>
+      <div>共享 Paseo 和 Pod 不重启；reload 会中断任务，不自动换模或续跑。确认不代表模型推理可用。</div>
+      {status.failedReason ? <div>{status.failedReason}</div> : null}
+      {result ? <>
+        <div>文件：{outcomeLabels[result.file.status]} {result.file.reason}</div>
+        <div>会话范围：{outcomeLabels[result.discovery.status]} {result.discovery.reason}</div>
+        <ul>{result.directories.map((d) => <li key={d.cwd}>目录 {d.cwd}：{outcomeLabels[d.status]} {d.reason}</li>)}</ul>
+        {result.sessions.length === 0
+          ? <div>{result.discovery.status === 'succeeded' ? '无匹配顶层 Codex 会话；目录结果见上方。' : '未确认目标会话集合。'}</div>
+          : <ul>{result.sessions.map((s) => <li key={s.agentId}>{s.agentId}（{s.cwd}）：{outcomeLabels[s.status]} {s.reason}</li>)}</ul>}
+      </> : <div>没有逐项结果，不能从旧记录或通道错误推断已生效。</div>}
+    </div>
   );
 }
 
@@ -73,8 +71,7 @@ export function ActivateDialog({
   const [containers, setContainers] = useState<Schemas['ContainerSummary'][] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [accepted, setAccepted] = useState<string | null>(null);
-  // 生效结果回读（#174）：受理后轮询至终态（activated/failed）；终态缺失的
-  // 极端情况（审计写失败）由超时兜底提示，不代表链体失败。
+  // 审计缺失或回读超时只能报告未知，不代表链体失败。
   const [finalStatus, setFinalStatus] = useState<Schemas['CatalogActivationStatus'] | null>(null);
   const [pollTimedOut, setPollTimedOut] = useState(false);
   const [selected, setSelected] = useState('');
@@ -107,16 +104,15 @@ export function ActivateDialog({
     void loadContainers();
   }, [loadContainers]);
 
-  // 生效结果轮询（#174）：2s 间隔回读审计推导状态至终态；4min 兜底超时
-  //（文件刷新与模型确认预算约 4min——超时只降级提示）。单次读取失败
-  // 不终止轮询（网络抖动容忍）；弹窗关闭即清理，不留后台常驻请求。
+  // 2s 回读；5min 覆盖 ConfigMap 操作、文件等待及有界原生操作。
+  // 单次读取失败继续；关闭弹窗清理轮询。
   useEffect(() => {
     if (accepted === null || finalStatus !== null) return;
     let cancelled = false;
     const startedAt = Date.now();
     const timer = setInterval(() => {
       if (cancelled) return;
-      if (Date.now() - startedAt > 4 * 60_000) {
+      if (Date.now() - startedAt > 5 * 60_000) {
         clearInterval(timer);
         setPollTimedOut(true);
         return;
@@ -125,12 +121,12 @@ export function ActivateDialog({
         try {
           const st = await withNetworkGuard(() => getCatalogActivationStatus(accepted));
           if (cancelled) return;
-          if (st.status === 'activated' || st.status === 'failed') {
+          if (st.status !== 'none' && st.status !== 'activating') {
             clearInterval(timer);
             setFinalStatus(st);
           }
         } catch {
-          /* 单次读取失败继续轮询；持续失败由 4min 超时兜底 */
+          /* 单次读取失败继续；持续失败由超时兜底 */
         }
       })();
     }, 2000);
@@ -163,7 +159,7 @@ export function ActivateDialog({
     setError(null);
     try {
       // 202 受理制：受理校验通过即返回，链体后台执行（DB 期望态 → ConfigMap →
-      // 仅 Pod 内进程操作，不回退 Pod 重建，#275）
+      // 文件确认、目录刷新和定向 reload，不回退 Pod 重建）
       await withNetworkGuard(() => activateProfile(selected, profile.id));
       setFinalStatus(null);
       setPollTimedOut(false);
@@ -191,13 +187,13 @@ export function ActivateDialog({
           ) : (
             <InfoBanner title="激活已受理（202），正在生效…">
               <div>
-                容器 {accepted} 的 catalog 链体在后台执行：等待文件刷新、重启 Paseo、确认模型可见。
+                容器 {accepted} 正在等待文件刷新、确认各 cwd 的 Codex 目录并逐项原生 reload。
                 失败或结果未知均保留 Pod，不自动重建。
               </div>
               <div className="banner-meta">
                 {pollTimedOut
-                  ? '回读超时（4 分钟）——链体可能仍在执行；尚未确认生效，不会自动重建 Pod，结果可稍后在容器详情页刷新确认。'
-                  : '每 2 秒回读一次生效状态，终态（成功 / 失败）自动展示。'}
+                  ? '回读超时（5 分钟）——结果未知，不会自动重建 Pod，请稍后重新查询。'
+                  : '每 2 秒回读一次，成功、部分失败或未知的逐项结果会自动展示。'}
               </div>
             </InfoBanner>
           )}
@@ -210,7 +206,7 @@ export function ActivateDialog({
       ) : (
         <div className="stack">
           <p className="muted">
-            把「{profile.name}」（{profile.id}）下发到目标容器。此操作将重启 Paseo 并中断交互（包括电脑端）；正在执行的任务不会自动续跑。Pod 与容器可写层保留，失败或结果未知时不会自动重建。
+            把「{profile.name}」（{profile.id}）应用到目标容器并重载顶层 Codex 会话。运行中任务会中断，不自动续跑或换模。操作期间不要并发创建、删除或归档会话；执行前会复查，但不保证消除竞争。共享 Paseo、其他 provider 和 Pod 不重启，失败或未知不触发重建。
           </p>
           <p className="muted">
             {boundAlias !== null ? (
@@ -309,7 +305,7 @@ export function ActivateDialog({
               onClick={() => void onActivate()}
               disabled={busy || selected === '' || riskGate || checkPending}
             >
-              <Icon name={busy ? 'refresh' : 'download'} size={14} className={busy ? 'spin' : undefined} /> {busy ? '提交中…' : '激活'}
+              <Icon name={busy ? 'refresh' : 'download'} size={14} className={busy ? 'spin' : undefined} /> {busy ? '提交中…' : '应用并重载'}
             </button>
             <button type="button" className="btn" onClick={onCancel} disabled={busy}>
               取消

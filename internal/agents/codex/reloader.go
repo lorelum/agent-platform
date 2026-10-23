@@ -10,7 +10,7 @@ import (
 const Framework = "codex"
 
 // applyCatalogMethod is the Paseo-specific confirmation method of the worker ops runtime.
-const applyCatalogMethod = "agent/apply-codex-catalog"
+const applyCatalogMethod = "agent/refresh-codex-catalog"
 
 // Caller issues one IPC call to a registered worker (satisfied by *workerops.Manager).
 type Caller interface {
@@ -23,10 +23,10 @@ type CatalogReloader struct{ caller Caller }
 func NewCatalogReloader(caller Caller) *CatalogReloader { return &CatalogReloader{caller: caller} }
 
 // ReloadCatalog requires the Paseo-specific confirmation method. Old workers fail closed.
-func (r *CatalogReloader) ReloadCatalog(ctx context.Context, containerID, catalogSHA256 string) (bool, error) {
+func (r *CatalogReloader) ReloadCatalog(ctx context.Context, containerID, catalogSHA256 string) (*CatalogActivation, error) {
 	raw, err := r.caller.Call(ctx, containerID, applyCatalogMethod, map[string]any{"catalogSHA256": catalogSHA256})
 	if err != nil {
-		return false, fmt.Errorf("ipc reload-catalog: %w", err)
+		return nil, fmt.Errorf("ipc catalog activation unconfirmed: %w", err)
 	}
 	return decodeCatalogActivation(raw, catalogSHA256)
 }

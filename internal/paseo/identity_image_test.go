@@ -193,11 +193,12 @@ try:
             assert p.poll() is None, 'native daemon exited'
             try:
                 with urllib.request.urlopen('http://127.0.0.1:6767/api/health',timeout=1) as response: assert response.status==200
+                # Health precedes provider loading; wait for a real native catalog query.
+                subprocess.run(['paseo','provider','models','codex','--json','--host','127.0.0.1:6767'],check=True,timeout=min(30,max(.1,end-time.monotonic())),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
                 break
-            except OSError:
-                if time.monotonic()>=end: raise TimeoutError('native daemon readiness')
+            except (OSError,subprocess.SubprocessError):
+                if time.monotonic()>=end: raise TimeoutError('native Codex provider readiness')
                 time.sleep(.25)
-        subprocess.run(['paseo','provider','models','codex','--json','--host','127.0.0.1:6767'],check=True,timeout=30,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         assert key.read_bytes()==identity
         assert marker.read_text()=='preserve'
         if expected_id is None: expected_id=server.read_bytes()

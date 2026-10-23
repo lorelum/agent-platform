@@ -31,6 +31,8 @@ def smoke(base, assets):
                 "--mount", mount + ",readonly",
                 "--mount", "type=bind,src=" + str(root / "internal/agents/codex/defaults/model-catalog.json")
                 + ",dst=/tmp/source-model-catalog.json,readonly",
+                "--mount", "type=bind,src=" + str(root / "workers/resident/test/catalog-native-smoke.mjs")
+                + ",dst=/tmp/catalog-native-smoke.mjs,readonly",
                 "--entrypoint", "python3", base,
                 input=(root / "workers/resident/test/smoke-worker.py").read_bytes())
 

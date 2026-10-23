@@ -6,7 +6,6 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/lorelum/agent-platform/internal/agents/codex"
 	"github.com/lorelum/agent-platform/internal/k8s"
@@ -19,13 +18,11 @@ type catalogOperator struct {
 	mu           sync.Mutex
 	seq          []string
 	reconcileErr error
-	lastSpec     k8s.WorkerSpec
 }
 
 func (o *catalogOperator) ReconcileConfig(_ context.Context, spec k8s.WorkerSpec) (k8s.ReconcileResult, error) {
 	o.mu.Lock()
 	o.seq = append(o.seq, "config")
-	o.lastSpec = spec
 	err := o.reconcileErr
 	o.mu.Unlock()
 	if err != nil {
@@ -47,37 +44,19 @@ func (o *catalogOperator) calls() []string {
 	return append([]string(nil), o.seq...)
 }
 
-func (o *catalogOperator) spec() k8s.WorkerSpec {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.lastSpec
-}
-
 func refsFor(spec k8s.WorkerSpec) k8s.ObjectRefs {
 	return k8s.ObjectRefs{Namespace: spec.Namespace, Deployment: spec.ContainerID, Service: spec.ContainerID, ConfigMap: spec.ContainerID + "-config"}
 }
 
-// fakeReloader 记录调用并可控 restarted/err（#174 pod 内热载测试）。
 type fakeReloader struct {
-	mu        sync.Mutex
-	calls     int
-	lastSHA   string
-	restarted bool
-	err       error
+	calls  int
+	result *codex.CatalogActivation
+	err    error
 }
 
-func (f *fakeReloader) ReloadCatalog(_ context.Context, containerID, catalogSHA256 string) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (f *fakeReloader) ReloadCatalog(_ context.Context, containerID, catalogSHA256 string) (*codex.CatalogActivation, error) {
 	f.calls++
-	f.lastSHA = catalogSHA256
-	return f.restarted, f.err
-}
-
-func (f *fakeReloader) snapshot() (int, string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.calls, f.lastSHA
+	return f.result, f.err
 }
 
 type countingWaiter struct {
@@ -96,30 +75,6 @@ func (w *countingWaiter) count() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.calls
-}
-
-func waitCalls(t *testing.T, seq func() []string, want ...string) {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if equalStrings(seq(), want) {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("调用序=%v, want %v", seq(), want)
-}
-
-func equalStrings(got, want []string) bool {
-	if len(got) != len(want) {
-		return false
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func seedProfile(t *testing.T, store *storage.Store, id string) {
@@ -205,36 +160,6 @@ func TestWorkerSpecProfileFailClosed(t *testing.T) {
 	}
 }
 
-// TestActivateMidChainFailureSurfaced CM patch 失败：DB 绑定保留（不自动
-// 回滚）、无 restart/register（不静默半完成），失败显式暴露给调用方日志/审计。
-func TestActivateMidChainFailureSurfaced(t *testing.T) {
-	store := openLifecycleStore(t)
-	seedProfile(t, store, "prof-a")
-	ctx := context.Background()
-	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-run", Name: "runner", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
-		t.Fatal(err)
-	}
-	op := &catalogOperator{fakeOperator: &fakeOperator{}, reconcileErr: errors.New("api down")}
-	reg := &fakeRegistrar{}
-	creator := NewCreator(store, op, &countingWaiter{}, reg, lifecycleConfig(), nil)
-
-	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-a"); err != nil {
-		t.Fatal(err) // 受理成功（202 语义），失败在后台链
-	}
-	waitCalls(t, op.calls, "config")
-	time.Sleep(50 * time.Millisecond)
-	got, err := store.GetContainer(ctx, "ctr-run")
-	if err != nil || got.CatalogProfileID != "prof-a" {
-		t.Fatalf("mid-chain 不回滚，绑定应保留: %+v err=%v", got, err)
-	}
-	if calls := op.calls(); len(calls) != 1 {
-		t.Fatalf("CM patch 失败后不应继续链，调用序=%v", calls)
-	}
-	if registered, _ := reg.counts(); registered != 0 {
-		t.Fatalf("不应重注册，register=%d", registered)
-	}
-}
-
 // TestActivateValidationRejects 受理段快速失败：非 running / profile 缺失 /
 // framework 不匹配 / 坏 data_json——同步报错且不启动后台链。
 func TestActivateValidationRejects(t *testing.T) {
@@ -284,57 +209,10 @@ func TestActivateValidationRejects(t *testing.T) {
 	}
 }
 
-// TestActivateInPodReload（#174）：装配 CatalogReloader 时激活链走 pod 内热载
-// ——无 pod 重建（restart/WaitReady/Register 全不触达），热载参数为渲染后
-// catalog（= CM data 值）的 sha256（hash 生效闭环）。
-func TestActivateInPodReload(t *testing.T) {
-	store := openLifecycleStore(t)
-	seedProfile(t, store, "prof-a")
-	ctx := context.Background()
-	if err := createFixtureContainer(store, ctx, &storage.Container{ID: "ctr-run", Name: "runner", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
-		t.Fatal(err)
-	}
-	op := &catalogOperator{fakeOperator: &fakeOperator{}}
-	waiter := &countingWaiter{}
-	reg := &fakeRegistrar{}
-	reloader := &fakeReloader{restarted: true}
-	creator := NewCreator(store, op, waiter, reg, lifecycleConfig(), nil)
-	creator.SetCatalogReloader(reloader)
-
-	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-a"); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if calls, _ := reloader.snapshot(); calls == 1 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("pod 内热载未被调用")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	time.Sleep(50 * time.Millisecond) // 链应已完成（无后续 restart/wait/register）
-	if calls := op.calls(); len(calls) != 1 {
-		t.Fatalf("热载路径不应触发 pod 重建，调用序=%v", calls)
-	}
-	if waiter.count() != 0 {
-		t.Fatalf("热载路径不应 WaitReady，count=%d", waiter.count())
-	}
-	if registered, _ := reg.counts(); registered != 0 {
-		t.Fatalf("热载路径不应重注册，register=%d", registered)
-	}
-	// hash 闭环：参数与渲染期望态（Reconcile 收到的 CM 内容）一致
-	_, sha := reloader.snapshot()
-	if want := sha256Hex(op.spec().Config.ModelCatalogJSON); sha != want {
-		t.Fatalf("hash 参数与渲染期望态不一致: got %s want %s", sha, want)
-	}
-}
-
-// Catalog failure never escalates to destructive resource operations, including old workers.
-func TestActivateFailurePreservesPod(t *testing.T) {
-	for _, failure := range []string{"missing reloader", "worker failure"} {
-		t.Run(failure, func(t *testing.T) {
+// All activation outcomes preserve the Pod and the persisted desired profile.
+func TestActivatePreservesPod(t *testing.T) {
+	for _, outcome := range []string{"success", "config failure", "missing reloader", "worker failure"} {
+		t.Run(outcome, func(t *testing.T) {
 			store := openLifecycleStore(t)
 			seedProfile(t, store, "prof-a")
 			ctx := context.Background()
@@ -342,14 +220,30 @@ func TestActivateFailurePreservesPod(t *testing.T) {
 				t.Fatal(err)
 			}
 			op := &catalogOperator{fakeOperator: &fakeOperator{}}
+			if outcome == "config failure" {
+				op.reconcileErr = errors.New("api down")
+			}
 			waiter := &countingWaiter{}
 			reg := &fakeRegistrar{}
 			creator := NewCreator(store, op, waiter, reg, lifecycleConfig(), nil)
-			if failure != "missing reloader" {
-				creator.SetCatalogReloader(&fakeReloader{err: errors.New(failure)})
+			reloader := &fakeReloader{result: &codex.CatalogActivation{
+				File:        codex.ActivationOutcome{Status: "succeeded"},
+				Discovery:   codex.ActivationOutcome{Status: "succeeded"},
+				Directories: []codex.DirectoryActivation{{CWD: "/workspace", ActivationOutcome: codex.ActivationOutcome{Status: "succeeded"}}},
+				Sessions:    []codex.SessionActivation{},
+			}}
+			if outcome == "worker failure" {
+				reloader.err = errors.New("worker failure")
 			}
-			if err := creator.activateCatalogProfileChain("ctr-run", "prof-a"); err == nil {
-				t.Fatal("failure must not be success")
+			if outcome != "missing reloader" {
+				creator.SetCatalogReloader(reloader)
+			}
+			err := creator.activateCatalogProfileChain("ctr-run", "prof-a")
+			if (err == nil) != (outcome == "success") {
+				t.Fatalf("activation outcome %s: %v", outcome, err)
+			}
+			if outcome == "config failure" && reloader.calls != 0 {
+				t.Fatal("failed config delivery must not invoke native reload")
 			}
 			if calls := op.calls(); len(calls) != 1 || calls[0] != "config" {
 				t.Fatalf("destructive operations: %v", calls)

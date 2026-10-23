@@ -18,5 +18,8 @@
   },
   "engines": {
     "node": "24.x"
+  },
+  "dependencies": {
+    "@getpaseo/client": "0.12.0"
   }
 }

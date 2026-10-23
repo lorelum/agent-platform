@@ -236,7 +236,7 @@ export async function listUpstreamModels(alias?: string, protocol?: GatewayProto
 
 /**
  * 按容器激活 profile。202 受理制：受理校验通过即返回，链体（DB 期望态 →
- * ConfigMap patch → Paseo 进程操作与模型可见性确认；失败保留 Pod，#275）后台执行；
+ * ConfigMap patch → 文件、目录确认及定向原生 reload；失败保留 Pod）后台执行；
  * 生效结果经 getCatalogActivationStatus 轮询回读（#174 新增，取代旧「无
  * 已生效回读源」契约边界 #137）。
  */
@@ -253,8 +253,7 @@ export async function activateProfile(
 }
 
 /**
- * 激活生效状态回读（审计推导，#174）：none / activating / activated（含
- * mode：in-pod | full-rebuild | none 与 restarted）/ failed（failedReason）。
+ * 激活状态与逐项证据回读：none / activating / activated / partial / failed / unknown。
  * 受理后轮询至终态；at 为 UTC 秒级，单次读取失败不应终止轮询（超时兜底）。
  */
 export async function getCatalogActivationStatus(
