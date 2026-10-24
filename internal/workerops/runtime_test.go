@@ -19,24 +19,28 @@ func nodePath(t *testing.T) string {
 	t.Helper()
 	p, err := exec.LookPath("node")
 	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("CI requires node for Go/TS IPC integration")
+		}
 		t.Skip("node 不可用，跳过（TS 会话面测试需 node）")
 	}
 	return p
 }
 
-// agent-runtime 入口（编译后 JS 或 tsx 源）
+// Integration tests consume the runtime compiled by npm test before Go tests in CI.
 func runtimeEntry(t *testing.T) string {
 	t.Helper()
-	// 测试从 internal/workerops 跑，回仓库根找 agent-runtime
+	// Tests run from internal/workerops; locate the actual compiled entry point.
 	_, file, _, _ := runtime.Caller(0)
 	root := filepath.Dir(filepath.Dir(filepath.Dir(file)))
-	// 优先 dist（已构建），否则 src（经 node --experimental-strip-types 或 tsx）
 	dist := filepath.Join(root, "workers", "ops-runtime", "dist", "index.js")
 	if _, err := os.Stat(dist); err == nil {
 		return dist
 	}
-	// 未构建：用 node 跑 TS？不行——需要 tsx。测试要求先构建 dist（见 README）
-	t.Skip("agent-runtime 未构建（需先 cd workers/ops-runtime && npm run build）；跳过")
+	if os.Getenv("CI") != "" {
+		t.Fatal("CI requires built ops-runtime; run npm test before Go tests")
+	}
+	t.Skip("ops-runtime 未构建（先 cd workers/ops-runtime && npm run build）")
 	return ""
 }
 
@@ -59,13 +63,6 @@ func startTestRuntime(t *testing.T) *Runtime {
 	}
 	t.Cleanup(rt.Stop)
 	return rt
-}
-
-func TestRuntimeReadyEvent(t *testing.T) {
-	// WaitReady 已隐含验证 runtime.ready（startTestRuntime 里）
-	// 这里额外验证事件处理器被调用
-	rt := startTestRuntime(t)
-	_ = rt // 若 ready 没触发，startTestRuntime 已 Fail
 }
 
 func TestCallPingResult(t *testing.T) {

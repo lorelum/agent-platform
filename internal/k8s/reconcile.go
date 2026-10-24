@@ -102,6 +102,38 @@ func (c *Client) reconcile(ctx context.Context, spec WorkerSpec, configOnly bool
 			return result, err
 		}
 	}
+	// Classify roles against the untouched live template before changing its target.
+	mountedRoles, err := residentVolumeClaims(dep.Spec.Template.Spec)
+	if err != nil {
+		return result, err
+	}
+	defs := selectedPVCs(spec)
+	for i := range bundle.PVCs {
+		wantPVC := &bundle.PVCs[i]
+		pvc, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, wantPVC.Name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			if _, mounted := mountedRoles[defs[i].role]; mounted || configOnly {
+				return result, fmt.Errorf("%w: pvc %s", ErrObjectNotFound, wantPVC.Name)
+			}
+			// First supply of a newly selected role (for example omp-state) on an
+			// explicit whole-group target. A role the live Pod already mounts is
+			// data loss and fails above.
+			if _, createErr := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Create(ctx, wantPVC, metav1.CreateOptions{}); createErr != nil {
+				return result, fmt.Errorf("create newly selected pvc %s: %w", wantPVC.Name, classifyProvisionError("pvc "+wantPVC.Name, createErr))
+			}
+			result.Changed = true
+			continue
+		}
+		if err != nil {
+			return result, fmt.Errorf("get pvc for reconcile: %w", err)
+		}
+		if err := verifyOwnership("pvc", pvc.Name, pvc.Labels, ownership); err != nil {
+			return result, classifyProvisionError("pvc "+pvc.Name, err)
+		}
+		if spec.ExistingRefs == nil && (!reflect.DeepEqual(pvc.Spec.AccessModes, wantPVC.Spec.AccessModes) || !reflect.DeepEqual(pvc.Spec.Resources.Requests, wantPVC.Spec.Resources.Requests)) {
+			return result, fmt.Errorf("%w: pvc %s immutable spec drift", ErrSpecDrift, pvc.Name)
+		}
+	}
 	depChanged := false
 	if mergeLabelsInto(&dep.Labels, bundle.Deployment.Labels) {
 		depChanged = true
@@ -176,35 +208,18 @@ func (c *Client) reconcile(ctx context.Context, spec WorkerSpec, configOnly bool
 		result.ConfigMapChanged = true
 	}
 
-	mountedRoles := map[string]string{}
-	if roles, err := residentVolumeClaims(dep.Spec.Template.Spec); err == nil {
-		mountedRoles = roles
-	}
-	defs := selectedPVCs(spec)
-	for i := range bundle.PVCs {
-		wantPVC := &bundle.PVCs[i]
-		pvc, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, wantPVC.Name, metav1.GetOptions{})
+	// Preserve the final loss/ownership observation after external writes. Never
+	// create a replacement data volume after publishing the new Pod target.
+	for _, want := range bundle.PVCs {
+		pvc, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, want.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
-			if _, mounted := mountedRoles[defs[i].role]; mounted {
-				return result, fmt.Errorf("%w: pvc %s", ErrObjectNotFound, wantPVC.Name)
-			}
-			// First supply of a newly selected role (for example omp-state) on an
-			// explicit whole-group target. A role the live Pod already mounts is
-			// data loss and fails above.
-			if _, createErr := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Create(ctx, wantPVC, metav1.CreateOptions{}); createErr != nil {
-				return result, fmt.Errorf("create newly selected pvc %s: %w", wantPVC.Name, classifyProvisionError("pvc "+wantPVC.Name, createErr))
-			}
-			result.Changed = true
-			continue
+			return result, fmt.Errorf("%w: pvc %s", ErrObjectNotFound, want.Name)
 		}
 		if err != nil {
-			return result, fmt.Errorf("get pvc for reconcile: %w", err)
+			return result, fmt.Errorf("confirm reconciled pvc: %w", err)
 		}
 		if err := verifyOwnership("pvc", pvc.Name, pvc.Labels, ownership); err != nil {
-			return result, classifyProvisionError("pvc "+pvc.Name, err)
-		}
-		if spec.ExistingRefs == nil && (!reflect.DeepEqual(pvc.Spec.AccessModes, wantPVC.Spec.AccessModes) || !reflect.DeepEqual(pvc.Spec.Resources.Requests, wantPVC.Spec.Resources.Requests)) {
-			return result, fmt.Errorf("%w: pvc %s immutable spec drift", ErrSpecDrift, pvc.Name)
+			return result, err
 		}
 	}
 	return result, nil

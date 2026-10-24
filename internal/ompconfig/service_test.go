@@ -3,6 +3,7 @@ package ompconfig
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/agents/omp"
 	"github.com/lorelum/agent-platform/internal/storage"
+	"go.yaml.in/yaml/v3"
 )
 
 type fakeSecrets struct {
@@ -21,6 +23,7 @@ type fakeSecrets struct {
 	instance  map[string][]byte
 	putErrors []error
 	deleteErr error
+	writes    int
 }
 
 func newFakeSecrets() *fakeSecrets {
@@ -40,6 +43,7 @@ func (f *fakeSecrets) GetProfileSecrets(_ context.Context, id string) (map[strin
 func (f *fakeSecrets) PutProfileSecrets(_ context.Context, id string, values map[string]string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.writes++
 	if len(f.putErrors) > 0 {
 		err := f.putErrors[0]
 		f.putErrors = f.putErrors[1:]
@@ -65,6 +69,7 @@ func (f *fakeSecrets) PutProfileSecrets(_ context.Context, id string, values map
 func (f *fakeSecrets) DeleteProfileSecrets(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.writes++
 	if f.deleteErr != nil {
 		return f.deleteErr
 	}
@@ -266,9 +271,6 @@ func TestNativeMappingServiceDiscovery(t *testing.T) {
 	defer server.Close()
 	service, _, _ := newService(t)
 	models := strings.Replace(testModels, "https://api.example.test/v1", server.URL+"/v1", 1)
-	if err := omp.ValidateModelsYAML(models); err != nil {
-		t.Fatalf("native mapping rejected: %v", err)
-	}
 	profile, err := service.Create(context.Background(), WriteRequest{Name: "native", ConfigYAML: "extendedContext: true\n", ModelsYAML: models})
 	if err != nil {
 		t.Fatal(err)
@@ -384,5 +386,173 @@ func TestDeleteSecretFailureCanBeRetried(t *testing.T) {
 	}
 	if err := service.Delete(ctx, profile.ID); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("entirely absent profile lost NotFound semantics: %v", err)
+	}
+}
+
+func TestRejectExtraYAMLDocumentsWithoutWrites(t *testing.T) {
+	for _, suffix := range []string{"---\napiKey: synthetic-second-document\n", "---\n", "---\n[invalid\n"} {
+		for _, field := range []string{"config", "models"} {
+			t.Run(field+"/"+suffix, func(t *testing.T) {
+				service, store, secrets := newService(t)
+				ctx := context.Background()
+				req := WriteRequest{ID: "omp-stream", Name: "original", ConfigYAML: "extendedContext: true\n", ModelsYAML: testModels}
+				if _, err := service.Create(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+				before, err := store.GetOMPConfig(ctx, req.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				values, _ := secrets.GetProfileSecrets(ctx, req.ID)
+				writes := secrets.writes
+				if field == "config" {
+					req.ConfigYAML += suffix
+				} else {
+					req.ModelsYAML += suffix
+				}
+				if _, err := service.Update(ctx, req.ID, req); !errors.Is(err, omp.ErrInvalid) {
+					t.Fatalf("update accepted extra document: %v", err)
+				}
+				after, err := store.GetOMPConfig(ctx, req.ID)
+				if err != nil || after != before {
+					t.Fatalf("rejected update changed SQLite: %v", err)
+				}
+				afterValues, _ := secrets.GetProfileSecrets(ctx, req.ID)
+				if fmt.Sprint(afterValues) != fmt.Sprint(values) || secrets.writes != writes {
+					t.Fatal("rejected update changed credentials")
+				}
+				req.ID = "omp-rejected"
+				if _, err := service.Create(ctx, req); !errors.Is(err, omp.ErrInvalid) {
+					t.Fatalf("create accepted extra document: %v", err)
+				}
+				if _, err := store.GetOMPConfig(ctx, req.ID); !errors.Is(err, storage.ErrNotFound) {
+					t.Fatalf("rejected create persisted row: %v", err)
+				}
+				if secrets.writes != writes {
+					t.Fatal("rejected create wrote Secret")
+				}
+			})
+		}
+	}
+}
+
+func TestSingleYAMLDocumentAllowsEmbeddedSeparators(t *testing.T) {
+	service, _, _ := newService(t)
+	_, err := service.Create(context.Background(), WriteRequest{Name: "single", ConfigYAML: "custom: |\n  ---\n  literal\n# --- comment\nextendedContext: true\n", ModelsYAML: testModels})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClearProviderKeyOmitsNativeFieldAndRemovesSecret(t *testing.T) {
+	service, store, secrets := newService(t)
+	ctx := context.Background()
+	profile, err := service.Create(ctx, WriteRequest{Name: "clear", ConfigYAML: "{}\n", ModelsYAML: testModels})
+	if err != nil {
+		t.Fatal(err)
+	}
+	models := strings.Replace(testModels, "apiKey: synthetic-live-credential", "apiKey: \"\" # keep-clear-comment", 1)
+	models += "    customEmpty: \"\" # keep-unknown-comment\n"
+	models = strings.Replace(models, "X-Org-Key: org-secret", "X-Org-Key: \"\"\n      apiKey: \"\"", 1)
+	if _, err := service.Update(ctx, profile.ID, WriteRequest{Name: "clear", ConfigYAML: "{}\n", ModelsYAML: models}); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := secrets.profiles[profile.ID]["providers.main.apiKey"]; exists {
+		t.Fatal("cleared API key remained in Secret")
+	}
+	stored, err := store.GetOMPConfig(ctx, profile.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact, err := service.Get(ctx, profile.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{stored.ModelsYAML, exact.ModelsYAML} {
+		var document struct {
+			Providers map[string]map[string]any `yaml:"providers"`
+		}
+		if err := yaml.Unmarshal([]byte(text), &document); err != nil {
+			t.Fatal(err)
+		}
+		provider := document.Providers["main"]
+		if _, exists := provider["apiKey"]; exists {
+			t.Fatal("native 18.12.6 rejects present empty provider apiKey")
+		}
+		if provider["customEmpty"] != "" {
+			t.Fatal("unknown empty field removed")
+		}
+		headers, ok := provider["headers"].(map[string]any)
+		if !ok || len(headers) != 2 || headers["X-Org-Key"] != "" || headers["apiKey"] != "" {
+			t.Fatal("empty headers were removed")
+		}
+		if !strings.Contains(text, "keep-clear-comment") || !strings.Contains(text, "keep-unknown-comment") {
+			t.Fatal("comments were discarded")
+		}
+	}
+}
+
+func TestProfileReadbackFailureDoesNotCommit(t *testing.T) {
+	for _, operation := range []string{"INSERT", "UPDATE"} {
+		t.Run(operation, func(t *testing.T) {
+			ctx := context.Background()
+			path := t.TempDir() + "/readback.db"
+			store, err := storage.Open(ctx, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			secrets := newFakeSecrets()
+			service := New(store, secrets)
+			req := WriteRequest{ID: "omp-readback", Name: "original", ConfigYAML: "{}\n", ModelsYAML: testModels}
+			var before storage.OMPConfig
+			if operation == "UPDATE" {
+				if _, err := service.Create(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+				before, err = store.GetOMPConfig(ctx, req.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			// SQLite's dynamic typing permits the write; reading version as int64 fails.
+			if _, err := db.ExecContext(ctx, `CREATE TRIGGER fail_profile_hydration AFTER `+operation+` ON omp_configs BEGIN UPDATE omp_configs SET version='invalid-version' WHERE id=NEW.id; END`); err != nil {
+				t.Fatal(err)
+			}
+			req.Name = "changed"
+			req.ConfigYAML = "changed: true\n"
+			req.ModelsYAML = strings.Replace(testModels, "synthetic-live-credential", "synthetic-replacement", 1)
+			if operation == "INSERT" {
+				_, err = service.Create(ctx, req)
+			} else {
+				_, err = service.Update(ctx, req.ID, req)
+			}
+			if err == nil {
+				t.Fatal("injected hydration failure was not observed")
+			}
+			if operation == "INSERT" {
+				var rows int
+				if err := db.QueryRowContext(ctx, `SELECT count(*) FROM omp_configs WHERE id=?`, req.ID).Scan(&rows); err != nil || rows != 0 {
+					t.Fatalf("failed readback committed profile: rows=%d err=%v", rows, err)
+				}
+				if len(secrets.profiles) != 0 {
+					t.Fatal("failed create retained credentials")
+				}
+			} else {
+				after, err := store.GetOMPConfig(ctx, req.ID)
+				if err != nil || after != before {
+					t.Fatalf("failed readback changed committed profile: %v", err)
+				}
+				values, _ := secrets.GetProfileSecrets(ctx, req.ID)
+				if values["providers.main.apiKey"] != "synthetic-live-credential" {
+					t.Fatal("failed update did not restore old credentials")
+				}
+			}
+		})
 	}
 }

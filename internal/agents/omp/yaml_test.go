@@ -96,25 +96,11 @@ func TestValidateModelsRejectsMalformedProviders(t *testing.T) {
 		"providers:\n  main: not-a-provider\n",
 		"providers:\n  main: {baseUrl: https://x}\n  main: {baseUrl: https://y}\n",
 	} {
-		if err := ValidateModelsYAML(raw); !errors.Is(err, ErrInvalid) {
-			t.Fatalf("invalid provider shape admitted: %v", err)
-		}
 		if _, _, err := MergeModelsYAML(raw, nil); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("invalid editor provider shape admitted: %v", err)
 		}
 		if _, err := RenderModelsYAML(raw, nil); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("invalid stored provider shape admitted: %v", err)
-		}
-	}
-}
-
-func TestNativeProviderMappingValidation(t *testing.T) {
-	for _, raw := range []string{
-		"providers: {}\n",
-		"providers:\n  main:\n    baseUrl: https://api.example.test/v1\n    api: openai-completions\n    auth: none\n    models:\n      - id: example-model\n        contextWindow: 400000\n        maxTokens: 16384\n",
-	} {
-		if err := ValidateModelsYAML(raw); err != nil {
-			t.Fatalf("native mapping rejected: %v", err)
 		}
 	}
 }

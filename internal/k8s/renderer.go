@@ -229,7 +229,7 @@ func validateSpec(spec *WorkerSpec) error {
 		return fmt.Errorf("%w: namespace %q 不合法（需 DNS-1123 label）", ErrInvalidSpec, spec.Namespace)
 	}
 	if _, ok := workerContainerName(spec.Framework); !ok {
-		return fmt.Errorf("%w: framework %q（当前仅支持 codex）", ErrUnsupportedFramework, spec.Framework)
+		return fmt.Errorf("%w: framework %q（仅支持 resident codex/omp）", ErrUnsupportedFramework, spec.Framework)
 	}
 	if err := workerimage.Validate(spec.Image.Repository, spec.Image.Tag); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidSpec, err)
@@ -324,6 +324,7 @@ type deploymentParams struct {
 	ID                    string
 	Image                 string
 	Agents                []agentAsset
+	Codex                 bool
 	OMP                   bool
 	OMPModelsSecret       string
 	CPURequest            string
@@ -348,6 +349,7 @@ func renderDeployment(spec WorkerSpec) (appsv1.Deployment, error) {
 		MemoryLimit:           spec.Resources.Limits.Memory,
 		SecretRefs:            spec.SecretRefs,
 	}
+	_, params.Codex = spec.AgentImages["codex"]
 	if _, ok := spec.AgentImages[omp.Framework]; ok {
 		params.OMP = true
 		params.OMPModelsSecret = OMPModelsSecretName(spec.ContainerID)
@@ -403,12 +405,14 @@ func renderConfigMap(spec WorkerSpec) (corev1.ConfigMap, error) {
 		return corev1.ConfigMap{}, fmt.Errorf("k8s: 解码 configmap 渲染结果: %w", err)
 	}
 	cm.Labels = platformLabels(spec)
-	// 四键固定，b1 原样透传（语义投影归 M2-f）。
+	// Keep the shared ConfigMap name; native inputs follow the selected agents.
 	cm.Data = map[string]string{
-		CMKeyConfigTOML:        spec.Config.ConfigTOML,
-		CMKeyModelCatalogJSON:  spec.Config.ModelCatalogJSON,
 		CMKeyPaseoConfigJSON:   spec.Config.PaseoConfigJSON,
 		CMKeyDesiredConfigJSON: spec.Config.DesiredConfigJSON,
+	}
+	if _, selected := spec.AgentImages["codex"]; selected {
+		cm.Data[CMKeyConfigTOML] = spec.Config.ConfigTOML
+		cm.Data[CMKeyModelCatalogJSON] = spec.Config.ModelCatalogJSON
 	}
 	if spec.OMP != nil {
 		cm.Data[CMKeyOMPConfigYML] = spec.OMP.ConfigYAML

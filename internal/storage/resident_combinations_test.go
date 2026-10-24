@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+
+	"github.com/pressly/goose/v3"
 )
 
 func releaseCandidate(tag string) ResidentCombination {
@@ -184,6 +186,32 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 	latest, err := s.GetContainer(ctx, c.ID)
 	if err != nil || residentTarget(t, latest).Combination.Base.Tag != "baseline-v3.0" {
 		t.Fatalf("old retry reverted newer target: %+v %v", latest, err)
+	}
+	// A historical Codex-only target proves the request did not select OMP:
+	// an explicit selection would necessarily have added it to that target.
+	if err := goose.DownTo(s.db, "migrations", 17); err != nil {
+		t.Fatal(err)
+	}
+	ambiguous := residentTarget(t, old)
+	ambiguous.Combination.Agents["omp"] = ResidentImage{Repository: "ghcr.io/example/omp-assets", Tag: "baseline-v2.0"}
+	ambiguousRaw, err := json.Marshal(ambiguous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO resident_updates(container_id,idempotency_key,maintenance,target_json,revision) VALUES(?,?,?,?,?)`, c.ID, "historical-omp", false, string(ambiguousRaw), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := goose.Up(s.db, "migrations"); err != nil {
+		t.Fatal(err)
+	}
+	if replayed, replay, err := s.ReplayResidentUpdate(ctx, c.ID, "update", 0, false, ""); err != nil || !replay || residentTarget(t, replayed).Combination.Base.Tag != "baseline-v2.0" {
+		t.Fatalf("migration broke provable Codex-only retry: replay=%v err=%v", replay, err)
+	}
+	if _, _, err := s.ReplayResidentUpdate(ctx, c.ID, "update", 0, false, "another-config"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("historical empty selection accepted a different request: %v", err)
+	}
+	if _, _, err := s.ReplayResidentUpdate(ctx, c.ID, "historical-omp", 0, false, ""); !errors.Is(err, ErrConflict) {
+		t.Fatalf("unverifiable historical OMP selection replayed: %v", err)
 	}
 }
 

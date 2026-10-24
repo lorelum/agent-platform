@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -266,5 +267,45 @@ func appendOMPAudit(t *testing.T, store *storage.Store, id, action string, detai
 	}
 	if err := store.AppendAuditLog(context.Background(), &storage.AuditLog{ID: id, Who: "admin", Action: action, Target: "container:ctr-status", DetailJSON: string(raw)}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestInterruptedOMPApplicationEventuallyReportsUnknown(t *testing.T) {
+	s, store := newOMPRouteServer(t)
+	ctx := context.Background()
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-status", Name: "interrupted", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	// Persist acceptance with no completion, as after CP termination or lost audit.
+	db, err := sql.Open("sqlite", s.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `INSERT INTO audit_logs(id,who,action,target,detail_json,created_at) VALUES(?,?,?,?,?,datetime('now','-6 minutes'))`, "interrupted", "admin", "container.omp.accepted", "container:ctr-status", `{"ompConfigId":"omp-x","version":1}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO audit_logs(id,who,action,target,detail_json,created_at) VALUES(?,?,?,?,?,datetime('now','-6 minutes'))`, "interrupted-codex", "admin", "container.catalog.accepted", "container:ctr-status", `{"profile":"catalog-x"}`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := storage.Open(ctx, s.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	restarted := NewServerWithCreator(s.cfg, reopened, s.logger, nil, nil)
+	for _, endpoint := range []string{"omp-config", "catalog-profile"} {
+		rec := doReq(t, restarted.Handler(), http.MethodGet, "/v1/containers/ctr-status/"+endpoint, "test-token")
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"unknown"`) {
+			t.Fatalf("interrupted application still presented as active: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	latest, found, err := reopened.LatestOMPActivation(ctx, "ctr-status")
+	if err != nil || !found || latest.Action != "container.omp.accepted" {
+		t.Fatal("status read mutated or replayed the interrupted operation")
 	}
 }

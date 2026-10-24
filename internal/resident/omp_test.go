@@ -349,6 +349,29 @@ func TestRuntimeUpdateAdoptsOMPOnlyByExplicitSnapshotAndPreservesSet(t *testing.
 	if exact, err := service.ReadInstanceModels(ctx, codexOnly.ID); err != nil || !strings.Contains(string(exact), "synthetic-second-credential") {
 		t.Fatalf("old replay replaced newer accepted credentials: %q err=%v", exact, err)
 	}
+	for _, request := range []struct {
+		key      string
+		revision int64
+		configID string
+	}{
+		{"adopt-omp", 1, second.ID}, // A -> B
+		{"keep-codex", 0, first.ID}, // empty -> A
+		{"adopt-omp", 1, ""},        // A -> empty
+	} {
+		if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, request.key, request.revision, false, request.configID); !errors.Is(err, storage.ErrConflict) {
+			t.Fatalf("changed config selection reused key %s: %v", request.key, err)
+		}
+	}
+	if _, err := service.Update(ctx, first.ID, ompconfig.WriteRequest{Name: "one", ConfigYAML: "changed: true\n", ModelsYAML: secondModels}); err != nil {
+		t.Fatal(err)
+	}
+	replayed, replay, err := creator.UpdateCombination(ctx, codexOnly.ID, "adopt-omp", 1, false, " "+first.ID+"\t")
+	if err != nil || !replay || replayed.K8sRefsJSON != adopted.K8sRefsJSON || replayed.DesiredRevision != adopted.DesiredRevision {
+		t.Fatalf("normalized replay lost accepted target: replay=%v err=%v", replay, err)
+	}
+	if exact, err := service.ReadInstanceModels(ctx, codexOnly.ID); err != nil || !strings.Contains(string(exact), "synthetic-second-credential") {
+		t.Fatal("replay rewrote newer instance Secret")
+	}
 	// OMP-only creations keep their exact set; Codex is never implicitly added.
 	ompOnly, _, err := creator.Submit(ctx, CreateRequest{Name: "omp-only", Framework: "omp", Agents: []string{"omp"}, OMPConfigID: first.ID})
 	if err != nil {

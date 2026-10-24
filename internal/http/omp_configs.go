@@ -1,5 +1,5 @@
 // OMP profile, credential-safe export and bounded provider discovery endpoints,
-// plus the per-instance apply/status chain (ADR 0029).
+// plus the per-instance apply/status chain (ADR 0031).
 package http
 
 import (
@@ -272,6 +272,10 @@ func (s *Server) handleOMPConfigStatus(w http.ResponseWriter, r *http.Request) {
 	switch record.Action {
 	case "container.omp.accepted":
 		view.Status = "applying"
+		if activationObservationExpired(record.CreatedAt) {
+			view.Status = "unknown"
+			view.FailedReason = "application accepted but completion was not observed; the operation may still finish; no automatic replay"
+		}
 	case "container.omp.activated":
 		view.Status = "unknown"
 		if detail.Result != nil {

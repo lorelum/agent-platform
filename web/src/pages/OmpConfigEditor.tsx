@@ -1088,6 +1088,7 @@ function ProviderCard({
           <span className="muted">
             普通加载只显示遮罩；保存未修改的遮罩会保留 Secret 原值。当前：{masked ? '遮罩值' : apiKey === '' ? '未配置' : '明文（仅本次页面）'}
           </span>
+          <span className="muted">清空不会切换认证方式；自定义模型仍需原生可用认证，否则目录刷新或应用会失败。</span>
         </div>
       </div>
 

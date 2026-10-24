@@ -104,7 +104,7 @@ try {
     assert.equal(await readFile('/root/.omp/agent/blobs/smoke-attachment', 'utf8'), 'attachment-321');
     assert.equal(await readFile('/root/.omp/agent/memories/smoke-memory', 'utf8'), 'memory-321');
     await promisify(execFile)('bun', ['-e', databaseProbe, 'verify']);
-    console.log('OMP restored in a new container: real CLI context, exact agent/history/stats SQLite rows, attachment and memory.');
+    console.log('OMP restored in a new container: real CLI context; custom SQLite probe rows and attachment/memory markers retained.');
   } else {
     const empty = await apply();
     assert.deepEqual(empty.sessions, []); assert.equal(empty.file.status, 'succeeded');

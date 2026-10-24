@@ -2,29 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { applyOmpConfig, type OmpReloadDeps } from './index.js';
+import { reloadFixture } from '../../paseo/reload-test-fixture.js';
 
 const config = Buffer.from('enabledModels: [offline/model]\n');
 const models = Buffer.from('providers: {}\n');
 const configSHA = createHash('sha256').update(config).digest('hex');
 const modelsSHA = createHash('sha256').update(models).digest('hex');
 function fixture() {
-  const agents = new Map<string, { id: string; provider: string; cwd: string; labels: Record<string, string>; archivedAt?: string; internal?: boolean; workspaceId?: string }>();
-  const reloaded: string[] = [];
-  const refreshed: { cwd?: string; providers?: string[] }[] = [];
-  const client = {
-    async close() {},
-    async fetchAgents(options?: { page?: { cursor?: string } }) {
-      const all = [...agents.values()];
-      const second = options?.page?.cursor === 'two';
-      return { entries: (second ? all.slice(1) : all.slice(0, 2)).map((agent) => ({ agent })), pageInfo: { nextCursor: !second && all.length > 1 ? 'two' : null, hasMore: !second && all.length > 1 } };
-    },
-    async fetchAgent({ agentId }: { agentId: string }) { const agent = agents.get(agentId); return agent ? { agent } : null; },
-    async refreshProvidersSnapshot(options?: { cwd?: string; providers?: string[] }) { refreshed.push(options ?? {}); return { acknowledged: true, requestId: '' }; },
-    async listProviderModels() { return { provider: 'omp', models: [], fetchedAt: '', requestId: '' }; },
-    async refreshAgent(id: string) { reloaded.push(id); return { status: 'agent_refreshed' as const, agentId: id, requestId: '', timelineSize: 0 }; },
-  };
+  const shared = reloadFixture('omp');
+  const { client } = shared;
   const deps: OmpReloadDeps = { readConfig: () => config, readModels: () => models, connect: async () => client, sleep: async () => {}, hashWaitMs: 0, operationWaitMs: 1000, requestWaitMs: 50, pollIntervalMs: 1 };
-  return { agents, client, deps, reloaded, refreshed };
+  return { ...shared, deps };
 }
 
 test('OMP requires both accepted files before any native operation', async () => {

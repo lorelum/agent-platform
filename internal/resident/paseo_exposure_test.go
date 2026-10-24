@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/lorelum/agent-platform/internal/paseo"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
@@ -32,7 +31,7 @@ func parseHostnames(t *testing.T, raw string) (hostnames []string, doc map[strin
 }
 
 // TestWorkerSpecDerivesPaseoHostnames 装配级：cfg 启用 → workerSpec 投影
-// 含派生 hostname；未启用 → 与默认模板一致（hostnames=localhost，无派生）。
+// 含派生 hostname；未启用 → 仅保留本地 hostname，不暴露远程入口。
 func TestWorkerSpecDerivesPaseoHostnames(t *testing.T) {
 	store := openLifecycleStore(t)
 	creator := NewCreator(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
@@ -57,7 +56,7 @@ func TestWorkerSpecDerivesPaseoHostnames(t *testing.T) {
 		t.Fatalf("workerSpec 投影未含派生 hostname: %v", hostnames)
 	}
 
-	// 未启用：默认模板原样（localhost，无派生痕迹）
+	// Disabled exposure must not advertise a remotely reachable hostname.
 	creator.cfg.PaseoExposureEnabled = false
 	spec2, err := creator.workerSpec(context.Background(), storage.Container{
 		ID: "ctr-8ac18cbbc01a", Name: "m", Framework: "codex", Status: "running",
@@ -66,8 +65,9 @@ func TestWorkerSpecDerivesPaseoHostnames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec2.Config.PaseoConfigJSON != paseo.DefaultConfig() {
-		t.Fatalf("未启用时投影应与默认模板一致（golden 零漂移口径），got %s", spec2.Config.PaseoConfigJSON)
+	hostnames, _ = parseHostnames(t, spec2.Config.PaseoConfigJSON)
+	if len(hostnames) != 1 || hostnames[0] != "localhost" {
+		t.Fatalf("disabled exposure advertised hostnames: %v", hostnames)
 	}
 }
 
@@ -83,7 +83,8 @@ func TestWorkerSpecAdoptedNameKeepsPaseoConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec.Config.PaseoConfigJSON != paseo.DefaultConfig() {
-		t.Fatal("adopted names must not derive a new Paseo hostname")
+	hostnames, _ := parseHostnames(t, spec.Config.PaseoConfigJSON)
+	if len(hostnames) != 1 || hostnames[0] != "localhost" {
+		t.Fatalf("adopted name derived a remote hostname: %v", hostnames)
 	}
 }

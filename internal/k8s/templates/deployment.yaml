@@ -108,8 +108,10 @@ spec:
         - name: omp-state
           mountPath: /var/lib/omp-state
         {{- end }}
+        {{- if .Codex }}
         - name: codex-home
           mountPath: /root/.codex
+        {{- end }}
         - name: paseo-home
           mountPath: /root/.paseo
         - name: paseo-identity
@@ -156,9 +158,11 @@ spec:
         persistentVolumeClaim:
           claimName: {{ .ID }}-omp-state
       {{- end }}
+      {{- if .Codex }}
       - name: codex-home
         persistentVolumeClaim:
           claimName: {{ .ID }}-codex
+      {{- end }}
       - name: paseo-home
         persistentVolumeClaim:
           claimName: {{ .ID }}-paseo

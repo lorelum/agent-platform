@@ -3,12 +3,13 @@
 //
 // Platform storage never receives credential values. Only the redacted YAML text
 // and a SHA-256 of the exact accepted bytes are persisted; plaintext credentials
-// live exclusively in cluster Secrets (ADR 0029).
+// live exclusively in cluster Secrets (ADR 0031).
 package omp
 
 import (
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -55,8 +56,13 @@ func isHeadersKey(key string) bool { return normalizedKey(key) == "headers" }
 // can edit only credential values while keeping all other fields and comments.
 func parseDocument(raw string) (*yaml.Node, error) {
 	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(raw), &doc); err != nil {
+	decoder := yaml.NewDecoder(strings.NewReader(raw))
+	if err := decoder.Decode(&doc); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	var extra yaml.Node
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return nil, fmt.Errorf("%w: expected exactly one YAML document", ErrInvalid)
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 {
 		return nil, fmt.Errorf("%w: expected a single YAML document", ErrInvalid)
@@ -164,37 +170,12 @@ func inspectConfig(raw string) error {
 	})
 }
 
-// inspectModels validates structure without changing credentials.
-func inspectModels(raw string) error {
-	doc, err := parseDocument(raw)
-	if err != nil {
-		return err
-	}
-	if _, err := providersFromDocument(doc.Content[0]); err != nil {
-		return err
-	}
-	return walkCredentials(doc.Content[0], "", func(path string, value *yaml.Node) error {
-		if value.Kind != yaml.ScalarNode {
-			return fmt.Errorf("%w: credential at %s must be a scalar", ErrInvalid, path)
-		}
-		return nil
-	})
-}
-
 // ValidateConfigYAML validates an editable config.yml document.
 func ValidateConfigYAML(raw string) error {
 	if strings.TrimSpace(raw) == "" {
 		return fmt.Errorf("%w: config.yml is empty", ErrInvalid)
 	}
 	return inspectConfig(raw)
-}
-
-// ValidateModelsYAML validates an editable models.yml document shape.
-func ValidateModelsYAML(raw string) error {
-	if strings.TrimSpace(raw) == "" {
-		return fmt.Errorf("%w: models.yml is empty", ErrInvalid)
-	}
-	return inspectModels(raw)
 }
 
 // MergeModelsYAML applies redaction to incoming editor content. Non-sentinel
@@ -227,7 +208,7 @@ func MergeModelsYAML(incoming string, stored map[string]string) (string, map[str
 			value.Tag = "!!str"
 			value.Style = 0
 		case "":
-			// Explicit clear: keep an empty scalar and drop any stored value.
+			// Empty headers remain valid strings; native provider apiKey is omitted below.
 			value.Tag = "!!str"
 		default:
 			values[path] = value.Value
@@ -240,6 +221,7 @@ func MergeModelsYAML(incoming string, stored map[string]string) (string, map[str
 	if err != nil {
 		return "", nil, err
 	}
+	omitEmptyProviderAPIKeys(doc)
 	masked, err := marshalDocument(doc)
 	if err != nil {
 		return "", nil, err
@@ -280,13 +262,39 @@ func RenderModelsYAML(masked string, values map[string]string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	omitEmptyProviderAPIKeys(doc)
 	return marshalDocument(doc)
 }
 
-// RedactModelsYAML masks every credential value in already-real YAML. It is the
-// inverse of RenderModelsYAML and is used when building stored snapshots.
-func RedactModelsYAML(raw string) (string, map[string]string, error) {
-	return MergeModelsYAML(raw, nil)
+// OMP 18.12.6 rejects empty apiKey; clearing omits it without changing auth.
+// Only this native field is omitted: empty headers and unknown fields survive.
+func omitEmptyProviderAPIKeys(doc *yaml.Node) {
+	root := doc.Content[0]
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value != "providers" {
+			continue
+		}
+		providers := root.Content[i+1]
+		for j := 1; j < len(providers.Content); j += 2 {
+			provider := providers.Content[j]
+			for k := 0; k+1 < len(provider.Content); k += 2 {
+				key, value := provider.Content[k], provider.Content[k+1]
+				if key.Value != "apiKey" || value.Kind != yaml.ScalarNode || value.Value != "" {
+					continue
+				}
+				comments := strings.TrimSpace(strings.Join([]string{key.HeadComment, key.LineComment, value.HeadComment, value.LineComment, key.FootComment, value.FootComment}, "\n"))
+				provider.Content = append(provider.Content[:k], provider.Content[k+2:]...)
+				if comments != "" {
+					if k < len(provider.Content) {
+						provider.Content[k].HeadComment = comments + "\n" + provider.Content[k].HeadComment
+					} else {
+						provider.FootComment = comments + "\n" + provider.FootComment
+					}
+				}
+				break
+			}
+		}
+	}
 }
 
 func marshalDocument(doc *yaml.Node) (string, error) {

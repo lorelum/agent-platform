@@ -562,7 +562,6 @@ function OmpConfigCard({ detail, onChanged }: {
   }
 
   const result = status?.result ?? null;
-  const noMatches = result !== null && result.directories.length === 0 && result.sessions.length === 0;
   const ompInstalled = detail.omp !== undefined || detail.resident?.combination?.agents.omp !== undefined;
 
   return (
@@ -632,7 +631,7 @@ function OmpConfigCard({ detail, onChanged }: {
               </div>
               <div className="section-head"><h4>按 cwd 刷新的目录</h4></div>
               {result.directories.length === 0 ? (
-                <p className="muted">无匹配 cwd：没有发现目标 provider 的 OMP 会话；不是失败。</p>
+                <p className="muted">没有已确认的目录刷新结果；请查看文件与枚举阶段状态。</p>
               ) : (
                 <div className="table-scroll">
                   <table className="table">
@@ -651,7 +650,11 @@ function OmpConfigCard({ detail, onChanged }: {
               )}
               <div className="section-head"><h4>逐会话 reload</h4></div>
               {result.sessions.length === 0 ? (
-                <p className="muted">无匹配会话：未发现目标 OMP provider 会话；不是失败。</p>
+                <p className="muted">
+                  {result.discovery.status === 'succeeded'
+                    ? '未发现目标 OMP provider 会话；目录刷新结果仍需单独确认。'
+                    : '尚未完成目标会话枚举，无法确认是否存在匹配会话。'}
+                </p>
               ) : (
                 <div className="table-scroll">
                   <table className="table">
@@ -669,9 +672,6 @@ function OmpConfigCard({ detail, onChanged }: {
                   </table>
                 </div>
               )}
-              {noMatches && status.status === 'activated' ? (
-                <p className="muted">文件与 provider 目录已成功刷新；当前没有需要 reload 的目标会话。</p>
-              ) : null}
             </>
           ) : status.status === 'applying' ? (
             <Loading label="应用进行中：等待文件、目录刷新与逐会话 reload 结果…" />

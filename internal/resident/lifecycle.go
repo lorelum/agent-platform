@@ -589,7 +589,7 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 			return k8s.WorkerSpec{}, fmt.Errorf("container %s resources: %w", container.ID, err)
 		}
 	}
-	projection, err := c.preparedConfig(ctx, container)
+	projection, err := c.preparedConfig(ctx, container, savedTarget.Combination.Agents)
 	if err != nil {
 		return k8s.WorkerSpec{}, err
 	}
@@ -773,7 +773,7 @@ func (c *Creator) Restart(ctx context.Context, id string) error {
 }
 
 // Purge 真删除（#117 deleting 路径；ADR 0013 起真删行）：released →
-// deleting → 删全部对象含 PVC×3 与 owned Secret（两阶段归属校验）→ 删除
+// deleting → 按固定角色删全部对象、数据 PVC 与 owned Secret（两阶段归属校验）→ 删除
 // containers 行（名字/幂等键随之释放；audit_logs 无
 // FK，历史审计完整）。deleting 为瞬态——仅执行中/失败残留可见，重入幂等
 // 补完 DB 收尾（对象在首次执行已删净）。

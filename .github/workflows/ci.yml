@@ -93,27 +93,27 @@ jobs:
       # worker manifests regen gate 已随供给面退役移除（#110：gen-workers.sh 与
       # codex-worker manifests 删除；#95-#98 对策完成历史使命）
 
-      - name: Go test (race)
-        # -race 在 Linux runner 原生可用（Windows 本地无法加载 race runtime）；
-        # gateway store/controller 的单写者/atomic 并发模型靠它常驻证明
-        run: |
-          go test -race ./...
-
       # agent-runtime TS 会话面（独立 npm 包）
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: 24
 
-      - name: TS typecheck and tests
+      - name: Build and test TS runtime
         # 测试文件清单的唯一真源是 workers/ops-runtime/package.json 的 test 脚本（#148）：
         # 原先此处硬编码 3 个文件、package.json 列 4 个，仓库实有 5 个
         # → src/handlers/threads.test.ts 与 src/codex/reconcile.test.ts 从未在 CI 运行过
         working-directory: workers/ops-runtime
         run: |
           npm ci
-          npm run typecheck
           npm test
+
+      # npm test builds dist once; Go's real subprocess tests must consume it.
+      - name: Go test (race)
+        # -race 在 Linux runner 原生可用（Windows 本地无法加载 race runtime）；
+        # gateway store/controller 的单写者/atomic 并发模型靠它常驻证明
+        run: |
+          go test -race ./...
 
   # 契约漂移闸门 + 前端构建 + 镜像变更判定，合成一个 job（#148）。
   # 计费按 job 向上取整到分钟：detect(真实 6s) / contract-gen(13s，现并为 preflight) / web-build(17s)

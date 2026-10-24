@@ -49,6 +49,8 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 
 迁移 8 删除未接线的空 `tasks` 表；若仍有数据需先备份、确认处置并显式清空。
 
+迁移18为整组更新键新增原始 `ompConfigId` 选择身份；不改写历史迁移。无法证明请求选择的历史键拒绝重放（409），先核对当前固定目标与revision再决定是否发起新操作。回退前评估整个数据库版本与备份，不以在线降迁移代替恢复。
+
 迁移 `00010_retire_sessions.sql` 不可逆删除 CP 会话元数据，不触碰原生历史/PVC。升级与配套回退遵循 [运维手册](docs/acceptance/ops-runbook.md#ipc-v2-与会话退役升级窗口)，不能将旧 CP 直接连接新 schema。
 
 ## 命令
@@ -56,9 +58,10 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 - Go 测试：`go test ./...`
 - Go 构建：`go build ./cmd/...`
 - 编排面冒烟：`go run ./cmd/control-plane`（env: CONTROL_PLANE_DB / CONTROL_PLANE_TOKEN）
-- TS 运维 runtime：`cd workers/ops-runtime && npm ci && npm run typecheck && npm run build && npm test`
+- TS 运维 runtime：`cd workers/ops-runtime && npm ci && npm test`（test 已先执行一次 TypeScript build，包含类型检查）
 - 常驻组合冒烟：`python workers/resident/test/image-smoke.py <base-image> <codex-assets-image> <omp-assets-image>`；真实原生请求验证 Codex/OMP 的定向刷新、分页、多 cwd、部分失败及独立新容器恢复。health/IPC 就绪不代表 provider 或推理成功。
 - 原生身份镜像验证：设置 `PASEO_IDENTITY_TEST_IMAGE=<base-image>`、`PASEO_IDENTITY_TEST_ASSETS_IMAGE=<codex-assets-image>` 后运行 `go test -v ./internal/paseo -run '^TestIdentityImage$' -count=1`；覆盖新身份、旧身份导入、只读挂载与重启/替换后的身份保留。未设置镜像时，普通 Go 测试会跳过此项。
+- Go↔TS 子进程集成：先完成上述 TS 构建，再运行 Go 测试；CI 按此顺序只跑一次 Go/race。CI 缺 Node 或 dist 直接失败，本地缺构建时明确 skip，不代表集成通过。
 - 前端契约生成：`cd web && npm ci && npm run gen:api`
 - 契约源：`openapi/openapi.yaml`（HTTP，生成 web 类型目标）；`ipc/ipc.schema.json`（IPC）
 

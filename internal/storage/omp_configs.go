@@ -130,14 +130,22 @@ func (s *Store) CreateOMPConfig(ctx context.Context, profile *OMPConfig) error {
 	if profile.Version == 0 {
 		profile.Version = 1
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO omp_configs(id,name,config_yaml,models_yaml,version) VALUES(?,?,?,?,?)`,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin omp config create: %w", err)
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `INSERT INTO omp_configs(id,name,config_yaml,models_yaml,version) VALUES(?,?,?,?,?)`,
 		profile.ID, profile.Name, profile.ConfigYAML, profile.ModelsYAML, profile.Version)
 	if err != nil {
 		return mapStorageError("create omp config", err)
 	}
-	stored, err := s.GetOMPConfig(ctx, profile.ID)
+	stored, err := getOMPConfig(ctx, tx, profile.ID)
 	if err != nil {
 		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit omp config create: %w", err)
 	}
 	*profile = stored
 	return nil
@@ -150,7 +158,12 @@ func (s *Store) UpdateOMPConfig(ctx context.Context, profile *OMPConfig) error {
 	if err := validateOMPConfig(profile); err != nil {
 		return err
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE omp_configs SET name=?,config_yaml=?,models_yaml=?,version=version+1,updated_at=datetime('now') WHERE id=?`,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin omp config update: %w", err)
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `UPDATE omp_configs SET name=?,config_yaml=?,models_yaml=?,version=version+1,updated_at=datetime('now') WHERE id=?`,
 		profile.Name, profile.ConfigYAML, profile.ModelsYAML, profile.ID)
 	if err != nil {
 		return mapStorageError("update omp config", err)
@@ -160,9 +173,12 @@ func (s *Store) UpdateOMPConfig(ctx context.Context, profile *OMPConfig) error {
 	} else if affected == 0 {
 		return fmt.Errorf("update omp config %s: %w", profile.ID, ErrNotFound)
 	}
-	stored, err := s.GetOMPConfig(ctx, profile.ID)
+	stored, err := getOMPConfig(ctx, tx, profile.ID)
 	if err != nil {
 		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit omp config update: %w", err)
 	}
 	*profile = stored
 	return nil
@@ -191,8 +207,13 @@ func (s *Store) GetOMPConfig(ctx context.Context, id string) (OMPConfig, error) 
 	if err := ValidateOMPConfigID(id); err != nil {
 		return OMPConfig{}, err
 	}
+	return getOMPConfig(ctx, s.db, id)
+}
+
+// Hydrate inside the write transaction: no readback failure may follow a commit.
+func getOMPConfig(ctx context.Context, q queryer, id string) (OMPConfig, error) {
 	var profile OMPConfig
-	err := s.db.QueryRowContext(ctx, `SELECT id,name,config_yaml,models_yaml,version,created_at,updated_at FROM omp_configs WHERE id=?`, id).
+	err := q.QueryRowContext(ctx, `SELECT id,name,config_yaml,models_yaml,version,created_at,updated_at FROM omp_configs WHERE id=?`, id).
 		Scan(&profile.ID, &profile.Name, &profile.ConfigYAML, &profile.ModelsYAML, &profile.Version, &profile.CreatedAt, &profile.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return OMPConfig{}, fmt.Errorf("get omp config %s: %w", id, ErrNotFound)

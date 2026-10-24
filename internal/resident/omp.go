@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/agents/omp"
@@ -17,7 +18,8 @@ import (
 // content; omitting it keeps the current snapshot. There is no removal or
 // arbitrary switching API. A failed DB commit restores the previous Secret.
 func (c *Creator) acceptResidentTarget(ctx context.Context, id, key string, revision int64, maintenance bool, ompConfigID string) (storage.Container, bool, error) {
-	if accepted, replay, err := c.store.ReplayResidentUpdate(ctx, id, key, revision, maintenance); err != nil || replay {
+	ompConfigID = strings.TrimSpace(ompConfigID)
+	if accepted, replay, err := c.store.ReplayResidentUpdate(ctx, id, key, revision, maintenance, ompConfigID); err != nil || replay {
 		return accepted, replay, err
 	}
 	container, err := c.store.GetContainer(ctx, id)

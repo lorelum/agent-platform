@@ -5,28 +5,15 @@ import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { IpcServer } from '../../ipc/index.js';
 import { applyCatalog, registerReloadCatalog, type ReloadCatalogDeps } from './reload-catalog.js';
+import { reloadFixture } from '../../paseo/reload-test-fixture.js';
 
 const catalog = Buffer.from(JSON.stringify({ models: [{ slug: 'new-model' }] }));
 const sha = createHash('sha256').update(catalog).digest('hex');
 function fixture() {
-  const agents = new Map<string, { id: string; provider: string; cwd: string; labels: Record<string, string>; archivedAt?: string; internal?: boolean }>();
-  const reloaded: string[] = [], refreshed: string[] = [];
-  let lists = 0;
-  const client = {
-    async close() {},
-    async fetchAgents(options?: { page?: { cursor?: string } }) {
-      if (!options?.page?.cursor) lists++;
-      const all = [...agents.values()];
-      const second = options?.page?.cursor === 'second';
-      return { entries: (second ? all.slice(1) : all.slice(0, 2)).map((agent) => ({ agent })), pageInfo: { nextCursor: !second && all.length > 1 ? 'second' : null, hasMore: !second && all.length > 1 } };
-    },
-    async fetchAgent({ agentId }: { agentId: string }) { const agent = agents.get(agentId); return agent ? { agent } : null; },
-    async refreshProvidersSnapshot(options?: { cwd?: string }) { refreshed.push(options?.cwd ?? ''); return { acknowledged: true, requestId: '' }; },
-    async listProviderModels() { return { provider: 'codex', models: [{ provider: 'codex', id: 'new-model', label: 'New' }], fetchedAt: '', requestId: '' }; },
-    async refreshAgent(id: string) { reloaded.push(id); return { status: 'agent_refreshed' as const, agentId: id, requestId: '', timelineSize: 0 }; },
-  };
+  const shared = reloadFixture('codex');
+  const { client } = shared;
   const deps: ReloadCatalogDeps = { readCatalog: () => catalog, connect: async () => client, sleep: async () => {}, hashWaitMs: 0, operationWaitMs: 1000, requestWaitMs: 50, pollIntervalMs: 1 };
-  return { agents, client, deps, reloaded, refreshed, listCount: () => lists };
+  return { ...shared, deps };
 }
 
 test('all pages deduplicate targets, exclude non-target agents and refresh each cwd', async () => {
@@ -38,7 +25,7 @@ test('all pages deduplicate targets, exclude non-target agents and refresh each 
   ]) f.agents.set(agent.id, { provider: 'codex', cwd: '/workspace', labels: {}, ...agent });
   const r = await applyCatalog(f.deps, sha);
   assert.deepEqual(f.reloaded, ['a', 'b']);
-  assert.deepEqual(f.refreshed, ['/workspace', '/a', '/b']);
+  assert.deepEqual(f.refreshed, ['/workspace', '/a', '/b'].map((cwd) => ({ cwd, providers: ['codex'] })));
   assert.equal(r.sessions.length, 2);
   assert.equal(f.listCount(), 2);
 });
@@ -111,6 +98,6 @@ test('retired shared restart method is refused; concurrent applications are not 
   const rejected = once(output, 'data'); send(3);
   assert.equal(JSON.parse((await rejected)[0].toString()).error.code, -32000);
   const completed = once(output, 'data'); gate.emit('release'); await completed;
-  assert.deepEqual(f.refreshed, ['/workspace']);
+  assert.deepEqual(f.refreshed, [{ cwd: '/workspace', providers: ['codex'] }]);
   input.end();
 });

@@ -38,7 +38,7 @@ export interface paths {
         put?: never;
         /**
          * 显式更新实例完整运行组合
-         * @description 固定受理时完整候选并持久化实例目标，后续 reconcile 完成替换。 实例已保存的 agent 集合保持不变（包括 OMP-only 创建），本端点不提供 安装、卸载或任意切换 agent 的语义。旧 Codex-only 实例提供 ompConfigId 即显式采纳 OMP，候选必须同时登记 codex 与 omp；省略则保持当前集合与 当前快照。已含 OMP 的实例省略 ompConfigId 保留上次固定快照，提供新的 ompConfigId 仅替换快照内容。需接受进程中断和运行内容变化，不承诺会话 续接或自动回滚。released 保持零副本；重启、恢复和 release/wake 使用实例 保存的原组合，不是升级。旧记录必须先采集完整事实，再以 maintenance=true 明确确认维护切换。同一 Idempotency-Key 和相同 revision/maintenance 的重放沿用原目标。其他请求复用键返回 409。
+         * @description 固定受理时完整候选并持久化实例目标，后续 reconcile 完成替换。 实例已保存的 agent 集合保持不变（包括 OMP-only 创建），本端点不提供 安装、卸载或任意切换 agent 的语义。旧 Codex-only 实例提供 ompConfigId 即显式采纳 OMP，候选必须同时登记 codex 与 omp；省略则保持当前集合与 当前快照。已含 OMP 的实例省略 ompConfigId 保留上次固定快照，提供新的 ompConfigId 仅替换快照内容。需接受进程中断和运行内容变化，不承诺会话 续接或自动回滚。released 保持零副本；重启、恢复和 release/wake 使用实例 保存的原组合，不是升级。旧记录必须先采集完整事实，再以 maintenance=true 明确确认维护切换。同一 Idempotency-Key 和相同 revision/maintenance/去除首尾空白的 ompConfigId 的重放沿用原目标，不重新解析模板 或覆盖较新实例 Secret。空选择与显式选择不同；其他请求复用键返回 409。 历史 Codex-only 目标可确定原请求未选择 OMP，迁移保留其空选择重放； 含 OMP 且未记录配置选择身份的历史更新键无法证明请求一致性，重放返回 409。
          */
         post: operations["updateResidentCombination"];
         delete?: never;
@@ -713,7 +713,7 @@ export interface paths {
         };
         /**
          * 最近一次 OMP 应用结果
-         * @description 从结构化审计推导；历史无证据时返回 unknown。空匹配会话表示为空数组， 部分失败与超时/未知分别呈现。
+         * @description 从结构化审计推导；applying 仅表示最近五分钟内已受理、仍等待完成证据。 仅有受理审计超过五分钟或时间不可解析时返回 unknown，不自动重放； unknown 不保证后台操作已经停止，后续完成证据仍可更新结果。 空匹配会话表示为空数组，部分失败与超时/未知分别呈现。
          */
         get: operations["getOMPConfigStatus"];
         put?: never;
@@ -852,7 +852,7 @@ export interface paths {
         };
         /**
          * 激活生效状态回读（审计推导）
-         * @description 从 append-only 审计推导最新观测。none=从未激活，activating=执行中， activated=文件、目录及全部目标 reload 已确认，partial=部分失败或跳过， failed=失败，unknown=超时、通道断开或缺少当前证据的历史记录。 result 分别报告文件、枚举、各 cwd 目录及逐会话结果；不证明推理可用。 审计写失败可能缺少终态，轮询超时只能报告未知。
+         * @description 从 append-only 审计推导最新观测。none=从未激活，activating=最近五分钟内已受理、等待完成证据， activated=文件、目录及全部目标 reload 已确认，partial=部分失败或跳过， failed=失败，unknown=超时、通道断开或缺少当前证据的历史记录。 result 分别报告文件、枚举、各 cwd 目录及逐会话结果；不证明推理可用。 仅有受理审计超过五分钟或时间不可解析时返回 unknown，不自动重放； unknown 不保证后台操作已经停止，后续完成证据仍可更新结果。
          */
         get: operations["getCatalogActivationStatus"];
         put?: never;

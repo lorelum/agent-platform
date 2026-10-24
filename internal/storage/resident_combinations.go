@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/lorelum/agent-platform/internal/workerimage"
 )
@@ -153,25 +154,26 @@ func pinResidentCandidate(ctx context.Context, tx *sql.Tx, c *Container) error {
 
 // ReplayResidentUpdate checks an accepted operation before callers perform
 // external Secret writes. The lifecycle lock serializes this check with acceptance.
-func (s *Store) ReplayResidentUpdate(ctx context.Context, id, key string, revision int64, maintenance bool) (Container, bool, error) {
-	return replayResidentUpdate(ctx, s.db, id, key, revision, maintenance)
+func (s *Store) ReplayResidentUpdate(ctx context.Context, id, key string, revision int64, maintenance bool, ompConfigID string) (Container, bool, error) {
+	return replayResidentUpdate(ctx, s.db, id, key, revision, maintenance, strings.TrimSpace(ompConfigID))
 }
 
-func replayResidentUpdate(ctx context.Context, q queryer, id, key string, revision int64, maintenance bool) (Container, bool, error) {
+func replayResidentUpdate(ctx context.Context, q queryer, id, key string, revision int64, maintenance bool, ompConfigID string) (Container, bool, error) {
 	if key == "" {
 		return Container{}, false, fmt.Errorf("Idempotency-Key required: %w", ErrInvalid)
 	}
 	var savedMaintenance bool
 	var savedTarget string
 	var savedRevision int64
-	err := q.QueryRowContext(ctx, `SELECT maintenance,target_json,revision FROM resident_updates WHERE container_id=? AND idempotency_key=?`, id, key).Scan(&savedMaintenance, &savedTarget, &savedRevision)
+	var savedOMPConfigID sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT maintenance,target_json,revision,request_omp_config_id FROM resident_updates WHERE container_id=? AND idempotency_key=?`, id, key).Scan(&savedMaintenance, &savedTarget, &savedRevision, &savedOMPConfigID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Container{}, false, nil
 	}
 	if err != nil {
 		return Container{}, false, fmt.Errorf("read resident update key: %w", err)
 	}
-	if maintenance != savedMaintenance || revision+1 != savedRevision {
+	if !savedOMPConfigID.Valid || ompConfigID != savedOMPConfigID.String || maintenance != savedMaintenance || revision+1 != savedRevision {
 		return Container{}, false, fmt.Errorf("update key reused: %w", ErrConflict)
 	}
 	c, err := scanContainer(q.QueryRowContext(ctx, containerSelect+` WHERE id=?`, id))
@@ -196,7 +198,11 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 		return Container{}, false, fmt.Errorf("begin resident update: %w", err)
 	}
 	defer tx.Rollback()
-	if accepted, replay, err := replayResidentUpdate(ctx, tx, id, key, revision, maintenance); err != nil || replay {
+	ompConfigID := ""
+	if omp != nil {
+		ompConfigID = strings.TrimSpace(omp.ConfigID)
+	}
+	if accepted, replay, err := replayResidentUpdate(ctx, tx, id, key, revision, maintenance, ompConfigID); err != nil || replay {
 		return accepted, replay, err
 	}
 	c, err := scanContainer(tx.QueryRowContext(ctx, containerSelect+` WHERE id=?`, id))
@@ -273,7 +279,7 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 	if err != nil {
 		return Container{}, false, fmt.Errorf("encode resident target: %w", err)
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO resident_updates(container_id,idempotency_key,maintenance,target_json,revision) VALUES(?,?,?,?,?)`, id, key, maintenance, string(raw), revision+1); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO resident_updates(container_id,idempotency_key,maintenance,target_json,revision,request_omp_config_id) VALUES(?,?,?,?,?,?)`, id, key, maintenance, string(raw), revision+1, ompConfigID); err != nil {
 		return Container{}, false, mapStorageError("accept resident update", err)
 	}
 	if err := pinAppliedOMP(ctx, tx, id, omp); err != nil {
