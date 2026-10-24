@@ -15,7 +15,7 @@ export interface paths {
         get: operations["getResidentCandidate"];
         /**
          * 受信原子登记已发布且组合冒烟通过的完整候选
-         * @description 管理员确认 base 和 agents 中全部镜像均已发布且实际组合冒烟通过后登记； 不逐框架拼取，不以 tag 存在代替组合验收。发布中途失败不得调用此操作。 一次替换完整候选；不修改旧实例目标或 Pod，仅影响后续创建及显式整组更新。 本次只支持 agents.codex，不支持 OMP。
+         * @description 管理员确认 base 和 agents 中全部镜像均已发布且实际组合冒烟通过后登记； 不逐框架拼取，不以 tag 存在代替组合验收。发布中途失败不得调用此操作。 一次替换完整候选；不修改旧实例目标或 Pod，仅影响后续创建及显式整组更新。 agents 必须至少包含 codex 或 omp 之一；创建选择 codex+omp 时两个条目都必须存在。
          */
         put: operations["registerResidentCandidate"];
         post?: never;
@@ -38,7 +38,7 @@ export interface paths {
         put?: never;
         /**
          * 显式更新实例完整运行组合
-         * @description 固定受理时完整候选并持久化实例目标，后续 reconcile 完成替换。 需接受进程中断和运行内容变化，不承诺会话续接或自动回滚。 released 保持零副本；重启、恢复和 release/wake 使用实例保存的原组合，不是升级。 旧记录必须先采集完整事实，再以 maintenance=true 明确确认维护切换； 事实登记、CP 升级及周期 reconcile 均不代表切换许可。 同一 Idempotency-Key 和相同 revision/maintenance 的重放沿用原目标； 新候选或依赖变更不改变已受理目标。其他请求复用键返回 409。
+         * @description 固定受理时完整候选并持久化实例目标，后续 reconcile 完成替换。 实例已保存的 agent 集合保持不变（包括 OMP-only 创建），本端点不提供 安装、卸载或任意切换 agent 的语义。旧 Codex-only 实例提供 ompConfigId 即显式采纳 OMP，候选必须同时登记 codex 与 omp；省略则保持当前集合与 当前快照。已含 OMP 的实例省略 ompConfigId 保留上次固定快照，提供新的 ompConfigId 仅替换快照内容。需接受进程中断和运行内容变化，不承诺会话 续接或自动回滚。released 保持零副本；重启、恢复和 release/wake 使用实例 保存的原组合，不是升级。旧记录必须先采集完整事实，再以 maintenance=true 明确确认维护切换。同一 Idempotency-Key 和相同 revision/maintenance 的重放沿用原目标。其他请求复用键返回 409。
          */
         post: operations["updateResidentCombination"];
         delete?: never;
@@ -589,6 +589,101 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/omp-configs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出可复用的 OMP 配置（默认脱敏） */
+        get: operations["listOMPConfigs"];
+        put?: never;
+        /**
+         * 创建 OMP 配置（config.yml + models.yml）
+         * @description configYAML 禁止平台凭据字段；modelsYAML 中 provider/model/modelOverrides 的 apiKey 与 headers 值只写入集群 Secret，普通存储仅保存脱敏文本。 id 省略时生成 omp-<12hex>；id 或 name 重复返回 409。
+         */
+        post: operations["createOMPConfig"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/omp-configs/{configID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                configID: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * 读取 OMP 配置
+         * @description 默认脱敏（modelsYAML 凭据值为 __AGENTPLATFORM_REDACTED__）。credentials=include 受管理鉴权保护返回真实凭据；响应不缓存。任何其他取值返回 400。
+         */
+        get: operations["getOMPConfig"];
+        /**
+         * 保存 OMP 配置（不广播到实例）
+         * @description 保留未知字段与注释；凭据值写 __AGENTPLATFORM_REDACTED__ 表示沿用原值， 空串或删除表示清除，未知 sentinel 返回 422。version 自增；已应用实例不变。
+         */
+        put: operations["updateOMPConfig"];
+        post?: never;
+        /**
+         * 删除未被实例引用的 OMP 配置
+         * @description 任一容器（含 released）持有应用快照时返回 409 CONFIG_IN_USE；purge 容器不删除共享配置。
+         */
+        delete: operations["deleteOMPConfig"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/omp-configs/{configID}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                configID: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * 导出 OMP 配置（默认脱敏）
+         * @description credentials=include 显式包含真实凭据；响应始终 no-store。
+         */
+        get: operations["exportOMPConfig"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/omp-configs/{configID}/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                configID: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 按已存 provider 直连获取模型名单
+         * @description 只请求配置中的 baseUrl/models（http/https 绝对地址、无 userinfo/redirect、15s、 1MiB 上限），不经过平台网关；错误不包含上游响应体或凭据。
+         */
+        post: operations["discoverOMPModels"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/containers": {
         parameters: {
             query?: never;
@@ -601,6 +696,32 @@ export interface paths {
         put?: never;
         /** 创建容器 */
         post: operations["createContainer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerId}/omp-config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * 最近一次 OMP 应用结果
+         * @description 从结构化审计推导；历史无证据时返回 unknown。空匹配会话表示为空数组， 部分失败与超时/未知分别呈现。
+         */
+        get: operations["getOMPConfigStatus"];
+        put?: never;
+        /**
+         * 显式应用并重载实例 OMP 配置（异步 202）
+         * @description 文件到位（ConfigMap config.yml + 实例 Secret models.yml）→ 刷新目标 provider 目录 → 原生 reload 目标会话；不重启共享 Paseo/Pod、不自动换模或重放 turn。 允许中断目标会话；失败/未知保留 Pod。容器必须 running。
+         */
+        post: operations["applyOMPConfig"];
         delete?: never;
         options?: never;
         head?: never;
@@ -758,7 +879,7 @@ export interface components {
              * @description control-plane 当前实际发射的错误码；不声明未来能力占位。
              * @enum {string}
              */
-            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "CONFIG_INVALID" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "CONFIG_INVALID" | "CONFIG_IN_USE" | "CREDENTIALS_UNAVAILABLE" | "OMP_DISCOVERY_FAILED" | "OMP_DISCOVERY_TIMEOUT" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
             message: string;
             status: number;
             traceId: string;
@@ -869,6 +990,8 @@ export interface components {
             resident?: components["schemas"]["ResidentResources"];
             /** @description IPC 通道快照（tcp 部署态恒有；stdio 本地形态省略） */
             runtime?: components["schemas"]["RuntimeSnapshot"];
+            /** @description 实例已应用的 OMP 内容快照（无快照时省略） */
+            omp?: components["schemas"]["OMPAppliedSnapshot"];
         };
         /** @description 容器的 IPC 通道快照（#88）。以下字段仅描述控制面 ↔ worker 的 IPC 通道维度——healthy 只表示通道可用，不蕴含会话/模型交互可用 （会话交互归 Paseo/原生客户端，控制面不拥有会话治理，见 ADR 0018）； state=unavailable 是展示标签非终态（退避封顶后仍按 cap 周期持续重试）。 */
         RuntimeSnapshot: {
@@ -894,14 +1017,22 @@ export interface components {
         };
         CreateContainerRequest: {
             name: string;
-            /** @enum {string} */
-            framework: "codex" | "pi" | "opencode";
+            /**
+             * @description 可选；派生主 framework（含 codex 时为 codex，否则 omp），提供时必须一致。
+             * @enum {string}
+             */
+            framework?: "codex" | "omp";
+            /** @description 显式 agent 选择；省略默认 [codex, omp]。 */
+            agents?: ("codex" | "omp")[];
+            /** @description agents 含 omp 时必填；不含 omp 时不得提供。 */
+            ompConfigId?: string;
             resources?: {
                 [key: string]: unknown;
             };
             config?: {
                 [key: string]: unknown;
             };
+            /** @description 仅当 agents 含 codex 时可用。 */
             catalogProfileId?: string;
         };
         ContainerOperationResponse: {
@@ -1070,8 +1201,10 @@ export interface components {
         };
         ResidentCombination: {
             base: components["schemas"]["ResidentImage"];
+            /** @description 至少包含 codex 或 omp 之一；创建选择两者时必须同时存在。旧 Codex-only 候选仍可登记与恢复。 */
             agents: {
-                codex: components["schemas"]["ResidentImage"];
+                codex?: components["schemas"]["ResidentImage"];
+                omp?: components["schemas"]["ResidentImage"];
             };
         };
         ResidentResources: {
@@ -1212,6 +1345,95 @@ export interface components {
         };
         LoginRequest: {
             token: string;
+        };
+        OMPConfig: {
+            id: string;
+            name: string;
+            /** @description 原生 config.yml 文本；不允许平台凭据字段。 */
+            configYAML: string;
+            /** @description 原生 models.yml 文本。默认凭据值为 __AGENTPLATFORM_REDACTED__； credentials=include 时为真实值。普通存储与审计永不保存真实值。 */
+            modelsYAML: string;
+            /** Format: int64 */
+            version: number;
+            /** @description SQLite datetime('now')，UTC 秒级 */
+            updatedAt: string;
+        };
+        OMPConfigList: {
+            items: components["schemas"]["OMPConfig"][];
+        };
+        OMPConfigCreateRequest: {
+            id?: string;
+            name: string;
+            configYAML: string;
+            modelsYAML: string;
+        };
+        OMPConfigUpdateRequest: {
+            name: string;
+            configYAML: string;
+            modelsYAML: string;
+        };
+        OMPDiscoveryRequest: {
+            /** @description 省略时使用配置中的第一个 provider。 */
+            providerId?: string;
+        };
+        OMPDiscoveryResponse: {
+            providerId: string;
+            models: string[];
+        };
+        OMPApplyRequest: {
+            /** @description 省略时重新应用实例当前快照（需已存在）。 */
+            ompConfigId?: string;
+        };
+        OMPApplyResponse: {
+            containerId: string;
+            /** @enum {string} */
+            status: "accepted";
+            ompConfigId: string;
+            /** Format: int64 */
+            version: number;
+        };
+        OMPAppliedSnapshot: {
+            configId: string;
+            /** Format: int64 */
+            version: number;
+            configSHA256: string;
+            /** @description 实例 Secret 中精确 models.yml 字节的 SHA-256。 */
+            modelsSHA256: string;
+            appliedAt: string;
+        };
+        OMPStageOutcome: {
+            /** @enum {string} */
+            status: "succeeded" | "failed" | "unknown" | "skipped";
+            /** @description 脱敏原因，不包含凭据或上游响应体。 */
+            reason?: string;
+        };
+        OMPActivationResult: {
+            configSHA256: string;
+            modelsSHA256: string;
+            file: components["schemas"]["OMPStageOutcome"];
+            discovery: components["schemas"]["OMPStageOutcome"];
+            directories: (components["schemas"]["OMPStageOutcome"] & {
+                cwd: string;
+            })[];
+            sessions: (components["schemas"]["OMPStageOutcome"] & {
+                agentId: string;
+                cwd: string;
+            })[];
+        };
+        OMPApplyStatus: {
+            containerId: string;
+            /**
+             * @description activated 表示文件与目录阶段成功且无失败项；无匹配会话以空数组表示， 不视为失败。unknown 表示操作结果无法确认（Pod 保留）。
+             * @enum {string}
+             */
+            status: "none" | "applying" | "activated" | "partial" | "failed" | "unknown";
+            ompConfigId?: string;
+            /** Format: int64 */
+            version?: number;
+            at?: string;
+            result?: components["schemas"]["OMPActivationResult"];
+            /** @description 失败或未知摘要（脱敏） */
+            failedReason?: string;
         };
     };
     responses: {
@@ -1426,6 +1648,8 @@ export interface operations {
                     revision: number;
                     /** @description 旧一体实例的显式维护切换确认 */
                     maintenance: boolean;
+                    /** @description 省略 = 保留实例当前 agent 集合与上次 OMP 快照。Codex-only 实例 提供该值 = 显式采纳 OMP（候选需含 codex+omp）。已含 OMP 的实例 提供新值 = 仅替换快照内容，不改变集合；OMP 不可通过本端点移除。 */
+                    ompConfigId?: string;
                 };
             };
         };
@@ -2660,6 +2884,207 @@ export interface operations {
             504: components["responses"]["UpstreamTimeout"];
         };
     };
+    listOMPConfigs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 按 name,id 稳定排序 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OMPConfigList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            503: components["responses"]["Internal"];
+        };
+    };
+    createOMPConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OMPConfigCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description 已创建（默认脱敏，version=1） */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OMPConfig"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["ConfigInvalid"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    getOMPConfig: {
+        parameters: {
+            query?: {
+                credentials?: "include";
+            };
+            header?: never;
+            path: {
+                configID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 配置内容 */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OMPConfig"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    updateOMPConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                configID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OMPConfigUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description 已保存（脱敏） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OMPConfig"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["ConfigInvalid"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    deleteOMPConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                configID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已删除（同时清理配置 Secret） */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    exportOMPConfig: {
+        parameters: {
+            query?: {
+                credentials?: "include";
+            };
+            header?: never;
+            path: {
+                configID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 导出 JSON（附件） */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OMPConfig"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    discoverOMPModels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                configID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["OMPDiscoveryRequest"];
+            };
+        };
+        responses: {
+            /** @description 排序去重后的模型 id */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OMPDiscoveryResponse"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ConfigInvalid"];
+            500: components["responses"]["Internal"];
+            502: components["responses"]["UpstreamBadGateway"];
+            504: components["responses"]["UpstreamTimeout"];
+        };
+    };
     listContainers: {
         parameters: {
             query?: {
@@ -2718,6 +3143,63 @@ export interface operations {
             409: components["responses"]["Conflict"];
             422: components["responses"]["ConfigInvalid"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Internal"];
+        };
+    };
+    getOMPConfigStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 应用状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OMPApplyStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    applyOMPConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["OMPApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description 已受理；逐阶段结果经状态端点/审计可查 */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OMPApplyResponse"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["InvalidState"];
+            422: components["responses"]["ConfigInvalid"];
             503: components["responses"]["Internal"];
         };
     };

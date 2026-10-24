@@ -60,6 +60,11 @@ const STATUS_TONES: Record<string, string> = {
   unavailable: 'warn',
   failed: 'error',
   'upstream-error': 'error',
+  activated: 'ok',
+  succeeded: 'ok',
+  applying: 'info',
+  partial: 'warn',
+  unknown: 'warn',
 };
 
 const STATUS_LABELS: Record<string, string> = {
@@ -93,6 +98,13 @@ const STATUS_LABELS: Record<string, string> = {
   version_mismatch: '版本不匹配',
   deadline: '请求超时',
   dial_refused: '连接被拒绝',
+  none: '未应用',
+  applying: '应用中',
+  activated: '已完成',
+  partial: '部分失败',
+  unknown: '未知',
+  succeeded: '成功',
+  skipped: '未执行',
 };
 
 export function statusLabel(value: string): string {

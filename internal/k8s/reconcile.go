@@ -38,6 +38,9 @@ func (c *Client) reconcile(ctx context.Context, spec WorkerSpec, configOnly bool
 	}
 	refs := bundle.refs(spec.Namespace)
 	result := ReconcileResult{Refs: refs}
+	if err := c.readOMPModels(ctx, spec); err != nil {
+		return result, err
+	}
 	// 这些标签用于归属和 selector 身份；漂移不能安全地自动修复。
 	ownership := map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: spec.ContainerID, LabelWorker: bundle.Deployment.Name}
 
@@ -72,6 +75,11 @@ func (c *Client) reconcile(ctx context.Context, spec WorkerSpec, configOnly bool
 		wantPod := &bundle.Deployment.Spec.Template.Spec
 		for _, volume := range dep.Spec.Template.Spec.Volumes {
 			if volume.PersistentVolumeClaim != nil {
+				continue
+			}
+			// Platform-owned projected/config/secret references converge to the
+			// target; only unmanaged scratch volumes survive.
+			if volume.ConfigMap != nil || volume.Secret != nil || volume.Projected != nil {
 				continue
 			}
 			if !slices.ContainsFunc(wantPod.Volumes, func(want corev1.Volume) bool { return want.Name == volume.Name }) {
@@ -168,11 +176,26 @@ func (c *Client) reconcile(ctx context.Context, spec WorkerSpec, configOnly bool
 		result.ConfigMapChanged = true
 	}
 
+	mountedRoles := map[string]string{}
+	if roles, err := residentVolumeClaims(dep.Spec.Template.Spec); err == nil {
+		mountedRoles = roles
+	}
+	defs := selectedPVCs(spec)
 	for i := range bundle.PVCs {
 		wantPVC := &bundle.PVCs[i]
 		pvc, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, wantPVC.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
-			return result, fmt.Errorf("%w: pvc %s", ErrObjectNotFound, wantPVC.Name)
+			if _, mounted := mountedRoles[defs[i].role]; mounted {
+				return result, fmt.Errorf("%w: pvc %s", ErrObjectNotFound, wantPVC.Name)
+			}
+			// First supply of a newly selected role (for example omp-state) on an
+			// explicit whole-group target. A role the live Pod already mounts is
+			// data loss and fails above.
+			if _, createErr := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Create(ctx, wantPVC, metav1.CreateOptions{}); createErr != nil {
+				return result, fmt.Errorf("create newly selected pvc %s: %w", wantPVC.Name, classifyProvisionError("pvc "+wantPVC.Name, createErr))
+			}
+			result.Changed = true
+			continue
 		}
 		if err != nil {
 			return result, fmt.Errorf("get pvc for reconcile: %w", err)
@@ -298,18 +321,7 @@ func volumesDrift(live, want []corev1.Volume) bool {
 		if live[i].Name != want[i].Name {
 			return true
 		}
-		lp, wp := live[i].PersistentVolumeClaim, want[i].PersistentVolumeClaim
-		if (lp == nil) != (wp == nil) {
-			return true
-		}
-		if lp != nil && lp.ClaimName != wp.ClaimName {
-			return true
-		}
-		lc, wc := live[i].ConfigMap, want[i].ConfigMap
-		if (lc == nil) != (wc == nil) {
-			return true
-		}
-		if lc != nil && lc.Name != wc.Name {
+		if !sameVolumeReference(live[i], want[i]) {
 			return true
 		}
 	}
@@ -329,6 +341,12 @@ func mergeVolumesInto(live *[]corev1.Volume, want []corev1.Volume) {
 		}
 		if lc, wc := (*live)[i].ConfigMap, want[i].ConfigMap; lc != nil && wc != nil {
 			lc.Name = wc.Name
+		}
+		if ws, ww := (*live)[i].Secret, want[i].Secret; ws != nil && ww != nil {
+			ws.SecretName = ww.SecretName
+		}
+		if wp := want[i].Projected; wp != nil {
+			(*live)[i].Projected = wp.DeepCopy()
 		}
 	}
 }
@@ -498,11 +516,14 @@ func (c *Client) ListManaged(ctx context.Context) ([]ObjectRefs, error) {
 	}
 	for _, obj := range secrets.Items {
 		if id := obj.Labels[LabelContainerID]; id != "" {
-			ref := get(id)
-			if obj.Name == IPCSecretName(id) {
-				ref.Secret = obj.Name
-			} else if obj.Name == PaseoIdentitySecretName(id) {
-				ref.IdentitySecret = obj.Name
+			switch obj.Name {
+			case IPCSecretName(id):
+				get(id).Secret = obj.Name
+			case PaseoIdentitySecretName(id):
+				get(id).IdentitySecret = obj.Name
+			case OMPModelsSecretName(id):
+				// Discoverable even when it is the only surviving object.
+				get(id)
 			}
 		}
 	}
@@ -621,6 +642,9 @@ func (c *Client) MarkOrphan(ctx context.Context, ref ObjectRefs) (bool, error) {
 	}
 	if ref.Secret != "" && ref.Secret != ref.IdentitySecret {
 		secretNames = append(secretNames, ref.Secret)
+	}
+	if omp := OMPModelsSecretName(containerID); omp != ref.Secret && omp != ref.IdentitySecret {
+		secretNames = append(secretNames, omp)
 	}
 	for _, name := range secretNames {
 		obj, err := c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, name, metav1.GetOptions{})

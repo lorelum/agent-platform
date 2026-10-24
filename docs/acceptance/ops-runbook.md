@@ -18,7 +18,7 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/healthz"
 
 ## 常驻完整候选、固定实例组合与维护切换（#303 / #304）
 
-常驻环境按 ADR 0029 使用公共 `resident-worker` 基座和独立 `codex-assets`。一个 Pod、一个常驻主容器；普通 init 调用资产镜像的 `/usr/local/bin/export-agent-assets /opt/agents/codex`，复制完整 npm prefix 到 `emptyDir`，基座以 `/usr/local/bin/resident-start` 启动。程序卷不是持久数据，不进入 PVC 备份、保留或删除清单。本次仅支持 Codex，不安装 OMP，不预建未来卷。
+常驻环境使用公共 `resident-worker` 基座与独立 `codex-assets` / `omp-assets`，默认同时提供两种 agent。一个 Pod、一个常驻主容器；各普通 init 调用 `/usr/local/bin/export-agent-assets /opt/agents/<agent>` 导出固定资产到 `emptyDir`，基座以 `/usr/local/bin/resident-start` 启动。程序卷不是持久数据，不进入 PVC 备份、保留或删除清单。OMP 配置与选择性普通状态见下节。
 
 资产 init 与主容器顺序复用同一 CPU/内存预算；reconcile 同样校正 init 的 requests/limits 漂移。
 
@@ -26,13 +26,14 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/healthz"
 
 ### 发布完成后原子登记完整候选
 
-先完成不可复用 tag 的 CI 发布，确认**基座与 Codex 资产均可拉取，并通过该实际组合的运行冒烟**。这份证据由 #303 发布侧提供；单独存在某个 tag 不足以登记。中途失败不调用登记接口，原完整候选保持不变。不手工 publish/push 镜像。
+先完成不可复用 tag 的 CI 发布，确认**基座与 Codex/OMP 资产均可拉取，并通过实际三镜像组合冒烟**。这份证据来自完整发布 run；单独存在某个 tag 不足以登记。中途失败不调用登记接口，原完整候选保持不变。不手工 publish/push 镜像。
 
 ```bash
-# 四个变量来自同一份已完成且组合冒烟通过的发布记录，不从多条映射拼取。
+# 六个变量来自同一份已完成且组合冒烟通过的发布记录，不从多条映射拼取。
 jq -n --arg br "$BASE_REPOSITORY" --arg bt "$BASE_TAG" \
   --arg cr "$CODEX_REPOSITORY" --arg ct "$CODEX_TAG" \
-  '{base:{repository:$br,tag:$bt},agents:{codex:{repository:$cr,tag:$ct}}}' > "$MAINT_DIR/candidate.json"
+  --arg or "$OMP_REPOSITORY" --arg ot "$OMP_TAG" \
+  '{base:{repository:$br,tag:$bt},agents:{codex:{repository:$cr,tag:$ct},omp:{repository:$or,tag:$ot}}}' > "$MAINT_DIR/candidate.json"
 curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   --data-binary @"$MAINT_DIR/candidate.json" "$BASE/v1/resident-candidate"
 curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/resident-candidate"
@@ -42,7 +43,7 @@ curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/resident-candidate"
 
 ### 新建与显式整组更新
 
-新建仍传 `framework=codex`，只从完整候选受理。无完整候选返回 `422 MODEL_UNAVAILABLE`；CP 可以先启动以提供候选登记与存量事实操作入口，不再要求先离线初始化 codex 映射。
+新建页固定使用默认 Codex+OMP，必须明确选择 `ompConfigId`；不提供 agent 增删装控件。只从完整候选受理；无候选或缺少所需资产返回 `422 MODEL_UNAVAILABLE`。CP 可先启动提供候选登记与存量事实操作入口，不再要求离线初始化 codex 映射。
 
 更新前停止使用该实例的工作会话并安排维护窗口。GET 详情中的 `version` 是 CAS revision，`resident` 展示保存的组合、角色 PVC 和身份引用。`202` 只证明完整目标已持久化，后台 reconcile 才替换 Pod；不承诺活动进程或会话续接。
 
@@ -57,6 +58,20 @@ curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: applicatio
 ```
 
 running 按固定新目标替换；released 只更新目标/模板，保持零副本。后续新候选不改变已受理目标。重放旧操作不会覆盖其后另一次显式更新。控制台详情的「更新整组到最新完整候选」使用同一受鉴权接口；网络错误保留本次键与 revision 供手动重试，明确的 `409` 拒绝则清除未受理操作并刷新 revision，后续提交是新操作。
+
+存量 Codex-only 实例只有在此次 `/runtime-update` 请求显式携带 `ompConfigId` 时才采用 OMP；不传则保留原 agent 集合。已有 OMP 实例不传配置 ID 时保留上次确切快照；指定 ID 则固定新模板内容。接口不接受任意 agent 集合，也不提供卸载。OMP 加装会新增其 `omp-state` 角色卷，但原 workspace、Codex/Paseo 普通卷与身份引用不改变。
+
+### OMP 原生模板与显式应用
+
+控制台「OMP 配置」管理原生 `config.yml` / `models.yml`。表单与 YAML 共用保留注释、未知字段的文档；非法文本时只允许修正文稿，不能用旧解析结果覆盖。新建默认启用 extended context、300000 compaction threshold、soft compaction，并提供 400000 context 的显式模型模板；上游实际模型能力仍由管理员确认。
+
+「导入配置（仅草稿）」读取导出的 JSON 包装（`configYAML` / `modelsYAML` 和可选名称），只载入内存文稿；不会自动保存、应用或改变当前模板 ID。导入非法 YAML 同样阻断表单与保存，须先修正。导出包可能含真实凭据，应按敏感资料管理。
+
+模型 key/header 值只写集群 Secret。默认读取/导出脱敏；管理员显式显示、复制、编辑或含凭据导出使用鉴权且 `no-store` 的接口，不将明文放入浏览器持久存储、日志、仓库或普通 PVC。未修改的脱敏占位保存时保留原值；空字符串或删除字段显式清除。含凭据导出文件按敏感资料保管，不保存到工作区或普通卷。
+
+保存模板不广播。容器详情「OMP 应用并重载」选择模板，固定版本并更新实例 ConfigMap/Secret；只读投影的双文件到位后，刷新本 daemon 的 OMP provider/cwd 并逐项原生 reload 顶层会话。会中断目标 turn，不重启共享 Paseo/Pod，不自动换模或续跑；逐项结果和目录结果可能部分失败。文件/目录成功不等于推理成功，必要时从原生客户端发起真实请求验证。
+
+OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通目录链接到 `omp-state`。用户自行原生登录写入 `agent.db` 的凭据是接受的例外，卷备份需访问控制；平台模型 key/header 不属于这个例外。缺失或哈希不符的实例 models Secret 失败关闭，不从后来修改的共享模板重新生成。被实例引用的模板不可删；purge 仅删实例资源，不删共享模板。
 
 ### 存量：先核实事实，后显式切换
 
@@ -125,8 +140,8 @@ Pi 离线初始化/恢复仍可用 `control-plane --configure-worker-image=pi --
 
 ```bash
 curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"name":"m","framework":"codex"}' "$BASE/v1/containers"
-# 可选：catalogProfileId / resources / config（契约 CreateContainerRequest）
+  -d '{"name":"m","agents":["codex","omp"],"ompConfigId":"<selected-omp-config-id>"}' "$BASE/v1/containers"
+# 只建 Codex 可显式使用 agents:["codex"]；其他可选项见 CreateContainerRequest。
 # 就绪标志：
 kubectl -n agents get pods -l worker=<containerId>
 ```

@@ -30,6 +30,16 @@ func ValidateFramework(framework string) error {
 	return nil
 }
 
+// IsResidentAgent reports whether the name is a known resident agent asset.
+// Static fixed lookup: keep it a switch, not a mutable registry.
+func IsResidentAgent(name string) bool {
+	switch name {
+	case "codex", "omp":
+		return true
+	}
+	return false
+}
+
 // Validate rejects tag/digest in repository, credentials, URL schemes, and
 // whitespace/control characters. Tag remains pinned to the shared release form.
 func Validate(repository, tag string) error {

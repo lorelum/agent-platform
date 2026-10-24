@@ -1,4 +1,4 @@
-"""Final-image smoke: real local Codex turns/reload with offline Responses, no external credentials/PVCs."""
+"""Final-image smoke: real offline Codex/OMP turns, targeted reload and native persistence."""
 import hashlib
 import json
 import os
@@ -23,15 +23,25 @@ def program_pid(name):
 
 
 def deadline(_signum, _frame):
-    raise TimeoutError("worker smoke exceeded 240 seconds")
+    raise TimeoutError("worker smoke exceeded 480 seconds")
 
 
 signal.signal(signal.SIGALRM, deadline)
-signal.alarm(240)
+signal.alarm(480)
 assert run("node", "-p", "process.versions.node.split('.')[0]").strip() == "24"
 with open("/etc/os-release") as source:
     assert 'VERSION_ID="13"' in source.read()
 run("codex", "--version")
+assert run("omp", "--version").strip() == "omp/18.12.6"
+assert os.path.islink("/etc/omp-config/config.yml")
+assert os.path.islink("/etc/omp-config/models.yml")
+try:
+    with open("/etc/omp-config/models.yml", "a") as target:
+        target.write("must-not-write")
+except OSError:
+    pass
+else:
+    raise AssertionError("OMP credential projection is writable")
 # Run the actual initialization entrypoint, substituting only the final process owner.
 # This checks file mutations without launching a daemon for every fixture.
 with tempfile.TemporaryDirectory(prefix="resident-init-") as fixtures:
@@ -39,6 +49,7 @@ with tempfile.TemporaryDirectory(prefix="resident-init-") as fixtures:
     with open("/etc/codex-config/config.toml", "w") as target:
         target.write("default")
     paseo_template = json.dumps({"version": 1, "daemon": {"hostnames": ["localhost", "127.0.0.1"]}})
+    user_content = json.dumps({"version": 1, "userSetting": "preserve", "agents": {"providers": {"omp": {"enabled": False}}}})
     with open("/etc/codex-config/paseo-config.json", "w") as target:
         target.write(paseo_template)
     os.mkdir(fixtures + "/bin")
@@ -57,27 +68,36 @@ with tempfile.TemporaryDirectory(prefix="resident-init-") as fixtures:
         if case == "existing":
             for path in (config, paseo):
                 with open(path, "w") as target:
-                    target.write("user-content")
+                    target.write(user_content)
         elif case in ("user-link", "dangling-link"):
             destination = fixture + "/user-config"
             if case == "user-link":
                 with open(destination, "w") as target:
-                    target.write("user-content")
+                    target.write(user_content)
             os.symlink(destination, config)
             os.symlink(destination, paseo)
         elif case == "legacy-link":
             os.symlink("/etc/codex-config/config.toml", config)
         for _ in range(2):
-            subprocess.run(["/usr/local/bin/resident-start"], check=True, timeout=10,
-                           env=dict(os.environ, HOME=fixture, PATH=fixtures + "/bin:" + os.environ["PATH"]))
+            initialized = subprocess.run(
+                ["/usr/local/bin/resident-start"], timeout=10,
+                env=dict(os.environ, HOME=fixture, PATH=fixtures + "/bin:" + os.environ["PATH"]),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            assert initialized.returncode == (1 if case == "dangling-link" else 0), initialized.stderr.decode()
             assert open(identity).read() == "identity-must-not-change"
             if case in ("user-link", "dangling-link"):
                 assert os.readlink(config) == destination and os.readlink(paseo) == destination
                 assert os.path.exists(destination) == (case == "user-link")
             else:
                 assert not os.path.islink(config)
-                assert open(config).read() == ("user-content" if case == "existing" else "default")
-                assert open(paseo).read() == ("user-content" if case == "existing" else paseo_template)
+                assert open(config).read() == (user_content if case == "existing" else "default")
+                if case == "existing":
+                    assert open(paseo).read() == user_content
+                else:
+                    native_config = json.load(open(paseo))
+                    assert native_config["daemon"] == json.loads(paseo_template)["daemon"]
+                    assert native_config["agents"]["providers"]["omp"]["enabled"] is True
     print("Initialization: new/existing/user links/dangling links/legacy link/identity preservation passed")
 with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
     token = secrets.token_hex(32)
@@ -227,6 +247,7 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
                 if ident in (12, 14):
                     assert reply["result"] == {"connections": 1}
         subprocess.run(["node", "/tmp/catalog-native-smoke.mjs"], env=env, check=True, timeout=180)
+        subprocess.run(["node", "/tmp/omp-native-smoke.mjs"], env=env, check=True, timeout=240)
         assert program_pid("paseo-daemon") == paseo_pid, "native reload changed the shared daemon owner"
         assert process.poll() is None and process.pid == supervisor_pid
         assert program_pid("agent-runtime") == ipc_pid, "IPC PID changed across explicit retry"

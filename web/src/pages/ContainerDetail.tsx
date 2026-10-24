@@ -3,9 +3,12 @@ import { navigate } from '../router';
 import type { Schemas } from '../api/client';
 import { ApiError, withNetworkGuard } from '../api/client';
 import {
+  applyContainerOmpConfig,
   getContainer,
   getContainerConfig,
   getContainerLogs,
+  getContainerOmpConfigStatus,
+  listOmpConfigs,
   purgeContainer,
   releaseContainer,
   restartContainer,
@@ -13,8 +16,10 @@ import {
   updateContainerConfig,
   collectResidentFacts,
   updateResidentCombination,
+  type OmpApplyStatus,
+  type OmpConfigProfile,
 } from '../api/endpoints';
-import { EmptyState, ErrorBanner, Field, Icon, InfoBanner, Loading, StatusBadge, statusLabel } from '../ui';
+import { EmptyState, ErrorBanner, Field, Icon, InfoBanner, Loading, SelectMenu, StatusBadge, statusLabel } from '../ui';
 
 type Accepted = { action: string; note: string };
 
@@ -184,6 +189,8 @@ export default function ContainerDetail({ id }: { id: string }) {
 
           <ResidentOperations key={id} detail={detail} onChanged={refresh} />
 
+          <OmpConfigCard detail={detail} onChanged={refresh} />
+
           <section className="card">
             <div className="section-head">
               <h3>生命周期操作</h3>
@@ -279,9 +286,32 @@ function ResidentOperations({ detail, onChanged }: {
   const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState('');
-  const pending = useRef<{ revision: number; maintenance: boolean; key: string } | null>(null);
   const resident = detail.resident;
   const maintenance = resident?.combination === undefined;
+  const [ompConfigs, setOmpConfigs] = useState<OmpConfigProfile[] | null>(null);
+  const [ompConfigError, setOmpConfigError] = useState<unknown>(null);
+  const [ompConfigId, setOmpConfigId] = useState('');
+  const pending = useRef<{
+    revision: number;
+    maintenance: boolean;
+    ompConfigId?: string;
+    key: string;
+  } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const list = await withNetworkGuard(listOmpConfigs);
+        if (!cancelled) setOmpConfigs(list.items);
+      } catch (err) {
+        if (!cancelled) setOmpConfigError(err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function collect() {
     setBusy(true);
@@ -297,15 +327,35 @@ function ResidentOperations({ detail, onChanged }: {
     }
   }
 
+  function buildOperation() {
+    return {
+      revision: detail.version,
+      maintenance,
+      ...(ompConfigId.trim() === '' ? {} : { ompConfigId }),
+      key: crypto.randomUUID(),
+    };
+  }
+
   async function update() {
     setBusy(true);
     setError(null);
-    const operation = pending.current ?? { revision: detail.version, maintenance, key: crypto.randomUUID() };
+    const operation = pending.current ?? buildOperation();
     pending.current = operation;
     try {
-      await withNetworkGuard(() => updateResidentCombination(detail.id, { revision: operation.revision, maintenance: operation.maintenance }, operation.key));
+      await withNetworkGuard(() =>
+        updateResidentCombination(
+          detail.id,
+          {
+            revision: operation.revision,
+            maintenance: operation.maintenance,
+            ...(operation.ompConfigId === undefined ? {} : { ompConfigId: operation.ompConfigId }),
+          },
+          operation.key,
+        ),
+      );
       pending.current = null;
       setConfirmed(false);
+      setOmpConfigId('');
       setNotice('完整目标已保存；后台按该目标替换，released 保持零副本。失败保留数据与身份，不自动回滚。');
       await onChanged();
     } catch (err) {
@@ -338,6 +388,54 @@ function ResidentOperations({ detail, onChanged }: {
           <p className="muted">released 或缺少运行证据时，按运行手册通过受鉴权 facts API 补充已核实外部事实；不能用模板冒充历史。</p>
         </>
       ) : null}
+
+      <div className="field-grid">
+        <div className="field-label">
+          <span>当前运行 agent 集合</span>
+          <span className="mono">
+            {resident?.combination
+              ? Object.keys(resident.combination.agents).join(' + ') || '未核实'
+              : '旧实例未切换（维护筛选后才能整组更新）'}
+          </span>
+          <span className="muted">
+            不提供独立增删装开关。首次为 Codex-only 实例选择 OMP 配置时，后端会在本次整组更新中加装 OMP；
+            不选择则保留当前 agent 集合与已应用快照。OMP 只能通过整组目标加装，不能在此移除。
+          </span>
+        </div>
+        <label className="field-label">
+          OMP 配置（可选）
+          {ompConfigs === null && ompConfigError === null ? <Loading label="读取 OMP 配置…" /> : null}
+          {ompConfigs !== null ? (
+            <SelectMenu
+              ariaLabel="整组更新的 OMP 配置"
+              value={ompConfigId}
+              onChange={setOmpConfigId}
+              placeholder={
+                detail.omp === undefined
+                  ? '— 不选择（保持当前 agent 集合，不加装 OMP） —'
+                  : `保持当前快照（${detail.omp.configId}）`
+              }
+              searchable
+              options={[
+                detail.omp === undefined
+                  ? { value: '', label: '不选择（保持当前 agent 集合，不加装 OMP）' }
+                  : { value: '', label: `保持当前快照（${detail.omp.configId}）`, note: `version ${detail.omp.version}` },
+                ...ompConfigs.map((profile) => ({
+                  value: profile.id,
+                  label: `${profile.name}（${profile.id}）`,
+                  note: `version ${profile.version}`,
+                })),
+              ]}
+            />
+          ) : null}
+          {ompConfigError !== null ? <span className="muted">读取 OMP 配置失败；本次仍可执行不改变 OMP 的整组更新。</span> : null}
+          <span className="muted">
+            选择配置会固定该版内容：Codex-only 实例由此加装 OMP；已有 OMP 实例则替换实例快照。
+            整组更新替换 Pod 可能中断在途会话，目标固定为最新完整候选，失败不自动回滚。
+          </span>
+        </label>
+      </div>
+
       <label className="confirm-check">
         <input type="checkbox" checked={confirmed} disabled={busy} onChange={(event) => setConfirmed(event.target.checked)} />
         我已安排维护窗口，接受中断、运行内容变化及无自动回滚；复用原数据与身份。
@@ -347,6 +445,297 @@ function ResidentOperations({ detail, onChanged }: {
           disabled={busy || !confirmed || !['running', 'released', 'failed'].includes(detail.status) || (maintenance && !resident?.legacyFacts)}>
           {pending.current ? '重试同一次整组更新' : maintenance ? '显式维护切换到拆分组合' : '更新整组到最新完整候选'}
         </button>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * OMP 配置应用与逐阶段结果（#321）。应用允许中断任务：文件到位 → 刷新目标 provider
+ * 目录 → 逐会话原生 reload；不重启共享 Paseo/Pod，不自动换模或重放 turn。
+ */
+function OmpConfigCard({ detail, onChanged }: {
+  detail: Schemas['ContainerDetail'];
+  onChanged: () => Promise<void>;
+}) {
+  const [status, setStatus] = useState<OmpApplyStatus | null>(null);
+  const [loadError, setLoadError] = useState<unknown>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [configs, setConfigs] = useState<OmpConfigProfile[] | null>(null);
+  const [selected, setSelected] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [pollTimedOut, setPollTimedOut] = useState(false);
+  const busyRef = useRef(false);
+
+  const fetchStatus = useCallback(async () => {
+    setStatus(await withNetworkGuard(() => getContainerOmpConfigStatus(detail.id)));
+  }, [detail.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [next, list] = await Promise.all([
+          withNetworkGuard(() => getContainerOmpConfigStatus(detail.id)),
+          withNetworkGuard(listOmpConfigs),
+        ]);
+        if (cancelled) return;
+        setStatus(next);
+        setConfigs(list.items);
+        if (next.status === 'applying') setApplying(true);
+      } catch (err) {
+        if (!cancelled) setLoadError(err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [detail.id]);
+
+  useEffect(() => {
+    if (!applying) return;
+    let cancelled = false;
+    const startedAt = Date.now();
+    const timer = setInterval(() => {
+      if (cancelled) return;
+      if (Date.now() - startedAt > 5 * 60_000) {
+        clearInterval(timer);
+        setApplying(false);
+        setPollTimedOut(true);
+        return;
+      }
+      void (async () => {
+        try {
+          const next = await withNetworkGuard(() => getContainerOmpConfigStatus(detail.id));
+          if (cancelled) return;
+          setStatus(next);
+          if (next.status !== 'none' && next.status !== 'applying') {
+            clearInterval(timer);
+            setApplying(false);
+            void onChanged();
+          }
+        } catch {
+          /* 单次读取失败继续；持续失败由超时兜底 */
+        }
+      })();
+    }, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [applying, detail.id]);
+
+  async function onApply() {
+    if (busyRef.current) return;
+    setError(null);
+    setFormError(null);
+    setNotice(null);
+    setPollTimedOut(false);
+    if (selected === '' && detail.omp === undefined) {
+      setFormError('该实例还没有 OMP 快照；必须显式选择一份 OMP 配置。');
+      return;
+    }
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      const accepted = await withNetworkGuard(() =>
+        applyContainerOmpConfig(detail.id, selected === '' ? undefined : selected),
+      );
+      setNotice(
+        `已受理（${accepted.status}）：config ${accepted.ompConfigId} · version ${accepted.version}。文件到位后刷新目录并逐会话 reload。`,
+      );
+      setSelected('');
+      setApplying(true);
+      setConfirmed(false);
+      await onChanged();
+      await fetchStatus();
+    } catch (err) {
+      setError(err);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  const result = status?.result ?? null;
+  const noMatches = result !== null && result.directories.length === 0 && result.sessions.length === 0;
+  const ompInstalled = detail.omp !== undefined || detail.resident?.combination?.agents.omp !== undefined;
+
+  return (
+    <section className="card">
+      <div className="section-head">
+        <h3>OMP 配置与重载</h3>
+        <button
+          type="button"
+          className="btn btn-small"
+          onClick={() => {
+            setLoadError(null);
+            void fetchStatus().catch(setLoadError);
+          }}
+        >
+          <Icon name="refresh" size={14} /> 刷新状态
+        </button>
+      </div>
+      <ErrorBanner error={loadError ?? error} />
+      {notice !== null ? <InfoBanner title="应用结果">{notice}</InfoBanner> : null}
+      {pollTimedOut ? (
+        <div className="banner warning" role="alert">
+          轮询超过 5 分钟仍未到终态；下方为最后一次读取结果，请手动刷新。不会自动重建环境。
+        </div>
+      ) : null}
+
+      {detail.omp !== undefined ? (
+        <div className="field-grid">
+          <Field label="已应用配置"><span className="mono">{detail.omp.configId}</span></Field>
+          <Field label="快照版本">{detail.omp.version}</Field>
+          <Field label="应用时间（UTC）">{detail.omp.appliedAt}</Field>
+          <Field label="config SHA-256"><span className="mono">{detail.omp.configSHA256}</span></Field>
+          <Field label="models SHA-256"><span className="mono">{detail.omp.modelsSHA256}</span></Field>
+        </div>
+      ) : (
+        <p className="muted">该实例还没有已应用的 OMP 配置快照。选择配置后应用会把该版内容固定为实例快照。</p>
+      )}
+
+      {status === null ? null : (
+        <div className="stack">
+          <div className="row">
+            <span>应用状态</span>
+            <StatusBadge value={status.status} />
+            {status.status !== 'none' ? (
+              <span className="muted">
+                配置 <span className="mono">{status.ompConfigId ?? '—'}</span> · version {status.version ?? '—'} · {status.at ?? '—'}（UTC）
+              </span>
+            ) : null}
+          </div>
+          {status.failedReason ? <div className="banner warning" role="alert">失败/未知原因：{status.failedReason}</div> : null}
+          {result !== null ? (
+            <>
+              <div className="field-grid">
+                <Field label="文件投射">
+                  <span className="row">
+                    <StatusBadge value={result.file.status} />
+                    {result.file.reason ? <span className="muted">{result.file.reason}</span> : null}
+                  </span>
+                </Field>
+                <Field label="Provider 目录刷新">
+                  <span className="row">
+                    <StatusBadge value={result.discovery.status} />
+                    {result.discovery.reason ? <span className="muted">{result.discovery.reason}</span> : null}
+                  </span>
+                </Field>
+                <Field label="本次 config SHA-256"><span className="mono">{result.configSHA256}</span></Field>
+                <Field label="本次 models SHA-256"><span className="mono">{result.modelsSHA256}</span></Field>
+              </div>
+              <div className="section-head"><h4>按 cwd 刷新的目录</h4></div>
+              {result.directories.length === 0 ? (
+                <p className="muted">无匹配 cwd：没有发现目标 provider 的 OMP 会话；不是失败。</p>
+              ) : (
+                <div className="table-scroll">
+                  <table className="table">
+                    <thead><tr><th>cwd</th><th>状态</th><th>原因</th></tr></thead>
+                    <tbody>
+                      {result.directories.map((entry, index) => (
+                        <tr key={`${entry.cwd}-${index}`}>
+                          <td className="mono">{entry.cwd}</td>
+                          <td><StatusBadge value={entry.status} /></td>
+                          <td>{entry.reason ?? '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <div className="section-head"><h4>逐会话 reload</h4></div>
+              {result.sessions.length === 0 ? (
+                <p className="muted">无匹配会话：未发现目标 OMP provider 会话；不是失败。</p>
+              ) : (
+                <div className="table-scroll">
+                  <table className="table">
+                    <thead><tr><th>agentId</th><th>cwd</th><th>状态</th><th>原因</th></tr></thead>
+                    <tbody>
+                      {result.sessions.map((entry, index) => (
+                        <tr key={`${entry.agentId}-${index}`}>
+                          <td className="mono">{entry.agentId}</td>
+                          <td className="mono">{entry.cwd}</td>
+                          <td><StatusBadge value={entry.status} /></td>
+                          <td>{entry.reason ?? '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {noMatches && status.status === 'activated' ? (
+                <p className="muted">文件与 provider 目录已成功刷新；当前没有需要 reload 的目标会话。</p>
+              ) : null}
+            </>
+          ) : status.status === 'applying' ? (
+            <Loading label="应用进行中：等待文件、目录刷新与逐会话 reload 结果…" />
+          ) : null}
+        </div>
+      )}
+
+      {!ompInstalled ? (
+        <div className="banner warning" role="alert">
+          该实例的运行组合还没有 OMP 资产。请先在上方“固定运行组合”整组更新选择 OMP 与配置；应用配置不会安装程序。
+        </div>
+      ) : null}
+      <div className="field-label">
+        <span>应用并重载</span>
+        {configs === null ? (
+          detail.omp === undefined ? (
+            <Loading label="读取 OMP 配置…" />
+          ) : (
+            <span className="muted">配置列表读取失败；仍可重新应用当前快照。</span>
+          )
+        ) : (
+          <SelectMenu
+            ariaLabel="要应用的 OMP 配置"
+            value={selected}
+            onChange={setSelected}
+            searchable
+            placeholder={detail.omp === undefined ? '— 选择配置（必选） —' : `保持当前快照（${detail.omp.configId}）`}
+            options={[
+              ...(detail.omp === undefined
+                ? []
+                : [{ value: '', label: `重新应用当前快照（${detail.omp.configId}）`, note: `version ${detail.omp.version}` }]),
+              ...configs.map((profile) => ({
+                value: profile.id,
+                label: `${profile.name}（${profile.id}）`,
+                note: `version ${profile.version}`,
+              })),
+            ]}
+          />
+        )}
+        <span className="muted">
+          应用允许中断任务：先写入只读文件，再按目标 cwd 刷新 provider 目录，并逐项有界 reload 目标会话。不重启共享
+          Paseo/Pod，不自动换模或重放 turn。
+        </span>
+      </div>
+      <div className="banner warning">
+        执行期间不要同时创建、归档或删除相关会话；列表不是事务快照，原生 reload 会让已归档会话恢复为未归档，
+        无法完全消除归档竞争。失败不会自动重建环境。
+      </div>
+      <label className="confirm-check">
+        <input type="checkbox" checked={confirmed} disabled={busy || applying} onChange={(event) => setConfirmed(event.target.checked)} />
+        我接受目标 OMP 会话的进行中 turn 可能被中断，并会在应用期间避免创建/归档/删除相关会话。
+      </label>
+      {formError !== null ? <div className="banner banner-error" role="alert">{formError}</div> : null}
+      <div className="row">
+        <button
+          type="button"
+          className="btn btn-danger"
+          onClick={() => void onApply()}
+          disabled={busy || applying || !confirmed || detail.status !== 'running' || (configs === null && detail.omp === undefined) || !ompInstalled || (detail.omp === undefined && selected === '')}
+        >
+          <Icon name={busy || applying ? 'refresh' : 'power'} size={14} className={busy || applying ? 'spin' : undefined} />
+          {applying ? '应用中…' : '应用并重载'}
+        </button>
+        {detail.status !== 'running' ? <span className="muted">只有 running 容器可应用（released 需先唤醒）。</span> : null}
       </div>
     </section>
   );

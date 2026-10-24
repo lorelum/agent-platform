@@ -53,16 +53,12 @@ func (c *Creator) CollectFacts(ctx context.Context, id string, external *k8s.Res
 	return saved, nil
 }
 
-// UpdateCombination serializes admission with lifecycle changes. Acceptance
-// persists the target before any cluster mutation; reconcile can finish it after
-// a process interruption, and replay never resolves the candidate again.
-func (c *Creator) UpdateCombination(ctx context.Context, id, key string, revision int64, maintenance bool) (storage.Container, bool, error) {
+// UpdateCombination serializes admission with lifecycle changes. The instance's
+// saved agent set is preserved; ompConfigId adopts or replaces OMP content.
+// Acceptance persists the exact snapshot and its Secret before returning;
+// reconcile can finish the Pod replacement after an interruption.
+func (c *Creator) UpdateCombination(ctx context.Context, id, key string, revision int64, maintenance bool, ompConfigID string) (storage.Container, bool, error) {
 	unlock := c.ops.lock(id)
 	defer unlock()
-	container, replay, err := c.store.AcceptResidentUpdate(ctx, id, key, revision, maintenance)
-	if err != nil {
-		return container, replay, err
-	}
-	c.audit("container.runtime-update.accepted", "container:"+id, map[string]any{"maintenance": maintenance, "replay": replay, "revision": container.DesiredRevision})
-	return container, replay, nil
+	return c.acceptResidentTarget(ctx, id, key, revision, maintenance, ompConfigID)
 }

@@ -15,14 +15,18 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/agents/codex"
+	"github.com/lorelum/agent-platform/internal/agents/omp"
 	"github.com/lorelum/agent-platform/internal/config"
 	"github.com/lorelum/agent-platform/internal/k8s"
+	"github.com/lorelum/agent-platform/internal/ompconfig"
 	"github.com/lorelum/agent-platform/internal/storage"
+	"github.com/lorelum/agent-platform/internal/workerimage"
 )
 
 var (
@@ -80,11 +84,18 @@ type CatalogReloader interface {
 	ReloadCatalog(ctx context.Context, containerID, catalogSHA256 string) (*codex.CatalogActivation, error)
 }
 
+// OMPConfigReloader confirms OMP files and reloads only targeted native sessions.
+type OMPConfigReloader interface {
+	ReloadConfig(ctx context.Context, containerID, configSHA256, modelsSHA256 string) (*omp.Activation, error)
+}
+
 // CreateRequest 是 HTTP 层解码后的创建请求。JSON 原文由调用方先规范化并
 // 计算 request hash，lifecycle 不接触 HTTP 类型。
 type CreateRequest struct {
 	Name             string
 	Framework        string
+	Agents           []string
+	OMPConfigID      string
 	ResourcesJSON    string
 	ConfigJSON       string
 	CatalogProfileID string
@@ -144,14 +155,19 @@ func (l *containerOperationLocks) lock(id string) func() {
 
 // Creator 是容器资源生命周期编排器。
 type Creator struct {
-	store    *storage.Store
-	operator k8s.WorkerOperator
-	waiter   ReadyWaiter
-	runtime  RuntimeRegistrar
-	reloader CatalogReloader
-	cfg      *config.Config
-	logger   *slog.Logger
-	ops      containerOperationLocks
+	store       *storage.Store
+	operator    k8s.WorkerOperator
+	waiter      ReadyWaiter
+	runtime     RuntimeRegistrar
+	reloader    CatalogReloader
+	omp         *ompconfig.Service
+	ompReloader OMPConfigReloader
+	cfg         *config.Config
+	logger      *slog.Logger
+	ops         containerOperationLocks
+	// createMu serializes creation acceptance so an Idempotency-Key replay is
+	// resolved before any OMP Secret copy (never mutating accepted content).
+	createMu sync.Mutex
 
 	failureMu        sync.Mutex
 	failureAuditSeen map[string]string
@@ -159,6 +175,12 @@ type Creator struct {
 
 // SetCatalogReloader installs the Pod-local activation path; absence never permits a rebuild.
 func (c *Creator) SetCatalogReloader(r CatalogReloader) { c.reloader = r }
+
+// SetOMPConfigService installs shared OMP profile + credential resolution.
+func (c *Creator) SetOMPConfigService(service *ompconfig.Service) { c.omp = service }
+
+// SetOMPConfigReloader installs the Pod-local OMP apply/reload path.
+func (c *Creator) SetOMPConfigReloader(r OMPConfigReloader) { c.ompReloader = r }
 
 func NewCreator(store *storage.Store, operator k8s.WorkerOperator, waiter ReadyWaiter, runtime RuntimeRegistrar, cfg *config.Config, logger *slog.Logger) *Creator {
 	if runtime == nil {
@@ -193,8 +215,9 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (storage.Contai
 	if req.Name == "" || len(req.Name) > 256 {
 		return storage.Container{}, false, fmt.Errorf("invalid container name: %w", storage.ErrInvalid)
 	}
-	if req.Framework != codex.Framework {
-		return storage.Container{}, false, fmt.Errorf("framework %q unavailable: %w", req.Framework, ErrUnsupportedFramework)
+	agents, framework, err := resolveResidentAgents(req.Agents, req.Framework)
+	if err != nil {
+		return storage.Container{}, false, err
 	}
 	if req.ResourcesJSON == "" {
 		req.ResourcesJSON = defaultResourcesJSON()
@@ -213,41 +236,84 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (storage.Contai
 		return storage.Container{}, false, err
 	}
 	if req.CatalogProfileID != "" {
+		if !containsAgent(agents, codex.Framework) {
+			return storage.Container{}, false, fmt.Errorf("catalog profile requires the codex agent: %w", storage.ErrInvalid)
+		}
 		profile, err := c.store.GetCatalogProfile(ctx, req.CatalogProfileID)
 		if err != nil {
 			return storage.Container{}, false, err
 		}
 		// 渲染级校验前移（#111 / review #112 F1 全深度）：坏 data_json 在绑定
 		// 时即拒绝，不留到 provision/reconcile 才爆。
-		if err := validateCatalogProfile(req.Framework, profile); err != nil {
+		if err := validateCatalogProfile(codex.Framework, profile); err != nil {
 			return storage.Container{}, false, err
 		}
 	}
-
-	id, err := newContainerID()
-	if err != nil {
-		return storage.Container{}, false, err
+	c.createMu.Lock()
+	defer c.createMu.Unlock()
+	if req.IdempotencyKey != "" {
+		// Re-check under the acceptance lock: a concurrent identical submission
+		// must replay before this call copies any credential material.
+		if existing, err := c.store.GetContainerByIdempotencyKey(ctx, req.IdempotencyKey); err == nil {
+			if existing.CreateRequestHash != req.RequestHash {
+				return storage.Container{}, false, fmt.Errorf("idempotency key reused: %w", storage.ErrConflict)
+			}
+			return existing, true, nil
+		} else if !errors.Is(err, storage.ErrNotFound) {
+			return storage.Container{}, false, err
+		}
 	}
-	container := &storage.Container{ID: id, Name: req.Name, Framework: req.Framework, Status: "creating", ResourcesJSON: req.ResourcesJSON, ConfigJSON: req.ConfigJSON, CatalogProfileID: req.CatalogProfileID, DesiredRevision: 0}
+	var ompSnapshot ompconfig.Snapshot
+	var ompInput *storage.AppliedOMPInput
+	if containsAgent(agents, omp.Framework) {
+		if strings.TrimSpace(req.OMPConfigID) == "" {
+			return storage.Container{}, false, fmt.Errorf("agents includes OMP but ompConfigId is missing: %w", storage.ErrInvalid)
+		}
+		if c.omp == nil {
+			return storage.Container{}, false, ompconfig.ErrSecretsUnavailable
+		}
+		ompSnapshot, err = c.omp.Resolve(ctx, req.OMPConfigID)
+		if err != nil {
+			return storage.Container{}, false, err
+		}
+		ompInput = appliedInputOf(ompSnapshot)
+	} else if strings.TrimSpace(req.OMPConfigID) != "" {
+		return storage.Container{}, false, fmt.Errorf("ompConfigId supplied without the OMP agent: %w", storage.ErrInvalid)
+	}
+
 	var created storage.Container
 	var replay bool
 	for attempt := 0; attempt < 2; attempt++ {
+		id, genErr := newContainerID()
+		if genErr != nil {
+			return storage.Container{}, false, genErr
+		}
+		var secretCreated bool
+		if ompInput != nil {
+			secretCreated, err = c.omp.EnsureInstanceModels(ctx, id, ompSnapshot.RealModelsYAML)
+			if err != nil {
+				return storage.Container{}, false, err
+			}
+		}
+		container := &storage.Container{ID: id, Name: req.Name, Framework: framework, Status: "creating", ResourcesJSON: req.ResourcesJSON, ConfigJSON: req.ConfigJSON, CatalogProfileID: req.CatalogProfileID, DesiredRevision: 0, ResidentAgents: agents, OMPConfig: ompInput}
 		created, replay, err = c.store.CreateContainerIdempotent(ctx, container, req.IdempotencyKey, req.RequestHash, c.maxContainers())
 		if err == nil || replay {
+			if replay {
+				if cleanupErr := c.cleanupOMPSecret(ctx, id, secretCreated); cleanupErr != nil {
+					return storage.Container{}, replay, cleanupErr
+				}
+			}
 			break
+		}
+		if cleanupErr := c.cleanupOMPSecret(ctx, id, secretCreated); cleanupErr != nil {
+			return storage.Container{}, false, errors.Join(err, cleanupErr)
 		}
 		// 只有确认生成的 ID 已被占用时才重试；name/idempotency 冲突不能靠换 ID 解决。
 		if !errors.Is(err, storage.ErrConflict) {
 			return storage.Container{}, false, err
 		}
-		if _, lookupErr := c.store.GetContainer(ctx, container.ID); !errors.Is(lookupErr, storage.ErrNotFound) {
-			if attempt == 0 {
-				container.ID, err = newContainerID()
-				if err != nil {
-					return storage.Container{}, false, err
-				}
-				continue
-			}
+		if _, lookupErr := c.store.GetContainer(ctx, id); !errors.Is(lookupErr, storage.ErrNotFound) && attempt == 0 {
+			continue
 		}
 		return storage.Container{}, false, err
 	}
@@ -257,7 +323,7 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (storage.Contai
 	if replay {
 		return created, true, nil
 	}
-	c.audit("container.create.accepted", "container:"+created.ID, map[string]any{"request_hash": req.RequestHash})
+	c.audit("container.create.accepted", "container:"+created.ID, map[string]any{"request_hash": req.RequestHash, "agents": agents})
 	go c.provision(created)
 	return created, false, nil
 }
@@ -547,6 +613,17 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 		}
 		existingRefs = &refs
 	}
+	var ompProjection *k8s.OMPProjection
+	if _, ok := agentImages[omp.Framework]; ok {
+		applied, found, err := c.store.GetAppliedOMPConfig(ctx, container.ID)
+		if err != nil {
+			return k8s.WorkerSpec{}, err
+		}
+		if !found {
+			return k8s.WorkerSpec{}, fmt.Errorf("%w: target includes OMP but no applied configuration snapshot exists", storage.ErrConflict)
+		}
+		ompProjection = &k8s.OMPProjection{ConfigYAML: applied.ConfigYAML, ConfigSHA256: applied.ConfigSHA256, ModelsSHA256: applied.ModelsSHA256}
+	}
 	return k8s.WorkerSpec{
 		ExistingRefs: existingRefs,
 		ContainerID:  container.ID, Name: container.Name, Framework: container.Framework, Namespace: namespace,
@@ -557,6 +634,7 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 			Limits:   k8s.ResourceValues{CPU: resources.Limits.CPU, Memory: resources.Limits.Memory},
 		},
 		Config: projection,
+		OMP:    ompProjection,
 		SecretRefs: []k8s.SecretRef{
 			{EnvVar: "PASEO_PASSWORD", SecretName: secretName, Key: "paseo-password"},
 		},
@@ -825,6 +903,73 @@ func (c *Creator) audit(action, target string, detail any) {
 	if err := c.store.AppendAuditLog(ctx, &storage.AuditLog{ID: "audit-" + newAuditID(), Who: "admin", Action: action, Target: target, DetailJSON: string(raw)}); err != nil {
 		c.logger.Error("write lifecycle audit", "action", action, "err", err)
 	}
+}
+
+// resolveResidentAgents validates an explicit whole-group selection. Default is
+// Codex+OMP; framework is optional and must match the derived primary.
+func resolveResidentAgents(requested []string, framework string) ([]string, string, error) {
+	if len(requested) == 0 {
+		requested = []string{codex.Framework, omp.Framework}
+	}
+	seen := make(map[string]struct{}, len(requested))
+	agents := make([]string, 0, len(requested))
+	for _, name := range requested {
+		if !workerimage.IsResidentAgent(name) {
+			return nil, "", fmt.Errorf("unknown resident agent %q: %w", name, storage.ErrInvalid)
+		}
+		if _, duplicate := seen[name]; duplicate {
+			return nil, "", fmt.Errorf("duplicate resident agent %q: %w", name, storage.ErrInvalid)
+		}
+		seen[name] = struct{}{}
+		agents = append(agents, name)
+	}
+	primary := omp.Framework
+	if _, ok := seen[codex.Framework]; ok {
+		primary = codex.Framework
+	}
+	if framework != "" && framework != primary {
+		return nil, "", fmt.Errorf("framework %q does not match selected agents: %w", framework, storage.ErrInvalid)
+	}
+	return agents, primary, nil
+}
+
+func containsAgent(agents []string, name string) bool {
+	for _, agent := range agents {
+		if agent == name {
+			return true
+		}
+	}
+	return false
+}
+
+func appliedInputOf(snapshot ompconfig.Snapshot) *storage.AppliedOMPInput {
+	return &storage.AppliedOMPInput{
+		ConfigID:     snapshot.ConfigID,
+		Version:      snapshot.Version,
+		ConfigYAML:   snapshot.ConfigYAML,
+		ModelsYAML:   snapshot.ModelsYAML,
+		ConfigSHA256: snapshot.ConfigSHA256,
+		ModelsSHA256: snapshot.ModelsSHA256,
+	}
+}
+
+// cleanupOMPSecret removes only a Secret this call created for an id that never
+// gained a container row (never touches an existing instance's Secret).
+func (c *Creator) cleanupOMPSecret(ctx context.Context, containerID string, created bool) error {
+	if !created || c.omp == nil {
+		return nil
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+	defer cancel()
+	if _, err := c.store.GetContainer(cleanupCtx, containerID); err == nil {
+		return nil
+	} else if !errors.Is(err, storage.ErrNotFound) {
+		return fmt.Errorf("check container before OMP Secret cleanup: %w", err)
+	}
+	if err := c.omp.DeleteInstanceModels(cleanupCtx, containerID); err != nil {
+		return fmt.Errorf("clean up unaccepted OMP models Secret: %w", err)
+	}
+	return nil
 }
 
 func defaultResourcesJSON() string {

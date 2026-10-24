@@ -13,7 +13,7 @@ func TestCreateReplaySurvivesDependencyChanges(t *testing.T) {
 	ctx := context.Background()
 	store := openLifecycleStore(t)
 	creator := NewCreator(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
-	request := CreateRequest{Name: "fixed", Framework: "codex", IdempotencyKey: "create-fixed", RequestHash: "original-request"}
+	request := CreateRequest{Name: "fixed", Framework: "codex", Agents: []string{"codex"}, IdempotencyKey: "create-fixed", RequestHash: "original-request"}
 	accepted, replay, err := creator.Submit(ctx, request)
 	if err != nil || replay {
 		t.Fatalf("accept: %+v %v %v", accepted, replay, err)

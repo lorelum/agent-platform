@@ -32,7 +32,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY workers/resident/worker-package.json /opt/worker-deps/package.json
 COPY workers/resident/worker-package-lock.json /opt/worker-deps/package-lock.json
 RUN npm ci --prefix /opt/worker-deps --omit=dev --registry=https://registry.npmmirror.com
-ENV PATH="/opt/agents/codex/node_modules/.bin:/opt/worker-deps/node_modules/.bin:${PATH}"
+ENV PATH="/opt/agents/codex/node_modules/.bin:/opt/agents/omp/bin:/opt/worker-deps/node_modules/.bin:${PATH}"
 
 COPY workers/resident/supervisord.conf /etc/supervisor/supervisord.conf
 COPY --chmod=755 workers/resident/resident-start /usr/local/bin/resident-start

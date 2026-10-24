@@ -47,7 +47,8 @@
 | --- | --- |
 | `../../workers/resident/Dockerfile` | `resident-worker` 公共基座：Node 24 / Debian 13、Paseo、supervisor 与公共 TS runtime；仓库根构建上下文 |
 | `../../agents/codex/resident/Dockerfile` | `codex-assets` 固定程序资产；普通 init 导出完整 npm prefix 到临时程序卷；仓库根构建上下文 |
-| `../../workers/resident/worker-package*.json` / `../../agents/codex/resident/worker-package*.json` | 公共 Paseo 与专属 Codex 各自唯一依赖/锁；npm ci 精确安装，不重复维护 |
+| `../../agents/omp/resident/Dockerfile` | `omp-assets` 固定 OMP/Bun 资产；普通 init 导出到临时程序卷；仓库根构建上下文 |
+| `../../workers/resident/worker-package*.json` / `../../agents/{codex,omp}/resident/worker-package*.json` | 公共 Paseo 与各 agent 专属依赖/锁各自唯一；npm ci 精确安装，不运行期下载 |
 | `../platform/Dockerfile.llm-gateway-v2` | Go 网关 v2 镜像（stdlib-only 二进制 + distroless 运行时，digest pin；ADR 0003；nginx 版已退役） |
 | `../../workers/resident/supervisord.conf` / `resident-start` | 公共进程拓扑（Paseo / 运维 IPC）及首次配置初始化 |
 | `config/codex-config.toml` | codex 配置参照（`internal/agents/codex/defaults/` embed 副本的对源；控制面投影用 embed 副本） |
@@ -179,8 +180,8 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / framework_images�
 - 镜像 tag 策略（v2.15 起三线统一；worker 线此前为 digest pin + 事后回填，已随该版退役；ADR 0016 后三线 manifest 全在 infra-gitops，本仓只剩 builder Dockerfile 与代码）：
   - **网关线（ADR 0016 后）**：manifest 与 image tag pin 均在 infra-gitops `apps/prod/agents/llm-gateway-v2.yaml`。网关镜像内容变更（Dockerfile.llm-gateway-v2 / cmd/llm-gateway / internal/gateway）走双仓发布链：本仓 PR → tag → retag → infra-gitops bump PR 改 image tag（#52/#54/#59 三次补漏教训的"变更必须伴随 tag 前进"语义，由 bump PR 承载）。
   - **CP 线（ADR 0016 后）**：CP manifest 已移库 infra-gitops——本仓 PR 只管代码；merge + retag 后在 infra-gitops 侧 bump `control-plane` image tag（双仓 SOP）。
-  - **常驻资产线（#303 / #304）**：不再构建/发布一体 `codex-worker`，由 `resident-worker` 基座与 `codex-assets` 独立交付；完整发布且组合冒烟成功后，release run 才上传完整候选 artifact。单个 tag 存在不构成候选；不得从 `framework_images` 拼装常驻目标。Pi execution 的映射边界不变。
+  - **常驻资产线（#303 / #304 / #321）**：不再构建/发布一体 `codex-worker`，由 `resident-worker` 基座与 `codex-assets` / `omp-assets` 独立交付；完整发布且三镜像组合冒烟成功后，release run 才上传完整候选 artifact。单个 tag 存在不构成候选；不得从 `framework_images` 拼装常驻目标。Pi execution 映射边界不变。
   - 共同顺序：发布 PR → merge → main CI 绿 → 不可复用 baseline tag → release-retag → CP/网关有变更时 infra-gitops bump；常驻使用该成功 run 的完整候选 artifact，经 #304 受信入口一次登记。登记不更新旧实例。
 - 定版打 tag 前置条件：tag 指向的 commit 其 main CI 须已完成（CI 会把该 commit 的 `sha-<short>` 镜像复制为 `baseline-*` tag，零重建；main CI 未跑完或产物缺失时 tag run 显式失败）。
-- **常驻交付前提**：基座、Codex 资产及完整发布清单全部成功，再拉取实际 release 引用并执行组合冒烟，才交付 `resident-candidate-<baseline-tag>/resident-candidate.json`。任一步失败不交付半组、不改变原候选；固定 JSON 与命令见 [资产构建说明](../../agents/codex/resident/README.md)。显式整组更新、旧实例维护切换和数据/身份核对见 [运维手册](../../docs/acceptance/ops-runbook.md)（#304 所有）；不得把发布或 CP 升级当作维护确认。
+- **常驻交付前提**：基座、Codex/OMP 资产及完整发布清单全部成功，再拉取实际 release 引用并执行组合冒烟，才交付 `resident-candidate-<baseline-tag>/resident-candidate.json`。任一步失败不交付半组、不改变原候选；固定 JSON 与命令见 [资产构建说明](../../agents/codex/resident/README.md)。显式整组更新、存量加装 OMP 的配置选择、旧实例维护切换及数据/身份核对见 [运维手册](../../docs/acceptance/ops-runbook.md)；发布或候选登记不隐式滚动旧实例。
   > 历史（digest pin 时代，v2.14 及以前）：期望态 env 为 `CONTROL_PLANE_WORKER_IMAGE_DIGEST`，tag 打完后需从 CI run 产物复制权威 64 位 digest 再回填 manifest（手抄日志易截断，live 踩过）——回填必须随下一个发布 PR 提交。该环节已随 tag pin 退役，事故形态（截断 digest 被启动校验拒收）一并消灭。

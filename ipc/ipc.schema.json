@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "AgentPlatform IPC 契约（Go 编排面 ↔ TS 运维 runtime）",
   "protocolVersion": 2,
-  "description": "NDJSON JSON-RPC v2: stdio local IPC without Codex spawn; TCP authenticated worker diagnostics/catalog reload. hello protocolVersion must match exactly (no negotiation): v1/v2 combinations fail with -32002, and clients reject mismatched hello responses. stdio requires no token; TCP requires an IPC token (-32001 on authentication failure). runtime.ready is stdio-only; TCP hello-ok means ready. v2 retires CP-owned session requests/events; native Codex/Paseo history and PVCs are untouched. Go/TS align to this schema.",
+  "description": "NDJSON JSON-RPC v2: stdio local IPC without native agent spawn; TCP authenticated worker diagnostics and targeted Codex/OMP native configuration reload. hello protocolVersion must match exactly (no negotiation): v1/v2 combinations fail with -32002. v2 has no CP session governance or shared daemon restart. Native history remains provider-owned.",
   "type": "object",
   "oneOf": [
     {
@@ -13,8 +13,8 @@
         "id": { "type": "integer" },
         "method": {
           "type": "string",
-          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog"],
-          "description": "Worker diagnostics and targeted Codex catalog application only; no session governance or shared daemon restart. Catalog result reports independent file, discovery, directory and native reload observations, not inference availability."
+          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config"],
+          "description": "Worker diagnostics and provider-specific configuration application only; no session governance or shared daemon restart. Results report independent file, discovery, directory and native reload observations, not inference availability."
         },
         "params": { "$ref": "#/definitions/params" }
       }
@@ -84,6 +84,20 @@
       },
       "additionalProperties": false
     },
+    "ompActivationResult": {
+      "description": "Both projected config.yml and Secret-backed models.yml must match the accepted hashes before refreshing only provider=omp on the Pod-local daemon. Full pagination, deduplication, scope exclusions, multi-cwd refresh and recheck use the same bounded native reload path as Codex. Never change a model, replay a turn or restart shared processes. Empty enabled-model directories and empty target sets are valid. Partial failure and unknown are preserved.",
+      "type": "object",
+      "required": ["configSHA256", "modelsSHA256", "file", "discovery", "directories", "sessions"],
+      "properties": {
+        "configSHA256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "modelsSHA256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "file": { "$ref": "#/definitions/catalogOutcome" },
+        "discovery": { "$ref": "#/definitions/catalogOutcome" },
+        "directories": { "$ref": "#/definitions/catalogActivationResult/properties/directories" },
+        "sessions": { "$ref": "#/definitions/catalogActivationResult/properties/sessions" }
+      },
+      "additionalProperties": false
+    },
     "error": {
       "type": "object",
       "required": ["code", "message"],
@@ -101,6 +115,16 @@
           "type": "string",
           "pattern": "^[0-9a-f]{64}$",
           "description": "Expected projected model-catalog.json SHA-256; matching file content is required before provider refresh or native reload."
+        },
+        "configSHA256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Expected projected native OMP config.yml SHA-256."
+        },
+        "modelsSHA256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Expected Secret-backed native OMP models.yml SHA-256; never send plaintext credentials over IPC."
         }
       }
     },

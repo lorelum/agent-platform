@@ -1,7 +1,6 @@
-# codex worker Deployment 模板（源自已随 #110 退役的 baseline codex-worker 模板，issue #81）。
-# 差异（已拍板）：镜像 tag pin（调用方传 Repository+Tag，baseline-vX.Y）；selector 用
-# worker 单键（app=codex-worker 不再进 selector，仅保留在 Pod template 普通
-# 标签，避免清理标签触发滚动）；ConfigMap 引用 per-worker。
+# Resident worker Deployment 模板（ADR 0029）。一个 Pod、一个公共常驻主容器；
+# 所选 agent 资产各由一个普通 init container 复制到独立 emptyDir，全部成功后主容器启动。
+# 旧 Codex-only 组合仍渲染完全相同的主容器、三块 PVC 与 codex-program 卷。
 # 统一标签（managed-by/container-id/framework/worker）由 renderer 解码后注入。
 apiVersion: apps/v1
 kind: Deployment
@@ -9,8 +8,8 @@ metadata:
   name: {{ .ID }}
 spec:
   replicas: 1
-  # 单副本 + 3 块 RWO PVC：RollingUpdate 新 Pod 先起抢 RWO（Pending 死锁），
-  # 且双 codex 进程写同一 PVC 是 ADR 0002 明确的状态分裂风险——Recreate 唯一解。
+  # 单副本 + 多块 RWO PVC：RollingUpdate 新 Pod 先起抢 RWO（Pending 死锁），
+  # 且双进程写同一 PVC 是 ADR 0002 明确的状态分裂风险——Recreate 唯一解。
   strategy:
     type: Recreate
   selector:
@@ -23,27 +22,31 @@ spec:
     spec:
       # 用户命名空间：procMount: Unmasked 的前置条件（apiserver 校验）。
       hostUsers: false
-      # Worker 进程不调用 Kubernetes API：supervisord 只跑 codex/paseo，IPC 走
+      # Worker 进程不调用 Kubernetes API：supervisord 只跑 agent/paseo，IPC 走
       # 同 Pod 的 TCP，PVC 由 kubelet 挂载。默认会挂上 default SA token，等于把
       # 一张集群 API 凭据放进执行模型生成代码的容器里；执行 Pod 与准入 Pod
       # 早已关闭 automount，此处补齐同一基线。
       automountServiceAccountToken: false
       initContainers:
-      - name: codex-assets
-        image: {{ .CodexImage }}
+      {{- range .Agents }}
+      - name: {{ .Name }}-assets
+        image: {{ .Image }}
         command: ["/usr/local/bin/export-agent-assets"]
-        args: ["/opt/agents/codex"]
+        args: ["/opt/agents/{{ .Name }}"]
         volumeMounts:
-        - name: codex-program
-          mountPath: /opt/agents/codex
+        - name: {{ .Volume }}
+          mountPath: /opt/agents/{{ .Name }}
         resources:
           requests:
-            cpu: {{ .CPURequest }}
-            memory: {{ .MemoryRequest }}
+            cpu: {{ $.CPURequest }}
+            memory: {{ $.MemoryRequest }}
           limits:
-            cpu: {{ .CPULimit }}
-            memory: {{ .MemoryLimit }}
+            cpu: {{ $.CPULimit }}
+            memory: {{ $.MemoryLimit }}
+      {{- end }}
       containers:
+      # 名字保持历史 "codex"：单常驻主容器身份稳定，旧 Deployment/Pod 恢复与
+      # 日志容器选择不受多 agent 切换影响。
       - name: codex
         image: {{ .Image }}
         imagePullPolicy: IfNotPresent
@@ -89,10 +92,22 @@ spec:
           initialDelaySeconds: 30
           periodSeconds: 30
         volumeMounts:
-        - name: codex-program
-          mountPath: /opt/agents/codex
+        {{- range .Agents }}
+        - name: {{ .Volume }}
+          mountPath: /opt/agents/{{ .Name }}
+        {{- end }}
         - name: workspace
           mountPath: /workspace
+        {{- if .OMP }}
+        # 一份 projected 卷同时交付 ConfigMap 的 config.yml 与实例 Secret 的
+        # models.yml（无 subPath）；native 启动脚本在 /var/lib/omp-state 与
+        # /root/.omp/agent 之间建立显式链接。
+        - name: omp-config
+          mountPath: /etc/omp-config
+          readOnly: true
+        - name: omp-state
+          mountPath: /var/lib/omp-state
+        {{- end }}
         - name: codex-home
           mountPath: /root/.codex
         - name: paseo-home
@@ -115,11 +130,32 @@ spec:
             cpu: {{ .CPULimit }}
             memory: {{ .MemoryLimit }}
       volumes:
-      - name: codex-program
+      {{- range .Agents }}
+      - name: {{ .Volume }}
         emptyDir: {}
+      {{- end }}
       - name: workspace
         persistentVolumeClaim:
           claimName: {{ .ID }}-workspace
+      {{- if .OMP }}
+      - name: omp-config
+        projected:
+          defaultMode: 0440
+          sources:
+          - configMap:
+              name: {{ .ID }}-config
+              items:
+              - key: config.yml
+                path: config.yml
+          - secret:
+              name: {{ .OMPModelsSecret }}
+              items:
+              - key: models.yml
+                path: models.yml
+      - name: omp-state
+        persistentVolumeClaim:
+          claimName: {{ .ID }}-omp-state
+      {{- end }}
       - name: codex-home
         persistentVolumeClaim:
           claimName: {{ .ID }}-codex

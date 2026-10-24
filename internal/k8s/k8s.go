@@ -60,6 +60,15 @@ type SecretRef struct {
 	Key        string // 如 codex-ws-token
 }
 
+// OMPProjection is the accepted OMP file projection contract. ConfigYAML is
+// ordinary text (credentials are rejected there); ModelsSHA256 refers to the
+// exact instance Secret bytes and is verified on every recovery path.
+type OMPProjection struct {
+	ConfigYAML   string
+	ConfigSHA256 string
+	ModelsSHA256 string
+}
+
 // ConfigProjection carries prepared file contents for the fixed ConfigMap keys.
 // Native owners validate their formats; Kubernetes only projects these bytes.
 type ConfigProjection struct {
@@ -81,6 +90,11 @@ type WorkerSpec struct {
 	Resources   ResourceSpec
 	Config      ConfigProjection
 	SecretRefs  []SecretRef
+
+	// OMP carries the accepted config.yml and the exact hashes of both
+	// projected files. Required when AgentImages contains "omp"; absent
+	// otherwise. models.yml itself lives only in the instance Secret.
+	OMP *OMPProjection
 
 	// Replicas 期望副本数覆盖（#117 释放/唤醒）：nil = 模板默认 1（零值安全，
 	// 既有构造方与 golden 不感知）；released 容器由 workerSpec 显式置 &0，

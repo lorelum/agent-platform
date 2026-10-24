@@ -79,7 +79,7 @@ func validateWorkerImages(ctx context.Context, store *storage.Store) error {
 	}
 	seen := map[string]bool{"codex": true}
 	for _, c := range containers {
-		if seen[c.Framework] {
+		if workerimage.IsResidentAgent(c.Framework) || seen[c.Framework] {
 			continue
 		}
 		if _, err := store.GetFrameworkImage(ctx, c.Framework); err != nil {

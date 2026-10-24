@@ -57,7 +57,7 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 - Go 构建：`go build ./cmd/...`
 - 编排面冒烟：`go run ./cmd/control-plane`（env: CONTROL_PLANE_DB / CONTROL_PLANE_TOKEN）
 - TS 运维 runtime：`cd workers/ops-runtime && npm ci && npm run typecheck && npm run build && npm test`
-- 常驻组合冒烟：`python workers/resident/test/image-smoke.py <base-image> <codex-assets-image>`；先确认原生 Codex 目录可用，再验证激活。health/IPC 就绪不代表 Paseo 已完成 provider 加载。
+- 常驻组合冒烟：`python workers/resident/test/image-smoke.py <base-image> <codex-assets-image> <omp-assets-image>`；真实原生请求验证 Codex/OMP 的定向刷新、分页、多 cwd、部分失败及独立新容器恢复。health/IPC 就绪不代表 provider 或推理成功。
 - 原生身份镜像验证：设置 `PASEO_IDENTITY_TEST_IMAGE=<base-image>`、`PASEO_IDENTITY_TEST_ASSETS_IMAGE=<codex-assets-image>` 后运行 `go test -v ./internal/paseo -run '^TestIdentityImage$' -count=1`；覆盖新身份、旧身份导入、只读挂载与重启/替换后的身份保留。未设置镜像时，普通 Go 测试会跳过此项。
 - 前端契约生成：`cd web && npm ci && npm run gen:api`
 - 契约源：`openapi/openapi.yaml`（HTTP，生成 web 类型目标）；`ipc/ipc.schema.json`（IPC）

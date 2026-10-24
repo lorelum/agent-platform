@@ -1,19 +1,19 @@
-// 创建容器弹窗（#154）。独立文件：Containers.tsx 保持列表职责，激活/创建这类
+// 创建容器弹窗（#154 / #321）。独立文件：Containers.tsx 保持列表职责，激活/创建这类
 // 多步表单不塞回列表页（沿用 CatalogActivateDialog 的拆法）。
 //
-// 后端边界（实现已定，前端对齐，见 issue #154）：
-// - framework：`Creator.Submit` 硬拒非 codex（422 MODEL_UNAVAILABLE）→ 下拉只放
-//   codex，pi/opencode 置灰标「未适配」
+// 后端边界（实现已定，前端对齐，见 issue #154 / #321）：
+// - 新建固定采用默认 Codex+OMP，必须明确选择初始 OMP 配置。
 // - resources：四项（requests.cpu/memory、limits.cpu/memory）缺一 → 422 → 客户端
 //   预校验并点名缺项；模板值 = 后端默认常量（250m/512Mi + 2/4Gi）
 // - Idempotency-Key：**required**；同 key 同 body 的重放与新建**报文相同**（202 +
 //   Location，不返回 replay 标志）→ 成功文案只能写「已受理」
-// - catalogProfileId：绑定即刻生效（省一次事后激活）；framework 不匹配后端 409
+// - catalogProfileId：仅在 agents 含 codex 时使用；绑定即刻生效（省一次事后激活）
 import { useEffect, useRef, useState } from 'react';
 import type { Schemas } from '../api/client';
 import { withNetworkGuard } from '../api/client';
-import { createContainer, listProfiles } from '../api/endpoints';
+import { createContainer, listOmpConfigs, listProfiles, type OmpConfigProfile } from '../api/endpoints';
 import { Dialog, ErrorBanner, Icon, InfoBanner, Loading, SelectMenu } from '../ui';
+import { navigate } from '../router';
 
 /** 资源模板 = 后端默认（internal/resident/lifecycle.go Default*）；改动需与后端同步。 */
 const RESOURCES_TEMPLATE = JSON.stringify(
@@ -21,12 +21,6 @@ const RESOURCES_TEMPLATE = JSON.stringify(
   null,
   2,
 );
-
-const FRAMEWORK_OPTIONS = [
-  { value: 'codex', label: 'codex' },
-  { value: 'pi', label: 'pi', disabled: true, note: '未适配' },
-  { value: 'opencode', label: 'opencode', disabled: true, note: '未适配' },
-];
 
 type ProfileOption = { value: string; label: string; note?: string };
 
@@ -39,7 +33,9 @@ export function CreateContainerDialog({
   onCreated: (containerId: string, status: string) => void;
 }) {
   const [name, setName] = useState('');
-  const [framework, setFramework] = useState('codex');
+  const [ompConfigId, setOmpConfigId] = useState('');
+  const [ompConfigs, setOmpConfigs] = useState<OmpConfigProfile[] | null>(null);
+  const [ompConfigError, setOmpConfigError] = useState<unknown>(null);
   const [advanced, setAdvanced] = useState(false);
   const [resourcesText, setResourcesText] = useState(RESOURCES_TEMPLATE);
   const [configText, setConfigText] = useState('');
@@ -68,6 +64,25 @@ export function CreateContainerDialog({
         );
       } catch (err) {
         if (!cancelled) setProfileError(err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const list = await withNetworkGuard(listOmpConfigs);
+        if (!cancelled) {
+          setOmpConfigs(list.items);
+          // 只有一份配置时明确预选（页面仍显示该选择）；多份配置必须管理员显式选择。
+          if (list.items.length === 1) setOmpConfigId(list.items[0].id);
+        }
+      } catch (err) {
+        if (!cancelled) setOmpConfigError(err);
       }
     })();
     return () => {
@@ -119,7 +134,16 @@ export function CreateContainerDialog({
       }
     }
 
-    const req: Schemas['CreateContainerRequest'] = { name: cleanName, framework: 'codex', resources };
+    if (ompConfigId.trim() === '') {
+      setFormError('必须指定一份 OMP 配置（管理员需先在“OMP 配置”中创建并选择）。');
+      return;
+    }
+
+    const req: Schemas['CreateContainerRequest'] = {
+      name: cleanName,
+      resources,
+      ompConfigId,
+    };
     if (config !== null) req.config = config;
     if (profileID !== '') req.catalogProfileId = profileID;
 
@@ -177,38 +201,77 @@ export function CreateContainerDialog({
             autoComplete="off"
           />
         </label>
-        <label className="field-label">
-          框架
-          <SelectMenu
-            ariaLabel="框架"
-            value={framework}
-            onChange={setFramework}
-            options={FRAMEWORK_OPTIONS}
-          />
-        </label>
-        <p className="muted">当前仅 codex 可用；pi / opencode 未适配（后端会 422 拒绝）。</p>
+        <p className="muted">默认常驻环境包含 Codex + OMP，程序资产随完整组合更新。</p>
+          <label className="field-label">
+            OMP 配置（必选）
+            {ompConfigs === null && ompConfigError === null ? <Loading label="读取 OMP 配置列表…" /> : null}
+            {ompConfigs !== null ? (
+              <>
+                <SelectMenu
+                  ariaLabel="OMP 配置"
+                  value={ompConfigId}
+                  onChange={(value) => {
+                    setOmpConfigId(value);
+                    setFormError(null);
+                  }}
+                  placeholder="— 选择配置 —"
+                  searchable
+                  searchPlaceholder="搜索配置名称或 ID"
+                  emptyText="还没有 OMP 配置"
+                  options={ompConfigs.map((profile) => ({
+                    value: profile.id,
+                    label: `${profile.name}（${profile.id}）`,
+                    note: `version ${profile.version}`,
+                  }))}
+                />
+                {ompConfigs.length === 0 ? (
+                  <span className="muted">
+                    还没有可选的 OMP 配置。管理员需先在“OMP 配置”页创建并选择统一初始配置。
+                    <button
+                      type="button"
+                      className="btn btn-small"
+                      onClick={() => {
+                        onCancel();
+                        navigate('/omp');
+                      }}
+                    >
+                      去创建 OMP 配置
+                    </button>
+                  </span>
+                ) : null}
+                <span className="muted">
+                  创建时固定该配置的当前内容；之后配置库修改不会自动下发，需在容器上显式“应用并重载”。
+                </span>
+              </>
+            ) : null}
+            {ompConfigError !== null ? (
+              <span className="muted">
+                读取 OMP 配置失败（{ompConfigError instanceof Error ? ompConfigError.message : String(ompConfigError)}），创建 OMP 环境前必须解决。
+              </span>
+            ) : null}
+          </label>
 
-        <label className="field-label">
-          关联 catalog profile（可选）
-          {profiles === null && profileError === null ? <Loading label="读取 profile 列表…" /> : null}
-          {profiles !== null ? (
-            <SelectMenu
-              ariaLabel="关联 catalog profile"
-              value={profileID}
-              onChange={setProfileID}
-              placeholder="— 不绑定（稍后可激活） —"
-              searchable
-              searchPlaceholder="搜索 profile 名称或 ID"
-              emptyText="没有 codex profile"
-              options={[{ value: '', label: '— 不绑定（稍后可激活） —' }, ...profiles]}
-            />
-          ) : null}
-          {profileError !== null ? (
-            <span className="muted">
-              读取 profile 列表失败（{profileError instanceof Error ? profileError.message : String(profileError)}），可先不绑定。
-            </span>
-          ) : null}
-        </label>
+          <label className="field-label">
+            关联 catalog profile（可选）
+            {profiles === null && profileError === null ? <Loading label="读取 profile 列表…" /> : null}
+            {profiles !== null ? (
+              <SelectMenu
+                ariaLabel="关联 catalog profile"
+                value={profileID}
+                onChange={setProfileID}
+                placeholder="— 不绑定（稍后可激活） —"
+                searchable
+                searchPlaceholder="搜索 profile 名称或 ID"
+                emptyText="没有 codex profile"
+                options={[{ value: '', label: '— 不绑定（稍后可激活） —' }, ...profiles]}
+              />
+            ) : null}
+            {profileError !== null ? (
+              <span className="muted">
+                读取 profile 列表失败（{profileError instanceof Error ? profileError.message : String(profileError)}），可先不绑定。
+              </span>
+            ) : null}
+          </label>
 
         <button type="button" className="btn btn-small" onClick={() => setAdvanced((v) => !v)}>
           <Icon name="chevron-down" size={14} /> {advanced ? '收起高级项' : '展开高级项（resources / config）'}
@@ -255,7 +318,7 @@ export function CreateContainerDialog({
         ) : null}
         <ErrorBanner error={error} />
         <div className="row">
-          <button type="button" className="btn btn-primary" onClick={onSubmit} disabled={busy}>
+          <button type="button" className="btn btn-primary" onClick={onSubmit} disabled={busy || ompConfigId.trim() === ''}>
             <Icon name={busy ? 'refresh' : 'plus'} size={14} className={busy ? 'spin' : undefined} />{' '}
             {busy ? '提交中…' : '创建'}
           </button>

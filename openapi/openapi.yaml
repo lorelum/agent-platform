@@ -16,6 +16,7 @@ tags:
   - name: executions
   - name: framework-images
   - name: catalog
+  - name: omp-configs
 security:
   - bearerAuth: []
 paths:
@@ -45,7 +46,7 @@ paths:
         管理员确认 base 和 agents 中全部镜像均已发布且实际组合冒烟通过后登记；
         不逐框架拼取，不以 tag 存在代替组合验收。发布中途失败不得调用此操作。
         一次替换完整候选；不修改旧实例目标或 Pod，仅影响后续创建及显式整组更新。
-        本次只支持 agents.codex，不支持 OMP。
+        agents 必须至少包含 codex 或 omp 之一；创建选择 codex+omp 时两个条目都必须存在。
       requestBody:
         required: true
         content:
@@ -74,12 +75,15 @@ paths:
       summary: 显式更新实例完整运行组合
       description: >-
         固定受理时完整候选并持久化实例目标，后续 reconcile 完成替换。
-        需接受进程中断和运行内容变化，不承诺会话续接或自动回滚。
-        released 保持零副本；重启、恢复和 release/wake 使用实例保存的原组合，不是升级。
-        旧记录必须先采集完整事实，再以 maintenance=true 明确确认维护切换；
-        事实登记、CP 升级及周期 reconcile 均不代表切换许可。
-        同一 Idempotency-Key 和相同 revision/maintenance 的重放沿用原目标；
-        新候选或依赖变更不改变已受理目标。其他请求复用键返回 409。
+        实例已保存的 agent 集合保持不变（包括 OMP-only 创建），本端点不提供
+        安装、卸载或任意切换 agent 的语义。旧 Codex-only 实例提供 ompConfigId
+        即显式采纳 OMP，候选必须同时登记 codex 与 omp；省略则保持当前集合与
+        当前快照。已含 OMP 的实例省略 ompConfigId 保留上次固定快照，提供新的
+        ompConfigId 仅替换快照内容。需接受进程中断和运行内容变化，不承诺会话
+        续接或自动回滚。released 保持零副本；重启、恢复和 release/wake 使用实例
+        保存的原组合，不是升级。旧记录必须先采集完整事实，再以
+        maintenance=true 明确确认维护切换。同一 Idempotency-Key 和相同
+        revision/maintenance 的重放沿用原目标。其他请求复用键返回 409。
       parameters:
         - name: Idempotency-Key
           in: header
@@ -103,6 +107,12 @@ paths:
                 maintenance:
                   type: boolean
                   description: 旧一体实例的显式维护切换确认
+                ompConfigId:
+                  type: string
+                  description: >-
+                    省略 = 保留实例当前 agent 集合与上次 OMP 快照。Codex-only 实例
+                    提供该值 = 显式采纳 OMP（候选需含 codex+omp）。已含 OMP 的实例
+                    提供新值 = 仅替换快照内容，不改变集合；OMP 不可通过本端点移除。
       responses:
         '202':
           description: 完整目标已保存；替换异步，失败保留原数据与身份
@@ -1341,6 +1351,225 @@ paths:
           $ref: '#/components/responses/UpstreamTimeout'
         '500':
           $ref: '#/components/responses/Internal'
+  /v1/omp-configs:
+    get:
+      tags: [omp-configs]
+      operationId: listOMPConfigs
+      summary: 列出可复用的 OMP 配置（默认脱敏）
+      responses:
+        '200':
+          description: 按 name,id 稳定排序
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OMPConfigList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Internal'
+    post:
+      tags: [omp-configs]
+      operationId: createOMPConfig
+      summary: 创建 OMP 配置（config.yml + models.yml）
+      description: >-
+        configYAML 禁止平台凭据字段；modelsYAML 中 provider/model/modelOverrides 的
+        apiKey 与 headers 值只写入集群 Secret，普通存储仅保存脱敏文本。
+        id 省略时生成 omp-<12hex>；id 或 name 重复返回 409。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OMPConfigCreateRequest'
+      responses:
+        '201':
+          description: 已创建（默认脱敏，version=1）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OMPConfig'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ConfigInvalid'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/omp-configs/{configID}:
+    parameters:
+      - name: configID
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: '^[a-z0-9]([a-z0-9-]{0,47}[a-z0-9])?$'
+    get:
+      tags: [omp-configs]
+      operationId: getOMPConfig
+      summary: 读取 OMP 配置
+      description: >-
+        默认脱敏（modelsYAML 凭据值为 __AGENTPLATFORM_REDACTED__）。credentials=include
+        受管理鉴权保护返回真实凭据；响应不缓存。任何其他取值返回 400。
+      parameters:
+        - name: credentials
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [include]
+      responses:
+        '200':
+          description: 配置内容
+          headers:
+            Cache-Control:
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OMPConfig'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+    put:
+      tags: [omp-configs]
+      operationId: updateOMPConfig
+      summary: 保存 OMP 配置（不广播到实例）
+      description: >-
+        保留未知字段与注释；凭据值写 __AGENTPLATFORM_REDACTED__ 表示沿用原值，
+        空串或删除表示清除，未知 sentinel 返回 422。version 自增；已应用实例不变。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OMPConfigUpdateRequest'
+      responses:
+        '200':
+          description: 已保存（脱敏）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OMPConfig'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ConfigInvalid'
+        '500':
+          $ref: '#/components/responses/Internal'
+    delete:
+      tags: [omp-configs]
+      operationId: deleteOMPConfig
+      summary: 删除未被实例引用的 OMP 配置
+      description: 任一容器（含 released）持有应用快照时返回 409 CONFIG_IN_USE；purge 容器不删除共享配置。
+      responses:
+        '204':
+          description: 已删除（同时清理配置 Secret）
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/omp-configs/{configID}/export:
+    parameters:
+      - name: configID
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [omp-configs]
+      operationId: exportOMPConfig
+      summary: 导出 OMP 配置（默认脱敏）
+      description: credentials=include 显式包含真实凭据；响应始终 no-store。
+      parameters:
+        - name: credentials
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [include]
+      responses:
+        '200':
+          description: 导出 JSON（附件）
+          headers:
+            Cache-Control:
+              schema: {type: string}
+            Content-Disposition:
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OMPConfig'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/omp-configs/{configID}/models:
+    parameters:
+      - name: configID
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [omp-configs]
+      operationId: discoverOMPModels
+      summary: 按已存 provider 直连获取模型名单
+      description: >-
+        只请求配置中的 baseUrl/models（http/https 绝对地址、无 userinfo/redirect、15s、
+        1MiB 上限），不经过平台网关；错误不包含上游响应体或凭据。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OMPDiscoveryRequest'
+      responses:
+        '200':
+          description: 排序去重后的模型 id
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OMPDiscoveryResponse'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ConfigInvalid'
+        '502':
+          $ref: '#/components/responses/UpstreamBadGateway'
+        '504':
+          $ref: '#/components/responses/UpstreamTimeout'
+        '500':
+          $ref: '#/components/responses/Internal'
   /v1/containers:
     get:
       tags: [containers]
@@ -1399,6 +1628,62 @@ paths:
           $ref: '#/components/responses/MethodNotAllowed'
         '503':
           $ref: '#/components/responses/Internal'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/containers/{containerId}/omp-config:
+    parameters:
+      - $ref: '#/components/parameters/ContainerId'
+    post:
+      tags: [containers]
+      operationId: applyOMPConfig
+      summary: 显式应用并重载实例 OMP 配置（异步 202）
+      description: >-
+        文件到位（ConfigMap config.yml + 实例 Secret models.yml）→ 刷新目标 provider
+        目录 → 原生 reload 目标会话；不重启共享 Paseo/Pod、不自动换模或重放 turn。
+        允许中断目标会话；失败/未知保留 Pod。容器必须 running。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OMPApplyRequest'
+      responses:
+        '202':
+          description: 已受理；逐阶段结果经状态端点/审计可查
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OMPApplyResponse'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/InvalidState'
+        '422':
+          $ref: '#/components/responses/ConfigInvalid'
+        '503':
+          $ref: '#/components/responses/Internal'
+    get:
+      tags: [containers]
+      operationId: getOMPConfigStatus
+      summary: 最近一次 OMP 应用结果
+      description: >-
+        从结构化审计推导；历史无证据时返回 unknown。空匹配会话表示为空数组，
+        部分失败与超时/未知分别呈现。
+      responses:
+        '200':
+          description: 应用状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OMPApplyStatus'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/Internal'
   /v1/containers/{containerId}:
@@ -1899,6 +2184,10 @@ components:
             - EXECUTION_ARTIFACT_UNAVAILABLE
             - EXECUTION_ARTIFACT_EXPIRED
             - CONFIG_INVALID
+            - CONFIG_IN_USE
+            - CREDENTIALS_UNAVAILABLE
+            - OMP_DISCOVERY_FAILED
+            - OMP_DISCOVERY_TIMEOUT
             - INTERNAL
             - CONFIRM_REQUIRED
             - UPSTREAM_ALIAS_NOT_FOUND
@@ -2140,6 +2429,9 @@ components:
             runtime:
               $ref: '#/components/schemas/RuntimeSnapshot'
               description: IPC 通道快照（tcp 部署态恒有；stdio 本地形态省略）
+            omp:
+              $ref: '#/components/schemas/OMPAppliedSnapshot'
+              description: 实例已应用的 OMP 内容快照（无快照时省略）
     RuntimeSnapshot:
       type: object
       description: 容器的 IPC 通道快照（#88）。以下字段仅描述控制面 ↔ worker 的
@@ -2185,14 +2477,26 @@ components:
           type: string
     CreateContainerRequest:
       type: object
-      required: [name, framework]
+      required: [name]
       additionalProperties: false
       properties:
         name:
           type: string
         framework:
           type: string
-          enum: [codex, pi, opencode]
+          enum: [codex, omp]
+          description: 可选；派生主 framework（含 codex 时为 codex，否则 omp），提供时必须一致。
+        agents:
+          type: array
+          description: 显式 agent 选择；省略默认 [codex, omp]。
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            enum: [codex, omp]
+        ompConfigId:
+          type: string
+          description: agents 含 omp 时必填；不含 omp 时不得提供。
         resources:
           type: object
           additionalProperties: true
@@ -2201,6 +2505,7 @@ components:
           additionalProperties: true
         catalogProfileId:
           type: string
+          description: 仅当 agents 含 codex 时可用。
     ContainerOperationResponse:
       type: object
       required: [containerId, status]
@@ -2501,9 +2806,12 @@ components:
         agents:
           type: object
           additionalProperties: false
-          required: [codex]
+          minProperties: 1
+          description: 至少包含 codex 或 omp 之一；创建选择两者时必须同时存在。旧 Codex-only 候选仍可登记与恢复。
           properties:
             codex:
+              $ref: '#/components/schemas/ResidentImage'
+            omp:
               $ref: '#/components/schemas/ResidentImage'
     ResidentResources:
       type: object
@@ -2803,3 +3111,152 @@ components:
         token:
           type: string
           minLength: 1
+
+    OMPConfig:
+      type: object
+      required: [id, name, configYAML, modelsYAML, version, updatedAt]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        configYAML:
+          type: string
+          description: 原生 config.yml 文本；不允许平台凭据字段。
+        modelsYAML:
+          type: string
+          description: >-
+            原生 models.yml 文本。默认凭据值为 __AGENTPLATFORM_REDACTED__；
+            credentials=include 时为真实值。普通存储与审计永不保存真实值。
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        updatedAt:
+          type: string
+          description: SQLite datetime('now')，UTC 秒级
+    OMPConfigList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OMPConfig'
+    OMPConfigCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [name, configYAML, modelsYAML]
+      properties:
+        id:
+          type: string
+          pattern: '^[a-z0-9]([a-z0-9-]{0,47}[a-z0-9])?$'
+        name: {type: string, minLength: 1, maxLength: 256}
+        configYAML: {type: string, minLength: 1}
+        modelsYAML: {type: string, minLength: 1}
+    OMPConfigUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [name, configYAML, modelsYAML]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 256}
+        configYAML: {type: string, minLength: 1}
+        modelsYAML: {type: string, minLength: 1}
+    OMPDiscoveryRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        providerId:
+          type: string
+          description: 省略时使用配置中的第一个 provider。
+    OMPDiscoveryResponse:
+      type: object
+      required: [providerId, models]
+      properties:
+        providerId: {type: string}
+        models:
+          type: array
+          items: {type: string}
+    OMPApplyRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        ompConfigId:
+          type: string
+          description: 省略时重新应用实例当前快照（需已存在）。
+    OMPApplyResponse:
+      type: object
+      required: [containerId, status, ompConfigId, version]
+      properties:
+        containerId: {type: string}
+        status: {type: string, enum: [accepted]}
+        ompConfigId: {type: string}
+        version: {type: integer, format: int64}
+    OMPAppliedSnapshot:
+      type: object
+      required: [configId, version, configSHA256, modelsSHA256, appliedAt]
+      properties:
+        configId: {type: string}
+        version: {type: integer, format: int64}
+        configSHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
+        modelsSHA256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: 实例 Secret 中精确 models.yml 字节的 SHA-256。
+        appliedAt: {type: string}
+    OMPStageOutcome:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [succeeded, failed, unknown, skipped]
+        reason:
+          type: string
+          description: 脱敏原因，不包含凭据或上游响应体。
+    OMPActivationResult:
+      type: object
+      required: [configSHA256, modelsSHA256, file, discovery, directories, sessions]
+      properties:
+        configSHA256: {type: string}
+        modelsSHA256: {type: string}
+        file:
+          $ref: '#/components/schemas/OMPStageOutcome'
+        discovery:
+          $ref: '#/components/schemas/OMPStageOutcome'
+        directories:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/OMPStageOutcome'
+              - type: object
+                required: [cwd]
+                properties:
+                  cwd: {type: string}
+        sessions:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/OMPStageOutcome'
+              - type: object
+                required: [agentId, cwd]
+                properties:
+                  agentId: {type: string}
+                  cwd: {type: string}
+    OMPApplyStatus:
+      type: object
+      required: [containerId, status]
+      properties:
+        containerId: {type: string}
+        status:
+          type: string
+          enum: [none, applying, activated, partial, failed, unknown]
+          description: >-
+            activated 表示文件与目录阶段成功且无失败项；无匹配会话以空数组表示，
+            不视为失败。unknown 表示操作结果无法确认（Pod 保留）。
+        ompConfigId: {type: string}
+        version: {type: integer, format: int64}
+        at: {type: string}
+        result:
+          $ref: '#/components/schemas/OMPActivationResult'
+        failedReason:
+          type: string
+          description: 失败或未知摘要（脱敏）
