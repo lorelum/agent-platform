@@ -60,6 +60,7 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 - 编排面冒烟：`go run ./cmd/control-plane`（env: CONTROL_PLANE_DB / CONTROL_PLANE_TOKEN）
 - TS 运维 runtime：`cd workers/ops-runtime && npm ci && npm test`（test 已先执行一次 TypeScript build，包含类型检查）
 - 常驻组合冒烟：`python workers/resident/test/image-smoke.py <base-image> <codex-assets-image> <omp-assets-image>`；真实原生请求验证 Codex/OMP 的定向刷新、分页、多 cwd、部分失败及独立新容器恢复。health/IPC 就绪不代表 provider 或推理成功。
+  OMP 分页场景创建 201 条真实非目标会话，每批最多启动 4 个原生进程，检查后终止填充进程；验证跨页刷新与进程隔离，OMP 脚本总期限为 240 秒。
 - 原生身份镜像验证：设置 `PASEO_IDENTITY_TEST_IMAGE=<base-image>`、`PASEO_IDENTITY_TEST_ASSETS_IMAGE=<codex-assets-image>` 后运行 `go test -v ./internal/paseo -run '^TestIdentityImage$' -count=1`；覆盖新身份、旧身份导入、只读挂载与重启/替换后的身份保留。未设置镜像时，普通 Go 测试会跳过此项。
 - Go↔TS 子进程集成：先完成上述 TS 构建，再运行 Go 测试；CI 按此顺序只跑一次 Go/race。CI 缺 Node 或 dist 直接失败，本地缺构建时明确 skip，不代表集成通过。
 - 前端契约生成：`cd web && npm ci && npm run gen:api`

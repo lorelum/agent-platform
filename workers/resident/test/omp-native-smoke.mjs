@@ -143,15 +143,19 @@ try {
     const other = await remote.createAgent({ provider: 'omp', cwd: '/workspace', model: 'offline/before' });
     await remote.sendMessage(other.id, 'Other host marker.');
     assert.equal((await remote.waitForFinish(other.id, 45_000)).status, 'idle');
-    // Real daemon pagination, not a mocked page iterator: keep newer non-target
-    // records ahead of the OMP sessions. Stop each unused native process to bound memory.
-    for (let index = 0; index < 201; index++) {
+    // Real daemon pagination: keep 201 newer non-target records ahead of OMP.
+    // Bound live filler processes without serializing all 201 native startups.
+    const paginationStarted = Date.now();
+    for (let index = 0; index < 201; index += 4) {
+      const count = Math.min(4, 201 - index);
       const oldPids = await nativePids();
-      await client.createAgent({ provider: 'codex', cwd: '/workspace', model: 'new-model' });
+      await Promise.all(Array.from({ length: count }, () =>
+        client.createAgent({ provider: 'codex', cwd: '/workspace', model: 'new-model' })));
       const added = [...await nativePids()].filter(([pid, cmd]) => !oldPids.has(pid) && cmd.includes('app-server'));
-      assert.equal(added.length, 1);
-      process.kill(Number(added[0][0]), 'SIGKILL');
+      assert.equal(added.length, count);
+      for (const [pid] of added) process.kill(Number(pid), 'SIGKILL');
     }
+    console.log(`OMP pagination fixture: 201 real sessions in ${((Date.now() - paginationStarted) / 1000).toFixed(1)}s`);
     const firstPage = await client.fetchAgents({
       includeBackground: false, filter: { includeArchived: false, includeBackground: false },
       sort: [{ key: 'created_at', direction: 'desc' }], page: { limit: 200 },
