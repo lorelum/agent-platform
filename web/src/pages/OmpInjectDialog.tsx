@@ -6,26 +6,35 @@ import { Dialog, ErrorBanner, Field, Icon, InfoBanner, Loading, SelectMenu, Stat
 export default function OmpInjectDialog({ profile, onCancel }: { profile: OmpConfigProfile; onCancel: () => void }) {
   const [containers, setContainers] = useState<Schemas['ContainerSummary'][] | null>(null);
   const [selected, setSelected] = useState('');
-  const [detail, setDetail] = useState<Schemas['ContainerDetail'] | null>(null);
   const [error, setError] = useState<unknown>(null);
-  const refresh = useCallback(async () => {
-    if (selected !== '') setDetail(await withNetworkGuard(() => getContainer(selected)));
-  }, [selected]);
   useEffect(() => { void withNetworkGuard(listAllContainers).then(setContainers).catch(setError); }, []);
-  useEffect(() => {
-    let cancelled = false;
-    setDetail(null);
-    setError(null);
-    if (selected !== '') void withNetworkGuard(() => getContainer(selected)).then((next) => { if (!cancelled) setDetail(next); }).catch((err) => { if (!cancelled) setError(err); });
-    return () => { cancelled = true; };
-  }, [selected]);
   return <Dialog title={`注入容器 · ${profile.name}`} onDismiss={onCancel}>
     <div className="stack">
       <ErrorBanner error={error} />
       {containers === null ? <Loading label="读取容器…" /> : <SelectMenu ariaLabel="OMP 目标容器" value={selected} onChange={setSelected} searchable placeholder="选择容器（含非 running，可查看绑定与状态）" options={containers.map((item) => ({ value: item.id, label: item.name || item.id, note: item.status }))} />}
-      {detail !== null ? <OmpConfigCard key={detail.id} detail={detail} configId={profile.id} onChanged={refresh} /> : null}
+      {selected !== '' ? <OmpTarget key={selected} id={selected} configId={profile.id} /> : null}
     </div>
   </Dialog>;
+}
+
+// 详情与刷新回调属于同一次目标选择；迟到的旧目标响应只能更新已卸载的子树。
+function OmpTarget({ id, configId }: { id: string; configId: string }) {
+  const [detail, setDetail] = useState<Schemas['ContainerDetail'] | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const refresh = useCallback(async () => {
+    setDetail(await withNetworkGuard(() => getContainer(id)));
+  }, [id]);
+  useEffect(() => {
+    let cancelled = false;
+    void withNetworkGuard(() => getContainer(id))
+      .then((next) => { if (!cancelled) setDetail(next); })
+      .catch((err) => { if (!cancelled) setError(err); });
+    return () => { cancelled = true; };
+  }, [id]);
+  return <>
+    <ErrorBanner error={error} />
+    {detail !== null ? <OmpConfigCard detail={detail} configId={configId} onChanged={refresh} /> : null}
+  </>;
 }
 /**
  * OMP 配置应用与逐阶段结果（#321）。应用允许中断任务：文件到位 → 刷新目标 provider
