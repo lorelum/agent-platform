@@ -81,6 +81,7 @@ async function nativePids() {
   return result;
 }
 const client = restoring ? undefined : await connectLocalPaseo();
+const smokeStarted = Date.now();
 const ids = [];
 let remoteProcess;
 let remote;
@@ -112,17 +113,22 @@ try {
     assert.ok(!discovered.error, 'native OMP model discovery must succeed');
     assert.ok(discovered.models.some((model) => model.id === 'offline/before'));
     assert.ok(empty.directories.every((d) => d.status === 'succeeded'));
+    console.log(`OMP phase: discovery ${((Date.now() - smokeStarted) / 1000).toFixed(1)}s`);
     const root = `/workspace/omp-native-${randomUUID()}`;
     const create = async (name, extra = {}) => {
       const cwd = `${root}/${name}`; await mkdir(cwd, { recursive: true });
       const agent = await client.createAgent({ provider: 'omp', cwd, model: 'offline/before', ...extra }); ids.push(agent.id); return agent;
     };
-    const a = await create('a'), b = await create('b');
-    const child = await create('child', { labels: { 'paseo.parent-agent-id': a.id } });
-    const archived = await create('archived'); await client.archiveAgent(archived.id);
-    const background = await create('background', { background: true });
+    const [a, b] = await Promise.all([create('a'), create('b')]);
+    const [child, archived, background] = await Promise.all([
+      create('child', { labels: { 'paseo.parent-agent-id': a.id } }),
+      create('archived'),
+      create('background', { background: true }),
+    ]);
+    await client.archiveAgent(archived.id);
     const codex = await client.createAgent({ provider: 'codex', cwd: '/workspace', model: 'new-model' }); ids.push(codex.id);
-    await turn(a.id, `Remember ${marker}.`); await turn(b.id, 'Second cwd.');
+    await Promise.all([turn(a.id, `Remember ${marker}.`), turn(b.id, 'Second cwd.')]);
+    console.log(`OMP phase: initial sessions ${((Date.now() - smokeStarted) / 1000).toFixed(1)}s`);
     assert.equal(requests[0].path, '/before/chat/completions');
     assert.equal(requests[0].authorization, `Bearer ${syntheticBefore}`);
     const beforePids = await nativePids();
@@ -143,6 +149,7 @@ try {
     const other = await remote.createAgent({ provider: 'omp', cwd: '/workspace', model: 'offline/before' });
     await remote.sendMessage(other.id, 'Other host marker.');
     assert.equal((await remote.waitForFinish(other.id, 45_000)).status, 'idle');
+    console.log(`OMP phase: independent daemon ${((Date.now() - smokeStarted) / 1000).toFixed(1)}s`);
     // Real daemon pagination: keep 201 newer non-target records ahead of OMP.
     // Bound live filler processes without serializing all 201 native startups.
     const paginationStarted = Date.now();
@@ -166,6 +173,7 @@ try {
     await rm(missing.cwd, { recursive: true });
     await project('after', syntheticAfter);
     const result = await apply();
+    console.log(`OMP phase: applied ${((Date.now() - smokeStarted) / 1000).toFixed(1)}s`);
     assert.deepEqual(new Set(result.sessions.map((s) => s.agentId)), new Set([a.id, b.id, missing.id]));
     assert.ok(result.sessions.filter((s) => s.agentId !== missing.id).every((s) => s.status === 'succeeded'), JSON.stringify(result));
     assert.equal(result.sessions.find((s) => s.agentId === missing.id).status, 'skipped');
