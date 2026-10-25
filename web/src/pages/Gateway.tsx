@@ -44,10 +44,13 @@ export default function Gateway() {
           <h2>网关</h2>
         </div>
       </div>
-      <HealthCard />
-      <ConfigCard config={config} error={configError} busy={configBusy} onRefresh={loadConfig} />
-      <UpstreamEditCard config={config} onSaved={setConfig} />
       <UpstreamGroupsCard config={config} onConfigChanged={setConfig} onConfigRefresh={() => void loadConfig()} />
+      <details>
+        <summary>Responses 默认槽 · 诊断与手动配置</summary>
+        <HealthCard />
+        <ConfigCard config={config} error={configError} busy={configBusy} onRefresh={loadConfig} />
+        <UpstreamEditCard config={config} onSaved={setConfig} />
+      </details>
     </div>
   );
 }
@@ -140,12 +143,11 @@ function ConfigCard({
           <Field label="加载时间">{config.loadedAt}</Field>
           <Field label="已发布源版本">
             <span className="mono">{config.confirmation?.resourceVersion ?? '—'}</span>
-            <div className="muted">当前已发布配置快照的源版本；读取结果不是本次保存操作凭证。</div>
           </Field>
           <Field label="配置源健康">
             <StatusBadge value={config.persistence.status} />
             <span className="muted"> 观察游标: {config.persistence.resourceVersion ?? '—'}</span>
-            <div className="muted">配置源最近观测的 resourceVersion，不是已发布源版本或保存操作凭证。</div>
+            <div className="muted">配置源观察游标，非保存凭证。</div>
             {config.persistence.lastError ? <div className="text-danger">最近错误：{config.persistence.lastError}</div> : null}
           </Field>
         </div>
@@ -316,18 +318,11 @@ function UpstreamEditCard({
             {busy === 'probe' ? '探测中…' : '探测'}
           </button>
         </div>
-        <p className="muted">
-          仅探测 Responses 默认槽，不代表其他协议状态
-          {config !== null ? <span className="mono">{` ${config.upstreamBaseURL}`}</span> : null}
-          {dirty
-            ? '——有未保存的改动，先保存再探测（保存与探测互相独立，探测失败不回滚）。'
-            : '；无改动时保存不可用。'}
-        </p>
+        <p className="muted">探测已保存的 Responses 默认槽；未保存修改不会参与探测。</p>
         {savedGeneration !== null ? (
           <div className="banner banner-info" role="status">
             <div className="banner-title banner-title-icon"><Icon name="check" size={15} /> 已确认保存 Responses 默认槽（generation {savedGeneration}）</div>
-            <div>本次配置已确认写入 Secret，并在处理本次请求的网关实例完成生效；已注入容器的 catalog 快照不受影响。</div>
-            <div className="banner-meta">可用性需另点「探测」验证；不自动回滚，如需回退把上游改回原值重新提交。</div>
+            <div>已写入 Secret 并在当前网关实例生效；不代表上游可用，不自动回滚。</div>
           </div>
         ) : null}
         {probe !== null ? <ProbeOutcomeView outcome={probe} /> : null}
