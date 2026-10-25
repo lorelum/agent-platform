@@ -37,6 +37,9 @@ func (c *Client) Resume(ctx context.Context, spec WorkerSpec, refs ObjectRefs) (
 	if err := c.readPaseoIdentity(ctx, spec); err != nil {
 		return ObjectRefs{}, err
 	}
+	if err := c.readOMPModels(ctx, spec); err != nil {
+		return ObjectRefs{}, err
+	}
 	// Release deliberately revokes this owned, disposable credential only.
 	if _, err := c.GetOrCreateIPCToken(ctx, spec.ContainerID); err != nil {
 		return ObjectRefs{}, err
@@ -53,8 +56,8 @@ func (c *Client) Resume(ctx context.Context, spec WorkerSpec, refs ObjectRefs) (
 }
 
 // validateExistingRefs is the field-level authority for retained resume refs:
-// it checks namespace/container identity, DNS names, exactly three distinct
-// PVCs, and IPC secret identity before k8s uses the persisted names. Resident's
+// it checks namespace/container identity, DNS names, every selected agent's data
+// volume role, and IPC secret identity before k8s uses the persisted names. Resident's
 // builders only select persisted values; cleanup safety is separate and comes
 // from deleteTargets' ownership check.
 func validateExistingRefs(spec WorkerSpec, refs ObjectRefs) error {
@@ -69,7 +72,14 @@ func validateExistingRefs(spec WorkerSpec, refs ObjectRefs) error {
 	if len(refs.VolumeClaims) == 0 {
 		return fmt.Errorf("%w: verified data volume roles required", ErrSpecDrift)
 	}
-	for _, role := range []string{"workspace", "codex-home", "paseo-home"} {
+	required := []string{"workspace", "paseo-home"}
+	if _, ok := spec.AgentImages["codex"]; ok {
+		required = append(required, "codex-home")
+	}
+	if _, ok := spec.AgentImages["omp"]; ok {
+		required = append(required, "omp-state")
+	}
+	for _, role := range required {
 		if refs.VolumeClaims[role] == "" {
 			return fmt.Errorf("%w: retained volume role %s missing", ErrSpecDrift, role)
 		}
@@ -127,18 +137,50 @@ func (c *Client) validateRetained(ctx context.Context, spec WorkerSpec, bundle *
 			return c.clientset.CoreV1().ConfigMaps(c.namespace).Get(ctx, bundle.ConfigMap.Name, metav1.GetOptions{})
 		}},
 	}
-	for _, p := range bundle.PVCs {
-		name := p.Name
-		targets = append(targets, struct {
+	mountedRoles := map[string]string{}
+	if dep != nil {
+		mountedRoles, err = residentVolumeClaims(dep.Spec.Template.Spec)
+		if err != nil {
+			return nil, fmt.Errorf("%w: retained volume topology: %v", ErrSpecDrift, err)
+		}
+	}
+	defs := selectedPVCs(spec)
+	pvcTargets := make([]struct {
+		what, name string
+		required   bool
+		get        func() (metav1.Object, error)
+	}, 0, len(bundle.PVCs))
+	for i, p := range bundle.PVCs {
+		role := defs[i].role
+		_, mounted := mountedRoles[role]
+		// A newly selected role no live Pod mounts is supplied by the explicit
+		// update; Reconcile creates it. Missing mounted data still fails.
+		pvcTargets = append(pvcTargets, struct {
 			what, name string
+			required   bool
 			get        func() (metav1.Object, error)
-		}{"pvc", name, func() (metav1.Object, error) {
-			return c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, name, metav1.GetOptions{})
+		}{"pvc", p.Name, mounted || dep == nil, func() (metav1.Object, error) {
+			return c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, p.Name, metav1.GetOptions{})
 		}})
 	}
 	for _, target := range targets {
 		obj, err := target.get()
 		if apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("%w: %s %s", ErrObjectNotFound, target.what, target.name)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("get retained %s %s: %w", target.what, target.name, err)
+		}
+		if err := verifyOwnership(target.what, obj.GetName(), obj.GetLabels(), ownership); err != nil {
+			return nil, err
+		}
+	}
+	for _, target := range pvcTargets {
+		obj, err := target.get()
+		if apierrors.IsNotFound(err) {
+			if !target.required {
+				continue
+			}
 			return nil, fmt.Errorf("%w: %s %s", ErrObjectNotFound, target.what, target.name)
 		}
 		if err != nil {
@@ -187,22 +229,32 @@ func validateRetainedDeployment(spec WorkerSpec, bundle *renderedBundle, dep *ap
 	if err != nil {
 		return fmt.Errorf("%w: retained volume topology: %v", ErrSpecDrift, err)
 	}
+	known := claimNames(spec.ExistingRefs)
 	for role, name := range spec.ExistingRefs.VolumeClaims {
-		if roles[role] != name {
+		// A role absent from the live Pod is a pending explicit whole-group
+		// target (for example OMP newly selected); Reconcile converges it.
+		if live, mounted := roles[role]; mounted && live != name {
 			return fmt.Errorf("%w: retained %s mount identity drift", ErrSpecDrift, role)
 		}
 	}
-	var pvcNames []string
 	for _, v := range livePod.Volumes {
 		if v.ConfigMap != nil && v.ConfigMap.Name != bundle.ConfigMap.Name {
 			return fmt.Errorf("%w: retained deployment ConfigMap identity drift", ErrSpecDrift)
 		}
-		if v.PersistentVolumeClaim != nil {
-			pvcNames = append(pvcNames, v.PersistentVolumeClaim.ClaimName)
+		if v.Secret != nil && v.Name == ompConfigVolume && v.Secret.SecretName != OMPModelsSecretName(spec.ContainerID) {
+			return fmt.Errorf("%w: retained deployment OMP models secret drift", ErrSpecDrift)
 		}
-	}
-	if !samePVCs(pvcNames, claimNames(spec.ExistingRefs)) {
-		return fmt.Errorf("%w: retained deployment PVC identities drift", ErrSpecDrift)
+		if claim := v.PersistentVolumeClaim; claim != nil && !slices.Contains(known, claim.ClaimName) {
+			return fmt.Errorf("%w: retained deployment has an unknown PVC %s", ErrSpecDrift, claim.ClaimName)
+		}
+		if v.Projected != nil {
+			if name := projectedConfigMapName(v); name != "" && name != bundle.ConfigMap.Name {
+				return fmt.Errorf("%w: retained deployment projected ConfigMap identity drift", ErrSpecDrift)
+			}
+			if name := projectedSecretName(v); name != "" && name != OMPModelsSecretName(spec.ContainerID) {
+				return fmt.Errorf("%w: retained deployment projected Secret identity drift", ErrSpecDrift)
+			}
+		}
 	}
 	for _, want := range wantPod.Volumes {
 		// Identity is checked separately before Pod mutations; config-only updates
@@ -210,25 +262,18 @@ func validateRetainedDeployment(spec WorkerSpec, bundle *renderedBundle, dep *ap
 		if want.Name == paseoIdentityVolume || want.PersistentVolumeClaim != nil {
 			continue
 		}
-		if want.PersistentVolumeClaim == nil && want.ConfigMap == nil && want.Secret == nil {
+		if want.ConfigMap == nil && want.Secret == nil && want.Projected == nil {
 			continue
 		}
-		found := false
+		// Missing wanted volumes are a pending explicit target; the Pod template is
+		// replaced by Reconcile. Existing volumes with the same name must match.
 		for _, live := range livePod.Volumes {
 			if live.Name != want.Name {
 				continue
 			}
-			switch {
-			case want.PersistentVolumeClaim != nil:
-				found = live.PersistentVolumeClaim != nil && live.PersistentVolumeClaim.ClaimName == want.PersistentVolumeClaim.ClaimName
-			case want.ConfigMap != nil:
-				found = live.ConfigMap != nil && live.ConfigMap.Name == want.ConfigMap.Name
-			case want.Secret != nil:
-				found = live.Secret != nil && live.Secret.SecretName == want.Secret.SecretName
+			if !sameVolumeReference(live, want) {
+				return fmt.Errorf("%w: retained volume %s identity drift", ErrSpecDrift, want.Name)
 			}
-		}
-		if !found {
-			return fmt.Errorf("%w: retained volume %s identity drift", ErrSpecDrift, want.Name)
 		}
 	}
 	return nil

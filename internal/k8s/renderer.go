@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"text/template"
 
+	"github.com/lorelum/agent-platform/internal/agents/omp"
 	"github.com/lorelum/agent-platform/internal/paseo"
 	"github.com/lorelum/agent-platform/internal/workerimage"
 
@@ -42,6 +44,7 @@ var (
 	dns1123SubdomainRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 	secretKeyRe        = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
 	envVarNameRe       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	sha256HexRe        = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 const (
@@ -51,6 +54,7 @@ const (
 	pvcWorkspaceStorage = "20Gi"
 	pvcCodexStorage     = "1Gi"
 	pvcPaseoStorage     = "1Gi"
+	pvcOMPStateStorage  = "5Gi"
 )
 
 // ConfigMap data 固定键（issue #81 拍板；前三个保持 baseline 挂载/启动
@@ -60,6 +64,10 @@ const (
 	CMKeyModelCatalogJSON  = "model-catalog.json"
 	CMKeyPaseoConfigJSON   = "paseo-config.json"
 	CMKeyDesiredConfigJSON = "desired-config.json"
+
+	// CMKeyOMPConfigYML is the OMP config.yml projected together with the
+	// instance-owned models.yml Secret into /etc/omp-config.
+	CMKeyOMPConfigYML = "config.yml"
 )
 
 // renderedBundle 渲染产物（包私有：client-go 类型不出包边界）。
@@ -88,21 +96,38 @@ func (b *renderedBundle) refs(namespace string) ObjectRefs {
 	}
 }
 
-// pvcDefs 固定顺序对应 workspace、codex-home、paseo-home 三个卷角色。
-var pvcDefs = []struct{ role, suffix, storage string }{
-	{"workspace", "-workspace", pvcWorkspaceStorage},
-	{"codex-home", "-codex", pvcCodexStorage},
-	{"paseo-home", "-paseo", pvcPaseoStorage},
+// pvcDefs 固定顺序对应 workspace、codex-home、paseo-home 三个原有卷角色；
+// omp-state 只在显式选择 OMP 的实例中追加（旧组合拓扑保持不变）。
+var pvcDefs = []struct{ role, suffix, storage, agent string }{
+	{"workspace", "-workspace", pvcWorkspaceStorage, ""},
+	{"codex-home", "-codex", pvcCodexStorage, "codex"},
+	{"paseo-home", "-paseo", pvcPaseoStorage, ""},
+	{"omp-state", "-omp-state", pvcOMPStateStorage, omp.Framework},
+}
+
+func selectedPVCs(spec WorkerSpec) []struct{ role, suffix, storage, agent string } {
+	defs := make([]struct{ role, suffix, storage, agent string }, 0, len(pvcDefs))
+	for _, def := range pvcDefs {
+		if def.agent != "" {
+			if _, ok := spec.AgentImages[def.agent]; !ok {
+				continue
+			}
+		}
+		defs = append(defs, def)
+	}
+	return defs
 }
 
 func configMapName(containerID string) string { return containerID + "-config" }
 
-// DefaultRefs 是按 container ID 推导的默认对象引用（未保存 refs 时的唯一来源）；
-// 渲染产物的命名与之一致由 TestDefaultRefsAndWorkerContainerMatchRendering 守护。
+// DefaultRefs derives legacy Codex-only references. OMP roles require the saved
+// combination and are returned by rendering rather than inferred from an ID.
 func DefaultRefs(namespace, containerID string) ObjectRefs {
-	pvcs := make([]string, len(pvcDefs))
-	for i, d := range pvcDefs {
-		pvcs[i] = containerID + d.suffix
+	pvcs := make([]string, 0, len(pvcDefs)-1)
+	for _, d := range pvcDefs {
+		if d.agent != omp.Framework {
+			pvcs = append(pvcs, containerID+d.suffix)
+		}
 	}
 	return ObjectRefs{
 		Namespace: namespace, ContainerID: containerID,
@@ -113,13 +138,30 @@ func DefaultRefs(namespace, containerID string) ObjectRefs {
 	}
 }
 
-// workerContainers 是受支持 framework 到其 Deployment 主容器名的唯一映射：
-// 准入（validateSpec）与日志容器选择共用。
-var workerContainers = map[string]string{"codex": "codex"}
-
+// workerContainerName is the main container name for a resident framework. The
+// single common container keeps its historical "codex" name so existing Pods and
+// log selection remain valid after the multi-agent switch.
 func workerContainerName(framework string) (string, bool) {
-	name, ok := workerContainers[framework]
-	return name, ok
+	switch framework {
+	case "codex", omp.Framework:
+		return "codex", true
+	}
+	return "", false
+}
+
+// residentAgentAssets returns selected agent init assets in stable codex→omp
+// order. Each agent image exports its program into its own emptyDir; the common
+// container mounts every selected directory under /opt/agents/<name>.
+func residentAgentAssets(images map[string]ImageSpec) []agentAsset {
+	assets := make([]agentAsset, 0, len(images))
+	for _, name := range []string{"codex", omp.Framework} {
+		image, ok := images[name]
+		if !ok {
+			continue
+		}
+		assets = append(assets, agentAsset{Name: name, Volume: name + "-program", Image: image.Repository + ":" + image.Tag})
+	}
+	return assets
 }
 
 var (
@@ -159,8 +201,8 @@ func renderWorker(spec WorkerSpec) (*renderedBundle, error) {
 		dep.Name, svc.Name, cm.Name = refs.Deployment, refs.Service, refs.ConfigMap
 		dep.Spec.Selector.MatchLabels[LabelWorker] = refs.Deployment
 		svc.Spec.Selector[LabelWorker] = refs.Deployment
-		for i := range pvcs {
-			pvcs[i].Name = refs.VolumeClaims[pvcDefs[i].role]
+		for i, def := range selectedPVCs(spec) {
+			pvcs[i].Name = refs.VolumeClaims[def.role]
 		}
 		for i := range dep.Spec.Template.Spec.Volumes {
 			v := &dep.Spec.Template.Spec.Volumes[i]
@@ -187,20 +229,34 @@ func validateSpec(spec *WorkerSpec) error {
 		return fmt.Errorf("%w: namespace %q 不合法（需 DNS-1123 label）", ErrInvalidSpec, spec.Namespace)
 	}
 	if _, ok := workerContainerName(spec.Framework); !ok {
-		return fmt.Errorf("%w: framework %q（当前仅支持 codex）", ErrUnsupportedFramework, spec.Framework)
+		return fmt.Errorf("%w: framework %q（仅支持 resident codex/omp）", ErrUnsupportedFramework, spec.Framework)
 	}
 	if err := workerimage.Validate(spec.Image.Repository, spec.Image.Tag); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidSpec, err)
 	}
-	if len(spec.AgentImages) != 1 {
-		return fmt.Errorf("%w: resident requires codex asset", ErrInvalidSpec)
+	if len(spec.AgentImages) == 0 {
+		return fmt.Errorf("%w: resident requires at least one agent asset", ErrInvalidSpec)
 	}
-	asset, ok := spec.AgentImages["codex"]
-	if !ok {
-		return fmt.Errorf("%w: resident requires codex asset", ErrInvalidSpec)
+	for name, asset := range spec.AgentImages {
+		if !workerimage.IsResidentAgent(name) {
+			return fmt.Errorf("%w: unknown resident agent %q", ErrInvalidSpec, name)
+		}
+		if err := workerimage.Validate(asset.Repository, asset.Tag); err != nil {
+			return fmt.Errorf("%w: %s asset: %w", ErrInvalidSpec, name, err)
+		}
 	}
-	if err := workerimage.Validate(asset.Repository, asset.Tag); err != nil {
-		return fmt.Errorf("%w: codex asset: %w", ErrInvalidSpec, err)
+	if _, ok := spec.AgentImages[omp.Framework]; ok {
+		if spec.OMP == nil {
+			return fmt.Errorf("%w: OMP requires projected config.yml and accepted hashes", ErrInvalidSpec)
+		}
+		if strings.TrimSpace(spec.OMP.ConfigYAML) == "" {
+			return fmt.Errorf("%w: OMP config.yml is empty", ErrInvalidSpec)
+		}
+		if !sha256HexRe.MatchString(spec.OMP.ConfigSHA256) || !sha256HexRe.MatchString(spec.OMP.ModelsSHA256) {
+			return fmt.Errorf("%w: OMP hashes must be lowercase SHA-256 hex", ErrInvalidSpec)
+		}
+	} else if spec.OMP != nil {
+		return fmt.Errorf("%w: OMP projection supplied without the OMP agent", ErrInvalidSpec)
 	}
 	for _, q := range []struct{ what, val string }{
 		{"requests.cpu", spec.Resources.Requests.CPU},
@@ -254,6 +310,12 @@ func platformLabels(spec WorkerSpec) map[string]string {
 	}
 }
 
+type agentAsset struct {
+	Name   string
+	Volume string
+	Image  string
+}
+
 type deploymentParams struct {
 	PaseoHome             string
 	PaseoIdentitySecret   string
@@ -261,7 +323,10 @@ type deploymentParams struct {
 	PaseoIdentityFilename string
 	ID                    string
 	Image                 string
-	CodexImage            string
+	Agents                []agentAsset
+	Codex                 bool
+	OMP                   bool
+	OMPModelsSecret       string
 	CPURequest            string
 	MemoryRequest         string
 	CPULimit              string
@@ -277,12 +342,17 @@ func renderDeployment(spec WorkerSpec) (appsv1.Deployment, error) {
 		PaseoIdentityFilename: paseo.IdentityFilename,
 		ID:                    spec.ContainerID,
 		Image:                 spec.Image.Repository + ":" + spec.Image.Tag,
-		CodexImage:            spec.AgentImages["codex"].Repository + ":" + spec.AgentImages["codex"].Tag,
+		Agents:                residentAgentAssets(spec.AgentImages),
 		CPURequest:            spec.Resources.Requests.CPU,
 		MemoryRequest:         spec.Resources.Requests.Memory,
 		CPULimit:              spec.Resources.Limits.CPU,
 		MemoryLimit:           spec.Resources.Limits.Memory,
 		SecretRefs:            spec.SecretRefs,
+	}
+	_, params.Codex = spec.AgentImages["codex"]
+	if _, ok := spec.AgentImages[omp.Framework]; ok {
+		params.OMP = true
+		params.OMPModelsSecret = OMPModelsSecretName(spec.ContainerID)
 	}
 	var buf bytes.Buffer
 	if err := deployTpl.Execute(&buf, params); err != nil {
@@ -335,19 +405,25 @@ func renderConfigMap(spec WorkerSpec) (corev1.ConfigMap, error) {
 		return corev1.ConfigMap{}, fmt.Errorf("k8s: 解码 configmap 渲染结果: %w", err)
 	}
 	cm.Labels = platformLabels(spec)
-	// 四键固定，b1 原样透传（语义投影归 M2-f）。
+	// Keep the shared ConfigMap name; native inputs follow the selected agents.
 	cm.Data = map[string]string{
-		CMKeyConfigTOML:        spec.Config.ConfigTOML,
-		CMKeyModelCatalogJSON:  spec.Config.ModelCatalogJSON,
 		CMKeyPaseoConfigJSON:   spec.Config.PaseoConfigJSON,
 		CMKeyDesiredConfigJSON: spec.Config.DesiredConfigJSON,
+	}
+	if _, selected := spec.AgentImages["codex"]; selected {
+		cm.Data[CMKeyConfigTOML] = spec.Config.ConfigTOML
+		cm.Data[CMKeyModelCatalogJSON] = spec.Config.ModelCatalogJSON
+	}
+	if spec.OMP != nil {
+		cm.Data[CMKeyOMPConfigYML] = spec.OMP.ConfigYAML
 	}
 	return cm, nil
 }
 
 func renderPVCs(spec WorkerSpec) ([]corev1.PersistentVolumeClaim, error) {
-	pvcs := make([]corev1.PersistentVolumeClaim, 0, len(pvcDefs))
-	for _, d := range pvcDefs {
+	defs := selectedPVCs(spec)
+	pvcs := make([]corev1.PersistentVolumeClaim, 0, len(defs))
+	for _, d := range defs {
 		var buf bytes.Buffer
 		if err := pvcTpl.Execute(&buf, struct{ Name, Storage string }{spec.ContainerID + d.suffix, d.storage}); err != nil {
 			return nil, fmt.Errorf("k8s: 执行 pvc 模板: %w", err)

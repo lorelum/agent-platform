@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/lorelum/agent-platform/internal/agents/codex"
 	"github.com/lorelum/agent-platform/internal/storage"
@@ -243,6 +244,10 @@ func (s *Server) handleGetCatalogActivation(w http.ResponseWriter, r *http.Reque
 		case "container.catalog.accepted":
 			resp["status"] = "activating"
 			resp["profileId"] = d.Profile
+			if activationObservationExpired(rec.CreatedAt) {
+				resp["status"] = "unknown"
+				resp["failedReason"] = "application accepted but completion was not observed; the operation may still finish; no automatic replay"
+			}
 		case "container.catalog.activated":
 			resp["status"] = "unknown"
 			resp["profileId"] = d.Profile
@@ -260,6 +265,12 @@ func (s *Server) handleGetCatalogActivation(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// A bounded observation of append-only acceptance, not a claim of durable work.
+func activationObservationExpired(createdAt string) bool {
+	acceptedAt, err := time.Parse(time.DateTime, createdAt)
+	return err != nil || time.Since(acceptedAt) >= 5*time.Minute
 }
 
 // Models reads are gateway-owned even without Kubernetes integration.

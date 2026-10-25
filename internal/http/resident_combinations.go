@@ -34,6 +34,7 @@ func (s *Server) handleSetResidentCandidate(w http.ResponseWriter, r *http.Reque
 type residentUpdateRequest struct {
 	Revision    *int64 `json:"revision"`
 	Maintenance *bool  `json:"maintenance"`
+	OMPConfigID string `json:"ompConfigId,omitempty"`
 }
 
 func (s *Server) handleUpdateResident(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +51,7 @@ func (s *Server) handleUpdateResident(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "revision, maintenance and Idempotency-Key are required")
 		return
 	}
-	container, _, err := s.creator.UpdateCombination(r.Context(), r.PathValue("containerID"), r.Header.Get("Idempotency-Key"), *req.Revision, *req.Maintenance)
+	container, _, err := s.creator.UpdateCombination(r.Context(), r.PathValue("containerID"), r.Header.Get("Idempotency-Key"), *req.Revision, *req.Maintenance, req.OMPConfigID)
 	if err != nil {
 		writeResidentOperationError(w, err)
 		return

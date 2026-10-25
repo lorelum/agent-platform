@@ -1,0 +1,9 @@
+{
+  "name": "agent-platform-omp-assets",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Fixed native OMP assets; installed only while building the image",
+  "dependencies": {
+    "@oh-my-pi/pi-coding-agent": "18.12.6"
+  }
+}

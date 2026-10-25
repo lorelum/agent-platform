@@ -250,7 +250,7 @@ func TestSubmitIdempotentAndRunning(t *testing.T) {
 	op := &fakeOperator{}
 	reg := &fakeRegistrar{}
 	creator := NewCreator(store, op, fakeWaiter{}, reg, lifecycleConfig(), nil)
-	req := CreateRequest{Name: "worker", Framework: "codex", ConfigJSON: `{}`, IdempotencyKey: "key-1", RequestHash: "hash-1"}
+	req := CreateRequest{Name: "worker", Framework: "codex", Agents: []string{"codex"}, ConfigJSON: `{}`, IdempotencyKey: "key-1", RequestHash: "hash-1"}
 	first, replay, err := creator.Submit(context.Background(), req)
 	if err != nil || replay {
 		t.Fatalf("first submit=%+v replay=%v err=%v", first, replay, err)
@@ -276,7 +276,7 @@ func TestSubmitUnavailableRuntimeMarksFailedAndReleaseScalesToZero(t *testing.T)
 	store := openLifecycleStore(t)
 	op := &fakeOperator{}
 	creator := NewCreator(store, op, fakeWaiter{}, &releaseOnlyRegistrar{}, lifecycleConfig(), nil)
-	container, _, err := creator.Submit(context.Background(), CreateRequest{Name: "worker", Framework: "codex", RequestHash: "hash"})
+	container, _, err := creator.Submit(context.Background(), CreateRequest{Name: "worker", Framework: "codex", Agents: []string{"codex"}, RequestHash: "hash"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -507,11 +507,11 @@ func TestContainerOperationsAreIndependent(t *testing.T) {
 	op := &blockingOperator{fakeOperator: &fakeOperator{}, started: started, release: release}
 	creator := NewCreator(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
 
-	first, _, err := creator.Submit(context.Background(), CreateRequest{Name: "worker-a", Framework: "codex", ConfigJSON: `{}`, RequestHash: "hash-a"})
+	first, _, err := creator.Submit(context.Background(), CreateRequest{Name: "worker-a", Framework: "codex", Agents: []string{"codex"}, ConfigJSON: `{}`, RequestHash: "hash-a"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, _, err := creator.Submit(context.Background(), CreateRequest{Name: "worker-b", Framework: "codex", ConfigJSON: `{}`, RequestHash: "hash-b"})
+	second, _, err := creator.Submit(context.Background(), CreateRequest{Name: "worker-b", Framework: "codex", Agents: []string{"codex"}, ConfigJSON: `{}`, RequestHash: "hash-b"})
 	if err != nil {
 		t.Fatal(err)
 	}

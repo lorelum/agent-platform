@@ -1,12 +1,9 @@
 package resident
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/lorelum/agent-platform/internal/agents/codex"
-	"github.com/lorelum/agent-platform/internal/k8s"
-	"github.com/lorelum/agent-platform/internal/paseo"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
@@ -30,40 +27,4 @@ func validateCatalogProfile(containerFramework string, profile storage.CatalogPr
 		return fmt.Errorf("catalog profile %s: %w", profile.ID, err)
 	}
 	return nil
-}
-
-// preparedConfig combines native preparation with platform-owned desired bytes.
-// A bound profile failure must not fall back to native defaults.
-func (c *Creator) preparedConfig(ctx context.Context, container storage.Container) (k8s.ConfigProjection, error) {
-	var catalogData *string
-	if container.CatalogProfileID != "" {
-		profile, err := c.store.GetCatalogProfile(ctx, container.CatalogProfileID)
-		if err != nil {
-			return k8s.ConfigProjection{}, fmt.Errorf("load catalog profile %s: %w", container.CatalogProfileID, err)
-		}
-		// Recheck stored framework facts: profiles can change after binding.
-		if err := checkCatalogFramework(container.Framework, profile); err != nil {
-			return k8s.ConfigProjection{}, err
-		}
-		catalogData = &profile.DataJSON
-	}
-	prepared, err := codex.PrepareConfig(catalogData)
-	if err != nil {
-		return k8s.ConfigProjection{}, fmt.Errorf("prepare catalog profile %s: %w", container.CatalogProfileID, err)
-	}
-	paseoConfig := paseo.DefaultConfig()
-	if c.cfg != nil && c.cfg.PaseoExposureEnabled {
-		if id := containerIDHexRe.FindStringSubmatch(container.ID); id != nil {
-			paseoConfig, err = paseo.WithHostnames(paseoConfig, []string{"localhost", PaseoHostnamePrefix + id[1] + "." + c.cfg.PaseoDomainSuffix})
-			if err != nil {
-				return k8s.ConfigProjection{}, fmt.Errorf("paseo hostnames: %w", err)
-			}
-		}
-	}
-	return k8s.ConfigProjection{
-		ConfigTOML:        prepared.ConfigTOML,
-		ModelCatalogJSON:  prepared.ModelCatalogJSON,
-		PaseoConfigJSON:   paseoConfig,
-		DesiredConfigJSON: container.ConfigJSON,
-	}, nil
 }

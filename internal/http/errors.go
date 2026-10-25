@@ -8,7 +8,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/agents/omp"
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
+	"github.com/lorelum/agent-platform/internal/ompconfig"
 	"github.com/lorelum/agent-platform/internal/resident"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
@@ -57,6 +59,30 @@ func classifyAPIError(err error) (status int, code, message string) {
 	}
 	if errors.Is(err, storage.ErrLimit) {
 		return http.StatusConflict, "CONFLICT", "container limit reached"
+	}
+	if errors.Is(err, ompconfig.ErrConfigInUse) {
+		return http.StatusConflict, "CONFIG_IN_USE", "OMP configuration is referenced by a container"
+	}
+	if errors.Is(err, ompconfig.ErrSecretsUnavailable) {
+		return http.StatusConflict, "CREDENTIALS_UNAVAILABLE", "OMP credential storage is unavailable"
+	}
+	if errors.Is(err, omp.ErrCredentialsUnavailable) || errors.Is(err, omp.ErrSecretMissing) || errors.Is(err, omp.ErrSecretConflict) {
+		return http.StatusConflict, "CREDENTIALS_UNAVAILABLE", "OMP credentials do not match the accepted snapshot"
+	}
+	if errors.Is(err, omp.ErrPlatformCredential) {
+		return http.StatusUnprocessableEntity, "CONFIG_INVALID", "credentials are not allowed in config.yml"
+	}
+	if errors.Is(err, omp.ErrUnknownSentinel) {
+		return http.StatusUnprocessableEntity, "CONFIG_INVALID", "redaction sentinel has no stored value"
+	}
+	if errors.Is(err, omp.ErrInvalid) {
+		return http.StatusUnprocessableEntity, "CONFIG_INVALID", "OMP configuration is invalid"
+	}
+	if errors.Is(err, omp.ErrDiscoveryTimeout) {
+		return http.StatusGatewayTimeout, "OMP_DISCOVERY_TIMEOUT", "provider model discovery timed out"
+	}
+	if errors.Is(err, omp.ErrDiscovery) {
+		return http.StatusBadGateway, "OMP_DISCOVERY_FAILED", "provider model discovery failed"
 	}
 	if errors.Is(err, resident.ErrRuntimeUnavailable) {
 		return http.StatusServiceUnavailable, "INTERNAL", "runtime integration is unavailable"

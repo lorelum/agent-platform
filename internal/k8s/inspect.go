@@ -51,10 +51,19 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (WorkerS
 	}
 	refs.Service = services.Items[0].Name
 	agentImages := make(map[string]ImageSpec)
+	_, hasOMP := refs.VolumeClaims["omp-state"]
 	for _, init := range dep.Spec.Template.Spec.InitContainers {
 		if init.Name == "codex-assets" {
 			agentImages["codex"] = splitImage(init.Image)
 		}
+		if init.Name == "omp-assets" {
+			hasOMP = true
+		}
+	}
+	if hasOMP {
+		// Live projections cannot prove the accepted masked snapshot/profile/version.
+		// Do not turn a dual-agent worker into a Codex-only fixed target.
+		return WorkerSpec{}, fmt.Errorf("%w: OMP adoption requires its original persisted configuration snapshot; restore the control-plane database", ErrIncomplete)
 	}
 
 	// 镜像拆分 repo:tag（tag 载体 = 最后一个 '/' 之后的 ':'——registry 的

@@ -100,6 +100,11 @@ func (c *Client) Provision(ctx context.Context, spec WorkerSpec) (ObjectRefs, er
 		return ObjectRefs{}, err
 	}
 	refs := bundle.refs(spec.Namespace)
+	// Missing or mismatched instance models must fail before the first cluster
+	// write; the projected Secret is instance-owned, never refilled from a template.
+	if err := c.readOMPModels(ctx, spec); err != nil {
+		return refs, err
+	}
 	if err := c.provisionPaseoIdentity(ctx, spec, bundle); err != nil {
 		return refs, err
 	}
@@ -291,6 +296,9 @@ func (c *Client) Adopt(ctx context.Context, spec WorkerSpec) (ObjectRefs, error)
 	if err := c.readPaseoIdentity(ctx, spec); err != nil {
 		return refs, err
 	}
+	if err := c.readOMPModels(ctx, spec); err != nil {
+		return refs, err
+	}
 	return refs, nil
 }
 
@@ -364,6 +372,13 @@ func (c *Client) DeleteWithPVCs(ctx context.Context, ref ObjectRefs) error {
 	if ref.Secret != "" {
 		targets = append(targets, c.secretTarget(ctx, ref))
 	}
+	containerID := ref.ContainerID
+	if containerID == "" {
+		containerID = ref.Deployment
+	}
+	ompRef := ref
+	ompRef.Secret = OMPModelsSecretName(containerID)
+	targets = append(targets, c.secretTarget(ctx, ompRef))
 	return c.deleteTargets(ctx, ref, targets)
 }
 
@@ -447,6 +462,9 @@ func (c *Client) deleteTargets(ctx context.Context, ref ObjectRefs, targets []de
 		expected := want
 		if t.what == "secret" && t.name == IPCSecretName(want[LabelContainerID]) {
 			expected = ipcSecretLabels(want[LabelContainerID])
+		}
+		if t.what == "secret" && t.name == OMPModelsSecretName(want[LabelContainerID]) {
+			expected = ompInstanceSecretLabels(want[LabelContainerID])
 		}
 		if err := verifyOwnership(t.what, t.name, obj.GetLabels(), expected); err != nil {
 			return err

@@ -15,12 +15,14 @@ import (
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/agents/codex"
+	"github.com/lorelum/agent-platform/internal/agents/omp"
 	"github.com/lorelum/agent-platform/internal/config"
 	"github.com/lorelum/agent-platform/internal/execution/environment"
 	execservice "github.com/lorelum/agent-platform/internal/execution/service"
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
 	httpsrv "github.com/lorelum/agent-platform/internal/http"
 	"github.com/lorelum/agent-platform/internal/k8s"
+	"github.com/lorelum/agent-platform/internal/ompconfig"
 	"github.com/lorelum/agent-platform/internal/resident"
 	"github.com/lorelum/agent-platform/internal/storage"
 	"github.com/lorelum/agent-platform/internal/workerops"
@@ -123,10 +125,22 @@ func main() {
 		mgrRegistrar = resident.NewManagerRegistrar(ipcManager, tokenSrc, cfg.K8sNamespace, cfg.RuntimeDialTemplate, logger)
 		registrar = mgrRegistrar
 	}
+	var ompSecrets omp.SecretStore
+	if k8sClient != nil {
+		secrets, err := k8s.NewOMPSecrets(k8sClient)
+		if err != nil {
+			logger.Error("OMP credential store 初始化失败", "err", err)
+			os.Exit(1)
+		}
+		ompSecrets = secrets
+	}
+	ompService := ompconfig.New(store, ompSecrets)
 	creator := resident.NewCreator(store, operator, waiter, registrar, cfg, logger)
+	creator.SetOMPConfigService(ompService)
 	if ipcManager != nil {
-		// TCP 部署态装配 Codex catalog 激活；未装配时保留 Pod 并明确失败。
+		// TCP 部署态装配 Codex catalog 与 OMP 的 Pod 内激活；未装配时保留 Pod 并明确失败。
 		creator.SetCatalogReloader(codex.NewCatalogReloader(ipcManager))
+		creator.SetOMPConfigReloader(omp.NewConfigReloader(ipcManager))
 	}
 
 	// 4. 只管理 TS runtime 进程 / IPC 通道，不订阅事件治理原生会话。
@@ -160,6 +174,7 @@ func main() {
 	}
 	// http server（探针 + 认证 + API）
 	srv := httpsrv.NewServerWithCreator(cfg, store, logger, gateway, creator)
+	srv.SetOMPConfigService(ompService)
 	var envService *environment.Service
 	if cfg.AdmissionNamespace != "" {
 		envService = environment.New(store, environment.RegistryClient{}, k8sClient, cfg.AdmissionNamespace, cfg.EnvironmentRegistries)

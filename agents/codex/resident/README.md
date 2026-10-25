@@ -1,14 +1,15 @@
-# Resident base 与 Codex 资产
+# Resident base 与 Codex / OMP 资产
 
-常驻环境由两个独立镜像交付，不再构建或发布旧一体 `codex-worker`：
+常驻环境由公共基座和各 agent 的固定资产独立交付，不再构建或发布旧一体 `codex-worker`；默认新组合同时提供 Codex 与 OMP：
 
 | 所有者 | 输入 | 镜像 / 职责 |
 | --- | --- | --- |
 | 公共层 | `workers/resident/Dockerfile`、`resident-start`、`supervisord.conf`、`worker-package*.json` | `resident-worker`：系统工具、Paseo、supervisor、公共 TS 运维 runtime |
 | Codex | 本目录 `Dockerfile`、`export-agent-assets`、`worker-package*.json` | `codex-assets`：固定 Codex 程序与专属依赖 |
-| 公共 TS 包 | `workers/ops-runtime/` | IPC 认证/诊断、Paseo 操作和 Codex catalog 激活；不拥有会话治理 |
+| OMP | `agents/omp/resident/Dockerfile`、`export-agent-assets`、`worker-package*.json` | `omp-assets`：OMP 18.12.6、固定 Bun 1.3.14 与专属依赖 |
+| 公共 TS 包 | `workers/ops-runtime/` | IPC 认证/诊断、公共 Paseo 定向 reload、Codex catalog 与 OMP 配置应用；不拥有会话治理 |
 
-两个 Dockerfile 的构建上下文均为**仓库根**。Paseo 依赖与锁仅归公共层，Codex 依赖与锁仅归专属层；本次移用原锁版本，不升级依赖。更新依赖时把对应 `worker-package*.json` 复制为标准 `package*.json`，正常运行 `npm install --package-lock-only` 后移回；镜像通过 `npm ci` 安装。
+三个 Dockerfile 的构建上下文均为**仓库根**。Paseo 0.13.0 依赖与锁仅归公共层，各 agent 依赖与锁归各自资产目录。更新依赖时把对应 `worker-package*.json` 复制为标准 `package*.json`，正常运行 `npm install --package-lock-only` 后移回；镜像通过 `npm ci` 安装，不在启动时联网安装或下载。
 
 ## 构建与真实组合冒烟
 
@@ -17,20 +18,23 @@
 ```sh
 docker build -f workers/resident/Dockerfile -t agent-platform/resident-worker:ci .
 docker build -f agents/codex/resident/Dockerfile -t agent-platform/codex-assets:ci .
-python3 workers/resident/test/image-smoke.py agent-platform/resident-worker:ci agent-platform/codex-assets:ci
+docker build -f agents/omp/resident/Dockerfile -t agent-platform/omp-assets:ci .
+python3 workers/resident/test/image-smoke.py agent-platform/resident-worker:ci agent-platform/codex-assets:ci agent-platform/omp-assets:ci
 ```
 
 `/opt/agent-assets/codex` 是完整 npm prefix，含 `node_modules` 及其相对 `.bin` 链接。资产入口 `/usr/local/bin/export-agent-assets TARGET_DIRECTORY` 只导出该目录内容，不拼接 rootfs。普通 Kubernetes init 将 emptyDir 挂到 `/opt/agents/codex` 并传入该路径；全部 init 成功后主容器挂同一程序目录。公共 PATH 包含 `/opt/agents/codex/node_modules/.bin`，外部 `codex` 命令、`/root/.codex` 配置/历史和 `/opt/agent-runtime` 路径不变。不在启动时联网装包。
 
-组合冒烟实际运行资产镜像 init，把程序导出到临时 Docker volume，再由公共基座启动原生 Paseo/Codex 和运维 runtime。它验证错误 token 拒绝、正常认证 IPC、真实 `model/list`、catalog 激活及同 hash 重试；Paseo 重启时 IPC PID、主进程和可写层标记不变。只读程序卷模拟交付失败，同一启动链在 init 失败后不创建主容器。脚本始终清理临时容器和程序卷。
+组合冒烟实际运行两个资产 init，把程序导出到临时 Docker volume，再由公共基座启动原生 Paseo/Codex/OMP 和运维 runtime。覆盖认证、真实模型请求、双 provider 定向刷新与上下文保留、分页、多 cwd、部分失败、归档/child/background/其他 provider/其他 daemon 排除及共享进程稳定性；再换独立容器，从同一普通状态卷继续真实 OMP CLI 会话、数据库、附件与 memory。只读程序卷模拟 init 失败，失败后不创建主容器。脚本始终清理自己的临时容器和卷。
 
 `workers/resident/test/smoke-worker.py` 同时执行 `/usr/local/bin/resident-start`，覆盖新目录、已有配置、有效/悬空用户链接和旧平台 Codex 链接；只迁移指向 `/etc/codex-config/config.toml` 的旧平台链接。Paseo 配置不覆盖已有文件/链接，身份文件不修改。真实启动仍由 supervisor 先校验 Secret-backed 身份，再启动 Paseo；不会生成替代身份。
 
+OMP 资产导出到 `/opt/agents/omp`，PATH 提供其 `bin/omp` 与 `bin/bun`。原生 `config.yml` / `models.yml` 链接到单个只读 `/etc/omp-config` 投影，普通状态仅链接到 `/var/lib/omp-state`；不整体持久化 `.omp`。Paseo 0.13.0 默认禁用 OMP：只有已交付 OMP 且原配置未显式设置 `agents.providers.omp` 时，启动补充 `enabled:true`；显式禁用不被覆盖，需修改的用户配置链接失败关闭。
+
 ## CI 与完整候选交付
 
-- PR：任一公共基座、ops-runtime 或 Codex 资产输入变化，都构建两个独立镜像并跑实际组合冒烟；Pi execution 保持独立。
+- PR：任一公共基座、ops-runtime 或 Codex/OMP 资产输入变化，都构建三个镜像并跑实际组合冒烟；Pi execution 保持独立。
 - main：各镜像按自己的输入独立构建，未变化者复用直接前驱的不可变 sha tag；全部发布完成后拉取本提交的基座/资产，运行组合冒烟。`main`/sha tag 本身不是可用候选。
-- baseline tag：复用已完成的 main 产物，完整 retag 清单为 `control-plane resident-worker codex-assets llm-gateway-v2 pi-runtime`。任一 retag/pull/组合冒烟失败，不生成/上传候选，不改变上一登记。
+- baseline tag：复用已完成的 main 产物，完整 retag 清单为 `control-plane resident-worker codex-assets omp-assets llm-gateway-v2 pi-runtime`。任一 retag/pull/组合冒烟失败，不生成/上传候选，不改变上一登记。
 - 只有上述步骤全部通过，CI 才交付 `resident-candidate-<baseline-tag>` artifact，内含 `resident-candidate.json`。同一 run 日志记录实际 pull digest 和组合运行证据。不得从部分存在的 tag 或不同批次手拼候选。
 
 候选文件仅有一个完整对象：
@@ -38,7 +42,10 @@ python3 workers/resident/test/image-smoke.py agent-platform/resident-worker:ci a
 ```json
 {
   "base": {"repository": "ghcr.io/lorelum/agent-platform/resident-worker", "tag": "baseline-vX.Y"},
-  "agents": {"codex": {"repository": "ghcr.io/lorelum/agent-platform/codex-assets", "tag": "baseline-vX.Y"}}
+  "agents": {
+    "codex": {"repository": "ghcr.io/lorelum/agent-platform/codex-assets", "tag": "baseline-vX.Y"},
+    "omp": {"repository": "ghcr.io/lorelum/agent-platform/omp-assets", "tag": "baseline-vX.Y"}
+  }
 }
 ```
 
@@ -48,8 +55,8 @@ python3 workers/resident/test/image-smoke.py agent-platform/resident-worker:ci a
 
 ## Catalog 与身份边界
 
-显式 catalog 激活仍是文件 SHA-256 到位 → `supervisorctl restart paseo-daemon` → `paseo provider models codex --json --host 127.0.0.1:6767` 原生模型可见性确认。失败保留 Pod，不自动重建；重试仍会中断共享 Paseo 交互。
+显式配置应用是文件 SHA-256 到位 → 本地目标 provider/cwd 目录刷新与模型确认 → 逐项原生 reload 顶层会话。Codex 与 OMP 共用 `workers/ops-runtime/src/paseo/reload.ts`，只重载选定 provider，不重启共享 Paseo、IPC 或 Pod；部分失败按文件/目录/会话显示，不自动重建或续跑。见 [ADR 0030](../../../docs/adr/0030-targeted-codex-catalog-reload.md)。
 
 公共 supervisor 直接运行 Paseo 官方 `/opt/worker-deps/node_modules/@getpaseo/server/dist/scripts/supervisor-entrypoint.js`，保留 `--no-relay --no-inject-mcp --no-web-ui`。正常 SIGTERM 仅发给 PID-lock owner，20s 后以进程组兜底；不删 PID lock、不按端口杀进程。
 
-普通数据保留边界见[常驻数据保留说明](../../../docs/acceptance/resident-data-retention.md)。程序卷可重建，不属于持久数据或备份；取消 agent 不删除其原数据。身份私钥仍以每实例 immutable Secret 为真源，普通初始化和程序交付均不写身份。
+普通数据保留边界见[常驻数据保留说明](../../../docs/acceptance/resident-data-retention.md)。程序卷可重建，不属于持久数据或备份；不提供运行中独立安装/卸载 agent。身份私钥仍以每实例 immutable Secret 为真源，普通初始化和程序交付均不写身份。

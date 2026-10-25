@@ -1,7 +1,8 @@
-/** Worker IPC diagnostics and Codex catalog operations; interaction belongs to Paseo. */
+/** Worker IPC diagnostics and native configuration operations; interaction belongs to Paseo. */
 
 import { readFileSync } from 'node:fs';
 import { registerCodexOperations } from './agents/codex/index.js';
+import { registerOmpOperations } from './agents/omp/index.js';
 import { registerStatusHandlers } from './handlers/status.js';
 import { IpcServer } from './ipc/index.js';
 
@@ -63,8 +64,8 @@ server.tokenProvider = () => {
     return null; // 读失败 = 拒绝（fail-closed，不降级）
   }
 };
-// This worker image runs Codex; native operations are not generic IPC handlers.
 registerCodexOperations(server);
+registerOmpOperations(server);
 const boundPort = await server.listen(port);
 process.stderr.write(`[runtime] ipc listening on :${boundPort}（instance ${server.info.runtimeInstanceId}）\n`);
 await server.runUntilClosed();

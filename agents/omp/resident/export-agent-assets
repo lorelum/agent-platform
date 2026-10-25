@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+target=${1:?asset destination required}
+mkdir -p "$target"
+cp -a /opt/agent-assets/omp/. "$target/"

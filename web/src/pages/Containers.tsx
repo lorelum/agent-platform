@@ -15,7 +15,7 @@ const STATUS_ORDER: Record<string, number> = {
   released: 4,
 };
 
-const FRAMEWORKS = ['codex', 'pi', 'opencode'] as const;
+const FRAMEWORKS = ['codex', 'omp', 'pi', 'opencode'] as const;
 const STATUSES = ['running', 'creating', 'failed', 'deleting', 'released'] as const;
 
 export default function Containers() {
@@ -249,6 +249,8 @@ function ResidentCandidateRegistration() {
   const [baseTag, setBaseTag] = useState('');
   const [codexRepository, setCodexRepository] = useState('');
   const [codexTag, setCodexTag] = useState('');
+  const [ompRepository, setOmpRepository] = useState('');
+  const [ompTag, setOmpTag] = useState('');
   const [verified, setVerified] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -261,8 +263,10 @@ function ResidentCandidateRegistration() {
       const candidate = await withNetworkGuard(getResidentCandidate);
       setBaseRepository(candidate.base.repository);
       setBaseTag(candidate.base.tag);
-      setCodexRepository(candidate.agents.codex.repository);
-      setCodexTag(candidate.agents.codex.tag);
+      setCodexRepository(candidate.agents.codex?.repository ?? '');
+      setCodexTag(candidate.agents.codex?.tag ?? '');
+      setOmpRepository(candidate.agents.omp?.repository ?? '');
+      setOmpTag(candidate.agents.omp?.tag ?? '');
       setVerified(false);
     } catch (err) {
       setError(err);
@@ -274,10 +278,22 @@ function ResidentCandidateRegistration() {
   async function register() {
     setBusy(true);
     setError(null);
+    const agents: Schemas['ResidentCombination']['agents'] = {};
+    if (codexRepository.trim() !== '' && codexTag.trim() !== '') {
+      agents.codex = { repository: codexRepository.trim(), tag: codexTag.trim() };
+    }
+    if (ompRepository.trim() !== '' && ompTag.trim() !== '') {
+      agents.omp = { repository: ompRepository.trim(), tag: ompTag.trim() };
+    }
+    if (!agents.codex || !agents.omp) {
+      setError(new Error('默认 Codex+OMP 组合需要同时登记两项资产。'));
+      setBusy(false);
+      return;
+    }
     try {
       await withNetworkGuard(() => registerResidentCandidate({
-        base: { repository: baseRepository, tag: baseTag },
-        agents: { codex: { repository: codexRepository, tag: codexTag } },
+        base: { repository: baseRepository.trim(), tag: baseTag.trim() },
+        agents,
       }));
       setNotice('完整候选已原子登记。旧实例与 Pod 不变；仅后续创建和实例“更新整组”使用。');
       setVerified(false);
@@ -293,14 +309,19 @@ function ResidentCandidateRegistration() {
       <summary>常驻完整候选登记（管理员）</summary>
       <ErrorBanner error={error} />
       {notice ? <InfoBanner title="登记完成">{notice}</InfoBanner> : null}
-      <p className="muted">基座 resident-worker 与 codex-assets 全部发布且实际组合冒烟通过后才可登记。部分 tag 不构成候选，不修改已有实例。</p>
+      <p className="muted">基座 resident-worker 与 Codex、OMP 资产全部发布且实际组合冒烟通过后才可登记。部分 tag 不构成候选，不修改已有实例。</p>
       <button type="button" className="btn" disabled={busy} onClick={() => void load()}>读取当前完整候选</button>
       <div className="field-grid">
         <label>基座 repository<input value={baseRepository} disabled={busy} onChange={(event) => { setBaseRepository(event.target.value); setVerified(false); }} /></label>
         <label>基座 tag<input value={baseTag} disabled={busy} onChange={(event) => { setBaseTag(event.target.value); setVerified(false); }} /></label>
         <label>Codex 资产 repository<input value={codexRepository} disabled={busy} onChange={(event) => { setCodexRepository(event.target.value); setVerified(false); }} /></label>
         <label>Codex 资产 tag<input value={codexTag} disabled={busy} onChange={(event) => { setCodexTag(event.target.value); setVerified(false); }} /></label>
+        <label>OMP 资产 repository<input value={ompRepository} disabled={busy} onChange={(event) => { setOmpRepository(event.target.value); setVerified(false); }} /></label>
+        <label>OMP 资产 tag<input value={ompTag} disabled={busy} onChange={(event) => { setOmpTag(event.target.value); setVerified(false); }} /></label>
       </div>
+      <p className="muted">
+        登记完整 Codex+OMP 候选；旧实例在显式整组更新前仍使用已保存的组合。
+      </p>
       <label className="confirm-check"><input type="checkbox" checked={verified} disabled={busy} onChange={(event) => setVerified(event.target.checked)} />确认以上完整产物均已发布，且此组合已通过实际运行冒烟。</label>
       <div className="row"><button type="button" className="btn btn-primary" disabled={busy || !verified} onClick={() => void register()}>原子登记完整候选</button></div>
     </details>

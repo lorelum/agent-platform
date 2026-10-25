@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/lorelum/agent-platform/internal/workerimage"
 )
@@ -33,17 +34,45 @@ func (c ResidentCombination) Validate() error {
 	if err := workerimage.Validate(c.Base.Repository, c.Base.Tag); err != nil {
 		return fmt.Errorf("resident base: %w", err)
 	}
-	if len(c.Agents) != 1 {
-		return fmt.Errorf("resident candidate requires codex only: %w", workerimage.ErrInvalid)
+	if len(c.Agents) == 0 {
+		return fmt.Errorf("resident candidate requires at least one agent asset: %w", workerimage.ErrInvalid)
 	}
-	image, ok := c.Agents["codex"]
-	if !ok {
-		return fmt.Errorf("resident candidate lacks codex: %w", workerimage.ErrInvalid)
-	}
-	if err := workerimage.Validate(image.Repository, image.Tag); err != nil {
-		return fmt.Errorf("codex asset: %w", err)
+	for name, image := range c.Agents {
+		if !workerimage.IsResidentAgent(name) {
+			return fmt.Errorf("resident candidate has unknown agent %q: %w", name, workerimage.ErrInvalid)
+		}
+		if err := workerimage.Validate(image.Repository, image.Tag); err != nil {
+			return fmt.Errorf("%s asset: %w", name, err)
+		}
 	}
 	return nil
+}
+
+// ForAgents selects one explicit target subset from the complete candidate. The
+// candidate must cover every selected agent; selection never invents an image.
+func (c ResidentCombination) ForAgents(agents []string) (ResidentCombination, error) {
+	if len(agents) == 0 {
+		return ResidentCombination{}, fmt.Errorf("resident agent selection is empty: %w", workerimage.ErrInvalid)
+	}
+	selected := make(map[string]ResidentImage, len(agents))
+	for _, name := range agents {
+		if !workerimage.IsResidentAgent(name) {
+			return ResidentCombination{}, fmt.Errorf("unknown resident agent %q: %w", name, workerimage.ErrInvalid)
+		}
+		if _, duplicate := selected[name]; duplicate {
+			return ResidentCombination{}, fmt.Errorf("duplicate resident agent %q: %w", name, workerimage.ErrInvalid)
+		}
+		image, ok := c.Agents[name]
+		if !ok {
+			return ResidentCombination{}, fmt.Errorf("complete candidate lacks %s asset: %w", name, ErrFrameworkImageUnavailable)
+		}
+		selected[name] = image
+	}
+	target := ResidentCombination{Base: c.Base, Agents: selected}
+	if err := target.Validate(); err != nil {
+		return ResidentCombination{}, err
+	}
+	return target, nil
 }
 
 func readResidentCandidate(ctx context.Context, q interface {
@@ -86,17 +115,33 @@ func (s *Store) SetResidentCandidate(ctx context.Context, combination ResidentCo
 }
 
 func pinResidentCandidate(ctx context.Context, tx *sql.Tx, c *Container) error {
-	if c.Framework != "codex" {
-		return requireFrameworkImage(ctx, tx, c.Framework)
+	agents := c.ResidentAgents
+	if len(agents) == 0 {
+		// Legacy storage callers only ever created the Codex resident.
+		if c.Framework != "codex" {
+			return requireFrameworkImage(ctx, tx, c.Framework)
+		}
+		agents = []string{"codex"}
 	}
 	combination, err := readResidentCandidate(ctx, tx)
 	if err != nil {
 		return err
 	}
+	target, err := combination.ForAgents(agents)
+	if err != nil {
+		return err
+	}
+	claims := map[string]string{"workspace": c.ID + "-workspace", "paseo-home": c.ID + "-paseo"}
+	if _, ok := target.Agents["codex"]; ok {
+		claims["codex-home"] = c.ID + "-codex"
+	}
+	if _, ok := target.Agents["omp"]; ok {
+		claims["omp-state"] = c.ID + "-omp-state"
+	}
 	refs := K8sRefs{
 		Deployment: c.ID, Service: c.ID, ConfigMap: c.ID + "-config",
-		VolumeClaims:   map[string]string{"workspace": c.ID + "-workspace", "codex-home": c.ID + "-codex", "paseo-home": c.ID + "-paseo"},
-		IdentitySecret: c.ID + "-paseo-identity", Combination: &combination,
+		VolumeClaims:   claims,
+		IdentitySecret: c.ID + "-paseo-identity", Combination: &target,
 		SecretRefs: []string{c.ID + "-ipc"}, Source: "accepted",
 	}
 	raw, err := json.Marshal(refs)
@@ -107,31 +152,58 @@ func pinResidentCandidate(ctx context.Context, tx *sql.Tx, c *Container) error {
 	return nil
 }
 
-// AcceptResidentUpdate fixes one entire target and its retry key in the same
-// transaction. A replay is resolved before consulting the mutable candidate.
-func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revision int64, maintenance bool) (Container, bool, error) {
+// ReplayResidentUpdate checks an accepted operation before callers perform
+// external Secret writes. The lifecycle lock serializes this check with acceptance.
+func (s *Store) ReplayResidentUpdate(ctx context.Context, id, key string, revision int64, maintenance bool, ompConfigID string) (Container, bool, error) {
+	return replayResidentUpdate(ctx, s.db, id, key, revision, maintenance, strings.TrimSpace(ompConfigID))
+}
+
+func replayResidentUpdate(ctx context.Context, q queryer, id, key string, revision int64, maintenance bool, ompConfigID string) (Container, bool, error) {
 	if key == "" {
 		return Container{}, false, fmt.Errorf("Idempotency-Key required: %w", ErrInvalid)
+	}
+	var savedMaintenance bool
+	var savedTarget string
+	var savedRevision int64
+	var savedOMPConfigID sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT maintenance,target_json,revision,request_omp_config_id FROM resident_updates WHERE container_id=? AND idempotency_key=?`, id, key).Scan(&savedMaintenance, &savedTarget, &savedRevision, &savedOMPConfigID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Container{}, false, nil
+	}
+	if err != nil {
+		return Container{}, false, fmt.Errorf("read resident update key: %w", err)
+	}
+	if !savedOMPConfigID.Valid || ompConfigID != savedOMPConfigID.String || maintenance != savedMaintenance || revision+1 != savedRevision {
+		return Container{}, false, fmt.Errorf("update key reused: %w", ErrConflict)
+	}
+	c, err := scanContainer(q.QueryRowContext(ctx, containerSelect+` WHERE id=?`, id))
+	c.K8sRefsJSON, c.DesiredRevision = savedTarget, savedRevision
+	return c, true, err
+}
+
+// AcceptResidentUpdate fixes one target and its retry key in the same
+// transaction. The instance's persisted agent set is preserved; omp pins the
+// exact accepted OMP snapshot and adopts OMP when the current target lacks it.
+// There is no API to remove or arbitrary-switch agents. A replay is resolved
+// before consulting the mutable candidate.
+func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revision int64, maintenance bool, omp *AppliedOMPInput) (Container, bool, error) {
+	if key == "" {
+		return Container{}, false, fmt.Errorf("Idempotency-Key required: %w", ErrInvalid)
+	}
+	if err := validateAppliedOMP(omp); err != nil {
+		return Container{}, false, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Container{}, false, fmt.Errorf("begin resident update: %w", err)
 	}
 	defer tx.Rollback()
-	var savedMaintenance bool
-	var savedTarget string
-	var savedRevision int64
-	err = tx.QueryRowContext(ctx, `SELECT maintenance,target_json,revision FROM resident_updates WHERE container_id=? AND idempotency_key=?`, id, key).Scan(&savedMaintenance, &savedTarget, &savedRevision)
-	if err == nil {
-		if maintenance != savedMaintenance || revision+1 != savedRevision {
-			return Container{}, false, fmt.Errorf("update key reused: %w", ErrConflict)
-		}
-		c, err := scanContainer(tx.QueryRowContext(ctx, containerSelect+` WHERE id=?`, id))
-		c.K8sRefsJSON, c.DesiredRevision = savedTarget, savedRevision
-		return c, true, err
+	ompConfigID := ""
+	if omp != nil {
+		ompConfigID = strings.TrimSpace(omp.ConfigID)
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return Container{}, false, fmt.Errorf("read resident update key: %w", err)
+	if accepted, replay, err := replayResidentUpdate(ctx, tx, id, key, revision, maintenance, ompConfigID); err != nil || replay {
+		return accepted, replay, err
 	}
 	c, err := scanContainer(tx.QueryRowContext(ctx, containerSelect+` WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -153,17 +225,65 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 	if refs.Combination == nil && (!maintenance || refs.LegacyFacts == nil) {
 		return Container{}, false, fmt.Errorf("legacy resident requires fact collection and explicit maintenance switch: %w", ErrConflict)
 	}
+	selected := []string{"codex"}
+	if refs.Combination != nil {
+		selected = selected[:0]
+		for name := range refs.Combination.Agents {
+			selected = append(selected, name)
+		}
+	}
+	if omp != nil {
+		found := false
+		for _, name := range selected {
+			if name == "omp" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			// An explicit ompConfigId is the only way an existing Codex-only
+			// worker adopts OMP; it is not a general install/switch API.
+			selected = append(selected, "omp")
+		}
+	}
 	combination, err := readResidentCandidate(ctx, tx)
 	if err != nil {
 		return Container{}, false, err
 	}
-	refs.Combination = &combination
+	target, err := combination.ForAgents(selected)
+	if err != nil {
+		return Container{}, false, err
+	}
+	hasOMP := false
+	if _, ok := target.Agents["omp"]; ok {
+		hasOMP = true
+	}
+	if hasOMP && omp == nil {
+		var exists int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM container_omp_configs WHERE container_id=?`, id).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			return Container{}, false, fmt.Errorf("target includes OMP but no applied configuration; select ompConfigId: %w", ErrInvalid)
+		}
+		if err != nil {
+			return Container{}, false, fmt.Errorf("read applied OMP config: %w", err)
+		}
+	}
+	refs.Combination = &target
+	if refs.VolumeClaims == nil {
+		refs.VolumeClaims = map[string]string{}
+	}
+	if hasOMP && refs.VolumeClaims["omp-state"] == "" {
+		refs.VolumeClaims["omp-state"] = id + "-omp-state"
+	}
 	raw, err := json.Marshal(refs)
 	if err != nil {
 		return Container{}, false, fmt.Errorf("encode resident target: %w", err)
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO resident_updates(container_id,idempotency_key,maintenance,target_json,revision) VALUES(?,?,?,?,?)`, id, key, maintenance, string(raw), revision+1); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO resident_updates(container_id,idempotency_key,maintenance,target_json,revision,request_omp_config_id) VALUES(?,?,?,?,?,?)`, id, key, maintenance, string(raw), revision+1, ompConfigID); err != nil {
 		return Container{}, false, mapStorageError("accept resident update", err)
+	}
+	if err := pinAppliedOMP(ctx, tx, id, omp); err != nil {
+		return Container{}, false, err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE containers SET k8s_refs_json=?,desired_revision=desired_revision+1,status=CASE WHEN status='failed' THEN 'creating' ELSE status END,failure_reason=NULL,updated_at=datetime('now') WHERE id=? AND desired_revision=?`, string(raw), id, revision)
 	if err != nil {

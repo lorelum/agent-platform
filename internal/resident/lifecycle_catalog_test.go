@@ -266,3 +266,43 @@ func mustContainer(t *testing.T, store *storage.Store, id string) storage.Contai
 	}
 	return c
 }
+
+func TestPreparedNativeDefaultsFollowSelectedAgents(t *testing.T) {
+	store := openLifecycleStore(t)
+	creator := NewCreator(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	for _, names := range [][]string{{"codex"}, {"codex", "omp"}, {"omp"}} {
+		agents := map[string]storage.ResidentImage{}
+		for _, name := range names {
+			agents[name] = storage.ResidentImage{}
+		}
+		container := storage.Container{ID: "ctr-selection", Framework: "codex"}
+		if len(names) == 1 && names[0] == "omp" {
+			// An unselected agent's stale catalog binding must not block OMP startup.
+			container.CatalogProfileID = "missing-codex-profile"
+		}
+		got, err := creator.preparedConfig(context.Background(), container, agents)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var defaults struct {
+			Agents struct {
+				Providers map[string]struct {
+					Enabled bool `json:"enabled"`
+				} `json:"providers"`
+			} `json:"agents"`
+		}
+		if err := json.Unmarshal([]byte(got.PaseoConfigJSON), &defaults); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"codex", "omp"} {
+			_, selected := agents[name]
+			if defaults.Agents.Providers[name].Enabled != selected {
+				t.Fatalf("%s default does not match selection %v", name, names)
+			}
+		}
+		_, hasCodex := agents["codex"]
+		if hasCodex != (got.ConfigTOML != "" && got.ModelCatalogJSON != "") {
+			t.Fatalf("Codex inputs disagree with %v", names)
+		}
+	}
+}

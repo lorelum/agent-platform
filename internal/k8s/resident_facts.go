@@ -50,6 +50,9 @@ func (c *Client) CollectResidentFacts(ctx context.Context, id string, refs Objec
 			if v.Name == "codex-config" && v.ConfigMap != nil {
 				facts.Refs.ConfigMap = v.ConfigMap.Name
 			}
+			if name := projectedConfigMapName(v); name != "" {
+				facts.Refs.ConfigMap = name
+			}
 		}
 		if err := validatePaseoIdentityMount(dep, id); err != nil {
 			return facts, err
@@ -106,7 +109,17 @@ func (c *Client) CollectResidentFacts(ctx context.Context, id string, refs Objec
 	if facts.Refs.ContainerID == "" {
 		facts.Refs.ContainerID = id
 	}
-	spec := WorkerSpec{ContainerID: id, Namespace: c.namespace, Framework: "codex", ExistingRefs: &facts.Refs}
+	agents := map[string]ImageSpec{}
+	if _, ok := facts.Refs.VolumeClaims["codex-home"]; ok {
+		agents["codex"] = ImageSpec{}
+	}
+	if _, ok := facts.Refs.VolumeClaims["omp-state"]; ok {
+		agents["omp"] = ImageSpec{}
+	}
+	if len(agents) == 0 {
+		return facts, fmt.Errorf("%w: no resident agent volume evidence", ErrIncomplete)
+	}
+	spec := WorkerSpec{ContainerID: id, Namespace: c.namespace, Framework: "codex", AgentImages: agents, ExistingRefs: &facts.Refs}
 	if err := validateExistingRefs(spec, facts.Refs); err != nil {
 		return facts, err
 	}
@@ -161,12 +174,20 @@ func splitImage(image string) ImageSpec {
 }
 
 // Roles come from actual mount paths, not PVC names or inventory ordering.
+// workspace and paseo-home always exist; codex-home and omp-state are optional
+// according to the selected agent set (codex-only Pods stay unchanged).
 func residentVolumeClaims(pod corev1.PodSpec) (map[string]string, error) {
 	if len(pod.Containers) != 1 {
 		return nil, fmt.Errorf("%w: single resident container required", ErrSpecDrift)
 	}
 	claims := make(map[string]string)
-	for path, role := range map[string]string{"/workspace": "workspace", "/root/.codex": "codex-home", "/root/.paseo": "paseo-home"} {
+	optional := map[string]bool{"/root/.codex": true, "/var/lib/omp-state": true}
+	for path, role := range map[string]string{
+		"/workspace":         "workspace",
+		"/root/.codex":       "codex-home",
+		"/root/.paseo":       "paseo-home",
+		"/var/lib/omp-state": "omp-state",
+	} {
 		for _, mount := range pod.Containers[0].VolumeMounts {
 			if mount.MountPath != path {
 				continue
@@ -180,7 +201,7 @@ func residentVolumeClaims(pod corev1.PodSpec) (map[string]string, error) {
 				}
 			}
 		}
-		if claims[role] == "" {
+		if claims[role] == "" && !optional[path] {
 			return nil, fmt.Errorf("%w: PVC mount evidence missing for %s", ErrIncomplete, role)
 		}
 	}

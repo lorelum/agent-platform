@@ -24,6 +24,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/execution/service"
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/k8s"
+	"github.com/lorelum/agent-platform/internal/ompconfig"
 	"github.com/lorelum/agent-platform/internal/resident"
 	"github.com/lorelum/agent-platform/internal/storage"
 	"github.com/lorelum/agent-platform/internal/workerops"
@@ -40,6 +41,7 @@ type Server struct {
 	gateway      gatewayclient.Client
 	logReader    k8s.LogReader
 	creator      *resident.Creator
+	omp          *ompconfig.Service
 	logger       *slog.Logger
 	mux          *http.ServeMux
 	// runtimeSnap IPC 通道快照提供方（tcp 部署态 = workerops.Manager；nil = stdio 本地形态）。
@@ -78,6 +80,9 @@ func (s *Server) SetRuntimeSnapshotProvider(f func(containerID string) (workerop
 	s.runtimeSnap = f
 }
 
+// SetOMPConfigService installs OMP profile CRUD/discovery and apply status.
+func (s *Server) SetOMPConfigService(service *ompconfig.Service) { s.omp = service }
+
 func (s *Server) routes() {
 	// 健康探针：不走业务鉴权；路径保持不变。
 	s.mux.Handle("/healthz", methodHandler("GET", s.handleHealthz))
@@ -97,6 +102,10 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/framework-images", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListFrameworkImages, http.MethodPost: s.handleCreateFrameworkImage})))
 	s.mux.Handle("/v1/framework-images/{framework}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetFrameworkImage, http.MethodPut: s.handleUpdateFrameworkImage, http.MethodDelete: s.handleDeleteFrameworkImage})))
 	s.mux.Handle("/v1/resident-candidate", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetResidentCandidate, http.MethodPut: s.handleSetResidentCandidate})))
+	s.mux.Handle("/v1/omp-configs", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListOMPConfigs, http.MethodPost: s.handleCreateOMPConfig})))
+	s.mux.Handle("/v1/omp-configs/{configID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetOMPConfig, http.MethodPut: s.handleUpdateOMPConfig, http.MethodDelete: s.handleDeleteOMPConfig})))
+	s.mux.Handle("/v1/omp-configs/{configID}/export", s.requireAuth(methodHandler("GET", s.handleExportOMPConfig)))
+	s.mux.Handle("/v1/omp-configs/{configID}/models", s.requireAuth(methodHandler("POST", s.handleDiscoverOMPModels)))
 	s.mux.Handle("/v1/containers/{containerID}/runtime-update", s.requireAuth(methodHandler("POST", s.handleUpdateResident)))
 	s.mux.Handle("/v1/containers/{containerID}/facts", s.requireAuth(methodHandler("POST", s.handleCollectResidentFacts)))
 	s.mux.Handle("/v1/containers", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListContainers, http.MethodPost: s.handleCreateContainer})))
@@ -105,6 +114,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/containers/{containerID}/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainerConfig, http.MethodPut: s.handleUpdateContainerConfig})))
 	s.mux.Handle("/v1/containers/{containerID}/logs", s.requireAuth(methodHandler("GET", s.handleContainerLogs)))
 	s.mux.Handle("/v1/containers/{containerID}/wake", s.requireAuth(methodHandler("POST", s.handleWake)))
+	s.mux.Handle("/v1/containers/{containerID}/omp-config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodPost: s.handleApplyOMPConfig, http.MethodGet: s.handleOMPConfigStatus})))
 
 	s.mux.Handle("/v1/gateway/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGatewayConfig, http.MethodPut: s.handleGatewayConfigUpdate})))
 	s.mux.Handle("/v1/gateway/protocols/{protocol}/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGatewayProtocolConfig, http.MethodPut: s.handleGatewayProtocolConfigUpdate})))
@@ -234,10 +244,19 @@ type ContainerView struct {
 	FailureReason string `json:"failureReason,omitempty"`
 }
 
+type AppliedOMPView struct {
+	ConfigID     string `json:"configId"`
+	Version      int64  `json:"version"`
+	ConfigSHA256 string `json:"configSHA256"`
+	ModelsSHA256 string `json:"modelsSHA256"`
+	AppliedAt    string `json:"appliedAt"`
+}
+
 type ContainerDetailView struct {
 	ContainerView
 	Version  int64            `json:"version"`
 	Resident *storage.K8sRefs `json:"resident,omitempty"`
+	OMP      *AppliedOMPView  `json:"omp,omitempty"`
 	// Runtime IPC 通道快照（tcp 部署态；nil = stdio 本地形态，省略字段）。
 	Runtime *workerops.Snapshot `json:"runtime,omitempty"`
 }
@@ -253,7 +272,9 @@ func containerViewOf(c storage.Container) ContainerView {
 
 type createContainerRequest struct {
 	Name             string          `json:"name"`
-	Framework        string          `json:"framework"`
+	Framework        string          `json:"framework,omitempty"`
+	Agents           []string        `json:"agents,omitempty"`
+	OMPConfigID      string          `json:"ompConfigId,omitempty"`
 	Resources        json.RawMessage `json:"resources,omitempty"`
 	Config           json.RawMessage `json:"config,omitempty"`
 	CatalogProfileID string          `json:"catalogProfileId,omitempty"`
@@ -280,7 +301,8 @@ func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	container, _, err := s.creator.Submit(r.Context(), resident.CreateRequest{
-		Name: req.Name, Framework: req.Framework, ResourcesJSON: rawOrEmpty(req.Resources), ConfigJSON: rawOrEmpty(req.Config), CatalogProfileID: req.CatalogProfileID, IdempotencyKey: key, RequestHash: hash,
+		Name: req.Name, Framework: req.Framework, Agents: req.Agents, OMPConfigID: req.OMPConfigID,
+		ResourcesJSON: rawOrEmpty(req.Resources), ConfigJSON: rawOrEmpty(req.Config), CatalogProfileID: req.CatalogProfileID, IdempotencyKey: key, RequestHash: hash,
 	})
 	if err != nil {
 		writeMappedAPIError(w, err)
@@ -298,7 +320,16 @@ func rawOrEmpty(raw json.RawMessage) string {
 }
 
 func hashCreateRequest(req createContainerRequest) (string, error) {
-	value := map[string]any{"name": req.Name, "framework": req.Framework}
+	value := map[string]any{"name": req.Name}
+	if req.Framework != "" {
+		value["framework"] = req.Framework
+	}
+	if len(req.Agents) > 0 {
+		value["agents"] = req.Agents
+	}
+	if req.OMPConfigID != "" {
+		value["ompConfigId"] = req.OMPConfigID
+	}
 	if len(req.Resources) != 0 {
 		var v any
 		if err := json.Unmarshal(req.Resources, &v); err != nil {
@@ -369,6 +400,12 @@ func (s *Server) handleGetContainer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		detail.Resident = &refs
+	}
+	if applied, found, err := s.store.GetAppliedOMPConfig(r.Context(), c.ID); err != nil {
+		writeMappedAPIError(w, err)
+		return
+	} else if found {
+		detail.OMP = &AppliedOMPView{ConfigID: applied.ConfigID, Version: applied.Version, ConfigSHA256: applied.ConfigSHA256, ModelsSHA256: applied.ModelsSHA256, AppliedAt: applied.AppliedAt}
 	}
 	if s.runtimeSnap != nil {
 		// tcp 部署态：通道快照一等字段（无句柄 → unregistered，非省略——

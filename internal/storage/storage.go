@@ -142,8 +142,14 @@ type Container struct {
 	K8sRefsJSON       string `json:"k8s_refs_json,omitempty"`
 	IdempotencyKey    string `json:"-"`
 	CreateRequestHash string `json:"-"`
-	CreatedAt         string `json:"created_at"`
-	UpdatedAt         string `json:"updated_at"`
+	// ResidentAgents is the explicit agent selection of a resident creation
+	// (transient input; the fixed combination itself is persisted in refs).
+	ResidentAgents []string `json:"-"`
+	// OMPConfig is the exact accepted OMP snapshot to pin in the same
+	// transaction (transient input; the row lives in container_omp_configs).
+	OMPConfig *AppliedOMPInput `json:"-"`
+	CreatedAt string           `json:"created_at"`
+	UpdatedAt string           `json:"updated_at"`
 }
 
 // K8sRefs 是 Kubernetes 实态资源引用快照。v1 迁移产物为 partial refs。
@@ -402,6 +408,9 @@ func (s *Store) CreateContainer(ctx context.Context, c *Container) error {
 	if err := validateJSONContent([]byte(c.K8sRefsJSON)); err != nil {
 		return fmt.Errorf("validate k8s refs: %w", err)
 	}
+	if err := validateAppliedOMP(c.OMPConfig); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin create container: %w", err)
@@ -417,6 +426,9 @@ func (s *Store) CreateContainer(ctx context.Context, c *Container) error {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.Name, c.Framework, c.Status, nullableString(c.FailureReason), nullableString(c.ResourcesJSON), nullableString(c.CatalogProfileID), nullableString(c.ConfigJSON), c.DesiredRevision, nullableString(c.K8sRefsJSON))
 	if err != nil {
 		return mapStorageError("create container", err)
+	}
+	if err := pinAppliedOMP(ctx, tx, c.ID, c.OMPConfig); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit create container: %w", err)
@@ -444,6 +456,9 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, c *Container, ide
 	}
 	if err := validateJSONContent([]byte(c.ConfigJSON)); err != nil {
 		return Container{}, false, fmt.Errorf("validate container config: %w", err)
+	}
+	if err := validateAppliedOMP(c.OMPConfig); err != nil {
+		return Container{}, false, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -498,6 +513,9 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, c *Container, ide
 			}
 		}
 		return Container{}, false, mapStorageError("create container", err)
+	}
+	if err := pinAppliedOMP(ctx, tx, c.ID, c.OMPConfig); err != nil {
+		return Container{}, false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return Container{}, false, fmt.Errorf("commit create container: %w", err)

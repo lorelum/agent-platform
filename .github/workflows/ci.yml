@@ -93,27 +93,27 @@ jobs:
       # worker manifests regen gate 已随供给面退役移除（#110：gen-workers.sh 与
       # codex-worker manifests 删除；#95-#98 对策完成历史使命）
 
-      - name: Go test (race)
-        # -race 在 Linux runner 原生可用（Windows 本地无法加载 race runtime）；
-        # gateway store/controller 的单写者/atomic 并发模型靠它常驻证明
-        run: |
-          go test -race ./...
-
       # agent-runtime TS 会话面（独立 npm 包）
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: 24
 
-      - name: TS typecheck and tests
+      - name: Build and test TS runtime
         # 测试文件清单的唯一真源是 workers/ops-runtime/package.json 的 test 脚本（#148）：
         # 原先此处硬编码 3 个文件、package.json 列 4 个，仓库实有 5 个
         # → src/handlers/threads.test.ts 与 src/codex/reconcile.test.ts 从未在 CI 运行过
         working-directory: workers/ops-runtime
         run: |
           npm ci
-          npm run typecheck
           npm test
+
+      # npm test builds dist once; Go's real subprocess tests must consume it.
+      - name: Go test (race)
+        # -race 在 Linux runner 原生可用（Windows 本地无法加载 race runtime）；
+        # gateway store/controller 的单写者/atomic 并发模型靠它常驻证明
+        run: |
+          go test -race ./...
 
   # 契约漂移闸门 + 前端构建 + 镜像变更判定，合成一个 job（#148）。
   # 计费按 job 向上取整到分钟：detect(真实 6s) / contract-gen(13s，现并为 preflight) / web-build(17s)
@@ -141,6 +141,7 @@ jobs:
       control-plane: ${{ steps.filter.outputs.control-plane }}
       resident-worker: ${{ steps.filter.outputs.resident-worker }}
       codex-assets: ${{ steps.filter.outputs.codex-assets }}
+      omp-assets: ${{ steps.filter.outputs.omp-assets }}
       llm-gateway-v2: ${{ steps.filter.outputs.llm-gateway-v2 }}
       pi-runtime: ${{ steps.filter.outputs.pi-runtime }}
 
@@ -194,6 +195,9 @@ jobs:
             codex-assets:
               - .github/workflows/ci.yml
               - agents/codex/resident/**
+            omp-assets:
+              - .github/workflows/ci.yml
+              - agents/omp/resident/**
             llm-gateway-v2:
               - .github/workflows/ci.yml
               # 网关二进制由 go.mod/go.sum 参与构建（Dockerfile 先 COPY 两者再
@@ -255,6 +259,7 @@ jobs:
       (needs.preflight.outputs.control-plane == 'true' ||
       needs.preflight.outputs.resident-worker == 'true' ||
       needs.preflight.outputs.codex-assets == 'true' ||
+      needs.preflight.outputs.omp-assets == 'true' ||
       needs.preflight.outputs.llm-gateway-v2 == 'true' ||
       needs.preflight.outputs.pi-runtime == 'true')
 
@@ -285,7 +290,7 @@ jobs:
 
       # 同一 no-push job 内验证最终 rootfs、1000:1000、CA 与挂载 SQLite/WAL。
       - name: Setup Go for image smoke
-        if: needs.preflight.outputs.control-plane == 'true' || needs.preflight.outputs.resident-worker == 'true' || needs.preflight.outputs.codex-assets == 'true'
+        if: needs.preflight.outputs.control-plane == 'true' || needs.preflight.outputs.resident-worker == 'true' || needs.preflight.outputs.codex-assets == 'true' || needs.preflight.outputs.omp-assets == 'true'
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -296,9 +301,9 @@ jobs:
           CONTROL_PLANE_TEST_IMAGE: agent-platform/control-plane:ci
         run: go test -v ./deploy/platform -run TestControlPlaneImage -count=1
 
-      # Either input changing exercises the actual pair, not just the changed image.
+      # Any resident input changing exercises the complete fixed composition.
       - name: Build resident-worker image
-        if: needs.preflight.outputs.resident-worker == 'true' || needs.preflight.outputs.codex-assets == 'true'
+        if: needs.preflight.outputs.resident-worker == 'true' || needs.preflight.outputs.codex-assets == 'true' || needs.preflight.outputs.omp-assets == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -310,7 +315,7 @@ jobs:
           cache-to: type=gha,scope=resident-worker,mode=min
 
       - name: Build codex-assets image
-        if: needs.preflight.outputs.resident-worker == 'true' || needs.preflight.outputs.codex-assets == 'true'
+        if: needs.preflight.outputs.resident-worker == 'true' || needs.preflight.outputs.codex-assets == 'true' || needs.preflight.outputs.omp-assets == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -321,11 +326,23 @@ jobs:
           cache-from: type=gha,scope=codex-assets
           cache-to: type=gha,scope=codex-assets,mode=min
 
+      - name: Build omp-assets image
+        if: needs.preflight.outputs.resident-worker == 'true' || needs.preflight.outputs.codex-assets == 'true' || needs.preflight.outputs.omp-assets == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: agents/omp/resident/Dockerfile
+          push: false
+          load: true
+          tags: agent-platform/omp-assets:ci
+          cache-from: type=gha,scope=omp-assets
+          cache-to: type=gha,scope=omp-assets,mode=min
+
       - name: Smoke resident delivery
-        if: needs.preflight.outputs.resident-worker == 'true' || needs.preflight.outputs.codex-assets == 'true'
+        if: needs.preflight.outputs.resident-worker == 'true' || needs.preflight.outputs.codex-assets == 'true' || needs.preflight.outputs.omp-assets == 'true'
         timeout-minutes: 10
         run: |
-          python3 workers/resident/test/image-smoke.py agent-platform/resident-worker:ci agent-platform/codex-assets:ci
+          python3 workers/resident/test/image-smoke.py agent-platform/resident-worker:ci agent-platform/codex-assets:ci agent-platform/omp-assets:ci
           PASEO_IDENTITY_TEST_IMAGE=agent-platform/resident-worker:ci PASEO_IDENTITY_TEST_ASSETS_IMAGE=agent-platform/codex-assets:ci go test -v ./internal/paseo -run '^TestIdentityImage$' -count=1
 
       - name: Build llm-gateway-v2 image
@@ -421,6 +438,7 @@ jobs:
           echo ">> changes: control-plane=${{ needs.preflight.outputs.control-plane }}" \
                "resident-worker=${{ needs.preflight.outputs.resident-worker }}" \
                "codex-assets=${{ needs.preflight.outputs.codex-assets }}" \
+               "omp-assets=${{ needs.preflight.outputs.omp-assets }}" \
                "llm-gateway-v2=${{ needs.preflight.outputs.llm-gateway-v2 }}" \
                "pi-runtime=${{ needs.preflight.outputs.pi-runtime }}"
 
@@ -509,6 +527,28 @@ jobs:
             -t "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${SHORT_SHA}" \
             "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${PARENT_SHORT_SHA}"
 
+      - name: Build and push omp-assets image
+        if: needs.preflight.outputs.omp-assets == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: agents/omp/resident/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/omp-assets:main
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/omp-assets:sha-${{ env.SHORT_SHA }}
+          cache-from: type=gha,scope=omp-assets
+          cache-to: type=gha,scope=omp-assets,mode=max
+
+      - name: Alias omp-assets sha tag (no rebuild)
+        if: needs.preflight.outputs.omp-assets != 'true'
+        run: |
+          set -euo pipefail
+          test "${PARENT_SHORT_SHA}" != "0000000"
+          docker buildx imagetools create \
+            -t "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:sha-${SHORT_SHA}" \
+            "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:sha-${PARENT_SHORT_SHA}"
+
       - name: Build and push llm-gateway-v2 image
         if: needs.preflight.outputs.llm-gateway-v2 == 'true'
         uses: docker/build-push-action@v7
@@ -565,14 +605,16 @@ jobs:
           echo ">> alias ${DST} <- ${SRC} (src-digest=${SRC_DIGEST})"
           docker buildx imagetools create -t "$DST" "$SRC"
 
-      - name: Smoke published resident pair
+      - name: Smoke published resident composition
         timeout-minutes: 10
         run: |
           docker pull "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${SHORT_SHA}"
           docker pull "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${SHORT_SHA}"
+          docker pull "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:sha-${SHORT_SHA}"
           python3 workers/resident/test/image-smoke.py \
             "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${SHORT_SHA}" \
-            "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${SHORT_SHA}"
+            "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${SHORT_SHA}" \
+            "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:sha-${SHORT_SHA}"
 
   # tag（baseline-*）：零构建、零上游 clone——把该 commit 的 sha-<short> 复制为
   # release tag（#14：发布复用 main 已验证产物，不再重复编译同一固定 SHA）。
@@ -621,7 +663,7 @@ jobs:
           #   git revert / bump PR 回退旧 tag；紧急路径 kubectl set image 须先
           #   flux suspend，否则下轮 reconcile（≤10m）顶回，见 infra-gitops
           #   apps/prod/agents/README 紧急刹车条目）
-          for img in control-plane resident-worker codex-assets llm-gateway-v2 pi-runtime; do
+          for img in control-plane resident-worker codex-assets omp-assets llm-gateway-v2 pi-runtime; do
             echo ">> ${img}:${RELEASE_TAG} <- sha-${SHORT_SHA}"
             docker buildx imagetools create \
               -t "ghcr.io/${IMAGE_REPOSITORY}/${img}:${RELEASE_TAG}" \
@@ -634,13 +676,16 @@ jobs:
         run: |
           docker pull "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:${RELEASE_TAG}"
           docker pull "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:${RELEASE_TAG}"
+          docker pull "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:${RELEASE_TAG}"
           python3 workers/resident/test/image-smoke.py \
             "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:${RELEASE_TAG}" \
             "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:${RELEASE_TAG}" \
+            "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:${RELEASE_TAG}" \
             --candidate resident-candidate.json
           docker image inspect \
             "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:${RELEASE_TAG}" \
             "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:${RELEASE_TAG}" \
+            "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:${RELEASE_TAG}" \
             --format '{{json .RepoDigests}}'
 
       - name: Deliver verified complete candidate

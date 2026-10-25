@@ -745,7 +745,7 @@ func TestCreateContainerRouteAndIdempotency(t *testing.T) {
 	op := &httpFakeOperator{}
 	reg := &httpFakeRegistrar{}
 	s, store := newCreatorTestServer(t, op, reg)
-	body := `{"name":"worker","framework":"codex","config":{}}`
+	body := `{"name":"worker","framework":"codex","agents":["codex"],"config":{}}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/containers", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer test-token")
 	req.Header.Set("Content-Type", "application/json")
@@ -794,9 +794,9 @@ func TestCreateContainerRouteAndIdempotency(t *testing.T) {
 	if provision != 1 {
 		t.Fatalf("provision calls=%d", provision)
 	}
-	bad := doBodyReq(t, s.Handler(), http.MethodPost, "/v1/containers", "test-token", `{"name":"other","framework":"pi"}`)
-	if bad.Code != http.StatusUnprocessableEntity || decodeError(t, bad).Error.Code != "MODEL_UNAVAILABLE" {
-		t.Fatalf("unsupported=%d body=%s", bad.Code, bad.Body.String())
+	bad := doBodyReq(t, s.Handler(), http.MethodPost, "/v1/containers", "test-token", `{"name":"other","framework":"codex","agents":["pi"]}`)
+	if bad.Code != http.StatusUnprocessableEntity || decodeError(t, bad).Error.Code != "CONFIG_INVALID" {
+		t.Fatalf("unknown agent=%d body=%s", bad.Code, bad.Body.String())
 	}
 }
 
