@@ -26,6 +26,8 @@ python3 workers/resident/test/image-smoke.py agent-platform/resident-worker:ci a
 
 组合冒烟实际运行两个资产 init，把程序导出到临时 Docker volume，再由公共基座启动原生 Paseo/Codex/OMP 和运维 runtime。覆盖认证、真实模型请求、双 provider 定向刷新与上下文保留、分页、多 cwd、部分失败、归档/child/background/其他 provider/其他 daemon 排除及共享进程稳定性；再换独立容器，从同一普通状态卷继续真实 OMP CLI 会话、数据库、附件与 memory。只读程序卷模拟 init 失败，失败后不创建主容器。脚本始终清理自己的临时容器和卷。
 
+初始 OMP 会话按依赖分组并发启动（最多三个），日志记录阶段耗时；201 个真实分页会话、原生 ready 与 240s 总期限、全部行为断言保持不变。
+
 `workers/resident/test/smoke-worker.py` 同时执行 `/usr/local/bin/resident-start`，覆盖新目录、已有配置、有效/悬空用户链接和旧平台 Codex 链接；只迁移指向 `/etc/codex-config/config.toml` 的旧平台链接。Paseo 配置不覆盖已有文件/链接，身份文件不修改。真实启动仍由 supervisor 先校验 Secret-backed 身份，再启动 Paseo；不会生成替代身份。
 
 Paseo 冷启动会后台下载、解压本地语音模型。`lbzip2` 默认按宿主机 CPU 数启动解压 worker，不遵循容器 CPU quota；并行解压可挤占首次 OMP RPC 启动，使其超过原生 20s ready 期限，并被 Paseo 缓存为失败。公共镜像设置 `LBZIP2=-n1`，将每个后台解压进程限制为一个 worker；语音功能、ready 期限和显式 provider 刷新语义不变，不增加自动重试。组合冒烟用真实多块 `.tar.bz2` 解压验证并发上限（含协调线程最多四个）与输出完整性。

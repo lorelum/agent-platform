@@ -80,7 +80,7 @@ func (s *Server) SetRuntimeSnapshotProvider(f func(containerID string) (workerop
 	s.runtimeSnap = f
 }
 
-// SetOMPConfigService installs OMP profile CRUD/discovery and apply status.
+// SetOMPConfigService installs OMP profile CRUD and apply status.
 func (s *Server) SetOMPConfigService(service *ompconfig.Service) { s.omp = service }
 
 func (s *Server) routes() {
@@ -105,7 +105,6 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/omp-configs", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListOMPConfigs, http.MethodPost: s.handleCreateOMPConfig})))
 	s.mux.Handle("/v1/omp-configs/{configID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetOMPConfig, http.MethodPut: s.handleUpdateOMPConfig, http.MethodDelete: s.handleDeleteOMPConfig})))
 	s.mux.Handle("/v1/omp-configs/{configID}/export", s.requireAuth(methodHandler("GET", s.handleExportOMPConfig)))
-	s.mux.Handle("/v1/omp-configs/{configID}/models", s.requireAuth(methodHandler("POST", s.handleDiscoverOMPModels)))
 	s.mux.Handle("/v1/containers/{containerID}/runtime-update", s.requireAuth(methodHandler("POST", s.handleUpdateResident)))
 	s.mux.Handle("/v1/containers/{containerID}/facts", s.requireAuth(methodHandler("POST", s.handleCollectResidentFacts)))
 	s.mux.Handle("/v1/containers", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListContainers, http.MethodPost: s.handleCreateContainer})))

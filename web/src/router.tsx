@@ -1,7 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
 // 极简 hash 路由（#137 最小依赖：页面少、嵌套浅，不引入路由库）。
-// 形态：#/login、#/containers、#/containers/:id、#/catalog、#/gateway。
 
 function subscribe(onChange: () => void): () => void {
   window.addEventListener('hashchange', onChange);

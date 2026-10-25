@@ -190,7 +190,7 @@ func MergeModelsYAML(incoming string, stored map[string]string) (string, map[str
 	if err != nil {
 		return "", nil, err
 	}
-	if _, err := providersFromDocument(doc.Content[0]); err != nil {
+	if err := validateProviders(doc.Content[0]); err != nil {
 		return "", nil, err
 	}
 	values := make(map[string]string)
@@ -240,7 +240,7 @@ func RenderModelsYAML(masked string, values map[string]string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := providersFromDocument(doc.Content[0]); err != nil {
+	if err := validateProviders(doc.Content[0]); err != nil {
 		return "", err
 	}
 	err = walkCredentials(doc.Content[0], "", func(path string, value *yaml.Node) error {

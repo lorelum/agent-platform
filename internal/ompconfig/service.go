@@ -276,15 +276,6 @@ func (s *Service) Resolve(ctx context.Context, id string) (Snapshot, error) {
 	}, nil
 }
 
-// DiscoverModels resolves exact content then performs one bounded direct call.
-func (s *Service) DiscoverModels(ctx context.Context, id, providerID string) (string, []string, error) {
-	snapshot, err := s.Resolve(ctx, id)
-	if err != nil {
-		return "", nil, err
-	}
-	return omp.DiscoverModels(ctx, string(snapshot.RealModelsYAML), providerID)
-}
-
 func (s *Service) EnsureInstanceModels(ctx context.Context, containerID string, data []byte) (bool, error) {
 	if err := s.requireSecrets(); err != nil {
 		return false, err

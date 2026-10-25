@@ -17,6 +17,7 @@ import {
   Dialog,
   EmptyState,
   ErrorBanner,
+  Field,
   Icon,
   InfoBanner,
   Loading,
@@ -34,17 +35,6 @@ type CatalogProfile = Schemas['CatalogProfile'];
 // 编辑页保存成功后的跨页提示（一次性）：编辑页 navigate 前写入，列表页挂载时消费。
 let pendingNotice: string | null = null;
 
-/** 列表按 framework 分组（provider 扩展位）：组序与组内序都保持后端排序
- *  （服务端 `ORDER BY framework, name, id`）——不在客户端再排一次，避免两套排序规则。 */
-function groupProfilesByFramework(profiles: CatalogProfile[]): Array<[string, CatalogProfile[]]> {
-  const groups = new Map<string, CatalogProfile[]>();
-  for (const profile of profiles) {
-    const bucket = groups.get(profile.framework);
-    if (bucket !== undefined) bucket.push(profile);
-    else groups.set(profile.framework, [profile]);
-  }
-  return [...groups.entries()];
-}
 
 export default function Catalog() {
   const [profiles, setProfiles] = useState<CatalogProfile[]>([]);
@@ -72,7 +62,7 @@ export default function Catalog() {
     setError(null);
     try {
       const res = await withNetworkGuard(() => listProfiles());
-      setProfiles(res.items);
+      setProfiles(res.items.filter((profile) => profile.framework === 'codex'));
     } catch (err) {
       setError(err);
     } finally {
@@ -105,8 +95,7 @@ export default function Catalog() {
     <div className="page">
       <div className="page-head">
         <div>
-          <p className="eyebrow">模型目录</p>
-          <h2>模型目录</h2>
+          <h3>Codex</h3>
           <p className="muted">
             当前全局上游：
             {upstream !== null ? <span className="mono">{upstream}</span> : upstreamFailed ? '读取失败' : '读取中…'}
@@ -123,7 +112,7 @@ export default function Catalog() {
             <Icon name="refresh" />
             {refreshing ? '刷新中…' : '刷新'}
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => navigate('/catalog/new')}>
+          <button type="button" className="btn btn-primary" onClick={() => navigate('/agent-config/codex/new')}>
             <Icon name="plus" />
             新建 profile
           </button>
@@ -140,13 +129,6 @@ export default function Catalog() {
           {error !== null ? <button type="button" className="btn btn-small" onClick={() => void refresh()} disabled={refreshing}><Icon name="refresh" size={14} /> 重试</button> : null}
         </EmptyState>
       ) : (
-        <div className="catalog-groups">
-          {groupProfilesByFramework(profiles).map(([framework, items]) => (
-            <section key={framework} className="catalog-group">
-              <div className="catalog-group-head">
-                <span className="framework-chip">{framework}</span>
-                <span className="muted">{items.length} 个 profile</span>
-              </div>
               <div className="table-scroll">
                 <table className="table">
                   <thead>
@@ -160,7 +142,7 @@ export default function Catalog() {
                     </tr>
                   </thead>
                   <tbody>
-                    {items.map((p) => (
+                    {profiles.map((p) => (
                       <tr key={p.id}>
                         <td className="mono">{p.id}</td>
                         <td>{p.name}</td>
@@ -177,13 +159,13 @@ export default function Catalog() {
                         <td>{p.updatedAt}</td>
                         <td>{entryCount(p)}</td>
                         <td className="row">
-                          <button type="button" className="btn btn-small" onClick={() => navigate(`/catalog/${encodeURIComponent(p.id)}`)}>
+                          <button type="button" className="btn btn-small" onClick={() => navigate(`/agent-config/codex/${encodeURIComponent(p.id)}`)}>
                             <Icon name="edit" size={14} />
                             查看 / 编辑
                           </button>
                           <button type="button" className="btn btn-small" onClick={() => setActivating(p)}>
                             <Icon name="download" size={14} />
-                            激活到容器
+                            注入容器
                           </button>
                           <button type="button" className="btn btn-small btn-danger btn-icon-only" onClick={() => setDeleting(p)} title={`删除 profile ${p.id}`} aria-label={`删除 profile ${p.id}`}>
                             <Icon name="trash" size={14} />
@@ -194,9 +176,6 @@ export default function Catalog() {
                   </tbody>
                 </table>
               </div>
-            </section>
-          ))}
-        </div>
       )}
 
       {deleting !== null ? (
@@ -261,8 +240,8 @@ export function CatalogProfileEditor({ id }: { id: string }) {
   return (
     <div className="page profile-editor-page">
       <div className="profile-editor-head">
-        <button type="button" className="back-link back-button" onClick={() => navigate('/catalog')}>
-          <Icon name="arrow-left" size={15} /> 返回模型目录
+        <button type="button" className="back-link back-button" onClick={() => navigate('/agent-config/codex')}>
+          <Icon name="arrow-left" size={15} /> Agent 配置 / Codex
         </button>
         {isNew ? <h2>新建 profile</h2> : null}
       </div>
@@ -275,14 +254,14 @@ export function CatalogProfileEditor({ id }: { id: string }) {
           layout="page"
           onDone={(message) => {
             if (message !== undefined) pendingNotice = message;
-            navigate('/catalog');
+            navigate('/agent-config/codex');
           }}
-          onCancel={() => navigate('/catalog')}
+          onCancel={() => navigate('/agent-config/codex')}
         />
       ) : !loading && error === null ? (
         <EmptyState>
           <strong>找不到这个 profile</strong>
-          <button type="button" className="btn" onClick={() => navigate('/catalog')}>返回模型目录</button>
+          <button type="button" className="btn" onClick={() => navigate('/agent-config/codex')}>返回 Codex 配置</button>
         </EmptyState>
       ) : null}
     </div>
@@ -439,7 +418,7 @@ function ProfileForm({
   const initialDataText = isEdit ? JSON.stringify(editing.profile.data, null, 2) : JSON.stringify({ entries: [] }, null, 2);
   const initialData = parseObjectJSON(initialDataText);
   const [id, setId] = useState(isEdit ? editing.profile.id : '');
-  const [framework, setFramework] = useState(isEdit ? editing.profile.framework : 'codex');
+  const framework = isEdit ? editing.profile.framework : 'codex';
   const [name, setName] = useState(isEdit ? editing.profile.name : '');
   const [upstreamAlias, setUpstreamAlias] = useState(isEdit ? editing.profile.upstreamAlias ?? '' : '');
   const [dataText, setDataText] = useState(initialDataText);
@@ -538,20 +517,7 @@ function ProfileForm({
             placeholder="如 codex-default"
           />
         </label>
-        <div className="field-label">
-          框架
-          <SelectMenu
-            ariaLabel="框架"
-            className="form-select"
-            value={framework}
-            onChange={setFramework}
-            options={[
-              { value: 'codex', label: 'codex' },
-              { value: 'pi', label: 'pi' },
-              { value: 'opencode', label: 'opencode' },
-            ]}
-          />
-        </div>
+        <Field label="Agent">{framework}</Field>
         <label className="field-label">
           名称
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="展示名" />
@@ -685,7 +651,6 @@ function ModelMappingEditor({
       <div className="model-mapping-head">
         <div>
           <h3 id="model-mapping-title">模型映射</h3>
-          <p className="muted">编辑模型映射，保存时自动生成 <span className="mono">data.entries</span>。</p>
         </div>
         <div className="row">
           <button type="button" className="btn btn-small" onClick={() => void loadModels()} disabled={loadingModels}>

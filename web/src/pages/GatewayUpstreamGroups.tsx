@@ -1,11 +1,3 @@
-// 预置上游组自助管理（#156）：列表 + 新建 + 编辑（改名 或 改值，二选一）+ 删除 + 切换。
-//
-// 三条纪律（对应 #156 的操作模型）：
-//   - 保存只修改组；列表中按协议显式设为默认。
-//   - 「编辑」一个弹窗两种保存路径，二选一：改了别名 → 只改名（值字段禁用，改名不改值）；
-//     没改别名 → 只改值（整体替换，需重填 key——接口不回显明文）；
-//   - 列表按站点分隔（同一 baseURL 的多个套餐排在一起），行内以 key 指纹区分：
-//     中转站场景 baseURL 恒定、套餐差别只在 key，指纹是唯一可辨依据。
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import type { GatewayProtocol, Schemas } from '../api/client';
 import { ApiError, withNetworkGuard } from '../api/client';
@@ -16,6 +8,7 @@ import {
   gatewayProtocolUpstreams,
   gatewayUpstreams,
   listProfiles,
+  listUpstreamModels,
   putGatewayUpstreamGroup,
   renameGatewayUpstream,
 } from '../api/endpoints';
@@ -73,6 +66,7 @@ export function UpstreamGroupsCard({
   const [editing, setEditing] = useState<Group | null>(null);
   const [deleting, setDeleting] = useState<Group | null>(null);
   const [switching, setSwitching] = useState<{ group: Group; protocol: GatewayProtocol } | null>(null);
+  const [probing, setProbing] = useState<Group | null>(null);
   // 改名弹窗先列「引用旧名的 profile 数量」（#156 验收）：改名只换键名、引用由 CP 重绑，
   // 数量先摆出来，避免盲改；null = 读取中，failed = 读不到（不阻塞保存）。
   const [refCount, setRefCount] = useState<number | null>(null);
@@ -171,7 +165,7 @@ export function UpstreamGroupsCard({
       );
       if (protocol === 'responses') onConfigChanged(next);
       setSwitching(null);
-      setNotice(`已确认保存并把预置组「${group.alias}」设为 ${protocol} 的默认项（generation ${next.generation}）；本次配置已确认写入 Secret，并在处理本次请求的网关实例完成生效`);
+      setNotice(`已将「${group.alias}」设为 ${protocol} 默认项（generation ${next.generation}）；Secret 与当前网关实例均已确认生效。`);
       await load();
       onConfigRefresh();
     });
@@ -236,7 +230,6 @@ export function UpstreamGroupsCard({
       <div className="section-head">
         <div>
           <h3>预置上游组</h3>
-          <span className="muted">每组给 baseURL 与 key 指纹；凭据明文只在网关 Secret</span>
         </div>
         <div className="row">
           <button
@@ -256,8 +249,9 @@ export function UpstreamGroupsCard({
           </button>
         </div>
       </div>
+      {probing !== null ? <GroupProbeDialog group={probing} onCancel={() => setProbing(null)} /> : null}
       <div className="banner banner-warn" role="note">
-        「设为默认」影响所有使用该协议的调用方；成功只确认处理请求的网关实例已生效，不自动回滚；建组与改凭据不动当前生效上游。
+        默认切换影响该协议所有调用方；保存组不切换默认槽，不自动回滚。
       </div>
       <div className="table-scroll">
         <table className="table">
@@ -326,6 +320,9 @@ export function UpstreamGroupsCard({
                         )}
                       </td>
                       <td className="table-actions">
+                        <button type="button" className="btn btn-small" disabled={busy} onClick={() => setProbing(group)}>
+                          <Icon name="network" size={14} /> 探测目录
+                        </button>
                         <button
                           type="button"
                           className="btn btn-small"
@@ -660,4 +657,47 @@ function GroupForm({
       </div>
     </Dialog>
   );
+}
+
+function GroupProbeDialog({ group, onCancel }: { group: Group; onCancel: () => void }) {
+  const [protocol, setProtocol] = useState<GatewayProtocol>('responses');
+  const [result, setResult] = useState<{ protocol: GatewayProtocol; count: number } | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  async function probe() {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    try {
+      const next = await withNetworkGuard(() => listUpstreamModels(group.alias, protocol));
+      setResult({ protocol, count: next.models.length });
+    } catch (err) {
+      setError(err);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }
+  return <Dialog title={`探测目录 · ${group.alias}`} onDismiss={onCancel} dismissDisabled={busy}>
+    <div className="stack">
+      <p className="mono">{group.baseURL} · {group.keyFingerprint}</p>
+      <label className="field-label">协议
+        <select value={protocol} disabled={busy} onChange={(event) => {
+          const value = event.target.value;
+          if (value === 'responses' || value === 'chat' || value === 'messages') {
+            setProtocol(value);
+            setResult(null);
+            setError(null);
+          }
+        }}>{PROTOCOLS.map((value) => <option key={value}>{value}</option>)}</select>
+      </label>
+      <p className="muted">只读该组模型目录，不切换默认槽、不发起推理。成功不代表推理或工具兼容。</p>
+      <ErrorBanner error={error} />
+      {result !== null ? <div className="banner banner-info" role="status">{result.protocol} 目录可达 · {result.count} 个模型</div> : null}
+      <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void probe()}>{busy ? '探测中…' : '开始探测'}</button>
+    </div>
+  </Dialog>;
 }

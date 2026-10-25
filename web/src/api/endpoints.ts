@@ -415,7 +415,6 @@ export async function renameGatewayUpstream(
 // no-store（authedFetch 已固定）。前端不写 localStorage、不记录原值。
 
 export type OmpConfigProfile = Schemas['OMPConfig'];
-export type OmpModelDiscovery = Schemas['OMPDiscoveryResponse'];
 export type OmpApplyStatus = Schemas['OMPApplyStatus'];
 
 export async function listOmpConfigs(): Promise<Schemas['OMPConfigList']> {
@@ -461,16 +460,6 @@ export async function exportOmpConfig(id: string, includeCredentials: boolean): 
   return { filename, blob: await res.blob() };
 }
 
-/** 上游名单发现读取已保存的 modelsYAML；空 body 使用第一个 provider。 */
-export async function discoverOmpModels(configId: string, providerId?: string): Promise<OmpModelDiscovery> {
-  const body = providerId === undefined ? {} : { providerId };
-  const res = await authedFetch(`/v1/omp-configs/${encodeURIComponent(configId)}/models`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  return readJson(res);
-}
 
 /** 应用并重载：固定快照后刷新 provider 目录并逐会话 reload；202 受理制。 */
 export async function applyContainerOmpConfig(

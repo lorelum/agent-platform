@@ -232,7 +232,7 @@ export function CreateContainerDialog({
                       className="btn btn-small"
                       onClick={() => {
                         onCancel();
-                        navigate('/omp');
+                        navigate('/agent-config/omp');
                       }}
                     >
                       去创建 OMP 配置

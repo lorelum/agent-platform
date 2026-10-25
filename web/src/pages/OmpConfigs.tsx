@@ -11,6 +11,7 @@ import {
 import { NEW_CONFIG_YAML, NEW_MODELS_YAML } from '../omp/constants';
 import { navigate } from '../router';
 import { Dialog, EmptyState, ErrorBanner, Icon, InfoBanner, Loading } from '../ui';
+import OmpInjectDialog from './OmpInjectDialog';
 
 export default function OmpConfigs() {
   const [items, setItems] = useState<OmpConfigProfile[]>([]);
@@ -20,6 +21,7 @@ export default function OmpConfigs() {
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<OmpConfigProfile | null>(null);
+  const [injecting, setInjecting] = useState<OmpConfigProfile | null>(null);
   const inFlight = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -46,11 +48,7 @@ export default function OmpConfigs() {
     <div className="page">
       <div className="page-head">
         <div>
-          <p className="eyebrow">OMP</p>
-          <h2>OMP 配置</h2>
-          <p className="muted">
-            以 config.yml / models.yml 为内容真源；保存只更新配置库，不广播。容器实例需显式“应用并重载”。
-          </p>
+          <h3>OMP</h3>
         </div>
         <div className="row">
           <button type="button" className="btn" onClick={() => void refresh()} disabled={refreshing}>
@@ -61,6 +59,7 @@ export default function OmpConfigs() {
           </button>
         </div>
       </div>
+      {injecting !== null ? <OmpInjectDialog profile={injecting} onCancel={() => setInjecting(null)} /> : null}
       <ErrorBanner error={error} />
       {notice !== null ? <InfoBanner title={notice} /> : null}
       {loading ? (
@@ -102,9 +101,12 @@ export default function OmpConfigs() {
                     <button
                       type="button"
                       className="btn btn-small"
-                      onClick={() => navigate(`/omp/${encodeURIComponent(profile.id)}`)}
+                      onClick={() => navigate(`/agent-config/omp/${encodeURIComponent(profile.id)}`)}
                     >
                       <Icon name="edit" size={14} /> 查看 / 编辑
+                    </button>
+                    <button type="button" className="btn btn-small" onClick={() => setInjecting(profile)}>
+                      <Icon name="download" size={14} /> 注入容器
                     </button>
                     <button
                       type="button"
@@ -128,7 +130,7 @@ export default function OmpConfigs() {
           onCancel={() => setCreating(false)}
           onCreated={(profile) => {
             setCreating(false);
-            navigate(`/omp/${encodeURIComponent(profile.id)}`);
+            navigate(`/agent-config/omp/${encodeURIComponent(profile.id)}`);
           }}
         />
       ) : null}
@@ -216,10 +218,6 @@ function CreateOmpConfigDialog({
           名称（必填）
           <input value={name} onChange={(event) => setName(event.target.value)} placeholder="如 统一初始配置" />
         </label>
-        <p className="muted">
-          新文档会写入默认 extendedContext=true、compaction.thresholdTokens=300000、methodOrder=[soft] 与
-          setupVersion=2；这些只是初始内容，不做持续回填。配置内容不预置凭据。
-        </p>
         {formError !== null ? <div className="banner banner-error" role="alert">{formError}</div> : null}
         <ErrorBanner error={error} />
         <div className="row">
