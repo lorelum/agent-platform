@@ -28,6 +28,8 @@ python3 workers/resident/test/image-smoke.py agent-platform/resident-worker:ci a
 
 `workers/resident/test/smoke-worker.py` 同时执行 `/usr/local/bin/resident-start`，覆盖新目录、已有配置、有效/悬空用户链接和旧平台 Codex 链接；只迁移指向 `/etc/codex-config/config.toml` 的旧平台链接。Paseo 配置不覆盖已有文件/链接，身份文件不修改。真实启动仍由 supervisor 先校验 Secret-backed 身份，再启动 Paseo；不会生成替代身份。
 
+Paseo 冷启动会后台下载、解压本地语音模型。`lbzip2` 默认按宿主机 CPU 数启动解压 worker，不遵循容器 CPU quota；并行解压可挤占首次 OMP RPC 启动，使其超过原生 20s ready 期限，并被 Paseo 缓存为失败。公共镜像设置 `LBZIP2=-n1`，将每个后台解压进程限制为一个 worker；语音功能、ready 期限和显式 provider 刷新语义不变，不增加自动重试。组合冒烟用真实多块 `.tar.bz2` 解压验证并发上限（含协调线程最多四个）与输出完整性。
+
 OMP 资产导出到 `/opt/agents/omp`，PATH 提供其 `bin/omp` 与 `bin/bun`。原生 `config.yml` / `models.yml` 链接到单个只读 `/etc/omp-config` 投影，普通状态仅链接到 `/var/lib/omp-state`；不整体持久化 `.omp`。Paseo 0.13.0 默认禁用 OMP：只有已交付 OMP 且原配置未显式设置 `agents.providers.omp` 时，启动补充 `enabled:true`；显式禁用不被覆盖，需修改的用户配置链接失败关闭。
 
 ## CI 与完整候选交付
