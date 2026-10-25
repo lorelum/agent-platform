@@ -48,7 +48,7 @@ def verify_background_extraction():
                             status = Path(f"/proc/{pid}/status").read_text()
                             threads = next(int(line.split()[1]) for line in status.splitlines() if line.startswith("Threads:"))
                             peak_threads = max(peak_threads, threads)
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):
                     pass
                 time.sleep(0.002)
             assert extraction.returncode == 0, extraction.stderr.read().decode()
