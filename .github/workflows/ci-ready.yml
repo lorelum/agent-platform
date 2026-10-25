@@ -39,7 +39,7 @@ jobs:
 
     steps:
       # 判定按 PR 全量 diff（REST API 列 PR 变更文件），不依赖本次事件的 push diff
-      # ——ready 事件本来就没有。量化器沿用 preflight 的 'some-with-excludes'：
+      # ——ready 事件本来就没有。量化器沿用 verify 的 'some-with-excludes'：
       # 取反规则是最终判定，'**' 正向 + docs 排除 = "存在任一非文档文件"。
       # 只有取反规则的 filter 恒 false（dorny README），正向 '**' 不能省
       - name: Path filter
@@ -65,9 +65,10 @@ jobs:
     # 在调用校验期静态核对 called 侧的 job 级 permissions，caller 授权不足即整体
     # startup_failure（零 job）——即便越权声明的 job（push-ghcr / release-retag 的
     # packages: write）在该事件下恒 skip 也会拒绝（实测，#195）。实际运行面上，
-    # ready 事件只会执行 verify / preflight / image-build，packages: write 无人消费
+    # ready 事件只执行 verify / image-build；后者只读验证过的基线镜像。
     permissions:
       contents: read
+      actions: read
       pull-requests: read
       packages: write
     uses: ./.github/workflows/ci.yml
