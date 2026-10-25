@@ -2,11 +2,13 @@
 import hashlib
 import json
 import os
+from pathlib import Path
 import secrets
 import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.request
@@ -22,6 +24,39 @@ def program_pid(name):
     return pid
 
 
+def verify_background_extraction():
+    # lbzip2 has three coordinator threads in addition to its decompression workers.
+    # Background speech extraction must not fan out to every CPU on the host.
+    with tempfile.TemporaryDirectory(prefix="resident-extraction-") as directory:
+        root = Path(directory)
+        payload = bytes(range(256)) * 65536
+        source = root / "payload"
+        source.write_bytes(payload)
+        archive = root / "model.tar.bz2"
+        with tarfile.open(archive, "w:bz2") as fixture:
+            fixture.add(source, arcname="payload")
+        output = root / "output"
+        output.mkdir()
+        peak_threads = 0
+        with subprocess.Popen(["tar", "xf", str(archive), "-C", str(output)],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as extraction:
+            while extraction.poll() is None:
+                try:
+                    children = Path(f"/proc/{extraction.pid}/task/{extraction.pid}/children").read_text().split()
+                    for pid in children:
+                        if Path(f"/proc/{pid}/comm").read_text().strip() == "lbzip2":
+                            status = Path(f"/proc/{pid}/status").read_text()
+                            threads = next(int(line.split()[1]) for line in status.splitlines() if line.startswith("Threads:"))
+                            peak_threads = max(peak_threads, threads)
+                except FileNotFoundError:
+                    pass
+                time.sleep(0.002)
+            assert extraction.returncode == 0, extraction.stderr.read().decode()
+        assert hashlib.sha256((output / "payload").read_bytes()).digest() == hashlib.sha256(payload).digest()
+        assert 0 < peak_threads <= 4, f"background lbzip2 exceeded one worker: {peak_threads} total threads"
+        print(f"Real tar.bz2 extraction preserved payload with bounded workers ({peak_threads} total threads)")
+
+
 def deadline(_signum, _frame):
     raise TimeoutError("worker smoke exceeded 480 seconds")
 
@@ -31,6 +66,7 @@ signal.alarm(480)
 assert run("node", "-p", "process.versions.node.split('.')[0]").strip() == "24"
 with open("/etc/os-release") as source:
     assert 'VERSION_ID="13"' in source.read()
+verify_background_extraction()
 run("codex", "--version")
 assert run("omp", "--version").strip() == "omp/18.12.6"
 assert os.path.islink("/etc/omp-config/config.yml")

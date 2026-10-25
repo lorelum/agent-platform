@@ -41,5 +41,8 @@ COPY --from=ts-builder /src/agent-runtime/dist /opt/agent-runtime/dist
 COPY --from=ts-builder /src/agent-runtime/node_modules /opt/agent-runtime/node_modules
 
 WORKDIR /workspace
+# Speech archives unpack in the background; host-wide lbzip2 fan-out can starve
+# OMP's first RPC handshake under the worker's CPU quota.
+ENV LBZIP2="-n1"
 
 CMD ["/usr/local/bin/resident-start"]
