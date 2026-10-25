@@ -66,6 +66,14 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 - 前端契约生成：`cd web && npm ci && npm run gen:api`
 - 契约源：`openapi/openapi.yaml`（HTTP，生成 web 类型目标）；`ipc/ipc.schema.json`（IPC）
 
+## CI
+
+PR 转为 Ready 后执行完整 CI；草稿和纯文档跳过。`verify` 共用 checkout/Node，执行 Go/race、TS、按输入过滤的 Pi wrapper、契约漂移和 web 构建，再按镜像输入决定构建范围；tag 保持仅 Go/TS 验证与发布验收。
+
+自托管 runner 复用 Go 本地缓存与固定 BuildKit state，回收目标见 [BuildKit 配置](.github/buildkitd.toml)（GC 目标不是硬磁盘配额）；切回托管 runner 仍使用远端缓存。首次或缓存清空后仍会冷构建。
+
+PR 未变化的常驻镜像仅复用该 PR base SHA 的成功 main CI 产物，并按解析出的 digest 拉取；基线无法验证或缺少 digest 时从当前源码构建，拉取失败不放行。任一常驻输入变化仍跑完整三镜像原生组合及身份验证；main/tag 完整冒烟不跳过，也不延长原生期限。
+
 ## 部署
 
 - control-plane 镜像：`deploy/platform/Dockerfile.control-plane`（静态 Go + distroless，生产默认 TCP；不携带 Node/agent-runtime）

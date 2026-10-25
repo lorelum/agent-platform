@@ -6,8 +6,7 @@ name: CI
 #   pull_request       → 草稿 PR 不跑（见各 job 的 draft 门控）；
 #                        纯文档变更的 PR 整体跳过（paths-ignore 只加在 PR 侧）
 #   workflow_call      → 被 ci-ready.yml 复用：ready 事件的全量 CI 走这条
-#   workflow_dispatch  → 手动（注意：dispatch 事件不满足 preflight / image-build 的
-#                        pull_request 门控，只跑 verify——不能替代 ready 入口，#195）
+#   workflow_dispatch  → 只跑 verify，不做 PR 镜像验收，不能替代 ready 入口（#195）
 on:
   push:
     branches: [main]
@@ -54,7 +53,7 @@ permissions:
 # 标签大小写照 runner 实报写（API 报 Linux/X64，与文档示例的 linux/x64 不同）。
 jobs:
   verify:
-    name: go build · vet · test · ts typecheck
+    name: verify · Go/TS, web and contracts
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
     timeout-minutes: 15
     # 草稿 PR 零 CI（#148）：唯一能砍 run 数的杠杆；push / tag 事件不受影响
@@ -64,76 +63,6 @@ jobs:
       (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository)
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
-      - name: Go build
-        run: go build ./...
-
-      - name: Go vet
-        run: go vet ./...
-
-      - name: k8s import boundary
-        # issue #81：internal/k8s 是唯一 k8s.io/* import 点（含测试文件）；
-        # 上层（http/lifecycle/session/storage/cmd）只见项目自有窄接口
-        run: bash scripts/check-k8s-imports.sh
-
-      - name: image input boundary
-        # preflight 过滤器完备性（#296）：两个 Go 镜像用排除项收窄重建范围，
-        # 本检查保证排除项与二进制真实依赖一致，漏配时 fail-closed
-        run: bash scripts/check-image-inputs.sh
-
-      # worker manifests regen gate 已随供给面退役移除（#110：gen-workers.sh 与
-      # codex-worker manifests 删除；#95-#98 对策完成历史使命）
-
-      # agent-runtime TS 会话面（独立 npm 包）
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Build and test TS runtime
-        # 测试文件清单的唯一真源是 workers/ops-runtime/package.json 的 test 脚本（#148）：
-        # 原先此处硬编码 3 个文件、package.json 列 4 个，仓库实有 5 个
-        # → src/handlers/threads.test.ts 与 src/codex/reconcile.test.ts 从未在 CI 运行过
-        working-directory: workers/ops-runtime
-        run: |
-          npm ci
-          npm test
-
-      # npm test builds dist once; Go's real subprocess tests must consume it.
-      - name: Go test (race)
-        # -race 在 Linux runner 原生可用（Windows 本地无法加载 race runtime）；
-        # gateway store/controller 的单写者/atomic 并发模型靠它常驻证明
-        run: |
-          go test -race ./...
-
-  # 契约漂移闸门 + 前端构建 + 镜像变更判定，合成一个 job（#148）。
-  # 计费按 job 向上取整到分钟：detect(真实 6s) / contract-gen(13s，现并为 preflight) / web-build(17s)
-  # 三个 sub-minute job 实测白占周期用量约 31%（16 天窗口里 sub-minute job 合计
-  # 521 分钟 = 全部用量的 31%），合并后只记 1 分钟；三者共用 checkout 与 node 安装。
-  # 与 verify 并行，不阻塞镜像构建关键路径（web 不进任何镜像）。
-  preflight:
-    name: preflight · contract drift + web build + image changes
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
-    timeout-minutes: 15
-    # 事件门控与 draft 门控（#148）。语义收紧：tag push 上本 job 不再运行
-    # （tag 触发下只有 verify 与 release-retag 有意义），已写进 project-conventions §7。
-    # fork 守卫同 verify（#150）。
-    if: >-
-      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
-      (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') &&
-      (github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository)
-    # PR 事件下 paths-filter 走 PR files API，需要 pull-requests: read
-    # （workflow 级只给了 contents: read，会压掉其它 scope）——合并 job 时随迁，#148
     permissions:
       contents: read
       pull-requests: read
@@ -149,12 +78,39 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: ${{ runner.environment != 'self-hosted' }}
+
+      - name: Go build
+        run: go build ./...
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: k8s import boundary
+        # issue #81：internal/k8s 是唯一 k8s.io/* import 点（含测试文件）；
+        # 上层（http/lifecycle/session/storage/cmd）只见项目自有窄接口
+        run: bash scripts/check-k8s-imports.sh
+
+      - name: image input boundary
+        # 镜像过滤器完备性（#296）：两个 Go 镜像用排除项收窄重建范围，
+        # 本检查保证排除项与二进制真实依赖一致，漏配时 fail-closed
+        run: bash scripts/check-image-inputs.sh
+
+      # worker manifests regen gate 已随供给面退役移除（#110：gen-workers.sh 与
+      # codex-worker manifests 删除；#95-#98 对策完成历史使命）
+
+      # agent-runtime TS 会话面（独立 npm 包）
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: 24
 
       - name: Path filter
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         uses: dorny/paths-filter@v4
         id: filter
         with:
@@ -169,6 +125,7 @@ jobs:
             # 网关 v2 源码（cmd/llm-gateway + internal/gateway）不进 control-plane
             # 镜像（Dockerfile 只 COPY 各自目录），排除以免无谓联动重建
             control-plane:
+              - .dockerignore
               - .github/workflows/ci.yml
               - go.mod
               - go.sum
@@ -187,19 +144,25 @@ jobs:
               - deploy/platform/*_test.go
             resident-worker:
               - .github/workflows/ci.yml
+              - .dockerignore
+              - scripts/ci-resident-images.sh
+              - .github/buildkitd.toml
               - workers/resident/**
               - workers/ops-runtime/**
               # Native identity and catalog fixtures are exercised by the combined smoke.
               - internal/paseo/**
               - internal/agents/codex/defaults/model-catalog.json
             codex-assets:
+              - .dockerignore
               - .github/workflows/ci.yml
               - agents/codex/resident/**
             omp-assets:
+              - .dockerignore
               - .github/workflows/ci.yml
               - agents/omp/resident/**
             llm-gateway-v2:
               - .github/workflows/ci.yml
+              - .dockerignore
               # 网关二进制由 go.mod/go.sum 参与构建（Dockerfile 先 COPY 两者再
               # go mod download）：依赖升级即镜像内容变更，必须触发重建（#296）
               - go.mod
@@ -220,6 +183,7 @@ jobs:
           npm test
 
       - name: Regenerate web API types
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         # 唯一 gen:api 目标（#183 移除了 agent-runtime 侧零使用目标：
         # src/generated/api.ts 全量代码零 import，纯流程税）
         working-directory: web
@@ -228,6 +192,7 @@ jobs:
           npm run gen:api
 
       - name: Check for drift (generated vs committed)
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         # 三道检查原样搬家（#61 / review F1）：合并 job 只换容器，不改判定
         run: |
           # 三道检查，各拦一类绕过（#61 / review F1）：
@@ -240,10 +205,27 @@ jobs:
           git diff --exit-code -- web/src/api
 
       - name: Web build
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         # 原先 web-build job 把 typecheck 跑了两遍（本步骤 + npm run build 内部的
         # typecheck），删掉独立那步（#148，整洁性改动，不计收益）
         working-directory: web
         run: npm run build
+
+      - name: Build and test TS runtime
+        # 测试文件清单的唯一真源是 workers/ops-runtime/package.json 的 test 脚本（#148）：
+        # 原先此处硬编码 3 个文件、package.json 列 4 个，仓库实有 5 个
+        # → src/handlers/threads.test.ts 与 src/codex/reconcile.test.ts 从未在 CI 运行过
+        working-directory: workers/ops-runtime
+        run: |
+          npm ci
+          npm test
+
+      # npm test builds dist once; Go's real subprocess tests must consume it.
+      - name: Go test (race)
+        # -race 在 Linux runner 原生可用（Windows 本地无法加载 race runtime）；
+        # gateway store/controller 的单写者/atomic 并发模型靠它常驻证明
+        run: |
+          go test -race ./...
 
   image-build:
     name: docker build (no push)
@@ -251,17 +233,21 @@ jobs:
     # 自托管 runner（#150）live 实测单次 15–21min（ap-ci-1，与生产争 CPU + 国际
     # 链路拉依赖），20min 红线会被顶穿直接 fail；托管机单次 <8min 不受影响
     timeout-minutes: 40
-    needs: [verify, preflight]
+    needs: [verify]
     if: >-
       github.event_name == 'pull_request' &&
       !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      (needs.preflight.outputs.control-plane == 'true' ||
-      needs.preflight.outputs.resident-worker == 'true' ||
-      needs.preflight.outputs.codex-assets == 'true' ||
-      needs.preflight.outputs.omp-assets == 'true' ||
-      needs.preflight.outputs.llm-gateway-v2 == 'true' ||
-      needs.preflight.outputs.pi-runtime == 'true')
+      (needs.verify.outputs.control-plane == 'true' ||
+      needs.verify.outputs.resident-worker == 'true' ||
+      needs.verify.outputs.codex-assets == 'true' ||
+      needs.verify.outputs.omp-assets == 'true' ||
+      needs.verify.outputs.llm-gateway-v2 == 'true' ||
+      needs.verify.outputs.pi-runtime == 'true')
+    permissions:
+      contents: read
+      actions: read
+      packages: read
 
     steps:
       - name: Checkout
@@ -269,15 +255,19 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
+        with:
+          name: ${{ runner.environment == 'self-hosted' && 'agent-platform-ci' || '' }}
+          keep-state: ${{ runner.environment == 'self-hosted' }}
+          buildkitd-config: ${{ runner.environment == 'self-hosted' && '.github/buildkitd.toml' || '' }}
 
       # 缓存 scope 逐镜像独立（#148）：原先三个镜像共用默认 buildkit scope
       # （同一次 run 里两条 build 打印同一个 gha:<id>，index-buildkit-1-<hash>#N
       # 已累计到 24），互相挤占。scope 与 push-ghcr 同名才能跨侧复用。
       # PR 侧 mode=min 是有意取舍：只导出最终镜像层，不导出 builder 中间阶段，
       # 避免把缓存池撑爆（实测池子 11.20GB / 543 条 > 10GB 上限，持续 LRU 驱逐）；
-      # 代价是该 PR 后续 push 不会命中 builder 中间层。勿改回 mode=max。
+      # 托管机仍通过远端缓存复用最终层；自托管机同时保留本地中间层与 blob。
       - name: Build control-plane image
-        if: needs.preflight.outputs.control-plane == 'true'
+        if: needs.verify.outputs.control-plane == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -290,20 +280,40 @@ jobs:
 
       # 同一 no-push job 内验证最终 rootfs、1000:1000、CA 与挂载 SQLite/WAL。
       - name: Setup Go for image smoke
-        if: needs.preflight.outputs.control-plane == 'true' || needs.preflight.outputs.resident-worker == 'true' || needs.preflight.outputs.codex-assets == 'true' || needs.preflight.outputs.omp-assets == 'true'
+        if: needs.verify.outputs.control-plane == 'true' || needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: ${{ runner.environment != 'self-hosted' }}
 
       - name: Smoke control-plane image
-        if: needs.preflight.outputs.control-plane == 'true'
+        if: needs.verify.outputs.control-plane == 'true'
         env:
           CONTROL_PLANE_TEST_IMAGE: agent-platform/control-plane:ci
         run: go test -v ./deploy/platform -run TestControlPlaneImage -count=1
 
+      - name: Login to GHCR for baseline reads
+        if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Select verified resident composition
+        id: resident
+        if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RESIDENT_CHANGED: ${{ needs.verify.outputs.resident-worker }}
+          CODEX_CHANGED: ${{ needs.verify.outputs.codex-assets }}
+          OMP_CHANGED: ${{ needs.verify.outputs.omp-assets }}
+        run: bash scripts/ci-resident-images.sh "$BASE_SHA" "ghcr.io/${GITHUB_REPOSITORY,,}"
+
       # Any resident input changing exercises the complete fixed composition.
       - name: Build resident-worker image
-        if: needs.preflight.outputs.resident-worker == 'true' || needs.preflight.outputs.codex-assets == 'true' || needs.preflight.outputs.omp-assets == 'true'
+        if: steps.resident.outputs.build-base == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -315,7 +325,7 @@ jobs:
           cache-to: type=gha,scope=resident-worker,mode=min
 
       - name: Build codex-assets image
-        if: needs.preflight.outputs.resident-worker == 'true' || needs.preflight.outputs.codex-assets == 'true' || needs.preflight.outputs.omp-assets == 'true'
+        if: steps.resident.outputs.build-codex == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -327,7 +337,7 @@ jobs:
           cache-to: type=gha,scope=codex-assets,mode=min
 
       - name: Build omp-assets image
-        if: needs.preflight.outputs.resident-worker == 'true' || needs.preflight.outputs.codex-assets == 'true' || needs.preflight.outputs.omp-assets == 'true'
+        if: steps.resident.outputs.build-omp == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -339,14 +349,18 @@ jobs:
           cache-to: type=gha,scope=omp-assets,mode=min
 
       - name: Smoke resident delivery
-        if: needs.preflight.outputs.resident-worker == 'true' || needs.preflight.outputs.codex-assets == 'true' || needs.preflight.outputs.omp-assets == 'true'
+        if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
         timeout-minutes: 10
+        env:
+          BASE_IMAGE: ${{ steps.resident.outputs.base }}
+          CODEX_IMAGE: ${{ steps.resident.outputs.codex }}
+          OMP_IMAGE: ${{ steps.resident.outputs.omp }}
         run: |
-          python3 workers/resident/test/image-smoke.py agent-platform/resident-worker:ci agent-platform/codex-assets:ci agent-platform/omp-assets:ci
-          PASEO_IDENTITY_TEST_IMAGE=agent-platform/resident-worker:ci PASEO_IDENTITY_TEST_ASSETS_IMAGE=agent-platform/codex-assets:ci go test -v ./internal/paseo -run '^TestIdentityImage$' -count=1
+          python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" "$CODEX_IMAGE" "$OMP_IMAGE"
+          PASEO_IDENTITY_TEST_IMAGE="$BASE_IMAGE" PASEO_IDENTITY_TEST_ASSETS_IMAGE="$CODEX_IMAGE" go test -v ./internal/paseo -run '^TestIdentityImage$' -count=1
 
       - name: Build llm-gateway-v2 image
-        if: needs.preflight.outputs.llm-gateway-v2 == 'true'
+        if: needs.verify.outputs.llm-gateway-v2 == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -357,7 +371,7 @@ jobs:
           cache-to: type=gha,scope=llm-gateway-v2,mode=min
 
       - name: Build pi-runtime image
-        if: needs.preflight.outputs.pi-runtime == 'true'
+        if: needs.verify.outputs.pi-runtime == 'true'
         uses: docker/build-push-action@v7
         with:
           context: agents/pi/execution
@@ -371,13 +385,13 @@ jobs:
       # 把运行时注入 Node 22 / glibc 任务镜像，在 非 root + drop ALL + 只读根文件系统 下
       # 对模拟模型端点跑 Pi 工具调用、--session 恢复、musl 失败可区分（不调用真实模型）
       - name: Setup Node for pi-runtime smoke
-        if: needs.preflight.outputs.pi-runtime == 'true'
+        if: needs.verify.outputs.pi-runtime == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 24
 
       - name: Smoke pi-runtime image
-        if: needs.preflight.outputs.pi-runtime == 'true'
+        if: needs.verify.outputs.pi-runtime == 'true'
         timeout-minutes: 10
         working-directory: agents/pi/execution
         env:
@@ -387,7 +401,7 @@ jobs:
 
       # runner 被强杀时 finally 清理不会执行；自托管机与生产共用，按 label 兜底清理
       - name: Cleanup pi-runtime smoke leftovers
-        if: always() && needs.preflight.outputs.pi-runtime == 'true'
+        if: always() && needs.verify.outputs.pi-runtime == 'true'
         env:
           APSMOKE_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
@@ -407,7 +421,7 @@ jobs:
     # 同 image-build：自托管实测三镜像构建+国际上行推 ghcr 单次 ~18min，
     # 留余量防争抢期顶穿；托管机不受影响
     timeout-minutes: 45
-    needs: [verify, preflight]
+    needs: [verify]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
 
     permissions:
@@ -420,6 +434,10 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
+        with:
+          name: ${{ runner.environment == 'self-hosted' && 'agent-platform-ci' || '' }}
+          keep-state: ${{ runner.environment == 'self-hosted' }}
+          buildkitd-config: ${{ runner.environment == 'self-hosted' && '.github/buildkitd.toml' || '' }}
 
       # GHCR requires lowercase repository names.
       - name: Resolve image names
@@ -432,15 +450,15 @@ jobs:
           echo "PARENT_SHORT_SHA=${BEFORE::7}" >> "$GITHUB_ENV"
 
       - name: Log image change decisions
-        # filter 判定留痕（#148）：决定"重建还是复用前驱 sha tag"的就是 preflight 的
+        # filter 判定留痕（#148）：决定"重建还是复用前驱 sha tag"的是 verify 的
         # 过滤器输出，判错会静默复用旧镜像（CI 全绿、却被 release-retag 发布出去）。
         run: |
-          echo ">> changes: control-plane=${{ needs.preflight.outputs.control-plane }}" \
-               "resident-worker=${{ needs.preflight.outputs.resident-worker }}" \
-               "codex-assets=${{ needs.preflight.outputs.codex-assets }}" \
-               "omp-assets=${{ needs.preflight.outputs.omp-assets }}" \
-               "llm-gateway-v2=${{ needs.preflight.outputs.llm-gateway-v2 }}" \
-               "pi-runtime=${{ needs.preflight.outputs.pi-runtime }}"
+          echo ">> changes: control-plane=${{ needs.verify.outputs.control-plane }}" \
+               "resident-worker=${{ needs.verify.outputs.resident-worker }}" \
+               "codex-assets=${{ needs.verify.outputs.codex-assets }}" \
+               "omp-assets=${{ needs.verify.outputs.omp-assets }}" \
+               "llm-gateway-v2=${{ needs.verify.outputs.llm-gateway-v2 }}" \
+               "pi-runtime=${{ needs.verify.outputs.pi-runtime }}"
 
       - name: Login to GHCR
         uses: docker/login-action@v4
@@ -453,7 +471,7 @@ jobs:
       # 每次冷编（镜像内 go build 单步实测 108s），且 PR 读默认分支缓存也读不到东西。
       # 重档用 mode=max：main 是唯一的暖基线来源，导出中间层值得。
       - name: Build and push control-plane
-        if: needs.preflight.outputs.control-plane == 'true'
+        if: needs.verify.outputs.control-plane == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -466,7 +484,7 @@ jobs:
           cache-to: type=gha,scope=control-plane,mode=max
 
       - name: Alias control-plane sha tag (no rebuild)
-        if: needs.preflight.outputs.control-plane != 'true'
+        if: needs.verify.outputs.control-plane != 'true'
         run: |
           set -euo pipefail
           if [[ "${PARENT_SHORT_SHA}" == "0000000" ]]; then
@@ -484,7 +502,7 @@ jobs:
           docker buildx imagetools create -t "$DST" "$SRC"
 
       - name: Build and push resident-worker image
-        if: needs.preflight.outputs.resident-worker == 'true'
+        if: needs.verify.outputs.resident-worker == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -497,7 +515,7 @@ jobs:
           cache-to: type=gha,scope=resident-worker,mode=max
 
       - name: Alias resident-worker sha tag (no rebuild)
-        if: needs.preflight.outputs.resident-worker != 'true'
+        if: needs.verify.outputs.resident-worker != 'true'
         run: |
           set -euo pipefail
           test "${PARENT_SHORT_SHA}" != "0000000"
@@ -506,7 +524,7 @@ jobs:
             "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${PARENT_SHORT_SHA}"
 
       - name: Build and push codex-assets image
-        if: needs.preflight.outputs.codex-assets == 'true'
+        if: needs.verify.outputs.codex-assets == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -519,7 +537,7 @@ jobs:
           cache-to: type=gha,scope=codex-assets,mode=max
 
       - name: Alias codex-assets sha tag (no rebuild)
-        if: needs.preflight.outputs.codex-assets != 'true'
+        if: needs.verify.outputs.codex-assets != 'true'
         run: |
           set -euo pipefail
           test "${PARENT_SHORT_SHA}" != "0000000"
@@ -528,7 +546,7 @@ jobs:
             "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${PARENT_SHORT_SHA}"
 
       - name: Build and push omp-assets image
-        if: needs.preflight.outputs.omp-assets == 'true'
+        if: needs.verify.outputs.omp-assets == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -541,7 +559,7 @@ jobs:
           cache-to: type=gha,scope=omp-assets,mode=max
 
       - name: Alias omp-assets sha tag (no rebuild)
-        if: needs.preflight.outputs.omp-assets != 'true'
+        if: needs.verify.outputs.omp-assets != 'true'
         run: |
           set -euo pipefail
           test "${PARENT_SHORT_SHA}" != "0000000"
@@ -550,7 +568,7 @@ jobs:
             "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:sha-${PARENT_SHORT_SHA}"
 
       - name: Build and push llm-gateway-v2 image
-        if: needs.preflight.outputs.llm-gateway-v2 == 'true'
+        if: needs.verify.outputs.llm-gateway-v2 == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -563,7 +581,7 @@ jobs:
           cache-to: type=gha,scope=llm-gateway-v2,mode=max
 
       - name: Alias llm-gateway-v2 sha tag (no rebuild)
-        if: needs.preflight.outputs.llm-gateway-v2 != 'true'
+        if: needs.verify.outputs.llm-gateway-v2 != 'true'
         run: |
           set -euo pipefail
           if [[ "${PARENT_SHORT_SHA}" == "0000000" ]]; then
@@ -578,7 +596,7 @@ jobs:
           docker buildx imagetools create -t "$DST" "$SRC"
 
       - name: Build and push pi-runtime image
-        if: needs.preflight.outputs.pi-runtime == 'true'
+        if: needs.verify.outputs.pi-runtime == 'true'
         uses: docker/build-push-action@v7
         with:
           context: agents/pi/execution
@@ -591,7 +609,7 @@ jobs:
           cache-to: type=gha,scope=pi-runtime,mode=max
 
       - name: Alias pi-runtime sha tag (no rebuild)
-        if: needs.preflight.outputs.pi-runtime != 'true'
+        if: needs.verify.outputs.pi-runtime != 'true'
         run: |
           set -euo pipefail
           if [[ "${PARENT_SHORT_SHA}" == "0000000" ]]; then
