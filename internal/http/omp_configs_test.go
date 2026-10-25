@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -140,7 +139,7 @@ func TestOMPConfigRoutesRedactAndRevealExplicitly(t *testing.T) {
 	s, _ := newOMPRouteServer(t)
 	id := createHTTPOMPProfile(t, s)
 	rec := doReq(t, s.Handler(), http.MethodGet, "/v1/omp-configs", "test-token")
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("list=%d", rec.Code)
 	}
 	var list ompConfigListResponse
@@ -148,7 +147,7 @@ func TestOMPConfigRoutesRedactAndRevealExplicitly(t *testing.T) {
 		t.Fatalf("list=%+v err=%v", list, err)
 	}
 	rec = doReq(t, s.Handler(), http.MethodGet, "/v1/omp-configs/"+id, "test-token")
-	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "synthetic-http-credential") || rec.Header().Get("Cache-Control") != "" {
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "synthetic-http-credential") || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("normal get=%d headers=%v body=%s", rec.Code, rec.Header(), rec.Body.String())
 	}
 	rec = doReq(t, s.Handler(), http.MethodGet, "/v1/omp-configs/"+id+"?credentials=include", "test-token")
@@ -192,28 +191,8 @@ func TestOMPConfigUpdatePreservesSentinelAndRejectsUnknown(t *testing.T) {
 	}
 }
 
-func TestOMPDiscoveryRouteAndApplyGuards(t *testing.T) {
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"data":[{"id":"m1"}]}`))
-	}))
-	defer provider.Close()
+func TestOMPApplyGuards(t *testing.T) {
 	s, _ := newOMPRouteServer(t)
-	body := `{"id":"omp-discover","name":"d","configYAML":"a: 1\n","modelsYAML":` + quoteJSON("providers:\n  main:\n    baseUrl: "+provider.URL+"\n  other:\n    baseUrl: "+provider.URL+"\n") + `}`
-	rec := doBodyReq(t, s.Handler(), http.MethodPost, "/v1/omp-configs", "test-token", body)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create=%d %s", rec.Code, rec.Body.String())
-	}
-	rec = doBodyReq(t, s.Handler(), http.MethodPost, "/v1/omp-configs/omp-discover/models", "test-token", `{}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("discovery=%d %s", rec.Code, rec.Body.String())
-	}
-	var discovery struct {
-		ProviderID string   `json:"providerId"`
-		Models     []string `json:"models"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &discovery); err != nil || discovery.ProviderID != "main" || len(discovery.Models) != 1 {
-		t.Fatalf("discovery=%+v err=%v", discovery, err)
-	}
 	if rec := doBodyReq(t, s.Handler(), http.MethodPost, "/v1/containers/missing/omp-config", "test-token", `{}`); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("apply without orchestration=%d", rec.Code)
 	}

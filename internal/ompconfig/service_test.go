@@ -6,8 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -258,26 +256,6 @@ func TestDeleteReferencedProfileConflictsAndPurgeKeepsSharedConfig(t *testing.T)
 	}
 	if err := service.Delete(ctx, profile.ID); err != nil {
 		t.Fatalf("purged container should free the profile: %v", err)
-	}
-}
-
-func TestNativeMappingServiceDiscovery(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "Bearer synthetic-live-credential" || r.Header.Get("X-Org-Key") != "org-secret" {
-			t.Error("native provider address or credential was not resolved")
-		}
-		_, _ = w.Write([]byte(`{"data":[{"id":"native-model"}]}`))
-	}))
-	defer server.Close()
-	service, _, _ := newService(t)
-	models := strings.Replace(testModels, "https://api.example.test/v1", server.URL+"/v1", 1)
-	profile, err := service.Create(context.Background(), WriteRequest{Name: "native", ConfigYAML: "extendedContext: true\n", ModelsYAML: models})
-	if err != nil {
-		t.Fatal(err)
-	}
-	provider, ids, err := service.DiscoverModels(context.Background(), profile.ID, "main")
-	if err != nil || provider != "main" || len(ids) != 1 || ids[0] != "native-model" {
-		t.Fatalf("native discovery provider=%s models=%v err=%v", provider, ids, err)
 	}
 }
 

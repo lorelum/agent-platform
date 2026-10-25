@@ -925,10 +925,6 @@ input:focus, select:focus, textarea:focus { border-color: #8aa6ff; }
 .filter-result { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .framework-chip { display: inline-flex; padding: 3px 9px; border: 1px solid #d8e1fa; border-radius: 999px; color: #4161a7; background: #f2f5ff; font-size: 12px; font-weight: 600; }
 
-/* framework 分组列表（#144）：provider 扩展位——组头 = 框架 chip + 数量 */
-.catalog-groups { display: flex; flex-direction: column; gap: 20px; }
-.catalog-group { display: flex; flex-direction: column; gap: 9px; }
-.catalog-group-head { display: flex; align-items: center; gap: 8px; padding: 0 2px; }
 
 /* 激活软校验（#144）：不命中清单 + 风险确认勾选（checkbox 需复位全局 input 规则：width/min-height/padding） */
 .model-unmatched { margin-top: 3px; word-break: break-all; }
@@ -1204,7 +1200,7 @@ select,
 }
 .filter-field select { padding-right: 4px; }
 
-/* OMP 配置编辑器（#321）：复用既有卡片/表单样式，只补标签页与角色/模型行布局。 */
+/* Agent 切换与原生配置文件。 */
 .omp-tabs {
   display: flex;
   gap: 4px;
@@ -1221,63 +1217,12 @@ select,
   background: transparent;
   color: #52617a;
   font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
   cursor: pointer;
 }
 .omp-tab:hover { color: #23406e; background: #e9effb; }
 .omp-tab.active { color: #1d3763; background: #fff; box-shadow: var(--shadow-sm); }
-.omp-role-list { display: flex; flex-direction: column; gap: 10px; }
-.omp-role-row {
-  display: grid;
-  grid-template-columns: minmax(140px, 200px) 1fr;
-  gap: 12px;
-  align-items: center;
-  padding: 10px 12px;
-  border: 1px solid #e2e8f3;
-  border-radius: 11px;
-  background: #fbfcff;
-}
-.omp-role-name { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.omp-role-name .mono { font-size: 12px; }
-.omp-role-controls { align-items: center; }
-.omp-role-controls > input { flex: 1; min-width: 180px; }
-.omp-role-controls .form-select { width: 170px; flex: 0 0 auto; }
-.omp-subhead { margin-top: 8px; }
-.omp-inline-form { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
-.omp-inline-form .field-label { flex: 1; min-width: 200px; }
-.omp-inline-form > input { flex: 1; min-width: 220px; }
-.omp-chain-row {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid #e2e8f3;
-  border-radius: 11px;
-  background: #fbfcff;
-}
-.omp-chain { display: flex; flex-direction: column; gap: 6px; margin: 0; padding-left: 22px; }
-.omp-chain li { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.omp-chain li .row { gap: 4px; }
-.spacer { flex: 1; }
-.omp-provider-card { border-color: #dfe7f5; }
-.omp-provider-actions { align-items: center; }
-.omp-model-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
-.omp-model-row {
-  padding: 10px 12px;
-  border: 1px solid #e2e8f3;
-  border-radius: 11px;
-  background: #fbfcff;
-}
-.omp-model-row > summary {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  cursor: pointer;
-}
-.omp-model-row > summary .muted { flex: 1; }
-.omp-model-row > .field-grid { margin-top: 12px; }
 .omp-yaml-editor { min-height: 520px; line-height: 1.55; }
-@media (max-width: 760px) {
-  .omp-role-row { grid-template-columns: 1fr; }
-  .omp-role-controls { flex-wrap: wrap; }
-  .omp-role-controls .form-select { width: 100%; }
-}

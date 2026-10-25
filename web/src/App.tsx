@@ -28,18 +28,19 @@ function parseRoute(hash: string): Route {
   if (seg[0] === 'login' && seg.length === 1) return { name: 'login' };
   if (seg[0] === 'containers' && seg.length === 1) return { name: 'containers' };
   if (seg[0] === 'containers' && seg.length === 2) return { name: 'containerDetail', id: safeDecode(seg[1]) };
-  if (seg[0] === 'catalog' && seg.length === 1) return { name: 'catalog' };
-  if (seg[0] === 'catalog' && seg.length === 2) return { name: 'catalogProfileEditor', id: safeDecode(seg[1]) };
-  if (seg[0] === 'omp' && seg.length === 1) return { name: 'omp' };
-  if (seg[0] === 'omp' && seg.length === 2) return { name: 'ompConfigEditor', id: safeDecode(seg[1]) };
+  if (seg[0] === 'agent-config') {
+    if (seg[1] === 'codex' && seg.length === 2) return { name: 'catalog' };
+    if (seg[1] === 'codex' && seg.length === 3) return { name: 'catalogProfileEditor', id: safeDecode(seg[2]) };
+    if (seg[1] === 'omp' && seg.length === 2) return { name: 'omp' };
+    if (seg[1] === 'omp' && seg.length === 3) return { name: 'ompConfigEditor', id: safeDecode(seg[2]) };
+  }
   if (seg[0] === 'gateway' && seg.length === 1) return { name: 'gateway' };
   return { name: 'notFound', path };
 }
 
 const NAV_ITEMS: Array<{ href: string; label: string; icon: 'server' | 'filter' | 'network' | 'edit' }> = [
   { href: '/containers', label: '容器', icon: 'server' },
-  { href: '/catalog', label: '模型目录', icon: 'filter' },
-  { href: '/omp', label: 'OMP 配置', icon: 'edit' },
+  { href: '/agent-config/codex', label: 'Agent 配置', icon: 'filter' },
   { href: '/gateway', label: '网关', icon: 'network' },
 ];
 
@@ -130,7 +131,18 @@ export default function App() {
           </nav>
         ) : null}
       </header>
-      <main className="main">{page}</main>
+      <main className="main">
+        {route.name === 'catalog' || route.name === 'omp' ? (
+          <div className="page">
+            <h2>Agent 配置</h2>
+            <nav className="omp-tabs" aria-label="Agent">
+              <a className={`omp-tab${route.name === 'catalog' ? ' active' : ''}`} href="#/agent-config/codex">Codex</a>
+              <a className={`omp-tab${route.name === 'omp' ? ' active' : ''}`} href="#/agent-config/omp">OMP</a>
+            </nav>
+          </div>
+        ) : null}
+        {page}
+      </main>
     </div>
   );
 }
@@ -139,8 +151,7 @@ function isActive(route: Route, href: string): boolean {
   const base = `/${href.split('/')[1]}`;
   const routeBase =
     route.name === 'containerDetail' ? '/containers'
-      : route.name === 'catalogProfileEditor' ? '/catalog'
-      : route.name === 'ompConfigEditor' ? '/omp'
+      : route.name === 'catalogProfileEditor' || route.name === 'ompConfigEditor' || route.name === 'catalog' || route.name === 'omp' ? '/agent-config'
       : route.name === 'notFound' ? ''
       : `/${route.name}`;
   return routeBase === base;

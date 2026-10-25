@@ -1,5 +1,4 @@
-// OMP profile, credential-safe export and bounded provider discovery endpoints,
-// plus the per-instance apply/status chain (ADR 0031).
+// OMP profiles, credential-safe export and per-instance apply/status (ADR 0031).
 package http
 
 import (
@@ -63,6 +62,7 @@ func ompViewOf(profile ompconfig.Profile) ompConfigView {
 }
 
 func (s *Server) ompServiceOrError(w http.ResponseWriter) (*ompconfig.Service, bool) {
+	w.Header().Set("Cache-Control", "no-store")
 	if s.omp == nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "OMP configuration unavailable")
 		return nil, false
@@ -79,7 +79,6 @@ func credentialsIncluded(w http.ResponseWriter, r *http.Request) (bool, bool) {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "credentials must be absent or exactly include")
 		return false, false
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	return true, true
 }
 
@@ -141,9 +140,6 @@ func (s *Server) handleGetOMPConfig(w http.ResponseWriter, r *http.Request) {
 		writeMappedAPIError(w, err)
 		return
 	}
-	if include {
-		w.Header().Set("Cache-Control", "no-store")
-	}
 	writeJSON(w, http.StatusOK, ompViewOf(profile))
 }
 
@@ -181,8 +177,6 @@ func (s *Server) handleDeleteOMPConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleExportOMPConfig(w http.ResponseWriter, r *http.Request) {
-	// Export never caches, including error responses.
-	w.Header().Set("Cache-Control", "no-store")
 	service, ok := s.ompServiceOrError(w)
 	if !ok {
 		return
@@ -199,26 +193,6 @@ func (s *Server) handleExportOMPConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, ompViewOf(profile))
-}
-
-func (s *Server) handleDiscoverOMPModels(w http.ResponseWriter, r *http.Request) {
-	service, ok := s.ompServiceOrError(w)
-	if !ok {
-		return
-	}
-	var req struct {
-		ProviderID string `json:"providerId,omitempty"`
-	}
-	if err := decodeOptionalJSON(w, r, &req, maxJSONBodyBytes); err != nil {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid discovery request")
-		return
-	}
-	providerID, models, err := service.DiscoverModels(r.Context(), r.PathValue("configID"), strings.TrimSpace(req.ProviderID))
-	if err != nil {
-		writeMappedAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"providerId": providerID, "models": models})
 }
 
 func (s *Server) handleApplyOMPConfig(w http.ResponseWriter, r *http.Request) {

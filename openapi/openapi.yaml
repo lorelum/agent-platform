@@ -1359,6 +1359,7 @@ paths:
       tags: [omp-configs]
       operationId: listOMPConfigs
       summary: 列出可复用的 OMP 配置（默认脱敏）
+      description: 脱敏列表，Cache-Control 为 no-store。
       responses:
         '200':
           description: 按 name,id 稳定排序
@@ -1378,6 +1379,7 @@ paths:
         configYAML 禁止平台凭据字段；modelsYAML 中 provider/model/modelOverrides 的
         apiKey 与 headers 值只写入集群 Secret，普通存储仅保存脱敏文本。
         id 省略时生成 omp-<12hex>；id 或 name 重复返回 409。
+        已鉴权响应（含失败）均为 Cache-Control: no-store。
       requestBody:
         required: true
         content:
@@ -1415,7 +1417,7 @@ paths:
       summary: 读取 OMP 配置
       description: >-
         默认脱敏（modelsYAML 凭据值为 __AGENTPLATFORM_REDACTED__）。credentials=include
-        受管理鉴权保护返回真实凭据；响应不缓存。任何其他取值返回 400。
+        受管理鉴权保护返回真实凭据；默认与显式读取均为 Cache-Control: no-store。任何其他取值返回 400。
       parameters:
         - name: credentials
           in: query
@@ -1450,6 +1452,7 @@ paths:
       description: >-
         保留未知字段与注释；凭据值写 __AGENTPLATFORM_REDACTED__ 表示沿用原值，
         空串或删除表示清除，未知 sentinel 返回 422。version 自增；已应用实例不变。
+        已鉴权响应（含失败）均为 Cache-Control: no-store。
       requestBody:
         required: true
         content:
@@ -1530,47 +1533,6 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
-        '500':
-          $ref: '#/components/responses/Internal'
-  /v1/omp-configs/{configID}/models:
-    parameters:
-      - name: configID
-        in: path
-        required: true
-        schema:
-          type: string
-    post:
-      tags: [omp-configs]
-      operationId: discoverOMPModels
-      summary: 按已存 provider 直连获取模型名单
-      description: >-
-        只请求配置中的 baseUrl/models（http/https 绝对地址、无 userinfo/redirect、15s、
-        1MiB 上限），不经过平台网关；错误不包含上游响应体或凭据。
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/OMPDiscoveryRequest'
-      responses:
-        '200':
-          description: 排序去重后的模型 id
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OMPDiscoveryResponse'
-        '400':
-          $ref: '#/components/responses/InvalidArgument'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '422':
-          $ref: '#/components/responses/ConfigInvalid'
-        '502':
-          $ref: '#/components/responses/UpstreamBadGateway'
-        '504':
-          $ref: '#/components/responses/UpstreamTimeout'
         '500':
           $ref: '#/components/responses/Internal'
   /v1/containers:
@@ -2192,8 +2154,6 @@ components:
             - CONFIG_INVALID
             - CONFIG_IN_USE
             - CREDENTIALS_UNAVAILABLE
-            - OMP_DISCOVERY_FAILED
-            - OMP_DISCOVERY_TIMEOUT
             - INTERNAL
             - CONFIRM_REQUIRED
             - UPSTREAM_ALIAS_NOT_FOUND
@@ -3166,21 +3126,6 @@ components:
         name: {type: string, minLength: 1, maxLength: 256}
         configYAML: {type: string, minLength: 1}
         modelsYAML: {type: string, minLength: 1}
-    OMPDiscoveryRequest:
-      type: object
-      additionalProperties: false
-      properties:
-        providerId:
-          type: string
-          description: 省略时使用配置中的第一个 provider。
-    OMPDiscoveryResponse:
-      type: object
-      required: [providerId, models]
-      properties:
-        providerId: {type: string}
-        models:
-          type: array
-          items: {type: string}
     OMPApplyRequest:
       type: object
       additionalProperties: false

@@ -78,12 +78,6 @@ func classifyAPIError(err error) (status int, code, message string) {
 	if errors.Is(err, omp.ErrInvalid) {
 		return http.StatusUnprocessableEntity, "CONFIG_INVALID", "OMP configuration is invalid"
 	}
-	if errors.Is(err, omp.ErrDiscoveryTimeout) {
-		return http.StatusGatewayTimeout, "OMP_DISCOVERY_TIMEOUT", "provider model discovery timed out"
-	}
-	if errors.Is(err, omp.ErrDiscovery) {
-		return http.StatusBadGateway, "OMP_DISCOVERY_FAILED", "provider model discovery failed"
-	}
 	if errors.Is(err, resident.ErrRuntimeUnavailable) {
 		return http.StatusServiceUnavailable, "INTERNAL", "runtime integration is unavailable"
 	}

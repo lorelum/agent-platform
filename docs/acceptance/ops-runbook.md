@@ -67,9 +67,7 @@ running 按固定新目标替换；released 只更新目标/模板，保持零�
 
 ### OMP 原生模板与显式应用
 
-控制台「OMP 配置」管理原生 `config.yml` / `models.yml`。表单与 YAML 共用保留注释、未知字段的文档；非法文本时只允许修正文稿，不能用旧解析结果覆盖。新建默认启用 extended context、300000 compaction threshold、soft compaction，并提供 400000 context 的显式模型模板；上游实际模型能力仍由管理员确认。
-
-「导入配置（仅草稿）」读取导出的 JSON 包装（`configYAML` / `modelsYAML` 和可选名称），只载入内存文稿；不会自动保存、应用或改变当前模板 ID。导入非法 YAML 同样阻断表单与保存，须先修正。导出包可能含真实凭据，应按敏感资料管理。
+控制台「Agent 配置 / OMP」直接编辑原生 `config.yml` / `models.yml`，保留原文、注释与未知字段；非法 YAML 禁止保存。新建默认启用 extended context、300000 compaction threshold 与 soft compaction；模型及能力由管理员在 YAML 中配置。角色/provider 表单、模型模板与专用 `/v1/omp-configs/{configID}/models` 发现接口已移除，不保留兼容入口。
 
 每份 YAML 必须是完整输入流中的唯一文档；第二文档（包括空文档或非法文本）整体拒绝，拒绝前不写模板或凭据。注释与块字符串中的 `---` 仍是普通内容，不按文本切割。
 
@@ -77,7 +75,7 @@ running 按固定新目标替换；released 只更新目标/模板，保持零�
 
 固定 OMP 18.12.6 不接受存在但为空的 provider `apiKey`：清空后省略该字段，并移除对应 Secret 值；空 header、未知字段和注释仍保留。模板数据库写入与返回内容读回在同一 SQLite 事务内完成，读回失败先回滚数据库，再恢复旧 Secret；不把已提交后读回失败误作未提交。
 
-保存模板不广播。容器详情「OMP 应用并重载」选择模板，固定版本并更新实例 ConfigMap/Secret；只读投影的双文件到位后，刷新本 daemon 的 OMP provider/cwd 并逐项原生 reload 顶层会话。会中断目标 turn，不重启共享 Paseo/Pod，不自动换模或续跑；逐项结果和目录结果可能部分失败。文件/目录成功不等于推理成功，必要时从原生客户端发起真实请求验证。
+保存模板不广播。在 OMP 条目点击「注入容器」，选择实例、核对绑定快照与应用状态后确认中断，固定版本并更新实例 ConfigMap/Secret。只读投影的双文件到位后，刷新本 daemon 的 OMP provider/cwd 并逐项原生 reload 顶层会话；202 仅为受理。弹窗保留文件、目录与逐会话结果，可能部分失败或未知。不重启共享 Paseo/Pod，不自动换模或续跑；目录成功不等于推理成功。
 
 状态中的 applying/activating 仅表示最近五分钟内已受理、等待完成证据，不证明持久后台任务仍存活。仅有受理审计超过五分钟或时间无法解析时返回 unknown；不自动重放，不证明原操作已停止。CP 中断或终态审计缺失时据此诚实显示未知，若后来有完成证据仍会更新结果。
 文件、枚举、目录刷新与逐会话结果分别判断。枚举失败且会话列表为空不代表“无匹配会话”；即使枚举确认没有目标会话，也不能据此忽略目录刷新失败。
@@ -323,7 +321,7 @@ events --field-selector reason=cert-manager 的事件名`；DNS-01 依赖 Cluste
 - `:8080` 无调用 token，服务三协议及 `/v1/models`；`:8081` 管理鉴权、`:8082` 临时授权不变。不配置常驻 token Secret、env 或 worker provider 接线。
 - 仅获准常驻来源可达 `:8080`。execution Pod 不能访问常驻入口、管理面或直连上游；核对全部暴露路径和匹配的 NetworkPolicy，并实际测试，不能用策略文本代替阻断证据。CP 已不查询常驻数据面，应删除其 `:8080` 放行；替换旧 worker 标签前须同步核对供给侧与有效策略，避免断网或扩大允许集合。
 - 三槽均可为空，管理面仍可用；未配置协议推理返回 `503 protocol_not_configured`。health/probe 仍只代表 Responses，未配置时不探测。静态源同样允许空槽，base/key 须成对。
-- 模型查询统一在目录页，经 `/v1/catalog/upstream-models` 按 alias/protocol 查询，不聚合、不激活组；网关 `/v1/models` 查询协议默认槽。protocol 缺省 Responses，空、未知或重复值拒绝。CP `/v1/gateway/models` 已删除；GitOps 若残留 `CONTROL_PLANE_GATEWAY_DATA_URL`，删除该设置。
+- 模型查询经 `/v1/catalog/upstream-models` 按 alias/protocol 只读，不聚合、不激活组。网关各预置组的「探测目录」复用该接口：Responses/Chat 读取 OpenAI 目录，Messages 读取 Anthropic 目录；超时/分页有界，凭据不回显、不发起推理，失败不回滚默认槽。Responses 健康、配置及手动编辑收在折叠区，未裁剪数据面响应或关键错误。protocol 缺省 Responses，空、未知或重复值拒绝；网关 `/v1/models` 查询协议默认槽。CP `/v1/gateway/models` 已删除；GitOps 若残留 `CONTROL_PLANE_GATEWAY_DATA_URL`，删除该设置。
 - 发布前确认正常 CI release-retag 的目标镜像可拉取及明确操作窗口。已完成 ADR 0019 persist-first 迁移的部署，先升级网关，再升级 CP/UI；回退先 CP/UI，再网关，避免新客户端对旧网关的 protocol 查询被忽略。尚未完成 persist-first 迁移的部署先按该节完成迁移，不混用两个版本边界的顺序。
 - 网关 Recreate 会中断两个数据入口并丢失临时授权。升级前停止受理新 execution，等待在途结束；CP 离线和网关重启故障测试另在获准窗口进行。重启后的旧任务由 CP 按 instanceId 变化停止，不重签。
 - 回退到 Responses 必配的旧网关前，须先配置该槽；回退旧 CP 时同步恢复其8080入站（旧模型代理依赖）。查询失败不阻止保存、切换或推理；核验完成前不要将混版模型查询结果当成有效目录。

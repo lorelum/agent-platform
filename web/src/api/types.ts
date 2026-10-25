@@ -596,12 +596,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 列出可复用的 OMP 配置（默认脱敏） */
+        /**
+         * 列出可复用的 OMP 配置（默认脱敏）
+         * @description 脱敏列表，Cache-Control 为 no-store。
+         */
         get: operations["listOMPConfigs"];
         put?: never;
         /**
          * 创建 OMP 配置（config.yml + models.yml）
-         * @description configYAML 禁止平台凭据字段；modelsYAML 中 provider/model/modelOverrides 的 apiKey 与 headers 值只写入集群 Secret，普通存储仅保存脱敏文本。 id 省略时生成 omp-<12hex>；id 或 name 重复返回 409。
+         * @description configYAML 禁止平台凭据字段；modelsYAML 中 provider/model/modelOverrides 的 apiKey 与 headers 值只写入集群 Secret，普通存储仅保存脱敏文本。 id 省略时生成 omp-<12hex>；id 或 name 重复返回 409。 已鉴权响应（含失败）均为 Cache-Control: no-store。
          */
         post: operations["createOMPConfig"];
         delete?: never;
@@ -621,12 +624,12 @@ export interface paths {
         };
         /**
          * 读取 OMP 配置
-         * @description 默认脱敏（modelsYAML 凭据值为 __AGENTPLATFORM_REDACTED__）。credentials=include 受管理鉴权保护返回真实凭据；响应不缓存。任何其他取值返回 400。
+         * @description 默认脱敏（modelsYAML 凭据值为 __AGENTPLATFORM_REDACTED__）。credentials=include 受管理鉴权保护返回真实凭据；默认与显式读取均为 Cache-Control: no-store。任何其他取值返回 400。
          */
         get: operations["getOMPConfig"];
         /**
          * 保存 OMP 配置（不广播到实例）
-         * @description 保留未知字段与注释；凭据值写 __AGENTPLATFORM_REDACTED__ 表示沿用原值， 空串或删除表示清除，未知 sentinel 返回 422。version 自增；已应用实例不变。
+         * @description 保留未知字段与注释；凭据值写 __AGENTPLATFORM_REDACTED__ 表示沿用原值， 空串或删除表示清除，未知 sentinel 返回 422。version 自增；已应用实例不变。 已鉴权响应（含失败）均为 Cache-Control: no-store。
          */
         put: operations["updateOMPConfig"];
         post?: never;
@@ -656,28 +659,6 @@ export interface paths {
         get: operations["exportOMPConfig"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/omp-configs/{configID}/models": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                configID: string;
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * 按已存 provider 直连获取模型名单
-         * @description 只请求配置中的 baseUrl/models（http/https 绝对地址、无 userinfo/redirect、15s、 1MiB 上限），不经过平台网关；错误不包含上游响应体或凭据。
-         */
-        post: operations["discoverOMPModels"];
         delete?: never;
         options?: never;
         head?: never;
@@ -879,7 +860,7 @@ export interface components {
              * @description control-plane 当前实际发射的错误码；不声明未来能力占位。
              * @enum {string}
              */
-            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "CONFIG_INVALID" | "CONFIG_IN_USE" | "CREDENTIALS_UNAVAILABLE" | "OMP_DISCOVERY_FAILED" | "OMP_DISCOVERY_TIMEOUT" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "CONFIG_INVALID" | "CONFIG_IN_USE" | "CREDENTIALS_UNAVAILABLE" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
             message: string;
             status: number;
             traceId: string;
@@ -1371,14 +1352,6 @@ export interface components {
             name: string;
             configYAML: string;
             modelsYAML: string;
-        };
-        OMPDiscoveryRequest: {
-            /** @description 省略时使用配置中的第一个 provider。 */
-            providerId?: string;
-        };
-        OMPDiscoveryResponse: {
-            providerId: string;
-            models: string[];
         };
         OMPApplyRequest: {
             /** @description 省略时重新应用实例当前快照（需已存在）。 */
@@ -3050,39 +3023,6 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             500: components["responses"]["Internal"];
-        };
-    };
-    discoverOMPModels: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                configID: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: {
-            content: {
-                "application/json": components["schemas"]["OMPDiscoveryRequest"];
-            };
-        };
-        responses: {
-            /** @description 排序去重后的模型 id */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OMPDiscoveryResponse"];
-                };
-            };
-            400: components["responses"]["InvalidArgument"];
-            401: components["responses"]["Unauthorized"];
-            404: components["responses"]["NotFound"];
-            422: components["responses"]["ConfigInvalid"];
-            500: components["responses"]["Internal"];
-            502: components["responses"]["UpstreamBadGateway"];
-            504: components["responses"]["UpstreamTimeout"];
         };
     };
     listContainers: {
