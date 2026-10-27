@@ -51,29 +51,30 @@ export function GatewayUpstreamsTab() {
   return (
     <div className="stack">
       <div className="gateway-toolbar">
-        <span className="muted">
-          {groupsQuery.isPending ? '读取中…' : groupsQuery.data === undefined ? '—' : `${groups.length} 组`}
-        </span>
         <div className="row gateway-toolbar-end">
           <button
             type="button"
-            className="btn btn-ghost btn-small"
+            className="btn btn-ghost btn-icon-only btn-refresh"
+            aria-label="刷新预置组"
+            title="刷新预置组"
             onClick={() => void groupsQuery.refetch()}
             disabled={groupsQuery.isFetching}
           >
-            <Icon name="refresh" size={14} className={groupsQuery.isFetching ? 'spin' : undefined} /> 刷新
+            <Icon name="refresh" size={14} className={groupsQuery.isFetching ? 'spin' : undefined} />
           </button>
-          <button
-            type="button"
-            className="btn btn-primary btn-small"
-            onClick={() => {
-              setNotice(null);
-              setCreating(true);
-            }}
-            disabled={groupsQuery.data === undefined}
-          >
-            <Icon name="plus" size={14} /> 新建预置组
-          </button>
+          {groups.length > 0 || groupsQuery.data === undefined ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-small"
+              onClick={() => {
+                setNotice(null);
+                setCreating(true);
+              }}
+              disabled={groupsQuery.data === undefined}
+            >
+              <Icon name="plus" size={14} /> 新建预置组
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -157,6 +158,7 @@ export function GatewayUpstreamsTab() {
           </table>
         </div>
       )}
+      {groups.length > 0 ? <p className="list-summary">本页 {groups.length} 个预置组</p> : null}
 
       {creating ? (
         <GroupForm mode="create" groups={groups} onClose={() => setCreating(false)} onSaved={onSaved} />

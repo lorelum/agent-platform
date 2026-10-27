@@ -43,14 +43,16 @@ export default function RuntimeAssets() {
       <div className="page-head">
         <h1>运行资产</h1>
         <button
-          className="btn btn-ghost"
+          className="btn btn-ghost btn-icon-only btn-refresh"
+          aria-label="刷新运行资产"
+          title="刷新运行资产"
+          disabled={candidate.isFetching || images.isFetching}
           onClick={() => {
             void candidate.refetch();
             void images.refetch();
           }}
         >
-          <Icon name="refresh" />
-          刷新
+          <Icon name="refresh" className={candidate.isFetching || images.isFetching ? 'spin' : undefined} />
         </button>
       </div>
       <ErrorBanner error={error} />
@@ -58,10 +60,11 @@ export default function RuntimeAssets() {
       <section className="settings-section">
         <div className="section-head">
           <h3>常驻运行组合</h3>
-          <button className="btn btn-primary" onClick={() => setEditingCandidate(true)}>
-            <Icon name="edit" />
-            登记候选
-          </button>
+          {candidate.data || !candidate.isSuccess ? (
+            <button className="btn btn-primary" onClick={() => setEditingCandidate(true)}>
+              <Icon name="edit" /> 登记候选
+            </button>
+          ) : null}
         </div>
         <ErrorBanner error={candidate.error} />
         {candidate.isPending ? (
@@ -109,10 +112,11 @@ export default function RuntimeAssets() {
       <section className="settings-section">
         <div className="section-head">
           <h3>临时执行镜像</h3>
-          <button className="btn" onClick={() => setEditingImage('new')}>
-            <Icon name="plus" />
-            登记镜像
-          </button>
+          {images.data?.items.length !== 0 ? (
+            <button className="btn" onClick={() => setEditingImage('new')}>
+              <Icon name="plus" /> 登记镜像
+            </button>
+          ) : null}
         </div>
         <ErrorBanner error={images.error} />
         {images.isPending ? (

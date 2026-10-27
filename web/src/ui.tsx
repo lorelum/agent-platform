@@ -311,7 +311,7 @@ export function EmptyState({ icon, children }: { icon: IconName; children: React
   return (
     <div className="empty-state">
       <div className="empty-state-icon" aria-hidden="true">
-        <Icon name={icon} size={28} />
+        <Icon name={icon} size={22} />
       </div>
       {children}
     </div>

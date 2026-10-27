@@ -110,9 +110,11 @@ export default function Catalog() {
         <div>
           <h2>Agent 配置</h2>
         </div>
-        <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.codexNew)}>
-          <Icon name="plus" size={15} /> 新建目录
-        </button>
+        {profiles.length > 0 || !profilesQuery.isSuccess ? (
+          <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.codexNew)}>
+            <Icon name="plus" size={15} /> 新建目录
+          </button>
+        ) : null}
       </div>
       <AgentConfigTabs active="codex" />
 
@@ -126,16 +128,15 @@ export default function Catalog() {
             aria-label="搜索模型目录"
           />
         </label>
-        <span className="filter-result">
-          {needle === '' ? `${profiles.length} 个` : `${visible.length} / ${profiles.length} 个`}
-        </span>
         <button
           type="button"
-          className="btn btn-ghost btn-small"
+          className="btn btn-ghost btn-icon-only btn-refresh"
+          aria-label="刷新模型目录"
+          title="刷新模型目录"
           onClick={() => void profilesQuery.refetch()}
           disabled={profilesQuery.isFetching}
         >
-          <Icon name="refresh" size={14} className={profilesQuery.isFetching ? 'spin' : undefined} /> 刷新
+          <Icon name="refresh" size={14} className={profilesQuery.isFetching ? 'spin' : undefined} />
         </button>
       </div>
 
@@ -144,7 +145,7 @@ export default function Catalog() {
 
       {profilesQuery.isPending ? (
         <Loading label="读取模型目录…" />
-      ) : visible.length === 0 ? (
+      ) : profilesQuery.isError && !profilesQuery.data ? null : visible.length === 0 ? (
         <EmptyState icon={profiles.length === 0 ? 'code' : 'search'}>
           <strong>{profiles.length === 0 ? '暂无模型目录' : '没有匹配的目录'}</strong>
           <p>
@@ -229,6 +230,11 @@ export default function Catalog() {
           </table>
         </div>
       )}
+      {visible.length > 0 ? (
+        <p className="list-summary">
+          本页 {visible.length} 个模型目录{needle ? ` · 共 ${profiles.length} 个` : ''}
+        </p>
+      ) : null}
 
       {deleting !== null ? (
         <DeleteProfileDialog

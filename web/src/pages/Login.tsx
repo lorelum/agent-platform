@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate } from 'react-router-dom';
 import { login } from '../api/endpoints';
+import projectLogo from '../assets/project-logo.png';
 import { getSession } from '../auth';
 import { ErrorBanner, Loading } from '../ui';
 
@@ -23,7 +24,7 @@ export default function Login() {
       <section className="login-panel">
         <div className="login-brand">
           <span className="brand-mark">
-            <img src="/project-logo.png" alt="" width={30} height={30} />
+            <img src={projectLogo} alt="" width={30} height={30} />
           </span>
           AgentPlatform
         </div>

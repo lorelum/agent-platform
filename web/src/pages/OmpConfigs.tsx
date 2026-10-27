@@ -39,9 +39,11 @@ export default function OmpConfigs() {
         <div>
           <h2>Agent 配置</h2>
         </div>
-        <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.ompNew)}>
-          <Icon name="plus" size={15} /> 新建配置
-        </button>
+        {configs.length > 0 || !configsQuery.isSuccess ? (
+          <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.ompNew)}>
+            <Icon name="plus" size={15} /> 新建配置
+          </button>
+        ) : null}
       </div>
       <AgentConfigTabs active="omp" />
 
@@ -55,16 +57,15 @@ export default function OmpConfigs() {
             aria-label="搜索 OMP 配置"
           />
         </label>
-        <span className="filter-result">
-          {needle === '' ? `${configs.length} 个` : `${visible.length} / ${configs.length} 个`}
-        </span>
         <button
           type="button"
-          className="btn btn-ghost btn-small"
+          className="btn btn-ghost btn-icon-only btn-refresh"
+          aria-label="刷新 OMP 配置"
+          title="刷新 OMP 配置"
           onClick={() => void configsQuery.refetch()}
           disabled={configsQuery.isFetching}
         >
-          <Icon name="refresh" size={14} className={configsQuery.isFetching ? 'spin' : undefined} /> 刷新
+          <Icon name="refresh" size={14} className={configsQuery.isFetching ? 'spin' : undefined} />
         </button>
       </div>
 
@@ -73,7 +74,7 @@ export default function OmpConfigs() {
 
       {configsQuery.isPending ? (
         <Loading label="正在读取 OMP 配置…" />
-      ) : visible.length === 0 ? (
+      ) : configsQuery.isError && !configsQuery.data ? null : visible.length === 0 ? (
         <EmptyState icon={configs.length === 0 ? 'code' : 'search'}>
           <strong>{configs.length === 0 ? '暂无 OMP 配置' : '没有匹配的配置'}</strong>
           <p>
@@ -148,6 +149,11 @@ export default function OmpConfigs() {
           </table>
         </div>
       )}
+      {visible.length > 0 ? (
+        <p className="list-summary">
+          本页 {visible.length} 个配置{needle ? ` · 共 ${configs.length} 个` : ''}
+        </p>
+      ) : null}
 
       {injecting !== null ? (
         <OmpInjectDialog profile={injecting} onCancel={() => setInjecting(null)} />

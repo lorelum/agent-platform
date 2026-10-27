@@ -10,6 +10,7 @@ import {
   useParams,
 } from 'react-router-dom';
 import Login from './pages/Login';
+import projectLogo from './assets/project-logo.png';
 import { getSession, logout } from './auth';
 import type { IconName } from './ui';
 import { ErrorBanner, Icon, Loading, SelectMenu } from './ui';
@@ -134,7 +135,7 @@ function Shell() {
       <aside className="sidebar" aria-label="主导航">
         <div className="sidebar-brand">
           <span className="brand-mark">
-            <img src="/project-logo.png" alt="" width={30} height={30} />
+            <img src={projectLogo} alt="" width={30} height={30} />
           </span>
           <span className="sidebar-label">AgentPlatform</span>
           <button

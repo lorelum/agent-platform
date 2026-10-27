@@ -125,16 +125,19 @@ export default function Containers() {
         <div className="row">
           <button
             type="button"
-            className="btn btn-ghost"
+            className="btn btn-ghost btn-icon-only btn-refresh"
+            aria-label="刷新环境"
             onClick={() => void pageQuery.refetch()}
             disabled={pageQuery.isFetching}
             title="刷新当前页"
           >
-            <Icon name="refresh" size={14} className={pageQuery.isFetching ? 'spin' : undefined} /> 刷新
+            <Icon name="refresh" size={14} className={pageQuery.isFetching ? 'spin' : undefined} />
           </button>
-          <Link className="btn btn-primary" to="/environments/new">
-            <Icon name="plus" size={14} /> 新建环境
-          </Link>
+          {items.length > 0 || hasFilters || !pageQuery.isSuccess ? (
+            <Link className="btn btn-primary" to="/environments/new">
+              <Icon name="plus" size={14} /> 新建环境
+            </Link>
+          ) : null}
         </div>
       </div>
 
@@ -177,7 +180,6 @@ export default function Containers() {
               <Icon name="x" size={14} /> 清空
             </button>
           ) : null}
-          <span className="muted">{pageQuery.data ? `本页 ${items.length} 个` : '—'}</span>
         </div>
       </div>
 
@@ -231,7 +233,7 @@ export default function Containers() {
           </div>
           <div className="env-pager">
             <span className="muted">
-              第 {pageNumber} 页{pageQuery.isFetching ? ' · 更新中…' : ''}
+              本页 {items.length} 个环境 · 第 {pageNumber} 页{pageQuery.isFetching ? ' · 更新中…' : ''}
             </span>
             <div className="env-pager-actions">
               <button

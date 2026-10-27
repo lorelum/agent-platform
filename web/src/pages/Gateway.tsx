@@ -107,11 +107,13 @@ function RoutesTab() {
       <div className="gateway-toolbar">
         <button
           type="button"
-          className="btn btn-ghost btn-small gateway-toolbar-end"
+          className="btn btn-ghost btn-icon-only btn-refresh gateway-toolbar-end"
+          aria-label="刷新网关配置"
+          title="刷新网关配置"
           onClick={() => void queryClient.invalidateQueries({ queryKey: ['gateway'] })}
           disabled={fetching}
         >
-          <Icon name="refresh" size={14} className={fetching ? 'spin' : undefined} /> 刷新
+          <Icon name="refresh" size={14} className={fetching ? 'spin' : undefined} />
         </button>
       </div>
       {notice !== null ? <InfoBanner title={notice} /> : null}
@@ -615,11 +617,13 @@ function DiagnosticsTab() {
           <div className="row">
             <button
               type="button"
-              className="btn btn-ghost btn-small"
+              className="btn btn-ghost btn-icon-only btn-refresh"
+              aria-label="刷新健康状态"
+              title="刷新健康状态"
               onClick={() => void healthQuery.refetch()}
               disabled={healthQuery.isFetching}
             >
-              <Icon name="refresh" size={14} className={healthQuery.isFetching ? 'spin' : undefined} /> 刷新
+              <Icon name="refresh" size={14} className={healthQuery.isFetching ? 'spin' : undefined} />
             </button>
             <button
               type="button"

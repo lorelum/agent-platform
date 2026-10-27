@@ -39,10 +39,11 @@ export default function ExecutionEnvironments() {
           <h1>任务环境</h1>
           <p>临时执行使用的环境镜像。</p>
         </div>
-        <button className="btn btn-primary" onClick={() => setEditor('new')}>
-          <Icon name="plus" />
-          登记环境
-        </button>
+        {environments.data?.items.length !== 0 ? (
+          <button className="btn btn-primary" onClick={() => setEditor('new')}>
+            <Icon name="plus" /> 登记环境
+          </button>
+        ) : null}
       </div>
       <ErrorBanner error={environments.error} />
       <ErrorBanner error={error} />
@@ -58,12 +59,13 @@ export default function ExecutionEnvironments() {
           />
         </div>
         <button
-          className="btn btn-ghost"
+          className="btn btn-ghost btn-icon-only btn-refresh"
+          aria-label="刷新任务环境"
+          title="刷新任务环境"
           onClick={() => void environments.refetch()}
           disabled={environments.isFetching}
         >
-          <Icon name="refresh" />
-          刷新
+          <Icon name="refresh" className={environments.isFetching ? 'spin' : undefined} />
         </button>
       </div>
       {environments.isPending ? (
@@ -103,9 +105,7 @@ export default function ExecutionEnvironments() {
               </tbody>
             </table>
           </div>
-          <div className="muted">
-            <small>{items.length} 个环境</small>
-          </div>
+          <p className="list-summary">本页 {items.length} 个任务环境</p>
         </>
       ) : !environments.error ? (
         <EmptyState icon={search ? 'search' : 'code'}>
