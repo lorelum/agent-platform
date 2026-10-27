@@ -259,12 +259,8 @@ jobs:
           keep-state: ${{ runner.environment == 'self-hosted' }}
           buildkitd-config: ${{ runner.environment == 'self-hosted' && '.github/buildkitd.toml' || '' }}
 
-      # 缓存 scope 逐镜像独立（#148）：原先三个镜像共用默认 buildkit scope
-      # （同一次 run 里两条 build 打印同一个 gha:<id>，index-buildkit-1-<hash>#N
-      # 已累计到 24），互相挤占。scope 与 push-ghcr 同名才能跨侧复用。
-      # PR 侧 mode=min 是有意取舍：只导出最终镜像层，不导出 builder 中间阶段，
-      # 避免把缓存池撑爆（实测池子 11.20GB / 543 条 > 10GB 上限，持续 LRU 驱逐）；
-      # 托管机仍通过远端缓存复用最终层；自托管机同时保留本地中间层与 blob。
+      # 自托管机只用固定 builder 的本地缓存，避免从 GHA 慢速下载大层。
+      # 托管机按镜像 scope 复用 GHA 缓存；PR mode=min，main mode=max。
       - name: Build control-plane image
         if: needs.verify.outputs.control-plane == 'true'
         uses: docker/build-push-action@v7
@@ -274,8 +270,8 @@ jobs:
           push: false
           load: true
           tags: agent-platform/control-plane:ci
-          cache-from: type=gha,scope=control-plane
-          cache-to: type=gha,scope=control-plane,mode=min
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=control-plane' || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=control-plane,mode=min' || '' }}
 
       # 同一 no-push job 内验证最终 rootfs、1000:1000、CA 与挂载 SQLite/WAL。
       - name: Setup Go for image smoke
@@ -320,8 +316,8 @@ jobs:
           push: false
           load: true
           tags: agent-platform/resident-worker:ci
-          cache-from: type=gha,scope=resident-worker
-          cache-to: type=gha,scope=resident-worker,mode=min
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=resident-worker' || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=resident-worker,mode=min' || '' }}
 
       - name: Build codex-assets image
         if: steps.resident.outputs.build-codex == 'true'
@@ -332,8 +328,8 @@ jobs:
           push: false
           load: true
           tags: agent-platform/codex-assets:ci
-          cache-from: type=gha,scope=codex-assets
-          cache-to: type=gha,scope=codex-assets,mode=min
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=codex-assets' || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=codex-assets,mode=min' || '' }}
 
       - name: Build omp-assets image
         if: steps.resident.outputs.build-omp == 'true'
@@ -344,8 +340,8 @@ jobs:
           push: false
           load: true
           tags: agent-platform/omp-assets:ci
-          cache-from: type=gha,scope=omp-assets
-          cache-to: type=gha,scope=omp-assets,mode=min
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets' || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets,mode=min' || '' }}
 
       - name: Smoke resident delivery
         if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
@@ -366,8 +362,8 @@ jobs:
           file: deploy/platform/Dockerfile.llm-gateway-v2
           push: false
           tags: agent-platform/llm-gateway-v2:ci
-          cache-from: type=gha,scope=llm-gateway-v2
-          cache-to: type=gha,scope=llm-gateway-v2,mode=min
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=llm-gateway-v2' || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=llm-gateway-v2,mode=min' || '' }}
 
       - name: Build pi-runtime image
         if: needs.verify.outputs.pi-runtime == 'true'
@@ -378,8 +374,8 @@ jobs:
           push: false
           load: true
           tags: agent-platform/pi-runtime:ci
-          cache-from: type=gha,scope=pi-runtime
-          cache-to: type=gha,scope=pi-runtime,mode=min
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=pi-runtime' || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=pi-runtime,mode=min' || '' }}
 
       # 把运行时注入 Node 22 / glibc 任务镜像，在 非 root + drop ALL + 只读根文件系统 下
       # 对模拟模型端点跑 Pi 工具调用、--session 恢复、musl 失败可区分（不调用真实模型）
@@ -479,8 +475,8 @@ jobs:
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/control-plane:main
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/control-plane:sha-${{ env.SHORT_SHA }}
-          cache-from: type=gha,scope=control-plane
-          cache-to: type=gha,scope=control-plane,mode=max
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=control-plane' || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=control-plane,mode=max' || '' }}
 
       - name: Alias control-plane sha tag (no rebuild)
         if: needs.verify.outputs.control-plane != 'true'
@@ -510,8 +506,8 @@ jobs:
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/resident-worker:main
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/resident-worker:sha-${{ env.SHORT_SHA }}
-          cache-from: type=gha,scope=resident-worker
-          cache-to: type=gha,scope=resident-worker,mode=max
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=resident-worker' || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=resident-worker,mode=max' || '' }}
 
       - name: Alias resident-worker sha tag (no rebuild)
         if: needs.verify.outputs.resident-worker != 'true'
@@ -532,8 +528,8 @@ jobs:
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/codex-assets:main
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/codex-assets:sha-${{ env.SHORT_SHA }}
-          cache-from: type=gha,scope=codex-assets
-          cache-to: type=gha,scope=codex-assets,mode=max
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=codex-assets' || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=codex-assets,mode=max' || '' }}
 
       - name: Alias codex-assets sha tag (no rebuild)
         if: needs.verify.outputs.codex-assets != 'true'
@@ -554,8 +550,8 @@ jobs:
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/omp-assets:main
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/omp-assets:sha-${{ env.SHORT_SHA }}
-          cache-from: type=gha,scope=omp-assets
-          cache-to: type=gha,scope=omp-assets,mode=max
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets' || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets,mode=max' || '' }}
 
       - name: Alias omp-assets sha tag (no rebuild)
         if: needs.verify.outputs.omp-assets != 'true'
@@ -576,8 +572,8 @@ jobs:
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/llm-gateway-v2:main
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/llm-gateway-v2:sha-${{ env.SHORT_SHA }}
-          cache-from: type=gha,scope=llm-gateway-v2
-          cache-to: type=gha,scope=llm-gateway-v2,mode=max
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=llm-gateway-v2' || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=llm-gateway-v2,mode=max' || '' }}
 
       - name: Alias llm-gateway-v2 sha tag (no rebuild)
         if: needs.verify.outputs.llm-gateway-v2 != 'true'
@@ -604,8 +600,8 @@ jobs:
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/pi-runtime:main
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/pi-runtime:sha-${{ env.SHORT_SHA }}
-          cache-from: type=gha,scope=pi-runtime
-          cache-to: type=gha,scope=pi-runtime,mode=max
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=pi-runtime' || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=pi-runtime,mode=max' || '' }}
 
       - name: Alias pi-runtime sha tag (no rebuild)
         if: needs.verify.outputs.pi-runtime != 'true'
