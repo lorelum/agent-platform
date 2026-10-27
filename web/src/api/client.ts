@@ -1,12 +1,4 @@
-// API 客户端层（#137）：fetch wrapper——Bearer token 注入 + 统一错误解析。
-//
-// 响应解析纪律（按端点区分，不统一按 JSON 处理；具体见 endpoints.ts）：
-// - 204 无 body 不得调用 response.json()（login / profile delete）
-// - logs 为 text/plain，用 response.text()
-// - gateway health 的 503 仍解析 body（GatewayHealthView 脱敏详情）
-// - 其余错误统一按 ErrorResponse {error:{code,message,traceId}} 解析呈现
-import { clearToken, getStoredToken } from '../auth';
-import { navigate } from '../router';
+// Responses retain endpoint-specific parsing: JSON, 204, logs, and health.
 import type { components } from './types';
 
 export type Schemas = components['schemas'];
@@ -55,23 +47,16 @@ export function errorFromBody(res: Response, body: unknown): ApiError {
     }
     if (typeof body.error.traceId === 'string') traceId = body.error.traceId;
   }
-  if (code === 'GATEWAY_CONFIG_WRITE_UNKNOWN') message = '保存结果未知：实际配置可能已变更。草稿已保留，请刷新核验，不要自动重试。';
+  if (code === 'GATEWAY_CONFIG_WRITE_UNKNOWN')
+    message = '保存结果未知：实际配置可能已变更。草稿已保留，请刷新核验，不要自动重试。';
   return new ApiError(res.status, code, message, traceId);
 }
 
-/**
- * 带 Bearer 注入的底层 fetch。不解析、不抛 HTTP 错——解析纪律由调用方
- * （endpoints.ts）按端点选择。唯一例外：401 时清凭证并跳登录页
- * （token 失效没有留在受保护页面的意义），随后仍返回响应供调用方呈现错误。
- */
+/** Cookie authentication stays same-origin; a 401 clears all cached private data. */
 export async function authedFetch(path: string, init?: RequestInit): Promise<Response> {
-  const token = getStoredToken();
-  const headers = new Headers(init?.headers);
-  if (token) headers.set('Authorization', `Bearer ${token}`);
-  const res = await fetch(path, { cache: 'no-store', ...init, headers });
+  const res = await fetch(path, { cache: 'no-store', credentials: 'same-origin', ...init });
   if (res.status === 401) {
-    clearToken();
-    navigate('/login');
+    window.dispatchEvent(new Event('ap-session-expired'));
   }
   return res;
 }

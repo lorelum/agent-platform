@@ -210,6 +210,37 @@ func TestGetCatalogActivationRoute(t *testing.T) {
 	}
 }
 
+func TestCatalogOperationIDIsStrict(t *testing.T) {
+	op := &httpFakeOperator{}
+	reg := &httpFakeRegistrar{}
+	s, store := newCreatorTestServer(t, op, reg)
+	ctx := context.Background()
+	if err := createHTTPFixtureContainer(store, ctx, &storage.Container{ID: "c-run", Name: "r", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	put := func(id, action, detail string) {
+		t.Helper()
+		if err := store.AppendAuditLog(ctx, &storage.AuditLog{ID: id, Who: "admin", Action: action, Target: "container:c-run", DetailJSON: detail}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("op-a", "container.catalog.accepted", `{"profile":"prof-a","operationId":"op-a"}`)
+	put("op-b", "container.catalog.accepted", `{"profile":"prof-b","operationId":"op-b"}`)
+	put("op-b-done", "container.catalog.activated", `{"profile":"prof-b","operationId":"op-b","result":{"catalogSHA256":"h","file":{"status":"succeeded"},"discovery":{"status":"succeeded"},"directories":[{"cwd":"/workspace","status":"succeeded"}],"sessions":[]}}`)
+
+	rec := doReq(t, s.Handler(), "GET", "/v1/containers/c-run/catalog-profile?operationId=op-a", "test-token")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"activating"`) || !strings.Contains(rec.Body.String(), "prof-a") || strings.Contains(rec.Body.String(), "prof-b") {
+		t.Fatalf("op-a must not borrow op-b: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-run/catalog-profile?operationId=op-b", "test-token")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"activated"`) || !strings.Contains(rec.Body.String(), `"operationId":"op-b"`) {
+		t.Fatalf("op-b=%d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, s.Handler(), "GET", "/v1/containers/c-run/catalog-profile?operationId=missing", "test-token"); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown operation=%d %s", rec.Code, rec.Body.String())
+	}
+}
+
 // protocol 查询参数（#266）：CP 缺省 responses，显式值经真实 gatewayclient 原样到达网关；
 // 重复或空值在边界拒绝，网关零触达。
 func TestUpstreamModelsProtocolForwarding(t *testing.T) {

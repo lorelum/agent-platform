@@ -244,6 +244,13 @@ func (s *Store) ListOMPConfigs(ctx context.Context) ([]OMPConfig, error) {
 	return profiles, nil
 }
 
+// LatestOMPActivationByOperation returns only the audit chain carrying the exact
+// operationId; an unknown id must not fall back to another operation window.
+func (s *Store) LatestOMPActivationByOperation(ctx context.Context, containerID, operationID string) (CatalogActivationRecord, bool, error) {
+	return s.activationByOperation(ctx, containerID, operationID,
+		"container.omp.accepted", "container.omp.activated", "container.omp.failed")
+}
+
 // LatestOMPActivation returns the newest applied-configuration audit event for a
 // container (accepted/activated/failed). Ordering mirrors LatestCatalogActivation.
 func (s *Store) LatestOMPActivation(ctx context.Context, containerID string) (CatalogActivationRecord, bool, error) {

@@ -445,7 +445,7 @@ func TestApplyOMPConfigRevealsStatusAndRejectsCodexOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForStatus(t, store, codex.ID, "running")
-	if _, err := creator.ApplyOMPConfig(ctx, codex.ID, ""); !errors.Is(err, storage.ErrInvalid) {
+	if _, err := creator.ApplyOMPConfig(ctx, codex.ID, "", "op-test"); !errors.Is(err, storage.ErrInvalid) {
 		t.Fatalf("codex-only apply admitted: %v", err)
 	}
 	created, _, err := creator.Submit(ctx, CreateRequest{Name: "omp-apply", Framework: "codex", Agents: []string{"codex", "omp"}, OMPConfigID: profile.ID})
@@ -453,7 +453,7 @@ func TestApplyOMPConfigRevealsStatusAndRejectsCodexOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForStatus(t, store, created.ID, "running")
-	accepted, err := creator.ApplyOMPConfig(ctx, created.ID, "")
+	accepted, err := creator.ApplyOMPConfig(ctx, created.ID, "", "op-test")
 	if err != nil || accepted.ConfigID != profile.ID {
 		t.Fatalf("apply=%+v err=%v", accepted, err)
 	}
@@ -479,7 +479,7 @@ func TestApplyOMPConfigRevealsStatusAndRejectsCodexOnly(t *testing.T) {
 		t.Fatalf("apply secret=%q err=%v", exact, err)
 	}
 	second, _ := service.Create(ctx, ompconfig.WriteRequest{Name: "two", ConfigYAML: "b: 2\n", ModelsYAML: strings.Replace(residentModelsYAML, "synthetic-resident-credential", "synthetic-new-credential", 1)})
-	if _, err := creator.ApplyOMPConfig(ctx, created.ID, second.ID); err != nil {
+	if _, err := creator.ApplyOMPConfig(ctx, created.ID, second.ID, "op-update"); err != nil {
 		t.Fatal(err)
 	}
 	if exact, err := service.ReadInstanceModels(ctx, created.ID); err != nil || !strings.Contains(string(exact), "synthetic-new-credential") {

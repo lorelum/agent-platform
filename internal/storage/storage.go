@@ -348,6 +348,11 @@ func validateResourcesJSON(raw string) error {
 	}
 	return nil
 }
+// IsValidContainerStatus 供 HTTP 列表过滤校验，避免把未知状态当作空结果。
+func IsValidContainerStatus(status string) bool {
+	return validateContainerStatus(status) == nil
+}
+
 func validateContainerStatus(status string) error {
 	// deleting/failed are lifecycle vocabulary reserved for M2-e; a1 stores
 	// them defensively but does not implement their transition rules.
@@ -609,8 +614,26 @@ func decodeContainerCursor(token string) (containerCursor, error) {
 	return cursor, nil
 }
 
-// ListContainersPage 按 created_at,id 稳定排序返回容器分页。
+// ContainerListFilter 是列表服务端过滤条件；在游标分页之前应用，调用方
+// 每一页都必须重复携带相同过滤值。
+type ContainerListFilter struct {
+	// Query 对 name 与 id 做大小写不敏感子串匹配。
+	Query string
+	// Status 精确匹配容器状态；空值不过滤。
+	Status string
+	// Agent 精确匹配实例固定组合中实际存在的 agent（refs.combination.agents）。
+	Agent string
+}
+
+// ListContainersPage 按 created_at,id 稳定排序返回容器分页（无过滤）。
 func (s *Store) ListContainersPage(ctx context.Context, pageToken string, pageSize int) (ContainerPage, error) {
+	return s.ListContainersPageFiltered(ctx, ContainerListFilter{}, pageToken, pageSize)
+}
+
+// ListContainersPageFiltered 在同一页查询中应用 q/status/agent 过滤，避免
+// 先分页再过滤导致的漏项与额外查询。游标语义保持 created_at,id 不变，
+// 旧 page_token 继续可用。
+func (s *Store) ListContainersPageFiltered(ctx context.Context, filter ContainerListFilter, pageToken string, pageSize int) (ContainerPage, error) {
 	if pageSize == 0 {
 		pageSize = DefaultContainerPageSize
 	}
@@ -621,12 +644,36 @@ func (s *Store) ListContainersPage(ctx context.Context, pageToken string, pageSi
 	if err != nil {
 		return ContainerPage{}, err
 	}
-	query := containerSelect + ` ORDER BY created_at, id LIMIT ?`
-	args := []any{pageSize + 1}
-	if cursor.CreatedAt != "" {
-		query = containerSelect + ` WHERE (created_at > ? OR (created_at = ? AND id > ?)) ORDER BY created_at, id LIMIT ?`
-		args = []any{cursor.CreatedAt, cursor.CreatedAt, cursor.ID, pageSize + 1}
+	conditions := make([]string, 0, 4)
+	args := make([]any, 0, 8)
+	if filter.Query != "" {
+		conditions = append(conditions, `(instr(lower(name), lower(?)) > 0 OR instr(lower(id), lower(?)) > 0)`)
+		args = append(args, filter.Query, filter.Query)
 	}
+	if filter.Status != "" {
+		conditions = append(conditions, `status = ?`)
+		args = append(args, filter.Status)
+	}
+	if filter.Agent != "" {
+		conditions = append(conditions, `EXISTS (
+			SELECT 1 FROM json_each(
+				CASE WHEN json_valid(k8s_refs_json) THEN k8s_refs_json ELSE '{}' END,
+				'$.combination.agents'
+			) AS installed_agent
+			WHERE installed_agent.key = ?
+		)`)
+		args = append(args, filter.Agent)
+	}
+	if cursor.CreatedAt != "" {
+		conditions = append(conditions, `(created_at > ? OR (created_at = ? AND id > ?))`)
+		args = append(args, cursor.CreatedAt, cursor.CreatedAt, cursor.ID)
+	}
+	query := containerSelect
+	if len(conditions) > 0 {
+		query += ` WHERE ` + strings.Join(conditions, ` AND `)
+	}
+	query += ` ORDER BY created_at, id LIMIT ?`
+	args = append(args, pageSize+1)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return ContainerPage{}, fmt.Errorf("list containers page: %w", err)
@@ -1031,6 +1078,42 @@ type CatalogActivationRecord struct {
 	Action     string
 	DetailJSON string
 	CreatedAt  string
+}
+
+// activationByOperation 只返回 detail_json 中精确携带该 operationId 的审计，
+// 避免把同一容器另一个操作窗口的终态误报给调用方。actions 仅由包内常量传入。
+func (s *Store) activationByOperation(ctx context.Context, containerID, operationID string, actions ...string) (CatalogActivationRecord, bool, error) {
+	if operationID == "" {
+		return CatalogActivationRecord{}, false, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(actions)), ",")
+	query := `SELECT action, COALESCE(detail_json,''), created_at FROM audit_logs
+		WHERE target = ? AND action IN (` + placeholders + `)
+		  AND json_valid(detail_json)
+		  AND json_extract(detail_json, '$.operationId') = ?
+		ORDER BY created_at DESC, rowid DESC LIMIT 1`
+	args := make([]any, 0, len(actions)+2)
+	args = append(args, "container:"+containerID)
+	for _, action := range actions {
+		args = append(args, action)
+	}
+	args = append(args, operationID)
+	var rec CatalogActivationRecord
+	err := s.db.QueryRowContext(ctx, query, args...).
+		Scan(&rec.Action, &rec.DetailJSON, &rec.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CatalogActivationRecord{}, false, nil
+	}
+	if err != nil {
+		return CatalogActivationRecord{}, false, fmt.Errorf("activation by operation: %w", err)
+	}
+	return rec, true, nil
+}
+
+// LatestCatalogActivationByOperation 取指定 operationId 的 catalog 激活链审计。
+func (s *Store) LatestCatalogActivationByOperation(ctx context.Context, containerID, operationID string) (CatalogActivationRecord, bool, error) {
+	return s.activationByOperation(ctx, containerID, operationID,
+		"container.catalog.accepted", "container.catalog.activated", "container.catalog.failed")
 }
 
 // LatestCatalogActivation 取容器最近一条激活链审计（accepted/activated/failed

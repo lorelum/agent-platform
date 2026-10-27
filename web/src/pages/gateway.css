@@ -1,0 +1,164 @@
+/* 模型网关页面私有样式；通用布局、表格、按钮与表单来自 styles.css。 */
+
+.gateway-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-height: 32px;
+}
+
+.gateway-toolbar-end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.gateway-protocol {
+  font-weight: 500;
+}
+
+.gateway-address {
+  overflow-wrap: anywhere;
+}
+
+.gateway-fingerprint {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.gateway-actions {
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  gap: 2px;
+}
+
+.gateway-danger {
+  color: var(--danger, #c1393e);
+}
+
+.gateway-danger:hover:not(:disabled) {
+  color: var(--danger, #c1393e);
+}
+
+.gateway-row-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--danger, #c1393e);
+  font-size: 12px;
+}
+
+.gateway-status-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.gateway-detail,
+.gateway-note {
+  color: var(--muted, #73757d);
+  font-size: 12px;
+}
+
+.gateway-detail {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+
+.gateway-note {
+  margin: 0;
+}
+
+.gateway-error-text {
+  margin-top: 10px;
+  color: var(--danger, #c1393e);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.gateway-notice {
+  align-items: flex-start;
+}
+
+.gateway-notice > .btn {
+  margin-left: auto;
+}
+
+.gateway-failures {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.gateway-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.gateway-check input {
+  width: 15px;
+  height: 15px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--text, #202125);
+}
+
+/* 写结果未知时的显式读取/对照区 */
+.gateway-unknown {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border, #e7e7eb);
+  border-radius: 9px;
+  background: var(--surface, #f7f7f8);
+}
+
+.gateway-compare {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 16px;
+  width: 100%;
+  font-size: 12px;
+}
+
+.gateway-compare > span:nth-child(odd) {
+  color: var(--muted, #73757d);
+}
+
+.gateway-compare > span:nth-child(even) {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .gateway-toolbar-end {
+    margin-left: 0;
+  }
+
+  .gateway-actions {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
+  .gateway-compare {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+
+  .gateway-compare > span:nth-child(even) {
+    margin-bottom: 4px;
+  }
+}

@@ -400,6 +400,74 @@ func TestContainerPagination(t *testing.T) {
 	}
 }
 
+func TestContainerPaginationFilters(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	if err := s.CreateFrameworkImage(ctx, &FrameworkImage{Framework: "omp", Repository: "ghcr.io/example/omp-worker", Tag: "baseline-v2.15"}); err != nil {
+		t.Fatal(err)
+	}
+	refs := func(agents ...string) string {
+		combination := ResidentCombination{Agents: make(map[string]ResidentImage, len(agents))}
+		for _, agent := range agents {
+			combination.Agents[agent] = ResidentImage{Repository: "repo", Tag: "tag"}
+		}
+		raw, err := json.Marshal(K8sRefs{Combination: &combination})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	for _, c := range []Container{
+		{ID: "c1", Name: "alpha-one", Framework: "omp", K8sRefsJSON: refs("codex")},
+		{ID: "c2", Name: "beta-two", Framework: "omp", K8sRefsJSON: refs("codex", "omp")},
+		{ID: "c3", Name: "alpha-three", Framework: "omp", K8sRefsJSON: refs("omp")},
+	} {
+		if err := s.CreateContainer(ctx, &c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetContainerFailure(ctx, "c3", FailureReasonProvisionFailed); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name   string
+		filter ContainerListFilter
+		want   []string
+	}{
+		{"query", ContainerListFilter{Query: "ALPHA"}, []string{"c1", "c3"}},
+		{"agent", ContainerListFilter{Agent: "omp"}, []string{"c2", "c3"}},
+		{"status", ContainerListFilter{Status: "failed"}, []string{"c3"}},
+		{"combined", ContainerListFilter{Query: "alpha", Agent: "omp"}, []string{"c3"}},
+	}
+	for _, tc := range cases {
+		page, err := s.ListContainersPageFiltered(ctx, tc.filter, "", 10)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		got := make([]string, 0, len(page.Items))
+		for _, item := range page.Items {
+			got = append(got, item.ID)
+		}
+		if len(got) != len(tc.want) {
+			t.Fatalf("%s ids=%v want=%v", tc.name, got, tc.want)
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Fatalf("%s ids=%v want=%v", tc.name, got, tc.want)
+			}
+		}
+	}
+
+	first, err := s.ListContainersPageFiltered(ctx, ContainerListFilter{Query: "alpha"}, "", 1)
+	if err != nil || len(first.Items) != 1 || first.Items[0].ID != "c1" || first.NextPageToken == "" {
+		t.Fatalf("first filtered page=%+v err=%v", first, err)
+	}
+	second, err := s.ListContainersPageFiltered(ctx, ContainerListFilter{Query: "alpha"}, first.NextPageToken, 1)
+	if err != nil || len(second.Items) != 1 || second.Items[0].ID != "c3" || second.NextPageToken != "" {
+		t.Fatalf("second filtered page=%+v err=%v", second, err)
+	}
+}
+
 func TestDesiredConfigCAS(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()

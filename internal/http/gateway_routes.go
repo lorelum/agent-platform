@@ -208,10 +208,8 @@ func (s *Server) logGatewayError(operation string, err error) {
 	}
 }
 
-// handlePutGatewayUpstreamGroup 建/整体替换一个预置上游组（#156）：值经本层转发给
-// 网关管理面写 Secret 的预置组键——与手输上游 PUT /v1/gateway/config 同一条信任边界
-// （明文只过转发，控制面不落库、不回显；日志与审计只写 baseURL 与指纹）。
-func (s *Server) handlePutGatewayUpstreamGroup(w http.ResponseWriter, r *http.Request) {
+// Preset values are forwarded to the gateway, never persisted or echoed by CP.
+func (s *Server) handleWriteGatewayUpstreamGroup(w http.ResponseWriter, r *http.Request) {
 	gw, ok := s.gatewayClientOrError(w)
 	if !ok {
 		return
@@ -221,27 +219,37 @@ func (s *Server) handlePutGatewayUpstreamGroup(w http.ResponseWriter, r *http.Re
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "alias must match ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ (<=63 chars)")
 		return
 	}
-	var req gatewayclient.UpstreamGroupPut
+	var req gatewayclient.UpstreamGroupUpdate
 	if err := decodeLimitedJSON(w, r, &req, gatewayclient.MaxConfigBodyBytes); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid upstream group request")
 		return
 	}
-	if req.BaseURL == "" || req.APIKey == "" {
+	if r.Method == http.MethodPost && (req.BaseURL == nil || req.APIKey == nil) {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "baseURL and apiKey are both required")
 		return
 	}
-	view, err := gw.PutUpstreamGroup(r.Context(), alias, req.BaseURL, req.APIKey)
+	var view gatewayclient.UpstreamGroupView
+	var err error
+	status := http.StatusOK
+	action := "gateway.upstream.update"
+	if r.Method == http.MethodPost {
+		view, err = gw.CreateUpstreamGroup(r.Context(), alias, *req.BaseURL, *req.APIKey)
+		status = http.StatusCreated
+		action = "gateway.upstream.create"
+	} else {
+		view, err = gw.UpdateUpstreamGroup(r.Context(), alias, req)
+	}
 	if err != nil {
-		s.logGatewayError("put gateway upstream group", err)
+		s.logGatewayError("write gateway upstream group", err)
 		writeMappedAPIError(w, err)
 		return
 	}
-	s.recordAudit(r.Context(), "gateway.upstream.put", "gateway", map[string]any{
+	s.recordAudit(r.Context(), action, "gateway", map[string]any{
 		"alias":       view.Alias,
 		"fingerprint": view.KeyFingerprint,
 		"upstream":    safeGatewayHost(view.BaseURL),
 	})
-	writeJSON(w, http.StatusOK, view)
+	writeJSON(w, status, view)
 }
 
 // handleDeleteGatewayUpstreamGroup 删除一个预置上游组（#156）。引用守卫在本层做

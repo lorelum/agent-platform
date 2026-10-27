@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -85,7 +86,7 @@ func TestControlPlaneImage(t *testing.T) {
 		if _, err := archive.Seek(0, io.SeekStart); err != nil {
 			t.Fatal(err)
 		}
-		foundData, foundCA, foundBinary := false, false, false
+		foundData, foundCA, foundBinary, foundConsole := false, false, false, false
 		tr := tar.NewReader(archive)
 		for {
 			h, err := tr.Next()
@@ -101,6 +102,8 @@ func TestControlPlaneImage(t *testing.T) {
 				t.Errorf("development artifact in final image: %s", name)
 			}
 			switch name {
+			case "app/console/index.html":
+				foundConsole = h.Size > 0
 			case "data":
 				foundData = true
 				if h.Uid != 1000 || h.Gid != 1000 || h.Mode&0200 == 0 {
@@ -129,8 +132,8 @@ func TestControlPlaneImage(t *testing.T) {
 				}
 			}
 		}
-		if !foundData || !foundCA || !foundBinary {
-			t.Fatalf("missing runtime prerequisites: data=%t CA=%t binary=%t", foundData, foundCA, foundBinary)
+		if !foundData || !foundCA || !foundBinary || !foundConsole {
+			t.Fatalf("missing runtime prerequisites: data=%t CA=%t binary=%t console=%t", foundData, foundCA, foundBinary, foundConsole)
 		}
 	})
 
@@ -192,6 +195,36 @@ func TestControlPlaneImage(t *testing.T) {
 				}
 			}
 			waitReady()
+			addr := strings.TrimSpace(string(docker(t, nil, "port", id, "8080/tcp")))
+			res, err := client.Get("http://" + addr + "/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			page, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+			_ = res.Body.Close()
+			if err != nil || res.StatusCode != http.StatusOK || !strings.Contains(res.Header.Get("Content-Type"), "text/html") {
+				t.Fatalf("console page: status=%d type=%q err=%v", res.StatusCode, res.Header.Get("Content-Type"), err)
+			}
+			script := regexp.MustCompile(`src="(/assets/[^" ]+\.js)"`).FindSubmatch(page)
+			if len(script) != 2 {
+				t.Fatal("console page has no bundled script")
+			}
+			res, err = client.Get("http://" + addr + string(script[1]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = res.Body.Close()
+			if res.StatusCode != http.StatusOK || !strings.Contains(res.Header.Get("Content-Type"), "javascript") {
+				t.Fatalf("console script: status=%d type=%q", res.StatusCode, res.Header.Get("Content-Type"))
+			}
+			res, err = client.Get("http://" + addr + "/v1/auth/session")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = res.Body.Close()
+			if res.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("console bypassed API auth: %d", res.StatusCode)
+			}
 			data := docker(t, nil, "cp", id+":/data/.", "-")
 			type sqliteFile struct {
 				present, writable bool
@@ -261,4 +294,3 @@ func docker(t *testing.T, env []string, args ...string) []byte {
 	}
 	return out
 }
-

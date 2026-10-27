@@ -238,6 +238,34 @@ func TestOMPStatusAggregatesAuditEvidence(t *testing.T) {
 	}
 }
 
+func TestOMPStatusOperationIDIsStrict(t *testing.T) {
+	s, store := newOMPRouteServer(t)
+	ctx := context.Background()
+	if err := store.CreateContainer(ctx, &storage.Container{ID: "ctr-status", Name: "status", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	appendOMPAudit(t, store, "op-a-accepted", "container.omp.accepted", map[string]any{"ompConfigId": "omp-x", "version": 1, "operationId": "op-a"})
+	appendOMPAudit(t, store, "op-b-accepted", "container.omp.accepted", map[string]any{"ompConfigId": "omp-y", "version": 2, "operationId": "op-b"})
+	activation := &omp.Activation{
+		ConfigSHA256: strings.Repeat("a", 64), ModelsSHA256: strings.Repeat("b", 64),
+		File: omp.StageOutcome{Status: "succeeded"}, Discovery: omp.StageOutcome{Status: "succeeded"},
+		Directories: []omp.DirectoryOutcome{{CWD: "/workspace", StageOutcome: omp.StageOutcome{Status: "succeeded"}}},
+	}
+	appendOMPAudit(t, store, "op-b-activated", "container.omp.activated", map[string]any{"ompConfigId": "omp-y", "version": 2, "operationId": "op-b", "result": activation})
+
+	rec := doReq(t, s.Handler(), http.MethodGet, "/v1/containers/ctr-status/omp-config?operationId=op-a", "test-token")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"applying"`) || strings.Contains(rec.Body.String(), "omp-y") {
+		t.Fatalf("op-a must not borrow op-b: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, s.Handler(), http.MethodGet, "/v1/containers/ctr-status/omp-config?operationId=op-b", "test-token")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"activated"`) || !strings.Contains(rec.Body.String(), `"operationId":"op-b"`) {
+		t.Fatalf("op-b=%d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, s.Handler(), http.MethodGet, "/v1/containers/ctr-status/omp-config?operationId=missing", "test-token"); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown operation = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func appendOMPAudit(t *testing.T, store *storage.Store, id, action string, detail map[string]any) {
 	t.Helper()
 	raw, err := json.Marshal(detail)

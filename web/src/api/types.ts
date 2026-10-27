@@ -120,6 +120,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/auth/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 探测当前管理会话 */
+        get: operations["getAuthSession"];
+        put?: never;
+        post?: never;
+        /**
+         * 注销浏览器管理会话
+         * @description 幂等：即使 cookie 已过期/未知也清除浏览器 cookie 并返回 204。 请求携带会话 cookie 时必须带同源 Origin；缺失或跨站的写请求返回 403， 不能被第三方页面注销。
+         */
+        delete: operations["deleteAuthSession"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/gateway/config": {
         parameters: {
             query?: never;
@@ -176,7 +197,7 @@ export interface paths {
         };
         /**
          * 列出预置上游组与某协议槽的生效组（ADR 0021）
-         * @description 结构与错误同 /v1/gateway/upstreams，activeAlias 按该协议槽判定（槽未配置或无匹配为 null）。 读取失败沿用 /v1/gateway/upstreams 的普通远端错误映射，不回落到其它协议。
+         * @description 结构与错误同 /v1/gateway/upstreams；activeAlias 仅在该协议槽唯一匹配时返回，否则为 null。 读取失败沿用 /v1/gateway/upstreams 的普通远端错误映射，不回落到其它协议。
          */
         get: operations["listGatewayProtocolUpstreams"];
         put?: never;
@@ -250,7 +271,7 @@ export interface paths {
         };
         /**
          * 列出预置上游组与当前生效组
-         * @description 经网关管理GET读取脱敏组列表，CP不读上游Secret或直连上游。 安全完整组按alias排序，baseURL为规范origin；activeAlias匹配入口捕获的 实际生效Store快照，同值取最小alias，无快照/无匹配为null，无组为[]。 非约定远端错误返回502 INTERNAL，无CP fallback。 Secret不存在503 UPSTREAM_NOT_CONFIGURED；读取失败503 INTERNAL，超时504 INTERNAL。 管理鉴权/协议错误502 INTERNAL；CP未配置网关503 INTERNAL。
+         * @description 经网关管理GET读取脱敏组列表，CP不读上游Secret或直连上游。 安全完整组按 alias 排序，baseURL 为规范 origin；activeAlias 仅在实际生效 Store 快照与唯一一个组匹配时返回标识；无匹配、多个匹配或无快照为 null。 非约定远端错误返回502 INTERNAL，无CP fallback。 Secret不存在503 UPSTREAM_NOT_CONFIGURED；读取失败503 INTERNAL，超时504 INTERNAL。 管理鉴权/协议错误502 INTERNAL；CP未配置网关503 INTERNAL。
          */
         get: operations["listGatewayUpstreams"];
         put?: never;
@@ -289,12 +310,12 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
+        put?: never;
         /**
-         * 建/整体替换一个预置上游组
-         * @description 值经控制面转发给网关管理面，由网关写入 Secret 的预置组键（key 明文只过 转发路径，不落库、不回显；与 POST /v1/gateway/config 同一条信任边界）。 baseURL 为 origin-only：http 仅接受集群 Service DNS 或部署注入 Service CIDR 内的 ClusterIP，端口 80/3000（无端口等价 80）；https 仅默认/显式 443。 整对值唯一：与另一组 baseURL+key 全等 → 409（报文点名冲突别名）。同值 重复提交幂等。组操作不触碰生效槽：generation 不变、数据面不重载。
+         * 新建预置上游组
+         * @description 值经控制面转发给网关写入 Secret，不落库、不回显。标识已存在返回 409， 不覆盖原组；允许不同标识使用相同凭据。地址仍遵守现有部署网络矩阵。 组操作不触碰生效槽，generation 不变。
          */
-        put: operations["putGatewayUpstreamGroup"];
-        post?: never;
+        post: operations["createGatewayUpstreamGroup"];
         /**
          * 删除一个预置上游组
          * @description 若仍有 catalog profile 的 upstreamAlias 指向该别名 → 409 并点名 profile （先重绑再删）；否则转发网关删除该组两键（幂等：键不存在也成功）。 不触碰生效槽——若删的是当前生效组的源，运行中的上游不受影响，只是生效组 判定变为「无匹配组」。
@@ -302,7 +323,11 @@ export interface paths {
         delete: operations["deleteGatewayUpstreamGroup"];
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * 编辑预置上游组
+         * @description 只更新提供的字段；缺省或 null 保留原值。显式空字符串返回 400。 原 key 在网关内保留，不回传给控制面。组不存在返回 404；不更新生效槽。
+         */
+        patch: operations["updateGatewayUpstreamGroup"];
         trace?: never;
     };
     "/v1/gateway/upstreams/{alias}/rename": {
@@ -672,7 +697,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 容器列表 */
+        /**
+         * 容器列表（服务端过滤后游标分页）
+         * @description q/status/agent 在 created_at,id 游标分页之前生效；翻页时必须重复携带 相同过滤值。每行 agents 只来自已持久化的固定组合，runtime 来自进程内 IPC 注册表，均不触发额外集群调用。
+         */
         get: operations["listContainers"];
         put?: never;
         /** 创建容器 */
@@ -693,8 +721,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * 最近一次 OMP 应用结果
-         * @description 从结构化审计推导；applying 仅表示最近五分钟内已受理、仍等待完成证据。 仅有受理审计超过五分钟或时间不可解析时返回 unknown，不自动重放； unknown 不保证后台操作已经停止，后续完成证据仍可更新结果。 空匹配会话表示为空数组，部分失败与超时/未知分别呈现。
+         * 最近一次或指定 operationId 的 OMP 应用结果
+         * @description 从结构化审计推导；applying 仅表示最近五分钟内已受理、仍等待完成证据。 仅有受理审计超过五分钟或时间不可解析时返回 unknown，不自动重放； unknown 不保证后台操作已经停止，后续完成证据仍可更新结果。 空匹配会话表示为空数组，部分失败与超时/未知分别呈现。 带 operationId 时只读取 detail_json 中精确携带该 ID 的审计， 未知/其他容器的 ID 返回 404，绝不返回另一个操作窗口的结果。
          */
         get: operations["getOMPConfigStatus"];
         put?: never;
@@ -833,7 +861,7 @@ export interface paths {
         };
         /**
          * 激活生效状态回读（审计推导）
-         * @description 从 append-only 审计推导最新观测。none=从未激活，activating=最近五分钟内已受理、等待完成证据， activated=文件、目录及全部目标 reload 已确认，partial=部分失败或跳过， failed=失败，unknown=超时、通道断开或缺少当前证据的历史记录。 result 分别报告文件、枚举、各 cwd 目录及逐会话结果；不证明推理可用。 仅有受理审计超过五分钟或时间不可解析时返回 unknown，不自动重放； unknown 不保证后台操作已经停止，后续完成证据仍可更新结果。
+         * @description 从 append-only 审计推导最新观测。none=从未激活，activating=最近五分钟内已受理、等待完成证据， activated=文件、目录及全部目标 reload 已确认，partial=部分失败或跳过， failed=失败，unknown=超时、通道断开或缺少当前证据的历史记录。 result 分别报告文件、枚举、各 cwd 目录及逐会话结果；不证明推理可用。 仅有受理审计超过五分钟或时间不可解析时返回 unknown，不自动重放； unknown 不保证后台操作已经停止，后续完成证据仍可更新结果。 带 operationId 时只读取精确关联该次操作的审计；未知/其他容器返回 404。
          */
         get: operations["getCatalogActivationStatus"];
         put?: never;
@@ -860,7 +888,7 @@ export interface components {
              * @description control-plane 当前实际发射的错误码；不声明未来能力占位。
              * @enum {string}
              */
-            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "CONFIG_INVALID" | "CONFIG_IN_USE" | "CREDENTIALS_UNAVAILABLE" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "CONFIG_INVALID" | "CONFIG_IN_USE" | "CREDENTIALS_UNAVAILABLE" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
             message: string;
             status: number;
             traceId: string;
@@ -902,7 +930,7 @@ export interface components {
         GatewayUpstreamsView: {
             /** @description 网关筛选的完整合法预置上游组（按别名升序）。每组给规范 origin 与非可逆的 key 指纹——中转站场景 baseURL 恒定、套餐差别只在 key，指纹是界面上 区分与对账的唯一依据；凭据明文不出接口。 */
             groups: components["schemas"]["GatewayUpstreamGroup"][];
-            /** @description 入口捕获的实际网关 Store 快照中所请求的协议槽（/v1/gateway/upstreams 为 responses）与哪个预置组一致；无快照、槽未配置或无匹配为 null。 */
+            /** @description 入口捕获的实际网关 Store 快照与唯一一个组一致时返回标识；无快照、槽未配置、无匹配或多个匹配为 null。 */
             activeAlias: string | null;
         };
         GatewayUpstreamGroup: {
@@ -912,9 +940,13 @@ export interface components {
             /** @description 该组 key 的指纹：原始字节 SHA-256 hex 前 8 位 + "…" + 后 4 位 */
             keyFingerprint: string;
         };
-        GatewayUpstreamGroupPut: {
+        GatewayUpstreamGroupCreate: {
             baseURL: string;
             apiKey: string;
+        };
+        GatewayUpstreamGroupUpdate: {
+            baseURL?: string | null;
+            apiKey?: string | null;
         };
         GatewayUpstreamGroupRename: {
             newAlias: string;
@@ -961,6 +993,10 @@ export interface components {
              * @enum {string|null}
              */
             failureReason?: "image_pull_backoff" | "quota_exceeded" | "pvc_conflict" | "ready_timeout" | "object_missing" | "spec_drift" | "runtime_unavailable" | "provision_failed" | null;
+            /** @description 实例固定组合中实际存在的 agent（已持久化 refs）；尚无固定组合时省略， 不猜测「已安装」状态。 */
+            agents?: string[];
+            /** @description IPC 通道快照（tcp 部署态；stdio/无提供方时省略） */
+            runtime?: components["schemas"]["RuntimeSnapshot"];
         };
         ContainerDetail: components["schemas"]["ContainerSummary"] & {
             /**
@@ -969,10 +1005,13 @@ export interface components {
              */
             version: number;
             resident?: components["schemas"]["ResidentResources"];
-            /** @description IPC 通道快照（tcp 部署态恒有；stdio 本地形态省略） */
-            runtime?: components["schemas"]["RuntimeSnapshot"];
             /** @description 实例已应用的 OMP 内容快照（无快照时省略） */
             omp?: components["schemas"]["OMPAppliedSnapshot"];
+            /**
+             * Format: uri
+             * @description Paseo 暴露面启用且容器 ID 为受支持的 ctr-<hex12> 时派生为 https://ctr-<hex12>.<PaseoDomainSuffix>；未启用或 ID 形态不受支持时省略， 客户端不得自行拼装部署域名。
+             */
+            paseoUrl?: string;
         };
         /** @description 容器的 IPC 通道快照（#88）。以下字段仅描述控制面 ↔ worker 的 IPC 通道维度——healthy 只表示通道可用，不蕴含会话/模型交互可用 （会话交互归 Paseo/原生客户端，控制面不拥有会话治理，见 ADR 0018）； state=unavailable 是展示标签非终态（退避封顶后仍按 cap 周期持续重试）。 */
         RuntimeSnapshot: {
@@ -1284,9 +1323,13 @@ export interface components {
             profileId: string;
             /** @enum {string} */
             status: "accepted";
+            /** @description 本次受理的关联 ID；用于状态查询，不匹配其他操作窗口。 */
+            operationId: string;
         };
         CatalogActivationStatus: {
             containerId: string;
+            /** @description 提供 operationId 查询时回显；精确匹配该次操作，绝不复用其他窗口终态。 */
+            operationId?: string;
             /**
              * @description activated 只表示文件、目录及目标 reload 确认，不证明推理可用；无会话以 sessions 空数组表示
              * @enum {string}
@@ -1364,6 +1407,8 @@ export interface components {
             ompConfigId: string;
             /** Format: int64 */
             version: number;
+            /** @description 本次受理的关联 ID；用于状态查询，不匹配其他操作窗口。 */
+            operationId: string;
         };
         OMPAppliedSnapshot: {
             configId: string;
@@ -1395,6 +1440,8 @@ export interface components {
         };
         OMPApplyStatus: {
             containerId: string;
+            /** @description 提供 operationId 查询时回显；精确匹配该次操作，绝不复用其他窗口终态。 */
+            operationId?: string;
             /**
              * @description activated 表示文件与目录阶段成功且无失败项；无匹配会话以空数组表示， 不视为失败。unknown 表示操作结果无法确认（Pod 保留）。
              * @enum {string}
@@ -1439,6 +1486,15 @@ export interface components {
         };
         /** @description 未认证 */
         Unauthorized: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description 已认证但被拒绝（当前为 cookie 会话的跨站写请求） */
+        Forbidden: {
             headers: {
                 [name: string]: unknown;
             };
@@ -1541,6 +1597,8 @@ export interface components {
         ContainerId: string;
         PageToken: string;
         PageSize: number;
+        /** @description 可选：只查询该次受理的审计链；未知或属于其他容器的 ID 返回 404， 不回退到最近一次操作。 */
+        OperationId: string;
         IdempotencyKey: string;
         GatewayProtocol: "responses" | "chat" | "messages";
     };
@@ -1747,7 +1805,31 @@ export interface operations {
             };
         };
         responses: {
-            /** @description token 校验成功，不回显 token */
+            /** @description token 校验成功，不回显 token。同时设置 HttpOnly 管理会话 cookie `ap_console_session`（SameSite=Strict、Path=/、Max-Age=28800， TLS 或 X-Forwarded-Proto=https 时加 Secure）。脚本可继续使用 Bearer， 忽略该 cookie。 */
+            204: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+        };
+    };
+    getAuthSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已认证（Bearer 或会话 cookie） */
             204: {
                 headers: {
                     "Cache-Control"?: string;
@@ -1755,8 +1837,29 @@ export interface operations {
                 };
                 content?: never;
             };
-            400: components["responses"]["InvalidArgument"];
             401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+        };
+    };
+    deleteAuthSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 会话已失效（若存在）且浏览器 cookie 已清除 */
+            204: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
         };
     };
@@ -2053,7 +2156,7 @@ export interface operations {
             504: components["responses"]["GatewayConfigWriteUnknown"];
         };
     };
-    putGatewayUpstreamGroup: {
+    createGatewayUpstreamGroup: {
         parameters: {
             query?: never;
             header?: never;
@@ -2064,12 +2167,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["GatewayUpstreamGroupPut"];
+                "application/json": components["schemas"]["GatewayUpstreamGroupCreate"];
             };
         };
         responses: {
-            /** @description 已写入（含同值幂等提交） */
-            200: {
+            /** @description 已创建 */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2108,6 +2211,40 @@ export interface operations {
             };
             400: components["responses"]["InvalidArgument"];
             401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            502: components["responses"]["Internal"];
+            503: components["responses"]["Internal"];
+            504: components["responses"]["Internal"];
+        };
+    };
+    updateGatewayUpstreamGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                alias: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatewayUpstreamGroupUpdate"];
+            };
+        };
+        responses: {
+            /** @description 已更新 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayUpstreamGroup"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Conflict"];
             502: components["responses"]["Internal"];
@@ -3030,6 +3167,12 @@ export interface operations {
             query?: {
                 page_token?: components["parameters"]["PageToken"];
                 page_size?: components["parameters"]["PageSize"];
+                /** @description name 或 id 的大小写不敏感子串 */
+                q?: string;
+                /** @description 精确状态过滤；未知值返回 400 */
+                status?: "creating" | "running" | "released" | "deleting" | "failed";
+                /** @description 精确匹配实例固定组合中实际存在的 agent（如 codex、omp） */
+                agent?: string;
             };
             header?: never;
             path?: never;
@@ -3088,7 +3231,10 @@ export interface operations {
     };
     getOMPConfigStatus: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 可选：只查询该次受理的审计链；未知或属于其他容器的 ID 返回 404， 不回退到最近一次操作。 */
+                operationId?: components["parameters"]["OperationId"];
+            };
             header?: never;
             path: {
                 containerId: components["parameters"]["ContainerId"];
@@ -3106,6 +3252,7 @@ export interface operations {
                     "application/json": components["schemas"]["OMPApplyStatus"];
                 };
             };
+            400: components["responses"]["InvalidArgument"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["Internal"];
@@ -3390,7 +3537,10 @@ export interface operations {
     };
     getCatalogActivationStatus: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 可选：只查询该次受理的审计链；未知或属于其他容器的 ID 返回 404， 不回退到最近一次操作。 */
+                operationId?: components["parameters"]["OperationId"];
+            };
             header?: never;
             path: {
                 containerId: components["parameters"]["ContainerId"];
@@ -3408,6 +3558,7 @@ export interface operations {
                     "application/json": components["schemas"]["CatalogActivationStatus"];
                 };
             };
+            400: components["responses"]["InvalidArgument"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];

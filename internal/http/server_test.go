@@ -371,7 +371,6 @@ type fakeGatewayClient struct {
 	gotAlias    string
 	gotProtocol string
 	group       gatewayclient.UpstreamGroupView
-	gotPut      gatewayclient.UpstreamGroupPut
 	gotRename   string
 	gotDelete   string
 	deleteHit   bool
@@ -420,13 +419,15 @@ func (f *fakeGatewayClient) ActivateProtocolUpstream(context.Context, string, st
 	return f.config, f.err
 }
 
-func (f *fakeGatewayClient) PutUpstreamGroup(_ context.Context, alias, baseURL, apiKey string) (gatewayclient.UpstreamGroupView, error) {
+func (f *fakeGatewayClient) CreateUpstreamGroup(_ context.Context, alias, baseURL, apiKey string) (gatewayclient.UpstreamGroupView, error) {
 	f.gotAlias = alias
-	f.gotPut = gatewayclient.UpstreamGroupPut{BaseURL: baseURL, APIKey: apiKey}
 	if f.groupErr != nil {
 		return gatewayclient.UpstreamGroupView{}, f.groupErr
 	}
 	return gatewayclient.UpstreamGroupView{Alias: alias, BaseURL: baseURL, KeyFingerprint: "sha256:aaaaaaaa…bbbb"}, nil
+}
+func (f *fakeGatewayClient) UpdateUpstreamGroup(_ context.Context, alias string, update gatewayclient.UpstreamGroupUpdate) (gatewayclient.UpstreamGroupView, error) {
+	return f.group, f.groupErr
 }
 func (f *fakeGatewayClient) DeleteUpstreamGroup(_ context.Context, alias string) (bool, error) {
 	f.gotAlias = alias

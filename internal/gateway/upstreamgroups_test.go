@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/netip"
-	"strings"
 	"testing"
 	"time"
 )
@@ -41,14 +40,29 @@ func groupFieldsWith(fake *FakeSecretStore) map[string]string {
 	return fields
 }
 
-func TestPutUpstreamGroupIsIdempotentAndKeepsGeneration(t *testing.T) {
+func TestCreateUpstreamGroupDoesNotReplaceExisting(t *testing.T) {
+	fake := NewFakeSecretStore(testFields())
+	store := startTestStore(t, fake)
+	groupFieldsWith(fake)
+	_, err := store.CreateUpstreamGroup(context.Background(), "relay-a", "https://other.example.com", "replacement-key")
+	if !errors.Is(err, ErrUpstreamGroupConflict) {
+		t.Fatalf("create existing alias must conflict: %v", err)
+	}
+	fields := secretFields(t, fake)
+	if string(fields[PresetBaseURLKey("relay-a")]) != "https://relay.example.com" ||
+		string(fields[PresetAPIKeyKey("relay-a")]) != "relay-key-a" {
+		t.Fatal("create replaced the existing group")
+	}
+}
+
+func TestUpstreamGroupUpdateIsIdempotentAndKeepsGeneration(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	store := startTestStore(t, fake)
 	before := store.Load().Generation
 
-	view, err := store.PutUpstreamGroup(context.Background(), "relay-b", "https://relay.example.com", "relay-key-b")
+	view, err := store.CreateUpstreamGroup(context.Background(), "relay-b", "https://relay.example.com", "relay-key-b")
 	if err != nil {
-		t.Fatalf("PutUpstreamGroup: %v", err)
+		t.Fatalf("CreateUpstreamGroup: %v", err)
 	}
 	if view.Alias != "relay-b" || view.BaseURL != "https://relay.example.com" || view.KeyFingerprint != KeyFingerprint("relay-key-b") {
 		t.Fatalf("view = %+v", view)
@@ -62,7 +76,7 @@ func TestPutUpstreamGroupIsIdempotentAndKeepsGeneration(t *testing.T) {
 	}
 
 	rvBefore := secretRV(t, fake)
-	if _, err := store.PutUpstreamGroup(context.Background(), "relay-b", "https://relay.example.com", "relay-key-b"); err != nil {
+	if _, err := store.UpdateUpstreamGroup(context.Background(), "relay-b", nil, nil); err != nil {
 		t.Fatalf("同值重复提交: %v", err)
 	}
 	if rvAfter := secretRV(t, fake); rvAfter != rvBefore {
@@ -70,7 +84,7 @@ func TestPutUpstreamGroupIsIdempotentAndKeepsGeneration(t *testing.T) {
 	}
 }
 
-func TestPutUpstreamGroupEnforcesClusterServiceCIDR(t *testing.T) {
+func TestCreateUpstreamGroupEnforcesClusterServiceCIDR(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	store, err := StartStore(context.Background(), fake, StoreOptions{
 		Matrix:       UpstreamMatrixPolicy{ClusterServiceCIDRs: []netip.Prefix{netip.MustParsePrefix("10.43.0.0/16")}},
@@ -83,62 +97,16 @@ func TestPutUpstreamGroupEnforcesClusterServiceCIDR(t *testing.T) {
 	}
 	t.Cleanup(store.Close)
 
-	view, err := store.PutUpstreamGroup(context.Background(), "relay-ip", "http://10.43.229.28:3000", "relay-key-ip")
+	view, err := store.CreateUpstreamGroup(context.Background(), "relay-ip", "http://10.43.229.28:3000", "relay-key-ip")
 	if err != nil || view.BaseURL != "http://10.43.229.28:3000" {
 		t.Fatalf("ClusterIP :3000 = %+v, %v", view, err)
 	}
-	if _, err := store.PutUpstreamGroup(context.Background(), "relay-bad", "http://10.44.1.2:3000", "relay-key-bad"); !errors.Is(err, ErrUpstreamConfigInvalid) {
+	if _, err := store.CreateUpstreamGroup(context.Background(), "relay-bad", "http://10.44.1.2:3000", "relay-key-bad"); !errors.Is(err, ErrUpstreamConfigInvalid) {
 		t.Fatalf("Service CIDR 外 literal 应拒绝, got %v", err)
 	}
 }
 
-func TestPutUpstreamGroupRejectsEquivalentHosts(t *testing.T) {
-	for _, tc := range []struct {
-		name, stored, candidate string
-	}{
-		{"http 默认端口", "http://RELAY.NS.SVC.:80", "http://relay.ns.svc"},
-		{"http 3000", "http://RELAY.NS.SVC.:3000", "http://relay.ns.svc:3000"},
-		{"https 默认端口", "https://RELAY.EXAMPLE.COM.:443", "https://relay.example.com"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fields := testFields()
-			fields[PresetBaseURLKey("existing")] = tc.stored
-			fields[PresetAPIKeyKey("existing")] = "same-key"
-			fake := NewFakeSecretStore(fields)
-			store, err := StartStore(context.Background(), fake, StoreOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(store.Close)
-			if _, err := store.PutUpstreamGroup(context.Background(), "copy", tc.candidate, "same-key"); !errors.Is(err, ErrUpstreamGroupConflict) {
-				t.Fatalf("等价 host 必须冲突，got %v", err)
-			}
-			if _, exists := secretFields(t, fake)[PresetBaseURLKey("copy")]; exists {
-				t.Fatal("冲突不得写入新组")
-			}
-		})
-	}
-}
-
-func TestPutUpstreamGroupRejectsDuplicatePair(t *testing.T) {
-	fake := NewFakeSecretStore(testFields())
-	store := startTestStore(t, fake)
-	groupFieldsWith(fake)
-
-	_, err := store.PutUpstreamGroup(context.Background(), "relay-c", "https://relay.example.com", "relay-key-a")
-	if !errors.Is(err, ErrUpstreamGroupConflict) {
-		t.Fatalf("同值两组应 409 语义，got %v", err)
-	}
-	if got := string(secretFields(t, fake)[PresetAPIKeyKey("relay-c")]); got != "" {
-		t.Fatalf("冲突时不应写入: %q", got)
-	}
-	// 同 baseURL、不同 key 是合法形态（中转站按 key 区分套餐）
-	if _, err := store.PutUpstreamGroup(context.Background(), "relay-c", "https://relay.example.com", "relay-key-c"); err != nil {
-		t.Fatalf("同站点不同 key 应可建组: %v", err)
-	}
-}
-
-func TestPutUpstreamGroupValidatesValues(t *testing.T) {
+func TestCreateUpstreamGroupValidatesValues(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	store := startTestStore(t, fake)
 
@@ -148,7 +116,7 @@ func TestPutUpstreamGroupValidatesValues(t *testing.T) {
 		"key 含空白":          {"ok-alias", "https://relay.example.com", " k "},
 		"key 为空":           {"ok-alias", "https://relay.example.com", ""},
 	} {
-		if _, err := store.PutUpstreamGroup(context.Background(), tc.alias, tc.baseURL, tc.apiKey); !errors.Is(err, ErrUpstreamConfigInvalid) {
+		if _, err := store.CreateUpstreamGroup(context.Background(), tc.alias, tc.baseURL, tc.apiKey); !errors.Is(err, ErrUpstreamConfigInvalid) {
 			t.Fatalf("%s: 期望 ErrUpstreamConfigInvalid, got %v", name, err)
 		}
 	}
@@ -209,7 +177,7 @@ func TestRenameUpstreamGroupMovesKeysOnce(t *testing.T) {
 		t.Fatalf("改名不应触碰生效槽: generation %d -> %d", generation, got)
 	}
 
-	if _, err := store.PutUpstreamGroup(context.Background(), "relay-b", "https://relay.example.com", "relay-key-b"); err != nil {
+	if _, err := store.CreateUpstreamGroup(context.Background(), "relay-b", "https://relay.example.com", "relay-key-b"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.RenameUpstreamGroup(context.Background(), "relay-pro", "relay-b"); !errors.Is(err, ErrUpstreamGroupConflict) {
@@ -281,7 +249,7 @@ func TestUpstreamGroupLifecycleKeepsActiveSlotIntact(t *testing.T) {
 	groupFieldsWith(fake)
 	before := store.Load()
 
-	if _, err := store.PutUpstreamGroup(context.Background(), "relay-new", "https://relay.example.com", "relay-key-new"); err != nil {
+	if _, err := store.CreateUpstreamGroup(context.Background(), "relay-new", "https://relay.example.com", "relay-key-new"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.RenameUpstreamGroup(context.Background(), "relay-new", "relay-newer"); err != nil {
@@ -302,29 +270,19 @@ func TestUpstreamGroupLifecycleKeepsActiveSlotIntact(t *testing.T) {
 // 手法：MutateBeforePatch 在「读取通过检查之后、PATCH 落盘之前」注入一次外部
 // 写（rv 递增）——前置条件失效 → rvWrite 重读重判 → 守卫在最新字段上重新裁决。
 
-// 窗口内出现同值组：本方写入不得穿透唯一性守卫（旧 best-effort 实现会双双
-// 落盘，activeAlias 判定回到字典序兜底——ADR 0011 决策 3 的不变式被穿透）。
-func TestPutUpstreamGroupConcurrentDuplicateRejected(t *testing.T) {
+func TestCreateUpstreamGroupAliasTakenConcurrently(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	s := startTestStore(t, fake)
 	fake.MutateBeforePatch(map[string]string{
-		PresetBaseURLKey("relay-c"): "https://relay.example.com",
-		PresetAPIKeyKey("relay-c"):  "relay-key-a",
+		PresetBaseURLKey("relay-b"): "https://other.example.com",
+		PresetAPIKeyKey("relay-b"):  "other-key",
 	})
-
-	_, err := s.PutUpstreamGroup(context.Background(), "relay-b", "https://relay.example.com", "relay-key-a")
+	_, err := s.CreateUpstreamGroup(context.Background(), "relay-b", "https://relay.example.com", "relay-key-a")
 	if !errors.Is(err, ErrUpstreamGroupConflict) {
-		t.Fatalf("窗口内出现同值组应 409: %v", err)
+		t.Fatalf("concurrent create must conflict: %v", err)
 	}
-	if !strings.Contains(err.Error(), `"relay-c"`) {
-		t.Fatalf("冲突文案应点名窗口内出现的 relay-c: %v", err)
-	}
-	fields := secretFields(t, fake)
-	if _, ok := fields[PresetBaseURLKey("relay-b")]; ok {
-		t.Fatal("被拒绝的写入不得落盘（relay-b 不应存在）")
-	}
-	if string(fields[PresetAPIKeyKey("relay-c")]) != "relay-key-a" {
-		t.Fatal("外部写入的 relay-c 应保持（重读重判基于它拒绝本方）")
+	if string(secretFields(t, fake)[PresetAPIKeyKey("relay-b")]) != "other-key" {
+		t.Fatal("concurrent create was overwritten")
 	}
 }
 
@@ -387,7 +345,48 @@ func TestRvWriteConflictExhaustionSurfaces409(t *testing.T) {
 	if !errors.Is(err, ErrUpstreamGroupConflict) {
 		t.Fatalf("冲突耗尽应映射为 ErrUpstreamGroupConflict（409）: %v", err)
 	}
-	if !strings.Contains(err.Error(), "重试") {
-		t.Fatalf("文案应提示重试: %v", err)
+}
+
+func TestUpdateUpstreamGroupPreservesOmittedFields(t *testing.T) {
+	for _, tc := range []struct {
+		name, alias       string
+		base, key         *string
+		wantBase, wantKey string
+		wantErr           error
+	}{
+		{"address only", "relay-a", ptr("https://other.example.com"), nil, "https://other.example.com", "relay-key-a", nil},
+		{"key only", "relay-a", nil, ptr("replacement-key"), "https://relay.example.com", "replacement-key", nil},
+		{"empty key", "relay-a", nil, ptr(""), "https://relay.example.com", "relay-key-a", ErrUpstreamConfigInvalid},
+		{"empty address", "relay-a", ptr(""), nil, "https://relay.example.com", "relay-key-a", ErrUpstreamConfigInvalid},
+		{"missing group", "missing", ptr("https://other.example.com"), ptr("replacement-key"), "https://relay.example.com", "relay-key-a", ErrUpstreamAliasNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := NewFakeSecretStore(testFields())
+			store := startTestStore(t, fake)
+			groupFieldsWith(fake)
+			_, err := store.UpdateUpstreamGroup(context.Background(), tc.alias, tc.base, tc.key)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("update error = %v, want %v", err, tc.wantErr)
+			}
+			fields := secretFields(t, fake)
+			if string(fields[PresetBaseURLKey("relay-a")]) != tc.wantBase || string(fields[PresetAPIKeyKey("relay-a")]) != tc.wantKey {
+				t.Fatal("update did not retain the expected address and credential")
+			}
+		})
+	}
+}
+
+func TestUpdateUpstreamGroupRetainsConcurrentKeyRotation(t *testing.T) {
+	fake := NewFakeSecretStore(testFields())
+	store := startTestStore(t, fake)
+	groupFieldsWith(fake)
+	fake.MutateBeforePatch(map[string]string{PresetAPIKeyKey("relay-a"): "rotated-key"})
+	_, err := store.UpdateUpstreamGroup(context.Background(), "relay-a", ptr("https://other.example.com"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := secretFields(t, fake)
+	if string(fields[PresetAPIKeyKey("relay-a")]) != "rotated-key" || string(fields[PresetBaseURLKey("relay-a")]) != "https://other.example.com" {
+		t.Fatal("address update lost the concurrent key rotation")
 	}
 }

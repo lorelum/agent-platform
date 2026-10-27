@@ -11,6 +11,7 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/agents/omp"
 	"github.com/lorelum/agent-platform/internal/ompconfig"
+	"github.com/lorelum/agent-platform/internal/storage"
 )
 
 type ompConfigRequest struct {
@@ -42,11 +43,13 @@ type ompApplyView struct {
 	Status      string `json:"status"`
 	OMPConfigID string `json:"ompConfigId"`
 	Version     int64  `json:"version"`
+	OperationID string `json:"operationId"`
 }
 
 type ompStatusView struct {
 	ContainerID  string          `json:"containerId"`
 	Status       string          `json:"status"`
+	OperationID  string          `json:"operationId,omitempty"`
 	OMPConfigID  string          `json:"ompConfigId,omitempty"`
 	Version      int64           `json:"version,omitempty"`
 	At           string          `json:"at,omitempty"`
@@ -206,32 +209,52 @@ func (s *Server) handleApplyOMPConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	containerID := r.PathValue("containerID")
-	applied, err := s.creator.ApplyOMPConfig(r.Context(), containerID, strings.TrimSpace(req.OMPConfigID))
+	operationID := "op-" + newTraceID()
+	applied, err := s.creator.ApplyOMPConfig(r.Context(), containerID, strings.TrimSpace(req.OMPConfigID), operationID)
 	if err != nil {
 		writeMappedAPIError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, ompApplyView{ContainerID: containerID, Status: "accepted", OMPConfigID: applied.ConfigID, Version: applied.Version})
+	writeJSON(w, http.StatusAccepted, ompApplyView{ContainerID: containerID, Status: "accepted", OMPConfigID: applied.ConfigID, Version: applied.Version, OperationID: operationID})
 }
 
 func (s *Server) handleOMPConfigStatus(w http.ResponseWriter, r *http.Request) {
 	containerID := r.PathValue("containerID")
+	operationID, ok := operationIDQuery(r)
+	if !ok {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid operationId")
+		return
+	}
 	if _, err := s.store.GetContainer(r.Context(), containerID); err != nil {
 		writeMappedAPIError(w, err)
 		return
 	}
-	view := ompStatusView{ContainerID: containerID, Status: "none"}
-	record, found, err := s.store.LatestOMPActivation(r.Context(), containerID)
+	var (
+		record storage.CatalogActivationRecord
+		found  bool
+		err    error
+	)
+	if operationID != "" {
+		record, found, err = s.store.LatestOMPActivationByOperation(r.Context(), containerID, operationID)
+		if err == nil && !found {
+			writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "operation not found")
+			return
+		}
+	} else {
+		record, found, err = s.store.LatestOMPActivation(r.Context(), containerID)
+	}
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "read OMP application status failed")
 		return
 	}
+	view := ompStatusView{ContainerID: containerID, Status: "none", OperationID: operationID}
 	if !found {
 		writeJSON(w, http.StatusOK, view)
 		return
 	}
 	view.At = record.CreatedAt
 	var detail struct {
+		OperationID string          `json:"operationId"`
 		OMPConfigID string          `json:"ompConfigId"`
 		Version     int64           `json:"version"`
 		Result      *omp.Activation `json:"result"`
@@ -240,6 +263,9 @@ func (s *Server) handleOMPConfigStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if json.Unmarshal([]byte(record.DetailJSON), &detail) != nil {
 		detail.Result = nil
+	}
+	if view.OperationID == "" {
+		view.OperationID = detail.OperationID
 	}
 	view.OMPConfigID = detail.OMPConfigID
 	view.Version = detail.Version

@@ -17,9 +17,7 @@ const upstreamReadLimit int64 = 1 << 20
 // anthropicVersion 是 Anthropic 目录请求固定携带的版本头（官方 List Models 示例值）。
 const anthropicVersion = "2023-06-01"
 
-// UpstreamsView：activeAlias 是某一协议槽与哪个预置组取值全等（ADR 0021 §1 按槽判定）。
-// /admin/upstreams 只代表 responses 槽且结构不变（旧 CP 严格解码）；其余槽经
-// /admin/protocols/{protocol}/upstreams 读取同一结构。
+// UpstreamsView identifies an active alias only when exactly one preset matches the slot.
 type UpstreamsView struct {
 	Groups      []UpstreamGroupView `json:"groups"`
 	ActiveAlias *string             `json:"activeAlias"`
@@ -99,6 +97,8 @@ func (a *AdminPlane) handleGetUpstreams(w http.ResponseWriter, r *http.Request, 
 	if snap != nil {
 		slot, configured = snap.slot(p)
 	}
+	var match string
+	matches := 0
 	for k := range fields {
 		alias := aliasFromPresetBaseURLKey(k)
 		if alias == "" {
@@ -109,10 +109,13 @@ func (a *AdminPlane) handleGetUpstreams(w http.ResponseWriter, r *http.Request, 
 			continue
 		} // malformed/incomplete groups are never echoed
 		view.Groups = append(view.Groups, UpstreamGroupView{Alias: alias, BaseURL: base, KeyFingerprint: KeyFingerprint(key)})
-		if configured && base == slot.Origin.String() && key == slot.APIKey && (view.ActiveAlias == nil || alias < *view.ActiveAlias) {
-			match := alias
-			view.ActiveAlias = &match
+		if configured && base == slot.Origin.String() && key == slot.APIKey {
+			match = alias
+			matches++
 		}
+	}
+	if matches == 1 {
+		view.ActiveAlias = &match
 	}
 	sort.Slice(view.Groups, func(i, j int) bool { return view.Groups[i].Alias < view.Groups[j].Alias })
 	a.writeReadJSON(w, view, "upstream_config_unavailable")

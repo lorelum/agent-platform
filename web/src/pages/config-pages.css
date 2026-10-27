@@ -1,0 +1,173 @@
+/* Agent 配置（Codex / OMP）页面私有样式。
+   通用 tab / 工具栏 / 表格 / 保存条 / YAML 编辑器均来自 styles.css，
+   这里只补三个页面独有的成分。 */
+
+/* 返回链接用按钮实现：清掉 UA 按钮外观，视觉沿用 .back-link */
+.page > button.back-link {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+/* 名称列：名称在前，ID 次要（resource-name / resource-id 来自 styles.css） */
+.config-name {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.config-name:hover .resource-name {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.config-hit {
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.config-danger {
+  color: var(--danger);
+}
+
+.config-danger:hover:not(:disabled) {
+  background: var(--danger-bg);
+}
+
+/* 模型映射 */
+.config-models {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.config-model-table input {
+  width: 100%;
+  min-width: 0;
+}
+
+.config-model-table th:nth-child(3),
+.config-model-table td:nth-child(3) {
+  width: 110px;
+}
+
+.config-model-table th:nth-child(4),
+.config-model-table td:nth-child(4) {
+  width: 230px;
+}
+
+.config-model-table th:nth-child(5),
+.config-model-table td:nth-child(5) {
+  width: 104px;
+}
+
+.config-model-table th:nth-child(6),
+.config-model-table td:nth-child(6) {
+  width: 44px;
+}
+
+.config-levels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 210px;
+}
+
+.config-level {
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.config-level:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.config-level.active {
+  border-color: var(--input-border);
+  background: var(--selected);
+  color: var(--text);
+  font-weight: 550;
+}
+
+/* 上游模型导入 */
+.config-import-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.config-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.config-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  background: var(--canvas);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.config-chip:hover:not(:disabled) {
+  border-color: var(--text);
+}
+
+.config-chip.added {
+  background: var(--surface);
+  color: var(--muted);
+}
+
+/* OMP YAML */
+.config-yaml {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.config-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+.omp-file-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border);
+}
+.omp-file-toolbar .omp-tabs {
+  border-bottom: 0;
+}

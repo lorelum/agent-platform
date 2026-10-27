@@ -1,4 +1,5 @@
-import { isMap, parseDocument, type Document } from 'yaml';
+import type { Document } from 'yaml';
+import { isMap, parseDocument } from 'yaml';
 
 export type ParsedYaml = { doc: Document.Parsed; error: null } | { doc: null; error: string };
 

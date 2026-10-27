@@ -1,166 +1,263 @@
-import { useEffect } from 'react';
-import { clearToken, getStoredToken } from './auth';
-import { Icon } from './ui';
-import Catalog, { CatalogProfileEditor } from './pages/Catalog';
-import ContainerDetail from './pages/ContainerDetail';
-import Containers from './pages/Containers';
-import Gateway from './pages/Gateway';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  createHashRouter,
+  NavLink,
+  Navigate,
+  Outlet,
+  RouterProvider,
+  useLocation,
+  useParams,
+} from 'react-router-dom';
 import Login from './pages/Login';
-import OmpConfigEditor from './pages/OmpConfigEditor';
-import OmpConfigs from './pages/OmpConfigs';
-import { navigate, useHash } from './router';
+import projectLogo from './assets/project-logo.png';
+import { getSession, logout } from './auth';
+import type { IconName } from './ui';
+import { ErrorBanner, Icon, Loading, SelectMenu } from './ui';
 
-type Route =
-  | { name: 'login' }
-  | { name: 'containers' }
-  | { name: 'containerDetail'; id: string }
-  | { name: 'catalog' }
-  | { name: 'catalogProfileEditor'; id: string }
-  | { name: 'omp' }
-  | { name: 'ompConfigEditor'; id: string }
-  | { name: 'gateway' }
-  | { name: 'notFound'; path: string };
+const Catalog = lazy(() => import('./pages/Catalog'));
+const CatalogProfileEditor = lazy(() =>
+  import('./pages/Catalog').then((module) => ({ default: module.CatalogProfileEditor })),
+);
+const Containers = lazy(() => import('./pages/Containers'));
+const ContainerDetail = lazy(() => import('./pages/ContainerDetail'));
+const CreateEnvironment = lazy(() => import('./pages/CreateEnvironment'));
+const Gateway = lazy(() => import('./pages/Gateway'));
+const OmpConfigs = lazy(() => import('./pages/OmpConfigs'));
+const OmpConfigEditor = lazy(() => import('./pages/OmpConfigEditor'));
+const RuntimeAssets = lazy(() => import('./pages/RuntimeAssets'));
+const ExecutionEnvironments = lazy(() => import('./pages/ExecutionEnvironments'));
 
-function parseRoute(hash: string): Route {
-  const path = hash.replace(/^#/, '') || '/';
-  const seg = path.split('/').filter((s) => s !== '');
-  if (seg.length === 0) return { name: 'containers' };
-  if (seg[0] === 'login' && seg.length === 1) return { name: 'login' };
-  if (seg[0] === 'containers' && seg.length === 1) return { name: 'containers' };
-  if (seg[0] === 'containers' && seg.length === 2) return { name: 'containerDetail', id: safeDecode(seg[1]) };
-  if (seg[0] === 'agent-config') {
-    if (seg[1] === 'codex' && seg.length === 2) return { name: 'catalog' };
-    if (seg[1] === 'codex' && seg.length === 3) return { name: 'catalogProfileEditor', id: safeDecode(seg[2]) };
-    if (seg[1] === 'omp' && seg.length === 2) return { name: 'omp' };
-    if (seg[1] === 'omp' && seg.length === 3) return { name: 'ompConfigEditor', id: safeDecode(seg[2]) };
-  }
-  if (seg[0] === 'gateway' && seg.length === 1) return { name: 'gateway' };
-  return { name: 'notFound', path };
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: { retry: false, staleTime: 15_000, refetchOnWindowFocus: true },
+    mutations: { retry: false },
+  },
+});
+async function clearSession(client: QueryClient) {
+  await client.cancelQueries();
+  // Keep the observed session query so its false value reaches SessionGate.
+  client.setQueryData(['session'], false);
+  client.removeQueries({ predicate: (query) => query.queryKey[0] !== 'session' });
+  client.getMutationCache().clear();
 }
-
-const NAV_ITEMS: Array<{ href: string; label: string; icon: 'server' | 'filter' | 'network' | 'edit' }> = [
-  { href: '/containers', label: '容器', icon: 'server' },
-  { href: '/agent-config/codex', label: 'Agent 配置', icon: 'filter' },
-  { href: '/gateway', label: '网关', icon: 'network' },
+const navigation: { path: string; label: string; icon: IconName; group?: string }[] = [
+  { path: '/environments', label: '常驻环境', icon: 'server', group: '工作环境' },
+  { path: '/agent-config/codex', label: 'Agent 配置', icon: 'code', group: '配置与接入' },
+  { path: '/gateway', label: '模型网关', icon: 'network' },
+  { path: '/runtime-assets', label: '运行资产', icon: 'package', group: '系统' },
+  { path: '/execution-environments', label: '任务环境', icon: 'code' },
 ];
-
-export default function App() {
-  const hash = useHash();
-  const route = parseRoute(hash);
-  const authed = getStoredToken() !== null;
-
-  // 路由守卫：未登录不先渲染受保护页面，避免页面闪现并发出无 token 请求。
+function SessionGate() {
+  const client = useQueryClient();
+  const session = useQuery({
+    queryKey: ['session'],
+    queryFn: getSession,
+    staleTime: Infinity,
+    refetchOnWindowFocus: true,
+  });
   useEffect(() => {
-    if (route.name !== 'login' && !authed) navigate('/login');
-    if (route.name === 'login' && authed) navigate('/containers');
-  }, [route.name, authed]);
-
-  let page: React.ReactNode;
-  if (!authed && route.name !== 'login') {
-    page = <Login />;
-  } else if (authed && route.name === 'login') {
-    page = <Containers />;
-  } else {
-    switch (route.name) {
-      case 'login':
-        page = <Login />;
-        break;
-      case 'containers':
-        page = <Containers />;
-        break;
-      case 'containerDetail':
-        page = <ContainerDetail id={route.id} />;
-        break;
-      case 'catalog':
-        page = <Catalog />;
-        break;
-      case 'catalogProfileEditor':
-        page = <CatalogProfileEditor id={route.id} />;
-        break;
-      case 'omp':
-        page = <OmpConfigs />;
-        break;
-      case 'ompConfigEditor':
-        page = <OmpConfigEditor id={route.id} />;
-        break;
-      case 'gateway':
-        page = <Gateway />;
-        break;
-      default:
-        page = (
-          <div className="page">
-            <h2>未找到页面</h2>
-            <p>路径 {route.path} 不存在。</p>
-            <a className="btn btn-primary" href="#/containers">返回容器列表</a>
-          </div>
-        );
-    }
-  }
-
-  const compactHeader = route.name === 'catalogProfileEditor' || route.name === 'ompConfigEditor';
-
+    const expired = () => {
+      void clearSession(client);
+    };
+    window.addEventListener('ap-session-expired', expired);
+    return () => window.removeEventListener('ap-session-expired', expired);
+  }, [client]);
+  if (session.isPending) return <Loading />;
+  if (session.error)
+    return (
+      <div className="page page-narrow">
+        <ErrorBanner error={session.error} />
+        <button className="btn" onClick={() => void session.refetch()}>
+          重试
+        </button>
+      </div>
+    );
+  return session.data ? <Shell /> : <Navigate to="/login" replace />;
+}
+function Shell() {
+  const location = useLocation();
+  const client = useQueryClient();
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('ap-sidebar') === 'collapsed');
+  const [theme, setTheme] = useState(() => localStorage.getItem('ap-theme') ?? 'system');
+  const [logoutError, setLogoutError] = useState<unknown>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => {
+      document.documentElement.dataset.theme =
+        theme === 'system' ? (media.matches ? 'dark' : 'light') : theme;
+    };
+    apply();
+    media.addEventListener('change', apply);
+    localStorage.setItem('ap-theme', theme);
+    return () => media.removeEventListener('change', apply);
+  }, [theme]);
+  useEffect(() => {
+    setMobileOpen(false);
+  }, [location.pathname]);
+  useEffect(() => {
+    const item = navigation.find(
+      (item) =>
+        location.pathname.startsWith(item.path) ||
+        (item.path.startsWith('/agent-config') && location.pathname.startsWith('/agent-config')),
+    );
+    document.title = `${item?.label ?? '控制台'} · AgentPlatform`;
+  }, [location.pathname]);
   return (
-    <div className="app">
-      <header className={`topbar${compactHeader ? ' topbar-compact' : ''}`}>
-        <div className="topbar-brand"><Icon name="server" size={17} /> AgentPlatform 控制台</div>
-        {authed && !compactHeader ? (
-          <nav className="topbar-nav" aria-label="主导航">
-            {NAV_ITEMS.map((item) => (
-              <a
-                key={item.href}
-                className={`topbar-link${isActive(route, item.href) ? ' active' : ''}`}
-                aria-current={isActive(route, item.href) ? 'page' : undefined}
-                href={`#${item.href}`}
-              >
-                <Icon name={item.icon} size={15} />
-                {item.label}
-              </a>
-            ))}
-            <button
-              type="button"
-              className="btn btn-ghost"
-              title="退出登录"
-              onClick={() => {
-                clearToken();
-                navigate('/login');
-              }}
-            >
-              <Icon name="log-out" size={15} />
-              登出
-            </button>
-          </nav>
-        ) : null}
+    <div
+      className={`app-shell${collapsed ? ' sidebar-collapsed' : ''}${mobileOpen ? ' navigation-open' : ''}`}
+    >
+      <a
+        className="skip-link"
+        href="#main-content"
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById('main-content')?.focus();
+        }}
+      >
+        跳到内容
+      </a>
+      <header className="mobile-header">
+        <button
+          className="btn btn-ghost btn-icon-only"
+          aria-label="打开导航"
+          onClick={() => setMobileOpen(true)}
+        >
+          <Icon name="menu" size={20} />
+        </button>
+        <span>AgentPlatform</span>
       </header>
-      <main className="main">
-        {route.name === 'catalog' || route.name === 'omp' ? (
-          <div className="page">
-            <h2>Agent 配置</h2>
-            <nav className="omp-tabs" aria-label="Agent">
-              <a className={`omp-tab${route.name === 'catalog' ? ' active' : ''}`} href="#/agent-config/codex">Codex</a>
-              <a className={`omp-tab${route.name === 'omp' ? ' active' : ''}`} href="#/agent-config/omp">OMP</a>
-            </nav>
+      {mobileOpen ? (
+        <button className="navigation-backdrop" aria-label="关闭导航" onClick={() => setMobileOpen(false)} />
+      ) : null}
+      <aside className="sidebar" aria-label="主导航">
+        <div className="sidebar-brand">
+          <span className="brand-mark">
+            <img src={projectLogo} alt="" width={30} height={30} />
+          </span>
+          <span className="sidebar-label">AgentPlatform</span>
+          <button
+            className="btn btn-ghost btn-icon-only sidebar-toggle"
+            aria-label={collapsed ? '展开导航' : '折叠导航'}
+            onClick={() => {
+              setCollapsed(!collapsed);
+              localStorage.setItem('ap-sidebar', collapsed ? 'expanded' : 'collapsed');
+            }}
+          >
+            <Icon name="menu" />
+          </button>
+        </div>
+        <nav>
+          {navigation.map((item) => (
+            <div key={item.path}>
+              {item.group ? <div className="nav-group sidebar-label">{item.group}</div> : null}
+              <NavLink
+                to={item.path}
+                title={collapsed ? item.label : undefined}
+                className={() =>
+                  `nav-link${location.pathname.startsWith(item.path) || (item.path.startsWith('/agent-config') && location.pathname.startsWith('/agent-config')) ? ' active' : ''}`
+                }
+              >
+                <Icon name={item.icon} size={18} />
+                <span className="sidebar-label">{item.label}</span>
+              </NavLink>
+            </div>
+          ))}
+        </nav>
+        <div className="sidebar-footer">
+          <div className="theme-control">
+            <Icon name={theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'desktop'} size={18} />
+            <SelectMenu
+              ariaLabel="外观"
+              value={theme}
+              onChange={setTheme}
+              options={[
+                { value: 'system', label: '跟随系统' },
+                { value: 'light', label: '浅色' },
+                { value: 'dark', label: '深色' },
+              ]}
+            />
           </div>
-        ) : null}
-        {page}
+          <button
+            type="button"
+            className="nav-link"
+            disabled={loggingOut}
+            title="退出登录"
+            onClick={async () => {
+              setLoggingOut(true);
+              setLogoutError(null);
+              try {
+                await logout();
+                await clearSession(client);
+              } catch (error) {
+                setLogoutError(error);
+              } finally {
+                setLoggingOut(false);
+              }
+            }}
+          >
+            <Icon name="log-out" size={18} />
+            <span className="sidebar-label">退出登录</span>
+          </button>
+        </div>
+      </aside>
+      <main id="main-content" className="main" tabIndex={-1}>
+        <ErrorBanner error={logoutError} />
+        <Suspense fallback={<Loading />}>
+          <Outlet />
+        </Suspense>
       </main>
     </div>
   );
 }
-
-function isActive(route: Route, href: string): boolean {
-  const base = `/${href.split('/')[1]}`;
-  const routeBase =
-    route.name === 'containerDetail' ? '/containers'
-      : route.name === 'catalogProfileEditor' || route.name === 'ompConfigEditor' || route.name === 'catalog' || route.name === 'omp' ? '/agent-config'
-      : route.name === 'notFound' ? ''
-      : `/${route.name}`;
-  return routeBase === base;
+function EnvironmentRoute() {
+  const { id } = useParams();
+  return <ContainerDetail key={id} id={id!} />;
 }
-
-function safeDecode(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
+function CodexRoute() {
+  const { id } = useParams();
+  return <CatalogProfileEditor key={id} id={id!} />;
+}
+function OmpRoute() {
+  const { id } = useParams();
+  return <OmpConfigEditor key={id} id={id!} />;
+}
+const router = createHashRouter([
+  { path: '/login', element: <Login /> },
+  {
+    element: <SessionGate />,
+    children: [
+      { index: true, element: <Navigate to="/environments" replace /> },
+      { path: '/environments', element: <Containers /> },
+      { path: '/environments/new', element: <CreateEnvironment /> },
+      { path: '/environments/:id', element: <EnvironmentRoute /> },
+      { path: '/agent-config/codex', element: <Catalog /> },
+      { path: '/agent-config/codex/:id', element: <CodexRoute /> },
+      { path: '/agent-config/omp', element: <OmpConfigs /> },
+      { path: '/agent-config/omp/:id', element: <OmpRoute /> },
+      { path: '/gateway', element: <Gateway /> },
+      { path: '/runtime-assets', element: <RuntimeAssets /> },
+      { path: '/execution-environments', element: <ExecutionEnvironments /> },
+      {
+        path: '*',
+        element: (
+          <div className="page">
+            <h1>页面不存在</h1>
+            <NavLink className="btn" to="/environments">
+              返回常驻环境
+            </NavLink>
+          </div>
+        ),
+      },
+    ],
+  },
+]);
+export default function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  );
 }

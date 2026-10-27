@@ -14,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,6 +47,9 @@ type Server struct {
 	mux          *http.ServeMux
 	// runtimeSnap IPC 通道快照提供方（tcp 部署态 = workerops.Manager；nil = stdio 本地形态）。
 	runtimeSnap func(containerID string) (workerops.Snapshot, bool)
+	// sessions 是浏览器管理会话（内存态，无 DB/后台循环）。绑定当前
+	// CONTROL_PLANE_TOKEN 指纹：token 轮换或进程重启都会使其失效。
+	sessions *sessionStore
 }
 
 // NewServerWithCreator 组装真实的容器创建编排器；gw 由调用方启动期构造并注入（nil 时网关面返回 503）。
@@ -69,7 +73,7 @@ func newServer(cfg *config.Config, store *storage.Store, logger *slog.Logger, gw
 			logReader = reader
 		}
 	}
-	s := &Server{cfg: cfg, store: store, gateway: gw, logReader: logReader, creator: creator, logger: logger, mux: http.NewServeMux()}
+	s := &Server{cfg: cfg, store: store, gateway: gw, logReader: logReader, creator: creator, logger: logger, mux: http.NewServeMux(), sessions: newSessionStore()}
 	s.routes()
 	return s
 }
@@ -88,8 +92,13 @@ func (s *Server) routes() {
 	s.mux.Handle("/healthz", methodHandler("GET", s.handleHealthz))
 	s.mux.Handle("/readyz", methodHandler("GET", s.handleReadyz))
 
-	// 登录是唯一不要求已有 Bearer 的 /v1 业务入口。
+	// 登录是唯一不要求已有 Bearer 的 /v1 业务入口；会话端点同时支持
+	// HttpOnly cookie（浏览器）与 Bearer（脚本）。
 	s.mux.Handle("/v1/auth/login", methodHandler("POST", s.handleLogin))
+	s.mux.Handle("/v1/auth/session", methodHandlers(map[string]http.HandlerFunc{
+		http.MethodGet:    s.requireAuth(http.HandlerFunc(s.handleSession)).ServeHTTP,
+		http.MethodDelete: s.handleLogout,
+	}))
 
 	// 资源路径不携带 method，让错误 method 也能返回统一 JSON envelope。
 	s.mux.Handle("/v1/environments", s.requireAuth(methodHandler("GET", s.handleListEnvironments)))
@@ -124,7 +133,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/gateway/upstreams", s.requireAuth(methodHandler("GET", s.handleGatewayUpstreams)))
 	s.mux.Handle("/v1/gateway/upstreams/{alias}/activate", s.requireAuth(methodHandler("POST", s.handleGatewayUpstreamActivate)))
 	s.mux.Handle("/v1/gateway/upstreams/{alias}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{
-		http.MethodPut:    s.handlePutGatewayUpstreamGroup,
+		http.MethodPost:   s.handleWriteGatewayUpstreamGroup,
+		http.MethodPatch:  s.handleWriteGatewayUpstreamGroup,
 		http.MethodDelete: s.handleDeleteGatewayUpstreamGroup,
 	})))
 	s.mux.Handle("/v1/gateway/upstreams/{alias}/rename", s.requireAuth(methodHandler("POST", s.handleRenameGatewayUpstream)))
@@ -188,22 +198,6 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 
 // ---- 认证 ----
 
-// requireAuth 校验 Authorization: Bearer <token>（与 env CONTROL_PLANE_TOKEN 比对）。
-func (s *Server) requireAuth(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.cfg == nil || s.cfg.APIToken == "" {
-			writeAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "authentication is not configured")
-			return
-		}
-		got := bearerToken(r)
-		if !constantTimeEq(got, s.cfg.APIToken) {
-			writeAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "unauthorized")
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
 func bearerToken(r *http.Request) string {
 	const prefix = "Bearer "
 	h := r.Header.Get("Authorization")
@@ -217,22 +211,6 @@ func constantTimeEq(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
-func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Token string `json:"token"`
-	}
-	if err := decodeJSON(w, r, &req); err != nil {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid login request")
-		return
-	}
-	if s.cfg == nil || s.cfg.APIToken == "" || !constantTimeEq(req.Token, s.cfg.APIToken) {
-		writeAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "unauthorized")
-		return
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusNoContent)
-}
-
 // ---- Container ----
 
 type ContainerView struct {
@@ -241,6 +219,10 @@ type ContainerView struct {
 	Framework     string `json:"framework"`
 	Status        string `json:"status"`
 	FailureReason string `json:"failureReason,omitempty"`
+	// Agents 是实例固定组合中实际存在的 agent；尚无固定 refs 时省略。
+	Agents []string `json:"agents,omitempty"`
+	// Runtime IPC 通道快照（tcp 部署态）；stdio/无提供方时省略。
+	Runtime *workerops.Snapshot `json:"runtime,omitempty"`
 }
 
 type AppliedOMPView struct {
@@ -256,8 +238,18 @@ type ContainerDetailView struct {
 	Version  int64            `json:"version"`
 	Resident *storage.K8sRefs `json:"resident,omitempty"`
 	OMP      *AppliedOMPView  `json:"omp,omitempty"`
-	// Runtime IPC 通道快照（tcp 部署态；nil = stdio 本地形态，省略字段）。
-	Runtime *workerops.Snapshot `json:"runtime,omitempty"`
+	// PaseoURL 仅在暴露面启用且容器 ID 为 ctr-<hex12> 时派生；不猜测
+	// 部署域名，也不为历史/非生成形态 ID 编造地址。
+	PaseoURL string `json:"paseoUrl,omitempty"`
+}
+
+var paseoContainerIDRe = regexp.MustCompile(`^ctr-[0-9a-f]{12}$`)
+
+func (s *Server) containerPaseoURL(containerID string) string {
+	if s.cfg == nil || !s.cfg.PaseoExposureEnabled || s.cfg.PaseoDomainSuffix == "" || !paseoContainerIDRe.MatchString(containerID) {
+		return ""
+	}
+	return "https://" + containerID + "." + s.cfg.PaseoDomainSuffix
 }
 
 type containerListResponse struct {
@@ -265,8 +257,35 @@ type containerListResponse struct {
 	NextPageToken string          `json:"next_page_token"`
 }
 
-func containerViewOf(c storage.Container) ContainerView {
-	return ContainerView{ID: c.ID, Name: c.Name, Framework: c.Framework, Status: c.Status, FailureReason: c.FailureReason}
+// containerViewOf 复用详情与列表的摘要组装：agents 来自已持久化的固定组合，
+// runtime 来自进程内注册表，均不做额外集群调用。
+func (s *Server) containerViewOf(c storage.Container) ContainerView {
+	view := ContainerView{ID: c.ID, Name: c.Name, Framework: c.Framework, Status: c.Status, FailureReason: c.FailureReason}
+	if agents := containerAgents(c.K8sRefsJSON); len(agents) > 0 {
+		view.Agents = agents
+	}
+	if s.runtimeSnap != nil {
+		if snap, ok := s.runtimeSnap(c.ID); ok {
+			view.Runtime = &snap
+		}
+	}
+	return view
+}
+
+func containerAgents(refsJSON string) []string {
+	if refsJSON == "" {
+		return nil
+	}
+	var refs storage.K8sRefs
+	if err := json.Unmarshal([]byte(refsJSON), &refs); err != nil || refs.Combination == nil || len(refs.Combination.Agents) == 0 {
+		return nil
+	}
+	agents := make([]string, 0, len(refs.Combination.Agents))
+	for name := range refs.Combination.Agents {
+		agents = append(agents, name)
+	}
+	sort.Strings(agents)
+	return agents
 }
 
 type createContainerRequest struct {
@@ -363,7 +382,25 @@ func (s *Server) handleListContainers(w http.ResponseWriter, r *http.Request) {
 		}
 		pageSize = parsed
 	}
-	page, err := s.store.ListContainersPage(r.Context(), r.URL.Query().Get("page_token"), pageSize)
+	query := r.URL.Query()
+	search := strings.TrimSpace(query.Get("q"))
+	if len(search) > 200 {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "q must be at most 200 characters")
+		return
+	}
+	status := strings.TrimSpace(query.Get("status"))
+	if status != "" && !storage.IsValidContainerStatus(status) {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid status filter")
+		return
+	}
+	agent := strings.TrimSpace(query.Get("agent"))
+	if len(agent) > 64 {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid agent filter")
+		return
+	}
+	page, err := s.store.ListContainersPageFiltered(r.Context(), storage.ContainerListFilter{
+		Query: search, Status: status, Agent: agent,
+	}, query.Get("page_token"), pageSize)
 	if err != nil {
 		if errors.Is(err, storage.ErrInvalid) {
 			writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid page parameters")
@@ -377,7 +414,7 @@ func (s *Server) handleListContainers(w http.ResponseWriter, r *http.Request) {
 	}
 	views := make([]ContainerView, 0, len(page.Items))
 	for _, c := range page.Items {
-		views = append(views, containerViewOf(c))
+		views = append(views, s.containerViewOf(c))
 	}
 	writeJSON(w, http.StatusOK, containerListResponse{Items: views, NextPageToken: page.NextPageToken})
 }
@@ -389,8 +426,9 @@ func (s *Server) handleGetContainer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := ContainerDetailView{
-		ContainerView: containerViewOf(c),
+		ContainerView: s.containerViewOf(c),
 		Version:       c.DesiredRevision,
+		PaseoURL:      s.containerPaseoURL(c.ID),
 	}
 	if c.K8sRefsJSON != "" {
 		var refs storage.K8sRefs
@@ -405,13 +443,6 @@ func (s *Server) handleGetContainer(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if found {
 		detail.OMP = &AppliedOMPView{ConfigID: applied.ConfigID, Version: applied.Version, ConfigSHA256: applied.ConfigSHA256, ModelsSHA256: applied.ModelsSHA256, AppliedAt: applied.AppliedAt}
-	}
-	if s.runtimeSnap != nil {
-		// tcp 部署态：通道快照一等字段（无句柄 → unregistered，非省略——
-		// 「从未注册」与「注册过已注销」都是可观察状态）。
-		if snap, ok := s.runtimeSnap(c.ID); ok {
-			detail.Runtime = &snap
-		}
 	}
 	writeJSON(w, http.StatusOK, detail)
 }
@@ -539,6 +570,22 @@ func (s *Server) handleGetContainerConfig(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, containerConfigView{Version: version, Config: cfg})
+}
+
+// operationIDQuery 解析可选 operationId；重复或空值视为非法请求。
+func operationIDQuery(r *http.Request) (string, bool) {
+	values, given := r.URL.Query()["operationId"]
+	if !given {
+		return "", true
+	}
+	if len(values) != 1 {
+		return "", false
+	}
+	id := strings.TrimSpace(values[0])
+	if id == "" || len(id) > 128 {
+		return "", false
+	}
+	return id, true
 }
 
 func decodeLimitedJSON(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
