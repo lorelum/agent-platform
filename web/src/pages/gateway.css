@@ -162,3 +162,5 @@
     margin-bottom: 4px;
   }
 }
+
+.gateway-protocol-status { display: flex; align-items: center; gap: 8px; margin-top: 6px; }

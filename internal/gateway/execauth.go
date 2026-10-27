@@ -22,8 +22,7 @@ const (
 	MaxExecConcurrencyLimit = 32        // 单执行并发上限的最大值
 	MaxExecBufferBytes      = 256 << 20 // :8082 全局在途缓冲字节上限
 
-	// InstanceIDHeader 携带网关实例 ID。/admin/health 的响应体必须保持原结构
-	// （旧 CP 的 gatewayclient 严格解码，多一个字段即 bad_response），故走响应头。
+	// InstanceIDHeader 在响应头携带网关实例 ID，不改变端点正文。
 	InstanceIDHeader = "X-Gateway-Instance-Id"
 )
 

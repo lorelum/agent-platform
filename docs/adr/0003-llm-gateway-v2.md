@@ -76,8 +76,7 @@ M1-a 需要用自研 Go 网关替换 nginx，同时增加独立管理面、运�
 - `GET /admin/config` 只返回非敏感配置、generation、持久化状态和 key fingerprint；key 明文永不回显。
 - fingerprint 为原始 key 字节 SHA-256 十六进制摘要的前 8 位与后 4 位。
 - `PUT /admin/config` 采用字段级幂等语义：字段 absent 或 JSON `null` 表示不修改，显式空字符串返回 400。先构造并校验完整新快照，再原子替换内存配置，随后异步写回 Secret；有效配置发生实际变化时返回 202 Accepted 并表达 `pending`，与当前 snapshot 完全相同时返回 200 OK，不递增 generation、不触发 Secret patch。
-- `GET /admin/health` 使用 30 秒缓存，并按配置 generation 使旧缓存失效。
-- `POST /admin/probe` 强制进行一次上游探测，使用独立的短超时并可刷新健康缓存。
+- #331 删除旧 Responses-only 的 `/admin/health`、`/admin/probe` 及 CP 对应代理和缓存。控制台各协议行复用既有模型目录读取端点探测各自默认槽，不新增健康 API；目录可达不代表推理调用成功。
 - Kubernetes readiness/liveness 使用管理监听 `:8081` 上的进程级 `/healthz`，不要求 admin Bearer，只判断进程与本地合法配置，不把上游健康状态耦合到 readiness；上游状态由管理面表达。探针所需的节点/kubelet ingress 放行由部署策略明确。
 
 ### 配置快照和故障处理

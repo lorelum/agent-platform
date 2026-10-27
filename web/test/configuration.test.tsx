@@ -136,7 +136,7 @@ describe('configuration draft safety', () => {
     await click('刷新', field.closest('section')!);
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     expect(client.getQueryData(['environment-config', 'example'])).toMatchObject({ version: 2 });
-    await click('保存期望配置');
+    await click('保存附加配置');
     expect(writes).toEqual([{ version: 1, config: { a: 2, b: 1 } }]);
     expect(stored).toEqual({ version: 2, config: { a: 1, b: 2 } });
     expect(field.value).toBe('{"a":2,"b":1}');
@@ -145,11 +145,11 @@ describe('configuration draft safety', () => {
   it('advances the draft baseline after a successful save', async () => {
     await mount(<ContainerDetail id="example" />);
     await input(editor(), '{"a":2,"b":1}');
-    await click('保存期望配置');
+    await click('保存附加配置');
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    expect(button('保存期望配置').disabled).toBe(true);
+    expect(button('保存附加配置').disabled).toBe(true);
     await input(editor(), '{"a":3,"b":1}');
-    await click('保存期望配置');
+    await click('保存附加配置');
     expect(writes.map((request) => request.version)).toEqual([1, 2]);
     expect(stored).toEqual({ version: 3, config: { a: 3, b: 1 } });
   });

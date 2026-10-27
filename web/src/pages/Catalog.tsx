@@ -14,6 +14,9 @@ import {
   updateProfile,
 } from '../api/endpoints';
 import {
+  DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_REASONING_LEVELS,
+  formatContextWindow,
   REASONING_LEVEL_OPTIONS,
   entriesOf,
   modelRowsFromData,
@@ -31,6 +34,7 @@ import {
   InfoBanner,
   Loading,
   SelectMenu,
+  MultiSelectMenu,
   useUnsavedChanges,
 } from '../ui';
 import { useNavigate } from 'react-router-dom';
@@ -400,7 +404,13 @@ function ProfileForm({
   }
 
   function addRow(seed?: Partial<Omit<ModelEntryRow, 'key'>>) {
-    setRows((current) => [...current, newModelEntryRow(seed)]);
+    setRows((current) => {
+      const row = newModelEntryRow(seed);
+      const blank = seed === undefined ? -1 : current.findIndex((item) =>
+        item.model === '' && item.displayName === '' && item.contextWindow === formatContextWindow(String(DEFAULT_CONTEXT_WINDOW)) &&
+        item.defaultReasoning === 'high' && item.reasoningLevels.join(',') === DEFAULT_REASONING_LEVELS.join(','));
+      return blank === -1 ? [...current, row] : current.map((item, index) => index === blank ? row : item);
+    });
     setDirty(true);
   }
 
@@ -669,32 +679,13 @@ function ModelRowsEditor({
                   />
                 </td>
                 <td>
-                  <div className="config-levels" role="group" aria-label="思考等级">
-                    {sortReasoningLevels([
-                      ...new Set([...REASONING_LEVEL_OPTIONS, ...row.reasoningLevels]),
-                    ]).map((level) => {
-                      const checked = row.reasoningLevels.includes(level);
-                      return (
-                        <button
-                          key={level}
-                          type="button"
-                          className={`config-level${checked ? ' active' : ''}`}
-                          aria-pressed={checked}
-                          onClick={() =>
-                            onUpdate(index, {
-                              reasoningLevels: sortReasoningLevels(
-                                checked
-                                  ? row.reasoningLevels.filter((item) => item !== level)
-                                  : [...row.reasoningLevels, level],
-                              ),
-                            })
-                          }
-                        >
-                          {level}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  <MultiSelectMenu
+                    ariaLabel="思考等级"
+                    value={row.reasoningLevels}
+                    options={sortReasoningLevels([...new Set([...REASONING_LEVEL_OPTIONS, ...row.reasoningLevels])])
+                      .map((level) => ({ value: level, label: level }))}
+                    onChange={(levels) => onUpdate(index, { reasoningLevels: sortReasoningLevels(levels) })}
+                  />
                 </td>
                 <td>
                   <SelectMenu

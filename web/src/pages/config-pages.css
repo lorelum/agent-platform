@@ -65,7 +65,7 @@
 
 .config-model-table th:nth-child(4),
 .config-model-table td:nth-child(4) {
-  width: 230px;
+  width: 190px;
 }
 
 .config-model-table th:nth-child(5),
@@ -75,39 +75,7 @@
 
 .config-model-table th:nth-child(6),
 .config-model-table td:nth-child(6) {
-  width: 44px;
-}
-
-.config-levels {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  min-width: 210px;
-}
-
-.config-level {
-  min-height: 30px;
-  padding: 4px 8px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: var(--surface);
-  color: var(--muted);
-  font: inherit;
-  font-size: 12px;
-  line-height: 20px;
-  overflow-wrap: anywhere;
-}
-
-.config-level:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.config-level.active {
-  border-color: var(--input-border);
-  background: var(--selected);
-  color: var(--text);
-  font-weight: 550;
+  width: 60px;
 }
 
 /* 上游模型导入 */
@@ -171,3 +139,10 @@
 .omp-file-toolbar .omp-tabs {
   border-bottom: 0;
 }
+
+.config-model-table td, .config-model-table th { padding: 10px 12px; }
+.config-model-table { table-layout: fixed; min-width: 780px; }
+.config-model-table th:nth-child(1), .config-model-table th:nth-child(2) { width: auto; }
+.config-model-table input { min-height: 34px; }
+
+.config-model-table .select-trigger { width: 100%; min-width: 0; }

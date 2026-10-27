@@ -14,8 +14,7 @@
 #              （与上游 API key 分离；常量时间比较）。
 #   执行入口 :8082 —— 三协议 POST，逐请求校验执行令牌（ADR 0021 §2，见 x-execution-entry）。
 #              授权登记走 :8081 的 /admin/executions/{id}/authorization（仅内存）。
-#              实例 ID 走响应头 X-Gateway-Instance-Id（所有 :8081 响应），
-#              /admin/health 与 /admin/probe 的响应体保持原结构（旧 CP 严格解码，#241）。
+#              实例 ID 走响应头 X-Gateway-Instance-Id（所有 :8081 响应）。
 #
 # 数据面白名单语义：仅 (POST /v1/responses)、(POST /v1/chat/completions)、(POST /v1/messages) 与 (GET /v1/models) 精确匹配；
 # 其余路径、方法、尾斜杠组合一律 404（fail-closed 的白名单选择，
@@ -467,71 +466,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-
-  /admin/health:
-    get:
-      operationId: getAdminHealth
-      summary: 上游链路健康（缓存结果，低成本）
-      description: >
-        判定语义（Issue #71 / ADR 0004）：health = 链路可达性——探测
-        GET {upstream}/v1/models，拿到任何 HTTP 响应即证明 DNS+TCP+TLS 通。
-        2xx 与 401/403/404 均判 ok（/v1/models 是探测路径而非能力证明：
-        上游可不提供它而 /v1/responses 正常，401/403/404 场景 detail 说明
-        原因）；5xx 与其余 4xx 判 upstream-error；网络错/TLS 错/超时判
-        upstream-error。/v1/responses 的真实可用性以数据面实测为准，
-        不由本探测背书。
-      security:
-        - AdminBearer: []
-      responses:
-        "200":
-          description: 缓存的健康结果（TTL 30s；配置 generation 变化立即失效）。响应体结构不变；实例 ID 仅在响应头。
-          headers:
-            X-Gateway-Instance-Id: { schema: { type: string }, description: 网关进程随机实例 ID，重启变化 }
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/HealthView"
-        "401":
-          description: 缺少或错误的 Bearer admin-token
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "503":
-          description: 上游不可用（响应体脱敏：不含 key、完整 URL、上游错误 body）
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/HealthView"
-
-  /admin/probe:
-    post:
-      operationId: postAdminProbe
-      summary: 强制发起一次上游探测（忽略缓存）
-      description: >
-        使用当前配置快照对上游 GET /v1/models 发起一次真实探测（独立短超时，
-        默认 8s）；结果回填 /admin/health 缓存；不影响数据面请求。
-      security:
-        - AdminBearer: []
-      responses:
-        "200":
-          description: 探测成功
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/HealthView"
-        "401":
-          description: 缺少或错误的 Bearer admin-token
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "503":
-          description: 探测失败（脱敏）
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/HealthView"
 
   /admin/upstreams:
     get:
@@ -1304,36 +1238,6 @@ components:
           description: >
             新的上游 key 明文（只写不回显；GET 永远只返回指纹）；
             空字符串=400。
-
-    HealthView:
-      type: object
-      required: [status, checkedAt, cached, configGeneration]
-      properties:
-        status:
-          type: string
-          enum: [ok, upstream-error]
-          description: >
-            ok=链路可达（/v1/models 返回 2xx/401/403/404——拿到 HTTP 响应
-            即证明 DNS+TCP+TLS 通）；upstream-error=网络/TLS/超时，或
-            5xx/其余 4xx
-        checkedAt:
-          type: string
-          format: date-time
-          description: 本次探测完成时间
-        cached:
-          type: boolean
-          description: true=来自缓存；/admin/probe 强制探测时恒为 false
-        configGeneration:
-          type: integer
-          description: 产生该健康结果的配置代数
-        detail:
-          type:
-            - string
-            - "null"
-          description: >
-            脱敏摘要（如"上游返回 502"、"链路可达：上游对 /v1/models
-            返回 HTTP 404（能力探测非 2xx，/v1/responses 可用性以数据面
-            实测为准）"；不含 key/完整 URL）
 
     HealthzView:
       type: object

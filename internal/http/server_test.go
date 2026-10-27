@@ -366,7 +366,6 @@ type fakeGatewayClient struct {
 	activeAlias string
 	aliasErr    error
 	config      gatewayclient.ConfigView
-	health      gatewayclient.HealthResult
 	gotUpdate   gatewayclient.ConfigUpdate
 	gotAlias    string
 	gotProtocol string
@@ -446,12 +445,6 @@ func (f *fakeGatewayClient) RenameUpstreamGroup(_ context.Context, alias, newAli
 	return gatewayclient.UpstreamGroupView{Alias: newAlias, BaseURL: "https://relay.example", KeyFingerprint: "sha256:aaaaaaaa…bbbb"}, nil
 }
 
-func (f *fakeGatewayClient) GetHealth(context.Context) (gatewayclient.HealthResult, error) {
-	return f.health, f.err
-}
-func (f *fakeGatewayClient) Probe(context.Context) (gatewayclient.HealthResult, error) {
-	return f.health, f.err
-}
 func TestGatewayRoutesAndContainerConfigRead(t *testing.T) {
 	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token"}
 	store, err := openHTTPFixtureStore(context.Background(), cfg.DBPath)
@@ -465,17 +458,16 @@ func TestGatewayRoutesAndContainerConfigRead(t *testing.T) {
 	fingerprint := "sha256:12345678…abcd"
 	fake := &fakeGatewayClient{
 		config: gatewayclient.ConfigView{UpstreamBaseURL: "https://upstream.example.com", APIKey: gatewayclient.APIKeyView{Configured: true, Fingerprint: &fingerprint}, Generation: 3},
-		health: gatewayclient.HealthResult{View: gatewayclient.HealthView{Status: "ok", ConfigGeneration: 3}, StatusCode: http.StatusOK},
 	}
 	s := NewServerWithCreator(cfg, store, slog.New(slog.NewTextHandler(io.Discard, nil)), fake, nil)
 
 	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/config", "test-token"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), fingerprint) {
 		t.Fatalf("gateway config = %d %s", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/health", "test-token"); rec.Code != http.StatusOK {
+	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/health", "test-token"); rec.Code != http.StatusNotFound {
 		t.Fatalf("gateway health = %d", rec.Code)
 	}
-	if rec := doReq(t, s.Handler(), "POST", "/v1/gateway/probe", "test-token"); rec.Code != http.StatusOK {
+	if rec := doReq(t, s.Handler(), "POST", "/v1/gateway/probe", "test-token"); rec.Code != http.StatusNotFound {
 		t.Fatalf("gateway probe = %d", rec.Code)
 	}
 

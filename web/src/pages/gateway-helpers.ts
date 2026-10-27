@@ -18,7 +18,6 @@ export const gatewayKeys = {
   groups: ['gateway', 'upstreams'] as const,
   config: (protocol: GatewayProtocol) => ['gateway', 'protocol-config', protocol] as const,
   upstreams: (protocol: GatewayProtocol) => ['gateway', 'upstreams', protocol] as const,
-  health: ['gateway', 'health'] as const,
 };
 
 /** 组列表（responses 视图与全局视图同源）。 */

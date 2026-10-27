@@ -20,8 +20,9 @@ export type YamlEditorProps = {
   onChange: (value: string) => void;
   ariaLabel: string;
   readOnly?: boolean;
+  compact?: boolean;
 };
-export default function YamlEditor({ value, onChange, ariaLabel, readOnly = false }: YamlEditorProps) {
+export default function YamlEditor({ value, onChange, ariaLabel, readOnly = false, compact = false }: YamlEditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const changed = useRef(onChange);
@@ -65,5 +66,5 @@ export default function YamlEditor({ value, onChange, ariaLabel, readOnly = fals
         annotations: externalSync.of(true),
       });
   }, [value]);
-  return <div className="yaml-editor" ref={host} />;
+  return <div className={`yaml-editor${compact ? ' yaml-editor-compact' : ''}`} ref={host} />;
 }

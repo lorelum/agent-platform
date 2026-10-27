@@ -131,6 +131,38 @@ export type SelectOption = {
   note?: ReactNode;
   disabled?: boolean;
 };
+export function MultiSelectMenu({ value, options, onChange, ariaLabel }: {
+  value: string[];
+  options: SelectOption[];
+  onChange: (value: string[]) => void;
+  ariaLabel: string;
+}) {
+  return (
+    <Select.Root multiple value={value} onValueChange={onChange} items={options}>
+      <Select.Trigger className="select-trigger select-multiple" aria-label={ariaLabel}>
+        <span className="selection-chips">
+          {value.length ? value.map((item) => <span className="selection-chip" key={item}>{item}</span>) : '未选择'}
+        </span>
+        <Select.Icon><Icon name="chevron-down" size={14} /></Select.Icon>
+      </Select.Trigger>
+      <Select.Portal>
+        <Select.Positioner sideOffset={6} alignItemWithTrigger={false} className="picker-positioner">
+          <Select.Popup className="picker-popup">
+            <Select.List>
+              {options.map((option) => (
+                <Select.Item key={option.value} value={option.value} className="picker-option">
+                  <Select.ItemText>{option.label}</Select.ItemText>
+                  <Select.ItemIndicator><Icon name="check" size={14} /></Select.ItemIndicator>
+                </Select.Item>
+              ))}
+            </Select.List>
+          </Select.Popup>
+        </Select.Positioner>
+      </Select.Portal>
+    </Select.Root>
+  );
+}
+
 export function SelectMenu({
   value,
   options,

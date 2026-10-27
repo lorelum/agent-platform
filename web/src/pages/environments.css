@@ -299,8 +299,7 @@
   gap: 10px;
 }
 .env-lifecycle-group + .env-lifecycle-group {
-  border-top: 1px solid var(--border);
-  padding-top: 14px;
+  padding-top: 8px;
 }
 .env-disclosure {
   padding: 0;

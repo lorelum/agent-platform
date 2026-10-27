@@ -173,9 +173,7 @@ export default function ContainerDetail({ id }: { id: string }) {
               <span className="mono">{detail?.id ?? id}</span>
               <CopyButton value={detail?.id ?? id} label="复制环境 ID" />
             </span>
-            {detail ? <span>{detail.framework}</span> : null}
             {detail ? <AgentsInline detail={detail} /> : null}
-            {detail ? <span>期望配置 v{detail.version}</span> : null}
           </div>
         </div>
         <div className="env-identity-actions">
@@ -253,7 +251,10 @@ export default function ContainerDetail({ id }: { id: string }) {
           {tab === 'overview' ? (
             <>
               <Overview detail={detail} busy={busy} onAsk={setConfirm} onWake={() => void onWake()} />
-              <ExpectedConfigCard id={id} />
+              <details className="env-advanced-config">
+                <summary><Icon name="code" /> 高级：附加配置</summary>
+                <ExpectedConfigCard id={id} />
+              </details>
             </>
           ) : null}
           {tab === 'agents' ? <AgentsTab detail={detail} /> : null}
@@ -836,7 +837,7 @@ function ExpectedConfigCard({ id }: { id: string }) {
           config: parsed,
         }),
       );
-      setNotice(`已保存期望配置（v${result.version}）；下次激活才在环境内生效。`);
+      setNotice(`已保存附加配置（v${result.version}）；未修改 Agent 原生配置。`);
       await queryClient.invalidateQueries({ queryKey: ['environment-config', id] });
       setDraft(null);
     } catch (err) {
@@ -855,8 +856,8 @@ function ExpectedConfigCard({ id }: { id: string }) {
     <section className="card">
       <div className="section-head">
         <div>
-          <h3>期望配置</h3>
-          <span className="muted">revision {draft?.version ?? current?.version ?? '—'}；保存只写期望态。</span>
+          <h3>附加配置</h3>
+          <span className="muted">平台附加 JSON · 版本 {draft?.version ?? current?.version ?? '—'}，不修改 Agent 原生配置。</span>
         </div>
         <button
           type="button"
@@ -868,7 +869,7 @@ function ExpectedConfigCard({ id }: { id: string }) {
         </button>
       </div>
       <ErrorBanner error={error ?? configQuery.error} />
-      {configQuery.isPending ? <Loading label="读取期望配置…" /> : null}
+      {configQuery.isPending ? <Loading label="读取附加配置…" /> : null}
       {current ? (
         <div className="stack">
           <YamlEditor
@@ -878,7 +879,8 @@ function ExpectedConfigCard({ id }: { id: string }) {
               setFormError(null);
             }}
             readOnly={busy}
-            ariaLabel="期望配置 YAML"
+            ariaLabel="附加配置 YAML"
+            compact
           />
           {formError !== null ? (
             <div className="env-form-error" role="alert">
@@ -894,9 +896,8 @@ function ExpectedConfigCard({ id }: { id: string }) {
               disabled={busy || draft === null}
             >
               <Icon name={busy ? 'refresh' : 'check'} size={14} className={busy ? 'spin' : undefined} />
-              {busy ? '保存中…' : '保存期望配置'}
+              {busy ? '保存中…' : '保存附加配置'}
             </button>
-            <span className="muted">下次激活生效，不会即时应用。</span>
           </div>
         </div>
       ) : null}

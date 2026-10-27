@@ -238,9 +238,7 @@ func TestEmptyResponsesKeepsAdminAndOtherProtocolsServing(t *testing.T) {
 			}
 			fake := NewFakeSecretStore(fields)
 			store := startTestStore(t, fake)
-			probeRT := &captureRT{}
 			admin := NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(nil)})
-			admin.probeClient.Transport = probeRT
 			srv := httptest.NewServer(admin.Handler())
 			defer srv.Close()
 			if code, _ := adminDo(t, srv, "GET", "/healthz", "", false); code != http.StatusOK {
@@ -253,15 +251,6 @@ func TestEmptyResponsesKeepsAdminAndOtherProtocolsServing(t *testing.T) {
 			view, err := client.GetConfig(t.Context())
 			if err != nil || view.UpstreamBaseURL != "" || view.APIKey.Configured {
 				t.Fatalf("empty config: %+v, %v", view, err)
-			}
-			for _, health := range []func(context.Context) (gatewayclient.HealthResult, error){client.GetHealth, client.Probe} {
-				result, err := health(t.Context())
-				if err != nil || result.StatusCode != http.StatusServiceUnavailable || result.View.Status != "upstream-error" || result.View.Detail == nil || *result.View.Detail != "responses 槽未配置，未探测" {
-					t.Fatalf("unconfigured health: %+v, %v", result, err)
-				}
-			}
-			if probeRT.count() != 0 {
-				t.Fatal("unconfigured Responses must not be probed")
 			}
 			rt := &captureRT{}
 			dp := httptest.NewServer(NewDataPlane(store, DataPlaneOptions{Transport: rt}))

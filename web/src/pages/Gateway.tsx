@@ -5,10 +5,9 @@ import type { GatewayProtocol, Schemas } from '../api/client';
 import { withNetworkGuard } from '../api/client';
 import {
   activateGatewayProtocolUpstream,
-  gatewayHealth,
   gatewayProtocolConfig,
   gatewayProtocolUpstreams,
-  probeGateway,
+  listUpstreamModels,
   updateGatewayProtocolConfig,
 } from '../api/endpoints';
 import {
@@ -18,7 +17,6 @@ import {
   Field,
   Icon,
   InfoBanner,
-  Loading,
   SelectMenu,
   StatusBadge,
 } from '../ui';
@@ -37,12 +35,11 @@ import {
 } from './gateway-helpers';
 import './gateway.css';
 
-type Tab = 'routes' | 'upstreams' | 'diagnostics';
+type Tab = 'routes' | 'upstreams';
 
 const TABS: Array<{ key: Tab; label: string }> = [
   { key: 'routes', label: '协议路由' },
   { key: 'upstreams', label: '上游组' },
-  { key: 'diagnostics', label: '诊断' },
 ];
 
 export default function Gateway() {
@@ -82,10 +79,8 @@ export default function Gateway() {
       <div role="tabpanel" id="gateway-panel" aria-labelledby={`gateway-tab-${tab}`}>
         {tab === 'routes' ? (
           <RoutesTab />
-        ) : tab === 'upstreams' ? (
-          <GatewayUpstreamsTab />
         ) : (
-          <DiagnosticsTab />
+          <GatewayUpstreamsTab />
         )}
       </div>
     </div>
@@ -93,7 +88,7 @@ export default function Gateway() {
 }
 
 function tabFrom(value: string | null): Tab {
-  return value === 'upstreams' || value === 'diagnostics' ? value : 'routes';
+  return value === 'upstreams' ? value : 'routes';
 }
 
 function RoutesTab() {
@@ -125,7 +120,7 @@ function RoutesTab() {
               <th>协议</th>
               <th>默认上游</th>
               <th>Key 指纹</th>
-              <th>生效组</th>
+              <th>生效组 / 目录状态</th>
               <th aria-label="操作" />
             </tr>
           </thead>
@@ -164,6 +159,14 @@ function ProtocolRow({
   const config = configQuery.data;
   const label = PROTOCOL_LABEL[protocol];
   const fingerprint = config?.apiKey.configured ? config.apiKey.fingerprint : null;
+  const configured = !!config?.upstreamBaseURL && !!config.apiKey.configured;
+  const health = useQuery({
+    queryKey: ['gateway', 'protocol-models', protocol, config?.generation],
+    queryFn: () => withNetworkGuard(() => listUpstreamModels(undefined, protocol)),
+    enabled: configured,
+    staleTime: 30_000,
+    retry: false,
+  });
 
   return (
     <>
@@ -226,6 +229,10 @@ function ProtocolRow({
               ) : (
                 <span className="muted">无法唯一确定</span>
               )}
+              <div className="gateway-protocol-status" title={health.error instanceof Error ? health.error.message : '模型目录探测结果，不代表推理调用成功'}>
+                <StatusBadge value={!configured ? '未配置' : health.isError ? 'failed' : health.isSuccess ? 'ok' : '探测中'} />
+                {health.isSuccess ? <small className="muted">{health.data.models.length} 个模型</small> : null}
+              </div>
             </td>
             <td className="table-actions">
               <div className="row gateway-actions">
@@ -235,7 +242,7 @@ function ProtocolRow({
                   onClick={() => setEditing(true)}
                   disabled={config === undefined}
                 >
-                  直接编辑
+                  <Icon name="edit" /> 直接编辑
                 </button>
                 <button
                   type="button"
@@ -244,7 +251,7 @@ function ProtocolRow({
                   disabled={config === undefined || !groupsReady || groups.length === 0}
                   title={groupsReady && groups.length === 0 ? '先在上游组中创建预置组' : undefined}
                 >
-                  选择预置组
+                  <Icon name="network" /> 选择预置组
                 </button>
               </div>
             </td>
@@ -585,135 +592,5 @@ function ActivateDialog({
         </div>
       </div>
     </Dialog>
-  );
-}
-
-function DiagnosticsTab() {
-  const queryClient = useQueryClient();
-  const healthQuery = useQuery({
-    queryKey: gatewayKeys.health,
-    queryFn: () => withNetworkGuard(gatewayHealth),
-    staleTime: 0,
-  });
-  const configQuery = useProtocolConfig('responses');
-  const upstreamsQuery = useProtocolUpstreams('responses');
-  const probe = useMutation({
-    mutationFn: () => withNetworkGuard(probeGateway),
-    onSuccess: (health) => queryClient.setQueryData(gatewayKeys.health, health),
-  });
-  const health = healthQuery.data;
-  const config = configQuery.data;
-
-  return (
-    <div className="stack">
-      <section className="card">
-        <div className="section-head">
-          <div>
-            <h3>Responses 默认槽</h3>
-            <p>仅覆盖 Responses，不含 Chat Completions / Messages。</p>
-          </div>
-          <div className="row">
-            <button
-              type="button"
-              className="btn btn-ghost btn-icon-only btn-refresh"
-              aria-label="刷新健康状态"
-              title="刷新健康状态"
-              onClick={() => void healthQuery.refetch()}
-              disabled={healthQuery.isFetching}
-            >
-              <Icon name="refresh" size={14} className={healthQuery.isFetching ? 'spin' : undefined} />
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary btn-small"
-              onClick={() => probe.mutate()}
-              disabled={probe.isPending}
-            >
-              {probe.isPending ? '探测中…' : '探测'}
-            </button>
-          </div>
-        </div>
-        {health === undefined && healthQuery.isPending ? <Loading label="正在读取 Responses 健康" /> : null}
-        {health !== undefined ? (
-          <div className="stack">
-            <div className="gateway-status-line">
-              <StatusBadge value={health.status} />
-              <span className="muted">{health.cached ? '缓存结果' : '实时结果'}</span>
-            </div>
-            {health.detail ? <p className="gateway-detail">{health.detail}</p> : null}
-            <div className="field-grid">
-              <Field label="检查时间">
-                <span className="mono">{health.checkedAt}</span>
-              </Field>
-              <Field label="配置 generation">
-                <span className="mono">{health.configGeneration}</span>
-              </Field>
-            </div>
-          </div>
-        ) : null}
-        {health === undefined && !healthQuery.isPending && healthQuery.error === null ? (
-          <p className="muted">暂无健康结果。</p>
-        ) : null}
-        <ErrorBanner error={healthQuery.error} />
-        <ErrorBanner error={probe.error} />
-        <p className="gateway-note">探测使用已保存的配置。</p>
-      </section>
-
-      <section className="card">
-        <div className="section-head">
-          <div>
-            <h3>已保存配置</h3>
-          </div>
-        </div>
-        {config === undefined && configQuery.isPending ? <Loading label="正在读取配置" /> : null}
-        {config !== undefined ? (
-          <div className="field-grid">
-            <Field label="默认上游">
-              <span className="mono">{config.upstreamBaseURL || '未配置'}</span>
-            </Field>
-            <Field label="Key 指纹">
-              {config.apiKey.configured ? (
-                <span className="gateway-fingerprint">
-                  <span className="mono">{config.apiKey.fingerprint}</span>
-                  <CopyButton value={config.apiKey.fingerprint ?? ''} label="复制 key 指纹" />
-                </span>
-              ) : (
-                <span className="muted">未配置</span>
-              )}
-            </Field>
-            <Field label="生效组">
-              {upstreamsQuery.isError && upstreamsQuery.data === undefined ? (
-                <span className="gateway-row-error">
-                  <span>读取失败</span>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-small"
-                    onClick={() => void upstreamsQuery.refetch()}
-                  >
-                    重试
-                  </button>
-                </span>
-              ) : (
-                <span className="mono">{upstreamsQuery.data?.activeAlias ?? '无法唯一确定'}</span>
-              )}
-            </Field>
-            <Field label="generation">
-              <span className="mono">{config.generation}</span>
-            </Field>
-            <Field label="已发布版本">
-              <span className="mono">{config.confirmation?.resourceVersion ?? '—'}</span>
-            </Field>
-            <Field label="配置源">
-              <StatusBadge value={config.persistence.status} />
-              <span className="muted"> 游标 {config.persistence.resourceVersion ?? '—'}</span>
-            </Field>
-          </div>
-        ) : null}
-        {config?.persistence.lastError ? (
-          <p className="gateway-error-text">最近错误：{config.persistence.lastError}</p>
-        ) : null}
-        <ErrorBanner error={configQuery.error} />
-      </section>
-    </div>
   );
 }

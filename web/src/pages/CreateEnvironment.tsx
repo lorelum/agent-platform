@@ -251,12 +251,12 @@ export default function CreateEnvironment() {
           className="btn btn-ghost btn-small"
           onClick={() => setShowMore((value) => !value)}
         >
-          <Icon name="chevron-down" size={14} /> {showMore ? '收起资源与配置' : '资源与初始配置'}
+          <Icon name="chevron-down" size={14} /> {showMore ? '收起资源与配置' : '资源与高级配置'}
         </button>
         {showMore ? (
           <div className="stack">
             <label className="form-field">
-              <span>resources</span>
+              <span>CPU 与内存资源</span>
               <YamlEditor
                 value={resourcesText}
                 onChange={(value) => {
@@ -265,10 +265,12 @@ export default function CreateEnvironment() {
                   setFormError(null);
                 }}
                 ariaLabel="resources YAML"
+                compact
               />
             </label>
             <div className="form-field">
-              <span>初始期望配置（可留空）</span>
+              <span>附加配置（高级，可留空）</span>
+              <small>平台保存并投影的 JSON 对象，不会修改 Codex 或 OMP 原生配置。</small>
               <YamlEditor
                 value={configText}
                 onChange={(value) => {
@@ -276,7 +278,8 @@ export default function CreateEnvironment() {
                   setTouched(true);
                   setFormError(null);
                 }}
-                ariaLabel="初始期望配置 YAML"
+                ariaLabel="初始附加配置 YAML"
+                compact
               />
             </div>
           </div>

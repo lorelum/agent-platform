@@ -97,34 +97,6 @@ func (s *Server) serveGatewayConfigUpdate(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, view)
 }
 
-func (s *Server) handleGatewayHealth(w http.ResponseWriter, r *http.Request) {
-	gw, ok := s.gatewayClientOrError(w)
-	if !ok {
-		return
-	}
-	result, err := gw.GetHealth(r.Context())
-	if err != nil {
-		s.logGatewayError("get gateway health", err)
-		writeMappedAPIError(w, err)
-		return
-	}
-	writeJSON(w, result.StatusCode, result.View)
-}
-
-func (s *Server) handleGatewayProbe(w http.ResponseWriter, r *http.Request) {
-	gw, ok := s.gatewayClientOrError(w)
-	if !ok {
-		return
-	}
-	result, err := gw.Probe(r.Context())
-	if err != nil {
-		s.logGatewayError("probe gateway", err)
-		writeMappedAPIError(w, err)
-		return
-	}
-	writeJSON(w, result.StatusCode, result.View)
-}
-
 // Groups and activeAlias are gateway-owned; CP never interprets credential keys.
 func (s *Server) handleGatewayUpstreams(w http.ResponseWriter, r *http.Request) {
 	s.serveGatewayUpstreams(w, func(gw gatewayclient.Client) (gatewayclient.UpstreamsView, error) {
