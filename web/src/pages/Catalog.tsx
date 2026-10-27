@@ -486,7 +486,6 @@ function ProfileForm({
               setName(event.target.value);
               setDirty(true);
             }}
-            placeholder="展示名"
             autoFocus
           />
         </label>
@@ -500,7 +499,6 @@ function ProfileForm({
               setDirty(true);
             }}
             disabled={!isNew}
-            placeholder="如 codex-default"
             autoComplete="off"
           />
         </label>
@@ -650,7 +648,7 @@ function ModelRowsEditor({
                     aria-label="菜单显示名"
                     value={row.displayName}
                     onChange={(event) => onUpdate(index, { displayName: event.target.value })}
-                    placeholder="例如 DeepSeek V4 Flash"
+                    placeholder="DeepSeek V4 Flash"
                   />
                 </td>
                 <td>
@@ -659,7 +657,7 @@ function ModelRowsEditor({
                     className="mono"
                     value={row.model}
                     onChange={(event) => onUpdate(index, { model: event.target.value })}
-                    placeholder="例如 deepseek/deepseek-v4-flash"
+                    placeholder="deepseek-v4-flash"
                   />
                 </td>
                 <td>

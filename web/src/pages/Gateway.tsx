@@ -373,7 +373,6 @@ function SlotEditDialog({
                 setBaseURLDraft(event.target.value);
                 setFormError(null);
               }}
-              placeholder="https://api.example.com"
               autoComplete="off"
               spellCheck={false}
             />
@@ -387,10 +386,9 @@ function SlotEditDialog({
                 setApiKey(event.target.value);
                 setFormError(null);
               }}
-              placeholder="留空则不修改"
               autoComplete="new-password"
             />
-            <small>只写不回显。</small>
+            <small>留空不修改，写入后不回显。</small>
           </label>
           <div className="form-field">
             <span>当前 key</span>

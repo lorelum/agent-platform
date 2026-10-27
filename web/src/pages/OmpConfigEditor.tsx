@@ -23,8 +23,7 @@ compaction:
   methodOrder:
     - soft
 `;
-const NEW_MODELS_YAML = `# 凭据仅由平台 Secret 持久化。
-providers: {}
+const NEW_MODELS_YAML = `providers: {}
 `;
 
 const ID_PATTERN = /^[a-z0-9]([a-z0-9-]{0,47}[a-z0-9])?$/;
@@ -57,6 +56,7 @@ export default function OmpConfigEditor({ id }: { id: string }) {
   });
   const [confirmExport, setConfirmExport] = useState(false);
   const busyRef = useRef(false);
+  const fileInput = useRef<HTMLInputElement>(null);
   // 请求代号：卸载或发起新读取后，迟到的凭据响应不得落地。
   const requestRef = useRef(0);
 
@@ -126,6 +126,36 @@ export default function OmpConfigEditor({ id }: { id: string }) {
     if (next === 'config') setConfigText(value);
     else setModelsText(value);
     setDirty(true);
+  }
+
+  async function importFile(file: File, target: TabKey) {
+    if (busyRef.current) return;
+    const current = target === 'config' ? configText : modelsText;
+    const initial = target === 'config' ? NEW_CONFIG_YAML : NEW_MODELS_YAML;
+    if (current !== initial && !window.confirm(`替换 ${target}.yml 的当前内容？`)) return;
+    const ticket = ++requestRef.current;
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const text = await file.text();
+      if (ticket !== requestRef.current) return;
+      if (parseYaml(text).doc === null) {
+        throw new Error(`${target}.yml 必须是有效的 YAML 键值映射。`);
+      }
+      changeYaml(target, text);
+      setNotice(`已导入 ${target}.yml 草稿，尚未保存。`);
+    } catch {
+      if (ticket === requestRef.current) {
+        setError(new Error(`无法导入 ${target}.yml，请检查文件是否可读且为 YAML 键值映射。`));
+      }
+    } finally {
+      if (ticket === requestRef.current) {
+        busyRef.current = false;
+        setBusy(false);
+      }
+    }
   }
 
   function discard() {
@@ -299,8 +329,7 @@ export default function OmpConfigEditor({ id }: { id: string }) {
                 maxLength={256}
                 onChange={(event) => changeName(event.target.value)}
                 disabled={busy}
-                placeholder="如 统一初始配置"
-                autoFocus={isNew}
+                  autoFocus={isNew}
               />
             </label>
             {isNew ? (
@@ -314,8 +343,7 @@ export default function OmpConfigEditor({ id }: { id: string }) {
                     setDirty(true);
                   }}
                   disabled={busy}
-                  placeholder="留空由服务端生成"
-                  autoComplete="off"
+                      autoComplete="off"
                 />
               </label>
             ) : null}
@@ -328,22 +356,46 @@ export default function OmpConfigEditor({ id }: { id: string }) {
           ) : null}
 
           <div className="config-yaml">
-            <div className="omp-tabs" role="tablist" aria-label="OMP 配置文件">
-              {TABS.map((entry) => (
-                <button
-                  key={entry.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === entry.key}
-                  className={`omp-tab${tab === entry.key ? ' active' : ''}`}
-                  onClick={() => setTab(entry.key)}
-                >
-                  {entry.file}
-                  {(entry.key === 'config' ? config : models).doc === null ? (
-                    <span className="config-dot" aria-hidden="true" />
-                  ) : null}
-                </button>
-              ))}
+            <div className="omp-file-toolbar">
+              <div className="omp-tabs" role="tablist" aria-label="OMP 配置文件">
+                {TABS.map((entry) => (
+                  <button
+                    key={entry.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === entry.key}
+                    className={`omp-tab${tab === entry.key ? ' active' : ''}`}
+                    onClick={() => setTab(entry.key)}
+                  >
+                    {entry.file}
+                    {(entry.key === 'config' ? config : models).doc === null ? (
+                      <span className="config-dot" aria-hidden="true" />
+                    ) : null}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-small"
+                disabled={readOnly}
+                title="导入当前文件的草稿，不自动保存或应用"
+                onClick={() => fileInput.current?.click()}
+              >
+                <Icon name="upload" /> 导入 {tab}.yml
+              </button>
+              <input
+                ref={fileInput}
+                type="file"
+                hidden
+                accept=".yml,.yaml,application/yaml,text/yaml"
+                aria-label={`导入 ${tab}.yml`}
+                disabled={readOnly}
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0];
+                  event.currentTarget.value = '';
+                  if (file) void importFile(file, tab);
+                }}
+              />
             </div>
             <YamlEditor
               value={tab === 'config' ? configText : modelsText}

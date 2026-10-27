@@ -342,7 +342,6 @@ function GroupForm({
                 setAlias(event.target.value);
                 setFormError(null);
               }}
-              placeholder="例如 tg-pro"
               autoComplete="off"
               spellCheck={false}
             />
@@ -356,7 +355,6 @@ function GroupForm({
                 setBaseURL(event.target.value);
                 setFormError(null);
               }}
-              placeholder="https://api.example.com"
               disabled={renaming}
               autoComplete="off"
               spellCheck={false}
@@ -371,7 +369,6 @@ function GroupForm({
                 setApiKey(event.target.value);
                 setFormError(null);
               }}
-              placeholder={renaming ? '改名时不改值' : mode === 'edit' ? '留空则保持原 key' : '只写不回显'}
               disabled={renaming}
               autoComplete="new-password"
             />

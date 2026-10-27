@@ -11,6 +11,7 @@ import {
   Check,
   CaretDown,
   DownloadSimple,
+  UploadSimple,
   PencilSimple,
   Funnel,
   SignOut,
@@ -380,6 +381,7 @@ const ICONS = {
   check: Check,
   'chevron-down': CaretDown,
   download: DownloadSimple,
+  upload: UploadSimple,
   edit: PencilSimple,
   filter: Funnel,
   'log-out': SignOut,
@@ -411,5 +413,12 @@ export function Icon({
   className?: string;
 }) {
   const Component = ICONS[name];
-  return <Component size={size} weight="regular" className={`icon ${className}`} aria-hidden="true" />;
+  return (
+    <Component
+      size={name === 'refresh' ? Math.max(size, 18) : size}
+      weight={name === 'refresh' ? 'bold' : 'regular'}
+      className={`icon ${className}`}
+      aria-hidden="true"
+    />
+  );
 }

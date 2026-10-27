@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ContainerDetail from '../src/pages/ContainerDetail';
 import Gateway from '../src/pages/Gateway';
+import OmpConfigEditor from '../src/pages/OmpConfigEditor';
 import YamlEditor from '../src/YamlEditor';
 import { EditorView } from '@codemirror/view';
 import { gatewayKeys, PROTOCOLS } from '../src/pages/gateway-helpers';
@@ -207,4 +208,45 @@ it('does not treat external YAML synchronization as a user edit', async () => {
   await act(async () => view!.dispatch({ changes: { from: 3, to: 4, insert: '2' } }));
   expect(onChange).toHaveBeenLastCalledWith('a: 2');
   expect(onChange).toHaveBeenCalledTimes(2);
+});
+
+it('starts models.yml with an uncommented empty provider map and retains its draft across tabs', async () => {
+  await mount(<OmpConfigEditor id="new" />);
+  expect(host.querySelector('input[placeholder]')).toBeNull();
+  await click('models.yml');
+  const models = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="models.yml"]')!;
+  expect(models.value).toBe('providers: {}\n');
+  await input(models, 'providers:\n  example:\n    baseUrl: https://api.example.test\n');
+  await click('config.yml');
+  await click('models.yml');
+  expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="models.yml"]')?.value)
+    .toBe('providers:\n  example:\n    baseUrl: https://api.example.test\n');
+});
+
+it.each([
+  { content: 'providers:\n  imported:\n    baseUrl: https://api.example.test\n', valid: true },
+  { content: '- not-a-mapping\n', valid: false },
+])('imports models.yml only into the draft (valid=$valid)', async ({ content, valid }) => {
+  const fetchMock = vi.mocked(fetch);
+  await mount(<OmpConfigEditor id="new" />);
+  await click('models.yml');
+  const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]');
+  expect(fileInput).not.toBeNull();
+  const file = new File([content], 'models.yml', { type: 'application/yaml' });
+  // jsdom's File lacks the browser Blob.text() implementation.
+  const read = vi.fn(async () => content);
+  Object.defineProperty(file, 'text', { value: read });
+  Object.defineProperty(fileInput!, 'files', { value: [file] });
+  await act(async () => fileInput!.dispatchEvent(new Event('change', { bubbles: true })));
+  const field = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="models.yml"]')!;
+  expect(field.value).toBe(valid ? content : 'providers: {}\n');
+  if (!valid) expect(host.querySelector('[role="alert"]')?.textContent).toContain('YAML');
+  else {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await act(async () => fileInput!.dispatchEvent(new Event('change', { bubbles: true })));
+    expect(confirm).toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(field.value).toBe(content);
+  }
+  expect(fetchMock).not.toHaveBeenCalled();
 });

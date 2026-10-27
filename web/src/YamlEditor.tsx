@@ -3,9 +3,17 @@ import { Annotation, EditorState } from '@codemirror/state';
 import { EditorView, lineNumbers, highlightActiveLine, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { yaml } from '@codemirror/lang-yaml';
-import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { tags } from '@lezer/highlight';
 
 const externalSync = Annotation.define<boolean>();
+const highlightStyle = HighlightStyle.define([
+  { tag: tags.propertyName, color: 'var(--text)', fontWeight: '500' },
+  { tag: [tags.bool, tags.number, tags.atom], color: 'var(--yaml-literal)' },
+  { tag: tags.string, color: 'var(--yaml-string)' },
+  { tag: [tags.punctuation, tags.meta], color: 'var(--muted)' },
+  { tag: tags.comment, color: 'var(--muted)', fontStyle: 'italic' },
+]);
 
 export type YamlEditorProps = {
   value: string;
@@ -26,7 +34,7 @@ export default function YamlEditor({ value, onChange, ariaLabel, readOnly = fals
         doc: value,
         extensions: [
           yaml(),
-          syntaxHighlighting(defaultHighlightStyle),
+          syntaxHighlighting(highlightStyle),
           lineNumbers(),
           highlightActiveLine(),
           history(),

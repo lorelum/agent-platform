@@ -22,6 +22,8 @@
   --primary: #202125;
   --primary-text: #fff;
   --signal: #7161cf;
+  --yaml-literal: #78604c;
+  --yaml-string: #526a59;
   --danger: #c1393e;
   --danger-bg: #fff2f2;
   --warning: #9a651b;
@@ -45,6 +47,8 @@
   --primary: #ebebef;
   --primary-text: #1b1c20;
   --signal: #ac9eff;
+  --yaml-literal: #c7af95;
+  --yaml-string: #a5bda9;
   --danger: #f08a8e;
   --danger-bg: #332225;
   --warning: #e0b467;
@@ -551,11 +555,8 @@ textarea:disabled {
   line-height: 1.6;
 }
 .btn-refresh {
-  width: 36px;
-  height: 36px;
-  color: var(--muted);
-}
-.btn-refresh:hover:not(:disabled) {
+  width: 38px;
+  height: 38px;
   color: var(--text);
 }
 .toolbar > .btn-refresh {

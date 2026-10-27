@@ -297,7 +297,6 @@ function CandidateEditor({
             <input
               required
               pattern="baseline-v[0-9]+\.[0-9]+"
-              placeholder="baseline-vX.Y"
               value={base.tag}
               onChange={(event) => setBase({ ...base, tag: event.target.value })}
             />
@@ -338,7 +337,6 @@ function CandidateEditor({
                   <input
                     required
                     pattern="baseline-v[0-9]+\.[0-9]+"
-                    placeholder="baseline-vX.Y"
                     value={agents[agent].tag}
                     onChange={(event) =>
                       setAgents({
@@ -447,7 +445,6 @@ function ImageEditor({
             value={tag}
             onChange={(event) => setTag(event.target.value)}
             pattern="baseline-v[0-9]+\.[0-9]+"
-            placeholder="baseline-vX.Y"
             required
           />
         </label>

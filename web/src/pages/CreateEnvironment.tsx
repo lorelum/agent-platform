@@ -164,7 +164,6 @@ export default function CreateEnvironment() {
               setTouched(true);
               setFormError(null);
             }}
-            placeholder="如 phone / staging"
             autoComplete="off"
             maxLength={256}
           />
