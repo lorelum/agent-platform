@@ -680,9 +680,13 @@ function MaintenanceTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
       void queryClient.invalidateQueries({ queryKey: ['environments'] });
     } catch (err) {
       setError(err);
-      if (err instanceof ApiError && err.status === 409) {
+      // Admission rejections allow a corrected request; transport/server failures
+      // may have committed, so retain the original payload and idempotency key.
+      if (err instanceof ApiError && [400, 401, 403, 404, 409, 422].includes(err.status)) {
         pending.current = null;
-        void queryClient.invalidateQueries({ queryKey: ['environment', detail.id] });
+        if (err.status === 409) {
+          void queryClient.invalidateQueries({ queryKey: ['environment', detail.id] });
+        }
       }
     } finally {
       setBusy(false);
@@ -701,6 +705,11 @@ function MaintenanceTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
       </div>
       <ErrorBanner error={error} />
       {notice !== null ? <InfoBanner title="已保存目标">{notice}</InfoBanner> : null}
+      {pending.current !== null && !busy ? (
+        <InfoBanner title="更新结果未知">
+          配置选择已锁定；重试将复用原请求参数与幂等键，不会创建新的更新。
+        </InfoBanner>
+      ) : null}
 
       <div className="env-facts">
         <Field label="当前组合">
@@ -734,6 +743,7 @@ function MaintenanceTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
         {ompQuery.data ? (
           <SelectMenu
             ariaLabel="整组更新的 OMP 配置"
+            disabled={busy || pending.current !== null}
             value={ompConfigId}
             onChange={setOmpConfigId}
             placeholder={
