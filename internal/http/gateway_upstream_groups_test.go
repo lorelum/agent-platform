@@ -42,7 +42,7 @@ func TestCreateGatewayUpstreamGroupDoesNotExposeKey(t *testing.T) {
 
 	rec := doBodyReq(t, s.Handler(), "POST", "/v1/gateway/upstreams/relay", "test-token", `{"baseURL":"http://upstream.example:3000","apiKey":"sk-new"}`)
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("PUT = %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("POST = %d body=%s", rec.Code, rec.Body.String())
 	}
 	// 响应不含 key 明文，只有指纹。
 	if strings.Contains(rec.Body.String(), "sk-new") {

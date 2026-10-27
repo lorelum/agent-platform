@@ -181,16 +181,16 @@ func TestActivateValidationRejects(t *testing.T) {
 	}
 	creator := NewCreator(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
 
-	if err := creator.ActivateCatalogProfile(ctx, "ctr-creating", "prof-codex"); !errors.Is(err, storage.ErrConflict) {
+	if err := creator.ActivateCatalogProfile(ctx, "ctr-creating", "prof-codex", "op-test"); !errors.Is(err, storage.ErrConflict) {
 		t.Fatalf("非 running 期望 ErrConflict，got %v", err)
 	}
-	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-missing"); !errors.Is(err, storage.ErrNotFound) {
+	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-missing", "op-test"); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("缺失 profile 期望 ErrNotFound，got %v", err)
 	}
-	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-bad"); !errors.Is(err, codex.ErrInvalidSpec) {
+	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-bad", "op-test"); !errors.Is(err, codex.ErrInvalidSpec) {
 		t.Fatalf("空条目 data_json 期望受理拒绝，got %v", err)
 	}
-	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-zero"); !errors.Is(err, codex.ErrInvalidSpec) {
+	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-zero", "op-test"); !errors.Is(err, codex.ErrInvalidSpec) {
 		t.Fatalf("零值字段条目期望受理拒绝（全深度校验），got %v", err)
 	}
 	seedLifecycleImage(t, store, "pi", "ghcr.io/example/pi-worker", "baseline-v2.15")
@@ -200,7 +200,7 @@ func TestActivateValidationRejects(t *testing.T) {
 	if err := store.CreateCatalogProfile(ctx, &storage.CatalogProfile{ID: "prof-pi", Framework: "pi", Name: "pi", DataJSON: `{}`}); err != nil {
 		t.Fatal(err)
 	}
-	if err := creator.ActivateCatalogProfile(ctx, "ctr-pi", "prof-pi"); !errors.Is(err, storage.ErrConflict) {
+	if err := creator.ActivateCatalogProfile(ctx, "ctr-pi", "prof-pi", "op-test"); !errors.Is(err, storage.ErrConflict) {
 		t.Fatalf("non-Codex catalog activation must be rejected: %v", err)
 	}
 	got, err := store.GetContainer(ctx, "ctr-run")

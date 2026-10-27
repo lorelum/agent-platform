@@ -23,8 +23,8 @@
 | 0007 | [worker 公网暴露面——中心通配 tunnel + control-plane vhost 分发](./0007-worker-exposure-paseo-vhost.md) | Accepted（2026-09-16，Issue #127 复审重定位，实现随 #127 PR 合入）；入口层被 0009 取代 |
 | 0008 | [control-plane 常驻化——集群内单副本 Deployment，host 形态退役为回滚包](./0008-control-plane-residency.md) | Accepted（2026-09-16，Issue #132 两轮拍板） |
 | 0009 | [paseo 暴露面入口切 Traefik——cloudflared/tunnel 全线退役](./0009-paseo-ingress-traefik.md) | Accepted（2026-09-16，Issue #139 对齐，实现随 #139 PR 合入）；命名/证书决策被 0012 取代，入口接线被 0015 取代 |
-| 0010 | [上游预置组与 profile 的引用式绑定——全局单上游、凭据不出 Secret](./0010-upstream-alias-preset-groups.md) | Accepted（2026-09-17，Issue #144 结论定稿 / #146 实现）；activate 异步写回承诺被 0019 部分取代；组维护方式与一处表述由 0011 修订；同值组兜底被 0032 部分取代；模型读取责任调整见 [#212](https://github.com/lorelum/agent-platform/issues/212) |
-| 0011 | [预置上游组的自助管理——写路径的信任边界、整对值唯一与改名语义](./0011-preset-upstream-group-self-service.md) | Accepted（2026-09-18，Issue #156 讨论定稿，实现随 #156 PR 合入）；建/整体替换、整对值唯一及其确定性前提被 0032 部分取代；CP 读路径及双侧指纹说明已由 [#212](https://github.com/lorelum/agent-platform/issues/212) 调整 |
+| 0010 | [上游预置组与 profile 的引用式绑定——全局单上游、凭据不出 Secret](./0010-upstream-alias-preset-groups.md) | Accepted（2026-09-17，Issue #144 结论定稿 / #146 实现）；activate 异步写回承诺被 0019 部分取代；组维护方式与一处表述由 0011 修订；模型读取责任调整见 [#212](https://github.com/lorelum/agent-platform/issues/212) |
+| 0011 | [预置上游组的自助管理——写路径的信任边界、创建编辑与改名语义](./0011-preset-upstream-group-self-service.md) | Accepted（2026-09-18，Issue #156 讨论定稿，实现随 #156 PR 合入）；2026-10-27 按 #328 更新创建、编辑及匹配语义；CP 读路径及双侧指纹说明已由 [#212](https://github.com/lorelum/agent-platform/issues/212) 调整 |
 | 0012 | [paseo 暴露面一级化——CF 橙云复用 * 通配，消除源站真 IP 暴露](./0012-paseo-exposure-first-level.md) | Accepted（2026-09-19，Issue #166 对齐，实现随 #166 PR 合入）；被 0015 取代 |
 | 0013 | [purge 真删容器行——deleting 从墓碑终态降为瞬态](./0013-purge-delete-container-row.md) | Accepted（2026-09-20，Issue #172 拍板；取代 0006 决策点 4） |
 | 0014 | [catalog 激活生效降级为 pod 内进程重启——IPC 控制方法 + supervisorctl](./0014-catalog-inpod-reload.md) | Accepted（2026-09-20，Issue #174 拍板） |
@@ -48,7 +48,6 @@
 | 0029 | [单容器多 agent 常驻环境与独立资产交付](./0029-multi-agent-resident-environment.md) | Accepted（2026-10-21，#302）；部分取代 0024，沿用 0025/0026；§6 激活路径被 0030、首轮仅 Codex 范围被 0031 部分取代 |
 | 0030 | [Codex catalog 采用定向目录刷新与原生 reload](./0030-targeted-codex-catalog-reload.md) | Accepted（2026-10-23，#322）；部分取代 0023/0029 的激活边界 |
 | 0031 | [OMP 原生双 YAML 采用 Secret-backed 模板与实例快照](./0031-omp-native-config-snapshots.md) | Accepted（2026-10-24，#321 已确认设计）；部分取代 0025/0029，沿用 0030 定向 reload |
-| 0032 | [预置组创建与编辑分离，按唯一匹配标注生效组](./0032-preset-create-edit-and-ambiguous-matches.md) | Accepted（Issue #328 评论确认，PR #329）；部分取代 0010/0011 |
 
 ## 关联
 

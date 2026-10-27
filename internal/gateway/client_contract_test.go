@@ -10,14 +10,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
 )
 
-// TestUpstreamGroupConflictReachesClientDetail 让网关与 control-plane 的 gatewayclient
-// **真碰一次面**：真 AdminPlane handler + 真 Store + 真客户端。
-//
-// 两侧各自的 pin（本包 TestWriteErrorBodyShape、gatewayclient 的
-// TestHTTPClientRemoteStatusMapping）都可能在对方改动时各自仍然自洽——历史上正是如此：
-// 客户端按 `{"error":{…}}` 信封解析，网关发扁平 `{"code","message"}`，两套测试各自全绿
-// 而线上 Detail 恒空、409 只剩通用文案（#165；与 #119「自造 stub 掩盖真实行为」同源）。
-// 这条端到端断言是唯一把「网关实际发的形状」与「客户端实际解析」绑在一起的检查。
+// 通过真实 handler、Store 和客户端验证错误形状，避免两侧 mock 各自自洽。
 func TestUpstreamGroupConflictReachesClientDetail(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	srv := newAdminServer(t, fake, nil)
@@ -34,7 +27,7 @@ func TestUpstreamGroupConflictReachesClientDetail(t *testing.T) {
 	_, err = client.CreateUpstreamGroup(ctx, "relay-a", "https://other.example.com", "replacement-key")
 	var gatewayErr *gatewayclient.Error
 	if !errors.As(err, &gatewayErr) {
-		t.Fatalf("整对取值重复应报冲突, got %v", err)
+		t.Fatalf("同名创建应报冲突, got %v", err)
 	}
 	if gatewayErr.Status != http.StatusConflict {
 		t.Fatalf("Status=%d, want %d", gatewayErr.Status, http.StatusConflict)
@@ -94,10 +87,8 @@ func TestPresetCreateEditAndAmbiguousMatch(t *testing.T) {
 	}
 }
 
-// 旧 CP 的严格解码（DisallowUnknownFields 的 gatewayclient 视图）读写新网关的旧端点：
-// 新槽已配置且命中预置组时，/admin/config 与 /admin/upstreams 也不出现新字段，
-// 且只代表 responses 槽（ADR 0021 §4）——新旧 CP/网关任意组合可互通。
-func TestLegacyEndpointsStayStrictDecodable(t *testing.T) {
+// 默认端点仍映射 responses 槽，响应必须满足当前客户端的严格解码契约。
+func TestDefaultResponsesEndpointsStayStrictDecodable(t *testing.T) {
 	fields := presetFields()
 	fields["chat-upstream-base-url"] = fields[PresetBaseURLKey("corp")]
 	fields["chat-upstream-api-key"] = fields[PresetAPIKeyKey("corp")]

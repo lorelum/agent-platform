@@ -434,14 +434,7 @@ func (c *Creator) provisionLockedWithContext(parent context.Context, container s
 // ActivateCatalogProfile asynchronously applies the desired Codex catalog in this Pod.
 // File delivery, directory confirmation and native reload are separate evidence.
 // Failures preserve the Pod; explicit rebuild remains a separate operation.
-func (c *Creator) ActivateCatalogProfile(ctx context.Context, containerID, profileID string) error {
-	return c.ActivateCatalogProfileWithOperation(ctx, containerID, profileID, "")
-}
-
-// ActivateCatalogProfileWithOperation 与 ActivateCatalogProfile 相同，并把
-// operationId 写入受理、失败与完成审计，供状态端点精确关联到本次操作而非
-// 容器最近窗口。
-func (c *Creator) ActivateCatalogProfileWithOperation(ctx context.Context, containerID, profileID, operationID string) error {
+func (c *Creator) ActivateCatalogProfile(ctx context.Context, containerID, profileID, operationID string) error {
 	if c.store == nil {
 		return errors.New("lifecycle: nil storage")
 	}

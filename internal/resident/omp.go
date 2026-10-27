@@ -113,14 +113,7 @@ func (c *Creator) restoreOMPModels(ctx context.Context, id string, previous []by
 // running Pod. With configID it first fixes new content and credentials; without
 // it the last applied snapshot is re-applied and its Secret hash is verified.
 // The cluster chain runs asynchronously and only ever preserves the Pod.
-func (c *Creator) ApplyOMPConfig(ctx context.Context, containerID, configID string) (storage.AppliedOMPConfig, error) {
-	return c.ApplyOMPConfigWithOperation(ctx, containerID, configID, "")
-}
-
-// ApplyOMPConfigWithOperation 与 ApplyOMPConfig 相同，但把调用方生成的
-// operationId 写入本条应用的受理与终态审计，供状态端点精确关联；空值保持
-// 历史行为（仅按容器取最近窗口）。
-func (c *Creator) ApplyOMPConfigWithOperation(ctx context.Context, containerID, configID, operationID string) (storage.AppliedOMPConfig, error) {
+func (c *Creator) ApplyOMPConfig(ctx context.Context, containerID, configID, operationID string) (storage.AppliedOMPConfig, error) {
 	unlock := c.ops.lock(containerID)
 	defer unlock()
 	container, err := c.store.GetContainer(ctx, containerID)

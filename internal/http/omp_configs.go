@@ -210,7 +210,7 @@ func (s *Server) handleApplyOMPConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	containerID := r.PathValue("containerID")
 	operationID := "op-" + newTraceID()
-	applied, err := s.creator.ApplyOMPConfigWithOperation(r.Context(), containerID, strings.TrimSpace(req.OMPConfigID), operationID)
+	applied, err := s.creator.ApplyOMPConfig(r.Context(), containerID, strings.TrimSpace(req.OMPConfigID), operationID)
 	if err != nil {
 		writeMappedAPIError(w, err)
 		return

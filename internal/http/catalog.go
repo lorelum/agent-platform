@@ -205,7 +205,7 @@ func (s *Server) handleActivateCatalogProfile(w http.ResponseWriter, r *http.Req
 	}
 	containerID := r.PathValue("containerID")
 	operationID := "op-" + newTraceID()
-	if err := s.creator.ActivateCatalogProfileWithOperation(r.Context(), containerID, req.ProfileID, operationID); err != nil {
+	if err := s.creator.ActivateCatalogProfile(r.Context(), containerID, req.ProfileID, operationID); err != nil {
 		writeMappedAPIError(w, err)
 		return
 	}

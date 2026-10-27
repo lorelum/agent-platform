@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// Preset operations preserve the active slot and never disclose credentials.
-
 // newAdminServerForStore 用调用方建好的 Store 起管理面（需要读同一实例的 generation）。
 func newAdminServerForStore(t *testing.T, store *Store) *httptest.Server {
 	t.Helper()
@@ -24,10 +22,10 @@ func TestAdminUpstreamGroupCreateAndConflict(t *testing.T) {
 
 	status, body := adminDo(t, srv, "POST", "/admin/upstreams/relay", `{"baseURL":"http://upstream.example:3020","apiKey":"relay-key-1"}`, true)
 	if status != 201 {
-		t.Fatalf("PUT 状态码 = %d body=%v", status, body)
+		t.Fatalf("POST 状态码 = %d body=%v", status, body)
 	}
 	if body["alias"] != "relay" || body["baseURL"] != "http://upstream.example:3020" {
-		t.Fatalf("PUT 响应 = %v", body)
+		t.Fatalf("POST 响应 = %v", body)
 	}
 	if fp, _ := body["keyFingerprint"].(string); fp != KeyFingerprint("relay-key-1") {
 		t.Fatalf("指纹 = %v", body["keyFingerprint"])
@@ -117,8 +115,8 @@ func TestAdminUpstreamGroupPathShapeRejectsTraversal(t *testing.T) {
 	if status, body := adminDo(t, srv, "POST", "/admin/upstreams/a%2F..%2Fb/rename", `{"newAlias":"x"}`, true); status != 400 {
 		t.Fatalf("穿越形状状态码 = %d body=%v, 期望 400", status, body)
 	}
-	// 多段路径不落 PUT/DELETE → 404
+	// 多段路径不匹配组资源，返回 404。
 	if status, _ := adminDo(t, srv, "POST", "/admin/upstreams/a/b", `{"baseURL":"http://x:3000","apiKey":"k"}`, true); status != 404 {
-		t.Fatalf("多段 PUT 状态码 = %d, 期望 404", status)
+		t.Fatalf("多段 POST 状态码 = %d, 期望 404", status)
 	}
 }
