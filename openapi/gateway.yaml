@@ -539,8 +539,8 @@ paths:
       summary: 安全预置组列表与实际生效快照匹配
       description: >-
         Bearer admin-token。总预算15s；一次Secret GET与入口一次Store快照。
-        完整且origin/key合法的组按alias排序，baseURL规范化，双同值取最小alias。
-        无快照仍返回列表且activeAlias=null；无组为[]。不是跨存储事务。
+        完整且 origin/key 合法的组按 alias 排序，baseURL 规范化。
+        activeAlias 仅在唯一匹配时返回标识；多个匹配、无匹配或无快照均为 null；无组为 []。
         不修改generation/Apply/Patch。成功全响应最大1MiB，超限503 upstream_config_unavailable。
         503 upstream_not_configured=Secret不存在；503 upstream_config_unavailable=读取失败；
         504 upstream_config_timeout=Secret超时。401 unauthorized=管理鉴权失败。
@@ -672,18 +672,13 @@ paths:
                 $ref: "#/components/schemas/Error"
 
   /admin/upstreams/{alias}:
-    put:
-      operationId: putAdminUpstreamGroup
-      summary: 建/整体替换一个预置上游组
+    post:
+      operationId: createAdminUpstreamGroup
+      summary: 新建预置上游组
       description: >
-        写入预置组键 upstream-<alias>-base-url / upstream-<alias>-api-key
-        （JSON Merge Patch，只动这两个键，不碰生效槽与 Secret 其它键）。取值
-        校验与 PUT /admin/config 同一矩阵（origin 形状 + key 校验）。**整对值
-        唯一**：若 baseURL+key（两侧 TrimSpace 后）与另一组全等 → 409 并点名
-        冲突组——同值两组会让生效组判定落到字典序兜底、「生效中」标记漂移。
-        同值重复提交幂等（不改变任何键）。组操作不触碰生效槽：generation 不变、
-        数据面不重载。写路径带 resourceVersion 前置条件（并发安全）：读-判-写
-        窗口内出现并发写时自动重读重判一次，仍冲突 → 409 提示重试。
+        写入 Secret 的预置组键，不触碰生效槽及其它键。标识已存在返回 409，
+        不覆盖原组；允许不同组使用相同地址与 key。地址和 key 的安全校验不变。
+        写路径保留 resourceVersion 前置条件及一次重读重判。
       security:
         - AdminBearer: []
       parameters:
@@ -698,10 +693,10 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpstreamGroupPut"
+              $ref: "#/components/schemas/UpstreamGroupCreate"
       responses:
-        "200":
-          description: 已写入（含同值幂等提交）
+        "201":
+          description: 已创建
           content:
             application/json:
               schema:
@@ -720,14 +715,71 @@ paths:
                 $ref: "#/components/schemas/Error"
         "409":
           description: >
-            与另一组整对值相同（报文点名冲突别名，不含凭据值）；或读-判-写
-            窗口内并发修改冲突（已自动重读重判一次仍冲突，提示重试）
+            标识已存在，或并发修改在一次重读重判后仍冲突。
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "503":
           description: 网关配置 Secret 不存在（平台未 bootstrap）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    patch:
+      operationId: updateAdminUpstreamGroup
+      summary: 编辑预置上游组
+      description: >-
+        缺省或 null 保留原值，显式空字符串拒绝。保留的 key 不离开网关。
+        不存在返回 404；不修改生效槽，写入保留 resourceVersion 并发保护。
+      security:
+        - AdminBearer: []
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpstreamGroupUpdate"
+      responses:
+        "200":
+          description: 已更新
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpstreamGroupView"
+        "400":
+          description: 请求字段非法或显式为空
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: 管理认证失败
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: 组不存在
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: 并发修改冲突
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: 配置 Secret 不存在
           content:
             application/json:
               schema:
@@ -1062,7 +1114,7 @@ components:
             $ref: '#/components/schemas/UpstreamGroupView'
         activeAlias:
           type: [string, 'null']
-          description: 请求所针对的协议槽与哪个预置组取值全等（/admin/upstreams 为 responses 槽）
+          description: 请求对应协议槽唯一匹配的预置组；多个匹配、无匹配或槽未配置时为 null。
     UpstreamModelList:
       type: object
       additionalProperties: false
@@ -1104,14 +1156,12 @@ components:
           description: 'key 指纹：原始字节 SHA-256 hex 前 8 位 + "…" + 后 4 位'
           pattern: '^sha256:[0-9a-f]{8}…[0-9a-f]{4}$'
 
-    UpstreamGroupPut:
+    UpstreamGroupCreate:
       type: object
       additionalProperties: false
       required: [baseURL, apiKey]
       description: >
-        预置组的整体取值（不是字段级合并）：两个字段都必填，缺一即 400——
-        控制台更新单个字段时会把另一个字段的现值一并提交，避免出现"只改一半"
-        的语义。
+        创建时地址与 key 都必填；同名冲突，不做覆盖。
       properties:
         baseURL:
           type: string
@@ -1124,6 +1174,17 @@ components:
           type: string
           minLength: 1
           description: 上游 key 明文；只进 Secret，不回显（响应只有指纹）
+
+    UpstreamGroupUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        baseURL:
+          type: [string, 'null']
+          minLength: 1
+        apiKey:
+          type: [string, 'null']
+          minLength: 1
 
     UpstreamGroupRename:
       type: object

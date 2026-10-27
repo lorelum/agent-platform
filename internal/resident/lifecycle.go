@@ -435,6 +435,13 @@ func (c *Creator) provisionLockedWithContext(parent context.Context, container s
 // File delivery, directory confirmation and native reload are separate evidence.
 // Failures preserve the Pod; explicit rebuild remains a separate operation.
 func (c *Creator) ActivateCatalogProfile(ctx context.Context, containerID, profileID string) error {
+	return c.ActivateCatalogProfileWithOperation(ctx, containerID, profileID, "")
+}
+
+// ActivateCatalogProfileWithOperation 与 ActivateCatalogProfile 相同，并把
+// operationId 写入受理、失败与完成审计，供状态端点精确关联到本次操作而非
+// 容器最近窗口。
+func (c *Creator) ActivateCatalogProfileWithOperation(ctx context.Context, containerID, profileID, operationID string) error {
 	if c.store == nil {
 		return errors.New("lifecycle: nil storage")
 	}
@@ -455,18 +462,18 @@ func (c *Creator) ActivateCatalogProfile(ctx context.Context, containerID, profi
 	if err := validateCatalogProfile(container.Framework, profile); err != nil {
 		return err
 	}
-	c.audit("container.catalog.accepted", "container:"+containerID, map[string]any{"profile": profileID})
+	c.audit("container.catalog.accepted", "container:"+containerID, map[string]any{"profile": profileID, "operationId": operationID})
 	go func() {
 		// 后台链不受请求生命周期约束；容器锁把链与 provision/reconcile 串行。
-		if err := c.activateCatalogProfileChain(containerID, profileID); err != nil {
+		if err := c.activateCatalogProfileChain(containerID, profileID, operationID); err != nil {
 			c.logger.Error("catalog activation failed", "container", containerID, "profile", profileID, "err", err)
-			c.audit("container.catalog.failed", "container:"+containerID, map[string]any{"profile": profileID, "err": err.Error(), "unknown": errors.Is(err, codex.ErrActivationUnknown)})
+			c.audit("container.catalog.failed", "container:"+containerID, map[string]any{"profile": profileID, "operationId": operationID, "err": err.Error(), "unknown": errors.Is(err, codex.ErrActivationUnknown)})
 		}
 	}()
 	return nil
 }
 
-func (c *Creator) activateCatalogProfileChain(containerID, profileID string) error {
+func (c *Creator) activateCatalogProfileChain(containerID, profileID, operationID string) error {
 	unlock := c.ops.lock(containerID)
 	defer unlock()
 	ctx := context.Background()
@@ -510,7 +517,7 @@ func (c *Creator) activateCatalogProfileChain(containerID, profileID string) err
 	if err != nil {
 		return fmt.Errorf("%w; Pod preserved: %w", codex.ErrActivationUnknown, err)
 	}
-	c.audit("container.catalog.activated", "container:"+containerID, map[string]any{"profile": profileID, "result": result})
+	c.audit("container.catalog.activated", "container:"+containerID, map[string]any{"profile": profileID, "operationId": operationID, "result": result})
 	return nil
 }
 

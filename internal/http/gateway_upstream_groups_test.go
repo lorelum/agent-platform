@@ -37,18 +37,14 @@ func newGroupServer(t *testing.T) (*Server, *fakeGatewayClient, *storage.Store) 
 	return s, fake, store
 }
 
-func TestPutGatewayUpstreamGroupForwardsValues(t *testing.T) {
-	s, fake, _ := newGroupServer(t)
+func TestCreateGatewayUpstreamGroupDoesNotExposeKey(t *testing.T) {
+	s, _, _ := newGroupServer(t)
 
-	rec := doBodyReq(t, s.Handler(), "PUT", "/v1/gateway/upstreams/relay", "test-token",
-		`{"baseURL":"http://upstream.example:3000","apiKey":"sk-new"}`)
-	if rec.Code != http.StatusOK {
+	rec := doBodyReq(t, s.Handler(), "POST", "/v1/gateway/upstreams/relay", "test-token", `{"baseURL":"http://upstream.example:3000","apiKey":"sk-new"}`)
+	if rec.Code != http.StatusCreated {
 		t.Fatalf("PUT = %d body=%s", rec.Code, rec.Body.String())
 	}
-	if fake.gotAlias != "relay" || fake.gotPut.BaseURL != "http://upstream.example:3000" || fake.gotPut.APIKey != "sk-new" {
-		t.Fatalf("转发内容 = %+v alias=%q", fake.gotPut, fake.gotAlias)
-	}
-	// 响应与审计都不含 key 明文（只有指纹）
+	// 响应不含 key 明文，只有指纹。
 	if strings.Contains(rec.Body.String(), "sk-new") {
 		t.Fatalf("响应泄露 key 明文: %s", rec.Body.String())
 	}
@@ -64,31 +60,28 @@ func TestPutGatewayUpstreamGroupForwardsValues(t *testing.T) {
 		t.Fatalf("视图 = %+v", view)
 	}
 
-	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/gateway/upstreams/RELAY", "test-token",
-		`{"baseURL":"http://upstream.example:3000","apiKey":"sk-new"}`); rec.Code != http.StatusBadRequest {
+	if rec := doBodyReq(t, s.Handler(), "POST", "/v1/gateway/upstreams/RELAY", "test-token", `{"baseURL":"http://upstream.example:3000","apiKey":"sk-new"}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("非法别名 = %d", rec.Code)
 	}
-	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/gateway/upstreams/relay", "test-token",
-		`{"baseURL":"http://upstream.example:3000"}`); rec.Code != http.StatusBadRequest {
+	if rec := doBodyReq(t, s.Handler(), "POST", "/v1/gateway/upstreams/relay", "test-token", `{"baseURL":"http://upstream.example:3000"}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("缺 apiKey = %d", rec.Code)
 	}
 }
 
-func TestPutGatewayUpstreamGroupMapsGatewayConflict(t *testing.T) {
+func TestCreateGatewayUpstreamGroupMapsNameConflict(t *testing.T) {
 	s, fake, _ := newGroupServer(t)
 	// #156 验收反馈：网关报文点名了冲突组，CP 必须原样带上——只给通用文案时
 	// 界面（以及调用方）看不出跟哪一组撞了。
 	fake.groupErr = &gatewayclient.Error{
 		Operation: "/admin/upstreams/{alias}", Status: http.StatusConflict,
-		Detail: `upstream group "relay-2" has the same base-url and api-key pair`,
+		Detail: `upstream group "relay" already exists`,
 		Err:    errors.New("conflict"),
 	}
-	rec := doBodyReq(t, s.Handler(), "PUT", "/v1/gateway/upstreams/relay", "test-token",
-		`{"baseURL":"http://upstream.example:3000","apiKey":"sk-new"}`)
+	rec := doBodyReq(t, s.Handler(), "POST", "/v1/gateway/upstreams/relay", "test-token", `{"baseURL":"http://upstream.example:3000","apiKey":"sk-new"}`)
 	if rec.Code != http.StatusConflict || decodeError(t, rec).Error.Code != "CONFLICT" {
 		t.Fatalf("网关 409 映射 = %d body=%s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "relay-2") {
+	if !strings.Contains(decodeError(t, rec).Error.Message, "relay") {
 		t.Fatalf("409 应带上网关点名的冲突组: %s", rec.Body.String())
 	}
 }
@@ -191,11 +184,10 @@ func TestRenameGatewayUpstreamRebindsProfiles(t *testing.T) {
 
 func TestGatewayUpstreamGroupRoutesRequireAuthAndRejectMethods(t *testing.T) {
 	s, _, _ := newGroupServer(t)
-	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/gateway/upstreams/relay", "wrong-token",
-		`{"baseURL":"http://upstream.example:3000","apiKey":"sk"} `); rec.Code != http.StatusUnauthorized {
+	if rec := doBodyReq(t, s.Handler(), "POST", "/v1/gateway/upstreams/relay", "wrong-token", `{"baseURL":"http://upstream.example:3000","apiKey":"sk"} `); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("鉴权 = %d", rec.Code)
 	}
-	if rec := doReq(t, s.Handler(), "POST", "/v1/gateway/upstreams/relay", "test-token"); rec.Code != http.StatusMethodNotAllowed {
+	if rec := doReq(t, s.Handler(), "PUT", "/v1/gateway/upstreams/relay", "test-token"); rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("错误方法 = %d", rec.Code)
 	}
 	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/upstreams/relay/rename", "test-token"); rec.Code != http.StatusMethodNotAllowed {

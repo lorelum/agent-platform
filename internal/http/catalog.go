@@ -204,11 +204,12 @@ func (s *Server) handleActivateCatalogProfile(w http.ResponseWriter, r *http.Req
 		return
 	}
 	containerID := r.PathValue("containerID")
-	if err := s.creator.ActivateCatalogProfile(r.Context(), containerID, req.ProfileID); err != nil {
+	operationID := "op-" + newTraceID()
+	if err := s.creator.ActivateCatalogProfileWithOperation(r.Context(), containerID, req.ProfileID, operationID); err != nil {
 		writeMappedAPIError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"containerId": containerID, "profileId": req.ProfileID, "status": "accepted"})
+	writeJSON(w, http.StatusAccepted, map[string]any{"containerId": containerID, "profileId": req.ProfileID, "status": "accepted", "operationId": operationID})
 }
 
 // handleGetCatalogActivation exposes the latest audit evidence without inventing
@@ -219,12 +220,33 @@ func (s *Server) handleGetCatalogActivation(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	containerID := r.PathValue("containerID")
+	operationID, ok := operationIDQuery(r)
+	if !ok {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid operationId")
+		return
+	}
 	if _, err := s.store.GetContainer(r.Context(), containerID); err != nil {
 		writeMappedAPIError(w, err)
 		return
 	}
 	resp := map[string]any{"containerId": containerID, "status": "none"}
-	rec, found, err := s.store.LatestCatalogActivation(r.Context(), containerID)
+	if operationID != "" {
+		resp["operationId"] = operationID
+	}
+	var (
+		rec   storage.CatalogActivationRecord
+		found bool
+		err   error
+	)
+	if operationID != "" {
+		rec, found, err = s.store.LatestCatalogActivationByOperation(r.Context(), containerID, operationID)
+		if err == nil && !found {
+			writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "operation not found")
+			return
+		}
+	} else {
+		rec, found, err = s.store.LatestCatalogActivation(r.Context(), containerID)
+	}
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "read catalog activation status failed")
 		return
@@ -232,13 +254,17 @@ func (s *Server) handleGetCatalogActivation(w http.ResponseWriter, r *http.Reque
 	if found {
 		resp["at"] = rec.CreatedAt
 		var d struct {
-			Profile string                   `json:"profile"`
-			Result  *codex.CatalogActivation `json:"result"`
-			Err     string                   `json:"err"`
-			Unknown bool                     `json:"unknown"`
+			OperationID string                   `json:"operationId"`
+			Profile     string                   `json:"profile"`
+			Result      *codex.CatalogActivation `json:"result"`
+			Err         string                   `json:"err"`
+			Unknown     bool                     `json:"unknown"`
 		}
 		if json.Unmarshal([]byte(rec.DetailJSON), &d) != nil {
 			d.Result = nil
+		}
+		if _, set := resp["operationId"]; !set && d.OperationID != "" {
+			resp["operationId"] = d.OperationID
 		}
 		switch rec.Action {
 		case "container.catalog.accepted":

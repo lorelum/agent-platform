@@ -1,63 +1,201 @@
+// OMP 配置编辑（原生 config.yml / models.yml）。内容真源是原始文本：
+// 只在内存里保留草稿原样（含注释与未知字段），解析仅用于校验，不回写序列化。
+// 凭据默认遮罩，显式“显示凭据”才请求 credentials=include；明文只存在本组件
+// state（不入 Query 缓存、不写 localStorage），保存不自动应用。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { withNetworkGuard } from '../api/client';
-import { exportOmpConfig, getOmpConfig, updateOmpConfig, type OmpConfigProfile } from '../api/endpoints';
-import { parseYaml } from '../omp/yaml';
-import { navigate } from '../router';
-import { ErrorBanner, Icon, InfoBanner, Loading } from '../ui';
+import type { OmpConfigProfile } from '../api/endpoints';
+import { createOmpConfig, exportOmpConfig, getOmpConfig, updateOmpConfig } from '../api/endpoints';
+import { parseYaml } from '../yaml';
+import { useNavigate } from 'react-router-dom';
+import { Dialog, ErrorBanner, Icon, InfoBanner, Loading, YamlEditor, useUnsavedChanges } from '../ui';
+import { AGENT_CONFIG_PATHS } from './AgentConfigTabs';
+import './config-pages.css';
+
+// 新建成功后跳转到编辑页（路由重挂载）时的一次性提示。
+let pendingNotice: string | null = null;
+
+const NEW_CONFIG_YAML = `setupVersion: 2
+extendedContext: true
+compaction:
+  thresholdTokens: 300000
+  methodOrder:
+    - soft
+`;
+const NEW_MODELS_YAML = `# 凭据仅由平台 Secret 持久化。
+providers: {}
+`;
+
+const ID_PATTERN = /^[a-z0-9]([a-z0-9-]{0,47}[a-z0-9])?$/;
+const TABS = [
+  { key: 'config', file: 'config.yml' },
+  { key: 'models', file: 'models.yml' },
+] as const;
+
+type TabKey = (typeof TABS)[number]['key'];
 
 export default function OmpConfigEditor({ id }: { id: string }) {
+  const isNew = id === 'new';
+  const queryClient = useQueryClient();
+  const go = useNavigate();
   const [profile, setProfile] = useState<OmpConfigProfile | null>(null);
   const [name, setName] = useState('');
-  const [configText, setConfigText] = useState('');
-  const [modelsText, setModelsText] = useState('');
-  const [tab, setTab] = useState<'config' | 'models'>('config');
+  const [newId, setNewId] = useState('');
+  const [configText, setConfigText] = useState(NEW_CONFIG_YAML);
+  const [modelsText, setModelsText] = useState(NEW_MODELS_YAML);
+  const [tab, setTab] = useState<TabKey>('config');
   const [revealed, setRevealed] = useState(false);
+  const [dirty, setDirty] = useState(isNew);
+  const [loading, setLoading] = useState(!isNew);
   const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
   const [error, setError] = useState<unknown>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const config = useMemo(() => parseYaml(configText), [configText]);
-  const models = useMemo(() => parseYaml(modelsText), [modelsText]);
-  const dirty = profile !== null && (name !== profile.name || configText !== profile.configYAML || modelsText !== profile.modelsYAML);
+  const [notice, setNotice] = useState<string | null>(() => {
+    const carried = pendingNotice;
+    pendingNotice = null;
+    return carried;
+  });
+  const [confirmExport, setConfirmExport] = useState(false);
+  const busyRef = useRef(false);
+  // 请求代号：卸载或发起新读取后，迟到的凭据响应不得落地。
+  const requestRef = useRef(0);
 
-  function accept(next: OmpConfigProfile, credentials: boolean) {
+  useUnsavedChanges(dirty && !busy);
+
+  const accept = useCallback((next: OmpConfigProfile, credentials: boolean) => {
     setProfile(next);
     setName(next.name);
     setConfigText(next.configYAML);
     setModelsText(next.modelsYAML);
     setRevealed(credentials);
+    setDirty(false);
+  }, []);
+
+  const load = useCallback(
+    async (credentials: boolean) => {
+      const ticket = ++requestRef.current;
+      busyRef.current = true;
+      setBusy(true);
+      setLoading(true);
+      setError(null);
+      try {
+        const next = await withNetworkGuard(() => getOmpConfig(id, credentials));
+        if (ticket !== requestRef.current) return;
+        accept(next, credentials);
+        if (pendingNotice !== null) {
+          setNotice(pendingNotice);
+          pendingNotice = null;
+        }
+      } catch (err) {
+        if (ticket !== requestRef.current) return;
+        setError(err);
+      } finally {
+        if (ticket !== requestRef.current) return;
+        busyRef.current = false;
+        setBusy(false);
+        setLoading(false);
+      }
+    },
+    [id, accept],
+  );
+
+  useEffect(() => {
+    if (!isNew) void load(false);
+  }, [isNew, load]);
+
+  // 卸载即丢弃明文（state 随组件销毁），并让任何在途读取过期。
+  useEffect(
+    () => () => {
+      requestRef.current += 1;
+    },
+    [],
+  );
+
+  // 新建→编辑由路由切换完成，组件实例可能复用：只认当前 id 的已保存快照。
+  const saved = profile !== null && profile.id === id ? profile : null;
+
+  const config = useMemo(() => parseYaml(configText), [configText]);
+  const models = useMemo(() => parseYaml(modelsText), [modelsText]);
+
+  function changeName(value: string) {
+    setName(value);
+    setDirty(true);
   }
 
-  const load = useCallback(async (credentials: boolean) => {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      accept(await withNetworkGuard(() => getOmpConfig(id, credentials)), credentials);
-    } catch (err) {
-      setError(err);
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-    }
-  }, [id]);
+  function changeYaml(next: TabKey, value: string) {
+    if (next === 'config') setConfigText(value);
+    else setModelsText(value);
+    setDirty(true);
+  }
 
-  useEffect(() => { void load(false); }, [load]);
-
-  async function save() {
-    if (busyRef.current || config.doc === null || models.doc === null) return;
-    busyRef.current = true;
-    setBusy(true);
+  function discard() {
     setError(null);
     setNotice(null);
+    if (isNew) {
+      setName('');
+      setNewId('');
+      setConfigText(NEW_CONFIG_YAML);
+      setModelsText(NEW_MODELS_YAML);
+      setDirty(true);
+      return;
+    }
+    setDirty(false);
+    void load(false);
+  }
+
+  async function save() {
+    if (busyRef.current) return;
+    setError(null);
+    setNotice(null);
+    const cleanName = name.trim();
+    const cleanId = newId.trim();
+    if (cleanName === '') {
+      setError(new Error('名称必填。'));
+      return;
+    }
+    if (cleanName.length > 256) {
+      setError(new Error('名称最长 256 字符。'));
+      return;
+    }
+    if (isNew && cleanId !== '' && !ID_PATTERN.test(cleanId)) {
+      setError(new Error('ID 只能用小写字母、数字和连字符，且首尾必须是字母或数字（最长 49）。'));
+      return;
+    }
+    if (config.doc === null) {
+      setError(new Error(`config.yml 语法错误：${config.error}`));
+      return;
+    }
+    if (models.doc === null) {
+      setError(new Error(`models.yml 语法错误：${models.error}`));
+      return;
+    }
+
+    busyRef.current = true;
+    setBusy(true);
     try {
-      const next = await withNetworkGuard(() => updateOmpConfig(id, {
-        name: name.trim(), configYAML: configText, modelsYAML: modelsText,
-      }));
+      if (isNew) {
+        const created = await withNetworkGuard(() =>
+          createOmpConfig({
+            ...(cleanId === '' ? {} : { id: cleanId }),
+            name: cleanName,
+            configYAML: configText,
+            modelsYAML: modelsText,
+          }),
+        );
+        setDirty(false);
+        await queryClient.invalidateQueries({ queryKey: ['omp', 'configs'] });
+        pendingNotice = '配置已创建';
+        go(AGENT_CONFIG_PATHS.ompConfig(created.id));
+        return;
+      }
+      const next = await withNetworkGuard(() =>
+        updateOmpConfig(id, { name: cleanName, configYAML: configText, modelsYAML: modelsText }),
+      );
       accept(next, false);
-      setNotice(`已保存 v${next.version}；注入容器后生效。`);
+      await queryClient.invalidateQueries({ queryKey: ['omp', 'configs'] });
+      setNotice(`已保存 v${next.version}`);
     } catch (err) {
+      // 失败保留草稿（含凭据展示状态）；错误按后端 message 呈现。
       setError(err);
     } finally {
       busyRef.current = false;
@@ -70,6 +208,7 @@ export default function OmpConfigEditor({ id }: { id: string }) {
     busyRef.current = true;
     setBusy(true);
     setError(null);
+    setConfirmExport(false);
     try {
       const { filename, blob } = await withNetworkGuard(() => exportOmpConfig(id, credentials));
       const url = URL.createObjectURL(blob);
@@ -87,44 +226,191 @@ export default function OmpConfigEditor({ id }: { id: string }) {
     }
   }
 
+  const canTouchSaved = !busy && !dirty && (isNew || saved !== null);
+  const readOnly = busy || loading;
+
   return (
     <div className="page">
+      <button type="button" className="back-link" onClick={() => go(AGENT_CONFIG_PATHS.ompList)}>
+        <Icon name="arrow-left" size={15} /> OMP
+      </button>
       <div className="page-head">
         <div>
-          <button type="button" className="btn btn-small" onClick={() => {
-            if (!dirty || window.confirm('放弃未保存修改？')) navigate('/agent-config/omp');
-          }}><Icon name="arrow-left" size={14} /> Agent 配置 / OMP</button>
-          <h2>{profile?.name ?? id}</h2>
-          {profile !== null ? <p className="muted">{id} · v{profile.version} · {profile.updatedAt}</p> : null}
+          <h2>{isNew ? '新建 OMP 配置' : (saved?.name ?? id)}</h2>
+          {!isNew ? (
+            <p className="muted">
+              {id}
+              {saved !== null ? ` · v${saved.version}` : ''}
+            </p>
+          ) : null}
         </div>
-        <div className="row">
-          <button type="button" className="btn" disabled={busy || dirty || profile === null} onClick={() => void load(!revealed)}>
-            {revealed ? '隐藏凭据' : '显示凭据'}
-          </button>
-          <button type="button" className="btn" disabled={busy || dirty || profile === null} onClick={() => void download(false)}>导出脱敏</button>
-          <button type="button" className="btn btn-danger" disabled={busy || dirty || profile === null} onClick={() => void download(true)}>导出含凭据</button>
-          <button type="button" className="btn btn-primary" disabled={busy || !dirty || name.trim() === '' || name.trim().length > 256 || config.doc === null || models.doc === null} onClick={() => void save()}>
-            {busy ? '处理中…' : '保存'}
-          </button>
-        </div>
+        {!isNew ? (
+          <div className="row">
+            <button
+              type="button"
+              className="btn btn-ghost btn-small"
+              disabled={!canTouchSaved}
+              title={dirty ? '先保存或放弃草稿' : undefined}
+              onClick={() => void load(!revealed)}
+            >
+              {revealed ? '隐藏凭据' : '显示凭据'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-small"
+              disabled={!canTouchSaved}
+              title={dirty ? '先保存或放弃草稿' : '导出服务端已保存版本（脱敏）'}
+              onClick={() => void download(false)}
+            >
+              导出
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-small config-danger"
+              disabled={!canTouchSaved}
+              title={dirty ? '先保存或放弃草稿' : '导出服务端已保存版本（含真实凭据）'}
+              onClick={() => setConfirmExport(true)}
+            >
+              导出含凭据
+            </button>
+          </div>
+        ) : null}
       </div>
+
       <ErrorBanner error={error} />
       {notice !== null ? <InfoBanner title={notice} /> : null}
-      {profile === null ? (busy ? <Loading /> : <button type="button" className="btn" onClick={() => void load(false)}>重试</button>) : <>
-        {revealed ? <div className="banner warning" role="alert">凭据明文仅在页面内存中；导出文件请按密钥保管。</div> : null}
-        <label className="field-label">名称<input value={name} disabled={busy} maxLength={256} onChange={(event) => setName(event.target.value)} /></label>
-        <p className="muted">遮罩保留原凭据；清空或删除凭据字段会移除 Secret 中的值。保存不自动应用。</p>
-        <div className="omp-tabs" role="tablist" aria-label="OMP 配置文件">
-          {(['config', 'models'] as const).map((value) => <button key={value} type="button" role="tab" aria-selected={tab === value} className={`omp-tab${tab === value ? ' active' : ''}`} onClick={() => setTab(value)}>{value}.yml</button>)}
+
+      {loading || (!isNew && saved === null && error === null) ? (
+        <Loading label="正在读取配置…" />
+      ) : !isNew && saved === null ? (
+        <div className="stack">
+          <p className="muted">配置读取失败。</p>
+          <button type="button" className="btn" onClick={() => void load(false)}>
+            <Icon name="refresh" size={14} /> 重试
+          </button>
         </div>
-        <section className="card">
-          <textarea className="mono textarea omp-yaml-editor" aria-label={`${tab}.yml`} spellCheck={false} rows={28} disabled={busy}
-            value={tab === 'config' ? configText : modelsText}
-            onChange={(event) => (tab === 'config' ? setConfigText : setModelsText)(event.target.value)} />
-          {config.doc === null ? <div className="banner banner-error" role="alert">config.yml：{config.error}</div> : null}
-          {models.doc === null ? <div className="banner banner-error" role="alert">models.yml：{models.error}</div> : null}
-        </section>
-      </>}
+      ) : (
+        <>
+          <div className="form-grid">
+            <label className="form-field">
+              <span>名称</span>
+              <input
+                value={name}
+                maxLength={256}
+                onChange={(event) => changeName(event.target.value)}
+                disabled={busy}
+                placeholder="如 统一初始配置"
+                autoFocus={isNew}
+              />
+            </label>
+            {isNew ? (
+              <label className="form-field">
+                <span>ID（可选）</span>
+                <input
+                  className="mono"
+                  value={newId}
+                  onChange={(event) => {
+                    setNewId(event.target.value);
+                    setDirty(true);
+                  }}
+                  disabled={busy}
+                  placeholder="留空由服务端生成"
+                  autoComplete="off"
+                />
+              </label>
+            ) : null}
+          </div>
+
+          {revealed ? (
+            <div className="banner banner-warning" role="alert">
+              凭据明文只在本页内存中，离开即丢弃；导出文件请按密钥保管。
+            </div>
+          ) : null}
+
+          <div className="config-yaml">
+            <div className="omp-tabs" role="tablist" aria-label="OMP 配置文件">
+              {TABS.map((entry) => (
+                <button
+                  key={entry.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === entry.key}
+                  className={`omp-tab${tab === entry.key ? ' active' : ''}`}
+                  onClick={() => setTab(entry.key)}
+                >
+                  {entry.file}
+                  {(entry.key === 'config' ? config : models).doc === null ? (
+                    <span className="config-dot" aria-hidden="true" />
+                  ) : null}
+                </button>
+              ))}
+            </div>
+            <YamlEditor
+              value={tab === 'config' ? configText : modelsText}
+              onChange={(value) => changeYaml(tab, value)}
+              ariaLabel={`${tab}.yml`}
+              readOnly={readOnly}
+            />
+            {config.doc === null ? (
+              <div className="banner banner-error" role="alert">
+                config.yml：{config.error}
+              </div>
+            ) : null}
+            {models.doc === null ? (
+              <div className="banner banner-error" role="alert">
+                models.yml：{models.error}
+              </div>
+            ) : null}
+          </div>
+
+          <p className="muted">遮罩占位符保留原凭据；清空或删除凭据字段会移除对应 Secret。保存不自动应用。</p>
+
+          {dirty ? (
+            <div className="save-bar">
+              <span className="muted">未保存的更改</span>
+              <div className="row">
+                {!isNew ? (
+                  <button type="button" className="btn btn-ghost" onClick={discard} disabled={busy}>
+                    放弃
+                  </button>
+                ) : null}
+                <button type="button" className="btn btn-primary" onClick={() => void save()} disabled={busy}>
+                  {busy ? '保存中…' : isNew ? '创建' : '保存'}
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </>
+      )}
+
+      {confirmExport ? (
+        <Dialog title="导出含凭据" onDismiss={() => setConfirmExport(false)} dismissDisabled={busy}>
+          <div className="stack">
+            <p>
+              导出文件包含 <strong>真实凭据</strong>
+              ，仅用于离线备份或迁移；请按密钥保管，不要提交到仓库或明文留存。
+            </p>
+            <div className="row">
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => void download(true)}
+                disabled={busy}
+              >
+                <Icon name="download" size={14} /> 确认导出
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => setConfirmExport(false)}
+                disabled={busy}
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        </Dialog>
+      ) : null}
     </div>
   );
 }

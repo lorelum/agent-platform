@@ -6,6 +6,7 @@
 // 反向边界：不封装任何会话端点（会话交互走 paseo 通道直连 worker；
 // 原 planned 的 stream/message/approval 三端点已随 #183 从契约删除，
 // 未来需要时按契约流程重新立项）。
+import type { GatewayProtocol, Schemas } from './client';
 import {
   ApiError,
   authedFetch,
@@ -15,8 +16,6 @@ import {
   parseErrorResponse,
   readJson,
   readText,
-  type GatewayProtocol,
-  type Schemas,
 } from './client';
 import type { operations } from './types';
 
@@ -36,9 +35,21 @@ export async function login(token: string): Promise<void> {
 
 // ---- containers ----
 
-export async function listContainers(pageToken?: string): Promise<Schemas['ContainerList']> {
+export async function listContainers(
+  filters: {
+    pageToken?: string;
+    pageSize?: number;
+    q?: string;
+    status?: string;
+    agent?: string;
+  } = {},
+): Promise<Schemas['ContainerList']> {
   const query = new URLSearchParams();
-  if (pageToken) query.set('page_token', pageToken);
+  if (filters.pageToken) query.set('page_token', filters.pageToken);
+  if (filters.pageSize !== undefined) query.set('page_size', String(filters.pageSize));
+  if (filters.q?.trim()) query.set('q', filters.q.trim());
+  if (filters.status) query.set('status', filters.status);
+  if (filters.agent) query.set('agent', filters.agent);
   const res = await authedFetch(`/v1/containers${query.size > 0 ? `?${query}` : ''}`);
   return readJson(res);
 }
@@ -48,7 +59,7 @@ export async function listAllContainers(): Promise<Schemas['ContainerSummary'][]
   const items: Schemas['ContainerSummary'][] = [];
   let pageToken: string | undefined;
   do {
-    const page = await listContainers(pageToken);
+    const page = await listContainers({ pageToken });
     items.push(...page.items);
     pageToken = page.next_page_token || undefined;
   } while (pageToken !== undefined);
@@ -64,12 +75,16 @@ export async function getResidentCandidate(): Promise<Schemas['ResidentCombinati
   return readJson(await authedFetch('/v1/resident-candidate'));
 }
 
-export async function registerResidentCandidate(candidate: Schemas['ResidentCombination']): Promise<Schemas['ResidentCombination']> {
-  return readJson(await authedFetch('/v1/resident-candidate', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(candidate),
-  }));
+export async function registerResidentCandidate(
+  candidate: Schemas['ResidentCombination'],
+): Promise<Schemas['ResidentCombination']> {
+  return readJson(
+    await authedFetch('/v1/resident-candidate', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(candidate),
+    }),
+  );
 }
 
 export async function updateResidentCombination(
@@ -77,19 +92,23 @@ export async function updateResidentCombination(
   request: operations['updateResidentCombination']['requestBody']['content']['application/json'],
   key: string,
 ): Promise<Schemas['ContainerDetail']> {
-  return readJson(await authedFetch(`/v1/containers/${encodeURIComponent(id)}/runtime-update`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
-    body: JSON.stringify(request),
-  }));
+  return readJson(
+    await authedFetch(`/v1/containers/${encodeURIComponent(id)}/runtime-update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      body: JSON.stringify(request),
+    }),
+  );
 }
 
 export async function collectResidentFacts(id: string): Promise<Schemas['ResidentResources']> {
-  return readJson(await authedFetch(`/v1/containers/${encodeURIComponent(id)}/facts`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{}',
-  }));
+  return readJson(
+    await authedFetch(`/v1/containers/${encodeURIComponent(id)}/facts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    }),
+  );
 }
 
 /**
@@ -225,7 +244,10 @@ export async function deleteProfile(id: string): Promise<void> {
  * 指定 = 该预置上游组（#146）。两者均与激活状态无关，只读、不激活。
  * 400=protocol 非法 / 503=协议槽未配置 / 404=别名未定义 / 502=被拒或端点不支持 / 504=超时。
  */
-export async function listUpstreamModels(alias?: string, protocol?: GatewayProtocol): Promise<Schemas['UpstreamModelList']> {
+export async function listUpstreamModels(
+  alias?: string,
+  protocol?: GatewayProtocol,
+): Promise<Schemas['UpstreamModelList']> {
   const params = new URLSearchParams();
   if (alias !== undefined && alias !== '') params.set('alias', alias);
   if (protocol !== undefined) params.set('protocol', protocol);
@@ -258,8 +280,10 @@ export async function activateProfile(
  */
 export async function getCatalogActivationStatus(
   containerId: string,
+  operationId?: string,
 ): Promise<Schemas['CatalogActivationStatus']> {
-  const res = await authedFetch(`/v1/containers/${encodeURIComponent(containerId)}/catalog-profile`);
+  const query = operationId ? `?operationId=${encodeURIComponent(operationId)}` : '';
+  const res = await authedFetch(`/v1/containers/${encodeURIComponent(containerId)}/catalog-profile${query}`);
   return readJson(res);
 }
 
@@ -294,6 +318,19 @@ export async function updateGatewayConfig(
     body: JSON.stringify(req),
   });
   return confirmedConfig(res);
+}
+
+export async function updateGatewayProtocolConfig(
+  protocol: GatewayProtocol,
+  req: Schemas['GatewayConfigUpdate'],
+): Promise<Schemas['GatewayConfigView']> {
+  return confirmedConfig(
+    await configWriteFetch(`/v1/gateway/protocols/${protocol}/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    }),
+  );
 }
 
 /**
@@ -342,17 +379,26 @@ export async function gatewayUpstreams(): Promise<Schemas['GatewayUpstreamsView'
   return readJson(res);
 }
 
-/**
- * 建/整体替换一个预置上游组（#156）：两个字段都必填（整体替换，不是字段级合并）——
- * 只改一项时把另一项的现值一并提交。值经 CP 转发给网关写 Secret，不回显明文；
- * 与另一组取值完全相同 → 409 CONFLICT。
- */
-export async function putGatewayUpstreamGroup(
+/** Create a preset without replacing an existing alias. */
+export async function createGatewayUpstreamGroup(
   alias: string,
-  req: Schemas['GatewayUpstreamGroupPut'],
+  req: Schemas['GatewayUpstreamGroupCreate'],
 ): Promise<Schemas['GatewayUpstreamGroup']> {
   const res = await authedFetch(`/v1/gateway/upstreams/${encodeURIComponent(alias)}`, {
-    method: 'PUT',
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+  return readJson(res);
+}
+
+/** Omitted fields stay inside the gateway; credentials are never read back. */
+export async function updateGatewayUpstreamGroup(
+  alias: string,
+  req: Schemas['GatewayUpstreamGroupUpdate'],
+): Promise<Schemas['GatewayUpstreamGroup']> {
+  const res = await authedFetch(`/v1/gateway/upstreams/${encodeURIComponent(alias)}`, {
+    method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
   });
@@ -360,13 +406,17 @@ export async function putGatewayUpstreamGroup(
 }
 
 /** 协议生效槽（ADR 0021）：未配置的槽 upstreamBaseURL="" 且 apiKey.configured=false。 */
-export async function gatewayProtocolConfig(protocol: GatewayProtocol): Promise<Schemas['GatewayConfigView']> {
+export async function gatewayProtocolConfig(
+  protocol: GatewayProtocol,
+): Promise<Schemas['GatewayConfigView']> {
   const res = await authedFetch(`/v1/gateway/protocols/${protocol}/config`);
   return readJson(res);
 }
 
 /** 预置组列表 + 该协议槽的生效组（ADR 0021）；responses 与 gatewayUpstreams() 相同。 */
-export async function gatewayProtocolUpstreams(protocol: GatewayProtocol): Promise<Schemas['GatewayUpstreamsView']> {
+export async function gatewayProtocolUpstreams(
+  protocol: GatewayProtocol,
+): Promise<Schemas['GatewayUpstreamsView']> {
   const res = await authedFetch(`/v1/gateway/protocols/${protocol}/upstreams`);
   return readJson(res);
 }
@@ -387,7 +437,9 @@ export async function activateGatewayProtocolUpstream(
  * 删除一个预置上游组（#156）：仍有 profile 引用该别名 → 409（先重绑再删）；
  * 否则转发网关删除（existed=false 表示该组此前不存在，幂等）。
  */
-export async function deleteGatewayUpstreamGroup(alias: string): Promise<Schemas['GatewayUpstreamAliasResult']> {
+export async function deleteGatewayUpstreamGroup(
+  alias: string,
+): Promise<Schemas['GatewayUpstreamAliasResult']> {
   const res = await authedFetch(`/v1/gateway/upstreams/${encodeURIComponent(alias)}`, { method: 'DELETE' });
   return readJson(res);
 }
@@ -407,7 +459,6 @@ export async function renameGatewayUpstream(
   });
   return readJson(res);
 }
-
 
 // ---- OMP 配置（#321）----
 //
@@ -436,7 +487,10 @@ export async function createOmpConfig(req: Schemas['OMPConfigCreateRequest']): P
   return readJson(res);
 }
 
-export async function updateOmpConfig(id: string, req: Schemas['OMPConfigUpdateRequest']): Promise<OmpConfigProfile> {
+export async function updateOmpConfig(
+  id: string,
+  req: Schemas['OMPConfigUpdateRequest'],
+): Promise<OmpConfigProfile> {
   const res = await authedFetch(`/v1/omp-configs/${encodeURIComponent(id)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -447,11 +501,16 @@ export async function updateOmpConfig(id: string, req: Schemas['OMPConfigUpdateR
 
 /** 204；仍被容器（含 released）应用时 409 CONFIG_IN_USE。 */
 export async function deleteOmpConfig(id: string): Promise<void> {
-  return expectNoContent(await authedFetch(`/v1/omp-configs/${encodeURIComponent(id)}`, { method: 'DELETE' }));
+  return expectNoContent(
+    await authedFetch(`/v1/omp-configs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  );
 }
 
 /** 导出为 JSON 附件；默认脱敏，include=true 是显式含真实凭据导出。 */
-export async function exportOmpConfig(id: string, includeCredentials: boolean): Promise<{ filename: string; blob: Blob }> {
+export async function exportOmpConfig(
+  id: string,
+  includeCredentials: boolean,
+): Promise<{ filename: string; blob: Blob }> {
   const query = includeCredentials ? '?credentials=include' : '';
   const res = await authedFetch(`/v1/omp-configs/${encodeURIComponent(id)}/export${query}`);
   if (!res.ok) throw await parseErrorResponse(res);
@@ -459,7 +518,6 @@ export async function exportOmpConfig(id: string, includeCredentials: boolean): 
   const filename = /filename="?([^";]+)"?/.exec(disposition)?.[1] ?? `omp-${id}.json`;
   return { filename, blob: await res.blob() };
 }
-
 
 /** 应用并重载：固定快照后刷新 provider 目录并逐会话 reload；202 受理制。 */
 export async function applyContainerOmpConfig(
@@ -475,30 +533,60 @@ export async function applyContainerOmpConfig(
   return readJson(res);
 }
 
-export async function getContainerOmpConfigStatus(containerId: string): Promise<OmpApplyStatus> {
-  return readJson(await authedFetch(`/v1/containers/${encodeURIComponent(containerId)}/omp-config`));
+export async function getContainerOmpConfigStatus(
+  containerId: string,
+  operationId?: string,
+): Promise<OmpApplyStatus> {
+  const query = operationId ? `?operationId=${encodeURIComponent(operationId)}` : '';
+  return readJson(await authedFetch(`/v1/containers/${encodeURIComponent(containerId)}/omp-config${query}`));
 }
 
 // 便于页面统一 import：把 ApiError 类型再导出一次
 export type { ApiError };
 
 function isConfirmedConfig(view: unknown): view is Schemas['GatewayConfigView'] {
-  if (!isRecord(view) || !isRecord(view.confirmation) || !isRecord(view.apiKey) || !isRecord(view.persistence)) return false;
+  if (
+    !isRecord(view) ||
+    !isRecord(view.confirmation) ||
+    !isRecord(view.apiKey) ||
+    !isRecord(view.persistence)
+  )
+    return false;
   const confirmation = view.confirmation;
   const apiKey = view.apiKey;
   const persistence = view.persistence;
-  if (confirmation.semantics !== 'persist-first' || typeof confirmation.resourceVersion !== 'string' || !confirmation.resourceVersion.trim() ||
-      typeof view.generation !== 'number' || !Number.isSafeInteger(view.generation) || view.generation <= 0 ||
-      typeof view.loadedAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(view.loadedAt) ||
-      !Number.isFinite(Date.parse(view.loadedAt)) || Date.parse(view.loadedAt) === Date.parse('0001-01-01T00:00:00Z') ||
-      typeof view.upstreamBaseURL !== 'string' || !/^https?:\/\/[^/?#]+\/?$/.test(view.upstreamBaseURL) ||
-      apiKey.configured !== true || typeof apiKey.fingerprint !== 'string' || !apiKey.fingerprint.trim() ||
-      persistence.status !== 'synced' || persistence.resourceVersion !== confirmation.resourceVersion ||
-      (persistence.lastError !== null && typeof persistence.lastError !== 'string')) return false;
+  if (
+    confirmation.semantics !== 'persist-first' ||
+    typeof confirmation.resourceVersion !== 'string' ||
+    !confirmation.resourceVersion.trim() ||
+    typeof view.generation !== 'number' ||
+    !Number.isSafeInteger(view.generation) ||
+    view.generation <= 0 ||
+    typeof view.loadedAt !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(view.loadedAt) ||
+    !Number.isFinite(Date.parse(view.loadedAt)) ||
+    Date.parse(view.loadedAt) === Date.parse('0001-01-01T00:00:00Z') ||
+    typeof view.upstreamBaseURL !== 'string' ||
+    !/^https?:\/\/[^/?#]+\/?$/.test(view.upstreamBaseURL) ||
+    apiKey.configured !== true ||
+    typeof apiKey.fingerprint !== 'string' ||
+    !apiKey.fingerprint.trim() ||
+    persistence.status !== 'synced' ||
+    persistence.resourceVersion !== confirmation.resourceVersion ||
+    (persistence.lastError !== null && typeof persistence.lastError !== 'string')
+  )
+    return false;
   try {
     const origin = new URL(view.upstreamBaseURL);
-    return !!origin.hostname && !origin.username && !origin.password && !view.upstreamBaseURL.includes('@') &&
-      (origin.pathname === '' || origin.pathname === '/') && !origin.search && !origin.hash;
+    return (
+      !!origin.hostname &&
+      !origin.username &&
+      !origin.password &&
+      !view.upstreamBaseURL.includes('@') &&
+      (origin.pathname === '' || origin.pathname === '/') &&
+      !origin.search &&
+      !origin.hash
+    );
   } catch {
     return false;
   }
@@ -517,7 +605,12 @@ async function confirmedConfig(res: Response): Promise<Schemas['GatewayConfigVie
 }
 
 function unknownConfigWrite(): ApiError {
-  return new ApiError(504, 'GATEWAY_CONFIG_WRITE_UNKNOWN', '保存结果未知：实际配置可能已变更。草稿已保留，请刷新核验，不要自动重试。', null);
+  return new ApiError(
+    504,
+    'GATEWAY_CONFIG_WRITE_UNKNOWN',
+    '保存结果未知：实际配置可能已变更。草稿已保留，请刷新核验，不要自动重试。',
+    null,
+  );
 }
 
 async function configWriteFetch(path: string, init: RequestInit): Promise<Response> {

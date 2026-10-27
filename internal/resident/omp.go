@@ -114,6 +114,13 @@ func (c *Creator) restoreOMPModels(ctx context.Context, id string, previous []by
 // it the last applied snapshot is re-applied and its Secret hash is verified.
 // The cluster chain runs asynchronously and only ever preserves the Pod.
 func (c *Creator) ApplyOMPConfig(ctx context.Context, containerID, configID string) (storage.AppliedOMPConfig, error) {
+	return c.ApplyOMPConfigWithOperation(ctx, containerID, configID, "")
+}
+
+// ApplyOMPConfigWithOperation 与 ApplyOMPConfig 相同，但把调用方生成的
+// operationId 写入本条应用的受理与终态审计，供状态端点精确关联；空值保持
+// 历史行为（仅按容器取最近窗口）。
+func (c *Creator) ApplyOMPConfigWithOperation(ctx context.Context, containerID, configID, operationID string) (storage.AppliedOMPConfig, error) {
 	unlock := c.ops.lock(containerID)
 	defer unlock()
 	container, err := c.store.GetContainer(ctx, containerID)
@@ -179,15 +186,16 @@ func (c *Creator) ApplyOMPConfig(ctx context.Context, containerID, configID stri
 	c.audit("container.omp.accepted", "container:"+containerID, map[string]any{
 		"ompConfigId": applied.ConfigID, "version": applied.Version,
 		"configSHA256": applied.ConfigSHA256, "modelsSHA256": applied.ModelsSHA256,
+		"operationId": operationID,
 	})
-	go c.applyOMPChain(containerID, applied)
+	go c.applyOMPChain(containerID, applied, operationID)
 	return applied, nil
 }
 
 // applyOMPChain delivers files, confirms provider directories and reloads only
 // targeted native sessions inside the existing Pod. Failures and unknown results
 // preserve the Pod and are reported as evidence.
-func (c *Creator) applyOMPChain(containerID string, accepted storage.AppliedOMPConfig) {
+func (c *Creator) applyOMPChain(containerID string, accepted storage.AppliedOMPConfig, operationID string) {
 	unlock := c.ops.lock(containerID)
 	defer unlock()
 	ctx := context.Background()
@@ -197,7 +205,7 @@ func (c *Creator) applyOMPChain(containerID string, accepted storage.AppliedOMPC
 		return
 	}
 	if container.Status != "running" {
-		c.audit("container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "err": "容器状态已变化", "unknown": true})
+		c.audit("container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "err": "容器状态已变化", "unknown": true})
 		return
 	}
 	current, found, err := c.store.GetAppliedOMPConfig(ctx, containerID)
@@ -207,18 +215,18 @@ func (c *Creator) applyOMPChain(containerID string, accepted storage.AppliedOMPC
 	}
 	spec, err := c.workerSpec(ctx, container)
 	if err != nil {
-		c.audit("container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "err": err.Error(), "unknown": false})
+		c.audit("container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "err": err.Error(), "unknown": false})
 		return
 	}
 	opCtx, cancel := context.WithTimeout(ctx, activateOpTimeout)
 	_, err = c.operator.ReconcileConfig(opCtx, spec)
 	cancel()
 	if err != nil {
-		c.audit("container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "err": "reconcile omp files: " + err.Error(), "unknown": false})
+		c.audit("container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "err": "reconcile omp files: " + err.Error(), "unknown": false})
 		return
 	}
 	if c.ompReloader == nil {
-		c.audit("container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "err": "omp files delivered; activation unavailable; Pod preserved", "unknown": true})
+		c.audit("container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "err": "omp files delivered; activation unavailable; Pod preserved", "unknown": true})
 		return
 	}
 	reloadCtx, reloadCancel := context.WithTimeout(ctx, reloadTimeout)
@@ -226,10 +234,10 @@ func (c *Creator) applyOMPChain(containerID string, accepted storage.AppliedOMPC
 	reloadCancel()
 	if err != nil {
 		c.logger.Error("omp activation failed", "container", containerID, "config", accepted.ConfigID, "err", err)
-		c.audit("container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "err": fmt.Errorf("%w; Pod preserved: %w", omp.ErrActivationUnknown, err).Error(), "unknown": true})
+		c.audit("container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "err": fmt.Errorf("%w; Pod preserved: %w", omp.ErrActivationUnknown, err).Error(), "unknown": true})
 		return
 	}
-	c.audit("container.omp.activated", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "result": result})
+	c.audit("container.omp.activated", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "result": result})
 }
 
 func mapKeys(values map[string]storage.ResidentImage) []string {

@@ -81,9 +81,9 @@ func TestRetiredAPIErrorCodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// #214 explicitly retires these declarations; no current HTTP emission or
-	// compatibility commitment justifies keeping them as future placeholders.
-	for _, code := range []string{"TOKEN_ROTATING", "FORBIDDEN", "SESSION_BUSY", "RATE_LIMITED"} {
+	// #214 retired these declarations. FORBIDDEN is intentionally re-declared
+	// by #328 because cookie-session cross-origin writes now actually emit it.
+	for _, code := range []string{"TOKEN_ROTATING", "SESSION_BUSY", "RATE_LIMITED"} {
 		if _, declared := codes[code]; declared {
 			t.Errorf("retired code %q remains in CP OpenAPI", code)
 		}

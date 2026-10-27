@@ -5,9 +5,7 @@ import (
 	"testing"
 )
 
-// 组端点（#156）的管理面语义：PUT 建/替换 + 唯一性 409；DELETE 幂等；rename
-// 原子改键名 + 目标占用 409 / 源缺失 404；白名单外的（方法, 路径）仍是 404。
-// 组操作全程不触碰生效槽（generation 不变）。
+// Preset operations preserve the active slot and never disclose credentials.
 
 // newAdminServerForStore 用调用方建好的 Store 起管理面（需要读同一实例的 generation）。
 func newAdminServerForStore(t *testing.T, store *Store) *httptest.Server {
@@ -18,15 +16,14 @@ func newAdminServerForStore(t *testing.T, store *Store) *httptest.Server {
 	return srv
 }
 
-func TestAdminUpstreamGroupPutAndConflict(t *testing.T) {
+func TestAdminUpstreamGroupCreateAndConflict(t *testing.T) {
 	fake := NewFakeSecretStore(presetFields())
 	store := startTestStore(t, fake)
 	srv := newAdminServerForStore(t, store)
 	generation := store.Load().Generation
 
-	status, body := adminDo(t, srv, "PUT", "/admin/upstreams/relay",
-		`{"baseURL":"http://upstream.example:3020","apiKey":"relay-key-1"}`, true)
-	if status != 200 {
+	status, body := adminDo(t, srv, "POST", "/admin/upstreams/relay", `{"baseURL":"http://upstream.example:3020","apiKey":"relay-key-1"}`, true)
+	if status != 201 {
 		t.Fatalf("PUT 状态码 = %d body=%v", status, body)
 	}
 	if body["alias"] != "relay" || body["baseURL"] != "http://upstream.example:3020" {
@@ -42,28 +39,22 @@ func TestAdminUpstreamGroupPutAndConflict(t *testing.T) {
 		t.Fatalf("建组不应触碰生效槽: %d -> %d", generation, got)
 	}
 
-	if status, _ := adminDo(t, srv, "PUT", "/admin/upstreams/relay2",
-		`{"baseURL":"http://upstream.example:3020","apiKey":"relay-key-1"}`, true); status != 409 {
-		t.Fatalf("同值两组状态码 = %d, 期望 409", status)
+	if status, _ := adminDo(t, srv, "POST", "/admin/upstreams/relay2", `{"baseURL":"http://upstream.example:3020","apiKey":"relay-key-1"}`, true); status != 201 {
+		t.Fatalf("duplicate credentials should be allowed: %d", status)
 	}
-	if status, body := adminDo(t, srv, "PUT", "/admin/upstreams/relay",
-		`{"baseURL":"ftp://upstream.example","apiKey":"relay-key-1"}`, true); status != 400 {
+	if status, body := adminDo(t, srv, "PATCH", "/admin/upstreams/relay", `{"baseURL":"ftp://upstream.example","apiKey":"relay-key-1"}`, true); status != 400 {
 		t.Fatalf("非法 origin 状态码 = %d body=%v", status, body)
 	}
-	if status, _ := adminDo(t, srv, "PUT", "/admin/upstreams/relay",
-		`{"baseURL":"http://upstream.example:3020"}`, true); status != 400 {
+	if status, _ := adminDo(t, srv, "POST", "/admin/upstreams/relay", `{"baseURL":"http://upstream.example:3020"}`, true); status != 400 {
 		t.Fatalf("缺 apiKey 状态码 = %d, 期望 400", status)
 	}
-	if status, _ := adminDo(t, srv, "PUT", "/admin/upstreams/relay",
-		`{"baseURL":"http://upstream.example:3020","apiKey":"k","extra":1}`, true); status != 400 {
+	if status, _ := adminDo(t, srv, "POST", "/admin/upstreams/relay", `{"baseURL":"http://upstream.example:3020","apiKey":"k","extra":1}`, true); status != 400 {
 		t.Fatalf("未知字段状态码 = %d, 期望 400", status)
 	}
-	if status, _ := adminDo(t, srv, "PUT", "/admin/upstreams/RELAY",
-		`{"baseURL":"http://upstream.example:3020","apiKey":"k"}`, true); status != 400 {
+	if status, _ := adminDo(t, srv, "POST", "/admin/upstreams/RELAY", `{"baseURL":"http://upstream.example:3020","apiKey":"k"}`, true); status != 400 {
 		t.Fatalf("非法别名状态码 = %d, 期望 400", status)
 	}
-	if status, _ := adminDo(t, srv, "PUT", "/admin/upstreams/relay",
-		`{"baseURL":"http://upstream.example:3020","apiKey":"k"}`, false); status != 401 {
+	if status, _ := adminDo(t, srv, "POST", "/admin/upstreams/relay", `{"baseURL":"http://upstream.example:3020","apiKey":"k"}`, false); status != 401 {
 		t.Fatalf("未鉴权状态码 = %d, 期望 401", status)
 	}
 }
@@ -111,8 +102,8 @@ func TestAdminUpstreamGroupDeleteAndRename(t *testing.T) {
 	}
 
 	// 白名单外的方法组合仍是 404（与既有分发语义一致）
-	if status, _ := adminDo(t, srv, "PATCH", "/admin/upstreams/corp-pro", "", true); status != 404 {
-		t.Fatalf("PATCH 状态码 = %d, 期望 404", status)
+	if status, _ := adminDo(t, srv, "PUT", "/admin/upstreams/corp-pro", "", true); status != 404 {
+		t.Fatalf("removed PUT route = %d, want 404", status)
 	}
 	if status, _ := adminDo(t, srv, "GET", "/admin/upstreams/corp-pro", "", true); status != 404 {
 		t.Fatalf("GET 单组状态码 = %d, 期望 404", status)
@@ -127,7 +118,7 @@ func TestAdminUpstreamGroupPathShapeRejectsTraversal(t *testing.T) {
 		t.Fatalf("穿越形状状态码 = %d body=%v, 期望 400", status, body)
 	}
 	// 多段路径不落 PUT/DELETE → 404
-	if status, _ := adminDo(t, srv, "PUT", "/admin/upstreams/a/b", `{"baseURL":"http://x:3000","apiKey":"k"}`, true); status != 404 {
+	if status, _ := adminDo(t, srv, "POST", "/admin/upstreams/a/b", `{"baseURL":"http://x:3000","apiKey":"k"}`, true); status != 404 {
 		t.Fatalf("多段 PUT 状态码 = %d, 期望 404", status)
 	}
 }

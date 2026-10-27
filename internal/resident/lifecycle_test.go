@@ -1049,7 +1049,7 @@ func TestInvalidStoredResourcesStopEverySupplyPath(t *testing.T) {
 		return NewReconciler(c, nil).ReconcileOnce(ctx)
 	}
 	activateRun := func(_ context.Context, c *Creator, _ *storage.Store, id string) error {
-		return c.activateCatalogProfileChain(id, "prof-a")
+		return c.activateCatalogProfileChain(id, "prof-a", "")
 	}
 	provisionFailed := storage.FailureReasonProvisionFailed
 	cases := []struct {

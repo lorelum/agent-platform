@@ -238,7 +238,7 @@ func TestActivatePreservesPod(t *testing.T) {
 			if outcome != "missing reloader" {
 				creator.SetCatalogReloader(reloader)
 			}
-			err := creator.activateCatalogProfileChain("ctr-run", "prof-a")
+			err := creator.activateCatalogProfileChain("ctr-run", "prof-a", "")
 			if (err == nil) != (outcome == "success") {
 				t.Fatalf("activation outcome %s: %v", outcome, err)
 			}

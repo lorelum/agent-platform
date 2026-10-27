@@ -91,17 +91,23 @@ type ConfigView struct {
 	Persistence     Persistence   `json:"persistence"`
 }
 
-// UpstreamGroupView 是网关管理面 PUT/DELETE/rename 的预置组视图（#156）。
+// UpstreamGroupView contains only a preset's non-sensitive fields.
 type UpstreamGroupView struct {
 	Alias          string `json:"alias"`
 	BaseURL        string `json:"baseURL"`
 	KeyFingerprint string `json:"keyFingerprint"`
 }
 
-// UpstreamGroupPut 是两个字段都必填的整体替换体（不是字段级合并）。
-type UpstreamGroupPut struct {
+// UpstreamGroupCreate requires both fields; an existing alias is a conflict.
+type UpstreamGroupCreate struct {
 	BaseURL string `json:"baseURL"`
 	APIKey  string `json:"apiKey"`
+}
+
+// UpstreamGroupUpdate retains fields that are omitted or null.
+type UpstreamGroupUpdate struct {
+	BaseURL *string `json:"baseURL,omitempty"`
+	APIKey  *string `json:"apiKey,omitempty"`
 }
 
 // UpstreamGroupRename 只改名，不改值。
@@ -142,9 +148,10 @@ type Client interface {
 	ListProtocolUpstreams(context.Context, string) (UpstreamsView, error)
 	UpdateProtocolConfig(context.Context, string, ConfigUpdate) (ConfigView, error)
 	ActivateProtocolUpstream(context.Context, string, string) (ConfigView, error)
-	// PutUpstreamGroup / DeleteUpstreamGroup / RenameUpstreamGroup 维护预置组本身
+	// CreateUpstreamGroup / DeleteUpstreamGroup / RenameUpstreamGroup 维护预置组本身
 	// （#156）：值经控制面转发、由网关写 Secret；改名在网关内一次写入内改键名。
-	PutUpstreamGroup(context.Context, string, string, string) (UpstreamGroupView, error)
+	CreateUpstreamGroup(context.Context, string, string, string) (UpstreamGroupView, error)
+	UpdateUpstreamGroup(context.Context, string, UpstreamGroupUpdate) (UpstreamGroupView, error)
 	DeleteUpstreamGroup(context.Context, string) (bool, error)
 	RenameUpstreamGroup(context.Context, string, string) (UpstreamGroupView, error)
 	GetHealth(context.Context) (HealthResult, error)
@@ -294,18 +301,34 @@ func (c *HTTPClient) ActivateProtocolUpstream(ctx context.Context, protocol, ali
 	return c.writeConfig(ctx, http.MethodPost, base+"/upstreams/"+alias+"/activate", nil)
 }
 
-// PutUpstreamGroup 调用管理面 PUT /admin/upstreams/{alias}（#156）：建/整体替换一组。
+// CreateUpstreamGroup creates a preset without replacing an existing alias.
 // 值经控制面转发到网关，由网关写入 Secret 的预置组键（CP 不落库、不回显）。
-func (c *HTTPClient) PutUpstreamGroup(ctx context.Context, alias, baseURL, apiKey string) (UpstreamGroupView, error) {
+func (c *HTTPClient) CreateUpstreamGroup(ctx context.Context, alias, baseURL, apiKey string) (UpstreamGroupView, error) {
 	op := "/admin/upstreams/{alias}"
 	if !validAlias(alias) {
 		return UpstreamGroupView{}, &Error{Operation: op, Status: http.StatusBadRequest, Err: errors.New("invalid upstream alias")}
 	}
-	raw, err := json.Marshal(UpstreamGroupPut{BaseURL: baseURL, APIKey: apiKey})
+	raw, err := json.Marshal(UpstreamGroupCreate{BaseURL: baseURL, APIKey: apiKey})
 	if err != nil {
 		return UpstreamGroupView{}, fmt.Errorf("encode upstream group: %w", err)
 	}
-	resp, err := c.adminRequest(ctx, http.MethodPut, "/admin/upstreams/"+alias, strings.NewReader(string(raw)))
+	resp, err := c.adminRequest(ctx, http.MethodPost, "/admin/upstreams/"+alias, strings.NewReader(string(raw)))
+	if err != nil {
+		return UpstreamGroupView{}, err
+	}
+	return decodeJSONResponse[UpstreamGroupView](resp, op)
+}
+
+func (c *HTTPClient) UpdateUpstreamGroup(ctx context.Context, alias string, update UpstreamGroupUpdate) (UpstreamGroupView, error) {
+	op := "/admin/upstreams/{alias}"
+	if !validAlias(alias) {
+		return UpstreamGroupView{}, &Error{Operation: op, Status: http.StatusBadRequest, Err: errors.New("invalid upstream alias")}
+	}
+	raw, err := json.Marshal(update)
+	if err != nil {
+		return UpstreamGroupView{}, fmt.Errorf("encode upstream group update: %w", err)
+	}
+	resp, err := c.adminRequest(ctx, http.MethodPatch, "/admin/upstreams/"+alias, strings.NewReader(string(raw)))
 	if err != nil {
 		return UpstreamGroupView{}, err
 	}

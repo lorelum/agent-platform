@@ -56,7 +56,7 @@ func (s *Server) handleUpdateResident(w http.ResponseWriter, r *http.Request) {
 		writeResidentOperationError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, ContainerDetailView{ContainerView: containerViewOf(container), Version: container.DesiredRevision})
+	writeJSON(w, http.StatusAccepted, ContainerDetailView{ContainerView: s.containerViewOf(container), Version: container.DesiredRevision})
 }
 
 func (s *Server) handleCollectResidentFacts(w http.ResponseWriter, r *http.Request) {

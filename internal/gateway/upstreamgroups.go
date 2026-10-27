@@ -16,10 +16,8 @@ import (
 //
 // 并发契约（#186）：写侧 PATCH 携带读取时的 resourceVersion 前置条件——
 // 「读-判-写」窗口内的并发写（另一控制台会话或 kubectl）会让前置条件失效，
-// 外壳重读重判一次，仍冲突返回 409。唯一性/rename 守卫由此从 best-effort
-//（旧注释自认"人手操作不会并发撞同一对值"）升级为机制保证；集群侧手 patch
-// 直接改键仍可绕过守卫（它不经网关，ADR 0011 的该边界不变），但不会再与
-// 网关自身的并发写交错出半应用状态。
+// 外壳重读重判一次，仍冲突返回 409。创建/改名的标识占用检查基于最新字段，
+// 编辑时未提交的字段也从最新 Secret 保留，避免覆盖并发凭据轮换。
 
 // UpstreamGroupView 是预置组的非敏感视图（openapi/gateway.yaml UpstreamGroupView）。
 type UpstreamGroupView struct {
@@ -81,24 +79,6 @@ func (s *Store) readSecretFields(ctx context.Context) (map[string][]byte, string
 	return data.Fields, rv, nil
 }
 
-// conflictingGroup 返回与给定取值规范形相同的另一个组的别名；无冲突返回空串。
-// 旧组可能保留 :80/:443 等非规范写法，必须经同一矩阵规范化后再比较，否则等价
-// 地址可绕过整对值唯一约束，令生效组判定歧义。
-func conflictingGroup(fields map[string][]byte, self, baseURL, apiKey string, matrix UpstreamMatrixPolicy) string {
-	for key := range fields {
-		alias := aliasFromPresetBaseURLKey(key)
-		if alias == "" || alias == self {
-			continue
-		}
-		origin, err := validateUpstreamOrigin(strings.TrimSpace(string(fields[key])), matrix)
-		if err == nil && origin.String() == baseURL &&
-			strings.TrimSpace(string(fields[PresetAPIKeyKey(alias)])) == apiKey {
-			return alias
-		}
-	}
-	return ""
-}
-
 // upstreamGroupView 从 Secret 字段构造组视图。指纹按 TrimSpace 后的值计算——与
 // 激活路径一致（activate 也是 trim 后拷入生效槽），保证"组列表指纹 == 激活后
 // 生效槽指纹"这条对账口径成立。
@@ -108,41 +88,57 @@ func upstreamGroupView(fields map[string][]byte, alias string) UpstreamGroupView
 	return UpstreamGroupView{Alias: alias, BaseURL: baseURL, KeyFingerprint: KeyFingerprint(apiKey)}
 }
 
-// PutUpstreamGroup 建/整体替换一个预置组：取值校验与 PUT /admin/config 同一矩阵
-// （origin 形状 + key 校验），整对值唯一（与另一组全等即 409），同值幂等（不写
-// Secret、rv 不动）。写入带 rv 前置条件，并发外部写触发重读重判（#186）。
-func (s *Store) PutUpstreamGroup(ctx context.Context, alias, baseURL, apiKey string) (UpstreamGroupView, error) {
+// CreateUpstreamGroup never replaces an existing alias, including an incomplete group.
+func (s *Store) CreateUpstreamGroup(ctx context.Context, alias, baseURL, apiKey string) (UpstreamGroupView, error) {
+	return s.writeUpstreamGroup(ctx, alias, &baseURL, &apiKey, true)
+}
+
+// UpdateUpstreamGroup retains omitted fields inside the gateway's Secret boundary.
+func (s *Store) UpdateUpstreamGroup(ctx context.Context, alias string, baseURL, apiKey *string) (UpstreamGroupView, error) {
+	return s.writeUpstreamGroup(ctx, alias, baseURL, apiKey, false)
+}
+
+func (s *Store) writeUpstreamGroup(ctx context.Context, alias string, baseURL, apiKey *string, create bool) (UpstreamGroupView, error) {
 	if !ValidUpstreamAlias(alias) {
-		return UpstreamGroupView{}, fmt.Errorf("%w: 别名须匹配 ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$（<=63）", ErrUpstreamConfigInvalid)
-	}
-	origin, err := validateUpstreamOrigin(baseURL, s.opts.Matrix)
-	if err != nil {
-		return UpstreamGroupView{}, fmt.Errorf("%w: %s", ErrUpstreamConfigInvalid, err)
-	}
-	if err := ValidateUpstreamAPIKey(apiKey); err != nil {
-		return UpstreamGroupView{}, fmt.Errorf("%w: %s", ErrUpstreamConfigInvalid, err)
+		return UpstreamGroupView{}, fmt.Errorf("%w: invalid upstream alias", ErrUpstreamConfigInvalid)
 	}
 	var view UpstreamGroupView
-	err = s.rvWrite(ctx, func(fields map[string][]byte, rv string) error {
-		normalized := origin.String()
-		if other := conflictingGroup(fields, alias, normalized, apiKey, s.opts.Matrix); other != "" {
-			return fmt.Errorf("%w: 取值与预置组 %q 完全相同（同 baseURL+key 的两组会让生效组判定歧义）", ErrUpstreamGroupConflict, other)
+	err := s.rvWrite(ctx, func(fields map[string][]byte, rv string) error {
+		baseKey, keyKey := PresetBaseURLKey(alias), PresetAPIKeyKey(alias)
+		_, hasBase := fields[baseKey]
+		_, hasKey := fields[keyKey]
+		if create && (hasBase || hasKey) {
+			return fmt.Errorf("%w: upstream group %q already exists", ErrUpstreamGroupConflict, alias)
 		}
-		if strings.TrimSpace(string(fields[PresetBaseURLKey(alias)])) == normalized &&
-			strings.TrimSpace(string(fields[PresetAPIKeyKey(alias)])) == apiKey {
-			view = upstreamGroupView(fields, alias) // 幂等：同值重复提交不写 Secret
+		if !create && !hasBase && !hasKey {
+			return fmt.Errorf("%w: %s", ErrUpstreamAliasNotFound, alias)
+		}
+		base, key := string(fields[baseKey]), string(fields[keyKey])
+		if baseURL != nil {
+			base = *baseURL
+		}
+		if apiKey != nil {
+			key = *apiKey
+		}
+		origin, err := validateUpstreamOrigin(base, s.opts.Matrix)
+		if err != nil {
+			return fmt.Errorf("%w: %s", ErrUpstreamConfigInvalid, err)
+		}
+		if err := ValidateUpstreamAPIKey(key); err != nil {
+			return fmt.Errorf("%w: %s", ErrUpstreamConfigInvalid, err)
+		}
+		normalized := origin.String()
+		view = UpstreamGroupView{Alias: alias, BaseURL: normalized, KeyFingerprint: KeyFingerprint(key)}
+		if string(fields[baseKey]) == normalized && string(fields[keyKey]) == key {
 			return nil
 		}
 		patchCtx, cancel := context.WithTimeout(ctx, s.opts.PatchTimeout)
 		defer cancel()
-		if _, _, err := s.secret.Patch(patchCtx, map[string][]byte{
-			PresetBaseURLKey(alias): []byte(normalized),
-			PresetAPIKeyKey(alias):  []byte(apiKey),
-		}, nil, rv); err != nil {
-			return err // ErrSecretConflict 由 rvWrite 接住重读重判
-		}
-		view = UpstreamGroupView{Alias: alias, BaseURL: normalized, KeyFingerprint: KeyFingerprint(apiKey)}
-		return nil
+		_, _, err = s.secret.Patch(patchCtx, map[string][]byte{
+			baseKey: []byte(normalized),
+			keyKey:  []byte(key),
+		}, nil, rv)
+		return err
 	})
 	if err != nil {
 		return UpstreamGroupView{}, err

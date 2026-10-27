@@ -1,401 +1,446 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Schemas } from '../api/client';
+import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { useIsFetching, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { GatewayProtocol, Schemas } from '../api/client';
 import { withNetworkGuard } from '../api/client';
 import {
-  gatewayConfig,
+  activateGatewayProtocolUpstream,
   gatewayHealth,
+  gatewayProtocolConfig,
+  gatewayProtocolUpstreams,
   probeGateway,
-  updateGatewayConfig,
+  updateGatewayProtocolConfig,
 } from '../api/endpoints';
-import { Dialog, ErrorBanner, Field, Icon, Loading, StatusBadge } from '../ui';
-import { UpstreamGroupsCard } from './GatewayUpstreamGroups';
+import {
+  CopyButton,
+  Dialog,
+  ErrorBanner,
+  Field,
+  Icon,
+  InfoBanner,
+  Loading,
+  SelectMenu,
+  StatusBadge,
+} from '../ui';
+import { GatewayUpstreamsTab } from './GatewayUpstreamGroups';
+import type { GatewayConfigView, GatewayGroup } from './gateway-helpers';
+import {
+  PROTOCOLS,
+  PROTOCOL_LABEL,
+  gatewayKeys,
+  isUnknownWrite,
+  normalizeOrigin,
+  useGatewayGroups,
+  useProtocolConfig,
+  useProtocolUpstreams,
+  validateOrigin,
+} from './gateway-helpers';
+import './gateway.css';
+
+type Tab = 'routes' | 'upstreams' | 'diagnostics';
+
+const TABS: Array<{ key: Tab; label: string }> = [
+  { key: 'routes', label: '协议路由' },
+  { key: 'upstreams', label: '上游组' },
+  { key: 'diagnostics', label: '诊断' },
+];
 
 export default function Gateway() {
-  // config 状态提升到页面：生效配置卡与上游编辑卡共用同一份（编辑卡保存后
-  // 直接用 PUT 返回的脱敏视图刷新，不重复发 GET）。
-  const [config, setConfig] = useState<Schemas['GatewayConfigView'] | null>(null);
-  const [configError, setConfigError] = useState<unknown>(null);
-  const [configBusy, setConfigBusy] = useState(false);
-  const configBusyRef = useRef(false);
-  const loadConfig = useCallback(async () => {
-    if (configBusyRef.current) return;
-    configBusyRef.current = true;
-    setConfigBusy(true);
-    setConfigError(null);
-    try {
-      setConfig(await withNetworkGuard(() => gatewayConfig()));
-    } catch (err) {
-      setConfigError(err);
-    } finally {
-      configBusyRef.current = false;
-      setConfigBusy(false);
-    }
-  }, []);
+  const [params, setParams] = useSearchParams();
+  const tab = tabFrom(params.get('tab'));
 
-  useEffect(() => {
-    void loadConfig();
-  }, [loadConfig]);
+  function selectTab(next: Tab) {
+    const nextParams = new URLSearchParams(params);
+    if (next === 'routes') nextParams.delete('tab');
+    else nextParams.set('tab', next);
+    setParams(nextParams, { replace: true });
+  }
 
   return (
     <div className="page">
       <div className="page-head">
         <div>
-          <p className="eyebrow"><Icon name="network" size={13} /> 连接与配置</p>
-          <h2>网关</h2>
+          <h1>模型网关</h1>
         </div>
       </div>
-      <UpstreamGroupsCard config={config} onConfigChanged={setConfig} onConfigRefresh={() => void loadConfig()} />
-      <details>
-        <summary>Responses 默认槽 · 诊断与手动配置</summary>
-        <HealthCard />
-        <ConfigCard config={config} error={configError} busy={configBusy} onRefresh={loadConfig} />
-        <UpstreamEditCard config={config} onSaved={setConfig} />
-      </details>
+      <div className="tabs" role="tablist" aria-label="模型网关">
+        {TABS.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            role="tab"
+            id={`gateway-tab-${item.key}`}
+            aria-selected={tab === item.key}
+            aria-controls="gateway-panel"
+            className={`tab${tab === item.key ? ' active' : ''}`}
+            onClick={() => selectTab(item.key)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+      <div role="tabpanel" id="gateway-panel" aria-labelledby={`gateway-tab-${tab}`}>
+        {tab === 'routes' ? (
+          <RoutesTab />
+        ) : tab === 'upstreams' ? (
+          <GatewayUpstreamsTab />
+        ) : (
+          <DiagnosticsTab />
+        )}
+      </div>
     </div>
   );
 }
 
-function HealthCard() {
-  const [health, setHealth] = useState<Schemas['GatewayHealthView'] | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
+function tabFrom(value: string | null): Tab {
+  return value === 'upstreams' || value === 'diagnostics' ? value : 'routes';
+}
 
-  const load = useCallback(async () => {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      setHealth(await withNetworkGuard(() => gatewayHealth()));
-    } catch (err) {
-      setError(err);
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+function RoutesTab() {
+  const queryClient = useQueryClient();
+  const groupsQuery = useGatewayGroups();
+  const fetching = useIsFetching({ queryKey: ['gateway'] }) > 0;
+  const [notice, setNotice] = useState<string | null>(null);
 
   return (
-    <section className="card">
-      <div className="section-head">
-        <div>
-          <h3>Responses 上游健康</h3>
-        </div>
-        <button type="button" className="btn btn-small" onClick={() => void load()} disabled={busy}>
-          <Icon name="refresh" size={14} className={busy ? 'spin' : undefined} /> {busy ? '检查中…' : '刷新'}
+    <div className="stack">
+      <div className="gateway-toolbar">
+        <button
+          type="button"
+          className="btn btn-ghost btn-small gateway-toolbar-end"
+          onClick={() => void queryClient.invalidateQueries({ queryKey: ['gateway'] })}
+          disabled={fetching}
+        >
+          <Icon name="refresh" size={14} className={fetching ? 'spin' : undefined} /> 刷新
         </button>
       </div>
-      <p className="muted">仅检查 Responses 默认槽，不代表其他协议或网关服务整体状态。</p>
-      {health === null && busy ? <Loading label="正在检查 Gateway…" /> : null}
-      {health !== null ? (
-        <>
-          <div className="row status-line">
-            <StatusBadge value={health.status} />
-            {health.cached ? <span className="muted">缓存结果</span> : <span className="muted">实时检查</span>}
-          </div>
-          <div className="field-grid">
-            <Field label="检查时间">{health.checkedAt}</Field>
-            <Field label="配置 generation">{health.configGeneration}</Field>
-            <Field label="详情">{health.detail ?? '—'}</Field>
-          </div>
-        </>
-      ) : null}
-      {!busy && health === null && error === null ? <p className="muted">暂无健康数据。</p> : null}
-      <ErrorBanner error={error} />
-    </section>
+      {notice !== null ? <InfoBanner title={notice} /> : null}
+      <ErrorBanner error={groupsQuery.error} />
+      <div className="table-scroll">
+        <table className="table gateway-routes">
+          <thead>
+            <tr>
+              <th>协议</th>
+              <th>默认上游</th>
+              <th>Key 指纹</th>
+              <th>生效组</th>
+              <th aria-label="操作" />
+            </tr>
+          </thead>
+          <tbody>
+            {PROTOCOLS.map((protocol) => (
+              <ProtocolRow
+                key={protocol}
+                protocol={protocol}
+                groups={groupsQuery.data?.groups ?? []}
+                groupsReady={groupsQuery.data !== undefined}
+                onNotice={setNotice}
+              />
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
   );
 }
 
-function ConfigCard({
-  config,
-  error,
-  busy,
-  onRefresh,
+function ProtocolRow({
+  protocol,
+  groups,
+  groupsReady,
+  onNotice,
 }: {
-  config: Schemas['GatewayConfigView'] | null;
-  error: unknown;
-  busy: boolean;
-  onRefresh: () => void;
+  protocol: GatewayProtocol;
+  groups: GatewayGroup[];
+  groupsReady: boolean;
+  onNotice: (message: string) => void;
 }) {
+  const configQuery = useProtocolConfig(protocol);
+  const upstreamsQuery = useProtocolUpstreams(protocol);
+  const [editing, setEditing] = useState(false);
+  const [activating, setActivating] = useState(false);
+  const config = configQuery.data;
+  const label = PROTOCOL_LABEL[protocol];
+  const fingerprint = config?.apiKey.configured ? config.apiKey.fingerprint : null;
+
   return (
-    <section className="card">
-      <div className="section-head">
-        <div>
-          <h3>Responses 默认槽配置</h3>
-        </div>
-        <button type="button" className="btn btn-small" onClick={onRefresh} disabled={busy}>
-          <Icon name="refresh" size={14} className={busy ? 'spin' : undefined} /> {busy ? '刷新中…' : '刷新'}
-        </button>
-      </div>
-      {config === null && busy ? <Loading label="正在读取配置…" /> : null}
-      {config !== null ? (
-        <div className="field-grid">
-          <Field label="上游 baseURL"><span className="mono">{config.upstreamBaseURL}</span></Field>
-          <Field label="API key">
-            {config.apiKey.configured ? `已配置（指纹 ${config.apiKey.fingerprint ?? '—'}）` : '未配置'}
-          </Field>
-          <Field label="generation">{config.generation}</Field>
-          <Field label="加载时间">{config.loadedAt}</Field>
-          <Field label="已发布源版本">
-            <span className="mono">{config.confirmation?.resourceVersion ?? '—'}</span>
-          </Field>
-          <Field label="配置源健康">
-            <StatusBadge value={config.persistence.status} />
-            <span className="muted"> 观察游标: {config.persistence.resourceVersion ?? '—'}</span>
-            <div className="muted">配置源观察游标，非保存凭证。</div>
-            {config.persistence.lastError ? <div className="text-danger">最近错误：{config.persistence.lastError}</div> : null}
-          </Field>
-        </div>
+    <>
+      <tr>
+        <td>
+          <span className="gateway-protocol">{label}</span>
+        </td>
+        {configQuery.isPending && config === undefined ? (
+          <td colSpan={4}>
+            <span className="muted">读取中…</span>
+          </td>
+        ) : configQuery.isError && config === undefined ? (
+          <td colSpan={4}>
+            <span className="gateway-row-error">
+              <span>配置读取失败</span>
+              <button
+                type="button"
+                className="btn btn-ghost btn-small"
+                onClick={() => void configQuery.refetch()}
+              >
+                重试
+              </button>
+            </span>
+          </td>
+        ) : (
+          <>
+            <td>
+              {config !== undefined && config.upstreamBaseURL !== '' ? (
+                <span className="mono gateway-address">{config.upstreamBaseURL}</span>
+              ) : (
+                <span className="muted">未配置</span>
+              )}
+            </td>
+            <td>
+              {fingerprint !== null ? (
+                <span className="gateway-fingerprint">
+                  <span className="mono">{fingerprint}</span>
+                  <CopyButton value={fingerprint} label="复制 key 指纹" />
+                </span>
+              ) : (
+                <span className="muted">—</span>
+              )}
+            </td>
+            <td>
+              {upstreamsQuery.isPending && upstreamsQuery.data === undefined ? (
+                <span className="muted">读取中…</span>
+              ) : upstreamsQuery.isError && upstreamsQuery.data === undefined ? (
+                <span className="gateway-row-error">
+                  <span>读取失败</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-small"
+                    onClick={() => void upstreamsQuery.refetch()}
+                  >
+                    重试
+                  </button>
+                </span>
+              ) : upstreamsQuery.data?.activeAlias ? (
+                <span className="mono">{upstreamsQuery.data.activeAlias}</span>
+              ) : (
+                <span className="muted">无法唯一确定</span>
+              )}
+            </td>
+            <td className="table-actions">
+              <div className="row gateway-actions">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-small"
+                  onClick={() => setEditing(true)}
+                  disabled={config === undefined}
+                >
+                  直接编辑
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-soft btn-small"
+                  onClick={() => setActivating(true)}
+                  disabled={config === undefined || !groupsReady || groups.length === 0}
+                  title={groupsReady && groups.length === 0 ? '先在上游组中创建预置组' : undefined}
+                >
+                  选择预置组
+                </button>
+              </div>
+            </td>
+          </>
+        )}
+      </tr>
+      {editing && config !== undefined ? (
+        <SlotEditDialog
+          protocol={protocol}
+          current={config}
+          onClose={() => setEditing(false)}
+          onSaved={() => {
+            setEditing(false);
+            onNotice(`已保存 ${label} 默认槽`);
+          }}
+        />
       ) : null}
-      {!busy && config === null && error === null ? <p className="muted">暂无配置数据。</p> : null}
-      <ErrorBanner error={error} />
-    </section>
+      {activating && config !== undefined ? (
+        <ActivateDialog
+          protocol={protocol}
+          groups={groups}
+          current={config}
+          activeAlias={upstreamsQuery.data?.activeAlias ?? null}
+          onClose={() => setActivating(false)}
+          onSaved={(alias) => {
+            setActivating(false);
+            onNotice(`已将「${alias}」设为 ${label} 默认槽`);
+          }}
+        />
+      ) : null}
+    </>
   );
 }
 
-/** Responses 默认槽编辑与独立探测；探测仅针对已保存配置。 */
-function UpstreamEditCard({
-  config,
+function SlotEditDialog({
+  protocol,
+  current,
+  onClose,
   onSaved,
 }: {
-  config: Schemas['GatewayConfigView'] | null;
-  onSaved: (next: Schemas['GatewayConfigView']) => void;
+  protocol: GatewayProtocol;
+  current: GatewayConfigView;
+  onClose: () => void;
+  onSaved: () => void;
 }) {
-  // baseURL 草稿：null = 未编辑（跟随生效配置），而非一次性回填——否则配置刷新
-  // 后输入框会停在旧值、与同卡「当前生效」互相矛盾（表单展示值与生效值必须同源）。key 恒不回填、不回显——只写。
-  const [baseURLDraft, setBaseURLDraft] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const [baseURL, setBaseURL] = useState(current.upstreamBaseURL);
   const [apiKey, setApiKey] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [busy, setBusy] = useState<'save' | 'probe' | null>(null);
-  const [savedGeneration, setSavedGeneration] = useState<number | null>(null);
-  const [probe, setProbe] = useState<ProbeOutcome | null>(null);
-  const [pending, setPending] = useState<PendingSwitch | null>(null);
-  const busyRef = useRef(false);
+  const [compare, setCompare] = useState<GatewayConfigView | null>(null);
+  const [readError, setReadError] = useState<unknown>(null);
+  const [reading, setReading] = useState(false);
+  const label = PROTOCOL_LABEL[protocol];
+  const baseChanged = normalizeOrigin(baseURL) !== current.upstreamBaseURL;
+  const dirty = baseChanged || apiKey.trim() !== '';
+  const mutation = useMutation({
+    mutationFn: (request: Schemas['GatewayConfigUpdate']) => updateGatewayProtocolConfig(protocol, request),
+    onSuccess: (next) => {
+      queryClient.setQueryData(gatewayKeys.config(protocol), next);
+      void queryClient.invalidateQueries({ queryKey: ['gateway'] });
+      setApiKey('');
+      onSaved();
+    },
+  });
 
-  const baseURL = baseURLDraft ?? config?.upstreamBaseURL ?? '';
-
-  // 与生效配置的差异判定用**规范化 origin**：服务端先规范化再比对（显式 :443 /
-  // 尾斜杠 / 大小写等价写法视为无变化、不递增 generation），原始串比较会把
-  // 等价写法误判成「要切换」，弹出确认框并谎报一次全局切换。
-  const baseURLChanged = config !== null && normalizeOrigin(baseURL) !== config.upstreamBaseURL;
-  // 表单与生效配置不一致（含填了 key）＝有未保存改动：探测会验到旧上游。
-  const dirty = config !== null && (baseURLChanged || apiKey.trim() !== '');
-  const probeEnabled = config !== null && !dirty;
-
-  /** 提交入口：先校验，再弹二次确认——确认后才发 PUT。 */
-  function onSaveClick() {
-    if (busyRef.current) return;
+  function submit() {
+    if (mutation.isPending) return;
     setFormError(null);
-    setError(null);
+    setReadError(null);
     const nextBaseURL = baseURL.trim();
     const nextAPIKey = apiKey.trim();
-    if (nextBaseURL === '' && nextAPIKey === '') {
-      setFormError('至少填写一项：上游 baseURL 或 API key（留空的字段表示不修改）。');
+    if (!dirty) {
+      setFormError('没有需要保存的改动。');
       return;
     }
-    if (nextBaseURL !== '') {
-      const invalid = validateUpstreamBaseURL(nextBaseURL);
+    if (current.upstreamBaseURL === '' && nextBaseURL === '') {
+      setFormError('首次配置需要填写上游地址。');
+      return;
+    }
+    if (!current.apiKey.configured && nextAPIKey === '') {
+      setFormError('首次配置需要填写 API key。');
+      return;
+    }
+    if (baseChanged) {
+      const invalid = validateOrigin(nextBaseURL);
       if (invalid !== null) {
         setFormError(invalid);
         return;
       }
     }
-    // 空串 = 本次不修改（与契约的「缺省/null = 不修改」同义）；显式空串会被服务端拒绝。
-    setPending({
-      upstreamBaseURL: nextBaseURL === '' ? null : nextBaseURL,
-      apiKey: nextAPIKey === '' ? null : nextAPIKey,
-    });
+    const request: Schemas['GatewayConfigUpdate'] = {};
+    if (baseChanged) request.upstreamBaseURL = nextBaseURL;
+    if (nextAPIKey !== '') request.apiKey = nextAPIKey;
+    mutation.mutate(request);
   }
 
-  async function onConfirmSwitch() {
-    if (busyRef.current || pending === null) return;
-    const req: Schemas['GatewayConfigUpdate'] = {};
-    if (pending.upstreamBaseURL !== null) req.upstreamBaseURL = pending.upstreamBaseURL;
-    if (pending.apiKey !== null) req.apiKey = pending.apiKey;
-
-    busyRef.current = true;
-    setBusy('save');
-    setError(null);
+  async function readCurrent() {
+    if (reading) return;
+    setReading(true);
+    setReadError(null);
     try {
-      const next = await withNetworkGuard(() => updateGatewayConfig(req));
-      onSaved(next);
-      setBaseURLDraft(null);
-      setApiKey('');
-      setSavedGeneration(next.generation);
-      setProbe(null); // 旧探测结果描述的是切换前的上游，已失效
-      setPending(null);
-    } catch (err) {
-      setError(err); // 失败留在卡内展示，确认面板保持打开以便重试或取消
+      const next = await queryClient.fetchQuery({
+        queryKey: gatewayKeys.config(protocol),
+        queryFn: () => withNetworkGuard(() => gatewayProtocolConfig(protocol)),
+        staleTime: 0,
+      });
+      setCompare(next);
+    } catch (error) {
+      setReadError(error);
     } finally {
-      busyRef.current = false;
-      setBusy(null);
-    }
-  }
-
-  async function onProbe() {
-    if (busyRef.current || config === null || dirty) return;
-    busyRef.current = true;
-    setBusy('probe');
-    setError(null);
-    // 记录探测对象：probe 无请求体，验的只能是当时已生效的那个上游。
-    const targetBaseURL = config.upstreamBaseURL;
-    try {
-      const health = await withNetworkGuard(() => probeGateway());
-      setProbe({ kind: 'ok', health, targetBaseURL });
-    } catch (err) {
-      setProbe({ kind: 'error', error: err, targetBaseURL });
-    } finally {
-      busyRef.current = false;
-      setBusy(null);
+      setReading(false);
     }
   }
 
   return (
-    <section className="card">
-      <div className="section-head">
-        <div>
-          <h3>修改 Responses 默认槽</h3>
-        </div>
-      </div>
-      <div className="banner banner-warn" role="note">
-        修改 Responses 默认槽，影响所有使用 Responses 的调用方；成功只确认处理请求的网关实例已生效；不自动回滚，如需回退请改回原值重新提交。
-      </div>
+    <Dialog title={`编辑 ${label} 默认上游`} onDismiss={onClose} dismissDisabled={mutation.isPending} wide>
       <div className="stack">
-        <label className="field-label">
-          上游 baseURL
-          <input
-            className="mono"
-            value={baseURL}
-            onChange={(e) => {
-              setBaseURLDraft(e.target.value);
-              setFormError(null);
-            }}
-            placeholder="https://api.example.com（仅 origin，不含路径 / 查询）"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-        <label className="field-label">
-          API key（留空 = 不修改）
-          <input
-            type="password"
-            value={apiKey}
-            onChange={(e) => {
-              setApiKey(e.target.value);
-              setFormError(null);
-            }}
-            placeholder="只写不回显；提交后仅显示脱敏指纹"
-            autoComplete="new-password"
-          />
-        </label>
-        {config !== null ? (
-          <p className="muted">
-            当前生效：<span className="mono">{config.upstreamBaseURL}</span>
-            {config.apiKey.configured
-              ? ` · key 已配置（指纹 ${config.apiKey.fingerprint ?? '—'}）`
-              : ' · key 未配置'}
-          </p>
-        ) : null}
+        <div className="form-grid">
+          <label className="form-field span-2">
+            <span>上游地址</span>
+            <input
+              className="mono"
+              value={baseURL}
+              onChange={(event) => {
+                setBaseURL(event.target.value);
+                setFormError(null);
+              }}
+              placeholder="https://api.example.com"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
+          <label className="form-field">
+            <span>API key</span>
+            <input
+              type="password"
+              value={apiKey}
+              onChange={(event) => {
+                setApiKey(event.target.value);
+                setFormError(null);
+              }}
+              placeholder="留空则不修改"
+              autoComplete="new-password"
+            />
+            <small>只写不回显。</small>
+          </label>
+          <div className="form-field">
+            <span>当前 key</span>
+            <span className="muted mono">
+              {current.apiKey.configured ? (current.apiKey.fingerprint ?? '—') : '未配置'}
+            </span>
+          </div>
+        </div>
+        <p className="gateway-note">影响 {label} 的全部调用方；写入后不自动回滚。</p>
         {formError !== null ? (
           <div className="banner banner-error" role="alert">
             {formError}
           </div>
         ) : null}
-        <ErrorBanner error={error} />
-        <div className="row form-actions">
-          <button type="button" className="btn btn-primary" onClick={onSaveClick} disabled={busy !== null || !dirty}>
-            <Icon name={busy === 'save' ? 'refresh' : 'check'} size={14} className={busy === 'save' ? 'spin' : undefined} />{' '}
-            {busy === 'save' ? '保存中…' : '保存'}
-          </button>
-          <button type="button" className="btn" onClick={() => void onProbe()} disabled={busy !== null || !probeEnabled}>
-            <Icon name={busy === 'probe' ? 'refresh' : 'power'} size={14} className={busy === 'probe' ? 'spin' : undefined} />{' '}
-            {busy === 'probe' ? '探测中…' : '探测'}
-          </button>
-        </div>
-        <p className="muted">探测已保存的 Responses 默认槽；未保存修改不会参与探测。</p>
-        {savedGeneration !== null ? (
-          <div className="banner banner-info" role="status">
-            <div className="banner-title banner-title-icon"><Icon name="check" size={15} /> 已确认保存 Responses 默认槽（generation {savedGeneration}）</div>
-            <div>已写入 Secret 并在当前网关实例生效；不代表上游可用，不自动回滚。</div>
+        <ErrorBanner error={mutation.error} />
+        {isUnknownWrite(mutation.error) ? (
+          <div className="gateway-unknown">
+            <button
+              type="button"
+              className="btn btn-soft btn-small"
+              onClick={() => void readCurrent()}
+              disabled={reading}
+            >
+              <Icon name="refresh" size={14} className={reading ? 'spin' : undefined} /> 读取当前配置
+            </button>
+            <ErrorBanner error={readError} />
+            {compare !== null ? (
+              <div className="gateway-compare">
+                <span>当前地址</span>
+                <span className="mono">{compare.upstreamBaseURL || '未配置'}</span>
+                <span>草稿地址</span>
+                <span className="mono">{baseURL.trim() || '未配置'}</span>
+                <span>当前 key 指纹</span>
+                <span className="mono">{compare.apiKey.fingerprint ?? '未配置'}</span>
+                <span>草稿 key</span>
+                <span>{apiKey.trim() !== '' ? '新 key（不回显）' : '不修改'}</span>
+                <span>当前 generation</span>
+                <span className="mono">{compare.generation}</span>
+              </div>
+            ) : null}
           </div>
         ) : null}
-        {probe !== null ? <ProbeOutcomeView outcome={probe} /> : null}
-      </div>
-      {pending !== null ? (
-        <ConfirmSwitchDialog
-          pending={pending}
-          current={config}
-          busy={busy === 'save'}
-          error={error}
-          onCancel={() => setPending(null)}
-          onConfirm={() => void onConfirmSwitch()}
-        />
-      ) : null}
-    </section>
-  );
-}
-
-type PendingSwitch = {
-  /** 目标 baseURL；null = 本次不改 baseURL（与契约「缺省/null = 不修改」同义）。 */
-  upstreamBaseURL: string | null;
-  /** 目标 API key；null = 本次不改 key。值只用于判断是否更新，不回显。 */
-  apiKey: string | null;
-};
-
-/** 切换前二次确认：把「从 → 到」摊开（含 key 是否更新），确认后才发 PUT。 */
-function ConfirmSwitchDialog({
-  pending,
-  current,
-  busy,
-  error,
-  onCancel,
-  onConfirm,
-}: {
-  pending: PendingSwitch;
-  current: Schemas['GatewayConfigView'] | null;
-  busy: boolean;
-  error: unknown;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  // 与 dirty 同口径：规范化后比较，等价写法不谎报成一次切换。
-  const baseURLChanged =
-    pending.upstreamBaseURL !== null &&
-    (current === null || normalizeOrigin(pending.upstreamBaseURL) !== current.upstreamBaseURL);
-  return (
-    <Dialog title="确认切换 responses 上游？" onDismiss={onCancel} dismissDisabled={busy}>
-      <div className="stack">
-        <div className="field-grid">
-          <Field label="当前生效">
-            <span className="mono">{current !== null ? current.upstreamBaseURL : '读取中…'}</span>
-          </Field>
-          <Field label="切换为">
-            {baseURLChanged ? (
-              <span className="mono">{pending.upstreamBaseURL}</span>
-            ) : (
-              <span className="muted">baseURL 不变</span>
-            )}
-          </Field>
-          <Field label="API key">{pending.apiKey !== null ? '将更新为新值（只写不回显）' : '不变'}</Field>
-          <Field label="生效方式">确认 Secret 写入后在处理请求的实例生效</Field>
-        </div>
-        <div className="banner banner-warn" role="note">
-          修改 Responses 默认槽，影响所有使用 Responses 的调用方；仅确认处理请求的网关实例生效；<strong>不自动回滚</strong>，如需回退只能改回原值再切一次。
-        </div>
-        <ErrorBanner error={error} />
-        <div className="row">
-          <button type="button" className="btn btn-primary" onClick={onConfirm} disabled={busy}>
-            <Icon name={busy ? 'refresh' : 'check'} size={14} className={busy ? 'spin' : undefined} />{' '}
-            {busy ? '切换中…' : '确认切换'}
-          </button>
-          <button type="button" className="btn" onClick={onCancel} disabled={busy}>
+        <div className="dialog-actions">
+          <button type="button" className="btn" onClick={onClose} disabled={mutation.isPending}>
             取消
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={submit}
+            disabled={mutation.isPending || !dirty}
+          >
+            {mutation.isPending ? '保存中…' : '保存'}
           </button>
         </div>
       </div>
@@ -403,77 +448,269 @@ function ConfirmSwitchDialog({
   );
 }
 
-type ProbeOutcome =
-  | { kind: 'ok'; health: Schemas['GatewayHealthView']; targetBaseURL: string }
-  | { kind: 'error'; error: unknown; targetBaseURL: string };
+function ActivateDialog({
+  protocol,
+  groups,
+  current,
+  activeAlias,
+  onClose,
+  onSaved,
+}: {
+  protocol: GatewayProtocol;
+  groups: GatewayGroup[];
+  current: GatewayConfigView;
+  activeAlias: string | null;
+  onClose: () => void;
+  onSaved: (alias: string) => void;
+}) {
+  const queryClient = useQueryClient();
+  const label = PROTOCOL_LABEL[protocol];
+  const [alias, setAlias] = useState(
+    activeAlias !== null && groups.some((group) => group.alias === activeAlias)
+      ? activeAlias
+      : (groups[0]?.alias ?? ''),
+  );
+  const [compare, setCompare] = useState<{ config: GatewayConfigView; activeAlias: string | null } | null>(
+    null,
+  );
+  const [readError, setReadError] = useState<unknown>(null);
+  const [reading, setReading] = useState(false);
+  const selected = groups.find((group) => group.alias === alias) ?? null;
+  const mutation = useMutation({
+    mutationFn: (nextAlias: string) => activateGatewayProtocolUpstream(protocol, nextAlias),
+    onSuccess: (next, nextAlias) => {
+      queryClient.setQueryData(gatewayKeys.config(protocol), next);
+      void queryClient.invalidateQueries({ queryKey: ['gateway'] });
+      onSaved(nextAlias);
+    },
+  });
 
-/** 探测结果（独立动作）：明示探测对象，避免误读为验证了表单里的未保存值。 */
-function ProbeOutcomeView({ outcome }: { outcome: ProbeOutcome }) {
-  if (outcome.kind === 'error') {
-    return (
-      <div className="banner banner-error" role="alert">
-        <div className="banner-title banner-title-icon"><Icon name="alert" size={15} /> 探测未完成（调用失败）</div>
-        <div>{outcome.error instanceof Error ? outcome.error.message : String(outcome.error)}</div>
-        <div className="banner-meta">探测对象：<span className="mono">{outcome.targetBaseURL}</span>（已生效上游，未因失败回滚）。</div>
-      </div>
-    );
+  async function readCurrent() {
+    if (reading) return;
+    setReading(true);
+    setReadError(null);
+    try {
+      const config = await queryClient.fetchQuery({
+        queryKey: gatewayKeys.config(protocol),
+        queryFn: () => withNetworkGuard(() => gatewayProtocolConfig(protocol)),
+        staleTime: 0,
+      });
+      const upstreams = await queryClient.fetchQuery({
+        queryKey: gatewayKeys.upstreams(protocol),
+        queryFn: () => withNetworkGuard(() => gatewayProtocolUpstreams(protocol)),
+        staleTime: 0,
+      });
+      setCompare({ config, activeAlias: upstreams.activeAlias });
+    } catch (error) {
+      setReadError(error);
+    } finally {
+      setReading(false);
+    }
   }
-  const { health, targetBaseURL } = outcome;
-  const ok = health.status === 'ok';
+
   return (
-    <div className={ok ? 'banner banner-info' : 'banner banner-error'} role={ok ? 'status' : 'alert'}>
-      <div className="banner-title banner-title-icon">
-        <Icon name={ok ? 'check' : 'alert'} size={15} /> {ok ? '探测通过：上游可用' : '探测失败：上游异常'}
+    <Dialog title={`设置 ${label} 默认槽`} onDismiss={onClose} dismissDisabled={mutation.isPending} wide>
+      <div className="stack">
+        <div className="form-field">
+          <span>预置组</span>
+          <SelectMenu
+            ariaLabel="选择预置组"
+            value={alias}
+            options={groups.map((group) => ({
+              value: group.alias,
+              label: <span className="mono">{group.alias}</span>,
+              note: `${group.baseURL} · ${group.keyFingerprint}`,
+            }))}
+            onChange={setAlias}
+            disabled={mutation.isPending}
+          />
+        </div>
+        <div className="field-grid">
+          <Field label="当前上游">
+            <span className="mono">{current.upstreamBaseURL || '未配置'}</span>
+          </Field>
+          <Field label="当前 key 指纹">
+            <span className="mono">{current.apiKey.fingerprint ?? '—'}</span>
+          </Field>
+          <Field label="当前生效组">
+            <span className="mono">{activeAlias ?? '无法唯一确定'}</span>
+          </Field>
+          <Field label="切换为">
+            <span className="mono">{selected?.baseURL ?? '—'}</span>
+          </Field>
+          <Field label="新 key 指纹">
+            <span className="mono">{selected?.keyFingerprint ?? '—'}</span>
+          </Field>
+        </div>
+        <p className="gateway-note">只影响 {label}；写入后不自动回滚。</p>
+        <ErrorBanner error={mutation.error} />
+        {isUnknownWrite(mutation.error) ? (
+          <div className="gateway-unknown">
+            <button
+              type="button"
+              className="btn btn-soft btn-small"
+              onClick={() => void readCurrent()}
+              disabled={reading}
+            >
+              <Icon name="refresh" size={14} className={reading ? 'spin' : undefined} /> 读取当前槽
+            </button>
+            <ErrorBanner error={readError} />
+            {compare !== null ? (
+              <div className="gateway-compare">
+                <span>当前地址</span>
+                <span className="mono">{compare.config.upstreamBaseURL || '未配置'}</span>
+                <span>当前 key 指纹</span>
+                <span className="mono">{compare.config.apiKey.fingerprint ?? '未配置'}</span>
+                <span>当前生效组</span>
+                <span className="mono">{compare.activeAlias ?? '无法唯一确定'}</span>
+                <span>当前 generation</span>
+                <span className="mono">{compare.config.generation}</span>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+        <div className="dialog-actions">
+          <button type="button" className="btn" onClick={onClose} disabled={mutation.isPending}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => mutation.mutate(alias)}
+            disabled={mutation.isPending || selected === null || alias === activeAlias}
+          >
+            {mutation.isPending ? '切换中…' : alias === activeAlias ? '当前默认' : '设为默认'}
+          </button>
+        </div>
       </div>
-      {/* 成功态也要带 detail：网关在「/v1/models 非 2xx（401/403/404）」时判 ok 并写明
-          这是链路可达而非能力证明——隐藏它会让绿灯读起来比网关实际断言更强。 */}
-      {health.detail !== undefined ? (
-        <div>{health.detail}</div>
-      ) : ok ? null : (
-        <div>上游不可用。</div>
-      )}
-      <div className="banner-meta">
-        探测对象：<span className="mono">{targetBaseURL}</span> · {health.checkedAt} · generation {health.configGeneration} · {health.cached ? '缓存结果' : '实时探测'}
-      </div>
-    </div>
+    </Dialog>
   );
 }
 
-/** 客户端预校验，对齐服务端 origin-only 规则（ADR 0003：禁 path/query/fragment/userinfo）。 */
-function validateUpstreamBaseURL(value: string): string | null {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return '上游 baseURL 必须是合法的 http(s) 地址。';
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return '上游 baseURL 仅支持 http(s)。';
-  if (url.username !== '' || url.password !== '') return '上游 baseURL 不允许携带用户名 / 密码。';
-  if ((url.pathname !== '' && url.pathname !== '/') || url.search !== '' || url.hash !== '') {
-    return '上游 baseURL 只允许 origin（不含路径 / 查询 / 片段）。';
-  }
-  return null;
-}
+function DiagnosticsTab() {
+  const queryClient = useQueryClient();
+  const healthQuery = useQuery({
+    queryKey: gatewayKeys.health,
+    queryFn: () => withNetworkGuard(gatewayHealth),
+    staleTime: 0,
+  });
+  const configQuery = useProtocolConfig('responses');
+  const upstreamsQuery = useProtocolUpstreams('responses');
+  const probe = useMutation({
+    mutationFn: () => withNetworkGuard(probeGateway),
+    onSuccess: (health) => queryClient.setQueryData(gatewayKeys.health, health),
+  });
+  const health = healthQuery.data;
+  const config = configQuery.data;
 
-/** 规范化 origin；不可解析/非 origin-only（带路径、查询、片段、用户信息）时原样返回。
- *  用于与服务端「先规范化再比对」对齐的差异判定：合法等价写法（尾斜杠、显式 :443、
- *  主机大小写）视为无变化；非法输入保留原串 → 判为改动，保存时给出明确校验错误。 */
-function normalizeOrigin(value: string): string {
-  const trimmed = value.trim();
-  let url: URL;
-  try {
-    url = new URL(trimmed);
-  } catch {
-    return trimmed;
-  }
-  if (
-    (url.pathname !== '' && url.pathname !== '/') ||
-    url.search !== '' ||
-    url.hash !== '' ||
-    url.username !== '' ||
-    url.password !== ''
-  ) {
-    return trimmed;
-  }
-  return url.origin;
+  return (
+    <div className="stack">
+      <section className="card">
+        <div className="section-head">
+          <div>
+            <h3>Responses 默认槽</h3>
+            <p>仅覆盖 Responses，不含 Chat Completions / Messages。</p>
+          </div>
+          <div className="row">
+            <button
+              type="button"
+              className="btn btn-ghost btn-small"
+              onClick={() => void healthQuery.refetch()}
+              disabled={healthQuery.isFetching}
+            >
+              <Icon name="refresh" size={14} className={healthQuery.isFetching ? 'spin' : undefined} /> 刷新
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-small"
+              onClick={() => probe.mutate()}
+              disabled={probe.isPending}
+            >
+              {probe.isPending ? '探测中…' : '探测'}
+            </button>
+          </div>
+        </div>
+        {health === undefined && healthQuery.isPending ? <Loading label="正在读取 Responses 健康" /> : null}
+        {health !== undefined ? (
+          <div className="stack">
+            <div className="gateway-status-line">
+              <StatusBadge value={health.status} />
+              <span className="muted">{health.cached ? '缓存结果' : '实时结果'}</span>
+            </div>
+            {health.detail ? <p className="gateway-detail">{health.detail}</p> : null}
+            <div className="field-grid">
+              <Field label="检查时间">
+                <span className="mono">{health.checkedAt}</span>
+              </Field>
+              <Field label="配置 generation">
+                <span className="mono">{health.configGeneration}</span>
+              </Field>
+            </div>
+          </div>
+        ) : null}
+        {health === undefined && !healthQuery.isPending && healthQuery.error === null ? (
+          <p className="muted">暂无健康结果。</p>
+        ) : null}
+        <ErrorBanner error={healthQuery.error} />
+        <ErrorBanner error={probe.error} />
+        <p className="gateway-note">探测使用已保存的配置。</p>
+      </section>
+
+      <section className="card">
+        <div className="section-head">
+          <div>
+            <h3>已保存配置</h3>
+          </div>
+        </div>
+        {config === undefined && configQuery.isPending ? <Loading label="正在读取配置" /> : null}
+        {config !== undefined ? (
+          <div className="field-grid">
+            <Field label="默认上游">
+              <span className="mono">{config.upstreamBaseURL || '未配置'}</span>
+            </Field>
+            <Field label="Key 指纹">
+              {config.apiKey.configured ? (
+                <span className="gateway-fingerprint">
+                  <span className="mono">{config.apiKey.fingerprint}</span>
+                  <CopyButton value={config.apiKey.fingerprint ?? ''} label="复制 key 指纹" />
+                </span>
+              ) : (
+                <span className="muted">未配置</span>
+              )}
+            </Field>
+            <Field label="生效组">
+              {upstreamsQuery.isError && upstreamsQuery.data === undefined ? (
+                <span className="gateway-row-error">
+                  <span>读取失败</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-small"
+                    onClick={() => void upstreamsQuery.refetch()}
+                  >
+                    重试
+                  </button>
+                </span>
+              ) : (
+                <span className="mono">{upstreamsQuery.data?.activeAlias ?? '无法唯一确定'}</span>
+              )}
+            </Field>
+            <Field label="generation">
+              <span className="mono">{config.generation}</span>
+            </Field>
+            <Field label="已发布版本">
+              <span className="mono">{config.confirmation?.resourceVersion ?? '—'}</span>
+            </Field>
+            <Field label="配置源">
+              <StatusBadge value={config.persistence.status} />
+              <span className="muted"> 游标 {config.persistence.resourceVersion ?? '—'}</span>
+            </Field>
+          </div>
+        ) : null}
+        {config?.persistence.lastError ? (
+          <p className="gateway-error-text">最近错误：{config.persistence.lastError}</p>
+        ) : null}
+        <ErrorBanner error={configQuery.error} />
+      </section>
+    </div>
+  );
 }

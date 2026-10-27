@@ -110,12 +110,10 @@ func (a *AdminPlane) Handler() http.Handler {
 		case r.Method == http.MethodGet && r.URL.Path == "/admin/upstream-models":
 			a.auth(a.handleGetUpstreamModels)(w, r)
 		case strings.HasPrefix(r.URL.Path, "/admin/upstreams/"):
-			// 预置组三段式：/{alias}（PUT/DELETE，恰一段）与 /{alias}/activate|rename
-			// （POST）。后缀式匹配沿用既有语义：形状不合规的别名（含 %2F 穿越）
-			// 仍进 handler 拿 400，而不是在这里变成 404。
+			// Presets: POST creates, PATCH edits; DELETE and POST activate/rename remain separate.
 			switch {
-			case r.Method == http.MethodPut && upstreamAliasPathShape(r.URL.Path):
-				a.auth(a.handlePutUpstreamGroup)(w, r)
+			case (r.Method == http.MethodPost || r.Method == http.MethodPatch) && upstreamAliasPathShape(r.URL.Path):
+				a.auth(a.handleWriteUpstreamGroup)(w, r)
 			case r.Method == http.MethodDelete && upstreamAliasPathShape(r.URL.Path):
 				a.auth(a.handleDeleteUpstreamGroup)(w, r)
 			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/activate"):
@@ -335,35 +333,40 @@ func writeApplyError(w http.ResponseWriter, err error) {
 	}
 }
 
-// handlePutUpstreamGroup 处理 PUT /admin/upstreams/{alias}（#156）：建/整体替换一组。
-// 请求体两个字段都必填（不是字段级合并：单改一个字段时控制台会把另一个现值一并提交，
-// 避免"只改一半"的语义）。取值校验走与 /admin/config 同一矩阵；整对值唯一。
-func (a *AdminPlane) handlePutUpstreamGroup(w http.ResponseWriter, r *http.Request) {
+// Preset writes do not modify the protocol's active slot.
+func (a *AdminPlane) handleWriteUpstreamGroup(w http.ResponseWriter, r *http.Request) {
 	alias := upstreamAliasFromPath(r.URL.Path)
 	if !ValidUpstreamAlias(alias) {
 		writeError(w, http.StatusBadRequest, "invalid_argument", "别名须匹配 ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
 		return
 	}
 	var req struct {
-		BaseURL string `json:"baseURL"`
-		APIKey  string `json:"apiKey"`
+		BaseURL *string `json:"baseURL"`
+		APIKey  *string `json:"apiKey"`
 	}
 	if err := decodeStrictBody(w, r, a.opts.MaxUpdateBytes, &req, "baseURL", "apiKey"); err != nil {
 		return
 	}
-	if req.BaseURL == "" || req.APIKey == "" {
-		// 整体替换语义：两个字段都必填（契约 UpstreamGroupPut required）
-		writeError(w, http.StatusBadRequest, "invalid_argument", "baseURL 与 apiKey 都必填（整体替换，不是字段级合并）")
+	if r.Method == http.MethodPost && (req.BaseURL == nil || req.APIKey == nil) {
+		writeError(w, http.StatusBadRequest, "invalid_argument", "baseURL 与 apiKey 都必填")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	view, err := a.store.PutUpstreamGroup(ctx, alias, req.BaseURL, req.APIKey)
+	var view UpstreamGroupView
+	var err error
+	status := http.StatusOK
+	if r.Method == http.MethodPost {
+		view, err = a.store.CreateUpstreamGroup(ctx, alias, *req.BaseURL, *req.APIKey)
+		status = http.StatusCreated
+	} else {
+		view, err = a.store.UpdateUpstreamGroup(ctx, alias, req.BaseURL, req.APIKey)
+	}
 	if err != nil {
 		a.writeUpstreamGroupError(w, err, alias, "写入预置上游组失败")
 		return
 	}
-	writeJSON(w, http.StatusOK, view)
+	writeJSON(w, status, view)
 }
 
 // handleDeleteUpstreamGroup 处理 DELETE /admin/upstreams/{alias}（#156）：删该组两键。

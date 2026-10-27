@@ -124,7 +124,7 @@ func TestHTTPClientRemoteStatusMapping(t *testing.T) {
 			t.Fatal(err)
 		}
 		// 写请求直接发送，不做写前 GET 探测（ADR 0019 persist-first）。
-		_, err = client.PutUpstreamGroup(context.Background(), "corp", "https://relay.example.com", "fixture-key")
+		_, err = client.CreateUpstreamGroup(context.Background(), "corp", "https://relay.example.com", "fixture-key")
 		server.Close()
 
 		var gatewayErr *Error

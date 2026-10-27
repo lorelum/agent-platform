@@ -102,7 +102,7 @@ func TestReadGroupsSnapshotAndFiltering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if secret.gets.Load() != before+1 || len(view.Groups) != 2 || view.Groups[0].Alias != "a" || view.ActiveAlias == nil || *view.ActiveAlias != "a" {
+	if secret.gets.Load() != before+1 || len(view.Groups) != 2 || view.Groups[0].Alias != "a" || view.ActiveAlias != nil {
 		t.Fatalf("view=%+v gets=%d", view, secret.gets.Load()-before)
 	}
 	if view.Groups[1].BaseURL != "https://active.example" || view.Groups[1].KeyFingerprint != KeyFingerprint("canary-safe-key") {
@@ -317,7 +317,7 @@ func TestAliasReadsNeverActivateAndCaptureConcurrentWrites(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "replace":
-				_, err := client.PutUpstreamGroup(context.Background(), "b", upA.URL, "key-new")
+				_, err := client.UpdateUpstreamGroup(context.Background(), "b", gatewayclient.UpstreamGroupUpdate{BaseURL: ptr(upA.URL), APIKey: ptr("key-new")})
 				if err != nil {
 					t.Fatal(err)
 				}

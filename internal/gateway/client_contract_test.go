@@ -27,11 +27,11 @@ func TestUpstreamGroupConflictReachesClientDetail(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	if _, err := client.PutUpstreamGroup(ctx, "relay-a", "https://relay.example.com", "relay-key-a"); err != nil {
+	if _, err := client.CreateUpstreamGroup(ctx, "relay-a", "https://relay.example.com", "relay-key-a"); err != nil {
 		t.Fatalf("建 relay-a: %v", err)
 	}
-	// 不同别名、整对取值与 relay-a 相同 → 网关 409（冲突判定在写之前，不会落东西）
-	_, err = client.PutUpstreamGroup(ctx, "relay-b", "https://relay.example.com", "relay-key-a")
+	// Creating the same alias must report a conflict without replacing its credential.
+	_, err = client.CreateUpstreamGroup(ctx, "relay-a", "https://other.example.com", "replacement-key")
 	var gatewayErr *gatewayclient.Error
 	if !errors.As(err, &gatewayErr) {
 		t.Fatalf("整对取值重复应报冲突, got %v", err)
@@ -41,6 +41,56 @@ func TestUpstreamGroupConflictReachesClientDetail(t *testing.T) {
 	}
 	if !strings.Contains(gatewayErr.Detail, `"relay-a"`) {
 		t.Fatalf("Detail 应点名冲突组 relay-a（客户端解析网关实际 body）: %q", gatewayErr.Detail)
+	}
+}
+
+func TestPresetCreateEditAndAmbiguousMatch(t *testing.T) {
+	fake := NewFakeSecretStore(testFields())
+	srv := newAdminServer(t, fake, nil)
+	client, err := gatewayclient.NewHTTPClient(srv.URL, testAdminToken, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	first, err := client.CreateUpstreamGroup(ctx, "a", "https://relay.example.com", "fixture-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := client.CreateUpstreamGroup(ctx, "b", first.BaseURL, "fixture-key")
+	if err != nil || first.KeyFingerprint != second.KeyFingerprint {
+		t.Fatalf("duplicate credentials rejected: %v", err)
+	}
+	if _, err := client.ActivateUpstream(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
+	groups, err := client.ListUpstreams(ctx)
+	if err != nil || groups.ActiveAlias != nil {
+		t.Fatalf("multiple matching groups must not select one: %+v %v", groups, err)
+	}
+	updated, err := client.UpdateUpstreamGroup(ctx, "a", gatewayclient.UpstreamGroupUpdate{BaseURL: ptr("https://other.example.com")})
+	if err != nil || updated.BaseURL != "https://other.example.com" || updated.KeyFingerprint != first.KeyFingerprint {
+		t.Fatalf("address-only update did not preserve credential: %+v %v", updated, err)
+	}
+	groups, err = client.ListUpstreams(ctx)
+	if err != nil || groups.ActiveAlias == nil || *groups.ActiveAlias != "b" {
+		t.Fatalf("remaining unique match was not identified: %+v %v", groups, err)
+	}
+	for _, tc := range []struct {
+		alias  string
+		update gatewayclient.UpstreamGroupUpdate
+		status int
+	}{
+		{"a", gatewayclient.UpstreamGroupUpdate{APIKey: ptr("")}, http.StatusBadRequest},
+		{"missing", gatewayclient.UpstreamGroupUpdate{APIKey: ptr("replacement-key")}, http.StatusNotFound},
+	} {
+		_, err := client.UpdateUpstreamGroup(ctx, tc.alias, tc.update)
+		var remote *gatewayclient.Error
+		if !errors.As(err, &remote) || remote.Status != tc.status {
+			t.Fatalf("update %s = %v, want %d", tc.alias, err, tc.status)
+		}
+	}
+	if string(secretFields(t, fake)[PresetAPIKeyKey("a")]) != "fixture-key" {
+		t.Fatal("rejected empty credential changed the stored key")
 	}
 }
 
