@@ -83,9 +83,19 @@ export function GatewayUpstreamsTab() {
       {groupsQuery.isPending && groupsQuery.data === undefined ? (
         <Loading label="正在读取预置组" />
       ) : groupsQuery.data === undefined ? null : groups.length === 0 ? (
-        <EmptyState>
+        <EmptyState icon="network">
           <strong>暂无预置组</strong>
           <span>创建后才能在各协议的默认槽间切换。</span>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              setNotice(null);
+              setCreating(true);
+            }}
+          >
+            <Icon name="plus" /> 新建预置组
+          </button>
         </EmptyState>
       ) : (
         <div className="table-scroll">

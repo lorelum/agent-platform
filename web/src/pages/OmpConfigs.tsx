@@ -74,8 +74,20 @@ export default function OmpConfigs() {
       {configsQuery.isPending ? (
         <Loading label="正在读取 OMP 配置…" />
       ) : visible.length === 0 ? (
-        <EmptyState>
+        <EmptyState icon={configs.length === 0 ? 'code' : 'search'}>
           <strong>{configs.length === 0 ? '暂无 OMP 配置' : '没有匹配的配置'}</strong>
+          <p>
+            {configs.length === 0 ? '准备 OMP 所需的模型与运行设置，按需应用到环境。' : '试试其他名称或 ID，找到需要的配置。'}
+          </p>
+          {configs.length === 0 ? (
+            <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.ompNew)}>
+              <Icon name="plus" /> 新建配置
+            </button>
+          ) : (
+            <button type="button" className="btn" onClick={() => setKeyword('')}>
+              清空搜索
+            </button>
+          )}
         </EmptyState>
       ) : (
         <div className="table-scroll">

@@ -241,8 +241,7 @@ export default function ContainerDetail({ id }: { id: string }) {
       {detailQuery.isPending ? (
         <Loading label="正在读取环境…" />
       ) : detail === undefined ? (
-        <EmptyState>
-          <Icon name="alert" size={24} />
+        <EmptyState icon="alert">
           <strong>无法读取环境</strong>
           <span>检查环境 ID 或连接后重试。</span>
           <button type="button" className="btn btn-small" onClick={() => void detailQuery.refetch()}>

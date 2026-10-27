@@ -12,7 +12,7 @@ import {
 import Login from './pages/Login';
 import { getSession, logout } from './auth';
 import type { IconName } from './ui';
-import { ErrorBanner, Icon, Loading } from './ui';
+import { ErrorBanner, Icon, Loading, SelectMenu } from './ui';
 
 const Catalog = lazy(() => import('./pages/Catalog'));
 const CatalogProfileEditor = lazy(() =>
@@ -134,7 +134,7 @@ function Shell() {
       <aside className="sidebar" aria-label="主导航">
         <div className="sidebar-brand">
           <span className="brand-mark">
-            <Icon name="server" size={20} />
+            <img src="/project-logo.png" alt="" width={30} height={30} />
           </span>
           <span className="sidebar-label">AgentPlatform</span>
           <button
@@ -166,14 +166,19 @@ function Shell() {
           ))}
         </nav>
         <div className="sidebar-footer">
-          <label className="theme-control">
+          <div className="theme-control">
             <Icon name={theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'desktop'} size={18} />
-            <select aria-label="外观" value={theme} onChange={(event) => setTheme(event.target.value)}>
-              <option value="system">跟随系统</option>
-              <option value="light">浅色</option>
-              <option value="dark">深色</option>
-            </select>
-          </label>
+            <SelectMenu
+              ariaLabel="外观"
+              value={theme}
+              onChange={setTheme}
+              options={[
+                { value: 'system', label: '跟随系统' },
+                { value: 'light', label: '浅色' },
+                { value: 'dark', label: '深色' },
+              ]}
+            />
+          </div>
           <button
             type="button"
             className="nav-link"

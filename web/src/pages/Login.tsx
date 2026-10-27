@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate } from 'react-router-dom';
 import { login } from '../api/endpoints';
 import { getSession } from '../auth';
-import { ErrorBanner, Icon, Loading } from '../ui';
+import { ErrorBanner, Loading } from '../ui';
 
 export default function Login() {
   const client = useQueryClient();
@@ -23,7 +23,7 @@ export default function Login() {
       <section className="login-panel">
         <div className="login-brand">
           <span className="brand-mark">
-            <Icon name="server" size={22} />
+            <img src="/project-logo.png" alt="" width={30} height={30} />
           </span>
           AgentPlatform
         </div>

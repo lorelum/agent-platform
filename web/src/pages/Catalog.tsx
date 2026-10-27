@@ -145,8 +145,20 @@ export default function Catalog() {
       {profilesQuery.isPending ? (
         <Loading label="读取模型目录…" />
       ) : visible.length === 0 ? (
-        <EmptyState>
+        <EmptyState icon={profiles.length === 0 ? 'code' : 'search'}>
           <strong>{profiles.length === 0 ? '暂无模型目录' : '没有匹配的目录'}</strong>
+          <p>
+            {profiles.length === 0 ? '集中管理 Codex 可用的模型，按需应用到环境。' : '试试其他名称或 ID，找到需要的目录。'}
+          </p>
+          {profiles.length === 0 ? (
+            <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.codexNew)}>
+              <Icon name="plus" /> 新建目录
+            </button>
+          ) : (
+            <button type="button" className="btn" onClick={() => setKeyword('')}>
+              清空搜索
+            </button>
+          )}
         </EmptyState>
       ) : (
         <div className="table-scroll">
@@ -296,8 +308,9 @@ export function CatalogProfileEditor({ id }: { id: string }) {
       {!isNew && detailQuery.isPending ? <Loading label="读取模型目录…" /> : null}
       {!isNew && detailQuery.error !== null ? <ErrorBanner error={detailQuery.error} /> : null}
       {!isNew && !detailQuery.isPending && detailQuery.error === null && profile === null ? (
-        <EmptyState>
+        <EmptyState icon="search">
           <strong>找不到这个目录</strong>
+          <p>目录可能已被删除，请返回列表查看。</p>
           <button type="button" className="btn" onClick={() => go(AGENT_CONFIG_PATHS.codexList)}>
             返回列表
           </button>

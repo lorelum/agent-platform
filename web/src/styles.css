@@ -223,8 +223,8 @@ textarea:disabled {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--primary);
-  color: var(--primary-text);
+  background: #f8f9fb;
+  overflow: hidden;
   width: 30px;
   height: 30px;
   border-radius: 9px;
@@ -272,7 +272,8 @@ textarea:disabled {
   padding: 8px 12px;
   color: var(--muted);
 }
-.theme-control select {
+.theme-control .select-trigger {
+  min-width: 0;
   border: 0;
   background: none;
   padding: 0;
@@ -315,9 +316,12 @@ textarea:disabled {
   flex-direction: column;
   padding: 4px;
 }
-.sidebar-collapsed .theme-control select {
-  font-size: 0;
+.sidebar-collapsed .theme-control .select-trigger {
   width: 30px;
+  justify-content: center;
+}
+.sidebar-collapsed .theme-control .select-trigger > span:first-child {
+  display: none;
 }
 .mobile-header,
 .navigation-backdrop {
@@ -665,23 +669,42 @@ textarea:disabled {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  min-height: 220px;
-  background: var(--surface);
+  gap: 12px;
+  min-height: 280px;
+  background: radial-gradient(ellipse at 50% 0%, var(--hover), transparent 70%), var(--surface);
+  border: 1px dashed var(--border);
   border-radius: 12px;
   text-align: center;
-  padding: 32px;
+  padding: 36px 24px;
 }
-.empty-state > svg {
+.empty-state-icon {
+  display: grid;
+  place-items: center;
+  width: 60px;
+  height: 60px;
+  margin-bottom: 6px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--elevated);
   color: var(--muted);
+  box-shadow: 0 3px 8px color-mix(in srgb, var(--text) 5%, transparent);
 }
 .empty-state > span,
 .empty-state > p {
-  font-size: 13px;
+  max-width: 360px;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.7;
   color: var(--muted);
 }
 .empty-state > strong {
-  font-size: 15px;
+  font-size: 18px;
+  font-weight: 600;
+}
+.empty-state > .btn {
+  margin-top: 12px;
+  min-height: 38px;
+  padding-inline: 16px;
 }
 .banner {
   display: flex;
@@ -1177,9 +1200,12 @@ summary::marker {
     flex-direction: row;
     padding: 8px 12px;
   }
-  .sidebar-collapsed .theme-control select {
-    font-size: 12px;
+  .sidebar-collapsed .theme-control .select-trigger {
     width: 100%;
+    justify-content: space-between;
+  }
+  .sidebar-collapsed .theme-control .select-trigger > span:first-child {
+    display: inline;
   }
   .main {
     padding-top: 22px;

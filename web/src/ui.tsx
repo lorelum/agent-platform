@@ -307,8 +307,15 @@ export function Field({ label, children }: { label: string; children: ReactNode 
     </div>
   );
 }
-export function EmptyState({ children }: { children: ReactNode }) {
-  return <div className="empty-state">{children}</div>;
+export function EmptyState({ icon, children }: { icon: IconName; children: ReactNode }) {
+  return (
+    <div className="empty-state">
+      <div className="empty-state-icon" aria-hidden="true">
+        <Icon name={icon} size={28} />
+      </div>
+      {children}
+    </div>
+  );
 }
 export function CopyButton({ value, label = '复制' }: { value: string; label?: string }) {
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');

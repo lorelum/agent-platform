@@ -94,9 +94,12 @@ export default function RuntimeAssets() {
             </table>
           </div>
         ) : !candidate.error ? (
-          <EmptyState>
-            <Icon name="package" size={28} />
+          <EmptyState icon="package">
             <strong>尚未登记运行组合</strong>
+            <p>登记候选组合，供常驻环境创建或显式更新时选择。</p>
+            <button className="btn btn-primary" onClick={() => setEditingCandidate(true)}>
+              <Icon name="plus" /> 登记候选
+            </button>
           </EmptyState>
         ) : null}
         <p className="muted">
@@ -154,8 +157,12 @@ export default function RuntimeAssets() {
             </table>
           </div>
         ) : !images.error ? (
-          <EmptyState>
+          <EmptyState icon="package">
             <strong>尚未登记镜像</strong>
+            <p>添加临时执行可用的镜像，在任务中按需使用。</p>
+            <button className="btn btn-primary" onClick={() => setEditingImage('new')}>
+              <Icon name="plus" /> 登记镜像
+            </button>
           </EmptyState>
         ) : null}
       </section>

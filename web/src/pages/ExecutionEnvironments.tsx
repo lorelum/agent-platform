@@ -108,14 +108,20 @@ export default function ExecutionEnvironments() {
           </div>
         </>
       ) : !environments.error ? (
-        <EmptyState>
-          <Icon name="code" size={28} />
+        <EmptyState icon={search ? 'search' : 'code'}>
           <strong>{search ? '没有匹配的环境' : '尚未登记任务环境'}</strong>
+          <p>
+            {search ? '试试其他关键词，或清空搜索查看全部环境。' : '登记任务环境后，可在这里查看环境信息与准入状态。'}
+          </p>
           {search ? (
             <button className="btn btn-small" onClick={() => setSearch('')}>
               清空搜索
             </button>
-          ) : null}
+          ) : (
+            <button className="btn btn-primary" onClick={() => setEditor('new')}>
+              <Icon name="plus" /> 登记环境
+            </button>
+          )}
         </EmptyState>
       ) : null}
       {selected ? (
