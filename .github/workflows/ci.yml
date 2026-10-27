@@ -204,12 +204,12 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all -- web/src/api)"
           git diff --exit-code -- web/src/api
 
-      - name: Web build
+      - name: Web tests and build
         if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
-        # 原先 web-build job 把 typecheck 跑了两遍（本步骤 + npm run build 内部的
-        # typecheck），删掉独立那步（#148，整洁性改动，不计收益）
         working-directory: web
-        run: npm run build
+        run: |
+          npm test
+          npm run build
 
       - name: Build and test TS runtime
         # 测试文件清单的唯一真源是 workers/ops-runtime/package.json 的 test 脚本（#148）：

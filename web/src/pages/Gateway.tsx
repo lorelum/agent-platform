@@ -289,7 +289,8 @@ function SlotEditDialog({
   onSaved: () => void;
 }) {
   const queryClient = useQueryClient();
-  const [baseURL, setBaseURL] = useState(current.upstreamBaseURL);
+  const [baseURLDraft, setBaseURLDraft] = useState<string | null>(null);
+  const baseURL = baseURLDraft ?? current.upstreamBaseURL;
   const [apiKey, setApiKey] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [compare, setCompare] = useState<GatewayConfigView | null>(null);
@@ -367,7 +368,7 @@ function SlotEditDialog({
               className="mono"
               value={baseURL}
               onChange={(event) => {
-                setBaseURL(event.target.value);
+                setBaseURLDraft(event.target.value);
                 setFormError(null);
               }}
               placeholder="https://api.example.com"

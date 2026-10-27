@@ -7,6 +7,7 @@ React / TypeScript strict / Vite，使用 React Router、TanStack Query、Base U
 ```bash
 npm ci
 npm run gen:api     # OpenAPI 变更后生成 src/api/types.ts，提交生成物
+npm test            # 配置编辑、并发冲突、导航保护与 YAML 同步回归
 npm run build       # 类型检查与生产构建，dist 不入库
 npm run dev         # :5173，/v1 代理到 localhost:8090
 ```

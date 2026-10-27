@@ -1,9 +1,11 @@
 import { useEffect, useRef } from 'react';
-import { EditorState } from '@codemirror/state';
+import { Annotation, EditorState } from '@codemirror/state';
 import { EditorView, lineNumbers, highlightActiveLine, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { yaml } from '@codemirror/lang-yaml';
 import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language';
+
+const externalSync = Annotation.define<boolean>();
 
 export type YamlEditorProps = {
   value: string;
@@ -34,7 +36,9 @@ export default function YamlEditor({ value, onChange, ariaLabel, readOnly = fals
           EditorView.editable.of(!readOnly),
           EditorView.contentAttributes.of({ 'aria-label': ariaLabel, spellcheck: 'false' }),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged) changed.current(update.state.doc.toString());
+            if (update.transactions.some((transaction) => transaction.docChanged && !transaction.annotation(externalSync))) {
+              changed.current(update.state.doc.toString());
+            }
           }),
         ],
       }),
@@ -48,7 +52,10 @@ export default function YamlEditor({ value, onChange, ariaLabel, readOnly = fals
   useEffect(() => {
     const editor = view.current;
     if (editor && editor.state.doc.toString() !== value)
-      editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: value } });
+      editor.dispatch({
+        changes: { from: 0, to: editor.state.doc.length, insert: value },
+        annotations: externalSync.of(true),
+      });
   }, [value]);
   return <div className="yaml-editor" ref={host} />;
 }

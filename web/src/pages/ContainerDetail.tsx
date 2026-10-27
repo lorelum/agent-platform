@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '../api/client';
-import { ApiError, withNetworkGuard } from '../api/client';
+import { ApiError, isRecord, withNetworkGuard } from '../api/client';
 import {
   collectResidentFacts,
   getContainer,
@@ -787,8 +787,7 @@ function MaintenanceTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
 
 function ExpectedConfigCard({ id }: { id: string }) {
   const queryClient = useQueryClient();
-  const [text, setText] = useState('');
-  const [dirty, setDirty] = useState(false);
+  const [draft, setDraft] = useState<{ text: string; version: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -798,17 +797,12 @@ function ExpectedConfigCard({ id }: { id: string }) {
     queryFn: () => withNetworkGuard(() => getContainerConfig(id)),
     retry: false,
   });
-  useUnsavedChanges(dirty);
-
-  useEffect(() => {
-    const data = configQuery.data;
-    if (data === undefined || dirty) return;
-    setText(data.config === null ? '' : JSON.stringify(data.config, null, 2));
-  }, [configQuery.data, dirty]);
+  const current = configQuery.data;
+  const text = draft?.text ?? (current?.config == null ? '' : JSON.stringify(current.config, null, 2));
+  useUnsavedChanges(draft !== null);
 
   async function save() {
-    const data = configQuery.data;
-    if (data === undefined || busy) return;
+    if (draft === null || busy) return;
     setFormError(null);
     setNotice(null);
     setError(null);
@@ -821,7 +815,7 @@ function ExpectedConfigCard({ id }: { id: string }) {
       }
       parsed = result.doc.toJS();
     }
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    if (!isRecord(parsed)) {
       setFormError('config 顶层必须是对象。');
       return;
     }
@@ -829,18 +823,17 @@ function ExpectedConfigCard({ id }: { id: string }) {
     try {
       const result = await withNetworkGuard(() =>
         updateContainerConfig(id, {
-          version: data.version,
-          config: parsed as Record<string, unknown>,
+          version: draft.version,
+          config: parsed,
         }),
       );
       setNotice(`已保存期望配置（v${result.version}）；下次激活才在环境内生效。`);
       await queryClient.invalidateQueries({ queryKey: ['environment-config', id] });
-      setDirty(false);
+      setDraft(null);
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         await queryClient.invalidateQueries({ queryKey: ['environment-config', id] });
-        setDirty(false);
-        setFormError('版本已过期，已重新读取；确认后再次保存。');
+        setFormError('版本已过期，草稿已保留；请复制修改内容后重新打开编辑页。');
       } else {
         setError(err);
       }
@@ -854,7 +847,7 @@ function ExpectedConfigCard({ id }: { id: string }) {
       <div className="section-head">
         <div>
           <h3>期望配置</h3>
-          <span className="muted">revision {configQuery.data?.version ?? '—'}；保存只写期望态。</span>
+          <span className="muted">revision {draft?.version ?? current?.version ?? '—'}；保存只写期望态。</span>
         </div>
         <button
           type="button"
@@ -867,15 +860,15 @@ function ExpectedConfigCard({ id }: { id: string }) {
       </div>
       <ErrorBanner error={error ?? configQuery.error} />
       {configQuery.isPending ? <Loading label="读取期望配置…" /> : null}
-      {configQuery.data ? (
+      {current ? (
         <div className="stack">
           <YamlEditor
             value={text}
             onChange={(value) => {
-              setText(value);
-              setDirty(true);
+              setDraft({ text: value, version: draft?.version ?? current.version });
               setFormError(null);
             }}
+            readOnly={busy}
             ariaLabel="期望配置 YAML"
           />
           {formError !== null ? (
@@ -889,7 +882,7 @@ function ExpectedConfigCard({ id }: { id: string }) {
               type="button"
               className="btn btn-primary"
               onClick={() => void save()}
-              disabled={busy || !dirty}
+              disabled={busy || draft === null}
             >
               <Icon name={busy ? 'refresh' : 'check'} size={14} className={busy ? 'spin' : undefined} />
               {busy ? '保存中…' : '保存期望配置'}

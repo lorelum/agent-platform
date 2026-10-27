@@ -347,7 +347,9 @@ export function YamlEditor(props: YamlEditorProps) {
 }
 export function useUnsavedChanges(dirty: boolean) {
   const blocker = useBlocker(
-    ({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname,
+    ({ currentLocation, nextLocation }) => dirty && (
+      currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search
+    ),
   );
   useEffect(() => {
     if (!dirty) return;
