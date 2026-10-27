@@ -612,7 +612,7 @@ func TestParseStatusAndLinuxProcs(t *testing.T) {
 	}
 }
 
-// 真实进程：仅 root 可用（需要切换到任务 UID）。几十个进程，有界，不做 fork 炸弹。
+// 真实进程：需要 root 且允许切换到任务 UID。几十个进程，有界。
 // 门槛 1 的 Go 层证据；PSA baseline 下的容器上下文见集群集成测试。
 func TestRealProcessesStopAndCollect(t *testing.T) {
 	if os.Geteuid() != 0 {
@@ -635,20 +635,27 @@ func TestRealProcessesStopAndCollect(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
+	var processes []*os.Process
+	t.Cleanup(func() {
+		for _, process := range processes {
+			_ = process.Kill()
+		}
+		wg.Wait()
+	})
 	const n = 40
-	for range n {
+	for i := range n {
 		cmd := exec.Command("sleep", "300")
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: taskUID, Gid: taskUID}}
 		if err := cmd.Start(); err != nil {
+			if i == 0 && errors.Is(err, syscall.EPERM) {
+				t.Skip("task UID switch denied: root also needs SETUID/SETGID permission under the runner policy")
+			}
 			t.Fatal(err)
 		}
+		processes = append(processes, cmd.Process)
 		wg.Add(1)
 		go func() { defer wg.Done(); cmd.Wait() }()
 	}
-	t.Cleanup(func() {
-		NewLinuxProcs().killAll(taskUID)
-		wg.Wait()
-	})
 
 	_, err := e.collect(t)
 	wantStatus(t, err, 409, protocol.CodeProcessesAlive)
@@ -662,16 +669,5 @@ func TestRealProcessesStopAndCollect(t *testing.T) {
 	}
 	if _, err := e.collect(t); err != nil {
 		t.Fatalf("collect after real stop: %v", err)
-	}
-}
-
-// killAll 供测试清理。
-func (p *LinuxProcs) killAll(uid uint32) {
-	for range 5 {
-		pids, _ := p.UIDPIDs(uid)
-		for _, pid := range pids {
-			p.Kill(pid)
-		}
-		time.Sleep(20 * time.Millisecond)
 	}
 }
