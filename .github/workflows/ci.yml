@@ -135,10 +135,9 @@ jobs:
               - '!internal/gateway/**'
               # TS 已不进入 CP；IPC schema 也不是镜像内容输入，保留额外契约守卫。
               - ipc/**
-              # openapi/gateway.yaml 不进任何镜像（#148：原写法 openapi/** 会在
-              # 网关契约变更时无谓重建最重的镜像）；openapi/openapi.yaml 的唯一
-              # 生成物 web/src/api/types.ts 不进镜像（#183 后 agent-runtime 侧
-              # gen 目标已移除，yaml 变更不再改变任何镜像内容）
+              # 控制台由 CP 镜像构建并同源提供，包含生成类型在内的 web 输入变更需重建。
+              - web/**
+              # OpenAPI 源不直接进入镜像；生成类型变化已由 web/** 覆盖。
               - deploy/platform/Dockerfile.control-plane
               # 验收用例变化也需构建，以便实际执行镜像回归。
               - deploy/platform/*_test.go

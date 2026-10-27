@@ -14,6 +14,12 @@ npm run dev         # :5173，/v1 代理到 localhost:8090
 
 本地联调可用 `kubectl -n agents port-forward svc/control-plane 8090:8090`。页面只访问同源 `/v1`；开发代理保留浏览器 Host，不能开启 `changeOrigin`，否则写请求的同源校验会拒绝请求。
 
+## 生产部署
+
+控制台在 CP 镜像构建阶段编译，静态资源由同一 CP 端口提供，不运行 Node，也不新增前端服务。沿用 `kubectl -n agents port-forward svc/control-plane 8090:8090` 后访问 `http://127.0.0.1:8090/`；无需启动 Vite。生产入口仍是集群内 Service，不新增公网暴露。
+
+CP/网关按不可变镜像 tag 与 GitOps 流程配套升级；发布前完成 CI 镜像冒烟。首页不缓存、带内容哈希的资源长期缓存，`/v1` 继续使用原鉴权和 JSON 错误响应。
+
 ## 管理会话
 
 - 使用管理 token 登录后，由服务端签发 8 小时 HttpOnly、SameSite=Strict cookie；HTTPS 请求同时设置 Secure。token 不再保存在浏览器存储中，启动时清除旧的 `ap-console-token`。

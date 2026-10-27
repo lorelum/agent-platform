@@ -217,7 +217,7 @@ func main() {
 	}
 	httpServer := &http.Server{
 		Addr:    cfg.ListenAddr,
-		Handler: srv.Handler(),
+		Handler: httpsrv.WithConsole(srv.Handler(), os.DirFS("console")),
 	}
 
 	// paseo vhost 分发监听（#127 起）：按 Host 分发到 worker Service :6767。
