@@ -47,6 +47,4 @@ YAML 映射校验由 `src/yaml.ts` 供环境创建、详情及 OMP 编辑器共�
 
 编辑、应用、探测、删除等列表行操作统一采用“图标 + 文字”，使用现有 Phosphor 图标与 14px 图标尺寸。常驻环境的详情入口保持单独箭头，不显示文字。
 
-浏览器 favicon 使用 `src/assets/project-favicon.svg`，轮廓取自现有 AP 标识，收紧内部留白以便小尺寸显示，白底保证浅深色浏览器标签均可辨认；Vite 构建后使用带内容哈希的资源路径。侧栏继续使用原有 PNG Logo。
-
 凭据安全、恢复边界与操作步骤见[运维手册](../docs/acceptance/ops-runbook.md)，HTTP 契约见 [OpenAPI](../openapi/openapi.yaml)。本地无集群联调不能替代真实供给、Secret 写入、原生 reload、网关更新与任务准入验收。

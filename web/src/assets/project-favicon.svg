@@ -1,7 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 256 256">
   <title>AgentPlatform</title>
-  <rect width="256" height="256" rx="48" fill="#fff" />
-  <g transform="translate(-55 -57) scale(1.44)" fill="#202125">
+  <style>
+    g { fill: #202125; }
+    @media (prefers-color-scheme: dark) {
+      g { fill: #ebebef; }
+    }
+  </style>
+  <g transform="translate(-55 -41) scale(1.44)">
     <path d="M126,149 110,166 117,188 137,188 138,187 134,177 134,174 129,161Z" />
     <path d="M95,145 97,145 94,146 88,159 87,164 104,164 113,154 112,155 110,154 92,154 91,153Z" />
     <path d="M112,107 110,138 123,138 122,137 118,107 118,112 117,113 112,111Z" />
