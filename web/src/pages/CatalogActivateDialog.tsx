@@ -27,25 +27,17 @@ function profileModelSlugs(profile: CatalogProfile): string[] | null {
   return slugs.length > 0 ? slugs : null;
 }
 
-export function ActivateDialog({
-  profile,
-  upstream,
-  upstreamFailed,
-  activeAlias,
-  onCancel,
-  targetContainer,
-  embedded = false,
-  onAccepted,
-}: {
+export function ActivateDialog(props: {
   profile: CatalogProfile;
   upstream: string | null;
   upstreamFailed: boolean;
   activeAlias: string | null;
-  onCancel: () => void;
-  targetContainer?: Schemas['ContainerDetail'];
-  embedded?: boolean;
-  onAccepted?: (operationId: string) => void;
-}) {
+} & (
+  | { targetContainer: Schemas['ContainerDetail']; onAccepted: (operationId: string) => void; onCancel?: never }
+  | { targetContainer?: undefined; onAccepted?: never; onCancel: () => void }
+)) {
+  const { profile, upstream, upstreamFailed, activeAlias, targetContainer, onAccepted, onCancel } = props;
+  const embedded = targetContainer !== undefined;
   const queryClient = useQueryClient();
   const [selected, setSelected] = useState(targetContainer?.id ?? '');
   const [accepted, setAccepted] = useState<{ containerId: string; operationId: string } | null>(null);
@@ -280,8 +272,8 @@ export function ActivateDialog({
       )}
     </>
   );
-  return embedded ? content : (
-    <Dialog title={`应用模型目录 · ${profile.name}`} onDismiss={onCancel} dismissDisabled={busy} wide>
+  return props.targetContainer !== undefined ? content : (
+    <Dialog title={`应用模型目录 · ${profile.name}`} onDismiss={props.onCancel} dismissDisabled={busy} wide>
       {content}
     </Dialog>
   );

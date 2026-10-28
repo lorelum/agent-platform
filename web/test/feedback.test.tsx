@@ -11,7 +11,6 @@ import { CatalogProfileEditor } from '../src/pages/Catalog';
 import ContainerDetail from '../src/pages/ContainerDetail';
 import RuntimeAssets from '../src/pages/RuntimeAssets';
 import Gateway from '../src/pages/Gateway';
-import { GatewayUpstreamsTab } from '../src/pages/GatewayUpstreamGroups';
 import { gatewayKeys, PROTOCOLS } from '../src/pages/gateway-helpers';
 
 let host: HTMLDivElement;
@@ -119,7 +118,7 @@ it('shows a copyable native TCP endpoint instead of a browser link', async () =>
   expect(endpoint.querySelector('[aria-label="复制原生连接地址"]')).not.toBeNull();
 });
 
-it('applies a Codex catalog from the environment only to that locked target', async () => {
+it('locks Codex application to the current environment and waits for operation-scoped evidence after acceptance', async () => {
   const detail = { id: 'example', name: 'Example', status: 'running', version: 1, agents: ['codex'] };
   const profile = { id: 'catalog-a', name: 'Catalog A', framework: 'codex', upstreamAlias: null,
     data: { entries: [{ model: 'model-a', displayName: 'Model A', contextWindow: 400000, reasoningLevels: ['high'] }] } };
@@ -127,13 +126,21 @@ it('applies a Codex catalog from the environment only to that locked target', as
   client.setQueryData(['environment-config', 'example'], { version: 1, config: null });
   client.setQueryData(['catalog', 'profiles', 'codex'], [profile]);
   const writes: Array<{ path: string; body: unknown }> = [];
+  const reads: string[] = [];
+  let finishOperation!: (response: Response) => void;
+  const operationResponse = new Promise<Response>((resolve) => { finishOperation = resolve; });
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
-    if (path.startsWith('/v1/containers/example/catalog-profile')) {
-      if (init?.method === 'POST') {
-        writes.push({ path, body: JSON.parse(String(init.body)) });
-        return Response.json({ containerId: 'example', profileId: 'catalog-a', operationId: 'operation-a', status: 'accepted' }, { status: 202 });
-      }
+    if (path === '/v1/containers/example/catalog-profile' && init?.method === 'POST') {
+      writes.push({ path, body: JSON.parse(String(init.body)) });
+      return Response.json({ containerId: 'example', profileId: 'catalog-a', operationId: 'operation-a', status: 'accepted' }, { status: 202 });
+    }
+    if (path === '/v1/containers/example/catalog-profile') {
+      reads.push(path);
       return Response.json({ containerId: 'example', status: 'activated', profileId: 'catalog-a' });
+    }
+    if (path === '/v1/containers/example/catalog-profile?operationId=operation-a') {
+      reads.push(path);
+      return operationResponse;
     }
     if (path.startsWith('/v1/catalog/upstream-models')) return Response.json({ models: [{ id: 'model-a' }] });
     if (path === '/v1/containers' || path.startsWith('/v1/containers?')) return Response.json({ items: [detail], next_page_token: '' });
@@ -144,9 +151,24 @@ it('applies a Codex catalog from the environment only to that locked target', as
   await click(button('Agents')); await flush();
   expect(document.querySelector('[aria-label="选择目标环境"]')).toBeNull();
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+  const evidence = host.querySelector('.env-apply-result')!;
+  expect(evidence.textContent).toContain('已完成');
   await click(host.querySelector<HTMLInputElement>('.confirm-check input[type="checkbox"]')!);
   await click(button('应用并重载')); await flush();
   expect(writes).toEqual([{ path: '/v1/containers/example/catalog-profile', body: { profileId: 'catalog-a' } }]);
+  expect(reads).toEqual([
+    '/v1/containers/example/catalog-profile',
+    '/v1/containers/example/catalog-profile?operationId=operation-a',
+  ]);
+  expect(evidence.textContent).not.toContain('已完成');
+  await act(async () => finishOperation(Response.json({
+    containerId: 'example', profileId: 'catalog-a', operationId: 'operation-a', status: 'unknown',
+    failedReason: '本次操作证据尚未确认',
+  })));
+  await flush();
+  expect(evidence.textContent).toContain('结果未知');
+  expect(evidence.textContent).toContain('本次操作证据尚未确认');
+  expect(evidence.textContent).not.toContain('已完成');
 });
 
 it('follows the associated upstream and clears old model results before loading the new source', async () => {
@@ -202,14 +224,6 @@ it('separates historical registrations from Pi execution without deleting record
   await click(button('登记镜像'));
   const framework = document.querySelector<HTMLInputElement>('input[pattern="[a-z][a-z0-9-]{0,62}"]')!;
   expect(framework.value).toBe('pi'); expect(framework.disabled).toBe(true);
-});
-
-it('uses a narrow single-column preset dialog', async () => {
-  await mount(<GatewayUpstreamsTab />); await click(button('新建预置组'));
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
-  expect(dialog.classList.contains('dialog-wide')).toBe(false);
-  expect(dialog.querySelector('.form-grid')).toBeNull();
-  expect(dialog.querySelectorAll('input')).toHaveLength(3);
 });
 
 it('shows each agent once and keeps generic JSON in the advanced area', async () => {

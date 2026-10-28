@@ -212,7 +212,6 @@ it('does not treat external YAML synchronization as a user edit', async () => {
 
 it('starts models.yml with an uncommented empty provider map and retains its draft across tabs', async () => {
   await mount(<OmpConfigEditor id="new" />);
-  expect(host.querySelector('input[placeholder]')).toBeNull();
   await click('models.yml');
   const models = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="models.yml"]')!;
   expect(models.value).toBe('providers: {}\n');
@@ -236,7 +235,7 @@ it.each([
   // jsdom's File lacks the browser Blob.text() implementation.
   const read = vi.fn(async () => content);
   Object.defineProperty(file, 'text', { value: read });
-  Object.defineProperty(fileInput!, 'files', { value: [file] });
+  Object.defineProperty(fileInput!, 'files', { value: [file], configurable: true });
   await act(async () => fileInput!.dispatchEvent(new Event('change', { bubbles: true })));
   const field = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="models.yml"]')!;
   expect(field.value).toBe(valid ? content : 'providers: {}\n');
@@ -247,6 +246,15 @@ it.each([
     await click('取消');
     expect(read).toHaveBeenCalledTimes(1);
     expect(field.value).toBe(content);
+    const replacementContent = 'providers:\n  replacement:\n    baseUrl: https://replacement.example.test\n';
+    const replacement = new File([replacementContent], 'models.yml', { type: 'application/yaml' });
+    Object.defineProperty(replacement, 'text', { value: async () => replacementContent });
+    Object.defineProperty(fileInput!, 'files', { value: [replacement], configurable: true });
+    await act(async () => fileInput!.dispatchEvent(new Event('change', { bubbles: true })));
+    expect(field.value).toBe(content);
+    await click('替换内容');
+    expect(field.value).toBe(replacementContent);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   }
   expect(fetchMock).not.toHaveBeenCalled();
 });

@@ -548,10 +548,9 @@ function CodexApplyPanel({ detail }: { detail: Schemas['ContainerDetail'] }) {
           options={(profiles.data ?? []).map((item) => ({ value: item.id, label: item.name, note: item.id }))} />
       </div>
       {profile ? (
-        <ActivateDialog key={profile.id} embedded profile={profile} targetContainer={detail}
+        <ActivateDialog key={profile.id} profile={profile} targetContainer={detail}
           upstream={gateway.data?.upstreamBaseURL ?? null} upstreamFailed={gateway.isError}
-          activeAlias={upstreams.data?.activeAlias ?? null} onAccepted={setOperationId}
-          onCancel={() => void status.refetch()} />
+          activeAlias={upstreams.data?.activeAlias ?? null} onAccepted={setOperationId} />
       ) : null}
     </section>
   );
