@@ -1,23 +1,14 @@
-// 端点封装：#137 消费面（auth / containers / catalog / gateway 只读）+
-// #144 上游写切片（PUT /v1/gateway/config、POST /v1/gateway/probe——维护者
-// 显式反转 #137「网关写零调用」边界，限这两个端点，见 issue #144）+
-// #154 容器运维闭环（POST /v1/containers 创建、期望配置 GET/PUT、
-// 预置组 activate）——全部消费既有端点，零契约变更。
-// 反向边界：不封装任何会话端点（会话交互走 paseo 通道直连 worker；
-// 原 planned 的 stream/message/approval 三端点已随 #183 从契约删除，
-// 未来需要时按契约流程重新立项）。
+// Endpoint-specific same-origin API calls; gateway diagnostics use protocol-aware model discovery.
 import type { GatewayProtocol, Schemas } from './client';
 import {
   ApiError,
   authedFetch,
-  errorFromBody,
   expectNoContent,
   isRecord,
   parseErrorResponse,
   readJson,
   readText,
 } from './client';
-import type { operations } from './types';
 
 // ---- auth ----
 
@@ -83,30 +74,6 @@ export async function registerResidentCandidate(
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(candidate),
-    }),
-  );
-}
-
-export async function updateResidentCombination(
-  id: string,
-  request: operations['updateResidentCombination']['requestBody']['content']['application/json'],
-  key: string,
-): Promise<Schemas['ContainerDetail']> {
-  return readJson(
-    await authedFetch(`/v1/containers/${encodeURIComponent(id)}/runtime-update`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
-      body: JSON.stringify(request),
-    }),
-  );
-}
-
-export async function collectResidentFacts(id: string): Promise<Schemas['ResidentResources']> {
-  return readJson(
-    await authedFetch(`/v1/containers/${encodeURIComponent(id)}/facts`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
     }),
   );
 }
@@ -289,26 +256,6 @@ export async function getCatalogActivationStatus(
 
 // ---- gateway（GET 只读 + #144 上游写两端点）----
 
-/**
- * Responses 默认槽健康。解析纪律与 probe 共用（见 parseGatewayHealthOrThrow）：
- * 503 仍按 GatewayHealthView 脱敏详情返回，不泛化为错误。
- */
-export async function gatewayHealth(): Promise<Schemas['GatewayHealthView']> {
-  return parseGatewayHealthOrThrow(await authedFetch('/v1/gateway/health'));
-}
-
-/**
- * 强制探测**已生效的 Responses 默认槽**（POST 无请求体；服务端不收候选值）。因此只适用于
- * 写入后验证新上游；作为表单的前置校验只会验到旧上游（#144）。
- */
-export async function probeGateway(): Promise<Schemas['GatewayHealthView']> {
-  return parseGatewayHealthOrThrow(await authedFetch('/v1/gateway/probe', { method: 'POST' }));
-}
-
-/**
- * 更新全局上游配置（#144）。缺省字段 = 不修改；显式空字符串会被后端 400 拒绝，
- * 因此调用方只传非空字段；apiKey 只写不回显（响应只含 configured + 脱敏指纹）。
- */
 export async function updateGatewayConfig(
   req: Schemas['GatewayConfigUpdate'],
 ): Promise<Schemas['GatewayConfigView']> {
@@ -330,37 +277,6 @@ export async function updateGatewayProtocolConfig(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(req),
     }),
-  );
-}
-
-/**
- * health / probe 共用解析纪律：200 与 503 都可能是 GatewayHealthView
- * （503 = 脱敏的上游不可用详情）；body 有两种形态（冒烟实测）：网关侧返回的
- * GatewayHealthView，以及 CP 侧网关集成未配置时的 ErrorResponse envelope——
- * 按字段形状窄化区分，后者抛 ApiError（复用已读 body，不二次读取）；
- * 其余状态码（502/504 等）走 ErrorResponse。
- */
-async function parseGatewayHealthOrThrow(res: Response): Promise<Schemas['GatewayHealthView']> {
-  if (res.ok || res.status === 503) {
-    let body: unknown = null;
-    try {
-      body = await res.json();
-    } catch {
-      // body 非 JSON：走下方错误路径
-    }
-    if (isGatewayHealthView(body)) return body;
-    throw errorFromBody(res, body);
-  }
-  throw await parseErrorResponse(res);
-}
-
-function isGatewayHealthView(v: unknown): v is Schemas['GatewayHealthView'] {
-  return (
-    isRecord(v) &&
-    (v.status === 'ok' || v.status === 'upstream-error') &&
-    typeof v.checkedAt === 'string' &&
-    typeof v.cached === 'boolean' &&
-    typeof v.configGeneration === 'number'
   );
 }
 

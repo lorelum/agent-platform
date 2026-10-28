@@ -18,8 +18,6 @@ import (
 	"time"
 
 	"sigs.k8s.io/yaml"
-
-	"github.com/lorelum/agent-platform/internal/gatewayclient"
 )
 
 type fakeClock struct {
@@ -83,7 +81,7 @@ func newExecEnv(t *testing.T, o execEnvOpts) *execEnv {
 	env.plane = NewExecPlane(store, env.auth, ExecPlaneOptions{MaxBufferBytes: o.maxBufferBytes})
 	env.exec = httptest.NewServer(env.plane)
 	t.Cleanup(env.exec.Close)
-	env.admin = httptest.NewServer(NewAdminPlane(store, AdminOptions{Exec: env.auth, Now: env.clock.Now}).Handler())
+	env.admin = httptest.NewServer(NewAdminPlane(store, AdminOptions{Exec: env.auth}).Handler())
 	t.Cleanup(env.admin.Close)
 	return env
 }
@@ -584,49 +582,6 @@ func TestExecInflightCompletesWhenControlPlaneAndAdminAreGone(t *testing.T) {
 	// 新请求同样不依赖 CP / 管理面
 	if code, _, _ := env.call(t, "/v1/responses", "tok", reqBody); code != 200 {
 		t.Fatalf("CP 离线后新请求: %d", code)
-	}
-}
-
-// ---- 旧 CP 兼容 ----
-
-// 旧 CP 的严格解码（DisallowUnknownFields）读新网关的 health/probe 不报错；
-// 响应体逐字段与现状一致，实例 ID 只在响应头。
-func TestLegacyCPStrictDecodeReadsHealthAndProbe(t *testing.T) {
-	env := newExecEnv(t, execEnvOpts{})
-	client, err := gatewayclient.NewHTTPClient(env.admin.URL, testAdminToken, env.admin.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := client.GetHealth(context.Background()); err != nil {
-		t.Fatalf("旧 CP 严格解码读 health: %v", err)
-	}
-	if _, err := client.Probe(context.Background()); err != nil {
-		t.Fatalf("旧 CP 严格解码读 probe: %v", err)
-	}
-
-	for _, tc := range []struct{ method, path string }{{"GET", "/admin/health"}, {"POST", "/admin/probe"}} {
-		req, _ := http.NewRequest(tc.method, env.admin.URL+tc.path, nil)
-		req.Header.Set("Authorization", "Bearer "+testAdminToken)
-		resp, err := env.admin.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &fields); err != nil {
-			t.Fatal(err)
-		}
-		for k := range fields {
-			switch k {
-			case "status", "checkedAt", "cached", "configGeneration", "detail":
-			default:
-				t.Errorf("%s 响应体出现新字段 %q: %s", tc.path, k, raw)
-			}
-		}
-		if resp.Header.Get(InstanceIDHeader) != env.auth.InstanceID() {
-			t.Errorf("%s 缺少实例 ID 响应头", tc.path)
-		}
 	}
 }
 

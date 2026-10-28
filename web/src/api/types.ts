@@ -228,40 +228,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/gateway/health": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** 获取 Gateway 上游健康状态 */
-        get: operations["getGatewayHealth"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/gateway/probe": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** 强制探测 Gateway 上游 */
-        post: operations["probeGateway"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/gateway/upstreams": {
         parameters: {
             query?: never;
@@ -964,16 +930,6 @@ export interface components {
                 profileId: string;
                 reason: string;
             }[];
-        };
-        GatewayHealthView: {
-            /** @enum {string} */
-            status: "ok" | "upstream-error";
-            /** Format: date-time */
-            checkedAt: string;
-            cached: boolean;
-            /** Format: int64 */
-            configGeneration: number;
-            detail?: string | null;
         };
         ContainerConfig: {
             /** Format: int64 */
@@ -2034,72 +1990,6 @@ export interface operations {
             502: components["responses"]["Internal"];
             503: components["responses"]["GatewayConfigWriteRejected"];
             504: components["responses"]["GatewayConfigWriteUnknown"];
-        };
-    };
-    getGatewayHealth: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Gateway 健康结果 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GatewayHealthView"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            405: components["responses"]["MethodNotAllowed"];
-            502: components["responses"]["Internal"];
-            /** @description Gateway 已返回脱敏的上游不可用结果 */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GatewayHealthView"];
-                };
-            };
-            504: components["responses"]["Internal"];
-        };
-    };
-    probeGateway: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Gateway 探测结果 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GatewayHealthView"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            405: components["responses"]["MethodNotAllowed"];
-            502: components["responses"]["Internal"];
-            /** @description Gateway 已返回脱敏的探测失败结果 */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GatewayHealthView"];
-                };
-            };
-            504: components["responses"]["Internal"];
         };
     };
     listGatewayUpstreams: {

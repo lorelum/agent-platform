@@ -1,11 +1,17 @@
 import type { ReactNode } from 'react';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useBlocker } from 'react-router-dom';
 import { Dialog as BaseDialog } from '@base-ui/react/dialog';
 import { Select } from '@base-ui/react/select';
 import { Combobox } from '@base-ui/react/combobox';
 import {
   WarningCircle,
+  PlayCircle,
+  PauseCircle,
+  CircleNotch,
+  CheckCircle,
+  MinusCircle,
+  XCircle,
   ArrowLeft,
   ArrowRight,
   Check,
@@ -116,9 +122,17 @@ export function StatusBadge({ value }: { value: string }) {
         : ['creating', 'connecting', 'applying', 'activating', 'pending', 'accepted'].includes(value)
           ? 'info'
           : 'neutral';
+  const StatusIcon = value === 'running' ? PlayCircle
+    : value === 'released' ? PauseCircle
+      : value === 'healthy' ? PlugsConnected
+        : tone === 'ok' ? CheckCircle
+          : tone === 'error' ? XCircle
+            : tone === 'warn' ? WarningCircle
+              : tone === 'info' || value === '探测中' ? CircleNotch
+                : MinusCircle;
   return (
     <span className={`badge badge-${tone}`}>
-      <span className="status-dot" />
+      <StatusIcon size={14} weight="regular" className="status-icon" aria-hidden="true" />
       {statusLabel(value)}
     </span>
   );
@@ -131,6 +145,7 @@ export type SelectOption = {
   note?: ReactNode;
   disabled?: boolean;
 };
+
 export function SelectMenu({
   value,
   options,
@@ -142,6 +157,7 @@ export function SelectMenu({
   searchPlaceholder = '搜索…',
   emptyText = '无匹配项',
   disabled = false,
+  icon,
 }: {
   value: string;
   options: SelectOption[];
@@ -153,6 +169,7 @@ export function SelectMenu({
   searchPlaceholder?: string;
   emptyText?: string;
   disabled?: boolean;
+  icon?: IconName;
 }) {
   const selected = options.find((option) => option.value === value);
   const text = (option: SelectOption) =>
@@ -173,7 +190,7 @@ export function SelectMenu({
         }}
       >
         <Combobox.Trigger className={`select-trigger ${className}`} aria-label={ariaLabel}>
-          <span>{selected ? text(selected) : placeholder}</span>
+          <span className="select-value">{icon ? <Icon name={icon} size={18} /> : null}<span>{selected ? text(selected) : placeholder}</span></span>
           <Icon name="chevron-down" size={14} />
         </Combobox.Trigger>
         <Combobox.Portal>
@@ -195,7 +212,7 @@ export function SelectMenu({
                   >
                     <span>{option.label}</span>
                     {option.note ? <small>{option.note}</small> : null}
-                    <Combobox.ItemIndicator>
+                    <Combobox.ItemIndicator className="picker-check">
                       <Icon name="check" size={14} />
                     </Combobox.ItemIndicator>
                   </Combobox.Item>
@@ -216,7 +233,7 @@ export function SelectMenu({
       disabled={disabled}
     >
       <Select.Trigger className={`select-trigger ${className}`} aria-label={ariaLabel}>
-        <span>{selected ? text(selected) : placeholder}</span>
+        <span className="select-value">{icon ? <Icon name={icon} size={18} /> : null}<span>{selected ? text(selected) : placeholder}</span></span>
         <Select.Icon>
           <Icon name="chevron-down" size={14} />
         </Select.Icon>
@@ -234,7 +251,7 @@ export function SelectMenu({
                 >
                   <Select.ItemText>{option.label}</Select.ItemText>
                   {option.note ? <small>{option.note}</small> : null}
-                  <Select.ItemIndicator>
+                  <Select.ItemIndicator className="picker-check">
                     <Icon name="check" size={14} />
                   </Select.ItemIndicator>
                 </Select.Item>
@@ -261,12 +278,14 @@ export function Dialog({
   children,
   dismissDisabled = false,
   wide = false,
+  className = '',
 }: {
   title: string;
   onDismiss: () => void;
   children: ReactNode;
   dismissDisabled?: boolean;
   wide?: boolean;
+  className?: string;
 }) {
   return (
     <BaseDialog.Root
@@ -278,7 +297,7 @@ export function Dialog({
       <BaseDialog.Portal>
         <BaseDialog.Backdrop className="dialog-overlay" />
         <BaseDialog.Popup
-          className={`dialog${wide ? ' dialog-wide' : ''}`}
+          className={`dialog${wide ? ' dialog-wide' : ''} ${className}`}
           aria-describedby={undefined}
           aria-busy={dismissDisabled}
         >
@@ -367,12 +386,43 @@ export function useUnsavedChanges(dirty: boolean) {
     window.addEventListener('beforeunload', beforeUnload);
     return () => window.removeEventListener('beforeunload', beforeUnload);
   }, [dirty]);
-  useEffect(() => {
-    if (blocker.state === 'blocked') {
-      if (window.confirm('放弃未保存的更改？')) blocker.proceed();
-      else blocker.reset();
-    }
-  }, [blocker]);
+  return blocker.state === 'blocked' ? (
+    <Dialog title="放弃未保存的更改？" onDismiss={() => blocker.reset()} className="dialog-confirmation">
+      <p>离开后，本次未保存的编辑将丢失。</p>
+      <div className="dialog-actions">
+        <button type="button" className="btn" onClick={() => blocker.reset()}>继续编辑</button>
+        <button type="button" className="btn btn-danger" onClick={() => blocker.proceed()}>放弃更改并离开</button>
+      </div>
+    </Dialog>
+  ) : null;
+}
+
+export function useConfirmation() {
+  const [request, setRequest] = useState<{ message: string; label: string } | null>(null);
+  const resolveRef = useRef<((accepted: boolean) => void) | null>(null);
+  useEffect(() => () => resolveRef.current?.(false), []);
+  const confirm = useCallback((message: string, label = '放弃更改') => new Promise<boolean>((resolve) => {
+    resolveRef.current?.(false);
+    resolveRef.current = resolve;
+    setRequest({ message, label });
+  }), []);
+  const finish = (accepted: boolean) => {
+    resolveRef.current?.(accepted);
+    resolveRef.current = null;
+    setRequest(null);
+  };
+  return {
+    confirm,
+    confirmation: request === null ? null : (
+      <Dialog title={request.message} onDismiss={() => finish(false)} className="dialog-confirmation">
+        <p>当前未保存的编辑将丢失。</p>
+        <div className="dialog-actions">
+          <button type="button" className="btn" onClick={() => finish(false)}>取消</button>
+          <button type="button" className="btn btn-danger" onClick={() => finish(true)}>{request.label}</button>
+        </div>
+      </Dialog>
+    ),
+  };
 }
 const ICONS = {
   alert: WarningCircle,

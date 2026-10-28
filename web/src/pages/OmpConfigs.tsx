@@ -123,14 +123,14 @@ export default function OmpConfigs() {
                         className="btn btn-ghost btn-small"
                         onClick={() => go(AGENT_CONFIG_PATHS.ompConfig(config.id))}
                       >
-                        编辑
+                        <Icon name="edit" size={14} /> 编辑
                       </button>
                       <button
                         type="button"
                         className="btn btn-ghost btn-small"
                         onClick={() => setInjecting(config)}
                       >
-                        应用
+                        <Icon name="upload" size={14} /> 应用
                       </button>
                       <button
                         type="button"
@@ -139,7 +139,7 @@ export default function OmpConfigs() {
                         aria-label={`删除配置 ${config.id}`}
                         onClick={() => setDeleting(config)}
                       >
-                        <Icon name="trash" size={14} />
+                        <Icon name="trash" size={14} /> 删除
                       </button>
                     </div>
                   </td>

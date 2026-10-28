@@ -98,7 +98,7 @@ export function OmpApplyPanel({
       {notice !== null ? <InfoBanner title="应用已受理">{notice}</InfoBanner> : null}
 
       {detail.omp !== undefined ? (
-        <div className="field-grid">
+        <div className="omp-snapshot-facts">
           <Field label="已应用配置">
             <span className="mono">{detail.omp.configId}</span>
           </Field>
@@ -187,7 +187,7 @@ export function OmpApplyPanel({
       ) : null}
 
       {!ompInstalled ? (
-        <p className="env-warning-line">未安装 OMP。先在「维护」的整组更新中加装；这里不会安装程序。</p>
+        <p className="env-warning-line">该环境未安装 OMP。</p>
       ) : null}
       {detail.status !== 'running' ? (
         <p className="env-warning-line">

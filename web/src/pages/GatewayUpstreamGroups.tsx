@@ -131,14 +131,14 @@ export function GatewayUpstreamsTab() {
                         className="btn btn-ghost btn-small"
                         onClick={() => setEditing(group)}
                       >
-                        编辑
+                        <Icon name="edit" size={14} /> 编辑
                       </button>
                       <button
                         type="button"
                         className="btn btn-ghost btn-small"
                         onClick={() => setProbing(group)}
                       >
-                        目录
+                        <Icon name="search" size={14} /> 探测
                       </button>
                       <button
                         type="button"
@@ -148,7 +148,7 @@ export function GatewayUpstreamsTab() {
                           setDeleting(group);
                         }}
                       >
-                        删除
+                        <Icon name="trash" size={14} /> 删除
                       </button>
                     </div>
                   </td>
@@ -313,7 +313,6 @@ function GroupForm({
       title={mode === 'create' ? '新建预置组' : `编辑「${group?.alias ?? ''}」`}
       onDismiss={onClose}
       dismissDisabled={mutation.isPending}
-      wide
     >
       <div className="stack">
         {renaming ? (
@@ -332,7 +331,7 @@ function GroupForm({
         {mode === 'edit' && !renaming ? (
           <p className="gateway-note">保存只更新组本身；已生效的默认槽仍使用旧值。</p>
         ) : null}
-        <div className="form-grid">
+        <div className="stack">
           <label className="form-field">
             <span>标识</span>
             <input
@@ -360,7 +359,7 @@ function GroupForm({
               spellCheck={false}
             />
           </label>
-          <label className="form-field span-2">
+          <label className="form-field">
             <span>API key</span>
             <input
               type="password"

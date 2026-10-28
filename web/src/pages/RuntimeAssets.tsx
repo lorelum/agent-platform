@@ -11,6 +11,7 @@ import {
   Icon,
   InfoBanner,
   Loading,
+  useConfirmation,
   useUnsavedChanges,
 } from '../ui';
 
@@ -32,6 +33,8 @@ export default function RuntimeAssets() {
     queryKey: ['framework-images'],
     queryFn: async () => readJson<Schemas['FrameworkImageList']>(await authedFetch('/v1/framework-images')),
   });
+  const executionImages = images.data?.items.filter((image) => image.framework === 'pi') ?? [];
+  const legacyImages = images.data?.items.filter((image) => image.framework !== 'pi') ?? [];
   const [editingCandidate, setEditingCandidate] = useState(false);
   const [editingImage, setEditingImage] = useState<Image | 'new' | null>(null);
   const [deleting, setDeleting] = useState<Image | null>(null);
@@ -112,7 +115,7 @@ export default function RuntimeAssets() {
       <section className="settings-section">
         <div className="section-head">
           <h3>临时执行镜像</h3>
-          {images.data?.items.length !== 0 ? (
+          {executionImages.length !== 0 ? (
             <button className="btn" onClick={() => setEditingImage('new')}>
               <Icon name="plus" /> 登记镜像
             </button>
@@ -121,7 +124,7 @@ export default function RuntimeAssets() {
         <ErrorBanner error={images.error} />
         {images.isPending ? (
           <Loading />
-        ) : images.data?.items.length ? (
+        ) : executionImages.length ? (
           <div className="table-scroll">
             <table className="table">
               <thead>
@@ -133,7 +136,7 @@ export default function RuntimeAssets() {
                 </tr>
               </thead>
               <tbody>
-                {images.data.items.map((image) => (
+                {executionImages.map((image) => (
                   <tr key={image.framework}>
                     <td className="strong">{image.framework}</td>
                     <td>
@@ -143,7 +146,7 @@ export default function RuntimeAssets() {
                     <td>{image.tag}</td>
                     <td className="table-actions">
                       <button className="btn btn-ghost btn-small" onClick={() => setEditingImage(image)}>
-                        编辑
+                        <Icon name="edit" size={14} /> 编辑
                       </button>
                       <button
                         className="btn btn-ghost btn-small"
@@ -152,7 +155,7 @@ export default function RuntimeAssets() {
                           setDeleting(image);
                         }}
                       >
-                        删除
+                        <Icon name="trash" size={14} /> 删除
                       </button>
                     </td>
                   </tr>
@@ -168,6 +171,21 @@ export default function RuntimeAssets() {
               <Icon name="plus" /> 登记镜像
             </button>
           </EmptyState>
+        ) : null}
+        {legacyImages.length ? (
+          <details className="legacy-images">
+            <summary>历史镜像登记 · {legacyImages.length}</summary>
+            <p className="muted">这些记录不用于当前临时执行；常驻环境使用上方完整运行组合。未删除历史数据。</p>
+            {legacyImages.map((image) => (
+              <div className="row" key={image.framework}>
+                <strong>{image.framework}</strong>
+                <span className="mono">{image.repository}:{image.tag}</span>
+                <CopyButton value={`${image.repository}:${image.tag}`} />
+                <button className="btn btn-ghost btn-small" onClick={() => setEditingImage(image)}><Icon name="edit" size={14} /> 编辑</button>
+                <button className="btn btn-ghost btn-small" onClick={() => { setError(null); setDeleting(image); }}><Icon name="trash" size={14} /> 删除</button>
+              </div>
+            ))}
+          </details>
         ) : null}
       </section>
       {editingCandidate ? (
@@ -250,16 +268,20 @@ function CandidateEditor({
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  useUnsavedChanges(dirty && !busy);
+  const unsavedChanges = useUnsavedChanges(dirty && !busy);
+  const { confirm, confirmation } = useConfirmation();
+  async function dismiss() {
+    if (!dirty || await confirm('放弃未保存的更改？')) onClose();
+  }
   return (
     <Dialog
       title="登记常驻候选"
-      onDismiss={() => {
-        if (!dirty || window.confirm('放弃未保存的更改？')) onClose();
-      }}
+      onDismiss={() => void dismiss()}
       dismissDisabled={busy}
       wide
     >
+      {unsavedChanges}
+      {confirmation}
       <form
         className="stack"
         onChange={(event) => {
@@ -365,9 +387,7 @@ function CandidateEditor({
           <button
             className="btn"
             type="button"
-            onClick={() => {
-              if (!dirty || window.confirm('放弃未保存的更改？')) onClose();
-            }}
+            onClick={() => void dismiss()}
             disabled={busy}
           >
             取消
@@ -393,13 +413,13 @@ function ImageEditor({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [framework, setFramework] = useState(initial?.framework ?? '');
+  const framework = initial?.framework ?? 'pi';
   const [repository, setRepository] = useState(initial?.repository ?? '');
   const [tag, setTag] = useState(initial?.tag ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   return (
-    <Dialog title={initial ? '编辑执行镜像' : '登记执行镜像'} onDismiss={onClose} dismissDisabled={busy}>
+    <Dialog title={initial ? '编辑镜像登记' : '登记 Pi 执行镜像'} onDismiss={onClose} dismissDisabled={busy}>
       <form
         className="stack"
         onSubmit={async (event) => {
@@ -429,9 +449,8 @@ function ImageEditor({
           框架
           <input
             value={framework}
-            onChange={(event) => setFramework(event.target.value)}
             required
-            disabled={!!initial}
+            disabled
             pattern="[a-z][a-z0-9-]{0,62}"
           />
         </label>

@@ -127,7 +127,7 @@ OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通�
    ```
 
    有 Deployment 时角色/身份来自实际模板并验证归属；Deployment 缺失时使用明确提供或此前保存的角色，仍逐一验证原 PVC、身份 Secret、Service/ConfigMap 存在和归属。事实不足的 running/released/缺 Deployment 实例均阻断；登记的一体镜像证据不启用旧长期供给路径。
-6. 确认 #303 的完整候选已发布并实际组合冒烟通过；安排维护窗口，明确接受中断及运行内容变化。GET 最新 `version`，按上面的 `/runtime-update` 调用，但请求体显式使用 `maintenance:true`。此时才允许采用拆分目标替换 Pod，原 PVC 名称/内容/路径及 Paseo 身份继续复用。控制台「显式维护切换到拆分组合」同样要求已登记事实与中断确认。
+6. 确认 #303 的完整候选已发布并实际组合冒烟通过；安排维护窗口，明确接受中断及运行内容变化。GET 最新 `version`，按上面的 `/runtime-update` 调用，但请求体显式使用 `maintenance:true`。此时才允许采用拆分目标替换 Pod，原 PVC 名称/内容/路径及 Paseo 身份继续复用。控制台已移除维护入口，事实登记与切换使用上述受控 API 流程。
 7. 核对 Deployment 主容器/资产 init 的实际镜像、Pod Ready、IPC 认证、Codex 真实执行与 catalog 激活；比较 PVC UID/挂载路径、原工作区/历史内容和 Paseo 配对身份。released 保持零副本，按需 wake 后再做原生验收。程序卷重建不应进入持久清单。
 
 切换后的恢复以已存组合和角色为依据，允许原 Deployment 缺失；**原 PVC、身份 Secret 缺失或归属不符时失败，不创建空卷或新身份**。缺少其它保留对象同样报告缺项，不自动伪造。

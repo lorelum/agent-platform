@@ -27,21 +27,19 @@ function profileModelSlugs(profile: CatalogProfile): string[] | null {
   return slugs.length > 0 ? slugs : null;
 }
 
-export function ActivateDialog({
-  profile,
-  upstream,
-  upstreamFailed,
-  activeAlias,
-  onCancel,
-}: {
+export function ActivateDialog(props: {
   profile: CatalogProfile;
   upstream: string | null;
   upstreamFailed: boolean;
   activeAlias: string | null;
-  onCancel: () => void;
-}) {
+} & (
+  | { targetContainer: Schemas['ContainerDetail']; onAccepted: (operationId: string) => void; onCancel?: never }
+  | { targetContainer?: undefined; onAccepted?: never; onCancel: () => void }
+)) {
+  const { profile, upstream, upstreamFailed, activeAlias, targetContainer, onAccepted, onCancel } = props;
+  const embedded = targetContainer !== undefined;
   const queryClient = useQueryClient();
-  const [selected, setSelected] = useState('');
+  const [selected, setSelected] = useState(targetContainer?.id ?? '');
   const [accepted, setAccepted] = useState<{ containerId: string; operationId: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -53,8 +51,9 @@ export function ActivateDialog({
     queryKey: ['containers', 'activation-targets'],
     queryFn: () => withNetworkGuard(listAllContainers),
     retry: false,
+    enabled: targetContainer === undefined,
   });
-  const containers = containersQuery.data ?? [];
+  const containers = targetContainer ? [targetContainer] : containersQuery.data ?? [];
 
   const slugs = profileModelSlugs(profile);
   const modelsQuery = useQuery({
@@ -73,7 +72,7 @@ export function ActivateDialog({
     queryKey: ['catalog-activation', accepted?.containerId ?? '', accepted?.operationId ?? ''],
     queryFn: () =>
       withNetworkGuard(() => getCatalogActivationStatus(accepted?.containerId ?? '', accepted?.operationId)),
-    enabled: accepted !== null,
+    enabled: accepted !== null && !embedded,
     retry: false,
     refetchInterval: (query) => (query.state.data?.status === 'activating' ? 2000 : false),
     refetchIntervalInBackground: false,
@@ -87,6 +86,8 @@ export function ActivateDialog({
     try {
       const receipt = await withNetworkGuard(() => activateProfile(selected, profile.id));
       setAccepted({ containerId: receipt.containerId, operationId: receipt.operationId });
+      onAccepted?.(receipt.operationId);
+      setInterruptAccepted(false);
       void queryClient.invalidateQueries({ queryKey: ['containers', 'activation-targets'] });
       void queryClient.invalidateQueries({ queryKey: ['environments'] });
       void queryClient.invalidateQueries({ queryKey: ['environment', selected] });
@@ -97,12 +98,14 @@ export function ActivateDialog({
     }
   }
 
+  const target = containers.find((container) => container.id === selected);
   const canActivate =
-    selected !== '' && interruptAccepted && !checkPending && !(unmatched.length > 0 && !riskAccepted);
+    target?.status === 'running' && target.agents?.includes('codex') === true &&
+    interruptAccepted && !checkPending && !(unmatched.length > 0 && !riskAccepted);
 
-  return (
-    <Dialog title={`应用模型目录 · ${profile.name}`} onDismiss={onCancel} dismissDisabled={busy} wide>
-      {accepted !== null ? (
+  const content = (
+    <>
+      {accepted !== null && !embedded ? (
         <div className="stack">
           <InfoBanner title={status?.status === 'activating' ? '已受理，等待逐项结果' : '激活已受理'}>
             <div>
@@ -153,6 +156,7 @@ export function ActivateDialog({
             )}
           </p>
 
+          {!targetContainer ? (
           <div className="form-field">
             <span>目标环境</span>
             {containersQuery.isPending ? <Loading label="读取环境…" /> : null}
@@ -203,6 +207,7 @@ export function ActivateDialog({
               />
             ) : null}
           </div>
+          ) : null}
 
           {containersQuery.data !== undefined &&
           !containers.some(
@@ -259,17 +264,22 @@ export function ActivateDialog({
               <Icon name={busy ? 'refresh' : 'download'} size={14} className={busy ? 'spin' : undefined} />
               {busy ? '提交中…' : '应用并重载'}
             </button>
-            <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={busy}>
-              取消
-            </button>
+            {!embedded ? (
+              <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={busy}>取消</button>
+            ) : null}
           </div>
         </div>
       )}
+    </>
+  );
+  return props.targetContainer !== undefined ? content : (
+    <Dialog title={`应用模型目录 · ${profile.name}`} onDismiss={props.onCancel} dismissDisabled={busy} wide>
+      {content}
     </Dialog>
   );
 }
 
-function ActivationEvidence({
+export function ActivationEvidence({
   status,
   loading,
   error,
@@ -278,7 +288,7 @@ function ActivationEvidence({
   status: CatalogActivationState | undefined;
   loading: boolean;
   error: unknown;
-  onRefresh: () => void;
+  onRefresh?: () => void;
 }) {
   const result = status?.result;
   return (
@@ -292,14 +302,11 @@ function ActivationEvidence({
         ) : (
           <span className="muted">—</span>
         )}
-        <button type="button" className="btn btn-ghost btn-small" onClick={onRefresh}>
-          刷新
-        </button>
+        {onRefresh ? (
+          <button type="button" className="btn btn-ghost btn-small" onClick={onRefresh}>刷新</button>
+        ) : null}
       </div>
       <ErrorBanner error={status === undefined ? error : null} />
-      {status?.status === 'activating' ? (
-        <p className="env-warning-line">每 2 秒回读一次；页面隐藏时暂停。</p>
-      ) : null}
       {status?.failedReason ? <p className="env-warning-line">{status.failedReason}</p> : null}
       {result ? (
         <>

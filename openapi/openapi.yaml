@@ -493,58 +493,6 @@ paths:
           $ref: '#/components/responses/GatewayConfigWriteRejected'
         '504':
           $ref: '#/components/responses/GatewayConfigWriteUnknown'
-  /v1/gateway/health:
-    get:
-      tags: [gateway]
-      operationId: getGatewayHealth
-      summary: 获取 Gateway 上游健康状态
-      responses:
-        '200':
-          description: Gateway 健康结果
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GatewayHealthView'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '405':
-          $ref: '#/components/responses/MethodNotAllowed'
-        '502':
-          $ref: '#/components/responses/Internal'
-        '503':
-          description: Gateway 已返回脱敏的上游不可用结果
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GatewayHealthView'
-        '504':
-          $ref: '#/components/responses/Internal'
-  /v1/gateway/probe:
-    post:
-      tags: [gateway]
-      operationId: probeGateway
-      summary: 强制探测 Gateway 上游
-      responses:
-        '200':
-          description: Gateway 探测结果
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GatewayHealthView'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '405':
-          $ref: '#/components/responses/MethodNotAllowed'
-        '502':
-          $ref: '#/components/responses/Internal'
-        '503':
-          description: Gateway 已返回脱敏的探测失败结果
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GatewayHealthView'
-        '504':
-          $ref: '#/components/responses/Internal'
   /v1/gateway/upstreams:
     get:
       tags: [gateway]
@@ -2498,25 +2446,6 @@ components:
                 type: string
               reason:
                 type: string
-    GatewayHealthView:
-      type: object
-      required: [status, checkedAt, cached, configGeneration]
-      properties:
-        status:
-          type: string
-          enum: [ok, upstream-error]
-        checkedAt:
-          type: string
-          format: date-time
-        cached:
-          type: boolean
-        configGeneration:
-          type: integer
-          format: int64
-        detail:
-          type:
-            - string
-            - 'null'
     ContainerConfig:
       type: object
       required: [version, config]

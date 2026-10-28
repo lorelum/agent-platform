@@ -11,19 +11,15 @@ import (
 	"log"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"time"
 )
 
-// AdminOptions：探测/缓存参数可注入（测试用短值，不真实等待 8s/30s）。
+// AdminOptions contains bounded read/write budgets and shared execution auth.
 type AdminOptions struct {
 	ReadTimeout    time.Duration // 只读查询总预算；默认15s
 	ModelsTimeout  time.Duration // 上游模型单次预算；默认12s
-	ProbeTimeout   time.Duration // 上游探测短超时；默认 8s
-	HealthTTL      time.Duration // 健康缓存 TTL；默认 30s
 	MaxUpdateBytes int64         // PUT 请求体上限；默认 64KiB
-	Now            func() time.Time
-	Exec           *ExecAuth // 必填：执行授权登记，必须与 :8082 共享同一个实例（否则登记与执行入口分叉）
+	Exec           *ExecAuth     // 必填：执行授权登记，必须与 :8082 共享同一个实例（否则登记与执行入口分叉）
 	Log            *log.Logger
 }
 
@@ -34,17 +30,8 @@ func (o *AdminOptions) applyDefaults() {
 	if o.ModelsTimeout <= 0 {
 		o.ModelsTimeout = 12 * time.Second
 	}
-	if o.ProbeTimeout <= 0 {
-		o.ProbeTimeout = 8 * time.Second
-	}
-	if o.HealthTTL <= 0 {
-		o.HealthTTL = 30 * time.Second
-	}
 	if o.MaxUpdateBytes <= 0 {
 		o.MaxUpdateBytes = 64 << 10
-	}
-	if o.Now == nil {
-		o.Now = time.Now
 	}
 	if o.Log == nil {
 		o.Log = log.New(io.Discard, "", 0)
@@ -56,16 +43,7 @@ func (o *AdminOptions) applyDefaults() {
 type AdminPlane struct {
 	store        *Store
 	opts         AdminOptions
-	probeClient  *http.Client
 	modelsClient *http.Client
-	health       atomic.Pointer[healthEntry]
-}
-
-type healthEntry struct {
-	generation uint64
-	checkedAt  time.Time
-	ok         bool
-	detail     string
 }
 
 // NewAdminPlane 要求 opts.Exec 非 nil：缺失即 panic（fail-closed）。静默自建会让管理面写入的
@@ -78,7 +56,6 @@ func NewAdminPlane(store *Store, opts AdminOptions) *AdminPlane {
 	return &AdminPlane{
 		store:        store,
 		opts:         opts,
-		probeClient:  &http.Client{Transport: &http.Transport{Proxy: nil}},
 		modelsClient: &http.Client{Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 }
@@ -87,8 +64,7 @@ func NewAdminPlane(store *Store, opts AdminOptions) *AdminPlane {
 // 一律 404，与数据面白名单语义保持一致，不使用 ServeMux 的 405 行为。
 func (a *AdminPlane) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 实例 ID 走响应头（所有管理面响应）：health/probe 响应体必须保持原结构，
-		// 旧 CP 严格解码，多一个字段即 bad_response（#241）。
+		// 实例 ID 保持在响应头，不改变各端点正文。
 		w.Header().Set(InstanceIDHeader, a.opts.Exec.InstanceID())
 		switch {
 		case executionAuthPath(r.URL.Path):
@@ -101,10 +77,6 @@ func (a *AdminPlane) Handler() http.Handler {
 			a.withProtocol(ProtocolResponses, a.handlePutConfig)(w, r)
 		case strings.HasPrefix(r.URL.Path, "/admin/protocols/"):
 			a.routeProtocol(w, r)
-		case r.Method == http.MethodGet && r.URL.Path == "/admin/health":
-			a.auth(a.handleHealth)(w, r)
-		case r.Method == http.MethodPost && r.URL.Path == "/admin/probe":
-			a.auth(a.handleProbe)(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/admin/upstreams":
 			a.withProtocol(ProtocolResponses, a.handleGetUpstreams)(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/admin/upstream-models":
@@ -188,7 +160,7 @@ func constantTimeEqualString(x, y string) bool {
 	return subtle.ConstantTimeCompare(hx[:], hy[:]) == 1
 }
 
-// ---- 视图（openapi/gateway.yaml ConfigView / ApiKeyView / HealthView）----
+// ---- 视图（openapi/gateway.yaml ConfigView / ApiKeyView）----
 
 type ApiKeyView struct {
 	Configured  bool    `json:"configured"`
@@ -207,14 +179,6 @@ type ConfigView struct {
 type ConfigConfirmation struct {
 	Semantics       string `json:"semantics"`
 	ResourceVersion string `json:"resourceVersion"`
-}
-
-type HealthView struct {
-	Status           string    `json:"status"` // ok | upstream-error
-	CheckedAt        time.Time `json:"checkedAt"`
-	Cached           bool      `json:"cached"`
-	ConfigGeneration uint64    `json:"configGeneration"`
-	Detail           string    `json:"detail,omitempty"`
 }
 
 // configViewFor 渲染协议槽视图；未配置槽为 upstreamBaseURL="" 且 apiKey.configured=false。
@@ -513,102 +477,4 @@ func decodeUpdateFields(m map[string]json.RawMessage, matrix UpstreamMatrixPolic
 		}
 	}
 	return baseURL, apiKey, nil
-}
-
-func (a *AdminPlane) handleHealth(w http.ResponseWriter, r *http.Request) {
-	e, cached := a.cachedHealth()
-	if !cached {
-		e = a.probe(r.Context())
-		a.health.Store(e)
-	}
-	a.writeHealth(w, e, cached)
-}
-
-func (a *AdminPlane) handleProbe(w http.ResponseWriter, r *http.Request) {
-	e := a.probe(r.Context())
-	a.health.Store(e)
-	a.writeHealth(w, e, false)
-}
-
-func (a *AdminPlane) writeHealth(w http.ResponseWriter, e *healthEntry, cached bool) {
-	view := HealthView{
-		CheckedAt:        e.checkedAt,
-		Cached:           cached,
-		ConfigGeneration: e.generation,
-	}
-	if e.detail != "" {
-		view.Detail = e.detail
-	}
-	if e.ok {
-		view.Status = "ok"
-		writeJSON(w, http.StatusOK, view)
-		return
-	}
-	view.Status = "upstream-error"
-	writeJSON(w, http.StatusServiceUnavailable, view)
-}
-
-// cachedHealth：缓存 key = 配置 generation（配置变更立即失效旧缓存）；
-// TTL 内且代数一致才复用（Issue #66）。
-func (a *AdminPlane) cachedHealth() (*healthEntry, bool) {
-	snap := a.store.Load()
-	if snap == nil {
-		return nil, false
-	}
-	e := a.health.Load()
-	if e == nil || e.generation != snap.Generation || a.opts.Now().Sub(e.checkedAt) > a.opts.HealthTTL {
-		return nil, false
-	}
-	return e, true
-}
-
-// probe 对上游 GET /v1/models 做一次链路探测（与数据面同源拼 URL：origin + 路径）。
-// 判定语义（Issue #71 / PR #72 评审 F4 定稿）：health = 链路可达性——
-// 拿到任何 HTTP 响应都证明 DNS+TCP+TLS 通；2xx 与 401/403/404 均判 ok
-// （/v1/models 是探测路径而非能力证明：上游可不提供它而 /v1/responses 正常），
-// 401/403/404 在 detail 说明原因；其余状态码（5xx/其他 4xx）判 upstream-error。
-// /v1/responses 的真实可用性以数据面实测为准，不由本探测背书。
-// detail 脱敏：不含 key 与完整 URL；完整错误只进服务端日志。
-func (a *AdminPlane) probe(ctx context.Context) *healthEntry {
-	snap := a.store.Load()
-	e := &healthEntry{generation: 0, checkedAt: a.opts.Now()}
-	if snap == nil {
-		e.detail = "无生效配置"
-		return e
-	}
-	e.generation = snap.Generation
-	if snap.Responses == nil {
-		e.detail = "responses 槽未配置，未探测"
-		return e
-	}
-	url := snap.Responses.Origin.String() + "/v1/models"
-
-	pctx, cancel := context.WithTimeout(ctx, a.opts.ProbeTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(pctx, http.MethodGet, url, nil)
-	if err != nil {
-		e.detail = "探测请求构造失败"
-		return e
-	}
-	req.Header.Set("Authorization", "Bearer "+snap.Responses.APIKey)
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := a.probeClient.Do(req)
-	if err != nil {
-		e.detail = "上游不可达或探测超时"
-		a.opts.Log.Printf("gateway: probe 失败: %s", truncateErr(err))
-		return e
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-	switch code := resp.StatusCode; {
-	case code/100 == 2:
-		e.ok = true
-	case code == http.StatusUnauthorized, code == http.StatusForbidden, code == http.StatusNotFound:
-		e.ok = true
-		e.detail = fmt.Sprintf("链路可达：上游对 /v1/models 返回 HTTP %d（能力探测非 2xx，/v1/responses 可用性以数据面实测为准）", code)
-	default:
-		e.detail = fmt.Sprintf("上游返回 HTTP %d", code)
-	}
-	return e
 }

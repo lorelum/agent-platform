@@ -47,7 +47,7 @@
 - **只存在于进程内存**，不写 Secret，不在 ADR 0019 的范围内。
 - **限额。** 登记携带的限额由 CP 给定；网关只设固定上限（登记总数、单执行请求数与并发、缓冲字节），不做策略配置。到期登记由网关清除。
 - **实例 ID。** 网关每次启动随机生成 `instanceId`，登记响应体和 `:8081` 全部响应的头 `X-Gateway-Instance-Id` 都带它。CP 据此发现登记丢失，把在途 execution 标记为 `authorization_lost`（ADR 0020 决策 4）。
-  - **`/admin/health`、`/admin/probe` 响应体保持原结构**：旧 CP 严格解码，多一个字段会让它们报 bad_response，与「网关先升级」冲突。
+  - #331 退役 Responses-only 的 health/probe 接口；实例 ID 仍从 `/admin/config` 响应头读取，执行授权不依赖上游探测。
 - **单副本 + `Recreate`。** 否则 RollingUpdate 期间登记可能落在即将退出的旧 Pod，请求却被分到无登记的新 Pod，形成随机 401。改多副本前须重新评估本 ADR。
 
 ### 4. 管理写保持 persist-first
@@ -90,8 +90,10 @@ CP 受理时只检查本次执行获准的协议、模型和额度，不根据�
    - 升级：网关 → infra-gitops 的 `:8082` Service 和 NetworkPolicy → CP。
    - 回滚：CP → infra-gitops → 网关。
 
+#331 诊断退役单独遵循 CP（含控制台）先、网关后；回滚先网关、后 CP，避免旧控制台请求已退役端点。不涉及 worker 组合升级。
+
 ## 验证
 
 - 授权行为按 ADR 0020 验证门槛第 2 项。
-- 测试覆盖：三协议路由与凭据头注入；从执行命名空间访问 `:8080` 和公网会被拒绝（网络层，由 infra-gitops 落实后验证）；未配置的组返回 503；旧 CP 严格解码读取新网关的 `/admin/config`、`/admin/upstreams`、`/admin/health`、`/admin/probe` 不出错；重启后 `instanceId` 变化、旧令牌 401；缓冲上限触发返回 503 且不访问上游。
+- 测试覆盖：三协议路由与凭据头注入；从执行命名空间访问 `:8080` 和公网会被拒绝（网络层，由 infra-gitops 落实后验证）；未配置的组返回 503；旧 CP 严格解码读取新网关的 `/admin/config`、`/admin/upstreams` 不出错；退役的 health/probe 返回 404；重启后 `instanceId` 变化、旧令牌 401；缓冲上限触发返回 503 且不访问上游。
 - 每个启用的协议组须先在其默认渠道上跑通一次 Pi 原生工具轮（运维前置检查，不是代码门禁）。

@@ -301,7 +301,7 @@ function EnvironmentRow({ environment }: { environment: Schemas['ContainerSummar
         <StatusBadge value={environment.status} />
         {lifecycleNote ? <div className="env-lifecycle-note">{lifecycleNote}</div> : null}
       </td>
-      <td className="env-col-secondary" title="仅表示控制面 ↔ worker 的 IPC 通道，不代表推理可用">
+      <td className="env-col-secondary">
         {environment.runtime ? (
           <StatusBadge value={environment.runtime.state} />
         ) : (

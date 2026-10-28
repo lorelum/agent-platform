@@ -121,19 +121,6 @@ type UpstreamAliasResult struct {
 	Existed bool   `json:"existed"`
 }
 
-type HealthView struct {
-	Status           string    `json:"status"`
-	CheckedAt        time.Time `json:"checkedAt"`
-	Cached           bool      `json:"cached"`
-	ConfigGeneration uint64    `json:"configGeneration"`
-	Detail           *string   `json:"detail"`
-}
-
-type HealthResult struct {
-	View       HealthView
-	StatusCode int
-}
-
 // Client 是 HTTP 层需要的最小 Gateway 能力。
 type Client interface {
 	ListUpstreams(context.Context) (UpstreamsView, error)
@@ -154,8 +141,6 @@ type Client interface {
 	UpdateUpstreamGroup(context.Context, string, UpstreamGroupUpdate) (UpstreamGroupView, error)
 	DeleteUpstreamGroup(context.Context, string) (bool, error)
 	RenameUpstreamGroup(context.Context, string, string) (UpstreamGroupView, error)
-	GetHealth(context.Context) (HealthResult, error)
-	Probe(context.Context) (HealthResult, error)
 }
 
 // HTTPClient 只保存地址和 admin token 引用，不把 token 写入请求错误。
@@ -389,37 +374,6 @@ func validAlias(alias string) bool {
 		}
 	}
 	return true
-}
-
-func (c *HTTPClient) GetHealth(ctx context.Context) (HealthResult, error) {
-	return c.healthRequest(ctx, http.MethodGet, "/admin/health")
-}
-func (c *HTTPClient) Probe(ctx context.Context) (HealthResult, error) {
-	return c.healthRequest(ctx, http.MethodPost, "/admin/probe")
-}
-func (c *HTTPClient) healthRequest(ctx context.Context, method, path string) (HealthResult, error) {
-	resp, err := c.adminRequest(ctx, method, path, nil)
-	if err != nil {
-		return HealthResult{}, err
-	}
-	view, decodeErr := decodeHealth(resp, path)
-	if decodeErr != nil {
-		return HealthResult{}, decodeErr
-	}
-	return HealthResult{View: view, StatusCode: resp.StatusCode}, nil
-}
-
-func decodeHealth(resp *http.Response, op string) (HealthView, error) {
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusServiceUnavailable {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
-		return HealthView{}, remoteStatus(op, resp.StatusCode)
-	}
-	var view HealthView
-	if err := decodeLimited(resp.Body, &view); err != nil {
-		return HealthView{}, badResponse(op, err)
-	}
-	return view, nil
 }
 
 func decodeJSONResponse[T any](resp *http.Response, op string) (T, error) {

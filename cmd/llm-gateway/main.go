@@ -34,8 +34,6 @@ const (
 	envHeaderTimeout = "GATEWAY_HEADER_TIMEOUT"
 	envDialTimeout   = "GATEWAY_DIAL_TIMEOUT"
 	envIdleTimeout   = "GATEWAY_IDLE_TIMEOUT"
-	envProbeTimeout  = "GATEWAY_PROBE_TIMEOUT"
-	envHealthTTL     = "GATEWAY_HEALTH_TTL"
 	envClusterCIDRs  = "GATEWAY_CLUSTER_SERVICE_CIDRS"
 )
 
@@ -81,10 +79,8 @@ func run() error {
 		IdleTimeout:   cfg.idleTimeout,
 	}})
 	admin := gateway.NewAdminPlane(store, gateway.AdminOptions{
-		ProbeTimeout: cfg.probeTimeout,
-		HealthTTL:    cfg.healthTTL,
-		Exec:         execAuth,
-		Log:          logger,
+		Exec: execAuth,
+		Log:  logger,
 	})
 	go execAuth.RunSweeper(ctx, time.Minute)
 
@@ -145,8 +141,6 @@ type runtimeConfig struct {
 	headerTimeout                 time.Duration
 	dialTimeout                   time.Duration
 	idleTimeout                   time.Duration
-	probeTimeout                  time.Duration
-	healthTTL                     time.Duration
 	matrix                        gateway.UpstreamMatrixPolicy
 }
 
@@ -171,12 +165,6 @@ func loadConfig() (runtimeConfig, error) {
 		return c, err
 	}
 	if c.idleTimeout, err = envDur(envIdleTimeout, 300*time.Second); err != nil {
-		return c, err
-	}
-	if c.probeTimeout, err = envDur(envProbeTimeout, 8*time.Second); err != nil {
-		return c, err
-	}
-	if c.healthTTL, err = envDur(envHealthTTL, 30*time.Second); err != nil {
 		return c, err
 	}
 	clusterCIDRs, err := envPrefixes(envClusterCIDRs)

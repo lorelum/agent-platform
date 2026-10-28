@@ -19,7 +19,8 @@
   padding: 0 10px;
   border: 1px solid var(--input-border);
   border-radius: 8px;
-  background: var(--canvas);
+  background: var(--elevated);
+  box-shadow: var(--control-shadow);
   color: var(--muted);
 }
 .env-search input {
@@ -78,14 +79,15 @@
   min-width: 0;
 }
 .env-name-link {
-  font-weight: 550;
+  font-weight: 500;
   color: var(--text);
   overflow-wrap: anywhere;
   text-decoration: none;
+  display: inline-block;
+  transition: transform 160ms ease, color 160ms ease;
 }
 .env-name-link:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  transform: translateX(3px);
 }
 .env-id {
   display: flex;
@@ -113,7 +115,8 @@
   align-items: center;
   padding: 1px 7px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: 6px;
+  background: var(--accent-soft);
   color: var(--muted);
   font-size: 12px;
 }
@@ -156,12 +159,13 @@
   padding: 0 12px;
   border: 1px solid var(--input-border);
   border-radius: 8px;
-  background: var(--canvas);
+  background: var(--elevated);
   font-size: 13px;
 }
 .env-agent-option.selected {
   border-color: var(--primary);
-  background: var(--surface);
+  background: var(--accent-soft);
+  color: var(--text);
 }
 .env-agent-option input {
   min-height: 0;
@@ -200,6 +204,11 @@
   justify-content: space-between;
   gap: 20px;
   flex-wrap: wrap;
+  padding: 22px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--elevated);
+  box-shadow: var(--panel-shadow);
 }
 .env-identity-main {
   display: flex;
@@ -214,7 +223,7 @@
   flex-wrap: wrap;
 }
 .env-title-row h2 {
-  font-size: 22px;
+  font-size: 26px;
 }
 .env-identity-meta {
   display: flex;
@@ -243,26 +252,23 @@
 .env-tab {
   position: relative;
   border: 0;
+  border-bottom: 2px solid transparent;
   background: none;
   padding: 9px 12px 11px;
   color: var(--muted);
   font-size: 13px;
   white-space: nowrap;
+  border-radius: 0;
+  transition: color 160ms ease, background-color 160ms ease;
 }
 .env-tab:hover {
   color: var(--text);
 }
 .env-tab[aria-selected='true'] {
   color: var(--text);
-  font-weight: 550;
-}
-.env-tab[aria-selected='true']::after {
-  content: '';
-  position: absolute;
-  inset: auto 8px -1px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--primary);
+  font-weight: 500;
+  border-bottom-color: var(--primary);
+  background: transparent;
 }
 .env-panel {
   display: flex;
@@ -299,8 +305,7 @@
   gap: 10px;
 }
 .env-lifecycle-group + .env-lifecycle-group {
-  border-top: 1px solid var(--border);
-  padding-top: 14px;
+  padding-top: 8px;
 }
 .env-disclosure {
   padding: 0;
@@ -367,6 +372,57 @@
 .env-log-toolbar input[type='number'] {
   width: 88px;
 }
+.env-log-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding-left: 12px;
+  border: 1px solid var(--input-border);
+  border-radius: 8px;
+  background: var(--elevated);
+  color: var(--muted);
+  font-weight: 400;
+}
+.env-log-count input[type='number'] {
+  width: 76px;
+  min-height: 34px;
+  text-align: center;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.env-log-toolbar .btn { min-height: 36px; }
+.env-log-refresh { margin-left: auto; }
+.env-log-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 120px;
+  margin-top: 12px;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 13px;
+}
+.env-native-address {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.env-native-address .mono { min-width: 0; }
+.env-native-address .btn { flex-shrink: 0; }
+.env-facts > .field:has(.env-native-address) { grid-column: 1 / -1; }
+.omp-snapshot-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+@media (max-width: 640px) {
+  .omp-snapshot-facts { grid-template-columns: minmax(0, 1fr); }
+}
 .env-apply {
   display: flex;
   flex-direction: column;
@@ -404,14 +460,6 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-.env-native-host {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-size: 13px;
-  overflow-wrap: anywhere;
 }
 
 @media (max-width: 720px) {

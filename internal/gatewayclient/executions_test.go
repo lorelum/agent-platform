@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// 实例 ID 只能来自受管理鉴权保护的 /admin/config 头：不得探测 /admin/health，也不依赖上游可达。
+// 实例 ID 只能来自受管理鉴权保护的 /admin/config 头：不探测或依赖上游。
 func TestExecutionInstanceReadsHeaderFromAdminConfigOnly(t *testing.T) {
 	var mu sync.Mutex
 	var paths []string
@@ -26,8 +26,6 @@ func TestExecutionInstanceReadsHeaderFromAdminConfigOnly(t *testing.T) {
 		case "/admin/config":
 			w.Header().Set("X-Gateway-Instance-Id", "gw-7")
 			_, _ = w.Write([]byte(`{"upstreamBaseURL":"https://upstream.example","generation":1}`))
-		case "/admin/health":
-			w.WriteHeader(http.StatusServiceUnavailable)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}

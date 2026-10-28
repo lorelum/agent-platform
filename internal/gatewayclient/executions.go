@@ -27,7 +27,7 @@ type ExecutionRegistration struct {
 	Revoked     bool   `json:"revoked,omitempty"`
 }
 
-// ExecutionInstance 只读 GET /admin/config 的实例 ID 响应头：不解析正文，不探测 /admin/health（会连带探测上游）。
+// ExecutionInstance 只读 GET /admin/config 的实例 ID 响应头：不解析正文，不探测上游。
 func (c *HTTPClient) ExecutionInstance(ctx context.Context) (string, error) {
 	resp, err := c.adminRequest(ctx, http.MethodGet, "/admin/config", nil)
 	if err != nil {
