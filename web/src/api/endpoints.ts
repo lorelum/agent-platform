@@ -9,7 +9,6 @@ import {
   readJson,
   readText,
 } from './client';
-import type { operations } from './types';
 
 // ---- auth ----
 
@@ -75,30 +74,6 @@ export async function registerResidentCandidate(
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(candidate),
-    }),
-  );
-}
-
-export async function updateResidentCombination(
-  id: string,
-  request: operations['updateResidentCombination']['requestBody']['content']['application/json'],
-  key: string,
-): Promise<Schemas['ContainerDetail']> {
-  return readJson(
-    await authedFetch(`/v1/containers/${encodeURIComponent(id)}/runtime-update`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
-      body: JSON.stringify(request),
-    }),
-  );
-}
-
-export async function collectResidentFacts(id: string): Promise<Schemas['ResidentResources']> {
-  return readJson(
-    await authedFetch(`/v1/containers/${encodeURIComponent(id)}/facts`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
     }),
   );
 }

@@ -242,7 +242,7 @@ function ProtocolRow({
                   onClick={() => setEditing(true)}
                   disabled={config === undefined}
                 >
-                  <Icon name="edit" /> 直接编辑
+                  <Icon name="edit" size={14} /> 直接编辑
                 </button>
                 <button
                   type="button"
@@ -251,7 +251,7 @@ function ProtocolRow({
                   disabled={config === undefined || !groupsReady || groups.length === 0}
                   title={groupsReady && groups.length === 0 ? '先在上游组中创建预置组' : undefined}
                 >
-                  <Icon name="network" /> 选择预置组
+                  <Icon name="network" size={14} /> 选择预置组
                 </button>
               </div>
             </td>

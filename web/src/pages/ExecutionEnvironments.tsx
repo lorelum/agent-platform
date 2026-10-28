@@ -97,7 +97,7 @@ export default function ExecutionEnvironments() {
                     <td className="muted">{new Date(item.updatedAt).toLocaleString()}</td>
                     <td className="table-actions">
                       <button className="btn btn-small btn-ghost" onClick={() => setEditor(item)}>
-                        编辑
+                        <Icon name="edit" size={14} /> 编辑
                       </button>
                     </td>
                   </tr>

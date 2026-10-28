@@ -9,7 +9,7 @@ import type { OmpConfigProfile } from '../api/endpoints';
 import { createOmpConfig, exportOmpConfig, getOmpConfig, updateOmpConfig } from '../api/endpoints';
 import { parseYaml } from '../yaml';
 import { useNavigate } from 'react-router-dom';
-import { Dialog, ErrorBanner, Icon, InfoBanner, Loading, YamlEditor, useUnsavedChanges } from '../ui';
+import { Dialog, ErrorBanner, Icon, InfoBanner, Loading, YamlEditor, useConfirmation, useUnsavedChanges } from '../ui';
 import { AGENT_CONFIG_PATHS } from './AgentConfigTabs';
 import './config-pages.css';
 
@@ -60,7 +60,8 @@ export default function OmpConfigEditor({ id }: { id: string }) {
   // 请求代号：卸载或发起新读取后，迟到的凭据响应不得落地。
   const requestRef = useRef(0);
 
-  useUnsavedChanges(dirty && !busy);
+  const unsavedChanges = useUnsavedChanges(dirty && !busy);
+  const { confirm, confirmation } = useConfirmation();
 
   const accept = useCallback((next: OmpConfigProfile, credentials: boolean) => {
     setProfile(next);
@@ -132,7 +133,8 @@ export default function OmpConfigEditor({ id }: { id: string }) {
     if (busyRef.current) return;
     const current = target === 'config' ? configText : modelsText;
     const initial = target === 'config' ? NEW_CONFIG_YAML : NEW_MODELS_YAML;
-    if (current !== initial && !window.confirm(`替换 ${target}.yml 的当前内容？`)) return;
+    if (current !== initial && !await confirm(`替换 ${target}.yml 的当前内容？`, '替换内容')) return;
+    if (busyRef.current) return;
     const ticket = ++requestRef.current;
     busyRef.current = true;
     setBusy(true);
@@ -261,6 +263,8 @@ export default function OmpConfigEditor({ id }: { id: string }) {
 
   return (
     <div className="page">
+      {unsavedChanges}
+      {confirmation}
       <button type="button" className="back-link" onClick={() => go(AGENT_CONFIG_PATHS.ompList)}>
         <Icon name="arrow-left" size={15} /> OMP
       </button>
@@ -274,8 +278,9 @@ export default function OmpConfigEditor({ id }: { id: string }) {
             </p>
           ) : null}
         </div>
-        {!isNew ? (
-          <div className="row">
+        <div className="row">
+          {!isNew ? (
+            <>
             <button
               type="button"
               className="btn btn-ghost btn-small"
@@ -303,8 +308,13 @@ export default function OmpConfigEditor({ id }: { id: string }) {
             >
               导出含凭据
             </button>
-          </div>
-        ) : null}
+            </>
+          ) : null}
+          {!isNew && dirty ? <button type="button" className="btn btn-ghost" onClick={discard} disabled={readOnly}>放弃更改</button> : null}
+          <button type="button" className="btn btn-primary" onClick={() => void save()} disabled={readOnly || !dirty}>
+            {busy ? '保存中…' : isNew ? '创建配置' : '保存更改'}
+          </button>
+        </div>
       </div>
 
       <ErrorBanner error={error} />
@@ -417,21 +427,6 @@ export default function OmpConfigEditor({ id }: { id: string }) {
 
           <p className="muted">遮罩占位符保留原凭据；清空或删除凭据字段会移除对应 Secret。保存不自动应用。</p>
 
-          {dirty ? (
-            <div className="save-bar">
-              <span className="muted">未保存的更改</span>
-              <div className="row">
-                {!isNew ? (
-                  <button type="button" className="btn btn-ghost" onClick={discard} disabled={busy}>
-                    放弃
-                  </button>
-                ) : null}
-                <button type="button" className="btn btn-primary" onClick={() => void save()} disabled={busy}>
-                  {busy ? '保存中…' : isNew ? '创建' : '保存'}
-                </button>
-              </div>
-            </div>
-          ) : null}
         </>
       )}
 

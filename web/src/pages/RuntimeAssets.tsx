@@ -11,6 +11,7 @@ import {
   Icon,
   InfoBanner,
   Loading,
+  useConfirmation,
   useUnsavedChanges,
 } from '../ui';
 
@@ -145,7 +146,7 @@ export default function RuntimeAssets() {
                     <td>{image.tag}</td>
                     <td className="table-actions">
                       <button className="btn btn-ghost btn-small" onClick={() => setEditingImage(image)}>
-                        编辑
+                        <Icon name="edit" size={14} /> 编辑
                       </button>
                       <button
                         className="btn btn-ghost btn-small"
@@ -154,7 +155,7 @@ export default function RuntimeAssets() {
                           setDeleting(image);
                         }}
                       >
-                        删除
+                        <Icon name="trash" size={14} /> 删除
                       </button>
                     </td>
                   </tr>
@@ -180,8 +181,8 @@ export default function RuntimeAssets() {
                 <strong>{image.framework}</strong>
                 <span className="mono">{image.repository}:{image.tag}</span>
                 <CopyButton value={`${image.repository}:${image.tag}`} />
-                <button className="btn btn-ghost btn-small" onClick={() => setEditingImage(image)}><Icon name="edit" /> 编辑</button>
-                <button className="btn btn-ghost btn-small" onClick={() => { setError(null); setDeleting(image); }}><Icon name="trash" /> 删除</button>
+                <button className="btn btn-ghost btn-small" onClick={() => setEditingImage(image)}><Icon name="edit" size={14} /> 编辑</button>
+                <button className="btn btn-ghost btn-small" onClick={() => { setError(null); setDeleting(image); }}><Icon name="trash" size={14} /> 删除</button>
               </div>
             ))}
           </details>
@@ -267,16 +268,20 @@ function CandidateEditor({
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  useUnsavedChanges(dirty && !busy);
+  const unsavedChanges = useUnsavedChanges(dirty && !busy);
+  const { confirm, confirmation } = useConfirmation();
+  async function dismiss() {
+    if (!dirty || await confirm('放弃未保存的更改？')) onClose();
+  }
   return (
     <Dialog
       title="登记常驻候选"
-      onDismiss={() => {
-        if (!dirty || window.confirm('放弃未保存的更改？')) onClose();
-      }}
+      onDismiss={() => void dismiss()}
       dismissDisabled={busy}
       wide
     >
+      {unsavedChanges}
+      {confirmation}
       <form
         className="stack"
         onChange={(event) => {
@@ -382,9 +387,7 @@ function CandidateEditor({
           <button
             className="btn"
             type="button"
-            onClick={() => {
-              if (!dirty || window.confirm('放弃未保存的更改？')) onClose();
-            }}
+            onClick={() => void dismiss()}
             disabled={busy}
           >
             取消

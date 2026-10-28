@@ -23,9 +23,11 @@
   text-align: left;
 }
 
+.config-name .resource-name {
+  transition: transform 160ms ease, color 160ms ease;
+}
 .config-name:hover .resource-name {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  transform: translateX(3px);
 }
 
 .config-hit {
@@ -53,29 +55,102 @@
   gap: 12px;
 }
 
-.config-model-table input {
-  width: 100%;
+.model-mappings {
+  display: flex;
+  flex-direction: column;
+}
+.model-mapping {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 8px 0 24px;
   min-width: 0;
 }
-
-.config-model-table th:nth-child(3),
-.config-model-table td:nth-child(3) {
-  width: 110px;
+.model-mapping + .model-mapping {
+  border-top: 1px solid var(--border);
+  padding-top: 24px;
 }
-
-.config-model-table th:nth-child(4),
-.config-model-table td:nth-child(4) {
-  width: 190px;
+.model-mapping-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
 }
-
-.config-model-table th:nth-child(5),
-.config-model-table td:nth-child(5) {
-  width: 104px;
+.model-index {
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: var(--selected);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
 }
-
-.config-model-table th:nth-child(6),
-.config-model-table td:nth-child(6) {
-  width: 60px;
+.model-remove {
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-color: color-mix(in srgb, var(--danger) 25%, var(--border));
+}
+.reasoning-input {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 5px 7px;
+  min-height: 36px;
+  border: 1px solid var(--input-border);
+  border-radius: 8px;
+  background: var(--elevated);
+  box-shadow: var(--control-shadow);
+}
+.reasoning-input:focus-within {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+.reasoning-token {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: var(--selected);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.reasoning-token button { display: inline-flex; padding: 1px; border: 0; background: none; color: var(--muted); }
+.reasoning-token button:hover { color: var(--text); }
+.reasoning-input input:not([type]) {
+  flex: 1;
+  width: 100%;
+  min-width: 120px;
+  min-height: 24px;
+  padding: 2px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 12px;
+}
+.reasoning-input input:focus-visible { outline: none; }
+.model-identity-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px;
+}
+.model-options {
+  display: grid;
+  grid-template-columns: minmax(100px, 0.65fr) minmax(0, 2fr) minmax(120px, 0.75fr);
+  align-items: start;
+  gap: 20px;
+}
+.model-options .select-trigger { min-width: 0; width: 100%; }
+@media (max-width: 1100px) {
+  .model-options { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .reasoning-levels { grid-column: 1 / -1; grid-row: 2; }
+}
+@media (max-width: 640px) {
+  .model-identity-fields { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .model-options { gap: 16px; }
 }
 
 /* 上游模型导入 */
@@ -139,10 +214,3 @@
 .omp-file-toolbar .omp-tabs {
   border-bottom: 0;
 }
-
-.config-model-table td, .config-model-table th { padding: 10px 12px; }
-.config-model-table { table-layout: fixed; min-width: 780px; }
-.config-model-table th:nth-child(1), .config-model-table th:nth-child(2) { width: auto; }
-.config-model-table input { min-height: 34px; }
-
-.config-model-table .select-trigger { width: 100%; min-width: 0; }

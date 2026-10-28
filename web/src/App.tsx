@@ -168,9 +168,9 @@ function Shell() {
         </nav>
         <div className="sidebar-footer">
           <div className="theme-control">
-            <Icon name={theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'desktop'} size={18} />
             <SelectMenu
               ariaLabel="外观"
+              icon={theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'desktop'}
               value={theme}
               onChange={setTheme}
               options={[

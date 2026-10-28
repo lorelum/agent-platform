@@ -57,7 +57,7 @@ export default function CreateEnvironment() {
   const needsOmp = agents.includes('omp');
   const hasCodex = agents.includes('codex');
 
-  useUnsavedChanges(touched && !busy);
+  const unsavedChanges = useUnsavedChanges(touched && !busy);
 
   function toggleAgent(agent: AgentName, checked: boolean) {
     setTouched(true);
@@ -128,6 +128,7 @@ export default function CreateEnvironment() {
 
   return (
     <div className="page env-create">
+      {unsavedChanges}
       <div className="page-head">
         <div>
           <Link className="back-link" to="/environments">

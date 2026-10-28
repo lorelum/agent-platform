@@ -155,20 +155,20 @@ describe('configuration draft safety', () => {
   });
 
   it('confirms tab changes that discard a draft, but permits clean navigation', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     await mount(<ContainerDetail id="example" />);
     await input(editor(), '{"a":2,"b":1}');
-    await click('运行通道');
-    expect(confirm).toHaveBeenCalledOnce();
+    await click('诊断');
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    await click('继续编辑');
     expect(host.querySelector('textarea')?.value).toBe('{"a":2,"b":1}');
-    confirm.mockReturnValue(true);
-    await click('运行通道');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await click('诊断');
+    await click('放弃更改并离开');
     expect(host.querySelector('textarea')).toBeNull();
     await click('概览');
     editor();
-    confirm.mockClear();
-    await click('运行通道');
-    expect(confirm).not.toHaveBeenCalled();
+    await click('诊断');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it('follows refreshed addresses when untouched and submits only an edited key', async () => {
@@ -242,81 +242,11 @@ it.each([
   expect(field.value).toBe(valid ? content : 'providers: {}\n');
   if (!valid) expect(host.querySelector('[role="alert"]')?.textContent).toContain('YAML');
   else {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     await act(async () => fileInput!.dispatchEvent(new Event('change', { bubbles: true })));
-    expect(confirm).toHaveBeenCalled();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    await click('取消');
     expect(read).toHaveBeenCalledTimes(1);
     expect(field.value).toBe(content);
   }
   expect(fetchMock).not.toHaveBeenCalled();
-});
-
-
-describe('resident update retries', () => {
-  async function setup(failure: number | 'network') {
-    const requests: Array<{ body: unknown; key: string | null }> = [];
-    const detail = { id: 'example', name: 'Example', framework: 'codex', status: 'running', version: 1,
-      resident: { combination: { agents: {} } } };
-    client.setQueryData(['environment', 'example'], detail);
-    client.setQueryData(['omp', 'configs'], [
-      { id: 'a', name: 'Config A', version: 1 },
-      { id: 'b', name: 'Config B', version: 1 },
-    ]);
-    vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
-      if (path === '/v1/containers/example/runtime-update') {
-        requests.push({ body: JSON.parse(String(init?.body)), key: new Headers(init?.headers).get('Idempotency-Key') });
-        if (requests.length === 1) {
-          if (failure === 'network') throw new TypeError('connection lost');
-          return Response.json({ error: { code: 'REJECTED', message: 'update rejected' } }, { status: failure });
-        }
-        return Response.json({ ...detail, version: 2 }, { status: 202 });
-      }
-      if (path === '/v1/containers/example') return Response.json(detail);
-      throw new Error(`Unexpected request: ${path}`);
-    }));
-    await mount(<ContainerDetail id="example" />);
-    await click('维护');
-    await select('Config A（a）');
-    await act(async () => host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
-    return requests;
-  }
-
-  function picker() {
-    return host.querySelector<HTMLButtonElement>('[aria-label="整组更新的 OMP 配置"]')!;
-  }
-
-  async function select(label: string) {
-    await act(async () => picker().click());
-    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
-      .find((item) => item.textContent?.startsWith(label));
-    expect(option).toBeDefined();
-    await act(async () => option!.click());
-  }
-
-  it.each([400, 404, 409, 422])('allows a new selection and key after rejection (%s)', async (status) => {
-    const requests = await setup(status);
-    await click('更新整组');
-    expect(picker().disabled).toBe(false);
-    await select('Config B（b）');
-    await click('更新整组');
-    expect(requests.map((request) => request.body)).toEqual([
-      { revision: 1, maintenance: false, ompConfigId: 'a' },
-      { revision: 1, maintenance: false, ompConfigId: 'b' },
-    ]);
-    expect(requests[0].key).toBeTruthy();
-    expect(requests[1].key).not.toBe(requests[0].key);
-  });
-
-  it.each(['network', 408, 500] as const)('locks the selection and reuses the original request after %s', async (failure) => {
-    const requests = await setup(failure);
-    await click('更新整组');
-    expect(picker().disabled).toBe(true);
-    expect(picker().textContent).toContain('Config A（a）');
-    expect(host.textContent).toContain('更新结果未知');
-    await click('重试同一次更新');
-    expect(requests).toHaveLength(2);
-    expect(requests[1]).toEqual(requests[0]);
-    expect(requests[0].key).toBeTruthy();
-    expect(picker().disabled).toBe(false);
-  });
 });

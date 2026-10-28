@@ -131,14 +131,14 @@ export function GatewayUpstreamsTab() {
                         className="btn btn-ghost btn-small"
                         onClick={() => setEditing(group)}
                       >
-                        编辑
+                        <Icon name="edit" size={14} /> 编辑
                       </button>
                       <button
                         type="button"
                         className="btn btn-ghost btn-small"
                         onClick={() => setProbing(group)}
                       >
-                        <Icon name="search" /> 探测
+                        <Icon name="search" size={14} /> 探测
                       </button>
                       <button
                         type="button"
@@ -148,7 +148,7 @@ export function GatewayUpstreamsTab() {
                           setDeleting(group);
                         }}
                       >
-                        删除
+                        <Icon name="trash" size={14} /> 删除
                       </button>
                     </div>
                   </td>

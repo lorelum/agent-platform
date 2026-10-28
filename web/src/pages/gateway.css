@@ -16,7 +16,18 @@
 }
 
 .gateway-protocol {
-  font-weight: 500;
+  font-weight: 450;
+  color: var(--text);
+  white-space: nowrap;
+}
+.gateway-routes {
+  min-width: 820px;
+}
+.gateway-routes th:first-child {
+  width: 160px;
+}
+.gateway-routes td:first-child {
+  white-space: nowrap;
 }
 
 .gateway-address {

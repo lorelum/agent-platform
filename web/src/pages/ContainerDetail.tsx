@@ -1,10 +1,9 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '../api/client';
 import { ApiError, isRecord, withNetworkGuard } from '../api/client';
 import {
-  collectResidentFacts,
   getContainer,
   getContainerConfig,
   getContainerLogs,
@@ -12,10 +11,11 @@ import {
   releaseContainer,
   restartContainer,
   updateContainerConfig,
-  updateResidentCombination,
   wakeContainer,
-  listOmpConfigs,
-  type OmpConfigProfile,
+  listProfiles,
+  gatewayConfig,
+  gatewayUpstreams,
+  getCatalogActivationStatus,
 } from '../api/endpoints';
 import {
   CopyButton,
@@ -33,17 +33,16 @@ import {
   useUnsavedChanges,
 } from '../ui';
 import { OmpApplyPanel } from './OmpApplyPanel';
+import { ActivateDialog, ActivationEvidence } from './CatalogActivateDialog';
 import { parseYaml } from '../yaml';
 import './environments.css';
 
-const TABS = ['overview', 'agents', 'runtime', 'diagnostics', 'maintenance'] as const;
+const TABS = ['overview', 'agents', 'diagnostics'] as const;
 type Tab = (typeof TABS)[number];
 const TAB_LABELS: Record<Tab, string> = {
   overview: '概览',
   agents: 'Agents',
-  runtime: '运行通道',
   diagnostics: '诊断',
-  maintenance: '维护',
 };
 type ConfirmAction = 'restart' | 'release' | 'purge';
 
@@ -142,12 +141,6 @@ export default function ContainerDetail({ id }: { id: string }) {
   }
 
   const transient = detail?.status === 'creating' || detail?.status === 'deleting';
-  const primary =
-    detail?.status === 'running' && detail.paseoUrl
-      ? { href: detail.paseoUrl }
-      : detail?.status === 'released'
-        ? { wake: true }
-        : null;
 
   return (
     <div className="page env-detail">
@@ -186,12 +179,7 @@ export default function ContainerDetail({ id }: { id: string }) {
           >
             <Icon name="refresh" size={14} className={detailQuery.isFetching ? 'spin' : undefined} /> 刷新
           </button>
-          {primary && 'href' in primary ? (
-            <a className="btn btn-primary" href={primary.href} target="_blank" rel="noreferrer">
-              打开 Paseo <Icon name="arrow-right" size={14} />
-            </a>
-          ) : null}
-          {primary && 'wake' in primary ? (
+          {detail?.status === 'released' ? (
             <button
               type="button"
               className="btn btn-primary"
@@ -258,9 +246,7 @@ export default function ContainerDetail({ id }: { id: string }) {
             </>
           ) : null}
           {tab === 'agents' ? <AgentsTab detail={detail} /> : null}
-          {tab === 'runtime' ? <RuntimeTab detail={detail} /> : null}
           {tab === 'diagnostics' ? <DiagnosticsTab id={id} detail={detail} /> : null}
-          {tab === 'maintenance' ? <MaintenanceTab detail={detail} /> : null}
         </div>
       )}
 
@@ -311,6 +297,7 @@ function Overview({
   const canRelease =
     detail.status !== 'creating' && detail.status !== 'released' && detail.status !== 'deleting';
   const canPurge = detail.status === 'released';
+  const nativeAddress = detail.paseoUrl ? `tcp://${new URL(detail.paseoUrl).hostname}:443` : null;
   return (
     <>
       <section className="card">
@@ -326,13 +313,12 @@ function Overview({
           </Field>
           <Field label="失败原因">{detail.failureReason ? statusLabel(detail.failureReason) : '—'}</Field>
           <Field label="原生入口">
-            {detail.paseoUrl ? (
-              <a href={detail.paseoUrl} target="_blank" rel="noreferrer">
-                打开 Paseo
-              </a>
-            ) : (
-              <span className="muted">未配置入口</span>
-            )}
+            {nativeAddress ? (
+              <span className="env-native-address">
+                <span className="mono">{nativeAddress}</span>
+                <CopyButton value={nativeAddress} label="复制原生连接地址" />
+              </span>
+            ) : <span className="muted">未配置入口</span>}
           </Field>
         </div>
       </section>
@@ -401,103 +387,23 @@ function AgentsTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
           <Field label="基座">
             {combination ? `${combination.base.repository}@${combination.base.tag}` : '—'}
           </Field>
-          <Field label="OMP 快照">
-            {detail.omp ? `${detail.omp.configId} · v${detail.omp.version}` : '—'}
-          </Field>
         </div>
-        {detail.omp ? (
-          <details className="env-disclosure">
-            <summary>OMP 快照校验信息</summary>
-            <div className="env-disclosure-body">
-              <Field label="应用时间（UTC）">
-                <span className="mono">{detail.omp.appliedAt}</span>
-              </Field>
-              <Field label="config SHA-256">
-                <span className="mono">{detail.omp.configSHA256}</span>
-              </Field>
-              <Field label="models SHA-256">
-                <span className="mono">{detail.omp.modelsSHA256}</span>
-              </Field>
-            </div>
-          </details>
-        ) : null}
       </section>
-      <OmpApplyPanel detail={detail} />
+      {detail.agents?.includes('codex') ? <CodexApplyPanel key={detail.id} detail={detail} /> : null}
+      {detail.agents?.includes('omp') || detail.omp ? <OmpApplyPanel detail={detail} /> : null}
     </>
   );
 }
 
-function RuntimeTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
-  const runtime = detail.runtime;
-  return (
-    <>
-      <section className="card">
-        <div className="section-head">
-          <h3>IPC 通道</h3>
-          <span className="muted">healthy 只表示控制面通道可用，不表示推理可用。</span>
-        </div>
-        {runtime ? (
-          <div className="env-facts">
-            <Field label="状态">
-              <StatusBadge value={runtime.state} />
-            </Field>
-            <Field label="传输">{runtime.transport}</Field>
-            <Field label="运行实例">
-              <span className="mono">{runtime.runtimeInstanceId ?? '—'}</span>
-            </Field>
-            <Field label="版本">{runtime.runtimeVersion ?? '—'}</Field>
-            <Field label="Pod UID">
-              <span className="mono">{runtime.podUID ?? '—'}</span>
-            </Field>
-            <Field label="最近心跳">{runtime.lastHeartbeatAt ?? '—'}</Field>
-            <Field label="最近失败分类">
-              {runtime.lastErrorClass ? statusLabel(runtime.lastErrorClass) : '—'}
-            </Field>
-          </div>
-        ) : (
-          <p className="muted">没有 IPC 快照（本地 stdio 形态或尚未注册）。</p>
-        )}
-      </section>
-
-      <section className="card">
-        <div className="section-head">
-          <h3>原生入口</h3>
-        </div>
-        {detail.paseoUrl ? (
-          <>
-            <div className="env-native-host">
-              <span className="mono">{detail.paseoUrl}</span>
-              {detail.status === 'running' ? (
-                <a
-                  className="btn btn-small btn-primary"
-                  href={detail.paseoUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  打开 Paseo <Icon name="arrow-right" size={13} />
-                </a>
-              ) : (
-                <span className="muted">running 后可打开</span>
-              )}
-            </div>
-            <p className="muted">Paseo 与模型交互需在原生端验证；控制面不管理会话。</p>
-          </>
-        ) : (
-          <p className="muted">部署未配置 Paseo 入口。控制面不推测外部地址。</p>
-        )}
-      </section>
-    </>
-  );
-}
 
 function DiagnosticsTab({ id, detail }: { id: string; detail: Schemas['ContainerDetail'] }) {
-  const [tailInput, setTailInput] = useState('200');
+  const [tailInput, setTailInput] = useState('20');
   const [tail, setTail] = useState<number | null>(null);
   const [auto, setAuto] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const logsQuery = useQuery({
     queryKey: ['environment-logs', id, tail],
-    queryFn: () => withNetworkGuard(() => getContainerLogs(id, tail ?? 200)),
+    queryFn: () => withNetworkGuard(() => getContainerLogs(id, tail ?? 20)),
     enabled: tail !== null,
     retry: false,
     refetchInterval: auto && tail !== null ? 30000 : false,
@@ -520,7 +426,6 @@ function DiagnosticsTab({ id, detail }: { id: string; detail: Schemas['Container
       <section className="card">
         <div className="section-head">
           <h3>日志</h3>
-          <span className="muted">按 tail 拉取；自动刷新只在页面可见时运行。</span>
         </div>
         <form
           className="env-log-toolbar"
@@ -529,32 +434,27 @@ function DiagnosticsTab({ id, detail }: { id: string; detail: Schemas['Container
             loadLogs();
           }}
         >
-          <label className="env-inline-note">
-            tail
-            <input
-              type="number"
-              min={1}
-              max={10000}
-              value={tailInput}
-              onChange={(event) => setTailInput(event.target.value)}
-              aria-label="日志行数"
-            />
+          <label className="env-log-count">
+            <span>最近行数</span>
+            <input type="number" min={1} max={10000} value={tailInput}
+              onChange={(event) => setTailInput(event.target.value)} aria-label="日志行数" />
           </label>
           <button type="submit" className="btn btn-small" disabled={logsQuery.isFetching}>
             <Icon name="refresh" size={14} className={logsQuery.isFetching ? 'spin' : undefined} />
             {logsQuery.isFetching ? '读取中…' : tail === null ? '读取日志' : '刷新日志'}
           </button>
-          <label className="confirm-check">
-            <input type="checkbox" checked={auto} onChange={(event) => setAuto(event.target.checked)} /> 每 30
-            秒
-          </label>
+          <div className="env-log-refresh">
+            <SelectMenu ariaLabel="日志刷新频率" value={auto ? '30' : 'manual'}
+              onChange={(value) => setAuto(value === '30')}
+              options={[{ value: 'manual', label: '手动刷新' }, { value: '30', label: '每 30 秒刷新' }]} />
+          </div>
           {formError !== null ? <span className="env-form-error">{formError}</span> : null}
         </form>
         <ErrorBanner error={logsQuery.error} />
         {logsQuery.data !== undefined ? (
           <pre className="env-log">{logsQuery.data === '' ? '（空日志）' : logsQuery.data}</pre>
         ) : (
-          <p className="muted">尚未读取。</p>
+          <div className="env-log-empty"><Icon name="code" size={20} /><span>读取日志后在此显示</span></div>
         )}
       </section>
 
@@ -562,7 +462,6 @@ function DiagnosticsTab({ id, detail }: { id: string; detail: Schemas['Container
         <div className="section-head">
           <h3>资源事实</h3>
         </div>
-        <p className="muted">仅在需要核对对象、卷与身份时展开；不参与日常操作。</p>
         <ResidentFacts detail={detail} />
       </section>
     </>
@@ -614,183 +513,46 @@ function ResidentFacts({ detail }: { detail: Schemas['ContainerDetail'] }) {
   );
 }
 
-function MaintenanceTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
-  const queryClient = useQueryClient();
-  const [busy, setBusy] = useState(false);
-  const [confirmed, setConfirmed] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [ompConfigId, setOmpConfigId] = useState('');
-  const resident = detail.resident;
-  const maintenance = resident?.combination === undefined;
-  const pending = useRef<{
-    revision: number;
-    maintenance: boolean;
-    ompConfigId?: string;
-    key: string;
-  } | null>(null);
-  const ompQuery = useQuery({
-    queryKey: ['omp', 'configs'],
-    queryFn: async () => (await withNetworkGuard(listOmpConfigs)).items,
+function CodexApplyPanel({ detail }: { detail: Schemas['ContainerDetail'] }) {
+  const [profileId, setProfileId] = useState('');
+  const [operationId, setOperationId] = useState<string>();
+  const profiles = useQuery({
+    queryKey: ['catalog', 'profiles', 'codex'],
+    queryFn: async () => (await withNetworkGuard(listProfiles)).items.filter((item) => item.framework === 'codex'),
     retry: false,
   });
-
-  async function collect() {
-    setBusy(true);
-    setError(null);
-    try {
-      await withNetworkGuard(() => collectResidentFacts(detail.id));
-      setNotice('已登记可核实事实；未修改 Pod。');
-      void queryClient.invalidateQueries({ queryKey: ['environment', detail.id] });
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function update() {
-    if (busy) return;
-    const operation = pending.current ?? {
-      revision: detail.version,
-      maintenance,
-      ...(ompConfigId.trim() === '' ? {} : { ompConfigId }),
-      key: crypto.randomUUID(),
-    };
-    pending.current = operation;
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      await withNetworkGuard(() =>
-        updateResidentCombination(
-          detail.id,
-          {
-            revision: operation.revision,
-            maintenance: operation.maintenance,
-            ...(operation.ompConfigId === undefined ? {} : { ompConfigId: operation.ompConfigId }),
-          },
-          operation.key,
-        ),
-      );
-      pending.current = null;
-      setConfirmed(false);
-      setOmpConfigId('');
-      setNotice('完整目标已保存；后台按该目标替换，released 保持零副本。失败不自动回滚。');
-      void queryClient.invalidateQueries({ queryKey: ['environment', detail.id] });
-      void queryClient.invalidateQueries({ queryKey: ['environments'] });
-    } catch (err) {
-      setError(err);
-      // Admission rejections allow a corrected request; transport/server failures
-      // may have committed, so retain the original payload and idempotency key.
-      if (err instanceof ApiError && [400, 401, 403, 404, 409, 422].includes(err.status)) {
-        pending.current = null;
-        if (err.status === 409) {
-          void queryClient.invalidateQueries({ queryKey: ['environment', detail.id] });
-        }
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const ompConfigs: OmpConfigProfile[] = ompQuery.data ?? [];
-  const blocked =
-    !['running', 'released', 'failed'].includes(detail.status) || (maintenance && !resident?.legacyFacts);
-
+  const gateway = useQuery({ queryKey: ['gateway', 'config'], queryFn: () => withNetworkGuard(gatewayConfig), retry: false });
+  const upstreams = useQuery({ queryKey: ['gateway', 'upstreams'], queryFn: () => withNetworkGuard(gatewayUpstreams), retry: false });
+  const status = useQuery({
+    queryKey: ['catalog-activation', detail.id, operationId ?? 'latest'],
+    queryFn: () => withNetworkGuard(() => getCatalogActivationStatus(detail.id, operationId)),
+    retry: false,
+    refetchInterval: (query) => query.state.data?.status === 'activating' ? 2000 : false,
+    refetchIntervalInBackground: false,
+  });
+  const profile = profiles.data?.find((item) => item.id === (profileId || status.data?.profileId));
   return (
-    <section className="card">
+    <section className="card env-apply">
       <div className="section-head">
-        <h3>整组更新</h3>
-        <span className="muted">目标固定为控制面最新完整候选。</span>
-      </div>
-      <ErrorBanner error={error} />
-      {notice !== null ? <InfoBanner title="已保存目标">{notice}</InfoBanner> : null}
-      {pending.current !== null && !busy ? (
-        <InfoBanner title="更新结果未知">
-          配置选择已锁定；重试将复用原请求参数与幂等键，不会创建新的更新。
-        </InfoBanner>
-      ) : null}
-
-      <div className="env-facts">
-        <Field label="当前组合">
-          {resident?.combination
-            ? Object.entries(resident.combination.agents)
-                .map(([name, image]) => `${name}@${image.tag}`)
-                .join(' · ') || '—'
-            : '旧实例未切换'}
-        </Field>
-        <Field label="期望 revision">{detail.version}</Field>
-        <Field label="可操作状态">{statusLabel(detail.status)}</Field>
-      </div>
-
-      {maintenance ? (
-        <div className="env-lifecycle-group">
-          <p className="muted">
-            旧实例缺少拆分组合。先采集并核实资源事实，再执行显式维护切换；重启、唤醒不会自动替换。
-          </p>
-          <div className="row">
-            <button type="button" className="btn btn-small" onClick={() => void collect()} disabled={busy}>
-              <Icon name="download" size={14} /> 采集事实（不改 Pod）
-            </button>
-          </div>
-          {!resident?.legacyFacts ? <p className="muted">没有可核实的旧实例事实，暂不能切换。</p> : null}
-        </div>
-      ) : null}
-
-      <div className="form-field">
-        <span>OMP 配置（可选）</span>
-        {ompQuery.isPending ? <Loading label="读取 OMP 配置…" /> : null}
-        {ompQuery.data ? (
-          <SelectMenu
-            ariaLabel="整组更新的 OMP 配置"
-            disabled={busy || pending.current !== null}
-            value={ompConfigId}
-            onChange={setOmpConfigId}
-            placeholder={
-              detail.omp === undefined ? '不选择（保持当前集合）' : `保持当前快照（${detail.omp.configId}）`
-            }
-            searchable
-            searchPlaceholder="搜索名称或 ID"
-            options={[
-              detail.omp === undefined
-                ? { value: '', label: '不选择（保持当前集合，不加装 OMP）' }
-                : {
-                    value: '',
-                    label: `保持当前快照（${detail.omp.configId}）`,
-                    note: `v${detail.omp.version}`,
-                  },
-              ...ompConfigs.map((config) => ({
-                value: config.id,
-                label: `${config.name}（${config.id}）`,
-                note: `v${config.version}`,
-              })),
-            ]}
-          />
-        ) : null}
-        <span className="muted">选择配置会固定该版内容；Codex-only 实例由此加装 OMP。</span>
-      </div>
-
-      <label className="confirm-check">
-        <input
-          type="checkbox"
-          checked={confirmed}
-          disabled={busy}
-          onChange={(event) => setConfirmed(event.target.checked)}
-        />
-        接受维护窗口内的中断、运行内容变化及无自动回滚。
-      </label>
-      <div className="row">
-        <button
-          type="button"
-          className="btn btn-danger"
-          onClick={() => void update()}
-          disabled={busy || !confirmed || blocked}
-        >
-          <Icon name={busy ? 'refresh' : 'refresh'} size={14} className={busy ? 'spin' : undefined} />
-          {pending.current ? '重试同一次更新' : maintenance ? '维护切换到拆分组合' : '更新整组'}
+        <h3>Codex 模型目录</h3>
+        <button type="button" className="btn btn-ghost btn-small" onClick={() => void status.refetch()} disabled={status.isFetching}>
+          <Icon name="refresh" size={14} className={status.isFetching ? 'spin' : undefined} /> 刷新状态
         </button>
       </div>
+      <ErrorBanner error={profiles.error} />
+      <ActivationEvidence status={status.data} loading={status.isPending} error={status.error} />
+      <div className="form-field">
+        <span>目标模型目录</span>
+        <SelectMenu ariaLabel="选择 Codex 模型目录" value={profile?.id ?? profileId} onChange={setProfileId}
+          placeholder="选择模型目录" searchable
+          options={(profiles.data ?? []).map((item) => ({ value: item.id, label: item.name, note: item.id }))} />
+      </div>
+      {profile ? (
+        <ActivateDialog key={profile.id} embedded profile={profile} targetContainer={detail}
+          upstream={gateway.data?.upstreamBaseURL ?? null} upstreamFailed={gateway.isError}
+          activeAlias={upstreams.data?.activeAlias ?? null} onAccepted={setOperationId}
+          onCancel={() => void status.refetch()} />
+      ) : null}
     </section>
   );
 }
@@ -809,7 +571,7 @@ function ExpectedConfigCard({ id }: { id: string }) {
   });
   const current = configQuery.data;
   const text = draft?.text ?? (current?.config == null ? '' : JSON.stringify(current.config, null, 2));
-  useUnsavedChanges(draft !== null);
+  const unsavedChanges = useUnsavedChanges(draft !== null);
 
   async function save() {
     if (draft === null || busy) return;
@@ -854,6 +616,7 @@ function ExpectedConfigCard({ id }: { id: string }) {
 
   return (
     <section className="card">
+      {unsavedChanges}
       <div className="section-head">
         <div>
           <h3>附加配置</h3>
