@@ -141,6 +141,7 @@ func main() {
 		// TCP 部署态装配 Codex catalog 与 OMP 的 Pod 内激活；未装配时保留 Pod 并明确失败。
 		creator.SetCatalogReloader(codex.NewCatalogReloader(ipcManager))
 		creator.SetOMPConfigReloader(omp.NewConfigReloader(ipcManager))
+		creator.SetSkillsRuntime(ipcManager)
 	}
 
 	// 4. 只管理 TS runtime 进程 / IPC 通道，不订阅事件治理原生会话。

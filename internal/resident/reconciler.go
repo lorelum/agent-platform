@@ -236,6 +236,11 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, current storage.Conta
 		}
 		return
 	}
+	if err := r.creator.store.SettleWorkerContent(ctx, current.ID); err != nil {
+		r.logger.Error("settle content role", "container", current.ID, "err", err)
+		return
+	}
+	r.creator.checkInitialSkills(ctx, current.ID)
 	if result.Changed {
 		r.creator.audit("container.reconcile.repaired", "container:"+current.ID, map[string]any{"result": "repaired"})
 	}
@@ -260,6 +265,10 @@ func (r *Reconciler) reconcileReleased(ctx context.Context, current storage.Cont
 		default:
 			r.logger.Error("reconcile released container failed", "container", current.ID, "err", err)
 		}
+		return
+	}
+	if err := r.creator.store.SettleWorkerContent(ctx, current.ID); err != nil {
+		r.logger.Error("settle content role", "container", current.ID, "err", err)
 		return
 	}
 	if result.Changed {

@@ -112,7 +112,7 @@ func (c *Client) reconcile(ctx context.Context, spec WorkerSpec, configOnly bool
 		wantPVC := &bundle.PVCs[i]
 		pvc, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, wantPVC.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
-			if _, mounted := mountedRoles[defs[i].role]; mounted || configOnly {
+			if _, mounted := mountedRoles[defs[i].role]; mounted || configOnly || (defs[i].role == "worker-content" && !spec.WorkerContentPending) {
 				return result, fmt.Errorf("%w: pvc %s", ErrObjectNotFound, wantPVC.Name)
 			}
 			// First supply of a newly selected role (for example omp-state) on an

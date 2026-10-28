@@ -5,6 +5,7 @@ import { registerCodexOperations } from './agents/codex/index.js';
 import { registerOmpOperations } from './agents/omp/index.js';
 import { registerStatusHandlers } from './handlers/status.js';
 import { IpcServer } from './ipc/index.js';
+import { registerSkillsOperations } from './skills/index.js';
 
 const VERSION = '0.1.0';
 const DEFAULT_TCP_PORT = 4600;
@@ -66,6 +67,7 @@ server.tokenProvider = () => {
 };
 registerCodexOperations(server);
 registerOmpOperations(server);
+registerSkillsOperations(server);
 const boundPort = await server.listen(port);
 process.stderr.write(`[runtime] ipc listening on :${boundPort}（instance ${server.info.runtimeInstanceId}）\n`);
 await server.runUntilClosed();

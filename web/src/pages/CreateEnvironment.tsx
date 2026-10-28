@@ -2,8 +2,8 @@ import { useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQueryClient, useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../api/client';
-import { ApiError, isRecord, withNetworkGuard } from '../api/client';
-import { createContainer, getResidentCandidate, listOmpConfigs, listProfiles } from '../api/endpoints';
+import { ApiError, authedFetch, readJson, isRecord, withNetworkGuard } from '../api/client';
+import { createContainer, getResidentCandidate, listOmpConfigs, listProfiles, listSkillTemplates } from '../api/endpoints';
 import { ErrorBanner, Icon, InfoBanner, Loading, SelectMenu, YamlEditor, useUnsavedChanges } from '../ui';
 import { parseYaml } from '../yaml';
 import './environments.css';
@@ -29,6 +29,14 @@ export default function CreateEnvironment() {
   const [showMore, setShowMore] = useState(false);
   const [resourcesText, setResourcesText] = useState(RESOURCES_TEMPLATE);
   const [configText, setConfigText] = useState('');
+  const [skillTemplateId, setSkillTemplateId] = useState('');
+  const [skillConfirmed, setSkillConfirmed] = useState('');
+  const skillTemplates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates });
+  const skillPreview = useQuery({
+    queryKey: ['initial-skills-preview', skillTemplateId],
+    enabled: !!skillTemplateId,
+    queryFn: async () => readJson<Schemas['SkillsPreview']>(await authedFetch(`/v1/skill-templates/${skillTemplateId}/preview`, { method: 'POST' })),
+  });
   const [formError, setFormError] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [uncertain, setUncertain] = useState(false);
@@ -80,6 +88,8 @@ export default function CreateEnvironment() {
     if (needsOmp && ompConfigId === '') return setFormError('选择 OMP 时必须指定一份 OMP 配置。');
     if (!candidateQuery.data || agents.some((agent) => !candidateQuery.data.agents[agent]))
       return setFormError('当前运行组合未包含所选 Agent。');
+    if (skillTemplateId && (!skillPreview.data || skillConfirmed !== skillPreview.data.confirmation))
+      return setFormError('请确认首次 Skills 的准确目录与内容；变更后需刷新重新确认。');
 
     const resourcesParsed = parseYaml(resourcesText);
     if (resourcesParsed.error !== null) return setFormError(`resources：${resourcesParsed.error}`);
@@ -105,6 +115,10 @@ export default function CreateEnvironment() {
     if (needsOmp) request.ompConfigId = ompConfigId;
     if (hasCodex && profileId !== '') request.catalogProfileId = profileId;
     if (config !== undefined) request.config = config;
+    if (skillTemplateId && skillPreview.data) {
+      request.skillTemplateId = skillTemplateId;
+      request.skillConfirmation = skillPreview.data.confirmation;
+    }
 
     void (async () => {
       busyRef.current = true;
@@ -256,6 +270,20 @@ export default function CreateEnvironment() {
         </button>
         {showMore ? (
           <div className="stack">
+            <label className="form-field">
+              <span>首次 Skills 组模板（可选）</span>
+              <select aria-label="首次 Skills 模板" value={skillTemplateId} onChange={(event) => { setSkillTemplateId(event.target.value); setSkillConfirmed(''); setTouched(true); }}>
+                <option value="">不注入</option>
+                {skillTemplates.data?.items.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
+              </select>
+            </label>
+            <ErrorBanner error={skillTemplates.error ?? skillPreview.error} />
+            {skillTemplateId && skillPreview.data ? <div>
+              <p>首次注入目录：{skillPreview.data.replace.join('、') || '空模板'}。内容摘要：<code>{skillPreview.data.snapshot.digest}</code></p>
+              <p>整目录覆盖同名内容及本地修改；创建受理后固定内容。资源就绪与装配结果分别显示，失败/未知不自动重放。不主动 Reload。</p>
+              <label><input type="checkbox" checked={skillConfirmed === skillPreview.data.confirmation} onChange={(event) => setSkillConfirmed(event.target.checked ? skillPreview.data!.confirmation : '')} />确认此首次内容与覆盖语义</label>
+              <button type="button" className="btn btn-small" onClick={() => { setSkillConfirmed(''); void skillPreview.refetch(); }}>刷新预览</button>
+            </div> : null}
             <label className="form-field">
               <span>CPU 与内存资源</span>
               <YamlEditor

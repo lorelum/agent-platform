@@ -116,6 +116,14 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/omp-configs/{configID}/export", s.requireAuth(methodHandler("GET", s.handleExportOMPConfig)))
 	s.mux.Handle("/v1/containers/{containerID}/runtime-update", s.requireAuth(methodHandler("POST", s.handleUpdateResident)))
 	s.mux.Handle("/v1/containers/{containerID}/facts", s.requireAuth(methodHandler("POST", s.handleCollectResidentFacts)))
+	s.mux.Handle("/v1/skills", s.requireAuth(methodHandler("GET", s.handleListSkills)))
+	s.mux.Handle("/v1/skills/{skillID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleSkill, "PUT": s.handleSkill, "DELETE": s.handleSkill})))
+	s.mux.Handle("/v1/skill-imports/{action}", s.requireAuth(methodHandler("POST", s.handleSkillImport)))
+	s.mux.Handle("/v1/skill-templates", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleSkillTemplates, "POST": s.handleSkillTemplates})))
+	s.mux.Handle("/v1/skill-templates/{templateID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"PUT": s.handleSkillTemplate, "DELETE": s.handleSkillTemplate})))
+	s.mux.Handle("/v1/skill-templates/{templateID}/preview", s.requireAuth(methodHandler("POST", s.handleInitialSkillsPreview)))
+	s.mux.Handle("/v1/containers/{containerID}/skills", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleContainerSkills, "POST": s.handleContainerSkills})))
+	s.mux.Handle("/v1/containers/{containerID}/skills/{action}", s.requireAuth(methodHandler("POST", s.handleContainerSkills)))
 	s.mux.Handle("/v1/containers", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListContainers, http.MethodPost: s.handleCreateContainer})))
 	s.mux.Handle("/v1/containers/{containerID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainer, http.MethodPost: s.handleRestart, http.MethodDelete: s.handlePurge})))
 	s.mux.Handle("/v1/containers/{containerID}/release", s.requireAuth(methodHandler("POST", s.handleRelease)))
@@ -287,13 +295,15 @@ func containerAgents(refsJSON string) []string {
 }
 
 type createContainerRequest struct {
-	Name             string          `json:"name"`
-	Framework        string          `json:"framework,omitempty"`
-	Agents           []string        `json:"agents,omitempty"`
-	OMPConfigID      string          `json:"ompConfigId,omitempty"`
-	Resources        json.RawMessage `json:"resources,omitempty"`
-	Config           json.RawMessage `json:"config,omitempty"`
-	CatalogProfileID string          `json:"catalogProfileId,omitempty"`
+	Name              string          `json:"name"`
+	Framework         string          `json:"framework,omitempty"`
+	Agents            []string        `json:"agents,omitempty"`
+	OMPConfigID       string          `json:"ompConfigId,omitempty"`
+	Resources         json.RawMessage `json:"resources,omitempty"`
+	Config            json.RawMessage `json:"config,omitempty"`
+	CatalogProfileID  string          `json:"catalogProfileId,omitempty"`
+	SkillTemplateID   string          `json:"skillTemplateId,omitempty"`
+	SkillConfirmation string          `json:"skillConfirmation,omitempty"`
 }
 
 func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
@@ -318,6 +328,7 @@ func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 	}
 	container, _, err := s.creator.Submit(r.Context(), resident.CreateRequest{
 		Name: req.Name, Framework: req.Framework, Agents: req.Agents, OMPConfigID: req.OMPConfigID,
+		SkillTemplateID: req.SkillTemplateID, SkillConfirmation: req.SkillConfirmation,
 		ResourcesJSON: rawOrEmpty(req.Resources), ConfigJSON: rawOrEmpty(req.Config), CatalogProfileID: req.CatalogProfileID, IdempotencyKey: key, RequestHash: hash,
 	})
 	if err != nil {

@@ -4,6 +4,149 @@
  */
 
 export interface paths {
+    "/v1/skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 当前完整 skills 内容库；保存不下发 */
+        get: operations["listSkills"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/skills/{skillID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                skillID: string;
+            };
+            cookie?: never;
+        };
+        get: operations["getSkill"];
+        put: operations["renameSkill"];
+        post?: never;
+        delete: operations["deleteSkill"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/skill-imports/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                action: "preview" | "import";
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 主动选择目录文件、ZIP/tgz 或公共 GitHub 仓库，识别 SKILL.md 后勾选。 HTTP JSON 上限24MiB，归档16MiB，展开32MiB/4096条目，单文件2MiB。 拒绝链接、特殊文件和路径越界，不执行脚本或安装依赖。 preview不保存会话；import重传内容、候选摘要及明确更新ID。 GitHub preview解析commit，import须使用返回的具体commit并复验摘要。 */
+        post: operations["importSkills"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/skill-templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listSkillTemplates"];
+        put?: never;
+        post: operations["createSkillTemplate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/skill-templates/{templateID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                templateID: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["updateSkillTemplate"];
+        post?: never;
+        delete: operations["deleteSkillTemplate"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/skill-templates/{templateID}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                templateID: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["previewInitialSkills"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerId}/skills/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["previewWorkerSkills"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerId}/skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        get: operations["getWorkerSkills"];
+        put?: never;
+        /** @description running且实际skills/inspect布局可用才受理。确认后整目录覆盖含同名非托管项及本地修改； 仅移除原托管或可能生效而本次未选目录。变化返回409要求重新确认。 受理固定内容，发IPC前登记准确责任。超时/断线unknown，不自动重发。 reload=true会中断已安装Codex/OMP未归档顶层会话，排除internal/background/parent-labelled； 不重启Paseo/Pod、不续跑；文件、Reload回执和实际采用分别表达。 */
+        post: operations["applyWorkerSkills"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/resident-candidate": {
         parameters: {
             query?: never;
@@ -846,6 +989,133 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        SkillFile: {
+            path: string;
+            /** @enum {integer} */
+            mode: 420 | 493;
+            /**
+             * Format: byte
+             * @description 完整字节；不执行
+             */
+            data: string;
+        };
+        SkillSource: {
+            /** @enum {string} */
+            kind: "upload" | "github";
+            /** @description 不含凭据的公共GitHub URL */
+            repository?: string;
+            commit?: string;
+            path?: string;
+        };
+        Skill: {
+            id: string;
+            name: string;
+            /** @description 创建后不可改 */
+            directory: string;
+            revision: number;
+            digest: string;
+            source: components["schemas"]["SkillSource"];
+        };
+        SkillList: {
+            items: components["schemas"]["Skill"][];
+        };
+        SkillImportRequest: {
+            files?: components["schemas"]["SkillFile"][];
+            /** Format: byte */
+            archive?: string;
+            /** @enum {string} */
+            format?: "zip" | "tgz";
+            repository?: string;
+            /** @description preview允许ref，import必须具体commit */
+            ref?: string;
+            selections?: {
+                path: string;
+                digest: string;
+                /** @description 更新必须明确原ID */
+                id?: string;
+                revision?: number;
+                name: string;
+                directory: string;
+            }[];
+        };
+        SkillImportPreview: {
+            source: components["schemas"]["SkillSource"];
+            candidates: {
+                path: string;
+                name: string;
+                digest: string;
+                files: number;
+                bytes: number;
+            }[];
+        };
+        SkillTemplateWrite: {
+            name: string;
+            /** @description 创建省略或0，更新必填当前revision */
+            revision?: number;
+            members: string[];
+        };
+        SkillTemplate: components["schemas"]["SkillTemplateWrite"] & {
+            id: string;
+            revision: number;
+        };
+        SkillSnapshot: {
+            templateId: string;
+            templateRevision: number;
+            digest: string;
+            members: {
+                id: string;
+                directory: string;
+                revision: number;
+                digest: string;
+            }[];
+        };
+        SkillsPreview: {
+            snapshot: components["schemas"]["SkillSnapshot"];
+            revision: number;
+            replace: string[];
+            remove: string[];
+            reload: boolean;
+            confirmation: string;
+        };
+        SkillsApplyRequest: {
+            templateId: string;
+            reload: boolean;
+            /** @description 注入必填对应预览摘要 */
+            confirmation?: string;
+        };
+        SkillsOperation: {
+            id: string;
+            digest: string;
+            /** @enum {string} */
+            status: "accepted" | "dispatched" | "completed" | "partial" | "unknown";
+            reload: boolean;
+            reason?: string;
+            items: {
+                directory: string;
+                /** @enum {string} */
+                action: "replace" | "remove";
+                /** @enum {string} */
+                status: "succeeded" | "failed" | "unknown";
+                reason?: string;
+            }[];
+            /** @description provider逐项Reload结果；incomplete表示回执超过帧而不能确认全量结果 */
+            native?: {
+                [key: string]: components["schemas"]["CatalogOutcome"] | {
+                    [key: string]: unknown;
+                } | boolean | string;
+            };
+        };
+        WorkerSkills: {
+            revision: number;
+            directories: string[];
+            operation?: components["schemas"]["SkillsOperation"];
+            initial?: {
+                id: string;
+                snapshot: components["schemas"]["SkillSnapshot"];
+                /** @enum {string} */
+                status: "accepted" | "dispatched" | "completed" | "failed" | "unknown" | "superseded";
+            };
+        };
         ErrorResponse: {
             error: components["schemas"]["Error"];
         };
@@ -1010,6 +1280,10 @@ export interface components {
             };
             /** @description 仅当 agents 含 codex 时可用。 */
             catalogProfileId?: string;
+            /** @description 可选首次skills模板；受理固定完整内容，资源就绪后只派发一次 */
+            skillTemplateId?: string;
+            /** @description 对应模板preview的确认摘要；变更须刷新，不自动重放未知初始化 */
+            skillConfirmation?: string;
         };
         ContainerOperationResponse: {
             containerId: string;
@@ -1564,6 +1838,325 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listSkills: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前内容元数据 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillList"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    getSkill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                skillID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前完整文件；不提供历史版本 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        skill: components["schemas"]["Skill"];
+                        files: components["schemas"]["SkillFile"][];
+                    };
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    renameSkill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                skillID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    name: string;
+                    revision: number;
+                };
+            };
+        };
+        responses: {
+            /** @description 显示名已改；安装目录不可改 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    deleteSkill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                skillID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 删除平台当前内容，不删除 worker 文件；模板引用时冲突 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    importSkills: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                action: "preview" | "import";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkillImportRequest"];
+            };
+        };
+        responses: {
+            /** @description preview返回候选和来源；import返回保存项 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillImportPreview"] | components["schemas"]["SkillList"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    listSkillTemplates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 模板不是 worker 实时绑定 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["SkillTemplate"][];
+                    };
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    createSkillTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkillTemplateWrite"];
+            };
+        };
+        responses: {
+            /** @description 模板已创建；成员安装目录必须唯一，空模板可用于清理 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillTemplate"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    updateSkillTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                templateID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkillTemplateWrite"];
+            };
+        };
+        responses: {
+            /** @description 更新模板，不下发；revision必须匹配 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillTemplate"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    deleteSkillTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                templateID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 删除模板，不改变 worker 或已受理内容 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    previewInitialSkills: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                templateID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 创建用确认；压缩640KiB、解压8MiB/1024文件及最终1MiB IPC帧约束 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillsPreview"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    previewWorkerSkills: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkillsApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description 准确覆盖/移除范围与内容确认摘要；不扫描Pod差异 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillsPreview"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    getWorkerSkills: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 最近操作、准确清理责任与首次初始化；不返回初始化内容包 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerSkills"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    applyWorkerSkills: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkillsApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description 已受理；GET查询，不因响应丢失自动再次注入 */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillsOperation"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
     getResidentCandidate: {
         parameters: {
             query?: never;

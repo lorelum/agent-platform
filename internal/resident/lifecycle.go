@@ -92,15 +92,17 @@ type OMPConfigReloader interface {
 // CreateRequest 是 HTTP 层解码后的创建请求。JSON 原文由调用方先规范化并
 // 计算 request hash，lifecycle 不接触 HTTP 类型。
 type CreateRequest struct {
-	Name             string
-	Framework        string
-	Agents           []string
-	OMPConfigID      string
-	ResourcesJSON    string
-	ConfigJSON       string
-	CatalogProfileID string
-	IdempotencyKey   string
-	RequestHash      string
+	Name              string
+	Framework         string
+	Agents            []string
+	OMPConfigID       string
+	ResourcesJSON     string
+	ConfigJSON        string
+	CatalogProfileID  string
+	IdempotencyKey    string
+	RequestHash       string
+	SkillTemplateID   string
+	SkillConfirmation string
 }
 
 type containerOperationLocks struct {
@@ -162,6 +164,7 @@ type Creator struct {
 	reloader    CatalogReloader
 	omp         *ompconfig.Service
 	ompReloader OMPConfigReloader
+	skills      SkillsRuntime
 	cfg         *config.Config
 	logger      *slog.Logger
 	ops         containerOperationLocks
@@ -295,7 +298,15 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (storage.Contai
 				return storage.Container{}, false, err
 			}
 		}
+		initialSkills, initialErr := c.prepareInitialSkills(ctx, req.SkillTemplateID, req.SkillConfirmation)
+		if initialErr != nil {
+			if cleanupErr := c.cleanupOMPSecret(ctx, id, secretCreated); cleanupErr != nil {
+				return storage.Container{}, false, errors.Join(initialErr, cleanupErr)
+			}
+			return storage.Container{}, false, initialErr
+		}
 		container := &storage.Container{ID: id, Name: req.Name, Framework: framework, Status: "creating", ResourcesJSON: req.ResourcesJSON, ConfigJSON: req.ConfigJSON, CatalogProfileID: req.CatalogProfileID, DesiredRevision: 0, ResidentAgents: agents, OMPConfig: ompInput}
+		container.InitialSkills = initialSkills
 		created, replay, err = c.store.CreateContainerIdempotent(ctx, container, req.IdempotencyKey, req.RequestHash, c.maxContainers())
 		if err == nil || replay {
 			if replay {
@@ -396,6 +407,10 @@ func (c *Creator) provisionLockedWithContext(parent context.Context, container s
 		c.fail(container.ID, "provision", err)
 		return
 	}
+	if err := c.store.SettleWorkerContent(parent, container.ID); err != nil {
+		c.fail(container.ID, "refs", err)
+		return
+	}
 
 	readyCtx, readyCancel := context.WithTimeout(parent, readyTimeout)
 	err = c.waiter.WaitReady(readyCtx, refs)
@@ -429,6 +444,7 @@ func (c *Creator) provisionLockedWithContext(parent context.Context, container s
 	}
 	c.clearFailureAudit(container.ID)
 	c.audit("container.create.running", "container:"+container.ID, map[string]any{"status": "running"})
+	c.checkInitialSkills(parent, container.ID)
 }
 
 // ActivateCatalogProfile asynchronously applies the desired Codex catalog in this Pod.
@@ -541,6 +557,10 @@ func (c *Creator) RetryRegister(ctx context.Context, container storage.Container
 		c.fail(container.ID, "provision", err)
 		return
 	}
+	if err := c.store.SettleWorkerContent(ctx, container.ID); err != nil {
+		c.logger.Error("settle content role", "container", container.ID, "err", err)
+		return
+	}
 	regCtx, cancel := context.WithTimeout(ctx, registerTimeout)
 	err = c.runtime.Register(regCtx, container.ID, refsFromStoredOrID(container, c.namespace()))
 	cancel()
@@ -562,6 +582,7 @@ func (c *Creator) RetryRegister(ctx context.Context, container storage.Container
 	}
 	c.clearFailureAudit(container.ID)
 	c.audit("container.register.recovered", "container:"+container.ID, map[string]any{"status": "running", "path": "light"})
+	c.checkInitialSkills(ctx, container.ID)
 }
 
 // workerSpec 是 provision 与 reconcile 的共同期望态入口（#111）：绑定
@@ -627,8 +648,10 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 	return k8s.WorkerSpec{
 		ExistingRefs: existingRefs,
 		ContainerID:  container.ID, Name: container.Name, Framework: container.Framework, Namespace: namespace,
-		Image:       k8s.ImageSpec{Repository: image.Repository, Tag: image.Tag},
-		AgentImages: agentImages,
+		Image:                k8s.ImageSpec{Repository: image.Repository, Tag: image.Tag},
+		AgentImages:          agentImages,
+		WorkerContent:        savedTarget.VolumeClaims["worker-content"] != "",
+		WorkerContentPending: savedTarget.WorkerContentPending,
 		Resources: k8s.ResourceSpec{
 			Requests: k8s.ResourceValues{CPU: resources.Requests.CPU, Memory: resources.Requests.Memory},
 			Limits:   k8s.ResourceValues{CPU: resources.Limits.CPU, Memory: resources.Limits.Memory},

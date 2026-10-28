@@ -36,6 +36,7 @@ import { OmpApplyPanel } from './OmpApplyPanel';
 import { ActivateDialog, ActivationEvidence } from './CatalogActivateDialog';
 import { parseYaml } from '../yaml';
 import './environments.css';
+import { SkillsPanel } from './SkillsPanel';
 
 const TABS = ['overview', 'agents', 'diagnostics'] as const;
 type Tab = (typeof TABS)[number];
@@ -391,6 +392,7 @@ function AgentsTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
       </section>
       {detail.agents?.includes('codex') ? <CodexApplyPanel key={detail.id} detail={detail} /> : null}
       {detail.agents?.includes('omp') || detail.omp ? <OmpApplyPanel detail={detail} /> : null}
+      <SkillsPanel id={detail.id} running={detail.status === 'running'} />
     </>
   );
 }

@@ -237,8 +237,16 @@ func TestLegacyFactsRequireExplicitMaintenanceSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved := residentTarget(t, got)
-	if got.Status != "released" || !reflect.DeepEqual(saved.VolumeClaims, refs.VolumeClaims) || saved.IdentitySecret != refs.IdentitySecret || saved.LegacyFacts.Image != refs.LegacyFacts.Image || saved.Combination.Base.Tag != "baseline-v3.0" {
+	expectedClaims := make(map[string]string, len(refs.VolumeClaims)+1)
+	for role, claim := range refs.VolumeClaims {
+		expectedClaims[role] = claim
+	}
+	expectedClaims["worker-content"] = "old-worker-content"
+	if got.Status != "released" || !reflect.DeepEqual(saved.VolumeClaims, expectedClaims) || saved.IdentitySecret != refs.IdentitySecret || saved.LegacyFacts.Image != refs.LegacyFacts.Image || saved.Combination.Base.Tag != "baseline-v3.0" {
 		t.Fatalf("maintenance lost facts or data: %+v", saved)
+	}
+	if !saved.WorkerContentPending {
+		t.Fatalf("new shared-content role settled before supply: %+v", saved)
 	}
 }
 

@@ -13,7 +13,7 @@
         "id": { "type": "integer" },
         "method": {
           "type": "string",
-          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config"],
+          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/apply"],
           "description": "Worker diagnostics and provider-specific configuration application only; no session governance or shared daemon restart. Results report independent file, discovery, directory and native reload observations, not inference availability."
         },
         "params": { "$ref": "#/definitions/params" }
@@ -51,6 +51,42 @@
     }
   ],
   "definitions": {
+    "skillsInspection": {
+      "description": "Read-only actual writable layout, installed providers and complete initialization receipt. No arbitrary paths. busy survives connection eviction.",
+      "type": "object",
+      "required": ["busy", "providers", "receipt"],
+      "properties": {
+        "busy": { "type": "boolean" },
+        "providers": { "type": "array", "items": { "enum": ["codex", "omp"] } },
+        "receipt": {
+          "type": ["object", "null"],
+          "properties": { "id": { "type": "string" }, "digest": { "type": "string" } },
+          "required": ["id", "digest"]
+        }
+      }
+    },
+    "skillsResult": {
+      "description": "Whole-directory replacements and exact removals only. Per-item failures remain cleanup responsibility. Native reload ACK is not skill adoption; zero-turn reload failures are preserved. oversized native results explicitly report incomplete, never silently truncate. Complete initialization receipt is durable before response.",
+      "type": "object",
+      "required": ["items", "native", "receipt"],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["directory", "action", "status"],
+            "properties": {
+              "directory": { "type": "string" },
+              "action": { "enum": ["replace", "remove"] },
+              "status": { "enum": ["succeeded", "failed", "unknown"] },
+              "reason": { "type": "string" }
+            }
+          }
+        },
+        "native": { "type": "object" },
+        "receipt": { "$ref": "#/definitions/skillsInspection/properties/receipt" }
+      }
+    },
     "catalogOutcome": {
       "type": "object",
       "required": ["status"],
@@ -109,6 +145,14 @@
     "params": {
       "type": "object",
       "properties": {
+        "package": {
+          "type": "string",
+          "description": "skills/apply only: base64(gzip(JSON directory/file manifest)); compressed <=640KiB, decompressed JSON <=8MiB, <=1024 regular files, each <=2MiB. File data is base64; mode 420/493, relative paths <=240 bytes. Complete JSON-RPC frame must remain below 1MiB. No chunks, links, shell, or arbitrary destination paths."
+        },
+        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA256 of exact decompressed manifest bytes." },
+        "initializationId": { "type": "string", "pattern": "^init-[0-9a-f]{24}$" },
+        "remove": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$" } },
+        "reload": { "type": "boolean", "description": "Explicitly reload all installed Codex/OMP eligible top-level sessions; no catalog model confirmation, process restart, turn replay or automatic retry." },
         "protocolVersion": { "type": "integer", "description": "hello 兼容性检查（严格相等）" },
         "token": { "type": "string", "description": "IPC token（仅 tcp 首帧 hello 携带；值不落日志/测试/文档——密钥红线）" },
         "catalogSHA256": {

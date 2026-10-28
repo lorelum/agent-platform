@@ -98,6 +98,10 @@ spec:
         {{- end }}
         - name: workspace
           mountPath: /workspace
+        {{- if .WorkerContent }}
+        - name: worker-content
+          mountPath: /var/lib/worker-content
+        {{- end }}
         {{- if .OMP }}
         # 一份 projected 卷同时交付 ConfigMap 的 config.yml 与实例 Secret 的
         # models.yml（无 subPath）；native 启动脚本在 /var/lib/omp-state 与
@@ -139,6 +143,11 @@ spec:
       - name: workspace
         persistentVolumeClaim:
           claimName: {{ .ID }}-workspace
+      {{- if .WorkerContent }}
+      - name: worker-content
+        persistentVolumeClaim:
+          claimName: {{ .ID }}-worker-content
+      {{- end }}
       {{- if .OMP }}
       - name: omp-config
         projected:
