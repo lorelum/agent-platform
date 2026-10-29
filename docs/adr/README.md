@@ -49,8 +49,7 @@
 | 0030 | [Codex catalog 采用定向目录刷新与原生 reload](./0030-targeted-codex-catalog-reload.md) | Accepted（2026-10-23，#322）；部分取代 0023/0029 的激活边界 |
 | 0031 | [OMP 原生双 YAML 采用 Secret-backed 模板与实例快照](./0031-omp-native-config-snapshots.md) | Accepted（2026-10-24，#321 已确认设计）；部分取代 0025/0029，沿用 0030 定向 reload |
 
-| 0032 | [Skills 当前内容与显式注入所有权](./0032-skills-explicit-injection.md) | Accepted（2026-10-29，#330/#334）；部分取代 0029 §7，实现待验收 |
-| 0033 | [共享 worker 内容使用独立持久卷角色](./0033-worker-content-volume.md) | Accepted（2026-10-29，#334）；沿用 0025/0029/0031，实现待验收 |
+| 0032 | [Skills 显式注入与持久化](./0032-skills-explicit-injection.md) | Accepted（2026-10-29，#330/#334）；部分取代 0029 §7，实现待验收 |
 ## 关联
 
 - 设计真源：飞书 AP-xx 系列（调研层决策，ADR 是其仓库内固化）

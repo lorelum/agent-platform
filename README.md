@@ -55,7 +55,7 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 - Reload 复用本地 Paseo 原生会话刷新，分别报告发现、逐会话结果和不完整状态；不依赖 catalog 模型确认，不重启共享 daemon、不换模型、不重放 turn。文件写入成功或 Reload 成功均不保证模型实际采用 Skill。操作期间不要并发创建、删除、归档会话。
 - 导入 HTTP 24 MiB，归档16 MiB，展开32 MiB/4096条目，单文件2 MiB；注入单包 gzip640 KiB、展开 JSON 8 MiB/1024文件，最终 IPC 仍限1 MiB。越限拒绝，不截断、分块或静默只取 `SKILL.md`。文件夹上传无法读取执行位，保存0644；归档保留普通执行位。勿导入凭据。
 
-隔离的最终镜像验证：`python workers/resident/test/skills-smoke.py <base-image> <codex-assets-image> <omp-assets-image> [--context desktop-linux]`。需要 Go 与 Docker；脚本创建唯一标记的临时镜像、卷和容器并清理，只使用离线协议模型夹具，不验证真实 LLM 推理。覆盖实际 HTTP→认证 IPC→完整文件、原生工具读 helper、定向 Reload、分页/作用域、历史/模型保留及独立新容器的内容恢复。设计边界见 [ADR 0032](docs/adr/0032-skills-explicit-injection.md) 与 [ADR 0033](docs/adr/0033-worker-content-volume.md)。
+隔离的最终镜像验证：`python workers/resident/test/skills-smoke.py <base-image> <codex-assets-image> <omp-assets-image> [--context desktop-linux]`。需要 Go 与 Docker；脚本创建唯一标记的临时镜像、卷和容器并清理，只使用离线协议模型夹具，不验证真实 LLM 推理。覆盖实际 HTTP→认证 IPC→完整文件、原生工具读 helper、定向 Reload、分页/作用域、历史/模型保留及独立新容器的内容恢复。设计边界见 [ADR 0032](docs/adr/0032-skills-explicit-injection.md)。
 
 
 ## 存储升级注意事项
