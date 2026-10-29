@@ -290,7 +290,7 @@ func (c *Creator) checkInitialSkills(ctx context.Context, id string) {
 				state.Initial.Status = "unknown"
 			}
 			if state.Operation != nil && state.Operation.ID == state.Initial.ID {
-				state.Operation.Status = state.Initial.Status
+				state.Operation.Status = "unknown"
 				state.Operation.Reason = "initialization-inspection-failed"
 			}
 			c.saveSkills(id, state)

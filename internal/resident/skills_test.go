@@ -273,43 +273,52 @@ func TestSkillsOrphanedManualOperationBecomesUnknownWithoutReplay(t *testing.T) 
 }
 
 func TestSkillsInitialInspectionErrorSettlesOperationWithoutReplay(t *testing.T) {
-	ctx := context.Background()
-	store := openLifecycleStore(t)
-	seedSkills(t, store)
-	creator := NewCreator(store, nil, nil, nil, nil, nil)
-	preview, err := creator.InitialSkillsPreview(ctx, "selected")
-	if err != nil {
-		t.Fatal(err)
-	}
-	initial, err := creator.prepareInitialSkills(ctx, "selected", preview.Confirmation)
-	if err != nil {
-		t.Fatal(err)
-	}
-	seedSkillsWorker(t, store, "inspection-error", initial)
-	state, err := store.GetContainerSkills(ctx, "inspection-error")
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.Initial.Status = "dispatched"
-	state.Directories = []string{"demo"}
-	state.Operation = &storage.SkillOperation{ID: initial.ID, Status: "dispatched", Items: []storage.SkillOutcome{{Directory: "demo", Action: "replace", Status: "unknown"}}}
-	if err = store.SetContainerSkills(ctx, "inspection-error", state, state.Revision); err != nil {
-		t.Fatal(err)
-	}
-	runtime := &controlledSkillsRuntime{inspectionError: &workerops.RPCError{Code: -32601, Message: "unavailable"}}
-	creator.SetSkillsRuntime(runtime)
-	creator.checkInitialSkills(ctx, "inspection-error")
-	runtime.inspectionError = nil
-	creator.checkInitialSkills(ctx, "inspection-error")
-	state, err = store.GetContainerSkills(ctx, "inspection-error")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if state.Initial.Status != "unknown" || state.Operation.Status != "unknown" || state.Operation.Reason == "" || runtime.calls != 0 {
-		t.Fatalf("initial recovery did not settle without replay: initial=%s operation=%+v apply_calls=%d", state.Initial.Status, state.Operation, runtime.calls)
-	}
-	if len(state.Directories) != 1 || state.Directories[0] != "demo" {
-		t.Fatalf("lost cleanup responsibility: %+v", state.Directories)
+	for _, pending := range []string{"accepted", "dispatched"} {
+		t.Run(pending, func(t *testing.T) {
+			ctx := context.Background()
+			store := openLifecycleStore(t)
+			seedSkills(t, store)
+			creator := NewCreator(store, nil, nil, nil, nil, nil)
+			preview, err := creator.InitialSkillsPreview(ctx, "selected")
+			if err != nil {
+				t.Fatal(err)
+			}
+			initial, err := creator.prepareInitialSkills(ctx, "selected", preview.Confirmation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedSkillsWorker(t, store, "inspection-error", initial)
+			state, err := store.GetContainerSkills(ctx, "inspection-error")
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.Initial.Status = pending
+			state.Directories = []string{"demo"}
+			state.Operation = &storage.SkillOperation{ID: initial.ID, Status: pending, Items: []storage.SkillOutcome{{Directory: "demo", Action: "replace", Status: "unknown"}}}
+			if err = store.SetContainerSkills(ctx, "inspection-error", state, state.Revision); err != nil {
+				t.Fatal(err)
+			}
+			runtime := &controlledSkillsRuntime{inspectionError: &workerops.RPCError{Code: -32601, Message: "unavailable"}}
+			creator.SetSkillsRuntime(runtime)
+			creator.checkInitialSkills(ctx, "inspection-error")
+			runtime.inspectionError = nil
+			creator.checkInitialSkills(ctx, "inspection-error")
+			state, err = store.GetContainerSkills(ctx, "inspection-error")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantInitial := "unknown"
+			if pending == "accepted" {
+				wantInitial = "failed"
+			}
+			if state.Initial.Status != wantInitial || state.Operation.Status != "unknown" || state.Operation.Reason != "initialization-inspection-failed" || runtime.calls != 0 {
+				t.Fatalf("initial recovery did not settle without replay: initial=%s operation=%+v apply_calls=%d", state.Initial.Status, state.Operation, runtime.calls)
+			}
+			if len(state.Directories) != 1 || state.Directories[0] != "demo" {
+				t.Fatalf("lost cleanup responsibility: %+v", state.Directories)
+			}
+
+		})
 	}
 }
 
