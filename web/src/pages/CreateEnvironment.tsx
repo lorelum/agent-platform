@@ -89,7 +89,7 @@ export default function CreateEnvironment() {
     if (!candidateQuery.data || agents.some((agent) => !candidateQuery.data.agents[agent]))
       return setFormError('当前运行组合未包含所选 Agent。');
     if (skillTemplateId && (!skillPreview.data || skillConfirmed !== skillPreview.data.confirmation))
-      return setFormError('请确认首次 Skills 的准确目录与内容；变更后需刷新重新确认。');
+      return setFormError('请确认所选 Skill 模板。');
 
     const resourcesParsed = parseYaml(resourcesText);
     if (resourcesParsed.error !== null) return setFormError(`resources：${resourcesParsed.error}`);
@@ -271,17 +271,16 @@ export default function CreateEnvironment() {
         {showMore ? (
           <div className="stack">
             <label className="form-field">
-              <span>首次 Skills 组模板（可选）</span>
-              <select aria-label="首次 Skills 模板" value={skillTemplateId} onChange={(event) => { setSkillTemplateId(event.target.value); setSkillConfirmed(''); setTouched(true); }}>
+              <span>Skill 模板（可选）</span>
+              <select aria-label="Skill 模板" value={skillTemplateId} onChange={(event) => { setSkillTemplateId(event.target.value); setSkillConfirmed(''); setTouched(true); }}>
                 <option value="">不注入</option>
                 {skillTemplates.data?.items.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
               </select>
             </label>
             <ErrorBanner error={skillTemplates.error ?? skillPreview.error} />
             {skillTemplateId && skillPreview.data ? <div>
-              <p>首次注入目录：{skillPreview.data.replace.join('、') || '空模板'}。内容摘要：<code>{skillPreview.data.snapshot.digest}</code></p>
-              <p>整目录覆盖同名内容及本地修改；创建受理后固定内容。资源就绪与装配结果分别显示，失败/未知不自动重放。不主动 Reload。</p>
-              <label><input type="checkbox" checked={skillConfirmed === skillPreview.data.confirmation} onChange={(event) => setSkillConfirmed(event.target.checked ? skillPreview.data!.confirmation : '')} />确认此首次内容与覆盖语义</label>
+              <p className="muted">注入目录：{skillPreview.data.replace.join('、') || '无'}</p>
+              <label><input type="checkbox" checked={skillConfirmed === skillPreview.data.confirmation} onChange={(event) => setSkillConfirmed(event.target.checked ? skillPreview.data!.confirmation : '')} />确认注入并覆盖同名 Skill</label>
               <button type="button" className="btn btn-small" onClick={() => { setSkillConfirmed(''); void skillPreview.refetch(); }}>刷新预览</button>
             </div> : null}
             <label className="form-field">

@@ -46,7 +46,7 @@ const navigation: { path: string; label: string; icon: IconName; group?: string 
   { path: '/environments', label: '常驻环境', icon: 'server', group: '工作环境' },
   { path: '/agent-config/codex', label: 'Agent 配置', icon: 'code', group: '配置与接入' },
   { path: '/gateway', label: '模型网关', icon: 'network' },
-  { path: '/skills', label: 'Skills', icon: 'package' },
+  { path: '/skills', label: 'Skill', icon: 'package' },
   { path: '/runtime-assets', label: '运行资产', icon: 'package', group: '系统' },
   { path: '/execution-environments', label: '任务环境', icon: 'code' },
 ];

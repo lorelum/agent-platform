@@ -2,89 +2,114 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '../api/client';
 import { ApiError, authedFetch, isRecord, readJson } from '../api/client';
-import { Dialog, ErrorBanner, InfoBanner } from '../ui';
+import { Dialog, ErrorBanner, Icon, SelectMenu } from '../ui';
 import { getContainer, getResidentCandidate, listSkillTemplates } from '../api/endpoints';
+import './skills.css';
 
 type Preview = Schemas['SkillsPreview'];
-export function SkillsPanel({ id, running }: { id: string; running: boolean }) {
- const client = useQueryClient();
- const [updating, setUpdating] = useState(false);
- const [updateConfirmed, setUpdateConfirmed] = useState(false);
- const [updateRequest, setUpdateRequest] = useState<{ path: string; init: RequestInit } | null>(null);
- const candidate = useQuery({ queryKey: ['resident-candidate'], queryFn: getResidentCandidate, enabled: updating });
- const templates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates });
- const state = useQuery({ queryKey: ['worker-skills', id], queryFn: async () => readJson<Schemas['WorkerSkills']>(await authedFetch(`/v1/containers/${id}/skills`)), refetchInterval: (query) => {
-  const data = query.state.data;
-  return data?.operation?.status === 'accepted' || data?.operation?.status === 'dispatched' || data?.initial?.status === 'accepted' || data?.initial?.status === 'dispatched' ? 2000 : false;
- } });
- const [templateId, setTemplateId] = useState('');
- const [reload, setReload] = useState(false);
- const [preview, setPreview] = useState<Preview | null>(null);
- const [error, setError] = useState<unknown>(null);
- const [busy, setBusy] = useState(false);
- const [uncertain, setUncertain] = useState(false);
- const operation = state.data?.operation;
- return <section className="card">
-  <h3>共享 Skills</h3>
-  <InfoBanner title="显式覆盖；不会自动更新">需要带共享内容卷和 skills 运维代码的运行组合；旧环境先显式更新整组，可能中断 Pod、改变程序并丢失 rootfs 可写层。只保留原有持久卷/身份，不自动搬迁旧 skills。</InfoBanner>
-  <button className="btn" disabled={busy} onClick={() => { setUpdating(true); setUpdateConfirmed(false); }}>显式更新完整运行组合 / 接入共享卷</button>
-  {state.data?.initial ? <p>首次初始化：{state.data.initial.status} · <code>{state.data.initial.id}</code>。与资源 running 分开；失败/未知不自动重放。</p> : <p>未选择首次模板时不会隐式注入。</p>}
-  <p>已确认或可能生效、下次仍负清理责任的目录：{state.data?.directories.join('、') || '无'}</p>
-  <select aria-label="Skills 模板" value={templateId} disabled={busy} onChange={(event) => { setTemplateId(event.target.value); setPreview(null); }}><option value="">选择模板（空模板可清理原责任集合）</option>{templates.data?.items.map((template) => <option value={template.id} key={template.id}>{template.name}</option>)}</select>
-  <label><input type="checkbox" checked={reload} disabled={busy} onChange={(event) => { setReload(event.target.checked); setPreview(null); }} />注入并 Reload 已安装 Codex/OMP 全部未归档顶层会话</label>
-  <button className="btn" disabled={!running || !templateId || busy} onClick={async () => {
-   setBusy(true); setError(null);
-   try { setPreview(await readJson<Preview>(await authedFetch(`/v1/containers/${id}/skills/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ templateId, reload }) }))); } catch (err) { setError(err); } finally { setBusy(false); }
-  }}>预览准确覆盖 / 移除范围</button>
-  <button className="btn" onClick={() => void state.refetch()}>刷新操作结果</button>
-  {uncertain ? <InfoBanner title="受理或执行结果未知">不会自动重复发送。先刷新结果；需要处理残留时，重新预览并显式确认最新内容。</InfoBanner> : null}
-  {error instanceof ApiError && error.status >= 400 && error.status < 500 ? <p>请求被明确拒绝，未受理注入。检查忙状态或运行组合能力，重新预览后再确认。</p> : null}
-  <ErrorBanner error={error ?? state.error ?? templates.error} />
-  {operation ? <><h4>文件操作：{operation.status}</h4><p><code>{operation.id}</code> · {operation.reason}</p><table className="table"><thead><tr><th>目录</th><th>动作</th><th>文件结果</th><th>原因</th></tr></thead><tbody>{operation.items.map((item) => <tr key={item.directory}><td>{item.directory}</td><td>{item.action}</td><td>{item.status}</td><td>{item.reason}</td></tr>)}</tbody></table>
-   <h4>原生 Reload 回执（不代表实际采用）</h4>
-   {!operation.reload ? <p>只注入，未主动 Reload。</p> : <NativeResults value={operation.native} />}
-   <p>实际采用：平台未验证。新会话可能原生热发现；保留历史也可能保留旧内容。零 turn 会话 Reload 失败如实列出，不自动创建或发消息。</p>
-  </> : null}
-  {preview ? <Dialog title="确认整目录覆盖与移除" onDismiss={() => setPreview(null)} dismissDisabled={busy}>
-   <p>完整替换以下目录，包括同名非托管内容及 Pod 本地新增/修改。不会检测或合并差异，不回滚。</p><ul>{preview.replace.map((directory) => <li key={directory}>替换：{directory}</li>)}{preview.remove.map((directory) => <li key={directory}>移除：{directory}</li>)}</ul>
-   <p>内容摘要：<code>{preview.snapshot.digest}</code></p>
-   {preview.reload ? <p>会中断本 worker 已安装 Codex/OMP 的全部未归档顶层会话，排除 internal/background/parent-labelled；不重启 Paseo/Pod、不自动续跑。请自行确保无工作任务，期间不要并发创建/归档会话。</p> : <p>只注入，不主动 Reload；不保证阻止原生热发现。</p>}
-   <button className="btn btn-danger" disabled={busy} onClick={async () => {
-    setBusy(true); setError(null); setUncertain(false);
-    try { await readJson(await authedFetch(`/v1/containers/${id}/skills`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ templateId, reload: preview.reload, confirmation: preview.confirmation }) })); setPreview(null); await state.refetch(); }
-    catch (err) { setError(err); setUncertain(!(err instanceof ApiError && err.status >= 400 && err.status < 500)); setPreview(null); await state.refetch(); } finally { setBusy(false); }
-   }}>确认按此范围注入</button>
-  </Dialog> : null}
-  {updating ? <Dialog title="更新完整运行组合，不是普通注入" onDismiss={() => setUpdating(false)} dismissDisabled={busy}>
-   <p>受理时固定当前完整候选，基座和已选 agent 一起更新；新增共享卷并替换 Pod。程序可能变化、会话中断、rootfs 可写层可能丢失。保留原持久卷与身份，不扫描搬迁 rootfs skills。</p>
-   <ErrorBanner error={candidate.error} />
-   {candidate.data ? <ul>{[candidate.data.base, ...Object.values(candidate.data.agents)].map((image) => <li key={image.repository}>{image.repository}:{image.tag}</li>)}</ul> : null}
-   <p>候选应已验证包含 skills 运维代码和启动链接；更新后仍以实际 inspect 核验，不支持则拒绝注入。</p>
-   <button className="btn" disabled={busy} onClick={async () => { setBusy(true); setError(null); try { await readJson(await authedFetch(`/v1/containers/${id}/facts`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })); } catch (err) { setError(err); } finally { setBusy(false); } }}>旧一体实例：先核实并登记现有事实</button>
-   <label><input type="checkbox" checked={updateConfirmed} onChange={(event) => setUpdateConfirmed(event.target.checked)} />我接受程序变化、中断及可写层丢失</label>
-   <button className="btn btn-danger" disabled={busy || !updateConfirmed || !candidate.data} onClick={async () => {
-    setBusy(true); setError(null);
-    try {
-     let request = updateRequest;
-     if (!request) {
-      const current = await getContainer(id);
-      const key = crypto.randomUUID();
-      request = { path: `/v1/containers/${id}/runtime-update`, init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify({ revision: current.version, maintenance: true }) } };
-      setUpdateRequest(request);
-     }
-     await readJson(await authedFetch(request.path, request.init));
-     setUpdateRequest(null); setUpdating(false); void client.invalidateQueries({ queryKey: ['environment', id] }); await state.refetch();
-    } catch (err) { if (err instanceof ApiError && err.status >= 400 && err.status < 500) setUpdateRequest(null); setError(err); } finally { setBusy(false); }
-   }}>确认更新整组</button>
-  </Dialog> : null}
- </section>;
+const labels: Record<string, string> = {
+  accepted: '已受理', dispatched: '执行中', completed: '已完成', partial: '部分失败',
+  unknown: '结果未知', failed: '失败', succeeded: '成功', superseded: '已替代',
+  replace: '替换', remove: '移除', skipped: '已跳过',
+};
+function label(value: string) { return labels[value] ?? value; }
+
+export function SkillsPanel({ id, running, lockedTemplate }: { id: string; running: boolean; lockedTemplate?: Schemas['SkillTemplate'] }) {
+  const client = useQueryClient();
+  const [updating, setUpdating] = useState(false);
+  const [updateConfirmed, setUpdateConfirmed] = useState(false);
+  const [updateRequest, setUpdateRequest] = useState<{ path: string; init: RequestInit } | null>(null);
+  const candidate = useQuery({ queryKey: ['resident-candidate'], queryFn: getResidentCandidate, enabled: updating });
+  const templates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates, enabled: !lockedTemplate });
+  const state = useQuery({
+    queryKey: ['worker-skills', id],
+    queryFn: async () => readJson<Schemas['WorkerSkills']>(await authedFetch(`/v1/containers/${id}/skills`)),
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      return data?.operation?.status === 'accepted' || data?.operation?.status === 'dispatched' || data?.initial?.status === 'accepted' || data?.initial?.status === 'dispatched' ? 2000 : false;
+    },
+  });
+  const [selectedTemplate, setSelectedTemplate] = useState('');
+  const templateId = lockedTemplate?.id ?? selectedTemplate;
+  const [reload, setReload] = useState(false);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
+  const operation = state.data?.operation;
+  return <section className={lockedTemplate ? 'skill-panel stack' : 'card skill-panel stack'}>
+    <div className="section-head">
+      <h3>{lockedTemplate ? '注入设置' : 'Skill'}</h3>
+      <button className="btn btn-ghost btn-icon-only" aria-label="刷新注入结果" title="刷新" disabled={busy || state.isFetching} onClick={() => void state.refetch()}><Icon name="refresh" size={15} /></button>
+    </div>
+    <div className="skill-controls">
+      {!lockedTemplate ? <div className="form-field"><span>模板</span><SelectMenu ariaLabel="Skill 模板" value={selectedTemplate} disabled={busy} onChange={(value) => { setSelectedTemplate(value); setPreview(null); }} placeholder="选择模板" options={(templates.data?.items ?? []).map((item) => ({ value: item.id, label: item.name }))} /></div> : null}
+      <label className="skill-check"><input type="checkbox" checked={reload} disabled={busy} onChange={(event) => { setReload(event.target.checked); setPreview(null); }} />重载会话</label>
+      <button className="btn btn-primary" disabled={!running || !templateId || busy} onClick={async () => {
+        setBusy(true); setError(null);
+        try { setPreview(await readJson<Preview>(await authedFetch(`/v1/containers/${id}/skills/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ templateId, reload }) }))); }
+        catch (err) { setError(err); } finally { setBusy(false); }
+      }}>{busy ? '处理中…' : '预览注入'}</button>
+    </div>
+    {uncertain ? <p role="status" className="muted">结果未知，请刷新确认后再操作。</p> : null}
+    <ErrorBanner error={(updating ? null : error) ?? state.error ?? templates.error} />
+    {state.data?.initial && state.data.initial.status !== 'completed' ? <p className="muted">首次注入 · {label(state.data.initial.status)}</p> : null}
+    {operation ? <details className="skill-results" open={operation.status !== 'completed'}>
+      <summary>最近注入 <span className="badge">{label(operation.status)}</span></summary>
+      {operation.reason ? <p className="muted">{operation.reason}</p> : null}
+      <div className="table-scroll"><table className="table"><thead><tr><th>Skill 目录</th><th>操作</th><th>文件写入</th><th>详情</th></tr></thead><tbody>{operation.items.map((item) => <tr key={item.directory}><td><code>{item.directory}</code></td><td>{label(item.action)}</td><td>{label(item.status)}</td><td>{item.reason || '—'}</td></tr>)}</tbody></table></div>
+      {operation.reload ? <div className="stack"><h4>会话重载回执</h4><NativeResults value={operation.native} /></div> : null}
+    </details> : <p className="muted">尚未注入</p>}
+    {state.data?.directories.length ? <details className="skill-results"><summary>管理范围 · {state.data.directories.length} 个目录</summary><div className="skill-members">{state.data.directories.map((directory) => <code className="badge" key={directory}>{directory}</code>)}</div></details> : null}
+    {!lockedTemplate ? <details className="skill-results"><summary>环境维护</summary><button className="btn" disabled={busy} onClick={() => { setUpdating(true); setUpdateConfirmed(false); }}>更新运行组合</button></details> : null}
+
+    {preview ? <Dialog title="确认注入" onDismiss={() => setPreview(null)} dismissDisabled={busy}><div className="stack">
+      <p>将覆盖同名 Skill 的本地修改，并移除下列未选中的 Skill。</p>
+      <div className="skill-change-grid"><div><h4>替换 · {preview.replace.length}</h4><ul>{preview.replace.map((directory) => <li key={directory}><code>{directory}</code></li>)}</ul></div><div><h4>移除 · {preview.remove.length}</h4><ul>{preview.remove.map((directory) => <li key={directory}><code>{directory}</code></li>)}</ul></div></div>
+      {preview.reload ? <p>同时重载相关 Agent 的全部未归档主会话，会中断当前任务。</p> : null}
+      <div className="skill-actions"><button className="btn" disabled={busy} onClick={() => setPreview(null)}>取消</button><button className="btn btn-danger" disabled={busy} onClick={async () => {
+        setBusy(true); setError(null); setUncertain(false);
+        try { await readJson(await authedFetch(`/v1/containers/${id}/skills`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ templateId, reload: preview.reload, confirmation: preview.confirmation }) })); setPreview(null); await state.refetch(); }
+        catch (err) { setError(err); setUncertain(!(err instanceof ApiError && err.status >= 400 && err.status < 500)); setPreview(null); await state.refetch(); }
+        finally { setBusy(false); }
+      }}>确认注入</button></div>
+    </div></Dialog> : null}
+
+    {updating ? <Dialog title="更新运行组合" onDismiss={() => setUpdating(false)} dismissDisabled={busy}><div className="stack">
+      <p>更新基座和 Agent 并重建环境；保留持久数据和身份，未持久化的文件将丢失。</p>
+      <ErrorBanner error={error ?? candidate.error} />
+      {candidate.data ? <ul className="skill-file-list">{[candidate.data.base, ...Object.values(candidate.data.agents)].map((image) => <li key={image.repository}><code>{image.repository}</code><span className="muted">{image.tag}</span></li>)}</ul> : null}
+      <details className="skill-results"><summary>旧环境迁移</summary><button className="btn" disabled={busy} onClick={async () => {
+        setBusy(true); setError(null);
+        try { await readJson(await authedFetch(`/v1/containers/${id}/facts`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })); }
+        catch (err) { setError(err); } finally { setBusy(false); }
+      }}>登记现有环境</button></details>
+      <label className="skill-check"><input type="checkbox" checked={updateConfirmed} onChange={(event) => setUpdateConfirmed(event.target.checked)} />我确认中断会话，并接受未持久化文件丢失</label>
+      <div className="skill-actions"><button className="btn" disabled={busy} onClick={() => setUpdating(false)}>取消</button><button className="btn btn-danger" disabled={busy || !updateConfirmed || !candidate.data} onClick={async () => {
+        setBusy(true); setError(null);
+        try {
+          let request = updateRequest;
+          if (!request) {
+            const current = await getContainer(id);
+            const key = crypto.randomUUID();
+            request = { path: `/v1/containers/${id}/runtime-update`, init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify({ revision: current.version, maintenance: true }) } };
+            setUpdateRequest(request);
+          }
+          await readJson(await authedFetch(request.path, request.init));
+          setUpdateRequest(null); setUpdating(false); void client.invalidateQueries({ queryKey: ['environment', id] }); await state.refetch();
+        } catch (err) { if (err instanceof ApiError && err.status >= 400 && err.status < 500) setUpdateRequest(null); setError(err); }
+        finally { setBusy(false); }
+      }}>确认更新</button></div>
+    </div></Dialog> : null}
+  </section>;
 }
+
 function NativeResults({ value }: { value: unknown }) {
- if (!isRecord(value)) return <p>尚未取得 Reload 结果。</p>;
- if (value.incomplete) return <p>结果不完整 / unknown：{String(value.reason)}</p>;
- return <>{Object.entries(value).map(([provider, native]) => {
-  if (!isRecord(native)) return null;
-  const discovery = isRecord(native.discovery) ? native.discovery : null;
-  return <div key={provider}><h5>{provider}：枚举 {String(discovery?.status ?? 'unknown')}</h5><p>{String(discovery?.reason ?? '')}</p><table className="table"><thead><tr><th>会话</th><th>cwd</th><th>Reload ACK</th><th>原因</th></tr></thead><tbody>{Array.isArray(native.sessions) ? native.sessions.filter(isRecord).map((session) => <tr key={String(session.agentId)}><td>{String(session.agentId)}</td><td>{String(session.cwd)}</td><td>{String(session.status)}</td><td>{String(session.reason ?? '')}</td></tr>) : null}</tbody></table></div>;
- })}</>;
+  if (!isRecord(value)) return <p className="muted">未取得回执</p>;
+  if (value.incomplete) return <p role="status">回执不完整 · {String(value.reason)}</p>;
+  return <>{Object.entries(value).map(([provider, native]) => {
+    if (!isRecord(native)) return null;
+    const discovery = isRecord(native.discovery) ? native.discovery : null;
+    return <div key={provider}><div className="section-head"><h5>{provider}</h5><span className="badge">{label(String(discovery?.status ?? 'unknown'))}</span></div>{discovery?.reason ? <p className="muted">{String(discovery.reason)}</p> : null}<div className="table-scroll"><table className="table"><thead><tr><th>会话</th><th>工作目录</th><th>回执</th><th>详情</th></tr></thead><tbody>{Array.isArray(native.sessions) ? native.sessions.filter(isRecord).map((session) => <tr key={String(session.agentId)}><td>{String(session.agentId)}</td><td>{String(session.cwd)}</td><td>{label(String(session.status))}</td><td>{String(session.reason ?? '—')}</td></tr>) : null}</tbody></table></div></div>;
+  })}</>;
 }

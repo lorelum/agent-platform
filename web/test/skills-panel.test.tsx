@@ -60,19 +60,19 @@ it('retries an accepted runtime update with the original key and request after l
   };
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><SkillsPanel id="example" running /></QueryClientProvider>));
-    await click('显式更新完整运行组合 / 接入共享卷');
+    await click('更新运行组合');
     const confirmation = host.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]');
     if (!confirmation) throw new Error('Update confirmation not found');
     await act(async () => confirmation.click());
-    await click('确认更新整组');
+    await click('确认更新');
     expect(version).toBe(8);
     expect(host.textContent).toContain('accepted, but response lost');
     await click('关闭更新对话框');
-    await click('显式更新完整运行组合 / 接入共享卷');
+    await click('更新运行组合');
     const retryConfirmation = host.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]');
     if (!retryConfirmation) throw new Error('Retry confirmation not found');
     await act(async () => retryConfirmation.click());
-    await click('确认更新整组');
+    await click('确认更新');
     expect(requests).toEqual([accepted, accepted]);
     expect(JSON.parse(requests[1].body)).toEqual({ revision: 7, maintenance: true });
     expect(requests[0].key).toBeTruthy();
