@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/storage"
+	"sigs.k8s.io/yaml"
 )
 
 const (
@@ -200,10 +201,43 @@ func Candidates(files []File) ([]Candidate, error) {
 		for _, f := range sub {
 			n += len(f.Data)
 		}
-		out = append(out, Candidate{Path: root, Name: path.Base(root), Digest: Hash(raw), Files: len(sub), Bytes: n})
+		name := path.Base(root)
+		for _, file := range sub {
+			if file.Path == "SKILL.md" {
+				name, err = skillName(file.Data, name)
+				if err != nil {
+					return nil, fmt.Errorf("%s/SKILL.md: %w", root, err)
+				}
+				break
+			}
+		}
+		out = append(out, Candidate{Path: root, Name: name, Digest: Hash(raw), Files: len(sub), Bytes: n})
 	}
 	return out, nil
 }
+func skillName(data []byte, fallback string) (string, error) {
+	lines := strings.Split(strings.ReplaceAll(strings.TrimPrefix(string(data), "\ufeff"), "\r\n", "\n"), "\n")
+	if lines[0] != "---" {
+		return fallback, nil
+	}
+	for i := 1; i < len(lines); i++ {
+		if lines[i] != "---" {
+			continue
+		}
+		var meta struct {
+			Name string `json:"name"`
+		}
+		if err := yaml.Unmarshal([]byte(strings.Join(lines[1:i], "\n")), &meta); err != nil {
+			return "", fmt.Errorf("invalid skill frontmatter: %w", storage.ErrInvalid)
+		}
+		if meta.Name != "" {
+			return meta.Name, nil
+		}
+		return fallback, nil
+	}
+	return "", fmt.Errorf("unclosed skill frontmatter: %w", storage.ErrInvalid)
+}
+
 func subtree(files []File, root string) []File {
 	out := []File{}
 	for _, f := range files {

@@ -40,10 +40,10 @@ export function SkillsPanel({ id, running, lockedTemplate }: { id: string; runni
   return <section className={lockedTemplate ? 'skill-panel stack' : 'card skill-panel stack'}>
     <div className="section-head">
       <h3>{lockedTemplate ? '注入设置' : 'Skill'}</h3>
-      <button className="btn btn-ghost btn-icon-only" aria-label="刷新注入结果" title="刷新" disabled={busy || state.isFetching} onClick={() => void state.refetch()}><Icon name="refresh" size={15} /></button>
+      <button className="btn btn-ghost btn-icon-only" aria-label="刷新注入结果" disabled={busy || state.isFetching} onClick={() => void state.refetch()}><Icon name="refresh" size={15} /></button>
     </div>
     <div className="skill-controls">
-      {!lockedTemplate ? <div className="form-field"><span>模板</span><SelectMenu ariaLabel="Skill 模板" value={selectedTemplate} disabled={busy} onChange={(value) => { setSelectedTemplate(value); setPreview(null); }} placeholder="选择模板" options={(templates.data?.items ?? []).map((item) => ({ value: item.id, label: item.name }))} /></div> : null}
+      {!lockedTemplate ? <div className="form-field"><span>模板</span><SelectMenu ariaLabel="skill 模板" value={selectedTemplate} disabled={busy} onChange={(value) => { setSelectedTemplate(value); setPreview(null); }} placeholder="选择模板" options={(templates.data?.items ?? []).map((item) => ({ value: item.id, label: item.name }))} /></div> : null}
       <label className="skill-check"><input type="checkbox" checked={reload} disabled={busy} onChange={(event) => { setReload(event.target.checked); setPreview(null); }} />重载会话</label>
       <button className="btn btn-primary" disabled={!running || !templateId || busy} onClick={async () => {
         setBusy(true); setError(null);
@@ -57,14 +57,14 @@ export function SkillsPanel({ id, running, lockedTemplate }: { id: string; runni
     {operation ? <details className="skill-results" open={operation.status !== 'completed'}>
       <summary>最近注入 <span className="badge">{label(operation.status)}</span></summary>
       {operation.reason ? <p className="muted">{operation.reason}</p> : null}
-      <div className="table-scroll"><table className="table"><thead><tr><th>Skill 目录</th><th>操作</th><th>文件写入</th><th>详情</th></tr></thead><tbody>{operation.items.map((item) => <tr key={item.directory}><td><code>{item.directory}</code></td><td>{label(item.action)}</td><td>{label(item.status)}</td><td>{item.reason || '—'}</td></tr>)}</tbody></table></div>
+      <div className="table-scroll"><table className="table"><thead><tr><th>skill 目录</th><th>操作</th><th>文件写入</th><th>详情</th></tr></thead><tbody>{operation.items.map((item) => <tr key={item.directory}><td><code>{item.directory}</code></td><td>{label(item.action)}</td><td>{label(item.status)}</td><td>{item.reason || '—'}</td></tr>)}</tbody></table></div>
       {operation.reload ? <div className="stack"><h4>会话重载回执</h4><NativeResults value={operation.native} /></div> : null}
     </details> : <p className="muted">尚未注入</p>}
     {state.data?.directories.length ? <details className="skill-results"><summary>管理范围 · {state.data.directories.length} 个目录</summary><div className="skill-members">{state.data.directories.map((directory) => <code className="badge" key={directory}>{directory}</code>)}</div></details> : null}
     {!lockedTemplate ? <details className="skill-results"><summary>环境维护</summary><button className="btn" disabled={busy} onClick={() => { setUpdating(true); setUpdateConfirmed(false); }}>更新运行组合</button></details> : null}
 
     {preview ? <Dialog title="确认注入" onDismiss={() => setPreview(null)} dismissDisabled={busy}><div className="stack">
-      <p>将覆盖同名 Skill 的本地修改，并移除下列未选中的 Skill。</p>
+      <p>将覆盖同名 skill 的本地修改，并移除下列未选中的 skill。</p>
       <div className="skill-change-grid"><div><h4>替换 · {preview.replace.length}</h4><ul>{preview.replace.map((directory) => <li key={directory}><code>{directory}</code></li>)}</ul></div><div><h4>移除 · {preview.remove.length}</h4><ul>{preview.remove.map((directory) => <li key={directory}><code>{directory}</code></li>)}</ul></div></div>
       {preview.reload ? <p>同时重载相关 Agent 的全部未归档主会话，会中断当前任务。</p> : null}
       <div className="skill-actions"><button className="btn" disabled={busy} onClick={() => setPreview(null)}>取消</button><button className="btn btn-danger" disabled={busy} onClick={async () => {

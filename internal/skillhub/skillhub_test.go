@@ -118,3 +118,16 @@ func TestImportRejectsUnsafeAndOversizedArchives(t *testing.T) {
 		t.Fatal("duplicate file accepted")
 	}
 }
+
+func TestCandidatesUseNativeName(t *testing.T) {
+	for _, tc := range []struct{ path, content, want string }{
+		{"repository/different-folder/SKILL.md", "---\nname: code-review\ndescription: Review code\n---\n# Review", "code-review"},
+		{"SKILL.md", "---\r\nname: root-skill\r\n---\r\nInstructions", "root-skill"},
+		{"legacy/SKILL.md", "# Legacy instructions", "legacy"},
+	} {
+		got, err := Candidates([]File{{Path: tc.path, Mode: 0644, Data: []byte(tc.content)}})
+		if err != nil || len(got) != 1 || got[0].Name != tc.want {
+			t.Fatalf("%s: candidates=%v err=%v; want name %s", tc.path, got, err, tc.want)
+		}
+	}
+}

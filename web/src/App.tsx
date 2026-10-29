@@ -28,6 +28,7 @@ const OmpConfigEditor = lazy(() => import('./pages/OmpConfigEditor'));
 const RuntimeAssets = lazy(() => import('./pages/RuntimeAssets'));
 const ExecutionEnvironments = lazy(() => import('./pages/ExecutionEnvironments'));
 const Skills = lazy(() => import('./pages/Skills'));
+const SkillDetail = lazy(() => import('./pages/SkillDetail'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -240,6 +241,7 @@ const router = createHashRouter([
       { path: '/agent-config/omp', element: <OmpConfigs /> },
       { path: '/agent-config/omp/:id', element: <OmpRoute /> },
       { path: '/skills', element: <Skills /> },
+      { path: '/skills/:id', element: <SkillDetail /> },
       { path: '/gateway', element: <Gateway /> },
       { path: '/runtime-assets', element: <RuntimeAssets /> },
       { path: '/execution-environments', element: <ExecutionEnvironments /> },
