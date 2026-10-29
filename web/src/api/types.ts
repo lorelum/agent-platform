@@ -1054,9 +1054,11 @@ export interface components {
             revision?: number;
             members: string[];
         };
-        SkillTemplate: components["schemas"]["SkillTemplateWrite"] & {
+        SkillTemplate: {
             id: string;
+            name: string;
             revision: number;
+            members: string[];
         };
         SkillSnapshot: {
             templateId: string;
@@ -1124,7 +1126,7 @@ export interface components {
              * @description control-plane 当前实际发射的错误码；不声明未来能力占位。
              * @enum {string}
              */
-            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "CONFIG_INVALID" | "CONFIG_IN_USE" | "CREDENTIALS_UNAVAILABLE" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "SKILLS_LIMIT_EXCEEDED" | "CONFIG_INVALID" | "CONFIG_IN_USE" | "CREDENTIALS_UNAVAILABLE" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
             message: string;
             status: number;
             traceId: string;
@@ -1958,6 +1960,15 @@ export interface operations {
                     "application/json": components["schemas"]["SkillImportPreview"] | components["schemas"]["SkillList"];
                 };
             };
+            /** @description skills 内容或请求超过大小/文件数量限额，错误码 SKILLS_LIMIT_EXCEEDED */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             default: components["responses"]["Internal"];
         };
     };
@@ -2077,6 +2088,15 @@ export interface operations {
                     "application/json": components["schemas"]["SkillsPreview"];
                 };
             };
+            /** @description skills 内容或请求超过大小/文件数量限额，错误码 SKILLS_LIMIT_EXCEEDED */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             default: components["responses"]["Internal"];
         };
     };
@@ -2102,6 +2122,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SkillsPreview"];
+                };
+            };
+            /** @description skills 内容或请求超过大小/文件数量限额，错误码 SKILLS_LIMIT_EXCEEDED */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             default: components["responses"]["Internal"];
@@ -2152,6 +2181,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SkillsOperation"];
+                };
+            };
+            /** @description skills 内容或请求超过大小/文件数量限额，错误码 SKILLS_LIMIT_EXCEEDED */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             default: components["responses"]["Internal"];
@@ -3707,6 +3745,15 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Conflict"];
+            /** @description skills 内容或请求超过大小/文件数量限额，错误码 SKILLS_LIMIT_EXCEEDED */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             422: components["responses"]["ConfigInvalid"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Internal"];

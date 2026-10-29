@@ -88,6 +88,11 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/SkillImportRequest' }
       responses:
+        '413':
+          description: skills 内容或请求超过大小/文件数量限额，错误码 SKILLS_LIMIT_EXCEEDED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '200':
           description: preview返回候选和来源；import返回保存项
           content:
@@ -153,6 +158,11 @@ paths:
     post:
       operationId: previewInitialSkills
       responses:
+        '413':
+          description: skills 内容或请求超过大小/文件数量限额，错误码 SKILLS_LIMIT_EXCEEDED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '200':
           description: 创建用确认；压缩640KiB、解压8MiB/1024文件及最终1MiB IPC帧约束
           content:
@@ -170,6 +180,11 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/SkillsApplyRequest' }
       responses:
+        '413':
+          description: skills 内容或请求超过大小/文件数量限额，错误码 SKILLS_LIMIT_EXCEEDED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '200':
           description: 准确覆盖/移除范围与内容确认摘要；不扫描Pod差异
           content:
@@ -202,6 +217,11 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/SkillsApplyRequest' }
       responses:
+        '413':
+          description: skills 内容或请求超过大小/文件数量限额，错误码 SKILLS_LIMIT_EXCEEDED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '202':
           description: 已受理；GET查询，不因响应丢失自动再次注入
           content:
@@ -1827,6 +1847,11 @@ paths:
             schema:
               $ref: '#/components/schemas/CreateContainerRequest'
       responses:
+        '413':
+          description: skills 内容或请求超过大小/文件数量限额，错误码 SKILLS_LIMIT_EXCEEDED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '202':
           description: 容器创建已接受
           headers:
@@ -2474,13 +2499,14 @@ components:
         revision: { type: integer, description: 创建省略或0，更新必填当前revision }
         members: { type: array, items: { type: string }, uniqueItems: true }
     SkillTemplate:
-      allOf:
-        - { $ref: '#/components/schemas/SkillTemplateWrite' }
-        - type: object
-          required: [id, revision]
-          properties:
-            id: { type: string }
-            revision: { type: integer }
+      type: object
+      required: [id, name, revision, members]
+      additionalProperties: false
+      properties:
+        id: { type: string }
+        name: { type: string, minLength: 1, maxLength: 256 }
+        revision: { type: integer }
+        members: { type: array, items: { type: string }, uniqueItems: true }
     SkillSnapshot:
       type: object
       required: [templateId, templateRevision, members, digest]
@@ -2604,6 +2630,7 @@ components:
             - EXECUTION_ARTIFACT_NOT_READY
             - EXECUTION_ARTIFACT_UNAVAILABLE
             - EXECUTION_ARTIFACT_EXPIRED
+            - SKILLS_LIMIT_EXCEEDED
             - CONFIG_INVALID
             - CONFIG_IN_USE
             - CREDENTIALS_UNAVAILABLE

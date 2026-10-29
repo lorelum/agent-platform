@@ -10,7 +10,7 @@ export function SkillsPanel({ id, running }: { id: string; running: boolean }) {
  const client = useQueryClient();
  const [updating, setUpdating] = useState(false);
  const [updateConfirmed, setUpdateConfirmed] = useState(false);
- const [updateKey, setUpdateKey] = useState(() => crypto.randomUUID());
+ const [updateRequest, setUpdateRequest] = useState<{ path: string; init: RequestInit } | null>(null);
  const candidate = useQuery({ queryKey: ['resident-candidate'], queryFn: getResidentCandidate, enabled: updating });
  const templates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates });
  const state = useQuery({ queryKey: ['worker-skills', id], queryFn: async () => readJson<Schemas['WorkerSkills']>(await authedFetch(`/v1/containers/${id}/skills`)), refetchInterval: (query) => {
@@ -27,7 +27,7 @@ export function SkillsPanel({ id, running }: { id: string; running: boolean }) {
  return <section className="card">
   <h3>共享 Skills</h3>
   <InfoBanner title="显式覆盖；不会自动更新">需要带共享内容卷和 skills 运维代码的运行组合；旧环境先显式更新整组，可能中断 Pod、改变程序并丢失 rootfs 可写层。只保留原有持久卷/身份，不自动搬迁旧 skills。</InfoBanner>
-  <button className="btn" disabled={busy} onClick={() => { setUpdating(true); setUpdateConfirmed(false); setUpdateKey(crypto.randomUUID()); }}>显式更新完整运行组合 / 接入共享卷</button>
+  <button className="btn" disabled={busy} onClick={() => { setUpdating(true); setUpdateConfirmed(false); }}>显式更新完整运行组合 / 接入共享卷</button>
   {state.data?.initial ? <p>首次初始化：{state.data.initial.status} · <code>{state.data.initial.id}</code>。与资源 running 分开；失败/未知不自动重放。</p> : <p>未选择首次模板时不会隐式注入。</p>}
   <p>已确认或可能生效、下次仍负清理责任的目录：{state.data?.directories.join('、') || '无'}</p>
   <select aria-label="Skills 模板" value={templateId} disabled={busy} onChange={(event) => { setTemplateId(event.target.value); setPreview(null); }}><option value="">选择模板（空模板可清理原责任集合）</option>{templates.data?.items.map((template) => <option value={template.id} key={template.id}>{template.name}</option>)}</select>
@@ -65,10 +65,16 @@ export function SkillsPanel({ id, running }: { id: string; running: boolean }) {
    <button className="btn btn-danger" disabled={busy || !updateConfirmed || !candidate.data} onClick={async () => {
     setBusy(true); setError(null);
     try {
-     const current = await getContainer(id);
-     await readJson(await authedFetch(`/v1/containers/${id}/runtime-update`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': updateKey }, body: JSON.stringify({ revision: current.version, maintenance: true }) }));
-     setUpdating(false); void client.invalidateQueries({ queryKey: ['environment', id] }); await state.refetch();
-    } catch (err) { setError(err); } finally { setBusy(false); }
+     let request = updateRequest;
+     if (!request) {
+      const current = await getContainer(id);
+      const key = crypto.randomUUID();
+      request = { path: `/v1/containers/${id}/runtime-update`, init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify({ revision: current.version, maintenance: true }) } };
+      setUpdateRequest(request);
+     }
+     await readJson(await authedFetch(request.path, request.init));
+     setUpdateRequest(null); setUpdating(false); void client.invalidateQueries({ queryKey: ['environment', id] }); await state.refetch();
+    } catch (err) { if (err instanceof ApiError && err.status >= 400 && err.status < 500) setUpdateRequest(null); setError(err); } finally { setBusy(false); }
    }}>确认更新整组</button>
   </Dialog> : null}
  </section>;

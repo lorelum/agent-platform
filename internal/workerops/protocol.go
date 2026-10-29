@@ -17,7 +17,7 @@ import (
 
 // IPC 帧上限（Go Scanner 与 TS 分行器双侧同限；超限 = 协议错误，断连——
 // 不允许静默 EOF 伪装成普通断线，TCP 长连接下会混淆诊断）。
-const maxFrameBytes = 1024 * 1024
+const MaxFrameBytes = 1024 * 1024
 
 // ProtocolVersion IPC 协议版本。严格相等校验（兼容性检查，非协商）：
 // 不匹配即握手失败，不做降级。ipc.schema.json 顶部声明同一数值。
@@ -167,7 +167,7 @@ func (e *frameEngine) pendingCount() int {
 // handler。返回错误 = 异常断开（含帧超限）；nil = 对端正常关闭（EOF）。
 func (e *frameEngine) readLoop(r io.Reader) error {
 	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxFrameBytes)
+	scanner.Buffer(make([]byte, 0, 64*1024), MaxFrameBytes)
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		var raw struct {
@@ -211,7 +211,7 @@ func (e *frameEngine) readLoop(r io.Reader) error {
 	}
 	if err := scanner.Err(); err != nil {
 		if errors.Is(err, bufio.ErrTooLong) {
-			return fmt.Errorf("%w（>%d bytes）: %v", ErrFrameTooLarge, maxFrameBytes, err)
+			return fmt.Errorf("%w（>%d bytes）: %v", ErrFrameTooLarge, MaxFrameBytes, err)
 		}
 		return fmt.Errorf("ipc read: %w", err)
 	}

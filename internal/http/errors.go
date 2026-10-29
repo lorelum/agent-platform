@@ -12,6 +12,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/ompconfig"
 	"github.com/lorelum/agent-platform/internal/resident"
+	"github.com/lorelum/agent-platform/internal/skillhub"
 	"github.com/lorelum/agent-platform/internal/storage"
 )
 
@@ -56,6 +57,9 @@ func classifyAPIError(err error) (status int, code, message string) {
 	}
 	if errors.Is(err, storage.ErrFrameworkImageUnavailable) {
 		return http.StatusUnprocessableEntity, "MODEL_UNAVAILABLE", "framework image is unavailable"
+	}
+	if errors.Is(err, skillhub.ErrLimit) {
+		return http.StatusRequestEntityTooLarge, "SKILLS_LIMIT_EXCEEDED", "skills content or request exceeds size or file-count limits"
 	}
 	if errors.Is(err, storage.ErrLimit) {
 		return http.StatusConflict, "CONFLICT", "container limit reached"

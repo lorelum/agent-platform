@@ -82,18 +82,20 @@ func (s *Store) GetSkill(ctx context.Context, id string) (Skill, error) {
 	return v, err
 }
 func (s *Store) ListSkills(ctx context.Context) ([]Skill, error) {
-	rows, err := s.db.QueryContext(ctx, skillSelect+` ORDER BY name,id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,directory,revision,digest,source_json FROM skills ORDER BY name,id`)
 	if err != nil {
 		return nil, fmt.Errorf("list skills: %w", err)
 	}
 	defer rows.Close()
 	out := []Skill{}
 	for rows.Next() {
-		v, e := scanSkill(rows)
+		var v Skill
+		var source string
+		e := rows.Scan(&v.ID, &v.Name, &v.Directory, &v.Revision, &v.Digest, &source)
 		if e != nil {
 			return nil, e
 		}
-		v.Content = nil
+		v.Source = json.RawMessage(source)
 		out = append(out, v)
 	}
 	return out, rows.Err()

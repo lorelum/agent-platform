@@ -15,8 +15,7 @@ import (
 )
 
 type SkillsRuntime interface {
-	InspectSkills(context.Context, string) (workerops.SkillsInspection, error)
-	ApplySkills(context.Context, string, workerops.SkillsRequest) (workerops.SkillsResult, error)
+	Call(context.Context, string, string, any) (json.RawMessage, error)
 }
 
 func (c *Creator) SetSkillsRuntime(runtime SkillsRuntime) { c.skills = runtime }
@@ -52,8 +51,8 @@ func (c *Creator) prepareInitialSkills(ctx context.Context, template, confirmati
 	if err != nil {
 		return nil, err
 	}
-	req := workerops.SkillsRequest{Package: snapshot.Package, Digest: snapshot.Digest, Remove: []string{}, InitializationID: id}
-	if err = workerops.ValidateSkillsFrame(req); err != nil {
+	req := SkillsRequest{Package: snapshot.Package, Digest: snapshot.Digest, Remove: []string{}, InitializationID: id}
+	if err = ValidateSkillsFrame(req); err != nil {
 		return nil, err
 	}
 	return &storage.SkillInitialization{ID: id, Snapshot: snapshot, Package: snapshot.Package, Status: "accepted"}, nil
@@ -67,7 +66,7 @@ func (c *Creator) InitialSkillsPreview(ctx context.Context, template string) (Sk
 	for _, m := range snapshot.Members {
 		replace = append(replace, m.Directory)
 	}
-	if err = workerops.ValidateSkillsFrame(workerops.SkillsRequest{Package: snapshot.Package, Digest: snapshot.Digest, Remove: []string{}, InitializationID: "init-000000000000000000000000"}); err != nil {
+	if err = ValidateSkillsFrame(SkillsRequest{Package: snapshot.Package, Digest: snapshot.Digest, Remove: []string{}, InitializationID: "init-000000000000000000000000"}); err != nil {
 		return SkillsPreview{}, err
 	}
 	return SkillsPreview{Snapshot: snapshot, Replace: replace, Remove: []string{}, Confirmation: initialConfirmation(snapshot)}, nil
@@ -102,7 +101,7 @@ func (c *Creator) SkillsPreview(ctx context.Context, id, template string, reload
 		}
 	}
 	sort.Strings(preview.Remove)
-	if err = workerops.ValidateSkillsFrame(workerops.SkillsRequest{Package: snapshot.Package, Digest: snapshot.Digest, Remove: preview.Remove, Reload: reload}); err != nil {
+	if err = ValidateSkillsFrame(SkillsRequest{Package: snapshot.Package, Digest: snapshot.Digest, Remove: preview.Remove, Reload: reload}); err != nil {
 		return SkillsPreview{}, err
 	}
 	raw, _ := json.Marshal(struct {
@@ -140,7 +139,7 @@ func (c *Creator) InjectSkills(ctx context.Context, id, template, confirmation s
 		return storage.SkillOperation{}, fmt.Errorf("skills runtime unavailable: %w", storage.ErrConflict)
 	}
 	inspectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	inspection, err := c.skills.InspectSkills(inspectCtx, id)
+	inspection, err := c.inspectSkills(inspectCtx, id)
 	cancel()
 	if err != nil {
 		return storage.SkillOperation{}, fmt.Errorf("skills layout/capability inspection failed; update whole group explicitly: %w", storage.ErrConflict)
@@ -180,7 +179,7 @@ func (c *Creator) InjectSkills(ctx context.Context, id, template, confirmation s
 	handedOff = true
 	go func() {
 		defer unlock()
-		c.executeSkills(id, state, workerops.SkillsRequest{Package: preview.Snapshot.Package, Digest: preview.Snapshot.Digest, Remove: preview.Remove, Reload: reload})
+		c.executeSkills(id, state, SkillsRequest{Package: preview.Snapshot.Package, Digest: preview.Snapshot.Digest, Remove: preview.Remove, Reload: reload})
 	}()
 	return accepted, nil
 }
@@ -193,7 +192,7 @@ func (c *Creator) saveSkills(id string, state storage.ContainerSkills) bool {
 	}
 	return true
 }
-func (c *Creator) executeSkills(id string, state storage.ContainerSkills, req workerops.SkillsRequest) {
+func (c *Creator) executeSkills(id string, state storage.ContainerSkills, req SkillsRequest) {
 	state.Operation.Status = "dispatched"
 	if req.InitializationID != "" {
 		state.Initial.Status = "dispatched"
@@ -203,7 +202,7 @@ func (c *Creator) executeSkills(id string, state storage.ContainerSkills, req wo
 	}
 	state.Revision++
 	ctx, cancel := context.WithTimeout(context.Background(), 260*time.Second)
-	result, err := c.skills.ApplySkills(ctx, id, req)
+	result, err := c.applySkills(ctx, id, req)
 	cancel()
 	state.Operation.Status = "unknown"
 	state.Operation.Reason = "transport-or-result-unconfirmed"
@@ -280,7 +279,7 @@ func (c *Creator) checkInitialSkills(ctx context.Context, id string) {
 		return
 	}
 	inspectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	inspection, err := c.skills.InspectSkills(inspectCtx, id)
+	inspection, err := c.inspectSkills(inspectCtx, id)
 	cancel()
 	if err != nil {
 		var rpcError *workerops.RPCError
@@ -289,6 +288,10 @@ func (c *Creator) checkInitialSkills(ctx context.Context, id string) {
 				state.Initial.Status = "failed"
 			} else {
 				state.Initial.Status = "unknown"
+			}
+			if state.Operation != nil && state.Operation.ID == state.Initial.ID {
+				state.Operation.Status = state.Initial.Status
+				state.Operation.Reason = "initialization-inspection-failed"
 			}
 			c.saveSkills(id, state)
 		}
@@ -307,12 +310,13 @@ func (c *Creator) checkInitialSkills(ctx context.Context, id string) {
 				}
 			}
 		} else {
-			if initial.Status == "unknown" {
+			if initial.Status == "unknown" && (state.Operation == nil || state.Operation.ID != initial.ID || (state.Operation.Status != "accepted" && state.Operation.Status != "dispatched")) {
 				return
 			}
 			initial.Status = "unknown"
 			if state.Operation != nil && state.Operation.ID == initial.ID {
 				state.Operation.Status = "unknown"
+				state.Operation.Reason = "initialization-receipt-unconfirmed"
 			}
 		}
 		c.saveSkills(id, state)
@@ -337,5 +341,5 @@ func (c *Creator) checkInitialSkills(ctx context.Context, id string) {
 		return
 	}
 	state.Revision++
-	c.executeSkills(id, state, workerops.SkillsRequest{Package: initial.Package, Digest: initial.Snapshot.Digest, Remove: []string{}, InitializationID: initial.ID})
+	c.executeSkills(id, state, SkillsRequest{Package: initial.Package, Digest: initial.Snapshot.Digest, Remove: []string{}, InitializationID: initial.ID})
 }

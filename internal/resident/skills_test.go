@@ -13,18 +13,33 @@ import (
 )
 
 type controlledSkillsRuntime struct {
-	apply           func(context.Context, string, workerops.SkillsRequest) (workerops.SkillsResult, error)
-	receipt         *workerops.SkillReceipt
+	apply           func(context.Context, string, SkillsRequest) (SkillsResult, error)
+	receipt         *SkillReceipt
 	inspectionError error
 	calls           int
 }
 
-func (r *controlledSkillsRuntime) InspectSkills(context.Context, string) (workerops.SkillsInspection, error) {
-	return workerops.SkillsInspection{Providers: []string{"codex"}, Receipt: r.receipt}, r.inspectionError
-}
-func (r *controlledSkillsRuntime) ApplySkills(ctx context.Context, id string, req workerops.SkillsRequest) (workerops.SkillsResult, error) {
-	r.calls++
-	return r.apply(ctx, id, req)
+func (r *controlledSkillsRuntime) Call(ctx context.Context, id, method string, params any) (json.RawMessage, error) {
+	switch method {
+	case "skills/inspect":
+		if r.inspectionError != nil {
+			return nil, r.inspectionError
+		}
+		return json.Marshal(SkillsInspection{Providers: []string{"codex"}, Receipt: r.receipt})
+	case "skills/apply":
+		req, ok := params.(SkillsRequest)
+		if !ok {
+			return nil, errors.New("unexpected skills request")
+		}
+		r.calls++
+		result, err := r.apply(ctx, id, req)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(result)
+	default:
+		return nil, errors.New("unexpected skills method")
+	}
 }
 func seedSkills(t *testing.T, store *storage.Store) storage.Skill {
 	t.Helper()
@@ -77,12 +92,12 @@ func TestSkillsUnknownNewMemberCleanupAndStaleConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime.apply = func(_ context.Context, id string, req workerops.SkillsRequest) (workerops.SkillsResult, error) {
+	runtime.apply = func(_ context.Context, id string, req SkillsRequest) (SkillsResult, error) {
 		state, e := store.GetContainerSkills(ctx, id)
 		if e != nil || len(state.Directories) != 1 || state.Directories[0] != "demo" {
 			t.Fatalf("responsibility not durable before dispatch: %+v %v", state, e)
 		}
-		return workerops.SkillsResult{}, workerops.ErrConnectionLost
+		return SkillsResult{}, workerops.ErrConnectionLost
 	}
 	if _, err = creator.InjectSkills(ctx, "worker", "selected", preview.Confirmation, false); err != nil {
 		t.Fatal(err)
@@ -100,11 +115,11 @@ func TestSkillsUnknownNewMemberCleanupAndStaleConfirmation(t *testing.T) {
 	if len(empty.Remove) != 1 || empty.Remove[0] != "demo" {
 		t.Fatalf("unknown new directory absent from removal: %+v", empty)
 	}
-	runtime.apply = func(_ context.Context, _ string, req workerops.SkillsRequest) (workerops.SkillsResult, error) {
+	runtime.apply = func(_ context.Context, _ string, req SkillsRequest) (SkillsResult, error) {
 		if len(req.Remove) != 1 || req.Remove[0] != "demo" {
 			t.Fatalf("wrong exact removal: %+v", req)
 		}
-		return workerops.SkillsResult{Items: []storage.SkillOutcome{{Directory: "demo", Action: "remove", Status: "succeeded"}}}, nil
+		return SkillsResult{Items: []storage.SkillOutcome{{Directory: "demo", Action: "remove", Status: "succeeded"}}}, nil
 	}
 	if _, err = creator.InjectSkills(ctx, "worker", "empty", empty.Confirmation, false); err != nil {
 		t.Fatal(err)
@@ -136,10 +151,10 @@ func TestSkillsAcceptedLockHeldThroughExecution(t *testing.T) {
 	seedSkillsWorker(t, store, "locked", nil)
 	creator := NewCreator(store, nil, nil, nil, nil, nil)
 	started, release := make(chan struct{}), make(chan struct{})
-	runtime := &controlledSkillsRuntime{apply: func(context.Context, string, workerops.SkillsRequest) (workerops.SkillsResult, error) {
+	runtime := &controlledSkillsRuntime{apply: func(context.Context, string, SkillsRequest) (SkillsResult, error) {
 		close(started)
 		<-release
-		return workerops.SkillsResult{}, workerops.ErrConnectionLost
+		return SkillsResult{}, workerops.ErrConnectionLost
 	}}
 	creator.SetSkillsRuntime(runtime)
 	preview, err := creator.SkillsPreview(ctx, "locked", "selected", false)
@@ -182,14 +197,14 @@ func TestSkillsInitialReceiptRecoveryNeverRewritesAndUnknownNeverReplays(t *test
 				t.Fatal(err)
 			}
 			runtime := &controlledSkillsRuntime{}
-			runtime.apply = func(_ context.Context, _ string, req workerops.SkillsRequest) (workerops.SkillsResult, error) {
+			runtime.apply = func(_ context.Context, _ string, req SkillsRequest) (SkillsResult, error) {
 				if req.Package != initial.Package || req.Digest != initial.Snapshot.Digest {
 					t.Fatal("accepted bytes changed")
 				}
 				if receiptPresent {
-					runtime.receipt = &workerops.SkillReceipt{ID: initial.ID, Digest: initial.Snapshot.Digest}
+					runtime.receipt = &SkillReceipt{ID: initial.ID, Digest: initial.Snapshot.Digest}
 				}
-				return workerops.SkillsResult{}, workerops.ErrConnectionLost
+				return SkillsResult{}, workerops.ErrConnectionLost
 			}
 			creator.SetSkillsRuntime(runtime)
 			creator.checkInitialSkills(ctx, "initial")
@@ -252,6 +267,100 @@ func TestSkillsOrphanedManualOperationBecomesUnknownWithoutReplay(t *testing.T) 
 			preview, err := restarted.SkillsPreview(ctx, "orphaned", "empty", false)
 			if err != nil || len(preview.Remove) != 1 || preview.Remove[0] != "demo" {
 				t.Fatalf("orphaned write lost cleanup responsibility: %+v %v", preview.Remove, err)
+			}
+		})
+	}
+}
+
+func TestSkillsInitialInspectionErrorSettlesOperationWithoutReplay(t *testing.T) {
+	ctx := context.Background()
+	store := openLifecycleStore(t)
+	seedSkills(t, store)
+	creator := NewCreator(store, nil, nil, nil, nil, nil)
+	preview, err := creator.InitialSkillsPreview(ctx, "selected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, err := creator.prepareInitialSkills(ctx, "selected", preview.Confirmation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedSkillsWorker(t, store, "inspection-error", initial)
+	state, err := store.GetContainerSkills(ctx, "inspection-error")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Initial.Status = "dispatched"
+	state.Directories = []string{"demo"}
+	state.Operation = &storage.SkillOperation{ID: initial.ID, Status: "dispatched", Items: []storage.SkillOutcome{{Directory: "demo", Action: "replace", Status: "unknown"}}}
+	if err = store.SetContainerSkills(ctx, "inspection-error", state, state.Revision); err != nil {
+		t.Fatal(err)
+	}
+	runtime := &controlledSkillsRuntime{inspectionError: &workerops.RPCError{Code: -32601, Message: "unavailable"}}
+	creator.SetSkillsRuntime(runtime)
+	creator.checkInitialSkills(ctx, "inspection-error")
+	runtime.inspectionError = nil
+	creator.checkInitialSkills(ctx, "inspection-error")
+	state, err = store.GetContainerSkills(ctx, "inspection-error")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Initial.Status != "unknown" || state.Operation.Status != "unknown" || state.Operation.Reason == "" || runtime.calls != 0 {
+		t.Fatalf("initial recovery did not settle without replay: initial=%s operation=%+v apply_calls=%d", state.Initial.Status, state.Operation, runtime.calls)
+	}
+	if len(state.Directories) != 1 || state.Directories[0] != "demo" {
+		t.Fatalf("lost cleanup responsibility: %+v", state.Directories)
+	}
+}
+
+func TestSkillsRejectsInvalidOutcomeWithoutLosingCleanupResponsibility(t *testing.T) {
+	valid := []storage.SkillOutcome{{Directory: "demo", Action: "replace", Status: "succeeded"}, {Directory: "old", Action: "remove", Status: "succeeded"}}
+	for _, tc := range []struct {
+		name  string
+		items []storage.SkillOutcome
+		valid bool
+	}{
+		{"valid", valid, true},
+		{"directory", []storage.SkillOutcome{{Directory: "other", Action: "replace", Status: "succeeded"}, valid[1]}, false},
+		{"action", []storage.SkillOutcome{{Directory: "demo", Action: "remove", Status: "succeeded"}, valid[1]}, false},
+		{"status", []storage.SkillOutcome{{Directory: "demo", Action: "replace", Status: "done"}, valid[1]}, false},
+		{"duplicate", []storage.SkillOutcome{valid[1], valid[1]}, false},
+		{"missing", valid[:1], false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := openLifecycleStore(t)
+			seedSkills(t, store)
+			seedSkillsWorker(t, store, "outcomes", nil)
+			creator := NewCreator(store, nil, nil, nil, nil, nil)
+			creator.SetSkillsRuntime(&controlledSkillsRuntime{apply: func(context.Context, string, SkillsRequest) (SkillsResult, error) {
+				return SkillsResult{Items: tc.items}, nil
+			}})
+			state, err := store.GetContainerSkills(ctx, "outcomes")
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.Directories = []string{"demo", "old"}
+			state.Operation = &storage.SkillOperation{ID: "operation", Status: "accepted", Items: []storage.SkillOutcome{{Directory: "demo", Action: "replace", Status: "unknown"}, {Directory: "old", Action: "remove", Status: "unknown"}}}
+			snapshot, err := skillhub.New(store).Resolve(ctx, "selected")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = store.AcceptContainerSkills(ctx, "outcomes", state.Revision, snapshot, state); err != nil {
+				t.Fatal(err)
+			}
+			state.Revision++
+			creator.executeSkills("outcomes", state, SkillsRequest{Remove: []string{"old"}})
+			state, err = store.GetContainerSkills(ctx, "outcomes")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantStatus, wantDirectories := "unknown", 2
+			if tc.valid {
+				wantStatus, wantDirectories = "completed", 1
+			}
+			if state.Operation.Status != wantStatus || len(state.Directories) != wantDirectories {
+				t.Fatalf("outcome validation changed: %+v", state)
 			}
 		})
 	}
