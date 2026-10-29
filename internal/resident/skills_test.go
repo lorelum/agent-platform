@@ -137,7 +137,12 @@ func TestSkillsUnknownNewMemberCleanupAndStaleConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = store.RenameSkill(ctx, skill.ID, "Changed", skill.Revision); err != nil {
+	skill.Content, err = json.Marshal([]skillhub.File{{Path: "SKILL.md", Mode: 0644, Data: []byte("updated")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill.Digest = skillhub.Hash(skill.Content)
+	if _, err = store.SaveSkills(ctx, []storage.Skill{skill}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = creator.InjectSkills(ctx, "worker", "selected", fresh.Confirmation, false); !errors.Is(err, storage.ErrConflict) {
@@ -193,7 +198,12 @@ func TestSkillsInitialReceiptRecoveryNeverRewritesAndUnknownNeverReplays(t *test
 			}
 			seedSkillsWorker(t, store, "initial", initial)
 			// Platform edits cannot replace the already accepted initial package.
-			if err = store.RenameSkill(ctx, skill.ID, "Later platform name", 1); err != nil {
+			skill.Content, err = json.Marshal([]skillhub.File{{Path: "SKILL.md", Mode: 0644, Data: []byte("updated")}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			skill.Digest = skillhub.Hash(skill.Content)
+			if _, err = store.SaveSkills(ctx, []storage.Skill{skill}); err != nil {
 				t.Fatal(err)
 			}
 			runtime := &controlledSkillsRuntime{}

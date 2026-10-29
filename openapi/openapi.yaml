@@ -50,22 +50,6 @@ paths:
                   skill: { $ref: '#/components/schemas/Skill' }
                   files: { type: array, items: { $ref: '#/components/schemas/SkillFile' } }
         default: { $ref: '#/components/responses/Internal' }
-    put:
-      operationId: renameSkill
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [name, revision]
-              additionalProperties: false
-              properties:
-                name: { type: string, minLength: 1, maxLength: 256 }
-                revision: { type: integer, minimum: 1 }
-      responses:
-        '204': { description: 显示名已改；安装目录不可改 }
-        default: { $ref: '#/components/responses/Internal' }
     delete:
       operationId: deleteSkill
       responses:

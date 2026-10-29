@@ -31,7 +31,7 @@ export interface paths {
             cookie?: never;
         };
         get: operations["getSkill"];
-        put: operations["renameSkill"];
+        put?: never;
         post?: never;
         delete: operations["deleteSkill"];
         options?: never;
@@ -1883,34 +1883,6 @@ export interface operations {
                         files: components["schemas"]["SkillFile"][];
                     };
                 };
-            };
-            default: components["responses"]["Internal"];
-        };
-    };
-    renameSkill: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                skillID: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    name: string;
-                    revision: number;
-                };
-            };
-        };
-        responses: {
-            /** @description 显示名已改；安装目录不可改 */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
             default: components["responses"]["Internal"];
         };

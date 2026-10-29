@@ -22,7 +22,10 @@ func TestSkillsAtomicImportRejectsStaleSelectionAndDirectoryChanges(t *testing.T
 	if _, err = store.SaveSkills(ctx, []Skill{original}); err != nil {
 		t.Fatal(err)
 	}
-	if err = store.RenameSkill(ctx, original.ID, "Concurrent rename", 1); err != nil {
+	concurrent := original
+	concurrent.Revision = 1
+	concurrent.Content = []byte("current content")
+	if _, err = store.SaveSkills(ctx, []Skill{concurrent}); err != nil {
 		t.Fatal(err)
 	}
 	stale := original
@@ -38,7 +41,7 @@ func TestSkillsAtomicImportRejectsStaleSelectionAndDirectoryChanges(t *testing.T
 		t.Fatalf("failed batch committed its first selection: %v", err)
 	}
 	current, err := store.GetSkill(ctx, original.ID)
-	if err != nil || current.Name != "Concurrent rename" || string(current.Content) != "complete original content" {
+	if err != nil || current.Name != "Original" || string(current.Content) != "current content" {
 		t.Fatalf("conflicting import changed current bytes: %+v %v", current, err)
 	}
 	changed := current
@@ -47,7 +50,7 @@ func TestSkillsAtomicImportRejectsStaleSelectionAndDirectoryChanges(t *testing.T
 		t.Fatalf("installation directory changed: %v", err)
 	}
 	current, err = store.GetSkill(ctx, original.ID)
-	if err != nil || current.Directory != "original" || string(current.Content) != "complete original content" {
+	if err != nil || current.Directory != "original" || string(current.Content) != "current content" {
 		t.Fatalf("directory conflict altered original content: %+v %v", current, err)
 	}
 }

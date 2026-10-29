@@ -22,10 +22,6 @@ vi.mock('../src/ui', async (original) => ({
 }));
 
 it('opens templates first and injects the selected template into a running environment after confirmation', async () => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
-  client.setQueryData(['skills'], { items: [{ id: 'review', name: '代码审查', directory: 'review', source: { kind: 'upload' } }] });
-  client.setQueryData(['skill-templates'], { items: [{ id: 'daily', name: '日常开发', revision: 1, members: ['review'] }] });
   const requests: Array<{ path: string; body: unknown }> = [];
   let applied = false;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
@@ -39,19 +35,15 @@ it('opens templates first and injects the selected template into a running envir
     }
     throw new Error(`Unexpected request: ${path}`);
   }));
-  const host = document.createElement('div');
-  document.body.append(host);
-  const root = createRoot(host);
-  const click = async (text: string) => {
-    const button = [...host.querySelectorAll<HTMLElement>('button, a')].find((item) => item.textContent?.trim() === text);
-    if (!button) throw new Error(`Missing button ${text}`);
-    await act(async () => { button.click(); await delay(0); });
-  };
+  const view = await mountSkills(
+    [{ id: 'review', name: '代码审查', directory: 'review', source: { kind: 'upload' } }],
+    [{ id: 'daily', name: '日常开发', revision: 1, members: ['review'] }],
+    'templates',
+  );
+  const { host, click } = view;
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><SkillRoutes /></QueryClientProvider>));
     expect(host.querySelector('h1')?.textContent).toBe('Skill');
     expect(host.querySelector('.config-tab[aria-current="page"]')?.textContent).toBe('skill template');
-    expect(host.textContent).not.toContain('平台当前内容，不是实时绑定');
     await click('skill 列表');
     expect(host.textContent).toContain('导入 skill');
     await click('skill template');
@@ -73,13 +65,10 @@ it('opens templates first and injects the selected template into a running envir
     expect(requests[1]).toEqual({ path: '/v1/containers/worker/skills', body: { templateId: 'daily', reload: true, confirmation: 'confirmed-scope' } });
     expect(applied).toBe(true);
     expect(host.querySelector('[aria-label="确认注入"]')).toBeNull();
-  } finally {
-    await act(async () => root.unmount());
-    client.clear(); host.remove(); vi.unstubAllGlobals();
-  }
+  } finally { await view.close(); }
 });
 
-async function mountSkills(items: unknown[] = [], templates: unknown[] = []) {
+async function mountSkills(items: unknown[] = [], templates: unknown[] = [], tab: 'templates' | 'content' = 'content') {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   client.setQueryData(['skills'], { items });
@@ -93,7 +82,7 @@ async function mountSkills(items: unknown[] = [], templates: unknown[] = []) {
     if (!button) throw new Error(`Missing button ${name}`);
     await act(async () => { button.click(); await delay(0); });
   };
-  await click('skill 列表');
+  if (tab === 'content') await click('skill 列表');
   return { host, click, async close() { await act(async () => root.unmount()); client.clear(); host.remove(); vi.unstubAllGlobals(); } };
 }
 

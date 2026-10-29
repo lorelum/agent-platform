@@ -133,17 +133,6 @@ func (s *Store) SaveSkills(ctx context.Context, values []Skill) ([]Skill, error)
 	}
 	return values, nil
 }
-func (s *Store) RenameSkill(ctx context.Context, id, name string, revision int64) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE skills SET name=?,revision=revision+1 WHERE id=? AND revision=?`, name, id, revision)
-	if err != nil {
-		return fmt.Errorf("rename skill: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err == nil && n != 1 {
-		err = ErrConflict
-	}
-	return err
-}
 func (s *Store) DeleteSkill(ctx context.Context, id string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

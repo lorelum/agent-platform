@@ -117,7 +117,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/containers/{containerID}/runtime-update", s.requireAuth(methodHandler("POST", s.handleUpdateResident)))
 	s.mux.Handle("/v1/containers/{containerID}/facts", s.requireAuth(methodHandler("POST", s.handleCollectResidentFacts)))
 	s.mux.Handle("/v1/skills", s.requireAuth(methodHandler("GET", s.handleListSkills)))
-	s.mux.Handle("/v1/skills/{skillID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleSkill, "PUT": s.handleSkill, "DELETE": s.handleSkill})))
+	s.mux.Handle("/v1/skills/{skillID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleSkill, "DELETE": s.handleSkill})))
 	s.mux.Handle("/v1/skill-imports/{action}", s.requireAuth(methodHandler("POST", s.handleSkillImport)))
 	s.mux.Handle("/v1/skill-templates", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleSkillTemplates, "POST": s.handleSkillTemplates})))
 	s.mux.Handle("/v1/skill-templates/{templateID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"PUT": s.handleSkillTemplate, "DELETE": s.handleSkillTemplate})))

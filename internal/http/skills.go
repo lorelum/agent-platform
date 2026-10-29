@@ -66,7 +66,7 @@ func (s *Server) handleSkillImport(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"candidates": candidates, "source": source})
 		return
 	}
-	if r.PathValue("action") != "import" || len(req.Selections) == 0 {
+	if len(req.Selections) == 0 {
 		writeAPIError(w, 400, "INVALID_ARGUMENT", "select identified skills before importing")
 		return
 	}
@@ -100,20 +100,6 @@ func (s *Server) handleSkill(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"skill": value, "files": files})
-	case "PUT":
-		var req struct {
-			Name     string `json:"name"`
-			Revision int64  `json:"revision"`
-		}
-		if decodeLimitedJSON(w, r, &req, maxJSONBodyBytes) != nil || !skillhub.ValidName(req.Name) || req.Revision < 1 {
-			writeAPIError(w, 400, "INVALID_ARGUMENT", "name and revision required")
-			return
-		}
-		if err := s.store.RenameSkill(r.Context(), id, req.Name, req.Revision); err != nil {
-			writeMappedAPIError(w, err)
-			return
-		}
-		w.WriteHeader(204)
 	case "DELETE":
 		if err := s.store.DeleteSkill(r.Context(), id); err != nil {
 			writeMappedAPIError(w, err)

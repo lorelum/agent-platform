@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -172,12 +173,7 @@ func Pack(contents []Content) (string, string, error) {
 	if b.Len() > MaxCompressed {
 		return "", "", fmt.Errorf("injection exceeds 640 KiB compressed limit: %w", ErrLimit)
 	}
-	// []byte marshals to base64, exactly the representation sent over IPC.
-	encoded, err := json.Marshal(b.Bytes())
-	if err != nil {
-		return "", "", err
-	}
-	return string(encoded[1 : len(encoded)-1]), Hash(raw), nil
+	return base64.StdEncoding.EncodeToString(b.Bytes()), Hash(raw), nil
 }
 func Candidates(files []File) ([]Candidate, error) {
 	if err := validateImport(files); err != nil {
@@ -319,9 +315,6 @@ func (s *Service) Import(ctx context.Context, files []File, source Source, selec
 		}
 		seen[id] = true
 		sub := subtree(files, pick.Path)
-		if err = ValidateFiles(sub); err != nil {
-			return nil, err
-		}
 		if _, _, err = Pack([]Content{{Directory: pick.Directory, Files: sub}}); err != nil {
 			return nil, err
 		}
@@ -335,10 +328,7 @@ func (s *Service) Import(ctx context.Context, files []File, source Source, selec
 		if e != nil {
 			return nil, e
 		}
-		values = append(values, storage.Skill{ID: id, Name: pick.Name, Directory: pick.Directory, Digest: Hash(raw), Source: meta, Content: raw})
-	}
-	for i := range values {
-		values[i].Revision = selections[i].Revision
+		values = append(values, storage.Skill{ID: id, Name: pick.Name, Directory: pick.Directory, Revision: pick.Revision, Digest: Hash(raw), Source: meta, Content: raw})
 	}
 	return s.Store.SaveSkills(ctx, values)
 }
