@@ -132,6 +132,7 @@ func pinResidentCandidate(ctx context.Context, tx *sql.Tx, c *Container) error {
 		return err
 	}
 	claims := map[string]string{"workspace": c.ID + "-workspace", "paseo-home": c.ID + "-paseo"}
+	claims["worker-content"] = c.ID + "-worker-content"
 	if _, ok := target.Agents["codex"]; ok {
 		claims["codex-home"] = c.ID + "-codex"
 	}
@@ -274,6 +275,10 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 	}
 	if hasOMP && refs.VolumeClaims["omp-state"] == "" {
 		refs.VolumeClaims["omp-state"] = id + "-omp-state"
+	}
+	if refs.VolumeClaims["worker-content"] == "" {
+		refs.VolumeClaims["worker-content"] = id + "-worker-content"
+		refs.WorkerContentPending = true
 	}
 	raw, err := json.Marshal(refs)
 	if err != nil {

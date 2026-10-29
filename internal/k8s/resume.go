@@ -79,6 +79,9 @@ func validateExistingRefs(spec WorkerSpec, refs ObjectRefs) error {
 	if _, ok := spec.AgentImages["omp"]; ok {
 		required = append(required, "omp-state")
 	}
+	if spec.WorkerContent {
+		required = append(required, "worker-content")
+	}
 	for _, role := range required {
 		if refs.VolumeClaims[role] == "" {
 			return fmt.Errorf("%w: retained volume role %s missing", ErrSpecDrift, role)
@@ -159,7 +162,7 @@ func (c *Client) validateRetained(ctx context.Context, spec WorkerSpec, bundle *
 			what, name string
 			required   bool
 			get        func() (metav1.Object, error)
-		}{"pvc", p.Name, mounted || dep == nil, func() (metav1.Object, error) {
+		}{"pvc", p.Name, mounted || dep == nil || (role == "worker-content" && !spec.WorkerContentPending), func() (metav1.Object, error) {
 			return c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, p.Name, metav1.GetOptions{})
 		}})
 	}

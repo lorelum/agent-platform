@@ -115,6 +115,9 @@ func selectedPVCs(spec WorkerSpec) []struct{ role, suffix, storage, agent string
 		}
 		defs = append(defs, def)
 	}
+	if spec.WorkerContent {
+		defs = append(defs, struct{ role, suffix, storage, agent string }{"worker-content", "-worker-content", "1Gi", ""})
+	}
 	return defs
 }
 
@@ -326,6 +329,7 @@ type deploymentParams struct {
 	Agents                []agentAsset
 	Codex                 bool
 	OMP                   bool
+	WorkerContent         bool
 	OMPModelsSecret       string
 	CPURequest            string
 	MemoryRequest         string
@@ -348,6 +352,7 @@ func renderDeployment(spec WorkerSpec) (appsv1.Deployment, error) {
 		CPULimit:              spec.Resources.Limits.CPU,
 		MemoryLimit:           spec.Resources.Limits.Memory,
 		SecretRefs:            spec.SecretRefs,
+		WorkerContent:         spec.WorkerContent,
 	}
 	_, params.Codex = spec.AgentImages["codex"]
 	if _, ok := spec.AgentImages[omp.Framework]; ok {

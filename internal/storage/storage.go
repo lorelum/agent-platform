@@ -147,24 +147,26 @@ type Container struct {
 	ResidentAgents []string `json:"-"`
 	// OMPConfig is the exact accepted OMP snapshot to pin in the same
 	// transaction (transient input; the row lives in container_omp_configs).
-	OMPConfig *AppliedOMPInput `json:"-"`
-	CreatedAt string           `json:"created_at"`
-	UpdatedAt string           `json:"updated_at"`
+	OMPConfig     *AppliedOMPInput     `json:"-"`
+	InitialSkills *SkillInitialization `json:"-"`
+	CreatedAt     string               `json:"created_at"`
+	UpdatedAt     string               `json:"updated_at"`
 }
 
 // K8sRefs 是 Kubernetes 实态资源引用快照。v1 迁移产物为 partial refs。
 type K8sRefs struct {
-	Deployment     string               `json:"deployment,omitempty"`
-	Service        string               `json:"service,omitempty"`
-	PVCs           []string             `json:"pvcs,omitempty"`
-	ConfigMap      string               `json:"configMap,omitempty"`
-	SecretRefs     []string             `json:"secretRefs,omitempty"`
-	Complete       bool                 `json:"complete"`
-	Source         string               `json:"source,omitempty"`
-	Combination    *ResidentCombination `json:"combination,omitempty"`
-	VolumeClaims   map[string]string    `json:"volumeClaims,omitempty"`
-	IdentitySecret string               `json:"identitySecret,omitempty"`
-	LegacyFacts    *ResidentFacts       `json:"legacyFacts,omitempty"`
+	Deployment           string               `json:"deployment,omitempty"`
+	Service              string               `json:"service,omitempty"`
+	PVCs                 []string             `json:"pvcs,omitempty"`
+	ConfigMap            string               `json:"configMap,omitempty"`
+	SecretRefs           []string             `json:"secretRefs,omitempty"`
+	Complete             bool                 `json:"complete"`
+	Source               string               `json:"source,omitempty"`
+	Combination          *ResidentCombination `json:"combination,omitempty"`
+	VolumeClaims         map[string]string    `json:"volumeClaims,omitempty"`
+	IdentitySecret       string               `json:"identitySecret,omitempty"`
+	LegacyFacts          *ResidentFacts       `json:"legacyFacts,omitempty"`
+	WorkerContentPending bool                 `json:"workerContentPending,omitempty"`
 }
 
 // DesiredConfig 是可演进的 L3 非密钥 JSON。
@@ -348,6 +350,7 @@ func validateResourcesJSON(raw string) error {
 	}
 	return nil
 }
+
 // IsValidContainerStatus 供 HTTP 列表过滤校验，避免把未知状态当作空结果。
 func IsValidContainerStatus(status string) bool {
 	return validateContainerStatus(status) == nil
@@ -520,6 +523,9 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, c *Container, ide
 		return Container{}, false, mapStorageError("create container", err)
 	}
 	if err := pinAppliedOMP(ctx, tx, c.ID, c.OMPConfig); err != nil {
+		return Container{}, false, err
+	}
+	if err := pinInitialSkills(ctx, tx, c.ID, c.InitialSkills); err != nil {
 		return Container{}, false, err
 	}
 	if err := tx.Commit(); err != nil {

@@ -36,13 +36,16 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	refs, err := operator.Provision(ctx, k8s.WorkerSpec{ContainerID: container.ID, Name: container.Name, Namespace: "agents", Framework: "codex", Image: k8s.ImageSpec{Repository: candidate.Base.Repository, Tag: candidate.Base.Tag}, AgentImages: map[string]k8s.ImageSpec{"codex": {Repository: candidate.Agents["codex"].Repository, Tag: candidate.Agents["codex"].Tag}}, Resources: k8s.ResourceSpec{Requests: k8s.ResourceValues{CPU: "250m", Memory: "512Mi"}, Limits: k8s.ResourceValues{CPU: "2", Memory: "4Gi"}}, Config: k8s.ConfigProjection{DesiredConfigJSON: `{}`}})
-	if err != nil {
-		t.Fatal(err)
-	}
 	var saved storage.K8sRefs
 	if err := json.Unmarshal([]byte(container.K8sRefsJSON), &saved); err != nil {
 		t.Fatal(err)
+	}
+	refs, err := operator.Provision(ctx, k8s.WorkerSpec{ContainerID: container.ID, Name: container.Name, Namespace: "agents", Framework: "codex", Image: k8s.ImageSpec{Repository: candidate.Base.Repository, Tag: candidate.Base.Tag}, AgentImages: map[string]k8s.ImageSpec{"codex": {Repository: candidate.Agents["codex"].Repository, Tag: candidate.Agents["codex"].Tag}}, WorkerContent: saved.VolumeClaims["worker-content"] != "", Resources: k8s.ResourceSpec{Requests: k8s.ResourceValues{CPU: "250m", Memory: "512Mi"}, Limits: k8s.ResourceValues{CPU: "2", Memory: "4Gi"}}, Config: k8s.ConfigProjection{DesiredConfigJSON: `{}`}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(refs.VolumeClaims, saved.VolumeClaims) {
+		t.Fatalf("fixture provision differs from accepted persistent volumes: provisioned=%v accepted=%v", refs.VolumeClaims, saved.VolumeClaims)
 	}
 	saved.Complete = true
 	if err := store.SetK8sRefs(ctx, container.ID, saved); err != nil {

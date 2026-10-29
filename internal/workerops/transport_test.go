@@ -263,7 +263,7 @@ func TestTCPFrameTooLarge(t *testing.T) {
 		if req.Method == "hello" {
 			respondFake(conn, *req.ID, map[string]any{"ok": true, "protocolVersion": ProtocolVersion})
 			pushOnce.Do(func() {
-				big := bytes.Repeat([]byte("a"), maxFrameBytes+1024)
+				big := bytes.Repeat([]byte("a"), MaxFrameBytes+1024)
 				_, _ = conn.Write(append(big, '\n'))
 			})
 		}
@@ -300,7 +300,7 @@ func TestReadLoopFrameTooLargeError(t *testing.T) {
 	e := newFrameEngine(testLogger())
 	r, w := io.Pipe()
 	go func() {
-		big := bytes.Repeat([]byte("a"), maxFrameBytes+10)
+		big := bytes.Repeat([]byte("a"), MaxFrameBytes+10)
 		_, _ = w.Write(append(big, '\n'))
 		_ = w.Close()
 	}()

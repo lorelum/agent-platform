@@ -22,6 +22,196 @@ security:
   - bearerAuth: []
   - cookieAuth: []
 paths:
+  /v1/skills:
+    get:
+      operationId: listSkills
+      summary: 当前完整 skills 内容库；保存不下发
+      responses:
+        '200':
+          description: 当前内容元数据
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SkillList' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/skills/{skillID}:
+    parameters:
+      - { in: path, name: skillID, required: true, schema: { type: string } }
+    get:
+      operationId: getSkill
+      responses:
+        '200':
+          description: 当前完整文件；不提供历史版本
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [skill, files]
+                properties:
+                  skill: { $ref: '#/components/schemas/Skill' }
+                  files: { type: array, items: { $ref: '#/components/schemas/SkillFile' } }
+        default: { $ref: '#/components/responses/Internal' }
+    delete:
+      operationId: deleteSkill
+      responses:
+        '204': { description: 删除平台当前内容，不删除 worker 文件；模板引用时冲突 }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/skill-imports/{action}:
+    parameters:
+      - { in: path, name: action, required: true, schema: { type: string, enum: [preview, import] } }
+    post:
+      operationId: importSkills
+      description: >-
+        主动选择目录文件、ZIP/tgz 或公共 GitHub 仓库，识别 SKILL.md 后勾选。
+        HTTP JSON 上限24MiB，归档16MiB，展开32MiB/4096条目，单文件2MiB。
+        拒绝链接、特殊文件和路径越界，不执行脚本或安装依赖。
+        preview不保存会话；import重传内容、候选摘要及明确更新ID。
+        GitHub preview解析commit，import须使用返回的具体commit并复验摘要。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SkillImportRequest' }
+      responses:
+        '413':
+          description: skills 内容或请求超过大小/文件数量限额，错误码 SKILLS_LIMIT_EXCEEDED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '200':
+          description: preview返回候选和来源；import返回保存项
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/SkillImportPreview' }
+                  - { $ref: '#/components/schemas/SkillList' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/skill-templates:
+    get:
+      operationId: listSkillTemplates
+      responses:
+        '200':
+          description: 模板不是 worker 实时绑定
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/SkillTemplate' } }
+        default: { $ref: '#/components/responses/Internal' }
+    post:
+      operationId: createSkillTemplate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SkillTemplateWrite' }
+      responses:
+        '201':
+          description: 模板已创建；成员安装目录必须唯一，空模板可用于清理
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SkillTemplate' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/skill-templates/{templateID}:
+    parameters:
+      - { in: path, name: templateID, required: true, schema: { type: string } }
+    put:
+      operationId: updateSkillTemplate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SkillTemplateWrite' }
+      responses:
+        '200':
+          description: 更新模板，不下发；revision必须匹配
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SkillTemplate' }
+        default: { $ref: '#/components/responses/Internal' }
+    delete:
+      operationId: deleteSkillTemplate
+      responses:
+        '204': { description: 删除模板，不改变 worker 或已受理内容 }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/skill-templates/{templateID}/preview:
+    parameters:
+      - { in: path, name: templateID, required: true, schema: { type: string } }
+    post:
+      operationId: previewInitialSkills
+      responses:
+        '413':
+          description: skills 内容或请求超过大小/文件数量限额，错误码 SKILLS_LIMIT_EXCEEDED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '200':
+          description: 创建用确认；压缩640KiB、解压8MiB/1024文件及最终1MiB IPC帧约束
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SkillsPreview' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/containers/{containerId}/skills/preview:
+    parameters:
+      - { $ref: '#/components/parameters/ContainerId' }
+    post:
+      operationId: previewWorkerSkills
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SkillsApplyRequest' }
+      responses:
+        '413':
+          description: skills 内容或请求超过大小/文件数量限额，错误码 SKILLS_LIMIT_EXCEEDED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '200':
+          description: 准确覆盖/移除范围与内容确认摘要；不扫描Pod差异
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SkillsPreview' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/containers/{containerId}/skills:
+    parameters:
+      - { $ref: '#/components/parameters/ContainerId' }
+    get:
+      operationId: getWorkerSkills
+      responses:
+        '200':
+          description: 最近操作、准确清理责任与首次初始化；不返回初始化内容包
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WorkerSkills' }
+        default: { $ref: '#/components/responses/Internal' }
+    post:
+      operationId: applyWorkerSkills
+      description: >-
+        running且实际skills/inspect布局可用才受理。确认后整目录覆盖含同名非托管项及本地修改；
+        仅移除原托管或可能生效而本次未选目录。变化返回409要求重新确认。
+        受理固定内容，发IPC前登记准确责任。超时/断线unknown，不自动重发。
+        reload=true会中断已安装Codex/OMP未归档顶层会话，排除internal/background/parent-labelled；
+        不重启Paseo/Pod、不续跑；文件、Reload回执和实际采用分别表达。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SkillsApplyRequest' }
+      responses:
+        '413':
+          description: skills 内容或请求超过大小/文件数量限额，错误码 SKILLS_LIMIT_EXCEEDED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '202':
+          description: 已受理；GET查询，不因响应丢失自动再次注入
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SkillsOperation' }
+        default: { $ref: '#/components/responses/Internal' }
   /v1/resident-candidate:
     get:
       tags: [containers]
@@ -1641,6 +1831,11 @@ paths:
             schema:
               $ref: '#/components/schemas/CreateContainerRequest'
       responses:
+        '413':
+          description: skills 内容或请求超过大小/文件数量限额，错误码 SKILLS_LIMIT_EXCEEDED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '202':
           description: 容器创建已接受
           headers:
@@ -2211,6 +2406,168 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
   schemas:
+    SkillFile:
+      type: object
+      required: [path, mode, data]
+      additionalProperties: false
+      properties:
+        path: { type: string, maxLength: 240 }
+        mode: { type: integer, enum: [420, 493] }
+        data: { type: string, format: byte, description: 完整字节；不执行 }
+    SkillSource:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [upload, github] }
+        repository: { type: string, description: 不含凭据的公共GitHub URL }
+        commit: { type: string, pattern: '^[0-9a-f]{40}$' }
+        path: { type: string }
+    Skill:
+      type: object
+      required: [id, name, directory, revision, digest, source]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        directory: { type: string, pattern: '^[a-z0-9][a-z0-9._-]{0,62}$', description: 创建后不可改 }
+        revision: { type: integer }
+        digest: { type: string }
+        source: { $ref: '#/components/schemas/SkillSource' }
+    SkillList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Skill' } }
+    SkillImportRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        files: { type: array, items: { $ref: '#/components/schemas/SkillFile' } }
+        archive: { type: string, format: byte }
+        format: { type: string, enum: [zip, tgz] }
+        repository: { type: string }
+        ref: { type: string, description: preview允许ref，import必须具体commit }
+        selections:
+          type: array
+          items:
+            type: object
+            required: [path, digest, name, directory]
+            properties:
+              path: { type: string }
+              digest: { type: string }
+              id: { type: string, description: 更新必须明确原ID }
+              revision: { type: integer }
+              name: { type: string }
+              directory: { type: string }
+    SkillImportPreview:
+      type: object
+      required: [candidates, source]
+      properties:
+        source: { $ref: '#/components/schemas/SkillSource' }
+        candidates:
+          type: array
+          items:
+            type: object
+            required: [path, name, digest, files, bytes]
+            properties:
+              path: { type: string }
+              name: { type: string }
+              digest: { type: string }
+              files: { type: integer }
+              bytes: { type: integer }
+    SkillTemplateWrite:
+      type: object
+      required: [name, members]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 256 }
+        revision: { type: integer, description: 创建省略或0，更新必填当前revision }
+        members: { type: array, items: { type: string }, uniqueItems: true }
+    SkillTemplate:
+      type: object
+      required: [id, name, revision, members]
+      additionalProperties: false
+      properties:
+        id: { type: string }
+        name: { type: string, minLength: 1, maxLength: 256 }
+        revision: { type: integer }
+        members: { type: array, items: { type: string }, uniqueItems: true }
+    SkillSnapshot:
+      type: object
+      required: [templateId, templateRevision, members, digest]
+      properties:
+        templateId: { type: string }
+        templateRevision: { type: integer }
+        digest: { type: string }
+        members:
+          type: array
+          items:
+            type: object
+            required: [id, directory, revision, digest]
+            properties:
+              id: { type: string }
+              directory: { type: string }
+              revision: { type: integer }
+              digest: { type: string }
+    SkillsPreview:
+      type: object
+      required: [snapshot, revision, replace, remove, reload, confirmation]
+      properties:
+        snapshot: { $ref: '#/components/schemas/SkillSnapshot' }
+        revision: { type: integer }
+        replace: { type: array, items: { type: string } }
+        remove: { type: array, items: { type: string } }
+        reload: { type: boolean }
+        confirmation: { type: string }
+    SkillsApplyRequest:
+      type: object
+      required: [templateId, reload]
+      additionalProperties: false
+      properties:
+        templateId: { type: string }
+        reload: { type: boolean }
+        confirmation: { type: string, description: 注入必填对应预览摘要 }
+    SkillsOperation:
+      type: object
+      required: [id, digest, status, reload, items]
+      properties:
+        id: { type: string }
+        digest: { type: string }
+        status: { type: string, enum: [accepted, dispatched, completed, partial, unknown] }
+        reload: { type: boolean }
+        reason: { type: string }
+        items:
+          type: array
+          items:
+            type: object
+            required: [directory, action, status]
+            properties:
+              directory: { type: string }
+              action: { type: string, enum: [replace, remove] }
+              status: { type: string, enum: [succeeded, failed, unknown] }
+              reason: { type: string }
+        native:
+          type: object
+          description: provider逐项Reload结果；incomplete表示回执超过帧而不能确认全量结果
+          additionalProperties:
+            oneOf:
+              - { $ref: '#/components/schemas/CatalogOutcome' }
+              - { type: object, additionalProperties: true }
+              - { type: boolean }
+              - { type: string }
+    WorkerSkills:
+      type: object
+      required: [revision, directories]
+      properties:
+        revision: { type: integer }
+        directories: { type: array, items: { type: string } }
+        operation: { $ref: '#/components/schemas/SkillsOperation' }
+        initial:
+          type: object
+          required: [id, snapshot, status]
+          properties:
+            id: { type: string }
+            snapshot: { $ref: '#/components/schemas/SkillSnapshot' }
+            status: { type: string, enum: [accepted, dispatched, completed, failed, unknown, superseded] }
     ErrorResponse:
       type: object
       required: [error]
@@ -2257,6 +2614,7 @@ components:
             - EXECUTION_ARTIFACT_NOT_READY
             - EXECUTION_ARTIFACT_UNAVAILABLE
             - EXECUTION_ARTIFACT_EXPIRED
+            - SKILLS_LIMIT_EXCEEDED
             - CONFIG_INVALID
             - CONFIG_IN_USE
             - CREDENTIALS_UNAVAILABLE
@@ -2583,6 +2941,12 @@ components:
         catalogProfileId:
           type: string
           description: 仅当 agents 含 codex 时可用。
+        skillTemplateId:
+          type: string
+          description: 可选首次skills模板；受理固定完整内容，资源就绪后只派发一次
+        skillConfirmation:
+          type: string
+          description: 对应模板preview的确认摘要；变更须刷新，不自动重放未知初始化
     ContainerOperationResponse:
       type: object
       required: [containerId, status]

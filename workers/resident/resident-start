@@ -1,5 +1,17 @@
 #!/bin/sh
 set -eu
+# Only the role-backed layout is initialized; no platform content is replayed.
+if mountpoint -q /var/lib/worker-content; then
+    mkdir -p /var/lib/worker-content/skills "$HOME/.agents"
+    if [ -L "$HOME/.agents/skills" ] && [ "$(readlink "$HOME/.agents/skills")" = /var/lib/worker-content/skills ]; then
+        :
+    elif [ -e "$HOME/.agents/skills" ] || [ -L "$HOME/.agents/skills" ]; then
+        echo "Shared skills native path conflicts with persistent layout" >&2
+        exit 1
+    else
+        ln -s /var/lib/worker-content/skills "$HOME/.agents/skills"
+    fi
+fi
 # Templates are optional inputs; unselected agents do not need configuration.
 if [ -f /etc/codex-config/config.toml ]; then
     mkdir -p "$HOME/.codex"

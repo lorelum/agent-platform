@@ -45,11 +45,26 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 
 配置所有权：Codex 模块只准备 `config.toml` 和 `model-catalog.json`；Paseo 模块拥有 daemon 默认配置与 hostname JSON 语义；resident 决定平台 hostname、组合原生结果和平台 desired；Kubernetes 只投射准备好的内容。纳管读回的原生 JSON 仍由对应所有者校验语法，平台 desired 仍由存储入口校验；失败不登记、不修改集群资源。catalog 激活须确认文件 SHA、原生目录模型 ID 和逐项 reload；这些确认不等于推理可用。
 
+### Skills 内容库与显式注入
+
+- 控制台 **Skills** 支持主动选择的本地文件夹、ZIP/tgz 和公共 GitHub 仓库。先识别 `SKILL.md`，再选择候选及独立安装目录；完整保存 `references/`、`scripts/`、`assets/` 等普通文件，不执行脚本或安装依赖。GitHub 导入固定识别时的 commit，不跟随分支后台更新。
+- Skill 的 ID 与安装目录创建后不变；显示名可以修改。重新导入必须明确选择旧 ID 才更新其当前内容，同名不会自动合并。模板引用 ID，只提供当前成员选择；保存内容或模板不会改变任何已有 worker。
+- 创建环境时可选首次模板，预览并确认固定内容；不选则不注入。首次写入在资源 running 后独立记账，失败不改变资源 running。失联或 CP 重启后的 dispatched/unknown 不自动重发；仅以 worker 持久完成回执核账，不以当前文件反推完成，也不覆盖后来 Pod 内的修改。
+- 环境详情支持「仅注入」和「注入并 Reload」。确认覆盖/删除范围、内容摘要及模板版本后才受理；实际提交时重新校验。替换会清空相应安装目录里的 Pod 自改/新增文件；空模板只删除平台原责任目录，不碰无关目录。失败和未知目录仍保留责任，须再次显式预览处理。
+- 共享内容位于独立 `worker-content` PVC 的 `/var/lib/worker-content/skills`，原生入口为 `~/.agents/skills`。新环境自动获得卷；老环境必须显式完整组合更新才能添加，普通 reconcile 不悄悄增加卷。原卷丢失直接失败，不新建空卷冒充恢复；Pod 替换和 release/wake 不重新套模板，purge 才清理保留资源。
+- Reload 复用本地 Paseo 原生会话刷新，分别报告发现、逐会话结果和不完整状态；不依赖 catalog 模型确认，不重启共享 daemon、不换模型、不重放 turn。文件写入成功或 Reload 成功均不保证模型实际采用 Skill。操作期间不要并发创建、删除、归档会话。
+- 导入 HTTP 24 MiB，归档16 MiB，展开32 MiB/4096条目，单文件2 MiB；注入单包 gzip640 KiB、展开 JSON 8 MiB/1024文件，最终 IPC 仍限1 MiB。越限拒绝，不截断、分块或静默只取 `SKILL.md`。文件夹上传无法读取执行位，保存0644；归档保留普通执行位。勿导入凭据。
+
+隔离的最终镜像验证：`python workers/resident/test/skills-smoke.py <base-image> <codex-assets-image> <omp-assets-image> [--context desktop-linux]`。需要 Go 与 Docker；脚本创建唯一标记的临时镜像、卷和容器并清理，只使用离线协议模型夹具，不验证真实 LLM 推理。覆盖实际 HTTP→认证 IPC→完整文件、原生工具读 helper、定向 Reload、分页/作用域、历史/模型保留及独立新容器的内容恢复。设计边界见 [ADR 0032](docs/adr/0032-skills-explicit-injection.md)。
+
+
 ## 存储升级注意事项
 
 迁移 8 删除未接线的空 `tasks` 表；若仍有数据需先备份、确认处置并显式清空。
 
 迁移18为整组更新键新增原始 `ompConfigId` 选择身份；不改写历史迁移。无法证明请求选择的历史键拒绝重放（409），先核对当前固定目标与revision再决定是否发起新操作。回退前评估整个数据库版本与备份，不以在线降迁移代替恢复。
+
+迁移19新增 Skills 当前内容、模板及每个环境的责任/最近一次操作/首次受理事实；不记录会话或内容历史。升级前备份数据库，回退需恢复匹配的数据库与 worker 版本，不能靠降迁移撤销已显式注入的文件。
 
 迁移 `00010_retire_sessions.sql` 不可逆删除 CP 会话元数据，不触碰原生历史/PVC。升级与配套回退遵循 [运维手册](docs/acceptance/ops-runbook.md#ipc-v2-与会话退役升级窗口)，不能将旧 CP 直接连接新 schema。
 

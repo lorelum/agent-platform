@@ -85,11 +85,13 @@ type WorkerSpec struct {
 	Framework   string // 当前仅 codex
 	Namespace   string // 由 control-plane 配置提供，不落 storage.K8sRefs
 
-	Image       ImageSpec
-	AgentImages map[string]ImageSpec
-	Resources   ResourceSpec
-	Config      ConfigProjection
-	SecretRefs  []SecretRef
+	Image                ImageSpec
+	AgentImages          map[string]ImageSpec
+	Resources            ResourceSpec
+	Config               ConfigProjection
+	SecretRefs           []SecretRef
+	WorkerContent        bool
+	WorkerContentPending bool
 
 	// OMP carries the accepted config.yml and the exact hashes of both
 	// projected files. Required when AgentImages contains "omp"; absent

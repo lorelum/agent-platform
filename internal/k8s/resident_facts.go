@@ -181,12 +181,13 @@ func residentVolumeClaims(pod corev1.PodSpec) (map[string]string, error) {
 		return nil, fmt.Errorf("%w: single resident container required", ErrSpecDrift)
 	}
 	claims := make(map[string]string)
-	optional := map[string]bool{"/root/.codex": true, "/var/lib/omp-state": true}
+	optional := map[string]bool{"/root/.codex": true, "/var/lib/omp-state": true, "/var/lib/worker-content": true}
 	for path, role := range map[string]string{
-		"/workspace":         "workspace",
-		"/root/.codex":       "codex-home",
-		"/root/.paseo":       "paseo-home",
-		"/var/lib/omp-state": "omp-state",
+		"/workspace":              "workspace",
+		"/root/.codex":            "codex-home",
+		"/root/.paseo":            "paseo-home",
+		"/var/lib/omp-state":      "omp-state",
+		"/var/lib/worker-content": "worker-content",
 	} {
 		for _, mount := range pod.Containers[0].VolumeMounts {
 			if mount.MountPath != path {

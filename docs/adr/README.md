@@ -45,10 +45,11 @@
 | 0026 | [Paseo 稳定身份以专属 Secret 持久化](./0026-paseo-identity-secret.md) | Accepted（2026-10-16，#285；现网迁移待验） |
 | 0027 | [运行中容器的 IPC 连接登记归 reconciler 持锁收敛](./0027-running-channel-registration.md) | Accepted（2026-10-16，Issue #289 对齐；实现随 #289 PR 合入） |
 | 0028 | [网关集群内 HTTP 上游开放 Service DNS、ClusterIP 与 80/3000](./0028-cluster-http-upstreams.md) | Accepted（2026-10-18，Issue #300 请求方确认；取代 ADR 0015 决策 4） |
-| 0029 | [单容器多 agent 常驻环境与独立资产交付](./0029-multi-agent-resident-environment.md) | Accepted（2026-10-21，#302）；部分取代 0024，沿用 0025/0026；§6 激活路径被 0030、首轮仅 Codex 范围被 0031 部分取代 |
+| 0029 | [单容器多 agent 常驻环境与独立资产交付](./0029-multi-agent-resident-environment.md) | Accepted（2026-10-21，#302）；部分取代 0024，沿用 0025/0026；§6 激活路径被 0030、首轮仅 Codex 范围被 0031、§7 skills 快照与同名冲突边界被 0032 部分取代 |
 | 0030 | [Codex catalog 采用定向目录刷新与原生 reload](./0030-targeted-codex-catalog-reload.md) | Accepted（2026-10-23，#322）；部分取代 0023/0029 的激活边界 |
 | 0031 | [OMP 原生双 YAML 采用 Secret-backed 模板与实例快照](./0031-omp-native-config-snapshots.md) | Accepted（2026-10-24，#321 已确认设计）；部分取代 0025/0029，沿用 0030 定向 reload |
 
+| 0032 | [Skills 显式注入与持久化](./0032-skills-explicit-injection.md) | Accepted（2026-10-29，#330/#334）；部分取代 0029 §7，实现待验收 |
 ## 关联
 
 - 设计真源：飞书 AP-xx 系列（调研层决策，ADR 是其仓库内固化）

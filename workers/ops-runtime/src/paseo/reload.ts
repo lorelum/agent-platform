@@ -62,19 +62,33 @@ export async function reloadProvider(
   confirmDirectory: (client: ReloadClient, cwd: string, call: <T>(op: () => Promise<T>) => Promise<T>) => Promise<boolean>,
   current: () => boolean,
 ): Promise<ReloadResult & { projectionChanged?: boolean }> {
+  return reload(deps, provider, confirmDirectory, current);
+}
+
+/** Skills need native reload, not model catalog visibility confirmation. */
+export async function reloadSessions(deps: NativeReloadDeps, provider: 'codex' | 'omp'): Promise<ReloadResult> {
+  return reload(deps, provider);
+}
+
+async function reload(
+  deps: NativeReloadDeps,
+  provider: 'codex' | 'omp',
+  confirmDirectory?: (client: ReloadClient, cwd: string, call: <T>(op: () => Promise<T>) => Promise<T>) => Promise<boolean>,
+  current?: () => boolean,
+): Promise<ReloadResult & { projectionChanged?: boolean }> {
   const result: ReloadResult & { projectionChanged?: boolean } = { discovery: { status: 'skipped' }, directories: [], sessions: [] };
   const deadline = Date.now() + deps.operationWaitMs;
   const call = <T>(op: () => Promise<T>) => bounded(op, Math.min(deps.requestWaitMs, deadline - Date.now()));
   let client: ReloadClient;
   try { client = await deps.connect(); }
   catch (error) { result.discovery = failure(error); return result; }
-  const projectionCurrent = () => { try { return current(); } catch { return false; } };
+  const projectionCurrent = () => { try { return current?.() ?? true; } catch { return false; } };
   try {
     let initial: Map<string, Agent>;
     try { initial = await targets(client, provider, call); result.discovery = { status: 'succeeded' }; }
     catch (error) { result.discovery = failure(error); return result; }
     result.sessions = [...initial.values()].map((a) => ({ agentId: a.id, cwd: a.cwd, status: 'skipped', reason: 'not-attempted' }));
-    for (const cwd of new Set(['/workspace', ...[...initial.values()].map((a) => a.cwd)])) {
+    if (confirmDirectory) for (const cwd of new Set(['/workspace', ...[...initial.values()].map((a) => a.cwd)])) {
       const directory: Outcome & { cwd: string } = { cwd, status: 'unknown' };
       result.directories.push(directory);
       try {
@@ -92,7 +106,7 @@ export async function reloadProvider(
       const original = initial.get(session.agentId)!;
       const known = currentAgents.get(session.agentId);
       if (!known || known.cwd !== original.cwd || known.workspaceId !== original.workspaceId) { session.reason = 'scope-changed'; continue; }
-      if (!confirmed.has(session.cwd)) { session.reason = 'directory-unconfirmed'; continue; }
+      if (confirmDirectory && !confirmed.has(session.cwd)) { session.reason = 'directory-unconfirmed'; continue; }
       try {
         const latest = await call(() => client.fetchAgent({ agentId: session.agentId }));
         if (!latest || !eligible(latest.agent, provider) || latest.agent.cwd !== original.cwd || latest.agent.workspaceId !== original.workspaceId) {

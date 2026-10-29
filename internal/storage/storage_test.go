@@ -77,7 +77,7 @@ func prepareLegacyDB(t *testing.T, path string) *sql.DB {
 
 func TestOpenAndMigrate(t *testing.T) {
 	s := openTestStore(t)
-	for _, table := range []string{"containers", "catalog_profiles", "audit_logs"} {
+	for _, table := range []string{"containers", "catalog_profiles", "audit_logs", "skills"} {
 		var count int
 		if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&count); err != nil {
 			t.Fatalf("table %s: %v", table, err)
@@ -86,7 +86,7 @@ func TestOpenAndMigrate(t *testing.T) {
 			t.Errorf("table %s missing", table)
 		}
 	}
-	for _, table := range []string{"agents", "skills", "tasks"} {
+	for _, table := range []string{"agents", "tasks"} {
 		var count int
 		if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&count); err != nil {
 			t.Fatalf("legacy table %s: %v", table, err)
@@ -95,6 +95,7 @@ func TestOpenAndMigrate(t *testing.T) {
 			t.Errorf("legacy table %s still exists", table)
 		}
 	}
+	assertCurrentSkillsMigration(t, s)
 }
 
 func TestLegacyMigrationWithData(t *testing.T) {
@@ -150,12 +151,33 @@ func TestLegacyMigrationWithData(t *testing.T) {
 			}
 		}
 	}
-	var skillsTableCount int
-	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='skills'`).Scan(&skillsTableCount); err != nil {
-		t.Fatalf("check retired skills table: %v", err)
+	assertCurrentSkillsMigration(t, s)
+}
+
+func assertCurrentSkillsMigration(t *testing.T, s *Store) {
+	t.Helper()
+	for _, column := range []struct {
+		name string
+		want int
+	}{
+		{"id", 1}, {"name", 1}, {"directory", 1}, {"revision", 1},
+		{"digest", 1}, {"source_json", 1}, {"content", 1},
+		{"description", 0}, {"source", 0}, {"enabled", 0},
+	} {
+		var count int
+		if err := s.db.QueryRow(`SELECT count(*) FROM pragma_table_info('skills') WHERE name=?`, column.name).Scan(&count); err != nil {
+			t.Fatalf("check current skills column %s: %v", column.name, err)
+		}
+		if count != column.want {
+			t.Errorf("current skills column %s count=%d, want %d", column.name, count, column.want)
+		}
 	}
-	if skillsTableCount != 0 {
-		t.Fatal("legacy skills table should be retired after upgrade")
+	var legacyRows int
+	if err := s.db.QueryRow(`SELECT count(*) FROM skills WHERE id=? OR name=?`, "skill-1", "demo").Scan(&legacyRows); err != nil {
+		t.Fatalf("check retired skill data: %v", err)
+	}
+	if legacyRows != 0 {
+		t.Errorf("retired skill-1/demo leaked into current skills library: rows=%d", legacyRows)
 	}
 }
 

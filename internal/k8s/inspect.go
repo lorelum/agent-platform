@@ -106,14 +106,15 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (WorkerS
 		name = containerID
 	}
 	return WorkerSpec{
-		ContainerID:  containerID,
-		Name:         name,
-		Framework:    dep.Labels[LabelFramework],
-		Namespace:    c.namespace,
-		Image:        ImageSpec{Repository: repository, Tag: tag},
-		AgentImages:  agentImages,
-		ExistingRefs: &refs,
-		Replicas:     dep.Spec.Replicas,
+		ContainerID:   containerID,
+		Name:          name,
+		Framework:     dep.Labels[LabelFramework],
+		Namespace:     c.namespace,
+		Image:         ImageSpec{Repository: repository, Tag: tag},
+		AgentImages:   agentImages,
+		ExistingRefs:  &refs,
+		WorkerContent: refs.VolumeClaims["worker-content"] != "",
+		Replicas:      dep.Spec.Replicas,
 		Resources: ResourceSpec{
 			Requests: ResourceValues{CPU: ctn.Resources.Requests.Cpu().String(), Memory: ctn.Resources.Requests.Memory().String()},
 			Limits:   ResourceValues{CPU: ctn.Resources.Limits.Cpu().String(), Memory: ctn.Resources.Limits.Memory().String()},
