@@ -148,7 +148,7 @@ export default function Catalog() {
       {profilesQuery.isPending ? (
         <Loading label="读取模型目录…" />
       ) : profilesQuery.isError && !profilesQuery.data ? null : visible.length === 0 ? (
-        <EmptyState icon={profiles.length === 0 ? 'code' : 'search'}>
+        <EmptyState icon={profiles.length === 0 ? 'settings' : 'search'}>
           <strong>{profiles.length === 0 ? '暂无模型目录' : '没有匹配的目录'}</strong>
           <p>
             {profiles.length === 0 ? '集中管理 Codex 可用的模型，按需应用到环境。' : '试试其他名称或 ID，找到需要的目录。'}

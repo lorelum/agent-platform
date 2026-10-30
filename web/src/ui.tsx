@@ -37,6 +37,11 @@ import {
   Package,
   Code,
   ArrowSquareOut,
+  SlidersHorizontal,
+  PuzzlePiece,
+  FileText,
+  Stack,
+  TerminalWindow,
 } from '@phosphor-icons/react';
 import type { YamlEditorProps } from './YamlEditor';
 import { ApiError } from './api/client';
@@ -153,6 +158,7 @@ export function SelectMenu({
   placeholder = '请选择',
   ariaLabel,
   className = '',
+  popupClassName = '',
   searchable = false,
   searchPlaceholder = '搜索…',
   emptyText = '无匹配项',
@@ -165,6 +171,7 @@ export function SelectMenu({
   placeholder?: string;
   ariaLabel: string;
   className?: string;
+  popupClassName?: string;
   searchable?: boolean;
   searchPlaceholder?: string;
   emptyText?: string;
@@ -195,7 +202,7 @@ export function SelectMenu({
         </Combobox.Trigger>
         <Combobox.Portal>
           <Combobox.Positioner sideOffset={6} className="picker-positioner">
-            <Combobox.Popup className="picker-popup">
+            <Combobox.Popup className={`picker-popup ${popupClassName}`}>
               <Combobox.Input
                 className="picker-search"
                 placeholder={searchPlaceholder}
@@ -240,7 +247,7 @@ export function SelectMenu({
       </Select.Trigger>
       <Select.Portal>
         <Select.Positioner sideOffset={6} alignItemWithTrigger={false} className="picker-positioner">
-          <Select.Popup className="picker-popup">
+          <Select.Popup className={`picker-popup ${popupClassName}`}>
             <Select.List>
               {options.map((option) => (
                 <Select.Item
@@ -451,6 +458,11 @@ const ICONS = {
   package: Package,
   code: Code,
   external: ArrowSquareOut,
+  settings: SlidersHorizontal,
+  skill: PuzzlePiece,
+  instructions: FileText,
+  layers: Stack,
+  terminal: TerminalWindow,
 };
 export type IconName = keyof typeof ICONS;
 export function Icon({

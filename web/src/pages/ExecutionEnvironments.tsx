@@ -108,7 +108,7 @@ export default function ExecutionEnvironments() {
           <p className="list-summary">本页 {items.length} 个任务环境</p>
         </>
       ) : !environments.error ? (
-        <EmptyState icon={search ? 'search' : 'code'}>
+        <EmptyState icon={search ? 'search' : 'terminal'}>
           <strong>{search ? '没有匹配的环境' : '尚未登记任务环境'}</strong>
           <p>
             {search ? '试试其他关键词，或清空搜索查看全部环境。' : '登记任务环境后，可在这里查看环境信息与准入状态。'}

@@ -32,6 +32,8 @@ export default function Skills() {
   const needle = keyword.trim().toLowerCase();
   const visibleTemplates = (templates.data?.items ?? []).filter((item) => item.name.toLowerCase().includes(needle));
   const visibleSkills = allSkills.filter((item) => item.name.toLowerCase().includes(needle));
+  const activeQuery = tab === 'templates' ? templates : skills;
+  const isEmpty = activeQuery.isSuccess && activeQuery.data.items.length === 0;
   function refresh() { void client.invalidateQueries({ queryKey: ['skill'] }); void client.invalidateQueries({ queryKey: ['skills'] }); void client.invalidateQueries({ queryKey: ['skill-templates'] }); }
   async function mutate(action: () => Promise<void>) {
     setBusy(true); setError(null);
@@ -40,9 +42,9 @@ export default function Skills() {
   return <div className="page">
     <div className="page-head">
       <h1>Skill</h1>
-      <button className="btn btn-primary" onClick={() => tab === 'templates' ? setEditing('new') : setImporting(true)}>
+      {!isEmpty ? <button className="btn btn-primary" onClick={() => tab === 'templates' ? setEditing('new') : setImporting(true)}>
         <Icon name={tab === 'templates' ? 'plus' : 'upload'} />{tab === 'templates' ? '新建模板' : '导入 skill'}
-      </button>
+      </button> : null}
     </div>
     <nav className="config-tabs" aria-label="Skill">
       {([['templates', 'skill template'], ['content', 'skill 列表']] as const).map(([key, label]) =>
@@ -60,7 +62,13 @@ export default function Skills() {
           <td><div className="skill-members">{template.members.slice(0, 4).map((id) => { const name = allSkills.find((skill) => skill.id === id)?.name ?? id; return <span className="badge skill-tag" data-tone={skillTone(name)} key={id}>{name}</span>; })}{!template.members.length ? <span className="muted">—</span> : null}</div></td>
           <td><div className="skill-actions"><button className="btn btn-small" onClick={() => setInjecting(template)}><Icon name="upload" size={14} />注入</button><button className="btn btn-ghost btn-small" aria-label={`编辑 ${template.name}`} onClick={() => setEditing(template)}><Icon name="edit" size={15} />编辑</button><button className="btn btn-ghost btn-small config-danger" aria-label={`删除 ${template.name}`} onClick={() => setDeleting({ kind: 'skill-templates', id: template.id, name: template.name })}><Icon name="trash" size={15} />删除</button></div></td>
         </tr>)}
-      </tbody></table></div> : <EmptyState icon="package"><strong>{needle ? '没有匹配的模板' : '暂无模板'}</strong></EmptyState>
+      </tbody></table></div> : <EmptyState icon={needle ? 'search' : 'skill'}>
+        <strong>{needle ? '没有匹配的模板' : '暂无模板'}</strong>
+        {isEmpty && !needle ? <p>将 Skill 组合为模板，按需装配到环境。</p> : null}
+        {needle ? <button className="btn" onClick={() => setKeyword('')}>清空搜索</button> : isEmpty ? (
+          <button className="btn btn-primary" onClick={() => setEditing('new')}><Icon name="plus" />新建模板</button>
+        ) : null}
+      </EmptyState>
     ) : visibleSkills.length ? <div className="skill-library-grid">
       {visibleSkills.map((skill) => <article className="skill-library-card" key={skill.id}>
         <div className="skill-card-header">
@@ -69,7 +77,13 @@ export default function Skills() {
         </div>
         <div className="skill-source"><span className="skill-source-icon" role="img" aria-label={skill.source.kind === 'github' ? 'GitHub' : '本地'}>{skill.source.kind === 'github' ? <GithubLogo size={17} /> : <FolderOpen size={17} />}</span>{skill.source.kind === 'github' && skill.source.repository ? <a className="skill-source-path" href={skill.source.repository.startsWith('https://github.com/') ? skill.source.repository : `https://github.com/${skill.source.repository}`} target="_blank" rel="noreferrer">{skill.source.repository.replace(/^https:\/\/github.com\//, '')}</a> : <span className="skill-source-path">{skill.source.path ?? '本地目录'}</span>}</div>
       </article>)}
-    </div> : <EmptyState icon="package"><strong>{needle ? '没有匹配的 skill' : '暂无 skill'}</strong></EmptyState>}
+    </div> : <EmptyState icon={needle ? 'search' : 'skill'}>
+      <strong>{needle ? '没有匹配的 skill' : '暂无 skill'}</strong>
+      {isEmpty && !needle ? <p>导入可复用的 Skill，按需组合为模板。</p> : null}
+      {needle ? <button className="btn" onClick={() => setKeyword('')}>清空搜索</button> : isEmpty ? (
+        <button className="btn btn-primary" onClick={() => setImporting(true)}><Icon name="upload" />导入 skill</button>
+      ) : null}
+    </EmptyState>}
     {importing ? <SkillImportDialog skills={allSkills} onClose={() => setImporting(false)} onSaved={refresh} /> : null}
     {editing ? <TemplateDialog template={editing} skills={allSkills} onClose={() => setEditing(null)} onSaved={() => { refresh(); setEditing(null); }} /> : null}
     {injecting ? <InjectDialog template={injecting} onClose={() => setInjecting(null)} /> : null}

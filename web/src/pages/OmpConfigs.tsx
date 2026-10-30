@@ -75,7 +75,7 @@ export default function OmpConfigs() {
       {configsQuery.isPending ? (
         <Loading label="正在读取 OMP 配置…" />
       ) : configsQuery.isError && !configsQuery.data ? null : visible.length === 0 ? (
-        <EmptyState icon={configs.length === 0 ? 'code' : 'search'}>
+        <EmptyState icon={configs.length === 0 ? 'settings' : 'search'}>
           <strong>{configs.length === 0 ? '暂无 OMP 配置' : '没有匹配的配置'}</strong>
           <p>
             {configs.length === 0 ? '准备 OMP 所需的模型与运行设置，按需应用到环境。' : '试试其他名称或 ID，找到需要的配置。'}

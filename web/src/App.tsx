@@ -46,12 +46,12 @@ async function clearSession(client: QueryClient) {
 }
 const navigation: { path: string; label: string; icon: IconName; group?: string }[] = [
   { path: '/environments', label: '常驻环境', icon: 'server', group: '工作环境' },
-  { path: '/agent-config/codex', label: 'Agent 配置', icon: 'code', group: '配置与接入' },
+  { path: '/agent-config/codex', label: 'Agent 配置', icon: 'settings', group: '配置与接入' },
   { path: '/gateway', label: '模型网关', icon: 'network' },
-  { path: '/skills', label: 'Skill', icon: 'package' },
-  { path: '/instructions', label: '用户指令', icon: 'code' },
-  { path: '/runtime-assets', label: '运行资产', icon: 'package', group: '系统' },
-  { path: '/execution-environments', label: '任务环境', icon: 'code' },
+  { path: '/skills', label: 'Skill', icon: 'skill', group: '环境装配' },
+  { path: '/instructions', label: '用户指令', icon: 'instructions' },
+  { path: '/runtime-assets', label: '运行资产', icon: 'layers', group: '系统' },
+  { path: '/execution-environments', label: '任务环境', icon: 'terminal' },
 ];
 function SessionGate() {
   const client = useQueryClient();
@@ -175,13 +175,14 @@ function Shell() {
           <div className="theme-control">
             <SelectMenu
               ariaLabel="外观"
+              popupClassName="choice-picker"
               icon={theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'desktop'}
               value={theme}
               onChange={setTheme}
               options={[
-                { value: 'system', label: '跟随系统' },
-                { value: 'light', label: '浅色' },
-                { value: 'dark', label: '深色' },
+                { value: 'system', triggerLabel: '跟随系统', label: <span className="select-value"><Icon name="desktop" size={16} />跟随系统</span> },
+                { value: 'light', triggerLabel: '浅色', label: <span className="select-value"><Icon name="sun" size={16} />浅色</span> },
+                { value: 'dark', triggerLabel: '深色', label: <span className="select-value"><Icon name="moon" size={16} />深色</span> },
               ]}
             />
           </div>

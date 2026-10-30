@@ -100,7 +100,7 @@ export default function RuntimeAssets() {
             </table>
           </div>
         ) : !candidate.error ? (
-          <EmptyState icon="package">
+          <EmptyState icon="layers">
             <strong>尚未登记运行组合</strong>
             <p>登记候选组合，供常驻环境创建或显式更新时选择。</p>
             <button className="btn btn-primary" onClick={() => setEditingCandidate(true)}>
@@ -108,9 +108,6 @@ export default function RuntimeAssets() {
             </button>
           </EmptyState>
         ) : null}
-        <p className="muted">
-          <small>登记不更新现有环境；到环境详情中显式更新。</small>
-        </p>
       </section>
       <section className="settings-section">
         <div className="section-head">
@@ -164,7 +161,7 @@ export default function RuntimeAssets() {
             </table>
           </div>
         ) : !images.error ? (
-          <EmptyState icon="package">
+          <EmptyState icon="layers">
             <strong>尚未登记镜像</strong>
             <p>添加临时执行可用的镜像，在任务中按需使用。</p>
             <button className="btn btn-primary" onClick={() => setEditingImage('new')}>
