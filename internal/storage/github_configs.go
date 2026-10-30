@@ -35,6 +35,21 @@ func (s *Store) GetGitHubConfig(ctx context.Context, id string) (GitHubConfig, e
 	}
 	return c, nil
 }
+
+func (s *Store) UpdateGitHubLogin(ctx context.Context, id, login string) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE github_configs SET login=? WHERE id=?`, login, id)
+	if err != nil {
+		return fmt.Errorf("refresh GitHub login: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("read GitHub login update result: %w", err)
+	}
+	if rows == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
 func (s *Store) ListGitHubConfigs(ctx context.Context) ([]GitHubConfig, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id,name,account_id,login,secret_name FROM github_configs ORDER BY name,id`)
 	if err != nil {

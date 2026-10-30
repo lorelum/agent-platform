@@ -110,20 +110,12 @@ func (s *Service) Create(ctx context.Context, name, pat string) (View, error) {
 	}
 	return View{GitHubConfig: c, CredentialAvailable: true, Workers: []string{}}, nil
 }
-func (s *Service) view(ctx context.Context, c storage.GitHubConfig) (View, error) {
+func (s *Service) view(ctx context.Context, c storage.GitHubConfig, available bool) (View, error) {
 	workers, err := s.store.GitHubConfigWorkers(ctx, c.ID)
 	if err != nil {
 		return View{}, err
 	}
-	v := View{GitHubConfig: c, Workers: workers}
-	if s.secrets != nil {
-		pat, err := s.secrets.ReadGitHubPAT(ctx, c.ID)
-		if err != nil {
-			return View{}, err
-		}
-		v.CredentialAvailable = len(pat) > 0
-	}
-	return v, nil
+	return View{GitHubConfig: c, CredentialAvailable: available, Workers: workers}, nil
 }
 func (s *Service) List(ctx context.Context) ([]View, error) {
 	s.mu.Lock()
@@ -134,7 +126,15 @@ func (s *Service) List(ctx context.Context) ([]View, error) {
 	}
 	items := make([]View, 0, len(configs))
 	for _, c := range configs {
-		v, err := s.view(ctx, c)
+		available := false
+		if s.secrets != nil {
+			pat, err := s.secrets.ReadGitHubPAT(ctx, c.ID)
+			if err != nil {
+				return nil, err
+			}
+			available = len(pat) > 0
+		}
+		v, err := s.view(ctx, c, available)
 		if err != nil {
 			return nil, err
 		}
@@ -163,11 +163,16 @@ func (s *Service) Check(ctx context.Context, id string) (View, error) {
 	if a.ID != c.AccountID {
 		return View{}, fmt.Errorf("GitHub account differs; create another configuration: %w", storage.ErrConflict)
 	}
-	c.Login = a.Login
-	return s.view(ctx, c)
+	if c.Login != a.Login {
+		if err := s.store.UpdateGitHubLogin(ctx, id, a.Login); err != nil {
+			return View{}, err
+		}
+		c.Login = a.Login
+	}
+	return s.view(ctx, c, true)
 }
 
-// Rotate changes the same Secret only. No DB commit or worker restart is needed.
+// Rotate changes the same Secret without restarting workers.
 func (s *Service) Rotate(ctx context.Context, id, pat string) (View, error) {
 	if err := s.available(); err != nil {
 		return View{}, err
@@ -185,10 +190,21 @@ func (s *Service) Rotate(ctx context.Context, id, pat string) (View, error) {
 	if a.ID != c.AccountID {
 		return View{}, fmt.Errorf("PAT belongs to another GitHub account; create another configuration: %w", storage.ErrConflict)
 	}
+	// Finish response reads and public metadata updates before changing the PAT.
+	v, err := s.view(ctx, c, true)
+	if err != nil {
+		return View{}, err
+	}
+	if c.Login != a.Login {
+		if err = s.store.UpdateGitHubLogin(ctx, id, a.Login); err != nil {
+			return View{}, err
+		}
+		v.Login = a.Login
+	}
 	if err = s.secrets.WriteGitHubPAT(ctx, id, []byte(pat)); err != nil {
 		return View{}, err
 	}
-	return s.view(ctx, c)
+	return v, nil
 }
 func (s *Service) Resolve(ctx context.Context, id string) (storage.GitHubConfig, error) {
 	if err := s.available(); err != nil {
