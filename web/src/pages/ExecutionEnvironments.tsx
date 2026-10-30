@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import type { Schemas } from '../api/client';
 import { authedFetch, readJson } from '../api/client';
-import { CopyButton, Dialog, EmptyState, ErrorBanner, Icon, InfoBanner, Loading, StatusBadge } from '../ui';
+import { CopyButton, Dialog, EmptyState, ErrorBanner, Icon, InfoBanner, Loading, StatusBadge, useEditorDismiss } from '../ui';
 
 export default function ExecutionEnvironments() {
   const client = useQueryClient();
@@ -244,8 +244,14 @@ function EnvironmentEditor({
   const [dependencies, setDependencies] = useState(initial?.dependencies ?? []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const originalDependencies = initial?.dependencies ?? [];
+  const dirty = name !== (initial?.name ?? '') || image !== (initial?.image ?? '') ||
+    dependencies.length !== originalDependencies.length || dependencies.some((item, index) =>
+      item.from !== originalDependencies[index]?.from || item.to !== originalDependencies[index]?.to);
+  const { dismiss, protection } = useEditorDismiss(dirty, busy, onClose);
   return (
-    <Dialog title={initial ? '编辑任务环境' : '登记任务环境'} onDismiss={onClose} dismissDisabled={busy} wide>
+    <Dialog title={initial ? '编辑任务环境' : '登记任务环境'} onDismiss={dismiss} dismissDisabled={busy} wide>
+      {protection}
       <form
         className="stack"
         onSubmit={async (event) => {
@@ -269,6 +275,7 @@ function EnvironmentEditor({
           }
         }}
       >
+        <fieldset className="form-fields" disabled={busy}>
         <div className="form-grid">
           <label className="form-field">
             名称
@@ -344,13 +351,14 @@ function EnvironmentEditor({
         </p>
         <ErrorBanner error={error} />
         <div className="dialog-actions">
-          <button className="btn" type="button" onClick={onClose} disabled={busy}>
+          <button className="btn" type="button" onClick={dismiss} disabled={busy}>
             取消
           </button>
           <button className="btn btn-primary" type="submit" disabled={busy}>
             {busy ? '检查中…' : '保存并准入'}
           </button>
         </div>
+        </fieldset>
       </form>
     </Dialog>
   );

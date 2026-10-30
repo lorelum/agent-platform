@@ -38,6 +38,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { ActivateDialog } from './CatalogActivateDialog';
 import { AGENT_CONFIG_PATHS, AgentConfigTabs } from './AgentConfigTabs';
+import { PROTOCOLS, PROTOCOL_LABEL } from './gateway-helpers';
 import './config-pages.css';
 
 type CatalogProfile = Schemas['CatalogProfile'];
@@ -52,12 +53,6 @@ const KEY = {
     ['gateway', 'upstream-models', alias, protocol] as const,
 };
 
-const PROTOCOLS: GatewayProtocol[] = ['responses', 'chat', 'messages'];
-const PROTOCOL_LABEL: Record<GatewayProtocol, string> = {
-  responses: 'Responses',
-  chat: 'Chat Completions',
-  messages: 'Messages',
-};
 
 // 编辑页保存成功后的跨页提示（一次性）：编辑页跳转前写入，列表页挂载时消费。
 let pendingNotice: string | null = null;
@@ -310,14 +305,15 @@ export function CatalogProfileEditor({ id }: { id: string }) {
         </EmptyState>
       ) : null}
 
-      {(isNew || profile !== null) && detailQuery.error === null ? (
+      {isNew || profile !== null ? (
         <ProfileForm
           key={isNew ? 'new' : profile?.id}
           isNew={isNew}
           profile={profile}
           aliasOptions={aliasOptions}
           onApply={() => setInjecting(true)}
-          onSaved={async (message) => {
+          onSaved={async (saved, message) => {
+            queryClient.setQueryData(KEY.profile(saved.id), saved);
             pendingNotice = message;
             await queryClient.invalidateQueries({ queryKey: KEY.profiles });
             go(AGENT_CONFIG_PATHS.codexList);
@@ -349,7 +345,7 @@ function ProfileForm({
   profile: CatalogProfile | null;
   /** 预置上游组别名；undefined = 读取中，null = 读取失败。 */
   aliasOptions: string[] | null | undefined;
-  onSaved: (message: string) => Promise<void>;
+  onSaved: (saved: CatalogProfile, message: string) => Promise<void>;
   onApply: () => void;
 }) {
   const [id, setId] = useState(profile?.id ?? '');
@@ -441,28 +437,26 @@ function ProfileForm({
     busyRef.current = true;
     setBusy(true);
     try {
-      if (isNew) {
-        await withNetworkGuard(() =>
-          createProfile({
-            id: cleanId,
+      const saved = isNew
+        ? await withNetworkGuard(() =>
+            createProfile({
+              id: cleanId,
+              framework: 'codex',
+              name: cleanName,
+              data,
+              upstreamAlias: aliasPayload,
+            }),
+          )
+        : await withNetworkGuard(() =>
+          updateProfile(id, {
             framework: 'codex',
             name: cleanName,
             data,
             upstreamAlias: aliasPayload,
           }),
         );
-      } else if (profile !== null) {
-        await withNetworkGuard(() =>
-          updateProfile(profile.id, {
-            framework: 'codex',
-            name: cleanName,
-            data,
-            upstreamAlias: aliasPayload,
-          }),
-        );
-      }
       setDirty(false);
-      await onSaved(isNew ? '目录已创建' : '目录已保存');
+      await onSaved(saved, isNew ? '目录已创建' : '目录已保存');
     } catch (err) {
       setError(err);
     } finally {
@@ -474,6 +468,7 @@ function ProfileForm({
   return (
     <>
       {unsavedChanges}
+      <fieldset className="form-fields" disabled={busy}>
       <div className="page-head">
         <div>
           <h2>{isNew ? '新建模型目录' : (profile?.name ?? '模型目录')}</h2>
@@ -522,7 +517,7 @@ function ProfileForm({
               setDirty(true);
             }}
             placeholder="未关联"
-            disabled={aliasOptions === null}
+            disabled={busy || aliasOptions === null}
             options={[
               { value: '', label: '未关联', note: '不绑定预置组' },
               ...(aliasOptions ?? []).map((option) => ({ value: option, label: option })),
@@ -545,6 +540,7 @@ function ProfileForm({
 
       <ModelRowsEditor
         rows={rows}
+        disabled={busy}
         alias={alias.trim() === '' ? null : alias.trim()}
         onUpdate={updateRow}
         onAdd={addRow}
@@ -562,6 +558,7 @@ function ProfileForm({
         </div>
       ) : null}
       <ErrorBanner error={error} />
+      </fieldset>
 
     </>
   );
@@ -605,6 +602,7 @@ function ReasoningInput({ value, onChange, onEdit }: {
 function ModelRowsEditor({
   rows,
   alias,
+  disabled,
   onUpdate,
   onAdd,
   onRemove,
@@ -612,6 +610,7 @@ function ModelRowsEditor({
   rows: ModelEntryRow[];
   /** profile 关联的预置上游组：导入名单默认取它，null = 协议默认槽。 */
   alias: string | null;
+  disabled: boolean;
   onUpdate: (index: number, patch: Partial<ModelEntryRow>) => void;
   onAdd: (seed?: Partial<Omit<ModelEntryRow, 'key'>>) => void;
   onRemove: (index: number) => void;
@@ -694,7 +693,7 @@ function ModelRowsEditor({
               </div>
               <div className="form-field">
                 <span>默认思考等级</span>
-                <SelectMenu ariaLabel="默认思考等级" value={row.defaultReasoning}
+                <SelectMenu ariaLabel="默认思考等级" value={row.defaultReasoning} disabled={disabled}
                   onChange={(value) => onUpdate(index, { defaultReasoning: value })}
                   options={[{ value: '', label: '未设置' }, ...row.reasoningLevels.map((level) => ({ value: level, label: level }))]} />
               </div>
@@ -710,6 +709,7 @@ function ModelRowsEditor({
           <div className="row">
             <SelectMenu
               ariaLabel="上游协议"
+              disabled={disabled}
               value={protocol}
               onChange={(value) => {
                 const next = PROTOCOLS.find((item) => item === value);
@@ -722,6 +722,7 @@ function ModelRowsEditor({
             />
             <SelectMenu
               ariaLabel="上游来源"
+              disabled={disabled}
               value={group}
               onChange={(value) => {
                 setGroup(value);

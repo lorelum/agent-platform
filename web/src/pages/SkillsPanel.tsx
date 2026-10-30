@@ -2,17 +2,16 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '../api/client';
 import { ApiError, authedFetch, isRecord, readJson } from '../api/client';
-import { Dialog, ErrorBanner, Icon, SelectMenu } from '../ui';
+import { Dialog, ErrorBanner, Icon, SelectMenu, statusLabel } from '../ui';
 import { getContainer, getResidentCandidate, listSkillTemplates } from '../api/endpoints';
 import './skills.css';
 
 type Preview = Schemas['SkillsPreview'];
-const labels: Record<string, string> = {
-  accepted: '已受理', dispatched: '执行中', completed: '已完成', partial: '部分失败',
-  unknown: '结果未知', failed: '失败', succeeded: '成功', superseded: '已替代',
-  replace: '替换', remove: '移除', skipped: '已跳过',
-};
-function label(value: string) { return labels[value] ?? value; }
+function label(value: string) {
+  if (value === 'replace') return '替换';
+  if (value === 'remove') return '移除';
+  return statusLabel(value);
+}
 
 export function SkillsPanel({ id, running, lockedTemplate }: { id: string; running: boolean; lockedTemplate?: Schemas['SkillTemplate'] }) {
   const client = useQueryClient();

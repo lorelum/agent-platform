@@ -10,7 +10,7 @@ import {
   updateGatewayUpstreamGroup,
   renameGatewayUpstream,
 } from '../api/endpoints';
-import { CopyButton, Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu } from '../ui';
+import { CopyButton, Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu, useEditorDismiss } from '../ui';
 import type { GatewayGroup } from './gateway-helpers';
 import { PROTOCOLS, PROTOCOL_LABEL, useGatewayGroups, validateOrigin } from './gateway-helpers';
 import './gateway.css';
@@ -265,6 +265,8 @@ function GroupForm({
       onSaved(result);
     },
   });
+  const dirty = alias !== (group?.alias ?? '') || baseURL !== (group?.baseURL ?? '') || apiKey !== '';
+  const { dismiss, protection } = useEditorDismiss(dirty, mutation.isPending, onClose);
 
   function submit() {
     if (mutation.isPending) return;
@@ -311,10 +313,11 @@ function GroupForm({
   return (
     <Dialog
       title={mode === 'create' ? '新建预置组' : `编辑「${group?.alias ?? ''}」`}
-      onDismiss={onClose}
+      onDismiss={dismiss}
       dismissDisabled={mutation.isPending}
     >
-      <div className="stack">
+      {protection}
+      <fieldset className="form-fields stack" disabled={mutation.isPending}>
         {renaming ? (
           <div className="banner banner-info" role="note">
             <Icon name="arrow-right" />
@@ -381,14 +384,14 @@ function GroupForm({
         ) : null}
         <ErrorBanner error={mutation.error} />
         <div className="dialog-actions">
-          <button type="button" className="btn" onClick={onClose} disabled={mutation.isPending}>
+          <button type="button" className="btn" onClick={dismiss} disabled={mutation.isPending}>
             取消
           </button>
           <button type="button" className="btn btn-primary" onClick={submit} disabled={mutation.isPending}>
             {saveLabel}
           </button>
         </div>
-      </div>
+      </fieldset>
     </Dialog>
   );
 }

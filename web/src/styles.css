@@ -824,6 +824,15 @@ textarea:disabled {
 .skeleton:first-child {
   width: 65%;
 }
+.form-fields {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
 .form-grid,
 .form-row,
 .field-grid {

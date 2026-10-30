@@ -2,12 +2,13 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../api/client';
 import { ApiError, authedFetch, readJson } from '../api/client';
+import { listInstructions } from '../api/endpoints';
 import { Dialog, ErrorBanner, SelectMenu } from '../ui';
 import { NativeResults } from './SkillsPanel';
 
 type Agent = 'codex' | 'omp';
 export function InstructionsPanel({ id, running, agents }: { id: string; running: boolean; agents: string[] }) {
- const profiles = useQuery({ queryKey: ['instructions'], queryFn: async () => readJson<{ items: Schemas['Instruction'][] }>(await authedFetch('/v1/instructions')) });
+ const profiles = useQuery({ queryKey: ['instructions'], queryFn: listInstructions });
  const state = useQuery({ queryKey: ['worker-instructions', id], queryFn: async () => readJson<{ items: Schemas['WorkerInstruction'][] }>(await authedFetch(`/v1/containers/${id}/instructions`)), refetchInterval: (query) => query.state.data?.items.some((s) => ['accepted', 'dispatched'].includes(s.operation.status)) ? 2000 : false });
  const [selected, setSelected] = useState('');
  const [reload, setReload] = useState(false);
@@ -29,7 +30,7 @@ export function InstructionsPanel({ id, running, agents }: { id: string; running
   <div className="row"><button className="btn btn-primary" disabled={!running || !choice || busy} onClick={() => { if (choice) void prepare(choice.agent, false, choice.id); }}>预览覆盖</button>
    {(['codex', 'omp'] as const).filter((a) => agents.includes(a)).map((agent) => <button key={agent} className="btn" disabled={!running || busy} onClick={() => void prepare(agent, true)}>显式清除 {agent} 用户文件</button>)}
   </div><ErrorBanner error={error ?? profiles.error ?? state.error} />{uncertain ? <p role="status">受理结果未知；不会自动重发。刷新结果并重新确认后再显式操作。</p> : null}
-  {state.data?.items.map(({ agent, initial, operation }) => <details key={agent} open className="skill-results"><summary>{agent} · {initial ? '首次配置' : '最近应用'} · {operation.status}</summary><p>文件：{operation.file}；原生采用：{operation.adoption}（未确认）</p>{operation.reason ? <p>{operation.reason}</p> : null}{operation.reload ? <NativeResults value={operation.native ? { [agent]: operation.native } : null} /> : <p className="muted">未主动 Reload</p>}</details>)}
+  {state.data?.items.map(({ agent, initial, operation }) => <details key={agent} open className="skill-results"><summary>{agent} · {initial ? '首次配置' : '最近应用'} · {operation.status}</summary><p>操作：{operation.clear ? '清除用户文件（删除）' : '覆盖用户文件（空内容保留空文件）'}</p><p>文件：{operation.file}；原生采用：{operation.adoption}（未确认）</p>{operation.reason ? <p>{operation.reason}</p> : null}{operation.reload ? <NativeResults value={operation.native ? { [agent]: operation.native } : null} /> : <p className="muted">未主动 Reload</p>}</details>)}
   {preview ? <Dialog title={preview.clear ? '确认清除用户指令' : '确认覆盖用户指令'} onDismiss={() => setPreview(null)} dismissDisabled={busy}><div className="stack">
    <p>目标：{preview.agent} · <code>{preview.path}</code></p><p>{preview.clear ? '只删除这个用户指令文件，不清除项目、其他原生来源或历史上下文。' : `完整替换为「${preview.snapshot?.name}」，覆盖所有本地修改，不回传、不合并。`}</p>
    {!preview.clear ? <pre className="skill-file-list">{preview.snapshot?.content === '' ? '（空文件，不删除）' : preview.snapshot?.content}</pre> : null}<p className="muted">{preview.warning}</p>
@@ -40,7 +41,7 @@ export function InstructionsPanel({ id, running, agents }: { id: string; running
 }
 
 export function InitialInstructions({ agents, value, onChange }: { agents: string[]; value: Schemas['CreateContainerRequest']['instructions']; onChange: (value: NonNullable<Schemas['CreateContainerRequest']['instructions']>) => void }) {
- const profiles = useQuery({ queryKey: ['instructions'], queryFn: async () => readJson<{ items: Schemas['Instruction'][] }>(await authedFetch('/v1/instructions')) });
+ const profiles = useQuery({ queryKey: ['instructions'], queryFn: listInstructions });
  const [selected, setSelected] = useState('');
  const [error, setError] = useState<unknown>(null);
  const [preview, setPreview] = useState<Schemas['InstructionPreview'] | null>(null);

@@ -88,6 +88,9 @@ const STATUS_LABELS: Record<string, string> = {
   synced: '已同步',
   pending: '处理中',
   accepted: '已受理',
+  dispatched: '执行中',
+  completed: '已完成',
+  superseded: '已替代',
   connecting: '连接中',
   reconnecting: '重连中',
   unavailable: '不可用',
@@ -408,11 +411,13 @@ export function useConfirmation() {
   const [request, setRequest] = useState<{ message: string; label: string } | null>(null);
   const resolveRef = useRef<((accepted: boolean) => void) | null>(null);
   useEffect(() => () => resolveRef.current?.(false), []);
-  const confirm = useCallback((message: string, label = '放弃更改') => new Promise<boolean>((resolve) => {
+  const confirm = useCallback((message: string, label = '放弃更改') => {
+    const { promise, resolve } = Promise.withResolvers<boolean>();
     resolveRef.current?.(false);
     resolveRef.current = resolve;
     setRequest({ message, label });
-  }), []);
+    return promise;
+  }, []);
   const finish = (accepted: boolean) => {
     resolveRef.current?.(accepted);
     resolveRef.current = null;
@@ -430,6 +435,16 @@ export function useConfirmation() {
       </Dialog>
     ),
   };
+}
+
+export function useEditorDismiss(dirty: boolean, busy: boolean, onClose: () => void) {
+  const unsavedChanges = useUnsavedChanges(dirty && !busy);
+  const { confirm, confirmation } = useConfirmation();
+  async function dismiss() {
+    if (busy) return;
+    if (!dirty || await confirm('放弃未保存的更改？')) onClose();
+  }
+  return { dismiss: () => { void dismiss(); }, protection: <>{unsavedChanges}{confirmation}</> };
 }
 const ICONS = {
   alert: WarningCircle,

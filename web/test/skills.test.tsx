@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { setTimeout as delay } from 'node:timers/promises';
-import { act } from 'react';
+import { act, useEffect, useState } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -8,10 +8,14 @@ import { expect, it, vi } from 'vitest';
 import type * as UI from '../src/ui';
 import Skills from '../src/pages/Skills';
 import SkillDetail from '../src/pages/SkillDetail';
-import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 
 function SkillRoutes() {
-  return <MemoryRouter initialEntries={['/skills']}><Routes><Route path="/skills" element={<Skills />} /><Route path="/skills/:id" element={<SkillDetail />} /></Routes></MemoryRouter>;
+  const [router] = useState(() => createMemoryRouter([
+    { path: '/skills', element: <Skills /> }, { path: '/skills/:id', element: <SkillDetail /> },
+  ], { initialEntries: ['/skills'] }));
+  useEffect(() => () => router.dispose(), [router]);
+  return <RouterProvider router={router} />;
 }
 
 vi.mock('../src/ui', async (original) => ({

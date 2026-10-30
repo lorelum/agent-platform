@@ -3,14 +3,14 @@ import type { FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../api/client';
 import { authedFetch, readJson } from '../api/client';
-import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu } from '../ui';
+import { listInstructions } from '../api/endpoints';
+import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../ui';
 import './config-pages.css';
 
 export default function Instructions() {
   const query = useQuery({
     queryKey: ['instructions'],
-    queryFn: async () =>
-      readJson<{ items: Schemas['Instruction'][] }>(await authedFetch('/v1/instructions')),
+    queryFn: listInstructions,
   });
   const [keyword, setKeyword] = useState('');
   const [editing, setEditing] = useState<Schemas['InstructionWrite'] & { id?: string } | null>(null);
@@ -18,6 +18,12 @@ export default function Instructions() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const items = query.data?.items ?? [];
+  const original = items.find((item) => item.id === editing?.id);
+  const dirty = editing !== null && (
+    editing.name !== (original?.name ?? '') || editing.agent !== (original?.agent ?? 'codex') ||
+    editing.content !== (original?.content ?? '')
+  );
+  const { dismiss, protection } = useEditorDismiss(dirty, busy, () => setEditing(null));
   const needle = keyword.trim().toLowerCase();
   const visible = items.filter((item) => `${item.name} ${item.id}`.toLowerCase().includes(needle));
 
@@ -178,11 +184,12 @@ export default function Instructions() {
       {editing ? (
         <Dialog
           title={editing.id ? '编辑用户指令' : '新建用户指令'}
-          onDismiss={() => setEditing(null)}
+          onDismiss={dismiss}
           dismissDisabled={busy}
           wide
           className="instruction-editor"
         >
+          {protection}
           <form className="stack" onSubmit={save}>
             <div className="form-row">
               <label className="form-field">
@@ -222,7 +229,7 @@ export default function Instructions() {
             </label>
             <ErrorBanner error={error} />
             <div className="dialog-actions">
-              <button type="button" className="btn" disabled={busy} onClick={() => setEditing(null)}>
+              <button type="button" className="btn" disabled={busy} onClick={dismiss}>
                 取消
               </button>
               <button type="submit" className="btn btn-primary" disabled={busy || !editing.name.trim()}>

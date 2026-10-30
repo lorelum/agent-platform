@@ -63,13 +63,6 @@
   font-size: 12px;
 }
 
-.gateway-status-line {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
 .gateway-detail,
 .gateway-note {
   color: var(--muted, #73757d);
@@ -83,13 +76,6 @@
 
 .gateway-note {
   margin: 0;
-}
-
-.gateway-error-text {
-  margin-top: 10px;
-  color: var(--danger, #c1393e);
-  font-size: 12px;
-  overflow-wrap: anywhere;
 }
 
 .gateway-notice {
@@ -106,24 +92,6 @@
   font-size: 12px;
   max-height: 140px;
   overflow-y: auto;
-}
-
-.gateway-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  margin-top: 8px;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.gateway-check input {
-  width: 15px;
-  height: 15px;
-  min-height: 0;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--text, #202125);
 }
 
 /* 写结果未知时的显式读取/对照区 */

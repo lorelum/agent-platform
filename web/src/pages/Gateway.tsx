@@ -19,6 +19,7 @@ import {
   InfoBanner,
   SelectMenu,
   StatusBadge,
+  useEditorDismiss,
 } from '../ui';
 import { GatewayUpstreamsTab } from './GatewayUpstreamGroups';
 import type { GatewayConfigView, GatewayGroup } from './gateway-helpers';
@@ -317,6 +318,7 @@ function SlotEditDialog({
       onSaved();
     },
   });
+  const { dismiss, protection } = useEditorDismiss(dirty, mutation.isPending, onClose);
 
   function submit() {
     if (mutation.isPending) return;
@@ -368,8 +370,9 @@ function SlotEditDialog({
   }
 
   return (
-    <Dialog title={`编辑 ${label} 默认上游`} onDismiss={onClose} dismissDisabled={mutation.isPending} wide>
-      <div className="stack">
+    <Dialog title={`编辑 ${label} 默认上游`} onDismiss={dismiss} dismissDisabled={mutation.isPending} wide>
+      {protection}
+      <fieldset className="form-fields stack" disabled={mutation.isPending}>
         <div className="form-grid">
           <label className="form-field span-2">
             <span>上游地址</span>
@@ -439,7 +442,7 @@ function SlotEditDialog({
           </div>
         ) : null}
         <div className="dialog-actions">
-          <button type="button" className="btn" onClick={onClose} disabled={mutation.isPending}>
+          <button type="button" className="btn" onClick={dismiss} disabled={mutation.isPending}>
             取消
           </button>
           <button
@@ -451,7 +454,7 @@ function SlotEditDialog({
             {mutation.isPending ? '保存中…' : '保存'}
           </button>
         </div>
-      </div>
+      </fieldset>
     </Dialog>
   );
 }

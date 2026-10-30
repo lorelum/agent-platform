@@ -11,8 +11,7 @@ import {
   Icon,
   InfoBanner,
   Loading,
-  useConfirmation,
-  useUnsavedChanges,
+  useEditorDismiss,
 } from '../ui';
 
 type Image = Schemas['FrameworkImage'];
@@ -265,20 +264,15 @@ function CandidateEditor({
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const unsavedChanges = useUnsavedChanges(dirty && !busy);
-  const { confirm, confirmation } = useConfirmation();
-  async function dismiss() {
-    if (!dirty || await confirm('放弃未保存的更改？')) onClose();
-  }
+  const { dismiss, protection } = useEditorDismiss(dirty, busy, onClose);
   return (
     <Dialog
       title="登记常驻候选"
-      onDismiss={() => void dismiss()}
+      onDismiss={dismiss}
       dismissDisabled={busy}
       wide
     >
-      {unsavedChanges}
-      {confirmation}
+      {protection}
       <form
         className="stack"
         onChange={(event) => {
@@ -301,6 +295,7 @@ function CandidateEditor({
           }
         }}
       >
+        <fieldset className="form-fields" disabled={busy}>
         <h3>公共基座</h3>
         <div className="form-grid">
           <label className="form-field">
@@ -384,7 +379,7 @@ function CandidateEditor({
           <button
             className="btn"
             type="button"
-            onClick={() => void dismiss()}
+            onClick={dismiss}
             disabled={busy}
           >
             取消
@@ -397,6 +392,7 @@ function CandidateEditor({
             {busy ? '登记中…' : '登记候选'}
           </button>
         </div>
+        </fieldset>
       </form>
     </Dialog>
   );
@@ -415,8 +411,11 @@ function ImageEditor({
   const [tag, setTag] = useState(initial?.tag ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const dirty = repository !== (initial?.repository ?? '') || tag !== (initial?.tag ?? '');
+  const { dismiss, protection } = useEditorDismiss(dirty, busy, onClose);
   return (
-    <Dialog title={initial ? '编辑镜像登记' : '登记 Pi 执行镜像'} onDismiss={onClose} dismissDisabled={busy}>
+    <Dialog title={initial ? '编辑镜像登记' : '登记 Pi 执行镜像'} onDismiss={dismiss} dismissDisabled={busy}>
+      {protection}
       <form
         className="stack"
         onSubmit={async (event) => {
@@ -442,6 +441,7 @@ function ImageEditor({
           }
         }}
       >
+        <fieldset className="form-fields" disabled={busy}>
         <label className="form-field">
           框架
           <input
@@ -466,13 +466,14 @@ function ImageEditor({
         </label>
         <ErrorBanner error={error} />
         <div className="dialog-actions">
-          <button type="button" className="btn" onClick={onClose} disabled={busy}>
+          <button type="button" className="btn" onClick={dismiss} disabled={busy}>
             取消
           </button>
           <button type="submit" className="btn btn-primary" disabled={busy}>
             {busy ? '保存中…' : '保存'}
           </button>
         </div>
+        </fieldset>
       </form>
     </Dialog>
   );
