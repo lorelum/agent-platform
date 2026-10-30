@@ -13,7 +13,7 @@
         "id": { "type": "integer" },
         "method": {
           "type": "string",
-          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/apply"],
+          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/apply", "instructions/inspect", "instructions/apply"],
           "description": "Worker diagnostics and provider-specific configuration application only; no session governance or shared daemon restart. Results report independent file, discovery, directory and native reload observations, not inference availability."
         },
         "params": { "$ref": "#/definitions/params" }
@@ -51,6 +51,29 @@
     }
   ],
   "definitions": {
+    "instructionsInspection": {
+      "description": "Read-only installed agent/native persistent path check. layout binds path and precedence warning, not proof of adoption. Cross-connection busy remains true until the old handler ends.",
+      "type": "object",
+      "required": ["busy", "layout", "warning", "receipt"],
+      "properties": {
+        "busy": { "type": "boolean" },
+        "layout": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "warning": { "type": "string" },
+        "receipt": { "type": ["object", "null"], "required": ["id", "digest"], "properties": { "id": { "type": "string" }, "digest": { "type": "string" } } }
+      }
+    },
+    "instructionsResult": {
+      "description": "Exact native user AGENTS.md replacement or explicit clear only. No project/override/other agent changes. File durability, optional targeted public Paseo Reload and adoption are independent. Complete initialization receipt prevents replay over local edits; missing receipt after dispatch remains unknown.",
+      "type": "object",
+      "required": ["file", "adoption"],
+      "properties": {
+        "file": { "enum": ["succeeded", "failed", "unknown"] },
+        "reason": { "type": "string" },
+        "native": { "type": "object", "description": "Target agent's public Paseo ReloadResult. Oversize or unavailable results are explicitly unconfirmed, never silently truncated." },
+        "adoption": { "enum": ["unknown"] },
+        "receipt": { "type": ["object", "null"], "required": ["id", "digest"], "properties": { "id": { "type": "string" }, "digest": { "type": "string" } } }
+      }
+    },
     "skillsInspection": {
       "description": "Read-only actual writable layout, installed providers and complete initialization receipt. No arbitrary paths. busy survives connection eviction.",
       "type": "object",
@@ -145,14 +168,18 @@
     "params": {
       "type": "object",
       "properties": {
+        "agent": { "type": "string", "enum": ["codex", "omp"], "description": "instructions only: installed native agent; destination paths are owned by its module." },
+        "content": { "type": "string", "maxLength": 65536, "description": "instructions/apply: UTF-8 <=64KiB, no NUL. Exact replacement; empty creates an empty file, never deletion. digest=SHA256 of exact UTF-8 content bytes." },
+        "clear": { "type": "boolean", "description": "instructions/apply: explicitly remove only the native AGENTS.md backing file; content must be empty." },
+        "layout": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "instructions/apply: exact inspect layout and native precedence warning fingerprint; changes reject before writing." },
         "package": {
           "type": "string",
           "description": "skills/apply only: base64(gzip(JSON directory/file manifest)); compressed <=640KiB, decompressed JSON <=8MiB, <=1024 regular files, each <=2MiB. File data is base64; mode 420/493, relative paths <=240 bytes. Complete JSON-RPC frame must remain below 1MiB. No chunks, links, shell, or arbitrary destination paths."
         },
-        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA256 of exact decompressed manifest bytes." },
+        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "skills: SHA256 of exact decompressed manifest bytes. instructions: SHA256 of exact UTF-8 content bytes." },
         "initializationId": { "type": "string", "pattern": "^init-[0-9a-f]{24}$" },
         "remove": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$" } },
-        "reload": { "type": "boolean", "description": "Explicitly reload all installed Codex/OMP eligible top-level sessions; no catalog model confirmation, process restart, turn replay or automatic retry." },
+        "reload": { "type": "boolean", "description": "Explicit public Paseo Reload of eligible top-level sessions: skills targets all installed agents; instructions targets only the specified agent. No catalog model confirmation, shared process restart, turn replay or automatic retry." },
         "protocolVersion": { "type": "integer", "description": "hello 兼容性检查（严格相等）" },
         "token": { "type": "string", "description": "IPC token（仅 tcp 首帧 hello 携带；值不落日志/测试/文档——密钥红线）" },
         "catalogSHA256": {

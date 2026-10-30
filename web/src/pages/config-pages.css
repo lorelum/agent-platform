@@ -1,6 +1,6 @@
-/* Agent 配置（Codex / OMP）页面私有样式。
-   通用 tab / 工具栏 / 表格 / 保存条 / YAML 编辑器均来自 styles.css，
-   这里只补三个页面独有的成分。 */
+/* Agent 配置与用户指令页面私有样式。
+   通用 tab / 工具栏 / 表格 / 保存条 / 编辑器均来自 styles.css，
+   这里只补页面独有的成分。 */
 
 /* 返回链接用按钮实现：清掉 UA 按钮外观，视觉沿用 .back-link */
 .page > button.back-link {
@@ -213,4 +213,24 @@
 }
 .omp-file-toolbar .omp-tabs {
   border-bottom: 0;
+}
+
+.instructions-page .instruction-agent {
+  min-height: 24px;
+  padding: 2px 9px;
+  background: linear-gradient(180deg, var(--elevated), color-mix(in srgb, var(--surface) 50%, var(--elevated)));
+  color: var(--text);
+  font-weight: 450;
+  box-shadow: inset 0 1px 0 var(--edge-light), 0 1px 2px #00000005;
+}
+
+.instruction-editor .form-field > span:first-child {
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.instruction-editor textarea {
+  height: clamp(200px, 40dvh, 420px);
+  resize: vertical;
+  line-height: 1.65;
 }

@@ -14,6 +14,10 @@ export async function listSkillTemplates(): Promise<{ items: Schemas['SkillTempl
   return readJson(await authedFetch('/v1/skill-templates'));
 }
 
+export async function listInstructions(): Promise<{ items: Schemas['Instruction'][] }> {
+  return readJson(await authedFetch('/v1/instructions'));
+}
+
 // ---- auth ----
 
 /** 校验管理员 token。成功 204 无 body（不得调 json()）；失败 401/400。 */

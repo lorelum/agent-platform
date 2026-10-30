@@ -824,6 +824,15 @@ textarea:disabled {
 .skeleton:first-child {
   width: 65%;
 }
+.form-fields {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
 .form-grid,
 .form-row,
 .field-grid {
@@ -1103,6 +1112,21 @@ summary::marker {
   display: inline-flex;
   align-items: center;
   width: 14px;
+}
+.choice-picker .picker-option {
+  padding: 8px 12px;
+  border-radius: 8px;
+}
+.choice-picker .picker-option + .picker-option {
+  margin-top: 3px;
+}
+.choice-picker .picker-check {
+  display: none;
+}
+.choice-picker .picker-option[data-selected] {
+  background: var(--selected);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 .picker-search {
   width: 100%;

@@ -147,10 +147,11 @@ type Container struct {
 	ResidentAgents []string `json:"-"`
 	// OMPConfig is the exact accepted OMP snapshot to pin in the same
 	// transaction (transient input; the row lives in container_omp_configs).
-	OMPConfig     *AppliedOMPInput     `json:"-"`
-	InitialSkills *SkillInitialization `json:"-"`
-	CreatedAt     string               `json:"created_at"`
-	UpdatedAt     string               `json:"updated_at"`
+	OMPConfig           *AppliedOMPInput       `json:"-"`
+	InitialSkills       *SkillInitialization   `json:"-"`
+	InitialInstructions []ContainerInstruction `json:"-"`
+	CreatedAt           string                 `json:"created_at"`
+	UpdatedAt           string                 `json:"updated_at"`
 }
 
 // K8sRefs 是 Kubernetes 实态资源引用快照。v1 迁移产物为 partial refs。
@@ -526,6 +527,9 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, c *Container, ide
 		return Container{}, false, err
 	}
 	if err := pinInitialSkills(ctx, tx, c.ID, c.InitialSkills); err != nil {
+		return Container{}, false, err
+	}
+	if err := pinInitialInstructions(ctx, tx, c.ID, c.InitialInstructions); err != nil {
 		return Container{}, false, err
 	}
 	if err := tx.Commit(); err != nil {

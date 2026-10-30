@@ -61,6 +61,9 @@ if [ -x /opt/agents/omp/bin/omp ]; then
         mkdir -p "/var/lib/omp-state/$directory"
         link_native "/var/lib/omp-state/$directory" "$HOME/.omp/agent/$directory"
     done
+    # Persist only the native user instruction, not the whole agent directory.
+    mkdir -p /var/lib/omp-state/instructions
+    link_native /var/lib/omp-state/instructions/AGENTS.md "$HOME/.omp/agent/AGENTS.md"
     # Paseo disables OMP by default. Register a newly installed asset once,
     # without overriding an explicit provider preference or replacing a user link.
     node --input-type=module - "$HOME/.paseo/config.json" <<'NODE'
