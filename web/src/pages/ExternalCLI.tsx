@@ -56,7 +56,11 @@ export default function ExternalCLI() {
           <td className="table-actions"><div className="row">
             <button className="btn btn-small" disabled={busy} onClick={async () => {
               setBusy(true); setError(null);
-              try { const checked = await checkGitHubConfig(config.id); setNotice(`账号检查通过：${checked.login}（ID ${checked.accountId}）。`); }
+              try {
+                const checked = await checkGitHubConfig(config.id);
+                setNotice(`账号检查通过：${checked.login}（ID ${checked.accountId}）。`);
+                await configs.refetch();
+              }
               catch (err) { setError(err); } finally { setBusy(false); }
             }}><Icon name="refresh" size={14} />检查账号</button>
             <button className="btn btn-small" disabled={busy} onClick={() => { setPat(''); setError(null); setEditing(config); }}><Icon name="edit" size={14} />更换 PAT</button>

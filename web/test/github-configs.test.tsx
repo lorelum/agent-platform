@@ -89,3 +89,19 @@ it.each(['new', 'rotate'])('retains a %s draft when dismissal is declined and cl
   expect(field('PAT').value).toBe('');
   if (mode === 'new') expect(field('名称').value).toBe('');
 });
+it('refreshes the account and credential availability after a successful check', async () => {
+  const previous = { ...config, login: 'old-login', credentialAvailable: false };
+  const checked = { ...config, login: 'renamed-login', credentialAvailable: true };
+  client.setQueryData(['github-configs'], { items: [previous], ghVersion: '2.97.0' });
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    if (path === `/v1/github-configs/${config.id}/check`) return Response.json(checked);
+    if (path === '/v1/github-configs') return Response.json({ items: [checked], ghVersion: '2.97.0' });
+    throw Error(`Unexpected request: ${path}`);
+  }));
+  await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>));
+  expect(host.querySelector('tbody')?.textContent).toContain('old-login');
+  await click('检查账号');
+  expect(host.querySelector('tbody')?.textContent).toContain('renamed-login');
+  expect(host.querySelector('tbody')?.textContent).not.toContain('old-login');
+  expect(host.querySelector('tbody')?.textContent).toContain('Secret 已保存');
+});
