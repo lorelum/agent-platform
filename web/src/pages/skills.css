@@ -20,13 +20,6 @@
 .skill-choice input, .skill-candidate > input, .skill-import-results-head input { appearance: none; flex-shrink: 0; width: 17px; height: 17px; margin: 0; border: 1px solid var(--input-border); border-radius: 5px; background: var(--canvas); cursor: pointer; display: grid; place-content: center; }
 .skill-choice input:checked, .skill-candidate > input:checked, .skill-import-results-head input:checked { background: var(--signal); border-color: var(--signal); }
 .skill-choice input:checked::after, .skill-candidate > input:checked::after, .skill-import-results-head input:checked::after { content: ''; width: 8px; height: 4px; border: solid white; border-width: 0 0 2px 2px; transform: translateY(-1px) rotate(-45deg); }
-.skill-controls {
-  display: flex;
-  align-items: flex-end;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-.skill-controls > .form-field { min-width: 220px; flex: 1; }
 .skill-check { display: flex; align-items: center; gap: 8px; min-height: 36px; font-size: 13px; }
 .skill-results { font-size: 13px; }
 .skill-results > summary {
@@ -46,7 +39,6 @@
 .skill-change-grid > div { padding: 16px; border: 1px solid var(--border); border-radius: 10px; }
 .skill-change-grid ul { margin: 8px 0 0; padding-left: 18px; }
 @media (max-width: 640px) {
-  .skill-controls > .form-field { flex-basis: 100%; min-width: 0; }
   .skill-change-grid { grid-template-columns: 1fr; }
 }
 .skill-name-button { display: inline-flex; align-items: center; gap: 12px; padding: 0; border: 0; background: none; text-align: left; }

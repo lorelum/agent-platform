@@ -6,7 +6,7 @@ import type * as UI from '../src/ui';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { expect, it, vi } from 'vitest';
-import { SkillsPanel } from '../src/pages/SkillsPanel';
+import { RuntimeCombinationCard } from '../src/pages/RuntimeCombinationCard';
 
 vi.mock('../src/ui', async (importOriginal) => ({
   ...await importOriginal<typeof UI>(),
@@ -17,9 +17,7 @@ vi.mock('../src/ui', async (importOriginal) => ({
 it('retries an accepted runtime update with the original key and request after losing its response', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
-  client.setQueryData(['skill-templates'], { items: [] });
   client.setQueryData(['resident-candidate'], { base: { repository: 'base', tag: 'candidate' }, agents: {} });
-  client.setQueryData(['worker-skills', 'example'], { directories: [] });
   let version = 7;
   let containerReads = 0;
   let updates = 0;
@@ -30,7 +28,6 @@ it('retries an accepted runtime update with the original key and request after l
       containerReads++;
       return Response.json({ id: 'example', version });
     }
-    if (path === '/v1/containers/example/skills') return Response.json({ directories: [] });
     if (path === '/v1/containers/example/runtime-update' && init?.method === 'POST') {
       const request = { key: new Headers(init.headers).get('Idempotency-Key'), body: String(init.body) };
       requests.push(request);
@@ -59,7 +56,7 @@ it('retries an accepted runtime update with the original key and request after l
     });
   };
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><SkillsPanel id="example" running /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><RuntimeCombinationCard detail={{ id: 'example' }} /></QueryClientProvider>));
     await click('更新运行组合');
     const confirmation = host.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]');
     if (!confirmation) throw new Error('Update confirmation not found');

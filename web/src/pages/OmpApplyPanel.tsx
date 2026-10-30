@@ -107,7 +107,7 @@ export function OmpApplyPanel({
           <Field label="应用时间">{new Date(detail.omp.appliedAt).toLocaleString()}</Field>
         </div>
       ) : (
-        <p className="muted">该环境还没有已应用的 OMP 快照。</p>
+        <p className="muted">尚无应用快照。</p>
       )}
 
       <div className="env-apply-result">
@@ -140,9 +140,6 @@ export function OmpApplyPanel({
             </div>
           ) : null}
         </div>
-        {statusQuery.error !== null && statusQuery.error !== undefined ? (
-          <p className="env-warning-line">该操作暂时没有可读取的状态记录；不能据此推断成功或失败。</p>
-        ) : null}
         {status?.failedReason ? <p className="env-warning-line">{status.failedReason}</p> : null}
         {status?.result ? (
           <NativeApplyEvidence result={status.result} />
