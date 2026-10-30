@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../api/client';
 import { ApiError, authedFetch, isRecord, readJson } from '../api/client';
 import { Dialog, ErrorBanner, Icon, SelectMenu, statusLabel } from '../ui';
-import { getContainer, getResidentCandidate, listSkillTemplates } from '../api/endpoints';
+import { listSkillTemplates } from '../api/endpoints';
 import './skills.css';
 
 type Preview = Schemas['SkillsPreview'];
@@ -14,11 +14,6 @@ function label(value: string) {
 }
 
 export function SkillsPanel({ id, running, lockedTemplate }: { id: string; running: boolean; lockedTemplate?: Schemas['SkillTemplate'] }) {
-  const client = useQueryClient();
-  const [updating, setUpdating] = useState(false);
-  const [updateConfirmed, setUpdateConfirmed] = useState(false);
-  const [updateRequest, setUpdateRequest] = useState<{ path: string; init: RequestInit } | null>(null);
-  const candidate = useQuery({ queryKey: ['resident-candidate'], queryFn: getResidentCandidate, enabled: updating });
   const templates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates, enabled: !lockedTemplate });
   const state = useQuery({
     queryKey: ['worker-skills', id],
@@ -30,7 +25,6 @@ export function SkillsPanel({ id, running, lockedTemplate }: { id: string; runni
   });
   const [selectedTemplate, setSelectedTemplate] = useState('');
   const templateId = lockedTemplate?.id ?? selectedTemplate;
-  const [reload, setReload] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
@@ -39,28 +33,26 @@ export function SkillsPanel({ id, running, lockedTemplate }: { id: string; runni
   return <section className={lockedTemplate ? 'skill-panel stack' : 'card skill-panel stack'}>
     <div className="section-head">
       <h3>{lockedTemplate ? '注入设置' : 'Skill'}</h3>
-      <button className="btn btn-ghost btn-icon-only" aria-label="刷新注入结果" disabled={busy || state.isFetching} onClick={() => void state.refetch()}><Icon name="refresh" size={15} /></button>
+      <button type="button" className="btn btn-ghost btn-small" disabled={busy || state.isFetching} onClick={() => void state.refetch()}><Icon name="refresh" size={14} className={state.isFetching ? 'spin' : undefined} /> 刷新状态</button>
     </div>
-    <div className="skill-controls">
-      {!lockedTemplate ? <div className="form-field"><span>模板</span><SelectMenu ariaLabel="skill 模板" value={selectedTemplate} disabled={busy} onChange={(value) => { setSelectedTemplate(value); setPreview(null); }} placeholder="选择模板" options={(templates.data?.items ?? []).map((item) => ({ value: item.id, label: item.name }))} /></div> : null}
-      <label className="skill-check"><input type="checkbox" checked={reload} disabled={busy} onChange={(event) => { setReload(event.target.checked); setPreview(null); }} />重载会话</label>
+    {!lockedTemplate ? <div className="form-field"><span>模板</span><SelectMenu ariaLabel="skill 模板" value={selectedTemplate} disabled={busy} onChange={(value) => { setSelectedTemplate(value); setPreview(null); }} placeholder="选择模板" options={(templates.data?.items ?? []).map((item) => ({ value: item.id, label: item.name }))} /></div> : null}
+    <div className="row">
       <button className="btn btn-primary" disabled={!running || !templateId || busy} onClick={async () => {
         setBusy(true); setError(null);
-        try { setPreview(await readJson<Preview>(await authedFetch(`/v1/containers/${id}/skills/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ templateId, reload }) }))); }
+        try { setPreview(await readJson<Preview>(await authedFetch(`/v1/containers/${id}/skills/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ templateId, reload: true }) }))); }
         catch (err) { setError(err); } finally { setBusy(false); }
-      }}>{busy ? '处理中…' : '预览注入'}</button>
+      }}>{busy ? '处理中…' : '注入并重载'}</button>
     </div>
     {uncertain ? <p role="status" className="muted">结果未知，请刷新确认后再操作。</p> : null}
-    <ErrorBanner error={(updating ? null : error) ?? state.error ?? templates.error} />
+    <ErrorBanner error={error ?? state.error ?? templates.error} />
     {state.data?.initial && state.data.initial.status !== 'completed' ? <p className="muted">首次注入 · {label(state.data.initial.status)}</p> : null}
     {operation ? <details className="skill-results" open={operation.status !== 'completed'}>
       <summary>最近注入 <span className="badge">{label(operation.status)}</span></summary>
       {operation.reason ? <p className="muted">{operation.reason}</p> : null}
       <div className="table-scroll"><table className="table"><thead><tr><th>skill 目录</th><th>操作</th><th>文件写入</th><th>详情</th></tr></thead><tbody>{operation.items.map((item) => <tr key={item.directory}><td><code>{item.directory}</code></td><td>{label(item.action)}</td><td>{label(item.status)}</td><td>{item.reason || '—'}</td></tr>)}</tbody></table></div>
       {operation.reload ? <div className="stack"><h4>会话重载回执</h4><NativeResults value={operation.native} /></div> : null}
-    </details> : <p className="muted">尚未注入</p>}
+    </details> : null}
     {state.data?.directories.length ? <details className="skill-results"><summary>管理范围 · {state.data.directories.length} 个目录</summary><div className="skill-members">{state.data.directories.map((directory) => <code className="badge" key={directory}>{directory}</code>)}</div></details> : null}
-    {!lockedTemplate ? <details className="skill-results"><summary>环境维护</summary><button className="btn" disabled={busy} onClick={() => { setUpdating(true); setUpdateConfirmed(false); }}>更新运行组合</button></details> : null}
 
     {preview ? <Dialog title="确认注入" onDismiss={() => setPreview(null)} dismissDisabled={busy}><div className="stack">
       <p>将覆盖同名 skill 的本地修改，并移除下列未选中的 skill。</p>
@@ -71,35 +63,9 @@ export function SkillsPanel({ id, running, lockedTemplate }: { id: string; runni
         try { await readJson(await authedFetch(`/v1/containers/${id}/skills`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ templateId, reload: preview.reload, confirmation: preview.confirmation }) })); setPreview(null); await state.refetch(); }
         catch (err) { setError(err); setUncertain(!(err instanceof ApiError && err.status >= 400 && err.status < 500)); setPreview(null); await state.refetch(); }
         finally { setBusy(false); }
-      }}>确认注入</button></div>
+      }}>确认注入并重载</button></div>
     </div></Dialog> : null}
 
-    {updating ? <Dialog title="更新运行组合" onDismiss={() => setUpdating(false)} dismissDisabled={busy}><div className="stack">
-      <p>更新基座和 Agent 并重建环境；保留持久数据和身份，未持久化的文件将丢失。</p>
-      <ErrorBanner error={error ?? candidate.error} />
-      {candidate.data ? <ul className="skill-file-list">{[candidate.data.base, ...Object.values(candidate.data.agents)].map((image) => <li key={image.repository}><code>{image.repository}</code><span className="muted">{image.tag}</span></li>)}</ul> : null}
-      <details className="skill-results"><summary>旧环境迁移</summary><button className="btn" disabled={busy} onClick={async () => {
-        setBusy(true); setError(null);
-        try { await readJson(await authedFetch(`/v1/containers/${id}/facts`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })); }
-        catch (err) { setError(err); } finally { setBusy(false); }
-      }}>登记现有环境</button></details>
-      <label className="skill-check"><input type="checkbox" checked={updateConfirmed} onChange={(event) => setUpdateConfirmed(event.target.checked)} />我确认中断会话，并接受未持久化文件丢失</label>
-      <div className="skill-actions"><button className="btn" disabled={busy} onClick={() => setUpdating(false)}>取消</button><button className="btn btn-danger" disabled={busy || !updateConfirmed || !candidate.data} onClick={async () => {
-        setBusy(true); setError(null);
-        try {
-          let request = updateRequest;
-          if (!request) {
-            const current = await getContainer(id);
-            const key = crypto.randomUUID();
-            request = { path: `/v1/containers/${id}/runtime-update`, init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify({ revision: current.version, maintenance: true }) } };
-            setUpdateRequest(request);
-          }
-          await readJson(await authedFetch(request.path, request.init));
-          setUpdateRequest(null); setUpdating(false); void client.invalidateQueries({ queryKey: ['environment', id] }); await state.refetch();
-        } catch (err) { if (err instanceof ApiError && err.status >= 400 && err.status < 500) setUpdateRequest(null); setError(err); }
-        finally { setBusy(false); }
-      }}>确认更新</button></div>
-    </div></Dialog> : null}
   </section>;
 }
 

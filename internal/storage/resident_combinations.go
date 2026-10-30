@@ -16,6 +16,9 @@ import (
 type ResidentCombination struct {
 	Base   ResidentImage            `json:"base"`
 	Agents map[string]ResidentImage `json:"agents"`
+	// GHVersion asserts the managed gh entry and directory projection contract
+	// passed the complete-combination smoke; absent on old combinations.
+	GHVersion string `json:"ghVersion,omitempty"`
 }
 
 type ResidentImage struct {
@@ -31,6 +34,9 @@ type ResidentFacts struct {
 }
 
 func (c ResidentCombination) Validate() error {
+	if c.GHVersion != "" && c.GHVersion != "2.97.0" {
+		return fmt.Errorf("unsupported managed gh version: %w", workerimage.ErrInvalid)
+	}
 	if err := workerimage.Validate(c.Base.Repository, c.Base.Tag); err != nil {
 		return fmt.Errorf("resident base: %w", err)
 	}
@@ -68,7 +74,7 @@ func (c ResidentCombination) ForAgents(agents []string) (ResidentCombination, er
 		}
 		selected[name] = image
 	}
-	target := ResidentCombination{Base: c.Base, Agents: selected}
+	target := ResidentCombination{Base: c.Base, Agents: selected, GHVersion: c.GHVersion}
 	if err := target.Validate(); err != nil {
 		return ResidentCombination{}, err
 	}
@@ -132,6 +138,9 @@ func pinResidentCandidate(ctx context.Context, tx *sql.Tx, c *Container) error {
 		return err
 	}
 	claims := map[string]string{"workspace": c.ID + "-workspace", "paseo-home": c.ID + "-paseo"}
+	if c.GitHubConfigID != "" && target.GHVersion != "2.97.0" {
+		return fmt.Errorf("complete candidate lacks managed gh; explicit complete update required: %w", ErrConflict)
+	}
 	claims["worker-content"] = c.ID + "-worker-content"
 	if _, ok := target.Agents["codex"]; ok {
 		claims["codex-home"] = c.ID + "-codex"
@@ -254,6 +263,15 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 	target, err := combination.ForAgents(selected)
 	if err != nil {
 		return Container{}, false, err
+	}
+	if target.GHVersion == "" {
+		var references int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM container_github_configs WHERE container_id=?`, id).Scan(&references); err != nil {
+			return Container{}, false, fmt.Errorf("read GitHub selection for target: %w", err)
+		}
+		if references != 0 {
+			return Container{}, false, fmt.Errorf("selected GitHub configuration requires a managed gh target: %w", ErrConflict)
+		}
 	}
 	hasOMP := false
 	if _, ok := target.Agents["omp"]; ok {

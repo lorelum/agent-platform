@@ -20,6 +20,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/execution/environment"
 	execservice "github.com/lorelum/agent-platform/internal/execution/service"
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
+	"github.com/lorelum/agent-platform/internal/githubconfig"
 	httpsrv "github.com/lorelum/agent-platform/internal/http"
 	"github.com/lorelum/agent-platform/internal/k8s"
 	"github.com/lorelum/agent-platform/internal/ompconfig"
@@ -135,8 +136,14 @@ func main() {
 		ompSecrets = secrets
 	}
 	ompService := ompconfig.New(store, ompSecrets)
+	var githubSecrets githubconfig.Secrets
+	if k8sClient != nil {
+		githubSecrets = k8s.NewGitHubSecrets(k8sClient)
+	}
+	githubService := githubconfig.New(store, githubSecrets)
 	creator := resident.NewCreator(store, operator, waiter, registrar, cfg, logger)
 	creator.SetOMPConfigService(ompService)
+	creator.SetGitHubConfigService(githubService)
 	if ipcManager != nil {
 		// TCP 部署态装配 Codex catalog 与 OMP 的 Pod 内激活；未装配时保留 Pod 并明确失败。
 		creator.SetCatalogReloader(codex.NewCatalogReloader(ipcManager))
@@ -176,6 +183,7 @@ func main() {
 	// http server（探针 + 认证 + API）
 	srv := httpsrv.NewServerWithCreator(cfg, store, logger, gateway, creator)
 	srv.SetOMPConfigService(ompService)
+	srv.SetGitHubConfigService(githubService)
 	var envService *environment.Service
 	if cfg.AdmissionNamespace != "" {
 		envService = environment.New(store, environment.RegistryClient{}, k8sClient, cfg.AdmissionNamespace, cfg.EnvironmentRegistries)

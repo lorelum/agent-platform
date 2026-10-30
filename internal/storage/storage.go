@@ -150,6 +150,7 @@ type Container struct {
 	OMPConfig           *AppliedOMPInput       `json:"-"`
 	InitialSkills       *SkillInitialization   `json:"-"`
 	InitialInstructions []ContainerInstruction `json:"-"`
+	GitHubConfigID      string                 `json:"-"`
 	CreatedAt           string                 `json:"created_at"`
 	UpdatedAt           string                 `json:"updated_at"`
 }
@@ -527,6 +528,9 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, c *Container, ide
 		return Container{}, false, err
 	}
 	if err := pinInitialSkills(ctx, tx, c.ID, c.InitialSkills); err != nil {
+		return Container{}, false, err
+	}
+	if err := pinGitHubConfig(ctx, tx, c.ID, c.GitHubConfigID); err != nil {
 		return Container{}, false, err
 	}
 	if err := pinInitialInstructions(ctx, tx, c.ID, c.InitialInstructions); err != nil {

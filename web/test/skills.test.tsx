@@ -8,6 +8,7 @@ import { expect, it, vi } from 'vitest';
 import type * as UI from '../src/ui';
 import Skills from '../src/pages/Skills';
 import SkillDetail from '../src/pages/SkillDetail';
+import { InstructionsPanel } from '../src/pages/InstructionsPanel';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 
 function SkillRoutes() {
@@ -25,12 +26,12 @@ vi.mock('../src/ui', async (original) => ({
     <select aria-label={ariaLabel} value={value} onChange={(event) => onChange(event.target.value)}><option value="">{placeholder}</option>{options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>,
 }));
 
-it('opens templates first and injects the selected template into a running environment after confirmation', async () => {
+it('injects into the selected running environment with reload only after confirmation', async () => {
   const requests: Array<{ path: string; body: unknown }> = [];
   let applied = false;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/v1/containers') return Response.json({ items: [{ id: 'worker', name: '开发环境', status: 'running' }, { id: 'released', name: '已释放环境', status: 'released' }] });
-    if (path === '/v1/containers/worker/skills' && !init?.method) return Response.json({ directories: applied ? ['review'] : [], operation: applied ? { id: 'op', status: 'completed', items: [], reload: false } : undefined });
+    if (path === '/v1/containers/worker/skills' && !init?.method) return Response.json({ directories: applied ? ['review'] : [], operation: applied ? { id: 'op', status: 'completed', items: [], reload: true } : undefined });
     if (init?.method === 'POST') {
       const body: unknown = JSON.parse(String(init.body));
       requests.push({ path, body });
@@ -46,26 +47,15 @@ it('opens templates first and injects the selected template into a running envir
   );
   const { host, click } = view;
   try {
-    expect(host.querySelector('h1')?.textContent).toBe('Skill');
-    expect(host.querySelector('.config-tab[aria-current="page"]')?.textContent).toBe('skill template');
-    await click('skill 列表');
-    expect(host.textContent).toContain('导入 skill');
-    await click('skill template');
     await click('注入');
     await act(async () => { await delay(0); });
     const select = host.querySelector<HTMLSelectElement>('select[aria-label="选择目标环境"]');
     if (!select) throw new Error('Missing environment picker');
     expect([...select.options].map((item) => item.value)).toEqual(['', 'worker']);
     await act(async () => { select.value = 'worker'; select.dispatchEvent(new Event('change', { bubbles: true })); await delay(0); });
-    const reload = host.querySelector<HTMLInputElement>('input[type="checkbox"]');
-    if (!reload) throw new Error('Missing reload control');
-    expect(host.querySelector('[aria-label="注入模板 · 日常开发"]')?.textContent).not.toContain('更新运行组合');
-    await act(async () => reload.click());
-    await click('预览注入');
+    await click('注入并重载');
     expect(requests).toEqual([{ path: '/v1/containers/worker/skills/preview', body: { templateId: 'daily', reload: true } }]);
-    expect(host.querySelector('[aria-label="确认注入"]')?.textContent).toContain('本地修改');
-    expect(host.textContent).toContain('未归档主会话');
-    await click('确认注入');
+    await click('确认注入并重载');
     expect(requests[1]).toEqual({ path: '/v1/containers/worker/skills', body: { templateId: 'daily', reload: true, confirmation: 'confirmed-scope' } });
     expect(applied).toBe(true);
     expect(host.querySelector('[aria-label="确认注入"]')).toBeNull();
@@ -199,4 +189,50 @@ it('shows at most four template badges and keeps all members in the editor', asy
     expect(dialog?.querySelectorAll('input[type="checkbox"]')).toHaveLength(8);
     expect(dialog?.textContent).toContain('skill-7');
   } finally { await view.close(); }
+});
+
+it('confirms instruction replacement with reload and does not replay a lost apply response', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+  client.setQueryData(['instructions'], { items: [{ id: 'omp-config', name: 'OMP 用户指令', agent: 'omp' }] });
+  client.setQueryData(['worker-instructions', 'worker'], { items: [] });
+  const requests: Array<{ path: string; body: unknown }> = [];
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === '/v1/containers/worker/instructions' && !init?.method) return Response.json({ items: [] });
+    if (init?.method === 'POST') {
+      requests.push({ path, body: JSON.parse(String(init.body)) });
+      if (path.endsWith('/preview')) return Response.json({
+        agent: 'omp', configId: 'omp-config', clear: false, reload: true,
+        path: '/root/.omp/agent/AGENTS.md', confirmation: 'instruction-confirmation',
+        snapshot: { name: 'OMP 用户指令', content: 'Use project conventions.' },
+      });
+      throw new TypeError('apply accepted, response lost');
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  }));
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const click = async (name: string) => {
+    const button = [...host.querySelectorAll('button')].find((element) => element.textContent?.trim() === name);
+    if (!button) throw new Error(`Missing button ${name}`);
+    await act(async () => { button.click(); await delay(0); });
+  };
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><InstructionsPanel id="worker" running agents={['codex', 'omp']} /></QueryClientProvider>));
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="用户指令配置"]');
+    if (!select) throw new Error('Missing instruction picker');
+    await act(async () => { select.value = 'omp-config'; select.dispatchEvent(new Event('change', { bubbles: true })); await delay(0); });
+    await click('覆盖并重载');
+    expect(requests).toEqual([{ path: '/v1/containers/worker/instructions/preview', body: { agent: 'omp', configId: 'omp-config', clear: false, reload: true } }]);
+    await click('确认覆盖并重载');
+    expect(requests[1]).toEqual({ path: '/v1/containers/worker/instructions', body: { agent: 'omp', configId: 'omp-config', clear: false, reload: true, confirmation: 'instruction-confirmation' } });
+    expect(host.querySelector('[role="status"]')).not.toBeNull();
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    await click('刷新状态');
+    expect(requests).toHaveLength(2);
+  } finally {
+    await act(async () => root.unmount());
+    client.clear(); host.remove(); vi.unstubAllGlobals();
+  }
 });

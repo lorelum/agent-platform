@@ -92,6 +92,10 @@ type WorkerSpec struct {
 	SecretRefs           []SecretRef
 	WorkerContent        bool
 	WorkerContentPending bool
+	// GHVersion is the fixed combination's managed gh capability. An empty
+	// Secret name supplies an empty directory, never inherited authorization.
+	GHVersion    string
+	GitHubSecret string
 
 	// OMP carries the accepted config.yml and the exact hashes of both
 	// projected files. Required when AgentImages contains "omp"; absent

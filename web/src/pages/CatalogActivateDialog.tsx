@@ -313,9 +313,7 @@ export function ActivationEvidence({
         <NativeApplyEvidence result={result} />
       ) : loading ? (
         <Loading label="等待文件、目录与 reload 证据…" />
-      ) : (
-        <p className="muted">没有逐项证据；不能据此推断已生效。</p>
-      )}
+      ) : null}
     </div>
   );
 }

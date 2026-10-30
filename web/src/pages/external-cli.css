@@ -1,0 +1,11 @@
+.github-config-table {
+  min-width: 880px;
+}
+
+.github-config-table td:nth-child(2) {
+  white-space: nowrap;
+}
+
+.github-config-table .table-actions > .row {
+  flex-wrap: nowrap;
+}

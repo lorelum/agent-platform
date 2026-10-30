@@ -367,6 +367,28 @@ func renderDeployment(spec WorkerSpec) (appsv1.Deployment, error) {
 	if err := yaml.Unmarshal(buf.Bytes(), &dep); err != nil {
 		return appsv1.Deployment{}, fmt.Errorf("k8s: 解码 deployment 渲染结果: %w", err)
 	}
+	if spec.GHVersion != "" {
+		if spec.GHVersion != "2.97.0" {
+			return dep, fmt.Errorf("%w: unsupported managed gh version", ErrInvalidSpec)
+		}
+		dep.Spec.Template.Annotations = map[string]string{"agentplatform.io/gh-version": spec.GHVersion}
+		volume := corev1.Volume{Name: "github-auth", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}
+		if spec.GitHubSecret != "" {
+			if !dns1123SubdomainRe.MatchString(spec.GitHubSecret) {
+				return dep, fmt.Errorf("%w: invalid GitHub Secret reference", ErrInvalidSpec)
+			}
+			mode := int32(0400)
+			volume.VolumeSource = corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+				SecretName: spec.GitHubSecret, DefaultMode: &mode,
+				Items: []corev1.KeyToPath{{Key: "token", Path: "token"}},
+			}}
+		}
+		dep.Spec.Template.Spec.Volumes = append(dep.Spec.Template.Spec.Volumes, volume)
+		dep.Spec.Template.Spec.Containers[0].VolumeMounts = append(dep.Spec.Template.Spec.Containers[0].VolumeMounts,
+			corev1.VolumeMount{Name: "github-auth", MountPath: "/var/run/agent-platform/github", ReadOnly: true})
+	} else if spec.GitHubSecret != "" {
+		return dep, fmt.Errorf("%w: managed gh capability required", ErrInvalidSpec)
+	}
 	dep.Labels = platformLabels(spec)
 	// Replicas 期望覆盖（#117）：nil 保持模板的 1；released 置 &0 进对拍收敛。
 	if spec.Replicas != nil {

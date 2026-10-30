@@ -1,0 +1,19 @@
+#!/bin/sh
+# Every managed invocation reads the current whole-directory Secret projection.
+set -eu
+unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_DEBUG DEBUG
+export GH_HOST=github.com GH_CONFIG_DIR=/opt/managed-github/config
+export GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 GH_NO_EXTENSION_UPDATE_NOTIFIER=1
+export GH_PATH=/usr/local/bin/gh
+case "${1-} ${2-}" in
+    '--version '|'version ') exec /opt/managed-github/gh "$@" ;;
+    'auth login'|'auth logout'|'auth switch'|'auth setup-git')
+        echo 'Managed GitHub authorization is configured by the platform, not gh auth login.' >&2
+        exit 78 ;;
+esac
+if ! token=$(cat /var/run/agent-platform/github/token 2>/dev/null) || [ -z "$token" ]; then
+    echo 'Managed GitHub PAT unavailable; select a configuration or replace its PAT in the platform.' >&2
+    exit 78
+fi
+export GH_TOKEN="$token"
+exec /opt/managed-github/gh "$@"

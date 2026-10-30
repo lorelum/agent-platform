@@ -24,6 +24,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/execution/environment"
 	"github.com/lorelum/agent-platform/internal/execution/service"
 	"github.com/lorelum/agent-platform/internal/gatewayclient"
+	"github.com/lorelum/agent-platform/internal/githubconfig"
 	"github.com/lorelum/agent-platform/internal/k8s"
 	"github.com/lorelum/agent-platform/internal/ompconfig"
 	"github.com/lorelum/agent-platform/internal/resident"
@@ -43,6 +44,7 @@ type Server struct {
 	logReader    k8s.LogReader
 	creator      *resident.Creator
 	omp          *ompconfig.Service
+	github       *githubconfig.Service
 	logger       *slog.Logger
 	mux          *http.ServeMux
 	// runtimeSnap IPC 通道快照提供方（tcp 部署态 = workerops.Manager；nil = stdio 本地形态）。
@@ -114,6 +116,10 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/omp-configs", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListOMPConfigs, http.MethodPost: s.handleCreateOMPConfig})))
 	s.mux.Handle("/v1/omp-configs/{configID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetOMPConfig, http.MethodPut: s.handleUpdateOMPConfig, http.MethodDelete: s.handleDeleteOMPConfig})))
 	s.mux.Handle("/v1/omp-configs/{configID}/export", s.requireAuth(methodHandler("GET", s.handleExportOMPConfig)))
+	s.mux.Handle("/v1/github-configs", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleGitHubConfigs, "POST": s.handleGitHubConfigs})))
+	s.mux.Handle("/v1/github-configs/{configID}", s.requireAuth(methodHandler("DELETE", s.handleGitHubConfig)))
+	s.mux.Handle("/v1/github-configs/{configID}/{action}", s.requireAuth(methodHandler("POST", s.handleGitHubConfig)))
+	s.mux.Handle("/v1/containers/{containerID}/github-config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleWorkerGitHub, "PUT": s.handleWorkerGitHub})))
 	s.mux.Handle("/v1/containers/{containerID}/runtime-update", s.requireAuth(methodHandler("POST", s.handleUpdateResident)))
 	s.mux.Handle("/v1/containers/{containerID}/facts", s.requireAuth(methodHandler("POST", s.handleCollectResidentFacts)))
 	s.mux.Handle("/v1/skills", s.requireAuth(methodHandler("GET", s.handleListSkills)))
@@ -309,6 +315,7 @@ type createContainerRequest struct {
 	CatalogProfileID  string                          `json:"catalogProfileId,omitempty"`
 	SkillTemplateID   string                          `json:"skillTemplateId,omitempty"`
 	SkillConfirmation string                          `json:"skillConfirmation,omitempty"`
+	GitHubConfigID    string                          `json:"githubConfigId,omitempty"`
 	Instructions      []resident.InstructionSelection `json:"instructions,omitempty"`
 }
 
@@ -335,8 +342,9 @@ func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 	container, _, err := s.creator.Submit(r.Context(), resident.CreateRequest{
 		Name: req.Name, Framework: req.Framework, Agents: req.Agents, OMPConfigID: req.OMPConfigID,
 		SkillTemplateID: req.SkillTemplateID, SkillConfirmation: req.SkillConfirmation,
-		Instructions:  req.Instructions,
-		ResourcesJSON: rawOrEmpty(req.Resources), ConfigJSON: rawOrEmpty(req.Config), CatalogProfileID: req.CatalogProfileID, IdempotencyKey: key, RequestHash: hash,
+		GitHubConfigID: req.GitHubConfigID,
+		Instructions:   req.Instructions,
+		ResourcesJSON:  rawOrEmpty(req.Resources), ConfigJSON: rawOrEmpty(req.Config), CatalogProfileID: req.CatalogProfileID, IdempotencyKey: key, RequestHash: hash,
 	})
 	if err != nil {
 		writeMappedAPIError(w, err)
@@ -363,6 +371,9 @@ func hashCreateRequest(req createContainerRequest) (string, error) {
 	}
 	if req.OMPConfigID != "" {
 		value["ompConfigId"] = req.OMPConfigID
+	}
+	if req.GitHubConfigID != "" {
+		value["githubConfigId"] = req.GitHubConfigID
 	}
 	if len(req.Resources) != 0 {
 		var v any

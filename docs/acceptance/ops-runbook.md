@@ -33,13 +33,16 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/healthz"
 jq -n --arg br "$BASE_REPOSITORY" --arg bt "$BASE_TAG" \
   --arg cr "$CODEX_REPOSITORY" --arg ct "$CODEX_TAG" \
   --arg or "$OMP_REPOSITORY" --arg ot "$OMP_TAG" \
-  '{base:{repository:$br,tag:$bt},agents:{codex:{repository:$cr,tag:$ct},omp:{repository:$or,tag:$ot}}}' > "$MAINT_DIR/candidate.json"
+  '{base:{repository:$br,tag:$bt},agents:{codex:{repository:$cr,tag:$ct},omp:{repository:$or,tag:$ot}},ghVersion:"2.97.0"}' > "$MAINT_DIR/candidate.json"
 curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   --data-binary @"$MAINT_DIR/candidate.json" "$BASE/v1/resident-candidate"
 curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/resident-candidate"
 ```
 
 登记是受鉴权管理员对发布证据的确认，不是 CP 逐镜像探测 tag 或自动执行组合冒烟。控制台「容器 → 常驻完整候选登记」提供同一入口。此时旧 worker 不变。
+
+`ghVersion: "2.97.0"` 是管理员对固定 gh、受管入口和目录投影组合冒烟的声明，不是探测或版本选择；旧组合不填。仅对包含本功能并通过 `workers/resident/test/image-smoke.py` 的完整发布登记此字段，不能为旧镜像补字段冒充升级。已有 GitHub 授权选择的实例拒绝更新到缺少受管能力的候选。
+
 
 ### 新建与显式整组更新
 
@@ -57,7 +60,7 @@ curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: applicatio
   "$BASE/v1/containers/$ID/runtime-update"
 ```
 
-running 按固定新目标替换；released 只更新目标/模板，保持零副本。后续新候选不改变已受理目标。重放旧操作不会覆盖其后另一次显式更新。控制台详情的「更新整组到最新完整候选」使用同一受鉴权接口；网络错误保留本次键与 revision 供手动重试，明确的 `409` 拒绝则清除未受理操作并刷新 revision，后续提交是新操作。
+running 按固定新目标替换；released 只更新目标/模板，保持零副本。后续新候选不改变已受理目标。重放旧操作不会覆盖其后另一次显式更新。控制台详情 Agents 页「运行组合」卡片的「更新运行组合」使用同一受鉴权接口；网络错误保留本次键与 revision 供手动重试，明确的 `409` 拒绝则清除未受理操作并刷新 revision，后续提交是新操作。
 
 更新键的请求身份包含 revision、maintenance 与去除首尾空白的 ompConfigId；省略与显式选择不是同一请求。相同身份重放不重读后来变化的模板，不覆写较新的实例 Secret。迁移18对已保存的 Codex-only 目标回填空选择：显式选择 OMP 必然会把 OMP 加入目标，因此此处原请求可以确定。含 OMP 且未记录选择身份的历史键仍无法区分“保留”与“显式选择”，重放返回409；先回读当前固定目标与revision确认原操作结果，确需另一次更新时再生成新操作，不直接换键重复旧请求。
 
@@ -83,9 +86,39 @@ running 按固定新目标替换；released 只更新目标/模板，保持零�
 
 OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通目录链接到 `omp-state`。用户自行原生登录写入 `agent.db` 的凭据是接受的例外，卷备份需访问控制；平台模型 key/header 不属于这个例外。缺失或哈希不符的实例 models Secret 失败关闭，不从后来修改的共享模板重新生成。被实例引用的模板不可删；purge 仅删实例资源，不删共享模板。
 
+### GitHub PAT 配置库与 worker 授权（#338）
+
+控制台「外部 CLI」管理多份命名的 github.com PAT 配置；用户自行在 GitHub 创建 PAT、设置有效期及所需仓库的最小权限，再通过受鉴权 HTTPS 页面录入。平台不提供 OAuth、自动刷新、扩权或 GitHub Enterprise。创建和更换 PAT 都调用 GitHub `/user`，记录稳定数值账号 ID；账号检查成功不证明任何具体仓库权限。同配置轮换不得改变数值账号，换身份应新建另一配置。
+
+PAT 唯一持久真源为 namespace 内共享 `<github-config-id>-pat` Secret 的 `token` 键；普通 DB 仅保存名称、账号和 Secret 引用，以及 worker 的选择 FK。HTTP 响应/列表/普通导出不包含 PAT，无含凭据导出入口，不运行 `gh auth login`、不迁移旧 `hosts.yml`、不将 PAT 放进普通 PVC、remote URL 或长驻 Paseo/agent 环境。配置库响应 `Cache-Control: no-store`，浏览器不将录入值写入持久存储或查询缓存。Secret 应按集群凭据备份/访问控制策略处理，与普通 DB/PVC 备份分开。
+
+- 创建 worker 的高级设置可选择 `githubConfigId`；默认不授权。Codex / OMP 在同一 worker 内共用；多个 worker 可以显式复用同一配置，并共同承受该 PAT 的权限、到期和撤销影响。
+- 「检查账号」使用 Secret 中当前 PAT；检查及轮换在稳定账号 ID 校验成功后刷新公开 login，同账号更名无需重建配置。`credentialAvailable` 仅表示存储非空，不表示凭据仍有效、仓库权限足够或 worker 已采用。检查失败/权限不足如实返回，不尝试其他账号。
+- 「更换 PAT」检查同账号后更新**原 Secret**，不更新 worker 引用、不重启 Pod/Paseo、不升级程序。受理响应只证明 Secret 保存，不证明全部 worker 的投影到位；Kubernetes 投影最终一致，到位后新 gh/Git 调用读取新文件，不承诺即时传播、在途刷新或撤销。
+- 配置仍被 running/released/失败 worker 引用时禁止删除；worker purge 只清自己的引用和所属资源，不删除共享 Secret 或其他 worker 的授权。
+
+基座固定 gh 2.97.0；`/usr/local/bin/gh` 每调用读取 `/var/run/agent-platform/github/token` 后执行 `/opt/managed-github/gh`，整目录只读挂载、无 `subPath`。受管入口清除继承的 token/debug 环境，不使用旧原生登录库；文件缺失/空/不可读就失败。原生 `gh auth git-credential` 共用当前 PAT，系统 Git 仅为 `https://github.com` 设置 helper 重置与受管 helper；helper 失败通过 `quit=true` 阻止后续旧 helper。不修改作者、签名、remote、SSH 或其他 host。平台不承诺阻止用户显式覆盖 helper、绝对路径、自带凭据或 root 修改；显式打印 token、调试脚本与用户扩展同样不是保密边界。受管 `gh auth login/logout/switch/setup-git` 被拒绝，配置变更走平台。
+
+已有 worker 的切换/断开在详情 Agents 页发起，复用维护及资源对拍，不建设在线切换服务：
+
+1. 检查固定组合声明及现有 Deployment 的受管目录挂载；缺少 gh/受管入口/挂载的旧组合返回冲突，DB 选择和 Pod 不变。先在 Agents 页「运行组合」卡片点击「更新运行组合」显式更新通过验证的完整组合，接受基座/agent 程序变化、Pod 中断和非持久化 rootfs 修改丢失；原角色卷与身份保持，不搬旧登录文件。
+2. 确认当前工作任务已停止，读取详情 revision。`PUT /v1/containers/{id}/github-config` 传 `{configId, revision, maintenance:true}`；`configId:""` 断开。此操作只改变授权引用，保持当前固定程序组合与数据/身份；released 保持零副本。`202` 仅表示期望选择已受理，现有 reconcile 替换 Pod，失败/中断后按保存选择收敛。结果未知先回读选择和 revision，不能将期望选择视为当前 Pod 已采用。
+3. 断开将 Secret 卷替换为空目录，必须等待 Pod 替换完成才算实际移除该 worker 的供给。断开后若再显式更新到无 gh 能力的组合，对拍一并删除受管授权卷、挂载和能力注解；即使断开尚未对拍，也不把旧授权挂载当作用户 scratch 保留。共享 Secret、用户 scratch 和其他注解不因此删除，后续 orphan adopt 不恢复已移除的能力。删除 Secret 不保证立即清除旧投影；平台解绑/删除与 GitHub 撤销不同。要求立即使旧 PAT 无效时，在 GitHub 撤销，影响全部复用者。
+4. 普通 Pod 替换、released 资源恢复及 release/wake 使用原选择与**当前 PAT**，不重新登录、不改选其他配置、不采用最新候选。凭据已过期/撤销或 Secret 丢失时不造新凭据，受管调用失败；修复原配置后再验证。
+
+丢失普通配置库/实例选择登记时，不从 live Secret、Pod 内登录库或当前候选猜测授权归属；已带 GitHub Secret 的 orphan worker 拒绝普通 adopt，恢复原控制面 DB 备份后再走原引用恢复。
+
+失败一致性：创建先写新 Secret，再写普通配置行，DB 失败清理本次 Secret，清理失败同时返回错误。轮换先完成引用者读取和公开 login 刷新，最后写同一 Secret，成功写入后不再为组装响应读取凭据。公开 login 是独立元数据，可能在 PAT 保存失败时已刷新，不能据此推断轮换成功；PAT 仍只有 Secret 一个持久真源。删除先通过 DB 外键守卫移除普通行，再删除 owned Secret；Secret 删除失败返回错误，可对**同 ID**重试清理残留，不能据列表行消失宣称已完成。平台不做自动事务补偿队列。
+
+验证：`workers/resident/test/github-smoke.py` 在最终基座、断网容器中用合成凭据验证真实 gh 到 loopback TLS fixture 的请求、真实 Git credential protocol、`..data` 原子切换、同一父进程后续调用热读及缺失/空/不可读不回退。加 `--native` 并挂载固定 Codex/OMP 资产后，实际 Paseo 的 Codex auto/workspace-write 沙箱和 OMP shell 工具执行同一探针，原会话在轮换后采用新值，Paseo PID 不变；`image-smoke.py` 在组合登记前调用此路径。模型和 GitHub 均为 loopback fixture，不等于真实 GitHub 或 Git smart HTTP clone/fetch/push。最终授权测试仓库的真实读写、Kubernetes 投影延迟、真实 Pod 替换及 release/wake 必须另行记录证据；未经授权不执行真实 GitHub 写验收。
+
+迁移使用 `00021_github_configs.sql`，为独立 #337 的 `00020` 留号，不依赖其未合并提交。集成发布应在同一最终迁移集合中按编号执行 20、21；已经先运行 21 的实验库不能直接作为后续 20 的上线基线。正式升级前停写备份，核对 goose 已执行集合；缺失的较早迁移按对应功能的受控迁移步骤处理，不重编号或绕过检查。不为本功能新增/修改 ADR。
+
 ### Skill 控制台入口
 
 控制台「环境装配 → Skill」分别管理模板和 skill 内容。模板列表为空时，从空态框内「新建模板」进入；skill 列表为空时，从框内「导入 skill」进入。有数据时对应操作保留在页头；搜索无匹配时可在空态框内清空搜索。
+
+在模板注入弹窗或环境 Agents 页选择模板，点击「注入并重载」后先核对覆盖、移除和会话中断范围，再确认执行。控制台固定请求 `reload: true`，不再提供可选勾选框；首次装配及 API 的仅注入能力不变。
 
 ### 命名用户指令与显式应用（#336）
 
@@ -93,11 +126,11 @@ OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通�
 
 创建高级设置可为每个已安装 agent 选择一份首次配置，未选择不注入。先确认 `/v1/instructions/{id}/preview` 的确定内容，再提交 `instructions: [{configId, confirmation}]`。创建事务校验配置未变化，固定完整内容和初始化身份；后续配置编辑/删除不改变已接受内容。
 
-已有运行环境在 Agent 页选择配置或「显式清除」，经 `/v1/containers/{id}/instructions/preview` 确认目标、内容、环境 revision 和原生布局，再 POST 同路径的 `instructions` 接口受理。受理事务校验生成本次确认摘要时捕获的环境 revision，不以随后新读到的 revision 替代；内容或相关前提变化返回冲突、要求重新确认。覆盖完整替换本地修改，不合并。空文本创建空文件，不等于删除；清除只移除指定用户文件，不移除 override、项目指令、其他用户来源、skills 或历史上下文。
+已有运行环境在 Agents 页选择配置后点击「覆盖并重载」，或点击指定 agent 的「清除并重载」，经 `/v1/containers/{id}/instructions/preview` 确认目标、内容、环境 revision 和原生布局，再 POST 同路径的 `instructions` 接口受理。受理事务校验生成本次确认摘要时捕获的环境 revision，不以随后新读到的 revision 替代；内容或相关前提变化返回冲突、要求重新确认。覆盖完整替换本地修改，不合并。空文本创建空文件，不等于删除；清除只移除指定用户文件，不移除 override、项目指令、其他用户来源、skills 或历史上下文。
 
 Codex 原生目标 `/root/.codex/AGENTS.md` 留在既有 `codex-home` PVC，非空 `AGENTS.override.md` 优先，平台保留并提示遮蔽。OMP 目标 `/root/.omp/agent/AGENTS.md` 链接到 `omp-state` 的 `/var/lib/omp-state/instructions/AGENTS.md`，只持久化这个必要目录。OMP 非空 native 用户文件优先于其他用户来源；空文件、禁用 native/context-file、profile、项目设置等会改变发现行为。不静默删除或改写其他来源来制造采用；非默认用户目录/profile 的运维进程明确拒绝。锁版依据：[Codex 0.153.4 用户选择器](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/codex-home/src/instructions/mod.rs)、[OMP 18.12.6 context files](https://github.com/can1357/oh-my-pi/blob/v18.12.6/docs/context-files.md)。项目指令仍按各自原生发现/优先级参与。
 
-支持仅应用和应用并定向 Reload。后者仅对应 agent 的未归档顶层会话，复用公共 Paseo 的分页、排除 internal/background/子会话和逐项范围复查。不重启共享 Paseo/Pod，不自动续跑；零 turn 缺持久历史的 Reload 失败如实保留，不发送消息补造历史。`operation.status=completed` 仅表示文件操作确认完成；`file`、`native` 逐会话回执和 `adoption=unknown` 独立展示，不能据文件到位或 Reload ACK 宣称原生采用，也不保证消除旧上下文。
+API 支持仅应用和应用并定向 Reload；控制台对已有环境固定使用后者，不再提供可选勾选框。Codex 与 OMP 的用户指令在会话启动时发现，文件更新不能保证已有会话已刷新；新会话会按原生规则读取。Reload 仅对应 agent 的未归档顶层会话，复用公共 Paseo 的分页、排除 internal/background/子会话和逐项范围复查。不重启共享 Paseo/Pod，不自动续跑；零 turn 缺持久历史的 Reload 失败如实保留，不发送消息补造历史。`operation.status=completed` 仅表示文件操作确认完成；`file`、`native` 逐会话回执和 `adoption=unknown` 独立展示，不能据文件到位或 Reload ACK 宣称原生采用，也不保证消除旧上下文。
 
 首次装配与资源供给重试独立。派发前写入 dispatched，完成后在各自持久目录保存绑定初始化身份/摘要的 `.platform-instructions-initial.json`。CP 重启只核对回执补记；派发但未确认、缺回执或断线为 unknown，不自动重放。TS 注册级单写者跨 IPC 连接保护文件、回执及 Reload，旧 handler 真正结束前拒绝新修改，不排队。环境资源可用与装配状态分别显示。普通重启/恢复、Pod 替换及 release/wake 保留卷内文件和本地修改，不读取平台最新内容重铺。
 

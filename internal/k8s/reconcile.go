@@ -74,7 +74,7 @@ func (c *Client) reconcile(ctx context.Context, spec WorkerSpec, configOnly bool
 		// Keep non-platform scratch mounts while adding the selected program volume.
 		wantPod := &bundle.Deployment.Spec.Template.Spec
 		for _, volume := range dep.Spec.Template.Spec.Volumes {
-			if volume.PersistentVolumeClaim != nil {
+			if volume.PersistentVolumeClaim != nil || volume.Name == "github-auth" {
 				continue
 			}
 			// Platform-owned projected/config/secret references converge to the
@@ -88,6 +88,9 @@ func (c *Client) reconcile(ctx context.Context, spec WorkerSpec, configOnly bool
 		}
 		for i, container := range dep.Spec.Template.Spec.Containers {
 			for _, mount := range container.VolumeMounts {
+				if mount.Name == "github-auth" {
+					continue
+				}
 				if !slices.ContainsFunc(wantPod.Containers[i].VolumeMounts, func(want corev1.VolumeMount) bool { return want.MountPath == mount.MountPath }) {
 					wantPod.Containers[i].VolumeMounts = append(wantPod.Containers[i].VolumeMounts, mount)
 				}
@@ -151,6 +154,12 @@ func (c *Client) reconcile(ctx context.Context, spec WorkerSpec, configOnly bool
 	}
 	if mergeLabelsInto(&dep.Spec.Template.Annotations, bundle.Deployment.Spec.Template.Annotations) {
 		depChanged = true
+	}
+	if spec.GHVersion == "" {
+		if _, exists := dep.Spec.Template.Annotations["agentplatform.io/gh-version"]; exists {
+			delete(dep.Spec.Template.Annotations, "agentplatform.io/gh-version")
+			depChanged = true
+		}
 	}
 	if depChanged && !configOnly {
 		if _, err := c.clientset.AppsV1().Deployments(c.namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
@@ -350,6 +359,11 @@ func mergeVolumesInto(live *[]corev1.Volume, want []corev1.Volume) {
 		return
 	}
 	for i := range want {
+		if want[i].Name == "github-auth" {
+			// Authorization connect/disconnect changes the volume source type.
+			(*live)[i] = *want[i].DeepCopy()
+			continue
+		}
 		(*live)[i].Name = want[i].Name
 		if lp, wp := (*live)[i].PersistentVolumeClaim, want[i].PersistentVolumeClaim; lp != nil && wp != nil {
 			lp.ClaimName = wp.ClaimName

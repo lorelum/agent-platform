@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowClockwise, Pause, Power } from '@phosphor-icons/react';
 import type { Schemas } from '../api/client';
 import { ApiError, isRecord, withNetworkGuard } from '../api/client';
 import {
@@ -37,7 +38,9 @@ import { ActivateDialog, ActivationEvidence } from './CatalogActivateDialog';
 import { parseYaml } from '../yaml';
 import './environments.css';
 import { SkillsPanel } from './SkillsPanel';
+import { GitHubPanel } from './GitHubPanel';
 import { InstructionsPanel } from './InstructionsPanel';
+import { RuntimeCombinationCard } from './RuntimeCombinationCard';
 
 const TABS = ['overview', 'agents', 'diagnostics'] as const;
 type Tab = (typeof TABS)[number];
@@ -328,12 +331,11 @@ function Overview({
       <section className="card">
         <div className="section-head">
           <h3>生命周期</h3>
-          <span className="muted">重启或释放会中断在途会话；删除不可逆。</span>
         </div>
         <div className="env-lifecycle-group">
           <div className="env-actions">
             <button type="button" className="btn" onClick={onWake} disabled={!canWake || busy !== null}>
-              <Icon name="power" size={14} /> 唤醒
+              <Power size={14} weight="regular" className="icon" aria-hidden="true" /> 唤醒
             </button>
             <button
               type="button"
@@ -341,7 +343,7 @@ function Overview({
               onClick={() => onAsk('restart')}
               disabled={!canRestart || busy !== null}
             >
-              <Icon name="refresh" size={14} /> 重启
+              <ArrowClockwise size={14} weight="regular" className="icon" aria-hidden="true" /> 重启
             </button>
             <button
               type="button"
@@ -349,7 +351,7 @@ function Overview({
               onClick={() => onAsk('release')}
               disabled={!canRelease || busy !== null}
             >
-              <Icon name="power" size={14} /> 释放
+              <Pause size={14} weight="regular" className="icon" aria-hidden="true" /> 释放
             </button>
           </div>
         </div>
@@ -363,7 +365,6 @@ function Overview({
             >
               <Icon name="trash" size={14} /> 永久删除
             </button>
-            <span className="muted">{canPurge ? '删除不可恢复。' : '仅在已释放后可用。'}</span>
           </div>
         </div>
       </section>
@@ -372,27 +373,12 @@ function Overview({
 }
 
 function AgentsTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
-  const combination = detail.resident?.combination;
   return (
     <>
-      <section className="card">
-        <div className="section-head">
-          <h3>运行组合</h3>
-        </div>
-        <div className="env-facts">
-          <Field label="实际 Agents">
-            {detail.agents && detail.agents.length > 0 ? detail.agents.join(' + ') : '—'}
-          </Field>
-          <Field label="固定组合">
-            {combination ? Object.keys(combination.agents).join(' + ') || '—' : '旧实例未切换'}
-          </Field>
-          <Field label="基座">
-            {combination ? `${combination.base.repository}@${combination.base.tag}` : '—'}
-          </Field>
-        </div>
-      </section>
+      <RuntimeCombinationCard key={detail.id} detail={detail} />
       {detail.agents?.includes('codex') ? <CodexApplyPanel key={detail.id} detail={detail} /> : null}
       {detail.agents?.includes('omp') || detail.omp ? <OmpApplyPanel detail={detail} /> : null}
+      <GitHubPanel key={detail.id} detail={detail} />
       <SkillsPanel id={detail.id} running={detail.status === 'running'} />
       <InstructionsPanel id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} />
     </>

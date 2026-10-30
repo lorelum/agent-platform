@@ -35,6 +35,9 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (WorkerS
 		return WorkerSpec{}, err
 	}
 	for _, volume := range dep.Spec.Template.Spec.Volumes {
+		if volume.Name == "github-auth" && volume.Secret != nil {
+			return WorkerSpec{}, fmt.Errorf("%w: GitHub authorization adoption requires the original persisted configuration selection; restore the control-plane database", ErrIncomplete)
+		}
 		if volume.ConfigMap != nil {
 			refs.ConfigMap = volume.ConfigMap.Name
 		}
@@ -114,6 +117,7 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (WorkerS
 		AgentImages:   agentImages,
 		ExistingRefs:  &refs,
 		WorkerContent: refs.VolumeClaims["worker-content"] != "",
+		GHVersion:     dep.Spec.Template.Annotations["agentplatform.io/gh-version"],
 		Replicas:      dep.Spec.Replicas,
 		Resources: ResourceSpec{
 			Requests: ResourceValues{CPU: ctn.Resources.Requests.Cpu().String(), Memory: ctn.Resources.Requests.Memory().String()},
