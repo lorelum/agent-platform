@@ -110,6 +110,7 @@ export default function RuntimeAssets() {
         ) : null}
         <p className="muted">
           <small>登记不更新现有环境；到环境详情中显式更新。</small>
+          <small> gh 受管能力：{candidate.data?.ghVersion ?? '未声明'}；只能根据完整发布组合的冒烟证据登记。</small>
         </p>
       </section>
       <section className="settings-section">
@@ -265,6 +266,7 @@ function CandidateEditor({
     initial?.agents ?? { codex: { repository: '', tag: '' }, omp: { repository: '', tag: '' } },
   );
   const [verified, setVerified] = useState(false);
+  const [managedGh, setManagedGh] = useState(initial?.ghVersion === '2.97.0');
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -295,7 +297,7 @@ function CandidateEditor({
           setBusy(true);
           setError(null);
           try {
-            await registerResidentCandidate({ base, agents });
+            await registerResidentCandidate({ base, agents, ...(managedGh ? { ghVersion: '2.97.0' } : {}) });
             onSaved();
           } catch (error) {
             setError(error);
@@ -324,6 +326,10 @@ function CandidateEditor({
             />
           </label>
         </div>
+        <label>
+          <input type="checkbox" checked={managedGh} onChange={(event) => setManagedGh(event.target.checked)} />
+          该完整组合已验证 gh 2.97.0、受管入口和整目录投影（不能仅勾选旧镜像冒充升级）
+        </label>
         {(['codex', 'omp'] as const).map((agent) => (
           <section className="stack" key={agent}>
             <label>

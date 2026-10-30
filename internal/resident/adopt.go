@@ -98,7 +98,7 @@ func AdoptExisting(ctx context.Context, store *storage.Store, operator k8s.Worke
 		for agent, image := range spec.AgentImages {
 			agents[agent] = storage.ResidentImage{Repository: image.Repository, Tag: image.Tag}
 		}
-		storageRefs.Combination = &storage.ResidentCombination{Base: storage.ResidentImage{Repository: spec.Image.Repository, Tag: spec.Image.Tag}, Agents: agents}
+		storageRefs.Combination = &storage.ResidentCombination{Base: storage.ResidentImage{Repository: spec.Image.Repository, Tag: spec.Image.Tag}, Agents: agents, GHVersion: spec.GHVersion}
 	}
 	refsJSON, err := json.Marshal(storageRefs)
 	if err != nil {

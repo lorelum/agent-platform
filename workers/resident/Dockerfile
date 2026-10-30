@@ -27,6 +27,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       git curl ca-certificates python3 supervisor bubblewrap procps lbzip2 \
     && rm -rf /var/lib/apt/lists/*
 
+# Fixed public CLI, fetched only at image build; no PAT or native login state.
+RUN curl -fsSL https://github.com/cli/cli/releases/download/v2.97.0/gh_2.97.0_linux_amd64.tar.gz -o /tmp/gh.tar.gz \
+    && echo 'a2c9b8497e1f85b1ad0dfcb78b5a622e098801b8e461e459e88e1ee12f018112  /tmp/gh.tar.gz' | sha256sum -c - \
+    && mkdir -p /opt/managed-github/config \
+    && tar -xzf /tmp/gh.tar.gz -C /tmp \
+    && mv /tmp/gh_2.97.0_linux_amd64/bin/gh /opt/managed-github/gh \
+    && rm -rf /tmp/gh.tar.gz /tmp/gh_2.97.0_linux_amd64 \
+    && /opt/managed-github/gh --version
+COPY --chmod=755 workers/resident/gh /usr/local/bin/gh
+COPY --chmod=755 workers/resident/git-credential-platform-github /usr/local/bin/git-credential-platform-github
+# Host-scoped reset: native gh is the only managed GitHub HTTPS credential source.
+RUN git config --system --add credential.https://github.com.helper '' \
+    && git config --system --add credential.https://github.com.helper /usr/local/bin/git-credential-platform-github
+
 # 依赖按 lockfile 全图安装（可复现）；bin 经 PATH 供 supervisord 裸命令解析。
 # 注意：npm ci 只认标准文件名，COPY 时重命名（仓库名保持 worker-* 前缀防歧义）
 COPY workers/resident/worker-package.json /opt/worker-deps/package.json

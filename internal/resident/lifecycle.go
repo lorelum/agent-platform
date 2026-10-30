@@ -23,6 +23,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/agents/codex"
 	"github.com/lorelum/agent-platform/internal/agents/omp"
 	"github.com/lorelum/agent-platform/internal/config"
+	"github.com/lorelum/agent-platform/internal/githubconfig"
 	"github.com/lorelum/agent-platform/internal/k8s"
 	"github.com/lorelum/agent-platform/internal/ompconfig"
 	"github.com/lorelum/agent-platform/internal/storage"
@@ -103,6 +104,7 @@ type CreateRequest struct {
 	RequestHash       string
 	SkillTemplateID   string
 	SkillConfirmation string
+	GitHubConfigID    string
 }
 
 type containerOperationLocks struct {
@@ -165,6 +167,7 @@ type Creator struct {
 	omp         *ompconfig.Service
 	ompReloader OMPConfigReloader
 	skills      SkillsRuntime
+	github      *githubconfig.Service
 	cfg         *config.Config
 	logger      *slog.Logger
 	ops         containerOperationLocks
@@ -184,6 +187,8 @@ func (c *Creator) SetOMPConfigService(service *ompconfig.Service) { c.omp = serv
 
 // SetOMPConfigReloader installs the Pod-local OMP apply/reload path.
 func (c *Creator) SetOMPConfigReloader(r OMPConfigReloader) { c.ompReloader = r }
+
+func (c *Creator) SetGitHubConfigService(service *githubconfig.Service) { c.github = service }
 
 func NewCreator(store *storage.Store, operator k8s.WorkerOperator, waiter ReadyWaiter, runtime RuntimeRegistrar, cfg *config.Config, logger *slog.Logger) *Creator {
 	if runtime == nil {
@@ -266,6 +271,14 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (storage.Contai
 			return storage.Container{}, false, err
 		}
 	}
+	if req.GitHubConfigID != "" {
+		if c.github == nil {
+			return storage.Container{}, false, githubconfig.ErrUnavailable
+		}
+		if _, err := c.github.Resolve(ctx, req.GitHubConfigID); err != nil {
+			return storage.Container{}, false, err
+		}
+	}
 	var ompSnapshot ompconfig.Snapshot
 	var ompInput *storage.AppliedOMPInput
 	if containsAgent(agents, omp.Framework) {
@@ -307,6 +320,7 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (storage.Contai
 		}
 		container := &storage.Container{ID: id, Name: req.Name, Framework: framework, Status: "creating", ResourcesJSON: req.ResourcesJSON, ConfigJSON: req.ConfigJSON, CatalogProfileID: req.CatalogProfileID, DesiredRevision: 0, ResidentAgents: agents, OMPConfig: ompInput}
 		container.InitialSkills = initialSkills
+		container.GitHubConfigID = req.GitHubConfigID
 		created, replay, err = c.store.CreateContainerIdempotent(ctx, container, req.IdempotencyKey, req.RequestHash, c.maxContainers())
 		if err == nil || replay {
 			if replay {
@@ -645,6 +659,18 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 		}
 		ompProjection = &k8s.OMPProjection{ConfigYAML: applied.ConfigYAML, ConfigSHA256: applied.ConfigSHA256, ModelsSHA256: applied.ModelsSHA256}
 	}
+	selectedGitHub, err := c.store.ContainerGitHubConfig(ctx, container.ID)
+	if err != nil {
+		return k8s.WorkerSpec{}, err
+	}
+	githubSecret := ""
+	if selectedGitHub != "" {
+		profile, err := c.store.GetGitHubConfig(ctx, selectedGitHub)
+		if err != nil {
+			return k8s.WorkerSpec{}, err
+		}
+		githubSecret = profile.SecretName
+	}
 	return k8s.WorkerSpec{
 		ExistingRefs: existingRefs,
 		ContainerID:  container.ID, Name: container.Name, Framework: container.Framework, Namespace: namespace,
@@ -652,6 +678,8 @@ func (c *Creator) workerSpec(ctx context.Context, container storage.Container) (
 		AgentImages:          agentImages,
 		WorkerContent:        savedTarget.VolumeClaims["worker-content"] != "",
 		WorkerContentPending: savedTarget.WorkerContentPending,
+		GHVersion:            savedTarget.Combination.GHVersion,
+		GitHubSecret:         githubSecret,
 		Resources: k8s.ResourceSpec{
 			Requests: k8s.ResourceValues{CPU: resources.Requests.CPU, Memory: resources.Requests.Memory},
 			Limits:   k8s.ResourceValues{CPU: resources.Limits.CPU, Memory: resources.Limits.Memory},

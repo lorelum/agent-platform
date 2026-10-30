@@ -29,6 +29,7 @@ const RuntimeAssets = lazy(() => import('./pages/RuntimeAssets'));
 const ExecutionEnvironments = lazy(() => import('./pages/ExecutionEnvironments'));
 const Skills = lazy(() => import('./pages/Skills'));
 const SkillDetail = lazy(() => import('./pages/SkillDetail'));
+const ExternalCLI = lazy(() => import('./pages/ExternalCLI'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -48,6 +49,7 @@ const navigation: { path: string; label: string; icon: IconName; group?: string 
   { path: '/agent-config/codex', label: 'Agent 配置', icon: 'code', group: '配置与接入' },
   { path: '/gateway', label: '模型网关', icon: 'network' },
   { path: '/skills', label: 'Skill', icon: 'package' },
+  { path: '/external-cli', label: '外部 CLI', icon: 'code' },
   { path: '/runtime-assets', label: '运行资产', icon: 'package', group: '系统' },
   { path: '/execution-environments', label: '任务环境', icon: 'code' },
 ];
@@ -243,6 +245,7 @@ const router = createHashRouter([
       { path: '/skills', element: <Skills /> },
       { path: '/skills/:id', element: <SkillDetail /> },
       { path: '/gateway', element: <Gateway /> },
+      { path: '/external-cli', element: <ExternalCLI /> },
       { path: '/runtime-assets', element: <RuntimeAssets /> },
       { path: '/execution-environments', element: <ExecutionEnvironments /> },
       {

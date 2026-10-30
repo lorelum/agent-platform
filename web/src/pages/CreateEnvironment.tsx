@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useQueryClient, useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../api/client';
 import { ApiError, authedFetch, readJson, isRecord, withNetworkGuard } from '../api/client';
-import { createContainer, getResidentCandidate, listOmpConfigs, listProfiles, listSkillTemplates } from '../api/endpoints';
+import { createContainer, getResidentCandidate, listGitHubConfigs, listOmpConfigs, listProfiles, listSkillTemplates } from '../api/endpoints';
 import { ErrorBanner, Icon, InfoBanner, Loading, SelectMenu, YamlEditor, useUnsavedChanges } from '../ui';
 import { parseYaml } from '../yaml';
 import './environments.css';
@@ -25,6 +25,8 @@ export default function CreateEnvironment() {
   const [name, setName] = useState('');
   const [agents, setAgents] = useState<AgentName[]>(['codex', 'omp']);
   const [ompConfigId, setOmpConfigId] = useState('');
+  const [githubConfigId, setGitHubConfigId] = useState('');
+  const githubConfigs = useQuery({ queryKey: ['github-configs'], queryFn: listGitHubConfigs });
   const [profileId, setProfileId] = useState('');
   const [showMore, setShowMore] = useState(false);
   const [resourcesText, setResourcesText] = useState(RESOURCES_TEMPLATE);
@@ -113,6 +115,7 @@ export default function CreateEnvironment() {
       resources,
     };
     if (needsOmp) request.ompConfigId = ompConfigId;
+    if (githubConfigId) request.githubConfigId = githubConfigId;
     if (hasCodex && profileId !== '') request.catalogProfileId = profileId;
     if (config !== undefined) request.config = config;
     if (skillTemplateId && skillPreview.data) {
@@ -270,6 +273,15 @@ export default function CreateEnvironment() {
         </button>
         {showMore ? (
           <div className="stack">
+            <label className="form-field">
+              <span>GitHub 授权（可选，Codex / OMP 共用）</span>
+              <select aria-label="GitHub 授权" value={githubConfigId} onChange={(event) => { setGitHubConfigId(event.target.value); setTouched(true); }}>
+                <option value="">不授权</option>
+                {candidateQuery.data?.ghVersion === '2.97.0' ? githubConfigs.data?.items.filter((config) => config.credentialAvailable).map((config) => <option key={config.id} value={config.id}>{config.name} · {config.login}</option>) : null}
+              </select>
+              <span className="muted">{candidateQuery.data?.ghVersion === '2.97.0' ? '可与其他环境显式复用；更换 PAT 将影响全部引用者。' : '当前候选不支持受管 gh，需先登记通过冒烟的完整组合。'} <Link to="/external-cli">管理配置</Link></span>
+            </label>
+            <ErrorBanner error={githubConfigs.error} />
             <label className="form-field">
               <span>skill 模板（可选）</span>
               <select aria-label="skill 模板" value={skillTemplateId} onChange={(event) => { setSkillTemplateId(event.target.value); setSkillConfirmed(''); setTouched(true); }}>

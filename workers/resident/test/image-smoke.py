@@ -18,11 +18,12 @@ def image_spec(reference):
 def smoke(base, codex, omp):
     root = Path(__file__).resolve().parents[3]
     name = "resident-smoke-" + uuid.uuid4().hex[:12]
+    github = name + "-github"
     programs, state, projection = (name + suffix for suffix in ("-programs", "-state", "-projection"))
     volumes = []
     containers = []
     try:
-        for volume in (programs, state, projection):
+        for volume in (programs, state, projection, github):
             run("docker", "volume", "create", volume)
             volumes.append(volume)
         program_mount = "type=volume,src=" + programs + ",dst=/opt/agents"
@@ -36,6 +37,15 @@ def smoke(base, codex, omp):
         for agent, image in (("codex", codex), ("omp", omp)):
             run("docker", "run", "--rm", "--network", "none", "--read-only",
                 "--mount", program_mount, image, "/opt/agents/" + agent)
+        run("docker", "run", "--rm", "--network", "none",
+            "--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined",
+            "--security-opt", "systempaths=unconfined",
+            "--add-host", "api.github.com:127.0.0.1",
+            "--mount", program_mount + ",readonly",
+            "--mount", "type=volume,src=" + github + ",dst=/var/run/agent-platform/github,readonly",
+            "--mount", "type=volume,src=" + github + ",dst=/tmp/github-projection-source",
+            "--mount", "type=bind,src=" + str(root / "workers/resident/test") + ",dst=/tmp/github-tests,readonly",
+            "--entrypoint", "python3", base, "/tmp/github-tests/github-smoke.py", "--native")
         run("docker", "run", "--rm", "--network", "none",
             "--mount", "type=volume,src=" + projection + ",dst=/projection",
             "--entrypoint", "sh", base, "-c",
@@ -80,7 +90,7 @@ def main():
     parser.add_argument("omp")
     parser.add_argument("--candidate", type=Path, help="Write the complete candidate only after the combined smoke succeeds")
     args = parser.parse_args()
-    candidate = {"base": image_spec(args.base), "agents": {"codex": image_spec(args.codex), "omp": image_spec(args.omp)}}
+    candidate = {"base": image_spec(args.base), "agents": {"codex": image_spec(args.codex), "omp": image_spec(args.omp)}, "ghVersion": "2.97.0"}
     smoke(args.base, args.codex, args.omp)
     if args.candidate:
         temporary = args.candidate.with_suffix(args.candidate.suffix + ".tmp")

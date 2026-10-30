@@ -265,6 +265,11 @@ func validateRetainedDeployment(spec WorkerSpec, bundle *renderedBundle, dep *ap
 		if want.Name == paseoIdentityVolume || want.PersistentVolumeClaim != nil {
 			continue
 		}
+		// This shared credential reference is explicitly mutable through worker
+		// maintenance, unlike retained data and Paseo identity references.
+		if want.Name == "github-auth" && spec.GHVersion == "2.97.0" {
+			continue
+		}
 		if want.ConfigMap == nil && want.Secret == nil && want.Projected == nil {
 			continue
 		}

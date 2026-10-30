@@ -350,6 +350,11 @@ func mergeVolumesInto(live *[]corev1.Volume, want []corev1.Volume) {
 		return
 	}
 	for i := range want {
+		if want[i].Name == "github-auth" {
+			// Authorization connect/disconnect changes the volume source type.
+			(*live)[i] = *want[i].DeepCopy()
+			continue
+		}
 		(*live)[i].Name = want[i].Name
 		if lp, wp := (*live)[i].PersistentVolumeClaim, want[i].PersistentVolumeClaim; lp != nil && wp != nil {
 			lp.ClaimName = wp.ClaimName
