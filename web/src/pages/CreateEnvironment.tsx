@@ -7,6 +7,7 @@ import { createContainer, getResidentCandidate, listGitHubConfigs, listOmpConfig
 import { ErrorBanner, Icon, InfoBanner, Loading, SelectMenu, YamlEditor, useUnsavedChanges } from '../ui';
 import { parseYaml } from '../yaml';
 import './environments.css';
+import { InitialInstructions } from './InstructionsPanel';
 
 /** 与后端默认常量一致（internal/resident/lifecycle.go）；只作为可编辑模板。 */
 const RESOURCES_TEMPLATE = `requests:
@@ -33,6 +34,7 @@ export default function CreateEnvironment() {
   const [configText, setConfigText] = useState('');
   const [skillTemplateId, setSkillTemplateId] = useState('');
   const [skillConfirmed, setSkillConfirmed] = useState('');
+  const [instructions, setInstructions] = useState<NonNullable<Schemas['CreateContainerRequest']['instructions']>>([]);
   const skillTemplates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates });
   const skillPreview = useQuery({
     queryKey: ['initial-skills-preview', skillTemplateId],
@@ -72,6 +74,7 @@ export default function CreateEnvironment() {
   function toggleAgent(agent: AgentName, checked: boolean) {
     setTouched(true);
     setFormError(null);
+    setInstructions([]);
     setAgents((current) =>
       checked ? [...new Set([...current, agent])] : current.filter((value) => value !== agent),
     );
@@ -118,6 +121,7 @@ export default function CreateEnvironment() {
     if (githubConfigId) request.githubConfigId = githubConfigId;
     if (hasCodex && profileId !== '') request.catalogProfileId = profileId;
     if (config !== undefined) request.config = config;
+    if (instructions.length) request.instructions = instructions;
     if (skillTemplateId && skillPreview.data) {
       request.skillTemplateId = skillTemplateId;
       request.skillConfirmation = skillPreview.data.confirmation;
@@ -273,14 +277,12 @@ export default function CreateEnvironment() {
         </button>
         {showMore ? (
           <div className="stack">
-            <label className="form-field">
+            <div className="form-field">
               <span>GitHub 授权（可选，Codex / OMP 共用）</span>
-              <select aria-label="GitHub 授权" value={githubConfigId} onChange={(event) => { setGitHubConfigId(event.target.value); setTouched(true); }}>
-                <option value="">不授权</option>
-                {candidateQuery.data?.ghVersion === '2.97.0' ? githubConfigs.data?.items.filter((config) => config.credentialAvailable).map((config) => <option key={config.id} value={config.id}>{config.name} · {config.login}</option>) : null}
-              </select>
+              <SelectMenu ariaLabel="GitHub 授权" value={githubConfigId} onChange={(value) => { setGitHubConfigId(value); setTouched(true); }} disabled={busy}
+                options={[{ value: '', label: '不授权' }, ...(candidateQuery.data?.ghVersion === '2.97.0' ? (githubConfigs.data?.items ?? []).filter((config) => config.credentialAvailable).map((config) => ({ value: config.id, label: `${config.name} · ${config.login}` })) : [])]} />
               <span className="muted">{candidateQuery.data?.ghVersion === '2.97.0' ? '可与其他环境显式复用；更换 PAT 将影响全部引用者。' : '当前候选不支持受管 gh，需先登记通过冒烟的完整组合。'} <Link to="/external-cli">管理配置</Link></span>
-            </label>
+            </div>
             <ErrorBanner error={githubConfigs.error} />
             <label className="form-field">
               <span>skill 模板（可选）</span>
@@ -295,6 +297,7 @@ export default function CreateEnvironment() {
               <label><input type="checkbox" checked={skillConfirmed === skillPreview.data.confirmation} onChange={(event) => setSkillConfirmed(event.target.checked ? skillPreview.data!.confirmation : '')} />确认注入并覆盖同名 skill</label>
               <button type="button" className="btn btn-small" onClick={() => { setSkillConfirmed(''); void skillPreview.refetch(); }}>刷新预览</button>
             </div> : null}
+            <InitialInstructions agents={agents} value={instructions} onChange={(value) => { setInstructions(value); setTouched(true); }} />
             <label className="form-field">
               <span>CPU 与内存资源</span>
               <YamlEditor

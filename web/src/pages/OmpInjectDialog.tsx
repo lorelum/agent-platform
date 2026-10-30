@@ -1,4 +1,4 @@
-// 从 OMP 配置页注入指定环境：固定配置版本，应用证据与重载结果复用详情页的同一面板。
+// 从 OMP 配置页应用受理时的当前版本；证据与重载结果复用详情页的同一面板。
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { withNetworkGuard } from '../api/client';
@@ -33,8 +33,8 @@ export default function OmpInjectDialog({
     <Dialog title={`应用 OMP 配置 · ${profile.name}`} onDismiss={onCancel} wide>
       <div className="stack">
         <p className="muted">
-          固定 <span className="mono">{profile.id}</span> · v{profile.version} 到目标环境，刷新 provider
-          目录并 reload 目标会话。失败保留现场，不自动重放。
+          应用 <span className="mono">{profile.id}</span> 在受理时的当前版本（此处展示 v{profile.version}），刷新 provider
+          目录并 reload 目标会话；实际受理版本以回执为准。失败保留现场，不自动重放。
         </p>
         <div className="form-field">
           <span>目标环境</span>

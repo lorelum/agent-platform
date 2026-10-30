@@ -38,6 +38,7 @@ import { parseYaml } from '../yaml';
 import './environments.css';
 import { SkillsPanel } from './SkillsPanel';
 import { GitHubPanel } from './GitHubPanel';
+import { InstructionsPanel } from './InstructionsPanel';
 
 const TABS = ['overview', 'agents', 'diagnostics'] as const;
 type Tab = (typeof TABS)[number];
@@ -395,6 +396,7 @@ function AgentsTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
       {detail.agents?.includes('omp') || detail.omp ? <OmpApplyPanel detail={detail} /> : null}
       <GitHubPanel key={detail.id} detail={detail} />
       <SkillsPanel id={detail.id} running={detail.status === 'running'} />
+      <InstructionsPanel id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} />
     </>
   );
 }

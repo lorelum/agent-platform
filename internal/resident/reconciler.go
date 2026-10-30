@@ -241,6 +241,7 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, current storage.Conta
 		return
 	}
 	r.creator.checkInitialSkills(ctx, current.ID)
+	r.creator.checkInitialInstructions(ctx, current.ID)
 	if result.Changed {
 		r.creator.audit("container.reconcile.repaired", "container:"+current.ID, map[string]any{"result": "repaired"})
 	}

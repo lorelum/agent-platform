@@ -107,7 +107,7 @@ export function SkillImportDialog({ skills, onClose, onSaved }: { skills: Skill[
             <input type="checkbox" aria-label={`选择 ${candidate.name}`} disabled={busy || done} checked={!done && selected.includes(candidate.path)} onChange={(event) => setSelected((old) => event.target.checked ? [...old, candidate.path] : old.filter((path) => path !== candidate.path))} />
             <SkillIcon name={candidate.name} />
             <div className="skill-candidate-info"><strong>{candidate.name}</strong><span className="resource-meta">{candidate.path} <span>· {candidate.files} 个文件</span></span>
-              {!done && matches.length ? <SelectMenu ariaLabel={`导入目标 ${candidate.name}`} value={targets[candidate.path] ?? ''} placeholder="添加为新 Skill" onChange={(id) => setTargets((old) => ({ ...old, [candidate.path]: id }))} options={[{ value: '', label: '添加为新 Skill' }, ...matches.map((skill) => ({ value: skill.id, label: `更新 ${skill.name}`, description: skill.source.repository ?? '本地' }))]} /> : null}
+              {!done && matches.length ? <SelectMenu ariaLabel={`导入目标 ${candidate.name}`} value={targets[candidate.path] ?? ''} disabled={busy} placeholder="添加为新 Skill" onChange={(id) => setTargets((old) => ({ ...old, [candidate.path]: id }))} options={[{ value: '', label: '添加为新 Skill' }, ...matches.map((skill) => ({ value: skill.id, label: `更新 ${skill.name}`, note: `${skill.source.repository ?? skill.source.path ?? '本地'} · ${skill.id}` }))]} /> : null}
             </div>
             {done ? <span className="skill-added"><Check size={16} />已添加</span> : <button className="btn btn-small" disabled={busy} onClick={() => add([candidate])}>{targets[candidate.path] ? '更新' : '添加'}</button>}
           </div>;
@@ -117,6 +117,6 @@ export function SkillImportDialog({ skills, onClose, onSaved }: { skills: Skill[
         {identified && remaining.length ? <><button className="btn" disabled={busy} onClick={() => add(remaining)}>全部添加</button><button className="btn btn-primary" disabled={busy || !chosen.length} onClick={() => add(chosen)}><Icon name="plus" size={15} />添加所选{chosen.length ? ` (${chosen.length})` : ''}</button></> : null}
       </div></div>
     </div>
-    {confirming ? <Dialog title="更新 Skill" onDismiss={() => setConfirming(null)}><div className="stack"><p>将替换平台中的 {confirming.filter((item) => targets[item.path]).map((item) => item.name).join('、')}。已注入的环境不受影响。</p><div className="skill-dialog-footer"><button className="btn" onClick={() => setConfirming(null)}>取消</button><button className="btn btn-primary" onClick={() => void importCandidates(confirming)}>确认更新</button></div></div></Dialog> : null}
+    {confirming ? <Dialog title="更新 Skill" onDismiss={() => setConfirming(null)}><div className="stack"><p>将替换平台中的 {confirming.filter((item) => targets[item.path]).map((item) => { const target = skills.find((skill) => skill.id === targets[item.path]); return `${target?.name ?? item.name}（${target?.source.repository ?? target?.source.path ?? '本地'} · ${targets[item.path]}）`; }).join('、')}。已注入的环境不受影响。</p><div className="skill-dialog-footer"><button className="btn" onClick={() => setConfirming(null)}>取消</button><button className="btn btn-primary" onClick={() => void importCandidates(confirming)}>确认更新</button></div></div></Dialog> : null}
   </Dialog>;
 }

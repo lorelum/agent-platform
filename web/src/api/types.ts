@@ -4,6 +4,98 @@
  */
 
 export interface paths {
+    "/v1/instructions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 单列表当前命名用户指令配置；保存删除不下发 */
+        get: operations["listInstructions"];
+        put?: never;
+        post: operations["createInstruction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/instructions/{instructionID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instructionID: string;
+            };
+            cookie?: never;
+        };
+        get: operations["getInstruction"];
+        /** @description revision必须匹配当前内容；只改平台库，不更新环境 */
+        put: operations["updateInstruction"];
+        post?: never;
+        delete: operations["deleteInstruction"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/instructions/{instructionID}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instructionID: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["previewInitialInstruction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/instructions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        get: operations["getWorkerInstructions"];
+        put?: never;
+        /** @description 必须重新验证确认摘要，绑定目标、确定内容、环境revision与实际原生布局。完整覆盖本地修改； clear显式删除对应用户文件，空content写空文件不等于删除。不改项目、另一agent、skills或其他来源。 受理固定内容，超时未知不重放。reload仅目标agent未归档顶层会话，沿用排除internal/background/子会话； 不重启共享Paseo/Pod、不发送消息、不续跑。文件、逐会话Reload、采用分别报告。 */
+        post: operations["applyWorkerInstruction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/instructions/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                action: "preview";
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["previewWorkerInstruction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/github-configs": {
         parameters: {
             query?: never;
@@ -1122,6 +1214,67 @@ export interface components {
             /** @description 期望授权配置，空表示不授权；不证明当前 Pod 已采用 */
             configId: string;
         };
+        Instruction: components["schemas"]["InstructionWrite"] & {
+            id: string;
+            revision: number;
+        };
+        InstructionWrite: {
+            name: string;
+            /** @enum {string} */
+            agent: "codex" | "omp";
+            /** @description UTF-8最多64KiB；允许空文本，不允许NUL；不做拼接变量继承 */
+            content: string;
+            /** @description 新建省略或0；编辑必须匹配当前revision，不提供历史版本 */
+            revision?: number;
+        };
+        InstructionApplyRequest: {
+            /** @enum {string} */
+            agent: "codex" | "omp";
+            /** @description clear=false时必填，必须属于对应agent */
+            configId?: string;
+            clear: boolean;
+            reload: boolean;
+            /** @description 应用时必填对应preview摘要 */
+            confirmation?: string;
+        };
+        InstructionPreview: components["schemas"]["InstructionApplyRequest"] & {
+            snapshot?: components["schemas"]["Instruction"];
+            path: string;
+            revision: number;
+            layout: string;
+            warning: string;
+            confirmation: string;
+        };
+        InstructionOperation: {
+            id: string;
+            /** @enum {string} */
+            agent: "codex" | "omp";
+            digest: string;
+            clear: boolean;
+            reload: boolean;
+            /** @enum {string} */
+            status: "accepted" | "dispatched" | "completed" | "failed" | "unknown";
+            /** @enum {string} */
+            file: "succeeded" | "failed" | "unknown";
+            reason?: string;
+            /** @description 公共Paseo逐会话Reload回执；不等于原生采用 */
+            native?: {
+                [key: string]: unknown;
+            };
+            /**
+             * @description 文件和Reload无法证明加载到原生上下文；须单独验证
+             * @enum {string}
+             */
+            adoption: "unknown";
+        };
+        WorkerInstruction: {
+            revision: number;
+            /** @enum {string} */
+            agent: "codex" | "omp";
+            initial: boolean;
+            snapshot?: components["schemas"]["Instruction"];
+            operation: components["schemas"]["InstructionOperation"];
+        };
         SkillFile: {
             path: string;
             /** @enum {integer} */
@@ -1421,6 +1574,11 @@ export interface components {
             skillTemplateId?: string;
             /** @description 对应模板preview的确认摘要；变更须刷新，不自动重放未知初始化 */
             skillConfirmation?: string;
+            /** @description 可选首次配置，每个已选agent最多一份；受理固定内容与初始化身份，供给重试不重放未知写入 */
+            instructions?: {
+                configId: string;
+                confirmation: string;
+            }[];
         };
         ContainerOperationResponse: {
             containerId: string;
@@ -1980,6 +2138,228 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listInstructions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前内容 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["Instruction"][];
+                    };
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    createInstruction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstructionWrite"];
+            };
+        };
+        responses: {
+            /** @description 保存当前配置，不下发 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Instruction"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    getInstruction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instructionID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前配置 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Instruction"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    updateInstruction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instructionID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstructionWrite"];
+            };
+        };
+        responses: {
+            /** @description 当前内容 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Instruction"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    deleteInstruction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instructionID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 仅删除平台配置，不影响已接受内容或环境恢复 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    previewInitialInstruction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instructionID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 首次内容确认，创建时仍校验已安装agent；不选不注入 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstructionPreview"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    getWorkerInstructions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 资源状态与首次装配状态独立；未知不自动重放 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["WorkerInstruction"][];
+                    };
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    applyWorkerInstruction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstructionApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description 已受理固定内容 */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstructionOperation"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    previewWorkerInstruction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                action: "preview";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstructionApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description 变化返回409要求重新确认；不静默删除遮蔽来源 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstructionPreview"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
     listGitHubConfigs: {
         parameters: {
             query?: never;

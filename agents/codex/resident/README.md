@@ -34,6 +34,17 @@ Paseo 冷启动会后台下载、解压本地语音模型。`lbzip2` 默认按�
 
 OMP 资产导出到 `/opt/agents/omp`，PATH 提供其 `bin/omp` 与 `bin/bun`。原生 `config.yml` / `models.yml` 链接到单个只读 `/etc/omp-config` 投影，普通状态仅链接到 `/var/lib/omp-state`；不整体持久化 `.omp`。Paseo 0.13.0 默认禁用 OMP：只有已交付 OMP 且原配置未显式设置 `agents.providers.omp` 时，启动补充 `enabled:true`；显式禁用不被覆盖，需修改的用户配置链接失败关闭。
 
+用户级指令不属于共享 skills：Codex 原生 `/root/.codex/AGENTS.md` 留在原卷；OMP 原生 `/root/.omp/agent/AGENTS.md` 仅链接到 `/var/lib/omp-state/instructions/AGENTS.md`。启动只建链接，不重放平台内容。显式覆盖/清除、首次回执及原生优先级见[运维手册](../../../docs/acceptance/ops-runbook.md#命名用户指令与显式应用336)。
+
+指令专属冒烟（不推送）：
+
+```sh
+python3 workers/resident/test/instructions-smoke.py agent-platform/resident-worker:ci agent-platform/codex-assets:ci agent-platform/omp-assets:ci
+```
+
+实际 HTTP handler → 认证 TCP IPC → 本地 Paseo/锁版原生程序，检查两种 agent 的用户指令和项目指令进入原生模型请求，覆盖 Reload 后/新会话、零 turn 失败、定向排除、历史/模型与 daemon 保留、Codex override 遮蔽及替换容器复用原卷。模型是 loopback 协议 fixture，不是实际 LLM 或生产集群验收；脚本清理自己的临时容器、卷、组合镜像和测试二进制。
+
+
 ## CI 与完整候选交付
 
 - PR：任一公共基座、ops-runtime 或 Codex/OMP 资产输入变化，都构建三个镜像并跑实际组合冒烟；Pi execution 保持独立。

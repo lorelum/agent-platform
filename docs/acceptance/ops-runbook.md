@@ -114,6 +114,26 @@ PAT 唯一持久真源为 namespace 内共享 `<github-config-id>-pat` Secret �
 
 迁移使用 `00021_github_configs.sql`，为独立 #337 的 `00020` 留号，不依赖其未合并提交。集成发布应在同一最终迁移集合中按编号执行 20、21；已经先运行 21 的实验库不能直接作为后续 20 的上线基线。正式升级前停写备份，核对 goose 已执行集合；缺失的较早迁移按对应功能的受控迁移步骤处理，不重编号或绕过检查。不为本功能新增/修改 ADR。
 
+### Skill 控制台入口
+
+控制台「环境装配 → Skill」分别管理模板和 skill 内容。模板列表为空时，从空态框内「新建模板」进入；skill 列表为空时，从框内「导入 skill」进入。有数据时对应操作保留在页头；搜索无匹配时可在空态框内清空搜索。
+
+### 命名用户指令与显式应用（#336）
+
+控制台「环境装配 → 用户指令」提供统一配置列表，支持按名称或 ID 搜索，每项带 Codex/OMP 文字标签和独立显示名；从列表新建或编辑，原生文件名始终为 `AGENTS.md`。`/v1/instructions` 保存当前 UTF-8 文本（最多 64 KiB）及 revision；编辑不保留可选历史版本，不做继承、变量或拼接，也不放进 SkillHub。保存、删除都不下发；Pod 修改不回传。
+
+创建高级设置可为每个已安装 agent 选择一份首次配置，未选择不注入。先确认 `/v1/instructions/{id}/preview` 的确定内容，再提交 `instructions: [{configId, confirmation}]`。创建事务校验配置未变化，固定完整内容和初始化身份；后续配置编辑/删除不改变已接受内容。
+
+已有运行环境在 Agent 页选择配置或「显式清除」，经 `/v1/containers/{id}/instructions/preview` 确认目标、内容、环境 revision 和原生布局，再 POST 同路径的 `instructions` 接口受理。受理事务校验生成本次确认摘要时捕获的环境 revision，不以随后新读到的 revision 替代；内容或相关前提变化返回冲突、要求重新确认。覆盖完整替换本地修改，不合并。空文本创建空文件，不等于删除；清除只移除指定用户文件，不移除 override、项目指令、其他用户来源、skills 或历史上下文。
+
+Codex 原生目标 `/root/.codex/AGENTS.md` 留在既有 `codex-home` PVC，非空 `AGENTS.override.md` 优先，平台保留并提示遮蔽。OMP 目标 `/root/.omp/agent/AGENTS.md` 链接到 `omp-state` 的 `/var/lib/omp-state/instructions/AGENTS.md`，只持久化这个必要目录。OMP 非空 native 用户文件优先于其他用户来源；空文件、禁用 native/context-file、profile、项目设置等会改变发现行为。不静默删除或改写其他来源来制造采用；非默认用户目录/profile 的运维进程明确拒绝。锁版依据：[Codex 0.153.4 用户选择器](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/codex-home/src/instructions/mod.rs)、[OMP 18.12.6 context files](https://github.com/can1357/oh-my-pi/blob/v18.12.6/docs/context-files.md)。项目指令仍按各自原生发现/优先级参与。
+
+支持仅应用和应用并定向 Reload。后者仅对应 agent 的未归档顶层会话，复用公共 Paseo 的分页、排除 internal/background/子会话和逐项范围复查。不重启共享 Paseo/Pod，不自动续跑；零 turn 缺持久历史的 Reload 失败如实保留，不发送消息补造历史。`operation.status=completed` 仅表示文件操作确认完成；`file`、`native` 逐会话回执和 `adoption=unknown` 独立展示，不能据文件到位或 Reload ACK 宣称原生采用，也不保证消除旧上下文。
+
+首次装配与资源供给重试独立。派发前写入 dispatched，完成后在各自持久目录保存绑定初始化身份/摘要的 `.platform-instructions-initial.json`。CP 重启只核对回执补记；派发但未确认、缺回执或断线为 unknown，不自动重放。TS 注册级单写者跨 IPC 连接保护文件、回执及 Reload，旧 handler 真正结束前拒绝新修改，不排队。环境资源可用与装配状态分别显示。普通重启/恢复、Pod 替换及 release/wake 保留卷内文件和本地修改，不读取平台最新内容重铺。
+
+旧基座缺受限指令方法或 OMP 链接布局时拒绝应用，沿既有显式整组更新升级，不因指令应用自动替换 Pod。更新前确认未持久化可写层可能丢失；不自动搬迁原 rootfs 内用户指令，不搬 Codex 卷，不持久化整个 HOME。缺失原卷仍失败关闭。
+
 
 ### 存量：先核实事实，后显式切换
 

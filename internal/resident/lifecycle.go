@@ -105,6 +105,7 @@ type CreateRequest struct {
 	SkillTemplateID   string
 	SkillConfirmation string
 	GitHubConfigID    string
+	Instructions      []InstructionSelection
 }
 
 type containerOperationLocks struct {
@@ -296,6 +297,10 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (storage.Contai
 	} else if strings.TrimSpace(req.OMPConfigID) != "" {
 		return storage.Container{}, false, fmt.Errorf("ompConfigId supplied without the OMP agent: %w", storage.ErrInvalid)
 	}
+	initialInstructions, err := c.prepareInitialInstructions(ctx, req.Instructions, agents)
+	if err != nil {
+		return storage.Container{}, false, err
+	}
 
 	var created storage.Container
 	var replay bool
@@ -321,6 +326,7 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (storage.Contai
 		container := &storage.Container{ID: id, Name: req.Name, Framework: framework, Status: "creating", ResourcesJSON: req.ResourcesJSON, ConfigJSON: req.ConfigJSON, CatalogProfileID: req.CatalogProfileID, DesiredRevision: 0, ResidentAgents: agents, OMPConfig: ompInput}
 		container.InitialSkills = initialSkills
 		container.GitHubConfigID = req.GitHubConfigID
+		container.InitialInstructions = initialInstructions
 		created, replay, err = c.store.CreateContainerIdempotent(ctx, container, req.IdempotencyKey, req.RequestHash, c.maxContainers())
 		if err == nil || replay {
 			if replay {
@@ -459,6 +465,7 @@ func (c *Creator) provisionLockedWithContext(parent context.Context, container s
 	c.clearFailureAudit(container.ID)
 	c.audit("container.create.running", "container:"+container.ID, map[string]any{"status": "running"})
 	c.checkInitialSkills(parent, container.ID)
+	c.checkInitialInstructions(parent, container.ID)
 }
 
 // ActivateCatalogProfile asynchronously applies the desired Codex catalog in this Pod.
@@ -597,6 +604,7 @@ func (c *Creator) RetryRegister(ctx context.Context, container storage.Container
 	c.clearFailureAudit(container.ID)
 	c.audit("container.register.recovered", "container:"+container.ID, map[string]any{"status": "running", "path": "light"})
 	c.checkInitialSkills(ctx, container.ID)
+	c.checkInitialInstructions(ctx, container.ID)
 }
 
 // workerSpec 是 provision 与 reconcile 的共同期望态入口（#111）：绑定
