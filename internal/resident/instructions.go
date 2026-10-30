@@ -29,11 +29,12 @@ type InstructionRequest struct {
 }
 type InstructionPreview struct {
 	InstructionRequest
-	Snapshot *storage.Instruction `json:"snapshot,omitempty"`
-	Path     string               `json:"path"`
-	Revision int64                `json:"revision"`
-	Layout   string               `json:"layout"`
-	Warning  string               `json:"warning"`
+	Snapshot        *storage.Instruction `json:"snapshot,omitempty"`
+	Path            string               `json:"path"`
+	Revision        int64                `json:"revision"`
+	Layout          string               `json:"layout"`
+	Warning         string               `json:"warning"`
+	runtimeRevision int64
 }
 type instructionInspection struct {
 	Busy    bool                `json:"busy"`
@@ -179,13 +180,14 @@ func (c *Creator) InstructionPreview(ctx context.Context, id string, req Instruc
 	}
 	p.Path = instructionPath(req.Agent)
 	p.Revision = state.Revision
+	p.runtimeRevision = container.DesiredRevision
 	p.Layout = inspection.Layout
 	p.Warning = inspection.Warning
 	p.Confirmation = instructionHash(struct {
 		ID      string
 		Runtime int64
 		Preview InstructionPreview
-	}{id, container.DesiredRevision, p})
+	}{id, p.runtimeRevision, p})
 	return p, nil
 }
 func (c *Creator) ApplyInstruction(ctx context.Context, id string, req InstructionRequest) (storage.InstructionOperation, error) {
@@ -208,10 +210,6 @@ func (c *Creator) ApplyInstruction(ctx context.Context, id string, req Instructi
 	if req.Confirmation != p.Confirmation {
 		return storage.InstructionOperation{}, fmt.Errorf("instruction content or target changed; confirm again: %w", storage.ErrConflict)
 	}
-	container, err := c.store.GetContainer(ctx, id)
-	if err != nil {
-		return storage.InstructionOperation{}, err
-	}
 	opID, err := instructionID("instructions-")
 	if err != nil {
 		return storage.InstructionOperation{}, err
@@ -222,8 +220,7 @@ func (c *Creator) ApplyInstruction(ctx context.Context, id string, req Instructi
 	}
 	op := storage.InstructionOperation{ID: opID, Agent: req.Agent, Digest: instructionDigest(content), Clear: req.Clear, Reload: req.Reload, Status: "accepted", File: "unknown", Adoption: "unknown"}
 	state := storage.ContainerInstruction{Agent: req.Agent, Revision: p.Revision, Snapshot: p.Snapshot, Operation: op}
-	// DesiredRevision is included in the confirmation; a second preview above observes the lock-protected worker.
-	if err = c.store.AcceptInstruction(ctx, id, state, container.DesiredRevision); err != nil {
+	if err = c.store.AcceptInstruction(ctx, id, state, p.runtimeRevision); err != nil {
 		return op, err
 	}
 	state.Revision++

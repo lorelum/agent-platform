@@ -13,6 +13,7 @@ import (
 
 type instructionFaultRuntime struct {
 	receipt *instructionReceipt
+	inspect func() error
 	apply   func(instructionApply) (instructionResult, error)
 	calls   int
 }
@@ -20,6 +21,11 @@ type instructionFaultRuntime struct {
 func (r *instructionFaultRuntime) Call(_ context.Context, _ string, method string, params any) (json.RawMessage, error) {
 	switch method {
 	case "instructions/inspect":
+		if r.inspect != nil {
+			if err := r.inspect(); err != nil {
+				return nil, err
+			}
+		}
 		return json.Marshal(instructionInspection{Layout: strings.Repeat("a", 64), Receipt: r.receipt})
 	case "instructions/apply":
 		r.calls++
@@ -183,5 +189,37 @@ func TestInstructionUnknownFileOutcomeDoesNotBecomeFailure(t *testing.T) {
 	state, err := store.GetContainerInstruction(ctx, "uncertain-file", "codex")
 	if err != nil || state.Operation.Status != "unknown" || state.Operation.File != "unknown" {
 		t.Fatalf("uncertain file reported as definite failure: %+v %v", state, err)
+	}
+}
+
+func TestInstructionRejectsRevisionChangedDuringConfirmation(t *testing.T) {
+	ctx := context.Background()
+	store := openLifecycleStore(t)
+	seedSkillsWorker(t, store, "confirmation-race", nil)
+	c := NewCreator(store, nil, nil, nil, nil, nil)
+	runtime := &instructionFaultRuntime{apply: func(instructionApply) (instructionResult, error) {
+		return instructionResult{File: "succeeded"}, nil
+	}}
+	c.SetSkillsRuntime(runtime)
+	req := InstructionRequest{Agent: "codex", Clear: true}
+	preview, err := c.InstructionPreview(ctx, "confirmation-race", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Confirmation = preview.Confirmation
+	runtime.inspect = func() error {
+		_, err := store.SetDesiredConfigIfRevision(ctx, "confirmation-race", 0, storage.DesiredConfig(`{"changedDuringConfirmation":true}`))
+		return err
+	}
+	_, err = c.ApplyInstruction(ctx, "confirmation-race", req)
+	// Wait for a wrongly accepted operation before inspecting its effects.
+	unlock := c.ops.lock("confirmation-race")
+	unlock()
+	if !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("changed environment accepted with old confirmation: %v", err)
+	}
+	state, err := store.GetContainerInstruction(ctx, "confirmation-race", "codex")
+	if err != nil || state.Revision != 0 || runtime.calls != 0 {
+		t.Fatalf("stale confirmation persisted or dispatched: %+v calls=%d %v", state, runtime.calls, err)
 	}
 }

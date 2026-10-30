@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import { lstat, readFile, readlink, open, rename, rm, realpath, mkdtemp } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { lstat, readFile, readlink, open, rename, rm, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { codexInstructions } from '../agents/codex/instructions.js';
 import { ompInstructions } from '../agents/omp/instructions.js';
@@ -18,9 +18,14 @@ export type InstructionsDeps = {
  beforeWrite?: () => Promise<void>;
 };
 function record(v: unknown): v is Record<string, unknown> { return typeof v === 'object' && v !== null && !Array.isArray(v); }
-async function durable(path: string, content: string): Promise<void> {
- const fd = await open(path, 'wx', 0o600);
- try { await fd.writeFile(content); await fd.sync(); } finally { await fd.close(); }
+async function replaceFile(root: string, name: string, content: string): Promise<void> {
+ const temporary = join(root, `.instructions-${randomUUID()}`);
+ const fd = await open(temporary, 'wx', 0o600);
+ try {
+  try { await fd.writeFile(content); await fd.sync(); } finally { await fd.close(); }
+  await rename(temporary, join(root, name));
+  await sync(root);
+ } finally { await rm(temporary, { force: true }); }
 }
 async function sync(root: string): Promise<void> {
  const fd = await open(root, 'r'); try { await fd.sync(); } finally { await fd.close(); }
@@ -72,29 +77,22 @@ export function registerInstructionsOperations(server: IpcServer, deps: Instruct
     return { file: 'succeeded', receipt: current.receipt, adoption: 'unknown' };
    }
    await deps.beforeWrite?.();
-   let staging: string | undefined;
    let file = 'unknown', reason = '';
    let receipt: Receipt | null = null;
    try {
     const path = join(target.root, 'AGENTS.md');
     // Recheck after a paused handler; no detached writes may escape the guard.
     if ((await inspect(target)).layout !== layout) throw new Error('instructions-layout-changed');
-    if (clear) await rm(path, { force: true });
-    else {
-     staging = await mkdtemp(join(target.root, '.instructions-'));
-     await durable(join(staging, 'AGENTS.md'), content);
-     await rename(join(staging, 'AGENTS.md'), path);
-    }
-    await sync(target.root); file = 'succeeded';
-    if (initializationId) {
-     staging ??= await mkdtemp(join(target.root, '.instructions-'));
-     receipt = { id: initializationId, digest };
-     await durable(join(staging, 'receipt.json'), JSON.stringify(receipt));
-     await rename(join(staging, 'receipt.json'), join(target.root, '.platform-instructions-initial.json'));
+    if (clear) {
+     await rm(path, { force: true });
      await sync(target.root);
+    } else await replaceFile(target.root, 'AGENTS.md', content);
+    file = 'succeeded';
+    if (initializationId) {
+     receipt = { id: initializationId, digest };
+     await replaceFile(target.root, '.platform-instructions-initial.json', JSON.stringify(receipt));
     }
    } catch { reason = file === 'succeeded' ? 'initialization-receipt-unconfirmed' : 'file-operation-unconfirmed'; receipt = null; }
-   finally { if (staging) { try { await rm(staging, { recursive: true, force: true }); } catch { reason = 'staging-cleanup-failed'; } } }
    let native: ReloadResult | undefined;
    if (reload && file === 'succeeded') {
     try { native = await deps.reload(agent); } catch { reason = 'reload-unconfirmed'; }
