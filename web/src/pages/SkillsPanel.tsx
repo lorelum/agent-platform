@@ -104,7 +104,7 @@ export function SkillsPanel({ id, running, lockedTemplate }: { id: string; runni
   </section>;
 }
 
-function NativeResults({ value }: { value: unknown }) {
+export function NativeResults({ value }: { value: unknown }) {
   if (!isRecord(value)) return <p className="muted">未取得回执</p>;
   if (value.incomplete) return <p role="status">回执不完整 · {String(value.reason)}</p>;
   return <>{Object.entries(value).map(([provider, native]) => {

@@ -8,8 +8,9 @@
 | --- | --- | --- |
 | 用户工作区 | `/workspace`，workspace PVC | 进程重启、容器替换、升级与释放/唤醒复用原卷 |
 | Codex 普通配置与历史 | `/root/.codex`，codex PVC；`config.toml` 仅在路径不存在时初始化，保留已有文件与用户链接；旧平台模板链接迁移为普通文件 | 已落盘文件随原卷保留；不随 ConfigMap 模板自动更新 |
-| OMP 普通状态 | `omp-state` PVC 挂 `/var/lib/omp-state`；仅链接 agent/history/stats 数据库及其旁文件、sessions、blobs、memories、custom-session-files | 复用原卷，不整体持久化 `.omp`；用户原生登录写入 `agent.db` 的凭据是明确例外 |
+| OMP 普通状态 | `omp-state` PVC 挂 `/var/lib/omp-state`；仅链接 agent/history/stats 数据库及其旁文件、sessions、blobs、memories、custom-session-files；用户 `AGENTS.md` 单文件链接到 `instructions/AGENTS.md` | 复用原卷，不整体持久化 `.omp`；用户原生登录写入 `agent.db` 的凭据是明确例外 |
 | OMP 平台配置 | ConfigMap `config.yml` + 实例 Secret `models.yml` 合并只读投影到 `/etc/omp-config`，原生路径为链接 | 使用接受时的固定快照；不随共享模板改变，不复制模型 key/header 到普通卷 |
+| 命名用户指令 | 平台 SQLite 保存当前配置和已接受首次内容；Codex `AGENTS.md` 在既有 codex-home，OMP 在 omp-state 的受限 instructions 目录 | 保存/删除不下发；恢复/release-wake不读取当前库重铺，保留本地修改；显式清除只移除对应用户文件，空文件不是删除 |
 | Paseo 普通配置与状态 | `/root/.paseo`，paseo PVC；模板存在且 `config.json` 不是普通文件时复制；已有普通文件保留 | 已落盘文件随原卷保留；不承诺终端、进程或任务自动恢复 |
 | Paseo 身份 | 每实例独立 immutable Secret，只读挂载到 `/root/.paseo/daemon-keypair.json` | 重启、升级及释放/唤醒复用；缺失或损坏时拒绝操作，不生成新身份冒充恢复 |
 | 平台 IPC token | `<id>-ipc` Secret，投影到 `/etc/ipc/token` | 释放时撤销，唤醒时重新确保；与原生身份独立 |

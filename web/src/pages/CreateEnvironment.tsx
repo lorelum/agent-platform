@@ -7,6 +7,7 @@ import { createContainer, getResidentCandidate, listOmpConfigs, listProfiles, li
 import { ErrorBanner, Icon, InfoBanner, Loading, SelectMenu, YamlEditor, useUnsavedChanges } from '../ui';
 import { parseYaml } from '../yaml';
 import './environments.css';
+import { InitialInstructions } from './InstructionsPanel';
 
 /** 与后端默认常量一致（internal/resident/lifecycle.go）；只作为可编辑模板。 */
 const RESOURCES_TEMPLATE = `requests:
@@ -31,6 +32,7 @@ export default function CreateEnvironment() {
   const [configText, setConfigText] = useState('');
   const [skillTemplateId, setSkillTemplateId] = useState('');
   const [skillConfirmed, setSkillConfirmed] = useState('');
+  const [instructions, setInstructions] = useState<NonNullable<Schemas['CreateContainerRequest']['instructions']>>([]);
   const skillTemplates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates });
   const skillPreview = useQuery({
     queryKey: ['initial-skills-preview', skillTemplateId],
@@ -70,6 +72,7 @@ export default function CreateEnvironment() {
   function toggleAgent(agent: AgentName, checked: boolean) {
     setTouched(true);
     setFormError(null);
+    setInstructions([]);
     setAgents((current) =>
       checked ? [...new Set([...current, agent])] : current.filter((value) => value !== agent),
     );
@@ -115,6 +118,7 @@ export default function CreateEnvironment() {
     if (needsOmp) request.ompConfigId = ompConfigId;
     if (hasCodex && profileId !== '') request.catalogProfileId = profileId;
     if (config !== undefined) request.config = config;
+    if (instructions.length) request.instructions = instructions;
     if (skillTemplateId && skillPreview.data) {
       request.skillTemplateId = skillTemplateId;
       request.skillConfirmation = skillPreview.data.confirmation;
@@ -283,6 +287,7 @@ export default function CreateEnvironment() {
               <label><input type="checkbox" checked={skillConfirmed === skillPreview.data.confirmation} onChange={(event) => setSkillConfirmed(event.target.checked ? skillPreview.data!.confirmation : '')} />确认注入并覆盖同名 skill</label>
               <button type="button" className="btn btn-small" onClick={() => { setSkillConfirmed(''); void skillPreview.refetch(); }}>刷新预览</button>
             </div> : null}
+            <InitialInstructions agents={agents} value={instructions} onChange={(value) => { setInstructions(value); setTouched(true); }} />
             <label className="form-field">
               <span>CPU 与内存资源</span>
               <YamlEditor

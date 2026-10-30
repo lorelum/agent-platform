@@ -22,6 +22,124 @@ security:
   - bearerAuth: []
   - cookieAuth: []
 paths:
+  /v1/instructions:
+    get:
+      operationId: listInstructions
+      summary: 单列表当前命名用户指令配置；保存删除不下发
+      responses:
+        '200':
+          description: 当前内容
+          content:
+            application/json:
+              schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/Instruction' } } } }
+        default: { $ref: '#/components/responses/Internal' }
+    post:
+      operationId: createInstruction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InstructionWrite' }
+      responses:
+        '201':
+          description: 保存当前配置，不下发
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Instruction' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/instructions/{instructionID}:
+    parameters:
+      - { in: path, name: instructionID, required: true, schema: { type: string } }
+    get:
+      operationId: getInstruction
+      responses:
+        '200':
+          description: 当前配置
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Instruction' }
+        default: { $ref: '#/components/responses/Internal' }
+    put:
+      operationId: updateInstruction
+      description: revision必须匹配当前内容；只改平台库，不更新环境
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InstructionWrite' }
+      responses:
+        '200':
+          description: 当前内容
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Instruction' }
+        default: { $ref: '#/components/responses/Internal' }
+    delete:
+      operationId: deleteInstruction
+      responses:
+        '204': { description: 仅删除平台配置，不影响已接受内容或环境恢复 }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/instructions/{instructionID}/preview:
+    parameters:
+      - { in: path, name: instructionID, required: true, schema: { type: string } }
+    post:
+      operationId: previewInitialInstruction
+      responses:
+        '200':
+          description: 首次内容确认，创建时仍校验已安装agent；不选不注入
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InstructionPreview' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/containers/{containerID}/instructions:
+    parameters:
+      - { in: path, name: containerID, required: true, schema: { type: string } }
+    get:
+      operationId: getWorkerInstructions
+      responses:
+        '200':
+          description: 资源状态与首次装配状态独立；未知不自动重放
+          content:
+            application/json:
+              schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/WorkerInstruction' } } } }
+        default: { $ref: '#/components/responses/Internal' }
+    post:
+      operationId: applyWorkerInstruction
+      description: >-
+        必须重新验证确认摘要，绑定目标、确定内容、环境revision与实际原生布局。完整覆盖本地修改；
+        clear显式删除对应用户文件，空content写空文件不等于删除。不改项目、另一agent、skills或其他来源。
+        受理固定内容，超时未知不重放。reload仅目标agent未归档顶层会话，沿用排除internal/background/子会话；
+        不重启共享Paseo/Pod、不发送消息、不续跑。文件、逐会话Reload、采用分别报告。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InstructionApplyRequest' }
+      responses:
+        '202':
+          description: 已受理固定内容
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InstructionOperation' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/containers/{containerID}/instructions/{action}:
+    parameters:
+      - { in: path, name: containerID, required: true, schema: { type: string } }
+      - { in: path, name: action, required: true, schema: { type: string, enum: [preview] } }
+    post:
+      operationId: previewWorkerInstruction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InstructionApplyRequest' }
+      responses:
+        '200':
+          description: 变化返回409要求重新确认；不静默删除遮蔽来源
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InstructionPreview' }
+        default: { $ref: '#/components/responses/Internal' }
   /v1/skills:
     get:
       operationId: listSkills
@@ -2406,6 +2524,66 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
   schemas:
+    Instruction:
+      allOf:
+        - { $ref: '#/components/schemas/InstructionWrite' }
+        - type: object
+          required: [id, revision]
+          properties:
+            id: { type: string }
+            revision: { type: integer }
+    InstructionWrite:
+      type: object
+      required: [name, agent, content]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 256 }
+        agent: { type: string, enum: [codex, omp] }
+        content: { type: string, maxLength: 65536, description: UTF-8最多64KiB；允许空文本，不允许NUL；不做拼接变量继承 }
+        revision: { type: integer, description: 新建省略或0；编辑必须匹配当前revision，不提供历史版本 }
+    InstructionApplyRequest:
+      type: object
+      required: [agent, clear, reload]
+      properties:
+        agent: { type: string, enum: [codex, omp] }
+        configId: { type: string, description: clear=false时必填，必须属于对应agent }
+        clear: { type: boolean }
+        reload: { type: boolean }
+        confirmation: { type: string, description: 应用时必填对应preview摘要 }
+    InstructionPreview:
+      allOf:
+        - { $ref: '#/components/schemas/InstructionApplyRequest' }
+        - type: object
+          required: [path, revision, layout, warning, confirmation]
+          properties:
+            snapshot: { $ref: '#/components/schemas/Instruction' }
+            path: { type: string }
+            revision: { type: integer }
+            layout: { type: string }
+            warning: { type: string }
+            confirmation: { type: string }
+    InstructionOperation:
+      type: object
+      required: [id, agent, digest, clear, reload, status, file, adoption]
+      properties:
+        id: { type: string }
+        agent: { type: string, enum: [codex, omp] }
+        digest: { type: string }
+        clear: { type: boolean }
+        reload: { type: boolean }
+        status: { type: string, enum: [accepted, dispatched, completed, failed, unknown] }
+        file: { type: string, enum: [succeeded, failed, unknown] }
+        reason: { type: string }
+        native: { type: object, additionalProperties: true, description: 公共Paseo逐会话Reload回执；不等于原生采用 }
+        adoption: { type: string, enum: [unknown], description: 文件和Reload无法证明加载到原生上下文；须单独验证 }
+    WorkerInstruction:
+      type: object
+      required: [revision, agent, initial, operation]
+      properties:
+        revision: { type: integer }
+        agent: { type: string, enum: [codex, omp] }
+        initial: { type: boolean }
+        snapshot: { $ref: '#/components/schemas/Instruction' }
+        operation: { $ref: '#/components/schemas/InstructionOperation' }
     SkillFile:
       type: object
       required: [path, mode, data]
@@ -2947,6 +3125,16 @@ components:
         skillConfirmation:
           type: string
           description: 对应模板preview的确认摘要；变更须刷新，不自动重放未知初始化
+        instructions:
+          type: array
+          maxItems: 2
+          description: 可选首次配置，每个已选agent最多一份；受理固定内容与初始化身份，供给重试不重放未知写入
+          items:
+            type: object
+            required: [configId, confirmation]
+            properties:
+              configId: { type: string }
+              confirmation: { type: string }
     ContainerOperationResponse:
       type: object
       required: [containerId, status]
