@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/lorelum/agent-platform/internal/storage"
+	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/apperr"
+	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
 )
 
 func TestConfigureWorkerImageOffline(t *testing.T) {
@@ -33,14 +35,14 @@ func TestConfigureWorkerImageOffline(t *testing.T) {
 		}
 	}
 	o.tag = "baseline-v2.16"
-	if err := configureWorkerImage(ctx, o, &output); !errors.Is(err, storage.ErrConflict) {
+	if err := configureWorkerImage(ctx, o, &output); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("implicit overwrite: %v", err)
 	}
 	o.overwrite = true
 	if err := configureWorkerImage(ctx, o, &output); err != nil {
 		t.Fatal(err)
 	}
-	s, err := storage.Open(ctx, path)
+	s, err := sqlite.Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,12 +88,12 @@ func TestExplicitEmptyOfflineFlagDoesNotStartService(t *testing.T) {
 func TestStartupRejectsLegacyContainerWithoutFrameworkMapping(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "legacy-reference.db")
-	store, err := storage.Open(ctx, path)
+	store, err := sqlite.Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if err := store.CreateFrameworkImage(ctx, &storage.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"}); err != nil {
+	if err := store.CreateFrameworkImage(ctx, &taskenv.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"}); err != nil {
 		t.Fatal(err)
 	}
 	// Simulate a historical registered framework during the initial migration;
@@ -104,10 +106,10 @@ func TestStartupRejectsLegacyContainerWithoutFrameworkMapping(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO containers(id,name,framework,status) VALUES('legacy-pi','legacy-pi','pi','released')`); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateWorkerImages(ctx, store); !errors.Is(err, storage.ErrNotFound) {
+	if err := validateWorkerImages(ctx, store); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatalf("legacy reference admitted without mapping: %v", err)
 	}
-	if err := store.CreateFrameworkImage(ctx, &storage.FrameworkImage{Framework: "pi", Repository: "ghcr.io/example/pi-worker", Tag: "baseline-v2.15"}); err != nil {
+	if err := store.CreateFrameworkImage(ctx, &taskenv.FrameworkImage{Framework: "pi", Repository: "ghcr.io/example/pi-worker", Tag: "baseline-v2.15"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := validateWorkerImages(ctx, store); err != nil {

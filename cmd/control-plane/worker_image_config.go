@@ -7,8 +7,11 @@ import (
 	"io"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/storage"
-	"github.com/lorelum/agent-platform/internal/workerimage"
+	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/environment"
+	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
+	"github.com/lorelum/agent-platform/internal/image"
 )
 
 // workerImageOptions is deliberately limited to offline image initialization /
@@ -44,7 +47,7 @@ func (o *workerImageOptions) requested() bool {
 
 func configureWorkerImage(ctx context.Context, o *workerImageOptions, output io.Writer) error {
 	if o.framework == "" || o.repository == "" || o.tag == "" || o.db == "" {
-		return fmt.Errorf("configure-worker-image, image-repository, image-tag and db are all required: %w", storage.ErrInvalid)
+		return fmt.Errorf("configure-worker-image, image-repository, image-tag and db are all required: %w", apperr.ErrInvalid)
 	}
 	// Reject bad input before Open, which runs every pending migration.
 	if err := workerimage.ValidateFramework(o.framework); err != nil {
@@ -55,12 +58,12 @@ func configureWorkerImage(ctx context.Context, o *workerImageOptions, output io.
 	}
 	opCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	store, err := storage.Open(opCtx, o.db)
+	store, err := sqlite.Open(opCtx, o.db)
 	if err != nil {
 		return fmt.Errorf("open image configuration DB (all pending migrations): %w", err)
 	}
 	defer store.Close()
-	if err := store.ConfigureFrameworkImage(opCtx, &storage.FrameworkImage{Framework: o.framework, Repository: o.repository, Tag: o.tag}, o.overwrite); err != nil {
+	if err := store.ConfigureFrameworkImage(opCtx, &taskenv.FrameworkImage{Framework: o.framework, Repository: o.repository, Tag: o.tag}, o.overwrite); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintf(output, "worker image configured: %s = %s:%s (DB migrations applied; no runtime or network started)\n", o.framework, o.repository, o.tag); err != nil {
@@ -72,14 +75,14 @@ func configureWorkerImage(ctx context.Context, o *workerImageOptions, output io.
 // Resident candidates are admitted by authenticated API after startup. Legacy
 // residents remain untouched until facts and an explicit maintenance switch.
 // Non-resident framework mappings retain their existing validation.
-func validateWorkerImages(ctx context.Context, store *storage.Store) error {
+func validateWorkerImages(ctx context.Context, store *sqlite.Store) error {
 	containers, err := store.ListContainers(ctx)
 	if err != nil {
 		return err
 	}
 	seen := map[string]bool{"codex": true}
 	for _, c := range containers {
-		if workerimage.IsResidentAgent(c.Framework) || seen[c.Framework] {
+		if environment.IsResidentAgent(c.Framework) || seen[c.Framework] {
 			continue
 		}
 		if _, err := store.GetFrameworkImage(ctx, c.Framework); err != nil {

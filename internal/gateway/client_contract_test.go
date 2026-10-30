@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lorelum/agent-platform/internal/gatewayclient"
+	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
 )
 
 // 通过真实 handler、Store 和客户端验证错误形状，避免两侧 mock 各自自洽。

@@ -9,7 +9,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/lorelum/agent-platform/internal/gatewayclient"
+	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
 )
 
 // ADR 0021 §1/§4：chat / messages 两个可缺省槽与 responses 共用一个快照与 generation。

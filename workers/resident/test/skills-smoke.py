@@ -32,7 +32,7 @@ def main():
     try:
         architecture = run(*docker, "image", "inspect", "--format", "{{.Architecture}}", args.base,
                            capture_output=True, text=True).stdout.strip()
-        run("go", "test", "-c", "-o", str(scratch / "http.test"), "./internal/http",
+        run("go", "test", "-c", "-o", str(scratch / "http.test"), "./internal/adapters/httpapi",
             env={**os.environ, "GOOS": "linux", "GOARCH": architecture})
         (scratch / "Dockerfile").write_text(
             f"FROM {args.codex} AS codex\nFROM {args.omp} AS omp\nFROM {args.base}\n"

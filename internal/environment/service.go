@@ -1,0 +1,114 @@
+package environment
+
+import (
+	"context"
+	"fmt"
+	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/audit"
+	"time"
+)
+
+// Store persists only lifecycle facts used by this owner.
+type Store interface {
+	GetContainer(context.Context, string) (Container, error)
+	ListContainers(context.Context) ([]Container, error)
+	SettleWorkerContent(context.Context, string) error
+	SetContainerStatus(context.Context, string, string) error
+	SetContainerFailure(context.Context, string, string) error
+	ConditionalRecover(context.Context, string) (bool, error)
+	ConditionalRelease(context.Context, string) (bool, error)
+	ConditionalWake(context.Context, string) (bool, error)
+	RetryFailedContainer(context.Context, string) (bool, error)
+	DeleteContainer(context.Context, string) error
+	SetK8sRefs(context.Context, string, K8sRefs) error
+	AppendAuditLog(context.Context, *audit.AuditLog) error
+	SetDesiredConfigIfRevision(context.Context, string, int64, DesiredConfig) (int64, error)
+}
+
+type AdoptStore interface {
+	GetContainer(context.Context, string) (Container, error)
+	RegisterEnvironment(context.Context, *Container) error
+}
+
+// ProjectionProvider supplies already accepted content and shared references.
+// Preparation failures never fall back to empty native configuration.
+type ProjectionProvider interface {
+	PrepareProjection(context.Context, Container, map[string]ResidentImage) (ConfigProjection, *OMPProjection, string, error)
+}
+
+func (c *Service) SetProjectionProvider(p ProjectionProvider)   { c.projection = p }
+func (c *Service) SetPostReady(f func(context.Context, string)) { c.postReady = f }
+func (c *Service) Lock(id string) func()                        { return c.ops.lock(id) }
+func (c *Service) TryLock(id string) (func(), bool)             { return c.ops.tryLock(id) }
+func (c *Service) Get(ctx context.Context, id string) (Container, error) {
+	return c.store.GetContainer(ctx, id)
+}
+func (c *Service) Namespace() string                       { return c.namespace() }
+func (c *Service) OperatorAvailable() bool                 { return c.operator != nil }
+func (c *Service) Available() bool                         { return c.operator != nil && c.waiter != nil }
+func (c *Service) StartProvision(container Container)      { go c.provision(container) }
+func (c *Service) Audit(action, target string, detail any) { c.audit(action, target, detail) }
+func (c *Service) ResolveAgents(agents []string, framework string) ([]string, string, error) {
+	return resolveResidentAgents(agents, framework)
+}
+func (c *Service) ready(ctx context.Context, id string) {
+	if c.postReady != nil {
+		c.postReady(ctx, id)
+	}
+}
+func (c *Service) prepareProjection(ctx context.Context, container Container, agents map[string]ResidentImage) (ConfigProjection, *OMPProjection, string, error) {
+	if c.projection == nil {
+		return ConfigProjection{}, nil, "", fmt.Errorf("accepted configuration projection unavailable: %w", apperr.ErrConflict)
+	}
+	return c.projection.PrepareProjection(ctx, container, agents)
+}
+
+// Reconcile and ReconcileConfig require the existing operation lock from callers.
+func (c *Service) Reconcile(ctx context.Context, container Container) error {
+	if c.operator == nil {
+		return ErrOperatorUnavailable
+	}
+	spec, err := c.workerSpec(ctx, container)
+	if err != nil {
+		return err
+	}
+	_, err = c.operator.Reconcile(ctx, spec)
+	return err
+}
+func (c *Service) ReconcileConfig(ctx context.Context, container Container) (ConfigProjection, error) {
+	if c.operator == nil {
+		return ConfigProjection{}, ErrOperatorUnavailable
+	}
+	spec, err := c.workerSpec(ctx, container)
+	if err != nil {
+		return ConfigProjection{}, err
+	}
+	opCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	_, err = c.operator.ReconcileConfig(opCtx, spec)
+	return spec.Config, err
+}
+func (c *Service) CheckGitHubSupply(ctx context.Context, container Container) error {
+	if c.operator == nil {
+		return ErrOperatorUnavailable
+	}
+	spec, err := c.workerSpec(ctx, container)
+	if err != nil {
+		return err
+	}
+	checker, ok := c.operator.(interface {
+		CheckGitHubSupply(context.Context, WorkerSpec) error
+	})
+	if !ok {
+		return ErrOperatorUnavailable
+	}
+	return checker.CheckGitHubSupply(ctx, spec)
+}
+
+func (c *Service) UpdateConfig(ctx context.Context, id string, expected int64, raw DesiredConfig) (int64, error) {
+	config, err := ParseDesiredConfig(raw)
+	if err != nil {
+		return 0, err
+	}
+	return c.store.SetDesiredConfigIfRevision(ctx, id, expected, config)
+}

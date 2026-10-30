@@ -9,8 +9,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/lorelum/agent-platform/internal/agents/pi"
-	"github.com/lorelum/agent-platform/internal/storage"
+	"github.com/lorelum/agent-platform/internal/execution"
+	"github.com/lorelum/agent-platform/internal/execution/environment"
+	"github.com/lorelum/agent-platform/internal/native/pi"
 )
 
 func TestExecutionCallValidation(t *testing.T) {
@@ -66,8 +67,8 @@ func TestCallSnapshotAndIdempotency(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
 	f.svc.cpImage = envImage
-	deps := []storage.DependencyMapping{{From: "/deps", To: "app/deps"}}
-	if err := f.store.SaveEnvironmentAdmission(ctx, storage.Environment{Name: "task", Image: envImage, Dependencies: deps}, storage.EnvironmentAdmission{Image: envImage, RuntimeImage: rtImage, Passed: true}); err != nil {
+	deps := []environment.DependencyMapping{{From: "/deps", To: "app/deps"}}
+	if err := f.store.SaveEnvironmentAdmission(ctx, environment.Environment{Name: "task", Image: envImage, Dependencies: deps}, environment.EnvironmentAdmission{Image: envImage, RuntimeImage: rtImage, Passed: true}); err != nil {
 		t.Fatal(err)
 	}
 	r := goodRequest()
@@ -85,7 +86,7 @@ func TestCallSnapshotAndIdempotency(t *testing.T) {
 		t.Fatalf("paths: %v", args)
 	}
 	deps[0].To = "changed"
-	if err := f.store.SaveEnvironmentAdmission(ctx, storage.Environment{Name: "task", Image: envImage, Dependencies: deps}, storage.EnvironmentAdmission{Image: envImage, RuntimeImage: rtImage, Passed: true}); err != nil {
+	if err := f.store.SaveEnvironmentAdmission(ctx, environment.Environment{Name: "task", Image: envImage, Dependencies: deps}, environment.EnvironmentAdmission{Image: envImage, RuntimeImage: rtImage, Passed: true}); err != nil {
 		t.Fatal(err)
 	}
 	f.svc.cpImage = rtImage
@@ -98,7 +99,7 @@ func TestCallSnapshotAndIdempotency(t *testing.T) {
 	}} {
 		changed := r
 		change(&changed)
-		if _, _, err := f.svc.Accept(ctx, "bench", "call", changed, input); !errors.Is(err, storage.ErrIdempotencyConflict) {
+		if _, _, err := f.svc.Accept(ctx, "bench", "call", changed, input); !errors.Is(err, execution.ErrIdempotencyConflict) {
 			t.Fatalf("changed call replay: %v", err)
 		}
 	}
@@ -156,7 +157,7 @@ func TestCallInputLegacyRegularFile(t *testing.T) {
 	if err := gz.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateCallInput(storage.ExecutionCall{PromptFile: "inputs/prompt.md"}, packed.Bytes()); err != nil {
+	if err := validateCallInput(execution.ExecutionCall{PromptFile: "inputs/prompt.md"}, packed.Bytes()); err != nil {
 		t.Fatalf("legacy regular prompt rejected: %v", err)
 	}
 }
@@ -185,7 +186,7 @@ func TestCallInputReferencesRequireRegularFiles(t *testing.T) {
 			if err := gz.Close(); err != nil {
 				t.Fatal(err)
 			}
-			err := validateCallInput(storage.ExecutionCall{PromptFile: "inputs/prompt.md", PiArgs: []string{flag, ref}}, packed.Bytes())
+			err := validateCallInput(execution.ExecutionCall{PromptFile: "inputs/prompt.md", PiArgs: []string{flag, ref}}, packed.Bytes())
 			var rejected *RejectError
 			if !errors.As(err, &rejected) || rejected.Code != CodeInputPathInvalid {
 				t.Fatalf("nonregular reference accepted: %v", err)

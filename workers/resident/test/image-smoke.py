@@ -61,7 +61,7 @@ def smoke(base, codex, omp):
                   + ",dst=/tmp/omp-native-smoke.mjs,readonly"]
         containers.append(name)
         run("docker", "run", "--name", name, "--network", "none", "-i", *mounts,
-            "--mount", "type=bind,src=" + str(root / "internal/agents/codex/defaults/model-catalog.json")
+            "--mount", "type=bind,src=" + str(root / "internal/native/codex/defaults/model-catalog.json")
             + ",dst=/tmp/source-model-catalog.json,readonly",
             "--mount", "type=bind,src=" + str(root / "workers/resident/test/catalog-native-smoke.mjs")
             + ",dst=/tmp/catalog-native-smoke.mjs,readonly",

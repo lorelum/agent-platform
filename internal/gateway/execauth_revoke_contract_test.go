@@ -2,7 +2,7 @@ package gateway
 
 import "testing"
 
-// 契约（openapi/gateway.yaml DELETE 描述、ADR 0021 §3）：撤销只作用于本进程已登记的条目。
+// 契约（contracts/http/gateway.yaml DELETE 描述、ADR 0021 §3）：撤销只作用于本进程已登记的条目。
 // 未知 id 的 DELETE 返回 200 且不产生状态，之后同 id 的 PUT 正常登记；撤销不得影响其他条目。
 func TestExecUnknownRevokeLeavesNoStateAndOthersUnaffected(t *testing.T) {
 	env := newExecEnv(t, execEnvOpts{})

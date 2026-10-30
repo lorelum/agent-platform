@@ -1,0 +1,93 @@
+# 当前架构与所有权
+
+本文描述 #340 / [ADR 0033](../adr/0033-domain-ownership-and-controlplane.md) 的源码落点，不是部署或 live 验收证明。历史基线为 `9e4de3ebdab20346dbd276a91495598e413e341c`；旧 ADR 目录图按当时状态保留。运维步骤见 [操作手册](../operations/ops-runbook.md)，已观察证据见 [acceptance](../acceptance/)。
+
+## 运行与信任边界
+
+```text
+浏览器 / 管理客户端 → CP HTTP adapter → 对应领域或 controlplane 用例
+                                      ├─ SQLite：一个连接/迁移历史
+                                      ├─ Kubernetes：动态 worker / execution 资源
+                                      └─ gatewayclient → 网关管理面 :8081
+
+常驻环境：一个 Pod / 一个主容器 / 共享资源预算及工作区
+  公共基座 + 固定的 Codex/OMP 资产
+  ├─ Paseo daemon ← 原生客户端：真实交互、历史和会话
+  ├─ TS ops-runtime ← CP 认证 TCP IPC :4600：受限文件/加载操作
+  └─ 原生模型请求 → 网关常驻入口 :8080 → 对应协议出口
+
+临时执行：CP → inputs / task / collector → 产物交付
+  task → 网关执行入口 :8082：逐请求临时授权
+  inputs/collector ↔ CP：execution/protocol 签名协议（不是 worker IPC）
+```
+
+生产 CP 是 Go 二进制与嵌入的静态控制台，不运行前端 Node 服务或 worker TS 子进程。stdio 子进程仅为本地开发形态。各 Agent 共用环境不是安全隔离；独立资产镜像不意味着实例可以逐组件自动升级。
+
+Paseo/原生客户端拥有 thread/turn/session；CP 不建立会话真源，不启动或恢复 turn。infra-gitops 拥有平台静态期望态；本仓交付程序、镜像、bootstrap 和参照，CP 只管理动态资源。
+
+## 目录、规则与模型归属
+
+| 目录 | 责任 | 不负责 |
+| --- | --- | --- |
+| `internal/environment` | 常驻生命周期、固定组合、算力、资源角色/UID/身份、wake/adopt/恢复、唯一资源 reconciler 与环境操作锁 | 模板、账号、Skill 导入、指令和原生配置解释 |
+| `internal/assembly/agentconfig` | Codex 来源/绑定及加载事实；OMP 模板、脱敏登记、实例快照与应用事实 | 生命周期、程序组合升级；两种原生格式不能统一为模型/角色 schema |
+| `internal/assembly/skills` | 内容/模板、导入选择、固定输入、覆盖/移除责任、首次派发及回执 | 隐式同步或从当前文件推断未知操作已完成 |
+| `internal/assembly/instructions` | 命名文本、原生目标预览、覆盖/清除与操作事实 | 项目指令、继承拼接、统一系统提示词 |
+| `internal/assembly/connections` | GitHub 命名连接、稳定账号、当前 PAT 引用及轮换/删除政策 | 原生账号登录库、Secret 实际存取或新的 IPC |
+| `internal/controlplane` | 创建与首次选择的原子受理；显式整组更新及必要配置准备；维护/revision 前提下切换连接；资源就绪后首次装配 | 全局 Manager、第二个 reconciler 或装配状态机 |
+| `internal/execution` | 执行事实、终止/产物、资源契约；`environment` 管任务镜像准入，`service` 管运行交付，`protocol`/`pod` 保持签名与 Pod 程序边界 | 常驻 wake 或会话治理 |
+| `internal/gateway` | 独立网关、配置快照、协议出口和临时请求授权 | Agent 配置、CP 执行阶段或第二份 CP 网关期望态 |
+| `internal/native/{codex,omp,pi,paseo}` | 原生格式、参数、路径、发现、身份及加载语义 | HTTP、SQLite、client-go、完整环境登记对象 |
+| `internal/adapters` | `httpapi`、`sqlite`、`kubernetes`、`workerops`、`github`、`gatewayclient`、`registry` 的技术实现；OCI registry 只检查元数据，准入政策仍归 execution | 来源、账号、快照和内容选择政策 |
+| `internal/image` / `internal/settings` | 已有共享镜像值语义 / 启动配置 | 镜像服务或用户装配引擎 |
+
+`agentconfig.Service/Profile/Snapshot/New` 是既有 OMP 专属 API；Codex 使用独立 `CodexService/NewCodexService`，不以同包为由混合原生模型。共享 `apperr` 仅保存既有通用 sentinel/RPC 错误，`audit` 为既有审计值，`secretpolicy` 为既有脱敏检查；不形成共享业务模型中心。
+
+```text
+cmd/control-plane：构造真实依赖
+  → HTTP adapter → 领域用例 / controlplane 跨域协调
+领域 → 必要原生值与消费端窄端口
+SQLite / Kubernetes / IPC / 外部 API adapter → 实现对应端口
+cmd/llm-gateway → gateway；CP 仅经管理 HTTP 客户端访问网关
+```
+
+领域不导入 SQLite 等技术实现。SQLite 文件按能力实现存取，调用领域拥有的不变量；它不再定义跨域 DTO。HTTP 负责认证、解码、错误/响应映射及静态资源；导入选择、catalog 引用、装配预览/应用政策由所属能力处理。跨域端口使用明确输入，不把装配临时字段塞回 `environment.Container`。
+
+## 受理、互斥与阶段证据
+
+- 一个 CP SQLite、原迁移序列。创建环境与首次输入、固定组合、幂等及引用前提由明确的粗粒度事务原子受理；不拆库或用异步事件代替事务。
+- 一个环境操作锁表，创建受理沿用原有互斥；能力复用环境锁，不另建平行锁、队列或后台装配控制器。
+- Secret 与 DB 不构成分布式事务。OMP 保留读取原值、准备精确 Secret、受理 CAS、失败恢复原值的顺序；已受理或不属于本次创建的资源不能被失败清理误删。
+- 创建先固定组合和首次输入，再资源供给/观察/IPC 注册，最后由同一就绪回调协调首次内容操作。资源 running 不被装配失败改成资源失败。
+- Skill/指令首次派发、文件结果、目录发现、原生 Reload、逐会话结果和采用证据分别保存/报告；超时与未知不是自动重放许可。
+
+```text
+已保存 ≠ 已受理 ≠ 文件已交付 ≠ Reload 成功 ≠ 原生实际采用
+资源 running ≠ 装配完成 ≠ 模型推理可用
+```
+
+## 恢复与删除矩阵
+
+| 对象 | 普通恢复所用事实 | 禁止推断/副作用 |
+| --- | --- | --- |
+| 程序组合、卷、稳定身份 | 保存的完整组合、角色化引用、原 UID/资源 | 不取最新候选、不补空卷/身份冒充原数据 |
+| Skills / 指令 | 已接受内容与责任；未知派发按持久回执核账 | 不读最新模板，不从当前目录倒推完成，不自动重发未知写入 |
+| OMP | 原实例接受的文档、哈希及实例 Secret | 不从当前模板补造快照，不丢注释/未知字段 |
+| GitHub | 原共享连接引用及该连接的当前 PAT | 不恢复旧 PAT 快照；purge 不删共享连接/Secret |
+| 临时执行 | 固定环境/runtime digest、执行/终止/产物事实 | 停止、收集、交付不可混为一个状态 |
+
+release/wake、Pod 替换、恢复与显式再次应用/程序维护不同。配置失败或未知保留 Pod；不以重建掩盖错误或暗中升级。orphan adopt 不猜测无法证明的来源、快照或身份。purge 仅清环境所属资源及引用。
+
+## 运行资产、前端与契约
+
+- `workers/resident`：公共基座、初始化、supervisor、gh/Git helper 与组合冒烟。
+- `agents/{codex,omp}/resident`：专属程序、依赖锁与资产导出；`agents/pi/execution`：Pi 执行镜像/wrapper。保持原镜像上下文、真实 npm/进程边界，不按组合创建新矩阵。
+- `workers/ops-runtime`：公共受限执行端。`ipc`、`paseo`、`agents`、`skills`、`instructions` 保留实际分工；不镜像 Go 目录，不决定来源选择，不增加任意 shell/路径入口。GitHub Secret 投影无需新增 IPC。
+- `web/src/features/{environments,assembly,executions,gateway,runtime-assets}`：功能拥有页面、请求与状态政策；`api` 仅保留基础客户端和生成类型，`shared` 保留实际复用展示/编辑/认证设施。路由没有因目录迁移改名。
+- [CP HTTP](../../contracts/http/control-plane.yaml)、[Gateway HTTP](../../contracts/http/gateway.yaml)、[Worker IPC](../../contracts/ipc/worker-ops.schema.json) 是各自唯一源；前端类型由 `npm run gen:api` 生成。执行签名协议仍归 `execution/protocol`。
+
+## 变化边界与验证导航
+
+本轮不改变 HTTP/IPC、DB schema、单 Pod/单主容器、角色/UID/PVC、原生路径、Secret 所有权及发布期望态。不新增 MCP、lark-cli、hooks/plugins、OAuth、通用 Apply/配置引擎或动态注册。后续真实能力可增加领域叶子，但新增状态、锁、队列或循环必须有当前行为风险依据，而不是为未来灵活性预留。
+
+验证入口见根 [README](../../README.md#命令)、运行资产目录说明及 [操作手册](../operations/ops-runbook.md)。本地单测、认证 IPC、隔离模型/镜像夹具与实际集群/GitHub/LLM 验收分别标注；源码地图、Accepted 设计或 fixture 通过不能冒充 live 结果。ADR 状态以 [索引](../adr/README.md) 为准，不因本次目录迁移把 Proposed 的执行/网关设计改称已线上验收。

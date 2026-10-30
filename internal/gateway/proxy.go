@@ -176,7 +176,7 @@ func upstreamError(w http.ResponseWriter, r *http.Request, err error) {
 	writeError(w, http.StatusBadGateway, "upstream_unavailable", "上游不可用")
 }
 
-// writeError / writeJSON：统一 JSON 信封（openapi/gateway.yaml Error schema）。
+// writeError / writeJSON：统一 JSON 信封（contracts/http/gateway.yaml Error schema）。
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, map[string]string{"code": code, "message": message})
 }

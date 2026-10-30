@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/gatewayclient"
+	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
 )
 
 // Use the production K8s REST adapter and real HTTP decoding. The server commits

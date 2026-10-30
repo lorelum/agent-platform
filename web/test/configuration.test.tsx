@@ -5,16 +5,16 @@ import { createPortal } from 'react-dom';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import ContainerDetail from '../src/pages/ContainerDetail';
-import Gateway from '../src/pages/Gateway';
-import OmpConfigEditor from '../src/pages/OmpConfigEditor';
-import YamlEditor from '../src/YamlEditor';
+import ContainerDetail from '../src/features/environments/ContainerDetail';
+import Gateway from '../src/features/gateway/Gateway';
+import OmpConfigEditor from '../src/features/assembly/OmpConfigEditor';
+import YamlEditor from '../src/shared/YamlEditor';
 import { EditorView } from '@codemirror/view';
-import { gatewayKeys, PROTOCOLS } from '../src/pages/gateway-helpers';
+import { gatewayKeys, PROTOCOLS } from '../src/features/gateway/gateway-helpers';
 
 // Only replace visual primitives; forms, routing, queries and HTTP parsing stay real.
-vi.mock('../src/ui', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../src/ui')>(),
+vi.mock('../src/shared/ui', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/shared/ui')>(),
   YamlEditor: ({ value, onChange, ariaLabel, readOnly }: { value: string; onChange: (value: string) => void; ariaLabel: string; readOnly?: boolean }) =>
     <textarea aria-label={ariaLabel} readOnly={readOnly} value={value} onChange={(event) => onChange(event.target.value)} />,
   Dialog: ({ title, children }: { title: string; children: ReactNode }) =>

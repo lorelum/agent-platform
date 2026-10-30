@@ -1,0 +1,44 @@
+# Codex 初始配置模板：本目录 → internal/native/codex/defaults/ embed 副本
+# → per-worker ConfigMap。启动时复制到 /root/.codex/config.toml（PVC），
+# 旧平台符号链接迁移为普通文件；之后由用户维护，重启不覆盖。
+# 改本文件须同步 embed 副本；reconcile 维护 ConfigMap 模板，
+# 不把模板更新同步到已有用户配置。不要直接 edit per-worker ConfigMap。
+# PR②（#22）：provider 切 llm-gateway——pod 内零真实密钥（无 env_key），
+#             Authorization 由网关注入（Bearer 覆盖）；上游地址/key 在
+#             llm-gateway-secrets（集群直管，live patch 轮换）
+# 模型目录（2026-09-06）：model-catalog.json（同 ConfigMap）经 model_catalog_json
+# 指向——codex 本地模型表不认识网关自定义模型（deepseek/GLM），fallback 272k 偏小
+# 且无思考档位。catalog 提供 context_window/max_context_window/supported_reasoning_levels，
+# 按需改 catalog 的 context_window 即调窗口（40k~1M；手机显示 = 值×95%）。
+# 注意：catalog 的 apply_patch 必须 null（freeform 触发 new-api 非 function 工具 400，
+# #5938 同族）；web_search_tool_type 用 text（config web_search=disabled 兜底）。
+model = "deepseek/deepseek-v4-flash"
+model_provider = "gateway"
+model_catalog_json = "/etc/codex-config/model-catalog.json"
+# 初始默认思考档位；用户可在 PVC 配置中调整。
+model_reasoning_effort = "high"
+# —— 临时补丁（chat 上游转换的工具面硬边界，2026-09 rc.30 实测）——
+# new-api 转换器（openai_responses_to_openai_chat_completions）对非 function
+# 工具原样透传 → chat 上游整请求 400（QuantumNous/new-api#5938，已补证）。
+# codex 默认携带 web_search 内置工具，须源头关闭；与文末 [features] 段同因同撤。
+# 撤销条件：#5938 修复上线（或 provider 换回 responses 原生上游）后删除本行与 [features] 段。
+web_search = "disabled"
+
+[model_providers.gateway]
+name = "llm-gateway"
+base_url = "http://gateway:8080/v1"   # 集群内 Service 短名，无敏感信息
+wire_api = "responses"
+requires_openai_auth = false
+# 无 env_key——codex 不要求鉴权材料；真实凭据仅网关 pod 持有
+
+# 临时补丁（同上 web_search 行）：multi_agent 注入的 namespace 工具同样触发
+# 转换器 400；撤销条件相同（#5938 修复或换回 responses 原生上游）
+[features]
+multi_agent = false
+
+# CLI 初始 trust：精确路径匹配，不继承父目录；运行期可写回 PVC 配置。
+# Paseo agent 通道不经 CLI trust 询问，保留此段供 CLI/terminal 使用。
+[projects."/"]
+trust_level = "trusted"
+[projects."/workspace"]
+trust_level = "trusted"

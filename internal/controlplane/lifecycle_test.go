@@ -1,0 +1,1057 @@
+package controlplane_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"log/slog"
+
+	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
+	storage "github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/adapters/workerops"
+	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/controlplane"
+	"github.com/lorelum/agent-platform/internal/environment"
+	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
+	config "github.com/lorelum/agent-platform/internal/settings"
+	_ "modernc.org/sqlite"
+)
+
+type fakeOperator struct {
+	resumeCalls        int
+	resumeErr          error
+	mu                 sync.Mutex
+	provisionCalls     int
+	deleteCalls        int
+	lastDelete         environment.ObjectRefs
+	deleteWithPVCCalls int
+	provisionErr       error
+	reconcileErr       error
+	managed            []environment.ObjectRefs
+	marked             []environment.ObjectRefs
+	scaleCalls         int
+	lastScaleTo        int32
+	lastScaleRefs      environment.ObjectRefs
+	restartCalls       int
+	lastRestartRefs    environment.ObjectRefs
+	// 观测钩子（#117 顺序反例）：装配后置，调用时无锁读——测试先行设置。
+	scaleObserver     func(refs environment.ObjectRefs, to int32)
+	provisionObserver func(spec environment.WorkerSpec)
+	lastSpec          *environment.WorkerSpec
+}
+
+func (f *fakeOperator) Provision(ctx context.Context, spec environment.WorkerSpec) (environment.ObjectRefs, error) {
+	if f.provisionObserver != nil {
+		f.provisionObserver(spec)
+	}
+	f.mu.Lock()
+	f.provisionCalls++
+	f.lastSpec = &spec
+	f.mu.Unlock()
+	refs := k8s.DefaultRefs("agents", spec.ContainerID)
+	return refs, f.provisionErr
+}
+func (f *fakeOperator) Resume(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs) (environment.ObjectRefs, error) {
+	f.mu.Lock()
+	f.resumeCalls++
+	err := f.resumeErr
+	f.mu.Unlock()
+	if f.provisionObserver != nil {
+		f.provisionObserver(spec)
+	}
+	return refs, err
+}
+
+func (f *fakeOperator) Adopt(_ context.Context, spec environment.WorkerSpec) (environment.ObjectRefs, error) {
+	refs := k8s.DefaultRefs("agents", spec.ContainerID)
+	return refs, nil
+}
+func (f *fakeOperator) Reconcile(ctx context.Context, spec environment.WorkerSpec) (environment.ReconcileResult, error) {
+	if f.reconcileErr != nil {
+		return environment.ReconcileResult{}, f.reconcileErr
+	}
+	refs, err := f.Provision(ctx, spec)
+	return environment.ReconcileResult{Refs: refs, Changed: true}, err
+}
+func (f *fakeOperator) ListManaged(context.Context) ([]environment.ObjectRefs, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]environment.ObjectRefs(nil), f.managed...), nil
+}
+func (f *fakeOperator) MarkOrphan(_ context.Context, ref environment.ObjectRefs) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, marked := range f.marked {
+		if marked.ContainerID == ref.ContainerID {
+			return false, nil
+		}
+	}
+	f.marked = append(f.marked, ref)
+	return true, nil
+}
+func (f *fakeOperator) Scale(_ context.Context, refs environment.ObjectRefs, to int32) error {
+	if f.scaleObserver != nil {
+		f.scaleObserver(refs, to)
+	}
+	f.mu.Lock()
+	f.scaleCalls++
+	f.lastScaleTo = to
+	f.lastScaleRefs = refs
+	f.mu.Unlock()
+	return nil
+}
+func (f *fakeOperator) Restart(_ context.Context, refs environment.ObjectRefs) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.restartCalls++
+	f.lastRestartRefs = refs
+	return nil
+}
+
+// deleteWithPVCCalls 记录真删除调用（#117 Purge 验收：包含 PVC 的 purge 路径）。
+func (f *fakeOperator) DeleteWithPVCs(_ context.Context, ref environment.ObjectRefs) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleteCalls++
+	f.lastDelete = ref
+	f.deleteWithPVCCalls++
+	return nil
+}
+func (f *fakeOperator) calls() (int, int, environment.ObjectRefs) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.provisionCalls, f.deleteCalls, f.lastDelete
+}
+
+func (f *fakeOperator) scaleStats() (int, int32, environment.ObjectRefs) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.scaleCalls, f.lastScaleTo, f.lastScaleRefs
+}
+
+func (f *fakeOperator) deleteWithPVCCallsCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.deleteWithPVCCalls
+}
+
+func (f *fakeOperator) lastProvisionSpec() *environment.WorkerSpec {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastSpec
+}
+
+type blockingOperator struct {
+	*fakeOperator
+	started chan<- string
+	release <-chan struct{}
+}
+
+func (o *blockingOperator) Provision(ctx context.Context, spec environment.WorkerSpec) (environment.ObjectRefs, error) {
+	refs := k8s.DefaultRefs(spec.Namespace, spec.ContainerID)
+	select {
+	case o.started <- spec.ContainerID:
+	case <-ctx.Done():
+		return refs, ctx.Err()
+	}
+	select {
+	case <-o.release:
+		return refs, nil
+	case <-ctx.Done():
+		return refs, ctx.Err()
+	}
+}
+
+type fakeWaiter struct{ err error }
+
+func (f fakeWaiter) WaitReady(context.Context, environment.ObjectRefs) error { return f.err }
+
+type fakeRegistrar struct {
+	mu                             sync.Mutex
+	registerCalls, unregisterCalls int
+	err                            error
+}
+
+func (f *fakeRegistrar) Register(context.Context, string, environment.ObjectRefs) error {
+	f.mu.Lock()
+	f.registerCalls++
+	f.mu.Unlock()
+	return f.err
+}
+func (f *fakeRegistrar) Unregister(context.Context, string) error {
+	f.mu.Lock()
+	f.unregisterCalls++
+	f.mu.Unlock()
+	return f.err
+}
+func (f *fakeRegistrar) Attach(string, environment.ObjectRefs) (bool, error) { return false, nil }
+func (f *fakeRegistrar) counts() (int, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.registerCalls, f.unregisterCalls
+}
+
+func openLifecycleStore(t *testing.T) *storage.Store {
+	t.Helper()
+	s, _ := openLifecycleStorePath(t)
+	return s
+}
+
+// openLifecycleStorePath 同 openLifecycleStore，并返回库路径（注入非法存储数据用）。
+func openLifecycleStorePath(t *testing.T) (*storage.Store, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "store.db")
+	s, err := storage.Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if err := s.CreateFrameworkImage(context.Background(), &taskenv.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"}); err != nil {
+		t.Fatalf("seed codex framework image: %v", err)
+	}
+	if err := s.SetResidentCandidate(context.Background(), fixtureCombination()); err != nil {
+		t.Fatal(err)
+	}
+	return s, path
+}
+
+func seedLifecycleImage(t *testing.T, store *storage.Store, framework, repository, tag string) {
+	t.Helper()
+	if err := store.CreateFrameworkImage(context.Background(), &taskenv.FrameworkImage{Framework: framework, Repository: repository, Tag: tag}); err != nil {
+		t.Fatalf("seed %s framework image: %v", framework, err)
+	}
+}
+
+func lifecycleConfig() *config.Config {
+	return &config.Config{K8sNamespace: "agents", WorkerSecretName: "happy-secrets", MaxContainers: 10}
+}
+
+func waitForStatus(t *testing.T, store *storage.Store, id, want string) environment.Container {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		c, err := store.GetContainer(context.Background(), id)
+		if err == nil && c.Status == want {
+			return c
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	c, err := store.GetContainer(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Fatalf("container %s status=%s, want %s", id, c.Status, want)
+	return c
+}
+
+func TestSubmitIdempotentAndRunning(t *testing.T) {
+	store := openLifecycleStore(t)
+	op := &fakeOperator{}
+	reg := &fakeRegistrar{}
+	creator, _ := newLifecycleServices(store, op, fakeWaiter{}, reg, lifecycleConfig(), nil)
+	req := controlplane.CreateRequest{Name: "worker", Framework: "codex", Agents: []string{"codex"}, ConfigJSON: `{}`, IdempotencyKey: "key-1", RequestHash: "hash-1"}
+	first, replay, err := creator.Submit(context.Background(), req)
+	if err != nil || replay {
+		t.Fatalf("first submit=%+v replay=%v err=%v", first, replay, err)
+	}
+	second, replay, err := creator.Submit(context.Background(), req)
+	if err != nil || !replay || second.ID != first.ID {
+		t.Fatalf("replay=%+v replay=%v err=%v", second, replay, err)
+	}
+	waitForStatus(t, store, first.ID, "running")
+	provision, _, _ := op.calls()
+	if provision != 1 {
+		t.Fatalf("provision calls=%d, want 1", provision)
+	}
+	registered, _ := reg.counts()
+	if registered != 1 {
+		t.Fatalf("register calls=%d, want 1", registered)
+	}
+}
+
+// #117 重定义后：failed 容器可释放（停算力保对象），不再删 k8s 对象——
+// 真删除（refs 重建）属 Purge 路径（见 TestPurgePartialRefsRebuildsMissingNames）。
+func TestSubmitUnavailableRuntimeMarksFailedAndReleaseScalesToZero(t *testing.T) {
+	store := openLifecycleStore(t)
+	op := &fakeOperator{}
+	creator, lifecycle := newLifecycleServices(store, op, fakeWaiter{}, &releaseOnlyRegistrar{}, lifecycleConfig(), nil)
+	container, _, err := creator.Submit(context.Background(), controlplane.CreateRequest{Name: "worker", Framework: "codex", Agents: []string{"codex"}, RequestHash: "hash"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := waitForStatus(t, store, container.ID, "failed")
+	if failed.K8sRefsJSON == "" {
+		t.Fatal("failed provisioning should retain partial refs")
+	}
+	if err := lifecycle.Release(context.Background(), container.ID); err != nil {
+		t.Fatal(err)
+	}
+	released, err := store.GetContainer(context.Background(), container.ID)
+	if err != nil || released.Status != "released" {
+		t.Fatalf("released=%+v err=%v", released, err)
+	}
+	_, deletes, _ := op.calls()
+	if deletes != 0 {
+		t.Fatalf("release 不删对象（保 PVC/Secret），deleteCalls=%d", deletes)
+	}
+	calls, to, refs := op.scaleStats()
+	if calls != 1 || to != 0 {
+		t.Fatalf("scale 期望恰好一次至 0，got calls=%d to=%d", calls, to)
+	}
+	if refs.Deployment != container.ID || refs.VolumeClaims["workspace"] != container.ID+"-workspace" || refs.IdentitySecret != container.ID+"-paseo-identity" {
+		t.Fatalf("scale refs=%+v", refs)
+	}
+}
+
+func TestReleaseRunningUnregisterFailureKeepsStatus(t *testing.T) {
+	store := openLifecycleStore(t)
+	if err := createFixtureContainer(store, context.Background(), &environment.Container{ID: "ctr-test", Name: "worker", Framework: "codex", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	reg := &fakeRegistrar{err: errors.New("unregister failed")}
+	_, lifecycle := newLifecycleServices(store, &fakeOperator{}, fakeWaiter{}, reg, lifecycleConfig(), nil)
+	if err := lifecycle.Release(context.Background(), "ctr-test"); err == nil {
+		t.Fatal("release should fail when unregister fails")
+	}
+	got, _ := store.GetContainer(context.Background(), "ctr-test")
+	if got.Status != "running" {
+		t.Fatalf("status=%s, want running", got.Status)
+	}
+}
+
+// ADR 0013 回归：purge 真删容器行，容器
+// 名释放可复用（修复前：终态墓碑行保留，containers.name UNIQUE 被永久占用）。
+func TestPurgeDeletesRowAndFreesName(t *testing.T) {
+	store := openLifecycleStore(t)
+	ctx := context.Background()
+	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-delrow", Name: "delrow-worker", Framework: "codex", Status: "failed"}); err != nil {
+		t.Fatal(err)
+	}
+	op := &fakeOperator{}
+	_, lifecycle := newLifecycleServices(store, op, fakeWaiter{}, &releaseOnlyRegistrar{}, lifecycleConfig(), nil)
+	if err := lifecycle.Release(ctx, "ctr-delrow"); err != nil {
+		t.Fatal(err)
+	}
+	if err := lifecycle.Purge(ctx, "ctr-delrow"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetContainer(ctx, "ctr-delrow"); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatalf("purge 后容器行应删除，got err=%v", err)
+	}
+	// 名字释放：同名新建不再撞 containers.name UNIQUE
+	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-delrow-2", Name: "delrow-worker", Framework: "codex", Status: "creating"}); err != nil {
+		t.Fatalf("purge 后同名复用应成功: %v", err)
+	}
+}
+
+// deleting 残留行重入幂等（ADR 0013）：补完 DB 收尾，且不再触发集群删除——
+// deleting 仅在 DeleteWithPVCs 成功后写入，对象已删净。
+func TestPurgeReentryOnDeletingRowFinishesWithoutClusterCall(t *testing.T) {
+	store := openLifecycleStore(t)
+	ctx := context.Background()
+	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-stuck", Name: "stuck-worker", Framework: "codex", Status: "deleting"}); err != nil {
+		t.Fatal(err)
+	}
+	op := &fakeOperator{}
+	_, lifecycle := newLifecycleServices(store, op, fakeWaiter{}, &releaseOnlyRegistrar{}, lifecycleConfig(), nil)
+	if err := lifecycle.Purge(ctx, "ctr-stuck"); err != nil {
+		t.Fatal(err)
+	}
+	if op.deleteWithPVCCalls != 0 {
+		t.Fatalf("deleting 重入不应再删集群对象，calls=%d", op.deleteWithPVCCalls)
+	}
+	if _, err := store.GetContainer(ctx, "ctr-stuck"); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatalf("重入后行应删除，got err=%v", err)
+	}
+}
+
+func TestReleaseAlreadyReleasedWithoutOperatorIsIdempotent(t *testing.T) {
+	store := openLifecycleStore(t)
+	if err := createFixtureContainer(store, context.Background(), &environment.Container{ID: "ctr-released", Name: "released-worker", Framework: "codex", Status: "released"}); err != nil {
+		t.Fatal(err)
+	}
+	_, lifecycle := newLifecycleServices(store, nil, nil, nil, lifecycleConfig(), nil)
+	if err := lifecycle.Release(context.Background(), "ctr-released"); err != nil {
+		t.Fatalf("released idempotency: %v", err)
+	}
+}
+
+// —— #117 生命周期测试 ——
+
+// 顺序反例（计划硬约束）：Release 的 ConditionalRelease CAS 必须先于 Scale 0——
+// 否则 CAS 前的 60s reconcile 窗口会按旧期望（replicas=1）把 0 副本修回（drift）。
+// 黑盒观测：Scale(0) 被调用的那一刻读 DB 状态，必须已是 released。
+func TestReleaseCASPrecedesScaleZero(t *testing.T) {
+	store := openLifecycleStore(t)
+	ctx := context.Background()
+	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-order", Name: "order-worker", Framework: "codex", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	op := &fakeOperator{}
+	statusAtScale := ""
+	op.scaleObserver = func(_ environment.ObjectRefs, to int32) {
+		if to != 0 {
+			return
+		}
+		if c, err := store.GetContainer(ctx, "ctr-order"); err == nil {
+			statusAtScale = c.Status
+		}
+	}
+	_, lifecycle := newLifecycleServices(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	if err := lifecycle.Release(ctx, "ctr-order"); err != nil {
+		t.Fatal(err)
+	}
+	if statusAtScale != "released" {
+		t.Fatalf("Scale(0) 时 DB 状态=%q，CAS 必须先于 Scale（drift 防序）", statusAtScale)
+	}
+}
+
+// Purge 前置与幂等：非 released 拒冲突；deleting 重入幂等成功。
+func TestPurgeGuardsAndIdempotency(t *testing.T) {
+	store := openLifecycleStore(t)
+	ctx := context.Background()
+	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-pg", Name: "pg-worker", Framework: "codex", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	op := &fakeOperator{}
+	_, lifecycle := newLifecycleServices(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	if err := lifecycle.Purge(ctx, "ctr-pg"); err == nil || !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("running 容器 Purge 应 ErrConflict，got %v", err)
+	}
+	if _, deletes, _ := op.calls(); deletes != 0 {
+		t.Fatalf("拒绝路径不得删对象，deleteCalls=%d", deletes)
+	}
+	if err := lifecycle.Release(ctx, "ctr-pg"); err != nil {
+		t.Fatal(err)
+	}
+	if err := lifecycle.Purge(ctx, "ctr-pg"); err != nil {
+		t.Fatal(err)
+	}
+	if op.deleteWithPVCCallsCount() != 1 {
+		t.Fatalf("DeleteWithPVCs 恰一次，got %d", op.deleteWithPVCCallsCount())
+	}
+	// 完成后重入：行已删除（ADR 0013）→ ErrNotFound（HTTP 404）；
+	// deleting 残留行的补完收尾另见 TestPurgeReentryOnDeletingRowFinishesWithoutClusterCall
+	if err := lifecycle.Purge(ctx, "ctr-pg"); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatalf("完成后重入应 ErrNotFound，got %v", err)
+	}
+	if op.deleteWithPVCCallsCount() != 1 {
+		t.Fatalf("重入不得重复删除，got %d", op.deleteWithPVCCallsCount())
+	}
+}
+
+func TestContainerOperationsAreIndependent(t *testing.T) {
+	store := openLifecycleStore(t)
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	op := &blockingOperator{fakeOperator: &fakeOperator{}, started: started, release: release}
+	creator, _ := newLifecycleServices(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+
+	first, _, err := creator.Submit(context.Background(), controlplane.CreateRequest{Name: "worker-a", Framework: "codex", Agents: []string{"codex"}, ConfigJSON: `{}`, RequestHash: "hash-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := creator.Submit(context.Background(), controlplane.CreateRequest{Name: "worker-b", Framework: "codex", Agents: []string{"codex"}, ConfigJSON: `{}`, RequestHash: "hash-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	seen := map[string]bool{}
+	deadline := time.After(500 * time.Millisecond)
+	for len(seen) < 2 {
+		select {
+		case id := <-started:
+			seen[id] = true
+		case <-deadline:
+			close(release)
+			t.Fatalf("different containers should provision concurrently, started=%v", seen)
+		}
+	}
+	close(release)
+	waitForStatus(t, store, first.ID, "running")
+	waitForStatus(t, store, second.ID, "running")
+}
+
+func TestReconcileContinuesCreatingResidue(t *testing.T) {
+	store := openLifecycleStore(t)
+	ctx := context.Background()
+	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-resume", Name: "resume-worker", Framework: "codex", Status: "creating"}); err != nil {
+		t.Fatal(err)
+	}
+	op := &fakeOperator{}
+	_, lifecycle := newLifecycleServices(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	if err := environment.NewReconciler(lifecycle, nil).ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetContainer(ctx, "ctr-resume")
+	if err != nil || got.Status != "running" {
+		t.Fatalf("resumed container=%+v err=%v", got, err)
+	}
+}
+
+func TestReconcileRunningSpecDriftMarksFailed(t *testing.T) {
+	store := openLifecycleStore(t)
+	ctx := context.Background()
+	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-drift", Name: "drift-worker", Framework: "codex", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	op := &fakeOperator{reconcileErr: environment.ErrSpecDrift}
+	_, lifecycle := newLifecycleServices(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	if err := environment.NewReconciler(lifecycle, nil).ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetContainer(ctx, "ctr-drift")
+	if err != nil || got.Status != "failed" || got.FailureReason != environment.FailureReasonSpecDrift {
+		t.Fatalf("drift container=%+v err=%v", got, err)
+	}
+}
+
+func TestReconcileMarksOrphanWithoutDeleting(t *testing.T) {
+	store := openLifecycleStore(t)
+	op := &fakeOperator{managed: []environment.ObjectRefs{{ContainerID: "ctr-orphan", Deployment: "ctr-orphan", ConfigMap: "ctr-orphan-config"}}}
+	_, lifecycle := newLifecycleServices(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	reconciler := environment.NewReconciler(lifecycle, nil)
+	if err := reconciler.ReconcileOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(op.marked) != 1 || op.marked[0].ContainerID != "ctr-orphan" {
+		t.Fatalf("marked=%+v", op.marked)
+	}
+	if err := reconciler.ReconcileOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(op.marked) != 1 {
+		t.Fatalf("orphan should be marked idempotently, marked=%+v", op.marked)
+	}
+}
+
+func TestReconcileRetriesOldFailedContainer(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "store.db")
+	store, err := storage.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	seedLifecycleImage(t, store, "codex", "ghcr.io/example/codex-worker", "baseline-v2.15")
+	ctx := context.Background()
+	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-retry", Name: "retry-worker", Framework: "codex", Status: "failed", FailureReason: environment.FailureReasonProvisionFailed}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE containers SET updated_at = datetime('now', '-2 minutes') WHERE id = 'ctr-retry'`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	op := &fakeOperator{}
+	_, lifecycle := newLifecycleServices(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	if err := environment.NewReconciler(lifecycle, nil).ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetContainer(ctx, "ctr-retry")
+	if err != nil || got.Status != "running" || got.FailureReason != "" {
+		t.Fatalf("retried container=%+v err=%v", got, err)
+	}
+	provision, _, _ := op.calls()
+	if provision != 1 {
+		t.Fatalf("provision calls=%d, want 1", provision)
+	}
+}
+
+func TestFailureAuditDeduplicatesSameReason(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "store.db")
+	store, err := storage.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	seedLifecycleImage(t, store, "codex", "ghcr.io/example/codex-worker", "baseline-v2.15")
+	if err := createFixtureContainer(store, context.Background(), &environment.Container{ID: "ctr-audit", Name: "audit-worker", Framework: "codex", Status: "creating"}); err != nil {
+		t.Fatal(err)
+	}
+	_, lifecycle := newLifecycleServices(store, &fakeOperator{}, fakeWaiter{err: context.DeadlineExceeded}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	reconciler := environment.NewReconciler(lifecycle, nil)
+	if err := reconciler.ReconcileOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ageStoreContainer(t, dbPath, "ctr-audit")
+	if err := reconciler.ReconcileOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE action = 'container.create.failed' AND target = 'container:ctr-audit'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("failure audit count=%d, want 1", count)
+	}
+}
+
+// releaseOnlyRegistrar 注册恒失败（模拟 runtime_unavailable 形成失败态）、
+// 注销可用（#88 起 Release 对任何状态先幂等 Unregister——真实 registrar 满足此契约）。
+type releaseOnlyRegistrar struct{}
+
+func (releaseOnlyRegistrar) Register(context.Context, string, environment.ObjectRefs) error {
+	return environment.ErrRuntimeUnavailable
+}
+func (releaseOnlyRegistrar) Unregister(context.Context, string) error { return nil }
+func (releaseOnlyRegistrar) Attach(string, environment.ObjectRefs) (bool, error) {
+	return false, environment.ErrRuntimeUnavailable
+}
+
+// —— #88 注册恢复轻路径 ——
+
+// completeRefs 构造完整 refs（refsComplete 判据：Complete=true）。
+func completeRefs() environment.K8sRefs {
+	return environment.K8sRefs{
+		Deployment: "ctr-x", Service: "ctr-x", ConfigMap: "ctr-x-config",
+		VolumeClaims:   map[string]string{"workspace": "ctr-x-workspace", "codex-home": "ctr-x-codex", "paseo-home": "ctr-x-paseo"},
+		IdentitySecret: "ctr-x-paseo-identity",
+		SecretRefs:     []string{"ctr-x-ipc"}, Complete: true, Source: "provisioned",
+	}
+}
+
+// ageStoreContainer 把 updated_at 拨回重试资格窗口之外（retryEligible）。
+func ageStoreContainer(t *testing.T, dbPath, id string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE containers SET updated_at = datetime('now', '-2 minutes') WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRetryRegisterLightPathRecovers failed(runtime_unavailable) + refs 完整 →
+// 只重注册（不 Provision/WaitReady），CAS 迁移 running。
+func TestRetryRegisterLightPathRecovers(t *testing.T) {
+	store := openLifecycleStore(t)
+	ctx := context.Background()
+	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-lp", Name: "lp", Framework: "codex", Status: "failed", FailureReason: environment.FailureReasonRuntimeUnavailable}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetK8sRefs(ctx, "ctr-lp", completeRefs()); err != nil {
+		t.Fatal(err)
+	}
+	op := &fakeOperator{}
+	reg := &fakeRegistrar{}
+	_, lifecycle := newLifecycleServices(store, op, fakeWaiter{}, reg, lifecycleConfig(), nil)
+
+	container, err := store.GetContainer(ctx, "ctr-lp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycle.RetryRegister(ctx, container)
+
+	got, err := store.GetContainer(ctx, "ctr-lp")
+	if err != nil || got.Status != "running" || got.FailureReason != "" {
+		t.Fatalf("轻路径恢复后 container=%+v err=%v", got, err)
+	}
+	provision, _, _ := op.calls()
+	registerCalls, unregisterCalls := reg.counts()
+	if provision != 0 || registerCalls != 1 || unregisterCalls != 0 {
+		t.Fatalf("轻路径调用形态错误: provision=%d register=%d unregister=%d", provision, registerCalls, unregisterCalls)
+	}
+}
+
+// TestRetryRegisterAbandonsWhenSuperseded released 抢先（CAS 0 行）→ 不迁移
+// 状态 + 注销通道（迟到注册不得覆盖人工动作）。
+func TestRetryRegisterAbandonsWhenSuperseded(t *testing.T) {
+	store := openLifecycleStore(t)
+	ctx := context.Background()
+	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-ab", Name: "ab", Framework: "codex", Status: "failed", FailureReason: environment.FailureReasonRuntimeUnavailable}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetK8sRefs(ctx, "ctr-ab", completeRefs()); err != nil {
+		t.Fatal(err)
+	}
+	reg := &fakeRegistrar{}
+	op := &fakeOperator{provisionObserver: func(environment.WorkerSpec) {
+		if err := store.SetContainerStatus(ctx, "ctr-ab", "released"); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	_, lifecycle := newLifecycleServices(store, op, fakeWaiter{}, reg, lifecycleConfig(), nil)
+
+	container, err := store.GetContainer(ctx, "ctr-ab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycle.RetryRegister(ctx, container)
+
+	got, err := store.GetContainer(ctx, "ctr-ab")
+	if err != nil || got.Status != "released" {
+		t.Fatalf("released 被迟到注册覆盖: %+v err=%v", got, err)
+	}
+	registerCalls, unregisterCalls := reg.counts()
+	if registerCalls != 1 || unregisterCalls != 1 {
+		t.Fatalf("abandoned 应注销通道: register=%d unregister=%d", registerCalls, unregisterCalls)
+	}
+}
+
+// TestReconcileLightPathDispatch reconciler 分派：runtime_unavailable + refs
+// 完整 → 轻路径（不 Provision）；refs 不完整 → 回落重路径（Provision 补齐）。
+func TestReconcileLightPathDispatch(t *testing.T) {
+	ctx := context.Background()
+	// seed 建 store + failed(runtime_unavailable) 容器（拨老 updated_at），返回
+	// store 与 dbPath。
+	seed := func(t *testing.T, id string, refs *environment.K8sRefs) (*storage.Store, string) {
+		t.Helper()
+		dbPath := filepath.Join(t.TempDir(), "store.db")
+		store, err := storage.Open(ctx, dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		seedLifecycleImage(t, store, "codex", "ghcr.io/example/codex-worker", "baseline-v2.15")
+		if err := createFixtureContainer(store, ctx, &environment.Container{ID: id, Name: id, Framework: "codex", Status: "failed", FailureReason: environment.FailureReasonRuntimeUnavailable}); err != nil {
+			t.Fatal(err)
+		}
+		if refs != nil {
+			if err := store.SetK8sRefs(ctx, id, *refs); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ageStoreContainer(t, dbPath, id)
+		return store, dbPath
+	}
+
+	t.Run("complete refs 走轻路径", func(t *testing.T) {
+		refs := completeRefs()
+		store, _ := seed(t, "ctr-full", &refs)
+		op := &fakeOperator{}
+		reg := &fakeRegistrar{}
+		_, lifecycle := newLifecycleServices(store, op, fakeWaiter{}, reg, lifecycleConfig(), nil)
+		if err := environment.NewReconciler(lifecycle, nil).ReconcileOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		provision, _, _ := op.calls()
+		registerCalls, _ := reg.counts()
+		if provision != 0 || registerCalls != 1 {
+			t.Fatalf("轻路径分派错误: provision=%d register=%d", provision, registerCalls)
+		}
+		got, _ := store.GetContainer(ctx, "ctr-full")
+		if got.Status != "running" {
+			t.Fatalf("轻路径未恢复 running: %+v", got)
+		}
+	})
+	t.Run("partial refs 回落重路径", func(t *testing.T) {
+		partial := completeRefs()
+		partial.Complete = false
+		store, _ := seed(t, "ctr-partial", &partial)
+		op := &fakeOperator{}
+		reg := &fakeRegistrar{}
+		_, lifecycle := newLifecycleServices(store, op, fakeWaiter{}, reg, lifecycleConfig(), nil)
+		if err := environment.NewReconciler(lifecycle, nil).ReconcileOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		provision, _, _ := op.calls()
+		if provision != 1 {
+			t.Fatalf("partial refs 应回落重路径（Provision 补齐）: provision=%d", provision)
+		}
+		got, _ := store.GetContainer(ctx, "ctr-partial")
+		if got.Status != "running" {
+			t.Fatalf("重路径未恢复 running: %+v", got)
+		}
+	})
+}
+
+// errorTokenSource 可注入 Delete 失败的 TokenSource（F1 测试）。
+type errorTokenSource struct{ delErr error }
+
+func (e *errorTokenSource) GetOrCreate(context.Context, string) (string, error) { return "tok", nil }
+func (e *errorTokenSource) Get(context.Context, string) (string, error)         { return "tok", nil }
+func (e *errorTokenSource) Delete(context.Context, string) error                { return e.delErr }
+func (e *errorTokenSource) Watch(string, func()) func()                         { return func() {} }
+
+// TestManagerRegistrarSecretCleanupFailure owned Secret 清理失败显式上抛
+// （不吞——吞错会让 Secret 永久遗留且无重试路径，review #90 F1）。
+func TestManagerRegistrarSecretCleanupFailure(t *testing.T) {
+	logger := slog.Default()
+	mgr := workerops.NewManager(logger, &errorTokenSource{delErr: errors.New("api down")})
+	reg := workerops.NewManagerRegistrar(mgr, &errorTokenSource{delErr: errors.New("api down")}, "agents", "", logger)
+	if err := reg.Unregister(context.Background(), "ctr-x"); err == nil {
+		t.Fatal("Secret 清理失败应显式上抛（不吞）")
+	}
+	okReg := workerops.NewManagerRegistrar(mgr, &errorTokenSource{}, "agents", "", logger)
+	if err := okReg.Unregister(context.Background(), "ctr-x"); err != nil {
+		t.Fatalf("清理成功路径不应报错: %v", err)
+	}
+}
+
+// TestReleaseRetriesOwnedSecretCleanup 清理失败 → Release 失败且不标记
+// released；清理恢复后重复 DELETE 收敛（可重试路径）。
+func TestReleaseRetriesOwnedSecretCleanup(t *testing.T) {
+	store := openLifecycleStore(t)
+	ctx := context.Background()
+	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-sec", Name: "sec", Framework: "codex", Status: "failed", FailureReason: environment.FailureReasonRuntimeUnavailable}); err != nil {
+		t.Fatal(err)
+	}
+	reg := &fakeRegistrar{err: errors.New("清理 owned ipc secret: api down")}
+	_, lifecycle := newLifecycleServices(store, &fakeOperator{}, fakeWaiter{}, reg, lifecycleConfig(), nil)
+
+	if err := lifecycle.Release(ctx, "ctr-sec"); err == nil {
+		t.Fatal("Secret 清理失败时 Release 不应报告成功")
+	}
+	got, err := store.GetContainer(ctx, "ctr-sec")
+	if err != nil || got.Status == "released" {
+		t.Fatalf("清理失败时不应标记 released: %+v err=%v", got, err)
+	}
+
+	reg.mu.Lock()
+	reg.err = nil
+	reg.mu.Unlock()
+	if err := lifecycle.Release(ctx, "ctr-sec"); err != nil {
+		t.Fatalf("清理恢复后重试 Release: %v", err)
+	}
+	got, err = store.GetContainer(ctx, "ctr-sec")
+	if err != nil || got.Status != "released" {
+		t.Fatalf("重试后应 released: %+v err=%v", got, err)
+	}
+	if _, unregisterCalls := reg.counts(); unregisterCalls != 2 {
+		t.Fatalf("unregister 调用 = %d，应为 2（重试清理）", unregisterCalls)
+	}
+}
+
+// —— #91：纳管登记与拨号模板 ——
+
+type fakeInspector struct {
+	spec environment.WorkerSpec
+	err  error
+}
+
+func (f *fakeInspector) InspectWorker(context.Context, string) (environment.WorkerSpec, error) {
+	return f.spec, f.err
+}
+
+type fakeTokenEnsurer struct {
+	calls int
+	err   error
+}
+
+func (f *fakeTokenEnsurer) GetIPCToken(context.Context, string) (string, error) {
+	f.calls++
+	return "tok", f.err
+}
+
+func adoptSpec() environment.WorkerSpec {
+	return environment.WorkerSpec{
+		ContainerID: "ctr-live", Name: "live-worker", Framework: "codex", Namespace: "agents",
+		Image:       environment.ImageSpec{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v2.15"},
+		AgentImages: map[string]environment.ImageSpec{"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v2.15"}},
+		Resources:   environment.ResourceSpec{Requests: environment.ResourceValues{CPU: "500m", Memory: "1Gi"}, Limits: environment.ResourceValues{CPU: "2", Memory: "4Gi"}},
+		Config:      environment.ConfigProjection{DesiredConfigJSON: `{"revision":7}`},
+	}
+}
+
+// TestReconcilerVisitsReleasedWithZeroReplicas released 容器参与 reconcile
+// （#117）：workerSpec 推导 replicas=0 参与对拍（Scale 0 断链自愈）；对象缺失
+// 只跳过，不打 failed（released→failed 不在白名单）。
+func TestReconcilerVisitsReleasedWithZeroReplicas(t *testing.T) {
+	store := openLifecycleStore(t)
+	ctx := context.Background()
+	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-rel", Name: "rel-worker", Framework: "codex", Status: "released"}); err != nil {
+		t.Fatal(err)
+	}
+	op := &fakeOperator{}
+	_, lifecycle := newLifecycleServices(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	r := environment.NewReconciler(lifecycle, nil)
+	if err := r.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	spec := op.lastProvisionSpec()
+	if spec == nil || spec.ContainerID != "ctr-rel" || spec.Replicas == nil || *spec.Replicas != 0 {
+		t.Fatalf("released 期望以 replicas=0 参与对拍，got %+v", spec)
+	}
+
+	// 对象缺失（ErrObjectNotFound）：跳过且保持 released
+	op2 := &fakeOperator{reconcileErr: environment.ErrObjectNotFound}
+	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-rel2", Name: "rel2-worker", Framework: "codex", Status: "released"}); err != nil {
+		t.Fatal(err)
+	}
+	_, lifecycle2 := newLifecycleServices(store, op2, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	if err := environment.NewReconciler(lifecycle2, nil).ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetContainer(ctx, "ctr-rel2")
+	if err != nil || got.Status != "released" {
+		t.Fatalf("对象缺失的 released 容器应保持 released（不打 failed），got=%+v err=%v", got, err)
+	}
+}
+
+func (f *fakeOperator) ReconcileConfig(ctx context.Context, spec environment.WorkerSpec) (environment.ReconcileResult, error) {
+	return f.Reconcile(ctx, spec)
+}
+
+const (
+	validResourcesJSON   = `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"1","memory":"1Gi"}}`
+	invalidResourcesJSON = `{"requests":{"cpu":"1"},"foo":"bar"}`
+)
+
+// injectStoredResources 绕过 CreateContainer 入口校验，直接写入非法 resources_json（临时测试库）。
+func injectStoredResources(t *testing.T, dbPath, id, raw string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE containers SET resources_json = ? WHERE id = ?`, raw, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 非空非法 resources_json 必须返回保留原因的错误且不产出 spec；空值保持缺省零资源。
+func TestWorkerSpecResourcesFailClosed(t *testing.T) {
+	ctx := context.Background()
+	op := &fakeOperator{}
+	_, lifecycle := newLifecycleServices(openLifecycleStore(t), op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	render := func(raw string) (environment.WorkerSpec, error) {
+		op.mu.Lock()
+		op.lastSpec = nil
+		op.mu.Unlock()
+		err := lifecycle.Reconcile(ctx, environment.Container{ID: "ctr-res", Name: "res", Framework: "codex", Status: "running", ConfigJSON: `{}`, ResourcesJSON: raw, K8sRefsJSON: fixtureTargetJSON(t)})
+		if err != nil {
+			return environment.WorkerSpec{}, err
+		}
+		return *op.lastProvisionSpec(), nil
+	}
+	if _, err := render(`{"requests":`); !errors.Is(err, apperr.ErrInvalid) {
+		t.Fatalf("syntax error cause not preserved: %v", err)
+	}
+	for _, raw := range []string{`{"requests":`, invalidResourcesJSON} {
+		if spec, err := render(raw); err == nil || spec.ContainerID != "" {
+			t.Fatalf("invalid %s produced spec=%+v err=%v", raw, spec, err)
+		}
+	}
+	if spec, err := render(""); err != nil || spec.Resources != (environment.ResourceSpec{}) {
+		t.Fatalf("empty default: resources=%+v err=%v", spec.Resources, err)
+	}
+	spec, err := render(validResourcesJSON)
+	want := environment.ResourceSpec{Requests: environment.ResourceValues{CPU: "250m", Memory: "512Mi"}, Limits: environment.ResourceValues{CPU: "1", Memory: "1Gi"}}
+	if err != nil || spec.Resources != want {
+		t.Fatalf("valid resources: %+v err=%v", spec.Resources, err)
+	}
+}
+
+// 非法存储资源在每条供给/对拍入口都必须于 workerSpec 失败：不进入 operator（无 Provision、
+// Resume、Reconcile、Scale）、不注册 runtime；失败沿用既有 fail 通道，running/released 保持。
+func TestInvalidStoredResourcesStopEverySupplyPath(t *testing.T) {
+	reconcileRun := func(ctx context.Context, _ *controlplane.Creator, lifecycle *environment.Service, _ *storage.Store, _ string) error {
+		return environment.NewReconciler(lifecycle, nil).ReconcileOnce(ctx)
+	}
+	registerRun := func(ctx context.Context, _ *controlplane.Creator, lifecycle *environment.Service, s *storage.Store, id string) error {
+		container, err := s.GetContainer(ctx, id)
+		if err != nil {
+			return err
+		}
+		lifecycle.RetryRegister(ctx, container)
+		return nil
+	}
+	wakeRun := func(ctx context.Context, _ *controlplane.Creator, lifecycle *environment.Service, _ *storage.Store, id string) error {
+		if _, err := lifecycle.RequestWake(ctx, id); err != nil {
+			return err
+		}
+		return environment.NewReconciler(lifecycle, nil).ReconcileOnce(ctx)
+	}
+	activateRun := func(ctx context.Context, c *controlplane.Creator, _ *environment.Service, s *storage.Store, id string) error {
+		const operation = "invalid-resources"
+		if err := c.ActivateCatalogProfile(ctx, id, "prof-a", operation); err != nil {
+			return err
+		}
+		deadline := time.After(2 * time.Second)
+		for {
+			record, found, err := s.LatestCatalogActivationByOperation(ctx, id, operation)
+			if err != nil {
+				return err
+			}
+			if found && record.Action != "container.catalog.accepted" {
+				if record.Action != "container.catalog.failed" {
+					t.Fatalf("invalid resources activation outcome=%+v", record)
+				}
+				return nil
+			}
+			select {
+			case <-deadline:
+				t.Fatal("catalog activation did not finish")
+				return nil
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	provisionFailed := environment.FailureReasonProvisionFailed
+	cases := []struct {
+		name       string
+		status     string
+		reason     string
+		refs       bool
+		run        func(context.Context, *controlplane.Creator, *environment.Service, *storage.Store, string) error
+		wantStatus string
+		wantReason string
+	}{
+		{name: "provision fresh", status: "creating", run: reconcileRun, wantStatus: "failed", wantReason: provisionFailed},
+		{name: "provision retained", status: "creating", refs: true, run: reconcileRun, wantStatus: "failed", wantReason: provisionFailed},
+		{name: "failed retry", status: "failed", reason: provisionFailed, run: reconcileRun, wantStatus: "failed", wantReason: provisionFailed},
+		{name: "register light path", status: "failed", reason: environment.FailureReasonRuntimeUnavailable, refs: true, run: registerRun, wantStatus: "failed", wantReason: provisionFailed},
+		{name: "reconcile running", status: "running", refs: true, run: reconcileRun, wantStatus: "running"},
+		{name: "reconcile released", status: "released", refs: true, run: reconcileRun, wantStatus: "released"},
+		{name: "wake then reconcile", status: "released", refs: true, run: wakeRun, wantStatus: "failed", wantReason: provisionFailed},
+		{name: "catalog activation", status: "running", refs: true, run: activateRun, wantStatus: "running"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store, dbPath := openLifecycleStorePath(t)
+			const id = "ctr-inv"
+			if err := createFixtureContainer(store, ctx, &environment.Container{ID: id, Name: "inv", Framework: "codex", Status: tc.status, FailureReason: tc.reason, ResourcesJSON: validResourcesJSON}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.refs {
+				if err := store.SetK8sRefs(ctx, id, completeRefs()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			injectStoredResources(t, dbPath, id, invalidResourcesJSON)
+			if tc.status == "failed" {
+				ageStoreContainer(t, dbPath, id)
+			}
+			seedProfile(t, store, "prof-a")
+			op := &fakeOperator{}
+			reg := &fakeRegistrar{}
+			creator, lifecycle := newLifecycleServices(store, op, fakeWaiter{}, reg, lifecycleConfig(), nil)
+			if err := tc.run(ctx, creator, lifecycle, store, id); err != nil {
+				t.Fatalf("run err=%v", err)
+			}
+			got, err := store.GetContainer(ctx, id)
+			if err != nil || got.Status != tc.wantStatus || got.FailureReason != tc.wantReason {
+				t.Fatalf("container=%+v err=%v, want status=%s reason=%q", got, err, tc.wantStatus, tc.wantReason)
+			}
+			if provision, _, _ := op.calls(); provision != 0 || op.resumeCalls != 0 {
+				t.Fatalf("operator entered: provision=%d resume=%d", provision, op.resumeCalls)
+			}
+			if scaleCalls, _, _ := op.scaleStats(); scaleCalls != 0 {
+				t.Fatalf("scale entered: %d", scaleCalls)
+			}
+			if registered, _ := reg.counts(); registered != 0 {
+				t.Fatalf("runtime registered %d times", registered)
+			}
+		})
+	}
+}

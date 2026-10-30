@@ -1,4 +1,4 @@
-package environment
+package environment_test
 
 import (
 	"context"
@@ -8,12 +8,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lorelum/agent-platform/internal/storage"
+	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
 )
 
-type registryFunc func(context.Context, string) (Image, error)
+type registryFunc func(context.Context, string) (taskenv.Image, error)
 
-func (f registryFunc) Inspect(ctx context.Context, ref string) (Image, error) { return f(ctx, ref) }
+func (f registryFunc) Inspect(ctx context.Context, ref string) (taskenv.Image, error) {
+	return f(ctx, ref)
+}
 
 type probeFunc func(context.Context, string, string, string) error
 
@@ -21,14 +24,14 @@ func (f probeFunc) ProbeEnvironment(ctx context.Context, ns, image, rt string) e
 	return f(ctx, ns, image, rt)
 }
 
-func admissionStore(t *testing.T) *storage.Store {
+func admissionStore(t *testing.T) *sqlite.Store {
 	t.Helper()
-	s, err := storage.Open(t.Context(), filepath.Join(t.TempDir(), "environments.db"))
+	s, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "environments.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	if err := s.CreateFrameworkImage(t.Context(), &storage.FrameworkImage{Framework: "pi", Repository: "ghcr.io/platform/pi-runtime", Tag: "baseline-v3.0"}); err != nil {
+	if err := s.CreateFrameworkImage(t.Context(), &taskenv.FrameworkImage{Framework: "pi", Repository: "ghcr.io/platform/pi-runtime", Tag: "baseline-v3.0"}); err != nil {
 		t.Fatal(err)
 	}
 	return s
@@ -38,11 +41,11 @@ func digestImage(id string) string { return "ghcr.io/tasks/env@sha256:" + string
 func TestRegistrationCombinationAndImmutableSnapshot(t *testing.T) {
 	store := admissionStore(t)
 	rt := digestImage("a")
-	registry := registryFunc(func(_ context.Context, ref string) (Image, error) {
+	registry := registryFunc(func(_ context.Context, ref string) (taskenv.Image, error) {
 		if strings.Contains(ref, ":baseline-") {
 			ref = rt
 		}
-		return Image{Reference: ref, OS: "linux", Architecture: "amd64"}, nil
+		return taskenv.Image{Reference: ref, OS: "linux", Architecture: "amd64"}, nil
 	})
 	probes := 0
 	failure := false
@@ -52,12 +55,12 @@ func TestRegistrationCombinationAndImmutableSnapshot(t *testing.T) {
 			t.Fatal("wrong admission snapshot")
 		}
 		if failure {
-			return reject("ENVIRONMENT_BASH_UNAVAILABLE", "missing bash")
+			return probeFailure("ENVIRONMENT_BASH_UNAVAILABLE", "missing bash")
 		}
 		return nil
 	})
-	service := New(store, registry, probe, "admission", []string{"ghcr.io/tasks/"})
-	e := storage.Environment{Name: "task", Image: digestImage("1"), Dependencies: []storage.DependencyMapping{{From: "/opt/deps", To: "app/node_modules"}}}
+	service := taskenv.New(store, registry, probe, "admission", []string{"ghcr.io/tasks/"})
+	e := taskenv.Environment{Name: "task", Image: digestImage("1"), Dependencies: []taskenv.DependencyMapping{{From: "/opt/deps", To: "app/node_modules"}}}
 	first, err := service.Register(t.Context(), e, false)
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +98,7 @@ func TestRegistrationCombinationAndImmutableSnapshot(t *testing.T) {
 	}
 	rt = digestImage("b")
 	_, _, err = service.Resolve(t.Context(), "task")
-	var rejected *AdmissionError
+	var rejected *taskenv.AdmissionError
 	if !errors.As(err, &rejected) || rejected.Code != "ENVIRONMENT_NOT_ADMITTED" {
 		t.Fatalf("new runtime reused old admission: %v", err)
 	}
@@ -109,16 +112,16 @@ func TestRegistrationCombinationAndImmutableSnapshot(t *testing.T) {
 }
 
 func TestRegistrationValidationNeverCallsExternalDependencies(t *testing.T) {
-	service := New(nil, registryFunc(func(context.Context, string) (Image, error) {
+	service := taskenv.New(nil, registryFunc(func(context.Context, string) (taskenv.Image, error) {
 		t.Fatal("registry called for invalid input")
-		return Image{}, nil
+		return taskenv.Image{}, nil
 	}), nil, "admission", []string{"ghcr.io/tasks/"})
-	for _, e := range []storage.Environment{
+	for _, e := range []taskenv.Environment{
 		{Name: "task", Image: "ghcr.io/tasks/env:latest"},
 		{Name: "task", Image: "ghcr.io/tasks-evil/env@sha256:" + strings.Repeat("1", 64)},
-		{Name: "task", Image: digestImage("1"), Dependencies: []storage.DependencyMapping{{From: "relative", To: "app"}}},
-		{Name: "task", Image: digestImage("1"), Dependencies: []storage.DependencyMapping{{From: "/opt/deps", To: "../escape"}}},
-		{Name: "task", Image: digestImage("1"), Dependencies: []storage.DependencyMapping{{From: "/opt/deps", To: "app"}, {From: "/other", To: "app/lib"}}},
+		{Name: "task", Image: digestImage("1"), Dependencies: []taskenv.DependencyMapping{{From: "relative", To: "app"}}},
+		{Name: "task", Image: digestImage("1"), Dependencies: []taskenv.DependencyMapping{{From: "/opt/deps", To: "../escape"}}},
+		{Name: "task", Image: digestImage("1"), Dependencies: []taskenv.DependencyMapping{{From: "/opt/deps", To: "app"}, {From: "/other", To: "app/lib"}}},
 	} {
 		if _, err := service.Register(t.Context(), e, false); err == nil {
 			t.Fatalf("invalid registration accepted: %+v", e)
@@ -128,17 +131,17 @@ func TestRegistrationValidationNeverCallsExternalDependencies(t *testing.T) {
 
 func TestPlatformRejectedBeforeProbeAndRecorded(t *testing.T) {
 	store := admissionStore(t)
-	service := New(store, registryFunc(func(_ context.Context, ref string) (Image, error) {
+	service := taskenv.New(store, registryFunc(func(_ context.Context, ref string) (taskenv.Image, error) {
 		if strings.Contains(ref, ":baseline-") {
-			return Image{Reference: digestImage("a"), OS: "linux", Architecture: "amd64"}, nil
+			return taskenv.Image{Reference: digestImage("a"), OS: "linux", Architecture: "amd64"}, nil
 		}
-		return Image{Reference: ref, OS: "linux", Architecture: "arm64"}, nil
+		return taskenv.Image{Reference: ref, OS: "linux", Architecture: "arm64"}, nil
 	}), probeFunc(func(context.Context, string, string, string) error {
 		t.Fatal("unsupported platform created probe")
 		return nil
 	}), "admission", []string{"ghcr.io/tasks/"})
-	_, err := service.Register(t.Context(), storage.Environment{Name: "task", Image: digestImage("1")}, false)
-	var rejected *AdmissionError
+	_, err := service.Register(t.Context(), taskenv.Environment{Name: "task", Image: digestImage("1")}, false)
+	var rejected *taskenv.AdmissionError
 	if !errors.As(err, &rejected) || rejected.Code != "ENVIRONMENT_PLATFORM_UNSUPPORTED" {
 		t.Fatalf("platform rejection: %v", err)
 	}
@@ -150,12 +153,12 @@ func TestPlatformRejectedBeforeProbeAndRecorded(t *testing.T) {
 
 func TestRegistryPrefixConfiguration(t *testing.T) {
 	for _, prefix := range []string{"ghcr.io/", "ghcr.io/tasks/", "registry.example:5000/tasks/"} {
-		if err := ValidatePrefixes([]string{prefix}); err != nil {
+		if err := taskenv.ValidatePrefixes([]string{prefix}); err != nil {
 			t.Fatalf("valid prefix %q: %v", prefix, err)
 		}
 	}
 	for _, prefix := range []string{"ghcr.io/tasks", "https://ghcr.io/tasks/", "ghcr.io/tasks/../", "", "relative/"} {
-		if err := ValidatePrefixes([]string{prefix}); err == nil {
+		if err := taskenv.ValidatePrefixes([]string{prefix}); err == nil {
 			t.Fatalf("invalid prefix %q", prefix)
 		}
 	}
@@ -167,8 +170,8 @@ func TestProbeFailureInvalidatesPreviouslyAdmittedCombination(t *testing.T) {
 		err    error
 		reason string
 	}{
-		{"unavailable", reject("ENVIRONMENT_ADMISSION_UNAVAILABLE", "policy unavailable"), "ENVIRONMENT_ADMISSION_UNAVAILABLE"},
-		{"timeout", reject("ENVIRONMENT_ADMISSION_TIMEOUT", "probe timed out"), "ENVIRONMENT_ADMISSION_TIMEOUT"},
+		{"unavailable", probeFailure("ENVIRONMENT_ADMISSION_UNAVAILABLE", "policy unavailable"), "ENVIRONMENT_ADMISSION_UNAVAILABLE"},
+		{"timeout", probeFailure("ENVIRONMENT_ADMISSION_TIMEOUT", "probe timed out"), "ENVIRONMENT_ADMISSION_TIMEOUT"},
 		{"canceled", context.Canceled, "ENVIRONMENT_ADMISSION_FAILED"},
 		{"infrastructure", errors.New("apiserver unavailable"), "ENVIRONMENT_ADMISSION_FAILED"},
 	} {
@@ -180,29 +183,29 @@ func TestProbeFailureInvalidatesPreviouslyAdmittedCombination(t *testing.T) {
 			t.Run(operation+"/"+tc.name, func(t *testing.T) {
 				store := admissionStore(t)
 				runtimeImage := digestImage("a")
-				registry := registryFunc(func(_ context.Context, ref string) (Image, error) {
+				registry := registryFunc(func(_ context.Context, ref string) (taskenv.Image, error) {
 					if strings.Contains(ref, ":baseline-") {
 						ref = runtimeImage
 					}
-					return Image{Reference: ref, OS: "linux", Architecture: "amd64"}, nil
+					return taskenv.Image{Reference: ref, OS: "linux", Architecture: "amd64"}, nil
 				})
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				var failure error
-				service := New(store, registry, probeFunc(func(ctx context.Context, _, _, _ string) error {
+				service := taskenv.New(store, registry, probeFunc(func(ctx context.Context, _, _, _ string) error {
 					if errors.Is(failure, context.Canceled) {
 						cancel()
 						return ctx.Err()
 					}
 					return failure
 				}), "admission", []string{"ghcr.io/tasks/"})
-				original := storage.Environment{Name: "task", Image: digestImage("1"), Dependencies: []storage.DependencyMapping{{From: "/opt/deps", To: "app/node_modules"}}}
+				original := taskenv.Environment{Name: "task", Image: digestImage("1"), Dependencies: []taskenv.DependencyMapping{{From: "/opt/deps", To: "app/node_modules"}}}
 				if _, err := service.Register(t.Context(), original, false); err != nil {
 					t.Fatal(err)
 				}
 				candidate := original
 				if !force {
-					candidate.Dependencies = []storage.DependencyMapping{{From: "/other/deps", To: "app/node_modules"}}
+					candidate.Dependencies = []taskenv.DependencyMapping{{From: "/other/deps", To: "app/node_modules"}}
 				}
 				failure = tc.err
 				if _, err := service.Register(ctx, candidate, force); !errors.Is(err, tc.err) {
@@ -217,7 +220,7 @@ func TestProbeFailureInvalidatesPreviouslyAdmittedCombination(t *testing.T) {
 					t.Fatalf("failed probe changed registration: %+v %v", current, err)
 				}
 				_, _, err = service.Resolve(t.Context(), original.Name)
-				var rejected *AdmissionError
+				var rejected *taskenv.AdmissionError
 				if !errors.As(err, &rejected) || rejected.Code != "ENVIRONMENT_NOT_ADMITTED" {
 					t.Fatalf("failed combination still resolves: %v", err)
 				}
@@ -234,23 +237,23 @@ func TestProbeFailureInvalidatesPreviouslyAdmittedCombination(t *testing.T) {
 }
 
 func TestPreProbeFailurePreservesAdmission(t *testing.T) {
-	for _, stage := range []string{"validation", "runtime", "metadata", "queue"} {
+	for _, stage := range []string{"validation", "runtime", "metadata"} {
 		t.Run(stage, func(t *testing.T) {
 			store := admissionStore(t)
 			failing := false
-			registry := registryFunc(func(_ context.Context, ref string) (Image, error) {
+			registry := registryFunc(func(_ context.Context, ref string) (taskenv.Image, error) {
 				isRuntime := strings.Contains(ref, ":baseline-")
 				if failing && ((stage == "runtime" && isRuntime) || (stage == "metadata" && !isRuntime)) {
-					return Image{}, errors.New("registry unavailable")
+					return taskenv.Image{}, errors.New("registry unavailable")
 				}
 				if isRuntime {
 					ref = digestImage("a")
 				}
-				return Image{Reference: ref, OS: "linux", Architecture: "amd64"}, nil
+				return taskenv.Image{Reference: ref, OS: "linux", Architecture: "amd64"}, nil
 			})
 			probes := 0
-			service := New(store, registry, probeFunc(func(context.Context, string, string, string) error { probes++; return nil }), "admission", []string{"ghcr.io/tasks/"})
-			e := storage.Environment{Name: "task", Image: digestImage("1")}
+			service := taskenv.New(store, registry, probeFunc(func(context.Context, string, string, string) error { probes++; return nil }), "admission", []string{"ghcr.io/tasks/"})
+			e := taskenv.Environment{Name: "task", Image: digestImage("1")}
 			if _, err := service.Register(t.Context(), e, false); err != nil {
 				t.Fatal(err)
 			}
@@ -261,11 +264,6 @@ func TestPreProbeFailurePreservesAdmission(t *testing.T) {
 			if stage == "validation" {
 				e.Image = "invalid"
 				force = false
-			}
-			if stage == "queue" {
-				service.gate <- struct{}{}
-				defer func() { <-service.gate }()
-				cancel()
 			}
 			if _, err := service.Register(ctx, e, force); err == nil {
 				t.Fatal("pre-probe failure accepted")
@@ -282,5 +280,53 @@ func TestPreProbeFailurePreservesAdmission(t *testing.T) {
 				t.Fatalf("previous admission no longer resolves: %v", err)
 			}
 		})
+	}
+}
+
+func probeFailure(code, message string) error {
+	return &taskenv.AdmissionError{Code: code, Err: errors.New(message)}
+}
+
+func TestCanceledQueuedAdmissionPreservesPreviousResult(t *testing.T) {
+	store := admissionStore(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	hold := false
+	service := taskenv.New(store, registryFunc(func(_ context.Context, ref string) (taskenv.Image, error) {
+		if strings.Contains(ref, ":baseline-") {
+			ref = digestImage("a")
+		}
+		return taskenv.Image{Reference: ref, OS: "linux", Architecture: "amd64"}, nil
+	}), probeFunc(func(context.Context, string, string, string) error {
+		if hold {
+			close(entered)
+			<-release
+		}
+		return nil
+	}), "admission", []string{"ghcr.io/tasks/"})
+	e := taskenv.Environment{Name: "task", Image: digestImage("1")}
+	if _, err := service.Register(t.Context(), e, false); err != nil {
+		t.Fatal(err)
+	}
+	hold = true
+	finished := make(chan error, 1)
+	go func() {
+		_, err := service.Register(t.Context(), e, true)
+		finished <- err
+	}()
+	<-entered
+	defer func() {
+		close(release)
+		if err := <-finished; err != nil {
+			t.Errorf("active admission failed: %v", err)
+		}
+	}()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := service.Register(ctx, e, true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("queued cancellation: %v", err)
+	}
+	admission, err := store.GetEnvironmentAdmission(t.Context(), e.Image, digestImage("a"))
+	if err != nil || !admission.Passed {
+		t.Fatalf("canceled queue changed admission: %+v %v", admission, err)
 	}
 }

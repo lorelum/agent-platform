@@ -26,7 +26,7 @@ def main():
         return subprocess.run(command, cwd=repo, check=True, timeout=timeout, **kwargs)
 
     try:
-        run("go", "test", "-c", "-o", str(scratch / "http.test"), "./internal/http",
+        run("go", "test", "-c", "-o", str(scratch / "http.test"), "./internal/adapters/httpapi",
             env={**os.environ, "GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "0"})
         (scratch / "Dockerfile").write_text(
             f"FROM {args.codex} AS codex\nFROM {args.omp} AS omp\nFROM {args.base}\n"

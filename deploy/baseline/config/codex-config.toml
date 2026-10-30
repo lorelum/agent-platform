@@ -1,4 +1,4 @@
-# Codex 初始配置模板：本目录 → internal/k8s/defaults/ embed 副本
+# Codex 初始配置模板：本目录 → internal/native/codex/defaults/ embed 副本
 # → per-worker ConfigMap。启动时复制到 /root/.codex/config.toml（PVC），
 # 旧平台符号链接迁移为普通文件；之后由用户维护，重启不覆盖。
 # 改本文件须同步 embed 副本；reconcile 维护 ConfigMap 模板，

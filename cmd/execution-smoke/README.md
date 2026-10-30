@@ -2,7 +2,7 @@
 
 一次命令提交一个 execution，轮询至终止，取回产物并校验 SHA-256，输出 Pi 最后一条 assistant 文本。
 
-- 只调用公开契约 `/v1/executions*`（`openapi/openapi.yaml`），标准库实现，不引用平台内部包（`go test` 含依赖检查）。
+- 只调用公开契约 `/v1/executions*`（`contracts/http/control-plane.yaml`），标准库实现，不引用平台内部包（`go test` 含依赖检查）。
 - 只使用执行凭据 `AP_EXECUTION_TOKEN`（仅环境变量）；不读取管理 token，不接触上游 key。
 - 不重试、不持久化、无批量；幂等键每次运行随机生成。
 

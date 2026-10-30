@@ -19,7 +19,7 @@ import (
 // 外壳重读重判一次，仍冲突返回 409。创建/改名的标识占用检查基于最新字段，
 // 编辑时未提交的字段也从最新 Secret 保留，避免覆盖并发凭据轮换。
 
-// UpstreamGroupView 是预置组的非敏感视图（openapi/gateway.yaml UpstreamGroupView）。
+// UpstreamGroupView 是预置组的非敏感视图（contracts/http/gateway.yaml UpstreamGroupView）。
 type UpstreamGroupView struct {
 	Alias          string `json:"alias"`
 	BaseURL        string `json:"baseURL"`
@@ -54,7 +54,7 @@ func (s *Store) rvWrite(ctx context.Context, op func(fields map[string][]byte, r
 }
 
 // aliasFromPresetBaseURLKey 从组 baseURL 键名解析别名；非组键或形状不合规返回空串。
-// 与 control-plane 侧 internal/k8s/upstream.go 同一规则，两侧各自测试钉住
+// 与 control-plane 侧 adapters/kubernetes/upstream.go 同一规则，两侧各自测试钉住
 // （不共享包是为守住 ADR 0003 的 stdlib-only 依赖闭包）。
 func aliasFromPresetBaseURLKey(key string) string {
 	if !strings.HasPrefix(key, presetBaseURLPrefix) || !strings.HasSuffix(key, presetBaseURLSuffix) {
