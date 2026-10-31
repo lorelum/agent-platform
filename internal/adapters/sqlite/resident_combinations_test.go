@@ -229,7 +229,7 @@ func TestLegacyFactsRequireExplicitMaintenanceSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: "old", Name: "old", Framework: "codex", Status: "released", K8sRefsJSON: string(raw)}}); err != nil {
+	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "old", Name: "old", Framework: "codex", Status: "released", K8sRefsJSON: string(raw)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.AcceptResidentUpdate(ctx, "old", "ordinary", 0, false, nil); !errors.Is(err, apperr.ErrConflict) {

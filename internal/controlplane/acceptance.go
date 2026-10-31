@@ -8,11 +8,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/environment"
 )
 
-type RegisterEnvironmentInput struct {
-	Container environment.Container
-	OMPConfig *agentconfig.AppliedOMPInput
-}
-
 type CreateEnvironmentInput struct {
 	Container           environment.Container
 	ResidentAgents      []string

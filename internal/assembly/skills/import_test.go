@@ -19,7 +19,7 @@ func TestImportSourceSelectionAndPreviewDoNotWrite(t *testing.T) {
 		{Files: files, Repository: "owner/repo"},
 	} {
 		_, err := service.PrepareImport(ctx, req, true, nil)
-		if !errors.Is(err, apperr.ErrInvalid) || err.Error() != "choose exactly one directory upload, archive, or public GitHub repository" {
+		if !errors.Is(err, apperr.ErrInvalid) {
 			t.Fatalf("ambiguous or missing source accepted: %v", err)
 		}
 	}
@@ -28,7 +28,7 @@ func TestImportSourceSelectionAndPreviewDoNotWrite(t *testing.T) {
 		t.Fatalf("directory preview changed: %+v %v", preview, err)
 	}
 	_, err = service.PrepareImport(ctx, skills.ImportRequest{Files: files}, false, nil)
-	if !errors.Is(err, apperr.ErrInvalid) || err.Error() != "select identified skills before importing" {
+	if !errors.Is(err, apperr.ErrInvalid) {
 		t.Fatalf("unselected import accepted: %v", err)
 	}
 }

@@ -94,43 +94,6 @@ func mapStorageError(op string, err error) error {
 	return fmt.Errorf("%s: %w", op, err)
 }
 
-// CreateContainer 创建容器登记。
-func (s *Store) CreateContainer(ctx context.Context, input *controlplane.RegisterEnvironmentInput) error {
-	if input == nil {
-		return errors.New("storage: nil container")
-	}
-	c := &input.Container
-	if err := environment.PrepareContainer(c, false); err != nil {
-		return err
-	}
-	if err := agentconfig.ValidateAppliedOMP(input.OMPConfig); err != nil {
-		return err
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin create container: %w", err)
-	}
-	defer tx.Rollback()
-	if c.Framework != "codex" {
-		if err := requireFrameworkImage(ctx, tx, c.Framework); err != nil {
-			return err
-		}
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO containers
-        (id, name, framework, status, failure_reason, resources_json, catalog_profile_id, config_json, desired_revision, k8s_refs_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.Name, c.Framework, c.Status, nullableString(c.FailureReason), nullableString(c.ResourcesJSON), nullableString(c.CatalogProfileID), nullableString(c.ConfigJSON), c.DesiredRevision, nullableString(c.K8sRefsJSON))
-	if err != nil {
-		return mapStorageError("create container", err)
-	}
-	if err := pinAppliedOMP(ctx, tx, c.ID, input.OMPConfig); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit create container: %w", err)
-	}
-	return nil
-}
-
 // CreateContainerIdempotent 原子登记容器并持久化 Idempotency-Key 关系。
 // 返回 existing=true 表示这是同一请求的幂等重放。maxActive <= 0 表示不限制。
 func (s *Store) CreateContainerIdempotent(ctx context.Context, input *controlplane.CreateEnvironmentInput, idempotencyKey, requestHash string, maxActive int) (existing environment.Container, replay bool, err error) {
@@ -771,10 +734,29 @@ func (s *Store) RegisterEnvironment(ctx context.Context, container *environment.
 	if container == nil {
 		return errors.New("storage: nil container")
 	}
-	input := controlplane.RegisterEnvironmentInput{Container: *container}
-	if err := s.CreateContainer(ctx, &input); err != nil {
+	c := *container
+	if err := environment.PrepareContainer(&c, false); err != nil {
 		return err
 	}
-	*container = input.Container
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin create container: %w", err)
+	}
+	defer tx.Rollback()
+	if c.Framework != "codex" {
+		if err := requireFrameworkImage(ctx, tx, c.Framework); err != nil {
+			return err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO containers
+        (id, name, framework, status, failure_reason, resources_json, catalog_profile_id, config_json, desired_revision, k8s_refs_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.Name, c.Framework, c.Status, nullableString(c.FailureReason), nullableString(c.ResourcesJSON), nullableString(c.CatalogProfileID), nullableString(c.ConfigJSON), c.DesiredRevision, nullableString(c.K8sRefsJSON))
+	if err != nil {
+		return mapStorageError("create container", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit create container: %w", err)
+	}
+	*container = c
 	return nil
 }

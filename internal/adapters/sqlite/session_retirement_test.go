@@ -3,7 +3,6 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	controlplane "github.com/lorelum/agent-platform/internal/controlplane"
 	environment "github.com/lorelum/agent-platform/internal/environment"
 	"github.com/pressly/goose/v3"
 	"path/filepath"
@@ -80,7 +79,7 @@ func TestWakeCASRequiresReleasedAndPreparesNotRuns(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)
 	for _, status := range []string{"creating", "running", "failed", "released", "deleting"} {
-		if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: status, Name: status, Framework: "codex", Status: status}}); err != nil {
+		if err := s.RegisterEnvironment(ctx, &environment.Container{ID: status, Name: status, Framework: "codex", Status: status}); err != nil {
 			t.Fatal(err)
 		}
 		ok, err := s.ConditionalWake(ctx, status)

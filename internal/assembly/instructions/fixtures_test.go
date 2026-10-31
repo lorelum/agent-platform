@@ -45,7 +45,7 @@ func seedSkillsWorker(t *testing.T, store *sqlite.Store, id string, _ any) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = store.CreateContainer(context.Background(), &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: id, Name: id, Framework: "codex", Status: "running", K8sRefsJSON: string(raw), ConfigJSON: "{}"}}); err != nil {
+	if err = store.RegisterEnvironment(context.Background(), &environment.Container{ID: id, Name: id, Framework: "codex", Status: "running", K8sRefsJSON: string(raw), ConfigJSON: "{}"}); err != nil {
 		t.Fatal(err)
 	}
 }

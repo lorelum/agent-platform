@@ -61,9 +61,17 @@ func TestAdoptExistingIdempotentGuard(t *testing.T) {
 	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: "ctr-live", Name: "live", Framework: "codex", Status: "running"}); err != nil {
 		t.Fatal(err)
 	}
-	err := environment.AdoptExisting(ctx, store, &fakeOperator{}, &fakeAdoptSource{fakeInspector{spec: adoptSpec()}, &fakeTokenEnsurer{}}, "ctr-live", nil)
-	if err == nil || !strings.Contains(err.Error(), "已登记") {
-		t.Fatalf("重复 adopt 应显式失败: %v", err)
+	tok := &fakeTokenEnsurer{}
+	err := environment.AdoptExisting(ctx, store, &fakeOperator{}, &fakeAdoptSource{fakeInspector{spec: adoptSpec()}, tok}, "ctr-live", nil)
+	if err == nil {
+		t.Fatal("重复 adopt 应显式失败")
+	}
+	got, err := store.GetContainer(ctx, "ctr-live")
+	if err != nil || got.Name != "live" || got.Status != "running" || got.K8sRefsJSON != "" {
+		t.Fatalf("重复 adopt 不得覆盖原登记: %+v err=%v", got, err)
+	}
+	if tok.calls != 0 {
+		t.Fatal("重复 adopt 不得读取 IPC Secret")
 	}
 }
 

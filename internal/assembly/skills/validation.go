@@ -5,22 +5,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/apperr"
 )
 
-// ValidateSnapshot compares an accepted preview with transaction-consistent current values.
-func ValidateSnapshot(snapshot SkillSnapshot, template SkillTemplate, members []Skill) error {
-	if err := ValidateSnapshotTemplate(snapshot, template); err != nil {
-		return err
-	}
-	if len(members) != len(snapshot.Members) {
-		return fmt.Errorf("skill changed; confirm again: %w", apperr.ErrConflict)
-	}
-	for i, m := range snapshot.Members {
-		if err := ValidateSnapshotMember(template.Members[i], m, members[i]); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func CheckTemplateDirectory(seen map[string]bool, directory string) error {
 	if seen[directory] {
 		return fmt.Errorf("duplicate target directory: %w", apperr.ErrInvalid)

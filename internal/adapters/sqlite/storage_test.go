@@ -254,7 +254,7 @@ func TestContainerCRUDAndConflicts(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 	c := &environment.Container{ID: "c1", Name: "worker-1", Framework: "codex", ResourcesJSON: `{"requests":{"cpu":"1"}}`, ConfigJSON: `{"max_tokens":128}`}
-	if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: *c}); err != nil {
+	if err := s.RegisterEnvironment(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.GetContainer(ctx, "c1")
@@ -264,7 +264,7 @@ func TestContainerCRUDAndConflicts(t *testing.T) {
 	if got.Status != "creating" || got.Name != c.Name {
 		t.Fatalf("container=%+v", got)
 	}
-	if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: "c2", Name: "worker-1", Framework: "pi"}}); !errors.Is(err, apperr.ErrConflict) {
+	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "c2", Name: "worker-1", Framework: "pi"}); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("duplicate name err=%v", err)
 	}
 	if err := s.SetContainerStatus(ctx, "c1", "running"); err != nil {
@@ -286,10 +286,10 @@ func TestContainerCRUDAndConflicts(t *testing.T) {
 func TestDesiredConfigAndJSONValidation(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
-	if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: "c1", Name: "worker-1", Framework: "codex"}}); err != nil {
+	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "c1", Name: "worker-1", Framework: "codex"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: "c-secret", Name: "worker-secret", Framework: "codex", ConfigJSON: `{"token":"must-not-store"}`}}); err == nil {
+	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "c-secret", Name: "worker-secret", Framework: "codex", ConfigJSON: `{"token":"must-not-store"}`}); err == nil {
 		t.Fatal("sensitive config key should fail")
 	}
 	cfg := environment.DesiredConfig(`{"model":"model-a","effort":"high","context_window":8192,"max_tokens":128}`)
@@ -384,7 +384,7 @@ func TestDesiredConfigAndJSONValidation(t *testing.T) {
 	if err := s.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "p-ref", Framework: "codex", Name: "referenced", DataJSON: `{}`}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: "c-profile", Name: "profile-worker", Framework: "codex", CatalogProfileID: "p-ref"}}); err != nil {
+	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "c-profile", Name: "profile-worker", Framework: "codex", CatalogProfileID: "p-ref"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DeleteCatalogProfile(ctx, "p-ref"); !errors.Is(err, apperr.ErrConflict) {
@@ -402,7 +402,7 @@ func TestContainerPagination(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 	for _, id := range []string{"c1", "c2", "c3"} {
-		if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: id, Name: id, Framework: "codex"}}); err != nil {
+		if err := s.RegisterEnvironment(ctx, &environment.Container{ID: id, Name: id, Framework: "codex"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -450,7 +450,7 @@ func TestContainerPaginationFilters(t *testing.T) {
 		{ID: "c2", Name: "beta-two", Framework: "omp", K8sRefsJSON: refs("codex", "omp")},
 		{ID: "c3", Name: "alpha-three", Framework: "omp", K8sRefsJSON: refs("omp")},
 	} {
-		if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: c}); err != nil {
+		if err := s.RegisterEnvironment(ctx, &c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -499,7 +499,7 @@ func TestContainerPaginationFilters(t *testing.T) {
 func TestDesiredConfigCAS(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
-	if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: "c1", Name: "worker-1", Framework: "codex"}}); err != nil {
+	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "c1", Name: "worker-1", Framework: "codex"}); err != nil {
 		t.Fatal(err)
 	}
 	version, err := s.SetDesiredConfigIfRevision(ctx, "c1", 0, environment.DesiredConfig(`{"model":"a"}`))
@@ -525,7 +525,7 @@ func TestDesiredConfigCAS(t *testing.T) {
 func TestAuditAppendOnlyAndSensitiveRejection(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
-	if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: "c1", Name: "worker-1", Framework: "codex"}}); err != nil {
+	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "c1", Name: "worker-1", Framework: "codex"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.AppendAuditLog(ctx, &audit.AuditLog{ID: "log-1", Who: "system", Action: "create", Target: "c1", DetailJSON: `{"result":"ok"}`}); err != nil {
@@ -632,7 +632,7 @@ func TestCreateContainerLimitExcludesReleased(t *testing.T) {
 		{ID: "ctr-active", Name: "active", Framework: "codex", Status: "creating"},
 		{ID: "ctr-released", Name: "released", Framework: "codex", Status: "released"},
 	} {
-		if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: *c}); err != nil {
+		if err := s.RegisterEnvironment(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -644,7 +644,7 @@ func TestCreateContainerLimitExcludesReleased(t *testing.T) {
 func TestFailureReasonLifecycleAndRetry(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
-	if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: "c-failed", Name: "failed-worker", Framework: "codex", Status: "failed"}}); err != nil {
+	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "c-failed", Name: "failed-worker", Framework: "codex", Status: "failed"}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.GetContainer(ctx, "c-failed")
@@ -686,7 +686,7 @@ func TestRetryFailedContainerCoversAllRetryableReasons(t *testing.T) {
 		s := openTestStore(t)
 		ctx := context.Background()
 		id := "c-retry-" + reason
-		if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: id, Name: "n-" + reason, Framework: "codex", Status: "failed"}}); err != nil {
+		if err := s.RegisterEnvironment(ctx, &environment.Container{ID: id, Name: "n-" + reason, Framework: "codex", Status: "failed"}); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.SetContainerFailure(ctx, id, reason); err != nil {
@@ -711,9 +711,7 @@ func TestCreateContainerLimitExcludesDeletingTombstones(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 	for i := 0; i < 8; i++ {
-		if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: environment.Container{
-			ID: fmt.Sprintf("ctr-tomb-%02d", i), Name: fmt.Sprintf("tomb-%02d", i), Framework: "codex", Status: "deleting",
-		}}); err != nil {
+		if err := s.RegisterEnvironment(ctx, &environment.Container{ID: fmt.Sprintf("ctr-tomb-%02d", i), Name: fmt.Sprintf("tomb-%02d", i), Framework: "codex", Status: "deleting"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -722,7 +720,7 @@ func TestCreateContainerLimitExcludesDeletingTombstones(t *testing.T) {
 		{ID: "ctr-live2", Name: "live2", Framework: "codex", Status: "failed"},
 		{ID: "ctr-released", Name: "released", Framework: "codex", Status: "released"},
 	} {
-		if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: *c}); err != nil {
+		if err := s.RegisterEnvironment(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -740,7 +738,7 @@ func TestCreateContainerLimitExcludesDeletingTombstones(t *testing.T) {
 func TestDeleteContainer(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
-	if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: "ctr-del", Name: "del-worker", Framework: "codex", Status: "released"}}); err != nil {
+	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "ctr-del", Name: "del-worker", Framework: "codex", Status: "released"}); err != nil {
 		t.Fatal(err)
 	}
 	// 容器历史审计（target 为字符串，非 FK）
@@ -762,7 +760,7 @@ func TestDeleteContainer(t *testing.T) {
 		t.Fatalf("重复删除应返回 ErrNotFound: %v", err)
 	}
 	// 名字释放：同名新建不再撞 containers.name UNIQUE
-	if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: "ctr-del-2", Name: "del-worker", Framework: "codex", Status: "creating"}}); err != nil {
+	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "ctr-del-2", Name: "del-worker", Framework: "codex", Status: "creating"}); err != nil {
 		t.Fatalf("删除后名字应可复用: %v", err)
 	}
 }

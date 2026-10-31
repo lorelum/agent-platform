@@ -19,7 +19,6 @@ type ContentFacts struct {
 	SharedContent   bool
 	ContentPending  bool
 	Valid           bool
-	Agents          map[string]bool
 }
 type EnvironmentFacts interface {
 	GetContentFacts(context.Context, string) (ContentFacts, error)

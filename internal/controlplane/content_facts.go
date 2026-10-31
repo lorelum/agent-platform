@@ -19,18 +19,21 @@ func (f ContentFacts) GetContentFacts(ctx context.Context, id string) (skills.Co
 	}
 	var refs environment.K8sRefs
 	valid := json.Unmarshal([]byte(c.K8sRefsJSON), &refs) == nil
-	agents := make(map[string]bool)
+	return skills.ContentFacts{Running: c.Status == "running", DesiredRevision: c.DesiredRevision, SharedContent: refs.VolumeClaims["worker-content"] != "", ContentPending: refs.WorkerContentPending, Valid: valid}, nil
+}
+func (f ContentFacts) GetInstructionFacts(ctx context.Context, id string) (instructions.ContentFacts, error) {
+	c, err := f.Environment.Get(ctx, id)
+	if err != nil {
+		return instructions.ContentFacts{}, err
+	}
+	var refs environment.K8sRefs
+	valid := json.Unmarshal([]byte(c.K8sRefsJSON), &refs) == nil
+	var agents map[string]bool
 	if valid && refs.Combination != nil {
+		agents = make(map[string]bool, len(refs.Combination.Agents))
 		for agent, image := range refs.Combination.Agents {
 			agents[agent] = image.Repository != ""
 		}
 	}
-	return skills.ContentFacts{Running: c.Status == "running", DesiredRevision: c.DesiredRevision, SharedContent: refs.VolumeClaims["worker-content"] != "", ContentPending: refs.WorkerContentPending, Valid: valid, Agents: agents}, nil
-}
-func (f ContentFacts) GetInstructionFacts(ctx context.Context, id string) (instructions.ContentFacts, error) {
-	c, err := f.GetContentFacts(ctx, id)
-	if err != nil {
-		return instructions.ContentFacts{}, err
-	}
-	return instructions.ContentFacts{Running: c.Running, DesiredRevision: c.DesiredRevision, Valid: c.Valid, Agents: c.Agents}, nil
+	return instructions.ContentFacts{Running: c.Status == "running", DesiredRevision: c.DesiredRevision, Valid: valid, Agents: agents}, nil
 }

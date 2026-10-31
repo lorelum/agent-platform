@@ -137,7 +137,7 @@ func TestFrameworkImageRejectsInvalidValuesAndCorruption(t *testing.T) {
 	if _, err := s.GetFrameworkImage(ctx, "pi"); !errors.Is(err, workerimage.ErrInvalid) {
 		t.Fatalf("corruption: %v", err)
 	}
-	if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: "bad", Name: "bad", Framework: "pi"}}); !errors.Is(err, workerimage.ErrInvalid) {
+	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "bad", Name: "bad", Framework: "pi"}); !errors.Is(err, workerimage.ErrInvalid) {
 		t.Fatalf("register corrupted image: %v", err)
 	}
 }
@@ -145,7 +145,7 @@ func TestFrameworkImageRejectsInvalidValuesAndCorruption(t *testing.T) {
 func TestContainerRegistrationPathsRequireMapping(t *testing.T) {
 	ctx := context.Background()
 	s := freshImageStore(t)
-	if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: "adopt", Name: "adopt", Framework: "pi", Status: "running"}}); !errors.Is(err, workerimage.ErrFrameworkImageUnavailable) {
+	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "adopt", Name: "adopt", Framework: "pi", Status: "running"}); !errors.Is(err, workerimage.ErrFrameworkImageUnavailable) {
 		t.Fatalf("adopt registration: %v", err)
 	}
 	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "create", Name: "create", Framework: "pi"}}, "key", "hash", 0); !errors.Is(err, workerimage.ErrFrameworkImageUnavailable) {
@@ -165,7 +165,7 @@ func TestReferencedImageCannotBeDeletedInAnyContainerState(t *testing.T) {
 			if err := s.CreateFrameworkImage(ctx, imageFor("pi", "baseline-v2.15")); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: "ref", Name: "ref", Framework: "pi", Status: status}}); err != nil {
+			if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "ref", Name: "ref", Framework: "pi", Status: status}); err != nil {
 				t.Fatal(err)
 			}
 			if err := s.DeleteFrameworkImage(ctx, "pi"); !errors.Is(err, apperr.ErrConflict) {
@@ -211,7 +211,7 @@ func TestDeleteRacesContainerRegistration(t *testing.T) {
 						_, _, createErr = first.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *c}, "", "", 0)
 					} else {
 						c.Status = "running"
-						createErr = first.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: *c})
+						createErr = first.RegisterEnvironment(ctx, c)
 					}
 				}()
 				go func() { defer wg.Done(); <-start; deleteErr = second.DeleteFrameworkImage(ctx, framework) }()

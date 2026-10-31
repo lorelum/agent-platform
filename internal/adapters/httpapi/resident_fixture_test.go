@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
-	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 )
 
@@ -35,5 +34,5 @@ func createHTTPFixtureContainer(store *sqlite.Store, ctx context.Context, c *env
 }
 
 func registerHTTPFixtureContainer(store *sqlite.Store, ctx context.Context, c *environment.Container) error {
-	return store.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: *c})
+	return store.RegisterEnvironment(ctx, c)
 }

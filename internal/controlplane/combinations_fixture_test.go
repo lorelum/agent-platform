@@ -7,7 +7,6 @@ import (
 
 	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
-	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 )
 
@@ -46,7 +45,7 @@ func createFixtureContainer(store *sqlite.Store, ctx context.Context, c *environ
 		}
 		c.K8sRefsJSON = string(raw)
 	}
-	return store.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: *c})
+	return store.RegisterEnvironment(ctx, c)
 }
 
 func fixtureTargetJSON(t *testing.T) string {

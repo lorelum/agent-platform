@@ -7,9 +7,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/secretpolicy"
 )
 
-// CapacityExcludedStatuses are resident states which do not reserve live capacity.
-var CapacityExcludedStatuses = []string{"released", "deleting"}
-
 func ValidateConnectionSelection(c Container, revision int64) error {
 	if c.DesiredRevision != revision || (c.Status != "running" && c.Status != "released") {
 		return fmt.Errorf("worker revision or status changed: %w", apperr.ErrConflict)

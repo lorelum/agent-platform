@@ -72,7 +72,7 @@ func seedSkillsWorker(t *testing.T, store *sqlite.Store, id string, initial *Ski
 		t.Fatal(err)
 	}
 	if initial == nil {
-		err = store.CreateContainer(context.Background(), &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: id, Name: id, Framework: "codex", Status: "running", K8sRefsJSON: string(raw), ConfigJSON: "{}"}})
+		err = store.RegisterEnvironment(context.Background(), &environment.Container{ID: id, Name: id, Framework: "codex", Status: "running", K8sRefsJSON: string(raw), ConfigJSON: "{}"})
 	} else {
 		_, _, err = store.CreateContainerIdempotent(context.Background(), &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: id, Name: id, Framework: "codex"}, InitialSkills: initial}, "create-"+id, "hash", 0)
 		if err == nil {

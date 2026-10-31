@@ -43,7 +43,6 @@ func (c *Service) TryLock(id string) (func(), bool)             { return c.ops.t
 func (c *Service) Get(ctx context.Context, id string) (Container, error) {
 	return c.store.GetContainer(ctx, id)
 }
-func (c *Service) Namespace() string                       { return c.namespace() }
 func (c *Service) OperatorAvailable() bool                 { return c.operator != nil }
 func (c *Service) Available() bool                         { return c.operator != nil && c.waiter != nil }
 func (c *Service) StartProvision(container Container)      { go c.provision(container) }
