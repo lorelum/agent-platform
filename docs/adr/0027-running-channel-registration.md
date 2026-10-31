@@ -6,6 +6,8 @@
 
 运行中环境的通道登记由资源 reconciler 在同一环境锁内组织，连接健康等待与登记意图分开。
 
+CP 重启后，worker 可能一直 running，但进程内的连接登记已经丢失。若只在 creating/wake 路径注册，健康资源会长期没有运维通道；若在环境锁外依据陈旧列表补登记，又可能在 release/purge 后复活凭据和连接。
+
 ## 决策
 
 1. running 容器的连接登记意图归 reconciler：容器锁内、重读状态后调用 `Attach`。`Attach` 幂等；handle 已存在则不做任何事，断线由 workerops 循环重连。
@@ -13,6 +15,12 @@
 3. `Attach` 不等待健康。创建、wake 与 failed 轻路径仍通过 `Register` 等待健康证明后才迁移状态。
 4. running 缺失连接不调用 Resume 或额外的资源恢复链；正常资源对拍职责不变。workerops 仍通过既有 GetOrCreate 获取 owned IPC token；这不允许 released/purged 实例重新登记。
 5. 启动后首轮对拍立即执行，不等待 ticker。首轮 `ListContainers` 失败后按既有对拍周期重试（`DefaultReconcileInterval` 为 60 秒），实际开始时间还受上一轮执行及容器锁等待影响。
+
+## 替代方案与取舍
+
+- **只在创建/wake 时注册**：入口少，但遗漏 CP 重启后的 running 环境。
+- **启动时锁外批量注册，等待全部连接健康**：恢复快照直观，却存在状态竞争，并让单个不可达 worker 阻塞其他登记。
+- **reconciler 锁内重读后 Attach，健康等待只用于状态迁移**：采用。复用唯一资源 owner 和已有重连循环，接受登记结果异步可见。
 
 ## 理由
 

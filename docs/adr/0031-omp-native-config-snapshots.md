@@ -15,6 +15,15 @@ OMP 以原生 `config.yml` 和 `models.yml` 管理设置、角色、模型及 pr
 - 模板保存不广播；创建、显式整组更新及显式应用均固定接受时的内容。
 - 默认常驻组合为公共基座、Codex 与 OMP 独立资产；既有实例不会因候选、模板或 CP 升级而自动安装 OMP。
 
+## 替代方案与取舍
+
+| 方案 | 收益 | 代价与结论 |
+|---|---|---|
+| 平台结构化模型/角色配置 | 可做统一表单和跨 agent 抽象 | 无法无损表达原生未知字段、注释及演进语义 |
+| 整个 OMP HOME 持久化 | 原生读写直接 | 平台模型 key/header 与普通数据库、历史和备份混存 |
+| 所有实例直接追随共享模板 | 维护一个当前值 | 模板编辑隐式改变实例，无法复现已接受配置或可靠恢复 |
+| 原生双 YAML + Secret-backed 实例快照 | 保留原生表达和显式接受边界 | 采用；需维护脱敏、哈希、引用守卫及跨 Secret/DB 的受理顺序 |
+
 ## 决策
 
 `internal/native/omp` 拥有原生 YAML、凭据识别、直连发现及应用结果；`internal/assembly/agentconfig` 拥有模板与快照政策，controlplane 协调跨域受理，environment/Kubernetes 只处理固定组合、资源与准备后的投影。
@@ -53,3 +62,7 @@ OMP 以原生 `config.yml` 和 `models.yml` 管理设置、角色、模型及 pr
 - [原生配置模块](../../internal/native/omp)、[模板服务](../../internal/assembly/agentconfig)
 - [资产与构建](../../agents/codex/resident/README.md)、[普通数据边界](../acceptance/resident-data-retention.md)
 - [ADR 0030](./0030-targeted-codex-catalog-reload.md)、[OMP 18.12.6](https://github.com/can1357/oh-my-pi/tree/v18.12.6)
+
+## 重新评估条件
+
+原生版本改变敏感字段、文件加载或数据库路径时，需要同时核对 Secret 分离和普通状态边界。若实际出现无法以原生文档表达的平台需求，再评估结构化能力；不因希望表单统一就改写原生格式或扩大 PVC 持久化。

@@ -6,6 +6,8 @@
 
 集群 HTTP 上游需覆盖 Service DNS、ClusterIP 与常用端口，同时限制密钥发送目标；配置准入不等于实际可达。
 
+Service 的端口可能经 DNAT 映射为不同 targetPort，DNS 也只提供名称与解析，不提供后端信任。URL 校验负责允许的引用形态，NetworkPolicy 负责实际连接集合，两者需要配套但不能互相证明。
+
 ## 决策
 
 1. HTTP 仅接受 Kubernetes Service DNS（`*.svc` 或 `*.svc.cluster.local`）或 `GATEWAY_CLUSTER_SERVICE_CIDRS` 内的 IPv4 ClusterIP。
@@ -13,6 +15,12 @@
 3. NetworkPolicy 允许所有 namespace 的 targetPort 80/3000；Service 端口映射到其他 targetPort 不在本次范围。
 4. 以下边界不变：origin-only；公网 HTTPS 仅 443；IPv6 拒绝；非集群私网、环回、链路本地 literal 拒绝。
 5. Service CIDR 是部署事实，由 `GATEWAY_CLUSTER_SERVICE_CIDRS` 注入，以部署库与实际集群配置为准。
+
+## 替代方案与取舍
+
+- **固定单个内部服务**：出向最窄，但每个真实服务接入都需要发布网络规则。
+- **允许所有私网 HTTP 地址和端口**：配置方便，却扩大持有真实 key 的网关对节点、宿主与其他内网目标的访问。
+- **Service DNS/显式 Service CIDR + 固定端口矩阵**：采用。在配置灵活性与出向面之间取有限集合，接受管理员仍需确认目标信任、CIDR 和 targetPort。
 
 ## 理由
 

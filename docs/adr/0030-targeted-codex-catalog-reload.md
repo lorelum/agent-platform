@@ -2,6 +2,19 @@
 
 - **状态**：Accepted
 
+## 背景与约束
+
+catalog 文件已经投影到位，并不意味着现有 Paseo daemon/provider 或会话读取了新内容。共享进程重启会扩大到其他 provider，依赖单页枚举、归档会话或后台子会话又可能漏操作或误操作。
+
+需要在本地真实 daemon 上定向刷新目录、核对原生模型 ID，再 reload 目标顶层会话；不以“等待空闲”建立队列，也不自动换模或续跑用户 turn。
+
+## 替代方案与取舍
+
+- **只等文件哈希**：足以证明投影，不足以证明原生目录或已有会话采用。
+- **重启共享 Paseo/Pod**：重新初始化范围大，会中断无关 agent 并可能丢失可写层。
+- **只 reload 已知会话 ID**：操作少，却依赖陈旧集合，无法保证目录刷新及目标边界。
+- **完整枚举、定向目录刷新、复查后原生 reload**：采用。保留有界阶段结果，接受原生竞态、目标 turn 中断和部分失败。
+
 ## 决策
 
 - Paseo CLI/client 与 Codex 版本由各自镜像依赖锁固定；Paseo 经共享基座交付，版本真源见 [公共依赖](../../workers/resident/worker-package.json)。OMP 专属差异见 [ADR 0031](./0031-omp-native-config-snapshots.md)。
