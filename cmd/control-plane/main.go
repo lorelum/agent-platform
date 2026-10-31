@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
@@ -42,7 +44,8 @@ func main() {
 	imageOptions := registerWorkerImageFlags(flag.CommandLine)
 	flag.Parse()
 
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	if imageOptions.requested() {
 		if *adoptID != "" {
 			log.Fatal("worker image configuration and adopt-worker are mutually exclusive")
@@ -144,6 +147,18 @@ func main() {
 		githubSecrets = k8s.NewGitHubSecrets(k8sClient)
 	}
 	githubService := connections.New(store, githubSecrets, github.NewAccountChecker())
+	if k8sClient != nil {
+		login, err := github.NewLogin(ctx)
+		if err != nil {
+			logger.Error("GitHub native authorization unavailable", "err", err)
+			os.Exit(1)
+		}
+		if err := githubService.EnableAuthorization(ctx, login); err != nil {
+			logger.Error("GitHub credential cutover failed", "err", err)
+			os.Exit(1)
+		}
+	}
+	defer githubService.Close()
 	lifecycle := residentenv.NewService(store, operator, waiter, registrar, cfg, logger)
 	var catalogReloader agentconfig.CatalogReloader
 	var ompReloader agentconfig.OMPConfigReloader
@@ -288,11 +303,23 @@ func main() {
 	if cfg.K8sConfigured {
 		go runLifecycleBackground(ctx, lifecycle, logger)
 	}
+	shutdownDone := make(chan struct{})
+	go func() {
+		defer close(shutdownDone)
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := httpServer.Shutdown(shutdown); err != nil {
+			logger.Error("control-plane shutdown", "err", err)
+		}
+	}()
 	logger.Info("control-plane listening", "addr", cfg.ListenAddr)
 	if err := httpServer.Serve(listener); err != nil && err != http.ErrServerClosed {
 		logger.Error("http server", "err", err)
-		os.Exit(1)
+		stop()
 	}
+	stop()
+	<-shutdownDone
 }
 
 // runLifecycleBackground is shared by production and its lifecycle regression test.

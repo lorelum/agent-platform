@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/environment"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -61,6 +62,9 @@ func NewClient(apiURL string, auth ClientAuth, caFile, namespace string) (*Clien
 		return nil, err
 	}
 	cfg := &rest.Config{Host: apiURL}
+	cfg.WrapTransport = func(base http.RoundTripper) http.RoundTripper {
+		return githubSaveTransport{base: base}
+	}
 	if auth.BearerTokenFile != "" {
 		// 投影 token 轮换后由 client-go 自动重载（rest.Config.BearerTokenFile）
 		cfg.BearerTokenFile = auth.BearerTokenFile

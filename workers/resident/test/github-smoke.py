@@ -1,4 +1,4 @@
-"""Final base-layout credential smoke, synthetic PATs and loopback TLS only.
+"""Final base-layout credential smoke, synthetic tokens and loopback TLS only.
 Run with --network none --add-host api.github.com:127.0.0.1, one volume mounted
 read-only at /var/run/agent-platform/github and writable at /tmp/github-projection-source.
 Never run on a host or with a real login directory.
@@ -86,7 +86,7 @@ try:
         assert result.returncode == 0 and json.loads(result.stdout)['fixture'] == 'local-only'
         assert all(token not in result.stderr for token in (first, second, old)), 'debug output exposed authorization'
         credentials(value)
-    assert observed == [True, True], 'loopback TLS fixture received wrong PAT'
+    assert observed == [True, True], 'loopback TLS fixture received wrong credential'
     project('empty', '')
     failed()
     project('unreadable', second, 0)
@@ -97,7 +97,7 @@ try:
     credentials(second)
     assert (root / 'gitconfig').read_bytes() == initial_config, 'ordinary Git settings changed'
     assert all(first not in path.read_text() and second not in path.read_text() for path in [root / 'gitconfig', root / 'home/.config/gh/hosts.yml'])
-    print('PASS: final base gh 2.97.0; real gh loopback TLS + Git native protocol; atomic ..data rotation from same parent; missing/empty/unreadable quit without inherited/native/later-helper fallback; restored current PAT; ordinary Git config unchanged. No real GitHub operation.')
+    print('PASS: final base gh 2.97.0; real gh loopback TLS + Git native protocol; atomic ..data rotation from same parent; missing/empty/unreadable quit without inherited/native/later-helper fallback; restored current credential; ordinary Git config unchanged. No real GitHub operation.')
     if '--native' in sys.argv:
         subprocess.run(['node', '/tmp/github-tests/github-native-smoke.mjs'], env=env, check=True, timeout=180)
 finally:

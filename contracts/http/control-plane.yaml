@@ -144,8 +144,8 @@ paths:
     get:
       tags: [github-configs]
       operationId: listGitHubConfigs
-      summary: 列出命名 github.com PAT 配置和引用者（无凭据）
-      description: credentialAvailable 仅表示 Secret 中有凭据，不表示仍有效或 worker 已采用；Cache-Control no-store。
+      summary: 列出命名 github.com OAuth 配置和引用者（无凭据）
+      description: credentialAvailable 表示 OAuth Secret 中有凭据及已绑定账号，不证明有效性、仓库权限或 worker 采用；存量待重新授权。Cache-Control no-store。
       responses:
         '200':
           description: 配置库与公共基座交付的固定版本
@@ -159,39 +159,6 @@ paths:
           $ref: '#/components/responses/Internal'
         '503':
           $ref: '#/components/responses/Internal'
-    post:
-      tags: [github-configs]
-      operationId: createGitHubConfig
-      summary: 检查账号并创建命名 PAT 配置
-      description: PAT 仅存集群 Secret，不回显、不导出、不登录 gh；Secret/DB 部分失败返回错误。
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [name, pat]
-              properties:
-                name: {type: string, minLength: 1, maxLength: 256}
-                pat: {type: string, format: password, writeOnly: true, minLength: 1}
-      responses:
-        '201':
-          description: 账号检查完成且凭据已保存
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GitHubConfig'
-        '400':
-          $ref: '#/components/responses/InvalidArgument'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '500':
-          $ref: '#/components/responses/Internal'
-        '503':
-          $ref: '#/components/responses/Internal'
   /v1/github-configs/{configId}:
     parameters:
       - {name: configId, in: path, required: true, schema: {type: string}}
@@ -199,7 +166,7 @@ paths:
       tags: [github-configs]
       operationId: deleteGitHubConfig
       summary: 删除未引用配置及共享 Secret
-      description: 被任一 worker 引用时返回 409；Secret 清理失败返回错误，同 ID 重试清理。不等于 GitHub 撤销 PAT。
+      description: 被任一 worker 引用或授权未结清时返回 409；Secret 清理失败返回错误，同 ID 重试清理。不等于 GitHub 撤销授权。
       responses:
         '204': {description: 已删除}
         '401':
@@ -236,14 +203,19 @@ paths:
           $ref: '#/components/responses/Internal'
         '503':
           $ref: '#/components/responses/Internal'
-  /v1/github-configs/{configId}/rotate:
+  /v1/github-authorizations/{attemptId}:
     parameters:
-      - {name: configId, in: path, required: true, schema: {type: string}}
-    post:
+      - {name: attemptId, in: path, required: true, schema: {type: string, format: uuid}}
+    put:
       tags: [github-configs]
-      operationId: rotateGitHubPAT
-      summary: 检查同账号并替换同一共享 Secret 的 PAT
-      description: 影响全部引用者，不更新 Pod 或程序。Secret 保存不等于 worker 已采用；投影最终一致，到位后的新 gh/Git 调用读取新值，不保证在途刷新。
+      operationId: startGitHubAuthorization
+      summary: 发起或回读同一次 GitHub CLI 网页授权
+      description: >-
+        客户端生成 UUID，name/configId 恰选一个。name 创建待授权配置，configId 重新授权。
+        相同尝试和输入不重放；响应丢失先 GET，不自动发起另一尝试。
+        仅内存保留尝试，CP 重启后 GET 返回404，不能据此声称成功或安全取消。
+        原生 GitHub CLI OAuth App 请求 repo,read:org,gist，不追加 scopes。
+        不承诺保留细粒度 PAT 的限定仓库边界；组织审批、SSO、仓库访问由 GitHub 决定。
       requestBody:
         required: true
         content:
@@ -251,28 +223,44 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [pat]
               properties:
-                pat: {type: string, format: password, writeOnly: true, minLength: 1}
+                name: {type: string, minLength: 1, maxLength: 256}
+                configId: {type: string, minLength: 1}
+              oneOf:
+                - required: [name]
+                - required: [configId]
       responses:
         '200':
-          description: PAT 已保存，不回显
+          description: 尝试已受理或回读；不是授权成功证明，Cache-Control no-store
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/GitHubConfig'
-        '400':
-          $ref: '#/components/responses/InvalidArgument'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '500':
-          $ref: '#/components/responses/Internal'
-        '503':
-          $ref: '#/components/responses/Internal'
+              schema: {$ref: '#/components/schemas/GitHubAuthorization'}
+        default: {$ref: '#/components/responses/Internal'}
+    get:
+      tags: [github-configs]
+      operationId: getGitHubAuthorization
+      responses:
+        '200':
+          description: 非敏感进度；不会返回 device_code、token 或原始 gh 输出
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GitHubAuthorization'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/Internal'}
+    delete:
+      tags: [github-configs]
+      operationId: cancelGitHubAuthorization
+      description: >-
+        保存前取消并等待子进程和目录清理；saving/unconfirmed 不声称安全取消。
+        保存已派发则只回读状态，不删除原 Secret、不重放保存；结果未知保持未确认。
+      responses:
+        '200':
+          description: 取消后的实际状态，可能仍为 saving/unconfirmed 或已成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GitHubAuthorization'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/Internal'}
   /v1/containers/{containerId}/github-config:
     parameters:
       - $ref: '#/components/parameters/ContainerId'
@@ -297,7 +285,7 @@ paths:
       tags: [containers]
       operationId: selectWorkerGitHubConfig
       summary: 显式维护切换或断开授权（替换 Pod，保持程序组合）
-      description: maintenance=true 确认进程中断。只接受 running/released；缺固定 gh、受管入口或目录挂载的旧组合返回 409 且 Pod 不变，应先显式完整组合更新。受理保存引用及 revision，现有资源对拍完成挂载替换；released 保持零副本。空 configId 将 Secret 投影替换为空目录，实际断开需等待 Pod 替换，不保证立即撤销旧进程或 PAT。
+      description: maintenance=true 确认进程中断。只接受 running/released；缺固定 gh、受管入口或目录挂载的旧组合返回 409 且 Pod 不变，应先显式完整组合更新。受理保存引用及 revision，现有资源对拍完成挂载替换；released 保持零副本。空 configId 将 Secret 投影替换为空目录，实际断开需等待 Pod 替换，不保证立即撤销旧进程或 GitHub 授权。
       requestBody:
         required: true
         content:
@@ -2719,7 +2707,7 @@ components:
       properties:
         id: {type: string}
         name: {type: string}
-        accountId: {type: integer, format: int64, description: 稳定 GitHub 数值账号 ID，轮换不能改变}
+        accountId: {type: integer, format: int64, description: 稳定 GitHub 数值账号 ID，0表示新建未绑定，重新授权不能换账号}
         login: {type: string}
         secretName: {type: string, description: 共享 Secret 引用，不含凭据}
         credentialAvailable: {type: boolean, description: 仅 Secret 存在且非空，不表示有效或投影到位}
@@ -2735,6 +2723,20 @@ components:
           items:
             $ref: '#/components/schemas/GitHubConfig'
         ghVersion: {type: string}
+    GitHubAuthorization:
+      type: object
+      required: [id, configId, state, expiresAt]
+      properties:
+        id: {type: string, format: uuid}
+        configId: {type: string}
+        state:
+          type: string
+          enum: [starting, waiting, checking, saving, succeeded, failed, cancelled, expired, unconfirmed]
+        expiresAt: {type: string, format: date-time}
+        user_code: {type: string}
+        verification_uri: {type: string, enum: ['https://github.com/login/device']}
+        error: {type: string}
+        grantedScopes: {type: array, items: {type: string}, description: GitHub 响应确认的实际 scopes；不证明具体仓库权限}
     WorkerGitHubConfig:
       type: object
       required: [configId]
@@ -3328,7 +3330,7 @@ components:
           description: agents 含 omp 时必填；不含 omp 时不得提供。
         githubConfigId:
           type: string
-          description: 可选命名 GitHub PAT 配置；省略不授权，要求候选声明 ghVersion=2.97.0。
+          description: 可选已完成网页登录的命名 GitHub OAuth 配置；省略不授权，要求候选声明 ghVersion=2.97.0。
         resources:
           type: object
           additionalProperties: true

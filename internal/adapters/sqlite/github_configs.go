@@ -10,7 +10,7 @@ import (
 	environment "github.com/lorelum/agent-platform/internal/environment"
 )
 
-// GitHubConfig contains metadata only. PATs never enter ordinary storage.
+// GitHubConfig contains metadata only; credentials never enter ordinary storage.
 
 func (s *Store) CreateGitHubConfig(ctx context.Context, c connections.GitHubConfig) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO github_configs(id,name,account_id,login,secret_name) VALUES(?,?,?,?,?)`, c.ID, c.Name, c.AccountID, c.Login, c.SecretName)
@@ -31,8 +31,8 @@ func (s *Store) GetGitHubConfig(ctx context.Context, id string) (connections.Git
 	return c, nil
 }
 
-func (s *Store) UpdateGitHubLogin(ctx context.Context, id, login string) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE github_configs SET login=? WHERE id=?`, login, id)
+func (s *Store) UpdateGitHubAccount(ctx context.Context, id string, account connections.Account) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE github_configs SET login=?,account_id=? WHERE id=? AND (account_id=0 OR account_id=?)`, account.Login, account.ID, id, account.ID)
 	if err != nil {
 		return fmt.Errorf("refresh GitHub login: %w", err)
 	}
@@ -41,7 +41,7 @@ func (s *Store) UpdateGitHubLogin(ctx context.Context, id, login string) error {
 		return fmt.Errorf("read GitHub login update result: %w", err)
 	}
 	if rows == 0 {
-		return apperr.ErrNotFound
+		return apperr.ErrConflict
 	}
 	return nil
 }

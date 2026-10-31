@@ -93,7 +93,7 @@ PR 未变化的常驻镜像仅复用该 PR base SHA 的成功 main CI 产物，�
 
 ## 部署
 
-- control-plane 镜像：`deploy/platform/Dockerfile.control-plane`（静态 Go + distroless，生产默认 TCP；不携带 Node/agent-runtime）
+- control-plane 镜像：`deploy/platform/Dockerfile.control-plane`（静态 Go + 固定 gh 2.97.0 + distroless，生产默认 TCP；不携带 Node/agent-runtime）；网页登录临时材料仅用实际校验的 `/dev/shm`，见 [GitHub 授权及迁移](./docs/operations/ops-runbook.md#github-网页授权与-worker-供给343)。
 - 本地 stdio 开发：先在 `workers/ops-runtime/` 执行 `npm ci && npm run build`，再从仓库根运行 Go 控制面（配置本地 token/DB，不配置 K8s env）。Node 与 TS runtime 来自开发 checkout，不使用生产 CP 镜像。
 - 基线部署见 [deploy/README.md](./deploy/README.md)
 

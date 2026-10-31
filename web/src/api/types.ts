@@ -104,16 +104,12 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * 列出命名 github.com PAT 配置和引用者（无凭据）
-         * @description credentialAvailable 仅表示 Secret 中有凭据，不表示仍有效或 worker 已采用；Cache-Control no-store。
+         * 列出命名 github.com OAuth 配置和引用者（无凭据）
+         * @description credentialAvailable 表示 OAuth Secret 中有凭据及已绑定账号，不证明有效性、仓库权限或 worker 采用；存量待重新授权。Cache-Control no-store。
          */
         get: operations["listGitHubConfigs"];
         put?: never;
-        /**
-         * 检查账号并创建命名 PAT 配置
-         * @description PAT 仅存集群 Secret，不回显、不导出、不登录 gh；Secret/DB 部分失败返回错误。
-         */
-        post: operations["createGitHubConfig"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -134,7 +130,7 @@ export interface paths {
         post?: never;
         /**
          * 删除未引用配置及共享 Secret
-         * @description 被任一 worker 引用时返回 409；Secret 清理失败返回错误，同 ID 重试清理。不等于 GitHub 撤销 PAT。
+         * @description 被任一 worker 引用或授权未结清时返回 409；Secret 清理失败返回错误，同 ID 重试清理。不等于 GitHub 撤销授权。
          */
         delete: operations["deleteGitHubConfig"];
         options?: never;
@@ -161,23 +157,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/github-configs/{configId}/rotate": {
+    "/v1/github-authorizations/{attemptId}": {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                configId: string;
+                attemptId: string;
             };
             cookie?: never;
         };
-        get?: never;
-        put?: never;
+        get: operations["getGitHubAuthorization"];
         /**
-         * 检查同账号并替换同一共享 Secret 的 PAT
-         * @description 影响全部引用者，不更新 Pod 或程序。Secret 保存不等于 worker 已采用；投影最终一致，到位后的新 gh/Git 调用读取新值，不保证在途刷新。
+         * 发起或回读同一次 GitHub CLI 网页授权
+         * @description 客户端生成 UUID，name/configId 恰选一个。name 创建待授权配置，configId 重新授权。 相同尝试和输入不重放；响应丢失先 GET，不自动发起另一尝试。 仅内存保留尝试，CP 重启后 GET 返回404，不能据此声称成功或安全取消。 原生 GitHub CLI OAuth App 请求 repo,read:org,gist，不追加 scopes。 不承诺保留细粒度 PAT 的限定仓库边界；组织审批、SSO、仓库访问由 GitHub 决定。
          */
-        post: operations["rotateGitHubPAT"];
-        delete?: never;
+        put: operations["startGitHubAuthorization"];
+        post?: never;
+        /** @description 保存前取消并等待子进程和目录清理；saving/unconfirmed 不声称安全取消。 保存已派发则只回读状态，不删除原 Secret、不重放保存；结果未知保持未确认。 */
+        delete: operations["cancelGitHubAuthorization"];
         options?: never;
         head?: never;
         patch?: never;
@@ -196,7 +193,7 @@ export interface paths {
         get: operations["getWorkerGitHubConfig"];
         /**
          * 显式维护切换或断开授权（替换 Pod，保持程序组合）
-         * @description maintenance=true 确认进程中断。只接受 running/released；缺固定 gh、受管入口或目录挂载的旧组合返回 409 且 Pod 不变，应先显式完整组合更新。受理保存引用及 revision，现有资源对拍完成挂载替换；released 保持零副本。空 configId 将 Secret 投影替换为空目录，实际断开需等待 Pod 替换，不保证立即撤销旧进程或 PAT。
+         * @description maintenance=true 确认进程中断。只接受 running/released；缺固定 gh、受管入口或目录挂载的旧组合返回 409 且 Pod 不变，应先显式完整组合更新。受理保存引用及 revision，现有资源对拍完成挂载替换；released 保持零副本。空 configId 将 Secret 投影替换为空目录，实际断开需等待 Pod 替换，不保证立即撤销旧进程或 GitHub 授权。
          */
         put: operations["selectWorkerGitHubConfig"];
         post?: never;
@@ -1196,7 +1193,7 @@ export interface components {
             name: string;
             /**
              * Format: int64
-             * @description 稳定 GitHub 数值账号 ID，轮换不能改变
+             * @description 稳定 GitHub 数值账号 ID，0表示新建未绑定，重新授权不能换账号
              */
             accountId: number;
             login: string;
@@ -1209,6 +1206,21 @@ export interface components {
         GitHubConfigList: {
             items: components["schemas"]["GitHubConfig"][];
             ghVersion: string;
+        };
+        GitHubAuthorization: {
+            /** Format: uuid */
+            id: string;
+            configId: string;
+            /** @enum {string} */
+            state: "starting" | "waiting" | "checking" | "saving" | "succeeded" | "failed" | "cancelled" | "expired" | "unconfirmed";
+            /** Format: date-time */
+            expiresAt: string;
+            user_code?: string;
+            /** @enum {string} */
+            verification_uri?: "https://github.com/login/device";
+            error?: string;
+            /** @description GitHub 响应确认的实际 scopes；不证明具体仓库权限 */
+            grantedScopes?: string[];
         };
         WorkerGitHubConfig: {
             /** @description 期望授权配置，空表示不授权；不证明当前 Pod 已采用 */
@@ -1560,7 +1572,7 @@ export interface components {
             agents?: ("codex" | "omp")[];
             /** @description agents 含 omp 时必填；不含 omp 时不得提供。 */
             ompConfigId?: string;
-            /** @description 可选命名 GitHub PAT 配置；省略不授权，要求候选声明 ghVersion=2.97.0。 */
+            /** @description 可选已完成网页登录的命名 GitHub OAuth 配置；省略不授权，要求候选声明 ghVersion=2.97.0。 */
             githubConfigId?: string;
             resources?: {
                 [key: string]: unknown;
@@ -2383,39 +2395,6 @@ export interface operations {
             503: components["responses"]["Internal"];
         };
     };
-    createGitHubConfig: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    name: string;
-                    /** Format: password */
-                    pat: string;
-                };
-            };
-        };
-        responses: {
-            /** @description 账号检查完成且凭据已保存 */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GitHubConfig"];
-                };
-            };
-            400: components["responses"]["InvalidArgument"];
-            401: components["responses"]["Unauthorized"];
-            409: components["responses"]["Conflict"];
-            500: components["responses"]["Internal"];
-            503: components["responses"]["Internal"];
-        };
-    };
     deleteGitHubConfig: {
         parameters: {
             query?: never;
@@ -2468,39 +2447,82 @@ export interface operations {
             503: components["responses"]["Internal"];
         };
     };
-    rotateGitHubPAT: {
+    getGitHubAuthorization: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                configId: string;
+                attemptId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 非敏感进度；不会返回 device_code、token 或原始 gh 输出 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubAuthorization"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            default: components["responses"]["Internal"];
+        };
+    };
+    startGitHubAuthorization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attemptId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
                 "application/json": {
-                    /** Format: password */
-                    pat: string;
-                };
+                    name?: string;
+                    configId?: string;
+                } & (unknown | unknown);
             };
         };
         responses: {
-            /** @description PAT 已保存，不回显 */
+            /** @description 尝试已受理或回读；不是授权成功证明，Cache-Control no-store */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GitHubConfig"];
+                    "application/json": components["schemas"]["GitHubAuthorization"];
                 };
             };
-            400: components["responses"]["InvalidArgument"];
-            401: components["responses"]["Unauthorized"];
+            default: components["responses"]["Internal"];
+        };
+    };
+    cancelGitHubAuthorization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attemptId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 取消后的实际状态，可能仍为 saving/unconfirmed 或已成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubAuthorization"];
+                };
+            };
             404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
-            500: components["responses"]["Internal"];
-            503: components["responses"]["Internal"];
+            default: components["responses"]["Internal"];
         };
     };
     getWorkerGitHubConfig: {

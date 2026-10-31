@@ -13,7 +13,7 @@ import (
 func TestGitHubSelectionPinnedWithWorkerAndDeletionGuard(t *testing.T) {
 	ctx := context.Background()
 	store := openTestStore(t)
-	profile := connections.GitHubConfig{ID: "github-000000000001", Name: "shared", AccountID: 123, Login: "fixture", SecretName: "github-000000000001-pat"}
+	profile := connections.GitHubConfig{ID: "github-000000000001", Name: "shared", AccountID: 123, Login: "fixture", SecretName: "github-000000000001-oauth"}
 	if err := store.CreateGitHubConfig(ctx, profile); err != nil {
 		t.Fatal(err)
 	}

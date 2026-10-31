@@ -86,33 +86,54 @@ running 按固定新目标替换；released 只更新目标/模板，保持零�
 
 OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通目录链接到 `omp-state`。用户自行原生登录写入 `agent.db` 的凭据是接受的例外，卷备份需访问控制；平台模型 key/header 不属于这个例外。缺失或哈希不符的实例 models Secret 失败关闭，不从后来修改的共享模板重新生成。被实例引用的模板不可删；purge 仅删实例资源，不删共享模板。
 
-### GitHub PAT 配置库与 worker 授权（#338）
+### GitHub 网页授权与 worker 供给（#343）
 
-控制台「外部 CLI」管理多份命名的 github.com PAT 配置；用户自行在 GitHub 创建 PAT、设置有效期及所需仓库的最小权限，再通过受鉴权 HTTPS 页面录入。平台不提供 OAuth、自动刷新、扩权或 GitHub Enterprise。创建和更换 PAT 都调用 GitHub `/user`，记录稳定数值账号 ID；账号检查成功不证明任何具体仓库权限。同配置轮换不得改变数值账号，换身份应新建另一配置。
+控制台「外部 CLI」管理命名的 github.com OAuth 配置，完整替代 #338 手工 PAT。CP 在自己的容器内执行固定 gh 2.97.0 的非交互 device flow；应用为原生 **GitHub CLI**，基础请求 scopes 为 `repo, read:org, gist`，不追加 scopes、不上传 SSH key、不使用自建 OAuth App、refresh token 或定时刷新。OAuth `repo` 不保留细粒度 PAT 的限定仓库边界；组织审批、SSO 与具体仓库访问仍由 GitHub 决定。服务端核对 `/user` 的数字 account ID 与 `X-OAuth-Scopes`，页面展示实际授予 scopes；这不证明任何具体仓库权限。凭据无固定到期日，撤销或长期未使用失效后重新网页登录。
 
-PAT 唯一持久真源为 namespace 内共享 `<github-config-id>-pat` Secret 的 `token` 键；普通 DB 仅保存名称、账号和 Secret 引用，以及 worker 的选择 FK。HTTP 响应/列表/普通导出不包含 PAT，无含凭据导出入口，不运行 `gh auth login`、不迁移旧 `hosts.yml`、不将 PAT 放进普通 PVC、remote URL 或长驻 Paseo/agent 环境。配置库响应 `Cache-Control: no-store`，浏览器不将录入值写入持久存储或查询缓存。Secret 应按集群凭据备份/访问控制策略处理，与普通 DB/PVC 备份分开。
+**交付与临时材料**：CP/公共 worker 基座在构建时交付同一版本及校验和的 gh，运行时不下载。CP 继续为无 shell、非 root 的 distroless；复用运行时 `/dev/shm`，启动时验证实际 tmpfs，创建私有 `0700` 的 `/dev/shm/agent-platform-github`。每次尝试独立目录及白名单环境，stdin 为 `/dev/null`，使用 `--web --hostname github.com --git-protocol https --skip-ssh-key --insecure-storage`，不继承 token、代理/debug、宿主登录或系统凭据库。这里的 `--insecure-storage` 只允许 gh 把临时登录材料写入该私有 tmpfs；成功、失败、取消、超时都在进程退出后清理，不搬运 `hosts.yml`。容器重启清理残留，不恢复授权尝试。没有可写 tmpfs、版本不符或旧 Secret 清理失败，CP 启动报错，不退回普通 `/tmp`、PVC 或共享 keyring。
 
-- 创建 worker 的高级设置可选择 `githubConfigId`；默认不授权。Codex / OMP 在同一 worker 内共用；多个 worker 可以显式复用同一配置，并共同承受该 PAT 的权限、到期和撤销影响。
-- 「检查账号」使用 Secret 中当前 PAT；检查及轮换在稳定账号 ID 校验成功后刷新公开 login，同账号更名无需重建配置。`credentialAvailable` 仅表示存储非空，不表示凭据仍有效、仓库权限足够或 worker 已采用。检查失败/权限不足如实返回，不尝试其他账号。
-- 「更换 PAT」检查同账号后更新**原 Secret**，不更新 worker 引用、不重启 Pod/Paseo、不升级程序。受理响应只证明 Secret 保存，不证明全部 worker 的投影到位；Kubernetes 投影最终一致，到位后新 gh/Git 调用读取新文件，不承诺即时传播、在途刷新或撤销。
-- 配置仍被 running/released/失败 worker 引用时禁止删除；worker purge 只清自己的引用和所属资源，不删除共享 Secret 或其他 worker 的授权。
+唯一持久凭据真源为 namespace 内 `<github-config-id>-oauth` Secret 的 `token` 键；DB 仅保存配置名称、稳定数字账号、公开 login、Secret 名及 worker 选择 FK。浏览器只收到验证码、固定 GitHub 网页链接与非敏感进度，绝不收到 device_code、token 或原始 gh 输出；相关 HTTP 响应 `Cache-Control: no-store`。Secret 不随 worker purge 删除，不写普通导出、SQLite、镜像、日志、remote URL 或 PVC。
 
-基座固定 gh 2.97.0；`/usr/local/bin/gh` 每调用读取 `/var/run/agent-platform/github/token` 后执行 `/opt/managed-github/gh`，整目录只读挂载、无 `subPath`。受管入口清除继承的 token/debug 环境，不使用旧原生登录库；文件缺失/空/不可读就失败。原生 `gh auth git-credential` 共用当前 PAT，系统 Git 仅为 `https://github.com` 设置 helper 重置与受管 helper；helper 失败通过 `quit=true` 阻止后续旧 helper。不修改作者、签名、remote、SSH 或其他 host。平台不承诺阻止用户显式覆盖 helper、绝对路径、自带凭据或 root 修改；显式打印 token、调试脚本与用户扩展同样不是保密边界。受管 `gh auth login/logout/switch/setup-git` 被拒绝，配置变更走平台。
+**尝试与凭据分开**：
 
-已有 worker 的切换/断开在详情 Agents 页发起，复用维护及资源对拍，不建设在线切换服务：
+- `PUT /v1/github-authorizations/{UUID}` 传 `{name}` 新建待授权配置，或 `{configId}` 为原配置重新授权；两者恰选一个。UUID 由客户端产生，同一进程内同 ID/输入只回读，不重放。新建取消/失败后配置保留为待授权，可从该配置重新发起，不冒称成功。
+- `GET` 同一路径回读；`DELETE` 只在保存前取消，并等待相应进程/目录清理。尝试最长等待 15 分钟；已取消/过期的迟到结果不能写入 Secret。另一个数字账号不能替换原配置；login 更名可更新元数据。
+- `saving` 已越过保存派发边界，不宣称安全取消；写入无确认时保持 `unconfirmed`，不宣称新授权成功或旧凭据未变，不重放、不补偿删除。在该 CP 进程内阻止同配置再次授权及删除。公开账号元数据可能已更新，不作为保存成功证明。
+- OAuth Secret 保存还在专用请求上下文中禁用 client-go 的 `Retry-After` 隐式重试并拒绝重定向；否则首次可能已写入，后续重放的冲突会掩盖未确认结果。其余 Kubernetes 请求保持原行为，实际写请求的单次派发由本地 HTTP fixture 覆盖。
+- 未确认时先回读进度和当前配置，不能重发旧 PUT。由维护者核对 Secret 的非敏感 UID/resourceVersion 和服务端「检查账号」结果；这仍不是旧尝试成功证明。确认旧 CP 已退出后再启动 CP，以新尝试显式重新授权，不恢复/重放旧尝试。Secret 更新保留 resourceVersion CAS，旧迟到请求不能覆盖后续成功。CP 重启后的旧尝试返回 404，只表示尝试记录已失，不表示成功或安全取消。
+- `credentialAvailable` 只表示 OAuth Secret 非空且账号已绑定，不保证有效、仓库权限或 worker 已采用。重新授权更新同一共享 Secret，不改 worker 选择、不升级程序、不重启 Pod/Paseo。保存成功与投影到位、实际仓库请求分开验收；投影最终一致，不承诺在途刷新。
 
-1. 检查固定组合声明及现有 Deployment 的受管目录挂载；缺少 gh/受管入口/挂载的旧组合返回冲突，DB 选择和 Pod 不变。先在 Agents 页「运行组合」卡片点击「更新运行组合」显式更新通过验证的完整组合，接受基座/agent 程序变化、Pod 中断和非持久化 rootfs 修改丢失；原角色卷与身份保持，不搬旧登录文件。
-2. 确认当前工作任务已停止，读取详情 revision。`PUT /v1/containers/{id}/github-config` 传 `{configId, revision, maintenance:true}`；`configId:""` 断开。此操作只改变授权引用，保持当前固定程序组合与数据/身份；released 保持零副本。`202` 仅表示期望选择已受理，现有 reconcile 替换 Pod，失败/中断后按保存选择收敛。结果未知先回读选择和 revision，不能将期望选择视为当前 Pod 已采用。
-3. 断开将 Secret 卷替换为空目录，必须等待 Pod 替换完成才算实际移除该 worker 的供给。断开后若再显式更新到无 gh 能力的组合，对拍一并删除受管授权卷、挂载和能力注解；即使断开尚未对拍，也不把旧授权挂载当作用户 scratch 保留。共享 Secret、用户 scratch 和其他注解不因此删除，后续 orphan adopt 不恢复已移除的能力。删除 Secret 不保证立即清除旧投影；平台解绑/删除与 GitHub 撤销不同。要求立即使旧 PAT 无效时，在 GitHub 撤销，影响全部复用者。
-4. 普通 Pod 替换、released 资源恢复及 release/wake 使用原选择与**当前 PAT**，不重新登录、不改选其他配置、不采用最新候选。凭据已过期/撤销或 Secret 丢失时不造新凭据，受管调用失败；修复原配置后再验证。
+worker `/usr/local/bin/gh` 每次读取 `/var/run/agent-platform/github/token` 后执行固定原生 gh；整目录只读挂载、无 `subPath`，缺失/空/不可读明确失败，不回退继承 token 或旧登录库。原生 `gh auth git-credential` 共用当前凭据；Git 仅对 `https://github.com` 重置 helper，受管 helper 失败发出 `quit=true`。worker 不执行网页登录，拒绝受管 `auth login/logout/switch/setup-git`；不修改作者、签名、remote、SSH 或其他 host。用户显式自带凭据/覆盖 helper/调用绝对路径、调试脚本或 root 修改不属于受管入口的隔离保证。
 
-丢失普通配置库/实例选择登记时，不从 live Secret、Pod 内登录库或当前候选猜测授权归属；已带 GitHub Secret 的 orphan worker 拒绝普通 adopt，恢复原控制面 DB 备份后再走原引用恢复。
+**选择、维护与恢复**：
 
-失败一致性：创建先写新 Secret，再写普通配置行，DB 失败清理本次 Secret，清理失败同时返回错误。轮换先完成引用者读取和公开 login 刷新，最后写同一 Secret，成功写入后不再为组装响应读取凭据。公开 login 是独立元数据，可能在 PAT 保存失败时已刷新，不能据此推断轮换成功；PAT 仍只有 Secret 一个持久真源。删除先通过 DB 外键守卫移除普通行，再删除 owned Secret；Secret 删除失败返回错误，可对**同 ID**重试清理残留，不能据列表行消失宣称已完成。平台不做自动事务补偿队列。
+1. 创建高级设置可显式选择同一命名配置；未选择者不获凭据，Codex/OMP 在同 worker 共用。选择前要求配置已完成网页登录及组合声明固定 gh。旧组合缺受管入口/目录挂载时仍拒绝；先显式更新完整组合，保持原有维护及数据/身份边界。
+2. `PUT /v1/containers/{id}/github-config` 传 `{configId, revision, maintenance:true}`；空 configId 断开。仅受理授权选择/revision，现有 reconciler 替换 Pod，保持程序组合、角色卷及 Paseo 身份，released 保持零副本。202 不证明当前 Pod 已采用；未知先回读选择/revision。
+3. 断开后等待 Pod 替换，才证明该 worker 的供给已移除；不影响其他引用者。断开后显式降级无 gh 组合仍移除受管挂载/注解，不当作用户 scratch 保留。共享配置有引用时禁止删除；purge 只清本 worker 引用，不删共享 Secret。
+4. 普通 Pod 替换、released 资源恢复与 release/wake 使用原共享连接及当前 OAuth 凭据，不改选、不用最新候选、不重新登录。未授权/丢失凭据失败关闭。丢失 DB/选择登记时，不从 Secret/Pod/旧登录库猜归属；带 GitHub Secret 的 orphan 拒绝普通 adopt，应恢复原 DB。
 
-验证：`workers/resident/test/github-smoke.py` 在最终基座、断网容器中用合成凭据验证真实 gh 到 loopback TLS fixture 的请求、真实 Git credential protocol、`..data` 原子切换、同一父进程后续调用热读及缺失/空/不可读不回退。加 `--native` 并挂载固定 Codex/OMP 资产后，实际 Paseo 的 Codex auto/workspace-write 沙箱和 OMP shell 工具执行同一探针，原会话在轮换后采用新值，Paseo PID 不变；`image-smoke.py` 在组合登记前调用此路径。模型和 GitHub 均为 loopback fixture，不等于真实 GitHub 或 Git smart HTTP clone/fetch/push。最终授权测试仓库的真实读写、Kubernetes 投影延迟、真实 Pod 替换及 release/wake 必须另行记录证据；未经授权不执行真实 GitHub 写验收。
+**存量迁移与回退**：
 
-迁移使用 `00021_github_configs.sql`，为独立 #337 的 `00020` 留号，不依赖其未合并提交。集成发布应在同一最终迁移集合中按编号执行 20、21；已经先运行 21 的实验库不能直接作为后续 20 的上线基线。正式升级前停写备份，核对 goose 已执行集合；缺失的较早迁移按对应功能的受控迁移步骤处理，不重编号或绕过检查。不为本功能新增/修改 ADR。
+1. 维护窗口冻结配置/选择写入。通过 `GET /v1/github-configs` 保存非敏感配置/引用清单，对有引用且 running 的 worker 调用既有 `POST /v1/containers/{id}/release`，等待 Pod 停止；已 released 保持停止，其他状态须先按原生命周期确认无存活 Pod，再继续迁移。记录原来 running/released 状态。删除 Secret 不会立即擦除旧 Pod 的缓存投影，不能跳过停工并声称旧 PAT 已即时停用。
+2. 停 CP，按现有流程备份普通 DB 并保留原固定镜像映射，不导出 Secret 值、不删除角色 PVC 或身份。新 CP 执行迁移 `00022_github_oauth.sql`，保留配置 ID/account ID/login/worker FK，只把引用改为 `-oauth`。启动先删除带平台归属及配置标签的专属 `-pat` Secret；不复制旧 token，清理失败不开放新服务。旧 PAT 在 GitHub 是否仍有效由用户另行撤销，平台清理不等于 GitHub 撤销。
+3. 核对迁移后清单、原选择和角色卷/身份。存量显示待授权，缺失的 OAuth Secret 使选择/gh 请求失败关闭。资源对拍投影新 Secret 名；在同一配置上以原数字账号完成网页登录，再显式 wake 原先 running 的 worker，原先 released 保持停止。不借此更新程序组合。逐 worker 验证实际 gh/Git 采用，不能只看 Secret 保存。
+4. 回退同样先停工/停 CP，恢复匹配旧版本的升级前 DB 与镜像映射；不混版写入，不把 OAuth Secret 改名冒充 PAT。迁移 Down 仅恢复旧引用名，不能恢复已删除凭据或撤销 OAuth；旧版本凭据方案必须由维护者在另行授权的回退操作中解决，默认保持未授权。普通 DB 回退不能回滚 Secret；没有凭据恢复方案不得承诺授权无损回退，PVC/身份不因回退删除。
+
+**验证命令**：
+
+```sh
+go test ./internal/assembly/connections ./internal/adapters/github ./internal/adapters/httpapi ./internal/adapters/sqlite ./internal/adapters/kubernetes ./internal/controlplane ./cmd/control-plane
+go test -race ./...
+go build ./cmd/...
+go vet ./...
+cd web && npm run gen:api && npm test && npm run build
+```
+
+最终镜像布局：按既有构建流程准备 CP 镜像后，以 `CONTROL_PLANE_TEST_IMAGE=<本地镜像> go test ./deploy/platform -run TestControlPlaneImage -v` 验证固定 gh 可执行、非 root CP 启动、默认 `/dev/shm` 被实际 tmpfs 校验接受、无/有普通数据卷的 SQLite 及重启。该测试只连接本地 Kubernetes 列表 fixture，原生 gh `--version` 使用 `--network none`，不会登录真实 GitHub。infra-gitops `apps/prod/agents/control-plane.yaml` 使用 Recreate、UID/GID/fsGroup 1000，挂载仅 registry/data/executions，没有覆盖 `/dev/shm` 或设置只读 rootfs；静态规范不等于实际 CRI 挂载证据。若最终运行时移除/只读 `/dev/shm`，最小部署依赖是为 CP 配置 memory emptyDir 挂到 `/dev/shm` 并允许 UID 1000 写入，不加入 PVC、运行时下载或新服务。
+
+worker 离线组合冒烟：`python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" "$CODEX_IMAGE" "$OMP_IMAGE"`，调用 `github-smoke.py --native`，以 loopback TLS/模型 fixture 验证真实 gh/Git credential protocol、同会话热读和缺失不回退；不等于真实 Git smart HTTP 仓库验收。原生授权进程的隔离/退出/清理由 `internal/adapters/github/login_test.go` 的受控本地进程验证，不能冒称其为原生 OAuth 成功。
+
+另行获准的测试环境中，用最终 CP 镜像打开实际控制台：同时发起两配置授权，核对 GitHub CLI/基础 scopes、两个验证码/独立目录；对新建和已有配置分别取消、等待过期、同账号及不同账号授权。观察进程与 tmpfs 清理、浏览器网络响应无秘密、旧有效凭据保持、取消迟到结果无写入；Secret 写超时由局部 fixture 验证未确认，不用真实集群故障注入。成功后由所选两 worker 的 Codex/OMP 实际执行 `gh api /repos/$OWNER/$REPO`、受控私有仓库 `git ls-remote https://github.com/$OWNER/$REPO.git`；写权限仅对获准的临时仓库/分支执行并清理。再做解绑、共享删除守卫、单 worker purge、Pod 替换及 release/wake，分别记录数据/身份/选择和实际 gh/Git 结果。未授权 worker 必须失败，不输出 token、完整 credential protocol 或含凭据 URL。真实组织审批/SSO/仓库读写与集群投影须单独记录实测证据，不能用离线 fixture 代替。
 
 ### Skill 控制台入口
 

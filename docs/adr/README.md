@@ -50,7 +50,8 @@
 | 0031 | [OMP 原生双 YAML 采用 Secret-backed 模板与实例快照](./0031-omp-native-config-snapshots.md) | Accepted（2026-10-24，#321 已确认设计）；部分取代 0025/0029，沿用 0030 定向 reload；模板/快照服务及组合职责归属被 0033 部分取代，快照和安全语义保留 |
 
 | 0032 | [Skills 显式注入与持久化](./0032-skills-explicit-injection.md) | Accepted（2026-10-29，#330/#334）；部分取代 0029 §7，实现待验收；决策 1 的模块职责被 0033 部分取代，覆盖/清理及未知恢复语义保留 |
-| 0033 | [四领域、装配所有权与薄控制面协调](./0033-domain-ownership-and-controlplane.md) | Accepted（2026-10-31，#340 维护者授权）；部分取代 0024/0029/0031/0032 的职责和目录条款，不改变运行、契约或持久化语义 |
+| 0033 | [四领域、装配所有权与薄控制面协调](./0033-domain-ownership-and-controlplane.md) | Accepted（2026-10-31，#340 维护者授权）；部分取代 0024/0029/0031/0032 的职责和目录条款；当前 PAT 凭据方案被 0034 部分取代，领域所有权保留 |
+| 0034 | [CP 原生 GitHub CLI 网页授权替代手工 PAT](./0034-github-cli-browser-authorization.md) | Accepted（2026-10-31，#343 已定方案）；部分取代 0033 的 PAT 凭据/轮换表述，最终布局与真实授权待验收 |
 
 ## 关联
 

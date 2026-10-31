@@ -39,11 +39,11 @@ func TestGitHubDowngradeRemovesAuthorizationAndCapability(t *testing.T) {
 				t.Fatal(err)
 			}
 			secrets := k8s.NewGitHubSecrets(operator)
-			profile := connections.GitHubConfig{ID: "github-000000000001", Name: "shared", AccountID: 123, Login: "fixture", SecretName: "github-000000000001-pat"}
+			profile := connections.GitHubConfig{ID: "github-000000000001", Name: "shared", AccountID: 123, Login: "fixture", SecretName: "github-000000000001-oauth"}
 			if err = store.CreateGitHubConfig(ctx, profile); err != nil {
 				t.Fatal(err)
 			}
-			if err = secrets.WriteGitHubPAT(ctx, profile.ID, []byte("synthetic-review")); err != nil {
+			if err = secrets.WriteGitHubToken(ctx, profile.ID, []byte("synthetic-review")); err != nil {
 				t.Fatal(err)
 			}
 			candidate := environment.ResidentCombination{Base: environment.ResidentImage{Repository: "example.invalid/resident", Tag: "baseline-v1.0"}, Agents: map[string]environment.ResidentImage{"codex": {Repository: "example.invalid/codex", Tag: "baseline-v1.0"}}, GHVersion: connections.Version}

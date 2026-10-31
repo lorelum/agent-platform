@@ -35,11 +35,11 @@ func TestGitHubWorkerSupplyMaintenanceRecoveryAndPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	secrets := k8s.NewGitHubSecrets(operator)
-	profile := connections.GitHubConfig{ID: "github-000000000001", Name: "shared", AccountID: 123, Login: "fixture", SecretName: "github-000000000001-pat"}
+	profile := connections.GitHubConfig{ID: "github-000000000001", Name: "shared", AccountID: 123, Login: "fixture", SecretName: "github-000000000001-oauth"}
 	if err = store.CreateGitHubConfig(ctx, profile); err != nil {
 		t.Fatal(err)
 	}
-	if err = secrets.WriteGitHubPAT(ctx, profile.ID, []byte("synthetic-first")); err != nil {
+	if err = secrets.WriteGitHubToken(ctx, profile.ID, []byte("synthetic-first")); err != nil {
 		t.Fatal(err)
 	}
 	candidate := environment.ResidentCombination{Base: environment.ResidentImage{Repository: "example.invalid/resident", Tag: "baseline-v1.0"}, Agents: map[string]environment.ResidentImage{"codex": {Repository: "example.invalid/codex", Tag: "baseline-v1.0"}}}
@@ -93,7 +93,7 @@ func TestGitHubWorkerSupplyMaintenanceRecoveryAndPurge(t *testing.T) {
 		t.Helper()
 		for _, mount := range dep.Spec.Template.Spec.Containers[0].VolumeMounts {
 			if mount.Name == "github-auth" && (!mount.ReadOnly || mount.SubPath != "" || mount.MountPath != "/var/run/agent-platform/github") {
-				t.Fatal("unsafe PAT mount")
+				t.Fatal("unsafe credential mount")
 			}
 		}
 		for _, v := range dep.Spec.Template.Spec.Volumes {
@@ -191,7 +191,7 @@ func TestGitHubWorkerSupplyMaintenanceRecoveryAndPurge(t *testing.T) {
 		t.Fatal("shared configuration deletion was not guarded")
 	}
 	cs.ClearActions()
-	if err = secrets.WriteGitHubPAT(ctx, profile.ID, []byte("synthetic-current")); err != nil {
+	if err = secrets.WriteGitHubToken(ctx, profile.ID, []byte("synthetic-current")); err != nil {
 		t.Fatal(err)
 	}
 	for _, a := range cs.Actions() {
@@ -228,8 +228,8 @@ func TestGitHubWorkerSupplyMaintenanceRecoveryAndPurge(t *testing.T) {
 			t.Fatal("recovery changed retained data or identity")
 		}
 	}
-	if pat, err := secrets.ReadGitHubPAT(ctx, profile.ID); err != nil || string(pat) != "synthetic-current" {
-		t.Fatal("recovery did not retain current shared PAT")
+	if token, err := secrets.ReadGitHubToken(ctx, profile.ID); err != nil || string(token) != "synthetic-current" {
+		t.Fatal("recovery did not retain current shared credential")
 	}
 	if err = env.Purge(ctx, "ctr-old"); err != nil {
 		t.Fatal(err)
@@ -238,7 +238,7 @@ func TestGitHubWorkerSupplyMaintenanceRecoveryAndPurge(t *testing.T) {
 		t.Fatal("purge disturbed another worker")
 	}
 	if _, err = cs.CoreV1().Secrets("agents").Get(ctx, profile.SecretName, metav1.GetOptions{}); err != nil {
-		t.Fatal("purge deleted shared PAT")
+		t.Fatal("purge deleted shared credential")
 	}
 	other, err := store.GetContainer(ctx, "ctr-other")
 	if err != nil {

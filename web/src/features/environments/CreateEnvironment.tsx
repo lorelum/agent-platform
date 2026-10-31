@@ -286,7 +286,7 @@ export default function CreateEnvironment() {
               <span>GitHub 授权（可选，Codex / OMP 共用）</span>
               <SelectMenu ariaLabel="GitHub 授权" value={githubConfigId} onChange={(value) => { setGitHubConfigId(value); setTouched(true); }} disabled={busy}
                 options={[{ value: '', label: '不授权' }, ...(candidateQuery.data?.ghVersion === '2.97.0' ? (githubConfigs.data?.items ?? []).filter((config) => config.credentialAvailable).map((config) => ({ value: config.id, label: `${config.name} · ${config.login}` })) : [])]} />
-              <span className="muted">{candidateQuery.data?.ghVersion === '2.97.0' ? '可与其他环境显式复用；更换 PAT 将影响全部引用者。' : '当前候选不支持受管 gh，需先登记通过冒烟的完整组合。'} <Link to="/external-cli">管理配置</Link></span>
+              <Link to="/external-cli">管理配置</Link>
             </div>
             <ErrorBanner error={githubConfigs.error} />
             <label className="form-field">
