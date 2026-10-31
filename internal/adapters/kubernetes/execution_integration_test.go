@@ -595,7 +595,7 @@ func TestExecutionProductionHTTPRouteAcceptsWhenWired(t *testing.T) {
 	srv := httpsrv.NewServerWithCreator(&config.Config{ExecutionToken: f.adminToken, ExecutionCallerID: "bench"}, httpsrv.Repositories{
 		Containers: f.db, Combinations: f.db, Catalog: f.db, TaskAssets: f.db,
 		Skills: f.db, Instructions: f.db, Connections: f.db, Audit: f.db, Health: f.db,
-	}, nil, nil, nil, nil, nil, nil, nil, nil)
+	}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	srv.SetExecutionService(svc)
 	var input bytes.Buffer
 	gz := gzip.NewWriter(&input)

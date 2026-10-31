@@ -13,6 +13,18 @@ import (
 	"github.com/lorelum/agent-platform/internal/native/omp"
 )
 
+type Application struct {
+	store       RuntimeStore
+	omp         *Service
+	environment Environment
+	reloader    CatalogReloader
+	ompReloader OMPConfigReloader
+}
+
+func NewApplication(store RuntimeStore, profiles *Service, runtime Environment, catalog CatalogReloader, omp OMPConfigReloader) *Application {
+	return &Application{store: store, omp: profiles, environment: runtime, reloader: catalog, ompReloader: omp}
+}
+
 func (c *Application) RestoreOMPModels(ctx context.Context, id string, previous []byte, exists bool) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
@@ -149,4 +161,51 @@ func (c *Application) applyOMPChain(containerID string, accepted AppliedOMPConfi
 
 func appliedInputOf(snapshot Snapshot) *AppliedOMPInput {
 	return &AppliedOMPInput{ConfigID: snapshot.ConfigID, Version: snapshot.Version, ConfigYAML: snapshot.ConfigYAML, ModelsYAML: snapshot.ModelsYAML, ConfigSHA256: snapshot.ConfigSHA256, ModelsSHA256: snapshot.ModelsSHA256}
+}
+
+func (c *Application) VerifyAcceptedModels(ctx context.Context, id, expectedHash string) error {
+	if c.omp == nil {
+		return ErrSecretsUnavailable
+	}
+	exact, err := c.omp.ReadInstanceModels(ctx, id)
+	if err != nil {
+		return err
+	}
+	if HashOMPContent(exact) != expectedHash {
+		return fmt.Errorf("%w: applied models Secret differs from the fixed snapshot", omp.ErrSecretConflict)
+	}
+	return nil
+}
+
+// PrepareInstance fixes the exact profile bytes before DB acceptance. The
+// caller restores only if acceptance fails; accepted snapshots are never replayed.
+func (c *Application) PrepareInstance(ctx context.Context, id, profileID string) (*AppliedOMPInput, func() error, error) {
+	if c.omp == nil {
+		return nil, nil, ErrSecretsUnavailable
+	}
+	snapshot, err := c.omp.Resolve(ctx, profileID)
+	if err != nil {
+		return nil, nil, err
+	}
+	previous, readErr := c.omp.ReadInstanceModels(ctx, id)
+	exists := readErr == nil
+	if readErr != nil && !errors.Is(readErr, omp.ErrSecretMissing) {
+		return nil, nil, readErr
+	}
+	if err := c.omp.WriteInstanceModels(ctx, id, snapshot.RealModelsYAML); err != nil {
+		return nil, nil, err
+	}
+	return appliedInputOf(snapshot), func() error { return c.RestoreOMPModels(ctx, id, previous, exists) }, nil
+}
+
+// OMPProjection reads the accepted instance snapshot, never the mutable profile.
+func (c *Application) OMPProjection(ctx context.Context, id string) (*environment.OMPProjection, error) {
+	applied, found, err := c.store.GetAppliedOMPConfig(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("%w: target includes OMP but no applied configuration snapshot exists", apperr.ErrConflict)
+	}
+	return &environment.OMPProjection{ConfigYAML: applied.ConfigYAML, ConfigSHA256: applied.ConfigSHA256, ModelsSHA256: applied.ModelsSHA256}, nil
 }

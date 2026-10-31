@@ -99,7 +99,7 @@ func TestInstructionConfirmationAndUnknownAreNotReplayed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unlock := cLock.lock()
+	unlock := cLock.Lock("instructions")
 	unlock()
 	if accepted.Status != "accepted" {
 		t.Fatalf("accepted response mutated: %+v", accepted)
@@ -201,7 +201,7 @@ func TestInstructionUnknownFileOutcomeDoesNotBecomeFailure(t *testing.T) {
 	if _, err = c.ApplyInstruction(ctx, "uncertain-file", req); err != nil {
 		t.Fatal(err)
 	}
-	unlock := cLock.lock()
+	unlock := cLock.Lock("uncertain-file")
 	unlock()
 	state, err := store.GetContainerInstruction(ctx, "uncertain-file", "codex")
 	if err != nil || state.Operation.Status != "unknown" || state.Operation.File != "unknown" {
@@ -232,7 +232,7 @@ func TestInstructionRejectsRevisionChangedDuringConfirmation(t *testing.T) {
 	}
 	_, err = c.ApplyInstruction(ctx, "confirmation-race", req)
 	// Wait for a wrongly accepted operation before inspecting its effects.
-	unlock := cLock.lock()
+	unlock := cLock.Lock("confirmation-race")
 	unlock()
 	if !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("changed environment accepted with old confirmation: %v", err)

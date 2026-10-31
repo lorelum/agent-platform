@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 	"github.com/lorelum/agent-platform/internal/settings"
@@ -118,7 +119,8 @@ func TestProductionBackgroundNeverAutomaticallyReleasesEnvironment(t *testing.T)
 	operator := &replicaOperator{replicas: map[string]int32{"worker-id": 1}, cycleDone: make(chan struct{}, 1)}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	lifecycle := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, logger)
-	creator := controlplane.NewCreator(store, lifecycle, 10)
+	configApp := agentconfig.NewApplication(store, nil, lifecycle, nil, nil)
+	creator := controlplane.NewCreator(store, lifecycle, configApp, agentconfig.NewCodexService(store), 10)
 	_ = creator // Installs the same projection and post-ready coordination as main.
 	// Run exactly the production background entry; wait for an observed completed
 	// reconcile cycle, never use sleep as a claim about arbitrary idle durations.

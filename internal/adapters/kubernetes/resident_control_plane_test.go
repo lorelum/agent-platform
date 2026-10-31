@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	execenv "github.com/lorelum/agent-platform/internal/execution/environment"
 	"path/filepath"
@@ -58,7 +59,8 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents", WorkerSecretName: "happy-secrets"}, nil)
-	creator := controlplane.NewCreator(store, env, 0)
+	configApp := agentconfig.NewApplication(store, nil, env, nil, nil)
+	creator := controlplane.NewCreator(store, env, configApp, agentconfig.NewCodexService(store), 0)
 	reconciler := environment.NewReconciler(env, nil)
 	if err := reconciler.ReconcileOnce(ctx); err != nil {
 		t.Fatal(err)

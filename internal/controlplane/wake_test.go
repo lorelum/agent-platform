@@ -11,6 +11,7 @@ import (
 
 	storage "github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
@@ -52,7 +53,8 @@ func TestWakeUsesPersistedRefsAndOnlyQueuesReconcile(t *testing.T) {
 	op := &fakeOperator{}
 	snapshots := &snapshotLifecycleStore{Store: store}
 	creator := environment.NewService(snapshots, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
-	controlplane.NewCreator(store, creator, 10)
+	configApp := agentconfig.NewApplication(store, nil, creator, nil, nil)
+	controlplane.NewCreator(store, creator, configApp, agentconfig.NewCodexService(store), 10)
 	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "c", Name: "different-name", Framework: "codex", Status: "released"}); err != nil {
 		t.Fatal(err)
 	}

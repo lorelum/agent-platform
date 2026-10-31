@@ -151,11 +151,11 @@ func TestActivateCatalogProfileRoute(t *testing.T) {
 		}
 	}
 
-	// 未装配 creator（纯 API 形态）→ 503
+	// 未装配 agentconfig application（纯 API 形态）→ 503
 	bare := newTestServer(t, "test-token")
 	rec = doBodyReq(t, bare.Handler(), "POST", "/v1/containers/c-run/catalog-profile", "test-token", `{"profileId":"prof-1"}`)
 	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("creator 未装配=%d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("agentconfig 未装配=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 

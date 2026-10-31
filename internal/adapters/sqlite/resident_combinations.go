@@ -10,7 +10,7 @@ import (
 	agentconfig "github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	controlplane "github.com/lorelum/agent-platform/internal/controlplane"
 	environment "github.com/lorelum/agent-platform/internal/environment"
-	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
+	workerimage "github.com/lorelum/agent-platform/internal/image"
 	"strings"
 )
 
@@ -23,7 +23,7 @@ func readResidentCandidate(ctx context.Context, q interface {
 	var raw string
 	if err := q.QueryRowContext(ctx, `SELECT combination_json FROM resident_candidate WHERE singleton=1`).Scan(&raw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return environment.ResidentCombination{}, fmt.Errorf("complete resident candidate unavailable: %w", taskenv.ErrFrameworkImageUnavailable)
+			return environment.ResidentCombination{}, fmt.Errorf("complete resident candidate unavailable: %w", workerimage.ErrFrameworkImageUnavailable)
 		}
 		return environment.ResidentCombination{}, fmt.Errorf("read resident candidate: %w", err)
 	}

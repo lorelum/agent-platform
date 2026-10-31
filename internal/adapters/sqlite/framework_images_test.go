@@ -145,10 +145,10 @@ func TestFrameworkImageRejectsInvalidValuesAndCorruption(t *testing.T) {
 func TestContainerRegistrationPathsRequireMapping(t *testing.T) {
 	ctx := context.Background()
 	s := freshImageStore(t)
-	if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: "adopt", Name: "adopt", Framework: "pi", Status: "running"}}); !errors.Is(err, taskenv.ErrFrameworkImageUnavailable) {
+	if err := s.CreateContainer(ctx, &controlplane.RegisterEnvironmentInput{Container: environment.Container{ID: "adopt", Name: "adopt", Framework: "pi", Status: "running"}}); !errors.Is(err, workerimage.ErrFrameworkImageUnavailable) {
 		t.Fatalf("adopt registration: %v", err)
 	}
-	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "create", Name: "create", Framework: "pi"}}, "key", "hash", 0); !errors.Is(err, taskenv.ErrFrameworkImageUnavailable) {
+	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "create", Name: "create", Framework: "pi"}}, "key", "hash", 0); !errors.Is(err, workerimage.ErrFrameworkImageUnavailable) {
 		t.Fatalf("create registration: %v", err)
 	}
 	rows, err := s.ListContainers(ctx)

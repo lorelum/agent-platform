@@ -9,7 +9,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/environment"
-	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
+	workerimage "github.com/lorelum/agent-platform/internal/image"
 	"github.com/lorelum/agent-platform/internal/native/omp"
 	"net/http"
 	"sync/atomic"
@@ -55,7 +55,7 @@ func classifyAPIError(err error) (status int, code, message string) {
 	if errors.Is(err, environment.ErrUnsupportedFramework) {
 		return http.StatusUnprocessableEntity, "MODEL_UNAVAILABLE", "framework is unavailable"
 	}
-	if errors.Is(err, taskenv.ErrFrameworkImageUnavailable) {
+	if errors.Is(err, workerimage.ErrFrameworkImageUnavailable) {
 		return http.StatusUnprocessableEntity, "MODEL_UNAVAILABLE", "framework image is unavailable"
 	}
 	if errors.Is(err, skills.ErrLimit) {

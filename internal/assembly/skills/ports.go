@@ -2,7 +2,6 @@ package skills
 
 import (
 	"context"
-	"log/slog"
 	"time"
 )
 
@@ -27,17 +26,3 @@ type EnvironmentFacts interface {
 	InvalidState() error
 }
 type OperationLocks interface{ TryLock(string) (func(), bool) }
-type Application struct {
-	store  ApplicationRepository
-	skills SkillsRuntime
-	facts  EnvironmentFacts
-	locks  OperationLocks
-	logger *slog.Logger
-}
-
-func NewApplication(repo ApplicationRepository, runtime SkillsRuntime, facts EnvironmentFacts, locks OperationLocks, logger *slog.Logger) *Application {
-	if logger == nil {
-		logger = slog.Default()
-	}
-	return &Application{store: repo, skills: runtime, facts: facts, locks: locks, logger: logger}
-}

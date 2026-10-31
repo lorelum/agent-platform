@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/lorelum/agent-platform/internal/audit"
 	"strings"
 	"sync"
 	"time"
@@ -38,39 +37,29 @@ type Creator struct {
 
 type CreationStore interface {
 	AcceptanceStore
-	agentconfig.RuntimeStore
 	GetContainer(context.Context, string) (environment.Container, error)
 	GetContainerByIdempotencyKey(context.Context, string) (environment.Container, error)
-	agentconfig.CatalogStore
+	GetCatalogProfile(context.Context, string) (agentconfig.CatalogProfile, error)
 	GetAppliedOMPConfig(context.Context, string) (agentconfig.AppliedOMPConfig, bool, error)
 	ContainerGitHubConfig(context.Context, string) (string, error)
 	GetGitHubConfig(context.Context, string) (connections.GitHubConfig, error)
-	AppendAuditLog(context.Context, *audit.AuditLog) error
 }
 
-func NewCreator(store CreationStore, env *environment.Service, maxContainers int) *Creator {
+func NewCreator(store CreationStore, env *environment.Service, config *agentconfig.Application, codex *agentconfig.CodexService, maxContainers int) *Creator {
 	if maxContainers <= 0 {
 		maxContainers = 10
 	}
-	c := &Creator{store: store, environment: env, maxContainers: maxContainers, codex: agentconfig.NewCodexService(store)}
-	c.agentconfig = agentconfig.NewApplication(store, nil, env, nil, nil)
+	c := &Creator{store: store, environment: env, maxContainers: maxContainers, agentconfig: config, codex: codex}
 	env.SetProjectionProvider(c)
 	env.SetPostReady(c.PostReady)
 	return c
 }
 func (c *Creator) SetOMPConfigService(s *agentconfig.Service) {
 	c.omp = s
-	c.agentconfig.SetOMPConfigService(s)
 }
 func (c *Creator) SetGitHubConfigService(s *connections.Service)          { c.github = s }
 func (c *Creator) SetSkillsApplication(s *skills.Application)             { c.skills = s }
 func (c *Creator) SetInstructionsApplication(s *instructions.Application) { c.instructions = s }
-func (c *Creator) SetCatalogReloader(r agentconfig.CatalogReloader) {
-	c.agentconfig.SetCatalogReloader(r)
-}
-func (c *Creator) SetOMPConfigReloader(r agentconfig.OMPConfigReloader) {
-	c.agentconfig.SetOMPConfigReloader(r)
-}
 func (c *Creator) SetPaseoProjection(enabled bool, suffix string) {
 	c.paseoExposureEnabled = enabled
 	c.paseoDomainSuffix = suffix

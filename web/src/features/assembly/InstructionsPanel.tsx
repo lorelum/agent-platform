@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, readJson } from '../../api/client';
-import { listInstructions } from './instructions/api';
+import { listInstructions } from './instructions-api';
 import { Dialog, ErrorBanner, Icon, SelectMenu } from '../../shared/ui';
 import { NativeResults } from './SkillsPanel';
 

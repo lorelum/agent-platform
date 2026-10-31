@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	apperr "github.com/lorelum/agent-platform/internal/apperr"
-	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
 	workerimage "github.com/lorelum/agent-platform/internal/image"
 	secretpolicy "github.com/lorelum/agent-platform/internal/secretpolicy"
 	"strings"
@@ -228,7 +227,7 @@ func (c ResidentCombination) ForAgents(agents []string) (ResidentCombination, er
 		}
 		image, ok := c.Agents[name]
 		if !ok {
-			return ResidentCombination{}, fmt.Errorf("complete candidate lacks %s asset: %w", name, taskenv.ErrFrameworkImageUnavailable)
+			return ResidentCombination{}, fmt.Errorf("complete candidate lacks %s asset: %w", name, workerimage.ErrFrameworkImageUnavailable)
 		}
 		selected[name] = image
 	}

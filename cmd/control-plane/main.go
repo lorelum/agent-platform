@@ -145,7 +145,15 @@ func main() {
 	}
 	githubService := connections.New(store, githubSecrets, github.NewAccountChecker())
 	lifecycle := residentenv.NewService(store, operator, waiter, registrar, cfg, logger)
-	creator := controlplane.NewCreator(store, lifecycle, cfg.MaxContainers)
+	var catalogReloader agentconfig.CatalogReloader
+	var ompReloader agentconfig.OMPConfigReloader
+	if ipcManager != nil {
+		catalogReloader = codex.NewCatalogReloader(ipcManager)
+		ompReloader = omp.NewConfigReloader(ipcManager)
+	}
+	configApp := agentconfig.NewApplication(store, ompService, lifecycle, catalogReloader, ompReloader)
+	codexService := agentconfig.NewCodexService(store)
+	creator := controlplane.NewCreator(store, lifecycle, configApp, codexService, cfg.MaxContainers)
 	creator.SetOMPConfigService(ompService)
 	creator.SetGitHubConfigService(githubService)
 	creator.SetPaseoProjection(cfg.PaseoExposureEnabled, cfg.PaseoDomainSuffix)
@@ -153,8 +161,6 @@ func main() {
 	var instructionsRuntime instructions.Runtime
 	if ipcManager != nil {
 		skillsRuntime, instructionsRuntime = ipcManager, ipcManager
-		creator.SetCatalogReloader(codex.NewCatalogReloader(ipcManager))
-		creator.SetOMPConfigReloader(omp.NewConfigReloader(ipcManager))
 	}
 	facts := controlplane.ContentFacts{Environment: lifecycle}
 	skillsApp := skills.NewApplication(store, skillsRuntime, facts, lifecycle, logger)
@@ -195,7 +201,7 @@ func main() {
 	srv := httpsrv.NewServerWithCreator(cfg, httpsrv.Repositories{
 		Containers: store, Combinations: store, Catalog: store, TaskAssets: store,
 		Skills: store, Instructions: store, Connections: store, Audit: store, Health: store,
-	}, logger, gateway, creator, lifecycle, skillsApp, skills.New(store), instructionsApp, agentconfig.NewCodexService(store))
+	}, logger, gateway, creator, lifecycle, skillsApp, skills.New(store), instructionsApp, codexService, configApp)
 	srv.SetOMPConfigService(ompService)
 	srv.SetGitHubConfigService(githubService)
 	var envService *environment.Service

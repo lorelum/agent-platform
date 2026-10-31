@@ -13,6 +13,10 @@ import (
 
 var ErrInvalid = errors.New("workerimage: invalid image or framework")
 
+// ErrFrameworkImageUnavailable distinguishes a missing runtime target from a
+// management lookup miss for both resident and execution environments.
+var ErrFrameworkImageUnavailable = errors.New("storage: framework image unavailable")
+
 var (
 	frameworkPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 	tagPattern       = regexp.MustCompile(`^baseline-v[0-9]+\.[0-9]+$`)

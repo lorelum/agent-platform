@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { authedFetch, expectNoContent, readJson } from '../../api/client';
 import { listAllContainers } from '../environments/api';
-import { listSkillTemplates } from './skills/api';
+import { listSkillTemplates } from './skills-api';
 import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 import { SkillsPanel } from './SkillsPanel';
 import { GithubLogo, FolderOpen } from '@phosphor-icons/react';

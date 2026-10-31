@@ -5,12 +5,28 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sort"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/apperr"
 )
+
+type Application struct {
+	store  ApplicationRepository
+	skills SkillsRuntime
+	facts  EnvironmentFacts
+	locks  OperationLocks
+	logger *slog.Logger
+}
+
+func NewApplication(repo ApplicationRepository, runtime SkillsRuntime, facts EnvironmentFacts, locks OperationLocks, logger *slog.Logger) *Application {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Application{store: repo, skills: runtime, facts: facts, locks: locks, logger: logger}
+}
 
 type SkillsRuntime interface {
 	Call(context.Context, string, string, any) (json.RawMessage, error)

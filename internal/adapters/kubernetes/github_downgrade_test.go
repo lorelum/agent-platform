@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/adapters/github"
+	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 	"path/filepath"
@@ -50,7 +51,8 @@ func TestGitHubDowngradeRemovesAuthorizationAndCapability(t *testing.T) {
 				t.Fatal(err)
 			}
 			env := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents", WorkerSecretName: "happy-secrets"}, nil)
-			creator := controlplane.NewCreator(store, env, 0)
+			configApp := agentconfig.NewApplication(store, nil, env, nil, nil)
+			creator := controlplane.NewCreator(store, env, configApp, agentconfig.NewCodexService(store), 0)
 			creator.SetGitHubConfigService(connections.New(store, secrets, github.NewAccountChecker()))
 			reconciler := environment.NewReconciler(env, nil)
 			id := "ctr-downgrade"

@@ -8,7 +8,7 @@ import (
 	apperr "github.com/lorelum/agent-platform/internal/apperr"
 	controlplane "github.com/lorelum/agent-platform/internal/controlplane"
 	environment "github.com/lorelum/agent-platform/internal/environment"
-	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
+	workerimage "github.com/lorelum/agent-platform/internal/image"
 	"github.com/pressly/goose/v3"
 	"path/filepath"
 	"reflect"
@@ -33,7 +33,7 @@ func TestResidentCreatePinsWholeCandidateAndReplay(t *testing.T) {
 	ctx := context.Background()
 	s := freshImageStore(t)
 	request := &environment.Container{ID: "resident", Name: "resident", Framework: "codex"}
-	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *request}, "original", "hash", 0); !errors.Is(err, taskenv.ErrFrameworkImageUnavailable) {
+	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *request}, "original", "hash", 0); !errors.Is(err, workerimage.ErrFrameworkImageUnavailable) {
 		t.Fatalf("missing candidate: %v", err)
 	}
 	original := releaseCandidate("baseline-v3.0")

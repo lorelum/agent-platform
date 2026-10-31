@@ -56,6 +56,7 @@ type Server struct {
 	skillContent    *skills.Service
 	instructionsApp *instructions.Application
 	codexConfig     *agentconfig.CodexService
+	agentconfig     *agentconfig.Application
 	gateway         gatewayclient.Client
 	logReader       k8s.LogReader
 	creator         *controlplane.Creator
@@ -71,7 +72,7 @@ type Server struct {
 }
 
 // NewServerWithCreator wires existing application services and route-specific repositories.
-func NewServerWithCreator(cfg *config.Config, repositories Repositories, logger *slog.Logger, gw gatewayclient.Client, creator *controlplane.Creator, lifecycle *environment.Service, skillsApp *skills.Application, skillContent *skills.Service, instructionsApp *instructions.Application, codexConfig *agentconfig.CodexService) *Server {
+func NewServerWithCreator(cfg *config.Config, repositories Repositories, logger *slog.Logger, gw gatewayclient.Client, creator *controlplane.Creator, lifecycle *environment.Service, skillsApp *skills.Application, skillContent *skills.Service, instructionsApp *instructions.Application, codexConfig *agentconfig.CodexService, configApp *agentconfig.Application) *Server {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
@@ -88,6 +89,7 @@ func NewServerWithCreator(cfg *config.Config, repositories Repositories, logger 
 		}
 	}
 	s := &Server{cfg: cfg, gateway: gw, logReader: logReader, creator: creator, lifecycle: lifecycle, skillsApp: skillsApp, skillContent: skillContent, instructionsApp: instructionsApp, codexConfig: codexConfig, logger: logger, mux: http.NewServeMux(), sessions: newSessionStore(), containers: repositories.Containers, combinations: repositories.Combinations, catalog: repositories.Catalog, taskAssets: repositories.TaskAssets, skills: repositories.Skills, instructions: repositories.Instructions, connections: repositories.Connections, audit: repositories.Audit, health: repositories.Health}
+	s.agentconfig = configApp
 	s.routes()
 	return s
 }

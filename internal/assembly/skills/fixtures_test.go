@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	. "github.com/lorelum/agent-platform/internal/assembly/skills"
+	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 	"path/filepath"
-	"sync"
 	"testing"
 )
 
@@ -17,38 +17,10 @@ func (r *runtimeSlot) Call(ctx context.Context, id, method string, p any) (json.
 	return r.current.Call(ctx, id, method, p)
 }
 
-type testOperationLock struct{ mu sync.Mutex }
-
-func (l *testOperationLock) TryLock(_ string) (func(), bool) {
-	if !l.mu.TryLock() {
-		return nil, false
-	}
-	return l.mu.Unlock, true
-}
-func (l *testOperationLock) lock() func() { l.mu.Lock(); return l.mu.Unlock }
-
-type testFacts struct{ store *sqlite.Store }
-
-func (testFacts) InvalidState() error { return environment.ErrInvalidState }
-func (f testFacts) GetContentFacts(ctx context.Context, id string) (ContentFacts, error) {
-	c, err := f.store.GetContainer(ctx, id)
-	if err != nil {
-		return ContentFacts{}, err
-	}
-	var refs environment.K8sRefs
-	valid := json.Unmarshal([]byte(c.K8sRefsJSON), &refs) == nil
-	agents := map[string]bool{}
-	if refs.Combination != nil {
-		for name, v := range refs.Combination.Agents {
-			agents[name] = v.Repository != ""
-		}
-	}
-	return ContentFacts{Running: c.Status == "running", DesiredRevision: c.DesiredRevision, Valid: valid, Agents: agents, SharedContent: refs.VolumeClaims["worker-content"] != "", ContentPending: refs.WorkerContentPending}, nil
-}
-func newTestApplication(s *sqlite.Store) (*Application, *runtimeSlot, *testOperationLock) {
+func newTestApplication(s *sqlite.Store) (*Application, *runtimeSlot, *environment.Service) {
 	runtime := &runtimeSlot{}
-	lock := &testOperationLock{}
-	return NewApplication(s, runtime, testFacts{s}, lock, nil), runtime, lock
+	lifecycle := environment.NewService(s, nil, nil, nil, nil, nil)
+	return NewApplication(s, runtime, controlplane.ContentFacts{Environment: lifecycle}, lifecycle, nil), runtime, lifecycle
 }
 func openLifecycleStore(t *testing.T) *sqlite.Store {
 	t.Helper()

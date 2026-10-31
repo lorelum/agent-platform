@@ -107,7 +107,7 @@ func TestSkillsUnknownNewMemberCleanupAndStaleConfirmation(t *testing.T) {
 	if _, err = creator.InjectSkills(ctx, "worker", "selected", preview.Confirmation, false); err != nil {
 		t.Fatal(err)
 	}
-	unlock := creatorLock.lock()
+	unlock := creatorLock.Lock("worker")
 	unlock()
 	state, err := store.GetContainerSkills(ctx, "worker")
 	if err != nil || state.Operation.Status != "unknown" || len(state.Directories) != 1 {
@@ -129,7 +129,7 @@ func TestSkillsUnknownNewMemberCleanupAndStaleConfirmation(t *testing.T) {
 	if _, err = creator.InjectSkills(ctx, "worker", "empty", empty.Confirmation, false); err != nil {
 		t.Fatal(err)
 	}
-	unlock = creatorLock.lock()
+	unlock = creatorLock.Lock("worker")
 	unlock()
 	state, err = store.GetContainerSkills(ctx, "worker")
 	if err != nil || len(state.Directories) != 0 {
@@ -182,7 +182,7 @@ func TestSkillsAcceptedLockHeldThroughExecution(t *testing.T) {
 		t.Fatalf("overlapping accepted writer: %v", err)
 	}
 	close(release)
-	unlock := creatorLock.lock()
+	unlock := creatorLock.Lock("locked")
 	unlock()
 	if operation.Status != "accepted" || operation.Items[0].Status != "unknown" {
 		t.Fatalf("accepted response mutated after background execution: %+v", operation)
@@ -391,7 +391,7 @@ func TestSkillsRejectsInvalidOutcomeWithoutLosingCleanupResponsibility(t *testin
 			if _, err = creator.InjectSkills(ctx, "outcomes", "selected", preview.Confirmation, false); err != nil {
 				t.Fatal(err)
 			}
-			unlock := creatorLock.lock()
+			unlock := creatorLock.Lock("outcomes")
 			unlock()
 
 			state, err = store.GetContainerSkills(ctx, "outcomes")

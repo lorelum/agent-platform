@@ -191,18 +191,18 @@ func TestActivateValidationRejects(t *testing.T) {
 	if err := store.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "prof-bad", Framework: "codex", Name: "bad", DataJSON: `{}`}); err != nil {
 		t.Fatal(err)
 	}
-	creator, _ := newLifecycleServices(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	_, _, app := newLifecycleServicesWithConfig(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil, nil, nil, nil)
 
-	if err := creator.ActivateCatalogProfile(ctx, "ctr-creating", "prof-codex", "op-test"); !errors.Is(err, apperr.ErrConflict) {
+	if err := app.ActivateCatalogProfile(ctx, "ctr-creating", "prof-codex", "op-test"); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("非 running 期望 ErrConflict，got %v", err)
 	}
-	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-missing", "op-test"); !errors.Is(err, apperr.ErrNotFound) {
+	if err := app.ActivateCatalogProfile(ctx, "ctr-run", "prof-missing", "op-test"); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatalf("缺失 profile 期望 ErrNotFound，got %v", err)
 	}
-	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-bad", "op-test"); !errors.Is(err, codex.ErrInvalidSpec) {
+	if err := app.ActivateCatalogProfile(ctx, "ctr-run", "prof-bad", "op-test"); !errors.Is(err, codex.ErrInvalidSpec) {
 		t.Fatalf("空条目 data_json 期望受理拒绝，got %v", err)
 	}
-	if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-zero", "op-test"); !errors.Is(err, codex.ErrInvalidSpec) {
+	if err := app.ActivateCatalogProfile(ctx, "ctr-run", "prof-zero", "op-test"); !errors.Is(err, codex.ErrInvalidSpec) {
 		t.Fatalf("零值字段条目期望受理拒绝（全深度校验），got %v", err)
 	}
 	seedLifecycleImage(t, store, "pi", "ghcr.io/example/pi-worker", "baseline-v2.15")
@@ -212,7 +212,7 @@ func TestActivateValidationRejects(t *testing.T) {
 	if err := store.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "prof-pi", Framework: "pi", Name: "pi", DataJSON: `{}`}); err != nil {
 		t.Fatal(err)
 	}
-	if err := creator.ActivateCatalogProfile(ctx, "ctr-pi", "prof-pi", "op-test"); !errors.Is(err, apperr.ErrConflict) {
+	if err := app.ActivateCatalogProfile(ctx, "ctr-pi", "prof-pi", "op-test"); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("non-Codex catalog activation must be rejected: %v", err)
 	}
 	got, err := store.GetContainer(ctx, "ctr-run")
@@ -237,7 +237,6 @@ func TestActivatePreservesPod(t *testing.T) {
 			}
 			waiter := &countingWaiter{}
 			reg := &fakeRegistrar{}
-			creator, _ := newLifecycleServices(store, op, waiter, reg, lifecycleConfig(), nil)
 			reloader := &fakeReloader{result: &codex.CatalogActivation{
 				File:        codex.ActivationOutcome{Status: "succeeded"},
 				Discovery:   codex.ActivationOutcome{Status: "succeeded"},
@@ -247,10 +246,12 @@ func TestActivatePreservesPod(t *testing.T) {
 			if outcome == "worker failure" {
 				reloader.err = errors.New("worker failure")
 			}
+			var catalog agentconfig.CatalogReloader
 			if outcome != "missing reloader" {
-				creator.SetCatalogReloader(reloader)
+				catalog = reloader
 			}
-			if err := creator.ActivateCatalogProfile(ctx, "ctr-run", "prof-a", "op-test"); err != nil {
+			_, _, app := newLifecycleServicesWithConfig(store, op, waiter, reg, lifecycleConfig(), nil, nil, catalog, nil)
+			if err := app.ActivateCatalogProfile(ctx, "ctr-run", "prof-a", "op-test"); err != nil {
 				t.Fatal(err)
 			}
 			wantAction := agentconfig.CatalogFailedAction

@@ -10,9 +10,6 @@ import (
 	workerimage "github.com/lorelum/agent-platform/internal/image"
 )
 
-// ErrFrameworkImageUnavailable distinguishes an unconfigured provisioning target
-// from an ordinary management lookup miss.
-
 func readFrameworkImage(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, framework string) (taskenv.FrameworkImage, error) {
@@ -36,7 +33,7 @@ func readFrameworkImage(ctx context.Context, q interface {
 func requireFrameworkImage(ctx context.Context, tx *sql.Tx, framework string) error {
 	_, err := readFrameworkImage(ctx, tx, framework)
 	if errors.Is(err, apperr.ErrNotFound) {
-		return fmt.Errorf("framework %s: %w: %w", framework, taskenv.ErrFrameworkImageUnavailable, err)
+		return fmt.Errorf("framework %s: %w: %w", framework, workerimage.ErrFrameworkImageUnavailable, err)
 	}
 	return err
 }

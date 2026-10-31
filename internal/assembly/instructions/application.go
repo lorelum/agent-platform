@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -15,6 +16,21 @@ import (
 	"github.com/lorelum/agent-platform/internal/native/codex"
 	"github.com/lorelum/agent-platform/internal/native/omp"
 )
+
+type Application struct {
+	store  ApplicationRepository
+	skills Runtime
+	facts  EnvironmentFacts
+	locks  OperationLocks
+	logger *slog.Logger
+}
+
+func NewApplication(repo ApplicationRepository, runtime Runtime, facts EnvironmentFacts, locks OperationLocks, logger *slog.Logger) *Application {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Application{store: repo, skills: runtime, facts: facts, locks: locks, logger: logger}
+}
 
 type InstructionSelection struct {
 	ConfigID     string `json:"configId"`

@@ -8,7 +8,7 @@ import { getResidentCandidate } from '../runtime-assets/api';
 import { listGitHubConfigs } from '../assembly/connections/api';
 import { listOmpConfigs } from '../assembly/agentconfig/api';
 import { listProfiles } from '../assembly/catalog/api';
-import { listSkillTemplates } from '../assembly/skills/api';
+import { listSkillTemplates } from '../assembly/skills-api';
 import { ErrorBanner, Icon, InfoBanner, Loading, SelectMenu, YamlEditor, useUnsavedChanges } from '../../shared/ui';
 import { parseYaml } from '../../shared/yaml';
 import './environments.css';

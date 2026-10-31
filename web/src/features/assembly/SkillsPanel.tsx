@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, isRecord, readJson } from '../../api/client';
 import { Dialog, ErrorBanner, Icon, SelectMenu, statusLabel } from '../../shared/ui';
-import { listSkillTemplates } from './skills/api';
+import { listSkillTemplates } from './skills-api';
 import './skills.css';
 
 type Preview = Schemas['SkillsPreview'];

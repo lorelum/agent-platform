@@ -7,6 +7,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/environment"
 	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
+	workerimage "github.com/lorelum/agent-platform/internal/image"
 	"github.com/lorelum/agent-platform/internal/settings"
 	"net/http"
 	"os"
@@ -156,7 +157,7 @@ func TestFrameworkImageErrorsAndEmptyList(t *testing.T) {
 	if err != nil || explicitHash == missingHash {
 		t.Fatalf("framework remains part of idempotency hash: explicit=%s missing=%s err=%v", explicitHash, missingHash, err)
 	}
-	status, code, _ := classifyAPIError(taskenv.ErrFrameworkImageUnavailable)
+	status, code, _ := classifyAPIError(workerimage.ErrFrameworkImageUnavailable)
 	if status != 422 || code != "MODEL_UNAVAILABLE" {
 		t.Fatalf("missing mapping: %d %s", status, code)
 	}

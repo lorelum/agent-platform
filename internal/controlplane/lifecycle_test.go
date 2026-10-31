@@ -15,6 +15,7 @@ import (
 	storage "github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/adapters/workerops"
 	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
@@ -954,10 +955,10 @@ func TestWorkerSpecResourcesFailClosed(t *testing.T) {
 // 非法存储资源在每条供给/对拍入口都必须于 workerSpec 失败：不进入 operator（无 Provision、
 // Resume、Reconcile、Scale）、不注册 runtime；失败沿用既有 fail 通道，running/released 保持。
 func TestInvalidStoredResourcesStopEverySupplyPath(t *testing.T) {
-	reconcileRun := func(ctx context.Context, _ *controlplane.Creator, lifecycle *environment.Service, _ *storage.Store, _ string) error {
+	reconcileRun := func(ctx context.Context, _ *agentconfig.Application, lifecycle *environment.Service, _ *storage.Store, _ string) error {
 		return environment.NewReconciler(lifecycle, nil).ReconcileOnce(ctx)
 	}
-	registerRun := func(ctx context.Context, _ *controlplane.Creator, lifecycle *environment.Service, s *storage.Store, id string) error {
+	registerRun := func(ctx context.Context, _ *agentconfig.Application, lifecycle *environment.Service, s *storage.Store, id string) error {
 		container, err := s.GetContainer(ctx, id)
 		if err != nil {
 			return err
@@ -965,15 +966,15 @@ func TestInvalidStoredResourcesStopEverySupplyPath(t *testing.T) {
 		lifecycle.RetryRegister(ctx, container)
 		return nil
 	}
-	wakeRun := func(ctx context.Context, _ *controlplane.Creator, lifecycle *environment.Service, _ *storage.Store, id string) error {
+	wakeRun := func(ctx context.Context, _ *agentconfig.Application, lifecycle *environment.Service, _ *storage.Store, id string) error {
 		if _, err := lifecycle.RequestWake(ctx, id); err != nil {
 			return err
 		}
 		return environment.NewReconciler(lifecycle, nil).ReconcileOnce(ctx)
 	}
-	activateRun := func(ctx context.Context, c *controlplane.Creator, _ *environment.Service, s *storage.Store, id string) error {
+	activateRun := func(ctx context.Context, app *agentconfig.Application, _ *environment.Service, s *storage.Store, id string) error {
 		const operation = "invalid-resources"
-		if err := c.ActivateCatalogProfile(ctx, id, "prof-a", operation); err != nil {
+		if err := app.ActivateCatalogProfile(ctx, id, "prof-a", operation); err != nil {
 			return err
 		}
 		deadline := time.After(2 * time.Second)
@@ -1002,7 +1003,7 @@ func TestInvalidStoredResourcesStopEverySupplyPath(t *testing.T) {
 		status     string
 		reason     string
 		refs       bool
-		run        func(context.Context, *controlplane.Creator, *environment.Service, *storage.Store, string) error
+		run        func(context.Context, *agentconfig.Application, *environment.Service, *storage.Store, string) error
 		wantStatus string
 		wantReason string
 	}{
@@ -1035,8 +1036,8 @@ func TestInvalidStoredResourcesStopEverySupplyPath(t *testing.T) {
 			seedProfile(t, store, "prof-a")
 			op := &fakeOperator{}
 			reg := &fakeRegistrar{}
-			creator, lifecycle := newLifecycleServices(store, op, fakeWaiter{}, reg, lifecycleConfig(), nil)
-			if err := tc.run(ctx, creator, lifecycle, store, id); err != nil {
+			_, lifecycle, app := newLifecycleServicesWithConfig(store, op, fakeWaiter{}, reg, lifecycleConfig(), nil, nil, nil, nil)
+			if err := tc.run(ctx, app, lifecycle, store, id); err != nil {
 				t.Fatalf("run err=%v", err)
 			}
 			got, err := store.GetContainer(ctx, id)

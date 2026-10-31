@@ -197,7 +197,7 @@ func (s *Server) handleExportOMPConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleApplyOMPConfig(w http.ResponseWriter, r *http.Request) {
-	if s.creator == nil {
+	if s.agentconfig == nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "container orchestration unavailable")
 		return
 	}
@@ -208,7 +208,7 @@ func (s *Server) handleApplyOMPConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	containerID := r.PathValue("containerID")
 	operationID := "op-" + newTraceID()
-	applied, err := s.creator.ApplyOMPConfig(r.Context(), containerID, strings.TrimSpace(req.OMPConfigID), operationID)
+	applied, err := s.agentconfig.ApplyOMPConfig(r.Context(), containerID, strings.TrimSpace(req.OMPConfigID), operationID)
 	if err != nil {
 		writeMappedAPIError(w, err)
 		return

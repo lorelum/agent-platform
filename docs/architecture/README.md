@@ -39,9 +39,9 @@ Paseo/原生客户端拥有 thread/turn/session；CP 不建立会话真源，不
 | `internal/gateway` | 独立网关、配置快照、协议出口和临时请求授权 | Agent 配置、CP 执行阶段或第二份 CP 网关期望态 |
 | `internal/native/{codex,omp,pi,paseo}` | 原生格式、参数、路径、发现、身份及加载语义 | HTTP、SQLite、client-go、完整环境登记对象 |
 | `internal/adapters` | `httpapi`、`sqlite`、`kubernetes`、`workerops`、`github`、`gatewayclient`、`registry` 的技术实现；OCI registry 只检查元数据，准入政策仍归 execution | 来源、账号、快照和内容选择政策 |
-| `internal/image` / `internal/settings` | 已有共享镜像值语义 / 启动配置 | 镜像服务或用户装配引擎 |
+| `internal/image` / `internal/settings` | 共享镜像值语义与目标不可用错误 / 启动配置 | 镜像服务或用户装配引擎 |
 
-`agentconfig.Service/Profile/Snapshot/New` 是既有 OMP 专属 API；Codex 使用独立 `CodexService/NewCodexService`，不以同包为由混合原生模型。共享 `apperr` 仅保存既有通用 sentinel/RPC 错误，`audit` 为既有审计值，`secretpolicy` 为既有脱敏检查；不形成共享业务模型中心。
+`agentconfig.Service/Profile/Snapshot/New` 是既有 OMP 专属 API；Codex 使用独立 `CodexService/NewCodexService`，不以同包为由混合原生模型。共享 `apperr` 保留跨包 `errors.Is/As` 所需的 sentinel/RPC 错误身份，`audit` 只共享审计记录，`secretpolicy` 对普通 JSON 做大小、语法及可识别凭据拒绝检查；这些包不拥有业务用例或后台流程，也不形成共享业务模型中心。
 
 ```text
 cmd/control-plane：构造真实依赖
@@ -52,6 +52,8 @@ cmd/llm-gateway → gateway；CP 仅经管理 HTTP 客户端访问网关
 ```
 
 领域不导入 SQLite 等技术实现。SQLite 文件按能力实现存取，调用领域拥有的不变量；它不再定义跨域 DTO。HTTP 负责认证、解码、错误/响应映射及静态资源；导入选择、catalog 引用、装配预览/应用政策由所属能力处理。跨域端口使用明确输入，不把装配临时字段塞回 `environment.Container`。
+
+`cmd/control-plane` 完整构造一份 `agentconfig.Application`，同时注入 HTTP 与 Creator。HTTP 直接调用其 catalog/OMP 激活用例；Creator 仅在创建、整组更新和恢复投影时复用它，不转发单领域激活，也不代为设置应用服务的 reloader 等依赖。Creator 的受理/读取端口只声明其实际消费的方法；SQLite 仍负责既有跨域原子事务，不因接口拆分而拆事务。
 
 ## 受理、互斥与阶段证据
 

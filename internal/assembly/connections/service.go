@@ -15,6 +15,14 @@ import (
 	"github.com/lorelum/agent-platform/internal/apperr"
 )
 
+type GitHubConfig struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	AccountID  int64  `json:"accountId"`
+	Login      string `json:"login"`
+	SecretName string `json:"secretName"`
+}
+
 const Version = "2.97.0"
 
 var ErrUnavailable = errors.New("GitHub credential storage unavailable")
@@ -225,4 +233,23 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		return err
 	}
 	return s.secrets.DeleteGitHubPAT(ctx, id)
+}
+
+type SelectionReader interface {
+	ContainerGitHubConfig(context.Context, string) (string, error)
+	GetGitHubConfig(context.Context, string) (GitHubConfig, error)
+}
+
+// SelectedSecret preserves shared-current-PAT supply: it returns the named
+// connection Secret, not a credential snapshot owned by the instance.
+func SelectedSecret(ctx context.Context, store SelectionReader, containerID string) (string, error) {
+	id, err := store.ContainerGitHubConfig(ctx, containerID)
+	if err != nil || id == "" {
+		return "", err
+	}
+	config, err := store.GetGitHubConfig(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	return config.SecretName, nil
 }

@@ -26,17 +26,3 @@ type CatalogReloader interface {
 type OMPConfigReloader interface {
 	ReloadConfig(context.Context, string, string, string) (*omp.Activation, error)
 }
-type Application struct {
-	store       RuntimeStore
-	omp         *Service
-	environment Environment
-	reloader    CatalogReloader
-	ompReloader OMPConfigReloader
-}
-
-func NewApplication(store RuntimeStore, profiles *Service, runtime Environment, catalog CatalogReloader, omp OMPConfigReloader) *Application {
-	return &Application{store: store, omp: profiles, environment: runtime, reloader: catalog, ompReloader: omp}
-}
-func (c *Application) SetOMPConfigService(service *Service)            { c.omp = service }
-func (c *Application) SetCatalogReloader(reloader CatalogReloader)     { c.reloader = reloader }
-func (c *Application) SetOMPConfigReloader(reloader OMPConfigReloader) { c.ompReloader = reloader }

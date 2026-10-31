@@ -1,7 +1,6 @@
 package environment
 
 import (
-	"errors"
 	"fmt"
 	apperr "github.com/lorelum/agent-platform/internal/apperr"
 	workerimage "github.com/lorelum/agent-platform/internal/image"
@@ -26,8 +25,6 @@ type EnvironmentAdmission struct {
 	Reason       string `json:"reason"`
 	CheckedAt    string `json:"checkedAt"`
 }
-
-var ErrFrameworkImageUnavailable = errors.New("storage: framework image unavailable")
 
 // FrameworkImage supplies execution runtime admission, not resident rollout.
 type FrameworkImage struct {

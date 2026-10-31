@@ -184,7 +184,7 @@ type activateCatalogProfileRequest struct {
 // 原生 reload）在后台执行；失败或结果未知均保留 Pod，不回退重建。完成/失败经
 // 审计事件（container.catalog.activated / failed）可查。
 func (s *Server) handleActivateCatalogProfile(w http.ResponseWriter, r *http.Request) {
-	if s.creator == nil {
+	if s.agentconfig == nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "container orchestration unavailable")
 		return
 	}
@@ -199,7 +199,7 @@ func (s *Server) handleActivateCatalogProfile(w http.ResponseWriter, r *http.Req
 	}
 	containerID := r.PathValue("containerID")
 	operationID := "op-" + newTraceID()
-	if err := s.creator.ActivateCatalogProfile(r.Context(), containerID, req.ProfileID, operationID); err != nil {
+	if err := s.agentconfig.ActivateCatalogProfile(r.Context(), containerID, req.ProfileID, operationID); err != nil {
 		writeMappedAPIError(w, err)
 		return
 	}
