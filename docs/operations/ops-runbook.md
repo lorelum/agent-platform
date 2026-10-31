@@ -1,0 +1,485 @@
+# 运维手册——容器操作与 paseo 通道日常命令
+
+> 来源：#139 Traefik 切换的 live 实测沉淀，随 #193 RKE2 迁移更新。
+> 命令在集群节点执行（RKE2：kubeconfig = `/etc/rancher/rke2/rke2.yaml`，kubectl 在 `/var/lib/rancher/rke2/bin`）；契约真源为 `contracts/http/control-plane.yaml`，本文是运维速查不替代契约。
+> 本次切换 live 验收结论：新建零操作接入 / 两 worker 并发 200 / release→502 隔离 /
+> purge→404 / 手机实连成功（证据见 issue #139 评论）。
+
+## 访问控制面 API（先拿 TOKEN 与地址）
+
+```bash
+TOKEN=$(kubectl -n agents get secret control-plane-secrets -o jsonpath='{.data.api-token}' | base64 -d)
+CP=$(kubectl -n agents get svc control-plane -o jsonpath='{.spec.clusterIP}')
+BASE="http://${CP}:8090"   # Service 8090 → 容器 8080；单节点宿主可直连 ClusterIP（RKE2 实测）
+
+# 冒烟：
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/healthz"
+```
+
+## 常驻完整候选、固定实例组合与维护切换（#303 / #304）
+
+常驻环境使用公共 `resident-worker` 基座与独立 `codex-assets` / `omp-assets`，默认同时提供两种 agent。一个 Pod、一个常驻主容器；各普通 init 调用 `/usr/local/bin/export-agent-assets /opt/agents/<agent>` 导出固定资产到 `emptyDir`，基座以 `/usr/local/bin/resident-start` 启动。程序卷不是持久数据，不进入 PVC 备份、保留或删除清单。OMP 配置与选择性普通状态见下节。
+
+资产 init 与主容器顺序复用同一 CPU/内存预算；reconcile 同样校正 init 的 requests/limits 漂移。
+
+实例的 `resident.combination` 保存基座与所选资产的确定引用。创建受理事务一次固定完整候选；同一请求重放、CP 中断后的重试与 reconcile 沿用该目标。重启、故障恢复和 release/wake 不解析共享最新引用。候选登记、`framework_images` 修改及 CP 升级不升级旧实例。
+
+### 发布完成后原子登记完整候选
+
+先完成不可复用 tag 的 CI 发布，确认**基座与 Codex/OMP 资产均可拉取，并通过实际三镜像组合冒烟**。这份证据来自完整发布 run；单独存在某个 tag 不足以登记。中途失败不调用登记接口，原完整候选保持不变。不手工 publish/push 镜像。
+
+```bash
+# 六个变量来自同一份已完成且组合冒烟通过的发布记录，不从多条映射拼取。
+jq -n --arg br "$BASE_REPOSITORY" --arg bt "$BASE_TAG" \
+  --arg cr "$CODEX_REPOSITORY" --arg ct "$CODEX_TAG" \
+  --arg or "$OMP_REPOSITORY" --arg ot "$OMP_TAG" \
+  '{base:{repository:$br,tag:$bt},agents:{codex:{repository:$cr,tag:$ct},omp:{repository:$or,tag:$ot}},ghVersion:"2.97.0"}' > "$MAINT_DIR/candidate.json"
+curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  --data-binary @"$MAINT_DIR/candidate.json" "$BASE/v1/resident-candidate"
+curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/resident-candidate"
+```
+
+登记是受鉴权管理员对发布证据的确认，不是 CP 逐镜像探测 tag 或自动执行组合冒烟。控制台「容器 → 常驻完整候选登记」提供同一入口。此时旧 worker 不变。
+
+`ghVersion: "2.97.0"` 是管理员对固定 gh、受管入口和目录投影组合冒烟的声明，不是探测或版本选择；旧组合不填。仅对包含本功能并通过 `workers/resident/test/image-smoke.py` 的完整发布登记此字段，不能为旧镜像补字段冒充升级。已有 GitHub 授权选择的实例拒绝更新到缺少受管能力的候选。
+
+
+### 新建与显式整组更新
+
+新建页固定使用默认 Codex+OMP，必须明确选择 `ompConfigId`；不提供 agent 增删装控件。只从完整候选受理；无候选或缺少所需资产返回 `422 MODEL_UNAVAILABLE`。CP 可先启动提供候选登记与存量事实操作入口，不再要求离线初始化 codex 映射。
+
+更新前停止使用该实例的工作会话并安排维护窗口。GET 详情中的 `version` 是 CAS revision，`resident` 展示保存的组合、角色 PVC 和身份引用。`202` 只证明完整目标已持久化，后台 reconcile 才替换 Pod；不承诺活动进程或会话续接。
+
+```bash
+curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/containers/$ID" > "$MAINT_DIR/$ID-detail.json"
+REVISION=$(jq -r '.version' "$MAINT_DIR/$ID-detail.json")
+# OP_KEY 每次独立操作生成一次；网络中断/结果未知时复用原键和原请求体，不重新取 revision。
+jq -n --argjson revision "$REVISION" '{revision:$revision,maintenance:false}' > "$MAINT_DIR/$ID-update.json"
+curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $OP_KEY" --data-binary @"$MAINT_DIR/$ID-update.json" \
+  "$BASE/v1/containers/$ID/runtime-update"
+```
+
+running 按固定新目标替换；released 只更新目标/模板，保持零副本。后续新候选不改变已受理目标。重放旧操作不会覆盖其后另一次显式更新。控制台详情 Agents 页「运行组合」卡片的「更新运行组合」使用同一受鉴权接口；网络错误保留本次键与 revision 供手动重试，明确的 `409` 拒绝则清除未受理操作并刷新 revision，后续提交是新操作。
+
+更新键的请求身份包含 revision、maintenance 与去除首尾空白的 ompConfigId；省略与显式选择不是同一请求。相同身份重放不重读后来变化的模板，不覆写较新的实例 Secret。迁移18对已保存的 Codex-only 目标回填空选择：显式选择 OMP 必然会把 OMP 加入目标，因此此处原请求可以确定。含 OMP 且未记录选择身份的历史键仍无法区分“保留”与“显式选择”，重放返回409；先回读当前固定目标与revision确认原操作结果，确需另一次更新时再生成新操作，不直接换键重复旧请求。
+
+存量 Codex-only 实例只有在此次 `/runtime-update` 请求显式携带 `ompConfigId` 时才采用 OMP；不传则保留原 agent 集合。已有 OMP 实例不传配置 ID 时保留上次确切快照；指定 ID 则固定新模板内容。接口不接受任意 agent 集合，也不提供卸载。OMP 加装会新增其 `omp-state` 角色卷，但原 workspace、Codex/Paseo 普通卷与身份引用不改变。
+
+新增角色的 PVC 在发布新 Deployment 目标之前核验/创建；创建失败保留原 Pod 目标，修复后同一操作可继续收敛。已挂载的数据卷丢失仍失败关闭，不补空卷。公开 API 支持 Codex-only、默认双 agent 与 OMP-only；配置初始化、原生资产和数据角色均按保存的选集准备，不为未选择的 Codex 创建数据卷或初始化配置。已有用户 Paseo 配置不被默认模板覆盖。
+
+### OMP 原生模板与显式应用
+
+控制台「Agent 配置 / OMP」直接编辑原生 `config.yml` / `models.yml`，保留原文、注释与未知字段；非法 YAML 禁止保存。新建默认启用 extended context、300000 compaction threshold 与 soft compaction；模型及能力由管理员在 YAML 中配置。角色/provider 表单、模型模板与专用 `/v1/omp-configs/{configID}/models` 发现接口已移除，不保留兼容入口。
+
+每份 YAML 必须是完整输入流中的唯一文档；第二文档（包括空文档或非法文本）整体拒绝，拒绝前不写模板或凭据。注释与块字符串中的 `---` 仍是普通内容，不按文本切割。
+
+模型 key/header 值只写集群 Secret。默认读取/导出脱敏；管理员显式显示、复制、编辑或含凭据导出使用鉴权且 `no-store` 的接口，不将明文放入浏览器持久存储、日志、仓库或普通 PVC。未修改的脱敏占位保存时保留原值；空字符串或删除字段显式清除。含凭据导出文件按敏感资料保管，不保存到工作区或普通卷。
+
+固定 OMP 18.12.6 不接受存在但为空的 provider `apiKey`：清空后省略该字段，并移除对应 Secret 值；空 header、未知字段和注释仍保留。模板数据库写入与返回内容读回在同一 SQLite 事务内完成，读回失败先回滚数据库，再恢复旧 Secret；不把已提交后读回失败误作未提交。
+
+保存模板不广播。在 OMP 条目点击「注入容器」，选择实例、核对绑定快照与应用状态后确认中断，固定版本并更新实例 ConfigMap/Secret。只读投影的双文件到位后，刷新本 daemon 的 OMP provider/cwd 并逐项原生 reload 顶层会话；202 仅为受理。弹窗保留文件、目录与逐会话结果，可能部分失败或未知。不重启共享 Paseo/Pod，不自动换模或续跑；目录成功不等于推理成功。
+
+状态中的 applying/activating 仅表示最近五分钟内已受理、等待完成证据，不证明持久后台任务仍存活。仅有受理审计超过五分钟或时间无法解析时返回 unknown；不自动重放，不证明原操作已停止。CP 中断或终态审计缺失时据此诚实显示未知，若后来有完成证据仍会更新结果。
+文件、枚举、目录刷新与逐会话结果分别判断。枚举失败且会话列表为空不代表“无匹配会话”；即使枚举确认没有目标会话，也不能据此忽略目录刷新失败。
+清空 provider apiKey 会删除其 Secret 值并省略原生字段，不会自动改成 `auth: none`。OMP 18.12.6 对自定义模型仍要求 apiKey，除非管理员明确配置 `auth: none` 或 `oauth`；移除唯一认证后原生目录失败是配置不可用，不能把字段结构合法当作 provider 已可用。
+
+OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通目录链接到 `omp-state`。用户自行原生登录写入 `agent.db` 的凭据是接受的例外，卷备份需访问控制；平台模型 key/header 不属于这个例外。缺失或哈希不符的实例 models Secret 失败关闭，不从后来修改的共享模板重新生成。被实例引用的模板不可删；purge 仅删实例资源，不删共享模板。
+
+### GitHub PAT 配置库与 worker 授权（#338）
+
+控制台「外部 CLI」管理多份命名的 github.com PAT 配置；用户自行在 GitHub 创建 PAT、设置有效期及所需仓库的最小权限，再通过受鉴权 HTTPS 页面录入。平台不提供 OAuth、自动刷新、扩权或 GitHub Enterprise。创建和更换 PAT 都调用 GitHub `/user`，记录稳定数值账号 ID；账号检查成功不证明任何具体仓库权限。同配置轮换不得改变数值账号，换身份应新建另一配置。
+
+PAT 唯一持久真源为 namespace 内共享 `<github-config-id>-pat` Secret 的 `token` 键；普通 DB 仅保存名称、账号和 Secret 引用，以及 worker 的选择 FK。HTTP 响应/列表/普通导出不包含 PAT，无含凭据导出入口，不运行 `gh auth login`、不迁移旧 `hosts.yml`、不将 PAT 放进普通 PVC、remote URL 或长驻 Paseo/agent 环境。配置库响应 `Cache-Control: no-store`，浏览器不将录入值写入持久存储或查询缓存。Secret 应按集群凭据备份/访问控制策略处理，与普通 DB/PVC 备份分开。
+
+- 创建 worker 的高级设置可选择 `githubConfigId`；默认不授权。Codex / OMP 在同一 worker 内共用；多个 worker 可以显式复用同一配置，并共同承受该 PAT 的权限、到期和撤销影响。
+- 「检查账号」使用 Secret 中当前 PAT；检查及轮换在稳定账号 ID 校验成功后刷新公开 login，同账号更名无需重建配置。`credentialAvailable` 仅表示存储非空，不表示凭据仍有效、仓库权限足够或 worker 已采用。检查失败/权限不足如实返回，不尝试其他账号。
+- 「更换 PAT」检查同账号后更新**原 Secret**，不更新 worker 引用、不重启 Pod/Paseo、不升级程序。受理响应只证明 Secret 保存，不证明全部 worker 的投影到位；Kubernetes 投影最终一致，到位后新 gh/Git 调用读取新文件，不承诺即时传播、在途刷新或撤销。
+- 配置仍被 running/released/失败 worker 引用时禁止删除；worker purge 只清自己的引用和所属资源，不删除共享 Secret 或其他 worker 的授权。
+
+基座固定 gh 2.97.0；`/usr/local/bin/gh` 每调用读取 `/var/run/agent-platform/github/token` 后执行 `/opt/managed-github/gh`，整目录只读挂载、无 `subPath`。受管入口清除继承的 token/debug 环境，不使用旧原生登录库；文件缺失/空/不可读就失败。原生 `gh auth git-credential` 共用当前 PAT，系统 Git 仅为 `https://github.com` 设置 helper 重置与受管 helper；helper 失败通过 `quit=true` 阻止后续旧 helper。不修改作者、签名、remote、SSH 或其他 host。平台不承诺阻止用户显式覆盖 helper、绝对路径、自带凭据或 root 修改；显式打印 token、调试脚本与用户扩展同样不是保密边界。受管 `gh auth login/logout/switch/setup-git` 被拒绝，配置变更走平台。
+
+已有 worker 的切换/断开在详情 Agents 页发起，复用维护及资源对拍，不建设在线切换服务：
+
+1. 检查固定组合声明及现有 Deployment 的受管目录挂载；缺少 gh/受管入口/挂载的旧组合返回冲突，DB 选择和 Pod 不变。先在 Agents 页「运行组合」卡片点击「更新运行组合」显式更新通过验证的完整组合，接受基座/agent 程序变化、Pod 中断和非持久化 rootfs 修改丢失；原角色卷与身份保持，不搬旧登录文件。
+2. 确认当前工作任务已停止，读取详情 revision。`PUT /v1/containers/{id}/github-config` 传 `{configId, revision, maintenance:true}`；`configId:""` 断开。此操作只改变授权引用，保持当前固定程序组合与数据/身份；released 保持零副本。`202` 仅表示期望选择已受理，现有 reconcile 替换 Pod，失败/中断后按保存选择收敛。结果未知先回读选择和 revision，不能将期望选择视为当前 Pod 已采用。
+3. 断开将 Secret 卷替换为空目录，必须等待 Pod 替换完成才算实际移除该 worker 的供给。断开后若再显式更新到无 gh 能力的组合，对拍一并删除受管授权卷、挂载和能力注解；即使断开尚未对拍，也不把旧授权挂载当作用户 scratch 保留。共享 Secret、用户 scratch 和其他注解不因此删除，后续 orphan adopt 不恢复已移除的能力。删除 Secret 不保证立即清除旧投影；平台解绑/删除与 GitHub 撤销不同。要求立即使旧 PAT 无效时，在 GitHub 撤销，影响全部复用者。
+4. 普通 Pod 替换、released 资源恢复及 release/wake 使用原选择与**当前 PAT**，不重新登录、不改选其他配置、不采用最新候选。凭据已过期/撤销或 Secret 丢失时不造新凭据，受管调用失败；修复原配置后再验证。
+
+丢失普通配置库/实例选择登记时，不从 live Secret、Pod 内登录库或当前候选猜测授权归属；已带 GitHub Secret 的 orphan worker 拒绝普通 adopt，恢复原控制面 DB 备份后再走原引用恢复。
+
+失败一致性：创建先写新 Secret，再写普通配置行，DB 失败清理本次 Secret，清理失败同时返回错误。轮换先完成引用者读取和公开 login 刷新，最后写同一 Secret，成功写入后不再为组装响应读取凭据。公开 login 是独立元数据，可能在 PAT 保存失败时已刷新，不能据此推断轮换成功；PAT 仍只有 Secret 一个持久真源。删除先通过 DB 外键守卫移除普通行，再删除 owned Secret；Secret 删除失败返回错误，可对**同 ID**重试清理残留，不能据列表行消失宣称已完成。平台不做自动事务补偿队列。
+
+验证：`workers/resident/test/github-smoke.py` 在最终基座、断网容器中用合成凭据验证真实 gh 到 loopback TLS fixture 的请求、真实 Git credential protocol、`..data` 原子切换、同一父进程后续调用热读及缺失/空/不可读不回退。加 `--native` 并挂载固定 Codex/OMP 资产后，实际 Paseo 的 Codex auto/workspace-write 沙箱和 OMP shell 工具执行同一探针，原会话在轮换后采用新值，Paseo PID 不变；`image-smoke.py` 在组合登记前调用此路径。模型和 GitHub 均为 loopback fixture，不等于真实 GitHub 或 Git smart HTTP clone/fetch/push。最终授权测试仓库的真实读写、Kubernetes 投影延迟、真实 Pod 替换及 release/wake 必须另行记录证据；未经授权不执行真实 GitHub 写验收。
+
+迁移使用 `00021_github_configs.sql`，为独立 #337 的 `00020` 留号，不依赖其未合并提交。集成发布应在同一最终迁移集合中按编号执行 20、21；已经先运行 21 的实验库不能直接作为后续 20 的上线基线。正式升级前停写备份，核对 goose 已执行集合；缺失的较早迁移按对应功能的受控迁移步骤处理，不重编号或绕过检查。不为本功能新增/修改 ADR。
+
+### Skill 控制台入口
+
+控制台「环境装配 → Skill」分别管理模板和 skill 内容。模板列表为空时，从空态框内「新建模板」进入；skill 列表为空时，从框内「导入 skill」进入。有数据时对应操作保留在页头；搜索无匹配时可在空态框内清空搜索。
+
+在模板注入弹窗或环境 Agents 页选择模板，点击「注入并重载」后先核对覆盖、移除和会话中断范围，再确认执行。控制台固定请求 `reload: true`，不再提供可选勾选框；首次装配及 API 的仅注入能力不变。
+
+### 命名用户指令与显式应用（#336）
+
+控制台「环境装配 → 用户指令」提供统一配置列表，支持按名称或 ID 搜索，每项带 Codex/OMP 文字标签和独立显示名；从列表新建或编辑，原生文件名始终为 `AGENTS.md`。`/v1/instructions` 保存当前 UTF-8 文本（最多 64 KiB）及 revision；编辑不保留可选历史版本，不做继承、变量或拼接，也不放进 SkillHub。保存、删除都不下发；Pod 修改不回传。
+
+创建高级设置可为每个已安装 agent 选择一份首次配置，未选择不注入。先确认 `/v1/instructions/{id}/preview` 的确定内容，再提交 `instructions: [{configId, confirmation}]`。创建事务校验配置未变化，固定完整内容和初始化身份；后续配置编辑/删除不改变已接受内容。
+
+已有运行环境在 Agents 页选择配置后点击「覆盖并重载」，或点击指定 agent 的「清除并重载」，经 `/v1/containers/{id}/instructions/preview` 确认目标、内容、环境 revision 和原生布局，再 POST 同路径的 `instructions` 接口受理。受理事务校验生成本次确认摘要时捕获的环境 revision，不以随后新读到的 revision 替代；内容或相关前提变化返回冲突、要求重新确认。覆盖完整替换本地修改，不合并。空文本创建空文件，不等于删除；清除只移除指定用户文件，不移除 override、项目指令、其他用户来源、skills 或历史上下文。
+
+Codex 原生目标 `/root/.codex/AGENTS.md` 留在既有 `codex-home` PVC，非空 `AGENTS.override.md` 优先，平台保留并提示遮蔽。OMP 目标 `/root/.omp/agent/AGENTS.md` 链接到 `omp-state` 的 `/var/lib/omp-state/instructions/AGENTS.md`，只持久化这个必要目录。OMP 非空 native 用户文件优先于其他用户来源；空文件、禁用 native/context-file、profile、项目设置等会改变发现行为。不静默删除或改写其他来源来制造采用；非默认用户目录/profile 的运维进程明确拒绝。锁版依据：[Codex 0.153.4 用户选择器](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/codex-home/src/instructions/mod.rs)、[OMP 18.12.6 context files](https://github.com/can1357/oh-my-pi/blob/v18.12.6/docs/context-files.md)。项目指令仍按各自原生发现/优先级参与。
+
+API 支持仅应用和应用并定向 Reload；控制台对已有环境固定使用后者，不再提供可选勾选框。Codex 与 OMP 的用户指令在会话启动时发现，文件更新不能保证已有会话已刷新；新会话会按原生规则读取。Reload 仅对应 agent 的未归档顶层会话，复用公共 Paseo 的分页、排除 internal/background/子会话和逐项范围复查。不重启共享 Paseo/Pod，不自动续跑；零 turn 缺持久历史的 Reload 失败如实保留，不发送消息补造历史。`operation.status=completed` 仅表示文件操作确认完成；`file`、`native` 逐会话回执和 `adoption=unknown` 独立展示，不能据文件到位或 Reload ACK 宣称原生采用，也不保证消除旧上下文。
+
+首次装配与资源供给重试独立。派发前写入 dispatched，完成后在各自持久目录保存绑定初始化身份/摘要的 `.platform-instructions-initial.json`。CP 重启只核对回执补记；派发但未确认、缺回执或断线为 unknown，不自动重放。TS 注册级单写者跨 IPC 连接保护文件、回执及 Reload，旧 handler 真正结束前拒绝新修改，不排队。环境资源可用与装配状态分别显示。普通重启/恢复、Pod 替换及 release/wake 保留卷内文件和本地修改，不读取平台最新内容重铺。
+
+旧基座缺受限指令方法或 OMP 链接布局时拒绝应用，沿既有显式整组更新升级，不因指令应用自动替换 Pod。更新前确认未持久化可写层可能丢失；不自动搬迁原 rootfs 内用户指令，不搬 Codex 卷，不持久化整个 HOME。缺失原卷仍失败关闭。
+
+
+### 存量：先核实事实，后显式切换
+
+1. 暂停相关 Flux 调谐，停止旧 CP 并排除其它写者，防旧 reconcile 改写目标。作 SQLite 一致性备份（backup API，或停写并完成 WAL checkpoint）；不能只复制活跃主文件。新二进制打开 DB 会执行全部待迁移，回退评估须覆盖整个发布批次。
+2. 保存每个实例的 DB 登记、Deployment/实际 Pod 镜像与 imageID、卷角色和挂载路径、Service/ConfigMap、PVC 名称/UID/绑定卷、身份 Secret 引用与 UID。身份材料通过受限备份渠道保管，**不输出私钥/token、不放入仓库或普通 PVC**。三个已使用角色为 `workspace`、`codex-home`、`paseo-home`；不能用 PVC 列表位置或默认名字补角色。
+3. 如原实例尚未完成身份 Secret 迁移，先按[身份迁移手册](paseo-identity.md)导入原身份并核验挂载。缺原身份不能生成新身份冒充连续性。
+   对已有 OMP 资产或 omp-state 角色但丢失 DB 登记的实例，adopt 明确拒绝：仅靠现场 ConfigMap/Secret 无法证明原接受的配置ID/版本/脱敏快照与完整选集一致。恢复原控制面数据库备份，不从当前模板/候选/本机认证伪造快照或自动导入原生认证。
+4. 部署新 CP/控制台并恢复必要的管理访问。未保存拆分组合的旧实例不进入新供给/对拍模板；健康旧 Pod 不因 CP 升级而替换。不要重新启用旧 CP 写者。
+5. **事实登记与切换是两次独立操作。** running 有实际运行 Pod/imageID 时可调用下列纯事实操作，它只写 DB，不修改任何集群对象：
+
+   ```bash
+   curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -d '{}' "$BASE/v1/containers/$ID/facts"
+   ```
+
+   released 的 Deployment 模板不能证明过去运行版本；没有运行 Pod 或 Deployment 缺失时，须使用此前已保存的已核实事实，或提交维护者明确核实的外部依据。没有依据返回缺项，停在事实阶段，不猜镜像、卷或身份。
+
+   外部事实文件的形状如下；所有引用均来自核实记录，`image` 是原一体镜像的真实引用，不从它推导两份拆分镜像：
+
+   ```json
+   {
+     "external": {
+       "image": "<verified-original-image>",
+       "evidence": "<backup-or-observation-record>",
+       "refs": {
+         "deployment": "<verified-deployment>",
+         "service": "<verified-service>",
+         "configMap": "<verified-configmap>",
+         "volumeClaims": {
+           "workspace": "<original-workspace-pvc>",
+           "codex-home": "<original-codex-pvc>",
+           "paseo-home": "<original-paseo-pvc>"
+         },
+         "identitySecret": "<original-paseo-identity-secret>"
+       }
+     }
+   }
+   ```
+
+   ```bash
+   curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     --data-binary @"$MAINT_DIR/$ID-facts.json" "$BASE/v1/containers/$ID/facts"
+   ```
+
+   有 Deployment 时角色/身份来自实际模板并验证归属；Deployment 缺失时使用明确提供或此前保存的角色，仍逐一验证原 PVC、身份 Secret、Service/ConfigMap 存在和归属。事实不足的 running/released/缺 Deployment 实例均阻断；登记的一体镜像证据不启用旧长期供给路径。
+6. 确认 #303 的完整候选已发布并实际组合冒烟通过；安排维护窗口，明确接受中断及运行内容变化。GET 最新 `version`，按上面的 `/runtime-update` 调用，但请求体显式使用 `maintenance:true`。此时才允许采用拆分目标替换 Pod，原 PVC 名称/内容/路径及 Paseo 身份继续复用。控制台已移除维护入口，事实登记与切换使用上述受控 API 流程。
+7. 核对 Deployment 主容器/资产 init 的实际镜像、Pod Ready、IPC 认证、Codex 真实执行与 catalog 激活；比较 PVC UID/挂载路径、原工作区/历史内容和 Paseo 配对身份。released 保持零副本，按需 wake 后再做原生验收。程序卷重建不应进入持久清单。
+
+切换后的恢复以已存组合和角色为依据，允许原 Deployment 缺失；**原 PVC、身份 Secret 缺失或归属不符时失败，不创建空卷或新身份**。缺少其它保留对象同样报告缺项，不自动伪造。
+
+### 失败与人工恢复边界
+
+事实采集失败不改 Pod；切换失败可能已保存新目标或部分替换模板。立即停止该实例的进一步维护操作；必要时停 CP 写者以阻止继续对拍，保存 DB/对象/事件证据，保留所有原数据卷和身份。修复缺项后沿用原操作键与请求体继续，不用改候选或重复新键让同一次操作换组。新候选失败也不自动回退。
+
+不承诺任意失败都能自动回到旧程序。源码/CP 镜像回退不等于数据或运行形态恢复；如需人工回退，先在 DB 副本验证旧版本兼容性，核对升级后元数据差异、原数据与身份连续性，再由维护者决定恢复一致性备份及匹配部署。禁止把 `goose down`、重建 PVC、新身份或旧 CP 的共享镜像收敛当作恢复方案。
+
+### Pi 临时执行镜像映射（保持原语义）
+
+`framework_images` 的 `pi` 项仍供 `internal/execution/environment` 解析/检查 `RuntimeImage` 与执行准入，更新规则和错误分类不变。`GET/POST/PUT/DELETE /v1/framework-images` 保留这一真实消费者；修改映射不触发常驻 rollout。旧 codex 映射不再被常驻消费，可移除；不能再用它升级 worker。
+
+Pi 离线初始化/恢复仍可用 `control-plane --configure-worker-image=pi --image-repository="$REPOSITORY" --image-tag="$TAG" --db=/data/control-plane.db`；须先停写、备份，打开 DB 会执行全部待迁移。不同值默认拒绝，明确恢复才加 `--overwrite-worker-image`。不得按框架拼接常驻候选。
+
+
+## 容器生命周期（ADR 0006 状态机）
+
+### 创建（202 异步供给）
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"name":"m","agents":["codex","omp"],"ompConfigId":"<selected-omp-config-id>"}' "$BASE/v1/containers"
+# 只建 Codex 可显式使用 agents:["codex"]；其他可选项见 CreateContainerRequest。
+# 就绪标志：
+kubectl -n agents get pods -l worker=<containerId>
+```
+
+### 列表与状态
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/v1/containers" \
+  | python3 -m json.tool | grep -E '"containerId"|"status"'
+```
+
+状态语义：`running` / `released`（Scale 0 停算力，对象与 PVC 全保留）/ `deleting`
+（purge 执行中/失败残留的瞬态——完成后容器行删除，GET 返回 404，容器名与
+幂等键释放；残留行重入 purge 幂等补完清理，ADR 0013）。
+
+### 自动 idle 回收已退役
+
+worker 不再按空闲或旧策略自动释放，停算力需显式 release；released⇒0 漂移修复、现有唤醒、runtime 诊断与 catalog 保留。旧策略 API/UI 与活动计数字段的删除边界见 [ADR 0017](../adr/0017-retire-automatic-idle.md)，控制台升级后刷新，旧脚本按新契约更新。
+
+- **先 CP 后 worker**：停旧 CP 并排除其它旧写者，作 SQLite 一致性备份（SQLite backup 或停写后按 WAL 纪律处理，不能只复制活跃主文件）；先部署无 evaluator 的 CP/控制台并核对迁移，再更新 worker。仅改镜像 tag 不代表存量 pod 已更新；发布仍走 ADR 0016。
+- **回退**：迁移 9 已删除策略值，Down 仅恢复全 NULL 列，不能直接用旧镜像配新 schema。停新 CP、恢复对应升级前 DB、核对升级后元数据差异，且在启动旧 CP 前明确禁用旧 idle 配置；否则备份中的旧策略会恢复自动回收。回填列方案须单独验证旧版本兼容性。
+- **部署后检查**：running worker 不因旧策略变 released/Scale 0；手动 release/现有唤醒、released 副本收敛、IPC 诊断与 catalog 正常。
+
+### release（停算力；幂等）
+
+```bash
+curl -s -w "\nHTTP %{http_code}\n" -X POST -H "Authorization: Bearer $TOKEN" \
+  "$BASE/v1/containers/<id>/release"
+# 已 released 再调 → 202（幂等，live 实测）；对 deleting 残留行调 → 409（正确拒绝）
+```
+
+### 唤醒
+
+```bash
+curl -s -w "\nHTTP %{http_code}\n" -X POST -H "Authorization: Bearer $TOKEN" \
+  "$BASE/v1/containers/<id>/wake"
+# released→creating 202；creating 202/running 200幂等；failed/deleting409；missing404。
+# 操作锁忙409 CONFLICT，未提交受理；可读取详情再重试，不制造会话。
+```
+
+202后读取容器详情：已有reconciler下一轮（默认60s）核验保留资源、恢复副本、WaitReady和IPC注册，成功进入running；失败查看failureReason。running不证明Paseo/Codex交互健康，另外检查原生通道与agent/status。
+
+`failed/object_missing` 表示保留对象或 PVC 缺失/身份不符，为避免重建空原生数据，不在自动重试白名单。不要反复 wake 或改 refs 猜测恢复：先人工核对 Kubernetes 对象、PVC、DB `k8s_refs_json` 与备份；确认资源确实丢失后，只能显式选择 purge 放弃该 worker，或走专项数据恢复流程。
+
+### purge（真删除，不可逆——按保存角色删除 PVC、身份与容器行）
+
+```bash
+# 前置 released；二次确认 confirm=容器ID
+curl -s -X POST -H "Authorization: Bearer $TOKEN" "$BASE/v1/containers/<id>/release"
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
+  "$BASE/v1/containers/<id>?confirm=<id>"
+# 202 后行即删除：GET → 404，列表不再出现，同名可复用
+# deleting 残留行重入幂等（补完清理）；行删除后重调 → 404
+# 验证零残留：kubectl -n agents get deploy,svc,pvc | grep <id>
+```
+
+### 灾难恢复：DB 丢失后的存量 worker 重新登记（--adopt-worker）
+
+DB PVC 丢失/重建后，存量 worker 的集群对象（Deployment/PVC/Service/IPC Secret）仍在，
+但不在新 DB——reconciler 只为 DB 已有的 running 行补连接登记，不会发现集群孤儿。此时用
+control-plane 入口二进制的一次性 CLI 重新登记（#91 引入；执行后即退出，
+不动集群对象）：
+
+```bash
+kubectl -n agents exec deploy/control-plane -- \
+  control-plane --adopt-worker <container-id>
+# 按现网快照做归属校验 → 读回 owned IPC Secret → DB 落 running + refs(adopted)
+```
+
+日常运维不经过该入口（供给与对拍由 API + Reconciler 负责）；它只在
+「集群对象在、DB 行没了」的恢复场景使用。
+
+## paseo 手机通道
+
+### 手机配对
+
+地址 `ctr-<hex12>.agent.internal.lorelum.com`（= 容器 ID = kubectl 对象名，三合一零转换；
+#193 内网化，经集群内网代理 → CoreDNS rewrite → 私有 Traefik websecureinternal）+
+PASEO_PASSWORD（Secret `happy-secrets` 的 `paseo-password`）。**新建容器零操作**
+（hostnames 自动派生，kube-dns 实时路由）。
+
+### 通道错误码速查（ADR 0007 决策 6）
+
+| 响应 | 含义 | 处置 |
+| --- | --- | --- |
+| `unknown paseo host`（404） | 前缀/格式不符（含 `worker-`/`paseo-` 旧前缀），或 Service 已删（purge 后） | 核对 hex12；purge 后属预期 |
+| `paseo worker unreachable`（502） | released（endpoints 空）或拨号失败 | wake 或排查 worker pod |
+| `Invalid Host header` | daemon 白名单不含该域名 | 存量容器语义，见下 |
+
+### 存量容器接入（hostnames 固化，供给链不回写）
+
+daemon `config.json` 首启固化在 PVC、reconcile 不回写——换域名后的存量容器需手动修补
+（迁移方案 B 下全部 worker 重新供给、自动按新形态派生，本节仅保留通用机制）：
+
+```bash
+POD=$(kubectl -n agents get pod -l worker=<id> -o jsonpath='{.items[0].metadata.name}')
+kubectl -n agents exec $POD -- sed -i 's/<老域名>/<新域名>/' /root/.paseo/config.json
+kubectl -n agents delete pod $POD   # 重建重读配置
+```
+
+数据语义（live 实测）：`/workspace`、`/root/.codex`（会话）、`/root/.paseo`（配对）
+三块 PVC 随容器 ID 走、pod 重建**不丢**；丢的只有容器层（手动 apt 安装、`/root` 散文件）。
+
+## paseo 证书（cert-manager 全自动，无手动续期项）
+
+证书：`*.agent.internal.lorelum.com`（Let's Encrypt DNS-01；cert-manager Certificate
+由 infra-gitops 登记落 agents ns，单一源——**签发与续期全自动**，60 天窗口自动轮换，
+替代老集群的 1Panel 手动 90 天流程，ADR 0015）。
+
+```bash
+# 证书状态巡检（READY 应为 True；Not After 为下次自动续期后到期日）：
+kubectl -n agents get certificate agents-agent-internal-tls
+kubectl -n agents get secret agents-agent-internal-tls -o jsonpath='{.data.tls\.crt}' \
+  | base64 -d | openssl x509 -noout -dates
+```
+
+异常处置：Certificate 非 Ready 时按 cert-manager 事件排查（`kubectl -n agents get
+events --field-selector reason=cert-manager 的事件名`；DNS-01 依赖 ClusterIssuer
+的 CF token，属 infra-gitops 管辖面）。
+（历史：`*.lorelum.com`（tls-lorelum-com，1Panel 手动签发）与
+`*.worker.lorelum.com` 两条证书线已随 #193 内网化退役，退出续期清单。）
+
+## 上游读取迁移的升级与回退（[#212](https://github.com/lorelum/agent-platform/issues/212)）
+
+- 依 ADR 0016 先发布 tag/CI retag，再在 infra-gitops 分阶段升级 **gateway → CP**。
+  升 CP 前检查新管理 GET 的鉴权、脱敏组列表/生效标记、指定 alias 模型查询与错误分类；
+  升 CP 后检查两条 CP 读取接口，确认查询其它 alias 不切换数据面上游。
+- 网关管理读取失败使用普通远端错误映射，不再提供旧版本能力错误码；不直读 Secret 或直连 fallback。
+  回退优先只退 CP；两者都退时 **CP → gateway**。旧 CP 会恢复历史直读行为。
+- 本迁移不改 RBAC。CP 仍需 `tokens.go` 的 owned IPC Secret create/get/delete/watch，
+  `reconcile.go` 的托管 Secret list、孤儿 get/update/清理；`renderer.go` 仍渲染 Secret 引用。
+  不可删除整个 secrets rule，也不宣称 CP 已无 Secret 权限；若未来另做权限隔离，旧 CP
+  回退前需恢复相应权限。详细读取契约见两份 OpenAPI。
+
+## IPC v2 与会话退役历史窗口
+
+#208 的一体 worker/CP 配套升级步骤适用于其当时的发布形态，实施证据见对应 issue。当前常驻升级和存量维护切换必须使用上节 #303/#304 流程，不能再用 `kubectl set image` 或 codex `framework_images` 映射驱动实例升级。旧 session 入口不恢复，IPC healthy 仍不等于原生交互验收通过。
+
+
+## 网关 persist-first 管理写升级与回退（#224 / #213，ADR 0019）
+
+
+- **升级**：冻结管理写（配置 PUT、activate）→ 新 CP → 新 Gateway → live 核验后解除冻结。旧 CP 严格 JSON 解码拒绝 confirmation，禁止先升级网关；不得套用 #212 的 gateway → CP 读取迁移顺序。镜像/tag/infra-gitops 仍遵守 ADR 0016。
+- **写确认**：CP 直接写入，不再探测旧网关能力，不支持 persist-first 之前的网关。成功响应须包含有效 confirmation，且与配置/generation 和确认源版本绑定。client 写请求预算 20s；gateway 15s 含 alias GET、排队与确认，单次源操作默认 10s 且不超过剩余预算。
+- **成功/未知边界**：目标合法、确认持久化且本实例发布或已发布才成功。明确拒绝不发布；未知只做一次有界 GET，其他值不证明未写，合法目标确认可成功。无后台补写或操作账本。queued→started/canceled CAS 区分未开始超时与开始后提交未知；超时不得导致已取消排队请求迟到执行。
+- **版本巡检**：`persistence` 旧 shape 的 synced/failed 是源健康，resourceVersion 是含 bookmark 的观察游标；组-only event 可推进游标而不换活跃配置。confirmation RV 是本次/当前快照发布确认源版本；同值确认可更新源版本而不变 generation/LoadedAt，不能用观察游标代替操作确认。
+- **回滚**：冻结写 → Gateway 先回退 → CP 后回退 → live 核验后解除冻结。CP/Gateway 必须配套回退；完整回退明确恢复旧版本语义，不以静默 fallback 代替回滚。
+- 成功不承诺全副本同步、上游可用或不被后续覆盖。真实集群与生产发布证据待补至 #224/#213 和实现 PR；本次文档更新不操作 manifests、密钥或生产环境。
+
+同一发布若组合网关迁移和常驻迁移：先冻结全部管理写并停止旧 CP 写者，按 #303/#304 段完成一致性备份、事实核实、完整候选登记与显式维护切换，再按本节网关顺序升级和核验。新的 CP 就位前不切换 Gateway。回退保持冻结，先处理 Gateway，再人工核对 worker/DB/CP 的数据与身份恢复边界，不把旧共享映射流程当作当前常驻升级入口。
+
+## 网关三协议生效槽升级与回退（[#236](https://github.com/lorelum/agent-platform/issues/236)，ADR 0021 §1/§4）
+
+- **Secret 零迁移**：`responses` 槽仍是 `upstream-base-url` / `upstream-api-key`；新槽 `chat-upstream-base-url` / `chat-upstream-api-key`、`messages-upstream-base-url` / `messages-upstream-api-key` 可缺省。新槽只配一半或取值非法与 `responses` 同规则：网关启动拒绝、运行期热载保留 last-known-good。新槽键不以 `upstream-` 开头，不会被解析为预置组。#265 起 `:8080` 按协议路由 chat/messages 槽（见下节），已配置的新槽即接收该入口流量。
+- **前置**：infra-gitops 中网关 Deployment 已是 `strategy: Recreate`。
+- **升级**：冻结管理写（`/v1/gateway/config` PUT、所有 activate，含新的 `/v1/gateway/protocols/*`）→ 新 CP → 新 Gateway（infra-gitops bump 网关 image tag）→ 核验后解除冻结。
+  - CP/Gateway 配套升级；不再支持旧网关混版，不做能力探测或协议回落。
+  - 网关是 Recreate：旧 Pod 退出到新 Pod Ready 之间 `:8080`、`:8082` 均不可用，Codex 请求与在途临时执行在该窗口失败；选低峰执行。
+  - 核验：`GET /v1/gateway/config` 与 `GET /v1/gateway/upstreams` 字段与升级前一致；`GET /v1/gateway/protocols/chat/config` 与 `messages` 返回 `apiKey.configured=false`；`GET /v1/gateway/protocols/responses/upstreams` 与 `GET /v1/gateway/upstreams` 相同。
+- **回退**：冻结管理写 → 先回退 Gateway → 再回退 CP → 核验后解除冻结。新网关的 `/admin/config`、`/admin/upstreams` 结构不变，混版窗口内旧 CP 读写不受影响，但按 ADR 0019 仍保持该顺序。已写入的 `chat-*` / `messages-*` 键留在 Secret 中，旧网关不读取，也不把它们当作预置组；已配置的 chat/messages 槽当前无清空接口，需要清理时由集群侧 patch 删除这两对键。
+- **轮换 key**：同一预置组可能同时是多个协议的默认项；改组凭据后，对每个引用它的协议分别重新 activate（ADR 0021 代价段）。
+- 真实集群升级、回退与 Recreate 中断时长未在本仓验证，证据补到 #236 / 发布 PR。
+
+## 网关常驻三协议、空槽与模型查询（#265/#266，ADR 0022）
+
+- `:8080` 无调用 token，服务三协议及 `/v1/models`；`:8081` 管理鉴权、`:8082` 临时授权不变。不配置常驻 token Secret、env 或 worker provider 接线。
+- 仅获准常驻来源可达 `:8080`。execution Pod 不能访问常驻入口、管理面或直连上游；核对全部暴露路径和匹配的 NetworkPolicy，并实际测试，不能用策略文本代替阻断证据。CP 已不查询常驻数据面，应删除其 `:8080` 放行；替换旧 worker 标签前须同步核对供给侧与有效策略，避免断网或扩大允许集合。
+- 三槽均可为空，管理面仍可用；未配置协议推理返回 `503 protocol_not_configured`。health/probe 仍只代表 Responses，未配置时不探测。静态源同样允许空槽，base/key 须成对。
+- 模型查询经 `/v1/catalog/upstream-models` 按 alias/protocol 只读，不聚合、不激活组。网关各预置组的「探测目录」复用该接口：Responses/Chat 读取 OpenAI 目录，Messages 读取 Anthropic 目录；超时/分页有界，凭据不回显、不发起推理，失败不回滚默认槽。Responses 健康、配置及手动编辑收在折叠区，未裁剪数据面响应或关键错误。protocol 缺省 Responses，空、未知或重复值拒绝；网关 `/v1/models` 查询协议默认槽。CP `/v1/gateway/models` 已删除；GitOps 若残留 `CONTROL_PLANE_GATEWAY_DATA_URL`，删除该设置。
+- 发布前确认正常 CI release-retag 的目标镜像可拉取及明确操作窗口。已完成 ADR 0019 persist-first 迁移的部署，先升级网关，再升级 CP/UI；回退先 CP/UI，再网关，避免新客户端对旧网关的 protocol 查询被忽略。尚未完成 persist-first 迁移的部署先按该节完成迁移，不混用两个版本边界的顺序。
+- 网关 Recreate 会中断两个数据入口并丢失临时授权。升级前停止受理新 execution，等待在途结束；CP 离线和网关重启故障测试另在获准窗口进行。重启后的旧任务由 CP 按 instanceId 变化停止，不重签。
+- 回退到 Responses 必配的旧网关前，须先配置该槽；回退旧 CP 时同步恢复其8080入站（旧模型代理依赖）。查询失败不阻止保存、切换或推理；核验完成前不要将混版模型查询结果当成有效目录。
+### #267 live 验收（2026-10-14，Asia/Shanghai）
+
+目标 `lorelum-core-01-admin`。`baseline-v2.24` 对应 `c6d694e`，main/tag CI 通过，经 infra-gitops #39/#40 分阶段上线；CP、网关均 Ready=1。CP 实际 imageID 与执行镜像 digest 引用一致。仅获准停止 CP/网关，不暂停共享 Flux `apps`，不改 worker 或其他服务。
+
+| 验证 | 实测结果 |
+|---|---|
+| 暴露与允许来源 | 三个网关 Service 均为 ClusterIP，无 externalIPs/hostPort/hostNetwork，无指向网关的 IngressRoute；通用 worker 标签探针无 token 查询、推理均 200，未获准来源访问数据入口超时；CP 标签探针只能到管理入口，8080 超时。 |
+| execution 防绕过 | 8082 可达；8080、8081、网关 Pod IP、上游、公网、节点443、API Server、两个 Traefik Service 的80/443均超时。 |
+| 授权边界 | 无/错 token 401，协议/模型越权403，额度429；撤销与到期401。并发请求一个推理200、另一个429 concurrency_limit_exceeded。管理无token仍401。 |
+| 模型目录 | deepseek/test-gpt 各自返回1/3个模型，不合并且默认组不变；显式chat+alias查询200，未配置chat/messages的默认目录503；空protocol400，旧CP模型端点404。 |
+| 真实 Pi execution | `exe-254b3c3bde0e8f85022c2d34` 退出码0，产物available；固定CP镜像引用与部署一致。 |
+| CP 离线 | 停CP后常驻和已有execution授权的真实推理均200，测试execution Pod UID不变；随后恢复CP。 |
+| 网关重启 | instanceId改变，旧token401 invalid_token；CP将运行中的 `exe-d76265eabf853f2c1aa5d026` 终止为authorization_lost，旧Pod/Secret清理，无重签或重跑。 |
+| 全空槽冷启动 | 临时清空默认槽并重启，三个管理视图200且configured=false；healthz200、Responses health/probe503且明确未配置、推理503；CP管理和显式alias目录查询仍200。 |
+| 恢复与清理 | 原默认槽地址/指纹及默认组恢复，常驻推理再次200；CP readyz与网关healthz均200。现有worker Pod UID/Ready及核对的其他既有服务Pod未变；临时探针、备份Secret与port-forward均清理。 |
+
+当前仅 Responses 启用，Chat/Messages 的真实上游推理未验证；没有连续采样 Recreate 中断时长。execution DNS无法解析浏览器内部域名，不将 ENOTFOUND 当作策略阻断证据；对应 ingress Service 与节点入口已做TCP阻断测试。详细脱敏证据留在 #267，凭据不落盘或日志。
+
+## 执行 Pod 协议升级（ADR 0020 决策 6，#243）
+
+`inputs` / `collector` 与 CP 的签名协议带版本字段，首版只有一个版本，未知版本被拒绝。因此**协议版本变化的 CP 升级**须先停止受理新 execution，等在途 execution 全部结束（或其 Pod 被删除）后再升级 CP；否则在途 Pod 里的旧 `collector` 会拒绝新 CP 的请求，产物不可用。协议版本未变的升级不受此限。出现第二个版本时，若选择保持兼容，则本节作废。
+
+
+## 任务环境登记与组合准入
+
+本节只启用环境管理与准入，不开放 execution（受理和生命周期由后续实现接入）。准入不会构建镜像或运行安装脚本。
+
+### 启用前置
+
+- 通过现有 `/v1/framework-images` 管理 `pi` 项：repository 指向发布的 `pi-runtime`，tag 使用已完成 main CI 与 release-retag 的不可复用 `baseline-vX.Y`。CP 在准入/受理核验时解析为 linux/amd64 的固定 digest，不新增 per-framework image env。
+- infra-gitops 提供独立的 `agent-admission` 命名空间，与 worker 命名空间分离；不得为准入探针设置任何网络放行策略。预先生效的 NetworkPolicy 必须同时隔离 ingress 与 egress（包括 DNS），例如空 `podSelector`、`policyTypes: [Ingress, Egress]`、空 ingress/egress。CP 检查匹配探针的全部策略；匹配的任一方向放行规则或缺少 deny-all 都使准入失败。
+- CP ServiceAccount 在准入命名空间需要 `pods` 的 create/get/delete 和 `networkpolicies` 的 list 权限。准入 Pod 不挂载 CP/模型/收集密钥，关闭 ServiceAccount token 自动挂载、无 hostNetwork/hostPID，非 root、drop ALL、只读根、seccomp RuntimeDefault；只使用有容量上限的 emptyDir。
+- CP 通过 `DOCKER_CONFIG=/var/run/agent-platform/registry` 读取 `agents/ghcr-pull` 只读挂载的 `config.json`，用于私有镜像元数据检查；单响应上限 4 MiB，总超时 30 秒，镜像不带 credential helper。
+- kubelet 拉取镜像使用各 Namespace 的 `ghcr-pull`：`agents` 的 `control-plane`、`llm-gateway-v2`、`default` SA，以及 `agent-admission`、`agent-executions` 的 `default` SA 均通过 `imagePullSecrets` 引用。SA 变更只影响新 Pod；凭据不挂入任务容器，也不为拉镜像放宽任务网络策略。统一分发与轮换见 [GHCR 凭据指引](https://github.com/lorelum/infra-gitops/blob/main/docs/ghcr-pull-credential.md)，不依赖节点级 GHCR token。
+- 配置 `CONTROL_PLANE_ADMISSION_NAMESPACE` 与逗号分隔的 `CONTROL_PLANE_ENVIRONMENT_REGISTRIES`（例如 `ghcr.io/example/tasks/`，必须带尾 `/`）。两者必须同时设置且 Kubernetes 已配置；部分配置或非法前缀启动失败。完全未配置时读接口可用，准入写接口返回 `ENVIRONMENT_ADMISSION_UNAVAILABLE`。
+
+### 登记与重新准入
+
+- `PUT /v1/environments/{name}`：`image` 为规范 SHA-256 digest 引用，`dependencies` 为绝对来源路径到 workspace 相对目标路径的映射。目标不可逃逸、重复或嵌套重叠。完整准入通过后才切换名称；平台拒绝或探针失败保存组合失败码但保持原指向及依赖映射。同内容且当前组合已通过时幂等返回，不运行探针。
+- `GET /v1/environments` 查询当前名称；`GET /v1/environments/{name}` 同时返回该 image 的组合准入结果。
+- 更新 Pi runtime 后，旧环境/新 runtime 组合不自动通过。用 `POST /v1/environments/{name}/admission` 对当前组合重新准入；无需请求体。探针返回任何错误（含基础设施不可用、超时、客户端取消）都会覆盖该 image/runtime 组合此前成功的结果；同镜像仅改依赖映射的 PUT 也遵循此规则。重新准入成功前 `Resolve` 返回 `ENVIRONMENT_NOT_ADMITTED`，但不改变已受理 execution 的 digest。输入校验、镜像元数据读取、runtime 解析及排队取消等探针前错误不覆盖已有组合结果。
+- 每次准入由 init 复制运行时，然后在环境镜像中依次执行 `node --version`、`pi --version`、`bash -c true`，固定非 root UID 10001；失败原因由可信 kubelet 状态分类，不保存镜像可控输出。Pod deadline 为 120 秒，成功、失败、取消及创建回复丢失均尝试删除，清理错误不会报告成功。
+- 受理核验返回环境和 runtime 的固定 digest 快照。后续名称更新不改变已有快照；本 PR 没有新增 execution 端点。
+
+### 发布核验与回滚
+
+- 先落地静态 namespace/policy/RBAC、registry 网络权限及有效 `ghcr-pull`，再启动 CP 并配置 Pi 映射；空 placeholder 不算凭据就绪。已有环境可逐个准入，不手动 publish/push 镜像，沿 ADR 0016 发布链。
+- **fake 仅验证 API 行为与 Pod spec，不证明 CNI 已隔离。** 启用前须在该命名空间真实验证探针不能连接 DNS、公网、网关或 kube-apiserver，并确认无 token/Secret 挂载；网络策略变更期间停止准入。还须以 glibc+bash、musl、缺 bash 三类实际镜像核验成功/失败分类。
+- CP 异常退出会打断同步准入；Pod deadline 停止探针但不负责物理删除。恢复后先按 `app.kubernetes.io/name=ap-environment-admission` 检查并清理遗留探针，再重新发起准入；不自动重跑。
+- 迁移新增 `environments` 与 `environment_admissions` 两表，不预置环境。回滚 CP 可保留表；停止准入并清理探针后回退配置/镜像，不对运行中 DB 手工执行 down。
+
+### 输入与清单预算
+
+输入总文件内容上限之外，tar 解析器的展开预算为 `MaxTotalBytes + MaxEntries × 4096 + 1024`，覆盖扩展头、padding 与尾块；超过预算整体拒绝且不留解包残留。正常路径/文件大小/条目数限制仍独立生效。collector 的控制响应（含完整清单）不得超过协议 1 MiB 上限，超限以 `manifest_too_large` 返回 422，不提供 bundle；客户端仍保持有界读取。
+
+## Execution 记录、契约与存储记账（ADR 0020 决策 1/5/7，#245）
+
+执行服务已接入 Pod 编排、网关授权和 reconcile；未装配必要依赖时启动操作返回 `503 EXECUTION_UNAVAILABLE`。代码接线与局部 fake 测试不代表静态边界已部署或集群验收通过。
+
+- **执行凭据**：env `CONTROL_PLANE_EXECUTION_TOKEN`（≥32 字节、不得等于 `CONTROL_PLANE_TOKEN`，由集群 Secret 提供）与 `CONTROL_PLANE_EXECUTION_CALLER_ID`（`^[a-z0-9][a-z0-9._-]{0,63}$`）必须同时设置或同时缺省；缺省时 `/v1/executions*` 全部 401。凭据只能调用 `/v1/executions*`，管理 token 对这些端点同样 401。幂等作用域是调用方 ID，不是 token 值。
+- **产物卷**：设置执行凭据后，CP 要求独立 PVC 挂载在固定路径 `/var/lib/agent-platform/executions`（不与 SQLite 共用，由 infra-gitops 管理），不可写则启动失败。
+- **固定限额（代码常量，改值走发布）**：单 execution 最多 8 个模型、10000 次请求、并发 8；活跃（未终止）execution ≤ 4；输入包沿用 Pod `inputs` 默认限制（压缩包 64 MiB、5000 条目、单文件 64 MiB、展开 256 MiB）；存储容量 8 GiB，每个活跃 execution 预留 48 MiB 产物空间。Pod 内输入/收集组件与 CP 共用固定限额，不提供独立的限额 env 覆盖；收集固定为 2000 条目、单文件 8 MiB、文件总计 32 MiB。超限直接拒绝（429，不排队）。
+- **保留期限（自终止起算）**：产物 24 小时、记录 7 天。到期的产物（与输入包）先删，记录后删，每小时清理一次；记录删除后幂等键失效，同键视为新请求。产物期限结束时仍无收集结论的记录标为 `unavailable / collection_timeout` 并释放预留，迟到的产物写入被拒绝。到期后取回返回 `410 EXECUTION_ARTIFACT_EXPIRED`，记录删除后返回 404；从不重跑。未终止的 execution 不会被清理。
+- **崩溃残留**：输入先落盘、后登记。CP 启动时在提供执行服务之前同步删除所有没有 DB 引用的输入/产物文件（不看文件年龄，失败即启动失败）；运行期每小时清理同样回收无引用文件，但跳过登记为进行中的写入（受理的落盘到登记之间、产物写入到标记可用之间）。当前单 CP 进程内的本地受理临界区串行执行幂等复查、容量/并发预检、输入落盘与 DB 登记，不再单独累计未登记输入的 inflight 字节；等待临界区可由请求上下文取消，registry 网络调用不持有该临界区。容量/并发超限仍直接拒绝，不等待在途 execution 结束，拒绝不产生落盘字节。
+- **记账**：已落盘输入 + 可用产物 + 尚无收集结论（`artifact.reason = not_collected`）或未终止 execution 的产物预留，每次受理从 DB 重新计算，CP 重启后无需重建。
+- 迁移新增 `executions` 表（含终止事实不可改写触发器）；14/15 补充取消意图、调用/依赖/CP 镜像快照和创建/资源清理记录。回滚 CP 可保留这些列，不对运行中 DB 手工执行 down；回滚前须停止受理并排空，旧版本不能接管新编排。
+
+- **取消意图（#246 契约补齐）**：Cancel 仍返回 200 当前记录，只持久化首次 `cancelRequestedAt`，不提前终止或释放活跃名额；重复取消保持原时间。对已终止记录的取消不新增意图、不改写事实。取消意图不保证抢先于自然退出或 OOM；原始终止事实须由编排核验 kubelet 后一次性写入。该字段持久化在 migration 14，CP 重启后仍可查询；不能以取消请求成功替代 Pod 已停止的证据。
+
+### 执行协议升级
+
+inputs/collector 必须使用创建时 CP 镜像 digest，不能用可变 tag 替代。第一次升级前先证明新 CP 兼容在途 Pod 的签名协议；无法证明时，停止外部受理，等待所有在途 execution 终止、产物交付及 Pod/Secret 清理完成，再升级 CP 并恢复受理。首版协议仅支持 v1，未知版本拒绝，不自动协商、重签或重跑。此处是操作要求，不是已完成的集群升级验证。
+
+### Execution 编排配置与发布核验（#246）
+
+- 启用执行功能时，必须同时具备 Kubernetes 配置、环境准入配置、网关管理凭据、独立产物卷，以及 `CONTROL_PLANE_EXECUTION_CP_IMAGE`。后者必须是完整的 `repository@sha256:digest`，不接受可变 tag 或非法 digest；执行功能禁用时不要求该值。启动时核验网关执行 instanceId 可读取，缺失/不兼容即失败。所有凭据值只由集群 Secret 提供。
+- 启动期实例核验：经受管理鉴权保护的 `GET /admin/config` 响应头读取 instanceId，不读正文、不探测上游。连接失败、单次超时与网关 503 在固定 30 秒总预算内重试；401/403、缺 ID 与其它状态（含 500/404）立即退出。日志 `reason` 为安全分类（如 `budget_exhausted/unavailable`），不含凭据、配置或响应正文；均 fail-closed，不提供执行 API。
+- **发布时人工核验 CP 部署镜像与该配置引用一致。** 配置格式校验不自动证明运行镜像一致；本实现不查询自身 Pod/imageID。该引用与环境/runtime digest、依赖映射和实际调用一同固定在受理快照中，CP 更新不修改旧 execution 的镜像。
+- 调用必须显式提供 `protocol/model/promptFile/timeoutSeconds`，协议/模型分别属于授权集合。提示与文件型 Pi 参数只能引用输入包内受控常规文件；参数顺序、输入摘要及固定快照参与幂等判断。重放使用原受理快照，不随环境名称、依赖或 CP 镜像更新。
+- `timeoutSeconds` 为 1..3600 秒，从受理开始包含准备时间。CP 到期请求停止；Pod deadline 使用创建时剩余预算（向上取整至秒）加固定 **30 秒清理宽限**，不提供配置档位。网关授权到运行期限即过期，不因清理宽限续期；过期任务不建 Pod。CP 离线时 deadline 由 kubelet 执行，但其磁盘计量、时序及网络效果仍需集群实测。
+- 创建前先持久化创建意图、授权摘要及 instanceId，再登记授权、创建每执行 Secret、创建 Pod。登记失败不建 Pod；创建回复丢失只按稳定名核验 spec/UID，不发第二次 create。重启后已存在创建意图但无法确认 Pod 时记录 `pod_lost`，不重签、重建或重跑；instanceId 变化记录 `authorization_lost` 并停止/删除旧 Pod。
+- task 终止事实取 kubelet 的退出码、信号和 OOM。stop 回执不等于终止；取消意图与自然完成独立。Pod deadline 若仅终止 collector，不改写更早的 task 自然退出事实，产物仍标为期限不可用。任务未启动时取消按 CP 判定记录；无可信 task 终止状态不伪造退出码。
+- 产物必须经签名和 SHA 校验、写盘登记后才交付；摘要不符时只记录期望/实际摘要，不记录响应正文或密钥。完成/失败清理均撤销授权，使用 UID precondition 删除 Pod，并确认其不存在后删除 Secret。清理未完成的已创建记录不进入记录保留删除；孤儿 Pod 按固定 labels 发现，孤儿 Secret 也按固定 labels/稳定名发现；存在 DB 时复用既有清理所有权，无 DB 时核验 UID 后撤销授权并删除。执行 namespace 的 Secret list 权限仅用于此发现。
+- **资源归属冲突保持 fail-closed**：不同 UID 或不匹配 spec 不被接管，不删除无法确认归属的替代对象；需人工核验并处理冲突后再恢复清理。不要以重复受理、重签或强制改 DB 的方式恢复任务。
+
+真实任务/取消/超时、链式 staged、真实 CP 离线、网络防绕过、RKE2 ephemeral-storage 计量及第一次协议升级均未实测；静态资源先按 infra-gitops #33 生效，再按本节核验并启用。不得据局部测试关闭 #246。
+
+执行失败原因排查：Secret/Pod 创建失败记录 `create_failed`，排查 API Server、RBAC 与准入拒绝；`authorization_lost` 和 `pod_lost` 分别表示授权与已创建 Pod 丢失。真实 UID/spec 冲突仍需人工处理，不收养或误删替换资源。
+
+网关收尾约束（PR #271）：配置仅来自 K8s Secret，static 启动方式和 `/admin/metrics` 已删除；配置源状态、健康探测与错误日志仍保留。CP 不再写前探测旧网关能力，仅支持 persist-first 网关，写后确认和结果未知表达保留。此清理尚未部署，以上 v2.24 live 记录不代表清理后版本的实机验收。
+
+## 常驻环境数据保留
+
+替换容器前，按[保留说明](resident-data-retention.md)确认数据位置并自行保存必要的普通数据；非持久化路径的手装工具可能丢失，不得将凭据复制到普通 PVC。Pod 内进程重启不等于滚动重建；Purge 会删除数据卷，不能用于恢复。
+
+升级身份 Secret 方案前，停止 CP 写者并按[身份迁移手册](paseo-identity.md)处理已有实例：导入原身份、显式切换只读挂载、核验后清理旧 PVC 副本。缺失或冲突不得通过生成新身份或自动重建兜底；本地验证不代表现网迁移完成。
+
+## 预置组创建与编辑分离（#328）
+
+- 新建改为 `POST /v1/gateway/upstreams/{alias}`：地址与 key 都必填，成功 201；标识已存在返回 409，不能覆盖。不同标识允许使用相同地址与 key。
+- 编辑改为同一路径 `PATCH`：缺省或 null 保留原值，显式空字符串返回 400；不存在返回 404。保留旧 key 的操作在网关内完成，控制面和浏览器不读取旧 key。网关管理面对应 POST/PATCH `/admin/upstreams/{alias}`；旧 PUT 创建/覆盖入口删除。
+- 不改变 Secret 键布局、不新增持久化状态。组变更不更新协议默认槽，轮换后仍须分别 activate 需要更新的协议。`activeAlias` 仅在唯一匹配时返回；多个匹配与无匹配均为 null，不再取字典序首个。
+- 地址网络矩阵、凭据校验、删除引用守卫及 resourceVersion 并发保护保留。PATCH 与外部 key 轮换冲突时，重读最新值后合并未提交字段，不能把旧 key 写回。
+- 升级时冻结预置组增改：先升级网关，再升级 CP/UI，验证后解除冻结；不做旧 PUT 回退或混版写入。回退同样冻结增改，先回退 CP/UI，再回退网关；回到旧唯一性规则前，先处理同值重复组及其模型目录引用，否则旧端可能误标生效组或拒绝更新。此处只记录操作边界，未执行集群升级。

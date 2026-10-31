@@ -2,13 +2,13 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { act } from 'react';
 import type { ReactNode } from 'react';
-import type * as UI from '../src/ui';
+import type * as UI from '../src/shared/ui';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { expect, it, vi } from 'vitest';
-import { RuntimeCombinationCard } from '../src/pages/RuntimeCombinationCard';
+import { RuntimeCombinationCard } from '../src/features/environments/RuntimeCombinationCard';
 
-vi.mock('../src/ui', async (importOriginal) => ({
+vi.mock('../src/shared/ui', async (importOriginal) => ({
   ...await importOriginal<typeof UI>(),
   Dialog: ({ title, children, onDismiss }: { title: string; children: ReactNode; onDismiss: () => void }) =>
     <section role="dialog" aria-label={title}>{children}<button onClick={onDismiss}>关闭更新对话框</button></section>,

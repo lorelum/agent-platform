@@ -9,17 +9,18 @@ AgentPlatform：自托管 Agent 运行平台（K8s 集群上以容器运行 code
 
 ## 布局
 
-- `cmd/control-plane` — Go 编排面入口（HTTP + TS runtime 子进程管理）
+- `cmd/control-plane` — Go 入口及依赖 wiring；生产使用 worker 内 TCP IPC，本地 stdio 开发才启动 TS 子进程
 - `cmd/llm-gateway` — Go LLM 网关入口（数据面 :8080 代理 + 执行入口 :8082（逐请求授权，ADR 0021）+ 管理面 :8081，ADR 0003）
-- `internal/` — Go 编排面模块：config / http / storage(SQLite) / workerops(TS 运维 IPC 子进程) / resident(资源编排/独立 wake/对拍) / k8s(client-go 供给与保留资源恢复) / gateway(网关 v2：代理内核/配置快照/Secret watch，stdlib-only)
+- `internal/` — 四领域：environment（常驻生命周期/固定组合/资源恢复）、assembly（agentconfig/skills/instructions/connections）、execution、gateway；controlplane 组织跨域用例；native 隔离原生语义，adapters 实现 HTTP/SQLite/Kubernetes/IPC/GitHub/网关管理/OCI registry 通信；image/settings 保持小范围共享值与启动配置。职责依据 ADR 0033，现状地图见 `docs/architecture/README.md`
 - `internal/execution/` — 临时执行领域（ADR 0020）：`pod/` 实现 inputs/collector 子命令、进程停止与文件收集；`protocol/` 定义 CP↔Pod 签名协议与客户端；`environment/` 管理任务环境登记与环境/运行时 digest 组合准入。执行组件仍复用 control-plane 二进制，不新增服务或兼容转发包。
-- `agents/codex/resident/` — Codex worker 镜像、supervisor、依赖锁与冒烟；`workers/ops-runtime/` 为公共 TS 运维面（IPC 连接诊断及专属 Codex catalog 操作，独立 npm 包）
-- `web/` — React 运维控制台（独立 npm 包，容器/目录/网关及登录、详情/编辑路由）与 OpenAPI 类型生成
-- `ipc/` — IPC 契约（Go↔TS NDJSON JSON-RPC，`ipc.schema.json` 唯一源）
-- `openapi/` — HTTP 契约目录：`openapi.yaml`（control-plane，gen:api 源）+ `gateway.yaml`（llm-gateway 管理 API，不走 gen:api，由 internal/gateway 测试核对）
+- `workers/resident/` — 公共常驻基座、启动、supervisor、工具与组合冒烟；`agents/{codex,omp}/resident/` 只交付专属程序资产；`workers/ops-runtime/` 是公共 TS 受限运维执行端（独立 npm 包）
+- `web/` — React 运维控制台；业务归 `src/features/{environments,assembly,executions,gateway,runtime-assets}`，真实共享 UI 归 shared，API 基础客户端及生成类型归 api
+- `contracts/ipc/worker-ops.schema.json` — Go↔TS NDJSON JSON-RPC 契约唯一源
+- `contracts/http/` — `control-plane.yaml` 是 web gen:api 唯一源；`gateway.yaml` 是独立网关管理契约，由 internal/gateway 测试核对
 - `deploy/baseline/` — 密钥脚本、模板、基线配置参照与验证脚本（worker 镜像资产在 `agents/`）（**静态面（含网关线）已全部移库 infra-gitops `apps/prod/agents/`，ADR 0016；apply.sh 已退役**；worker 供给面已退役 #110）
 - `agents/pi/execution/` — Pi agent 的运行时镜像、启动代码（wrapper）、依赖锁与测试（ADR 0020 决策 3）：自包含目录，Dockerfile 构建上下文即该目录；运行在任务容器内，与 `workers/ops-runtime/` 无关。测试：`cd agents/pi/execution && npm ci --ignore-scripts && npm test`，镜像冒烟 `node test/image-smoke.mjs`
 - `docs/adr/` — 架构决策记录（Nygard 格式）
+- `docs/architecture/` — 当前职责、链路与所有权；`docs/operations/` — 日常运维、升级与恢复手册
 - `docs/acceptance/` — 里程碑集成验收记录（live 实测证据，过程留痕在对应 issue）
 
 ## 命令
@@ -28,7 +29,7 @@ AgentPlatform：自托管 Agent 运行平台（K8s 集群上以容器运行 code
 - 编排面冒烟：`go run ./cmd/control-plane`（env: CONTROL_PLANE_DB / CONTROL_PLANE_TOKEN / CONTROL_PLANE_LOG_LEVEL）
 - TS 运维 runtime：`cd workers/ops-runtime && npm run typecheck` / `npm run build`（dist 产物不入库）
 - 前端契约生成：`cd web && npm ci && npm run gen:api`
-- 契约：`openapi/openapi.yaml`（control-plane HTTP，生成 `web/src/api/types.ts`；agent-runtime 侧零使用目标已随 #183 移除）、`openapi/gateway.yaml`（网关管理 API，无生成物）、`ipc/ipc.schema.json`（IPC）——改动需两侧同步
+- 契约：`contracts/http/control-plane.yaml`（生成 `web/src/api/types.ts`）、`contracts/http/gateway.yaml`（独立网关、无生成物）、`contracts/ipc/worker-ops.schema.json`（运维 IPC）——移动或改动同步消费者与生成/校验路径；执行 Pod 签名协议留在 `internal/execution/protocol`
 
 ## CI（.github/workflows/ci.yml，ready 入口在 ci-ready.yml）
 
@@ -69,7 +70,7 @@ AgentPlatform：自托管 Agent 运行平台（K8s 集群上以容器运行 code
 ## Git
 
 - 不直接提交 `main`；一律 PR；一个 issue 一个 PR（功能单元粒度，不按阶段拆）
-- **发布链（ADR 0016 / #206）**：本仓发布 PR 不预引 manifest tag → merge → main CI 绿 → `git tag baseline-vX.Y` → CI release-retag 发布镜像（清单以 CI 为准）。CP/网关自身升级经 **infra-gitops bump PR**（只改对应 image tag；网关无变更可不 bump）→ merge → Flux rollout；worker 镜像期望态归 CP DB `framework_images`，tag 可拉取后通过 `/v1/framework-images/{framework}` 更新 → reconcile 滚动该框架 running worker、released 保持零副本。**不再新增/维护 per-framework image env**；首次升级先停 CP、备份并离线初始化 DB 映射，再部署清理旧 env 的 CP（操作见 `docs/acceptance/ops-runbook.md`）。tag 先、bump/映射更新后；严禁复用 tag（v2.14 及以前 digest pin 历史见 deploy/baseline/README）。
+- **发布链（ADR 0016 / #206）**：本仓发布 PR 不预引 manifest tag → merge → main CI 绿 → `git tag baseline-vX.Y` → CI release-retag 发布镜像（清单以 CI 为准）。CP/网关自身升级经 **infra-gitops bump PR**（只改对应 image tag；网关无变更可不 bump）→ merge → Flux rollout；worker 镜像期望态归 CP DB `framework_images`，tag 可拉取后通过 `/v1/framework-images/{framework}` 更新 → reconcile 滚动该框架 running worker、released 保持零副本。**不再新增/维护 per-framework image env**；首次升级先停 CP、备份并离线初始化 DB 映射，再部署清理旧 env 的 CP（操作见 `docs/operations/ops-runbook.md`）。tag 先、bump/映射更新后；严禁复用 tag（v2.14 及以前 digest pin 历史见 deploy/baseline/README）。
 - 分支命名：`feat/<scope>-<简述>` / `fix/<scope>-<简述>` / `docs/<主题>` / `chore/<主题>`，从最新 `origin/main` 切出（与 project-conventions §6 / ap-pr-create 一致）
 - Conventional Commits（`feat: ...` / `fix: ...` / `chore: ...` / `docs(adr): ...`）；PR 链接 issue
 - 行为变更（API 契约/部署形态/架构）先 issue 对齐再实现

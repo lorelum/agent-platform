@@ -1,0 +1,91 @@
+package agentconfig
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/environment"
+	"github.com/lorelum/agent-platform/internal/native/codex"
+	"log/slog"
+	"time"
+)
+
+// ActivateCatalogProfile asynchronously applies the desired Codex catalog in this Pod.
+// File delivery, directory confirmation and native reload are separate evidence.
+// Failures preserve the Pod; explicit rebuild remains a separate operation.
+func (c *Application) ActivateCatalogProfile(ctx context.Context, containerID, profileID, operationID string) error {
+	if c.store == nil {
+		return errors.New("lifecycle: nil storage")
+	}
+	if !c.environment.OperatorAvailable() {
+		return environment.ErrOperatorUnavailable
+	}
+	container, err := c.store.GetContainer(ctx, containerID)
+	if err != nil {
+		return err
+	}
+	if container.Status != "running" {
+		return fmt.Errorf("%w: 容器状态 %q，仅 running 可激活 catalog profile", apperr.ErrConflict, container.Status)
+	}
+	profile, err := c.store.GetCatalogProfile(ctx, profileID)
+	if err != nil {
+		return err
+	}
+	if err := ValidateCatalogBinding(container.Framework, profile); err != nil {
+		return err
+	}
+	c.environment.Audit("container.catalog.accepted", "container:"+containerID, map[string]any{"profile": profileID, "operationId": operationID})
+	go func() {
+		// 后台链不受请求生命周期约束；容器锁把链与 provision/reconcile 串行。
+		if err := c.activateCatalogProfileChain(containerID, profileID, operationID); err != nil {
+			slog.Error("catalog activation failed", "container", containerID, "profile", profileID, "err", err)
+			c.environment.Audit("container.catalog.failed", "container:"+containerID, map[string]any{"profile": profileID, "operationId": operationID, "err": err.Error(), "unknown": errors.Is(err, codex.ErrActivationUnknown)})
+		}
+	}()
+	return nil
+}
+
+func (c *Application) activateCatalogProfileChain(containerID, profileID, operationID string) error {
+	unlock := c.environment.Lock(containerID)
+	defer unlock()
+	ctx := context.Background()
+	container, err := c.store.GetContainer(ctx, containerID)
+	if err != nil {
+		return err
+	}
+	// 锁内重验：受理与持锁之间容器可能已被 release/置 failed。
+	if container.Status != "running" {
+		return fmt.Errorf("%w: 容器状态 %q（受理后变化）", apperr.ErrConflict, container.Status)
+	}
+	profile, err := c.store.GetCatalogProfile(ctx, profileID)
+	if err != nil {
+		return err
+	}
+	if err := ValidateCatalogBinding(container.Framework, profile); err != nil {
+		return err
+	}
+	// 顺序硬约束（#111）：先写 DB 期望态，再 patch CM——60s 周期 reconcile 以
+	// DB 期望态对拍 CM，顺序颠倒会把刚 patch 的 CM 当 drift 修回（仓库已三起）。
+	if err := c.store.SetContainerCatalogProfile(ctx, containerID, profileID); err != nil {
+		return err
+	}
+	container.CatalogProfileID = profileID
+	opCtx, opCancel := context.WithTimeout(ctx, 30*time.Second)
+	projection, err := c.environment.ReconcileConfig(opCtx, container)
+	opCancel()
+	if err != nil {
+		return fmt.Errorf("reconcile configmap: %w", err)
+	}
+	if c.reloader == nil {
+		return fmt.Errorf("catalog configuration delivered; activation unavailable; Pod preserved")
+	}
+	reloadCtx, reloadCancel := context.WithTimeout(ctx, 260*time.Second)
+	defer reloadCancel()
+	result, err := c.reloader.ReloadCatalog(reloadCtx, containerID, HashOMPContent([]byte(projection.ModelCatalogJSON)))
+	if err != nil {
+		return fmt.Errorf("%w; Pod preserved: %w", codex.ErrActivationUnknown, err)
+	}
+	c.environment.Audit("container.catalog.activated", "container:"+containerID, map[string]any{"profile": profileID, "operationId": operationID, "result": result})
+	return nil
+}

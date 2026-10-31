@@ -4,8 +4,8 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
-import Catalog from '../src/pages/Catalog';
-import OmpConfigs from '../src/pages/OmpConfigs';
+import Catalog from '../src/features/assembly/Catalog';
+import OmpConfigs from '../src/features/assembly/OmpConfigs';
 
 it.each([
   { Page: Catalog, key: ['catalog', 'profiles', 'codex'], action: '新建目录', noun: '模型目录',

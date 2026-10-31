@@ -38,7 +38,7 @@ func (o *AdminOptions) applyDefaults() {
 	}
 }
 
-// AdminPlane 是 :8081 管理面（契约 openapi/gateway.yaml）：
+// AdminPlane 是 :8081 管理面（契约 contracts/http/gateway.yaml）：
 // 除 /healthz 外全部 Bearer admin-token；token 比较走 SHA-256 摘要 + 常量时间。
 type AdminPlane struct {
 	store        *Store
@@ -160,7 +160,7 @@ func constantTimeEqualString(x, y string) bool {
 	return subtle.ConstantTimeCompare(hx[:], hy[:]) == 1
 }
 
-// ---- 视图（openapi/gateway.yaml ConfigView / ApiKeyView）----
+// ---- 视图（contracts/http/gateway.yaml ConfigView / ApiKeyView）----
 
 type ApiKeyView struct {
 	Configured  bool    `json:"configured"`

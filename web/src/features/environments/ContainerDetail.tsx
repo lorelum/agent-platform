@@ -1,0 +1,701 @@
+import { useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowClockwise, Pause, Power } from '@phosphor-icons/react';
+import type { Schemas } from '../../api/client';
+import { ApiError, isRecord, withNetworkGuard } from '../../api/client';
+import { getContainer, getContainerConfig, getContainerLogs, purgeContainer, releaseContainer, restartContainer, updateContainerConfig, wakeContainer } from './api';
+import { listProfiles, getCatalogActivationStatus } from '../assembly/catalog/api';
+import { gatewayConfig, gatewayUpstreams } from '../gateway/api';
+import {
+  CopyButton,
+  Dialog,
+  EmptyState,
+  ErrorBanner,
+  Field,
+  Icon,
+  InfoBanner,
+  Loading,
+  SelectMenu,
+  StatusBadge,
+  YamlEditor,
+  statusLabel,
+  useUnsavedChanges,
+} from '../../shared/ui';
+import { OmpApplyPanel } from '../assembly/OmpApplyPanel';
+import { ActivateDialog, ActivationEvidence } from '../assembly/CatalogActivateDialog';
+import { parseYaml } from '../../shared/yaml';
+import './environments.css';
+import { SkillsPanel } from '../assembly/SkillsPanel';
+import { GitHubPanel } from '../assembly/GitHubPanel';
+import { InstructionsPanel } from '../assembly/InstructionsPanel';
+import { RuntimeCombinationCard } from './RuntimeCombinationCard';
+
+const TABS = ['overview', 'agents', 'diagnostics'] as const;
+type Tab = (typeof TABS)[number];
+const TAB_LABELS: Record<Tab, string> = {
+  overview: '概览',
+  agents: 'Agents',
+  diagnostics: '诊断',
+};
+type ConfirmAction = 'restart' | 'release' | 'purge';
+
+export default function ContainerDetail({ id }: { id: string }) {
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawTab = searchParams.get('tab');
+  const tab: Tab = TABS.includes(rawTab as Tab) ? (rawTab as Tab) : 'overview';
+  const [accepted, setAccepted] = useState<{ title: string; note: string } | null>(null);
+  const [busy, setBusy] = useState<'wake' | 'release' | 'restart' | 'purge' | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmAction | null>(null);
+  const [error, setError] = useState<unknown>(null);
+
+  const detailQuery = useQuery({
+    queryKey: ['environment', id],
+    queryFn: () => withNetworkGuard(() => getContainer(id)),
+    retry: false,
+    refetchInterval: (query) =>
+      query.state.data?.status === 'creating' || query.state.data?.status === 'deleting' ? 3000 : false,
+    refetchIntervalInBackground: false,
+  });
+  const detail = detailQuery.data;
+
+  function selectTab(next: Tab) {
+    const params = new URLSearchParams(searchParams);
+    params.set('tab', next);
+    setSearchParams(params, { replace: true });
+  }
+
+  async function accept(
+    action: Exclude<typeof busy, null>,
+    request: () => Promise<{ status: string }>,
+    title: string,
+    note: (result: { status: string }) => string,
+  ) {
+    if (busy !== null) return;
+    setBusy(action);
+    setError(null);
+    try {
+      const result = await withNetworkGuard(request);
+      setAccepted({ title, note: note(result) });
+      setConfirm(null);
+      void queryClient.invalidateQueries({ queryKey: ['environment', id] });
+      void queryClient.invalidateQueries({ queryKey: ['environments'] });
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function onWake() {
+    await accept(
+      'wake',
+      () => wakeContainer(id),
+      '唤醒已受理',
+      (result) =>
+        result.status === 'running'
+          ? '控制面返回 running。'
+          : `控制面返回 ${result.status}；准备期间页面自动刷新。`,
+    );
+  }
+
+  async function onRelease() {
+    await accept(
+      'release',
+      () => releaseContainer(id),
+      '释放已受理',
+      () => '副本将缩到 0；对象与 PVC 保留。',
+    );
+  }
+
+  async function onRestart() {
+    await accept(
+      'restart',
+      () => restartContainer(id),
+      '重启已受理',
+      () => 'Pod 滚动重建中。running 不表示重建完成，请以运行实例与心跳变化确认。',
+    );
+  }
+
+  async function onPurge() {
+    if (busy !== null) return;
+    setBusy('purge');
+    setError(null);
+    try {
+      await withNetworkGuard(() => purgeContainer(id));
+      void queryClient.invalidateQueries({ queryKey: ['environments'] });
+      queryClient.removeQueries({ queryKey: ['environment', id] });
+      navigate('/environments', { replace: true });
+    } catch (err) {
+      setError(err);
+      setBusy(null);
+    }
+  }
+
+  const transient = detail?.status === 'creating' || detail?.status === 'deleting';
+
+  return (
+    <div className="page env-detail">
+      <div>
+        <Link className="back-link" to="/environments">
+          <Icon name="arrow-left" size={14} /> 环境
+        </Link>
+      </div>
+
+      <div className="env-identity">
+        <div className="env-identity-main">
+          <div className="env-title-row">
+            <h2>{detail?.name ?? id}</h2>
+            {detail ? <StatusBadge value={detail.status} /> : null}
+            {transient ? (
+              <span className="env-inline-note">
+                <Icon name="refresh" size={12} className="spin" /> 准备中，自动刷新
+              </span>
+            ) : null}
+          </div>
+          <div className="env-identity-meta">
+            <span className="env-id">
+              <span className="mono">{detail?.id ?? id}</span>
+              <CopyButton value={detail?.id ?? id} label="复制环境 ID" />
+            </span>
+            {detail ? <AgentsInline detail={detail} /> : null}
+          </div>
+        </div>
+        <div className="env-identity-actions">
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => void detailQuery.refetch()}
+            disabled={detailQuery.isFetching}
+            title="刷新详情"
+          >
+            <Icon name="refresh" size={14} className={detailQuery.isFetching ? 'spin' : undefined} /> 刷新
+          </button>
+          {detail?.status === 'released' ? (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void onWake()}
+              disabled={busy !== null}
+            >
+              <Icon name="power" size={14} /> {busy === 'wake' ? '唤醒中…' : '唤醒'}
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      <ErrorBanner error={error ?? detailQuery.error} />
+      {accepted !== null ? (
+        <InfoBanner title={accepted.title}>
+          <div>{accepted.note}</div>
+        </InfoBanner>
+      ) : null}
+      {detail?.status === 'failed' && detail.failureReason !== null && detail.failureReason !== undefined ? (
+        <div className="banner banner-warn" role="alert">
+          <div className="banner-title">{statusLabel(detail.failureReason)}</div>
+          <div>
+            {detail.failureReason === 'object_missing'
+              ? '保留资源缺失或身份不符；系统不会自动重建。先核对对象、PVC 与备份，再决定恢复或删除。'
+              : '生命周期已失败；先查看诊断，修复后再执行唤醒或维护操作。'}
+          </div>
+        </div>
+      ) : null}
+
+      <div className="env-tabs" role="tablist" aria-label="环境详情">
+        {TABS.map((value) => (
+          <button
+            key={value}
+            type="button"
+            role="tab"
+            aria-selected={tab === value}
+            className="env-tab"
+            onClick={() => selectTab(value)}
+          >
+            {TAB_LABELS[value]}
+          </button>
+        ))}
+      </div>
+
+      {detailQuery.isPending ? (
+        <Loading label="正在读取环境…" />
+      ) : detail === undefined ? (
+        <EmptyState icon="alert">
+          <strong>无法读取环境</strong>
+          <span>检查环境 ID 或连接后重试。</span>
+          <button type="button" className="btn btn-small" onClick={() => void detailQuery.refetch()}>
+            重试
+          </button>
+        </EmptyState>
+      ) : (
+        <div className="env-panel">
+          {tab === 'overview' ? (
+            <>
+              <Overview detail={detail} busy={busy} onAsk={setConfirm} onWake={() => void onWake()} />
+              <details className="env-advanced-config">
+                <summary><Icon name="code" /> 高级：附加配置</summary>
+                <ExpectedConfigCard id={id} />
+              </details>
+            </>
+          ) : null}
+          {tab === 'agents' ? <AgentsTab detail={detail} /> : null}
+          {tab === 'diagnostics' ? <DiagnosticsTab id={id} detail={detail} /> : null}
+        </div>
+      )}
+
+      {confirm !== null && detail !== undefined ? (
+        <ConfirmDialog
+          action={confirm}
+          detail={detail}
+          busy={busy !== null}
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => {
+            if (confirm === 'restart') void onRestart();
+            else if (confirm === 'release') void onRelease();
+            else void onPurge();
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function AgentsInline({ detail }: { detail: Schemas['ContainerDetail'] }) {
+  const agents = detail.agents ?? [];
+  if (agents.length === 0) return <span>Agents —</span>;
+  return (
+    <span className="env-agent-list">
+      {agents.map((agent) => (
+        <span key={agent} className="env-agent">
+          {agent}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function Overview({
+  detail,
+  busy,
+  onAsk,
+  onWake,
+}: {
+  detail: Schemas['ContainerDetail'];
+  busy: string | null;
+  onAsk: (action: ConfirmAction) => void;
+  onWake: () => void;
+}) {
+  const canWake = detail.status === 'released';
+  const canRestart = detail.status === 'running';
+  const canRelease =
+    detail.status !== 'creating' && detail.status !== 'released' && detail.status !== 'deleting';
+  const canPurge = detail.status === 'released';
+  const nativeAddress = detail.paseoUrl ? `tcp://${new URL(detail.paseoUrl).hostname}:443` : null;
+  return (
+    <>
+      <section className="card">
+        <div className="section-head">
+          <h3>摘要</h3>
+        </div>
+        <div className="env-facts">
+          <Field label="生命周期">
+            <StatusBadge value={detail.status} />
+          </Field>
+          <Field label="Agents">
+            {detail.agents && detail.agents.length > 0 ? detail.agents.join(' + ') : '—'}
+          </Field>
+          <Field label="失败原因">{detail.failureReason ? statusLabel(detail.failureReason) : '—'}</Field>
+          <Field label="原生入口">
+            {nativeAddress ? (
+              <span className="env-native-address">
+                <span className="mono">{nativeAddress}</span>
+                <CopyButton value={nativeAddress} label="复制原生连接地址" />
+              </span>
+            ) : <span className="muted">未配置入口</span>}
+          </Field>
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="section-head">
+          <h3>生命周期</h3>
+        </div>
+        <div className="env-lifecycle-group">
+          <div className="env-actions">
+            <button type="button" className="btn" onClick={onWake} disabled={!canWake || busy !== null}>
+              <Power size={14} weight="regular" className="icon" aria-hidden="true" /> 唤醒
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => onAsk('restart')}
+              disabled={!canRestart || busy !== null}
+            >
+              <ArrowClockwise size={14} weight="regular" className="icon" aria-hidden="true" /> 重启
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => onAsk('release')}
+              disabled={!canRelease || busy !== null}
+            >
+              <Pause size={14} weight="regular" className="icon" aria-hidden="true" /> 释放
+            </button>
+          </div>
+        </div>
+        <div className="env-lifecycle-group">
+          <div className="env-actions">
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => onAsk('purge')}
+              disabled={!canPurge || busy !== null}
+            >
+              <Icon name="trash" size={14} /> 永久删除
+            </button>
+          </div>
+        </div>
+      </section>
+    </>
+  );
+}
+
+function AgentsTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
+  return (
+    <>
+      <RuntimeCombinationCard key={detail.id} detail={detail} />
+      {detail.agents?.includes('codex') ? <CodexApplyPanel key={detail.id} detail={detail} /> : null}
+      {detail.agents?.includes('omp') || detail.omp ? <OmpApplyPanel detail={detail} /> : null}
+      <GitHubPanel key={detail.id} detail={detail} />
+      <SkillsPanel id={detail.id} running={detail.status === 'running'} />
+      <InstructionsPanel id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} />
+    </>
+  );
+}
+
+
+function DiagnosticsTab({ id, detail }: { id: string; detail: Schemas['ContainerDetail'] }) {
+  const [tailInput, setTailInput] = useState('20');
+  const [tail, setTail] = useState<number | null>(null);
+  const [auto, setAuto] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const logsQuery = useQuery({
+    queryKey: ['environment-logs', id, tail],
+    queryFn: () => withNetworkGuard(() => getContainerLogs(id, tail ?? 20)),
+    enabled: tail !== null,
+    retry: false,
+    refetchInterval: auto && tail !== null ? 30000 : false,
+    refetchIntervalInBackground: false,
+  });
+
+  function loadLogs() {
+    const value = Number(tailInput);
+    if (!Number.isInteger(value) || value < 1 || value > 10000) {
+      setFormError('tail 必须是 1–10000 的整数。');
+      return;
+    }
+    setFormError(null);
+    if (value === tail) void logsQuery.refetch();
+    else setTail(value);
+  }
+
+  return (
+    <>
+      <section className="card">
+        <div className="section-head">
+          <h3>日志</h3>
+        </div>
+        <form
+          className="env-log-toolbar"
+          onSubmit={(event) => {
+            event.preventDefault();
+            loadLogs();
+          }}
+        >
+          <label className="env-log-count">
+            <span>最近行数</span>
+            <input type="number" min={1} max={10000} value={tailInput}
+              onChange={(event) => setTailInput(event.target.value)} aria-label="日志行数" />
+          </label>
+          <button type="submit" className="btn btn-small" disabled={logsQuery.isFetching}>
+            <Icon name="refresh" size={14} className={logsQuery.isFetching ? 'spin' : undefined} />
+            {logsQuery.isFetching ? '读取中…' : tail === null ? '读取日志' : '刷新日志'}
+          </button>
+          <div className="env-log-refresh">
+            <SelectMenu ariaLabel="日志刷新频率" value={auto ? '30' : 'manual'}
+              onChange={(value) => setAuto(value === '30')}
+              options={[{ value: 'manual', label: '手动刷新' }, { value: '30', label: '每 30 秒刷新' }]} />
+          </div>
+          {formError !== null ? <span className="env-form-error">{formError}</span> : null}
+        </form>
+        <ErrorBanner error={logsQuery.error} />
+        {logsQuery.data !== undefined ? (
+          <pre className="env-log">{logsQuery.data === '' ? '（空日志）' : logsQuery.data}</pre>
+        ) : (
+          <div className="env-log-empty"><Icon name="code" size={20} /><span>读取日志后在此显示</span></div>
+        )}
+      </section>
+
+      <section className="card">
+        <div className="section-head">
+          <h3>资源事实</h3>
+        </div>
+        <ResidentFacts detail={detail} />
+      </section>
+    </>
+  );
+}
+
+function ResidentFacts({ detail }: { detail: Schemas['ContainerDetail'] }) {
+  const resident = detail.resident;
+  if (!resident) return <p className="muted">尚未采集资源事实。</p>;
+  return (
+    <details className="env-disclosure">
+      <summary>查看资源引用与原始记录</summary>
+      <div className="env-disclosure-body">
+        <div className="env-facts">
+          <Field label="事实完整">{resident.complete ? '是' : '否'}</Field>
+          <Field label="来源">{resident.source ?? '—'}</Field>
+          <Field label="Deployment">
+            <span className="mono">{resident.deployment ?? '—'}</span>
+          </Field>
+          <Field label="Service">
+            <span className="mono">{resident.service ?? '—'}</span>
+          </Field>
+          <Field label="ConfigMap">
+            <span className="mono">{resident.configMap ?? '—'}</span>
+          </Field>
+          <Field label="身份 Secret">
+            <span className="mono">{resident.identitySecret ?? '—'}</span>
+          </Field>
+        </div>
+        {resident.legacyFacts ? (
+          <p className="muted">
+            原镜像：<span className="mono">{resident.legacyFacts.image}</span>；依据：
+            {resident.legacyFacts.evidence}
+          </p>
+        ) : null}
+        <pre className="env-code-block">
+          {JSON.stringify(
+            {
+              volumeClaims: resident.volumeClaims ?? {},
+              secretRefs: resident.secretRefs ?? [],
+              pvcs: resident.pvcs ?? [],
+            },
+            null,
+            2,
+          )}
+        </pre>
+      </div>
+    </details>
+  );
+}
+
+function CodexApplyPanel({ detail }: { detail: Schemas['ContainerDetail'] }) {
+  const [profileId, setProfileId] = useState('');
+  const [operationId, setOperationId] = useState<string>();
+  const profiles = useQuery({
+    queryKey: ['catalog', 'profiles', 'codex'],
+    queryFn: async () => (await withNetworkGuard(listProfiles)).items.filter((item) => item.framework === 'codex'),
+    retry: false,
+  });
+  const gateway = useQuery({ queryKey: ['gateway', 'config'], queryFn: () => withNetworkGuard(gatewayConfig), retry: false });
+  const upstreams = useQuery({ queryKey: ['gateway', 'upstreams'], queryFn: () => withNetworkGuard(gatewayUpstreams), retry: false });
+  const status = useQuery({
+    queryKey: ['catalog-activation', detail.id, operationId ?? 'latest'],
+    queryFn: () => withNetworkGuard(() => getCatalogActivationStatus(detail.id, operationId)),
+    retry: false,
+    refetchInterval: (query) => query.state.data?.status === 'activating' ? 2000 : false,
+    refetchIntervalInBackground: false,
+  });
+  const profile = profiles.data?.find((item) => item.id === (profileId || status.data?.profileId));
+  return (
+    <section className="card env-apply">
+      <div className="section-head">
+        <h3>Codex 模型目录</h3>
+        <button type="button" className="btn btn-ghost btn-small" onClick={() => void status.refetch()} disabled={status.isFetching}>
+          <Icon name="refresh" size={14} className={status.isFetching ? 'spin' : undefined} /> 刷新状态
+        </button>
+      </div>
+      <ErrorBanner error={profiles.error} />
+      <ActivationEvidence status={status.data} loading={status.isPending} error={status.error} />
+      <div className="form-field">
+        <span>目标模型目录</span>
+        <SelectMenu ariaLabel="选择 Codex 模型目录" value={profile?.id ?? profileId} onChange={setProfileId}
+          placeholder="选择模型目录" searchable
+          options={(profiles.data ?? []).map((item) => ({ value: item.id, label: item.name, note: item.id }))} />
+      </div>
+      {profile ? (
+        <ActivateDialog key={profile.id} profile={profile} targetContainer={detail}
+          upstream={gateway.data?.upstreamBaseURL ?? null} upstreamFailed={gateway.isError}
+          activeAlias={upstreams.data?.activeAlias ?? null} onAccepted={setOperationId} />
+      ) : null}
+    </section>
+  );
+}
+
+function ExpectedConfigCard({ id }: { id: string }) {
+  const queryClient = useQueryClient();
+  const [draft, setDraft] = useState<{ text: string; version: number } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const configQuery = useQuery({
+    queryKey: ['environment-config', id],
+    queryFn: () => withNetworkGuard(() => getContainerConfig(id)),
+    retry: false,
+  });
+  const current = configQuery.data;
+  const text = draft?.text ?? (current?.config == null ? '' : JSON.stringify(current.config, null, 2));
+  const unsavedChanges = useUnsavedChanges(draft !== null);
+
+  async function save() {
+    if (draft === null || busy) return;
+    setFormError(null);
+    setNotice(null);
+    setError(null);
+    let parsed: unknown = {};
+    if (text.trim() !== '') {
+      const result = parseYaml(text);
+      if (result.error !== null) {
+        setFormError(`config：${result.error}`);
+        return;
+      }
+      parsed = result.doc.toJS();
+    }
+    if (!isRecord(parsed)) {
+      setFormError('config 顶层必须是对象。');
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await withNetworkGuard(() =>
+        updateContainerConfig(id, {
+          version: draft.version,
+          config: parsed,
+        }),
+      );
+      setNotice(`已保存附加配置（v${result.version}）；未修改 Agent 原生配置。`);
+      await queryClient.invalidateQueries({ queryKey: ['environment-config', id] });
+      setDraft(null);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        await queryClient.invalidateQueries({ queryKey: ['environment-config', id] });
+        setFormError('版本已过期，草稿已保留；请复制修改内容后重新打开编辑页。');
+      } else {
+        setError(err);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card">
+      {unsavedChanges}
+      <div className="section-head">
+        <div>
+          <h3>附加配置</h3>
+          <span className="muted">平台附加 JSON · 版本 {draft?.version ?? current?.version ?? '—'}，不修改 Agent 原生配置。</span>
+        </div>
+        <button
+          type="button"
+          className="btn btn-ghost btn-small"
+          onClick={() => void configQuery.refetch()}
+          disabled={configQuery.isFetching}
+        >
+          <Icon name="refresh" size={14} className={configQuery.isFetching ? 'spin' : undefined} /> 刷新
+        </button>
+      </div>
+      <ErrorBanner error={error ?? configQuery.error} />
+      {configQuery.isPending ? <Loading label="读取附加配置…" /> : null}
+      {current ? (
+        <div className="stack">
+          <YamlEditor
+            value={text}
+            onChange={(value) => {
+              setDraft({ text: value, version: draft?.version ?? current.version });
+              setFormError(null);
+            }}
+            readOnly={busy}
+            ariaLabel="附加配置 YAML"
+            compact
+          />
+          {formError !== null ? (
+            <div className="env-form-error" role="alert">
+              {formError}
+            </div>
+          ) : null}
+          {notice !== null ? <InfoBanner title="已保存">{notice}</InfoBanner> : null}
+          <div className="row">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void save()}
+              disabled={busy || draft === null}
+            >
+              <Icon name={busy ? 'refresh' : 'check'} size={14} className={busy ? 'spin' : undefined} />
+              {busy ? '保存中…' : '保存附加配置'}
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function ConfirmDialog({
+  action,
+  detail,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  action: ConfirmAction;
+  detail: Schemas['ContainerDetail'];
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const title = action === 'restart' ? '重启环境' : action === 'release' ? '释放环境' : '永久删除环境';
+  const body =
+    action === 'restart'
+      ? '滚动重建 Pod，会中断在途会话；非 PVC 临时文件可能丢失。'
+      : action === 'release'
+        ? '副本缩到 0，停止算力并中断在途会话；对象与 PVC 保留。'
+        : `删除「${detail.name}」的 Deployment、PVC、ConfigMap 与 Secret，不可恢复。`;
+  return (
+    <Dialog title={title} onDismiss={onCancel} dismissDisabled={busy}>
+      <div className="stack">
+        <p>{body}</p>
+        {action === 'purge' ? <p className="muted">只在已释放状态下可用；审计记录保留。</p> : null}
+        <div className="row">
+          <button
+            type="button"
+            className={action === 'purge' ? 'btn btn-danger' : 'btn btn-primary'}
+            onClick={onConfirm}
+            disabled={busy}
+          >
+            <Icon
+              name={busy ? 'refresh' : action === 'purge' ? 'trash' : 'power'}
+              size={14}
+              className={busy ? 'spin' : undefined}
+            />
+            {busy
+              ? '执行中…'
+              : action === 'restart'
+                ? '确认重启'
+                : action === 'release'
+                  ? '确认释放'
+                  : '确认永久删除'}
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={busy}>
+            取消
+          </button>
+        </div>
+      </div>
+    </Dialog>
+  );
+}

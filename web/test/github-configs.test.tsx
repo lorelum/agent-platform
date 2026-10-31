@@ -5,7 +5,7 @@ import { createMemoryRouter, RouterProvider, type RouterProviderProps } from 're
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setTimeout as delay } from 'node:timers/promises';
-import ExternalCLI from '../src/pages/ExternalCLI';
+import ExternalCLI from '../src/features/assembly/ExternalCLI';
 
 let host: HTMLDivElement;
 let root: Root;

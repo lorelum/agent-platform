@@ -34,7 +34,7 @@ Paseo 冷启动会后台下载、解压本地语音模型。`lbzip2` 默认按�
 
 OMP 资产导出到 `/opt/agents/omp`，PATH 提供其 `bin/omp` 与 `bin/bun`。原生 `config.yml` / `models.yml` 链接到单个只读 `/etc/omp-config` 投影，普通状态仅链接到 `/var/lib/omp-state`；不整体持久化 `.omp`。Paseo 0.13.0 默认禁用 OMP：只有已交付 OMP 且原配置未显式设置 `agents.providers.omp` 时，启动补充 `enabled:true`；显式禁用不被覆盖，需修改的用户配置链接失败关闭。
 
-用户级指令不属于共享 skills：Codex 原生 `/root/.codex/AGENTS.md` 留在原卷；OMP 原生 `/root/.omp/agent/AGENTS.md` 仅链接到 `/var/lib/omp-state/instructions/AGENTS.md`。启动只建链接，不重放平台内容。显式覆盖/清除、首次回执及原生优先级见[运维手册](../../../docs/acceptance/ops-runbook.md#命名用户指令与显式应用336)。
+用户级指令不属于共享 skills：Codex 原生 `/root/.codex/AGENTS.md` 留在原卷；OMP 原生 `/root/.omp/agent/AGENTS.md` 仅链接到 `/var/lib/omp-state/instructions/AGENTS.md`。启动只建链接，不重放平台内容。显式覆盖/清除、首次回执及原生优先级见[运维手册](../../../docs/operations/ops-runbook.md#命名用户指令与显式应用336)。
 
 指令专属冒烟（不推送）：
 
@@ -66,7 +66,7 @@ python3 workers/resident/test/instructions-smoke.py agent-platform/resident-work
 
 下载**成功 release run** 的 artifact，将整个对象交给 #304 的受信原子登记入口；本 CI 不直接接触集群/控制面凭据。`image-smoke.py --candidate PATH` 只在组合成功后原子替换文件，失败保留已有文件；本地 `:ci` 冒烟文件不构成已发布候选。不可复用 release tag，不逐仓库读取 latest。不建设发布引擎、组合镜像或兼容矩阵。
 
-候选登记不滚动旧实例；创建/显式整组更新的固定引用、running/released/Deployment 缺失旧记录事实核对、维护切换、原数据和身份恢复均归 #304。旧一体镜像不可能凭改记录转换为等价拆分资产；切换必须显式确认中断和程序变化。备份与迁移流程见 [运维手册](../../../docs/acceptance/ops-runbook.md)，架构边界见 [ADR 0029](../../../docs/adr/0029-multi-agent-resident-environment.md)。
+候选登记不滚动旧实例；创建/显式整组更新的固定引用、running/released/Deployment 缺失旧记录事实核对、维护切换、原数据和身份恢复均归 #304。旧一体镜像不可能凭改记录转换为等价拆分资产；切换必须显式确认中断和程序变化。备份与迁移流程见 [运维手册](../../../docs/operations/ops-runbook.md)，架构边界见 [ADR 0029](../../../docs/adr/0029-multi-agent-resident-environment.md)。
 
 ## Catalog 与身份边界
 

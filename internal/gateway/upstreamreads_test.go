@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/gatewayclient"
+	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
 )
 
 type countedReadSecret struct {

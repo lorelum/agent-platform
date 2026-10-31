@@ -1,5 +1,5 @@
 /**
- * NDJSON IPC 边界（ipc/ipc.schema.json 契约；ADR 0005 双传输同构）
+ * NDJSON IPC 边界（contracts/ipc/worker-ops.schema.json 契约；ADR 0005 双传输同构）
  *
  * 帧协议：每行一个 JSON。有 id = 请求（Go → TS），回响应（同 id + result/error）；
  * 无 id + 有 method = 事件（TS → Go，主动通知）。
@@ -23,7 +23,7 @@ export const PROTOCOL_VERSION = 2;
 export const MAX_FRAME_BYTES = 1024 * 1024;
 export const DEFAULT_HELLO_DEADLINE_MS = 10_000;
 
-// JSON-RPC 错误码（与 ipc.schema.json / internal/workerops 对齐）
+// JSON-RPC 错误码（与 worker-ops.schema.json / internal/adapters/workerops 对齐）
 const ErrCode = {
   business: -32000,
   authRejected: -32001,

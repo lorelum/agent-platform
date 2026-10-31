@@ -5,25 +5,27 @@
 ## 布局
 
 ```
-cmd/control-plane/     Go 运维 API、资源编排与 runtime 通道装配
-cmd/llm-gateway/       Go 模型网关数据面与管理面
-internal/config/      env 配置（fail-closed）
-internal/http/        认证、containers/catalog/gateway 运维 API
-internal/storage/     SQLite 资源元数据、catalog、审计与 goose 迁移
-internal/agents/codex/ Codex 原生配置、catalog 准备与激活确认
-internal/paseo/       公共 Paseo 配置语义与身份
-internal/workerops/     TCP 运维 IPC 通道；stdio 本地开发子进程管理
-internal/resident/    平台 desired、镜像/资源选择及原生配置组合；资源生命周期与对拍
-internal/k8s/         已准备文件投射、client-go 供给、保留资源恢复与归属校验
-internal/gateway/     网关代理、配置与 Secret 热载
-workers/resident/      公共常驻基座、初始化、supervisor 与组合冒烟
-agents/codex/resident/ Codex 独立程序资产、导出入口与专属依赖锁
-workers/ops-runtime/  公共 TS 运维 IPC 与明确隔离的 Codex 操作
-agents/pi/execution/            Pi 镜像、launcher/wrapper、依赖与测试
-ipc/                  NDJSON JSON-RPC v2（stdio/TCP）
-openapi/              控制面与网关 HTTP 契约
-web/                  React 运维控制台（容器、目录、网关；含登录和详情/编辑路由）
-deploy/               CP/网关镜像构建、密钥模板与基线参照；静态 manifests 在 infra-gitops
+cmd/control-plane/     Go 进程入口与依赖 wiring
+cmd/llm-gateway/       独立模型网关入口
+internal/controlplane/ 薄跨领域用例协调
+internal/environment/ 常驻生命周期、固定组合、资源身份与唯一对拍
+internal/assembly/    agentconfig、skills、instructions、connections 的来源与应用事实
+internal/execution/   临时执行准入、运行、签名协议与交付
+internal/gateway/     独立网关内核及三类入口
+internal/native/      codex、omp、pi、paseo 原生语义
+internal/adapters/    httpapi、sqlite、kubernetes、workerops、github、gatewayclient、registry
+internal/image/       共享镜像值语义
+internal/settings/    进程启动配置（fail-closed）
+workers/resident/     公共常驻基座、初始化、supervisor 与组合冒烟
+workers/ops-runtime/  公共 TS 受限运维执行端
+agents/*/resident/    Codex/OMP 独立程序资产、专属依赖与导出
+agents/pi/execution/  Pi 镜像、launcher/wrapper、依赖与测试
+contracts/http/       控制面与网关 HTTP 契约唯一源
+contracts/ipc/        Go↔TS 运维 IPC 契约唯一源
+web/src/features/     环境、装配、执行、网关、运行资产功能
+docs/architecture/    当前链路、职责和状态所有权
+docs/operations/      运维步骤；docs/adr 与 docs/acceptance 分别保存决策及验收历史
+deploy/               CP/网关镜像、bootstrap 与基线参照；静态期望态归 infra-gitops
 ```
 
 ## 架构
@@ -41,9 +43,9 @@ Paseo 客户端 ─────→ Paseo daemon → 原生 agent 会话（worker
 
 CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 worker 的算力，异步 `released→creating→running`；running 表示 Kubernetes 就绪及运维 IPC 握手成功，不保证原生交互健康。`agent/status` 仅报告已认证 IPC 连接。catalog「应用并重载」是一次受限运维操作，不重启共享 Paseo/Pod、不自动换模或重放 turn；各阶段及逐会话结果分别报告，失败/未知不重建。操作期间不要并发创建、删除或归档会话；边界与升级/回退见 [ADR 0030](docs/adr/0030-targeted-codex-catalog-reload.md)。会话治理退出见 [ADR 0018](docs/adr/0018-retire-cp-sessions.md)。
 
-目录与依赖边界的目标及迁移对应见 [ADR 0024](docs/adr/0024-agent-module-boundaries.md)。该决策已确认；常驻与临时路径的实施和验收分别由 #279、#280 跟踪，不改变运行契约。
+职责调整依据见 [ADR 0033](docs/adr/0033-domain-ownership-and-controlplane.md) 和 [#340](https://github.com/lorelum/agent-platform/issues/340)。当前链路与所有权见 [架构地图](docs/architecture/README.md)；旧 ADR 的目录描述是历史，不是第二份现状真源。
 
-配置所有权：Codex 模块只准备 `config.toml` 和 `model-catalog.json`；Paseo 模块拥有 daemon 默认配置与 hostname JSON 语义；resident 决定平台 hostname、组合原生结果和平台 desired；Kubernetes 只投射准备好的内容。纳管读回的原生 JSON 仍由对应所有者校验语法，平台 desired 仍由存储入口校验；失败不登记、不修改集群资源。catalog 激活须确认文件 SHA、原生目录模型 ID 和逐项 reload；这些确认不等于推理可用。
+配置所有权：assembly 能力拥有来源、接受内容及应用事实；native 模块拥有原生格式和加载语义；controlplane 协调跨域受理和效果；environment 拥有唯一资源生命周期；Kubernetes 只投射准备后的内容。原生模块不接收整个持久化对象，SQLite 仅实现持久化与必要事务。文件、目录、Reload、采用分别取证，不用健康或资源 running 代表装配完成。
 
 ### Skills 内容库与显式注入
 
@@ -66,7 +68,7 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 
 迁移19新增 Skills 当前内容、模板及每个环境的责任/最近一次操作/首次受理事实；不记录会话或内容历史。升级前备份数据库，回退需恢复匹配的数据库与 worker 版本，不能靠降迁移撤销已显式注入的文件。
 
-迁移 `00010_retire_sessions.sql` 不可逆删除 CP 会话元数据，不触碰原生历史/PVC。升级与配套回退遵循 [运维手册](docs/acceptance/ops-runbook.md#ipc-v2-与会话退役升级窗口)，不能将旧 CP 直接连接新 schema。
+迁移 `00010_retire_sessions.sql` 不可逆删除 CP 会话元数据，不触碰原生历史/PVC。升级与配套回退遵循 [运维手册](docs/operations/ops-runbook.md#ipc-v2-与会话退役升级窗口)，不能将旧 CP 直接连接新 schema。
 
 ## 命令
 
@@ -76,10 +78,10 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 - TS 运维 runtime：`cd workers/ops-runtime && npm ci && npm test`（test 已先执行一次 TypeScript build，包含类型检查）
 - 常驻组合冒烟：`python workers/resident/test/image-smoke.py <base-image> <codex-assets-image> <omp-assets-image>`；真实原生请求验证 Codex/OMP 的定向刷新、分页、多 cwd、部分失败及独立新容器恢复。health/IPC 就绪不代表 provider 或推理成功。
   OMP 分页场景创建 201 条真实非目标会话，每批最多启动 4 个原生进程，检查后终止填充进程；验证跨页刷新与进程隔离，OMP 脚本总期限为 240 秒。
-- 原生身份镜像验证：设置 `PASEO_IDENTITY_TEST_IMAGE=<base-image>`、`PASEO_IDENTITY_TEST_ASSETS_IMAGE=<codex-assets-image>` 后运行 `go test -v ./internal/paseo -run '^TestIdentityImage$' -count=1`；覆盖新身份、旧身份导入、只读挂载与重启/替换后的身份保留。未设置镜像时，普通 Go 测试会跳过此项。
+- 原生身份镜像验证：设置 `PASEO_IDENTITY_TEST_IMAGE=<base-image>`、`PASEO_IDENTITY_TEST_ASSETS_IMAGE=<codex-assets-image>` 后运行 `go test -v ./internal/native/paseo -run '^TestIdentityImage$' -count=1`；覆盖新身份、旧身份导入、只读挂载与重启/替换后的身份保留。未设置镜像时，普通 Go 测试会跳过此项。
 - Go↔TS 子进程集成：先完成上述 TS 构建，再运行 Go 测试；CI 按此顺序只跑一次 Go/race。CI 缺 Node 或 dist 直接失败，本地缺构建时明确 skip，不代表集成通过。
 - 前端契约生成：`cd web && npm ci && npm run gen:api`
-- 契约源：`openapi/openapi.yaml`（HTTP，生成 web 类型目标）；`ipc/ipc.schema.json`（IPC）
+- 契约源：`contracts/http/control-plane.yaml`（CP HTTP，生成 web 类型）；`contracts/http/gateway.yaml`（独立网关）；`contracts/ipc/worker-ops.schema.json`（运维 IPC）。执行 Pod 签名协议仍归 `internal/execution/protocol`。
 
 ## CI
 

@@ -19,10 +19,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/execution"
 	"github.com/lorelum/agent-platform/internal/execution/environment"
 	"github.com/lorelum/agent-platform/internal/execution/pod"
-	"github.com/lorelum/agent-platform/internal/k8s"
-	"github.com/lorelum/agent-platform/internal/storage"
 	"net/http"
 )
 
@@ -82,7 +82,7 @@ func reject(code, format string, args ...any) error {
 
 // Request 是启动请求里的受理字段；输入包另行传入。
 type Request struct {
-	storage.ExecutionCall
+	execution.ExecutionCall
 	Environment   string   `json:"environment"`
 	Protocols     []string `json:"protocols"`
 	Models        []string `json:"models"`
@@ -91,35 +91,35 @@ type Request struct {
 }
 
 type Service struct {
-	store        *storage.Store
+	store        Repository
 	files        *FileStore
 	environments *environment.Service
-	adm          storage.ExecutionAdmission
+	adm          execution.ExecutionAdmission
 	admission    chan struct{}
 	mu           sync.Mutex
 	writing      map[string]struct{}
 	now          func() time.Time
 	logger       *slog.Logger
 	cpImage      string
-	kube         k8s.ExecutionOperator
+	kube         execution.ExecutionOperator
 	gateway      executionGateway
 	podHTTP      *http.Client
 }
 
-func New(store *storage.Store, files *FileStore, environments *environment.Service, logger *slog.Logger) *Service {
+func New(store Repository, files *FileStore, environments *environment.Service, logger *slog.Logger) *Service {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	return &Service{store: store, files: files, environments: environments, now: time.Now, logger: logger, writing: map[string]struct{}{}, admission: make(chan struct{}, 1), podHTTP: &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		adm: storage.ExecutionAdmission{MaxActive: MaxActiveExecutions, CapacityBytes: StorageCapacityBytes}}
+		adm: execution.ExecutionAdmission{MaxActive: MaxActiveExecutions, CapacityBytes: StorageCapacityBytes}}
 }
 
 // InputArchiveLimit 是输入包请求体的字节上限，HTTP 层按它限读。
 func InputArchiveLimit() int64 { return pod.DefaultInputLimits.MaxArchiveBytes }
 
 // Accept 校验、幂等查找并登记一个 execution，输入包落盘。同键同内容返回已有记录
-// （created=false，保留期内），同键不同内容返回 storage.ErrIdempotencyConflict。
-func (s *Service) Accept(ctx context.Context, callerID, key string, req Request, tgz []byte) (e storage.Execution, created bool, err error) {
+// （created=false，保留期内），同键不同内容返回 execution.ErrIdempotencyConflict。
+func (s *Service) Accept(ctx context.Context, callerID, key string, req Request, tgz []byte) (e execution.Execution, created bool, err error) {
 	if err := normalizeRequest(&req); err != nil {
 		return e, false, err
 	}
@@ -141,14 +141,14 @@ func (s *Service) Accept(ctx context.Context, callerID, key string, req Request,
 		return e, false, &environment.AdmissionError{Code: "ENVIRONMENT_ADMISSION_UNAVAILABLE", Err: errors.New("environment admission is not configured")}
 	}
 	env, runtimeImage, err := s.environments.Resolve(ctx, req.Environment)
-	if errors.Is(err, storage.ErrNotFound) {
+	if errors.Is(err, apperr.ErrNotFound) {
 		return e, false, &environment.AdmissionError{Code: "ENVIRONMENT_NOT_ADMITTED", Err: errors.New("environment is not registered")}
 	}
 	if err != nil {
 		return e, false, err
 	}
 
-	hash, err := requestHash(req, inputSHA, storage.Execution{EnvironmentImage: env.Image, RuntimeImage: runtimeImage, CPImage: s.cpImage, Dependencies: env.Dependencies})
+	hash, err := requestHash(req, inputSHA, execution.Execution{EnvironmentImage: env.Image, RuntimeImage: runtimeImage, CPImage: s.cpImage, Dependencies: env.Dependencies})
 	if err != nil {
 		return e, false, err
 	}
@@ -174,34 +174,34 @@ func (s *Service) Accept(ctx context.Context, callerID, key string, req Request,
 	}
 	release, ok := s.beginWrite(KindInput, id)
 	if !ok {
-		return e, false, fmt.Errorf("input write for %s already in progress: %w", id, storage.ErrConflict)
+		return e, false, fmt.Errorf("input write for %s already in progress: %w", id, apperr.ErrConflict)
 	}
 	defer release()
 	n, _, err := s.files.Put(KindInput, id, bytes.NewReader(tgz), InputArchiveLimit())
 	if err != nil {
 		return e, false, err
 	}
-	e, created, err = s.store.AcceptExecution(ctx, storage.Execution{
+	e, created, err = s.store.AcceptExecution(ctx, execution.Execution{
 		ID: id, CallerID: callerID, IdempotencyKey: key, RequestHash: hash,
 		EnvironmentName: env.Name, EnvironmentImage: env.Image, RuntimeImage: runtimeImage,
 		Protocols: req.Protocols, Models: req.Models, MaxRequests: req.MaxRequests, MaxConcurrent: req.MaxConcurrent,
 		InputSHA256: inputSHA, InputBytes: n, ReservedArtifact: ReservedArtifactBytes,
-		CreatedAt: storage.FormatTime(s.now()), Call: req.ExecutionCall, Dependencies: env.Dependencies, CPImage: s.cpImage,
+		CreatedAt: execution.FormatTime(s.now()), Call: req.ExecutionCall, Dependencies: env.Dependencies, CPImage: s.cpImage,
 	}, s.adm)
 	if err != nil || !created {
 		// 登记未成功（拒绝、冲突）或被并发的同键请求抢先：本次写下的输入不属于任何记录，立即回收。
 		s.discard(KindInput, id)
 	}
 	if err != nil {
-		return storage.Execution{}, false, err
+		return execution.Execution{}, false, err
 	}
 	return e, created, nil
 }
 
-// findReplay 按（调用方，键）查已登记记录：同内容返回它，不同内容返回 ErrIdempotencyConflict。
-func (s *Service) findReplay(ctx context.Context, callerID, key string, req Request, inputSHA string) (storage.Execution, bool, error) {
+// findReplay 按（调用方，键）查已登记记录：同内容返回它，不同内容返回 execution.ErrIdempotencyConflict。
+func (s *Service) findReplay(ctx context.Context, callerID, key string, req Request, inputSHA string) (execution.Execution, bool, error) {
 	existing, err := s.store.FindExecutionByKey(ctx, callerID, key)
-	if errors.Is(err, storage.ErrNotFound) {
+	if errors.Is(err, apperr.ErrNotFound) {
 		return existing, false, nil
 	}
 	if err != nil {
@@ -212,7 +212,7 @@ func (s *Service) findReplay(ctx context.Context, callerID, key string, req Requ
 		return existing, false, err
 	}
 	if existing.RequestHash != hash {
-		return storage.Execution{}, false, storage.ErrIdempotencyConflict
+		return execution.Execution{}, false, execution.ErrIdempotencyConflict
 	}
 	return existing, true, nil
 }
@@ -288,14 +288,14 @@ func validateInput(tgz []byte) error {
 	return &RejectError{Code: code, Msg: rej.Error()}
 }
 
-func requestHash(r Request, inputSHA string, e storage.Execution) (string, error) {
+func requestHash(r Request, inputSHA string, e execution.Execution) (string, error) {
 	canonical, err := json.Marshal(struct {
 		Request
-		InputSHA256      string                      `json:"inputSha256"`
-		EnvironmentImage string                      `json:"environmentImage"`
-		RuntimeImage     string                      `json:"runtimeImage"`
-		CPImage          string                      `json:"cpImage"`
-		Dependencies     []storage.DependencyMapping `json:"dependencies"`
+		InputSHA256      string                          `json:"inputSha256"`
+		EnvironmentImage string                          `json:"environmentImage"`
+		RuntimeImage     string                          `json:"runtimeImage"`
+		CPImage          string                          `json:"cpImage"`
+		Dependencies     []environment.DependencyMapping `json:"dependencies"`
 	}{r, inputSHA, e.EnvironmentImage, e.RuntimeImage, e.CPImage, e.Dependencies})
 	if err != nil {
 		return "", fmt.Errorf("canonicalize execution request: %w", err)
@@ -313,29 +313,29 @@ func newID() (string, error) {
 }
 
 // Get 返回属于该调用方的 execution。
-func (s *Service) Get(ctx context.Context, callerID, id string) (storage.Execution, error) {
+func (s *Service) Get(ctx context.Context, callerID, id string) (execution.Execution, error) {
 	return s.store.GetExecution(ctx, callerID, id)
 }
 
 // Cancel records a durable intent. Only reconcile may seal a termination fact after resource verification.
-func (s *Service) Cancel(ctx context.Context, callerID, id string) (storage.Execution, error) {
-	return s.store.RequestExecutionCancel(ctx, callerID, id, storage.FormatTime(s.now()))
+func (s *Service) Cancel(ctx context.Context, callerID, id string) (execution.Execution, error) {
+	return s.store.RequestExecutionCancel(ctx, callerID, id, execution.FormatTime(s.now()))
 }
 
 // Terminate 写入终止事实（调用方：取消、#246 的 reconcile）。At 为空时取当前时间。
 // 事实一经写入不再改写；applied=false 表示已有终止事实，返回的是它。
-func (s *Service) Terminate(ctx context.Context, id string, t storage.Termination, artifactReason string) (storage.Execution, bool, error) {
+func (s *Service) Terminate(ctx context.Context, id string, t execution.Termination, artifactReason string) (execution.Execution, bool, error) {
 	if !slices.Contains(terminationReasons, t.Reason) {
-		return storage.Execution{}, false, fmt.Errorf("unknown termination reason %q: %w", t.Reason, storage.ErrInvalid)
+		return execution.Execution{}, false, fmt.Errorf("unknown termination reason %q: %w", t.Reason, apperr.ErrInvalid)
 	}
 	if slices.Contains(cpOnlyReasons, t.Reason) && t.Source != "cp" {
-		return storage.Execution{}, false, fmt.Errorf("termination reason %q must come from cp: %w", t.Reason, storage.ErrInvalid)
+		return execution.Execution{}, false, fmt.Errorf("termination reason %q must come from cp: %w", t.Reason, apperr.ErrInvalid)
 	}
 	if artifactReason != "" && !slices.Contains(artifactReasons, artifactReason) {
-		return storage.Execution{}, false, fmt.Errorf("unknown artifact reason %q: %w", artifactReason, storage.ErrInvalid)
+		return execution.Execution{}, false, fmt.Errorf("unknown artifact reason %q: %w", artifactReason, apperr.ErrInvalid)
 	}
 	if t.At == "" {
-		t.At = storage.FormatTime(s.now())
+		t.At = execution.FormatTime(s.now())
 	}
 	return s.store.TerminateExecution(ctx, id, t, artifactReason)
 }
@@ -345,7 +345,7 @@ func (s *Service) Terminate(ctx context.Context, id string, t storage.Terminatio
 func (s *Service) PutArtifact(ctx context.Context, id string, r io.Reader) error {
 	release, ok := s.beginWrite(KindArtifact, id)
 	if !ok {
-		return fmt.Errorf("artifact write for %s already in progress: %w", id, storage.ErrConflict)
+		return fmt.Errorf("artifact write for %s already in progress: %w", id, apperr.ErrConflict)
 	}
 	defer release()
 	n, sum, err := s.files.Put(KindArtifact, id, r, ReservedArtifactBytes)
@@ -362,23 +362,23 @@ func (s *Service) PutArtifact(ctx context.Context, id string, r io.Reader) error
 // FailArtifact 记录收集失败等导致无产物的原因，释放产物预留。
 func (s *Service) FailArtifact(ctx context.Context, id, reason string) error {
 	if !slices.Contains(artifactReasons, reason) {
-		return fmt.Errorf("unknown artifact reason %q: %w", reason, storage.ErrInvalid)
+		return fmt.Errorf("unknown artifact reason %q: %w", reason, apperr.ErrInvalid)
 	}
 	return s.store.FailExecutionArtifact(ctx, id, reason)
 }
 
 // OpenArtifact 取回产物。不可用时给出可区分的拒绝；不触发任何重跑。
-func (s *Service) OpenArtifact(ctx context.Context, callerID, id string) (*os.File, storage.Execution, error) {
+func (s *Service) OpenArtifact(ctx context.Context, callerID, id string) (*os.File, execution.Execution, error) {
 	e, err := s.store.GetExecution(ctx, callerID, id)
 	if err != nil {
 		return nil, e, err
 	}
 	switch {
-	case e.Artifact.State == storage.ArtifactExpired:
+	case e.Artifact.State == execution.ArtifactExpired:
 		return nil, e, reject(CodeArtifactExpired, "artifact expired after %s", ArtifactRetention)
-	case e.Artifact.State == storage.ArtifactUnavailable && e.Artifact.Reason == storage.ArtifactNotCollected:
+	case e.Artifact.State == execution.ArtifactUnavailable && e.Artifact.Reason == execution.ArtifactNotCollected:
 		return nil, e, reject(CodeArtifactNotReady, "artifact has not been collected")
-	case e.Artifact.State == storage.ArtifactUnavailable:
+	case e.Artifact.State == execution.ArtifactUnavailable:
 		return nil, e, reject(CodeArtifactUnavailable, "artifact unavailable: %s", e.Artifact.Reason)
 	}
 	f, err := s.files.Open(KindArtifact, id)
@@ -390,10 +390,10 @@ func (s *Service) OpenArtifact(ctx context.Context, callerID, id string) (*os.Fi
 func (s *Service) Cleanup(ctx context.Context) error {
 	now := s.now()
 	// 先结束到期仍无收集结论的记录（释放预留），之后迟到的 PutArtifact 因条件更新落败并回收自己的文件。
-	if _, err := s.store.FinalizeUncollectedArtifacts(ctx, storage.FormatTime(now.Add(-ArtifactRetention))); err != nil {
+	if _, err := s.store.FinalizeUncollectedArtifacts(ctx, execution.FormatTime(now.Add(-ArtifactRetention))); err != nil {
 		return err
 	}
-	due, err := s.store.ListExecutionsPastArtifactRetention(ctx, storage.FormatTime(now.Add(-ArtifactRetention)))
+	due, err := s.store.ListExecutionsPastArtifactRetention(ctx, execution.FormatTime(now.Add(-ArtifactRetention)))
 	if err != nil {
 		return err
 	}
@@ -407,7 +407,7 @@ func (s *Service) Cleanup(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
-	if _, err := s.store.DeleteExecutionsPastRecordRetention(ctx, storage.FormatTime(now.Add(-RecordRetention))); err != nil {
+	if _, err := s.store.DeleteExecutionsPastRecordRetention(ctx, execution.FormatTime(now.Add(-RecordRetention))); err != nil {
 		errs = append(errs, err)
 	}
 	if err := s.reclaimOrphans(ctx); err != nil {
@@ -470,7 +470,7 @@ func (s *Service) reclaimOrphans(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (s *Service) removeFiles(f storage.ExecutionFiles) error {
+func (s *Service) removeFiles(f execution.ExecutionFiles) error {
 	var errs []error
 	if f.InputPresent {
 		errs = append(errs, s.files.Delete(KindInput, f.ID))

@@ -9,28 +9,28 @@ import {
   useLocation,
   useParams,
 } from 'react-router-dom';
-import Login from './pages/Login';
+import Login from './shared/Login';
 import projectLogo from './assets/project-logo.png';
-import { getSession, logout } from './auth';
-import type { IconName } from './ui';
-import { ErrorBanner, Icon, Loading, SelectMenu } from './ui';
+import { getSession, logout } from './shared/auth';
+import type { IconName } from './shared/ui';
+import { ErrorBanner, Icon, Loading, SelectMenu } from './shared/ui';
 
-const Catalog = lazy(() => import('./pages/Catalog'));
+const Catalog = lazy(() => import('./features/assembly/Catalog'));
 const CatalogProfileEditor = lazy(() =>
-  import('./pages/Catalog').then((module) => ({ default: module.CatalogProfileEditor })),
+  import('./features/assembly/Catalog').then((module) => ({ default: module.CatalogProfileEditor })),
 );
-const Containers = lazy(() => import('./pages/Containers'));
-const ContainerDetail = lazy(() => import('./pages/ContainerDetail'));
-const CreateEnvironment = lazy(() => import('./pages/CreateEnvironment'));
-const Gateway = lazy(() => import('./pages/Gateway'));
-const OmpConfigs = lazy(() => import('./pages/OmpConfigs'));
-const OmpConfigEditor = lazy(() => import('./pages/OmpConfigEditor'));
-const RuntimeAssets = lazy(() => import('./pages/RuntimeAssets'));
-const ExecutionEnvironments = lazy(() => import('./pages/ExecutionEnvironments'));
-const Skills = lazy(() => import('./pages/Skills'));
-const SkillDetail = lazy(() => import('./pages/SkillDetail'));
-const ExternalCLI = lazy(() => import('./pages/ExternalCLI'));
-const Instructions = lazy(() => import('./pages/Instructions'));
+const Containers = lazy(() => import('./features/environments/Containers'));
+const ContainerDetail = lazy(() => import('./features/environments/ContainerDetail'));
+const CreateEnvironment = lazy(() => import('./features/environments/CreateEnvironment'));
+const Gateway = lazy(() => import('./features/gateway/Gateway'));
+const OmpConfigs = lazy(() => import('./features/assembly/OmpConfigs'));
+const OmpConfigEditor = lazy(() => import('./features/assembly/OmpConfigEditor'));
+const RuntimeAssets = lazy(() => import('./features/runtime-assets/RuntimeAssets'));
+const ExecutionEnvironments = lazy(() => import('./features/executions/ExecutionEnvironments'));
+const Skills = lazy(() => import('./features/assembly/Skills'));
+const SkillDetail = lazy(() => import('./features/assembly/SkillDetail'));
+const ExternalCLI = lazy(() => import('./features/assembly/ExternalCLI'));
+const Instructions = lazy(() => import('./features/assembly/Instructions'));
 
 const queryClient = new QueryClient({
   defaultOptions: {

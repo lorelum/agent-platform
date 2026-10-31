@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
-	"github.com/lorelum/agent-platform/internal/storage"
+	"github.com/lorelum/agent-platform/internal/apperr"
 )
 
 type AdmissionError struct {
@@ -37,7 +37,7 @@ type Probe interface {
 }
 
 type Service struct {
-	store     *storage.Store
+	store     Repository
 	registry  Registry
 	probe     Probe
 	namespace string
@@ -45,7 +45,7 @@ type Service struct {
 	gate      chan struct{}
 }
 
-func New(store *storage.Store, registry Registry, probe Probe, namespace string, prefixes []string) *Service {
+func New(store Repository, registry Registry, probe Probe, namespace string, prefixes []string) *Service {
 	return &Service{store: store, registry: registry, probe: probe, namespace: namespace, prefixes: prefixes, gate: make(chan struct{}, 1)}
 }
 
@@ -67,7 +67,7 @@ func ValidatePrefixes(prefixes []string) error {
 	return nil
 }
 
-func (s *Service) validate(e storage.Environment) error {
+func (s *Service) validate(e Environment) error {
 	if !namePattern.MatchString(e.Name) {
 		return reject("INVALID_ARGUMENT", "invalid environment name")
 	}
@@ -100,7 +100,7 @@ func (s *Service) validate(e storage.Environment) error {
 
 func (s *Service) RuntimeImage(ctx context.Context) (string, error) {
 	image, err := s.store.GetFrameworkImage(ctx, "pi")
-	if errors.Is(err, storage.ErrNotFound) {
+	if errors.Is(err, apperr.ErrNotFound) {
 		return "", reject("ENVIRONMENT_ADMISSION_UNAVAILABLE", "pi runtime image is not configured")
 	}
 	if err != nil {
@@ -116,16 +116,16 @@ func (s *Service) RuntimeImage(ctx context.Context) (string, error) {
 	return resolved.Reference, nil
 }
 
-func (s *Service) Register(ctx context.Context, e storage.Environment, force bool) (storage.Environment, error) {
+func (s *Service) Register(ctx context.Context, e Environment, force bool) (Environment, error) {
 	if e.Dependencies == nil {
-		e.Dependencies = []storage.DependencyMapping{}
+		e.Dependencies = []DependencyMapping{}
 	}
 	if force {
 		if !namePattern.MatchString(e.Name) {
-			return storage.Environment{}, reject("INVALID_ARGUMENT", "invalid environment name")
+			return Environment{}, reject("INVALID_ARGUMENT", "invalid environment name")
 		}
 	} else if err := s.validate(e); err != nil {
-		return storage.Environment{}, err
+		return Environment{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
@@ -134,47 +134,47 @@ func (s *Service) Register(ctx context.Context, e storage.Environment, force boo
 	case s.gate <- struct{}{}:
 		defer func() { <-s.gate }()
 	case <-ctx.Done():
-		return storage.Environment{}, ctx.Err()
+		return Environment{}, ctx.Err()
 	}
 	if force {
 		current, err := s.store.GetEnvironment(ctx, e.Name)
 		if err != nil {
-			return storage.Environment{}, err
+			return Environment{}, err
 		}
 		e = current
 		if err := s.validate(e); err != nil {
-			return storage.Environment{}, err
+			return Environment{}, err
 		}
 	}
 	runtimeImage, err := s.RuntimeImage(ctx)
 	if err != nil {
-		return storage.Environment{}, err
+		return Environment{}, err
 	}
 	if !force {
 		current, err := s.store.GetEnvironment(ctx, e.Name)
-		if err != nil && !errors.Is(err, storage.ErrNotFound) {
-			return storage.Environment{}, err
+		if err != nil && !errors.Is(err, apperr.ErrNotFound) {
+			return Environment{}, err
 		}
 		if err == nil && current.Image == e.Image && slices.Equal(current.Dependencies, e.Dependencies) {
 			admitted, err := s.store.GetEnvironmentAdmission(ctx, e.Image, runtimeImage)
 			if err == nil && admitted.Passed {
 				return current, nil
 			}
-			if err != nil && !errors.Is(err, storage.ErrNotFound) {
-				return storage.Environment{}, err
+			if err != nil && !errors.Is(err, apperr.ErrNotFound) {
+				return Environment{}, err
 			}
 		}
 	}
 	image, err := s.registry.Inspect(ctx, e.Image)
 	if err != nil {
-		return storage.Environment{}, &AdmissionError{Code: "ENVIRONMENT_REGISTRY_UNAVAILABLE", Err: err}
+		return Environment{}, &AdmissionError{Code: "ENVIRONMENT_REGISTRY_UNAVAILABLE", Err: err}
 	}
 	if image.OS != "linux" || image.Architecture != "amd64" {
 		err = reject("ENVIRONMENT_PLATFORM_UNSUPPORTED", "environment platform must be linux/amd64")
 	} else {
 		err = s.probe.ProbeEnvironment(ctx, s.namespace, e.Image, runtimeImage)
 	}
-	a := storage.EnvironmentAdmission{Image: e.Image, RuntimeImage: runtimeImage, Passed: err == nil}
+	a := EnvironmentAdmission{Image: e.Image, RuntimeImage: runtimeImage, Passed: err == nil}
 	if err != nil {
 		var rejected *AdmissionError
 		if errors.As(err, &rejected) {
@@ -187,17 +187,17 @@ func (s *Service) Register(ctx context.Context, e storage.Environment, force boo
 	saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer saveCancel()
 	if saveErr := s.store.SaveEnvironmentAdmission(saveCtx, e, a); saveErr != nil {
-		return storage.Environment{}, fmt.Errorf("save environment result (%s): %w", a.Reason, saveErr)
+		return Environment{}, fmt.Errorf("save environment result (%s): %w", a.Reason, saveErr)
 	}
 	if err != nil {
-		return storage.Environment{}, err
+		return Environment{}, err
 	}
 	return s.store.GetEnvironment(ctx, e.Name)
 }
 
 // Resolve is the admission guard for execution acceptance. The returned value is
 // a snapshot: later name/runtime updates cannot mutate the accepted digests.
-func (s *Service) Resolve(ctx context.Context, name string) (storage.Environment, string, error) {
+func (s *Service) Resolve(ctx context.Context, name string) (Environment, string, error) {
 	e, err := s.store.GetEnvironment(ctx, name)
 	if err != nil {
 		return e, "", err
@@ -207,7 +207,7 @@ func (s *Service) Resolve(ctx context.Context, name string) (storage.Environment
 		return e, "", err
 	}
 	admission, err := s.store.GetEnvironmentAdmission(ctx, e.Image, runtimeImage)
-	if errors.Is(err, storage.ErrNotFound) || err == nil && !admission.Passed {
+	if errors.Is(err, apperr.ErrNotFound) || err == nil && !admission.Passed {
 		return e, "", reject("ENVIRONMENT_NOT_ADMITTED", "environment/runtime combination has not passed admission")
 	}
 	if err != nil {

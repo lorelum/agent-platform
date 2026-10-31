@@ -23,7 +23,7 @@ const (
 
 // PersistState 是配置源诊断。ResourceVersion 是观察游标，不是操作完成凭证。
 // LastError 为非敏感摘要（不含任何值）；
-// JSON 标签服务于管理面 ConfigView 直接内嵌（openapi/gateway.yaml Persistence schema）。
+// JSON 标签服务于管理面 ConfigView 直接内嵌（contracts/http/gateway.yaml Persistence schema）。
 type PersistState struct {
 	Status          PersistStatus `json:"status"`
 	ResourceVersion string        `json:"resourceVersion"`

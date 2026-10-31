@@ -51,7 +51,7 @@
 | `../../workers/resident/worker-package*.json` / `../../agents/{codex,omp}/resident/worker-package*.json` | 公共 Paseo 与各 agent 专属依赖/锁各自唯一；npm ci 精确安装，不运行期下载 |
 | `../platform/Dockerfile.llm-gateway-v2` | Go 网关 v2 镜像（stdlib-only 二进制 + distroless 运行时，digest pin；ADR 0003；nginx 版已退役） |
 | `../../workers/resident/supervisord.conf` / `resident-start` | 公共进程拓扑（Paseo / 运维 IPC）及首次配置初始化 |
-| `config/codex-config.toml` | codex 配置参照（`internal/agents/codex/defaults/` embed 副本的对源；控制面投影用 embed 副本） |
+| `config/codex-config.toml` | codex 配置参照（`internal/native/codex/defaults/` embed 副本的对源；控制面投影用 embed 副本） |
 | `config/model-catalog.json` | codex 模型目录参照（同上，embed 对源；网关自定义模型窗口/思考档位） |
 | `config/paseo-config.json` | paseo daemon 配置模板（同上，embed 对源） |
 | ~~`manifests/namespace.yaml` / `paseo-ingress.yaml` / `worker-router.yaml`~~ | 已移库 infra-gitops `apps/prod/agents/`（ADR 0016 静态面接管，Flux reconcile；~~`deploy/platform/control-plane.yaml` / `control-plane-rbac.yaml`~~ 同） |
@@ -91,7 +91,7 @@ cd agent-platform/deploy/baseline
 改配置 / 回滚：
 
 ```bash
-vi config/codex-config.toml       # 改后同步 internal/agents/codex/defaults/ embed 副本（控制面投影真源）
+vi config/codex-config.toml       # 改后同步 internal/native/codex/defaults/ embed 副本（控制面投影真源）
 # 静态面（ns/CP/router/ingress/网关）回滚 = infra-gitops 对应 PR 的 git revert，
 # 或 bump PR 回退旧 image tag（ADR 0016）
 ```
@@ -145,7 +145,7 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / framework_images�
 3. 确认无集群 CP Pod 运行后，启动 host CP（cp-env.sh，DB 指回宿主机路径）
 4. worker-router 恢复 manual-Endpoints 形态（无 selector Service + 节点内网 IP:8091）
 
-**升级（ADR 0016 / #206）**：本仓发布 PR（不预引 manifest tag）→ merge → main CI 绿 → `git tag` 打在 merge commit → release-retag 从该 commit 的 `sha-*` 零重建复制。CP/网关镜像变更经 **infra-gitops bump PR** → merge → Flux rollout；worker 镜像可拉取后，更新 CP 管理 API `/v1/framework-images/{framework}` 的 DB 映射 → reconcile 滚动 worker。首次配置内化必须先停 CP、备份并离线初始化有效旧映射，再升级 CP 和移除旧 image env，见[运维手册](../../docs/acceptance/ops-runbook.md#worker-镜像映射初始化升级与回退206)。⚠️ 全仓统一 tag 同时 stamp 发布镜像（清单以 CI release-retag 为准），**严禁复用已占用 tag**；提前 bump/更新映射会导致 ImagePullBackOff。
+**升级（ADR 0016 / #206）**：本仓发布 PR（不预引 manifest tag）→ merge → main CI 绿 → `git tag` 打在 merge commit → release-retag 从该 commit 的 `sha-*` 零重建复制。CP/网关镜像变更经 **infra-gitops bump PR** → merge → Flux rollout；worker 镜像可拉取后，更新 CP 管理 API `/v1/framework-images/{framework}` 的 DB 映射 → reconcile 滚动 worker。首次配置内化必须先停 CP、备份并离线初始化有效旧映射，再升级 CP 和移除旧 image env，见[运维手册](../../docs/operations/ops-runbook.md#worker-镜像映射初始化升级与回退206)。⚠️ 全仓统一 tag 同时 stamp 发布镜像（清单以 CI release-retag 为准），**严禁复用已占用 tag**；提前 bump/更新映射会导致 ImagePullBackOff。
 
 ## 版本 pin 清单
 
@@ -183,5 +183,5 @@ worker 扩缩容 / 镜像升级：走控制面（容器 API / framework_images�
   - **常驻资产线（#303 / #304 / #321）**：不再构建/发布一体 `codex-worker`，由 `resident-worker` 基座与 `codex-assets` / `omp-assets` 独立交付；完整发布且三镜像组合冒烟成功后，release run 才上传完整候选 artifact。单个 tag 存在不构成候选；不得从 `framework_images` 拼装常驻目标。Pi execution 映射边界不变。
   - 共同顺序：发布 PR → merge → main CI 绿 → 不可复用 baseline tag → release-retag → CP/网关有变更时 infra-gitops bump；常驻使用该成功 run 的完整候选 artifact，经 #304 受信入口一次登记。登记不更新旧实例。
 - 定版打 tag 前置条件：tag 指向的 commit 其 main CI 须已完成（CI 会把该 commit 的 `sha-<short>` 镜像复制为 `baseline-*` tag，零重建；main CI 未跑完或产物缺失时 tag run 显式失败）。
-- **常驻交付前提**：基座、Codex/OMP 资产及完整发布清单全部成功，再拉取实际 release 引用并执行组合冒烟，才交付 `resident-candidate-<baseline-tag>/resident-candidate.json`。任一步失败不交付半组、不改变原候选；固定 JSON 与命令见 [资产构建说明](../../agents/codex/resident/README.md)。显式整组更新、存量加装 OMP 的配置选择、旧实例维护切换及数据/身份核对见 [运维手册](../../docs/acceptance/ops-runbook.md)；发布或候选登记不隐式滚动旧实例。
+- **常驻交付前提**：基座、Codex/OMP 资产及完整发布清单全部成功，再拉取实际 release 引用并执行组合冒烟，才交付 `resident-candidate-<baseline-tag>/resident-candidate.json`。任一步失败不交付半组、不改变原候选；固定 JSON 与命令见 [资产构建说明](../../agents/codex/resident/README.md)。显式整组更新、存量加装 OMP 的配置选择、旧实例维护切换及数据/身份核对见 [运维手册](../../docs/operations/ops-runbook.md)；发布或候选登记不隐式滚动旧实例。
   > 历史（digest pin 时代，v2.14 及以前）：期望态 env 为 `CONTROL_PLANE_WORKER_IMAGE_DIGEST`，tag 打完后需从 CI run 产物复制权威 64 位 digest 再回填 manifest（手抄日志易截断，live 踩过）——回填必须随下一个发布 PR 提交。该环节已随 tag pin 退役，事故形态（截断 digest 被启动校验拒收）一并消灭。

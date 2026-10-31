@@ -1,0 +1,239 @@
+package environment
+
+import (
+	"encoding/json"
+	"fmt"
+	apperr "github.com/lorelum/agent-platform/internal/apperr"
+	workerimage "github.com/lorelum/agent-platform/internal/image"
+	secretpolicy "github.com/lorelum/agent-platform/internal/secretpolicy"
+	"strings"
+)
+
+const (
+	DefaultContainerPageSize = 50
+	MaxContainerPageSize     = 100
+	ManagedGHVersion         = "2.97.0"
+)
+
+const (
+	FailureReasonImagePullBackoff   = "image_pull_backoff"
+	FailureReasonQuotaExceeded      = "quota_exceeded"
+	FailureReasonPVCConflict        = "pvc_conflict"
+	FailureReasonReadyTimeout       = "ready_timeout"
+	FailureReasonObjectMissing      = "object_missing"
+	FailureReasonSpecDrift          = "spec_drift"
+	FailureReasonRuntimeUnavailable = "runtime_unavailable"
+	FailureReasonProvisionFailed    = "provision_failed"
+)
+
+// RetryableFailureReasons 可重试失败原因唯一真源：reconciler 的判定
+// （retryableFailureReason）与 RetryFailedContainer 的 CAS 共用。live 事故
+// 2026-09-16：两处白名单脱节（ready_timeout 只在 reconciler 侧），重试循环
+// 每轮判定可重试、CAS 0 行命中后静默返回，容器永久 failed。
+var RetryableFailureReasons = []string{
+	FailureReasonImagePullBackoff,
+	FailureReasonQuotaExceeded,
+	FailureReasonPVCConflict,
+	FailureReasonProvisionFailed,
+	FailureReasonRuntimeUnavailable,
+	FailureReasonReadyTimeout,
+}
+
+var validFailureReasons = map[string]struct{}{
+	FailureReasonImagePullBackoff:   {},
+	FailureReasonQuotaExceeded:      {},
+	FailureReasonPVCConflict:        {},
+	FailureReasonReadyTimeout:       {},
+	FailureReasonObjectMissing:      {},
+	FailureReasonSpecDrift:          {},
+	FailureReasonRuntimeUnavailable: {},
+	FailureReasonProvisionFailed:    {},
+}
+
+type Container struct {
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	Framework         string `json:"framework"`
+	Status            string `json:"status"`
+	FailureReason     string `json:"failure_reason,omitempty"`
+	ResourcesJSON     string `json:"resources_json,omitempty"`
+	CatalogProfileID  string `json:"catalog_profile_id,omitempty"`
+	ConfigJSON        string `json:"config_json,omitempty"`
+	DesiredRevision   int64  `json:"desired_revision"`
+	K8sRefsJSON       string `json:"k8s_refs_json,omitempty"`
+	IdempotencyKey    string `json:"-"`
+	CreateRequestHash string `json:"-"`
+	CreatedAt         string `json:"created_at"`
+	UpdatedAt         string `json:"updated_at"`
+}
+
+type K8sRefs struct {
+	Deployment           string               `json:"deployment,omitempty"`
+	Service              string               `json:"service,omitempty"`
+	PVCs                 []string             `json:"pvcs,omitempty"`
+	ConfigMap            string               `json:"configMap,omitempty"`
+	SecretRefs           []string             `json:"secretRefs,omitempty"`
+	Complete             bool                 `json:"complete"`
+	Source               string               `json:"source,omitempty"`
+	Combination          *ResidentCombination `json:"combination,omitempty"`
+	VolumeClaims         map[string]string    `json:"volumeClaims,omitempty"`
+	IdentitySecret       string               `json:"identitySecret,omitempty"`
+	LegacyFacts          *ResidentFacts       `json:"legacyFacts,omitempty"`
+	WorkerContentPending bool                 `json:"workerContentPending,omitempty"`
+}
+
+// DesiredConfig 是可演进的 L3 非密钥 JSON。
+type DesiredConfig json.RawMessage
+
+func (c DesiredConfig) MarshalJSON() ([]byte, error) { return json.RawMessage(c).MarshalJSON() }
+func (c *DesiredConfig) UnmarshalJSON(data []byte) error {
+	return (*json.RawMessage)(c).UnmarshalJSON(data)
+}
+
+func ParseDesiredConfig(raw []byte) (DesiredConfig, error) {
+	if err := secretpolicy.ValidateJSONContent(raw); err != nil {
+		return nil, fmt.Errorf("%w: %v", apperr.ErrInvalid, err)
+	}
+	return append(DesiredConfig(nil), raw...), nil
+}
+
+// ParseResourceSpec 严格解析资源配置，拒绝未知字段和敏感字段。
+func ParseResourceSpec(raw []byte) (ResourceSpec, error) {
+	if err := secretpolicy.ValidateJSONContent(raw); err != nil {
+		return ResourceSpec{}, fmt.Errorf("%w: %v", apperr.ErrInvalid, err)
+	}
+	var spec ResourceSpec
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&spec); err != nil {
+		return ResourceSpec{}, fmt.Errorf("decode resource spec: %w", err)
+	}
+	if err := secretpolicy.EnsureJSONEOF(dec); err != nil {
+		return ResourceSpec{}, err
+	}
+	return spec, nil
+}
+
+func ValidateResourcesJSON(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if _, err := ParseResourceSpec([]byte(raw)); err != nil {
+		return fmt.Errorf("validate resources: %w", err)
+	}
+	return nil
+}
+
+// IsValidContainerStatus 供 HTTP 列表过滤校验，避免把未知状态当作空结果。
+func IsValidContainerStatus(status string) bool {
+	return ValidateContainerStatus(status) == nil
+}
+
+func ValidateContainerStatus(status string) error {
+	// deleting/failed are lifecycle vocabulary reserved for M2-e; a1 stores
+	// them defensively but does not implement their transition rules.
+	switch status {
+	case "creating", "running", "released", "deleting", "failed":
+		return nil
+	default:
+		return fmt.Errorf("storage: invalid container status %q", status)
+	}
+}
+
+func ValidateFailureReason(status, reason string) error {
+	if status != "failed" {
+		if reason != "" {
+			return fmt.Errorf("storage: failure reason only valid for failed status")
+		}
+		return nil
+	}
+	if reason == "" {
+		return fmt.Errorf("storage: failed status requires failure reason")
+	}
+	if _, ok := validFailureReasons[reason]; !ok {
+		return fmt.Errorf("storage: invalid failure reason %q", reason)
+	}
+	return nil
+}
+
+type ContainerPage struct {
+	Items         []Container
+	NextPageToken string
+}
+
+type ContainerListFilter struct {
+	// Query 对 name 与 id 做大小写不敏感子串匹配。
+	Query string
+	// Status 精确匹配容器状态；空值不过滤。
+	Status string
+	// Agent 精确匹配实例固定组合中实际存在的 agent（refs.combination.agents）。
+	Agent string
+}
+
+type ResidentCombination struct {
+	Base   ResidentImage            `json:"base"`
+	Agents map[string]ResidentImage `json:"agents"`
+	// GHVersion asserts the managed gh entry and directory projection contract
+	// passed the complete-combination smoke; absent on old combinations.
+	GHVersion string `json:"ghVersion,omitempty"`
+}
+
+type ResidentImage struct {
+	Repository string `json:"repository"`
+	Tag        string `json:"tag"`
+}
+
+// ResidentFacts records evidence, not a runnable split target. Released template
+// images are deliberately distinguished from observed running images.
+type ResidentFacts struct {
+	Image    string `json:"image"`
+	Evidence string `json:"evidence"`
+}
+
+func (c ResidentCombination) Validate() error {
+	if c.GHVersion != "" && c.GHVersion != "2.97.0" {
+		return fmt.Errorf("unsupported managed gh version: %w", workerimage.ErrInvalid)
+	}
+	if err := workerimage.Validate(c.Base.Repository, c.Base.Tag); err != nil {
+		return fmt.Errorf("resident base: %w", err)
+	}
+	if len(c.Agents) == 0 {
+		return fmt.Errorf("resident candidate requires at least one agent asset: %w", workerimage.ErrInvalid)
+	}
+	for name, image := range c.Agents {
+		if !IsResidentAgent(name) {
+			return fmt.Errorf("resident candidate has unknown agent %q: %w", name, workerimage.ErrInvalid)
+		}
+		if err := workerimage.Validate(image.Repository, image.Tag); err != nil {
+			return fmt.Errorf("%s asset: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// ForAgents selects one explicit target subset from the complete candidate. The
+// candidate must cover every selected agent; selection never invents an image.
+func (c ResidentCombination) ForAgents(agents []string) (ResidentCombination, error) {
+	if len(agents) == 0 {
+		return ResidentCombination{}, fmt.Errorf("resident agent selection is empty: %w", workerimage.ErrInvalid)
+	}
+	selected := make(map[string]ResidentImage, len(agents))
+	for _, name := range agents {
+		if !IsResidentAgent(name) {
+			return ResidentCombination{}, fmt.Errorf("unknown resident agent %q: %w", name, workerimage.ErrInvalid)
+		}
+		if _, duplicate := selected[name]; duplicate {
+			return ResidentCombination{}, fmt.Errorf("duplicate resident agent %q: %w", name, workerimage.ErrInvalid)
+		}
+		image, ok := c.Agents[name]
+		if !ok {
+			return ResidentCombination{}, fmt.Errorf("complete candidate lacks %s asset: %w", name, workerimage.ErrFrameworkImageUnavailable)
+		}
+		selected[name] = image
+	}
+	target := ResidentCombination{Base: c.Base, Agents: selected, GHVersion: c.GHVersion}
+	if err := target.Validate(); err != nil {
+		return ResidentCombination{}, err
+	}
+	return target, nil
+}

@@ -10,15 +10,15 @@ import (
 	"path"
 	"strings"
 
-	"github.com/lorelum/agent-platform/internal/agents/pi"
-	"github.com/lorelum/agent-platform/internal/storage"
+	"github.com/lorelum/agent-platform/internal/execution"
+	"github.com/lorelum/agent-platform/internal/native/pi"
 )
 
 func inputPath(p, top string) bool {
 	return !strings.ContainsAny(p, "\\\x00") && path.Clean(p) == p && strings.HasPrefix(p, top+"/") && p != top+"/"
 }
 
-func validateCallInput(c storage.ExecutionCall, tgz []byte) error {
+func validateCallInput(c execution.ExecutionCall, tgz []byte) error {
 	wanted := map[string]bool{}
 	if !inputPath(c.PromptFile, "inputs") {
 		return reject(CodeInputPathInvalid, "promptFile must reference a canonical inputs file")

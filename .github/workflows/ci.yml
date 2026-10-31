@@ -91,7 +91,7 @@ jobs:
         run: go vet ./...
 
       - name: k8s import boundary
-        # issue #81：internal/k8s 是唯一 k8s.io/* import 点（含测试文件）；
+        # issue #81：internal/adapters/kubernetes 是唯一 k8s.io/* import 点（含测试文件）；
         # 上层（http/lifecycle/session/storage/cmd）只见项目自有窄接口
         run: bash scripts/check-k8s-imports.sh
 
@@ -134,7 +134,7 @@ jobs:
               - internal/**
               - '!internal/gateway/**'
               # TS 已不进入 CP；IPC schema 也不是镜像内容输入，保留额外契约守卫。
-              - ipc/**
+              - contracts/ipc/**
               # 控制台由 CP 镜像构建并同源提供，包含生成类型在内的 web 输入变更需重建。
               - web/**
               # OpenAPI 源不直接进入镜像；生成类型变化已由 web/** 覆盖。
@@ -149,8 +149,8 @@ jobs:
               - workers/resident/**
               - workers/ops-runtime/**
               # Native identity and catalog fixtures are exercised by the combined smoke.
-              - internal/paseo/**
-              - internal/agents/codex/defaults/model-catalog.json
+              - internal/native/paseo/**
+              - internal/native/codex/defaults/model-catalog.json
             codex-assets:
               - .dockerignore
               - .github/workflows/ci.yml
@@ -352,7 +352,7 @@ jobs:
           OMP_IMAGE: ${{ steps.resident.outputs.omp }}
         run: |
           python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" "$CODEX_IMAGE" "$OMP_IMAGE"
-          PASEO_IDENTITY_TEST_IMAGE="$BASE_IMAGE" PASEO_IDENTITY_TEST_ASSETS_IMAGE="$CODEX_IMAGE" go test -v ./internal/paseo -run '^TestIdentityImage$' -count=1
+          PASEO_IDENTITY_TEST_IMAGE="$BASE_IMAGE" PASEO_IDENTITY_TEST_ASSETS_IMAGE="$CODEX_IMAGE" go test -v ./internal/native/paseo -run '^TestIdentityImage$' -count=1
 
       - name: Build llm-gateway-v2 image
         if: needs.verify.outputs.llm-gateway-v2 == 'true'

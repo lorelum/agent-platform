@@ -4,11 +4,11 @@
 
 CP 的结构化错误响应为 `{error: {code, message, status, traceId}}`：
 
-- `code` 属于 [OpenAPI Error.code](../openapi/openapi.yaml) 的封闭枚举。
+- `code` 属于 [OpenAPI Error.code](../contracts/http/control-plane.yaml) 的封闭枚举。
 - `status` 与 HTTP 状态码一致，`message`、`traceId` 非空。
 - `Content-Type` 为 `application/json`，`X-Trace-ID` 与 `error.traceId` 相同。
 
-[HTTP 层](../internal/http/errors.go) 有两条输出路径：handler 直接调用 `writeAPIError`；领域或依赖错误经 `writeMappedAPIError -> classifyAPIError -> writeAPIError`。分类使用 `errors.Is` / `errors.As`，支持包装后的错误。
+[HTTP 层](../internal/adapters/httpapi/errors.go) 有两条输出路径：handler 直接调用 `writeAPIError`；领域或依赖错误经 `writeMappedAPIError -> classifyAPIError -> writeAPIError`。分类使用 `errors.Is` / `errors.As`，支持包装后的错误。
 
 ## 当前错误分类
 
@@ -30,20 +30,20 @@ CP 的结构化错误响应为 `{error: {code, message, status, traceId}}`：
 | `UPSTREAM_TIMEOUT` | 504 | 上游模型名单请求超时 |
 | `UPSTREAM_UNREACHABLE` | 502 | 上游模型名单请求失败 |
 
-上游模型名单由 [catalog handler](../internal/http/catalog.go) 获取并分类。[gateway 管理调用](../internal/http/gateway_routes.go)的 400/404/409 分别映射为 `INVALID_ARGUMENT`、`UPSTREAM_ALIAS_NOT_FOUND`、`CONFLICT`；通用 gateway 超时为 `504 INTERNAL`，不是 `UPSTREAM_TIMEOUT`。[容器 purge handler](../internal/http/container_routes.go) 直接发射 `CONFIRM_REQUIRED`。
+上游模型名单由 [catalog handler](../internal/adapters/httpapi/catalog.go) 获取并分类。[gateway 管理调用](../internal/adapters/httpapi/gateway_routes.go)的 400/404/409 分别映射为 `INVALID_ARGUMENT`、`UPSTREAM_ALIAS_NOT_FOUND`、`CONFLICT`；通用 gateway 超时为 `504 INTERNAL`，不是 `UPSTREAM_TIMEOUT`。[容器 purge handler](../internal/adapters/httpapi/container_routes.go) 直接发射 `CONFIRM_REQUIRED`。
 
 ## 适用边界与维护入口
 
 - 该信封不包含 Paseo vhost 的纯文本代理错误、gateway health 的健康视图、gateway 原生管理错误或 IPC `session.error`。
 - [前端类型](../web/src/api/types.ts) 由 OpenAPI 生成；[客户端](../web/src/api/client.ts) 在运行时解析信封，`ApiError.code` 为 `string | null`。
-- [契约回归测试](../internal/http/errors_contract_test.go)读取真实 OpenAPI 枚举，校验 handler 与分类器实际输出；共有 `decodeError` helper 将同样的断言用于既有 HTTP 测试。
+- [契约回归测试](../internal/adapters/httpapi/errors_contract_test.go)读取真实 OpenAPI 枚举，校验 handler 与分类器实际输出；共有 `decodeError` helper 将同样的断言用于既有 HTTP 测试。
 
 修改错误词表时同步契约与行为测试，并重生成前端类型，禁止手改生成物：
 
 ```sh
-go test ./internal/http
+go test ./internal/adapters/httpapi
 npm --prefix web run gen:api
 npm --prefix web run build
 ```
 
-CI 的 `verify` 运行 Go race 等测试，`preflight` 检查生成物漂移并构建 web。
+CI 的 `verify` 运行 Go race、生成物漂移检查与 web 构建。

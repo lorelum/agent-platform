@@ -16,12 +16,12 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/agents/pi"
+	"github.com/lorelum/agent-platform/internal/apperr"
+	residentenv "github.com/lorelum/agent-platform/internal/environment"
+	"github.com/lorelum/agent-platform/internal/execution"
 	execpod "github.com/lorelum/agent-platform/internal/execution/pod"
 	"github.com/lorelum/agent-platform/internal/execution/protocol"
-	"github.com/lorelum/agent-platform/internal/gatewayclient"
-	"github.com/lorelum/agent-platform/internal/k8s"
-	"github.com/lorelum/agent-platform/internal/storage"
+	"github.com/lorelum/agent-platform/internal/native/pi"
 )
 
 // CleanupGrace bounds collection when CP is offline; it is not another runtime tier.
@@ -29,11 +29,11 @@ const CleanupGrace = 30 * time.Second
 
 type executionGateway interface {
 	ExecutionInstance(context.Context) (string, error)
-	RegisterExecution(context.Context, string, gatewayclient.ExecutionAuthorization) (string, error)
+	RegisterExecution(context.Context, string, execution.Authorization) (string, error)
 	RevokeExecution(context.Context, string) error
 }
 
-func (s *Service) SetOrchestration(kube k8s.ExecutionOperator, gateway executionGateway, cpImage string) error {
+func (s *Service) SetOrchestration(kube execution.ExecutionOperator, gateway executionGateway, cpImage string) error {
 	if kube == nil || gateway == nil || cpImage == "" || s.environments == nil {
 		return fmt.Errorf("execution orchestration dependencies missing")
 	}
@@ -43,7 +43,7 @@ func (s *Service) SetOrchestration(kube k8s.ExecutionOperator, gateway execution
 func (s *Service) OrchestrationReady() bool {
 	return s.kube != nil && s.gateway != nil && s.cpImage != ""
 }
-func executionDeadline(e storage.Execution) (time.Time, error) {
+func executionDeadline(e execution.Execution) (time.Time, error) {
 	created, err := time.Parse("2006-01-02T15:04:05.000Z", e.CreatedAt)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("execution creation timestamp: %w", err)
@@ -81,8 +81,8 @@ func (s *Service) Reconcile(ctx context.Context) error {
 			if !known[id] {
 				record, recordErr := s.store.ExecutionByID(orphanCtx, id)
 				if recordErr == nil {
-					if !record.CreationStarted || record.State != storage.ExecutionTerminated {
-						errs = append(errs, k8s.ErrConflict)
+					if !record.CreationStarted || record.State != execution.ExecutionTerminated {
+						errs = append(errs, residentenv.ErrConflict)
 						continue
 					}
 					observed, observeErr := s.observeExecution(orphanCtx, record)
@@ -91,7 +91,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 						continue
 					}
 					if observed.UID != uid {
-						errs = append(errs, k8s.ErrConflict)
+						errs = append(errs, residentenv.ErrConflict)
 						continue
 					}
 					if record.PodUID == "" {
@@ -108,7 +108,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 					}
 					errs = append(errs, s.finishExecution(orphanCtx, record))
 					continue
-				} else if !errors.Is(recordErr, storage.ErrNotFound) {
+				} else if !errors.Is(recordErr, apperr.ErrNotFound) {
 					errs = append(errs, recordErr)
 					continue
 				}
@@ -135,11 +135,11 @@ func (s *Service) Reconcile(ctx context.Context) error {
 			}
 			record, recordErr := s.store.ExecutionByID(orphanCtx, id)
 			if recordErr == nil {
-				if !record.CreationStarted || record.State != storage.ExecutionTerminated {
+				if !record.CreationStarted || record.State != execution.ExecutionTerminated {
 					continue
 				}
 				if record.SecretUID != "" && record.SecretUID != uid {
-					errs = append(errs, k8s.ErrConflict)
+					errs = append(errs, residentenv.ErrConflict)
 					continue
 				}
 				if err := s.store.SetExecutionResourcesCleaned(orphanCtx, id, false); err != nil {
@@ -149,7 +149,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 				errs = append(errs, s.finishExecution(orphanCtx, record))
 				continue
 			}
-			if !errors.Is(recordErr, storage.ErrNotFound) {
+			if !errors.Is(recordErr, apperr.ErrNotFound) {
 				errs = append(errs, recordErr)
 				continue
 			}
@@ -163,28 +163,28 @@ func (s *Service) Reconcile(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (s *Service) reconcileExecution(ctx context.Context, e storage.Execution) error {
+func (s *Service) reconcileExecution(ctx context.Context, e execution.Execution) error {
 	deadline, err := executionDeadline(e)
 	if err != nil {
 		return err
 	}
-	if e.State == storage.ExecutionTerminated {
+	if e.State == execution.ExecutionTerminated {
 		return s.finishExecution(ctx, e)
 	}
 	if !e.CreationStarted {
 		// Verify stable names even before creation: an unexpected resource cannot be ignored.
 		_, err := s.observeExecution(ctx, e)
 		if err == nil {
-			return fmt.Errorf("execution without create intent has a Pod: %w", k8s.ErrConflict)
+			return fmt.Errorf("execution without create intent has a Pod: %w", residentenv.ErrConflict)
 		}
-		if !errors.Is(err, k8s.ErrObjectNotFound) {
+		if !errors.Is(err, residentenv.ErrObjectNotFound) {
 			return err
 		}
-		if _, secretErr := s.kube.ReadExecutionSecret(ctx, e.ID, "", ""); !errors.Is(secretErr, k8s.ErrObjectNotFound) {
+		if _, secretErr := s.kube.ReadExecutionSecret(ctx, e.ID, "", ""); !errors.Is(secretErr, residentenv.ErrObjectNotFound) {
 			if secretErr != nil {
 				return secretErr
 			}
-			return k8s.ErrConflict
+			return residentenv.ErrConflict
 		}
 		if e.CancelRequestedAt != "" {
 			return s.failExecution(ctx, e, "cancelled")
@@ -195,7 +195,7 @@ func (s *Service) reconcileExecution(ctx context.Context, e storage.Execution) e
 		return s.startExecutionPod(ctx, e, deadline)
 	}
 	o, err := s.observeExecution(ctx, e)
-	if errors.Is(err, k8s.ErrObjectNotFound) || errors.Is(err, k8s.ErrConflict) {
+	if errors.Is(err, residentenv.ErrObjectNotFound) || errors.Is(err, residentenv.ErrConflict) {
 		return s.failExecution(ctx, e, "pod_lost")
 	}
 	if err != nil {
@@ -208,7 +208,7 @@ func (s *Service) reconcileExecution(ctx context.Context, e storage.Execution) e
 		e.PodUID = o.UID
 	}
 	secret, err := s.kube.ReadExecutionSecret(ctx, e.ID, e.SecretUID, e.TokenSHA256)
-	if errors.Is(err, k8s.ErrObjectNotFound) || errors.Is(err, k8s.ErrConflict) {
+	if errors.Is(err, residentenv.ErrObjectNotFound) || errors.Is(err, residentenv.ErrConflict) {
 		return s.failExecution(ctx, e, "authorization_lost")
 	}
 	if err != nil {
@@ -220,11 +220,11 @@ func (s *Service) reconcileExecution(ctx context.Context, e storage.Execution) e
 		}
 		e.SecretUID = secret.UID
 	}
-	if o.TaskStarted && o.Termination == nil && e.State == storage.ExecutionAccepted {
+	if o.TaskStarted && o.Termination == nil && e.State == execution.ExecutionAccepted {
 		if err := s.store.MarkExecutionRunning(ctx, e.ID); err != nil {
 			return err
 		}
-		e.State = storage.ExecutionRunning
+		e.State = execution.ExecutionRunning
 	}
 	if o.Deadline {
 		if o.Termination != nil {
@@ -284,14 +284,14 @@ func (s *Service) reconcileExecution(ctx context.Context, e storage.Execution) e
 	}
 	return nil
 }
-func stopReason(e storage.Execution) string {
+func stopReason(e execution.Execution) string {
 	if e.CancelRequestedAt != "" {
 		return "cancelled"
 	}
 	return "deadline_exceeded"
 }
 
-func (s *Service) startExecutionPod(ctx context.Context, e storage.Execution, deadline time.Time) error {
+func (s *Service) startExecutionPod(ctx context.Context, e execution.Execution, deadline time.Time) error {
 	instance, err := s.gateway.ExecutionInstance(ctx)
 	if err != nil {
 		return err
@@ -313,7 +313,7 @@ func (s *Service) startExecutionPod(ctx context.Context, e storage.Execution, de
 		return err
 	}
 	e.CreationStarted, e.TokenSHA256, e.GatewayInstance = true, hash, instance
-	registered, err := s.gateway.RegisterExecution(ctx, e.ID, gatewayclient.ExecutionAuthorization{TokenSHA256: hash, Protocols: e.Protocols, Models: e.Models, MaxRequests: e.MaxRequests, MaxConcurrent: e.MaxConcurrent, ExpiresAt: deadline})
+	registered, err := s.gateway.RegisterExecution(ctx, e.ID, execution.Authorization{TokenSHA256: hash, Protocols: e.Protocols, Models: e.Models, MaxRequests: e.MaxRequests, MaxConcurrent: e.MaxConcurrent, ExpiresAt: deadline})
 	if err != nil || registered != instance {
 		reason := "authorization_lost"
 		if !deadline.After(s.now()) {
@@ -344,7 +344,7 @@ func (s *Service) startExecutionPod(ctx context.Context, e storage.Execution, de
 	o, err := s.kube.CreateExecutionPod(ctx, s.executionPodSpec(e, remaining+int64(CleanupGrace/time.Second)))
 	if err != nil {
 		cleanupErr := s.failExecution(ctx, e, "create_failed")
-		if errors.Is(err, k8s.ErrConflict) {
+		if errors.Is(err, residentenv.ErrConflict) {
 			return errors.Join(err, cleanupErr)
 		}
 		return cleanupErr
@@ -352,8 +352,8 @@ func (s *Service) startExecutionPod(ctx context.Context, e storage.Execution, de
 	return s.store.SetExecutionResourceUIDs(ctx, e.ID, o.UID, secretUID)
 }
 
-func (s *Service) failExecution(ctx context.Context, e storage.Execution, reason string) error {
-	e, _, err := s.Terminate(ctx, e.ID, storage.Termination{Source: "cp", Reason: reason}, reason)
+func (s *Service) failExecution(ctx context.Context, e execution.Execution, reason string) error {
+	e, _, err := s.Terminate(ctx, e.ID, execution.Termination{Source: "cp", Reason: reason}, reason)
 	if err != nil {
 		return err
 	}
@@ -363,17 +363,17 @@ func (s *Service) failExecution(ctx context.Context, e storage.Execution, reason
 func (s *Service) podClient(ip string, port int, key []byte) *protocol.Client {
 	return &protocol.Client{BaseURL: "http://" + net.JoinHostPort(ip, strconv.Itoa(port)), Key: key, HTTP: s.podHTTP}
 }
-func (s *Service) finishExecution(ctx context.Context, e storage.Execution) error {
+func (s *Service) finishExecution(ctx context.Context, e execution.Execution) error {
 	if err := s.gateway.RevokeExecution(ctx, e.ID); err != nil {
 		return err
 	}
-	var secret k8s.ExecutionSecret
+	var secret execution.ExecutionSecret
 	var readErr error
 	secretRead := false
 	if e.SecretUID == "" && e.CreationStarted {
 		secret, readErr = s.kube.ReadExecutionSecret(ctx, e.ID, "", e.TokenSHA256)
 		secretRead = true
-		if readErr != nil && !errors.Is(readErr, k8s.ErrObjectNotFound) {
+		if readErr != nil && !errors.Is(readErr, residentenv.ErrObjectNotFound) {
 			return readErr
 		}
 		if readErr == nil {
@@ -384,24 +384,24 @@ func (s *Service) finishExecution(ctx context.Context, e storage.Execution) erro
 		}
 	}
 	o, err := s.observeExecution(ctx, e)
-	missing := errors.Is(err, k8s.ErrObjectNotFound)
-	identityLost := errors.Is(err, k8s.ErrConflict) && e.Termination.Reason == "pod_lost"
+	missing := errors.Is(err, residentenv.ErrObjectNotFound)
+	identityLost := errors.Is(err, residentenv.ErrConflict) && e.Termination.Reason == "pod_lost"
 	if identityLost {
 		if e.PodUID == "" {
-			return k8s.ErrConflict
+			return residentenv.ErrConflict
 		}
 		missing = true
 	}
 	if err != nil && !missing {
 		return err
 	}
-	needsSecret := !missing && (e.Artifact.Reason == storage.ArtifactNotCollected ||
-		(e.Artifact.State == storage.ArtifactAvailable && o.IP != "") ||
+	needsSecret := !missing && (e.Artifact.Reason == execution.ArtifactNotCollected ||
+		(e.Artifact.State == execution.ArtifactAvailable && o.IP != "") ||
 		(o.TaskStarted && o.Termination == nil && !o.Deadline))
 	if needsSecret && !secretRead {
 		secret, readErr = s.kube.ReadExecutionSecret(ctx, e.ID, e.SecretUID, e.TokenSHA256)
 	}
-	if !missing && e.Artifact.Reason == storage.ArtifactNotCollected {
+	if !missing && e.Artifact.Reason == execution.ArtifactNotCollected {
 		if readErr == nil && o.Termination != nil && !o.Deadline && o.IP != "" {
 			client := s.podClient(o.IP, execpod.CollectorPort, secret.Key)
 			collected, collectErr := client.Collect(ctx)
@@ -413,7 +413,7 @@ func (s *Service) finishExecution(ctx context.Context, e storage.Execution) erro
 				if bundleErr != nil {
 					collectErr = bundleErr
 				} else {
-					e.Artifact.State = storage.ArtifactAvailable
+					e.Artifact.State = execution.ArtifactAvailable
 				}
 			}
 			if collectErr != nil {
@@ -422,7 +422,7 @@ func (s *Service) finishExecution(ctx context.Context, e storage.Execution) erro
 				if errors.As(collectErr, &mismatch) {
 					s.logger.Error("execution bundle mismatch", "id", e.ID, "expectedSHA256", mismatch.ExpectedSHA256, "actualSHA256", mismatch.ActualSHA256)
 				}
-				if err := s.FailArtifact(ctx, e.ID, "collect_failed"); err != nil && !errors.Is(err, storage.ErrConflict) {
+				if err := s.FailArtifact(ctx, e.ID, "collect_failed"); err != nil && !errors.Is(err, apperr.ErrConflict) {
 					return err
 				}
 			}
@@ -431,18 +431,18 @@ func (s *Service) finishExecution(ctx context.Context, e storage.Execution) erro
 			if o.Deadline {
 				reason = "deadline_exceeded"
 			}
-			if err := s.FailArtifact(ctx, e.ID, reason); err != nil && !errors.Is(err, storage.ErrConflict) {
+			if err := s.FailArtifact(ctx, e.ID, reason); err != nil && !errors.Is(err, apperr.ErrConflict) {
 				return err
 			}
 		}
 	}
-	if missing && e.Artifact.Reason == storage.ArtifactNotCollected {
-		if err := s.FailArtifact(ctx, e.ID, "pod_lost"); err != nil && !errors.Is(err, storage.ErrConflict) {
+	if missing && e.Artifact.Reason == execution.ArtifactNotCollected {
+		if err := s.FailArtifact(ctx, e.ID, "pod_lost"); err != nil && !errors.Is(err, apperr.ErrConflict) {
 			return err
 		}
 	}
 	var controlErr error
-	if !missing && e.Artifact.State == storage.ArtifactAvailable && o.IP != "" {
+	if !missing && e.Artifact.State == execution.ArtifactAvailable && o.IP != "" {
 		if readErr == nil {
 			controlErr = s.podClient(o.IP, execpod.CollectorPort, secret.Key).Done(ctx)
 		} else {
@@ -462,7 +462,7 @@ func (s *Service) finishExecution(ctx context.Context, e storage.Execution) erro
 	}
 	// Deletion is asynchronous. Do not remove secrets or declare cleanup until absence is confirmed.
 	if !identityLost {
-		if _, err := s.observeExecution(ctx, e); !errors.Is(err, k8s.ErrObjectNotFound) {
+		if _, err := s.observeExecution(ctx, e); !errors.Is(err, residentenv.ErrObjectNotFound) {
 			if err != nil {
 				return err
 			}
@@ -490,15 +490,15 @@ func (s *Service) RunReconcile(ctx context.Context) {
 	}
 }
 
-func (s *Service) executionPodSpec(e storage.Execution, seconds int64) k8s.ExecutionPodSpec {
+func (s *Service) executionPodSpec(e execution.Execution, seconds int64) execution.ExecutionPodSpec {
 	deps, _ := json.Marshal(e.Dependencies) // only strings: encoding cannot fail
 	excludes := make([]string, 0, len(e.Dependencies))
 	for _, d := range e.Dependencies {
 		excludes = append(excludes, "workspace/"+d.To)
 	}
 	api := pi.GatewayAPI(e.Call.Protocol)
-	return k8s.ExecutionPodSpec{ID: e.ID, Name: "ap-" + e.ID, SecretName: "ap-" + e.ID, RuntimeImage: e.RuntimeImage, EnvironmentImage: e.EnvironmentImage, CPImage: e.CPImage, TokenSecretKey: "token", CollectionSecretKey: "key", DeadlineSeconds: seconds, WrapperArgs: pi.WrapperArgs(e.Call.PromptFile, e.Call.PiArgs), GatewayAPI: api, ModelID: e.Call.Model, DependencyMap: string(deps), CollectDirs: []string{"workspace", "session", "logs"}, CollectExclude: excludes}
+	return execution.ExecutionPodSpec{ID: e.ID, Name: "ap-" + e.ID, SecretName: "ap-" + e.ID, RuntimeImage: e.RuntimeImage, EnvironmentImage: e.EnvironmentImage, CPImage: e.CPImage, TokenSecretKey: "token", CollectionSecretKey: "key", DeadlineSeconds: seconds, WrapperArgs: pi.WrapperArgs(e.Call.PromptFile, e.Call.PiArgs), GatewayAPI: api, ModelID: e.Call.Model, DependencyMap: string(deps), CollectDirs: []string{"workspace", "session", "logs"}, CollectExclude: excludes}
 }
-func (s *Service) observeExecution(ctx context.Context, e storage.Execution) (k8s.ExecutionObservation, error) {
+func (s *Service) observeExecution(ctx context.Context, e execution.Execution) (execution.ExecutionObservation, error) {
 	return s.kube.ObserveExecution(ctx, s.executionPodSpec(e, int64(e.Call.TimeoutSeconds)+int64(CleanupGrace/time.Second)), e.PodUID)
 }

@@ -1,7 +1,5 @@
-// control-plane —— AgentPlatform 控制面服务入口：HTTP API（探针/认证/
-// containers/catalog/gateway 运维 API）+ paseo vhost 分发 + agent-runtime 子进程
-// 管理。生产形态 = 集群内单副本 Deployment（ADR 0008；manifest 归
-// infra-gitops，ADR 0016）；模块划分见 docs/adr/0001-go-migration.md。
+// control-plane wires domain use cases and technical adapters. Production uses
+// authenticated worker TCP IPC; the TS subprocess is local stdio development only.
 package main
 
 import (
@@ -14,19 +12,24 @@ import (
 	"os"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/agents/codex"
-	"github.com/lorelum/agent-platform/internal/agents/omp"
-	"github.com/lorelum/agent-platform/internal/config"
+	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
+	"github.com/lorelum/agent-platform/internal/adapters/github"
+	httpsrv "github.com/lorelum/agent-platform/internal/adapters/httpapi"
+	"github.com/lorelum/agent-platform/internal/adapters/kubernetes"
+	"github.com/lorelum/agent-platform/internal/adapters/registry"
+	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/adapters/workerops"
+	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
+	"github.com/lorelum/agent-platform/internal/assembly/connections"
+	"github.com/lorelum/agent-platform/internal/assembly/instructions"
+	"github.com/lorelum/agent-platform/internal/assembly/skills"
+	"github.com/lorelum/agent-platform/internal/controlplane"
+	residentenv "github.com/lorelum/agent-platform/internal/environment"
 	"github.com/lorelum/agent-platform/internal/execution/environment"
 	execservice "github.com/lorelum/agent-platform/internal/execution/service"
-	"github.com/lorelum/agent-platform/internal/gatewayclient"
-	"github.com/lorelum/agent-platform/internal/githubconfig"
-	httpsrv "github.com/lorelum/agent-platform/internal/http"
-	"github.com/lorelum/agent-platform/internal/k8s"
-	"github.com/lorelum/agent-platform/internal/ompconfig"
-	"github.com/lorelum/agent-platform/internal/resident"
-	"github.com/lorelum/agent-platform/internal/storage"
-	"github.com/lorelum/agent-platform/internal/workerops"
+	"github.com/lorelum/agent-platform/internal/native/codex"
+	"github.com/lorelum/agent-platform/internal/native/omp"
+	"github.com/lorelum/agent-platform/internal/settings"
 )
 
 func main() {
@@ -79,7 +82,7 @@ func main() {
 	}
 
 	// 3. storage（SQLite + goose 迁移）
-	store, err := storage.Open(ctx, cfg.DBPath)
+	store, err := sqlite.Open(ctx, cfg.DBPath)
 	if err != nil {
 		logger.Error("storage 打开失败", "err", err)
 		os.Exit(1)
@@ -94,8 +97,8 @@ func main() {
 	}
 
 	// 3b. 容器供给依赖；未配置 Kubernetes 时创建接口显式返回 503。
-	var operator k8s.WorkerOperator
-	var waiter resident.ReadyWaiter
+	var operator residentenv.WorkerOperator
+	var waiter residentenv.ReadyWaiter
 	var k8sClient *k8s.Client
 	if cfg.K8sConfigured {
 		client, err := k8s.NewClient(cfg.K8sAPIURL, k8s.ClientAuth{
@@ -114,8 +117,8 @@ func main() {
 	// 占位 registrar（Register 仅存在于 k8s 供给链）。tcp ⇒ K8sConfigured 由
 	// config 双向禁则保证，k8sClient 在此非 nil。
 	var ipcManager *workerops.Manager
-	var mgrRegistrar *resident.ManagerRegistrar
-	registrar := resident.NewUnavailableRuntimeRegistrar()
+	var mgrRegistrar *workerops.ManagerRegistrar
+	registrar := residentenv.NewUnavailableRuntimeRegistrar()
 	if cfg.RuntimeTransport == "tcp" {
 		tokenSrc, err := k8s.NewIPCTokenSource(k8sClient)
 		if err != nil {
@@ -123,7 +126,7 @@ func main() {
 			os.Exit(1)
 		}
 		ipcManager = workerops.NewManager(logger, tokenSrc)
-		mgrRegistrar = resident.NewManagerRegistrar(ipcManager, tokenSrc, cfg.K8sNamespace, cfg.RuntimeDialTemplate, logger)
+		mgrRegistrar = workerops.NewManagerRegistrar(ipcManager, tokenSrc, cfg.K8sNamespace, cfg.RuntimeDialTemplate, logger)
 		registrar = mgrRegistrar
 	}
 	var ompSecrets omp.SecretStore
@@ -135,21 +138,35 @@ func main() {
 		}
 		ompSecrets = secrets
 	}
-	ompService := ompconfig.New(store, ompSecrets)
-	var githubSecrets githubconfig.Secrets
+	ompService := agentconfig.New(store, ompSecrets)
+	var githubSecrets connections.Secrets
 	if k8sClient != nil {
 		githubSecrets = k8s.NewGitHubSecrets(k8sClient)
 	}
-	githubService := githubconfig.New(store, githubSecrets)
-	creator := resident.NewCreator(store, operator, waiter, registrar, cfg, logger)
+	githubService := connections.New(store, githubSecrets, github.NewAccountChecker())
+	lifecycle := residentenv.NewService(store, operator, waiter, registrar, cfg, logger)
+	var catalogReloader agentconfig.CatalogReloader
+	var ompReloader agentconfig.OMPConfigReloader
+	if ipcManager != nil {
+		catalogReloader = codex.NewCatalogReloader(ipcManager)
+		ompReloader = omp.NewConfigReloader(ipcManager)
+	}
+	configApp := agentconfig.NewApplication(store, ompService, lifecycle, catalogReloader, ompReloader)
+	codexService := agentconfig.NewCodexService(store)
+	creator := controlplane.NewCreator(store, lifecycle, configApp, codexService, cfg.MaxContainers)
 	creator.SetOMPConfigService(ompService)
 	creator.SetGitHubConfigService(githubService)
+	creator.SetPaseoProjection(cfg.PaseoExposureEnabled, cfg.PaseoDomainSuffix)
+	var skillsRuntime skills.SkillsRuntime
+	var instructionsRuntime instructions.Runtime
 	if ipcManager != nil {
-		// TCP 部署态装配 Codex catalog 与 OMP 的 Pod 内激活；未装配时保留 Pod 并明确失败。
-		creator.SetCatalogReloader(codex.NewCatalogReloader(ipcManager))
-		creator.SetOMPConfigReloader(omp.NewConfigReloader(ipcManager))
-		creator.SetSkillsRuntime(ipcManager)
+		skillsRuntime, instructionsRuntime = ipcManager, ipcManager
 	}
+	facts := controlplane.ContentFacts{Environment: lifecycle}
+	skillsApp := skills.NewApplication(store, skillsRuntime, facts, lifecycle, logger)
+	instructionsApp := instructions.NewApplication(store, instructionsRuntime, facts, lifecycle, logger)
+	creator.SetSkillsApplication(skillsApp)
+	creator.SetInstructionsApplication(instructionsApp)
 
 	// 4. 只管理 TS runtime 进程 / IPC 通道，不订阅事件治理原生会话。
 	if cfg.RuntimeTransport == "tcp" {
@@ -181,12 +198,15 @@ func main() {
 		logger.Warn("gateway admin token 未配置；gateway 管理代理将返回 503")
 	}
 	// http server（探针 + 认证 + API）
-	srv := httpsrv.NewServerWithCreator(cfg, store, logger, gateway, creator)
+	srv := httpsrv.NewServerWithCreator(cfg, httpsrv.Repositories{
+		Containers: store, Combinations: store, Catalog: store, TaskAssets: store,
+		Skills: store, Instructions: store, Connections: store, Audit: store, Health: store,
+	}, logger, gateway, creator, lifecycle, skillsApp, skills.New(store), instructionsApp, codexService, configApp)
 	srv.SetOMPConfigService(ompService)
 	srv.SetGitHubConfigService(githubService)
 	var envService *environment.Service
 	if cfg.AdmissionNamespace != "" {
-		envService = environment.New(store, environment.RegistryClient{}, k8sClient, cfg.AdmissionNamespace, cfg.EnvironmentRegistries)
+		envService = environment.New(store, registry.RegistryClient{}, k8sClient, cfg.AdmissionNamespace, cfg.EnvironmentRegistries)
 		srv.SetEnvironmentService(envService)
 	}
 	if cfg.ExecutionToken != "" {
@@ -266,7 +286,7 @@ func main() {
 
 	// 7. listener 先绑定，reconcile 在后台执行，避免首轮 WaitReady 阻塞探针。
 	if cfg.K8sConfigured {
-		go runLifecycleBackground(ctx, creator, logger)
+		go runLifecycleBackground(ctx, lifecycle, logger)
 	}
 	logger.Info("control-plane listening", "addr", cfg.ListenAddr)
 	if err := httpServer.Serve(listener); err != nil && err != http.ErrServerClosed {
@@ -277,14 +297,14 @@ func main() {
 
 // runLifecycleBackground is shared by production and its lifecycle regression test.
 // Automatic idle reclamation has no background task or activity source.
-func runLifecycleBackground(ctx context.Context, creator *resident.Creator, logger *slog.Logger) {
-	if err := resident.NewReconciler(creator, logger).Run(ctx); err != nil {
+func runLifecycleBackground(ctx context.Context, lifecycle *residentenv.Service, logger *slog.Logger) {
+	if err := residentenv.NewReconciler(lifecycle, logger).Run(ctx); err != nil {
 		logger.Error("reconcile stopped", "err", err)
 	}
 }
 
 // runAdopt 存量 worker 纳管登记 CLI 路径（#91）：复用 server 同源的 config /
-// storage / k8s 装配，调 resident.AdoptExisting 后退出。要求 Kubernetes 已
+// SQLite / Kubernetes wiring and environment.AdoptExisting, then exits. Kubernetes
 // 配置（Bearer token）；纯登记不占端口、不启动 reconciler。
 func runAdopt(ctx context.Context, cfg *config.Config, containerID string) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -292,7 +312,7 @@ func runAdopt(ctx context.Context, cfg *config.Config, containerID string) {
 		logger.Error("adopt 需要 Kubernetes 配置（CONTROL_PLANE_K8S_*）")
 		os.Exit(1)
 	}
-	store, err := storage.Open(ctx, cfg.DBPath)
+	store, err := sqlite.Open(ctx, cfg.DBPath)
 	if err != nil {
 		logger.Error("storage 打开失败", "err", err)
 		os.Exit(1)
@@ -306,7 +326,7 @@ func runAdopt(ctx context.Context, cfg *config.Config, containerID string) {
 		logger.Error("Kubernetes client 初始化失败", "err", err)
 		os.Exit(1)
 	}
-	if err := resident.AdoptExisting(ctx, store, client, client, containerID, logger); err != nil {
+	if err := residentenv.AdoptExisting(ctx, store, client, client, containerID, logger); err != nil {
 		logger.Error("纳管失败", "container", containerID, "err", err)
 		os.Exit(1)
 	}

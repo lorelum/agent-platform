@@ -39,17 +39,19 @@
 
 | 0023 | [常驻 Codex 只经 Paseo 交互，catalog 失败保留 Pod](./0023-paseo-resident-catalog.md) | Proposed（2026-10-15，#275；产品边界已授权，本地镜像验证通过，集群 live 待验）；共享重启激活路径被 0030 部分取代 |
 
-| 0024 | [按运行形态编排，按 agent 隔离原生知识](./0024-agent-module-boundaries.md) | Accepted（2026-10-15，#276；实施与验收见 #279、#280）；公共常驻资产归属及本轮迁移限制被 0029 部分取代，模块依赖方向保留 |
+| 0024 | [按运行形态编排，按 agent 隔离原生知识](./0024-agent-module-boundaries.md) | Accepted（2026-10-15，#276；实施与验收见 #279、#280）；公共常驻资产归属及本轮迁移限制被 0029 部分取代，目录映射及迁移范围被 0033 部分取代，原生依赖边界保留 |
 
 | 0025 | [常驻数据、镜像资产与容器可写层的责任边界](./0025-resident-data-and-assets.md) | Accepted（2026-10-16，#277）；OMP 原生登录数据库的普通卷限制被 0031 部分取代 |
 | 0026 | [Paseo 稳定身份以专属 Secret 持久化](./0026-paseo-identity-secret.md) | Accepted（2026-10-16，#285；现网迁移待验） |
 | 0027 | [运行中容器的 IPC 连接登记归 reconciler 持锁收敛](./0027-running-channel-registration.md) | Accepted（2026-10-16，Issue #289 对齐；实现随 #289 PR 合入） |
 | 0028 | [网关集群内 HTTP 上游开放 Service DNS、ClusterIP 与 80/3000](./0028-cluster-http-upstreams.md) | Accepted（2026-10-18，Issue #300 请求方确认；取代 ADR 0015 决策 4） |
-| 0029 | [单容器多 agent 常驻环境与独立资产交付](./0029-multi-agent-resident-environment.md) | Accepted（2026-10-21，#302）；部分取代 0024，沿用 0025/0026；§6 激活路径被 0030、首轮仅 Codex 范围被 0031、§7 skills 快照与同名冲突边界被 0032 部分取代 |
+| 0029 | [单容器多 agent 常驻环境与独立资产交付](./0029-multi-agent-resident-environment.md) | Accepted（2026-10-21，#302）；部分取代 0024，沿用 0025/0026；§6 激活路径被 0030、首轮仅 Codex 范围被 0031、§7 skills 快照与同名冲突边界被 0032 部分取代；§6 职责及目录归属被 0033 部分取代 |
 | 0030 | [Codex catalog 采用定向目录刷新与原生 reload](./0030-targeted-codex-catalog-reload.md) | Accepted（2026-10-23，#322）；部分取代 0023/0029 的激活边界 |
-| 0031 | [OMP 原生双 YAML 采用 Secret-backed 模板与实例快照](./0031-omp-native-config-snapshots.md) | Accepted（2026-10-24，#321 已确认设计）；部分取代 0025/0029，沿用 0030 定向 reload |
+| 0031 | [OMP 原生双 YAML 采用 Secret-backed 模板与实例快照](./0031-omp-native-config-snapshots.md) | Accepted（2026-10-24，#321 已确认设计）；部分取代 0025/0029，沿用 0030 定向 reload；模板/快照服务及组合职责归属被 0033 部分取代，快照和安全语义保留 |
 
-| 0032 | [Skills 显式注入与持久化](./0032-skills-explicit-injection.md) | Accepted（2026-10-29，#330/#334）；部分取代 0029 §7，实现待验收 |
+| 0032 | [Skills 显式注入与持久化](./0032-skills-explicit-injection.md) | Accepted（2026-10-29，#330/#334）；部分取代 0029 §7，实现待验收；决策 1 的模块职责被 0033 部分取代，覆盖/清理及未知恢复语义保留 |
+| 0033 | [四领域、装配所有权与薄控制面协调](./0033-domain-ownership-and-controlplane.md) | Accepted（2026-10-31，#340 维护者授权）；部分取代 0024/0029/0031/0032 的职责和目录条款，不改变运行、契约或持久化语义 |
+
 ## 关联
 
 - 设计真源：飞书 AP-xx 系列（调研层决策，ADR 是其仓库内固化）

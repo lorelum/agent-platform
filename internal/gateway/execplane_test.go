@@ -593,7 +593,7 @@ type specOp struct {
 // ---- 契约 ----
 
 func TestGatewaySpecDeclaresExecEntryAndRegistration(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "openapi", "gateway.yaml"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "contracts", "http", "gateway.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}

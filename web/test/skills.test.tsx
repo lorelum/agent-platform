@@ -5,10 +5,10 @@ import type { ComponentProps, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { expect, it, vi } from 'vitest';
-import type * as UI from '../src/ui';
-import Skills from '../src/pages/Skills';
-import SkillDetail from '../src/pages/SkillDetail';
-import { InstructionsPanel } from '../src/pages/InstructionsPanel';
+import type * as UI from '../src/shared/ui';
+import Skills from '../src/features/assembly/Skills';
+import SkillDetail from '../src/features/assembly/SkillDetail';
+import { InstructionsPanel } from '../src/features/assembly/InstructionsPanel';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 
 function SkillRoutes() {
@@ -19,7 +19,7 @@ function SkillRoutes() {
   return <RouterProvider router={router} />;
 }
 
-vi.mock('../src/ui', async (original) => ({
+vi.mock('../src/shared/ui', async (original) => ({
   ...await original<typeof UI>(),
   Dialog: ({ title, children }: { title: string; children: ReactNode }) => <section role="dialog" aria-label={title}>{children}</section>,
   SelectMenu: ({ value, onChange, options, ariaLabel, placeholder }: ComponentProps<typeof UI.SelectMenu>) =>

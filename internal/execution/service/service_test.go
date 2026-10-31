@@ -16,8 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/execution"
 	"github.com/lorelum/agent-platform/internal/execution/environment"
-	"github.com/lorelum/agent-platform/internal/storage"
 )
 
 const (
@@ -33,23 +35,23 @@ func (fixedRegistry) Inspect(_ context.Context, ref string) (environment.Image, 
 
 type fixture struct {
 	svc   *Service
-	store *storage.Store
+	store *sqlite.Store
 	dir   string
 	clock *time.Time
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	store, err := storage.Open(t.Context(), filepath.Join(t.TempDir(), "cp.db"))
+	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	if err := store.CreateFrameworkImage(t.Context(), &storage.FrameworkImage{Framework: "pi", Repository: "ghcr.io/platform/pi", Tag: "baseline-v3.0"}); err != nil {
+	if err := store.CreateFrameworkImage(t.Context(), &environment.FrameworkImage{Framework: "pi", Repository: "ghcr.io/platform/pi", Tag: "baseline-v3.0"}); err != nil {
 		t.Fatal(err)
 	}
-	e := storage.Environment{Name: "task", Image: envImage, Dependencies: []storage.DependencyMapping{}}
-	if err := store.SaveEnvironmentAdmission(t.Context(), e, storage.EnvironmentAdmission{Image: envImage, RuntimeImage: rtImage, Passed: true}); err != nil {
+	e := environment.Environment{Name: "task", Image: envImage, Dependencies: []environment.DependencyMapping{}}
+	if err := store.SaveEnvironmentAdmission(t.Context(), e, environment.EnvironmentAdmission{Image: envImage, RuntimeImage: rtImage, Passed: true}); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
@@ -65,7 +67,7 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func goodRequest() Request {
-	return Request{ExecutionCall: storage.ExecutionCall{Protocol: "responses", Model: "gpt-x", PromptFile: "inputs/prompt.md", TimeoutSeconds: 120}, Environment: "task", Protocols: []string{"responses", "chat"}, Models: []string{"gpt-x"}, MaxRequests: 100, MaxConcurrent: 2}
+	return Request{ExecutionCall: execution.ExecutionCall{Protocol: "responses", Model: "gpt-x", PromptFile: "inputs/prompt.md", TimeoutSeconds: 120}, Environment: "task", Protocols: []string{"responses", "chat"}, Models: []string{"gpt-x"}, MaxRequests: 100, MaxConcurrent: 2}
 }
 
 func tgz(t *testing.T, entries map[string]string) []byte {
@@ -125,7 +127,7 @@ func TestAcceptPinsDigestsAndIsIdempotent(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("accept: %v created=%v", err, created)
 	}
-	if first.EnvironmentImage != envImage || first.RuntimeImage != rtImage || first.State != storage.ExecutionAccepted || first.InputBytes != int64(len(input)) {
+	if first.EnvironmentImage != envImage || first.RuntimeImage != rtImage || first.State != execution.ExecutionAccepted || first.InputBytes != int64(len(input)) {
 		t.Fatalf("record: %+v", first)
 	}
 	if fileCount(t, f.dir, KindInput) != 1 {
@@ -133,8 +135,8 @@ func TestAcceptPinsDigestsAndIsIdempotent(t *testing.T) {
 	}
 
 	// 环境之后指向新 digest：已受理记录不变，同键同内容仍返回同一 execution。
-	moved := storage.Environment{Name: "task", Image: strings.ReplaceAll(envImage, "1111", "2222"), Dependencies: []storage.DependencyMapping{}}
-	if err := f.store.SaveEnvironmentAdmission(ctx, moved, storage.EnvironmentAdmission{Image: moved.Image, RuntimeImage: rtImage, Passed: true}); err != nil {
+	moved := environment.Environment{Name: "task", Image: strings.ReplaceAll(envImage, "1111", "2222"), Dependencies: []environment.DependencyMapping{}}
+	if err := f.store.SaveEnvironmentAdmission(ctx, moved, environment.EnvironmentAdmission{Image: moved.Image, RuntimeImage: rtImage, Passed: true}); err != nil {
 		t.Fatal(err)
 	}
 	reordered := goodRequest()
@@ -149,10 +151,10 @@ func TestAcceptPinsDigestsAndIsIdempotent(t *testing.T) {
 
 	changed := goodRequest()
 	changed.MaxRequests++
-	if _, _, err := f.svc.Accept(ctx, "bench", "key-1", changed, input); !errors.Is(err, storage.ErrIdempotencyConflict) {
+	if _, _, err := f.svc.Accept(ctx, "bench", "key-1", changed, input); !errors.Is(err, execution.ErrIdempotencyConflict) {
 		t.Fatalf("changed request: %v", err)
 	}
-	if _, _, err := f.svc.Accept(ctx, "bench", "key-1", goodRequest(), tgz(t, map[string]string{"workspace/b": "x", "inputs/prompt.md": "do it"})); !errors.Is(err, storage.ErrIdempotencyConflict) {
+	if _, _, err := f.svc.Accept(ctx, "bench", "key-1", goodRequest(), tgz(t, map[string]string{"workspace/b": "x", "inputs/prompt.md": "do it"})); !errors.Is(err, execution.ErrIdempotencyConflict) {
 		t.Fatalf("changed input: %v", err)
 	}
 	if fileCount(t, f.dir, KindInput) != 1 {
@@ -247,8 +249,8 @@ func TestAcceptRequiresAdmittedEnvironment(t *testing.T) {
 		t.Fatalf("unregistered: %v", err)
 	}
 	// 新运行时 digest 尚未对该环境准入。
-	other := storage.Environment{Name: "task", Image: envImage, Dependencies: []storage.DependencyMapping{}}
-	if err := f.store.SaveEnvironmentAdmission(t.Context(), other, storage.EnvironmentAdmission{Image: envImage, RuntimeImage: rtImage, Passed: false, Reason: "ENVIRONMENT_PI_UNAVAILABLE"}); err != nil {
+	other := environment.Environment{Name: "task", Image: envImage, Dependencies: []environment.DependencyMapping{}}
+	if err := f.store.SaveEnvironmentAdmission(t.Context(), other, environment.EnvironmentAdmission{Image: envImage, RuntimeImage: rtImage, Passed: false, Reason: "ENVIRONMENT_PI_UNAVAILABLE"}); err != nil {
 		t.Fatal(err)
 	}
 	_, _, err = f.svc.Accept(t.Context(), "bench", "k2", goodRequest(), goodInput(t))
@@ -265,7 +267,7 @@ func TestAcceptConcurrencyLimitRejectsWithoutQueueingOrLeaks(t *testing.T) {
 		}
 	}
 	_, _, err := f.svc.Accept(t.Context(), "bench", "overflow", goodRequest(), goodInput(t))
-	if !errors.Is(err, storage.ErrConcurrencyFull) {
+	if !errors.Is(err, execution.ErrConcurrencyFull) {
 		t.Fatalf("overflow: %v", err)
 	}
 	if n := fileCount(t, f.dir, KindInput); n != MaxActiveExecutions {
@@ -275,10 +277,10 @@ func TestAcceptConcurrencyLimitRejectsWithoutQueueingOrLeaks(t *testing.T) {
 	if _, err := f.svc.Cancel(t.Context(), "bench", mustFind(t, f, "k0").ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.svc.Accept(t.Context(), "bench", "overflow", goodRequest(), goodInput(t)); !errors.Is(err, storage.ErrConcurrencyFull) {
+	if _, _, err := f.svc.Accept(t.Context(), "bench", "overflow", goodRequest(), goodInput(t)); !errors.Is(err, execution.ErrConcurrencyFull) {
 		t.Fatalf("intent released capacity: %v", err)
 	}
-	if _, _, err := f.svc.Terminate(t.Context(), mustFind(t, f, "k0").ID, storage.Termination{Source: "cp", Reason: "cancelled"}, "cancelled"); err != nil {
+	if _, _, err := f.svc.Terminate(t.Context(), mustFind(t, f, "k0").ID, execution.Termination{Source: "cp", Reason: "cancelled"}, "cancelled"); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := f.svc.Accept(t.Context(), "bench", "overflow", goodRequest(), goodInput(t)); err != nil {
@@ -286,7 +288,7 @@ func TestAcceptConcurrencyLimitRejectsWithoutQueueingOrLeaks(t *testing.T) {
 	}
 }
 
-func mustFind(t *testing.T, f *fixture, key string) storage.Execution {
+func mustFind(t *testing.T, f *fixture, key string) execution.Execution {
 	t.Helper()
 	e, err := f.store.FindExecutionByKey(t.Context(), "bench", key)
 	if err != nil {
@@ -303,7 +305,7 @@ func TestCancelNeverRewritesTerminationFact(t *testing.T) {
 		t.Fatal(err)
 	}
 	cancelled, err := f.svc.Cancel(ctx, "bench", a.ID)
-	if err != nil || cancelled.State != storage.ExecutionAccepted || cancelled.Termination != nil || cancelled.CancelRequestedAt == "" {
+	if err != nil || cancelled.State != execution.ExecutionAccepted || cancelled.Termination != nil || cancelled.CancelRequestedAt == "" {
 		t.Fatalf("cancel: %+v %v", cancelled, err)
 	}
 	again, err := f.svc.Cancel(ctx, "bench", a.ID)
@@ -312,7 +314,7 @@ func TestCancelNeverRewritesTerminationFact(t *testing.T) {
 	}
 	// 取消只是意图，之后确认的自然完成仍是 kubelet 原始事实。
 	exit := 0
-	late, applied, err := f.svc.Terminate(ctx, a.ID, storage.Termination{Source: "kubelet", Reason: "exited", ExitCode: &exit}, "")
+	late, applied, err := f.svc.Terminate(ctx, a.ID, execution.Termination{Source: "kubelet", Reason: "exited", ExitCode: &exit}, "")
 	if err != nil || !applied || late.Termination.Reason != "exited" || late.CancelRequestedAt != cancelled.CancelRequestedAt {
 		t.Fatalf("late completion: applied=%v %+v %v", applied, late.Termination, err)
 	}
@@ -322,14 +324,14 @@ func TestCancelNeverRewritesTerminationFact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, applied, err := f.svc.Terminate(ctx, b.ID, storage.Termination{Source: "kubelet", Reason: "exited", ExitCode: &exit}, ""); err != nil || !applied {
+	if _, applied, err := f.svc.Terminate(ctx, b.ID, execution.Termination{Source: "kubelet", Reason: "exited", ExitCode: &exit}, ""); err != nil || !applied {
 		t.Fatal(err)
 	}
 	got, err := f.svc.Cancel(ctx, "bench", b.ID)
-	if err != nil || got.Termination.Source != "kubelet" || got.Termination.Reason != "exited" || got.Artifact.Reason != storage.ArtifactNotCollected || got.CancelRequestedAt != "" {
+	if err != nil || got.Termination.Source != "kubelet" || got.Termination.Reason != "exited" || got.Artifact.Reason != execution.ArtifactNotCollected || got.CancelRequestedAt != "" {
 		t.Fatalf("cancel after completion: %+v %v", got, err)
 	}
-	if _, err := f.svc.Cancel(ctx, "someone-else", b.ID); !errors.Is(err, storage.ErrNotFound) {
+	if _, err := f.svc.Cancel(ctx, "someone-else", b.ID); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatalf("cross-caller cancel: %v", err)
 	}
 }
@@ -340,7 +342,7 @@ func TestTerminateValidatesFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []storage.Termination{
+	for _, tc := range []execution.Termination{
 		{Source: "kubelet", Reason: "success"},
 		{Source: "kubelet", Reason: "authorization_lost"},
 		{Source: "wrapper", Reason: "pod_lost"},
@@ -350,10 +352,10 @@ func TestTerminateValidatesFacts(t *testing.T) {
 			t.Fatalf("accepted %+v", tc)
 		}
 	}
-	if got, _ := f.svc.Get(t.Context(), "bench", a.ID); got.State != storage.ExecutionAccepted {
+	if got, _ := f.svc.Get(t.Context(), "bench", a.ID); got.State != execution.ExecutionAccepted {
 		t.Fatalf("invalid facts changed state: %+v", got)
 	}
-	if _, applied, err := f.svc.Terminate(t.Context(), a.ID, storage.Termination{Source: "cp", Reason: "authorization_lost"}, "authorization_lost"); err != nil || !applied {
+	if _, applied, err := f.svc.Terminate(t.Context(), a.ID, execution.Termination{Source: "cp", Reason: "authorization_lost"}, "authorization_lost"); err != nil || !applied {
 		t.Fatalf("authorization_lost: %v", err)
 	}
 }
@@ -369,7 +371,7 @@ func TestArtifactLifecycle(t *testing.T) {
 		t.Fatalf("not collected: %v", err)
 	}
 	exit := 0
-	if _, _, err := f.svc.Terminate(ctx, e.ID, storage.Termination{Source: "kubelet", Reason: "exited", ExitCode: &exit}, ""); err != nil {
+	if _, _, err := f.svc.Terminate(ctx, e.ID, execution.Termination{Source: "kubelet", Reason: "exited", ExitCode: &exit}, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -392,7 +394,7 @@ func TestArtifactLifecycle(t *testing.T) {
 	}
 	body, _ := io.ReadAll(file)
 	file.Close()
-	if !bytes.Equal(body, payload) || got.Artifact.Bytes != int64(len(payload)) || got.Artifact.State != storage.ArtifactAvailable || got.Artifact.SHA256 == "" {
+	if !bytes.Equal(body, payload) || got.Artifact.Bytes != int64(len(payload)) || got.Artifact.State != execution.ArtifactAvailable || got.Artifact.SHA256 == "" {
 		t.Fatalf("retrieve: %q %+v", body, got.Artifact)
 	}
 	// 第二次写入不能覆盖已可用的产物。
@@ -411,7 +413,7 @@ func TestArtifactLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := f.svc.Terminate(ctx, x.ID, storage.Termination{Source: "wrapper", Reason: "exited", ExitCode: &exit}, ""); err != nil {
+		if _, _, err := f.svc.Terminate(ctx, x.ID, execution.Termination{Source: "wrapper", Reason: "exited", ExitCode: &exit}, ""); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.svc.FailArtifact(ctx, x.ID, reason); err != nil {
@@ -431,7 +433,7 @@ func TestCleanupAppliesIndependentRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	exit := 0
-	if _, _, err := f.svc.Terminate(ctx, e.ID, storage.Termination{Source: "kubelet", Reason: "exited", ExitCode: &exit}, ""); err != nil {
+	if _, _, err := f.svc.Terminate(ctx, e.ID, execution.Termination{Source: "kubelet", Reason: "exited", ExitCode: &exit}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.svc.PutArtifact(ctx, e.ID, strings.NewReader("data")); err != nil {
@@ -459,7 +461,7 @@ func TestCleanupAppliesIndependentRetention(t *testing.T) {
 		t.Fatalf("after artifact retention: %v", err)
 	}
 	got, err := f.svc.Get(ctx, "bench", e.ID)
-	if err != nil || got.Termination == nil || got.Artifact.State != storage.ArtifactExpired || got.Artifact.Reason != "retention_elapsed" {
+	if err != nil || got.Termination == nil || got.Artifact.State != execution.ArtifactExpired || got.Artifact.Reason != "retention_elapsed" {
 		t.Fatalf("record must outlive artifact: %+v %v", got, err)
 	}
 	if fileCount(t, f.dir, KindArtifact) != 0 || fileCount(t, f.dir, KindInput) != 1 {
@@ -474,7 +476,7 @@ func TestCleanupAppliesIndependentRetention(t *testing.T) {
 	if err := f.svc.Cleanup(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.Get(ctx, "bench", e.ID); !errors.Is(err, storage.ErrNotFound) {
+	if _, err := f.svc.Get(ctx, "bench", e.ID); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatalf("record after retention: %v", err)
 	}
 	if _, err := f.svc.Get(ctx, "bench", running.ID); err != nil {
@@ -491,7 +493,7 @@ func TestAcceptConcurrentSameKeyAllReturnTheExecution(t *testing.T) {
 	input := goodInput(t)
 	const n = 16
 	type result struct {
-		e       storage.Execution
+		e       execution.Execution
 		created bool
 		err     error
 	}
@@ -527,8 +529,8 @@ func TestAcceptConcurrentSameKeyAllReturnTheExecution(t *testing.T) {
 func terminateAtClock(t *testing.T, f *fixture, id string) {
 	t.Helper()
 	exit := 0
-	at := storage.FormatTime(*f.clock)
-	if _, _, err := f.svc.Terminate(t.Context(), id, storage.Termination{At: at, Source: "kubelet", Reason: "exited", ExitCode: &exit}, ""); err != nil {
+	at := execution.FormatTime(*f.clock)
+	if _, _, err := f.svc.Terminate(t.Context(), id, execution.Termination{At: at, Source: "kubelet", Reason: "exited", ExitCode: &exit}, ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -546,13 +548,13 @@ func TestCleanupEndsUncollectedArtifactAndLatePutLoses(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := f.svc.Get(ctx, "bench", e.ID)
-	if err != nil || got.Artifact.State != storage.ArtifactUnavailable || got.Artifact.Reason != "collection_timeout" {
+	if err != nil || got.Artifact.State != execution.ArtifactUnavailable || got.Artifact.Reason != "collection_timeout" {
 		t.Fatalf("uncollected artifact must end with an explicit reason: %+v %v", got.Artifact, err)
 	}
 	if _, used, err := f.store.ExecutionAccounting(ctx); err != nil || used != 0 {
 		t.Fatalf("reservation and input must be released: used=%d %v", used, err)
 	}
-	if err := f.svc.PutArtifact(ctx, e.ID, strings.NewReader("late")); !errors.Is(err, storage.ErrConflict) {
+	if err := f.svc.PutArtifact(ctx, e.ID, strings.NewReader("late")); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("late publish: %v", err)
 	}
 	if n := fileCount(t, f.dir, KindArtifact); n != 0 {
@@ -588,7 +590,7 @@ func TestCleanupRacingPutArtifactKeepsFilesAndRecordsConsistent(t *testing.T) {
 			t.Fatal(err)
 		}
 		files := fileCount(t, f.dir, KindArtifact)
-		if (got.Artifact.State == storage.ArtifactAvailable) != (files == 1) || files > 1 {
+		if (got.Artifact.State == execution.ArtifactAvailable) != (files == 1) || files > 1 {
 			t.Fatalf("iteration %d: artifact %+v but %d artifact files", i, got.Artifact, files)
 		}
 	}
@@ -692,7 +694,7 @@ func TestRegisteredKeyWinsOverAdmissionRejection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			in := goodInput(t)
-			f.svc.adm = storage.ExecutionAdmission{MaxActive: tc.active, CapacityBytes: tc.capacity(int64(len(in)))}
+			f.svc.adm = execution.ExecutionAdmission{MaxActive: tc.active, CapacityBytes: tc.capacity(int64(len(in)))}
 			gate := &gateRegistry{entered: make(chan struct{}), allow: make(chan struct{})}
 			f.svc.environments = environment.New(f.store, gate, nil, "admission", []string{"ghcr.io/tasks/"})
 			reqA := goodRequest()
@@ -700,7 +702,7 @@ func TestRegisteredKeyWinsOverAdmissionRejection(t *testing.T) {
 				tc.change(&reqA)
 			}
 			type result struct {
-				e   storage.Execution
+				e   execution.Execution
 				err error
 			}
 			a := make(chan result, 1)
@@ -716,7 +718,7 @@ func TestRegisteredKeyWinsOverAdmissionRejection(t *testing.T) {
 			close(gate.allow)
 			r := <-a
 			if tc.conflict {
-				if !errors.Is(r.err, storage.ErrIdempotencyConflict) {
+				if !errors.Is(r.err, execution.ErrIdempotencyConflict) {
 					t.Fatalf("different content must stay 409, got %v", r.err)
 				}
 				return
@@ -729,7 +731,7 @@ func TestRegisteredKeyWinsOverAdmissionRejection(t *testing.T) {
 }
 
 func TestRejectedAcceptWritesNothingToTheVolume(t *testing.T) {
-	for name, adm := range map[string]storage.ExecutionAdmission{
+	for name, adm := range map[string]execution.ExecutionAdmission{
 		"capacity":    {MaxActive: 10, CapacityBytes: 1000},
 		"concurrency": {MaxActive: 0, CapacityBytes: 1 << 30},
 	} {
@@ -744,7 +746,7 @@ func TestRejectedAcceptWritesNothingToTheVolume(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, _, err := f.svc.Accept(t.Context(), "bench", "k", goodRequest(), goodInput(t))
-			if !errors.Is(err, storage.ErrStorageFull) && !errors.Is(err, storage.ErrConcurrencyFull) {
+			if !errors.Is(err, execution.ErrStorageFull) && !errors.Is(err, execution.ErrConcurrencyFull) {
 				t.Fatalf("want an admission rejection before any write, got %v", err)
 			}
 		})
@@ -783,7 +785,7 @@ func TestDuplicateArtifactWriterCannotUnregisterOwner(t *testing.T) {
 	go func() { ownerErr <- f.svc.PutArtifact(ctx, e.ID, owner) }()
 	<-owner.started
 
-	if err := f.svc.PutArtifact(ctx, e.ID, strings.NewReader("intruder")); !errors.Is(err, storage.ErrConflict) {
+	if err := f.svc.PutArtifact(ctx, e.ID, strings.NewReader("intruder")); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("duplicate writer: %v", err)
 	}
 	if err := f.svc.Cleanup(ctx); err != nil {
@@ -831,7 +833,7 @@ func TestAcceptAdmissionWaitIsCancelable(t *testing.T) {
 func TestInputWriteFailureReleasesAdmission(t *testing.T) {
 	f := newFixture(t)
 	input := goodInput(t)
-	f.svc.adm = storage.ExecutionAdmission{MaxActive: 1, CapacityBytes: int64(len(input)) + ReservedArtifactBytes}
+	f.svc.adm = execution.ExecutionAdmission{MaxActive: 1, CapacityBytes: int64(len(input)) + ReservedArtifactBytes}
 	inputs := filepath.Join(f.dir, string(KindInput))
 	if err := os.Remove(inputs); err != nil {
 		t.Fatal(err)
