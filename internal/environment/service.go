@@ -39,7 +39,6 @@ type ProjectionProvider interface {
 func (c *Service) SetProjectionProvider(p ProjectionProvider)   { c.projection = p }
 func (c *Service) SetPostReady(f func(context.Context, string)) { c.postReady = f }
 func (c *Service) Lock(id string) func()                        { return c.ops.lock(id) }
-func (c *Service) TryLock(id string) (func(), bool)             { return c.ops.tryLock(id) }
 func (c *Service) Get(ctx context.Context, id string) (Container, error) {
 	return c.store.GetContainer(ctx, id)
 }
@@ -49,6 +48,21 @@ func (c *Service) StartProvision(container Container)      { go c.provision(cont
 func (c *Service) Audit(action, target string, detail any) { c.audit(action, target, detail) }
 func (c *Service) ResolveAgents(agents []string, framework string) ([]string, string, error) {
 	return resolveResidentAgents(agents, framework)
+}
+
+// WaitLock tolerates a normal reconcile without admitting work after a request
+// cancellation. Long resource operations still return an actionable rejection.
+func (c *Service) WaitLock(ctx context.Context, id string) (func(), error) {
+	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	unlock, err := c.ops.wait(waitCtx, id)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("waiting for worker operation: %w", apperr.ErrOperationBusy)
+	}
+	return unlock, nil
 }
 func (c *Service) ready(ctx context.Context, id string) {
 	if c.postReady != nil {

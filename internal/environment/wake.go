@@ -12,16 +12,6 @@ import (
 // ErrInvalidState distinguishes lifecycle guards from operation contention.
 var ErrInvalidState = errors.New("lifecycle: invalid container state")
 
-// tryLock never queues behind a long-running Kubernetes operation.
-func (l *containerOperationLocks) tryLock(id string) (func(), bool) {
-	op := l.acquire(id)
-	if !op.mu.TryLock() {
-		l.release(id, op)
-		return nil, false
-	}
-	return l.unlockFunc(id, op), true
-}
-
 // wakeOutcome is the single status matrix shared by all three RequestWake
 // paths (unlocked fast path, lock-busy reread, locked reread): running/creating
 // are idempotent (done), everything except released is rejected — err == nil

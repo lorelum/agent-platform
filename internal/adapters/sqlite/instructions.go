@@ -92,7 +92,7 @@ func getContainerInstruction(ctx context.Context, q queryer, id, agent string) (
 func (s *Store) GetContainerInstruction(ctx context.Context, id, agent string) (instructions.ContainerInstruction, error) {
 	return getContainerInstruction(ctx, s.db, id, agent)
 }
-func validateInstruction(ctx context.Context, tx *sql.Tx, v *instructions.Instruction) error {
+func validateInstruction(ctx context.Context, tx queryer, v *instructions.Instruction) error {
 	if v == nil {
 		return nil
 	}
@@ -110,34 +110,32 @@ func saveContainerInstruction(ctx context.Context, q queryer, id string, v instr
 
 // AcceptInstruction pins exact content and checks both the worker and content within the acceptance transaction.
 func (s *Store) AcceptInstruction(ctx context.Context, id string, v instructions.ContainerInstruction, runtimeRevision int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
+	err := s.withImmediateTx(ctx, func(tx queryer) error {
+		old, err := getContainerInstruction(ctx, tx, id, v.Agent)
+		if err != nil {
+			return err
+		}
+		if old.Revision != v.Revision {
+			return apperr.ErrConflict
+		}
+		var revision int64
+		var status string
+		if err = tx.QueryRowContext(ctx, `SELECT desired_revision,status FROM containers WHERE id=?`, id).Scan(&revision, &status); err != nil {
+			return err
+		}
+		if err := instructions.ValidateAcceptance(old.Revision, v.Revision, revision, runtimeRevision, status); err != nil {
+			return err
+		}
+		if err = validateInstruction(ctx, tx, v.Snapshot); err != nil {
+			return err
+		}
+		v.Revision++
+		return saveContainerInstruction(ctx, tx, id, v)
+	})
+	if errors.Is(err, errImmediateBusy) {
+		return fmt.Errorf("%w: %w", apperr.ErrOperationBusy, err)
 	}
-	defer tx.Rollback()
-	old, err := getContainerInstruction(ctx, tx, id, v.Agent)
-	if err != nil {
-		return err
-	}
-	if old.Revision != v.Revision {
-		return apperr.ErrConflict
-	}
-	var revision int64
-	var status string
-	if err = tx.QueryRowContext(ctx, `SELECT desired_revision,status FROM containers WHERE id=?`, id).Scan(&revision, &status); err != nil {
-		return err
-	}
-	if err := instructions.ValidateAcceptance(old.Revision, v.Revision, revision, runtimeRevision, status); err != nil {
-		return err
-	}
-	if err = validateInstruction(ctx, tx, v.Snapshot); err != nil {
-		return err
-	}
-	v.Revision++
-	if err = saveContainerInstruction(ctx, tx, id, v); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return err
 }
 func (s *Store) SetContainerInstruction(ctx context.Context, id string, v instructions.ContainerInstruction) error {
 	expected := v.Revision

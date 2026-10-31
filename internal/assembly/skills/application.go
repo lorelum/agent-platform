@@ -33,12 +33,13 @@ type SkillsRuntime interface {
 }
 
 type SkillsPreview struct {
-	Snapshot     SkillSnapshot `json:"snapshot"`
-	Revision     int64         `json:"revision"`
-	Replace      []string      `json:"replace"`
-	Remove       []string      `json:"remove"`
-	Reload       bool          `json:"reload"`
-	Confirmation string        `json:"confirmation"`
+	Snapshot        SkillSnapshot `json:"snapshot"`
+	Revision        int64         `json:"revision"`
+	Replace         []string      `json:"replace"`
+	Remove          []string      `json:"remove"`
+	Reload          bool          `json:"reload"`
+	Confirmation    string        `json:"confirmation"`
+	runtimeRevision int64
 }
 
 func initialConfirmation(snapshot SkillSnapshot) string {
@@ -102,7 +103,7 @@ func (c *Application) SkillsPreview(ctx context.Context, id, template string, re
 	if err != nil {
 		return SkillsPreview{}, err
 	}
-	preview := SkillsPreview{Snapshot: snapshot, Revision: state.Revision, Replace: []string{}, Remove: []string{}, Reload: reload}
+	preview := SkillsPreview{Snapshot: snapshot, Revision: state.Revision, Replace: []string{}, Remove: []string{}, Reload: reload, runtimeRevision: container.DesiredRevision}
 	for _, m := range snapshot.Members {
 		preview.Replace = append(preview.Replace, m.Directory)
 	}
@@ -127,9 +128,9 @@ func (c *Application) SkillsPreview(ctx context.Context, id, template string, re
 	return preview, nil
 }
 func (c *Application) InjectSkills(ctx context.Context, id, template, confirmation string, reload bool) (SkillOperation, error) {
-	unlock, ok := c.locks.TryLock(id)
-	if !ok {
-		return SkillOperation{}, fmt.Errorf("worker operation busy: %w", apperr.ErrConflict)
+	unlock, err := c.locks.WaitLock(ctx, id)
+	if err != nil {
+		return SkillOperation{}, err
 	}
 	handedOff := false
 	defer func() {
@@ -142,7 +143,7 @@ func (c *Application) InjectSkills(ctx context.Context, id, template, confirmati
 		return SkillOperation{}, err
 	}
 	if confirmation != preview.Confirmation {
-		return SkillOperation{}, fmt.Errorf("skills content or scope changed; confirm again: %w", apperr.ErrConflict)
+		return SkillOperation{}, fmt.Errorf("skills content or scope changed; confirm again: %w", apperr.ErrConfirmationExpired)
 	}
 	if c.skills == nil {
 		return SkillOperation{}, fmt.Errorf("skills runtime unavailable: %w", apperr.ErrConflict)
@@ -154,7 +155,7 @@ func (c *Application) InjectSkills(ctx context.Context, id, template, confirmati
 		return SkillOperation{}, fmt.Errorf("skills layout/capability inspection failed; update whole group explicitly: %w", apperr.ErrConflict)
 	}
 	if inspection.Busy {
-		return SkillOperation{}, fmt.Errorf("worker skills still busy: %w", apperr.ErrConflict)
+		return SkillOperation{}, fmt.Errorf("worker skills still busy: %w", apperr.ErrOperationBusy)
 	}
 	state, err := c.store.GetContainerSkills(ctx, id)
 	if err != nil {
@@ -179,7 +180,13 @@ func (c *Application) InjectSkills(ctx context.Context, id, template, confirmati
 		state.Initial.Package = ""
 	}
 	state.Operation = &operation
-	if err = c.store.AcceptContainerSkills(ctx, id, preview.Revision, preview.Snapshot, state); err != nil {
+	if err := ctx.Err(); err != nil {
+		return SkillOperation{}, err
+	}
+	if err = c.store.AcceptContainerSkills(ctx, id, preview.Revision, preview.runtimeRevision, preview.Snapshot, state); err != nil {
+		if errors.Is(err, apperr.ErrConflict) && !errors.Is(err, apperr.ErrOperationBusy) {
+			return SkillOperation{}, fmt.Errorf("skills acceptance changed: %w", apperr.ErrConfirmationExpired)
+		}
 		return SkillOperation{}, err
 	}
 	state.Revision = preview.Revision + 1

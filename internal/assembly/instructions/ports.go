@@ -27,4 +27,6 @@ type EnvironmentFacts interface {
 	GetInstructionFacts(context.Context, string) (ContentFacts, error)
 	InvalidState() error
 }
-type OperationLocks interface{ TryLock(string) (func(), bool) }
+type OperationLocks interface {
+	WaitLock(context.Context, string) (func(), error)
+}

@@ -146,6 +146,12 @@ func classifyAPIError(err error) (status int, code, message string) {
 	if errors.Is(err, apperr.ErrNotFound) {
 		return http.StatusNotFound, "NOT_FOUND", "resource not found"
 	}
+	if errors.Is(err, apperr.ErrOperationBusy) {
+		return http.StatusConflict, "CONFLICT", "worker operation is busy; this request was not accepted; wait for the current operation to finish before retrying"
+	}
+	if errors.Is(err, apperr.ErrConfirmationExpired) {
+		return http.StatusConflict, "CONFLICT", "content, target or version changed; preview again and confirm the updated changes before submitting"
+	}
 	if errors.Is(err, apperr.ErrConflict) {
 		return http.StatusConflict, "CONFLICT", "resource conflict"
 	}

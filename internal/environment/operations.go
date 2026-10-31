@@ -1,6 +1,9 @@
 package environment
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
 type containerOperationLocks struct {
 	mu    sync.Mutex
@@ -8,7 +11,7 @@ type containerOperationLocks struct {
 }
 
 type containerOperationLock struct {
-	mu   sync.Mutex
+	held chan struct{}
 	refs int
 }
 
@@ -21,7 +24,7 @@ func (l *containerOperationLocks) acquire(id string) *containerOperationLock {
 	defer l.mu.Unlock()
 	op := l.locks[id]
 	if op == nil {
-		op = &containerOperationLock{}
+		op = &containerOperationLock{held: make(chan struct{}, 1)}
 		l.locks[id] = op
 	}
 	op.refs++
@@ -39,7 +42,7 @@ func (l *containerOperationLocks) release(id string, op *containerOperationLock)
 
 func (l *containerOperationLocks) unlockFunc(id string, op *containerOperationLock) func() {
 	return func() {
-		op.mu.Unlock()
+		<-op.held
 		l.release(id, op)
 	}
 }
@@ -48,6 +51,34 @@ func (l *containerOperationLocks) unlockFunc(id string, op *containerOperationLo
 // calls for different containers must remain independent.
 func (l *containerOperationLocks) lock(id string) func() {
 	op := l.acquire(id)
-	op.mu.Lock()
+	op.held <- struct{}{}
 	return l.unlockFunc(id, op)
+}
+
+// wait uses the same lock as lifecycle operations; cancellation never hands a
+// lock to a caller, even when release and cancellation become ready together.
+func (l *containerOperationLocks) wait(ctx context.Context, id string) (func(), error) {
+	op := l.acquire(id)
+	select {
+	case op.held <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			l.unlockFunc(id, op)()
+			return nil, err
+		}
+		return l.unlockFunc(id, op), nil
+	case <-ctx.Done():
+		l.release(id, op)
+		return nil, ctx.Err()
+	}
+}
+
+func (l *containerOperationLocks) tryLock(id string) (func(), bool) {
+	op := l.acquire(id)
+	select {
+	case op.held <- struct{}{}:
+		return l.unlockFunc(id, op), true
+	default:
+		l.release(id, op)
+		return nil, false
+	}
 }

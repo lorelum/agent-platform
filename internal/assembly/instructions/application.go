@@ -191,7 +191,7 @@ func (c *Application) InstructionPreview(ctx context.Context, id string, req Ins
 		return p, fmt.Errorf("native instruction layout unavailable; update runtime explicitly: %w", apperr.ErrConflict)
 	}
 	if inspection.Busy {
-		return p, fmt.Errorf("native instruction writer busy: %w", apperr.ErrConflict)
+		return p, fmt.Errorf("native instruction writer busy: %w", apperr.ErrOperationBusy)
 	}
 	p.Path = instructionPath(req.Agent)
 	p.Revision = state.Revision
@@ -206,9 +206,9 @@ func (c *Application) InstructionPreview(ctx context.Context, id string, req Ins
 	return p, nil
 }
 func (c *Application) ApplyInstruction(ctx context.Context, id string, req InstructionRequest) (InstructionOperation, error) {
-	unlock, ok := c.locks.TryLock(id)
-	if !ok {
-		return InstructionOperation{}, apperr.ErrConflict
+	unlock, err := c.locks.WaitLock(ctx, id)
+	if err != nil {
+		return InstructionOperation{}, err
 	}
 	handoff := false
 	defer func() {
@@ -221,7 +221,7 @@ func (c *Application) ApplyInstruction(ctx context.Context, id string, req Instr
 		return InstructionOperation{}, err
 	}
 	if req.Confirmation != p.Confirmation {
-		return InstructionOperation{}, fmt.Errorf("instruction content or target changed; confirm again: %w", apperr.ErrConflict)
+		return InstructionOperation{}, fmt.Errorf("instruction content or target changed; confirm again: %w", apperr.ErrConfirmationExpired)
 	}
 	opID, err := instructionID("instructions-")
 	if err != nil {
@@ -233,7 +233,13 @@ func (c *Application) ApplyInstruction(ctx context.Context, id string, req Instr
 	}
 	op := InstructionOperation{ID: opID, Agent: req.Agent, Digest: instructionDigest(content), Clear: req.Clear, Reload: req.Reload, Status: "accepted", File: "unknown", Adoption: "unknown"}
 	state := ContainerInstruction{Agent: req.Agent, Revision: p.Revision, Snapshot: p.Snapshot, Operation: op}
+	if err := ctx.Err(); err != nil {
+		return InstructionOperation{}, err
+	}
 	if err = c.store.AcceptInstruction(ctx, id, state, p.runtimeRevision); err != nil {
+		if errors.Is(err, apperr.ErrConflict) && !errors.Is(err, apperr.ErrOperationBusy) {
+			return op, fmt.Errorf("instruction acceptance changed: %w", apperr.ErrConfirmationExpired)
+		}
 		return op, err
 	}
 	state.Revision++
