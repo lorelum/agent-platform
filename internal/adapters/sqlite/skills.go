@@ -198,7 +198,7 @@ func (s *Store) DeleteSkillTemplate(ctx context.Context, id string) error {
 	return nil
 }
 
-func validateSkillSnapshot(ctx context.Context, tx *sql.Tx, snapshot skills.SkillSnapshot) error {
+func validateSkillSnapshot(ctx context.Context, tx queryer, snapshot skills.SkillSnapshot) error {
 	template, err := scanSkillTemplate(tx.QueryRowContext(ctx, `SELECT id,name,revision,members_json FROM skill_templates WHERE id=?`, snapshot.TemplateID))
 	if err != nil {
 		return fmt.Errorf("template changed; confirm again: %w", apperr.ErrConflict)
@@ -244,27 +244,33 @@ func saveContainerSkills(ctx context.Context, q queryer, id string, state skills
 }
 
 // AcceptContainerSkills validates the exact preview and records cleanup responsibility before IPC.
-func (s *Store) AcceptContainerSkills(ctx context.Context, id string, expected int64, snapshot skills.SkillSnapshot, state skills.ContainerSkills) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
+func (s *Store) AcceptContainerSkills(ctx context.Context, id string, expected, runtimeRevision int64, snapshot skills.SkillSnapshot, state skills.ContainerSkills) error {
+	err := s.withImmediateTx(ctx, func(tx queryer) error {
+		old, err := getContainerSkills(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if old.Revision != expected {
+			return fmt.Errorf("skills scope changed; confirm again: %w", apperr.ErrConflict)
+		}
+		var revision int64
+		var status string
+		if err := tx.QueryRowContext(ctx, `SELECT desired_revision,status FROM containers WHERE id=?`, id).Scan(&revision, &status); err != nil {
+			return err
+		}
+		if revision != runtimeRevision || status != "running" {
+			return apperr.ErrConflict
+		}
+		if err = validateSkillSnapshot(ctx, tx, snapshot); err != nil {
+			return err
+		}
+		state.Revision = expected + 1
+		return saveContainerSkills(ctx, tx, id, state)
+	})
+	if errors.Is(err, errImmediateBusy) {
+		return fmt.Errorf("%w: %w", apperr.ErrOperationBusy, err)
 	}
-	defer tx.Rollback()
-	old, err := getContainerSkills(ctx, tx, id)
-	if err != nil {
-		return err
-	}
-	if old.Revision != expected {
-		return fmt.Errorf("skills scope changed; confirm again: %w", apperr.ErrConflict)
-	}
-	if err = validateSkillSnapshot(ctx, tx, snapshot); err != nil {
-		return err
-	}
-	state.Revision = expected + 1
-	if err = saveContainerSkills(ctx, tx, id, state); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return err
 }
 func (s *Store) SetContainerSkills(ctx context.Context, id string, state skills.ContainerSkills, expected int64) error {
 	state.Revision = expected + 1

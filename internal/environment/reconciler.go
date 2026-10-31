@@ -126,7 +126,12 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) error {
 }
 
 func (r *Reconciler) reconcileContainer(ctx context.Context, snapshot Container) {
-	unlock := r.creator.ops.lock(snapshot.ID)
+	// Periodic compensation must not queue behind user operations.
+	unlock, ok := r.creator.ops.tryLock(snapshot.ID)
+	if !ok {
+		r.logger.Debug("defer busy container reconcile", "container", snapshot.ID)
+		return
+	}
 	defer unlock()
 	current, err := r.creator.store.GetContainer(ctx, snapshot.ID)
 	if err != nil {

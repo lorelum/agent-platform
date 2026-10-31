@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/adapters/workerops"
@@ -178,8 +179,10 @@ func TestSkillsAcceptedLockHeldThroughExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-started
-	if _, err = creator.InjectSkills(ctx, "locked", "selected", preview.Confirmation, false); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("overlapping accepted writer: %v", err)
+	waitCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if _, err = creator.InjectSkills(waitCtx, "locked", "selected", preview.Confirmation, false); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("overlapping writer was not cancelled before acceptance: %v", err)
 	}
 	close(release)
 	unlock := creatorLock.Lock("locked")
@@ -274,7 +277,7 @@ func TestSkillsOrphanedManualOperationBecomesUnknownWithoutReplay(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = store.AcceptContainerSkills(ctx, "orphaned", state.Revision, snapshot, state); err != nil {
+			if err = store.AcceptContainerSkills(ctx, "orphaned", state.Revision, 0, snapshot, state); err != nil {
 				t.Fatal(err)
 			}
 			runtime := &controlledSkillsRuntime{}
@@ -381,7 +384,7 @@ func TestSkillsRejectsInvalidOutcomeWithoutLosingCleanupResponsibility(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = store.AcceptContainerSkills(ctx, "outcomes", state.Revision, preview.Snapshot, state); err != nil {
+			if err = store.AcceptContainerSkills(ctx, "outcomes", state.Revision, 0, preview.Snapshot, state); err != nil {
 				t.Fatal(err)
 			}
 			preview, err = creator.SkillsPreview(ctx, "outcomes", "selected", false)
