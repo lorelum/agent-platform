@@ -23,9 +23,6 @@ const GHPath = "/usr/local/bin/gh"
 type Login struct{ path, root string }
 
 func NewLogin(ctx context.Context) (*Login, error) {
-	if err := requireMemoryFS("/dev/shm"); err != nil {
-		return nil, err
-	}
 	if err := os.Mkdir(LoginRoot, 0700); err != nil && !os.IsExist(err) {
 		return nil, fmt.Errorf("create GitHub login memory directory: %w", err)
 	}

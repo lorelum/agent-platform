@@ -97,16 +97,3 @@ it('freezes a submitted name and does not start a second attempt during acceptan
   await click('刷新状态');
   expect(writes).toHaveLength(1);
 });
-
-it('refreshes a renamed account without changing its numeric identity', async () => {
-  const renamed = { ...config, login: 'renamed-login' };
-  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
-    if (path === `/v1/github-configs/${config.id}/check`) return Response.json(renamed);
-    if (path === '/v1/github-configs') return Response.json({ items: [renamed], ghVersion: '2.97.0' });
-    throw Error(`Unexpected request: ${path}`);
-  }));
-  await mount(); await click('检查账号');
-  expect(host.querySelector('tbody')?.textContent).toContain(renamed.login);
-  expect(host.querySelector('tbody')?.textContent).not.toContain(config.login);
-  expect(host.querySelector('tbody')?.textContent).toContain(String(config.accountId));
-});

@@ -2,6 +2,7 @@ package connections_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -59,14 +60,17 @@ func (l *controlledLogin) Login(_ context.Context, publish func(DeviceCode)) (st
 type authorizationFixture struct {
 	service *Service
 	store   *storage.Store
+	dbPath  string
 	secrets *k8s.GitHubSecrets
 	cluster k8stest.GitHubFixture
+	checker *githubadapter.AccountChecker
 	login   *controlledLogin
 }
 
 func newAuthorizationFixture(t *testing.T, ctx context.Context) authorizationFixture {
 	t.Helper()
-	store, err := storage.Open(context.Background(), filepath.Join(t.TempDir(), "github.db"))
+	dbPath := filepath.Join(t.TempDir(), "github.db")
+	store, err := storage.Open(context.Background(), dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +97,7 @@ func newAuthorizationFixture(t *testing.T, ctx context.Context) authorizationFix
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { close(login.stop); service.Close() })
-	return authorizationFixture{service, store, secrets, cluster, login}
+	return authorizationFixture{service, store, dbPath, secrets, cluster, checker, login}
 }
 func waitState(t *testing.T, service *Service, id, state string) Authorization {
 	t.Helper()
@@ -137,6 +141,73 @@ func seedAuthorized(t *testing.T, f authorizationFixture) GitHubConfig {
 		t.Fatal(err)
 	}
 	return c
+}
+
+func TestCheckPersistsRenamedAccount(t *testing.T) {
+	f := newAuthorizationFixture(t, context.Background())
+	c := seedAuthorized(t, f)
+	view, err := f.service.Check(context.Background(), c.ID)
+	if err != nil || view.Login != "renamed-account" || view.AccountID != c.AccountID || !view.CredentialAvailable {
+		t.Fatal("account check did not return the verified identity", view, err)
+	}
+	stored, err := f.store.GetGitHubConfig(context.Background(), c.ID)
+	if err != nil || stored.Login != view.Login || stored.AccountID != c.AccountID {
+		t.Fatal("account check did not persist the rename", stored, err)
+	}
+}
+
+type singleReadSecrets struct {
+	Secrets
+	read bool
+}
+
+func (s *singleReadSecrets) ReadGitHubToken(ctx context.Context, id string) ([]byte, error) {
+	if s.read {
+		return nil, ErrUnavailable
+	}
+	s.read = true
+	return s.Secrets.ReadGitHubToken(ctx, id)
+}
+
+func TestVerifiedCheckSurvivesSubsequentSecretReadOutage(t *testing.T) {
+	f := newAuthorizationFixture(t, context.Background())
+	c := seedAuthorized(t, f)
+	service := New(f.store, &singleReadSecrets{Secrets: f.secrets}, f.checker)
+	view, err := service.Check(context.Background(), c.ID)
+	if err != nil || view.AccountID != c.AccountID || !view.CredentialAvailable {
+		t.Fatal("verified account check reread the credential", view, err)
+	}
+	if _, err := service.List(context.Background()); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("list did not report the credential outage", err)
+	}
+}
+
+func TestUnchangedAccountCheckDoesNotNeedDatabaseWriter(t *testing.T) {
+	f := newAuthorizationFixture(t, context.Background())
+	c := seedAuthorized(t, f)
+	if err := f.store.UpdateGitHubAccount(context.Background(), c.ID, Account{ID: c.AccountID, Login: "renamed-account"}); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := sql.Open("sqlite", f.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	conn, err := writer.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	view, err := f.service.Check(ctx, c.ID)
+	if err != nil || view.Login != "renamed-account" || view.AccountID != c.AccountID || !view.CredentialAvailable {
+		t.Fatal("unchanged account check required a database writer", view, err)
+	}
 }
 
 func TestLostNewAuthorizationResponseResumesSameAttempt(t *testing.T) {

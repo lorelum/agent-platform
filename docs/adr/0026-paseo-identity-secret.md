@@ -1,31 +1,14 @@
 # ADR 0026: Paseo 稳定身份以专属 Secret 持久化
 
-- **状态**：Accepted（#285 方案获维护者确认；现网迁移未验收）
-- **日期**：2026-10-16
-- **决策者**：项目维护者
-- **关联**：Issue #285、#277；ADR 0018、0023、0024
+- **状态**：Accepted
 
 ## 背景
 
-常驻 Paseo 0.7.2 即使关闭 relay 也加载/生成 home 下的身份私钥，整目录 PVC 造成普通状态和凭据混存。当前只需要直连，但未来可能使用 relay，不应为了暂不使用就裁剪原生身份能力。平台已有 Secret 注入访问密码，不重做。
-
-## 考虑的选项
-
-### A：专属 Secret 只读挂到原生身份路径（采用）
-
-无需修改 Paseo，普通数据卷不迁移。平台需负责原生身份格式、资源归属和显式存量迁移；单文件挂载不提供热轮换。
-
-### B：改上游或维护源码 fork
-
-可改变初始化行为，但依赖上游或增加第三方源码维护，不符合本次“不改 Paseo，只改平台”的约束。
-
-### C：启动复制/删除文件，或后台同步 PVC 和 Secret
-
-会引入双真源、隐式身份生成和协调；不能证明凭据不落普通 PVC，不采用。
+Paseo 的原生身份私钥不能因关闭 relay 而混入普通数据卷，整目录 PVC 造成普通状态和凭据混存。当前直连也保持原生身份完整。平台已有 Secret 注入访问密码，不重做。
 
 ## 决策
 
-新建实例在持久化工作数据前生成符合锁定 Paseo v2 格式的 X25519 身份，存入 `<container-id>-paseo-identity` Opaque immutable Secret，按现有 managed-by/container-id/framework/worker 标签管理。原生编码/配对校验归 `internal/paseo`（无集群依赖），集群操作仍只在 `internal/k8s`。
+新建实例在持久化工作数据前生成符合锁定 Paseo v2 格式的 X25519 身份，存入 `<container-id>-paseo-identity` Opaque immutable Secret，按现有 managed-by/container-id/framework/worker 标签管理。原生编码/配对校验归 `internal/native/paseo`（无集群依赖），集群操作仍只在 `internal/adapters/kubernetes`。
 
 只读 subPath 文件挂载到 `/root/.paseo/daemon-keypair.json`，静态 PASEO_HOME 固定原生读取位置，拒绝重定向绕过挂载，普通配置/历史留原 PVC。Secret 是唯一持久真源，不复制回盘、不存入 DB/ConfigMap，不自动捕获任意原生凭据。immutable 将校验后材料固定；worker 启动前只读校验实际挂载输入，避免原生解析失败时先尝试生成并写临时文件，再因只读目标替换失败。校验成功后 exec 官方入口，不加守护进程、不搬运文件。身份更换是显式维护，不依赖热更新。
 
@@ -51,8 +34,4 @@
 
 ### 迁移 / 运营影响
 
-先停止 CP 写者，在原 worker 可读时导入；显式停算力、切挂载并清理旧副本，再验证恢复。切换可能丢失非 PVC 环境，必须提示。未做现网变更；Docker/client-go 证据不能替代 K8s/CSI 现场验收。#277 的数据分类不变，本 ADR 不改写历史结论。
-
-## 何时重新评估
-
-Paseo 改变身份格式/读写行为、确需身份轮换、或实际接入 relay/Hub 后发现其他凭据生命周期需求时，基于具体事实重新对齐；不提前建设通用凭据适配。
+先停止 CP 写者，在原 worker 可读时导入；显式停算力、切挂载并清理旧副本，再验证恢复。切换可能丢失非 PVC 环境，必须提示。Docker/client-go 证据不能替代 K8s/CSI 现场验收。

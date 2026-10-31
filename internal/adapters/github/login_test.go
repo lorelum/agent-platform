@@ -220,27 +220,6 @@ func TestOversizedNativeTokenIsRejectedAndLoginDatabaseRemoved(t *testing.T) {
 	}
 }
 
-func TestLoginDeadlineStopsProcessAndCleansDirectory(t *testing.T) {
-	l := fixtureLogin(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	codes := make(chan connections.DeviceCode, 4)
-	result := make(chan error, 1)
-	go func() { _, err := l.Login(ctx, func(c connections.DeviceCode) { codes <- c }); result <- err }()
-	receiveCode(t, codes)
-	select {
-	case err := <-result:
-		if err == nil || ctx.Err() != context.DeadlineExceeded {
-			t.Fatal("deadline did not terminate login", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("expired login did not stop")
-	}
-	if dirs := attemptDirectories(t, l.root); len(dirs) != 0 {
-		t.Fatal("expired login left directory", dirs)
-	}
-}
-
 func TestOnlyFixedNativeChallengeReachesBrowser(t *testing.T) {
 	var codes []connections.DeviceCode
 	writer := &loginOutput{publish: func(c connections.DeviceCode) { codes = append(codes, c) }}

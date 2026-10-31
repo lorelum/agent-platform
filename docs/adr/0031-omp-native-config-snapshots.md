@@ -1,10 +1,6 @@
 # ADR 0031: OMP 原生双 YAML 采用 Secret-backed 模板与实例快照
 
-- **状态**：Accepted（Issue #321 已确认设计）
-- **日期**：2026-10-24
-- **决策者**：维护者
-- **关联**：[Issue #321](https://github.com/lorelum/agent-platform/issues/321)、ADR 0018、0024、0025、0026、0029、0030
-- **取代**：部分取代 ADR 0029 的首轮仅 Codex 范围，以及 ADR 0025 对 OMP 原生登录数据库的普通卷限制；不修改历史正文
+- **状态**：Accepted
 
 ## 背景
 
@@ -19,30 +15,9 @@ OMP 以原生 `config.yml` 和 `models.yml` 管理设置、角色、模型及 pr
 - 模板保存不广播；创建、显式整组更新及显式应用均固定接受时的内容。
 - 默认常驻组合为公共基座、Codex 与 OMP 独立资产；既有实例不会因候选、模板或 CP 升级而自动安装 OMP。
 
-## 考虑的选项
-
-### 选项 A：原生文档、脱敏登记与 Secret-backed 实例快照
-
-- 原文档保留原生结构；平台登记脱敏视图，Secret 保存凭据；每实例拥有独立快照 Secret。
-- 优点：原生兼容、版本固定、保留未知字段，不复制平台密钥到普通数据卷。
-- 代价：跨 SQLite/Secret 的受理需要先写 Secret、事务接受及失败回滚；缺 Secret 必须失败而不是重新解析模板。
-- 回退：保留原 Secret、DB 与 PVC 一致性备份，不能单独回退模板或二进制冒充配置恢复。
-
-### 选项 B：平台专属模型/角色结构，启动时生成 YAML
-
-- 优点：表单与校验集中，结构简单。
-- 缺点：原生未知字段、注释和新版本设置会被平台转换丢失；形成另一套模型配置协议。
-- 迁移：需持续维护双向转换与版本兼容；不采用。
-
-### 选项 C：共享模板直接挂载并持久化完整 `.omp`
-
-- 优点：资源少、原生文件无需拆分。
-- 缺点：模板修改隐式影响实例；原生目录可能把平台模型 key 复制到普通卷，无法证明实例实际采用版本。
-- 迁移：需审计并清理普通卷凭据副本；不采用。
-
 ## 决策
 
-采用选项 A。`internal/agents/omp` 拥有原生 YAML、凭据识别、直连发现及应用结果；`internal/ompconfig` 编排模板 Secret 与脱敏存储；公共 resident/K8s 层只处理组合、资源与投影。
+`internal/native/omp` 拥有原生 YAML、凭据识别、直连发现及应用结果；`internal/assembly/agentconfig` 拥有模板与快照政策，controlplane 协调跨域受理，environment/Kubernetes 只处理固定组合、资源与准备后的投影。
 
 1. 模板 CRUD 默认脱敏，凭据显式查看、复制、编辑和含凭据导出仅对已鉴权管理员开放，响应 `no-store`。删除被实例引用的模板返回冲突；purge 不删除共享模板。
 2. 创建/更新接受时先固定实例 `models.yml` Secret 和确切字节哈希，再提交脱敏快照。幂等重放先判断已接受操作，不覆盖 Secret。首次供给、恢复、释放/唤醒只使用已接受快照；实例 Secret 缺失、归属错误或哈希不符失败关闭。
@@ -72,16 +47,9 @@ OMP 以原生 `config.yml` 和 `models.yml` 管理设置、角色、模型及 pr
 
 默认新建需选择 OMP 初始配置；老实例显式维护更新后才增加 OMP 资产与状态卷。完整候选必须包含本次交付的三镜像并通过组合冒烟。模板、实例 Secret、普通 PVC 以及 Paseo 身份分别备份；缺原资源不生成新资源冒充恢复。回退先核对 DB 迁移及数据格式兼容性。
 
-## 何时重新评估
-
-- 上游改变双文件位置、凭据布局、数据库路径或原生 reload 协议。
-- OMP 开始把平台注入的模型 key/header 写入普通数据库或会话文件。
-- 出现 Secret/DB 受理窗口造成的实际不一致，现有失败关闭与人工恢复不足。
-- 需要跨 daemon 协调或自动续跑；这些必须另行决策，不在本 ADR 扩展。
-
 ## 证据与关联
 
-- [HTTP 契约](../../openapi/openapi.yaml)、[IPC 契约](../../ipc/ipc.schema.json)
-- [原生配置模块](../../internal/agents/omp)、[模板服务](../../internal/ompconfig)
+- [HTTP 契约](../../contracts/http/control-plane.yaml)、[IPC 契约](../../contracts/ipc/worker-ops.schema.json)
+- [原生配置模块](../../internal/native/omp)、[模板服务](../../internal/assembly/agentconfig)
 - [资产与构建](../../agents/codex/resident/README.md)、[普通数据边界](../acceptance/resident-data-retention.md)
 - [ADR 0030](./0030-targeted-codex-catalog-reload.md)、[OMP 18.12.6](https://github.com/can1357/oh-my-pi/tree/v18.12.6)

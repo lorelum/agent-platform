@@ -156,10 +156,12 @@ func (s *Service) Check(ctx context.Context, id string) (View, error) {
 	if a.ID != c.AccountID {
 		return View{}, fmt.Errorf("GitHub account differs; create another configuration: %w", apperr.ErrConflict)
 	}
-	if err := s.store.UpdateGitHubAccount(ctx, id, a); err != nil {
-		return View{}, err
+	if c.Login != a.Login {
+		if err := s.store.UpdateGitHubAccount(ctx, id, a); err != nil {
+			return View{}, err
+		}
+		c.Login = a.Login
 	}
-	c.Login = a.Login
 	return s.view(ctx, c, true)
 }
 func (s *Service) Resolve(ctx context.Context, id string) (GitHubConfig, error) {

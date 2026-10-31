@@ -1,12 +1,12 @@
 # 当前架构与所有权
 
-本文描述 #340 / [ADR 0033](../adr/0033-domain-ownership-and-controlplane.md) 的源码落点，不是部署或 live 验收证明。历史基线为 `9e4de3ebdab20346dbd276a91495598e413e341c`；旧 ADR 目录图按当时状态保留。运维步骤见 [操作手册](../operations/ops-runbook.md)，已观察证据见 [acceptance](../acceptance/)。
+本文描述 [ADR 0033](../adr/0033-domain-ownership-and-controlplane.md) 的源码落点，不是部署或 live 验收证明。运维步骤见[操作手册](../operations/ops-runbook.md)，验收方法与有限测量证据见 [acceptance](../acceptance/)。
 
 ## 运行与信任边界
 
 ```text
 浏览器 / 管理客户端 → CP HTTP adapter → 对应领域或 controlplane 用例
-                                      ├─ SQLite：一个连接/迁移历史
+                                      ├─ SQLite：单一数据库与迁移序列
                                       ├─ Kubernetes：动态 worker / execution 资源
                                       └─ gatewayclient → 网关管理面 :8081
 
@@ -90,8 +90,6 @@ release/wake、Pod 替换、恢复与显式再次应用/程序维护不同。配
 - `web/src/features/{environments,assembly,executions,gateway,runtime-assets}`：功能拥有页面、请求与状态政策；`api` 仅保留基础客户端和生成类型，`shared` 保留实际复用展示/编辑/认证设施。路由没有因目录迁移改名。
 - [CP HTTP](../../contracts/http/control-plane.yaml)、[Gateway HTTP](../../contracts/http/gateway.yaml)、[Worker IPC](../../contracts/ipc/worker-ops.schema.json) 是各自唯一源；前端类型由 `npm run gen:api` 生成。执行签名协议仍归 `execution/protocol`。
 
-## 变化边界与验证导航
+## 验证导航
 
-本轮不改变 HTTP/IPC、DB schema、单 Pod/单主容器、角色/UID/PVC、原生路径、Secret 所有权及发布期望态。不新增 MCP、lark-cli、hooks/plugins、OAuth、通用 Apply/配置引擎或动态注册。后续真实能力可增加领域叶子，但新增状态、锁、队列或循环必须有当前行为风险依据，而不是为未来灵活性预留。
-
-验证入口见根 [README](../../README.md#命令)、运行资产目录说明及 [操作手册](../operations/ops-runbook.md)。本地单测、认证 IPC、隔离模型/镜像夹具与实际集群/GitHub/LLM 验收分别标注；源码地图、Accepted 设计或 fixture 通过不能冒充 live 结果。ADR 状态以 [索引](../adr/README.md) 为准，不因本次目录迁移把 Proposed 的执行/网关设计改称已线上验收。
+验证入口见根 [README](../../README.md#命令)、运行资产目录说明及[操作手册](../operations/ops-runbook.md)。本地单测、认证 IPC、隔离模型/镜像夹具与实际集群/GitHub/LLM 验收分别取证；源码地图、设计决策或 fixture 通过不能冒充 live 结果。

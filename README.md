@@ -24,7 +24,7 @@ contracts/http/       控制面与网关 HTTP 契约唯一源
 contracts/ipc/        Go↔TS 运维 IPC 契约唯一源
 web/src/features/     环境、装配、执行、网关、运行资产功能
 docs/architecture/    当前链路、职责和状态所有权
-docs/operations/      运维步骤；docs/adr 与 docs/acceptance 分别保存决策及验收历史
+docs/operations/      运维步骤；docs/adr 为设计依据，docs/acceptance 为验收方法与有限测量证据
 deploy/               CP/网关镜像、bootstrap 与基线参照；静态期望态归 infra-gitops
 ```
 
@@ -43,7 +43,7 @@ Paseo 客户端 ─────→ Paseo daemon → 原生 agent 会话（worker
 
 CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 worker 的算力，异步 `released→creating→running`；running 表示 Kubernetes 就绪及运维 IPC 握手成功，不保证原生交互健康。`agent/status` 仅报告已认证 IPC 连接。catalog「应用并重载」是一次受限运维操作，不重启共享 Paseo/Pod、不自动换模或重放 turn；各阶段及逐会话结果分别报告，失败/未知不重建。操作期间不要并发创建、删除或归档会话；边界与升级/回退见 [ADR 0030](docs/adr/0030-targeted-codex-catalog-reload.md)。会话治理退出见 [ADR 0018](docs/adr/0018-retire-cp-sessions.md)。
 
-职责调整依据见 [ADR 0033](docs/adr/0033-domain-ownership-and-controlplane.md) 和 [#340](https://github.com/lorelum/agent-platform/issues/340)。当前链路与所有权见 [架构地图](docs/architecture/README.md)；旧 ADR 的目录描述是历史，不是第二份现状真源。
+设计依据见 [ADR 0033](docs/adr/0033-domain-ownership-and-controlplane.md)；当前链路与所有权见[架构地图](docs/architecture/README.md)。
 
 配置所有权：assembly 能力拥有来源、接受内容及应用事实；native 模块拥有原生格式和加载语义；controlplane 协调跨域受理和效果；environment 拥有唯一资源生命周期；Kubernetes 只投射准备后的内容。原生模块不接收整个持久化对象，SQLite 仅实现持久化与必要事务。文件、目录、Reload、采用分别取证，不用健康或资源 running 代表装配完成。
 
@@ -93,7 +93,7 @@ PR 未变化的常驻镜像仅复用该 PR base SHA 的成功 main CI 产物，�
 
 ## 部署
 
-- control-plane 镜像：`deploy/platform/Dockerfile.control-plane`（静态 Go + 固定 gh 2.97.0 + distroless，生产默认 TCP；不携带 Node/agent-runtime）；网页登录临时材料仅用实际校验的 `/dev/shm`，见 [GitHub 授权及迁移](./docs/operations/ops-runbook.md#github-网页授权与-worker-供给343)。
+- control-plane 镜像：`deploy/platform/Dockerfile.control-plane`（静态 Go + 固定 gh 2.97.0 + distroless，生产默认 TCP；不携带 Node/agent-runtime）；网页登录临时材料仅用实际校验的内存目录，见 [GitHub 授权及迁移](./docs/operations/ops-runbook.md#github-网页授权与-worker-供给)。
 - 本地 stdio 开发：先在 `workers/ops-runtime/` 执行 `npm ci && npm run build`，再从仓库根运行 Go 控制面（配置本地 token/DB，不配置 K8s env）。Node 与 TS runtime 来自开发 checkout，不使用生产 CP 镜像。
 - 基线部署见 [deploy/README.md](./deploy/README.md)
 

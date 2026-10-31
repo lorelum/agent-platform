@@ -1,6 +1,6 @@
 # Paseo 身份 Secret 与存量迁移（#285）
 
-> 迁移工具已退役：`deploy/tools/import-paseo-identity.py` 在全部存量实例迁移完成后删除。下文命令保留为执行记录，不再可直接运行；若未来出现极老存量实例需手工迁移，用`git log --diff-filter=D -- deploy/tools/import-paseo-identity.py` 找到删除提交，从历史取回脚本。
+身份设计见 [ADR 0026](../adr/0026-paseo-identity-secret.md)。本页提供存量维护约束，不提供已退役的导入工具或从 Git 恢复旧脚本的运行指引。
 
 ## 当前实现与边界
 
@@ -14,20 +14,15 @@ immutable 防止已校验材料被原地改写；subPath 不依赖热更新。wo
 
 ## 迁移前提
 
-以下仅供管理员在批准的维护窗口执行，本次实现未操作生产。先冻结管理写并停止 CP 写者（通过既有 infra-gitops 维护流程），避免与资源协调竞争；保留旧 worker 运行供导入读取。替换 Pod 会中断交互，非 PVC 的工具/配置可能丢失，事先告知使用者。不要因配置生效失败自动进入本流程。
+仅在批准的维护窗口执行。先冻结管理写并停止 CP 写者，避免与资源协调竞争；读取源身份期间保留旧 worker。替换 Pod 会中断交互，非 PVC 的工具/配置可能丢失。不要因配置生效失败自动进入本流程。
 
 确认目标实例/namespace/Deployment/PVC 归属，使用当前锁定且可拉取的 worker 镜像。不要备份凭据到普通磁盘、终端记录或工单；不要开 shell tracing、kubectl debug 日志，或输出 Secret YAML。集群 Secret 的访问、存储加密和备份权限仍须由管理员治理，Secret 本身不等同于绝对安全。
 
-### 1. 导入，不改变运行中的 Pod
+### 1. 确认原身份与目标 Secret
 
-在仓库根使用具备目标 namespace 权限的管理环境：
+维护者须通过批准的受限通道读取并验证原身份，再保存到归属明确的 immutable Secret；不输出原值、不写普通文件、不自动生成新身份。源文件缺失、符号链接、损坏，或已有 Secret 归属/原字节不一致时停止。没有 Running Pod 时使用批准的离线 PVC 维护方式，不调用新建接口代替迁移。
 
-```sh
-python3 deploy/tools/import-paseo-identity.py \
-  --namespace "$NS" --deployment "$WORKER" --container-id "$CONTAINER_ID"
-```
-
-工具校验 Deployment/源 Pod 标签，在唯一 owned Running Pod 中使用锁定镜像自带的原生密码学库校验普通身份文件，经内存捕获后创建 immutable Secret。已存在则核对归属、immutable 和原字节一致；不覆盖、不轮换，不把值放命令参数、临时文件或输出。源文件缺失/符号链接/损坏、已有 Secret 不一致时停止，先定位事实，不生成新身份兜底。没有 Running Pod 的旧实例需要先用批准的离线维护方式读取原 PVC，不应调用新建接口代替迁移。
+仓库不提供自动导入入口。未完成原生格式、公私钥配对和字节一致性核对前，不进行下列挂载切换。
 
 ### 2. 明确停止 worker，再切换挂载
 
@@ -83,23 +78,14 @@ print('legacy identity removed or already absent')
 在可控环境先验收，再做生产维护：
 
 - 原生身份公钥与导入前一致，`server-id`、普通用户配置、工作区和历史不变；不输出私钥。
-- 原有客户端直连及原生模型列表可用，IPC 注册正常；catalog 激活仍只重启进程且失败不替换 Pod。
+- 原有客户端直连及原生模型列表可用，IPC 注册正常；目录与逐会话 Reload 分别确认，不重启共享 daemon 或替换 Pod 来掩盖失败。
 - 在没有 Secret 文件覆盖的维护视图中，旧 PVC 不再含私钥副本；存在空挂载占位文件不等于存在身份材料。
 - 受控的进程重启/容器替换、release/wake 后身份不变。恢复 CP 前确认已迁移实例均满足挂载与 immutable Secret 校验。
 
 若导入或切换失败，保持 CP 停止、保留原文件与 Secret，不覆盖任何一份。旧副本尚未清理时可恢复原模板继续旧形态，但仍是未解决的 PVC 凭据缺口。清理后回退应用版本必须保留有效 Secret 挂载，不能反向导出私钥到 PVC；先在维护环境验证旧版本兼容。缺失 Secret 只能恢复已知原身份，不能“删 Secret 后重试”来生成新身份。
 
-## 已执行的验证与未验证项
+## 证据边界
 
-- Go/client-go fake：生成与原生配对格式、供给幂等、失效/缺失/陌生 Secret、只读挂载漂移、保留资源唤醒、显式重启、镜像协调、释放/真删除归属及 legacy config-only 非破坏性更新。
-- 原版本地 Linux worker 镜像：Go 生成/原生生成的身份读取、嵌套只读文件挂载、显式旧副本一致性清理、进程重启和两次容器运行、普通状态与 server-id 保留。
-- 导入工具：命令边界/冲突处理测试；镜像内真实原生读取探针验证有效、缺失和不配对身份。
-- **未完成真实 K8s Secret 投影、CSI/PVC 恢复及现网迁移验收。** Docker 挂载和 client-go fake 不是这些项目的替代证据。#285 的代码交付不表示生产旧副本已清理。
+身份实现的 Go/client-go fake 和本地 Linux worker 镜像记录覆盖原生配对格式、只读挂载、失效/缺失/陌生 Secret、重启和普通状态保留。它们不证明真实 K8s Secret 投影、CSI/PVC 恢复或现网迁移。没有当前现场证据时，不能认定旧 PVC 私钥副本已清理。
 
-本地镜像验证：
-
-```sh
-PASEO_IDENTITY_TEST_IMAGE=agent-platform/resident-worker:ci \
-PASEO_IDENTITY_TEST_ASSETS_IMAGE=agent-platform/codex-assets:ci \
-  go test -v ./internal/paseo -run '^TestIdentityImage$' -count=1
-```
+现场验收需分别记录原公钥/身份保持、Secret 挂载、旧副本清理与 release/wake 结果；只记录非敏感结果，不导出私钥。
