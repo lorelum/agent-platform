@@ -3,6 +3,8 @@ import type { FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { authedFetch, readJson } from '../../api/client';
+import { listAllContainers } from '../environments/api';
+import { InstructionsPanel } from './InstructionsPanel';
 import { listInstructions } from './instructions-api';
 import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 import './config-pages.css';
@@ -15,6 +17,7 @@ export default function Instructions() {
   const [keyword, setKeyword] = useState('');
   const [editing, setEditing] = useState<Schemas['InstructionWrite'] & { id?: string } | null>(null);
   const [deleting, setDeleting] = useState<Schemas['Instruction'] | null>(null);
+  const [injecting, setInjecting] = useState<Schemas['Instruction'] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const items = query.data?.items ?? [];
@@ -153,6 +156,9 @@ export default function Instructions() {
                   <td className="mono">AGENTS.md</td>
                   <td className="table-actions">
                     <div className="row">
+                      <button type="button" className="btn btn-small" onClick={() => setInjecting(item)}>
+                        <Icon name="upload" size={14} /> 注入
+                      </button>
                       <button
                         type="button"
                         className="btn btn-ghost btn-small"
@@ -181,6 +187,7 @@ export default function Instructions() {
           本页 {visible.length} 个配置{needle ? ` · 共 ${items.length} 个` : ''}
         </p>
       ) : null}
+      {injecting ? <InjectDialog instruction={injecting} onClose={() => setInjecting(null)} /> : null}
       {editing ? (
         <Dialog
           title={editing.id ? '编辑用户指令' : '新建用户指令'}
@@ -257,4 +264,17 @@ export default function Instructions() {
       ) : null}
     </div>
   );
+}
+
+function InjectDialog({ instruction, onClose }: { instruction: Schemas['Instruction']; onClose: () => void }) {
+  const [selected, setSelected] = useState('');
+  const environments = useQuery({ queryKey: ['containers', 'instruction-injection-targets'], queryFn: listAllContainers });
+  const targets = (environments.data ?? []).filter((item) => item.status === 'running' && item.agents?.includes(instruction.agent));
+  const target = targets.find((item) => item.id === selected);
+  return <Dialog title={`注入用户指令 · ${instruction.name}`} onDismiss={onClose} wide className="skill-inject-dialog"><div className="stack">
+    <label className="form-field"><span>目标环境</span><SelectMenu ariaLabel="选择目标环境" value={selected} onChange={setSelected} placeholder="选择环境" searchable options={targets.map((item) => ({ value: item.id, label: item.name, triggerLabel: item.name, searchText: `${item.name} ${item.id}` }))} /></label>
+    <ErrorBanner error={environments.error} />
+    {environments.isPending ? <Loading /> : environments.isSuccess && !targets.length ? <p className="muted">暂无安装 {instruction.agent === 'omp' ? 'OMP' : 'Codex'} 的运行中环境</p> : null}
+    {target ? <InstructionsPanel key={target.id} id={target.id} running agents={target.agents ?? []} lockedInstruction={instruction} /> : null}
+  </div></Dialog>;
 }
