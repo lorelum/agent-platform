@@ -404,12 +404,9 @@ jobs:
           docker network ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker network rm
           docker volume ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker volume rm -f
 
-  # main：受影响镜像一次 build+push（不再先 no-push 再重建，#14）；
-  # tag 双打 main + sha-<short>；本轮未重建的镜像把"直接前驱提交的 sha tag"
-  # 别名为本提交的 sha-<short>（秒级、零构建），保证每个 main commit 都有全量
-  # 不可变 sha tag——release-retag 的输入。来源是前驱的不可变产物而非可变的
-  # :main：前驱 tag 缺失（前驱构建失败/未发布）时 create 非零退出、job 显式失败，
-  # 不静默复用旧镜像。有序性由顶层 concurrency 保证（main 只排队、不取消）。
+  # main：输入变化或直接前驱镜像不可用时从当前 checkout 构建；
+  # 未变化且可解析的前驱镜像按 digest 复用，不回退到更老提交或 :main。
+  # 每个成功 main commit 产出全量 sha tag，供 release-retag 使用。
   push-ghcr:
     name: build & push images (main)
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
@@ -439,10 +436,6 @@ jobs:
         run: |
           echo "IMAGE_REPOSITORY=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
           echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
-          # 别名来源绑定：push 事件的 before = 直接前驱提交，未重建镜像的
-          # sha tag 从它的 sha tag 别名而来，不读可变的 :main
-          BEFORE="${{ github.event.before }}"
-          echo "PARENT_SHORT_SHA=${BEFORE::7}" >> "$GITHUB_ENV"
 
       - name: Log image change decisions
         # filter 判定留痕（#148）：决定"重建还是复用前驱 sha tag"的是 verify 的
@@ -462,11 +455,22 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Select main image builds and sources
+        id: images
+        env:
+          CONTROL_PLANE_CHANGED: ${{ needs.verify.outputs.control-plane }}
+          RESIDENT_CHANGED: ${{ needs.verify.outputs.resident-worker }}
+          CODEX_CHANGED: ${{ needs.verify.outputs.codex-assets }}
+          OMP_CHANGED: ${{ needs.verify.outputs.omp-assets }}
+          GATEWAY_CHANGED: ${{ needs.verify.outputs.llm-gateway-v2 }}
+          PI_CHANGED: ${{ needs.verify.outputs.pi-runtime }}
+        run: bash scripts/ci-main-images.sh "${{ github.event.before }}" "ghcr.io/${IMAGE_REPOSITORY}"
+
       # main 侧 cache-to（#148）：原先只有 cache-from、从不写缓存 → main 构建几乎
       # 每次冷编（镜像内 go build 单步实测 108s），且 PR 读默认分支缓存也读不到东西。
       # 重档用 mode=max：main 是唯一的暖基线来源，导出中间层值得。
       - name: Build and push control-plane
-        if: needs.verify.outputs.control-plane == 'true'
+        if: steps.images.outputs.build-control-plane == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -479,25 +483,14 @@ jobs:
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=control-plane,mode=max' || '' }}
 
       - name: Alias control-plane sha tag (no rebuild)
-        if: needs.verify.outputs.control-plane != 'true'
+        if: steps.images.outputs.build-control-plane == 'false'
         run: |
-          set -euo pipefail
-          if [[ "${PARENT_SHORT_SHA}" == "0000000" ]]; then
-            echo "::error::push has no parent commit; refusing to guess alias source"
-            exit 1
-          fi
-          SRC="ghcr.io/${IMAGE_REPOSITORY}/control-plane:sha-${PARENT_SHORT_SHA}"
-          DST="ghcr.io/${IMAGE_REPOSITORY}/control-plane:sha-${SHORT_SHA}"
-          # 源 digest 留痕：走 alias ＝ 该 commit 复用前驱提交的同名镜像，
-          # 事后可据 digest 核对这个 sha tag 到底指向谁；前驱 tag 缺失时
-          # create 非零退出、job 显式失败（不回退读 :main）
-          SRC_DIGEST=$(docker buildx imagetools inspect "$SRC" \
-            --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || echo unknown)
-          echo ">> alias ${DST} <- ${SRC} (src-digest=${SRC_DIGEST})"
-          docker buildx imagetools create -t "$DST" "$SRC"
+          docker buildx imagetools create \
+            -t "ghcr.io/${IMAGE_REPOSITORY}/control-plane:sha-${SHORT_SHA}" \
+            "${{ steps.images.outputs.source-control-plane }}"
 
       - name: Build and push resident-worker image
-        if: needs.verify.outputs.resident-worker == 'true'
+        if: steps.images.outputs.build-resident-worker == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -510,16 +503,14 @@ jobs:
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=resident-worker,mode=max' || '' }}
 
       - name: Alias resident-worker sha tag (no rebuild)
-        if: needs.verify.outputs.resident-worker != 'true'
+        if: steps.images.outputs.build-resident-worker == 'false'
         run: |
-          set -euo pipefail
-          test "${PARENT_SHORT_SHA}" != "0000000"
           docker buildx imagetools create \
             -t "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${SHORT_SHA}" \
-            "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${PARENT_SHORT_SHA}"
+            "${{ steps.images.outputs.source-resident-worker }}"
 
       - name: Build and push codex-assets image
-        if: needs.verify.outputs.codex-assets == 'true'
+        if: steps.images.outputs.build-codex-assets == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -532,16 +523,14 @@ jobs:
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=codex-assets,mode=max' || '' }}
 
       - name: Alias codex-assets sha tag (no rebuild)
-        if: needs.verify.outputs.codex-assets != 'true'
+        if: steps.images.outputs.build-codex-assets == 'false'
         run: |
-          set -euo pipefail
-          test "${PARENT_SHORT_SHA}" != "0000000"
           docker buildx imagetools create \
             -t "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${SHORT_SHA}" \
-            "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${PARENT_SHORT_SHA}"
+            "${{ steps.images.outputs.source-codex-assets }}"
 
       - name: Build and push omp-assets image
-        if: needs.verify.outputs.omp-assets == 'true'
+        if: steps.images.outputs.build-omp-assets == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -554,16 +543,14 @@ jobs:
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets,mode=max' || '' }}
 
       - name: Alias omp-assets sha tag (no rebuild)
-        if: needs.verify.outputs.omp-assets != 'true'
+        if: steps.images.outputs.build-omp-assets == 'false'
         run: |
-          set -euo pipefail
-          test "${PARENT_SHORT_SHA}" != "0000000"
           docker buildx imagetools create \
             -t "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:sha-${SHORT_SHA}" \
-            "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:sha-${PARENT_SHORT_SHA}"
+            "${{ steps.images.outputs.source-omp-assets }}"
 
       - name: Build and push llm-gateway-v2 image
-        if: needs.verify.outputs.llm-gateway-v2 == 'true'
+        if: steps.images.outputs.build-llm-gateway-v2 == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -576,22 +563,14 @@ jobs:
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=llm-gateway-v2,mode=max' || '' }}
 
       - name: Alias llm-gateway-v2 sha tag (no rebuild)
-        if: needs.verify.outputs.llm-gateway-v2 != 'true'
+        if: steps.images.outputs.build-llm-gateway-v2 == 'false'
         run: |
-          set -euo pipefail
-          if [[ "${PARENT_SHORT_SHA}" == "0000000" ]]; then
-            echo "::error::push has no parent commit; refusing to guess alias source"
-            exit 1
-          fi
-          SRC="ghcr.io/${IMAGE_REPOSITORY}/llm-gateway-v2:sha-${PARENT_SHORT_SHA}"
-          DST="ghcr.io/${IMAGE_REPOSITORY}/llm-gateway-v2:sha-${SHORT_SHA}"
-          SRC_DIGEST=$(docker buildx imagetools inspect "$SRC" \
-            --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || echo unknown)
-          echo ">> alias ${DST} <- ${SRC} (src-digest=${SRC_DIGEST})"
-          docker buildx imagetools create -t "$DST" "$SRC"
+          docker buildx imagetools create \
+            -t "ghcr.io/${IMAGE_REPOSITORY}/llm-gateway-v2:sha-${SHORT_SHA}" \
+            "${{ steps.images.outputs.source-llm-gateway-v2 }}"
 
       - name: Build and push pi-runtime image
-        if: needs.verify.outputs.pi-runtime == 'true'
+        if: steps.images.outputs.build-pi-runtime == 'true'
         uses: docker/build-push-action@v7
         with:
           context: agents/pi/execution
@@ -604,19 +583,11 @@ jobs:
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=pi-runtime,mode=max' || '' }}
 
       - name: Alias pi-runtime sha tag (no rebuild)
-        if: needs.verify.outputs.pi-runtime != 'true'
+        if: steps.images.outputs.build-pi-runtime == 'false'
         run: |
-          set -euo pipefail
-          if [[ "${PARENT_SHORT_SHA}" == "0000000" ]]; then
-            echo "::error::push has no parent commit; refusing to guess alias source"
-            exit 1
-          fi
-          SRC="ghcr.io/${IMAGE_REPOSITORY}/pi-runtime:sha-${PARENT_SHORT_SHA}"
-          DST="ghcr.io/${IMAGE_REPOSITORY}/pi-runtime:sha-${SHORT_SHA}"
-          SRC_DIGEST=$(docker buildx imagetools inspect "$SRC" \
-            --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || echo unknown)
-          echo ">> alias ${DST} <- ${SRC} (src-digest=${SRC_DIGEST})"
-          docker buildx imagetools create -t "$DST" "$SRC"
+          docker buildx imagetools create \
+            -t "ghcr.io/${IMAGE_REPOSITORY}/pi-runtime:sha-${SHORT_SHA}" \
+            "${{ steps.images.outputs.source-pi-runtime }}"
 
       - name: Smoke published resident composition
         timeout-minutes: 10
