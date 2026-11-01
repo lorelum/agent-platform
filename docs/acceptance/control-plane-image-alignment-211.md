@@ -5,7 +5,7 @@
 ## 当前验收方法
 
 - 以最终构建镜像运行 `CONTROL_PLANE_TEST_IMAGE=<本地镜像> go test ./deploy/platform -run TestControlPlaneImage -v`，核对静态入口、非 root、CA、gh 固定版本、实际 tmpfs 校验及 SQLite 启动/重启。distroless 不使用 `docker exec sh` 验证。
-- 无挂载和独立数据卷两种场景分别检查 SQLite/WAL/SHM 所有权与完整性；测试将专用 Kubernetes fixture 编译为目标镜像架构的静态 Linux 程序，在同一镜像的临时容器中运行，并与 CP 共享网络命名空间。CP 通过回环地址访问 fixture，不依赖宿主机网关或 `host.docker.internal`，适用于 Rootless Docker 和 Docker Desktop；测试不连接真实集群，不修改生产镜像或启动失败关闭保护。
+- 无挂载和独立数据卷两种场景分别检查 SQLite/WAL/SHM 所有权与完整性；镜像测试只连接本地 fixture，不是集群验收。
 - 在获准发布窗口核对 GitOps 与实际 Pod 的 imageID、安全上下文、PVC、ServiceAccount、Recreate 和单写者；分别验证 `/healthz`、`/readyz`、认证 IPC、实际授权与原生交互。
 - 发布遵循 merge → main CI → 不可复用 tag → release-retag → infra-gitops bump → Flux；镜像回退不删除 PVC，schema/Secret 兼容性单独确认。不切到宿主 CP。
 
