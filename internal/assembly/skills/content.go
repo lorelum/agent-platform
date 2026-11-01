@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	MaxCompressed      = 640 * 1024
+	MaxCompressed      = 2 * 1024 * 1024
 	MaxExpanded        = 8 * 1024 * 1024
 	MaxFiles           = 1024
 	MaxFile            = 2 * 1024 * 1024
@@ -34,6 +34,18 @@ const (
 )
 
 var ErrLimit = errors.New("skills content or transport limit exceeded")
+
+type LimitError struct {
+	Resource string
+	Actual   int
+	Maximum  int
+}
+
+func (e *LimitError) Error() string {
+	return fmt.Sprintf("skills %s limit exceeded: %d > %d", e.Resource, e.Actual, e.Maximum)
+}
+
+func (e *LimitError) Unwrap() error { return ErrLimit }
 
 var directoryPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 
@@ -103,7 +115,7 @@ func validPath(s string) bool {
 }
 func ValidateFiles(files []File) error {
 	if len(files) > MaxFiles {
-		return fmt.Errorf("more than %d files: %w", MaxFiles, ErrLimit)
+		return &LimitError{Resource: "file count", Actual: len(files), Maximum: MaxFiles}
 	}
 	seen := map[string]bool{}
 	total := 0
@@ -113,8 +125,11 @@ func ValidateFiles(files []File) error {
 		}
 		seen[f.Path] = true
 		total += len(f.Data)
-		if len(f.Data) > MaxFile || total > MaxExpanded {
-			return fmt.Errorf("file content exceeds limit: %w", ErrLimit)
+		if len(f.Data) > MaxFile {
+			return &LimitError{Resource: "single-file bytes", Actual: len(f.Data), Maximum: MaxFile}
+		}
+		if total > MaxExpanded {
+			return &LimitError{Resource: "expanded content bytes", Actual: total, Maximum: MaxExpanded}
 		}
 	}
 	for name := range seen {
@@ -152,15 +167,18 @@ func Pack(contents []Content) (string, string, error) {
 			total += len(f.Data)
 		}
 	}
-	if total > MaxExpanded || entries > MaxFiles {
-		return "", "", fmt.Errorf("injection exceeds expanded limit: %w", ErrLimit)
+	if entries > MaxFiles {
+		return "", "", &LimitError{Resource: "file count", Actual: entries, Maximum: MaxFiles}
+	}
+	if total > MaxExpanded {
+		return "", "", &LimitError{Resource: "expanded content bytes", Actual: total, Maximum: MaxExpanded}
 	}
 	raw, err := json.Marshal(contents)
 	if err != nil {
 		return "", "", err
 	}
 	if len(raw) > MaxExpanded {
-		return "", "", fmt.Errorf("decompressed manifest exceeds 8 MiB: %w", ErrLimit)
+		return "", "", &LimitError{Resource: "manifest bytes", Actual: len(raw), Maximum: MaxExpanded}
 	}
 	var b bytes.Buffer
 	gz := gzip.NewWriter(&b)
@@ -171,7 +189,7 @@ func Pack(contents []Content) (string, string, error) {
 		return "", "", err
 	}
 	if b.Len() > MaxCompressed {
-		return "", "", fmt.Errorf("injection exceeds 640 KiB compressed limit: %w", ErrLimit)
+		return "", "", &LimitError{Resource: "compressed package bytes", Actual: b.Len(), Maximum: MaxCompressed}
 	}
 	return base64.StdEncoding.EncodeToString(b.Bytes()), Hash(raw), nil
 }
@@ -249,7 +267,7 @@ func subtree(files []File, root string) []File {
 }
 func validateImport(files []File) error {
 	if len(files) > MaxArchiveEntries {
-		return fmt.Errorf("too many import files: %w", ErrLimit)
+		return &LimitError{Resource: "import file count", Actual: len(files), Maximum: MaxArchiveEntries}
 	}
 	total := 0
 	seen := map[string]bool{}
@@ -259,8 +277,11 @@ func validateImport(files []File) error {
 		}
 		seen[f.Path] = true
 		total += len(f.Data)
-		if len(f.Data) > MaxFile || total > MaxArchiveExpanded {
-			return fmt.Errorf("import expanded limit exceeded: %w", ErrLimit)
+		if len(f.Data) > MaxFile {
+			return &LimitError{Resource: "single-file bytes", Actual: len(f.Data), Maximum: MaxFile}
+		}
+		if total > MaxArchiveExpanded {
+			return &LimitError{Resource: "import expanded bytes", Actual: total, Maximum: MaxArchiveExpanded}
 		}
 	}
 	for name := range seen {
@@ -353,7 +374,7 @@ func (s *Service) Resolve(ctx context.Context, id string) (SkillSnapshot, error)
 
 func ReadArchive(data []byte, format string) ([]File, error) {
 	if len(data) > MaxUpload {
-		return nil, ErrLimit
+		return nil, &LimitError{Resource: "upload bytes", Actual: len(data), Maximum: MaxUpload}
 	}
 	files := []File{}
 	paths := map[string]bool{}
@@ -366,7 +387,7 @@ func ReadArchive(data []byte, format string) ([]File, error) {
 		}
 		paths[name] = true
 		if count > MaxArchiveEntries {
-			return ErrLimit
+			return &LimitError{Resource: "archive entry count", Actual: count, Maximum: MaxArchiveEntries}
 		}
 		if dir {
 			return nil
@@ -376,8 +397,11 @@ func ReadArchive(data []byte, format string) ([]File, error) {
 			return err
 		}
 		total += len(body)
-		if len(body) > MaxFile || total > MaxArchiveExpanded {
-			return ErrLimit
+		if len(body) > MaxFile {
+			return &LimitError{Resource: "single-file bytes", Actual: len(body), Maximum: MaxFile}
+		}
+		if total > MaxArchiveExpanded {
+			return &LimitError{Resource: "archive expanded bytes", Actual: total, Maximum: MaxArchiveExpanded}
 		}
 		files = append(files, File{Path: name, Mode: mode, Data: body})
 		return nil

@@ -9,7 +9,7 @@
  * - tcp（部署态 :4600）：hello 首帧鉴权（token 投影文件每次握手重读），
  *   单活跃连接——新认证成功才接管 active 并驱逐旧连接，仅认证成功可驱逐。
  *
- * 安全底线（未认证防线）：非 hello 帧即断、hello deadline、1MB 增量帧上限
+ * 安全底线（未认证防线）：非 hello 帧即断、hello deadline、4 MiB 增量帧上限
  * （字节层生效，不是整行组装后的检查）；认证失败不得影响在途 active 连接。
  *
  * 纪律：任何 console.log 都会污染 stdout（stdio 模式即 IPC 通道）——日志走 stderr。
@@ -19,8 +19,8 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import net from 'node:net';
 import type { Readable, Writable } from 'node:stream';
 
-export const PROTOCOL_VERSION = 2;
-export const MAX_FRAME_BYTES = 1024 * 1024;
+export const PROTOCOL_VERSION = 3;
+export const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_HELLO_DEADLINE_MS = 10_000;
 
 // JSON-RPC 错误码（与 worker-ops.schema.json / internal/adapters/workerops 对齐）

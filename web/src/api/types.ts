@@ -2714,7 +2714,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 创建用确认；压缩640KiB、解压8MiB/1024文件及最终1MiB IPC帧约束 */
+            /** @description 创建用确认；压缩2MiB、解压8MiB/1024文件及最终4MiB IPC帧约束 */
             200: {
                 headers: {
                     [name: string]: unknown;

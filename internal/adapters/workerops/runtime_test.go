@@ -147,7 +147,7 @@ func TestAutorestart(t *testing.T) {
 // supervisor 退避重启后通道恢复（review F3 的 stdio 路径）。
 func TestOversizedFrameRestarts(t *testing.T) {
 	rt := startTestRuntime(t)
-	big := strings.Repeat("x", 1100*1024) // >1MB 帧
+	big := strings.Repeat("x", MaxFrameBytes+1024)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if _, err := rt.Call(ctx, "ping", map[string]any{"pad": big}); err == nil {

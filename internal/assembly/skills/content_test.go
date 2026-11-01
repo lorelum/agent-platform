@@ -5,8 +5,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"math/rand/v2"
 	"path/filepath"
 	"testing"
 
@@ -88,6 +91,39 @@ func TestCurrentContentIdentityAndConfirmation(t *testing.T) {
 	pick.Directory = "renamed"
 	if _, err = hub.Import(ctx, files, Source{Kind: "upload"}, []Selection{pick}); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("immutable directory changed: %v", err)
+	}
+}
+
+func TestPackLargeTemplatePreservesContent(t *testing.T) {
+	data := make([]byte, 1024*1024+65536)
+	_, _ = rand.NewChaCha8([32]byte{1}).Read(data)
+	contents := []Content{{Directory: "demo", Files: []File{{Path: "SKILL.md", Mode: 0644, Data: data}}}}
+	packed, digest, err := Pack(contents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ValidateSkillsFrame(SkillsRequest{Package: packed, Digest: digest, Remove: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	compressed, err := base64.StdEncoding.DecodeString(packed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(compressed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	raw, err := io.ReadAll(gz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded []Content
+	if err = json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded) != 1 || len(decoded[0].Files) != 1 || !bytes.Equal(decoded[0].Files[0].Data, data) || Hash(raw) != digest {
+		t.Fatal("large package lost content or digest identity")
 	}
 }
 func TestImportAcceptsGitHubPAXArchive(t *testing.T) {

@@ -3,7 +3,6 @@ package skills
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 )
 
 type SkillReceipt struct {
@@ -28,14 +27,14 @@ type SkillsResult struct {
 	Receipt *SkillReceipt   `json:"receipt"`
 }
 
-// ValidateSkillsFrame uses a maximum-width RPC id, leaving the public frame contract unchanged.
+// ValidateSkillsFrame includes a maximum-width RPC id and the trailing newline.
 func ValidateSkillsFrame(req SkillsRequest) error {
 	raw, err := json.Marshal(map[string]any{"id": int64(9223372036854775807), "method": "skills/apply", "params": req})
 	if err != nil {
 		return err
 	}
-	if len(raw)+1 >= 1024*1024 {
-		return fmt.Errorf("skills request exceeds IPC frame: %w", ErrLimit)
+	if len(raw)+1 >= 4*1024*1024 {
+		return &LimitError{Resource: "IPC frame bytes", Actual: len(raw) + 1, Maximum: 4*1024*1024 - 1}
 	}
 	return nil
 }

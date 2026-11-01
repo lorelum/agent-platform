@@ -8,7 +8,8 @@ import (
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
-	"math/rand"
+	"math/rand/v2"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -95,7 +96,7 @@ func TestSkillsHTTPOversizedFileIsNotContainerQuota(t *testing.T) {
 	if err = json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if response.Code != 413 || body.Error.Code != "SKILLS_LIMIT_EXCEEDED" || body.Error.Message != "skills content or request exceeds size or file-count limits" {
+	if response.Code != 413 || body.Error.Code != "SKILLS_LIMIT_EXCEEDED" || !strings.Contains(body.Error.Message, strconv.Itoa(skills.MaxFile+1)) || !strings.Contains(body.Error.Message, strconv.Itoa(skills.MaxFile)) {
 		t.Fatalf("wrong skills size error: %d %s", response.Code, response.Body.String())
 	}
 	if status, code, message := classifyAPIError(apperr.ErrLimit); status != 409 || code != "CONFLICT" || message != "container limit reached" {
@@ -105,8 +106,8 @@ func TestSkillsHTTPOversizedFileIsNotContainerQuota(t *testing.T) {
 
 func TestSkillsLimitErrorsStayDistinctFromContainerQuota(t *testing.T) {
 	random := make([]byte, skills.MaxCompressed+65536)
-	_, _ = rand.New(rand.NewSource(1)).Read(random)
-	_, _, compressedErr := skills.Pack([]skills.Content{{Directory: "demo", Files: []skills.File{{Path: "SKILL.md", Mode: 0644, Data: random}}}})
+	_, _ = rand.NewChaCha8([32]byte{1}).Read(random)
+	_, _, compressedErr := skills.Pack([]skills.Content{{Directory: "demo", Files: []skills.File{{Path: "SKILL.md", Mode: 0644, Data: random[:len(random)/2]}, {Path: "data.bin", Mode: 0644, Data: random[len(random)/2:]}}}})
 	files := make([]skills.File, 5)
 	for i := range files {
 		files[i] = skills.File{Path: fmt.Sprintf("file-%d", i), Mode: 0644, Data: make([]byte, skills.MaxFile)}
@@ -117,15 +118,19 @@ func TestSkillsLimitErrorsStayDistinctFromContainerQuota(t *testing.T) {
 		"expanded":    skills.ValidateFiles(files),
 		"compressed":  compressedErr,
 		"archive":     archiveErr,
-		"frame":       skills.ValidateSkillsFrame(skills.SkillsRequest{Remove: []string{strings.Repeat("x", 1<<20)}}),
+		"frame":       skills.ValidateSkillsFrame(skills.SkillsRequest{Remove: []string{strings.Repeat("x", 4<<20)}}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if !errors.Is(err, skills.ErrLimit) || errors.Is(err, apperr.ErrLimit) {
 				t.Fatalf("wrong limit type: %v", err)
 			}
 			status, code, message := classifyAPIError(fmt.Errorf("private detail must not escape: %w", err))
-			if status != 413 || code != "SKILLS_LIMIT_EXCEEDED" || message != "skills content or request exceeds size or file-count limits" {
+			if status != 413 || code != "SKILLS_LIMIT_EXCEEDED" || strings.Contains(message, "private detail") {
 				t.Fatalf("wrong limit mapping: %d %s %s", status, code, message)
+			}
+			var limit *skills.LimitError
+			if errors.As(err, &limit) && (!strings.Contains(message, limit.Resource) || !strings.Contains(message, strconv.Itoa(limit.Actual)) || !strings.Contains(message, strconv.Itoa(limit.Maximum))) {
+				t.Fatalf("limit detail lost: %s", message)
 			}
 		})
 	}

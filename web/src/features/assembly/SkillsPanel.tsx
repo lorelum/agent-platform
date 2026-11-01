@@ -8,7 +8,7 @@ import './skills.css';
 
 type Preview = Schemas['SkillsPreview'];
 function label(value: string) {
-  if (value === 'replace') return '替换';
+  if (value === 'replace') return '写入/覆盖';
   if (value === 'remove') return '移除';
   return statusLabel(value);
 }
@@ -55,8 +55,8 @@ export function SkillsPanel({ id, running, lockedTemplate }: { id: string; runni
     {state.data?.directories.length ? <details className="skill-results"><summary>管理范围 · {state.data.directories.length} 个目录</summary><div className="skill-members">{state.data.directories.map((directory) => <code className="badge" key={directory}>{directory}</code>)}</div></details> : null}
 
     {preview ? <Dialog title="确认注入" onDismiss={() => setPreview(null)} dismissDisabled={busy}><div className="stack">
-      <p>将覆盖同名 skill 的本地修改，并移除下列未选中的 skill。</p>
-      <div className="skill-change-grid"><div><h4>替换 · {preview.replace.length}</h4><ul>{preview.replace.map((directory) => <li key={directory}><code>{directory}</code></li>)}</ul></div><div><h4>移除 · {preview.remove.length}</h4><ul>{preview.remove.map((directory) => <li key={directory}><code>{directory}</code></li>)}</ul></div></div>
+      <p>将写入所选 Skill；已有同名目录时会整体替换，包括本地修改。下列未选中的平台受管目录将被移除。</p>
+      <div className="skill-change-grid"><div><h4>写入/覆盖 · {preview.replace.length}</h4><ul>{preview.replace.map((directory) => <li key={directory}><code>{directory}</code></li>)}</ul></div><div><h4>移除 · {preview.remove.length}</h4><ul>{preview.remove.map((directory) => <li key={directory}><code>{directory}</code></li>)}</ul></div></div>
       {preview.reload ? <p>同时重载相关 Agent 的全部未归档主会话，会中断当前任务。</p> : null}
       <div className="skill-actions"><button className="btn" disabled={busy} onClick={() => setPreview(null)}>取消</button><button className="btn btn-danger" disabled={busy} onClick={async () => {
         setBusy(true); setError(null); setUncertain(false);
