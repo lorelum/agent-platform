@@ -9,3 +9,59 @@
 .github-config-table .table-actions > .row {
   flex-wrap: nowrap;
 }
+
+.github-auth-details {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.github-device-code {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 18px;
+  border: 1px solid color-mix(in srgb, var(--info) 25%, var(--border));
+  border-radius: 12px;
+  background: var(--info-bg);
+}
+
+.github-device-code > .field-label {
+  margin: 0;
+}
+
+.github-device-code-value {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 100%;
+}
+
+.github-device-code-value > .mono {
+  min-width: 0;
+  font-size: 26px;
+  line-height: 1.3;
+  letter-spacing: 0.12em;
+  overflow-wrap: anywhere;
+}
+
+.github-verification-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  color: var(--info);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.github-verification-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.github-verification-link > svg {
+  flex-shrink: 0;
+}

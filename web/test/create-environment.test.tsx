@@ -1,0 +1,117 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { createMemoryRouter, RouterProvider, type RouterProviderProps } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { setTimeout as delay } from 'node:timers/promises';
+import type * as UI from '../src/shared/ui';
+import CreateEnvironment from '../src/features/environments/CreateEnvironment';
+
+vi.mock('../src/shared/ui', async (importOriginal) => ({
+  ...await importOriginal<typeof UI>(),
+  SelectMenu: ({ ariaLabel, value, onChange, disabled, options }: {
+    ariaLabel: string; value: string; onChange: (value: string) => void; disabled?: boolean;
+    options: Array<{ value: string; label: string }>;
+  }) => <select aria-label={ariaLabel} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
+    <option value="">Select</option>
+    {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+  </select>,
+}));
+
+let host: HTMLDivElement;
+let root: Root;
+let client: QueryClient;
+let router: RouterProviderProps['router'];
+let submissions: Array<{ key: string | null; body: string }>;
+const config = { id: 'github-000000000001', name: 'Shared', login: 'fixture-account', accountId: 123,
+  secretName: 'github-000000000001-oauth', credentialAvailable: true, workers: [] };
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData(['resident-candidate'], { base: { repository: 'base', tag: 'candidate' }, agents: { codex: { repository: 'codex', tag: 'candidate' } }, ghVersion: '2.97.0' });
+  client.setQueryData(['github-configs'], { items: [config], ghVersion: '2.97.0' });
+  client.setQueryData(['omp', 'configs'], []);
+  client.setQueryData(['catalog', 'profiles', 'codex'], [{ id: 'profile-live', name: 'Live', framework: 'codex', upstreamAlias: 'live' }]);
+  client.setQueryData(['gateway', 'upstreams'], { groups: [], activeAlias: 'live' });
+  client.setQueryData(['skill-templates'], { items: [] });
+  submissions = [];
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === '/v1/containers' && init?.method === 'POST') {
+      const submitted = { key: new Headers(init.headers).get('Idempotency-Key'), body: String(init.body) };
+      submissions.push(submitted);
+      if (submissions.length === 1) throw new TypeError('accepted, but response lost');
+      if (submitted.key !== submissions[0].key || submitted.body !== submissions[0].body)
+        return Response.json({ error: { code: 'CONFLICT', message: 'idempotency key reused' } }, { status: 409 });
+      return Response.json({ containerId: 'ctr-accepted', status: 'creating' }, { status: 202 });
+    }
+    throw Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`);
+  }));
+  router = createMemoryRouter([
+    { path: '/environments/new', element: <CreateEnvironment /> },
+    { path: '/environments/ctr-accepted', element: <div>Accepted environment</div> },
+  ], { initialEntries: ['/environments/new'] });
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount()); router.dispose(); client.clear(); host.remove();
+  vi.restoreAllMocks(); vi.unstubAllGlobals();
+});
+async function flush() { await act(async () => { await delay(15); }); }
+function submitButton() {
+  const button = host.querySelector<HTMLButtonElement>('.env-create button.btn-primary');
+  if (!button) throw Error('Missing create/retry button');
+  return button;
+}
+async function changeName(value: string) {
+  const input = host.querySelector<HTMLInputElement>('input[required]');
+  if (!input) throw Error('Missing environment name');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+async function fillValidRequest() {
+  await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>));
+  await changeName('Original environment');
+  const omp = host.querySelector<HTMLInputElement>('.env-agent-option:nth-child(2) input');
+  if (!omp) throw Error('Missing OMP choice');
+  await act(async () => omp.click());
+  for (const [label, value] of [['Codex 模型目录', 'profile-live'], ['GitHub 授权', config.id]]) {
+    const select = host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`);
+    if (!select) throw Error(`Missing ${label}`);
+    await act(async () => { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })); });
+  }
+}
+async function changeDependencies() {
+  await act(async () => {
+    client.setQueryData(['gateway', 'upstreams'], { groups: [], activeAlias: 'other' });
+    client.setQueryData(['github-configs'], { items: [{ ...config, credentialAvailable: false }], ghVersion: '2.97.0' });
+  });
+  await flush();
+}
+
+it('replays the accepted snapshot after response loss despite changed dependencies and form edits', async () => {
+  await fillValidRequest();
+  expect(submitButton().disabled).toBe(false);
+  await act(async () => submitButton().click()); await flush();
+  await changeDependencies();
+  await changeName('Edited after submission');
+  expect(submitButton().disabled).toBe(false);
+  await act(async () => submitButton().click()); await flush();
+  expect(submissions).toHaveLength(2);
+  expect(submissions[1]).toEqual(submissions[0]);
+  expect(JSON.parse(submissions[1].body)).toMatchObject({ name: 'Original environment', catalogProfileId: 'profile-live', githubConfigId: config.id });
+  expect(router.state.location.pathname).toBe('/environments/ctr-accepted');
+});
+
+it('still blocks a new request when its selected upstream and authorization are no longer available', async () => {
+  await fillValidRequest();
+  expect(submitButton().disabled).toBe(false);
+  await changeDependencies();
+  expect(submitButton().disabled).toBe(true);
+  await act(async () => submitButton().click());
+  expect(submissions).toEqual([]);
+});

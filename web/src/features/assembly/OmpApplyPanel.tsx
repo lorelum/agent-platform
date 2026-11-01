@@ -106,9 +106,7 @@ export function OmpApplyPanel({
           <Field label="快照版本">{detail.omp.version}</Field>
           <Field label="应用时间">{new Date(detail.omp.appliedAt).toLocaleString()}</Field>
         </div>
-      ) : (
-        <p className="muted">尚无应用快照。</p>
-      )}
+      ) : null}
 
       <div className="env-apply-result">
         <div className="env-stage-grid">

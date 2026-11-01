@@ -1,64 +1,31 @@
-# ADR 0010: 上游预置组与 profile 的引用式绑定——全局单上游、凭据不出 Secret
+# ADR 0010: 目录引用与协议默认上游分权
 
-- **状态**：Accepted（方案经 Issue #144 对齐结论定稿，实现随 #146 PR 合入）
-- **日期**：2026-09-17
-- **决策者**：jianghan（Issue #144：全局单上游 / 引用而非拥有 / 禁用纯「profile 直持 baseURL」三选一拍板；Issue #146：v2 粒度拍板——不再按层拆 issue）
-- **关联**：Issue #144（对齐结论与延迟矩阵）、Issue #146（v2 实现与验收）、ADR 0003（网关数据面/管理面与 Secret 热载边界）、ADR 0004（网关直连 HTTPS 上游与 443 出向）、`internal/gateway/secretsource.go`、`internal/k8s/upstream.go`、`openapi/openapi.yaml`、`openapi/gateway.yaml`、`deploy/baseline/manifests/llm-gateway-secrets.yaml.example`
+- **状态**：Accepted
 
-## 背景
+## 背景与约束
 
-### 问题
+模型目录描述“客户端可选择什么”，默认上游决定“某协议的请求实际发往哪里”。两者都会引用预置组，却不应拥有同一份路由状态，否则保存目录就可能意外切换所有调用者的出口。
 
-数据面三层是 **framework 客户端（codex / pi / opencode）→ 网关（OpenAI 协议透明代理，零 framework 逻辑）→ 唯一上游**：上游凭据（baseURL + key）只存网关 Secret，客户端 provider 指向网关。这带来两个错配：
+网关是凭据与协议槽的所有者，CP 只保存目录引用。组名不能被当作当前活跃事实：外部 Secret 修改、重复凭据和组改名都可能使一个持久 active 标记失真。
 
-1. **模型目录是 per-framework 资源，上游却是全局资源**。`CatalogProfile` 只有 `id/framework/name/data`，零上游引用；而模型名单实为上游专属（deepseek 只在中转站、gpt 只在直连）。控制台的「获取上游模型」恒取**当前**全局上游，编辑某个 profile 时看到的可能是另一个上游的名单；编辑页绑定错模型后，激活成功但运行时 404。
-2. **换上游只能命令行**。控制台此前无上游写入口（#137 限定只读），切换靠 `kubectl patch` Secret；且"这个 profile 属于哪个上游"没有任何机器可读的表达。
+## 设计
 
-同时有一个必须先排除的方案：**让 profile 直接持有 baseURL/key**。
+目录配置的 `upstreamAlias` 是可空预置组引用，不拥有 baseURL/key，也不决定数据面路由。网关按请求协议使用该协议唯一默认槽，不按 worker、目录或模型选路；三个协议槽见 [ADR 0022](./0022-client-neutral-gateway.md)。
 
-### 约束与决策驱动
+选择组、保存目录和显式应用目录是不同操作。上游切换影响该协议后续请求，不自动改 worker 配置；目录应用不切换上游。组按当前值匹配：恰好一个组匹配才返回 activeAlias，无匹配或重复匹配为 null，不保存“上次激活”标记。
 
-- **profile 直持凭据是写权限放错层**：在某个 profile 里改 baseURL，实际效果是**全局切换**（网关只有一个生效槽），会把其它 framework 的 worker 一起切走；且 N 份 profile 副本必然漂移。
-- **密钥红线**：key 只能存在于集群 Secret；任何"经过控制面内存再写回 Secret"的拷贝路径都会让 key 进入 CP 进程与 K8s API 请求体（#144 明确否决）。
-- **网关内核零改动**：ADR 0003 的快照/watch/代理语义已验证；上游选择属**管理面**职责，不应侵入数据面内核。
-- **延迟矩阵**（#144 结论 5）：上游切换 = 网关全局、Secret watch 秒级热生效、影响全部 worker 的下一次请求；catalog 激活 = per-container、startup-only、pod 重建 30s+。二者是两步，编排上先切上游后激活目录。
-- 迁移必须**零回填**、无兼容期：`upstream_alias` 纯新增可空列，存量 profile 由操作者手动补关联。
+凭据持久化只在网关 Secret；组写入和激活通过网关管理面，CP 不直接改网关 Secret。CP 可按需转发写入值，但不落库、不回显、不记日志；模型读取通过网关管理 API，不由 CP 直读上游 key。自助维护见 [ADR 0011](./0011-preset-upstream-group-self-service.md)，写确认见 [ADR 0019](./0019-gateway-persist-first.md)。
 
-## 决策
+## 替代方案与取舍
 
-**1. 维持全局单上游。** 网关同一时刻只有一个生效槽；per-container 上游路由（按容器分发到不同上游）形态大且无当前需求，真需要时另立 ADR。
+- **目录或 worker 决定上游**：支持细分路由，但引入另一套请求身份和映射，超出当前按协议服务的边界。
+- **持久保存 activeAlias**：回读简单，却会在外部写和重复组下产生双真源。
+- **目录只引用，协议槽保存值，唯一匹配推导标识**：采用。允许显式配置与显式激活分离，代价是匹配不唯一时只能诚实返回 null。
 
-**2. 绑定 = 引用而非拥有。** `CatalogProfile` 新增可空字段 `upstreamAlias`（`null` = 未关联），只是**引用**一个预置上游组的名字；baseURL/key 仍然只存在于网关 Secret：
+## 理由与风险
 
-- 生效槽保持 `upstream-base-url` / `upstream-api-key` 两键不变（网关内核零改动）；
-- 新增**可选**预置组键 `upstream-<alias>-base-url` / `upstream-<alias>-api-key`，由集群侧维护，`alias` 匹配 `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`；
-- **切换走网关管理面**：`POST /admin/upstreams/{alias}/activate` 只接受别名，网关在进程内把预置组两键拷入生效槽——key 全程不出 Secret 语义边界（不进控制面内存、不进日志、不回显）；复用既有 `Store.Apply`（generation 递增 / 幂等 / 异步写回 Secret）。控制面只暴露 `POST /v1/gateway/upstreams/{alias}/activate` 转发别名；
-- 手输 baseURL+key 的 `PUT /v1/gateway/config` 保留为手动切换路径（与 alias 激活并列，不是替代关系）。
+引用将目录标注与全协议调用权限分开，避免编辑目录意外全局换出口。生效槽保存值而非组引用，因此编辑/删除组不自动改变运行槽；轮换后需要显式激活受影响协议。模型发现不是推理兼容性证明。
 
-**3. 当前生效组由取值判定，不新增状态。** `GET /v1/gateway/upstreams` 返回预置组别名列表与 `activeAlias`：生效槽取值与恰好一个预置组完全一致时返回该组；无匹配（例如手工 PUT 之后）、多匹配或无快照均为 `null`。不持久化"上次激活的别名"，因此进程重启、Secret 外部 patch、手工切换都自动一致。
+## 运行后果
 
-**4. alias 只影响读与标注，不参与激活链。** 已注入容器的 catalog 仍是 ConfigMap 快照；切换上游不改其内容，模型差异在请求时才暴露。UI 因此把两者呈现为「两步各自生效」。
-
-**5. 取数按 alias 分流。** `GET /v1/catalog/upstream-models?alias=` 用预置组凭据拉名单（缺省仍为当前生效上游）；控制面直读 Secret（既有做法）以获取凭据与列出别名，凭据只进请求头。
-
-## 后果
-
-**正面**
-
-- 「这个 profile 属于哪个上游」成为机器可读字段：控制台列表可标注命中/未命中当前生效组，编辑页与激活软校验按同一 alias 取数，消除"看到错名单"与"激活后 404"两个痛点。
-- key 的流转面没有扩大：新增路径只有「Secret → 网关进程 → Secret」的组内拷贝，控制面从头到尾只见到别名。
-- 网关内核（快照 / watch / 代理）与 catalog 激活链零改动，回归面集中在管理面与 CP。
-
-**代价与约束**
-
-- Secret 键命名规则在两侧各有一份实现（`internal/gateway` 与 `internal/k8s` 的常量，后者以注释声明与前者同语义）——与既有生效槽键的现状一致，靠两侧测试钉住；副作用是新增预置组需要集群侧操作（非控制台自助）。
-- `activeAlias` 依赖"生效槽取值等于预置组取值"的比对：若同一 baseURL+key 被两个别名同时定义，返回 `null`，不按字典序猜测；手工 PUT 写入手工值时无匹配组（`null`），这是刻意的语义（不是"上次激活过谁"）。
-- 预置组不是凭据的独立副本：**轮换 key = 预置组与生效槽都要改**（生效槽可再次 activate 完成同步）。这是"唯一生效槽"设计的必然代价，换来的是数据面读取路径零分叉。
-- 迁移新增可空列、零回填；存量 profile 未关联期间行为与 v1 完全一致（UI 回落到「当前全局上游」）。
-
-## 被否决的方案
-
-- **profile 直持 baseURL/key（纯 B 形态）**：写权限放错层（在 profile 里改 baseURL 实为全局切换，会连带切走其它 framework 的 worker），且 N 份凭据副本必然漂移、key 进入控制面与数据库。仅保留其"一页编辑"的交互直觉，用聚合呈现（profile 页展示关联上游 + 跳转上游编辑区）满足，不合并所有权。
-- **per-container 上游路由**：网关按容器分发到不同上游，形态大、无需求；且与"framework 客户端不感知真实上游"的既有边界冲突。
-- **控制面 patch Secret 完成切换**：key 会经过 CP 内存与 K8s API 请求体，直接违反密钥红线。
-- **预置组多生效槽并存**（每个 alias 一个生效槽，客户端指定）：等于把上游选择下推到客户端，与"客户端零上游感知"及 ADR 0003 的代理边界冲突。
+修改组 key 不会自动轮换已激活槽，操作者须显式激活；删除组也不能被当作撤销数据面权限。若需要按 worker 或模型路由，应先定义调用身份、授权及匹配语义，不在目录引用中暗藏路由规则。

@@ -13,7 +13,7 @@ import (
 func TestGitHubSelectionPinnedWithWorkerAndDeletionGuard(t *testing.T) {
 	ctx := context.Background()
 	store := openTestStore(t)
-	profile := connections.GitHubConfig{ID: "github-000000000001", Name: "shared", AccountID: 123, Login: "fixture", SecretName: "github-000000000001-pat"}
+	profile := connections.GitHubConfig{ID: "github-000000000001", Name: "shared", AccountID: 123, Login: "fixture", SecretName: "github-000000000001-oauth"}
 	if err := store.CreateGitHubConfig(ctx, profile); err != nil {
 		t.Fatal(err)
 	}
@@ -50,13 +50,7 @@ func TestGitHubSelectionPinnedWithWorkerAndDeletionGuard(t *testing.T) {
 	if err = store.DeleteGitHubConfig(ctx, profile.ID); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatal("remaining reference did not guard deletion")
 	}
-	if err = store.SetContainerStatus(ctx, "ctr-second", "running"); err != nil {
-		t.Fatal(err)
-	}
-	if err = store.SelectGitHubConfig(ctx, "ctr-second", "", 99); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatal("stale revision changed selection")
-	}
-	if err = store.SelectGitHubConfig(ctx, "ctr-second", "", 0); err != nil {
+	if err = store.DeleteContainer(ctx, "ctr-second"); err != nil {
 		t.Fatal(err)
 	}
 	if err = store.DeleteGitHubConfig(ctx, profile.ID); err != nil {

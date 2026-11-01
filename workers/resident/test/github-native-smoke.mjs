@@ -93,11 +93,11 @@ try {
    const probe = `${stage}-${provider}`;
    await client.sendMessage(id, `PROBE338:${probe}`); const result = await client.waitForFinish(id, 45_000);
    assert.equal(result.status, 'idle', `${provider} native turn failed`);
-   assert.ok(observations.get(probe)?.includes(stage === 'before' ? 'github338-second' : 'github338-native-rotated'), `${provider} tool did not use current PAT: ${observations.get(probe) ?? 'no tool output'}`);
+   assert.ok(observations.get(probe)?.includes(stage === 'before' ? 'github338-second' : 'github338-native-rotated'), `${provider} tool did not use current credential: ${observations.get(probe) ?? 'no tool output'}`);
   }
  }
  assert.equal(execFileSync('supervisorctl', ['-c', '/etc/supervisor/supervisord.conf', 'pid', 'paseo-daemon'], { encoding: 'utf8' }).trim(), daemonPid, 'rotation restarted shared Paseo');
- console.log('PASS: real Paseo Codex auto/workspace-write and OMP shell tools execute fixed gh + native Git protocol, same native sessions adopt atomic PAT rotation, shared daemon unchanged. Model and GitHub loopback fixtures only.');
+ console.log('PASS: real Paseo Codex auto/workspace-write and OMP shell tools execute fixed gh + native Git protocol, same native sessions adopt atomic credential replacement, shared daemon unchanged. Model and GitHub loopback fixtures only.');
 } finally {
  await client?.close(); owner.kill('SIGTERM'); await Promise.race([once(owner, 'exit'), delay(25_000)]);
  modelServer.closeAllConnections(); modelServer.close();

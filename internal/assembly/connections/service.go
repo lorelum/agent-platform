@@ -1,5 +1,5 @@
-// Package connections owns named github.com PAT configurations. It has no
-// worker controller: controlplane coordinates selection; adapters project Secrets.
+// Package connections owns named github.com connections and browser authorization.
+// Controlplane coordinates worker selection; adapters project shared Secrets.
 package connections
 
 import (
@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -26,38 +25,38 @@ type GitHubConfig struct {
 const Version = "2.97.0"
 
 var ErrUnavailable = errors.New("GitHub credential storage unavailable")
+var ErrSaveUnknown = errors.New("GitHub credential save result unconfirmed")
+var ErrLoginCleanup = errors.New("GitHub temporary login cleanup failed")
 
+// Only OAuth Secrets are readable. Legacy PAT cleanup is a one-way cutover.
 type Secrets interface {
-	ReadGitHubPAT(context.Context, string) ([]byte, error)
-	WriteGitHubPAT(context.Context, string, []byte) error
-	DeleteGitHubPAT(context.Context, string) error
+	ReadGitHubToken(context.Context, string) ([]byte, error)
+	WriteGitHubToken(context.Context, string, []byte) error
+	DeleteGitHubToken(context.Context, string) error
+	RetireGitHubPATs(context.Context) error
 }
-type Service struct {
-	store   Store
-	secrets Secrets
-	checker AccountChecker
-	mu      sync.Mutex
-}
-
 type Store interface {
 	CreateGitHubConfig(context.Context, GitHubConfig) error
 	ListGitHubConfigs(context.Context) ([]GitHubConfig, error)
 	GetGitHubConfig(context.Context, string) (GitHubConfig, error)
 	GitHubConfigWorkers(context.Context, string) ([]string, error)
-	UpdateGitHubLogin(context.Context, string, string) error
+	UpdateGitHubAccount(context.Context, string, Account) error
 	DeleteGitHubConfig(context.Context, string) error
 }
 type AccountChecker interface {
 	CheckAccount(context.Context, string) (Account, error)
 }
-
-func New(store Store, secrets Secrets, checker AccountChecker) *Service {
-	return &Service{store: store, secrets: secrets, checker: checker}
+type Authorizer interface {
+	Login(context.Context, func(DeviceCode)) (string, error)
 }
-
+type DeviceCode struct {
+	UserCode        string `json:"user_code,omitempty"`
+	VerificationURI string `json:"verification_uri,omitempty"`
+}
 type Account struct {
-	ID    int64  `json:"id"`
-	Login string `json:"login"`
+	ID     int64    `json:"id"`
+	Login  string   `json:"login"`
+	Scopes []string `json:"scopes"`
 }
 type View struct {
 	GitHubConfig
@@ -65,47 +64,72 @@ type View struct {
 	Workers             []string `json:"workers"`
 }
 
-func (s *Service) account(ctx context.Context, pat string) (Account, error) {
-	if pat == "" || strings.ContainsAny(pat, "\r\n\x00") {
-		return Account{}, fmt.Errorf("PAT is required and must be a single line: %w", apperr.ErrInvalid)
-	}
-	return s.checker.CheckAccount(ctx, pat)
+// CredentialStatus describes stored authorization, not live GitHub validity or Pod adoption.
+type CredentialStatus struct {
+	GitHubConfig
+	CredentialAvailable bool `json:"credentialAvailable"`
 }
+
+func (s *Service) credentialAvailable(ctx context.Context, c *GitHubConfig) (bool, error) {
+	if s.secrets == nil {
+		return false, nil
+	}
+	token, err := s.secrets.ReadGitHubToken(ctx, c.ID)
+	if err != nil {
+		return false, err
+	}
+	return c.SecretName == c.ID+"-oauth" && len(token) > 0 && c.AccountID > 0, nil
+}
+
+func (s *Service) Status(ctx context.Context, id string) (CredentialStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err := s.store.GetGitHubConfig(ctx, id)
+	if err != nil {
+		return CredentialStatus{}, err
+	}
+	available, err := s.credentialAvailable(ctx, &c)
+	if err != nil {
+		return CredentialStatus{}, err
+	}
+	return CredentialStatus{GitHubConfig: c, CredentialAvailable: available}, nil
+}
+
+type Service struct {
+	store    Store
+	secrets  Secrets
+	checker  AccountChecker
+	mu       sync.Mutex
+	root     context.Context
+	login    Authorizer
+	attempts map[string]*authorization
+	wg       sync.WaitGroup
+	closed   bool
+}
+
+func New(store Store, secrets Secrets, checker AccountChecker) *Service {
+	return &Service{store: store, secrets: secrets, checker: checker, attempts: make(map[string]*authorization)}
+}
+
+// EnableAuthorization runs before serving requests or reconciling worker supply.
+func (s *Service) EnableAuthorization(ctx context.Context, login Authorizer) error {
+	if err := s.available(); err != nil {
+		return err
+	}
+	cleanup, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if err := s.secrets.RetireGitHubPATs(cleanup); err != nil {
+		return err
+	}
+	s.root, s.login = ctx, login
+	return nil
+}
+
 func (s *Service) available() error {
 	if s == nil || s.secrets == nil {
 		return ErrUnavailable
 	}
 	return nil
-}
-func (s *Service) Create(ctx context.Context, name, pat string) (View, error) {
-	if err := s.available(); err != nil {
-		return View{}, err
-	}
-	name = strings.TrimSpace(name)
-	if name == "" || len(name) > 256 {
-		return View{}, fmt.Errorf("name required (maximum 256 bytes): %w", apperr.ErrInvalid)
-	}
-	a, err := s.account(ctx, pat)
-	if err != nil {
-		return View{}, err
-	}
-	var raw [6]byte
-	if _, err = rand.Read(raw[:]); err != nil {
-		return View{}, fmt.Errorf("generate GitHub configuration id: %w", err)
-	}
-	id := "github-" + hex.EncodeToString(raw[:])
-	c := GitHubConfig{ID: id, Name: name, AccountID: a.ID, Login: a.Login, SecretName: id + "-pat"}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err = s.secrets.WriteGitHubPAT(ctx, id, []byte(pat)); err != nil {
-		return View{}, err
-	}
-	if err = s.store.CreateGitHubConfig(ctx, c); err != nil {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		defer cancel()
-		return View{}, errors.Join(err, s.secrets.DeleteGitHubPAT(cleanup, id))
-	}
-	return View{GitHubConfig: c, CredentialAvailable: true, Workers: []string{}}, nil
 }
 func (s *Service) view(ctx context.Context, c GitHubConfig, available bool) (View, error) {
 	workers, err := s.store.GitHubConfigWorkers(ctx, c.ID)
@@ -123,13 +147,9 @@ func (s *Service) List(ctx context.Context) ([]View, error) {
 	}
 	items := make([]View, 0, len(configs))
 	for _, c := range configs {
-		available := false
-		if s.secrets != nil {
-			pat, err := s.secrets.ReadGitHubPAT(ctx, c.ID)
-			if err != nil {
-				return nil, err
-			}
-			available = len(pat) > 0
+		available, err := s.credentialAvailable(ctx, &c)
+		if err != nil {
+			return nil, err
 		}
 		v, err := s.view(ctx, c, available)
 		if err != nil {
@@ -149,11 +169,14 @@ func (s *Service) Check(ctx context.Context, id string) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	pat, err := s.secrets.ReadGitHubPAT(ctx, id)
+	token, err := s.secrets.ReadGitHubToken(ctx, id)
 	if err != nil {
 		return View{}, err
 	}
-	a, err := s.account(ctx, string(pat))
+	if c.SecretName != id+"-oauth" || c.AccountID <= 0 || len(token) == 0 {
+		return View{}, fmt.Errorf("GitHub browser authorization required: %w", apperr.ErrConflict)
+	}
+	a, err := s.checker.CheckAccount(ctx, string(token))
 	if err != nil {
 		return View{}, err
 	}
@@ -161,47 +184,12 @@ func (s *Service) Check(ctx context.Context, id string) (View, error) {
 		return View{}, fmt.Errorf("GitHub account differs; create another configuration: %w", apperr.ErrConflict)
 	}
 	if c.Login != a.Login {
-		if err := s.store.UpdateGitHubLogin(ctx, id, a.Login); err != nil {
+		if err := s.store.UpdateGitHubAccount(ctx, id, a); err != nil {
 			return View{}, err
 		}
 		c.Login = a.Login
 	}
 	return s.view(ctx, c, true)
-}
-
-// Rotate changes the same Secret without restarting workers.
-func (s *Service) Rotate(ctx context.Context, id, pat string) (View, error) {
-	if err := s.available(); err != nil {
-		return View{}, err
-	}
-	a, err := s.account(ctx, pat)
-	if err != nil {
-		return View{}, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	c, err := s.store.GetGitHubConfig(ctx, id)
-	if err != nil {
-		return View{}, err
-	}
-	if a.ID != c.AccountID {
-		return View{}, fmt.Errorf("PAT belongs to another GitHub account; create another configuration: %w", apperr.ErrConflict)
-	}
-	// Finish response reads and public metadata updates before changing the PAT.
-	v, err := s.view(ctx, c, true)
-	if err != nil {
-		return View{}, err
-	}
-	if c.Login != a.Login {
-		if err = s.store.UpdateGitHubLogin(ctx, id, a.Login); err != nil {
-			return View{}, err
-		}
-		v.Login = a.Login
-	}
-	if err = s.secrets.WriteGitHubPAT(ctx, id, []byte(pat)); err != nil {
-		return View{}, err
-	}
-	return v, nil
 }
 func (s *Service) Resolve(ctx context.Context, id string) (GitHubConfig, error) {
 	if err := s.available(); err != nil {
@@ -211,28 +199,30 @@ func (s *Service) Resolve(ctx context.Context, id string) (GitHubConfig, error) 
 	if err != nil {
 		return c, err
 	}
-	pat, err := s.secrets.ReadGitHubPAT(ctx, id)
+	token, err := s.secrets.ReadGitHubToken(ctx, id)
 	if err != nil {
 		return c, err
 	}
-	if len(pat) == 0 {
-		return c, fmt.Errorf("GitHub PAT missing; replace PAT before selecting: %w", apperr.ErrConflict)
+	if c.SecretName != id+"-oauth" || c.AccountID <= 0 || len(token) == 0 {
+		return c, fmt.Errorf("GitHub browser authorization required: %w", apperr.ErrConflict)
 	}
 	return c, nil
 }
 
-// Delete removes the guarded DB row first. Secret failure is returned; retry by
-// the same id cleans the orphan. The Secret never receives worker ownership.
+// Delete removes the guarded DB row first; retry by id cleans an orphan Secret.
 func (s *Service) Delete(ctx context.Context, id string) error {
 	if err := s.available(); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.busy(id) {
+		return fmt.Errorf("GitHub authorization not settled: %w", apperr.ErrConflict)
+	}
 	if err := s.store.DeleteGitHubConfig(ctx, id); err != nil {
 		return err
 	}
-	return s.secrets.DeleteGitHubPAT(ctx, id)
+	return s.secrets.DeleteGitHubToken(ctx, id)
 }
 
 type SelectionReader interface {
@@ -240,8 +230,9 @@ type SelectionReader interface {
 	GetGitHubConfig(context.Context, string) (GitHubConfig, error)
 }
 
-// SelectedSecret preserves shared-current-PAT supply: it returns the named
-// connection Secret, not a credential snapshot owned by the instance.
+// SelectedSecret supplies the shared OAuth Secret, never a worker-owned snapshot.
+// A migrated, not-yet-authorized connection projects a missing OAuth Secret rather
+// than the legacy credential. Worker startup/calls fail closed without new login.
 func SelectedSecret(ctx context.Context, store SelectionReader, containerID string) (string, error) {
 	id, err := store.ContainerGitHubConfig(ctx, containerID)
 	if err != nil || id == "" {
@@ -251,5 +242,18 @@ func SelectedSecret(ctx context.Context, store SelectionReader, containerID stri
 	if err != nil {
 		return "", err
 	}
+	if config.SecretName != id+"-oauth" {
+		return "", fmt.Errorf("GitHub connection migration required: %w", apperr.ErrConflict)
+	}
 	return config.SecretName, nil
 }
+
+func newConfigID() (string, error) {
+	var raw [6]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("generate GitHub configuration id: %w", err)
+	}
+	return "github-" + hex.EncodeToString(raw[:]), nil
+}
+
+const authorizationTTL = 15 * time.Minute

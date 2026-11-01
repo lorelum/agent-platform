@@ -29,6 +29,7 @@ type Creator struct {
 	instructions         *instructions.Application
 	agentconfig          *agentconfig.Application
 	codex                *agentconfig.CodexService
+	responsesUpstream    func(context.Context) (string, error)
 	paseoExposureEnabled bool
 	paseoDomainSuffix    string
 	createMu             sync.Mutex
@@ -60,6 +61,9 @@ func (c *Creator) SetOMPConfigService(s *agentconfig.Service) {
 func (c *Creator) SetGitHubConfigService(s *connections.Service)          { c.github = s }
 func (c *Creator) SetSkillsApplication(s *skills.Application)             { c.skills = s }
 func (c *Creator) SetInstructionsApplication(s *instructions.Application) { c.instructions = s }
+func (c *Creator) SetResponsesUpstream(read func(context.Context) (string, error)) {
+	c.responsesUpstream = read
+}
 func (c *Creator) SetPaseoProjection(enabled bool, suffix string) {
 	c.paseoExposureEnabled = enabled
 	c.paseoDomainSuffix = suffix
@@ -126,6 +130,20 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 			return environment.Container{}, false, err
 		}
 	}
+	c.createMu.Lock()
+	defer c.createMu.Unlock()
+	if req.IdempotencyKey != "" {
+		// Re-check under the acceptance lock: a concurrent identical submission
+		// must replay before this call copies any credential material.
+		if existing, err := c.store.GetContainerByIdempotencyKey(ctx, req.IdempotencyKey); err == nil {
+			if existing.CreateRequestHash != req.RequestHash {
+				return environment.Container{}, false, fmt.Errorf("idempotency key reused: %w", apperr.ErrConflict)
+			}
+			return existing, true, nil
+		} else if !errors.Is(err, apperr.ErrNotFound) {
+			return environment.Container{}, false, err
+		}
+	}
 	if !c.environment.Available() {
 		return environment.Container{}, false, environment.ErrOperatorUnavailable
 	}
@@ -135,6 +153,12 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 	agents, framework, err := c.environment.ResolveAgents(req.Agents, req.Framework)
 	if err != nil {
 		return environment.Container{}, false, err
+	}
+	if strings.TrimSpace(req.GitHubConfigID) == "" {
+		return environment.Container{}, false, fmt.Errorf("githubConfigId is required: %w", apperr.ErrInvalid)
+	}
+	if containsAgent(agents, "codex") && strings.TrimSpace(req.CatalogProfileID) == "" {
+		return environment.Container{}, false, fmt.Errorf("catalogProfileId is required for Codex: %w", apperr.ErrInvalid)
 	}
 	if req.ResourcesJSON == "" {
 		req.ResourcesJSON = defaultResourcesJSON()
@@ -152,6 +176,7 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 	if _, err := environment.ParseDesiredConfig([]byte(req.ConfigJSON)); err != nil {
 		return environment.Container{}, false, err
 	}
+	var catalogUpstreamAlias string
 	if req.CatalogProfileID != "" {
 		if !containsAgent(agents, "codex") {
 			return environment.Container{}, false, fmt.Errorf("catalog profile requires the codex agent: %w", apperr.ErrInvalid)
@@ -165,28 +190,23 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 		if err := agentconfig.ValidateCatalogBinding("codex", profile); err != nil {
 			return environment.Container{}, false, err
 		}
+		if c.responsesUpstream == nil {
+			return environment.Container{}, false, errors.New("Responses upstream reader unavailable")
+		}
+		alias, err := c.responsesUpstream(ctx)
+		if err != nil {
+			return environment.Container{}, false, fmt.Errorf("read Responses upstream: %w", err)
+		}
+		if alias == "" || profile.UpstreamAlias != alias {
+			return environment.Container{}, false, fmt.Errorf("catalog profile must match the active Responses upstream: %w", apperr.ErrConflict)
+		}
+		catalogUpstreamAlias = alias
 	}
-	c.createMu.Lock()
-	defer c.createMu.Unlock()
-	if req.IdempotencyKey != "" {
-		// Re-check under the acceptance lock: a concurrent identical submission
-		// must replay before this call copies any credential material.
-		if existing, err := c.store.GetContainerByIdempotencyKey(ctx, req.IdempotencyKey); err == nil {
-			if existing.CreateRequestHash != req.RequestHash {
-				return environment.Container{}, false, fmt.Errorf("idempotency key reused: %w", apperr.ErrConflict)
-			}
-			return existing, true, nil
-		} else if !errors.Is(err, apperr.ErrNotFound) {
-			return environment.Container{}, false, err
-		}
+	if c.github == nil {
+		return environment.Container{}, false, connections.ErrUnavailable
 	}
-	if req.GitHubConfigID != "" {
-		if c.github == nil {
-			return environment.Container{}, false, connections.ErrUnavailable
-		}
-		if _, err := c.github.Resolve(ctx, req.GitHubConfigID); err != nil {
-			return environment.Container{}, false, err
-		}
+	if _, err := c.github.Resolve(ctx, req.GitHubConfigID); err != nil {
+		return environment.Container{}, false, err
 	}
 	var ompSnapshot agentconfig.Snapshot
 	var ompInput *agentconfig.AppliedOMPInput
@@ -234,6 +254,7 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 		container := &CreateEnvironmentInput{Container: environment.Container{ID: id, Name: req.Name, Framework: framework, Status: "creating", ResourcesJSON: req.ResourcesJSON, ConfigJSON: req.ConfigJSON, CatalogProfileID: req.CatalogProfileID, DesiredRevision: 0}, ResidentAgents: agents, OMPConfig: ompInput}
 		container.InitialSkills = initialSkills
 		container.GitHubConfigID = req.GitHubConfigID
+		container.CatalogUpstreamAlias = catalogUpstreamAlias
 		container.InitialInstructions = initialInstructions
 		created, replay, err = c.store.CreateContainerIdempotent(ctx, container, req.IdempotencyKey, req.RequestHash, c.maxContainers)
 		if err == nil || replay {

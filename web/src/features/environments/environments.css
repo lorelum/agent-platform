@@ -146,6 +146,14 @@
   flex-direction: column;
   gap: 16px;
 }
+.env-create .required-mark {
+  color: var(--danger);
+}
+.env-create .form-field > span:first-child,
+.env-create .form-field > .section-head > span {
+  font-size: 13px;
+  font-weight: 450;
+}
 .env-agent-picker {
   display: flex;
   flex-wrap: wrap;
@@ -408,7 +416,7 @@
 }
 .env-native-address {
   display: inline-flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 6px;
   overflow-wrap: anywhere;
 }

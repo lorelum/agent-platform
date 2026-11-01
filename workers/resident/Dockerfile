@@ -27,7 +27,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       git curl ca-certificates python3 supervisor bubblewrap procps lbzip2 \
     && rm -rf /var/lib/apt/lists/*
 
-# Fixed public CLI, fetched only at image build; no PAT or native login state.
+# Fixed public CLI, fetched only at image build; no credential or native login state.
 RUN curl -fsSL https://github.com/cli/cli/releases/download/v2.97.0/gh_2.97.0_linux_amd64.tar.gz -o /tmp/gh.tar.gz \
     && echo 'a2c9b8497e1f85b1ad0dfcb78b5a622e098801b8e461e459e88e1ee12f018112  /tmp/gh.tar.gz' | sha256sum -c - \
     && mkdir -p /opt/managed-github/config \

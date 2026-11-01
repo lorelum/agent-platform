@@ -1,44 +1,37 @@
-# ADR 0018: 退役 CP 会话治理并保留独立 worker 唤醒
+# ADR 0018: CP 资源治理与独立 worker 唤醒
 
 - **状态**：Accepted
-- **日期**：2026-10-04
-- **决策者**：项目维护者（#208 对齐及实施授权）
-- **关联**：#208、#223；`openapi/openapi.yaml`、`ipc/ipc.schema.json`
-- **取代**：部分 supersede ADR 0001 的 CP 会话 authoritative/流转发，ADR 0002 的 CP 会话访问职责（保留原生拓扑），ADR 0005 的 v1 会话契约/事件永久保留范围，ADR 0006 点 3 的 session-start wake；不改变 ADR 0013 的 purge 真删资源及 ADR 0017 的自动 idle 退役。
 
-## 背景
+## 背景与约束
 
-CP 会话入口没有实际消费者。Paseo/原生客户端拥有真实交互和原生历史，CP 自有 SQLite sessions、TS Map、通知与重连对账没有消费闭环。旧入口仍附带 worker 唤醒，不能在退出会话职责时丢失资源能力。
+Paseo/原生客户端已经拥有真实交互与历史；CP 再维护 session/turn 和事件重连，会形成第二份可能陈旧的会话解释。资源恢复因此应与创建会话分离，唤醒 worker 不能隐含启动或续接用户任务。
 
-## 考虑的选项
+恢复必须证明原数据与身份仍在。只看环境名称或缺少部分引用就走首次供给，会把空环境伪装成原环境，造成静默数据与配对丢失。
 
-1. 继续维护 CP 会话治理并修复状态/订阅/恢复：需要无当前需求的长期状态机成本。
-2. 删除治理，直接暴露同步 Wake：保留最长约八分钟 HTTP 等待、取消歧义及就绪前 running。
-3. **删除治理，独立异步 wake 复用 creating/reconciler**：不增加任务表、waking 或长期双协议层；接受最多一个 reconcile 周期的启动延迟。
+## 设计
 
-## 决策
+Paseo/原生客户端拥有常驻交互、thread/turn/session 和原生历史，CP 不维护会话表、事件流转发或重连对账。临时执行是独立领域，见 [ADR 0020](./0020-pi-ephemeral-execution.md)。
 
-选择 3。`POST /v1/containers/{id}/wake` 不开 thread/turn/session、不隐式登记；released CAS→creating 返回202，creating202/running200幂等，failed/deleting409 INVALID_STATE、missing404。幂等读不取长锁；released受理通过现有容器锁TryLock与锁内重读，忙返回409 CONFLICT，CAS成功才报受理。running只表示K8s就绪和运维IPC握手，不代表原生交互健康。
+`POST /v1/containers/{id}/wake` 只受理资源准备：released 在已有环境锁内重读并 CAS 到 creating，返回 202；creating 为 202、running 为 200 幂等，failed/deleting 拒绝，忙返回冲突。running 表示资源就绪与运维 IPC 握手，不表示原生推理健康。
 
-恢复身份复用持久化 `k8s_refs_json.complete=true`（首次供给全部对象完成或已纳管）。wake只受理完整refs；其后通过不创建保留对象的Resume核验全部资源/PVC、归属和挂载身份，再对拍配置/副本并等待注册。缺失原生数据卷明确失败，不创建空卷；恢复失败不降级complete/source，所以重启及重试不回到首次Provision。只有首次供给partial refs允许创建PVC；owned IPC Secret沿用release撤销、恢复重建语义。对象定位消费saved refs，不用展示name推导资源。
+恢复要求持久化完整 refs，以已保存角色引用核验全部保留资源、归属和挂载，再对拍配置/副本与注册。缺原数据卷明确失败，不创建空卷；恢复失败不降级为首次供给。只有真正首次供给允许创建数据卷；可撤销 IPC token 与稳定身份分别处理。
 
-删HTTP会话入口、Go/TS登记/通知/对账与CP sessions表（新迁移10）；保留运维IPC、status、catalog reload所需认证/initialize/warmup/重连。stdio不spawn原生app-server，仅提供基础IPC。IPC严格升v2；v1/v2互相拒绝，v2不保留session/start兼容handler。事件只增不删仍约束同一兼容协议版本，不约束明确拒绝混用的新版本。
+运维 IPC 使用严格版本契约，保留受限 status/文件效果/原生运维调用，不提供 session/start 兼容入口或任意命令。stdio 只提供基础 IPC，不 spawn 原生 app-server。
 
-## 理由
+## 替代方案与取舍
 
-恢复只有现有资源reconciler一个owner，持久化资源身份不会随请求或进程丢失。版本拒绝比静默误兼容可诊断；短受理与已有失败原因避免建立新治理体系。
+- **CP 继续代理并登记会话**：可统一自有接口，但需要持续同步原生状态，并承担重连、历史与版本治理。
+- **由客户端建会话顺带唤醒**：入口少，却将资源可用性绑定到特定交互客户端，失败语义混合。
+- **原生拥有交互，CP 提供独立 wake**：采用。资源操作幂等受理后由唯一 reconciler 收敛，恢复核验不依赖会话存在。
 
-## 代价 / 风险
+## 理由与恢复边界
 
-- CP sessions删除不可逆；Down只恢复空schema。原生历史、PVC、配对与共享凭据不在迁移范围；历史审计保留。
-- 无消费者入口在退役发布前的已知终态覆盖/订阅泄漏风险被接受，不另补临时会话治理。若重新发现真实消费者先迁移用途；#207原生故障仍需独立处置。
-- v2升级采用运维窗口：先确保#209 evaluator已退出，停旧CP并一致性备份；操作者按DB refs直接更新动态Deployment，保持副本数/PVC/归属；released核验模板、唤醒后验hello。新CP worker镜像配置与模板一致。操作与配套旧镜像/DB回退见现有runbook。
-- 完整refs缺失或损坏的旧登记拒绝wake，需人工核验恢复身份，不用猜测创建新数据卷。
+资源恢复只有一个 reconciler owner，短受理避免长 HTTP 等待成为另一套任务状态机。完整 refs 缺失或损坏需要人工核验，不能猜默认名字或创建新身份。
 
-## 何时重新评估
+原始会话迁移不改写；Down 的空 schema 不恢复被删平台会话。原生历史、持久卷和配对不在平台会话表范围。版本配套与 DB 备份/回退步骤归 [运维手册](../operations/ops-runbook.md)。
 
-出现由CP承担无人值守执行、交付结果或跨进程执行恢复的真实消费闭环时重新立项；多框架镜像映射需求不自动恢复会话治理。
+## 后果与验证边界
 
-## 证据与关联
+CP 不提供活动 turn 的恢复或重放承诺，running 仅表达平台可证明的资源与通道事实。恢复验证必须包含原卷/UID/身份、released 的零副本和迟到登记拒绝；真实客户端能否继续原生历史需另行取证。
 
-#208对齐结论与#223验收；ADR 0014的catalog进程重载保留，旧CP turn对账不再是它的依赖；ADR 0016发布SOP不变。历史ADR内容不改写。
+若未来确需平台拥有交互契约，应重新定义数据真源、授权和恢复边界，不能以添加一个 session/start 兼容入口逐步绕过此分工。

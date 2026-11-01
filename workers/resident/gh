@@ -12,7 +12,7 @@ case "${1-} ${2-}" in
         exit 78 ;;
 esac
 if ! token=$(cat /var/run/agent-platform/github/token 2>/dev/null) || [ -z "$token" ]; then
-    echo 'Managed GitHub PAT unavailable; select a configuration or replace its PAT in the platform.' >&2
+    echo 'Managed GitHub authorization unavailable; authorize the selected configuration in the platform.' >&2
     exit 78
 fi
 export GH_TOKEN="$token"

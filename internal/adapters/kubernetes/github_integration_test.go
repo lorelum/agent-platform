@@ -22,7 +22,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-func TestGitHubWorkerSupplyMaintenanceRecoveryAndPurge(t *testing.T) {
+func TestGitHubCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	ctx := context.Background()
 	store, err := storage.Open(ctx, filepath.Join(t.TempDir(), "github.db"))
 	if err != nil {
@@ -35,11 +35,11 @@ func TestGitHubWorkerSupplyMaintenanceRecoveryAndPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	secrets := k8s.NewGitHubSecrets(operator)
-	profile := connections.GitHubConfig{ID: "github-000000000001", Name: "shared", AccountID: 123, Login: "fixture", SecretName: "github-000000000001-pat"}
+	profile := connections.GitHubConfig{ID: "github-000000000001", Name: "shared", AccountID: 123, Login: "fixture", SecretName: "github-000000000001-oauth"}
 	if err = store.CreateGitHubConfig(ctx, profile); err != nil {
 		t.Fatal(err)
 	}
-	if err = secrets.WriteGitHubPAT(ctx, profile.ID, []byte("synthetic-first")); err != nil {
+	if err = secrets.WriteGitHubToken(ctx, profile.ID, []byte("synthetic-first")); err != nil {
 		t.Fatal(err)
 	}
 	candidate := environment.ResidentCombination{Base: environment.ResidentImage{Repository: "example.invalid/resident", Tag: "baseline-v1.0"}, Agents: map[string]environment.ResidentImage{"codex": {Repository: "example.invalid/codex", Tag: "baseline-v1.0"}}}
@@ -52,7 +52,7 @@ func TestGitHubWorkerSupplyMaintenanceRecoveryAndPurge(t *testing.T) {
 	creator := controlplane.NewCreator(store, env, configApp, agentconfig.NewCodexService(store), 0)
 	creator.SetGitHubConfigService(connections.New(store, secrets, github.NewAccountChecker()))
 	reconciler := environment.NewReconciler(env, nil)
-	create := func(id string, capable bool) {
+	create := func(id string, capable bool, configID string) {
 		t.Helper()
 		candidate.GHVersion = ""
 		if capable {
@@ -61,7 +61,7 @@ func TestGitHubWorkerSupplyMaintenanceRecoveryAndPurge(t *testing.T) {
 		if err := store.SetResidentCandidate(ctx, candidate); err != nil {
 			t.Fatal(err)
 		}
-		container, _, err := store.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: id, Name: id, Framework: "codex", ResourcesJSON: `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}}`, ConfigJSON: `{}`}, ResidentAgents: []string{"codex"}}, id, id, 0)
+		container, _, err := store.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: id, Name: id, Framework: "codex", ResourcesJSON: `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}}`, ConfigJSON: `{}`}, ResidentAgents: []string{"codex"}, GitHubConfigID: configID}, id, id, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -69,7 +69,11 @@ func TestGitHubWorkerSupplyMaintenanceRecoveryAndPurge(t *testing.T) {
 		if err = json.Unmarshal([]byte(container.K8sRefsJSON), &refs); err != nil {
 			t.Fatal(err)
 		}
-		_, err = operator.Provision(ctx, environment.WorkerSpec{ContainerID: id, Name: id, Namespace: "agents", Framework: "codex", Image: environment.ImageSpec{Repository: candidate.Base.Repository, Tag: candidate.Base.Tag}, AgentImages: map[string]environment.ImageSpec{"codex": {Repository: candidate.Agents["codex"].Repository, Tag: candidate.Agents["codex"].Tag}}, GHVersion: candidate.GHVersion, WorkerContent: true, Resources: environment.ResourceSpec{Requests: environment.ResourceValues{CPU: "250m", Memory: "512Mi"}, Limits: environment.ResourceValues{CPU: "2", Memory: "4Gi"}}})
+		secret := ""
+		if configID != "" {
+			secret = profile.SecretName
+		}
+		_, err = operator.Provision(ctx, environment.WorkerSpec{ContainerID: id, Name: id, Namespace: "agents", Framework: "codex", Image: environment.ImageSpec{Repository: candidate.Base.Repository, Tag: candidate.Base.Tag}, AgentImages: map[string]environment.ImageSpec{"codex": {Repository: candidate.Agents["codex"].Repository, Tag: candidate.Agents["codex"].Tag}}, GHVersion: candidate.GHVersion, GitHubSecret: secret, WorkerContent: true, Resources: environment.ResourceSpec{Requests: environment.ResourceValues{CPU: "250m", Memory: "512Mi"}, Limits: environment.ResourceValues{CPU: "2", Memory: "4Gi"}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -93,7 +97,7 @@ func TestGitHubWorkerSupplyMaintenanceRecoveryAndPurge(t *testing.T) {
 		t.Helper()
 		for _, mount := range dep.Spec.Template.Spec.Containers[0].VolumeMounts {
 			if mount.Name == "github-auth" && (!mount.ReadOnly || mount.SubPath != "" || mount.MountPath != "/var/run/agent-platform/github") {
-				t.Fatal("unsafe PAT mount")
+				t.Fatal("unsafe credential mount")
 			}
 		}
 		for _, v := range dep.Spec.Template.Spec.Volumes {
@@ -109,71 +113,24 @@ func TestGitHubWorkerSupplyMaintenanceRecoveryAndPurge(t *testing.T) {
 		t.Fatal("missing authorization directory")
 		return ""
 	}
-	create("ctr-old", false)
-	before := deployment("ctr-old").DeepCopy()
-	cs.ClearActions()
-	if err = creator.SelectGitHubConfig(ctx, "ctr-old", profile.ID, 0, true); !errors.Is(err, environment.ErrSpecDrift) {
-		t.Fatalf("old worker admitted: %v", err)
-	}
-	if !reflect.DeepEqual(before.Spec.Template, deployment("ctr-old").Spec.Template) {
-		t.Fatal("old worker changed during authorization admission")
-	}
-	for _, a := range cs.Actions() {
-		if a.GetVerb() != "get" {
-			t.Fatal("old worker rejection mutated cluster")
-		}
-	}
+	create("ctr-legacy", false, "")
 	candidate.GHVersion = connections.Version
 	if err = store.SetResidentCandidate(ctx, candidate); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = creator.UpdateCombination(ctx, "ctr-old", "explicit", 0, true, ""); err != nil {
+	if _, _, err = creator.UpdateCombination(ctx, "ctr-legacy", "explicit", 0, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err = reconciler.ReconcileOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
-	upgraded := deployment("ctr-old")
-	originalIdentity := upgraded.Spec.Template.Spec.Volumes
+	upgraded := deployment("ctr-legacy")
 	if secretName(upgraded) != "" {
 		t.Fatal("complete update implicitly authorized worker")
 	}
-	create("ctr-other", true)
-	readyTemplate := deployment("ctr-other").DeepCopy()
-	missingMount := readyTemplate.DeepCopy()
-	missingMount.Spec.Template.Spec.Containers[0].VolumeMounts = nil
-	for _, mount := range readyTemplate.Spec.Template.Spec.Containers[0].VolumeMounts {
-		if mount.Name != "github-auth" {
-			missingMount.Spec.Template.Spec.Containers[0].VolumeMounts = append(missingMount.Spec.Template.Spec.Containers[0].VolumeMounts, mount)
-		}
-	}
-	if _, err = cs.AppsV1().Deployments("agents").Update(ctx, missingMount, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	cs.ClearActions()
-	if err = creator.SelectGitHubConfig(ctx, "ctr-other", profile.ID, 0, true); !errors.Is(err, environment.ErrSpecDrift) {
-		t.Fatal("worker lacking directory mount was admitted")
-	}
-	for _, action := range cs.Actions() {
-		if action.GetVerb() != "get" {
-			t.Fatal("missing-mount rejection mutated cluster")
-		}
-	}
-	if _, err = cs.AppsV1().Deployments("agents").Update(ctx, readyTemplate, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{"ctr-old", "ctr-other"} {
-		current, err := store.GetContainer(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = creator.SelectGitHubConfig(ctx, id, profile.ID, current.DesiredRevision, true); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err = reconciler.ReconcileOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
+	create("ctr-old", true, profile.ID)
+	create("ctr-other", true, profile.ID)
+	originalIdentity := deployment("ctr-old").Spec.Template.Spec.Volumes
 	if secretName(deployment("ctr-old")) != profile.SecretName || secretName(deployment("ctr-other")) != profile.SecretName {
 		t.Fatal("shared selection not supplied")
 	}
@@ -184,14 +141,14 @@ func TestGitHubWorkerSupplyMaintenanceRecoveryAndPurge(t *testing.T) {
 	if err = store.SetResidentCandidate(ctx, candidate); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = creator.UpdateCombination(ctx, "ctr-other", "unsupported-target", 1, true, ""); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err = creator.UpdateCombination(ctx, "ctr-other", "unsupported-target", 0, true, ""); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatal("authorized worker admitted a target without managed gh")
 	}
 	if err = store.DeleteGitHubConfig(ctx, profile.ID); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatal("shared configuration deletion was not guarded")
 	}
 	cs.ClearActions()
-	if err = secrets.WriteGitHubPAT(ctx, profile.ID, []byte("synthetic-current")); err != nil {
+	if err = secrets.WriteGitHubToken(ctx, profile.ID, []byte("synthetic-current")); err != nil {
 		t.Fatal(err)
 	}
 	for _, a := range cs.Actions() {
@@ -228,8 +185,8 @@ func TestGitHubWorkerSupplyMaintenanceRecoveryAndPurge(t *testing.T) {
 			t.Fatal("recovery changed retained data or identity")
 		}
 	}
-	if pat, err := secrets.ReadGitHubPAT(ctx, profile.ID); err != nil || string(pat) != "synthetic-current" {
-		t.Fatal("recovery did not retain current shared PAT")
+	if token, err := secrets.ReadGitHubToken(ctx, profile.ID); err != nil || string(token) != "synthetic-current" {
+		t.Fatal("recovery did not retain current shared credential")
 	}
 	if err = env.Purge(ctx, "ctr-old"); err != nil {
 		t.Fatal(err)
@@ -238,20 +195,13 @@ func TestGitHubWorkerSupplyMaintenanceRecoveryAndPurge(t *testing.T) {
 		t.Fatal("purge disturbed another worker")
 	}
 	if _, err = cs.CoreV1().Secrets("agents").Get(ctx, profile.SecretName, metav1.GetOptions{}); err != nil {
-		t.Fatal("purge deleted shared PAT")
+		t.Fatal("purge deleted shared credential")
 	}
-	other, err := store.GetContainer(ctx, "ctr-other")
-	if err != nil {
+	if err = store.SetContainerStatus(ctx, "ctr-other", "released"); err != nil {
 		t.Fatal(err)
 	}
-	if err = creator.SelectGitHubConfig(ctx, "ctr-other", "", other.DesiredRevision, true); err != nil {
+	if err = env.Purge(ctx, "ctr-other"); err != nil {
 		t.Fatal(err)
-	}
-	if err = reconciler.ReconcileOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if secretName(deployment("ctr-other")) != "" {
-		t.Fatal("disconnect retained Secret supply")
 	}
 	if err = store.DeleteGitHubConfig(ctx, profile.ID); err != nil {
 		t.Fatal(err)

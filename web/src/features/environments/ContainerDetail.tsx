@@ -27,7 +27,6 @@ import { ActivateDialog, ActivationEvidence } from '../assembly/CatalogActivateD
 import { parseYaml } from '../../shared/yaml';
 import './environments.css';
 import { SkillsPanel } from '../assembly/SkillsPanel';
-import { GitHubPanel } from '../assembly/GitHubPanel';
 import { InstructionsPanel } from '../assembly/InstructionsPanel';
 import { RuntimeCombinationCard } from './RuntimeCombinationCard';
 
@@ -291,7 +290,7 @@ function Overview({
   const canRelease =
     detail.status !== 'creating' && detail.status !== 'released' && detail.status !== 'deleting';
   const canPurge = detail.status === 'released';
-  const nativeAddress = detail.paseoUrl ? `tcp://${new URL(detail.paseoUrl).hostname}:443` : null;
+  const nativeAddress = detail.paseoUrl ? `${new URL(detail.paseoUrl).hostname}:443` : null;
   return (
     <>
       <section className="card">
@@ -313,6 +312,15 @@ function Overview({
                 <CopyButton value={nativeAddress} label="复制原生连接地址" />
               </span>
             ) : <span className="muted">未配置入口</span>}
+          </Field>
+          <Field label="GitHub 配置">{detail.github?.name ?? '未关联'}</Field>
+          <Field label="GitHub 账号">
+            {detail.github ? (
+              <div className="row">
+                <span>{detail.github.login || '未绑定账号'}</span>
+                <span className="badge">{detail.github.credentialAvailable ? '凭据已保存' : '待授权'}</span>
+              </div>
+            ) : '—'}
           </Field>
         </div>
       </section>
@@ -367,7 +375,6 @@ function AgentsTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
       <RuntimeCombinationCard key={detail.id} detail={detail} />
       {detail.agents?.includes('codex') ? <CodexApplyPanel key={detail.id} detail={detail} /> : null}
       {detail.agents?.includes('omp') || detail.omp ? <OmpApplyPanel detail={detail} /> : null}
-      <GitHubPanel key={detail.id} detail={detail} />
       <SkillsPanel id={detail.id} running={detail.status === 'running'} />
       <InstructionsPanel id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} />
     </>

@@ -101,22 +101,6 @@ func (c *Service) ReconcileConfig(ctx context.Context, container Container) (Con
 	_, err = c.operator.ReconcileConfig(opCtx, spec)
 	return spec.Config, err
 }
-func (c *Service) CheckGitHubSupply(ctx context.Context, container Container) error {
-	if c.operator == nil {
-		return ErrOperatorUnavailable
-	}
-	spec, err := c.workerSpec(ctx, container)
-	if err != nil {
-		return err
-	}
-	checker, ok := c.operator.(interface {
-		CheckGitHubSupply(context.Context, WorkerSpec) error
-	})
-	if !ok {
-		return ErrOperatorUnavailable
-	}
-	return checker.CheckGitHubSupply(ctx, spec)
-}
 
 func (c *Service) UpdateConfig(ctx context.Context, id string, expected int64, raw DesiredConfig) (int64, error) {
 	config, err := ParseDesiredConfig(raw)

@@ -1,71 +1,81 @@
 # ADR 0033: 四领域、装配所有权与薄控制面协调
 
-- **状态**：Accepted（维护者确认 #340 的职责方向，并在本次实施会话明确授权调整）
-- **日期**：2026-10-31
-- **决策者**：项目维护者
-- **关联**：[#340](https://github.com/lorelum/agent-platform/issues/340)、#302、#330、#334、#336、#338、#339
-- **部分取代**：ADR 0029 §6 的 resident 内容组合/显式操作协调、storage 模型归属及相关目录；ADR 0032 决策 1 的 SkillHub/resident/storage 职责分配；ADR 0031 决策首段的模板/快照服务与公共组合归属；ADR 0024 的目录映射及“不重排”范围限制。仅调整职责、依赖和目录；其运行、安全、恢复、原生加载与交付语义继续成立，历史正文保留。
+- **状态**：Accepted
 
-## 背景
+## 背景与约束
 
-### 问题
+创建一个环境会同时涉及资源、固定程序组合、原生配置、Skills、指令和外部连接。若这些规则都归生命周期服务，新增装配能力会不断扩大该服务；若全部类型由 SQLite 层定义，领域政策又会随持久化实现组织。
 
-#339 合并后的 `resident.Creator` 同时组织资源生命周期、原生配置、Skills、指令和 GitHub 连接；`storage` 定义跨域业务类型与校验；顶层又混合领域、技术和产品名。新增能力容易继续进入 resident 或新增顶层配置服务，目录重命名不能消除这种所有权混合。
+目标是让事实所有者拥有模型和规则，而不是通过拆服务获得目录整齐。保留一个 Go module、一个 CP SQLite、真实 npm/镜像/进程边界，以及既有资源锁、事务、安全与恢复语义。原生客户端和 infra-gitops 的所有权不进入 CP。
 
-### 约束与决策驱动
+## 替代方案与取舍
 
-采用 #340 §6–8 已确认方向，保持一个 Go module、一个 CP SQLite 和现有真实 npm/镜像/进程边界。此调整不新增产品能力、不改变 HTTP/IPC 或 DB schema、不迁移用户数据、不改变资源及原生路径，不收回 infra-gitops 的静态部署或原生客户端的会话所有权。
+- **生命周期服务 + 全局 storage 模型中心**：短期接线少，但装配政策和业务模型仍由生命周期与持久化实现牵引。
+- **只重命名目录**：不改变依赖和规则归属，无法阻止同类问题继续累积。
+- **拆服务、拆库或通用 Apply/Manager**：增加外部一致性或统一模型成本，没有当前独立运行需求支撑。
+- **四领域的模块化单体 + 薄跨域用例**：采用。保留同进程原子受理和锁，将技术与原生知识隔离到明确边界。
 
-## 考虑的选项
+## 职责
 
-### 选项 A：保留以 resident 和全局 storage 为中心的功能分包
+保留一个 Go module、一个 CP SQLite 和实际 npm/镜像/进程边界；不因分包拆服务、拆库或建立第二套锁/恢复体系。
 
-可继续复用现有锁、事务和运行链路，改动较少；但装配规则与模型仍由生命周期和持久化实现牵引，无法建立 #340 的责任边界。不采用。仅搬目录也不能解决这一问题。
+| 所有者 | 当前责任 |
+|---|---|
+| `environment` | 常驻生命周期、固定组合、算力、角色资源引用、稳定身份与恢复；唯一资源 reconciler |
+| `assembly/agentconfig` | Codex 来源、OMP 原生模板/实例快照及应用政策 |
+| `assembly/skills` | 当前内容/模板、固定输入、覆盖和清理责任、回执 |
+| `assembly/instructions` | 命名文本、覆盖/清除与应用事实 |
+| `assembly/connections` | GitHub 命名连接、稳定账号、授权尝试、共享引用与删除政策 |
+| `execution` | 临时任务环境准入、生命周期、Pod 签名协议与运行/收集/交付 |
+| `gateway` | 独立三协议服务、管理写与逐请求执行授权 |
+| `controlplane` | 创建/首次选择的原子受理、显式整组更新、revision/维护前提下的连接切换、资源就绪后的首次装配协调 |
 
-### 选项 B：模块化单体、四领域与显式技术适配
+规则归领域，controlplane 只组织用例；reconciler 调用同一入口，不另建装配控制器或通用 Apply/Manager。environment 消费准备后的配置，不解释模板、skills 或账号政策。
 
-领域拥有模型、不变量和所需窄端口，现有应用用例协调跨域受理和效果。保留 SQL 原子事务及一份资源协调机制，不增加服务或同步框架。迁移需同步调用、构建和当前文档，采用。
+领域定义模型、不变量和所需窄端口；`adapters/sqlite` 实现持久化、既有迁移与跨域原子事务。环境、固定组合、首次输入、幂等和引用守卫在同一 DB 事务受理；保留环境/创建互斥的范围和顺序。Secret/DB 非分布式事务，只有未受理资源才允许失败清理，不能补偿删除已接受资源。
 
-## 决策
+`native/{codex,omp,pi,paseo}` 只拥有原生格式、路径、参数、provider 和加载语义，不依赖 HTTP、SQLite、client-go 或完整环境对象。`adapters/{httpapi,sqlite,kubernetes,workerops,github,gatewayclient,registry}` 处理外部技术；Kubernetes 只解释资源与准备后的投影，OCI 组合准入规则仍归 execution。CP 通过管理 API 访问网关，不导入网关内核。
 
-1. `environment` 拥有常驻生命周期、固定运行组合、算力、角色化资源引用、稳定身份和恢复规则，拥有唯一资源 reconciler。它消费准备后的配置/投影，不解释模板、Skill、指令或账号政策。
-2. `assembly` 的真实能力叶子拥有装配来源、选择、接受内容/引用、应用事实和阶段证据：`agentconfig` 管 Codex 来源及 OMP 模板/实例快照，`skills` 管内容/模板、固定输入、清理责任和回执，`instructions` 管命名文本、覆盖/清除与应用事实，`connections` 管当前 GitHub 命名连接、账号和引用/轮换政策。不得归并为通用 Config、Apply 或成功布尔值。
-3. `controlplane` 只组织现有跨域用例：创建及首次选择的原子受理、显式整组更新、revision/维护前提校验后的连接切换、资源就绪后的首次装配协调。规则仍归领域，不将全部服务或状态机搬入一个新 Manager。资源对拍调用同一应用入口，不另建装配控制器。
-4. 保留现有环境操作互斥及创建受理互斥的范围和时机，不复制锁表、队列或后台循环。领域之间不通过互相导入应用服务协调；通过明确输入和消费端所需窄端口协作，进程入口完成技术依赖 wiring。
-5. 领域定义模型和不变量。`adapters/sqlite` 实现连接、既有迁移、扫描、持久化及必要跨域原子事务。创建环境与首次输入、固定组合、幂等与引用守卫仍在同一数据库事务内结清；不将 SQL 实现改名后继续用它定义全平台模型，不引入通用仓储框架。Secret 与 DB 不是分布式事务，保留现有先后顺序、失败关闭及仅清理未受理资源的保护。
-6. `native/{codex,omp,pi,paseo}` 拥有原生格式、路径、发现、参数、provider 和加载语义，只接收必要值，不依赖 HTTP、SQLite、client-go 或整个环境登记对象。`adapters/{httpapi,sqlite,kubernetes,workerops,github,gatewayclient,registry}` 拥有外部技术实现；Kubernetes 只解释资源、归属、挂载及准备后的投影；registry 保留已有 OCI 元数据读取，任务组合准入规则仍归 execution。
-7. `execution` 保留任务环境准入、生命周期、签名协议和 Pod 程序边界；`gateway` 保留独立服务、三类入口和请求授权。CP 经管理 API 访问网关，不导入网关内核。共享 `image` 只容纳已有镜像值语义，`settings` 只容纳进程启动配置。
-8. web 按环境、装配、执行、网关和运行资产归属页面、请求及状态政策；共享 UI 和 API 基础设施只保留真实复用。契约唯一源归 `contracts/http` 与 `contracts/ipc`，执行签名协议仍归 execution。TS 保留实际执行端分工，不为 Go 对称而重排或增加操作。
-9. `workers/resident` 拥有公共基座/启动/工具，`agents/<agent>/<mode>` 拥有专属运行资产；镜像上下文和实际进程边界保持。当前架构进入 `docs/architecture`，运维步骤归 `docs/operations`，ADR 和验收分别保留决策历史与已观察证据身份。
+web 按 environment/assembly/execution/gateway/runtime-assets 组织实际业务，共享 UI/API 基础设施仅保留真实复用。契约源为 `contracts/http` 与 `contracts/ipc`；执行签名协议归 execution。`workers/resident` 拥有公共启动、工具和 supervisor，`agents/<agent>/<mode>` 只交付专属资产。
 
-## 理由
+## 依赖与受理不变量
 
-职责边界以变化原因和事实所有者划分，而非按产品名或“与环境有关”集中。窄端口和薄协调能保留同进程事务与互斥，避免拆服务、拆库或第二套生命周期带来的外部协调；原生差异无需为统一模型牺牲。
+- 领域之间通过明确输入和消费端所需窄端口协作，不互相导入应用服务；进程入口构造实际依赖，不能把规则搬进 wiring。
+- 创建与首次装配仍在同一 SQLite 事务中固定环境、组合、输入、幂等及引用；不能为了分包拆开事务，也不建立通用仓储框架。
+- 环境操作锁和创建受理互斥继续覆盖原有竞争范围，资源就绪回调复用相同应用入口；不得另建装配 reconciler、锁表、队列或后台恢复循环。
+- 原生模块接必要值而非完整环境/存储对象；Kubernetes adapter 只接准备后的内容和资源要求。OCI 元数据读取与任务组合准入不是同一个所有者。
+- 保存、受理、文件到位、原生 Reload 与采用是独立事实。不能以一个通用成功布尔值抹平各能力的错误、清理责任和未知状态。
 
-## 代价 / 风险
+## GitHub 连接与授权
 
-### 正向影响
+### 授权方案取舍
 
-新增真实能力可进入明确领域或原生叶子，技术实现不成为业务模型中心；环境恢复无需理解各装配来源政策。
+手工 PAT 便于细粒度限定仓库，但需要人工录入和轮换；它不是当前网页登录方案的兼容回退。让每个 worker 自行登录会把账号状态、交互进程和凭据持久化分散到实例，无法满足命名共享连接的所有权。
 
-### 负向影响与接受的风险
+CP 复用原生 GitHub CLI OAuth App，避免自建 App/刷新器；代价是接受广泛 `repo` scopes、组织/SSO 限制及一个受控的登录进程边界。按尝试隔离临时目录和保存状态是防串登录、取消迟到与未知提交所需，不扩展为通用授权工作流。
 
-迁移涉及全部调用、相对路径、embed、契约校验和镜像验证输入。跨域事务和操作锁必须保持原有顺序，不能只以编译通过证明行为保持。
+### 授权边界
 
-### 迁移 / 运营影响
+采用 CP 内固定 gh 2.97.0 的原生 device flow，使用 GitHub CLI OAuth App，不自建 App、不手工录入 PAT。基础 scopes 为 `repo, read:org, gist`，属于广泛 OAuth repo 权限，不是细粒度限定仓库授权；组织/SSO 仍可能限制仓库访问。token 长期有效但可被撤销，没有 refresh token、固定到期轮换或后台刷新。
 
-无新 schema 或数据迁移；角色、UID、原生文件、PVC、Secret 所有权、HTTP/IPC 和发布期望态不变。Skills/指令普通恢复不读取最新模板；OMP 使用已接受实例快照；GitHub 使用原共享连接的当前 PAT。保存、受理、文件到位、Reload 与采用分开；失败/未知保留 Pod，不隐式升级或重放。
+- CP 与公共 worker 基座固定交付 gh，无运行时下载。CP 登录使用非交互 `--web --hostname github.com --git-protocol https --skip-ssh-key --insecure-storage`，不额外请求 scopes、不上传 SSH key、不配置 Git helper；worker 不执行登录，只消费已选择的共享 Secret。
+- 每次尝试独立私有 tmpfs 目录，HOME/GH/XDG/TMP 指向该目录，不继承宿主 token、登录、keyring、代理/debug 或浏览器环境。启动验证实际登录目录为可写 tmpfs 及 gh 版本，失败不降级磁盘；结束等待子进程并删除目录后才进入保存，清理失败不成功。关闭取消待授权进程，重启不恢复尝试并清理残留。
+- 浏览器只接收固定 GitHub verification URI、用户验证码和筛选的公开进度，不接触 device_code/token 或原始进程输出。服务端读取 token 后以 `/user` 核对稳定数字 account ID 和实际 OAuth scopes；同账号更名可更新 login，其他数字账号拒绝。账号/scopes 检查不证明具体仓库可用。
+- 尝试仅保留在当前进程内存，授权等待最多 15 分钟；同配置互斥、同 ID/输入只回读不重放。取消/到期在 Secret 保存边界前再次检查，迟到结果不得写入；保存派发后取消仅回读，不宣称旧凭据未变。写结果无法确定保留 unconfirmed，不自动重写或补偿删除；本进程阻止同配置再次授权/删除，由维护者核对后显式处理。CP 重启后 404 不能证明未写入。
+- 凭据唯一持久真源为 `<config-id>-oauth` Secret 的 `token`，无 worker owner；DB 仅公开元数据、选择和引用。保存携带 resourceVersion，专用 OAuth 写禁止隐式 Retry-After 重放与重定向，避免未知提交被后续冲突掩盖。
+- 重新授权只更新同一共享 Secret，不重建 Pod、程序或会话。创建选择、显式维护切换/断开、删除引用守卫、purge、release/wake 与角色数据/身份继续使用既有生命周期。投影最终一致，平台删除/断开不等于立即抹除旧 Pod 凭据或 GitHub 撤销。
+- 迁移保持连接 ID、数字账号、login 和 worker 引用，只允许 OAuth Secret 供给；平台专属旧 PAT Secret 启动清理失败即拒启，未重新授权者失败关闭，不把旧凭据复制或重标为 OAuth。原始 SQL 不改写；Down 只恢复引用名，不恢复凭据或撤销 OAuth，不能承诺授权无损回退。
 
-验证覆盖领域行为、SQLite 原子受理、资源恢复/删除、真实 Go↔TS IPC、生成构建、实际入口和最终镜像布局。隔离 fixture 不作为真实 GitHub 或集群证据。源码回退仍走原流程，不新增自动回滚；本次不执行发布或部署。
+当前实现真源为 `internal/assembly/connections/`、`internal/adapters/github/`、`internal/adapters/kubernetes/github_secrets.go` 和 HTTP 契约。操作见 [运维手册](../operations/ops-runbook.md#github-网页授权与-worker-供给)。真实 tmpfs、GitHub OAuth、组织与仓库可用性需要各自现场证据，fixture 不替代验收。
 
-## 何时重新评估
+## 理由与边界
 
-- 真实跨域用例无法在现有单进程事务和互斥边界内保持一致性。
-- 原生系统出现无法用明确输入表达的新契约或持久化需求。
-- 出现独立运行/隔离需求；仅增加一种装配能力或 Agent 不构成拆服务、通用引擎或注册体系的依据。
+按变化原因和事实所有者划分，保留单进程事务和明确互斥，避免以通用配置对象抹平来源与效果。共享连接与稳定账号复用现有 Secret 投影/资源恢复；独立内存登录和保存边界保护避免串登录、凭据落普通盘及取消/未知误报。
 
-## 证据与关联
+普通恢复不读取最新 Skills/指令模板，OMP 使用已接受实例快照，GitHub 使用原共享连接的当前 OAuth Secret。保存、受理、文件到位、Reload 和采用分别表达，失败/未知保留 Pod，不隐式升级或重放。当前架构归 `docs/architecture`，操作归 `docs/operations`，验收记录仅证明已观察结果。
 
-- [#340](https://github.com/lorelum/agent-platform/issues/340) §4.12、§6–9、§13.3。
-- [ADR 0024](./0024-agent-module-boundaries.md)、[ADR 0029](./0029-multi-agent-resident-environment.md)、[ADR 0031](./0031-omp-native-config-snapshots.md)、[ADR 0032](./0032-skills-explicit-injection.md)。
-- 沿用 ADR 0016/0018 的外部所有权、0025/0026 的数据和身份、0027 的持锁 IPC 登记、0030 的定向加载边界；不将仍为 Proposed 的 0020/0021/0023 改称已验收。
+## 后果与重新评估条件
+
+窄端口不能消除跨域事务和效果顺序，目录分层也不能代替恢复验证。装配、资源与原生效果仍在同一用户操作中发生，维护者需要保留事务受理、资源身份、回执和实际运行证据，而非只以编译通过判断边界成立。
+
+真实跨域用例无法保持现有一致性、原生契约出现新的持久化需求，或出现独立运行/安全隔离要求时重新评估。新增一种装配能力或 agent 本身不构成拆服务、统一配置引擎或动态注册的理由。

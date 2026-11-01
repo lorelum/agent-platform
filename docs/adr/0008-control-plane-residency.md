@@ -1,78 +1,31 @@
-# ADR 0008: control-plane 常驻化——集群内单副本 Deployment，host 形态退役为回滚包
+# ADR 0008: control-plane 单副本常驻部署
 
 - **状态**：Accepted
-- **日期**：2026-09-16
-- **决策者**：jianghan（issue #132 两轮 review 拍板：六条修正 + 三处细化）
-- **关联**：Issue #91（集群外桥接）、#109（X509 桥接移除/SA 落地）、#132（本决策实现与验收）、ADR 0001（混合架构）、ADR 0005（IPC 部署传输）、ADR 0007（paseo 暴露面，其"常驻化衔接"动机即本决策）、`deploy/platform/control-plane.yaml`、`deploy/platform/control-plane-rbac.yaml`、`internal/config/config.go`
-- **取代**：无（既有 host 形态为过渡态，非既有 ADR 结论）
 
-## 背景
+## 背景与约束
 
-### 问题
+CP 持有环境期望态并持续收敛资源，不能依赖人工保持本地进程在线。生产部署需要固定身份、持久 DB、受控网络和可追踪镜像，同时避免开发态与集群态同时写同一平台。
 
-control-plane 自 Go 化（ADR 0001）以来以 host 形态运行：VPS 宿主机二进制（`/tmp/control-plane-*`）+ 手工 env（`~/cp-env.sh`）。欠三类债：
+SQLite、环境操作锁和资源 reconciler 的一致性范围都是单一 CP；增加 Deployment replicas 并不会自动获得协调或故障接管能力。
 
-1. **运维债**：二进制手动投放、env 手动维护；每次更新重启 = 手机通道断链，触发频率 = 二进制更新频率（ADR 0007 已记录该代价并预告常驻化为收敛手段）。
-2. **认证桥接债**：k8s 访问靠显式三 env（API URL + CA + 静态 token），`config.go` 要求三者全有才 `K8sConfigured`；RBAC（`control-plane-rbac.yaml`）虽已备好 SA，但静态 env token 无法跟随 kubelet 投影轮换（Pod 内 token ~1h 刷新），logs reader（`internal/k8s/logs.go`）还持有一份独立静态 token。
-3. **dial 桥接债**：runtime 拨号模板默认值即集群内 FQDN（`registrar.go`），host 形态靠 env 覆盖临时桥接（#91）。
+## 设计
 
-### 约束与决策驱动
+生产 CP 运行在集群内单副本 Deployment，使用 Recreate、SQLite PVC 和同一资源 reconciler；任何时刻仅允许一个写者操作该 DB 与环境期望态。不提供多副本 HA 或常态 host/集群双写形态。
 
-- 单节点 k3s 基线；SQLite 单写者（WAL）；reconciler 对 worker 期望态单所有权——**任何时刻只允许一个 control-plane 写同一 DB**。
-- AP-06：公网入口唯一走 Tunnel；paseo vhost 端口仅集群内可达（禁 `0.0.0.0` 监听的 fail-closed 校验保持）。
-- AP-11：业务 Secret（API token / 网关管理 token）值不入仓库，集群 Secret 注入。
-- 本地 stdio 冒烟（`go run ./cmd/control-plane`，无任何 K8s env）必须零回归。
-- 镜像不可变引用纪律（AGENTS.md）：manifest 禁浮动 tag。
+部署态使用投影 ServiceAccount 认证，客户端和日志读取按文件跟随 token 轮换；开发态无 Kubernetes 配置时使用 stdio。显式认证配置必须完整且互斥，不能静默降级。API 为集群内 Service，Paseo vhost 为独立代理监听。
 
-## 考虑的选项
+## 替代方案与取舍
 
-### 选项 A：集群内单副本 Deployment（选定）
+- **宿主长期运行二进制**：调试直接，但部署、身份与重启恢复脱离集群治理；仅保留明确开发用途。
+- **多个 CP 副本共享 SQLite/PVC**：表面提高可用性，却没有跨进程操作锁和资源写者协调，不采用。
+- **集群单副本 + Recreate + PVC**：采用。让程序、认证和网络边界进入同一部署体系，接受发布及重建期间 API/代理不可用。
 
-- 方案：`deploy/platform/control-plane.yaml`——replicas=1 + Recreate；**不设任何 `CONTROL_PLANE_K8S_*` env**，config 层 in-cluster 自动发现 SA 投影（token 文件轮换，client/RESTLogReader 双路径按文件跟随）；dial 与网关地址走代码默认（默认值即集群内 FQDN）；DB 落 `/data` PVC；vhost 监听 `$(POD_IP):8091`（downward API，满足"具体 IP 字面量"校验零改动）；镜像 `baseline-vX.Y` 不可变 tag（CI release-retag 既有链路）。
-- 优点：三类债一次清零；CP 与 worker 同生命周期域；升级收敛为发布节奏；认证自动轮换。
-- 缺点 / 风险：迁移需停机窗口（API/路由/vhost 暂不可用，worker 不受影响）；SQLite 仍单点；镜像内容变更需走 tag SOP。
-- 迁移与回退：WAL checkpoint runbook + 单写者回滚纪律（见 README「control-plane 常驻化」节）。
+## 理由与恢复边界
 
-### 选项 B：维持 host 形态，仅补 token 轮换
+常驻部署统一资源和日志运维，避免手工二进制与静态认证桥接成为生产真源。SQLite 仍是单点，CP 重建会造成 API/代理窗口，但不等于 worker 数据丢失。
 
-- 方案：host 二进制不动，env 改 `kubectl create token` 长效 token + 定期手工换发。
-- 优点：零迁移成本。
-- 缺点 / 风险：运维债与 dial 桥接原样保留；token 轮换纯手工；与 RBAC 设计意图（投影轮换）背离。
-- 迁移与回退：无迁移；但债不清零。
+DB 备份需遵守 WAL 一致性；回退先停止当前写者，恢复匹配 DB/镜像再启动，不能只复制活跃主文件。静态部署、字段所有权和发布链见 [ADR 0016](./0016-static-plane-into-gitops.md)，实际参数以 `internal/settings/` 及 infra-gitops 为准。
 
-### 选项 C：双形态并行常态运行
+## 运行后果
 
-- 方案：host 与集群 CP 长期并存"分工"。
-- 优点：无。
-- 缺点 / 风险：双写者直碰 SQLite 单写者约束 + reconcile 双所有权冲突——机制性不可行。
-- 迁移与回退：排除。
-
-## 决策
-
-**control-plane 正式生产形态 = 集群内单副本 Deployment（选项 A）**，host 形态降级为迁移观察期回滚包（`cp-env.sh` 退出生产路径、观察期后删除）：
-
-1. **拓扑**：replicas=1 + Recreate（禁 RollingUpdate/多副本——单写者 + 单所有权）；SA 挂既有 `control-plane`（RBAC 零变更）。
-2. **认证**：统一 `ClientAuth{BearerToken | BearerTokenFile}` 二选一互斥语义（client + RESTLogReader 共用；token 文件每请求/自动重载）；config 模式判定规则：`tcp`+无显式 env→in-cluster（不可用即拒启）；`stdio`+无 env→本地开发；显式 env 部分设置→拒启。显式 env 路径保留（host 回滚包）。
-3. **数据**：SQLite on `/data` PVC（5Gi local-path）；迁移按 WAL checkpoint runbook；回滚遵守单写者纪律（scale 0 → 导出 → 确认无并存 → host 启动）。
-4. **网络**：API 面 ClusterIP（`control-plane:8090` → targetPort 8080，无公网暴露）；paseo-router 切 selector（ADR 0007 既定衔接，七步 runbook）；网关 NP 放行 CP label 访问 8080/8081。
-5. **镜像**：`baseline-vX.Y` 不可变 tag；升级 = merge → main CI 绿 → tag → retag → 改 manifest → apply。
-6. **不做**：多副本/HA、外部数据库、自动备份、CP API 公网暴露与前端接入（独立后续）。
-
-## 后果
-
-### 正面
-
-- env 桥接三件（K8s 凭据 / dial 模板 / 网关地址）全部退役，`cp-env.sh` 整体退出生产路径；
-- 认证随 kubelet 投影自动轮换，无手工换发；
-- CP 重启频率从"二进制更新"收敛为"镜像发布"；运维面（日志/状态）统一进 kubectl。
-
-### 负面与接受的代价
-
-- 镜像内容变更必须走 tag SOP（同 worker/gateway 线，既有纪律）；
-- 每次 CP 发布 = 手机通道断几秒（Recreate 单副本，接受——频率已收敛）；
-- DB 迁移/回滚需人工 runbook（WAL 语义，操作面变长但一次性）。
-
-## 验证
-
-- 单测：in-cluster 发现与模式判定（config 6 例）、ClientAuth 形态互斥（client/logs）、token 文件轮换跟随（logs reader）；
-- live：issue #132 验收标准 10 条（无 K8s env 启动 / stdio 冒烟零回归 / 轮换后操作与 logs / 网关双面 / worker 注册 4600 / 重启恢复 / 手机通道 / PVC 迁移一致 / 回滚单写者 / 反向验收）。
+Recreate 不代替维护时确认旧进程已经退出；备份、恢复和回退仍须控制单写者。PVC 可挂载也不证明 DB 内容、迁移序列与当前程序匹配。只有出现明确可用性目标和相应的存储/协调设计时，才重新评估多副本。

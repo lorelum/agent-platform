@@ -12,7 +12,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -137,6 +139,13 @@ func TestControlPlaneImage(t *testing.T) {
 		}
 	})
 
+	t.Run("native-gh", func(t *testing.T) {
+		output := docker(t, nil, "run", "--rm", "--network", "none", "--entrypoint", "/usr/local/bin/gh", image, "--version")
+		if !strings.HasPrefix(string(output), "gh version 2.97.0 ") {
+			t.Fatal("fixed native gh cannot execute in final nonroot/distroless layout")
+		}
+	})
+
 	for _, mounted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("sqlite-mounted-%t", mounted), func(t *testing.T) {
 			tokenBytes := make([]byte, 24)
@@ -144,10 +153,29 @@ func TestControlPlaneImage(t *testing.T) {
 				t.Fatal(err)
 			}
 			token := hex.EncodeToString(tokenBytes)
+			// Startup must retire legacy Secrets before serving. Only this list is
+			// provided by a local fixture; no live cluster or GitHub is contacted.
+			listener, err := net.Listen("tcp", "0.0.0.0:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			kube := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "GET" && r.URL.Path == "/api/v1/namespaces/agents/secrets" && r.Header.Get("Authorization") == "Bearer "+token {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"SecretList","metadata":{},"items":[]}`))
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			_ = kube.Listener.Close()
+			kube.Listener = listener
+			kube.Start()
+			t.Cleanup(kube.Close)
+			kubeURL := fmt.Sprintf("http://host.docker.internal:%d", listener.Addr().(*net.TCPAddr).Port)
 			// Only synthetic per-run credentials, passed by environment, never logged.
 			env := []string{"CONTROL_PLANE_TOKEN=" + token, "CONTROL_PLANE_K8S_TOKEN=" + token}
 			serviceEnv := []string{"--env", "CONTROL_PLANE_TOKEN", "--env", "CONTROL_PLANE_K8S_TOKEN",
-				"--env", "CONTROL_PLANE_K8S_API_URL=http://127.0.0.1:9",
+				"--env", "CONTROL_PLANE_K8S_API_URL=" + kubeURL,
 				"--env", "CONTROL_PLANE_K8S_CA_FILE=/etc/ssl/certs/ca-certificates.crt"}
 			// Management must start on a fresh DB before any resident candidate exists.
 			var serviceMount []string
@@ -161,7 +189,7 @@ func TestControlPlaneImage(t *testing.T) {
 
 			// No live cluster/worker is contacted. TCP hello/reconnect behavior is
 			// separately exercised by internal/adapters/workerops's real socket tests.
-			serviceArgs := []string{"run", "-d", "-p", "127.0.0.1::8080"}
+			serviceArgs := []string{"run", "-d", "--add-host", "host.docker.internal:host-gateway", "-p", "127.0.0.1::8080"}
 			serviceArgs = append(serviceArgs, serviceEnv...)
 			serviceArgs = append(serviceArgs, serviceMount...)
 			serviceArgs = append(serviceArgs, image)
