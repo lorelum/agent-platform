@@ -102,12 +102,18 @@ func (s *Store) withImmediateTx(ctx context.Context, fn func(q queryer) error) (
 		}
 	}()
 	if err := conn.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&busyTimeout); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("%w: %w", errImmediateBusy, ctx.Err())
+		}
 		return fmt.Errorf("read busy timeout: %w", err)
 	}
 	// SQLite's default busy handler does not promptly observe cancellation.
 	// Keep its existing wait budget, but wait in Go before the transaction starts.
 	changedTimeout = true
 	if _, err := conn.ExecContext(ctx, "PRAGMA busy_timeout=0"); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("%w: %w", errImmediateBusy, ctx.Err())
+		}
 		return fmt.Errorf("disable connection busy handler: %w", err)
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(busyTimeout)*time.Millisecond)
@@ -153,11 +159,14 @@ func (s *Store) withImmediateTx(ctx context.Context, fn func(q queryer) error) (
 		}
 	}
 	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout=%d", busyTimeout)); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("%w: %w", errImmediateBusy, ctx.Err())
+		}
 		return fmt.Errorf("restore transaction busy timeout: %w", err)
 	}
 	changedTimeout = false
 	if err := ctx.Err(); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errImmediateBusy, err)
 	}
 	if err := fn(conn); err != nil {
 		return err
