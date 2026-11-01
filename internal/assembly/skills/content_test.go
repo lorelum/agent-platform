@@ -90,6 +90,32 @@ func TestCurrentContentIdentityAndConfirmation(t *testing.T) {
 		t.Fatalf("immutable directory changed: %v", err)
 	}
 }
+func TestImportAcceptsGitHubPAXArchive(t *testing.T) {
+	var b bytes.Buffer
+	gz := gzip.NewWriter(&b)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: "pax_global_header", Typeflag: tar.TypeXGlobalHeader, PAXRecords: map[string]string{"comment": "synthetic-commit"}}); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("# Demo skill")
+	if err := tw.WriteHeader(&tar.Header{Name: "repository-main/demo/SKILL.md", Mode: 0644, Size: int64(len(body))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	files, err := ReadArchive(b.Bytes(), "tgz")
+	if err != nil || len(files) != 1 || files[0].Path != "repository-main/demo/SKILL.md" || !bytes.Equal(files[0].Data, body) {
+		t.Fatalf("GitHub archive metadata changed skill content: %v, %v", files, err)
+	}
+}
+
 func TestImportRejectsUnsafeAndOversizedArchives(t *testing.T) {
 	for _, entry := range []struct {
 		name string

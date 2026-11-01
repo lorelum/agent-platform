@@ -427,6 +427,9 @@ func ReadArchive(data []byte, format string) ([]File, error) {
 			if e != nil {
 				return nil, fmt.Errorf("invalid tar: %w", apperr.ErrInvalid)
 			}
+			if h.Typeflag == tar.TypeXGlobalHeader {
+				continue
+			}
 			if h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeDir {
 				return nil, fmt.Errorf("archive links/special files forbidden: %w", apperr.ErrInvalid)
 			}
