@@ -305,7 +305,7 @@ export function Dialog({
       }}
     >
       <BaseDialog.Portal>
-        <BaseDialog.Backdrop className="dialog-overlay" />
+        <BaseDialog.Backdrop className="dialog-overlay" forceRender />
         <BaseDialog.Popup
           className={`dialog${wide ? ' dialog-wide' : ''} ${className}`}
           aria-describedby={undefined}

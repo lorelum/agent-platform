@@ -1,8 +1,8 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "AgentPlatform IPC 契约（Go 编排面 ↔ TS 运维 runtime）",
-  "protocolVersion": 2,
-  "description": "NDJSON JSON-RPC v2: stdio local IPC without native agent spawn; TCP authenticated worker diagnostics and targeted Codex/OMP native configuration reload. hello protocolVersion must match exactly (no negotiation): v1/v2 combinations fail with -32002. v2 has no CP session governance or shared daemon restart. Native history remains provider-owned.",
+  "protocolVersion": 3,
+  "description": "NDJSON JSON-RPC v3: stdio local IPC without native agent spawn; TCP authenticated worker diagnostics and targeted Codex/OMP native configuration reload. Complete frames remain below 4MiB. hello protocolVersion must match exactly (no negotiation): mismatched versions fail with -32002 before business RPCs. CP and worker must be upgraded together. No CP session governance or shared daemon restart. Native history remains provider-owned.",
   "type": "object",
   "oneOf": [
     {
@@ -174,7 +174,7 @@
         "layout": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "instructions/apply: exact inspect layout and native precedence warning fingerprint; changes reject before writing." },
         "package": {
           "type": "string",
-          "description": "skills/apply only: base64(gzip(JSON directory/file manifest)); compressed <=640KiB, decompressed JSON <=8MiB, <=1024 regular files, each <=2MiB. File data is base64; mode 420/493, relative paths <=240 bytes. Complete JSON-RPC frame must remain below 1MiB. No chunks, links, shell, or arbitrary destination paths."
+          "description": "skills/apply only: base64(gzip(JSON directory/file manifest)); compressed <=2MiB, decompressed JSON <=8MiB, <=1024 regular files, each <=2MiB. File data is base64; mode 420/493, relative paths <=240 bytes. Complete JSON-RPC frame must remain below 4MiB. No chunks, links, shell, or arbitrary destination paths."
         },
         "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "skills: SHA256 of exact decompressed manifest bytes. instructions: SHA256 of exact UTF-8 content bytes." },
         "initializationId": { "type": "string", "pattern": "^init-[0-9a-f]{24}$" },

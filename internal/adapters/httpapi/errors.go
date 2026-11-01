@@ -59,6 +59,10 @@ func classifyAPIError(err error) (status int, code, message string) {
 		return http.StatusUnprocessableEntity, "MODEL_UNAVAILABLE", "framework image is unavailable"
 	}
 	if errors.Is(err, skills.ErrLimit) {
+		var limit *skills.LimitError
+		if errors.As(err, &limit) {
+			return http.StatusRequestEntityTooLarge, "SKILLS_LIMIT_EXCEEDED", limit.Error()
+		}
 		return http.StatusRequestEntityTooLarge, "SKILLS_LIMIT_EXCEEDED", "skills content or request exceeds size or file-count limits"
 	}
 	if errors.Is(err, apperr.ErrLimit) {

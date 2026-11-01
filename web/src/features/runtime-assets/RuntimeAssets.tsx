@@ -107,10 +107,6 @@ export default function RuntimeAssets() {
             </button>
           </EmptyState>
         ) : null}
-        <p className="muted">
-          <small>登记不更新现有环境；到环境详情中显式更新。</small>
-          <small> gh 受管能力：{candidate.data?.ghVersion ?? '未声明'}；只能根据完整发布组合的冒烟证据登记。</small>
-        </p>
       </section>
       <section className="settings-section">
         <div className="section-head">

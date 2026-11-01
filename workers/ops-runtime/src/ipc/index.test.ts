@@ -119,9 +119,8 @@ test('hello 认证失败：-32001 且连接被关闭', async () => {
   await server.close();
 });
 
-for (const version of [1, 3, '2', null, undefined]) {
+for (const version of [1, 2, 4, '3', null, undefined]) {
   test(`hello strict version mismatch (${String(version)}): -32002 and closed`, async (t) => {
-    assert.equal(PROTOCOL_VERSION, 2);
     const { server, port } = await startServer();
     t.after(() => server.close());
     const c = await connect(port);
@@ -181,7 +180,7 @@ test('认证失败不扰动在途 active', async () => {
   await server.close();
 });
 
-test('增量帧超限：>1MB 无换行即断（不等整行组装）', async () => {
+test('增量帧超限：无换行即断（不等整行组装）', async () => {
   const { server, port } = await startServer();
   const c = await connect(port);
   assert.equal(helloOk(await c.helloOk(1, 'secret-token')), true);
@@ -252,7 +251,7 @@ test('stdio 形态：免鉴权、attach 即 active、hello 无 token 通过', as
 test('增量帧超限（带换行、同批到达）：完整超限帧同样被拒绝', async () => {
   const { server, port } = await startServer();
   const c = await connect(port);
-  // 单次 write：合法 ping JSON 但总长 >1MB，换行符同批到达（review F1 复现路径）
+  // 单次 write：合法 ping JSON 但总长超限，换行符同批到达（review F1 复现路径）
   const pad = 'b'.repeat(MAX_FRAME_BYTES);
   c.sock.write(`{"id":1,"method":"ping","params":{"pad":"${pad}"}}
 `);

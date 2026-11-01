@@ -18,11 +18,11 @@ import (
 
 // IPC 帧上限（Go Scanner 与 TS 分行器双侧同限；超限 = 协议错误，断连——
 // 不允许静默 EOF 伪装成普通断线，TCP 长连接下会混淆诊断）。
-const MaxFrameBytes = 1024 * 1024
+const MaxFrameBytes = 4 * 1024 * 1024
 
 // ProtocolVersion IPC 协议版本。严格相等校验（兼容性检查，非协商）：
 // 不匹配即握手失败，不做降级。ipc.schema.json 顶部声明同一数值。
-const ProtocolVersion = 2
+const ProtocolVersion = 3
 
 // JSON-RPC 错误码（契约内约定；-32601/-32000 为既有语义）。
 const (

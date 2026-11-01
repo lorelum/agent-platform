@@ -54,9 +54,9 @@ async function inspect(deps: SkillsDeps): Promise<{ providers: ('codex' | 'omp')
  return { providers: await deps.providers(), receipt };
 }
 function unpack(encoded: unknown, digest: string): Content[] {
- if (typeof encoded !== 'string' || encoded.length > Math.ceil(640 * 1024 / 3) * 4 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) throw new Error('invalid-skills-package');
+ if (typeof encoded !== 'string' || encoded.length > Math.ceil(2 * 1024 * 1024 / 3) * 4 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) throw new Error('invalid-skills-package');
  const compressed = Buffer.from(encoded, 'base64');
- if (compressed.length > 640 * 1024) throw new Error('skills-compressed-limit');
+ if (compressed.length > 2 * 1024 * 1024) throw new Error('skills-compressed-limit');
  const raw = gunzipSync(compressed, { maxOutputLength: 8 * 1024 * 1024 });
  if (createHash('sha256').update(raw).digest('hex') !== digest) throw new Error('skills-digest-mismatch');
  const value: unknown = JSON.parse(raw.toString('utf8'));

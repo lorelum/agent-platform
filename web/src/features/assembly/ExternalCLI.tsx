@@ -23,6 +23,22 @@ function invalidateGitHubDetails(client: QueryClient, configId: string) {
   });
 }
 
+function AccountCheckButton({ disabled, onCheck }: { disabled: boolean; onCheck: () => Promise<boolean> }) {
+  const [state, setState] = useState<'idle' | 'checking' | 'succeeded' | 'failed'>('idle');
+  useEffect(() => {
+    if (state !== 'succeeded' && state !== 'failed') return;
+    const timer = window.setTimeout(() => setState('idle'), 2000);
+    return () => window.clearTimeout(timer);
+  }, [state]);
+  return <button className="btn btn-small github-account-check" data-state={state} aria-live="polite" aria-busy={state === 'checking'} disabled={disabled || state === 'checking'} onClick={async () => {
+    setState('checking');
+    setState(await onCheck() ? 'succeeded' : 'failed');
+  }}>
+    <UserCircleCheck size={14} weight="regular" className="icon" aria-hidden="true" />
+    {state === 'checking' ? '检查中…' : state === 'succeeded' ? '检查成功' : state === 'failed' ? '检查失败' : '检查账号'}
+  </button>;
+}
+
 export default function ExternalCLI() {
   const client = useQueryClient();
   const configs = useQuery({ queryKey: ['github-configs'], queryFn: listGitHubConfigs });
@@ -53,11 +69,18 @@ export default function ExternalCLI() {
           <td>{config.credentialAvailable ? 'Secret 已保存' : '待授权'}</td>
           <td>{config.workers.length ? config.workers.map((id) => <div key={id}><Link to={`/environments/${encodeURIComponent(id)}`}>{id}</Link></div>) : '无'}</td>
           <td className="table-actions"><div className="row">
-            <button className="btn btn-small" disabled={busy || !config.credentialAvailable} onClick={async () => {
+            <AccountCheckButton disabled={busy || !config.credentialAvailable} onCheck={async () => {
               setBusy(true); setError(null);
-              try { await checkGitHubConfig(config.id); void invalidateGitHubDetails(client, config.id); await configs.refetch(); }
-              catch (err) { setError(err); } finally { setBusy(false); }
-            }}><UserCircleCheck size={14} weight="regular" className="icon" aria-hidden="true" />检查账号</button>
+              try {
+                await checkGitHubConfig(config.id);
+                void invalidateGitHubDetails(client, config.id);
+                await configs.refetch();
+                return true;
+              } catch (err) {
+                setError(err);
+                return false;
+              } finally { setBusy(false); }
+            }} />
             <button className="btn btn-small" disabled={busy} onClick={() => setEditing(config)}><Icon name="edit" size={14} />{config.credentialAvailable ? '重新授权' : '网页授权'}</button>
             <button className="btn btn-small btn-danger" disabled={busy || config.workers.length > 0} onClick={() => { setError(null); setDeleting(config); }}><Icon name="trash" size={14} />删除</button>
           </div></td>

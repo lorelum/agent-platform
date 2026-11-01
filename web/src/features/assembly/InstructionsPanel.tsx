@@ -7,8 +7,8 @@ import { Dialog, ErrorBanner, Icon, SelectMenu } from '../../shared/ui';
 import { NativeResults } from './SkillsPanel';
 
 type Agent = 'codex' | 'omp';
-export function InstructionsPanel({ id, running, agents }: { id: string; running: boolean; agents: string[] }) {
- const profiles = useQuery({ queryKey: ['instructions'], queryFn: listInstructions });
+export function InstructionsPanel({ id, running, agents, lockedInstruction }: { id: string; running: boolean; agents: string[]; lockedInstruction?: Schemas['Instruction'] }) {
+ const profiles = useQuery({ queryKey: ['instructions'], queryFn: listInstructions, enabled: !lockedInstruction });
  const state = useQuery({ queryKey: ['worker-instructions', id], queryFn: async () => readJson<{ items: Schemas['WorkerInstruction'][] }>(await authedFetch(`/v1/containers/${id}/instructions`)), refetchInterval: (query) => query.state.data?.items.some((s) => ['accepted', 'dispatched'].includes(s.operation.status)) ? 2000 : false });
  const [selected, setSelected] = useState('');
  const [preview, setPreview] = useState<Schemas['InstructionPreview'] | null>(null);
@@ -20,12 +20,12 @@ export function InstructionsPanel({ id, running, agents }: { id: string; running
   try { setPreview(await readJson<Schemas['InstructionPreview']>(await authedFetch(`/v1/containers/${id}/instructions/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, configId, clear, reload: true }) }))); }
   catch (err) { setError(err); } finally { setBusy(false); }
  }
- const available = profiles.data?.items.filter((p) => agents.includes(p.agent)) ?? [];
- const choice = available.find((p) => p.id === selected);
- return <section className="card stack"><div className="section-head"><h3>用户指令</h3><button type="button" className="btn btn-ghost btn-small" disabled={busy || state.isFetching} onClick={() => void state.refetch()}><Icon name="refresh" size={14} className={state.isFetching ? 'spin' : undefined} /> 刷新状态</button></div>
-  <SelectMenu ariaLabel="用户指令配置" value={selected} onChange={setSelected} placeholder="选择命名配置" options={available.map((p) => ({ value: p.id, label: `${p.name} · ${p.agent === 'omp' ? 'OMP' : 'Codex'}` }))} />
-  <div className="row"><button className="btn btn-primary" disabled={!running || !choice || busy} onClick={() => { if (choice) void prepare(choice.agent, false, choice.id); }}>覆盖并重载</button>
-   {(['codex', 'omp'] as const).filter((a) => agents.includes(a)).map((agent) => <button key={agent} className="btn" disabled={!running || busy} onClick={() => void prepare(agent, true)}>清除 {agent} 并重载</button>)}
+ const available = (lockedInstruction ? [lockedInstruction] : profiles.data?.items ?? []).filter((p) => agents.includes(p.agent));
+ const choice = available.find((p) => p.id === (lockedInstruction?.id ?? selected));
+ return <section className={lockedInstruction ? 'stack' : 'card stack'}><div className="section-head"><h3>{lockedInstruction ? '注入设置' : '用户指令'}</h3><button type="button" className="btn btn-ghost btn-small" disabled={busy || state.isFetching} onClick={() => void state.refetch()}><Icon name="refresh" size={14} className={state.isFetching ? 'spin' : undefined} /> 刷新状态</button></div>
+  {!lockedInstruction ? <SelectMenu ariaLabel="用户指令配置" value={selected} onChange={setSelected} placeholder="选择命名配置" searchable searchPlaceholder="搜索名称或 ID" options={available.map((p) => ({ value: p.id, label: `${p.name} · ${p.agent === 'omp' ? 'OMP' : 'Codex'}`, searchText: `${p.name} ${p.id} ${p.agent}`, note: `v${p.revision}` }))} /> : null}
+  <div className="row"><button className="btn btn-primary" disabled={!running || !choice || busy} onClick={() => { if (choice) void prepare(choice.agent, false, choice.id); }}>{lockedInstruction ? '注入并重载' : '覆盖并重载'}</button>
+   {!lockedInstruction ? (['codex', 'omp'] as const).filter((a) => agents.includes(a)).map((agent) => <button key={agent} className="btn" disabled={!running || busy} onClick={() => void prepare(agent, true)}>清除 {agent} 并重载</button>) : null}
   </div><ErrorBanner error={error ?? profiles.error ?? state.error} />{uncertain ? <p role="status">结果未知，请刷新状态后确认。</p> : null}
   {state.data?.items.map(({ agent, initial, operation }) => <details key={agent} open className="skill-results"><summary>{agent} · {initial ? '首次配置' : '最近应用'} · {operation.status}</summary><p>操作：{operation.clear ? '清除用户文件（删除）' : '覆盖用户文件（空内容保留空文件）'}</p><p>文件：{operation.file}；原生采用：{operation.adoption}（未确认）</p>{operation.reason ? <p>{operation.reason}</p> : null}{operation.reload ? <NativeResults value={operation.native ? { [agent]: operation.native } : null} /> : <p className="muted">未主动 Reload</p>}</details>)}
   {preview ? <Dialog title={preview.clear ? '确认清除用户指令' : '确认覆盖用户指令'} onDismiss={() => setPreview(null)} dismissDisabled={busy}><div className="stack">
