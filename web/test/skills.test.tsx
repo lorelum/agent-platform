@@ -186,8 +186,29 @@ it('shows at most four template badges and keeps all members in the editor', asy
     expect(view.host.querySelector('.skill-members button')).toBeNull();
     await view.click('工程开发');
     const dialog = view.host.querySelector('[aria-label="编辑模板"]');
-    expect(dialog?.querySelectorAll('input[type="checkbox"]')).toHaveLength(8);
+    expect(dialog?.querySelectorAll('.skill-choice input[type="checkbox"]')).toHaveLength(8);
     expect(dialog?.textContent).toContain('skill-7');
+  } finally { await view.close(); }
+});
+
+it('selects all skills from a partial template selection and clears the complete selection', async () => {
+  const view = await mountSkills([
+    { id: 'skill-alpha', name: 'Alpha', source: { kind: 'upload' } },
+    { id: 'skill-beta', name: 'Beta', source: { kind: 'upload' } },
+  ], [], 'templates');
+  try {
+    await view.click('新建模板');
+    const checkboxes = [...view.host.querySelectorAll<HTMLInputElement>('.skill-choice input[type="checkbox"]')];
+    const selectAll = view.host.querySelector<HTMLInputElement>('input[aria-label="全选 Skill"]');
+    if (!selectAll) throw new Error('Missing select-all checkbox');
+    await act(async () => { checkboxes[0].click(); });
+    expect(checkboxes.map((input) => input.checked)).toEqual([true, false]);
+    expect(selectAll.indeterminate).toBe(true);
+    await act(async () => { selectAll.click(); });
+    expect(checkboxes.map((input) => input.checked)).toEqual([true, true]);
+    expect(selectAll.indeterminate).toBe(false);
+    await act(async () => { selectAll.click(); });
+    expect(checkboxes.map((input) => input.checked)).toEqual([false, false]);
   } finally { await view.close(); }
 });
 

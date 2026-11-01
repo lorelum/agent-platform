@@ -98,15 +98,19 @@ function TemplateDialog({ template, skills, onClose, onSaved }: { template: Temp
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const originalMembers = template === 'new' ? [] : template.members;
+  const allSelected = skills.length > 0 && skills.every((skill) => members.includes(skill.id));
   const dirty = name !== (template === 'new' ? '' : template.name) ||
     members.length !== originalMembers.length || members.some((id, index) => id !== originalMembers[index]);
   const { dismiss, protection } = useEditorDismiss(dirty, busy, onClose);
   return <Dialog title={template === 'new' ? '新建模板' : '编辑模板'} onDismiss={dismiss} dismissDisabled={busy}>
     {protection}
-    <fieldset className="form-fields stack" disabled={busy}>
+    <fieldset className="form-fields stack skill-template-fields" disabled={busy}>
       <label className="form-field">名称<input value={name} onChange={(event) => setName(event.target.value)} /></label>
-      <div className="section-head"><h3>Skill</h3><span className="muted">已选 {members.length} 项</span></div>
-      <div className="skill-selection-list">{skills.map((skill) => <label className="skill-choice" key={skill.id}><SkillIcon name={skill.name} /><span className="skill-choice-copy"><span className="resource-name">{skill.name}</span><span className="resource-meta">{skill.source.repository ?? skill.source.path ?? '本地'} · {skill.id}</span></span><input type="checkbox" checked={members.includes(skill.id)} onChange={(event) => setMembers(event.target.checked ? [...members, skill.id] : members.filter((id) => id !== skill.id))} /></label>)}{!skills.length ? <p className="muted">暂无 skill</p> : null}</div>
+      <div className="skill-selection">
+      <div className="section-head"><h3>Skill</h3><label className="skill-check skill-select-all"><input type="checkbox" aria-label="全选 Skill" disabled={!skills.length} checked={allSelected} ref={(input) => { if (input) input.indeterminate = members.length > 0 && !allSelected; }} onChange={(event) => setMembers(event.target.checked ? skills.map((skill) => skill.id) : [])} />全选</label></div>
+      <div className="skill-selection-list">{skills.map((skill) => <label className="skill-choice" key={skill.id}><SkillIcon name={skill.name} /><span className="skill-choice-copy"><span className="resource-name">{skill.name}</span><span className="resource-meta">{skill.source.repository ?? skill.source.path ?? '本地'}</span></span><input type="checkbox" checked={members.includes(skill.id)} onChange={(event) => setMembers(event.target.checked ? [...members, skill.id] : members.filter((id) => id !== skill.id))} /></label>)}{!skills.length ? <p className="muted">暂无 skill</p> : null}</div>
+      <div className="skill-selection-count" aria-live="polite">已选 {members.length} 项</div>
+      </div>
       <ErrorBanner error={error} />
       <div className="skill-actions"><button className="btn" disabled={busy} onClick={dismiss}>取消</button><button className="btn btn-primary" disabled={busy || !name.trim()} onClick={async () => {
         setBusy(true); setError(null);
