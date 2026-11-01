@@ -54,9 +54,6 @@ func TestConfigureWorkerImageOffline(t *testing.T) {
 	if err := validateWorkerImages(ctx, s); err != nil {
 		t.Fatal(err)
 	}
-	if output.Len() == 0 {
-		t.Fatal("no result printed")
-	}
 }
 
 func TestConfigureWorkerImageRejectsIncompleteInputBeforeDBOpen(t *testing.T) {

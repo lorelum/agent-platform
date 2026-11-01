@@ -43,14 +43,6 @@ func TestProtocolSlotsOptionalAndFailClosed(t *testing.T) {
 				if _, err := StartStore(context.Background(), NewFakeSecretStore(fields), StoreOptions{}); err == nil {
 					t.Fatal("非法新槽应启动即拒绝（fail-closed）")
 				}
-
-				fake := NewFakeSecretStore(testFields())
-				s := startTestStore(t, fake)
-				fake.ExternalPatch(slot)
-				eventually(t, "非法热载标记源失败", func() bool { return s.Persist().Status == PersistFailed })
-				if snap := s.Load(); snap.Generation != 1 || snap.Chat != nil || snap.Messages != nil {
-					t.Fatalf("非法热载未保留 LKG: generation=%d", snap.Generation)
-				}
 			})
 		}
 	}

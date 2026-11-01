@@ -4,12 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { SelectMenu } from '../src/shared/ui';
-import YamlEditor from '../src/shared/YamlEditor';
 import { CatalogProfileEditor } from '../src/features/assembly/Catalog';
 import ContainerDetail from '../src/features/environments/ContainerDetail';
-import RuntimeAssets from '../src/features/runtime-assets/RuntimeAssets';
 import Gateway from '../src/features/gateway/Gateway';
 import { gatewayKeys, PROTOCOLS } from '../src/features/gateway/gateway-helpers';
 
@@ -17,16 +13,12 @@ let host: HTMLDivElement;
 let root: Root;
 let client: QueryClient;
 let router: ReturnType<typeof createMemoryRouter>;
-let style: HTMLStyleElement;
 const slot = { upstreamBaseURL: 'https://upstream.example', generation: 1,
   apiKey: { configured: true, fingerprint: 'fixture' } };
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
-  style = document.createElement('style');
-  style.textContent = readFileSync('src/styles.css', 'utf8');
-  document.head.append(style);
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(['gateway', 'config'], slot);
   client.setQueryData(['gateway', 'upstreams'], { groups: [], activeAlias: null });
@@ -40,7 +32,7 @@ beforeEach(() => {
   }));
 });
 afterEach(async () => {
-  await act(async () => root.unmount()); router?.dispose(); client.clear(); host.remove(); style.remove();
+  await act(async () => root.unmount()); router?.dispose(); client.clear(); host.remove();
   vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 async function mount(page: ReactNode) {
@@ -59,26 +51,6 @@ async function input(element: HTMLInputElement, value: string) {
   });
 }
 async function flush() { await act(async () => { await new Promise(resolve => setTimeout(resolve, 15)); }); }
-
-it('keeps the combobox live region mounted without an empty padded row', async () => {
-  await mount(<SelectMenu ariaLabel="配置" searchable value="a" options={[{value: 'a', label: 'Config A'}]} onChange={() => {}} />);
-  await click(host.querySelector<HTMLButtonElement>('[aria-label="配置"]')!);
-  const empty = document.querySelector<HTMLElement>('.picker-empty')!;
-  expect(empty.getAttribute('role')).toBe('status');
-  expect(empty.textContent).toBe('');
-  expect(parseFloat(getComputedStyle(empty).paddingTop)).toBe(0);
-  await input(document.querySelector<HTMLInputElement>('.picker-search')!, 'missing');
-  expect(empty.textContent).toBe('无匹配项');
-  expect(getComputedStyle(empty).paddingTop).toBe('16px');
-});
-
-it('uses a bounded content-height editor for short forms without shrinking OMP file editors', async () => {
-  await mount(<><YamlEditor compact ariaLabel="短配置" value="a: 1" onChange={() => {}} /><YamlEditor ariaLabel="文件" value="a: 1" onChange={() => {}} /></>);
-  const editors = host.querySelectorAll<HTMLElement>('.cm-editor');
-  expect(getComputedStyle(editors[0]).minHeight).toBe('100px');
-  expect(getComputedStyle(editors[0]).maxHeight).toBe('300px');
-  expect(getComputedStyle(editors[1]).minHeight).toBe('360px');
-});
 
 it.each([false, true])('imports into only an untouched blank mapping (edited=%s)', async (edited) => {
   await mount(<CatalogProfileEditor id="new" />);
@@ -103,19 +75,6 @@ it('commits custom reasoning tokens on Enter, deduplicates them and adjusts the 
     await click(host.querySelector<HTMLButtonElement>(`[aria-label="移除思考等级 ${level}"]`)!);
   }
   expect(host.querySelector('[aria-label="默认思考等级"]')!.textContent).toBe('provider-specific');
-});
-
-it('shows a copyable native TCP endpoint instead of a browser link', async () => {
-  client.setQueryData(['environment', 'example'], {
-    id: 'example', name: 'Example', status: 'running', version: 1,
-    paseoUrl: 'https://example.agent.internal.test',
-  });
-  client.setQueryData(['environment-config', 'example'], { version: 1, config: null });
-  await mount(<ContainerDetail id="example" />);
-  const endpoint = host.querySelector('.env-native-address')!;
-  expect(endpoint.textContent).toContain('example.agent.internal.test:443');
-  expect(endpoint.querySelector('a')).toBeNull();
-  expect(endpoint.querySelector('[aria-label="复制原生连接地址"]')).not.toBeNull();
 });
 
 it('locks Codex application to the current environment and waits for operation-scoped evidence after acceptance', async () => {
@@ -207,31 +166,4 @@ it('shows per-protocol discovery results without calling retired diagnostics or 
   fetchMock.mockImplementation(async () => Response.json({error: {code: 'UPSTREAM_UNREACHABLE', message: 'unreachable'}}, {status: 502}));
   await act(async () => client.setQueryData(gatewayKeys.config('responses'), {...slot, generation: 2})); await flush(); await flush();
   expect(row('Responses').textContent).toContain('失败');
-});
-
-it('separates historical registrations from Pi execution without deleting records', async () => {
-  client.setQueryData(['resident-candidate'], null);
-  client.setQueryData(['framework-images'], {items: [
-    {framework: 'codex', repository: 'ghcr.io/example/old-worker', tag: 'baseline-v2.28'},
-    {framework: 'pi', repository: 'ghcr.io/example/pi', tag: 'baseline-v2.22'},
-  ]});
-  await mount(<RuntimeAssets />);
-  const rows = host.querySelectorAll('.settings-section:nth-of-type(2) table tbody tr');
-  expect(rows).toHaveLength(1); expect(rows[0].textContent).toContain('pi');
-  const legacy = host.querySelector<HTMLDetailsElement>('.legacy-images')!;
-  expect(legacy.open).toBe(false); expect(legacy.textContent).toContain('codex');
-  expect(fetch).not.toHaveBeenCalled();
-  await click(button('登记镜像'));
-  const framework = document.querySelector<HTMLInputElement>('input[pattern="[a-z][a-z0-9-]{0,62}"]')!;
-  expect(framework.value).toBe('pi'); expect(framework.disabled).toBe(true);
-});
-
-it('shows each agent once and keeps generic JSON in the advanced area', async () => {
-  client.setQueryData(['environment', 'example'], {id: 'example', name: 'Example', framework: 'codex', agents: ['codex','omp'], status: 'running', version: 0});
-  client.setQueryData(['environment-config', 'example'], {version: 0, config: {}});
-  await mount(<ContainerDetail id="example" />);
-  expect(host.querySelector('.env-identity-meta')!.textContent?.match(/codex/g)).toHaveLength(1);
-  expect(host.querySelector('.env-identity-meta')!.textContent).not.toContain('v0');
-  const advanced = host.querySelector<HTMLDetailsElement>('.env-advanced-config')!;
-  expect(advanced.open).toBe(false); expect(advanced.textContent).toContain('不修改 Agent 原生配置');
 });

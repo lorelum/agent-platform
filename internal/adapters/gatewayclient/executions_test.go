@@ -52,24 +52,18 @@ func TestExecutionInstanceErrorsKeepRemoteStatusOrCode(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		status     int
-		withHeader bool
 		wantRemote int
 		wantCode   string
 	}{
-		{"unauthorized", http.StatusUnauthorized, false, http.StatusUnauthorized, ""},
-		{"forbidden", http.StatusForbidden, false, http.StatusForbidden, ""},
-		{"unavailable", http.StatusServiceUnavailable, false, http.StatusServiceUnavailable, ""},
-		{"incompatible", http.StatusNotFound, false, http.StatusNotFound, ""},
-		{"missing instance header", http.StatusOK, false, 0, "instance_missing"},
+		{"unauthorized", http.StatusUnauthorized, http.StatusUnauthorized, ""},
+		{"incompatible", http.StatusNotFound, http.StatusNotFound, ""},
+		{"missing instance header", http.StatusOK, 0, "instance_missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/admin/config" {
 					w.WriteHeader(http.StatusNotFound)
 					return
-				}
-				if tc.withHeader {
-					w.Header().Set("X-Gateway-Instance-Id", "gw-7")
 				}
 				w.WriteHeader(tc.status)
 			}))

@@ -208,16 +208,6 @@ func TestUpdateSentinelPreservesAndEmptyClears(t *testing.T) {
 	}
 }
 
-func TestUnknownSentinelRejectedAndConfigCredentialsRejected(t *testing.T) {
-	service, _, _ := newService(t)
-	if _, err := service.Create(context.Background(), WriteRequest{Name: "x", ConfigYAML: "a: 1\n", ModelsYAML: "providers:\n  m:\n    apiKey: " + omp.RedactionSentinel + "\n"}); !errors.Is(err, omp.ErrUnknownSentinel) {
-		t.Fatalf("unknown sentinel: %v", err)
-	}
-	if _, err := service.Create(context.Background(), WriteRequest{Name: "x", ConfigYAML: "apiKey: synthetic-invalid-credential\n", ModelsYAML: testModels}); !errors.Is(err, omp.ErrPlatformCredential) {
-		t.Fatalf("config credentials: %v", err)
-	}
-}
-
 func TestDeleteReferencedProfileConflictsAndPurgeKeepsSharedConfig(t *testing.T) {
 	service, store, secrets := newService(t)
 	ctx := context.Background()

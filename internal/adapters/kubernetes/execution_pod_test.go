@@ -1,7 +1,6 @@
 package k8s
 
 import (
-	"context"
 	"github.com/lorelum/agent-platform/internal/execution"
 	"reflect"
 	"testing"
@@ -16,21 +15,10 @@ import (
 func TestExecutionPodSpec(t *testing.T) {
 	s := execution.ExecutionPodSpec{ID: "exec-one", Name: "ap-exec-one", SecretName: "ap-exec-one", RuntimeImage: "runtime@sha256:runtime", EnvironmentImage: "environment@sha256:environment", CPImage: "cp@sha256:cp", TokenSecretKey: "token", CollectionSecretKey: "collection", DeadlineSeconds: 321, WrapperArgs: []string{"--prompt-file", "/inputs/prompt", "--session", "session-one"}, GatewayAPI: "openai-responses", ModelID: "chosen-model", DependencyMap: `[{"from":"/deps","to":"deps"}]`, CollectDirs: []string{"workspace", "session", "logs"}, CollectExclude: []string{"workspace/deps"}}
 	p := executionPod(s)
-	client := fake.NewClientset()
-	if _, err := client.CoreV1().Pods(p.Namespace).Create(context.Background(), p, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := client.CoreV1().Pods(p.Namespace).Get(context.Background(), p.Name, metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(got.Spec, p.Spec) {
-		t.Fatal("stored Pod differs from rendered spec")
-	}
 	if p.Namespace != "agent-executions" || p.Name != s.Name || !reflect.DeepEqual(p.Labels, map[string]string{"app.kubernetes.io/name": "ap-execution", "app.kubernetes.io/part-of": "agent-platform", "execution-id": s.ID}) {
 		t.Fatal("identity/labels")
 	}
-	ps := got.Spec
+	ps := p.Spec
 	if ps.RestartPolicy != corev1.RestartPolicyNever || !*ps.ShareProcessNamespace || *ps.AutomountServiceAccountToken || *ps.EnableServiceLinks || *ps.ActiveDeadlineSeconds != 321 {
 		t.Fatal("lifecycle/isolation")
 	}

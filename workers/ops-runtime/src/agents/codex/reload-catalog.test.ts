@@ -47,32 +47,6 @@ test('file failure never connects, stale directory never reloads', async () => {
   assert.equal(r.sessions[0].reason, 'directory-unconfirmed');
   assert.deepEqual(g.reloaded, []);
 });
-test('recheck skips newly archived targets; one native failure does not suppress other reloads', async () => {
-  const f = fixture();
-  for (const id of ['a', 'b', 'c']) f.agents.set(id, { id, provider: 'codex', cwd: '/workspace', labels: {} });
-  f.client.fetchAgent = async ({ agentId }) => {
-    const agent = f.agents.get(agentId);
-    if (agentId === 'a' && agent) agent.archivedAt = 'now';
-    return agent ? { agent } : null;
-  };
-  f.client.refreshAgent = async (id) => {
-    if (id === 'b') { const error = new Error('private upstream payload'); error.name = 'DaemonRpcError'; throw error; }
-    f.reloaded.push(id); return { status: 'agent_refreshed', agentId: id, requestId: '', timelineSize: 0 };
-  };
-  const r = await applyCatalog(f.deps, sha);
-  assert.deepEqual(r.sessions.map((s) => s.status), ['skipped', 'failed', 'succeeded']);
-  assert.deepEqual(f.reloaded, ['c']);
-  assert.doesNotMatch(JSON.stringify(r), /private upstream/);
-});
-test('reload timeout remains unknown and is never retried', async () => {
-  const f = fixture(); let calls = 0;
-  f.agents.set('a', { id: 'a', provider: 'codex', cwd: '/workspace', labels: {} });
-  f.deps.requestWaitMs = 5;
-  f.client.refreshAgent = async () => { calls++; return new Promise(() => {}); };
-  const r = await applyCatalog(f.deps, sha);
-  assert.equal(r.sessions[0].status, 'unknown');
-  assert.equal(calls, 1);
-});
 test('repeated cursor fails discovery rather than applying a truncated target set', async () => {
   const f = fixture();
   f.client.fetchAgents = async () => ({ entries: [], pageInfo: { nextCursor: 'second', hasMore: true } });

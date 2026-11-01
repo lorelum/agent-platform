@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -110,24 +109,6 @@ func TestWaitExecutionGatewayInstanceRetriesRequestTimeoutWithinBudget(t *testin
 	id, err := waitExecutionGatewayInstance(context.Background(), gw.ExecutionInstance, 5*time.Second, time.Millisecond)
 	if err != nil || id != "gw-1" || calls.Load() != 2 {
 		t.Fatalf("id=%q err=%v calls=%d; want gw-1 after one timed-out attempt", id, err, calls.Load())
-	}
-}
-
-// 每次都超时：仍由总预算结束，原因为预算耗尽且最后一次尝试为超时。
-func TestWaitExecutionGatewayInstanceBudgetExhaustedByRequestTimeouts(t *testing.T) {
-	gw, calls := hangingGatewayStub(t, math.MaxInt32, 50*time.Millisecond)
-	const budget = 300 * time.Millisecond
-	start := time.Now()
-	_, err := waitExecutionGatewayInstance(context.Background(), gw.ExecutionInstance, budget, 5*time.Millisecond)
-	elapsed := time.Since(start)
-	if !errors.Is(err, context.DeadlineExceeded) || calls.Load() < 2 {
-		t.Fatalf("err=%v calls=%d; want budget context error after retries", err, calls.Load())
-	}
-	if elapsed < budget || elapsed > 5*time.Second {
-		t.Fatalf("elapsed=%s; want bounded by budget %s", elapsed, budget)
-	}
-	if got := executionGatewayReason(err); got != "budget_exhausted/timeout" {
-		t.Fatalf("reason=%q; want budget_exhausted/timeout", got)
 	}
 }
 

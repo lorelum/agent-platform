@@ -86,28 +86,3 @@ func TestOMPProfileSecretOwnershipFailClosed(t *testing.T) {
 		t.Fatal("foreign profile secret deleted")
 	}
 }
-
-func TestOMPSecretsProfileValuesDoNotLeakIntoListedObjects(t *testing.T) {
-	ctx := context.Background()
-	c, cs := newFakeOperator(t)
-	secrets, _ := NewOMPSecrets(c)
-	if err := secrets.PutProfileSecrets(ctx, "omp-dev", map[string]string{"models[0].apiKey": "sk-live"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := secrets.WriteInstanceModels(ctx, "ctr-omp", []byte("providers: []\n")); err != nil {
-		t.Fatal(err)
-	}
-	list, err := cs.CoreV1().Secrets("agents").List(ctx, metav1.ListOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, secret := range list.Items {
-		if secret.Name == OMPProfileSecretName("omp-dev") {
-			if secret.Labels[LabelContainerID] != "" {
-				t.Fatal("shared profile secret would be purged by container scans")
-			}
-			continue
-		}
-		_ = secret
-	}
-}

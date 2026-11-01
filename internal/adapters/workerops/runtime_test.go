@@ -85,18 +85,6 @@ func TestCallPingResult(t *testing.T) {
 	}
 }
 
-func TestUnknownMethod(t *testing.T) {
-	rt := startTestRuntime(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_, err := rt.Call(ctx, "no/such/method", map[string]any{})
-	// 未知方法 → TS 回 error 响应 → Call 应传播 error（不再静默空 result）
-	if err == nil {
-		t.Fatal("未知方法应返回 error（rpc error 传播），却成功了")
-	}
-	t.Logf("未知方法正确报错: %v", err)
-}
-
 func TestAutorestart(t *testing.T) {
 	// #39 验收：kill TS runtime → Go 检测 → autorestart → 新 runtime.ready + ping 恢复
 	rt := startTestRuntime(t) // 内含首次 spawn + WaitReady

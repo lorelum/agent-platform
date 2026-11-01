@@ -126,6 +126,7 @@ func TestDeleteUpstreamGroupIsIdempotent(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	store := startTestStore(t, fake)
 	groupFieldsWith(fake)
+	before := store.Load()
 
 	existed, err := store.DeleteUpstreamGroup(context.Background(), "relay-a")
 	if err != nil || !existed {
@@ -137,8 +138,8 @@ func TestDeleteUpstreamGroupIsIdempotent(t *testing.T) {
 	if _, ok := secretFields(t, fake)[PresetAPIKeyKey("relay-a")]; ok {
 		t.Fatal("api-key 键未删除")
 	}
-	if got := store.Load().Generation; got == 0 {
-		t.Fatal("生效槽快照不应被清空")
+	if after := store.Load(); after.Generation != before.Generation || after.Responses.APIKey != before.Responses.APIKey || after.Responses.Origin.String() != before.Responses.Origin.String() {
+		t.Fatal("删除不应触碰生效槽")
 	}
 	rvBefore := secretRV(t, fake)
 	existed, err = store.DeleteUpstreamGroup(context.Background(), "relay-a")
@@ -240,29 +241,6 @@ func TestRenameUpstreamGroupPreservesValuesAndNormalizesResponse(t *testing.T) {
 				t.Fatalf("listed=%v, want %v", found, tc.listed)
 			}
 		})
-	}
-}
-
-func TestUpstreamGroupLifecycleKeepsActiveSlotIntact(t *testing.T) {
-	fake := NewFakeSecretStore(testFields())
-	store := startTestStore(t, fake)
-	groupFieldsWith(fake)
-	before := store.Load()
-
-	if _, err := store.CreateUpstreamGroup(context.Background(), "relay-new", "https://relay.example.com", "relay-key-new"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.RenameUpstreamGroup(context.Background(), "relay-new", "relay-newer"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.DeleteUpstreamGroup(context.Background(), "relay-newer"); err != nil {
-		t.Fatal(err)
-	}
-	after := store.Load()
-	if after.Generation != before.Generation || after.Responses.APIKey != before.Responses.APIKey ||
-		after.Responses.Origin.String() != before.Responses.Origin.String() {
-		t.Fatalf("生效槽被扰动: before=%+v after generation=%d key=%q origin=%s",
-			before.Generation, after.Generation, after.Responses.APIKey, after.Responses.Origin)
 	}
 }
 

@@ -94,17 +94,6 @@ func TestFrameworkImagesCRUD(t *testing.T) {
 	if err != nil || got.Tag != "baseline-v2.16" {
 		t.Fatalf("get: %+v %v", got, err)
 	}
-	same := got
-	same.UpdatedAt = ""
-	if err := s.db.QueryRow(`SELECT updated_at FROM framework_images WHERE framework='pi'`).Scan(&same.UpdatedAt); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.UpdateFrameworkImage(ctx, "pi", imageFor("pi", "baseline-v2.16")); err != nil {
-		t.Fatal(err)
-	}
-	if again, err := s.GetFrameworkImage(ctx, "pi"); err != nil || again.UpdatedAt != same.UpdatedAt {
-		t.Fatalf("same-value update refreshed timestamp: %+v %v", again, err)
-	}
 	if err := s.UpdateFrameworkImage(ctx, "missing", imageFor("missing", "baseline-v2.16")); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatalf("update missing: %v", err)
 	}

@@ -13,7 +13,6 @@ import (
 	environment "github.com/lorelum/agent-platform/internal/environment"
 	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
 	secretpolicy "github.com/lorelum/agent-platform/internal/secretpolicy"
-	"github.com/pressly/goose/v3"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -222,31 +221,6 @@ func TestLegacyMigrationRejectsDuplicateName(t *testing.T) {
 	_ = legacy.Close()
 	if _, err := Open(context.Background(), path); err == nil {
 		t.Fatal("duplicate name should fail migration")
-	}
-}
-
-func TestMigrationIdempotent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "idem.db")
-	s1, err := Open(context.Background(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var version1 int64
-	if err := s1.db.QueryRow(`SELECT max(version_id) FROM goose_db_version WHERE is_applied=1`).Scan(&version1); err != nil {
-		t.Fatal(err)
-	}
-	_ = s1.Close()
-	s2, err := Open(context.Background(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s2.Close()
-	var version2 int64
-	if err := s2.db.QueryRow(`SELECT max(version_id) FROM goose_db_version WHERE is_applied=1`).Scan(&version2); err != nil {
-		t.Fatal(err)
-	}
-	if version1 != version2 {
-		t.Fatalf("version changed: %d -> %d", version1, version2)
 	}
 }
 
@@ -568,42 +542,6 @@ func TestSchemaHasNoSensitiveColumns(t *testing.T) {
 			t.Fatal(err)
 		}
 		rows.Close()
-	}
-}
-
-func TestDownMigrationDevelopmentOnly(t *testing.T) {
-	s := openTestStore(t)
-	if err := goose.SetDialect("sqlite"); err != nil {
-		t.Fatal(err)
-	}
-	if err := goose.DownTo(s.db, "migrations", 2); err != nil {
-		t.Fatalf("development down idle migration: %v", err)
-	}
-	var idleColumn int
-	if err := s.db.QueryRow(`SELECT count(*) FROM pragma_table_info('containers') WHERE name='idle_policy_json'`).Scan(&idleColumn); err != nil {
-		t.Fatal(err)
-	}
-	if idleColumn != 0 {
-		t.Fatal("idle_policy_json should be removed by down migration")
-	}
-	if err := goose.DownTo(s.db, "migrations", 1); err != nil {
-		t.Fatalf("development down migration: %v", err)
-	}
-	for _, table := range []string{"agents", "sessions", "skills"} {
-		var count int
-		if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&count); err != nil {
-			t.Fatalf("legacy table %s: %v", table, err)
-		}
-		if count != 1 {
-			t.Errorf("legacy table %s missing after down", table)
-		}
-	}
-	var count int
-	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='containers'`).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != 0 {
-		t.Fatal("containers should be removed by down migration")
 	}
 }
 

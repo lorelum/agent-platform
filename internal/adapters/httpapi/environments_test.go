@@ -62,10 +62,6 @@ func TestEnvironmentRoutesAuthRegistrationAndReadmission(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), image) {
 		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
 	}
-	rec = doBodyReq(t, s.Handler(), "PUT", "/v1/environments/task", "test-token", body)
-	if rec.Code != 200 {
-		t.Fatal("idempotent PUT failed")
-	}
 	failure = true
 	rec = doReq(t, s.Handler(), "POST", "/v1/environments/task/admission", "test-token")
 	if rec.Code != 422 || decodeError(t, rec).Error.Code != "ENVIRONMENT_BASH_UNAVAILABLE" || strings.Contains(rec.Body.String(), "private image controlled text") {

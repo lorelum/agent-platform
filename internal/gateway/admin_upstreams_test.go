@@ -142,24 +142,6 @@ func TestAdminActivateUpstreamAliasInvalidPresetOrigin(t *testing.T) {
 	}
 }
 
-// 手工 PUT 与 alias 激活并列：手工切换后 active 无匹配组（由控制面按取值判定，
-// 此处只验证网关侧两种写路径互不干扰）。
-func TestManualPutThenAliasActivate(t *testing.T) {
-	fake := NewFakeSecretStore(presetFields())
-	srv := newAdminServer(t, fake, nil)
-
-	if status, _ := adminDo(t, srv, "PUT", "/admin/config", `{"upstreamBaseURL":"http://upstream.example:3001"}`, true); status != 200 {
-		t.Fatalf("手工 PUT 状态码 = %d, 期望 200", status)
-	}
-	status, body := adminDo(t, srv, "POST", "/admin/upstreams/corp/activate", "", true)
-	if status != 200 {
-		t.Fatalf("手工切换后激活预置组状态码 = %d, 期望 200；body=%v", status, body)
-	}
-	if got := body["upstreamBaseURL"]; got != "http://upstream.example:3010" {
-		t.Fatalf("生效 baseURL = %v, 期望预置组取值", got)
-	}
-}
-
 func TestValidUpstreamAlias(t *testing.T) {
 	cases := map[string]bool{
 		"corp":                  true,

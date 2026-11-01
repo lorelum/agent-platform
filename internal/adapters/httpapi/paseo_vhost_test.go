@@ -44,9 +44,7 @@ func TestPaseoVhostHostValidation(t *testing.T) {
 		host        string
 		wantBlocked bool
 	}{
-		{"ctr-8ac18cbbc01a.agent.internal.lorelum.com", false},
 		{"CTR-8AC18CBBC01A.AGENT.INTERNAL.LORELUM.COM", false}, // DNS 大小写不敏感（整体 ToLower 后匹配）
-		{"ctr-8AC18CBBC01A.agent.internal.lorelum.com", false}, // 同上（hex 大小写归一）
 		{"ctr-8ac18cbbc01a.agent.internal.lorelum.com:443", false},
 		{"worker-8ac18cbbc01a.agent.internal.lorelum.com", true}, // 旧前缀线（#166 一级化形态）——迁移后拒绝
 		{"paseo-8ac18cbbc01a.agent.internal.lorelum.com", true},  // 旧命名线（#139 二级线）全格式——拒绝

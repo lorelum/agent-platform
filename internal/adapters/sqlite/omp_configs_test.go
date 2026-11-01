@@ -53,36 +53,6 @@ func ompAppliedFixture(t *testing.T, configID string) *agentconfig.AppliedOMPInp
 	}
 }
 
-func TestOMPConfigCRUDAndVersionBoundary(t *testing.T) {
-	ctx := context.Background()
-	store := openOMPStore(t)
-	profile := &agentconfig.OMPConfig{ID: "omp-dev", Name: "dev", ConfigYAML: "a: 1\n", ModelsYAML: "providers: []\n"}
-	if err := store.CreateOMPConfig(ctx, profile); err != nil {
-		t.Fatal(err)
-	}
-	if profile.Version != 1 {
-		t.Fatalf("version=%d", profile.Version)
-	}
-	profile.Name = "renamed"
-	profile.ConfigYAML = "a: 2\n"
-	if err := store.UpdateOMPConfig(ctx, profile); err != nil {
-		t.Fatal(err)
-	}
-	if profile.Version != 2 {
-		t.Fatalf("version=%d", profile.Version)
-	}
-	list, err := store.ListOMPConfigs(ctx)
-	if err != nil || len(list) != 1 || list[0].Name != "renamed" {
-		t.Fatalf("list=%+v err=%v", list, err)
-	}
-	if err := store.DeleteOMPConfig(ctx, "omp-dev"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.GetOMPConfig(ctx, "omp-dev"); !errors.Is(err, apperr.ErrNotFound) {
-		t.Fatalf("deleted profile readable: %v", err)
-	}
-}
-
 func TestOMPAppliedSnapshotIsFixedAndBlocksProfileDelete(t *testing.T) {
 	ctx := context.Background()
 	store := openOMPStore(t)

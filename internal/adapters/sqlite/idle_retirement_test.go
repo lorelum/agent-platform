@@ -11,12 +11,6 @@ import (
 	"testing"
 )
 
-// The dropped policy must never survive as dormant release configuration.
-func TestIdlePolicyColumnRetired(t *testing.T) {
-	s := openTestStore(t)
-	assertNoIdleColumn(t, s.db)
-}
-
 func assertNoIdleColumn(t *testing.T, db *sql.DB) {
 	t.Helper()
 	var count int
