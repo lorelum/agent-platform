@@ -128,6 +128,19 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, input *controlpla
 			return environment.Container{}, false, fmt.Errorf("lookup idempotency key: %w", scanErr)
 		}
 	}
+	if c.CatalogProfileID != "" {
+		var alias string
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE(upstream_alias, '') FROM catalog_profiles WHERE id = ?`, c.CatalogProfileID).Scan(&alias)
+		if errors.Is(err, sql.ErrNoRows) {
+			return environment.Container{}, false, fmt.Errorf("catalog profile disappeared before acceptance: %w", apperr.ErrConflict)
+		}
+		if err != nil {
+			return environment.Container{}, false, fmt.Errorf("read catalog upstream for acceptance: %w", err)
+		}
+		if alias == "" || alias != input.CatalogUpstreamAlias {
+			return environment.Container{}, false, fmt.Errorf("catalog upstream changed before acceptance: %w", apperr.ErrConflict)
+		}
+	}
 	if err := pinResidentCandidate(ctx, tx, input); err != nil {
 		return environment.Container{}, false, err
 	}

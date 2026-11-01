@@ -196,7 +196,7 @@ func (s *Service) CancelAuthorization(id string) (Authorization, error) {
 		return Authorization{}, apperr.ErrNotFound
 	}
 	if active(a.State) && a.State != "saving" {
-		a.State, a.DeviceCode = "cancelled", DeviceCode{}
+		a.DeviceCode = DeviceCode{}
 		a.cancel()
 		s.mu.Unlock()
 		<-a.done // Return cancelled only after gh has stopped and its directory is gone.

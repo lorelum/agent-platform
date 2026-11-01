@@ -154,3 +154,27 @@ func TestConcurrentCreationReplaysBeforeRevalidatingUpstream(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 }
+
+func TestCreationRejectsCatalogUpstreamChangedDuringAdmission(t *testing.T) {
+	ctx := context.Background()
+	store := openLifecycleStore(t)
+	creator, _ := newLifecycleServices(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	creator.SetResponsesUpstream(func(ctx context.Context) (string, error) {
+		profile, err := store.GetCatalogProfile(ctx, fixtureCatalogProfileID)
+		if err != nil {
+			return "", err
+		}
+		profile.UpstreamAlias = "other"
+		if err := store.UpdateCatalogProfile(ctx, profile.ID, &profile); err != nil {
+			return "", err
+		}
+		return "fixture-responses", nil
+	})
+	request := controlplane.CreateRequest{Name: "changed-profile", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, CatalogProfileID: fixtureCatalogProfileID, IdempotencyKey: "changed-profile", RequestHash: "request"}
+	if _, _, err := creator.Submit(ctx, request); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("changed catalog upstream was accepted: %v", err)
+	}
+	if _, err := store.GetContainerByIdempotencyKey(ctx, request.IdempotencyKey); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatalf("rejected request persisted a container: %v", err)
+	}
+}

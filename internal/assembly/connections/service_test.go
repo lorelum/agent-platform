@@ -37,14 +37,17 @@ type loginResult struct {
 	token string
 	err   error
 }
-type loginCall struct{ result chan loginResult }
+type loginCall struct {
+	result    chan loginResult
+	cancelled <-chan struct{}
+}
 type controlledLogin struct {
 	calls chan loginCall
 	stop  chan struct{}
 }
 
-func (l *controlledLogin) Login(_ context.Context, publish func(DeviceCode)) (string, error) {
-	call := loginCall{result: make(chan loginResult, 1)}
+func (l *controlledLogin) Login(ctx context.Context, publish func(DeviceCode)) (string, error) {
+	call := loginCall{result: make(chan loginResult, 1), cancelled: ctx.Done()}
 	l.calls <- call
 	publish(DeviceCode{UserCode: "ABCD-1234", VerificationURI: "https://github.com/login/device"})
 	// Deliberately allow a late success: the domain must reject it independently
@@ -253,30 +256,43 @@ func TestAuthorizationRejectsIdentityAndFailuresWithoutChangingCredential(t *tes
 	}
 }
 
-func TestCancelledLateResultCannotOverwriteLaterSuccess(t *testing.T) {
+func TestCancellationWaitsForCleanupBeforeNextAuthorization(t *testing.T) {
 	f := newAuthorizationFixture(t, context.Background())
 	c := seedAuthorized(t, f)
 	old := "00000000-0000-0000-0000-000000000001"
 	_, late := start(t, f, old, "", c.ID)
-	cancelled := make(chan Authorization, 1)
+	cancelled := make(chan Authorization, 2)
 	go func() { a, _ := f.service.CancelAuthorization(old); cancelled <- a }()
-	waitState(t, f.service, old, "cancelled")
+	<-late.cancelled
+	progress, err := f.service.Authorization(old)
+	if err != nil || progress.State == "cancelled" {
+		t.Fatal("cancellation completed before login cleanup", progress, err)
+	}
+	go func() { a, _ := f.service.CancelAuthorization(old); cancelled <- a }()
 	if token, err := f.secrets.ReadGitHubToken(context.Background(), c.ID); err != nil || string(token) != "synthetic-first" {
 		t.Fatal("cancellation changed old credential")
 	}
 	newID := "00000000-0000-0000-0000-000000000002"
+	if _, err := f.service.StartAuthorization(context.Background(), newID, "", c.ID); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatal("new authorization started before previous cleanup", err)
+	}
+	late.result <- loginResult{token: "synthetic-next"}
+	for range 2 {
+		select {
+		case a := <-cancelled:
+			if a.State != "cancelled" {
+				t.Fatal(a.State)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("cancellation did not finish")
+		}
+	}
+	if token, err := f.secrets.ReadGitHubToken(context.Background(), c.ID); err != nil || string(token) != "synthetic-first" {
+		t.Fatal("cancelled late result changed the credential", err)
+	}
 	_, next := start(t, f, newID, "", c.ID)
 	next.result <- loginResult{token: "synthetic-next"}
 	waitState(t, f.service, newID, "succeeded")
-	late.result <- loginResult{token: "synthetic-first"}
-	select {
-	case a := <-cancelled:
-		if a.State != "cancelled" {
-			t.Fatal(a.State)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("cancellation did not finish")
-	}
 	if token, err := f.secrets.ReadGitHubToken(context.Background(), c.ID); err != nil || string(token) != "synthetic-next" {
 		t.Fatal("late result overwrote later success")
 	}

@@ -176,6 +176,7 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 	if _, err := environment.ParseDesiredConfig([]byte(req.ConfigJSON)); err != nil {
 		return environment.Container{}, false, err
 	}
+	var catalogUpstreamAlias string
 	if req.CatalogProfileID != "" {
 		if !containsAgent(agents, "codex") {
 			return environment.Container{}, false, fmt.Errorf("catalog profile requires the codex agent: %w", apperr.ErrInvalid)
@@ -199,6 +200,7 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 		if alias == "" || profile.UpstreamAlias != alias {
 			return environment.Container{}, false, fmt.Errorf("catalog profile must match the active Responses upstream: %w", apperr.ErrConflict)
 		}
+		catalogUpstreamAlias = alias
 	}
 	if c.github == nil {
 		return environment.Container{}, false, connections.ErrUnavailable
@@ -252,6 +254,7 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 		container := &CreateEnvironmentInput{Container: environment.Container{ID: id, Name: req.Name, Framework: framework, Status: "creating", ResourcesJSON: req.ResourcesJSON, ConfigJSON: req.ConfigJSON, CatalogProfileID: req.CatalogProfileID, DesiredRevision: 0}, ResidentAgents: agents, OMPConfig: ompInput}
 		container.InitialSkills = initialSkills
 		container.GitHubConfigID = req.GitHubConfigID
+		container.CatalogUpstreamAlias = catalogUpstreamAlias
 		container.InitialInstructions = initialInstructions
 		created, replay, err = c.store.CreateContainerIdempotent(ctx, container, req.IdempotencyKey, req.RequestHash, c.maxContainers)
 		if err == nil || replay {

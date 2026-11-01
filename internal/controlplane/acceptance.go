@@ -9,12 +9,13 @@ import (
 )
 
 type CreateEnvironmentInput struct {
-	Container           environment.Container
-	ResidentAgents      []string
-	OMPConfig           *agentconfig.AppliedOMPInput
-	InitialSkills       *skills.SkillInitialization
-	InitialInstructions []instructions.ContainerInstruction
-	GitHubConfigID      string
+	Container            environment.Container
+	ResidentAgents       []string
+	OMPConfig            *agentconfig.AppliedOMPInput
+	InitialSkills        *skills.SkillInitialization
+	InitialInstructions  []instructions.ContainerInstruction
+	GitHubConfigID       string
+	CatalogUpstreamAlias string
 }
 
 // AcceptanceStore commits each cross-domain acceptance as one SQLite transaction.
