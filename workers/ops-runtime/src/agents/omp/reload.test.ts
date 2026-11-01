@@ -21,24 +21,6 @@ test('OMP requires both accepted files before any native operation', async () =>
   assert.equal((await applyOmpConfig(f.deps, configSHA, '0'.repeat(64))).file.status, 'unknown');
   assert.equal((await applyOmpConfig(f.deps, '0'.repeat(64), modelsSHA)).file.status, 'unknown');
 });
-test('all pages deduplicate OMP top-level scope, preserve Codex and refresh every cwd', async () => {
-  const f = fixture();
-  for (const agent of [
-    { id: 'a', cwd: '/a' }, { id: 'b', cwd: '/b' }, { id: 'codex', provider: 'codex' },
-    { id: 'archived', archivedAt: 'now' }, { id: 'internal', internal: true },
-    { id: 'child', labels: { 'paseo.parent-agent-id': 'a' } },
-  ]) f.agents.set(agent.id, { provider: 'omp', cwd: '/workspace', labels: {}, ...agent });
-  const result = await applyOmpConfig(f.deps, configSHA, modelsSHA);
-  assert.deepEqual(f.reloaded, ['a', 'b']);
-  assert.deepEqual(result.sessions.map((session) => [session.agentId, session.status]), [['a', 'succeeded'], ['b', 'succeeded']]);
-  assert.deepEqual(f.refreshed, ['/workspace', '/a', '/b'].map((cwd) => ({ cwd, providers: ['omp'] })));
-});
-test('empty OMP target set and empty native enabled-model directory still refresh workspace', async () => {
-  const f = fixture();
-  const result = await applyOmpConfig(f.deps, configSHA, modelsSHA);
-  assert.deepEqual(result.directories, [{ cwd: '/workspace', status: 'succeeded' }]);
-  assert.deepEqual(result.sessions, []);
-});
 test('recheck excludes scope changes while native failure preserves other OMP results without leaking errors', async () => {
   const f = fixture();
   for (const id of ['a', 'b', 'c']) f.agents.set(id, { id, provider: 'omp', cwd: '/workspace', labels: {} });

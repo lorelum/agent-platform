@@ -20,14 +20,8 @@ func TestLoadDefaults(t *testing.T) {
 	if c.ListenAddr != ":8080" {
 		t.Errorf("默认 ListenAddr = %q, want :8080", c.ListenAddr)
 	}
-	if !strings.Contains(c.DBPath, ".agent-platform/control-plane.db") {
-		t.Errorf("默认 DBPath = %q, want 含 ~/.agent-platform/control-plane.db", c.DBPath)
-	}
 	if c.LogLevel != "info" {
 		t.Errorf("默认 LogLevel = %q, want info", c.LogLevel)
-	}
-	if c.AgentRuntimeEntry != "workers/ops-runtime/dist/index.js" {
-		t.Errorf("默认 AgentRuntimeEntry = %q", c.AgentRuntimeEntry)
 	}
 	if c.RuntimeTransport != "stdio" {
 		t.Errorf("默认 RuntimeTransport = %q, want stdio", c.RuntimeTransport)
@@ -77,16 +71,6 @@ func setKubernetesEnv(t *testing.T) {
 	}
 	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", ca)
 	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_TAG", "baseline-v2.15")
-}
-
-func TestLoadKubernetesConfig(t *testing.T) {
-	setKubernetesEnv(t)
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
-	if _, err := Load(); err != nil {
-		// Config validation only checks that the CA file is readable. Certificate
-		// parsing belongs to the REST reader constructor.
-		t.Fatalf("readable Kubernetes config should load: %v", err)
-	}
 }
 
 func TestLoadRejectsPartialKubernetesConfig(t *testing.T) {

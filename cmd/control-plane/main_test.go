@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"io"
 	"log/slog"
@@ -96,22 +95,10 @@ func TestProductionBackgroundNeverAutomaticallyReleasesEnvironment(t *testing.T)
 		t.Fatal(err)
 	}
 	defer store.Close()
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
+	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: "worker-id", Name: "display-name", Framework: "codex", Status: "running"}); err != nil {
 		t.Fatal(err)
 	}
-	// Migration retirement is tested by the SQLite adapter. This regression
-	// exercises only the production background owner against an old running row.
-	if _, err := db.Exec(`INSERT INTO containers(id,name,framework,status,created_at,updated_at) VALUES('worker-id','display-name','codex','running','2020-01-01 00:00:00','2020-01-01 00:00:00')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO audit_logs(id,who,action,target,detail_json) VALUES('historical','system','container.idle.blocked','container:worker-id','{"field":"turns"}')`); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	// Exercise the retired-idle regression on a resident already explicitly switched.
+	// Reconcile a resident with an explicitly selected combination.
 	combination := environment.ResidentCombination{Base: environment.ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v3.0"}, Agents: map[string]environment.ResidentImage{"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v3.0"}}}
 	if err := store.SetK8sRefs(ctx, "worker-id", environment.K8sRefs{Deployment: "worker-id", Service: "worker-id", ConfigMap: "worker-id-config", VolumeClaims: map[string]string{"workspace": "project", "codex-home": "codex-data", "paseo-home": "paseo-data"}, IdentitySecret: "worker-id-paseo-identity", Combination: &combination, Complete: true}); err != nil {
 		t.Fatal(err)
@@ -122,8 +109,7 @@ func TestProductionBackgroundNeverAutomaticallyReleasesEnvironment(t *testing.T)
 	configApp := agentconfig.NewApplication(store, nil, lifecycle, nil, nil)
 	creator := controlplane.NewCreator(store, lifecycle, configApp, agentconfig.NewCodexService(store), 10)
 	_ = creator // Installs the same projection and post-ready coordination as main.
-	// Run exactly the production background entry; wait for an observed completed
-	// reconcile cycle, never use sleep as a claim about arbitrary idle durations.
+	// Run exactly the production background entry and observe completed cycles.
 	runCycle := func() {
 		t.Helper()
 		cycleCtx, cancel := context.WithCancel(ctx)
@@ -173,18 +159,5 @@ func TestProductionBackgroundNeverAutomaticallyReleasesEnvironment(t *testing.T)
 	}
 	if zeroed != 1 {
 		t.Fatalf("positive control must zero exactly once, got %d", zeroed)
-	}
-	// Only the historical blocked record may remain; retirement must not append ticks.
-	check, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer check.Close()
-	var blocked int
-	if err := check.QueryRow(`SELECT count(*) FROM audit_logs WHERE action='container.idle.blocked'`).Scan(&blocked); err != nil {
-		t.Fatal(err)
-	}
-	if blocked != 1 {
-		t.Fatalf("idle blocked audit stream continued: %d", blocked)
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/environment"
 	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
-	workerimage "github.com/lorelum/agent-platform/internal/image"
 	"github.com/lorelum/agent-platform/internal/settings"
 	"net/http"
 	"os"
@@ -83,18 +82,6 @@ func TestFrameworkImageCRUDAndAuth(t *testing.T) {
 	if rec.Code != http.StatusConflict || decodeError(t, rec).Error.Code != "CONFLICT" {
 		t.Fatalf("referenced deletion: %d %s", rec.Code, rec.Body.String())
 	}
-	// Same-value PUT is a no-op: expected state is not a heartbeat.
-	rec = doBodyReq(t, s.Handler(), "PUT", path+"/pi", "test-token", `{"repository":"ghcr.io/example/pi-next","tag":"baseline-v2.16"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("same-value update: %d %s", rec.Code, rec.Body.String())
-	}
-	var unchanged frameworkImageView
-	if err := json.Unmarshal(rec.Body.Bytes(), &unchanged); err != nil {
-		t.Fatal(err)
-	}
-	if unchanged.UpdatedAt != updated.UpdatedAt {
-		t.Fatalf("same-value update refreshed timestamp: %+v -> %+v", updated, unchanged)
-	}
 
 	// An unreferenced non-default mapping can be removed.
 	rec = doBodyReq(t, s.Handler(), "POST", path, "test-token", `{"framework":"opencode","repository":"ghcr.io/example/opencode-worker","tag":"baseline-v2.15"}`)
@@ -157,10 +144,6 @@ func TestFrameworkImageErrorsAndEmptyList(t *testing.T) {
 	missingHash, err := hashCreateRequest(createContainerRequest{Name: "worker"})
 	if err != nil || explicitHash == missingHash {
 		t.Fatalf("framework remains part of idempotency hash: explicit=%s missing=%s err=%v", explicitHash, missingHash, err)
-	}
-	status, code, _ := classifyAPIError(workerimage.ErrFrameworkImageUnavailable)
-	if status != 422 || code != "MODEL_UNAVAILABLE" {
-		t.Fatalf("missing mapping: %d %s", status, code)
 	}
 }
 

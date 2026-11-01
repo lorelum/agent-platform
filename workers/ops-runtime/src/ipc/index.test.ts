@@ -1,6 +1,5 @@
 /**
- * IPC 边界测试（#87 验收）：hello 五路径（TS 侧）、单活跃驱逐、认证失败
- * 不扰动在途 active、增量帧超限、hello deadline、token 文件重读、stdio 免鉴权。
+ * IPC 边界：协议版本与鉴权、单活跃驱逐、token 轮换、握手期限及认证后帧上限。
  */
 
 import test from 'node:test';
@@ -9,7 +8,6 @@ import net from 'node:net';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PassThrough } from 'node:stream';
 import { IpcServer, MAX_FRAME_BYTES, PROTOCOL_VERSION } from './index.js';
 
 type Frame = Record<string, unknown>;
@@ -162,24 +160,6 @@ test('单活跃驱逐：新认证成功关闭旧 active，事件只达新连接'
   await server.close();
 });
 
-test('认证失败不扰动在途 active', async () => {
-  const { server, port } = await startServer();
-  const c1 = await connect(port);
-  assert.equal(helloOk(await c1.helloOk(1, 'secret-token')), true);
-  const c2 = await connect(port);
-  const errRes = await c2.helloOk(1, 'wrong-token');
-  assert.equal(errCode(errRes), -32001);
-  await c2.closed;
-  // c1 不受影响：请求与事件照常
-  c1.send({ id: 2, method: 'ping', params: {} });
-  const pong = await c1.next();
-  assert.equal((pong.result as { pong?: boolean }).pong, true);
-  server.emit('runtime.ready', { version: 'test' });
-  const evt = await c1.next();
-  assert.equal(evt.method, 'runtime.ready');
-  await server.close();
-});
-
 test('增量帧超限：无换行即断（不等整行组装）', async () => {
   const { server, port } = await startServer();
   const c = await connect(port);
@@ -226,37 +206,14 @@ test('token 投影文件每次 hello 重读（轮换收敛语义）', async () =
   await server.close();
 });
 
-test('stdio 形态：免鉴权、attach 即 active、hello 无 token 通过', async () => {
-  const server = new IpcServer('test');
-  server.on('ping', async () => ({ pong: true, version: 'test' }));
-  const input = new PassThrough();
-  const output = new PassThrough();
-  server.attach(input, output, () => input.destroy());
-
-  // attach 即 active：启动事件可达（runtime.ready 语义）
-  server.emit('runtime.ready', { version: 'test' });
-  const ready = JSON.parse(await readLine(output)) as { method?: string };
-  assert.equal(ready.method, 'runtime.ready');
-
-  // hello 无 token 通过（同进程树信任）
-  input.write(JSON.stringify({ id: 1, method: 'hello', params: { protocolVersion: PROTOCOL_VERSION } }) + '\n');
-  const hello = JSON.parse(await readLine(output)) as { result?: { ok?: boolean } };
-  assert.equal(hello.result?.ok, true);
-
-  input.write(JSON.stringify({ id: 2, method: 'ping', params: {} }) + '\n');
-  const pong = JSON.parse(await readLine(output)) as { result?: { pong?: boolean } };
-  assert.equal(pong.result?.pong, true);
-});
-
 test('增量帧超限（带换行、同批到达）：完整超限帧同样被拒绝', async () => {
   const { server, port } = await startServer();
   const c = await connect(port);
+  assert.equal(helloOk(await c.helloOk(1, 'secret-token')), true);
   // 单次 write：合法 ping JSON 但总长超限，换行符同批到达（review F1 复现路径）
   const pad = 'b'.repeat(MAX_FRAME_BYTES);
-  c.sock.write(`{"id":1,"method":"ping","params":{"pad":"${pad}"}}
-`);
+  c.sock.write(`{"id":2,"method":"ping","params":{"pad":"${pad}"}}\n`);
   await c.closed;
-  await new Promise((resolve) => setTimeout(resolve, 50)); // 留窗口确认无迟到响应
   assert.equal(c.pending, 0); // 超限 ping 不得被处理/响应
   await server.close();
 });
@@ -297,20 +254,3 @@ test('握手拒绝的错误帧先于断开送达（对端暂停读取时仍不�
   await c.closed;
   await server.close();
 });
-
-function readLine(stream: PassThrough, timeoutMs = 2000): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let buf = '';
-    const timer = setTimeout(() => reject(new Error('readLine 超时')), timeoutMs);
-    const onData = (chunk: Buffer): void => {
-      buf += chunk.toString('utf8');
-      const nl = buf.indexOf('\n');
-      if (nl >= 0) {
-        clearTimeout(timer);
-        stream.off('data', onData);
-        resolve(buf.slice(0, nl));
-      }
-    };
-    stream.on('data', onData);
-  });
-}

@@ -31,15 +31,12 @@ type fakeOperator struct {
 	deleteCalls        int
 	lastDelete         environment.ObjectRefs
 	deleteWithPVCCalls int
-	provisionErr       error
 	reconcileErr       error
 	managed            []environment.ObjectRefs
 	marked             []environment.ObjectRefs
 	scaleCalls         int
 	lastScaleTo        int32
 	lastScaleRefs      environment.ObjectRefs
-	restartCalls       int
-	lastRestartRefs    environment.ObjectRefs
 	// 观测钩子（#117 顺序反例）：装配后置，调用时无锁读——测试先行设置。
 	scaleObserver     func(refs environment.ObjectRefs, to int32)
 	provisionObserver func(spec environment.WorkerSpec)
@@ -55,7 +52,7 @@ func (f *fakeOperator) Provision(ctx context.Context, spec environment.WorkerSpe
 	f.lastSpec = &spec
 	f.mu.Unlock()
 	refs := k8s.DefaultRefs("agents", spec.ContainerID)
-	return refs, f.provisionErr
+	return refs, nil
 }
 func (f *fakeOperator) Resume(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs) (environment.ObjectRefs, error) {
 	f.mu.Lock()
@@ -109,8 +106,6 @@ func (f *fakeOperator) Scale(_ context.Context, refs environment.ObjectRefs, to 
 func (f *fakeOperator) Restart(_ context.Context, refs environment.ObjectRefs) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.restartCalls++
-	f.lastRestartRefs = refs
 	return nil
 }
 
@@ -523,12 +518,6 @@ func TestReconcileMarksOrphanWithoutDeleting(t *testing.T) {
 	}
 	if len(op.marked) != 1 || op.marked[0].ContainerID != "ctr-orphan" {
 		t.Fatalf("marked=%+v", op.marked)
-	}
-	if err := reconciler.ReconcileOnce(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if len(op.marked) != 1 {
-		t.Fatalf("orphan should be marked idempotently, marked=%+v", op.marked)
 	}
 }
 

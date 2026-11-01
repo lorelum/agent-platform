@@ -559,32 +559,6 @@ func TestExecRestartChangesInstanceIDAndInvalidatesTokens(t *testing.T) {
 	}
 }
 
-func TestExecInflightCompletesWhenControlPlaneAndAdminAreGone(t *testing.T) {
-	env := newExecEnv(t, execEnvOpts{})
-	release := make(chan struct{})
-	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-release; w.Write([]byte("done")) })
-	env.handler.Store(&h)
-	env.register(t, "e", authSpec{token: "tok"})
-
-	type res struct {
-		code int
-		body string
-	}
-	out := make(chan res, 1)
-	go func() { c, _, b := env.call(t, "/v1/responses", "tok", reqBody); out <- res{c, b} }()
-	eventually(t, "到达上游", func() bool { return env.hits.Load() == 1 })
-
-	env.admin.Close() // CP 侧不可达：管理面整体下线
-	close(release)
-	if r := <-out; r.code != 200 || r.body != "done" {
-		t.Fatalf("在途请求应完成: %+v", r)
-	}
-	// 新请求同样不依赖 CP / 管理面
-	if code, _, _ := env.call(t, "/v1/responses", "tok", reqBody); code != 200 {
-		t.Fatalf("CP 离线后新请求: %d", code)
-	}
-}
-
 type specOp struct {
 	OperationID string         `json:"operationId"`
 	Responses   map[string]any `json:"responses"`

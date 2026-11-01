@@ -8,7 +8,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"sigs.k8s.io/yaml"
 )
 
 func testSpec() environment.WorkerSpec {
@@ -38,25 +37,6 @@ func testSpec() environment.WorkerSpec {
 	}
 }
 
-// marshalBundle golden 序列化（固定顺序：Deployment → Service → ConfigMap →
-// PVC workspace/codex/paseo；sigs.k8s.io/yaml 输出键序稳定）。
-func marshalBundle(t *testing.T, b *renderedBundle) string {
-	t.Helper()
-	var sb strings.Builder
-	objs := []interface{}{b.Deployment, b.Service, b.ConfigMap, b.PVCs[0], b.PVCs[1], b.PVCs[2]}
-	for i, o := range objs {
-		p, err := yaml.Marshal(o)
-		if err != nil {
-			t.Fatalf("marshal golden 对象 %d: %v", i, err)
-		}
-		if i > 0 {
-			sb.WriteString("---\n")
-		}
-		sb.Write(p)
-	}
-	return sb.String()
-}
-
 // TestRenderObjectSet 对象集合与命名稳定性。
 func TestRenderObjectSet(t *testing.T) {
 	spec := testSpec()
@@ -78,12 +58,6 @@ func TestRenderObjectSet(t *testing.T) {
 		if bundle.PVCs[i].Name != want {
 			t.Errorf("PVC[%d] 命名 = %q，应为 %q", i, bundle.PVCs[i].Name, want)
 		}
-	}
-	refs := bundle.refs(spec.Namespace)
-	if refs.Deployment != "ctr-golden" || refs.ConfigMap != "ctr-golden-config" ||
-		len(refs.PVCs) != 3 || refs.PVCs[0] != "ctr-golden-workspace" || refs.Namespace != "agents" ||
-		refs.Secret != "ctr-golden-ipc" {
-		t.Errorf("refs 不符: %+v", refs)
 	}
 }
 
@@ -244,21 +218,6 @@ func TestRenderSecretRefs(t *testing.T) {
 		if e.Value != "" {
 			t.Errorf("env[%d] 携带明文值（红线）", i)
 		}
-	}
-	// 序列化产物不含 Secret 值语义：ConfigMap data 与 env 均无 value 字段。
-	out := marshalBundle(t, bundle)
-	if strings.Contains(out, "stringData") {
-		t.Errorf("渲染产物出现 stringData（Secret 明文形态）")
-	}
-}
-
-// TestRenderRegistryPortRepository registry host:port 形态合法（':' 在最后
-// 一个 '/' 之前，不是 tag——review #82 F4 的正向边界）。
-func TestRenderRegistryPortRepository(t *testing.T) {
-	spec := testSpec()
-	spec.Image.Repository = "registry.internal:5000/agent-platform/codex-worker"
-	if _, err := renderWorker(spec); err != nil {
-		t.Fatalf("registry:5000 形态应合法: %v", err)
 	}
 }
 

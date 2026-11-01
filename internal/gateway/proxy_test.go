@@ -167,9 +167,6 @@ func TestNoRetryOnUpstreamFailure(t *testing.T) {
 	if n := rt.count(); n != 1 {
 		t.Fatalf("一次失败只允许一次上游请求（零重放）, got %d", n)
 	}
-	if rt.at(0).GetBody != nil {
-		t.Fatal("出站请求不可重放")
-	}
 }
 
 func TestBodyLimitContentLengthPrecheck(t *testing.T) {

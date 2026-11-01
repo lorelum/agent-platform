@@ -83,6 +83,12 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 - 前端契约生成：`cd web && npm ci && npm run gen:api`
 - 契约源：`contracts/http/control-plane.yaml`（CP HTTP，生成 web 类型）；`contracts/http/gateway.yaml`（独立网关）；`contracts/ipc/worker-ops.schema.json`（运维 IPC）。执行 Pod 签名协议仍归 `internal/execution/protocol`。
 
+### 测试边界
+
+规则、事务和状态机在所属领域保留强覆盖；HTTP/IPC 层保留鉴权、协议、错误映射及真实进程边界，不逐层重复底层业务矩阵。`agent/status` 由生产 runtime 入口测试覆盖，完整帧与增量帧超限均在认证后验证。
+
+主题、像素、列表展示、开发路径默认值及同值更新的 `updated_at` 不设永久自动哨兵。编辑草稿、并发冲突、凭据隔离、迁移数据保留、资源归属和恢复保护仍保留；镜像与 native smoke 验证实际制品和原生进程，不由单元测试替代。
+
 ## CI
 
 PR 转为 Ready 后执行完整 CI；草稿和纯文档跳过。`verify` 共用 checkout/Node，执行 Go/race、TS、按输入过滤的 Pi wrapper、契约漂移和 web 构建，再按镜像输入决定构建范围；tag 保持仅 Go/TS 验证与发布验收。

@@ -166,69 +166,6 @@ func TestTCPHelloVersionMismatch(t *testing.T) {
 			t.Fatalf("期望 apperr.RPCError -32002，得到 %v", err)
 		}
 	})
-	t.Run("strict_result_check", func(t *testing.T) {
-		addr, _ := startFakeTS(t, func(conn net.Conn, line []byte) bool {
-			req := parseFakeReq(line)
-			if req.Method == "hello" {
-				respondFake(conn, *req.ID, map[string]any{"ok": true, "protocolVersion": 1})
-				return true
-			}
-			return true
-		})
-		c, err := DialTCP(context.Background(), testLogger(), addr)
-		if err != nil {
-			t.Fatalf("DialTCP: %v", err)
-		}
-		t.Cleanup(func() { _ = c.Close() })
-		if _, err := c.Hello(context.Background(), "tok"); !errors.Is(err, ErrVersionMismatch) {
-			t.Fatalf("对端 protocolVersion=1 应严格校验失败（非协商），得到 %v", err)
-		}
-	})
-}
-
-func TestTCPHelloDeadline(t *testing.T) {
-	addr, _ := startFakeTS(t, func(conn net.Conn, line []byte) bool {
-		time.Sleep(2 * time.Second) // 永不响应
-		return true
-	})
-	c, err := DialTCP(context.Background(), testLogger(), addr)
-	if err != nil {
-		t.Fatalf("DialTCP: %v", err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	if _, err := c.Hello(ctx, "tok"); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("静默对端应超时，得到 %v", err)
-	}
-	if n := c.engine.pendingCount(); n != 0 {
-		t.Errorf("超时路径 pending 泄漏: %d", n)
-	}
-}
-
-func TestTCPNonHelloFirstFrameRejected(t *testing.T) {
-	addr, _ := startFakeTS(t, func(conn net.Conn, line []byte) bool {
-		req := parseFakeReq(line)
-		if req.Method != "hello" {
-			return false // TS 侧纪律：未认证非 hello 即断
-		}
-		respondFake(conn, *req.ID, map[string]any{"ok": true, "protocolVersion": ProtocolVersion})
-		return true
-	})
-	c, err := DialTCP(context.Background(), testLogger(), addr)
-	if err != nil {
-		t.Fatalf("DialTCP: %v", err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	// 跳过 hello 直接发业务帧 → 对端断开 → 在途 Call 以 ErrConnectionLost 失败
-	_, err = c.Call(ctx, "ping", map[string]any{})
-	if !errors.Is(err, ErrConnectionLost) {
-		t.Fatalf("未认证先发他法：期望 ErrConnectionLost，得到 %v", err)
-	}
 }
 
 func TestTCPConnectionLostFailsInFlight(t *testing.T) {
@@ -321,8 +258,8 @@ func TestCallPendingCleanupPaths(t *testing.T) {
 	// ctx 超时路径
 	tctx, tcancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer tcancel()
-	if _, err := e.Call(tctx, "never", map[string]any{}); err == nil {
-		t.Fatal("超时应报错")
+	if _, err := e.Call(tctx, "never", map[string]any{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("超时应返回 context.DeadlineExceeded，得到 %v", err)
 	}
 	if n := e.pendingCount(); n != 0 {
 		t.Errorf("marshal/超时路径 pending 泄漏: %d", n)

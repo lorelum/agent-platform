@@ -160,7 +160,6 @@ func TestHTTPHandlerErrorContract(t *testing.T) {
 		{"unsupported", http.MethodGet, "/v1/catalog/upstream-models", &gatewayclient.Error{Status: 502, Code: "upstream_endpoint_unsupported"}, 502, "UPSTREAM_ENDPOINT_UNSUPPORTED"},
 		{"timeout", http.MethodGet, "/v1/catalog/upstream-models", &gatewayclient.Error{Status: 504, Code: "upstream_timeout"}, 504, "UPSTREAM_TIMEOUT"},
 		{"unreachable", http.MethodGet, "/v1/catalog/upstream-models", &gatewayclient.Error{Status: 502, Code: "upstream_unreachable"}, 502, "UPSTREAM_UNREACHABLE"},
-		{"purge confirmation missing", http.MethodDelete, "/v1/containers/ctr-contract", nil, 400, "CONFIRM_REQUIRED"},
 		{"purge confirmation mismatch", http.MethodDelete, "/v1/containers/ctr-contract?confirm=other", nil, 400, "INVALID_ARGUMENT"},
 	}
 	for _, tc := range tests {

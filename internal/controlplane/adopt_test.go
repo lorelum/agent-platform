@@ -4,12 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/lorelum/agent-platform/internal/adapters/workerops"
 	"github.com/lorelum/agent-platform/internal/environment"
 )
 
@@ -96,17 +93,5 @@ func TestAdoptExistingSecretReadbackFails(t *testing.T) {
 	}
 	if _, err := store.GetContainer(ctx, "ctr-live"); err == nil {
 		t.Fatal("secret 读回失败不得登记")
-	}
-}
-
-func TestManagerRegistrarDialTemplateOverride(t *testing.T) {
-	logger := slog.Default()
-	mgr := workerops.NewManager(logger, &errorTokenSource{})
-	reg := workerops.NewManagerRegistrar(mgr, &errorTokenSource{}, "agents", "10.0.0.1:4600", logger)
-	// 有界 ctx：字面地址不可达 → 拨号失败 → 退避重试到 ctx 超时
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	if err := reg.Register(ctx, "ctr-x", environment.ObjectRefs{Namespace: "agents", Service: "anything"}); err == nil {
-		t.Fatal("字面模板下注册必然拨号失败（地址不可达），应显式返回错误")
 	}
 }

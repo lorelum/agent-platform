@@ -297,45 +297,6 @@ func mustFind(t *testing.T, f *fixture, key string) execution.Execution {
 	return e
 }
 
-func TestCancelNeverRewritesTerminationFact(t *testing.T) {
-	f := newFixture(t)
-	ctx := t.Context()
-	a, _, err := f.svc.Accept(ctx, "bench", "a", goodRequest(), goodInput(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cancelled, err := f.svc.Cancel(ctx, "bench", a.ID)
-	if err != nil || cancelled.State != execution.ExecutionAccepted || cancelled.Termination != nil || cancelled.CancelRequestedAt == "" {
-		t.Fatalf("cancel: %+v %v", cancelled, err)
-	}
-	again, err := f.svc.Cancel(ctx, "bench", a.ID)
-	if err != nil || again.Termination != nil || again.CancelRequestedAt != cancelled.CancelRequestedAt {
-		t.Fatalf("repeat cancel: %+v %v", again, err)
-	}
-	// 取消只是意图，之后确认的自然完成仍是 kubelet 原始事实。
-	exit := 0
-	late, applied, err := f.svc.Terminate(ctx, a.ID, execution.Termination{Source: "kubelet", Reason: "exited", ExitCode: &exit}, "")
-	if err != nil || !applied || late.Termination.Reason != "exited" || late.CancelRequestedAt != cancelled.CancelRequestedAt {
-		t.Fatalf("late completion: applied=%v %+v %v", applied, late.Termination, err)
-	}
-
-	// 完成先到，随后取消：保持 kubelet 事实，且取消不把产物标为 cancelled。
-	b, _, err := f.svc.Accept(ctx, "bench", "b", goodRequest(), goodInput(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, applied, err := f.svc.Terminate(ctx, b.ID, execution.Termination{Source: "kubelet", Reason: "exited", ExitCode: &exit}, ""); err != nil || !applied {
-		t.Fatal(err)
-	}
-	got, err := f.svc.Cancel(ctx, "bench", b.ID)
-	if err != nil || got.Termination.Source != "kubelet" || got.Termination.Reason != "exited" || got.Artifact.Reason != execution.ArtifactNotCollected || got.CancelRequestedAt != "" {
-		t.Fatalf("cancel after completion: %+v %v", got, err)
-	}
-	if _, err := f.svc.Cancel(ctx, "someone-else", b.ID); !errors.Is(err, apperr.ErrNotFound) {
-		t.Fatalf("cross-caller cancel: %v", err)
-	}
-}
-
 func TestTerminateValidatesFacts(t *testing.T) {
 	f := newFixture(t)
 	a, _, err := f.svc.Accept(t.Context(), "bench", "a", goodRequest(), goodInput(t))

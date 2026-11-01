@@ -232,15 +232,3 @@ func TestWriteErrorBodyShape(t *testing.T) {
 		t.Fatalf("错误体不再是扁平 {code,message}（会打破 gatewayclient.readRemoteDetail）: %s", rec.Body.String())
 	}
 }
-
-func TestRetiredDiagnosticRoutes(t *testing.T) {
-	srv := newAdminServer(t, NewFakeSecretStore(testFields()), nil)
-	for _, request := range []struct{ method, path string }{{"GET", "/admin/health"}, {"POST", "/admin/probe"}} {
-		if code, _ := adminDo(t, srv, request.method, request.path, "", true); code != http.StatusNotFound {
-			t.Fatalf("retired %s %s = %d, want 404", request.method, request.path, code)
-		}
-	}
-	if code, _ := adminDo(t, srv, "GET", "/healthz", "", false); code != http.StatusOK {
-		t.Fatalf("process health = %d", code)
-	}
-}

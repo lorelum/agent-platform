@@ -19,7 +19,6 @@ type Fake struct {
 	OnStop    func() Result
 	OnCollect func() Result
 	OnBundle  func() Result
-	OnDone    func() Result
 
 	mu    sync.Mutex
 	calls []string
@@ -71,9 +70,6 @@ func (f *Fake) Start() *Fake {
 			return ErrResult(http.StatusConflict, CodeBundleNotReady, "no bundle", nil)
 		}, PathBundle),
 		PathDone: route(1<<10, func([]byte) Result {
-			if f.OnDone != nil {
-				return f.OnDone()
-			}
 			return ok(map[string]string{"status": "bye"})
 		}, PathDone),
 	}}

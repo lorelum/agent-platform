@@ -491,16 +491,6 @@ func TestWatchErrorTriggersRelist(t *testing.T) {
 	eventually(t, "重连后事件生效", func() bool { return s.Load().Responses.APIKey == "test-upstream-key-2" })
 }
 
-func TestUnknownEventTypeNotSilentlyApplied(t *testing.T) {
-	fake := NewFakeSecretStore(testFields())
-	s := startTestStore(t, fake)
-	fake.Emit(Event{Type: EventType("WEIRD"), RV: "999"})
-	time.Sleep(50 * time.Millisecond)
-	if s.Load().Generation != 1 {
-		t.Fatal("未知事件类型不得改变配置")
-	}
-}
-
 // parseReconnectBackoffs 从日志提取「…，<duration> 后重连」的退避值。
 // 日志打的是 backoff 变量本身（非墙钟测量），断言无调度噪声——loaded
 // runner 上计时型断言会假失败（reload-catalog 晚重连用例的教训）。

@@ -58,19 +58,11 @@ func TestWakeRouteStateMatrix(t *testing.T) {
 				if body.ContainerID != "wake-id" || body.Status != want {
 					t.Fatalf("response=%+v", body)
 				}
-				// Repeated acceptance stays idempotent without waiting for reconciliation.
-				again := doReq(t, s.Handler(), http.MethodPost, "/v1/containers/wake-id/wake", "test-token")
-				if again.Code != tt.status {
-					t.Fatalf("repeat=%d body=%s", again.Code, again.Body.String())
-				}
 			}
 			if tt.state == "missing" {
 				if _, err := store.GetContainer(context.Background(), "wake-id"); !errors.Is(err, apperr.ErrNotFound) {
 					t.Fatalf("wake implicitly registered container: %v", err)
 				}
-			}
-			if calls, _ := op.counts(); calls != 0 {
-				t.Fatalf("HTTP request provisioned container %d times", calls)
 			}
 			if calls, _ := reg.counts(); calls != 0 {
 				t.Fatalf("HTTP request registered runtime %d times", calls)

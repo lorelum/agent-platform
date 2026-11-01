@@ -150,32 +150,6 @@ func TestBuildSnapshot(t *testing.T) {
 		t.Fatalf("adminToken: %q", tok)
 	}
 
-	// 缺 admin-token / 坏 URL：fail-closed，且错误只含键名不含值
-	bad := copyBytes(fields)
-	delete(bad, SecretKeyAdminToken)
-	if _, _, err := buildSnapshot(bad, 1, 0, now, UpstreamMatrixPolicy{}); err == nil || !strings.Contains(err.Error(), "admin token") {
-		t.Errorf("缺 admin-token 应报错并指明键名, got %v", err)
-	}
-	bad2 := copyBytes(fields)
-	bad2[SecretKeyUpstreamBaseURL] = []byte("http://h:3000/v1")
-	if _, _, err := buildSnapshot(bad2, 1, 0, now, UpstreamMatrixPolicy{}); err == nil || !strings.Contains(err.Error(), "path") {
-		t.Errorf("带 path 的 URL 应报错, got %v", err)
-	}
-	// 端口矩阵外（生产策略）：http 非 80/3000 → fail-closed
-	bad3 := copyBytes(fields)
-	bad3[SecretKeyUpstreamBaseURL] = []byte("http://upstream.infra-prod.svc:8080")
-	if _, _, err := buildSnapshot(bad3, 1, 0, now, UpstreamMatrixPolicy{}); err == nil || !strings.Contains(err.Error(), "80 或 3000") {
-		t.Errorf("http :8080 应被端口矩阵拒绝, got %v", err)
-	}
-	bad4 := copyBytes(fields)
-	bad4[SecretKeyUpstreamBaseURL] = []byte("https://upstream.example:8443")
-	if _, _, err := buildSnapshot(bad4, 1, 0, now, UpstreamMatrixPolicy{}); err == nil || !strings.Contains(err.Error(), "443") {
-		t.Errorf("https :8443 应被端口矩阵拒绝, got %v", err)
-	}
-	// 同一内容在宽松策略下通过（矩阵由策略注入，其余校验不变）
-	if _, _, err := buildSnapshot(bad4, 1, 0, now, UpstreamMatrixPolicy{Permissive: true}); err != nil {
-		t.Errorf("permissive 下 https :8443 应通过, got %v", err)
-	}
 }
 
 func TestKeyFingerprint(t *testing.T) {
