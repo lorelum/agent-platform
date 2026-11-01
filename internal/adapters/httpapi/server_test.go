@@ -47,8 +47,9 @@ func openHTTPFixtureStore(ctx context.Context, path string) (*sqlite.Store, erro
 		return nil, err
 	}
 	if err := store.SetResidentCandidate(ctx, environment.ResidentCombination{
-		Base:   environment.ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v2.15"},
-		Agents: map[string]environment.ResidentImage{"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v2.15"}},
+		Base:      environment.ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v2.15"},
+		Agents:    map[string]environment.ResidentImage{"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v2.15"}},
+		GHVersion: "2.97.0",
 	}); err != nil {
 		_ = store.Close()
 		return nil, err
@@ -735,14 +736,16 @@ func newCreatorTestServer(t *testing.T, op *httpFakeOperator, reg environment.Ru
 	t.Cleanup(func() { _ = store.Close() })
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	creator := newHTTPTestCreator(store, op, httpFakeWaiter{}, reg, cfg, logger)
-	return newServer(cfg, store, logger, nil, creator), store
+	server := newServer(cfg, store, logger, nil, creator)
+	seedHTTPAdmission(t, server)
+	return server, store
 }
 
 func TestCreateContainerRouteAndIdempotency(t *testing.T) {
 	op := &httpFakeOperator{}
 	reg := &httpFakeRegistrar{}
 	s, store := newCreatorTestServer(t, op, reg)
-	body := `{"name":"worker","framework":"codex","agents":["codex"],"config":{}}`
+	body := `{"name":"worker","framework":"codex","agents":["codex"],"config":{},"githubConfigId":"github-000000000001","catalogProfileId":"prof-creation"}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/containers", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer test-token")
 	req.Header.Set("Content-Type", "application/json")

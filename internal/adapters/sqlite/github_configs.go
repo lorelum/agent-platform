@@ -5,9 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+
 	apperr "github.com/lorelum/agent-platform/internal/apperr"
 	connections "github.com/lorelum/agent-platform/internal/assembly/connections"
-	environment "github.com/lorelum/agent-platform/internal/environment"
 )
 
 // GitHubConfig contains metadata only; credentials never enter ordinary storage.
@@ -64,7 +64,7 @@ func (s *Store) ListGitHubConfigs(ctx context.Context) ([]connections.GitHubConf
 func (s *Store) DeleteGitHubConfig(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM github_configs WHERE id=?`, id)
 	if err != nil {
-		return mapStorageError("delete GitHub configuration (referenced workers must disconnect first)", err)
+		return mapStorageError("delete GitHub configuration (referenced workers must be removed first)", err)
 	}
 	return nil
 }
@@ -102,39 +102,6 @@ func pinGitHubConfig(ctx context.Context, tx *sql.Tx, id, configID string) error
 	_, err := tx.ExecContext(ctx, `INSERT INTO container_github_configs(container_id,config_id) VALUES(?,?)`, id, configID)
 	if err != nil {
 		return mapStorageError("save worker GitHub selection", err)
-	}
-	return nil
-}
-
-// SelectGitHubConfig changes only authorization supply, never the saved programs.
-// Revision CAS and the FK keep deletion and concurrent maintenance fail-closed.
-func (s *Store) SelectGitHubConfig(ctx context.Context, id, configID string, revision int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin GitHub selection: %w", err)
-	}
-	defer tx.Rollback()
-	c, err := scanContainer(tx.QueryRowContext(ctx, containerSelect+` WHERE id=?`, id))
-	if errors.Is(err, sql.ErrNoRows) {
-		return apperr.ErrNotFound
-	}
-	if err != nil {
-		return fmt.Errorf("read worker: %w", err)
-	}
-	if err := environment.ValidateConnectionSelection(c, revision); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM container_github_configs WHERE container_id=?`, id); err != nil {
-		return fmt.Errorf("clear GitHub selection: %w", err)
-	}
-	if err = pinGitHubConfig(ctx, tx, id, configID); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE containers SET desired_revision=desired_revision+1,updated_at=datetime('now') WHERE id=?`, id); err != nil {
-		return fmt.Errorf("save GitHub selection revision: %w", err)
-	}
-	if err = tx.Commit(); err != nil {
-		return fmt.Errorf("commit GitHub selection: %w", err)
 	}
 	return nil
 }

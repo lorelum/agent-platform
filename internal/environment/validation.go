@@ -7,17 +7,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/secretpolicy"
 )
 
-func ValidateConnectionSelection(c Container, revision int64) error {
-	if c.DesiredRevision != revision || (c.Status != "running" && c.Status != "released") {
-		return fmt.Errorf("worker revision or status changed: %w", apperr.ErrConflict)
-	}
-	var refs K8sRefs
-	if json.Unmarshal([]byte(c.K8sRefsJSON), &refs) != nil || refs.Combination == nil || refs.Combination.GHVersion != ManagedGHVersion {
-		return fmt.Errorf("explicit complete combination update with managed gh required: %w", apperr.ErrConflict)
-	}
-	return nil
-}
-
 func PrepareResidentUpdate(c Container, revision int64, maintenance, adoptOMP bool) (K8sRefs, []string, error) {
 	if c.DesiredRevision != revision || (c.Status != "running" && c.Status != "released" && c.Status != "failed") {
 		return K8sRefs{}, nil, fmt.Errorf("resident revision or status changed: %w", apperr.ErrConflict)

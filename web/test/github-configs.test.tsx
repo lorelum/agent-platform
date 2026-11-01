@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Schemas } from '../src/api/client';
 import ExternalCLI from '../src/features/assembly/ExternalCLI';
+import ContainerDetail from '../src/features/environments/ContainerDetail';
 
 let host: HTMLDivElement;
 let root: Root;
@@ -15,6 +16,7 @@ let router: RouterProviderProps['router'];
 let state: Schemas['GitHubAuthorization']['state'];
 let startGate = Promise.withResolvers<void>();
 let writes: string[];
+let effectiveLogin: string;
 const config = { id: 'github-example', name: 'Example', login: 'fixture-account', accountId: 123,
   secretName: 'github-example-oauth', credentialAvailable: true, workers: [] };
 function attempt() {
@@ -28,16 +30,25 @@ beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(['github-configs'], { items: [config], ghVersion: '2.97.0' });
   state = 'waiting'; writes = []; startGate = Promise.withResolvers<void>();
+  effectiveLogin = config.login;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path.startsWith('/v1/github-authorizations/')) {
       if (init?.method === 'PUT') { writes.push(path); await startGate.promise; }
       if (init?.method === 'DELETE' && state === 'waiting') state = 'cancelled';
       return Response.json(attempt());
     }
-    if (path === '/v1/github-configs') return Response.json({ items: [config], ghVersion: '2.97.0' });
+    if (path === '/v1/github-configs') return Response.json({ items: [{ ...config, login: effectiveLogin }], ghVersion: '2.97.0' });
+    if (path === '/v1/containers/ctr-fixture') return Response.json({
+      id: 'ctr-fixture', name: 'Worker', framework: 'codex', status: 'running', agents: ['codex'], version: 0,
+      github: { ...config, login: effectiveLogin },
+    });
+    if (path === '/v1/containers/ctr-fixture/config') return Response.json({ version: 0, config: {} });
     throw Error(`Unexpected request: ${path}`);
   }));
-  router = createMemoryRouter([{ path: '/', element: <ExternalCLI /> }]);
+  router = createMemoryRouter([
+    { path: '/', element: <ExternalCLI /> },
+    { path: '/environments/ctr-fixture', element: <ContainerDetail id="ctr-fixture" /> },
+  ]);
 });
 afterEach(async () => {
   startGate.resolve();
@@ -96,4 +107,20 @@ it('freezes a submitted name and does not start a second attempt during acceptan
   startGate.resolve(); await flush();
   await click('刷新状态');
   expect(writes).toHaveLength(1);
+});
+
+it('refreshes a cached environment account after the shared configuration is reauthorized', async () => {
+  client.setQueryData(['environment', 'ctr-fixture'], {
+    id: 'ctr-fixture', name: 'Worker', framework: 'codex', status: 'running', agents: ['codex'], version: 0,
+    github: config,
+  });
+  await beginReauthorization();
+  effectiveLogin = 'renamed-account';
+  state = 'succeeded';
+  await click('刷新状态');
+  await click('关闭', document.querySelector('[role="dialog"]')!);
+  await act(async () => { await router.navigate('/environments/ctr-fixture'); });
+  await flush();
+  expect(host.textContent).toContain('renamed-account');
+  expect(host.textContent).not.toContain('fixture-account');
 });

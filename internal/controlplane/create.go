@@ -29,6 +29,7 @@ type Creator struct {
 	instructions         *instructions.Application
 	agentconfig          *agentconfig.Application
 	codex                *agentconfig.CodexService
+	responsesUpstream    func(context.Context) (string, error)
 	paseoExposureEnabled bool
 	paseoDomainSuffix    string
 	createMu             sync.Mutex
@@ -60,6 +61,9 @@ func (c *Creator) SetOMPConfigService(s *agentconfig.Service) {
 func (c *Creator) SetGitHubConfigService(s *connections.Service)          { c.github = s }
 func (c *Creator) SetSkillsApplication(s *skills.Application)             { c.skills = s }
 func (c *Creator) SetInstructionsApplication(s *instructions.Application) { c.instructions = s }
+func (c *Creator) SetResponsesUpstream(read func(context.Context) (string, error)) {
+	c.responsesUpstream = read
+}
 func (c *Creator) SetPaseoProjection(enabled bool, suffix string) {
 	c.paseoExposureEnabled = enabled
 	c.paseoDomainSuffix = suffix
@@ -136,6 +140,12 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 	if err != nil {
 		return environment.Container{}, false, err
 	}
+	if strings.TrimSpace(req.GitHubConfigID) == "" {
+		return environment.Container{}, false, fmt.Errorf("githubConfigId is required: %w", apperr.ErrInvalid)
+	}
+	if containsAgent(agents, "codex") && strings.TrimSpace(req.CatalogProfileID) == "" {
+		return environment.Container{}, false, fmt.Errorf("catalogProfileId is required for Codex: %w", apperr.ErrInvalid)
+	}
 	if req.ResourcesJSON == "" {
 		req.ResourcesJSON = defaultResourcesJSON()
 	}
@@ -165,6 +175,16 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 		if err := agentconfig.ValidateCatalogBinding("codex", profile); err != nil {
 			return environment.Container{}, false, err
 		}
+		if c.responsesUpstream == nil {
+			return environment.Container{}, false, errors.New("Responses upstream reader unavailable")
+		}
+		alias, err := c.responsesUpstream(ctx)
+		if err != nil {
+			return environment.Container{}, false, fmt.Errorf("read Responses upstream: %w", err)
+		}
+		if alias == "" || profile.UpstreamAlias != alias {
+			return environment.Container{}, false, fmt.Errorf("catalog profile must match the active Responses upstream: %w", apperr.ErrConflict)
+		}
 	}
 	c.createMu.Lock()
 	defer c.createMu.Unlock()
@@ -180,13 +200,11 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 			return environment.Container{}, false, err
 		}
 	}
-	if req.GitHubConfigID != "" {
-		if c.github == nil {
-			return environment.Container{}, false, connections.ErrUnavailable
-		}
-		if _, err := c.github.Resolve(ctx, req.GitHubConfigID); err != nil {
-			return environment.Container{}, false, err
-		}
+	if c.github == nil {
+		return environment.Container{}, false, connections.ErrUnavailable
+	}
+	if _, err := c.github.Resolve(ctx, req.GitHubConfigID); err != nil {
+		return environment.Container{}, false, err
 	}
 	var ompSnapshot agentconfig.Snapshot
 	var ompInput *agentconfig.AppliedOMPInput

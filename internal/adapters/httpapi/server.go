@@ -134,7 +134,6 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/github-configs/{configID}", s.requireAuth(methodHandler("DELETE", s.handleGitHubConfig)))
 	s.mux.Handle("/v1/github-configs/{configID}/check", s.requireAuth(methodHandler("POST", s.handleGitHubConfig)))
 	s.mux.Handle("/v1/github-authorizations/{attemptID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleGitHubAuthorization, "PUT": s.handleGitHubAuthorization, "DELETE": s.handleGitHubAuthorization})))
-	s.mux.Handle("/v1/containers/{containerID}/github-config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleWorkerGitHub, "PUT": s.handleWorkerGitHub})))
 	s.mux.Handle("/v1/containers/{containerID}/runtime-update", s.requireAuth(methodHandler("POST", s.handleUpdateResident)))
 	s.mux.Handle("/v1/containers/{containerID}/facts", s.requireAuth(methodHandler("POST", s.handleCollectResidentFacts)))
 	s.mux.Handle("/v1/skills", s.requireAuth(methodHandler("GET", s.handleListSkills)))
@@ -267,9 +266,10 @@ type AppliedOMPView struct {
 
 type ContainerDetailView struct {
 	ContainerView
-	Version  int64                `json:"version"`
-	Resident *environment.K8sRefs `json:"resident,omitempty"`
-	OMP      *AppliedOMPView      `json:"omp,omitempty"`
+	Version  int64                         `json:"version"`
+	Resident *environment.K8sRefs          `json:"resident,omitempty"`
+	OMP      *AppliedOMPView               `json:"omp,omitempty"`
+	GitHub   *connections.CredentialStatus `json:"github,omitempty"`
 	// PaseoURL 仅在暴露面启用且容器 ID 为 ctr-<hex12> 时派生；不猜测
 	// 部署域名，也不为历史/非生成形态 ID 编造地址。
 	PaseoURL string `json:"paseoUrl,omitempty"`
@@ -485,6 +485,23 @@ func (s *Server) handleGetContainer(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if found {
 		detail.OMP = &AppliedOMPView{ConfigID: applied.ConfigID, Version: applied.Version, ConfigSHA256: applied.ConfigSHA256, ModelsSHA256: applied.ModelsSHA256, AppliedAt: applied.AppliedAt}
+	}
+	selected, err := s.connections.ContainerGitHubConfig(r.Context(), c.ID)
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	if selected != "" {
+		if s.github == nil {
+			writeGitHubError(w, connections.ErrUnavailable)
+			return
+		}
+		status, err := s.github.Status(r.Context(), selected)
+		if err != nil {
+			writeGitHubError(w, err)
+			return
+		}
+		detail.GitHub = &status
 	}
 	writeJSON(w, http.StatusOK, detail)
 }

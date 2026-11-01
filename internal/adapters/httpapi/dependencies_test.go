@@ -1,21 +1,48 @@
 package httpapi
 
 import (
+	"context"
+	"log/slog"
+	"testing"
+
 	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
+	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
+	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"github.com/lorelum/agent-platform/internal/assembly/instructions"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 	config "github.com/lorelum/agent-platform/internal/settings"
-	"log/slog"
 )
 
 type httpTestCreator struct {
 	*controlplane.Creator
 	lifecycle *environment.Service
 	configApp *agentconfig.Application
+}
+
+func seedHTTPAdmission(t *testing.T, server *Server) k8stest.GitHubFixture {
+	t.Helper()
+	ctx := context.Background()
+	store := fixtureStore(server)
+	id := "github-000000000001"
+	if err := store.CreateGitHubConfig(ctx, connections.GitHubConfig{ID: id, Name: "creation", AccountID: 123, Login: "fixture", SecretName: id + "-oauth"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "prof-creation", Framework: "codex", Name: "creation", UpstreamAlias: "fixture-responses", DataJSON: `{"entries":[{"displayName":"Fixture","model":"fixture","contextWindow":400000,"reasoningLevels":["low"]}]}`}); err != nil {
+		t.Fatal(err)
+	}
+	fixture := k8stest.NewGitHubFixture(t)
+	if err := fixture.Secrets.WriteGitHubToken(ctx, id, []byte("synthetic-creation-credential")); err != nil {
+		t.Fatal(err)
+	}
+	service := connections.New(store, fixture.Secrets, nil)
+	server.SetGitHubConfigService(service)
+	server.creator.SetGitHubConfigService(service)
+	server.creator.SetResponsesUpstream(func(context.Context) (string, error) { return "fixture-responses", nil })
+	return fixture
 }
 
 func newHTTPTestCreator(store *sqlite.Store, operator environment.WorkerOperator, waiter environment.ReadyWaiter, registrar environment.RuntimeRegistrar, cfg *config.Config, logger *slog.Logger) *httpTestCreator {

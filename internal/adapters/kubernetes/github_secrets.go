@@ -124,38 +124,3 @@ func (s *GitHubSecrets) RetireGitHubPATs(ctx context.Context) error {
 	}
 	return errors.Join(failures...)
 }
-
-// CheckGitHubSupply is admission-only. It never repairs or upgrades an old Pod.
-func (c *Client) CheckGitHubSupply(ctx context.Context, spec environment.WorkerSpec) error {
-	if spec.GHVersion != "2.97.0" || spec.ExistingRefs == nil {
-		return fmt.Errorf("%w: explicit complete combination update required for managed gh", environment.ErrSpecDrift)
-	}
-	dep, err := c.clientset.AppsV1().Deployments(c.namespace).Get(ctx, spec.ExistingRefs.Deployment, metav1.GetOptions{})
-	if err != nil {
-		return fmt.Errorf("inspect GitHub supply: %w", err)
-	}
-	if err = verifyOwnership("deployment", dep.Name, dep.Labels, map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: spec.ContainerID}); err != nil {
-		return err
-	}
-	if dep.Spec.Template.Annotations["agentplatform.io/gh-version"] != "2.97.0" {
-		return fmt.Errorf("%w: managed gh entry unavailable; explicitly update complete combination", environment.ErrSpecDrift)
-	}
-	for _, ctn := range dep.Spec.Template.Spec.Containers {
-		if ctn.Name != "codex" {
-			continue
-		}
-		if ctn.Image != spec.Image.Repository+":"+spec.Image.Tag {
-			break
-		}
-		for _, m := range ctn.VolumeMounts {
-			if m.Name == "github-auth" && m.MountPath == "/var/run/agent-platform/github" && m.ReadOnly && m.SubPath == "" && m.SubPathExpr == "" {
-				for _, v := range dep.Spec.Template.Spec.Volumes {
-					if v.Name == m.Name && (v.EmptyDir != nil || v.Secret != nil) {
-						return nil
-					}
-				}
-			}
-		}
-	}
-	return fmt.Errorf("%w: managed GitHub directory projection unavailable; explicitly update complete combination", environment.ErrSpecDrift)
-}

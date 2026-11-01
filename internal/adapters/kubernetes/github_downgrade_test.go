@@ -3,7 +3,6 @@ package k8s_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/adapters/github"
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
@@ -25,8 +24,8 @@ import (
 )
 
 func TestGitHubDowngradeRemovesAuthorizationAndCapability(t *testing.T) {
-	for _, connected := range []bool{true, false} {
-		t.Run(fmt.Sprintf("connected_%v", connected), func(t *testing.T) {
+	for _, staleProjection := range []bool{true, false} {
+		t.Run(fmt.Sprintf("stale_projection_%v", staleProjection), func(t *testing.T) {
 			ctx := context.Background()
 			store, err := storage.Open(ctx, filepath.Join(t.TempDir(), "github.db"))
 			if err != nil {
@@ -64,7 +63,11 @@ func TestGitHubDowngradeRemovesAuthorizationAndCapability(t *testing.T) {
 			if err = json.Unmarshal([]byte(container.K8sRefsJSON), &refs); err != nil {
 				t.Fatal(err)
 			}
-			_, err = operator.Provision(ctx, environment.WorkerSpec{ContainerID: id, Name: id, Namespace: "agents", Framework: "codex", Image: environment.ImageSpec{Repository: candidate.Base.Repository, Tag: candidate.Base.Tag}, AgentImages: map[string]environment.ImageSpec{"codex": {Repository: candidate.Agents["codex"].Repository, Tag: candidate.Agents["codex"].Tag}}, GHVersion: candidate.GHVersion, WorkerContent: true, Resources: environment.ResourceSpec{Requests: environment.ResourceValues{CPU: "250m", Memory: "512Mi"}, Limits: environment.ResourceValues{CPU: "2", Memory: "4Gi"}}})
+			legacySecret := ""
+			if staleProjection {
+				legacySecret = profile.SecretName
+			}
+			_, err = operator.Provision(ctx, environment.WorkerSpec{ContainerID: id, Name: id, Namespace: "agents", Framework: "codex", Image: environment.ImageSpec{Repository: candidate.Base.Repository, Tag: candidate.Base.Tag}, AgentImages: map[string]environment.ImageSpec{"codex": {Repository: candidate.Agents["codex"].Repository, Tag: candidate.Agents["codex"].Tag}}, GHVersion: candidate.GHVersion, GitHubSecret: legacySecret, WorkerContent: true, Resources: environment.ResourceSpec{Requests: environment.ResourceValues{CPU: "250m", Memory: "512Mi"}, Limits: environment.ResourceValues{CPU: "2", Memory: "4Gi"}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -74,20 +77,6 @@ func TestGitHubDowngradeRemovesAuthorizationAndCapability(t *testing.T) {
 			}
 			if err = store.SetContainerStatus(ctx, id, "running"); err != nil {
 				t.Fatal(err)
-			}
-			revision := int64(0)
-			if connected {
-				if err = creator.SelectGitHubConfig(ctx, id, profile.ID, revision, true); err != nil {
-					t.Fatal(err)
-				}
-				revision++
-				if err = reconciler.ReconcileOnce(ctx); err != nil {
-					t.Fatal(err)
-				}
-				if err = creator.SelectGitHubConfig(ctx, id, "", revision, true); err != nil {
-					t.Fatal(err)
-				}
-				revision++ // Intentionally do not reconcile the accepted disconnect.
 			}
 			dep, err := cs.AppsV1().Deployments("agents").Get(ctx, id, metav1.GetOptions{})
 			if err != nil {
@@ -104,7 +93,7 @@ func TestGitHubDowngradeRemovesAuthorizationAndCapability(t *testing.T) {
 			if err = store.SetResidentCandidate(ctx, candidate); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err = creator.UpdateCombination(ctx, id, "downgrade", revision, true, ""); err != nil {
+			if _, _, err = creator.UpdateCombination(ctx, id, "downgrade", 0, true, ""); err != nil {
 				t.Fatal(err)
 			}
 			cs.PrependReactor("update", "deployments", func(action ktesting.Action) (bool, runtime.Object, error) {
@@ -163,8 +152,8 @@ func TestGitHubDowngradeRemovesAuthorizationAndCapability(t *testing.T) {
 			if err = environment.AdoptExisting(ctx, store, operator, operator, id, nil); err != nil {
 				t.Fatal(err)
 			}
-			if err = creator.SelectGitHubConfig(ctx, id, profile.ID, 0, true); !errors.Is(err, environment.ErrSpecDrift) {
-				t.Fatalf("adopt restored removed capability: %v", err)
+			if selected, err := store.ContainerGitHubConfig(ctx, id); err != nil || selected != "" {
+				t.Fatalf("adopt guessed authorization: %q %v", selected, err)
 			}
 		})
 	}

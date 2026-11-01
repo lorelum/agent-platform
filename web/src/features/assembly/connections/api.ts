@@ -27,14 +27,3 @@ export async function checkGitHubConfig(id: string): Promise<Schemas['GitHubConf
 export async function deleteGitHubConfig(id: string): Promise<void> {
   await expectNoContent(await authedFetch(`/v1/github-configs/${encodeURIComponent(id)}`, { method: 'DELETE' }));
 }
-
-export async function getWorkerGitHubConfig(id: string): Promise<Schemas['WorkerGitHubConfig']> {
-  return readJson(await authedFetch(`/v1/containers/${encodeURIComponent(id)}/github-config`));
-}
-
-export async function selectWorkerGitHubConfig(id: string, configId: string, revision: number): Promise<Schemas['WorkerGitHubConfig']> {
-  return readJson(await authedFetch(`/v1/containers/${encodeURIComponent(id)}/github-config`, {
-    method: 'PUT', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ configId, revision, maintenance: true }),
-  }));
-}

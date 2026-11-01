@@ -180,29 +180,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/containers/{containerId}/github-config": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-            };
-            cookie?: never;
-        };
-        /** 读取 worker 已受理的期望授权选择 */
-        get: operations["getWorkerGitHubConfig"];
-        /**
-         * 显式维护切换或断开授权（替换 Pod，保持程序组合）
-         * @description maintenance=true 确认进程中断。只接受 running/released；缺固定 gh、受管入口或目录挂载的旧组合返回 409 且 Pod 不变，应先显式完整组合更新。受理保存引用及 revision，现有资源对拍完成挂载替换；released 保持零副本。空 configId 将 Secret 投影替换为空目录，实际断开需等待 Pod 替换，不保证立即撤销旧进程或 GitHub 授权。
-         */
-        put: operations["selectWorkerGitHubConfig"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/skills": {
         parameters: {
             query?: never;
@@ -1188,7 +1165,8 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        GitHubConfig: {
+        /** @description 当前关联配置的非敏感元数据及凭据保存状态；不证明 GitHub 实时有效或当前 Pod 已采用。 */
+        GitHubCredentialStatus: {
             id: string;
             name: string;
             /**
@@ -1199,8 +1177,10 @@ export interface components {
             login: string;
             /** @description 共享 Secret 引用，不含凭据 */
             secretName: string;
-            /** @description 仅 Secret 存在且非空，不表示有效或投影到位 */
+            /** @description 仅已绑定账号且 OAuth Secret 存在非空，不表示有效或投影到位 */
             credentialAvailable: boolean;
+        };
+        GitHubConfig: components["schemas"]["GitHubCredentialStatus"] & {
             workers: string[];
         };
         GitHubConfigList: {
@@ -1221,10 +1201,6 @@ export interface components {
             error?: string;
             /** @description GitHub 响应确认的实际 scopes；不证明具体仓库权限 */
             grantedScopes?: string[];
-        };
-        WorkerGitHubConfig: {
-            /** @description 期望授权配置，空表示不授权；不证明当前 Pod 已采用 */
-            configId: string;
         };
         Instruction: components["schemas"]["InstructionWrite"] & {
             id: string;
@@ -1533,6 +1509,8 @@ export interface components {
             resident?: components["schemas"]["ResidentResources"];
             /** @description 实例已应用的 OMP 内容快照（无快照时省略） */
             omp?: components["schemas"]["OMPAppliedSnapshot"];
+            /** @description 创建时固定的 GitHub 关联；历史未关联环境省略。不提供切换或断开入口，同账号重新授权只更新共享 Secret。 */
+            github?: components["schemas"]["GitHubCredentialStatus"];
             /**
              * Format: uri
              * @description Paseo 暴露面启用且容器 ID 为受支持的 ctr-<hex12> 时派生为 https://ctr-<hex12>.<PaseoDomainSuffix>；未启用或 ID 形态不受支持时省略， 客户端不得自行拼装部署域名。
@@ -1572,15 +1550,15 @@ export interface components {
             agents?: ("codex" | "omp")[];
             /** @description agents 含 omp 时必填；不含 omp 时不得提供。 */
             ompConfigId?: string;
-            /** @description 可选已完成网页登录的命名 GitHub OAuth 配置；省略不授权，要求候选声明 ghVersion=2.97.0。 */
-            githubConfigId?: string;
+            /** @description 必选已完成网页登录的命名 GitHub OAuth 配置，创建后不可切换或断开；要求候选声明 ghVersion=2.97.0，同配置支持多个 worker 共享。 */
+            githubConfigId: string;
             resources?: {
                 [key: string]: unknown;
             };
             config?: {
                 [key: string]: unknown;
             };
-            /** @description 仅当 agents 含 codex 时可用。 */
+            /** @description agents 含 codex 时必填，且 profile 的 upstreamAlias 必须匹配准入时 Responses 槽唯一可确定的生效上游；不含 codex 时不得提供。 */
             catalogProfileId?: string;
             /** @description 可选首次skills模板；受理固定完整内容，资源就绪后只派发一次 */
             skillTemplateId?: string;
@@ -2523,70 +2501,6 @@ export interface operations {
             };
             404: components["responses"]["NotFound"];
             default: components["responses"]["Internal"];
-        };
-    };
-    getWorkerGitHubConfig: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description 仅期望选择，不证明当前 Pod 已采用 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WorkerGitHubConfig"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            404: components["responses"]["NotFound"];
-            500: components["responses"]["Internal"];
-        };
-    };
-    selectWorkerGitHubConfig: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerId: components["parameters"]["ContainerId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    /** @description 空字符串断开，不删除共享配置 */
-                    configId: string;
-                    /** Format: int64 */
-                    revision: number;
-                    /** @enum {boolean} */
-                    maintenance: true;
-                };
-            };
-        };
-        responses: {
-            /** @description 资源更新已受理，未宣称旧 Pod 已停止或新 Pod 已采用 */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WorkerGitHubConfig"];
-                };
-            };
-            400: components["responses"]["InvalidArgument"];
-            401: components["responses"]["Unauthorized"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
-            500: components["responses"]["Internal"];
-            503: components["responses"]["Internal"];
         };
     };
     listSkills: {

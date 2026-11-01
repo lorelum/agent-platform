@@ -9,7 +9,8 @@ import { listGitHubConfigs } from '../assembly/connections/api';
 import { listOmpConfigs } from '../assembly/agentconfig/api';
 import { listProfiles } from '../assembly/catalog/api';
 import { listSkillTemplates } from '../assembly/skills-api';
-import { ErrorBanner, Icon, InfoBanner, Loading, SelectMenu, YamlEditor, useUnsavedChanges } from '../../shared/ui';
+import { gatewayUpstreams } from '../gateway/api';
+import { ErrorBanner, Icon, InfoBanner, SelectMenu, YamlEditor, useUnsavedChanges } from '../../shared/ui';
 import { parseYaml } from '../../shared/yaml';
 import './environments.css';
 import { InitialInstructions } from '../assembly/InstructionsPanel';
@@ -69,8 +70,15 @@ export default function CreateEnvironment() {
     queryFn: async () => (await withNetworkGuard(listProfiles)).items,
     retry: false,
   });
+  const upstreamsQuery = useQuery({ queryKey: ['gateway', 'upstreams'], queryFn: gatewayUpstreams });
+  const activeAlias = upstreamsQuery.data?.activeAlias;
   const ompConfigs = ompQuery.data ?? [];
-  const profiles = (profilesQuery.data ?? []).filter((profile) => profile.framework === 'codex');
+  const profiles = (profilesQuery.data ?? []).filter(
+    (profile) => profile.framework === 'codex' && !!activeAlias && profile.upstreamAlias === activeAlias,
+  );
+  const validProfile = profiles.some((profile) => profile.id === profileId);
+  const githubOptions = (githubConfigs.data?.items ?? []).filter((config) => config.credentialAvailable);
+  const validGitHub = githubOptions.some((config) => config.id === githubConfigId);
   const needsOmp = agents.includes('omp');
   const hasCodex = agents.includes('codex');
 
@@ -96,6 +104,10 @@ export default function CreateEnvironment() {
     if (cleanName.length > 256) return setFormError('名称最长 256 个字符。');
     if (agents.length === 0) return setFormError('至少选择一个 Agent。');
     if (needsOmp && ompConfigId === '') return setFormError('选择 OMP 时必须指定一份 OMP 配置。');
+    if (hasCodex && (!validProfile || upstreamsQuery.isError || profilesQuery.isError))
+      return setFormError('请选择当前 Responses 上游对应的 Codex 模型目录。');
+    if (!validGitHub || githubConfigs.isError || candidateQuery.data?.ghVersion !== '2.97.0')
+      return setFormError('请选择已完成授权的 GitHub 配置，并使用支持 gh 的运行组合。');
     if (!candidateQuery.data || agents.some((agent) => !candidateQuery.data.agents[agent]))
       return setFormError('当前运行组合未包含所选 Agent。');
     if (skillTemplateId && (!skillPreview.data || skillConfirmed !== skillPreview.data.confirmation))
@@ -121,9 +133,9 @@ export default function CreateEnvironment() {
       name: cleanName,
       agents,
       resources,
+      githubConfigId,
     };
     if (needsOmp) request.ompConfigId = ompConfigId;
-    if (githubConfigId) request.githubConfigId = githubConfigId;
     if (hasCodex && profileId !== '') request.catalogProfileId = profileId;
     if (config !== undefined) request.config = config;
     if (instructions.length) request.instructions = instructions;
@@ -183,7 +195,7 @@ export default function CreateEnvironment() {
 
       <section className="card">
         <label className="form-field">
-          <span>名称</span>
+          <span>名称 <span className="required-mark" aria-hidden="true">*</span></span>
           <input
             value={name}
             onChange={(event) => {
@@ -193,11 +205,12 @@ export default function CreateEnvironment() {
             }}
             autoComplete="off"
             maxLength={256}
+            required
           />
         </label>
 
         <div className="form-field">
-          <span>Agent</span>
+          <span>Agent <span className="required-mark" aria-hidden="true">*</span></span>
           <div className="env-agent-picker">
             {(['codex', 'omp'] as const).map((agent) => (
               <label key={agent} className={`env-agent-option${agents.includes(agent) ? ' selected' : ''}`}>
@@ -214,65 +227,69 @@ export default function CreateEnvironment() {
 
         {needsOmp ? (
           <div className="form-field">
-            <span>OMP 配置</span>
-            {ompQuery.isPending ? <Loading label="读取 OMP 配置…" /> : null}
-            {ompQuery.error ? <span className="muted">读取 OMP 配置失败；请稍后重试。</span> : null}
-            {ompQuery.data ? (
-              ompConfigs.length === 0 ? (
-                <span className="muted">
-                  <Link to="/agent-config/omp/new">新建 OMP 配置</Link>
-                </span>
-              ) : (
-                <SelectMenu
-                  ariaLabel="选择 OMP 配置"
-                  value={ompConfigId}
-                  onChange={(value) => {
-                    setOmpConfigId(value);
-                    setTouched(true);
-                    setFormError(null);
-                  }}
-                  placeholder="选择配置"
-                  searchable
-                  searchPlaceholder="搜索名称或 ID"
-                  options={ompConfigs.map((config) => ({
-                    value: config.id,
-                    label: `${config.name}（${config.id}）`,
-                    note: `version ${config.version}`,
-                  }))}
-                />
-              )
-            ) : null}
+            <div className="section-head">
+              <span>OMP 配置 <span className="required-mark" aria-hidden="true">*</span></span>
+              <Link className="btn btn-small" to="/agent-config/omp">管理配置</Link>
+            </div>
+            <SelectMenu
+              ariaLabel="选择 OMP 配置"
+              value={ompConfigId}
+              onChange={(value) => {
+                setOmpConfigId(value);
+                setTouched(true);
+                setFormError(null);
+              }}
+              disabled={busy || !ompConfigs.length}
+              placeholder={ompQuery.isPending ? '读取中…' : ompQuery.isError ? '读取失败' : ompConfigs.length ? '选择配置' : '暂无配置'}
+              searchable
+              searchPlaceholder="搜索名称或 ID"
+              options={ompConfigs.map((config) => ({
+                value: config.id,
+                label: config.name,
+                note: `${config.id} · v${config.version}`,
+              }))}
+            />
+            <ErrorBanner error={ompQuery.error} />
           </div>
         ) : null}
 
         {hasCodex ? (
           <div className="form-field">
-            <span>Codex 模型目录（可选）</span>
-            {profilesQuery.isPending ? <Loading label="读取 profile…" /> : null}
-            {profilesQuery.error ? <span className="muted">读取 profile 失败；可以暂不绑定。</span> : null}
-            {profilesQuery.data ? (
-              <SelectMenu
-                ariaLabel="Codex 模型目录"
-                value={profileId}
-                onChange={(value) => {
-                  setProfileId(value);
-                  setTouched(true);
-                }}
-                placeholder="不绑定，稍后激活"
-                searchable
-                searchPlaceholder="搜索名称或 ID"
-                options={[
-                  { value: '', label: '不绑定，稍后激活' },
-                  ...profiles.map((profile) => ({
-                    value: profile.id,
-                    label: `${profile.name}（${profile.id}）`,
-                  })),
-                ]}
-              />
-            ) : null}
+            <span>Codex 模型目录 <span className="required-mark" aria-hidden="true">*</span></span>
+            <SelectMenu
+              ariaLabel="Codex 模型目录"
+              value={profileId}
+              onChange={(value) => {
+                setProfileId(value);
+                setTouched(true);
+              }}
+              disabled={busy || profilesQuery.isPending || profilesQuery.isError || upstreamsQuery.isPending || upstreamsQuery.isError || !activeAlias}
+              placeholder="选择模型目录"
+              searchable
+              searchPlaceholder="搜索名称或 ID"
+              options={profiles.map((profile) => ({
+                value: profile.id,
+                label: profile.name,
+                note: profile.id,
+              }))}
+            />
+            <ErrorBanner error={profilesQuery.error ?? upstreamsQuery.error} />
+            {upstreamsQuery.isSuccess && !activeAlias ? <p className="env-form-error" role="alert">请先配置唯一的 Responses 生效上游。</p> : null}
           </div>
         ) : null}
 
+        <div className="form-field">
+          <div className="section-head">
+            <span>GitHub 授权 <span className="required-mark" aria-hidden="true">*</span></span>
+            <Link className="btn btn-small" to="/external-cli">管理配置</Link>
+          </div>
+          <SelectMenu ariaLabel="GitHub 授权" value={githubConfigId} onChange={(value) => { setGitHubConfigId(value); setTouched(true); }}
+            disabled={busy || githubConfigs.isPending || githubConfigs.isError || candidateQuery.data?.ghVersion !== '2.97.0'}
+            placeholder="选择授权配置" searchable searchPlaceholder="搜索名称或 ID"
+            options={githubOptions.map((config) => ({ value: config.id, label: `${config.name} · ${config.login}`, note: config.id }))} />
+          <ErrorBanner error={githubConfigs.error} />
+          {candidateQuery.isSuccess && candidateQuery.data.ghVersion !== '2.97.0' ? <p className="env-form-error" role="alert">当前运行组合不支持 GitHub 授权。</p> : null}
+        </div>
         <button
           type="button"
           className="btn btn-ghost btn-small"
@@ -283,19 +300,12 @@ export default function CreateEnvironment() {
         {showMore ? (
           <div className="stack">
             <div className="form-field">
-              <span>GitHub 授权（可选，Codex / OMP 共用）</span>
-              <SelectMenu ariaLabel="GitHub 授权" value={githubConfigId} onChange={(value) => { setGitHubConfigId(value); setTouched(true); }} disabled={busy}
-                options={[{ value: '', label: '不授权' }, ...(candidateQuery.data?.ghVersion === '2.97.0' ? (githubConfigs.data?.items ?? []).filter((config) => config.credentialAvailable).map((config) => ({ value: config.id, label: `${config.name} · ${config.login}` })) : [])]} />
-              <Link to="/external-cli">管理配置</Link>
+              <span>Skill 模板</span>
+              <SelectMenu ariaLabel="Skill 模板" value={skillTemplateId} onChange={(value) => { setSkillTemplateId(value); setSkillConfirmed(''); setTouched(true); }}
+                disabled={busy || skillTemplates.isPending || skillTemplates.isError}
+                searchable searchPlaceholder="搜索名称或 ID"
+                options={[{ value: '', label: '不注入' }, ...(skillTemplates.data?.items ?? []).map((template) => ({ value: template.id, label: template.name, note: template.id }))]} />
             </div>
-            <ErrorBanner error={githubConfigs.error} />
-            <label className="form-field">
-              <span>skill 模板（可选）</span>
-              <select aria-label="skill 模板" value={skillTemplateId} onChange={(event) => { setSkillTemplateId(event.target.value); setSkillConfirmed(''); setTouched(true); }}>
-                <option value="">不注入</option>
-                {skillTemplates.data?.items.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
-              </select>
-            </label>
             <ErrorBanner error={skillTemplates.error ?? skillPreview.error} />
             {skillTemplateId && skillPreview.data ? <div>
               <p className="muted">注入目录：{skillPreview.data.replace.join('、') || '无'}</p>
@@ -304,7 +314,7 @@ export default function CreateEnvironment() {
             </div> : null}
             <InitialInstructions agents={agents} value={instructions} onChange={(value) => { setInstructions(value); setTouched(true); }} />
             <label className="form-field">
-              <span>CPU 与内存资源</span>
+              <span>CPU 与内存资源 <span className="required-mark" aria-hidden="true">*</span></span>
               <YamlEditor
                 value={resourcesText}
                 onChange={(value) => {
@@ -317,7 +327,7 @@ export default function CreateEnvironment() {
               />
             </label>
             <div className="form-field">
-              <span>附加配置（高级，可留空）</span>
+              <span>附加配置</span>
               <small>平台保存并投影的 JSON 对象，不会修改 Codex 或 OMP 原生配置。</small>
               <YamlEditor
                 value={configText}
@@ -348,6 +358,9 @@ export default function CreateEnvironment() {
               busy ||
               !name.trim() ||
               !candidateQuery.data ||
+              candidateQuery.data.ghVersion !== '2.97.0' ||
+              !validGitHub || githubConfigs.isError ||
+              (hasCodex && (!validProfile || upstreamsQuery.isError || profilesQuery.isError)) ||
               !agents.length ||
               agents.some((agent) => !candidateQuery.data.agents[agent]) ||
               (needsOmp && !ompConfigId)

@@ -64,6 +64,37 @@ type View struct {
 	Workers             []string `json:"workers"`
 }
 
+// CredentialStatus describes stored authorization, not live GitHub validity or Pod adoption.
+type CredentialStatus struct {
+	GitHubConfig
+	CredentialAvailable bool `json:"credentialAvailable"`
+}
+
+func (s *Service) credentialAvailable(ctx context.Context, c *GitHubConfig) (bool, error) {
+	if s.secrets == nil {
+		return false, nil
+	}
+	token, err := s.secrets.ReadGitHubToken(ctx, c.ID)
+	if err != nil {
+		return false, err
+	}
+	return c.SecretName == c.ID+"-oauth" && len(token) > 0 && c.AccountID > 0, nil
+}
+
+func (s *Service) Status(ctx context.Context, id string) (CredentialStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err := s.store.GetGitHubConfig(ctx, id)
+	if err != nil {
+		return CredentialStatus{}, err
+	}
+	available, err := s.credentialAvailable(ctx, &c)
+	if err != nil {
+		return CredentialStatus{}, err
+	}
+	return CredentialStatus{GitHubConfig: c, CredentialAvailable: available}, nil
+}
+
 type Service struct {
 	store    Store
 	secrets  Secrets
@@ -116,13 +147,9 @@ func (s *Service) List(ctx context.Context) ([]View, error) {
 	}
 	items := make([]View, 0, len(configs))
 	for _, c := range configs {
-		available := false
-		if s.secrets != nil {
-			token, err := s.secrets.ReadGitHubToken(ctx, c.ID)
-			if err != nil {
-				return nil, err
-			}
-			available = c.SecretName == c.ID+"-oauth" && len(token) > 0 && c.AccountID > 0
+		available, err := s.credentialAvailable(ctx, &c)
+		if err != nil {
+			return nil, err
 		}
 		v, err := s.view(ctx, c, available)
 		if err != nil {

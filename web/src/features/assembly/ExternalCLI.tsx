@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { ApiError, type Schemas } from '../../api/client';
+import { UserCircleCheck } from '@phosphor-icons/react';
+import { ApiError, isRecord, type Schemas } from '../../api/client';
 import { cancelGitHubAuthorization, checkGitHubConfig, deleteGitHubConfig, getGitHubAuthorization, listGitHubConfigs, startGitHubAuthorization } from './connections/api';
-import { Dialog, ErrorBanner, Icon, Loading } from '../../shared/ui';
+import { CopyButton, Dialog, EmptyState, ErrorBanner, Field, Icon, Loading } from '../../shared/ui';
 import './config-pages.css';
 import './external-cli.css';
 
@@ -15,19 +16,36 @@ function active(state: Schemas['GitHubAuthorization']['state']) {
   return state === 'starting' || state === 'waiting' || state === 'checking' || state === 'saving';
 }
 
+function invalidateGitHubDetails(client: QueryClient, configId: string) {
+  return client.invalidateQueries({
+    queryKey: ['environment'],
+    predicate: ({ state }) => isRecord(state.data) && isRecord(state.data.github) && state.data.github.id === configId,
+  });
+}
+
 export default function ExternalCLI() {
+  const client = useQueryClient();
   const configs = useQuery({ queryKey: ['github-configs'], queryFn: listGitHubConfigs });
   const [editing, setEditing] = useState<Schemas['GitHubConfig'] | 'new' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [deleting, setDeleting] = useState<Schemas['GitHubConfig'] | null>(null);
+  const empty = configs.isSuccess && configs.data.items.length === 0;
 
   return <div className="page">
-    <div className="page-head"><h2>外部 CLI</h2><button className="btn btn-primary" disabled={busy} onClick={() => setEditing('new')}><Icon name="plus" size={15} />新建 GitHub 配置</button></div>
+    <div className="page-head"><h2>外部 CLI</h2>{!empty ? <button className="btn btn-primary" disabled={busy} onClick={() => setEditing('new')}><Icon name="plus" size={15} />新建 GitHub 配置</button> : null}</div>
     <nav className="config-tabs" aria-label="外部 CLI"><button type="button" className="config-tab active" aria-current="page">GitHub CLI</button></nav>
     <section className="stack" aria-label="GitHub CLI">
-      {configs.isPending ? <Loading /> : null}
       <ErrorBanner error={error ?? configs.error} />
+      {configs.isPending ? <Loading /> : empty ? (
+        <EmptyState icon="terminal">
+          <strong>暂无 GitHub 配置</strong>
+          <p>集中管理 GitHub 授权配置，按需关联到环境。</p>
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => setEditing('new')}>
+            <Icon name="plus" size={15} />新建 GitHub 配置
+          </button>
+        </EmptyState>
+      ) : configs.data?.items.length ? (
       <div className="table-scroll"><table className="table github-config-table"><thead><tr><th>命名配置</th><th>账号</th><th>凭据存储</th><th>引用环境</th><th className="table-actions">操作</th></tr></thead>
         <tbody>{configs.data?.items.map((config) => <tr key={config.id}>
           <td>{config.name}<div className="mono muted">{config.id}</div></td>
@@ -37,13 +55,14 @@ export default function ExternalCLI() {
           <td className="table-actions"><div className="row">
             <button className="btn btn-small" disabled={busy || !config.credentialAvailable} onClick={async () => {
               setBusy(true); setError(null);
-              try { await checkGitHubConfig(config.id); await configs.refetch(); }
+              try { await checkGitHubConfig(config.id); void invalidateGitHubDetails(client, config.id); await configs.refetch(); }
               catch (err) { setError(err); } finally { setBusy(false); }
-            }}><Icon name="refresh" size={14} />检查账号</button>
+            }}><UserCircleCheck size={14} weight="regular" className="icon" aria-hidden="true" />检查账号</button>
             <button className="btn btn-small" disabled={busy} onClick={() => setEditing(config)}><Icon name="edit" size={14} />{config.credentialAvailable ? '重新授权' : '网页授权'}</button>
             <button className="btn btn-small btn-danger" disabled={busy || config.workers.length > 0} onClick={() => { setError(null); setDeleting(config); }}><Icon name="trash" size={14} />删除</button>
           </div></td>
         </tr>)}</tbody></table></div>
+      ) : null}
     </section>
     {editing ? <AuthorizationDialog target={editing} onClose={() => { setEditing(null); void configs.refetch(); }} /> : null}
     {deleting ? <Dialog title="删除 GitHub 配置" dismissDisabled={busy} onDismiss={() => setDeleting(null)}>
@@ -79,8 +98,11 @@ function AuthorizationDialog({ target, onClose }: { target: Schemas['GitHubConfi
   const result = missing ? undefined : attempt.data;
   useEffect(() => {
     if (result) setError(null);
-    if (result && !active(result.state)) void client.invalidateQueries({ queryKey: ['github-configs'] });
-  }, [client, result?.state]);
+    if (result && !active(result.state)) {
+      void client.invalidateQueries({ queryKey: ['github-configs'] });
+      void invalidateGitHubDetails(client, result.configId);
+    }
+  }, [client, result?.state, result?.configId]);
 
   async function close() {
     if (!started || missing || (result && !active(result.state))) { onClose(); return; }
@@ -110,16 +132,27 @@ function AuthorizationDialog({ target, onClose }: { target: Schemas['GitHubConfi
   return <Dialog title={target === 'new' ? '新建 GitHub 配置' : `授权 ${target.name}`} dismissDisabled={busy || result?.state === 'saving'} onDismiss={() => void close()}>
     <div className="stack">
       {target === 'new' ? <label className="form-field">名称<input value={name} disabled={busy || started} maxLength={256} onChange={(event) => setName(event.target.value)} autoComplete="off" /></label> : null}
-      <table className="table"><tbody>
-        <tr><th>应用</th><td>GitHub CLI</td></tr>
-        <tr><th>请求权限</th><td className="mono">repo, read:org, gist</td></tr>
-        <tr><th>仓库范围</th><td>OAuth repo（非细粒度 PAT 限定仓库）</td></tr>
-        <tr><th>组织 / SSO</th><td>GitHub 审批及现有仓库权限</td></tr>
-        {target !== 'new' ? <><tr><th>账号</th><td>{target.login || '—'} · ID {target.accountId || '—'}</td></tr><tr><th>共享环境</th><td>{target.workers.length}</td></tr></> : null}
-        {started ? <tr><th>本次授权</th><td role="status">{result ? STATUS[result.state] : '结果未确认'}</td></tr> : null}
-        {result?.grantedScopes ? <tr><th>实际权限</th><td className="mono">{result.grantedScopes.join(', ')}</td></tr> : null}
-      </tbody></table>
-      {result?.user_code && result.verification_uri ? <div className="form-field"><span>验证码</span><strong className="mono">{result.user_code}</strong><a href={result.verification_uri} target="_blank" rel="noreferrer">{result.verification_uri}</a></div> : null}
+      <div className="field-grid github-auth-details">
+        <Field label="应用">GitHub CLI</Field>
+        <Field label="仓库范围">OAuth repo</Field>
+        <Field label="请求权限"><span className="mono">repo, read:org, gist</span></Field>
+        <Field label="组织 / SSO">GitHub 审批及现有仓库权限</Field>
+        {target !== 'new' ? <><Field label="账号">{target.login || '—'} · ID {target.accountId || '—'}</Field><Field label="共享环境">{target.workers.length}</Field></> : null}
+        {result?.grantedScopes ? <div className="span-2"><Field label="实际权限"><span className="mono">{result.grantedScopes.join(', ')}</span></Field></div> : null}
+      </div>
+      {started ? <div><span className="badge" role="status">{result ? STATUS[result.state] : '结果未确认'}</span></div> : null}
+      {result?.user_code && result.verification_uri ? (
+        <div className="github-device-code">
+          <span className="field-label">验证码</span>
+          <div className="github-device-code-value">
+            <strong className="mono">{result.user_code}</strong>
+            <CopyButton value={result.user_code} label="复制验证码" />
+          </div>
+          <a className="github-verification-link" href={result.verification_uri} target="_blank" rel="noreferrer">
+            {result.verification_uri}<Icon name="external" size={15} />
+          </a>
+        </div>
+      ) : null}
       <ErrorBanner error={error ?? attempt.error ?? (result?.error ? new Error(result.error) : null)} />
       <div className="dialog-actions">
         <button className="btn" disabled={busy || result?.state === 'saving'} onClick={() => void close()}>{!started || (result && active(result.state)) ? '取消' : '关闭'}</button>

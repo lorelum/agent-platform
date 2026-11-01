@@ -50,13 +50,7 @@ func TestGitHubSelectionPinnedWithWorkerAndDeletionGuard(t *testing.T) {
 	if err = store.DeleteGitHubConfig(ctx, profile.ID); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatal("remaining reference did not guard deletion")
 	}
-	if err = store.SetContainerStatus(ctx, "ctr-second", "running"); err != nil {
-		t.Fatal(err)
-	}
-	if err = store.SelectGitHubConfig(ctx, "ctr-second", "", 99); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatal("stale revision changed selection")
-	}
-	if err = store.SelectGitHubConfig(ctx, "ctr-second", "", 0); err != nil {
+	if err = store.DeleteContainer(ctx, "ctr-second"); err != nil {
 		t.Fatal(err)
 	}
 	if err = store.DeleteGitHubConfig(ctx, profile.ID); err != nil {

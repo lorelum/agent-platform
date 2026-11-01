@@ -89,38 +89,3 @@ func (s *Server) handleGitHubAuthorization(w http.ResponseWriter, r *http.Reques
 	}
 	writeJSON(w, http.StatusOK, result)
 }
-func (s *Server) handleWorkerGitHub(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	id := r.PathValue("containerID")
-	if _, err := s.containers.GetContainer(r.Context(), id); err != nil {
-		writeMappedAPIError(w, err)
-		return
-	}
-	if r.Method == http.MethodGet {
-		selected, err := s.connections.ContainerGitHubConfig(r.Context(), id)
-		if err != nil {
-			writeMappedAPIError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"configId": selected})
-		return
-	}
-	if s.creator == nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "resident operations unavailable")
-		return
-	}
-	var req struct {
-		ConfigID    *string `json:"configId"`
-		Revision    *int64  `json:"revision"`
-		Maintenance bool    `json:"maintenance"`
-	}
-	if decodeLimitedJSON(w, r, &req, maxJSONBodyBytes) != nil || req.ConfigID == nil || req.Revision == nil {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "configId (empty disconnects), revision and maintenance=true are required")
-		return
-	}
-	if err := s.creator.SelectGitHubConfig(r.Context(), id, *req.ConfigID, *req.Revision, req.Maintenance); err != nil {
-		writeResidentOperationError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusAccepted, map[string]string{"configId": *req.ConfigID})
-}

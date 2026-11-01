@@ -23,5 +23,4 @@ type AcceptanceStore interface {
 	CreateContainerIdempotent(context.Context, *CreateEnvironmentInput, string, string, int) (environment.Container, bool, error)
 	ReplayResidentUpdate(context.Context, string, string, int64, bool, string) (environment.Container, bool, error)
 	AcceptResidentUpdate(context.Context, string, string, int64, bool, *agentconfig.AppliedOMPInput) (environment.Container, bool, error)
-	SelectGitHubConfig(context.Context, string, string, int64) error
 }

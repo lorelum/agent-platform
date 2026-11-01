@@ -212,6 +212,13 @@ func main() {
 	if cfg.GatewayAdminToken == "" {
 		logger.Warn("gateway admin token 未配置；gateway 管理代理将返回 503")
 	}
+	creator.SetResponsesUpstream(func(ctx context.Context) (string, error) {
+		view, err := gateway.ListProtocolUpstreams(ctx, "responses")
+		if err != nil || view.ActiveAlias == nil {
+			return "", err
+		}
+		return *view.ActiveAlias, nil
+	})
 	// http server（探针 + 认证 + API）
 	srv := httpsrv.NewServerWithCreator(cfg, httpsrv.Repositories{
 		Containers: store, Combinations: store, Catalog: store, TaskAssets: store,

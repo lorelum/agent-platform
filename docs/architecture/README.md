@@ -1,6 +1,6 @@
 # 当前架构与所有权
 
-本文描述 [ADR 0033](../adr/0033-domain-ownership-and-controlplane.md) 的源码落点，不是部署或 live 验收证明。运维步骤见[操作手册](../operations/ops-runbook.md)，验收方法与有限测量证据见 [acceptance](../acceptance/)。
+本文描述 [ADR 0033](../adr/0033-domain-ownership-and-controlplane.md) 的源码落点，不是部署或 live 验收证明。GitHub 创建准入与不可变关联按 [#343 收敛后的验收](https://github.com/lorelum/agent-platform/issues/343#issuecomment-6555389608) 实施，取代该 ADR 中已有 worker 可维护切换连接的历史边界；不改写历史决策。运维步骤见[操作手册](../operations/ops-runbook.md)，验收方法与有限测量证据见 [acceptance](../acceptance/)。
 
 ## 运行与信任边界
 
@@ -34,7 +34,7 @@ Paseo/原生客户端拥有 thread/turn/session；CP 不建立会话真源，不
 | `internal/assembly/skills` | 内容/模板、导入选择、固定输入、覆盖/移除责任、首次派发及回执 | 隐式同步或从当前文件推断未知操作已完成 |
 | `internal/assembly/instructions` | 命名文本、原生目标预览、覆盖/清除与操作事实 | 项目指令、继承拼接、统一系统提示词 |
 | `internal/assembly/connections` | GitHub 命名连接、稳定账号、OAuth 授权尝试与共享引用/删除政策 | 原生账号登录库、Secret 实际存取或新的 IPC |
-| `internal/controlplane` | 创建与首次选择的原子受理；显式整组更新及必要配置准备；维护/revision 前提下切换连接；资源就绪后首次装配 | 全局 Manager、第二个 reconciler 或装配状态机 |
+| `internal/controlplane` | 创建时校验 Responses 生效上游与 Codex profile、必选 GitHub 连接并原子固定首次输入；显式整组更新及必要配置准备；资源就绪后首次装配 | 已创建环境的 GitHub 连接切换/断开、全局 Manager、第二个 reconciler 或装配状态机 |
 | `internal/execution` | 执行事实、终止/产物、资源契约；`environment` 管任务镜像准入，`service` 管运行交付，`protocol`/`pod` 保持签名与 Pod 程序边界 | 常驻 wake 或会话治理 |
 | `internal/gateway` | 独立网关、配置快照、协议出口和临时请求授权 | Agent 配置、CP 执行阶段或第二份 CP 网关期望态 |
 | `internal/native/{codex,omp,pi,paseo}` | 原生格式、参数、路径、发现、身份及加载语义 | HTTP、SQLite、client-go、完整环境登记对象 |
@@ -77,7 +77,7 @@ Skills 与指令分别取得自己的最小准入事实；选中 Agent 集合只
 | 程序组合、卷、稳定身份 | 保存的完整组合、角色化引用、原 UID/资源 | 不取最新候选、不补空卷/身份冒充原数据 |
 | Skills / 指令 | 已接受内容与责任；未知派发按持久回执核账 | 不读最新模板，不从当前目录倒推完成，不自动重发未知写入 |
 | OMP | 原实例接受的文档、哈希及实例 Secret | 不从当前模板补造快照，不丢注释/未知字段 |
-| GitHub | 原共享连接引用及该连接的当前 OAuth 凭据；未重新授权者失败关闭 | 不恢复旧凭据快照；purge 不删共享连接/Secret |
+| GitHub | 创建时固定的共享连接引用及该连接当前 OAuth 凭据；同账号重新授权只更新共享 Secret，无需重建 Pod | 不切换/断开已有关联，不为历史未关联环境补关联；不恢复旧凭据快照；purge 不删共享连接/Secret |
 | 临时执行 | 固定环境/runtime digest、执行/终止/产物事实 | 停止、收集、交付不可混为一个状态 |
 
 release/wake、Pod 替换、恢复与显式再次应用/程序维护不同。配置失败或未知保留 Pod；不以重建掩盖错误或暗中升级。orphan adopt 不猜测无法证明的来源、快照或身份。purge 仅清环境所属资源及引用。

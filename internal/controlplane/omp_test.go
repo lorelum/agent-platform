@@ -167,7 +167,8 @@ func (f *fakeOMPReloader) ReloadConfig(_ context.Context, _ string, configSHA, m
 
 func ompResidentCandidate() environment.ResidentCombination {
 	return environment.ResidentCombination{
-		Base: environment.ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v2.15"},
+		Base:      environment.ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v2.15"},
+		GHVersion: "2.97.0",
 		Agents: map[string]environment.ResidentImage{
 			"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v2.15"},
 			"omp":   {Repository: "ghcr.io/example/omp-assets", Tag: "baseline-v2.15"},
@@ -195,7 +196,7 @@ func TestCreateOMPReportsCleanupFailureWithoutDeletingAcceptedState(t *testing.T
 	}
 	creator, lifecycle, _ := newLifecycleServicesWithConfig(store, &completeOMPOperator{fakeOperator: &fakeOperator{}}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil, service, nil, nil)
 	creator.SetOMPConfigService(service)
-	request := controlplane.CreateRequest{Name: "duplicate-name", OMPConfigID: profile.ID}
+	request := controlplane.CreateRequest{Name: "duplicate-name", OMPConfigID: profile.ID, GitHubConfigID: fixtureGitHubConfigID, CatalogProfileID: fixtureCatalogProfileID}
 	accepted, _, err := creator.Submit(ctx, request)
 	if err != nil {
 		t.Fatal(err)
@@ -239,6 +240,7 @@ func TestCreateOMPWritesAcceptedSecretBeforeProvisionAndReplayNeverRewrites(t *t
 	request := controlplane.CreateRequest{
 		Name: "omp-worker", Framework: "codex", Agents: []string{"codex", "omp"},
 		OMPConfigID: profile.ID, IdempotencyKey: "create-omp", RequestHash: "request-hash",
+		GitHubConfigID: fixtureGitHubConfigID, CatalogProfileID: fixtureCatalogProfileID,
 	}
 	if _, _, err := creator.Submit(ctx, request); !errors.Is(err, ompconfig.ErrSecretsUnavailable) {
 		t.Fatalf("missing OMP service admitted: %v", err)
@@ -302,7 +304,7 @@ func TestRuntimeUpdateAdoptsOMPOnlyByExplicitSnapshotAndPreservesSet(t *testing.
 	}
 	creator, _, _ := newLifecycleServicesWithConfig(store, &completeOMPOperator{fakeOperator: &fakeOperator{}}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil, service, nil, nil)
 	creator.SetOMPConfigService(service)
-	codexOnly, _, err := creator.Submit(ctx, controlplane.CreateRequest{Name: "codex-update", Framework: "codex", Agents: []string{"codex"}})
+	codexOnly, _, err := creator.Submit(ctx, controlplane.CreateRequest{Name: "codex-update", Framework: "codex", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, CatalogProfileID: fixtureCatalogProfileID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +381,7 @@ func TestRuntimeUpdateAdoptsOMPOnlyByExplicitSnapshotAndPreservesSet(t *testing.
 		t.Fatal("replay rewrote newer instance Secret")
 	}
 	// OMP-only creations keep their exact set; Codex is never implicitly added.
-	ompOnly, _, err := creator.Submit(ctx, controlplane.CreateRequest{Name: "omp-only", Framework: "omp", Agents: []string{"omp"}, OMPConfigID: first.ID})
+	ompOnly, _, err := creator.Submit(ctx, controlplane.CreateRequest{Name: "omp-only", Framework: "omp", Agents: []string{"omp"}, OMPConfigID: first.ID, GitHubConfigID: fixtureGitHubConfigID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -445,7 +447,7 @@ func TestApplyOMPConfigRevealsStatusAndRejectsCodexOnly(t *testing.T) {
 	creator.SetOMPConfigService(service)
 	// Create the Codex-only fixture before any asynchronous OMP apply chain starts,
 	// so its storage transaction never races the background chain.
-	codex, _, err := creator.Submit(ctx, controlplane.CreateRequest{Name: "codex-only", Framework: "codex", Agents: []string{"codex"}})
+	codex, _, err := creator.Submit(ctx, controlplane.CreateRequest{Name: "codex-only", Framework: "codex", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, CatalogProfileID: fixtureCatalogProfileID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -453,7 +455,7 @@ func TestApplyOMPConfigRevealsStatusAndRejectsCodexOnly(t *testing.T) {
 	if _, err := app.ApplyOMPConfig(ctx, codex.ID, "", "op-test"); !errors.Is(err, apperr.ErrInvalid) {
 		t.Fatalf("codex-only apply admitted: %v", err)
 	}
-	created, _, err := creator.Submit(ctx, controlplane.CreateRequest{Name: "omp-apply", Framework: "codex", Agents: []string{"codex", "omp"}, OMPConfigID: profile.ID})
+	created, _, err := creator.Submit(ctx, controlplane.CreateRequest{Name: "omp-apply", Framework: "codex", Agents: []string{"codex", "omp"}, OMPConfigID: profile.ID, GitHubConfigID: fixtureGitHubConfigID, CatalogProfileID: fixtureCatalogProfileID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +519,7 @@ func TestReapplyOMPUsesAcceptedSnapshotAndPreservesPodWhenReloadIsUnknown(t *tes
 			}
 			creator, _, app := newLifecycleServicesWithConfig(store, &completeOMPOperator{fakeOperator: &fakeOperator{}}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil, service, nil, ompReloader)
 			creator.SetOMPConfigService(service)
-			created, _, err := creator.Submit(ctx, controlplane.CreateRequest{Name: "omp-reapply", Framework: "omp", Agents: []string{"omp"}, OMPConfigID: profile.ID})
+			created, _, err := creator.Submit(ctx, controlplane.CreateRequest{Name: "omp-reapply", Framework: "omp", Agents: []string{"omp"}, OMPConfigID: profile.ID, GitHubConfigID: fixtureGitHubConfigID})
 			if err != nil {
 				t.Fatal(err)
 			}

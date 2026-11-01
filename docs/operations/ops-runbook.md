@@ -43,7 +43,7 @@ curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/resident-candidate"
 
 ### 新建与显式整组更新
 
-新建页固定使用默认 Codex+OMP，必须明确选择 `ompConfigId`；不提供 agent 增删装控件。只从完整候选受理；无候选或缺少所需资产返回 `422 MODEL_UNAVAILABLE`。CP 可先启动提供候选登记与存量事实操作入口，不再要求离线初始化 codex 映射。
+新建页默认选择 Codex+OMP，至少选择一个 Agent；选择 OMP 时必须指定已有 `ompConfigId`，选择 Codex 时必须指定 `catalogProfileId`。模型目录只展示当前 Responses 唯一生效上游对应的 profile，后端同样校验 `upstreamAlias`；上游未知、匹配不唯一或读取失败时不受理新的 Codex 创建。所有新环境还必须选择已授权的 GitHub 配置，入口位于基本配置的 Codex 模型目录下方。必填字段以 `*` 标记，其他字段不加可选后缀；管理入口与字段标题同行。只从完整且含受管 gh 的候选受理；无候选或缺少所需资产返回 `422 MODEL_UNAVAILABLE`。已接受的同请求幂等重试返回原环境，不因网关或授权依赖后来变化重新准入。
 
 更新前停止使用该实例的工作会话并安排维护窗口。GET 详情中的 `version` 是 CAS revision，`resident` 展示保存的组合、角色 PVC 和身份引用。`202` 只证明完整目标已持久化，后台 reconcile 才替换 Pod；不承诺活动进程或会话续接。
 
@@ -87,6 +87,12 @@ OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通�
 
 在「外部 CLI」新建命名配置或为已有配置点击「重新授权」，按验证码打开 GitHub 页面，等待平台核验并保存。应用为 GitHub CLI，基础 scopes 为 `repo, read:org, gist`，不是细粒度限定仓库授权；组织审批、SSO 和具体仓库访问须另验。[设计边界](../adr/0033-domain-ownership-and-controlplane.md#github-连接与授权)。
 
+配置列表为空时，空态说明配置用于集中管理 GitHub 授权并关联到环境，从框内「新建 GitHub 配置」进入；有数据时入口保留在页头。读取失败显示错误，不作为空列表。
+
+等待网页授权时，可通过验证码旁的复制按钮复制一次性验证码，再从认证链接打开 GitHub 新标签页完成授权。
+
+环境 Agents 页不再提供 GitHub 卡片或切换/断开入口；概览摘要显示关联配置、账号及凭据保存状态。OMP 无应用快照时保留应用状态，不再额外显示空快照说明。
+
 **授权结果**
 
 - 新建失败或取消后配置保持待授权；已有配置取消、过期或核验失败不改原有效凭据。另一数字账号不能替换原配置，同账号更名可更新 login。
@@ -96,8 +102,8 @@ OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通�
 
 **选择与使用**
 
-- 创建高级设置可选择配置，多个 worker 可共享；未选择者不获凭据。已有环境通过 `PUT /v1/containers/{id}/github-config` 提交 `{configId, revision, maintenance:true}`，空 configId 断开。缺受管 gh 的组合须先显式更新完整组合。
-- 选择变更由原 reconciler 替换 Pod，保留固定程序组合、角色卷及 Paseo 身份，released 保持零副本。202 不证明已采用；断开须等新 Pod 到位，不影响其他引用者，不等于 GitHub 撤销。
+- 创建时必须选择已完成授权的命名配置，多个 worker 可共享同一配置。关联创建后固定；`/v1/containers/{id}/github-config` 的 GET/PUT 入口已移除，不保留兼容转发。历史未关联环境保持未关联，需要另一账号或配置时新建环境。
+- 在「外部 CLI」为原配置以同一数字账号重新授权，不改变关联或 Pod 模板。概览的「凭据已保存」只证明 OAuth Secret 已存；不等于 GitHub 实时连通、仓库权限或当前进程已采用。
 - worker 受管 gh/Git HTTPS 每次读取当前只读 Secret 投影，缺失、空或不可读即失败，不回退继承 token/旧登录库，不执行网页登录。只约束受管入口，不隔离 root 修改或用户显式自带凭据。
 - 同账号重新授权只更新共享 Secret，不重启 Pod/Paseo、不升级程序。Pod 替换和 release/wake 保留原选择；有引用配置不能删除，单 worker purge 不删共享 Secret。丢失 DB 时不从 Secret/Pod 猜归属，带凭据 orphan 不普通 adopt。
 
