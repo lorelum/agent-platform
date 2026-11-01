@@ -416,7 +416,7 @@
 }
 .env-native-address {
   display: inline-flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 6px;
   overflow-wrap: anywhere;
 }

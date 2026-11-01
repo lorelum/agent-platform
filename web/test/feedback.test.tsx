@@ -113,7 +113,7 @@ it('shows a copyable native TCP endpoint instead of a browser link', async () =>
   client.setQueryData(['environment-config', 'example'], { version: 1, config: null });
   await mount(<ContainerDetail id="example" />);
   const endpoint = host.querySelector('.env-native-address')!;
-  expect(endpoint.textContent).toContain('tcp://example.agent.internal.test:443');
+  expect(endpoint.textContent).toContain('example.agent.internal.test:443');
   expect(endpoint.querySelector('a')).toBeNull();
   expect(endpoint.querySelector('[aria-label="复制原生连接地址"]')).not.toBeNull();
 });

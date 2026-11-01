@@ -290,7 +290,7 @@ function Overview({
   const canRelease =
     detail.status !== 'creating' && detail.status !== 'released' && detail.status !== 'deleting';
   const canPurge = detail.status === 'released';
-  const nativeAddress = detail.paseoUrl ? `tcp://${new URL(detail.paseoUrl).hostname}:443` : null;
+  const nativeAddress = detail.paseoUrl ? `${new URL(detail.paseoUrl).hostname}:443` : null;
   return (
     <>
       <section className="card">

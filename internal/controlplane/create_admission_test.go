@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
 	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"github.com/lorelum/agent-platform/internal/controlplane"
+	"github.com/lorelum/agent-platform/internal/environment"
 )
 
 func TestCreationRejectsMissingAuthorizationAndNonActiveCatalog(t *testing.T) {
@@ -53,5 +57,100 @@ func TestCreationRejectsMissingAuthorizationAndNonActiveCatalog(t *testing.T) {
 				t.Fatalf("rejected request was accepted: %v", err)
 			}
 		})
+	}
+}
+
+type delayedReplayLookup struct{}
+
+type replayLookupStore struct {
+	controlplane.CreationStore
+	missed chan struct{}
+	resume <-chan struct{}
+}
+
+func (s *replayLookupStore) GetContainerByIdempotencyKey(ctx context.Context, key string) (environment.Container, error) {
+	container, err := s.CreationStore.GetContainerByIdempotencyKey(ctx, key)
+	if ctx.Value(delayedReplayLookup{}) == true && errors.Is(err, apperr.ErrNotFound) {
+		close(s.missed)
+		select {
+		case <-s.resume:
+		case <-ctx.Done():
+			return environment.Container{}, ctx.Err()
+		}
+	}
+	return container, err
+}
+
+func TestConcurrentCreationReplaysBeforeRevalidatingUpstream(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	store := openLifecycleStore(t)
+	_, lifecycle, app := newLifecycleServicesWithConfig(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil, nil, nil, nil)
+	resumeLookup := make(chan struct{})
+	delayed := &replayLookupStore{CreationStore: store, missed: make(chan struct{}), resume: resumeLookup}
+	creator := controlplane.NewCreator(delayed, lifecycle, app, agentconfig.NewCodexService(store), 10)
+	fixture := k8stest.NewGitHubFixture(t)
+	if err := fixture.Secrets.WriteGitHubToken(ctx, fixtureGitHubConfigID, []byte("synthetic-creation-credential")); err != nil {
+		t.Fatal(err)
+	}
+	creator.SetGitHubConfigService(connections.New(store, fixture.Secrets, nil))
+	upstreamStarted, resumeUpstream := make(chan struct{}), make(chan struct{})
+	creator.SetResponsesUpstream(func(ctx context.Context) (string, error) {
+		if ctx.Value(delayedReplayLookup{}) == true {
+			return "", errors.New("upstream unavailable after acceptance")
+		}
+		close(upstreamStarted)
+		select {
+		case <-resumeUpstream:
+			return "fixture-responses", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	})
+	request := controlplane.CreateRequest{Name: "concurrent", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, CatalogProfileID: fixtureCatalogProfileID, IdempotencyKey: "same-key", RequestHash: "same-request"}
+	type result struct {
+		container environment.Container
+		replay    bool
+		err       error
+	}
+	submit := func(ctx context.Context) <-chan result {
+		done := make(chan result, 1)
+		go func() {
+			container, replay, err := creator.Submit(ctx, request)
+			done <- result{container, replay, err}
+		}()
+		return done
+	}
+	first := submit(ctx)
+	select {
+	case <-upstreamStarted:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	retry := submit(context.WithValue(ctx, delayedReplayLookup{}, true))
+	select {
+	case <-delayed.missed:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	close(resumeUpstream)
+	var accepted result
+	select {
+	case accepted = <-first:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if accepted.err != nil || accepted.replay {
+		t.Fatalf("first submission: %+v", accepted)
+	}
+	waitForStatus(t, store, accepted.container.ID, "running")
+	close(resumeLookup)
+	select {
+	case replay := <-retry:
+		if replay.err != nil || !replay.replay || replay.container.ID != accepted.container.ID {
+			t.Fatalf("accepted request did not replay after upstream changed: %+v", replay)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 }

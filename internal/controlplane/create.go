@@ -130,6 +130,20 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 			return environment.Container{}, false, err
 		}
 	}
+	c.createMu.Lock()
+	defer c.createMu.Unlock()
+	if req.IdempotencyKey != "" {
+		// Re-check under the acceptance lock: a concurrent identical submission
+		// must replay before this call copies any credential material.
+		if existing, err := c.store.GetContainerByIdempotencyKey(ctx, req.IdempotencyKey); err == nil {
+			if existing.CreateRequestHash != req.RequestHash {
+				return environment.Container{}, false, fmt.Errorf("idempotency key reused: %w", apperr.ErrConflict)
+			}
+			return existing, true, nil
+		} else if !errors.Is(err, apperr.ErrNotFound) {
+			return environment.Container{}, false, err
+		}
+	}
 	if !c.environment.Available() {
 		return environment.Container{}, false, environment.ErrOperatorUnavailable
 	}
@@ -184,20 +198,6 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 		}
 		if alias == "" || profile.UpstreamAlias != alias {
 			return environment.Container{}, false, fmt.Errorf("catalog profile must match the active Responses upstream: %w", apperr.ErrConflict)
-		}
-	}
-	c.createMu.Lock()
-	defer c.createMu.Unlock()
-	if req.IdempotencyKey != "" {
-		// Re-check under the acceptance lock: a concurrent identical submission
-		// must replay before this call copies any credential material.
-		if existing, err := c.store.GetContainerByIdempotencyKey(ctx, req.IdempotencyKey); err == nil {
-			if existing.CreateRequestHash != req.RequestHash {
-				return environment.Container{}, false, fmt.Errorf("idempotency key reused: %w", apperr.ErrConflict)
-			}
-			return existing, true, nil
-		} else if !errors.Is(err, apperr.ErrNotFound) {
-			return environment.Container{}, false, err
 		}
 	}
 	if c.github == nil {

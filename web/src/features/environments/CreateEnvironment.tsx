@@ -49,7 +49,7 @@ export default function CreateEnvironment() {
   });
   const [formError, setFormError] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
-  const [uncertain, setUncertain] = useState(false);
+  const [retryRequest, setRetryRequest] = useState<Schemas['CreateContainerRequest'] | null>(null);
   const [busy, setBusy] = useState(false);
   const [touched, setTouched] = useState(false);
   const busyRef = useRef(false);
@@ -99,6 +99,10 @@ export default function CreateEnvironment() {
     if (busyRef.current) return;
     setFormError(null);
     setError(null);
+    if (retryRequest) {
+      void send(retryRequest);
+      return;
+    }
     const cleanName = name.trim();
     if (cleanName === '') return setFormError('名称必填。');
     if (cleanName.length > 256) return setFormError('名称最长 256 个字符。');
@@ -144,24 +148,24 @@ export default function CreateEnvironment() {
       request.skillConfirmation = skillPreview.data.confirmation;
     }
 
-    void (async () => {
-      busyRef.current = true;
-      setBusy(true);
-      setUncertain(false);
-      try {
-        const result = await withNetworkGuard(() => createContainer(request, idempotencyKey));
-        setTouched(false);
-        void queryClient.invalidateQueries({ queryKey: ['environments'] });
-        navigate(`/environments/${encodeURIComponent(result.containerId)}`, { replace: true });
-      } catch (err) {
-        setError(err);
-        // 网络中断/超时无法区分“未发出”与“已受理”：保留同一幂等键，重试安全。
-        if (err instanceof ApiError && err.status === 0) setUncertain(true);
-      } finally {
-        busyRef.current = false;
-        setBusy(false);
-      }
-    })();
+    void send(request);
+  }
+
+  async function send(request: Schemas['CreateContainerRequest']) {
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      const result = await withNetworkGuard(() => createContainer(request, idempotencyKey));
+      setTouched(false);
+      void queryClient.invalidateQueries({ queryKey: ['environments'] });
+      navigate(`/environments/${encodeURIComponent(result.containerId)}`, { replace: true });
+    } catch (err) {
+      setError(err);
+      setRetryRequest(err instanceof ApiError && err.status === 0 ? request : null);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
   }
 
   return (
@@ -187,9 +191,9 @@ export default function CreateEnvironment() {
       ) : (
         <ErrorBanner error={candidateQuery.error} />
       )}
-      {uncertain ? (
+      {retryRequest ? (
         <InfoBanner title="上次提交结果未知">
-          保留同一幂等键，可以直接再次提交；相同请求不会重复创建。提交前请核对连接。
+          将使用上次提交的内容和幂等键重试，不受当前配置变化或表单修改影响。
         </InfoBanner>
       ) : null}
 
@@ -255,7 +259,10 @@ export default function CreateEnvironment() {
 
         {hasCodex ? (
           <div className="form-field">
-            <span>Codex 模型目录 <span className="required-mark" aria-hidden="true">*</span></span>
+            <div className="section-head">
+              <span>Codex 模型目录 <span className="required-mark" aria-hidden="true">*</span></span>
+              <Link className="btn btn-small" to="/agent-config/codex">管理配置</Link>
+            </div>
             <SelectMenu
               ariaLabel="Codex 模型目录"
               value={profileId}
@@ -355,19 +362,20 @@ export default function CreateEnvironment() {
             className="btn btn-primary"
             onClick={submit}
             disabled={
-              busy ||
-              !name.trim() ||
-              !candidateQuery.data ||
-              candidateQuery.data.ghVersion !== '2.97.0' ||
-              !validGitHub || githubConfigs.isError ||
-              (hasCodex && (!validProfile || upstreamsQuery.isError || profilesQuery.isError)) ||
-              !agents.length ||
-              agents.some((agent) => !candidateQuery.data.agents[agent]) ||
-              (needsOmp && !ompConfigId)
+              busy || (!retryRequest && (
+                !name.trim() ||
+                !candidateQuery.data ||
+                candidateQuery.data.ghVersion !== '2.97.0' ||
+                !validGitHub || githubConfigs.isError ||
+                (hasCodex && (!validProfile || upstreamsQuery.isError || profilesQuery.isError)) ||
+                !agents.length ||
+                agents.some((agent) => !candidateQuery.data.agents[agent]) ||
+                (needsOmp && !ompConfigId)
+              ))
             }
           >
             <Icon name={busy ? 'refresh' : 'plus'} size={14} className={busy ? 'spin' : undefined} />
-            {busy ? '提交中…' : uncertain ? '重试同一请求' : '创建环境'}
+            {busy ? '提交中…' : retryRequest ? '重试同一请求' : '创建环境'}
           </button>
         </div>
       </section>
