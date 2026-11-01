@@ -23,7 +23,7 @@ export function InstructionsPanel({ id, running, agents }: { id: string; running
  const available = profiles.data?.items.filter((p) => agents.includes(p.agent)) ?? [];
  const choice = available.find((p) => p.id === selected);
  return <section className="card stack"><div className="section-head"><h3>用户指令</h3><button type="button" className="btn btn-ghost btn-small" disabled={busy || state.isFetching} onClick={() => void state.refetch()}><Icon name="refresh" size={14} className={state.isFetching ? 'spin' : undefined} /> 刷新状态</button></div>
-  <SelectMenu ariaLabel="用户指令配置" value={selected} onChange={setSelected} placeholder="选择命名配置" options={available.map((p) => ({ value: p.id, label: `${p.name} · ${p.agent === 'omp' ? 'OMP' : 'Codex'}` }))} />
+  <SelectMenu ariaLabel="用户指令配置" value={selected} onChange={setSelected} placeholder="选择命名配置" searchable searchPlaceholder="搜索名称或 ID" options={available.map((p) => ({ value: p.id, label: `${p.name} · ${p.agent === 'omp' ? 'OMP' : 'Codex'}`, searchText: `${p.name} ${p.id} ${p.agent}`, note: `v${p.revision}` }))} />
   <div className="row"><button className="btn btn-primary" disabled={!running || !choice || busy} onClick={() => { if (choice) void prepare(choice.agent, false, choice.id); }}>覆盖并重载</button>
    {(['codex', 'omp'] as const).filter((a) => agents.includes(a)).map((agent) => <button key={agent} className="btn" disabled={!running || busy} onClick={() => void prepare(agent, true)}>清除 {agent} 并重载</button>)}
   </div><ErrorBanner error={error ?? profiles.error ?? state.error} />{uncertain ? <p role="status">结果未知，请刷新状态后确认。</p> : null}

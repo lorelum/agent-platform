@@ -35,7 +35,7 @@ export function SkillsPanel({ id, running, lockedTemplate }: { id: string; runni
       <h3>{lockedTemplate ? '注入设置' : 'Skill'}</h3>
       <button type="button" className="btn btn-ghost btn-small" disabled={busy || state.isFetching} onClick={() => void state.refetch()}><Icon name="refresh" size={14} className={state.isFetching ? 'spin' : undefined} /> 刷新状态</button>
     </div>
-    {!lockedTemplate ? <div className="form-field"><span>模板</span><SelectMenu ariaLabel="skill 模板" value={selectedTemplate} disabled={busy} onChange={(value) => { setSelectedTemplate(value); setPreview(null); }} placeholder="选择模板" options={(templates.data?.items ?? []).map((item) => ({ value: item.id, label: item.name }))} /></div> : null}
+    {!lockedTemplate ? <div className="form-field"><span>模板</span><SelectMenu ariaLabel="skill 模板" value={selectedTemplate} disabled={busy} onChange={(value) => { setSelectedTemplate(value); setPreview(null); }} placeholder="选择模板" searchable searchPlaceholder="搜索名称或 ID" options={(templates.data?.items ?? []).map((item) => ({ value: item.id, label: item.name, searchText: `${item.name} ${item.id}`, note: `v${item.revision}` }))} /></div> : null}
     <div className="row">
       <button className="btn btn-primary" disabled={!running || !templateId || busy} onClick={async () => {
         setBusy(true); setError(null);
