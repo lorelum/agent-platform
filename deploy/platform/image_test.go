@@ -12,9 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,7 +32,8 @@ func TestControlPlaneImage(t *testing.T) {
 		t.Skip("set CONTROL_PLANE_TEST_IMAGE to test a locally built image")
 	}
 	var inspected []struct {
-		Config struct {
+		Architecture string
+		Config       struct {
 			User       string
 			Env        []string
 			Entrypoint []string
@@ -146,6 +145,15 @@ func TestControlPlaneImage(t *testing.T) {
 		}
 	})
 
+	fixtureBinary := filepath.Join(t.TempDir(), "kubernetes-fixture")
+	buildCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	build := exec.CommandContext(buildCtx, "go", "build", "-o", fixtureBinary, "./testdata/kubernetes-fixture")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+inspected[0].Architecture)
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build Kubernetes fixture: %v; %s", err, output)
+	}
+
 	for _, mounted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("sqlite-mounted-%t", mounted), func(t *testing.T) {
 			tokenBytes := make([]byte, 24)
@@ -153,54 +161,25 @@ func TestControlPlaneImage(t *testing.T) {
 				t.Fatal(err)
 			}
 			token := hex.EncodeToString(tokenBytes)
-			// Startup must retire legacy Secrets before serving. Only this list is
-			// provided by a local fixture; no live cluster or GitHub is contacted.
-			listener, err := net.Listen("tcp", "0.0.0.0:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			kube := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == "GET" && r.URL.Path == "/api/v1/namespaces/agents/secrets" && r.Header.Get("Authorization") == "Bearer "+token {
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"SecretList","metadata":{},"items":[]}`))
-					return
-				}
-				http.NotFound(w, r)
-			}))
-			_ = kube.Listener.Close()
-			kube.Listener = listener
-			kube.Start()
-			t.Cleanup(kube.Close)
-			kubeURL := fmt.Sprintf("http://host.docker.internal:%d", listener.Addr().(*net.TCPAddr).Port)
 			// Only synthetic per-run credentials, passed by environment, never logged.
 			env := []string{"CONTROL_PLANE_TOKEN=" + token, "CONTROL_PLANE_K8S_TOKEN=" + token}
 			serviceEnv := []string{"--env", "CONTROL_PLANE_TOKEN", "--env", "CONTROL_PLANE_K8S_TOKEN",
-				"--env", "CONTROL_PLANE_K8S_API_URL=" + kubeURL,
+				"--env", "CONTROL_PLANE_K8S_API_URL=http://127.0.0.1:18081",
 				"--env", "CONTROL_PLANE_K8S_CA_FILE=/etc/ssl/certs/ca-certificates.crt"}
-			// Management must start on a fresh DB before any resident candidate exists.
-			var serviceMount []string
-			if mounted {
-				volume := "cp-image-test-" + token[:12]
-				docker(t, nil, "volume", "create", volume)
-				t.Cleanup(func() { docker(t, nil, "volume", "rm", volume) })
-				serviceMount = []string{"--mount", "type=volume,src=" + volume + ",dst=/data"}
-			}
-			dir := t.TempDir()
-
-			// No live cluster/worker is contacted. TCP hello/reconnect behavior is
-			// separately exercised by internal/adapters/workerops's real socket tests.
-			serviceArgs := []string{"run", "-d", "--add-host", "host.docker.internal:host-gateway", "-p", "127.0.0.1::8080"}
-			serviceArgs = append(serviceArgs, serviceEnv...)
-			serviceArgs = append(serviceArgs, serviceMount...)
-			serviceArgs = append(serviceArgs, image)
-			id := strings.TrimSpace(string(docker(t, env, serviceArgs...)))
-			t.Cleanup(func() { docker(t, nil, "rm", "-f", id) })
+			// Share a container network namespace: host-gateway does not reach
+			// the test process across RootlessKit or a Docker Desktop VM.
+			fixtureID := strings.TrimSpace(string(docker(t, env, "create",
+				"--entrypoint", "/tmp/kubernetes-fixture", "--env", "CONTROL_PLANE_K8S_TOKEN",
+				"-p", "127.0.0.1::18081", "-p", "127.0.0.1::8080", image)))
+			t.Cleanup(func() { docker(t, nil, "rm", "-f", fixtureID) })
+			docker(t, nil, "cp", fixtureBinary, fixtureID+":/tmp/kubernetes-fixture")
+			docker(t, nil, "start", fixtureID)
 
 			client := &http.Client{Timeout: time.Second}
-			waitReady := func() {
+			waitReady := func(port, processID string, endpoints ...string) string {
 				t.Helper()
-				addr := strings.TrimSpace(string(docker(t, nil, "port", id, "8080/tcp")))
-				for _, endpoint := range []string{"healthz", "readyz"} {
+				addr := strings.TrimSpace(string(docker(t, nil, "port", fixtureID, port)))
+				for _, endpoint := range endpoints {
 					deadline := time.Now().Add(30 * time.Second)
 					for {
 						req, err := http.NewRequest(http.MethodGet, "http://"+addr+"/"+endpoint, nil)
@@ -216,14 +195,34 @@ func TestControlPlaneImage(t *testing.T) {
 							}
 						}
 						if time.Now().After(deadline) {
-							t.Fatalf("%s not ready; logs: %s", endpoint, docker(t, nil, "logs", id))
+							t.Fatalf("%s not ready; logs: %s", endpoint, docker(t, nil, "logs", processID))
 						}
 						time.Sleep(100 * time.Millisecond)
 					}
 				}
+				return addr
 			}
-			waitReady()
-			addr := strings.TrimSpace(string(docker(t, nil, "port", id, "8080/tcp")))
+			waitReady("18081/tcp", fixtureID, "api/v1/namespaces/agents/secrets")
+			// Management must start on a fresh DB before any resident candidate exists.
+			var serviceMount []string
+			if mounted {
+				volume := "cp-image-test-" + token[:12]
+				docker(t, nil, "volume", "create", volume)
+				t.Cleanup(func() { docker(t, nil, "volume", "rm", volume) })
+				serviceMount = []string{"--mount", "type=volume,src=" + volume + ",dst=/data"}
+			}
+			dir := t.TempDir()
+
+			// No live cluster/worker is contacted. TCP hello/reconnect behavior is
+			// separately exercised by internal/adapters/workerops's real socket tests.
+			serviceArgs := []string{"run", "-d", "--network", "container:" + fixtureID}
+			serviceArgs = append(serviceArgs, serviceEnv...)
+			serviceArgs = append(serviceArgs, serviceMount...)
+			serviceArgs = append(serviceArgs, image)
+			id := strings.TrimSpace(string(docker(t, env, serviceArgs...)))
+			t.Cleanup(func() { docker(t, nil, "rm", "-f", id) })
+
+			addr := waitReady("8080/tcp", id, "healthz", "readyz")
 			res, err := client.Get("http://" + addr + "/")
 			if err != nil {
 				t.Fatal(err)
@@ -289,7 +288,7 @@ func TestControlPlaneImage(t *testing.T) {
 			}
 			docker(t, nil, "stop", "--time", "2", id)
 			docker(t, nil, "start", id)
-			waitReady() // Same directory/volume: SQLite migrations and recovery rerun.
+			waitReady("8080/tcp", id, "healthz", "readyz") // Same directory/volume: migrations and recovery rerun.
 			docker(t, nil, "stop", "--time", "2", id)
 			docker(t, nil, "cp", id+":/data/.", dir)
 			db, err := sql.Open("sqlite", filepath.Join(dir, "control-plane.db"))
