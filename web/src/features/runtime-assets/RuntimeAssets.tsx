@@ -380,7 +380,6 @@ function CandidateEditor({
           所有镜像已发布，且此组合已通过实际冒烟。
         </label>
         <ErrorBanner error={error} />
-        <p className="form-hint">只能根据完整发布组合的冒烟证据登记。</p>
         <div className="dialog-actions">
           <button
             className="btn"
