@@ -10,6 +10,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/instructions"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
+	modernsqlite "modernc.org/sqlite"
 )
 
 // Each case holds a real writer on B while A attempts admission. No resource
@@ -207,6 +208,32 @@ func TestAssemblyAcceptanceWaitsAndRevalidates(t *testing.T) {
 	}
 }
 
+func TestImmediateCancellationAfterConnectionIsReservationBusy(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	drv := &modernsqlite.Driver{}
+	drv.RegisterConnectionHook(func(modernsqlite.ExecQuerierContext, string) error {
+		cancel()
+		return nil
+	})
+	name := t.TempDir()
+	sql.Register(name, drv)
+	db, err := sql.Open(name, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store := &Store{db: db}
+	called := false
+	err = store.withImmediateTx(ctx, func(queryer) error {
+		called = true
+		return nil
+	})
+	if called || !errors.Is(err, context.Canceled) || !errors.Is(err, errImmediateBusy) {
+		t.Fatalf("pre-admission cancellation was not a definite rejection: callback=%t err=%v", called, err)
+	}
+}
+
 func TestImmediateTransactionCancellationRollsBackWrites(t *testing.T) {
 	store := openTestStore(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -218,7 +245,7 @@ func TestImmediateTransactionCancellationRollsBackWrites(t *testing.T) {
 		cancel()
 		return nil
 	})
-	if !errors.Is(err, context.Canceled) {
+	if !errors.Is(err, context.Canceled) || errors.Is(err, errImmediateBusy) {
 		t.Fatalf("cancelled write committed: %v", err)
 	}
 	var count int
