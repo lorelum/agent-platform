@@ -20,12 +20,21 @@ type GitHubFixture struct {
 
 func NewGitHubFixture(t *testing.T) GitHubFixture {
 	t.Helper()
-	cs := fake.NewClientset()
-	client, err := k8s.NewClientWithClientset(cs, "agents")
+	fixture, err := OpenGitHubFixture()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return GitHubFixture{cs: cs, Secrets: k8s.NewGitHubSecrets(client)}
+	return fixture
+}
+
+// OpenGitHubFixture supports shared service fixtures that have no testing.T.
+func OpenGitHubFixture() (GitHubFixture, error) {
+	cs := fake.NewClientset()
+	client, err := k8s.NewClientWithClientset(cs, "agents")
+	if err != nil {
+		return GitHubFixture{}, err
+	}
+	return GitHubFixture{cs: cs, Secrets: k8s.NewGitHubSecrets(client)}, nil
 }
 
 func (f GitHubFixture) LoseUpdateResponse(entered chan<- struct{}, release <-chan struct{}) {

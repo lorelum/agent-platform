@@ -5,14 +5,13 @@ import (
 	"log/slog"
 	"testing"
 
-	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
+	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
 	storage "github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 	config "github.com/lorelum/agent-platform/internal/settings"
-	"k8s.io/client-go/kubernetes/fake"
 )
 
 const fixtureGitHubConfigID = "github-000000000001"
@@ -39,11 +38,11 @@ func newLifecycleServicesWithConfig(store *storage.Store, operator environment.W
 	lifecycle := environment.NewService(store, operator, waiter, registrar, cfg, logger)
 	app := agentconfig.NewApplication(store, profiles, lifecycle, catalog, omp)
 	coordinator := controlplane.NewCreator(store, lifecycle, app, agentconfig.NewCodexService(store), cfg.MaxContainers)
-	client, err := k8s.NewClientWithClientset(fake.NewClientset(), "agents")
+	fixture, err := k8stest.OpenGitHubFixture()
 	if err != nil {
 		panic(err)
 	}
-	secrets := k8s.NewGitHubSecrets(client)
+	secrets := fixture.Secrets
 	if err := secrets.WriteGitHubToken(context.Background(), fixtureGitHubConfigID, []byte("synthetic-creation-credential")); err != nil {
 		panic(err)
 	}
