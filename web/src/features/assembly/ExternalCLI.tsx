@@ -23,13 +23,28 @@ function invalidateGitHubDetails(client: QueryClient, configId: string) {
   });
 }
 
+function AccountCheckButton({ disabled, onCheck }: { disabled: boolean; onCheck: () => Promise<boolean> }) {
+  const [state, setState] = useState<'idle' | 'checking' | 'succeeded' | 'failed'>('idle');
+  useEffect(() => {
+    if (state !== 'succeeded' && state !== 'failed') return;
+    const timer = window.setTimeout(() => setState('idle'), 2000);
+    return () => window.clearTimeout(timer);
+  }, [state]);
+  return <button className="btn btn-small github-account-check" data-state={state} aria-live="polite" aria-busy={state === 'checking'} disabled={disabled || state === 'checking'} onClick={async () => {
+    setState('checking');
+    setState(await onCheck() ? 'succeeded' : 'failed');
+  }}>
+    <UserCircleCheck size={14} weight="regular" className="icon" aria-hidden="true" />
+    {state === 'checking' ? '检查中…' : state === 'succeeded' ? '检查成功' : state === 'failed' ? '检查失败' : '检查账号'}
+  </button>;
+}
+
 export default function ExternalCLI() {
   const client = useQueryClient();
   const configs = useQuery({ queryKey: ['github-configs'], queryFn: listGitHubConfigs });
   const [editing, setEditing] = useState<Schemas['GitHubConfig'] | 'new' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [checkStatus, setCheckStatus] = useState('');
   const [deleting, setDeleting] = useState<Schemas['GitHubConfig'] | null>(null);
   const empty = configs.isSuccess && configs.data.items.length === 0;
 
@@ -38,7 +53,6 @@ export default function ExternalCLI() {
     <nav className="config-tabs" aria-label="外部 CLI"><button type="button" className="config-tab active" aria-current="page">GitHub CLI</button></nav>
     <section className="stack" aria-label="GitHub CLI">
       <ErrorBanner error={error ?? configs.error} />
-      {checkStatus ? <div role="status">{checkStatus}</div> : null}
       {configs.isPending ? <Loading /> : empty ? (
         <EmptyState icon="terminal">
           <strong>暂无 GitHub 配置</strong>
@@ -55,15 +69,18 @@ export default function ExternalCLI() {
           <td>{config.credentialAvailable ? 'Secret 已保存' : '待授权'}</td>
           <td>{config.workers.length ? config.workers.map((id) => <div key={id}><Link to={`/environments/${encodeURIComponent(id)}`}>{id}</Link></div>) : '无'}</td>
           <td className="table-actions"><div className="row">
-            <button className="btn btn-small" disabled={busy || !config.credentialAvailable} onClick={async () => {
-              setBusy(true); setError(null); setCheckStatus('正在检查账号…');
+            <AccountCheckButton disabled={busy || !config.credentialAvailable} onCheck={async () => {
+              setBusy(true); setError(null);
               try {
-                const checked = await checkGitHubConfig(config.id);
-                setCheckStatus(`账号检查通过：${checked.login} · ID ${checked.accountId}`);
+                await checkGitHubConfig(config.id);
                 void invalidateGitHubDetails(client, config.id);
                 await configs.refetch();
-              } catch (err) { setCheckStatus(''); setError(err); } finally { setBusy(false); }
-            }}><UserCircleCheck size={14} weight="regular" className="icon" aria-hidden="true" />检查账号</button>
+                return true;
+              } catch (err) {
+                setError(err);
+                return false;
+              } finally { setBusy(false); }
+            }} />
             <button className="btn btn-small" disabled={busy} onClick={() => setEditing(config)}><Icon name="edit" size={14} />{config.credentialAvailable ? '重新授权' : '网页授权'}</button>
             <button className="btn btn-small btn-danger" disabled={busy || config.workers.length > 0} onClick={() => { setError(null); setDeleting(config); }}><Icon name="trash" size={14} />删除</button>
           </div></td>
