@@ -29,6 +29,7 @@ export default function ExternalCLI() {
   const [editing, setEditing] = useState<Schemas['GitHubConfig'] | 'new' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [checkStatus, setCheckStatus] = useState('');
   const [deleting, setDeleting] = useState<Schemas['GitHubConfig'] | null>(null);
   const empty = configs.isSuccess && configs.data.items.length === 0;
 
@@ -37,6 +38,7 @@ export default function ExternalCLI() {
     <nav className="config-tabs" aria-label="外部 CLI"><button type="button" className="config-tab active" aria-current="page">GitHub CLI</button></nav>
     <section className="stack" aria-label="GitHub CLI">
       <ErrorBanner error={error ?? configs.error} />
+      {checkStatus ? <div role="status">{checkStatus}</div> : null}
       {configs.isPending ? <Loading /> : empty ? (
         <EmptyState icon="terminal">
           <strong>暂无 GitHub 配置</strong>
@@ -54,9 +56,13 @@ export default function ExternalCLI() {
           <td>{config.workers.length ? config.workers.map((id) => <div key={id}><Link to={`/environments/${encodeURIComponent(id)}`}>{id}</Link></div>) : '无'}</td>
           <td className="table-actions"><div className="row">
             <button className="btn btn-small" disabled={busy || !config.credentialAvailable} onClick={async () => {
-              setBusy(true); setError(null);
-              try { await checkGitHubConfig(config.id); void invalidateGitHubDetails(client, config.id); await configs.refetch(); }
-              catch (err) { setError(err); } finally { setBusy(false); }
+              setBusy(true); setError(null); setCheckStatus('正在检查账号…');
+              try {
+                const checked = await checkGitHubConfig(config.id);
+                setCheckStatus(`账号检查通过：${checked.login} · ID ${checked.accountId}`);
+                void invalidateGitHubDetails(client, config.id);
+                await configs.refetch();
+              } catch (err) { setCheckStatus(''); setError(err); } finally { setBusy(false); }
             }}><UserCircleCheck size={14} weight="regular" className="icon" aria-hidden="true" />检查账号</button>
             <button className="btn btn-small" disabled={busy} onClick={() => setEditing(config)}><Icon name="edit" size={14} />{config.credentialAvailable ? '重新授权' : '网页授权'}</button>
             <button className="btn btn-small btn-danger" disabled={busy || config.workers.length > 0} onClick={() => { setError(null); setDeleting(config); }}><Icon name="trash" size={14} />删除</button>
