@@ -76,8 +76,15 @@ test('initial completion receipt never overwrites later Pod modifications', linu
  const applied = await client.call('skills/apply', request); assert.equal(applied.error, undefined);
  const saved = JSON.parse(await readFile(join(f.root, 'initialization.json'), 'utf8')); assert.equal(saved.id, request.initializationId); assert.equal(saved.digest, request.digest);
  await writeFile(join(f.root, 'skills', 'demo', 'SKILL.md'), 'Pod modified');
- await client.call('skills/apply', request);
+ await symlink('broken', join(f.root, 'skills', 'broken'), 'dir');
+ const inspection = await client.call('skills/inspect');
+ assert.ok(frame(inspection.result)); assert.deepEqual(inspection.result.receipt, saved);
+ const recovered = await client.call('skills/apply', request); assert.equal(recovered.error, undefined);
  assert.equal(await readFile(join(f.root, 'skills', 'demo', 'SKILL.md'), 'utf8'), 'Pod modified');
+ const unrelated = await client.call('skills/apply', packet(undefined, ['other'])); assert.equal(unrelated.error, undefined);
+ assert.equal(await readFile(join(f.root, 'skills', 'other', 'SKILL.md'), 'utf8'), 'original');
+ const inventory = await client.call('skills/inventory');
+ assert.ok(frame(inventory.error)); assert.equal(inventory.error.code, -32000);
  assert.deepEqual(f.reloads, []);
 });
 test('successive batches preserve other skills and replace same-name directories completely', linux, async (t) => {
@@ -146,11 +153,11 @@ test('inventory includes unmanaged and linked Skill directories, not ownership r
  await symlink(external, join(f.root, 'skills', 'linked-skill'), process.platform === 'win32' ? 'junction' : 'dir');
  registerSkillsOperations(f.server, f.deps);
  const client = connection(f.server); t.after(() => client.close());
- const response = await client.call('skills/inspect');
+ const response = await client.call('skills/inventory');
  assert.ok(frame(response.result));
  assert.deepEqual(response.result.skills, ['ManualSkill', 'linked-skill', 'platform-skill']);
  await rm(join(f.root, 'skills', 'ManualSkill'), { recursive: true });
- const updated = await client.call('skills/inspect');
+ const updated = await client.call('skills/inventory');
  assert.ok(frame(updated.result));
  assert.deepEqual(updated.result.skills, ['linked-skill', 'platform-skill']);
 });

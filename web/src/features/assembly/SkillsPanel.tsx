@@ -35,6 +35,7 @@ export function SkillsPanel({ id, running, lockedTemplate, onBusyChange, onCance
     </Field> : null}
     {!lockedTemplate ? <div className="form-field"><span>模板</span><SelectMenu ariaLabel="skill 模板" value={selectedTemplate} disabled={busy || ['accepted', 'dispatched'].includes(progress.operation?.status ?? '')} onChange={(value) => { setSelectedTemplate(value); progress.reset(); setError(null); }} placeholder="选择模板" searchable searchPlaceholder="搜索名称或 ID" options={(templates.data?.items ?? []).map((item) => ({ value: item.id, label: item.name, searchText: `${item.name} ${item.id}`, note: `v${item.revision}` }))} /></div> : null}
     <ErrorBanner error={error ?? (!lockedTemplate ? inventory.error ?? templates.error : null)} />
+    <p className="muted">同名 Skill 目录将整体替换，本地修改及额外文件会丢失；其他 Skill 保留。将中断并重载已安装 Codex/OMP 的未归档顶层会话，不自动续跑。</p>
     <div className={lockedTemplate ? 'dialog-actions' : 'row'}>
       {onCancel ? <button type="button" className="btn" disabled={progress.pending} onClick={onCancel}>取消</button> : null}
       <button type="button" className="btn btn-primary operation-feedback" data-state={progress.feedbackState} aria-live="polite" aria-busy={progress.pending} title={progress.description} disabled={!running || !templateId || progress.pending || uncertain || !!progress.operation} onClick={async () => {

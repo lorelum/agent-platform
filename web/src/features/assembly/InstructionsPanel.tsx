@@ -17,7 +17,12 @@ export function InstructionsPanel({ id, running, agents, lockedInstruction, onBu
 }) {
  const profiles = useQuery({ queryKey: ['instructions'], queryFn: listInstructions, enabled: !lockedInstruction });
  const client = useQueryClient();
- const current = useQuery({ queryKey: ['worker-instructions', id], queryFn: async () => readJson<Schemas['WorkerInstructions']>(await authedFetch(`/v1/containers/${id}/instructions`)), enabled: !lockedInstruction });
+ const current = useQuery({
+  queryKey: ['worker-instructions', id],
+  queryFn: async () => readJson<Schemas['WorkerInstructions']>(await authedFetch(`/v1/containers/${id}/instructions`)),
+  enabled: !lockedInstruction,
+  refetchInterval: (query) => query.state.data?.items.some((item) => item.instruction && ['accepted', 'dispatched'].includes(item.instruction.status)) ? 1000 : false,
+ });
  const [selected, setSelected] = useState('');
  const [preview, setPreview] = useState<Schemas['InstructionConfirmation'] | null>(null);
  const [busy, setBusy] = useState(false);
@@ -63,6 +68,7 @@ export function InstructionsPanel({ id, running, agents, lockedInstruction, onBu
   </Field> : null)}</div> : null}
   {!lockedInstruction ? <div className="form-field"><span>目标配置</span><SelectMenu ariaLabel="用户指令配置" value={selected} disabled={busy || ['accepted', 'dispatched'].includes(progress.operation?.status ?? '')} onChange={(value) => { setSelected(value); progress.reset(); setError(null); }} placeholder="选择命名配置" searchable searchPlaceholder="搜索名称或 ID" options={available.map((p) => ({ value: p.id, label: `${p.name} · ${p.agent === 'omp' ? 'OMP' : 'Codex'}`, searchText: `${p.name} ${p.id} ${p.agent}`, note: `v${p.revision}` }))} /></div> : null}
   <ErrorBanner error={error ?? (!lockedInstruction ? current.error ?? profiles.error : null)} />
+  <p className="muted">将完整覆盖目标 Agent 的用户 AGENTS.md，本地修改会丢失；并中断、重载该 Agent 的未归档顶层会话，不自动续跑。</p>
   <div className={lockedInstruction ? 'dialog-actions' : 'row'}>
    {onCancel ? <button type="button" className="btn" disabled={progress.pending} onClick={onCancel}>取消</button> : null}
    <button type="button" className="btn btn-primary operation-feedback" data-state={clearAgent ? 'idle' : progress.feedbackState} aria-live="polite" aria-busy={!clearAgent && progress.pending} title={clearAgent ? undefined : progress.description} disabled={!running || !choice || progress.pending || uncertain || !!progress.operation} onClick={() => { if (choice) void apply(choice.agent, choice.id); }}>{(!clearAgent ? progress.label : null) ?? (lockedInstruction ? '注入并重载' : '覆盖并重载')}</button>

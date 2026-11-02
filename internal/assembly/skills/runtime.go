@@ -16,7 +16,6 @@ type SkillReceipt struct {
 type SkillsInspection struct {
 	Busy      bool          `json:"busy"`
 	Providers []string      `json:"providers"`
-	Skills    []string      `json:"skills"`
 	Receipt   *SkillReceipt `json:"receipt"`
 }
 type SkillsRequest struct {
@@ -79,9 +78,15 @@ func (c *Application) InstalledSkills(ctx context.Context, id string) ([]string,
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	state, err := c.inspectSkills(ctx, id)
+	raw, err := c.skills.Call(ctx, id, "skills/inventory", map[string]any{})
 	if err != nil {
 		return nil, fmt.Errorf("read installed skills: %w", err)
+	}
+	var state struct {
+		Skills []string `json:"skills"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return nil, fmt.Errorf("decode installed skills: %w", err)
 	}
 	if state.Skills == nil {
 		return nil, fmt.Errorf("worker did not confirm installed skills: %w", apperr.ErrConflict)

@@ -33,7 +33,7 @@ async function writeDurable(path: string, data: Buffer, mode: number): Promise<v
  const handle = await open(path, 'wx', mode);
  try { await handle.writeFile(data); await handle.sync(); } finally { await handle.close(); }
 }
-async function inspect(deps: SkillsDeps): Promise<{ providers: ('codex' | 'omp')[]; skills: string[]; receipt: Receipt | null }> {
+async function inspect(deps: SkillsDeps): Promise<{ providers: ('codex' | 'omp')[]; receipt: Receipt | null }> {
  const root = await lstat(deps.root);
  const skills = await lstat(join(deps.root, 'skills'));
  if (!root.isDirectory() || root.isSymbolicLink() || !skills.isDirectory() || skills.isSymbolicLink() ||
@@ -50,16 +50,19 @@ async function inspect(deps: SkillsDeps): Promise<{ providers: ('codex' | 'omp')
  } catch (error) {
   if (!record(error) || error.code !== 'ENOENT') throw new Error('initialization-receipt-unavailable');
  }
+ return { providers: await deps.providers(), receipt };
+}
+async function inventory(root: string): Promise<string[]> {
  const names: string[] = [];
- for (const entry of await readdir(join(deps.root, 'skills'), { withFileTypes: true })) {
+ for (const entry of await readdir(join(root, 'skills'), { withFileTypes: true })) {
   if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
   try {
-   if ((await stat(join(deps.root, 'skills', entry.name, 'SKILL.md'))).isFile()) names.push(entry.name);
+   if ((await stat(join(root, 'skills', entry.name, 'SKILL.md'))).isFile()) names.push(entry.name);
   } catch (error) {
    if (!record(error) || error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
   }
  }
- return { providers: await deps.providers(), skills: names.sort(), receipt };
+ return names.sort();
 }
 function unpack(encoded: unknown, digest: string): Content[] {
  if (typeof encoded !== 'string' || encoded.length > Math.ceil(2 * 1024 * 1024 / 3) * 4 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) throw new Error('invalid-skills-package');
@@ -113,6 +116,10 @@ export function registerSkillsOperations(server: IpcServer, deps?: SkillsDeps): 
  const operations = deps;
  let busy = false;
  server.on('skills/inspect', async () => ({ ...await inspect(operations), busy }));
+ server.on('skills/inventory', async () => {
+  await inspect(operations);
+  return { skills: await inventory(operations.root) };
+ });
  server.on('skills/apply', async (params) => {
   if (busy) throw new Error('skills-busy; retry explicitly');
   busy = true;

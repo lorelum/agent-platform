@@ -13,7 +13,7 @@
         "id": { "type": "integer" },
         "method": {
           "type": "string",
-          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/apply", "instructions/inspect", "instructions/apply"],
+          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/inventory", "skills/apply", "instructions/inspect", "instructions/apply"],
           "description": "Worker diagnostics and provider-specific configuration application only; no session governance or shared daemon restart. Results report independent file, discovery, directory and native reload observations, not inference availability."
         },
         "params": { "$ref": "#/definitions/params" }
@@ -74,18 +74,25 @@
       }
     },
     "skillsInspection": {
-      "description": "Read-only actual writable layout, installed providers, all immediate Skill directories containing SKILL.md regardless of platform ownership, and complete initialization receipt. No arbitrary paths. busy survives connection eviction.",
+      "description": "Read-only actual writable layout, installed providers and complete initialization receipt. Does not scan Skill contents: unrelated directory or link errors must not block writes or receipt recovery. No arbitrary paths. busy survives connection eviction.",
       "type": "object",
-      "required": ["busy", "providers", "skills", "receipt"],
+      "required": ["busy", "providers", "receipt"],
       "properties": {
         "busy": { "type": "boolean" },
         "providers": { "type": "array", "items": { "enum": ["codex", "omp"] } },
-        "skills": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
         "receipt": {
           "type": ["object", "null"],
           "properties": { "id": { "type": "string" }, "digest": { "type": "string" } },
           "required": ["id", "digest"]
         }
+      }
+    },
+    "skillsInventory": {
+      "description": "skills/inventory validates the same layout, mount and receipt before listing all immediate Skill directories containing SKILL.md regardless of platform ownership. Valid directory links are included. Missing/non-directory entries are skipped; other scan errors fail explicitly, never return a fabricated empty list. Inventory is not a prerequisite for apply or initialization recovery.",
+      "type": "object",
+      "required": ["skills"],
+      "properties": {
+        "skills": { "type": "array", "items": { "type": "string" }, "uniqueItems": true }
       }
     },
     "skillsResult": {

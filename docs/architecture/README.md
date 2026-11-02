@@ -57,6 +57,8 @@ cmd/llm-gateway → gateway；CP 仅经管理 HTTP 客户端访问网关
 
 Skills 与指令分别取得自己的最小准入事实；选中 Agent 集合只在指令视图中构造，不以另一个能力的 DTO 作为中间模型。JSON 可解析与存在完整组合是不同事实，不能混为一个准入条件。
 
+`skills/inspect` 只核验实际布局、挂载、已安装 provider 与初始化回执；写入和恢复不扫描无关 Skill 内容。展示清单由独立 `skills/inventory` 读取，沿用相同准入校验；清单扫描错误明确返回失败，不伪造空列表，也不阻断无关目录写入或完成回执恢复。
+
 ## 受理、互斥与阶段证据
 
 - 一个 CP SQLite、原迁移序列。已有环境只经 `RegisterEnvironment` 登记生命周期事实，保留原有输入校验，镜像引用检查与写入仍在同一事务内，不接受首次装配输入。首次创建经 `CreateContainerIdempotent` 将环境、固定组合、OMP 快照及首次内容/引用原子受理；不拆库或用异步事件代替事务。
