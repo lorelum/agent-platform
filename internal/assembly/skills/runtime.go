@@ -3,6 +3,10 @@ package skills
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/lorelum/agent-platform/internal/apperr"
 )
 
 type SkillReceipt struct {
@@ -12,6 +16,7 @@ type SkillReceipt struct {
 type SkillsInspection struct {
 	Busy      bool          `json:"busy"`
 	Providers []string      `json:"providers"`
+	Skills    []string      `json:"skills"`
 	Receipt   *SkillReceipt `json:"receipt"`
 }
 type SkillsRequest struct {
@@ -59,4 +64,27 @@ func (c *Application) applySkills(ctx context.Context, id string, req SkillsRequ
 		return out, err
 	}
 	return out, nil
+}
+
+func (c *Application) InstalledSkills(ctx context.Context, id string) ([]string, error) {
+	facts, err := c.facts.GetContentFacts(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !facts.Running {
+		return nil, fmt.Errorf("skills inventory requires running worker: %w", c.facts.InvalidState())
+	}
+	if c.skills == nil {
+		return nil, fmt.Errorf("skills runtime unavailable: %w", apperr.ErrConflict)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	state, err := c.inspectSkills(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("read installed skills: %w", err)
+	}
+	if state.Skills == nil {
+		return nil, fmt.Errorf("worker did not confirm installed skills: %w", apperr.ErrConflict)
+	}
+	return state.Skills, nil
 }

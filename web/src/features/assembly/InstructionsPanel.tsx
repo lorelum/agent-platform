@@ -1,10 +1,10 @@
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, readJson } from '../../api/client';
 import { listInstructions } from './instructions-api';
-import { Dialog, ErrorBanner, SelectMenu } from '../../shared/ui';
-import { InjectionProgress, useInjectionProgress } from './InjectionProgress';
+import { Dialog, ErrorBanner, Field, SelectMenu } from '../../shared/ui';
+import { useInjectionProgress } from './useInjectionProgress';
 
 type Agent = 'codex' | 'omp';
 export function InstructionsPanel({ id, running, agents, lockedInstruction, onBusyChange, onCancel }: {
@@ -16,22 +16,29 @@ export function InstructionsPanel({ id, running, agents, lockedInstruction, onBu
  onCancel?: () => void;
 }) {
  const profiles = useQuery({ queryKey: ['instructions'], queryFn: listInstructions, enabled: !lockedInstruction });
+ const client = useQueryClient();
+ const current = useQuery({ queryKey: ['worker-instructions', id], queryFn: async () => readJson<Schemas['WorkerInstructions']>(await authedFetch(`/v1/containers/${id}/instructions`)), enabled: !lockedInstruction });
  const [selected, setSelected] = useState('');
  const [preview, setPreview] = useState<Schemas['InstructionConfirmation'] | null>(null);
  const [busy, setBusy] = useState(false);
  const [error, setError] = useState<unknown>(null);
  const [uncertain, setUncertain] = useState(false);
- const progress = useInjectionProgress(id, 'instructions');
- function setPending(value: boolean) { setBusy(value); onBusyChange?.(value); }
+ const [clearAgent, setClearAgent] = useState<Agent | null>(null);
+ const progress = useInjectionProgress(id, 'instructions', { busy, failed: error !== null, uncertain, onBusyChange });
+ const operationStatus = progress.operation?.status;
+ useEffect(() => {
+  if (operationStatus && !['accepted', 'dispatched'].includes(operationStatus)) void client.invalidateQueries({ queryKey: ['worker-instructions', id] });
+ }, [client, id, operationStatus]);
  async function prepareClear(agent: Agent) {
   if (!running || busy || uncertain) return;
-  setPending(true); setError(null);
+  setBusy(true); setError(null);
   try { setPreview(await readJson<Schemas['InstructionConfirmation']>(await authedFetch(`/v1/containers/${id}/instructions/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, clear: true, reload: true }) }))); }
-  catch (err) { setError(err); } finally { setPending(false); }
+  catch (err) { setError(err); } finally { setBusy(false); }
  }
  async function apply(agent: Agent, configId?: string, clearPreview?: Schemas['InstructionConfirmation']) {
   if (!running || busy || uncertain || (progress.operation && !clearPreview)) return;
-  setPending(true); setError(null); progress.reset();
+  setClearAgent(clearPreview ? agent : null);
+  setBusy(true); setError(null); progress.reset();
   let submitting = false;
   try {
    const prepared = clearPreview ?? await readJson<Schemas['InstructionConfirmation']>(await authedFetch(`/v1/containers/${id}/instructions/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, configId, clear: false, reload: true }) }));
@@ -41,20 +48,25 @@ export function InstructionsPanel({ id, running, agents, lockedInstruction, onBu
   } catch (err) {
    setError(err);
    setUncertain(submitting && !(err instanceof ApiError && err.status >= 400 && err.status < 500));
-  } finally { setPending(false); setPreview(null); }
+  } finally { setBusy(false); setPreview(null); }
  }
  const available = (lockedInstruction ? [lockedInstruction] : profiles.data?.items ?? []).filter((p) => agents.includes(p.agent));
  const choice = available.find((p) => p.id === (lockedInstruction?.id ?? selected));
- return <section className={lockedInstruction ? 'stack' : 'card stack'}>
-  {!lockedInstruction ? <h3>用户指令</h3> : null}
-  {!lockedInstruction ? <SelectMenu ariaLabel="用户指令配置" value={selected} disabled={busy || ['accepted', 'dispatched'].includes(progress.operation?.status ?? '')} onChange={(value) => { setSelected(value); progress.reset(); setError(null); }} placeholder="选择命名配置" searchable searchPlaceholder="搜索名称或 ID" options={available.map((p) => ({ value: p.id, label: `${p.name} · ${p.agent === 'omp' ? 'OMP' : 'Codex'}`, searchText: `${p.name} ${p.id} ${p.agent}`, note: `v${p.revision}` }))} /> : null}
-  <p className="muted">覆盖当前 Agent 的用户文件；重载会中断当前相关会话。</p>
-  <ErrorBanner error={error ?? (!lockedInstruction ? profiles.error : null)} />
-  <InjectionProgress operation={progress.operation} busy={busy} failed={error !== null} uncertain={uncertain} label={lockedInstruction ? '注入' : '操作'} />
+ const configured = current.data?.items.filter((item) => agents.includes(item.agent) && item.instruction) ?? [];
+ if (!lockedInstruction && (current.isPending || current.isSuccess && !configured.length)) return null;
+ return <section className={lockedInstruction ? 'stack' : 'card env-apply'}>
+  {!lockedInstruction ? <div className="section-head"><h3>用户指令</h3></div> : null}
+  {!lockedInstruction ? <div className="env-stage-grid">{configured.map((item) => item.instruction ? <Field label={`${item.agent === 'omp' ? 'OMP' : 'Codex'} · AGENTS.md`} key={item.agent}>
+   <div className="env-stage"><span>{item.instruction.name}</span>
+    <span className={`badge badge-${item.instruction.status === 'succeeded' ? 'ok' : item.instruction.status === 'failed' ? 'error' : 'warn'}`}>{item.instruction.status === 'succeeded' ? '注入成功' : item.instruction.status === 'failed' ? '注入失败' : item.instruction.status === 'accepted' || item.instruction.status === 'dispatched' ? '注入中' : '结果未知'}</span>
+   </div>
+  </Field> : null)}</div> : null}
+  {!lockedInstruction ? <div className="form-field"><span>目标配置</span><SelectMenu ariaLabel="用户指令配置" value={selected} disabled={busy || ['accepted', 'dispatched'].includes(progress.operation?.status ?? '')} onChange={(value) => { setSelected(value); progress.reset(); setError(null); }} placeholder="选择命名配置" searchable searchPlaceholder="搜索名称或 ID" options={available.map((p) => ({ value: p.id, label: `${p.name} · ${p.agent === 'omp' ? 'OMP' : 'Codex'}`, searchText: `${p.name} ${p.id} ${p.agent}`, note: `v${p.revision}` }))} /></div> : null}
+  <ErrorBanner error={error ?? (!lockedInstruction ? current.error ?? profiles.error : null)} />
   <div className={lockedInstruction ? 'dialog-actions' : 'row'}>
-   {onCancel ? <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button> : null}
-   <button type="button" className="btn btn-primary" disabled={!running || !choice || busy || uncertain || !!progress.operation} onClick={() => { if (choice) void apply(choice.agent, choice.id); }}>{busy ? '注入中…' : lockedInstruction ? '注入并重载' : '覆盖并重载'}</button>
-   {!lockedInstruction ? (['codex', 'omp'] as const).filter((a) => agents.includes(a)).map((agent) => <button type="button" key={agent} className="btn" disabled={!running || busy || uncertain || ['accepted', 'dispatched', 'unknown'].includes(progress.operation?.status ?? '')} onClick={() => void prepareClear(agent)}>清除 {agent} 并重载</button>) : null}
+   {onCancel ? <button type="button" className="btn" disabled={progress.pending} onClick={onCancel}>取消</button> : null}
+   <button type="button" className="btn btn-primary operation-feedback" data-state={clearAgent ? 'idle' : progress.feedbackState} aria-live="polite" aria-busy={!clearAgent && progress.pending} title={clearAgent ? undefined : progress.description} disabled={!running || !choice || progress.pending || uncertain || !!progress.operation} onClick={() => { if (choice) void apply(choice.agent, choice.id); }}>{(!clearAgent ? progress.label : null) ?? (lockedInstruction ? '注入并重载' : '覆盖并重载')}</button>
+   {!lockedInstruction ? (['codex', 'omp'] as const).filter((a) => agents.includes(a)).map((agent) => <button type="button" key={agent} className="btn operation-feedback" data-state={clearAgent === agent ? progress.feedbackState : 'idle'} aria-live="polite" aria-busy={clearAgent === agent && progress.pending} title={clearAgent === agent ? progress.description : undefined} disabled={!running || progress.pending || uncertain || progress.state === 'unknown'} onClick={() => void prepareClear(agent)}>{clearAgent === agent && progress.label ? progress.label.replace('注入', '清除') : `清除 ${agent} 并重载`}</button>) : null}
   </div>
   {preview ? <Dialog title="确认清除用户指令" onDismiss={() => setPreview(null)} dismissDisabled={busy}><div className="stack">
    <p>目标：{preview.agent} · <code>{preview.path}</code></p><p>只删除这个用户指令文件，不清除项目、其他原生来源或历史上下文。</p>

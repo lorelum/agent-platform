@@ -98,10 +98,10 @@ paths:
       operationId: getWorkerInstructions
       responses:
         '200':
-          description: 当前操作结果摘要；调用方须匹配本次受理ID，未知不自动重放
+          description: 各 agent 当前指令名称与文件注入状态，以及供本次操作 ID 匹配的结果摘要；不返回正文或会话详情
           content:
             application/json:
-              schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/InjectionOperation' } } } }
+              schema: { $ref: '#/components/schemas/WorkerInstructions' }
         default: { $ref: '#/components/responses/Internal' }
     post:
       operationId: applyWorkerInstruction
@@ -413,6 +413,19 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/InjectionConfirmation' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/containers/{containerId}/skills/inventory:
+    parameters:
+      - { $ref: '#/components/parameters/ContainerId' }
+    get:
+      operationId: getWorkerSkillInventory
+      description: 读取运行中 worker 实际共享 Skill 目录，列出含 SKILL.md 的所有直接子目录名称，包含用户自行安装的 Skill；读取失败不返回伪造空列表。
+      responses:
+        '200':
+          description: 实际已有 Skill 名称
+          content:
+            application/json:
+              schema: { type: object, required: [items], properties: { items: { type: array, items: { type: string } } } }
         default: { $ref: '#/components/responses/Internal' }
   /v1/containers/{containerId}/skills:
     parameters:
@@ -2748,6 +2761,25 @@ components:
         id: { type: string }
         status: { type: string, enum: [accepted, dispatched, completed, failed, partial, unknown], description: completed仅在文件与请求的Reload均已确认时返回 }
         reason: { type: string }
+    WorkerInstructionState:
+      allOf:
+        - { $ref: '#/components/schemas/InjectionOperation' }
+        - type: object
+          required: [agent]
+          properties:
+            agent: { type: string, enum: [codex, omp] }
+            instruction:
+              type: object
+              description: 仅有已记录名称且尚未确认清除的指令返回；成功要求文件与请求的 Reload 均已确认，部分失败归为失败；不证明原生采用，不返回会话详情。
+              required: [name, status]
+              properties:
+                name: { type: string }
+                status: { type: string, enum: [accepted, dispatched, succeeded, failed, unknown] }
+    WorkerInstructions:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/WorkerInstructionState' } }
     SkillFile:
       type: object
       required: [path, mode, data]

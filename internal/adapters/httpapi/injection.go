@@ -64,3 +64,37 @@ func instructionOperationSummary(op instructions.InstructionOperation) injection
 	}
 	return result
 }
+
+type instructionFileSummary struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+}
+
+type workerInstructionState struct {
+	injectionOperation
+	Agent       string                  `json:"agent"`
+	Instruction *instructionFileSummary `json:"instruction,omitempty"`
+}
+
+func instructionStateSummary(state instructions.ContainerInstruction) workerInstructionState {
+	result := workerInstructionState{injectionOperation: instructionOperationSummary(state.Operation), Agent: state.Agent}
+	name := state.Name
+	if name == "" && state.Snapshot != nil {
+		name = state.Snapshot.Name
+	}
+	if name == "" || state.Operation.Clear && state.Operation.File == "succeeded" {
+		return result
+	}
+	status := result.Status
+	switch status {
+	case "completed":
+		status = "succeeded"
+	case "partial":
+		status = "failed"
+	case "accepted", "dispatched", "failed", "unknown":
+	default:
+		status = "unknown"
+	}
+	result.Instruction = &instructionFileSummary{Name: name, Status: status}
+	return result
+}

@@ -26,6 +26,7 @@ type InstructionOperation struct {
 type ContainerInstruction struct {
 	Revision  int64                `json:"revision"`
 	Agent     string               `json:"agent"`
+	Name      string               `json:"name,omitempty"`
 	Initial   bool                 `json:"initial"`
 	Snapshot  *Instruction         `json:"snapshot,omitempty"`
 	Operation InstructionOperation `json:"operation"`

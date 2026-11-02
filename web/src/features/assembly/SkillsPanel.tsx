@@ -1,10 +1,11 @@
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, readJson } from '../../api/client';
-import { ErrorBanner, SelectMenu } from '../../shared/ui';
+import { ErrorBanner, Field, SelectMenu } from '../../shared/ui';
 import { listSkillTemplates } from './skills-api';
-import { InjectionProgress, useInjectionProgress } from './InjectionProgress';
+import { useInjectionProgress } from './useInjectionProgress';
+import { skillTone } from './SkillIcon';
 import './skills.css';
 
 export function SkillsPanel({ id, running, lockedTemplate, onBusyChange, onCancel }: {
@@ -15,23 +16,30 @@ export function SkillsPanel({ id, running, lockedTemplate, onBusyChange, onCance
   onCancel?: () => void;
 }) {
   const templates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates, enabled: !lockedTemplate });
+  const client = useQueryClient();
+  const inventory = useQuery({ queryKey: ['worker-skill-inventory', id], queryFn: async () => readJson<{ items: string[] }>(await authedFetch(`/v1/containers/${id}/skills/inventory`)), enabled: !lockedTemplate && running });
   const [selectedTemplate, setSelectedTemplate] = useState('');
   const templateId = lockedTemplate?.id ?? selectedTemplate;
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(false);
-  const progress = useInjectionProgress(id, 'skills');
-  return <section className={lockedTemplate ? 'stack' : 'card stack'}>
-    {!lockedTemplate ? <h3>Skill</h3> : null}
+  const progress = useInjectionProgress(id, 'skills', { busy, failed: error !== null, uncertain, onBusyChange });
+  const operationStatus = progress.operation?.status;
+  useEffect(() => {
+    if (operationStatus && !['accepted', 'dispatched'].includes(operationStatus)) void client.invalidateQueries({ queryKey: ['worker-skill-inventory', id] });
+  }, [client, id, operationStatus]);
+  return <section className={lockedTemplate ? 'stack' : 'card env-apply'}>
+    {!lockedTemplate ? <div className="section-head"><h3>Skill</h3></div> : null}
+    {!lockedTemplate ? <Field label="已有 Skill">
+      {!running ? <span className="muted">环境运行后可读取</span> : inventory.isPending ? <span className="muted">读取中…</span> : inventory.isSuccess ? <div className="skill-members">{inventory.data.items.map((name) => <span className="badge skill-tag" data-tone={skillTone(name)} key={name}>{name}</span>)}{!inventory.data.items.length ? <span className="muted">暂无 Skill</span> : null}</div> : null}
+    </Field> : null}
     {!lockedTemplate ? <div className="form-field"><span>模板</span><SelectMenu ariaLabel="skill 模板" value={selectedTemplate} disabled={busy || ['accepted', 'dispatched'].includes(progress.operation?.status ?? '')} onChange={(value) => { setSelectedTemplate(value); progress.reset(); setError(null); }} placeholder="选择模板" searchable searchPlaceholder="搜索名称或 ID" options={(templates.data?.items ?? []).map((item) => ({ value: item.id, label: item.name, searchText: `${item.name} ${item.id}`, note: `v${item.revision}` }))} /></div> : null}
-    <p className="muted">同名 Skill 整目录覆盖，不同名保留；重载会中断当前相关会话。</p>
-    <ErrorBanner error={error ?? (!lockedTemplate ? templates.error : null)} />
-    <InjectionProgress operation={progress.operation} busy={busy} failed={error !== null} uncertain={uncertain} />
+    <ErrorBanner error={error ?? (!lockedTemplate ? inventory.error ?? templates.error : null)} />
     <div className={lockedTemplate ? 'dialog-actions' : 'row'}>
-      {onCancel ? <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button> : null}
-      <button type="button" className="btn btn-primary" disabled={!running || !templateId || busy || uncertain || !!progress.operation} onClick={async () => {
+      {onCancel ? <button type="button" className="btn" disabled={progress.pending} onClick={onCancel}>取消</button> : null}
+      <button type="button" className="btn btn-primary operation-feedback" data-state={progress.feedbackState} aria-live="polite" aria-busy={progress.pending} title={progress.description} disabled={!running || !templateId || progress.pending || uncertain || !!progress.operation} onClick={async () => {
         if (!running || !templateId || busy || uncertain || progress.operation) return;
-        setBusy(true); onBusyChange?.(true); setError(null);
+        setBusy(true); setError(null);
         let submitting = false;
         try {
           const preview = await readJson<Schemas['InjectionConfirmation']>(await authedFetch(`/v1/containers/${id}/skills/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ templateId, reload: true }) }));
@@ -41,8 +49,8 @@ export function SkillsPanel({ id, running, lockedTemplate, onBusyChange, onCance
         } catch (err) {
           setError(err);
           setUncertain(submitting && !(err instanceof ApiError && err.status >= 400 && err.status < 500));
-        } finally { setBusy(false); onBusyChange?.(false); }
-      }}>{busy ? '注入中…' : '注入并重载'}</button>
+        } finally { setBusy(false); }
+      }}>{progress.label ?? '注入并重载'}</button>
     </div>
   </section>;
 }

@@ -128,6 +128,8 @@ OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通�
 
 模板条目点击「注入」，在同一弹窗选择运行环境并点击「注入并重载」；内部仍先获取确认摘要再受理，不再要求第二次确认。本批不同名 Skill 保留，同名整目录覆盖。状态查询仅返回当前操作摘要，控制台只跟踪本次受理 ID 的进度；文件及 Reload 都确认后才显示成功，失败、部分失败及未知不自动重放。首次装配及 API 的仅注入能力不变。
 
+Agents 页的「已有 Skill」经 `/v1/containers/{id}/skills/inventory` 读取 worker 实际共享目录中含 `SKILL.md` 的直接子目录名称，包含手动安装和目录链接，不从平台责任记录推断；环境未运行或读取失败不冒充空列表。
+
 ### 命名用户指令与显式应用（#336）
 
 控制台「环境装配 → 用户指令」提供统一配置列表，支持按名称或 ID 搜索，每项带 Codex/OMP 文字标签和独立显示名；从列表新建或编辑，原生文件名始终为 `AGENTS.md`。`/v1/instructions` 保存当前 UTF-8 文本（最多 64 KiB）及 revision；编辑不保留可选历史版本，不做继承、变量或拼接，也不放进 SkillHub。保存、删除都不下发；Pod 修改不回传。
@@ -138,7 +140,7 @@ OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通�
 
 Codex 原生目标 `/root/.codex/AGENTS.md` 留在既有 `codex-home` PVC，非空 `AGENTS.override.md` 优先，平台保留并提示遮蔽。OMP 目标 `/root/.omp/agent/AGENTS.md` 链接到 `omp-state` 的 `/var/lib/omp-state/instructions/AGENTS.md`，只持久化这个必要目录。OMP 非空 native 用户文件优先于其他用户来源；空文件、禁用 native/context-file、profile、项目设置等会改变发现行为。不静默删除或改写其他来源来制造采用；非默认用户目录/profile 的运维进程明确拒绝。锁版依据：[Codex 0.153.4 用户选择器](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/codex-home/src/instructions/mod.rs)、[OMP 18.12.6 context files](https://github.com/can1357/oh-my-pi/blob/v18.12.6/docs/context-files.md)。项目指令仍按各自原生发现/优先级参与。
 
-API 支持仅应用和应用并定向 Reload；控制台对已有环境固定使用后者，不再提供可选勾选框。Codex 与 OMP 的用户指令在会话启动时发现，文件更新不能保证已有会话已刷新；新会话会按原生规则读取。Reload 仅对应 agent 的未归档顶层会话，复用公共 Paseo 的分页、排除 internal/background/子会话和逐项范围复查。不重启共享 Paseo/Pod，不自动续跑；零 turn 缺持久历史的 Reload 失败如实保留，不发送消息补造历史。公开操作摘要 `status=completed` 要求文件与请求的 Reload 均已确认；不再返回全文快照、文件/采用状态或逐会话回执。内部持久化事实及初始化 receipt 保留，不据文件到位或 Reload ACK 宣称原生采用，也不保证消除旧上下文。
+API 支持仅应用和应用并定向 Reload；控制台对已有环境固定使用后者，不再提供可选勾选框。Codex 与 OMP 的用户指令在会话启动时发现，文件更新不能保证已有会话已刷新；新会话会按原生规则读取。Reload 仅对应 agent 的未归档顶层会话，复用公共 Paseo 的分页、排除 internal/background/子会话和逐项范围复查。不重启共享 Paseo/Pod，不自动续跑；零 turn 缺持久历史的 Reload 失败如实保留，不发送消息补造历史。公开操作摘要 `status=completed` 要求文件与请求的 Reload 均已确认；当前指令另返回固定的条目名和注入状态，部分失败不显示成功，已确认清除后省略，不返回正文或逐会话回执。条目名保留在既有状态 JSON 中，成功后仍丢弃正文快照；库中后来改名或删除不回写已注入名称。旧记录已丢弃名称时不猜测，后续显式注入才建立名称记录。内部持久化事实及初始化 receipt 保留，不据文件到位或 Reload ACK 宣称原生采用，也不保证消除旧上下文。
 
 首次装配与资源供给重试独立。派发前写入 dispatched，完成后在各自持久目录保存绑定初始化身份/摘要的 `.platform-instructions-initial.json`。CP 重启只核对回执补记；派发但未确认、缺回执或断线为 unknown，不自动重放。TS 注册级单写者跨 IPC 连接保护文件、回执及 Reload，旧 handler 真正结束前拒绝新修改，不排队。环境资源可用与装配状态分别显示。普通重启/恢复、Pod 替换及 release/wake 保留卷内文件和本地修改，不读取平台最新内容重铺。
 

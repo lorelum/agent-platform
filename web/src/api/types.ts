@@ -304,6 +304,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/containers/{containerId}/skills/inventory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        /** @description 读取运行中 worker 实际共享 Skill 目录，列出含 SKILL.md 的所有直接子目录名称，包含用户自行安装的 Skill；读取失败不返回伪造空列表。 */
+        get: operations["getWorkerSkillInventory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/containers/{containerId}/skills": {
         parameters: {
             query?: never;
@@ -1254,6 +1273,19 @@ export interface components {
              */
             status: "accepted" | "dispatched" | "completed" | "failed" | "partial" | "unknown";
             reason?: string;
+        };
+        WorkerInstructionState: components["schemas"]["InjectionOperation"] & {
+            /** @enum {string} */
+            agent: "codex" | "omp";
+            /** @description 仅有已记录名称且尚未确认清除的指令返回；成功要求文件与请求的 Reload 均已确认，部分失败归为失败；不证明原生采用，不返回会话详情。 */
+            instruction?: {
+                name: string;
+                /** @enum {string} */
+                status: "accepted" | "dispatched" | "succeeded" | "failed" | "unknown";
+            };
+        };
+        WorkerInstructions: {
+            items: components["schemas"]["WorkerInstructionState"][];
         };
         SkillFile: {
             path: string;
@@ -2242,15 +2274,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 当前操作结果摘要；调用方须匹配本次受理ID，未知不自动重放 */
+            /** @description 各 agent 当前指令名称与文件注入状态，以及供本次操作 ID 匹配的结果摘要；不返回正文或会话详情 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["InjectionOperation"][];
-                    };
+                    "application/json": components["schemas"]["WorkerInstructions"];
                 };
             };
             default: components["responses"]["Internal"];
@@ -2727,6 +2757,31 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    getWorkerSkillInventory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 实际已有 Skill 名称 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: string[];
+                    };
                 };
             };
             default: components["responses"]["Internal"];

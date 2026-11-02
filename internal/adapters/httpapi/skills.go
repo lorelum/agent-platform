@@ -183,3 +183,21 @@ func (s *Server) handleContainerSkills(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 202, skillOperationSummary(&operation))
 }
+
+func (s *Server) handleSkillsInventory(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("containerID")
+	if _, err := s.containers.GetContainer(r.Context(), id); err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	if s.skillsApp == nil {
+		writeAPIError(w, 503, "INTERNAL", "resident unavailable")
+		return
+	}
+	names, err := s.skillsApp.InstalledSkills(r.Context(), id)
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": names})
+}

@@ -42,7 +42,7 @@ function packet(files = [{ path: 'SKILL.md', mode: 420, data: Buffer.from('origi
 async function layout() {
  const scratch = await mkdtemp(join(tmpdir(), 'ap-skills-334-'));
  const root = join(scratch, 'volume'), nativePath = join(scratch, 'native');
- await mkdir(join(root, 'skills'), { recursive: true }); await symlink(join(root, 'skills'), nativePath);
+ await mkdir(join(root, 'skills'), { recursive: true }); await symlink(join(root, 'skills'), nativePath, process.platform === 'win32' ? 'junction' : 'dir');
  const reloads: string[] = [];
  const deps: SkillsDeps = { root, nativePath, providers: async () => ['codex', 'omp'], reload: async (provider) => { reloads.push(provider); return { discovery: { status: 'succeeded' }, directories: [], sessions: [] }; } };
  const server = new IpcServer('test');
@@ -131,4 +131,26 @@ test('Reload summaries retain failed and unconfirmed outcomes without session ta
  assert.equal(summarizeReload(result), 'partial');
  result.sessions = [{ agentId: 'not-reloaded', cwd: '/workspace', status: 'skipped' }];
  assert.equal(summarizeReload(result), 'unknown');
+});
+
+test('inventory includes unmanaged and linked Skill directories, not ownership records or ordinary folders', async (t) => {
+ const f = await layout(); t.after(() => rm(f.scratch, { recursive: true, force: true }));
+ for (const name of ['platform-skill', 'ManualSkill']) {
+  await mkdir(join(f.root, 'skills', name));
+  await writeFile(join(f.root, 'skills', name, 'SKILL.md'), '# Skill');
+ }
+ await mkdir(join(f.root, 'skills', 'not-a-skill'));
+ await writeFile(join(f.root, 'skills', 'notes.txt'), 'not a Skill');
+ const external = join(f.scratch, 'external');
+ await mkdir(external); await writeFile(join(external, 'SKILL.md'), '# Linked Skill');
+ await symlink(external, join(f.root, 'skills', 'linked-skill'), process.platform === 'win32' ? 'junction' : 'dir');
+ registerSkillsOperations(f.server, f.deps);
+ const client = connection(f.server); t.after(() => client.close());
+ const response = await client.call('skills/inspect');
+ assert.ok(frame(response.result));
+ assert.deepEqual(response.result.skills, ['ManualSkill', 'linked-skill', 'platform-skill']);
+ await rm(join(f.root, 'skills', 'ManualSkill'), { recursive: true });
+ const updated = await client.call('skills/inspect');
+ assert.ok(frame(updated.result));
+ assert.deepEqual(updated.result.skills, ['linked-skill', 'platform-skill']);
 });

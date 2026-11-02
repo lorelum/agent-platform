@@ -31,3 +31,23 @@ func TestInjectionSummaryWaitsForReload(t *testing.T) {
 		t.Fatalf("partial file failure lost: %+v", files)
 	}
 }
+
+func TestInstructionCurrentFileStateDoesNotExposeReloadOrClearedEntries(t *testing.T) {
+	state := instructions.ContainerInstruction{Agent: "omp", Name: "omp2", Operation: instructions.InstructionOperation{ID: "current", Status: "completed", File: "succeeded", Reload: true, ReloadStatus: "partial"}}
+	current := instructionStateSummary(state)
+	if current.Status != "partial" || current.Instruction == nil || current.Instruction.Name != "omp2" || current.Instruction.Status != "failed" {
+		t.Fatalf("Reload failure masked by file write: %+v", current)
+	}
+	state.Operation.Clear = true
+	if cleared := instructionStateSummary(state); cleared.Instruction != nil || cleared.ID != "current" {
+		t.Fatalf("cleared entry displayed or operation result lost: %+v", cleared)
+	}
+	if absent := instructionStateSummary(instructions.ContainerInstruction{Agent: "codex"}); absent.Instruction != nil {
+		t.Fatalf("unconfigured instruction displayed: %+v", absent)
+	}
+	state.Operation.Clear = false
+	state.Operation.Status, state.Operation.File = "unknown", "unknown"
+	if uncertain := instructionStateSummary(state); uncertain.Instruction == nil || uncertain.Instruction.Status != "unknown" {
+		t.Fatalf("unconfirmed file shown as injected: %+v", uncertain)
+	}
+}

@@ -74,12 +74,13 @@
       }
     },
     "skillsInspection": {
-      "description": "Read-only actual writable layout, installed providers and complete initialization receipt. No arbitrary paths. busy survives connection eviction.",
+      "description": "Read-only actual writable layout, installed providers, all immediate Skill directories containing SKILL.md regardless of platform ownership, and complete initialization receipt. No arbitrary paths. busy survives connection eviction.",
       "type": "object",
-      "required": ["busy", "providers", "receipt"],
+      "required": ["busy", "providers", "skills", "receipt"],
       "properties": {
         "busy": { "type": "boolean" },
         "providers": { "type": "array", "items": { "enum": ["codex", "omp"] } },
+        "skills": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
         "receipt": {
           "type": ["object", "null"],
           "properties": { "id": { "type": "string" }, "digest": { "type": "string" } },

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, stat, readFile, readlink, mkdir, mkdtemp, open, rename, rm } from 'node:fs/promises';
+import { lstat, stat, readdir, readFile, readlink, mkdir, mkdtemp, open, rename, rm } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import type { IpcServer } from '../ipc/index.js';
@@ -33,7 +33,7 @@ async function writeDurable(path: string, data: Buffer, mode: number): Promise<v
  const handle = await open(path, 'wx', mode);
  try { await handle.writeFile(data); await handle.sync(); } finally { await handle.close(); }
 }
-async function inspect(deps: SkillsDeps): Promise<{ providers: ('codex' | 'omp')[]; receipt: Receipt | null }> {
+async function inspect(deps: SkillsDeps): Promise<{ providers: ('codex' | 'omp')[]; skills: string[]; receipt: Receipt | null }> {
  const root = await lstat(deps.root);
  const skills = await lstat(join(deps.root, 'skills'));
  if (!root.isDirectory() || root.isSymbolicLink() || !skills.isDirectory() || skills.isSymbolicLink() ||
@@ -50,7 +50,16 @@ async function inspect(deps: SkillsDeps): Promise<{ providers: ('codex' | 'omp')
  } catch (error) {
   if (!record(error) || error.code !== 'ENOENT') throw new Error('initialization-receipt-unavailable');
  }
- return { providers: await deps.providers(), receipt };
+ const names: string[] = [];
+ for (const entry of await readdir(join(deps.root, 'skills'), { withFileTypes: true })) {
+  if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+  try {
+   if ((await stat(join(deps.root, 'skills', entry.name, 'SKILL.md'))).isFile()) names.push(entry.name);
+  } catch (error) {
+   if (!record(error) || error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+  }
+ }
+ return { providers: await deps.providers(), skills: names.sort(), receipt };
 }
 function unpack(encoded: unknown, digest: string): Content[] {
  if (typeof encoded !== 'string' || encoded.length > Math.ceil(2 * 1024 * 1024 / 3) * 4 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) throw new Error('invalid-skills-package');

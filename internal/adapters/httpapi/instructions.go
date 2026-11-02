@@ -85,7 +85,7 @@ func (s *Server) handleContainerInstructions(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if r.Method == "GET" {
-		items := []injectionOperation{}
+		items := []workerInstructionState{}
 		for _, agent := range []string{"codex", "omp"} {
 			v, err := s.instructions.GetContainerInstruction(r.Context(), id, agent)
 			if err != nil {
@@ -93,7 +93,7 @@ func (s *Server) handleContainerInstructions(w http.ResponseWriter, r *http.Requ
 				return
 			}
 			if v.Revision != 0 {
-				items = append(items, instructionOperationSummary(v.Operation))
+				items = append(items, instructionStateSummary(v))
 			}
 		}
 		writeJSON(w, 200, map[string]any{"items": items})
