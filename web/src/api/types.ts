@@ -315,7 +315,7 @@ export interface paths {
         };
         get: operations["getWorkerSkills"];
         put?: never;
-        /** @description running且实际skills/inspect布局可用才受理。确认后整目录覆盖含同名非托管项及本地修改； 仅移除原托管或可能生效而本次未选目录。变化返回409要求重新确认。 受理固定内容，发IPC前登记准确责任。超时/断线unknown，不自动重发。 reload=true会中断已安装Codex/OMP未归档顶层会话，排除internal/background/parent-labelled； 不重启Paseo/Pod、不续跑；文件、Reload回执和实际采用分别表达。 */
+        /** @description running且实际skills/inspect布局可用才受理。本批新增不同名目录，同名目录整体替换，覆盖本地修改及额外文件； 其他目录一律保留，包括此前注入但已从模板移除或改名的旧目录。变化返回409要求重新确认。 受理固定内容，发IPC前累计登记准确责任，同名更新不重复登记。超时/断线unknown，不自动重发。 reload=true会中断已安装Codex/OMP未归档顶层会话，排除internal/background/parent-labelled； 不重启Paseo/Pod、不续跑；文件、Reload回执和实际采用分别表达。 */
         post: operations["applyWorkerSkills"];
         delete?: never;
         options?: never;
@@ -1349,7 +1349,6 @@ export interface components {
             snapshot: components["schemas"]["SkillSnapshot"];
             revision: number;
             replace: string[];
-            remove: string[];
             reload: boolean;
             confirmation: string;
         };
@@ -1368,7 +1367,10 @@ export interface components {
             reason?: string;
             items: {
                 directory: string;
-                /** @enum {string} */
+                /**
+                 * @description 新注入只产生replace；remove仅表达升级前持久化的历史回执，不代表可请求删除
+                 * @enum {string}
+                 */
                 action: "replace" | "remove";
                 /** @enum {string} */
                 status: "succeeded" | "failed" | "unknown";
@@ -2750,7 +2752,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description 准确覆盖/移除范围与内容确认摘要；不扫描Pod差异 */
+            /** @description 本批写入/覆盖目录与内容确认摘要；其他目录保留，不扫描Pod差异 */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2782,7 +2784,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 最近操作、准确清理责任与首次初始化；不返回初始化内容包 */
+            /** @description 最近操作、累计写入责任目录与首次初始化；不返回初始化内容包 */
             200: {
                 headers: {
                     [name: string]: unknown;

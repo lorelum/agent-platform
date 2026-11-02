@@ -409,7 +409,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
         '200':
-          description: 准确覆盖/移除范围与内容确认摘要；不扫描Pod差异
+          description: 本批写入/覆盖目录与内容确认摘要；其他目录保留，不扫描Pod差异
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SkillsPreview' }
@@ -421,7 +421,7 @@ paths:
       operationId: getWorkerSkills
       responses:
         '200':
-          description: 最近操作、准确清理责任与首次初始化；不返回初始化内容包
+          description: 最近操作、累计写入责任目录与首次初始化；不返回初始化内容包
           content:
             application/json:
               schema: { $ref: '#/components/schemas/WorkerSkills' }
@@ -429,9 +429,9 @@ paths:
     post:
       operationId: applyWorkerSkills
       description: >-
-        running且实际skills/inspect布局可用才受理。确认后整目录覆盖含同名非托管项及本地修改；
-        仅移除原托管或可能生效而本次未选目录。变化返回409要求重新确认。
-        受理固定内容，发IPC前登记准确责任。超时/断线unknown，不自动重发。
+        running且实际skills/inspect布局可用才受理。本批新增不同名目录，同名目录整体替换，覆盖本地修改及额外文件；
+        其他目录一律保留，包括此前注入但已从模板移除或改名的旧目录。变化返回409要求重新确认。
+        受理固定内容，发IPC前累计登记准确责任，同名更新不重复登记。超时/断线unknown，不自动重发。
         reload=true会中断已安装Codex/OMP未归档顶层会话，排除internal/background/parent-labelled；
         不重启Paseo/Pod、不续跑；文件、Reload回执和实际采用分别表达。
       requestBody:
@@ -2852,12 +2852,11 @@ components:
               digest: { type: string }
     SkillsPreview:
       type: object
-      required: [snapshot, revision, replace, remove, reload, confirmation]
+      required: [snapshot, revision, replace, reload, confirmation]
       properties:
         snapshot: { $ref: '#/components/schemas/SkillSnapshot' }
         revision: { type: integer }
         replace: { type: array, items: { type: string } }
-        remove: { type: array, items: { type: string } }
         reload: { type: boolean }
         confirmation: { type: string }
     SkillsApplyRequest:
@@ -2884,7 +2883,7 @@ components:
             required: [directory, action, status]
             properties:
               directory: { type: string }
-              action: { type: string, enum: [replace, remove] }
+              action: { type: string, enum: [replace, remove], description: 新注入只产生replace；remove仅表达升级前持久化的历史回执，不代表可请求删除 }
               status: { type: string, enum: [succeeded, failed, unknown] }
               reason: { type: string }
         native:

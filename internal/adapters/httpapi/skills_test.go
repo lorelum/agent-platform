@@ -8,7 +8,14 @@ import (
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
+	"github.com/lorelum/agent-platform/internal/environment"
+	"io"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"sigs.k8s.io/yaml"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -118,7 +125,7 @@ func TestSkillsLimitErrorsStayDistinctFromContainerQuota(t *testing.T) {
 		"expanded":    skills.ValidateFiles(files),
 		"compressed":  compressedErr,
 		"archive":     archiveErr,
-		"frame":       skills.ValidateSkillsFrame(skills.SkillsRequest{Remove: []string{strings.Repeat("x", 4<<20)}}),
+		"frame":       skills.ValidateSkillsFrame(skills.SkillsRequest{Package: strings.Repeat("x", 4<<20)}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if !errors.Is(err, skills.ErrLimit) || errors.Is(err, apperr.ErrLimit) {
@@ -134,4 +141,84 @@ func TestSkillsLimitErrorsStayDistinctFromContainerQuota(t *testing.T) {
 			}
 		})
 	}
+}
+
+type historicalSkillsRuntime struct{ calls int }
+
+func (r *historicalSkillsRuntime) Call(context.Context, string, string, any) (json.RawMessage, error) {
+	r.calls++
+	return nil, errors.New("historical operation must not call worker")
+}
+
+func TestSkillsHistoricalRemoveReceipt(t *testing.T) {
+	ctx := context.Background()
+	const token = "historical-skills-test"
+	server := newTestServer(t, token)
+	store := fixtureStore(server)
+	setHTTPTestCreator(server, newHTTPTestCreator(store, nil, nil, nil, server.cfg, server.logger))
+	if err := registerHTTPFixtureContainer(store, ctx, &environment.Container{ID: "historical", Name: "historical", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveSkillTemplate(ctx, skills.SkillTemplate{ID: "empty", Name: "empty", Members: []string{}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := skills.New(store).Resolve(ctx, "empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := skills.ContainerSkills{Directories: []string{"old"}, Operation: &skills.SkillOperation{
+		ID: "legacy", Digest: snapshot.Digest, Status: "dispatched", Items: []skills.SkillOutcome{{Directory: "old", Action: "remove", Status: "unknown"}},
+	}}
+	if err = store.AcceptContainerSkills(ctx, "historical", 0, 0, snapshot, state); err != nil {
+		t.Fatal(err)
+	}
+	runtime := &historicalSkillsRuntime{}
+	setHTTPRuntime(server, runtime)
+	server.skillsApp.CheckInitialSkills(ctx, "historical")
+	live := httptest.NewServer(server.Handler())
+	defer live.Close()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, live.URL+"/v1/containers/historical/skills", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	response, err := live.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(body, &state); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK || state.Operation == nil || state.Operation.Status != "unknown" ||
+		!slices.Equal(state.Operation.Items, []skills.SkillOutcome{{Directory: "old", Action: "remove", Status: "unknown"}}) ||
+		!slices.Equal(state.Directories, []string{"old"}) || runtime.calls != 0 {
+		t.Fatalf("historical receipt changed or replayed: HTTP=%d body=%s worker calls=%d", response.StatusCode, body, runtime.calls)
+	}
+	type schema struct {
+		Enum       []string          `json:"enum"`
+		Properties map[string]schema `json:"properties"`
+		Items      *schema           `json:"items"`
+	}
+	var contract struct {
+		Components struct {
+			Schemas map[string]schema `json:"schemas"`
+		} `json:"components"`
+	}
+	raw, err := os.ReadFile("../../../contracts/http/control-plane.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = yaml.Unmarshal(raw, &contract); err != nil {
+		t.Fatal(err)
+	}
+	action := contract.Components.Schemas["SkillsOperation"].Properties["items"].Items.Properties["action"]
+	if !slices.Contains(action.Enum, state.Operation.Items[0].Action) {
+		t.Fatalf("GET historical action %q violates HTTP contract %v", state.Operation.Items[0].Action, action.Enum)
+	}
+	t.Logf("loopback GET historical receipt: %s; worker calls=%d", body, runtime.calls)
 }

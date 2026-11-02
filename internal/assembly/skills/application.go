@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/apperr"
@@ -36,7 +35,6 @@ type SkillsPreview struct {
 	Snapshot        SkillSnapshot `json:"snapshot"`
 	Revision        int64         `json:"revision"`
 	Replace         []string      `json:"replace"`
-	Remove          []string      `json:"remove"`
 	Reload          bool          `json:"reload"`
 	Confirmation    string        `json:"confirmation"`
 	runtimeRevision int64
@@ -64,7 +62,7 @@ func (c *Application) PrepareInitialSkills(ctx context.Context, template, confir
 	if err != nil {
 		return nil, err
 	}
-	req := SkillsRequest{Package: snapshot.Package, Digest: snapshot.Digest, Remove: []string{}, InitializationID: id}
+	req := SkillsRequest{Package: snapshot.Package, Digest: snapshot.Digest, InitializationID: id}
 	if err = ValidateSkillsFrame(req); err != nil {
 		return nil, err
 	}
@@ -79,10 +77,10 @@ func (c *Application) InitialSkillsPreview(ctx context.Context, template string)
 	for _, m := range snapshot.Members {
 		replace = append(replace, m.Directory)
 	}
-	if err = ValidateSkillsFrame(SkillsRequest{Package: snapshot.Package, Digest: snapshot.Digest, Remove: []string{}, InitializationID: "init-000000000000000000000000"}); err != nil {
+	if err = ValidateSkillsFrame(SkillsRequest{Package: snapshot.Package, Digest: snapshot.Digest, InitializationID: "init-000000000000000000000000"}); err != nil {
 		return SkillsPreview{}, err
 	}
-	return SkillsPreview{Snapshot: snapshot, Replace: replace, Remove: []string{}, Confirmation: initialConfirmation(snapshot)}, nil
+	return SkillsPreview{Snapshot: snapshot, Replace: replace, Confirmation: initialConfirmation(snapshot)}, nil
 }
 func (c *Application) SkillsPreview(ctx context.Context, id, template string, reload bool) (SkillsPreview, error) {
 	container, err := c.facts.GetContentFacts(ctx, id)
@@ -103,27 +101,21 @@ func (c *Application) SkillsPreview(ctx context.Context, id, template string, re
 	if err != nil {
 		return SkillsPreview{}, err
 	}
-	preview := SkillsPreview{Snapshot: snapshot, Revision: state.Revision, Replace: []string{}, Remove: []string{}, Reload: reload, runtimeRevision: container.DesiredRevision}
+	preview := SkillsPreview{Snapshot: snapshot, Revision: state.Revision, Replace: []string{}, Reload: reload, runtimeRevision: container.DesiredRevision}
 	for _, m := range snapshot.Members {
 		preview.Replace = append(preview.Replace, m.Directory)
 	}
-	for _, directory := range state.Directories {
-		if !slices.Contains(preview.Replace, directory) {
-			preview.Remove = append(preview.Remove, directory)
-		}
-	}
-	sort.Strings(preview.Remove)
-	if err = ValidateSkillsFrame(SkillsRequest{Package: snapshot.Package, Digest: snapshot.Digest, Remove: preview.Remove, Reload: reload}); err != nil {
+	if err = ValidateSkillsFrame(SkillsRequest{Package: snapshot.Package, Digest: snapshot.Digest, Reload: reload}); err != nil {
 		return SkillsPreview{}, err
 	}
 	raw, _ := json.Marshal(struct {
 		ID              string
 		Revision        int64
 		Snapshot        SkillSnapshot
-		Replace, Remove []string
+		Replace         []string
 		Reload          bool
 		RuntimeRevision int64
-	}{id, state.Revision, snapshot, preview.Replace, preview.Remove, reload, container.DesiredRevision})
+	}{id, state.Revision, snapshot, preview.Replace, reload, container.DesiredRevision})
 	preview.Confirmation = Hash(raw)
 	return preview, nil
 }
@@ -172,9 +164,6 @@ func (c *Application) InjectSkills(ctx context.Context, id, template, confirmati
 		}
 		operation.Items = append(operation.Items, SkillOutcome{Directory: directory, Action: "replace", Status: "unknown"})
 	}
-	for _, directory := range preview.Remove {
-		operation.Items = append(operation.Items, SkillOutcome{Directory: directory, Action: "remove", Status: "unknown"})
-	}
 	if state.Initial != nil && state.Initial.Status != "completed" {
 		state.Initial.Status = "superseded"
 		state.Initial.Package = ""
@@ -195,7 +184,7 @@ func (c *Application) InjectSkills(ctx context.Context, id, template, confirmati
 	handedOff = true
 	go func() {
 		defer unlock()
-		c.executeSkills(id, state, SkillsRequest{Package: preview.Snapshot.Package, Digest: preview.Snapshot.Digest, Remove: preview.Remove, Reload: reload})
+		c.executeSkills(id, state, SkillsRequest{Package: preview.Snapshot.Package, Digest: preview.Snapshot.Digest, Reload: reload})
 	}()
 	return accepted, nil
 }
@@ -246,9 +235,6 @@ func (c *Application) executeSkills(id string, state ContainerSkills, req Skills
 			for _, item := range result.Items {
 				if item.Status != "succeeded" {
 					state.Operation.Status = "partial"
-				}
-				if item.Action == "remove" && item.Status == "succeeded" {
-					state.Directories = slices.DeleteFunc(state.Directories, func(name string) bool { return name == item.Directory })
 				}
 			}
 			if req.InitializationID != "" {
@@ -356,5 +342,5 @@ func (c *Application) CheckInitialSkills(ctx context.Context, id string) {
 		return
 	}
 	state.Revision++
-	c.executeSkills(id, state, SkillsRequest{Package: initial.Package, Digest: initial.Snapshot.Digest, Remove: []string{}, InitializationID: initial.ID})
+	c.executeSkills(id, state, SkillsRequest{Package: initial.Package, Digest: initial.Snapshot.Digest, InitializationID: initial.ID})
 }

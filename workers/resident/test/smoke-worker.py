@@ -183,13 +183,13 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
                 assert "codex-app-server" not in states
                 with socket.create_connection(("127.0.0.1", 4600), timeout=2) as connection:
                     connection.sendall((json.dumps({"id": 0, "method": "hello", "params": {
-                        "protocolVersion": 3, "token": "invalid-smoke-token"}}) + "\n").encode())
+                        "protocolVersion": 4, "token": "invalid-smoke-token"}}) + "\n").encode())
                     denied = json.loads(connection.makefile("rb").readline())
                     assert "error" in denied, "unauthenticated IPC accepted"
                 assert socket.socket().connect_ex(("127.0.0.1", 4500)) != 0, "retired direct port is listening"
                 with socket.create_connection(("127.0.0.1", 4600), timeout=2) as connection:
                     stream = connection.makefile("rwb")
-                    for ident, method, params in [(1, "hello", {"protocolVersion": 3, "token": token}),
+                    for ident, method, params in [(1, "hello", {"protocolVersion": 4, "token": token}),
                                                    (2, "ping", {})]:
                         stream.write((json.dumps({"id": ident, "method": method, "params": params}) + "\n").encode())
                         stream.flush()
@@ -234,7 +234,7 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
         with socket.create_connection(("127.0.0.1", 4600), timeout=10) as connection:
             stream = connection.makefile("rwb")
             for ident, method, params in [
-                (5, "hello", {"protocolVersion": 3, "token": token}),
+                (5, "hello", {"protocolVersion": 4, "token": token}),
                 (6, "agent/refresh-codex-catalog", {"catalogSHA256": hashlib.sha256(invalid).hexdigest()}),
             ]:
                 stream.write((json.dumps({"id": ident, "method": method, "params": params}) + "\n").encode())
@@ -262,7 +262,7 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
         with socket.create_connection(("127.0.0.1", 4600), timeout=140) as connection:
             stream = connection.makefile("rwb")
             for ident, method, params in [
-                (10, "hello", {"protocolVersion": 3, "token": token}),
+                (10, "hello", {"protocolVersion": 4, "token": token}),
                 (11, "agent/refresh-codex-catalog", {"catalogSHA256": hashlib.sha256(content).hexdigest()}),
                 (12, "agent/status", {}),
                 # Explicit same-hash retry refreshes without replacing the daemon.

@@ -39,12 +39,6 @@
 .skill-results[open] > summary::before { transform: rotate(90deg); }
 .skill-results > summary::-webkit-details-marker { display: none; }
 .skill-results .table-scroll { margin: 8px 0; }
-.skill-change-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-.skill-change-grid > div { padding: 16px; border: 1px solid var(--border); border-radius: 10px; }
-.skill-change-grid ul { margin: 8px 0 0; padding-left: 18px; }
-@media (max-width: 640px) {
-  .skill-change-grid { grid-template-columns: 1fr; }
-}
 .skill-name-button { display: inline-flex; align-items: center; gap: 12px; padding: 0; border: 0; background: none; text-align: left; }
 .skill-name-button:hover .resource-name { color: var(--signal); }
 .skill-icon-tile { --skill-ink: #8a83b5; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex-shrink: 0; border: 1px solid color-mix(in srgb, var(--skill-ink) 20%, var(--border)); border-radius: 9px; background: color-mix(in srgb, var(--skill-ink) 11%, var(--elevated)); color: var(--skill-ink); }

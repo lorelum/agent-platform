@@ -1,8 +1,8 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "AgentPlatform IPC 契约（Go 编排面 ↔ TS 运维 runtime）",
-  "protocolVersion": 3,
-  "description": "NDJSON JSON-RPC v3: stdio local IPC without native agent spawn; TCP authenticated worker diagnostics and targeted Codex/OMP native configuration reload. Complete frames remain below 4MiB. hello protocolVersion must match exactly (no negotiation): mismatched versions fail with -32002 before business RPCs. CP and worker must be upgraded together. No CP session governance or shared daemon restart. Native history remains provider-owned.",
+  "protocolVersion": 4,
+  "description": "NDJSON JSON-RPC v4: stdio local IPC without native agent spawn; TCP authenticated worker diagnostics and targeted Codex/OMP native configuration reload. Complete frames remain below 4MiB. hello protocolVersion must match exactly (no negotiation): mismatched versions fail with -32002 before business RPCs. CP and worker must be upgraded together. Skills batches add directories and replace same-name directories without deleting other skills. No CP session governance or shared daemon restart. Native history remains provider-owned.",
   "type": "object",
   "oneOf": [
     {
@@ -100,7 +100,7 @@
             "required": ["directory", "action", "status"],
             "properties": {
               "directory": { "type": "string" },
-              "action": { "enum": ["replace", "remove"] },
+              "action": { "enum": ["replace"] },
               "status": { "enum": ["succeeded", "failed", "unknown"] },
               "reason": { "type": "string" }
             }
@@ -178,7 +178,6 @@
         },
         "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "skills: SHA256 of exact decompressed manifest bytes. instructions: SHA256 of exact UTF-8 content bytes." },
         "initializationId": { "type": "string", "pattern": "^init-[0-9a-f]{24}$" },
-        "remove": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$" } },
         "reload": { "type": "boolean", "description": "Explicit public Paseo Reload of eligible top-level sessions: skills targets all installed agents; instructions targets only the specified agent. No catalog model confirmation, shared process restart, turn replay or automatic retry." },
         "protocolVersion": { "type": "integer", "description": "hello 兼容性检查（严格相等）" },
         "token": { "type": "string", "description": "IPC token（仅 tcp 首帧 hello 携带；值不落日志/测试/文档——密钥红线）" },

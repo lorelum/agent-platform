@@ -31,7 +31,7 @@ Paseo/原生客户端拥有 thread/turn/session；CP 不建立会话真源，不
 | --- | --- | --- |
 | `internal/environment` | 常驻生命周期、固定组合、算力、资源角色/UID/身份、wake/adopt/恢复、唯一资源 reconciler 与环境操作锁 | 模板、账号、Skill 导入、指令和原生配置解释 |
 | `internal/assembly/agentconfig` | Codex 来源/绑定及加载事实；OMP 模板、脱敏登记、实例快照与应用事实 | 生命周期、程序组合升级；两种原生格式不能统一为模型/角色 schema |
-| `internal/assembly/skills` | 内容/模板、导入选择、固定输入、覆盖/移除责任、首次派发及回执 | 隐式同步或从当前文件推断未知操作已完成 |
+| `internal/assembly/skills` | 内容/模板、导入选择、固定输入、分批覆盖与累计写入责任、首次派发及回执 | 隐式同步、跨批删除或从当前文件推断未知操作已完成 |
 | `internal/assembly/instructions` | 命名文本、原生目标预览、覆盖/清除与操作事实 | 项目指令、继承拼接、统一系统提示词 |
 | `internal/assembly/connections` | GitHub 命名连接、稳定账号、OAuth 授权尝试与共享引用/删除政策 | 原生账号登录库、Secret 实际存取或新的 IPC |
 | `internal/controlplane` | 创建时校验 Responses 生效上游与 Codex profile、必选 GitHub 连接并原子固定首次输入；显式整组更新及必要配置准备；资源就绪后首次装配 | 已创建环境的 GitHub 连接切换/断开、全局 Manager、第二个 reconciler 或装配状态机 |

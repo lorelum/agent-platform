@@ -15,11 +15,10 @@ type SkillsInspection struct {
 	Receipt   *SkillReceipt `json:"receipt"`
 }
 type SkillsRequest struct {
-	Package          string   `json:"package"`
-	Digest           string   `json:"digest"`
-	Remove           []string `json:"remove"`
-	Reload           bool     `json:"reload"`
-	InitializationID string   `json:"initializationId,omitempty"`
+	Package          string `json:"package"`
+	Digest           string `json:"digest"`
+	Reload           bool   `json:"reload"`
+	InitializationID string `json:"initializationId,omitempty"`
 }
 type SkillsResult struct {
 	Items   []SkillOutcome  `json:"items"`

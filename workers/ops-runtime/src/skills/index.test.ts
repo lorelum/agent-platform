@@ -34,9 +34,9 @@ function connection(server: IpcServer) {
   },
  };
 }
-function packet(files = [{ path: 'SKILL.md', mode: 420, data: Buffer.from('original').toString('base64') }, { path: 'references/helper', mode: 420, data: Buffer.from('helper-bytes').toString('base64') }]) {
- const raw = Buffer.from(JSON.stringify([{ directory: 'demo', files }]));
- return { package: gzipSync(raw).toString('base64'), digest: createHash('sha256').update(raw).digest('hex'), remove: [], reload: false };
+function packet(files = [{ path: 'SKILL.md', mode: 420, data: Buffer.from('original').toString('base64') }, { path: 'references/helper', mode: 420, data: Buffer.from('helper-bytes').toString('base64') }], directories = ['demo']) {
+ const raw = Buffer.from(JSON.stringify(directories.map((directory) => ({ directory, files }))));
+ return { package: gzipSync(raw).toString('base64'), digest: createHash('sha256').update(raw).digest('hex'), reload: false };
 }
 async function layout() {
  const scratch = await mkdtemp(join(tmpdir(), 'ap-skills-334-'));
@@ -48,7 +48,7 @@ async function layout() {
  return { scratch, root, deps, server, reloads };
 }
 const linux = { skip: process.platform !== 'linux' ? 'Requires Linux directory fsync and native symlink layout; exercised in isolated Linux container.' : false };
-test('lost response retains actual write; new connection rejects overlap until old handler finishes; exact removal preserves unrelated content', linux, async (t) => {
+test('lost response retains actual write; new connection rejects overlap until old handler finishes', linux, async (t) => {
  const f = await layout(); t.after(() => rm(f.scratch, { recursive: true, force: true }));
  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
  f.deps.beforeWrite = async () => { entered.resolve(); await release.promise; };
@@ -58,17 +58,13 @@ test('lost response retains actual write; new connection rejects overlap until o
  old.input.write(JSON.stringify({ id: 1, method: 'skills/apply', params: packet() }) + '\n');
  await entered.promise; old.close();
  const current = connection(f.server); t.after(() => current.close());
- const rejected = await current.call('skills/apply', { ...packet(), remove: ['other'] });
+ const rejected = await current.call('skills/apply', packet());
  assert.ok(rejected.error && JSON.stringify(rejected.error).includes('skills-busy'));
  release.resolve();
  let finished = false;
  for (let i = 0; i < 1000; i++) { const state = await current.call('skills/inspect'); if (JSON.stringify(state.result).includes('"busy":false')) { finished = true; break; } await setImmediate(); }
  assert.ok(finished, 'old filesystem handler never released its guard');
  assert.equal(await readFile(join(f.root, 'skills', 'demo', 'references', 'helper'), 'utf8'), 'helper-bytes');
- const raw = Buffer.from('[]');
- const removed = await current.call('skills/apply', { package: gzipSync(raw).toString('base64'), digest: createHash('sha256').update(raw).digest('hex'), remove: ['demo'], reload: false });
- assert.match(JSON.stringify(removed.result), /"action":"remove","status":"succeeded"/);
- await assert.rejects(readFile(join(f.root, 'skills', 'demo', 'SKILL.md')), { code: 'ENOENT' });
  assert.equal(await readFile(join(f.root, 'skills', 'unrelated', 'keep'), 'utf8'), 'keep');
  assert.deepEqual(f.reloads, []);
 });
@@ -85,6 +81,20 @@ test('initial completion receipt never overwrites later Pod modifications; repla
  assert.equal(await readFile(join(f.root, 'skills', 'demo', 'SKILL.md'), 'utf8'), 'original');
  await assert.rejects(readFile(join(f.root, 'skills', 'demo', 'local-only')), { code: 'ENOENT' }); assert.deepEqual(f.reloads, ['codex', 'omp']);
 });
+test('successive batches preserve other skills and replace same-name directories completely', linux, async (t) => {
+ const f = await layout(); t.after(() => rm(f.scratch, { recursive: true, force: true })); registerSkillsOperations(f.server, f.deps);
+ const client = connection(f.server); t.after(() => client.close());
+ await mkdir(join(f.root, 'skills', 'local')); await writeFile(join(f.root, 'skills', 'local', 'SKILL.md'), 'user-installed');
+ const first = await client.call('skills/apply', packet(undefined, ['foo', 'bar'])); assert.equal(first.error, undefined);
+ await writeFile(join(f.root, 'skills', 'bar', 'local-only'), 'extra');
+ const second = await client.call('skills/apply', packet([{ path: 'SKILL.md', mode: 420, data: Buffer.from('updated').toString('base64') }], ['bar', 'baz']));
+ assert.equal(second.error, undefined);
+ assert.equal(await readFile(join(f.root, 'skills', 'foo', 'references', 'helper'), 'utf8'), 'helper-bytes');
+ assert.equal(await readFile(join(f.root, 'skills', 'local', 'SKILL.md'), 'utf8'), 'user-installed');
+ for (const directory of ['bar', 'baz']) assert.equal(await readFile(join(f.root, 'skills', directory, 'SKILL.md'), 'utf8'), 'updated');
+ await assert.rejects(readFile(join(f.root, 'skills', 'bar', 'local-only')), { code: 'ENOENT' });
+ await assert.rejects(readFile(join(f.root, 'skills', 'bar', 'references', 'helper')), { code: 'ENOENT' });
+});
 test('unsafe manifest rejected before existing target is touched', linux, async (t) => {
  const f = await layout(); t.after(() => rm(f.scratch, { recursive: true, force: true })); registerSkillsOperations(f.server, f.deps);
  const client = connection(f.server); t.after(() => client.close());
@@ -94,16 +104,16 @@ test('unsafe manifest rejected before existing target is touched', linux, async 
 });
 test('partial filesystem failure preserves per-directory outcomes and never writes a complete initialization receipt', { skip: process.platform !== 'linux' || process.getuid?.() === 0 ? 'Requires non-root Linux permission fault; run the image test as UID 65534.' : false }, async (t) => {
  const f = await layout(), blocked = join(f.root, 'skills', 'blocked');
- await mkdir(blocked); await writeFile(join(blocked, 'keep'), 'not-removed'); await chmod(blocked, 0);
+ await mkdir(blocked); await writeFile(join(blocked, 'keep'), 'not-replaced'); await chmod(blocked, 0);
  t.after(async () => { await chmod(blocked, 0o700); await rm(f.scratch, { recursive: true, force: true }); });
  registerSkillsOperations(f.server, f.deps);
  const client = connection(f.server); t.after(() => client.close());
- const response = await client.call('skills/apply', { ...packet(), remove: ['blocked'], initializationId: 'init-000000000000000000000002' });
+ const response = await client.call('skills/apply', { ...packet(undefined, ['demo', 'blocked']), initializationId: 'init-000000000000000000000002' });
  assert.ok(frame(response.result)); assert.ok(Array.isArray(response.result.items));
- assert.deepEqual(response.result.items.map((item: unknown) => { assert.ok(frame(item)); return [item.directory, item.action, item.status]; }), [['demo', 'replace', 'succeeded'], ['blocked', 'remove', 'failed']]);
+ assert.deepEqual(response.result.items.map((item: unknown) => { assert.ok(frame(item)); return [item.directory, item.action, item.status]; }), [['demo', 'replace', 'succeeded'], ['blocked', 'replace', 'failed']]);
  assert.equal(await readFile(join(f.root, 'skills', 'demo', 'references', 'helper'), 'utf8'), 'helper-bytes');
  await assert.rejects(readFile(join(f.root, 'initialization.json')), { code: 'ENOENT' });
- await chmod(blocked, 0o700); assert.equal(await readFile(join(blocked, 'keep'), 'utf8'), 'not-removed');
+ await chmod(blocked, 0o700); assert.equal(await readFile(join(blocked, 'keep'), 'utf8'), 'not-replaced');
 });
 test('skills reuse pagination and scope recheck without touching catalog model confirmation', async () => {
  const f = reloadFixture('codex');

@@ -11,7 +11,7 @@ import { reloadSessions } from '../paseo/reload.js';
 type File = { path: string; mode: number; data: string };
 type Content = { directory: string; files: File[] };
 type Receipt = { id: string; digest: string };
-type Item = { directory: string; action: 'replace' | 'remove'; status: 'succeeded' | 'failed' | 'unknown'; reason?: string };
+type Item = { directory: string; action: 'replace'; status: 'succeeded' | 'failed' | 'unknown'; reason?: string };
 export type SkillsDeps = {
  root: string;
  nativePath: string;
@@ -109,11 +109,10 @@ export function registerSkillsOperations(server: IpcServer, deps?: SkillsDeps): 
   if (busy) throw new Error('skills-busy; retry explicitly');
   busy = true;
   try {
-   const { digest, initializationId, remove, reload } = params;
-   if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest) || typeof reload !== 'boolean' || !Array.isArray(remove) || !remove.every((name) => typeof name === 'string' && directoryPattern.test(name)) || new Set(remove).size !== remove.length ||
+   const { digest, initializationId, reload } = params;
+   if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest) || typeof reload !== 'boolean' ||
     (initializationId !== undefined && (typeof initializationId !== 'string' || !/^init-[0-9a-f]{24}$/.test(initializationId)))) throw new Error('invalid-skills-request');
    const contents = unpack(params.package, digest);
-   if (contents.some((content) => remove.includes(content.directory))) throw new Error('skills-scope-mismatch');
    const current = await inspect(operations);
    if (initializationId && current.receipt) {
     if (current.receipt.id !== initializationId || current.receipt.digest !== digest) throw new Error('initialization-receipt-conflict');
@@ -146,11 +145,6 @@ export function registerSkillsOperations(server: IpcServer, deps?: SkillsDeps): 
      item.status = 'succeeded';
     } catch { item.reason = 'replace-failed'; }
     finally { if (staging) { try { await rm(staging, { recursive: true, force: true }); } catch { item.reason = 'replace-and-staging-cleanup-failed'; } } }
-   }
-   for (const directory of remove) {
-    const item: Item = { directory, action: 'remove', status: 'failed' }; items.push(item);
-    try { await rm(join(operations.root, 'skills', directory), { recursive: true, force: true }); await syncDirectory(join(operations.root, 'skills')); item.status = 'succeeded'; }
-    catch { item.reason = 'remove-failed'; }
    }
    let receipt: Receipt | null = null;
    if (initializationId && items.every((item) => item.status === 'succeeded')) {
