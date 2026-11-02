@@ -1,8 +1,8 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "AgentPlatform IPC 契约（Go 编排面 ↔ TS 运维 runtime）",
-  "protocolVersion": 3,
-  "description": "NDJSON JSON-RPC v3: stdio local IPC without native agent spawn; TCP authenticated worker diagnostics and targeted Codex/OMP native configuration reload. Complete frames remain below 4MiB. hello protocolVersion must match exactly (no negotiation): mismatched versions fail with -32002 before business RPCs. CP and worker must be upgraded together. No CP session governance or shared daemon restart. Native history remains provider-owned.",
+  "protocolVersion": 4,
+  "description": "NDJSON JSON-RPC v4: stdio local IPC without native agent spawn; TCP authenticated worker diagnostics and targeted Codex/OMP native configuration reload. Complete frames remain below 4MiB. hello protocolVersion must match exactly (no negotiation): mismatched versions fail with -32002 before business RPCs. CP and worker must be upgraded together. Skills batches add directories and replace same-name directories without deleting other skills. No CP session governance or shared daemon restart. Native history remains provider-owned.",
   "type": "object",
   "oneOf": [
     {
@@ -13,7 +13,7 @@
         "id": { "type": "integer" },
         "method": {
           "type": "string",
-          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/apply", "instructions/inspect", "instructions/apply", "mcp/inspect", "mcp/apply"],
+          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/inventory", "skills/apply", "instructions/inspect", "instructions/apply", "mcp/inspect", "mcp/apply"],
           "description": "Worker diagnostics and provider-specific configuration application only; no session governance or shared daemon restart. Results report independent file, discovery, directory and native reload observations, not inference availability."
         },
         "params": { "$ref": "#/definitions/params" }
@@ -87,19 +87,18 @@
       }
     },
     "instructionsResult": {
-      "description": "Exact native user AGENTS.md replacement or explicit clear only. No project/override/other agent changes. File durability, optional targeted public Paseo Reload and adoption are independent. Complete initialization receipt prevents replay over local edits; missing receipt after dispatch remains unknown.",
+      "description": "Exact native user AGENTS.md replacement or explicit clear only. No project/override/other agent changes. Only a compact Reload completion summary is returned; no session history or adoption claim. Complete initialization receipt prevents replay over local edits; missing receipt after dispatch remains unknown.",
       "type": "object",
-      "required": ["file", "adoption"],
+      "required": ["file"],
       "properties": {
         "file": { "enum": ["succeeded", "failed", "unknown"] },
         "reason": { "type": "string" },
-        "native": { "type": "object", "description": "Target agent's public Paseo ReloadResult. Oversize or unavailable results are explicitly unconfirmed, never silently truncated." },
-        "adoption": { "enum": ["unknown"] },
+        "reloadStatus": { "enum": ["completed", "partial", "unknown"], "description": "Present when Reload was requested and attempted. Success requires every relevant native outcome to succeed." },
         "receipt": { "type": ["object", "null"], "required": ["id", "digest"], "properties": { "id": { "type": "string" }, "digest": { "type": "string" } } }
       }
     },
     "skillsInspection": {
-      "description": "Read-only actual writable layout, installed providers and complete initialization receipt. No arbitrary paths. busy survives connection eviction.",
+      "description": "Read-only actual writable layout, installed providers and complete initialization receipt. Does not scan Skill contents: unrelated directory or link errors must not block writes or receipt recovery. No arbitrary paths. busy survives connection eviction.",
       "type": "object",
       "required": ["busy", "providers", "receipt"],
       "properties": {
@@ -112,10 +111,18 @@
         }
       }
     },
-    "skillsResult": {
-      "description": "Whole-directory replacements and exact removals only. Per-item failures remain cleanup responsibility. Native reload ACK is not skill adoption; zero-turn reload failures are preserved. oversized native results explicitly report incomplete, never silently truncate. Complete initialization receipt is durable before response.",
+    "skillsInventory": {
+      "description": "skills/inventory validates the same layout, mount and receipt before listing all immediate Skill directories containing SKILL.md regardless of platform ownership. Valid directory links are included. Missing/non-directory entries are skipped; other scan errors fail explicitly, never return a fabricated empty list. Inventory is not a prerequisite for apply or initialization recovery.",
       "type": "object",
-      "required": ["items", "native", "receipt"],
+      "required": ["skills"],
+      "properties": {
+        "skills": { "type": "array", "items": { "type": "string" }, "uniqueItems": true }
+      }
+    },
+    "skillsResult": {
+      "description": "Batch additions and whole-directory replacements; other directories are retained. Compact Reload summary preserves any partial failure or unknown outcome without returning session tables. Complete initialization receipt is durable before response.",
+      "type": "object",
+      "required": ["items", "receipt"],
       "properties": {
         "items": {
           "type": "array",
@@ -124,13 +131,13 @@
             "required": ["directory", "action", "status"],
             "properties": {
               "directory": { "type": "string" },
-              "action": { "enum": ["replace", "remove"] },
+              "action": { "enum": ["replace"] },
               "status": { "enum": ["succeeded", "failed", "unknown"] },
               "reason": { "type": "string" }
             }
           }
         },
-        "native": { "type": "object" },
+        "reloadStatus": { "enum": ["completed", "partial", "unknown"] },
         "receipt": { "$ref": "#/definitions/skillsInspection/properties/receipt" }
       }
     },
@@ -203,7 +210,6 @@
         },
         "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "skills: exact decompressed manifest. instructions: exact UTF-8 bytes. mcp/apply: exact accepted instance Secret snapshot; no sensitive input in RPC." },
         "initializationId": { "type": "string", "pattern": "^init-[0-9a-f]{24}$" },
-        "remove": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$" } },
         "reload": { "type": "boolean", "description": "Explicit public Paseo Reload of eligible top-level sessions: skills targets all installed agents; instructions targets only the specified agent. No catalog model confirmation, shared process restart, turn replay or automatic retry." },
         "protocolVersion": { "type": "integer", "description": "hello 兼容性检查（严格相等）" },
         "token": { "type": "string", "description": "IPC token（仅 tcp 首帧 hello 携带；值不落日志/测试/文档——密钥红线）" },

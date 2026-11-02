@@ -268,13 +268,14 @@ export default function Instructions() {
 
 function InjectDialog({ instruction, onClose }: { instruction: Schemas['Instruction']; onClose: () => void }) {
   const [selected, setSelected] = useState('');
+  const [busy, setBusy] = useState(false);
   const environments = useQuery({ queryKey: ['containers', 'instruction-injection-targets'], queryFn: listAllContainers });
   const targets = (environments.data ?? []).filter((item) => item.status === 'running' && item.agents?.includes(instruction.agent));
   const target = targets.find((item) => item.id === selected);
-  return <Dialog title={`注入用户指令 · ${instruction.name}`} onDismiss={onClose} wide className="skill-inject-dialog"><div className="stack">
-    <label className="form-field"><span>目标环境</span><SelectMenu ariaLabel="选择目标环境" value={selected} onChange={setSelected} placeholder="选择环境" searchable options={targets.map((item) => ({ value: item.id, label: item.name, triggerLabel: item.name, searchText: `${item.name} ${item.id}` }))} /></label>
+  return <Dialog title={`注入用户指令 · ${instruction.name}`} onDismiss={onClose} dismissDisabled={busy} wide className="skill-inject-dialog"><div className="stack">
+    <label className="form-field"><span>目标环境</span><SelectMenu ariaLabel="选择目标环境" value={selected} onChange={setSelected} disabled={busy} placeholder="选择环境" searchable options={targets.map((item) => ({ value: item.id, label: item.name, triggerLabel: item.name, searchText: `${item.name} ${item.id}` }))} /></label>
     <ErrorBanner error={environments.error} />
     {environments.isPending ? <Loading /> : environments.isSuccess && !targets.length ? <p className="muted">暂无安装 {instruction.agent === 'omp' ? 'OMP' : 'Codex'} 的运行中环境</p> : null}
-    {target ? <InstructionsPanel key={target.id} id={target.id} running agents={target.agents ?? []} lockedInstruction={instruction} /> : null}
+    <InstructionsPanel key={selected} id={selected} running={!!target} agents={target?.agents ?? []} lockedInstruction={instruction} onBusyChange={setBusy} onCancel={onClose} />
   </div></Dialog>;
 }

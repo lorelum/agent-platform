@@ -140,7 +140,7 @@ export interface paths {
         };
         get: operations["getWorkerInstructions"];
         put?: never;
-        /** @description 必须重新验证确认摘要，绑定目标、确定内容、环境revision与实际原生布局。完整覆盖本地修改； clear显式删除对应用户文件，空content写空文件不等于删除。不改项目、另一agent、skills或其他来源。 受理固定内容，超时未知不重放。reload仅目标agent未归档顶层会话，沿用排除internal/background/子会话； 不重启共享Paseo/Pod、不发送消息、不续跑。文件、逐会话Reload、采用分别报告。 */
+        /** @description 必须重新验证确认摘要，绑定目标、确定内容、环境revision与实际原生布局。完整覆盖本地修改； clear显式删除对应用户文件，空content写空文件不等于删除。不改项目、另一agent、skills或其他来源。 受理固定内容，超时未知不重放。reload仅目标agent未归档顶层会话，沿用排除internal/background/子会话； 不重启共享Paseo/Pod、不发送消息、不续跑。当前操作摘要合并文件与请求的Reload结果，不证明原生实际采用。 */
         post: operations["applyWorkerInstruction"];
         delete?: never;
         options?: never;
@@ -375,6 +375,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/containers/{containerId}/skills/inventory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        /** @description 读取运行中 worker 实际共享 Skill 目录，列出含 SKILL.md 的所有直接子目录名称，包含用户自行安装的 Skill；读取失败不返回伪造空列表。 */
+        get: operations["getWorkerSkillInventory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/containers/{containerId}/skills": {
         parameters: {
             query?: never;
@@ -386,7 +405,7 @@ export interface paths {
         };
         get: operations["getWorkerSkills"];
         put?: never;
-        /** @description running且实际skills/inspect布局可用才受理。确认后整目录覆盖含同名非托管项及本地修改； 仅移除原托管或可能生效而本次未选目录。变化返回409要求重新确认。 受理固定内容，发IPC前登记准确责任。超时/断线unknown，不自动重发。 reload=true会中断已安装Codex/OMP未归档顶层会话，排除internal/background/parent-labelled； 不重启Paseo/Pod、不续跑；文件、Reload回执和实际采用分别表达。 */
+        /** @description running且实际skills/inspect布局可用才受理。本批新增不同名目录，同名目录整体替换，覆盖本地修改及额外文件； 其他目录一律保留，包括此前注入但已从模板移除或改名的旧目录。变化返回409要求重新确认。 受理固定内容，发IPC前累计登记准确责任，同名更新不重复登记。超时/断线unknown，不自动重发。 reload=true会中断已安装Codex/OMP未归档顶层会话，排除internal/background/parent-labelled； 不重启Paseo/Pod、不续跑；当前操作摘要合并文件与请求的Reload结果，不证明原生实际采用。 */
         post: operations["applyWorkerSkills"];
         delete?: never;
         options?: never;
@@ -1380,43 +1399,51 @@ export interface components {
             /** @description 应用时必填对应preview摘要 */
             confirmation?: string;
         };
-        InstructionPreview: components["schemas"]["InstructionApplyRequest"] & {
-            snapshot?: components["schemas"]["Instruction"];
+        InstructionPreview: {
+            /** @enum {string} */
+            agent: "codex" | "omp";
+            configId: string;
             path: string;
-            revision: number;
-            layout: string;
-            warning: string;
+            snapshot: {
+                name: string;
+                content: string;
+            };
             confirmation: string;
         };
-        InstructionOperation: {
-            id: string;
+        InjectionConfirmation: {
+            confirmation: string;
+        };
+        InstructionConfirmation: components["schemas"]["InjectionConfirmation"] & {
             /** @enum {string} */
             agent: "codex" | "omp";
-            digest: string;
             clear: boolean;
             reload: boolean;
-            /** @enum {string} */
-            status: "accepted" | "dispatched" | "completed" | "failed" | "unknown";
-            /** @enum {string} */
-            file: "succeeded" | "failed" | "unknown";
-            reason?: string;
-            /** @description 公共Paseo逐会话Reload回执；不等于原生采用 */
-            native?: {
-                [key: string]: unknown;
-            };
+            /** @description 仅显式清除确认返回 */
+            path?: string;
+            /** @description 仅显式清除确认返回 */
+            warning?: string;
+        };
+        InjectionOperation: {
+            id: string;
             /**
-             * @description 文件和Reload无法证明加载到原生上下文；须单独验证
+             * @description completed仅在文件与请求的Reload均已确认时返回
              * @enum {string}
              */
-            adoption: "unknown";
+            status: "accepted" | "dispatched" | "completed" | "failed" | "partial" | "unknown";
+            reason?: string;
         };
-        WorkerInstruction: {
-            revision: number;
+        WorkerInstructionState: components["schemas"]["InjectionOperation"] & {
             /** @enum {string} */
             agent: "codex" | "omp";
-            initial: boolean;
-            snapshot?: components["schemas"]["Instruction"];
-            operation: components["schemas"]["InstructionOperation"];
+            /** @description 仅有已记录名称且尚未确认清除的指令返回；成功要求文件与请求的 Reload 均已确认，部分失败归为失败；不证明原生采用，不返回会话详情。 */
+            instruction?: {
+                name: string;
+                /** @enum {string} */
+                status: "accepted" | "dispatched" | "succeeded" | "failed" | "unknown";
+            };
+        };
+        WorkerInstructions: {
+            items: components["schemas"]["WorkerInstructionState"][];
         };
         SkillFile: {
             path: string;
@@ -1489,23 +1516,8 @@ export interface components {
             revision: number;
             members: string[];
         };
-        SkillSnapshot: {
-            templateId: string;
-            templateRevision: number;
-            digest: string;
-            members: {
-                id: string;
-                directory: string;
-                revision: number;
-                digest: string;
-            }[];
-        };
         SkillsPreview: {
-            snapshot: components["schemas"]["SkillSnapshot"];
-            revision: number;
             replace: string[];
-            remove: string[];
-            reload: boolean;
             confirmation: string;
         };
         SkillsApplyRequest: {
@@ -1514,38 +1526,8 @@ export interface components {
             /** @description 注入必填对应预览摘要 */
             confirmation?: string;
         };
-        SkillsOperation: {
-            id: string;
-            digest: string;
-            /** @enum {string} */
-            status: "accepted" | "dispatched" | "completed" | "partial" | "unknown";
-            reload: boolean;
-            reason?: string;
-            items: {
-                directory: string;
-                /** @enum {string} */
-                action: "replace" | "remove";
-                /** @enum {string} */
-                status: "succeeded" | "failed" | "unknown";
-                reason?: string;
-            }[];
-            /** @description provider逐项Reload结果；incomplete表示回执超过帧而不能确认全量结果 */
-            native?: {
-                [key: string]: components["schemas"]["CatalogOutcome"] | {
-                    [key: string]: unknown;
-                } | boolean | string;
-            };
-        };
         WorkerSkills: {
-            revision: number;
-            directories: string[];
-            operation?: components["schemas"]["SkillsOperation"];
-            initial?: {
-                id: string;
-                snapshot: components["schemas"]["SkillSnapshot"];
-                /** @enum {string} */
-                status: "accepted" | "dispatched" | "completed" | "failed" | "unknown" | "superseded";
-            };
+            operation: components["schemas"]["InjectionOperation"] | null;
         };
         ErrorResponse: {
             error: components["schemas"]["Error"];
@@ -2641,15 +2623,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 资源状态与首次装配状态独立；未知不自动重放 */
+            /** @description 各 agent 当前指令名称与文件注入状态，以及供本次操作 ID 匹配的结果摘要；不返回正文或会话详情 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["WorkerInstruction"][];
-                    };
+                    "application/json": components["schemas"]["WorkerInstructions"];
                 };
             };
             default: components["responses"]["Internal"];
@@ -2676,7 +2656,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InstructionOperation"];
+                    "application/json": components["schemas"]["InjectionOperation"];
                 };
             };
             default: components["responses"]["Internal"];
@@ -2704,7 +2684,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InstructionPreview"];
+                    "application/json": components["schemas"]["InstructionConfirmation"];
                 };
             };
             default: components["responses"]["Internal"];
@@ -3110,13 +3090,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description 准确覆盖/移除范围与内容确认摘要；不扫描Pod差异 */
+            /** @description 本批确定内容与布局的确认摘要；不返回目录长清单或扫描Pod差异 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SkillsPreview"];
+                    "application/json": components["schemas"]["InjectionConfirmation"];
                 };
             };
             /** @description skills 内容或请求超过大小/文件数量限额，错误码 SKILLS_LIMIT_EXCEEDED */
@@ -3126,6 +3106,31 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    getWorkerSkillInventory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 实际已有 Skill 名称 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: string[];
+                    };
                 };
             };
             default: components["responses"]["Internal"];
@@ -3142,7 +3147,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 最近操作、准确清理责任与首次初始化；不返回初始化内容包 */
+            /** @description 当前操作结果摘要；调用方须匹配本次受理ID，不返回历史详情或初始化快照 */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -3175,7 +3180,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SkillsOperation"];
+                    "application/json": components["schemas"]["InjectionOperation"];
                 };
             };
             /** @description skills 内容或请求超过大小/文件数量限额，错误码 SKILLS_LIMIT_EXCEEDED */

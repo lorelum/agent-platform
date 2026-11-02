@@ -77,7 +77,7 @@ async function apply() {
     assert.equal(frame.id, id); assert.equal(frame.error, undefined); return frame.result;
   };
   try {
-    await rpc(1, 'hello', { protocolVersion: 3, token: await readFile(process.env.IPC_TOKEN_FILE, 'utf8') });
+    await rpc(1, 'hello', { protocolVersion: 4, token: await readFile(process.env.IPC_TOKEN_FILE, 'utf8') });
     return await rpc(2, 'agent/refresh-codex-catalog', { catalogSHA256: createHash('sha256').update(await readFile(catalogPath)).digest('hex') });
   } finally { socket.destroy(); }
 }

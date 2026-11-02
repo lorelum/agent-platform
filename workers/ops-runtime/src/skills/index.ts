@@ -1,17 +1,16 @@
 import { createHash } from 'node:crypto';
-import { lstat, stat, readFile, readlink, mkdir, mkdtemp, open, rename, rm } from 'node:fs/promises';
+import { lstat, stat, readdir, readFile, readlink, mkdir, mkdtemp, open, rename, rm } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import type { IpcServer } from '../ipc/index.js';
-import { MAX_FRAME_BYTES } from '../ipc/index.js';
 import { connectLocalPaseo } from '../paseo/client.js';
-import type { NativeReloadDeps, ReloadResult } from '../paseo/reload.js';
-import { reloadSessions } from '../paseo/reload.js';
+import type { NativeReloadDeps, ReloadResult, ReloadStatus } from '../paseo/reload.js';
+import { reloadSessions, summarizeReload } from '../paseo/reload.js';
 
 type File = { path: string; mode: number; data: string };
 type Content = { directory: string; files: File[] };
 type Receipt = { id: string; digest: string };
-type Item = { directory: string; action: 'replace' | 'remove'; status: 'succeeded' | 'failed' | 'unknown'; reason?: string };
+type Item = { directory: string; action: 'replace'; status: 'succeeded' | 'failed' | 'unknown'; reason?: string };
 export type SkillsDeps = {
  root: string;
  nativePath: string;
@@ -52,6 +51,18 @@ async function inspect(deps: SkillsDeps): Promise<{ providers: ('codex' | 'omp')
   if (!record(error) || error.code !== 'ENOENT') throw new Error('initialization-receipt-unavailable');
  }
  return { providers: await deps.providers(), receipt };
+}
+async function inventory(root: string): Promise<string[]> {
+ const names: string[] = [];
+ for (const entry of await readdir(join(root, 'skills'), { withFileTypes: true })) {
+  if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+  try {
+   if ((await stat(join(root, 'skills', entry.name, 'SKILL.md'))).isFile()) names.push(entry.name);
+  } catch (error) {
+   if (!record(error) || error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+  }
+ }
+ return names.sort();
 }
 function unpack(encoded: unknown, digest: string): Content[] {
  if (typeof encoded !== 'string' || encoded.length > Math.ceil(2 * 1024 * 1024 / 3) * 4 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) throw new Error('invalid-skills-package');
@@ -105,19 +116,22 @@ export function registerSkillsOperations(server: IpcServer, deps?: SkillsDeps): 
  const operations = deps;
  let busy = false;
  server.on('skills/inspect', async () => ({ ...await inspect(operations), busy }));
+ server.on('skills/inventory', async () => {
+  await inspect(operations);
+  return { skills: await inventory(operations.root) };
+ });
  server.on('skills/apply', async (params) => {
   if (busy) throw new Error('skills-busy; retry explicitly');
   busy = true;
   try {
-   const { digest, initializationId, remove, reload } = params;
-   if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest) || typeof reload !== 'boolean' || !Array.isArray(remove) || !remove.every((name) => typeof name === 'string' && directoryPattern.test(name)) || new Set(remove).size !== remove.length ||
+   const { digest, initializationId, reload } = params;
+   if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest) || typeof reload !== 'boolean' ||
     (initializationId !== undefined && (typeof initializationId !== 'string' || !/^init-[0-9a-f]{24}$/.test(initializationId)))) throw new Error('invalid-skills-request');
    const contents = unpack(params.package, digest);
-   if (contents.some((content) => remove.includes(content.directory))) throw new Error('skills-scope-mismatch');
    const current = await inspect(operations);
    if (initializationId && current.receipt) {
     if (current.receipt.id !== initializationId || current.receipt.digest !== digest) throw new Error('initialization-receipt-conflict');
-    return { items: contents.map((content) => ({ directory: content.directory, action: 'replace', status: 'succeeded' })), native: {}, receipt: current.receipt };
+    return { items: contents.map((content) => ({ directory: content.directory, action: 'replace', status: 'succeeded' })), receipt: current.receipt };
    }
    await operations.beforeWrite?.();
    const items: Item[] = [];
@@ -147,11 +161,6 @@ export function registerSkillsOperations(server: IpcServer, deps?: SkillsDeps): 
     } catch { item.reason = 'replace-failed'; }
     finally { if (staging) { try { await rm(staging, { recursive: true, force: true }); } catch { item.reason = 'replace-and-staging-cleanup-failed'; } } }
    }
-   for (const directory of remove) {
-    const item: Item = { directory, action: 'remove', status: 'failed' }; items.push(item);
-    try { await rm(join(operations.root, 'skills', directory), { recursive: true, force: true }); await syncDirectory(join(operations.root, 'skills')); item.status = 'succeeded'; }
-    catch { item.reason = 'remove-failed'; }
-   }
    let receipt: Receipt | null = null;
    if (initializationId && items.every((item) => item.status === 'succeeded')) {
     receipt = { id: initializationId, digest };
@@ -161,15 +170,17 @@ export function registerSkillsOperations(server: IpcServer, deps?: SkillsDeps): 
      await rename(pending, join(operations.root, 'initialization.json')); await syncDirectory(operations.root);
     } catch { receipt = null; }
    }
-   const nativeResults: Partial<Record<'codex' | 'omp', ReloadResult>> = {};
-   if (reload) for (const provider of current.providers) nativeResults[provider] = await operations.reload(provider);
-   const result = { items, native: nativeResults, receipt };
-   if (Buffer.byteLength(JSON.stringify({ id: Number.MAX_SAFE_INTEGER, result })) >= MAX_FRAME_BYTES) {
-    const incomplete = { items, receipt, native: { incomplete: true, reason: 'reload-response-exceeds-frame; outcomes-unconfirmed' } };
-    if (Buffer.byteLength(JSON.stringify({ id: Number.MAX_SAFE_INTEGER, result: incomplete })) >= MAX_FRAME_BYTES) throw new Error('skills-result-exceeds-frame; outcomes-unconfirmed');
-    return incomplete;
+   let reloadStatus: ReloadStatus | undefined;
+   if (reload) {
+    reloadStatus = current.providers.length ? 'completed' : 'unknown';
+    for (const provider of current.providers) {
+     let status: ReloadStatus = 'unknown';
+     try { status = summarizeReload(await operations.reload(provider)); } catch { /* No replay after an unconfirmed native operation. */ }
+     if (status === 'partial' || reloadStatus === 'partial') reloadStatus = 'partial';
+     else if (status === 'unknown') reloadStatus = 'unknown';
+    }
    }
-   return result;
+   return { items, reloadStatus, receipt };
   } finally { busy = false; }
  });
 }

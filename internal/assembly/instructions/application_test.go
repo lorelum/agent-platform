@@ -174,7 +174,7 @@ func TestInitialInstructionPinsDeletedContentAndRecoversOnlyReceipt(t *testing.T
 			if receipt {
 				want = "completed"
 			}
-			if err != nil || state.Operation.Status != want || runtime.calls != 1 {
+			if err != nil || state.Operation.Status != want || state.Name != v.Name || runtime.calls != 1 {
 				t.Fatalf("recovery wrong: %+v calls=%d %v", state, runtime.calls, err)
 			}
 		})
@@ -240,5 +240,65 @@ func TestInstructionRejectsRevisionChangedDuringConfirmation(t *testing.T) {
 	state, err := store.GetContainerInstruction(ctx, "confirmation-race", "codex")
 	if err != nil || state.Revision != 0 || runtime.calls != 0 {
 		t.Fatalf("stale confirmation persisted or dispatched: %+v calls=%d %v", state, runtime.calls, err)
+	}
+}
+
+func TestInstructionNameSurvivesWriteAndFollowsReplacementAndClear(t *testing.T) {
+	ctx := context.Background()
+	store := openLifecycleStore(t)
+	seedSkillsWorker(t, store, "named-worker", nil)
+	app, slot, locks := newTestApplication(store)
+	failClear := false
+	slot.current = &instructionFaultRuntime{apply: func(req instructionApply) (instructionResult, error) {
+		if req.Clear && failClear {
+			return instructionResult{File: "failed"}, nil
+		}
+		return instructionResult{File: "succeeded"}, nil
+	}}
+	apply := func(req InstructionRequest) ContainerInstruction {
+		t.Helper()
+		preview, err := app.InstructionPreview(ctx, "named-worker", req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Confirmation = preview.Confirmation
+		if _, err := app.ApplyInstruction(ctx, "named-worker", req); err != nil {
+			t.Fatal(err)
+		}
+		unlock := locks.Lock("named-worker")
+		unlock()
+		state, err := store.GetContainerInstruction(ctx, "named-worker", "codex")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	profile, err := store.SaveInstruction(ctx, Instruction{ID: "named-profile", Name: "coding", Agent: "codex", Content: "rules"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"coding", "coding2"} {
+		if profile.Name != name {
+			profile.Name = name
+			profile, err = store.SaveInstruction(ctx, profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		state := apply(InstructionRequest{Agent: "codex", ConfigID: profile.ID})
+		if state.Name != name || state.Snapshot != nil || state.Operation.File != "succeeded" {
+			t.Fatalf("current name missing or old snapshot retained: %+v", state)
+		}
+	}
+	if err := store.DeleteInstruction(ctx, profile.ID); err != nil {
+		t.Fatal(err)
+	}
+	failClear = true
+	if state := apply(InstructionRequest{Agent: "codex", Clear: true}); state.Name != "coding2" || state.Operation.File != "failed" {
+		t.Fatalf("failed clear erased current identity: %+v", state)
+	}
+	failClear = false
+	if state := apply(InstructionRequest{Agent: "codex", Clear: true}); state.Name != "" || state.Operation.File != "succeeded" {
+		t.Fatalf("successful clear retained current identity: %+v", state)
 	}
 }

@@ -102,7 +102,7 @@ func TestPackLargeTemplatePreservesContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = ValidateSkillsFrame(SkillsRequest{Package: packed, Digest: digest, Remove: []string{}}); err != nil {
+	if err = ValidateSkillsFrame(SkillsRequest{Package: packed, Digest: digest}); err != nil {
 		t.Fatal(err)
 	}
 	compressed, err := base64.StdEncoding.DecodeString(packed)

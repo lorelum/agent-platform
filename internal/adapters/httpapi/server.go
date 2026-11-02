@@ -146,6 +146,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/skill-templates/{templateID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"PUT": s.handleSkillTemplate, "DELETE": s.handleSkillTemplate})))
 	s.mux.Handle("/v1/skill-templates/{templateID}/preview", s.requireAuth(methodHandler("POST", s.handleInitialSkillsPreview)))
 	s.mux.Handle("/v1/containers/{containerID}/skills", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleContainerSkills, "POST": s.handleContainerSkills})))
+	s.mux.Handle("/v1/containers/{containerID}/skills/inventory", s.requireAuth(methodHandler("GET", s.handleSkillsInventory)))
 	s.mux.Handle("/v1/containers/{containerID}/skills/{action}", s.requireAuth(methodHandler("POST", s.handleContainerSkills)))
 	s.mux.Handle("/v1/instructions", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleInstructions, "POST": s.handleInstructions})))
 	s.mux.Handle("/v1/instructions/{instructionID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleInstruction, "PUT": s.handleInstruction, "DELETE": s.handleInstruction})))

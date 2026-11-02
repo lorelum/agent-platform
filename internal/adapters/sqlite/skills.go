@@ -243,7 +243,7 @@ func saveContainerSkills(ctx context.Context, q queryer, id string, state skills
 	return err
 }
 
-// AcceptContainerSkills validates the exact preview and records cleanup responsibility before IPC.
+// AcceptContainerSkills validates the exact preview and records write responsibility before IPC.
 func (s *Store) AcceptContainerSkills(ctx context.Context, id string, expected, runtimeRevision int64, snapshot skills.SkillSnapshot, state skills.ContainerSkills) error {
 	err := s.withImmediateTx(ctx, func(tx queryer) error {
 		old, err := getContainerSkills(ctx, tx, id)

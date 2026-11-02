@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
+	"github.com/lorelum/agent-platform/internal/environment"
 	"math/rand/v2"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
@@ -61,11 +63,14 @@ func TestSkillsHTTPImportTemplateAndInitialConfirmation(t *testing.T) {
 	if response.Code != 200 {
 		t.Fatalf("initial preview: %d %s", response.Code, response.Body.String())
 	}
-	var initial skills.SkillsPreview
+	var initial struct {
+		Replace      []string `json:"replace"`
+		Confirmation string   `json:"confirmation"`
+	}
 	if err = json.Unmarshal(response.Body.Bytes(), &initial); err != nil {
 		t.Fatal(err)
 	}
-	if len(initial.Replace) != 1 || initial.Replace[0] != "demo" || len(initial.Snapshot.Members) != 1 || initial.Confirmation == "" {
+	if len(initial.Replace) != 1 || initial.Replace[0] != "demo" || initial.Confirmation == "" {
 		t.Fatalf("inaccurate initial confirmation: %+v", initial)
 	}
 	content, err := fixtureStore(server).GetSkill(context.Background(), imported.Items[0].ID)
@@ -118,7 +123,7 @@ func TestSkillsLimitErrorsStayDistinctFromContainerQuota(t *testing.T) {
 		"expanded":    skills.ValidateFiles(files),
 		"compressed":  compressedErr,
 		"archive":     archiveErr,
-		"frame":       skills.ValidateSkillsFrame(skills.SkillsRequest{Remove: []string{strings.Repeat("x", 4<<20)}}),
+		"frame":       skills.ValidateSkillsFrame(skills.SkillsRequest{Package: strings.Repeat("x", 4<<20)}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if !errors.Is(err, skills.ErrLimit) || errors.Is(err, apperr.ErrLimit) {
@@ -133,5 +138,59 @@ func TestSkillsLimitErrorsStayDistinctFromContainerQuota(t *testing.T) {
 				t.Fatalf("limit detail lost: %s", message)
 			}
 		})
+	}
+}
+
+type historicalSkillsRuntime struct{ calls int }
+
+func (r *historicalSkillsRuntime) Call(context.Context, string, string, any) (json.RawMessage, error) {
+	r.calls++
+	return nil, errors.New("historical operation must not call worker")
+}
+
+func TestSkillsHistoricalRemoveReceipt(t *testing.T) {
+	ctx := context.Background()
+	const token = "historical-skills-test"
+	server := newTestServer(t, token)
+	store := fixtureStore(server)
+	setHTTPTestCreator(server, newHTTPTestCreator(store, nil, nil, nil, server.cfg, server.logger))
+	if err := registerHTTPFixtureContainer(store, ctx, &environment.Container{ID: "historical", Name: "historical", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveSkillTemplate(ctx, skills.SkillTemplate{ID: "empty", Name: "empty", Members: []string{}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := skills.New(store).Resolve(ctx, "empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := skills.ContainerSkills{Directories: []string{"old"}, Operation: &skills.SkillOperation{
+		ID: "legacy", Digest: snapshot.Digest, Status: "dispatched", Items: []skills.SkillOutcome{{Directory: "old", Action: "remove", Status: "unknown"}},
+	}}
+	if err = store.AcceptContainerSkills(ctx, "historical", 0, 0, snapshot, state); err != nil {
+		t.Fatal(err)
+	}
+	runtime := &historicalSkillsRuntime{}
+	setHTTPRuntime(server, runtime)
+	server.skillsApp.CheckInitialSkills(ctx, "historical")
+	response := doReq(t, server.Handler(), http.MethodGet, "/v1/containers/historical/skills", token)
+	body := response.Body.Bytes()
+	var summary struct {
+		Operation *injectionOperation `json:"operation"`
+	}
+	if err = json.Unmarshal(body, &summary); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusOK || summary.Operation == nil || summary.Operation.ID != "legacy" || summary.Operation.Status != "unknown" {
+		t.Fatalf("historical status unavailable: %d %s", response.Code, body)
+	}
+	state, err = store.GetContainerSkills(ctx, "historical")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Operation == nil || state.Operation.Status != "unknown" ||
+		len(state.Operation.Items) != 1 || state.Operation.Items[0].Action != "remove" ||
+		len(state.Directories) != 1 || state.Directories[0] != "old" || runtime.calls != 0 {
+		t.Fatalf("historical receipt changed or replayed: HTTP=%d body=%s worker calls=%d", response.Code, body, runtime.calls)
 	}
 }

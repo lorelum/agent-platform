@@ -10,26 +10,6 @@
   flex-wrap: nowrap;
 }
 
-.github-account-check {
-  min-width: 104px;
-}
-
-.github-account-check[data-state='succeeded'] {
-  --check-color: var(--success);
-}
-
-.github-account-check[data-state='failed'] {
-  --check-color: var(--danger);
-}
-
-.github-account-check[data-state='succeeded'],
-.github-account-check[data-state='failed'] {
-  color: var(--check-color);
-  border-color: color-mix(in srgb, var(--check-color) 28%, var(--border));
-  background: color-mix(in srgb, var(--check-color) 6%, var(--elevated));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--check-color) 7%, transparent),
-    0 0 12px color-mix(in srgb, var(--check-color) 10%, transparent);
-}
 
 .github-auth-details {
   padding: 16px;

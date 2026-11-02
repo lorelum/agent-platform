@@ -3,11 +3,10 @@ import { lstat, readFile, readlink, open, rename, rm, realpath } from 'node:fs/p
 import { join } from 'node:path';
 import { codexInstructions } from '../agents/codex/instructions.js';
 import { ompInstructions } from '../agents/omp/instructions.js';
-import { MAX_FRAME_BYTES } from '../ipc/index.js';
 import type { IpcServer } from '../ipc/index.js';
 import { connectLocalPaseo } from '../paseo/client.js';
-import { reloadSessions } from '../paseo/reload.js';
-import type { ReloadResult } from '../paseo/reload.js';
+import { reloadSessions, summarizeReload } from '../paseo/reload.js';
+import type { ReloadResult, ReloadStatus } from '../paseo/reload.js';
 
 type Agent = 'codex' | 'omp';
 type Receipt = { id: string; digest: string };
@@ -74,7 +73,7 @@ export function registerInstructionsOperations(server: IpcServer, deps: Instruct
    if (layout !== current.layout) throw new Error('instructions-layout-changed; confirm again');
    if (initializationId && current.receipt) {
     if (current.receipt.id !== initializationId || current.receipt.digest !== digest) throw new Error('instructions-initialization-conflict');
-    return { file: 'succeeded', receipt: current.receipt, adoption: 'unknown' };
+    return { file: 'succeeded', receipt: current.receipt };
    }
    await deps.beforeWrite?.();
    let file = 'unknown', reason = '';
@@ -93,13 +92,12 @@ export function registerInstructionsOperations(server: IpcServer, deps: Instruct
      await replaceFile(target.root, '.platform-instructions-initial.json', JSON.stringify(receipt));
     }
    } catch { reason = file === 'succeeded' ? 'initialization-receipt-unconfirmed' : 'file-operation-unconfirmed'; receipt = null; }
-   let native: ReloadResult | undefined;
+   let reloadStatus: ReloadStatus | undefined;
    if (reload && file === 'succeeded') {
-    try { native = await deps.reload(agent); } catch { reason = 'reload-unconfirmed'; }
+    try { reloadStatus = summarizeReload(await deps.reload(agent)); }
+    catch { reloadStatus = 'unknown'; reason = 'reload-unconfirmed'; }
    }
-   const result = { file, reason, native, receipt, adoption: 'unknown' };
-   if (Buffer.byteLength(JSON.stringify({ id: Number.MAX_SAFE_INTEGER, result })) >= MAX_FRAME_BYTES) return { file, reason: 'reload-response-exceeds-frame; outcomes-unconfirmed', receipt, adoption: 'unknown' };
-   return result;
+   return { file, reason, reloadStatus, receipt };
   } finally { busy = false; }
  });
 }

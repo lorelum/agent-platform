@@ -117,7 +117,7 @@ test('hello 认证失败：-32001 且连接被关闭', async () => {
   await server.close();
 });
 
-for (const version of [1, 2, 4, '3', null, undefined]) {
+for (const version of [1, 2, 3, '4', null, undefined]) {
   test(`hello strict version mismatch (${String(version)}): -32002 and closed`, async (t) => {
     const { server, port } = await startServer();
     t.after(() => server.close());

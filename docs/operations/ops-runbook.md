@@ -126,7 +126,9 @@ OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通�
 
 控制台「环境装配 → Skill」分别管理模板和 skill 内容。模板列表为空时，从空态框内「新建模板」进入；skill 列表为空时，从框内「导入 skill」进入。有数据时对应操作保留在页头；搜索无匹配时可在空态框内清空搜索。
 
-在模板注入弹窗或环境 Agents 页选择模板，点击「注入并重载」后先核对覆盖、移除和会话中断范围，再确认执行。控制台固定请求 `reload: true`，不再提供可选勾选框；首次装配及 API 的仅注入能力不变。
+模板条目点击「注入」，在同一弹窗选择运行环境并点击「注入并重载」；内部仍先获取确认摘要再受理，不再要求第二次确认。本批不同名 Skill 保留，同名整目录覆盖。状态查询仅返回当前操作摘要，控制台只跟踪本次受理 ID 的进度；文件及 Reload 都确认后才显示成功，失败、部分失败及未知不自动重放。首次装配及 API 的仅注入能力不变。
+
+Agents 页的「已有 Skill」经 `/v1/containers/{id}/skills/inventory` 读取 worker 实际共享目录中含 `SKILL.md` 的直接子目录名称，包含手动安装和目录链接，不从平台责任记录推断；环境未运行或读取失败不冒充空列表。
 
 ### 命名用户指令与显式应用（#336）
 
@@ -138,7 +140,7 @@ OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通�
 
 Codex 原生目标 `/root/.codex/AGENTS.md` 留在既有 `codex-home` PVC，非空 `AGENTS.override.md` 优先，平台保留并提示遮蔽。OMP 目标 `/root/.omp/agent/AGENTS.md` 链接到 `omp-state` 的 `/var/lib/omp-state/instructions/AGENTS.md`，只持久化这个必要目录。OMP 非空 native 用户文件优先于其他用户来源；空文件、禁用 native/context-file、profile、项目设置等会改变发现行为。不静默删除或改写其他来源来制造采用；非默认用户目录/profile 的运维进程明确拒绝。锁版依据：[Codex 0.153.4 用户选择器](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/codex-home/src/instructions/mod.rs)、[OMP 18.12.6 context files](https://github.com/can1357/oh-my-pi/blob/v18.12.6/docs/context-files.md)。项目指令仍按各自原生发现/优先级参与。
 
-API 支持仅应用和应用并定向 Reload；控制台对已有环境固定使用后者，不再提供可选勾选框。Codex 与 OMP 的用户指令在会话启动时发现，文件更新不能保证已有会话已刷新；新会话会按原生规则读取。Reload 仅对应 agent 的未归档顶层会话，复用公共 Paseo 的分页、排除 internal/background/子会话和逐项范围复查。不重启共享 Paseo/Pod，不自动续跑；零 turn 缺持久历史的 Reload 失败如实保留，不发送消息补造历史。`operation.status=completed` 仅表示文件操作确认完成；`file`、`native` 逐会话回执和 `adoption=unknown` 独立展示，不能据文件到位或 Reload ACK 宣称原生采用，也不保证消除旧上下文。
+API 支持仅应用和应用并定向 Reload；控制台对已有环境固定使用后者，不再提供可选勾选框。Codex 与 OMP 的用户指令在会话启动时发现，文件更新不能保证已有会话已刷新；新会话会按原生规则读取。Reload 仅对应 agent 的未归档顶层会话，复用公共 Paseo 的分页、排除 internal/background/子会话和逐项范围复查。不重启共享 Paseo/Pod，不自动续跑；零 turn 缺持久历史的 Reload 失败如实保留，不发送消息补造历史。公开操作摘要 `status=completed` 要求文件与请求的 Reload 均已确认；当前指令另返回固定的条目名和注入状态，部分失败不显示成功，已确认清除后省略，不返回正文或逐会话回执。条目名保留在既有状态 JSON 中，成功后仍丢弃正文快照；库中后来改名或删除不回写已注入名称。旧记录已丢弃名称时不猜测，后续显式注入才建立名称记录。内部持久化事实及初始化 receipt 保留，不据文件到位或 Reload ACK 宣称原生采用，也不保证消除旧上下文。
 
 首次装配与资源供给重试独立。派发前写入 dispatched，完成后在各自持久目录保存绑定初始化身份/摘要的 `.platform-instructions-initial.json`。CP 重启只核对回执补记；派发但未确认、缺回执或断线为 unknown，不自动重放。TS 注册级单写者跨 IPC 连接保护文件、回执及 Reload，旧 handler 真正结束前拒绝新修改，不排队。环境资源可用与装配状态分别显示。普通重启/恢复、Pod 替换及 release/wake 保留卷内文件和本地修改，不读取平台最新内容重铺。
 
@@ -160,6 +162,8 @@ Skills 与用户指令的正式提交共用实例资源操作锁，受理前最�
 控制台「MCP」维护唯一连接来源。stdio 使用 command、逐项 args、env 与可选 cwd（worker 路径）；HTTP 使用 URL 与 headers，只有 Streamable HTTP，不做旧 SSE 转换。所有 env/header 值均视为敏感值：只在来源 Secret `<source-id>-source` 和实例 Secret `<worker-id>-mcp` 持久化，普通 DB/API 只保存/返回掩码。更新时 `********` 保留已有键的值，移除键则删除；没有凭据导出接口。凭据应放 env/header，普通字段沿用已有可识别凭据拒绝政策。npx 随公共 Node 24 提供，uv/uvx 不预装；需要时用户自行在 worker 安装，依赖和缓存不新增跨 Pod 恢复保证。
 
 先在隔离环境验证完整基座/Agent 组合，再登记候选 `mcpVersion: "1"`。该字段断言 Secret 投影、内存原生文件布局与 OMP literal 适配已验证，不是在线探测；旧组合保持省略。新建选择 `mcp: [{sourceId, agents: [codex, omp]}]`，接受时固定输入与版本，创建事务拒绝不兼容候选。已有 worker 必须先显式更新整组运行组合；普通 reconcile 不为未声明支持的旧组合追加 MCP 卷，MCP 应用本身不升级镜像或重启 Pod。已有 MCP 接受事实的环境拒绝降到不支持的组合。
+
+创建失败或幂等重放后的初始实例 Secret 清理不受客户端取消影响，但复用独立的 10 秒清理预算；清理失败显式返回，不无限占用创建锁。MCP 预览响应使用独立的完整对象 schema，应用请求 schema 仍禁止额外字段。
 
 环境「插件」页在 MCP 卡片内直接选择目标和本次完整来源集合，按需开启「同时 Reload 会话」；切换目标带入当前配置，点击应用后只弹一次确认，列出添加、更新、停用、保留和移除，取消保留选择。卡片不展示历史操作。先 POST `/v1/containers/{id}/mcp/preview`，再携带原 confirmation POST `/v1/containers/{id}/mcp`。受理重验来源版本、MCP revision、环境 revision/运行状态与原生布局，复用环境操作锁和有界 `BEGIN IMMEDIATE` 写资格。只替换所选 provider 的平台集合；空 sourceIds 清除该集合，停用来源不会生成原生连接项。删除来源不修改已接受快照，后续显式空选择或选择剩余来源才移除。名字始终使用稳定来源 ID，清理仅限平台记录名字，其他 MCP、provider、worker 与原生非 MCP 设置保留；不提供手工扫描、采纳、diff、冲突/合并流程。
 

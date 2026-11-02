@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -84,7 +85,7 @@ func seedSkillsWorker(t *testing.T, store *sqlite.Store, id string, initial *Ski
 		t.Fatal(err)
 	}
 }
-func TestSkillsUnknownNewMemberCleanupAndStaleConfirmation(t *testing.T) {
+func TestSkillsUnknownResponsibilityAndStaleConfirmation(t *testing.T) {
 	ctx := context.Background()
 	store := openLifecycleStore(t)
 	skill := seedSkills(t, store)
@@ -118,14 +119,8 @@ func TestSkillsUnknownNewMemberCleanupAndStaleConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(empty.Remove) != 1 || empty.Remove[0] != "demo" {
-		t.Fatalf("unknown new directory absent from removal: %+v", empty)
-	}
 	runtime.apply = func(_ context.Context, _ string, req SkillsRequest) (SkillsResult, error) {
-		if len(req.Remove) != 1 || req.Remove[0] != "demo" {
-			t.Fatalf("wrong exact removal: %+v", req)
-		}
-		return SkillsResult{Items: []SkillOutcome{{Directory: "demo", Action: "remove", Status: "succeeded"}}}, nil
+		return SkillsResult{Items: []SkillOutcome{}}, nil
 	}
 	if _, err = creator.InjectSkills(ctx, "worker", "empty", empty.Confirmation, false); err != nil {
 		t.Fatal(err)
@@ -133,8 +128,8 @@ func TestSkillsUnknownNewMemberCleanupAndStaleConfirmation(t *testing.T) {
 	unlock = creatorLock.Lock("worker")
 	unlock()
 	state, err = store.GetContainerSkills(ctx, "worker")
-	if err != nil || len(state.Directories) != 0 {
-		t.Fatalf("confirmed removal did not settle: %+v %v", state, err)
+	if err != nil || len(state.Directories) != 1 || state.Directories[0] != "demo" {
+		t.Fatalf("empty batch lost prior responsibility: %+v %v", state, err)
 	}
 	if _, err = creator.InjectSkills(ctx, "worker", "empty", empty.Confirmation, false); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("stale scope confirmation accepted: %v", err)
@@ -290,9 +285,8 @@ func TestSkillsOrphanedManualOperationBecomesUnknownWithoutReplay(t *testing.T) 
 			if err != nil || state.Operation.Status != "unknown" || runtime.calls != 0 {
 				t.Fatalf("orphaned request replayed or left pending: %+v calls=%d err=%v", state.Operation, runtime.calls, err)
 			}
-			preview, err := restarted.SkillsPreview(ctx, "orphaned", "empty", false)
-			if err != nil || len(preview.Remove) != 1 || preview.Remove[0] != "demo" {
-				t.Fatalf("orphaned write lost cleanup responsibility: %+v %v", preview.Remove, err)
+			if len(state.Directories) != 1 || state.Directories[0] != "demo" {
+				t.Fatalf("orphaned write lost responsibility: %+v", state.Directories)
 			}
 		})
 	}
@@ -351,18 +345,17 @@ func TestSkillsInitialInspectionErrorSettlesOperationWithoutReplay(t *testing.T)
 }
 
 func TestSkillsRejectsInvalidOutcomeWithoutLosingCleanupResponsibility(t *testing.T) {
-	valid := []SkillOutcome{{Directory: "demo", Action: "replace", Status: "succeeded"}, {Directory: "old", Action: "remove", Status: "succeeded"}}
+	valid := []SkillOutcome{{Directory: "demo", Action: "replace", Status: "succeeded"}}
 	for _, tc := range []struct {
 		name  string
 		items []SkillOutcome
 		valid bool
 	}{
 		{"valid", valid, true},
-		{"directory", []SkillOutcome{{Directory: "other", Action: "replace", Status: "succeeded"}, valid[1]}, false},
-		{"action", []SkillOutcome{{Directory: "demo", Action: "remove", Status: "succeeded"}, valid[1]}, false},
-		{"status", []SkillOutcome{{Directory: "demo", Action: "replace", Status: "done"}, valid[1]}, false},
-		{"duplicate", []SkillOutcome{valid[1], valid[1]}, false},
-		{"missing", valid[:1], false},
+		{"directory", []SkillOutcome{{Directory: "other", Action: "replace", Status: "succeeded"}}, false},
+		{"action", []SkillOutcome{{Directory: "demo", Action: "remove", Status: "succeeded"}}, false},
+		{"status", []SkillOutcome{{Directory: "demo", Action: "replace", Status: "done"}}, false},
+		{"missing", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -401,13 +394,70 @@ func TestSkillsRejectsInvalidOutcomeWithoutLosingCleanupResponsibility(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantStatus, wantDirectories := "unknown", 2
+			wantStatus := "unknown"
 			if tc.valid {
-				wantStatus, wantDirectories = "completed", 1
+				wantStatus = "completed"
 			}
-			if state.Operation.Status != wantStatus || len(state.Directories) != wantDirectories {
+			if state.Operation.Status != wantStatus || len(state.Directories) != 2 {
 				t.Fatalf("outcome validation changed: %+v", state)
 			}
 		})
+	}
+}
+
+func TestSkillsBatchesAccumulateResponsibility(t *testing.T) {
+	ctx := context.Background()
+	store := openLifecycleStore(t)
+	imported := seedSkills(t, store)
+	seed, err := store.GetSkill(ctx, imported.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedSkillsWorker(t, store, "batches", nil)
+	for _, directory := range []string{"foo", "bar", "baz"} {
+		skill := seed
+		skill.ID, skill.Name, skill.Directory, skill.Revision = directory, directory, directory, 0
+		if _, err := store.SaveSkills(ctx, []Skill{skill}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app, runtime, locks := newTestApplication(store)
+	runtime.current = &controlledSkillsRuntime{apply: func(context.Context, string, SkillsRequest) (SkillsResult, error) {
+		return SkillsResult{Items: []SkillOutcome{{Directory: "foo", Action: "replace", Status: "succeeded"}, {Directory: "bar", Action: "replace", Status: "succeeded"}}}, nil
+	}}
+	template, err := store.SaveSkillTemplate(ctx, SkillTemplate{ID: "batch", Name: "batch", Members: []string{"foo", "bar"}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for batch, members := range [][]string{{"foo", "bar"}, {"bar", "baz"}} {
+		if batch == 1 {
+			template.Members = members
+			if _, err = store.SaveSkillTemplate(ctx, template, template.Revision); err != nil {
+				t.Fatal(err)
+			}
+			runtime.current = &controlledSkillsRuntime{apply: func(context.Context, string, SkillsRequest) (SkillsResult, error) {
+				return SkillsResult{Items: []SkillOutcome{{Directory: "bar", Action: "replace", Status: "succeeded"}, {Directory: "baz", Action: "replace", Status: "succeeded"}}}, nil
+			}}
+		}
+		preview, err := app.SkillsPreview(ctx, "batches", "batch", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(preview.Replace, members) {
+			t.Fatalf("wrong batch preview: %+v", preview)
+		}
+		if _, err = app.InjectSkills(ctx, "batches", "batch", preview.Confirmation, false); err != nil {
+			t.Fatal(err)
+		}
+		unlock := locks.Lock("batches")
+		unlock()
+		state, err := store.GetContainerSkills(ctx, "batches")
+		want := []string{"foo", "bar"}
+		if batch == 1 {
+			want = append(want, "baz")
+		}
+		if err != nil || !slices.Equal(state.Directories, want) || state.Operation.Status != "completed" || len(state.Operation.Items) != 2 {
+			t.Fatalf("batch responsibility/receipt: %+v %v", state, err)
+		}
 	}
 }
