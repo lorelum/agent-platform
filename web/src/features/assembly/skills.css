@@ -25,20 +25,6 @@
 .skill-choice input:checked::after, .skill-select-all input:checked::after, .skill-candidate > input:checked::after, .skill-import-results-head input:checked::after { content: ''; width: 8px; height: 4px; border: solid white; border-width: 0 0 2px 2px; transform: translateY(-1px) rotate(-45deg); }
 .skill-select-all input:indeterminate::after { content: ''; width: 8px; height: 2px; background: white; }
 .skill-check { display: flex; align-items: center; gap: 8px; min-height: 36px; font-size: 13px; }
-.skill-results { font-size: 13px; }
-.skill-results > summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 0;
-  color: var(--muted);
-  cursor: pointer;
-  list-style: none;
-}
-.skill-results > summary::before { content: '›'; font-size: 17px; }
-.skill-results[open] > summary::before { transform: rotate(90deg); }
-.skill-results > summary::-webkit-details-marker { display: none; }
-.skill-results .table-scroll { margin: 8px 0; }
 .skill-name-button { display: inline-flex; align-items: center; gap: 12px; padding: 0; border: 0; background: none; text-align: left; }
 .skill-name-button:hover .resource-name { color: var(--signal); }
 .skill-icon-tile { --skill-ink: #8a83b5; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex-shrink: 0; border: 1px solid color-mix(in srgb, var(--skill-ink) 20%, var(--border)); border-radius: 9px; background: color-mix(in srgb, var(--skill-ink) 11%, var(--elevated)); color: var(--skill-ink); }

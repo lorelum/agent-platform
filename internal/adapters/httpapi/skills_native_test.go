@@ -158,52 +158,18 @@ func TestSkillsNativeHTTPChain(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+	if phase == "reload" && state.Operation.Status != "partial" {
+		t.Fatalf("failed reload was not reflected in HTTP summary: %+v", state.Operation)
+	}
+	state, err = store.GetContainerSkills(ctx, "skills-native")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if state.Operation.Status != "completed" || len(state.Operation.Items) != 1 || state.Operation.Items[0].Status != "succeeded" {
 		t.Fatalf("files unconfirmed: %+v", state.Operation)
 	}
-	if phase == "reload" {
-		var expected map[string]struct {
-			Normal   string   `json:"normal"`
-			Blank    string   `json:"blank"`
-			Excluded []string `json:"excluded"`
-		}
-		descriptor, err := os.ReadFile("/tmp/skills-native-sessions.json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = json.Unmarshal(descriptor, &expected); err != nil {
-			t.Fatal(err)
-		}
-		var native map[string]struct {
-			Discovery struct {
-				Status string `json:"status"`
-			} `json:"discovery"`
-			Sessions []struct {
-				AgentID string `json:"agentId"`
-				Status  string `json:"status"`
-			} `json:"sessions"`
-		}
-		if err = json.Unmarshal(state.Operation.Native, &native); err != nil {
-			t.Fatal(err)
-		}
-		for provider, scope := range expected {
-			result, ok := native[provider]
-			if !ok || result.Discovery.Status != "succeeded" {
-				t.Fatalf("%s discovery unavailable", provider)
-			}
-			outcomes := map[string]string{}
-			for _, session := range result.Sessions {
-				outcomes[session.AgentID] = session.Status
-			}
-			if len(outcomes) != 2 || outcomes[scope.Normal] != "succeeded" || outcomes[scope.Blank] != "failed" {
-				t.Fatalf("%s normal/zero-turn outcomes: %v", provider, outcomes)
-			}
-			for _, id := range scope.Excluded {
-				if _, ok := outcomes[id]; ok {
-					t.Fatalf("%s excluded session reloaded", provider)
-				}
-			}
-		}
+	if phase == "reload" && state.Operation.ReloadStatus != "partial" {
+		t.Fatalf("partial native Reload result lost: %+v", state.Operation)
 	}
 	t.Logf("HTTP -> authenticated IPC -> actual files; phase=%s, file result=%s", phase, state.Operation.Status)
 }

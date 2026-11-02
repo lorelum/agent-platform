@@ -26,17 +26,16 @@ vi.mock('../src/shared/ui', async (original) => ({
     <select aria-label={ariaLabel} value={value} onChange={(event) => onChange(event.target.value)}><option value="">{placeholder}</option>{options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>,
 }));
 
-it('injects into the selected running environment with reload only after confirmation', async () => {
+it('injects the selected template into the selected running environment with reload', async () => {
   const requests: Array<{ path: string; body: unknown }> = [];
-  let applied = false;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/v1/containers') return Response.json({ items: [{ id: 'worker', name: '开发环境', status: 'running' }, { id: 'released', name: '已释放环境', status: 'released' }] });
-    if (path === '/v1/containers/worker/skills' && !init?.method) return Response.json({ directories: applied ? ['review'] : [], operation: applied ? { id: 'op', status: 'completed', items: [], reload: true } : undefined });
+    if (path === '/v1/containers/worker/skills' && !init?.method) return Response.json({ operation: { id: 'op', status: 'completed' } });
     if (init?.method === 'POST') {
       const body: unknown = JSON.parse(String(init.body));
       requests.push({ path, body });
-      if (path.endsWith('/preview')) return Response.json({ replace: ['review'], remove: ['old'], reload: true, confirmation: 'confirmed-scope', snapshot: { digest: 'digest' } });
-      if (path === '/v1/containers/worker/skills') { applied = true; return Response.json({ id: 'op', status: 'accepted' }, { status: 202 }); }
+      if (path.endsWith('/preview')) return Response.json({ confirmation: 'confirmed-scope' });
+      if (path === '/v1/containers/worker/skills') return Response.json({ id: 'op', status: 'accepted' }, { status: 202 });
     }
     throw new Error(`Unexpected request: ${path}`);
   }));
@@ -54,11 +53,12 @@ it('injects into the selected running environment with reload only after confirm
     expect([...select.options].map((item) => item.value)).toEqual(['', 'worker']);
     await act(async () => { select.value = 'worker'; select.dispatchEvent(new Event('change', { bubbles: true })); await delay(0); });
     await click('注入并重载');
-    expect(requests).toEqual([{ path: '/v1/containers/worker/skills/preview', body: { templateId: 'daily', reload: true } }]);
-    await click('确认注入并重载');
-    expect(requests[1]).toEqual({ path: '/v1/containers/worker/skills', body: { templateId: 'daily', reload: true, confirmation: 'confirmed-scope' } });
-    expect(applied).toBe(true);
-    expect(host.querySelector('[aria-label="确认注入"]')).toBeNull();
+    expect(requests).toEqual([
+      { path: '/v1/containers/worker/skills/preview', body: { templateId: 'daily', reload: true } },
+      { path: '/v1/containers/worker/skills', body: { templateId: 'daily', reload: true, confirmation: 'confirmed-scope' } },
+    ]);
+    await click('注入并重载');
+    expect(requests).toHaveLength(2);
   } finally { await view.close(); }
 });
 
@@ -212,14 +212,12 @@ it('selects all skills from a partial template selection and clears the complete
   } finally { await view.close(); }
 });
 
-it('confirms instruction replacement with reload and does not replay a lost apply response', async () => {
+it('applies only the selected agent instruction and does not replay a lost apply response', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   client.setQueryData(['instructions'], { items: [{ id: 'omp-config', name: 'OMP 用户指令', agent: 'omp' }] });
-  client.setQueryData(['worker-instructions', 'worker'], { items: [] });
   const requests: Array<{ path: string; body: unknown }> = [];
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
-    if (path === '/v1/containers/worker/instructions' && !init?.method) return Response.json({ items: [] });
     if (init?.method === 'POST') {
       requests.push({ path, body: JSON.parse(String(init.body)) });
       if (path.endsWith('/preview')) return Response.json({
@@ -245,12 +243,11 @@ it('confirms instruction replacement with reload and does not replay a lost appl
     if (!select) throw new Error('Missing instruction picker');
     await act(async () => { select.value = 'omp-config'; select.dispatchEvent(new Event('change', { bubbles: true })); await delay(0); });
     await click('覆盖并重载');
-    expect(requests).toEqual([{ path: '/v1/containers/worker/instructions/preview', body: { agent: 'omp', configId: 'omp-config', clear: false, reload: true } }]);
-    await click('确认覆盖并重载');
-    expect(requests[1]).toEqual({ path: '/v1/containers/worker/instructions', body: { agent: 'omp', configId: 'omp-config', clear: false, reload: true, confirmation: 'instruction-confirmation' } });
-    expect(host.querySelector('[role="status"]')).not.toBeNull();
-    expect(host.querySelector('[role="dialog"]')).toBeNull();
-    await click('刷新状态');
+    expect(requests).toEqual([
+      { path: '/v1/containers/worker/instructions/preview', body: { agent: 'omp', configId: 'omp-config', clear: false, reload: true } },
+      { path: '/v1/containers/worker/instructions', body: { agent: 'omp', configId: 'omp-config', clear: false, reload: true, confirmation: 'instruction-confirmation' } },
+    ]);
+    await click('覆盖并重载');
     expect(requests).toHaveLength(2);
   } finally {
     await act(async () => root.unmount());

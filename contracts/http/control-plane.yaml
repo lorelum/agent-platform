@@ -98,10 +98,10 @@ paths:
       operationId: getWorkerInstructions
       responses:
         '200':
-          description: 资源状态与首次装配状态独立；未知不自动重放
+          description: 当前操作结果摘要；调用方须匹配本次受理ID，未知不自动重放
           content:
             application/json:
-              schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/WorkerInstruction' } } } }
+              schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/InjectionOperation' } } } }
         default: { $ref: '#/components/responses/Internal' }
     post:
       operationId: applyWorkerInstruction
@@ -109,7 +109,7 @@ paths:
         必须重新验证确认摘要，绑定目标、确定内容、环境revision与实际原生布局。完整覆盖本地修改；
         clear显式删除对应用户文件，空content写空文件不等于删除。不改项目、另一agent、skills或其他来源。
         受理固定内容，超时未知不重放。reload仅目标agent未归档顶层会话，沿用排除internal/background/子会话；
-        不重启共享Paseo/Pod、不发送消息、不续跑。文件、逐会话Reload、采用分别报告。
+        不重启共享Paseo/Pod、不发送消息、不续跑。当前操作摘要合并文件与请求的Reload结果，不证明原生实际采用。
       requestBody:
         required: true
         content:
@@ -120,7 +120,7 @@ paths:
           description: 已受理固定内容
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/InstructionOperation' }
+              schema: { $ref: '#/components/schemas/InjectionOperation' }
         default: { $ref: '#/components/responses/Internal' }
   /v1/containers/{containerID}/instructions/{action}:
     parameters:
@@ -138,7 +138,7 @@ paths:
           description: 变化返回409要求重新确认；不静默删除遮蔽来源
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/InstructionPreview' }
+              schema: { $ref: '#/components/schemas/InstructionConfirmation' }
         default: { $ref: '#/components/responses/Internal' }
   /v1/github-configs:
     get:
@@ -409,10 +409,10 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
         '200':
-          description: 本批写入/覆盖目录与内容确认摘要；其他目录保留，不扫描Pod差异
+          description: 本批确定内容与布局的确认摘要；不返回目录长清单或扫描Pod差异
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/SkillsPreview' }
+              schema: { $ref: '#/components/schemas/InjectionConfirmation' }
         default: { $ref: '#/components/responses/Internal' }
   /v1/containers/{containerId}/skills:
     parameters:
@@ -421,7 +421,7 @@ paths:
       operationId: getWorkerSkills
       responses:
         '200':
-          description: 最近操作、累计写入责任目录与首次初始化；不返回初始化内容包
+          description: 当前操作结果摘要；调用方须匹配本次受理ID，不返回历史详情或初始化快照
           content:
             application/json:
               schema: { $ref: '#/components/schemas/WorkerSkills' }
@@ -433,7 +433,7 @@ paths:
         其他目录一律保留，包括此前注入但已从模板移除或改名的旧目录。变化返回409要求重新确认。
         受理固定内容，发IPC前累计登记准确责任，同名更新不重复登记。超时/断线unknown，不自动重发。
         reload=true会中断已安装Codex/OMP未归档顶层会话，排除internal/background/parent-labelled；
-        不重启Paseo/Pod、不续跑；文件、Reload回执和实际采用分别表达。
+        不重启Paseo/Pod、不续跑；当前操作摘要合并文件与请求的Reload结果，不证明原生实际采用。
       requestBody:
         required: true
         content:
@@ -449,7 +449,7 @@ paths:
           description: 已受理；GET查询，不因响应丢失自动再次注入
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/SkillsOperation' }
+              schema: { $ref: '#/components/schemas/InjectionOperation' }
         default: { $ref: '#/components/responses/Internal' }
   /v1/resident-candidate:
     get:
@@ -2725,29 +2725,29 @@ components:
             layout: { type: string }
             warning: { type: string }
             confirmation: { type: string }
-    InstructionOperation:
+    InjectionConfirmation:
       type: object
-      required: [id, agent, digest, clear, reload, status, file, adoption]
+      required: [confirmation]
+      properties:
+        confirmation: { type: string }
+    InstructionConfirmation:
+      allOf:
+        - { $ref: '#/components/schemas/InjectionConfirmation' }
+        - type: object
+          required: [agent, clear, reload]
+          properties:
+            agent: { type: string, enum: [codex, omp] }
+            clear: { type: boolean }
+            reload: { type: boolean }
+            path: { type: string, description: 仅显式清除确认返回 }
+            warning: { type: string, description: 仅显式清除确认返回 }
+    InjectionOperation:
+      type: object
+      required: [id, status]
       properties:
         id: { type: string }
-        agent: { type: string, enum: [codex, omp] }
-        digest: { type: string }
-        clear: { type: boolean }
-        reload: { type: boolean }
-        status: { type: string, enum: [accepted, dispatched, completed, failed, unknown] }
-        file: { type: string, enum: [succeeded, failed, unknown] }
+        status: { type: string, enum: [accepted, dispatched, completed, failed, partial, unknown], description: completed仅在文件与请求的Reload均已确认时返回 }
         reason: { type: string }
-        native: { type: object, additionalProperties: true, description: 公共Paseo逐会话Reload回执；不等于原生采用 }
-        adoption: { type: string, enum: [unknown], description: 文件和Reload无法证明加载到原生上下文；须单独验证 }
-    WorkerInstruction:
-      type: object
-      required: [revision, agent, initial, operation]
-      properties:
-        revision: { type: integer }
-        agent: { type: string, enum: [codex, omp] }
-        initial: { type: boolean }
-        snapshot: { $ref: '#/components/schemas/Instruction' }
-        operation: { $ref: '#/components/schemas/InstructionOperation' }
     SkillFile:
       type: object
       required: [path, mode, data]
@@ -2867,48 +2867,14 @@ components:
         templateId: { type: string }
         reload: { type: boolean }
         confirmation: { type: string, description: 注入必填对应预览摘要 }
-    SkillsOperation:
-      type: object
-      required: [id, digest, status, reload, items]
-      properties:
-        id: { type: string }
-        digest: { type: string }
-        status: { type: string, enum: [accepted, dispatched, completed, partial, unknown] }
-        reload: { type: boolean }
-        reason: { type: string }
-        items:
-          type: array
-          items:
-            type: object
-            required: [directory, action, status]
-            properties:
-              directory: { type: string }
-              action: { type: string, enum: [replace, remove], description: 新注入只产生replace；remove仅表达升级前持久化的历史回执，不代表可请求删除 }
-              status: { type: string, enum: [succeeded, failed, unknown] }
-              reason: { type: string }
-        native:
-          type: object
-          description: provider逐项Reload结果；incomplete表示回执超过帧而不能确认全量结果
-          additionalProperties:
-            oneOf:
-              - { $ref: '#/components/schemas/CatalogOutcome' }
-              - { type: object, additionalProperties: true }
-              - { type: boolean }
-              - { type: string }
     WorkerSkills:
       type: object
-      required: [revision, directories]
+      required: [operation]
       properties:
-        revision: { type: integer }
-        directories: { type: array, items: { type: string } }
-        operation: { $ref: '#/components/schemas/SkillsOperation' }
-        initial:
-          type: object
-          required: [id, snapshot, status]
-          properties:
-            id: { type: string }
-            snapshot: { $ref: '#/components/schemas/SkillSnapshot' }
-            status: { type: string, enum: [accepted, dispatched, completed, failed, unknown, superseded] }
+        operation:
+          anyOf:
+            - { $ref: '#/components/schemas/InjectionOperation' }
+            - { type: 'null' }
     ErrorResponse:
       type: object
       required: [error]

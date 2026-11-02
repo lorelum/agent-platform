@@ -70,9 +70,8 @@ type instructionApply struct {
 	InitializationID string `json:"initializationId,omitempty"`
 }
 type instructionResult struct {
-	File     string              `json:"file"`
-	Reason   string              `json:"reason"`
-	Native   json.RawMessage     `json:"native"`
-	Receipt  *instructionReceipt `json:"receipt"`
-	Adoption string              `json:"adoption"`
+	File         string              `json:"file"`
+	Reason       string              `json:"reason"`
+	ReloadStatus string              `json:"reloadStatus,omitempty"`
+	Receipt      *instructionReceipt `json:"receipt"`
 }

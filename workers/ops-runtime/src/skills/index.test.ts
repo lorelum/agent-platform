@@ -10,7 +10,8 @@ import { setImmediate } from 'node:timers/promises';
 import { IpcServer } from '../ipc/index.js';
 import { registerSkillsOperations } from './index.js';
 import type { SkillsDeps } from './index.js';
-import { reloadSessions } from '../paseo/reload.js';
+import { reloadSessions, summarizeReload } from '../paseo/reload.js';
+import type { ReloadResult } from '../paseo/reload.js';
 import { reloadFixture } from '../paseo/reload-test-fixture.js';
 
 function frame(value: unknown): value is Record<string, unknown> {
@@ -121,4 +122,13 @@ test('skills reuse pagination and scope recheck without touching catalog model c
  f.client.refreshProvidersSnapshot = async () => { throw new Error('skills must not refresh model catalogs'); };
  const result = await reloadSessions({ connect: async () => f.client, operationWaitMs: 1000, requestWaitMs: 50 }, 'codex');
  assert.deepEqual(f.reloaded, ['a', 'b']); assert.deepEqual(result.sessions.map((session) => session.status), ['succeeded', 'succeeded']); assert.deepEqual(result.directories, []);
+});
+
+test('Reload summaries retain failed and unconfirmed outcomes without session tables', () => {
+ const result: ReloadResult = { discovery: { status: 'succeeded' }, directories: [], sessions: [] };
+ assert.equal(summarizeReload(result), 'completed');
+ result.sessions.push({ agentId: 'failed', cwd: '/workspace', status: 'failed' }, { agentId: 'uncertain', cwd: '/workspace', status: 'unknown' });
+ assert.equal(summarizeReload(result), 'partial');
+ result.sessions = [{ agentId: 'not-reloaded', cwd: '/workspace', status: 'skipped' }];
+ assert.equal(summarizeReload(result), 'unknown');
 });

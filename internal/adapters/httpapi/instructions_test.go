@@ -196,39 +196,12 @@ func TestInstructionsNativeHTTPChain(t *testing.T) {
 			}
 			time.Sleep(25 * time.Millisecond)
 		}
-		if state.Operation.Status != "completed" || state.Operation.File != "succeeded" || state.Operation.Adoption != "unknown" {
-			t.Fatalf("incorrect file/adoption result: %+v", state.Operation)
+		if state.Operation.Status != "completed" || state.Operation.File != "succeeded" {
+			t.Fatalf("incorrect file result: %+v", state.Operation)
 		}
-		if phase == "reload" {
-			var expected map[string]struct {
-				Normal   string   `json:"normal"`
-				Blank    string   `json:"blank"`
-				Excluded []string `json:"excluded"`
-			}
-			descriptor, e := os.ReadFile("/tmp/instructions-native-sessions.json")
-			if e != nil {
-				t.Fatal(e)
-			}
-			if err = json.Unmarshal(descriptor, &expected); err != nil {
-				t.Fatal(err)
-			}
-			var native struct {
-				Sessions []struct {
-					AgentID string `json:"agentId"`
-					Status  string `json:"status"`
-				} `json:"sessions"`
-			}
-			if err = json.Unmarshal(state.Operation.Native, &native); err != nil {
-				t.Fatal(err)
-			}
-			results := map[string]string{}
-			for _, session := range native.Sessions {
-				results[session.AgentID] = session.Status
-			}
-			if results[expected[agent].Normal] != "succeeded" || results[expected[agent].Blank] != "failed" || len(results) != 2 {
-				t.Fatalf("incorrect targeted native results: %s", state.Operation.Native)
-			}
+		if phase == "reload" && state.Operation.ReloadStatus != "partial" {
+			t.Fatalf("partial targeted Reload result lost: %+v", state.Operation)
 		}
-		t.Logf("%s: real HTTP/authenticated IPC file=%s; adoption=%s; reload=%t", agent, state.Operation.File, state.Operation.Adoption, req.Reload)
+		t.Logf("%s: real HTTP/authenticated IPC file=%s; reload=%t", agent, state.Operation.File, req.Reload)
 	}
 }

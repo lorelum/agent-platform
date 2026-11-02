@@ -151,10 +151,7 @@ func (s *Server) handleContainerSkills(w http.ResponseWriter, r *http.Request) {
 			writeMappedAPIError(w, err)
 			return
 		}
-		if state.Initial != nil {
-			state.Initial.Package = ""
-		}
-		writeJSON(w, 200, state)
+		writeJSON(w, 200, map[string]any{"operation": skillOperationSummary(state.Operation)})
 		return
 	}
 	if s.skillsApp == nil {
@@ -176,7 +173,7 @@ func (s *Server) handleContainerSkills(w http.ResponseWriter, r *http.Request) {
 			writeMappedAPIError(w, err)
 			return
 		}
-		writeJSON(w, 200, preview)
+		writeJSON(w, 200, map[string]string{"confirmation": preview.Confirmation})
 		return
 	}
 	operation, err := s.skillsApp.InjectSkills(r.Context(), id, req.TemplateID, req.Confirmation, req.Reload)
@@ -184,5 +181,5 @@ func (s *Server) handleContainerSkills(w http.ResponseWriter, r *http.Request) {
 		writeMappedAPIError(w, err)
 		return
 	}
-	writeJSON(w, 202, operation)
+	writeJSON(w, 202, skillOperationSummary(&operation))
 }

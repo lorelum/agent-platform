@@ -21,9 +21,9 @@ type SkillsRequest struct {
 	InitializationID string `json:"initializationId,omitempty"`
 }
 type SkillsResult struct {
-	Items   []SkillOutcome  `json:"items"`
-	Native  json.RawMessage `json:"native"`
-	Receipt *SkillReceipt   `json:"receipt"`
+	Items        []SkillOutcome `json:"items"`
+	ReloadStatus string         `json:"reloadStatus,omitempty"`
+	Receipt      *SkillReceipt  `json:"receipt"`
 }
 
 // ValidateSkillsFrame includes a maximum-width RPC id and the trailing newline.

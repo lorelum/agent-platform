@@ -63,14 +63,13 @@
       }
     },
     "instructionsResult": {
-      "description": "Exact native user AGENTS.md replacement or explicit clear only. No project/override/other agent changes. File durability, optional targeted public Paseo Reload and adoption are independent. Complete initialization receipt prevents replay over local edits; missing receipt after dispatch remains unknown.",
+      "description": "Exact native user AGENTS.md replacement or explicit clear only. No project/override/other agent changes. Only a compact Reload completion summary is returned; no session history or adoption claim. Complete initialization receipt prevents replay over local edits; missing receipt after dispatch remains unknown.",
       "type": "object",
-      "required": ["file", "adoption"],
+      "required": ["file"],
       "properties": {
         "file": { "enum": ["succeeded", "failed", "unknown"] },
         "reason": { "type": "string" },
-        "native": { "type": "object", "description": "Target agent's public Paseo ReloadResult. Oversize or unavailable results are explicitly unconfirmed, never silently truncated." },
-        "adoption": { "enum": ["unknown"] },
+        "reloadStatus": { "enum": ["completed", "partial", "unknown"], "description": "Present when Reload was requested and attempted. Success requires every relevant native outcome to succeed." },
         "receipt": { "type": ["object", "null"], "required": ["id", "digest"], "properties": { "id": { "type": "string" }, "digest": { "type": "string" } } }
       }
     },
@@ -89,9 +88,9 @@
       }
     },
     "skillsResult": {
-      "description": "Whole-directory replacements and exact removals only. Per-item failures remain cleanup responsibility. Native reload ACK is not skill adoption; zero-turn reload failures are preserved. oversized native results explicitly report incomplete, never silently truncate. Complete initialization receipt is durable before response.",
+      "description": "Batch additions and whole-directory replacements; other directories are retained. Compact Reload summary preserves any partial failure or unknown outcome without returning session tables. Complete initialization receipt is durable before response.",
       "type": "object",
-      "required": ["items", "native", "receipt"],
+      "required": ["items", "receipt"],
       "properties": {
         "items": {
           "type": "array",
@@ -106,7 +105,7 @@
             }
           }
         },
-        "native": { "type": "object" },
+        "reloadStatus": { "enum": ["completed", "partial", "unknown"] },
         "receipt": { "$ref": "#/definitions/skillsInspection/properties/receipt" }
       }
     },

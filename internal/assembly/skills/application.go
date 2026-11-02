@@ -229,7 +229,7 @@ func (c *Application) executeSkills(id string, state ContainerSkills, req Skills
 		}
 		if valid {
 			state.Operation.Items = result.Items
-			state.Operation.Native = result.Native
+			state.Operation.ReloadStatus = result.ReloadStatus
 			state.Operation.Status = "completed"
 			state.Operation.Reason = ""
 			for _, item := range result.Items {

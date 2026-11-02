@@ -41,7 +41,7 @@ test('exact replacement, empty file and explicit clear preserve unrelated native
  for (const content of ['full replacement <>& 中文', '']) {
   await writeFile(join(f.codex, 'AGENTS.md'), 'Pod local edit');
   const result = await client.call('instructions/apply', { ...base, content, digest: createHash('sha256').update(content).digest('hex') });
-  assert.ok(record(result.result)); assert.equal(result.result.file, 'succeeded'); assert.equal(result.result.adoption, 'unknown');
+  assert.ok(record(result.result)); assert.equal(result.result.file, 'succeeded');
   assert.equal(await readFile(join(f.codex, 'AGENTS.md'), 'utf8'), content);
  }
  assert.deepEqual(f.reloads, []);

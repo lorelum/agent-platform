@@ -3,10 +3,9 @@ import { lstat, stat, readFile, readlink, mkdir, mkdtemp, open, rename, rm } fro
 import { join, dirname } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import type { IpcServer } from '../ipc/index.js';
-import { MAX_FRAME_BYTES } from '../ipc/index.js';
 import { connectLocalPaseo } from '../paseo/client.js';
-import type { NativeReloadDeps, ReloadResult } from '../paseo/reload.js';
-import { reloadSessions } from '../paseo/reload.js';
+import type { NativeReloadDeps, ReloadResult, ReloadStatus } from '../paseo/reload.js';
+import { reloadSessions, summarizeReload } from '../paseo/reload.js';
 
 type File = { path: string; mode: number; data: string };
 type Content = { directory: string; files: File[] };
@@ -116,7 +115,7 @@ export function registerSkillsOperations(server: IpcServer, deps?: SkillsDeps): 
    const current = await inspect(operations);
    if (initializationId && current.receipt) {
     if (current.receipt.id !== initializationId || current.receipt.digest !== digest) throw new Error('initialization-receipt-conflict');
-    return { items: contents.map((content) => ({ directory: content.directory, action: 'replace', status: 'succeeded' })), native: {}, receipt: current.receipt };
+    return { items: contents.map((content) => ({ directory: content.directory, action: 'replace', status: 'succeeded' })), receipt: current.receipt };
    }
    await operations.beforeWrite?.();
    const items: Item[] = [];
@@ -155,15 +154,17 @@ export function registerSkillsOperations(server: IpcServer, deps?: SkillsDeps): 
      await rename(pending, join(operations.root, 'initialization.json')); await syncDirectory(operations.root);
     } catch { receipt = null; }
    }
-   const nativeResults: Partial<Record<'codex' | 'omp', ReloadResult>> = {};
-   if (reload) for (const provider of current.providers) nativeResults[provider] = await operations.reload(provider);
-   const result = { items, native: nativeResults, receipt };
-   if (Buffer.byteLength(JSON.stringify({ id: Number.MAX_SAFE_INTEGER, result })) >= MAX_FRAME_BYTES) {
-    const incomplete = { items, receipt, native: { incomplete: true, reason: 'reload-response-exceeds-frame; outcomes-unconfirmed' } };
-    if (Buffer.byteLength(JSON.stringify({ id: Number.MAX_SAFE_INTEGER, result: incomplete })) >= MAX_FRAME_BYTES) throw new Error('skills-result-exceeds-frame; outcomes-unconfirmed');
-    return incomplete;
+   let reloadStatus: ReloadStatus | undefined;
+   if (reload) {
+    reloadStatus = current.providers.length ? 'completed' : 'unknown';
+    for (const provider of current.providers) {
+     let status: ReloadStatus = 'unknown';
+     try { status = summarizeReload(await operations.reload(provider)); } catch { /* No replay after an unconfirmed native operation. */ }
+     if (status === 'partial' || reloadStatus === 'partial') reloadStatus = 'partial';
+     else if (status === 'unknown') reloadStatus = 'unknown';
+    }
    }
-   return result;
+   return { items, reloadStatus, receipt };
   } finally { busy = false; }
  });
 }

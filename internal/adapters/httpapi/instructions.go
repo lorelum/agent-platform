@@ -85,7 +85,7 @@ func (s *Server) handleContainerInstructions(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if r.Method == "GET" {
-		items := []instructions.ContainerInstruction{}
+		items := []injectionOperation{}
 		for _, agent := range []string{"codex", "omp"} {
 			v, err := s.instructions.GetContainerInstruction(r.Context(), id, agent)
 			if err != nil {
@@ -93,7 +93,7 @@ func (s *Server) handleContainerInstructions(w http.ResponseWriter, r *http.Requ
 				return
 			}
 			if v.Revision != 0 {
-				items = append(items, v)
+				items = append(items, instructionOperationSummary(v.Operation))
 			}
 		}
 		writeJSON(w, 200, map[string]any{"items": items})
@@ -114,7 +114,11 @@ func (s *Server) handleContainerInstructions(w http.ResponseWriter, r *http.Requ
 			writeMappedAPIError(w, err)
 			return
 		}
-		writeJSON(w, 200, p)
+		result := map[string]any{"confirmation": p.Confirmation, "agent": p.Agent, "clear": p.Clear, "reload": p.Reload}
+		if p.Clear {
+			result["path"], result["warning"] = p.Path, p.Warning
+		}
+		writeJSON(w, 200, result)
 		return
 	}
 	if r.PathValue("action") != "" {
@@ -126,5 +130,5 @@ func (s *Server) handleContainerInstructions(w http.ResponseWriter, r *http.Requ
 		writeMappedAPIError(w, err)
 		return
 	}
-	writeJSON(w, 202, op)
+	writeJSON(w, 202, instructionOperationSummary(op))
 }

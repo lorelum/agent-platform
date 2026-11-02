@@ -72,11 +72,10 @@ type instructionApply struct {
 	InitializationID string `json:"initializationId,omitempty"`
 }
 type instructionResult struct {
-	File     string              `json:"file"`
-	Reason   string              `json:"reason"`
-	Native   json.RawMessage     `json:"native"`
-	Receipt  *instructionReceipt `json:"receipt"`
-	Adoption string              `json:"adoption"`
+	File         string              `json:"file"`
+	Reason       string              `json:"reason"`
+	ReloadStatus string              `json:"reloadStatus,omitempty"`
+	Receipt      *instructionReceipt `json:"receipt"`
 }
 
 func instructionHash(v any) string {
@@ -130,7 +129,7 @@ func (c *Application) PrepareInitialInstructions(ctx context.Context, selections
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, ContainerInstruction{Agent: p.Agent, Initial: true, Snapshot: p.Snapshot, Operation: InstructionOperation{ID: id, Agent: p.Agent, Digest: instructionDigest(p.Snapshot.Content), Status: "accepted", File: "unknown", Adoption: "unknown"}})
+		out = append(out, ContainerInstruction{Agent: p.Agent, Initial: true, Snapshot: p.Snapshot, Operation: InstructionOperation{ID: id, Agent: p.Agent, Digest: instructionDigest(p.Snapshot.Content), Status: "accepted", File: "unknown"}})
 	}
 	return out, nil
 }
@@ -231,7 +230,7 @@ func (c *Application) ApplyInstruction(ctx context.Context, id string, req Instr
 	if p.Snapshot != nil {
 		content = p.Snapshot.Content
 	}
-	op := InstructionOperation{ID: opID, Agent: req.Agent, Digest: instructionDigest(content), Clear: req.Clear, Reload: req.Reload, Status: "accepted", File: "unknown", Adoption: "unknown"}
+	op := InstructionOperation{ID: opID, Agent: req.Agent, Digest: instructionDigest(content), Clear: req.Clear, Reload: req.Reload, Status: "accepted", File: "unknown"}
 	state := ContainerInstruction{Agent: req.Agent, Revision: p.Revision, Snapshot: p.Snapshot, Operation: op}
 	if err := ctx.Err(); err != nil {
 		return InstructionOperation{}, err
@@ -278,7 +277,7 @@ func (c *Application) executeInstruction(id string, state ContainerInstruction, 
 	if err == nil && json.Unmarshal(raw, &result) == nil && (result.File == "succeeded" || result.File == "failed" || result.File == "unknown") {
 		state.Operation.File = result.File
 		state.Operation.Reason = result.Reason
-		state.Operation.Native = result.Native
+		state.Operation.ReloadStatus = result.ReloadStatus
 		state.Operation.Status = result.File
 		if result.File == "succeeded" {
 			state.Operation.Status = "completed"

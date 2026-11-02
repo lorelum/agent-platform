@@ -1,7 +1,6 @@
 package instructions
 
 import (
-	"encoding/json"
 	"strings"
 	"unicode/utf8"
 )
@@ -14,16 +13,15 @@ type Instruction struct {
 	Content  string `json:"content"`
 }
 type InstructionOperation struct {
-	ID       string          `json:"id"`
-	Agent    string          `json:"agent"`
-	Digest   string          `json:"digest"`
-	Clear    bool            `json:"clear"`
-	Reload   bool            `json:"reload"`
-	Status   string          `json:"status"`
-	File     string          `json:"file"`
-	Reason   string          `json:"reason,omitempty"`
-	Native   json.RawMessage `json:"native,omitempty"`
-	Adoption string          `json:"adoption"`
+	ID           string `json:"id"`
+	Agent        string `json:"agent"`
+	Digest       string `json:"digest"`
+	Clear        bool   `json:"clear"`
+	Reload       bool   `json:"reload"`
+	Status       string `json:"status"`
+	File         string `json:"file"`
+	Reason       string `json:"reason,omitempty"`
+	ReloadStatus string `json:"reloadStatus,omitempty"`
 }
 type ContainerInstruction struct {
 	Revision  int64                `json:"revision"`
