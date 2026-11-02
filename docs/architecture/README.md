@@ -34,6 +34,7 @@ Paseo/原生客户端拥有 thread/turn/session；CP 不建立会话真源，不
 | `internal/assembly/skills` | 内容/模板、导入选择、固定输入、覆盖/移除责任、首次派发及回执 | 隐式同步或从当前文件推断未知操作已完成 |
 | `internal/assembly/instructions` | 命名文本、原生目标预览、覆盖/清除与操作事实 | 项目指令、继承拼接、统一系统提示词 |
 | `internal/assembly/connections` | GitHub 命名连接、稳定账号、OAuth 授权尝试与共享引用/删除政策 | 原生账号登录库、Secret 实际存取或新的 IPC |
+| `internal/assembly/mcp` | 统一 stdio/HTTP 来源、Secret 敏感输入、精确接受快照/名字范围、显式应用与阶段结果 | MCP 代理、自动安装、OAuth、手工漂移/采纳或会话真源 |
 | `internal/controlplane` | 创建时校验 Responses 生效上游与 Codex profile、必选 GitHub 连接并原子固定首次输入；显式整组更新及必要配置准备；资源就绪后首次装配 | 已创建环境的 GitHub 连接切换/断开、全局 Manager、第二个 reconciler 或装配状态机 |
 | `internal/execution` | 执行事实、终止/产物、资源契约；`environment` 管任务镜像准入，`service` 管运行交付，`protocol`/`pod` 保持签名与 Pod 程序边界 | 常驻 wake 或会话治理 |
 | `internal/gateway` | 独立网关、配置快照、协议出口和临时请求授权 | Agent 配置、CP 执行阶段或第二份 CP 网关期望态 |
@@ -55,7 +56,7 @@ cmd/llm-gateway → gateway；CP 仅经管理 HTTP 客户端访问网关
 
 `cmd/control-plane` 完整构造一份 `agentconfig.Application`，同时注入 HTTP 与 Creator。HTTP 直接调用其 catalog/OMP 激活用例；Creator 仅在创建、整组更新和恢复投影时复用它，不转发单领域激活，也不代为设置应用服务的 reloader 等依赖。Creator 的受理/读取端口只声明其实际消费的方法；SQLite 仍负责既有跨域原子事务，不因接口拆分而拆事务。
 
-Skills 与指令分别取得自己的最小准入事实；选中 Agent 集合只在指令视图中构造，不以另一个能力的 DTO 作为中间模型。JSON 可解析与存在完整组合是不同事实，不能混为一个准入条件。
+Skills、指令和 MCP 分别取得自己的最小准入事实；指令与 MCP 独立构造已安装 Agent 集合，不以另一个能力的 DTO 作为中间模型。JSON 可解析与存在完整组合是不同事实，不能混为一个准入条件。
 
 ## 受理、互斥与阶段证据
 
@@ -77,6 +78,7 @@ Skills 与指令分别取得自己的最小准入事实；选中 Agent 集合只
 | 程序组合、卷、稳定身份 | 保存的完整组合、角色化引用、原 UID/资源 | 不取最新候选、不补空卷/身份冒充原数据 |
 | Skills / 指令 | 已接受内容与责任；未知派发按持久回执核账 | 不读最新模板，不从当前目录倒推完成，不自动重发未知写入 |
 | OMP | 原实例接受的文档、哈希及实例 Secret | 不从当前模板补造快照，不丢注释/未知字段 |
+| MCP | 已接受实例 Secret、摘要和精确平台名字范围；原生敏感文件只在内存卷重建 | 不读最新来源、不恢复手工依赖/下载缓存、不从 Reload ACK 推断连接或工具采用；原登记丢失不从现场补造 |
 | GitHub | 创建时固定的共享连接引用及该连接当前 OAuth 凭据；同账号重新授权只更新共享 Secret，无需重建 Pod | 不切换/断开已有关联，不为历史未关联环境补关联；不恢复旧凭据快照；purge 不删共享连接/Secret |
 | 临时执行 | 固定环境/runtime digest、执行/终止/产物事实 | 停止、收集、交付不可混为一个状态 |
 
@@ -86,7 +88,7 @@ release/wake、Pod 替换、恢复与显式再次应用/程序维护不同。配
 
 - `workers/resident`：公共基座、初始化、supervisor、gh/Git helper 与组合冒烟。
 - `agents/{codex,omp}/resident`：专属程序、依赖锁与资产导出；`agents/pi/execution`：Pi 执行镜像/wrapper。保持原镜像上下文、真实 npm/进程边界，不按组合创建新矩阵。
-- `workers/ops-runtime`：公共受限执行端。`ipc`、`paseo`、`agents`、`skills`、`instructions` 保留实际分工；不镜像 Go 目录，不决定来源选择，不增加任意 shell/路径入口。GitHub Secret 投影无需新增 IPC。
+- `workers/ops-runtime`：公共受限执行端。`ipc`、`paseo`、`agents`、`skills`、`instructions`、`mcp` 保留实际分工；不决定来源选择，不增加任意 shell/路径入口。MCP IPC 只传接受摘要、目标与 Reload 选择，敏感输入来自 Secret 投影；GitHub Secret 投影无需新增 IPC。
 - `web/src/features/{environments,assembly,executions,gateway,runtime-assets}`：功能拥有页面、请求与状态政策；`api` 仅保留基础客户端和生成类型，`shared` 保留实际复用展示/编辑/认证设施。路由没有因目录迁移改名。
 - [CP HTTP](../../contracts/http/control-plane.yaml)、[Gateway HTTP](../../contracts/http/gateway.yaml)、[Worker IPC](../../contracts/ipc/worker-ops.schema.json) 是各自唯一源；前端类型由 `npm run gen:api` 生成。执行签名协议仍归 `execution/protocol`。
 

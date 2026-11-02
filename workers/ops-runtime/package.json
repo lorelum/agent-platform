@@ -9,7 +9,7 @@
     "build": "tsc",
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
-    "test": "npm run build && tsx --test src/index.test.ts src/ipc/index.test.ts src/agents/codex/reload-catalog.test.ts src/agents/omp/reload.test.ts src/paseo/identity.test.ts src/skills/index.test.ts src/instructions/index.test.ts"
+    "test": "npm run build && tsx --test src/index.test.ts src/ipc/index.test.ts src/agents/codex/reload-catalog.test.ts src/agents/omp/reload.test.ts src/paseo/identity.test.ts src/skills/index.test.ts src/instructions/index.test.ts src/mcp/index.test.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

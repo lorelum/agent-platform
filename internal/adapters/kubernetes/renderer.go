@@ -291,6 +291,7 @@ type deploymentParams struct {
 	Codex                 bool
 	OMP                   bool
 	WorkerContent         bool
+	MCP                   bool
 	OMPModelsSecret       string
 	CPURequest            string
 	MemoryRequest         string
@@ -314,6 +315,7 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 		MemoryLimit:           spec.Resources.Limits.Memory,
 		SecretRefs:            spec.SecretRefs,
 		WorkerContent:         spec.WorkerContent,
+		MCP:                   spec.MCPVersion == "1",
 	}
 	_, params.Codex = spec.AgentImages["codex"]
 	if _, ok := spec.AgentImages[omp.Framework]; ok {
@@ -347,6 +349,12 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 		dep.Spec.Template.Spec.Volumes = append(dep.Spec.Template.Spec.Volumes, volume)
 		dep.Spec.Template.Spec.Containers[0].VolumeMounts = append(dep.Spec.Template.Spec.Containers[0].VolumeMounts,
 			corev1.VolumeMount{Name: "github-auth", MountPath: "/var/run/agent-platform/github", ReadOnly: true})
+	}
+	if spec.MCPVersion == "1" {
+		if dep.Spec.Template.Annotations == nil {
+			dep.Spec.Template.Annotations = map[string]string{}
+		}
+		dep.Spec.Template.Annotations["agentplatform.io/mcp-version"] = "1"
 	}
 	dep.Labels = platformLabels(spec)
 	// Replicas 期望覆盖（#117）：nil 保持模板的 1；released 置 &0 进对拍收敛。
@@ -395,6 +403,9 @@ func renderConfigMap(spec environment.WorkerSpec) (corev1.ConfigMap, error) {
 	cm.Data = map[string]string{
 		CMKeyPaseoConfigJSON:   spec.Config.PaseoConfigJSON,
 		CMKeyDesiredConfigJSON: spec.Config.DesiredConfigJSON,
+	}
+	if spec.MCPVersion == "1" {
+		cm.Data["mcp-digest"] = spec.Config.MCPDigest
 	}
 	if _, selected := spec.AgentImages["codex"]; selected {
 		cm.Data[CMKeyConfigTOML] = spec.Config.ConfigTOML

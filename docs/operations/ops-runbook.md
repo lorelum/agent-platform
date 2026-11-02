@@ -155,6 +155,23 @@ Skills 与用户指令的正式提交共用实例资源操作锁，受理前最�
 
 等待中取消/超时不会受理或派发这次请求；受理后客户端断线不撤销已接受操作。commit 报错不归类为可安全重试的“未受理”：结果可能未确认，先刷新核验。传输错误、未确认结果和 `unknown` 同样不自动重放。通用 `resource conflict` 可能来自其他业务前提，不能对所有 409 统一重试。
 
+### MCP 来源与显式应用（#351）
+
+控制台「MCP」维护唯一连接来源。stdio 使用 command、逐项 args、env 与可选 cwd（worker 路径）；HTTP 使用 URL 与 headers，只有 Streamable HTTP，不做旧 SSE 转换。所有 env/header 值均视为敏感值：只在来源 Secret `<source-id>-source` 和实例 Secret `<worker-id>-mcp` 持久化，普通 DB/API 只保存/返回掩码。更新时 `********` 保留已有键的值，移除键则删除；没有凭据导出接口。凭据应放 env/header，普通字段沿用已有可识别凭据拒绝政策。npx 随公共 Node 24 提供，uv/uvx 不预装；需要时用户自行在 worker 安装，依赖和缓存不新增跨 Pod 恢复保证。
+
+先在隔离环境验证完整基座/Agent 组合，再登记候选 `mcpVersion: "1"`。该字段断言 Secret 投影、内存原生文件布局与 OMP literal 适配已验证，不是在线探测；旧组合保持省略。新建选择 `mcp: [{sourceId, agents: [codex, omp]}]`，接受时固定输入与版本，创建事务拒绝不兼容候选。已有 worker 必须先显式更新整组运行组合；普通 reconcile 不为未声明支持的旧组合追加 MCP 卷，MCP 应用本身不升级镜像或重启 Pod。已有 MCP 接受事实的环境拒绝降到不支持的组合。
+
+环境 Agents 页选择目标和本次完整来源集合，先 POST `/v1/containers/{id}/mcp/preview`，再携带原 confirmation POST `/v1/containers/{id}/mcp`。受理重验来源版本、MCP revision、环境 revision/运行状态与原生布局，复用环境操作锁和有界 `BEGIN IMMEDIATE` 写资格。只替换所选 provider 的平台集合；空 sourceIds 清除该集合，停用来源不会生成原生连接项。删除来源不修改已接受快照，后续显式空选择或选择剩余来源才移除。名字始终使用稳定来源 ID，清理仅限平台记录名字，其他 MCP、provider、worker 与原生非 MCP 设置保留；不提供手工扫描、采纳、diff、冲突/合并流程。
+
+接受摘要通过普通 ConfigMap 的 `mcp-digest` 下发；敏感 JSON 通过 `/etc/platform-mcp/<digest>.json` 下发，启动与显式应用同时核对摘要。每次 Secret 发布同时保留新内容和此前已接受内容，DB 提交后才选择新摘要；CP 在 Secret 写入和 DB 提交之间退出时，旧接受版本仍可读取。来源 DB 同样只记录 Secret 摘要，不记录敏感值；每个 Secret 最多保留本次与此前接受的两个版本，不累积历史。`/run/platform-mcp` 是 memory emptyDir，Codex `config.toml` 和 OMP `mcp.json` 链接到此处生成的原生配置；PVC 上 `.platform-mcp-base.toml` / `.platform-mcp-base.json` 仅保留已去除平台 MCP 名字的其他设置，供丢失内存输出后恢复。缺快照或摘要不符失败关闭，不从当前来源补造。普通重启、替换和 release/wake 仅重建已接受配置，不自动重放 Reload；purge 删除实例 Secret，不删除共享来源 Secret。备份必须包含 DB 与对应集群 Secret；失去原登记时不从 Pod/Secret 推断接受事实。
+
+锁定 OMP 18.12.6 的 native discovery 会展开 `${...}`，并把 env/header 普通值继续按环境名或 `!command` 解释、丢弃空值。资产构建中的 `agents/omp/resident/adapt-mcp.mjs` 只为平台名字且 `platformLiteral=true` 的条目关闭此层展开，并传递 upstream 已有的 `envPolicy=literal` / `headerPolicy=origin-locked`。CLI 使用同包 Bun source entry，与 Paseo SDK 共用适配；版本/源码形状改变时构建拒绝。无插件安装、shell 编码或第二份可编辑原生来源。升级 OMP 时必须重新核对这条原生安全边界。
+
+「只应用」不主动 Reload，但不阻止原生热发现。「应用并 Reload」确认中断后，只处理所选 provider 的未归档顶层会话，沿用 internal/background/子 Agent 排除和逐会话复查；不换模型、不重放 turn、不重启 daemon/Pod、不做空闲排队。零 turn 原生 Reload 失败保留为失败，不补造历史。操作结果区分 delivery、native 逐会话结果、connection、registration、adoption。当前锁定 Paseo API 无会话 MCP readiness，后三项明确为 unknown；原生启动/握手错误不能被解释为 connected，OMP Reload ACK 尤其不代表异步 MCP 完成。部分失败、超时、CP 重启或失联均保留 Pod 和未知事实，不自动重发操作。
+
+验证分层：`workers/resident/test/image-smoke.py` 包含真实文件/普通卷隔离回归，不代表 MCP 连接验收。完整验收还须用锁版 Agent + 真实 MCP fixture 检查 stdio argv/env/cwd、HTTP headers、工具发现与实际只读调用，覆盖 npx、用户安装的 uvx、缺程序/依赖失败，以及 env/header 中空值、环境名样式、`${...}`、`!command` 字面值不被执行/改变。分别留存文件解析、原生加载、真实调用证据；不可用 model catalog 刷新代替。再改变/删除来源，验证目标范围及替换 Pod、release/wake 仍采用旧接受内容，并检查 DB、PVC、普通 API 和日志没有敏感值。
+
+
 
 ### 存量：先核实事实，后显式切换
 

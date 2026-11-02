@@ -5,7 +5,11 @@ COPY agents/omp/resident/worker-package.json /opt/agent-assets/omp/package.json
 COPY agents/omp/resident/worker-package-lock.json /opt/agent-assets/omp/package-lock.json
 RUN npm ci --prefix /opt/agent-assets/omp --omit=dev --registry=https://registry.npmmirror.com \
     && mkdir -p /opt/agent-assets/omp/bin
+COPY agents/omp/resident/adapt-mcp.mjs /tmp/adapt-mcp.mjs
+RUN node /tmp/adapt-mcp.mjs /opt/agent-assets/omp && rm /tmp/adapt-mcp.mjs
 COPY --from=bun /usr/local/bin/bun /opt/agent-assets/omp/bin/bun
-RUN ln -s ../node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js /opt/agent-assets/omp/bin/omp
+# Use the shipped Bun source entry so CLI and Paseo SDK share the literal adapter.
+RUN chmod +x /opt/agent-assets/omp/node_modules/@oh-my-pi/pi-coding-agent/src/cli.ts \
+    && ln -s ../node_modules/@oh-my-pi/pi-coding-agent/src/cli.ts /opt/agent-assets/omp/bin/omp
 COPY --chmod=755 agents/omp/resident/export-agent-assets /usr/local/bin/export-agent-assets
 ENTRYPOINT ["/usr/local/bin/export-agent-assets"]

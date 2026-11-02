@@ -14,6 +14,7 @@ import { ErrorBanner, Icon, InfoBanner, SelectMenu, YamlEditor, useUnsavedChange
 import { parseYaml } from '../../shared/yaml';
 import './environments.css';
 import { InitialInstructions } from '../assembly/InstructionsPanel';
+import { InitialMCP } from '../assembly/MCPPanel';
 
 /** 与后端常驻环境默认资源一致；只作为可编辑模板。 */
 const RESOURCES_TEMPLATE = `requests:
@@ -41,6 +42,7 @@ export default function CreateEnvironment() {
   const [skillTemplateId, setSkillTemplateId] = useState('');
   const [skillConfirmed, setSkillConfirmed] = useState('');
   const [instructions, setInstructions] = useState<NonNullable<Schemas['CreateContainerRequest']['instructions']>>([]);
+  const [mcp, setMCP] = useState<Schemas['MCPSelection'][]>([]);
   const skillTemplates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates });
   const skillPreview = useQuery({
     queryKey: ['initial-skills-preview', skillTemplateId],
@@ -88,6 +90,7 @@ export default function CreateEnvironment() {
     setTouched(true);
     setFormError(null);
     setInstructions([]);
+    setMCP([]);
     setAgents((current) =>
       checked ? [...new Set([...current, agent])] : current.filter((value) => value !== agent),
     );
@@ -114,6 +117,7 @@ export default function CreateEnvironment() {
       return setFormError('请选择已完成授权的 GitHub 配置，并使用支持 gh 的运行组合。');
     if (!candidateQuery.data || agents.some((agent) => !candidateQuery.data.agents[agent]))
       return setFormError('当前运行组合未包含所选 Agent。');
+    if (mcp.length && candidateQuery.data?.mcpVersion !== '1') return setFormError('请选择已验证 MCP 的运行组合。');
     if (skillTemplateId && (!skillPreview.data || skillConfirmed !== skillPreview.data.confirmation))
       return setFormError('请确认所选 skill 模板。');
 
@@ -143,6 +147,7 @@ export default function CreateEnvironment() {
     if (hasCodex && profileId !== '') request.catalogProfileId = profileId;
     if (config !== undefined) request.config = config;
     if (instructions.length) request.instructions = instructions;
+    if (mcp.length) request.mcp = mcp;
     if (skillTemplateId && skillPreview.data) {
       request.skillTemplateId = skillTemplateId;
       request.skillConfirmation = skillPreview.data.confirmation;
@@ -320,6 +325,7 @@ export default function CreateEnvironment() {
               <button type="button" className="btn btn-small" onClick={() => { setSkillConfirmed(''); void skillPreview.refetch(); }}>刷新预览</button>
             </div> : null}
             <InitialInstructions agents={agents} value={instructions} onChange={(value) => { setInstructions(value); setTouched(true); }} />
+            <InitialMCP agents={agents} value={mcp} onChange={(value) => { setMCP(value); setTouched(true); }} />
             <label className="form-field">
               <span>CPU 与内存资源 <span className="required-mark" aria-hidden="true">*</span></span>
               <YamlEditor

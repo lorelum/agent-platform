@@ -34,6 +34,8 @@ Paseo 冷启动会后台下载、解压本地语音模型。`lbzip2` 默认按�
 
 OMP 资产导出到 `/opt/agents/omp`，PATH 提供其 `bin/omp` 与 `bin/bun`。原生 `config.yml` / `models.yml` 链接到单个只读 `/etc/omp-config` 投影，普通状态仅链接到 `/var/lib/omp-state`；不整体持久化 `.omp`。Paseo 0.13.0 默认禁用 OMP：只有已交付 OMP 且原配置未显式设置 `agents.providers.omp` 时，启动补充 `enabled:true`；显式禁用不被覆盖，需修改的用户配置链接失败关闭。
 
+MCP 可用性由固定组合的 `mcpVersion: "1"` 声明，不为旧组合隐式添加挂载。接受输入只存在实例 Secret，公共 `mcp-config` 启动器校验投影摘要后生成 memory emptyDir 原生文件；Codex 普通卷只留不含平台 MCP 的基础设置。OMP 18.12.6 的平台 literal 适配随专属资产交付，CLI 与 SDK 使用同一 shipped source 实现；不使用 `!command` 编码普通 env/header。恢复及验证边界见[运维手册](../../../docs/operations/ops-runbook.md#mcp-来源与显式应用351)。组合文件回归不代表真实 MCP 工具调用验收。
+
 用户级指令不属于共享 skills：Codex 原生 `/root/.codex/AGENTS.md` 留在原卷；OMP 原生 `/root/.omp/agent/AGENTS.md` 仅链接到 `/var/lib/omp-state/instructions/AGENTS.md`。启动只建链接，不重放平台内容。显式覆盖/清除、首次回执及原生优先级见[运维手册](../../../docs/operations/ops-runbook.md#命名用户指令与显式应用336)。
 
 指令专属冒烟（不推送）：

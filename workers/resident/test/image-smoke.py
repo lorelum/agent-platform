@@ -23,6 +23,9 @@ def smoke(base, codex, omp):
     volumes = []
     containers = []
     try:
+        run("docker", "run", "--rm", "--network", "none",
+            "--mount", "type=bind,src=" + str(root / "workers/resident/test/mcp-config-test.py") + ",dst=/tmp/mcp-config-test.py,readonly",
+            "--entrypoint", "python3", base, "/tmp/mcp-config-test.py")
         for volume in (programs, state, projection, github):
             run("docker", "volume", "create", volume)
             volumes.append(volume)

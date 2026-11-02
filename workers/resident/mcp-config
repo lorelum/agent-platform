@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Fixed native MCP file effects. Sensitive output is confined to the memory volume."""
+import datetime
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import sys
+import tempfile
+import tomllib
+
+ROOT = Path('/run/platform-mcp')
+INPUT = Path('/etc/platform-mcp')
+DESCRIPTOR = Path('/etc/codex-config/mcp-digest')
+HOME = Path.home()
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def atomic(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, temporary = tempfile.mkstemp(prefix='.mcp-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf8') as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        sync_directory(path.parent)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def toml_value(value):
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and math.isnan(value):
+            return 'nan'
+        return str(value).lower()
+    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
+        return value.isoformat()
+    if isinstance(value, list):
+        return '[' + ', '.join(toml_value(item) for item in value) + ']'
+    if isinstance(value, dict):
+        return '{' + ', '.join(json.dumps(key) + ' = ' + toml_value(item) for key, item in value.items()) + '}'
+    raise ValueError('unsupported-native-toml')
+
+
+def toml_document(value):
+    return ''.join(json.dumps(key) + ' = ' + toml_value(item) + '\n' for key, item in value.items())
+
+
+def native(source, agent):
+    if source['transport'] == 'stdio':
+        config = {'command': source['command'], 'args': source.get('args', []), 'env': source.get('env', {})}
+        if source.get('cwd'):
+            config['cwd'] = source['cwd']
+        if agent == 'omp':
+            config.update(type='stdio', platformLiteral=True)
+        return config
+    config = {'url': source['url']}
+    config['http_headers' if agent == 'codex' else 'headers'] = source.get('headers', {})
+    if agent == 'omp':
+        config.update(type='http', platformLiteral=True)
+    return config
+
+
+def apply_agent(snapshot, agent):
+    owned = snapshot.get('owned', {}).get(agent, [])
+    entries = snapshot.get('agents', {}).get(agent, [])
+    if agent == 'codex':
+        path = HOME / '.codex/config.toml'
+        base = HOME / '.codex/.platform-mcp-base.toml'
+        # Only the platform-created symlink may fall back to its ordinary base.
+        if path.is_symlink() and os.readlink(path) == str(ROOT / 'codex.toml') and not path.exists():
+            config = tomllib.loads(base.read_text(encoding='utf8'))
+        else:
+            config = tomllib.loads(path.read_text(encoding='utf8'))
+        servers = config.setdefault('mcp_servers', {})
+        for name in owned:
+            servers.pop(name, None)
+        # Persist unrelated native settings, never the accepted env/header values.
+        atomic(base, toml_document(config))
+        for source in entries:
+            if source['enabled']:
+                servers[source['id']] = native(source, agent)
+        atomic(ROOT / 'codex.toml', toml_document(config))
+        temporary = path.parent / '.platform-mcp-link'
+        temporary.unlink(missing_ok=True)
+        temporary.symlink_to(ROOT / 'codex.toml')
+        os.replace(temporary, path)
+        sync_directory(path.parent)
+    else:
+        path = HOME / '.omp/agent/mcp.json'
+        base = HOME / '.omp/agent/.platform-mcp-base.json'
+        if path.is_symlink() and os.readlink(path) == str(ROOT / 'omp.json') and not path.exists():
+            config = json.loads(base.read_text(encoding='utf8'))
+        else:
+            config = json.loads(path.read_text(encoding='utf8')) if path.exists() else {}
+        servers = config.setdefault('mcpServers', {})
+        for name in owned:
+            servers.pop(name, None)
+        atomic(base, json.dumps(config, ensure_ascii=False))
+        for source in entries:
+            if source['enabled']:
+                servers[source['id']] = native(source, agent)
+        atomic(ROOT / 'omp.json', json.dumps(config, ensure_ascii=False))
+        temporary = path.parent / '.platform-mcp-link'
+        temporary.unlink(missing_ok=True)
+        temporary.symlink_to(ROOT / 'omp.json')
+        os.replace(temporary, path)
+        sync_directory(path.parent)
+
+
+def ready(agents):
+    if not ROOT.is_mount() or not any(line.split()[4] == str(ROOT) and ' - tmpfs ' in line for line in Path('/proc/self/mountinfo').read_text().splitlines()):
+        return False
+    for agent in agents:
+        if agent == 'codex':
+            if not (HOME / '.codex/config.toml').exists() and not (HOME / '.codex/.platform-mcp-base.toml').exists():
+                return False
+        elif agent == 'omp':
+            if not (HOME / '.omp/agent').is_dir() or not Path('/opt/agents/omp/platform-mcp-literal').exists():
+                return False
+        else:
+            return False
+    return True
+
+
+def main():
+    mode = sys.argv[1]
+    if mode == '--inspect':
+        agents = sys.argv[2:]
+        receipt = ROOT / 'receipt.json'
+        result = json.loads(receipt.read_text()) if receipt.exists() else {}
+        print(json.dumps(dict(result, ready=ready(agents))))
+        return
+    if mode == '--startup':
+        digest = DESCRIPTOR.read_text().strip() if DESCRIPTOR.exists() else ''
+        if not digest:
+            return
+        agents = None
+    else:
+        digest = sys.argv[2]
+        agents = sys.argv[3:]
+    content = (INPUT / f'{digest}.json').read_bytes()
+    if len(content) > 262144 or hashlib.sha256(content).hexdigest() != digest or DESCRIPTOR.read_text().strip() != digest:
+        raise ValueError('accepted-projection-unconfirmed')
+    snapshot = json.loads(content)
+    agents = agents if agents is not None else list(snapshot['agents'])
+    if not ready(agents):
+        raise ValueError('native-layout-unavailable')
+    result = {'digest': digest, 'delivery': {}}
+    for agent in agents:
+        try:
+            apply_agent(snapshot, agent)
+            result['delivery'][agent] = 'succeeded'
+        except Exception:
+            result['delivery'][agent] = 'failed'
+    atomic(ROOT / 'receipt.json', json.dumps(result))
+    if mode == '--startup' and any(value != 'succeeded' for value in result['delivery'].values()):
+        raise ValueError('startup-delivery-failed')
+    if mode != '--startup':
+        print(json.dumps(result))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception:
+        # Native/parser errors can contain credentials. Only fixed reason codes escape.
+        print('MCP native configuration unavailable', file=sys.stderr)
+        sys.exit(1)

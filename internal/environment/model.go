@@ -176,6 +176,9 @@ type ResidentCombination struct {
 	// GHVersion asserts the managed gh entry and directory projection contract
 	// passed the complete-combination smoke; absent on old combinations.
 	GHVersion string `json:"ghVersion,omitempty"`
+	// MCPVersion asserts the Secret/memory native layout and literal OMP adapter
+	// passed the complete-combination smoke; old combinations leave it absent.
+	MCPVersion string `json:"mcpVersion,omitempty"`
 }
 
 type ResidentImage struct {
@@ -193,6 +196,9 @@ type ResidentFacts struct {
 func (c ResidentCombination) Validate() error {
 	if c.GHVersion != "" && c.GHVersion != "2.97.0" {
 		return fmt.Errorf("unsupported managed gh version: %w", workerimage.ErrInvalid)
+	}
+	if c.MCPVersion != "" && c.MCPVersion != "1" {
+		return fmt.Errorf("unsupported native MCP layout: %w", workerimage.ErrInvalid)
 	}
 	if err := workerimage.Validate(c.Base.Repository, c.Base.Tag); err != nil {
 		return fmt.Errorf("resident base: %w", err)
@@ -231,7 +237,7 @@ func (c ResidentCombination) ForAgents(agents []string) (ResidentCombination, er
 		}
 		selected[name] = image
 	}
-	target := ResidentCombination{Base: c.Base, Agents: selected, GHVersion: c.GHVersion}
+	target := ResidentCombination{Base: c.Base, Agents: selected, GHVersion: c.GHVersion, MCPVersion: c.MCPVersion}
 	if err := target.Validate(); err != nil {
 		return ResidentCombination{}, err
 	}

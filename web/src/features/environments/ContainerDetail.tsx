@@ -28,6 +28,7 @@ import { parseYaml } from '../../shared/yaml';
 import './environments.css';
 import { SkillsPanel } from '../assembly/SkillsPanel';
 import { InstructionsPanel } from '../assembly/InstructionsPanel';
+import { MCPPanel } from '../assembly/MCPPanel';
 import { RuntimeCombinationCard } from './RuntimeCombinationCard';
 
 const TABS = ['overview', 'agents', 'diagnostics'] as const;
@@ -377,6 +378,7 @@ function AgentsTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
       {detail.agents?.includes('omp') || detail.omp ? <OmpApplyPanel detail={detail} /> : null}
       <SkillsPanel id={detail.id} running={detail.status === 'running'} />
       <InstructionsPanel id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} />
+      <MCPPanel id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} />
     </>
   );
 }

@@ -96,6 +96,13 @@ spec:
         - name: {{ .Volume }}
           mountPath: /opt/agents/{{ .Name }}
         {{- end }}
+        {{- if .MCP }}
+        - name: mcp-input
+          mountPath: /etc/platform-mcp
+          readOnly: true
+        - name: mcp-native
+          mountPath: /run/platform-mcp
+        {{- end }}
         - name: workspace
           mountPath: /workspace
         {{- if .WorkerContent }}
@@ -139,6 +146,16 @@ spec:
       {{- range .Agents }}
       - name: {{ .Volume }}
         emptyDir: {}
+      {{- end }}
+      {{- if .MCP }}
+      - name: mcp-input
+        secret:
+          secretName: {{ .ID }}-mcp
+          optional: true
+          defaultMode: 0400
+      - name: mcp-native
+        emptyDir:
+          medium: Memory
       {{- end }}
       - name: workspace
         persistentVolumeClaim:

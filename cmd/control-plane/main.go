@@ -24,6 +24,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"github.com/lorelum/agent-platform/internal/assembly/instructions"
+	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	residentenv "github.com/lorelum/agent-platform/internal/environment"
@@ -182,6 +183,20 @@ func main() {
 	instructionsApp := instructions.NewApplication(store, instructionsRuntime, facts, lifecycle, logger)
 	creator.SetSkillsApplication(skillsApp)
 	creator.SetInstructionsApplication(instructionsApp)
+	var mcpSecrets mcp.Secrets
+	var mcpRuntime mcp.Runtime
+	if k8sClient != nil {
+		mcpSecrets = k8s.NewMCPSecrets(k8sClient)
+	}
+	if ipcManager != nil {
+		mcpRuntime = ipcManager
+	}
+	mcpService := mcp.New(store, mcpSecrets, mcpRuntime, facts)
+	if err := mcpService.Recover(ctx); err != nil {
+		logger.Error("MCP operation recovery failed")
+		os.Exit(1)
+	}
+	creator.SetMCPService(mcpService)
 
 	// 4. 只管理 TS runtime 进程 / IPC 通道，不订阅事件治理原生会话。
 	if cfg.RuntimeTransport == "tcp" {
@@ -226,6 +241,7 @@ func main() {
 	}, logger, gateway, creator, lifecycle, skillsApp, skills.New(store), instructionsApp, codexService, configApp)
 	srv.SetOMPConfigService(ompService)
 	srv.SetGitHubConfigService(githubService)
+	srv.SetMCPService(mcpService)
 	var envService *environment.Service
 	if cfg.AdmissionNamespace != "" {
 		envService = environment.New(store, registry.RegistryClient{}, k8sClient, cfg.AdmissionNamespace, cfg.EnvironmentRegistries)

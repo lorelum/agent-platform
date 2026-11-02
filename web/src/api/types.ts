@@ -4,6 +4,77 @@
  */
 
 export interface paths {
+    "/v1/mcp-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listMCPSources"];
+        put?: never;
+        post: operations["createMCPSource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/mcp-sources/{sourceID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sourceID: string;
+            };
+            cookie?: never;
+        };
+        get: operations["getMCPSource"];
+        put: operations["updateMCPSource"];
+        post?: never;
+        delete: operations["deleteMCPSource"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/mcp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        get: operations["getWorkerMCP"];
+        put?: never;
+        /** @description Replace only selected agents' platform-owned set. Empty sourceIds removes that set; other MCP and providers are preserved. No proactive Reload unless requested; native hot discovery is not blocked. No Pod or daemon restart. */
+        post: operations["applyWorkerMCP"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/mcp/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["previewWorkerMCP"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/instructions": {
         parameters: {
             query?: never;
@@ -1165,6 +1236,87 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description One shared connection. id/revision omitted on create; current revision required on update. All env/header values persist only in Secret; readback is ********. On update that mask preserves an existing key; remove a key to delete it. Source changes never implicitly apply. */
+        MCPSource: {
+            id?: string;
+            name: string;
+            revision?: number;
+            enabled: boolean;
+            /** @enum {string} */
+            transport: "stdio" | "http";
+            /** @description Native worker executable; no platform installation. */
+            command?: string;
+            /** @description Exact argument boundaries. */
+            args?: string[];
+            env?: {
+                [key: string]: string;
+            };
+            /** @description Native worker working directory. */
+            cwd?: string;
+            /** @description Streamable HTTP only; no legacy SSE adaptation. */
+            url?: string;
+            headers?: {
+                [key: string]: string;
+            };
+        };
+        MCPSelection: {
+            sourceId: string;
+            agents: ("codex" | "omp")[];
+        };
+        MCPApplyRequest: {
+            agents: ("codex" | "omp")[];
+            sourceIds: string[];
+            /** @description Interrupt only eligible selected providers' unarchived top-level sessions; no history/model mutation or automatic replay. */
+            reload: boolean;
+            /** @description Required for acceptance; obtained from preview. */
+            confirmation?: string;
+        };
+        MCPPreview: components["schemas"]["MCPApplyRequest"] & {
+            revision: number;
+            runtimeRevision: number;
+            sources: components["schemas"]["MCPSource"][];
+            confirmation: string;
+        };
+        MCPOperation: {
+            id: string;
+            /** @enum {string} */
+            status: "accepted" | "dispatched" | "completed" | "partial" | "unknown";
+            agents: ("codex" | "omp")[];
+            reload: boolean;
+            delivery: {
+                [key: string]: "succeeded" | "failed" | "unknown";
+            };
+            /** @description Independent provider discovery and per-session ReloadResult; ACK is not MCP readiness. */
+            native?: {
+                [key: string]: unknown;
+            };
+            /**
+             * @description Public native session MCP readiness is not exposed by the locked Paseo API.
+             * @enum {string}
+             */
+            connection: "unknown";
+            /** @enum {string} */
+            registration: "unknown";
+            /** @enum {string} */
+            adoption: "unknown";
+            /** @description Sanitized reason code. */
+            reason?: string;
+        };
+        MCPSnapshot: {
+            agents: {
+                [key: string]: components["schemas"]["MCPSource"][];
+            };
+            /** @description Exact platform-managed native names */
+            owned: {
+                [key: string]: string[];
+            };
+        };
+        MCPState: {
+            revision: number;
+            digest: string;
+            snapshot: components["schemas"]["MCPSnapshot"];
+            operation: components["schemas"]["MCPOperation"];
+        };
         /** @description 当前关联配置的非敏感元数据及凭据保存状态；不证明 GitHub 实时有效或当前 Pod 已采用。 */
         GitHubCredentialStatus: {
             id: string;
@@ -1569,6 +1721,8 @@ export interface components {
                 configId: string;
                 confirmation: string;
             }[];
+            /** @description Optional initial MCP selections; fixed during atomic creation, no Reload. Restart/replacement/wake uses these accepted inputs, never current sources. */
+            mcp?: components["schemas"]["MCPSelection"][];
         };
         ContainerOperationResponse: {
             containerId: string;
@@ -1740,6 +1894,11 @@ export interface components {
              * @enum {string}
              */
             ghVersion?: "2.97.0";
+            /**
+             * @description 完整组合已验证 MCP Secret/内存原生布局与 OMP literal 适配；旧组合省略。已有 worker 仅显式整组更新可获得该能力，配置应用不重启 Pod。
+             * @enum {string}
+             */
+            mcpVersion?: "1";
             base: components["schemas"]["ResidentImage"];
             /** @description 至少包含 codex 或 omp 之一；创建选择两者时必须同时存在。旧 Codex-only 候选仍可登记与恢复。 */
             agents: {
@@ -2128,6 +2287,204 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listMCPSources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Masked shared sources; saving never applies to workers. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["MCPSource"][];
+                    };
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    createMCPSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MCPSource"];
+            };
+        };
+        responses: {
+            /** @description Saved source; env/header values are masked. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MCPSource"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    getMCPSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sourceID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Masked source; no credential export. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MCPSource"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    updateMCPSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sourceID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MCPSource"];
+            };
+        };
+        responses: {
+            /** @description Saved only; current revision required. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MCPSource"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    deleteMCPSource: {
+        parameters: {
+            query: {
+                revision: number;
+            };
+            header?: never;
+            path: {
+                sourceID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Source removed; accepted worker snapshots remain unchanged. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    getWorkerMCP: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Masked accepted inputs and independent stage results. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MCPState"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    applyWorkerMCP: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MCPApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted exact snapshot; timeout does not authorize automatic replay. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MCPOperation"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    previewWorkerMCP: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MCPApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Revision-bound exact target/source preview; masked values only. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MCPPreview"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
     listInstructions: {
         parameters: {
             query?: never;

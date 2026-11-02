@@ -262,6 +262,7 @@ function CandidateEditor({
   );
   const [verified, setVerified] = useState(false);
   const [managedGh, setManagedGh] = useState(initial?.ghVersion === '2.97.0');
+  const [managedMCP, setManagedMCP] = useState(initial?.mcpVersion === '1');
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -287,7 +288,7 @@ function CandidateEditor({
           setBusy(true);
           setError(null);
           try {
-            await registerResidentCandidate({ base, agents, ...(managedGh ? { ghVersion: '2.97.0' } : {}) });
+            await registerResidentCandidate({ base, agents, ...(managedGh ? { ghVersion: '2.97.0' } : {}), ...(managedMCP ? { mcpVersion: '1' } : {}) });
             onSaved();
           } catch (error) {
             setError(error);
@@ -320,6 +321,10 @@ function CandidateEditor({
         <label>
           <input type="checkbox" checked={managedGh} onChange={(event) => setManagedGh(event.target.checked)} />
           该完整组合已验证 gh 2.97.0、受管入口和整目录投影（不能仅勾选旧镜像冒充升级）
+        </label>
+        <label>
+          <input type="checkbox" checked={managedMCP} onChange={(event) => setManagedMCP(event.target.checked)} />
+          MCP 原生配置与 Secret 投影已验证
         </label>
         {(['codex', 'omp'] as const).map((agent) => (
           <section className="stack" key={agent}>

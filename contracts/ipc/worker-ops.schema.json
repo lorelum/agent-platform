@@ -13,7 +13,7 @@
         "id": { "type": "integer" },
         "method": {
           "type": "string",
-          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/apply", "instructions/inspect", "instructions/apply"],
+          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/apply", "instructions/inspect", "instructions/apply", "mcp/inspect", "mcp/apply"],
           "description": "Worker diagnostics and provider-specific configuration application only; no session governance or shared daemon restart. Results report independent file, discovery, directory and native reload observations, not inference availability."
         },
         "params": { "$ref": "#/definitions/params" }
@@ -51,6 +51,30 @@
     }
   ],
   "definitions": {
+    "mcpInspection": {
+      "type": "object",
+      "required": ["ready", "busy"],
+      "description": "Fixed installed native layout and memory volume check. No manual source scan/adoption/conflict flow. Optional digest/delivery are the native file receipt, not connection evidence.",
+      "properties": {
+        "ready": { "type": "boolean" },
+        "busy": { "type": "boolean" },
+        "digest": { "type": "string" },
+        "delivery": { "type": "object", "additionalProperties": { "enum": ["succeeded", "failed", "unknown"] } }
+      }
+    },
+    "mcpResult": {
+      "type": "object",
+      "required": ["delivery", "connection", "registration", "adoption"],
+      "description": "Accepted Secret digest must match both projected snapshot and descriptor before fixed native file effects. Only selected provider's recorded names change; other MCP are preserved. Reload is optional and bounded, excludes internal/background/archived/subagents, never restarts Pod/daemon or replays a turn. ACK does not prove asynchronous MCP readiness.",
+      "properties": {
+        "delivery": { "type": "object", "additionalProperties": { "enum": ["succeeded", "failed", "unknown"] } },
+        "native": { "type": "object", "description": "Per-provider public Paseo ReloadResult, independent of MCP registration/connection." },
+        "connection": { "const": "unknown" },
+        "registration": { "const": "unknown" },
+        "adoption": { "const": "unknown" },
+        "reason": { "type": "string" }
+      }
+    },
     "instructionsInspection": {
       "description": "Read-only installed agent/native persistent path check. layout binds path and precedence warning, not proof of adoption. Cross-connection busy remains true until the old handler ends.",
       "type": "object",
@@ -168,6 +192,7 @@
     "params": {
       "type": "object",
       "properties": {
+        "agents": { "type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": { "enum": ["codex", "omp"] }, "description": "mcp only: installed target providers. No arbitrary path, native RPC or shell." },
         "agent": { "type": "string", "enum": ["codex", "omp"], "description": "instructions only: installed native agent; destination paths are owned by its module." },
         "content": { "type": "string", "maxLength": 65536, "description": "instructions/apply: UTF-8 <=64KiB, no NUL. Exact replacement; empty creates an empty file, never deletion. digest=SHA256 of exact UTF-8 content bytes." },
         "clear": { "type": "boolean", "description": "instructions/apply: explicitly remove only the native AGENTS.md backing file; content must be empty." },
@@ -176,7 +201,7 @@
           "type": "string",
           "description": "skills/apply only: base64(gzip(JSON directory/file manifest)); compressed <=2MiB, decompressed JSON <=8MiB, <=1024 regular files, each <=2MiB. File data is base64; mode 420/493, relative paths <=240 bytes. Complete JSON-RPC frame must remain below 4MiB. No chunks, links, shell, or arbitrary destination paths."
         },
-        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "skills: SHA256 of exact decompressed manifest bytes. instructions: SHA256 of exact UTF-8 content bytes." },
+        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "skills: exact decompressed manifest. instructions: exact UTF-8 bytes. mcp/apply: exact accepted instance Secret snapshot; no sensitive input in RPC." },
         "initializationId": { "type": "string", "pattern": "^init-[0-9a-f]{24}$" },
         "remove": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$" } },
         "reload": { "type": "boolean", "description": "Explicit public Paseo Reload of eligible top-level sessions: skills targets all installed agents; instructions targets only the specified agent. No catalog model confirmation, shared process restart, turn replay or automatic retry." },

@@ -67,6 +67,12 @@ func (c *Creator) PrepareProjection(ctx context.Context, container environment.C
 			return environment.ConfigProjection{}, nil, "", err
 		}
 	}
+	if c.mcp != nil {
+		projection.MCPDigest, err = c.mcp.AcceptedDigest(ctx, container.ID)
+		if err != nil {
+			return environment.ConfigProjection{}, nil, "", err
+		}
+	}
 	secret, err := connections.SelectedSecret(ctx, c.store, container.ID)
 	if err != nil {
 		return environment.ConfigProjection{}, nil, "", err
