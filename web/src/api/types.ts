@@ -1271,7 +1271,10 @@ export interface components {
             /** @description Required for acceptance; obtained from preview. */
             confirmation?: string;
         };
-        MCPPreview: components["schemas"]["MCPApplyRequest"] & {
+        MCPPreview: {
+            agents: ("codex" | "omp")[];
+            sourceIds: string[];
+            reload: boolean;
             revision: number;
             runtimeRevision: number;
             sources: components["schemas"]["MCPSource"][];

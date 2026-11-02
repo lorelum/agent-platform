@@ -2780,15 +2780,17 @@ components:
         reload: { type: boolean, description: Interrupt only eligible selected providers' unarchived top-level sessions; no history/model mutation or automatic replay. }
         confirmation: { type: string, description: Required for acceptance; obtained from preview. }
     MCPPreview:
-      allOf:
-        - { $ref: '#/components/schemas/MCPApplyRequest' }
-        - type: object
-          required: [revision, runtimeRevision, sources, confirmation]
-          properties:
-            revision: { type: integer }
-            runtimeRevision: { type: integer }
-            sources: { type: array, items: { $ref: '#/components/schemas/MCPSource' } }
-            confirmation: { type: string }
+      type: object
+      additionalProperties: false
+      required: [agents, sourceIds, reload, revision, runtimeRevision, sources, confirmation]
+      properties:
+        agents: { type: array, minItems: 1, maxItems: 2, uniqueItems: true, items: { type: string, enum: [codex, omp] } }
+        sourceIds: { type: array, maxItems: 64, uniqueItems: true, items: { type: string } }
+        reload: { type: boolean }
+        revision: { type: integer }
+        runtimeRevision: { type: integer }
+        sources: { type: array, items: { $ref: '#/components/schemas/MCPSource' } }
+        confirmation: { type: string }
     MCPOperation:
       type: object
       required: [id, status, agents, reload, delivery, connection, registration, adoption]

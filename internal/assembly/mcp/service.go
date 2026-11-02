@@ -457,7 +457,7 @@ func (s *Service) PrepareInitial(ctx context.Context, id string, selections []Se
 	return &State{Revision: 1, Digest: Digest(b), Snapshot: publicSnapshot(snapshot), Operation: Operation{ID: opID, Status: "accepted", Agents: targets, Delivery: map[string]string{}, Connection: "unknown", Registration: "unknown", Adoption: "unknown"}}, nil
 }
 func (s *Service) CleanupInitial(ctx context.Context, id string) error {
-	return s.secrets.DeleteMCPSecret(ctx, id, true)
+	return s.restore(ctx, id, true, nil)
 }
 func (s *Service) AcceptedDigest(ctx context.Context, id string) (string, error) {
 	state, err := s.store.GetMCPState(ctx, id)
