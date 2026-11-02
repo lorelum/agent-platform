@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 公共层 | `workers/resident/Dockerfile`、`resident-start`、`supervisord.conf`、`worker-package*.json` | `resident-worker`：系统工具、Paseo、supervisor、公共 TS 运维 runtime |
 | Codex | 本目录 `Dockerfile`、`export-agent-assets`、`worker-package*.json` | `codex-assets`：固定 Codex 程序与专属依赖 |
-| OMP | `agents/omp/resident/Dockerfile`、`export-agent-assets`、`worker-package*.json` | `omp-assets`：OMP 18.12.6、固定 Bun 1.3.14 与专属依赖 |
+| OMP | `agents/omp/resident/Dockerfile`、`export-agent-assets`、`worker-package*.json` | `omp-assets`：OMP 18.12.6、固定 Bun 1.4.2 与专属依赖 |
 | 公共 TS 包 | `workers/ops-runtime/` | IPC 认证/诊断、公共 Paseo 定向 reload、Codex catalog 与 OMP 配置应用；不拥有会话治理 |
 
 三个 Dockerfile 的构建上下文均为**仓库根**。Paseo 0.13.0 依赖与锁仅归公共层，各 agent 依赖与锁归各自资产目录。更新依赖时把对应 `worker-package*.json` 复制为标准 `package*.json`，正常运行 `npm install --package-lock-only` 后移回；镜像通过 `npm ci` 安装，不在启动时联网安装或下载。

@@ -1,5 +1,5 @@
 # Fixed native OMP assets; build context is the repository root.
-FROM oven/bun:1.3.14@sha256:50317d83cd5a5ae1d8b35b3379c69f57ce1a0dbf4def91f0965653d767851834 AS bun
+FROM oven/bun:1.4.2@sha256:9114c058aeae42162ee16dd5084b95fe9473970bb6bcb5b232ab1630f0546895 AS bun
 FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe
 COPY agents/omp/resident/worker-package.json /opt/agent-assets/omp/package.json
 COPY agents/omp/resident/worker-package-lock.json /opt/agent-assets/omp/package-lock.json
