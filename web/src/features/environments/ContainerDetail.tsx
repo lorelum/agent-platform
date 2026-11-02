@@ -31,11 +31,12 @@ import { InstructionsPanel } from '../assembly/InstructionsPanel';
 import { MCPPanel } from '../assembly/MCPPanel';
 import { RuntimeCombinationCard } from './RuntimeCombinationCard';
 
-const TABS = ['overview', 'agents', 'diagnostics'] as const;
+const TABS = ['overview', 'agents', 'plugins', 'diagnostics'] as const;
 type Tab = (typeof TABS)[number];
 const TAB_LABELS: Record<Tab, string> = {
   overview: '概览',
   agents: 'Agents',
+  plugins: '插件',
   diagnostics: '诊断',
 };
 type ConfirmAction = 'restart' | 'release' | 'purge';
@@ -240,6 +241,7 @@ export default function ContainerDetail({ id }: { id: string }) {
             </>
           ) : null}
           {tab === 'agents' ? <AgentsTab detail={detail} /> : null}
+          {tab === 'plugins' ? <MCPPanel key={detail.id} id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} /> : null}
           {tab === 'diagnostics' ? <DiagnosticsTab id={id} detail={detail} /> : null}
         </div>
       )}
@@ -326,11 +328,12 @@ function Overview({
         </div>
       </section>
 
-      <section className="card">
+      <section className="card stack">
         <div className="section-head">
           <h3>生命周期</h3>
         </div>
         <div className="env-lifecycle-group">
+          <span className="resource-meta">运行管理</span>
           <div className="env-actions">
             <button type="button" className="btn" onClick={onWake} disabled={!canWake || busy !== null}>
               <Power size={14} weight="regular" className="icon" aria-hidden="true" /> 唤醒
@@ -354,6 +357,7 @@ function Overview({
           </div>
         </div>
         <div className="env-lifecycle-group">
+          <span className="resource-meta">资源清理</span>
           <div className="env-actions">
             <button
               type="button"
@@ -378,7 +382,6 @@ function AgentsTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
       {detail.agents?.includes('omp') || detail.omp ? <OmpApplyPanel detail={detail} /> : null}
       <SkillsPanel id={detail.id} running={detail.status === 'running'} />
       <InstructionsPanel id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} />
-      <MCPPanel id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} />
     </>
   );
 }

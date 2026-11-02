@@ -53,7 +53,7 @@ export default function Skills() {
     </nav>
     <div className="toolbar">
       <label className="search-field"><Icon name="search" size={15} /><input aria-label="搜索 skill" placeholder={tab === 'templates' ? '搜索模板' : '搜索 skill'} value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label>
-      <button className="btn btn-ghost btn-icon-only btn-refresh" aria-label="刷新 skill" onClick={() => { void skills.refetch(); void templates.refetch(); }} disabled={skills.isFetching || templates.isFetching}><Icon name="refresh" className={skills.isFetching || templates.isFetching ? 'spin' : undefined} /></button>
+      <button className="btn btn-ghost btn-icon-only btn-refresh" aria-label="刷新 skill" onClick={() => { void skills.refetch(); void templates.refetch(); }} disabled={skills.isFetching || templates.isFetching}><Icon name="refresh" size={14} className={skills.isFetching || templates.isFetching ? 'spin' : undefined} /></button>
     </div>
     <ErrorBanner error={error ?? skills.error ?? templates.error} />
     {skills.isPending || templates.isPending ? <Loading /> : tab === 'templates' ? (

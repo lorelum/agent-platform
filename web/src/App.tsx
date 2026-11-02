@@ -52,7 +52,7 @@ const navigation: { path: string; label: string; icon: IconName; group?: string 
   { path: '/gateway', label: '模型网关', icon: 'network' },
   { path: '/skills', label: 'Skill', icon: 'skill', group: '环境装配' },
   { path: '/instructions', label: '用户指令', icon: 'instructions' },
-  { path: '/mcp', label: 'MCP', icon: 'network' },
+  { path: '/mcp', label: 'MCP', icon: 'mcp' },
   { path: '/external-cli', label: '外部 CLI', icon: 'code' },
   { path: '/runtime-assets', label: '运行资产', icon: 'layers', group: '系统' },
   { path: '/execution-environments', label: '任务环境', icon: 'terminal' },

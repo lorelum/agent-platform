@@ -4,6 +4,7 @@ import { useBlocker } from 'react-router-dom';
 import { Dialog as BaseDialog } from '@base-ui/react/dialog';
 import { Select } from '@base-ui/react/select';
 import { Combobox } from '@base-ui/react/combobox';
+import { Switch as BaseSwitch } from '@base-ui/react/switch';
 import {
   WarningCircle,
   PlayCircle,
@@ -43,6 +44,7 @@ import {
   Stack,
   TerminalWindow,
 } from '@phosphor-icons/react';
+import type { IconProps } from '@phosphor-icons/react';
 import type { YamlEditorProps } from './YamlEditor';
 import { ApiError } from '../api/client';
 
@@ -76,6 +78,23 @@ export function InfoBanner({ title, children }: { title: string; children?: Reac
     </div>
   );
 }
+
+export function ToggleSwitch({ label, checked, onCheckedChange, disabled = false }: {
+  label: string;
+  checked: boolean;
+  onCheckedChange: (checked: boolean) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="switch-field">
+      <span>{label}</span>
+      <BaseSwitch.Root className="switch-control" aria-label={label} checked={checked} onCheckedChange={onCheckedChange} disabled={disabled}>
+        <BaseSwitch.Thumb className="switch-thumb" />
+      </BaseSwitch.Root>
+    </div>
+  );
+}
+
 const STATUS_LABELS: Record<string, string> = {
   running: '运行中',
   creating: '准备中',
@@ -446,6 +465,16 @@ export function useEditorDismiss(dirty: boolean, busy: boolean, onClose: () => v
   }
   return { dismiss: () => { void dismiss(); }, protection: <>{unsavedChanges}{confirmation}</> };
 }
+function CableIcon({ size = 16, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <rect x="3" y="5" width="6" height="5" rx="1" />
+      <rect x="15" y="14" width="6" height="5" rx="1" />
+      <path d="M4 2v3m4-3v3m8 14v3m4-3v3M6 10v8a3 3 0 0 0 6 0V6a3 3 0 0 1 6 0v8" />
+    </svg>
+  );
+}
+
 const ICONS = {
   alert: WarningCircle,
   'arrow-left': ArrowLeft,
@@ -458,6 +487,7 @@ const ICONS = {
   filter: Funnel,
   'log-out': SignOut,
   network: PlugsConnected,
+  mcp: CableIcon,
   plus: Plus,
   power: Power,
   refresh: ArrowClockwise,
@@ -492,8 +522,8 @@ export function Icon({
   const Component = ICONS[name];
   return (
     <Component
-      size={name === 'refresh' ? Math.max(size, 18) : size}
-      weight={name === 'refresh' ? 'bold' : 'regular'}
+      size={size}
+      weight="regular"
       className={`icon ${className}`}
       aria-hidden="true"
     />

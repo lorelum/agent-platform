@@ -54,7 +54,7 @@ export default function RuntimeAssets() {
             void images.refetch();
           }}
         >
-          <Icon name="refresh" className={candidate.isFetching || images.isFetching ? 'spin' : undefined} />
+          <Icon name="refresh" size={14} className={candidate.isFetching || images.isFetching ? 'spin' : undefined} />
         </button>
       </div>
       <ErrorBanner error={error} />

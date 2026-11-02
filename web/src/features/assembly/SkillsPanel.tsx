@@ -2,9 +2,10 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, isRecord, readJson } from '../../api/client';
-import { Dialog, ErrorBanner, Icon, SelectMenu, statusLabel } from '../../shared/ui';
+import { Dialog, ErrorBanner, Icon, SelectMenu, StatusBadge, statusLabel } from '../../shared/ui';
 import { listSkillTemplates } from './skills-api';
 import './skills.css';
+import './config-pages.css';
 
 type Preview = Schemas['SkillsPreview'];
 function label(value: string) {
@@ -35,24 +36,28 @@ export function SkillsPanel({ id, running, lockedTemplate }: { id: string; runni
       <h3>{lockedTemplate ? '注入设置' : 'Skill'}</h3>
       <button type="button" className="btn btn-ghost btn-small" disabled={busy || state.isFetching} onClick={() => void state.refetch()}><Icon name="refresh" size={14} className={state.isFetching ? 'spin' : undefined} /> 刷新状态</button>
     </div>
+    <div className="assembly-controls">
     {!lockedTemplate ? <div className="form-field"><span>模板</span><SelectMenu ariaLabel="skill 模板" value={selectedTemplate} disabled={busy} onChange={(value) => { setSelectedTemplate(value); setPreview(null); }} placeholder="选择模板" searchable searchPlaceholder="搜索名称或 ID" options={(templates.data?.items ?? []).map((item) => ({ value: item.id, label: item.name, searchText: `${item.name} ${item.id}`, note: `v${item.revision}` }))} /></div> : null}
-    <div className="row">
+    <div className="skill-actions">
       <button className="btn btn-primary" disabled={!running || !templateId || busy} onClick={async () => {
         setBusy(true); setError(null);
         try { setPreview(await readJson<Preview>(await authedFetch(`/v1/containers/${id}/skills/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ templateId, reload: true }) }))); }
         catch (err) { setError(err); } finally { setBusy(false); }
-      }}>{busy ? '处理中…' : '注入并重载'}</button>
+      }}><Icon name="upload" size={14} />{busy ? '处理中…' : '注入并重载'}</button>
     </div>
-    {uncertain ? <p role="status" className="muted">结果未知，请刷新确认后再操作。</p> : null}
+    </div>
+    {uncertain ? <div role="status" className="application-feedback"><StatusBadge value="unknown" /><span className="resource-meta">请刷新核对后再操作</span></div> : null}
     <ErrorBanner error={error ?? state.error ?? templates.error} />
-    {state.data?.initial && state.data.initial.status !== 'completed' ? <p className="muted">首次注入 · {label(state.data.initial.status)}</p> : null}
+    {state.data?.initial && state.data.initial.status !== 'completed' ? <div className="application-feedback"><span className="resource-meta">首次注入</span><StatusBadge value={state.data.initial.status} /></div> : null}
     {operation ? <details className="skill-results" open={operation.status !== 'completed'}>
-      <summary>最近注入 <span className="badge">{label(operation.status)}</span></summary>
-      {operation.reason ? <p className="muted">{operation.reason}</p> : null}
-      <div className="table-scroll"><table className="table"><thead><tr><th>skill 目录</th><th>操作</th><th>文件写入</th><th>详情</th></tr></thead><tbody>{operation.items.map((item) => <tr key={item.directory}><td><code>{item.directory}</code></td><td>{label(item.action)}</td><td>{label(item.status)}</td><td>{item.reason || '—'}</td></tr>)}</tbody></table></div>
-      {operation.reload ? <div className="stack"><h4>会话重载回执</h4><NativeResults value={operation.native} /></div> : null}
+      <summary>最近注入 <StatusBadge value={operation.status} /></summary>
+      <div className="skill-results-body stack">
+        {operation.reason ? <p className="muted">{operation.reason}</p> : null}
+        <div className="table-scroll"><table className="table"><thead><tr><th>Skill 目录</th><th>操作</th><th>文件写入</th><th>详情</th></tr></thead><tbody>{operation.items.map((item) => <tr key={item.directory}><td><code>{item.directory}</code></td><td><span className={item.action === 'remove' ? 'badge badge-error' : 'badge'}>{label(item.action)}</span></td><td><StatusBadge value={item.status} /></td><td>{item.reason || '—'}</td></tr>)}</tbody></table></div>
+        {operation.reload ? <div className="stack"><h4>会话重载回执</h4><NativeResults value={operation.native} /></div> : null}
+      </div>
     </details> : null}
-    {state.data?.directories.length ? <details className="skill-results"><summary>管理范围 · {state.data.directories.length} 个目录</summary><div className="skill-members">{state.data.directories.map((directory) => <code className="badge" key={directory}>{directory}</code>)}</div></details> : null}
+    {state.data?.directories.length ? <details className="skill-results"><summary>管理范围 <span className="badge">{state.data.directories.length} 个目录</span></summary><div className="skill-results-body"><div className="skill-members">{state.data.directories.map((directory) => <code className="badge" key={directory}>{directory}</code>)}</div></div></details> : null}
 
     {preview ? <Dialog title="确认注入" onDismiss={() => setPreview(null)} dismissDisabled={busy}><div className="stack">
       <p>将写入所选 Skill；已有同名目录时会整体替换，包括本地修改。下列未选中的平台受管目录将被移除。</p>

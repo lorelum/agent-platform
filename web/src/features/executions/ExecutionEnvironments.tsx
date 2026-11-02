@@ -65,7 +65,7 @@ export default function ExecutionEnvironments() {
           onClick={() => void environments.refetch()}
           disabled={environments.isFetching}
         >
-          <Icon name="refresh" className={environments.isFetching ? 'spin' : undefined} />
+          <Icon name="refresh" size={14} className={environments.isFetching ? 'spin' : undefined} />
         </button>
       </div>
       {environments.isPending ? (

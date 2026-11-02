@@ -161,7 +161,7 @@ Skills 与用户指令的正式提交共用实例资源操作锁，受理前最�
 
 先在隔离环境验证完整基座/Agent 组合，再登记候选 `mcpVersion: "1"`。该字段断言 Secret 投影、内存原生文件布局与 OMP literal 适配已验证，不是在线探测；旧组合保持省略。新建选择 `mcp: [{sourceId, agents: [codex, omp]}]`，接受时固定输入与版本，创建事务拒绝不兼容候选。已有 worker 必须先显式更新整组运行组合；普通 reconcile 不为未声明支持的旧组合追加 MCP 卷，MCP 应用本身不升级镜像或重启 Pod。已有 MCP 接受事实的环境拒绝降到不支持的组合。
 
-环境 Agents 页选择目标和本次完整来源集合，先 POST `/v1/containers/{id}/mcp/preview`，再携带原 confirmation POST `/v1/containers/{id}/mcp`。受理重验来源版本、MCP revision、环境 revision/运行状态与原生布局，复用环境操作锁和有界 `BEGIN IMMEDIATE` 写资格。只替换所选 provider 的平台集合；空 sourceIds 清除该集合，停用来源不会生成原生连接项。删除来源不修改已接受快照，后续显式空选择或选择剩余来源才移除。名字始终使用稳定来源 ID，清理仅限平台记录名字，其他 MCP、provider、worker 与原生非 MCP 设置保留；不提供手工扫描、采纳、diff、冲突/合并流程。
+环境「插件」页在 MCP 卡片内直接选择目标和本次完整来源集合，按需开启「同时 Reload 会话」；切换目标带入当前配置，点击应用后只弹一次确认，列出添加、更新、停用、保留和移除，取消保留选择。卡片不展示历史操作。先 POST `/v1/containers/{id}/mcp/preview`，再携带原 confirmation POST `/v1/containers/{id}/mcp`。受理重验来源版本、MCP revision、环境 revision/运行状态与原生布局，复用环境操作锁和有界 `BEGIN IMMEDIATE` 写资格。只替换所选 provider 的平台集合；空 sourceIds 清除该集合，停用来源不会生成原生连接项。删除来源不修改已接受快照，后续显式空选择或选择剩余来源才移除。名字始终使用稳定来源 ID，清理仅限平台记录名字，其他 MCP、provider、worker 与原生非 MCP 设置保留；不提供手工扫描、采纳、diff、冲突/合并流程。
 
 接受摘要通过普通 ConfigMap 的 `mcp-digest` 下发；敏感 JSON 通过 `/etc/platform-mcp/<digest>.json` 下发，启动与显式应用同时核对摘要。每次 Secret 发布同时保留新内容和此前已接受内容，DB 提交后才选择新摘要；CP 在 Secret 写入和 DB 提交之间退出时，旧接受版本仍可读取。来源 DB 同样只记录 Secret 摘要，不记录敏感值；每个 Secret 最多保留本次与此前接受的两个版本，不累积历史。`/run/platform-mcp` 是 memory emptyDir，Codex `config.toml` 和 OMP `mcp.json` 链接到此处生成的原生配置；PVC 上 `.platform-mcp-base.toml` / `.platform-mcp-base.json` 仅保留已去除平台 MCP 名字的其他设置，供丢失内存输出后恢复。缺快照或摘要不符失败关闭，不从当前来源补造。普通重启、替换和 release/wake 仅重建已接受配置，不自动重放 Reload；purge 删除实例 Secret，不删除共享来源 Secret。备份必须包含 DB 与对应集群 Secret；失去原登记时不从 Pod/Secret 推断接受事实。
 
