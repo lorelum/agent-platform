@@ -3,8 +3,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, readJson } from '../../api/client';
 import { listInstructions } from './instructions-api';
-import { Dialog, ErrorBanner, Field, SelectMenu } from '../../shared/ui';
+import { Dialog, ErrorBanner, Field, Icon, SelectMenu } from '../../shared/ui';
 import { useInjectionProgress } from './useInjectionProgress';
+import './skills.css';
 
 type Agent = 'codex' | 'omp';
 export function InstructionsPanel({ id, running, agents, lockedInstruction, onBusyChange, onCancel }: {
@@ -66,14 +67,18 @@ export function InstructionsPanel({ id, running, agents, lockedInstruction, onBu
     <span className={`badge badge-${item.instruction.status === 'succeeded' ? 'ok' : item.instruction.status === 'failed' ? 'error' : 'warn'}`}>{item.instruction.status === 'succeeded' ? '注入成功' : item.instruction.status === 'failed' ? '注入失败' : item.instruction.status === 'accepted' || item.instruction.status === 'dispatched' ? '注入中' : '结果未知'}</span>
    </div>
   </Field> : null)}</div> : null}
-  {!lockedInstruction ? <div className="form-field"><span>目标配置</span><SelectMenu ariaLabel="用户指令配置" value={selected} disabled={busy || ['accepted', 'dispatched'].includes(progress.operation?.status ?? '')} onChange={(value) => { setSelected(value); progress.reset(); setError(null); }} placeholder="选择命名配置" searchable searchPlaceholder="搜索名称或 ID" options={available.map((p) => ({ value: p.id, label: `${p.name} · ${p.agent === 'omp' ? 'OMP' : 'Codex'}`, searchText: `${p.name} ${p.id} ${p.agent}`, note: `v${p.revision}` }))} /></div> : null}
   <ErrorBanner error={error ?? (!lockedInstruction ? current.error ?? profiles.error : null)} />
   <p className="muted">将完整覆盖目标 Agent 的用户 AGENTS.md，本地修改会丢失；并中断、重载该 Agent 的未归档顶层会话，不自动续跑。</p>
-  <div className={lockedInstruction ? 'dialog-actions' : 'row'}>
-   {onCancel ? <button type="button" className="btn" disabled={progress.pending} onClick={onCancel}>取消</button> : null}
-   <button type="button" className="btn btn-primary operation-feedback" data-state={clearAgent ? 'idle' : progress.feedbackState} aria-live="polite" aria-busy={!clearAgent && progress.pending} title={clearAgent ? undefined : progress.description} disabled={!running || !choice || progress.pending || uncertain || !!progress.operation} onClick={() => { if (choice) void apply(choice.agent, choice.id); }}>{(!clearAgent ? progress.label : null) ?? (lockedInstruction ? '注入并重载' : '覆盖并重载')}</button>
-   {!lockedInstruction ? (['codex', 'omp'] as const).filter((a) => agents.includes(a)).map((agent) => <button type="button" key={agent} className="btn operation-feedback" data-state={clearAgent === agent ? progress.feedbackState : 'idle'} aria-live="polite" aria-busy={clearAgent === agent && progress.pending} title={clearAgent === agent ? progress.description : undefined} disabled={!running || progress.pending || uncertain || progress.state === 'unknown'} onClick={() => void prepareClear(agent)}>{clearAgent === agent && progress.label ? progress.label.replace('注入', '清除') : `清除 ${agent} 并重载`}</button>) : null}
+  <div className="assembly-controls">
+   {!lockedInstruction ? <div className="form-field"><span>目标配置</span><SelectMenu ariaLabel="用户指令配置" value={selected} disabled={busy || ['accepted', 'dispatched'].includes(progress.operation?.status ?? '')} onChange={(value) => { setSelected(value); progress.reset(); setError(null); }} placeholder="选择命名配置" searchable searchPlaceholder="搜索名称或 ID" options={available.map((p) => ({ value: p.id, label: `${p.name} · ${p.agent === 'omp' ? 'OMP' : 'Codex'}`, searchText: `${p.name} ${p.id} ${p.agent}`, note: `v${p.revision}` }))} /></div> : null}
+   <div className={lockedInstruction ? 'dialog-actions' : 'skill-actions'}>
+    {onCancel ? <button type="button" className="btn" disabled={progress.pending} onClick={onCancel}>取消</button> : null}
+    <button type="button" className="btn btn-primary operation-feedback" data-state={clearAgent ? 'idle' : progress.feedbackState} aria-live="polite" aria-busy={!clearAgent && progress.pending} title={clearAgent ? undefined : progress.description} disabled={!running || !choice || progress.pending || uncertain || !!progress.operation} onClick={() => { if (choice) void apply(choice.agent, choice.id); }}><Icon name="upload" size={14} />{(!clearAgent ? progress.label : null) ?? (lockedInstruction ? '注入并重载' : '覆盖并重载')}</button>
+   </div>
   </div>
+  {!lockedInstruction ? <div className="assembly-secondary-actions"><span className="resource-meta">清除用户文件</span><div className="skill-actions">
+   {(['codex', 'omp'] as const).filter((a) => agents.includes(a)).map((agent) => <button type="button" key={agent} className="btn btn-ghost btn-small operation-feedback" data-state={clearAgent === agent ? progress.feedbackState : 'idle'} aria-live="polite" aria-busy={clearAgent === agent && progress.pending} title={clearAgent === agent ? progress.description : undefined} disabled={!running || progress.pending || uncertain || progress.state === 'unknown'} onClick={() => void prepareClear(agent)}><Icon name="trash" size={14} />{clearAgent === agent && progress.label ? progress.label.replace('注入', '清除') : `清除 ${agent} 并重载`}</button>)}
+  </div></div> : null}
   {preview ? <Dialog title="确认清除用户指令" onDismiss={() => setPreview(null)} dismissDisabled={busy}><div className="stack">
    <p>目标：{preview.agent} · <code>{preview.path}</code></p><p>只删除这个用户指令文件，不清除项目、其他原生来源或历史上下文。</p>
    <p className="muted">{preview.warning}</p>

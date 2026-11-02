@@ -52,6 +52,7 @@ type ConfigProjection struct {
 	ModelCatalogJSON  string // model-catalog.json（config.toml 的 model_catalog_json 指向）
 	PaseoConfigJSON   string // paseo-config.json（daemon 首启初始化模板）
 	DesiredConfigJSON string // desired-config.json（L3 desired config 整体存放）
+	MCPDigest         string // Accepted Secret digest only; never native sensitive bytes.
 }
 
 // WorkerSpec is the prepared resource target plus deployment settings.
@@ -72,6 +73,7 @@ type WorkerSpec struct {
 	// Secret name supplies an empty directory, never inherited authorization.
 	GHVersion    string
 	GitHubSecret string
+	MCPVersion   string
 
 	// OMP carries the accepted config.yml and the exact hashes of both
 	// projected files. Required when AgentImages contains "omp"; absent
@@ -158,6 +160,9 @@ var projectionSHA256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // ValidateWorkerImages validates the accepted resident asset and projection values.
 func ValidateWorkerImages(spec WorkerSpec) error {
+	if (spec.MCPVersion != "" && spec.MCPVersion != "1") || (spec.Config.MCPDigest != "" && spec.MCPVersion != "1") {
+		return fmt.Errorf("%w: accepted MCP requires a compatible fixed combination", ErrInvalidSpec)
+	}
 	if err := workerimage.Validate(spec.Image.Repository, spec.Image.Tag); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidSpec, err)
 	}

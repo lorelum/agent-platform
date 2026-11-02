@@ -22,6 +22,107 @@ security:
   - bearerAuth: []
   - cookieAuth: []
 paths:
+  /v1/mcp-sources:
+    get:
+      operationId: listMCPSources
+      responses:
+        '200':
+          description: Masked shared sources; saving never applies to workers.
+          content:
+            application/json:
+              schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/MCPSource' } } } }
+        default: { $ref: '#/components/responses/Internal' }
+    post:
+      operationId: createMCPSource
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MCPSource' }
+      responses:
+        '201':
+          description: Saved source; env/header values are masked.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MCPSource' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/mcp-sources/{sourceID}:
+    parameters:
+      - { in: path, name: sourceID, required: true, schema: { type: string } }
+    get:
+      operationId: getMCPSource
+      responses:
+        '200':
+          description: Masked source; no credential export.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MCPSource' }
+        default: { $ref: '#/components/responses/Internal' }
+    put:
+      operationId: updateMCPSource
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MCPSource' }
+      responses:
+        '200':
+          description: Saved only; current revision required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MCPSource' }
+        default: { $ref: '#/components/responses/Internal' }
+    delete:
+      operationId: deleteMCPSource
+      parameters:
+        - { in: query, name: revision, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        '204': { description: Source removed; accepted worker snapshots remain unchanged. }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/containers/{containerID}/mcp:
+    parameters:
+      - { in: path, name: containerID, required: true, schema: { type: string } }
+    get:
+      operationId: getWorkerMCP
+      responses:
+        '200':
+          description: Masked accepted inputs and independent stage results.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MCPState' }
+        default: { $ref: '#/components/responses/Internal' }
+    post:
+      operationId: applyWorkerMCP
+      description: Replace only selected agents' platform-owned set. Empty sourceIds removes that set; other MCP and providers are preserved. No proactive Reload unless requested; native hot discovery is not blocked. No Pod or daemon restart.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MCPApplyRequest' }
+      responses:
+        '202':
+          description: Accepted exact snapshot; timeout does not authorize automatic replay.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MCPOperation' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/containers/{containerID}/mcp/preview:
+    parameters:
+      - { in: path, name: containerID, required: true, schema: { type: string } }
+    post:
+      operationId: previewWorkerMCP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MCPApplyRequest' }
+      responses:
+        '200':
+          description: Revision-bound exact target/source preview; masked values only.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MCPPreview' }
+        default: { $ref: '#/components/responses/Internal' }
   /v1/instructions:
     get:
       operationId: listInstructions
@@ -2658,6 +2759,79 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
   schemas:
+    MCPSource:
+      type: object
+      additionalProperties: false
+      required: [name, enabled, transport]
+      description: One shared connection. id/revision omitted on create; current revision required on update. All env/header values persist only in Secret; readback is ********. On update that mask preserves an existing key; remove a key to delete it. Source changes never implicitly apply.
+      properties:
+        id: { type: string, pattern: '^mcp-[0-9a-f]{24}$' }
+        name: { type: string, minLength: 1, maxLength: 256 }
+        revision: { type: integer, minimum: 0 }
+        enabled: { type: boolean }
+        transport: { type: string, enum: [stdio, http] }
+        command: { type: string, description: Native worker executable; no platform installation. }
+        args: { type: array, items: { type: string }, description: Exact argument boundaries. }
+        env: { type: object, additionalProperties: { type: string } }
+        cwd: { type: string, description: Native worker working directory. }
+        url: { type: string, description: Streamable HTTP only; no legacy SSE adaptation. }
+        headers: { type: object, additionalProperties: { type: string } }
+    MCPSelection:
+      type: object
+      additionalProperties: false
+      required: [sourceId, agents]
+      properties:
+        sourceId: { type: string }
+        agents: { type: array, minItems: 1, maxItems: 2, uniqueItems: true, items: { type: string, enum: [codex, omp] } }
+    MCPApplyRequest:
+      type: object
+      additionalProperties: false
+      required: [agents, sourceIds, reload]
+      properties:
+        agents: { type: array, minItems: 1, maxItems: 2, uniqueItems: true, items: { type: string, enum: [codex, omp] } }
+        sourceIds: { type: array, maxItems: 64, uniqueItems: true, items: { type: string } }
+        reload: { type: boolean, description: Interrupt only eligible selected providers' unarchived top-level sessions; no history/model mutation or automatic replay. }
+        confirmation: { type: string, description: Required for acceptance; obtained from preview. }
+    MCPPreview:
+      type: object
+      additionalProperties: false
+      required: [agents, sourceIds, reload, revision, runtimeRevision, sources, confirmation]
+      properties:
+        agents: { type: array, minItems: 1, maxItems: 2, uniqueItems: true, items: { type: string, enum: [codex, omp] } }
+        sourceIds: { type: array, maxItems: 64, uniqueItems: true, items: { type: string } }
+        reload: { type: boolean }
+        revision: { type: integer }
+        runtimeRevision: { type: integer }
+        sources: { type: array, items: { $ref: '#/components/schemas/MCPSource' } }
+        confirmation: { type: string }
+    MCPOperation:
+      type: object
+      required: [id, status, agents, reload, delivery, connection, registration, adoption]
+      properties:
+        id: { type: string }
+        status: { type: string, enum: [accepted, dispatched, completed, partial, unknown] }
+        agents: { type: array, items: { type: string, enum: [codex, omp] } }
+        reload: { type: boolean }
+        delivery: { type: object, additionalProperties: { type: string, enum: [succeeded, failed, unknown] } }
+        native: { type: object, additionalProperties: true, description: Independent provider discovery and per-session ReloadResult; ACK is not MCP readiness. }
+        connection: { type: string, enum: [unknown], description: Public native session MCP readiness is not exposed by the locked Paseo API. }
+        registration: { type: string, enum: [unknown] }
+        adoption: { type: string, enum: [unknown] }
+        reason: { type: string, description: Sanitized reason code. }
+    MCPSnapshot:
+      type: object
+      required: [agents, owned]
+      properties:
+        agents: { type: object, additionalProperties: { type: array, items: { $ref: '#/components/schemas/MCPSource' } } }
+        owned: { type: object, additionalProperties: { type: array, items: { type: string } }, description: Exact platform-managed native names, including removals. }
+    MCPState:
+      type: object
+      required: [revision, digest, snapshot, operation]
+      properties:
+        revision: { type: integer }
+        digest: { type: string }
+        snapshot: { $ref: '#/components/schemas/MCPSnapshot' }
+        operation: { $ref: '#/components/schemas/MCPOperation' }
     GitHubCredentialStatus:
       type: object
       required: [id, name, accountId, login, secretName, credentialAvailable]
@@ -3286,6 +3460,11 @@ components:
             properties:
               configId: { type: string }
               confirmation: { type: string }
+        mcp:
+          type: array
+          maxItems: 64
+          description: Optional initial MCP selections; fixed during atomic creation, no Reload. Restart/replacement/wake uses these accepted inputs, never current sources.
+          items: { $ref: '#/components/schemas/MCPSelection' }
     ContainerOperationResponse:
       type: object
       required: [containerId, status]
@@ -3585,6 +3764,10 @@ components:
           type: string
           enum: ['2.97.0']
           description: 完整组合冒烟确认固定 gh、受管入口和目录投影支持；旧组合省略，不得仅改声明伪装升级。
+        mcpVersion:
+          type: string
+          enum: ['1']
+          description: 完整组合已验证 MCP Secret/内存原生布局与 OMP literal 适配；旧组合省略。已有 worker 仅显式整组更新可获得该能力，配置应用不重启 Pod。
         base:
           $ref: '#/components/schemas/ResidentImage'
         agents:

@@ -74,6 +74,9 @@ func pinResidentCandidate(ctx context.Context, tx *sql.Tx, input *controlplane.C
 	if err != nil {
 		return err
 	}
+	if input.InitialMCP != nil && target.MCPVersion != "1" {
+		return fmt.Errorf("initial MCP requires a verified compatible complete combination: %w", apperr.ErrConflict)
+	}
 	refs, err := environment.CreationRefs(c.ID, target, input.GitHubConfigID)
 	if err != nil {
 		return err
@@ -157,6 +160,15 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 	target, err := combination.ForAgents(selected)
 	if err != nil {
 		return environment.Container{}, false, err
+	}
+	if target.MCPVersion != "1" {
+		var accepted int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM container_mcp WHERE container_id=?`, id).Scan(&accepted); err != nil {
+			return environment.Container{}, false, fmt.Errorf("read accepted MCP for target: %w", err)
+		}
+		if accepted != 0 {
+			return environment.Container{}, false, fmt.Errorf("accepted MCP requires a compatible target: %w", apperr.ErrConflict)
+		}
 	}
 	if target.GHVersion == "" {
 		var references int

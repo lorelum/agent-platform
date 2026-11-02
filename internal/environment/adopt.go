@@ -40,6 +40,9 @@ func AdoptExisting(ctx context.Context, store AdoptStore, operator WorkerOperato
 	if err != nil {
 		return fmt.Errorf("读取现网快照: %w", err)
 	}
+	if spec.Config.MCPDigest != "" {
+		return fmt.Errorf("accepted MCP inputs require the original platform registration; cannot infer them from live files: %w", ErrIncomplete)
+	}
 	var legacy *ResidentFacts
 	if len(spec.AgentImages) == 0 {
 		factsSource, ok := source.(residentFactSource)
@@ -97,7 +100,7 @@ func AdoptExisting(ctx context.Context, store AdoptStore, operator WorkerOperato
 		for agent, image := range spec.AgentImages {
 			agents[agent] = ResidentImage{Repository: image.Repository, Tag: image.Tag}
 		}
-		storageRefs.Combination = &ResidentCombination{Base: ResidentImage{Repository: spec.Image.Repository, Tag: spec.Image.Tag}, Agents: agents, GHVersion: spec.GHVersion}
+		storageRefs.Combination = &ResidentCombination{Base: ResidentImage{Repository: spec.Image.Repository, Tag: spec.Image.Tag}, Agents: agents, GHVersion: spec.GHVersion, MCPVersion: spec.MCPVersion}
 	}
 	refsJSON, err := json.Marshal(storageRefs)
 	if err != nil {

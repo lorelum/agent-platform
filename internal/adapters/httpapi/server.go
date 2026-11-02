@@ -18,6 +18,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"github.com/lorelum/agent-platform/internal/assembly/instructions"
+	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/audit"
 	"github.com/lorelum/agent-platform/internal/controlplane"
@@ -62,6 +63,7 @@ type Server struct {
 	creator         *controlplane.Creator
 	omp             *agentconfig.Service
 	github          *connections.Service
+	mcp             *mcp.Service
 	logger          *slog.Logger
 	mux             *http.ServeMux
 	// runtimeSnap IPC 通道快照提供方（tcp 部署态 = workerops.Manager；nil = stdio 本地形态）。
@@ -103,6 +105,7 @@ func (s *Server) SetRuntimeSnapshotProvider(f func(containerID string) (workerop
 // SetOMPConfigService installs OMP profile CRUD and apply status.
 func (s *Server) SetOMPConfigService(service *agentconfig.Service) { s.omp = service }
 
+func (s *Server) SetMCPService(service *mcp.Service) { s.mcp = service }
 func (s *Server) routes() {
 	// 健康探针：不走业务鉴权；路径保持不变。
 	s.mux.Handle("/healthz", methodHandler("GET", s.handleHealthz))
@@ -150,6 +153,10 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/instructions/{instructionID}/preview", s.requireAuth(methodHandler("POST", s.handleInitialInstructionPreview)))
 	s.mux.Handle("/v1/containers/{containerID}/instructions", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleContainerInstructions, "POST": s.handleContainerInstructions})))
 	s.mux.Handle("/v1/containers/{containerID}/instructions/{action}", s.requireAuth(methodHandler("POST", s.handleContainerInstructions)))
+	s.mux.Handle("/v1/mcp-sources", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleMCPSources, "POST": s.handleMCPSources})))
+	s.mux.Handle("/v1/mcp-sources/{sourceID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleMCPSource, "PUT": s.handleMCPSource, "DELETE": s.handleMCPSource})))
+	s.mux.Handle("/v1/containers/{containerID}/mcp", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleWorkerMCP, "POST": s.handleWorkerMCP})))
+	s.mux.Handle("/v1/containers/{containerID}/mcp/preview", s.requireAuth(methodHandler("POST", s.handleWorkerMCP)))
 	s.mux.Handle("/v1/containers", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListContainers, http.MethodPost: s.handleCreateContainer})))
 	s.mux.Handle("/v1/containers/{containerID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainer, http.MethodPost: s.handleRestart, http.MethodDelete: s.handlePurge})))
 	s.mux.Handle("/v1/containers/{containerID}/release", s.requireAuth(methodHandler("POST", s.handleRelease)))
@@ -333,6 +340,7 @@ type createContainerRequest struct {
 	SkillConfirmation string                              `json:"skillConfirmation,omitempty"`
 	GitHubConfigID    string                              `json:"githubConfigId,omitempty"`
 	Instructions      []instructions.InstructionSelection `json:"instructions,omitempty"`
+	MCP               []mcp.Selection                     `json:"mcp,omitempty"`
 }
 
 func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
@@ -360,6 +368,7 @@ func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 		SkillTemplateID: req.SkillTemplateID, SkillConfirmation: req.SkillConfirmation,
 		GitHubConfigID: req.GitHubConfigID,
 		Instructions:   req.Instructions,
+		MCP:            req.MCP,
 		ResourcesJSON:  rawOrEmpty(req.Resources), ConfigJSON: rawOrEmpty(req.Config), CatalogProfileID: req.CatalogProfileID, IdempotencyKey: key, RequestHash: hash,
 	})
 	if err != nil {
@@ -407,6 +416,9 @@ func hashCreateRequest(req createContainerRequest) (string, error) {
 	}
 	if req.CatalogProfileID != "" {
 		value["catalogProfileId"] = req.CatalogProfileID
+	}
+	if len(req.MCP) > 0 {
+		value["mcp"] = req.MCP
 	}
 	canonical, err := json.Marshal(value)
 	if err != nil {

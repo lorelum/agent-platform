@@ -149,11 +149,6 @@
 .env-create .required-mark {
   color: var(--danger);
 }
-.env-create .form-field > span:first-child,
-.env-create .form-field > .section-head > span {
-  font-size: 13px;
-  font-weight: 450;
-}
 .env-agent-picker {
   display: flex;
   flex-wrap: wrap;
@@ -309,11 +304,25 @@
 }
 .env-lifecycle-group {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.env-lifecycle-group .env-actions {
+  flex-shrink: 0;
 }
 .env-lifecycle-group + .env-lifecycle-group {
-  padding-top: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+@media (max-width: 640px) {
+  .env-lifecycle-group {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .env-lifecycle-group .env-actions {
+    justify-content: flex-end;
+  }
 }
 .env-disclosure {
   padding: 0;

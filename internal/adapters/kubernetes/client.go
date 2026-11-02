@@ -384,6 +384,9 @@ func (c *Client) DeleteWithPVCs(ctx context.Context, ref environment.ObjectRefs)
 	ompRef := ref
 	ompRef.Secret = OMPModelsSecretName(containerID)
 	targets = append(targets, c.secretTarget(ctx, ompRef))
+	mcpRef := ref
+	mcpRef.Secret = containerID + "-mcp"
+	targets = append(targets, c.secretTarget(ctx, mcpRef))
 	return c.deleteTargets(ctx, ref, targets)
 }
 
@@ -468,7 +471,7 @@ func (c *Client) deleteTargets(ctx context.Context, ref environment.ObjectRefs, 
 		if t.what == "secret" && t.name == environment.IPCSecretName(want[LabelContainerID]) {
 			expected = ipcSecretLabels(want[LabelContainerID])
 		}
-		if t.what == "secret" && t.name == OMPModelsSecretName(want[LabelContainerID]) {
+		if t.what == "secret" && (t.name == OMPModelsSecretName(want[LabelContainerID]) || t.name == want[LabelContainerID]+"-mcp") {
 			expected = ompInstanceSecretLabels(want[LabelContainerID])
 		}
 		if err := verifyOwnership(t.what, t.name, obj.GetLabels(), expected); err != nil {

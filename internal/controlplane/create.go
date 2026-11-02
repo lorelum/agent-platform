@@ -14,6 +14,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"github.com/lorelum/agent-platform/internal/assembly/instructions"
+	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/environment"
 )
@@ -27,6 +28,7 @@ type Creator struct {
 	github               *connections.Service
 	skills               *skills.Application
 	instructions         *instructions.Application
+	mcp                  *mcp.Service
 	agentconfig          *agentconfig.Application
 	codex                *agentconfig.CodexService
 	responsesUpstream    func(context.Context) (string, error)
@@ -61,6 +63,7 @@ func (c *Creator) SetOMPConfigService(s *agentconfig.Service) {
 func (c *Creator) SetGitHubConfigService(s *connections.Service)          { c.github = s }
 func (c *Creator) SetSkillsApplication(s *skills.Application)             { c.skills = s }
 func (c *Creator) SetInstructionsApplication(s *instructions.Application) { c.instructions = s }
+func (c *Creator) SetMCPService(s *mcp.Service)                           { c.mcp = s }
 func (c *Creator) SetResponsesUpstream(read func(context.Context) (string, error)) {
 	c.responsesUpstream = read
 }
@@ -74,6 +77,9 @@ func (c *Creator) PostReady(ctx context.Context, id string) {
 	}
 	if c.instructions != nil {
 		c.instructions.CheckInitialInstructions(ctx, id)
+	}
+	if c.mcp != nil {
+		c.mcp.ObserveInitial(ctx, id)
 	}
 }
 func containsAgent(agents []string, name string) bool {
@@ -111,6 +117,7 @@ type CreateRequest struct {
 	SkillConfirmation string
 	GitHubConfigID    string
 	Instructions      []instructions.InstructionSelection
+	MCP               []mcp.Selection
 }
 
 // Submit 原子登记容器后启动后台供给流程。返回 replay=true 表示幂等重放。
@@ -251,12 +258,32 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 			}
 			return environment.Container{}, false, initialErr
 		}
+		var initialMCP *mcp.State
+		if len(req.MCP) > 0 {
+			if c.mcp == nil {
+				return environment.Container{}, false, errors.Join(apperr.ErrConflict, c.cleanupOMPSecret(ctx, id, secretCreated))
+			}
+			initialMCP, err = c.mcp.PrepareInitial(ctx, id, req.MCP, agents)
+			if err != nil {
+				return environment.Container{}, false, errors.Join(err, c.cleanupOMPSecret(ctx, id, secretCreated))
+			}
+		}
 		container := &CreateEnvironmentInput{Container: environment.Container{ID: id, Name: req.Name, Framework: framework, Status: "creating", ResourcesJSON: req.ResourcesJSON, ConfigJSON: req.ConfigJSON, CatalogProfileID: req.CatalogProfileID, DesiredRevision: 0}, ResidentAgents: agents, OMPConfig: ompInput}
 		container.InitialSkills = initialSkills
 		container.GitHubConfigID = req.GitHubConfigID
 		container.CatalogUpstreamAlias = catalogUpstreamAlias
 		container.InitialInstructions = initialInstructions
+		container.InitialMCP = initialMCP
 		created, replay, err = c.store.CreateContainerIdempotent(ctx, container, req.IdempotencyKey, req.RequestHash, c.maxContainers)
+		if initialMCP != nil && (err != nil || replay) {
+			if _, existsErr := c.store.GetContainer(ctx, id); errors.Is(existsErr, apperr.ErrNotFound) {
+				if cleanupErr := c.mcp.CleanupInitial(context.WithoutCancel(ctx), id); cleanupErr != nil {
+					return environment.Container{}, replay, errors.Join(err, cleanupErr, c.cleanupOMPSecret(ctx, id, secretCreated))
+				}
+			} else if existsErr != nil {
+				return environment.Container{}, replay, errors.Join(err, existsErr, c.cleanupOMPSecret(ctx, id, secretCreated))
+			}
+		}
 		if err == nil || replay {
 			if replay {
 				if cleanupErr := c.cleanupOMPSecret(ctx, id, secretCreated); cleanupErr != nil {

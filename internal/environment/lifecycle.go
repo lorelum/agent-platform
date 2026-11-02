@@ -299,6 +299,7 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 		WorkerContent:        savedTarget.VolumeClaims["worker-content"] != "",
 		WorkerContentPending: savedTarget.WorkerContentPending,
 		GHVersion:            savedTarget.Combination.GHVersion,
+		MCPVersion:           savedTarget.Combination.MCPVersion,
 		GitHubSecret:         githubSecret,
 		Resources: ResourceSpec{
 			Requests: ResourceValues{CPU: resources.Requests.CPU, Memory: resources.Requests.Memory},

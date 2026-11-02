@@ -119,6 +119,7 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (environ
 		ExistingRefs:  &refs,
 		WorkerContent: refs.VolumeClaims["worker-content"] != "",
 		GHVersion:     dep.Spec.Template.Annotations["agentplatform.io/gh-version"],
+		MCPVersion:    dep.Spec.Template.Annotations["agentplatform.io/mcp-version"],
 		Replicas:      dep.Spec.Replicas,
 		Resources: environment.ResourceSpec{
 			Requests: environment.ResourceValues{CPU: ctn.Resources.Requests.Cpu().String(), Memory: ctn.Resources.Requests.Memory().String()},
@@ -129,6 +130,7 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (environ
 			ModelCatalogJSON:  cm.Data[CMKeyModelCatalogJSON],
 			PaseoConfigJSON:   cm.Data[CMKeyPaseoConfigJSON],
 			DesiredConfigJSON: cm.Data[CMKeyDesiredConfigJSON],
+			MCPDigest:         cm.Data["mcp-digest"],
 		},
 		SecretRefs: secretRefs,
 	}, nil

@@ -82,5 +82,6 @@ if (!Object.hasOwn(config.agents.providers, 'omp')) {
 }
 NODE
 fi
+/usr/local/bin/mcp-config --startup
 # The Secret-backed daemon-keypair.json is validated by the Paseo supervisor command.
 exec supervisord -n -c /etc/supervisor/supervisord.conf

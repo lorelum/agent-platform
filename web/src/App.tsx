@@ -31,6 +31,7 @@ const Skills = lazy(() => import('./features/assembly/Skills'));
 const SkillDetail = lazy(() => import('./features/assembly/SkillDetail'));
 const ExternalCLI = lazy(() => import('./features/assembly/ExternalCLI'));
 const Instructions = lazy(() => import('./features/assembly/Instructions'));
+const MCP = lazy(() => import('./features/assembly/MCP'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -51,6 +52,7 @@ const navigation: { path: string; label: string; icon: IconName; group?: string 
   { path: '/gateway', label: '模型网关', icon: 'network' },
   { path: '/skills', label: 'Skill', icon: 'skill', group: '环境装配' },
   { path: '/instructions', label: '用户指令', icon: 'instructions' },
+  { path: '/mcp', label: 'MCP', icon: 'mcp' },
   { path: '/external-cli', label: '外部 CLI', icon: 'code' },
   { path: '/runtime-assets', label: '运行资产', icon: 'layers', group: '系统' },
   { path: '/execution-environments', label: '任务环境', icon: 'terminal' },
@@ -248,6 +250,7 @@ const router = createHashRouter([
       { path: '/skills', element: <Skills /> },
       { path: '/skills/:id', element: <SkillDetail /> },
       { path: '/instructions', element: <Instructions /> },
+      { path: '/mcp', element: <MCP /> },
       { path: '/gateway', element: <Gateway /> },
       { path: '/external-cli', element: <ExternalCLI /> },
       { path: '/runtime-assets', element: <RuntimeAssets /> },
