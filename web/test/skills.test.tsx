@@ -52,12 +52,12 @@ it('injects the selected template into the selected running environment with rel
     if (!select) throw new Error('Missing environment picker');
     expect([...select.options].map((item) => item.value)).toEqual(['', 'worker']);
     await act(async () => { select.value = 'worker'; select.dispatchEvent(new Event('change', { bubbles: true })); await delay(0); });
-    await click('注入并重载');
+    const apply = await click('注入并重载');
     expect(requests).toEqual([
       { path: '/v1/containers/worker/skills/preview', body: { templateId: 'daily', reload: true } },
       { path: '/v1/containers/worker/skills', body: { templateId: 'daily', reload: true, confirmation: 'confirmed-scope' } },
     ]);
-    await click('注入并重载');
+    await act(async () => { apply.click(); await delay(0); });
     expect(requests).toHaveLength(2);
   } finally { await view.close(); }
 });
@@ -75,6 +75,7 @@ async function mountSkills(items: unknown[] = [], templates: unknown[] = [], tab
     const button = [...host.querySelectorAll<HTMLElement>('button, a')].find((item) => item.textContent?.trim() === name);
     if (!button) throw new Error(`Missing button ${name}`);
     await act(async () => { button.click(); await delay(0); });
+    return button;
   };
   if (tab === 'content') await click('skill 列表');
   return { host, click, async close() { await act(async () => root.unmount()); client.clear(); host.remove(); vi.unstubAllGlobals(); } };
@@ -202,6 +203,7 @@ it('applies only the selected agent instruction and does not replay a lost apply
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   client.setQueryData(['instructions'], { items: [{ id: 'omp-config', name: 'OMP 用户指令', agent: 'omp' }] });
+  client.setQueryData(['worker-instructions', 'worker'], { items: [{ agent: 'omp', instruction: { configId: 'omp-config', name: 'OMP 用户指令', status: 'succeeded' } }] });
   const requests: Array<{ path: string; body: unknown }> = [];
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (init?.method === 'POST') {
@@ -222,18 +224,19 @@ it('applies only the selected agent instruction and does not replay a lost apply
     const button = [...host.querySelectorAll('button')].find((element) => element.textContent?.trim() === name);
     if (!button) throw new Error(`Missing button ${name}`);
     await act(async () => { button.click(); await delay(0); });
+    return button;
   };
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><InstructionsPanel id="worker" running agents={['codex', 'omp']} /></QueryClientProvider>));
     const select = host.querySelector<HTMLSelectElement>('select[aria-label="用户指令配置"]');
     if (!select) throw new Error('Missing instruction picker');
     await act(async () => { select.value = 'omp-config'; select.dispatchEvent(new Event('change', { bubbles: true })); await delay(0); });
-    await click('覆盖并重载');
+    const apply = await click('覆盖并重载');
     expect(requests).toEqual([
       { path: '/v1/containers/worker/instructions/preview', body: { agent: 'omp', configId: 'omp-config', clear: false, reload: true } },
       { path: '/v1/containers/worker/instructions', body: { agent: 'omp', configId: 'omp-config', clear: false, reload: true, confirmation: 'instruction-confirmation' } },
     ]);
-    await click('覆盖并重载');
+    await act(async () => { apply.click(); await delay(0); });
     expect(requests).toHaveLength(2);
   } finally {
     await act(async () => root.unmount());
