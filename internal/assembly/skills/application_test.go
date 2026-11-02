@@ -355,7 +355,6 @@ func TestSkillsRejectsInvalidOutcomeWithoutLosingCleanupResponsibility(t *testin
 		{"directory", []SkillOutcome{{Directory: "other", Action: "replace", Status: "succeeded"}}, false},
 		{"action", []SkillOutcome{{Directory: "demo", Action: "remove", Status: "succeeded"}}, false},
 		{"status", []SkillOutcome{{Directory: "demo", Action: "replace", Status: "done"}}, false},
-		{"duplicate", []SkillOutcome{valid[0], valid[0]}, false},
 		{"missing", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

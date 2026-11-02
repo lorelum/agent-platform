@@ -68,18 +68,16 @@ test('lost response retains actual write; new connection rejects overlap until o
  assert.equal(await readFile(join(f.root, 'skills', 'unrelated', 'keep'), 'utf8'), 'keep');
  assert.deepEqual(f.reloads, []);
 });
-test('initial completion receipt never overwrites later Pod modifications; replacements remove local additions and reload only when requested', linux, async (t) => {
+test('initial completion receipt never overwrites later Pod modifications', linux, async (t) => {
  const f = await layout(); t.after(() => rm(f.scratch, { recursive: true, force: true })); registerSkillsOperations(f.server, f.deps);
  const client = connection(f.server); t.after(() => client.close());
  const request = { ...packet(), initializationId: 'init-000000000000000000000001' };
  const applied = await client.call('skills/apply', request); assert.equal(applied.error, undefined);
  const saved = JSON.parse(await readFile(join(f.root, 'initialization.json'), 'utf8')); assert.equal(saved.id, request.initializationId); assert.equal(saved.digest, request.digest);
- await writeFile(join(f.root, 'skills', 'demo', 'SKILL.md'), 'Pod modified'); await writeFile(join(f.root, 'skills', 'demo', 'local-only'), 'local');
+ await writeFile(join(f.root, 'skills', 'demo', 'SKILL.md'), 'Pod modified');
  await client.call('skills/apply', request);
  assert.equal(await readFile(join(f.root, 'skills', 'demo', 'SKILL.md'), 'utf8'), 'Pod modified');
- await client.call('skills/apply', { ...packet(), reload: true });
- assert.equal(await readFile(join(f.root, 'skills', 'demo', 'SKILL.md'), 'utf8'), 'original');
- await assert.rejects(readFile(join(f.root, 'skills', 'demo', 'local-only')), { code: 'ENOENT' }); assert.deepEqual(f.reloads, ['codex', 'omp']);
+ assert.deepEqual(f.reloads, []);
 });
 test('successive batches preserve other skills and replace same-name directories completely', linux, async (t) => {
  const f = await layout(); t.after(() => rm(f.scratch, { recursive: true, force: true })); registerSkillsOperations(f.server, f.deps);
@@ -87,13 +85,14 @@ test('successive batches preserve other skills and replace same-name directories
  await mkdir(join(f.root, 'skills', 'local')); await writeFile(join(f.root, 'skills', 'local', 'SKILL.md'), 'user-installed');
  const first = await client.call('skills/apply', packet(undefined, ['foo', 'bar'])); assert.equal(first.error, undefined);
  await writeFile(join(f.root, 'skills', 'bar', 'local-only'), 'extra');
- const second = await client.call('skills/apply', packet([{ path: 'SKILL.md', mode: 420, data: Buffer.from('updated').toString('base64') }], ['bar', 'baz']));
+ const second = await client.call('skills/apply', { ...packet([{ path: 'SKILL.md', mode: 420, data: Buffer.from('updated').toString('base64') }], ['bar', 'baz']), reload: true });
  assert.equal(second.error, undefined);
  assert.equal(await readFile(join(f.root, 'skills', 'foo', 'references', 'helper'), 'utf8'), 'helper-bytes');
  assert.equal(await readFile(join(f.root, 'skills', 'local', 'SKILL.md'), 'utf8'), 'user-installed');
  for (const directory of ['bar', 'baz']) assert.equal(await readFile(join(f.root, 'skills', directory, 'SKILL.md'), 'utf8'), 'updated');
  await assert.rejects(readFile(join(f.root, 'skills', 'bar', 'local-only')), { code: 'ENOENT' });
  await assert.rejects(readFile(join(f.root, 'skills', 'bar', 'references', 'helper')), { code: 'ENOENT' });
+ assert.deepEqual(f.reloads, ['codex', 'omp']);
 });
 test('unsafe manifest rejected before existing target is touched', linux, async (t) => {
  const f = await layout(); t.after(() => rm(f.scratch, { recursive: true, force: true })); registerSkillsOperations(f.server, f.deps);
