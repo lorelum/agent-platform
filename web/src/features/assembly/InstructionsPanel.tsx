@@ -1,40 +1,86 @@
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, readJson } from '../../api/client';
 import { listInstructions } from './instructions-api';
-import { Dialog, ErrorBanner, Icon, SelectMenu } from '../../shared/ui';
-import { NativeResults } from './SkillsPanel';
+import { Dialog, ErrorBanner, Field, SelectMenu } from '../../shared/ui';
+import { useInjectionProgress } from './useInjectionProgress';
 
 type Agent = 'codex' | 'omp';
-export function InstructionsPanel({ id, running, agents, lockedInstruction }: { id: string; running: boolean; agents: string[]; lockedInstruction?: Schemas['Instruction'] }) {
+export function InstructionsPanel({ id, running, agents, lockedInstruction, onBusyChange, onCancel }: {
+ id: string;
+ running: boolean;
+ agents: string[];
+ lockedInstruction?: Schemas['Instruction'];
+ onBusyChange?: (busy: boolean) => void;
+ onCancel?: () => void;
+}) {
  const profiles = useQuery({ queryKey: ['instructions'], queryFn: listInstructions, enabled: !lockedInstruction });
- const state = useQuery({ queryKey: ['worker-instructions', id], queryFn: async () => readJson<{ items: Schemas['WorkerInstruction'][] }>(await authedFetch(`/v1/containers/${id}/instructions`)), refetchInterval: (query) => query.state.data?.items.some((s) => ['accepted', 'dispatched'].includes(s.operation.status)) ? 2000 : false });
+ const client = useQueryClient();
+ const current = useQuery({
+  queryKey: ['worker-instructions', id],
+  queryFn: async () => readJson<Schemas['WorkerInstructions']>(await authedFetch(`/v1/containers/${id}/instructions`)),
+  enabled: !lockedInstruction,
+  refetchInterval: (query) => query.state.data?.items.some((item) => item.instruction && ['accepted', 'dispatched'].includes(item.instruction.status)) ? 1000 : false,
+ });
  const [selected, setSelected] = useState('');
- const [preview, setPreview] = useState<Schemas['InstructionPreview'] | null>(null);
+ const [preview, setPreview] = useState<Schemas['InstructionConfirmation'] | null>(null);
  const [busy, setBusy] = useState(false);
  const [error, setError] = useState<unknown>(null);
  const [uncertain, setUncertain] = useState(false);
- async function prepare(agent: Agent, clear: boolean, configId?: string) {
+ const [clearAgent, setClearAgent] = useState<Agent | null>(null);
+ const progress = useInjectionProgress(id, 'instructions', { busy, failed: error !== null, uncertain, onBusyChange });
+ const operationStatus = progress.operation?.status;
+ useEffect(() => {
+  if (operationStatus && !['accepted', 'dispatched'].includes(operationStatus)) void client.invalidateQueries({ queryKey: ['worker-instructions', id] });
+ }, [client, id, operationStatus]);
+ async function prepareClear(agent: Agent) {
+  if (!running || busy || uncertain) return;
   setBusy(true); setError(null);
-  try { setPreview(await readJson<Schemas['InstructionPreview']>(await authedFetch(`/v1/containers/${id}/instructions/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, configId, clear, reload: true }) }))); }
+  try { setPreview(await readJson<Schemas['InstructionConfirmation']>(await authedFetch(`/v1/containers/${id}/instructions/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, clear: true, reload: true }) }))); }
   catch (err) { setError(err); } finally { setBusy(false); }
+ }
+ async function apply(agent: Agent, configId?: string, clearPreview?: Schemas['InstructionConfirmation']) {
+  if (!running || busy || uncertain || (progress.operation && !clearPreview)) return;
+  setClearAgent(clearPreview ? agent : null);
+  setBusy(true); setError(null); progress.reset();
+  let submitting = false;
+  try {
+   const prepared = clearPreview ?? await readJson<Schemas['InstructionConfirmation']>(await authedFetch(`/v1/containers/${id}/instructions/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, configId, clear: false, reload: true }) }));
+   submitting = true;
+   const operation = await readJson<Schemas['InjectionOperation']>(await authedFetch(`/v1/containers/${id}/instructions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, configId, clear: !!clearPreview, reload: true, confirmation: prepared.confirmation }) }));
+   progress.start(operation);
+  } catch (err) {
+   setError(err);
+   setUncertain(submitting && !(err instanceof ApiError && err.status >= 400 && err.status < 500));
+  } finally { setBusy(false); setPreview(null); }
  }
  const available = (lockedInstruction ? [lockedInstruction] : profiles.data?.items ?? []).filter((p) => agents.includes(p.agent));
  const choice = available.find((p) => p.id === (lockedInstruction?.id ?? selected));
- return <section className={lockedInstruction ? 'stack' : 'card stack'}><div className="section-head"><h3>{lockedInstruction ? '注入设置' : '用户指令'}</h3><button type="button" className="btn btn-ghost btn-small" disabled={busy || state.isFetching} onClick={() => void state.refetch()}><Icon name="refresh" size={14} className={state.isFetching ? 'spin' : undefined} /> 刷新状态</button></div>
-  {!lockedInstruction ? <SelectMenu ariaLabel="用户指令配置" value={selected} onChange={setSelected} placeholder="选择命名配置" searchable searchPlaceholder="搜索名称或 ID" options={available.map((p) => ({ value: p.id, label: `${p.name} · ${p.agent === 'omp' ? 'OMP' : 'Codex'}`, searchText: `${p.name} ${p.id} ${p.agent}`, note: `v${p.revision}` }))} /> : null}
-  <div className="row"><button className="btn btn-primary" disabled={!running || !choice || busy} onClick={() => { if (choice) void prepare(choice.agent, false, choice.id); }}>{lockedInstruction ? '注入并重载' : '覆盖并重载'}</button>
-   {!lockedInstruction ? (['codex', 'omp'] as const).filter((a) => agents.includes(a)).map((agent) => <button key={agent} className="btn" disabled={!running || busy} onClick={() => void prepare(agent, true)}>清除 {agent} 并重载</button>) : null}
-  </div><ErrorBanner error={error ?? profiles.error ?? state.error} />{uncertain ? <p role="status">结果未知，请刷新状态后确认。</p> : null}
-  {state.data?.items.map(({ agent, initial, operation }) => <details key={agent} open className="skill-results"><summary>{agent} · {initial ? '首次配置' : '最近应用'} · {operation.status}</summary><p>操作：{operation.clear ? '清除用户文件（删除）' : '覆盖用户文件（空内容保留空文件）'}</p><p>文件：{operation.file}；原生采用：{operation.adoption}（未确认）</p>{operation.reason ? <p>{operation.reason}</p> : null}{operation.reload ? <NativeResults value={operation.native ? { [agent]: operation.native } : null} /> : <p className="muted">未主动 Reload</p>}</details>)}
-  {preview ? <Dialog title={preview.clear ? '确认清除用户指令' : '确认覆盖用户指令'} onDismiss={() => setPreview(null)} dismissDisabled={busy}><div className="stack">
-   <p>目标：{preview.agent} · <code>{preview.path}</code></p><p>{preview.clear ? '只删除这个用户指令文件，不清除项目、其他原生来源或历史上下文。' : `完整替换为「${preview.snapshot?.name}」，覆盖所有本地修改，不回传、不合并。`}</p>
-   {!preview.clear ? <pre className="skill-file-list">{preview.snapshot?.content === '' ? '（空文件，不删除）' : preview.snapshot?.content}</pre> : null}<p className="muted">{preview.warning}</p>
+ const configured = current.data?.items.filter((item) => agents.includes(item.agent) && item.instruction) ?? [];
+ if (!lockedInstruction && (current.isPending || current.isSuccess && !configured.length)) return null;
+ return <section className={lockedInstruction ? 'stack' : 'card env-apply'}>
+  {!lockedInstruction ? <div className="section-head"><h3>用户指令</h3></div> : null}
+  {!lockedInstruction ? <div className="env-stage-grid">{configured.map((item) => item.instruction ? <Field label={`${item.agent === 'omp' ? 'OMP' : 'Codex'} · AGENTS.md`} key={item.agent}>
+   <div className="env-stage"><span>{item.instruction.name}</span>
+    <span className={`badge badge-${item.instruction.status === 'succeeded' ? 'ok' : item.instruction.status === 'failed' ? 'error' : 'warn'}`}>{item.instruction.status === 'succeeded' ? '注入成功' : item.instruction.status === 'failed' ? '注入失败' : item.instruction.status === 'accepted' || item.instruction.status === 'dispatched' ? '注入中' : '结果未知'}</span>
+   </div>
+  </Field> : null)}</div> : null}
+  {!lockedInstruction ? <div className="form-field"><span>目标配置</span><SelectMenu ariaLabel="用户指令配置" value={selected} disabled={busy || ['accepted', 'dispatched'].includes(progress.operation?.status ?? '')} onChange={(value) => { setSelected(value); progress.reset(); setError(null); }} placeholder="选择命名配置" searchable searchPlaceholder="搜索名称或 ID" options={available.map((p) => ({ value: p.id, label: `${p.name} · ${p.agent === 'omp' ? 'OMP' : 'Codex'}`, searchText: `${p.name} ${p.id} ${p.agent}`, note: `v${p.revision}` }))} /></div> : null}
+  <ErrorBanner error={error ?? (!lockedInstruction ? current.error ?? profiles.error : null)} />
+  <p className="muted">将完整覆盖目标 Agent 的用户 AGENTS.md，本地修改会丢失；并中断、重载该 Agent 的未归档顶层会话，不自动续跑。</p>
+  <div className={lockedInstruction ? 'dialog-actions' : 'row'}>
+   {onCancel ? <button type="button" className="btn" disabled={progress.pending} onClick={onCancel}>取消</button> : null}
+   <button type="button" className="btn btn-primary operation-feedback" data-state={clearAgent ? 'idle' : progress.feedbackState} aria-live="polite" aria-busy={!clearAgent && progress.pending} title={clearAgent ? undefined : progress.description} disabled={!running || !choice || progress.pending || uncertain || !!progress.operation} onClick={() => { if (choice) void apply(choice.agent, choice.id); }}>{(!clearAgent ? progress.label : null) ?? (lockedInstruction ? '注入并重载' : '覆盖并重载')}</button>
+   {!lockedInstruction ? (['codex', 'omp'] as const).filter((a) => agents.includes(a)).map((agent) => <button type="button" key={agent} className="btn operation-feedback" data-state={clearAgent === agent ? progress.feedbackState : 'idle'} aria-live="polite" aria-busy={clearAgent === agent && progress.pending} title={clearAgent === agent ? progress.description : undefined} disabled={!running || progress.pending || uncertain || progress.state === 'unknown'} onClick={() => void prepareClear(agent)}>{clearAgent === agent && progress.label ? progress.label.replace('注入', '清除') : `清除 ${agent} 并重载`}</button>) : null}
+  </div>
+  {preview ? <Dialog title="确认清除用户指令" onDismiss={() => setPreview(null)} dismissDisabled={busy}><div className="stack">
+   <p>目标：{preview.agent} · <code>{preview.path}</code></p><p>只删除这个用户指令文件，不清除项目、其他原生来源或历史上下文。</p>
+   <p className="muted">{preview.warning}</p>
    {preview.reload ? <p>将中断并重载 {preview.agent} 的未归档顶层会话，不自动续跑。</p> : null}
    <div className="dialog-actions">
-    <button className="btn" disabled={busy} onClick={() => setPreview(null)}>取消</button>
-    <button className="btn btn-danger" disabled={busy} onClick={async () => { setBusy(true); setError(null); setUncertain(false); try { await readJson(await authedFetch(`/v1/containers/${id}/instructions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: preview.agent, configId: preview.configId, clear: preview.clear, reload: preview.reload, confirmation: preview.confirmation }) })); } catch (err) { setError(err); setUncertain(!(err instanceof ApiError && err.status >= 400 && err.status < 500)); } finally { setBusy(false); setPreview(null); await state.refetch(); } }}>确认{preview.clear ? '清除' : '覆盖'}并重载</button>
+    <button type="button" className="btn" disabled={busy} onClick={() => setPreview(null)}>取消</button>
+    <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void apply(preview.agent, undefined, preview)}>确认清除并重载</button>
    </div>
   </div></Dialog> : null}
  </section>;

@@ -19,7 +19,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import net from 'node:net';
 import type { Readable, Writable } from 'node:stream';
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 export const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_HELLO_DEADLINE_MS = 10_000;
 

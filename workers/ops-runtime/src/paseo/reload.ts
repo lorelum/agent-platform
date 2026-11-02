@@ -70,6 +70,19 @@ export async function reloadSessions(deps: NativeReloadDeps, provider: 'codex' |
   return reload(deps, provider);
 }
 
+export type ReloadStatus = 'completed' | 'partial' | 'unknown';
+export function summarizeReload(result: ReloadResult): ReloadStatus {
+  let status: ReloadStatus = 'completed';
+  const include = (outcome: Outcome) => {
+    if (outcome.status === 'failed') status = 'partial';
+    else if (outcome.status !== 'succeeded' && status !== 'partial') status = 'unknown';
+  };
+  include(result.discovery);
+  for (const outcome of result.directories) include(outcome);
+  for (const outcome of result.sessions) include(outcome);
+  return status;
+}
+
 async function reload(
   deps: NativeReloadDeps,
   provider: 'codex' | 'omp',

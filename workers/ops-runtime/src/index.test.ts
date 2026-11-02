@@ -47,7 +47,7 @@ test('production stdio: ready/hello/ping/status without Codex; session/start met
   await runtime.waitFor(1);
   assert.deepEqual(runtime.frames[0], { method: 'runtime.ready', params: { version: '0.1.0' } });
   for (const [id, method, params] of [
-    [1, 'hello', { protocolVersion: 3 }],
+    [1, 'hello', { protocolVersion: 4 }],
     [2, 'ping', {}],
     [3, 'agent/status', {}],
     [4, 'session/start', { cwd: '/unused', input: [] }],
@@ -58,7 +58,7 @@ test('production stdio: ready/hello/ping/status without Codex; session/start met
   const hello = byID.get(1)?.result;
   assert.ok(hello && typeof hello === 'object' && 'ok' in hello && 'protocolVersion' in hello);
   assert.equal(hello.ok, true);
-  assert.equal(hello.protocolVersion, 3);
+  assert.equal(hello.protocolVersion, 4);
   assert.deepEqual(byID.get(2)?.result, { pong: true, version: '0.1.0' });
   assert.deepEqual(byID.get(3)?.result, { connections: 1 });
   assert.equal(byID.get(4)?.error?.code, -32601);
@@ -68,7 +68,7 @@ test('production stdio: ready/hello/ping/status without Codex; session/start met
   assert.equal(runtime.frames.filter((f) => f.id === undefined).length, 1, 'only runtime.ready is emitted');
   assert.doesNotMatch(runtime.stderr(), /appserver|codex|ENOENT/i);
 });
-for (const version of [1, 2, 4]) {
+for (const version of [1, 2, 3]) {
   test(`production stdio rejects hello protocolVersion=${version}`, { timeout: 10_000 }, async (t) => {
     const runtime = startRuntime(t);
     await runtime.waitFor(1);

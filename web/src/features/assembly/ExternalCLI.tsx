@@ -30,7 +30,7 @@ function AccountCheckButton({ disabled, onCheck }: { disabled: boolean; onCheck:
     const timer = window.setTimeout(() => setState('idle'), 2000);
     return () => window.clearTimeout(timer);
   }, [state]);
-  return <button className="btn btn-small github-account-check" data-state={state} aria-live="polite" aria-busy={state === 'checking'} disabled={disabled || state === 'checking'} onClick={async () => {
+  return <button className="btn btn-small operation-feedback" data-state={state} aria-live="polite" aria-busy={state === 'checking'} disabled={disabled || state === 'checking'} onClick={async () => {
     setState('checking');
     setState(await onCheck() ? 'succeeded' : 'failed');
   }}>

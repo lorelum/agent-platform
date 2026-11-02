@@ -3,6 +3,10 @@ package skills
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/lorelum/agent-platform/internal/apperr"
 )
 
 type SkillReceipt struct {
@@ -15,16 +19,15 @@ type SkillsInspection struct {
 	Receipt   *SkillReceipt `json:"receipt"`
 }
 type SkillsRequest struct {
-	Package          string   `json:"package"`
-	Digest           string   `json:"digest"`
-	Remove           []string `json:"remove"`
-	Reload           bool     `json:"reload"`
-	InitializationID string   `json:"initializationId,omitempty"`
+	Package          string `json:"package"`
+	Digest           string `json:"digest"`
+	Reload           bool   `json:"reload"`
+	InitializationID string `json:"initializationId,omitempty"`
 }
 type SkillsResult struct {
-	Items   []SkillOutcome  `json:"items"`
-	Native  json.RawMessage `json:"native"`
-	Receipt *SkillReceipt   `json:"receipt"`
+	Items        []SkillOutcome `json:"items"`
+	ReloadStatus string         `json:"reloadStatus,omitempty"`
+	Receipt      *SkillReceipt  `json:"receipt"`
 }
 
 // ValidateSkillsFrame includes a maximum-width RPC id and the trailing newline.
@@ -60,4 +63,33 @@ func (c *Application) applySkills(ctx context.Context, id string, req SkillsRequ
 		return out, err
 	}
 	return out, nil
+}
+
+func (c *Application) InstalledSkills(ctx context.Context, id string) ([]string, error) {
+	facts, err := c.facts.GetContentFacts(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !facts.Running {
+		return nil, fmt.Errorf("skills inventory requires running worker: %w", c.facts.InvalidState())
+	}
+	if c.skills == nil {
+		return nil, fmt.Errorf("skills runtime unavailable: %w", apperr.ErrConflict)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	raw, err := c.skills.Call(ctx, id, "skills/inventory", map[string]any{})
+	if err != nil {
+		return nil, fmt.Errorf("read installed skills: %w", err)
+	}
+	var state struct {
+		Skills []string `json:"skills"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return nil, fmt.Errorf("decode installed skills: %w", err)
+	}
+	if state.Skills == nil {
+		return nil, fmt.Errorf("worker did not confirm installed skills: %w", apperr.ErrConflict)
+	}
+	return state.Skills, nil
 }

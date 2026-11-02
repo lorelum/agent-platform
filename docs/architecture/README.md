@@ -31,7 +31,7 @@ Paseo/原生客户端拥有 thread/turn/session；CP 不建立会话真源，不
 | --- | --- | --- |
 | `internal/environment` | 常驻生命周期、固定组合、算力、资源角色/UID/身份、wake/adopt/恢复、唯一资源 reconciler 与环境操作锁 | 模板、账号、Skill 导入、指令和原生配置解释 |
 | `internal/assembly/agentconfig` | Codex 来源/绑定及加载事实；OMP 模板、脱敏登记、实例快照与应用事实 | 生命周期、程序组合升级；两种原生格式不能统一为模型/角色 schema |
-| `internal/assembly/skills` | 内容/模板、导入选择、固定输入、覆盖/移除责任、首次派发及回执 | 隐式同步或从当前文件推断未知操作已完成 |
+| `internal/assembly/skills` | 内容/模板、导入选择、固定输入、分批覆盖与累计写入责任、首次派发及回执 | 隐式同步、跨批删除或从当前文件推断未知操作已完成 |
 | `internal/assembly/instructions` | 命名文本、原生目标预览、覆盖/清除与操作事实 | 项目指令、继承拼接、统一系统提示词 |
 | `internal/assembly/connections` | GitHub 命名连接、稳定账号、OAuth 授权尝试与共享引用/删除政策 | 原生账号登录库、Secret 实际存取或新的 IPC |
 | `internal/controlplane` | 创建时校验 Responses 生效上游与 Codex profile、必选 GitHub 连接并原子固定首次输入；显式整组更新及必要配置准备；资源就绪后首次装配 | 已创建环境的 GitHub 连接切换/断开、全局 Manager、第二个 reconciler 或装配状态机 |
@@ -57,13 +57,15 @@ cmd/llm-gateway → gateway；CP 仅经管理 HTTP 客户端访问网关
 
 Skills 与指令分别取得自己的最小准入事实；选中 Agent 集合只在指令视图中构造，不以另一个能力的 DTO 作为中间模型。JSON 可解析与存在完整组合是不同事实，不能混为一个准入条件。
 
+`skills/inspect` 只核验实际布局、挂载、已安装 provider 与初始化回执；写入和恢复不扫描无关 Skill 内容。展示清单由独立 `skills/inventory` 读取，沿用相同准入校验；清单扫描错误明确返回失败，不伪造空列表，也不阻断无关目录写入或完成回执恢复。
+
 ## 受理、互斥与阶段证据
 
 - 一个 CP SQLite、原迁移序列。已有环境只经 `RegisterEnvironment` 登记生命周期事实，保留原有输入校验，镜像引用检查与写入仍在同一事务内，不接受首次装配输入。首次创建经 `CreateContainerIdempotent` 将环境、固定组合、OMP 快照及首次内容/引用原子受理；不拆库或用异步事件代替事务。
 - 一个环境操作锁表，创建受理沿用原有互斥；能力复用环境锁，不另建平行锁、队列或后台装配控制器。
 - Secret 与 DB 不构成分布式事务。OMP 保留读取原值、准备精确 Secret、受理 CAS、失败恢复原值的顺序；已受理或不属于本次创建的资源不能被失败清理误删。
 - 创建先固定组合和首次输入，再资源供给/观察/IPC 注册，最后由同一就绪回调协调首次内容操作。资源 running 不被装配失败改成资源失败。
-- Skill/指令首次派发、文件结果、目录发现、原生 Reload、逐会话结果和采用证据分别保存/报告；超时与未知不是自动重放许可。
+- Skill/指令保留首次初始化身份、文件结果和必要责任范围，Reload 仅保存/返回汇总结果，不保留逐会话表或采用占位；超时与未知不是自动重放许可。
 
 ```text
 已保存 ≠ 已受理 ≠ 文件已交付 ≠ Reload 成功 ≠ 原生实际采用

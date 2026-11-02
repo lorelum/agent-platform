@@ -22,7 +22,7 @@ const MaxFrameBytes = 4 * 1024 * 1024
 
 // ProtocolVersion IPC 协议版本。严格相等校验（兼容性检查，非协商）：
 // 不匹配即握手失败，不做降级。ipc.schema.json 顶部声明同一数值。
-const ProtocolVersion = 3
+const ProtocolVersion = 4
 
 // JSON-RPC 错误码（契约内约定；-32601/-32000 为既有语义）。
 const (

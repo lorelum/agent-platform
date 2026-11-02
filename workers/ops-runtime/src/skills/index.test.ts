@@ -10,7 +10,8 @@ import { setImmediate } from 'node:timers/promises';
 import { IpcServer } from '../ipc/index.js';
 import { registerSkillsOperations } from './index.js';
 import type { SkillsDeps } from './index.js';
-import { reloadSessions } from '../paseo/reload.js';
+import { reloadSessions, summarizeReload } from '../paseo/reload.js';
+import type { ReloadResult } from '../paseo/reload.js';
 import { reloadFixture } from '../paseo/reload-test-fixture.js';
 
 function frame(value: unknown): value is Record<string, unknown> {
@@ -34,21 +35,21 @@ function connection(server: IpcServer) {
   },
  };
 }
-function packet(files = [{ path: 'SKILL.md', mode: 420, data: Buffer.from('original').toString('base64') }, { path: 'references/helper', mode: 420, data: Buffer.from('helper-bytes').toString('base64') }]) {
- const raw = Buffer.from(JSON.stringify([{ directory: 'demo', files }]));
- return { package: gzipSync(raw).toString('base64'), digest: createHash('sha256').update(raw).digest('hex'), remove: [], reload: false };
+function packet(files = [{ path: 'SKILL.md', mode: 420, data: Buffer.from('original').toString('base64') }, { path: 'references/helper', mode: 420, data: Buffer.from('helper-bytes').toString('base64') }], directories = ['demo']) {
+ const raw = Buffer.from(JSON.stringify(directories.map((directory) => ({ directory, files }))));
+ return { package: gzipSync(raw).toString('base64'), digest: createHash('sha256').update(raw).digest('hex'), reload: false };
 }
 async function layout() {
  const scratch = await mkdtemp(join(tmpdir(), 'ap-skills-334-'));
  const root = join(scratch, 'volume'), nativePath = join(scratch, 'native');
- await mkdir(join(root, 'skills'), { recursive: true }); await symlink(join(root, 'skills'), nativePath);
+ await mkdir(join(root, 'skills'), { recursive: true }); await symlink(join(root, 'skills'), nativePath, process.platform === 'win32' ? 'junction' : 'dir');
  const reloads: string[] = [];
  const deps: SkillsDeps = { root, nativePath, providers: async () => ['codex', 'omp'], reload: async (provider) => { reloads.push(provider); return { discovery: { status: 'succeeded' }, directories: [], sessions: [] }; } };
  const server = new IpcServer('test');
  return { scratch, root, deps, server, reloads };
 }
 const linux = { skip: process.platform !== 'linux' ? 'Requires Linux directory fsync and native symlink layout; exercised in isolated Linux container.' : false };
-test('lost response retains actual write; new connection rejects overlap until old handler finishes; exact removal preserves unrelated content', linux, async (t) => {
+test('lost response retains actual write; new connection rejects overlap until old handler finishes', linux, async (t) => {
  const f = await layout(); t.after(() => rm(f.scratch, { recursive: true, force: true }));
  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
  f.deps.beforeWrite = async () => { entered.resolve(); await release.promise; };
@@ -58,32 +59,48 @@ test('lost response retains actual write; new connection rejects overlap until o
  old.input.write(JSON.stringify({ id: 1, method: 'skills/apply', params: packet() }) + '\n');
  await entered.promise; old.close();
  const current = connection(f.server); t.after(() => current.close());
- const rejected = await current.call('skills/apply', { ...packet(), remove: ['other'] });
+ const rejected = await current.call('skills/apply', packet());
  assert.ok(rejected.error && JSON.stringify(rejected.error).includes('skills-busy'));
  release.resolve();
  let finished = false;
  for (let i = 0; i < 1000; i++) { const state = await current.call('skills/inspect'); if (JSON.stringify(state.result).includes('"busy":false')) { finished = true; break; } await setImmediate(); }
  assert.ok(finished, 'old filesystem handler never released its guard');
  assert.equal(await readFile(join(f.root, 'skills', 'demo', 'references', 'helper'), 'utf8'), 'helper-bytes');
- const raw = Buffer.from('[]');
- const removed = await current.call('skills/apply', { package: gzipSync(raw).toString('base64'), digest: createHash('sha256').update(raw).digest('hex'), remove: ['demo'], reload: false });
- assert.match(JSON.stringify(removed.result), /"action":"remove","status":"succeeded"/);
- await assert.rejects(readFile(join(f.root, 'skills', 'demo', 'SKILL.md')), { code: 'ENOENT' });
  assert.equal(await readFile(join(f.root, 'skills', 'unrelated', 'keep'), 'utf8'), 'keep');
  assert.deepEqual(f.reloads, []);
 });
-test('initial completion receipt never overwrites later Pod modifications; replacements remove local additions and reload only when requested', linux, async (t) => {
+test('initial completion receipt never overwrites later Pod modifications', linux, async (t) => {
  const f = await layout(); t.after(() => rm(f.scratch, { recursive: true, force: true })); registerSkillsOperations(f.server, f.deps);
  const client = connection(f.server); t.after(() => client.close());
  const request = { ...packet(), initializationId: 'init-000000000000000000000001' };
  const applied = await client.call('skills/apply', request); assert.equal(applied.error, undefined);
  const saved = JSON.parse(await readFile(join(f.root, 'initialization.json'), 'utf8')); assert.equal(saved.id, request.initializationId); assert.equal(saved.digest, request.digest);
- await writeFile(join(f.root, 'skills', 'demo', 'SKILL.md'), 'Pod modified'); await writeFile(join(f.root, 'skills', 'demo', 'local-only'), 'local');
- await client.call('skills/apply', request);
+ await writeFile(join(f.root, 'skills', 'demo', 'SKILL.md'), 'Pod modified');
+ await symlink('broken', join(f.root, 'skills', 'broken'), 'dir');
+ const inspection = await client.call('skills/inspect');
+ assert.ok(frame(inspection.result)); assert.deepEqual(inspection.result.receipt, saved);
+ const recovered = await client.call('skills/apply', request); assert.equal(recovered.error, undefined);
  assert.equal(await readFile(join(f.root, 'skills', 'demo', 'SKILL.md'), 'utf8'), 'Pod modified');
- await client.call('skills/apply', { ...packet(), reload: true });
- assert.equal(await readFile(join(f.root, 'skills', 'demo', 'SKILL.md'), 'utf8'), 'original');
- await assert.rejects(readFile(join(f.root, 'skills', 'demo', 'local-only')), { code: 'ENOENT' }); assert.deepEqual(f.reloads, ['codex', 'omp']);
+ const unrelated = await client.call('skills/apply', packet(undefined, ['other'])); assert.equal(unrelated.error, undefined);
+ assert.equal(await readFile(join(f.root, 'skills', 'other', 'SKILL.md'), 'utf8'), 'original');
+ const inventory = await client.call('skills/inventory');
+ assert.ok(frame(inventory.error)); assert.equal(inventory.error.code, -32000);
+ assert.deepEqual(f.reloads, []);
+});
+test('successive batches preserve other skills and replace same-name directories completely', linux, async (t) => {
+ const f = await layout(); t.after(() => rm(f.scratch, { recursive: true, force: true })); registerSkillsOperations(f.server, f.deps);
+ const client = connection(f.server); t.after(() => client.close());
+ await mkdir(join(f.root, 'skills', 'local')); await writeFile(join(f.root, 'skills', 'local', 'SKILL.md'), 'user-installed');
+ const first = await client.call('skills/apply', packet(undefined, ['foo', 'bar'])); assert.equal(first.error, undefined);
+ await writeFile(join(f.root, 'skills', 'bar', 'local-only'), 'extra');
+ const second = await client.call('skills/apply', { ...packet([{ path: 'SKILL.md', mode: 420, data: Buffer.from('updated').toString('base64') }], ['bar', 'baz']), reload: true });
+ assert.equal(second.error, undefined);
+ assert.equal(await readFile(join(f.root, 'skills', 'foo', 'references', 'helper'), 'utf8'), 'helper-bytes');
+ assert.equal(await readFile(join(f.root, 'skills', 'local', 'SKILL.md'), 'utf8'), 'user-installed');
+ for (const directory of ['bar', 'baz']) assert.equal(await readFile(join(f.root, 'skills', directory, 'SKILL.md'), 'utf8'), 'updated');
+ await assert.rejects(readFile(join(f.root, 'skills', 'bar', 'local-only')), { code: 'ENOENT' });
+ await assert.rejects(readFile(join(f.root, 'skills', 'bar', 'references', 'helper')), { code: 'ENOENT' });
+ assert.deepEqual(f.reloads, ['codex', 'omp']);
 });
 test('unsafe manifest rejected before existing target is touched', linux, async (t) => {
  const f = await layout(); t.after(() => rm(f.scratch, { recursive: true, force: true })); registerSkillsOperations(f.server, f.deps);
@@ -94,16 +111,16 @@ test('unsafe manifest rejected before existing target is touched', linux, async 
 });
 test('partial filesystem failure preserves per-directory outcomes and never writes a complete initialization receipt', { skip: process.platform !== 'linux' || process.getuid?.() === 0 ? 'Requires non-root Linux permission fault; run the image test as UID 65534.' : false }, async (t) => {
  const f = await layout(), blocked = join(f.root, 'skills', 'blocked');
- await mkdir(blocked); await writeFile(join(blocked, 'keep'), 'not-removed'); await chmod(blocked, 0);
+ await mkdir(blocked); await writeFile(join(blocked, 'keep'), 'not-replaced'); await chmod(blocked, 0);
  t.after(async () => { await chmod(blocked, 0o700); await rm(f.scratch, { recursive: true, force: true }); });
  registerSkillsOperations(f.server, f.deps);
  const client = connection(f.server); t.after(() => client.close());
- const response = await client.call('skills/apply', { ...packet(), remove: ['blocked'], initializationId: 'init-000000000000000000000002' });
+ const response = await client.call('skills/apply', { ...packet(undefined, ['demo', 'blocked']), initializationId: 'init-000000000000000000000002' });
  assert.ok(frame(response.result)); assert.ok(Array.isArray(response.result.items));
- assert.deepEqual(response.result.items.map((item: unknown) => { assert.ok(frame(item)); return [item.directory, item.action, item.status]; }), [['demo', 'replace', 'succeeded'], ['blocked', 'remove', 'failed']]);
+ assert.deepEqual(response.result.items.map((item: unknown) => { assert.ok(frame(item)); return [item.directory, item.action, item.status]; }), [['demo', 'replace', 'succeeded'], ['blocked', 'replace', 'failed']]);
  assert.equal(await readFile(join(f.root, 'skills', 'demo', 'references', 'helper'), 'utf8'), 'helper-bytes');
  await assert.rejects(readFile(join(f.root, 'initialization.json')), { code: 'ENOENT' });
- await chmod(blocked, 0o700); assert.equal(await readFile(join(blocked, 'keep'), 'utf8'), 'not-removed');
+ await chmod(blocked, 0o700); assert.equal(await readFile(join(blocked, 'keep'), 'utf8'), 'not-replaced');
 });
 test('skills reuse pagination and scope recheck without touching catalog model confirmation', async () => {
  const f = reloadFixture('codex');
@@ -112,4 +129,35 @@ test('skills reuse pagination and scope recheck without touching catalog model c
  f.client.refreshProvidersSnapshot = async () => { throw new Error('skills must not refresh model catalogs'); };
  const result = await reloadSessions({ connect: async () => f.client, operationWaitMs: 1000, requestWaitMs: 50 }, 'codex');
  assert.deepEqual(f.reloaded, ['a', 'b']); assert.deepEqual(result.sessions.map((session) => session.status), ['succeeded', 'succeeded']); assert.deepEqual(result.directories, []);
+});
+
+test('Reload summaries retain failed and unconfirmed outcomes without session tables', () => {
+ const result: ReloadResult = { discovery: { status: 'succeeded' }, directories: [], sessions: [] };
+ assert.equal(summarizeReload(result), 'completed');
+ result.sessions.push({ agentId: 'failed', cwd: '/workspace', status: 'failed' }, { agentId: 'uncertain', cwd: '/workspace', status: 'unknown' });
+ assert.equal(summarizeReload(result), 'partial');
+ result.sessions = [{ agentId: 'not-reloaded', cwd: '/workspace', status: 'skipped' }];
+ assert.equal(summarizeReload(result), 'unknown');
+});
+
+test('inventory includes unmanaged and linked Skill directories, not ownership records or ordinary folders', async (t) => {
+ const f = await layout(); t.after(() => rm(f.scratch, { recursive: true, force: true }));
+ for (const name of ['platform-skill', 'ManualSkill']) {
+  await mkdir(join(f.root, 'skills', name));
+  await writeFile(join(f.root, 'skills', name, 'SKILL.md'), '# Skill');
+ }
+ await mkdir(join(f.root, 'skills', 'not-a-skill'));
+ await writeFile(join(f.root, 'skills', 'notes.txt'), 'not a Skill');
+ const external = join(f.scratch, 'external');
+ await mkdir(external); await writeFile(join(external, 'SKILL.md'), '# Linked Skill');
+ await symlink(external, join(f.root, 'skills', 'linked-skill'), process.platform === 'win32' ? 'junction' : 'dir');
+ registerSkillsOperations(f.server, f.deps);
+ const client = connection(f.server); t.after(() => client.close());
+ const response = await client.call('skills/inventory');
+ assert.ok(frame(response.result));
+ assert.deepEqual(response.result.skills, ['ManualSkill', 'linked-skill', 'platform-skill']);
+ await rm(join(f.root, 'skills', 'ManualSkill'), { recursive: true });
+ const updated = await client.call('skills/inventory');
+ assert.ok(frame(updated.result));
+ assert.deepEqual(updated.result.skills, ['linked-skill', 'platform-skill']);
 });

@@ -51,6 +51,7 @@ type InstructionPreview struct {
 	Layout          string       `json:"layout"`
 	Warning         string       `json:"warning"`
 	runtimeRevision int64
+	previousName    string
 }
 type instructionInspection struct {
 	Busy    bool                `json:"busy"`
@@ -72,11 +73,10 @@ type instructionApply struct {
 	InitializationID string `json:"initializationId,omitempty"`
 }
 type instructionResult struct {
-	File     string              `json:"file"`
-	Reason   string              `json:"reason"`
-	Native   json.RawMessage     `json:"native"`
-	Receipt  *instructionReceipt `json:"receipt"`
-	Adoption string              `json:"adoption"`
+	File         string              `json:"file"`
+	Reason       string              `json:"reason"`
+	ReloadStatus string              `json:"reloadStatus,omitempty"`
+	Receipt      *instructionReceipt `json:"receipt"`
 }
 
 func instructionHash(v any) string {
@@ -130,7 +130,7 @@ func (c *Application) PrepareInitialInstructions(ctx context.Context, selections
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, ContainerInstruction{Agent: p.Agent, Initial: true, Snapshot: p.Snapshot, Operation: InstructionOperation{ID: id, Agent: p.Agent, Digest: instructionDigest(p.Snapshot.Content), Status: "accepted", File: "unknown", Adoption: "unknown"}})
+		out = append(out, ContainerInstruction{Agent: p.Agent, Name: p.Snapshot.Name, Initial: true, Snapshot: p.Snapshot, Operation: InstructionOperation{ID: id, Agent: p.Agent, Digest: instructionDigest(p.Snapshot.Content), Status: "accepted", File: "unknown"}})
 	}
 	return out, nil
 }
@@ -184,6 +184,10 @@ func (c *Application) InstructionPreview(ctx context.Context, id string, req Ins
 	if err != nil {
 		return p, err
 	}
+	p.previousName = state.Name
+	if p.previousName == "" && state.Snapshot != nil {
+		p.previousName = state.Snapshot.Name
+	}
 	inspectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	inspection, err := c.inspectInstructions(inspectCtx, id, req.Agent)
@@ -227,12 +231,12 @@ func (c *Application) ApplyInstruction(ctx context.Context, id string, req Instr
 	if err != nil {
 		return InstructionOperation{}, err
 	}
-	content := ""
+	content, name := "", p.previousName
 	if p.Snapshot != nil {
-		content = p.Snapshot.Content
+		content, name = p.Snapshot.Content, p.Snapshot.Name
 	}
-	op := InstructionOperation{ID: opID, Agent: req.Agent, Digest: instructionDigest(content), Clear: req.Clear, Reload: req.Reload, Status: "accepted", File: "unknown", Adoption: "unknown"}
-	state := ContainerInstruction{Agent: req.Agent, Revision: p.Revision, Snapshot: p.Snapshot, Operation: op}
+	op := InstructionOperation{ID: opID, Agent: req.Agent, Digest: instructionDigest(content), Clear: req.Clear, Reload: req.Reload, Status: "accepted", File: "unknown"}
+	state := ContainerInstruction{Agent: req.Agent, Name: name, Revision: p.Revision, Snapshot: p.Snapshot, Operation: op}
 	if err := ctx.Err(); err != nil {
 		return InstructionOperation{}, err
 	}
@@ -258,6 +262,9 @@ func (c *Application) saveInstruction(id string, state *ContainerInstruction) bo
 	return true
 }
 func (c *Application) executeInstruction(id string, state ContainerInstruction, layout string) {
+	if state.Name == "" && state.Snapshot != nil {
+		state.Name = state.Snapshot.Name
+	}
 	state.Operation.Status = "dispatched"
 	if !c.saveInstruction(id, &state) {
 		return
@@ -278,7 +285,7 @@ func (c *Application) executeInstruction(id string, state ContainerInstruction, 
 	if err == nil && json.Unmarshal(raw, &result) == nil && (result.File == "succeeded" || result.File == "failed" || result.File == "unknown") {
 		state.Operation.File = result.File
 		state.Operation.Reason = result.Reason
-		state.Operation.Native = result.Native
+		state.Operation.ReloadStatus = result.ReloadStatus
 		state.Operation.Status = result.File
 		if result.File == "succeeded" {
 			state.Operation.Status = "completed"
@@ -290,6 +297,9 @@ func (c *Application) executeInstruction(id string, state ContainerInstruction, 
 	}
 	// File IO and Reload cannot prove prompt adoption; no health/catalog inference.
 	if state.Operation.Status == "completed" {
+		if state.Operation.Clear {
+			state.Name = ""
+		}
 		state.Snapshot = nil
 	}
 	c.saveInstruction(id, &state)
@@ -334,6 +344,9 @@ func (c *Application) CheckInitialInstructions(ctx context.Context, id string) {
 		}
 		if status != "accepted" {
 			if inspection.Receipt != nil && inspection.Receipt.ID == state.Operation.ID && inspection.Receipt.Digest == state.Operation.Digest {
+				if state.Snapshot != nil {
+					state.Name = state.Snapshot.Name
+				}
 				state.Operation.Status = "completed"
 				state.Operation.File = "succeeded"
 				state.Operation.Reason = ""

@@ -39,13 +39,13 @@ type SkillOutcome struct {
 	Reason    string `json:"reason,omitempty"`
 }
 type SkillOperation struct {
-	ID     string          `json:"id"`
-	Digest string          `json:"digest"`
-	Status string          `json:"status"`
-	Reload bool            `json:"reload"`
-	Items  []SkillOutcome  `json:"items"`
-	Native json.RawMessage `json:"native,omitempty"`
-	Reason string          `json:"reason,omitempty"`
+	ID           string         `json:"id"`
+	Digest       string         `json:"digest"`
+	Status       string         `json:"status"`
+	Reload       bool           `json:"reload"`
+	Items        []SkillOutcome `json:"items"`
+	ReloadStatus string         `json:"reloadStatus,omitempty"`
+	Reason       string         `json:"reason,omitempty"`
 }
 type SkillInitialization struct {
 	Snapshot SkillSnapshot `json:"snapshot"`

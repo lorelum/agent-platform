@@ -133,7 +133,7 @@ func (s *Server) handleInitialSkillsPreview(w http.ResponseWriter, r *http.Reque
 		writeMappedAPIError(w, err)
 		return
 	}
-	writeJSON(w, 200, preview)
+	writeJSON(w, 200, map[string]any{"replace": preview.Replace, "confirmation": preview.Confirmation})
 }
 func (s *Server) handleContainerSkills(w http.ResponseWriter, r *http.Request) {
 	if action := r.PathValue("action"); action != "" && action != "preview" {
@@ -151,10 +151,7 @@ func (s *Server) handleContainerSkills(w http.ResponseWriter, r *http.Request) {
 			writeMappedAPIError(w, err)
 			return
 		}
-		if state.Initial != nil {
-			state.Initial.Package = ""
-		}
-		writeJSON(w, 200, state)
+		writeJSON(w, 200, map[string]any{"operation": skillOperationSummary(state.Operation)})
 		return
 	}
 	if s.skillsApp == nil {
@@ -176,7 +173,7 @@ func (s *Server) handleContainerSkills(w http.ResponseWriter, r *http.Request) {
 			writeMappedAPIError(w, err)
 			return
 		}
-		writeJSON(w, 200, preview)
+		writeJSON(w, 200, map[string]string{"confirmation": preview.Confirmation})
 		return
 	}
 	operation, err := s.skillsApp.InjectSkills(r.Context(), id, req.TemplateID, req.Confirmation, req.Reload)
@@ -184,5 +181,23 @@ func (s *Server) handleContainerSkills(w http.ResponseWriter, r *http.Request) {
 		writeMappedAPIError(w, err)
 		return
 	}
-	writeJSON(w, 202, operation)
+	writeJSON(w, 202, skillOperationSummary(&operation))
+}
+
+func (s *Server) handleSkillsInventory(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("containerID")
+	if _, err := s.containers.GetContainer(r.Context(), id); err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	if s.skillsApp == nil {
+		writeAPIError(w, 503, "INTERNAL", "resident unavailable")
+		return
+	}
+	names, err := s.skillsApp.InstalledSkills(r.Context(), id)
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": names})
 }

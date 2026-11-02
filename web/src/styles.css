@@ -501,6 +501,28 @@ textarea:disabled {
   padding: 4px 9px;
   font-size: 12px;
 }
+.operation-feedback {
+  min-width: 104px;
+}
+.operation-feedback[data-state='succeeded'] {
+  --feedback-color: var(--success);
+}
+.operation-feedback[data-state='failed'] {
+  --feedback-color: var(--danger);
+}
+.operation-feedback[data-state='unknown'] {
+  --feedback-color: var(--warning);
+}
+.btn.operation-feedback[data-state='succeeded'],
+.btn.operation-feedback[data-state='failed'],
+.btn.operation-feedback[data-state='unknown'] {
+  color: var(--feedback-color);
+  border-color: color-mix(in srgb, var(--feedback-color) 28%, var(--border));
+  background: color-mix(in srgb, var(--feedback-color) 6%, var(--elevated));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--feedback-color) 7%, transparent),
+    0 0 12px color-mix(in srgb, var(--feedback-color) 10%, transparent);
+  opacity: 1;
+}
 .btn-icon-only,
 .icon-button {
   padding: 6px;

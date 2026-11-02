@@ -122,12 +122,14 @@ function TemplateDialog({ template, skills, onClose, onSaved }: { template: Temp
 
 function InjectDialog({ template, onClose }: { template: Template; onClose: () => void }) {
   const [selected, setSelected] = useState('');
+  const [busy, setBusy] = useState(false);
   const environments = useQuery({ queryKey: ['containers', 'skill-injection-targets'], queryFn: listAllContainers });
   const running = (environments.data ?? []).filter((item) => item.status === 'running');
-  return <Dialog title={`注入模板 · ${template.name}`} onDismiss={onClose} wide className="skill-inject-dialog"><div className="stack">
-    <label className="form-field"><span>目标环境</span><SelectMenu ariaLabel="选择目标环境" value={selected} onChange={setSelected} placeholder="选择环境" searchable options={running.map((item) => ({ value: item.id, label: item.name, triggerLabel: item.name, searchText: `${item.name} ${item.id}` }))} /></label>
+  const target = running.find((item) => item.id === selected);
+  return <Dialog title={`注入模板 · ${template.name}`} onDismiss={onClose} dismissDisabled={busy} wide className="skill-inject-dialog"><div className="stack">
+    <label className="form-field"><span>目标环境</span><SelectMenu ariaLabel="选择目标环境" value={selected} onChange={setSelected} disabled={busy} placeholder="选择环境" searchable options={running.map((item) => ({ value: item.id, label: item.name, triggerLabel: item.name, searchText: `${item.name} ${item.id}` }))} /></label>
     <ErrorBanner error={environments.error} />
     {environments.isPending ? <Loading /> : environments.isSuccess && !running.length ? <p className="muted">暂无运行中的环境</p> : null}
-    {selected ? <SkillsPanel key={selected} id={selected} running={true} lockedTemplate={template} /> : null}
+    <SkillsPanel key={selected} id={selected} running={!!target} lockedTemplate={template} onBusyChange={setBusy} onCancel={onClose} />
   </div></Dialog>;
 }
