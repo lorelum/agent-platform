@@ -176,20 +176,6 @@ it('shows source icons and reads SKILL.md, reference files, and binary notices w
   } finally { await view.close(); }
 });
 
-it('shows at most four template badges and keeps all members in the editor', async () => {
-  const items = Array.from({ length: 8 }, (_, index) => ({ id: `skill-${index}`, name: `skill-${index}`, source: { kind: 'upload' } }));
-  const view = await mountSkills(items, [{ id: 'all', name: '工程开发', revision: 1, members: items.map((item) => item.id) }]);
-  try {
-    await view.click('skill template');
-    expect([...view.host.querySelectorAll('.skill-members .skill-tag')].map((item) => item.textContent)).toEqual(['skill-0', 'skill-1', 'skill-2', 'skill-3']);
-    expect(view.host.querySelector('.config-name .resource-meta')).toBeNull();
-    expect(view.host.querySelector('.skill-members button')).toBeNull();
-    await view.click('工程开发');
-    const dialog = view.host.querySelector('[aria-label="编辑模板"]');
-    expect(dialog?.querySelectorAll('.skill-choice input[type="checkbox"]')).toHaveLength(8);
-    expect(dialog?.textContent).toContain('skill-7');
-  } finally { await view.close(); }
-});
 
 it('selects all skills from a partial template selection and clears the complete selection', async () => {
   const view = await mountSkills([

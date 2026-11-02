@@ -1244,12 +1244,15 @@ export interface components {
             /** @description 应用时必填对应preview摘要 */
             confirmation?: string;
         };
-        InstructionPreview: components["schemas"]["InstructionApplyRequest"] & {
-            snapshot?: components["schemas"]["Instruction"];
+        InstructionPreview: {
+            /** @enum {string} */
+            agent: "codex" | "omp";
+            configId: string;
             path: string;
-            revision: number;
-            layout: string;
-            warning: string;
+            snapshot: {
+                name: string;
+                content: string;
+            };
             confirmation: string;
         };
         InjectionConfirmation: {
@@ -1358,22 +1361,8 @@ export interface components {
             revision: number;
             members: string[];
         };
-        SkillSnapshot: {
-            templateId: string;
-            templateRevision: number;
-            digest: string;
-            members: {
-                id: string;
-                directory: string;
-                revision: number;
-                digest: string;
-            }[];
-        };
         SkillsPreview: {
-            snapshot: components["schemas"]["SkillSnapshot"];
-            revision: number;
             replace: string[];
-            reload: boolean;
             confirmation: string;
         };
         SkillsApplyRequest: {

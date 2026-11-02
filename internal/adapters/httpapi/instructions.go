@@ -76,7 +76,10 @@ func (s *Server) handleInitialInstructionPreview(w http.ResponseWriter, r *http.
 		writeMappedAPIError(w, err)
 		return
 	}
-	writeJSON(w, 200, p)
+	writeJSON(w, 200, map[string]any{
+		"agent": p.Agent, "configId": p.ConfigID, "confirmation": p.Confirmation, "path": p.Path,
+		"snapshot": map[string]string{"name": p.Snapshot.Name, "content": p.Snapshot.Content},
+	})
 }
 func (s *Server) handleContainerInstructions(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("containerID")

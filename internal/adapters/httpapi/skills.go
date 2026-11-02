@@ -133,7 +133,7 @@ func (s *Server) handleInitialSkillsPreview(w http.ResponseWriter, r *http.Reque
 		writeMappedAPIError(w, err)
 		return
 	}
-	writeJSON(w, 200, preview)
+	writeJSON(w, 200, map[string]any{"replace": preview.Replace, "confirmation": preview.Confirmation})
 }
 func (s *Server) handleContainerSkills(w http.ResponseWriter, r *http.Request) {
 	if action := r.PathValue("action"); action != "" && action != "preview" {

@@ -63,11 +63,14 @@ func TestSkillsHTTPImportTemplateAndInitialConfirmation(t *testing.T) {
 	if response.Code != 200 {
 		t.Fatalf("initial preview: %d %s", response.Code, response.Body.String())
 	}
-	var initial skills.SkillsPreview
+	var initial struct {
+		Replace      []string `json:"replace"`
+		Confirmation string   `json:"confirmation"`
+	}
 	if err = json.Unmarshal(response.Body.Bytes(), &initial); err != nil {
 		t.Fatal(err)
 	}
-	if len(initial.Replace) != 1 || initial.Replace[0] != "demo" || len(initial.Snapshot.Members) != 1 || initial.Confirmation == "" {
+	if len(initial.Replace) != 1 || initial.Replace[0] != "demo" || initial.Confirmation == "" {
 		t.Fatalf("inaccurate initial confirmation: %+v", initial)
 	}
 	content, err := fixtureStore(server).GetSkill(context.Background(), imported.Items[0].ID)

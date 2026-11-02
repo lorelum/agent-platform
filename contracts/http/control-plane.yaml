@@ -2727,17 +2727,19 @@ components:
         reload: { type: boolean }
         confirmation: { type: string, description: 应用时必填对应preview摘要 }
     InstructionPreview:
-      allOf:
-        - { $ref: '#/components/schemas/InstructionApplyRequest' }
-        - type: object
-          required: [path, revision, layout, warning, confirmation]
+      type: object
+      required: [agent, configId, path, snapshot, confirmation]
+      properties:
+        agent: { type: string, enum: [codex, omp] }
+        configId: { type: string }
+        path: { type: string }
+        snapshot:
+          type: object
+          required: [name, content]
           properties:
-            snapshot: { $ref: '#/components/schemas/Instruction' }
-            path: { type: string }
-            revision: { type: integer }
-            layout: { type: string }
-            warning: { type: string }
-            confirmation: { type: string }
+            name: { type: string }
+            content: { type: string }
+        confirmation: { type: string }
     InjectionConfirmation:
       type: object
       required: [confirmation]
@@ -2865,31 +2867,11 @@ components:
         name: { type: string, minLength: 1, maxLength: 256 }
         revision: { type: integer }
         members: { type: array, items: { type: string }, uniqueItems: true }
-    SkillSnapshot:
-      type: object
-      required: [templateId, templateRevision, members, digest]
-      properties:
-        templateId: { type: string }
-        templateRevision: { type: integer }
-        digest: { type: string }
-        members:
-          type: array
-          items:
-            type: object
-            required: [id, directory, revision, digest]
-            properties:
-              id: { type: string }
-              directory: { type: string }
-              revision: { type: integer }
-              digest: { type: string }
     SkillsPreview:
       type: object
-      required: [snapshot, revision, replace, reload, confirmation]
+      required: [replace, confirmation]
       properties:
-        snapshot: { $ref: '#/components/schemas/SkillSnapshot' }
-        revision: { type: integer }
         replace: { type: array, items: { type: string } }
-        reload: { type: boolean }
         confirmation: { type: string }
     SkillsApplyRequest:
       type: object
