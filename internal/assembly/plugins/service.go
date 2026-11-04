@@ -55,6 +55,8 @@ type Request struct {
 	Key string `json:"key,omitempty"`
 	CurrentHash string `json:"currentHash,omitempty"`
 	Confirmed bool `json:"confirmed"`
+	Marketplace string `json:"marketplace,omitempty"`
+	MarketplaceName string `json:"marketplaceName,omitempty"`
 }
 type ReviewRequest struct {
 	Key string `json:"key"`
@@ -90,6 +92,8 @@ type Environment interface {
 type Service struct {
 	runtime Runtime
 	environment Environment
+	store LibraryStore
+	fetch Fetcher
 }
 func New(runtime Runtime, environment Environment) *Service {
 	return &Service{runtime: runtime, environment: environment}
@@ -100,6 +104,10 @@ func text(value string) bool {
 }
 func validate(agent string, req Request) error {
 	if agent != "codex" && agent != "omp" { return invalid() }
+	if req.Marketplace != "" || req.MarketplaceName != "" {
+		canonical, err := publicRepository(req.Marketplace)
+		if err != nil || canonical != req.Marketplace || req.Action != "install" || !nativeName(agent,req.MarketplaceName,true) || !strings.HasSuffix(req.Target, "@"+req.MarketplaceName) { return invalid() }
+	}
 	switch req.Action {
 	case "trust", "untrust":
 		if agent != "codex" || !req.Confirmed || !text(req.Key) || !text(req.CurrentHash) || req.Target != "" { return invalid() }
@@ -181,7 +189,7 @@ func (s *Service) Apply(ctx context.Context, id, agent string, req Request) (Res
 			"invalid-plugin-target", "native-plugin-source-not-found",
 			"native-plugin-not-installed", "local-source-not-on-persistent-role",
 			"credential-bearing-source-rejected", "native-hook-review-stale",
-			"invalid-native-hook-request", "native-config-unconfirmed", "native-writer-busy", "native-state-role-unavailable":
+			"invalid-native-hook-request", "native-config-unconfirmed", "native-writer-busy", "native-state-role-unavailable", "native-plugin-source-conflict":
 		default:
 			out.Reason = "native plugin operation " + out.Status
 		}

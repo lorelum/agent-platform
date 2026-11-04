@@ -233,6 +233,17 @@ export function registerPluginOperations(server: IpcServer): void {
           if (target === 'codex') {
             if (!/^[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+$/.test(value)) throw new Error('invalid-native-plugin-selector');
           } else await validateSource(value, target);
+          if (p.marketplace !== undefined || p.marketplaceName !== undefined) {
+            if (typeof p.marketplace !== 'string' || typeof p.marketplaceName !== 'string' || p.marketplace.length > 2048 || !/^[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+$/.test(value) || !value.endsWith('@' + p.marketplaceName)) throw new Error('invalid-native-plugin-selector');
+            await validateSource(p.marketplace, target);
+            const registered = (await inventory(target)).sources.find(s => s.name === p.marketplaceName);
+            const canonical = (input: string) => input.replace(/^(?:https:\/\/github\.com\/|github:)/, '').replace(/\.git\/?$/, '').replace(/\/$/, '');
+            if (registered && canonical(registered.source) !== canonical(p.marketplace)) throw new Error('native-plugin-source-conflict');
+            if (!registered) {
+              dispatched = true;
+              await run(binaries[target], ['plugin', 'marketplace', 'add', p.marketplace]);
+            }
+          }
           args = ['plugin', target === 'codex' ? 'add' : 'install', value];
           if (target === 'omp') args.push('--scope', 'user');
         } else {
@@ -246,7 +257,7 @@ export function registerPluginOperations(server: IpcServer): void {
       await run('/usr/local/bin/mcp-config', ['--persist', target]);
       return { status: 'completed', native: 'succeeded', persistence: 'succeeded', effect: 'new-session' };
     } catch (error) {
-      const safeReasons = ['native-state-role-unavailable', 'invalid-native-plugin-source', 'invalid-native-plugin-selector', 'invalid-plugin-target', 'native-plugin-source-not-found', 'native-plugin-not-installed', 'local-source-not-on-persistent-role', 'credential-bearing-source-rejected', 'native-hook-review-stale', 'invalid-native-hook-request', 'native-config-unconfirmed'];
+      const safeReasons = ['native-state-role-unavailable', 'invalid-native-plugin-source', 'invalid-native-plugin-selector', 'invalid-plugin-target', 'native-plugin-source-not-found', 'native-plugin-source-conflict', 'native-plugin-not-installed', 'local-source-not-on-persistent-role', 'credential-bearing-source-rejected', 'native-hook-review-stale', 'invalid-native-hook-request', 'native-config-unconfirmed'];
       const reason = error instanceof Error && safeReasons.includes(error.message) ? error.message : 'native-operation-unconfirmed';
       return { status: ack ? 'partial' : dispatched || reason === 'native-operation-unconfirmed' ? 'unknown' : 'failed', native: ack ? 'succeeded' : dispatched || reason === 'native-operation-unconfirmed' ? 'unknown' : 'failed', persistence: 'unknown', reason: ack ? 'ordinary-state-persistence-unconfirmed' : reason, effect: 'new-session' };
     }

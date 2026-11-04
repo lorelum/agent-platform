@@ -4,6 +4,82 @@
  */
 
 export interface paths {
+    "/v1/plugin-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listPluginSources"];
+        put?: never;
+        post: operations["createPluginSource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/plugin-sources/{sourceID}": {
+        parameters: {
+            query: {
+                revision: number;
+            };
+            header?: never;
+            path: {
+                sourceID: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["deletePluginSource"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/plugin-sources/{sourceID}/plugins/{pluginName}": {
+        parameters: {
+            query: {
+                revision: number;
+            };
+            header?: never;
+            path: {
+                sourceID: string;
+                pluginName: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["deletePluginEntry"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/plugins/{agent}/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                agent: "codex" | "omp";
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["installSavedPlugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/containers/{containerID}/plugins/{agent}": {
         parameters: {
             query?: never;
@@ -1296,6 +1372,26 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        PluginEntry: {
+            id: string;
+            name: string;
+            description?: string;
+            version?: string;
+        };
+        PluginSource: {
+            id: string;
+            /** @enum {string} */
+            agent: "codex" | "omp";
+            /** Format: uri */
+            url: string;
+            name: string;
+            commit: string;
+            /** Format: int64 */
+            revision: number;
+            /** Format: date-time */
+            updatedAt: string;
+            plugins: components["schemas"]["PluginEntry"][];
+        };
         /** @description Trust/untrust are Codex-only and require key/currentHash without target. Other actions require target without key/currentHash. All except source-add require confirmed=true; source-add never installs. */
         NativePluginRequest: {
             /** @enum {string} */
@@ -2407,6 +2503,144 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listPluginSources: {
+        parameters: {
+            query: {
+                agent: "codex" | "omp";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Saved native marketplace metadata, independent of worker installation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["PluginSource"][];
+                    };
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    createPluginSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    agent: "codex" | "omp";
+                    /**
+                     * Format: uri
+                     * @description Public GitHub repository HTTPS URL.
+                     */
+                    url: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Discovered and saved native marketplace metadata. No worker operation. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginSource"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    deletePluginSource: {
+        parameters: {
+            query: {
+                revision: number;
+            };
+            header?: never;
+            path: {
+                sourceID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Saved source removed. Installed plugins are unchanged. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    deletePluginEntry: {
+        parameters: {
+            query: {
+                revision: number;
+            };
+            header?: never;
+            path: {
+                sourceID: string;
+                pluginName: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Saved entry removed. Installed plugins are unchanged. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    installSavedPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                agent: "codex" | "omp";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    sourceId: string;
+                    plugin: string;
+                    /** @constant */
+                    confirmed: true;
+                };
+            };
+        };
+        responses: {
+            /** @description Native installation and ordinary-state persistence outcome. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NativePluginResult"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
     listNativePlugins: {
         parameters: {
             query?: never;

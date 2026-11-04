@@ -194,6 +194,7 @@ func main() {
 	}
 	mcpService := mcp.New(store, mcpSecrets, mcpRuntime, facts)
 	pluginService := plugins.New(mcpRuntime, facts)
+	pluginService.ConfigureLibrary(store, github.FetchPluginCatalog)
 	if err := mcpService.Recover(ctx); err != nil {
 		logger.Error("MCP operation recovery failed")
 		os.Exit(1)

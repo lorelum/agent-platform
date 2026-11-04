@@ -66,6 +66,11 @@ const sentinel = randomBytes(24).toString('hex');
 const snapshot = { owned: { codex: ['existing'], omp: ['existing'] }, agents: { codex: [{ id: 'existing', enabled: true, transport: 'stdio', command: 'node', args: ['/workspace/mcp.cjs'], env: { SYNTHETIC: sentinel } }], omp: [{ id: 'existing', enabled: true, transport: 'stdio', command: 'node', args: ['/workspace/mcp.cjs'], env: { SYNTHETIC: sentinel } }] } };
 const encoded = JSON.stringify(snapshot), digest = createHash('sha256').update(encoded).digest('hex');
 await write(`/etc/platform-mcp/${digest}.json`, encoded); await write('/etc/codex-config/mcp-digest', digest);
+// Native Git transport only: canonical public-shaped fixture URLs resolve to
+// controlled repositories inside this isolated container, never the network.
+for (const a of ['codex', 'omp']) for (const suffix of ['', '.git']) {
+  execFileSync('/usr/bin/git', ['config', '--global', '--add', `url.file:///workspace/${a}-market.insteadOf`, `https://github.com/ap353-fixture/${a}-market${suffix}`]);
+}
 const owner = spawn('/usr/local/bin/resident-start', [], { env: process.env, stdio: ['ignore', 'ignore', 'pipe'] });
 let diagnostics = ''; owner.stderr.on('data', c => diagnostics += c);
 let client;
@@ -116,11 +121,15 @@ try {
         await write(p + '/index.ts', `import {appendFileSync} from 'node:fs';export default api=>{appendFileSync('/workspace/omp-registration-events',JSON.stringify({kind:'factory',pid:process.pid})+'\\n');api.on('session_start',event=>{appendFileSync('/workspace/omp-events','OMP_PLUGIN\\n');appendFileSync('/workspace/omp-registration-events',JSON.stringify({kind:'session_start',pid:process.pid,event})+'\\n')})}`);
         await write(root + '/.claude-plugin/marketplace.json', { name: 'omp353', owner: { name: 'Native fixture' }, plugins: [{ name: 'probe', source: './plugins/probe' }] });
       }
-      await apply(a, 'source-add', root);
-      assert.equal((await rpc('plugins/list', { agent: a })).plugins.length, 0, 'source registration installed plugin');
-      await apply(a, 'install', `probe@${a}353`);
+      execFileSync('/usr/bin/git', ['-C', root, 'init', '--quiet']);
+      execFileSync('/usr/bin/git', ['-C', root, 'add', '.']);
+      execFileSync('/usr/bin/git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Controlled native fixture']);
+      assert.equal((await rpc('plugins/list', { agent: a })).plugins.length, 0);
+      await apply(a, 'install', `probe@${a}353`, { marketplace: `https://github.com/ap353-fixture/${a}-market`, marketplaceName: `${a}353` });
+      const conflict = await rpc('plugins/apply', { agent: a, action: 'install', target: `probe@${a}353`, marketplace: '/workspace', marketplaceName: `${a}353`, confirmed: true });
+      assert.equal(conflict.status, 'failed'); assert.equal(conflict.reason, 'native-plugin-source-conflict');
     }
-    console.log('PASS native source registration separated from user installation');
+    console.log('PASS explicit library-style native source registration + installation; conflicting source rejected');
     const before = await rpc('plugins/list', { agent: 'codex' }); assert.equal(before.hooks.length, 1, JSON.stringify(before));
     const h = before.hooks[0]; assert.equal(h.trustStatus, 'untrusted');
     const review = await rpc('plugins/review', { agent: 'codex', key: h.key, currentHash: h.currentHash }); assert.ok(review.files.some(f => f.content.includes('CODEX_PLUGIN')));
@@ -159,7 +168,7 @@ try {
     console.log('PASS native ACK/save failure is partial; disconnected caller retains writer through ordinary persistence without replay');
     console.log('PASS Codex public review/trust/cancel/untrust and real new-session execution');
   }
-  if (process.env.AP_PLUGINS_HTTP_BINARY) {
+  if (process.env.AP_PLUGINS_HTTP_BINARY && !restoring) {
     const result = execFileSync(process.env.AP_PLUGINS_HTTP_BINARY, ['-test.run=^TestPluginsNativeHTTPChain$', '-test.v', '-test.timeout=120s'], { env: { ...process.env, AP_PLUGINS_NATIVE: '1' }, encoding: 'utf8', timeout: 130_000 });
     console.log(result.trim());
   }

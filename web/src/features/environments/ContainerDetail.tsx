@@ -29,6 +29,7 @@ import './environments.css';
 import { SkillsPanel } from '../assembly/SkillsPanel';
 import { InstructionsPanel } from '../assembly/InstructionsPanel';
 import { MCPPanel } from '../assembly/MCPPanel';
+import { PluginPanel } from '../assembly/PluginPanel';
 import { RuntimeCombinationCard } from './RuntimeCombinationCard';
 
 const TABS = ['overview', 'agents', 'plugins', 'diagnostics'] as const;
@@ -241,7 +242,7 @@ export default function ContainerDetail({ id }: { id: string }) {
             </>
           ) : null}
           {tab === 'agents' ? <AgentsTab detail={detail} /> : null}
-          {tab === 'plugins' ? <MCPPanel key={detail.id} id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} /> : null}
+          {tab === 'plugins' ? <><MCPPanel key={detail.id} id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} /><PluginPanel id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} /></> : null}
           {tab === 'diagnostics' ? <DiagnosticsTab id={id} detail={detail} /> : null}
         </div>
       )}

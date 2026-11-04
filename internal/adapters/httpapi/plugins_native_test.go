@@ -53,7 +53,9 @@ func TestPluginsNativeHTTPChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server.SetPluginService(plugins.New(manager, controlplane.ContentFacts{Environment: server.lifecycle}))
+	service := plugins.New(manager, controlplane.ContentFacts{Environment: server.lifecycle})
+	service.ConfigureLibrary(store, nil)
+	server.SetPluginService(service)
 	path := "/v1/containers/plugins-native/plugins/"
 	if response := doReq(t, server.Handler(), "GET", path+"codex", ""); response.Code != 401 {
 		t.Fatalf("unauthenticated read: %d", response.Code)
@@ -72,6 +74,28 @@ func TestPluginsNativeHTTPChain(t *testing.T) {
 		}
 		if inventory.Agent != agent || inventory.Scope != "user" || len(inventory.Plugins) != 1 || inventory.HookDiscovery != "succeeded" {
 			t.Fatalf("incorrect native inventory for %s", agent)
+		}
+		// Persist a controlled local catalog; public Git discovery is exercised
+		// separately. Prove saved-entry installation crosses the real HTTP/IPC boundary.
+		source := plugins.LibrarySource{ID: agent + "-local-fixture", Agent: agent, URL: "https://github.com/ap353-fixture/" + agent + "-market", Name: agent + "353", Revision: 1, Plugins: []plugins.Entry{{ID: "probe@" + agent + "353", Name: "probe"}}}
+		if err := store.CreatePluginSource(ctx, source); err != nil {
+			t.Fatal(err)
+		}
+		response = doBodyReq(t, server.Handler(), "POST", path+agent, token, `{"action":"uninstall","target":"probe@`+agent+`353","confirmed":true}`)
+		var outcome plugins.Result
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &outcome) != nil || outcome.Status != "completed" {
+			t.Fatalf("fixture uninstall failed: %s", response.Body.String())
+		}
+		response = doBodyReq(t, server.Handler(), "POST", path+agent+"/install", token, `{"sourceId":"`+source.ID+`","plugin":"probe","confirmed":true}`)
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &outcome) != nil || outcome.Status != "completed" || outcome.Persistence != "succeeded" {
+			t.Fatalf("saved entry not durably installed: %s", response.Body.String())
+		}
+		if response = doReq(t, server.Handler(), "DELETE", "/v1/plugin-sources/"+source.ID+"?revision=1", token); response.Code != 204 {
+			t.Fatalf("library removal failed: %d", response.Code)
+		}
+		response = doReq(t, server.Handler(), "GET", path+agent, token)
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &inventory) != nil || len(inventory.Plugins) != 1 || inventory.Plugins[0].ID != "probe@"+agent+"353" {
+			t.Fatal("library removal changed native installation")
 		}
 		if agent == "codex" {
 			if len(inventory.Hooks) != 1 {
@@ -100,5 +124,5 @@ func TestPluginsNativeHTTPChain(t *testing.T) {
 	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Status != "failed" || result.Reason != "native-hook-review-stale" {
 		t.Fatalf("stale approval not rejected: %d", response.Code)
 	}
-	t.Log("authenticated HTTP -> real IPC/native inventory/review/trust/persistence; stale and unconfirmed requests rejected")
+	t.Log("authenticated HTTP -> saved library install/remove -> real native IPC/persistence; review/trust and stale/unconfirmed rejection")
 }

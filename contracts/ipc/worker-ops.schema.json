@@ -243,6 +243,8 @@
         "agents": { "type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": { "enum": ["codex", "omp"] }, "description": "mcp only: installed target providers. No arbitrary path, native RPC or shell." },
         "action": { "enum": ["source-add", "source-remove", "install", "uninstall", "trust", "untrust"], "description": "plugins/apply only. Fixed native operations, no update, shell, arbitrary RPC or config writes." },
         "target": { "type": "string", "maxLength": 2048, "description": "Native source/registered source name/plugin selector; local paths must resolve onto an existing persistent role. Credential-bearing URLs and command strings are rejected." },
+        "marketplace": { "type": "string", "maxLength": 2048, "description": "plugins/apply install only: saved platform source URI, registered natively under the same writer before installing target. No dependency installation during platform discovery." },
+        "marketplaceName": { "type": "string", "maxLength": 2048, "description": "plugins/apply install only: native catalog name; must match target's marketplace and any existing native source, otherwise reject before writing." },
         "key": { "type": "string", "description": "Exact native plugin Hook key from hooks/list, never a platform-generated key." },
         "currentHash": { "type": "string", "description": "Exact native currentHash; rechecked before trust modification. No additional platform fingerprint." },
         "confirmed": { "type": "boolean", "description": "Explicit consent; required true for installation/removal/trust. Source registration does not install code." },

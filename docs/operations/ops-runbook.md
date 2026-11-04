@@ -177,7 +177,11 @@ Skills 与用户指令的正式提交共用实例资源操作锁，受理前最�
 
 ### 原生 Plugin/Hook（#353）
 
-控制台 `/plugins`、`/hooks` 只操作选定运行中 worker 的已安装 Agent，范围固定 `user`。来源登记与安装独立；来源删除不冒充卸载。HTTP 为 GET/POST `/v1/containers/{id}/plugins/{agent}` 与 POST `/review`，固定 IPC 为 `plugins/list`、`plugins/apply`、`plugins/review`。CP 不保存第二份安装清单，不提供任意命令透传或独立 Hook 编辑器。
+控制台 `/plugins` 是与 worker 独立的平台来源/条目库，分 Codex / OMP tab；添加公共 GitHub Git 链接只读取 Git HEAD 公告及该 commit 下固定的原生 marketplace 清单文件，单次读取上限 1 MiB、总读取预算 45 秒，不下载整仓归档、不调用 GitHub REST 认证接口。按各 Agent 原生路径与清单语义发现插件，只保存必要元数据，不运行插件、安装依赖或连接 worker。平台库 HTTP 为 GET/POST `/v1/plugin-sources`、DELETE `/v1/plugin-sources/{sourceID}` 与 DELETE `/v1/plugin-sources/{sourceID}/plugins/{pluginName}`，删除带 revision 校验。发现 commit 仅为清单读取事实，不冒充 worker 已接受的安装版本；没有后台同步或第二份 worker 期望态。
+
+条目“应用”才选择适配的运行中 worker 并确认，通过 POST `/v1/containers/{id}/plugins/{agent}/install` 解析已保存的来源与条目，在同一原生写锁内按需登记 marketplace、安装并保存普通状态。同名 marketplace 指向不同来源时拒绝，不覆盖。平台来源/条目删除不触发 worker 变更；worker 卸载单独显式执行。常驻环境详情保留概览 / Agents / 插件 / 诊断；插件 tab 的 MCP 卡片不变，新增 Plugin、Hook 卡片，不再选择 worker。首页 `/hooks` 入口退役。
+
+worker 安装清单、卸载和 Hook 审阅仍使用 GET/POST `/v1/containers/{id}/plugins/{agent}` 与 POST `/review`；固定 IPC 为 `plugins/list`、`plugins/apply`、`plugins/review`，不暴露任意命令或原生 RPC。附带 Skill/MCP/Hook 由原生发现和加载，不复制成平台独立资源。
 
 Codex 使用原生 marketplace/plugin CLI 和 app-server `hooks/list`、`config/read`、`config/batchWrite`；按原生 key/currentHash 审阅并在提交时重验。查看和取消零写入，撤销仅删除该 Hook 的 `trusted_hash`，保留其他原生状态。源码读取有界且 best-effort；原生排除的 `.venv`、缓存等运行产物不纳入平台新指纹。OMP 使用原生 plugin manager/discovery，动态入口仅为发现事实，不 import 插件来推测注册，逐事件注册/执行保持 `unknown`，无逐 Hook 信任开关。安装与信任弹窗列出第三方代码、worker 用户权限和新会话边界；确认按钮才执行写入。
 
@@ -192,7 +196,7 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c -o /tmp/plugins-http.test ./int
 python workers/resident/test/image-smoke.py <base-image> <codex-assets-image> <omp-assets-image> --plugins-only --http-test /tmp/plugins-http.test
 ```
 
-脚本创建并清理独立角色卷，以锁版原生程序、Paseo 和离线协议模型夹具验证来源/安装分离、真实新会话 Hook、Skill/helper 与 MCP 只读调用、ACK 后保存失败、断连互斥、审阅/撤销/过期 hash、非叠加、独立新容器恢复及卸载后不再执行。`--http-test` 额外验证实际鉴权 HTTP→TCP IPC→原生审阅/信任/落盘；省略只跑原生链。它不证明真实 LLM 推理、Kubernetes PVC 替换或私有仓库认证，也不能以轻量 overlay 验证冒充完整生产镜像构建。
+脚本创建并清理独立角色卷，以锁版原生程序、Paseo 和离线协议模型夹具验证原生来源登记与安装、同名来源冲突拒绝、真实新会话 Hook、Skill/helper 与 MCP 只读调用、ACK 后保存失败、断连互斥、审阅/撤销/过期 hash、非叠加、独立新容器恢复及卸载后不再执行。`--http-test` 额外验证实际鉴权 HTTP→已保存条目安装→TCP IPC→原生落盘、删除库来源后安装保留，以及 Hook 审阅/信任；公共 GitHub 元数据读取另验，离线脚本不取外网来源。它不证明真实 LLM 推理、Kubernetes PVC 替换或私有仓库认证，也不能以轻量 overlay 验证冒充完整生产镜像构建。
 
 
 

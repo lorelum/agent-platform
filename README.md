@@ -68,8 +68,8 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 
 ### 原生 Plugin 与 Hook
 
-- 控制台 **Plugin** 按运行中的 worker、已安装 Agent 管理用户级原生来源与 Plugin；登记来源不安装，安装/卸载单独确认。**Hook** 从已安装 Plugin 自动发现，不提供独立编辑器。
-- Codex 使用原生 key / currentHash 审阅、信任与撤销；查看或取消不写配置。源码仅 best-effort，原生指纹不保证覆盖运行时产物。OMP 展示动态入口，逐事件注册和执行保持未知，不伪造逐 Hook 信任控制。第三方 Plugin/Hook 以 worker 用户权限运行，不是平台认证或沙箱。
+- 控制台 **Plugin** 是独立的平台来源与条目库，分 Codex / OMP 两个 tab。添加公共 GitHub Git 链接只读取原生 marketplace 清单并保存条目，不安装依赖、不执行插件、不修改 worker；点击条目“应用”并选择目标环境、确认后才进行用户级原生安装。删除库来源或条目不卸载 worker 插件。
+- 常驻环境详情的“插件”tab 保留 MCP，另有带 Agent 标签的 **Plugin**、**Hook** 卡片；本 worker 内直接选择库条目应用或显式卸载，附带 Hook 自动发现，不复制 Skill/MCP/Hook 为平台资源，不提供独立 Hook 编辑器或首页 Hook 导航。Codex 使用原生 key/currentHash 审阅、信任与撤销，查看和取消不写入；OMP 动态注册与执行未知，无逐 Hook 信任控制。第三方代码以 worker 用户权限运行，非平台认证或沙箱。
 - 变更新会话生效；普通状态复用 `codex-home` / `omp-state`，不增加卷，不整体持久化 `.omp`。原生操作成功但保存未确认显示 `partial`，传输结果不明显示 `unknown`；不自动重试或重放安装。恢复边界与定向冒烟见[运维步骤](docs/operations/ops-runbook.md#原生-pluginhook353)。
 
 
@@ -83,6 +83,8 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 迁移19新增 Skills 当前内容、模板及每个环境的责任/最近一次操作/首次受理事实；不记录会话或内容历史。升级前备份数据库，回退需恢复匹配的数据库与 worker 版本，不能靠降迁移撤销已显式注入的文件。
 
 迁移23新增 MCP 脱敏来源和实例接受/操作事实；对应敏感来源与实例快照仍只在 Secret。回退必须同时恢复匹配 DB、Secret、基座和 Agent 资产；不能通过降 schema 或覆盖普通配置把敏感值迁到 PVC。
+
+迁移24仅新增平台 Plugin 来源与条目库，不记录 worker 安装期望态。升级前备份 DB；删除或回退库数据不会卸载已接受的原生插件，worker 卸载仍须单独显式执行。
 
 迁移 `00010_retire_sessions.sql` 不可逆删除 CP 会话元数据，不触碰原生历史/PVC。升级与配套回退遵循 [运维手册](docs/operations/ops-runbook.md#ipc-v2-与会话退役升级窗口)，不能将旧 CP 直接连接新 schema。
 

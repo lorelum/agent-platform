@@ -22,6 +22,86 @@ security:
   - bearerAuth: []
   - cookieAuth: []
 paths:
+  /v1/plugin-sources:
+    get:
+      operationId: listPluginSources
+      parameters:
+        - { in: query, name: agent, required: true, schema: { type: string, enum: [codex, omp] } }
+      responses:
+        '200':
+          description: Saved native marketplace metadata, independent of worker installation.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/PluginSource' } }
+        default: { $ref: '#/components/responses/Internal' }
+    post:
+      operationId: createPluginSource
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [agent, url]
+              properties:
+                agent: { type: string, enum: [codex, omp] }
+                url: { type: string, format: uri, description: Public GitHub repository HTTPS URL. }
+      responses:
+        '201':
+          description: Discovered and saved native marketplace metadata. No worker operation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PluginSource' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/plugin-sources/{sourceID}:
+    parameters:
+      - { in: path, name: sourceID, required: true, schema: { type: string } }
+      - { in: query, name: revision, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+    delete:
+      operationId: deletePluginSource
+      responses:
+        '204': { description: Saved source removed. Installed plugins are unchanged. }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/plugin-sources/{sourceID}/plugins/{pluginName}:
+    parameters:
+      - { in: path, name: sourceID, required: true, schema: { type: string } }
+      - { in: path, name: pluginName, required: true, schema: { type: string } }
+      - { in: query, name: revision, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+    delete:
+      operationId: deletePluginEntry
+      responses:
+        '204': { description: Saved entry removed. Installed plugins are unchanged. }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/containers/{containerID}/plugins/{agent}/install:
+    parameters:
+      - { in: path, name: containerID, required: true, schema: { type: string, minLength: 1 } }
+      - { in: path, name: agent, required: true, schema: { type: string, enum: [codex, omp] } }
+    post:
+      operationId: installSavedPlugin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [sourceId, plugin, confirmed]
+              properties:
+                sourceId: { type: string, minLength: 1 }
+                plugin: { type: string, minLength: 1 }
+                confirmed: { type: boolean, const: true }
+      responses:
+        '200':
+          description: Native installation and ordinary-state persistence outcome.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NativePluginResult' }
+        default: { $ref: '#/components/responses/Internal' }
   /v1/containers/{containerID}/plugins/{agent}:
     parameters:
       - { in: path, name: containerID, required: true, schema: { type: string, minLength: 1 } }
@@ -2807,6 +2887,28 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
   schemas:
+    PluginEntry:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        description: { type: string }
+        version: { type: string }
+    PluginSource:
+      type: object
+      additionalProperties: false
+      required: [id, agent, url, name, commit, revision, updatedAt, plugins]
+      properties:
+        id: { type: string }
+        agent: { type: string, enum: [codex, omp] }
+        url: { type: string, format: uri }
+        name: { type: string }
+        commit: { type: string, pattern: '^[0-9a-f]{40}$' }
+        revision: { type: integer, format: int64, minimum: 1 }
+        updatedAt: { type: string, format: date-time }
+        plugins: { type: array, items: { $ref: '#/components/schemas/PluginEntry' } }
     NativePluginRequest:
       type: object
       additionalProperties: false
