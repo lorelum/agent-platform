@@ -1,0 +1,254 @@
+import { spawn } from 'node:child_process';
+import { readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join, relative, sep } from 'node:path';
+import { createInterface } from 'node:readline';
+import type { IpcServer } from '../ipc/index.js';
+import { withNativeWriter, writerBusy } from '../native-writer.js';
+
+type Agent = 'codex' | 'omp';
+type Row = Record<string, unknown>;
+type Plugin = { id: string; name: string; source: string; path?: string; version?: string; enabled?: boolean; scope: 'user'; recovery: 'persistent' | 'unknown' };
+type Hook = { key: string; pluginId: string; source: string; sourcePath: string; eventName: string; command?: string; currentHash?: string; trustStatus: string; enabled?: boolean; registration: 'unknown'; execution: 'unknown' };
+type Inventory = { agent: Agent; scope: 'user'; sources: { name: string; source: string; path?: string }[]; plugins: Plugin[]; hooks: Hook[]; hookDiscovery: 'succeeded' | 'unknown'; reason?: string };
+type Result = { status: 'completed' | 'partial' | 'unknown' | 'failed'; native: 'succeeded' | 'failed' | 'unknown'; persistence: 'succeeded' | 'unknown'; reason?: string; effect: 'new-session' };
+function record(value: unknown): value is Row { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+function rows(value: unknown): Row[] {
+  if (!Array.isArray(value) || !value.every(record)) throw new Error('native-inventory-unconfirmed');
+  return value;
+}
+function text(value: unknown): string {
+  if (typeof value !== 'string') throw new Error('native-inventory-unconfirmed');
+  return value;
+}
+function source(value: unknown): string {
+  const result = text(value);
+  const start = result.search(/(?:https?|ssh):\/\//);
+  if (start >= 0) {
+    try {
+      const url = new URL(result.slice(start));
+      if (url.username && url.username !== 'git') url.username = '';
+      url.password = ''; url.search = '';
+      return result.slice(0, start) + url.toString();
+    } catch { return 'native-source-unavailable'; }
+  }
+  return result;
+}
+function agent(value: unknown): Agent {
+  if (value !== 'codex' && value !== 'omp') throw new Error('invalid-plugin-agent');
+  return value;
+}
+const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
+const binaries = { codex: '/opt/agents/codex/node_modules/.bin/codex', omp: '/opt/agents/omp/bin/omp' };
+
+// Only fixed executables/argument lists reach this boundary. Kill the whole
+// operation group on deadline and await close before releasing writer ownership.
+async function run(executable: string, args: string[]): Promise<string> {
+  const { promise, resolve, reject } = Promise.withResolvers<string>();
+  const child = spawn(executable, args, { cwd: '/', detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  let output = '', uncertain = false;
+  const terminate = () => { uncertain = true; if (child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } } };
+  const timer = setTimeout(terminate, 120_000);
+  child.stdout.on('data', (chunk: Buffer) => { output += chunk.toString(); if (Buffer.byteLength(output) > 2 * 1024 * 1024) terminate(); });
+  child.on('error', () => { clearTimeout(timer); reject(new Error('native-operation-unconfirmed')); });
+  child.on('close', (code) => { clearTimeout(timer); if (code !== 0 || uncertain) reject(new Error('native-operation-unconfirmed')); else resolve(output); });
+  return promise;
+}
+
+async function codexRPC<T>(operation: (request: (method: string, params: Row) => Promise<unknown>) => Promise<T>): Promise<T> {
+  const child = spawn(binaries.codex, ['app-server', '--stdio'], { cwd: '/', detached: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  let id = 0;
+  const pending = new Map<number, { resolve: (value: unknown) => void; reject: (reason: Error) => void }>();
+  const { promise: closed, resolve: close } = Promise.withResolvers<void>();
+  child.once('close', () => close());
+  const fail = () => { for (const p of pending.values()) p.reject(new Error('native-rpc-unconfirmed')); pending.clear(); };
+  child.on('error', fail); child.on('close', fail);
+  child.stdin.on('error', fail);
+  const timer = setTimeout(() => { fail(); if (child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } } }, 30_000);
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    try {
+      const frame: unknown = JSON.parse(line);
+      if (!record(frame) || typeof frame.id !== 'number') return;
+      const p = pending.get(frame.id); if (!p) return;
+      pending.delete(frame.id);
+      if (frame.error) p.reject(new Error('native-rpc-rejected')); else p.resolve(frame.result);
+    } catch { fail(); }
+  });
+  const request = (method: string, params: Row): Promise<unknown> => {
+    const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+    pending.set(++id, { resolve, reject });
+    child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
+    return promise;
+  };
+  try {
+    await request('initialize', { clientInfo: { name: 'agent-platform-plugins', version: '1' }, capabilities: { experimentalApi: true } });
+    return await operation(request);
+  } finally {
+    clearTimeout(timer); child.kill('SIGKILL'); await closed;
+  }
+}
+async function hooks(request: (method: string, params: Row) => Promise<unknown>): Promise<Row[]> {
+  const result = await request('hooks/list', { cwds: ['/'] });
+  if (!record(result)) throw new Error('native-hooks-unconfirmed');
+  const entries = rows(result.data);
+  if (entries.some(entry => rows(entry.errors).length > 0)) throw new Error('native-hooks-unconfirmed');
+  return entries.flatMap(entry => rows(entry.hooks)).filter(h => h.source === 'plugin' && typeof h.pluginId === 'string');
+}
+async function persistent(path: string): Promise<boolean> {
+  const resolved = await realpath(path);
+  const mounts = (await readFile('/proc/self/mountinfo', 'utf8')).split('\n').map(line => line.split(' '));
+  return mounts.some(parts => [codexHome, '/var/lib/omp-state', '/workspace', '/var/lib/worker-content'].includes(parts[4]) && !['tmpfs', 'ramfs', 'overlay'].includes(parts[parts.indexOf('-') + 1]) && (resolved === parts[4] || resolved.startsWith(parts[4] + '/')));
+}
+
+async function inventory(target: Agent): Promise<Inventory> {
+  if (target === 'omp') {
+    const data: unknown = JSON.parse(await run('/opt/agents/omp/bin/bun', ['/usr/local/lib/omp-plugin-inventory.mjs']));
+    if (!record(data)) throw new Error('native-inventory-unconfirmed');
+    const sources = rows(data.sources).map(s => ({ name: text(s.name), source: source(s.source), path: typeof s.path === 'string' ? s.path : undefined }));
+    const plugins: Plugin[] = [];
+    for (const p of rows(data.plugins)) {
+      const path = text(p.path);
+      plugins.push({ id: text(p.id), name: text(p.name), source: source(p.source), path, version: text(p.version), enabled: typeof p.enabled === 'boolean' ? p.enabled : undefined, scope: 'user', recovery: await persistent(path).catch(() => false) ? 'persistent' : 'unknown' });
+    }
+    const found = rows(data.hooks).map(h => ({ key: text(h.key), pluginId: text(h.pluginId), source: source(h.source), sourcePath: text(h.sourcePath), eventName: 'dynamic', trustStatus: 'native', enabled: typeof h.enabled === 'boolean' ? h.enabled : undefined, registration: 'unknown' as const, execution: 'unknown' as const }));
+    return { agent: target, scope: 'user', sources, plugins, hooks: found, hookDiscovery: data.hookDiscovery === 'succeeded' ? 'succeeded' : 'unknown' };
+  }
+  const data: unknown = JSON.parse(await run(binaries.codex, ['plugin', 'list', '--json']));
+  const markets: unknown = JSON.parse(await run(binaries.codex, ['plugin', 'marketplace', 'list', '--json']));
+  if (!record(data) || !record(markets)) throw new Error('native-inventory-unconfirmed');
+  const sources = rows(markets.marketplaces).map(s => ({ name: text(s.name), source: record(s.marketplaceSource) ? source(s.marketplaceSource.source) : text(s.root), path: text(s.root) }));
+  const plugins: Plugin[] = [];
+  for (const p of rows(data.installed)) {
+    const name = text(p.name), market = text(p.marketplaceName), version = text(p.version);
+    const parts = [market, name, version];
+    const path = parts.every(part => part !== '.' && part !== '..' && !/[\/\\]/.test(part)) ? join(codexHome, 'plugins/cache', ...parts) : undefined;
+    plugins.push({ id: text(p.pluginId), name, source: record(p.marketplaceSource) ? source(p.marketplaceSource.source) : market, path, version, enabled: typeof p.enabled === 'boolean' ? p.enabled : undefined, scope: 'user', recovery: path && await persistent(path).catch(() => false) ? 'persistent' : 'unknown' });
+  }
+  try {
+    const found = await codexRPC(hooks);
+    return { agent: target, scope: 'user', sources, plugins, hooks: found.map(h => ({ key: text(h.key), pluginId: text(h.pluginId), source: text(h.source), sourcePath: text(h.sourcePath), eventName: text(h.eventName), command: typeof h.command === 'string' ? h.command : undefined, currentHash: text(h.currentHash), trustStatus: text(h.trustStatus), enabled: typeof h.enabled === 'boolean' ? h.enabled : undefined, registration: 'unknown', execution: 'unknown' })), hookDiscovery: 'succeeded' };
+  } catch { return { agent: target, scope: 'user', sources, plugins, hooks: [], hookDiscovery: 'unknown', reason: 'native-hooks-unconfirmed' }; }
+}
+
+async function review(key: unknown, currentHash: unknown) {
+  if (typeof key !== 'string' || typeof currentHash !== 'string') throw new Error('invalid-hook-review');
+  const found = await codexRPC(hooks);
+  const hook = found.find(h => h.key === key && h.currentHash === currentHash);
+  if (!hook) throw new Error('native-hook-review-stale');
+  const sourcePath = text(hook.sourcePath), pluginId = text(hook.pluginId);
+  const state = await inventory('codex');
+  const plugin = state.plugins.find(p => p.id === pluginId);
+  if (!plugin?.path) throw new Error('native-hook-source-unconfirmed');
+  const root = await realpath(plugin.path);
+  const files: { path: string; content: string }[] = [];
+  let contentComplete = true, bytes = 0;
+  const visited = new Set<string>();
+  // Best-effort review only. Native currentHash remains the sole trust identity;
+  // native-excluded runtime/dependency products are deliberately not fingerprinted.
+  async function visit(path: string): Promise<void> {
+    if (files.length >= 128 || bytes >= 262144) { contentComplete = false; return; }
+    const actual = await realpath(path);
+    if (actual !== root && !actual.startsWith(root + sep)) { contentComplete = false; return; }
+    if (visited.has(actual)) return;
+    if (visited.size >= 256) { contentComplete = false; return; }
+    visited.add(actual);
+    const info = await stat(path);
+    if (info.isDirectory()) {
+      for (const entry of await readdir(path)) {
+        if (['.git', '.venv', '__pycache__', 'node_modules', '.env', '.npmrc', '.netrc'].includes(entry) || /\.(pyc|egg-info)$/.test(entry)) continue;
+        await visit(join(path, entry));
+      }
+    } else if (info.isFile()) {
+      if (info.size + bytes > 262144) { contentComplete = false; return; }
+      const content = await readFile(path, 'utf8');
+      if (content.includes('\0')) { contentComplete = false; return; }
+      files.push({ path: relative(root, path), content }); bytes += info.size;
+    }
+  }
+  try { await visit(root); } catch { contentComplete = false; }
+  if (!files.length || !files.some(f => join(root, f.path) === sourcePath)) contentComplete = false;
+  if (!(await codexRPC(hooks)).some(h => h.key === key && h.currentHash === currentHash)) throw new Error('native-hook-review-stale');
+  return { key, currentHash, pluginId, sourcePath, command: typeof hook.command === 'string' ? hook.command : undefined, files, contentComplete };
+}
+
+async function validateSource(value: string, target: Agent): Promise<void> {
+  if (value.startsWith('/')) {
+    if (!await persistent(value)) throw new Error('local-source-not-on-persistent-role');
+    return;
+  }
+  // Native selectors only, never command strings, flags, credential-bearing URLs
+  // or file/tarball schemes. Private Git uses the existing credential boundary.
+  if (/[\s\x00-\x1f;&|`$<>]/.test(value) || value.startsWith('-')) throw new Error('invalid-native-plugin-source');
+  if (/^(git\+)?https?:\/\//.test(value) || value.startsWith('ssh://')) {
+    const url = new URL(value.replace(/^git\+/, ''));
+    if ((url.username && url.username !== 'git') || url.password || url.search) throw new Error('credential-bearing-source-rejected');
+    return;
+  }
+  if (/^git@[A-Za-z0-9.-]+:[A-Za-z0-9_./#@-]+$/.test(value) || /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:[@#][A-Za-z0-9_./-]+)?$/.test(value)) return;
+  if (target === 'omp' && /^(?:(?:npm:)?(?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+(?:@[a-z0-9_.~^*+-]+)?|(?:github|gitlab|bitbucket|codeberg|sourcehut|srht):[A-Za-z0-9_./#@-]+)$/.test(value)) return;
+  throw new Error('invalid-native-plugin-source');
+}
+
+export function registerPluginOperations(server: IpcServer): void {
+  server.on('plugins/list', async p => ({ ...await inventory(agent(p.agent)), busy: writerBusy(server) }));
+  server.on('plugins/review', async p => {
+    if (agent(p.agent) !== 'codex') throw new Error('native-hook-review-unavailable');
+    return review(p.key, p.currentHash);
+  });
+  server.on('plugins/apply', async p => withNativeWriter(server, async (): Promise<Result> => {
+    const target = agent(p.agent);
+    if (!['source-add', 'source-remove', 'install', 'uninstall', 'trust', 'untrust'].includes(text(p.action))) throw new Error('invalid-plugin-action');
+    if (p.action !== 'source-add' && p.confirmed !== true) throw new Error('native-plugin-confirmation-required');
+    let ack = false, dispatched = false;
+    try {
+      if (!await persistent(target === 'codex' ? codexHome : '/var/lib/omp-state')) throw new Error('native-state-role-unavailable');
+      if (target === 'omp' && await realpath(join(process.env.XDG_DATA_HOME || '/run/omp-data', 'omp/plugins')) !== '/var/lib/omp-state/plugins') throw new Error('native-state-role-unavailable');
+      if (p.action === 'trust' || p.action === 'untrust') {
+        if (target !== 'codex' || typeof p.key !== 'string' || typeof p.currentHash !== 'string') throw new Error('invalid-native-hook-request');
+        await codexRPC(async request => {
+          const found = (await hooks(request)).find(h => h.key === p.key && h.currentHash === p.currentHash);
+          if (!found || found.isManaged === true) throw new Error('native-hook-review-stale');
+          const config = await request('config/read', { includeLayers: true });
+          if (!record(config)) throw new Error('native-config-unconfirmed');
+          const user = rows(config.layers).find(layer => record(layer.name) && layer.name.type === 'user' && !layer.name.profile);
+          if (!user || !record(user.config) || typeof user.version !== 'string') throw new Error('native-config-unconfirmed');
+          const settings = record(user.config.hooks) && record(user.config.hooks.state) ? user.config.hooks.state : {};
+          const key = text(found.key), previous = record(settings[key]) ? settings[key] : {};
+          const state = { ...previous };
+          if (p.action === 'trust') state.trusted_hash = found.currentHash;
+          else delete state.trusted_hash;
+          dispatched = true;
+          await request('config/batchWrite', { edits: [{ keyPath: 'hooks.state', value: { ...settings, [key]: state }, mergeStrategy: 'replace' }], filePath: null, expectedVersion: user.version, reloadUserConfig: true });
+          ack = true;
+        });
+      } else {
+        const value = text(p.target);
+        if (!value || value.length > 2048 || value.startsWith('-') || /[\x00-\x1f]/.test(value)) throw new Error('invalid-plugin-target');
+        let args: string[];
+        if (p.action === 'source-add') { await validateSource(value, target); args = ['plugin', 'marketplace', 'add', value]; }
+        else if (p.action === 'source-remove') {
+          if (!(await inventory(target)).sources.some(s => s.name === value)) throw new Error('native-plugin-source-not-found');
+          args = ['plugin', 'marketplace', 'remove', value];
+        } else if (p.action === 'install') {
+          if (target === 'codex') {
+            if (!/^[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+$/.test(value)) throw new Error('invalid-native-plugin-selector');
+          } else await validateSource(value, target);
+          args = ['plugin', target === 'codex' ? 'add' : 'install', value];
+          if (target === 'omp') args.push('--scope', 'user');
+        } else {
+          if (!(await inventory(target)).plugins.some(plugin => plugin.id === value)) throw new Error('native-plugin-not-installed');
+          args = ['plugin', target === 'codex' ? 'remove' : 'uninstall', value];
+          if (target === 'omp') args.push('--scope', 'user');
+        }
+        dispatched = true;
+        await run(binaries[target], args); ack = true;
+      }
+      await run('/usr/local/bin/mcp-config', ['--persist', target]);
+      return { status: 'completed', native: 'succeeded', persistence: 'succeeded', effect: 'new-session' };
+    } catch (error) {
+      const safeReasons = ['native-state-role-unavailable', 'invalid-native-plugin-source', 'invalid-native-plugin-selector', 'invalid-plugin-target', 'native-plugin-source-not-found', 'native-plugin-not-installed', 'local-source-not-on-persistent-role', 'credential-bearing-source-rejected', 'native-hook-review-stale', 'invalid-native-hook-request', 'native-config-unconfirmed'];
+      const reason = error instanceof Error && safeReasons.includes(error.message) ? error.message : 'native-operation-unconfirmed';
+      return { status: ack ? 'partial' : dispatched || reason === 'native-operation-unconfirmed' ? 'unknown' : 'failed', native: ack ? 'succeeded' : dispatched || reason === 'native-operation-unconfirmed' ? 'unknown' : 'failed', persistence: 'unknown', reason: ack ? 'ordinary-state-persistence-unconfirmed' : reason, effect: 'new-session' };
+    }
+  }));
+}

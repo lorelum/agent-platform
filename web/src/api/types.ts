@@ -4,6 +4,47 @@
  */
 
 export interface paths {
+    "/v1/containers/{containerID}/plugins/{agent}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                agent: "codex" | "omp";
+            };
+            cookie?: never;
+        };
+        /** @description Read user-scope native inventory for the selected installed agent on a running worker. Does not execute extensions. */
+        get: operations["listNativePlugins"];
+        put?: never;
+        /** @description Single native mutation, serialized with MCP. Never retried or replayed. An uncertain dispatched outcome returns status unknown. Adoption occurs in new sessions. */
+        post: operations["applyNativePlugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/plugins/{agent}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                agent: "codex";
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Read-only Codex review bound to the exact native hook key and current hash. No trust write; changed hooks are rejected. */
+        post: operations["reviewNativeHook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/mcp-sources": {
         parameters: {
             query?: never;
@@ -1255,6 +1296,100 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description Trust/untrust are Codex-only and require key/currentHash without target. Other actions require target without key/currentHash. All except source-add require confirmed=true; source-add never installs. */
+        NativePluginRequest: {
+            /** @enum {string} */
+            action: "source-add" | "source-remove" | "install" | "uninstall" | "trust" | "untrust";
+            target?: string;
+            key?: string;
+            currentHash?: string;
+            confirmed: boolean;
+        } & ({
+            /** @constant */
+            action?: "source-add";
+        } | {
+            /** @enum {unknown} */
+            action?: "source-remove" | "install" | "uninstall";
+            /** @constant */
+            confirmed?: true;
+        } | {
+            /** @enum {unknown} */
+            action?: "trust" | "untrust";
+            /** @constant */
+            confirmed?: true;
+        });
+        NativePluginResult: {
+            /** @enum {string} */
+            status: "completed" | "partial" | "unknown" | "failed";
+            /** @enum {string} */
+            native: "succeeded" | "failed" | "unknown";
+            /** @enum {string} */
+            persistence: "succeeded" | "unknown";
+            reason?: string;
+            /** @constant */
+            effect: "new-session";
+        };
+        NativePluginSource: {
+            name: string;
+            source: string;
+            path?: string;
+        };
+        NativePlugin: {
+            id: string;
+            name: string;
+            source: string;
+            path?: string;
+            version?: string;
+            enabled?: boolean;
+            /** @constant */
+            scope: "user";
+            /** @enum {string} */
+            recovery: "persistent" | "unknown";
+        };
+        NativeHook: {
+            key: string;
+            pluginId: string;
+            source: string;
+            sourcePath: string;
+            eventName: string;
+            command?: string;
+            currentHash?: string;
+            trustStatus: string;
+            enabled?: boolean;
+            /** @constant */
+            registration: "unknown";
+            /** @constant */
+            execution: "unknown";
+        };
+        NativePluginInventory: {
+            /** @enum {string} */
+            agent: "codex" | "omp";
+            /** @constant */
+            scope: "user";
+            sources: components["schemas"]["NativePluginSource"][];
+            plugins: components["schemas"]["NativePlugin"][];
+            hooks: components["schemas"]["NativeHook"][];
+            busy: boolean;
+            /** @enum {string} */
+            hookDiscovery: "succeeded" | "unknown";
+            reason?: string;
+        };
+        NativeHookReviewRequest: {
+            key: string;
+            currentHash: string;
+        };
+        NativeHookReview: {
+            key: string;
+            currentHash: string;
+            pluginId: string;
+            sourcePath: string;
+            command?: string;
+            files: {
+                path: string;
+                content: string;
+            }[];
+            contentComplete: boolean;
+        };
         /** @description One shared connection. id/revision omitted on create; current revision required on update. All env/header values persist only in Secret; readback is ********. On update that mask preserves an existing key; remove a key to delete it. Source changes never implicitly apply. */
         MCPSource: {
             id?: string;
@@ -2272,6 +2407,86 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listNativePlugins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                agent: "codex" | "omp";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Native inventory; unknown hook discovery is explicit. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NativePluginInventory"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    applyNativePlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                agent: "codex" | "omp";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NativePluginRequest"];
+            };
+        };
+        responses: {
+            /** @description Native and persistence outcome, not proof of hook execution. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NativePluginResult"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    reviewNativeHook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                agent: "codex";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NativeHookReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Best-effort review files and completeness. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NativeHookReview"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
     listMCPSources: {
         parameters: {
             query?: never;

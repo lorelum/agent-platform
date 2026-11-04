@@ -8,6 +8,7 @@ import { MAX_FRAME_BYTES } from '../ipc/index.js';
 import { connectLocalPaseo } from '../paseo/client.js';
 import { reloadSessions } from '../paseo/reload.js';
 import type { ReloadResult } from '../paseo/reload.js';
+import { withNativeWriter, writerBusy } from '../native-writer.js';
 
 type Agent = 'codex' | 'omp';
 type Inspection = { ready: boolean; digest?: string; delivery?: Partial<Record<Agent, string>> };
@@ -47,16 +48,12 @@ export function registerMCPOperations(server: IpcServer, deps: MCPDeps = {
   reload: (agent) => reloadSessions({ connect: connectLocalPaseo, operationWaitMs: 110_000, requestWaitMs: 30_000 }, agent),
   projectionWaitMs: 120_000,
 }): void {
-  // Registration owns the writer across TCP reconnects and caller deadlines.
-  let busy = false;
-  server.on('mcp/inspect', async (params) => ({ ...await deps.native(['--inspect', ...agents(params.agents)]), busy }));
+  server.on('mcp/inspect', async (params) => ({ ...await deps.native(['--inspect', ...agents(params.agents)]), busy: writerBusy(server) }));
   server.on('mcp/apply', async (params) => {
     const target = agents(params.agents);
     if (typeof params.digest !== 'string' || !/^[0-9a-f]{64}$/.test(params.digest) || typeof params.reload !== 'boolean') throw new Error('invalid-mcp-request');
-    if (busy) throw new Error('mcp-writer-busy');
-    busy = true;
-    try {
-      const digest = params.digest;
+    const digest = params.digest;
+    return withNativeWriter(server, async () => {
       const delivery: Partial<Record<Agent, string>> = Object.fromEntries(target.map((agent) => [agent, 'unknown']));
       const result: { delivery: Partial<Record<Agent, string>>; native: Partial<Record<Agent, ReloadResult>>; connection: 'unknown'; registration: 'unknown'; adoption: 'unknown'; reason?: string } = { delivery, native: {}, connection: 'unknown', registration: 'unknown', adoption: 'unknown' };
       const current = async () => { try { return await deps.current(digest); } catch { return false; } };
@@ -79,6 +76,6 @@ export function registerMCPOperations(server: IpcServer, deps: MCPDeps = {
       // Neither Reload ACK nor a model catalog proves MCP async registration.
       if (Buffer.byteLength(JSON.stringify(result)) >= MAX_FRAME_BYTES - 1024) return { delivery, connection: 'unknown', registration: 'unknown', adoption: 'unknown', reason: 'native-results-exceed-frame; reload-outcomes-unconfirmed' };
       return result;
-    } finally { busy = false; }
+    });
   });
 }

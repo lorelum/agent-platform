@@ -1,0 +1,104 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
+	"github.com/lorelum/agent-platform/internal/adapters/workerops"
+	"github.com/lorelum/agent-platform/internal/assembly/plugins"
+	"github.com/lorelum/agent-platform/internal/controlplane"
+	"github.com/lorelum/agent-platform/internal/environment"
+)
+
+// Opt-in real HTTP -> authenticated Manager TCP -> native worker operations.
+// The ordinary suite skips it; image-smoke --http-test supplies the fixture.
+func TestPluginsNativeHTTPChain(t *testing.T) {
+	if os.Getenv("AP_PLUGINS_NATIVE") == "" {
+		t.Skip("requires the isolated native Plugin smoke")
+	}
+	ctx := context.Background()
+	token := rand.Text()
+	server := newTestServer(t, token)
+	store := fixtureStore(server)
+	combination, err := store.GetResidentCandidate(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	combination.Agents["omp"] = environment.ResidentImage{Repository: "ghcr.io/example/omp-assets", Tag: "native-fixture"}
+	refs, err := json.Marshal(environment.K8sRefs{Complete: true, Combination: &combination})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registerHTTPFixtureContainer(store, ctx, &environment.Container{ID: "plugins-native", Name: "plugins-native", Framework: "codex", Status: "running", ConfigJSON: "{}", K8sRefsJSON: string(refs)}); err != nil {
+		t.Fatal(err)
+	}
+	fixture := k8stest.NewTokenFixture(t)
+	ipcToken, err := fixture.Source.GetOrCreate(ctx, "plugins-native")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("IPC_TOKEN_FILE"), []byte(ipcToken), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manager := workerops.NewManager(server.logger, fixture.Source)
+	defer manager.Unregister(ctx, "plugins-native")
+	registerCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	err = manager.Register(registerCtx, "plugins-native", "127.0.0.1:4600")
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.SetPluginService(plugins.New(manager, controlplane.ContentFacts{Environment: server.lifecycle}))
+	path := "/v1/containers/plugins-native/plugins/"
+	if response := doReq(t, server.Handler(), "GET", path+"codex", ""); response.Code != 401 {
+		t.Fatalf("unauthenticated read: %d", response.Code)
+	}
+	for _, body := range []string{`{"action":"install","target":"probe@codex353"}`, `{"action":"install","target":"probe@codex353","confirmed":true,"command":"rejected"}`} {
+		if response := doBodyReq(t, server.Handler(), "POST", path+"codex", token, body); response.Code != 400 {
+			t.Fatalf("invalid request admitted: %d", response.Code)
+		}
+	}
+	var hook plugins.Hook
+	for _, agent := range []string{"codex", "omp"} {
+		response := doReq(t, server.Handler(), "GET", path+agent, token)
+		var inventory plugins.Inventory
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &inventory) != nil {
+			t.Fatalf("native inventory unavailable: %s %d", agent, response.Code)
+		}
+		if inventory.Agent != agent || inventory.Scope != "user" || len(inventory.Plugins) != 1 || inventory.HookDiscovery != "succeeded" {
+			t.Fatalf("incorrect native inventory for %s", agent)
+		}
+		if agent == "codex" {
+			if len(inventory.Hooks) != 1 {
+				t.Fatal("expected controlled Codex Hook")
+			}
+			hook = inventory.Hooks[0]
+		}
+	}
+	reviewBody, _ := json.Marshal(plugins.ReviewRequest{Key: hook.Key, CurrentHash: hook.CurrentHash})
+	response := doBodyReq(t, server.Handler(), "POST", path+"codex/review", token, string(reviewBody))
+	var review plugins.Review
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &review) != nil || review.Key != hook.Key || review.CurrentHash != hook.CurrentHash || !review.ContentComplete {
+		t.Fatalf("exact native review unavailable: %d", response.Code)
+	}
+	for _, action := range []string{"untrust", "trust"} {
+		body, _ := json.Marshal(plugins.Request{Action: action, Key: hook.Key, CurrentHash: hook.CurrentHash, Confirmed: true})
+		response := doBodyReq(t, server.Handler(), "POST", path+"codex", token, string(body))
+		var result plugins.Result
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Status != "completed" || result.Persistence != "succeeded" {
+			t.Fatalf("native HTTP %s not durably confirmed: %d", action, response.Code)
+		}
+	}
+	body, _ := json.Marshal(plugins.Request{Action: "trust", Key: hook.Key, CurrentHash: hook.CurrentHash + "-stale", Confirmed: true})
+	response = doBodyReq(t, server.Handler(), "POST", path+"codex", token, string(body))
+	var result plugins.Result
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Status != "failed" || result.Reason != "native-hook-review-stale" {
+		t.Fatalf("stale approval not rejected: %d", response.Code)
+	}
+	t.Log("authenticated HTTP -> real IPC/native inventory/review/trust/persistence; stale and unconfirmed requests rejected")
+}

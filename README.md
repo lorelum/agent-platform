@@ -9,7 +9,7 @@ cmd/control-plane/     Go 进程入口与依赖 wiring
 cmd/llm-gateway/       独立模型网关入口
 internal/controlplane/ 薄跨领域用例协调
 internal/environment/ 常驻生命周期、固定组合、资源身份与唯一对拍
-internal/assembly/    agentconfig、skills、instructions、connections、mcp 的来源与应用事实
+internal/assembly/    agentconfig、skills、instructions、connections、mcp、plugins 的来源与应用事实
 internal/execution/   临时执行准入、运行、签名协议与交付
 internal/gateway/     独立网关内核及三类入口
 internal/native/      codex、omp、pi、paseo 原生语义
@@ -65,6 +65,12 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 - 保存、修改、停用或删除来源均不下发。显式操作替换所选 Agent 的平台 MCP 集合，空选择清除该集合；只按已记录名字移除，不扫描/采纳手工配置，不改其他 MCP、Agent 或 worker。重启、Pod 替换及 release/wake 使用已接受内容。
 - env/header 值只持久化到集群 Secret，API 回读脱敏；原生敏感配置在内存卷，Codex PVC 仅保留不含平台 MCP 的基础配置。旧组合先显式整组更新到已经验证 `mcpVersion: "1"` 的基座与 Agent 资产，不能仅改声明。npx 随 Node 提供；uvx 由用户在 worker 安装，手工依赖和下载缓存没有新增恢复保证。
 - 配置交付、逐会话 Reload、MCP 连接/工具注册及实际采用分别报告。锁定 Paseo API 不提供会话 MCP readiness，后三项保留 unknown；Reload ACK 不是 OMP 异步挂载完成。真实工具发现、只读调用与缺依赖失败须按[运维步骤](docs/operations/ops-runbook.md#mcp-来源与显式应用351)独立验证。
+
+### 原生 Plugin 与 Hook
+
+- 控制台 **Plugin** 按运行中的 worker、已安装 Agent 管理用户级原生来源与 Plugin；登记来源不安装，安装/卸载单独确认。**Hook** 从已安装 Plugin 自动发现，不提供独立编辑器。
+- Codex 使用原生 key / currentHash 审阅、信任与撤销；查看或取消不写配置。源码仅 best-effort，原生指纹不保证覆盖运行时产物。OMP 展示动态入口，逐事件注册和执行保持未知，不伪造逐 Hook 信任控制。第三方 Plugin/Hook 以 worker 用户权限运行，不是平台认证或沙箱。
+- 变更新会话生效；普通状态复用 `codex-home` / `omp-state`，不增加卷，不整体持久化 `.omp`。原生操作成功但保存未确认显示 `partial`，传输结果不明显示 `unknown`；不自动重试或重放安装。恢复边界与定向冒烟见[运维步骤](docs/operations/ops-runbook.md#原生-pluginhook353)。
 
 
 
