@@ -2,12 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { ApiError } from '../../api/client';
-import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, ToggleSwitch } from '../../shared/ui';
+import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu, ToggleSwitch } from '../../shared/ui';
 import { listAllContainers } from '../environments/api';
 import { applyNativePlugin, installLibraryPlugin, listNativePlugins, listPluginSources, reviewNativeHook } from './plugins-api';
 import type { Agent, NativeHookReview, NativePluginInventory, NativePluginRequest, NativePluginResult, PluginEntry, PluginSource } from './plugins-api';
 import './config-pages.css';
-import './plugins.css';
 
 const labels = { codex: 'Codex', omp: 'OMP' };
 const resultLabels = { completed: '已完成', partial: '原生操作完成 · 持久化未知', unknown: '结果未知', failed: '失败' };
@@ -16,7 +15,7 @@ function uncertain(error: unknown): NativePluginResult {
   return { status: rejected ? 'failed' : 'unknown', native: rejected ? 'failed' : 'unknown', persistence: 'unknown', reason: rejected ? error.message : '请求结果未确认', effect: 'new-session' };
 }
 function Result({ value }: { value: NativePluginResult | null }) {
-  return value && value.status !== 'completed' ? <p role="status" className="muted">{resultLabels[value.status]} · 新会话生效{value.reason ? ` · ${value.reason}` : ''}</p> : null;
+  return value && value.status !== 'completed' ? <div role="status" className="application-feedback"><span className={`badge ${value.status === 'failed' ? 'badge-error' : 'badge-warn'}`}>{resultLabels[value.status]}</span>{value.reason ? <span className="resource-meta">{value.reason}</span> : null}</div> : null;
 }
 
 export function PluginApplyDialog({ source, plugin, worker, onClose, onApplied, onSuccess }: { source: PluginSource; plugin: PluginEntry; worker?: string; onClose: () => void; onApplied?: () => void; onSuccess?: () => void }) {
@@ -43,13 +42,31 @@ export function PluginApplyDialog({ source, plugin, worker, onClose, onApplied, 
     catch (err) { if (active.current) { setError(err); setResult(uncertain(err)); onApplied?.(); } }
     finally { writing.current = false; if (active.current) setBusy(false); }
   }
-  return <Dialog title={`应用 Plugin · ${plugin.name}`} onDismiss={() => { if (!writing.current) onClose(); }} dismissDisabled={busy}><div className="stack">
-    {worker ? <span>{labels[source.agent]} · {worker}</span> : <label className="form-field">目标环境<SelectMenu ariaLabel="选择目标环境" value={selected} onChange={setSelected} disabled={busy || !!result} placeholder="选择环境" searchable options={targets.map((item) => ({ value: item.id, label: item.name, searchText: `${item.name} ${item.id}` }))} /></label>}
-    {!worker ? <><ErrorBanner error={environments.error} />{environments.isPending ? <Loading /> : !targets.length ? <span className="muted">暂无运行中且已安装 {labels[source.agent]} 的环境</span> : null}</> : null}
-    <span className="mono">{plugin.id}</span><span className="mono">{source.url}</span>
-    <dl className="plugin-facts"><dt>权限</dt><dd>第三方原生代码 · Worker 用户权限 · 非沙箱</dd><dt>Hook</dt><dd>{source.agent === 'omp' ? '无逐 Hook 信任控制' : '原生审阅与信任'}</dd><dt>生效</dt><dd>新会话</dd></dl>
-    <ErrorBanner error={error} /><div className="dialog-actions"><button className="btn" disabled={busy} onClick={onClose}>{result ? '关闭' : '取消'}</button><button className="btn btn-primary operation-feedback" data-state={busy ? 'checking' : !result ? 'idle' : result.status === 'failed' ? 'failed' : 'unknown'} aria-live="polite" aria-busy={busy} title={result ? `${result.reason ?? resultLabels[result.status]} · 新会话生效；不会自动重试` : undefined} disabled={busy || !target || !!result} onClick={() => void apply()}>{busy ? '应用中…' : !result ? '确认应用' : result.status === 'failed' ? '应用失败' : result.status === 'partial' ? '持久化未知' : '结果未知'}</button></div>
-  </div></Dialog>;
+  return <Dialog title={`应用 Plugin · ${plugin.name}`} onDismiss={() => { if (!writing.current) onClose(); }} dismissDisabled={busy}>
+    <div className="stack">
+      <div className="row"><span className="badge">{labels[source.agent]}</span>{plugin.version ? <span className="badge">{plugin.version}</span> : null}</div>
+      {worker ? <Field label="目标环境"><span className="mono">{worker}</span></Field> : <label className="form-field"><span>目标环境</span><SelectMenu ariaLabel="选择目标环境" value={selected} onChange={setSelected} disabled={busy || !!result} placeholder="选择环境" searchable options={targets.map((item) => ({ value: item.id, label: item.name, searchText: `${item.name} ${item.id}` }))} /></label>}
+      {!worker ? <><ErrorBanner error={environments.error} />{environments.isPending ? <Loading /> : !targets.length ? <span className="muted">暂无可用的 {labels[source.agent]} 环境</span> : null}</> : null}
+      <div className="field-grid">
+        <Field label="来源">{source.name}</Field>
+        <Field label="生效">新会话</Field>
+        <div className="span-2"><Field label="执行权限">第三方代码 · Worker 用户权限 · 非沙箱</Field></div>
+      </div>
+      <details>
+        <summary>来源详情</summary>
+        <div className="field-grid">
+          <div className="span-2"><Field label="Plugin ID"><span className="mono">{plugin.id}</span></Field></div>
+          <div className="span-2"><Field label="Git URL"><span className="mono">{source.url}</span></Field></div>
+          <Field label="Hook 信任">{source.agent === 'omp' ? '无逐项信任开关' : '原生审阅与信任'}</Field>
+        </div>
+      </details>
+      <ErrorBanner error={error} />
+      <div className="dialog-actions">
+        <button className="btn" disabled={busy} onClick={onClose}>{result ? '关闭' : '取消'}</button>
+        <button className="btn btn-primary operation-feedback" data-state={busy ? 'checking' : !result ? 'idle' : result.status === 'failed' ? 'failed' : 'unknown'} aria-live="polite" aria-busy={busy} title={result ? `${result.reason ?? resultLabels[result.status]} · 新会话生效；不会自动重试` : undefined} disabled={busy || !target || !!result} onClick={() => void apply()}>{busy ? '应用中…' : !result ? '确认应用' : result.status === 'failed' ? '应用失败' : result.status === 'partial' ? '持久化未知' : '结果未知'}</button>
+      </div>
+    </div>
+  </Dialog>;
 }
 
 type Draft = { agent: Agent; request: NativePluginRequest };
@@ -108,6 +125,7 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
   function refresh() { inventories.forEach((query) => { void query.refetch(); }); }
   function dismiss() { if (writing.current) return; sequence.current++; setDraft(null); setReview(null); setReviewing(false); setError(null); }
   function open(agent: Agent, request: NativePluginRequest) { setError(null); setResult(null); setReview(null); setDraft({ agent, request }); }
+  function showHooks(agent: Agent, pluginId: string) { setError(null); setResult(null); setHookPlugin({ agent, pluginId }); }
   async function inspect(agent: Agent, hook: NativePluginInventory['hooks'][number]) {
     if (locked || !hook.currentHash) return;
     const current = ++sequence.current;
@@ -123,27 +141,129 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
     catch (err) { if (active.current) { setResult(uncertain(err)); setError(err); } }
     finally { writing.current = false; if (active.current) { setBusy(false); refresh(); } }
   }
-  const refreshButton = <button className="btn btn-ghost btn-icon-only btn-small" aria-label="刷新 Plugin 和 Hook" title="刷新 Plugin 和 Hook" disabled={!running || busy || inventories.some((query) => query.isFetching)} onClick={refresh}><Icon name="refresh" size={14} /></button>;
+  const refreshButton = <button className="btn btn-ghost btn-icon-only btn-small" aria-label="刷新 Plugin 和 Hook" title="刷新 Plugin 和 Hook" disabled={!running || busy || inventories.some((query) => query.isFetching)} onClick={refresh}><Icon name="refresh" size={14} className={inventories.some((query) => query.isFetching) ? 'spin' : undefined} /></button>;
   return <>
-    <section className="card stack"><div className="section-head"><h3>Plugin</h3><div className="row"><Link className="btn btn-ghost btn-small" to="/plugins">管理配置</Link>{refreshButton}<button className="btn btn-primary btn-small operation-feedback" data-state={applied ? 'succeeded' : 'idle'} aria-live="polite" disabled={locked || !installed.length} onClick={() => { setApplied(false); setKeyword(''); setChoosing(true); }}><Icon name={applied ? 'check' : 'plus'} size={14} />{applied ? '应用成功' : '应用'}</button></div></div>
-      <ErrorBanner error={inventories.find((query) => query.error)?.error ?? (!draft ? error : null)} /><Result value={result} />
-      {!running ? <p className="muted">环境未运行</p> : loading ? <Loading /> : !installed.length ? <p className="muted">没有可配置的 Agent</p> : <div className="table-scroll"><table className="table"><thead><tr><th>名称</th><th>Agent</th><th>版本</th><th>状态</th><th aria-label="操作" /></tr></thead><tbody>{rows.flatMap(({ agent, data }) => data.plugins.map((plugin) => <tr key={`${agent}:${plugin.id}`}><td><span className="resource-name">{plugin.name}</span><div className="resource-meta mono">{plugin.source}</div></td><td><span className="badge">{labels[agent]}</span></td><td>{plugin.version ?? '—'}</td><td>{plugin.enabled === undefined ? '启用状态未知' : plugin.enabled ? '启用' : '停用'}</td><td className="table-actions"><button className="btn btn-ghost btn-small config-danger" aria-label={`删除 Plugin ${plugin.name}`} title="从当前环境卸载，不删除配置库来源" disabled={locked} onClick={() => open(agent, { action: 'uninstall', target: plugin.id, confirmed: true })}><Icon name="trash" size={14} />删除</button></td></tr>))}</tbody></table>{rows.length && !rows.some(({ data }) => data.plugins.length) ? <EmptyState icon="layers"><strong>暂无已安装 Plugin</strong></EmptyState> : null}</div>}
+    <section className="card stack">
+      <div className="section-head">
+        <h3>Plugin</h3>
+        <div className="row">
+          <Link className="btn btn-ghost btn-small" to="/plugins">管理配置</Link>
+          {refreshButton}
+          <button className="btn btn-primary btn-small operation-feedback" data-state={applied ? 'succeeded' : 'idle'} aria-live="polite" disabled={locked || !installed.length} onClick={() => { setApplied(false); setKeyword(''); setChoosing(true); }}><Icon name={applied ? 'check' : 'plus'} size={14} />{applied ? '应用成功' : '应用'}</button>
+        </div>
+      </div>
+      <ErrorBanner error={inventories.find((query) => query.error)?.error ?? (!draft ? error : null)} />
+      {!hookPlugin && !draft ? <Result value={result} /> : null}
+      {!running ? <p className="muted">环境未运行</p> : loading ? <Loading /> : !installed.length ? <p className="muted">没有可配置的 Agent</p> : !rows.some(({ data }) => data.plugins.length) ? (
+        <EmptyState icon="package"><strong>{inventories.some((query) => query.isError) ? '安装清单未确认' : '暂无 Plugin'}</strong></EmptyState>
+      ) : <div className="table-scroll">
+        <table className="table">
+          <thead><tr><th>名称</th><th>Agent</th><th>版本</th><th>状态</th><th aria-label="操作" /></tr></thead>
+          <tbody>{rows.flatMap(({ agent, data }) => data.plugins.map((plugin) => <tr key={`${agent}:${plugin.id}`}>
+            <td><div className="resource-identity">
+              <span className="resource-icon"><Icon name="package" size={18} /></span>
+              <div className="config-name"><span className="resource-name">{plugin.name}</span><span className="resource-meta mono">{plugin.source}</span></div>
+            </div></td>
+            <td><span className="badge">{labels[agent]}</span></td>
+            <td>{plugin.version ? <span className="badge">{plugin.version}</span> : <span className="muted">—</span>}</td>
+            <td><span className={`badge${plugin.enabled === true ? ' badge-ok' : plugin.enabled === undefined ? ' badge-warn' : ''}`}>{plugin.enabled === true ? <Icon name="check" size={12} className="status-icon" /> : null}{plugin.enabled === undefined ? '状态未知' : plugin.enabled ? '启用' : '停用'}</span></td>
+            <td className="table-actions"><button className="btn btn-ghost btn-small config-danger" aria-label={`删除 Plugin ${plugin.name}`} title="从当前环境卸载，不删除配置库来源" disabled={locked} onClick={() => open(agent, { action: 'uninstall', target: plugin.id, confirmed: true })}><Icon name="trash" size={14} />删除</button></td>
+          </tr>))}</tbody>
+        </table>
+      </div>}
     </section>
-    <section className="card stack"><div className="section-head"><h3>Hook</h3>{refreshButton}</div>{!running ? <p className="muted">环境未运行</p> : loading ? <Loading /> : <><ErrorBanner error={inventories.find((query) => query.error)?.error} /><div className="table-scroll"><table className="table"><thead><tr><th>Plugin</th><th>Agent</th><th>Hook</th></tr></thead><tbody>{hookGroups.map((group) => <tr key={`${group.agent}:${group.pluginId}`}><td><button className="config-name" onClick={() => { setError(null); setResult(null); setHookPlugin({ agent: group.agent, pluginId: group.pluginId }); }}><span className="resource-name">{group.name}</span>{group.name !== group.pluginId ? <span className="resource-meta">{group.pluginId}</span> : null}</button></td><td><span className="badge">{labels[group.agent]}</span></td><td>{group.hooks.length} {group.agent === 'omp' ? '个入口' : '个 Hook'}</td></tr>)}</tbody></table></div>{rows.map(({ agent, data }) => <div key={agent}>{data.hookDiscovery === 'unknown' ? <span className="muted">{labels[agent]} · Hook 清单未知{data.reason ? ` · ${data.reason}` : ''}</span> : !data.hooks.length ? <span className="muted">{labels[agent]} · 暂无 Hook</span> : null}</div>)}</>}
+    <section className="card stack">
+      <div className="section-head"><h3>Hook</h3>{refreshButton}</div>
+      {!running ? <p className="muted">环境未运行</p> : loading ? <Loading /> : <>
+        <ErrorBanner error={inventories.find((query) => query.error)?.error} />
+        {hookGroups.length ? <div className="table-scroll">
+          <table className="table">
+            <thead><tr><th>Plugin</th><th>Agent</th><th>Hook</th><th aria-label="操作" /></tr></thead>
+            <tbody>{hookGroups.map((group) => <tr key={`${group.agent}:${group.pluginId}`}>
+              <td><div className="resource-identity">
+                <span className="resource-icon"><Icon name="code" size={18} /></span>
+                <button className="config-name" onClick={() => showHooks(group.agent, group.pluginId)}>
+                  <span className="resource-name">{group.name}</span>
+                  {group.name !== group.pluginId ? <span className="resource-meta">{group.pluginId}</span> : null}
+                </button>
+              </div></td>
+              <td><span className="badge">{labels[group.agent]}</span></td>
+              <td><span className="badge">{group.hooks.length} {group.agent === 'omp' ? '个入口' : '个 Hook'}</span></td>
+              <td className="table-actions"><button className="btn btn-ghost btn-small" onClick={() => showHooks(group.agent, group.pluginId)}><Icon name="code" size={14} />查看</button></td>
+            </tr>)}</tbody>
+          </table>
+        </div> : <EmptyState icon="code"><strong>{inventories.some((query) => query.isError) || rows.some(({ data }) => data.hookDiscovery === 'unknown') ? 'Hook 清单未确认' : '暂无 Hook'}</strong></EmptyState>}
+        {rows.some(({ data }) => data.hookDiscovery === 'unknown') ? <div className="row">{rows.filter(({ data }) => data.hookDiscovery === 'unknown').map(({ agent, data }) => <span className="badge badge-warn" key={agent} title={data.reason}>{labels[agent]} · 清单未确认</span>)}</div> : null}
+      </>}
     </section>
-    {selectedHooks && !draft ? <Dialog title={`${selectedHooks.name} · Hook`} onDismiss={() => { if (!writing.current) { setHookPlugin(null); setResult(null); setError(null); } }} dismissDisabled={busy} wide><div className="stack">
-      <div className="row"><span className="badge">{labels[selectedHooks.agent]}</span><span className="muted">{selectedHooks.pluginId}{selectedHooks.agent === 'omp' ? ' · Hook 入口 · 注册 / 执行未知' : ''}</span></div>
-      {[...events].map(([event, handlers]) => <section className="stack" key={event}><h4>{event === 'entry' ? 'Hook 入口' : event}</h4>{handlers.map((hook) => {
-        const managed = hook.isManaged || hook.trustStatus === 'managed';
-        return <div className="stack" key={hook.key}>
-          <div className="section-head"><code>{hook.command ?? hook.sourcePath}</code>{selectedHooks.agent === 'codex' ? <ToggleSwitch label="启用" checked={!!managed || (hook.enabled === true && hook.trustStatus === 'trusted')} disabled={locked || !!managed || hook.trustStatus !== 'trusted' || hook.enabled === undefined || !hook.currentHash} onCheckedChange={(checked) => { void apply({ agent: selectedHooks.agent, request: { action: checked ? 'enable' : 'disable', key: hook.key, currentHash: hook.currentHash, confirmed: true } }); }} /> : null}</div>
-          {selectedHooks.agent === 'codex' ? <div className="row"><span className="muted">{managed ? '受管理 · 只读' : hook.trustStatus === 'trusted' ? '已信任' : hook.trustStatus === 'modified' ? '内容已变化' : hook.trustStatus === 'untrusted' ? '待审阅' : hook.trustStatus}</span>{!managed && ['untrusted', 'modified'].includes(hook.trustStatus) ? <button className="btn btn-small" disabled={locked || !hook.currentHash} onClick={() => void inspect(selectedHooks.agent, hook)}>审阅并信任</button> : !managed && hook.trustStatus === 'trusted' ? <button className="btn btn-ghost btn-small" disabled={locked || !hook.currentHash} onClick={() => open(selectedHooks.agent, { action: 'untrust', key: hook.key, currentHash: hook.currentHash, confirmed: true })}>撤销信任</button> : null}</div> : null}
-        </div>;
-      })}</section>)}
-      <ErrorBanner error={error} /><Result value={result} />
-    </div></Dialog> : null}
-    {choosing ? <Dialog title="选择 Plugin" onDismiss={() => setChoosing(false)}><div className="stack"><label className="search-field"><Icon name="search" size={15} /><input aria-label="搜索库中 Plugin" placeholder="搜索名称或 ID" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label><ErrorBanner error={libraries.find((query) => query.error)?.error} />{libraries.some((query) => query.isPending) ? <Loading /> : <div className="selection-list">{libraries.flatMap((query) => query.data?.items ?? []).flatMap((source) => source.plugins.filter((plugin) => `${plugin.name} ${plugin.id}`.toLowerCase().includes(keyword.trim().toLowerCase())).map((plugin) => <button key={`${source.id}:${plugin.id}`} className="selection-option" onClick={() => { setApplying({ source, plugin }); setChoosing(false); }}><span className="selection-copy"><span className="resource-name">{plugin.name}</span><span className="resource-meta">{labels[source.agent]} · {source.name}</span></span><span className="btn btn-primary btn-small">选择</span></button>))}</div>}{libraries.every((query) => query.isSuccess && !query.data.items.some((source) => source.plugins.length)) ? <p className="muted">暂无 Plugin</p> : null}<div className="dialog-actions"><button className="btn" onClick={() => setChoosing(false)}>取消</button></div></div></Dialog> : null}
+    {selectedHooks && !draft ? <Dialog title={`${selectedHooks.name} · Hook`} onDismiss={() => { if (!writing.current) { setHookPlugin(null); setResult(null); setError(null); } }} dismissDisabled={busy} wide>
+      <div className="stack">
+        <div className="row">
+          <span className="badge">{labels[selectedHooks.agent]}</span>
+          <span className="badge">{selectedHooks.hooks.length} {selectedHooks.agent === 'omp' ? '个入口' : '个 Hook'}</span>
+          {selectedHooks.agent === 'omp' ? <span className="badge badge-warn" title="Hook 入口已发现，注册与执行状态未确认">注册 / 执行未知</span> : null}
+        </div>
+        {[...events].map(([event, handlers]) => <section className="settings-section" key={event}>
+          <div className="section-head"><h3>{event === 'entry' ? 'Hook 入口' : event}</h3>{handlers.length > 1 ? <span className="badge">{handlers.length}</span> : null}</div>
+          {handlers.map((hook) => {
+            const managed = hook.isManaged || hook.trustStatus === 'managed';
+            return <div className="card stack" key={hook.key}>
+              {selectedHooks.agent === 'codex' ? <div className="section-head">
+                <div className="row">
+                  <span className={`badge${managed ? '' : hook.trustStatus === 'trusted' ? ' badge-ok' : ' badge-warn'}`}>
+                    {hook.trustStatus === 'trusted' ? <Icon name="check" size={12} className="status-icon" /> : null}
+                    {managed ? '受管理 · 只读' : hook.trustStatus === 'trusted' ? '已信任' : hook.trustStatus === 'modified' ? '内容已变化' : hook.trustStatus === 'untrusted' ? '待审阅' : hook.trustStatus}
+                  </span>
+                  {!managed && ['untrusted', 'modified'].includes(hook.trustStatus) ? <button className="btn btn-small" disabled={locked || !hook.currentHash} onClick={() => void inspect(selectedHooks.agent, hook)}>审阅并信任</button> : !managed && hook.trustStatus === 'trusted' ? <button className="btn btn-ghost btn-small" disabled={locked || !hook.currentHash} onClick={() => open(selectedHooks.agent, { action: 'untrust', key: hook.key, currentHash: hook.currentHash, confirmed: true })}>撤销信任</button> : null}
+                </div>
+                <ToggleSwitch label="启用" checked={!!managed || (hook.enabled === true && hook.trustStatus === 'trusted')} disabled={locked || !!managed || hook.trustStatus !== 'trusted' || hook.enabled === undefined || !hook.currentHash} onCheckedChange={(checked) => { void apply({ agent: selectedHooks.agent, request: { action: checked ? 'enable' : 'disable', key: hook.key, currentHash: hook.currentHash, confirmed: true } }); }} />
+              </div> : null}
+              <pre className="env-code-block">{hook.command ?? hook.sourcePath}</pre>
+              {hook.command ? <details><summary>来源</summary><Field label="文件"><span className="mono">{hook.sourcePath}</span></Field></details> : null}
+            </div>;
+          })}
+        </section>)}
+        <ErrorBanner error={error} /><Result value={result} />
+      </div>
+    </Dialog> : null}
+    {choosing ? <Dialog title="选择 Plugin" onDismiss={() => setChoosing(false)}>
+      <div className="stack">
+        <label className="search-field"><Icon name="search" size={15} /><input aria-label="搜索库中 Plugin" placeholder="搜索名称或 ID" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label>
+        <ErrorBanner error={libraries.find((query) => query.error)?.error} />
+        {libraries.some((query) => query.isPending) ? <Loading /> : <div className="selection-list">
+          {libraries.flatMap((query) => query.data?.items ?? []).flatMap((source) => source.plugins.filter((plugin) => `${plugin.name} ${plugin.id}`.toLowerCase().includes(keyword.trim().toLowerCase())).map((plugin) => <button key={`${source.id}:${plugin.id}`} className="selection-option" onClick={() => { setApplying({ source, plugin }); setChoosing(false); }}>
+            <span className="resource-identity"><span className="resource-icon"><Icon name="package" size={18} /></span><span className="selection-copy"><span className="resource-name">{plugin.name}</span><span className="resource-meta">{labels[source.agent]} · {source.name}</span></span></span>
+            <span className="btn btn-primary btn-small">选择</span>
+          </button>))}
+        </div>}
+        {libraries.every((query) => query.isSuccess && !query.data.items.some((source) => source.plugins.length)) ? <EmptyState icon="package"><strong>暂无 Plugin</strong></EmptyState> : null}
+        <div className="dialog-actions"><button className="btn" onClick={() => setChoosing(false)}>取消</button></div>
+      </div>
+    </Dialog> : null}
     {applying ? <PluginApplyDialog source={applying.source} plugin={applying.plugin} worker={id} onClose={() => setApplying(null)} onApplied={refresh} onSuccess={() => setApplied(true)} /> : null}
-    {draft ? <Dialog title={draft.request.action === 'uninstall' ? '卸载 Plugin' : draft.request.action === 'trust' ? '审阅并信任 Hook' : '撤销 Hook 信任'} onDismiss={dismiss} dismissDisabled={busy} wide={draft.request.action === 'trust'}><div className="stack"><span className="badge">{labels[draft.agent]}</span>{draft.request.target ? <span>{draft.request.target}</span> : null}{draft.request.action === 'trust' ? reviewing ? <Loading /> : review ? <><dl className="plugin-facts"><dt>Plugin</dt><dd>{review.pluginId}</dd><dt>来源</dt><dd className="mono">{review.sourcePath}</dd><dt>命令</dt><dd className="mono">{review.command ?? '—'}</dd><dt>源内容</dt><dd>{review.contentComplete ? '完整' : '不完整'}</dd><dt>执行权限</dt><dd>Worker 用户权限 · 非沙箱 · 非平台安全认证</dd><dt>指纹范围</dt><dd>原生 key / currentHash；不保证覆盖运行时产物</dd></dl>{review.files.map((file, index) => <details key={`${file.path}:${index}`} open><summary className="mono">{file.path}</summary><pre className="plugin-source mono">{file.content}</pre></details>)}</> : null : <p>确认{draft.request.action === 'uninstall' ? '原生卸载此 Plugin' : '撤销此 Hook 的原生信任'}？新会话生效。</p>}<ErrorBanner error={error} /><Result value={result} /><div className="dialog-actions"><button className="btn" disabled={busy} onClick={dismiss}>{result ? '关闭' : '取消'}</button><button className={draft.request.action === 'trust' ? 'btn btn-primary' : 'btn btn-danger'} disabled={locked || !!result || (draft.request.action === 'trust' && !review)} onClick={() => void apply()}>{busy ? '处理中…' : draft.request.action === 'trust' ? '确认信任' : '确认'}</button></div></div></Dialog> : null}
+    {draft ? <Dialog title={draft.request.action === 'uninstall' ? '卸载 Plugin' : draft.request.action === 'trust' ? '审阅并信任 Hook' : '撤销 Hook 信任'} onDismiss={dismiss} dismissDisabled={busy} wide={draft.request.action === 'trust'}>
+      <div className="stack">
+        <div className="row"><span className="badge">{labels[draft.agent]}</span><span className="badge">新会话生效</span></div>
+        {draft.request.action === 'trust' ? reviewing ? <Loading /> : review ? <>
+          <div className="field-grid">
+            <Field label="Plugin">{review.pluginId}</Field>
+            <Field label="源内容">{review.contentComplete ? '完整' : '不完整'}</Field>
+            <div className="span-2"><Field label="来源"><span className="mono">{review.sourcePath}</span></Field></div>
+            <div className="span-2"><Field label="执行权限">Worker 用户权限 · 非沙箱 · 非平台安全认证</Field></div>
+            <div className="span-2"><Field label="指纹范围">原生 key / currentHash · 不保证覆盖运行时产物</Field></div>
+          </div>
+          {review.command ? <Field label="命令"><pre className="env-code-block">{review.command}</pre></Field> : null}
+          {review.files.map((file, index) => <details key={`${file.path}:${index}`} open><summary className="mono">{file.path}</summary><pre className="env-code-block">{file.content}</pre></details>)}
+        </> : null : <>
+          <Field label="对象">{draft.request.target ?? selectedHooks?.name ?? draft.request.key}</Field>
+          <p>{draft.request.action === 'uninstall' ? '确认从当前环境卸载此 Plugin？' : '确认撤销此 Hook 的信任？'}</p>
+        </>}
+        <ErrorBanner error={error} /><Result value={result} />
+        <div className="dialog-actions">
+          <button className="btn" disabled={busy} onClick={dismiss}>{result ? '关闭' : '取消'}</button>
+          <button className={draft.request.action === 'trust' ? 'btn btn-primary' : 'btn btn-danger'} disabled={locked || !!result || (draft.request.action === 'trust' && !review)} onClick={() => void apply()}>{busy ? '处理中…' : draft.request.action === 'trust' ? '确认信任' : '确认'}</button>
+        </div>
+      </div>
+    </Dialog> : null}
   </>;
 }
