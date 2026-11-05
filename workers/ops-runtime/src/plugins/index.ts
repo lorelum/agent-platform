@@ -9,7 +9,7 @@ import { withNativeWriter, writerBusy } from '../native-writer.js';
 type Agent = 'codex' | 'omp';
 type Row = Record<string, unknown>;
 type Plugin = { id: string; name: string; source: string; path?: string; version?: string; enabled?: boolean; scope: 'user'; recovery: 'persistent' | 'unknown' };
-type Hook = { key: string; pluginId: string; source: string; sourcePath: string; eventName: string; command?: string; currentHash?: string; trustStatus: string; enabled?: boolean; registration: 'unknown'; execution: 'unknown' };
+type Hook = { key: string; pluginId: string; source: string; sourcePath: string; eventName: string; command?: string; currentHash?: string; trustStatus: string; enabled?: boolean; isManaged?: boolean; displayOrder?: number; registration: 'unknown'; execution: 'unknown' };
 type Inventory = { agent: Agent; scope: 'user'; sources: { name: string; source: string; path?: string }[]; plugins: Plugin[]; hooks: Hook[]; hookDiscovery: 'succeeded' | 'unknown'; reason?: string };
 type Result = { status: 'completed' | 'partial' | 'unknown' | 'failed'; native: 'succeeded' | 'failed' | 'unknown'; persistence: 'succeeded' | 'unknown'; reason?: string; effect: 'new-session' };
 function record(value: unknown): value is Row { return value !== null && typeof value === 'object' && !Array.isArray(value); }
@@ -110,7 +110,7 @@ async function inventory(target: Agent): Promise<Inventory> {
       const path = text(p.path);
       plugins.push({ id: text(p.id), name: text(p.name), source: source(p.source), path, version: text(p.version), enabled: typeof p.enabled === 'boolean' ? p.enabled : undefined, scope: 'user', recovery: await persistent(path).catch(() => false) ? 'persistent' : 'unknown' });
     }
-    const found = rows(data.hooks).map(h => ({ key: text(h.key), pluginId: text(h.pluginId), source: source(h.source), sourcePath: text(h.sourcePath), eventName: 'dynamic', trustStatus: 'native', enabled: typeof h.enabled === 'boolean' ? h.enabled : undefined, registration: 'unknown' as const, execution: 'unknown' as const }));
+    const found = rows(data.hooks).map(h => ({ key: text(h.key), pluginId: text(h.pluginId), source: source(h.source), sourcePath: text(h.sourcePath), eventName: text(h.eventName), trustStatus: 'native', registration: 'unknown' as const, execution: 'unknown' as const }));
     return { agent: target, scope: 'user', sources, plugins, hooks: found, hookDiscovery: data.hookDiscovery === 'succeeded' ? 'succeeded' : 'unknown' };
   }
   const data: unknown = JSON.parse(await run(binaries.codex, ['plugin', 'list', '--json']));
@@ -126,7 +126,7 @@ async function inventory(target: Agent): Promise<Inventory> {
   }
   try {
     const found = await codexRPC(hooks);
-    return { agent: target, scope: 'user', sources, plugins, hooks: found.map(h => ({ key: text(h.key), pluginId: text(h.pluginId), source: text(h.source), sourcePath: text(h.sourcePath), eventName: text(h.eventName), command: typeof h.command === 'string' ? h.command : undefined, currentHash: text(h.currentHash), trustStatus: text(h.trustStatus), enabled: typeof h.enabled === 'boolean' ? h.enabled : undefined, registration: 'unknown', execution: 'unknown' })), hookDiscovery: 'succeeded' };
+    return { agent: target, scope: 'user', sources, plugins, hooks: found.map(h => ({ key: text(h.key), pluginId: text(h.pluginId), source: text(h.source), sourcePath: text(h.sourcePath), eventName: text(h.eventName), command: typeof h.command === 'string' ? h.command : undefined, currentHash: text(h.currentHash), trustStatus: text(h.trustStatus), enabled: typeof h.enabled === 'boolean' ? h.enabled : undefined, isManaged: h.isManaged === true, displayOrder: typeof h.displayOrder === 'number' ? h.displayOrder : undefined, registration: 'unknown', execution: 'unknown' })), hookDiscovery: 'succeeded' };
   } catch { return { agent: target, scope: 'user', sources, plugins, hooks: [], hookDiscovery: 'unknown', reason: 'native-hooks-unconfirmed' }; }
 }
 
@@ -197,17 +197,18 @@ export function registerPluginOperations(server: IpcServer): void {
   });
   server.on('plugins/apply', async p => withNativeWriter(server, async (): Promise<Result> => {
     const target = agent(p.agent);
-    if (!['source-add', 'source-remove', 'install', 'uninstall', 'trust', 'untrust'].includes(text(p.action))) throw new Error('invalid-plugin-action');
+    if (!['source-add', 'source-remove', 'install', 'uninstall', 'trust', 'untrust', 'enable', 'disable'].includes(text(p.action))) throw new Error('invalid-plugin-action');
     if (p.action !== 'source-add' && p.confirmed !== true) throw new Error('native-plugin-confirmation-required');
     let ack = false, dispatched = false;
     try {
       if (!await persistent(target === 'codex' ? codexHome : '/var/lib/omp-state')) throw new Error('native-state-role-unavailable');
       if (target === 'omp' && await realpath(join(process.env.XDG_DATA_HOME || '/run/omp-data', 'omp/plugins')) !== '/var/lib/omp-state/plugins') throw new Error('native-state-role-unavailable');
-      if (p.action === 'trust' || p.action === 'untrust') {
+      if (['trust', 'untrust', 'enable', 'disable'].includes(text(p.action))) {
         if (target !== 'codex' || typeof p.key !== 'string' || typeof p.currentHash !== 'string') throw new Error('invalid-native-hook-request');
         await codexRPC(async request => {
           const found = (await hooks(request)).find(h => h.key === p.key && h.currentHash === p.currentHash);
           if (!found || found.isManaged === true) throw new Error('native-hook-review-stale');
+          if (p.action === 'enable' && found.trustStatus !== 'trusted') throw new Error('native-hook-trust-required');
           const config = await request('config/read', { includeLayers: true });
           if (!record(config)) throw new Error('native-config-unconfirmed');
           const user = rows(config.layers).find(layer => record(layer.name) && layer.name.type === 'user' && !layer.name.profile);
@@ -216,7 +217,8 @@ export function registerPluginOperations(server: IpcServer): void {
           const key = text(found.key), previous = record(settings[key]) ? settings[key] : {};
           const state = { ...previous };
           if (p.action === 'trust') state.trusted_hash = found.currentHash;
-          else delete state.trusted_hash;
+          else if (p.action === 'untrust') delete state.trusted_hash;
+          else state.enabled = p.action === 'enable';
           dispatched = true;
           await request('config/batchWrite', { edits: [{ keyPath: 'hooks.state', value: { ...settings, [key]: state }, mergeStrategy: 'replace' }], filePath: null, expectedVersion: user.version, reloadUserConfig: true });
           ack = true;
@@ -257,7 +259,7 @@ export function registerPluginOperations(server: IpcServer): void {
       await run('/usr/local/bin/mcp-config', ['--persist', target]);
       return { status: 'completed', native: 'succeeded', persistence: 'succeeded', effect: 'new-session' };
     } catch (error) {
-      const safeReasons = ['native-state-role-unavailable', 'invalid-native-plugin-source', 'invalid-native-plugin-selector', 'invalid-plugin-target', 'native-plugin-source-not-found', 'native-plugin-source-conflict', 'native-plugin-not-installed', 'local-source-not-on-persistent-role', 'credential-bearing-source-rejected', 'native-hook-review-stale', 'invalid-native-hook-request', 'native-config-unconfirmed'];
+      const safeReasons = ['native-state-role-unavailable', 'invalid-native-plugin-source', 'invalid-native-plugin-selector', 'invalid-plugin-target', 'native-plugin-source-not-found', 'native-plugin-source-conflict', 'native-plugin-not-installed', 'local-source-not-on-persistent-role', 'credential-bearing-source-rejected', 'native-hook-review-stale', 'native-hook-trust-required', 'invalid-native-hook-request', 'native-config-unconfirmed'];
       const reason = error instanceof Error && safeReasons.includes(error.message) ? error.message : 'native-operation-unconfirmed';
       return { status: ack ? 'partial' : dispatched || reason === 'native-operation-unconfirmed' ? 'unknown' : 'failed', native: ack ? 'succeeded' : dispatched || reason === 'native-operation-unconfirmed' ? 'unknown' : 'failed', persistence: 'unknown', reason: ack ? 'ordinary-state-persistence-unconfirmed' : reason, effect: 'new-session' };
     }

@@ -1392,10 +1392,10 @@ export interface components {
             updatedAt: string;
             plugins: components["schemas"]["PluginEntry"][];
         };
-        /** @description Trust/untrust are Codex-only and require key/currentHash without target. Other actions require target without key/currentHash. All except source-add require confirmed=true; source-add never installs. */
+        /** @description Hook trust/untrust/enable/disable are Codex-only and require exact key/currentHash without target. Enabling requires native trusted status; disabling preserves trust. Managed hooks are read-only. Other actions require target without key/currentHash. All except source-add require confirmed=true; source-add never installs. */
         NativePluginRequest: {
             /** @enum {string} */
-            action: "source-add" | "source-remove" | "install" | "uninstall" | "trust" | "untrust";
+            action: "source-add" | "source-remove" | "install" | "uninstall" | "trust" | "untrust" | "enable" | "disable";
             target?: string;
             key?: string;
             currentHash?: string;
@@ -1410,7 +1410,7 @@ export interface components {
             confirmed?: true;
         } | {
             /** @enum {unknown} */
-            action?: "trust" | "untrust";
+            action?: "trust" | "untrust" | "enable" | "disable";
             /** @constant */
             confirmed?: true;
         });
@@ -1452,6 +1452,8 @@ export interface components {
             currentHash?: string;
             trustStatus: string;
             enabled?: boolean;
+            isManaged?: boolean;
+            displayOrder?: number;
             /** @constant */
             registration: "unknown";
             /** @constant */

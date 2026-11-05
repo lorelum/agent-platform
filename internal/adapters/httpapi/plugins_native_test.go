@@ -110,12 +110,22 @@ func TestPluginsNativeHTTPChain(t *testing.T) {
 	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &review) != nil || review.Key != hook.Key || review.CurrentHash != hook.CurrentHash || !review.ContentComplete {
 		t.Fatalf("exact native review unavailable: %d", response.Code)
 	}
-	for _, action := range []string{"untrust", "trust"} {
+	for _, action := range []string{"untrust", "trust", "disable", "enable"} {
 		body, _ := json.Marshal(plugins.Request{Action: action, Key: hook.Key, CurrentHash: hook.CurrentHash, Confirmed: true})
 		response := doBodyReq(t, server.Handler(), "POST", path+"codex", token, string(body))
 		var result plugins.Result
 		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Status != "completed" || result.Persistence != "succeeded" {
 			t.Fatalf("native HTTP %s not durably confirmed: %d", action, response.Code)
+		}
+		if action == "disable" || action == "enable" {
+			response = doReq(t, server.Handler(), "GET", path+"codex", token)
+			if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &inventory) != nil || len(inventory.Hooks) != 1 {
+				t.Fatal("native Hook inventory unavailable after toggle")
+			}
+			current := inventory.Hooks[0]
+			if current.Key != hook.Key || current.CurrentHash != hook.CurrentHash || current.TrustStatus != "trusted" || current.Enabled == nil || *current.Enabled != (action == "enable") {
+				t.Fatalf("native %s changed trust or another Hook: %+v", action, current)
+			}
 		}
 	}
 	body, _ := json.Marshal(plugins.Request{Action: "trust", Key: hook.Key, CurrentHash: hook.CurrentHash + "-stale", Confirmed: true})

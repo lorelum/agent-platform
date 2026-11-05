@@ -27,6 +27,9 @@ func TestApplyRejectsInvalidAndUnavailableTargetsBeforeDispatch(t *testing.T) {
 	for _, tc := range []struct { agent string; request Request; running, installed bool }{
 		{"other", Request{Action: "source-add", Target: "source"}, true, true},
 		{"omp", Request{Action: "trust", Key: "key", CurrentHash: "hash", Confirmed: true}, true, true},
+		{"omp", Request{Action: "enable", Key: "key", CurrentHash: "hash", Confirmed: true}, true, true},
+		{"codex", Request{Action: "disable", Key: "key", CurrentHash: "hash"}, true, true},
+		{"codex", Request{Action: "enable", Key: "key", Confirmed: true}, true, true},
 		{"codex", Request{Action: "install", Target: "plugin"}, true, true},
 		{"codex", Request{Action: "source-add", Target: "source", Key: "key"}, true, true},
 		{"codex", Request{Action: "source-add", Target: "source"}, false, true},
@@ -56,4 +59,10 @@ func TestReadsDoNotConvertTransportErrorsToSuccess(t *testing.T) {
 	s := New(testRuntime{call: func(context.Context, string, string, any) (json.RawMessage, error) { return nil, errors.New("secret-token") }}, env)
 	if _, err := s.List(context.Background(), "worker", "codex"); !errors.Is(err, apperr.ErrConflict) || strings.Contains(err.Error(), "secret-token") { t.Fatalf("unsafe inventory error: %v", err) }
 	if _, err := s.Review(context.Background(), "worker", "codex", ReviewRequest{Key: "key", CurrentHash: "hash"}); !errors.Is(err, apperr.ErrConflict) || strings.Contains(err.Error(), "secret-token") { t.Fatalf("unsafe review error: %v", err) }
+}
+func TestCodexHookToggleAcceptsExactConfirmedIdentity(t *testing.T) {
+	req := Request{Action: "enable", Key: "native-key", CurrentHash: "native-hash", Confirmed: true}
+	if err := validate("codex", req); err != nil { t.Fatalf("confirmed enable rejected: %v", err) }
+	req.Action = "disable"
+	if err := validate("codex", req); err != nil { t.Fatalf("confirmed disable rejected: %v", err) }
 }

@@ -36,6 +36,8 @@ type Hook struct {
 	CurrentHash string `json:"currentHash,omitempty"`
 	TrustStatus string `json:"trustStatus"`
 	Enabled *bool `json:"enabled,omitempty"`
+	IsManaged bool `json:"isManaged,omitempty"`
+	DisplayOrder int `json:"displayOrder,omitempty"`
 	Registration string `json:"registration"`
 	Execution string `json:"execution"`
 }
@@ -109,7 +111,7 @@ func validate(agent string, req Request) error {
 		if err != nil || canonical != req.Marketplace || req.Action != "install" || !nativeName(agent,req.MarketplaceName,true) || !strings.HasSuffix(req.Target, "@"+req.MarketplaceName) { return invalid() }
 	}
 	switch req.Action {
-	case "trust", "untrust":
+	case "trust", "untrust", "enable", "disable":
 		if agent != "codex" || !req.Confirmed || !text(req.Key) || !text(req.CurrentHash) || req.Target != "" { return invalid() }
 	case "source-add", "source-remove", "install", "uninstall":
 		if !text(req.Target) || req.Key != "" || req.CurrentHash != "" || (req.Action != "source-add" && !req.Confirmed) { return invalid() }
@@ -189,7 +191,7 @@ func (s *Service) Apply(ctx context.Context, id, agent string, req Request) (Res
 			"invalid-plugin-target", "native-plugin-source-not-found",
 			"native-plugin-not-installed", "local-source-not-on-persistent-role",
 			"credential-bearing-source-rejected", "native-hook-review-stale",
-			"invalid-native-hook-request", "native-config-unconfirmed", "native-writer-busy", "native-state-role-unavailable", "native-plugin-source-conflict":
+			"invalid-native-hook-request", "native-config-unconfirmed", "native-writer-busy", "native-state-role-unavailable", "native-plugin-source-conflict", "native-hook-trust-required":
 		default:
 			out.Reason = "native plugin operation " + out.Status
 		}

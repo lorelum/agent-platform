@@ -70,6 +70,7 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
     return () => window.clearTimeout(timer);
   }, [applied]);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [hookPlugin, setHookPlugin] = useState<{ agent: Agent; pluginId: string } | null>(null);
   const [review, setReview] = useState<NativeHookReview | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -82,9 +83,31 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
   const locked = busy || reviewing || !running || inventories.some((query) => !query.isSuccess || query.isFetching || query.data?.busy);
   const rows = inventories.flatMap((query, index) => query.data ? [{ agent: installed[index], data: query.data }] : []);
   const loading = running && inventories.some((query) => query.isPending);
+  const hookGroups = rows.flatMap(({ agent, data }) => {
+    const groups = new Map<string, { agent: Agent; pluginId: string; name: string; hooks: NativePluginInventory['hooks'] }>();
+    const seen = new Set<string>();
+    for (const hook of data.hooks) {
+      if (seen.has(hook.key)) continue;
+      seen.add(hook.key);
+      let group = groups.get(hook.pluginId);
+      if (!group) {
+        group = { agent, pluginId: hook.pluginId, name: data.plugins.find((plugin) => plugin.id === hook.pluginId)?.name ?? hook.pluginId, hooks: [] };
+        groups.set(hook.pluginId, group);
+      }
+      group.hooks.push(hook);
+    }
+    return [...groups.values()];
+  });
+  const selectedHooks = hookGroups.find((group) => group.agent === hookPlugin?.agent && group.pluginId === hookPlugin.pluginId);
+  const events = new Map<string, NativePluginInventory['hooks']>();
+  for (const hook of selectedHooks?.hooks.sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0)) ?? []) {
+    const handlers = events.get(hook.eventName);
+    if (handlers) handlers.push(hook);
+    else events.set(hook.eventName, [hook]);
+  }
   function refresh() { inventories.forEach((query) => { void query.refetch(); }); }
   function dismiss() { if (writing.current) return; sequence.current++; setDraft(null); setReview(null); setReviewing(false); setError(null); }
-  function open(agent: Agent, request: NativePluginRequest) { setError(null); setReview(null); setDraft({ agent, request }); }
+  function open(agent: Agent, request: NativePluginRequest) { setError(null); setResult(null); setReview(null); setDraft({ agent, request }); }
   async function inspect(agent: Agent, hook: NativePluginInventory['hooks'][number]) {
     if (locked || !hook.currentHash) return;
     const current = ++sequence.current;
@@ -93,11 +116,11 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
     catch (err) { if (active.current && current === sequence.current) setError(err); }
     finally { if (active.current && current === sequence.current) setReviewing(false); }
   }
-  async function apply() {
-    if (!draft || locked || writing.current || (draft.request.action === 'trust' && !review)) return;
+  async function apply(change = draft) {
+    if (!change || locked || writing.current || (draft && result) || (change.request.action === 'trust' && !review)) return;
     writing.current = true; setBusy(true); setResult(null); setError(null);
-    try { const value = await applyNativePlugin(id, draft.agent, draft.request); if (active.current) { setResult(value); setDraft(null); setReview(null); } }
-    catch (err) { if (active.current) { setResult(uncertain(err)); setError(err); setDraft(null); setReview(null); } }
+    try { const value = await applyNativePlugin(id, change.agent, change.request); if (active.current) { setResult(value); if (value.status === 'completed' && value.native === 'succeeded' && value.persistence === 'succeeded') { setDraft(null); setReview(null); } } }
+    catch (err) { if (active.current) { setResult(uncertain(err)); setError(err); } }
     finally { writing.current = false; if (active.current) { setBusy(false); refresh(); } }
   }
   const refreshButton = <button className="btn btn-ghost btn-icon-only btn-small" aria-label="刷新 Plugin 和 Hook" title="刷新 Plugin 和 Hook" disabled={!running || busy || inventories.some((query) => query.isFetching)} onClick={refresh}><Icon name="refresh" size={14} /></button>;
@@ -106,10 +129,21 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
       <ErrorBanner error={inventories.find((query) => query.error)?.error ?? (!draft ? error : null)} /><Result value={result} />
       {!running ? <p className="muted">环境未运行</p> : loading ? <Loading /> : !installed.length ? <p className="muted">没有可配置的 Agent</p> : <div className="table-scroll"><table className="table"><thead><tr><th>名称</th><th>Agent</th><th>版本</th><th>状态</th><th aria-label="操作" /></tr></thead><tbody>{rows.flatMap(({ agent, data }) => data.plugins.map((plugin) => <tr key={`${agent}:${plugin.id}`}><td><span className="resource-name">{plugin.name}</span><div className="resource-meta mono">{plugin.source}</div></td><td><span className="badge">{labels[agent]}</span></td><td>{plugin.version ?? '—'}</td><td>{plugin.enabled === undefined ? '启用状态未知' : plugin.enabled ? '启用' : '停用'}</td><td className="table-actions"><button className="btn btn-ghost btn-small config-danger" aria-label={`删除 Plugin ${plugin.name}`} title="从当前环境卸载，不删除配置库来源" disabled={locked} onClick={() => open(agent, { action: 'uninstall', target: plugin.id, confirmed: true })}><Icon name="trash" size={14} />删除</button></td></tr>))}</tbody></table>{rows.length && !rows.some(({ data }) => data.plugins.length) ? <EmptyState icon="layers"><strong>暂无已安装 Plugin</strong></EmptyState> : null}</div>}
     </section>
-    <section className="card stack"><div className="section-head"><h3>Hook</h3>{refreshButton}</div>{!running ? <p className="muted">环境未运行</p> : loading ? <Loading /> : <><ErrorBanner error={inventories.find((query) => query.error)?.error} /><div className="table-scroll"><table className="table"><thead><tr><th>Plugin / 事件</th><th>Agent</th><th>信任 / 启用</th><th aria-label="操作" /></tr></thead><tbody>{rows.flatMap(({ agent, data }) => data.hooks.map((hook) => <tr key={`${agent}:${hook.key}`}><td><span className="resource-name">{hook.pluginId}</span><div className="resource-meta" title={hook.eventName === 'dynamic' ? '仅发现扩展入口；未执行插件，不能确认 Hook 是否注册或执行。' : undefined}>{hook.eventName === 'dynamic' ? '已发现扩展入口 · Hook 事件未确认' : hook.eventName}</div><div className="resource-id mono">{hook.sourcePath}</div></td><td><span className="badge">{labels[agent]}</span></td><td>{agent === 'omp' ? '不支持逐 Hook 信任开关' : hook.trustStatus}<div className="muted">{hook.enabled === undefined ? '启用状态未知' : hook.enabled ? '启用' : '停用'}</div></td><td className="table-actions">{agent === 'codex' ? <ToggleSwitch label="信任" checked={hook.trustStatus === 'trusted'} disabled={locked || !hook.currentHash || !['trusted', 'untrusted', 'modified'].includes(hook.trustStatus)} onCheckedChange={(checked) => { if (checked) void inspect(agent, hook); else open(agent, { action: 'untrust', key: hook.key, currentHash: hook.currentHash, confirmed: true }); }} /> : null}</td></tr>))}</tbody></table></div>{rows.map(({ agent, data }) => <div key={agent}>{data.hookDiscovery === 'unknown' ? <span className="muted">{labels[agent]} · Hook 清单未知{data.reason ? ` · ${data.reason}` : ''}</span> : !data.hooks.length ? <span className="muted">{labels[agent]} · 暂无 Hook</span> : null}</div>)}</>}
+    <section className="card stack"><div className="section-head"><h3>Hook</h3>{refreshButton}</div>{!running ? <p className="muted">环境未运行</p> : loading ? <Loading /> : <><ErrorBanner error={inventories.find((query) => query.error)?.error} /><div className="table-scroll"><table className="table"><thead><tr><th>Plugin</th><th>Agent</th><th>Hook</th></tr></thead><tbody>{hookGroups.map((group) => <tr key={`${group.agent}:${group.pluginId}`}><td><button className="config-name" onClick={() => { setError(null); setResult(null); setHookPlugin({ agent: group.agent, pluginId: group.pluginId }); }}><span className="resource-name">{group.name}</span>{group.name !== group.pluginId ? <span className="resource-meta">{group.pluginId}</span> : null}</button></td><td><span className="badge">{labels[group.agent]}</span></td><td>{group.hooks.length} {group.agent === 'omp' ? '个入口' : '个 Hook'}</td></tr>)}</tbody></table></div>{rows.map(({ agent, data }) => <div key={agent}>{data.hookDiscovery === 'unknown' ? <span className="muted">{labels[agent]} · Hook 清单未知{data.reason ? ` · ${data.reason}` : ''}</span> : !data.hooks.length ? <span className="muted">{labels[agent]} · 暂无 Hook</span> : null}</div>)}</>}
     </section>
+    {selectedHooks && !draft ? <Dialog title={`${selectedHooks.name} · Hook`} onDismiss={() => { if (!writing.current) { setHookPlugin(null); setResult(null); setError(null); } }} dismissDisabled={busy} wide><div className="stack">
+      <div className="row"><span className="badge">{labels[selectedHooks.agent]}</span><span className="muted">{selectedHooks.pluginId}{selectedHooks.agent === 'omp' ? ' · Hook 入口 · 注册 / 执行未知' : ''}</span></div>
+      {[...events].map(([event, handlers]) => <section className="stack" key={event}><h4>{event === 'entry' ? 'Hook 入口' : event}</h4>{handlers.map((hook) => {
+        const managed = hook.isManaged || hook.trustStatus === 'managed';
+        return <div className="stack" key={hook.key}>
+          <div className="section-head"><code>{hook.command ?? hook.sourcePath}</code>{selectedHooks.agent === 'codex' ? <ToggleSwitch label="启用" checked={!!managed || (hook.enabled === true && hook.trustStatus === 'trusted')} disabled={locked || !!managed || hook.trustStatus !== 'trusted' || hook.enabled === undefined || !hook.currentHash} onCheckedChange={(checked) => { void apply({ agent: selectedHooks.agent, request: { action: checked ? 'enable' : 'disable', key: hook.key, currentHash: hook.currentHash, confirmed: true } }); }} /> : null}</div>
+          {selectedHooks.agent === 'codex' ? <div className="row"><span className="muted">{managed ? '受管理 · 只读' : hook.trustStatus === 'trusted' ? '已信任' : hook.trustStatus === 'modified' ? '内容已变化' : hook.trustStatus === 'untrusted' ? '待审阅' : hook.trustStatus}</span>{!managed && ['untrusted', 'modified'].includes(hook.trustStatus) ? <button className="btn btn-small" disabled={locked || !hook.currentHash} onClick={() => void inspect(selectedHooks.agent, hook)}>审阅并信任</button> : !managed && hook.trustStatus === 'trusted' ? <button className="btn btn-ghost btn-small" disabled={locked || !hook.currentHash} onClick={() => open(selectedHooks.agent, { action: 'untrust', key: hook.key, currentHash: hook.currentHash, confirmed: true })}>撤销信任</button> : null}</div> : null}
+        </div>;
+      })}</section>)}
+      <ErrorBanner error={error} /><Result value={result} />
+    </div></Dialog> : null}
     {choosing ? <Dialog title="选择 Plugin" onDismiss={() => setChoosing(false)}><div className="stack"><label className="search-field"><Icon name="search" size={15} /><input aria-label="搜索库中 Plugin" placeholder="搜索名称或 ID" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label><ErrorBanner error={libraries.find((query) => query.error)?.error} />{libraries.some((query) => query.isPending) ? <Loading /> : <div className="selection-list">{libraries.flatMap((query) => query.data?.items ?? []).flatMap((source) => source.plugins.filter((plugin) => `${plugin.name} ${plugin.id}`.toLowerCase().includes(keyword.trim().toLowerCase())).map((plugin) => <button key={`${source.id}:${plugin.id}`} className="selection-option" onClick={() => { setApplying({ source, plugin }); setChoosing(false); }}><span className="selection-copy"><span className="resource-name">{plugin.name}</span><span className="resource-meta">{labels[source.agent]} · {source.name}</span></span><span className="btn btn-primary btn-small">选择</span></button>))}</div>}{libraries.every((query) => query.isSuccess && !query.data.items.some((source) => source.plugins.length)) ? <p className="muted">暂无 Plugin</p> : null}<div className="dialog-actions"><button className="btn" onClick={() => setChoosing(false)}>取消</button></div></div></Dialog> : null}
     {applying ? <PluginApplyDialog source={applying.source} plugin={applying.plugin} worker={id} onClose={() => setApplying(null)} onApplied={refresh} onSuccess={() => setApplied(true)} /> : null}
-    {draft ? <Dialog title={draft.request.action === 'uninstall' ? '卸载 Plugin' : draft.request.action === 'trust' ? '审阅并信任 Hook' : '撤销 Hook 信任'} onDismiss={dismiss} dismissDisabled={busy} wide={draft.request.action === 'trust'}><div className="stack"><span>{labels[draft.agent]} · {id}</span><dl className="plugin-facts"><dt>原生目标</dt><dd className="mono">{draft.request.target ?? draft.request.key}</dd>{draft.request.currentHash ? <><dt>currentHash</dt><dd className="mono">{draft.request.currentHash}</dd></> : null}</dl>{draft.request.action === 'trust' ? reviewing ? <Loading /> : review ? <><dl className="plugin-facts"><dt>Plugin</dt><dd>{review.pluginId}</dd><dt>来源</dt><dd className="mono">{review.sourcePath}</dd><dt>命令</dt><dd className="mono">{review.command ?? '—'}</dd><dt>源内容</dt><dd>{review.contentComplete ? '完整' : '不完整'}</dd><dt>执行权限</dt><dd>Worker 用户权限 · 非沙箱 · 非平台安全认证</dd><dt>指纹范围</dt><dd>原生 key / currentHash；不保证覆盖运行时产物</dd></dl>{review.files.map((file, index) => <details key={`${file.path}:${index}`} open><summary className="mono">{file.path}</summary><pre className="plugin-source mono">{file.content}</pre></details>)}</> : null : <p>确认{draft.request.action === 'uninstall' ? '原生卸载此 Plugin' : '撤销此 Hook 的原生信任'}？新会话生效。</p>}<ErrorBanner error={error} /><div className="dialog-actions"><button className="btn" disabled={busy} onClick={dismiss}>取消</button><button className={draft.request.action === 'trust' ? 'btn btn-primary' : 'btn btn-danger'} disabled={locked || (draft.request.action === 'trust' && !review)} onClick={() => void apply()}>{busy ? '处理中…' : draft.request.action === 'trust' ? '确认信任' : '确认'}</button></div></div></Dialog> : null}
+    {draft ? <Dialog title={draft.request.action === 'uninstall' ? '卸载 Plugin' : draft.request.action === 'trust' ? '审阅并信任 Hook' : '撤销 Hook 信任'} onDismiss={dismiss} dismissDisabled={busy} wide={draft.request.action === 'trust'}><div className="stack"><span className="badge">{labels[draft.agent]}</span>{draft.request.target ? <span>{draft.request.target}</span> : null}{draft.request.action === 'trust' ? reviewing ? <Loading /> : review ? <><dl className="plugin-facts"><dt>Plugin</dt><dd>{review.pluginId}</dd><dt>来源</dt><dd className="mono">{review.sourcePath}</dd><dt>命令</dt><dd className="mono">{review.command ?? '—'}</dd><dt>源内容</dt><dd>{review.contentComplete ? '完整' : '不完整'}</dd><dt>执行权限</dt><dd>Worker 用户权限 · 非沙箱 · 非平台安全认证</dd><dt>指纹范围</dt><dd>原生 key / currentHash；不保证覆盖运行时产物</dd></dl>{review.files.map((file, index) => <details key={`${file.path}:${index}`} open><summary className="mono">{file.path}</summary><pre className="plugin-source mono">{file.content}</pre></details>)}</> : null : <p>确认{draft.request.action === 'uninstall' ? '原生卸载此 Plugin' : '撤销此 Hook 的原生信任'}？新会话生效。</p>}<ErrorBanner error={error} /><Result value={result} /><div className="dialog-actions"><button className="btn" disabled={busy} onClick={dismiss}>{result ? '关闭' : '取消'}</button><button className={draft.request.action === 'trust' ? 'btn btn-primary' : 'btn btn-danger'} disabled={locked || !!result || (draft.request.action === 'trust' && !review)} onClick={() => void apply()}>{busy ? '处理中…' : draft.request.action === 'trust' ? '确认信任' : '确认'}</button></div></div></Dialog> : null}
   </>;
 }

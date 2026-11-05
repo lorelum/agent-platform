@@ -2913,9 +2913,9 @@ components:
       type: object
       additionalProperties: false
       required: [action, confirmed]
-      description: Trust/untrust are Codex-only and require key/currentHash without target. Other actions require target without key/currentHash. All except source-add require confirmed=true; source-add never installs.
+      description: Hook trust/untrust/enable/disable are Codex-only and require exact key/currentHash without target. Enabling requires native trusted status; disabling preserves trust. Managed hooks are read-only. Other actions require target without key/currentHash. All except source-add require confirmed=true; source-add never installs.
       properties:
-        action: { type: string, enum: [source-add, source-remove, install, uninstall, trust, untrust] }
+        action: { type: string, enum: [source-add, source-remove, install, uninstall, trust, untrust, enable, disable] }
         target: { type: string, minLength: 1, maxLength: 4096, pattern: '^[^\x00\r\n]+$' }
         key: { type: string, minLength: 1, maxLength: 4096, pattern: '^[^\x00\r\n]+$' }
         currentHash: { type: string, minLength: 1, maxLength: 4096, pattern: '^[^\x00\r\n]+$' }
@@ -2927,7 +2927,7 @@ components:
         - properties: { action: { enum: [source-remove, install, uninstall] }, confirmed: { const: true } }
           required: [target]
           not: { anyOf: [ { required: [key] }, { required: [currentHash] } ] }
-        - properties: { action: { enum: [trust, untrust] }, confirmed: { const: true } }
+        - properties: { action: { enum: [trust, untrust, enable, disable] }, confirmed: { const: true } }
           required: [key, currentHash]
           not: { required: [target] }
     NativePluginResult:
@@ -2975,6 +2975,8 @@ components:
         currentHash: { type: string }
         trustStatus: { type: string }
         enabled: { type: boolean }
+        isManaged: { type: boolean }
+        displayOrder: { type: integer }
         registration: { type: string, const: unknown }
         execution: { type: string, const: unknown }
     NativePluginInventory:

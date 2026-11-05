@@ -117,7 +117,7 @@ try {
         await write(p + '/hooks/hooks.json', { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo CODEX_PLUGIN >> /workspace/codex-events' }] }] } });
         await write(root + '/.agents/plugins/marketplace.json', { name: 'codex353', plugins: [{ name: 'probe', source: { source: 'local', path: './plugins/probe' }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' }] });
       } else {
-        await write(p + '/package.json', { name: 'omp353-probe', version: '1.0.0', type: 'module', omp: { extensions: ['./index.ts'] } });
+        await write(p + '/package.json', { name: 'omp353-probe', version: '1.0.0', type: 'module', omp: { extensions: ['./index.ts'], hooks: ['./index.ts'] } });
         await write(p + '/index.ts', `import {appendFileSync} from 'node:fs';export default api=>{appendFileSync('/workspace/omp-registration-events',JSON.stringify({kind:'factory',pid:process.pid})+'\\n');api.on('session_start',event=>{appendFileSync('/workspace/omp-events','OMP_PLUGIN\\n');appendFileSync('/workspace/omp-registration-events',JSON.stringify({kind:'session_start',pid:process.pid,event})+'\\n')})}`);
         await write(root + '/.claude-plugin/marketplace.json', { name: 'omp353', owner: { name: 'Native fixture' }, plugins: [{ name: 'probe', source: './plugins/probe' }] });
       }
@@ -128,6 +128,15 @@ try {
       await apply(a, 'install', `probe@${a}353`, { marketplace: `https://github.com/ap353-fixture/${a}-market`, marketplaceName: `${a}353` });
       const conflict = await rpc('plugins/apply', { agent: a, action: 'install', target: `probe@${a}353`, marketplace: '/workspace', marketplaceName: `${a}353`, confirmed: true });
       assert.equal(conflict.status, 'failed'); assert.equal(conflict.reason, 'native-plugin-source-conflict');
+      if (a === 'omp') {
+        const installed = (await rpc('plugins/list', { agent: a })).plugins[0];
+        const manifestPath = installed.path + '/package.json';
+        const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+        await write(manifestPath, { ...manifest, omp: { extensions: ['./index.ts'] } });
+        assert.equal((await rpc('plugins/list', { agent: a })).hooks.length, 0, 'ordinary extension reported as Hook');
+        await write(manifestPath, manifest);
+        assert.equal((await rpc('plugins/list', { agent: a })).hooks.length, 1, 'declared Hook entry missing');
+      }
     }
     console.log('PASS explicit library-style native source registration + installation; conflicting source rejected');
     const before = await rpc('plugins/list', { agent: 'codex' }); assert.equal(before.hooks.length, 1, JSON.stringify(before));

@@ -183,7 +183,7 @@ Skills 与用户指令的正式提交共用实例资源操作锁，受理前最�
 
 worker 安装清单、卸载和 Hook 审阅仍使用 GET/POST `/v1/containers/{id}/plugins/{agent}` 与 POST `/review`；固定 IPC 为 `plugins/list`、`plugins/apply`、`plugins/review`，不暴露任意命令或原生 RPC。附带 Skill/MCP/Hook 由原生发现和加载，不复制成平台独立资源。
 
-Codex 使用原生 marketplace/plugin CLI 和 app-server `hooks/list`、`config/read`、`config/batchWrite`；按原生 key/currentHash 审阅并在提交时重验。查看和取消零写入，撤销仅删除该 Hook 的 `trusted_hash`，保留其他原生状态。源码读取有界且 best-effort；原生排除的 `.venv`、缓存等运行产物不纳入平台新指纹。OMP 使用原生 plugin manager/discovery，动态入口仅为发现事实，不 import 插件来推测注册，逐事件注册/执行保持 `unknown`，无逐 Hook 信任开关。安装与信任弹窗列出第三方代码、worker 用户权限和新会话边界；确认按钮才执行写入。
+Codex 使用原生 marketplace/plugin CLI 和 app-server `hooks/list`、`config/read`、`config/batchWrite`；按原生 key/currentHash 审阅并在提交时重验。`enable` / `disable` 独立修改该 Hook 的原生 `enabled`，保留 `trusted_hash`；启用要求原生 `trusted`，受管理项不可写。信任只更新精确原生 hash，撤销只删除该 Hook 的 `trusted_hash`，保留其他状态；写入继续带用户层 `expectedVersion` 与 `reloadUserConfig`。查看和取消零写入，源码读取有界且 best-effort；原生排除的 `.venv`、缓存等运行产物不纳入平台新指纹。Hook 卡片按 Agent/完整 pluginId 聚合、按 key 去重，详情按原生事件和 displayOrder 展示各 handler。OMP 仅使用原生 `getAllPluginHookPaths` 与 Hook capability 发现声明或 conventional Hook 入口；普通 extension 不算 Hook，不 import 插件推测动态事件，注册/执行保持 `unknown`，不提供逐 Hook 信任或启停开关。安装与信任弹窗保留第三方代码、worker 用户权限和新会话边界。
 
 普通状态：Codex registry/cache、用户配置和原生信任复用 `codex-home`；临时 MCP config 链接经既有 Secret 过滤投影保存普通基底。OMP 的 Plugin 和 marketplace 元数据复用 `omp-state`，`XDG_DATA_HOME=/run/omp-data` 仅将数据库、会话、附件、普通目录和 Plugin 逐项映射到角色卷；marketplace 原生原子写入临时副本，ACK 后保存角色卷。不整体持久化 `.omp`，不新增卷，不将模型、身份或平台 MCP Secret 写入普通基底。手工装在其他临时路径的依赖不承诺恢复；本地 Plugin 来源必须位于既有持久角色。凭据 URL、命令、flags 和嵌套 npm URL 不作为安装入口，私有 Git 沿用现有凭据边界。
 
