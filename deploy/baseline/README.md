@@ -53,4 +53,4 @@ CP 使用 replicas=1、Recreate、in-cluster ServiceAccount 和 `/data` PVC，�
 - Paseo hostname 首启固化，普通 reconcile 不重写用户配置。复制普通状态不能替代身份/配对迁移；身份 Secret 缺失、冲突或非法时停止，不生成新身份兜底。
 - GitHub 网页授权、Secret 唯一持久化、存量迁移及无损回退限制见[GitHub 运维](../../docs/operations/ops-runbook.md#github-网页授权与-worker-供给)。
 
-版本与 digest 以 Dockerfile、各 `worker-package.json`/lock 和成功发布 artifact 为准，不在本页重复维护版本表。本地组合冒烟不能替代生产配对、实际仓库权限、模型推理或集群恢复验收。
+版本与 digest 以 Dockerfile、各镜像目录的 `package.json`/lock 和成功发布 artifact 为准，不在本页重复维护版本表。本地组合冒烟不能替代生产配对、实际仓库权限、模型推理或集群恢复验收。

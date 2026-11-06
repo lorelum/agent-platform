@@ -56,8 +56,8 @@ for filename, roots in inputs.items():
         for source in sources:
             if not source.startswith(roots):
                 raise SystemExit(f"{filename}: COPY {source} is outside its CI input filters {roots}")
-base = json.loads(Path("workers/resident/worker-package-lock.json").read_text())
-assets = json.loads(Path("agents/codex/resident/worker-package-lock.json").read_text())
+base = json.loads(Path("workers/resident/package-lock.json").read_text())
+assets = json.loads(Path("agents/codex/resident/package-lock.json").read_text())
 if any(name.startswith("node_modules/@openai/codex") for name in base["packages"]):
     raise SystemExit("resident-worker must not install Codex")
 if any(name.startswith("node_modules/@getpaseo/") for name in assets["packages"]):

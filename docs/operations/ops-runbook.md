@@ -4,13 +4,13 @@
 
 ## 依赖与镜像漏洞
 
-Dependabot 的 dependency graph、alerts 和 security updates 应保持启用；版本更新配置见 `.github/dependabot.yml`，npm 安全更新按目录分组以减少重复 PR。安全更新需检查 PR 和 CI，禁止自动合并。Pi 镜像冒烟将实际 CLI 版本与 `agents/pi/execution/package-lock.json` 比较，并执行工具调用及会话恢复；更新锁文件后无需另改冒烟版本，但行为不兼容仍须修复。无法自动修复的告警由维护者跟进。
+Dependabot 的 dependency graph、alerts 和 security updates 应保持启用；版本更新配置见 `.github/dependabot.yml`，npm 安全更新按目录分组以减少重复 PR。常驻基座、Codex 和 OMP 资产也使用标准 npm 清单和锁文件，供 Dependabot 和 Trivy 识别。安全更新需检查 PR 和 CI，禁止自动合并。Pi 镜像冒烟将实际 CLI 版本与 `agents/pi/execution/package-lock.json` 比较，并执行工具调用及会话恢复；更新锁文件后无需另改冒烟版本，但行为不兼容仍须修复。无法自动修复的告警由维护者跟进。
 
 Pi 的 musl 负向冒烟默认从 `mirror.gcr.io` 拉取固定 digest；镜像源不可用时可通过 `MUSL_IMAGE` 指定同一 digest 的可达镜像源，不能跳过该检查。PR 的常驻组合和身份镜像冒烟并行执行，任一失败均阻止 CI 通过。
 
 CI 先判定变更输入：纯前端或 Pi 更新不执行无关 Go build/vet/race 与 TS runtime 测试；Go 或未知输入仍跑全量，Go 测试所需 TS dist 与测试同步执行。前端和 HTTP 契约变更执行前端契约生成、漂移检查及测试。tag/手动入口没有路径过滤结果时不跳过 Go 检查。
 
-main 仅在常驻三镜像全部按 digest 复用直接前驱、且该前驱 main CI 已成功时继承组合验收；任一镜像重建、缺少成功记录或 API 查询失败都执行完整冒烟。冒烟脚本/输入变化由既有镜像输入过滤触发重建；tag 发布仍完整验收。不新增跨运行的缓存状态或人工跳过开关。
+main 可按 digest 复用直接前驱的不变镜像，但每次发布仍对实际发布的常驻组合执行完整冒烟；成功 CI 记录不能证明可变标签当前指向的 digest 已验收。tag 发布仍完整验收。
 
 CI 的 Trivy 日志报告源码（含 npm 开发依赖）和 PR 实际构建或复用的镜像中的 HIGH/CRITICAL；漏洞本身暂不阻断 CI，扫描工具或镜像读取失败则使步骤失败。每周 `Security rescan` 扫描当前源码及最近成功的 main 发布对应的六个镜像 digest，可通过 Actions 手动触发。维护者每周检查运行日志和失败通知，对新增高危问题确认可利用性、修复版本并建立跟踪；例外需记录原因、负责人和复查日期。
 

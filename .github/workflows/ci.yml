@@ -471,7 +471,6 @@ jobs:
 
     permissions:
       contents: read
-      actions: read
       packages: write
 
     steps:
@@ -512,7 +511,6 @@ jobs:
       - name: Select main image builds and sources
         id: images
         env:
-          GH_TOKEN: ${{ github.token }}
           CONTROL_PLANE_CHANGED: ${{ needs.verify.outputs.control-plane }}
           RESIDENT_CHANGED: ${{ needs.verify.outputs.resident-worker }}
           CODEX_CHANGED: ${{ needs.verify.outputs.codex-assets }}
@@ -645,7 +643,6 @@ jobs:
             "${{ steps.images.outputs.source-pi-runtime }}"
 
       - name: Smoke published resident composition
-        if: steps.images.outputs.resident-smoke != 'false'
         timeout-minutes: 10
         run: |
           docker pull "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${SHORT_SHA}"
