@@ -78,45 +78,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Install Trivy
-        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
-        with:
-          version: v0.76.2
-
-      - name: Scan source dependencies
-        run: trivy fs --scanners vuln --include-dev-deps --severity HIGH,CRITICAL --exit-code 0 .
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: ${{ runner.environment != 'self-hosted' }}
-
-      - name: Go build
-        run: go build ./...
-
-      - name: Go vet
-        run: go vet ./...
-
-      - name: k8s import boundary
-        # issue #81：internal/adapters/kubernetes 是唯一 k8s.io/* import 点（含测试文件）；
-        # 上层（http/lifecycle/session/storage/cmd）只见项目自有窄接口
-        run: bash scripts/check-k8s-imports.sh
-
-      - name: image input boundary
-        # 镜像过滤器完备性（#296）：两个 Go 镜像用排除项收窄重建范围，
-        # 本检查保证排除项与二进制真实依赖一致，漏配时 fail-closed
-        run: bash scripts/check-image-inputs.sh
-
-      # worker manifests regen gate 已随供给面退役移除（#110：gen-workers.sh 与
-      # codex-worker manifests 删除；#95-#98 对策完成历史使命）
-
-      # agent-runtime TS 会话面（独立 npm 包）
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
       - name: Path filter
         if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         uses: dorny/paths-filter@v4
@@ -180,8 +141,60 @@ jobs:
             pi-runtime:
               - .github/workflows/ci.yml
               - agents/pi/execution/**
+            # 排除已确认不参与 Go 构建/测试的独立目录；未知输入仍跑全量。
+            go:
+              - '**'
+              - '!web/**'
+              - '!agents/pi/execution/**'
+              - '!docs/**'
+              - '!**/*.md'
+            web:
+              - web/**
+              - contracts/http/**
+              - .github/workflows/**
 
-      # 只在 Pi 运行时相关改动时跑，不拖累其它 PR 的 verify；真 Pi 1.1.0 对模拟模型端点
+      - name: Install Trivy
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.76.2
+
+      - name: Scan source dependencies
+        run: trivy fs --scanners vuln --include-dev-deps --severity HIGH,CRITICAL --exit-code 0 .
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: ${{ runner.environment != 'self-hosted' }}
+
+      - name: Go build
+        if: steps.filter.outputs.go != 'false'
+        run: go build ./...
+
+      - name: Go vet
+        if: steps.filter.outputs.go != 'false'
+        run: go vet ./...
+
+      - name: k8s import boundary
+        # issue #81：internal/adapters/kubernetes 是唯一 k8s.io/* import 点（含测试文件）；
+        # 上层（http/lifecycle/session/storage/cmd）只见项目自有窄接口
+        run: bash scripts/check-k8s-imports.sh
+
+      - name: image input boundary
+        # 镜像过滤器完备性（#296）：两个 Go 镜像用排除项收窄重建范围，
+        # 本检查保证排除项与二进制真实依赖一致，漏配时 fail-closed
+        run: bash scripts/check-image-inputs.sh
+
+      # worker manifests regen gate 已随供给面退役移除（#110：gen-workers.sh 与
+      # codex-worker manifests 删除；#95-#98 对策完成历史使命）
+
+      # agent-runtime TS 会话面（独立 npm 包）
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # Pi 包更新只验证 Pi，不连带执行无关 Go/前端测试。
       - name: Pi runtime wrapper tests
         if: steps.filter.outputs.pi-runtime == 'true'
         working-directory: agents/pi/execution
@@ -190,7 +203,7 @@ jobs:
           npm test
 
       - name: Regenerate web API types
-        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        if: (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && steps.filter.outputs.web != 'false'
         # 唯一 gen:api 目标（#183 移除了 agent-runtime 侧零使用目标：
         # src/generated/api.ts 全量代码零 import，纯流程税）
         working-directory: web
@@ -199,7 +212,7 @@ jobs:
           npm run gen:api
 
       - name: Check for drift (generated vs committed)
-        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        if: (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && steps.filter.outputs.web != 'false'
         # 三道检查原样搬家（#61 / review F1）：合并 job 只换容器，不改判定
         run: |
           # 三道检查，各拦一类绕过（#61 / review F1）：
@@ -212,13 +225,14 @@ jobs:
           git diff --exit-code -- web/src/api
 
       - name: Web tests and build
-        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        if: (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && steps.filter.outputs.web != 'false'
         working-directory: web
         run: |
           npm test
           npm run build
 
       - name: Build and test TS runtime
+        if: steps.filter.outputs.go != 'false'
         # 测试文件清单的唯一真源是 workers/ops-runtime/package.json 的 test 脚本（#148）：
         # 原先此处硬编码 3 个文件、package.json 列 4 个，仓库实有 5 个
         # → src/handlers/threads.test.ts 与 src/codex/reconcile.test.ts 从未在 CI 运行过
@@ -229,6 +243,7 @@ jobs:
 
       # npm test builds dist once; Go's real subprocess tests must consume it.
       - name: Go test (race)
+        if: steps.filter.outputs.go != 'false'
         # -race 在 Linux runner 原生可用（Windows 本地无法加载 race runtime）；
         # gateway store/controller 的单写者/atomic 并发模型靠它常驻证明
         run: |
@@ -456,6 +471,7 @@ jobs:
 
     permissions:
       contents: read
+      actions: read
       packages: write
 
     steps:
@@ -496,6 +512,7 @@ jobs:
       - name: Select main image builds and sources
         id: images
         env:
+          GH_TOKEN: ${{ github.token }}
           CONTROL_PLANE_CHANGED: ${{ needs.verify.outputs.control-plane }}
           RESIDENT_CHANGED: ${{ needs.verify.outputs.resident-worker }}
           CODEX_CHANGED: ${{ needs.verify.outputs.codex-assets }}
@@ -628,6 +645,7 @@ jobs:
             "${{ steps.images.outputs.source-pi-runtime }}"
 
       - name: Smoke published resident composition
+        if: steps.images.outputs.resident-smoke != 'false'
         timeout-minutes: 10
         run: |
           docker pull "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${SHORT_SHA}"
