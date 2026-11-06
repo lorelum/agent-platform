@@ -93,7 +93,7 @@ export interface paths {
         /** @description Read user-scope native inventory for the selected installed agent on a running worker. Does not execute extensions. */
         get: operations["listNativePlugins"];
         put?: never;
-        /** @description Single native mutation, serialized with MCP. Never retried or replayed. An uncertain dispatched outcome returns status unknown. Adoption occurs in new sessions. */
+        /** @description Uninstall or Codex Hook mutation only, serialized with MCP. Installation uses saved-source/entry install. Never retried or replayed; uncertain dispatched outcomes return unknown. Adoption occurs in new sessions. */
         post: operations["applyNativePlugin"];
         delete?: never;
         options?: never;
@@ -1392,22 +1392,18 @@ export interface components {
             updatedAt: string;
             plugins: components["schemas"]["PluginEntry"][];
         };
-        /** @description Hook trust/untrust/enable/disable are Codex-only and require exact key/currentHash without target. Enabling requires native trusted status; disabling preserves trust. Managed hooks are read-only. Other actions require target without key/currentHash. All except source-add require confirmed=true; source-add never installs. */
+        /** @description Worker mutations only uninstall plugins or change Codex Hook trust/enabled state. Installation requires the separate saved-source/entry endpoint. Hook operations require exact key/currentHash without target; enabling requires native trusted status, disabling preserves trust, managed hooks are read-only. All operations require confirmed=true. */
         NativePluginRequest: {
             /** @enum {string} */
-            action: "source-add" | "source-remove" | "install" | "uninstall" | "trust" | "untrust" | "enable" | "disable";
+            action: "uninstall" | "trust" | "untrust" | "enable" | "disable";
             target?: string;
             key?: string;
             currentHash?: string;
-            confirmed: boolean;
+            /** @constant */
+            confirmed: true;
         } & ({
             /** @constant */
-            action?: "source-add";
-        } | {
-            /** @enum {unknown} */
-            action?: "source-remove" | "install" | "uninstall";
-            /** @constant */
-            confirmed?: true;
+            action?: "uninstall";
         } | {
             /** @enum {unknown} */
             action?: "trust" | "untrust" | "enable" | "disable";

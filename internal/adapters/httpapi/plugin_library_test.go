@@ -35,4 +35,10 @@ func TestPluginLibraryHTTPWithoutWorker(t *testing.T) {
 	if r := doReq(t, server.Handler(), "DELETE", "/v1/plugin-sources/"+source.ID+"?revision=2", token); r.Code != 204 {
 		t.Fatalf("source deletion without worker: %d %s", r.Code, r.Body.String())
 	}
+	for _, action := range []string{"source-add", "source-remove", "install"} {
+		r := doBodyReq(t, server.Handler(), "POST", "/v1/containers/absent/plugins/codex", token, `{"action":"`+action+`","target":"probe@native","confirmed":true}`)
+		if r.Code < 400 || r.Code >= 500 {
+			t.Fatalf("retired %s accepted or reached worker: %d %s", action, r.Code, r.Body.String())
+		}
+	}
 }

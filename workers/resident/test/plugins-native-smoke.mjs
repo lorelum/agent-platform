@@ -103,8 +103,8 @@ try {
   for (let i = 0; i < 100; i++) { try { await rpc('ping', {}); client = await connectLocalPaseo(); break; } catch { await delay(300); } }
   assert.ok(client, diagnostics);
   if (!restoring) {
-    const rejected = await rpc('plugins/apply', { agent: 'omp', action: 'install', target: `probe@https://${Date.now()}@example.invalid/plugin.tgz`, confirmed: true });
-    assert.equal(rejected.status, 'failed'); assert.equal(rejected.reason, 'invalid-native-plugin-source');
+    const rejected = await rpc('plugins/apply', { agent: 'omp', action: 'install', target: 'probe@omp353', confirmed: true });
+    assert.equal(rejected.status, 'failed'); assert.equal(rejected.reason, 'invalid-native-plugin-selector');
     await write('/workspace/mcp.cjs', `const readline=require('node:readline'),fs=require('node:fs');readline.createInterface({input:process.stdin}).on('line',l=>{const m=JSON.parse(l);if(m.id===undefined)return;let result=m.method==='initialize'?{protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'plugin-probe',version:'1'}}:m.method==='tools/list'?{tools:[{name:'plugin_probe',description:'Read-only native fixture',inputSchema:{type:'object',properties:{}}}]}:m.method==='tools/call'?{content:[{type:'text',text:'PLUGIN_MCP_CALLED'}]}:{};if(m.method==='tools/call')fs.appendFileSync('/workspace/mcp-calls',m.params.name+'\\n');console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result}));});`);
     await write('/var/lib/worker-content/skills/existing/SKILL.md', '---\nname: existing\ndescription: Preserved shared skill\n---\nShared helper retained.\n');
     await write('/var/lib/worker-content/skills/existing/references/helper.txt', 'SHARED_HELPER_PRESERVED');
@@ -126,7 +126,7 @@ try {
       execFileSync('/usr/bin/git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Controlled native fixture']);
       assert.equal((await rpc('plugins/list', { agent: a })).plugins.length, 0);
       await apply(a, 'install', `probe@${a}353`, { marketplace: `https://github.com/ap353-fixture/${a}-market`, marketplaceName: `${a}353` });
-      const conflict = await rpc('plugins/apply', { agent: a, action: 'install', target: `probe@${a}353`, marketplace: '/workspace', marketplaceName: `${a}353`, confirmed: true });
+      const conflict = await rpc('plugins/apply', { agent: a, action: 'install', target: `probe@${a}353`, marketplace: 'https://github.com/ap353-fixture/other-market', marketplaceName: `${a}353`, confirmed: true });
       assert.equal(conflict.status, 'failed'); assert.equal(conflict.reason, 'native-plugin-source-conflict');
       if (a === 'omp') {
         const installed = (await rpc('plugins/list', { agent: a })).plugins[0];
@@ -142,6 +142,14 @@ try {
     const before = await rpc('plugins/list', { agent: 'codex' }); assert.equal(before.hooks.length, 1, JSON.stringify(before));
     const h = before.hooks[0]; assert.equal(h.trustStatus, 'untrusted');
     const review = await rpc('plugins/review', { agent: 'codex', key: h.key, currentHash: h.currentHash }); assert.ok(review.files.some(f => f.content.includes('CODEX_PLUGIN')));
+    const dependencyRoot = before.plugins[0].path + '/node_modules';
+    await write(dependencyRoot + '/helper/index.js', 'module.exports = "HELPER_REVIEW_OMITTED";');
+    try {
+      const current = (await rpc('plugins/list', { agent: 'codex' })).hooks[0];
+      const omitted = await rpc('plugins/review', { agent: 'codex', key: current.key, currentHash: current.currentHash });
+      assert.equal(omitted.contentComplete, false, 'omitted dependency reported as complete');
+      assert.ok(omitted.files.every(file => !file.path.startsWith('node_modules/')));
+    } finally { await rm(dependencyRoot, { recursive: true, force: true }); }
     assert.equal((await turn('codex')).executions, 0, 'cancel/no trust executed hook');
     await apply('codex', 'trust', undefined, { key: h.key, currentHash: h.currentHash });
     assert.equal((await rpc('plugins/list', { agent: 'codex' })).hooks[0].trustStatus, 'trusted');
@@ -215,14 +223,13 @@ try {
     assert.equal(stale.status, 'failed'); assert.equal(stale.reason, 'native-hook-review-stale');
     assert.equal((await turn('codex')).executions, 0);
     await write(manifestPath, original);
-    await apply('codex', 'install', 'probe@codex353');
+    await apply('codex', 'install', 'probe@codex353', { marketplace: 'https://github.com/ap353-fixture/codex-market', marketplaceName: 'codex353' });
     assert.equal((await turn('codex')).executions, 1, 'repeated native install stacked platform hooks');
     console.log('PASS native source change invalidates trust, excluded dependency does not; stale approval rejected and repeat install does not stack hooks');
     for (const a of ['codex', 'omp']) {
       await apply(a, 'uninstall', `probe@${a}353`);
       assert.equal((await turn(a)).executions, 0);
       assert.equal((await rpc('plugins/list', { agent: a })).hooks.length, 0);
-      await apply(a, 'source-remove', `${a}353`);
     }
     console.log('PASS original role volumes restore accepted plugins without install/replay; uninstall removes new-session hooks');
   }

@@ -84,7 +84,7 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 
 迁移23新增 MCP 脱敏来源和实例接受/操作事实；对应敏感来源与实例快照仍只在 Secret。回退必须同时恢复匹配 DB、Secret、基座和 Agent 资产；不能通过降 schema 或覆盖普通配置把敏感值迁到 PVC。
 
-迁移24仅新增平台 Plugin 来源与条目库，不记录 worker 安装期望态。升级前备份 DB；删除或回退库数据不会卸载已接受的原生插件，worker 卸载仍须单独显式执行。
+迁移24新增平台 Plugin 来源与条目库，不记录 worker 安装期望态；迁移25保留已有来源 ID，并增加 Agent＋规范 URL 唯一约束。新建来源使用新的不透明 ID，删除重建不复用旧身份。升级前备份 DB；删除或回退库数据不会卸载已接受的原生插件，worker 卸载仍须单独显式执行。
 
 迁移 `00010_retire_sessions.sql` 不可逆删除 CP 会话元数据，不触碰原生历史/PVC。升级与配套回退遵循 [运维手册](docs/operations/ops-runbook.md#ipc-v2-与会话退役升级窗口)，不能将旧 CP 直接连接新 schema。
 

@@ -2,8 +2,6 @@ package plugins
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -109,8 +107,11 @@ func (s *Service) AddSource(ctx context.Context, agent, rawURL string) (LibraryS
 	if err != nil {
 		return LibrarySource{}, fmt.Errorf("invalid %s marketplace catalog: %w", agent, err)
 	}
-	sum := sha256.Sum256([]byte(agent + "\x00" + strings.ToLower(repository)))
-	out := LibrarySource{ID: hex.EncodeToString(sum[:16]), Agent: agent, URL: repository, Name: name, Commit: fact.Commit, Revision: 1, UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), Plugins: entries}
+	id, err := skills.NewID("plugin-source-")
+	if err != nil {
+		return LibrarySource{}, err
+	}
+	out := LibrarySource{ID: id, Agent: agent, URL: repository, Name: name, Commit: fact.Commit, Revision: 1, UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), Plugins: entries}
 	if err := s.store.CreatePluginSource(ctx, out); err != nil {
 		return LibrarySource{}, err
 	}
@@ -145,12 +146,16 @@ func (s *Service) Install(ctx context.Context, worker, agent, sourceID, plugin s
 	if err != nil {
 		return Result{}, err
 	}
-	if source.Agent != agent {
+	canonical, err := publicRepository(source.URL)
+	if err != nil || canonical != source.URL || source.Agent != agent || !nativeName(agent, source.Name, true) {
 		return Result{}, invalid()
 	}
 	for _, entry := range source.Plugins {
 		if entry.Name == plugin {
-			return s.Apply(ctx, worker, agent, Request{Action: "install", Target: entry.ID, Confirmed: true, Marketplace: source.URL, MarketplaceName: source.Name})
+			if entry.ID != plugin+"@"+source.Name {
+				return Result{}, invalid()
+			}
+			return s.apply(ctx, worker, agent, Request{Action: "install", Target: entry.ID, Confirmed: true}, source.URL, source.Name)
 		}
 	}
 	return Result{}, apperr.ErrNotFound

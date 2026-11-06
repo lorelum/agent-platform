@@ -143,8 +143,8 @@ async function review(key: unknown, currentHash: unknown) {
   const files: { path: string; content: string }[] = [];
   let contentComplete = true, bytes = 0;
   const visited = new Set<string>();
-  // Best-effort review only. Native currentHash remains the sole trust identity;
-  // native-excluded runtime/dependency products are deliberately not fingerprinted.
+  // Best-effort source display, never an additional fingerprint. Any omitted
+  // content makes the review incomplete; native currentHash alone binds trust.
   async function visit(path: string): Promise<void> {
     if (files.length >= 128 || bytes >= 262144) { contentComplete = false; return; }
     const actual = await realpath(path);
@@ -155,7 +155,7 @@ async function review(key: unknown, currentHash: unknown) {
     const info = await stat(path);
     if (info.isDirectory()) {
       for (const entry of await readdir(path)) {
-        if (['.git', '.venv', '__pycache__', 'node_modules', '.env', '.npmrc', '.netrc'].includes(entry) || /\.(pyc|egg-info)$/.test(entry)) continue;
+        if (['.git', '.venv', '__pycache__', 'node_modules', '.env', '.npmrc', '.netrc'].includes(entry) || /\.(pyc|egg-info)$/.test(entry)) { contentComplete = false; continue; }
         await visit(join(path, entry));
       }
     } else if (info.isFile()) {
@@ -171,23 +171,6 @@ async function review(key: unknown, currentHash: unknown) {
   return { key, currentHash, pluginId, sourcePath, command: typeof hook.command === 'string' ? hook.command : undefined, files, contentComplete };
 }
 
-async function validateSource(value: string, target: Agent): Promise<void> {
-  if (value.startsWith('/')) {
-    if (!await persistent(value)) throw new Error('local-source-not-on-persistent-role');
-    return;
-  }
-  // Native selectors only, never command strings, flags, credential-bearing URLs
-  // or file/tarball schemes. Private Git uses the existing credential boundary.
-  if (/[\s\x00-\x1f;&|`$<>]/.test(value) || value.startsWith('-')) throw new Error('invalid-native-plugin-source');
-  if (/^(git\+)?https?:\/\//.test(value) || value.startsWith('ssh://')) {
-    const url = new URL(value.replace(/^git\+/, ''));
-    if ((url.username && url.username !== 'git') || url.password || url.search) throw new Error('credential-bearing-source-rejected');
-    return;
-  }
-  if (/^git@[A-Za-z0-9.-]+:[A-Za-z0-9_./#@-]+$/.test(value) || /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:[@#][A-Za-z0-9_./-]+)?$/.test(value)) return;
-  if (target === 'omp' && /^(?:(?:npm:)?(?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+(?:@[a-z0-9_.~^*+-]+)?|(?:github|gitlab|bitbucket|codeberg|sourcehut|srht):[A-Za-z0-9_./#@-]+)$/.test(value)) return;
-  throw new Error('invalid-native-plugin-source');
-}
 
 export function registerPluginOperations(server: IpcServer): void {
   server.on('plugins/list', async p => ({ ...await inventory(agent(p.agent)), busy: writerBusy(server) }));
@@ -197,8 +180,8 @@ export function registerPluginOperations(server: IpcServer): void {
   });
   server.on('plugins/apply', async p => withNativeWriter(server, async (): Promise<Result> => {
     const target = agent(p.agent);
-    if (!['source-add', 'source-remove', 'install', 'uninstall', 'trust', 'untrust', 'enable', 'disable'].includes(text(p.action))) throw new Error('invalid-plugin-action');
-    if (p.action !== 'source-add' && p.confirmed !== true) throw new Error('native-plugin-confirmation-required');
+    if (!['install', 'uninstall', 'trust', 'untrust', 'enable', 'disable'].includes(text(p.action))) throw new Error('invalid-plugin-action');
+    if (p.confirmed !== true) throw new Error('native-plugin-confirmation-required');
     let ack = false, dispatched = false;
     try {
       if (!await persistent(target === 'codex' ? codexHome : '/var/lib/omp-state')) throw new Error('native-state-role-unavailable');
@@ -227,24 +210,15 @@ export function registerPluginOperations(server: IpcServer): void {
         const value = text(p.target);
         if (!value || value.length > 2048 || value.startsWith('-') || /[\x00-\x1f]/.test(value)) throw new Error('invalid-plugin-target');
         let args: string[];
-        if (p.action === 'source-add') { await validateSource(value, target); args = ['plugin', 'marketplace', 'add', value]; }
-        else if (p.action === 'source-remove') {
-          if (!(await inventory(target)).sources.some(s => s.name === value)) throw new Error('native-plugin-source-not-found');
-          args = ['plugin', 'marketplace', 'remove', value];
-        } else if (p.action === 'install') {
-          if (target === 'codex') {
-            if (!/^[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+$/.test(value)) throw new Error('invalid-native-plugin-selector');
-          } else await validateSource(value, target);
-          if (p.marketplace !== undefined || p.marketplaceName !== undefined) {
-            if (typeof p.marketplace !== 'string' || typeof p.marketplaceName !== 'string' || p.marketplace.length > 2048 || !/^[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+$/.test(value) || !value.endsWith('@' + p.marketplaceName)) throw new Error('invalid-native-plugin-selector');
-            await validateSource(p.marketplace, target);
-            const registered = (await inventory(target)).sources.find(s => s.name === p.marketplaceName);
-            const canonical = (input: string) => input.replace(/^(?:https:\/\/github\.com\/|github:)/, '').replace(/\.git\/?$/, '').replace(/\/$/, '');
-            if (registered && canonical(registered.source) !== canonical(p.marketplace)) throw new Error('native-plugin-source-conflict');
-            if (!registered) {
-              dispatched = true;
-              await run(binaries[target], ['plugin', 'marketplace', 'add', p.marketplace]);
-            }
+        if (p.action === 'install') {
+          if (typeof p.marketplace !== 'string' || typeof p.marketplaceName !== 'string' || !/^[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+$/.test(value) || !value.endsWith('@' + p.marketplaceName)) throw new Error('invalid-native-plugin-selector');
+          if (p.marketplace.length > 2048 || !/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(p.marketplace) || p.marketplace.includes('..')) throw new Error('invalid-native-plugin-source');
+          const registered = (await inventory(target)).sources.find(s => s.name === p.marketplaceName);
+          const canonical = (input: string) => input.replace(/^(?:https:\/\/github\.com\/|github:)/, '').replace(/\.git\/?$/, '').replace(/\/$/, '');
+          if (registered && canonical(registered.source) !== canonical(p.marketplace)) throw new Error('native-plugin-source-conflict');
+          if (!registered) {
+            dispatched = true;
+            await run(binaries[target], ['plugin', 'marketplace', 'add', p.marketplace]);
           }
           args = ['plugin', target === 'codex' ? 'add' : 'install', value];
           if (target === 'omp') args.push('--scope', 'user');
@@ -259,7 +233,7 @@ export function registerPluginOperations(server: IpcServer): void {
       await run('/usr/local/bin/mcp-config', ['--persist', target]);
       return { status: 'completed', native: 'succeeded', persistence: 'succeeded', effect: 'new-session' };
     } catch (error) {
-      const safeReasons = ['native-state-role-unavailable', 'invalid-native-plugin-source', 'invalid-native-plugin-selector', 'invalid-plugin-target', 'native-plugin-source-not-found', 'native-plugin-source-conflict', 'native-plugin-not-installed', 'local-source-not-on-persistent-role', 'credential-bearing-source-rejected', 'native-hook-review-stale', 'native-hook-trust-required', 'invalid-native-hook-request', 'native-config-unconfirmed'];
+      const safeReasons = ['native-state-role-unavailable', 'invalid-native-plugin-source', 'invalid-native-plugin-selector', 'invalid-plugin-target', 'native-plugin-source-conflict', 'native-plugin-not-installed', 'native-hook-review-stale', 'native-hook-trust-required', 'invalid-native-hook-request', 'native-config-unconfirmed'];
       const reason = error instanceof Error && safeReasons.includes(error.message) ? error.message : 'native-operation-unconfirmed';
       return { status: ack ? 'partial' : dispatched || reason === 'native-operation-unconfirmed' ? 'unknown' : 'failed', native: ack ? 'succeeded' : dispatched || reason === 'native-operation-unconfirmed' ? 'unknown' : 'failed', persistence: 'unknown', reason: ack ? 'ordinary-state-persistence-unconfirmed' : reason, effect: 'new-session' };
     }

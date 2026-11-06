@@ -60,7 +60,7 @@ func TestPluginsNativeHTTPChain(t *testing.T) {
 	if response := doReq(t, server.Handler(), "GET", path+"codex", ""); response.Code != 401 {
 		t.Fatalf("unauthenticated read: %d", response.Code)
 	}
-	for _, body := range []string{`{"action":"install","target":"probe@codex353"}`, `{"action":"install","target":"probe@codex353","confirmed":true,"command":"rejected"}`} {
+	for _, body := range []string{`{"action":"uninstall","target":"probe@codex353"}`, `{"action":"uninstall","target":"probe@codex353","confirmed":true,"command":"rejected"}`} {
 		if response := doBodyReq(t, server.Handler(), "POST", path+"codex", token, body); response.Code != 400 {
 			t.Fatalf("invalid request admitted: %d", response.Code)
 		}
@@ -118,6 +118,7 @@ func TestPluginsNativeHTTPChain(t *testing.T) {
 			t.Fatalf("native HTTP %s not durably confirmed: %d", action, response.Code)
 		}
 		if action == "disable" || action == "enable" {
+			var inventory plugins.Inventory
 			response = doReq(t, server.Handler(), "GET", path+"codex", token)
 			if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &inventory) != nil || len(inventory.Hooks) != 1 {
 				t.Fatal("native Hook inventory unavailable after toggle")

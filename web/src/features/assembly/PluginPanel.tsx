@@ -216,7 +216,7 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
                   </span>
                   {!managed && ['untrusted', 'modified'].includes(hook.trustStatus) ? <button className="btn btn-small" disabled={locked || !hook.currentHash} onClick={() => void inspect(selectedHooks.agent, hook)}>审阅并信任</button> : !managed && hook.trustStatus === 'trusted' ? <button className="btn btn-ghost btn-small" disabled={locked || !hook.currentHash} onClick={() => open(selectedHooks.agent, { action: 'untrust', key: hook.key, currentHash: hook.currentHash, confirmed: true })}>撤销信任</button> : null}
                 </div>
-                <ToggleSwitch label="启用" checked={!!managed || (hook.enabled === true && hook.trustStatus === 'trusted')} disabled={locked || !!managed || hook.trustStatus !== 'trusted' || hook.enabled === undefined || !hook.currentHash} onCheckedChange={(checked) => { void apply({ agent: selectedHooks.agent, request: { action: checked ? 'enable' : 'disable', key: hook.key, currentHash: hook.currentHash, confirmed: true } }); }} />
+                <ToggleSwitch label="启用" checked={hook.enabled === true} disabled={locked || !!managed || hook.trustStatus !== 'trusted' || hook.enabled === undefined || !hook.currentHash} onCheckedChange={(checked) => { void apply({ agent: selectedHooks.agent, request: { action: checked ? 'enable' : 'disable', key: hook.key, currentHash: hook.currentHash, confirmed: true } }); }} />
               </div> : null}
               <pre className="env-code-block">{hook.command ?? hook.sourcePath}</pre>
               {hook.command ? <details><summary>来源</summary><Field label="文件"><span className="mono">{hook.sourcePath}</span></Field></details> : null}

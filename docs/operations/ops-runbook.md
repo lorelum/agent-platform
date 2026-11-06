@@ -179,11 +179,15 @@ Skills 与用户指令的正式提交共用实例资源操作锁，受理前最�
 
 控制台 `/plugins` 是与 worker 独立的平台来源/条目库，分 Codex / OMP tab；添加公共 GitHub Git 链接只读取 Git HEAD 公告及该 commit 下固定的原生 marketplace 清单文件，单次读取上限 1 MiB、总读取预算 45 秒，不下载整仓归档、不调用 GitHub REST 认证接口。按各 Agent 原生路径与清单语义发现插件，只保存必要元数据，不运行插件、安装依赖或连接 worker。平台库 HTTP 为 GET/POST `/v1/plugin-sources`、DELETE `/v1/plugin-sources/{sourceID}` 与 DELETE `/v1/plugin-sources/{sourceID}/plugins/{pluginName}`，删除带 revision 校验。发现 commit 仅为清单读取事实，不冒充 worker 已接受的安装版本；没有后台同步或第二份 worker 期望态。
 
+来源每次创建使用新的不透明 ID；删除后重建同一规范 URL 不复用旧身份，旧来源或条目确认不能作用于新来源。迁移 25 保留已有 ID，并为 Agent＋规范 URL 增加数据库唯一索引，并发重复添加返回冲突。
+
 条目“应用”才选择适配的运行中 worker 并确认，通过 POST `/v1/containers/{id}/plugins/{agent}/install` 解析已保存的来源与条目，在同一原生写锁内按需登记 marketplace、安装并保存普通状态。同名 marketplace 指向不同来源时拒绝，不覆盖。平台来源/条目删除不触发 worker 变更；worker 卸载单独显式执行。常驻环境详情保留概览 / Agents / 插件 / 诊断；插件 tab 的 MCP 卡片不变，新增 Plugin、Hook 卡片，不再选择 worker。首页 `/hooks` 入口退役。
 
-worker 安装清单、卸载和 Hook 审阅仍使用 GET/POST `/v1/containers/{id}/plugins/{agent}` 与 POST `/review`；固定 IPC 为 `plugins/list`、`plugins/apply`、`plugins/review`，不暴露任意命令或原生 RPC。附带 Skill/MCP/Hook 由原生发现和加载，不复制成平台独立资源。
+worker 清单使用 GET `/v1/containers/{id}/plugins/{agent}`；该路径的公开 POST 仅允许显式确认的卸载及 Hook 信任/启停，审阅使用 POST `/review`。`source-add`、`source-remove` 和裸 `install` 不再是公开操作；安装只能经已保存来源/条目的 `/install` 入口，内部 `plugins/apply` 安装请求也必须携带经验证的来源 URL、marketplace 名称及匹配的条目标识。固定 IPC 为 `plugins/list`、`plugins/apply`、`plugins/review`，不暴露任意命令或原生 RPC。附带 Skill/MCP/Hook 由原生发现和加载，不复制成平台独立资源。
 
 Codex 使用原生 marketplace/plugin CLI 和 app-server `hooks/list`、`config/read`、`config/batchWrite`；按原生 key/currentHash 审阅并在提交时重验。`enable` / `disable` 独立修改该 Hook 的原生 `enabled`，保留 `trusted_hash`；启用要求原生 `trusted`，受管理项不可写。信任只更新精确原生 hash，撤销只删除该 Hook 的 `trusted_hash`，保留其他状态；写入继续带用户层 `expectedVersion` 与 `reloadUserConfig`。查看和取消零写入，源码读取有界且 best-effort；原生排除的 `.venv`、缓存等运行产物不纳入平台新指纹。Hook 卡片按 Agent/完整 pluginId 聚合、按 key 去重，详情按原生事件和 displayOrder 展示各 handler。OMP 仅使用原生 `getAllPluginHookPaths` 与 Hook capability 发现声明或 conventional Hook 入口；普通 extension 不算 Hook，不 import 插件推测动态事件，注册/执行保持 `unknown`，不提供逐 Hook 信任或启停开关。安装与信任弹窗保留第三方代码、worker 用户权限和新会话边界。
+
+Hook 开关显示只取原生 `enabled`；信任、受管理和操作进行中仅限制操作权限，不改写显示事实。源码预览保留读取上限与敏感内容排除；省略依赖目录、敏感文件、超限内容或无法读取的内容时，`contentComplete=false`，不将“读取到的部分”称为完整源码，也不另造平台 hash。
 
 普通状态：Codex registry/cache、用户配置和原生信任复用 `codex-home`；临时 MCP config 链接经既有 Secret 过滤投影保存普通基底。OMP 的 Plugin 和 marketplace 元数据复用 `omp-state`，`XDG_DATA_HOME=/run/omp-data` 仅将数据库、会话、附件、普通目录和 Plugin 逐项映射到角色卷；marketplace 原生原子写入临时副本，ACK 后保存角色卷。不整体持久化 `.omp`，不新增卷，不将模型、身份或平台 MCP Secret 写入普通基底。手工装在其他临时路径的依赖不承诺恢复；本地 Plugin 来源必须位于既有持久角色。凭据 URL、命令、flags 和嵌套 npm URL 不作为安装入口，私有 Git 沿用现有凭据边界。
 

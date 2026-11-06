@@ -118,7 +118,7 @@ paths:
         default: { $ref: '#/components/responses/Internal' }
     post:
       operationId: applyNativePlugin
-      description: Single native mutation, serialized with MCP. Never retried or replayed. An uncertain dispatched outcome returns status unknown. Adoption occurs in new sessions.
+      description: Uninstall or Codex Hook mutation only, serialized with MCP. Installation uses saved-source/entry install. Never retried or replayed; uncertain dispatched outcomes return unknown. Adoption occurs in new sessions.
       requestBody:
         required: true
         content:
@@ -2913,18 +2913,15 @@ components:
       type: object
       additionalProperties: false
       required: [action, confirmed]
-      description: Hook trust/untrust/enable/disable are Codex-only and require exact key/currentHash without target. Enabling requires native trusted status; disabling preserves trust. Managed hooks are read-only. Other actions require target without key/currentHash. All except source-add require confirmed=true; source-add never installs.
+      description: Worker mutations only uninstall plugins or change Codex Hook trust/enabled state. Installation requires the separate saved-source/entry endpoint. Hook operations require exact key/currentHash without target; enabling requires native trusted status, disabling preserves trust, managed hooks are read-only. All operations require confirmed=true.
       properties:
-        action: { type: string, enum: [source-add, source-remove, install, uninstall, trust, untrust, enable, disable] }
+        action: { type: string, enum: [uninstall, trust, untrust, enable, disable] }
         target: { type: string, minLength: 1, maxLength: 4096, pattern: '^[^\x00\r\n]+$' }
         key: { type: string, minLength: 1, maxLength: 4096, pattern: '^[^\x00\r\n]+$' }
         currentHash: { type: string, minLength: 1, maxLength: 4096, pattern: '^[^\x00\r\n]+$' }
-        confirmed: { type: boolean }
+        confirmed: { type: boolean, const: true }
       oneOf:
-        - properties: { action: { const: source-add } }
-          required: [target]
-          not: { anyOf: [ { required: [key] }, { required: [currentHash] } ] }
-        - properties: { action: { enum: [source-remove, install, uninstall] }, confirmed: { const: true } }
+        - properties: { action: { const: uninstall } }
           required: [target]
           not: { anyOf: [ { required: [key] }, { required: [currentHash] } ] }
         - properties: { action: { enum: [trust, untrust, enable, disable] }, confirmed: { const: true } }
