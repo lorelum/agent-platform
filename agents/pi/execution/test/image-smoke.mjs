@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 const RUNTIME = process.env.RUNTIME_IMAGE || "ap-pi-runtime:dev";
 // Pinned like the Dockerfile base images: a moving tag must not break CI.
 const TASK_BASE = process.env.TASK_BASE_IMAGE || "node:22.23.3-bookworm-slim@sha256:c3de60bf2f9dd0ac6370e6117950ff62d6e339527e7472301c9c78a017978392";
-const MUSL = process.env.MUSL_IMAGE || "alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc";
+const MUSL = process.env.MUSL_IMAGE || "mirror.gcr.io/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const lock = JSON.parse(readFileSync(path.join(here, "../package-lock.json"), "utf8"));
 const expectedPiVersion = lock.packages["node_modules/@earendil-works/pi-coding-agent"].version;
