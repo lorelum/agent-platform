@@ -4,7 +4,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 0
   - package-ecosystem: npm
     directories:
       - /web
@@ -15,7 +15,7 @@ updates:
       - /agents/omp/resident
     schedule:
       interval: weekly
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 0
     groups:
       npm-security:
         applies-to: security-updates
@@ -25,7 +25,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 0
   - package-ecosystem: docker
     directories:
       - /deploy/platform
@@ -35,4 +35,4 @@ updates:
       - /agents/pi/execution
     schedule:
       interval: weekly
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 0
