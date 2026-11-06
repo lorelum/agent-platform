@@ -21,7 +21,7 @@ COPY wrapper/wrapper.mjs /rt/wrapper/wrapper.mjs
 RUN chmod 0555 /rt/bin/pi /rt/bin/ap-run
 
 # busybox 只提供 init 容器用的 cp；glibc 变体与 /rt 无关，/rt 不依赖它。
-FROM busybox:1.37-glibc@sha256:42a9ff19af33811ee466b24c66384461d37c32dcc28d1d27d49b8aca816bd5ee
+FROM busybox:1.38-glibc@sha256:99813cb178ace2cd9c6c53ee3bddef5d2f5708aa438335111d7a9e3c5e1aaebe
 COPY --from=build /rt /rt
 USER 65532:65532
 # init 容器命令：cp -R /rt/. <emptyDir>/（-R 保留符号链接与权限位；非 root 无法保留属主，故不用 -a）
