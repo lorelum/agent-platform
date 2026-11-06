@@ -190,7 +190,7 @@ jobs:
 
       # agent-runtime TS 会话面（独立 npm 包）
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
 
@@ -411,7 +411,7 @@ jobs:
       # 对模拟模型端点跑 Pi 工具调用、--session 恢复、musl 失败可区分（不调用真实模型）
       - name: Setup Node for pi-runtime smoke
         if: needs.verify.outputs.pi-runtime == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
 
