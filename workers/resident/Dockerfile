@@ -5,7 +5,7 @@
 # 大头是 npmjs 国际链路下载）。lockfile 的 integrity 字段由 npm ci 逐包校验，
 # 换源只改下载通道、不改安装内容（镜像 bytes 不受影响）。
 # Debian 13；builder/runtime 使用同一基础镜像，避免发行版漂移。
-FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS ts-builder
+FROM node:25-trixie-slim@sha256:aabbe39553d15ede8a97cc60c9e1a97034ff772afcf696ea42b94e7f5f2ec71b AS ts-builder
 WORKDIR /src
 COPY workers/ops-runtime/package.json workers/ops-runtime/package-lock.json ./agent-runtime/
 RUN cd agent-runtime && npm ci --registry=https://registry.npmmirror.com
@@ -14,7 +14,7 @@ COPY workers/ops-runtime/src/ agent-runtime/src/
 RUN cd agent-runtime && npx tsc && npm ci --omit=dev --registry=https://registry.npmmirror.com
 
 # --- runtime ---
-FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe
+FROM node:25-trixie-slim@sha256:aabbe39553d15ede8a97cc60c9e1a97034ff772afcf696ea42b94e7f5f2ec71b
 
 # 构建时验证发行版；由 CI image-build 执行，不依赖宿主机系统版本。
 RUN . /etc/os-release && test "$VERSION_ID" = 13 && test "$VERSION_CODENAME" = trixie \
