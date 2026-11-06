@@ -13,7 +13,7 @@
         "id": { "type": "integer" },
         "method": {
           "type": "string",
-          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/inventory", "skills/apply", "instructions/inspect", "instructions/apply", "mcp/inspect", "mcp/apply"],
+          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/inventory", "skills/apply", "instructions/inspect", "instructions/apply", "mcp/inspect", "mcp/apply", "plugins/list", "plugins/review", "plugins/apply"],
           "description": "Worker diagnostics and provider-specific configuration application only; no session governance or shared daemon restart. Results report independent file, discovery, directory and native reload observations, not inference availability."
         },
         "params": { "$ref": "#/definitions/params" }
@@ -51,6 +51,47 @@
     }
   ],
   "definitions": {
+    "pluginResult": {
+      "type": "object",
+      "required": ["status", "native", "persistence", "effect"],
+      "description": "User-scoped native operation only. completed requires native ACK and ordinary-state flush. ACK without persistence is partial; interrupted dispatch is unknown. Never replay. Shares MCP's process-owned writer across IPC disconnects. New sessions only.",
+      "properties": {
+        "status": { "enum": ["completed", "partial", "unknown", "failed"] },
+        "native": { "enum": ["succeeded", "failed", "unknown"] },
+        "persistence": { "enum": ["succeeded", "unknown"] },
+        "effect": { "const": "new-session" },
+        "reason": { "type": "string", "description": "Fixed sanitized reason code, never native stderr." }
+      }
+    },
+    "pluginInventory": {
+      "type": "object",
+      "required": ["agent", "scope", "sources", "plugins", "hooks", "hookDiscovery", "busy"],
+      "description": "Native installed inventory, not directory-derived installation or execution evidence. OMP uses native read-only entry discovery without loading plugin code; dynamic registration/execution remain unknown. HTTP NativePluginInventory defines the row fields.",
+      "properties": {
+        "agent": { "enum": ["codex", "omp"] },
+        "scope": { "const": "user" },
+        "sources": { "type": "array", "items": { "type": "object", "required": ["name", "source"], "properties": { "name": { "type": "string" }, "source": { "type": "string" }, "path": { "type": "string" } } } },
+        "plugins": { "type": "array", "items": { "type": "object", "required": ["id", "name", "source", "scope", "recovery"], "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "source": { "type": "string" }, "path": { "type": "string" }, "version": { "type": "string" }, "enabled": { "type": "boolean" }, "scope": { "const": "user" }, "recovery": { "enum": ["persistent", "unknown"] } } } },
+        "hooks": { "type": "array", "items": { "type": "object", "required": ["key", "pluginId", "source", "sourcePath", "eventName", "trustStatus", "registration", "execution"], "properties": { "key": { "type": "string" }, "pluginId": { "type": "string" }, "source": { "type": "string" }, "sourcePath": { "type": "string" }, "eventName": { "type": "string" }, "command": { "type": "string" }, "currentHash": { "type": "string" }, "trustStatus": { "type": "string" }, "enabled": { "type": "boolean" }, "isManaged": { "type": "boolean" }, "displayOrder": { "type": "integer" }, "registration": { "const": "unknown" }, "execution": { "const": "unknown" } } } },
+        "hookDiscovery": { "enum": ["succeeded", "unknown"] },
+        "busy": { "type": "boolean" },
+        "reason": { "type": "string" }
+      }
+    },
+    "hookReview": {
+      "type": "object",
+      "required": ["key", "currentHash", "pluginId", "sourcePath", "files", "contentComplete"],
+      "description": "Codex native full key/currentHash plus best-effort bounded plugin source bytes. No platform hash; excludes dependency/runtime products, not an integrity guarantee. Only hooks.state is written through public config/batchWrite after explicit confirmation and native key/hash recheck. Cancelling review writes nothing.",
+      "properties": {
+        "key": { "type": "string" },
+        "currentHash": { "type": "string" },
+        "pluginId": { "type": "string" },
+        "sourcePath": { "type": "string" },
+        "command": { "type": "string" },
+        "contentComplete": { "type": "boolean" },
+        "files": { "type": "array", "items": { "type": "object", "required": ["path", "content"], "properties": { "path": { "type": "string" }, "content": { "type": "string" } } } }
+      }
+    },
     "mcpInspection": {
       "type": "object",
       "required": ["ready", "busy"],
@@ -200,7 +241,14 @@
       "type": "object",
       "properties": {
         "agents": { "type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": { "enum": ["codex", "omp"] }, "description": "mcp only: installed target providers. No arbitrary path, native RPC or shell." },
-        "agent": { "type": "string", "enum": ["codex", "omp"], "description": "instructions only: installed native agent; destination paths are owned by its module." },
+        "action": { "enum": ["install", "uninstall", "trust", "untrust", "enable", "disable"], "description": "plugins/apply only. Internal install requires a saved source URI and native marketplace name; no source operations or bare install. Codex enabling requires trust; managed hooks are read-only. No shell or arbitrary RPC/config writes." },
+        "target": { "type": "string", "maxLength": 2048, "description": "Native plugin selector bound to marketplace on install, or installed plugin ID on uninstall." },
+        "marketplace": { "type": "string", "maxLength": 2048, "description": "Required for internal install: verified saved public GitHub source URI; registered under the same writer if absent." },
+        "marketplaceName": { "type": "string", "maxLength": 2048, "description": "Required for internal install: verified native catalog name, matching target and any registered source; conflict rejects before writing." },
+        "key": { "type": "string", "description": "Exact native plugin Hook key from hooks/list, never a platform-generated key." },
+        "currentHash": { "type": "string", "description": "Exact native currentHash; rechecked before trust or enable/disable changes. No additional platform fingerprint." },
+        "confirmed": { "type": "boolean", "description": "Explicit consent; required true for every plugins/apply operation." },
+        "agent": { "type": "string", "enum": ["codex", "omp"], "description": "instructions/plugins: installed native agent; paths and operations are fixed by its module." },
         "content": { "type": "string", "maxLength": 65536, "description": "instructions/apply: UTF-8 <=64KiB, no NUL. Exact replacement; empty creates an empty file, never deletion. digest=SHA256 of exact UTF-8 content bytes." },
         "clear": { "type": "boolean", "description": "instructions/apply: explicitly remove only the native AGENTS.md backing file; content must be empty." },
         "layout": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "instructions/apply: exact inspect layout and native precedence warning fingerprint; changes reject before writing." },
@@ -228,7 +276,10 @@
           "pattern": "^[0-9a-f]{64}$",
           "description": "Expected Secret-backed native OMP models.yml SHA-256; never send plaintext credentials over IPC."
         }
-      }
+      },
+      "allOf": [
+        { "if": { "properties": { "action": { "const": "install" } }, "required": ["action"] }, "then": { "required": ["target", "marketplace", "marketplaceName", "confirmed"], "properties": { "confirmed": { "const": true } } } }
+      ]
     },
     "eventParams": {
       "type": "object",

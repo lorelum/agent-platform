@@ -9,7 +9,7 @@ cmd/control-plane/     Go 进程入口与依赖 wiring
 cmd/llm-gateway/       独立模型网关入口
 internal/controlplane/ 薄跨领域用例协调
 internal/environment/ 常驻生命周期、固定组合、资源身份与唯一对拍
-internal/assembly/    agentconfig、skills、instructions、connections、mcp 的来源与应用事实
+internal/assembly/    agentconfig、skills、instructions、connections、mcp、plugins 的来源与应用事实
 internal/execution/   临时执行准入、运行、签名协议与交付
 internal/gateway/     独立网关内核及三类入口
 internal/native/      codex、omp、pi、paseo 原生语义
@@ -66,6 +66,12 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 - env/header 值只持久化到集群 Secret，API 回读脱敏；原生敏感配置在内存卷，Codex PVC 仅保留不含平台 MCP 的基础配置。旧组合先显式整组更新到已经验证 `mcpVersion: "1"` 的基座与 Agent 资产，不能仅改声明。npx 随 Node 提供；uvx 由用户在 worker 安装，手工依赖和下载缓存没有新增恢复保证。
 - 配置交付、逐会话 Reload、MCP 连接/工具注册及实际采用分别报告。锁定 Paseo API 不提供会话 MCP readiness，后三项保留 unknown；Reload ACK 不是 OMP 异步挂载完成。真实工具发现、只读调用与缺依赖失败须按[运维步骤](docs/operations/ops-runbook.md#mcp-来源与显式应用351)独立验证。
 
+### 原生 Plugin 与 Hook
+
+- 控制台 **Plugin** 是独立的平台来源与条目库，分 Codex / OMP 两个 tab。添加公共 GitHub Git 链接只读取原生 marketplace 清单并保存条目，不安装依赖、不执行插件、不修改 worker；点击条目“应用”并选择目标环境、确认后才进行用户级原生安装。删除库来源或条目不卸载 worker 插件。
+- 常驻环境详情的“插件”tab 保留 MCP，另有带 Agent 标签的 **Plugin**、**Hook** 卡片；本 worker 内直接选择库条目应用或显式卸载，附带 Hook 自动发现，不复制 Skill/MCP/Hook 为平台资源，不提供独立 Hook 编辑器或首页 Hook 导航。Codex 使用原生 key/currentHash 审阅、信任与撤销，查看和取消不写入；OMP 动态注册与执行未知，无逐 Hook 信任控制。第三方代码以 worker 用户权限运行，非平台认证或沙箱。
+- 变更新会话生效；普通状态复用 `codex-home` / `omp-state`，不增加卷，不整体持久化 `.omp`。原生操作成功但保存未确认显示 `partial`，传输结果不明显示 `unknown`；不自动重试或重放安装。恢复边界与定向冒烟见[运维步骤](docs/operations/ops-runbook.md#原生-pluginhook353)。
+
 
 
 ## 存储升级注意事项
@@ -77,6 +83,8 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 迁移19新增 Skills 当前内容、模板及每个环境的责任/最近一次操作/首次受理事实；不记录会话或内容历史。升级前备份数据库，回退需恢复匹配的数据库与 worker 版本，不能靠降迁移撤销已显式注入的文件。
 
 迁移23新增 MCP 脱敏来源和实例接受/操作事实；对应敏感来源与实例快照仍只在 Secret。回退必须同时恢复匹配 DB、Secret、基座和 Agent 资产；不能通过降 schema 或覆盖普通配置把敏感值迁到 PVC。
+
+迁移24新增平台 Plugin 来源与条目库，不记录 worker 安装期望态；迁移25保留已有来源 ID，并增加 Agent＋规范 URL 唯一约束。新建来源使用新的不透明 ID，删除重建不复用旧身份。升级前备份 DB；删除或回退库数据不会卸载已接受的原生插件，worker 卸载仍须单独显式执行。
 
 迁移 `00010_retire_sessions.sql` 不可逆删除 CP 会话元数据，不触碰原生历史/PVC。升级与配套回退遵循 [运维手册](docs/operations/ops-runbook.md#ipc-v2-与会话退役升级窗口)，不能将旧 CP 直接连接新 schema。
 

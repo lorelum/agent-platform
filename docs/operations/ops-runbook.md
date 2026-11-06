@@ -183,11 +183,38 @@ Skills 与用户指令的正式提交共用实例资源操作锁，受理前最�
 
 接受摘要通过普通 ConfigMap 的 `mcp-digest` 下发；敏感 JSON 通过 `/etc/platform-mcp/<digest>.json` 下发，启动与显式应用同时核对摘要。每次 Secret 发布同时保留新内容和此前已接受内容，DB 提交后才选择新摘要；CP 在 Secret 写入和 DB 提交之间退出时，旧接受版本仍可读取。来源 DB 同样只记录 Secret 摘要，不记录敏感值；每个 Secret 最多保留本次与此前接受的两个版本，不累积历史。`/run/platform-mcp` 是 memory emptyDir，Codex `config.toml` 和 OMP `mcp.json` 链接到此处生成的原生配置；PVC 上 `.platform-mcp-base.toml` / `.platform-mcp-base.json` 仅保留已去除平台 MCP 名字的其他设置，供丢失内存输出后恢复。缺快照或摘要不符失败关闭，不从当前来源补造。普通重启、替换和 release/wake 仅重建已接受配置，不自动重放 Reload；purge 删除实例 Secret，不删除共享来源 Secret。备份必须包含 DB 与对应集群 Secret；失去原登记时不从 Pod/Secret 推断接受事实。
 
-锁定 OMP 18.12.6 的 native discovery 会展开 `${...}`，并把 env/header 普通值继续按环境名或 `!command` 解释、丢弃空值。资产构建中的 `agents/omp/resident/adapt-mcp.mjs` 只为平台名字且 `platformLiteral=true` 的条目关闭此层展开，并传递 upstream 已有的 `envPolicy=literal` / `headerPolicy=origin-locked`。CLI 使用同包 Bun source entry，与 Paseo SDK 共用适配；版本/源码形状改变时构建拒绝。无插件安装、shell 编码或第二份可编辑原生来源。升级 OMP 时必须重新核对这条原生安全边界。
+锁定 OMP 18.16.0 的 native discovery 会展开 `${...}`，并把 env/header 普通值继续按环境名或 `!command` 解释、丢弃空值。资产构建中的 `agents/omp/resident/adapt-mcp.mjs` 只为平台名字且 `platformLiteral=true` 的条目关闭此层展开，并传递 upstream 已有的 `envPolicy=literal` / `headerPolicy=origin-locked`。CLI 使用同包 Bun source entry，与 Paseo SDK 共用适配；版本/源码形状改变时构建拒绝。无插件安装、shell 编码或第二份可编辑原生来源。升级 OMP 时必须重新核对这条原生安全边界。
 
 「只应用」不主动 Reload，但不阻止原生热发现。「应用并 Reload」确认中断后，只处理所选 provider 的未归档顶层会话，沿用 internal/background/子 Agent 排除和逐会话复查；不换模型、不重放 turn、不重启 daemon/Pod、不做空闲排队。零 turn 原生 Reload 失败保留为失败，不补造历史。操作结果区分 delivery、native 逐会话结果、connection、registration、adoption。当前锁定 Paseo API 无会话 MCP readiness，后三项明确为 unknown；原生启动/握手错误不能被解释为 connected，OMP Reload ACK 尤其不代表异步 MCP 完成。部分失败、超时、CP 重启或失联均保留 Pod 和未知事实，不自动重发操作。
 
 验证分层：`workers/resident/test/image-smoke.py` 包含真实文件/普通卷隔离回归，不代表 MCP 连接验收。完整验收还须用锁版 Agent + 真实 MCP fixture 检查 stdio argv/env/cwd、HTTP headers、工具发现与实际只读调用，覆盖 npx、用户安装的 uvx、缺程序/依赖失败，以及 env/header 中空值、环境名样式、`${...}`、`!command` 字面值不被执行/改变。分别留存文件解析、原生加载、真实调用证据；不可用 model catalog 刷新代替。再改变/删除来源，验证目标范围及替换 Pod、release/wake 仍采用旧接受内容，并检查 DB、PVC、普通 API 和日志没有敏感值。
+
+### 原生 Plugin/Hook（#353）
+
+控制台 `/plugins` 是与 worker 独立的平台来源/条目库，分 Codex / OMP tab；添加公共 GitHub Git 链接只读取 Git HEAD 公告及该 commit 下固定的原生 marketplace 清单文件，单次读取上限 1 MiB、总读取预算 45 秒，不下载整仓归档、不调用 GitHub REST 认证接口。按各 Agent 原生路径与清单语义发现插件，只保存必要元数据，不运行插件、安装依赖或连接 worker。平台库 HTTP 为 GET/POST `/v1/plugin-sources`、DELETE `/v1/plugin-sources/{sourceID}` 与 DELETE `/v1/plugin-sources/{sourceID}/plugins/{pluginName}`，删除带 revision 校验。发现 commit 仅为清单读取事实，不冒充 worker 已接受的安装版本；没有后台同步或第二份 worker 期望态。
+
+来源每次创建使用新的不透明 ID；删除后重建同一规范 URL 不复用旧身份，旧来源或条目确认不能作用于新来源。迁移 25 保留已有 ID，并为 Agent＋规范 URL 增加数据库唯一索引，并发重复添加返回冲突。
+
+条目“应用”才选择适配的运行中 worker 并确认，通过 POST `/v1/containers/{id}/plugins/{agent}/install` 解析已保存的来源与条目，在同一原生写锁内按需登记 marketplace、安装并保存普通状态。同名 marketplace 指向不同来源时拒绝，不覆盖。平台来源/条目删除不触发 worker 变更；worker 卸载单独显式执行。常驻环境详情保留概览 / Agents / 插件 / 诊断；插件 tab 的 MCP 卡片不变，新增 Plugin、Hook 卡片，不再选择 worker。首页 `/hooks` 入口退役。
+
+worker 清单使用 GET `/v1/containers/{id}/plugins/{agent}`；该路径的公开 POST 仅允许显式确认的卸载及 Hook 信任/启停，审阅使用 POST `/review`。`source-add`、`source-remove` 和裸 `install` 不再是公开操作；安装只能经已保存来源/条目的 `/install` 入口，内部 `plugins/apply` 安装请求也必须携带经验证的来源 URL、marketplace 名称及匹配的条目标识。固定 IPC 为 `plugins/list`、`plugins/apply`、`plugins/review`，不暴露任意命令或原生 RPC。附带 Skill/MCP/Hook 由原生发现和加载，不复制成平台独立资源。
+
+Codex 使用原生 marketplace/plugin CLI 和 app-server `hooks/list`、`config/read`、`config/batchWrite`；按原生 key/currentHash 审阅并在提交时重验。`enable` / `disable` 独立修改该 Hook 的原生 `enabled`，保留 `trusted_hash`；启用要求原生 `trusted`，受管理项不可写。信任只更新精确原生 hash，撤销只删除该 Hook 的 `trusted_hash`，保留其他状态；写入继续带用户层 `expectedVersion` 与 `reloadUserConfig`。查看和取消零写入，源码读取有界且 best-effort；原生排除的 `.venv`、缓存等运行产物不纳入平台新指纹。Hook 卡片按 Agent/完整 pluginId 聚合、按 key 去重，详情按原生事件和 displayOrder 展示各 handler。OMP 仅使用原生 `getAllPluginHookPaths` 与 Hook capability 发现声明或 conventional Hook 入口；普通 extension 不算 Hook，不 import 插件推测动态事件，注册/执行保持 `unknown`，不提供逐 Hook 信任或启停开关。安装与信任弹窗保留第三方代码、worker 用户权限和新会话边界。
+
+Hook 开关显示只取原生 `enabled`；信任、受管理和操作进行中仅限制操作权限，不改写显示事实。源码预览保留读取上限与敏感内容排除；省略依赖目录、敏感文件、超限内容或无法读取的内容时，`contentComplete=false`，不将“读取到的部分”称为完整源码，也不另造平台 hash。
+
+普通状态：Codex registry/cache、用户配置和原生信任复用 `codex-home`；临时 MCP config 链接经既有 Secret 过滤投影保存普通基底。OMP 的 Plugin 和 marketplace 元数据复用 `omp-state`，`XDG_DATA_HOME=/run/omp-data` 仅将数据库、会话、附件、普通目录和 Plugin 逐项映射到角色卷；marketplace 原生原子写入临时副本，ACK 后保存角色卷。不整体持久化 `.omp`，不新增卷，不将模型、身份或平台 MCP Secret 写入普通基底。手工装在其他临时路径的依赖不承诺恢复；本地 Plugin 来源必须位于既有持久角色。凭据 URL、命令、flags 和嵌套 npm URL 不作为安装入口，私有 Git 沿用现有凭据边界。
+
+原生 ACK 与普通状态落盘分别确认：`completed` 表示两者成功；ACK 后保存失败为 `partial`，失联/超时不能证明结果则为 `unknown`。不要据此自动重放；先重新读取原生清单与信任状态。Plugin 与 MCP 共用 worker 写锁，客户端断连不会提前释放实际写者；CP 同时复用环境操作锁。新会话重新发现，现有会话不自动 Reload，不承诺即时采用。
+
+定向隔离验证（不发布、不访问外网）：
+
+```sh
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c -o /tmp/plugins-http.test ./internal/adapters/httpapi
+python workers/resident/test/image-smoke.py <base-image> <codex-assets-image> <omp-assets-image> --plugins-only --http-test /tmp/plugins-http.test
+```
+
+脚本创建并清理独立角色卷，以锁版原生程序、Paseo 和离线协议模型夹具验证原生来源登记与安装、同名来源冲突拒绝、真实新会话 Hook、Skill/helper 与 MCP 只读调用、ACK 后保存失败、断连互斥、审阅/撤销/过期 hash、非叠加、独立新容器恢复及卸载后不再执行。`--http-test` 额外验证实际鉴权 HTTP→已保存条目安装→TCP IPC→原生落盘、删除库来源后安装保留，以及 Hook 审阅/信任；公共 GitHub 元数据读取另验，离线脚本不取外网来源。它不证明真实 LLM 推理、Kubernetes PVC 替换或私有仓库认证，也不能以轻量 overlay 验证冒充完整生产镜像构建。
 
 
 

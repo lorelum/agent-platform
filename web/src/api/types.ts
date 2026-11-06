@@ -4,6 +4,123 @@
  */
 
 export interface paths {
+    "/v1/plugin-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listPluginSources"];
+        put?: never;
+        post: operations["createPluginSource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/plugin-sources/{sourceID}": {
+        parameters: {
+            query: {
+                revision: number;
+            };
+            header?: never;
+            path: {
+                sourceID: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["deletePluginSource"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/plugin-sources/{sourceID}/plugins/{pluginName}": {
+        parameters: {
+            query: {
+                revision: number;
+            };
+            header?: never;
+            path: {
+                sourceID: string;
+                pluginName: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["deletePluginEntry"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/plugins/{agent}/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                agent: "codex" | "omp";
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["installSavedPlugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/plugins/{agent}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                agent: "codex" | "omp";
+            };
+            cookie?: never;
+        };
+        /** @description Read user-scope native inventory for the selected installed agent on a running worker. Does not execute extensions. */
+        get: operations["listNativePlugins"];
+        put?: never;
+        /** @description Uninstall or Codex Hook mutation only, serialized with MCP. Installation uses saved-source/entry install. Never retried or replayed; uncertain dispatched outcomes return unknown. Adoption occurs in new sessions. */
+        post: operations["applyNativePlugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/plugins/{agent}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                agent: "codex";
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Read-only Codex review bound to the exact native hook key and current hash. No trust write; changed hooks are rejected. */
+        post: operations["reviewNativeHook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/mcp-sources": {
         parameters: {
             query?: never;
@@ -1255,6 +1372,118 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        PluginEntry: {
+            id: string;
+            name: string;
+            description?: string;
+            version?: string;
+        };
+        PluginSource: {
+            id: string;
+            /** @enum {string} */
+            agent: "codex" | "omp";
+            /** Format: uri */
+            url: string;
+            name: string;
+            commit: string;
+            /** Format: int64 */
+            revision: number;
+            /** Format: date-time */
+            updatedAt: string;
+            plugins: components["schemas"]["PluginEntry"][];
+        };
+        /** @description Worker mutations only uninstall plugins or change Codex Hook trust/enabled state. Installation requires the separate saved-source/entry endpoint. Hook operations require exact key/currentHash without target; enabling requires native trusted status, disabling preserves trust, managed hooks are read-only. All operations require confirmed=true. */
+        NativePluginRequest: {
+            /** @enum {string} */
+            action: "uninstall" | "trust" | "untrust" | "enable" | "disable";
+            target?: string;
+            key?: string;
+            currentHash?: string;
+            /** @constant */
+            confirmed: true;
+        } & ({
+            /** @constant */
+            action?: "uninstall";
+        } | {
+            /** @enum {unknown} */
+            action?: "trust" | "untrust" | "enable" | "disable";
+            /** @constant */
+            confirmed?: true;
+        });
+        NativePluginResult: {
+            /** @enum {string} */
+            status: "completed" | "partial" | "unknown" | "failed";
+            /** @enum {string} */
+            native: "succeeded" | "failed" | "unknown";
+            /** @enum {string} */
+            persistence: "succeeded" | "unknown";
+            reason?: string;
+            /** @constant */
+            effect: "new-session";
+        };
+        NativePluginSource: {
+            name: string;
+            source: string;
+            path?: string;
+        };
+        NativePlugin: {
+            id: string;
+            name: string;
+            source: string;
+            path?: string;
+            version?: string;
+            enabled?: boolean;
+            /** @constant */
+            scope: "user";
+            /** @enum {string} */
+            recovery: "persistent" | "unknown";
+        };
+        NativeHook: {
+            key: string;
+            pluginId: string;
+            source: string;
+            sourcePath: string;
+            eventName: string;
+            command?: string;
+            currentHash?: string;
+            trustStatus: string;
+            enabled?: boolean;
+            isManaged?: boolean;
+            displayOrder?: number;
+            /** @constant */
+            registration: "unknown";
+            /** @constant */
+            execution: "unknown";
+        };
+        NativePluginInventory: {
+            /** @enum {string} */
+            agent: "codex" | "omp";
+            /** @constant */
+            scope: "user";
+            sources: components["schemas"]["NativePluginSource"][];
+            plugins: components["schemas"]["NativePlugin"][];
+            hooks: components["schemas"]["NativeHook"][];
+            busy: boolean;
+            /** @enum {string} */
+            hookDiscovery: "succeeded" | "unknown";
+            reason?: string;
+        };
+        NativeHookReviewRequest: {
+            key: string;
+            currentHash: string;
+        };
+        NativeHookReview: {
+            key: string;
+            currentHash: string;
+            pluginId: string;
+            sourcePath: string;
+            command?: string;
+            files: {
+                path: string;
+                content: string;
+            }[];
+            contentComplete: boolean;
+        };
         /** @description One shared connection. id/revision omitted on create; current revision required on update. All env/header values persist only in Secret; readback is ********. On update that mask preserves an existing key; remove a key to delete it. Source changes never implicitly apply. */
         MCPSource: {
             id?: string;
@@ -2272,6 +2501,224 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listPluginSources: {
+        parameters: {
+            query: {
+                agent: "codex" | "omp";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Saved native marketplace metadata, independent of worker installation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["PluginSource"][];
+                    };
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    createPluginSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    agent: "codex" | "omp";
+                    /**
+                     * Format: uri
+                     * @description Public GitHub repository HTTPS URL.
+                     */
+                    url: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Discovered and saved native marketplace metadata. No worker operation. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginSource"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    deletePluginSource: {
+        parameters: {
+            query: {
+                revision: number;
+            };
+            header?: never;
+            path: {
+                sourceID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Saved source removed. Installed plugins are unchanged. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    deletePluginEntry: {
+        parameters: {
+            query: {
+                revision: number;
+            };
+            header?: never;
+            path: {
+                sourceID: string;
+                pluginName: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Saved entry removed. Installed plugins are unchanged. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    installSavedPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                agent: "codex" | "omp";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    sourceId: string;
+                    plugin: string;
+                    /** @constant */
+                    confirmed: true;
+                };
+            };
+        };
+        responses: {
+            /** @description Native installation and ordinary-state persistence outcome. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NativePluginResult"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    listNativePlugins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                agent: "codex" | "omp";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Native inventory; unknown hook discovery is explicit. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NativePluginInventory"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    applyNativePlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                agent: "codex" | "omp";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NativePluginRequest"];
+            };
+        };
+        responses: {
+            /** @description Native and persistence outcome, not proof of hook execution. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NativePluginResult"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    reviewNativeHook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                agent: "codex";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NativeHookReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Best-effort review files and completeness. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NativeHookReview"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
     listMCPSources: {
         parameters: {
             query?: never;

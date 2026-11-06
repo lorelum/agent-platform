@@ -15,7 +15,25 @@ def image_spec(reference):
     return {"repository": repository, "tag": tag}
 
 
-def smoke(base, codex, omp):
+def plugin_smoke(base, program_mount, name, volumes, http_test):
+    mounts = ["--mount", program_mount + ",readonly", "--tmpfs", "/run/platform-mcp",
+              "--mount", "type=bind,src=" + str(Path(__file__).resolve().parent / "plugins-native-smoke.mjs")
+              + ",dst=/tmp/plugins-native-smoke.mjs,readonly"]
+    if http_test:
+        mounts.extend(("--mount", "type=bind,src=" + str(http_test.resolve()) + ",dst=/tmp/plugins-http.test,readonly",
+                       "--env", "AP_PLUGINS_HTTP_BINARY=/tmp/plugins-http.test"))
+    for role, destination in (("plugin-home", "/root/.codex"), ("plugin-state", "/var/lib/omp-state"),
+                              ("plugin-workspace", "/workspace"), ("plugin-content", "/var/lib/worker-content")):
+        volume = name + "-" + role
+        run("docker", "volume", "create", volume)
+        volumes.append(volume)
+        mounts.extend(("--mount", "type=volume,src=" + volume + ",dst=" + destination))
+    for phase in ([], ["--restore"]):
+        run("docker", "run", "--rm", "--network", "none", *mounts,
+            "--entrypoint", "node", base, "/tmp/plugins-native-smoke.mjs", *phase)
+
+
+def smoke(base, codex, omp, plugins_only=False, http_test=None):
     root = Path(__file__).resolve().parents[3]
     name = "resident-smoke-" + uuid.uuid4().hex[:12]
     github = name + "-github"
@@ -23,23 +41,28 @@ def smoke(base, codex, omp):
     volumes = []
     containers = []
     try:
-        run("docker", "run", "--rm", "--network", "none",
-            "--mount", "type=bind,src=" + str(root / "workers/resident/test/mcp-config-test.py") + ",dst=/tmp/mcp-config-test.py,readonly",
-            "--entrypoint", "python3", base, "/tmp/mcp-config-test.py")
-        for volume in (programs, state, projection, github):
+        if not plugins_only:
+            run("docker", "run", "--rm", "--network", "none",
+                "--mount", "type=bind,src=" + str(root / "workers/resident/test/mcp-config-test.py") + ",dst=/tmp/mcp-config-test.py,readonly",
+                "--entrypoint", "python3", base, "/tmp/mcp-config-test.py")
+        for volume in ((programs,) if plugins_only else (programs, state, projection, github)):
             run("docker", "volume", "create", volume)
             volumes.append(volume)
         program_mount = "type=volume,src=" + programs + ",dst=/opt/agents"
-        try:
-            run("docker", "run", "--rm", "--network", "none", "--read-only",
-                "--mount", program_mount + ",readonly", codex, "/opt/agents/codex")
-        except subprocess.CalledProcessError:
-            print("Failed asset init blocked main startup", flush=True)
-        else:
-            raise AssertionError("read-only asset delivery unexpectedly succeeded")
+        if not plugins_only:
+            try:
+                run("docker", "run", "--rm", "--network", "none", "--read-only",
+                    "--mount", program_mount + ",readonly", codex, "/opt/agents/codex")
+            except subprocess.CalledProcessError:
+                print("Failed asset init blocked main startup", flush=True)
+            else:
+                raise AssertionError("read-only asset delivery unexpectedly succeeded")
         for agent, image in (("codex", codex), ("omp", omp)):
             run("docker", "run", "--rm", "--network", "none", "--read-only",
                 "--mount", program_mount, image, "/opt/agents/" + agent)
+        plugin_smoke(base, program_mount, name, volumes, http_test)
+        if plugins_only:
+            return
         run("docker", "run", "--rm", "--network", "none",
             "--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined",
             "--security-opt", "systempaths=unconfined",
@@ -92,9 +115,13 @@ def main():
     parser.add_argument("codex")
     parser.add_argument("omp")
     parser.add_argument("--candidate", type=Path, help="Write the complete candidate only after the combined smoke succeeds")
+    parser.add_argument("--plugins-only", action="store_true", help="Run only the native Plugin/Hook install and replacement smoke")
+    parser.add_argument("--http-test", type=Path, help="Linux httpapi test binary; also exercise the real authenticated HTTP -> IPC chain")
     args = parser.parse_args()
+    if args.plugins_only and args.candidate:
+        parser.error("--candidate requires the complete composition smoke")
     candidate = {"base": image_spec(args.base), "agents": {"codex": image_spec(args.codex), "omp": image_spec(args.omp)}, "ghVersion": "2.97.0"}
-    smoke(args.base, args.codex, args.omp)
+    smoke(args.base, args.codex, args.omp, args.plugins_only, args.http_test)
     if args.candidate:
         temporary = args.candidate.with_suffix(args.candidate.suffix + ".tmp")
         temporary.write_text(json.dumps(candidate, indent=2) + "\n", encoding="utf-8")

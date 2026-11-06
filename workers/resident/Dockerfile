@@ -50,6 +50,9 @@ ENV PATH="/opt/agents/codex/node_modules/.bin:/opt/agents/omp/bin:/opt/worker-de
 COPY workers/resident/supervisord.conf /etc/supervisor/supervisord.conf
 COPY --chmod=755 workers/resident/resident-start /usr/local/bin/resident-start
 COPY --chmod=755 workers/resident/mcp-config /usr/local/bin/mcp-config
+COPY workers/resident/omp-plugin-inventory.mjs /usr/local/lib/omp-plugin-inventory.mjs
+# OMP relocates data only; selected durable paths are linked by resident-start.
+ENV XDG_DATA_HOME="/run/omp-data"
 # 公共 worker 运维 runtime（容器内路径保持不变）
 COPY --from=ts-builder /src/agent-runtime/dist /opt/agent-runtime/dist
 COPY --from=ts-builder /src/agent-runtime/node_modules /opt/agent-runtime/node_modules
