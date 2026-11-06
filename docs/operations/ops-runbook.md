@@ -4,7 +4,7 @@
 
 ## 依赖与镜像漏洞
 
-Dependabot 的 dependency graph、alerts 和 security updates 应保持启用；版本更新配置见 `.github/dependabot.yml`。安全更新需检查 PR 和 CI，禁止自动合并。无法自动修复的告警由维护者跟进。
+Dependabot 的 dependency graph、alerts 和 security updates 应保持启用；版本更新配置见 `.github/dependabot.yml`，npm 安全更新按目录分组以减少重复 PR。安全更新需检查 PR 和 CI，禁止自动合并。Pi 镜像冒烟将实际 CLI 版本与 `agents/pi/execution/package-lock.json` 比较，并执行工具调用及会话恢复；更新锁文件后无需另改冒烟版本，但行为不兼容仍须修复。无法自动修复的告警由维护者跟进。
 
 CI 的 Trivy 日志报告源码（含 npm 开发依赖）和 PR 实际构建或复用的镜像中的 HIGH/CRITICAL；漏洞本身暂不阻断 CI，扫描工具或镜像读取失败则使步骤失败。每周 `Security rescan` 扫描当前源码及最近成功的 main 发布对应的六个镜像 digest，可通过 Actions 手动触发。维护者每周检查运行日志和失败通知，对新增高危问题确认可利用性、修复版本并建立跟踪；例外需记录原因、负责人和复查日期。
 
