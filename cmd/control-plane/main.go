@@ -25,6 +25,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"github.com/lorelum/agent-platform/internal/assembly/instructions"
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
+	"github.com/lorelum/agent-platform/internal/assembly/plugins"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	residentenv "github.com/lorelum/agent-platform/internal/environment"
@@ -192,6 +193,8 @@ func main() {
 		mcpRuntime = ipcManager
 	}
 	mcpService := mcp.New(store, mcpSecrets, mcpRuntime, facts)
+	pluginService := plugins.New(mcpRuntime, facts)
+	pluginService.ConfigureLibrary(store, github.FetchPluginCatalog)
 	if err := mcpService.Recover(ctx); err != nil {
 		logger.Error("MCP operation recovery failed")
 		os.Exit(1)
@@ -242,6 +245,7 @@ func main() {
 	srv.SetOMPConfigService(ompService)
 	srv.SetGitHubConfigService(githubService)
 	srv.SetMCPService(mcpService)
+	srv.SetPluginService(pluginService)
 	var envService *environment.Service
 	if cfg.AdmissionNamespace != "" {
 		envService = environment.New(store, registry.RegistryClient{}, k8sClient, cfg.AdmissionNamespace, cfg.EnvironmentRegistries)

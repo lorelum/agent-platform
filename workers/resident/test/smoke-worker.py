@@ -68,7 +68,7 @@ with open("/etc/os-release") as source:
     assert 'VERSION_ID="13"' in source.read()
 verify_background_extraction()
 run("codex", "--version")
-assert run("omp", "--version").strip() == "omp/18.12.6"
+assert run("omp", "--version").strip() == "omp/18.16.0"
 assert os.path.islink("/etc/omp-config/config.yml")
 assert os.path.islink("/etc/omp-config/models.yml")
 try:

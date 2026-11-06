@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 
-// 18.12.6 already honors canonical literal policies, but its native provider
+// 18.16.0 honors canonical literal policies, but its native provider
 // drops them and expands all input first. Adapt only platform-owned entries.
 const root = process.argv[2];
 const file = `${root}/node_modules/@oh-my-pi/pi-coding-agent/src/discovery/builtin.ts`;
@@ -15,4 +15,4 @@ replaceOnce('env: serverConfig\\.env as Record<string, string> \\| undefined,', 
                 envPolicy: /^mcp-[0-9a-f]{24}$/.test(serverName) && serverConfig.platformLiteral === true ? "literal" : undefined,
                 headerPolicy: /^mcp-[0-9a-f]{24}$/.test(serverName) && serverConfig.platformLiteral === true ? "origin-locked" : undefined,`);
 writeFileSync(file, source);
-writeFileSync(`${root}/platform-mcp-literal`, '18.12.6\n');
+writeFileSync(`${root}/platform-mcp-literal`, '18.16.0\n');

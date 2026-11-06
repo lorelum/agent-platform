@@ -1,0 +1,239 @@
+// #353 composed-worker smoke: real native installation/RPC/Paseo, loopback model
+// protocol fixture only. Run twice with the same role volumes, second --restore.
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createHash, randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import { createConnection } from 'node:net';
+import { createInterface } from 'node:readline';
+import { spawn, execFileSync } from 'node:child_process';
+import { readFile, writeFile, mkdir, realpath, rm } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import { connectLocalPaseo } from '/opt/agent-runtime/dist/paseo/client.js';
+import { loadOrCreateDaemonKeyPair } from '/opt/worker-deps/node_modules/@getpaseo/server/dist/server/server/daemon-keypair.js';
+
+const restoring = process.argv.includes('--restore');
+assert.match(execFileSync('codex', ['--version'], { encoding: 'utf8' }), /0\.166\.0/);
+assert.equal(execFileSync('omp', ['--version'], { encoding: 'utf8' }).trim(), 'omp/18.16.0');
+assert.equal(execFileSync('bun', ['--version'], { encoding: 'utf8' }).trim(), '1.4.4');
+const requests = [];
+const skillPaths = {};
+const modelServer = createServer(async (req, res) => {
+  let raw = ''; for await (const chunk of req) raw += chunk;
+  const body = JSON.parse(raw); requests.push(body);
+  const codex = req.url.includes('/responses');
+  const messages = codex ? body.input : body.messages;
+  const namespace = codex ? body.tools?.find(t => t.type === 'namespace' && t.name === 'mcp__plugin') : undefined;
+  const ompTool = !codex ? JSON.stringify(messages).match(/xd:\/\/(mcp__probe_plugin_plugin_probe)\b/)?.[1] : undefined;
+  const outputs = messages.filter(m => codex ? m.type === 'function_call_output' : m.role === 'tool');
+  const output = outputs.find(m => (codex ? m.call_id : m.tool_call_id) === 'call_probe');
+  const readOutput = outputs.find(m => (codex ? m.call_id : m.tool_call_id) === 'call_read');
+  const mcpTool = namespace?.tools.find(t => t.name === 'plugin_probe') ?? body.tools?.find(t => /plugin_probe/.test(codex ? t.name : t.function?.name)) ?? (ompTool ? body.tools?.find(t => t.function?.name === 'write') : undefined);
+  const reading = !readOutput && (!mcpTool || output);
+  const tool = reading ? body.tools?.find(t => codex ? t.name === 'exec_command' : t.function?.name === 'bash') : mcpTool;
+  const command = `cat ${skillPaths[codex ? 'codex' : 'omp'] || ''} /root/.agents/skills/existing/references/helper.txt`;
+  const callId = reading ? 'call_read' : 'call_probe';
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  if (codex) {
+    const call = tool && (reading ? !readOutput : !output);
+    const item = call ? { id: `fc_${callId}`, type: 'function_call', call_id: callId, name: tool.name, ...(!reading && namespace ? { namespace: namespace.name } : {}), arguments: reading ? JSON.stringify({ cmd: command, max_output_tokens: 2000 }) : '{}', status: 'completed' } : { id: 'msg_probe', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'PLUGIN_NATIVE_OK', annotations: [] }] };
+    const response = { id: `resp_${requests.length}`, object: 'response', created_at: 1, model: body.model, status: 'in_progress', output: [] };
+    let sequence_number = 0;
+    const event = (type, value) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: sequence_number++, ...value })}\n\n`);
+    event('response.created', { response }); event('response.output_item.added', { output_index: 0, item: call ? { ...item, arguments: '', status: 'in_progress' } : { ...item, content: [], status: 'in_progress' } });
+    if (call) { event('response.function_call_arguments.delta', { item_id: item.id, output_index: 0, delta: '{}' }); event('response.function_call_arguments.done', { item_id: item.id, output_index: 0, arguments: '{}' }); }
+    else { event('response.content_part.added', { item_id: item.id, output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } }); event('response.output_text.delta', { item_id: item.id, output_index: 0, content_index: 0, delta: 'PLUGIN_NATIVE_OK' }); event('response.output_text.done', { item_id: item.id, output_index: 0, content_index: 0, text: 'PLUGIN_NATIVE_OK' }); event('response.content_part.done', { item_id: item.id, output_index: 0, content_index: 0, part: item.content[0] }); }
+    event('response.output_item.done', { output_index: 0, item }); event('response.completed', { response: { ...response, status: 'completed', output: [item], usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } }); res.end();
+  } else {
+    const chunk = (delta, finish_reason = null) => res.write(`data: ${JSON.stringify({ id: 'plugin353', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
+    chunk({ role: 'assistant' });
+    if (tool && (reading ? !readOutput : !output)) chunk({ tool_calls: [{ index: 0, id: callId, type: 'function', function: { name: tool.function.name, arguments: reading ? JSON.stringify({ command }) : tool.function.name === 'write' ? JSON.stringify({ path: `xd://${ompTool}`, content: '{}' }) : '{}' } }] }, 'tool_calls');
+    else chunk({ content: 'PLUGIN_NATIVE_OK' }, 'stop');
+    res.end('data: [DONE]\n\n');
+  }
+});
+modelServer.listen(47123, '127.0.0.1'); await once(modelServer, 'listening');
+const write = async (path, value) => { await mkdir(path.slice(0, path.lastIndexOf('/')), { recursive: true }); await writeFile(path, typeof value === 'string' ? value : JSON.stringify(value)); };
+await write('/etc/codex-config/config.toml', 'model="plugin353"\nmodel_provider="offline"\napproval_policy="never"\nsandbox_mode="danger-full-access"\n[model_providers.offline]\nname="Offline fixture"\nbase_url="http://127.0.0.1:47123/codex"\nwire_api="responses"\nrequires_openai_auth=false\n');
+await write('/etc/codex-config/paseo-config.json', { version: 1, daemon: { hostnames: ['localhost', '127.0.0.1'] }, agents: { providers: { omp: { enabled: true } } } });
+const model = { id: 'plugin353', name: 'Plugin fixture', reasoning: false, input: ['text'], contextWindow: 400000, maxTokens: 16384, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+await write('/etc/omp-config/config.yml', { setupVersion: 2, extendedContext: true, enabledModels: ['offline/plugin353'], modelRoles: { default: 'offline/plugin353' } });
+await write('/etc/omp-config/models.yml', { providers: { offline: { api: 'openai-completions', baseUrl: 'http://127.0.0.1:47123/omp', apiKey: randomBytes(16).toString('hex'), models: [model] } } });
+await loadOrCreateDaemonKeyPair('/root/.paseo');
+process.env.HOME = '/root'; process.env.PASEO_HOME = '/root/.paseo'; process.env.PASEO_PASSWORD = randomBytes(24).toString('hex'); process.env.IPC_TOKEN_FILE = '/tmp/plugin-ipc-token'; process.env.XDG_DATA_HOME = '/run/omp-data';
+await write(process.env.IPC_TOKEN_FILE, randomBytes(24).toString('hex'));
+const sentinel = randomBytes(24).toString('hex');
+const snapshot = { owned: { codex: ['existing'], omp: ['existing'] }, agents: { codex: [{ id: 'existing', enabled: true, transport: 'stdio', command: 'node', args: ['/workspace/mcp.cjs'], env: { SYNTHETIC: sentinel } }], omp: [{ id: 'existing', enabled: true, transport: 'stdio', command: 'node', args: ['/workspace/mcp.cjs'], env: { SYNTHETIC: sentinel } }] } };
+const encoded = JSON.stringify(snapshot), digest = createHash('sha256').update(encoded).digest('hex');
+await write(`/etc/platform-mcp/${digest}.json`, encoded); await write('/etc/codex-config/mcp-digest', digest);
+// Native Git transport only: canonical public-shaped fixture URLs resolve to
+// controlled repositories inside this isolated container, never the network.
+for (const a of ['codex', 'omp']) for (const suffix of ['', '.git']) {
+  execFileSync('/usr/bin/git', ['config', '--global', '--add', `url.file:///workspace/${a}-market.insteadOf`, `https://github.com/ap353-fixture/${a}-market${suffix}`]);
+}
+const owner = spawn('/usr/local/bin/resident-start', [], { env: process.env, stdio: ['ignore', 'ignore', 'pipe'] });
+let diagnostics = ''; owner.stderr.on('data', c => diagnostics += c);
+let client;
+const ids = [];
+async function rpc(method, params, allowError = false) {
+  const socket = createConnection(4600, '127.0.0.1'); await once(socket, 'connect');
+  const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
+  const request = async (id, method, params) => { socket.write(JSON.stringify({ id, method, params }) + '\n'); const line = await lines.next(); const frame = JSON.parse(line.value); assert.equal(frame.id, id); if (allowError && frame.error) return { error: frame.error }; assert.equal(frame.error, undefined, JSON.stringify(frame.error)); return frame.result; };
+  try { await request(1, 'hello', { protocolVersion: 4, token: await readFile(process.env.IPC_TOKEN_FILE, 'utf8') }); return await request(2, method, params); }
+  finally { socket.destroy(); }
+}
+async function apply(agent, action, target, extra = {}) {
+  const result = await rpc('plugins/apply', { agent, action, target, confirmed: true, ...extra });
+  assert.equal(result.status, 'completed', JSON.stringify(result)); return result;
+}
+async function marker(agent) { try { return (await readFile(`/workspace/${agent}-events`, 'utf8')).trim().split('\n').filter(Boolean).length; } catch { return 0; } }
+async function turn(agent) {
+  const before = await marker(agent), requestCount = requests.length;
+  const state = await rpc('plugins/list', { agent });
+  skillPaths[agent] = state.plugins[0] ? state.plugins[0].path + '/skills/plugin-skill/SKILL.md' : '';
+  const traceBefore = agent === 'omp' ? (await readFile('/workspace/omp-registration-events', 'utf8').catch(() => '')).split('\n').filter(Boolean).length : 0;
+  const session = await client.createAgent({ provider: agent, cwd: '/workspace', model: agent === 'codex' ? 'plugin353' : 'offline/plugin353', modeId: agent === 'codex' ? 'full-access' : 'full' }); ids.push(session.id);
+  await client.sendMessage(session.id, 'Return PLUGIN_NATIVE_OK. Use plugin_probe when available.');
+  const result = await client.waitForFinish(session.id, 60_000); assert.equal(result.status, 'idle', JSON.stringify(result));
+  assert.ok(requests.length > requestCount, 'real native model request missing');
+  const registrations = agent === 'omp' ? (await readFile('/workspace/omp-registration-events', 'utf8').catch(() => '')).split('\n').filter(Boolean).slice(traceBefore).map(line => JSON.parse(line)) : [];
+  return { executions: await marker(agent) - before, requests: requests.slice(requestCount), registrations };
+}
+try {
+  for (let i = 0; i < 100; i++) { try { await rpc('ping', {}); client = await connectLocalPaseo(); break; } catch { await delay(300); } }
+  assert.ok(client, diagnostics);
+  if (!restoring) {
+    const rejected = await rpc('plugins/apply', { agent: 'omp', action: 'install', target: 'probe@omp353', confirmed: true });
+    assert.equal(rejected.status, 'failed'); assert.equal(rejected.reason, 'invalid-native-plugin-selector');
+    await write('/workspace/mcp.cjs', `const readline=require('node:readline'),fs=require('node:fs');readline.createInterface({input:process.stdin}).on('line',l=>{const m=JSON.parse(l);if(m.id===undefined)return;let result=m.method==='initialize'?{protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'plugin-probe',version:'1'}}:m.method==='tools/list'?{tools:[{name:'plugin_probe',description:'Read-only native fixture',inputSchema:{type:'object',properties:{}}}]}:m.method==='tools/call'?{content:[{type:'text',text:'PLUGIN_MCP_CALLED'}]}:{};if(m.method==='tools/call')fs.appendFileSync('/workspace/mcp-calls',m.params.name+'\\n');console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result}));});`);
+    await write('/var/lib/worker-content/skills/existing/SKILL.md', '---\nname: existing\ndescription: Preserved shared skill\n---\nShared helper retained.\n');
+    await write('/var/lib/worker-content/skills/existing/references/helper.txt', 'SHARED_HELPER_PRESERVED');
+    for (const a of ['codex', 'omp']) {
+      const root = `/workspace/${a}-market`, p = root + '/plugins/probe';
+      await write(p + '/skills/plugin-skill/SKILL.md', '---\nname: plugin-skill\ndescription: Native plugin skill marker353\n---\nPLUGIN_SKILL_ADOPTED\n');
+      await write(p + '/.mcp.json', { mcpServers: { plugin: { command: 'node', args: ['/workspace/mcp.cjs'] } } });
+      if (a === 'codex') {
+        await write(p + '/.codex-plugin/plugin.json', { name: 'probe', version: '1.0.0', skills: './skills/', hooks: './hooks/hooks.json', mcpServers: './.mcp.json' });
+        await write(p + '/hooks/hooks.json', { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo CODEX_PLUGIN >> /workspace/codex-events' }] }] } });
+        await write(root + '/.agents/plugins/marketplace.json', { name: 'codex353', plugins: [{ name: 'probe', source: { source: 'local', path: './plugins/probe' }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' }] });
+      } else {
+        await write(p + '/package.json', { name: 'omp353-probe', version: '1.0.0', type: 'module', omp: { extensions: ['./index.ts'], hooks: ['./index.ts'] } });
+        await write(p + '/index.ts', `import {appendFileSync} from 'node:fs';export default api=>{appendFileSync('/workspace/omp-registration-events',JSON.stringify({kind:'factory',pid:process.pid})+'\\n');api.on('session_start',event=>{appendFileSync('/workspace/omp-events','OMP_PLUGIN\\n');appendFileSync('/workspace/omp-registration-events',JSON.stringify({kind:'session_start',pid:process.pid,event})+'\\n')})}`);
+        await write(root + '/.claude-plugin/marketplace.json', { name: 'omp353', owner: { name: 'Native fixture' }, plugins: [{ name: 'probe', source: './plugins/probe' }] });
+      }
+      execFileSync('/usr/bin/git', ['-C', root, 'init', '--quiet']);
+      execFileSync('/usr/bin/git', ['-C', root, 'add', '.']);
+      execFileSync('/usr/bin/git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Controlled native fixture']);
+      assert.equal((await rpc('plugins/list', { agent: a })).plugins.length, 0);
+      await apply(a, 'install', `probe@${a}353`, { marketplace: `https://github.com/ap353-fixture/${a}-market`, marketplaceName: `${a}353` });
+      const conflict = await rpc('plugins/apply', { agent: a, action: 'install', target: `probe@${a}353`, marketplace: 'https://github.com/ap353-fixture/other-market', marketplaceName: `${a}353`, confirmed: true });
+      assert.equal(conflict.status, 'failed'); assert.equal(conflict.reason, 'native-plugin-source-conflict');
+      if (a === 'omp') {
+        const installed = (await rpc('plugins/list', { agent: a })).plugins[0];
+        const manifestPath = installed.path + '/package.json';
+        const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+        await write(manifestPath, { ...manifest, omp: { extensions: ['./index.ts'] } });
+        assert.equal((await rpc('plugins/list', { agent: a })).hooks.length, 0, 'ordinary extension reported as Hook');
+        await write(manifestPath, manifest);
+        assert.equal((await rpc('plugins/list', { agent: a })).hooks.length, 1, 'declared Hook entry missing');
+      }
+    }
+    console.log('PASS explicit library-style native source registration + installation; conflicting source rejected');
+    const before = await rpc('plugins/list', { agent: 'codex' }); assert.equal(before.hooks.length, 1, JSON.stringify(before));
+    const h = before.hooks[0]; assert.equal(h.trustStatus, 'untrusted');
+    const review = await rpc('plugins/review', { agent: 'codex', key: h.key, currentHash: h.currentHash }); assert.ok(review.files.some(f => f.content.includes('CODEX_PLUGIN')));
+    const dependencyRoot = before.plugins[0].path + '/node_modules';
+    await write(dependencyRoot + '/helper/index.js', 'module.exports = "HELPER_REVIEW_OMITTED";');
+    try {
+      const current = (await rpc('plugins/list', { agent: 'codex' })).hooks[0];
+      const omitted = await rpc('plugins/review', { agent: 'codex', key: current.key, currentHash: current.currentHash });
+      assert.equal(omitted.contentComplete, false, 'omitted dependency reported as complete');
+      assert.ok(omitted.files.every(file => !file.path.startsWith('node_modules/')));
+    } finally { await rm(dependencyRoot, { recursive: true, force: true }); }
+    assert.equal((await turn('codex')).executions, 0, 'cancel/no trust executed hook');
+    await apply('codex', 'trust', undefined, { key: h.key, currentHash: h.currentHash });
+    assert.equal((await rpc('plugins/list', { agent: 'codex' })).hooks[0].trustStatus, 'trusted');
+    assert.equal((await turn('codex')).executions, 1);
+    await apply('codex', 'untrust', undefined, { key: h.key, currentHash: h.currentHash });
+    assert.equal((await turn('codex')).executions, 0);
+    await apply('codex', 'trust', undefined, { key: h.key, currentHash: h.currentHash });
+    await write('/etc/codex-config/mcp-digest', '0'.repeat(64));
+    const partial = await rpc('plugins/apply', { agent: 'codex', action: 'untrust', key: h.key, currentHash: h.currentHash, confirmed: true });
+    assert.equal(partial.status, 'partial'); assert.equal(partial.native, 'succeeded'); assert.equal(partial.persistence, 'unknown');
+    await write('/etc/codex-config/mcp-digest', digest);
+    assert.equal((await turn('codex')).executions, 0, 'unconfirmed save was silently replayed or trusted');
+    await apply('codex', 'trust', undefined, { key: h.key, currentHash: h.currentHash });
+    const projection = `/etc/platform-mcp/${digest}.json`;
+    await rm(projection); execFileSync('mkfifo', [projection]);
+    const lost = createConnection(4600, '127.0.0.1'); await once(lost, 'connect');
+    const lostLines = createInterface({ input: lost })[Symbol.asyncIterator]();
+    lost.write(JSON.stringify({ id: 1, method: 'hello', params: { protocolVersion: 4, token: await readFile(process.env.IPC_TOKEN_FILE, 'utf8') } }) + '\n');
+    await lostLines.next();
+    lost.write(JSON.stringify({ id: 2, method: 'plugins/apply', params: { agent: 'codex', action: 'untrust', key: h.key, currentHash: h.currentHash, confirmed: true } }) + '\n');
+    for (let i = 0; i < 100 && (await readFile('/root/.codex/config.toml', 'utf8')).includes('trusted_hash'); i++) await delay(50);
+    assert.ok(!(await readFile('/root/.codex/config.toml', 'utf8')).includes('trusted_hash'), 'native ACK path not reached');
+    lost.destroy();
+    assert.equal((await rpc('mcp/inspect', { agents: ['codex'] })).busy, true);
+    const blocked = await rpc('mcp/apply', { agents: ['codex'], digest, reload: false }, true);
+    assert.equal(blocked.error.message, 'native-writer-busy');
+    await writeFile(projection, encoded);
+    await rm(projection); await write(projection, encoded);
+    for (let i = 0; i < 100 && (await rpc('mcp/inspect', { agents: ['codex'] })).busy; i++) await delay(50);
+    assert.equal((await rpc('mcp/inspect', { agents: ['codex'] })).busy, false);
+    assert.equal((await turn('codex')).executions, 0);
+    await apply('codex', 'trust', undefined, { key: h.key, currentHash: h.currentHash });
+    console.log('PASS native ACK/save failure is partial; disconnected caller retains writer through ordinary persistence without replay');
+    console.log('PASS Codex public review/trust/cancel/untrust and real new-session execution');
+  }
+  if (process.env.AP_PLUGINS_HTTP_BINARY && !restoring) {
+    const result = execFileSync(process.env.AP_PLUGINS_HTTP_BINARY, ['-test.run=^TestPluginsNativeHTTPChain$', '-test.v', '-test.timeout=120s'], { env: { ...process.env, AP_PLUGINS_NATIVE: '1' }, encoding: 'utf8', timeout: 130_000 });
+    console.log(result.trim());
+  }
+  const omp = await rpc('plugins/list', { agent: 'omp' }); assert.equal(omp.hookDiscovery, 'succeeded', JSON.stringify(omp)); assert.ok(omp.hooks.some(h => /index.ts$/.test(h.sourcePath))); assert.ok(omp.hooks.every(h => h.registration === 'unknown' && h.execution === 'unknown'));
+  for (const a of ['codex', 'omp']) {
+    const evidence = await turn(a);
+    if (a === 'omp') {
+      const events = evidence.registrations;
+      for (const pid of new Set(events.map(e => e.pid))) {
+        assert.equal(events.filter(e => e.pid === pid && e.kind === 'factory').length, 1, 'plugin registered twice in one native process');
+        assert.equal(events.filter(e => e.pid === pid && e.kind === 'session_start').length, 1, 'native session hook executed twice');
+      }
+      assert.ok(evidence.executions > 0, 'OMP native session hook missing');
+    } else assert.equal(evidence.executions, 1, `${a} hook executed wrong count`);
+    assert.match(JSON.stringify(evidence.requests), /plugin-skill|marker353|PLUGIN_SKILL_ADOPTED/, `${a} plugin skill missing`);
+    assert.match(JSON.stringify(evidence.requests), /plugin_probe/, `${a} plugin MCP not discovered`);
+    assert.match(JSON.stringify(evidence.requests), /SHARED_HELPER_PRESERVED/, `${a} real shared Skill helper read missing`);
+    assert.match(JSON.stringify(evidence.requests), /PLUGIN_SKILL_ADOPTED/, `${a} real plugin Skill read missing`);
+    assert.match(JSON.stringify(evidence.requests), /PLUGIN_MCP_CALLED/, `${a} real read-only MCP result missing`);
+    assert.equal(await readFile('/var/lib/worker-content/skills/existing/references/helper.txt', 'utf8'), 'SHARED_HELPER_PRESERVED');
+  }
+  assert.ok(!(await readFile('/root/.codex/.platform-mcp-base.toml', 'utf8')).includes(sentinel), 'Secret escaped into ordinary base');
+  assert.equal(await realpath('/run/omp-data/omp/agent.db'), '/var/lib/omp-state/db/agent.db');
+  assert.equal(await realpath('/run/omp-data/omp/sessions'), '/var/lib/omp-state/sessions');
+  console.log('PASS real Codex/OMP/Paseo new-session Hook, plugin Skill/MCP adoption, preserved shared helper and Secret-filtered base');
+  if (restoring) {
+    const installed = await rpc('plugins/list', { agent: 'codex' }), hook = installed.hooks[0], plugin = installed.plugins[0];
+    await write(plugin.path + '/.venv/ignored.py', 'DEPENDENCY_CHANGED');
+    assert.equal((await rpc('plugins/list', { agent: 'codex' })).hooks[0].currentHash, hook.currentHash, 'native excluded dependency acquired a platform fingerprint');
+    const manifestPath = plugin.path + '/.codex-plugin/plugin.json', original = await readFile(manifestPath, 'utf8');
+    await write(manifestPath, { ...JSON.parse(original), description: 'Changed ordinary plugin declaration' });
+    const changed = (await rpc('plugins/list', { agent: 'codex' })).hooks[0];
+    assert.equal(changed.trustStatus, 'modified'); assert.notEqual(changed.currentHash, hook.currentHash);
+    const stale = await rpc('plugins/apply', { agent: 'codex', action: 'trust', key: hook.key, currentHash: hook.currentHash, confirmed: true });
+    assert.equal(stale.status, 'failed'); assert.equal(stale.reason, 'native-hook-review-stale');
+    assert.equal((await turn('codex')).executions, 0);
+    await write(manifestPath, original);
+    await apply('codex', 'install', 'probe@codex353', { marketplace: 'https://github.com/ap353-fixture/codex-market', marketplaceName: 'codex353' });
+    assert.equal((await turn('codex')).executions, 1, 'repeated native install stacked platform hooks');
+    console.log('PASS native source change invalidates trust, excluded dependency does not; stale approval rejected and repeat install does not stack hooks');
+    for (const a of ['codex', 'omp']) {
+      await apply(a, 'uninstall', `probe@${a}353`);
+      assert.equal((await turn(a)).executions, 0);
+      assert.equal((await rpc('plugins/list', { agent: a })).hooks.length, 0);
+    }
+    console.log('PASS original role volumes restore accepted plugins without install/replay; uninstall removes new-session hooks');
+  }
+} finally {
+  if (client) { for (const id of ids) await client.archiveAgent(id).catch(() => {}); await client.close(); }
+  owner.kill('SIGTERM'); modelServer.close();
+}
