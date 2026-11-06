@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Fixed native MCP file effects. Sensitive output is confined to the memory volume."""
+import ctypes
 import datetime
 import hashlib
 import json
@@ -138,8 +139,41 @@ def ready(agents):
     return True
 
 
+def persist(agent):
+    if agent == 'codex':
+        digest = DESCRIPTOR.read_text().strip() if DESCRIPTOR.exists() else ''
+        if digest:
+            content = (INPUT / f'{digest}.json').read_bytes()
+            if len(content) > 262144 or hashlib.sha256(content).hexdigest() != digest or DESCRIPTOR.read_text().strip() != digest:
+                raise ValueError('accepted-projection-unconfirmed')
+            apply_agent(json.loads(content), agent)
+        elif (HOME / '.codex/config.toml').is_symlink():
+            raise ValueError('accepted-projection-unconfirmed')
+        root = HOME / '.codex'
+    elif agent == 'omp':
+        root = Path('/var/lib/omp-state')
+        source = Path(os.environ['XDG_DATA_HOME']) / 'omp/marketplaces.json'
+        value = json.loads(source.read_text(encoding='utf8'))
+        atomic(root / 'marketplaces.json', json.dumps(value, ensure_ascii=False))
+    else:
+        raise ValueError('invalid-agent')
+    # Flush accepted entities/dependencies and directory renames on this role's
+    # filesystem, without traversing links or copying credentials into a backup.
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.syncfs(fd) != 0:
+            raise OSError(ctypes.get_errno(), 'native-state-sync-unconfirmed')
+    finally:
+        os.close(fd)
+    print(json.dumps({'persistence': 'succeeded'}))
+
+
 def main():
     mode = sys.argv[1]
+    if mode == '--persist':
+        persist(sys.argv[2])
+        return
     if mode == '--inspect':
         agents = sys.argv[2:]
         receipt = ROOT / 'receipt.json'

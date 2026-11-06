@@ -1,5 +1,5 @@
 # Shared resident base: system tools, Paseo and operations runtime; no agent programs.
-# Dependencies remain pinned by worker-package.json and worker-package-lock.json.
+# Dependencies remain pinned by package.json and package-lock.json.
 # --- builder: agent-runtime（TS dist + 生产依赖，#92；构建上下文 = 仓库根）---
 # npm 源走 npmmirror（#150 自托管 runner 实测：ap-ci-1 上本镜像构建 10m37s，
 # 大头是 npmjs 国际链路下载）。lockfile 的 integrity 字段由 npm ci 逐包校验，
@@ -42,15 +42,17 @@ RUN git config --system --add credential.https://github.com.helper '' \
     && git config --system --add credential.https://github.com.helper /usr/local/bin/git-credential-platform-github
 
 # 依赖按 lockfile 全图安装（可复现）；bin 经 PATH 供 supervisord 裸命令解析。
-# 注意：npm ci 只认标准文件名，COPY 时重命名（仓库名保持 worker-* 前缀防歧义）
-COPY workers/resident/worker-package.json /opt/worker-deps/package.json
-COPY workers/resident/worker-package-lock.json /opt/worker-deps/package-lock.json
+COPY workers/resident/package.json /opt/worker-deps/package.json
+COPY workers/resident/package-lock.json /opt/worker-deps/package-lock.json
 RUN npm ci --prefix /opt/worker-deps --omit=dev --registry=https://registry.npmmirror.com
 ENV PATH="/opt/agents/codex/node_modules/.bin:/opt/agents/omp/bin:/opt/worker-deps/node_modules/.bin:${PATH}"
 
 COPY workers/resident/supervisord.conf /etc/supervisor/supervisord.conf
 COPY --chmod=755 workers/resident/resident-start /usr/local/bin/resident-start
 COPY --chmod=755 workers/resident/mcp-config /usr/local/bin/mcp-config
+COPY workers/resident/omp-plugin-inventory.mjs /usr/local/lib/omp-plugin-inventory.mjs
+# OMP relocates data only; selected durable paths are linked by resident-start.
+ENV XDG_DATA_HOME="/run/omp-data"
 # 公共 worker 运维 runtime（容器内路径保持不变）
 COPY --from=ts-builder /src/agent-runtime/dist /opt/agent-runtime/dist
 COPY --from=ts-builder /src/agent-runtime/node_modules /opt/agent-runtime/node_modules

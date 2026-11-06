@@ -8,6 +8,7 @@ import { IpcServer } from './ipc/index.js';
 import { registerSkillsOperations } from './skills/index.js';
 import { registerInstructionsOperations } from './instructions/index.js';
 import { registerMCPOperations } from './mcp/index.js';
+import { registerPluginOperations } from './plugins/index.js';
 
 const VERSION = '0.1.0';
 const DEFAULT_TCP_PORT = 4600;
@@ -72,6 +73,7 @@ registerOmpOperations(server);
 registerSkillsOperations(server);
 registerInstructionsOperations(server);
 registerMCPOperations(server);
+registerPluginOperations(server);
 const boundPort = await server.listen(port);
 process.stderr.write(`[runtime] ipc listening on :${boundPort}（instance ${server.info.runtimeInstanceId}）\n`);
 await server.runUntilClosed();
