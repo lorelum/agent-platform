@@ -726,7 +726,7 @@ jobs:
             --format '{{json .RepoDigests}}'
 
       - name: Deliver verified complete candidate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: resident-candidate-${{ github.ref_name }}
           path: resident-candidate.json
