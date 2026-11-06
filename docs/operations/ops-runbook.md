@@ -2,6 +2,14 @@
 
 > 命令在集群节点执行（RKE2：kubeconfig = `/etc/rancher/rke2/rke2.yaml`，kubectl 在 `/var/lib/rancher/rke2/bin`）；契约真源为 `contracts/http/control-plane.yaml`，本文是运维速查不替代契约。
 
+## 依赖与镜像漏洞
+
+Dependabot 的 dependency graph、alerts 和 security updates 应保持启用；版本更新配置见 `.github/dependabot.yml`。安全更新需检查 PR 和 CI，禁止自动合并。无法自动修复的告警由维护者跟进。
+
+CI 的 Trivy 日志报告源码（含 npm 开发依赖）和 PR 实际构建或复用的镜像中的 HIGH/CRITICAL；漏洞本身暂不阻断 CI，扫描工具或镜像读取失败则使步骤失败。每周 `Security rescan` 扫描当前源码及最近成功的 main 发布对应的六个镜像 digest，可通过 Actions 手动触发。维护者每周检查运行日志和失败通知，对新增高危问题确认可利用性、修复版本并建立跟踪；例外需记录原因、负责人和复查日期。
+
+定时扫描不是线上清单：生产 CP/网关由 infra-gitops 指定版本，worker 候选和实例可能仍固定旧版本；维护者需另行核对并扫描实际部署 digest。扫描报告只包含已知漏洞，不能替代代码审计。合并依赖更新后还须按发布流程重建、发布和部署镜像，才能修复线上环境。
+
 ## 访问控制面 API（先拿 TOKEN 与地址）
 
 ```bash
