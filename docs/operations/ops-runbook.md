@@ -4,7 +4,7 @@
 
 ## 依赖与镜像漏洞
 
-Dependabot 的 dependency graph、alerts 和 security updates 应保持启用；版本更新配置见 `.github/dependabot.yml`，npm 安全更新按目录分组以减少重复 PR。常驻基座、Codex 和 OMP 资产也使用标准 npm 清单和锁文件，供 Dependabot 和 Trivy 识别。安全更新需检查 PR 和 CI，禁止自动合并。Pi 镜像冒烟将实际 CLI 版本与 `agents/pi/execution/package-lock.json` 比较，并执行工具调用及会话恢复；更新锁文件后无需另改冒烟版本，但行为不兼容仍须修复。无法自动修复的告警由维护者跟进。
+Dependabot dependency graph 和 alerts 用于发现漏洞；普通版本由维护者手动更新，`.github/dependabot.yml` 禁用普通版本更新 PR。security updates 当前暂停，待现有修复完成后由维护者手动开启；npm 安全更新按目录分组。常驻基座、Codex 和 OMP 资产使用标准 npm 清单和锁文件，供 Dependabot 和 Trivy 识别。安全更新需检查 PR 和 CI，禁止自动合并。Pi 镜像冒烟将实际 CLI 版本与 `agents/pi/execution/package-lock.json` 比较，并执行工具调用及会话恢复；更新锁文件后无需另改冒烟版本，但行为不兼容仍须修复。无法自动修复的告警由维护者跟进。
 
 Pi 的 musl 负向冒烟默认从 `mirror.gcr.io` 拉取固定 digest；镜像源不可用时可通过 `MUSL_IMAGE` 指定同一 digest 的可达镜像源，不能跳过该检查。PR 的常驻组合和身份镜像冒烟并行执行，任一失败均阻止 CI 通过。
 
