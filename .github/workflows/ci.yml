@@ -162,7 +162,7 @@ jobs:
         run: trivy fs --scanners vuln --include-dev-deps --severity HIGH,CRITICAL --exit-code 0 .
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -299,7 +299,7 @@ jobs:
       # 同一 no-push job 内验证最终 rootfs、1000:1000、CA 与挂载 SQLite/WAL。
       - name: Setup Go for image smoke
         if: needs.verify.outputs.control-plane == 'true' || needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: ${{ runner.environment != 'self-hosted' }}
