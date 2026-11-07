@@ -13,6 +13,7 @@ export interface paths {
         };
         get: operations["listPluginSources"];
         put?: never;
+        /** @description Rediscover compatible plugins from the repository. Reimporting the same Agent and case-insensitive repository URL replaces its saved catalog, restores deleted entries, preserves the source ID, and increments its revision. Discovery with no compatible entries is rejected without changing saved metadata. No worker operation. */
         post: operations["createPluginSource"];
         delete?: never;
         options?: never;
@@ -2596,7 +2597,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Saved entry removed. Installed plugins are unchanged. */
+            /** @description Saved entry removed. Removing the last entry also removes its source. Installed plugins are unchanged. */
             204: {
                 headers: {
                     [name: string]: unknown;

@@ -78,7 +78,7 @@ func TestPluginsNativeHTTPChain(t *testing.T) {
 		// Persist a controlled local catalog; public Git discovery is exercised
 		// separately. Prove saved-entry installation crosses the real HTTP/IPC boundary.
 		source := plugins.LibrarySource{ID: agent + "-local-fixture", Agent: agent, URL: "https://github.com/ap353-fixture/" + agent + "-market", Name: agent + "353", Revision: 1, Plugins: []plugins.Entry{{ID: "probe@" + agent + "353", Name: "probe"}}}
-		if err := store.CreatePluginSource(ctx, source); err != nil {
+		if _, err := store.SavePluginSource(ctx, source); err != nil {
 			t.Fatal(err)
 		}
 		response = doBodyReq(t, server.Handler(), "POST", path+agent, token, `{"action":"uninstall","target":"probe@`+agent+`353","confirmed":true}`)

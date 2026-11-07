@@ -44,16 +44,25 @@ func (s *Store) GetPluginSource(ctx context.Context, id string) (plugins.Library
 	err = json.Unmarshal(raw, &item)
 	return item, err
 }
-func (s *Store) CreatePluginSource(ctx context.Context, item plugins.LibrarySource) error {
+func (s *Store) SavePluginSource(ctx context.Context, item plugins.LibrarySource) (plugins.LibrarySource, error) {
 	raw, err := json.Marshal(item)
 	if err != nil {
-		return err
+		return plugins.LibrarySource{}, err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO plugin_sources(id,agent,revision,document) VALUES(?,?,?,?)`, item.ID, item.Agent, item.Revision, string(raw))
+	err = s.db.QueryRowContext(ctx, `
+		INSERT INTO plugin_sources(id,agent,revision,document) VALUES(?,?,?,?)
+		ON CONFLICT(agent, lower(json_extract(document, '$.url'))) DO UPDATE SET
+			revision=plugin_sources.revision+1,
+			document=json_set(excluded.document, '$.id', plugin_sources.id, '$.revision', plugin_sources.revision+1)
+		RETURNING document`, item.ID, item.Agent, item.Revision, string(raw)).Scan(&raw)
 	if err != nil {
-		return mapStorageError("save plugin source", err)
+		return plugins.LibrarySource{}, mapStorageError("save plugin source", err)
 	}
-	return nil
+	var saved plugins.LibrarySource
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return plugins.LibrarySource{}, err
+	}
+	return saved, nil
 }
 func (s *Store) DeletePluginSource(ctx context.Context, id string, revision int64) error {
 	result, err := s.db.ExecContext(ctx, `DELETE FROM plugin_sources WHERE id=? AND revision=?`, id, revision)
@@ -88,6 +97,9 @@ func (s *Store) DeletePluginEntry(ctx context.Context, id, name string, revision
 		return apperr.ErrNotFound
 	}
 	item.Plugins = append(item.Plugins[:index], item.Plugins[index+1:]...)
+	if len(item.Plugins) == 0 {
+		return s.DeletePluginSource(ctx, id, revision)
+	}
 	item.Revision++
 	item.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	raw, err := json.Marshal(item)

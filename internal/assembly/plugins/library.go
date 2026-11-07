@@ -32,7 +32,7 @@ type LibrarySource struct {
 type LibraryStore interface {
 	ListPluginSources(context.Context, string) ([]LibrarySource, error)
 	GetPluginSource(context.Context, string) (LibrarySource, error)
-	CreatePluginSource(context.Context, LibrarySource) error
+	SavePluginSource(context.Context, LibrarySource) (LibrarySource, error)
 	DeletePluginSource(context.Context, string, int64) error
 	DeletePluginEntry(context.Context, string, string, int64) error
 }
@@ -107,15 +107,15 @@ func (s *Service) AddSource(ctx context.Context, agent, rawURL string) (LibraryS
 	if err != nil {
 		return LibrarySource{}, fmt.Errorf("invalid %s marketplace catalog: %w", agent, err)
 	}
+	if len(entries) == 0 {
+		return LibrarySource{}, fmt.Errorf("repository contains no compatible %s plugins: %w", agent, apperr.ErrInvalid)
+	}
 	id, err := skills.NewID("plugin-source-")
 	if err != nil {
 		return LibrarySource{}, err
 	}
 	out := LibrarySource{ID: id, Agent: agent, URL: repository, Name: name, Commit: fact.Commit, Revision: 1, UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), Plugins: entries}
-	if err := s.store.CreatePluginSource(ctx, out); err != nil {
-		return LibrarySource{}, err
-	}
-	return out, nil
+	return s.store.SavePluginSource(ctx, out)
 }
 func (s *Service) RemoveSource(ctx context.Context, id string, revision int64) error {
 	if id == "" || revision < 1 {

@@ -15,8 +15,8 @@ export async function listPluginSources(agent: Agent): Promise<{ items: PluginSo
 export async function addPluginSource(agent: Agent, url: string): Promise<PluginSource> {
   return readJson(await authedFetch('/v1/plugin-sources', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, url }) }));
 }
-export async function deletePluginSource(source: PluginSource, plugin?: PluginEntry): Promise<void> {
-  await expectNoContent(await authedFetch(`/v1/plugin-sources/${encodeURIComponent(source.id)}${plugin ? `/plugins/${encodeURIComponent(plugin.name)}` : ''}?revision=${source.revision}`, { method: 'DELETE' }));
+export async function deletePluginEntry(source: PluginSource, plugin: PluginEntry): Promise<void> {
+  await expectNoContent(await authedFetch(`/v1/plugin-sources/${encodeURIComponent(source.id)}/plugins/${encodeURIComponent(plugin.name)}?revision=${source.revision}`, { method: 'DELETE' }));
 }
 export async function installLibraryPlugin(worker: string, source: PluginSource, plugin: PluginEntry): Promise<NativePluginResult> {
   return readJson(await authedFetch(`${endpoint(worker, source.agent)}/install`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId: source.id, plugin: plugin.name, confirmed: true }) }));
