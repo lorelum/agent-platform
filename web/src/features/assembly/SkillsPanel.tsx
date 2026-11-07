@@ -31,7 +31,7 @@ export function SkillsPanel({ id, running, lockedTemplate, onBusyChange, onCance
   return <section className={lockedTemplate ? 'stack' : 'card env-apply'}>
     {!lockedTemplate ? <div className="section-head"><h3>Skill</h3></div> : null}
     {!lockedTemplate ? <Field label="已有 Skill">
-      {!running ? <span className="muted">环境运行后可读取</span> : inventory.isPending ? <span className="muted">读取中…</span> : inventory.isSuccess ? <div className="skill-members">{inventory.data.items.map((name) => <span className="badge skill-tag" data-tone={skillTone(name)} key={name}>{name}</span>)}{!inventory.data.items.length ? <span className="muted">暂无 Skill</span> : null}</div> : null}
+      {!running ? <span className="muted">环境运行后可读取</span> : inventory.isPending ? <span className="muted">读取中…</span> : inventory.isSuccess ? <div className="skill-members skill-inventory">{inventory.data.items.map((name) => <span className="badge skill-tag" data-tone={skillTone(name)} key={name}>{name}</span>)}{!inventory.data.items.length ? <span className="muted">暂无 Skill</span> : null}</div> : null}
     </Field> : null}
     <ErrorBanner error={error ?? (!lockedTemplate ? inventory.error ?? templates.error : null)} />
     <p className="muted">同名 Skill 目录将整体替换，本地修改及额外文件会丢失；其他 Skill 保留。将中断并重载已安装 Codex/OMP 的未归档顶层会话，不自动续跑。</p>
