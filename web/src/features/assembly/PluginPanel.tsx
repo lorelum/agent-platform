@@ -15,7 +15,8 @@ function uncertain(error: unknown): NativePluginResult {
   return { status: rejected ? 'failed' : 'unknown', native: rejected ? 'failed' : 'unknown', persistence: 'unknown', reason: rejected ? error.message : '请求结果未确认', effect: 'new-session' };
 }
 function Result({ value }: { value: NativePluginResult | null }) {
-  return value && value.status !== 'completed' ? <div role="status" className="application-feedback"><span className={`badge ${value.status === 'failed' ? 'badge-error' : 'badge-warn'}`}>{resultLabels[value.status]}</span>{value.reason ? <span className="resource-meta">{value.reason}</span> : null}</div> : null;
+  const reason = value?.reason === 'native-plugin-source-conflict' ? '环境中已有同名原生来源，但指向其他位置；未覆盖旧来源。请先处理旧来源登记，再重新应用。' : value?.reason;
+  return value && value.status !== 'completed' ? <div role="status" className="application-feedback"><span className={`badge ${value.status === 'failed' ? 'badge-error' : 'badge-warn'}`}>{resultLabels[value.status]}</span>{reason ? <span className="resource-meta">{reason}</span> : null}</div> : null;
 }
 
 export function PluginApplyDialog({ source, plugin, worker, onClose, onApplied, onSuccess }: { source: PluginSource; plugin: PluginEntry; worker?: string; onClose: () => void; onApplied?: () => void; onSuccess?: () => void }) {
@@ -61,6 +62,7 @@ export function PluginApplyDialog({ source, plugin, worker, onClose, onApplied, 
         </div>
       </details>
       <ErrorBanner error={error} />
+      <Result value={result} />
       <div className="dialog-actions">
         <button className="btn" disabled={busy} onClick={onClose}>{result ? '关闭' : '取消'}</button>
         <button className="btn btn-primary operation-feedback" data-state={busy ? 'checking' : !result ? 'idle' : result.status === 'failed' ? 'failed' : 'unknown'} aria-live="polite" aria-busy={busy} title={result ? `${result.reason ?? resultLabels[result.status]} · 新会话生效；不会自动重试` : undefined} disabled={busy || !target || !!result} onClick={() => void apply()}>{busy ? '应用中…' : !result ? '确认应用' : result.status === 'failed' ? '应用失败' : result.status === 'partial' ? '持久化未知' : '结果未知'}</button>

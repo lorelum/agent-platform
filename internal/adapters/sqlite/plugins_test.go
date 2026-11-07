@@ -49,12 +49,13 @@ func TestPluginLibraryPersistenceIsIndependentOfWorker(t *testing.T) {
 		return []skills.File{{Path: ".agents/plugins/marketplace.json", Data: []byte(`{"name":"native","plugins":[{"name":"probe","source":{"source":"local","path":"./plugins/probe"},"policy":{"installation":"AVAILABLE","authentication":"ON_INSTALL"}}]}`)}}, skills.Source{Commit: strings.Repeat("a", 40)}, nil
 	}
 	service.ConfigureLibrary(store, fetch)
-	source, err := service.AddSource(ctx, "codex", "https://github.com/example/catalog.git")
+	source := plugins.LibrarySource{ID: "legacy-source", Agent: "codex", URL: "https://github.com/example/catalog", Name: "native", Commit: strings.Repeat("a", 40), Revision: 1, Plugins: []plugins.Entry{{ID: "probe@native", Name: "probe"}}}
+	raw, err := json.Marshal(source)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if source.URL != "https://github.com/example/catalog" || len(source.Plugins) != 1 {
-		t.Fatalf("wrong catalog: %+v", source)
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO plugin_sources(id,agent,revision,document) VALUES(?,?,?,?)`, source.ID, source.Agent, source.Revision, string(raw)); err != nil {
+		t.Fatal(err)
 	}
 	if err = store.Close(); err != nil {
 		t.Fatal(err)
@@ -87,11 +88,14 @@ func TestPluginLibraryPersistenceIsIndependentOfWorker(t *testing.T) {
 	if err = service.RemoveEntry(ctx, source.ID, "probe", 1); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.GetPluginSource(ctx, source.ID); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatalf("last entry left an empty source: %v", err)
+	}
 	if err = service.RemoveSource(ctx, source.ID, 1); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("stale deletion: %v", err)
 	}
-	if err = service.RemoveSource(ctx, source.ID, 2); err != nil {
-		t.Fatal(err)
+	if err = service.RemoveSource(ctx, source.ID, 2); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("already removed source accepted a second deletion: %v", err)
 	}
 	recreated, err := service.AddSource(ctx, "codex", "https://github.com/EXAMPLE/CATALOG.git")
 	if err != nil {
@@ -100,8 +104,12 @@ func TestPluginLibraryPersistenceIsIndependentOfWorker(t *testing.T) {
 	if recreated.ID == source.ID {
 		t.Fatal("recreated source reused deleted identity")
 	}
-	if _, err := service.AddSource(ctx, "codex", "https://github.com/example/catalog"); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("duplicate source accepted: %v", err)
+	refreshed, err := service.AddSource(ctx, "codex", "https://github.com/example/catalog")
+	if err != nil || refreshed.ID != recreated.ID || refreshed.Revision != 2 {
+		t.Fatalf("same repository did not refresh its identity and revision: %+v %v", refreshed, err)
+	}
+	if err := service.RemoveSource(ctx, refreshed.ID, 1); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("confirmation from before rediscovery removed the refreshed source: %v", err)
 	}
 	if err := service.RemoveSource(ctx, source.ID, 1); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("stale source confirmation accepted: %v", err)
@@ -110,27 +118,36 @@ func TestPluginLibraryPersistenceIsIndependentOfWorker(t *testing.T) {
 		t.Fatalf("stale entry confirmation accepted: %v", err)
 	}
 	saved, err := store.GetPluginSource(ctx, recreated.ID)
-	if err != nil || saved.Revision != 1 || len(saved.Plugins) != 1 || saved.Plugins[0].Name != "probe" {
+	if err != nil || saved.Revision != 2 || len(saved.Plugins) != 1 || saved.Plugins[0].Name != "probe" {
 		t.Fatalf("stale confirmation changed recreated source: %+v %v", saved, err)
 	}
-	start, results := make(chan struct{}), make(chan error, 2)
+	type importResult struct {
+		source plugins.LibrarySource
+		err    error
+	}
+	start, results := make(chan struct{}), make(chan importResult, 2)
 	for _, url := range []string{"https://github.com/example/race", "https://github.com/EXAMPLE/RACE.git"} {
-		go func(url string) { <-start; _, err := service.AddSource(ctx, "codex", url); results <- err }(url)
+		go func(url string) {
+			<-start
+			source, err := service.AddSource(ctx, "codex", url)
+			results <- importResult{source, err}
+		}(url)
 	}
 	close(start)
-	successes, conflicts := 0, 0
+	identities, revisions := map[string]bool{}, map[int64]bool{}
 	for range 2 {
-		err := <-results
-		if err == nil {
-			successes++
-		} else if errors.Is(err, apperr.ErrConflict) {
-			conflicts++
-		} else {
-			t.Errorf("concurrent addition: %v", err)
+		result := <-results
+		if result.err != nil {
+			t.Fatalf("concurrent rediscovery: %v", result.err)
 		}
+		identities[result.source.ID], revisions[result.source.Revision] = true, true
 	}
-	if successes != 1 || conflicts != 1 {
-		t.Fatalf("concurrent duplicate registration: successes=%d conflicts=%d", successes, conflicts)
+	if len(identities) != 1 || !revisions[1] || !revisions[2] {
+		t.Fatalf("concurrent rediscovery lost identity or revision: %v %v", identities, revisions)
+	}
+	items, err = service.Sources(ctx, "codex")
+	if err != nil || len(items) != 2 {
+		t.Fatalf("concurrent rediscovery created duplicate sources: %+v %v", items, err)
 	}
 	if calls != 1 {
 		t.Fatal("library deletion called worker")

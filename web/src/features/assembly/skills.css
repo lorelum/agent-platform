@@ -9,6 +9,8 @@
 .skill-members { max-width: 520px; }
 .skill-template-table .skill-members { min-width: 0; max-width: none; flex-wrap: nowrap; }
 .skill-members .skill-tag { min-width: 0; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skill-members.skill-inventory { max-width: none; }
+.skill-inventory .skill-tag { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .skill-template-table { min-width: 720px; table-layout: fixed; }
 .skill-template-table th:first-child { width: 180px; }
 .dialog-body > .skill-template-fields { gap: 10px; }

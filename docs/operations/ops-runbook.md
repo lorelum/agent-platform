@@ -193,7 +193,9 @@ Skills 与用户指令的正式提交共用实例资源操作锁，受理前最�
 
 控制台 `/plugins` 是与 worker 独立的平台来源/条目库，分 Codex / OMP tab；添加公共 GitHub Git 链接只读取 Git HEAD 公告及该 commit 下固定的原生 marketplace 清单文件，单次读取上限 1 MiB、总读取预算 45 秒，不下载整仓归档、不调用 GitHub REST 认证接口。按各 Agent 原生路径与清单语义发现插件，只保存必要元数据，不运行插件、安装依赖或连接 worker。平台库 HTTP 为 GET/POST `/v1/plugin-sources`、DELETE `/v1/plugin-sources/{sourceID}` 与 DELETE `/v1/plugin-sources/{sourceID}/plugins/{pluginName}`，删除带 revision 校验。发现 commit 仅为清单读取事实，不冒充 worker 已接受的安装版本；没有后台同步或第二份 worker 期望态。
 
-来源每次创建使用新的不透明 ID；删除后重建同一规范 URL 不复用旧身份，旧来源或条目确认不能作用于新来源。迁移 25 保留已有 ID，并为 Agent＋规范 URL 增加数据库唯一索引，并发重复添加返回冲突。
+列表只展示适配当前 Agent 的 Plugin，来源仅为条目信息，不独立占行。同一仓库的多个 Plugin 分别应用、分别删除；删除最后一个条目时同时清理来源。没有兼容条目的导入会失败，不创建空来源，也不覆盖已有清单。既有空来源不再显示占位行，重新添加其仓库即可恢复发现的条目。
+
+来源首次创建使用新的不透明 ID；重复添加同一 Agent＋规范 URL（忽略仓库大小写与 `.git` 后缀）时原子更新原来源的完整清单、恢复已删除条目并递增 revision，保留 ID，不触发 worker 操作。迁移 25 的数据库唯一索引继续保证同一 Agent＋规范 URL 只有一个来源；并发重新导入共享同一身份并依次递增版本。旧 revision 的删除确认返回冲突；最后条目删除后重新添加会创建新 ID，旧来源或条目确认不能作用于新来源。
 
 条目“应用”才选择适配的运行中 worker 并确认，通过 POST `/v1/containers/{id}/plugins/{agent}/install` 解析已保存的来源与条目，在同一原生写锁内按需登记 marketplace、安装并保存普通状态。同名 marketplace 指向不同来源时拒绝，不覆盖。平台来源/条目删除不触发 worker 变更；worker 卸载单独显式执行。常驻环境详情保留概览 / Agents / 插件 / 诊断；插件 tab 的 MCP 卡片不变，新增 Plugin、Hook 卡片，不再选择 worker。首页 `/hooks` 入口退役。
 
