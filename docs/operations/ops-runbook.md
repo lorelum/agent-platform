@@ -151,7 +151,7 @@ OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通�
 - 原生配置明确 `defaultAs: bot`；可用 bot 不受未登录、过期或待刷新的 user 影响。业务上代表用户操作必须显式 `--as user`。bot 权限不足只返回调用失败/原生错误类型及可取得的缺失 scopes，不切身份、不登录。页面的 bot「只读验证」固定执行未传 `--as` 的 `im v1 chat list --params '{"page_size":1}'`；user 同命令显式 `--as user`，数据正文不返回页面。
 - 「用户授权」只在选定 worker 启动原生 `auth login --json --scope ...`；输入明确的空格/逗号分隔 scopes，不用裸 login、`--recommend` 或全部业务域。平台只返回公开授权链接、用户验证码和筛选结果，不转发 device_code/token，也不自建刷新器。原生状态与 token 续期/写回由 CLI 负责，平台不覆盖其更新。用户授权后默认仍是 bot。
 - 进行中尝试按 caller UUID 回读，同 ID/输入不重启登录；页面刷新或 runtime 更换后的 unknown 不证明没有写盘。等待授权不长期占用公共 native writer；同一 Lark 登录未结束时拒绝另一登录/退出。取消杀掉并等待原生进程关闭，然后回读；取消/到期且无明确完成回执时保留 `interrupted-write-unconfirmed`，不 logout、不自动重放。缺失部分 scopes 可能已经写盘且 CLI 非零退出，按 `partial` 与真实原生状态呈现。
-- 状态与只读验证分别读取原生 bot/user 信息、到期/刷新期限；下一次 user 调用由 CLI 自行刷新。原生「本地退出」清理目标 worker 用户登录并回读，不保证所有服务端授权撤销；需要全部撤销时用户在飞书授权管理页另行处理。
+- 状态与只读验证分别读取原生 bot/user 信息、到期/刷新期限；下一次 user 调用由 CLI 自行刷新。「本地退出」先只读核对原生 currentApp、profile 名称与 appId，再显式指定该 profile 执行并回读；配置漂移时拒绝退出，不以 token、appSecret 或联网验证有效作为本地清理前提。本地退出不保证所有服务端授权撤销；需要全部撤销时用户在飞书授权管理页另行处理。
 
 **专用目录、敏感备份与恢复**
 

@@ -168,7 +168,11 @@ export function registerLarkOperations(server: IpcServer, deps: LarkDeps = defau
     if (!selected(params)) throw new Error('lark-application-not-projected');
     if (pending) throw new Error('lark-login-busy');
     return withNativeWriter(server, async () => {
-      const out = await deps.run(['auth', 'logout', '--json']);
+      const config: unknown = JSON.parse(await deps.read(`${deps.env.LARKSUITE_CLI_CONFIG_DIR}/config.json`));
+      if (!record(config) || config.currentApp !== params.configId || !Array.isArray(config.apps)) throw new Error('lark-native-application-mismatch');
+      const app: unknown = config.apps.find((item: unknown) => record(item) && item.name === params.configId);
+      if (!record(app) || typeof app.name !== 'string' || app.appId !== params.appId) throw new Error('lark-native-application-mismatch');
+      const out = await deps.run(['auth', 'logout', '--json', '--profile', app.name]);
       return { ...await inspect(params), logout: out.ok ? 'completed' : 'unconfirmed', revocation: 'unknown' };
     });
   });

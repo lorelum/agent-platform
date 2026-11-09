@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -71,4 +71,48 @@ test('Lark preserves partial authorization despite nonzero native exit', { timeo
   let out: unknown;
   do { await setImmediate(); out = await status(params, 2); assert.ok(record(out)); } while (out.state === 'starting' || !out.native);
   assert.equal(out.state, 'partial'); assert.deepEqual(out.missing, ['offline_access']); assert.deepEqual(out.granted, ['im:chat:readonly']); assert.equal(out.refreshTokenIssued, false);
+});
+
+test('Lark logout rejects profile drift and preserves other users when credentials are unavailable', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'ap-lark-logout-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, 'config.json');
+  const params = { configId: 'lark-000000000001', appId: 'cli_appA' };
+  const config = { currentApp: 'other', apps: [
+    { name: params.configId, appId: params.appId, appSecret: { source: 'file', id: '/missing-secret' }, users: [{ userOpenId: 'user-A' }] },
+    { name: 'other', appId: 'cli_appB', users: [{ userOpenId: 'user-B' }] },
+  ] };
+  const original = structuredClone(config);
+  await writeFile(path, JSON.stringify(config), { mode: 0o600 });
+  const server = new IpcServer('lark-logout');
+  let logouts = 0;
+  const stop = registerLarkOperations(server, {
+    env: { PLATFORM_LARK_CONFIG_ID: params.configId, PLATFORM_LARK_APP_ID: params.appId, LARKSUITE_CLI_CONFIG_DIR: root },
+    read: (file) => readFile(file, 'utf8'),
+    run: async (args) => {
+      if (args[0] !== 'auth' || args[1] !== 'logout') return { ok: false };
+      logouts++;
+      // A native profile switch after the guard must not retarget the CLI logout.
+      config.currentApp = 'other';
+      const selector = args.indexOf('--profile');
+      const app = config.apps.find((item) => item.name === (selector < 0 ? config.currentApp : args[selector + 1]));
+      assert.ok(app);
+      app.users = [];
+      await writeFile(path, JSON.stringify(config));
+      return { ok: true, value: { loggedOut: true } };
+    },
+    login: () => { throw new Error('unexpected login'); },
+  });
+  t.after(stop);
+  const logout = server.handlers.get('lark/logout'); assert.ok(logout);
+  await assert.rejects(logout(params, 1), /lark-native-application-mismatch/);
+  assert.equal(logouts, 0);
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), original);
+  config.currentApp = params.configId;
+  await writeFile(path, JSON.stringify(config));
+  const out: unknown = await logout(params, 2);
+  assert.ok(record(out)); assert.equal(out.logout, 'completed');
+  const saved = JSON.parse(await readFile(path, 'utf8'));
+  assert.deepEqual(saved.apps[0].users, []);
+  assert.deepEqual(saved.apps[1].users, original.apps[1].users);
 });
