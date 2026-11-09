@@ -28,7 +28,7 @@
 | `assembly/connections` | GitHub 稳定账号/OAuth 与 Lark 稳定 appId 命名配置、共享引用/删除政策；Lark 受限原生操作的公开输入与 Secret 保存事实，不拥有用户 token |
 | `execution` | 临时任务环境准入、生命周期、Pod 签名协议与运行/收集/交付 |
 | `gateway` | 独立三协议服务、管理写与逐请求执行授权 |
-| `controlplane` | 创建/首次选择的原子受理、显式整组更新、Lark revision/维护前提下的应用切换、资源就绪后的首次装配协调；GitHub 创建后关联按 #343 固定，不因 Lark 恢复切换能力 |
+| `controlplane` | 创建输入的原子受理、显式整组更新和资源就绪后的首次装配协调；GitHub 与可选 Lark 连接均在创建时固定，创建后不补绑定、切换或断开 |
 
 规则归领域，controlplane 只组织用例；reconciler 调用同一入口，不另建装配控制器或通用 Apply/Manager。environment 消费准备后的配置，不解释模板、skills 或账号政策。
 
@@ -70,11 +70,11 @@ CP 复用原生 GitHub CLI OAuth App，避免自建 App/刷新器；代价是接
 
 ## Lark 应用与原生用户授权（#377）
 
-- `assembly/connections/lark.go` 拥有稳定 appId/平台、命名、共享引用/删除和 Secret 保存事实；`adapters/sqlite` 以唯一约束、不可变身份触发器、外键和同一事务的 worker revision 固定单个 worker 的选择。`controlplane.LarkApplication` 复用环境操作锁，运行中选择/断开需显式维护；不升级或替换其他 worker，不恢复 GitHub 已退役的切换入口。
-- `adapters/kubernetes/lark_secrets.go` 负责共享应用 Secret 的实际读写，并在配置删除前核对受管 Deployment/Pod 的实际 Secret 引用，覆盖已受理切换但旧 Pod 仍存活的窗口；不新增过渡状态账本。Pod 消费准备好的只读文件引用和稳定应用环境变量，共享 Secret 不属于单 worker 清理清单。同 appId 更新 Secret 不改 Pod 模板，保存不等于投影、调用或新密钥采用。
+- `assembly/connections/lark.go` 拥有稳定 appId/平台、命名、共享引用/删除和 Secret 保存事实；`controlplane.Creator` 在创建前解析可选应用，`adapters/sqlite` 在同一创建事务校验完整组合能力并写入外键关联。应用身份不可变，worker 绑定只创建一次；无中途选择/维护切换的应用服务、事务或 HTTP 写入口。创建幂等请求身份包含 Lark 配置 ID，重放不改绑。
+- `adapters/kubernetes/lark_secrets.go` 负责共享应用 Secret 的实际读写，Pod 消费创建时固定的只读文件引用和应用环境变量。关联仍存在时先由 DB 外键拒绝配置删除；共享 Secret 不属于单 worker 清理清单。同 appId 更新 Secret 不改 Pod 模板，保存不等于投影、调用或新密钥采用；不为已删除的中途切换链路保留实际投影扫描或过渡状态。
 - `workers/resident` 交付固定 lark-cli 并初始化受限专用目录；`workers/ops-runtime/src/lark` 拥有固定原生命令、独立 bot/user 状态、显式 scopes 授权、进程等待/取消与回读。只增加 feature-specific workerops，不开放 shell、路径或原生 RPC 透传。等待登录不保留公共 native writer；同一 Lark 登录结束前拒绝重叠登录/退出。
 - token、刷新、DPoP 和写回由 CLI 拥有，CP/HTTP/IPC 不传递 token/device_code，不写第二份认证真源或建立刷新后台。完整专用目录及敏感备份/恢复的窄例外见 [ADR 0025](./0025-resident-data-and-assets.md#lark-原生认证的窄凭据例外377)，不扩大到应用 appSecret、模型 key 或其他 CLI/MCP。
-- HTTP 与现有外部 CLI 页面分别报告程序、应用、Secret 保存/投影、bot/user 和真实只读调用；缓存 token 下的新密钥采用仍可未知。权限不完整可能已经写盘，取消/未知不等于未写；本地退出不宣称服务端授权全部撤销。真实登录/刷新/Pod 恢复等现场验收与局部测试分开。
+- 外部 CLI 页面只管理命名配置，空态/列表沿用 GitHub；创建页选择应用，环境详情报告程序、应用、Secret 投影、bot/user、真实只读调用并提供可选用户授权。缓存 token 下的新密钥采用仍可未知。权限不完整可能已经写盘，取消/未知不等于未写；本地退出不宣称服务端授权全部撤销。真实登录/刷新/Pod 恢复等现场验收与局部测试分开。
 
 ## 理由与边界
 

@@ -16,12 +16,12 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 	config "github.com/lorelum/agent-platform/internal/settings"
-	corev1 "k8s.io/api/core/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-func TestLarkSharedApplicationAndExplicitWorkerIsolation(t *testing.T) {
+func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	ctx := context.Background()
 	store, err := storage.Open(ctx, filepath.Join(t.TempDir(), "lark.db"))
 	if err != nil {
@@ -43,14 +43,32 @@ func TestLarkSharedApplicationAndExplicitWorkerIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidate := environment.ResidentCombination{Base: environment.ResidentImage{Repository: "example.invalid/resident", Tag: "baseline-v1.0"}, Agents: map[string]environment.ResidentImage{"codex": {Repository: "example.invalid/codex", Tag: "baseline-v1.0"}}, LarkVersion: connections.LarkVersion}
+	candidate := environment.ResidentCombination{Base: environment.ResidentImage{Repository: "example.invalid/resident", Tag: "baseline-v1.0"}, Agents: map[string]environment.ResidentImage{"codex": {Repository: "example.invalid/codex", Tag: "baseline-v1.0"}}}
 	if err = store.SetResidentCandidate(ctx, candidate); err != nil {
 		t.Fatal(err)
+	}
+	input := func(id, configID string) *controlplane.CreateEnvironmentInput {
+		return &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: id, Name: id, Framework: "codex", ResourcesJSON: `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}}`, ConfigJSON: `{}`}, ResidentAgents: []string{"codex"}, LarkConfigID: configID}
+	}
+	if _, _, err = store.CreateContainerIdempotent(ctx, input("unsupported", a.ID), "unsupported", "unsupported", 0); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("unsupported creation accepted Lark binding: %v", err)
+	}
+	if _, err = store.GetContainer(ctx, "unsupported"); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatal("rejected capability left a worker", err)
+	}
+	candidate.LarkVersion = connections.LarkVersion
+	if err = store.SetResidentCandidate(ctx, candidate); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = store.CreateContainerIdempotent(ctx, input("disappeared", "lark-missing"), "disappeared", "disappeared", 0); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("missing application accepted: %v", err)
+	}
+	if _, err = store.GetContainer(ctx, "disappeared"); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatal("failed binding did not roll back worker creation", err)
 	}
 	env := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents", WorkerSecretName: "happy-secrets"}, nil)
 	creator := controlplane.NewCreator(store, env, agentconfig.NewApplication(store, nil, env, nil, nil), agentconfig.NewCodexService(store), 0)
 	creator.SetLarkService(service)
-	app := controlplane.LarkApplication{Configs: service, Store: store, Environment: env}
 	reconcile := func(id string) {
 		t.Helper()
 		c, err := store.GetContainer(ctx, id)
@@ -63,8 +81,9 @@ func TestLarkSharedApplicationAndExplicitWorkerIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, id := range []string{"ctr-first", "ctr-second"} {
-		c, _, err := store.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: id, Name: id, Framework: "codex", ResourcesJSON: `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}}`, ConfigJSON: `{}`}, ResidentAgents: []string{"codex"}}, id, id, 0)
+	create := func(id, configID string) {
+		t.Helper()
+		c, _, err := store.CreateContainerIdempotent(ctx, input(id, configID), id, id, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -72,7 +91,11 @@ func TestLarkSharedApplicationAndExplicitWorkerIsolation(t *testing.T) {
 		if err = json.Unmarshal([]byte(c.K8sRefsJSON), &refs); err != nil {
 			t.Fatal(err)
 		}
-		_, err = operator.Provision(ctx, environment.WorkerSpec{ContainerID: id, Name: id, Namespace: "agents", Framework: "codex", Image: environment.ImageSpec{Repository: candidate.Base.Repository, Tag: candidate.Base.Tag}, AgentImages: map[string]environment.ImageSpec{"codex": {Repository: candidate.Agents["codex"].Repository, Tag: candidate.Agents["codex"].Tag}}, WorkerContent: true, LarkVersion: connections.LarkVersion, Resources: environment.ResourceSpec{Requests: environment.ResourceValues{CPU: "250m", Memory: "512Mi"}, Limits: environment.ResourceValues{CPU: "2", Memory: "4Gi"}}})
+		projection := environment.ConfigProjection{}
+		if configID != "" {
+			projection = environment.ConfigProjection{LarkConfigID: a.ID, LarkAppID: a.AppID, LarkBrand: a.Brand, LarkSecret: a.ID + "-app"}
+		}
+		_, err = operator.Provision(ctx, environment.WorkerSpec{ContainerID: id, Name: id, Namespace: "agents", Framework: "codex", Image: environment.ImageSpec{Repository: candidate.Base.Repository, Tag: candidate.Base.Tag}, AgentImages: map[string]environment.ImageSpec{"codex": {Repository: candidate.Agents["codex"].Repository, Tag: candidate.Agents["codex"].Tag}}, WorkerContent: true, LarkVersion: connections.LarkVersion, Config: projection, Resources: environment.ResourceSpec{Requests: environment.ResourceValues{CPU: "250m", Memory: "512Mi"}, Limits: environment.ResourceValues{CPU: "2", Memory: "4Gi"}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -83,110 +106,103 @@ func TestLarkSharedApplicationAndExplicitWorkerIsolation(t *testing.T) {
 		if err = store.SetContainerStatus(ctx, id, "running"); err != nil {
 			t.Fatal(err)
 		}
-		c, err = store.GetContainer(ctx, id)
+		reconcile(id)
+	}
+	deployment := func(id string) *appsv1.Deployment {
+		t.Helper()
+		d, err := cs.AppsV1().Deployments("agents").Get(ctx, id, metav1.GetOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = app.Select(ctx, id, a.ID, c.DesiredRevision, false); !errors.Is(err, apperr.ErrConflict) {
-			t.Fatalf("implicit maintenance accepted: %v", err)
-		}
-		if _, err = app.Select(ctx, id, a.ID, c.DesiredRevision, true); err != nil {
-			t.Fatal(err)
-		}
-		reconcile(id)
+		return d
 	}
-	secondBefore, err := cs.AppsV1().Deployments("agents").Get(ctx, "ctr-second", metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
+	create("ctr-unbound", "")
+	create("ctr-first", a.ID)
+	create("ctr-second", a.ID)
+	firstBefore, secondBefore := deployment("ctr-first"), deployment("ctr-second")
+	if _, err = operator.InspectWorker(ctx, "ctr-first"); !errors.Is(err, environment.ErrIncomplete) {
+		t.Fatal("adoption guessed a Lark binding", err)
+	}
+	if _, replay, err := store.CreateContainerIdempotent(ctx, input("unused", b.ID), "ctr-first", "ctr-first", 0); err != nil || !replay {
+		t.Fatal("creation replay failed", err)
+	}
+	selected, err := store.ContainerLarkConfig(ctx, "ctr-first")
+	if err != nil || selected != a.ID {
+		t.Fatal("replay rebound worker", selected, err)
 	}
 	if _, err = service.Save(ctx, a.ID, connections.LarkWrite{Name: "B in place", AppID: b.AppID, Brand: a.Brand, AppSecret: "synthetic-rejected"}); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("application identity changed: %v", err)
-	}
-	if err = service.Delete(ctx, a.ID); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("referenced config/Secret deleted: %v", err)
-	}
-	if err = store.DeleteLarkConfig(ctx, a.ID); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("stored worker reference did not protect A independently of live resources: %v", err)
 	}
 	first, err := store.GetContainer(ctx, "ctr-first")
 	if err != nil {
 		t.Fatal(err)
 	}
+	cs.ClearActions()
 	renamed, err := service.Save(ctx, a.ID, connections.LarkWrite{Name: "renamed A", AppID: a.AppID, Brand: a.Brand, AppSecret: "synthetic-rotated"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if renamed.ID != a.ID || renamed.AppID != a.AppID || renamed.SecretRevision == a.SecretRevision || !reflect.DeepEqual(renamed.Workers, []string{"ctr-first", "ctr-second"}) {
-		t.Fatal("same-app Secret update changed identity or selection", renamed)
+	if renamed.ID != a.ID || renamed.SecretRevision == a.SecretRevision || !reflect.DeepEqual(renamed.Workers, []string{"ctr-first", "ctr-second"}) {
+		t.Fatal("same-app update changed binding", renamed)
 	}
-	unchanged, _ := store.GetContainer(ctx, "ctr-first")
-	if unchanged.DesiredRevision != first.DesiredRevision {
-		t.Fatal("Secret save accepted worker maintenance")
+	for _, action := range cs.Actions() {
+		if action.GetResource().Resource != "secrets" {
+			t.Fatal("Secret update changed worker resources")
+		}
 	}
-	if _, err = app.Select(ctx, "ctr-first", b.ID, first.DesiredRevision-1, true); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("stale revision accepted: %v", err)
+	for _, id := range []string{"ctr-unbound", "ctr-first", "ctr-second"} {
+		reconcile(id)
 	}
-	if _, err = app.Select(ctx, "ctr-first", b.ID, first.DesiredRevision, true); err != nil {
+	if !reflect.DeepEqual(firstBefore.Spec.Template, deployment("ctr-first").Spec.Template) || !reflect.DeepEqual(secondBefore.Spec.Template, deployment("ctr-second").Spec.Template) {
+		t.Fatal("same-app update changed worker template or authentication directory")
+	}
+	unchanged, err := store.GetContainer(ctx, "ctr-first")
+	if err != nil || unchanged.DesiredRevision != first.DesiredRevision {
+		t.Fatal("Secret update accepted maintenance", err)
+	}
+	if selected, err = store.ContainerLarkConfig(ctx, "ctr-unbound"); err != nil || selected != "" {
+		t.Fatal("ordinary reconcile attached an unbound worker", selected, err)
+	}
+	candidate.LarkVersion = ""
+	if err = store.SetResidentCandidate(ctx, candidate); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = creator.UpdateCombination(ctx, "ctr-second", "downgrade", 0, true, ""); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatal("bound worker admitted a combination without Lark", err)
+	}
+	if err = store.SetContainerStatus(ctx, "ctr-first", "released"); err != nil {
+		t.Fatal(err)
+	}
+	if err = cs.AppsV1().Deployments("agents").Delete(ctx, "ctr-first", metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	reconcile("ctr-first")
-	reconcile("ctr-second")
-	selected, err := store.ContainerLarkConfig(ctx, "ctr-second")
-	if err != nil || selected != a.ID {
-		t.Fatal("other worker selection changed", selected, err)
+	restored := deployment("ctr-first")
+	if *restored.Spec.Replicas != 0 || !reflect.DeepEqual(firstBefore.Spec.Template.Spec.Volumes, restored.Spec.Template.Spec.Volumes) {
+		t.Fatal("released replacement changed fixed projection, data or identity")
 	}
-	secondAfter, err := cs.AppsV1().Deployments("agents").Get(ctx, "ctr-second", metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(secondBefore.Spec.Template, secondAfter.Spec.Template) {
-		t.Fatal("other worker native authentication directory or projection changed")
-	}
-	firstAfter, err := cs.AppsV1().Deployments("agents").Get(ctx, "ctr-first", metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, v := range firstAfter.Spec.Template.Spec.Volumes {
-		if v.Name == "lark-app" {
-			found = v.Secret != nil && v.Secret.SecretName == b.ID+"-app" && v.Secret.DefaultMode != nil && *v.Secret.DefaultMode == 0400
-		}
-	}
-	if !found {
-		t.Fatal("explicit switch did not project B Secret")
-	}
-	if err = service.Delete(ctx, a.ID); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("last reference did not protect A: %v", err)
-	}
-	revision, err := secrets.LarkSecretRevision(ctx, a.ID)
-	if err != nil || revision != renamed.SecretRevision {
-		t.Fatal("referenced Secret was deleted or changed", err)
-	}
-	second, err := store.GetContainer(ctx, "ctr-second")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = app.Select(ctx, second.ID, b.ID, second.DesiredRevision, true); err != nil {
+	if err = env.Purge(ctx, "ctr-first"); err != nil {
 		t.Fatal(err)
 	}
 	if err = service.Delete(ctx, a.ID); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("pending old template did not protect A: %v", err)
+		t.Fatal("last worker did not protect shared configuration and Secret", err)
 	}
-	oldPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "old-second", Labels: secondBefore.Spec.Template.Labels}, Spec: secondBefore.Spec.Template.Spec}
-	if _, err = cs.CoreV1().Pods("agents").Create(ctx, oldPod, metav1.CreateOptions{}); err != nil {
+	if revision, err := secrets.LarkSecretRevision(ctx, a.ID); err != nil || revision != renamed.SecretRevision {
+		t.Fatal("purge or guarded delete removed shared Secret", err)
+	}
+	if !reflect.DeepEqual(secondBefore.Spec.Template, deployment("ctr-second").Spec.Template) {
+		t.Fatal("purge disturbed another worker")
+	}
+	if err = store.SetContainerStatus(ctx, "ctr-second", "released"); err != nil {
 		t.Fatal(err)
 	}
-	reconcile("ctr-second")
-	if err = service.Delete(ctx, a.ID); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("old Pod did not protect A after template replacement: %v", err)
-	}
-	if err = cs.CoreV1().Pods("agents").Delete(ctx, oldPod.Name, metav1.DeleteOptions{}); err != nil {
+	if err = env.Purge(ctx, "ctr-second"); err != nil {
 		t.Fatal(err)
 	}
 	if err = service.Delete(ctx, a.ID); err != nil {
 		t.Fatal(err)
 	}
-	if revision, err = secrets.LarkSecretRevision(ctx, a.ID); err != nil || revision != "" {
-		t.Fatal("unreferenced A Secret was not removed", err)
+	if revision, err := secrets.LarkSecretRevision(ctx, a.ID); err != nil || revision != "" {
+		t.Fatal("unreferenced Secret was not deleted", err)
 	}
 }

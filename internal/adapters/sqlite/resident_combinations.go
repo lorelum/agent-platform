@@ -8,6 +8,7 @@ import (
 	"fmt"
 	apperr "github.com/lorelum/agent-platform/internal/apperr"
 	agentconfig "github.com/lorelum/agent-platform/internal/assembly/agentconfig"
+	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	controlplane "github.com/lorelum/agent-platform/internal/controlplane"
 	environment "github.com/lorelum/agent-platform/internal/environment"
 	workerimage "github.com/lorelum/agent-platform/internal/image"
@@ -76,6 +77,9 @@ func pinResidentCandidate(ctx context.Context, tx *sql.Tx, input *controlplane.C
 	}
 	if input.InitialMCP != nil && target.MCPVersion != "1" {
 		return fmt.Errorf("initial MCP requires a verified compatible complete combination: %w", apperr.ErrConflict)
+	}
+	if input.LarkConfigID != "" && target.LarkVersion != connections.LarkVersion {
+		return fmt.Errorf("initial Lark binding requires a verified compatible complete combination: %w", apperr.ErrConflict)
 	}
 	refs, err := environment.CreationRefs(c.ID, target, input.GitHubConfigID)
 	if err != nil {

@@ -6,6 +6,7 @@ import { ApiError, authedFetch, readJson, isRecord, withNetworkGuard } from '../
 import { createContainer } from './api';
 import { getResidentCandidate } from '../runtime-assets/api';
 import { listGitHubConfigs } from '../assembly/connections/api';
+import { listLarkConfigs } from '../assembly/lark-api';
 import { listOmpConfigs } from '../assembly/agentconfig/api';
 import { listProfiles } from '../assembly/catalog/api';
 import { listSkillTemplates } from '../assembly/skills-api';
@@ -35,6 +36,8 @@ export default function CreateEnvironment() {
   const [ompConfigId, setOmpConfigId] = useState('');
   const [githubConfigId, setGitHubConfigId] = useState('');
   const githubConfigs = useQuery({ queryKey: ['github-configs'], queryFn: listGitHubConfigs });
+  const [larkConfigId, setLarkConfigId] = useState('');
+  const larkConfigs = useQuery({ queryKey: ['lark-configs'], queryFn: listLarkConfigs });
   const [profileId, setProfileId] = useState('');
   const [showMore, setShowMore] = useState(false);
   const [resourcesText, setResourcesText] = useState(RESOURCES_TEMPLATE);
@@ -81,6 +84,7 @@ export default function CreateEnvironment() {
   const validProfile = profiles.some((profile) => profile.id === profileId);
   const githubOptions = (githubConfigs.data?.items ?? []).filter((config) => config.credentialAvailable);
   const validGitHub = githubOptions.some((config) => config.id === githubConfigId);
+  const larkOptions = (larkConfigs.data?.items ?? []).filter((config) => config.secretSaved);
   const needsOmp = agents.includes('omp');
   const hasCodex = agents.includes('codex');
 
@@ -115,6 +119,8 @@ export default function CreateEnvironment() {
       return setFormError('请选择当前 Responses 上游对应的 Codex 模型目录。');
     if (!validGitHub || githubConfigs.isError || candidateQuery.data?.ghVersion !== '2.97.0')
       return setFormError('请选择已完成授权的 GitHub 配置，并使用支持 gh 的运行组合。');
+    if (larkConfigId && (larkConfigs.isError || !larkOptions.some((config) => config.id === larkConfigId) || candidateQuery.data?.larkVersion !== '1.0.99'))
+      return setFormError('请选择已保存凭据的 Lark 配置，并使用支持 Lark 的运行组合。');
     if (!candidateQuery.data || agents.some((agent) => !candidateQuery.data.agents[agent]))
       return setFormError('当前运行组合未包含所选 Agent。');
     if (mcp.length && candidateQuery.data?.mcpVersion !== '1') return setFormError('请选择已验证 MCP 的运行组合。');
@@ -143,6 +149,7 @@ export default function CreateEnvironment() {
       resources,
       githubConfigId,
     };
+    if (larkConfigId) request.larkConfigId = larkConfigId;
     if (needsOmp) request.ompConfigId = ompConfigId;
     if (hasCodex && profileId !== '') request.catalogProfileId = profileId;
     if (config !== undefined) request.config = config;
@@ -301,6 +308,17 @@ export default function CreateEnvironment() {
             options={githubOptions.map((config) => ({ value: config.id, label: `${config.name} · ${config.login}`, note: config.id }))} />
           <ErrorBanner error={githubConfigs.error} />
           {candidateQuery.isSuccess && candidateQuery.data.ghVersion !== '2.97.0' ? <p className="env-form-error" role="alert">当前运行组合不支持 GitHub 授权。</p> : null}
+        </div>
+        <div className="form-field">
+          <div className="section-head">
+            <span>Lark 应用</span>
+            <Link className="btn btn-small" to="/external-cli">管理配置</Link>
+          </div>
+          <SelectMenu ariaLabel="Lark 应用" value={larkConfigId} onChange={(value) => { setLarkConfigId(value); setTouched(true); }}
+            disabled={busy || larkConfigs.isPending || larkConfigs.isError}
+            placeholder="不关联" searchable searchPlaceholder="搜索名称或 ID"
+            options={[{ value: '', label: '不关联' }, ...larkOptions.map((config) => ({ value: config.id, label: `${config.name} · ${config.appId}`, note: config.id, disabled: candidateQuery.data?.larkVersion !== '1.0.99' }))]} />
+          <ErrorBanner error={larkConfigs.error} />
         </div>
         <button
           type="button"

@@ -28,6 +28,7 @@ import { parseYaml } from '../../shared/yaml';
 import './environments.css';
 import { SkillsPanel } from '../assembly/SkillsPanel';
 import { InstructionsPanel } from '../assembly/InstructionsPanel';
+import { LarkPanel } from '../assembly/LarkPanel';
 import { MCPPanel } from '../assembly/MCPPanel';
 import { PluginPanel } from '../assembly/PluginPanel';
 import { RuntimeCombinationCard } from './RuntimeCombinationCard';
@@ -381,6 +382,7 @@ function AgentsTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
       <RuntimeCombinationCard key={detail.id} detail={detail} />
       {detail.agents?.includes('codex') ? <CodexApplyPanel key={detail.id} detail={detail} /> : null}
       {detail.agents?.includes('omp') || detail.omp ? <OmpApplyPanel detail={detail} /> : null}
+      <LarkPanel key={detail.id} id={detail.id} running={detail.status === 'running'} />
       <SkillsPanel id={detail.id} running={detail.status === 'running'} />
       <InstructionsPanel id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} />
     </>

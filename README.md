@@ -119,7 +119,7 @@ PR 未变化的常驻镜像仅复用该 PR base SHA 的成功 main CI 产物，�
 
 - control-plane 镜像：`deploy/platform/Dockerfile.control-plane`（静态 Go + 固定 gh 2.97.0 + distroless，生产默认 TCP；不携带 Node/agent-runtime）；网页登录临时材料仅用实际校验的内存目录，见 [GitHub 授权及迁移](./docs/operations/ops-runbook.md#github-网页授权与-worker-供给)。
 - 本地 stdio 开发：先在 `workers/ops-runtime/` 执行 `npm ci && npm run build`，再从仓库根运行 Go 控制面（配置本地 token/DB，不配置 K8s env）。Node 与 TS runtime 来自开发 checkout，不使用生产 CP 镜像。
-- Lark CLI：公共 worker 基座固定 1.0.99，外部 CLI 页管理稳定应用配置、显式 worker 接入及可选原生用户授权；默认 bot。appSecret 仅共享 Secret，完整专用原生认证材料按 ADR 0025 窄例外保留，见 [Lark 运维边界](./docs/operations/ops-runbook.md#lark-cli-应用接入与可选用户授权377)。代码/离线冒烟不代表生产接入、自然到期刷新或 Pod 恢复已验收。
+- Lark CLI：公共 worker 基座固定 1.0.99，外部 CLI 页管理稳定应用配置；worker 创建时可选且固定绑定，创建后不补绑定/切换/断开。默认 bot，环境详情提供独立原生用户授权；同应用 appSecret 更新不重建 Pod。appSecret 仅共享 Secret，完整专用原生认证材料按 ADR 0025 窄例外保留，见 [Lark 运维边界](./docs/operations/ops-runbook.md#lark-cli-应用接入与可选用户授权377)。代码/离线冒烟不代表生产接入、自然到期刷新或 Pod 恢复已验收。
 - 基线部署见 [deploy/README.md](./deploy/README.md)
 
 ## 许可

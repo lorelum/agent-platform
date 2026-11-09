@@ -35,7 +35,7 @@ Paseo/原生客户端拥有 thread/turn/session；CP 不建立会话真源，不
 | `internal/assembly/instructions` | 命名文本、原生目标预览、覆盖/清除与操作事实 | 项目指令、继承拼接、统一系统提示词 |
 | `internal/assembly/connections` | GitHub 稳定账号/OAuth、Lark 稳定 appId 命名配置、共享引用/删除政策及 Lark 受限原生操作的公开输入 | 原生用户 token/刷新真源、Secret 实际存取或通用授权框架 |
 | `internal/assembly/mcp` | 统一 stdio/HTTP 来源、Secret 敏感输入、精确接受快照/名字范围、显式应用与阶段结果 | MCP 代理、自动安装、OAuth、手工漂移/采纳或会话真源 |
-| `internal/controlplane` | 创建时校验 Responses 生效上游与 Codex profile、必选 GitHub 连接并原子固定首次输入；显式整组更新、Lark revision/维护下的单 worker 应用切换及必要配置准备；资源就绪后首次装配 | 已创建环境的 GitHub 连接切换/断开、全局 Manager、第二个 reconciler 或装配状态机 |
+| `internal/controlplane` | 创建时校验 Responses 生效上游与 Codex profile、必选 GitHub 和可选 Lark 连接并原子固定首次输入；显式整组更新与必要配置准备；资源就绪后首次装配 | 已创建环境的 GitHub/Lark 补绑定、切换/断开，全局 Manager、第二个 reconciler 或装配状态机 |
 | `internal/execution` | 执行事实、终止/产物、资源契约；`environment` 管任务镜像准入，`service` 管运行交付，`protocol`/`pod` 保持签名与 Pod 程序边界 | 常驻 wake 或会话治理 |
 | `internal/gateway` | 独立网关、配置快照、协议出口和临时请求授权 | Agent 配置、CP 执行阶段或第二份 CP 网关期望态 |
 | `internal/native/{codex,omp,pi,paseo}` | 原生格式、参数、路径、发现、身份及加载语义 | HTTP、SQLite、client-go、完整环境登记对象 |
@@ -82,7 +82,7 @@ Skills、指令和 MCP 分别取得自己的最小准入事实；指令与 MCP �
 | OMP | 原实例接受的文档、哈希及实例 Secret | 不从当前模板补造快照，不丢注释/未知字段 |
 | MCP | 已接受实例 Secret、摘要和精确平台名字范围；原生敏感文件只在内存卷重建 | 不读最新来源、不恢复手工依赖/下载缓存、不从 Reload ACK 推断连接或工具采用；原登记丢失不从现场补造 |
 | GitHub | 创建时固定的共享连接引用及该连接当前 OAuth 凭据；同账号重新授权只更新共享 Secret，无需重建 Pod | 不切换/断开已有关联，不为历史未关联环境补关联；不恢复旧凭据快照；purge 不删共享连接/Secret |
-| Lark | worker 的稳定 appId 配置选择、原应用共享 Secret、原 worker-content 内该配置完整 config/data；默认 bot，user 由 CLI 自行刷新 | 不跨 worker 复制授权、不覆盖原生刷新结果、不用缓存 token 的成功调用推断新 appSecret 已采用；DB 和实际 Deployment/Pod 投影仍引用时不可删除配置/Secret |
+| Lark | 创建时固定的稳定 appId 配置选择、原应用共享 Secret、原 worker-content 内该配置完整 config/data；默认 bot，user 由 CLI 自行刷新 | 不补绑定/切换/断开，不跨 worker 复制授权、不覆盖原生刷新结果；缓存 token 调用成功不证明新 appSecret 已采用；引用仍存在时由 DB 外键拒绝删除配置/Secret |
 | 临时执行 | 固定环境/runtime digest、执行/终止/产物事实 | 停止、收集、交付不可混为一个状态 |
 
 release/wake、Pod 替换、恢复与显式再次应用/程序维护不同。配置失败或未知保留 Pod；不以重建掩盖错误或暗中升级。orphan adopt 不猜测无法证明的来源、快照或身份。purge 仅清环境所属资源及引用。

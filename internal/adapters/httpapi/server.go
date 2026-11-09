@@ -64,7 +64,7 @@ type Server struct {
 	creator         *controlplane.Creator
 	omp             *agentconfig.Service
 	github          *connections.Service
-	lark            *controlplane.LarkApplication
+	lark            *connections.LarkService
 	mcp             *mcp.Service
 	plugins         *plugins.Service
 	logger          *slog.Logger
@@ -350,6 +350,7 @@ type createContainerRequest struct {
 	SkillTemplateID   string                              `json:"skillTemplateId,omitempty"`
 	SkillConfirmation string                              `json:"skillConfirmation,omitempty"`
 	GitHubConfigID    string                              `json:"githubConfigId,omitempty"`
+	LarkConfigID      string                              `json:"larkConfigId,omitempty"`
 	Instructions      []instructions.InstructionSelection `json:"instructions,omitempty"`
 	MCP               []mcp.Selection                     `json:"mcp,omitempty"`
 }
@@ -378,6 +379,7 @@ func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 		Name: req.Name, Framework: req.Framework, Agents: req.Agents, OMPConfigID: req.OMPConfigID,
 		SkillTemplateID: req.SkillTemplateID, SkillConfirmation: req.SkillConfirmation,
 		GitHubConfigID: req.GitHubConfigID,
+		LarkConfigID:   req.LarkConfigID,
 		Instructions:   req.Instructions,
 		MCP:            req.MCP,
 		ResourcesJSON:  rawOrEmpty(req.Resources), ConfigJSON: rawOrEmpty(req.Config), CatalogProfileID: req.CatalogProfileID, IdempotencyKey: key, RequestHash: hash,
@@ -410,6 +412,9 @@ func hashCreateRequest(req createContainerRequest) (string, error) {
 	}
 	if req.GitHubConfigID != "" {
 		value["githubConfigId"] = req.GitHubConfigID
+	}
+	if req.LarkConfigID != "" {
+		value["larkConfigId"] = req.LarkConfigID
 	}
 	if len(req.Resources) != 0 {
 		var v any

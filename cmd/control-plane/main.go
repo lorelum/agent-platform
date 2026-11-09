@@ -199,7 +199,6 @@ func main() {
 	}
 	larkService := connections.NewLark(store, larkSecrets, mcpRuntime)
 	creator.SetLarkService(larkService)
-	larkApp := &controlplane.LarkApplication{Configs: larkService, Store: store, Environment: lifecycle}
 	pluginService := plugins.New(mcpRuntime, facts)
 	pluginService.ConfigureLibrary(store, github.FetchPluginCatalog)
 	if err := mcpService.Recover(ctx); err != nil {
@@ -251,7 +250,7 @@ func main() {
 	}, logger, gateway, creator, lifecycle, skillsApp, skills.New(store), instructionsApp, codexService, configApp)
 	srv.SetOMPConfigService(ompService)
 	srv.SetGitHubConfigService(githubService)
-	srv.SetLarkApplication(larkApp)
+	srv.SetLarkService(larkService)
 	srv.SetMCPService(mcpService)
 	srv.SetPluginService(pluginService)
 	var envService *environment.Service

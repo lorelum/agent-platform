@@ -89,35 +89,3 @@ func (s *LarkSecrets) DeleteLarkSecret(ctx context.Context, id string) error {
 	}
 	return nil
 }
-
-// DB selection can move before the old template and terminating Pod disappear.
-// Deletion checks both live references rather than adding a transition ledger.
-func (s *LarkSecrets) LarkSecretReferenced(ctx context.Context, id string) (bool, error) {
-	secretName := id + "-app"
-	selector := metav1.ListOptions{LabelSelector: LabelManagedBy + "=" + ManagedByValue}
-	deployments, err := s.client.clientset.AppsV1().Deployments(s.client.namespace).List(ctx, selector)
-	if err != nil {
-		return false, fmt.Errorf("read Lark deployment references: %w", err)
-	}
-	for i := range deployments.Items {
-		volumes := deployments.Items[i].Spec.Template.Spec.Volumes
-		for j := range volumes {
-			if secret := volumes[j].Secret; secret != nil && secret.SecretName == secretName {
-				return true, nil
-			}
-		}
-	}
-	pods, err := s.client.clientset.CoreV1().Pods(s.client.namespace).List(ctx, selector)
-	if err != nil {
-		return false, fmt.Errorf("read Lark Pod references: %w", err)
-	}
-	for i := range pods.Items {
-		volumes := pods.Items[i].Spec.Volumes
-		for j := range volumes {
-			if secret := volumes[j].Secret; secret != nil && secret.SecretName == secretName {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
-}

@@ -186,6 +186,9 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, input *controlpla
 	if err := pinGitHubConfig(ctx, tx, c.ID, input.GitHubConfigID); err != nil {
 		return environment.Container{}, false, err
 	}
+	if err := pinLarkConfig(ctx, tx, c.ID, input.LarkConfigID); err != nil {
+		return environment.Container{}, false, err
+	}
 	if err := pinInitialInstructions(ctx, tx, c.ID, input.InitialInstructions); err != nil {
 		return environment.Container{}, false, err
 	}

@@ -4,15 +4,14 @@ import (
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
-	"github.com/lorelum/agent-platform/internal/controlplane"
 	"net/http"
 )
 
-func (s *Server) SetLarkApplication(a *controlplane.LarkApplication) { s.lark = a }
+func (s *Server) SetLarkService(service *connections.LarkService) { s.lark = service }
 func (s *Server) larkRoutes() {
 	s.mux.Handle("/v1/lark-configs", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleLarkConfigs, "POST": s.handleLarkConfigs})))
 	s.mux.Handle("/v1/lark-configs/{configID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"PUT": s.handleLarkConfigs, "DELETE": s.handleLarkConfigs})))
-	s.mux.Handle("/v1/containers/{containerID}/lark", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleLarkWorker, "PUT": s.handleLarkWorker})))
+	s.mux.Handle("/v1/containers/{containerID}/lark", s.requireAuth(methodHandler("GET", s.handleLarkWorker)))
 	s.mux.Handle("/v1/containers/{containerID}/lark/check", s.requireAuth(methodHandler("POST", s.handleLarkWorker)))
 	s.mux.Handle("/v1/containers/{containerID}/lark/logout", s.requireAuth(methodHandler("POST", s.handleLarkWorker)))
 	s.mux.Handle("/v1/containers/{containerID}/lark/authorizations/{attemptID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleLarkWorker, "PUT": s.handleLarkWorker, "DELETE": s.handleLarkWorker})))
@@ -26,7 +25,7 @@ func (s *Server) handleLarkConfigs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := r.PathValue("configID")
 	if r.Method == http.MethodGet {
-		items, err := s.lark.Configs.List(ctx)
+		items, err := s.lark.List(ctx)
 		if err != nil {
 			writeConnectionError(w, err)
 			return
@@ -35,7 +34,7 @@ func (s *Server) handleLarkConfigs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodDelete {
-		if err := s.lark.Configs.Delete(ctx, id); err != nil {
+		if err := s.lark.Delete(ctx, id); err != nil {
 			writeConnectionError(w, err)
 			return
 		}
@@ -48,7 +47,7 @@ func (s *Server) handleLarkConfigs(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, 400, "INVALID_ARGUMENT", "invalid Lark application")
 		return
 	}
-	result, err := s.lark.Configs.Save(ctx, id, req)
+	result, err := s.lark.Save(ctx, id, req)
 	if err != nil {
 		writeConnectionError(w, err)
 		return
@@ -70,27 +69,9 @@ func (s *Server) handleLarkWorker(w http.ResponseWriter, r *http.Request) {
 		writeMappedAPIError(w, err)
 		return
 	}
-	if r.Method == http.MethodPut && attempt == "" {
-		var req struct {
-			ConfigID    string `json:"configId"`
-			Revision    int64  `json:"revision"`
-			Maintenance bool   `json:"maintenance"`
-		}
-		if decodeLimitedJSON(w, r, &req, 16<<10) != nil {
-			writeAPIError(w, 400, "INVALID_ARGUMENT", "invalid Lark selection")
-			return
-		}
-		accepted, err := s.lark.Select(ctx, id, req.ConfigID, req.Revision, req.Maintenance)
-		if err != nil {
-			writeConnectionError(w, err)
-			return
-		}
-		writeJSON(w, 202, map[string]any{"configId": req.ConfigID, "revision": accepted.DesiredRevision, "projection": "pending", "adoption": "unknown"})
-		return
-	}
 	if c.Status != "running" {
 		if r.Method == http.MethodGet && attempt == "" {
-			selected, err := s.lark.Configs.Selected(ctx, id)
+			selected, err := s.lark.Selected(ctx, id)
 			if err != nil {
 				writeMappedAPIError(w, err)
 				return
@@ -136,7 +117,7 @@ func (s *Server) handleLarkWorker(w http.ResponseWriter, r *http.Request) {
 			params["identity"] = req.Identity
 		}
 	}
-	out, err := s.lark.Configs.Native(ctx, id, action, params)
+	out, err := s.lark.Native(ctx, id, action, params)
 	if err != nil {
 		writeConnectionError(w, err)
 		return

@@ -50,8 +50,7 @@ export interface paths {
             cookie?: never;
         };
         get: operations["getWorkerLark"];
-        /** @description Revision-guarded explicit application switch/disconnect under lifecycle lock. Running worker requires maintenance=true and can replace Pod. Compatible fixed complete combination and worker-content role required. No user login copying or implicit retry. */
-        put: operations["selectWorkerLark"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -2108,6 +2107,8 @@ export interface components {
             ompConfigId?: string;
             /** @description 必选已完成网页登录的命名 GitHub OAuth 配置，创建后不可切换或断开；要求候选声明 ghVersion=2.97.0，同配置支持多个 worker 共享。 */
             githubConfigId: string;
+            /** @description 可选已保存应用 Secret 的 Lark 配置，创建时固定绑定；创建后不补绑定、切换或断开。要求候选声明 larkVersion=1.0.99，同配置支持多个 worker 共享应用凭据，各自保留独立原生用户授权。 */
+            larkConfigId?: string;
             resources?: {
                 [key: string]: unknown;
             };
@@ -2811,47 +2812,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LarkState"];
-                };
-            };
-            default: components["responses"]["Internal"];
-        };
-    };
-    selectWorkerLark: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerID: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    /** @description Empty disconnects without deleting preserved native state. */
-                    configId: string;
-                    /** Format: int64 */
-                    revision: number;
-                    maintenance: boolean;
-                };
-            };
-        };
-        responses: {
-            /** @description Selection accepted, not projected or adopted. */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        configId: string;
-                        /** Format: int64 */
-                        revision: number;
-                        /** @constant */
-                        projection: "pending";
-                        /** @constant */
-                        adoption: "unknown";
-                    };
                 };
             };
             default: components["responses"]["Internal"];

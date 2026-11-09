@@ -75,7 +75,7 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 		// Keep non-platform scratch mounts while adding the selected program volume.
 		wantPod := &bundle.Deployment.Spec.Template.Spec
 		for _, volume := range dep.Spec.Template.Spec.Volumes {
-			if volume.PersistentVolumeClaim != nil || volume.Name == "github-auth" || volume.Name == "lark-app" {
+			if volume.PersistentVolumeClaim != nil || volume.Name == "github-auth" {
 				continue
 			}
 			// Platform-owned projected/config/secret references converge to the
@@ -89,7 +89,7 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 		}
 		for i, container := range dep.Spec.Template.Spec.Containers {
 			for _, mount := range container.VolumeMounts {
-				if mount.Name == "github-auth" || mount.Name == "lark-app" {
+				if mount.Name == "github-auth" {
 					continue
 				}
 				if !slices.ContainsFunc(wantPod.Containers[i].VolumeMounts, func(want corev1.VolumeMount) bool { return want.MountPath == mount.MountPath }) {

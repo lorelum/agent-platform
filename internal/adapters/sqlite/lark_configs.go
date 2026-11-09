@@ -8,7 +8,6 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
-	"github.com/lorelum/agent-platform/internal/environment"
 )
 
 func (s *Store) SaveLarkConfig(ctx context.Context, c connections.LarkConfig) error {
@@ -80,46 +79,13 @@ func (s *Store) ContainerLarkConfig(ctx context.Context, id string) (string, err
 	return selected, nil
 }
 
-// AcceptLarkSelection changes only this worker, under the existing lifecycle lock.
-// A revision conflict is never replayed; the caller reads the resulting selection.
-func (s *Store) AcceptLarkSelection(ctx context.Context, id, configID string, revision int64, maintenance bool) (environment.Container, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return environment.Container{}, fmt.Errorf("begin Lark selection: %w", err)
-	}
-	defer tx.Rollback()
-	c, err := scanContainer(tx.QueryRowContext(ctx, containerSelect+` WHERE id=?`, id))
-	if errors.Is(err, sql.ErrNoRows) {
-		return c, apperr.ErrNotFound
-	}
-	if err != nil {
-		return c, err
-	}
-	refs, _, err := environment.PrepareResidentUpdate(c, revision, maintenance, false)
-	if err != nil {
-		return c, err
-	}
-	if c.Status == "running" && !maintenance {
-		return c, fmt.Errorf("Lark selection requires explicit maintenance: %w", apperr.ErrConflict)
-	}
-	if refs.Combination == nil || refs.Combination.LarkVersion != connections.LarkVersion || refs.VolumeClaims["worker-content"] == "" {
-		return c, fmt.Errorf("update the complete combination for Lark support first: %w", apperr.ErrConflict)
-	}
+func pinLarkConfig(ctx context.Context, tx *sql.Tx, id, configID string) error {
 	if configID == "" {
-		_, err = tx.ExecContext(ctx, `DELETE FROM container_lark_configs WHERE container_id=?`, id)
-	} else {
-		_, err = tx.ExecContext(ctx, `INSERT INTO container_lark_configs(container_id,config_id) VALUES(?,?) ON CONFLICT(container_id) DO UPDATE SET config_id=excluded.config_id`, id, configID)
+		return nil
 	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO container_lark_configs(container_id,config_id) VALUES(?,?)`, id, configID)
 	if err != nil {
-		return c, mapStorageError("accept Lark selection", err)
+		return mapStorageError("save worker Lark binding", err)
 	}
-	// Selection itself is in the Pod template, not a mutable ConfigMap switch.
-	if _, err = tx.ExecContext(ctx, `UPDATE containers SET desired_revision=desired_revision+1,updated_at=datetime('now') WHERE id=? AND desired_revision=?`, id, revision); err != nil {
-		return c, fmt.Errorf("save Lark revision: %w", err)
-	}
-	c.DesiredRevision++
-	if err = tx.Commit(); err != nil {
-		return c, fmt.Errorf("commit Lark selection: %w", err)
-	}
-	return c, nil
+	return nil
 }

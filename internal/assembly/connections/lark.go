@@ -49,7 +49,6 @@ type LarkSecrets interface {
 	LarkSecretRevision(context.Context, string) (string, error)
 	WriteLarkSecret(context.Context, string, []byte) error
 	DeleteLarkSecret(context.Context, string) error
-	LarkSecretReferenced(context.Context, string) (bool, error)
 }
 type LarkRuntime interface {
 	Call(context.Context, string, string, any) (json.RawMessage, error)
@@ -140,14 +139,6 @@ func (s *LarkService) Delete(ctx context.Context, id string) error {
 	defer s.mu.Unlock()
 	if s.secrets == nil {
 		return ErrLarkUnavailable
-	}
-	// The accepted selection can precede replacement of an old Pod/template.
-	referenced, err := s.secrets.LarkSecretReferenced(ctx, id)
-	if err != nil {
-		return err
-	}
-	if referenced {
-		return fmt.Errorf("Lark application is still projected by a worker: %w", apperr.ErrConflict)
 	}
 	// Foreign-key rejection must occur before any Secret deletion, including one remaining reference.
 	if err := s.store.DeleteLarkConfig(ctx, id); err != nil {

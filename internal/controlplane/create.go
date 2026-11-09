@@ -62,6 +62,7 @@ func (c *Creator) SetOMPConfigService(s *agentconfig.Service) {
 	c.omp = s
 }
 func (c *Creator) SetGitHubConfigService(s *connections.Service)          { c.github = s }
+func (c *Creator) SetLarkService(s *connections.LarkService)              { c.lark = s }
 func (c *Creator) SetSkillsApplication(s *skills.Application)             { c.skills = s }
 func (c *Creator) SetInstructionsApplication(s *instructions.Application) { c.instructions = s }
 func (c *Creator) SetMCPService(s *mcp.Service)                           { c.mcp = s }
@@ -117,6 +118,7 @@ type CreateRequest struct {
 	SkillTemplateID   string
 	SkillConfirmation string
 	GitHubConfigID    string
+	LarkConfigID      string
 	Instructions      []instructions.InstructionSelection
 	MCP               []mcp.Selection
 }
@@ -216,6 +218,14 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 	if _, err := c.github.Resolve(ctx, req.GitHubConfigID); err != nil {
 		return environment.Container{}, false, err
 	}
+	if req.LarkConfigID != "" {
+		if c.lark == nil {
+			return environment.Container{}, false, connections.ErrLarkUnavailable
+		}
+		if _, err := c.lark.Resolve(ctx, req.LarkConfigID); err != nil {
+			return environment.Container{}, false, err
+		}
+	}
 	var ompSnapshot agentconfig.Snapshot
 	var ompInput *agentconfig.AppliedOMPInput
 	if containsAgent(agents, "omp") {
@@ -272,6 +282,7 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 		container := &CreateEnvironmentInput{Container: environment.Container{ID: id, Name: req.Name, Framework: framework, Status: "creating", ResourcesJSON: req.ResourcesJSON, ConfigJSON: req.ConfigJSON, CatalogProfileID: req.CatalogProfileID, DesiredRevision: 0}, ResidentAgents: agents, OMPConfig: ompInput}
 		container.InitialSkills = initialSkills
 		container.GitHubConfigID = req.GitHubConfigID
+		container.LarkConfigID = req.LarkConfigID
 		container.CatalogUpstreamAlias = catalogUpstreamAlias
 		container.InitialInstructions = initialInstructions
 		container.InitialMCP = initialMCP
