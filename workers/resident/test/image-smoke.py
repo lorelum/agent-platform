@@ -75,7 +75,7 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
             "ln -s initial /projection/.data; ln -s .data/config.yml /projection/config.yml; "
             "ln -s .data/models.yml /projection/models.yml; "
             "printf '%s' 'synthetic-offline-app-secret' > /projection/app-secret; "
-            "printf '%s' 'offline-revision' > /projection/revision; chmod 0400 /projection/app-secret")
+            "chmod 0400 /projection/app-secret")
         mounts = ["--mount", program_mount + ",readonly",
                   "--mount", "type=volume,src=" + state + ",dst=/var/lib/omp-state",
                   "--mount", "type=volume,src=" + projection + ",dst=/etc/omp-config,readonly",

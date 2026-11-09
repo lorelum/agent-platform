@@ -12,9 +12,10 @@ import (
 
 func fixtureCombination() environment.ResidentCombination {
 	return environment.ResidentCombination{
-		Base:      environment.ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v2.15"},
-		Agents:    map[string]environment.ResidentImage{"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v2.15"}},
-		GHVersion: "2.97.0",
+		Base:        environment.ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v2.15"},
+		Agents:      map[string]environment.ResidentImage{"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v2.15"}},
+		GHVersion:   "2.97.0",
+		LarkVersion: "1.0.99",
 	}
 }
 

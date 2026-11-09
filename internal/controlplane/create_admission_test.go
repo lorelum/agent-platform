@@ -23,6 +23,8 @@ func TestCreationRejectsMissingAuthorizationAndNonActiveCatalog(t *testing.T) {
 	}{
 		{"missing GitHub", func(r *controlplane.CreateRequest, _ *controlplane.Creator) { r.GitHubConfigID = "" }, apperr.ErrInvalid},
 		{"blank GitHub", func(r *controlplane.CreateRequest, _ *controlplane.Creator) { r.GitHubConfigID = " " }, apperr.ErrInvalid},
+		{"missing Lark", func(r *controlplane.CreateRequest, _ *controlplane.Creator) { r.LarkConfigID = "" }, apperr.ErrInvalid},
+		{"blank Lark", func(r *controlplane.CreateRequest, _ *controlplane.Creator) { r.LarkConfigID = " " }, apperr.ErrInvalid},
 		{"missing Codex profile", func(r *controlplane.CreateRequest, _ *controlplane.Creator) { r.CatalogProfileID = "" }, apperr.ErrInvalid},
 		{"blank Codex profile", func(r *controlplane.CreateRequest, _ *controlplane.Creator) { r.CatalogProfileID = " " }, apperr.ErrInvalid},
 		{"unknown profile", func(r *controlplane.CreateRequest, _ *controlplane.Creator) { r.CatalogProfileID = "missing" }, apperr.ErrNotFound},
@@ -48,7 +50,7 @@ func TestCreationRejectsMissingAuthorizationAndNonActiveCatalog(t *testing.T) {
 				t.Fatal(err)
 			}
 			creator, _ := newLifecycleServices(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
-			request := controlplane.CreateRequest{Name: "rejected", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, CatalogProfileID: fixtureCatalogProfileID, IdempotencyKey: "rejected", RequestHash: "request"}
+			request := controlplane.CreateRequest{Name: "rejected", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, LarkConfigID: fixtureLarkConfigID, CatalogProfileID: fixtureCatalogProfileID, IdempotencyKey: "rejected", RequestHash: "request"}
 			tc.change(&request, creator)
 			if _, _, err := creator.Submit(context.Background(), request); !errors.Is(err, tc.want) {
 				t.Fatalf("admission: got %v, want %v", err, tc.want)
@@ -94,6 +96,10 @@ func TestConcurrentCreationReplaysBeforeRevalidatingUpstream(t *testing.T) {
 		t.Fatal(err)
 	}
 	creator.SetGitHubConfigService(connections.New(store, fixture.Secrets, nil))
+	if err := fixture.LarkSecrets.WriteLarkSecret(ctx, fixtureLarkConfigID, []byte("synthetic-lark-credential")); err != nil {
+		t.Fatal(err)
+	}
+	creator.SetLarkService(connections.NewLark(store, fixture.LarkSecrets, nil))
 	upstreamStarted, resumeUpstream := make(chan struct{}), make(chan struct{})
 	creator.SetResponsesUpstream(func(ctx context.Context) (string, error) {
 		if ctx.Value(delayedReplayLookup{}) == true {
@@ -107,7 +113,7 @@ func TestConcurrentCreationReplaysBeforeRevalidatingUpstream(t *testing.T) {
 			return "", ctx.Err()
 		}
 	})
-	request := controlplane.CreateRequest{Name: "concurrent", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, CatalogProfileID: fixtureCatalogProfileID, IdempotencyKey: "same-key", RequestHash: "same-request"}
+	request := controlplane.CreateRequest{Name: "concurrent", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, LarkConfigID: fixtureLarkConfigID, CatalogProfileID: fixtureCatalogProfileID, IdempotencyKey: "same-key", RequestHash: "same-request"}
 	type result struct {
 		container environment.Container
 		replay    bool
@@ -170,7 +176,7 @@ func TestCreationRejectsCatalogUpstreamChangedDuringAdmission(t *testing.T) {
 		}
 		return "fixture-responses", nil
 	})
-	request := controlplane.CreateRequest{Name: "changed-profile", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, CatalogProfileID: fixtureCatalogProfileID, IdempotencyKey: "changed-profile", RequestHash: "request"}
+	request := controlplane.CreateRequest{Name: "changed-profile", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, LarkConfigID: fixtureLarkConfigID, CatalogProfileID: fixtureCatalogProfileID, IdempotencyKey: "changed-profile", RequestHash: "request"}
 	if _, _, err := creator.Submit(ctx, request); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("changed catalog upstream was accepted: %v", err)
 	}

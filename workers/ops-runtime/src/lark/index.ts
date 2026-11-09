@@ -3,21 +3,18 @@ import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import type { IpcServer } from '../ipc/index.js';
-import { withNativeWriter, writerBusy } from '../native-writer.js';
+import { withNativeWriter } from '../native-writer.js';
 
 const execute = promisify(execFile);
 function record(v: unknown): v is Record<string, unknown> { return typeof v === 'object' && v !== null && !Array.isArray(v); }
 const states: Record<string, true> = { ready: true, not_configured: true, missing: true, needs_refresh: true, verify_failed: true, error: true };
 function identity(v: unknown) {
-  if (!record(v)) return { status: 'unknown', available: false };
+  if (!record(v)) return { status: 'unknown' };
   return {
-    status: typeof v.status === 'string' && Object.hasOwn(states, v.status) ? v.status : 'unknown', available: v.available === true,
-    verified: typeof v.verified === 'boolean' ? v.verified : undefined,
+    status: typeof v.status === 'string' && Object.hasOwn(states, v.status) ? v.status : 'unknown',
     openId: typeof v.openId === 'string' ? v.openId : undefined,
     userName: typeof v.userName === 'string' ? v.userName : undefined,
     scope: typeof v.scope === 'string' ? v.scope : undefined,
-    expiresAt: typeof v.expiresAt === 'string' ? v.expiresAt : undefined,
-    refreshExpiresAt: typeof v.refreshExpiresAt === 'string' ? v.refreshExpiresAt : undefined,
   };
 }
 type CommandResult = { ok: boolean; value?: unknown };
@@ -34,14 +31,10 @@ const defaults: LarkDeps = {
   env: process.env,
   read: (path) => readFile(path, 'utf8'),
   run: async (args) => {
-    let stdout = '', ok = true;
-    try { stdout = (await execute('/usr/local/bin/lark-cli', args, { env: environment(), timeout: 30_000, maxBuffer: 256 * 1024, encoding: 'utf8' })).stdout; }
-    catch (error) {
-      ok = false;
-      if (record(error)) stdout = typeof error.stdout === 'string' && error.stdout.trim() ? error.stdout : typeof error.stderr === 'string' ? error.stderr : '';
-    }
-    try { return { ok, value: JSON.parse(stdout) }; }
-    catch { return { ok, value: args[0] === '--version' ? stdout.trim() : undefined }; }
+    try {
+      const { stdout } = await execute('/usr/local/bin/lark-cli', args, { env: environment(), timeout: 30_000, maxBuffer: 256 * 1024, encoding: 'utf8' });
+      return { ok: true, value: JSON.parse(stdout) };
+    } catch { return { ok: false }; }
   },
   login: (args) => spawn('/usr/local/bin/lark-cli', args, { env: environment(), stdio: ['ignore', 'pipe', 'ignore'] }),
 };
@@ -65,42 +58,22 @@ export function registerLarkOperations(server: IpcServer, deps: LarkDeps = defau
   function selected(params: Record<string, unknown>): boolean {
     return typeof params.configId === 'string' && params.configId !== '' && params.configId === deps.env.PLATFORM_LARK_CONFIG_ID && params.appId === deps.env.PLATFORM_LARK_APP_ID;
   }
-  async function inspect(params: Record<string, unknown>, verify = false) {
-    const version = await deps.run(['--version']);
-    const program = version.ok && typeof version.value === 'string' && /\b1[.]0[.]99\b/.test(version.value) ? 'ready' : 'unavailable';
-    const result = { program, version: program === 'ready' ? '1.0.99' : undefined, configId: deps.env.PLATFORM_LARK_CONFIG_ID ?? '', appId: deps.env.PLATFORM_LARK_APP_ID ?? '', defaultAs: 'unknown', application: selected(params) ? 'selected' : 'not_projected', secretProjection: 'unknown', adoption: 'unknown', bot: identity(undefined), user: identity(undefined), busy: Boolean(pending) || writerBusy(server) };
-    if (program !== 'ready' || !selected(params)) return result;
+  async function inspect(params: Record<string, unknown>) {
+    const result = { ready: false, user: identity(undefined), busy: Boolean(pending) };
+    if (!selected(params)) return result;
     try {
-      const projected = (await deps.read('/etc/platform-lark/revision')).trim();
-      result.secretProjection = projected !== '' && projected === params.secretRevision ? 'current' : 'pending';
       const config: unknown = JSON.parse(await deps.read(`${deps.env.LARKSUITE_CLI_CONFIG_DIR}/config.json`));
-      if (!record(config) || !Array.isArray(config.apps) || config.apps.length !== 1 || config.currentApp !== params.configId) throw new Error('invalid-config');
+      if (!record(config) || !Array.isArray(config.apps) || config.apps.length !== 1 || config.currentApp !== params.configId) return result;
       const app: unknown = config.apps[0];
-      if (!record(app) || app.appId !== params.appId || app.defaultAs !== 'bot' || !record(app.appSecret) || app.appSecret.source !== 'file' || app.appSecret.id !== '/etc/platform-lark/app-secret') throw new Error('invalid-config');
-      result.defaultAs = 'bot';
-      const native = await deps.run(['auth', 'status', '--json', ...(verify ? ['--verify'] : [])]);
-      if (!native.ok || !record(native.value) || native.value.appId !== params.appId || native.value.defaultAs !== 'bot' || !record(native.value.identities)) throw new Error('native-status-unconfirmed');
-      result.bot = identity(native.value.identities.bot);
+      if (!record(app) || app.appId !== params.appId || app.defaultAs !== 'bot' || !record(app.appSecret) || app.appSecret.source !== 'file' || app.appSecret.id !== '/etc/platform-lark/app-secret') return result;
+      const native = await deps.run(['auth', 'status', '--json']);
+      if (!native.ok || !record(native.value) || native.value.appId !== params.appId || native.value.defaultAs !== 'bot' || !record(native.value.identities)) return result;
       result.user = identity(native.value.identities.user);
-      result.application = 'configured';
-    } catch { result.application = 'unconfirmed'; }
+      result.ready = true;
+    } catch { /* Native state is unconfirmed; never infer that no credentials exist. */ }
     return result;
   }
   server.on('lark/status', (params) => inspect(params));
-  server.on('lark/check', async (params) => {
-    if (!selected(params) || (params.identity !== 'bot' && params.identity !== 'user')) throw new Error('invalid-lark-check');
-    const before = await inspect(params);
-    if (before.defaultAs !== 'bot' || before.secretProjection !== 'current') return { ...before, call: 'unknown' };
-    // No --as on bot: this exercises the configured default, never auto/user fallback.
-    const call = await deps.run(['im', 'v1', 'chat', 'list', '--params', '{"page_size":1}', ...(params.identity === 'user' ? ['--as', 'user'] : [])]);
-    const after = await inspect(params, true);
-    const error = record(call.value) && record(call.value.error) ? call.value.error : undefined;
-    const code = record(call.value) && typeof call.value.code === 'number' ? call.value.code : typeof error?.code === 'number' ? error.code : undefined;
-    const errorType = typeof error?.type === 'string' && /^[a-z_]{1,80}$/.test(error.type) ? error.type : undefined;
-    const missingScopes = strings(error?.missing_scopes)?.filter((scope) => /^[A-Za-z0-9_.:-]{1,160}$/.test(scope));
-    // A native cache can hide new appSecret adoption; do not infer it from an API success.
-    return { ...after, call: call.ok ? 'succeeded' : 'failed', callIdentity: params.identity, errorCode: code, errorType, missingScopes };
-  });
   server.on('lark/login', async (params) => {
     if (!selected(params) || typeof params.attemptId !== 'string' || !/^[0-9a-f-]{36}$/.test(params.attemptId)) throw new Error('invalid-lark-login');
     const attemptId = params.attemptId;
@@ -113,7 +86,7 @@ export function registerLarkOperations(server: IpcServer, deps: LarkDeps = defau
     if (pending) throw new Error('lark-login-busy');
     return withNativeWriter(server, async () => {
       const status = await inspect(params);
-      if (status.defaultAs !== 'bot' || status.secretProjection !== 'current') throw new Error('lark-application-not-ready');
+      if (!status.ready) throw new Error('lark-application-not-ready');
       const attempt: Attempt = { id: attemptId, scopes, state: 'starting' };
       attempts.set(attempt.id, attempt);
       const child = deps.login(['auth', 'login', '--json', '--scope', scopes.join(' ')]);
@@ -173,7 +146,7 @@ export function registerLarkOperations(server: IpcServer, deps: LarkDeps = defau
       const app: unknown = config.apps.find((item: unknown) => record(item) && item.name === params.configId);
       if (!record(app) || typeof app.name !== 'string' || app.appId !== params.appId) throw new Error('lark-native-application-mismatch');
       const out = await deps.run(['auth', 'logout', '--json', '--profile', app.name]);
-      return { ...await inspect(params), logout: out.ok ? 'completed' : 'unconfirmed', revocation: 'unknown' };
+      return { ...await inspect(params), logout: out.ok ? 'completed' : 'unconfirmed' };
     });
   });
   return async () => {

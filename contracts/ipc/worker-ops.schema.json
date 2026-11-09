@@ -13,7 +13,7 @@
         "id": { "type": "integer" },
         "method": {
           "type": "string",
-          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/inventory", "skills/apply", "instructions/inspect", "instructions/apply", "mcp/inspect", "mcp/apply", "plugins/list", "plugins/review", "plugins/apply", "lark/status", "lark/check", "lark/login", "lark/authorization", "lark/cancel", "lark/logout"],
+          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/inventory", "skills/apply", "instructions/inspect", "instructions/apply", "mcp/inspect", "mcp/apply", "plugins/list", "plugins/review", "plugins/apply", "lark/status", "lark/login", "lark/authorization", "lark/cancel", "lark/logout"],
           "description": "Worker diagnostics and provider-specific configuration application only; no session governance or shared daemon restart. Results report independent file, discovery, directory and native reload observations, not inference availability."
         },
         "params": { "$ref": "#/definitions/params" }
@@ -53,8 +53,8 @@
   "definitions": {
     "larkState": {
       "type": "object",
-      "required": ["program", "configId", "appId", "application", "defaultAs", "secretProjection", "adoption", "bot", "user", "busy"],
-      "description": "Independent program/config/projection/bot/user facts. HTTP LarkState specifies sanitized fields. Bot availability never depends on user. Native CLI owns token acquisition/refresh/writeback. Adoption stays unknown: a cached token can conceal new appSecret adoption. check adds fixed read-only call result, never response data or native stderr."
+      "required": ["ready", "user", "busy"],
+      "description": "Worker-local user authorization state, sanitized by HTTP LarkState. Fixed application/default bot are checked before login. Native CLI owns tokens, refresh and writeback. No program/projection/adoption diagnostics or business API probes."
     },
     "larkAuthorization": {
       "type": "object",
@@ -252,8 +252,6 @@
       "properties": {
         "configId": { "type": "string", "description": "Lark: expected stable platform configuration. Native operations require it to equal the selected Pod environment." },
         "appId": { "type": "string", "description": "Lark: expected immutable application ID; never appSecret." },
-        "secretRevision": { "type": "string", "description": "Lark: opaque current Secret revision, compared against the projected revision; not a credential digest or adoption proof." },
-        "identity": { "enum": ["bot", "user"], "description": "lark/check: fixed read-only chat list. bot deliberately omits --as to exercise defaultAs bot; user explicitly passes --as user." },
         "attemptId": { "type": "string", "description": "Lark: caller-generated UUID; same ID/input only reads a running/completed attempt, never replays it. Unknown after runtime replacement does not prove no write." },
         "scopes": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,160}$" }, "description": "lark/login: explicit scopes only; no --recommend/domain all, device_code or tokens." },
         "agents": { "type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": { "enum": ["codex", "omp"] }, "description": "mcp only: installed target providers. No arbitrary path, native RPC or shell." },

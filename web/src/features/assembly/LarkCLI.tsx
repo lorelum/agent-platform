@@ -4,11 +4,13 @@ import { Link } from 'react-router-dom';
 import type { Schemas } from '../../api/client';
 import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 import { deleteLarkConfig, listLarkConfigs, saveLarkConfig } from './lark-api';
+import { LarkAuthorizationDialog } from './LarkAuthorizationDialog';
 
 export default function LarkCLI() {
   const configs = useQuery({ queryKey: ['lark-configs'], queryFn: listLarkConfigs });
   const [editing, setEditing] = useState<Schemas['LarkConfig'] | 'new' | null>(null);
   const [deleting, setDeleting] = useState<Schemas['LarkConfig'] | null>(null);
+  const [authorizing, setAuthorizing] = useState<Schemas['LarkConfig'] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const empty = configs.isSuccess && configs.data.items.length === 0;
@@ -19,7 +21,7 @@ export default function LarkCLI() {
       {configs.isPending ? <Loading /> : empty ? (
         <EmptyState icon="terminal">
           <strong>暂无 Lark 配置</strong>
-          <p>集中管理 Lark 应用配置，按需关联到环境。</p>
+          <p>集中管理 Lark 应用配置，创建环境时选择关联。</p>
           <button type="button" className="btn btn-primary" disabled={busy} onClick={() => setEditing('new')}>
             <Icon name="plus" size={15} />新建 Lark 配置
           </button>
@@ -33,6 +35,7 @@ export default function LarkCLI() {
             <td>{config.secretSaved ? 'Secret 已保存' : 'Secret 缺失'}</td>
             <td>{config.workers.length ? config.workers.map((id) => <div key={id}><Link to={`/environments/${encodeURIComponent(id)}`}>{id}</Link></div>) : '无'}</td>
             <td className="table-actions"><div className="row">
+              <button className="btn btn-small" disabled={busy || config.workers.length === 0} onClick={() => setAuthorizing(config)}><Icon name="external" size={14} />用户授权</button>
               <button className="btn btn-small" disabled={busy} onClick={() => setEditing(config)}><Icon name="edit" size={14} />编辑</button>
               <button className="btn btn-small btn-danger" disabled={busy || config.workers.length > 0} onClick={() => { setError(null); setDeleting(config); }}><Icon name="trash" size={14} />删除</button>
             </div></td>
@@ -41,6 +44,7 @@ export default function LarkCLI() {
       ) : null}
     </section>
     {editing ? <ConfigDialog config={editing} onClose={() => { setEditing(null); void configs.refetch(); }} /> : null}
+    {authorizing ? <LarkAuthorizationDialog config={authorizing} onClose={() => setAuthorizing(null)} /> : null}
     {deleting ? <Dialog title="删除 Lark 应用配置" onDismiss={() => setDeleting(null)} dismissDisabled={busy}><div className="stack"><Field label="配置">{deleting.name}</Field><ErrorBanner error={error} /><div className="dialog-actions"><button className="btn" disabled={busy} onClick={() => setDeleting(null)}>取消</button><button className="btn btn-danger" disabled={busy} onClick={async () => {
       setBusy(true); setError(null);
       try { await deleteLarkConfig(deleting.id); setDeleting(null); await configs.refetch(); }
@@ -63,9 +67,11 @@ function ConfigDialog({ config, onClose }: { config: Schemas['LarkConfig'] | 'ne
     try { await saveLarkConfig(current?.id, { name, appId, brand, appSecret }); setAppSecret(''); await client.invalidateQueries({ queryKey: ['worker-lark'] }); onClose(); }
     catch (err) { setError(err); } finally { setBusy(false); }
   }}>
-    <label className="form-field"><span>名称</span><input value={name} maxLength={256} onChange={(event) => setName(event.target.value)} required autoFocus disabled={busy} /></label>
+    <div className="form-row">
+      <label className="form-field"><span>名称</span><input value={name} maxLength={256} onChange={(event) => setName(event.target.value)} required autoFocus disabled={busy} /></label>
+      <div className="form-field"><span>平台</span><SelectMenu value={brand} onChange={(value) => { if (value === 'feishu' || value === 'lark') setBrand(value); }} ariaLabel="应用平台" options={[{ value: 'feishu', label: '飞书' }, { value: 'lark', label: 'Lark（国际版）' }]} disabled={busy || Boolean(current)} /></div>
+    </div>
     <label className="form-field"><span>App ID</span><input value={appId} onChange={(event) => setAppId(event.target.value)} required disabled={busy || Boolean(current)} /></label>
-    <Field label="平台"><SelectMenu value={brand} onChange={(value) => { if (value === 'feishu' || value === 'lark') setBrand(value); }} ariaLabel="应用平台" options={[{ value: 'feishu', label: '飞书' }, { value: 'lark', label: 'Lark' }]} disabled={busy || Boolean(current)} /></Field>
     <label className="form-field"><span>{current ? '更新 App Secret' : 'App Secret'}</span><input type="password" value={appSecret} onChange={(event) => setAppSecret(event.target.value)} required={!current} maxLength={4096} autoComplete="new-password" disabled={busy} /></label>
     <ErrorBanner error={error} /><div className="dialog-actions"><button type="button" className="btn" disabled={busy} onClick={dismiss}>取消</button><button className="btn btn-primary" disabled={busy} type="submit">保存</button></div>
   </form></Dialog>{protection}</>;

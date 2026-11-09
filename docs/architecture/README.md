@@ -35,7 +35,7 @@ Paseo/原生客户端拥有 thread/turn/session；CP 不建立会话真源，不
 | `internal/assembly/instructions` | 命名文本、原生目标预览、覆盖/清除与操作事实 | 项目指令、继承拼接、统一系统提示词 |
 | `internal/assembly/connections` | GitHub 稳定账号/OAuth、Lark 稳定 appId 命名配置、共享引用/删除政策及 Lark 受限原生操作的公开输入 | 原生用户 token/刷新真源、Secret 实际存取或通用授权框架 |
 | `internal/assembly/mcp` | 统一 stdio/HTTP 来源、Secret 敏感输入、精确接受快照/名字范围、显式应用与阶段结果 | MCP 代理、自动安装、OAuth、手工漂移/采纳或会话真源 |
-| `internal/controlplane` | 创建时校验 Responses 生效上游与 Codex profile、必选 GitHub 和可选 Lark 连接并原子固定首次输入；显式整组更新与必要配置准备；资源就绪后首次装配 | 已创建环境的 GitHub/Lark 补绑定、切换/断开，全局 Manager、第二个 reconciler 或装配状态机 |
+| `internal/controlplane` | 创建时校验 Responses 生效上游与 Codex profile、必选 GitHub/Lark 连接并原子固定首次输入；显式整组更新与必要配置准备；资源就绪后首次装配 | 已创建环境的 GitHub/Lark 补绑定、切换/断开，全局 Manager、第二个 reconciler 或装配状态机 |
 | `internal/execution` | 执行事实、终止/产物、资源契约；`environment` 管任务镜像准入，`service` 管运行交付，`protocol`/`pod` 保持签名与 Pod 程序边界 | 常驻 wake 或会话治理 |
 | `internal/gateway` | 独立网关、配置快照、协议出口和临时请求授权 | Agent 配置、CP 执行阶段或第二份 CP 网关期望态 |
 | `internal/native/{codex,omp,pi,paseo}` | 原生格式、参数、路径、发现、身份及加载语义 | HTTP、SQLite、client-go、完整环境登记对象 |

@@ -18,13 +18,12 @@ test('Lark cancellation rereads committed state, releases other writers, and nev
   t.after(() => rm(root, { recursive: true, force: true }));
   const server = new IpcServer('lark-test');
   const configId = 'lark-000000000001', appId = 'cli_test';
-  const params = { configId, appId, secretRevision: 'revision', attemptId: '11111111-1111-1111-1111-111111111111', scopes: ['im:chat:readonly'] };
+  const params = { configId, appId, attemptId: '11111111-1111-1111-1111-111111111111', scopes: ['im:chat:readonly'] };
   let starts = 0, logouts = 0;
   const deps: LarkDeps = {
     env: { PLATFORM_LARK_CONFIG_ID: configId, PLATFORM_LARK_APP_ID: appId, LARKSUITE_CLI_CONFIG_DIR: root },
-    read: async (path) => path.endsWith('/revision') ? 'revision' : JSON.stringify({ currentApp: configId, apps: [{ appId, defaultAs: 'bot', appSecret: { source: 'file', id: '/etc/platform-lark/app-secret' } }] }),
+    read: async () => JSON.stringify({ currentApp: configId, apps: [{ appId, defaultAs: 'bot', appSecret: { source: 'file', id: '/etc/platform-lark/app-secret' } }] }),
     run: async (args) => {
-      if (args[0] === '--version') return { ok: true, value: 'lark-cli 1.0.99' };
       if (args[1] === 'logout') logouts++;
       let loggedIn = false; try { loggedIn = (await readFile(join(root, 'committed'), 'utf8')) === 'user'; } catch { /* initially missing */ }
       return { ok: true, value: { appId, defaultAs: 'bot', identity: loggedIn ? 'user' : 'bot', identities: { bot: { status: 'ready', available: true }, user: { status: loggedIn ? 'ready' : 'missing', available: loggedIn } } } };
@@ -39,7 +38,7 @@ test('Lark cancellation rereads committed state, releases other writers, and nev
     const handler = server.handlers.get(`lark/${method}`); assert.ok(handler);
     const result: unknown = await handler(input, 1); assert.ok(record(result)); return result;
   }
-  const before = await call('status'); assert.ok(record(before.bot)); assert.equal(before.bot.available, true); assert.ok(record(before.user)); assert.equal(before.user.status, 'missing');
+  const before = await call('status'); assert.equal(before.ready, true); assert.ok(record(before.user)); assert.equal(before.user.status, 'missing');
   await call('login');
   let waiting: Record<string, unknown>;
   do { await setImmediate(); waiting = await call('authorization'); } while (waiting.state === 'starting');
@@ -51,18 +50,16 @@ test('Lark cancellation rereads committed state, releases other writers, and nev
   assert.equal(cancelled.state, 'cancelled');
   assert.equal(cancelled.reason, 'interrupted-write-unconfirmed');
   assert.ok(record(cancelled.native)); assert.ok(record(cancelled.native.user)); assert.equal(cancelled.native.user.status, 'ready');
-  assert.ok(record(cancelled.native.bot)); assert.equal(cancelled.native.bot.available, true);
-  assert.equal(cancelled.native.defaultAs, 'bot');
   await call('login'); assert.equal(starts, 1); assert.equal(logouts, 0);
 });
 
 test('Lark preserves partial authorization despite nonzero native exit', { timeout: 10_000 }, async (t) => {
   const server = new IpcServer('lark-partial');
-  const params = { configId: 'lark-000000000001', appId: 'cli_test', secretRevision: 'revision', attemptId: '22222222-2222-2222-2222-222222222222', scopes: ['im:chat:readonly', 'offline_access'] };
+  const params = { configId: 'lark-000000000001', appId: 'cli_test', attemptId: '22222222-2222-2222-2222-222222222222', scopes: ['im:chat:readonly', 'offline_access'] };
   const stop = registerLarkOperations(server, {
     env: { PLATFORM_LARK_CONFIG_ID: params.configId, PLATFORM_LARK_APP_ID: params.appId, LARKSUITE_CLI_CONFIG_DIR: '/native' },
-    read: async (path) => path.endsWith('/revision') ? 'revision' : JSON.stringify({ currentApp: params.configId, apps: [{ appId: params.appId, defaultAs: 'bot', appSecret: { source: 'file', id: '/etc/platform-lark/app-secret' } }] }),
-    run: async (args) => args[0] === '--version' ? { ok: true, value: 'lark-cli 1.0.99' } : { ok: true, value: { appId: params.appId, defaultAs: 'bot', identities: { bot: { status: 'ready', available: true }, user: { status: 'ready', available: true } } } },
+    read: async () => JSON.stringify({ currentApp: params.configId, apps: [{ appId: params.appId, defaultAs: 'bot', appSecret: { source: 'file', id: '/etc/platform-lark/app-secret' } }] }),
+    run: async () => ({ ok: true, value: { appId: params.appId, defaultAs: 'bot', identities: { user: { status: 'ready', available: true } } } }),
     login: () => spawn(process.execPath, ['-e', `console.log(JSON.stringify({event:'authorization_complete', granted:['im:chat:readonly'], missing:['offline_access'], refresh_token_issued:false})); process.exitCode=1;`], { stdio: ['ignore', 'pipe', 'ignore'] }),
   });
   t.after(stop);
@@ -111,7 +108,7 @@ test('Lark logout rejects profile drift and preserves other users when credentia
   config.currentApp = params.configId;
   await writeFile(path, JSON.stringify(config));
   const out: unknown = await logout(params, 2);
-  assert.ok(record(out)); assert.equal(out.logout, 'completed');
+  assert.ok(record(out)); assert.equal(out.logout, 'completed'); assert.equal(out.busy, false);
   const saved = JSON.parse(await readFile(path, 'utf8'));
   assert.deepEqual(saved.apps[0].users, []);
   assert.deepEqual(saved.apps[1].users, original.apps[1].users);

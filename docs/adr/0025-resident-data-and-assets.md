@@ -24,7 +24,7 @@
 
 公共基座固定交付 lark-cli 1.0.99；同一 worker 的 shell、Codex、OMP 共用程序和所选应用，默认身份明确为 `bot`，代表用户的调用必须显式 `--as user`。不采用 `auto`，不因 bot 权限不足发起用户登录或切换身份。
 
-应用 appSecret 仍以集群共享 `<config-id>-app` Secret 为唯一持久真源，以 `0400` 只读目录投影到 `/etc/platform-lark/app-secret`，原生配置仅存 `{source:"file",id:"/etc/platform-lark/app-secret"}`。名称可改，配置绑定的 appId/平台不可原地更换。worker 只在创建时可选应用，并与创建记录原子固定绑定；创建后不补绑定、切换或断开。另一应用须新建配置并创建新 worker。任一 worker 引用时，由 DB 外键先拒绝配置删除，不能继续删除共享 Secret；purge 不删除共享应用凭据。
+应用 appSecret 仍以集群共享 `<config-id>-app` Secret 为唯一持久真源，以 `0400` 只读目录投影到 `/etc/platform-lark/app-secret`，原生配置仅存 `{source:"file",id:"/etc/platform-lark/app-secret"}`。名称可改，配置绑定的 appId/平台不可原地更换。worker 创建时必选应用，并与创建记录原子固定绑定；创建后不补绑定、切换或断开，历史未绑定实例不自动注入。另一应用须新建配置并创建新 worker。任一 worker 引用时，由 DB 外键先拒绝配置删除，不能继续删除共享 Secret；purge 不删除共享应用凭据。
 
 允许在既有 worker-content 卷的 `/var/lib/worker-content/lark/<config-id>/{config,data}` 保存**该 worker 的完整 Lark 原生认证材料**，分别通过 `LARKSUITE_CLI_CONFIG_DIR`、`LARKSUITE_CLI_DATA_DIR` 定位。目录为 `0700`，原生认证文件由 CLI 按 `0600` 创建；启动拒绝不安全目录或与所选应用冲突的配置，不覆盖已有认证状态。Linux bot 也可能生成 master.key、加密条目和 DPoP/software-file signer；不能只保留 user token 或只复制配置 JSON。按稳定配置 ID 分隔状态，改名不搬目录，同 appId 更新 Secret 不覆盖原生刷新结果，不跨 worker 复制用户登录态。
 

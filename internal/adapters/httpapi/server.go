@@ -289,6 +289,7 @@ type ContainerDetailView struct {
 	Resident *environment.K8sRefs          `json:"resident,omitempty"`
 	OMP      *AppliedOMPView               `json:"omp,omitempty"`
 	GitHub   *connections.CredentialStatus `json:"github,omitempty"`
+	Lark     *connections.LarkConfig       `json:"lark,omitempty"`
 	// PaseoURL 仅在暴露面启用且容器 ID 为 ctr-<hex12> 时派生；不猜测
 	// 部署域名，也不为历史/非生成形态 ID 编造地址。
 	PaseoURL string `json:"paseoUrl,omitempty"`
@@ -531,6 +532,16 @@ func (s *Server) handleGetContainer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		detail.GitHub = &status
+	}
+	if s.lark != nil {
+		selected, err := s.lark.Selected(r.Context(), c.ID)
+		if err != nil {
+			writeMappedAPIError(w, err)
+			return
+		}
+		if selected.ID != "" {
+			detail.Lark = &selected
+		}
 	}
 	writeJSON(w, http.StatusOK, detail)
 }

@@ -58,25 +58,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/containers/{containerID}/lark/check": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerID: string;
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description Fixed read-only chat list plus native status verification. Bot uses defaultAs bot with no --as; user explicitly uses --as user and native refresh. API data is discarded. Call success does not prove new appSecret adoption through a cached token. */
-        post: operations["checkWorkerLark"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/containers/{containerID}/lark/logout": {
         parameters: {
             query?: never;
@@ -1494,6 +1475,13 @@ export interface components {
             /** @description Required on create. Never DB/log/response/native-state bytes. */
             appSecret?: string;
         };
+        LarkBinding: {
+            id: string;
+            name: string;
+            appId: string;
+            /** @enum {string} */
+            brand: "feishu" | "lark";
+        };
         LarkConfig: {
             id: string;
             name: string;
@@ -1506,43 +1494,17 @@ export interface components {
         LarkIdentity: {
             /** @enum {string} */
             status: "ready" | "not_configured" | "missing" | "needs_refresh" | "verify_failed" | "error" | "unknown";
-            available: boolean;
-            verified?: boolean;
             openId?: string;
             userName?: string;
             scope?: string;
-            expiresAt?: string;
-            refreshExpiresAt?: string;
         };
         LarkState: {
-            /** @enum {string} */
-            program: "ready" | "unavailable" | "unknown";
-            version?: string;
-            configId: string;
-            appId: string;
-            /** @enum {string} */
-            application: "selected" | "not_projected" | "configured" | "unconfirmed" | "not_running";
-            /** @enum {string} */
-            defaultAs: "bot" | "unknown";
-            /** @enum {string} */
-            secretProjection: "current" | "pending" | "unknown";
-            /** @constant */
-            adoption: "unknown";
-            bot: components["schemas"]["LarkIdentity"];
+            /** @description Native configuration matches the fixed application and default bot identity. */
+            ready: boolean;
             user: components["schemas"]["LarkIdentity"];
             busy: boolean;
             /** @enum {string} */
-            call?: "succeeded" | "failed" | "unknown";
-            /** @enum {string} */
-            callIdentity?: "bot" | "user";
-            errorCode?: number;
-            /** @description Sanitized native error type */
-            errorType?: string;
-            missingScopes?: string[];
-            /** @enum {string} */
             logout?: "completed" | "unconfirmed";
-            /** @constant */
-            revocation?: "unknown";
         };
         LarkAuthorization: {
             id?: string;
@@ -2064,6 +2026,8 @@ export interface components {
             omp?: components["schemas"]["OMPAppliedSnapshot"];
             /** @description 创建时固定的 GitHub 关联；历史未关联环境省略。不提供切换或断开入口，同账号重新授权只更新共享 Secret。 */
             github?: components["schemas"]["GitHubCredentialStatus"];
+            /** @description 创建时固定的 Lark 应用；用户授权保存在各 worker 内，不共享登录态。 */
+            lark?: components["schemas"]["LarkBinding"];
             /**
              * Format: uri
              * @description Paseo 暴露面启用且容器 ID 为受支持的 ctr-<hex12> 时派生为 https://ctr-<hex12>.<PaseoDomainSuffix>；未启用或 ID 形态不受支持时省略， 客户端不得自行拼装部署域名。
@@ -2105,8 +2069,8 @@ export interface components {
             ompConfigId?: string;
             /** @description 必选已完成网页登录的命名 GitHub OAuth 配置，创建后不可切换或断开；要求候选声明 ghVersion=2.97.0，同配置支持多个 worker 共享。 */
             githubConfigId: string;
-            /** @description 可选已保存应用 Secret 的 Lark 配置，创建时固定绑定；创建后不补绑定、切换或断开。要求候选声明 larkVersion=1.0.99，同配置支持多个 worker 共享应用凭据，各自保留独立原生用户授权。 */
-            larkConfigId?: string;
+            /** @description 必选已保存应用 Secret 的 Lark 配置，创建时固定绑定；创建后不补绑定、切换或断开。要求候选声明 larkVersion=1.0.99，同配置支持多个 worker 共享应用凭据，各自保留独立原生用户授权。 */
+            larkConfigId: string;
             resources?: {
                 [key: string]: unknown;
             };
@@ -2802,37 +2766,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Native independent bot/user status; no network check. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["LarkState"];
-                };
-            };
-            default: components["responses"]["Internal"];
-        };
-    };
-    checkWorkerLark: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerID: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    /** @enum {string} */
-                    identity: "bot" | "user";
-                };
-            };
-        };
-        responses: {
-            /** @description Actual call and independent identity verification. */
+            /** @description Worker-local native user authorization state; no API probe. */
             200: {
                 headers: {
                     [name: string]: unknown;

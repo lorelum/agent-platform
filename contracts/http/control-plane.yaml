@@ -81,29 +81,7 @@ paths:
       operationId: getWorkerLark
       responses:
         '200':
-          description: Native independent bot/user status; no network check.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/LarkState' }
-        default: { $ref: '#/components/responses/Internal' }
-  /v1/containers/{containerID}/lark/check:
-    parameters:
-      - { in: path, name: containerID, required: true, schema: { type: string } }
-    post:
-      operationId: checkWorkerLark
-      description: Fixed read-only chat list plus native status verification. Bot uses defaultAs bot with no --as; user explicitly uses --as user and native refresh. API data is discarded. Call success does not prove new appSecret adoption through a cached token.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [identity]
-              properties:
-                identity: { type: string, enum: [bot, user] }
-      responses:
-        '200':
-          description: Actual call and independent identity verification.
+          description: Worker-local native user authorization state; no API probe.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LarkState' }
@@ -3038,6 +3016,14 @@ components:
         appId: { type: string, pattern: '^cli_[A-Za-z0-9]+$' }
         brand: { type: string, enum: [feishu, lark] }
         appSecret: { type: string, writeOnly: true, maxLength: 4096, description: Required on create. Never DB/log/response/native-state bytes. }
+    LarkBinding:
+      type: object
+      required: [id, name, appId, brand]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        appId: { type: string }
+        brand: { type: string, enum: [feishu, lark] }
     LarkConfig:
       type: object
       required: [id, name, appId, brand, secretSaved, workers]
@@ -3050,38 +3036,20 @@ components:
         workers: { type: array, items: { type: string } }
     LarkIdentity:
       type: object
-      required: [status, available]
+      required: [status]
       properties:
         status: { type: string, enum: [ready, not_configured, missing, needs_refresh, verify_failed, error, unknown] }
-        available: { type: boolean }
-        verified: { type: boolean }
         openId: { type: string }
         userName: { type: string }
         scope: { type: string }
-        expiresAt: { type: string }
-        refreshExpiresAt: { type: string }
     LarkState:
       type: object
-      required: [program, configId, appId, application, defaultAs, secretProjection, adoption, bot, user, busy]
+      required: [ready, user, busy]
       properties:
-        program: { type: string, enum: [ready, unavailable, unknown] }
-        version: { type: string }
-        configId: { type: string }
-        appId: { type: string }
-        application: { type: string, enum: [selected, not_projected, configured, unconfirmed, not_running] }
-        defaultAs: { type: string, enum: [bot, unknown] }
-        secretProjection: { type: string, enum: [current, pending, unknown] }
-        adoption: { const: unknown }
-        bot: { $ref: '#/components/schemas/LarkIdentity' }
+        ready: { type: boolean, description: Native configuration matches the fixed application and default bot identity. }
         user: { $ref: '#/components/schemas/LarkIdentity' }
         busy: { type: boolean }
-        call: { type: string, enum: [succeeded, failed, unknown] }
-        callIdentity: { type: string, enum: [bot, user] }
-        errorCode: { type: integer }
-        errorType: { type: string, description: Sanitized native error type, never native message or stderr. }
-        missingScopes: { type: array, items: { type: string } }
         logout: { type: string, enum: [completed, unconfirmed] }
-        revocation: { const: unknown }
     LarkAuthorization:
       type: object
       required: [state]
@@ -3825,6 +3793,9 @@ components:
             github:
               $ref: '#/components/schemas/GitHubCredentialStatus'
               description: 创建时固定的 GitHub 关联；历史未关联环境省略。不提供切换或断开入口，同账号重新授权只更新共享 Secret。
+            lark:
+              $ref: '#/components/schemas/LarkBinding'
+              description: 创建时固定的 Lark 应用；用户授权保存在各 worker 内，不共享登录态。
             paseoUrl:
               type: string
               format: uri
@@ -3877,7 +3848,7 @@ components:
           type: string
     CreateContainerRequest:
       type: object
-      required: [name, githubConfigId]
+      required: [name, githubConfigId, larkConfigId]
       additionalProperties: false
       properties:
         name:
@@ -3904,7 +3875,7 @@ components:
         larkConfigId:
           type: string
           minLength: 1
-          description: 可选已保存应用 Secret 的 Lark 配置，创建时固定绑定；创建后不补绑定、切换或断开。要求候选声明 larkVersion=1.0.99，同配置支持多个 worker 共享应用凭据，各自保留独立原生用户授权。
+          description: 必选已保存应用 Secret 的 Lark 配置，创建时固定绑定；创建后不补绑定、切换或断开。要求候选声明 larkVersion=1.0.99，同配置支持多个 worker 共享应用凭据，各自保留独立原生用户授权。
         resources:
           type: object
           additionalProperties: true

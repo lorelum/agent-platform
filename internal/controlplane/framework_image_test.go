@@ -15,7 +15,7 @@ func TestCreateReplaySurvivesDependencyChanges(t *testing.T) {
 	ctx := context.Background()
 	store := openLifecycleStore(t)
 	creator, _ := newLifecycleServices(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
-	request := controlplane.CreateRequest{Name: "fixed", Framework: "codex", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, CatalogProfileID: fixtureCatalogProfileID, IdempotencyKey: "create-fixed", RequestHash: "original-request"}
+	request := controlplane.CreateRequest{Name: "fixed", Framework: "codex", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, LarkConfigID: fixtureLarkConfigID, CatalogProfileID: fixtureCatalogProfileID, IdempotencyKey: "create-fixed", RequestHash: "original-request"}
 	accepted, replay, err := creator.Submit(ctx, request)
 	if err != nil || replay {
 		t.Fatalf("accept: %+v %v %v", accepted, replay, err)

@@ -14,8 +14,9 @@ import (
 
 // GitHubFixture keeps client-go types inside the Kubernetes adapter boundary.
 type GitHubFixture struct {
-	cs      *fake.Clientset
-	Secrets *k8s.GitHubSecrets
+	cs          *fake.Clientset
+	Secrets     *k8s.GitHubSecrets
+	LarkSecrets *k8s.LarkSecrets
 }
 
 func NewGitHubFixture(t *testing.T) GitHubFixture {
@@ -34,7 +35,7 @@ func OpenGitHubFixture() (GitHubFixture, error) {
 	if err != nil {
 		return GitHubFixture{}, err
 	}
-	return GitHubFixture{cs: cs, Secrets: k8s.NewGitHubSecrets(client)}, nil
+	return GitHubFixture{cs: cs, Secrets: k8s.NewGitHubSecrets(client), LarkSecrets: k8s.NewLarkSecrets(client)}, nil
 }
 
 func (f GitHubFixture) LoseUpdateResponse(entered chan<- struct{}, release <-chan struct{}) {

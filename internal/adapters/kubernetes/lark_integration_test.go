@@ -151,10 +151,6 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	previousRevision, err := secrets.LarkSecretRevision(ctx, a.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
 	cs.ClearActions()
 	renamed, err := service.Save(ctx, a.ID, connections.LarkWrite{Name: "renamed A", AppID: a.AppID, Brand: a.Brand, AppSecret: "synthetic-rotated"})
 	if err != nil {
@@ -163,9 +159,9 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	if renamed.ID != a.ID || !renamed.SecretSaved || !reflect.DeepEqual(renamed.Workers, []string{"ctr-first", "ctr-second"}) {
 		t.Fatal("same-app update changed binding", renamed)
 	}
-	savedRevision, err := secrets.LarkSecretRevision(ctx, a.ID)
-	if err != nil || savedRevision == "" || savedRevision == previousRevision {
-		t.Fatal("same-app update did not replace the actual Secret generation", err)
+	savedSecret, err := cs.CoreV1().Secrets("agents").Get(ctx, appSecretName, metav1.GetOptions{})
+	if err != nil || string(savedSecret.Data["app-secret"]) != "synthetic-rotated" {
+		t.Fatal("same-app update did not replace the application credential", err)
 	}
 	for _, action := range cs.Actions() {
 		if action.GetResource().Resource != "secrets" {
@@ -209,7 +205,7 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	if err = service.Delete(ctx, a.ID); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatal("last worker did not protect shared configuration and Secret", err)
 	}
-	if revision, err := secrets.LarkSecretRevision(ctx, a.ID); err != nil || revision != savedRevision {
+	if saved, err := secrets.HasLarkSecret(ctx, a.ID); err != nil || !saved {
 		t.Fatal("purge or guarded delete removed shared Secret", err)
 	}
 	if !reflect.DeepEqual(secondBefore.Spec.Template, deployment("ctr-second").Spec.Template) {
@@ -224,7 +220,7 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	if err = service.Delete(ctx, a.ID); err != nil {
 		t.Fatal(err)
 	}
-	if revision, err := secrets.LarkSecretRevision(ctx, a.ID); err != nil || revision != "" {
+	if saved, err := secrets.HasLarkSecret(ctx, a.ID); err != nil || saved {
 		t.Fatal("unreferenced Secret was not deleted", err)
 	}
 }

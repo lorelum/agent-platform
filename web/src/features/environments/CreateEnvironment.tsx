@@ -119,7 +119,7 @@ export default function CreateEnvironment() {
       return setFormError('请选择当前 Responses 上游对应的 Codex 模型目录。');
     if (!validGitHub || githubConfigs.isError || candidateQuery.data?.ghVersion !== '2.97.0')
       return setFormError('请选择已完成授权的 GitHub 配置，并使用支持 gh 的运行组合。');
-    if (larkConfigId && (larkConfigs.isError || !larkOptions.some((config) => config.id === larkConfigId) || candidateQuery.data?.larkVersion !== '1.0.99'))
+    if (larkConfigs.isError || !larkOptions.some((config) => config.id === larkConfigId) || candidateQuery.data?.larkVersion !== '1.0.99')
       return setFormError('请选择已保存凭据的 Lark 配置，并使用支持 Lark 的运行组合。');
     if (!candidateQuery.data || agents.some((agent) => !candidateQuery.data.agents[agent]))
       return setFormError('当前运行组合未包含所选 Agent。');
@@ -148,8 +148,8 @@ export default function CreateEnvironment() {
       agents,
       resources,
       githubConfigId,
+      larkConfigId,
     };
-    if (larkConfigId) request.larkConfigId = larkConfigId;
     if (needsOmp) request.ompConfigId = ompConfigId;
     if (hasCodex && profileId !== '') request.catalogProfileId = profileId;
     if (config !== undefined) request.config = config;
@@ -311,14 +311,15 @@ export default function CreateEnvironment() {
         </div>
         <div className="form-field">
           <div className="section-head">
-            <span>Lark 应用</span>
+            <span>Lark 应用 <span className="required-mark" aria-hidden="true">*</span></span>
             <Link className="btn btn-small" to="/external-cli">管理配置</Link>
           </div>
           <SelectMenu ariaLabel="Lark 应用" value={larkConfigId} onChange={(value) => { setLarkConfigId(value); setTouched(true); }}
-            disabled={busy || larkConfigs.isPending || larkConfigs.isError}
-            placeholder="不关联" searchable searchPlaceholder="搜索名称或 ID"
-            options={[{ value: '', label: '不关联' }, ...larkOptions.map((config) => ({ value: config.id, label: `${config.name} · ${config.appId}`, note: config.id, disabled: candidateQuery.data?.larkVersion !== '1.0.99' }))]} />
+            disabled={busy || larkConfigs.isPending || larkConfigs.isError || candidateQuery.data?.larkVersion !== '1.0.99'}
+            placeholder="选择应用配置" searchable searchPlaceholder="搜索名称或 ID"
+            options={larkOptions.map((config) => ({ value: config.id, label: `${config.name} · ${config.appId}`, note: config.id }))} />
           <ErrorBanner error={larkConfigs.error} />
+          {candidateQuery.isSuccess && candidateQuery.data.larkVersion !== '1.0.99' ? <p className="env-form-error" role="alert">当前运行组合不支持 Lark。</p> : null}
         </div>
         <button
           type="button"
@@ -391,6 +392,7 @@ export default function CreateEnvironment() {
                 !candidateQuery.data ||
                 candidateQuery.data.ghVersion !== '2.97.0' ||
                 !validGitHub || githubConfigs.isError ||
+                larkConfigs.isError || !larkOptions.some((config) => config.id === larkConfigId) || candidateQuery.data.larkVersion !== '1.0.99' ||
                 (hasCodex && (!validProfile || upstreamsQuery.isError || profilesQuery.isError)) ||
                 !agents.length ||
                 agents.some((agent) => !candidateQuery.data.agents[agent]) ||

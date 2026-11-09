@@ -129,11 +129,11 @@ func TestFrameworkImageErrorsAndEmptyList(t *testing.T) {
 	// without silently selecting a codex image from an env/default value.
 	setHTTPTestCreator(s, newHTTPTestCreator(db, &httpFakeOperator{}, httpFakeWaiter{}, &httpFakeRegistrar{}, &config.Config{MaxContainers: 10}, nil))
 	seedHTTPAdmission(t, s)
-	rec = doBodyReq(t, s.Handler(), "POST", "/v1/containers", "test-token", `{"name":"worker","framework":"codex","agents":["codex"],"githubConfigId":"github-000000000001","catalogProfileId":"prof-creation"}`)
+	rec = doBodyReq(t, s.Handler(), "POST", "/v1/containers", "test-token", `{"name":"worker","framework":"codex","agents":["codex"],"githubConfigId":"github-000000000001","larkConfigId":"lark-000000000001","catalogProfileId":"prof-creation"}`)
 	if rec.Code != 422 || decodeError(t, rec).Error.Code != "MODEL_UNAVAILABLE" {
 		t.Fatalf("unmapped codex: %d %s", rec.Code, rec.Body.String())
 	}
-	rec = doBodyReq(t, s.Handler(), "POST", "/v1/containers", "test-token", `{"name":"worker","agents":["codex"],"githubConfigId":"github-000000000001","catalogProfileId":"prof-creation"}`)
+	rec = doBodyReq(t, s.Handler(), "POST", "/v1/containers", "test-token", `{"name":"worker","agents":["codex"],"githubConfigId":"github-000000000001","larkConfigId":"lark-000000000001","catalogProfileId":"prof-creation"}`)
 	if rec.Code != 422 || decodeError(t, rec).Error.Code != "MODEL_UNAVAILABLE" {
 		t.Fatalf("missing framework must derive and still require a candidate: %d %s", rec.Code, rec.Body.String())
 	}

@@ -26,14 +26,6 @@ func TestLarkCreationBindingHTTPAndIdempotency(t *testing.T) {
 	service := connections.NewLark(store, k8s.NewLarkSecrets(operator), nil)
 	server.SetLarkService(service)
 	server.creator.SetLarkService(service)
-	candidate, err := store.GetResidentCandidate(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	candidate.LarkVersion = connections.LarkVersion
-	if err = store.SetResidentCandidate(ctx, candidate); err != nil {
-		t.Fatal(err)
-	}
 	a, err := service.Save(ctx, "", connections.LarkWrite{Name: "A", AppID: "cli_httpA", Brand: "feishu", AppSecret: "synthetic-http-a"})
 	if err != nil {
 		t.Fatal(err)
@@ -62,6 +54,11 @@ func TestLarkCreationBindingHTTPAndIdempotency(t *testing.T) {
 	}
 	if err = json.Unmarshal(accepted.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
+	}
+	overview := doReq(t, server.Handler(), http.MethodGet, "/v1/containers/"+response.ID, "test-token")
+	var detail ContainerDetailView
+	if overview.Code != http.StatusOK || json.Unmarshal(overview.Body.Bytes(), &detail) != nil || detail.Lark == nil || detail.Lark.ID != a.ID || detail.Lark.Name != a.Name || detail.Lark.AppID != a.AppID || strings.Contains(overview.Body.String(), "synthetic-http-") {
+		t.Fatal("overview did not report the fixed application safely", overview.Code, overview.Body.String())
 	}
 	if replay := create(a.ID); replay.Code != http.StatusAccepted {
 		t.Fatal("identical create did not replay", replay.Code, replay.Body.String())
@@ -95,10 +92,6 @@ func TestLarkCreationAdmissionLeavesNoPartialWorker(t *testing.T) {
 	service := connections.NewLark(store, k8s.NewLarkSecrets(operator), nil)
 	server.SetLarkService(service)
 	server.creator.SetLarkService(service)
-	valid, err := service.Save(ctx, "", connections.LarkWrite{Name: "valid", AppID: "cli_httpValid", Brand: "feishu", AppSecret: "synthetic-http-valid"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	pending := connections.LarkConfig{ID: "lark-000000000002", Name: "pending", AppID: "cli_httpPending", Brand: "feishu"}
 	if err = store.SaveLarkConfig(ctx, pending); err != nil {
 		t.Fatal(err)
@@ -109,7 +102,6 @@ func TestLarkCreationAdmissionLeavesNoPartialWorker(t *testing.T) {
 	}{
 		{"unknown", "lark-missing", http.StatusNotFound},
 		{"missing-secret", pending.ID, http.StatusConflict},
-		{"unsupported-combination", valid.ID, http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := fmt.Sprintf(`{"name":%q,"agents":["codex"],"githubConfigId":"github-000000000001","catalogProfileId":"prof-creation","larkConfigId":%q}`, tc.name, tc.configID)

@@ -20,9 +20,10 @@ const server = new IpcServer('lark-offline-smoke');
 const stop = registerLarkOperations(server);
 try {
   const handler = server.handlers.get('lark/status'); assert.ok(handler);
-  const result = await handler({ configId: id, appId: 'cli_offline', secretRevision: 'offline-revision' }, 1);
-  assert.equal(result.program, 'ready'); assert.equal(result.defaultAs, 'bot');
-  assert.equal(result.application, 'configured'); assert.equal(result.secretProjection, 'current');
-  assert.equal(result.bot.available, true); assert.equal(result.user.available, false);
+  const result = await handler({ configId: id, appId: 'cli_offline' }, 1);
+  assert.equal(result.ready, true);
+  assert.match((await exec('/usr/local/bin/lark-cli', ['--version'], { env: process.env })).stdout, /\b1[.]0[.]99\b/);
+  const native = JSON.parse((await exec('/usr/local/bin/lark-cli', ['auth', 'status', '--json'], { env: process.env })).stdout);
+  assert.equal(native.defaultAs, 'bot'); assert.equal(native.identities.bot.available, true); assert.equal(native.identities.user.available, false);
   process.stdout.write('Lark 1.0.99: actual native config/status + read-only Secret reference + default bot without user passed (offline)\n');
 } finally { await stop(); }

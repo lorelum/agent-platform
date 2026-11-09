@@ -45,7 +45,7 @@ type LarkStore interface {
 	ContainerLarkConfig(context.Context, string) (string, error)
 }
 type LarkSecrets interface {
-	LarkSecretRevision(context.Context, string) (string, error)
+	HasLarkSecret(context.Context, string) (bool, error)
 	WriteLarkSecret(context.Context, string, []byte) error
 	DeleteLarkSecret(context.Context, string) error
 }
@@ -70,11 +70,11 @@ func (s *LarkService) view(ctx context.Context, c LarkConfig) (LarkView, error) 
 	if err != nil {
 		return LarkView{}, err
 	}
-	revision := ""
+	saved := false
 	if s.secrets != nil {
-		revision, err = s.secrets.LarkSecretRevision(ctx, c.ID)
+		saved, err = s.secrets.HasLarkSecret(ctx, c.ID)
 	}
-	return LarkView{LarkConfig: c, SecretSaved: revision != "", Workers: workers}, err
+	return LarkView{LarkConfig: c, SecretSaved: saved, Workers: workers}, err
 }
 func (s *LarkService) List(ctx context.Context) ([]LarkView, error) {
 	s.mu.Lock()
@@ -153,6 +153,9 @@ func (s *LarkService) Selected(ctx context.Context, id string) (LarkConfig, erro
 	return s.store.GetLarkConfig(ctx, selected)
 }
 func (s *LarkService) Resolve(ctx context.Context, id string) (LarkConfig, error) {
+	if strings.TrimSpace(id) == "" {
+		return LarkConfig{}, fmt.Errorf("Lark configuration is required: %w", apperr.ErrInvalid)
+	}
 	c, err := s.store.GetLarkConfig(ctx, id)
 	if err != nil {
 		return c, err
@@ -160,11 +163,11 @@ func (s *LarkService) Resolve(ctx context.Context, id string) (LarkConfig, error
 	if s.secrets == nil {
 		return c, ErrLarkUnavailable
 	}
-	revision, err := s.secrets.LarkSecretRevision(ctx, id)
+	saved, err := s.secrets.HasLarkSecret(ctx, id)
 	if err != nil {
 		return c, err
 	}
-	if revision == "" {
+	if !saved {
 		return c, fmt.Errorf("Lark application Secret missing: %w", apperr.ErrConflict)
 	}
 	return c, nil
@@ -180,14 +183,7 @@ func (s *LarkService) Native(ctx context.Context, worker, action string, params 
 	if err != nil {
 		return nil, err
 	}
-	revision := ""
-	if c.ID != "" && s.secrets != nil {
-		revision, err = s.secrets.LarkSecretRevision(ctx, c.ID)
-		if err != nil {
-			return nil, err
-		}
-	}
-	params["configId"], params["appId"], params["secretRevision"] = c.ID, c.AppID, revision
+	params["configId"], params["appId"] = c.ID, c.AppID
 	bounded, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 	return s.runtime.Call(bounded, worker, "lark/"+action, params)

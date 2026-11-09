@@ -15,12 +15,16 @@ import (
 )
 
 const fixtureGitHubConfigID = "github-000000000001"
+const fixtureLarkConfigID = "lark-000000000001"
 const fixtureCatalogProfileID = "prof-creation"
 
 func seedCreationFixtures(t *testing.T, store *storage.Store) {
 	t.Helper()
 	ctx := context.Background()
 	if err := store.CreateGitHubConfig(ctx, connections.GitHubConfig{ID: fixtureGitHubConfigID, Name: "creation", AccountID: 123, Login: "fixture", SecretName: fixtureGitHubConfigID + "-oauth"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveLarkConfig(ctx, connections.LarkConfig{ID: fixtureLarkConfigID, Name: "creation", AppID: "cli_fixture", Brand: "feishu"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: fixtureCatalogProfileID, Framework: "codex", Name: "creation", UpstreamAlias: "fixture-responses", DataJSON: `{"entries":[{"displayName":"Fixture","model":"fixture","contextWindow":400000,"reasoningLevels":["low"]}]}`}); err != nil {
@@ -47,6 +51,10 @@ func newLifecycleServicesWithConfig(store *storage.Store, operator environment.W
 		panic(err)
 	}
 	coordinator.SetGitHubConfigService(connections.New(store, secrets, nil))
+	if err := fixture.LarkSecrets.WriteLarkSecret(context.Background(), fixtureLarkConfigID, []byte("synthetic-lark-credential")); err != nil {
+		panic(err)
+	}
+	coordinator.SetLarkService(connections.NewLark(store, fixture.LarkSecrets, nil))
 	coordinator.SetResponsesUpstream(func(context.Context) (string, error) { return "fixture-responses", nil })
 	return coordinator, lifecycle, app
 }

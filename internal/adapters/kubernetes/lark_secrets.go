@@ -2,8 +2,6 @@ package k8s
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"regexp"
 
@@ -36,26 +34,19 @@ func (s *LarkSecrets) read(ctx context.Context, id string) (*corev1.Secret, erro
 	}
 	return secret, nil
 }
-func (s *LarkSecrets) LarkSecretRevision(ctx context.Context, id string) (string, error) {
+func (s *LarkSecrets) HasLarkSecret(ctx context.Context, id string) (bool, error) {
 	secret, err := s.read(ctx, id)
 	if apierrors.IsNotFound(err) {
-		return "", nil
+		return false, nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("read Lark Secret: %w", err)
+		return false, fmt.Errorf("read Lark Secret: %w", err)
 	}
-	if len(secret.Data["app-secret"]) == 0 {
-		return "", nil
-	}
-	return string(secret.Data["revision"]), nil
+	return len(secret.Data["app-secret"]) > 0, nil
 }
 func (s *LarkSecrets) WriteLarkSecret(ctx context.Context, id string, value []byte) error {
-	var b [12]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Errorf("Lark Secret revision: %w", err)
-	}
 	secret, err := s.read(ctx, id)
-	data := map[string][]byte{"app-secret": value, "revision": []byte(hex.EncodeToString(b[:]))}
+	data := map[string][]byte{"app-secret": value}
 	// Reuse the existing no-replay Secret write transport, including resourceVersion.
 	ctx = context.WithValue(ctx, githubSaveRequest{}, true)
 	if apierrors.IsNotFound(err) {

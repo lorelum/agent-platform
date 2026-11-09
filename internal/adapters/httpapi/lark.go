@@ -12,7 +12,6 @@ func (s *Server) larkRoutes() {
 	s.mux.Handle("/v1/lark-configs", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleLarkConfigs, "POST": s.handleLarkConfigs})))
 	s.mux.Handle("/v1/lark-configs/{configID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"PUT": s.handleLarkConfigs, "DELETE": s.handleLarkConfigs})))
 	s.mux.Handle("/v1/containers/{containerID}/lark", s.requireAuth(methodHandler("GET", s.handleLarkWorker)))
-	s.mux.Handle("/v1/containers/{containerID}/lark/check", s.requireAuth(methodHandler("POST", s.handleLarkWorker)))
 	s.mux.Handle("/v1/containers/{containerID}/lark/logout", s.requireAuth(methodHandler("POST", s.handleLarkWorker)))
 	s.mux.Handle("/v1/containers/{containerID}/lark/authorizations/{attemptID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleLarkWorker, "PUT": s.handleLarkWorker, "DELETE": s.handleLarkWorker})))
 }
@@ -70,15 +69,6 @@ func (s *Server) handleLarkWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c.Status != "running" {
-		if r.Method == http.MethodGet && attempt == "" {
-			selected, err := s.lark.Selected(ctx, id)
-			if err != nil {
-				writeMappedAPIError(w, err)
-				return
-			}
-			writeJSON(w, 200, map[string]any{"configId": selected.ID, "appId": selected.AppID, "program": "unknown", "application": "not_running", "secretProjection": "unknown", "adoption": "unknown", "defaultAs": "unknown", "busy": false, "bot": map[string]any{"status": "unknown", "available": false}, "user": map[string]any{"status": "unknown", "available": false}})
-			return
-		}
 		writeMappedAPIError(w, fmt.Errorf("worker not running: %w", apperr.ErrConflict))
 		return
 	}
@@ -103,19 +93,7 @@ func (s *Server) handleLarkWorker(w http.ResponseWriter, r *http.Request) {
 			action = "authorization"
 		}
 	} else if r.Method == http.MethodPost {
-		if r.URL.Path[len(r.URL.Path)-6:] == "logout" {
-			action = "logout"
-		} else {
-			action = "check"
-			var req struct {
-				Identity string `json:"identity"`
-			}
-			if decodeLimitedJSON(w, r, &req, 16<<10) != nil || (req.Identity != "bot" && req.Identity != "user") {
-				writeAPIError(w, 400, "INVALID_ARGUMENT", "bot or user identity required")
-				return
-			}
-			params["identity"] = req.Identity
-		}
+		action = "logout"
 	}
 	out, err := s.lark.Native(ctx, id, action, params)
 	if err != nil {
