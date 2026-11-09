@@ -271,6 +271,9 @@ func validateRetainedDeployment(spec environment.WorkerSpec, bundle *renderedBun
 		if want.Name == "github-auth" && spec.GHVersion == "2.97.0" {
 			continue
 		}
+		if want.Name == "lark-app" && spec.LarkVersion == "1.0.99" {
+			continue
+		}
 		if want.ConfigMap == nil && want.Secret == nil && want.Projected == nil {
 			continue
 		}

@@ -9,6 +9,7 @@ import { registerSkillsOperations } from './skills/index.js';
 import { registerInstructionsOperations } from './instructions/index.js';
 import { registerMCPOperations } from './mcp/index.js';
 import { registerPluginOperations } from './plugins/index.js';
+import { registerLarkOperations } from './lark/index.js';
 
 const VERSION = '0.1.0';
 const DEFAULT_TCP_PORT = 4600;
@@ -74,7 +75,9 @@ registerSkillsOperations(server);
 registerInstructionsOperations(server);
 registerMCPOperations(server);
 registerPluginOperations(server);
+const stopLark = registerLarkOperations(server);
 const boundPort = await server.listen(port);
 process.stderr.write(`[runtime] ipc listening on :${boundPort}（instance ${server.info.runtimeInstanceId}）\n`);
 await server.runUntilClosed();
+await stopLark();
 process.exit(0);

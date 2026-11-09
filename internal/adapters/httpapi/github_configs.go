@@ -7,9 +7,9 @@ import (
 	"net/http"
 )
 
-func writeGitHubError(w http.ResponseWriter, err error) {
+func writeConnectionError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, connections.ErrUnavailable):
+	case errors.Is(err, connections.ErrUnavailable), errors.Is(err, connections.ErrLarkUnavailable):
 		writeAPIError(w, 503, "INTERNAL", err.Error())
 	case errors.Is(err, apperr.ErrInvalid):
 		writeAPIError(w, 400, "INVALID_ARGUMENT", err.Error())
@@ -28,7 +28,7 @@ func (s *Server) handleGitHubConfigs(w http.ResponseWriter, r *http.Request) {
 	}
 	items, err := s.github.List(r.Context())
 	if err != nil {
-		writeGitHubError(w, err)
+		writeConnectionError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "ghVersion": connections.Version})
@@ -42,7 +42,7 @@ func (s *Server) handleGitHubConfig(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("configID")
 	if r.Method == http.MethodDelete {
 		if err := s.github.Delete(r.Context(), id); err != nil {
-			writeGitHubError(w, err)
+			writeConnectionError(w, err)
 			return
 		}
 		s.recordAudit(r.Context(), "github_config.delete", "github_config:"+id, nil)
@@ -51,7 +51,7 @@ func (s *Server) handleGitHubConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	view, err := s.github.Check(r.Context(), id)
 	if err != nil {
-		writeGitHubError(w, err)
+		writeConnectionError(w, err)
 		return
 	}
 	s.recordAudit(r.Context(), "github_config.check", "github_config:"+id, map[string]any{"accountId": view.AccountID})
@@ -84,7 +84,7 @@ func (s *Server) handleGitHubAuthorization(w http.ResponseWriter, r *http.Reques
 		result, err = s.github.Authorization(id)
 	}
 	if err != nil {
-		writeGitHubError(w, err)
+		writeConnectionError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, result)

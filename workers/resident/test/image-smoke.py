@@ -73,7 +73,9 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
             "mkdir /projection/initial; printf '%s\\n' '{\"setupVersion\":2}' > /projection/initial/config.yml; "
             "printf '%s\\n' '{\"providers\":{}}' > /projection/initial/models.yml; "
             "ln -s initial /projection/.data; ln -s .data/config.yml /projection/config.yml; "
-            "ln -s .data/models.yml /projection/models.yml")
+            "ln -s .data/models.yml /projection/models.yml; "
+            "printf '%s' 'synthetic-offline-app-secret' > /projection/app-secret; "
+            "printf '%s' 'offline-revision' > /projection/revision; chmod 0400 /projection/app-secret")
         mounts = ["--mount", program_mount + ",readonly",
                   "--mount", "type=volume,src=" + state + ",dst=/var/lib/omp-state",
                   "--mount", "type=volume,src=" + projection + ",dst=/etc/omp-config,readonly",
@@ -82,6 +84,11 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
                   + ",dst=/tmp/omp-native-smoke.mjs,readonly"]
         def integrations():
             plugin_smoke(base, program_mount, name, volumes, containers, http_test)
+            run("docker", "run", "--rm", "--network", "none",
+                "--mount", "type=volume,src=" + state + ",dst=/var/lib/worker-content",
+                "--mount", "type=volume,src=" + projection + ",dst=/etc/platform-lark,readonly",
+                "--mount", "type=bind,src=" + str(root / "workers/resident/test/lark-smoke.mjs") + ",dst=/tmp/lark-smoke.mjs,readonly",
+                "--entrypoint", "node", base, "/tmp/lark-smoke.mjs")
             container = name + "-github"
             containers.append(container)
             run("docker", "run", "--name", container, "--rm", "--network", "none",
@@ -145,7 +152,7 @@ def main():
     args = parser.parse_args()
     if args.plugins_only and args.candidate:
         parser.error("--candidate requires the complete composition smoke")
-    candidate = {"base": image_spec(args.base), "agents": {"codex": image_spec(args.codex), "omp": image_spec(args.omp)}, "ghVersion": "2.97.0"}
+    candidate = {"base": image_spec(args.base), "agents": {"codex": image_spec(args.codex), "omp": image_spec(args.omp)}, "ghVersion": "2.97.0", "larkVersion": "1.0.99"}
     smoke(args.base, args.codex, args.omp, args.plugins_only, args.http_test)
     if args.candidate:
         temporary = args.candidate.with_suffix(args.candidate.suffix + ".tmp")

@@ -73,6 +73,16 @@ func (c *Creator) PrepareProjection(ctx context.Context, container environment.C
 			return environment.ConfigProjection{}, nil, "", err
 		}
 	}
+	if c.lark != nil {
+		selected, err := c.lark.Selected(ctx, container.ID)
+		if err != nil {
+			return environment.ConfigProjection{}, nil, "", err
+		}
+		if selected.ID != "" {
+			projection.LarkConfigID, projection.LarkAppID, projection.LarkBrand = selected.ID, selected.AppID, selected.Brand
+			projection.LarkSecret = selected.ID + "-app"
+		}
+	}
 	secret, err := connections.SelectedSecret(ctx, c.store, container.ID)
 	if err != nil {
 		return environment.ConfigProjection{}, nil, "", err

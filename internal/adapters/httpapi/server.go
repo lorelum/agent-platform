@@ -64,6 +64,7 @@ type Server struct {
 	creator         *controlplane.Creator
 	omp             *agentconfig.Service
 	github          *connections.Service
+	lark            *controlplane.LarkApplication
 	mcp             *mcp.Service
 	plugins         *plugins.Service
 	logger          *slog.Logger
@@ -107,7 +108,7 @@ func (s *Server) SetRuntimeSnapshotProvider(f func(containerID string) (workerop
 // SetOMPConfigService installs OMP profile CRUD and apply status.
 func (s *Server) SetOMPConfigService(service *agentconfig.Service) { s.omp = service }
 
-func (s *Server) SetMCPService(service *mcp.Service) { s.mcp = service }
+func (s *Server) SetMCPService(service *mcp.Service)        { s.mcp = service }
 func (s *Server) SetPluginService(service *plugins.Service) { s.plugins = service }
 func (s *Server) routes() {
 	// 健康探针：不走业务鉴权；路径保持不变。
@@ -140,6 +141,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/github-configs/{configID}", s.requireAuth(methodHandler("DELETE", s.handleGitHubConfig)))
 	s.mux.Handle("/v1/github-configs/{configID}/check", s.requireAuth(methodHandler("POST", s.handleGitHubConfig)))
 	s.mux.Handle("/v1/github-authorizations/{attemptID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleGitHubAuthorization, "PUT": s.handleGitHubAuthorization, "DELETE": s.handleGitHubAuthorization})))
+	s.larkRoutes()
 	s.mux.Handle("/v1/containers/{containerID}/runtime-update", s.requireAuth(methodHandler("POST", s.handleUpdateResident)))
 	s.mux.Handle("/v1/containers/{containerID}/facts", s.requireAuth(methodHandler("POST", s.handleCollectResidentFacts)))
 	s.mux.Handle("/v1/skills", s.requireAuth(methodHandler("GET", s.handleListSkills)))
@@ -515,12 +517,12 @@ func (s *Server) handleGetContainer(w http.ResponseWriter, r *http.Request) {
 	}
 	if selected != "" {
 		if s.github == nil {
-			writeGitHubError(w, connections.ErrUnavailable)
+			writeConnectionError(w, connections.ErrUnavailable)
 			return
 		}
 		status, err := s.github.Status(r.Context(), selected)
 		if err != nil {
-			writeGitHubError(w, err)
+			writeConnectionError(w, err)
 			return
 		}
 		detail.GitHub = &status

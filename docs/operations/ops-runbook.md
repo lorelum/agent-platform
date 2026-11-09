@@ -136,6 +136,36 @@ OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通�
 
 获准环境中分别验证并发/取消/过期、同/异账号、无秘密响应与目录清理，以及获准仓库的 gh/Git 读写、解绑、共享删除守卫、purge 和恢复。写操作限临时仓库/分支并清理，不输出 token 或完整 credential protocol；未确认写入用本地 fixture，不在真实集群故障注入。
 
+### Lark CLI 应用接入与可选用户授权（#377）
+
+程序固定在公共 worker 基座（Linux amd64 1.0.99，发布资产 SHA-256 `fd29f51030dde6919b6ca9173bc87852d3846f253d198022ea2d9ee63527b945`），不在 CP 执行 Lark 登录、不在运行时下载或升级。候选的 `larkVersion: "1.0.99"` 仅在对应完整镜像组合验证后登记，不能给旧基座补字段冒充交付。组合冒烟已接入 `workers/resident/test/lark-smoke.mjs` 的真实离线原生命令/目录验证；它不证明真实权限、token 到期刷新或 Pod 恢复。
+
+**应用与接入**
+
+1. 在「外部 CLI → Lark CLI」新建应用配置，输入名称、App ID、平台和 App Secret。DB 只保存公开元数据；Secret 是无 worker owner 的 `<config-id>-app`，键为 `app-secret` 和公开代际标记 `revision`。编辑可改名或更新同 appId 的 Secret，appId/平台不可原地改；Secret 留空保留原值，不回显旧值。写失败可能已保存元数据，写结果未知不自动重发，回读后人工核对，不补偿删除。
+2. 选择目标环境。旧固定组合先经既有「更新运行组合」入口显式维护升级；不把程序升级藏在保存或用户授权中。选择应用并确认维护后，`PUT /v1/containers/{id}/lark` 用详情 `version` CAS 受理单 worker 的选择，运行中必须 `maintenance:true`。`202` 只表示受理，资源 reconcile 才更新 Pod 模板，可能中断会话；其他 worker 的选择、卷和认证目录不变。空 `configId` 显式断开，保留原专用原生状态，不声称立即撤销旧进程凭据。
+3. Pod 只读目录投影到 `/etc/platform-lark`，`app-secret` 为 `0400`、非 subPath，CLI 配置仅文件引用。状态页分别显示 Secret 保存、投影代际、程序、实际原生应用、bot、user；刷新状态不是认证。任一 DB 选择、受管 Deployment 或尚未退出 Pod 仍引用时，删除配置及其 Secret 被拒绝，包含“已受理切换但旧 Pod 仍在”的窗口；单 worker purge 不删共享 Secret。部署/Pod 引用读取失败也不得继续删除。
+
+**身份、授权与退出**
+
+- 原生配置明确 `defaultAs: bot`；可用 bot 不受未登录、过期或待刷新的 user 影响。业务上代表用户操作必须显式 `--as user`。bot 权限不足只返回调用失败/原生错误类型及可取得的缺失 scopes，不切身份、不登录。页面的 bot「只读验证」固定执行未传 `--as` 的 `im v1 chat list --params '{"page_size":1}'`；user 同命令显式 `--as user`，数据正文不返回页面。
+- 「用户授权」只在选定 worker 启动原生 `auth login --json --scope ...`；输入明确的空格/逗号分隔 scopes，不用裸 login、`--recommend` 或全部业务域。平台只返回公开授权链接、用户验证码和筛选结果，不转发 device_code/token，也不自建刷新器。原生状态与 token 续期/写回由 CLI 负责，平台不覆盖其更新。用户授权后默认仍是 bot。
+- 进行中尝试按 caller UUID 回读，同 ID/输入不重启登录；页面刷新或 runtime 更换后的 unknown 不证明没有写盘。等待授权不长期占用公共 native writer；同一 Lark 登录未结束时拒绝另一登录/退出。取消杀掉并等待原生进程关闭，然后回读；取消/到期且无明确完成回执时保留 `interrupted-write-unconfirmed`，不 logout、不自动重放。缺失部分 scopes 可能已经写盘且 CLI 非零退出，按 `partial` 与真实原生状态呈现。
+- 状态与只读验证分别读取原生 bot/user 信息、到期/刷新期限；下一次 user 调用由 CLI 自行刷新。原生「本地退出」清理目标 worker 用户登录并回读，不保证所有服务端授权撤销；需要全部撤销时用户在飞书授权管理页另行处理。
+
+**专用目录、敏感备份与恢复**
+
+- `LARKSUITE_CLI_CONFIG_DIR=/var/lib/worker-content/lark/<config-id>/config`，`LARKSUITE_CLI_DATA_DIR=/var/lib/worker-content/lark/<config-id>/data`。目录 `0700`，认证文件由 CLI 按 `0600` 生成；只在实际 worker-content 挂载上初始化，已有状态不重新下发或覆盖。配置改名不换目录；换应用使用另一个稳定配置 ID 的目录，不能搬用另一 worker 的用户状态。
+- 原生 config/data 的 master.key、加密条目、DPoP signer/software-file signer 等整体按凭据保护。含该目录的 worker-content 备份也属于敏感备份，须加密、限制访问并与普通配置导出分离；不得复制到普通备份、日志、工单或代码库。应用 appSecret 不放进这些目录，仍只恢复原共享集群 Secret。
+- 恢复使用原 worker 的角色卷、稳定应用选择和原 Secret，保留完整专用认证材料及权限；不要只复制 config.json/user token、重生成 master.key 或 signer，不持久化整个 HOME。材料丢失明确报告认证连续性丢失，不能用新身份或空目录冒充恢复。带 Lark 投影而丢失 CP DB 的孤儿不猜应用归属，须恢复原 DB。例外只适用于 Lark 专用原生材料，[ADR 0025](../adr/0025-resident-data-and-assets.md) 不扩给模型 key、其他 CLI/MCP 或应用 appSecret。
+
+**现场验收与限制**
+
+本地回归覆盖共享应用/两 worker 显式切换及 DB/Deployment/Pod 删除守卫、取消/部分授权的真实子进程边界。离线镜像冒烟仅验证固定 CLI、只读 Secret 引用、默认 bot 与未登录 user 的独立状态；已有认证状态的保留仍须实际恢复验收。控制台页面与缺失依赖错误已本地验证。以上均非部署证明，无真实用户登录、真实密钥轮换或生产 Pod 操作。
+
+获准测试环境仍须分别取得：无 user 的真实 bot 默认只读调用；用户显式 scopes 授权、部分权限、过期/CLI 自动刷新与本地退出；登录后默认仍 bot；短期 token **自然到期**后的再次获取及继续调用；真实 Pod 替换后 bot/user 恢复；同 appId Secret 更新后的保存、kubelet 投影代际和实际采用。投影标记 current 与连续新进程成功均不能证明新 appSecret 已采用，缓存 token 下采用保持 unknown；不能用 WSL 目录复制替代 Pod 验收。测试需用户协调交互/维护窗口，不据本手册擅自轮换或重启。
+
+
 ### Skill 控制台入口
 
 控制台「环境装配 → Skill」分别管理模板和 skill 内容。模板列表为空时，从空态框内「新建模板」进入；skill 列表为空时，从框内「导入 skill」进入。有数据时对应操作保留在页头；搜索无匹配时可在空态框内清空搜索。

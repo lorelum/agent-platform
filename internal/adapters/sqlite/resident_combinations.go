@@ -161,6 +161,15 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 	if err != nil {
 		return environment.Container{}, false, err
 	}
+	if target.LarkVersion == "" {
+		var references int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM container_lark_configs WHERE container_id=?`, id).Scan(&references); err != nil {
+			return environment.Container{}, false, fmt.Errorf("read Lark selection for target: %w", err)
+		}
+		if references != 0 {
+			return environment.Container{}, false, fmt.Errorf("selected Lark application requires a compatible target: %w", apperr.ErrConflict)
+		}
+	}
 	if target.MCPVersion != "1" {
 		var accepted int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM container_mcp WHERE container_id=?`, id).Scan(&accepted); err != nil {

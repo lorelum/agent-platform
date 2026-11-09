@@ -25,10 +25,10 @@
 | `assembly/agentconfig` | Codex 来源、OMP 原生模板/实例快照及应用政策 |
 | `assembly/skills` | 当前内容/模板、固定输入、覆盖和清理责任、回执 |
 | `assembly/instructions` | 命名文本、覆盖/清除与应用事实 |
-| `assembly/connections` | GitHub 命名连接、稳定账号、授权尝试、共享引用与删除政策 |
+| `assembly/connections` | GitHub 稳定账号/OAuth 与 Lark 稳定 appId 命名配置、共享引用/删除政策；Lark 受限原生操作的公开输入与 Secret 保存事实，不拥有用户 token |
 | `execution` | 临时任务环境准入、生命周期、Pod 签名协议与运行/收集/交付 |
 | `gateway` | 独立三协议服务、管理写与逐请求执行授权 |
-| `controlplane` | 创建/首次选择的原子受理、显式整组更新、revision/维护前提下的连接切换、资源就绪后的首次装配协调 |
+| `controlplane` | 创建/首次选择的原子受理、显式整组更新、Lark revision/维护前提下的应用切换、资源就绪后的首次装配协调；GitHub 创建后关联按 #343 固定，不因 Lark 恢复切换能力 |
 
 规则归领域，controlplane 只组织用例；reconciler 调用同一入口，不另建装配控制器或通用 Apply/Manager。environment 消费准备后的配置，不解释模板、skills 或账号政策。
 
@@ -67,6 +67,14 @@ CP 复用原生 GitHub CLI OAuth App，避免自建 App/刷新器；代价是接
 - 迁移保持连接 ID、数字账号、login 和 worker 引用，只允许 OAuth Secret 供给；平台专属旧 PAT Secret 启动清理失败即拒启，未重新授权者失败关闭，不把旧凭据复制或重标为 OAuth。原始 SQL 不改写；Down 只恢复引用名，不恢复凭据或撤销 OAuth，不能承诺授权无损回退。
 
 当前实现真源为 `internal/assembly/connections/`、`internal/adapters/github/`、`internal/adapters/kubernetes/github_secrets.go` 和 HTTP 契约。操作见 [运维手册](../operations/ops-runbook.md#github-网页授权与-worker-供给)。真实 tmpfs、GitHub OAuth、组织与仓库可用性需要各自现场证据，fixture 不替代验收。
+
+## Lark 应用与原生用户授权（#377）
+
+- `assembly/connections/lark.go` 拥有稳定 appId/平台、命名、共享引用/删除和 Secret 保存事实；`adapters/sqlite` 以唯一约束、不可变身份触发器、外键和同一事务的 worker revision 固定单个 worker 的选择。`controlplane.LarkApplication` 复用环境操作锁，运行中选择/断开需显式维护；不升级或替换其他 worker，不恢复 GitHub 已退役的切换入口。
+- `adapters/kubernetes/lark_secrets.go` 负责共享应用 Secret 的实际读写，并在配置删除前核对受管 Deployment/Pod 的实际 Secret 引用，覆盖已受理切换但旧 Pod 仍存活的窗口；不新增过渡状态账本。Pod 消费准备好的只读文件引用和稳定应用环境变量，共享 Secret 不属于单 worker 清理清单。同 appId 更新 Secret 不改 Pod 模板，保存不等于投影、调用或新密钥采用。
+- `workers/resident` 交付固定 lark-cli 并初始化受限专用目录；`workers/ops-runtime/src/lark` 拥有固定原生命令、独立 bot/user 状态、显式 scopes 授权、进程等待/取消与回读。只增加 feature-specific workerops，不开放 shell、路径或原生 RPC 透传。等待登录不保留公共 native writer；同一 Lark 登录结束前拒绝重叠登录/退出。
+- token、刷新、DPoP 和写回由 CLI 拥有，CP/HTTP/IPC 不传递 token/device_code，不写第二份认证真源或建立刷新后台。完整专用目录及敏感备份/恢复的窄例外见 [ADR 0025](./0025-resident-data-and-assets.md#lark-原生认证的窄凭据例外377)，不扩大到应用 appSecret、模型 key 或其他 CLI/MCP。
+- HTTP 与现有外部 CLI 页面分别报告程序、应用、Secret 保存/投影、bot/user 和真实只读调用；缓存 token 下的新密钥采用仍可未知。权限不完整可能已经写盘，取消/未知不等于未写；本地退出不宣称服务端授权全部撤销。真实登录/刷新/Pod 恢复等现场验收与局部测试分开。
 
 ## 理由与边界
 

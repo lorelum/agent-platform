@@ -263,6 +263,7 @@ function CandidateEditor({
   const [verified, setVerified] = useState(false);
   const [managedGh, setManagedGh] = useState(initial?.ghVersion === '2.97.0');
   const [managedMCP, setManagedMCP] = useState(initial?.mcpVersion === '1');
+  const [managedLark, setManagedLark] = useState(initial?.larkVersion === '1.0.99');
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -288,7 +289,7 @@ function CandidateEditor({
           setBusy(true);
           setError(null);
           try {
-            await registerResidentCandidate({ base, agents, ...(managedGh ? { ghVersion: '2.97.0' } : {}), ...(managedMCP ? { mcpVersion: '1' } : {}) });
+            await registerResidentCandidate({ base, agents, ...(managedGh ? { ghVersion: '2.97.0' } : {}), ...(managedMCP ? { mcpVersion: '1' } : {}), ...(managedLark ? { larkVersion: '1.0.99' } : {}) });
             onSaved();
           } catch (error) {
             setError(error);
@@ -325,6 +326,10 @@ function CandidateEditor({
         <label>
           <input type="checkbox" checked={managedMCP} onChange={(event) => setManagedMCP(event.target.checked)} />
           MCP 原生配置与 Secret 投影已验证
+        </label>
+        <label>
+          <input type="checkbox" checked={managedLark} onChange={(event) => setManagedLark(event.target.checked)} />
+          Lark CLI 1.0.99 与专用认证目录已验证
         </label>
         {(['codex', 'omp'] as const).map((agent) => (
           <section className="stack" key={agent}>

@@ -26,6 +26,7 @@ type Creator struct {
 	store                CreationStore
 	omp                  *agentconfig.Service
 	github               *connections.Service
+	lark                 *connections.LarkService
 	skills               *skills.Application
 	instructions         *instructions.Application
 	mcp                  *mcp.Service

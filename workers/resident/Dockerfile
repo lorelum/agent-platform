@@ -37,6 +37,12 @@ RUN curl -fsSL https://github.com/cli/cli/releases/download/v2.97.0/gh_2.97.0_li
     && /opt/managed-github/gh --version
 COPY --chmod=755 workers/resident/gh /usr/local/bin/gh
 COPY --chmod=755 workers/resident/git-credential-platform-github /usr/local/bin/git-credential-platform-github
+RUN curl -fsSL https://github.com/larksuite/cli/releases/download/v1.0.99/lark-cli-1.0.99-linux-amd64.tar.gz -o /tmp/lark.tar.gz \
+    && echo 'fd29f51030dde6919b6ca9173bc87852d3846f253d198022ea2d9ee63527b945  /tmp/lark.tar.gz' | sha256sum -c - \
+    && tar -xzf /tmp/lark.tar.gz -C /usr/local/bin lark-cli \
+    && rm /tmp/lark.tar.gz \
+    && lark-cli --version
+COPY workers/resident/lark-config.mjs /usr/local/lib/lark-config.mjs
 # Host-scoped reset: native gh is the only managed GitHub HTTPS credential source.
 RUN git config --system --add credential.https://github.com.helper '' \
     && git config --system --add credential.https://github.com.helper /usr/local/bin/git-credential-platform-github

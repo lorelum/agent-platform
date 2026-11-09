@@ -36,6 +36,9 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (environ
 		return environment.WorkerSpec{}, err
 	}
 	for _, volume := range dep.Spec.Template.Spec.Volumes {
+		if volume.Name == "lark-app" && volume.Secret != nil {
+			return environment.WorkerSpec{}, fmt.Errorf("%w: Lark selection requires restoring the original control-plane database", environment.ErrIncomplete)
+		}
 		if volume.Name == "github-auth" && volume.Secret != nil {
 			return environment.WorkerSpec{}, fmt.Errorf("%w: GitHub authorization adoption requires the original persisted configuration selection; restore the control-plane database", environment.ErrIncomplete)
 		}
@@ -120,6 +123,7 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (environ
 		WorkerContent: refs.VolumeClaims["worker-content"] != "",
 		GHVersion:     dep.Spec.Template.Annotations["agentplatform.io/gh-version"],
 		MCPVersion:    dep.Spec.Template.Annotations["agentplatform.io/mcp-version"],
+		LarkVersion:   dep.Spec.Template.Annotations["agentplatform.io/lark-version"],
 		Replicas:      dep.Spec.Replicas,
 		Resources: environment.ResourceSpec{
 			Requests: environment.ResourceValues{CPU: ctn.Resources.Requests.Cpu().String(), Memory: ctn.Resources.Requests.Memory().String()},
