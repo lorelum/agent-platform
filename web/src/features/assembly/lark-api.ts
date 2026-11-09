@@ -1,6 +1,6 @@
 import { authedFetch, expectNoContent, readJson, type Schemas } from '../../api/client';
 
-export async function listLarkConfigs(): Promise<{ items: Schemas['LarkConfig'][]; version: string }> {
+export async function listLarkConfigs(): Promise<{ items: Schemas['LarkConfig'][] }> {
   return readJson(await authedFetch('/v1/lark-configs'));
 }
 export async function saveLarkConfig(id: string | undefined, request: Schemas['LarkConfigWrite']): Promise<Schemas['LarkConfig']> {

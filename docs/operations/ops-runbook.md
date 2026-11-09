@@ -142,7 +142,7 @@ OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通�
 
 **应用与创建绑定**
 
-1. 在「外部 CLI → Lark CLI」新建应用配置，输入名称、App ID、平台和 App Secret。DB 只保存公开元数据；Secret 是无 worker owner 的 `<config-id>-app`，键为 `app-secret` 和公开代际标记 `revision`。编辑可改名或更新同 appId 的 Secret，appId/平台不可原地改；Secret 留空保留原值，不回显旧值。写失败可能已保存元数据，写结果未知不自动重发，回读后人工核对，不补偿删除。
+1. 在「外部 CLI → Lark CLI」新建应用配置，输入名称、App ID、平台和 App Secret。DB 只保存公开元数据；Secret 是无 worker owner 的 `<config-id>-app`，键为 `app-secret` 和用于核对投影的非凭据代际标记 `revision`。配置响应仅返回应用元数据、凭据保存状态和引用环境；CLI 能力看运行组合，投影状态看环境详情，不在配置响应重复返回程序版本或 Secret 代际。编辑可改名或更新同 appId 的 Secret，appId/平台不可原地改；Secret 留空保留原值，不回显旧值。写失败可能已保存元数据，写结果未知不自动重发，回读后人工核对，不补偿删除。
 2. 创建环境时可选 Lark 应用；`POST /v1/containers` 的 `larkConfigId` 与 worker 记录在同一事务固定，要求候选声明 `larkVersion: "1.0.99"`。不选则保持未关联；创建后不补绑定、切换或断开，运行组合升级也不改变关联。另一应用须新建配置和 worker，不能原地改 appId。创建幂等身份包含 Lark 配置 ID，同 key 更换选择返回冲突，不能借重试改绑。外部 CLI 页只管理配置，不提供目标 worker 选择或维护接入入口。
 3. Pod 只读目录投影到 `/etc/platform-lark`，`app-secret` 为 `0400`、非 subPath，CLI 配置仅文件引用。配置页报告 Secret 保存；环境详情 Agents 页独立显示程序、应用、投影代际和 bot/user，并提供用户授权/检查/本地退出。刷新状态不是认证，用户重新授权也不改应用绑定。任一 worker 仍关联时，DB 外键先拒绝删除配置，不触碰其 Secret；单 worker purge 不删共享 Secret。同应用改名和 appSecret 更新均不重建 Pod。
 

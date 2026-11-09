@@ -16,7 +16,7 @@ func projectLark(dep *appsv1.Deployment, spec environment.WorkerSpec) error {
 		return fmt.Errorf("%w: unsupported Lark version", environment.ErrInvalidSpec)
 	}
 	config := spec.Config
-	if config.LarkConfigID != "" && (spec.LarkVersion == "" || !spec.WorkerContent || !larkID.MatchString(config.LarkConfigID) || !projectedLarkApp.MatchString(config.LarkAppID) || config.LarkSecret != config.LarkConfigID+"-app" || (config.LarkBrand != "feishu" && config.LarkBrand != "lark")) {
+	if config.LarkConfigID != "" && (spec.LarkVersion == "" || !spec.WorkerContent || !larkID.MatchString(config.LarkConfigID) || !projectedLarkApp.MatchString(config.LarkAppID) || (config.LarkBrand != "feishu" && config.LarkBrand != "lark")) {
 		return fmt.Errorf("%w: incomplete Lark projection", environment.ErrInvalidSpec)
 	}
 	if spec.LarkVersion == "" {
@@ -30,7 +30,7 @@ func projectLark(dep *appsv1.Deployment, spec environment.WorkerSpec) error {
 		return nil
 	}
 	mode := int32(0400)
-	dep.Spec.Template.Spec.Volumes = append(dep.Spec.Template.Spec.Volumes, corev1.Volume{Name: "lark-app", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: config.LarkSecret, DefaultMode: &mode, Items: []corev1.KeyToPath{{Key: "app-secret", Path: "app-secret"}, {Key: "revision", Path: "revision"}}}}})
+	dep.Spec.Template.Spec.Volumes = append(dep.Spec.Template.Spec.Volumes, corev1.Volume{Name: "lark-app", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: config.LarkConfigID + "-app", DefaultMode: &mode, Items: []corev1.KeyToPath{{Key: "app-secret", Path: "app-secret"}, {Key: "revision", Path: "revision"}}}}})
 	worker := &dep.Spec.Template.Spec.Containers[0]
 	worker.VolumeMounts = append(worker.VolumeMounts, corev1.VolumeMount{Name: "lark-app", MountPath: "/etc/platform-lark", ReadOnly: true})
 	root := "/var/lib/worker-content/lark/" + config.LarkConfigID

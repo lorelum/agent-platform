@@ -93,7 +93,7 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 		}
 		projection := environment.ConfigProjection{}
 		if configID != "" {
-			projection = environment.ConfigProjection{LarkConfigID: a.ID, LarkAppID: a.AppID, LarkBrand: a.Brand, LarkSecret: a.ID + "-app"}
+			projection = environment.ConfigProjection{LarkConfigID: a.ID, LarkAppID: a.AppID, LarkBrand: a.Brand}
 		}
 		_, err = operator.Provision(ctx, environment.WorkerSpec{ContainerID: id, Name: id, Namespace: "agents", Framework: "codex", Image: environment.ImageSpec{Repository: candidate.Base.Repository, Tag: candidate.Base.Tag}, AgentImages: map[string]environment.ImageSpec{"codex": {Repository: candidate.Agents["codex"].Repository, Tag: candidate.Agents["codex"].Tag}}, WorkerContent: true, LarkVersion: connections.LarkVersion, Config: projection, Resources: environment.ResourceSpec{Requests: environment.ResourceValues{CPU: "250m", Memory: "512Mi"}, Limits: environment.ResourceValues{CPU: "2", Memory: "4Gi"}}})
 		if err != nil {
@@ -120,6 +120,20 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	create("ctr-first", a.ID)
 	create("ctr-second", a.ID)
 	firstBefore, secondBefore := deployment("ctr-first"), deployment("ctr-second")
+	var appSecretName string
+	for i := range firstBefore.Spec.Template.Spec.Volumes {
+		volume := &firstBefore.Spec.Template.Spec.Volumes[i]
+		if volume.Name == "lark-app" && volume.Secret != nil {
+			appSecretName = volume.Secret.SecretName
+			if volume.Secret.DefaultMode == nil || *volume.Secret.DefaultMode != 0400 {
+				t.Fatal("application Secret projection is not restricted")
+			}
+		}
+	}
+	projectedSecret, err := cs.CoreV1().Secrets("agents").Get(ctx, appSecretName, metav1.GetOptions{})
+	if err != nil || projectedSecret.Labels["agentplatform.io/lark-config"] != a.ID {
+		t.Fatal("creation did not project the selected application's Secret", err)
+	}
 	if _, err = operator.InspectWorker(ctx, "ctr-first"); !errors.Is(err, environment.ErrIncomplete) {
 		t.Fatal("adoption guessed a Lark binding", err)
 	}
@@ -137,13 +151,21 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	previousRevision, err := secrets.LarkSecretRevision(ctx, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cs.ClearActions()
 	renamed, err := service.Save(ctx, a.ID, connections.LarkWrite{Name: "renamed A", AppID: a.AppID, Brand: a.Brand, AppSecret: "synthetic-rotated"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if renamed.ID != a.ID || renamed.SecretRevision == a.SecretRevision || !reflect.DeepEqual(renamed.Workers, []string{"ctr-first", "ctr-second"}) {
+	if renamed.ID != a.ID || !renamed.SecretSaved || !reflect.DeepEqual(renamed.Workers, []string{"ctr-first", "ctr-second"}) {
 		t.Fatal("same-app update changed binding", renamed)
+	}
+	savedRevision, err := secrets.LarkSecretRevision(ctx, a.ID)
+	if err != nil || savedRevision == "" || savedRevision == previousRevision {
+		t.Fatal("same-app update did not replace the actual Secret generation", err)
 	}
 	for _, action := range cs.Actions() {
 		if action.GetResource().Resource != "secrets" {
@@ -187,7 +209,7 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	if err = service.Delete(ctx, a.ID); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatal("last worker did not protect shared configuration and Secret", err)
 	}
-	if revision, err := secrets.LarkSecretRevision(ctx, a.ID); err != nil || revision != renamed.SecretRevision {
+	if revision, err := secrets.LarkSecretRevision(ctx, a.ID); err != nil || revision != savedRevision {
 		t.Fatal("purge or guarded delete removed shared Secret", err)
 	}
 	if !reflect.DeepEqual(secondBefore.Spec.Template, deployment("ctr-second").Spec.Template) {

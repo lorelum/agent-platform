@@ -80,7 +80,6 @@ func (c *Creator) PrepareProjection(ctx context.Context, container environment.C
 		}
 		if selected.ID != "" {
 			projection.LarkConfigID, projection.LarkAppID, projection.LarkBrand = selected.ID, selected.AppID, selected.Brand
-			projection.LarkSecret = selected.ID + "-app"
 		}
 	}
 	secret, err := connections.SelectedSecret(ctx, c.store, container.ID)

@@ -32,9 +32,8 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items, version]
+                required: [items]
                 properties:
-                  version: { type: string }
                   items: { type: array, items: { $ref: '#/components/schemas/LarkConfig' } }
         default: { $ref: '#/components/responses/Internal' }
     post:
@@ -3041,14 +3040,13 @@ components:
         appSecret: { type: string, writeOnly: true, maxLength: 4096, description: Required on create. Never DB/log/response/native-state bytes. }
     LarkConfig:
       type: object
-      required: [id, name, appId, brand, secretSaved, secretRevision, workers]
+      required: [id, name, appId, brand, secretSaved, workers]
       properties:
         id: { type: string }
         name: { type: string }
         appId: { type: string }
         brand: { type: string, enum: [feishu, lark] }
         secretSaved: { type: boolean }
-        secretRevision: { type: string, description: Opaque Secret generation, not projection or adoption. }
         workers: { type: array, items: { type: string } }
     LarkIdentity:
       type: object

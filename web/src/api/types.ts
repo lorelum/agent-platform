@@ -1501,8 +1501,6 @@ export interface components {
             /** @enum {string} */
             brand: "feishu" | "lark";
             secretSaved: boolean;
-            /** @description Opaque Secret generation */
-            secretRevision: string;
             workers: string[];
         };
         LarkIdentity: {
@@ -2713,7 +2711,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        version: string;
                         items: components["schemas"]["LarkConfig"][];
                     };
                 };

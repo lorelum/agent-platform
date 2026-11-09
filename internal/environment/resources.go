@@ -56,7 +56,6 @@ type ConfigProjection struct {
 	LarkConfigID      string
 	LarkAppID         string
 	LarkBrand         string
-	LarkSecret        string
 }
 
 // WorkerSpec is the prepared resource target plus deployment settings.

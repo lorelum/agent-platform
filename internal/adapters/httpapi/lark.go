@@ -30,7 +30,7 @@ func (s *Server) handleLarkConfigs(w http.ResponseWriter, r *http.Request) {
 			writeConnectionError(w, err)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"items": items, "version": connections.LarkVersion})
+		writeJSON(w, 200, map[string]any{"items": items})
 		return
 	}
 	if r.Method == http.MethodDelete {

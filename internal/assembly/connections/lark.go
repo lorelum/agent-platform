@@ -27,9 +27,8 @@ type LarkConfig struct {
 }
 type LarkView struct {
 	LarkConfig
-	SecretSaved    bool     `json:"secretSaved"`
-	SecretRevision string   `json:"secretRevision"`
-	Workers        []string `json:"workers"`
+	SecretSaved bool     `json:"secretSaved"`
+	Workers     []string `json:"workers"`
 }
 type LarkWrite struct {
 	Name      string `json:"name"`
@@ -75,7 +74,7 @@ func (s *LarkService) view(ctx context.Context, c LarkConfig) (LarkView, error) 
 	if s.secrets != nil {
 		revision, err = s.secrets.LarkSecretRevision(ctx, c.ID)
 	}
-	return LarkView{LarkConfig: c, SecretSaved: revision != "", SecretRevision: revision, Workers: workers}, err
+	return LarkView{LarkConfig: c, SecretSaved: revision != "", Workers: workers}, err
 }
 func (s *LarkService) List(ctx context.Context) ([]LarkView, error) {
 	s.mu.Lock()
