@@ -1,8 +1,10 @@
 """Fixed Codex+OMP composition smoke. Offline provider requests, no registry writes or real credentials."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
+from time import monotonic
 import uuid
 
 
@@ -15,7 +17,7 @@ def image_spec(reference):
     return {"repository": repository, "tag": tag}
 
 
-def plugin_smoke(base, program_mount, name, volumes, http_test):
+def plugin_smoke(base, program_mount, name, volumes, containers, http_test):
     mounts = ["--mount", program_mount + ",readonly", "--tmpfs", "/run/platform-mcp",
               "--mount", "type=bind,src=" + str(Path(__file__).resolve().parent / "plugins-native-smoke.mjs")
               + ",dst=/tmp/plugins-native-smoke.mjs,readonly"]
@@ -29,7 +31,9 @@ def plugin_smoke(base, program_mount, name, volumes, http_test):
         volumes.append(volume)
         mounts.extend(("--mount", "type=volume,src=" + volume + ",dst=" + destination))
     for phase in ([], ["--restore"]):
-        run("docker", "run", "--rm", "--network", "none", *mounts,
+        container = name + ("-plugins-restore" if phase else "-plugins")
+        containers.append(container)
+        run("docker", "run", "--name", container, "--rm", "--network", "none", *mounts,
             "--entrypoint", "node", base, "/tmp/plugins-native-smoke.mjs", *phase)
 
 
@@ -60,18 +64,9 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
         for agent, image in (("codex", codex), ("omp", omp)):
             run("docker", "run", "--rm", "--network", "none", "--read-only",
                 "--mount", program_mount, image, "/opt/agents/" + agent)
-        plugin_smoke(base, program_mount, name, volumes, http_test)
         if plugins_only:
+            plugin_smoke(base, program_mount, name, volumes, containers, http_test)
             return
-        run("docker", "run", "--rm", "--network", "none",
-            "--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined",
-            "--security-opt", "systempaths=unconfined",
-            "--add-host", "api.github.com:127.0.0.1",
-            "--mount", program_mount + ",readonly",
-            "--mount", "type=volume,src=" + github + ",dst=/var/run/agent-platform/github,readonly",
-            "--mount", "type=volume,src=" + github + ",dst=/tmp/github-projection-source",
-            "--mount", "type=bind,src=" + str(root / "workers/resident/test") + ",dst=/tmp/github-tests,readonly",
-            "--entrypoint", "python3", base, "/tmp/github-tests/github-smoke.py", "--native")
         run("docker", "run", "--rm", "--network", "none",
             "--mount", "type=volume,src=" + projection + ",dst=/projection",
             "--entrypoint", "sh", base, "-c",
@@ -85,22 +80,52 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
                   "--mount", "type=volume,src=" + projection + ",dst=/tmp/omp-projection-source",
                   "--mount", "type=bind,src=" + str(root / "workers/resident/test/omp-native-smoke.mjs")
                   + ",dst=/tmp/omp-native-smoke.mjs,readonly"]
-        containers.append(name)
-        run("docker", "run", "--name", name, "--network", "none", "-i", *mounts,
-            "--mount", "type=bind,src=" + str(root / "internal/native/codex/defaults/model-catalog.json")
-            + ",dst=/tmp/source-model-catalog.json,readonly",
-            "--mount", "type=bind,src=" + str(root / "workers/resident/test/catalog-native-smoke.mjs")
-            + ",dst=/tmp/catalog-native-smoke.mjs,readonly",
-            "--entrypoint", "python3", base,
-            input=(root / "workers/resident/test/smoke-worker.py").read_bytes())
-        # A new container with the retained ordinary-state volume, not a directory ACK.
-        restore_name = name + "-restore"
-        containers.append(restore_name)
-        run("docker", "run", "--name", restore_name, "--network", "none", *mounts,
-            "--entrypoint", "sh", base, "-c",
-            "mkdir -p /tmp/init-bin; printf '#!/bin/sh\\nexec node /tmp/omp-native-smoke.mjs --restore\\n' "
-            "> /tmp/init-bin/supervisord; chmod +x /tmp/init-bin/supervisord; "
-            "PATH=/tmp/init-bin:$PATH /usr/local/bin/resident-start")
+        def integrations():
+            plugin_smoke(base, program_mount, name, volumes, containers, http_test)
+            container = name + "-github"
+            containers.append(container)
+            run("docker", "run", "--name", container, "--rm", "--network", "none",
+                "--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined",
+                "--security-opt", "systempaths=unconfined",
+                "--add-host", "api.github.com:127.0.0.1",
+                "--mount", program_mount + ",readonly",
+                "--mount", "type=volume,src=" + github + ",dst=/var/run/agent-platform/github,readonly",
+                "--mount", "type=volume,src=" + github + ",dst=/tmp/github-projection-source",
+                "--mount", "type=bind,src=" + str(root / "workers/resident/test") + ",dst=/tmp/github-tests,readonly",
+                "--entrypoint", "python3", base, "/tmp/github-tests/github-smoke.py", "--native")
+
+        def worker():
+            containers.append(name)
+            run("docker", "run", "--name", name, "--network", "none", "-i", *mounts,
+                "--mount", "type=bind,src=" + str(root / "internal/native/codex/defaults/model-catalog.json")
+                + ",dst=/tmp/source-model-catalog.json,readonly",
+                "--mount", "type=bind,src=" + str(root / "workers/resident/test/catalog-native-smoke.mjs")
+                + ",dst=/tmp/catalog-native-smoke.mjs,readonly",
+                "--entrypoint", "python3", base,
+                input=(root / "workers/resident/test/smoke-worker.py").read_bytes())
+            # Recovery must consume the state produced by the completed worker smoke.
+            restore_name = name + "-restore"
+            containers.append(restore_name)
+            run("docker", "run", "--name", restore_name, "--network", "none", *mounts,
+                "--entrypoint", "sh", base, "-c",
+                "mkdir -p /tmp/init-bin; printf '#!/bin/sh\\nexec node /tmp/omp-native-smoke.mjs --restore\\n' "
+                "> /tmp/init-bin/supervisord; chmod +x /tmp/init-bin/supervisord; "
+                "PATH=/tmp/init-bin:$PATH /usr/local/bin/resident-start")
+
+        def timed(label, operation):
+            started = monotonic()
+            try:
+                operation()
+            finally:
+                print(f"Resident smoke {label}: {monotonic() - started:.1f}s", flush=True)
+
+        # Separate containers isolate ports, processes and mutable state; assets are read-only.
+        # Join both lanes before cleanup, including when either lane fails.
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(timed, label, operation)
+                       for label, operation in (("integrations", integrations), ("worker/recovery", worker))]
+            for future in futures:
+                future.result()
         print("Fixed three-image composition + native Codex/OMP requests/reload + separate-container recovery passed", flush=True)
     finally:
         for container in containers:

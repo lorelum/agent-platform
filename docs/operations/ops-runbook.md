@@ -6,13 +6,13 @@
 
 Dependabot dependency graph 和 alerts 用于发现漏洞；普通版本由维护者手动更新，`.github/dependabot.yml` 禁用普通版本更新 PR。security updates 当前暂停，待现有修复完成后由维护者手动开启；npm 安全更新按目录分组。常驻基座、Codex 和 OMP 资产使用标准 npm 清单和锁文件，供 Dependabot 和 Trivy 识别。安全更新需检查 PR 和 CI，禁止自动合并。Pi 镜像冒烟将实际 CLI 版本与 `agents/pi/execution/package-lock.json` 比较，并执行工具调用及会话恢复；更新锁文件后无需另改冒烟版本，但行为不兼容仍须修复。无法自动修复的告警由维护者跟进。
 
-Pi 的 musl 负向冒烟默认从 `mirror.gcr.io` 拉取固定 digest；镜像源不可用时可通过 `MUSL_IMAGE` 指定同一 digest 的可达镜像源，不能跳过该检查。PR 的常驻组合和身份镜像冒烟并行执行，任一失败均阻止 CI 通过。
+Pi 的 musl 负向冒烟默认从 `mirror.gcr.io` 拉取固定 digest；镜像源不可用时可通过 `MUSL_IMAGE` 指定同一 digest 的可达镜像源，不能跳过该检查。PR 的常驻组合和身份镜像冒烟并行执行，任一失败均阻止 CI 通过。组合脚本在同一 runner 内并行执行两条独立容器路径：Plugin 安装/恢复后执行 GitHub 验收，worker 验收后执行新容器恢复；程序资产只读共享，可变卷和端口隔离。两条路径全部结束后才清理资源，任何失败均禁止产出候选；日志分别记录两条路径耗时。Codex 与 OMP 的共享 daemon 验收仍顺序执行，分页夹具仍使用 201 个真实会话、每批最多四个并发启动。
 
-CI 先判定变更输入：纯前端或 Pi 更新不执行无关 Go build/vet/race 与 TS runtime 测试；Go 或未知输入仍跑全量，Go 测试所需 TS dist 与测试同步执行。前端和 HTTP 契约变更执行前端契约生成、漂移检查及测试。tag/手动入口没有路径过滤结果时不跳过 Go 检查。
+CI 的 verify 阶段先判定变更输入：纯前端或 Pi 更新不安装 Go，也不执行无关 Go build/vet/race、Go 边界检查与 TS runtime 测试；Go 或未知输入继续执行 Go 与 TS runtime 检查。Web 安装、类型生成、三项漂移检查、测试和构建，与 Go/TS 检查在同一 runner 的两条路径并行执行，任一路径失败均使步骤失败；Go race 必须等待 TS runtime 的 `npm test` 构建 dist 后执行。并行会增加同时内存占用。tag/手动入口保留原有 Web 执行边界，没有路径过滤结果时不跳过 Go 检查。镜像 job 仍按实际冒烟需求安装 Go。PR 不上传 `.dockerbuild` 构建记录，保留构建日志、摘要及缓存；main 发布仍保留构建记录。不增加 Actions npm 缓存，自托管 runner 继续复用本地下载缓存。
 
 main 可按 digest 复用直接前驱的不变镜像，但每次发布仍对实际发布的常驻组合执行完整冒烟；成功 CI 记录不能证明可变标签当前指向的 digest 已验收。tag 发布仍完整验收。
 
-CI 的 Trivy 日志报告源码（含 npm 开发依赖）和 PR 实际构建或复用的镜像中的 HIGH/CRITICAL；漏洞本身暂不阻断 CI，扫描工具或镜像读取失败则使步骤失败。每周 `Security rescan` 扫描当前源码及最近成功的 main 发布对应的六个镜像 digest，可通过 Actions 手动触发。维护者每周检查运行日志和失败通知，对新增高危问题确认可利用性、修复版本并建立跟踪；例外需记录原因、负责人和复查日期。
+CI 的 Trivy 日志报告源码（含 npm 开发依赖）和 PR 实际构建或复用的镜像中的 HIGH/CRITICAL；源码扫描仍在每次 verify 执行，不按依赖路径减频。漏洞本身暂不阻断 CI，扫描工具或镜像读取失败则使步骤失败。每周 `Security rescan` 扫描当前源码及最近成功的 main 发布对应的六个镜像 digest，可通过 Actions 手动触发。维护者每周检查运行日志和失败通知，对新增高危问题确认可利用性、修复版本并建立跟踪；例外需记录原因、负责人和复查日期。
 
 定时扫描不是线上清单：生产 CP/网关由 infra-gitops 指定版本，worker 候选和实例可能仍固定旧版本；维护者需另行核对并扫描实际部署 digest。扫描报告只包含已知漏洞，不能替代代码审计。合并依赖更新后还须按发布流程重建、发布和部署镜像，才能修复线上环境。
 

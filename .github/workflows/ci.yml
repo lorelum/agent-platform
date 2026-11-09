@@ -162,34 +162,15 @@ jobs:
         run: trivy fs --scanners vuln --include-dev-deps --severity HIGH,CRITICAL --exit-code 0 .
 
       - name: Setup Go
+        if: steps.filter.outputs.go != 'false'
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: ${{ runner.environment != 'self-hosted' }}
 
-      - name: Go build
-        if: steps.filter.outputs.go != 'false'
-        run: go build ./...
-
-      - name: Go vet
-        if: steps.filter.outputs.go != 'false'
-        run: go vet ./...
-
-      - name: k8s import boundary
-        # issue #81：internal/adapters/kubernetes 是唯一 k8s.io/* import 点（含测试文件）；
-        # 上层（http/lifecycle/session/storage/cmd）只见项目自有窄接口
-        run: bash scripts/check-k8s-imports.sh
-
-      - name: image input boundary
-        # 镜像过滤器完备性（#296）：两个 Go 镜像用排除项收窄重建范围，
-        # 本检查保证排除项与二进制真实依赖一致，漏配时 fail-closed
-        run: bash scripts/check-image-inputs.sh
-
-      # worker manifests regen gate 已随供给面退役移除（#110：gen-workers.sh 与
-      # codex-worker manifests 删除；#95-#98 对策完成历史使命）
-
       # agent-runtime TS 会话面（独立 npm 包）
       - name: Setup Node
+        if: steps.filter.outputs.go != 'false' || steps.filter.outputs.web != 'false' || steps.filter.outputs.pi-runtime != 'false'
         uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -202,52 +183,59 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmmirror.com
           npm test
 
-      - name: Regenerate web API types
-        if: (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && steps.filter.outputs.web != 'false'
-        # 唯一 gen:api 目标（#183 移除了 agent-runtime 侧零使用目标：
-        # src/generated/api.ts 全量代码零 import，纯流程税）
-        working-directory: web
+      - name: Verify Web and Go/TS in parallel
+        if: >-
+          steps.filter.outputs.go != 'false' ||
+          ((github.event_name == 'pull_request' || github.ref == 'refs/heads/main') &&
+          steps.filter.outputs.web != 'false')
+        env:
+          CHECK_GO: ${{ steps.filter.outputs.go != 'false' }}
+          CHECK_WEB: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && steps.filter.outputs.web != 'false' }}
         run: |
-          npm ci
-          npm run gen:api
+          verify_web() (
+            set -euo pipefail
+            echo '>> Web: install, generate, check drift, test and build'
+            cd web
+            npm ci
+            npm run gen:api
+            # git diff alone cannot detect an untracked regenerated types.ts.
+            git -C .. ls-files --error-unmatch web/src/api/types.ts
+            test -z "$(git -C .. status --porcelain --untracked-files=all -- web/src/api)"
+            git -C .. diff --exit-code -- web/src/api
+            npm test
+            npm run build
+          )
 
-      - name: Check for drift (generated vs committed)
-        if: (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && steps.filter.outputs.web != 'false'
-        # 三道检查原样搬家（#61 / review F1）：合并 job 只换容器，不改判定
-        run: |
-          # 三道检查，各拦一类绕过（#61 / review F1）：
-          # 1. ls-files：生成物必须在 index（拦"PR 删除/漏提交 types.ts"）
-          # 2. status --porcelain（含 untracked）：重生成的文件必须与提交一致
-          #    （拦"删除后重生成 untracked 同名文件"——git diff 对 untracked 是盲的）
-          # 3. diff --exit-code：tracked 内容漂移（拦"改 yaml 未重跑 gen:api"）
-          git ls-files --error-unmatch web/src/api/types.ts
-          test -z "$(git status --porcelain --untracked-files=all -- web/src/api)"
-          git diff --exit-code -- web/src/api
+          verify_go() (
+            set -euo pipefail
+            echo '>> Go/TS: build, vet, boundaries, runtime tests and race'
+            go build ./...
+            go vet ./...
+            bash scripts/check-k8s-imports.sh
+            bash scripts/check-image-inputs.sh
+            # npm test builds the dist consumed by Go's real subprocess tests.
+            (
+              cd workers/ops-runtime
+              npm ci
+              npm test
+            )
+            go test -race ./...
+          )
 
-      - name: Web tests and build
-        if: (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && steps.filter.outputs.web != 'false'
-        working-directory: web
-        run: |
-          npm test
-          npm run build
-
-      - name: Build and test TS runtime
-        if: steps.filter.outputs.go != 'false'
-        # 测试文件清单的唯一真源是 workers/ops-runtime/package.json 的 test 脚本（#148）：
-        # 原先此处硬编码 3 个文件、package.json 列 4 个，仓库实有 5 个
-        # → src/handlers/threads.test.ts 与 src/codex/reconcile.test.ts 从未在 CI 运行过
-        working-directory: workers/ops-runtime
-        run: |
-          npm ci
-          npm test
-
-      # npm test builds dist once; Go's real subprocess tests must consume it.
-      - name: Go test (race)
-        if: steps.filter.outputs.go != 'false'
-        # -race 在 Linux runner 原生可用（Windows 本地无法加载 race runtime）；
-        # gateway store/controller 的单写者/atomic 并发模型靠它常驻证明
-        run: |
-          go test -race ./...
+          pids=()
+          if [[ "$CHECK_WEB" == true ]]; then
+            verify_web &
+            pids+=("$!")
+          fi
+          if [[ "$CHECK_GO" == true ]]; then
+            verify_go &
+            pids+=("$!")
+          fi
+          status=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || status=1
+          done
+          exit "$status"
 
   image-build:
     name: docker build (no push)
@@ -270,6 +258,9 @@ jobs:
       contents: read
       actions: read
       packages: read
+
+    env:
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
 
     steps:
       - name: Checkout
