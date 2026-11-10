@@ -229,7 +229,7 @@ GET `/v1/containers/{id}/mcp/native` 只读回读两个已安装 Agent，可用 
 
 来源首次创建使用新的不透明 ID；重复添加同一 Agent＋规范 URL（忽略仓库大小写与 `.git` 后缀）时原子更新原来源的完整清单、恢复已删除条目并递增 revision，保留 ID，不触发 worker 操作。迁移 25 的数据库唯一索引继续保证同一 Agent＋规范 URL 只有一个来源；并发重新导入共享同一身份并依次递增版本。旧 revision 的删除确认返回冲突；最后条目删除后重新添加会创建新 ID，旧来源或条目确认不能作用于新来源。
 
-条目“安装”选择运行中 worker，默认只选择该条目原生 Agent；同时选择另一 Agent 时必须选择其真实库条目，不按名称推断兼容。各目标独立执行并显示成功/失败/未知与原生回读，不做跨 Agent 事务、回滚或重发未知写入。POST `/v1/containers/{id}/plugins/{agent}/install` 解析已保存来源与条目，在原生写锁内按需登记 marketplace、安装并保存普通状态。同名 marketplace 指向不同来源或已有相同安装 ID 时拒绝，不覆盖。刷新库快照不更新安装，库删除不卸载，卸载不删库。`/hooks` 入口仍退役；Hook 保留为原生 Plugin 附属内容。
+条目“应用”只安装当前选中的库条目及其所属 Agent，目标仅可选择运行中且包含该 Agent 的 worker；不提供另一 Agent 的开关或追加插件选择。应用结果与原生回读仅针对该条目，不自动重发未知写入。POST `/v1/containers/{id}/plugins/{agent}/install` 解析已保存来源与条目，在原生写锁内按需登记 marketplace、安装并保存普通状态。同名 marketplace 指向不同来源或已有相同安装 ID 时拒绝，不覆盖。刷新库快照不更新安装，库删除不卸载，卸载不删库。`/hooks` 入口仍退役；Hook 保留为原生 Plugin 附属内容。
 
 GET `/v1/containers/{id}/plugins/{agent}` 回读原生版本、来源和启用事实；没有可证明平台安装身份的回执，因此条目诚实标为 `origin:native`，不从资源库名称推断平台托管。公开 POST 的 `plugin-enable`、`plugin-disable`、OMP `update` 及 Codex `update-marketplace` 与 Hook 的 `enable` / `disable` 分开。插件操作使用精确安装 ID，市场更新使用精确原生市场名，Hook 操作使用 key/currentHash。Codex 插件开关经原生 `plugins[pluginId].enabled` 用户层 CAS；OMP 经原生 enable/disable CLI。OMP 显式更新先刷新对应原生市场，再 upgrade 精确 user-scope ID，保留启用状态；不依赖平台库快照。所有操作都回读原生结果后才报告成功。固定 IPC 仍为 `plugins/list`、`plugins/apply`、`plugins/review`，不暴露任意命令、路径或 RPC。
 

@@ -123,7 +123,7 @@ export default function MCP() {
     <div className="page">
       <div className="page-head">
         <h2>MCP</h2>
-        {!worker && (items.length > 0 || !sources.isSuccess) ? (
+        {!worker && items.length > 0 ? (
           <button type="button" className="btn btn-primary" onClick={create}>
             <Icon name="plus" size={15} /> 新建 MCP
           </button>
@@ -149,6 +149,7 @@ export default function MCP() {
       ) : sources.isError && !sources.data ? null : visible.length === 0 ? (
         <EmptyState icon={items.length === 0 ? 'mcp' : 'search'}>
           <strong>{items.length === 0 ? '暂无 MCP' : '没有匹配的 MCP'}</strong>
+          {items.length === 0 ? <p>集中管理 MCP 连接配置，按需应用到环境。</p> : null}
           {items.length === 0 ? (
             <button type="button" className="btn btn-primary" onClick={create}><Icon name="plus" size={15} /> 新建 MCP</button>
           ) : (

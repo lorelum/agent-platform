@@ -43,7 +43,7 @@ export default function Plugins() {
   return <div className="page">
     <div className="page-head">
       <h2>Plugin</h2>
-      {!worker ? <button className="btn btn-primary" onClick={add}><Icon name="plus" size={15} />添加 Plugin</button> : null}
+      {!worker && rows.length > 0 ? <button className="btn btn-primary" onClick={add}><Icon name="plus" size={15} />添加 Plugin</button> : null}
     </div>
     <div className="toolbar">
       <SelectMenu ariaLabel="Plugin 环境" value={worker} disabled={busy} options={[{ value: '', label: '资源库' }, ...(environments.data ?? []).map((item) => ({ value: item.id, label: item.name }))]} onChange={setWorker} searchable />
@@ -59,6 +59,7 @@ export default function Plugins() {
     {loading ? <Loading /> : sourceError && !items.length ? null : !visible.length ? (
       <EmptyState icon={needle ? 'search' : 'package'}>
         <strong>{needle ? '没有匹配的 Plugin' : '暂无 Plugin'}</strong>
+        {!rows.length ? <p>集中管理 Codex 和 OMP 插件，按需应用到环境。</p> : null}
         {rows.length ? <button className="btn" onClick={() => { setKeyword(''); setParams({}); }}>清空筛选</button> : <button className="btn btn-primary" onClick={add}><Icon name="plus" />添加 Plugin</button>}
       </EmptyState>
     ) : <div className="table-scroll">
@@ -77,7 +78,7 @@ export default function Plugins() {
           <td>{plugin.version ? <span className="badge">{plugin.version}</span> : <span className="muted">—</span>}</td>
           <td className="resource-meta">{new Date(source.updatedAt).toLocaleString()}</td>
           <td className="table-actions"><div className="row">
-            <button className="btn btn-ghost btn-small" onClick={() => setApplying({ source, plugin })}><Icon name="upload" size={14} />安装</button>
+            <button className="btn btn-ghost btn-small" onClick={() => setApplying({ source, plugin })}><Icon name="upload" size={14} />应用</button>
             <button className="btn btn-ghost btn-small config-danger" aria-label={`删除 ${plugin.name}`} onClick={() => { setError(null); setDeleting({ source, plugin }); }}><Icon name="trash" size={14} />删除</button>
           </div></td>
         </tr>)}</tbody>
@@ -108,7 +109,7 @@ export default function Plugins() {
         <div className="dialog-actions">
           <button className="btn btn-ghost" disabled={busy} onClick={() => void mutate(() => addPluginSource(detail.source.agent, detail.source.url))}><Icon name="refresh" size={14} />刷新库快照</button>
           <button className="btn" disabled={busy} onClick={() => setDetail(null)}>关闭</button>
-          <button className="btn btn-primary" disabled={busy} onClick={() => { setApplying(detail); setDetail(null); }}><Icon name="plus" size={14} />安装</button>
+          <button className="btn btn-primary" disabled={busy} onClick={() => { setApplying(detail); setDetail(null); }}><Icon name="plus" size={14} />应用</button>
         </div>
       </div>
     </Dialog> : null}

@@ -18,74 +18,54 @@ function Result({ value }: { value: NativePluginResult | null }) {
   return value ? <div role="status" className="application-feedback"><span className={`badge ${value.status === 'completed' ? 'badge-ok' : value.status === 'failed' ? 'badge-error' : 'badge-warn'}`}>{resultLabels[value.status]}</span>{value.reason ? <span className="resource-meta">{value.reason}</span> : null}</div> : null;
 }
 
-export function PluginApplyDialog({ source, plugin, worker, workerAgents, onClose, onApplied }: { source: PluginSource; plugin: PluginEntry; worker?: string; workerAgents?: Agent[]; onClose: () => void; onApplied?: () => void }) {
+export function PluginApplyDialog({ source, plugin, worker, onClose, onApplied }: { source: PluginSource; plugin: PluginEntry; worker?: string; onClose: () => void; onApplied?: () => void }) {
   const environments = useQuery({ queryKey: ['containers', 'native-plugin-targets'], queryFn: listAllContainers, enabled: !worker });
-  const catalogs = useQueries({ queries: (['codex', 'omp'] as const).map((agent) => ({ queryKey: ['plugin-sources', agent], queryFn: () => listPluginSources(agent) })) });
   const [selected, setSelected] = useState(worker ?? '');
-  const [choices, setChoices] = useState<Partial<Record<Agent, { source: PluginSource; plugin: PluginEntry }>>>({ [source.agent]: { source, plugin } });
   const [busy, setBusy] = useState(false);
-  const [results, setResults] = useState<Partial<Record<Agent, NativePluginResult>>>({});
-  const [readbacks, setReadbacks] = useState<Partial<Record<Agent, NativePluginInventory>>>({});
-  const [errors, setErrors] = useState<Partial<Record<Agent, unknown>>>({});
+  const [result, setResult] = useState<NativePluginResult | null>(null);
+  const [readback, setReadback] = useState<NativePluginInventory | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const writing = useRef(false);
   const active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   const workers = (environments.data ?? []).filter((item) => item.status === 'running' && item.agents?.includes(source.agent));
   const target = worker ?? workers.find((item) => item.id === selected)?.id;
-  const agents = workerAgents ?? workers.find((item) => item.id === target)?.agents ?? [source.agent];
-  const submitted = Object.keys(results).length > 0;
+  const installed = readback?.plugins.find((item) => item.id === plugin.id);
   async function refresh() {
     if (!target) return;
-    for (const agent of ['codex', 'omp'] as const) {
-      if (!choices[agent]) continue;
-      try {
-        const value = await listNativePlugins(target, agent);
-        if (active.current) { setReadbacks((previous) => ({ ...previous, [agent]: value })); setErrors((previous) => ({ ...previous, [agent]: null })); }
-      } catch (error) { if (active.current) setErrors((previous) => ({ ...previous, [agent]: error })); }
-    }
+    try {
+      const value = await listNativePlugins(target, source.agent);
+      if (active.current) { setReadback(value); setError(null); }
+    } catch (error) { if (active.current) setError(error); }
     onApplied?.();
   }
   async function apply() {
-    if (writing.current || !target || submitted) return;
+    if (writing.current || !target || result) return;
     writing.current = true; setBusy(true);
-    for (const agent of ['codex', 'omp'] as const) {
-      const choice = choices[agent];
-      if (!choice) continue;
-      let value: NativePluginResult;
-      try { value = await installLibraryPlugin(target, choice.source, choice.plugin); }
-      catch (error) { value = uncertain(error); }
-      if (active.current) setResults((previous) => ({ ...previous, [agent]: value }));
-    }
+    let value: NativePluginResult;
+    try { value = await installLibraryPlugin(target, source, plugin); }
+    catch (error) { value = uncertain(error); }
+    if (active.current) setResult(value);
     await refresh();
     writing.current = false;
     if (active.current) setBusy(false);
   }
-  return <Dialog title={`安装 Plugin · ${plugin.name}`} onDismiss={() => { if (!writing.current) onClose(); }} dismissDisabled={busy}>
+  return <Dialog title={`应用 Plugin · ${plugin.name}`} onDismiss={() => { if (!writing.current) onClose(); }} dismissDisabled={busy}>
     <div className="stack">
-      {worker ? <Field label="目标环境"><span className="mono">{worker}</span></Field> : <label className="form-field"><span>目标环境</span><SelectMenu ariaLabel="选择目标环境" value={selected} onChange={(value) => { setSelected(value); setChoices({ [source.agent]: { source, plugin } }); }} disabled={busy || submitted} placeholder="选择环境" searchable options={workers.map((item) => ({ value: item.id, label: item.name, searchText: `${item.name} ${item.id}` }))} /></label>}
+      {worker ? <Field label="目标环境"><span className="mono">{worker}</span></Field> : <label className="form-field"><span>目标环境</span><SelectMenu ariaLabel="选择目标环境" value={selected} onChange={setSelected} disabled={busy || !!result} placeholder="选择环境" searchable options={workers.map((item) => ({ value: item.id, label: item.name, searchText: `${item.name} ${item.id}` }))} /></label>}
       {!worker ? <><ErrorBanner error={environments.error} />{environments.isPending ? <Loading /> : !workers.length ? <span className="muted">暂无可用环境</span> : null}</> : null}
-      {(['codex', 'omp'] as const).filter((agent) => agents.includes(agent)).map((agent) => {
-        const choice = choices[agent];
-        const entries = catalogs.flatMap((query) => query.data?.items ?? []).filter((item) => item.agent === agent).flatMap((item) => item.plugins.map((entry) => ({ source: item, plugin: entry })));
-        const installed = readbacks[agent]?.plugins.find((item) => item.id === choice?.plugin.id);
-        return <section className="settings-section stack" key={agent}>
-          <ToggleSwitch label={labels[agent]} checked={!!choice} disabled={busy || submitted || agent === source.agent || entries.length === 0} onCheckedChange={(checked) => setChoices((previous) => ({ ...previous, [agent]: checked ? entries[0] : undefined }))} />
-          {choice ? <>
-            {agent !== source.agent ? <SelectMenu ariaLabel={`${labels[agent]} Plugin`} value={`${choice.source.id}:${choice.plugin.id}`} disabled={busy || submitted} searchable options={entries.map((item) => ({ value: `${item.source.id}:${item.plugin.id}`, label: `${item.plugin.name} · ${item.source.name}` }))} onChange={(value) => setChoices((previous) => ({ ...previous, [agent]: entries.find((item) => `${item.source.id}:${item.plugin.id}` === value) }))} /> : null}
-            <div className="field-grid">
-              <Field label="Plugin">{choice.plugin.id}</Field><Field label="库快照版本">{choice.plugin.version || '—'}</Field>
-              {choice.plugin.description ? <div className="span-2"><Field label="用途">{choice.plugin.description}</Field></div> : null}
-              <div className="span-2"><Field label="来源"><span className="mono">{choice.source.url}</span></Field></div>
-              {readbacks[agent] ? <><Field label="实际安装版本">{installed?.version || (installed ? '未知' : '未安装')}</Field><Field label="插件状态">{!installed ? '未安装' : installed.enabled === undefined ? '未知' : installed.enabled ? '启用' : '停用'}</Field>{installed ? <div className="span-2"><Field label="实际来源"><span className="mono">{installed.source}</span></Field></div> : null}</> : null}
-            </div>
-            <Result value={results[agent] ?? null} /><ErrorBanner error={errors[agent]} />
-          </> : <ErrorBanner error={catalogs.find((_, index) => (index === 0 ? 'codex' : 'omp') === agent)?.error} />}
-        </section>;
-      })}
+      <div className="field-grid">
+        <Field label="Agent">{labels[source.agent]}</Field><Field label="Plugin">{plugin.id}</Field>
+        <Field label="库快照版本">{plugin.version || '—'}</Field>
+        {plugin.description ? <div className="span-2"><Field label="用途">{plugin.description}</Field></div> : null}
+        <div className="span-2"><Field label="来源"><span className="mono">{source.url}</span></Field></div>
+        {readback ? <><Field label="实际安装版本">{installed?.version || (installed ? '未知' : '未安装')}</Field><Field label="插件状态">{!installed ? '未安装' : installed.enabled === undefined ? '未知' : installed.enabled ? '启用' : '停用'}</Field>{installed ? <div className="span-2"><Field label="实际来源"><span className="mono">{installed.source}</span></Field></div> : null}</> : null}
+      </div>
+      <Result value={result} /><ErrorBanner error={error} />
       <div className="field-grid"><Field label="生效">新会话</Field><Field label="执行权限">第三方代码 · Worker 用户权限 · 非沙箱</Field></div>
       <div className="dialog-actions">
-        <button className="btn" disabled={busy} onClick={onClose}>{submitted ? '关闭' : '取消'}</button>
-        {submitted ? <button className="btn" disabled={busy} onClick={() => void refresh()}>刷新原生状态</button> : <button className="btn btn-primary" disabled={busy || !target} onClick={() => void apply()}>{busy ? '安装中…' : '确认安装'}</button>}
+        <button className="btn" disabled={busy} onClick={onClose}>{result ? '关闭' : '取消'}</button>
+        {result ? <button className="btn" disabled={busy} onClick={() => void refresh()}>刷新原生状态</button> : <button className="btn btn-primary" disabled={busy || !target} onClick={() => void apply()}>{busy ? '应用中…' : '确认应用'}</button>}
       </div>
     </div>
   </Dialog>;
@@ -168,7 +148,7 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
         <div className="row">
           <Link className="btn btn-ghost btn-small" to="/plugins">管理配置</Link>
           {refreshButton}
-          <button className="btn btn-primary btn-small" disabled={locked || !installed.length} onClick={() => { setKeyword(''); setChoosing(true); }}><Icon name="plus" size={14} />安装</button>
+          <button className="btn btn-primary btn-small" disabled={locked || !installed.length} onClick={() => { setKeyword(''); setChoosing(true); }}><Icon name="plus" size={14} />应用</button>
         </div>
       </div>
       <SelectMenu ariaLabel="筛选已安装 Agent" value={filter} disabled={busy} options={[{ value: '', label: '全部 Agent' }, ...installed.map((agent) => ({ value: agent, label: labels[agent] }))]} onChange={setFilter} />
@@ -260,7 +240,7 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
         <div className="dialog-actions"><button className="btn" onClick={() => setChoosing(false)}>取消</button></div>
       </div>
     </Dialog> : null}
-    {applying ? <PluginApplyDialog source={applying.source} plugin={applying.plugin} worker={id} workerAgents={installed} onClose={() => setApplying(null)} onApplied={refresh} /> : null}
+    {applying ? <PluginApplyDialog source={applying.source} plugin={applying.plugin} worker={id} onClose={() => setApplying(null)} onApplied={refresh} /> : null}
     {pluginDetail ? <PluginMaintenance key={`${pluginDetail.agent}:${pluginDetail.id}`} worker={id} initial={pluginDetail} inventories={allRows} onClose={() => setPluginDetail(null)} onApplied={refresh} /> : null}
     {draft ? <Dialog title={draft.request.action === 'trust' ? '审阅并信任 Hook' : '撤销 Hook 信任'} onDismiss={dismiss} dismissDisabled={busy} wide={draft.request.action === 'trust'}>
       <div className="stack">
