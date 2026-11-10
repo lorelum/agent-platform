@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { UserCircleCheck } from '@phosphor-icons/react';
@@ -42,17 +42,19 @@ function AccountCheckButton({ disabled, onCheck }: { disabled: boolean; onCheck:
 
 export default function ExternalCLI() {
   const [tab, setTab] = useState<'github' | 'lark'>('github');
-  return <div className="page">
-    <div className="page-head"><h2>外部 CLI</h2></div>
+  const renderHeader = (action: ReactNode) => <>
+    <div className="page-head"><h2>外部 CLI</h2>{action}</div>
     <nav className="config-tabs" aria-label="外部 CLI">
       <button type="button" className={`config-tab${tab === 'github' ? ' active' : ''}`} aria-current={tab === 'github' ? 'page' : undefined} onClick={() => setTab('github')}>GitHub CLI</button>
       <button type="button" className={`config-tab${tab === 'lark' ? ' active' : ''}`} aria-current={tab === 'lark' ? 'page' : undefined} onClick={() => setTab('lark')}>Lark CLI</button>
     </nav>
-    {tab === 'github' ? <GitHubCLI /> : <LarkCLI />}
+  </>;
+  return <div className="page">
+    {tab === 'github' ? <GitHubCLI renderHeader={renderHeader} /> : <LarkCLI renderHeader={renderHeader} />}
   </div>;
 }
 
-function GitHubCLI() {
+function GitHubCLI({ renderHeader }: { renderHeader: (action: ReactNode) => ReactNode }) {
   const client = useQueryClient();
   const configs = useQuery({ queryKey: ['github-configs'], queryFn: listGitHubConfigs });
   const [editing, setEditing] = useState<Schemas['GitHubConfig'] | 'new' | null>(null);
@@ -61,8 +63,8 @@ function GitHubCLI() {
   const [deleting, setDeleting] = useState<Schemas['GitHubConfig'] | null>(null);
   const empty = configs.isSuccess && configs.data.items.length === 0;
 
-  return <div className="stack">
-    <div className="section-head"><h3>GitHub CLI</h3>{!empty ? <button className="btn btn-primary" disabled={busy} onClick={() => setEditing('new')}><Icon name="plus" size={15} />新建 GitHub 配置</button> : null}</div>
+  return <>
+    {renderHeader(!empty ? <button className="btn btn-primary" disabled={busy} onClick={() => setEditing('new')}><Icon name="plus" size={15} />新建 GitHub 配置</button> : null)}
     <section className="stack" aria-label="GitHub CLI">
       <ErrorBanner error={error ?? configs.error} />
       {configs.isPending ? <Loading /> : empty ? (
@@ -114,7 +116,7 @@ function GitHubCLI() {
         </div>
       </div>
     </Dialog> : null}
-  </div>;
+  </>;
 }
 
 function AuthorizationDialog({ target, onClose }: { target: Schemas['GitHubConfig'] | 'new'; onClose: () => void }) {

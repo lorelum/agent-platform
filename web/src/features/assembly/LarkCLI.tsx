@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import type { Schemas } from '../../api/client';
@@ -6,7 +6,7 @@ import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu, useE
 import { deleteLarkConfig, listLarkConfigs, saveLarkConfig } from './lark-api';
 import { LarkAuthorizationDialog } from './LarkAuthorizationDialog';
 
-export default function LarkCLI() {
+export default function LarkCLI({ renderHeader }: { renderHeader: (action: ReactNode) => ReactNode }) {
   const configs = useQuery({ queryKey: ['lark-configs'], queryFn: listLarkConfigs });
   const [editing, setEditing] = useState<Schemas['LarkConfig'] | 'new' | null>(null);
   const [deleting, setDeleting] = useState<Schemas['LarkConfig'] | null>(null);
@@ -14,8 +14,8 @@ export default function LarkCLI() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const empty = configs.isSuccess && configs.data.items.length === 0;
-  return <div className="stack">
-    <div className="section-head"><h3>Lark CLI</h3>{!empty ? <button className="btn btn-primary" disabled={busy} onClick={() => setEditing('new')}><Icon name="plus" size={15} />新建 Lark 配置</button> : null}</div>
+  return <>
+    {renderHeader(!empty ? <button className="btn btn-primary" disabled={busy} onClick={() => setEditing('new')}><Icon name="plus" size={15} />新建 Lark 配置</button> : null)}
     <section className="stack" aria-label="Lark CLI">
       <ErrorBanner error={error ?? configs.error} />
       {configs.isPending ? <Loading /> : empty ? (
@@ -50,7 +50,7 @@ export default function LarkCLI() {
       try { await deleteLarkConfig(deleting.id); setDeleting(null); await configs.refetch(); }
       catch (err) { setError(err); } finally { setBusy(false); }
     }}>确认删除</button></div></div></Dialog> : null}
-  </div>;
+  </>;
 }
 function ConfigDialog({ config, onClose }: { config: Schemas['LarkConfig'] | 'new'; onClose: () => void }) {
   const client = useQueryClient();
