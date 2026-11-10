@@ -325,7 +325,7 @@ func TestNativeCatalogErrorsKeepHTTPContract(t *testing.T) {
 	}
 	for _, tc := range []struct{ path, body string }{
 		{"/v1/containers/c-invalid/catalog-profile", `{"profileId":"prof-invalid"}`},
-		{"/v1/containers", `{"name":"invalid-create","framework":"codex","agents":["codex"],"githubConfigId":"github-000000000001","resources":{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}},"catalogProfileId":"prof-invalid"}`},
+		{"/v1/containers", `{"name":"invalid-create","framework":"codex","agents":["codex"],"githubConfigId":"github-000000000001","larkConfigId":"lark-000000000001","resources":{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}},"catalogProfileId":"prof-invalid"}`},
 	} {
 		rec := doBodyReq(t, s.Handler(), "POST", tc.path, "test-token", tc.body)
 		if rec.Code != http.StatusInternalServerError || decodeError(t, rec).Error.Code != "INTERNAL" {

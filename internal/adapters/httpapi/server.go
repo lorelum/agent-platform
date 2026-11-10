@@ -64,6 +64,7 @@ type Server struct {
 	creator         *controlplane.Creator
 	omp             *agentconfig.Service
 	github          *connections.Service
+	lark            *connections.LarkService
 	mcp             *mcp.Service
 	plugins         *plugins.Service
 	logger          *slog.Logger
@@ -107,7 +108,7 @@ func (s *Server) SetRuntimeSnapshotProvider(f func(containerID string) (workerop
 // SetOMPConfigService installs OMP profile CRUD and apply status.
 func (s *Server) SetOMPConfigService(service *agentconfig.Service) { s.omp = service }
 
-func (s *Server) SetMCPService(service *mcp.Service) { s.mcp = service }
+func (s *Server) SetMCPService(service *mcp.Service)        { s.mcp = service }
 func (s *Server) SetPluginService(service *plugins.Service) { s.plugins = service }
 func (s *Server) routes() {
 	// 健康探针：不走业务鉴权；路径保持不变。
@@ -140,6 +141,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/github-configs/{configID}", s.requireAuth(methodHandler("DELETE", s.handleGitHubConfig)))
 	s.mux.Handle("/v1/github-configs/{configID}/check", s.requireAuth(methodHandler("POST", s.handleGitHubConfig)))
 	s.mux.Handle("/v1/github-authorizations/{attemptID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleGitHubAuthorization, "PUT": s.handleGitHubAuthorization, "DELETE": s.handleGitHubAuthorization})))
+	s.larkRoutes()
 	s.mux.Handle("/v1/containers/{containerID}/runtime-update", s.requireAuth(methodHandler("POST", s.handleUpdateResident)))
 	s.mux.Handle("/v1/containers/{containerID}/facts", s.requireAuth(methodHandler("POST", s.handleCollectResidentFacts)))
 	s.mux.Handle("/v1/skills", s.requireAuth(methodHandler("GET", s.handleListSkills)))
@@ -287,6 +289,7 @@ type ContainerDetailView struct {
 	Resident *environment.K8sRefs          `json:"resident,omitempty"`
 	OMP      *AppliedOMPView               `json:"omp,omitempty"`
 	GitHub   *connections.CredentialStatus `json:"github,omitempty"`
+	Lark     *connections.LarkConfig       `json:"lark,omitempty"`
 	// PaseoURL 仅在暴露面启用且容器 ID 为 ctr-<hex12> 时派生；不猜测
 	// 部署域名，也不为历史/非生成形态 ID 编造地址。
 	PaseoURL string `json:"paseoUrl,omitempty"`
@@ -348,6 +351,7 @@ type createContainerRequest struct {
 	SkillTemplateID   string                              `json:"skillTemplateId,omitempty"`
 	SkillConfirmation string                              `json:"skillConfirmation,omitempty"`
 	GitHubConfigID    string                              `json:"githubConfigId,omitempty"`
+	LarkConfigID      string                              `json:"larkConfigId,omitempty"`
 	Instructions      []instructions.InstructionSelection `json:"instructions,omitempty"`
 	MCP               []mcp.Selection                     `json:"mcp,omitempty"`
 }
@@ -376,6 +380,7 @@ func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 		Name: req.Name, Framework: req.Framework, Agents: req.Agents, OMPConfigID: req.OMPConfigID,
 		SkillTemplateID: req.SkillTemplateID, SkillConfirmation: req.SkillConfirmation,
 		GitHubConfigID: req.GitHubConfigID,
+		LarkConfigID:   req.LarkConfigID,
 		Instructions:   req.Instructions,
 		MCP:            req.MCP,
 		ResourcesJSON:  rawOrEmpty(req.Resources), ConfigJSON: rawOrEmpty(req.Config), CatalogProfileID: req.CatalogProfileID, IdempotencyKey: key, RequestHash: hash,
@@ -408,6 +413,9 @@ func hashCreateRequest(req createContainerRequest) (string, error) {
 	}
 	if req.GitHubConfigID != "" {
 		value["githubConfigId"] = req.GitHubConfigID
+	}
+	if req.LarkConfigID != "" {
+		value["larkConfigId"] = req.LarkConfigID
 	}
 	if len(req.Resources) != 0 {
 		var v any
@@ -515,15 +523,25 @@ func (s *Server) handleGetContainer(w http.ResponseWriter, r *http.Request) {
 	}
 	if selected != "" {
 		if s.github == nil {
-			writeGitHubError(w, connections.ErrUnavailable)
+			writeConnectionError(w, connections.ErrUnavailable)
 			return
 		}
 		status, err := s.github.Status(r.Context(), selected)
 		if err != nil {
-			writeGitHubError(w, err)
+			writeConnectionError(w, err)
 			return
 		}
 		detail.GitHub = &status
+	}
+	if s.lark != nil {
+		selected, err := s.lark.Selected(r.Context(), c.ID)
+		if err != nil {
+			writeMappedAPIError(w, err)
+			return
+		}
+		if selected.ID != "" {
+			detail.Lark = &selected
+		}
 	}
 	writeJSON(w, http.StatusOK, detail)
 }

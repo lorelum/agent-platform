@@ -28,6 +28,8 @@ agent 共用系统环境、workspace、CLI 和 `/root/.agents/skills`；原生�
 
 公共基座提供系统环境、Paseo、supervisor 和 TS runtime；各 agent 镜像提供固定程序及专属依赖。所选资产由普通 init container 复制到 emptyDir 的独立目录，全部成功后公共主容器才启动。未选 agent 不添加 init，也不成为启动前置。
 
+公共基座同时固定交付 gh 与 lark-cli；Lark 的 bot 默认、Secret 文件引用和专用原生认证材料例外见 [ADR 0025](./0025-resident-data-and-assets.md#lark-原生认证的窄凭据例外377)。已有实例不会因基座新增 CLI 隐式升级，须经完整组合显式维护采用。
+
 ```text
 Codex 资产镜像 ── init ──> 程序卷/codex ┐
 OMP 资产镜像   ── init ──> 程序卷/omp   ├─> 公共主容器
@@ -76,7 +78,7 @@ K8s 提供挂载和必要输入，容器内文件初始化归镜像脚本；它�
 | 新增 agent 普通状态、共享 skills | 优先一个普通环境卷分子目录承载，不强制每目录一卷 |
 | 基座程序与可重建安装内容 | 镜像和 emptyDir，不进入持久数据或备份清单 |
 | 用户显式安装的原生插件 | 按 worker 在既有 agent 普通卷保存恢复所需的插件专属登记、实体和依赖；重建采用已接受内容，不拉取最新来源。不得整体持久化 HOME 或任意安装缓存，凭据不属于此例外 |
-| 平台凭据、身份私钥 | Secret 为持久真源，不进入普通 PVC、配置 DB、镜像或资产快照 |
+| 平台凭据、身份私钥 | Secret 为持久真源，不进入普通 PVC、配置 DB、镜像或资产快照；仅 ADR 0031 的 OMP 原生用户登录与 ADR 0025 的 Lark 专用原生认证材料按各自窄边界例外，应用 appSecret 不在例外内 |
 | 任意 rootfs 手改、内存、活动进程 | 不作恢复或自动续接承诺 |
 
 取消 agent 不自动删除其数据。稳定 Paseo 身份与可撤销的 IPC token 分开处理；恢复只能复用原数据和身份，不能用新身份冒充连续性。
@@ -90,6 +92,8 @@ K8s 提供挂载和必要输入，容器内文件初始化归镜像脚本；它�
 四领域职责、原生知识和技术适配归属见 [ADR 0033](./0033-domain-ownership-and-controlplane.md)。配置保存、受理、文件到位、Reload 与原生采用分开；失败或未知保留 Pod，不隐式重放。
 
 Skills 当前内容、显式整目录覆盖与未知清理责任见 [ADR 0032](./0032-skills-explicit-injection.md)；OMP 模板/实例快照与用户登录数据库例外见 [ADR 0031](./0031-omp-native-config-snapshots.md)；原生定向目录刷新/reload 见 [ADR 0030](./0030-targeted-codex-catalog-reload.md)。普通恢复不读取最新模板。
+
+Lark 的应用配置及共享 Secret 与可选 user 登录分开。配置绑定稳定 appId，worker 创建时原子固定应用选择，创建后不补绑定、切换或断开；同应用 Secret 更新不改变选择、不替换 Pod。恢复继续使用原选择和该 worker 的专用原生认证目录，不复制其他 worker 的用户状态；另一应用需新建 worker。窄例外及敏感备份要求以 ADR 0025 为准。
 
 ## 理由与代价
 

@@ -1,0 +1,78 @@
+import { useState, type ReactNode } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
+import type { Schemas } from '../../api/client';
+import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
+import { deleteLarkConfig, listLarkConfigs, saveLarkConfig } from './lark-api';
+import { LarkAuthorizationDialog } from './LarkAuthorizationDialog';
+
+export default function LarkCLI({ renderHeader }: { renderHeader: (action: ReactNode) => ReactNode }) {
+  const configs = useQuery({ queryKey: ['lark-configs'], queryFn: listLarkConfigs });
+  const [editing, setEditing] = useState<Schemas['LarkConfig'] | 'new' | null>(null);
+  const [deleting, setDeleting] = useState<Schemas['LarkConfig'] | null>(null);
+  const [authorizing, setAuthorizing] = useState<Schemas['LarkConfig'] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const empty = configs.isSuccess && configs.data.items.length === 0;
+  return <>
+    {renderHeader(!empty ? <button className="btn btn-primary" disabled={busy} onClick={() => setEditing('new')}><Icon name="plus" size={15} />新建 Lark 配置</button> : null)}
+    <section className="stack" aria-label="Lark CLI">
+      <ErrorBanner error={error ?? configs.error} />
+      {configs.isPending ? <Loading /> : empty ? (
+        <EmptyState icon="terminal">
+          <strong>暂无 Lark 配置</strong>
+          <p>集中管理 Lark 应用配置，创建环境时选择关联。</p>
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => setEditing('new')}>
+            <Icon name="plus" size={15} />新建 Lark 配置
+          </button>
+        </EmptyState>
+      ) : configs.data?.items.length ? (
+        <div className="table-scroll"><table className="table github-config-table">
+          <thead><tr><th>命名配置</th><th>应用</th><th>凭据存储</th><th>引用环境</th><th className="table-actions">操作</th></tr></thead>
+          <tbody>{configs.data.items.map((config) => <tr key={config.id}>
+            <td>{config.name}<div className="mono muted">{config.id}</div></td>
+            <td>{config.appId}<div className="muted">{config.brand === 'feishu' ? '飞书' : 'Lark'}</div></td>
+            <td>{config.secretSaved ? 'Secret 已保存' : 'Secret 缺失'}</td>
+            <td>{config.workers.length ? config.workers.map((id) => <div key={id}><Link to={`/environments/${encodeURIComponent(id)}`}>{id}</Link></div>) : '无'}</td>
+            <td className="table-actions"><div className="row">
+              <button className="btn btn-small" disabled={busy || config.workers.length === 0} onClick={() => setAuthorizing(config)}><Icon name="external" size={14} />用户授权</button>
+              <button className="btn btn-small" disabled={busy} onClick={() => setEditing(config)}><Icon name="edit" size={14} />编辑</button>
+              <button className="btn btn-small btn-danger" disabled={busy || config.workers.length > 0} onClick={() => { setError(null); setDeleting(config); }}><Icon name="trash" size={14} />删除</button>
+            </div></td>
+          </tr>)}</tbody>
+        </table></div>
+      ) : null}
+    </section>
+    {editing ? <ConfigDialog config={editing} onClose={() => { setEditing(null); void configs.refetch(); }} /> : null}
+    {authorizing ? <LarkAuthorizationDialog config={authorizing} onClose={() => setAuthorizing(null)} /> : null}
+    {deleting ? <Dialog title="删除 Lark 应用配置" onDismiss={() => setDeleting(null)} dismissDisabled={busy}><div className="stack"><Field label="配置">{deleting.name}</Field><ErrorBanner error={error} /><div className="dialog-actions"><button className="btn" disabled={busy} onClick={() => setDeleting(null)}>取消</button><button className="btn btn-danger" disabled={busy} onClick={async () => {
+      setBusy(true); setError(null);
+      try { await deleteLarkConfig(deleting.id); setDeleting(null); await configs.refetch(); }
+      catch (err) { setError(err); } finally { setBusy(false); }
+    }}>确认删除</button></div></div></Dialog> : null}
+  </>;
+}
+function ConfigDialog({ config, onClose }: { config: Schemas['LarkConfig'] | 'new'; onClose: () => void }) {
+  const client = useQueryClient();
+  const current = config === 'new' ? undefined : config;
+  const [name, setName] = useState(current?.name ?? '');
+  const [appId, setAppId] = useState(current?.appId ?? '');
+  const [brand, setBrand] = useState<'feishu' | 'lark'>(current?.brand ?? 'feishu');
+  const [appSecret, setAppSecret] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const { dismiss, protection } = useEditorDismiss(name !== (current?.name ?? '') || appId !== (current?.appId ?? '') || brand !== (current?.brand ?? 'feishu') || appSecret !== '', busy, onClose);
+  return <><Dialog title={current ? '编辑 Lark 应用配置' : '新建 Lark 应用配置'} onDismiss={dismiss} dismissDisabled={busy}><form className="stack" onSubmit={async (event) => {
+    event.preventDefault(); setBusy(true); setError(null);
+    try { await saveLarkConfig(current?.id, { name, appId, brand, appSecret }); setAppSecret(''); await client.invalidateQueries({ queryKey: ['worker-lark'] }); onClose(); }
+    catch (err) { setError(err); } finally { setBusy(false); }
+  }}>
+    <div className="form-row">
+      <label className="form-field"><span>名称</span><input value={name} maxLength={256} onChange={(event) => setName(event.target.value)} required autoFocus disabled={busy} /></label>
+      <div className="form-field"><span>平台</span><SelectMenu value={brand} onChange={(value) => { if (value === 'feishu' || value === 'lark') setBrand(value); }} ariaLabel="应用平台" options={[{ value: 'feishu', label: '飞书' }, { value: 'lark', label: 'Lark（国际版）' }]} disabled={busy || Boolean(current)} /></div>
+    </div>
+    <label className="form-field"><span>App ID</span><input value={appId} onChange={(event) => setAppId(event.target.value)} required disabled={busy || Boolean(current)} /></label>
+    <label className="form-field"><span>{current ? '更新 App Secret' : 'App Secret'}</span><input type="password" value={appSecret} onChange={(event) => setAppSecret(event.target.value)} required={!current} maxLength={4096} autoComplete="new-password" disabled={busy} /></label>
+    <ErrorBanner error={error} /><div className="dialog-actions"><button type="button" className="btn" disabled={busy} onClick={dismiss}>取消</button><button className="btn btn-primary" disabled={busy} type="submit">保存</button></div>
+  </form></Dialog>{protection}</>;
+}

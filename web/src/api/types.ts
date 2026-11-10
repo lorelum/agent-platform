@@ -4,6 +4,100 @@
  */
 
 export interface paths {
+    "/v1/lark-configs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listLarkConfigs"];
+        put?: never;
+        post: operations["createLarkConfig"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/lark-configs/{configID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                configID: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** @description Rename or replace same appId Secret. appId and brand are immutable; changing application requires a new configuration and explicit worker selection. Empty appSecret retains current Secret. Unknown saves are not retried automatically. */
+        put: operations["updateLarkConfig"];
+        post?: never;
+        /** @description Any remaining worker reference rejects deletion before touching its shared Secret. */
+        delete: operations["deleteLarkConfig"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/lark": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        get: operations["getWorkerLark"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/lark/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Native local logout and status readback; does not claim all server grants revoked. Pending login must be cancelled first. */
+        post: operations["logoutWorkerLark"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/lark/authorizations/{attemptID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                attemptID: string;
+            };
+            cookie?: never;
+        };
+        get: operations["getWorkerLarkAuthorization"];
+        /** @description Native worker login with explicit scopes. Short writer reservation only at start. Same attempt/input is read-only; never automatically resend after unknown dispatch. */
+        put: operations["startWorkerLarkAuthorization"];
+        post?: never;
+        /** @description Kill and wait for child closure before native readback. No logout, token clearing, or authorization replay; interrupted writes are unconfirmed. */
+        delete: operations["cancelWorkerLarkAuthorization"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/plugin-sources": {
         parameters: {
             query?: never;
@@ -1373,6 +1467,60 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        LarkConfigWrite: {
+            name: string;
+            appId: string;
+            /** @enum {string} */
+            brand: "feishu" | "lark";
+            /** @description Required on create. Never DB/log/response/native-state bytes. */
+            appSecret?: string;
+        };
+        LarkBinding: {
+            id: string;
+            name: string;
+            appId: string;
+            /** @enum {string} */
+            brand: "feishu" | "lark";
+        };
+        LarkConfig: {
+            id: string;
+            name: string;
+            appId: string;
+            /** @enum {string} */
+            brand: "feishu" | "lark";
+            secretSaved: boolean;
+            workers: string[];
+        };
+        LarkIdentity: {
+            /** @enum {string} */
+            status: "ready" | "not_configured" | "missing" | "needs_refresh" | "verify_failed" | "error" | "unknown";
+            openId?: string;
+            userName?: string;
+            scope?: string;
+        };
+        LarkState: {
+            /** @description Native configuration matches the fixed application and default bot identity. */
+            ready: boolean;
+            user: components["schemas"]["LarkIdentity"];
+            busy: boolean;
+            /** @enum {string} */
+            logout?: "completed" | "unconfirmed";
+        };
+        LarkAuthorization: {
+            id?: string;
+            /** @enum {string} */
+            state: "starting" | "waiting" | "succeeded" | "partial" | "cancelled" | "expired" | "unconfirmed" | "unknown";
+            scopes?: string[];
+            /** Format: uri */
+            verificationUri?: string;
+            userCode?: string;
+            expiresAt?: string;
+            granted?: string[];
+            missing?: string[];
+            refreshTokenIssued?: boolean;
+            reason?: string;
+            native?: components["schemas"]["LarkState"];
+        };
         PluginEntry: {
             id: string;
             name: string;
@@ -1878,6 +2026,8 @@ export interface components {
             omp?: components["schemas"]["OMPAppliedSnapshot"];
             /** @description 创建时固定的 GitHub 关联；历史未关联环境省略。不提供切换或断开入口，同账号重新授权只更新共享 Secret。 */
             github?: components["schemas"]["GitHubCredentialStatus"];
+            /** @description 创建时固定的 Lark 应用；用户授权保存在各 worker 内，不共享登录态。 */
+            lark?: components["schemas"]["LarkBinding"];
             /**
              * Format: uri
              * @description Paseo 暴露面启用且容器 ID 为受支持的 ctr-<hex12> 时派生为 https://ctr-<hex12>.<PaseoDomainSuffix>；未启用或 ID 形态不受支持时省略， 客户端不得自行拼装部署域名。
@@ -1919,6 +2069,8 @@ export interface components {
             ompConfigId?: string;
             /** @description 必选已完成网页登录的命名 GitHub OAuth 配置，创建后不可切换或断开；要求候选声明 ghVersion=2.97.0，同配置支持多个 worker 共享。 */
             githubConfigId: string;
+            /** @description 必选已保存应用 Secret 的 Lark 配置，创建时固定绑定；创建后不补绑定、切换或断开。要求候选声明 larkVersion=1.0.99，同配置支持多个 worker 共享应用凭据，各自保留独立原生用户授权。 */
+            larkConfigId: string;
             resources?: {
                 [key: string]: unknown;
             };
@@ -2114,6 +2266,11 @@ export interface components {
              * @enum {string}
              */
             mcpVersion?: "1";
+            /**
+             * @description Fixed CLI and restricted persistent native auth layout verified in complete-combination smoke. Existing workers adopt only by explicit whole-group maintenance.
+             * @enum {string}
+             */
+            larkVersion?: "1.0.99";
             base: components["schemas"]["ResidentImage"];
             /** @description 至少包含 codex 或 omp 之一；创建选择两者时必须同时存在。旧 Codex-only 候选仍可登记与恢复。 */
             agents: {
@@ -2502,6 +2659,226 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listLarkConfigs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Reusable stable application metadata and saved Secret facts only. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["LarkConfig"][];
+                    };
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    createLarkConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LarkConfigWrite"];
+            };
+        };
+        responses: {
+            /** @description Metadata saved; appSecret written only to shared cluster Secret. Not projection or adoption. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LarkConfig"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    updateLarkConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                configID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LarkConfigWrite"];
+            };
+        };
+        responses: {
+            /** @description Saved metadata and Secret facts; no Pod replacement. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LarkConfig"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    deleteLarkConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                configID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Unreferenced configuration and shared Secret removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    getWorkerLark: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Worker-local native user authorization state; no API probe. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LarkState"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    logoutWorkerLark: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Local logout and native status. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LarkState"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    getWorkerLarkAuthorization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                attemptID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read attempt; unknown after runtime replacement never proves no write. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LarkAuthorization"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    startWorkerLarkAuthorization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                attemptID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    scopes: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description Public authorization progress only. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LarkAuthorization"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    cancelWorkerLarkAuthorization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                attemptID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cancellation result and reread native state. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LarkAuthorization"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
     listPluginSources: {
         parameters: {
             query: {

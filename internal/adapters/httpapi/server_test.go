@@ -46,9 +46,10 @@ func openHTTPFixtureStore(ctx context.Context, path string) (*sqlite.Store, erro
 		return nil, err
 	}
 	if err := store.SetResidentCandidate(ctx, environment.ResidentCombination{
-		Base:      environment.ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v2.15"},
-		Agents:    map[string]environment.ResidentImage{"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v2.15"}},
-		GHVersion: "2.97.0",
+		Base:        environment.ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v2.15"},
+		Agents:      map[string]environment.ResidentImage{"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v2.15"}},
+		GHVersion:   "2.97.0",
+		LarkVersion: "1.0.99",
 	}); err != nil {
 		_ = store.Close()
 		return nil, err
@@ -738,7 +739,7 @@ func TestCreateContainerRouteAndIdempotency(t *testing.T) {
 	op := &httpFakeOperator{}
 	reg := &httpFakeRegistrar{}
 	s, store := newCreatorTestServer(t, op, reg)
-	body := `{"name":"worker","framework":"codex","agents":["codex"],"config":{},"githubConfigId":"github-000000000001","catalogProfileId":"prof-creation"}`
+	body := `{"name":"worker","framework":"codex","agents":["codex"],"config":{},"githubConfigId":"github-000000000001","larkConfigId":"lark-000000000001","catalogProfileId":"prof-creation"}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/containers", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer test-token")
 	req.Header.Set("Content-Type", "application/json")

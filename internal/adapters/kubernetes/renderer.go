@@ -356,6 +356,9 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 		}
 		dep.Spec.Template.Annotations["agentplatform.io/mcp-version"] = "1"
 	}
+	if err := projectLark(&dep, spec); err != nil {
+		return dep, err
+	}
 	dep.Labels = platformLabels(spec)
 	// Replicas 期望覆盖（#117）：nil 保持模板的 1；released 置 &0 进对拍收敛。
 	if spec.Replicas != nil {

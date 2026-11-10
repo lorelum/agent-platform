@@ -178,7 +178,8 @@ type ResidentCombination struct {
 	GHVersion string `json:"ghVersion,omitempty"`
 	// MCPVersion asserts the Secret/memory native layout and literal OMP adapter
 	// passed the complete-combination smoke; old combinations leave it absent.
-	MCPVersion string `json:"mcpVersion,omitempty"`
+	MCPVersion  string `json:"mcpVersion,omitempty"`
+	LarkVersion string `json:"larkVersion,omitempty"`
 }
 
 type ResidentImage struct {
@@ -194,6 +195,9 @@ type ResidentFacts struct {
 }
 
 func (c ResidentCombination) Validate() error {
+	if c.LarkVersion != "" && c.LarkVersion != "1.0.99" {
+		return fmt.Errorf("unsupported managed Lark version: %w", workerimage.ErrInvalid)
+	}
 	if c.GHVersion != "" && c.GHVersion != "2.97.0" {
 		return fmt.Errorf("unsupported managed gh version: %w", workerimage.ErrInvalid)
 	}
@@ -237,7 +241,7 @@ func (c ResidentCombination) ForAgents(agents []string) (ResidentCombination, er
 		}
 		selected[name] = image
 	}
-	target := ResidentCombination{Base: c.Base, Agents: selected, GHVersion: c.GHVersion, MCPVersion: c.MCPVersion}
+	target := ResidentCombination{Base: c.Base, Agents: selected, GHVersion: c.GHVersion, MCPVersion: c.MCPVersion, LarkVersion: c.LarkVersion}
 	if err := target.Validate(); err != nil {
 		return ResidentCombination{}, err
 	}

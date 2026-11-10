@@ -12,13 +12,28 @@
 
 ## 决策
 
-1. **保留数据**：工作区、普通用户配置、原生历史和必要 Paseo 状态使用持久卷；初始化不覆盖已有用户数据。平台管理的敏感身份与认证材料以集群 Secret 为持久真源，不混入普通 PVC。OMP 用户自行原生登录写入 agent.db 是明确例外，范围与保护见 [ADR 0031](./0031-omp-native-config-snapshots.md)，不扩大到平台模型 key/header。
+1. **保留数据**：工作区、普通用户配置、原生历史和必要 Paseo 状态使用持久卷；初始化不覆盖已有用户数据。平台管理的敏感身份与认证材料以集群 Secret 为持久真源，不混入普通 PVC。OMP 用户自行原生登录写入 agent.db 的例外见 [ADR 0031](./0031-omp-native-config-snapshots.md)；Lark 专用原生认证目录的窄例外见下节，均不扩大到平台模型 key/header。
 2. **镜像资产**：平台必需 agent、工具和依赖由镜像及依赖锁提供，不依赖运行期手工安装。同一 agent 的常驻与临时镜像可以独立选版。
 3. **容器可写层**：日常配置操作不以替换 Pod 恢复；用户手装工具和临时配置不保证跨容器替换、升级或释放/唤醒保留。显式替换前需告知使用者。
 
 恢复以原有卷和 Secret 存在且可访问为前提；失败明确返回，不用空卷或新身份冒充恢复。不承诺活动进程、终端或任务自动续接。
 
 具体存储与生命周期见[常驻数据保留说明](../acceptance/resident-data-retention.md)。其他 agent 按实际需要选择原生目录和卷布局，不强制 Codex 三卷模式。
+
+### Lark 原生认证的窄凭据例外（#377）
+
+公共基座固定交付 lark-cli 1.0.99；同一 worker 的 shell、Codex、OMP 共用程序和所选应用，默认身份明确为 `bot`，代表用户的调用必须显式 `--as user`。不采用 `auto`，不因 bot 权限不足发起用户登录或切换身份。
+
+应用 appSecret 仍以集群共享 `<config-id>-app` Secret 为唯一持久真源，以 `0400` 只读目录投影到 `/etc/platform-lark/app-secret`，原生配置仅存 `{source:"file",id:"/etc/platform-lark/app-secret"}`。名称可改，配置绑定的 appId/平台不可原地更换。worker 创建时必选应用，并与创建记录原子固定绑定；创建后不补绑定、切换或断开，历史未绑定实例不自动注入。另一应用须新建配置并创建新 worker。任一 worker 引用时，由 DB 外键先拒绝配置删除，不能继续删除共享 Secret；purge 不删除共享应用凭据。
+
+允许在既有 worker-content 卷的 `/var/lib/worker-content/lark/<config-id>/{config,data}` 保存**该 worker 的完整 Lark 原生认证材料**，分别通过 `LARKSUITE_CLI_CONFIG_DIR`、`LARKSUITE_CLI_DATA_DIR` 定位。目录为 `0700`，原生认证文件由 CLI 按 `0600` 创建；启动拒绝不安全目录或与所选应用冲突的配置，不覆盖已有认证状态。Linux bot 也可能生成 master.key、加密条目和 DPoP/software-file signer；不能只保留 user token 或只复制配置 JSON。按稳定配置 ID 分隔状态，改名不搬目录，同 appId 更新 Secret 不覆盖原生刷新结果，不跨 worker 复制用户登录态。
+
+这是对第 1 项普通 PVC 凭据限制的特定例外。上述子目录及其备份全部按凭据保护：仅有权访问目标 worker 的管理员/进程访问，备份须加密并限制读取，不进入普通配置导出、资产快照或普通备份分发。不能拆开或重新生成 master.key/signer 冒充恢复；丢失原材料时明确失去对应认证连续性，不能恢复整个 HOME 来兜底。例外不包括 appSecret、模型 key、其他 CLI/MCP 凭据，也不提供 agent 间安全隔离。
+
+用户授权由目标 worker 的原生 CLI 执行，显式 scopes，获取/刷新/写回均归 CLI；CP 不存储或转发 token/device_code，不自建刷新器。取消先等待原生进程退出再回读，可能落盘的中断结果保持未确认，不以 logout 取消或自动重放。登录等待不长期占用公共 native writer；本地退出不保证全部服务端授权撤销。
+
+保存 Secret、投影到位和真实调用分别取证；缓存 token 的调用成功不能证明新 appSecret 已实际采用。改名、同应用 Secret 更新、用户登录和原生刷新不重启 Pod；完整组合升级也不为未关联 worker 补绑定。恢复依赖创建时的应用选择、原角色卷、完整专用原生状态和原应用 Secret。实际 Pod 替换、真实 user 授权/刷新恢复、token 自然到期及 Secret 投影轮换仍需获准环境的独立现场证据，隔离进程/目录复制或本地测试不能替代。
+
 
 ## 替代方案与取舍
 

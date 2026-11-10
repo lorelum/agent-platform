@@ -3,7 +3,7 @@ info:
   title: AgentPlatform Control Plane API
   version: 0.2.0
   description: >
-    AgentPlatform 控制面 HTTP API。openapi/openapi.yaml 是唯一契约源。
+    AgentPlatform 控制面 HTTP API。contracts/http/control-plane.yaml 是唯一契约源。
     当前单管理员模式支持 Bearer token（脚本）与短命 HttpOnly 管理会话
     cookie（浏览器）；owner 字段为未来多用户能力预留。
 servers:
@@ -22,6 +22,125 @@ security:
   - bearerAuth: []
   - cookieAuth: []
 paths:
+  /v1/lark-configs:
+    get:
+      operationId: listLarkConfigs
+      responses:
+        '200':
+          description: Reusable stable application metadata and saved Secret facts only.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/LarkConfig' } }
+        default: { $ref: '#/components/responses/Internal' }
+    post:
+      operationId: createLarkConfig
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LarkConfigWrite' }
+      responses:
+        '200':
+          description: Metadata saved; appSecret written only to shared cluster Secret. Not projection or adoption.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LarkConfig' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/lark-configs/{configID}:
+    parameters:
+      - { in: path, name: configID, required: true, schema: { type: string } }
+    put:
+      operationId: updateLarkConfig
+      description: Rename or replace same appId Secret. appId and brand are immutable; changing application requires a new configuration and explicit worker selection. Empty appSecret retains current Secret. Unknown saves are not retried automatically.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LarkConfigWrite' }
+      responses:
+        '200':
+          description: Saved metadata and Secret facts; no Pod replacement.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LarkConfig' }
+        default: { $ref: '#/components/responses/Internal' }
+    delete:
+      operationId: deleteLarkConfig
+      description: Any remaining worker reference rejects deletion before touching its shared Secret.
+      responses:
+        '204': { description: Unreferenced configuration and shared Secret removed. }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/containers/{containerID}/lark:
+    parameters:
+      - { in: path, name: containerID, required: true, schema: { type: string } }
+    get:
+      operationId: getWorkerLark
+      responses:
+        '200':
+          description: Worker-local native user authorization state; no API probe.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LarkState' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/containers/{containerID}/lark/logout:
+    parameters:
+      - { in: path, name: containerID, required: true, schema: { type: string } }
+    post:
+      operationId: logoutWorkerLark
+      description: Native local logout and status readback; does not claim all server grants revoked. Pending login must be cancelled first.
+      responses:
+        '200':
+          description: Local logout and native status.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LarkState' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/containers/{containerID}/lark/authorizations/{attemptID}:
+    parameters:
+      - { in: path, name: containerID, required: true, schema: { type: string } }
+      - { in: path, name: attemptID, required: true, schema: { type: string, format: uuid } }
+    put:
+      operationId: startWorkerLarkAuthorization
+      description: Native worker login with explicit scopes. Short writer reservation only at start. Same attempt/input is read-only; never automatically resend after unknown dispatch.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scopes]
+              properties:
+                scopes: { type: array, minItems: 1, maxItems: 100, items: { type: string, pattern: '^[A-Za-z0-9_.:-]{1,160}$' } }
+      responses:
+        '200':
+          description: Public authorization progress only.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LarkAuthorization' }
+        default: { $ref: '#/components/responses/Internal' }
+    get:
+      operationId: getWorkerLarkAuthorization
+      responses:
+        '200':
+          description: Read attempt; unknown after runtime replacement never proves no write.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LarkAuthorization' }
+        default: { $ref: '#/components/responses/Internal' }
+    delete:
+      operationId: cancelWorkerLarkAuthorization
+      description: Kill and wait for child closure before native readback. No logout, token clearing, or authorization replay; interrupted writes are unconfirmed.
+      responses:
+        '200':
+          description: Cancellation result and reread native state.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LarkAuthorization' }
+        default: { $ref: '#/components/responses/Internal' }
   /v1/plugin-sources:
     get:
       operationId: listPluginSources
@@ -2888,6 +3007,64 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
   schemas:
+    LarkConfigWrite:
+      type: object
+      additionalProperties: false
+      required: [name, appId, brand]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 256 }
+        appId: { type: string, pattern: '^cli_[A-Za-z0-9]+$' }
+        brand: { type: string, enum: [feishu, lark] }
+        appSecret: { type: string, writeOnly: true, maxLength: 4096, description: Required on create. Never DB/log/response/native-state bytes. }
+    LarkBinding:
+      type: object
+      required: [id, name, appId, brand]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        appId: { type: string }
+        brand: { type: string, enum: [feishu, lark] }
+    LarkConfig:
+      type: object
+      required: [id, name, appId, brand, secretSaved, workers]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        appId: { type: string }
+        brand: { type: string, enum: [feishu, lark] }
+        secretSaved: { type: boolean }
+        workers: { type: array, items: { type: string } }
+    LarkIdentity:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ready, not_configured, missing, needs_refresh, verify_failed, error, unknown] }
+        openId: { type: string }
+        userName: { type: string }
+        scope: { type: string }
+    LarkState:
+      type: object
+      required: [ready, user, busy]
+      properties:
+        ready: { type: boolean, description: Native configuration matches the fixed application and default bot identity. }
+        user: { $ref: '#/components/schemas/LarkIdentity' }
+        busy: { type: boolean }
+        logout: { type: string, enum: [completed, unconfirmed] }
+    LarkAuthorization:
+      type: object
+      required: [state]
+      properties:
+        id: { type: string }
+        state: { type: string, enum: [starting, waiting, succeeded, partial, cancelled, expired, unconfirmed, unknown] }
+        scopes: { type: array, items: { type: string } }
+        verificationUri: { type: string, format: uri }
+        userCode: { type: string }
+        expiresAt: { type: string }
+        granted: { type: array, items: { type: string } }
+        missing: { type: array, items: { type: string } }
+        refreshTokenIssued: { type: boolean }
+        reason: { type: string }
+        native: { $ref: '#/components/schemas/LarkState' }
     PluginEntry:
       type: object
       additionalProperties: false
@@ -3616,6 +3793,9 @@ components:
             github:
               $ref: '#/components/schemas/GitHubCredentialStatus'
               description: 创建时固定的 GitHub 关联；历史未关联环境省略。不提供切换或断开入口，同账号重新授权只更新共享 Secret。
+            lark:
+              $ref: '#/components/schemas/LarkBinding'
+              description: 创建时固定的 Lark 应用；用户授权保存在各 worker 内，不共享登录态。
             paseoUrl:
               type: string
               format: uri
@@ -3668,7 +3848,7 @@ components:
           type: string
     CreateContainerRequest:
       type: object
-      required: [name, githubConfigId]
+      required: [name, githubConfigId, larkConfigId]
       additionalProperties: false
       properties:
         name:
@@ -3692,6 +3872,10 @@ components:
           type: string
           minLength: 1
           description: 必选已完成网页登录的命名 GitHub OAuth 配置，创建后不可切换或断开；要求候选声明 ghVersion=2.97.0，同配置支持多个 worker 共享。
+        larkConfigId:
+          type: string
+          minLength: 1
+          description: 必选已保存应用 Secret 的 Lark 配置，创建时固定绑定；创建后不补绑定、切换或断开。要求候选声明 larkVersion=1.0.99，同配置支持多个 worker 共享应用凭据，各自保留独立原生用户授权。
         resources:
           type: object
           additionalProperties: true
@@ -4026,6 +4210,10 @@ components:
           type: string
           enum: ['1']
           description: 完整组合已验证 MCP Secret/内存原生布局与 OMP literal 适配；旧组合省略。已有 worker 仅显式整组更新可获得该能力，配置应用不重启 Pod。
+        larkVersion:
+          type: string
+          enum: ['1.0.99']
+          description: Fixed CLI and restricted persistent native auth layout verified in complete-combination smoke. Existing workers adopt only by explicit whole-group maintenance.
         base:
           $ref: '#/components/schemas/ResidentImage'
         agents:

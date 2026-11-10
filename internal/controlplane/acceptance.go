@@ -17,6 +17,7 @@ type CreateEnvironmentInput struct {
 	InitialInstructions  []instructions.ContainerInstruction
 	InitialMCP           *mcp.State
 	GitHubConfigID       string
+	LarkConfigID         string
 	CatalogUpstreamAlias string
 }
 

@@ -13,7 +13,7 @@
         "id": { "type": "integer" },
         "method": {
           "type": "string",
-          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/inventory", "skills/apply", "instructions/inspect", "instructions/apply", "mcp/inspect", "mcp/apply", "plugins/list", "plugins/review", "plugins/apply"],
+          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/inventory", "skills/apply", "instructions/inspect", "instructions/apply", "mcp/inspect", "mcp/apply", "plugins/list", "plugins/review", "plugins/apply", "lark/status", "lark/login", "lark/authorization", "lark/cancel", "lark/logout"],
           "description": "Worker diagnostics and provider-specific configuration application only; no session governance or shared daemon restart. Results report independent file, discovery, directory and native reload observations, not inference availability."
         },
         "params": { "$ref": "#/definitions/params" }
@@ -51,6 +51,16 @@
     }
   ],
   "definitions": {
+    "larkState": {
+      "type": "object",
+      "required": ["ready", "user", "busy"],
+      "description": "Worker-local user authorization state, sanitized by HTTP LarkState. Fixed application/default bot are checked before login. Native CLI owns tokens, refresh and writeback. No program/projection/adoption diagnostics or business API probes."
+    },
+    "larkAuthorization": {
+      "type": "object",
+      "required": ["state"],
+      "description": "HTTP LarkAuthorization fields. Only public verification URL/user code/scopes/results. No device_code/token/raw output. Login waiting does not retain shared native writer. cancel waits child close then reads native state; interrupted completion remains unconfirmed, never logout or automatic replay. Partial scopes can be committed despite nonzero CLI exit."
+    },
     "pluginResult": {
       "type": "object",
       "required": ["status", "native", "persistence", "effect"],
@@ -240,6 +250,10 @@
     "params": {
       "type": "object",
       "properties": {
+        "configId": { "type": "string", "description": "Lark: expected stable platform configuration. Native operations require it to equal the selected Pod environment." },
+        "appId": { "type": "string", "description": "Lark: expected immutable application ID; never appSecret." },
+        "attemptId": { "type": "string", "description": "Lark: caller-generated UUID; same ID/input only reads a running/completed attempt, never replays it. Unknown after runtime replacement does not prove no write." },
+        "scopes": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,160}$" }, "description": "lark/login: explicit scopes only; no --recommend/domain all, device_code or tokens." },
         "agents": { "type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": { "enum": ["codex", "omp"] }, "description": "mcp only: installed target providers. No arbitrary path, native RPC or shell." },
         "action": { "enum": ["install", "uninstall", "trust", "untrust", "enable", "disable"], "description": "plugins/apply only. Internal install requires a saved source URI and native marketplace name; no source operations or bare install. Codex enabling requires trust; managed hooks are read-only. No shell or arbitrary RPC/config writes." },
         "target": { "type": "string", "maxLength": 2048, "description": "Native plugin selector bound to marketplace on install, or installed plugin ID on uninstall." },

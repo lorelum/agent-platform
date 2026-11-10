@@ -251,7 +251,7 @@ func TestSubmitIdempotentAndRunning(t *testing.T) {
 	op := &fakeOperator{}
 	reg := &fakeRegistrar{}
 	creator, _ := newLifecycleServices(store, op, fakeWaiter{}, reg, lifecycleConfig(), nil)
-	req := controlplane.CreateRequest{Name: "worker", Framework: "codex", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, CatalogProfileID: fixtureCatalogProfileID, ConfigJSON: `{}`, IdempotencyKey: "key-1", RequestHash: "hash-1"}
+	req := controlplane.CreateRequest{Name: "worker", Framework: "codex", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, LarkConfigID: fixtureLarkConfigID, CatalogProfileID: fixtureCatalogProfileID, ConfigJSON: `{}`, IdempotencyKey: "key-1", RequestHash: "hash-1"}
 	first, replay, err := creator.Submit(context.Background(), req)
 	if err != nil || replay {
 		t.Fatalf("first submit=%+v replay=%v err=%v", first, replay, err)
@@ -277,7 +277,7 @@ func TestSubmitUnavailableRuntimeMarksFailedAndReleaseScalesToZero(t *testing.T)
 	store := openLifecycleStore(t)
 	op := &fakeOperator{}
 	creator, lifecycle := newLifecycleServices(store, op, fakeWaiter{}, &releaseOnlyRegistrar{}, lifecycleConfig(), nil)
-	container, _, err := creator.Submit(context.Background(), controlplane.CreateRequest{Name: "worker", Framework: "codex", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, CatalogProfileID: fixtureCatalogProfileID, RequestHash: "hash"})
+	container, _, err := creator.Submit(context.Background(), controlplane.CreateRequest{Name: "worker", Framework: "codex", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, LarkConfigID: fixtureLarkConfigID, CatalogProfileID: fixtureCatalogProfileID, RequestHash: "hash"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -449,11 +449,11 @@ func TestContainerOperationsAreIndependent(t *testing.T) {
 	op := &blockingOperator{fakeOperator: &fakeOperator{}, started: started, release: release}
 	creator, _ := newLifecycleServices(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
 
-	first, _, err := creator.Submit(context.Background(), controlplane.CreateRequest{Name: "worker-a", Framework: "codex", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, CatalogProfileID: fixtureCatalogProfileID, ConfigJSON: `{}`, RequestHash: "hash-a"})
+	first, _, err := creator.Submit(context.Background(), controlplane.CreateRequest{Name: "worker-a", Framework: "codex", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, LarkConfigID: fixtureLarkConfigID, CatalogProfileID: fixtureCatalogProfileID, ConfigJSON: `{}`, RequestHash: "hash-a"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, _, err := creator.Submit(context.Background(), controlplane.CreateRequest{Name: "worker-b", Framework: "codex", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, CatalogProfileID: fixtureCatalogProfileID, ConfigJSON: `{}`, RequestHash: "hash-b"})
+	second, _, err := creator.Submit(context.Background(), controlplane.CreateRequest{Name: "worker-b", Framework: "codex", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, LarkConfigID: fixtureLarkConfigID, CatalogProfileID: fixtureCatalogProfileID, ConfigJSON: `{}`, RequestHash: "hash-b"})
 	if err != nil {
 		t.Fatal(err)
 	}

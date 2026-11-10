@@ -162,6 +162,12 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 			depChanged = true
 		}
 	}
+	if spec.LarkVersion == "" {
+		if _, exists := dep.Spec.Template.Annotations["agentplatform.io/lark-version"]; exists {
+			delete(dep.Spec.Template.Annotations, "agentplatform.io/lark-version")
+			depChanged = true
+		}
+	}
 	if depChanged && !configOnly {
 		if _, err := c.clientset.AppsV1().Deployments(c.namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
 			return result, fmt.Errorf("reconcile deployment: %w", classifyRetainedError("deployment", err))

@@ -193,6 +193,12 @@ func main() {
 		mcpRuntime = ipcManager
 	}
 	mcpService := mcp.New(store, mcpSecrets, mcpRuntime, facts)
+	var larkSecrets connections.LarkSecrets
+	if k8sClient != nil {
+		larkSecrets = k8s.NewLarkSecrets(k8sClient)
+	}
+	larkService := connections.NewLark(store, larkSecrets, mcpRuntime)
+	creator.SetLarkService(larkService)
 	pluginService := plugins.New(mcpRuntime, facts)
 	pluginService.ConfigureLibrary(store, github.FetchPluginCatalog)
 	if err := mcpService.Recover(ctx); err != nil {
@@ -244,6 +250,7 @@ func main() {
 	}, logger, gateway, creator, lifecycle, skillsApp, skills.New(store), instructionsApp, codexService, configApp)
 	srv.SetOMPConfigService(ompService)
 	srv.SetGitHubConfigService(githubService)
+	srv.SetLarkService(larkService)
 	srv.SetMCPService(mcpService)
 	srv.SetPluginService(pluginService)
 	var envService *environment.Service

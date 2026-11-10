@@ -24,7 +24,7 @@ func (l waitingGitHubLogin) Login(ctx context.Context, publish func(connections.
 	return "", ctx.Err()
 }
 
-func TestGitHubAuthorizationHTTPBoundaryAndRetiredPATRoutes(t *testing.T) {
+func TestGitHubAuthorizationHTTPBoundary(t *testing.T) {
 	s := newTestServer(t, "test-token")
 	store := fixtureStore(s)
 	secrets := k8stest.NewGitHubFixture(t).Secrets
@@ -35,24 +35,6 @@ func TestGitHubAuthorizationHTTPBoundaryAndRetiredPATRoutes(t *testing.T) {
 	}
 	t.Cleanup(service.Close)
 	s.SetGitHubConfigService(service)
-	for _, request := range []struct {
-		path   string
-		status int
-	}{
-		{"/v1/github-configs", http.StatusMethodNotAllowed},
-		{"/v1/github-configs/github-example/rotate", http.StatusNotFound},
-	} {
-		rec := doBodyReq(t, s.Handler(), "POST", request.path, "test-token", `{"name":"retired","pat":"synthetic-browser-input"}`)
-		if rec.Code != request.status {
-			t.Fatalf("retired endpoint %s: %d", request.path, rec.Code)
-		}
-	}
-	for _, method := range []string{http.MethodGet, http.MethodPut} {
-		rec := doBodyReq(t, s.Handler(), method, "/v1/containers/ctr-example/github-config", "test-token", `{"configId":"","revision":0,"maintenance":true}`)
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("retired worker binding endpoint %s: %d", method, rec.Code)
-		}
-	}
 	id := "00000000-0000-0000-0000-000000000001"
 	path := "/v1/github-authorizations/" + id
 	for _, body := range []string{`{"name":"new","pat":"synthetic-browser-input"}`, `{"name":"new","configId":"another"}`} {

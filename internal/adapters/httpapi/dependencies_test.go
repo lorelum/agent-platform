@@ -31,6 +31,9 @@ func seedHTTPAdmission(t *testing.T, server *Server) k8stest.GitHubFixture {
 	if err := store.CreateGitHubConfig(ctx, connections.GitHubConfig{ID: id, Name: "creation", AccountID: 123, Login: "fixture", SecretName: id + "-oauth"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.SaveLarkConfig(ctx, connections.LarkConfig{ID: "lark-000000000001", Name: "creation", AppID: "cli_fixture", Brand: "feishu"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "prof-creation", Framework: "codex", Name: "creation", UpstreamAlias: "fixture-responses", DataJSON: `{"entries":[{"displayName":"Fixture","model":"fixture","contextWindow":400000,"reasoningLevels":["low"]}]}`}); err != nil {
 		t.Fatal(err)
 	}
@@ -41,6 +44,12 @@ func seedHTTPAdmission(t *testing.T, server *Server) k8stest.GitHubFixture {
 	service := connections.New(store, fixture.Secrets, nil)
 	server.SetGitHubConfigService(service)
 	server.creator.SetGitHubConfigService(service)
+	if err := fixture.LarkSecrets.WriteLarkSecret(ctx, "lark-000000000001", []byte("synthetic-lark-credential")); err != nil {
+		t.Fatal(err)
+	}
+	lark := connections.NewLark(store, fixture.LarkSecrets, nil)
+	server.SetLarkService(lark)
+	server.creator.SetLarkService(lark)
 	server.creator.SetResponsesUpstream(func(context.Context) (string, error) { return "fixture-responses", nil })
 	return fixture
 }

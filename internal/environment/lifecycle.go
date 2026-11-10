@@ -300,6 +300,7 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 		WorkerContentPending: savedTarget.WorkerContentPending,
 		GHVersion:            savedTarget.Combination.GHVersion,
 		MCPVersion:           savedTarget.Combination.MCPVersion,
+		LarkVersion:          savedTarget.Combination.LarkVersion,
 		GitHubSecret:         githubSecret,
 		Resources: ResourceSpec{
 			Requests: ResourceValues{CPU: resources.Requests.CPU, Memory: resources.Requests.Memory},
