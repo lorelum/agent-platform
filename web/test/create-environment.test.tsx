@@ -26,13 +26,16 @@ let router: RouterProviderProps['router'];
 let submissions: Array<{ key: string | null; body: string }>;
 const config = { id: 'github-000000000001', name: 'Shared', login: 'fixture-account', accountId: 123,
   secretName: 'github-000000000001-oauth', credentialAvailable: true, workers: [] };
+const larkConfig = { id: 'lark-000000000001', name: 'Shared Lark', appId: 'cli_fixture',
+  brand: 'feishu', secretSaved: true, workers: [] };
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  client.setQueryData(['resident-candidate'], { base: { repository: 'base', tag: 'candidate' }, agents: { codex: { repository: 'codex', tag: 'candidate' } }, ghVersion: '2.97.0' });
+  client.setQueryData(['resident-candidate'], { base: { repository: 'base', tag: 'candidate' }, agents: { codex: { repository: 'codex', tag: 'candidate' } }, ghVersion: '2.97.0', larkVersion: '1.0.99' });
   client.setQueryData(['github-configs'], { items: [config], ghVersion: '2.97.0' });
+  client.setQueryData(['lark-configs'], { items: [larkConfig] });
   client.setQueryData(['omp', 'configs'], []);
   client.setQueryData(['catalog', 'profiles', 'codex'], [{ id: 'profile-live', name: 'Live', framework: 'codex', upstreamAlias: 'live' }]);
   client.setQueryData(['gateway', 'upstreams'], { groups: [], activeAlias: 'live' });
@@ -79,7 +82,7 @@ async function fillValidRequest() {
   const omp = host.querySelector<HTMLInputElement>('.env-agent-option:nth-child(2) input');
   if (!omp) throw Error('Missing OMP choice');
   await act(async () => omp.click());
-  for (const [label, value] of [['Codex 模型目录', 'profile-live'], ['GitHub 授权', config.id]]) {
+  for (const [label, value] of [['Codex 模型目录', 'profile-live'], ['GitHub 授权', config.id], ['Lark 应用', larkConfig.id]]) {
     const select = host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`);
     if (!select) throw Error(`Missing ${label}`);
     await act(async () => { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })); });
@@ -89,6 +92,7 @@ async function changeDependencies() {
   await act(async () => {
     client.setQueryData(['gateway', 'upstreams'], { groups: [], activeAlias: 'other' });
     client.setQueryData(['github-configs'], { items: [{ ...config, credentialAvailable: false }], ghVersion: '2.97.0' });
+    client.setQueryData(['lark-configs'], { items: [{ ...larkConfig, secretSaved: false }] });
   });
   await flush();
 }
@@ -103,7 +107,7 @@ it('replays the accepted snapshot after response loss despite changed dependenci
   await act(async () => submitButton().click()); await flush();
   expect(submissions).toHaveLength(2);
   expect(submissions[1]).toEqual(submissions[0]);
-  expect(JSON.parse(submissions[1].body)).toMatchObject({ name: 'Original environment', catalogProfileId: 'profile-live', githubConfigId: config.id });
+  expect(JSON.parse(submissions[1].body)).toMatchObject({ name: 'Original environment', catalogProfileId: 'profile-live', githubConfigId: config.id, larkConfigId: larkConfig.id });
   expect(router.state.location.pathname).toBe('/environments/ctr-accepted');
 });
 

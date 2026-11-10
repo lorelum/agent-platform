@@ -10,20 +10,15 @@ import (
 	"strings"
 	"testing"
 
-	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
+	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
-	"k8s.io/client-go/kubernetes/fake"
 )
 
 func TestLarkCreationBindingHTTPAndIdempotency(t *testing.T) {
 	ctx := context.Background()
 	server, store := newCreatorTestServer(t, &httpFakeOperator{}, &httpFakeRegistrar{})
-	operator, err := k8s.NewClientWithClientset(fake.NewClientset(), "agents")
-	if err != nil {
-		t.Fatal(err)
-	}
-	service := connections.NewLark(store, k8s.NewLarkSecrets(operator), nil)
+	service := connections.NewLark(store, k8stest.NewGitHubFixture(t).LarkSecrets, nil)
 	server.SetLarkService(service)
 	server.creator.SetLarkService(service)
 	a, err := service.Save(ctx, "", connections.LarkWrite{Name: "A", AppID: "cli_httpA", Brand: "feishu", AppSecret: "synthetic-http-a"})
@@ -85,15 +80,11 @@ func TestLarkCreationBindingHTTPAndIdempotency(t *testing.T) {
 func TestLarkCreationAdmissionLeavesNoPartialWorker(t *testing.T) {
 	ctx := context.Background()
 	server, store := newCreatorTestServer(t, &httpFakeOperator{}, &httpFakeRegistrar{})
-	operator, err := k8s.NewClientWithClientset(fake.NewClientset(), "agents")
-	if err != nil {
-		t.Fatal(err)
-	}
-	service := connections.NewLark(store, k8s.NewLarkSecrets(operator), nil)
+	service := connections.NewLark(store, k8stest.NewGitHubFixture(t).LarkSecrets, nil)
 	server.SetLarkService(service)
 	server.creator.SetLarkService(service)
 	pending := connections.LarkConfig{ID: "lark-000000000002", Name: "pending", AppID: "cli_httpPending", Brand: "feishu"}
-	if err = store.SaveLarkConfig(ctx, pending); err != nil {
+	if err := store.SaveLarkConfig(ctx, pending); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
