@@ -72,10 +72,4 @@ func TestPluginLibraryHTTPWithoutWorker(t *testing.T) {
 	if json.Unmarshal(r.Body.Bytes(), &listed) != nil || len(listed.Items) != 1 || listed.Items[0].Revision != recreated.Revision || len(listed.Items[0].Plugins) != 2 {
 		t.Fatalf("failed discovery changed saved entries: %d %s", r.Code, r.Body.String())
 	}
-	for _, action := range []string{"source-add", "source-remove", "install"} {
-		r := doBodyReq(t, server.Handler(), "POST", "/v1/containers/absent/plugins/codex", token, `{"action":"`+action+`","target":"probe@native","confirmed":true}`)
-		if r.Code < 400 || r.Code >= 500 {
-			t.Fatalf("retired %s accepted or reached worker: %d %s", action, r.Code, r.Body.String())
-		}
-	}
 }

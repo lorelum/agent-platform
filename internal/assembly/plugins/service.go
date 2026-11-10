@@ -12,19 +12,22 @@ import (
 )
 
 type Source struct {
-	Name   string `json:"name"`
-	Source string `json:"source"`
-	Path   string `json:"path,omitempty"`
+	Name              string    `json:"name"`
+	Source            string    `json:"source"`
+	Path              string    `json:"path,omitempty"`
+	ConfiguredPlugins *[]string `json:"configuredPlugins,omitempty"`
 }
 type Plugin struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Source   string `json:"source"`
-	Path     string `json:"path,omitempty"`
-	Version  string `json:"version,omitempty"`
-	Enabled  *bool  `json:"enabled,omitempty"`
-	Scope    string `json:"scope"`
-	Recovery string `json:"recovery"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Source      string `json:"source"`
+	Path        string `json:"path,omitempty"`
+	Marketplace string `json:"marketplace,omitempty"`
+	Version     string `json:"version,omitempty"`
+	Enabled     *bool  `json:"enabled,omitempty"`
+	Scope       string `json:"scope"`
+	Origin      string `json:"origin"`
+	Recovery    string `json:"recovery"`
 }
 type Hook struct {
 	Key          string `json:"key"`
@@ -112,7 +115,10 @@ func validate(agent string, req Request) error {
 		if agent != "codex" || !req.Confirmed || !text(req.Key) || !text(req.CurrentHash) || req.Target != "" {
 			return invalid()
 		}
-	case "uninstall":
+	case "uninstall", "plugin-enable", "plugin-disable", "update", "update-marketplace":
+		if (req.Action == "update" && agent != "omp") || (req.Action == "update-marketplace" && agent != "codex") {
+			return invalid()
+		}
 		if !req.Confirmed || !text(req.Target) || req.Key != "" || req.CurrentHash != "" {
 			return invalid()
 		}
@@ -217,7 +223,7 @@ func (s *Service) apply(ctx context.Context, id, agent string, req Request, mark
 		case "native-operation-unconfirmed", "ordinary-state-persistence-unconfirmed",
 			"invalid-native-plugin-source", "invalid-native-plugin-selector",
 			"invalid-plugin-target", "native-plugin-not-installed", "native-hook-review-stale",
-			"invalid-native-hook-request", "native-config-unconfirmed", "native-writer-busy", "native-state-role-unavailable", "native-plugin-source-conflict", "native-hook-trust-required":
+			"invalid-native-hook-request", "native-config-unconfirmed", "native-writer-busy", "native-state-role-unavailable", "native-plugin-source-conflict", "native-hook-trust-required", "native-plugin-already-installed", "native-marketplace-not-configured":
 		default:
 			out.Reason = "native plugin operation " + out.Status
 		}

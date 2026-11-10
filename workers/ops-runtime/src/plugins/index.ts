@@ -8,9 +8,9 @@ import { withNativeWriter, writerBusy } from '../native-writer.js';
 
 type Agent = 'codex' | 'omp';
 type Row = Record<string, unknown>;
-type Plugin = { id: string; name: string; source: string; path?: string; version?: string; enabled?: boolean; scope: 'user'; recovery: 'persistent' | 'unknown' };
+type Plugin = { id: string; name: string; source: string; origin: 'native'; marketplace?: string; path?: string; version?: string; enabled?: boolean; scope: 'user'; recovery: 'persistent' | 'unknown' };
 type Hook = { key: string; pluginId: string; source: string; sourcePath: string; eventName: string; command?: string; currentHash?: string; trustStatus: string; enabled?: boolean; isManaged?: boolean; displayOrder?: number; registration: 'unknown'; execution: 'unknown' };
-type Inventory = { agent: Agent; scope: 'user'; sources: { name: string; source: string; path?: string }[]; plugins: Plugin[]; hooks: Hook[]; hookDiscovery: 'succeeded' | 'unknown'; reason?: string };
+type Inventory = { agent: Agent; scope: 'user'; sources: { name: string; source: string; path?: string; configuredPlugins?: string[] }[]; plugins: Plugin[]; hooks: Hook[]; hookDiscovery: 'succeeded' | 'unknown'; reason?: string };
 type Result = { status: 'completed' | 'partial' | 'unknown' | 'failed'; native: 'succeeded' | 'failed' | 'unknown'; persistence: 'succeeded' | 'unknown'; reason?: string; effect: 'new-session' };
 function record(value: unknown): value is Row { return value !== null && typeof value === 'object' && !Array.isArray(value); }
 function rows(value: unknown): Row[] {
@@ -108,7 +108,7 @@ async function inventory(target: Agent): Promise<Inventory> {
     const plugins: Plugin[] = [];
     for (const p of rows(data.plugins)) {
       const path = text(p.path);
-      plugins.push({ id: text(p.id), name: text(p.name), source: source(p.source), path, version: text(p.version), enabled: typeof p.enabled === 'boolean' ? p.enabled : undefined, scope: 'user', recovery: await persistent(path).catch(() => false) ? 'persistent' : 'unknown' });
+      plugins.push({ id: text(p.id), name: text(p.name), source: source(p.source), origin: 'native', path, version: text(p.version), enabled: typeof p.enabled === 'boolean' ? p.enabled : undefined, scope: 'user', recovery: await persistent(path).catch(() => false) ? 'persistent' : 'unknown' });
     }
     const found = rows(data.hooks).map(h => ({ key: text(h.key), pluginId: text(h.pluginId), source: source(h.source), sourcePath: text(h.sourcePath), eventName: text(h.eventName), trustStatus: 'native', registration: 'unknown' as const, execution: 'unknown' as const }));
     return { agent: target, scope: 'user', sources, plugins, hooks: found, hookDiscovery: data.hookDiscovery === 'succeeded' ? 'succeeded' : 'unknown' };
@@ -116,18 +116,29 @@ async function inventory(target: Agent): Promise<Inventory> {
   const data: unknown = JSON.parse(await run(binaries.codex, ['plugin', 'list', '--json']));
   const markets: unknown = JSON.parse(await run(binaries.codex, ['plugin', 'marketplace', 'list', '--json']));
   if (!record(data) || !record(markets)) throw new Error('native-inventory-unconfirmed');
-  const sources = rows(markets.marketplaces).map(s => ({ name: text(s.name), source: record(s.marketplaceSource) ? source(s.marketplaceSource.source) : text(s.root), path: text(s.root) }));
+  const marketplaces = rows(markets.marketplaces);
+  const sources: Inventory['sources'] = marketplaces.map(s => ({ name: text(s.name), source: record(s.marketplaceSource) ? source(s.marketplaceSource.source) : text(s.root), path: text(s.root) }));
   const plugins: Plugin[] = [];
   for (const p of rows(data.installed)) {
     const name = text(p.name), market = text(p.marketplaceName), version = text(p.version);
     const parts = [market, name, version];
     const path = parts.every(part => part !== '.' && part !== '..' && !/[\/\\]/.test(part)) ? join(codexHome, 'plugins/cache', ...parts) : undefined;
-    plugins.push({ id: text(p.pluginId), name, source: record(p.marketplaceSource) ? source(p.marketplaceSource.source) : market, path, version, enabled: typeof p.enabled === 'boolean' ? p.enabled : undefined, scope: 'user', recovery: path && await persistent(path).catch(() => false) ? 'persistent' : 'unknown' });
+    plugins.push({ id: text(p.pluginId), name, marketplace: market, source: record(p.marketplaceSource) ? source(p.marketplaceSource.source) : market, origin: 'native', path, version, enabled: typeof p.enabled === 'boolean' ? p.enabled : undefined, scope: 'user', recovery: path && await persistent(path).catch(() => false) ? 'persistent' : 'unknown' });
   }
   try {
-    const found = await codexRPC(hooks);
+    const found = await codexRPC(async request => {
+      const config = await request('config/read', {});
+      if (!record(config) || !record(config.config)) throw new Error('native-config-unconfirmed');
+      const configured = record(config.config.plugins) ? Object.keys(config.config.plugins) : [];
+      for (const market of marketplaces) {
+        if (record(market.marketplaceSource) && market.marketplaceSource.sourceType === 'git') {
+          sources.find(s => s.name === market.name)!.configuredPlugins = configured.filter(id => id.slice(id.lastIndexOf('@') + 1) === market.name);
+        }
+      }
+      return hooks(request);
+    });
     return { agent: target, scope: 'user', sources, plugins, hooks: found.map(h => ({ key: text(h.key), pluginId: text(h.pluginId), source: text(h.source), sourcePath: text(h.sourcePath), eventName: text(h.eventName), command: typeof h.command === 'string' ? h.command : undefined, currentHash: text(h.currentHash), trustStatus: text(h.trustStatus), enabled: typeof h.enabled === 'boolean' ? h.enabled : undefined, isManaged: h.isManaged === true, displayOrder: typeof h.displayOrder === 'number' ? h.displayOrder : undefined, registration: 'unknown', execution: 'unknown' })), hookDiscovery: 'succeeded' };
-  } catch { return { agent: target, scope: 'user', sources, plugins, hooks: [], hookDiscovery: 'unknown', reason: 'native-hooks-unconfirmed' }; }
+  } catch { return { agent: target, scope: 'user', sources, plugins, hooks: [], hookDiscovery: 'unknown', reason: 'native-plugin-details-unconfirmed' }; }
 }
 
 async function review(key: unknown, currentHash: unknown) {
@@ -180,7 +191,7 @@ export function registerPluginOperations(server: IpcServer): void {
   });
   server.on('plugins/apply', async p => withNativeWriter(server, async (): Promise<Result> => {
     const target = agent(p.agent);
-    if (!['install', 'uninstall', 'trust', 'untrust', 'enable', 'disable'].includes(text(p.action))) throw new Error('invalid-plugin-action');
+    if (!['install', 'uninstall', 'trust', 'untrust', 'enable', 'disable', 'plugin-enable', 'plugin-disable', 'update', 'update-marketplace'].includes(text(p.action))) throw new Error('invalid-plugin-action');
     if (p.confirmed !== true) throw new Error('native-plugin-confirmation-required');
     let ack = false, dispatched = false;
     try {
@@ -204,6 +215,8 @@ export function registerPluginOperations(server: IpcServer): void {
           else state.enabled = p.action === 'enable';
           dispatched = true;
           await request('config/batchWrite', { edits: [{ keyPath: 'hooks.state', value: { ...settings, [key]: state }, mergeStrategy: 'replace' }], filePath: null, expectedVersion: user.version, reloadUserConfig: true });
+          const observed = (await hooks(request)).find(h => h.key === key && h.currentHash === p.currentHash);
+          if (!observed || (p.action === 'trust' ? observed.trustStatus !== 'trusted' : p.action === 'untrust' ? observed.trustStatus === 'trusted' : observed.enabled !== (p.action === 'enable'))) throw new Error('native-operation-unconfirmed');
           ack = true;
         });
       } else {
@@ -216,24 +229,74 @@ export function registerPluginOperations(server: IpcServer): void {
           const registered = (await inventory(target)).sources.find(s => s.name === p.marketplaceName);
           const canonical = (input: string) => input.replace(/^(?:https:\/\/github\.com\/|github:)/, '').replace(/\.git\/?$/, '').replace(/\/$/, '');
           if (registered && canonical(registered.source) !== canonical(p.marketplace)) throw new Error('native-plugin-source-conflict');
+          if ((await inventory(target)).plugins.some(plugin => plugin.id === value)) throw new Error('native-plugin-already-installed');
           if (!registered) {
             dispatched = true;
             await run(binaries[target], ['plugin', 'marketplace', 'add', p.marketplace]);
           }
           args = ['plugin', target === 'codex' ? 'add' : 'install', value];
           if (target === 'omp') args.push('--scope', 'user');
+        } else if (p.action === 'update-marketplace') {
+          if (target !== 'codex') throw new Error('invalid-plugin-target');
+          const before = await inventory(target);
+          const market = before.sources.find(s => s.name === value && s.configuredPlugins !== undefined);
+          if (!market) throw new Error('native-marketplace-not-configured');
+          dispatched = true;
+          const result: unknown = JSON.parse(await run(binaries.codex, ['plugin', 'marketplace', 'upgrade', value, '--json']));
+          if (!record(result) || !Array.isArray(result.selectedMarketplaces) || result.selectedMarketplaces.length !== 1 || result.selectedMarketplaces[0] !== value || !Array.isArray(result.errors) || result.errors.length !== 0) throw new Error('native-operation-unconfirmed');
+          const observed = await inventory(target);
+          if (!observed.sources.some(s => s.name === value && s.configuredPlugins !== undefined) || market.configuredPlugins!.some(id => !observed.plugins.some(plugin => plugin.id === id))) throw new Error('native-operation-unconfirmed');
+          ack = true;
+          args = [];
         } else {
-          if (!(await inventory(target)).plugins.some(plugin => plugin.id === value)) throw new Error('native-plugin-not-installed');
-          args = ['plugin', target === 'codex' ? 'remove' : 'uninstall', value];
-          if (target === 'omp') args.push('--scope', 'user');
+          const installed = (await inventory(target)).plugins.filter(plugin => plugin.id === value);
+          if (installed.length !== 1) throw new Error('native-plugin-not-installed');
+          const before = installed[0]!;
+          if (p.action === 'update' && target !== 'omp') throw new Error('invalid-plugin-target');
+          if (p.action === 'plugin-enable' || p.action === 'plugin-disable') {
+            const enabled = p.action === 'plugin-enable';
+            if (target === 'codex') {
+              await codexRPC(async request => {
+                const config = await request('config/read', { includeLayers: true });
+                if (!record(config)) throw new Error('native-config-unconfirmed');
+                const user = rows(config.layers).find(layer => record(layer.name) && layer.name.type === 'user' && !layer.name.profile);
+                if (!user || !record(user.config) || typeof user.version !== 'string') throw new Error('native-config-unconfirmed');
+                const settings = record(user.config.plugins) ? user.config.plugins : {};
+                const previous = record(settings[value]) ? settings[value] : {};
+                dispatched = true;
+                await request('config/batchWrite', { edits: [{ keyPath: 'plugins', value: { ...settings, [value]: { ...previous, enabled } }, mergeStrategy: 'replace' }], filePath: null, expectedVersion: user.version, reloadUserConfig: true });
+              });
+              args = [];
+            } else args = ['plugin', enabled ? 'enable' : 'disable', value, '--scope', 'user'];
+          } else if (p.action === 'update') {
+            if (typeof before.enabled !== 'boolean') throw new Error('native-config-unconfirmed');
+            const market = value.slice(value.lastIndexOf('@') + 1);
+            if (value.includes('@') && (await inventory(target)).sources.some(s => s.name === market)) {
+              dispatched = true;
+              await run(binaries.omp, ['plugin', 'marketplace', 'update', market]);
+            }
+            args = ['plugin', 'upgrade', value, '--scope', 'user'];
+          } else {
+            args = ['plugin', target === 'codex' ? 'remove' : 'uninstall', value];
+            if (target === 'omp') args.push('--scope', 'user');
+          }
+          if (args.length) { dispatched = true; await run(binaries[target], args); }
+          const observed = (await inventory(target)).plugins.filter(plugin => plugin.id === value);
+          if (p.action === 'uninstall' ? observed.length !== 0 : observed.length !== 1 || (p.action === 'update' ? observed[0]!.enabled !== before.enabled || observed[0]!.source !== before.source : observed[0]!.enabled !== (p.action === 'plugin-enable'))) throw new Error('native-operation-unconfirmed');
+          ack = true;
+          args = [];
         }
-        dispatched = true;
-        await run(binaries[target], args); ack = true;
+        if (args.length) {
+          dispatched = true;
+          await run(binaries[target], args);
+          if ((await inventory(target)).plugins.filter(plugin => plugin.id === value).length !== 1) throw new Error('native-operation-unconfirmed');
+          ack = true;
+        }
       }
       await run('/usr/local/bin/mcp-config', ['--persist', target]);
       return { status: 'completed', native: 'succeeded', persistence: 'succeeded', effect: 'new-session' };
     } catch (error) {
-      const safeReasons = ['native-state-role-unavailable', 'invalid-native-plugin-source', 'invalid-native-plugin-selector', 'invalid-plugin-target', 'native-plugin-source-conflict', 'native-plugin-not-installed', 'native-hook-review-stale', 'native-hook-trust-required', 'invalid-native-hook-request', 'native-config-unconfirmed'];
+      const safeReasons = ['native-state-role-unavailable', 'invalid-native-plugin-source', 'invalid-native-plugin-selector', 'invalid-plugin-target', 'native-plugin-source-conflict', 'native-plugin-not-installed', 'native-plugin-already-installed', 'native-marketplace-not-configured', 'native-hook-review-stale', 'native-hook-trust-required', 'invalid-native-hook-request', 'native-config-unconfirmed'];
       const reason = error instanceof Error && safeReasons.includes(error.message) ? error.message : 'native-operation-unconfirmed';
       return { status: ack ? 'partial' : dispatched || reason === 'native-operation-unconfirmed' ? 'unknown' : 'failed', native: ack ? 'succeeded' : dispatched || reason === 'native-operation-unconfirmed' ? 'unknown' : 'failed', persistence: 'unknown', reason: ack ? 'ordinary-state-persistence-unconfirmed' : reason, effect: 'new-session' };
     }

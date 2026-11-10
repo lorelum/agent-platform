@@ -111,3 +111,21 @@ func (s *Server) handleWorkerMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 202, op)
 }
+
+func (s *Server) handleWorkerMCPNative(w http.ResponseWriter, r *http.Request) {
+	if s.mcp == nil {
+		writeAPIError(w, 503, "INTERNAL", "MCP unavailable")
+		return
+	}
+	id := r.PathValue("containerID")
+	if _, err := s.containers.GetContainer(r.Context(), id); err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	state, err := s.mcp.Native(r.Context(), id, r.URL.Query().Get("agent"))
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, 200, state)
+}

@@ -71,6 +71,7 @@ await write(`/etc/platform-mcp/${digest}.json`, encoded); await write('/etc/code
 for (const a of ['codex', 'omp']) for (const suffix of ['', '.git']) {
   execFileSync('/usr/bin/git', ['config', '--global', '--add', `url.file:///workspace/${a}-market.insteadOf`, `https://github.com/ap353-fixture/${a}-market${suffix}`]);
 }
+for (const suffix of ['', '.git']) execFileSync('/usr/bin/git', ['config', '--global', '--add', 'url.file:///workspace/codex-other-market.insteadOf', 'https://github.com/ap379-fixture/codex-other-market' + suffix]);
 const owner = spawn('/usr/local/bin/resident-start', [], { env: process.env, stdio: ['ignore', 'ignore', 'pipe'] });
 let diagnostics = ''; owner.stderr.on('data', c => diagnostics += c);
 let client;
@@ -115,7 +116,8 @@ try {
       if (a === 'codex') {
         await write(p + '/.codex-plugin/plugin.json', { name: 'probe', version: '1.0.0', skills: './skills/', hooks: './hooks/hooks.json', mcpServers: './.mcp.json' });
         await write(p + '/hooks/hooks.json', { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo CODEX_PLUGIN >> /workspace/codex-events' }] }] } });
-        await write(root + '/.agents/plugins/marketplace.json', { name: 'codex353', plugins: [{ name: 'probe', source: { source: 'local', path: './plugins/probe' }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' }] });
+        await write(root + '/plugins/peer/.codex-plugin/plugin.json', { name: 'peer', version: '1.0.0' });
+        await write(root + '/.agents/plugins/marketplace.json', { name: 'codex353', plugins: ['probe', 'peer'].map(name => ({ name, source: { source: 'local', path: './plugins/' + name }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' })) });
       } else {
         await write(p + '/package.json', { name: 'omp353-probe', version: '1.0.0', type: 'module', omp: { extensions: ['./index.ts'], hooks: ['./index.ts'] } });
         await write(p + '/index.ts', `import {appendFileSync} from 'node:fs';export default api=>{appendFileSync('/workspace/omp-registration-events',JSON.stringify({kind:'factory',pid:process.pid})+'\\n');api.on('session_start',event=>{appendFileSync('/workspace/omp-events','OMP_PLUGIN\\n');appendFileSync('/workspace/omp-registration-events',JSON.stringify({kind:'session_start',pid:process.pid,event})+'\\n')})}`);
@@ -207,12 +209,70 @@ try {
     assert.match(JSON.stringify(evidence.requests), /PLUGIN_MCP_CALLED/, `${a} real read-only MCP result missing`);
     assert.equal(await readFile('/var/lib/worker-content/skills/existing/references/helper.txt', 'utf8'), 'SHARED_HELPER_PRESERVED');
   }
+  for (const a of ['codex', 'omp']) {
+    const id = `probe@${a}353`;
+    await apply(a, 'plugin-disable', id);
+    assert.equal((await rpc('plugins/list', { agent: a })).plugins.find(p => p.id === id).enabled, false);
+    const disabled = await turn(a);
+    assert.equal(disabled.executions, 0, `${a} disabled plugin executed`);
+    assert.doesNotMatch(JSON.stringify(disabled.requests), /PLUGIN_SKILL_ADOPTED/, `${a} disabled plugin skill adopted`);
+    if (a === 'omp' && !restoring) {
+      const root = '/workspace/omp-market', path = root + '/plugins/probe/package.json';
+      await write(path, { ...JSON.parse(await readFile(path, 'utf8')), version: '1.1.0' });
+      execFileSync('/usr/bin/git', ['-C', root, 'add', '.']);
+      execFileSync('/usr/bin/git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Explicit plugin update']);
+      await apply(a, 'update', id);
+      const updated = (await rpc('plugins/list', { agent: a })).plugins.find(p => p.id === id);
+      assert.equal(updated.version, '1.1.0'); assert.equal(updated.enabled, false);
+      assert.equal((await turn(a)).executions, 0, 'update re-enabled disabled OMP plugin');
+    } else if (a === 'codex' && !restoring) {
+      await apply(a, 'install', 'peer@codex353', { marketplace: 'https://github.com/ap353-fixture/codex-market', marketplaceName: 'codex353' });
+      const other = '/workspace/codex-other-market';
+      await write(other + '/.agents/plugins/marketplace.json', { name: 'other379', plugins: [{ name: 'other', source: { source: 'local', path: './plugins/other' }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' }] });
+      await write(other + '/plugins/other/.codex-plugin/plugin.json', { name: 'other', version: '1.0.0' });
+      execFileSync('/usr/bin/git', ['-C', other, 'init', '--quiet']);
+      execFileSync('/usr/bin/git', ['-C', other, 'add', '.']);
+      execFileSync('/usr/bin/git', ['-C', other, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Independent native market']);
+      await apply(a, 'install', 'other@other379', { marketplace: 'https://github.com/ap379-fixture/codex-other-market', marketplaceName: 'other379' });
+      const rejected = await rpc('plugins/apply', { agent: a, action: 'update-marketplace', target: 'not-configured', confirmed: true });
+      assert.equal(rejected.status, 'failed'); assert.equal(rejected.reason, 'native-marketplace-not-configured');
+      const beforeUpdate = await rpc('plugins/list', { agent: a });
+      assert.deepEqual(beforeUpdate.sources.find(s => s.name === 'codex353').configuredPlugins.sort(), ['peer@codex353', 'probe@codex353']);
+      for (const name of ['probe', 'peer']) {
+        const path = `/workspace/codex-market/plugins/${name}/.codex-plugin/plugin.json`;
+        await write(path, { ...JSON.parse(await readFile(path, 'utf8')), version: '1.1.0' });
+      }
+      await write('/workspace/codex-market/plugins/probe/hooks/hooks.json', { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo CODEX_PLUGIN >> /workspace/codex-events # version 1.1' }] }] } });
+      await write(other + '/plugins/other/.codex-plugin/plugin.json', { name: 'other', version: '2.0.0' });
+      for (const root of ['/workspace/codex-market', other]) {
+        execFileSync('/usr/bin/git', ['-C', root, 'add', '.']);
+        execFileSync('/usr/bin/git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Explicit market update candidate']);
+      }
+      await apply(a, 'update-marketplace', 'codex353');
+      const updated = (await rpc('plugins/list', { agent: a })).plugins;
+      assert.equal(updated.find(p => p.id === id).version, '1.1.0'); assert.equal(updated.find(p => p.id === id).enabled, false);
+      assert.equal(updated.find(p => p.id === 'peer@codex353').version, '1.1.0'); assert.equal(updated.find(p => p.id === 'peer@codex353').enabled, true);
+      assert.equal(updated.find(p => p.id === 'other@other379').version, '1.0.0');
+      assert.equal((await turn(a)).executions, 0, 'market update re-enabled disabled Codex plugin');
+      console.log('PASS selected Codex market updates both configured plugins, preserves enabled choices and leaves another market unchanged');
+    }
+    await apply(a, 'plugin-enable', id);
+    assert.equal((await rpc('plugins/list', { agent: a })).plugins.find(p => p.id === id).enabled, true);
+    if (a === 'codex' && !restoring) {
+      const hook = (await rpc('plugins/list', { agent: a })).hooks.find(h => h.pluginId === id);
+      assert.notEqual(hook.trustStatus, 'trusted', 'market update trusted changed content');
+      const review = await rpc('plugins/review', { agent: a, key: hook.key, currentHash: hook.currentHash });
+      assert.equal(review.contentComplete, true);
+      await apply(a, 'trust', undefined, { key: hook.key, currentHash: hook.currentHash });
+    }
+    assert.ok((await turn(a)).executions > 0, `${a} re-enabled plugin not adopted`);
+  }
   assert.ok(!(await readFile('/root/.codex/.platform-mcp-base.toml', 'utf8')).includes(sentinel), 'Secret escaped into ordinary base');
   assert.equal(await realpath('/run/omp-data/omp/agent.db'), '/var/lib/omp-state/db/agent.db');
   assert.equal(await realpath('/run/omp-data/omp/sessions'), '/var/lib/omp-state/sessions');
   console.log('PASS real Codex/OMP/Paseo new-session Hook, plugin Skill/MCP adoption, preserved shared helper and Secret-filtered base');
   if (restoring) {
-    const installed = await rpc('plugins/list', { agent: 'codex' }), hook = installed.hooks[0], plugin = installed.plugins[0];
+    const installed = await rpc('plugins/list', { agent: 'codex' }), hook = installed.hooks.find(h => h.pluginId === 'probe@codex353'), plugin = installed.plugins.find(p => p.id === 'probe@codex353');
     await write(plugin.path + '/.venv/ignored.py', 'DEPENDENCY_CHANGED');
     assert.equal((await rpc('plugins/list', { agent: 'codex' })).hooks[0].currentHash, hook.currentHash, 'native excluded dependency acquired a platform fingerprint');
     const manifestPath = plugin.path + '/.codex-plugin/plugin.json', original = await readFile(manifestPath, 'utf8');
@@ -223,9 +283,10 @@ try {
     assert.equal(stale.status, 'failed'); assert.equal(stale.reason, 'native-hook-review-stale');
     assert.equal((await turn('codex')).executions, 0);
     await write(manifestPath, original);
-    await apply('codex', 'install', 'probe@codex353', { marketplace: 'https://github.com/ap353-fixture/codex-market', marketplaceName: 'codex353' });
-    assert.equal((await turn('codex')).executions, 1, 'repeated native install stacked platform hooks');
-    console.log('PASS native source change invalidates trust, excluded dependency does not; stale approval rejected and repeat install does not stack hooks');
+    const reinstall = await rpc('plugins/apply', { agent: 'codex', action: 'install', target: 'probe@codex353', marketplace: 'https://github.com/ap353-fixture/codex-market', marketplaceName: 'codex353', confirmed: true });
+    assert.equal(reinstall.status, 'failed'); assert.equal(reinstall.reason, 'native-plugin-already-installed');
+    assert.equal((await turn('codex')).executions, 1, 'refused install changed existing plugin');
+    console.log('PASS native source change invalidates trust, excluded dependency does not; stale approval and overwrite install rejected');
     for (const a of ['codex', 'omp']) {
       await apply(a, 'uninstall', `probe@${a}353`);
       assert.equal((await turn(a)).executions, 0);

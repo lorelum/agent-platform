@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
@@ -54,6 +54,14 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
     queryFn: async () => readJson<Schemas['MCPState']>(await authedFetch(`/v1/containers/${id}/mcp`)),
     refetchInterval: (query) => ['accepted', 'dispatched'].includes(query.state.data?.operation.status ?? '') ? 2000 : false,
   });
+  const native = useQuery({
+    queryKey: ['worker-mcp-native', id],
+    queryFn: async () => readJson<Schemas['MCPNativeState']>(await authedFetch(`/v1/containers/${id}/mcp/native`)),
+    enabled: running,
+    refetchOnWindowFocus: false,
+  });
+  const [detail, setDetail] = useState<{ agent: Agent; entry: Schemas['MCPNativeEntry'] } | null>(null);
+  useEffect(() => { if (running && !['accepted', 'dispatched'].includes(state.data?.operation.status ?? '')) void native.refetch(); }, [running, state.data?.operation.id, state.data?.operation.status]);
   const installed = (['codex', 'omp'] as const).filter((agent) => agents.includes(agent));
   const [draft, setDraft] = useState<Draft | null>(null);
   const [keyword, setKeyword] = useState('');
@@ -72,7 +80,7 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
   const needle = keyword.trim().toLowerCase();
   const visible = available.filter((source) => `${source.name} ${source.id}`.toLowerCase().includes(needle));
   const inFlight = state.data?.operation.status === 'accepted' || state.data?.operation.status === 'dispatched';
-  const disabled = busy || inFlight || !running || !state.isSuccess || !sources.isSuccess;
+  const disabled = busy || inFlight || native.data?.busy || !running || !state.isSuccess || !sources.isSuccess;
   // Persisted operation state gates concurrent writes, but only this card's submission is displayed.
   const currentOperation = submittedId && state.data?.operation.id === submittedId ? state.data.operation : null;
   const changes = preview?.agents.flatMap((agent) => {
@@ -145,8 +153,8 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
         <h3>MCP</h3>
         <div className="row">
           <Link className="btn btn-ghost btn-small" to="/mcp">管理配置</Link>
-          <button type="button" className="btn btn-ghost btn-icon-only btn-small" aria-label="刷新 MCP 状态" title="刷新 MCP 状态" disabled={busy || state.isFetching || sources.isFetching} onClick={() => { void state.refetch(); void sources.refetch(); }}>
-            <Icon name="refresh" size={14} className={state.isFetching || sources.isFetching ? 'spin' : undefined} />
+          <button type="button" className="btn btn-ghost btn-icon-only btn-small" aria-label="刷新 MCP 状态" title="刷新 MCP 状态" disabled={busy || state.isFetching || sources.isFetching || native.isFetching} onClick={() => { void state.refetch(); void sources.refetch(); if (running) void native.refetch(); }}>
+            <Icon name="refresh" size={14} className={state.isFetching || sources.isFetching || native.isFetching ? 'spin' : undefined} />
           </button>
         </div>
       </div>
@@ -162,6 +170,20 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
             </div>
             <label className="search-field"><Icon name="search" size={15} /><input aria-label="搜索 MCP 配置" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label>
           </div>
+          <ErrorBanner error={native.error} />
+          {running && native.isPending ? <Loading /> : native.data ? <div className="table-scroll"><table className="table">
+            <thead><tr><th>原生 MCP</th><th>Agent</th><th>来源</th><th>配置</th><th>连接</th></tr></thead>
+            <tbody>{targets.flatMap((agent) => {
+              const observation = native.data.agents[agent];
+              if (!observation || observation.status === 'unknown' && !observation.entries.length) return <tr key={agent}><td>—</td><td>{AGENT_LABELS[agent]}</td><td>—</td><td><span className="badge badge-warn">回读未知</span></td><td>未知</td></tr>;
+              if (!observation.entries.length) return <tr key={agent}><td className="muted">暂无原生 MCP</td><td>{AGENT_LABELS[agent]}</td><td>—</td><td>—</td><td>未知</td></tr>;
+              return observation.entries.map((entry) => <tr key={`${agent}:${entry.name}`}>
+                <td><button className="config-name" onClick={() => setDetail({ agent, entry })}><span className="resource-name">{available.find((source) => source.id === entry.name)?.name ?? entry.name}</span><span className="resource-id mono">{entry.name}</span></button></td>
+                <td>{AGENT_LABELS[agent]}</td><td>{entry.source === 'platform' ? '平台管理' : '原生添加'}</td>
+                <td><span className={`badge${entry.state === 'current' ? ' badge-ok' : ' badge-warn'}`}>{entry.source === 'native' && entry.state !== 'missing' ? '非托管' : entry.state === 'current' ? '与接受快照一致' : entry.state === 'missing' ? '缺失' : '与接受快照不同'}</span></td><td>未知</td>
+              </tr>);
+            })}</tbody>
+          </table></div> : null}
           {visible.length > 0 ? (
             <div className="selection-list" role="group" aria-label="选择 MCP">
               {visible.map((source) => {
@@ -186,17 +208,24 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
             <div className="application-feedback" role="status" aria-label="本次应用结果">
               <span className="resource-meta">本次应用</span>
               <StatusBadge value={uncertain ? 'unknown' : currentOperation?.status ?? 'accepted'} />
-              {uncertain ? <span className="resource-meta">请刷新核对</span> : currentOperation ? (
-                <span className="badge"><Icon name="network" size={14} />连接未确认</span>
-              ) : <span className="resource-meta">等待状态</span>}
+              {currentOperation ? currentOperation.agents.map((agent) => <span className="badge" key={agent}>{AGENT_LABELS[agent]} · {currentOperation.delivery[agent] === 'succeeded' ? '配置已交付' : currentOperation.delivery[agent] === 'failed' ? '失败' : '结果未知'}</span>) : <span className="resource-meta">结果未知</span>}
             </div>
           ) : null}
         </>
       )}
+      {detail ? <Dialog title="MCP 原生配置" onDismiss={() => setDetail(null)}>
+        <div className="stack"><div className="field-grid">
+          <Field label="Agent">{AGENT_LABELS[detail.agent]}</Field><Field label="来源">{detail.entry.source === 'platform' ? '平台管理' : '原生添加 · 只读'}</Field>
+          <div className="span-2"><Field label="名称"><span className="mono">{detail.entry.name}</span></Field></div>
+          <Field label="配置格式">{detail.entry.supported ? detail.entry.config?.transport : '未支持'}</Field><Field label="连接">未知</Field>
+          <Field label="生效">{reload ? '显式 Reload' : '原生加载 / 新会话'}</Field>
+        </div>{detail.entry.config ? <pre className="env-code-block">{JSON.stringify(detail.entry.config, null, 2)}</pre> : null}
+        <div className="dialog-actions"><button className="btn" onClick={() => setDetail(null)}>关闭</button></div></div>
+      </Dialog> : null}
       {preview ? (
         <Dialog title={preview.sourceIds.length ? '确认应用 MCP' : '确认清除 MCP'} onDismiss={() => setPreview(null)} dismissDisabled={busy} wide>
           <div className="stack">
-            <div className="env-facts"><Field label="目标 Agent">{preview.agents.map((agent) => AGENT_LABELS[agent]).join(' + ')}</Field><Field label="应用方式">{preview.reload ? '应用并 Reload' : '只应用'}</Field></div>
+            <div className="env-facts"><Field label="目标 Agent">{preview.agents.map((agent) => AGENT_LABELS[agent]).join(' + ')}</Field><Field label="应用方式">{preview.reload ? 'Reload · 中断会话，不续跑' : '只应用'}</Field></div>
             <div className="table-scroll">
               <table className="table mcp-confirm-table">
                 <thead><tr><th>Agent</th><th>MCP</th><th>变更</th></tr></thead>
@@ -209,7 +238,6 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
                 ))}</tbody>
               </table>
             </div>
-            {preview.reload ? <p>将中断并重载 {preview.agents.map((agent) => AGENT_LABELS[agent]).join(' / ')} 的未归档顶层会话，不自动续跑。</p> : null}
             <ErrorBanner error={error} />
             <div className="dialog-actions">
               <button type="button" className="btn" disabled={busy} onClick={() => setPreview(null)}>取消</button>

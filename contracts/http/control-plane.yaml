@@ -178,15 +178,6 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/PluginSource' }
         default: { $ref: '#/components/responses/Internal' }
-  /v1/plugin-sources/{sourceID}:
-    parameters:
-      - { in: path, name: sourceID, required: true, schema: { type: string } }
-      - { in: query, name: revision, required: true, schema: { type: integer, format: int64, minimum: 1 } }
-    delete:
-      operationId: deletePluginSource
-      responses:
-        '204': { description: Saved source removed. Installed plugins are unchanged. }
-        default: { $ref: '#/components/responses/Internal' }
   /v1/plugin-sources/{sourceID}/plugins/{pluginName}:
     parameters:
       - { in: path, name: sourceID, required: true, schema: { type: string } }
@@ -238,7 +229,7 @@ paths:
         default: { $ref: '#/components/responses/Internal' }
     post:
       operationId: applyNativePlugin
-      description: Uninstall or Codex Hook mutation only, serialized with MCP. Installation uses saved-source/entry install. Never retried or replayed; uncertain dispatched outcomes return unknown. Adoption occurs in new sessions.
+      description: Explicit plugin enable/disable, uninstall, OMP plugin update, Codex configured Git marketplace update, or independent Codex Hook mutation, serialized with MCP. Marketplace update affects its configured plugins only, does not rewrite enabled choices or grant Hook trust, and never substitutes reinstall. Installation uses saved-source/entry install and refuses existing installed IDs. Never retried or replayed; uncertain dispatched outcomes return unknown. Adoption occurs in new sessions.
       requestBody:
         required: true
         content:
@@ -353,6 +344,20 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/MCPOperation' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/containers/{containerID}/mcp/native:
+    parameters:
+      - { in: path, name: containerID, required: true, schema: { type: string } }
+      - { in: query, name: agent, schema: { type: string, enum: [codex, omp] } }
+    get:
+      operationId: getWorkerMCPNative
+      description: Read installed agents' native configuration without writing, reloading, adopting manual content or probing connections. Values are masked; editing uses saved sources and explicit application.
+      responses:
+        '200':
+          description: Independent native file observations and accepted-input differences, not connection or adoption evidence.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MCPNativeState' }
         default: { $ref: '#/components/responses/Internal' }
   /v1/containers/{containerID}/mcp/preview:
     parameters:
@@ -3091,15 +3096,15 @@ components:
       type: object
       additionalProperties: false
       required: [action, confirmed]
-      description: Worker mutations only uninstall plugins or change Codex Hook trust/enabled state. Installation requires the separate saved-source/entry endpoint. Hook operations require exact key/currentHash without target; enabling requires native trusted status, disabling preserves trust, managed hooks are read-only. All operations require confirmed=true.
+      description: Explicit native lifecycle or independent Codex Hook state. update is OMP-only with an installed plugin ID; update-marketplace is Codex-only with one configured Git marketplace name. Plugin/marketplace actions require target and no Hook key/hash. Hook actions require exact key/currentHash without target; managed hooks are read-only. All operations require confirmed=true.
       properties:
-        action: { type: string, enum: [uninstall, trust, untrust, enable, disable] }
-        target: { type: string, minLength: 1, maxLength: 4096, pattern: '^[^\x00\r\n]+$' }
+        action: { type: string, enum: [uninstall, plugin-enable, plugin-disable, update, update-marketplace, trust, untrust, enable, disable] }
+        target: { type: string, minLength: 1, maxLength: 4096, pattern: '^[^\x00\r\n]+$', description: Installed plugin ID, or exact configured Git marketplace name for Codex update-marketplace. }
         key: { type: string, minLength: 1, maxLength: 4096, pattern: '^[^\x00\r\n]+$' }
         currentHash: { type: string, minLength: 1, maxLength: 4096, pattern: '^[^\x00\r\n]+$' }
         confirmed: { type: boolean, const: true }
       oneOf:
-        - properties: { action: { const: uninstall } }
+        - properties: { action: { enum: [uninstall, plugin-enable, plugin-disable, update, update-marketplace] } }
           required: [target]
           not: { anyOf: [ { required: [key] }, { required: [currentHash] } ] }
         - properties: { action: { enum: [trust, untrust, enable, disable] }, confirmed: { const: true } }
@@ -3123,10 +3128,11 @@ components:
         name: { type: string }
         source: { type: string }
         path: { type: string }
+        configuredPlugins: { type: array, items: { type: string }, description: Complete configured plugin IDs of a Codex configured Git marketplace; absent when not a configured Git source or native configuration read is unconfirmed. }
     NativePlugin:
       type: object
       additionalProperties: false
-      required: [id, name, source, scope, recovery]
+      required: [id, name, source, scope, recovery, origin]
       properties:
         id: { type: string }
         name: { type: string }
@@ -3136,6 +3142,8 @@ components:
         enabled: { type: boolean }
         scope: { type: string, const: user }
         recovery: { type: string, enum: [persistent, unknown] }
+        origin: { type: string, const: native, description: Native inventory; no authoritative platform installation receipt exists. }
+        marketplace: { type: string, description: Native Codex marketplace name, independent of library metadata. }
     NativeHook:
       type: object
       additionalProperties: false
@@ -3267,6 +3275,42 @@ components:
         digest: { type: string }
         snapshot: { $ref: '#/components/schemas/MCPSnapshot' }
         operation: { $ref: '#/components/schemas/MCPOperation' }
+    MCPNativeState:
+      type: object
+      required: [ready, busy, agents]
+      properties:
+        ready: { type: boolean }
+        busy: { type: boolean }
+        agents: { type: object, additionalProperties: { $ref: '#/components/schemas/MCPNativeAgent' } }
+    MCPNativeAgent:
+      type: object
+      required: [status, entries, connection]
+      properties:
+        status: { type: string, enum: [current, unknown], description: Read observation, independent of individual entry differences. }
+        entries: { type: array, items: { $ref: '#/components/schemas/MCPNativeEntry' } }
+        connection: { type: string, const: unknown }
+        acceptedDigest: { type: string }
+    MCPNativeEntry:
+      type: object
+      required: [name, source, state, supported]
+      properties:
+        name: { type: string }
+        source: { type: string, enum: [platform, native] }
+        state: { type: string, enum: [current, different, missing] }
+        supported: { type: boolean }
+        config: { $ref: '#/components/schemas/MCPNativeConfig' }
+    MCPNativeConfig:
+      type: object
+      required: [transport]
+      description: Supported native structure only. All arbitrary native values masked; not an editable export.
+      properties:
+        transport: { type: string, enum: [stdio, http] }
+        command: { type: string }
+        args: { type: array, items: { type: string } }
+        cwd: { type: string }
+        url: { type: string }
+        env: { type: object, additionalProperties: { type: string } }
+        headers: { type: object, additionalProperties: { type: string } }
     GitHubCredentialStatus:
       type: object
       required: [id, name, accountId, login, secretName, credentialAvailable]

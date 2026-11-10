@@ -45,8 +45,8 @@ func TestApplyRejectsInvalidAndUnavailableTargetsBeforeDispatch(t *testing.T) {
 		{"codex", Request{Action: "uninstall", Target: "plugin", Confirmed: true}, false, true},
 		{"codex", Request{Action: "uninstall", Target: "plugin", Confirmed: true}, true, false},
 		{"codex", Request{Action: "install", Target: "probe@native", Confirmed: true}, true, true},
-		{"codex", Request{Action: "source-add", Target: "https://github.com/example/catalog", Confirmed: true}, true, true},
-		{"codex", Request{Action: "source-remove", Target: "native", Confirmed: true}, true, true},
+		{"codex", Request{Action: "update", Target: "probe@native", Confirmed: true}, true, true},
+		{"omp", Request{Action: "update-marketplace", Target: "native", Confirmed: true}, true, true},
 	} {
 		env := &testEnvironment{facts: mcp.Facts{Running: tc.running, Agents: map[string]bool{tc.agent: tc.installed}}}
 		s := New(testRuntime{call: func(context.Context, string, string, any) (json.RawMessage, error) {
@@ -98,5 +98,24 @@ func TestCodexHookToggleAcceptsExactConfirmedIdentity(t *testing.T) {
 	req.Action = "disable"
 	if err := validate("codex", req); err != nil {
 		t.Fatalf("confirmed disable rejected: %v", err)
+	}
+}
+
+func TestPluginLifecycleUsesPluginIdentityNotHookIdentity(t *testing.T) {
+	for _, agent := range []string{"codex", "omp"} {
+		actions := []string{"plugin-enable", "plugin-disable"}
+		if agent == "codex" {
+			actions = append(actions, "update-marketplace")
+		} else {
+			actions = append(actions, "update")
+		}
+		for _, action := range actions {
+			if err := validate(agent, Request{Action: action, Target: "probe@market", Confirmed: true}); err != nil {
+				t.Fatalf("%s %s: %v", agent, action, err)
+			}
+			if err := validate(agent, Request{Action: action, Key: "hook", CurrentHash: "hash", Confirmed: true}); err == nil {
+				t.Fatalf("%s %s accepted Hook identity", agent, action)
+			}
+		}
 	}
 }

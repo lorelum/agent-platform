@@ -115,26 +115,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/plugin-sources/{sourceID}": {
-        parameters: {
-            query: {
-                revision: number;
-            };
-            header?: never;
-            path: {
-                sourceID: string;
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete: operations["deletePluginSource"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/plugin-sources/{sourceID}/plugins/{pluginName}": {
         parameters: {
             query: {
@@ -188,7 +168,7 @@ export interface paths {
         /** @description Read user-scope native inventory for the selected installed agent on a running worker. Does not execute extensions. */
         get: operations["listNativePlugins"];
         put?: never;
-        /** @description Uninstall or Codex Hook mutation only, serialized with MCP. Installation uses saved-source/entry install. Never retried or replayed; uncertain dispatched outcomes return unknown. Adoption occurs in new sessions. */
+        /** @description Explicit plugin enable/disable, uninstall, OMP plugin update, Codex configured Git marketplace update, or independent Codex Hook mutation, serialized with MCP. Marketplace update affects its configured plugins only, does not rewrite enabled choices or grant Hook trust, and never substitutes reinstall. Installation uses saved-source/entry install and refuses existing installed IDs. Never retried or replayed; uncertain dispatched outcomes return unknown. Adoption occurs in new sessions. */
         post: operations["applyNativePlugin"];
         delete?: never;
         options?: never;
@@ -263,6 +243,27 @@ export interface paths {
         put?: never;
         /** @description Replace only selected agents' platform-owned set. Empty sourceIds removes that set; other MCP and providers are preserved. No proactive Reload unless requested; native hot discovery is not blocked. No Pod or daemon restart. */
         post: operations["applyWorkerMCP"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/mcp/native": {
+        parameters: {
+            query?: {
+                agent?: "codex" | "omp";
+            };
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        /** @description Read installed agents' native configuration without writing, reloading, adopting manual content or probing connections. Values are masked; editing uses saved sources and explicit application. */
+        get: operations["getWorkerMCPNative"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1541,18 +1542,19 @@ export interface components {
             updatedAt: string;
             plugins: components["schemas"]["PluginEntry"][];
         };
-        /** @description Worker mutations only uninstall plugins or change Codex Hook trust/enabled state. Installation requires the separate saved-source/entry endpoint. Hook operations require exact key/currentHash without target; enabling requires native trusted status, disabling preserves trust, managed hooks are read-only. All operations require confirmed=true. */
+        /** @description Explicit native lifecycle or independent Codex Hook state. update is OMP-only with an installed plugin ID; update-marketplace is Codex-only with one configured Git marketplace name. Plugin/marketplace actions require target and no Hook key/hash. Hook actions require exact key/currentHash without target; managed hooks are read-only. All operations require confirmed=true. */
         NativePluginRequest: {
             /** @enum {string} */
-            action: "uninstall" | "trust" | "untrust" | "enable" | "disable";
+            action: "uninstall" | "plugin-enable" | "plugin-disable" | "update" | "update-marketplace" | "trust" | "untrust" | "enable" | "disable";
+            /** @description Installed plugin ID */
             target?: string;
             key?: string;
             currentHash?: string;
             /** @constant */
             confirmed: true;
         } & ({
-            /** @constant */
-            action?: "uninstall";
+            /** @enum {unknown} */
+            action?: "uninstall" | "plugin-enable" | "plugin-disable" | "update" | "update-marketplace";
         } | {
             /** @enum {unknown} */
             action?: "trust" | "untrust" | "enable" | "disable";
@@ -1574,6 +1576,8 @@ export interface components {
             name: string;
             source: string;
             path?: string;
+            /** @description Complete configured plugin IDs of a Codex configured Git marketplace; absent when not a configured Git source or native configuration read is unconfirmed. */
+            configuredPlugins?: string[];
         };
         NativePlugin: {
             id: string;
@@ -1586,6 +1590,13 @@ export interface components {
             scope: "user";
             /** @enum {string} */
             recovery: "persistent" | "unknown";
+            /**
+             * @description Native inventory; no authoritative platform installation receipt exists.
+             * @constant
+             */
+            origin: "native";
+            /** @description Native Codex marketplace name */
+            marketplace?: string;
         };
         NativeHook: {
             key: string;
@@ -1716,6 +1727,48 @@ export interface components {
             digest: string;
             snapshot: components["schemas"]["MCPSnapshot"];
             operation: components["schemas"]["MCPOperation"];
+        };
+        MCPNativeState: {
+            ready: boolean;
+            busy: boolean;
+            agents: {
+                [key: string]: components["schemas"]["MCPNativeAgent"];
+            };
+        };
+        MCPNativeAgent: {
+            /**
+             * @description Read observation
+             * @enum {string}
+             */
+            status: "current" | "unknown";
+            entries: components["schemas"]["MCPNativeEntry"][];
+            /** @constant */
+            connection: "unknown";
+            acceptedDigest?: string;
+        };
+        MCPNativeEntry: {
+            name: string;
+            /** @enum {string} */
+            source: "platform" | "native";
+            /** @enum {string} */
+            state: "current" | "different" | "missing";
+            supported: boolean;
+            config?: components["schemas"]["MCPNativeConfig"];
+        };
+        /** @description Supported native structure only. All arbitrary native values masked; not an editable export. */
+        MCPNativeConfig: {
+            /** @enum {string} */
+            transport: "stdio" | "http";
+            command?: string;
+            args?: string[];
+            cwd?: string;
+            url?: string;
+            env?: {
+                [key: string]: string;
+            };
+            headers?: {
+                [key: string]: string;
+            };
         };
         /** @description 当前关联配置的非敏感元数据及凭据保存状态；不证明 GitHub 实时有效或当前 Pod 已采用。 */
         GitHubCredentialStatus: {
@@ -2937,29 +2990,6 @@ export interface operations {
             default: components["responses"]["Internal"];
         };
     };
-    deletePluginSource: {
-        parameters: {
-            query: {
-                revision: number;
-            };
-            header?: never;
-            path: {
-                sourceID: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Saved source removed. Installed plugins are unchanged. */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            default: components["responses"]["Internal"];
-        };
-    };
     deletePluginEntry: {
         parameters: {
             query: {
@@ -3263,6 +3293,31 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MCPOperation"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    getWorkerMCPNative: {
+        parameters: {
+            query?: {
+                agent?: "codex" | "omp";
+            };
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Independent native file observations and accepted-input differences, not connection or adoption evidence. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MCPNativeState"];
                 };
             };
             default: components["responses"]["Internal"];

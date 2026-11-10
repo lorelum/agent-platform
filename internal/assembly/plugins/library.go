@@ -33,7 +33,6 @@ type LibraryStore interface {
 	ListPluginSources(context.Context, string) ([]LibrarySource, error)
 	GetPluginSource(context.Context, string) (LibrarySource, error)
 	SavePluginSource(context.Context, LibrarySource) (LibrarySource, error)
-	DeletePluginSource(context.Context, string, int64) error
 	DeletePluginEntry(context.Context, string, string, int64) error
 }
 type Fetcher func(context.Context, string, string) ([]skills.File, skills.Source, error)
@@ -116,15 +115,6 @@ func (s *Service) AddSource(ctx context.Context, agent, rawURL string) (LibraryS
 	}
 	out := LibrarySource{ID: id, Agent: agent, URL: repository, Name: name, Commit: fact.Commit, Revision: 1, UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), Plugins: entries}
 	return s.store.SavePluginSource(ctx, out)
-}
-func (s *Service) RemoveSource(ctx context.Context, id string, revision int64) error {
-	if id == "" || revision < 1 {
-		return invalid()
-	}
-	if s.store == nil {
-		return apperr.ErrConflict
-	}
-	return s.store.DeletePluginSource(ctx, id, revision)
 }
 func (s *Service) RemoveEntry(ctx context.Context, id, name string, revision int64) error {
 	if id == "" || (!nativeName("codex", name, false) && !nameOK(name)) || revision < 1 {
