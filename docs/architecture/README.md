@@ -91,7 +91,7 @@ release/wake、Pod 替换、恢复与显式再次应用/程序维护不同。配
 
 - `workers/resident`：公共基座、初始化、supervisor、gh/Git helper、固定 lark-cli 与组合冒烟；Lark 专用认证目录及敏感备份边界见 ADR 0025。
 - `agents/{codex,omp}/resident`：专属程序、依赖锁与资产导出；`agents/pi/execution`：Pi 执行镜像/wrapper。保持原镜像上下文、真实 npm/进程边界，不按组合创建新矩阵。
-- `workers/ops-runtime`：公共受限执行端。`ipc`、`paseo`、`agents`、`skills`、`instructions`、`mcp`、`plugins`、`lark` 保留实际分工；不决定来源选择，不增加任意 shell/路径入口。Lark 只执行固定原生命令，授权等待不长期占用公共 native writer，取消先等子进程关闭再回读；不传 token/device_code。MCP IPC 只传接受摘要、目标与 Reload 选择，敏感输入来自 Secret 投影；只读原生回读不证明连接。Plugin 生命周期沿固定原生能力，与 Hook 信任/开关分离；Codex 显式更新指定原生市场，OMP 更新指定插件，均不重写启用选择或授予内容信任。GitHub Secret 投影无需新增 IPC。
+- `workers/ops-runtime`：公共受限执行端。测试清单由 `package.json` 唯一登记，文件级串行执行以避免多份 SDK 争抢启动资源；用例内的并发/断连验证不变。`ipc`、`paseo`、`agents`、`skills`、`instructions`、`mcp`、`plugins`、`lark` 保留实际分工；不决定来源选择，不增加任意 shell/路径入口。Lark 只执行固定原生命令，授权等待不长期占用公共 native writer，取消先等子进程关闭再回读；不传 token/device_code。MCP IPC 只传接受摘要、目标与 Reload 选择，敏感输入来自 Secret 投影；只读原生回读不证明连接。Plugin 生命周期沿固定原生能力，与 Hook 信任/开关分离；Codex 显式更新指定原生市场，OMP 更新指定插件，均不重写启用选择或授予内容信任。GitHub Secret 投影无需新增 IPC。
 - `web/src/features/{environments,assembly,executions,gateway,runtime-assets}`：功能拥有页面、请求与状态政策；`api` 仅保留基础客户端和生成类型，`shared` 保留实际复用展示/编辑/认证设施。路由没有因目录迁移改名。
 - [CP HTTP](../../contracts/http/control-plane.yaml)、[Gateway HTTP](../../contracts/http/gateway.yaml)、[Worker IPC](../../contracts/ipc/worker-ops.schema.json) 是各自唯一源；前端类型由 `npm run gen:api` 生成。执行签名协议仍归 `execution/protocol`。
 
