@@ -59,7 +59,21 @@ def toml_value(value):
 
 
 def toml_document(value):
-    return ''.join(json.dumps(key) + ' = ' + toml_value(item) + '\n' for key, item in value.items())
+    # Codex edits regular tables incrementally; inline maps lose sibling entries.
+    document = []
+
+    def emit_table(table, path):
+        if path:
+            document.append('[' + '.'.join(json.dumps(key, ensure_ascii=False) for key in path) + ']\n')
+        for key, item in table.items():
+            if not isinstance(item, dict):
+                document.append(json.dumps(key, ensure_ascii=False) + ' = ' + toml_value(item) + '\n')
+        for key, item in table.items():
+            if isinstance(item, dict):
+                emit_table(item, path + [key])
+
+    emit_table(value, [])
+    return ''.join(document)
 
 
 def native(source, agent):
