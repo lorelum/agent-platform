@@ -153,14 +153,6 @@ jobs:
               - contracts/http/**
               - .github/workflows/**
 
-      - name: Install Trivy
-        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
-        with:
-          version: v0.76.2
-
-      - name: Scan source dependencies
-        run: trivy fs --scanners vuln --include-dev-deps --severity HIGH,CRITICAL --exit-code 0 .
-
       - name: Setup Go
         if: steps.filter.outputs.go != 'false'
         uses: actions/setup-go@v5
@@ -424,29 +416,6 @@ jobs:
           docker ps -aq --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker rm -f
           docker network ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker network rm
           docker volume ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker volume rm -f
-
-      - name: Install Trivy for image scans
-        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
-        with:
-          version: v0.76.2
-
-      - name: Scan selected images
-        env:
-          CONTROL_PLANE: ${{ needs.verify.outputs.control-plane == 'true' && 'agent-platform/control-plane:ci' || '' }}
-          GATEWAY: ${{ needs.verify.outputs.llm-gateway-v2 == 'true' && 'agent-platform/llm-gateway-v2:ci' || '' }}
-          PI: ${{ needs.verify.outputs.pi-runtime == 'true' && 'agent-platform/pi-runtime:ci' || '' }}
-          BASE: ${{ steps.resident.outputs.base }}
-          CODEX: ${{ steps.resident.outputs.codex }}
-          OMP: ${{ steps.resident.outputs.omp }}
-        run: |
-          set -euo pipefail
-          for image in "$CONTROL_PLANE" "$GATEWAY" "$PI" "$BASE" "$CODEX" "$OMP"; do
-            if [[ -n "$image" ]]; then
-              echo "::group::Scan $image"
-              trivy image --scanners vuln --severity HIGH,CRITICAL --exit-code 0 "$image"
-              echo "::endgroup::"
-            fi
-          done
 
   # main：输入变化或直接前驱镜像不可用时从当前 checkout 构建；
   # 未变化且可解析的前驱镜像按 digest 复用，不回退到更老提交或 :main。

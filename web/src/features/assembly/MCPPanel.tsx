@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, readJson } from '../../api/client';
-import { Dialog, ErrorBanner, Field, Icon, Loading, StatusBadge, ToggleSwitch } from '../../shared/ui';
+import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu, StatusBadge, ToggleSwitch } from '../../shared/ui';
 import type { IconName } from '../../shared/ui';
 import { listMCPSources } from './mcp-api';
 import './config-pages.css';
@@ -72,6 +72,8 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
   const [submittedId, setSubmittedId] = useState<string | null>(null);
   const target = draft?.target ?? installed[0] ?? 'codex';
   const targets = target === 'both' ? installed : installed.filter((agent) => agent === target);
+  const nativeEntries = targets.flatMap((agent) => (native.data?.agents[agent]?.entries ?? []).map((entry) => ({ agent, entry })));
+  const unconfirmedNativeAgents = targets.filter((agent) => native.data?.agents[agent]?.status !== 'current');
   const available = sources.data?.items ?? [];
   const accepted = targets.flatMap((agent) => state.data?.snapshot.agents[agent] ?? []);
   const currentIds = [...new Set(accepted.flatMap((entry) => entry.id && available.some((source) => source.id === entry.id) ? [entry.id] : []))];
@@ -164,26 +166,24 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
       ) : (
         <>
           <div className="mcp-controls">
-            <div className="config-tabs" role="group" aria-label="MCP 目标 Agent">
-              {installed.map((agent) => <button key={agent} type="button" className={target === agent ? 'config-tab active' : 'config-tab'} aria-pressed={target === agent} disabled={disabled} onClick={() => selectTarget(agent)}>{AGENT_LABELS[agent]}</button>)}
-              {installed.length === 2 ? <button type="button" className={target === 'both' ? 'config-tab active' : 'config-tab'} aria-pressed={target === 'both'} disabled={disabled} onClick={() => selectTarget('both')}>Codex + OMP</button> : null}
-            </div>
+            <SelectMenu ariaLabel="MCP 目标 Agent" value={target === 'both' ? '' : target} disabled={disabled} options={[{ value: '', label: '全部 Agent' }, ...installed.map((agent) => ({ value: agent, label: AGENT_LABELS[agent] }))]} onChange={(value) => {
+              if (value === '') selectTarget('both');
+              else if (value === 'codex' || value === 'omp') selectTarget(value);
+            }} />
             <label className="search-field"><Icon name="search" size={15} /><input aria-label="搜索 MCP 配置" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label>
           </div>
           <ErrorBanner error={native.error} />
-          {running && native.isPending ? <Loading /> : native.data ? <div className="table-scroll"><table className="table">
-            <thead><tr><th>原生 MCP</th><th>Agent</th><th>来源</th><th>配置</th><th>连接</th></tr></thead>
-            <tbody>{targets.flatMap((agent) => {
-              const observation = native.data.agents[agent];
-              if (!observation || observation.status === 'unknown' && !observation.entries.length) return <tr key={agent}><td>—</td><td>{AGENT_LABELS[agent]}</td><td>—</td><td><span className="badge badge-warn">回读未知</span></td><td>未知</td></tr>;
-              if (!observation.entries.length) return <tr key={agent}><td className="muted">暂无原生 MCP</td><td>{AGENT_LABELS[agent]}</td><td>—</td><td>—</td><td>未知</td></tr>;
-              return observation.entries.map((entry) => <tr key={`${agent}:${entry.name}`}>
+          {running && native.isPending ? <Loading /> : native.data ? <>
+            {unconfirmedNativeAgents.length ? <span className="badge badge-warn">{unconfirmedNativeAgents.map((agent) => AGENT_LABELS[agent]).join(' / ')} · MCP 清单未确认</span> : null}
+            {nativeEntries.length ? <div className="table-scroll"><table className="table">
+              <thead><tr><th>名称</th><th>Agent</th><th>来源</th><th>配置</th><th>连接</th></tr></thead>
+              <tbody>{nativeEntries.map(({ agent, entry }) => <tr key={`${agent}:${entry.name}`}>
                 <td><button className="config-name" onClick={() => setDetail({ agent, entry })}><span className="resource-name">{available.find((source) => source.id === entry.name)?.name ?? entry.name}</span><span className="resource-id mono">{entry.name}</span></button></td>
-                <td>{AGENT_LABELS[agent]}</td><td>{entry.source === 'platform' ? '平台管理' : '原生添加'}</td>
+                <td>{AGENT_LABELS[agent]}</td><td>{entry.source === 'platform' ? '平台管理' : '非平台管理'}</td>
                 <td><span className={`badge${entry.state === 'current' ? ' badge-ok' : ' badge-warn'}`}>{entry.source === 'native' && entry.state !== 'missing' ? '非托管' : entry.state === 'current' ? '与接受快照一致' : entry.state === 'missing' ? '缺失' : '与接受快照不同'}</span></td><td>未知</td>
-              </tr>);
-            })}</tbody>
-          </table></div> : null}
+              </tr>)}</tbody>
+            </table></div> : !unconfirmedNativeAgents.length ? <EmptyState icon="mcp"><strong>暂无 MCP</strong></EmptyState> : null}
+          </> : null}
           {visible.length > 0 ? (
             <div className="selection-list" role="group" aria-label="选择 MCP">
               {visible.map((source) => {
@@ -197,9 +197,9 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
                 </button>;
               })}
             </div>
-          ) : (
-            <div className="row"><span className="muted">{available.length === 0 ? '暂无 MCP 配置' : '没有匹配的 MCP'}</span>{needle ? <button type="button" className="btn btn-small" onClick={() => setKeyword('')}>清空搜索</button> : null}</div>
-          )}
+          ) : available.length > 0 ? (
+            <div className="row"><span className="muted">没有匹配的 MCP</span>{needle ? <button type="button" className="btn btn-small" onClick={() => setKeyword('')}>清空搜索</button> : null}</div>
+          ) : null}
           <div className="mcp-actions">
             <ToggleSwitch label="同时 Reload 会话" checked={reload} disabled={disabled} onCheckedChange={(checked) => setDraft({ target, ids: selected, reload: checked })} />
             <button type="button" className={selected.length === 0 && accepted.length > 0 ? 'btn btn-danger' : 'btn btn-primary'} disabled={disabled || targets.length === 0 || (selected.length === 0 && accepted.length === 0)} onClick={() => void prepare()}>{busy ? '处理中…' : inFlight ? '执行中…' : selected.length === 0 && accepted.length > 0 ? '清除配置' : '应用'}</button>
@@ -215,7 +215,7 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
       )}
       {detail ? <Dialog title="MCP 原生配置" onDismiss={() => setDetail(null)}>
         <div className="stack"><div className="field-grid">
-          <Field label="Agent">{AGENT_LABELS[detail.agent]}</Field><Field label="来源">{detail.entry.source === 'platform' ? '平台管理' : '原生添加 · 只读'}</Field>
+          <Field label="Agent">{AGENT_LABELS[detail.agent]}</Field><Field label="来源">{detail.entry.source === 'platform' ? '平台管理' : '非平台管理 · 只读'}</Field>
           <div className="span-2"><Field label="名称"><span className="mono">{detail.entry.name}</span></Field></div>
           <Field label="配置格式">{detail.entry.supported ? detail.entry.config?.transport : '未支持'}</Field><Field label="连接">未知</Field>
           <Field label="生效">{reload ? '显式 Reload' : '原生加载 / 新会话'}</Field>
