@@ -17,21 +17,22 @@ assert.match(execFileSync('codex', ['--version'], { encoding: 'utf8' }), /0\.166
 assert.equal(execFileSync('omp', ['--version'], { encoding: 'utf8' }).trim(), 'omp/18.16.0');
 assert.equal(execFileSync('bun', ['--version'], { encoding: 'utf8' }).trim(), '1.4.4');
 const requests = [];
-const skillPaths = {};
 const modelServer = createServer(async (req, res) => {
   let raw = ''; for await (const chunk of req) raw += chunk;
   const body = JSON.parse(raw); requests.push(body);
   const codex = req.url.includes('/responses');
   const messages = codex ? body.input : body.messages;
   const namespace = codex ? body.tools?.find(t => t.type === 'namespace' && t.name === 'mcp__plugin') : undefined;
-  const ompTool = !codex ? JSON.stringify(messages).match(/xd:\/\/(mcp__probe_plugin_plugin_probe)\b/)?.[1] : undefined;
+  const prompt = JSON.stringify(messages);
+  const ompTool = !codex ? prompt.match(/xd:\/\/(mcp__probe_plugin_plugin_probe)\b/)?.[1] : undefined;
   const outputs = messages.filter(m => codex ? m.type === 'function_call_output' : m.role === 'tool');
   const output = outputs.find(m => (codex ? m.call_id : m.tool_call_id) === 'call_probe');
   const readOutput = outputs.find(m => (codex ? m.call_id : m.tool_call_id) === 'call_read');
   const mcpTool = namespace?.tools.find(t => t.name === 'plugin_probe') ?? body.tools?.find(t => /plugin_probe/.test(codex ? t.name : t.function?.name)) ?? (ompTool ? body.tools?.find(t => t.function?.name === 'write') : undefined);
   const reading = !readOutput && (!mcpTool || output);
   const tool = reading ? body.tools?.find(t => codex ? t.name === 'exec_command' : t.function?.name === 'bash') : mcpTool;
-  const command = `cat ${skillPaths[codex ? 'codex' : 'omp'] || ''} /root/.agents/skills/existing/references/helper.txt`;
+  const skillPath = prompt.match(/\/[A-Za-z0-9_./@-]+\/skills\/plugin-skill\/SKILL\.md/)?.[0];
+  const command = `cat ${skillPath ?? ''} /root/.agents/skills/existing/references/helper.txt`;
   const callId = reading ? 'call_read' : 'call_probe';
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   if (codex) {
@@ -90,8 +91,6 @@ async function apply(agent, action, target, extra = {}) {
 async function marker(agent) { try { return (await readFile(`/workspace/${agent}-events`, 'utf8')).trim().split('\n').filter(Boolean).length; } catch { return 0; } }
 async function turn(agent) {
   const before = await marker(agent), requestCount = requests.length;
-  const state = await rpc('plugins/list', { agent });
-  skillPaths[agent] = state.plugins[0] ? state.plugins[0].path + '/skills/plugin-skill/SKILL.md' : '';
   const traceBefore = agent === 'omp' ? (await readFile('/workspace/omp-registration-events', 'utf8').catch(() => '')).split('\n').filter(Boolean).length : 0;
   const session = await client.createAgent({ provider: agent, cwd: '/workspace', model: agent === 'codex' ? 'plugin353' : 'offline/plugin353', modeId: agent === 'codex' ? 'full-access' : 'full' }); ids.push(session.id);
   await client.sendMessage(session.id, 'Return PLUGIN_NATIVE_OK. Use plugin_probe when available.');
