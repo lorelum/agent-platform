@@ -4,7 +4,7 @@
 
 ## 依赖与镜像漏洞
 
-Dependabot dependency graph 和 alerts 用于发现漏洞；普通版本由维护者手动更新，`.github/dependabot.yml` 禁用普通版本更新 PR。security updates 当前暂停，待现有修复完成后由维护者手动开启；npm 安全更新按目录分组。常驻基座、Codex 和 OMP 资产使用标准 npm 清单和锁文件，供 Dependabot 和 Trivy 识别。安全更新需检查 PR 和 CI，禁止自动合并。Pi 镜像冒烟将实际 CLI 版本与 `agents/pi/execution/package-lock.json` 比较，并执行工具调用及会话恢复；更新锁文件后无需另改冒烟版本，但行为不兼容仍须修复。无法自动修复的告警由维护者跟进。
+Dependabot dependency graph 和 alerts 用于发现漏洞；普通版本由维护者手动更新，`.github/dependabot.yml` 禁用普通版本更新 PR。security updates 当前暂停，待现有修复完成后由维护者手动开启；npm 安全更新按目录分组。常驻基座、Codex 和 OMP 资产使用标准 npm 清单和锁文件，供 Dependabot 识别。安全更新需检查 PR 和 CI，禁止自动合并。Pi 镜像冒烟将实际 CLI 版本与 `agents/pi/execution/package-lock.json` 比较，并执行工具调用及会话恢复；更新锁文件后无需另改冒烟版本，但行为不兼容仍须修复。无法自动修复的告警由维护者跟进。
 
 Pi 的 musl 负向冒烟默认从 `mirror.gcr.io` 拉取固定 digest；镜像源不可用时可通过 `MUSL_IMAGE` 指定同一 digest 的可达镜像源，不能跳过该检查。PR 的常驻组合和身份镜像冒烟并行执行，任一失败均阻止 CI 通过。组合脚本在同一 runner 内并行执行两条独立容器路径：Plugin 安装/恢复后执行 GitHub 验收，worker 验收后执行新容器恢复；程序资产只读共享，可变卷和端口隔离。两条路径全部结束后才清理资源，任何失败均禁止产出候选；日志分别记录两条路径耗时。Codex 与 OMP 的共享 daemon 验收仍顺序执行，分页夹具仍使用 201 个真实会话、每批最多四个并发启动。
 
@@ -12,9 +12,9 @@ CI 的 verify 阶段先判定变更输入：纯前端或 Pi 更新不安装 Go�
 
 main 可按 digest 复用直接前驱的不变镜像，但每次发布仍对实际发布的常驻组合执行完整冒烟；成功 CI 记录不能证明可变标签当前指向的 digest 已验收。tag 发布仍完整验收。
 
-CI 的 Trivy 日志报告源码（含 npm 开发依赖）和 PR 实际构建或复用的镜像中的 HIGH/CRITICAL；源码扫描仍在每次 verify 执行，不按依赖路径减频。漏洞本身暂不阻断 CI，扫描工具或镜像读取失败则使步骤失败。每周 `Security rescan` 扫描当前源码及最近成功的 main 发布对应的六个镜像 digest，可通过 Actions 手动触发。维护者每周检查运行日志和失败通知，对新增高危问题确认可利用性、修复版本并建立跟踪；例外需记录原因、负责人和复查日期。
+漏洞跟踪保留 Dependabot，不再运行额外的源码或镜像漏洞扫描工作流。
 
-定时扫描不是线上清单：生产 CP/网关由 infra-gitops 指定版本，worker 候选和实例可能仍固定旧版本；维护者需另行核对并扫描实际部署 digest。扫描报告只包含已知漏洞，不能替代代码审计。合并依赖更新后还须按发布流程重建、发布和部署镜像，才能修复线上环境。
+Dependabot 告警不等于线上版本清单，也不覆盖镜像系统包漏洞或替代代码审计。生产 CP/网关由 infra-gitops 指定版本，worker 候选和实例可能仍固定旧版本；维护者需另行核对实际部署 digest。合并依赖更新后还须按发布流程重建、发布和部署镜像，才能修复线上环境。
 
 ## 访问控制面 API（先拿 TOKEN 与地址）
 
