@@ -93,7 +93,7 @@ func (s *Server) handlePluginSources(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 201, out)
 }
-func (s *Server) handleDeletePluginSource(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleDeletePluginEntry(w http.ResponseWriter, r *http.Request) {
 	if s.plugins == nil {
 		writeAPIError(w, 503, "INTERNAL", "Plugin library unavailable")
 		return
@@ -103,12 +103,7 @@ func (s *Server) handleDeletePluginSource(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, 400, "INVALID_ARGUMENT", "Positive source revision required")
 		return
 	}
-	if name := r.PathValue("pluginName"); name != "" {
-		err = s.plugins.RemoveEntry(r.Context(), r.PathValue("sourceID"), name, revision)
-	} else {
-		err = s.plugins.RemoveSource(r.Context(), r.PathValue("sourceID"), revision)
-	}
-	if err != nil {
+	if err := s.plugins.RemoveEntry(r.Context(), r.PathValue("sourceID"), r.PathValue("pluginName"), revision); err != nil {
 		writeMappedAPIError(w, err)
 		return
 	}

@@ -91,12 +91,6 @@ func TestPluginLibraryPersistenceIsIndependentOfWorker(t *testing.T) {
 	if _, err := store.GetPluginSource(ctx, source.ID); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatalf("last entry left an empty source: %v", err)
 	}
-	if err = service.RemoveSource(ctx, source.ID, 1); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("stale deletion: %v", err)
-	}
-	if err = service.RemoveSource(ctx, source.ID, 2); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("already removed source accepted a second deletion: %v", err)
-	}
 	recreated, err := service.AddSource(ctx, "codex", "https://github.com/EXAMPLE/CATALOG.git")
 	if err != nil {
 		t.Fatal(err)
@@ -108,11 +102,8 @@ func TestPluginLibraryPersistenceIsIndependentOfWorker(t *testing.T) {
 	if err != nil || refreshed.ID != recreated.ID || refreshed.Revision != 2 {
 		t.Fatalf("same repository did not refresh its identity and revision: %+v %v", refreshed, err)
 	}
-	if err := service.RemoveSource(ctx, refreshed.ID, 1); !errors.Is(err, apperr.ErrConflict) {
+	if err := service.RemoveEntry(ctx, refreshed.ID, "probe", 1); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("confirmation from before rediscovery removed the refreshed source: %v", err)
-	}
-	if err := service.RemoveSource(ctx, source.ID, 1); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("stale source confirmation accepted: %v", err)
 	}
 	if err := service.RemoveEntry(ctx, source.ID, "probe", 1); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatalf("stale entry confirmation accepted: %v", err)

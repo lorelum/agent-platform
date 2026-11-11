@@ -80,8 +80,8 @@
       "properties": {
         "agent": { "enum": ["codex", "omp"] },
         "scope": { "const": "user" },
-        "sources": { "type": "array", "items": { "type": "object", "required": ["name", "source"], "properties": { "name": { "type": "string" }, "source": { "type": "string" }, "path": { "type": "string" } } } },
-        "plugins": { "type": "array", "items": { "type": "object", "required": ["id", "name", "source", "scope", "recovery"], "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "source": { "type": "string" }, "path": { "type": "string" }, "version": { "type": "string" }, "enabled": { "type": "boolean" }, "scope": { "const": "user" }, "recovery": { "enum": ["persistent", "unknown"] } } } },
+        "sources": { "type": "array", "items": { "type": "object", "required": ["name", "source"], "properties": { "name": { "type": "string" }, "source": { "type": "string" }, "path": { "type": "string" }, "configuredPlugins": { "type": "array", "items": { "type": "string" }, "description": "Complete configured plugin IDs for a Codex configured Git marketplace; absent on unconfirmed configuration read or other source kinds." } } } },
+        "plugins": { "type": "array", "items": { "type": "object", "required": ["id", "name", "source", "scope", "recovery", "origin"], "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "source": { "type": "string" }, "path": { "type": "string" }, "version": { "type": "string" }, "enabled": { "type": "boolean" }, "scope": { "const": "user" }, "recovery": { "enum": ["persistent", "unknown"] }, "origin": { "const": "native" }, "marketplace": { "type": "string", "description": "Native Codex marketplace name." } } } },
         "hooks": { "type": "array", "items": { "type": "object", "required": ["key", "pluginId", "source", "sourcePath", "eventName", "trustStatus", "registration", "execution"], "properties": { "key": { "type": "string" }, "pluginId": { "type": "string" }, "source": { "type": "string" }, "sourcePath": { "type": "string" }, "eventName": { "type": "string" }, "command": { "type": "string" }, "currentHash": { "type": "string" }, "trustStatus": { "type": "string" }, "enabled": { "type": "boolean" }, "isManaged": { "type": "boolean" }, "displayOrder": { "type": "integer" }, "registration": { "const": "unknown" }, "execution": { "const": "unknown" } } } },
         "hookDiscovery": { "enum": ["succeeded", "unknown"] },
         "busy": { "type": "boolean" },
@@ -105,12 +105,37 @@
     "mcpInspection": {
       "type": "object",
       "required": ["ready", "busy"],
-      "description": "Fixed installed native layout and memory volume check. No manual source scan/adoption/conflict flow. Optional digest/delivery are the native file receipt, not connection evidence.",
+      "description": "Fixed installed layout, memory volume and masked native inventory. Read-only differences never adopt manual content. Optional digest/delivery are file receipts, not connection evidence.",
       "properties": {
         "ready": { "type": "boolean" },
         "busy": { "type": "boolean" },
         "digest": { "type": "string" },
-        "delivery": { "type": "object", "additionalProperties": { "enum": ["succeeded", "failed", "unknown"] } }
+        "delivery": { "type": "object", "additionalProperties": { "enum": ["succeeded", "failed", "unknown"] } },
+        "agents": { "type": "object", "additionalProperties": { "$ref": "#/definitions/mcpNativeAgent" } }
+      }
+    },
+    "mcpNativeAgent": {
+      "type": "object",
+      "required": ["status", "entries", "connection"],
+      "properties": {
+        "status": { "enum": ["current", "unknown"] },
+        "connection": { "const": "unknown" },
+        "acceptedDigest": { "type": "string" },
+        "entries": { "type": "array", "items": { "type": "object", "required": ["name", "source", "state", "supported"], "properties": {
+          "name": { "type": "string" },
+          "source": { "enum": ["platform", "native"] },
+          "state": { "enum": ["current", "different", "missing"] },
+          "supported": { "type": "boolean" },
+          "config": { "type": "object", "required": ["transport"], "description": "Structure only; arbitrary native values masked, never an editable export.", "properties": {
+            "transport": { "enum": ["stdio", "http"] },
+            "command": { "type": "string" },
+            "args": { "type": "array", "items": { "type": "string" } },
+            "cwd": { "type": "string" },
+            "url": { "type": "string" },
+            "env": { "type": "object", "additionalProperties": { "type": "string" } },
+            "headers": { "type": "object", "additionalProperties": { "type": "string" } }
+          } }
+        } } }
       }
     },
     "mcpResult": {
@@ -255,8 +280,8 @@
         "attemptId": { "type": "string", "description": "Lark: caller-generated UUID; same ID/input only reads a running/completed attempt, never replays it. Unknown after runtime replacement does not prove no write." },
         "scopes": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,160}$" }, "description": "lark/login: explicit scopes only; no --recommend/domain all, device_code or tokens." },
         "agents": { "type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": { "enum": ["codex", "omp"] }, "description": "mcp only: installed target providers. No arbitrary path, native RPC or shell." },
-        "action": { "enum": ["install", "uninstall", "trust", "untrust", "enable", "disable"], "description": "plugins/apply only. Internal install requires a saved source URI and native marketplace name; no source operations or bare install. Codex enabling requires trust; managed hooks are read-only. No shell or arbitrary RPC/config writes." },
-        "target": { "type": "string", "maxLength": 2048, "description": "Native plugin selector bound to marketplace on install, or installed plugin ID on uninstall." },
+        "action": { "enum": ["install", "uninstall", "plugin-enable", "plugin-disable", "update", "update-marketplace", "trust", "untrust", "enable", "disable"], "description": "plugins/apply only. OMP update targets one installed plugin. Codex update-marketplace targets one configured Git marketplace, never all markets; no enabled choice or Hook trust writes. Hook enable/disable stays keyed and independent. Install requires saved source/name and refuses installed IDs. No shell/arbitrary RPC/config writes." },
+        "target": { "type": "string", "maxLength": 2048, "description": "Native selector on install; installed plugin ID for plugin lifecycle; exact configured Git marketplace name for Codex update-marketplace. Forbidden for Hook operations." },
         "marketplace": { "type": "string", "maxLength": 2048, "description": "Required for internal install: verified saved public GitHub source URI; registered under the same writer if absent." },
         "marketplaceName": { "type": "string", "maxLength": 2048, "description": "Required for internal install: verified native catalog name, matching target and any registered source; conflict rejects before writing." },
         "key": { "type": "string", "description": "Exact native plugin Hook key from hooks/list, never a platform-generated key." },

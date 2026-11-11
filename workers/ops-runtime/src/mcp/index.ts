@@ -11,7 +11,7 @@ import type { ReloadResult } from '../paseo/reload.js';
 import { withNativeWriter, writerBusy } from '../native-writer.js';
 
 type Agent = 'codex' | 'omp';
-type Inspection = { ready: boolean; digest?: string; delivery?: Partial<Record<Agent, string>> };
+type Inspection = { ready: boolean; digest?: string; delivery?: Partial<Record<Agent, string>>; agents?: Record<string, unknown> };
 function record(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value); }
 function agents(value: unknown): Agent[] {
   if (!Array.isArray(value) || value.length < 1 || value.length > 2) throw new Error('invalid-mcp-agents');
@@ -25,7 +25,7 @@ function agents(value: unknown): Agent[] {
 const execute = promisify(execFile);
 async function native(args: string[]): Promise<Inspection> {
   let output: string;
-  try { output = (await execute('/usr/local/bin/mcp-config', args, { timeout: 10_000, maxBuffer: 16_384, encoding: 'utf8' })).stdout; }
+  try { output = (await execute('/usr/local/bin/mcp-config', args, { timeout: 10_000, maxBuffer: MAX_FRAME_BYTES - 1024, encoding: 'utf8' })).stdout; }
   catch { throw new Error('mcp-native-file-operation-unconfirmed'); }
   const value: unknown = JSON.parse(output);
   if (!record(value)) throw new Error('mcp-native-result-unconfirmed');
@@ -34,7 +34,7 @@ async function native(args: string[]): Promise<Inspection> {
     const status = value.delivery[agent];
     if (status === 'succeeded' || status === 'failed' || status === 'unknown') delivery[agent] = status;
   }
-  return { ready: value.ready === true, digest: typeof value.digest === 'string' ? value.digest : undefined, delivery };
+  return { ready: value.ready === true, digest: typeof value.digest === 'string' ? value.digest : undefined, delivery, agents: record(value.agents) ? value.agents : undefined };
 }
 export type MCPDeps = {
   native: (args: string[]) => Promise<Inspection>;

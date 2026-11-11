@@ -209,7 +209,9 @@ Skills 与用户指令的正式提交共用实例资源操作锁，受理前最�
 
 创建失败或幂等重放后的初始实例 Secret 清理不受客户端取消影响，但复用独立的 10 秒清理预算；清理失败显式返回，不无限占用创建锁。MCP 预览响应使用独立的完整对象 schema，应用请求 schema 仍禁止额外字段。
 
-环境「插件」页在 MCP 卡片内直接选择目标和本次完整来源集合，按需开启「同时 Reload 会话」；切换目标带入当前配置，点击应用后只弹一次确认，列出添加、更新、停用、保留和移除，取消保留选择。卡片不展示历史操作。先 POST `/v1/containers/{id}/mcp/preview`，再携带原 confirmation POST `/v1/containers/{id}/mcp`。受理重验来源版本、MCP revision、环境 revision/运行状态与原生布局，复用环境操作锁和有界 `BEGIN IMMEDIATE` 写资格。只替换所选 provider 的平台集合；空 sourceIds 清除该集合，停用来源不会生成原生连接项。删除来源不修改已接受快照，后续显式空选择或选择剩余来源才移除。名字始终使用稳定来源 ID，清理仅限平台记录名字，其他 MCP、provider、worker 与原生非 MCP 设置保留；不提供手工扫描、采纳、diff、冲突/合并流程。
+控制台 `/mcp` 在同一页面选择资源库或指定 worker；环境详情「插件」页复用相同 MCP 卡片，默认单 Agent，可显式选择 Codex + OMP。选择本次完整来源集合，按需开启 Reload；预览列出添加、更新、停用、保留和移除。先 POST `/v1/containers/{id}/mcp/preview`，再携带原 confirmation POST `/v1/containers/{id}/mcp`。受理重验来源版本、MCP revision、环境 revision/运行状态与原生布局，复用环境操作锁和有界 `BEGIN IMMEDIATE` 写资格。只替换所选 provider 的平台集合；空 sourceIds 清除该集合，停用来源不生成原生连接项。删除来源不修改已接受快照，后续显式空选择或选择剩余来源才移除。名字始终使用稳定来源 ID，其他 MCP、provider、worker 与原生非 MCP 设置保留。
+
+GET `/v1/containers/{id}/mcp/native` 只读回读两个已安装 Agent，可用 `agent` 筛选。逐项展示原生来源、与接受快照一致/不同/缺失和不支持的格式；所有任意原生值均遮蔽，不把现场内容作为可编辑导出，编辑仍使用资源库及显式应用。只读快照仅接受普通投影文件，遇到 FIFO 等非普通文件立即返回未知，不等待持久化写者。成功文件写者在既有内存回执记录精确管理名字；接受意图或名字前缀不能证明所有权。读取到的手工同名项拒绝覆盖；非托管项只读、不采纳、不删除。回读不 Reload、不连接探测；连接始终未知，不能以文件相同证明实际采用。
 
 接受摘要通过普通 ConfigMap 的 `mcp-digest` 下发；敏感 JSON 通过 `/etc/platform-mcp/<digest>.json` 下发，启动与显式应用同时核对摘要。每次 Secret 发布同时保留新内容和此前已接受内容，DB 提交后才选择新摘要；CP 在 Secret 写入和 DB 提交之间退出时，旧接受版本仍可读取。来源 DB 同样只记录 Secret 摘要，不记录敏感值；每个 Secret 最多保留本次与此前接受的两个版本，不累积历史。`/run/platform-mcp` 是 memory emptyDir，Codex `config.toml` 和 OMP `mcp.json` 链接到此处生成的原生配置；PVC 上 `.platform-mcp-base.toml` / `.platform-mcp-base.json` 仅保留已去除平台 MCP 名字的其他设置，供丢失内存输出后恢复。缺快照或摘要不符失败关闭，不从当前来源补造。普通重启、替换和 release/wake 仅重建已接受配置，不自动重放 Reload；purge 删除实例 Secret，不删除共享来源 Secret。备份必须包含 DB 与对应集群 Secret；失去原登记时不从 Pod/Secret 推断接受事实。
 
@@ -221,15 +223,17 @@ Skills 与用户指令的正式提交共用实例资源操作锁，受理前最�
 
 ### 原生 Plugin/Hook（#353）
 
-控制台 `/plugins` 是与 worker 独立的平台来源/条目库，分 Codex / OMP tab；添加公共 GitHub Git 链接只读取 Git HEAD 公告及该 commit 下固定的原生 marketplace 清单文件，单次读取上限 1 MiB、总读取预算 45 秒，不下载整仓归档、不调用 GitHub REST 认证接口。按各 Agent 原生路径与清单语义发现插件，只保存必要元数据，不运行插件、安装依赖或连接 worker。平台库 HTTP 为 GET/POST `/v1/plugin-sources`、DELETE `/v1/plugin-sources/{sourceID}` 与 DELETE `/v1/plugin-sources/{sourceID}/plugins/{pluginName}`，删除带 revision 校验。发现 commit 仅为清单读取事实，不冒充 worker 已接受的安装版本；没有后台同步或第二份 worker 期望态。
+控制台 `/plugins` 将 Codex / OMP 放在同一资源库列表，Agent 是筛选和原生格式选择；同一页可选择指定 worker，环境详情复用原生清单与操作。添加公共 GitHub Git 链接只读取 Git HEAD 公告及该 commit 下固定的原生 marketplace 清单文件，单次读取上限 1 MiB、总读取预算 45 秒，不下载整仓归档、不调用 GitHub REST 认证接口。按各 Agent 原生路径与清单语义发现插件，不按同名合并或转换格式。平台库 HTTP 为 GET/POST `/v1/plugin-sources` 与 DELETE `/v1/plugin-sources/{sourceID}/plugins/{pluginName}`，删除带 revision 校验。库快照版本/commit 与 worker 实际安装版本分开展示；没有后台同步或第二份 worker 期望态。
 
-列表只展示适配当前 Agent 的 Plugin，来源仅为条目信息，不独立占行。同一仓库的多个 Plugin 分别应用、分别删除；删除最后一个条目时同时清理来源。没有兼容条目的导入会失败，不创建空来源，也不覆盖已有清单。既有空来源不再显示占位行，重新添加其仓库即可恢复发现的条目。
+来源仅为条目信息，不独立占行；同一仓库的多个 Plugin 分别安装、分别删除。删除仅使用 `DELETE /v1/plugin-sources/{sourceID}/plugins/{pluginName}?revision=...`，不提供整来源删除入口；删除最后一个条目时同时清理来源，已安装插件不变。没有兼容条目的导入会失败，不创建空来源，也不覆盖已有清单。既有空来源不显示占位行，重新添加其仓库可恢复发现的条目。
 
 来源首次创建使用新的不透明 ID；重复添加同一 Agent＋规范 URL（忽略仓库大小写与 `.git` 后缀）时原子更新原来源的完整清单、恢复已删除条目并递增 revision，保留 ID，不触发 worker 操作。迁移 25 的数据库唯一索引继续保证同一 Agent＋规范 URL 只有一个来源；并发重新导入共享同一身份并依次递增版本。旧 revision 的删除确认返回冲突；最后条目删除后重新添加会创建新 ID，旧来源或条目确认不能作用于新来源。
 
-条目“应用”才选择适配的运行中 worker 并确认，通过 POST `/v1/containers/{id}/plugins/{agent}/install` 解析已保存的来源与条目，在同一原生写锁内按需登记 marketplace、安装并保存普通状态。同名 marketplace 指向不同来源时拒绝，不覆盖。平台来源/条目删除不触发 worker 变更；worker 卸载单独显式执行。常驻环境详情保留概览 / Agents / 插件 / 诊断；插件 tab 的 MCP 卡片不变，新增 Plugin、Hook 卡片，不再选择 worker。首页 `/hooks` 入口退役。
+条目“应用”只安装当前选中的库条目及其所属 Agent，目标仅可选择运行中且包含该 Agent 的 worker；不提供另一 Agent 的开关或追加插件选择。应用结果与原生回读仅针对该条目，不自动重发未知写入。POST `/v1/containers/{id}/plugins/{agent}/install` 解析已保存来源与条目，在原生写锁内按需登记 marketplace、安装并保存普通状态。同名 marketplace 指向不同来源或已有相同安装 ID 时拒绝，不覆盖。刷新库快照不更新安装，库删除不卸载，卸载不删库。`/hooks` 入口仍退役；Hook 保留为原生 Plugin 附属内容。
 
-worker 清单使用 GET `/v1/containers/{id}/plugins/{agent}`；该路径的公开 POST 仅允许显式确认的卸载及 Hook 信任/启停，审阅使用 POST `/review`。`source-add`、`source-remove` 和裸 `install` 不再是公开操作；安装只能经已保存来源/条目的 `/install` 入口，内部 `plugins/apply` 安装请求也必须携带经验证的来源 URL、marketplace 名称及匹配的条目标识。固定 IPC 为 `plugins/list`、`plugins/apply`、`plugins/review`，不暴露任意命令或原生 RPC。附带 Skill/MCP/Hook 由原生发现和加载，不复制成平台独立资源。
+GET `/v1/containers/{id}/plugins/{agent}` 回读原生版本、来源和启用事实；没有可证明平台安装身份的回执，因此条目诚实标为 `origin:native`，不从资源库名称推断平台托管。公开 POST 的 `plugin-enable`、`plugin-disable`、OMP `update` 及 Codex `update-marketplace` 与 Hook 的 `enable` / `disable` 分开。插件操作使用精确安装 ID，市场更新使用精确原生市场名，Hook 操作使用 key/currentHash。Codex 插件开关经原生 `plugins[pluginId].enabled` 用户层 CAS；OMP 经原生 enable/disable CLI。OMP 显式更新先刷新对应原生市场，再 upgrade 精确 user-scope ID，保留启用状态；不依赖平台库快照。所有操作都回读原生结果后才报告成功。固定 IPC 仍为 `plugins/list`、`plugins/apply`、`plugins/review`，不暴露任意命令、路径或 RPC。
+
+Codex 0.166.0 显式更新使用 `plugin marketplace upgrade <name> --json`，必须携带一个原生已配置 Git 市场名，不允许省略名称升级全部市场，也不用 add/install 模拟。清单中的 `marketplace` 来自原生插件登记，市场 `configuredPlugins` 来自原生有效配置；确认界面列出所选市场及受影响的全部已配置插件，操作后回读实际版本和启用状态。平台不重写启用选择、不授予新内容 Hook 信任、不更新其他市场；原生升级错误或回读未确认仍为 unknown，不自动重放。刷新平台资源库与此操作独立。原生本地路径市场不提供 Git 升级。
 
 Codex 使用原生 marketplace/plugin CLI 和 app-server `hooks/list`、`config/read`、`config/batchWrite`；按原生 key/currentHash 审阅并在提交时重验。`enable` / `disable` 独立修改该 Hook 的原生 `enabled`，保留 `trusted_hash`；启用要求原生 `trusted`，受管理项不可写。信任只更新精确原生 hash，撤销只删除该 Hook 的 `trusted_hash`，保留其他状态；写入继续带用户层 `expectedVersion` 与 `reloadUserConfig`。查看和取消零写入，源码读取有界且 best-effort；原生排除的 `.venv`、缓存等运行产物不纳入平台新指纹。Hook 卡片按 Agent/完整 pluginId 聚合、按 key 去重，详情按原生事件和 displayOrder 展示各 handler。OMP 仅使用原生 `getAllPluginHookPaths` 与 Hook capability 发现声明或 conventional Hook 入口；普通 extension 不算 Hook，不 import 插件推测动态事件，注册/执行保持 `unknown`，不提供逐 Hook 信任或启停开关。安装与信任弹窗保留第三方代码、worker 用户权限和新会话边界。
 
@@ -237,7 +241,7 @@ Hook 开关显示只取原生 `enabled`；信任、受管理和操作进行中�
 
 普通状态：Codex registry/cache、用户配置和原生信任复用 `codex-home`；临时 MCP config 链接经既有 Secret 过滤投影保存普通基底。OMP 的 Plugin 和 marketplace 元数据复用 `omp-state`，`XDG_DATA_HOME=/run/omp-data` 仅将数据库、会话、附件、普通目录和 Plugin 逐项映射到角色卷；marketplace 原生原子写入临时副本，ACK 后保存角色卷。不整体持久化 `.omp`，不新增卷，不将模型、身份或平台 MCP Secret 写入普通基底。手工装在其他临时路径的依赖不承诺恢复；本地 Plugin 来源必须位于既有持久角色。凭据 URL、命令、flags 和嵌套 npm URL 不作为安装入口，私有 Git 沿用现有凭据边界。
 
-原生 ACK 与普通状态落盘分别确认：`completed` 表示两者成功；ACK 后保存失败为 `partial`，失联/超时不能证明结果则为 `unknown`。不要据此自动重放；先重新读取原生清单与信任状态。Plugin 与 MCP 共用 worker 写锁，客户端断连不会提前释放实际写者；CP 同时复用环境操作锁。新会话重新发现，现有会话不自动 Reload，不承诺即时采用。
+原生结果回读与普通状态落盘分别确认：`completed` 表示两者成功；回读确认后保存失败为 `partial`，失联/超时或无法回读为 `unknown`。不要据此自动重放；先重新读取原生清单与信任状态。Plugin 与 MCP 共用 worker 写锁，客户端断连不会提前释放实际写者；CP 同时复用环境操作锁。新会话重新发现，现有会话不自动 Reload，不承诺即时采用。
 
 定向隔离验证（不发布、不访问外网）：
 
@@ -246,7 +250,9 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c -o /tmp/plugins-http.test ./int
 python workers/resident/test/image-smoke.py <base-image> <codex-assets-image> <omp-assets-image> --plugins-only --http-test /tmp/plugins-http.test
 ```
 
-脚本创建并清理独立角色卷，以锁版原生程序、Paseo 和离线协议模型夹具验证原生来源登记与安装、同名来源冲突拒绝、真实新会话 Hook、Skill/helper 与 MCP 只读调用、ACK 后保存失败、断连互斥、审阅/撤销/过期 hash、非叠加、独立新容器恢复及卸载后不再执行。`--http-test` 额外验证实际鉴权 HTTP→已保存条目安装→TCP IPC→原生落盘、删除库来源后安装保留，以及 Hook 审阅/信任；公共 GitHub 元数据读取另验，离线脚本不取外网来源。它不证明真实 LLM 推理、Kubernetes PVC 替换或私有仓库认证，也不能以轻量 overlay 验证冒充完整生产镜像构建。
+脚本创建并清理独立角色卷，以锁版原生程序、Paseo 和离线协议模型夹具验证原生来源登记与安装、已有安装拒绝覆盖、真实新会话 Hook/Skill/MCP 采用、插件停用后不采用及重新启用、OMP 禁用状态更新、Codex 所选市场两个插件更新且保留启用选择/另一市场不变/新内容不自动信任、保存失败、断连互斥、审阅/撤销/过期 hash、独立新容器恢复及卸载后 Hook/Skill/MCP 不再采用。模型夹具遵循原生发现：Codex 按 Skill roots 表展开短路径，OMP 通过 `read` 读取已公布的 `skill://plugin-skill`；不从安装清单强制读取缓存文件。采用证据断言真实工具返回内容，共享与插件 MCP 工具分别命名，避免将共享工具调用误判为插件采用。`--http-test` 额外验证实际鉴权 HTTP→已保存条目安装→TCP IPC→原生落盘、删除最后一个库条目后安装保留，以及 Hook 审阅/信任；公共 GitHub 元数据读取另验。上述新增路径未执行前不得宣称原生采用已通过；它不证明真实 LLM 推理、Kubernetes PVC 替换或私有仓库认证。
+
+Codex 普通配置持久化保留可供原生命令增量编辑的 TOML 表；新增市场或插件不得覆盖已有项，更新不得重置停用选择。
 
 
 

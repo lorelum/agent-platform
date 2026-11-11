@@ -64,20 +64,6 @@ func (s *Store) SavePluginSource(ctx context.Context, item plugins.LibrarySource
 	}
 	return saved, nil
 }
-func (s *Store) DeletePluginSource(ctx context.Context, id string, revision int64) error {
-	result, err := s.db.ExecContext(ctx, `DELETE FROM plugin_sources WHERE id=? AND revision=?`, id, revision)
-	if err != nil {
-		return err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return apperr.ErrConflict
-	}
-	return nil
-}
 func (s *Store) DeletePluginEntry(ctx context.Context, id, name string, revision int64) error {
 	item, err := s.GetPluginSource(ctx, id)
 	if err != nil {
@@ -97,16 +83,18 @@ func (s *Store) DeletePluginEntry(ctx context.Context, id, name string, revision
 		return apperr.ErrNotFound
 	}
 	item.Plugins = append(item.Plugins[:index], item.Plugins[index+1:]...)
+	var result sql.Result
 	if len(item.Plugins) == 0 {
-		return s.DeletePluginSource(ctx, id, revision)
+		result, err = s.db.ExecContext(ctx, `DELETE FROM plugin_sources WHERE id=? AND revision=?`, id, revision)
+	} else {
+		item.Revision++
+		item.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		raw, marshalErr := json.Marshal(item)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		result, err = s.db.ExecContext(ctx, `UPDATE plugin_sources SET revision=?,document=? WHERE id=? AND revision=?`, item.Revision, string(raw), id, revision)
 	}
-	item.Revision++
-	item.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	raw, err := json.Marshal(item)
-	if err != nil {
-		return err
-	}
-	result, err := s.db.ExecContext(ctx, `UPDATE plugin_sources SET revision=?,document=? WHERE id=? AND revision=?`, item.Revision, string(raw), id, revision)
 	if err != nil {
 		return err
 	}

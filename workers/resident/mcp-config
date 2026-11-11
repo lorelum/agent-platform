@@ -59,7 +59,21 @@ def toml_value(value):
 
 
 def toml_document(value):
-    return ''.join(json.dumps(key) + ' = ' + toml_value(item) + '\n' for key, item in value.items())
+    # Codex edits regular tables incrementally; inline maps lose sibling entries.
+    document = []
+
+    def emit_table(table, path):
+        if path:
+            document.append('[' + '.'.join(json.dumps(key, ensure_ascii=False) for key in path) + ']\n')
+        for key, item in table.items():
+            if not isinstance(item, dict):
+                document.append(json.dumps(key, ensure_ascii=False) + ' = ' + toml_value(item) + '\n')
+        for key, item in table.items():
+            if isinstance(item, dict):
+                emit_table(item, path + [key])
+
+    emit_table(value, [])
+    return ''.join(document)
 
 
 def native(source, agent):
@@ -77,9 +91,90 @@ def native(source, agent):
     return config
 
 
+def receipt_state():
+    path = ROOT / 'receipt.json'
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def read_agent(agent):
+    if agent == 'codex':
+        path = HOME / '.codex/config.toml'
+        return tomllib.loads(path.read_text(encoding='utf8')) if path.exists() else {}, 'mcp_servers'
+    path = HOME / '.omp/agent/mcp.json'
+    return json.loads(path.read_text(encoding='utf8')) if path.exists() else {}, 'mcpServers'
+
+
+def accepted_snapshot():
+    digest = DESCRIPTOR.read_text().strip() if DESCRIPTOR.exists() else ''
+    if not digest:
+        return '', {'agents': {}, 'owned': {}}
+    if len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+        raise ValueError('accepted-projection-unconfirmed')
+    path = INPUT / f'{digest}.json'
+    if not path.is_file():
+        raise ValueError('accepted-projection-unconfirmed')
+    content = path.read_bytes()
+    if len(content) > 262144 or hashlib.sha256(content).hexdigest() != digest or DESCRIPTOR.read_text().strip() != digest:
+        raise ValueError('accepted-projection-unconfirmed')
+    return digest, json.loads(content)
+
+
+def inspect_agents(agents):
+    result = {}
+    try:
+        digest, snapshot = accepted_snapshot()
+        managed = receipt_state().get('managed', {})
+    except Exception:
+        return {agent: {'status': 'unknown', 'entries': [], 'connection': 'unknown'} for agent in agents}
+    for agent in agents:
+        try:
+            config, key = read_agent(agent)
+            servers = config.get(key, {})
+            if not isinstance(servers, dict):
+                raise ValueError('unsupported-native-layout')
+            expected = {entry['id']: native(entry, agent) for entry in snapshot.get('agents', {}).get(agent, []) if entry['enabled']}
+            owned = set(managed.get(agent, []))
+            entries = []
+            for name in sorted(set(servers) | set(expected)):
+                value = servers.get(name)
+                platform = name in owned
+                state = 'missing' if name not in servers else ('current' if name in expected and platform and value == expected[name] else 'different')
+                entry = {'name': name, 'source': 'platform' if platform else 'native', 'state': state, 'supported': False}
+                if isinstance(value, dict):
+                    http = isinstance(value.get('url'), str)
+                    stdio = isinstance(value.get('command'), str) and not http
+                    entry['supported'] = http or stdio
+                    if http or stdio:
+                        # Native strings can embed credentials outside dedicated maps.
+                        # Expose structure only; editing remains the accepted-source API.
+                        safe = {'transport': 'http' if http else 'stdio'}
+                        for field in ('command', 'cwd', 'url'):
+                            if field in value:
+                                safe[field] = '********'
+                        if isinstance(value.get('args'), list):
+                            safe['args'] = ['********' for _ in value['args']]
+                        for field, output in (('env', 'env'), ('http_headers' if agent == 'codex' else 'headers', 'headers')):
+                            if isinstance(value.get(field), dict):
+                                safe[output] = {key: '********' for key in value[field]}
+                        entry['config'] = safe
+                entries.append(entry)
+            result[agent] = {'status': 'current', 'entries': entries, 'connection': 'unknown', 'acceptedDigest': digest}
+        except Exception:
+            result[agent] = {'status': 'unknown', 'entries': [], 'connection': 'unknown'}
+    return result
+
+
 def apply_agent(snapshot, agent):
     owned = snapshot.get('owned', {}).get(agent, [])
     entries = snapshot.get('agents', {}).get(agent, [])
+    previous = receipt_state()
+    managed = previous.get('managed', {}).get(agent, [])
+    current, key = read_agent(agent)
+    existing = current.get(key, {})
+    # Acceptance records intent, not ownership of an existing native entry.
+    # Only successfully written exact names in the volatile receipt are owned.
+    if any(name in existing and name not in managed for name in owned):
+        raise ValueError('manual-native-name-collision')
     if agent == 'codex':
         path = HOME / '.codex/config.toml'
         base = HOME / '.codex/.platform-mcp-base.toml'
@@ -122,6 +217,8 @@ def apply_agent(snapshot, agent):
         temporary.symlink_to(ROOT / 'omp.json')
         os.replace(temporary, path)
         sync_directory(path.parent)
+    previous.setdefault('managed', {})[agent] = [source['id'] for source in entries if source['enabled']]
+    atomic(ROOT / 'receipt.json', json.dumps(previous))
 
 
 def ready(agents):
@@ -178,7 +275,7 @@ def main():
         agents = sys.argv[2:]
         receipt = ROOT / 'receipt.json'
         result = json.loads(receipt.read_text()) if receipt.exists() else {}
-        print(json.dumps(dict(result, ready=ready(agents))))
+        print(json.dumps(dict(result, ready=ready(agents), agents=inspect_agents(agents))))
         return
     if mode == '--startup':
         digest = DESCRIPTOR.read_text().strip() if DESCRIPTOR.exists() else ''
@@ -202,6 +299,7 @@ def main():
             result['delivery'][agent] = 'succeeded'
         except Exception:
             result['delivery'][agent] = 'failed'
+    result['managed'] = receipt_state().get('managed', {})
     atomic(ROOT / 'receipt.json', json.dumps(result))
     if mode == '--startup' and any(value != 'succeeded' for value in result['delivery'].values()):
         raise ValueError('startup-delivery-failed')

@@ -5,6 +5,8 @@ import type { Schemas } from '../../api/client';
 import { authedFetch, readJson } from '../../api/client';
 import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, ToggleSwitch, useEditorDismiss } from '../../shared/ui';
 import { listMCPSources } from './mcp-api';
+import { listAllContainers } from '../environments/api';
+import { MCPPanel } from './MCPPanel';
 import './config-pages.css';
 
 type Source = Schemas['MCPSource'];
@@ -36,6 +38,9 @@ function Values({ label, value, onChange }: { label: string; value: Pair[]; onCh
 
 export default function MCP() {
   const sources = useQuery({ queryKey: ['mcp-sources'], queryFn: listMCPSources });
+  const environments = useQuery({ queryKey: ['containers', 'native-plugin-targets'], queryFn: listAllContainers });
+  const [worker, setWorker] = useState('');
+  const target = environments.data?.find((item) => item.id === worker);
   const [keyword, setKeyword] = useState('');
   const [editing, setEditing] = useState<Source | null>(null);
   const [env, setEnv] = useState<Pair[]>([]);
@@ -118,13 +123,15 @@ export default function MCP() {
     <div className="page">
       <div className="page-head">
         <h2>MCP</h2>
-        {items.length > 0 || !sources.isSuccess ? (
+        {!worker && items.length > 0 ? (
           <button type="button" className="btn btn-primary" onClick={create}>
             <Icon name="plus" size={15} /> 新建 MCP
           </button>
         ) : null}
       </div>
       <div className="toolbar">
+        <SelectMenu ariaLabel="MCP 环境" value={worker} disabled={busy} searchable options={[{ value: '', label: '资源库' }, ...(environments.data ?? []).map((item) => ({ value: item.id, label: item.name }))]} onChange={setWorker} />
+        {!worker ? <>
         <label className="search-field">
           <Icon name="search" size={15} />
           <input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="搜索名称或 ID" aria-label="搜索 MCP" />
@@ -132,13 +139,17 @@ export default function MCP() {
         <button type="button" className="btn btn-ghost btn-icon-only btn-refresh" aria-label="刷新 MCP" title="刷新 MCP" disabled={sources.isFetching} onClick={() => void sources.refetch()}>
           <Icon name="refresh" size={14} className={sources.isFetching ? 'spin' : undefined} />
         </button>
+        </> : null}
       </div>
+      <ErrorBanner error={environments.error} />
+      {target ? <MCPPanel key={target.id} id={target.id} running={target.status === 'running'} agents={target.agents ?? []} /> : !worker ? <>
       <ErrorBanner error={sources.error} />
       {sources.isPending ? (
         <Loading />
       ) : sources.isError && !sources.data ? null : visible.length === 0 ? (
         <EmptyState icon={items.length === 0 ? 'mcp' : 'search'}>
           <strong>{items.length === 0 ? '暂无 MCP' : '没有匹配的 MCP'}</strong>
+          {items.length === 0 ? <p>集中管理 MCP 连接配置，按需应用到环境。</p> : null}
           {items.length === 0 ? (
             <button type="button" className="btn btn-primary" onClick={create}><Icon name="plus" size={15} /> 新建 MCP</button>
           ) : (
@@ -174,6 +185,7 @@ export default function MCP() {
         </div>
       )}
       {visible.length > 0 ? <p className="list-summary">本页 {visible.length} 个 MCP{needle ? ` · 共 ${items.length} 个` : ''}</p> : null}
+      </> : null}
       {editing ? (
         <Dialog title={editing.id ? '编辑 MCP' : '新建 MCP'} onDismiss={dismiss} dismissDisabled={busy} wide>
           {protection}
@@ -231,7 +243,7 @@ export default function MCP() {
       {deleting ? (
         <Dialog title="删除 MCP" onDismiss={() => setDeleting(null)} dismissDisabled={busy}>
           <div className="stack">
-            <p>删除「{deleting.name}」？</p>
+            <div className="field-grid"><span className="resource-name">{deleting.name}</span><span className="badge">资源库</span></div>
             <ErrorBanner error={error} />
             <div className="dialog-actions">
               <button type="button" className="btn" disabled={busy} onClick={() => setDeleting(null)}>取消</button>

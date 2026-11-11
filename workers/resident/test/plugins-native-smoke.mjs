@@ -17,22 +17,28 @@ assert.match(execFileSync('codex', ['--version'], { encoding: 'utf8' }), /0\.166
 assert.equal(execFileSync('omp', ['--version'], { encoding: 'utf8' }).trim(), 'omp/18.16.0');
 assert.equal(execFileSync('bun', ['--version'], { encoding: 'utf8' }).trim(), '1.4.4');
 const requests = [];
-const skillPaths = {};
 const modelServer = createServer(async (req, res) => {
   let raw = ''; for await (const chunk of req) raw += chunk;
   const body = JSON.parse(raw); requests.push(body);
   const codex = req.url.includes('/responses');
   const messages = codex ? body.input : body.messages;
   const namespace = codex ? body.tools?.find(t => t.type === 'namespace' && t.name === 'mcp__plugin') : undefined;
-  const ompTool = !codex ? JSON.stringify(messages).match(/xd:\/\/(mcp__probe_plugin_plugin_probe)\b/)?.[1] : undefined;
+  const prompt = JSON.stringify(messages);
+  const ompTool = !codex ? prompt.match(/xd:\/\/(mcp__probe_plugin_plugin_probe)\b/)?.[1] : undefined;
   const outputs = messages.filter(m => codex ? m.type === 'function_call_output' : m.role === 'tool');
   const output = outputs.find(m => (codex ? m.call_id : m.tool_call_id) === 'call_probe');
   const readOutput = outputs.find(m => (codex ? m.call_id : m.tool_call_id) === 'call_read');
+  const skillOutput = outputs.find(m => (codex ? m.call_id : m.tool_call_id) === 'call_skill');
+  const readingOmpSkill = !codex && !skillOutput && /- plugin-skill:/.test(prompt);
   const mcpTool = namespace?.tools.find(t => t.name === 'plugin_probe') ?? body.tools?.find(t => /plugin_probe/.test(codex ? t.name : t.function?.name)) ?? (ompTool ? body.tools?.find(t => t.function?.name === 'write') : undefined);
   const reading = !readOutput && (!mcpTool || output);
-  const tool = reading ? body.tools?.find(t => codex ? t.name === 'exec_command' : t.function?.name === 'bash') : mcpTool;
-  const command = `cat ${skillPaths[codex ? 'codex' : 'omp'] || ''} /root/.agents/skills/existing/references/helper.txt`;
-  const callId = reading ? 'call_read' : 'call_probe';
+  const tool = reading ? body.tools?.find(t => codex ? t.name === 'exec_command' : t.function?.name === (readingOmpSkill ? 'read' : 'bash')) : mcpTool;
+  const skillReference = prompt.match(/(?:r\d+\/|\/)[A-Za-z0-9_./@-]+\/skills\/plugin-skill\/SKILL\.md/)?.[0];
+  const rootName = skillReference?.match(/^(r\d+)\//)?.[1];
+  const skillRoot = rootName ? prompt.match(new RegExp('`' + rootName + '` = `([^`]+)`'))?.[1] : undefined;
+  const skillPath = rootName ? skillRoot && skillRoot + '/' + skillReference.slice(rootName.length + 1) : skillReference;
+  const command = `cat ${skillPath ?? ''} /root/.agents/skills/existing/references/helper.txt`;
+  const callId = reading ? readingOmpSkill ? 'call_skill' : 'call_read' : 'call_probe';
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   if (codex) {
     const call = tool && (reading ? !readOutput : !output);
@@ -41,13 +47,13 @@ const modelServer = createServer(async (req, res) => {
     let sequence_number = 0;
     const event = (type, value) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: sequence_number++, ...value })}\n\n`);
     event('response.created', { response }); event('response.output_item.added', { output_index: 0, item: call ? { ...item, arguments: '', status: 'in_progress' } : { ...item, content: [], status: 'in_progress' } });
-    if (call) { event('response.function_call_arguments.delta', { item_id: item.id, output_index: 0, delta: '{}' }); event('response.function_call_arguments.done', { item_id: item.id, output_index: 0, arguments: '{}' }); }
+    if (call) { event('response.function_call_arguments.delta', { item_id: item.id, output_index: 0, delta: item.arguments }); event('response.function_call_arguments.done', { item_id: item.id, output_index: 0, arguments: item.arguments }); }
     else { event('response.content_part.added', { item_id: item.id, output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } }); event('response.output_text.delta', { item_id: item.id, output_index: 0, content_index: 0, delta: 'PLUGIN_NATIVE_OK' }); event('response.output_text.done', { item_id: item.id, output_index: 0, content_index: 0, text: 'PLUGIN_NATIVE_OK' }); event('response.content_part.done', { item_id: item.id, output_index: 0, content_index: 0, part: item.content[0] }); }
     event('response.output_item.done', { output_index: 0, item }); event('response.completed', { response: { ...response, status: 'completed', output: [item], usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } }); res.end();
   } else {
     const chunk = (delta, finish_reason = null) => res.write(`data: ${JSON.stringify({ id: 'plugin353', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
     chunk({ role: 'assistant' });
-    if (tool && (reading ? !readOutput : !output)) chunk({ tool_calls: [{ index: 0, id: callId, type: 'function', function: { name: tool.function.name, arguments: reading ? JSON.stringify({ command }) : tool.function.name === 'write' ? JSON.stringify({ path: `xd://${ompTool}`, content: '{}' }) : '{}' } }] }, 'tool_calls');
+    if (tool && (reading ? !readOutput : !output)) chunk({ tool_calls: [{ index: 0, id: callId, type: 'function', function: { name: tool.function.name, arguments: reading ? JSON.stringify(readingOmpSkill ? { path: 'skill://plugin-skill' } : { command }) : tool.function.name === 'write' ? JSON.stringify({ path: `xd://${ompTool}`, content: '{}' }) : '{}' } }] }, 'tool_calls');
     else chunk({ content: 'PLUGIN_NATIVE_OK' }, 'stop');
     res.end('data: [DONE]\n\n');
   }
@@ -63,7 +69,7 @@ await loadOrCreateDaemonKeyPair('/root/.paseo');
 process.env.HOME = '/root'; process.env.PASEO_HOME = '/root/.paseo'; process.env.PASEO_PASSWORD = randomBytes(24).toString('hex'); process.env.IPC_TOKEN_FILE = '/tmp/plugin-ipc-token'; process.env.XDG_DATA_HOME = '/run/omp-data';
 await write(process.env.IPC_TOKEN_FILE, randomBytes(24).toString('hex'));
 const sentinel = randomBytes(24).toString('hex');
-const snapshot = { owned: { codex: ['existing'], omp: ['existing'] }, agents: { codex: [{ id: 'existing', enabled: true, transport: 'stdio', command: 'node', args: ['/workspace/mcp.cjs'], env: { SYNTHETIC: sentinel } }], omp: [{ id: 'existing', enabled: true, transport: 'stdio', command: 'node', args: ['/workspace/mcp.cjs'], env: { SYNTHETIC: sentinel } }] } };
+const snapshot = { owned: { codex: ['existing'], omp: ['existing'] }, agents: { codex: [{ id: 'existing', enabled: true, transport: 'stdio', command: 'node', args: ['/workspace/mcp.cjs', 'shared'], env: { SYNTHETIC: sentinel } }], omp: [{ id: 'existing', enabled: true, transport: 'stdio', command: 'node', args: ['/workspace/mcp.cjs', 'shared'], env: { SYNTHETIC: sentinel } }] } };
 const encoded = JSON.stringify(snapshot), digest = createHash('sha256').update(encoded).digest('hex');
 await write(`/etc/platform-mcp/${digest}.json`, encoded); await write('/etc/codex-config/mcp-digest', digest);
 // Native Git transport only: canonical public-shaped fixture URLs resolve to
@@ -71,6 +77,7 @@ await write(`/etc/platform-mcp/${digest}.json`, encoded); await write('/etc/code
 for (const a of ['codex', 'omp']) for (const suffix of ['', '.git']) {
   execFileSync('/usr/bin/git', ['config', '--global', '--add', `url.file:///workspace/${a}-market.insteadOf`, `https://github.com/ap353-fixture/${a}-market${suffix}`]);
 }
+for (const suffix of ['', '.git']) execFileSync('/usr/bin/git', ['config', '--global', '--add', 'url.file:///workspace/codex-other-market.insteadOf', 'https://github.com/ap379-fixture/codex-other-market' + suffix]);
 const owner = spawn('/usr/local/bin/resident-start', [], { env: process.env, stdio: ['ignore', 'ignore', 'pipe'] });
 let diagnostics = ''; owner.stderr.on('data', c => diagnostics += c);
 let client;
@@ -89,15 +96,15 @@ async function apply(agent, action, target, extra = {}) {
 async function marker(agent) { try { return (await readFile(`/workspace/${agent}-events`, 'utf8')).trim().split('\n').filter(Boolean).length; } catch { return 0; } }
 async function turn(agent) {
   const before = await marker(agent), requestCount = requests.length;
-  const state = await rpc('plugins/list', { agent });
-  skillPaths[agent] = state.plugins[0] ? state.plugins[0].path + '/skills/plugin-skill/SKILL.md' : '';
   const traceBefore = agent === 'omp' ? (await readFile('/workspace/omp-registration-events', 'utf8').catch(() => '')).split('\n').filter(Boolean).length : 0;
   const session = await client.createAgent({ provider: agent, cwd: '/workspace', model: agent === 'codex' ? 'plugin353' : 'offline/plugin353', modeId: agent === 'codex' ? 'full-access' : 'full' }); ids.push(session.id);
   await client.sendMessage(session.id, 'Return PLUGIN_NATIVE_OK. Use plugin_probe when available.');
   const result = await client.waitForFinish(session.id, 60_000); assert.equal(result.status, 'idle', JSON.stringify(result));
   assert.ok(requests.length > requestCount, 'real native model request missing');
   const registrations = agent === 'omp' ? (await readFile('/workspace/omp-registration-events', 'utf8').catch(() => '')).split('\n').filter(Boolean).slice(traceBefore).map(line => JSON.parse(line)) : [];
-  return { executions: await marker(agent) - before, requests: requests.slice(requestCount), registrations };
+  const observed = requests.slice(requestCount);
+  const outputs = observed.flatMap(body => agent === 'codex' ? body.input.filter(m => m.type === 'function_call_output').map(m => m.output) : body.messages.filter(m => m.role === 'tool').map(m => m.content));
+  return { executions: await marker(agent) - before, requests: observed, outputs, registrations };
 }
 try {
   for (let i = 0; i < 100; i++) { try { await rpc('ping', {}); client = await connectLocalPaseo(); break; } catch { await delay(300); } }
@@ -105,7 +112,7 @@ try {
   if (!restoring) {
     const rejected = await rpc('plugins/apply', { agent: 'omp', action: 'install', target: 'probe@omp353', confirmed: true });
     assert.equal(rejected.status, 'failed'); assert.equal(rejected.reason, 'invalid-native-plugin-selector');
-    await write('/workspace/mcp.cjs', `const readline=require('node:readline'),fs=require('node:fs');readline.createInterface({input:process.stdin}).on('line',l=>{const m=JSON.parse(l);if(m.id===undefined)return;let result=m.method==='initialize'?{protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'plugin-probe',version:'1'}}:m.method==='tools/list'?{tools:[{name:'plugin_probe',description:'Read-only native fixture',inputSchema:{type:'object',properties:{}}}]}:m.method==='tools/call'?{content:[{type:'text',text:'PLUGIN_MCP_CALLED'}]}:{};if(m.method==='tools/call')fs.appendFileSync('/workspace/mcp-calls',m.params.name+'\\n');console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result}));});`);
+    await write('/workspace/mcp.cjs', `const readline=require('node:readline'),fs=require('node:fs'),shared=process.argv[2]==='shared';readline.createInterface({input:process.stdin}).on('line',l=>{const m=JSON.parse(l);if(m.id===undefined)return;let result=m.method==='initialize'?{protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'plugin-probe',version:'1'}}:m.method==='tools/list'?{tools:[{name:shared?'shared_probe':'plugin_probe',description:'Read-only native fixture',inputSchema:{type:'object',properties:{}}}]}:m.method==='tools/call'?{content:[{type:'text',text:shared?'SHARED_MCP_CALLED':'PLUGIN_MCP_CALLED'}]}:{};if(m.method==='tools/call')fs.appendFileSync('/workspace/mcp-calls',m.params.name+'\\n');console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result}));});`);
     await write('/var/lib/worker-content/skills/existing/SKILL.md', '---\nname: existing\ndescription: Preserved shared skill\n---\nShared helper retained.\n');
     await write('/var/lib/worker-content/skills/existing/references/helper.txt', 'SHARED_HELPER_PRESERVED');
     for (const a of ['codex', 'omp']) {
@@ -115,7 +122,8 @@ try {
       if (a === 'codex') {
         await write(p + '/.codex-plugin/plugin.json', { name: 'probe', version: '1.0.0', skills: './skills/', hooks: './hooks/hooks.json', mcpServers: './.mcp.json' });
         await write(p + '/hooks/hooks.json', { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo CODEX_PLUGIN >> /workspace/codex-events' }] }] } });
-        await write(root + '/.agents/plugins/marketplace.json', { name: 'codex353', plugins: [{ name: 'probe', source: { source: 'local', path: './plugins/probe' }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' }] });
+        await write(root + '/plugins/peer/.codex-plugin/plugin.json', { name: 'peer', version: '1.0.0' });
+        await write(root + '/.agents/plugins/marketplace.json', { name: 'codex353', plugins: ['probe', 'peer'].map(name => ({ name, source: { source: 'local', path: './plugins/' + name }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' })) });
       } else {
         await write(p + '/package.json', { name: 'omp353-probe', version: '1.0.0', type: 'module', omp: { extensions: ['./index.ts'], hooks: ['./index.ts'] } });
         await write(p + '/index.ts', `import {appendFileSync} from 'node:fs';export default api=>{appendFileSync('/workspace/omp-registration-events',JSON.stringify({kind:'factory',pid:process.pid})+'\\n');api.on('session_start',event=>{appendFileSync('/workspace/omp-events','OMP_PLUGIN\\n');appendFileSync('/workspace/omp-registration-events',JSON.stringify({kind:'session_start',pid:process.pid,event})+'\\n')})}`);
@@ -202,17 +210,83 @@ try {
     } else assert.equal(evidence.executions, 1, `${a} hook executed wrong count`);
     assert.match(JSON.stringify(evidence.requests), /plugin-skill|marker353|PLUGIN_SKILL_ADOPTED/, `${a} plugin skill missing`);
     assert.match(JSON.stringify(evidence.requests), /plugin_probe/, `${a} plugin MCP not discovered`);
-    assert.match(JSON.stringify(evidence.requests), /SHARED_HELPER_PRESERVED/, `${a} real shared Skill helper read missing`);
-    assert.match(JSON.stringify(evidence.requests), /PLUGIN_SKILL_ADOPTED/, `${a} real plugin Skill read missing`);
-    assert.match(JSON.stringify(evidence.requests), /PLUGIN_MCP_CALLED/, `${a} real read-only MCP result missing`);
+    assert.match(JSON.stringify(evidence.outputs), /SHARED_HELPER_PRESERVED/, `${a} real shared Skill helper read missing`);
+    assert.match(JSON.stringify(evidence.outputs), /PLUGIN_SKILL_ADOPTED/, `${a} real plugin Skill read missing`);
+    assert.match(JSON.stringify(evidence.outputs), /PLUGIN_MCP_CALLED/, `${a} real read-only plugin MCP result missing`);
     assert.equal(await readFile('/var/lib/worker-content/skills/existing/references/helper.txt', 'utf8'), 'SHARED_HELPER_PRESERVED');
+  }
+  for (const a of ['codex', 'omp']) {
+    const id = `probe@${a}353`;
+    await apply(a, 'plugin-disable', id);
+    assert.equal((await rpc('plugins/list', { agent: a })).plugins.find(p => p.id === id).enabled, false);
+    const disabled = await turn(a);
+    assert.equal(disabled.executions, 0, `${a} disabled plugin executed`);
+    assert.doesNotMatch(JSON.stringify(disabled.outputs), /PLUGIN_SKILL_ADOPTED|PLUGIN_MCP_CALLED/, `${a} disabled plugin Skill/MCP adopted`);
+    assert.match(JSON.stringify(disabled.outputs), /SHARED_HELPER_PRESERVED/, `${a} disabled plugin removed shared Skill access`);
+    if (a === 'omp' && !restoring) {
+      const root = '/workspace/omp-market', path = root + '/plugins/probe/package.json';
+      await write(path, { ...JSON.parse(await readFile(path, 'utf8')), version: '1.1.0' });
+      execFileSync('/usr/bin/git', ['-C', root, 'add', '.']);
+      execFileSync('/usr/bin/git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Explicit plugin update']);
+      await apply(a, 'update', id);
+      const updated = (await rpc('plugins/list', { agent: a })).plugins.find(p => p.id === id);
+      assert.equal(updated.version, '1.1.0'); assert.equal(updated.enabled, false);
+      const afterUpdate = await turn(a);
+      assert.equal(afterUpdate.executions, 0, 'update re-enabled disabled OMP plugin');
+      assert.doesNotMatch(JSON.stringify(afterUpdate.outputs), /PLUGIN_SKILL_ADOPTED|PLUGIN_MCP_CALLED/, 'update re-adopted disabled OMP Skill/MCP');
+    } else if (a === 'codex' && !restoring) {
+      await apply(a, 'install', 'peer@codex353', { marketplace: 'https://github.com/ap353-fixture/codex-market', marketplaceName: 'codex353' });
+      const other = '/workspace/codex-other-market';
+      await write(other + '/.agents/plugins/marketplace.json', { name: 'other379', plugins: [{ name: 'other', source: { source: 'local', path: './plugins/other' }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' }] });
+      await write(other + '/plugins/other/.codex-plugin/plugin.json', { name: 'other', version: '1.0.0' });
+      execFileSync('/usr/bin/git', ['-C', other, 'init', '--quiet']);
+      execFileSync('/usr/bin/git', ['-C', other, 'add', '.']);
+      execFileSync('/usr/bin/git', ['-C', other, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Independent native market']);
+      await apply(a, 'install', 'other@other379', { marketplace: 'https://github.com/ap379-fixture/codex-other-market', marketplaceName: 'other379' });
+      const rejected = await rpc('plugins/apply', { agent: a, action: 'update-marketplace', target: 'not-configured', confirmed: true });
+      assert.equal(rejected.status, 'failed'); assert.equal(rejected.reason, 'native-marketplace-not-configured');
+      const beforeUpdate = await rpc('plugins/list', { agent: a });
+      assert.deepEqual(beforeUpdate.sources.find(s => s.name === 'codex353')?.configuredPlugins?.toSorted(), ['peer@codex353', 'probe@codex353'], JSON.stringify(beforeUpdate));
+      for (const name of ['probe', 'peer']) {
+        const path = `/workspace/codex-market/plugins/${name}/.codex-plugin/plugin.json`;
+        await write(path, { ...JSON.parse(await readFile(path, 'utf8')), version: '1.1.0' });
+      }
+      await write('/workspace/codex-market/plugins/probe/hooks/hooks.json', { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo CODEX_PLUGIN >> /workspace/codex-events # version 1.1' }] }] } });
+      await write(other + '/plugins/other/.codex-plugin/plugin.json', { name: 'other', version: '2.0.0' });
+      for (const root of ['/workspace/codex-market', other]) {
+        execFileSync('/usr/bin/git', ['-C', root, 'add', '.']);
+        execFileSync('/usr/bin/git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Explicit market update candidate']);
+      }
+      await apply(a, 'update-marketplace', 'codex353');
+      const updated = (await rpc('plugins/list', { agent: a })).plugins;
+      assert.equal(updated.find(p => p.id === id).version, '1.1.0'); assert.equal(updated.find(p => p.id === id).enabled, false);
+      assert.equal(updated.find(p => p.id === 'peer@codex353').version, '1.1.0'); assert.equal(updated.find(p => p.id === 'peer@codex353').enabled, true);
+      assert.equal(updated.find(p => p.id === 'other@other379').version, '1.0.0');
+      const afterUpdate = await turn(a);
+      assert.equal(afterUpdate.executions, 0, 'market update re-enabled disabled Codex plugin');
+      assert.doesNotMatch(JSON.stringify(afterUpdate.outputs), /PLUGIN_SKILL_ADOPTED|PLUGIN_MCP_CALLED/, 'market update re-adopted disabled Codex Skill/MCP');
+      console.log('PASS selected Codex market updates both configured plugins, preserves enabled choices and leaves another market unchanged');
+    }
+    await apply(a, 'plugin-enable', id);
+    assert.equal((await rpc('plugins/list', { agent: a })).plugins.find(p => p.id === id).enabled, true);
+    if (a === 'codex' && !restoring) {
+      const hook = (await rpc('plugins/list', { agent: a })).hooks.find(h => h.pluginId === id);
+      assert.notEqual(hook.trustStatus, 'trusted', 'market update trusted changed content');
+      const review = await rpc('plugins/review', { agent: a, key: hook.key, currentHash: hook.currentHash });
+      assert.equal(review.contentComplete, true);
+      await apply(a, 'trust', undefined, { key: hook.key, currentHash: hook.currentHash });
+    }
+    const enabled = await turn(a);
+    assert.ok(enabled.executions > 0, `${a} re-enabled plugin not adopted`);
+    assert.match(JSON.stringify(enabled.outputs), /PLUGIN_SKILL_ADOPTED/, `${a} re-enabled plugin Skill missing`);
+    assert.match(JSON.stringify(enabled.outputs), /PLUGIN_MCP_CALLED/, `${a} re-enabled plugin MCP missing`);
   }
   assert.ok(!(await readFile('/root/.codex/.platform-mcp-base.toml', 'utf8')).includes(sentinel), 'Secret escaped into ordinary base');
   assert.equal(await realpath('/run/omp-data/omp/agent.db'), '/var/lib/omp-state/db/agent.db');
   assert.equal(await realpath('/run/omp-data/omp/sessions'), '/var/lib/omp-state/sessions');
   console.log('PASS real Codex/OMP/Paseo new-session Hook, plugin Skill/MCP adoption, preserved shared helper and Secret-filtered base');
   if (restoring) {
-    const installed = await rpc('plugins/list', { agent: 'codex' }), hook = installed.hooks[0], plugin = installed.plugins[0];
+    const installed = await rpc('plugins/list', { agent: 'codex' }), hook = installed.hooks.find(h => h.pluginId === 'probe@codex353'), plugin = installed.plugins.find(p => p.id === 'probe@codex353');
     await write(plugin.path + '/.venv/ignored.py', 'DEPENDENCY_CHANGED');
     assert.equal((await rpc('plugins/list', { agent: 'codex' })).hooks[0].currentHash, hook.currentHash, 'native excluded dependency acquired a platform fingerprint');
     const manifestPath = plugin.path + '/.codex-plugin/plugin.json', original = await readFile(manifestPath, 'utf8');
@@ -223,15 +297,18 @@ try {
     assert.equal(stale.status, 'failed'); assert.equal(stale.reason, 'native-hook-review-stale');
     assert.equal((await turn('codex')).executions, 0);
     await write(manifestPath, original);
-    await apply('codex', 'install', 'probe@codex353', { marketplace: 'https://github.com/ap353-fixture/codex-market', marketplaceName: 'codex353' });
-    assert.equal((await turn('codex')).executions, 1, 'repeated native install stacked platform hooks');
-    console.log('PASS native source change invalidates trust, excluded dependency does not; stale approval rejected and repeat install does not stack hooks');
+    const reinstall = await rpc('plugins/apply', { agent: 'codex', action: 'install', target: 'probe@codex353', marketplace: 'https://github.com/ap353-fixture/codex-market', marketplaceName: 'codex353', confirmed: true });
+    assert.equal(reinstall.status, 'failed'); assert.equal(reinstall.reason, 'native-plugin-already-installed');
+    assert.equal((await turn('codex')).executions, 1, 'refused install changed existing plugin');
+    console.log('PASS native source change invalidates trust, excluded dependency does not; stale approval and overwrite install rejected');
     for (const a of ['codex', 'omp']) {
       await apply(a, 'uninstall', `probe@${a}353`);
-      assert.equal((await turn(a)).executions, 0);
+      const removed = await turn(a);
+      assert.equal(removed.executions, 0);
+      assert.doesNotMatch(JSON.stringify(removed.outputs), /PLUGIN_SKILL_ADOPTED|PLUGIN_MCP_CALLED/, `${a} uninstalled plugin Skill/MCP adopted`);
       assert.equal((await rpc('plugins/list', { agent: a })).hooks.length, 0);
     }
-    console.log('PASS original role volumes restore accepted plugins without install/replay; uninstall removes new-session hooks');
+    console.log('PASS original role volumes restore accepted plugins without install/replay; uninstall removes new-session Hook/Skill/MCP adoption');
   }
 } finally {
   if (client) { for (const id of ids) await client.archiveAgent(id).catch(() => {}); await client.close(); }

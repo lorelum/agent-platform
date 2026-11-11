@@ -90,7 +90,7 @@ func TestPluginsNativeHTTPChain(t *testing.T) {
 		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &outcome) != nil || outcome.Status != "completed" || outcome.Persistence != "succeeded" {
 			t.Fatalf("saved entry not durably installed: %s", response.Body.String())
 		}
-		if response = doReq(t, server.Handler(), "DELETE", "/v1/plugin-sources/"+source.ID+"?revision=1", token); response.Code != 204 {
+		if response = doReq(t, server.Handler(), "DELETE", "/v1/plugin-sources/"+source.ID+"/plugins/probe?revision=1", token); response.Code != 204 {
 			t.Fatalf("library removal failed: %d", response.Code)
 		}
 		response = doReq(t, server.Handler(), "GET", path+agent, token)
