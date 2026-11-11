@@ -19,7 +19,7 @@ export default function LarkCLI({ renderHeader }: { renderHeader: (action: React
     <section className="stack" aria-label="Lark CLI">
       <ErrorBanner error={error ?? configs.error} />
       {configs.isPending ? <Loading /> : empty ? (
-        <EmptyState icon="terminal">
+        <EmptyState icon="code">
           <strong>暂无 Lark 配置</strong>
           <p>集中管理 Lark 应用配置，创建环境时选择关联。</p>
           <button type="button" className="btn btn-primary" disabled={busy} onClick={() => setEditing('new')}>

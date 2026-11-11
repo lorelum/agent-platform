@@ -68,7 +68,7 @@ function GitHubCLI({ renderHeader }: { renderHeader: (action: ReactNode) => Reac
     <section className="stack" aria-label="GitHub CLI">
       <ErrorBanner error={error ?? configs.error} />
       {configs.isPending ? <Loading /> : empty ? (
-        <EmptyState icon="terminal">
+        <EmptyState icon="code">
           <strong>暂无 GitHub 配置</strong>
           <p>集中管理 GitHub 授权配置，按需关联到环境。</p>
           <button type="button" className="btn btn-primary" disabled={busy} onClick={() => setEditing('new')}>
