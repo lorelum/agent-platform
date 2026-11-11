@@ -211,7 +211,7 @@ Skills 与用户指令的正式提交共用实例资源操作锁，受理前最�
 
 控制台 `/mcp` 在同一页面选择资源库或指定 worker；环境详情「插件」页复用相同 MCP 卡片，默认单 Agent，可显式选择 Codex + OMP。选择本次完整来源集合，按需开启 Reload；预览列出添加、更新、停用、保留和移除。先 POST `/v1/containers/{id}/mcp/preview`，再携带原 confirmation POST `/v1/containers/{id}/mcp`。受理重验来源版本、MCP revision、环境 revision/运行状态与原生布局，复用环境操作锁和有界 `BEGIN IMMEDIATE` 写资格。只替换所选 provider 的平台集合；空 sourceIds 清除该集合，停用来源不生成原生连接项。删除来源不修改已接受快照，后续显式空选择或选择剩余来源才移除。名字始终使用稳定来源 ID，其他 MCP、provider、worker 与原生非 MCP 设置保留。
 
-GET `/v1/containers/{id}/mcp/native` 只读回读两个已安装 Agent，可用 `agent` 筛选。逐项展示原生来源、与接受快照一致/不同/缺失和不支持的格式；所有任意原生值均遮蔽，不把现场内容作为可编辑导出，编辑仍使用资源库及显式应用。成功文件写者在既有内存回执记录精确管理名字；接受意图或名字前缀不能证明所有权。读取到的手工同名项拒绝覆盖；非托管项只读、不采纳、不删除。回读不 Reload、不连接探测；连接始终未知，不能以文件相同证明实际采用。
+GET `/v1/containers/{id}/mcp/native` 只读回读两个已安装 Agent，可用 `agent` 筛选。逐项展示原生来源、与接受快照一致/不同/缺失和不支持的格式；所有任意原生值均遮蔽，不把现场内容作为可编辑导出，编辑仍使用资源库及显式应用。只读快照仅接受普通投影文件，遇到 FIFO 等非普通文件立即返回未知，不等待持久化写者。成功文件写者在既有内存回执记录精确管理名字；接受意图或名字前缀不能证明所有权。读取到的手工同名项拒绝覆盖；非托管项只读、不采纳、不删除。回读不 Reload、不连接探测；连接始终未知，不能以文件相同证明实际采用。
 
 接受摘要通过普通 ConfigMap 的 `mcp-digest` 下发；敏感 JSON 通过 `/etc/platform-mcp/<digest>.json` 下发，启动与显式应用同时核对摘要。每次 Secret 发布同时保留新内容和此前已接受内容，DB 提交后才选择新摘要；CP 在 Secret 写入和 DB 提交之间退出时，旧接受版本仍可读取。来源 DB 同样只记录 Secret 摘要，不记录敏感值；每个 Secret 最多保留本次与此前接受的两个版本，不累积历史。`/run/platform-mcp` 是 memory emptyDir，Codex `config.toml` 和 OMP `mcp.json` 链接到此处生成的原生配置；PVC 上 `.platform-mcp-base.toml` / `.platform-mcp-base.json` 仅保留已去除平台 MCP 名字的其他设置，供丢失内存输出后恢复。缺快照或摘要不符失败关闭，不从当前来源补造。普通重启、替换和 release/wake 仅重建已接受配置，不自动重放 Reload；purge 删除实例 Secret，不删除共享来源 Secret。备份必须包含 DB 与对应集群 Secret；失去原登记时不从 Pod/Secret 推断接受事实。
 

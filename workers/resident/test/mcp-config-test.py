@@ -1,6 +1,8 @@
 import importlib.machinery
 import importlib.util
 import json
+import multiprocessing
+import os
 from pathlib import Path
 import tempfile
 import tomllib
@@ -108,6 +110,27 @@ class NativeMCPFiles(unittest.TestCase):
             entries = {entry['name']: entry for entry in mcp.inspect_agents(['omp'])['omp']['entries']}
             self.assertEqual(entries[name]['state'], 'missing')
             self.assertEqual(entries[name]['source'], 'platform')
+            projection = mcp.INPUT / (digest + '.json')
+            projection.unlink()
+            os.mkfifo(projection)
+            context = multiprocessing.get_context('fork')
+            reader, writer = context.Pipe(duplex=False)
+            process = context.Process(target=lambda: writer.send(mcp.inspect_agents(['codex', 'omp'])))
+            process.start()
+            try:
+                process.join(3)
+                self.assertEqual(process.exitcode, 0, 'read-only inspection blocked on a non-regular projection')
+                self.assertEqual(reader.recv(), {
+                    agent: {'status': 'unknown', 'entries': [], 'connection': 'unknown'}
+                    for agent in ('codex', 'omp')
+                })
+            finally:
+                if process.is_alive():
+                    process.kill()
+                    process.join()
+                process.close()
+                reader.close()
+                writer.close()
 
 
 if __name__ == '__main__':

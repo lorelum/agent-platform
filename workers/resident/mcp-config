@@ -96,7 +96,10 @@ def accepted_snapshot():
         return '', {'agents': {}, 'owned': {}}
     if len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
         raise ValueError('accepted-projection-unconfirmed')
-    content = (INPUT / f'{digest}.json').read_bytes()
+    path = INPUT / f'{digest}.json'
+    if not path.is_file():
+        raise ValueError('accepted-projection-unconfirmed')
+    content = path.read_bytes()
     if len(content) > 262144 or hashlib.sha256(content).hexdigest() != digest or DESCRIPTOR.read_text().strip() != digest:
         raise ValueError('accepted-projection-unconfirmed')
     return digest, json.loads(content)
