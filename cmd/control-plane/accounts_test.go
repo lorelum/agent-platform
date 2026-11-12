@@ -1,0 +1,88 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"github.com/lorelum/agent-platform/internal/accounts"
+	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/apperr"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func commandPassword(t *testing.T) string {
+	t.Helper()
+	var b [24]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(b[:])
+}
+func TestAccountCommandsInitializeAndRecoverSeparate(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "accounts.db")
+	initial := commandPassword(t)
+	var output bytes.Buffer
+	handled, err := runAccountCommand(ctx, []string{"accounts-init", "--db", path, "--username", "operator"}, strings.NewReader(initial+"\n"), &output)
+	if !handled || err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	if strings.Contains(output.String(), initial) {
+		t.Fatal("password echoed")
+	}
+	store, err := sqlite.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := accounts.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := service.Rename(ctx, mustAdmin(t, service), "renamed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = runAccountCommand(ctx, []string{"accounts-init", "--db", path, "--username", "another"}, strings.NewReader(commandPassword(t)), &output)
+	if !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("reinitialize: %v", err)
+	}
+	recovered := commandPassword(t)
+	_, err = runAccountCommand(ctx, []string{"accounts-recover", "--db", path}, strings.NewReader(recovered), &output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err = sqlite.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	service, err = accounts.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, _, err := service.Authenticate(ctx, "renamed", recovered)
+	if err != nil || user.ID != admin.ID {
+		t.Fatal("recovery lost renamed administrator")
+	}
+	if _, _, err = service.Authenticate(ctx, "renamed", initial); !errors.Is(err, accounts.ErrUnauthorized) {
+		t.Fatal("old password accepted")
+	}
+	if strings.Contains(output.String(), recovered) {
+		t.Fatal("recovery password echoed")
+	}
+}
+func mustAdmin(t *testing.T, s *accounts.Service) string {
+	t.Helper()
+	u, err := s.Administrator(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.ID
+}

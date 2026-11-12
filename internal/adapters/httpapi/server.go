@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	"github.com/lorelum/agent-platform/internal/adapters/workerops"
@@ -71,9 +72,9 @@ type Server struct {
 	mux             *http.ServeMux
 	// runtimeSnap IPC 通道快照提供方（tcp 部署态 = workerops.Manager；nil = stdio 本地形态）。
 	runtimeSnap func(containerID string) (workerops.Snapshot, bool)
-	// sessions 是浏览器管理会话（内存态，无 DB/后台循环）。绑定当前
-	// CONTROL_PLANE_TOKEN 指纹：token 轮换或进程重启都会使其失效。
+	// Browser sessions are process-local; account credential validity belongs to accounts.
 	sessions *sessionStore
+	accounts *accounts.Service
 }
 
 // NewServerWithCreator wires existing application services and route-specific repositories.
@@ -115,11 +116,10 @@ func (s *Server) routes() {
 	s.mux.Handle("/healthz", methodHandler("GET", s.handleHealthz))
 	s.mux.Handle("/readyz", methodHandler("GET", s.handleReadyz))
 
-	// 登录是唯一不要求已有 Bearer 的 /v1 业务入口；会话端点同时支持
-	// HttpOnly cookie（浏览器）与 Bearer（脚本）。
+	s.accountRoutes()
 	s.mux.Handle("/v1/auth/login", methodHandler("POST", s.handleLogin))
 	s.mux.Handle("/v1/auth/session", methodHandlers(map[string]http.HandlerFunc{
-		http.MethodGet:    s.requireAuth(http.HandlerFunc(s.handleSession)).ServeHTTP,
+		http.MethodGet:    s.requireUser(http.HandlerFunc(s.handleSession)).ServeHTTP,
 		http.MethodDelete: s.handleLogout,
 	}))
 

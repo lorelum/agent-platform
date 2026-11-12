@@ -12,6 +12,7 @@ import {
 import Login from './shared/Login';
 import projectLogo from './assets/project-logo.png';
 import { getSession, logout } from './shared/auth';
+import type { Account } from './shared/auth';
 import type { IconName } from './shared/ui';
 import { ErrorBanner, Icon, Loading, SelectMenu } from './shared/ui';
 
@@ -33,6 +34,8 @@ const ExternalCLI = lazy(() => import('./features/assembly/ExternalCLI'));
 const Instructions = lazy(() => import('./features/assembly/Instructions'));
 const MCP = lazy(() => import('./features/assembly/MCP'));
 const Plugins = lazy(() => import('./features/assembly/Plugins'));
+const AccountSettings = lazy(() => import('./features/Accounts').then((module) => ({ default: module.AccountSettings })));
+const Users = lazy(() => import('./features/Accounts').then((module) => ({ default: module.Users })));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -42,8 +45,8 @@ const queryClient = new QueryClient({
 });
 async function clearSession(client: QueryClient) {
   await client.cancelQueries();
-  // Keep the observed session query so its false value reaches SessionGate.
-  client.setQueryData(['session'], false);
+  // Keep the observed session query so the empty identity reaches SessionGate.
+  client.setQueryData(['session'], null);
   client.removeQueries({ predicate: (query) => query.queryKey[0] !== 'session' });
   client.getMutationCache().clear();
 }
@@ -58,14 +61,17 @@ const navigation: { path: string; label: string; icon: IconName; group?: string 
   { path: '/external-cli', label: '外部 CLI', icon: 'code' },
   { path: '/runtime-assets', label: '运行资产', icon: 'layers', group: '系统' },
   { path: '/execution-environments', label: '任务环境', icon: 'terminal' },
+  { path: '/account', label: '个人账号', icon: 'settings', group: '账号' },
+  { path: '/users', label: '用户管理', icon: 'settings' },
 ];
 function SessionGate() {
   const client = useQueryClient();
+  const location = useLocation();
   const session = useQuery({
     queryKey: ['session'],
     queryFn: getSession,
     staleTime: Infinity,
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: 'always',
   });
   useEffect(() => {
     const expired = () => {
@@ -84,9 +90,11 @@ function SessionGate() {
         </button>
       </div>
     );
-  return session.data ? <Shell /> : <Navigate to="/login" replace />;
+  if (session.data && !session.data.admin && location.pathname !== '/account')
+    return <Navigate to="/account" replace />;
+  return session.data ? <Shell user={session.data} /> : <Navigate to="/login" replace />;
 }
-function Shell() {
+function Shell({ user }: { user: Account }) {
   const location = useLocation();
   const client = useQueryClient();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -161,7 +169,7 @@ function Shell() {
           </button>
         </div>
         <nav>
-          {navigation.map((item) => (
+          {navigation.filter((item) => user.admin || item.path === '/account').map((item) => (
             <div key={item.path}>
               {item.group ? <div className="nav-group sidebar-label">{item.group}</div> : null}
               <NavLink
@@ -241,6 +249,8 @@ const router = createHashRouter([
   {
     element: <SessionGate />,
     children: [
+      { path: '/account', element: <AccountSettings /> },
+      { path: '/users', element: <Users /> },
       { index: true, element: <Navigate to="/environments" replace /> },
       { path: '/environments', element: <Containers /> },
       { path: '/environments/new', element: <CreateEnvironment /> },

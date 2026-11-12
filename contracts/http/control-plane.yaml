@@ -4,8 +4,8 @@ info:
   version: 0.2.0
   description: >
     AgentPlatform 控制面 HTTP API。contracts/http/control-plane.yaml 是唯一契约源。
-    当前单管理员模式支持 Bearer token（脚本）与短命 HttpOnly 管理会话
-    cookie（浏览器）；owner 字段为未来多用户能力预留。
+    本地账号 cookie 会话用于浏览器，绑定唯一管理员稳定身份的独立 Bearer 用于运维。
+    未接入资源归属授权的现有业务接口仍仅管理员可用；账号上线不代表多用户隔离完成。
 servers:
   - url: /
 tags:
@@ -1045,7 +1045,7 @@ paths:
       tags: [auth]
       operationId: login
       security: []
-      summary: 校验管理员 token
+      summary: 用户名密码登录；Bearer 不能兑换 cookie
       requestBody:
         required: true
         content:
@@ -1053,12 +1053,14 @@ paths:
             schema:
               $ref: '#/components/schemas/LoginRequest'
       responses:
-        '204':
+        '200':
           description: >-
-            token 校验成功，不回显 token。同时设置 HttpOnly 管理会话 cookie
-            `ap_console_session`（SameSite=Strict、Path=/、Max-Age=28800，
-            TLS 或 X-Forwarded-Proto=https 时加 Secure）。脚本可继续使用 Bearer，
-            忽略该 cookie。
+            账号认证成功，返回公开身份并设置 HttpOnly cookie；SameSite=Strict、Path=/、
+            Max-Age=28800，TLS 或 X-Forwarded-Proto=https 时加 Secure。会话仅存于进程内。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
           headers:
             Cache-Control:
               schema:
@@ -1074,6 +1076,15 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          description: 每个实际连接来源每分钟最多 10 次登录尝试；所有用户名和认证结果共用限额。不信任转发地址头；反代部署可能共享限额。
+          headers:
+            Retry-After:
+              schema: {type: integer}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
   /v1/auth/session:
@@ -1083,10 +1094,14 @@ paths:
       security:
         - bearerAuth: []
         - cookieAuth: []
-      summary: 探测当前管理会话
+      summary: 读取当前用户身份与角色
       responses:
-        '204':
-          description: 已认证（Bearer 或会话 cookie）
+        '200':
+          description: 已认证；每次读取当前账号状态和角色
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
           headers:
             Cache-Control:
               schema:
@@ -1121,6 +1136,182 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
+  /v1/account:
+    patch:
+      tags: [auth]
+      operationId: renameAccount
+      summary: 修改自己的用户名
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RenameAccountRequest'
+      responses:
+        '200':
+          description: 操作成功；不包含密码或哈希
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ConfigInvalid'
+  /v1/account/password:
+    post:
+      tags: [auth]
+      operationId: changePassword
+      summary: 验证当前密码并改密，撤销全部浏览器会话
+      description: 当前密码错误返回 403，保留现有会话；401 仅表示当前请求认证无效。成功后撤销该账号全部浏览器会话。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '204':
+          description: 操作成功；不包含密码或哈希
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ConfigInvalid'
+  /v1/users:
+    get:
+      tags: [auth]
+      operationId: listUsers
+      summary: 管理员查看普通用户
+      responses:
+        '200':
+          description: 操作成功；不包含密码或哈希
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountList'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ConfigInvalid'
+    post:
+      tags: [auth]
+      operationId: createUser
+      summary: 管理员创建普通用户
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '201':
+          description: 操作成功；不包含密码或哈希
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ConfigInvalid'
+  /v1/users/{userID}:
+    parameters:
+      - name: userID
+        in: path
+        required: true
+        schema: {type: string}
+    patch:
+      tags: [auth]
+      operationId: setUserEnabled
+      summary: 管理员启停普通用户；撤销旧浏览器会话
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetUserEnabledRequest'
+      responses:
+        '200':
+          description: 操作成功；不包含密码或哈希
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ConfigInvalid'
+  /v1/users/{userID}/password:
+    parameters:
+      - name: userID
+        in: path
+        required: true
+        schema: {type: string}
+    post:
+      tags: [auth]
+      operationId: resetUserPassword
+      summary: 管理员重置普通用户密码；撤销全部浏览器会话
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordRequest'
+      responses:
+        '204':
+          description: 操作成功；不包含密码或哈希
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ConfigInvalid'
   /v1/gateway/config:
     get:
       tags: [gateway]
@@ -2882,12 +3073,13 @@ components:
       type: http
       scheme: bearer
       bearerFormat: opaque
+      description: 独立运维凭据，绑定初始化管理员稳定 ID；每次检查该账号启用状态及管理员角色，不用于网页登录，不兑换 cookie。
     cookieAuth:
       type: apiKey
       in: cookie
       name: ap_console_session
       description: >-
-        短命 HttpOnly 管理会话（SameSite=Strict）。仅浏览器使用；cookie
+        短命 HttpOnly 本地账号会话（SameSite=Strict），每次检查当前账号和凭据有效性。仅浏览器使用；cookie
         认证的 POST/PUT/PATCH/DELETE 必须携带同源 Origin，否则 403。
     executionBearer:
       type: http
@@ -2966,7 +3158,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     Forbidden:
-      description: 已认证但被拒绝（当前为 cookie 会话的跨站写请求）
+      description: 当前账号没有所需权限，或 cookie 写请求非同源
       content:
         application/json:
           schema:
@@ -3032,6 +3224,56 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
   schemas:
+    Account:
+      type: object
+      additionalProperties: false
+      required: [id, username, admin, enabled]
+      properties:
+        id: {type: string}
+        username: {type: string}
+        admin: {type: boolean}
+        enabled: {type: boolean}
+    AccountList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Account'
+    RenameAccountRequest:
+      type: object
+      additionalProperties: false
+      required: [username]
+      properties:
+        username:
+          type: string
+          pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$'
+    PasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [password]
+      properties:
+        password:
+          type: string
+          writeOnly: true
+          description: 12-72 UTF-8 bytes; never truncated, returned or logged.
+    ChangePasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [currentPassword, password]
+      properties:
+        currentPassword: {type: string, writeOnly: true}
+        password:
+          type: string
+          writeOnly: true
+          description: 12-72 UTF-8 bytes.
+    SetUserEnabledRequest:
+      type: object
+      additionalProperties: false
+      required: [enabled]
+      properties:
+        enabled: {type: boolean}
     LarkConfigWrite:
       type: object
       additionalProperties: false
@@ -3597,6 +3839,7 @@ components:
           enum:
             - INVALID_ARGUMENT
             - UNAUTHORIZED
+            - RATE_LIMITED
             - FORBIDDEN
             - NOT_FOUND
             - CONFLICT
@@ -4604,12 +4847,11 @@ components:
             $ref: '#/components/schemas/UpstreamModel'
     LoginRequest:
       type: object
-      required: [token]
+      required: [username, password]
       additionalProperties: false
       properties:
-        token:
-          type: string
-          minLength: 1
+        username: {type: string}
+        password: {type: string, writeOnly: true}
 
     OMPConfig:
       type: object

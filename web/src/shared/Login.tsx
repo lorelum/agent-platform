@@ -9,7 +9,8 @@ import { ErrorBanner, Loading } from './ui';
 export default function Login() {
   const client = useQueryClient();
   const session = useQuery({ queryKey: ['session'], queryFn: getSession, staleTime: Infinity });
-  const [token, setToken] = useState('');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   if (session.isPending)
@@ -18,7 +19,7 @@ export default function Login() {
         <Loading />
       </main>
     );
-  if (session.data) return <Navigate to="/environments" replace />;
+  if (session.data) return <Navigate to={session.data.admin ? '/environments' : '/account'} replace />;
   return (
     <main className="login-page">
       <section className="login-panel">
@@ -33,14 +34,14 @@ export default function Login() {
           className="stack"
           onSubmit={async (event) => {
             event.preventDefault();
-            if (busy || !token.trim()) return;
+            if (busy || !username || !password) return;
             setBusy(true);
             setError(null);
             try {
-              await login(token.trim());
-              setToken('');
+              const user = await login(username, password);
+              setPassword('');
               client.clear();
-              client.setQueryData(['session'], true);
+              client.setQueryData(['session'], user);
             } catch (error) {
               setError(error);
             } finally {
@@ -48,18 +49,21 @@ export default function Login() {
             }
           }}
         >
-          <label htmlFor="admin-token">管理员令牌</label>
+          <label htmlFor="username">用户名</label>
+          <input id="username" value={username} onChange={(event) => setUsername(event.target.value)}
+            autoComplete="username" autoFocus required disabled={busy} />
+          <label htmlFor="password">密码</label>
           <input
-            id="admin-token"
+            id="password"
             type="password"
-            value={token}
-            onChange={(event) => setToken(event.target.value)}
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
             autoComplete="current-password"
-            autoFocus
+            disabled={busy}
             required
           />
           <ErrorBanner error={error} />
-          <button className="btn btn-primary" type="submit" disabled={busy || !token.trim()}>
+          <button className="btn btn-primary" type="submit" disabled={busy || !username || !password}>
             {busy ? '登录中…' : '登录'}
           </button>
         </form>

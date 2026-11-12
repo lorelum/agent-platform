@@ -2,12 +2,17 @@ package httpapi
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"log/slog"
 	"testing"
 
+	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"github.com/lorelum/agent-platform/internal/assembly/instructions"
@@ -78,9 +83,30 @@ func setHTTPRuntime(server *Server, runtime skills.SkillsRuntime) {
 	server.creator.SetSkillsApplication(server.skillsApp)
 	server.creator.SetInstructionsApplication(server.instructionsApp)
 }
+
+var fixturePassword = func() string {
+	var b [24]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b[:])
+}()
+
 func newServer(cfg *config.Config, store *sqlite.Store, logger *slog.Logger, gateway gatewayclient.Client, creator *httpTestCreator) *Server {
 	repositories := Repositories{Containers: store, Combinations: store, Catalog: store, TaskAssets: store, Skills: store, Instructions: store, Connections: store, Audit: store, Health: store}
 	server := NewServerWithCreator(cfg, repositories, logger, gateway, nil, nil, nil, skills.New(store), nil, agentconfig.NewCodexService(store), nil)
+	accountService, err := accounts.New(store)
+	if err != nil {
+		panic(err)
+	}
+	if _, err = store.Administrator(context.Background()); errors.Is(err, apperr.ErrNotFound) {
+		if _, err = accountService.Initialize(context.Background(), "operator", fixturePassword); err != nil {
+			panic(err)
+		}
+	} else if err != nil {
+		panic(err)
+	}
+	server.SetAccounts(accountService)
 	server.lifecycle = environment.NewService(store, nil, nil, nil, cfg, logger)
 	if creator != nil {
 		setHTTPTestCreator(server, creator)

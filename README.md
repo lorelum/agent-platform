@@ -8,6 +8,7 @@
 cmd/control-plane/     Go 进程入口与依赖 wiring
 cmd/llm-gateway/       独立模型网关入口
 internal/controlplane/ 薄跨领域用例协调
+internal/accounts/    平台本地账号、认证与撤销规则
 internal/environment/ 常驻生命周期、固定组合、资源身份与唯一对拍
 internal/assembly/    agentconfig、skills、instructions、connections、mcp、plugins 的来源与应用事实
 internal/execution/   临时执行准入、运行、签名协议与交付
@@ -22,7 +23,7 @@ agents/*/resident/    Codex/OMP 独立程序资产、专属依赖与导出
 agents/pi/execution/  Pi 镜像、launcher/wrapper、依赖与测试
 contracts/http/       控制面与网关 HTTP 契约唯一源
 contracts/ipc/        Go↔TS 运维 IPC 契约唯一源
-web/src/features/     环境、装配、执行、网关、运行资产功能
+web/src/features/     环境、装配、执行、网关、运行资产及本地账号功能
 docs/architecture/    当前链路、职责和状态所有权
 docs/operations/      运维步骤；docs/adr 为设计依据，docs/acceptance 为验收方法与有限测量证据
 deploy/               CP/网关镜像、bootstrap 与基线参照；静态期望态归 infra-gitops
@@ -92,7 +93,7 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 
 - Go 测试：`go test ./...`
 - Go 构建：`go build ./cmd/...`
-- 编排面冒烟：`go run ./cmd/control-plane`（env: CONTROL_PLANE_DB / CONTROL_PLANE_TOKEN）
+- 编排面冒烟：`go run ./cmd/control-plane`（env: CONTROL_PLANE_DB / CONTROL_PLANE_TOKEN）；首次登录前须[显式初始化管理员](docs/operations/ops-runbook.md#本地账号初始化恢复与-bearer-迁移386)，管理 Bearer 不再用于网页登录。
 - TS 运维 runtime：`cd workers/ops-runtime && npm ci && npm test`（test 已先执行一次 TypeScript build，包含类型检查）
 - 常驻组合冒烟：`python workers/resident/test/image-smoke.py <base-image> <codex-assets-image> <omp-assets-image>`；真实原生请求验证 Codex/OMP 的定向刷新、分页、多 cwd、部分失败及独立新容器恢复。health/IPC 就绪不代表 provider 或推理成功。
   OMP 分页场景创建 201 条真实非目标会话，每批最多启动 4 个原生进程，检查后终止填充进程；验证跨页刷新与进程隔离，OMP 脚本总期限为 240 秒。
