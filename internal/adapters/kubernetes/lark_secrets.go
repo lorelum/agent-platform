@@ -1,11 +1,15 @@
 package k8s
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"regexp"
 
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
+	"github.com/lorelum/agent-platform/internal/environment"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -79,4 +83,72 @@ func (s *LarkSecrets) DeleteLarkSecret(ctx context.Context, id string) error {
 		return fmt.Errorf("delete Lark Secret: %w", err)
 	}
 	return nil
+}
+
+func (s *LarkSecrets) deliveryData(ctx context.Context, config connections.LarkConfig) (map[string][]byte, string, error) {
+	var value []byte
+	if config.ID != "" {
+		source, err := s.read(ctx, config.ID)
+		if err != nil {
+			return nil, "", fmt.Errorf("read Lark delivery source: %w", err)
+		}
+		value = source.Data["app-secret"]
+		if len(value) == 0 {
+			return nil, "", fmt.Errorf("Lark delivery source has no credential: %w", environment.ErrIncomplete)
+		}
+	}
+	selection := struct {
+		ConfigID string `json:"configId"`
+		AppID    string `json:"appId"`
+		Brand    string `json:"brand"`
+		Revision string `json:"revision"`
+	}{ConfigID: config.ID, AppID: config.AppID, Brand: config.Brand}
+	identity, err := json.Marshal(selection)
+	if err != nil {
+		return nil, "", fmt.Errorf("encode Lark identity: %w", err)
+	}
+	hash := sha256.New()
+	hash.Write(identity)
+	hash.Write([]byte{0})
+	hash.Write(value)
+	selection.Revision = fmt.Sprintf("%x", hash.Sum(nil))
+	encoded, err := json.Marshal(selection)
+	if err != nil {
+		return nil, "", fmt.Errorf("encode Lark delivery: %w", err)
+	}
+	return map[string][]byte{"selection.json": encoded, "app-secret": value}, selection.Revision, nil
+}
+
+func (s *LarkSecrets) LarkRevision(ctx context.Context, config connections.LarkConfig) (string, error) {
+	_, revision, err := s.deliveryData(ctx, config)
+	return revision, err
+}
+
+func (s *LarkSecrets) ProjectLark(ctx context.Context, worker string, config connections.LarkConfig) (string, error) {
+	if !dns1035LabelRe.MatchString(worker) {
+		return "", fmt.Errorf("invalid Lark worker identity: %w", environment.ErrInvalidSpec)
+	}
+	data, revision, err := s.deliveryData(ctx, config)
+	if err != nil {
+		return "", err
+	}
+	name, labels := worker+"-lark", ompInstanceSecretLabels(worker)
+	secrets := s.client.clientset.CoreV1().Secrets(s.client.namespace)
+	secret, err := secrets.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		_, err = secrets.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}, Type: corev1.SecretTypeOpaque, Data: data}, metav1.CreateOptions{})
+	} else if err == nil {
+		if err = verifyOwnership("Lark worker delivery", name, secret.Labels, labels); err != nil {
+			return "", err
+		}
+		if len(secret.Data) == len(data) && bytes.Equal(secret.Data["selection.json"], data["selection.json"]) && bytes.Equal(secret.Data["app-secret"], data["app-secret"]) {
+			return revision, nil
+		}
+		secret.Data = data
+		_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
+	}
+	if err != nil {
+		return "", fmt.Errorf("write Lark worker delivery: %w", err)
+	}
+	return revision, nil
 }

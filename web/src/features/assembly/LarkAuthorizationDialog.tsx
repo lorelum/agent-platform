@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Schemas } from '../../api/client';
-import { CopyButton, Dialog, ErrorBanner, Field, SelectMenu } from '../../shared/ui';
+import { CopyButton, Dialog, ErrorBanner, Field } from '../../shared/ui';
 import { getWorkerLark, larkAuthorization, logoutWorkerLark } from './lark-api';
 import './external-cli.css';
 
@@ -10,8 +9,7 @@ const LABELS: Record<string, string> = {
   starting: '正在发起', waiting: '等待授权', succeeded: '成功', partial: '权限不完整', completed: '已完成', cancelled: '已取消', expired: '已过期',
 };
 
-export function LarkAuthorizationDialog({ config, onClose }: { config: Schemas['LarkConfig']; onClose: () => void }) {
-  const [worker, setWorker] = useState(config.workers[0] ?? '');
+export function LarkAuthorizationDialog({ worker, name, onClose }: { worker: string; name: string; onClose: () => void }) {
   const [id] = useState(() => crypto.randomUUID());
   const [scopes, setScopes] = useState('');
   const [started, setStarted] = useState(false);
@@ -32,8 +30,8 @@ export function LarkAuthorizationDialog({ config, onClose }: { config: Schemas['
       onClose();
     } catch (err) { setError(err); } finally { setBusy(false); }
   }
-  return <Dialog title={`${config.name} · 用户授权`} onDismiss={() => void close()} dismissDisabled={busy}><div className="stack">
-    <Field label="环境"><SelectMenu ariaLabel="授权环境" value={worker} options={config.workers.map((value) => ({ value, label: value }))} onChange={(value) => { setWorker(value); setReceipt(''); setError(null); }} disabled={busy || started} /></Field>
+  return <Dialog title={`${name} · 用户授权`} onDismiss={() => void close()} dismissDisabled={busy}><div className="stack">
+    <Field label="环境">{worker}</Field>
     {!started ? <>
       <Field label="当前用户">{native.isPending ? '读取中…' : native.data ? `${native.data.user.userName || native.data.user.openId || '—'} · ${LABELS[native.data.user.status]}` : '—'}</Field>
       {native.data?.user.scope ? <Field label="当前权限">{native.data.user.scope}</Field> : null}

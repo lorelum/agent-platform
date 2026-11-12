@@ -557,7 +557,7 @@ func (c *Client) ListManaged(ctx context.Context) ([]environment.ObjectRefs, err
 				get(id).Secret = obj.Name
 			case environment.PaseoIdentitySecretName(id):
 				get(id).IdentitySecret = obj.Name
-			case OMPModelsSecretName(id), id + "-mcp":
+			case OMPModelsSecretName(id), id + "-mcp", id + "-lark":
 				// Discoverable even when it is the only surviving object.
 				get(id)
 			}
@@ -682,7 +682,7 @@ func (c *Client) MarkOrphan(ctx context.Context, ref environment.ObjectRefs) (bo
 	if omp := OMPModelsSecretName(containerID); omp != ref.Secret && omp != ref.IdentitySecret {
 		secretNames = append(secretNames, omp)
 	}
-	secretNames = append(secretNames, containerID+"-mcp")
+	secretNames = append(secretNames, containerID+"-mcp", containerID+"-lark")
 	for _, name := range secretNames {
 		obj, err := c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil && !apierrors.IsNotFound(err) {

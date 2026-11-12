@@ -80,6 +80,8 @@ type K8sRefs struct {
 	IdentitySecret       string               `json:"identitySecret,omitempty"`
 	LegacyFacts          *ResidentFacts       `json:"legacyFacts,omitempty"`
 	WorkerContentPending bool                 `json:"workerContentPending,omitempty"`
+	// Separates the fixed delivery layout from older combinations with the same CLI version.
+	LarkDeliveryVersion string `json:"larkDeliveryVersion,omitempty"`
 }
 
 // DesiredConfig 是可演进的 L3 非密钥 JSON。

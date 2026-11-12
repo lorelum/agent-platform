@@ -18,6 +18,7 @@ import (
 const LarkVersion = "1.0.99"
 
 var ErrLarkUnavailable = errors.New("Lark credential storage or worker runtime unavailable")
+var ErrLarkLoginBusy = errors.New("Lark user login pending; complete or cancel authorization before changing the application")
 
 type LarkConfig struct {
 	ID    string `json:"id"`
@@ -27,8 +28,9 @@ type LarkConfig struct {
 }
 type LarkView struct {
 	LarkConfig
-	SecretSaved bool     `json:"secretSaved"`
-	Workers     []string `json:"workers"`
+	SecretSaved bool           `json:"secretSaved"`
+	Workers     []string       `json:"workers"`
+	Deliveries  []LarkDelivery `json:"deliveries,omitempty"`
 }
 type LarkWrite struct {
 	Name      string `json:"name"`
@@ -43,20 +45,24 @@ type LarkStore interface {
 	DeleteLarkConfig(context.Context, string) error
 	LarkConfigWorkers(context.Context, string) ([]string, error)
 	ContainerLarkConfig(context.Context, string) (string, error)
+	SetContainerLarkConfig(context.Context, string, string) error
 }
 type LarkSecrets interface {
 	HasLarkSecret(context.Context, string) (bool, error)
 	WriteLarkSecret(context.Context, string, []byte) error
 	DeleteLarkSecret(context.Context, string) error
+	ProjectLark(context.Context, string, LarkConfig) (string, error)
+	LarkRevision(context.Context, LarkConfig) (string, error)
 }
 type LarkRuntime interface {
 	Call(context.Context, string, string, any) (json.RawMessage, error)
 }
 type LarkService struct {
-	store   LarkStore
-	secrets LarkSecrets
-	runtime LarkRuntime
-	mu      sync.Mutex
+	store       LarkStore
+	secrets     LarkSecrets
+	runtime     LarkRuntime
+	environment LarkEnvironment
+	mu          sync.Mutex
 }
 
 func NewLark(store LarkStore, secrets LarkSecrets, runtime LarkRuntime) *LarkService {
@@ -95,7 +101,20 @@ func (s *LarkService) List(ctx context.Context) ([]LarkView, error) {
 }
 func (s *LarkService) Save(ctx context.Context, id string, req LarkWrite) (LarkView, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	result, err := s.save(ctx, id, req)
+	s.mu.Unlock()
+	if err != nil {
+		return result, err
+	}
+	if req.AppSecret != "" {
+		for _, worker := range result.Workers {
+			result.Deliveries = append(result.Deliveries, s.redeliver(ctx, worker, result.ID))
+		}
+	}
+	return result, nil
+}
+
+func (s *LarkService) save(ctx context.Context, id string, req LarkWrite) (LarkView, error) {
 	if s.secrets == nil {
 		return LarkView{}, ErrLarkUnavailable
 	}
@@ -176,15 +195,56 @@ func (s *LarkService) Resolve(ctx context.Context, id string) (LarkConfig, error
 // Native accepts only feature-specific operations. Tokens and device codes never cross IPC.
 // It binds the selected application into params before dispatch, including for audit.
 func (s *LarkService) Native(ctx context.Context, worker, action string, params map[string]any) (json.RawMessage, error) {
-	if s.runtime == nil {
+	if s.environment == nil || (s.runtime == nil && action != "status") {
 		return nil, ErrLarkUnavailable
+	}
+	unlock, err := s.environment.WaitLock(ctx, worker)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	facts, err := s.environment.LarkWorker(ctx, worker)
+	if err != nil {
+		return nil, err
+	}
+	if !facts.Running && action != "status" {
+		return nil, fmt.Errorf("worker not running: %w", apperr.ErrConflict)
 	}
 	c, err := s.Selected(ctx, worker)
 	if err != nil {
 		return nil, err
 	}
 	params["configId"], params["appId"] = c.ID, c.AppID
+	if s.secrets != nil && facts.Supported {
+		revision, err := s.secrets.LarkRevision(ctx, c)
+		if err != nil {
+			if action != "status" {
+				return nil, err
+			}
+		} else {
+			params["revision"] = revision
+		}
+	}
 	bounded, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
-	return s.runtime.Call(bounded, worker, "lark/"+action, params)
+	var out json.RawMessage
+	err = ErrLarkUnavailable
+	if facts.Running && s.runtime != nil {
+		out, err = s.runtime.Call(bounded, worker, "lark/"+action, params)
+	}
+	if action != "status" {
+		return out, err
+	}
+	// A disconnected runtime cannot erase the accepted selection or confirm delivery.
+	state := map[string]any{"ready": false, "busy": false, "supported": facts.Supported,
+		"user": map[string]string{"status": "unknown"}, "delivery": "unknown", "adoption": "unknown"}
+	if err == nil {
+		if decodeErr := json.Unmarshal(out, &state); decodeErr != nil {
+			return nil, fmt.Errorf("decode Lark status: %w", decodeErr)
+		}
+	}
+	if c.ID != "" {
+		state["selection"] = c
+	}
+	return json.Marshal(state)
 }

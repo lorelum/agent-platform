@@ -9,9 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
 	storage "github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
+	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
@@ -54,7 +56,8 @@ func TestWakeUsesPersistedRefsAndOnlyQueuesReconcile(t *testing.T) {
 	snapshots := &snapshotLifecycleStore{Store: store}
 	creator := environment.NewService(snapshots, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
 	configApp := agentconfig.NewApplication(store, nil, creator, nil, nil)
-	controlplane.NewCreator(store, creator, configApp, agentconfig.NewCodexService(store), 10)
+	coordinator := controlplane.NewCreator(store, creator, configApp, agentconfig.NewCodexService(store), 10)
+	coordinator.SetLarkService(connections.NewLark(store, k8stest.NewGitHubFixture(t).LarkSecrets, nil))
 	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "c", Name: "different-name", Framework: "codex", Status: "released"}); err != nil {
 		t.Fatal(err)
 	}

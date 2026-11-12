@@ -82,7 +82,7 @@ Skills、指令和 MCP 分别取得自己的最小准入事实；指令与 MCP �
 | OMP | 原实例接受的文档、哈希及实例 Secret | 不从当前模板补造快照，不丢注释/未知字段 |
 | MCP | 已接受实例 Secret、摘要和成功写者的精确平台名字范围；原生敏感文件只在内存卷重建 | 不读最新来源、不接管手工同名项、不恢复手工依赖/下载缓存、不从 Reload ACK 推断连接或工具采用；原登记丢失不从现场补造 |
 | GitHub | 创建时固定的共享连接引用及该连接当前 OAuth 凭据；同账号重新授权只更新共享 Secret，无需重建 Pod | 不切换/断开已有关联，不为历史未关联环境补关联；不恢复旧凭据快照；purge 不删共享连接/Secret |
-| Lark | 创建时固定的稳定 appId 配置选择、原应用共享 Secret、原 worker-content 内该配置完整 config/data；默认 bot，user 由 CLI 自行刷新 | 不补绑定/切换/断开，不跨 worker 复制授权、不覆盖原生刷新结果；缓存 token 调用成功不证明新 appSecret 已采用；引用仍存在时由 DB 外键拒绝删除配置/Secret |
+| Lark | 最后接受的应用选择及当前共享 Secret，从真源重建固定 worker 交付；原 worker-content 内各配置完整 config/data；默认 bot，user 由 CLI 自行刷新 | 不回退到创建时选择、不跨 worker 复制授权、不覆盖原生刷新结果；Secret 写入不证明投影或原生采用，缓存 token 调用成功不证明新 appSecret 已采用；移除不等于 logout/撤权，引用仍存在时由 DB 外键拒绝删除配置/Secret |
 | 临时执行 | 固定环境/runtime digest、执行/终止/产物事实 | 停止、收集、交付不可混为一个状态 |
 
 release/wake、Pod 替换、恢复与显式再次应用/程序维护不同。配置失败或未知保留 Pod；不以重建掩盖错误或暗中升级。orphan adopt 不猜测无法证明的来源、快照或身份。purge 仅清环境所属资源及引用。

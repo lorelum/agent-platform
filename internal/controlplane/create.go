@@ -218,11 +218,13 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 	if _, err := c.github.Resolve(ctx, req.GitHubConfigID); err != nil {
 		return environment.Container{}, false, err
 	}
-	if c.lark == nil {
-		return environment.Container{}, false, connections.ErrLarkUnavailable
-	}
-	if _, err := c.lark.Resolve(ctx, req.LarkConfigID); err != nil {
-		return environment.Container{}, false, err
+	if req.LarkConfigID != "" {
+		if c.lark == nil {
+			return environment.Container{}, false, connections.ErrLarkUnavailable
+		}
+		if _, err := c.lark.Resolve(ctx, req.LarkConfigID); err != nil {
+			return environment.Container{}, false, err
+		}
 	}
 	var ompSnapshot agentconfig.Snapshot
 	var ompInput *agentconfig.AppliedOMPInput

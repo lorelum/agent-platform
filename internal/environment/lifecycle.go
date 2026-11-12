@@ -254,6 +254,9 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 	if err := savedTarget.Combination.Validate(); err != nil {
 		return WorkerSpec{}, err
 	}
+	if savedTarget.Combination.LarkVersion != "" && savedTarget.LarkDeliveryVersion != "1" {
+		return WorkerSpec{}, fmt.Errorf("old Lark layout requires explicit maintenance before reconciliation: %w", apperr.ErrConflict)
+	}
 	image := savedTarget.Combination.Base
 	agentImages := make(map[string]ImageSpec, len(savedTarget.Combination.Agents))
 	for agent, ref := range savedTarget.Combination.Agents {

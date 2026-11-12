@@ -41,6 +41,7 @@ func createFixtureContainer(store *sqlite.Store, ctx context.Context, c *environ
 		}
 		combination := fixtureCombination()
 		refs.Combination = &combination
+		refs.LarkDeliveryVersion = "1"
 		raw, err := json.Marshal(refs)
 		if err != nil {
 			return err
@@ -53,7 +54,7 @@ func createFixtureContainer(store *sqlite.Store, ctx context.Context, c *environ
 func fixtureTargetJSON(t *testing.T) string {
 	t.Helper()
 	combination := fixtureCombination()
-	raw, err := json.Marshal(environment.K8sRefs{Combination: &combination})
+	raw, err := json.Marshal(environment.K8sRefs{Combination: &combination, LarkDeliveryVersion: "1"})
 	if err != nil {
 		t.Fatal(err)
 	}

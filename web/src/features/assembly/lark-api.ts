@@ -14,6 +14,11 @@ export async function deleteLarkConfig(id: string): Promise<void> {
 export async function getWorkerLark(id: string): Promise<Schemas['LarkState']> {
   return readJson(await authedFetch(`/v1/containers/${encodeURIComponent(id)}/lark`));
 }
+export async function injectWorkerLark(id: string, configId: string): Promise<Schemas['LarkDelivery']> {
+  return readJson(await authedFetch(`/v1/containers/${encodeURIComponent(id)}/lark`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ configId }),
+  }));
+}
 export async function logoutWorkerLark(id: string): Promise<Schemas['LarkState']> {
   return readJson(await authedFetch(`/v1/containers/${encodeURIComponent(id)}/lark/logout`, { method: 'POST' }));
 }

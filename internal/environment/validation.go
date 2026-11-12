@@ -45,6 +45,11 @@ func PrepareResidentUpdate(c Container, revision int64, maintenance, adoptOMP bo
 
 func ApplyResidentTarget(id string, refs K8sRefs, target ResidentCombination) K8sRefs {
 	refs.Combination = &target
+	if target.LarkVersion != "" {
+		refs.LarkDeliveryVersion = "1"
+	} else {
+		refs.LarkDeliveryVersion = ""
+	}
 	if refs.VolumeClaims == nil {
 		refs.VolumeClaims = map[string]string{}
 	}
@@ -69,7 +74,11 @@ func CreationRefs(id string, target ResidentCombination, githubConfigID string) 
 	if _, ok := target.Agents["omp"]; ok {
 		claims["omp-state"] = id + "-omp-state"
 	}
-	return K8sRefs{Deployment: id, Service: id, ConfigMap: id + "-config", VolumeClaims: claims, IdentitySecret: id + "-paseo-identity", Combination: &target, SecretRefs: []string{id + "-ipc"}, Source: "accepted"}, nil
+	refs := K8sRefs{Deployment: id, Service: id, ConfigMap: id + "-config", VolumeClaims: claims, IdentitySecret: id + "-paseo-identity", Combination: &target, SecretRefs: []string{id + "-ipc"}, Source: "accepted"}
+	if target.LarkVersion != "" {
+		refs.LarkDeliveryVersion = "1"
+	}
+	return refs, nil
 }
 
 const (
