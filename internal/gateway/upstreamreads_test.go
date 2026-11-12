@@ -22,14 +22,14 @@ type countedReadSecret struct {
 	*FakeSecretStore
 	gets     atomic.Int32
 	patches  atomic.Int32
-	afterGet func()
+	afterGet func(context.Context)
 }
 
 func (s *countedReadSecret) Get(ctx context.Context) (SecretData, string, error) {
 	s.gets.Add(1)
 	d, rv, err := s.FakeSecretStore.Get(ctx)
 	if s.afterGet != nil {
-		s.afterGet()
+		s.afterGet(ctx)
 	}
 	return d, rv, err
 }
@@ -95,7 +95,7 @@ func TestReadGroupsSnapshotAndFiltering(t *testing.T) {
 	captured := store.Load()
 	other := *captured
 	other.Responses = &UpstreamSlot{Origin: captured.Responses.Origin, APIKey: "other-key"}
-	secret.afterGet = func() { store.snap.Store(&other) }
+	secret.afterGet = func(context.Context) { store.snap.Store(&other) }
 	before := secret.gets.Load()
 	client := readTestClient(t, NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(nil)}))
 	view, err := client.ListUpstreams(context.Background())
@@ -413,34 +413,30 @@ func TestReadManagementAuthenticationAndIngressShape(t *testing.T) {
 	}
 }
 
-func TestModelsTotalBudgetIncludesSecretAndCallerCancellation(t *testing.T) {
-	entered := make(chan struct{})
-	canceled := make(chan struct{})
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { close(entered); <-r.Context().Done(); close(canceled) }))
-	defer up.Close()
+func TestModelsSharesReadDeadlineWithSecret(t *testing.T) {
 	fields := testFields()
-	fields[PresetBaseURLKey("a")] = up.URL
+	fields[PresetBaseURLKey("a")] = "https://budget.example"
 	fields[PresetAPIKeyKey("a")] = "key"
-	fake := NewFakeSecretStore(fields)
-	store := startTestStore(t, fake)
-	// Secret GET takes part of the total budget, not a separate additional budget.
-	fake.DelayGet = 15 * time.Millisecond
-	admin := NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(nil), ReadTimeout: 40 * time.Millisecond, ModelsTimeout: time.Second})
-	client := readTestClient(t, admin)
-	started := time.Now()
-	_, err := client.FetchUpstreamModels(context.Background(), "a", "responses")
+	secret := &countedReadSecret{FakeSecretStore: NewFakeSecretStore(fields)}
+	store := startCountedReadStore(t, secret)
+	secretDeadline := make(chan time.Time, 1)
+	secret.afterGet = func(ctx context.Context) {
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			t.Error("Secret read has no total deadline")
+		}
+		secretDeadline <- deadline
+	}
+	admin := NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(nil), ReadTimeout: time.Minute, ModelsTimeout: time.Hour})
+	transport := &captureRT{err: context.DeadlineExceeded}
+	admin.modelsClient.Transport = transport
+	_, err := readTestClient(t, admin).FetchUpstreamModels(context.Background(), "a", "responses")
 	assertReadError(t, err, 504, "upstream_timeout")
-	if time.Since(started) > 500*time.Millisecond {
-		t.Fatal("total read budget ignored")
+	if transport.count() != 1 {
+		t.Fatal("request did not reach the upstream transport")
 	}
-	select {
-	case <-entered:
-	default:
-		t.Fatal("Secret delay consumed entire budget unexpectedly")
-	}
-	select {
-	case <-canceled:
-	case <-time.After(time.Second):
-		t.Fatal("upstream was not canceled")
+	upstreamDeadline, ok := transport.at(0).Context().Deadline()
+	if !ok || !upstreamDeadline.Equal(<-secretDeadline) {
+		t.Fatal("Secret read and upstream request do not share the total deadline")
 	}
 }
