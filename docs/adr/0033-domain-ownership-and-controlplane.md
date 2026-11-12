@@ -74,7 +74,7 @@ CP 复用原生 GitHub CLI OAuth App，避免自建 App/刷新器；代价是接
 - `adapters/kubernetes/lark_secrets.go` 保存共享应用 Secret，并按当前接受选择派生固定 `<worker-id>-lark` Secret；Pod 整目录只读挂载，不通过应用环境变量或卷引用切换选择。共享轮换逐 worker 报告交付结果；恢复按最后接受选择重交付，不回退。DB 外键拒绝删除仍有引用的配置；单 worker 清理仅删除其派生 Secret。
 - `workers/resident/lark-cli` 为每次调用固定同一投影代际及密钥 FD，原生配置只引用 `/proc/self/fd/3`；各配置独立保留本 worker 的原生认证目录。`workers/ops-runtime/src/lark` 拥有受限原生用户状态、显式 scopes 授权、定向本地退出、进程等待/取消与回读。`lark/status` 同时提供投影支持和登录忙碌状态，不另设切换检查 RPC。投影交付、原生采用与业务权限分开，不做业务 API 探测、版本重复探测或 shell/路径/RPC 透传。等待登录不保留公共 native writer；同一 Lark 登录结束前拒绝重叠登录/退出。
 - token、刷新、DPoP 和写回由 CLI 拥有，CP/HTTP/IPC 不传递 token/device_code，不写第二份认证真源或建立刷新后台。完整专用目录及敏感备份/恢复的窄例外见 [ADR 0025](./0025-resident-data-and-assets.md#lark-原生认证的窄凭据例外377)，不扩大到应用 appSecret、模型 key 或其他 CLI/MCP。
-- 外部 CLI 页面维护应用配置与共享 Secret；配置条目的「注入」弹窗选择目标 worker，提供注入/更换/移除、用户授权和本地退出，分别显示已接受选择、交付和原生采用。环境概览只展示应用和用户摘要，不另设 Lark 卡片或写入口。权限不完整可能已经写盘，取消/未知不等于未写；本地退出不宣称服务端授权全部撤销。真实登录/刷新/Pod 恢复等现场验收与局部测试分开。
+- 外部 CLI 页面维护应用配置与共享 Secret；配置条目分别提供「注入」与「用户授权」。注入选择运行中 worker，提供注入/更换/移除并分别显示已接受选择、交付和原生采用；授权仅选择引用该配置的 worker，无引用时禁用，原生授权和本地退出保留在授权弹窗。环境概览只展示应用和用户摘要，不另设 Lark 卡片或写入口。权限不完整可能已经写盘，取消/未知不等于未写；本地退出不宣称服务端授权全部撤销。真实登录/刷新/Pod 恢复等现场验收与局部测试分开。
 
 ## 理由与边界
 

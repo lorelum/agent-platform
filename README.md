@@ -119,7 +119,7 @@ PR 未变化的常驻镜像仅复用该 PR base SHA 的成功 main CI 产物，�
 
 - control-plane 镜像：`deploy/platform/Dockerfile.control-plane`（静态 Go + 固定 gh 2.97.0 + distroless，生产默认 TCP；不携带 Node/agent-runtime）；网页登录临时材料仅用实际校验的内存目录，见 [GitHub 授权及迁移](./docs/operations/ops-runbook.md#github-网页授权与-worker-供给)。
 - 本地 stdio 开发：先在 `workers/ops-runtime/` 执行 `npm ci && npm run build`，再从仓库根运行 Go 控制面（配置本地 token/DB，不配置 K8s env）。Node 与 TS runtime 来自开发 checkout，不使用生产 CP 镜像。
-- Lark CLI：公共 worker 基座固定 1.0.99，创建时配置可选；外部 CLI 页每个配置条目的「注入」弹窗选择目标环境，支持注入、更换、移除和用户授权。环境详情只展示应用和用户摘要。固定 worker Secret 与逐调用凭据引用使配置变更不修改 Pod 模板；GitHub 仍创建必选且固定绑定。默认 bot，appSecret 的持久真源为共享集群 Secret，完整专用原生认证材料按 ADR 0025 窄例外保留，见 [Lark 运维边界](./docs/operations/ops-runbook.md#lark-cli-应用接入与可选用户授权377)。代码/离线冒烟不代表生产接入、自然到期刷新或 Pod 恢复已验收。
+- Lark CLI：公共 worker 基座固定 1.0.99，创建时配置可选；外部 CLI 配置条目分别提供「注入」和「用户授权」：注入选择运行中环境，授权只选择引用该配置的环境、无引用时禁用。环境详情只展示应用和用户摘要。固定 worker Secret 与逐调用凭据引用使配置变更不修改 Pod 模板；GitHub 仍创建必选且固定绑定。默认 bot，appSecret 的持久真源为共享集群 Secret，完整专用原生认证材料按 ADR 0025 窄例外保留，见 [Lark 运维边界](./docs/operations/ops-runbook.md#lark-cli-应用接入与可选用户授权377)。代码/离线冒烟不代表生产接入、自然到期刷新或 Pod 恢复已验收。
 - 基线部署见 [deploy/README.md](./deploy/README.md)
 
 ## 许可
