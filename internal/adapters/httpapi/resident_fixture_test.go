@@ -24,6 +24,7 @@ func createHTTPFixtureContainer(store *sqlite.Store, ctx context.Context, c *env
 			refs = environment.K8sRefs{Deployment: defaults.Deployment, Service: defaults.Service, ConfigMap: defaults.ConfigMap, VolumeClaims: defaults.VolumeClaims, IdentitySecret: defaults.IdentitySecret, SecretRefs: []string{defaults.Secret}}
 		}
 		refs.Combination = &candidate
+		refs.LarkDeliveryVersion = "1"
 		raw, err := json.Marshal(refs)
 		if err != nil {
 			return err

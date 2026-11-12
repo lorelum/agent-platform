@@ -198,6 +198,7 @@ func main() {
 		larkSecrets = k8s.NewLarkSecrets(k8sClient)
 	}
 	larkService := connections.NewLark(store, larkSecrets, mcpRuntime)
+	larkService.SetEnvironment(facts)
 	creator.SetLarkService(larkService)
 	pluginService := plugins.New(mcpRuntime, facts)
 	pluginService.ConfigureLibrary(store, github.FetchPluginCatalog)

@@ -93,10 +93,6 @@ if (!Object.hasOwn(config.agents.providers, 'omp')) {
 }
 NODE
 fi
-if [ -n "${PLATFORM_LARK_CONFIG_ID:-}" ]; then
-    mountpoint -q /var/lib/worker-content
-    node /usr/local/lib/lark-config.mjs
-fi
 /usr/local/bin/mcp-config --startup
 # The Secret-backed daemon-keypair.json is validated by the Paseo supervisor command.
 exec supervisord -n -c /etc/supervisor/supervisord.conf

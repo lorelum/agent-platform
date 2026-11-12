@@ -1,0 +1,59 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { open, readFile, realpath, mkdir, lstat, writeFile, link, unlink } from 'node:fs/promises';
+
+const native = '/opt/managed-lark/lark-cli';
+let credential;
+try {
+  const args = process.argv.slice(2);
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (key.startsWith('LARK') || key.startsWith('PLATFORM_LARK')) delete env[key];
+  env.LARKSUITE_CLI_NO_UPDATE_NOTIFIER = '1';
+  env.LARKSUITE_CLI_NO_SKILLS_NOTIFIER = '1';
+  if (!(args.length === 1 && ['--version', '-V'].includes(args[0]))) {
+    // Kubernetes atomically replaces ..data. Resolve once, then open both inputs
+    // in that immutable generation; a deleted generation fails closed.
+    const generation = await realpath('/etc/platform-lark/..data');
+    const selection = JSON.parse(await readFile(`${generation}/selection.json`, 'utf8'));
+    const { configId: id, appId, brand, revision } = selection;
+    if (id === '' && appId === '' && brand === '') throw new Error('lark-application-not-configured');
+    if (!/^lark-[0-9a-f]{12}$/.test(id) || !/^cli_[A-Za-z0-9]+$/.test(appId) || !['feishu', 'lark'].includes(brand) || typeof revision !== 'string' || !/^[0-9a-f]{64}$/.test(revision)) throw new Error();
+    if (process.env.PLATFORM_LARK_EXPECTED_REVISION && revision !== process.env.PLATFORM_LARK_EXPECTED_REVISION) throw new Error();
+    credential = await open(`${generation}/app-secret`, 'r');
+    if (!(await credential.stat()).size) throw new Error();
+    const root = `/var/lib/worker-content/lark/${id}`;
+    for (const path of ['/var/lib/worker-content/lark', root, `${root}/config`, `${root}/data`]) {
+      await mkdir(path, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error; });
+      const stat = await lstat(path);
+      if (!stat.isDirectory() || (stat.mode & 0o077)) throw new Error();
+    }
+    const path = `${root}/config/config.json`;
+    let config;
+    try { config = JSON.parse(await readFile(path, 'utf8')); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (!config) {
+      config = { currentApp: id, apps: [{ name: id, appId, brand, defaultAs: 'bot', appSecret: { source: 'file', id: '/proc/self/fd/3' }, users: [] }] };
+      const next = `${path}.${process.pid}.next`;
+      try {
+        await writeFile(next, `${JSON.stringify(config)}\n`, { mode: 0o600, flag: 'wx' });
+        try { await link(next, path); }
+        catch (error) {
+          if (error.code !== 'EEXIST') throw error;
+          config = JSON.parse(await readFile(path, 'utf8'));
+        }
+      } finally { await unlink(next); }
+    }
+    const app = config.apps?.[0];
+    if (config.currentApp !== id || config.apps.length !== 1 || app?.name !== id || app.appId !== appId || app.brand !== brand || app.defaultAs !== 'bot' || app.appSecret?.source !== 'file' || app.appSecret.id !== '/proc/self/fd/3') throw new Error();
+    env.LARKSUITE_CLI_CONFIG_DIR = `${root}/config`;
+    env.LARKSUITE_CLI_DATA_DIR = `${root}/data`;
+  }
+  const child = spawn(native, args, { env, stdio: ['inherit', 'inherit', 'inherit', credential ? credential.fd : 'ignore'] });
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => child.kill(signal));
+  child.once('error', () => { process.stderr.write('lark-native-start-failed\n'); process.exitCode = 1; });
+  child.once('close', async (code, signal) => { await credential?.close(); process.exitCode = code ?? (signal ? 1 : 0); });
+} catch (error) {
+  await credential?.close();
+  process.stderr.write(error instanceof Error && error.message === 'lark-application-not-configured' ? 'Lark application is not configured; explicitly inject a configuration in the platform.\n' : 'lark-application-not-projected-or-native-config-conflict\n');
+  process.exitCode = 1;
+}

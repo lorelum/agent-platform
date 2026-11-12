@@ -23,7 +23,6 @@ func TestCreationRejectsMissingAuthorizationAndNonActiveCatalog(t *testing.T) {
 	}{
 		{"missing GitHub", func(r *controlplane.CreateRequest, _ *controlplane.Creator) { r.GitHubConfigID = "" }, apperr.ErrInvalid},
 		{"blank GitHub", func(r *controlplane.CreateRequest, _ *controlplane.Creator) { r.GitHubConfigID = " " }, apperr.ErrInvalid},
-		{"missing Lark", func(r *controlplane.CreateRequest, _ *controlplane.Creator) { r.LarkConfigID = "" }, apperr.ErrInvalid},
 		{"blank Lark", func(r *controlplane.CreateRequest, _ *controlplane.Creator) { r.LarkConfigID = " " }, apperr.ErrInvalid},
 		{"missing Codex profile", func(r *controlplane.CreateRequest, _ *controlplane.Creator) { r.CatalogProfileID = "" }, apperr.ErrInvalid},
 		{"blank Codex profile", func(r *controlplane.CreateRequest, _ *controlplane.Creator) { r.CatalogProfileID = " " }, apperr.ErrInvalid},

@@ -1,8 +1,7 @@
 package httpapi
 
 import (
-	"fmt"
-	"github.com/lorelum/agent-platform/internal/apperr"
+	"errors"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"net/http"
 )
@@ -11,7 +10,7 @@ func (s *Server) SetLarkService(service *connections.LarkService) { s.lark = ser
 func (s *Server) larkRoutes() {
 	s.mux.Handle("/v1/lark-configs", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleLarkConfigs, "POST": s.handleLarkConfigs})))
 	s.mux.Handle("/v1/lark-configs/{configID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"PUT": s.handleLarkConfigs, "DELETE": s.handleLarkConfigs})))
-	s.mux.Handle("/v1/containers/{containerID}/lark", s.requireAuth(methodHandler("GET", s.handleLarkWorker)))
+	s.mux.Handle("/v1/containers/{containerID}/lark", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleLarkWorker, "PUT": s.handleLarkWorker})))
 	s.mux.Handle("/v1/containers/{containerID}/lark/logout", s.requireAuth(methodHandler("POST", s.handleLarkWorker)))
 	s.mux.Handle("/v1/containers/{containerID}/lark/authorizations/{attemptID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleLarkWorker, "PUT": s.handleLarkWorker, "DELETE": s.handleLarkWorker})))
 }
@@ -63,13 +62,25 @@ func (s *Server) handleLarkWorker(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := r.PathValue("containerID")
 	attempt := r.PathValue("attemptID")
-	c, err := s.containers.GetContainer(ctx, id)
-	if err != nil {
-		writeMappedAPIError(w, err)
-		return
-	}
-	if c.Status != "running" {
-		writeMappedAPIError(w, fmt.Errorf("worker not running: %w", apperr.ErrConflict))
+	if r.Method == http.MethodPut && attempt == "" {
+		var req struct {
+			ConfigID *string `json:"configId"`
+		}
+		if decodeLimitedJSON(w, r, &req, 16<<10) != nil || req.ConfigID == nil {
+			writeAPIError(w, 400, "INVALID_ARGUMENT", "configId is required; empty removes Lark")
+			return
+		}
+		result, err := s.lark.Inject(ctx, id, *req.ConfigID)
+		if errors.Is(err, connections.ErrLarkLoginBusy) {
+			writeAPIError(w, 409, "CONFLICT", connections.ErrLarkLoginBusy.Error())
+			return
+		}
+		if err != nil {
+			writeConnectionError(w, err)
+			return
+		}
+		s.recordAudit(ctx, "lark.inject", "container:"+id, map[string]any{"configId": result.ConfigID, "delivery": result.Delivery})
+		writeJSON(w, 200, result)
 		return
 	}
 	params := map[string]any{}

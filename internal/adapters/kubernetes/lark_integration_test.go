@@ -17,9 +17,22 @@ import (
 	"github.com/lorelum/agent-platform/internal/environment"
 	config "github.com/lorelum/agent-platform/internal/settings"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
+
+type larkRuntimeGate struct{ busy bool }
+
+func (r *larkRuntimeGate) Call(_ context.Context, _ string, method string, params any) (json.RawMessage, error) {
+	if p, ok := params.(map[string]any); method == "lark/status" && ok && p["revision"] == nil {
+		return json.Marshal(map[string]bool{"supported": true, "busy": r.busy})
+	}
+	return nil, errors.New("runtime disconnected")
+}
 
 func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	ctx := context.Background()
@@ -34,7 +47,8 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	secrets := k8s.NewLarkSecrets(operator)
-	service := connections.NewLark(store, secrets, nil)
+	runtime := &larkRuntimeGate{}
+	service := connections.NewLark(store, secrets, runtime)
 	a, err := service.Save(ctx, "", connections.LarkWrite{Name: "A", AppID: "cli_appA", Brand: "feishu", AppSecret: "synthetic-first"})
 	if err != nil {
 		t.Fatal(err)
@@ -69,6 +83,7 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	env := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents", WorkerSecretName: "happy-secrets"}, nil)
 	creator := controlplane.NewCreator(store, env, agentconfig.NewApplication(store, nil, env, nil, nil), agentconfig.NewCodexService(store), 0)
 	creator.SetLarkService(service)
+	service.SetEnvironment(controlplane.ContentFacts{Environment: env})
 	reconcile := func(id string) {
 		t.Helper()
 		c, err := store.GetContainer(ctx, id)
@@ -91,10 +106,10 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 		if err = json.Unmarshal([]byte(c.K8sRefsJSON), &refs); err != nil {
 			t.Fatal(err)
 		}
-		projection := environment.ConfigProjection{}
-		if configID != "" {
-			projection = environment.ConfigProjection{LarkConfigID: a.ID, LarkAppID: a.AppID, LarkBrand: a.Brand}
+		if _, err = service.Project(ctx, id); err != nil {
+			t.Fatal(err)
 		}
+		projection := environment.ConfigProjection{}
 		_, err = operator.Provision(ctx, environment.WorkerSpec{ContainerID: id, Name: id, Namespace: "agents", Framework: "codex", Image: environment.ImageSpec{Repository: candidate.Base.Repository, Tag: candidate.Base.Tag}, AgentImages: map[string]environment.ImageSpec{"codex": {Repository: candidate.Agents["codex"].Repository, Tag: candidate.Agents["codex"].Tag}}, WorkerContent: true, LarkVersion: connections.LarkVersion, Config: projection, Resources: environment.ResourceSpec{Requests: environment.ResourceValues{CPU: "250m", Memory: "512Mi"}, Limits: environment.ResourceValues{CPU: "2", Memory: "4Gi"}}})
 		if err != nil {
 			t.Fatal(err)
@@ -131,8 +146,8 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 		}
 	}
 	projectedSecret, err := cs.CoreV1().Secrets("agents").Get(ctx, appSecretName, metav1.GetOptions{})
-	if err != nil || projectedSecret.Labels["agentplatform.io/lark-config"] != a.ID {
-		t.Fatal("creation did not project the selected application's Secret", err)
+	if err != nil || projectedSecret.Labels["agentplatform.io/container-id"] != "ctr-first" || string(projectedSecret.Data["app-secret"]) != "synthetic-first" {
+		t.Fatal("creation did not supply a worker-owned derived Secret", err)
 	}
 	if _, err = operator.InspectWorker(ctx, "ctr-first"); !errors.Is(err, environment.ErrIncomplete) {
 		t.Fatal("adoption guessed a Lark binding", err)
@@ -147,21 +162,81 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	if _, err = service.Save(ctx, a.ID, connections.LarkWrite{Name: "B in place", AppID: b.AppID, Brand: a.Brand, AppSecret: "synthetic-rejected"}); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("application identity changed: %v", err)
 	}
+	runtime.busy = true
+	if _, err = service.Inject(ctx, "ctr-first", b.ID); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatal("pending login allowed switch", err)
+	}
+	runtime.busy = false
+	rejectDelivery := true
+	cs.PrependReactor("update", "secrets", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		secret := action.(k8stesting.UpdateAction).GetObject().(*corev1.Secret)
+		if rejectDelivery && secret.Name == "ctr-first-lark" {
+			rejectDelivery = false
+			return true, nil, apierrors.NewForbidden(corev1.Resource("secrets"), secret.Name, errors.New("delivery rejected"))
+		}
+		return false, nil, nil
+	})
+	result, err := service.Inject(ctx, "ctr-first", b.ID)
+	if err != nil || result.ConfigID != b.ID || result.Delivery != "failed" {
+		t.Fatal("accepted B was lost or falsely confirmed", result, err)
+	}
+	if selected, err := store.ContainerLarkConfig(ctx, "ctr-first"); err != nil || selected != b.ID {
+		t.Fatal("B not durably accepted", selected, err)
+	}
+	service = connections.NewLark(store, secrets, runtime)
+	service.SetEnvironment(controlplane.ContentFacts{Environment: env})
+	creator.SetLarkService(service)
+	reconcile("ctr-first")
+	state, err := service.Native(ctx, "ctr-first", "status", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var observed struct {
+		Selection connections.LarkConfig `json:"selection"`
+		Delivery  string                 `json:"delivery"`
+	}
+	if json.Unmarshal(state, &observed) != nil || observed.Selection.ID != b.ID || observed.Delivery != "unknown" {
+		t.Fatal("runtime disconnect erased accepted B", string(state))
+	}
 	first, err := store.GetContainer(ctx, "ctr-first")
 	if err != nil {
 		t.Fatal(err)
+	}
+	var oldRefs environment.K8sRefs
+	if err := json.Unmarshal([]byte(first.K8sRefsJSON), &oldRefs); err != nil {
+		t.Fatal(err)
+	}
+	oldRefs.LarkDeliveryVersion = ""
+	oldJSON, err := json.Marshal(oldRefs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := environment.Container{ID: "ctr-old-layout", Name: "old-layout", Framework: "codex", Status: "running", K8sRefsJSON: string(oldJSON)}
+	if err := store.RegisterEnvironment(ctx, &old); err != nil {
+		t.Fatal(err)
+	}
+	cs.ClearActions()
+	if err := env.Reconcile(ctx, old); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatal("old layout was implicitly migrated", err)
+	}
+	if len(cs.Actions()) != 0 {
+		t.Fatal("old layout reconciliation mutated cluster resources")
 	}
 	cs.ClearActions()
 	renamed, err := service.Save(ctx, a.ID, connections.LarkWrite{Name: "renamed A", AppID: a.AppID, Brand: a.Brand, AppSecret: "synthetic-rotated"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if renamed.ID != a.ID || !renamed.SecretSaved || !reflect.DeepEqual(renamed.Workers, []string{"ctr-first", "ctr-second"}) {
+	if renamed.ID != a.ID || !renamed.SecretSaved || !reflect.DeepEqual(renamed.Workers, []string{"ctr-second"}) {
 		t.Fatal("same-app update changed binding", renamed)
 	}
 	savedSecret, err := cs.CoreV1().Secrets("agents").Get(ctx, appSecretName, metav1.GetOptions{})
-	if err != nil || string(savedSecret.Data["app-secret"]) != "synthetic-rotated" {
-		t.Fatal("same-app update did not replace the application credential", err)
+	if err != nil || string(savedSecret.Data["app-secret"]) != "synthetic-other" {
+		t.Fatal("A rotation replaced worker B's credential", err)
+	}
+	secondSecret, err := cs.CoreV1().Secrets("agents").Get(ctx, "ctr-second-lark", metav1.GetOptions{})
+	if err != nil || string(secondSecret.Data["app-secret"]) != "synthetic-rotated" {
+		t.Fatal("A rotation did not reach its remaining worker", err)
 	}
 	for _, action := range cs.Actions() {
 		if action.GetResource().Resource != "secrets" {
@@ -181,6 +256,16 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	if selected, err = store.ContainerLarkConfig(ctx, "ctr-unbound"); err != nil || selected != "" {
 		t.Fatal("ordinary reconcile attached an unbound worker", selected, err)
 	}
+	if result, err := service.Inject(ctx, "ctr-first", ""); err != nil || result.ConfigID != "" || result.Delivery != "unknown" {
+		t.Fatal("clear was lost or falsely confirmed", result, err)
+	}
+	cleared, err := cs.CoreV1().Secrets("agents").Get(ctx, "ctr-first-lark", metav1.GetOptions{})
+	if err != nil || len(cleared.Data["app-secret"]) != 0 {
+		t.Fatal("removal retained credential supply", err)
+	}
+	if _, err = service.Inject(ctx, "ctr-first", a.ID); err != nil {
+		t.Fatal(err)
+	}
 	candidate.LarkVersion = ""
 	if err = store.SetResidentCandidate(ctx, candidate); err != nil {
 		t.Fatal(err)
@@ -190,6 +275,13 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	}
 	if err = store.SetContainerStatus(ctx, "ctr-first", "released"); err != nil {
 		t.Fatal(err)
+	}
+	releasedState, err := service.Native(ctx, "ctr-first", "status", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if json.Unmarshal(releasedState, &observed) != nil || observed.Selection.ID != a.ID || observed.Delivery != "unknown" {
+		t.Fatal("released worker lost accepted choice", string(releasedState))
 	}
 	if err = cs.AppsV1().Deployments("agents").Delete(ctx, "ctr-first", metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)

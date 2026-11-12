@@ -119,3 +119,17 @@ it('still blocks a new request when its selected upstream and authorization are 
   await act(async () => submitButton().click());
   expect(submissions).toEqual([]);
 });
+
+it('omits optional Lark even when its list fails, while still requiring GitHub', async () => {
+  await fillValidRequest();
+  const select = host.querySelector<HTMLSelectElement>('select[aria-label="Lark 应用"]')!;
+  await act(async () => { select.value = ''; select.dispatchEvent(new Event('change', { bubbles: true })); });
+  await act(async () => {
+    client.getQueryCache().find({ queryKey: ['lark-configs'] })!.setState({ status: 'error', error: new Error('list unavailable') });
+  });
+  await flush();
+  expect(submitButton().disabled).toBe(false);
+  await act(async () => submitButton().click()); await flush();
+  expect(JSON.parse(submissions[0].body)).not.toHaveProperty('larkConfigId');
+  expect(JSON.parse(submissions[0].body).githubConfigId).toBe(config.id);
+});

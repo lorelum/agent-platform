@@ -54,7 +54,7 @@
     "larkState": {
       "type": "object",
       "required": ["ready", "user", "busy"],
-      "description": "Worker-local user authorization state, sanitized by HTTP LarkState. Fixed application/default bot are checked before login. Native CLI owns tokens, refresh and writeback. No program/projection/adoption diagnostics or business API probes."
+      "description": "Worker-local native authorization evidence; status params bind configId/appId/revision to a whole-directory fixed Secret delivery. Result includes supported, busy, delivery, adoption and observed revision; delivery succeeds only on exact expected revision and identity. With empty params it reads only projection support and pending login for switching. CP serializes that check, selection acceptance and delivery with login/logout under the worker lifecycle lock. Native auth status is not a business API or permission probe. CLI invocation pins selection and credential to one delivery generation. No tokens or raw output cross IPC."
     },
     "larkAuthorization": {
       "type": "object",

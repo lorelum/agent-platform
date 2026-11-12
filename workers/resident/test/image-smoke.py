@@ -74,8 +74,13 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
             "printf '%s\\n' '{\"providers\":{}}' > /projection/initial/models.yml; "
             "ln -s initial /projection/.data; ln -s .data/config.yml /projection/config.yml; "
             "ln -s .data/models.yml /projection/models.yml; "
-            "printf '%s' 'synthetic-offline-app-secret' > /projection/app-secret; "
-            "chmod 0400 /projection/app-secret")
+            "mkdir /projection/lark-initial; "
+            "printf '%s' 'synthetic-offline-app-secret' > /projection/lark-initial/app-secret; "
+            "printf '%s' '{\"configId\":\"lark-000000000001\",\"appId\":\"cli_offline\",\"brand\":\"feishu\",\"revision\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}' > /projection/lark-initial/selection.json; "
+            "ln -s lark-initial /projection/..data; "
+            "ln -s ..data/app-secret /projection/app-secret; "
+            "ln -s ..data/selection.json /projection/selection.json; "
+            "chmod 0400 /projection/lark-initial/app-secret")
         mounts = ["--mount", program_mount + ",readonly",
                   "--mount", "type=volume,src=" + state + ",dst=/var/lib/omp-state",
                   "--mount", "type=volume,src=" + projection + ",dst=/etc/omp-config,readonly",
@@ -87,6 +92,7 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
             run("docker", "run", "--rm", "--network", "none",
                 "--mount", "type=volume,src=" + state + ",dst=/var/lib/worker-content",
                 "--mount", "type=volume,src=" + projection + ",dst=/etc/platform-lark,readonly",
+                "--mount", "type=volume,src=" + projection + ",dst=/tmp/lark-projection-source",
                 "--mount", "type=bind,src=" + str(root / "workers/resident/test/lark-smoke.mjs") + ",dst=/tmp/lark-smoke.mjs,readonly",
                 "--entrypoint", "node", base, "/tmp/lark-smoke.mjs")
             container = name + "-github"

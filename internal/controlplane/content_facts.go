@@ -3,6 +3,7 @@ package controlplane
 import (
 	"context"
 	"encoding/json"
+	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"github.com/lorelum/agent-platform/internal/assembly/instructions"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/environment"
@@ -36,4 +37,16 @@ func (f ContentFacts) GetInstructionFacts(ctx context.Context, id string) (instr
 		}
 	}
 	return instructions.ContentFacts{Running: c.Status == "running", DesiredRevision: c.DesiredRevision, Valid: valid, Agents: agents}, nil
+}
+
+func (f ContentFacts) LarkWorker(ctx context.Context, id string) (connections.LarkWorkerFacts, error) {
+	c, err := f.Environment.Get(ctx, id)
+	if err != nil {
+		return connections.LarkWorkerFacts{}, err
+	}
+	var refs environment.K8sRefs
+	if err = json.Unmarshal([]byte(c.K8sRefsJSON), &refs); err != nil {
+		return connections.LarkWorkerFacts{}, err
+	}
+	return connections.LarkWorkerFacts{Running: c.Status == "running", Supported: refs.LarkDeliveryVersion == "1" && refs.Combination != nil && refs.Combination.LarkVersion == connections.LarkVersion && refs.VolumeClaims["worker-content"] != ""}, nil
 }

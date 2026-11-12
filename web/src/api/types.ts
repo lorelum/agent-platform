@@ -50,7 +50,8 @@ export interface paths {
             cookie?: never;
         };
         get: operations["getWorkerLark"];
-        put?: never;
+        /** @description Explicitly accept a Lark selection on a running worker with fixed delivery. Empty configId removes. Pending platform user login rejects switching. Accepted choice survives delivery failure; response is not proof of CLI adoption. No Pod or agent restart. */
+        put: operations["injectWorkerLark"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1491,6 +1492,25 @@ export interface components {
             brand: "feishu" | "lark";
             secretSaved: boolean;
             workers: string[];
+            /** @description Per-worker delivery evidence after shared Secret rotation. Failures do not undo the source save. */
+            deliveries?: components["schemas"]["LarkDelivery"][];
+        };
+        LarkDelivery: {
+            workerId: string;
+            configId: string;
+            revision?: string;
+            /**
+             * @description Succeeded only when the target runtime confirms the exact projected revision.
+             * @enum {string}
+             */
+            delivery: "succeeded" | "failed" | "unknown";
+            /**
+             * @description Native auth status matches the application and default bot; not proof of API permissions or provider authorization validity.
+             * @enum {string}
+             */
+            adoption: "succeeded" | "failed" | "unknown";
+            /** @description Sanitized reason code; no credential or raw native output. */
+            reason?: string;
         };
         LarkIdentity: {
             /** @enum {string} */
@@ -1500,12 +1520,20 @@ export interface components {
             scope?: string;
         };
         LarkState: {
-            /** @description Native configuration matches the fixed application and default bot identity. */
+            /** @description Native configuration matches the currently accepted application and default bot identity; no business API probe. */
             ready: boolean;
             user: components["schemas"]["LarkIdentity"];
             busy: boolean;
             /** @enum {string} */
             logout?: "completed" | "unconfirmed";
+            selection?: components["schemas"]["LarkBinding"];
+            /** @description Worker has the fixed dynamic delivery layout; old workers require explicit maintenance. */
+            supported?: boolean;
+            revision?: string;
+            /** @enum {string} */
+            delivery?: "succeeded" | "failed" | "unknown";
+            /** @enum {string} */
+            adoption?: "succeeded" | "failed" | "unknown";
         };
         LarkAuthorization: {
             id?: string;
@@ -2079,8 +2107,6 @@ export interface components {
             omp?: components["schemas"]["OMPAppliedSnapshot"];
             /** @description 创建时固定的 GitHub 关联；历史未关联环境省略。不提供切换或断开入口，同账号重新授权只更新共享 Secret。 */
             github?: components["schemas"]["GitHubCredentialStatus"];
-            /** @description 创建时固定的 Lark 应用；用户授权保存在各 worker 内，不共享登录态。 */
-            lark?: components["schemas"]["LarkBinding"];
             /**
              * Format: uri
              * @description Paseo 暴露面启用且容器 ID 为受支持的 ctr-<hex12> 时派生为 https://ctr-<hex12>.<PaseoDomainSuffix>；未启用或 ID 形态不受支持时省略， 客户端不得自行拼装部署域名。
@@ -2122,8 +2148,8 @@ export interface components {
             ompConfigId?: string;
             /** @description 必选已完成网页登录的命名 GitHub OAuth 配置，创建后不可切换或断开；要求候选声明 ghVersion=2.97.0，同配置支持多个 worker 共享。 */
             githubConfigId: string;
-            /** @description 必选已保存应用 Secret 的 Lark 配置，创建时固定绑定；创建后不补绑定、切换或断开。要求候选声明 larkVersion=1.0.99，同配置支持多个 worker 共享应用凭据，各自保留独立原生用户授权。 */
-            larkConfigId: string;
+            /** @description 可选；省略保持未配置，不阻止启动。选择时须为已保存应用 Secret 的配置，候选声明 larkVersion=1.0.99。支持固定交付布局的 worker 可运行中显式注入、更换或移除，各自保留独立原生用户授权。 */
+            larkConfigId?: string;
             resources?: {
                 [key: string]: unknown;
             };
@@ -2826,6 +2852,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LarkState"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    injectWorkerLark: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description Existing application configuration ID; empty removes the binding without logout or provider revocation. */
+                    configId: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Accepted selection and independent delivery/adoption evidence. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LarkDelivery"];
                 };
             };
             default: components["responses"]["Internal"];

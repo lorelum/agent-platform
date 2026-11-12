@@ -89,3 +89,16 @@ func pinLarkConfig(ctx context.Context, tx *sql.Tx, id, configID string) error {
 	}
 	return nil
 }
+
+func (s *Store) SetContainerLarkConfig(ctx context.Context, id, configID string) error {
+	var err error
+	if configID == "" {
+		_, err = s.db.ExecContext(ctx, `DELETE FROM container_lark_configs WHERE container_id=?`, id)
+	} else {
+		_, err = s.db.ExecContext(ctx, `INSERT INTO container_lark_configs(container_id,config_id) VALUES(?,?) ON CONFLICT(container_id) DO UPDATE SET config_id=excluded.config_id`, id, configID)
+	}
+	if err != nil {
+		return mapStorageError("accept Lark selection", err)
+	}
+	return nil
+}

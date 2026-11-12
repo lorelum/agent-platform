@@ -73,13 +73,18 @@ func (c *Creator) PrepareProjection(ctx context.Context, container environment.C
 			return environment.ConfigProjection{}, nil, "", err
 		}
 	}
-	if c.lark != nil {
-		selected, err := c.lark.Selected(ctx, container.ID)
-		if err != nil {
-			return environment.ConfigProjection{}, nil, "", err
+	var refs environment.K8sRefs
+	if container.K8sRefsJSON != "" {
+		if err := json.Unmarshal([]byte(container.K8sRefsJSON), &refs); err != nil {
+			return environment.ConfigProjection{}, nil, "", fmt.Errorf("read Lark delivery layout: %w", err)
 		}
-		if selected.ID != "" {
-			projection.LarkConfigID, projection.LarkAppID, projection.LarkBrand = selected.ID, selected.AppID, selected.Brand
+	}
+	if refs.Combination != nil && refs.Combination.LarkVersion != "" && refs.LarkDeliveryVersion == "1" {
+		if c.lark == nil {
+			return environment.ConfigProjection{}, nil, "", connections.ErrLarkUnavailable
+		}
+		if _, err := c.lark.Project(ctx, container.ID); err != nil {
+			return environment.ConfigProjection{}, nil, "", err
 		}
 	}
 	secret, err := connections.SelectedSecret(ctx, c.store, container.ID)

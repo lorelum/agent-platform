@@ -28,7 +28,7 @@ import { parseYaml } from '../../shared/yaml';
 import './environments.css';
 import { SkillsPanel } from '../assembly/SkillsPanel';
 import { InstructionsPanel } from '../assembly/InstructionsPanel';
-import { getWorkerLark } from '../assembly/lark-api';
+import { LarkWorkerPanel } from '../assembly/LarkWorkerPanel';
 import { MCPPanel } from '../assembly/MCPPanel';
 import { PluginPanel } from '../assembly/PluginPanel';
 import { RuntimeCombinationCard } from './RuntimeCombinationCard';
@@ -290,7 +290,6 @@ function Overview({
   onAsk: (action: ConfirmAction) => void;
   onWake: () => void;
 }) {
-  const lark = useQuery({ queryKey: ['worker-lark', detail.id], queryFn: () => getWorkerLark(detail.id), enabled: detail.status === 'running' && Boolean(detail.lark), retry: false });
   const canWake = detail.status === 'released';
   const canRestart = detail.status === 'running';
   const canRelease =
@@ -328,10 +327,9 @@ function Overview({
               </div>
             ) : '—'}
           </Field>
-          <Field label="Lark 应用">{detail.lark ? <>{detail.lark.name} · <span className="mono">{detail.lark.appId}</span></> : '未关联'}</Field>
-          <Field label="Lark 用户">{!detail.lark ? '—' : detail.status !== 'running' ? '未运行' : lark.isError ? '未确认' : lark.isPending ? '读取中…' : lark.data?.user.userName || lark.data?.user.openId || (['missing', 'not_configured'].includes(lark.data?.user.status ?? '') ? '未授权' : '未确认')}</Field>
         </div>
       </section>
+      <LarkWorkerPanel detail={detail} />
 
       <section className="card stack">
         <div className="section-head">

@@ -93,7 +93,7 @@ K8s 提供挂载和必要输入，容器内文件初始化归镜像脚本；它�
 
 Skills 当前内容、显式整目录覆盖与未知清理责任见 [ADR 0032](./0032-skills-explicit-injection.md)；OMP 模板/实例快照与用户登录数据库例外见 [ADR 0031](./0031-omp-native-config-snapshots.md)；原生定向目录刷新/reload 见 [ADR 0030](./0030-targeted-codex-catalog-reload.md)。普通恢复不读取最新模板。
 
-Lark 的应用配置及共享 Secret 与可选 user 登录分开。配置绑定稳定 appId，worker 创建时原子固定应用选择，创建后不补绑定、切换或断开；同应用 Secret 更新不改变选择、不替换 Pod。恢复继续使用原选择和该 worker 的专用原生认证目录，不复制其他 worker 的用户状态；另一应用需新建 worker。窄例外及敏感备份要求以 ADR 0025 为准。
+Lark 的应用配置及共享 Secret 与可选 user 登录分开。配置绑定稳定 appId；创建应用选择可省略，支持固定交付布局的 worker 可显式注入、更换或移除，不替换 Pod 或重启 agent。共享 Secret 是唯一真源，worker 固定 Secret 是按当前持久选择重建的派生交付副本；轮换只更新当前引用者，失败及未确认不冒称生效。恢复使用最后接受的选择和本 worker 按配置 ID 隔离的原生认证目录，A→B→A 可恢复 A，不复制其他 worker 的用户状态；移除不等于 logout 或服务端撤权。旧布局不因 CP 升级隐式迁移，维护者手动处理。窄凭据例外及敏感备份要求以 ADR 0025 为准。
 
 ## 理由与代价
 

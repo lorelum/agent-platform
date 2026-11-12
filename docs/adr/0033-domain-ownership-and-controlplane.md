@@ -28,7 +28,7 @@
 | `assembly/connections` | GitHub 稳定账号/OAuth 与 Lark 稳定 appId 命名配置、共享引用/删除政策；Lark 受限原生操作的公开输入与 Secret 保存事实，不拥有用户 token |
 | `execution` | 临时任务环境准入、生命周期、Pod 签名协议与运行/收集/交付 |
 | `gateway` | 独立三协议服务、管理写与逐请求执行授权 |
-| `controlplane` | 创建输入的原子受理、显式整组更新和资源就绪后的首次装配协调；GitHub 与 Lark 连接均为创建时必选并固定，创建后不补绑定、切换或断开 |
+| `controlplane` | 创建输入的原子受理、显式整组更新和资源就绪后的首次装配协调；GitHub 创建时必选且固定，Lark 创建可选、运行中可显式注入 |
 
 规则归领域，controlplane 只组织用例；reconciler 调用同一入口，不另建装配控制器或通用 Apply/Manager。environment 消费准备后的配置，不解释模板、skills 或账号政策。
 
@@ -70,11 +70,11 @@ CP 复用原生 GitHub CLI OAuth App，避免自建 App/刷新器；代价是接
 
 ## Lark 应用与原生用户授权（#377）
 
-- `assembly/connections/lark.go` 拥有稳定 appId/平台、命名、共享引用/删除和 Secret 保存事实；`controlplane.Creator` 在创建前解析必选应用，`adapters/sqlite` 在同一创建事务校验完整组合能力并写入外键关联。应用身份不可变，worker 绑定只创建一次；无中途选择/维护切换的应用服务、事务或 HTTP 写入口。创建幂等请求身份包含 Lark 配置 ID，重放不改绑。
-- `adapters/kubernetes/lark_secrets.go` 负责共享应用 Secret 的实际读写，Pod 消费创建时固定的只读文件引用和应用环境变量。关联仍存在时先由 DB 外键拒绝配置删除；共享 Secret 不属于单 worker 清理清单。同 appId 更新 Secret 不改 Pod 模板；不维护投影代际、采用诊断或中途切换扫描。
-- `workers/resident` 交付固定 lark-cli 并初始化受限专用目录；`workers/ops-runtime/src/lark` 仅拥有原生用户状态、显式 scopes 授权、定向本地退出、进程等待/取消与回读。默认 bot 的应用一致性在原生操作边界核对；版本由镜像和组合准入负责，不在每次状态查询重复执行版本探测。不开业务 API 探测、shell、路径或原生 RPC 透传。等待登录不保留公共 native writer；同一 Lark 登录结束前拒绝重叠登录/退出。
+- `assembly/connections` 拥有 Lark 稳定 appId/平台、命名、共享引用/删除、Secret 保存及显式注入；`controlplane.Creator` 解析可选初始应用，`adapters/sqlite` 在创建事务校验组合能力并写入外键关联。配置的应用身份不可变；worker 可在生命周期锁内接受新的选择或移除，平台登录等待时拒绝切换。创建幂等身份包含初始 Lark 配置 ID，重放不改绑。
+- `adapters/kubernetes/lark_secrets.go` 保存共享应用 Secret，并按当前接受选择派生固定 `<worker-id>-lark` Secret；Pod 整目录只读挂载，不通过应用环境变量或卷引用切换选择。共享轮换逐 worker 报告交付结果；恢复按最后接受选择重交付，不回退。DB 外键拒绝删除仍有引用的配置；单 worker 清理仅删除其派生 Secret。
+- `workers/resident/lark-cli` 为每次调用固定同一投影代际及密钥 FD，原生配置只引用 `/proc/self/fd/3`；各配置独立保留本 worker 的原生认证目录。`workers/ops-runtime/src/lark` 拥有受限原生用户状态、显式 scopes 授权、定向本地退出、进程等待/取消与回读。`lark/status` 同时提供投影支持和登录忙碌状态，不另设切换检查 RPC。投影交付、原生采用与业务权限分开，不做业务 API 探测、版本重复探测或 shell/路径/RPC 透传。等待登录不保留公共 native writer；同一 Lark 登录结束前拒绝重叠登录/退出。
 - token、刷新、DPoP 和写回由 CLI 拥有，CP/HTTP/IPC 不传递 token/device_code，不写第二份认证真源或建立刷新后台。完整专用目录及敏感备份/恢复的窄例外见 [ADR 0025](./0025-resident-data-and-assets.md#lark-原生认证的窄凭据例外377)，不扩大到应用 appSecret、模型 key 或其他 CLI/MCP。
-- 外部 CLI 页面沿用 GitHub 配置列表；名称/平台同行编辑，平台区分飞书和全球 Lark。配置条目的「用户授权」仅选择已引用该应用的 worker，不是注入或改绑入口；worker 概览只展示应用和原生用户摘要，不保留独立诊断卡片。权限不完整可能已经写盘，取消/未知不等于未写；本地退出不宣称服务端授权全部撤销。真实登录/刷新/Pod 恢复等现场验收与局部测试分开。
+- 外部 CLI 页面维护应用配置与共享 Secret，环境概览统一提供本 worker 的注入/更换/移除、用户授权和本地退出，分别显示已接受选择、交付和原生采用。权限不完整可能已经写盘，取消/未知不等于未写；本地退出不宣称服务端授权全部撤销。真实登录/刷新/Pod 恢复等现场验收与局部测试分开。
 
 ## 理由与边界
 

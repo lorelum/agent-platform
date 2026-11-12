@@ -788,6 +788,13 @@ func TestCreateContainerRouteAndIdempotency(t *testing.T) {
 	if provision != 1 {
 		t.Fatalf("provision calls=%d", provision)
 	}
+	changed := httptest.NewRequest(http.MethodPost, "/v1/containers", strings.NewReader(strings.Replace(body, `,"larkConfigId":"lark-000000000001"`, "", 1)))
+	changed.Header = req.Header.Clone()
+	conflict := httptest.NewRecorder()
+	s.Handler().ServeHTTP(conflict, changed)
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("same key with a different initial Lark choice=%d body=%s", conflict.Code, conflict.Body.String())
+	}
 	bad := doBodyReq(t, s.Handler(), http.MethodPost, "/v1/containers", "test-token", `{"name":"other","framework":"codex","agents":["pi"]}`)
 	if bad.Code != http.StatusUnprocessableEntity || decodeError(t, bad).Error.Code != "CONFIG_INVALID" {
 		t.Fatalf("unknown agent=%d body=%s", bad.Code, bad.Body.String())

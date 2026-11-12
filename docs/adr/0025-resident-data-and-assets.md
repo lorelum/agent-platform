@@ -24,15 +24,15 @@
 
 公共基座固定交付 lark-cli 1.0.99；同一 worker 的 shell、Codex、OMP 共用程序和所选应用，默认身份明确为 `bot`，代表用户的调用必须显式 `--as user`。不采用 `auto`，不因 bot 权限不足发起用户登录或切换身份。
 
-应用 appSecret 仍以集群共享 `<config-id>-app` Secret 为唯一持久真源，以 `0400` 只读目录投影到 `/etc/platform-lark/app-secret`，原生配置仅存 `{source:"file",id:"/etc/platform-lark/app-secret"}`。名称可改，配置绑定的 appId/平台不可原地更换。worker 创建时必选应用，并与创建记录原子固定绑定；创建后不补绑定、切换或断开，历史未绑定实例不自动注入。另一应用须新建配置并创建新 worker。任一 worker 引用时，由 DB 外键先拒绝配置删除，不能继续删除共享 Secret；purge 不删除共享应用凭据。
+应用 appSecret 以集群共享 `<config-id>-app` Secret 为唯一持久真源；worker 挂载名称固定的 `<worker-id>-lark` 派生交付 Secret，整目录只读投影到 `/etc/platform-lark`，权限 `0400`、不使用 subPath。交付包含当前应用元数据和内容修订，不能独立编辑。创建时应用可选；显式注入、更换及移除只更新选择与交付内容，不改变 Pod 模板或重启 Paseo/agent。配置名称可改，绑定的 appId/平台不可原地更换；另一应用须新建配置，但不必新建 worker。任一 worker 引用时，由 DB 外键先拒绝配置删除，不能继续删除共享 Secret；purge 只删除该 worker 的派生交付，不删除共享应用凭据。
 
-允许在既有 worker-content 卷的 `/var/lib/worker-content/lark/<config-id>/{config,data}` 保存**该 worker 的完整 Lark 原生认证材料**，分别通过 `LARKSUITE_CLI_CONFIG_DIR`、`LARKSUITE_CLI_DATA_DIR` 定位。目录为 `0700`，原生认证文件由 CLI 按 `0600` 创建；启动拒绝不安全目录或与所选应用冲突的配置，不覆盖已有认证状态。Linux bot 也可能生成 master.key、加密条目和 DPoP/software-file signer；不能只保留 user token 或只复制配置 JSON。按稳定配置 ID 分隔状态，改名不搬目录，同 appId 更新 Secret 不覆盖原生刷新结果，不跨 worker 复制用户登录态。
+允许在既有 worker-content 卷的 `/var/lib/worker-content/lark/<config-id>/{config,data}` 保存**该 worker 的完整 Lark 原生认证材料**。受管 CLI 每次调用从同一投影代际固定应用、密钥及配置/数据目录；打开的凭据文件通过原生子进程 FD3 引用，原生配置只存 `{source:"file",id:"/proc/self/fd/3"}`，不把 appSecret 写进 PVC 或长驻进程环境。目录为 `0700`，原生认证文件由 CLI 按 `0600` 创建；配置冲突或不安全目录明确失败，不覆盖已有认证状态。Linux bot 也可能生成 master.key、加密条目和 DPoP/software-file signer；不能只保留 user token 或只复制配置 JSON。按稳定配置 ID 分隔状态，A→B→A 恢复本 worker 原 A 的状态；改名不搬目录，同 appId 更新 Secret 不覆盖原生刷新结果，不跨 worker 复制用户登录态。
 
 这是对第 1 项普通 PVC 凭据限制的特定例外。上述子目录及其备份全部按凭据保护：仅有权访问目标 worker 的管理员/进程访问，备份须加密并限制读取，不进入普通配置导出、资产快照或普通备份分发。不能拆开或重新生成 master.key/signer 冒充恢复；丢失原材料时明确失去对应认证连续性，不能恢复整个 HOME 来兜底。例外不包括 appSecret、模型 key、其他 CLI/MCP 凭据，也不提供 agent 间安全隔离。
 
-用户授权由目标 worker 的原生 CLI 执行，显式 scopes，获取/刷新/写回均归 CLI；CP 不存储或转发 token/device_code，不自建刷新器。取消先等待原生进程退出再回读，可能落盘的中断结果保持未确认，不以 logout 取消或自动重放。登录等待不长期占用公共 native writer；本地退出不保证全部服务端授权撤销。
+用户授权由目标 worker 的原生 CLI 执行，显式 scopes，获取/刷新/写回均归 CLI；CP 不存储或转发 token/device_code，不自建刷新器。取消先终止原生登录进程组并等待关闭，再回读状态；可能落盘的中断结果保持未确认，不以 logout 取消或自动重放。登录等待不长期占用公共 native writer；平台登录尚未结束时拒绝更换/移除，登录检查与选择接受复用同一 worker 生命周期锁。移除绑定不删除旧应用的专用认证目录，不等于原生 logout 或全部服务端授权撤销。
 
-保存 Secret、投影到位和真实调用分别取证；缓存 token 的调用成功不能证明新 appSecret 已实际采用。改名、同应用 Secret 更新、用户登录和原生刷新不重启 Pod；完整组合升级也不为未关联 worker 补绑定。恢复依赖创建时的应用选择、原角色卷、完整专用原生状态和原应用 Secret。实际 Pod 替换、真实 user 授权/刷新恢复、token 自然到期及 Secret 投影轮换仍需获准环境的独立现场证据，隔离进程/目录复制或本地测试不能替代。
+持久接受的选择、投影到位、原生配置采用和真实 API 调用分别取证；原生 auth status 或缓存 token 调用成功不能证明新 appSecret 已取得提供方授权。共享应用 Secret 更新只向仍引用它的 worker 重新交付，部分失败逐 worker 报告；重试及既有恢复/对拍路径按最后接受的选择重新交付，不静默回旧选择或重发用户登录。移除通过清空交付内容实现，以目标入口读回空选择为生效依据，不把删除 Secret 当作清除旧投影。投射最终一致，只保证实际生效后的新受管调用，不中止在途命令。旧布局不自动迁移；支持固定交付的资源记录使用 `larkDeliveryVersion: "1"`，旧记录须由维护者显式维护后采用，不能仅因 CLI 版本相同就隐式替换健康 Pod。实际 Pod 替换、真实 user 授权/刷新恢复、token 自然到期及 Secret 投影轮换仍需获准环境的独立现场证据，隔离进程/目录复制或本地测试不能替代。
 
 
 ## 替代方案与取舍
