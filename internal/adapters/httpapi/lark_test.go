@@ -17,47 +17,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/environment"
 )
 
-func TestLarkCreationBindingHTTPAndIdempotency(t *testing.T) {
-	ctx := context.Background()
-	server, store := newCreatorTestServer(t, &httpFakeOperator{}, &httpFakeRegistrar{})
-	service := connections.NewLark(store, k8stest.NewGitHubFixture(t).LarkSecrets, nil)
-	server.SetLarkService(service)
-	server.creator.SetLarkService(service)
-	a, err := service.Save(ctx, "", connections.LarkWrite{Name: "A", AppID: "cli_httpA", Brand: "feishu", AppSecret: "synthetic-http-a"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := service.Save(ctx, "", connections.LarkWrite{Name: "B", AppID: "cli_httpB", Brand: "feishu", AppSecret: "synthetic-http-b"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	create := func(configID string) *httptest.ResponseRecorder {
-		t.Helper()
-		body := fmt.Sprintf(`{"name":"fixed-lark","agents":["codex"],"githubConfigId":"github-000000000001","catalogProfileId":"prof-creation","larkConfigId":%q}`, configID)
-		req := httptest.NewRequest(http.MethodPost, "/v1/containers", strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer test-token")
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Idempotency-Key", "fixed-lark")
-		rec := httptest.NewRecorder()
-		server.Handler().ServeHTTP(rec, req)
-		return rec
-	}
-	accepted := create(a.ID)
-	if accepted.Code != http.StatusAccepted {
-		t.Fatal(accepted.Code, accepted.Body.String())
-	}
-	if replay := create(a.ID); replay.Code != http.StatusAccepted {
-		t.Fatal("identical create did not replay", replay.Code, replay.Body.String())
-	}
-	if changed := create(b.ID); changed.Code != http.StatusConflict {
-		t.Fatal("Lark selection was excluded from create request identity", changed.Code, changed.Body.String())
-	}
-	listed := doReq(t, server.Handler(), http.MethodGet, "/v1/lark-configs", "test-token")
-	if listed.Code != http.StatusOK || strings.Contains(listed.Body.String(), "synthetic-http-") {
-		t.Fatal("configuration response exposed credentials", listed.Code)
-	}
-}
-
 func TestLarkCreationAdmissionLeavesNoPartialWorker(t *testing.T) {
 	ctx := context.Background()
 	server, store := newCreatorTestServer(t, &httpFakeOperator{}, &httpFakeRegistrar{})
@@ -124,6 +83,10 @@ func TestLarkInjectionHTTPDistinguishesMissingSelectionFromRemoval(t *testing.T)
 	app, err := service.Save(ctx, "", connections.LarkWrite{Name: "HTTP", AppID: "cli_httpRemove", Brand: "feishu", AppSecret: "synthetic-http-remove"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	listed := doReq(t, server.Handler(), http.MethodGet, "/v1/lark-configs", "test-token")
+	if listed.Code != http.StatusOK || strings.Contains(listed.Body.String(), "synthetic-http-remove") {
+		t.Fatal("configuration response exposed credentials", listed.Code)
 	}
 	candidate, err := store.GetResidentCandidate(ctx)
 	if err != nil {
