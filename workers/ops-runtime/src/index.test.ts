@@ -2,6 +2,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -32,11 +33,13 @@ function startRuntime(t: TestContext) {
     rmSync(dir, { recursive: true, force: true });
   });
   return { child, frames, closed, stderr: () => stderr, async waitFor(count: number) {
-    const deadline = Date.now() + 5_000;
+    // The enclosing test owns the timeout, including cold process startup.
     while (frames.length < count) {
-      assert.ok(Date.now() < deadline, `missing IPC frames: ${stderr}`);
       assert.equal(child.exitCode, null, `runtime exited early: ${stderr}`);
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await Promise.race([
+        once(lines, 'line', { signal: t.signal }),
+        closed.then((code) => assert.fail(`runtime closed before ${count} IPC frames (code ${code}): ${stderr}`)),
+      ]);
     }
   } };
 }
