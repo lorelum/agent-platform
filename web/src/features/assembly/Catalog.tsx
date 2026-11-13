@@ -37,10 +37,10 @@ type CatalogProfile = Schemas['CatalogProfile'];
 const KEY = {
   profiles: ['catalog', 'profiles', 'codex'] as const,
   profile: (id: string) => ['catalog', 'profile', id] as const,
-  upstreams: ['gateway', 'upstreams'] as const,
-  protocolUpstreams: (protocol: GatewayProtocol) => ['gateway', 'upstreams', protocol] as const,
+  upstreams: ['provided', 'bindings', 'responses'] as const,
+  protocolUpstreams: (protocol: GatewayProtocol) => ['provided', 'bindings', protocol] as const,
   upstreamModels: (alias: string, protocol: GatewayProtocol) =>
-    ['gateway', 'upstream-models', alias, protocol] as const,
+    ['provided', 'models', alias, protocol, 'catalog-options'] as const,
 };
 
 

@@ -255,6 +255,7 @@ function GroupForm({
     onSuccess: (result) => {
       setApiKey('');
       void queryClient.invalidateQueries({ queryKey: ['gateway'] });
+      void queryClient.invalidateQueries({ queryKey: ['provided'] });
       void queryClient.invalidateQueries({ queryKey: ['catalog'] });
       onSaved(result);
     },
@@ -404,6 +405,7 @@ function DeleteGroupDialog({
     mutationFn: () => withNetworkGuard(() => deleteGatewayUpstreamGroup(group.alias)),
     onSuccess: (result) => {
       void queryClient.invalidateQueries({ queryKey: ['gateway'] });
+      void queryClient.invalidateQueries({ queryKey: ['provided'] });
       onSaved(result.existed ? `已删除「${group.alias}」` : `「${group.alias}」已不存在`);
     },
   });

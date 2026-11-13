@@ -24,11 +24,9 @@ type WorkerAdoptSource interface {
 	GetIPCToken(ctx context.Context, containerID string) (string, error)
 }
 
-// AdoptExisting 存量 worker 纳管登记（#91）：读现网快照反推期望态 →
-// operator.Adopt 纯校验（五类对象存在 + 平台标签一致；**不打标**——对象带
-// 标签由「先 apply 新模板」实现）→ owned Secret 读回 → DB 登记（running +
-// refs complete、source=adopted）。纯登记：不修改任何集群对象、不写引用型
-// Secret（PASEO_PASSWORD / CODEX_WS_TOKEN 原值沿用）。
+// AdoptExisting validates and registers retained worker facts without changing
+// cluster objects or credentials. Registration remains pending explicit owner
+// and accepted-catalog mapping; it does not restore business access or reconcile.
 func AdoptExisting(ctx context.Context, store AdoptStore, operator WorkerOperator, source WorkerAdoptSource, containerID string, logger *slog.Logger) error {
 	if logger == nil {
 		logger = slog.Default()
@@ -115,6 +113,6 @@ func AdoptExisting(ctx context.Context, store AdoptStore, operator WorkerOperato
 	if err := store.RegisterEnvironment(ctx, container); err != nil {
 		return fmt.Errorf("登记容器: %w", err)
 	}
-	logger.Info("存量 worker 已纳管", "container", containerID, "deployment", refs.Deployment, "source", "adopted")
+	logger.Warn("存量 worker 已登记，待资源映射；尚未恢复业务访问和对拍", "container", containerID, "deployment", refs.Deployment, "source", "adopted", "next", "恢复稳定账号，核验原 ConfigMap catalog，再执行 resources-inventory / resources-migrate")
 	return nil
 }

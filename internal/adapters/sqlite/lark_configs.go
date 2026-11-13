@@ -52,7 +52,7 @@ func (s *Store) ListLarkConfigs(ctx context.Context) ([]connections.LarkConfig, 
 	return out, rows.Err()
 }
 func (s *Store) DeleteLarkConfig(ctx context.Context, id string) error {
-	if err := checkOwner(ctx, s.db, "lark_configs", id); err != nil {
+	if err := checkConnectionDeleteOwner(ctx, s.db, "lark_configs", id); err != nil {
 		return err
 	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM lark_configs WHERE id=?`, id)

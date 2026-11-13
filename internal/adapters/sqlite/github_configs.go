@@ -66,7 +66,7 @@ func (s *Store) ListGitHubConfigs(ctx context.Context) ([]connections.GitHubConf
 	return items, rows.Err()
 }
 func (s *Store) DeleteGitHubConfig(ctx context.Context, id string) error {
-	if err := checkOwner(ctx, s.db, "github_configs", id); err != nil {
+	if err := checkConnectionDeleteOwner(ctx, s.db, "github_configs", id); err != nil {
 		return err
 	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM github_configs WHERE id=?`, id)

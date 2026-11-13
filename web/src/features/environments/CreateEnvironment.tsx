@@ -74,7 +74,7 @@ export default function CreateEnvironment() {
     queryFn: async () => (await withNetworkGuard(listProfiles)).items,
     retry: false,
   });
-  const upstreamsQuery = useQuery({ queryKey: ['gateway', 'upstreams'], queryFn: () => gatewayUpstreams() });
+  const upstreamsQuery = useQuery({ queryKey: ['provided', 'bindings', 'responses'], queryFn: () => gatewayUpstreams() });
   const activeAlias = upstreamsQuery.data?.activeAlias;
   const ompConfigs = ompQuery.data ?? [];
   const profiles = (profilesQuery.data ?? []).filter(

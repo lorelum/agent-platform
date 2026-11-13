@@ -82,7 +82,7 @@ func (s *Store) SaveMCPSource(ctx context.Context, v mcp.Source) (mcp.Source, er
 	return v, nil
 }
 func (s *Store) DeleteMCPSource(ctx context.Context, id string, revision int64) error {
-	if err := checkOwner(ctx, s.db, "mcp_sources", id); err != nil {
+	if err := checkConnectionDeleteOwner(ctx, s.db, "mcp_sources", id); err != nil {
 		return err
 	}
 	result, err := s.db.ExecContext(ctx, `DELETE FROM mcp_sources WHERE id=? AND revision=?`, id, revision)
@@ -94,7 +94,13 @@ func (s *Store) DeleteMCPSource(ctx context.Context, id string, revision int64) 
 		return fmt.Errorf("MCP delete affected rows: %w", err)
 	}
 	if changed != 1 {
-		return apperr.ErrConflict
+		var exists bool
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mcp_sources WHERE id=?)`, id).Scan(&exists); err != nil {
+			return fmt.Errorf("read MCP deletion state: %w", err)
+		}
+		if exists {
+			return apperr.ErrConflict
+		}
 	}
 	return nil
 }

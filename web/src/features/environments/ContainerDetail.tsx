@@ -521,7 +521,7 @@ function CodexApplyPanel({ detail }: { detail: Schemas['ContainerDetail'] }) {
     queryFn: async () => (await withNetworkGuard(listProfiles)).items.filter((item) => item.framework === 'codex'),
     retry: false,
   });
-  const upstreams = useQuery({ queryKey: ['gateway', 'upstreams'], queryFn: () => withNetworkGuard(gatewayUpstreams), retry: false });
+  const upstreams = useQuery({ queryKey: ['provided', 'bindings', 'responses'], queryFn: () => withNetworkGuard(gatewayUpstreams), retry: false });
   const status = useQuery({
     queryKey: ['catalog-activation', detail.id, operationId ?? 'latest'],
     queryFn: () => withNetworkGuard(() => getCatalogActivationStatus(detail.id, operationId)),

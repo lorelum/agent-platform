@@ -43,6 +43,8 @@ const queryClient = new QueryClient({
     mutations: { retry: false },
   },
 });
+// Allocate the remount key with the client, including identity-only scope changes.
+let resourceScopeKey = 0;
 async function clearSession(client: QueryClient) {
   await client.cancelQueries();
   // Keep the observed session query so the empty identity reaches SessionGate.
@@ -103,7 +105,7 @@ function Shell({ user }: { user: Account }) {
   const resources = useMemo(() => {
     const scoped = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 15_000 }, mutations: { retry: false } } });
     scoped.setQueryData(['session'], user);
-    return scoped;
+    return { client: scoped, key: ++resourceScopeKey };
   }, [user, management, target]);
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('ap-sidebar') === 'collapsed');
   const [theme, setTheme] = useState(() => localStorage.getItem('ap-theme') ?? 'system');
@@ -234,7 +236,7 @@ function Shell({ user }: { user: Account }) {
         <ErrorBanner error={logoutError} />
         <Suspense fallback={<Loading />}>
           {/* Identity edits share SessionGate's cache; resource pages keep scoped caches. */}
-          <QueryClientProvider client={location.pathname === '/account' ? client : resources}><Outlet /></QueryClientProvider>
+          <QueryClientProvider key={location.pathname === '/account' ? 'session' : resources.key} client={location.pathname === '/account' ? client : resources.client}><Outlet /></QueryClientProvider>
         </Suspense>
       </main>
     </div>

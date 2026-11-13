@@ -53,7 +53,7 @@ export function ActivateDialog(props: {
 
   const slugs = profileModelSlugs(profile);
   const modelsQuery = useQuery({
-    queryKey: ['gateway', 'upstream-models', boundAlias ?? '', 'responses', 'activation-check'],
+    queryKey: ['provided', 'models', boundAlias ?? '', 'responses', 'activation-check'],
     queryFn: () => withNetworkGuard(() => listUpstreamModels(boundAlias ?? undefined)),
     enabled: slugs !== null,
     retry: false,

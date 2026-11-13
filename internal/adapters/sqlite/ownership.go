@@ -28,6 +28,26 @@ func checkOwner(ctx context.Context, q queryer, table, id string) error {
 	return nil
 }
 
+// Deletion retains owner facts without retaining an assemblable source row.
+func checkConnectionDeleteOwner(ctx context.Context, q queryer, table, id string) error {
+	a, external := accounts.RequestAccess(ctx)
+	if !external {
+		return nil
+	}
+	var owner sql.NullString
+	err := q.QueryRowContext(ctx, "SELECT owner_user_id FROM "+table+" WHERE id=? UNION ALL SELECT owner_user_id FROM connection_cleanup WHERE source_table=? AND source_id=? LIMIT 1", id, table, id).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return apperr.ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("read connection cleanup owner: %w", err)
+	}
+	if !owner.Valid || owner.String != a.OwnerID {
+		return accounts.ErrForbidden
+	}
+	return nil
+}
+
 // requireReference runs inside the existing acceptance transaction. It also
 // protects maintenance and internal paths from crossing private owners.
 func requireReference(ctx context.Context, q queryer, worker, table, resource string) error {
@@ -55,7 +75,14 @@ func (s *Store) ResourceOwner(ctx context.Context, table, id string) (string, er
 		return "", apperr.ErrInvalid
 	}
 	var owner sql.NullString
-	if err := s.db.QueryRowContext(ctx, "SELECT owner_user_id FROM "+table+" WHERE id=?", id).Scan(&owner); err != nil {
+	query := "SELECT owner_user_id FROM " + table + " WHERE id=?"
+	args := []any{id}
+	switch table {
+	case "github_configs", "lark_configs", "mcp_sources":
+		query += " UNION ALL SELECT owner_user_id FROM connection_cleanup WHERE source_table=? AND source_id=? LIMIT 1"
+		args = append(args, table, id)
+	}
+	if err := s.db.QueryRowContext(ctx, query, args...).Scan(&owner); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", apperr.ErrNotFound
 		}

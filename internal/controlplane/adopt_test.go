@@ -2,12 +2,20 @@ package controlplane_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/lorelum/agent-platform/internal/accounts"
+	storage "github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
+	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
+	"github.com/lorelum/agent-platform/internal/native/codex"
 )
 
 // #91 adopt 存量纳管与拨号模板的测试（自 lifecycle_test.go 纯移动拆出，
@@ -20,11 +28,32 @@ type fakeAdoptSource struct {
 }
 
 func TestAdoptExistingRegistersRunning(t *testing.T) {
-	store := openLifecycleStore(t)
 	ctx := context.Background()
+	store, err := storage.Open(ctx, filepath.Join(t.TempDir(), "adopt.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	identity, err := accounts.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := identity.Initialize(ctx, "operator", rand.Text())
+	if err != nil {
+		t.Fatal(err)
+	}
 	op := &fakeOperator{}
 	tok := &fakeTokenEnsurer{}
 	spec := adoptSpec()
+	original, err := agentconfig.AcceptCatalogData(`{"entries":[{"displayName":"Retained","model":"retained-model","contextWindow":123,"reasoningLevels":["low"]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog codex.Config
+	if err := json.Unmarshal([]byte(original), &catalog); err != nil {
+		t.Fatal(err)
+	}
+	spec.Config.ConfigTOML, spec.Config.ModelCatalogJSON = catalog.ConfigTOML, catalog.ModelCatalogJSON
 
 	if err := environment.AdoptExisting(ctx, store, op, &fakeAdoptSource{fakeInspector{spec: spec}, tok}, "ctr-live", nil); err != nil {
 		t.Fatalf("AdoptExisting: %v", err)
@@ -49,6 +78,41 @@ func TestAdoptExistingRegistersRunning(t *testing.T) {
 	}
 	if tok.calls != 1 {
 		t.Fatalf("owned secret 读回应恰一次: %d", tok.calls)
+	}
+	if got.OwnerUserID != "" || got.CatalogSnapshotJSON != "" {
+		t.Fatal("adopt inferred ownership or accepted catalog")
+	}
+	scoped := accounts.WithAccess(ctx, accounts.Access{ActorID: owner.ID, OwnerID: owner.ID})
+	if _, err := store.ResourceOwner(scoped, "containers", got.ID); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("pending registration should require explicit mapping: %v", err)
+	}
+	creator := controlplane.NewCreator(store, environment.NewService(store, op, nil, nil, lifecycleConfig(), nil), nil, 10)
+	if _, _, _, err := creator.PrepareProjection(ctx, got, codexProjectionAgents()); err == nil {
+		t.Fatal("pending registration recovered without accepted catalog")
+	}
+	data, err := json.Marshal(map[string]any{
+		"owners": map[string]map[string]string{"containers": {got.ID: owner.ID}},
+		"catalogs": map[string]any{got.ID: map[string]string{
+			"profileId": "", "configTOML": spec.Config.ConfigTOML, "modelCatalogJSON": spec.Config.ModelCatalogJSON,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mapping storage.OwnershipMapping
+	if err := json.Unmarshal(data, &mapping); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MigrateOwnership(ctx, mapping); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := store.GetContainer(scoped, got.ID)
+	if err != nil || recovered.OwnerUserID != owner.ID {
+		t.Fatalf("owner cannot read explicitly mapped registration: %v", err)
+	}
+	projection, _, _, err := creator.PrepareProjection(scoped, recovered, codexProjectionAgents())
+	if err != nil || projection.ConfigTOML != spec.Config.ConfigTOML || projection.ModelCatalogJSON != spec.Config.ModelCatalogJSON {
+		t.Fatalf("recovery did not preserve original ConfigMap catalog bytes: %v", err)
 	}
 }
 

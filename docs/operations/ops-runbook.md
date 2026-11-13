@@ -116,6 +116,11 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/healthz"
 5. 启动配套 CP/UI，管理员在「全部环境管理」核对 owner；跨用户维护的配置候选必须来自目标 owner。各用户用自己的唯一 gh 创建/查看环境；普通请求猜测他人 ID、日志、源条目、写入和原生操作都应拒绝。个人名称允许重复，owner 在分页前过滤。网关管理、运行时写、执行准入仍拒绝普通用户；个人模型查询仅返回当前协议生效绑定。
 6. 逐 worker 通过详情「连接信息」按需读取新密码并重新建立直连；响应 `no-store`，关闭弹窗清除本地组件状态，不进入全局 query cache。核对不同 worker 密码不同，release/wake、显式更新及 Pod 替换后保持；原生身份/server-id/PVC 配对连续。访问密码切换可能要求原生客户端更新已保存的密码，不等于撤销外部 GitHub/Lark 授权。
 
+GitHub/Lark 配置与 MCP 来源删除先撤销可装配的 DB 来源，再清理 Secret。Secret 清理失败时，
+原所有者可按原 ID 重试同一 DELETE；迁移 31 只保留来源类型、ID、owner 的授权记录，不保留凭据或内容，
+不重新暴露已删来源，也不自动重试。删除 ID 不复用，避免迟到清理作用于新来源。
+没有可信 owner 记录的历史孤儿仍需人工核验，不能仅凭 ID 通过 API 删除。
+
 **账号启停的部分结果**：`PATCH /v1/users/{id}` 返回 `{user, workers}`。账号禁用成功后，逐项查看 `outcome`、`accepted`、`status`、`scale`、`restorePending`、`error`：busy/failed 需显式处理；accepted/released 不等于 Pod 已停止，缩容失败沿既有 reconciler 收敛并人工核查。重复禁用保留先前实际释放选择。重新启用只唤醒标记且仍 released 的项；原先 released/failed、未受理 busy 或人工明确释放项不自动恢复。重复启用不自动重试失败项，详情保留 pending 提示，管理员核对后显式 wake/release；旧 cookie 始终无效。无新恢复后台/队列。
 
 **回退**：继续冻结普通用户访问，恢复升级前 DB 与配套旧 CP/UI；不要用 migration Down 猜测 owner 或覆盖密码。已轮换的专属密码、原生连接及集群引用须在维护窗口独立核对；恢复数据库不恢复旧共享凭据，也不承诺授权无损回退。局部 fixture 通过不能替代上述集群/原生联合证据。
@@ -484,28 +489,40 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
 
 ### 灾难恢复：DB 丢失后的存量 worker 重新登记（--adopt-worker）
 
-DB PVC 丢失/重建后，存量 worker 的集群对象（Deployment/PVC/Service/IPC Secret）仍在，
-但不在新 DB——reconciler 只为 DB 已有的 running 行补连接登记，不会发现集群孤儿。此时用
-control-plane 入口二进制的一次性 CLI 重新登记（#91 引入；执行后即退出，
-不动集群对象）：
+DB PVC 丢失/重建后，存量 worker 的集群对象（Deployment/PVC/Service/独立密码及身份 Secret）可能仍在，
+但不在新 DB。`--adopt-worker` **只校验集群对象并登记待映射事实**，不恢复 owner 或已受理 catalog，
+不修改集群对象，也不启动 reconciler；退出成功不等于恢复完成。
 
-```bash
-kubectl -n agents exec deploy/control-plane -- \
-  control-plane --adopt-worker <container-id>
-# 按现网快照做归属校验 → 读回 owned IPC Secret → DB 落 running + refs(adopted)
-```
+1. 冻结普通用户入口、停止 CP 服务并备份恢复工作库。优先恢复一致 DB 备份；需要重新登记时，
+   先从可信备份恢复稳定账号（含管理员绑定）和可独立恢复的来源元数据，保留原 ID。
+   不能通过同名新账号冒认原身份；缺少稳定账号依据或无法核验原 catalog 时保持冻结。
+2. 在具有原 Kubernetes 配置、正确 `CONTROL_PLANE_DB` 的维护环境执行（不是在仍运行的 CP 服务旁并发改库）：
 
-日常运维不经过该入口（供给与对拍由 API + Reconciler 负责）；它只在
-「集群对象在、DB 行没了」的恢复场景使用。
+   ```bash
+   control-plane --adopt-worker <container-id>
+   # 校验现网 owned 对象/Secret → 登记 running/released + refs(adopted)
+   # 输出“待资源映射”；此时 owner/catalog 仍缺失，访问与对拍尚未恢复。
+   ```
+
+3. 执行 `control-plane resources-inventory --db "$CONTROL_PLANE_DB"`，按“多用户资源迁移与独立直连密码”一节
+   准备明确 owner 映射。核验原 worker ConfigMap 的 `config.toml`、`model-catalog.json`，
+   将原字节放入该 worker 的 `catalogs` 条目；`profileId` 必须与登记后的实际绑定一致（未恢复绑定时为空），
+   不读取当前可变 profile，也不以 CP 默认 catalog 替代原内容。不要把 Secret 值放进映射文件。
+   若涉及连接或装配绑定，须在登记后从可信备份恢复原引用；Adopt 和 owner 映射不从 Pod/Secret 推断这些关系。
+4. 离线执行 `control-plane resources-migrate --db "$CONTROL_PLANE_DB" --mapping <mapping.json>`。
+   只有映射完整成功后，才启动 CP，以所有者读取并核对固定内容投影；同时核对独立密码、
+   identity/server-id/PVC 连续性，完成联合验收后再开放普通用户。
+
+日常运维仍走 API + Reconciler；此流程仅用于「集群对象在、DB 登记缺失」，不增加自动恢复能力。
 
 ## paseo 手机通道
 
 ### 手机配对
 
 地址 `ctr-<hex12>.agent.internal.lorelum.com`（= 容器 ID = kubectl 对象名，三合一零转换；
-#193 内网化，经集群内网代理 → CoreDNS rewrite → 私有 Traefik websecureinternal）+
-PASEO_PASSWORD（Secret `happy-secrets` 的 `paseo-password`）。**新建容器零操作**
-（hostnames 自动派生，kube-dns 实时路由）。
+#193 内网化，经集群内网代理 → CoreDNS rewrite → 私有 Traefik websecureinternal）。
+在该环境详情页打开「连接信息」，按需获取 **该 worker 的独立密码**，用于手机配对；
+关闭弹窗即清除页面密码状态。不要使用旧共享密码。新建容器的 hostnames 自动派生，kube-dns 实时路由。
 
 ### 通道错误码速查（ADR 0007 决策 6）
 
