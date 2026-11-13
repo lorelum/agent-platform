@@ -9,11 +9,11 @@ import (
 	"github.com/lorelum/agent-platform/internal/apperr"
 )
 
-const accountSelect = `SELECT id,username,password_hash,admin,enabled,credential_revision FROM accounts`
+const accountSelect = `SELECT id,username,password_hash,admin,enabled,credential_revision,must_change_password FROM accounts`
 
 func scanAccount(row rowScanner) (accounts.User, error) {
 	var u accounts.User
-	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Admin, &u.Enabled, &u.Revision)
+	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Admin, &u.Enabled, &u.Revision, &u.MustChangePassword)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, fmt.Errorf("account: %w", apperr.ErrNotFound)
 	}
@@ -56,7 +56,7 @@ func (s *Store) CreateAccount(ctx context.Context, u accounts.User) error {
 		return fmt.Errorf("begin account creation: %w", err)
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO accounts (id,username,password_hash,admin,enabled,credential_revision) VALUES (?,?,?,?,?,?)`, u.ID, u.Username, u.PasswordHash, u.Admin, u.Enabled, u.Revision)
+	_, err = tx.ExecContext(ctx, `INSERT INTO accounts (id,username,password_hash,admin,enabled,credential_revision,must_change_password) VALUES (?,?,?,?,?,?,?)`, u.ID, u.Username, u.PasswordHash, u.Admin, u.Enabled, u.Revision, u.MustChangePassword)
 	if err != nil {
 		return mapStorageError("create account", err)
 	}
@@ -71,7 +71,7 @@ func (s *Store) CreateAccount(ctx context.Context, u accounts.User) error {
 	return nil
 }
 func (s *Store) UpdateAccount(ctx context.Context, u accounts.User, expected int64) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE accounts SET password_hash=?,enabled=?,credential_revision=? WHERE id=? AND credential_revision=?`, u.PasswordHash, u.Enabled, u.Revision, u.ID, expected)
+	result, err := s.db.ExecContext(ctx, `UPDATE accounts SET password_hash=?,enabled=?,credential_revision=?,must_change_password=? WHERE id=? AND credential_revision=?`, u.PasswordHash, u.Enabled, u.Revision, u.MustChangePassword, u.ID, expected)
 	if err != nil {
 		return mapStorageError("update account", err)
 	}

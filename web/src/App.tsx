@@ -90,7 +90,7 @@ function SessionGate() {
         </button>
       </div>
     );
-  if (session.data && !session.data.admin && location.pathname !== '/account')
+  if (session.data && (!session.data.admin || session.data.mustChangePassword) && location.pathname !== '/account')
     return <Navigate to="/account" replace />;
   return session.data ? <Shell user={session.data} /> : <Navigate to="/login" replace />;
 }
@@ -169,7 +169,7 @@ function Shell({ user }: { user: Account }) {
           </button>
         </div>
         <nav>
-          {navigation.filter((item) => user.admin || item.path === '/account').map((item) => (
+          {navigation.filter((item) => (user.admin && !user.mustChangePassword) || item.path === '/account').map((item) => (
             <div key={item.path}>
               {item.group ? <div className="nav-group sidebar-label">{item.group}</div> : null}
               <NavLink

@@ -99,7 +99,7 @@ func (s *Service) actor(ctx context.Context, id string, admin bool) (User, error
 	if !u.Enabled {
 		return User{}, ErrUnauthorized
 	}
-	if admin && !u.Admin {
+	if admin && (!u.Admin || u.MustChangePassword) {
 		return User{}, ErrForbidden
 	}
 	return u, nil
@@ -126,7 +126,7 @@ func (s *Service) create(ctx context.Context, name, password string, admin bool,
 	if err != nil {
 		return User{}, err
 	}
-	u := User{ID: id, Username: name, Admin: admin, Enabled: true, PasswordHash: hash, Revision: 1}
+	u := User{ID: id, Username: name, Admin: admin, Enabled: true, MustChangePassword: !admin, PasswordHash: hash, Revision: 1}
 	if err = s.store.CreateAccount(ctx, u); err != nil {
 		return User{}, err
 	}
@@ -135,11 +135,16 @@ func (s *Service) create(ctx context.Context, name, password string, admin bool,
 func (s *Service) Initialize(ctx context.Context, name, password string) (User, error) {
 	return s.create(ctx, name, password, true, "deployment")
 }
-func (s *Service) Create(ctx context.Context, actor, name, password string) (User, error) {
+func (s *Service) Create(ctx context.Context, actor, name string) (PasswordIssue, error) {
 	if _, err := s.actor(ctx, actor, true); err != nil {
-		return User{}, err
+		return PasswordIssue{}, err
 	}
-	return s.create(ctx, name, password, false, actor)
+	password := rand.Text()
+	u, err := s.create(ctx, name, password, false, actor)
+	if err != nil {
+		return PasswordIssue{}, err
+	}
+	return PasswordIssue{User: u, TemporaryPassword: password}, nil
 }
 func (s *Service) List(ctx context.Context, actor string) ([]User, error) {
 	if _, err := s.actor(ctx, actor, true); err != nil {
@@ -155,6 +160,9 @@ func (s *Service) Rename(ctx context.Context, actor, name string) (User, error) 
 	if err != nil {
 		return User{}, err
 	}
+	if u.MustChangePassword {
+		return User{}, ErrForbidden
+	}
 	u.Username = name
 	if err = s.store.RenameAccount(ctx, u.ID, name); err != nil {
 		return User{}, err
@@ -169,6 +177,10 @@ func (s *Service) ChangePassword(ctx context.Context, actor, current, password s
 	if len(current) > 72 || bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(current)) != nil {
 		return ErrForbidden
 	}
+	if u.MustChangePassword && current == password {
+		return fmt.Errorf("new password must differ from temporary password: %w", apperr.ErrInvalid)
+	}
+	u.MustChangePassword = false
 	return s.password(ctx, u, actor, password, "account.password_changed")
 }
 func (s *Service) password(ctx context.Context, u User, actor, password, action string) error {
@@ -197,12 +209,17 @@ func (s *Service) ordinary(ctx context.Context, actor, id string) (User, error) 
 	}
 	return u, nil
 }
-func (s *Service) ResetPassword(ctx context.Context, actor, id, password string) error {
+func (s *Service) ResetPassword(ctx context.Context, actor, id string) (PasswordIssue, error) {
 	u, err := s.ordinary(ctx, actor, id)
 	if err != nil {
-		return err
+		return PasswordIssue{}, err
 	}
-	return s.password(ctx, u, actor, password, "account.password_reset")
+	password := rand.Text()
+	u.MustChangePassword = true
+	if err := s.password(ctx, u, actor, password, "account.password_reset"); err != nil {
+		return PasswordIssue{}, err
+	}
+	return PasswordIssue{User: u, TemporaryPassword: password}, nil
 }
 func (s *Service) SetEnabled(ctx context.Context, actor, id string, enabled bool) (User, error) {
 	u, err := s.ordinary(ctx, actor, id)

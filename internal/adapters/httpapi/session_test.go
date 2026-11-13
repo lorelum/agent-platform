@@ -179,15 +179,23 @@ func TestLoginProtectsOriginAndRejectsTokenExchange(t *testing.T) {
 func TestAccountsRevokeOnlyAffectedUserAndKeepBusinessAdminOnly(t *testing.T) {
 	s := newTestServer(t, "test-token")
 	adminCookie := loginSession(t, s.Handler(), "")
-	password := generatedPassword(t)
-	rec := accountRequestTest(s, "POST", "/v1/users", adminCookie, map[string]string{"username": "reader", "password": password})
-	var reader accounts.User
-	_ = json.Unmarshal(rec.Body.Bytes(), &reader)
-	if rec.Code != 201 || reader.Admin {
-		t.Fatalf("create=%d %s", rec.Code, rec.Body.String())
+	rec := accountRequestTest(s, "POST", "/v1/users", adminCookie, map[string]string{"username": "reader"})
+	var issued accounts.PasswordIssue
+	if err := json.Unmarshal(rec.Body.Bytes(), &issued); err != nil {
+		t.Fatal(err)
+	}
+	reader, password := issued.User, issued.TemporaryPassword
+	if rec.Code != 201 || reader.Admin || !reader.MustChangePassword {
+		t.Fatalf("create status or initial password state invalid: %d", rec.Code)
 	}
 	first := loginNamed(t, s, "reader", password)
 	second := loginNamed(t, s, "reader", password)
+	if rec := accountRequestTest(s, "PATCH", "/v1/account", first, map[string]string{"username": "not-yet"}); rec.Code != 403 {
+		t.Fatal("temporary password allowed normal account changes before personal password setup")
+	}
+	if rec := doReq(t, s.Handler(), "GET", "/v1/users", "test-token"); strings.Contains(rec.Body.String(), password) || strings.Contains(rec.Body.String(), `"temporaryPassword"`) {
+		t.Fatal("account list exposed temporary password")
+	}
 	for _, path := range []string{"/v1/users", "/v1/containers", "/v1/gateway/config", "/v1/skills", "/v1/github-configs"} {
 		if rec := serveSession(s, "GET", path, first, ""); rec.Code != 403 {
 			t.Fatalf("ordinary user %s=%d", path, rec.Code)
@@ -197,6 +205,9 @@ func TestAccountsRevokeOnlyAffectedUserAndKeepBusinessAdminOnly(t *testing.T) {
 		t.Fatal("ordinary user created account")
 	}
 	next := generatedPassword(t)
+	if rec := accountRequestTest(s, "POST", "/v1/account/password", first, map[string]string{"currentPassword": password, "password": password}); rec.Code != 422 {
+		t.Fatal("temporary password could be retained as the personal password")
+	}
 	if rec := accountRequestTest(s, "POST", "/v1/account/password", first, map[string]string{"currentPassword": generatedPassword(t), "password": next}); rec.Code != 403 {
 		t.Fatalf("wrong current password must not invalidate authentication: %d", rec.Code)
 	}
@@ -217,14 +228,25 @@ func TestAccountsRevokeOnlyAffectedUserAndKeepBusinessAdminOnly(t *testing.T) {
 		t.Fatal("other user revoked")
 	}
 	first = loginNamed(t, s, "reader", next)
-	reset := generatedPassword(t)
-	if rec := accountRequestTest(s, "POST", "/v1/users/"+reader.ID+"/password", adminCookie, map[string]string{"password": reset}); rec.Code != 204 {
-		t.Fatal("reset failed")
+	if rec := serveSession(s, "GET", "/v1/auth/session", first, ""); !strings.Contains(rec.Body.String(), `"mustChangePassword":false`) {
+		t.Fatal("personal password setup did not clear forced-change state")
 	}
+	rec = accountRequestTest(s, "POST", "/v1/users/"+reader.ID+"/password", adminCookie, struct{}{})
+	var resetResult accounts.PasswordIssue
+	if err := json.Unmarshal(rec.Body.Bytes(), &resetResult); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != 200 || !resetResult.User.MustChangePassword || resetResult.TemporaryPassword == password || resetResult.TemporaryPassword == next {
+		t.Fatal("reset did not issue a new temporary password requiring change")
+	}
+	reset := resetResult.TemporaryPassword
 	if serveSession(s, "GET", "/v1/auth/session", first, "").Code != 401 {
 		t.Fatal("reset did not revoke")
 	}
 	first = loginNamed(t, s, "reader", reset)
+	if rec := serveSession(s, "GET", "/v1/auth/session", first, ""); !strings.Contains(rec.Body.String(), `"mustChangePassword":true`) {
+		t.Fatal("reset did not persist forced-change state")
+	}
 	for _, enabled := range []bool{false, true} {
 		if rec := accountRequestTest(s, "PATCH", "/v1/users/"+reader.ID, adminCookie, map[string]bool{"enabled": enabled}); rec.Code != 200 {
 			t.Fatal("toggle failed")
@@ -292,11 +314,11 @@ func TestLoginUniformErrorsAndSourceLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	password := generatedPassword(t)
-	disabled, err := s.accounts.Create(context.Background(), admin.ID, "disabled", password)
+	disabled, err := s.accounts.Create(context.Background(), admin.ID, "disabled")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.accounts.SetEnabled(context.Background(), admin.ID, disabled.ID, false); err != nil {
+	if _, err = s.accounts.SetEnabled(context.Background(), admin.ID, disabled.User.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	for i := range maxLoginAttempts {

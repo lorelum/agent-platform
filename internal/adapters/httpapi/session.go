@@ -166,6 +166,10 @@ func (s *Server) requireUser(next http.Handler) http.Handler {
 			writeAccountError(w, err)
 			return
 		}
+		if u.MustChangePassword && r.URL.Path != "/v1/auth/session" && r.URL.Path != "/v1/account/password" {
+			writeAPIError(w, 403, "FORBIDDEN", "password change required")
+			return
+		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), accountContextKey{}, u)))
 	})
 }

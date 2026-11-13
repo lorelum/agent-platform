@@ -811,7 +811,10 @@ export interface paths {
         /** 管理员查看普通用户 */
         get: operations["listUsers"];
         put?: never;
-        /** 管理员创建普通用户 */
+        /**
+         * 管理员创建普通用户
+         * @description 仅提交用户名；生成独立临时密码，首次登录必须设置不同的个人密码。临时密码只在此次响应中返回，不保存可读副本。
+         */
         post: operations["createUser"];
         delete?: never;
         options?: never;
@@ -849,7 +852,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 管理员重置普通用户密码；撤销全部浏览器会话 */
+        /** 管理员生成新临时密码，撤销全部旧浏览器会话并要求用户改密 */
         post: operations["resetUserPassword"];
         delete?: never;
         options?: never;
@@ -1567,6 +1570,8 @@ export interface components {
             username: string;
             admin: boolean;
             enabled: boolean;
+            /** @description 临时密码待修改；此时仅允许会话、改密及注销，其他业务请求返回 403。改密成功会清除此状态并撤销会话。 */
+            mustChangePassword: boolean;
         };
         AccountList: {
             items: components["schemas"]["Account"][];
@@ -1574,13 +1579,14 @@ export interface components {
         RenameAccountRequest: {
             username: string;
         };
-        PasswordRequest: {
-            /** @description 12-72 UTF-8 bytes; never truncated, returned or logged. */
-            password: string;
+        PasswordIssue: {
+            user: components["schemas"]["Account"];
+            /** @description 服务端生成的独立随机临时密码，仅创建或重置成功时返回，不可读回。 */
+            readonly temporaryPassword: string;
         };
         ChangePasswordRequest: {
             currentPassword: string;
-            /** @description 12-72 UTF-8 bytes. */
+            /** @description 12-72 UTF-8 bytes. When mustChangePassword is true, must differ from currentPassword. */
             password: string;
         };
         SetUserEnabledRequest: {
@@ -4611,17 +4617,17 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["LoginRequest"];
+                "application/json": components["schemas"]["RenameAccountRequest"];
             };
         };
         responses: {
-            /** @description 操作成功；不包含密码或哈希 */
+            /** @description 已创建，返回公开账号与仅此次显示的临时密码；Cache-Control 为 no-store。 */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Account"];
+                    "application/json": components["schemas"]["PasswordIssue"];
                 };
             };
             400: components["responses"]["InvalidArgument"];
@@ -4675,16 +4681,18 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["PasswordRequest"];
+                "application/json": Record<string, never>;
             };
         };
         responses: {
-            /** @description 操作成功；不包含密码或哈希 */
-            204: {
+            /** @description 已重置；仅此次返回新临时密码，Cache-Control 为 no-store。 */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["PasswordIssue"];
+                };
             };
             400: components["responses"]["InvalidArgument"];
             401: components["responses"]["Unauthorized"];

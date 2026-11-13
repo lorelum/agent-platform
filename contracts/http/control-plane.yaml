@@ -1221,19 +1221,20 @@ paths:
       tags: [auth]
       operationId: createUser
       summary: 管理员创建普通用户
+      description: 仅提交用户名；生成独立临时密码，首次登录必须设置不同的个人密码。临时密码只在此次响应中返回，不保存可读副本。
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/LoginRequest'
+              $ref: '#/components/schemas/RenameAccountRequest'
       responses:
         '201':
-          description: 操作成功；不包含密码或哈希
+          description: 已创建，返回公开账号与仅此次显示的临时密码；Cache-Control 为 no-store。
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Account'
+                $ref: '#/components/schemas/PasswordIssue'
         '400':
           $ref: '#/components/responses/InvalidArgument'
         '401':
@@ -1290,16 +1291,21 @@ paths:
     post:
       tags: [auth]
       operationId: resetUserPassword
-      summary: 管理员重置普通用户密码；撤销全部浏览器会话
+      summary: 管理员生成新临时密码，撤销全部旧浏览器会话并要求用户改密
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PasswordRequest'
+              type: object
+              additionalProperties: false
       responses:
-        '204':
-          description: 操作成功；不包含密码或哈希
+        '200':
+          description: 已重置；仅此次返回新临时密码，Cache-Control 为 no-store。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PasswordIssue'
         '400':
           $ref: '#/components/responses/InvalidArgument'
         '401':
@@ -3227,12 +3233,15 @@ components:
     Account:
       type: object
       additionalProperties: false
-      required: [id, username, admin, enabled]
+      required: [id, username, admin, enabled, mustChangePassword]
       properties:
         id: {type: string}
         username: {type: string}
         admin: {type: boolean}
         enabled: {type: boolean}
+        mustChangePassword:
+          type: boolean
+          description: 临时密码待修改；此时仅允许会话、改密及注销，其他业务请求返回 403。改密成功会清除此状态并撤销会话。
     AccountList:
       type: object
       required: [items]
@@ -3249,15 +3258,17 @@ components:
         username:
           type: string
           pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$'
-    PasswordRequest:
+    PasswordIssue:
       type: object
       additionalProperties: false
-      required: [password]
+      required: [user, temporaryPassword]
       properties:
-        password:
+        user:
+          $ref: '#/components/schemas/Account'
+        temporaryPassword:
           type: string
-          writeOnly: true
-          description: 12-72 UTF-8 bytes; never truncated, returned or logged.
+          readOnly: true
+          description: 服务端生成的独立随机临时密码，仅创建或重置成功时返回，不可读回。
     ChangePasswordRequest:
       type: object
       additionalProperties: false
@@ -3267,7 +3278,7 @@ components:
         password:
           type: string
           writeOnly: true
-          description: 12-72 UTF-8 bytes.
+          description: 12-72 UTF-8 bytes. When mustChangePassword is true, must differ from currentPassword.
     SetUserEnabledRequest:
       type: object
       additionalProperties: false

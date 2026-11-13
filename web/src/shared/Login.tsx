@@ -19,7 +19,7 @@ export default function Login() {
         <Loading />
       </main>
     );
-  if (session.data) return <Navigate to={session.data.admin ? '/environments' : '/account'} replace />;
+  if (session.data) return <Navigate to={session.data.admin && !session.data.mustChangePassword ? '/environments' : '/account'} replace />;
   return (
     <main className="login-page">
       <section className="login-panel">

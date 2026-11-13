@@ -62,12 +62,11 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string `json:"username"`
-		Password string `json:"password"`
 	}
 	if !accountRequest(w, r, &req) {
 		return
 	}
-	u, err := s.accounts.Create(r.Context(), currentAccount(r).ID, req.Username, req.Password)
+	u, err := s.accounts.Create(r.Context(), currentAccount(r).ID, req.Username)
 	if err != nil {
 		writeAccountError(w, err)
 		return
@@ -93,15 +92,13 @@ func (s *Server) handleEnableUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, u)
 }
 func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Password string `json:"password"`
-	}
-	if !accountRequest(w, r, &req) {
+	if !accountRequest(w, r, &struct{}{}) {
 		return
 	}
-	if err := s.accounts.ResetPassword(r.Context(), currentAccount(r).ID, r.PathValue("userID"), req.Password); err != nil {
+	result, err := s.accounts.ResetPassword(r.Context(), currentAccount(r).ID, r.PathValue("userID"))
+	if err != nil {
 		writeAccountError(w, err)
 		return
 	}
-	w.WriteHeader(204)
+	writeJSON(w, 200, result)
 }

@@ -9,12 +9,19 @@ import (
 )
 
 type User struct {
-	ID           string `json:"id"`
-	Username     string `json:"username"`
-	Admin        bool   `json:"admin"`
-	Enabled      bool   `json:"enabled"`
-	PasswordHash string `json:"-"`
-	Revision     int64  `json:"-"`
+	ID                 string `json:"id"`
+	Username           string `json:"username"`
+	Admin              bool   `json:"admin"`
+	Enabled            bool   `json:"enabled"`
+	MustChangePassword bool   `json:"mustChangePassword"`
+	PasswordHash       string `json:"-"`
+	Revision           int64  `json:"-"`
+}
+
+// PasswordIssue is returned only by create/reset, never by account reads.
+type PasswordIssue struct {
+	User              User   `json:"user"`
+	TemporaryPassword string `json:"temporaryPassword"`
 }
 
 // Credential is retained only in the current process's opaque session store.

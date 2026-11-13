@@ -40,11 +40,11 @@ func TestRevocationRejectsLateCredentials(t *testing.T) {
 	}
 	for _, operation := range []string{"change", "reset", "disable"} {
 		t.Run(operation, func(t *testing.T) {
-			old := password(t)
-			user, err := service.Create(ctx, admin.ID, operation, old)
+			issued, err := service.Create(ctx, admin.ID, operation)
 			if err != nil {
 				t.Fatal(err)
 			}
+			user, old := issued.User, issued.TemporaryPassword
 			_, snapshot, err := service.Authenticate(ctx, operation, old)
 			if err != nil {
 				t.Fatal(err)
@@ -60,7 +60,7 @@ func TestRevocationRejectsLateCredentials(t *testing.T) {
 			case "change":
 				err = service.ChangePassword(ctx, user.ID, old, next)
 			case "reset":
-				err = service.ResetPassword(ctx, admin.ID, user.ID, next)
+				_, err = service.ResetPassword(ctx, admin.ID, user.ID)
 			case "disable":
 				_, err = service.SetEnabled(ctx, admin.ID, user.ID, false)
 			}
