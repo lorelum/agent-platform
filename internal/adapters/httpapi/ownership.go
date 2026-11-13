@@ -49,7 +49,7 @@ func (s *Server) requireBusiness(next http.Handler) http.Handler {
 		} else if management && r.URL.Path == "/v1/containers" && r.Method == http.MethodGet {
 			owner = r.URL.Query().Get("ownerId")
 		}
-		ctx := accounts.WithAccess(r.Context(), accounts.Access{ActorID: user.ID, OwnerID: owner, Management: management})
+		ctx := accounts.WithAccess(r.Context(), accounts.Access{ActorID: user.ID, OwnerID: owner})
 		r = r.WithContext(ctx)
 		resources := []struct{ prefix, param, table string }{
 			{"/v1/catalog/profiles/", "profileID", "catalog_profiles"},

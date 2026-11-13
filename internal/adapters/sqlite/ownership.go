@@ -64,9 +64,6 @@ func requireReference(ctx context.Context, q queryer, worker, table, resource st
 	}
 	return nil
 }
-func (s *Store) ContainerOwner(ctx context.Context, id string) (string, error) {
-	return s.ResourceOwner(ctx, "containers", id)
-}
 
 func (s *Store) ResourceOwner(ctx context.Context, table, id string) (string, error) {
 	switch table {

@@ -5,9 +5,8 @@ import "context"
 // Access separates the real operator from the owner of a maintained worker.
 // It is installed only after HTTP authentication and target authorization.
 type Access struct {
-	ActorID    string
-	OwnerID    string
-	Management bool
+	ActorID string
+	OwnerID string
 }
 type accessKey struct{}
 

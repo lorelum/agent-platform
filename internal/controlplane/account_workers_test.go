@@ -27,7 +27,7 @@ func TestDisableNeverWaitsAndRestoreUsesActualReleaseAttribution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner := accounts.WithAccess(ctx, accounts.Access{ActorID: admin.ID, OwnerID: issued.User.ID, Management: true})
+	owner := accounts.WithAccess(ctx, accounts.Access{ActorID: admin.ID, OwnerID: issued.User.ID})
 	op := &fakeOperator{scaleErr: errors.New("scale unavailable")}
 	creator, lifecycle := newLifecycleServices(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
 	for _, fixture := range []struct{ id, status string }{{"busy", "running"}, {"free", "running"}, {"bad", "running"}, {"manual", "running"}, {"old-released", "released"}, {"old-failed", "failed"}} {

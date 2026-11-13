@@ -53,7 +53,7 @@ func (c *Creator) SetUserEnabled(ctx context.Context, service *accounts.Service,
 		result.Error = err.Error()
 	}
 	// Revocation is committed before any potentially slow resource operation.
-	ctx = accounts.WithAccess(context.WithoutCancel(ctx), accounts.Access{ActorID: actor, OwnerID: id, Management: true})
+	ctx = accounts.WithAccess(context.WithoutCancel(ctx), accounts.Access{ActorID: actor, OwnerID: id})
 	workers, err := c.store.ListContainers(ctx)
 	if err != nil {
 		result.Error = "account changed; worker enumeration failed"
