@@ -996,6 +996,65 @@ button.selection-option:hover:not(:disabled) {
   overflow-wrap: anywhere;
   margin: 0;
 }
+@media (min-width: 1101px) {
+  .main:has(> .account-page) {
+    padding-left: 120px;
+  }
+}
+.account-page {
+  width: 100%;
+  max-width: 760px;
+  margin-inline: 0;
+  gap: 32px;
+  font-size: 14px;
+}
+.account-page > .page-head {
+  border: 0;
+  padding-bottom: 0;
+}
+.account-page h1 {
+  font-size: 28px;
+  font-weight: 600;
+}
+.account-page h3 {
+  font-size: 16px;
+  font-weight: 600;
+}
+.account-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+.account-group {
+  padding: 0 20px;
+  border-radius: 12px;
+  background: var(--surface);
+}
+.account-page .settings-row {
+  grid-template-columns: minmax(100px, 1fr) minmax(0, 3fr);
+  align-items: center;
+  min-height: 68px;
+  padding: 18px 0;
+}
+.account-page .settings-row > :last-child {
+  justify-self: end;
+  min-width: 0;
+}
+.account-value {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 16px;
+  max-width: 100%;
+}
+.account-value > span,
+.account-value > code {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.account-value > button {
+  flex-shrink: 0;
+}
 .settings-section {
   display: flex;
   flex-direction: column;
@@ -1463,6 +1522,23 @@ summary::marker {
   .settings-row {
     grid-template-columns: 1fr;
     gap: 8px;
+  }
+  .account-group {
+    padding-inline: 18px;
+  }
+  .account-page .settings-row {
+    grid-template-columns: 1fr;
+    gap: 10px;
+    padding-block: 18px;
+  }
+  .account-page .settings-row > :last-child {
+    justify-self: stretch;
+  }
+  .account-page .settings-row > .badge {
+    justify-self: start;
+  }
+  .account-value {
+    justify-content: space-between;
   }
   .card {
     padding: 16px;

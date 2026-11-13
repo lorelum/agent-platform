@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/adapters/github"
 	httpsrv "github.com/lorelum/agent-platform/internal/adapters/httpapi"
@@ -39,6 +40,12 @@ import (
 func main() {
 	if handled, code := runExecPodCommand(os.Args[1:]); handled {
 		os.Exit(code)
+	}
+	if handled, err := runAccountCommand(context.Background(), os.Args[1:], os.Stdin, os.Stdout); handled {
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	// --adopt-worker <id>：存量 worker 纳管登记（#91，一次执行退出）——
 	// 读现网快照 → 归属校验 → owned Secret 读回 → DB（running + refs adopted）。
@@ -94,6 +101,10 @@ func main() {
 	}
 	defer store.Close()
 	logger.Info("storage 就绪", "path", cfg.DBPath)
+	accountService, err := accounts.New(store)
+	if err != nil {
+		log.Fatalf("accounts: %v", err)
+	}
 	if cfg.K8sConfigured {
 		if err := validateWorkerImages(ctx, store); err != nil {
 			logger.Error("worker image configuration invalid; initialize DB before starting", "err", err)
@@ -249,6 +260,7 @@ func main() {
 		Containers: store, Combinations: store, Catalog: store, TaskAssets: store,
 		Skills: store, Instructions: store, Connections: store, Audit: store, Health: store,
 	}, logger, gateway, creator, lifecycle, skillsApp, skills.New(store), instructionsApp, codexService, configApp)
+	srv.SetAccounts(accountService)
 	srv.SetOMPConfigService(ompService)
 	srv.SetGitHubConfigService(githubService)
 	srv.SetLarkService(larkService)

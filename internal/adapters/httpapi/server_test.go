@@ -254,7 +254,7 @@ func TestReadyz(t *testing.T) {
 	}
 }
 
-func TestAuthAndLogin(t *testing.T) {
+func TestManagementBearerAuth(t *testing.T) {
 	s := newTestServer(t, "test-token")
 	if rec := doReq(t, s.Handler(), "GET", "/v1/containers", ""); rec.Code != http.StatusUnauthorized {
 		t.Errorf("无 token = %d, want 401", rec.Code)
@@ -263,14 +263,6 @@ func TestAuthAndLogin(t *testing.T) {
 	}
 	if rec := doReq(t, s.Handler(), "GET", "/v1/containers", "wrong"); rec.Code != http.StatusUnauthorized {
 		t.Errorf("错 token = %d, want 401", rec.Code)
-	}
-	if rec := doBodyReq(t, s.Handler(), "POST", "/v1/auth/login", "", `{"token":"test-token"}`); rec.Code != http.StatusNoContent {
-		t.Errorf("login = %d, want 204", rec.Code)
-	} else if rec.Header().Get("Cache-Control") != "no-store" || rec.Body.Len() != 0 {
-		t.Errorf("login headers/body cache=%q body=%q", rec.Header().Get("Cache-Control"), rec.Body.String())
-	}
-	if rec := doBodyReq(t, s.Handler(), "POST", "/v1/auth/login", "", `{"token":"wrong"}`); rec.Code != http.StatusUnauthorized {
-		t.Errorf("bad login = %d, want 401", rec.Code)
 	}
 }
 

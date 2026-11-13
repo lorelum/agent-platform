@@ -16,7 +16,7 @@ npm run dev         # :5173，/v1 代理到 localhost:8090
 
 控制台面向支持 `Promise.withResolvers()` 的现代浏览器；TypeScript 仍输出 ES2022，额外声明该 Promise API。
 
-源码按业务归属组织在 `src/features/{environments,assembly,executions,gateway,runtime-assets}`；页面与业务请求同域，assembly 的配置、目录、Skill、指令和连接请求分别位于实际能力目录。`src/api` 仅保留基础客户端与生成类型，`src/shared` 保存通用 UI、YAML 编辑/解析与管理会话。路由及查询缓存装配仍由 `src/App.tsx` 负责，不改变 URL 或缓存策略。
+源码按业务归属组织在 `src/features/{environments,assembly,executions,gateway,runtime-assets}`，本地账号页面位于 `src/features/Accounts.tsx`；页面与业务请求同域。`src/api` 保留基础客户端与生成类型，`src/shared` 保存通用 UI、YAML 编辑/解析与登录基础设施；路由、角色门禁及查询缓存装配由 `src/App.tsx` 负责。
 
 ## 生产部署
 
@@ -26,10 +26,14 @@ CP/网关按不可变镜像 tag 与 GitOps 流程配套升级；发布前完成 
 
 ## 管理会话
 
-- 使用管理 token 登录后，由服务端签发 8 小时 HttpOnly、SameSite=Strict cookie；HTTPS 请求同时设置 Secure。token 不再保存在浏览器存储中，启动时清除旧的 `ap-console-token`。
-- `POST /v1/auth/login` 建立会话，`GET /v1/auth/session` 查询会话，`DELETE /v1/auth/session` 在服务端撤销并清除 cookie。
-- 会话仅保存在当前 CP 进程中，最多 256 个；重启、过期或管理 token 变更后需重新登录。浏览器 cookie 写请求必须携带与请求 scheme/Host 完全匹配的 Origin；入口代理须保留外部 Host，并正确设置 `X-Forwarded-Proto`。
-- 脚本继续使用 Bearer 管理 token，不要求 Origin；执行入口凭据不因管理会话获得额外权限。退出或收到 401 后，控制台清空查询缓存并返回登录页。
+- 使用本地用户名和密码登录，服务端返回稳定账号 ID、用户名、管理员标识、启用及待改密状态，并签发 8 小时 HttpOnly、SameSite=Strict cookie；HTTPS 请求同时设置 Secure。管理 token 不能用于网页登录或兑换 cookie。
+- `POST /v1/auth/login` 建立会话，`GET /v1/auth/session` 返回当前身份，`DELETE /v1/auth/session` 在服务端撤销并清除 cookie；登录与会话查询成功均返回 200 JSON。
+- 会话仅保存在当前 CP 进程中，最多 256 个；重启、过期、改密、重置或禁用后需重新登录。改名不退出；重新启用不恢复旧 cookie。cookie 写请求必须携带匹配请求 scheme/Host 的 Origin；入口代理须保留外部 Host，并正确设置 `X-Forwarded-Proto`。
+- 「个人账号」使用左对齐、最大 760px 的内容区和浅色设置分组，桌面端主区域左内边距为 120px，窄屏自动纵向排布；改名、验证当前密码后的改密通过现有弹窗完成，仅保留必要的操作提示。管理员另有「用户管理」，标题右侧放置刷新及创建操作，仅创建、查看、重置及启停普通账号。创建只输入用户名，创建/重置成功返回独立临时密码，在当前弹窗一次性显示和复制，不缓存到查询结果或浏览器存储；关闭后不可读回。
+- 临时密码登录后固定进入个人账号页，必须改成不同的个人密码并重新登录；待改密时服务端仅允许会话查询、改密和注销。普通用户不显示现有全局业务入口，直达路由也不会挂载业务页面，服务端仍强制管理员权限；资源隔离尚未完成，不视为多用户开放。
+- 当前密码校验错误返回 403，在改密弹窗内显示错误并保留会话；认证失效仍返回 401，执行全局过期处理并回到登录页。
+- 脚本使用绑定稳定管理员身份的独立 Bearer，不要求 Origin；它与密码独立轮换，不因密码变化失效。独立执行凭据边界不变。退出或收到 401 后，控制台清空查询缓存并返回登录页。
+- 登录按实际连接来源每分钟最多 10 次尝试，未知、禁用及错误密码的错误/限速语义相同；不信任转发地址头，反代部署可能共享限额。初始化及恢复见[运维手册](../docs/operations/ops-runbook.md#本地账号初始化恢复与-bearer-迁移386)。
 - localStorage 仅保存主题和侧栏偏好；OMP 明文凭据和编辑草稿仅留在当前页面内存中。
 
 ## 共享表单样式

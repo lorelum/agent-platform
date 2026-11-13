@@ -40,8 +40,8 @@ type Config struct {
 	// 占位符；空 = 默认集群内 FQDN——常驻化（#132）即默认形态。host 形态
 	// （回滚包）经 env 覆盖（#91 桥接保留）。
 	RuntimeDialTemplate string
-	// APIToken 控制面 API 访问 token（Bearer 认证；env CONTROL_PLANE_TOKEN 注入，
-	// 集群 Secret 提供——密钥不入仓库，AP-11 红线）
+	// APIToken 是绑定初始化管理员稳定 ID 的独立运维 Bearer，不用于网页登录；
+	// env CONTROL_PLANE_TOKEN 由集群 Secret 提供，不随账号密码变更而轮换。
 	APIToken string
 	// NodePath node 可执行路径（跑 agent-runtime TS 运维 runtime，默认 "node"）
 	NodePath string

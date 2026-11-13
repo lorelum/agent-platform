@@ -1,29 +1,23 @@
 import type { Schemas } from '../api/client';
-import { parseErrorResponse } from '../api/client';
+import { parseErrorResponse, readJson } from '../api/client';
 
-export async function getSession(): Promise<boolean> {
+export type Account = Schemas['Account'];
+export async function getSession(): Promise<Account | null> {
   const response = await fetch('/v1/auth/session', { cache: 'no-store', credentials: 'same-origin' });
-  if (response.status === 401) return false;
-  if (response.status !== 204) throw await parseErrorResponse(response);
-  return true;
+  if (response.status === 401) return null;
+  return readJson<Account>(response);
 }
 export async function logout(): Promise<void> {
   const response = await fetch('/v1/auth/session', {
-    method: 'DELETE',
-    credentials: 'same-origin',
-    cache: 'no-store',
+    method: 'DELETE', credentials: 'same-origin', cache: 'no-store',
   });
   if (response.status !== 204) throw await parseErrorResponse(response);
 }
-
-/** 校验管理员 token。成功 204 无 body（不得调 json()）；失败 401/400。 */
-export async function login(token: string): Promise<void> {
-  const res = await fetch('/v1/auth/login', {
-    cache: 'no-store',
-    method: 'POST',
+export async function login(username: string, password: string): Promise<Account> {
+  const response = await fetch('/v1/auth/login', {
+    cache: 'no-store', credentials: 'same-origin', method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token } satisfies Schemas['LoginRequest']),
+    body: JSON.stringify({ username, password } satisfies Schemas['LoginRequest']),
   });
-  if (res.status === 204) return;
-  throw await parseErrorResponse(res);
+  return readJson<Account>(response);
 }
