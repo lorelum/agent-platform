@@ -34,8 +34,6 @@ export default function Containers() {
   const q = searchParams.get('q') ?? '';
   const session = useQuery({ queryKey: ['session'], queryFn: getSession });
   const management = searchParams.get('scope') === 'management';
-  const users = useQuery({ queryKey: ['users'], queryFn: async () => { const { authedFetch, readJson } = await import('../../api/client'); return readJson<Schemas['AccountList']>(await authedFetch('/v1/users')); }, enabled: management && session.data?.admin === true });
-  const ownerId = searchParams.get('ownerId') ?? '';
   const status = searchParams.get('status') ?? '';
   const agent = searchParams.get('agent') ?? '';
   const [queryInput, setQueryInput] = useState(q);
@@ -47,7 +45,7 @@ export default function Containers() {
     setQueryInput(q);
     setPageToken('');
     setCursorStack([]);
-  }, [q, status, agent, management, ownerId]);
+  }, [q, status, agent, management]);
   useEffect(() => {
     if (queryInput === q) return undefined;
     const timer = window.setTimeout(() => {
@@ -67,7 +65,7 @@ export default function Containers() {
   }, [q, queryInput, setSearchParams]);
 
   const pageQuery = useQuery({
-    queryKey: ['environments', management, ownerId, q, status, agent, pageToken],
+    queryKey: ['environments', management, q, status, agent, pageToken],
     queryFn: () => withNetworkGuard(() => listContainers({ q, status, agent, pageToken, pageSize: 25 })),
     placeholderData: keepPreviousData,
     retry: false,
@@ -124,8 +122,23 @@ export default function Containers() {
   return (
     <div className="page">
       <div className="page-head">
-        <div>
+        <div className="env-page-heading">
           <h2>常驻环境</h2>
+          {session.data?.admin ? <div className="env-view-switch" role="group" aria-label="环境视图">
+            {(['personal', 'management'] as const).map((view) => <button
+              key={view}
+              type="button"
+              className="btn btn-small"
+              aria-pressed={management === (view === 'management')}
+              onClick={() => {
+                const next = new URLSearchParams(searchParams);
+                next.delete('ownerId');
+                if (view === 'management') next.set('scope', view);
+                else next.delete('scope');
+                setSearchParams(next);
+              }}
+            >{view === 'personal' ? '我的环境' : '全部环境（管理）'}</button>)}
+          </div> : null}
         </div>
         <div className="row">
           <button
@@ -146,10 +159,6 @@ export default function Containers() {
         </div>
       </div>
 
-      {session.data?.admin ? <div className="row">
-        <SelectMenu ariaLabel="环境视图" value={management ? 'management' : 'personal'} onChange={(value) => { const next = new URLSearchParams(searchParams); if (value === 'management') next.set('scope', value); else { next.delete('scope'); next.delete('ownerId'); } setSearchParams(next); }} options={[{ value: 'personal', label: '我的环境' }, { value: 'management', label: '全部环境（管理）' }]} />
-        {management ? <SelectMenu ariaLabel="按所有者筛选" value={ownerId} onChange={(value) => { const next = new URLSearchParams(searchParams); if (value) next.set('ownerId', value); else next.delete('ownerId'); setSearchParams(next); }} options={[{ value: '', label: '全部所有者' }, ...(users.data?.items ?? []).map((user) => ({ value: user.id, label: user.username, note: user.id })), ...(session.data ? [{ value: session.data.id, label: '管理员本人' }] : [])]} /> : null}
-      </div> : null}
       <div className="env-toolbar" role="search">
         <label className="env-search">
           <Icon name="search" size={16} />
@@ -227,6 +236,7 @@ export default function Containers() {
               <thead>
                 <tr>
                   <th>环境</th>
+                  {management ? <th className="env-owner-column">所有者</th> : null}
                   <th className="env-col-secondary">Agent</th>
                   <th>生命周期</th>
                   <th className="env-col-secondary">运维连接</th>
@@ -283,7 +293,6 @@ function EnvironmentRow({ environment, management }: { environment: Schemas['Con
           <Link className="env-name-link" to={`/environments/${encodeURIComponent(environment.id)}${management ? '?scope=management' : ''}`}>
             {environment.name}
           </Link>
-          {management ? <span className="muted">所有者：{environment.ownerUserId || '待迁移'}</span> : null}
           <span className="env-id">
             <span className="mono">{environment.id}</span>
             <CopyButton value={environment.id} label="复制环境 ID" />
@@ -294,6 +303,9 @@ function EnvironmentRow({ environment, management }: { environment: Schemas['Con
           </span>
         </div>
       </td>
+      {management ? <td className="env-owner-column">
+        <span className="env-owner-id">{environment.ownerUserId || '待迁移'}</span>
+      </td> : null}
       <td className="env-col-secondary">
         {agents.length > 0 ? (
           <span className="env-agent-list">

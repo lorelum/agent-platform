@@ -60,7 +60,6 @@ export async function authedFetch(path: string, init?: RequestInit): Promise<Res
   const headers = new Headers(init?.headers);
   if (routeQuery.get('scope') === 'management') {
     headers.set('X-AP-Context', 'management');
-    if (path.startsWith('/v1/containers?') && routeQuery.get('ownerId')) { const url = new URL(path, window.location.origin); url.searchParams.set('ownerId', routeQuery.get('ownerId')!); path = url.pathname + url.search; }
     const worker = /^\/environments\/([^/?]+)$/.exec(route.split('?')[0]);
     if (worker && !path.startsWith('/v1/containers/') && (init?.method ?? 'GET') === 'GET') {
       const url = new URL(path, window.location.origin);

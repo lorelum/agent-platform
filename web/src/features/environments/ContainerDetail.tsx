@@ -170,6 +170,7 @@ export default function ContainerDetail({ id }: { id: string }) {
           </div>
         </div>
         <div className="env-identity-actions">
+          {detail ? <ConnectionInfo id={detail.id} /> : null}
           <button
             type="button"
             className="btn btn-ghost"
@@ -322,7 +323,6 @@ function Overview({
               </span>
             ) : <span className="muted">未配置入口</span>}
           </Field>
-          <ConnectionInfo id={detail.id} />
           <Field label="GitHub 配置">{detail.github?.name ?? '未关联'}</Field>
           <Field label="GitHub 账号">
             {detail.github ? (
