@@ -916,11 +916,12 @@ func TestWorkerSpecResourcesFailClosed(t *testing.T) {
 	ctx := context.Background()
 	op := &fakeOperator{}
 	_, lifecycle := newLifecycleServices(openLifecycleStore(t), op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	acceptedCatalog := fixtureAcceptedCatalogJSON(t)
 	render := func(raw string) (environment.WorkerSpec, error) {
 		op.mu.Lock()
 		op.lastSpec = nil
 		op.mu.Unlock()
-		err := lifecycle.Reconcile(ctx, environment.Container{ID: "ctr-res", Name: "res", Framework: "codex", Status: "running", ConfigJSON: `{}`, ResourcesJSON: raw, K8sRefsJSON: fixtureTargetJSON(t)})
+		err := lifecycle.Reconcile(ctx, environment.Container{ID: "ctr-res", Name: "res", Framework: "codex", Status: "running", ConfigJSON: `{}`, CatalogSnapshotJSON: acceptedCatalog, ResourcesJSON: raw, K8sRefsJSON: fixtureTargetJSON(t)})
 		if err != nil {
 			return environment.WorkerSpec{}, err
 		}

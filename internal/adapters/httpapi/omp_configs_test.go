@@ -198,6 +198,7 @@ func TestOMPApplyGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	profileID := createHTTPOMPProfile(t, s)
+	s.agentconfig = nil
 	if rec := doBodyReq(t, s.Handler(), http.MethodPost, "/v1/containers/available/omp-config", "test-token", `{}`); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("apply without orchestration=%d", rec.Code)
 	}

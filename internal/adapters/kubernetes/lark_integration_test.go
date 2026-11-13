@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/lorelum/agent-platform/internal/native/codex"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -41,6 +42,10 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
+	acceptedCatalog, err := json.Marshal(codex.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
 	cs := fake.NewClientset()
 	operator, err := k8s.NewClientWithClientset(cs, "agents")
 	if err != nil {
@@ -62,7 +67,7 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	input := func(id, configID string) *controlplane.CreateEnvironmentInput {
-		return &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: id, Name: id, Framework: "codex", ResourcesJSON: `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}}`, ConfigJSON: `{}`}, ResidentAgents: []string{"codex"}, LarkConfigID: configID}
+		return &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: id, Name: id, Framework: "codex", CatalogSnapshotJSON: string(acceptedCatalog), ResourcesJSON: `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}}`, ConfigJSON: `{}`}, ResidentAgents: []string{"codex"}, LarkConfigID: configID}
 	}
 	if _, _, err = store.CreateContainerIdempotent(ctx, input("unsupported", a.ID), "unsupported", "unsupported", 0); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("unsupported creation accepted Lark binding: %v", err)
@@ -110,7 +115,7 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 			t.Fatal(err)
 		}
 		projection := environment.ConfigProjection{}
-		_, err = operator.Provision(ctx, environment.WorkerSpec{ContainerID: id, Name: id, Namespace: "agents", Framework: "codex", Image: environment.ImageSpec{Repository: candidate.Base.Repository, Tag: candidate.Base.Tag}, AgentImages: map[string]environment.ImageSpec{"codex": {Repository: candidate.Agents["codex"].Repository, Tag: candidate.Agents["codex"].Tag}}, WorkerContent: true, LarkVersion: connections.LarkVersion, Config: projection, Resources: environment.ResourceSpec{Requests: environment.ResourceValues{CPU: "250m", Memory: "512Mi"}, Limits: environment.ResourceValues{CPU: "2", Memory: "4Gi"}}})
+		_, err = operator.Provision(ctx, environment.WorkerSpec{ContainerID: id, Name: id, Namespace: "agents", Framework: "codex", SecretRefs: []environment.SecretRef{{EnvVar: "PASEO_PASSWORD", SecretName: id + "-paseo-password", Key: "password"}}, Image: environment.ImageSpec{Repository: candidate.Base.Repository, Tag: candidate.Base.Tag}, AgentImages: map[string]environment.ImageSpec{"codex": {Repository: candidate.Agents["codex"].Repository, Tag: candidate.Agents["codex"].Tag}}, WorkerContent: true, LarkVersion: connections.LarkVersion, Config: projection, Resources: environment.ResourceSpec{Requests: environment.ResourceValues{CPU: "250m", Memory: "512Mi"}, Limits: environment.ResourceValues{CPU: "2", Memory: "4Gi"}}})
 		if err != nil {
 			t.Fatal(err)
 		}

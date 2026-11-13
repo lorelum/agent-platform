@@ -53,6 +53,11 @@ INSERT INTO lark_configs_owned(id,name,app_id,brand) SELECT id,name,app_id,brand
 DROP TABLE lark_configs;
 ALTER TABLE lark_configs_owned RENAME TO lark_configs;
 CREATE UNIQUE INDEX lark_owner_app ON lark_configs(COALESCE(owner_user_id,''),app_id);
+-- +goose StatementBegin
+CREATE TRIGGER lark_app_identity BEFORE UPDATE OF app_id,brand ON lark_configs
+WHEN NEW.app_id != OLD.app_id OR NEW.brand != OLD.brand
+BEGIN SELECT RAISE(ABORT, 'Lark application identity is immutable'); END;
+-- +goose StatementEnd
 ALTER TABLE skills ADD COLUMN owner_user_id TEXT REFERENCES accounts(id);
 ALTER TABLE skill_templates ADD COLUMN owner_user_id TEXT REFERENCES accounts(id);
 ALTER TABLE instructions ADD COLUMN owner_user_id TEXT REFERENCES accounts(id);

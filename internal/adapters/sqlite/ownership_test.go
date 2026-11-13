@@ -30,6 +30,17 @@ func TestPrivateOwnershipScopesAcceptanceAndMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Rebuilding private-source tables must retain Lark's immutable identity.
+	if _, err := s.db.Exec(`INSERT INTO lark_configs(id,name,app_id,brand,owner_user_id) VALUES('lark-identity','Lark','original-app','feishu',?)`, admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE lark_configs SET app_id='another-app' WHERE id='lark-identity'`); err == nil {
+		t.Fatal("ownership migration removed Lark identity immutability")
+	}
+	var appID string
+	if err := s.db.QueryRow(`SELECT app_id FROM lark_configs WHERE id='lark-identity'`).Scan(&appID); err != nil || appID != "original-app" {
+		t.Fatalf("immutable identity changed: %q %v", appID, err)
+	}
 	a := accounts.WithAccess(ctx, accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
 	b := accounts.WithAccess(ctx, accounts.Access{ActorID: issued.User.ID, OwnerID: issued.User.ID})
 	for i, owner := range []context.Context{a, b} {

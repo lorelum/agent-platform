@@ -59,11 +59,21 @@ func validatePaseoPasswordRef(dep *appsv1.Deployment, id string) error {
 }
 
 func (c *Client) provisionPaseoPassword(ctx context.Context, spec environment.WorkerSpec, bundle *renderedBundle) error {
+	dep, err := c.clientset.AppsV1().Deployments(c.namespace).Get(ctx, bundle.Deployment.Name, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	if err != nil {
+		dep = nil
+	}
+	if dep != nil {
+		if err := verifyOwnership("deployment", dep.Name, dep.Labels, bundle.Deployment.Labels); err != nil {
+			return err
+		}
+	}
 	if _, err := c.ReadPaseoPassword(ctx, spec.ContainerID); err == nil {
-		if dep, e := c.clientset.AppsV1().Deployments(c.namespace).Get(ctx, bundle.Deployment.Name, metav1.GetOptions{}); e == nil {
+		if dep != nil {
 			return validatePaseoPasswordRef(dep, spec.ContainerID)
-		} else if !apierrors.IsNotFound(e) {
-			return e
 		}
 		return nil
 	} else if !apierrors.IsNotFound(err) && !errors.Is(err, environment.ErrObjectNotFound) {
@@ -72,10 +82,8 @@ func (c *Client) provisionPaseoPassword(ctx context.Context, spec environment.Wo
 	if spec.ExistingRefs != nil {
 		return fmt.Errorf("%w: retained Paseo password missing", environment.ErrObjectNotFound)
 	}
-	if _, err := c.clientset.AppsV1().Deployments(c.namespace).Get(ctx, bundle.Deployment.Name, metav1.GetOptions{}); err == nil {
+	if dep != nil {
 		return fmt.Errorf("%w: retained worker needs explicit password migration", environment.ErrSpecDrift)
-	} else if !apierrors.IsNotFound(err) {
-		return err
 	}
 	for _, pvc := range bundle.PVCs {
 		if _, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, pvc.Name, metav1.GetOptions{}); err == nil {
@@ -94,7 +102,7 @@ func (c *Client) provisionPaseoPassword(ctx context.Context, spec environment.Wo
 		return fmt.Errorf("generate Paseo password: %w", err)
 	}
 	immutable := true
-	_, err := c.clientset.CoreV1().Secrets(c.namespace).Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: passwordSecretName(spec.ContainerID), Labels: map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: spec.ContainerID}}, Type: corev1.SecretTypeOpaque, Immutable: &immutable, Data: map[string][]byte{"password": []byte(base64.RawURLEncoding.EncodeToString(raw[:]))}}, metav1.CreateOptions{})
+	_, err = c.clientset.CoreV1().Secrets(c.namespace).Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: passwordSecretName(spec.ContainerID), Labels: map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: spec.ContainerID}}, Type: corev1.SecretTypeOpaque, Immutable: &immutable, Data: map[string][]byte{"password": []byte(base64.RawURLEncoding.EncodeToString(raw[:]))}}, metav1.CreateOptions{})
 	if err != nil && !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("create Paseo password Secret: %w", err)
 	}

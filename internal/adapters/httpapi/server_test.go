@@ -335,6 +335,7 @@ func TestConfigCASRoute(t *testing.T) {
 
 func TestLegacyAndUnsupportedRoutesUseErrorEnvelope(t *testing.T) {
 	s := newTestServer(t, "test-token")
+	s.creator = nil
 	if err := createHTTPFixtureContainer(fixtureStore(s), context.Background(), &environment.Container{ID: "c1", Name: "method-target", Framework: "codex", Status: "running"}); err != nil {
 		t.Fatal(err)
 	}

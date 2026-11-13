@@ -28,9 +28,8 @@ func TestOAuthMigrationPreservesAccountAndSharedWorkerSelections(t *testing.T) {
 	if err := goose.UpTo(db, "migrations", 21); err != nil {
 		t.Fatal(err)
 	}
-	legacy := &Store{db: db}
 	c := connections.GitHubConfig{ID: "github-000000000001", Name: "shared", AccountID: 123, Login: "same-account", SecretName: "github-000000000001-pat"}
-	if err := legacy.CreateGitHubConfig(ctx, c); err != nil {
+	if _, err := db.Exec(`INSERT INTO github_configs(id,name,account_id,login,secret_name) VALUES(?,?,?,?,?)`, c.ID, c.Name, c.AccountID, c.Login, c.SecretName); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"first", "second"} {
@@ -41,7 +40,7 @@ func TestOAuthMigrationPreservesAccountAndSharedWorkerSelections(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	before, err := legacy.ListContainers(ctx)
+	before, err := legacyContainers(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}

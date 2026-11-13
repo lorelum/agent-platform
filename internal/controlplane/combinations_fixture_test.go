@@ -71,6 +71,15 @@ func createFixtureContainer(store *sqlite.Store, ctx context.Context, c *environ
 	return store.RegisterEnvironment(ctx, c)
 }
 
+func fixtureAcceptedCatalogJSON(t *testing.T) string {
+	t.Helper()
+	raw, err := json.Marshal(codex.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
 func fixtureTargetJSON(t *testing.T) string {
 	t.Helper()
 	combination := fixtureCombination()

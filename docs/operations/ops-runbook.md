@@ -95,7 +95,7 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/healthz"
    }
    ```
 
-3. `control-plane resources-migrate --db "$CONTROL_PLANE_DB" --mapping "$OWNERSHIP_MAPPING"` 在单事务中检查稳定账号、全部未解析 owner、个人唯一性、跨 owner 引用和接受字节。失败全部回滚；相同映射可重复，不转移已归属资源，也不改已有接受字节。保留 worker ID、组合、gh/Lark/OMP 绑定、PVC、server-id/身份及 Secret 引用；迁移 SQL 不接触集群 Secret。缺失证据不能靠默认管理员完成。
+3. `control-plane resources-migrate --db "$CONTROL_PLANE_DB" --mapping "$OWNERSHIP_MAPPING"` 在单事务中检查稳定账号、全部未解析 owner、个人唯一性、跨 owner 引用和接受字节。失败全部回滚；相同映射可重复，不转移已归属资源，也不改已有接受字节。保留 worker ID、组合、gh/Lark/OMP 绑定、PVC、server-id/身份及 Secret 引用；迁移 SQL 不接触集群 Secret。缺失证据不能靠默认管理员完成。归属迁移保留 Lark 应用身份不可变约束；appId/平台不能原地更改，换应用须新建配置。
 4. 在已停 CP、worker 零副本的维护窗口，为每个旧 worker **新建** `<worker-id>-paseo-password` Secret；不要使用 `apply` 覆盖已有密码，也不要复制旧共享密码。下例只将新值由进程 stdout 直接送 Kubernetes stdin，不写普通文件、参数或日志；关闭 shell tracing，禁止命令录屏。`WORKER_ID`/`NAMESPACE` 是非密钥标识：
 
    ```bash

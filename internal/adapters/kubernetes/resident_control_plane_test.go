@@ -8,6 +8,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	execenv "github.com/lorelum/agent-platform/internal/execution/environment"
+	"github.com/lorelum/agent-platform/internal/native/codex"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -27,6 +28,10 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
+	acceptedCatalog, err := json.Marshal(codex.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
 	cs := fake.NewClientset()
 	operator, err := k8s.NewClientWithClientset(cs, "agents")
 	if err != nil {
@@ -36,7 +41,7 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 	if err := store.SetResidentCandidate(ctx, candidate); err != nil {
 		t.Fatal(err)
 	}
-	container, _, err := store.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "ctr-integration", Name: "integration", Framework: "codex", ResourcesJSON: `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}}`, ConfigJSON: `{}`}}, "create", "hash", 0)
+	container, _, err := store.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "ctr-integration", Name: "integration", Framework: "codex", CatalogSnapshotJSON: string(acceptedCatalog), ResourcesJSON: `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}}`, ConfigJSON: `{}`}}, "create", "hash", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +49,7 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 	if err := json.Unmarshal([]byte(container.K8sRefsJSON), &saved); err != nil {
 		t.Fatal(err)
 	}
-	refs, err := operator.Provision(ctx, environment.WorkerSpec{ContainerID: container.ID, Name: container.Name, Namespace: "agents", Framework: "codex", Image: environment.ImageSpec{Repository: candidate.Base.Repository, Tag: candidate.Base.Tag}, AgentImages: map[string]environment.ImageSpec{"codex": {Repository: candidate.Agents["codex"].Repository, Tag: candidate.Agents["codex"].Tag}}, WorkerContent: saved.VolumeClaims["worker-content"] != "", Resources: environment.ResourceSpec{Requests: environment.ResourceValues{CPU: "250m", Memory: "512Mi"}, Limits: environment.ResourceValues{CPU: "2", Memory: "4Gi"}}, Config: environment.ConfigProjection{DesiredConfigJSON: `{}`}})
+	refs, err := operator.Provision(ctx, environment.WorkerSpec{ContainerID: container.ID, Name: container.Name, Namespace: "agents", Framework: "codex", SecretRefs: []environment.SecretRef{{EnvVar: "PASEO_PASSWORD", SecretName: container.ID + "-paseo-password", Key: "password"}}, Image: environment.ImageSpec{Repository: candidate.Base.Repository, Tag: candidate.Base.Tag}, AgentImages: map[string]environment.ImageSpec{"codex": {Repository: candidate.Agents["codex"].Repository, Tag: candidate.Agents["codex"].Tag}}, WorkerContent: saved.VolumeClaims["worker-content"] != "", Resources: environment.ResourceSpec{Requests: environment.ResourceValues{CPU: "250m", Memory: "512Mi"}, Limits: environment.ResourceValues{CPU: "2", Memory: "4Gi"}}, Config: environment.ConfigProjection{DesiredConfigJSON: `{}`}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -192,7 +193,18 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 	}
 	// A historical Codex-only target proves the request did not select OMP:
 	// an explicit selection would necessarily have added it to that target.
-	if err := goose.DownTo(s.db, "migrations", 17); err != nil {
+	historical, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "legacy-update.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer historical.Close()
+	if err := goose.UpTo(historical, "migrations", 17); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := historical.Exec(`INSERT INTO containers(id,name,framework,status) VALUES(?,?,'codex','released')`, c.ID, c.Name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := historical.Exec(`INSERT INTO resident_updates(container_id,idempotency_key,maintenance,target_json,revision) VALUES(?,?,?,?,?)`, c.ID, "update", false, old.K8sRefsJSON, 1); err != nil {
 		t.Fatal(err)
 	}
 	ambiguous := residentTarget(t, old)
@@ -201,12 +213,13 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO resident_updates(container_id,idempotency_key,maintenance,target_json,revision) VALUES(?,?,?,?,?)`, c.ID, "historical-omp", false, string(ambiguousRaw), 1); err != nil {
+	if _, err := historical.ExecContext(ctx, `INSERT INTO resident_updates(container_id,idempotency_key,maintenance,target_json,revision) VALUES(?,?,?,?,?)`, c.ID, "historical-omp", false, string(ambiguousRaw), 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := goose.Up(s.db, "migrations"); err != nil {
+	if err := goose.Up(historical, "migrations"); err != nil {
 		t.Fatal(err)
 	}
+	s = &Store{db: historical}
 	if replayed, replay, err := s.ReplayResidentUpdate(ctx, c.ID, "update", 0, false, ""); err != nil || !replay || residentTarget(t, replayed).Combination.Base.Tag != "baseline-v2.0" {
 		t.Fatalf("migration broke provable Codex-only retry: replay=%v err=%v", replay, err)
 	}
