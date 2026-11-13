@@ -14,6 +14,7 @@ import {
   statusLabel,
 } from '../../shared/ui';
 import { listContainers } from './api';
+import { getSession } from '../../shared/auth';
 import './environments.css';
 
 const STATUS_OPTIONS = [
@@ -31,6 +32,10 @@ const AGENT_OPTIONS = [
 export default function Containers() {
   const [searchParams, setSearchParams] = useSearchParams();
   const q = searchParams.get('q') ?? '';
+  const session = useQuery({ queryKey: ['session'], queryFn: getSession });
+  const management = searchParams.get('scope') === 'management';
+  const users = useQuery({ queryKey: ['users'], queryFn: async () => { const { authedFetch, readJson } = await import('../../api/client'); return readJson<Schemas['AccountList']>(await authedFetch('/v1/users')); }, enabled: management && session.data?.admin === true });
+  const ownerId = searchParams.get('ownerId') ?? '';
   const status = searchParams.get('status') ?? '';
   const agent = searchParams.get('agent') ?? '';
   const [queryInput, setQueryInput] = useState(q);
@@ -42,7 +47,7 @@ export default function Containers() {
     setQueryInput(q);
     setPageToken('');
     setCursorStack([]);
-  }, [q, status, agent]);
+  }, [q, status, agent, management, ownerId]);
   useEffect(() => {
     if (queryInput === q) return undefined;
     const timer = window.setTimeout(() => {
@@ -62,7 +67,7 @@ export default function Containers() {
   }, [q, queryInput, setSearchParams]);
 
   const pageQuery = useQuery({
-    queryKey: ['environments', q, status, agent, pageToken],
+    queryKey: ['environments', management, ownerId, q, status, agent, pageToken],
     queryFn: () => withNetworkGuard(() => listContainers({ q, status, agent, pageToken, pageSize: 25 })),
     placeholderData: keepPreviousData,
     retry: false,
@@ -133,7 +138,7 @@ export default function Containers() {
           >
             <Icon name="refresh" size={14} className={pageQuery.isFetching ? 'spin' : undefined} />
           </button>
-          {items.length > 0 || hasFilters || !pageQuery.isSuccess ? (
+          {!management && (items.length > 0 || hasFilters || !pageQuery.isSuccess) ? (
             <Link className="btn btn-primary" to="/environments/new">
               <Icon name="plus" size={14} /> 新建环境
             </Link>
@@ -141,6 +146,10 @@ export default function Containers() {
         </div>
       </div>
 
+      {session.data?.admin ? <div className="row">
+        <SelectMenu ariaLabel="环境视图" value={management ? 'management' : 'personal'} onChange={(value) => { const next = new URLSearchParams(searchParams); if (value === 'management') next.set('scope', value); else { next.delete('scope'); next.delete('ownerId'); } setSearchParams(next); }} options={[{ value: 'personal', label: '我的环境' }, { value: 'management', label: '全部环境（管理）' }]} />
+        {management ? <SelectMenu ariaLabel="按所有者筛选" value={ownerId} onChange={(value) => { const next = new URLSearchParams(searchParams); if (value) next.set('ownerId', value); else next.delete('ownerId'); setSearchParams(next); }} options={[{ value: '', label: '全部所有者' }, ...(users.data?.items ?? []).map((user) => ({ value: user.id, label: user.username, note: user.id })), ...(session.data ? [{ value: session.data.id, label: '管理员本人' }] : [])]} /> : null}
+      </div> : null}
       <div className="env-toolbar" role="search">
         <label className="env-search">
           <Icon name="search" size={16} />
@@ -226,7 +235,7 @@ export default function Containers() {
               </thead>
               <tbody>
                 {items.map((environment) => (
-                  <EnvironmentRow key={environment.id} environment={environment} />
+                  <EnvironmentRow key={environment.id} environment={environment} management={management} />
                 ))}
               </tbody>
             </table>
@@ -260,7 +269,7 @@ export default function Containers() {
   );
 }
 
-function EnvironmentRow({ environment }: { environment: Schemas['ContainerSummary'] }) {
+function EnvironmentRow({ environment, management }: { environment: Schemas['ContainerSummary']; management: boolean }) {
   const agents = environment.agents ?? [];
   const lifecycleNote = environment.failureReason ? statusLabel(environment.failureReason) : null;
   return (
@@ -271,9 +280,10 @@ function EnvironmentRow({ environment }: { environment: Schemas['ContainerSummar
     >
       <td>
         <div className="env-name-cell">
-          <Link className="env-name-link" to={`/environments/${encodeURIComponent(environment.id)}`}>
+          <Link className="env-name-link" to={`/environments/${encodeURIComponent(environment.id)}${management ? '?scope=management' : ''}`}>
             {environment.name}
           </Link>
+          {management ? <span className="muted">所有者：{environment.ownerUserId || '待迁移'}</span> : null}
           <span className="env-id">
             <span className="mono">{environment.id}</span>
             <CopyButton value={environment.id} label="复制环境 ID" />
@@ -311,7 +321,7 @@ function EnvironmentRow({ environment }: { environment: Schemas['ContainerSummar
       <td className="table-actions">
         <Link
           className="btn btn-ghost btn-small"
-          to={`/environments/${encodeURIComponent(environment.id)}`}
+          to={`/environments/${encodeURIComponent(environment.id)}${management ? '?scope=management' : ''}`}
           aria-label={`打开 ${environment.name}`}
         >
           <Icon name="arrow-right" size={15} />

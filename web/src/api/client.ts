@@ -54,7 +54,21 @@ export function errorFromBody(res: Response, body: unknown): ApiError {
 
 /** Cookie authentication stays same-origin; a 401 clears all cached private data. */
 export async function authedFetch(path: string, init?: RequestInit): Promise<Response> {
-  const res = await fetch(path, { cache: 'no-store', credentials: 'same-origin', ...init });
+  const route = window.location.hash.slice(1);
+  const queryAt = route.indexOf('?');
+  const routeQuery = new URLSearchParams(queryAt < 0 ? '' : route.slice(queryAt + 1));
+  const headers = new Headers(init?.headers);
+  if (routeQuery.get('scope') === 'management') {
+    headers.set('X-AP-Context', 'management');
+    if (path.startsWith('/v1/containers?') && routeQuery.get('ownerId')) { const url = new URL(path, window.location.origin); url.searchParams.set('ownerId', routeQuery.get('ownerId')!); path = url.pathname + url.search; }
+    const worker = /^\/environments\/([^/?]+)$/.exec(route.split('?')[0]);
+    if (worker && !path.startsWith('/v1/containers/') && (init?.method ?? 'GET') === 'GET') {
+      const url = new URL(path, window.location.origin);
+      url.searchParams.set('workerId', decodeURIComponent(worker[1]));
+      path = url.pathname + url.search;
+    }
+  }
+  const res = await fetch(path, { cache: 'no-store', credentials: 'same-origin', ...init, headers });
   if (res.status === 401) {
     window.dispatchEvent(new Event('ap-session-expired'));
   }

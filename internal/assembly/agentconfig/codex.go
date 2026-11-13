@@ -1,6 +1,7 @@
 package agentconfig
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"context"
@@ -30,32 +31,25 @@ func ValidateCatalogBinding(containerFramework string, profile CatalogProfile) e
 	return nil
 }
 
+func AcceptCatalogData(data string) (string, error) {
+	prepared, err := codex.PrepareConfig(&data)
+	if err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(prepared)
+	if err != nil {
+		return "", fmt.Errorf("encode accepted catalog: %w", err)
+	}
+	return string(raw), nil
+}
+
 type CatalogStore interface {
-	GetCatalogProfile(context.Context, string) (CatalogProfile, error)
 	ListCatalogProfiles(context.Context) ([]CatalogProfile, error)
 	UpdateCatalogProfile(context.Context, string, *CatalogProfile) error
 }
 type CodexService struct{ store CatalogStore }
 
 func NewCodexService(store CatalogStore) *CodexService { return &CodexService{store: store} }
-func (s *CodexService) PrepareCodex(ctx context.Context, framework, profileID string) (codex.Config, error) {
-	var data *string
-	if profileID != "" {
-		profile, err := s.store.GetCatalogProfile(ctx, profileID)
-		if err != nil {
-			return codex.Config{}, fmt.Errorf("load catalog profile %s: %w", profileID, err)
-		}
-		if err := CheckCatalogFramework(framework, profile); err != nil {
-			return codex.Config{}, err
-		}
-		data = &profile.DataJSON
-	}
-	prepared, err := codex.PrepareConfig(data)
-	if err != nil {
-		return codex.Config{}, fmt.Errorf("prepare catalog profile %s: %w", profileID, err)
-	}
-	return prepared, nil
-}
 func ValidateCatalogSource(profile CatalogProfile) error {
 	if profile.Framework == codex.Framework {
 		if err := codex.ValidateCatalogData(profile.DataJSON); err != nil {

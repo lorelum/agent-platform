@@ -46,10 +46,10 @@ func TestGitHubCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	if err = store.SetResidentCandidate(ctx, candidate); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.Config{K8sNamespace: "agents", WorkerSecretName: "happy-secrets"}
+	cfg := &config.Config{K8sNamespace: "agents"}
 	env := environment.NewService(store, operator, nil, nil, cfg, nil)
 	configApp := agentconfig.NewApplication(store, nil, env, nil, nil)
-	creator := controlplane.NewCreator(store, env, configApp, agentconfig.NewCodexService(store), 0)
+	creator := controlplane.NewCreator(store, env, configApp, 0)
 	creator.SetGitHubConfigService(connections.New(store, secrets, github.NewAccountChecker()))
 	reconciler := environment.NewReconciler(env, nil)
 	create := func(id string, capable bool, configID string) {

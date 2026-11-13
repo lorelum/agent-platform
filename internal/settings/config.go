@@ -63,9 +63,7 @@ type Config struct {
 	K8sCAFile     string
 	K8sNamespace  string
 	K8sConfigured bool
-	// Worker 镜像期望态由 DB framework_images 管理（#206，ADR 0016）。
-	WorkerSecretName string
-	MaxContainers    int
+	MaxContainers int
 	// Paseo 暴露面（#127 中心分发 + CP vhost；入口见 ADR 0015 内网化）：启用后
 	// CP 监听 vhost 端口按 Host 分发到 worker Service :6767，worker 的 paseo
 	// config hostnames 派生 ctr-<hex12>.<域>。未启用 = 不监听、不派生
@@ -118,7 +116,6 @@ func Load() (*Config, error) {
 		K8sCAFile:            os.Getenv("CONTROL_PLANE_K8S_CA_FILE"),
 		K8sNamespace:         envOr("CONTROL_PLANE_K8S_NAMESPACE", "agents"),
 		RuntimeDialTemplate:  os.Getenv("CONTROL_PLANE_RUNTIME_DIAL_TEMPLATE"),
-		WorkerSecretName:     envOr("CONTROL_PLANE_WORKER_SECRET_NAME", "happy-secrets"),
 		MaxContainers:        maxContainers,
 		PaseoExposureEnabled: paseoExposure,
 		PaseoDomainSuffix:    os.Getenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX"),

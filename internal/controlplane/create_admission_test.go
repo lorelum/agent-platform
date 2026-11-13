@@ -8,7 +8,6 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
 	"github.com/lorelum/agent-platform/internal/apperr"
-	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
@@ -89,7 +88,7 @@ func TestConcurrentCreationReplaysBeforeRevalidatingUpstream(t *testing.T) {
 	_, lifecycle, app := newLifecycleServicesWithConfig(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil, nil, nil, nil)
 	resumeLookup := make(chan struct{})
 	delayed := &replayLookupStore{CreationStore: store, missed: make(chan struct{}), resume: resumeLookup}
-	creator := controlplane.NewCreator(delayed, lifecycle, app, agentconfig.NewCodexService(store), 10)
+	creator := controlplane.NewCreator(delayed, lifecycle, app, 10)
 	fixture := k8stest.NewGitHubFixture(t)
 	if err := fixture.Secrets.WriteGitHubToken(ctx, fixtureGitHubConfigID, []byte("synthetic-creation-credential")); err != nil {
 		t.Fatal(err)

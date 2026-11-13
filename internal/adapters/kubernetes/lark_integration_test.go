@@ -80,8 +80,8 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	if _, err = store.GetContainer(ctx, "disappeared"); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatal("failed binding did not roll back worker creation", err)
 	}
-	env := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents", WorkerSecretName: "happy-secrets"}, nil)
-	creator := controlplane.NewCreator(store, env, agentconfig.NewApplication(store, nil, env, nil, nil), agentconfig.NewCodexService(store), 0)
+	env := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, nil)
+	creator := controlplane.NewCreator(store, env, agentconfig.NewApplication(store, nil, env, nil, nil), 0)
 	creator.SetLarkService(service)
 	service.SetEnvironment(controlplane.ContentFacts{Environment: env})
 	reconcile := func(id string) {

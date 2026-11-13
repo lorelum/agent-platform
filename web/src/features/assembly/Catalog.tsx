@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { GatewayProtocol, Schemas } from '../../api/client';
 import { withNetworkGuard } from '../../api/client';
 import { createProfile, deleteProfile, getProfile, listProfiles, updateProfile } from './catalog/api';
-import { gatewayConfig, gatewayProtocolUpstreams, gatewayUpstreams, listUpstreamModels } from '../gateway/api';
+import { providedBindings as gatewayProtocolUpstreams, providedBindings as gatewayUpstreams, providedModels as listUpstreamModels } from './provided-models';
 import {
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_REASONING_LEVELS,
@@ -37,7 +37,6 @@ type CatalogProfile = Schemas['CatalogProfile'];
 const KEY = {
   profiles: ['catalog', 'profiles', 'codex'] as const,
   profile: (id: string) => ['catalog', 'profile', id] as const,
-  gatewayConfig: ['gateway', 'config'] as const,
   upstreams: ['gateway', 'upstreams'] as const,
   protocolUpstreams: (protocol: GatewayProtocol) => ['gateway', 'upstreams', protocol] as const,
   upstreamModels: (alias: string, protocol: GatewayProtocol) =>
@@ -70,12 +69,6 @@ export default function Catalog() {
     queryKey: KEY.profiles,
     queryFn: async () =>
       (await withNetworkGuard(listProfiles)).items.filter((profile) => profile.framework === 'codex'),
-  });
-  const gatewayQuery = useQuery({
-    queryKey: KEY.gatewayConfig,
-    queryFn: () => withNetworkGuard(gatewayConfig),
-    staleTime: 15_000,
-    enabled: activating !== null,
   });
   const upstreamsQuery = useQuery({
     queryKey: KEY.upstreams,
@@ -238,8 +231,6 @@ export default function Catalog() {
       {activating !== null ? (
         <ActivateDialog
           profile={activating}
-          upstream={gatewayQuery.data?.upstreamBaseURL ?? null}
-          upstreamFailed={gatewayQuery.isError}
           activeAlias={activeAlias}
           onCancel={() => setActivating(null)}
         />
@@ -262,11 +253,6 @@ export function CatalogProfileEditor({ id }: { id: string }) {
   const upstreamsQuery = useQuery({
     queryKey: KEY.upstreams,
     queryFn: () => withNetworkGuard(gatewayUpstreams),
-    staleTime: 15_000,
-  });
-  const gatewayQuery = useQuery({
-    queryKey: KEY.gatewayConfig,
-    queryFn: () => withNetworkGuard(gatewayConfig),
     staleTime: 15_000,
   });
 
@@ -315,8 +301,6 @@ export function CatalogProfileEditor({ id }: { id: string }) {
       {injecting && profile !== null ? (
         <ActivateDialog
           profile={profile}
-          upstream={gatewayQuery.data?.upstreamBaseURL ?? null}
-          upstreamFailed={gatewayQuery.isError}
           activeAlias={upstreamsQuery.data?.activeAlias ?? null}
           onCancel={() => setInjecting(false)}
         />

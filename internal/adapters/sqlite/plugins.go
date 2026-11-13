@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/lorelum/agent-platform/internal/accounts"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/apperr"
@@ -12,7 +13,7 @@ import (
 )
 
 func (s *Store) ListPluginSources(ctx context.Context, agent string) ([]plugins.LibrarySource, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT document FROM plugin_sources WHERE agent=? ORDER BY id`, agent)
+	rows, err := s.db.QueryContext(ctx, `SELECT document FROM plugin_sources WHERE agent=? AND (?='' OR owner_user_id=?) ORDER BY id`, agent, accounts.OwnerID(ctx), accounts.OwnerID(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -32,6 +33,9 @@ func (s *Store) ListPluginSources(ctx context.Context, agent string) ([]plugins.
 	return out, rows.Err()
 }
 func (s *Store) GetPluginSource(ctx context.Context, id string) (plugins.LibrarySource, error) {
+	if err := checkOwner(ctx, s.db, "plugin_sources", id); err != nil {
+		return plugins.LibrarySource{}, err
+	}
 	var raw []byte
 	var item plugins.LibrarySource
 	err := s.db.QueryRowContext(ctx, `SELECT document FROM plugin_sources WHERE id=?`, id).Scan(&raw)
@@ -50,11 +54,11 @@ func (s *Store) SavePluginSource(ctx context.Context, item plugins.LibrarySource
 		return plugins.LibrarySource{}, err
 	}
 	err = s.db.QueryRowContext(ctx, `
-		INSERT INTO plugin_sources(id,agent,revision,document) VALUES(?,?,?,?)
-		ON CONFLICT(agent, lower(json_extract(document, '$.url'))) DO UPDATE SET
+		INSERT INTO plugin_sources(id,agent,revision,document,owner_user_id) VALUES(?,?,?,?,?)
+		ON CONFLICT(COALESCE(owner_user_id,''), agent, lower(json_extract(document, '$.url'))) DO UPDATE SET
 			revision=plugin_sources.revision+1,
 			document=json_set(excluded.document, '$.id', plugin_sources.id, '$.revision', plugin_sources.revision+1)
-		RETURNING document`, item.ID, item.Agent, item.Revision, string(raw)).Scan(&raw)
+		RETURNING document`, item.ID, item.Agent, item.Revision, string(raw), nullableString(accounts.OwnerID(ctx))).Scan(&raw)
 	if err != nil {
 		return plugins.LibrarySource{}, mapStorageError("save plugin source", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/lorelum/agent-platform/internal/accounts"
 	apperr "github.com/lorelum/agent-platform/internal/apperr"
 	skills "github.com/lorelum/agent-platform/internal/assembly/skills"
 )
@@ -21,6 +22,9 @@ func scanSkill(row rowScanner) (skills.Skill, error) {
 const skillSelect = `SELECT id,name,directory,revision,digest,source_json,content FROM skills`
 
 func (s *Store) GetSkill(ctx context.Context, id string) (skills.Skill, error) {
+	if err := checkOwner(ctx, s.db, "skills", id); err != nil {
+		return skills.Skill{}, err
+	}
 	v, err := scanSkill(s.db.QueryRowContext(ctx, skillSelect+` WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		err = apperr.ErrNotFound
@@ -28,7 +32,7 @@ func (s *Store) GetSkill(ctx context.Context, id string) (skills.Skill, error) {
 	return v, err
 }
 func (s *Store) ListSkills(ctx context.Context) ([]skills.Skill, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,directory,revision,digest,source_json FROM skills ORDER BY name,id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,directory,revision,digest,source_json FROM skills WHERE (?='' OR owner_user_id=?) ORDER BY name,id`, accounts.OwnerID(ctx), accounts.OwnerID(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("list skills: %w", err)
 	}
@@ -57,8 +61,11 @@ func (s *Store) SaveSkills(ctx context.Context, values []skills.Skill) ([]skills
 	for i, v := range values {
 		var res sql.Result
 		if v.Revision == 0 {
-			res, err = tx.ExecContext(ctx, `INSERT INTO skills(id,name,directory,revision,digest,source_json,content) VALUES(?,?,?,1,?,?,?)`, v.ID, v.Name, v.Directory, v.Digest, string(v.Source), v.Content)
+			res, err = tx.ExecContext(ctx, `INSERT INTO skills(id,name,directory,revision,digest,source_json,content,owner_user_id) VALUES(?,?,?,1,?,?,?,?)`, v.ID, v.Name, v.Directory, v.Digest, string(v.Source), v.Content, nullableString(accounts.OwnerID(ctx)))
 		} else {
+			if err := checkOwner(ctx, tx, "skills", v.ID); err != nil {
+				return nil, err
+			}
 			res, err = tx.ExecContext(ctx, `UPDATE skills SET name=?,digest=?,source_json=?,content=?,revision=revision+1 WHERE id=? AND revision=? AND directory=?`, v.Name, v.Digest, string(v.Source), v.Content, v.ID, v.Revision, v.Directory)
 		}
 		if err != nil {
@@ -80,6 +87,9 @@ func (s *Store) SaveSkills(ctx context.Context, values []skills.Skill) ([]skills
 	return values, nil
 }
 func (s *Store) DeleteSkill(ctx context.Context, id string) error {
+	if err := checkOwner(ctx, s.db, "skills", id); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -112,7 +122,7 @@ func scanSkillTemplate(row rowScanner) (skills.SkillTemplate, error) {
 	return v, err
 }
 func (s *Store) ListSkillTemplates(ctx context.Context) ([]skills.SkillTemplate, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,revision,members_json FROM skill_templates ORDER BY name,id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,revision,members_json FROM skill_templates WHERE (?='' OR owner_user_id=?) ORDER BY name,id`, accounts.OwnerID(ctx), accounts.OwnerID(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -128,6 +138,9 @@ func (s *Store) ListSkillTemplates(ctx context.Context) ([]skills.SkillTemplate,
 	return out, rows.Err()
 }
 func (s *Store) ResolveSkillTemplate(ctx context.Context, id string) (skills.SkillTemplate, []skills.Skill, error) {
+	if err := checkOwner(ctx, s.db, "skill_templates", id); err != nil {
+		return skills.SkillTemplate{}, nil, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return skills.SkillTemplate{}, nil, err
@@ -159,6 +172,9 @@ func (s *Store) SaveSkillTemplate(ctx context.Context, v skills.SkillTemplate, e
 	seen := map[string]bool{}
 	for _, id := range v.Members {
 		var directory string
+		if err := checkOwner(ctx, tx, "skills", id); err != nil {
+			return v, err
+		}
 		if err = tx.QueryRowContext(ctx, `SELECT directory FROM skills WHERE id=?`, id).Scan(&directory); err != nil {
 			return v, fmt.Errorf("template member missing: %w", apperr.ErrInvalid)
 		}
@@ -172,8 +188,11 @@ func (s *Store) SaveSkillTemplate(ctx context.Context, v skills.SkillTemplate, e
 	}
 	var res sql.Result
 	if expected == 0 {
-		res, err = tx.ExecContext(ctx, `INSERT INTO skill_templates(id,name,revision,members_json) VALUES(?,?,1,?)`, v.ID, v.Name, string(raw))
+		res, err = tx.ExecContext(ctx, `INSERT INTO skill_templates(id,name,revision,members_json,owner_user_id) VALUES(?,?,1,?,?)`, v.ID, v.Name, string(raw), nullableString(accounts.OwnerID(ctx)))
 	} else {
+		if err := checkOwner(ctx, tx, "skill_templates", v.ID); err != nil {
+			return v, err
+		}
 		res, err = tx.ExecContext(ctx, `UPDATE skill_templates SET name=?,members_json=?,revision=revision+1 WHERE id=? AND revision=?`, v.Name, string(raw), v.ID, expected)
 	}
 	if err != nil {
@@ -187,6 +206,9 @@ func (s *Store) SaveSkillTemplate(ctx context.Context, v skills.SkillTemplate, e
 	return v, tx.Commit()
 }
 func (s *Store) DeleteSkillTemplate(ctx context.Context, id string) error {
+	if err := checkOwner(ctx, s.db, "skill_templates", id); err != nil {
+		return err
+	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM skill_templates WHERE id=?`, id)
 	if err != nil {
 		return err
@@ -235,6 +257,11 @@ func (s *Store) GetContainerSkills(ctx context.Context, id string) (skills.Conta
 	return getContainerSkills(ctx, s.db, id)
 }
 func saveContainerSkills(ctx context.Context, q queryer, id string, state skills.ContainerSkills) error {
+	if state.Initial != nil {
+		if err := requireReference(ctx, q, id, "skill_templates", state.Initial.Snapshot.TemplateID); err != nil {
+			return err
+		}
+	}
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return err
@@ -260,6 +287,14 @@ func (s *Store) AcceptContainerSkills(ctx context.Context, id string, expected, 
 		}
 		if revision != runtimeRevision || status != "running" {
 			return apperr.ErrConflict
+		}
+		if err := requireReference(ctx, tx, id, "skill_templates", snapshot.TemplateID); err != nil {
+			return err
+		}
+		for _, member := range snapshot.Members {
+			if err := requireReference(ctx, tx, id, "skills", member.ID); err != nil {
+				return err
+			}
 		}
 		if err = validateSkillSnapshot(ctx, tx, snapshot); err != nil {
 			return err

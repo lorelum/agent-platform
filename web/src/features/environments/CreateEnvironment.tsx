@@ -10,7 +10,7 @@ import { listLarkConfigs } from '../assembly/lark-api';
 import { listOmpConfigs } from '../assembly/agentconfig/api';
 import { listProfiles } from '../assembly/catalog/api';
 import { listSkillTemplates } from '../assembly/skills-api';
-import { gatewayUpstreams } from '../gateway/api';
+import { providedBindings as gatewayUpstreams } from '../assembly/provided-models';
 import { ErrorBanner, Icon, InfoBanner, SelectMenu, YamlEditor, useUnsavedChanges } from '../../shared/ui';
 import { parseYaml } from '../../shared/yaml';
 import './environments.css';
@@ -34,7 +34,6 @@ export default function CreateEnvironment() {
   const [name, setName] = useState('');
   const [agents, setAgents] = useState<AgentName[]>(['codex', 'omp']);
   const [ompConfigId, setOmpConfigId] = useState('');
-  const [githubConfigId, setGitHubConfigId] = useState('');
   const githubConfigs = useQuery({ queryKey: ['github-configs'], queryFn: listGitHubConfigs });
   const [larkConfigId, setLarkConfigId] = useState('');
   const larkConfigs = useQuery({ queryKey: ['lark-configs'], queryFn: listLarkConfigs });
@@ -75,7 +74,7 @@ export default function CreateEnvironment() {
     queryFn: async () => (await withNetworkGuard(listProfiles)).items,
     retry: false,
   });
-  const upstreamsQuery = useQuery({ queryKey: ['gateway', 'upstreams'], queryFn: gatewayUpstreams });
+  const upstreamsQuery = useQuery({ queryKey: ['gateway', 'upstreams'], queryFn: () => gatewayUpstreams() });
   const activeAlias = upstreamsQuery.data?.activeAlias;
   const ompConfigs = ompQuery.data ?? [];
   const profiles = (profilesQuery.data ?? []).filter(
@@ -83,7 +82,8 @@ export default function CreateEnvironment() {
   );
   const validProfile = profiles.some((profile) => profile.id === profileId);
   const githubOptions = (githubConfigs.data?.items ?? []).filter((config) => config.credentialAvailable);
-  const validGitHub = githubOptions.some((config) => config.id === githubConfigId);
+  const githubConfigId = githubOptions[0]?.id ?? '';
+  const validGitHub = githubOptions.length === 1;
   const larkOptions = (larkConfigs.data?.items ?? []).filter((config) => config.secretSaved);
   const needsOmp = agents.includes('omp');
   const hasCodex = agents.includes('codex');
@@ -302,10 +302,8 @@ export default function CreateEnvironment() {
             <span>GitHub 授权 <span className="required-mark" aria-hidden="true">*</span></span>
             <Link className="btn btn-small" to="/external-cli">管理配置</Link>
           </div>
-          <SelectMenu ariaLabel="GitHub 授权" value={githubConfigId} onChange={(value) => { setGitHubConfigId(value); setTouched(true); }}
-            disabled={busy || githubConfigs.isPending || githubConfigs.isError || candidateQuery.data?.ghVersion !== '2.97.0'}
-            placeholder="选择授权配置" searchable searchPlaceholder="搜索名称或 ID"
-            options={githubOptions.map((config) => ({ value: config.id, label: `${config.name} · ${config.login}`, note: config.id }))} />
+          <p>{githubOptions[0] ? `${githubOptions[0].name} · ${githubOptions[0].login}` : '本人尚无已授权 GitHub 配置，请先到外部 CLI 完成授权。'}</p>
+          <p className="form-hint">创建使用本人唯一配置，创建后固定绑定。同一 GitHub 身份可重新授权。</p>
           <ErrorBanner error={githubConfigs.error} />
           {candidateQuery.isSuccess && candidateQuery.data.ghVersion !== '2.97.0' ? <p className="env-form-error" role="alert">当前运行组合不支持 GitHub 授权。</p> : null}
         </div>

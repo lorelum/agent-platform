@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/lorelum/agent-platform/internal/accounts"
 	apperr "github.com/lorelum/agent-platform/internal/apperr"
 	instructions "github.com/lorelum/agent-platform/internal/assembly/instructions"
 )
@@ -20,10 +21,13 @@ func scanInstruction(row rowScanner) (instructions.Instruction, error) {
 	return v, err
 }
 func (s *Store) GetInstruction(ctx context.Context, id string) (instructions.Instruction, error) {
+	if err := checkOwner(ctx, s.db, "instructions", id); err != nil {
+		return instructions.Instruction{}, err
+	}
 	return scanInstruction(s.db.QueryRowContext(ctx, `SELECT id,name,agent,revision,content FROM instructions WHERE id=?`, id))
 }
 func (s *Store) ListInstructions(ctx context.Context) ([]instructions.Instruction, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,agent,revision,content FROM instructions ORDER BY name,id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,agent,revision,content FROM instructions WHERE (?='' OR owner_user_id=?) ORDER BY name,id`, accounts.OwnerID(ctx), accounts.OwnerID(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("list instructions: %w", err)
 	}
@@ -45,8 +49,11 @@ func (s *Store) SaveInstruction(ctx context.Context, v instructions.Instruction)
 	var res sql.Result
 	var err error
 	if v.Revision == 0 {
-		res, err = s.db.ExecContext(ctx, `INSERT INTO instructions(id,name,agent,revision,content) VALUES(?,?,?,1,?)`, v.ID, v.Name, v.Agent, v.Content)
+		res, err = s.db.ExecContext(ctx, `INSERT INTO instructions(id,name,agent,revision,content,owner_user_id) VALUES(?,?,?,1,?,?)`, v.ID, v.Name, v.Agent, v.Content, nullableString(accounts.OwnerID(ctx)))
 	} else {
+		if err := checkOwner(ctx, s.db, "instructions", v.ID); err != nil {
+			return v, err
+		}
 		res, err = s.db.ExecContext(ctx, `UPDATE instructions SET name=?,agent=?,content=?,revision=revision+1 WHERE id=? AND revision=?`, v.Name, v.Agent, v.Content, v.ID, v.Revision)
 	}
 	if err != nil {
@@ -63,6 +70,9 @@ func (s *Store) SaveInstruction(ctx context.Context, v instructions.Instruction)
 	return v, nil
 }
 func (s *Store) DeleteInstruction(ctx context.Context, id string) error {
+	if err := checkOwner(ctx, s.db, "instructions", id); err != nil {
+		return err
+	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM instructions WHERE id=?`, id)
 	if err != nil {
 		return fmt.Errorf("delete instruction: %w", err)
@@ -100,6 +110,11 @@ func validateInstruction(ctx context.Context, tx queryer, v *instructions.Instru
 	return instructions.ValidateSnapshot(v, current, err == nil)
 }
 func saveContainerInstruction(ctx context.Context, q queryer, id string, v instructions.ContainerInstruction) error {
+	if v.Snapshot != nil {
+		if err := requireReference(ctx, q, id, "instructions", v.Snapshot.ID); err != nil {
+			return err
+		}
+	}
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err

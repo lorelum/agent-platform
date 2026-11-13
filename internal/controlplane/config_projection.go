@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"regexp"
 
@@ -13,14 +14,20 @@ import (
 )
 
 // preparedConfig combines native preparation with platform-owned desired bytes.
-// A bound profile failure must not fall back to native defaults.
+// Missing accepted catalog bytes never fall back to mutable sources or defaults.
 func (c *Creator) preparedConfig(ctx context.Context, container environment.Container, agents map[string]environment.ResidentImage) (environment.ConfigProjection, error) {
 	_, hasCodex := agents[codex.Framework]
 	_, hasOMP := agents["omp"]
 	var prepared codex.Config
 	if hasCodex {
 		var err error
-		prepared, err = c.codex.PrepareCodex(ctx, container.Framework, container.CatalogProfileID)
+		if container.CatalogSnapshotJSON == "" {
+			return environment.ConfigProjection{}, fmt.Errorf("accepted catalog missing; explicit migration required: %w", apperr.ErrConflict)
+		}
+		err = json.Unmarshal([]byte(container.CatalogSnapshotJSON), &prepared)
+		if err == nil && (prepared.ConfigTOML == "" || prepared.ModelCatalogJSON == "") {
+			err = fmt.Errorf("accepted catalog incomplete: %w", apperr.ErrConflict)
+		}
 		if err != nil {
 			return environment.ConfigProjection{}, err
 		}

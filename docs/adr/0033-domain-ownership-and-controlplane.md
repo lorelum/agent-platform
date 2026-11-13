@@ -29,7 +29,7 @@
 | `assembly/connections` | GitHub 稳定账号/OAuth 与 Lark 稳定 appId 命名配置、共享引用/删除政策；Lark 受限原生操作的公开输入与 Secret 保存事实，不拥有用户 token |
 | `execution` | 临时任务环境准入、生命周期、Pod 签名协议与运行/收集/交付 |
 | `gateway` | 独立三协议服务、管理写与逐请求执行授权 |
-| `controlplane` | 创建输入的原子受理、显式整组更新和资源就绪后的首次装配协调；GitHub 创建时必选且固定，Lark 创建可选、运行中可显式注入 |
+| `controlplane` | 创建输入的原子受理、显式整组更新、首次装配及账号启停与 worker 的薄协调；GitHub 创建必选且固定，Lark 创建可选、运行中可显式注入 |
 
 规则归领域，controlplane 只组织用例；reconciler 调用同一入口，不另建装配控制器或通用 Apply/Manager。environment 消费准备后的配置，不解释模板、skills 或账号政策。
 
@@ -57,7 +57,11 @@ web 按 environment/assembly/execution/gateway/runtime-assets 组织实际业务
 
 管理 Bearer 是绑定初始化管理员稳定 ID 的独立运维凭据，逐请求检查绑定账号状态和角色，不能兑换 cookie；密码操作不隐式轮换 Bearer。账号变更后独立追加现有审计，使用实际操作者 ID 和目标账号，不记录密码/哈希；审计失败不回滚已完成的账号操作。
 
-现有未接入资源归属授权的业务接口仍管理员专属；普通用户只开放个人账号设置。账号功能不表示多用户可上线，[#385](https://github.com/lorelum/agent-platform/issues/385) 的资源授权、Paseo 隔离、旧共享凭据及禁用后原生访问处置仍须联合验收。初始化、迁移和恢复步骤归[运维手册](../operations/ops-runbook.md#本地账号初始化恢复与-bearer-迁移386)。
+资源归属接入 [#388](https://github.com/lorelum/agent-platform/issues/388)：worker 与配置/装配来源属于稳定平台用户 ID；查询先按 owner 过滤再分页，详情、日志、写入与原生操作同样授权，引用在受理事务校验同 owner。来源名称/身份在个人范围唯一；改名不迁移资源。未映射旧资源不可作为个人默认，不推断归管理员。
+
+管理员个人上下文仍只使用个人配置；显式 `X-AP-Context: management` 维护全部 worker，候选按目标 worker owner 取值，审计保留实际操作者。管理 Bearer 自身是显式维护上下文。网关管理、运行时供给写和执行环境准入仍管理员专属；个人配置只读当前协议生效模型绑定与模型列表，不枚举任意上游。
+
+禁用先提交账号禁用和会话撤销，再逐 worker 非阻塞尝试 release；持锁项报 busy，不阻塞其他项。受理 released 与实际 Scale(0) 分开报告。仅本次禁用将 running 原子迁为 released 时标记 `disabled_release`；失败/预先 released 不选入恢复，重复禁用不清空已选项。重新启用只提交这些 released 项的 wake，普通恢复到 running 后清标记；改密/重置不改变选择，部分失败保留给显式处置，不设批次/队列/新后台循环。初始化及联合迁移验收归[运维手册](../operations/ops-runbook.md#多用户资源迁移与独立直连密码388)；代码/fake 通过不代表旧共享原生凭据已切换。
 
 
 ## GitHub 连接与授权
@@ -77,7 +81,7 @@ CP 复用原生 GitHub CLI OAuth App，避免自建 App/刷新器；代价是接
 - 浏览器只接收固定 GitHub verification URI、用户验证码和筛选的公开进度，不接触 device_code/token 或原始进程输出。服务端读取 token 后以 `/user` 核对稳定数字 account ID 和实际 OAuth scopes；同账号更名可更新 login，其他数字账号拒绝。账号/scopes 检查不证明具体仓库可用。
 - 尝试仅保留在当前进程内存，授权等待最多 15 分钟；同配置互斥、同 ID/输入只回读不重放。取消/到期在 Secret 保存边界前再次检查，迟到结果不得写入；保存派发后取消仅回读，不宣称旧凭据未变。写结果无法确定保留 unconfirmed，不自动重写或补偿删除；本进程阻止同配置再次授权/删除，由维护者核对后显式处理。CP 重启后 404 不能证明未写入。
 - 凭据唯一持久真源为 `<config-id>-oauth` Secret 的 `token`，无 worker owner；DB 仅公开元数据、选择和引用。保存携带 resourceVersion，专用 OAuth 写禁止隐式 Retry-After 重放与重定向，避免未知提交被后续冲突掩盖。
-- 重新授权只更新同一共享 Secret，不重建 Pod、程序或会话。创建选择、显式维护切换/断开、删除引用守卫、purge、release/wake 与角色数据/身份继续使用既有生命周期。投影最终一致，平台删除/断开不等于立即抹除旧 Pod 凭据或 GitHub 撤销。
+- 每个平台用户只有一份 GitHub 配置；创建 worker 必选本人的配置且创建后固定，不提供切换/断开入口。重新授权只更新同一数字 GitHub 身份的同一 Secret，不重建 Pod、程序或会话。删除引用守卫、purge、release/wake 与角色数据/身份沿用既有生命周期；投影最终一致，平台删除不等于 GitHub 撤销。
 - 迁移保持连接 ID、数字账号、login 和 worker 引用，只允许 OAuth Secret 供给；平台专属旧 PAT Secret 启动清理失败即拒启，未重新授权者失败关闭，不把旧凭据复制或重标为 OAuth。原始 SQL 不改写；Down 只恢复引用名，不恢复凭据或撤销 OAuth，不能承诺授权无损回退。
 
 当前实现真源为 `internal/assembly/connections/`、`internal/adapters/github/`、`internal/adapters/kubernetes/github_secrets.go` 和 HTTP 契约。操作见 [运维手册](../operations/ops-runbook.md#github-网页授权与-worker-供给)。真实 tmpfs、GitHub OAuth、组织与仓库可用性需要各自现场证据，fixture 不替代验收。

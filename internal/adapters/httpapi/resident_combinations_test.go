@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 	"net/http"
@@ -32,6 +33,11 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 		t.Fatalf("partial candidate admitted: %d %s", rec.Code, rec.Body.String())
 	}
 	ctx := context.Background()
+	admin, err := s.accounts.Administrator(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = accounts.WithAccess(ctx, accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
 	accepted, _, err := fixtureStore(s).CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "resident", Name: "resident", Framework: "codex"}}, "create", "hash", 0)
 	if err != nil {
 		t.Fatal(err)

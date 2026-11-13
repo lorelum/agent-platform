@@ -58,9 +58,9 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 	if err := store.SetContainerStatus(ctx, container.ID, "running"); err != nil {
 		t.Fatal(err)
 	}
-	env := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents", WorkerSecretName: "happy-secrets"}, nil)
+	env := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, nil)
 	configApp := agentconfig.NewApplication(store, nil, env, nil, nil)
-	creator := controlplane.NewCreator(store, env, configApp, agentconfig.NewCodexService(store), 0)
+	creator := controlplane.NewCreator(store, env, configApp, 0)
 	reconciler := environment.NewReconciler(env, nil)
 	if err := reconciler.ReconcileOnce(ctx); err != nil {
 		t.Fatal(err)

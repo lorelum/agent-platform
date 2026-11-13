@@ -34,6 +34,7 @@ type fakeOperator struct {
 	reconcileErr       error
 	managed            []environment.ObjectRefs
 	marked             []environment.ObjectRefs
+	scaleErr           error
 	scaleCalls         int
 	lastScaleTo        int32
 	lastScaleRefs      environment.ObjectRefs
@@ -100,8 +101,9 @@ func (f *fakeOperator) Scale(_ context.Context, refs environment.ObjectRefs, to 
 	f.scaleCalls++
 	f.lastScaleTo = to
 	f.lastScaleRefs = refs
+	err := f.scaleErr
 	f.mu.Unlock()
-	return nil
+	return err
 }
 func (f *fakeOperator) Restart(_ context.Context, refs environment.ObjectRefs) error {
 	f.mu.Lock()
@@ -225,7 +227,7 @@ func seedLifecycleImage(t *testing.T, store *storage.Store, framework, repositor
 }
 
 func lifecycleConfig() *config.Config {
-	return &config.Config{K8sNamespace: "agents", WorkerSecretName: "happy-secrets", MaxContainers: 10}
+	return &config.Config{K8sNamespace: "agents", MaxContainers: 10}
 }
 
 func waitForStatus(t *testing.T, store *storage.Store, id, want string) environment.Container {

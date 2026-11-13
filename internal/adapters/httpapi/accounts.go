@@ -84,7 +84,11 @@ func (s *Server) handleEnableUser(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, 400, "INVALID_ARGUMENT", "enabled is required")
 		return
 	}
-	u, err := s.accounts.SetEnabled(r.Context(), currentAccount(r).ID, r.PathValue("userID"), *req.Enabled)
+	if s.creator == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "account worker operations unavailable")
+		return
+	}
+	u, err := s.creator.SetUserEnabled(r.Context(), s.accounts, currentAccount(r).ID, r.PathValue("userID"), *req.Enabled)
 	if err != nil {
 		writeAccountError(w, err)
 		return

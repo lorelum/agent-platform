@@ -31,6 +31,11 @@ type httpTestCreator struct {
 func seedHTTPAdmission(t *testing.T, server *Server) k8stest.GitHubFixture {
 	t.Helper()
 	ctx := context.Background()
+	admin, err := server.accounts.Administrator(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = accounts.WithAccess(ctx, accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
 	store := fixtureStore(server)
 	id := "github-000000000001"
 	if err := store.CreateGitHubConfig(ctx, connections.GitHubConfig{ID: id, Name: "creation", AccountID: 123, Login: "fixture", SecretName: id + "-oauth"}); err != nil {
@@ -66,7 +71,7 @@ func newHTTPTestCreator(store *sqlite.Store, operator environment.WorkerOperator
 		max = cfg.MaxContainers
 	}
 	app := agentconfig.NewApplication(store, nil, lifecycle, nil, nil)
-	return &httpTestCreator{Creator: controlplane.NewCreator(store, lifecycle, app, agentconfig.NewCodexService(store), max), lifecycle: lifecycle, configApp: app}
+	return &httpTestCreator{Creator: controlplane.NewCreator(store, lifecycle, app, max), lifecycle: lifecycle, configApp: app}
 }
 func fixtureStore(server *Server) *sqlite.Store { return server.containers.(*sqlite.Store) }
 func setHTTPTestCreator(server *Server, creator *httpTestCreator) {
@@ -107,9 +112,9 @@ func newServer(cfg *config.Config, store *sqlite.Store, logger *slog.Logger, gat
 		panic(err)
 	}
 	server.SetAccounts(accountService)
-	server.lifecycle = environment.NewService(store, nil, nil, nil, cfg, logger)
-	if creator != nil {
-		setHTTPTestCreator(server, creator)
+	if creator == nil {
+		creator = newHTTPTestCreator(store, nil, nil, nil, cfg, logger)
 	}
+	setHTTPTestCreator(server, creator)
 	return server
 }

@@ -5,7 +5,7 @@ info:
   description: >
     AgentPlatform 控制面 HTTP API。contracts/http/control-plane.yaml 是唯一契约源。
     本地账号 cookie 会话用于浏览器，绑定唯一管理员稳定身份的独立 Bearer 用于运维。
-    未接入资源归属授权的现有业务接口仍仅管理员可用；账号上线不代表多用户隔离完成。
+    私人资源按稳定平台用户 ID 授权。浏览器默认个人上下文，管理员维护须显式携带 X-AP-Context: management；管理 Bearer 绑定管理员并使用管理上下文。维护候选读取通过 workerId 选择目标 worker 所有者，不能注入操作者私人配置。容器管理列表可按 ownerId 过滤；普通用户不能扩大查询范围。网关管理、运行资产写入与任务环境准入仍仅管理员可用。
 servers:
   - url: /
 tags:
@@ -22,6 +22,48 @@ security:
   - bearerAuth: []
   - cookieAuth: []
 paths:
+  /v1/model-bindings:
+    get:
+      operationId: getProvidedBindings
+      description: Only active platform-provided binding identifiers; no preset catalog, upstream URLs or credential fingerprints.
+      parameters:
+        - { in: query, name: protocol, schema: { type: string, enum: [responses, chat, messages], default: responses } }
+      responses:
+        '200':
+          description: Current provided bindings.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProvidedBindings' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/provided-models:
+    get:
+      operationId: getProvidedModels
+      description: Read model IDs from the current protocol slot only. An alias, if supplied, must be its current active binding.
+      parameters:
+        - { in: query, name: protocol, schema: { type: string, enum: [responses, chat, messages], default: responses } }
+        - { in: query, name: alias, schema: { type: string } }
+      responses:
+        '200':
+          description: Provided model identifiers.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpstreamModelList' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/containers/{containerID}/connection:
+    parameters:
+      - { in: path, name: containerID, required: true, schema: { type: string } }
+    get:
+      operationId: getContainerConnection
+      description: Owner or explicit administrator maintenance only. Secret-backed password; never regenerated on read. Response is no-store and must not enter shared client caches.
+      responses:
+        '200':
+          description: Controlled direct connection information.
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ContainerConnection' }
+        default: { $ref: '#/components/responses/Internal' }
   /v1/lark-configs:
     get:
       operationId: listLarkConfigs
@@ -1265,11 +1307,11 @@ paths:
               $ref: '#/components/schemas/SetUserEnabledRequest'
       responses:
         '200':
-          description: 操作成功；不包含密码或哈希
+          description: 账号状态先独立提交；逐实例区分受理、忙碌和失败。受理不证明 Pod 已停止或恢复。
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Account'
+                $ref: '#/components/schemas/UserEnabledResult'
         '400':
           $ref: '#/components/responses/InvalidArgument'
         '401':
@@ -3230,6 +3272,44 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
   schemas:
+    ProvidedBindings:
+      type: object
+      required: [groups, activeAlias]
+      properties:
+        activeAlias: { type: [string, 'null'] }
+        groups:
+          type: array
+          items:
+            type: object
+            required: [alias]
+            properties:
+              alias: { type: string }
+    ContainerConnection:
+      type: object
+      required: [url, password]
+      properties:
+        url: { type: string }
+        password: { type: string }
+    UserEnabledResult:
+      type: object
+      required: [user, workers]
+      properties:
+        user: { $ref: '#/components/schemas/Account' }
+        error: { type: string }
+        workers:
+          type: array
+          items: { $ref: '#/components/schemas/WorkerAccountEffect' }
+    WorkerAccountEffect:
+      type: object
+      required: [id, outcome, accepted, restorePending]
+      properties:
+        id: { type: string }
+        outcome: { type: string, enum: [unchanged, accepted, busy, failed, manual] }
+        status: { type: string }
+        accepted: { type: boolean, description: Lifecycle transition was accepted even if subsequent scale failed; not proof the worker stopped. }
+        scale: { type: string, enum: [not-requested, requested, failed] }
+        restorePending: { type: boolean }
+        error: { type: string }
     Account:
       type: object
       additionalProperties: false
@@ -4086,8 +4166,10 @@ components:
           additionalProperties: true
     ContainerSummary:
       type: object
-      required: [id, name, framework, status]
+      required: [id, name, framework, status, ownerUserId, restorePending]
       properties:
+        ownerUserId: { type: string }
+        restorePending: { type: boolean, description: Outstanding disable release attribution; not proof of completed wake. }
         id:
           type: string
         name:

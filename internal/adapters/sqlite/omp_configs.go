@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/lorelum/agent-platform/internal/accounts"
 	apperr "github.com/lorelum/agent-platform/internal/apperr"
 	agentconfig "github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 )
@@ -25,8 +26,8 @@ func (s *Store) CreateOMPConfig(ctx context.Context, profile *agentconfig.OMPCon
 		return fmt.Errorf("begin omp config create: %w", err)
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO omp_configs(id,name,config_yaml,models_yaml,version) VALUES(?,?,?,?,?)`,
-		profile.ID, profile.Name, profile.ConfigYAML, profile.ModelsYAML, profile.Version)
+	_, err = tx.ExecContext(ctx, `INSERT INTO omp_configs(id,name,config_yaml,models_yaml,version,owner_user_id) VALUES(?,?,?,?,?,?)`,
+		profile.ID, profile.Name, profile.ConfigYAML, profile.ModelsYAML, profile.Version, nullableString(accounts.OwnerID(ctx)))
 	if err != nil {
 		return mapStorageError("create omp config", err)
 	}
@@ -45,6 +46,9 @@ func (s *Store) CreateOMPConfig(ctx context.Context, profile *agentconfig.OMPCon
 // version change is the save boundary: already applied instance snapshots never
 // observe it.
 func (s *Store) UpdateOMPConfig(ctx context.Context, profile *agentconfig.OMPConfig) error {
+	if err := checkOwner(ctx, s.db, "omp_configs", profile.ID); err != nil {
+		return err
+	}
 	if err := agentconfig.ValidateOMPConfig(profile); err != nil {
 		return err
 	}
@@ -78,6 +82,9 @@ func (s *Store) UpdateOMPConfig(ctx context.Context, profile *agentconfig.OMPCon
 // (including released instances) conflict; shared profiles are never removed by
 // container purge.
 func (s *Store) DeleteOMPConfig(ctx context.Context, id string) error {
+	if err := checkOwner(ctx, s.db, "omp_configs", id); err != nil {
+		return err
+	}
 	if err := agentconfig.ValidateOMPConfigID(id); err != nil {
 		return err
 	}
@@ -102,6 +109,9 @@ func (s *Store) GetOMPConfig(ctx context.Context, id string) (agentconfig.OMPCon
 
 // Hydrate inside the write transaction: no readback failure may follow a commit.
 func getOMPConfig(ctx context.Context, q queryer, id string) (agentconfig.OMPConfig, error) {
+	if err := checkOwner(ctx, q, "omp_configs", id); err != nil {
+		return agentconfig.OMPConfig{}, err
+	}
 	var profile agentconfig.OMPConfig
 	err := q.QueryRowContext(ctx, `SELECT id,name,config_yaml,models_yaml,version,created_at,updated_at FROM omp_configs WHERE id=?`, id).
 		Scan(&profile.ID, &profile.Name, &profile.ConfigYAML, &profile.ModelsYAML, &profile.Version, &profile.CreatedAt, &profile.UpdatedAt)
@@ -115,7 +125,7 @@ func getOMPConfig(ctx context.Context, q queryer, id string) (agentconfig.OMPCon
 }
 
 func (s *Store) ListOMPConfigs(ctx context.Context) ([]agentconfig.OMPConfig, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,config_yaml,models_yaml,version,created_at,updated_at FROM omp_configs ORDER BY name,id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,config_yaml,models_yaml,version,created_at,updated_at FROM omp_configs WHERE (?='' OR owner_user_id=?) ORDER BY name,id`, accounts.OwnerID(ctx), accounts.OwnerID(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("list omp configs: %w", err)
 	}
@@ -180,6 +190,9 @@ func (s *Store) SetAppliedOMPConfig(ctx context.Context, containerID string, inp
 	if err := agentconfig.ValidateAppliedOMP(input); err != nil {
 		return err
 	}
+	if err := requireReference(ctx, s.db, containerID, "omp_configs", input.ConfigID); err != nil {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx, appliedOMPUpsert, containerID, input.ConfigID, input.Version, input.ConfigYAML, input.ModelsYAML, input.ConfigSHA256, input.ModelsSHA256)
 	if err != nil {
 		return mapStorageError("set applied omp config", err)
@@ -199,6 +212,9 @@ func pinAppliedOMP(ctx context.Context, tx *sql.Tx, containerID string, input *a
 		return nil
 	}
 	if err := agentconfig.ValidateAppliedOMP(input); err != nil {
+		return err
+	}
+	if err := requireReference(ctx, tx, containerID, "omp_configs", input.ConfigID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, appliedOMPUpsert, containerID, input.ConfigID, input.Version, input.ConfigYAML, input.ModelsYAML, input.ConfigSHA256, input.ModelsSHA256); err != nil {

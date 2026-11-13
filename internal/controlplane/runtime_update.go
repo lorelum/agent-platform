@@ -68,6 +68,6 @@ func (c *Creator) acceptResidentTarget(ctx context.Context, id, key string, revi
 		err = errors.Join(err, restore())
 		return environment.Container{}, replay, err
 	}
-	c.environment.Audit("container.runtime-update.accepted", "container:"+id, map[string]any{"maintenance": maintenance, "replay": replay, "revision": accepted.DesiredRevision, "ompConfigId": ompConfigID})
+	c.environment.AuditFor(ctx, "container.runtime-update.accepted", "container:"+id, map[string]any{"maintenance": maintenance, "replay": replay, "revision": accepted.DesiredRevision, "ompConfigId": ompConfigID})
 	return accepted, replay, nil
 }

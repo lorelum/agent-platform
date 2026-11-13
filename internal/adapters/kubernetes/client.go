@@ -110,6 +110,9 @@ func (c *Client) Provision(ctx context.Context, spec environment.WorkerSpec) (en
 	if err := c.readOMPModels(ctx, spec); err != nil {
 		return refs, err
 	}
+	if err := c.provisionPaseoPassword(ctx, spec, bundle); err != nil {
+		return refs, err
+	}
 	if err := c.provisionPaseoIdentity(ctx, spec, bundle); err != nil {
 		return refs, err
 	}
@@ -298,6 +301,12 @@ func (c *Client) Adopt(ctx context.Context, spec environment.WorkerSpec) (enviro
 	if err := validatePaseoIdentityMount(dep, spec.ContainerID); err != nil {
 		return refs, err
 	}
+	if err := validatePaseoPasswordRef(dep, spec.ContainerID); err != nil {
+		return refs, err
+	}
+	if _, err := c.ReadPaseoPassword(ctx, spec.ContainerID); err != nil {
+		return refs, err
+	}
 	if err := c.readPaseoIdentity(ctx, spec); err != nil {
 		return refs, err
 	}
@@ -338,6 +347,12 @@ func (c *Client) Restart(ctx context.Context, ref environment.ObjectRefs) error 
 		id = ref.Deployment
 	}
 	if err := validatePaseoIdentityMount(dep, id); err != nil {
+		return err
+	}
+	if err := validatePaseoPasswordRef(dep, id); err != nil {
+		return err
+	}
+	if _, err := c.ReadPaseoPassword(ctx, id); err != nil {
 		return err
 	}
 	spec := environment.WorkerSpec{ContainerID: id, Framework: dep.Labels[LabelFramework], ExistingRefs: &ref}
@@ -381,6 +396,9 @@ func (c *Client) DeleteWithPVCs(ctx context.Context, ref environment.ObjectRefs)
 	if containerID == "" {
 		containerID = ref.Deployment
 	}
+	passwordRef := ref
+	passwordRef.Secret = passwordSecretName(containerID)
+	targets = append(targets, c.secretTarget(ctx, passwordRef))
 	ompRef := ref
 	ompRef.Secret = OMPModelsSecretName(containerID)
 	targets = append(targets, c.secretTarget(ctx, ompRef))
@@ -476,6 +494,9 @@ func (c *Client) deleteTargets(ctx context.Context, ref environment.ObjectRefs, 
 		}
 		if t.what == "secret" && (t.name == OMPModelsSecretName(want[LabelContainerID]) || t.name == want[LabelContainerID]+"-mcp" || t.name == want[LabelContainerID]+"-lark") {
 			expected = ompInstanceSecretLabels(want[LabelContainerID])
+		}
+		if t.what == "secret" && t.name == passwordSecretName(want[LabelContainerID]) {
+			expected = map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: want[LabelContainerID]}
 		}
 		if err := verifyOwnership(t.what, t.name, obj.GetLabels(), expected); err != nil {
 			return err

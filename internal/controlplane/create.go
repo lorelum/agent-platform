@@ -31,7 +31,6 @@ type Creator struct {
 	instructions         *instructions.Application
 	mcp                  *mcp.Service
 	agentconfig          *agentconfig.Application
-	codex                *agentconfig.CodexService
 	responsesUpstream    func(context.Context) (string, error)
 	paseoExposureEnabled bool
 	paseoDomainSuffix    string
@@ -40,6 +39,7 @@ type Creator struct {
 }
 
 type CreationStore interface {
+	ListContainers(context.Context) ([]environment.Container, error)
 	AcceptanceStore
 	GetContainer(context.Context, string) (environment.Container, error)
 	GetContainerByIdempotencyKey(context.Context, string) (environment.Container, error)
@@ -49,11 +49,11 @@ type CreationStore interface {
 	GetGitHubConfig(context.Context, string) (connections.GitHubConfig, error)
 }
 
-func NewCreator(store CreationStore, env *environment.Service, config *agentconfig.Application, codex *agentconfig.CodexService, maxContainers int) *Creator {
+func NewCreator(store CreationStore, env *environment.Service, config *agentconfig.Application, maxContainers int) *Creator {
 	if maxContainers <= 0 {
 		maxContainers = 10
 	}
-	c := &Creator{store: store, environment: env, maxContainers: maxContainers, agentconfig: config, codex: codex}
+	c := &Creator{store: store, environment: env, maxContainers: maxContainers, agentconfig: config}
 	env.SetProjectionProvider(c)
 	env.SetPostReady(c.PostReady)
 	return c
@@ -322,7 +322,7 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 	if replay {
 		return created, true, nil
 	}
-	c.environment.Audit("container.create.accepted", "container:"+created.ID, map[string]any{"request_hash": req.RequestHash, "agents": agents})
+	c.environment.AuditFor(ctx, "container.create.accepted", "container:"+created.ID, map[string]any{"request_hash": req.RequestHash, "agents": agents})
 	c.environment.StartProvision(created)
 	return created, false, nil
 }

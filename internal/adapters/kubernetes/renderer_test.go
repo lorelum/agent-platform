@@ -32,7 +32,7 @@ func testSpec() environment.WorkerSpec {
 			DesiredConfigJSON: `{"revision":1}`,
 		},
 		SecretRefs: []environment.SecretRef{
-			{EnvVar: "PASEO_PASSWORD", SecretName: "happy-secrets", Key: "paseo-password"},
+			{EnvVar: "PASEO_PASSWORD", SecretName: "ctr-golden-paseo-password", Key: "password"},
 		},
 	}
 }
@@ -208,7 +208,7 @@ func TestRenderSecretRefs(t *testing.T) {
 		t.Errorf("env[0] 不符（IPC_TOKEN_FILE 路径）: %+v", env[0])
 	}
 	for i, want := range []struct{ envVar, name, key string }{
-		{"PASEO_PASSWORD", "happy-secrets", "paseo-password"},
+		{"PASEO_PASSWORD", "ctr-golden-paseo-password", "password"},
 	} {
 		e := env[i+1]
 		if e.Name != want.envVar || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil ||
