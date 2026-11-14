@@ -1,15 +1,8 @@
 /** Worker IPC diagnostics and native configuration operations; interaction belongs to Paseo. */
 
 import { readFileSync } from 'node:fs';
-import { registerCodexOperations } from './agents/codex/index.js';
-import { registerOmpOperations } from './agents/omp/index.js';
 import { registerStatusHandlers } from './handlers/status.js';
 import { IpcServer } from './ipc/index.js';
-import { registerSkillsOperations } from './skills/index.js';
-import { registerInstructionsOperations } from './instructions/index.js';
-import { registerMCPOperations } from './mcp/index.js';
-import { registerPluginOperations } from './plugins/index.js';
-import { registerLarkOperations } from './lark/index.js';
 
 const VERSION = '0.1.0';
 const DEFAULT_TCP_PORT = 4600;
@@ -69,6 +62,14 @@ server.tokenProvider = () => {
     return null; // 读失败 = 拒绝（fail-closed，不降级）
   }
 };
+// Native operations are TCP-only; stdio diagnostics do not need their dependency graph.
+const { registerCodexOperations } = await import('./agents/codex/index.js');
+const { registerOmpOperations } = await import('./agents/omp/index.js');
+const { registerSkillsOperations } = await import('./skills/index.js');
+const { registerInstructionsOperations } = await import('./instructions/index.js');
+const { registerMCPOperations } = await import('./mcp/index.js');
+const { registerPluginOperations } = await import('./plugins/index.js');
+const { registerLarkOperations } = await import('./lark/index.js');
 registerCodexOperations(server);
 registerOmpOperations(server);
 registerSkillsOperations(server);

@@ -99,6 +99,7 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
   OMP 分页场景创建 201 条真实非目标会话，每批最多启动 4 个原生进程，检查后终止填充进程；验证跨页刷新与进程隔离，OMP 脚本总期限为 240 秒。
 - 原生身份镜像验证：设置 `PASEO_IDENTITY_TEST_IMAGE=<base-image>`、`PASEO_IDENTITY_TEST_ASSETS_IMAGE=<codex-assets-image>` 后运行 `go test -v ./internal/native/paseo -run '^TestIdentityImage$' -count=1`；覆盖新身份、旧身份导入、只读挂载与重启/替换后的身份保留。未设置镜像时，普通 Go 测试会跳过此项。
 - Go↔TS 子进程集成：先完成上述 TS 构建，再运行 Go 测试；CI 按此顺序只跑一次 Go/race。CI 缺 Node 或 dist 直接失败，本地缺构建时明确 skip，不代表集成通过。
+  stdio 仅加载诊断依赖；TCP 在监听前加载并注册全部原生操作。Go 按连接代数记住已收到的 `runtime.ready`，支持事件先到和并发等待；连接替换/断开清除就绪状态，不放宽握手或重启超时。
 - 前端契约生成：`cd web && npm ci && npm run gen:api`
 - 契约源：`contracts/http/control-plane.yaml`（CP HTTP，生成 web 类型）；`contracts/http/gateway.yaml`（独立网关）；`contracts/ipc/worker-ops.schema.json`（运维 IPC）。执行 Pod 签名协议仍归 `internal/execution/protocol`。
 
@@ -106,15 +107,19 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 
 规则、事务和状态机在所属领域保留强覆盖；HTTP/IPC 层保留鉴权、协议、错误映射及真实进程边界，不逐层重复底层业务矩阵。`agent/status` 由生产 runtime 入口测试覆盖，完整帧与增量帧超限均在认证后验证。
 
+常规 HTTP server、SQLite 业务、编排与执行 service 夹具在测试进程内用生产迁移生成一次模板；HTTP 模板还包含固定管理员初始化。关闭 SQLite、完成 WAL checkpoint 后读取模板字节，每例写入自己的临时数据库并用生产 `sqlite.Open` 打开，不共享可写连接。迁移、空库、数据库重开及原生镜像链路仍使用真实建库/恢复路径；不跳过 race、鉴权或密码校验。未知/禁用账号使用的不可变伪校验 hash 只在进程内生成一次，账号服务仍绑定各自存储；实际密码比较保持相同 bcrypt 强度。
+
 主题、像素、列表展示、开发路径默认值及同值更新的 `updated_at` 不设永久自动哨兵。编辑草稿、并发冲突、凭据隔离、迁移数据保留、资源归属和恢复保护仍保留；镜像与 native smoke 验证实际制品和原生进程，不由单元测试替代。
 
 ## CI
 
-PR 转为 Ready 后执行完整 CI；草稿和纯文档跳过。`verify` 共用 checkout/Node，执行 Go/race、TS、按输入过滤的 Pi wrapper、契约漂移和 web 构建，再按镜像输入决定构建范围；tag 保持仅 Go/TS 验证与发布验收。
+PR 转为 Ready 后执行完整 CI；草稿和纯文档跳过。`verify` 共用 checkout/Node，执行 Go/race、TS、按输入过滤的 Pi wrapper、契约漂移和 web 构建，再按镜像输入决定构建范围；tag 保持仅 Go/TS 验证与发布验收。Web 与 Go/TS 分支并行，Go build/vet/边界检查和 TS 安装/测试也并行；两路准备均成功、TS dist 已生成后才启动 Go race，任一路失败都不进入 race。
 
-自托管 runner 复用 Go 本地缓存与固定 BuildKit state，回收目标见 [BuildKit 配置](.github/buildkitd.toml)（GC 目标不是硬磁盘配额）；切回托管 runner 仍使用远端缓存。首次或缓存清空后仍会冷构建。
+自托管 runner 复用 Go 本地缓存与固定 BuildKit state，回收目标见 [BuildKit 配置](.github/buildkitd.toml)（GC 目标不是硬磁盘配额）。CP/网关镜像使用 BuildKit cache mount 保留 Go 编译缓存，Go 测试源码不进入镜像上下文；测试仍从 checkout 执行。切回托管 runner 仍使用远端层缓存，但 cache mount 依赖 builder 本地 state；首次或缓存清空后仍会冷构建。
 
 PR 未变化的常驻镜像仅复用该 PR base SHA 的成功 main CI 产物，并按解析出的 digest 拉取；基线无法验证或缺少 digest 时从当前源码构建，拉取失败不放行。任一常驻输入变化仍跑完整三镜像原生组合及身份验证；main/tag 完整冒烟不跳过，也不延长原生期限。
+
+常驻原生 smoke 的 Plugins、Lark/GitHub、worker/recovery 三路并行，写入各自 role volumes 或共享卷内不同目录；各路内部的安装/恢复顺序不变。全部结束后才清理，任一路失败都不放行；不减少会话、分页、凭据或恢复场景。
 
 ## 部署
 

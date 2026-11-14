@@ -200,18 +200,36 @@ jobs:
 
           verify_go() (
             set -euo pipefail
-            echo '>> Go/TS: build, vet, boundaries, runtime tests and race'
-            go build ./...
-            go vet ./...
-            bash scripts/check-k8s-imports.sh
-            bash scripts/check-image-inputs.sh
+            echo '>> Go/TS: prepare Go and runtime concurrently, then run race tests'
+            (
+              set -euo pipefail
+              started=$SECONDS
+              go build ./...
+              go vet ./...
+              bash scripts/check-k8s-imports.sh
+              bash scripts/check-image-inputs.sh
+              echo ">> Go preparation completed in $((SECONDS - started))s"
+            ) &
+            prep_pids=("$!")
             # npm test builds the dist consumed by Go's real subprocess tests.
             (
+              set -euo pipefail
+              started=$SECONDS
               cd workers/ops-runtime
               npm ci
               npm test
-            )
-            go test -race ./...
+              echo ">> TS preparation completed in $((SECONDS - started))s"
+            ) &
+            prep_pids+=("$!")
+            prep_status=0
+            for pid in "${prep_pids[@]}"; do
+              wait "$pid" || prep_status=1
+            done
+            if [[ "$prep_status" != 0 ]]; then
+              exit "$prep_status"
+            fi
+            echo '>> Go race: all preparation checks passed'
+            time go test -race ./...
           )
 
           pids=()

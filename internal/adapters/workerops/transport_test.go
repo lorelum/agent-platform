@@ -242,7 +242,7 @@ func TestReadLoopFrameTooLargeError(t *testing.T) {
 		_, _ = w.Write(append(big, '\n'))
 		_ = w.Close()
 	}()
-	if err := e.readLoop(r); !errors.Is(err, ErrFrameTooLarge) {
+	if err := e.readLoop(r, 0); !errors.Is(err, ErrFrameTooLarge) {
 		t.Errorf("期望 ErrFrameTooLarge（显式协议错误，非静默 EOF），得到 %v", err)
 	}
 }
@@ -283,7 +283,7 @@ func TestDetachFailsPending(t *testing.T) {
 	go func() { _, _ = io.Copy(io.Discard, drainR) }()
 	g := e.attach(drainW)
 	silentR, _ := io.Pipe()
-	go func() { _ = e.readLoop(silentR) }()
+	go func() { _ = e.readLoop(silentR, g) }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -329,9 +329,9 @@ func TestDetachGenerationGuard(t *testing.T) {
 	e3 := newFrameEngine(testLogger())
 	drainR, drainW := io.Pipe()
 	go func() { _, _ = io.Copy(io.Discard, drainR) }()
-	e3.attach(drainW)
+	g3 := e3.attach(drainW)
 	silentR, _ := io.Pipe()
-	go func() { _ = e3.readLoop(silentR) }()
+	go func() { _ = e3.readLoop(silentR, g3) }()
 	errCh := make(chan error, 1)
 	go func() {
 		_, err := e3.Call(context.Background(), "ping", nil) // 无人响应 → 在途

@@ -13,14 +13,42 @@ import (
 	environment "github.com/lorelum/agent-platform/internal/environment"
 	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
 	secretpolicy "github.com/lorelum/agent-platform/internal/secretpolicy"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
+
+// Cache only closed schema bytes; each test keeps its own writable database.
+var sqliteFixtureSchema = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "agent-platform-sqlite-fixture-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "test.db")
+	store, err := Open(context.Background(), path)
+	if err != nil {
+		return nil, err
+	}
+	// Closing the final connection checkpoints WAL before reading the main file.
+	if err := store.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
 
 func openTestStore(t *testing.T) *Store {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "test.db")
+	schema, err := sqliteFixtureSchema()
+	if err != nil {
+		t.Fatalf("prepare test DB schema: %v", err)
+	}
+	if err := os.WriteFile(dbPath, schema, 0600); err != nil {
+		t.Fatalf("write test DB schema: %v", err)
+	}
 	s, err := Open(context.Background(), dbPath)
 	if err != nil {
 		t.Fatalf("Open test DB: %v", err)
@@ -81,7 +109,11 @@ func prepareLegacyDB(t *testing.T, path string) *sql.DB {
 }
 
 func TestOpenAndMigrate(t *testing.T) {
-	s := openTestStore(t)
+	s, err := Open(context.Background(), filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open fresh test DB: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
 	for _, table := range []string{"containers", "catalog_profiles", "audit_logs", "skills"} {
 		var count int
 		if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&count); err != nil {

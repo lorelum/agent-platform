@@ -83,6 +83,8 @@ type frameEngine struct {
 	pending  map[int]chan rpcResponse
 	handlers map[string]EventHandler
 	writer   io.Writer
+	ready    bool
+	readyCh  chan struct{}
 
 	writeMu sync.Mutex // 帧写入串行化（并发 Call 的整行原子性不靠运气）
 }
@@ -115,6 +117,7 @@ func (e *frameEngine) attach(w io.Writer) int {
 	}
 	e.gen++
 	e.writer = w
+	e.ready = false
 	return e.gen
 }
 
@@ -127,6 +130,7 @@ func (e *frameEngine) detach(gen int, cause error) {
 		return
 	}
 	e.writer = nil
+	e.ready = false
 	for id, ch := range e.pending {
 		ch <- rpcResponse{err: fmt.Errorf("%w: %v", ErrConnectionLost, cause)}
 		close(ch)
@@ -157,7 +161,7 @@ func (e *frameEngine) pendingCount() int {
 
 // readLoop 读连接 NDJSON：响应（有 id）送 pending，事件（无 id 有 method）送
 // handler。返回错误 = 异常断开（含帧超限）；nil = 对端正常关闭（EOF）。
-func (e *frameEngine) readLoop(r io.Reader) error {
+func (e *frameEngine) readLoop(r io.Reader, gen int) error {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), MaxFrameBytes)
 	for scanner.Scan() {
@@ -193,6 +197,13 @@ func (e *frameEngine) readLoop(r io.Reader) error {
 		}
 		if raw.Method != nil {
 			e.mu.Lock()
+			if *raw.Method == "runtime.ready" && gen == e.gen && e.writer != nil {
+				e.ready = true
+				if e.readyCh != nil {
+					close(e.readyCh)
+					e.readyCh = nil
+				}
+			}
 			h, ok := e.handlers[*raw.Method]
 			e.mu.Unlock()
 			if ok {
@@ -289,15 +300,22 @@ func (e *frameEngine) Hello(ctx context.Context, token string) (HelloResult, err
 
 // WaitReady 等待 runtime.ready 事件（stdio 启动语义；TCP 模式不依赖、不发）。
 func (e *frameEngine) WaitReady(ctx context.Context) error {
-	ready := make(chan struct{})
-	var once sync.Once
-	e.On("runtime.ready", func(evt Event) {
-		once.Do(func() { close(ready) })
-	})
-	select {
-	case <-ready:
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("等待 runtime.ready 超时: %w", ctx.Err())
+	for {
+		e.mu.Lock()
+		if e.ready {
+			e.mu.Unlock()
+			return nil
+		}
+		if e.readyCh == nil {
+			e.readyCh = make(chan struct{})
+		}
+		ready := e.readyCh
+		e.mu.Unlock()
+		select {
+		case <-ready:
+			// A replacement may have reset readiness before this waiter resumed.
+		case <-ctx.Done():
+			return fmt.Errorf("等待 runtime.ready 超时: %w", ctx.Err())
+		}
 	}
 }

@@ -79,6 +79,9 @@ func TestRevocationRejectsLateCredentials(t *testing.T) {
 				t.Fatal(loginErr)
 			}
 			if operation == "disable" {
+				if _, _, err := service.Authenticate(ctx, operation, old); !errors.Is(err, accounts.ErrUnauthorized) {
+					t.Fatalf("disabled account accepted its valid password: %v", err)
+				}
 				if _, err = service.SetEnabled(ctx, admin.ID, user.ID, true); err != nil {
 					t.Fatal(err)
 				}

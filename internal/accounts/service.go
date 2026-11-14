@@ -9,6 +9,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/audit"
 	"golang.org/x/crypto/bcrypt"
+	"sync"
 )
 
 var ErrUnauthorized = errors.New("unauthorized")
@@ -29,12 +30,17 @@ type Service struct {
 	dummyHash string
 }
 
-func New(store Store) (*Service, error) {
+// The unknown-account verifier is immutable and independent of any store.
+var dummyPasswordHash = sync.OnceValues(func() (string, error) {
 	var secret [32]byte
 	if _, err := rand.Read(secret[:]); err != nil {
-		return nil, fmt.Errorf("prepare password verifier: %w", err)
+		return "", fmt.Errorf("prepare password verifier: %w", err)
 	}
-	hash, err := hashPassword(hex.EncodeToString(secret[:]))
+	return hashPassword(hex.EncodeToString(secret[:]))
+})
+
+func New(store Store) (*Service, error) {
+	hash, err := dummyPasswordHash()
 	if err != nil {
 		return nil, err
 	}

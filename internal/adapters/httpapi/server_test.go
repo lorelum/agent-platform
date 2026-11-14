@@ -20,6 +20,7 @@ import (
 	_ "modernc.org/sqlite"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -57,6 +58,55 @@ func openHTTPFixtureStore(ctx context.Context, path string) (*sqlite.Store, erro
 	}
 	return store, nil
 }
+
+// Cache only closed database bytes; every server gets its own writable copy.
+var httpFixtureDatabase = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "agent-platform-http-fixture-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "test.db")
+	ctx := context.Background()
+	store, err := openHTTPFixtureStore(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	defer store.Close()
+	service, err := accounts.New(store)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := service.Initialize(ctx, "operator", fixturePassword); err != nil {
+		return nil, err
+	}
+	// Closing the final connection checkpoints WAL before reading the main file.
+	if err := store.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
+func openHTTPFixtureCopy(ctx context.Context, path string) (*sqlite.Store, error) {
+	data, err := httpFixtureDatabase()
+	if err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, err
+	}
+	_, writeErr := file.Write(data)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return nil, writeErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	return sqlite.Open(ctx, path)
+}
+
 func newTestServer(t *testing.T, apiToken string) *Server {
 	t.Helper()
 	cfg := &config.Config{
@@ -65,13 +115,35 @@ func newTestServer(t *testing.T, apiToken string) *Server {
 		LogLevel:   "info",
 		APIToken:   apiToken,
 	}
-	store, err := openHTTPFixtureStore(context.Background(), cfg.DBPath)
+	store, err := openHTTPFixtureCopy(context.Background(), cfg.DBPath)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return newServer(cfg, store, logger, nil, nil)
+}
+
+func TestHTTPFixturesIsolateWrites(t *testing.T) {
+	// Reusing the same unique resource in separate tests must not conflict,
+	// including after the first test's database has been closed and removed.
+	for _, name := range []string{"first", "after cleanup"} {
+		t.Run(name, func(t *testing.T) {
+			server := newTestServer(t, "test-token")
+			before := doReq(t, server.Handler(), http.MethodGet, "/v1/framework-images/pi", "test-token")
+			if before.Code != http.StatusNotFound {
+				t.Fatalf("another fixture's resource is visible: %d %s", before.Code, before.Body.String())
+			}
+			created := doBodyReq(t, server.Handler(), http.MethodPost, "/v1/framework-images", "test-token", `{"framework":"pi","repository":"ghcr.io/example/pi-worker","tag":"baseline-v2.15"}`)
+			if created.Code != http.StatusCreated {
+				t.Fatalf("independent creation failed: %d %s", created.Code, created.Body.String())
+			}
+			after := doReq(t, server.Handler(), http.MethodGet, "/v1/framework-images/pi", "test-token")
+			if after.Code != http.StatusOK {
+				t.Fatalf("fixture write not retained: %d %s", after.Code, after.Body.String())
+			}
+		})
+	}
 }
 
 func doReq(t *testing.T, h http.Handler, method, path, token string) *httptest.ResponseRecorder {
@@ -445,7 +517,7 @@ func (f *fakeGatewayClient) RenameUpstreamGroup(_ context.Context, alias, newAli
 
 func TestGatewayRoutesAndContainerConfigRead(t *testing.T) {
 	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token"}
-	store, err := openHTTPFixtureStore(context.Background(), cfg.DBPath)
+	store, err := openHTTPFixtureCopy(context.Background(), cfg.DBPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,7 +584,7 @@ func TestGatewayWithoutAdminTokenReturns503(t *testing.T) {
 
 func TestGatewayDependencyFailureUses502Envelope(t *testing.T) {
 	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token"}
-	store, err := openHTTPFixtureStore(context.Background(), cfg.DBPath)
+	store, err := openHTTPFixtureCopy(context.Background(), cfg.DBPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -571,7 +643,7 @@ func TestGatewayUpstreamActivateThroughRealClient(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token"}
-			store, err := openHTTPFixtureStore(context.Background(), cfg.DBPath)
+			store, err := openHTTPFixtureCopy(context.Background(), cfg.DBPath)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -591,7 +663,7 @@ func TestGatewayUpstreamActivateThroughRealClient(t *testing.T) {
 
 func TestRecordAuditUsesIndependentContext(t *testing.T) {
 	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token"}
-	store, err := openHTTPFixtureStore(context.Background(), cfg.DBPath)
+	store, err := openHTTPFixtureCopy(context.Background(), cfg.DBPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -758,7 +830,7 @@ func (f *httpFakeRegistrar) counts() (int, int) {
 func newCreatorTestServer(t *testing.T, op *httpFakeOperator, reg environment.RuntimeRegistrar) (*Server, *sqlite.Store) {
 	t.Helper()
 	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token", K8sNamespace: "agents", MaxContainers: 10}
-	store, err := openHTTPFixtureStore(context.Background(), cfg.DBPath)
+	store, err := openHTTPFixtureCopy(context.Background(), cfg.DBPath)
 	if err != nil {
 		t.Fatal(err)
 	}

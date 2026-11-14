@@ -139,7 +139,7 @@ func (r *Runtime) spawnOnce(ctx context.Context, nodePath, entry, cwd string) (b
 	// 挂载新连接；读 stdout（响应 + 事件），EOF/错误即 detach（清在途、置空写端）
 	gen := r.engine.attach(stdin)
 	go func() {
-		err := r.engine.readLoop(stdout)
+		err := r.engine.readLoop(stdout, gen)
 		r.engine.detach(gen, err)
 		if err != nil {
 			// 协议错误（帧超限 / IO 错）下子进程可能仍存活：终止它，让 supervisor
