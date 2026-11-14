@@ -8,6 +8,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
+	"github.com/lorelum/agent-platform/internal/native/codex"
 	"path/filepath"
 	"testing"
 
@@ -32,6 +33,10 @@ func TestGitHubDowngradeRemovesAuthorizationAndCapability(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
+			acceptedCatalog, err := json.Marshal(codex.DefaultConfig())
+			if err != nil {
+				t.Fatal(err)
+			}
 			cs := fake.NewClientset()
 			operator, err := k8s.NewClientWithClientset(cs, "agents")
 			if err != nil {
@@ -49,13 +54,13 @@ func TestGitHubDowngradeRemovesAuthorizationAndCapability(t *testing.T) {
 			if err = store.SetResidentCandidate(ctx, candidate); err != nil {
 				t.Fatal(err)
 			}
-			env := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents", WorkerSecretName: "happy-secrets"}, nil)
+			env := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, nil)
 			configApp := agentconfig.NewApplication(store, nil, env, nil, nil)
-			creator := controlplane.NewCreator(store, env, configApp, agentconfig.NewCodexService(store), 0)
+			creator := controlplane.NewCreator(store, env, configApp, 0)
 			creator.SetGitHubConfigService(connections.New(store, secrets, github.NewAccountChecker()))
 			reconciler := environment.NewReconciler(env, nil)
 			id := "ctr-downgrade"
-			container, _, err := store.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: id, Name: id, Framework: "codex", ResourcesJSON: `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}}`, ConfigJSON: `{}`}, ResidentAgents: []string{"codex"}}, id, id, 0)
+			container, _, err := store.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: id, Name: id, Framework: "codex", CatalogSnapshotJSON: string(acceptedCatalog), ResourcesJSON: `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}}`, ConfigJSON: `{}`}, ResidentAgents: []string{"codex"}}, id, id, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -67,7 +72,7 @@ func TestGitHubDowngradeRemovesAuthorizationAndCapability(t *testing.T) {
 			if staleProjection {
 				legacySecret = profile.SecretName
 			}
-			_, err = operator.Provision(ctx, environment.WorkerSpec{ContainerID: id, Name: id, Namespace: "agents", Framework: "codex", Image: environment.ImageSpec{Repository: candidate.Base.Repository, Tag: candidate.Base.Tag}, AgentImages: map[string]environment.ImageSpec{"codex": {Repository: candidate.Agents["codex"].Repository, Tag: candidate.Agents["codex"].Tag}}, GHVersion: candidate.GHVersion, GitHubSecret: legacySecret, WorkerContent: true, Resources: environment.ResourceSpec{Requests: environment.ResourceValues{CPU: "250m", Memory: "512Mi"}, Limits: environment.ResourceValues{CPU: "2", Memory: "4Gi"}}})
+			_, err = operator.Provision(ctx, environment.WorkerSpec{ContainerID: id, Name: id, Namespace: "agents", Framework: "codex", SecretRefs: []environment.SecretRef{{EnvVar: "PASEO_PASSWORD", SecretName: id + "-paseo-password", Key: "password"}}, Image: environment.ImageSpec{Repository: candidate.Base.Repository, Tag: candidate.Base.Tag}, AgentImages: map[string]environment.ImageSpec{"codex": {Repository: candidate.Agents["codex"].Repository, Tag: candidate.Agents["codex"].Tag}}, GHVersion: candidate.GHVersion, GitHubSecret: legacySecret, WorkerContent: true, Resources: environment.ResourceSpec{Requests: environment.ResourceValues{CPU: "250m", Memory: "512Mi"}, Limits: environment.ResourceValues{CPU: "2", Memory: "4Gi"}}})
 			if err != nil {
 				t.Fatal(err)
 			}

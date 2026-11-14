@@ -41,7 +41,7 @@ func newLifecycleServices(store *storage.Store, operator environment.WorkerOpera
 func newLifecycleServicesWithConfig(store *storage.Store, operator environment.WorkerOperator, waiter environment.ReadyWaiter, registrar environment.RuntimeRegistrar, cfg *config.Config, logger *slog.Logger, profiles *agentconfig.Service, catalog agentconfig.CatalogReloader, omp agentconfig.OMPConfigReloader) (*controlplane.Creator, *environment.Service, *agentconfig.Application) {
 	lifecycle := environment.NewService(store, operator, waiter, registrar, cfg, logger)
 	app := agentconfig.NewApplication(store, profiles, lifecycle, catalog, omp)
-	coordinator := controlplane.NewCreator(store, lifecycle, app, agentconfig.NewCodexService(store), cfg.MaxContainers)
+	coordinator := controlplane.NewCreator(store, lifecycle, app, cfg.MaxContainers)
 	fixture, err := k8stest.OpenGitHubFixture()
 	if err != nil {
 		panic(err)

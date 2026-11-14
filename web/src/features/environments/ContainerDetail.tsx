@@ -6,7 +6,7 @@ import type { Schemas } from '../../api/client';
 import { ApiError, isRecord, withNetworkGuard } from '../../api/client';
 import { getContainer, getContainerConfig, getContainerLogs, purgeContainer, releaseContainer, restartContainer, updateContainerConfig, wakeContainer } from './api';
 import { listProfiles, getCatalogActivationStatus } from '../assembly/catalog/api';
-import { gatewayConfig, gatewayUpstreams } from '../gateway/api';
+import { providedBindings as gatewayUpstreams } from '../assembly/provided-models';
 import {
   CopyButton,
   Dialog,
@@ -32,6 +32,7 @@ import { getWorkerLark } from '../assembly/lark-api';
 import { MCPPanel } from '../assembly/MCPPanel';
 import { PluginPanel } from '../assembly/PluginPanel';
 import { RuntimeCombinationCard } from './RuntimeCombinationCard';
+import { ConnectionInfo } from './ConnectionInfo';
 
 const TABS = ['overview', 'agents', 'plugins', 'diagnostics'] as const;
 type Tab = (typeof TABS)[number];
@@ -142,11 +143,13 @@ export default function ContainerDetail({ id }: { id: string }) {
   return (
     <div className="page env-detail">
       <div>
-        <Link className="back-link" to="/environments">
+        <Link className="back-link" to={searchParams.get('scope') === 'management' ? '/environments?scope=management' : '/environments'}>
           <Icon name="arrow-left" size={14} /> 环境
         </Link>
       </div>
 
+      {searchParams.get('scope') === 'management' ? <InfoBanner title="管理员维护">所有者：<code>{detail?.ownerUserId ?? '读取中…'}</code>。装配候选来自目标所有者；操作不会改变归属。</InfoBanner> : null}
+      {detail?.restorePending ? <InfoBanner title="账号禁用恢复待处理">此环境保留禁用释放归因。请结合生命周期与失败原因核对；唤醒受理不表示恢复完成。</InfoBanner> : null}
       <div className="env-identity">
         <div className="env-identity-main">
           <div className="env-title-row">
@@ -167,6 +170,7 @@ export default function ContainerDetail({ id }: { id: string }) {
           </div>
         </div>
         <div className="env-identity-actions">
+          {detail ? <ConnectionInfo id={detail.id} /> : null}
           <button
             type="button"
             className="btn btn-ghost"
@@ -517,8 +521,7 @@ function CodexApplyPanel({ detail }: { detail: Schemas['ContainerDetail'] }) {
     queryFn: async () => (await withNetworkGuard(listProfiles)).items.filter((item) => item.framework === 'codex'),
     retry: false,
   });
-  const gateway = useQuery({ queryKey: ['gateway', 'config'], queryFn: () => withNetworkGuard(gatewayConfig), retry: false });
-  const upstreams = useQuery({ queryKey: ['gateway', 'upstreams'], queryFn: () => withNetworkGuard(gatewayUpstreams), retry: false });
+  const upstreams = useQuery({ queryKey: ['provided', 'bindings', 'responses'], queryFn: () => withNetworkGuard(gatewayUpstreams), retry: false });
   const status = useQuery({
     queryKey: ['catalog-activation', detail.id, operationId ?? 'latest'],
     queryFn: () => withNetworkGuard(() => getCatalogActivationStatus(detail.id, operationId)),
@@ -545,7 +548,6 @@ function CodexApplyPanel({ detail }: { detail: Schemas['ContainerDetail'] }) {
       </div>
       {profile ? (
         <ActivateDialog key={profile.id} profile={profile} targetContainer={detail}
-          upstream={gateway.data?.upstreamBaseURL ?? null} upstreamFailed={gateway.isError}
           activeAlias={upstreams.data?.activeAlias ?? null} onAccepted={setOperationId} />
       ) : null}
     </section>

@@ -3,9 +3,14 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/environment"
+	"github.com/lorelum/agent-platform/internal/native/codex"
 )
 
 func createHTTPFixtureContainer(store *sqlite.Store, ctx context.Context, c *environment.Container) error {
@@ -35,5 +40,41 @@ func createHTTPFixtureContainer(store *sqlite.Store, ctx context.Context, c *env
 }
 
 func registerHTTPFixtureContainer(store *sqlite.Store, ctx context.Context, c *environment.Container) error {
+	if c.OwnerUserID == "" {
+		c.OwnerUserID = accounts.OwnerID(ctx)
+		if c.OwnerUserID == "" {
+			admin, err := store.Administrator(ctx)
+			if errors.Is(err, apperr.ErrNotFound) {
+				users, e := accounts.New(store)
+				if e != nil {
+					return e
+				}
+				admin, err = users.Initialize(ctx, "operator", fixturePassword)
+			}
+			if err != nil {
+				return err
+			}
+			c.OwnerUserID = admin.ID
+		}
+	}
+	if c.Framework == "codex" && c.CatalogSnapshotJSON == "" {
+		if c.CatalogProfileID != "" {
+			profile, err := store.GetCatalogProfile(ctx, c.CatalogProfileID)
+			if err != nil {
+				return err
+			}
+			snapshot, err := agentconfig.AcceptCatalogData(profile.DataJSON)
+			if err != nil {
+				return err
+			}
+			c.CatalogSnapshotJSON = snapshot
+		} else {
+			snapshot, err := json.Marshal(codex.DefaultConfig())
+			if err != nil {
+				return err
+			}
+			c.CatalogSnapshotJSON = string(snapshot)
+		}
+	}
 	return store.RegisterEnvironment(ctx, c)
 }

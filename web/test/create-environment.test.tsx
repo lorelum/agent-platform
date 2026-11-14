@@ -38,7 +38,7 @@ beforeEach(() => {
   client.setQueryData(['lark-configs'], { items: [larkConfig] });
   client.setQueryData(['omp', 'configs'], []);
   client.setQueryData(['catalog', 'profiles', 'codex'], [{ id: 'profile-live', name: 'Live', framework: 'codex', upstreamAlias: 'live' }]);
-  client.setQueryData(['gateway', 'upstreams'], { groups: [], activeAlias: 'live' });
+  client.setQueryData(['provided', 'bindings', 'responses'], { groups: [], activeAlias: 'live' });
   client.setQueryData(['skill-templates'], { items: [] });
   submissions = [];
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
@@ -82,7 +82,7 @@ async function fillValidRequest() {
   const omp = host.querySelector<HTMLInputElement>('.env-agent-option:nth-child(2) input');
   if (!omp) throw Error('Missing OMP choice');
   await act(async () => omp.click());
-  for (const [label, value] of [['Codex 模型目录', 'profile-live'], ['GitHub 授权', config.id], ['Lark 应用', larkConfig.id]]) {
+  for (const [label, value] of [['Codex 模型目录', 'profile-live'], ['Lark 应用', larkConfig.id]]) {
     const select = host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`);
     if (!select) throw Error(`Missing ${label}`);
     await act(async () => { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })); });
@@ -90,7 +90,7 @@ async function fillValidRequest() {
 }
 async function changeDependencies() {
   await act(async () => {
-    client.setQueryData(['gateway', 'upstreams'], { groups: [], activeAlias: 'other' });
+    client.setQueryData(['provided', 'bindings', 'responses'], { groups: [], activeAlias: 'other' });
     client.setQueryData(['github-configs'], { items: [{ ...config, credentialAvailable: false }], ghVersion: '2.97.0' });
     client.setQueryData(['lark-configs'], { items: [{ ...larkConfig, secretSaved: false }] });
   });

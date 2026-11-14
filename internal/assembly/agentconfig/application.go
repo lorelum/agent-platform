@@ -107,29 +107,28 @@ func (c *Application) ApplyOMPConfig(ctx context.Context, containerID, configID,
 		}
 		applied = current
 	}
-	c.environment.Audit("container.omp.accepted", "container:"+containerID, map[string]any{
+	c.environment.AuditFor(ctx, "container.omp.accepted", "container:"+containerID, map[string]any{
 		"ompConfigId": applied.ConfigID, "version": applied.Version,
 		"configSHA256": applied.ConfigSHA256, "modelsSHA256": applied.ModelsSHA256,
 		"operationId": operationID,
 	})
-	go c.applyOMPChain(containerID, applied, operationID)
+	go c.applyOMPChain(context.WithoutCancel(ctx), containerID, applied, operationID)
 	return applied, nil
 }
 
 // applyOMPChain delivers files, confirms provider directories and reloads only
 // targeted native sessions inside the existing Pod. Failures and unknown results
 // preserve the Pod and are reported as evidence.
-func (c *Application) applyOMPChain(containerID string, accepted AppliedOMPConfig, operationID string) {
+func (c *Application) applyOMPChain(ctx context.Context, containerID string, accepted AppliedOMPConfig, operationID string) {
 	unlock := c.environment.Lock(containerID)
 	defer unlock()
-	ctx := context.Background()
 	container, err := c.store.GetContainer(ctx, containerID)
 	if err != nil {
 		slog.Error("omp apply container lookup failed", "container", containerID, "err", err)
 		return
 	}
 	if container.Status != "running" {
-		c.environment.Audit("container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "err": "容器状态已变化", "unknown": true})
+		c.environment.AuditFor(ctx, "container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "err": "容器状态已变化", "unknown": true})
 		return
 	}
 	current, found, err := c.store.GetAppliedOMPConfig(ctx, containerID)
@@ -141,11 +140,11 @@ func (c *Application) applyOMPChain(containerID string, accepted AppliedOMPConfi
 	_, err = c.environment.ReconcileConfig(opCtx, container)
 	cancel()
 	if err != nil {
-		c.environment.Audit("container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "err": "reconcile omp files: " + err.Error(), "unknown": false})
+		c.environment.AuditFor(ctx, "container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "err": "reconcile omp files: " + err.Error(), "unknown": false})
 		return
 	}
 	if c.ompReloader == nil {
-		c.environment.Audit("container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "err": "omp files delivered; activation unavailable; Pod preserved", "unknown": true})
+		c.environment.AuditFor(ctx, "container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "err": "omp files delivered; activation unavailable; Pod preserved", "unknown": true})
 		return
 	}
 	reloadCtx, reloadCancel := context.WithTimeout(ctx, 260*time.Second)
@@ -153,10 +152,10 @@ func (c *Application) applyOMPChain(containerID string, accepted AppliedOMPConfi
 	reloadCancel()
 	if err != nil {
 		slog.Error("omp activation failed", "container", containerID, "config", accepted.ConfigID, "err", err)
-		c.environment.Audit("container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "err": fmt.Errorf("%w; Pod preserved: %w", omp.ErrActivationUnknown, err).Error(), "unknown": true})
+		c.environment.AuditFor(ctx, "container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "err": fmt.Errorf("%w; Pod preserved: %w", omp.ErrActivationUnknown, err).Error(), "unknown": true})
 		return
 	}
-	c.environment.Audit("container.omp.activated", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "result": result})
+	c.environment.AuditFor(ctx, "container.omp.activated", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "result": result})
 }
 
 func appliedInputOf(snapshot Snapshot) *AppliedOMPInput {

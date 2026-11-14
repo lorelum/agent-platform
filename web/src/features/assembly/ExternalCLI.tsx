@@ -64,13 +64,13 @@ function GitHubCLI({ renderHeader }: { renderHeader: (action: ReactNode) => Reac
   const empty = configs.isSuccess && configs.data.items.length === 0;
 
   return <>
-    {renderHeader(!empty ? <button className="btn btn-primary" disabled={busy} onClick={() => setEditing('new')}><Icon name="plus" size={15} />新建 GitHub 配置</button> : null)}
+    {renderHeader(null)}
     <section className="stack" aria-label="GitHub CLI">
       <ErrorBanner error={error ?? configs.error} />
       {configs.isPending ? <Loading /> : empty ? (
         <EmptyState icon="code">
           <strong>暂无 GitHub 配置</strong>
-          <p>集中管理 GitHub 授权配置，按需关联到环境。</p>
+          <p>每个平台用户最多一份 GitHub 配置。创建环境使用此配置，之后保持固定绑定。</p>
           <button type="button" className="btn btn-primary" disabled={busy} onClick={() => setEditing('new')}>
             <Icon name="plus" size={15} />新建 GitHub 配置
           </button>

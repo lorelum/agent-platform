@@ -117,6 +117,9 @@ func (s *Server) routes() {
 	s.mux.Handle("/readyz", methodHandler("GET", s.handleReadyz))
 
 	s.accountRoutes()
+	s.mux.Handle("/v1/model-bindings", s.requireUser(methodHandler("GET", s.handleProvidedModels)))
+	s.mux.Handle("/v1/provided-models", s.requireUser(methodHandler("GET", s.handleProvidedModels)))
+	s.mux.Handle("/v1/containers/{containerID}/connection", s.requireBusiness(methodHandler("GET", s.handleConnection)))
 	s.mux.Handle("/v1/auth/login", methodHandler("POST", s.handleLogin))
 	s.mux.Handle("/v1/auth/session", methodHandlers(map[string]http.HandlerFunc{
 		http.MethodGet:    s.requireUser(http.HandlerFunc(s.handleSession)).ServeHTTP,
@@ -133,48 +136,48 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/executions/{id}/artifact", s.requireExecutionAuth(s.requireExecutions(methodHandler("GET", s.handleRetrieveArtifact))))
 	s.mux.Handle("/v1/framework-images", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListFrameworkImages, http.MethodPost: s.handleCreateFrameworkImage})))
 	s.mux.Handle("/v1/framework-images/{framework}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetFrameworkImage, http.MethodPut: s.handleUpdateFrameworkImage, http.MethodDelete: s.handleDeleteFrameworkImage})))
-	s.mux.Handle("/v1/resident-candidate", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetResidentCandidate, http.MethodPut: s.handleSetResidentCandidate})))
-	s.mux.Handle("/v1/omp-configs", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListOMPConfigs, http.MethodPost: s.handleCreateOMPConfig})))
-	s.mux.Handle("/v1/omp-configs/{configID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetOMPConfig, http.MethodPut: s.handleUpdateOMPConfig, http.MethodDelete: s.handleDeleteOMPConfig})))
-	s.mux.Handle("/v1/omp-configs/{configID}/export", s.requireAuth(methodHandler("GET", s.handleExportOMPConfig)))
-	s.mux.Handle("/v1/github-configs", s.requireAuth(methodHandler("GET", s.handleGitHubConfigs)))
-	s.mux.Handle("/v1/github-configs/{configID}", s.requireAuth(methodHandler("DELETE", s.handleGitHubConfig)))
-	s.mux.Handle("/v1/github-configs/{configID}/check", s.requireAuth(methodHandler("POST", s.handleGitHubConfig)))
-	s.mux.Handle("/v1/github-authorizations/{attemptID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleGitHubAuthorization, "PUT": s.handleGitHubAuthorization, "DELETE": s.handleGitHubAuthorization})))
+	s.mux.Handle("/v1/resident-candidate", s.requireUser(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetResidentCandidate, http.MethodPut: s.requireAuth(http.HandlerFunc(s.handleSetResidentCandidate)).ServeHTTP})))
+	s.mux.Handle("/v1/omp-configs", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListOMPConfigs, http.MethodPost: s.handleCreateOMPConfig})))
+	s.mux.Handle("/v1/omp-configs/{configID}", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetOMPConfig, http.MethodPut: s.handleUpdateOMPConfig, http.MethodDelete: s.handleDeleteOMPConfig})))
+	s.mux.Handle("/v1/omp-configs/{configID}/export", s.requireBusiness(methodHandler("GET", s.handleExportOMPConfig)))
+	s.mux.Handle("/v1/github-configs", s.requireBusiness(methodHandler("GET", s.handleGitHubConfigs)))
+	s.mux.Handle("/v1/github-configs/{configID}", s.requireBusiness(methodHandler("DELETE", s.handleGitHubConfig)))
+	s.mux.Handle("/v1/github-configs/{configID}/check", s.requireBusiness(methodHandler("POST", s.handleGitHubConfig)))
+	s.mux.Handle("/v1/github-authorizations/{attemptID}", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleGitHubAuthorization, "PUT": s.handleGitHubAuthorization, "DELETE": s.handleGitHubAuthorization})))
 	s.larkRoutes()
-	s.mux.Handle("/v1/containers/{containerID}/runtime-update", s.requireAuth(methodHandler("POST", s.handleUpdateResident)))
-	s.mux.Handle("/v1/containers/{containerID}/facts", s.requireAuth(methodHandler("POST", s.handleCollectResidentFacts)))
-	s.mux.Handle("/v1/skills", s.requireAuth(methodHandler("GET", s.handleListSkills)))
-	s.mux.Handle("/v1/skills/{skillID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleSkill, "DELETE": s.handleSkill})))
-	s.mux.Handle("/v1/skill-imports/{action}", s.requireAuth(methodHandler("POST", s.handleSkillImport)))
-	s.mux.Handle("/v1/skill-templates", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleSkillTemplates, "POST": s.handleSkillTemplates})))
-	s.mux.Handle("/v1/skill-templates/{templateID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"PUT": s.handleSkillTemplate, "DELETE": s.handleSkillTemplate})))
-	s.mux.Handle("/v1/skill-templates/{templateID}/preview", s.requireAuth(methodHandler("POST", s.handleInitialSkillsPreview)))
-	s.mux.Handle("/v1/containers/{containerID}/skills", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleContainerSkills, "POST": s.handleContainerSkills})))
-	s.mux.Handle("/v1/containers/{containerID}/skills/inventory", s.requireAuth(methodHandler("GET", s.handleSkillsInventory)))
-	s.mux.Handle("/v1/containers/{containerID}/skills/{action}", s.requireAuth(methodHandler("POST", s.handleContainerSkills)))
-	s.mux.Handle("/v1/instructions", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleInstructions, "POST": s.handleInstructions})))
-	s.mux.Handle("/v1/instructions/{instructionID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleInstruction, "PUT": s.handleInstruction, "DELETE": s.handleInstruction})))
-	s.mux.Handle("/v1/instructions/{instructionID}/preview", s.requireAuth(methodHandler("POST", s.handleInitialInstructionPreview)))
-	s.mux.Handle("/v1/containers/{containerID}/instructions", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleContainerInstructions, "POST": s.handleContainerInstructions})))
-	s.mux.Handle("/v1/containers/{containerID}/instructions/{action}", s.requireAuth(methodHandler("POST", s.handleContainerInstructions)))
-	s.mux.Handle("/v1/mcp-sources", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleMCPSources, "POST": s.handleMCPSources})))
-	s.mux.Handle("/v1/mcp-sources/{sourceID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleMCPSource, "PUT": s.handleMCPSource, "DELETE": s.handleMCPSource})))
-	s.mux.Handle("/v1/containers/{containerID}/mcp", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleWorkerMCP, "POST": s.handleWorkerMCP})))
-	s.mux.Handle("/v1/containers/{containerID}/mcp/preview", s.requireAuth(methodHandler("POST", s.handleWorkerMCP)))
-	s.mux.Handle("/v1/containers/{containerID}/mcp/native", s.requireAuth(methodHandler("GET", s.handleWorkerMCPNative)))
-	s.mux.Handle("/v1/containers/{containerID}/plugins/{agent}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleNativePlugins, "POST": s.handleNativePlugins})))
-	s.mux.Handle("/v1/containers/{containerID}/plugins/{agent}/review", s.requireAuth(methodHandler("POST", s.handleNativeHookReview)))
-	s.mux.Handle("/v1/plugin-sources", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handlePluginSources, "POST": s.handlePluginSources})))
-	s.mux.Handle("/v1/plugin-sources/{sourceID}/plugins/{pluginName}", s.requireAuth(methodHandler("DELETE", s.handleDeletePluginEntry)))
-	s.mux.Handle("/v1/containers/{containerID}/plugins/{agent}/install", s.requireAuth(methodHandler("POST", s.handleInstallSavedPlugin)))
-	s.mux.Handle("/v1/containers", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListContainers, http.MethodPost: s.handleCreateContainer})))
-	s.mux.Handle("/v1/containers/{containerID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainer, http.MethodPost: s.handleRestart, http.MethodDelete: s.handlePurge})))
-	s.mux.Handle("/v1/containers/{containerID}/release", s.requireAuth(methodHandler("POST", s.handleRelease)))
-	s.mux.Handle("/v1/containers/{containerID}/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainerConfig, http.MethodPut: s.handleUpdateContainerConfig})))
-	s.mux.Handle("/v1/containers/{containerID}/logs", s.requireAuth(methodHandler("GET", s.handleContainerLogs)))
-	s.mux.Handle("/v1/containers/{containerID}/wake", s.requireAuth(methodHandler("POST", s.handleWake)))
-	s.mux.Handle("/v1/containers/{containerID}/omp-config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodPost: s.handleApplyOMPConfig, http.MethodGet: s.handleOMPConfigStatus})))
+	s.mux.Handle("/v1/containers/{containerID}/runtime-update", s.requireBusiness(methodHandler("POST", s.handleUpdateResident)))
+	s.mux.Handle("/v1/containers/{containerID}/facts", s.requireBusiness(methodHandler("POST", s.handleCollectResidentFacts)))
+	s.mux.Handle("/v1/skills", s.requireBusiness(methodHandler("GET", s.handleListSkills)))
+	s.mux.Handle("/v1/skills/{skillID}", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleSkill, "DELETE": s.handleSkill})))
+	s.mux.Handle("/v1/skill-imports/{action}", s.requireBusiness(methodHandler("POST", s.handleSkillImport)))
+	s.mux.Handle("/v1/skill-templates", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleSkillTemplates, "POST": s.handleSkillTemplates})))
+	s.mux.Handle("/v1/skill-templates/{templateID}", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"PUT": s.handleSkillTemplate, "DELETE": s.handleSkillTemplate})))
+	s.mux.Handle("/v1/skill-templates/{templateID}/preview", s.requireBusiness(methodHandler("POST", s.handleInitialSkillsPreview)))
+	s.mux.Handle("/v1/containers/{containerID}/skills", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleContainerSkills, "POST": s.handleContainerSkills})))
+	s.mux.Handle("/v1/containers/{containerID}/skills/inventory", s.requireBusiness(methodHandler("GET", s.handleSkillsInventory)))
+	s.mux.Handle("/v1/containers/{containerID}/skills/{action}", s.requireBusiness(methodHandler("POST", s.handleContainerSkills)))
+	s.mux.Handle("/v1/instructions", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleInstructions, "POST": s.handleInstructions})))
+	s.mux.Handle("/v1/instructions/{instructionID}", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleInstruction, "PUT": s.handleInstruction, "DELETE": s.handleInstruction})))
+	s.mux.Handle("/v1/instructions/{instructionID}/preview", s.requireBusiness(methodHandler("POST", s.handleInitialInstructionPreview)))
+	s.mux.Handle("/v1/containers/{containerID}/instructions", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleContainerInstructions, "POST": s.handleContainerInstructions})))
+	s.mux.Handle("/v1/containers/{containerID}/instructions/{action}", s.requireBusiness(methodHandler("POST", s.handleContainerInstructions)))
+	s.mux.Handle("/v1/mcp-sources", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleMCPSources, "POST": s.handleMCPSources})))
+	s.mux.Handle("/v1/mcp-sources/{sourceID}", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleMCPSource, "PUT": s.handleMCPSource, "DELETE": s.handleMCPSource})))
+	s.mux.Handle("/v1/containers/{containerID}/mcp", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleWorkerMCP, "POST": s.handleWorkerMCP})))
+	s.mux.Handle("/v1/containers/{containerID}/mcp/preview", s.requireBusiness(methodHandler("POST", s.handleWorkerMCP)))
+	s.mux.Handle("/v1/containers/{containerID}/mcp/native", s.requireBusiness(methodHandler("GET", s.handleWorkerMCPNative)))
+	s.mux.Handle("/v1/containers/{containerID}/plugins/{agent}", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleNativePlugins, "POST": s.handleNativePlugins})))
+	s.mux.Handle("/v1/containers/{containerID}/plugins/{agent}/review", s.requireBusiness(methodHandler("POST", s.handleNativeHookReview)))
+	s.mux.Handle("/v1/plugin-sources", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handlePluginSources, "POST": s.handlePluginSources})))
+	s.mux.Handle("/v1/plugin-sources/{sourceID}/plugins/{pluginName}", s.requireBusiness(methodHandler("DELETE", s.handleDeletePluginEntry)))
+	s.mux.Handle("/v1/containers/{containerID}/plugins/{agent}/install", s.requireBusiness(methodHandler("POST", s.handleInstallSavedPlugin)))
+	s.mux.Handle("/v1/containers", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListContainers, http.MethodPost: s.handleCreateContainer})))
+	s.mux.Handle("/v1/containers/{containerID}", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainer, http.MethodPost: s.handleRestart, http.MethodDelete: s.handlePurge})))
+	s.mux.Handle("/v1/containers/{containerID}/release", s.requireBusiness(methodHandler("POST", s.handleRelease)))
+	s.mux.Handle("/v1/containers/{containerID}/config", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetContainerConfig, http.MethodPut: s.handleUpdateContainerConfig})))
+	s.mux.Handle("/v1/containers/{containerID}/logs", s.requireBusiness(methodHandler("GET", s.handleContainerLogs)))
+	s.mux.Handle("/v1/containers/{containerID}/wake", s.requireBusiness(methodHandler("POST", s.handleWake)))
+	s.mux.Handle("/v1/containers/{containerID}/omp-config", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{http.MethodPost: s.handleApplyOMPConfig, http.MethodGet: s.handleOMPConfigStatus})))
 
 	s.mux.Handle("/v1/gateway/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGatewayConfig, http.MethodPut: s.handleGatewayConfigUpdate})))
 	s.mux.Handle("/v1/gateway/protocols/{protocol}/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGatewayProtocolConfig, http.MethodPut: s.handleGatewayProtocolConfigUpdate})))
@@ -188,10 +191,10 @@ func (s *Server) routes() {
 		http.MethodDelete: s.handleDeleteGatewayUpstreamGroup,
 	})))
 	s.mux.Handle("/v1/gateway/upstreams/{alias}/rename", s.requireAuth(methodHandler("POST", s.handleRenameGatewayUpstream)))
-	s.mux.Handle("/v1/catalog/profiles", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListCatalogProfiles, http.MethodPost: s.handleCreateCatalogProfile})))
-	s.mux.Handle("/v1/catalog/profiles/{profileID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetCatalogProfile, http.MethodPut: s.handleUpdateCatalogProfile, http.MethodDelete: s.handleDeleteCatalogProfile})))
+	s.mux.Handle("/v1/catalog/profiles", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListCatalogProfiles, http.MethodPost: s.handleCreateCatalogProfile})))
+	s.mux.Handle("/v1/catalog/profiles/{profileID}", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetCatalogProfile, http.MethodPut: s.handleUpdateCatalogProfile, http.MethodDelete: s.handleDeleteCatalogProfile})))
 	s.mux.Handle("/v1/catalog/upstream-models", s.requireAuth(methodHandler("GET", s.handleUpstreamModels)))
-	s.mux.Handle("/v1/containers/{containerID}/catalog-profile", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{
+	s.mux.Handle("/v1/containers/{containerID}/catalog-profile", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{
 		http.MethodPost: s.handleActivateCatalogProfile,
 		http.MethodGet:  s.handleGetCatalogActivation,
 	})))
@@ -264,11 +267,13 @@ func constantTimeEq(a, b string) bool {
 // ---- Container ----
 
 type ContainerView struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Framework     string `json:"framework"`
-	Status        string `json:"status"`
-	FailureReason string `json:"failureReason,omitempty"`
+	ID             string `json:"id"`
+	OwnerUserID    string `json:"ownerUserId"`
+	RestorePending bool   `json:"restorePending"`
+	Name           string `json:"name"`
+	Framework      string `json:"framework"`
+	Status         string `json:"status"`
+	FailureReason  string `json:"failureReason,omitempty"`
 	// Agents 是实例固定组合中实际存在的 agent；尚无固定 refs 时省略。
 	Agents []string `json:"agents,omitempty"`
 	// Runtime IPC 通道快照（tcp 部署态）；stdio/无提供方时省略。
@@ -311,7 +316,7 @@ type containerListResponse struct {
 // containerViewOf 复用详情与列表的摘要组装：agents 来自已持久化的固定组合，
 // runtime 来自进程内注册表，均不做额外集群调用。
 func (s *Server) containerViewOf(c environment.Container) ContainerView {
-	view := ContainerView{ID: c.ID, Name: c.Name, Framework: c.Framework, Status: c.Status, FailureReason: c.FailureReason}
+	view := ContainerView{ID: c.ID, OwnerUserID: c.OwnerUserID, RestorePending: c.DisabledRelease, Name: c.Name, Framework: c.Framework, Status: c.Status, FailureReason: c.FailureReason}
 	if agents := containerAgents(c.K8sRefsJSON); len(agents) > 0 {
 		view.Agents = agents
 	}
@@ -696,9 +701,14 @@ func decodeLimitedJSON(w http.ResponseWriter, r *http.Request, dst any, limit in
 	return nil
 }
 
-func (s *Server) recordAudit(_ context.Context, action, target string, detail any) {
+func (s *Server) recordAudit(ctx context.Context, action, target string, detail any) {
+	actor := accounts.ActorID(ctx)
+	// Global management routes authenticate without a private business Access.
+	if user, ok := ctx.Value(accountContextKey{}).(accounts.User); ok {
+		actor = user.ID
+	}
 	// 审计记录描述已经发生的副作用，不能绑定到客户端请求的生命周期。
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	raw, err := json.Marshal(detail)
 	if err != nil {
@@ -706,7 +716,7 @@ func (s *Server) recordAudit(_ context.Context, action, target string, detail an
 		return
 	}
 	err = s.audit.AppendAuditLog(ctx, &audit.AuditLog{
-		ID: "audit-" + newTraceID(), Who: "admin", Action: action, Target: target, DetailJSON: string(raw),
+		ID: "audit-" + newTraceID(), Who: actor, Action: action, Target: target, DetailJSON: string(raw),
 	})
 	if err != nil {
 		s.logAuditError(action, err)

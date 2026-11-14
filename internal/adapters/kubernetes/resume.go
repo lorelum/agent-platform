@@ -35,6 +35,9 @@ func (c *Client) Resume(ctx context.Context, spec environment.WorkerSpec, refs e
 			return environment.ObjectRefs{}, err
 		}
 	}
+	if _, err := c.ReadPaseoPassword(ctx, spec.ContainerID); err != nil {
+		return environment.ObjectRefs{}, err
+	}
 	if err := c.readPaseoIdentity(ctx, spec); err != nil {
 		return environment.ObjectRefs{}, err
 	}
@@ -125,6 +128,9 @@ func (c *Client) validateRetained(ctx context.Context, spec environment.WorkerSp
 		}
 		if !selectorMatches(dep.Spec.Selector, bundle.Deployment.Spec.Selector) || !selectorTemplateMatches(dep.Spec.Selector, dep.Spec.Template.Labels) {
 			return nil, fmt.Errorf("%w: retained deployment selector drift", environment.ErrSpecDrift)
+		}
+		if err := validatePaseoPasswordRef(dep, spec.ContainerID); err != nil {
+			return nil, err
 		}
 		if err := validateRetainedDeployment(spec, bundle, dep); err != nil {
 			return nil, err

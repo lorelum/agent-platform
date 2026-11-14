@@ -34,7 +34,7 @@ func TestProjectionDerivesPaseoHostnames(t *testing.T) {
 	creator.SetPaseoProjection(true, "agent.internal.lorelum.com")
 
 	spec, _, _, err := creator.PrepareProjection(context.Background(), environment.Container{
-		ID: "ctr-8ac18cbbc01a", Name: "m", Framework: "codex", Status: "running",
+		ID: "ctr-8ac18cbbc01a", Name: "m", Framework: "codex", Status: "running", CatalogSnapshotJSON: fixtureAcceptedCatalogJSON(t),
 		K8sRefsJSON: fixtureTargetJSON(t),
 	}, codexProjectionAgents())
 	if err != nil {
@@ -54,7 +54,7 @@ func TestProjectionDerivesPaseoHostnames(t *testing.T) {
 	// Disabled exposure must not advertise a remotely reachable hostname.
 	creator.SetPaseoProjection(false, "agent.internal.lorelum.com")
 	spec2, _, _, err := creator.PrepareProjection(context.Background(), environment.Container{
-		ID: "ctr-8ac18cbbc01a", Name: "m", Framework: "codex", Status: "running",
+		ID: "ctr-8ac18cbbc01a", Name: "m", Framework: "codex", Status: "running", CatalogSnapshotJSON: fixtureAcceptedCatalogJSON(t),
 		K8sRefsJSON: fixtureTargetJSON(t),
 	}, codexProjectionAgents())
 	if err != nil {
@@ -71,7 +71,7 @@ func TestProjectionAdoptedNameKeepsPaseoConfig(t *testing.T) {
 	creator, _ := newLifecycleServices(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
 	creator.SetPaseoProjection(true, "agent.internal.lorelum.com")
 	spec, _, _, err := creator.PrepareProjection(context.Background(), environment.Container{
-		ID: "codex-worker-1", Name: "legacy", Framework: "codex", Status: "running",
+		ID: "codex-worker-1", Name: "legacy", Framework: "codex", Status: "running", CatalogSnapshotJSON: fixtureAcceptedCatalogJSON(t),
 		K8sRefsJSON: fixtureTargetJSON(t),
 	}, codexProjectionAgents())
 	if err != nil {

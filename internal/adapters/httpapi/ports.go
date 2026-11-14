@@ -11,6 +11,7 @@ import (
 )
 
 type Containers interface {
+	ResourceOwner(context.Context, string, string) (string, error)
 	GetContainer(ctx context.Context, id string) (environment.Container, error)
 	ListContainersPageFiltered(ctx context.Context, filter environment.ContainerListFilter, pageToken string, pageSize int) (environment.ContainerPage, error)
 	GetDesiredConfig(ctx context.Context, id string) (environment.DesiredConfig, int64, error)

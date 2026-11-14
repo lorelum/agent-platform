@@ -56,7 +56,7 @@ func TestWakeUsesPersistedRefsAndOnlyQueuesReconcile(t *testing.T) {
 	snapshots := &snapshotLifecycleStore{Store: store}
 	creator := environment.NewService(snapshots, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
 	configApp := agentconfig.NewApplication(store, nil, creator, nil, nil)
-	coordinator := controlplane.NewCreator(store, creator, configApp, agentconfig.NewCodexService(store), 10)
+	coordinator := controlplane.NewCreator(store, creator, configApp, 10)
 	coordinator.SetLarkService(connections.NewLark(store, k8stest.NewGitHubFixture(t).LarkSecrets, nil))
 	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "c", Name: "different-name", Framework: "codex", Status: "released"}); err != nil {
 		t.Fatal(err)

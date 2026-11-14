@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -10,10 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
+	"github.com/lorelum/agent-platform/internal/native/codex"
 	"github.com/lorelum/agent-platform/internal/settings"
 )
 
@@ -95,7 +99,19 @@ func TestProductionBackgroundNeverAutomaticallyReleasesEnvironment(t *testing.T)
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: "worker-id", Name: "display-name", Framework: "codex", Status: "running"}); err != nil {
+	accountService, err := accounts.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := accountService.Initialize(ctx, "operator", rand.Text())
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := json.Marshal(codex.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: "worker-id", Name: "display-name", Framework: "codex", Status: "running", OwnerUserID: owner.ID, CatalogSnapshotJSON: string(snapshot)}); err != nil {
 		t.Fatal(err)
 	}
 	// Reconcile a resident with an explicitly selected combination.
@@ -107,7 +123,7 @@ func TestProductionBackgroundNeverAutomaticallyReleasesEnvironment(t *testing.T)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	lifecycle := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, logger)
 	configApp := agentconfig.NewApplication(store, nil, lifecycle, nil, nil)
-	creator := controlplane.NewCreator(store, lifecycle, configApp, agentconfig.NewCodexService(store), 10)
+	creator := controlplane.NewCreator(store, lifecycle, configApp, 10)
 	_ = creator // Installs the same projection and post-ready coordination as main.
 	// Run exactly the production background entry and observe completed cycles.
 	runCycle := func() {

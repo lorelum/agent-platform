@@ -39,6 +39,9 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 	}
 	refs := bundle.refs(spec.Namespace)
 	result := environment.ReconcileResult{Refs: refs}
+	if _, err := c.ReadPaseoPassword(ctx, spec.ContainerID); err != nil {
+		return result, err
+	}
 	if err := c.readOMPModels(ctx, spec); err != nil {
 		return result, err
 	}
@@ -61,6 +64,9 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 	}
 	if err != nil {
 		return result, fmt.Errorf("get deployment for reconcile: %w", err)
+	}
+	if err := validatePaseoPasswordRef(dep, spec.ContainerID); err != nil {
+		return result, err
 	}
 	if err := verifyOwnership("deployment", dep.Name, dep.Labels, ownership); err != nil {
 		return result, err

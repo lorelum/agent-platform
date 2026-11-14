@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '../api/client';
 import { authedFetch, expectNoContent, readJson } from '../api/client';
@@ -105,11 +106,22 @@ export function Users() {
 function UserDialog({ action, onClose, onSaved }: { action: UserAction; onClose: () => void; onSaved: () => void }) {
   const [username, setUsername] = useState('');
   const [issued, setIssued] = useState<Schemas['PasswordIssue'] | null>(null);
+  const [effects, setEffects] = useState<Schemas['UserEnabledResult'] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const title = action.mode === 'create' ? '创建用户' : action.mode === 'reset' ? '重置密码' : action.user.enabled ? '禁用用户' : '启用用户';
   return <Dialog title={title} onDismiss={onClose} dismissDisabled={busy}>
-    {issued ? <div className="stack">
+    {effects ? <div className="stack">
+      <InfoBanner title={effects.user.enabled ? '账号已启用' : '账号已禁用'}>旧浏览器会话不会恢复。下面的受理不代表 Pod 已停止或已恢复；忙碌/失败项需管理员显式处理。</InfoBanner>
+      {effects.error ? <p role="alert">{effects.error}</p> : null}
+      <div className="table-scroll"><table className="table"><thead><tr><th>环境</th><th>本次结果</th><th>状态 / 缩容</th><th>处理依据</th></tr></thead><tbody>{effects.workers.map((worker) => <tr key={worker.id}>
+        <td><Link to={`/environments/${encodeURIComponent(worker.id)}?scope=management`}>{worker.id}</Link></td>
+        <td>{{ unchanged: '未改变', accepted: '已受理', busy: '忙碌', failed: '失败', manual: '需人工处理' }[worker.outcome]}</td>
+        <td>{worker.accepted ? '操作已受理；' : ''}{worker.status ?? '未确认'}{worker.scale ? ` / ${worker.scale === 'requested' ? '已请求缩到 0，未证明停机' : worker.scale === 'failed' ? '缩容失败，对拍待收敛' : '未请求缩容'}` : ''}</td>
+        <td>{worker.restorePending ? '禁用恢复选择保留' : '不属于待恢复选择'}{worker.error ? `；${worker.error}` : ''}</td>
+      </tr>)}</tbody></table></div>
+      <div className="dialog-actions"><button className="btn btn-primary" onClick={onClose}>关闭</button></div>
+    </div> : issued ? <div className="stack">
       <p><strong>{issued.user.username}</strong> 的临时密码已生成，首次登录后必须设置个人密码。</p>
       <label className="form-field"><span>临时密码（仅此次显示）</span><div className="row"><input readOnly autoComplete="off" value={issued.temporaryPassword} /><CopyButton value={issued.temporaryPassword} /></div></label>
       <p className="form-hint">请安全转交给用户。关闭后不能再次查看，遗失时重新重置。</p>
@@ -119,8 +131,7 @@ function UserDialog({ action, onClose, onSaved }: { action: UserAction; onClose:
       setBusy(true); setError(null);
       try {
         if (action.mode === 'toggle') {
-          await readJson<Account>(await send(`/v1/users/${encodeURIComponent(action.user.id)}`, 'PATCH', { enabled: !action.user.enabled } satisfies Schemas['SetUserEnabledRequest']));
-          onClose();
+          setEffects(await readJson<Schemas['UserEnabledResult']>(await send(`/v1/users/${encodeURIComponent(action.user.id)}`, 'PATCH', { enabled: !action.user.enabled } satisfies Schemas['SetUserEnabledRequest'])));
         } else {
           setIssued(await readJson<Schemas['PasswordIssue']>(await send(action.mode === 'create' ? '/v1/users' : `/v1/users/${encodeURIComponent(action.user.id)}/password`, 'POST', action.mode === 'create' ? { username } satisfies Schemas['RenameAccountRequest'] : {})));
         }
@@ -129,7 +140,7 @@ function UserDialog({ action, onClose, onSaved }: { action: UserAction; onClose:
     }}>
       <fieldset className="form-fields stack" disabled={busy}>
         {action.mode === 'create' ? <label className="form-field"><span>用户名</span><input autoComplete="off" autoFocus required pattern={usernamePattern} maxLength={64} value={username} onChange={(event) => setUsername(event.target.value)} /></label> : <p>目标账号：<strong>{action.user.username}</strong></p>}
-        <p>{action.mode === 'toggle' ? action.user.enabled ? '此账号全部浏览器会话将失效，资源及运行中的 worker 保留，不撤销 Paseo 原生访问。重新启用不会恢复旧会话。' : '允许重新登录；此前撤销的会话不会恢复。' : '系统将生成独立临时密码，仅在成功后显示。用户须在登录后设置个人密码。'}{action.mode === 'reset' ? '重置会撤销该用户全部浏览器会话。' : ''}</p>
+        <p>{action.mode === 'toggle' ? action.user.enabled ? '先禁用账号并撤销全部平台会话，再逐实例尝试释放算力。持久数据保留；任务会中断，内存和非持久文件可能丢失。实际停机后原生连接断开，不承诺瞬时断开所有客户端。' : '先允许重新登录，再仅唤醒因本次禁用释放且此前正常运行的环境；原已释放或失败的不启动。忙碌/失败需管理员后续显式处理。' : '系统将生成独立临时密码，仅在成功后显示。用户须在登录后设置个人密码。'}{action.mode === 'reset' ? '重置会撤销该用户全部浏览器会话。' : ''}</p>
         <ErrorBanner error={error} />
         <div className="dialog-actions"><button className="btn" type="button" onClick={onClose}>取消</button><button className="btn btn-primary">{busy ? '处理中…' : title}</button></div>
       </fieldset>

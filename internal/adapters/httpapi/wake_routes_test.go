@@ -73,6 +73,9 @@ func TestWakeRouteStateMatrix(t *testing.T) {
 
 func TestWakeDependenciesAndAuth(t *testing.T) {
 	s := newTestServer(t, "test-token")
+	if err := createHTTPFixtureContainer(fixtureStore(s), context.Background(), &environment.Container{ID: "c1", Name: "unavailable", Framework: "codex", Status: "released"}); err != nil {
+		t.Fatal(err)
+	}
 	s.lifecycle = nil
 	rec := doReq(t, s.Handler(), http.MethodPost, "/v1/containers/c1/wake", "")
 	if rec.Code != 401 {

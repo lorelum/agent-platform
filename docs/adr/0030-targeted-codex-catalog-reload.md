@@ -18,6 +18,7 @@ catalog 文件已经投影到位，并不意味着现有 Paseo daemon/provider �
 ## 决策
 
 - Paseo CLI/client 与 Codex 版本由各自镜像依赖锁固定；Paseo 经共享基座交付，版本真源见 [公共依赖](../../workers/resident/package.json)。OMP 专属差异见 [ADR 0031](./0031-omp-native-config-snapshots.md)。
+- 创建事务或显式激活受理时固定完整 `config.toml` 与 `model-catalog.json` 接受字节，绑定和内容一并保存；来源后续变化只影响下一次显式受理。恢复/组合更新不读取当前 profile，不用当前默认值回填缺失历史。激活链不在后台重新读取可变来源。
 - 保留 HTTP 202、environment 操作锁、ConfigMap 投射和审计回读。worker 只连 `127.0.0.1:6767`，继承既有认证环境，不使用跨 host 聚合 API。
 - 文件 SHA-256 到位后，完整分页、按 ID 去重枚举目标 daemon 的顶层 Codex。原生目录排除后台 workspace，专属操作再排除归档、internal、`paseo.parent-agent-id` 标记。按 `/workspace` 和匹配会话 cwd 刷新 `providers=['codex']`，再查询原生模型 ID 集合确认；无会话也必须刷新 `/workspace`。
 - reload 前重新完整枚举可见范围，并逐项复查 ID、provider、归档、internal、parent label、cwd 和 workspace。然后调用原生 `refreshAgent`；不检测 idle、不排队、不换模、不重放 turn。集合只存在本次调用内存中，审计保存操作结果，不成为 CP 会话登记。
@@ -36,4 +37,4 @@ catalog 文件已经投影到位，并不意味着现有 Paseo daemon/provider �
 - 尚无 rollout 的空 Codex 会话可能被原生 reload 拒绝。本地真实 smoke 观察到 `no rollout found`；逐项失败不阻止其他目标，不以重建或伪造成功掩盖。
 - 大集合可能耗尽本次预算，未执行项和未知项明确返回，用户核对后显式重试。
 - 升级暂停激活，升级匹配 CP/UI 和共享 worker 基座后再开放；实例组合通过既有显式更新流程采用。新 CP/旧 worker、旧 CP/新 worker 的不同 method 均拒绝，不自动重建。不得用更早仍含 destructive fallback 的 CP 回退开放激活。
-- 回退先关闭激活入口，再成套恢复匹配 CP/UI/worker；不能与含自动重建兜底的版本混用。不依赖 DB schema 迁移。
+- 回退先关闭激活入口，再成套恢复匹配 CP/UI/worker；不能与含自动重建兜底的版本混用。接受字节涉及 DB 迁移；旧实例须显式核验原 ConfigMap 内容后导入，回退恢复配套升级前数据库，不让旧 CP 直接读取新 schema。

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/lorelum/agent-platform/internal/accounts"
 	"regexp"
 	"strings"
 	"time"
@@ -24,6 +25,7 @@ type Authorization struct {
 type authorization struct {
 	Authorization
 	name, requestedConfig string
+	ownerID               string
 	cancel                context.CancelFunc
 	done                  chan struct{}
 }
@@ -58,6 +60,9 @@ func (s *Service) StartAuthorization(ctx context.Context, id, name, configID str
 		return Authorization{}, ErrUnavailable
 	}
 	if a := s.attempts[id]; a != nil {
+		if a.ownerID != accounts.OwnerID(ctx) {
+			return Authorization{}, apperr.ErrNotFound
+		}
 		if a.name != name || a.requestedConfig != configID {
 			return Authorization{}, fmt.Errorf("authorization id already used: %w", apperr.ErrConflict)
 		}
@@ -82,7 +87,7 @@ func (s *Service) StartAuthorization(ctx context.Context, id, name, configID str
 	}
 	expires := time.Now().Add(authorizationTTL)
 	loginCtx, cancel := context.WithDeadline(s.root, expires)
-	a := &authorization{Authorization: Authorization{ID: id, ConfigID: configID, State: "starting", ExpiresAt: expires}, name: name, requestedConfig: "", cancel: cancel, done: make(chan struct{})}
+	a := &authorization{Authorization: Authorization{ID: id, ConfigID: configID, State: "starting", ExpiresAt: expires}, name: name, ownerID: accounts.OwnerID(ctx), requestedConfig: "", cancel: cancel, done: make(chan struct{})}
 	if name == "" {
 		a.requestedConfig = configID
 	}

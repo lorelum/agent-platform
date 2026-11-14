@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   createHashRouter,
@@ -43,6 +43,8 @@ const queryClient = new QueryClient({
     mutations: { retry: false },
   },
 });
+// Allocate the remount key with the client, including identity-only scope changes.
+let resourceScopeKey = 0;
 async function clearSession(client: QueryClient) {
   await client.cancelQueries();
   // Keep the observed session query so the empty identity reaches SessionGate.
@@ -90,7 +92,7 @@ function SessionGate() {
         </button>
       </div>
     );
-  if (session.data && (!session.data.admin || session.data.mustChangePassword) && location.pathname !== '/account')
+  if (session.data && session.data.mustChangePassword && location.pathname !== '/account')
     return <Navigate to="/account" replace />;
   return session.data ? <Shell user={session.data} /> : <Navigate to="/login" replace />;
 }
@@ -98,6 +100,13 @@ function Shell({ user }: { user: Account }) {
   const location = useLocation();
   const client = useQueryClient();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const management = user.admin && new URLSearchParams(location.search).get('scope') === 'management';
+  const target = management ? location.pathname : '';
+  const resources = useMemo(() => {
+    const scoped = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 15_000 }, mutations: { retry: false } } });
+    scoped.setQueryData(['session'], user);
+    return { client: scoped, key: ++resourceScopeKey };
+  }, [user, management, target]);
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('ap-sidebar') === 'collapsed');
   const [theme, setTheme] = useState(() => localStorage.getItem('ap-theme') ?? 'system');
   const [logoutError, setLogoutError] = useState<unknown>(null);
@@ -169,7 +178,7 @@ function Shell({ user }: { user: Account }) {
           </button>
         </div>
         <nav>
-          {navigation.filter((item) => (user.admin && !user.mustChangePassword) || item.path === '/account').map((item) => (
+          {navigation.filter((item) => item.path === '/account' || (!user.mustChangePassword && (user.admin || !['/gateway', '/runtime-assets', '/execution-environments', '/users'].includes(item.path)))).map((item) => (
             <div key={item.path}>
               {item.group ? <div className="nav-group sidebar-label">{item.group}</div> : null}
               <NavLink
@@ -226,7 +235,8 @@ function Shell({ user }: { user: Account }) {
       <main id="main-content" className="main" tabIndex={-1}>
         <ErrorBanner error={logoutError} />
         <Suspense fallback={<Loading />}>
-          <Outlet />
+          {/* Identity edits share SessionGate's cache; resource pages keep scoped caches. */}
+          <QueryClientProvider key={location.pathname === '/account' ? 'session' : resources.key} client={location.pathname === '/account' ? client : resources.client}><Outlet /></QueryClientProvider>
         </Suspense>
       </main>
     </div>

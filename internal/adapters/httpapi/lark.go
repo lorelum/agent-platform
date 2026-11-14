@@ -8,11 +8,11 @@ import (
 
 func (s *Server) SetLarkService(service *connections.LarkService) { s.lark = service }
 func (s *Server) larkRoutes() {
-	s.mux.Handle("/v1/lark-configs", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleLarkConfigs, "POST": s.handleLarkConfigs})))
-	s.mux.Handle("/v1/lark-configs/{configID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"PUT": s.handleLarkConfigs, "DELETE": s.handleLarkConfigs})))
-	s.mux.Handle("/v1/containers/{containerID}/lark", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleLarkWorker, "PUT": s.handleLarkWorker})))
-	s.mux.Handle("/v1/containers/{containerID}/lark/logout", s.requireAuth(methodHandler("POST", s.handleLarkWorker)))
-	s.mux.Handle("/v1/containers/{containerID}/lark/authorizations/{attemptID}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleLarkWorker, "PUT": s.handleLarkWorker, "DELETE": s.handleLarkWorker})))
+	s.mux.Handle("/v1/lark-configs", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleLarkConfigs, "POST": s.handleLarkConfigs})))
+	s.mux.Handle("/v1/lark-configs/{configID}", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"PUT": s.handleLarkConfigs, "DELETE": s.handleLarkConfigs})))
+	s.mux.Handle("/v1/containers/{containerID}/lark", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleLarkWorker, "PUT": s.handleLarkWorker})))
+	s.mux.Handle("/v1/containers/{containerID}/lark/logout", s.requireBusiness(methodHandler("POST", s.handleLarkWorker)))
+	s.mux.Handle("/v1/containers/{containerID}/lark/authorizations/{attemptID}", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleLarkWorker, "PUT": s.handleLarkWorker, "DELETE": s.handleLarkWorker})))
 }
 func (s *Server) handleLarkConfigs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")

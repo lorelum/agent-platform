@@ -12,12 +12,12 @@ type RuntimeStore interface {
 	GetAppliedOMPConfig(context.Context, string) (AppliedOMPConfig, bool, error)
 	SetAppliedOMPConfig(context.Context, string, *AppliedOMPInput) error
 	GetCatalogProfile(context.Context, string) (CatalogProfile, error)
-	SetContainerCatalogProfile(context.Context, string, string) error
+	SetContainerCatalogProfile(context.Context, string, string, string) error
 }
 type Environment interface {
 	Lock(string) func()
 	ReconcileConfig(context.Context, environment.Container) (environment.ConfigProjection, error)
-	Audit(string, string, any)
+	AuditFor(context.Context, string, string, any)
 	OperatorAvailable() bool
 }
 type CatalogReloader interface {

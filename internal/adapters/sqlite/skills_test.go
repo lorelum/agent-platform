@@ -80,7 +80,7 @@ func TestListSkillsReadsOnlyMetadata(t *testing.T) {
 	}
 	// A lazy content expression fails if the list query reads it, without a
 	// timing/allocation threshold or changing the real stored payloads.
-	if _, err = store.db.ExecContext(ctx, `CREATE TEMP VIEW skills AS SELECT id,name,directory,revision,digest,source_json,json('unreadable content') AS content FROM main.skills`); err != nil {
+	if _, err = store.db.ExecContext(ctx, `CREATE TEMP VIEW skills AS SELECT id,name,directory,revision,digest,source_json,owner_user_id,json('unreadable content') AS content FROM main.skills`); err != nil {
 		t.Fatal(err)
 	}
 	listed, err := store.ListSkills(ctx)

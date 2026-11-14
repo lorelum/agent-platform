@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -36,14 +37,20 @@ func (r pluginLibraryRuntime) Call(c context.Context, id, method string, req any
 func TestPluginLibraryPersistenceIsIndependentOfWorker(t *testing.T) {
 	ctx := context.Background()
 	db := filepath.Join(t.TempDir(), "plugins.db")
-	store, err := Open(ctx, db)
+	legacy, err := sql.Open("sqlite", db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A populated v24 database must upgrade without changing accepted identities.
-	if err := goose.DownTo(store.db, "migrations", 24); err != nil {
+	t.Cleanup(func() { _ = legacy.Close() })
+	goose.SetBaseFS(migrationsFS)
+	if err := goose.SetDialect("sqlite"); err != nil {
 		t.Fatal(err)
 	}
+	// Seed v24 directly: the private-owner cutover cannot be undone to manufacture history.
+	if err := goose.UpTo(legacy, "migrations", 24); err != nil {
+		t.Fatal(err)
+	}
+	store := &Store{db: legacy}
 	service := plugins.New(nil, nil)
 	fetch := func(context.Context, string, string) ([]skills.File, skills.Source, error) {
 		return []skills.File{{Path: ".agents/plugins/marketplace.json", Data: []byte(`{"name":"native","plugins":[{"name":"probe","source":{"source":"local","path":"./plugins/probe"},"policy":{"installation":"AVAILABLE","authentication":"ON_INSTALL"}}]}`)}}, skills.Source{Commit: strings.Repeat("a", 40)}, nil

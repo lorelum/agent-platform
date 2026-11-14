@@ -300,11 +300,6 @@ func (s *Service) Delete(ctx context.Context, id string, revision int64) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.store.GetMCPSource(ctx, id); errors.Is(err, apperr.ErrNotFound) {
-		return s.secrets.DeleteMCPSecret(ctx, id, false)
-	} else if err != nil {
-		return err
-	}
 	if err := s.store.DeleteMCPSource(ctx, id, revision); err != nil {
 		return err
 	}
