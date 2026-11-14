@@ -99,6 +99,7 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
   OMP 分页场景创建 201 条真实非目标会话，每批最多启动 4 个原生进程，检查后终止填充进程；验证跨页刷新与进程隔离，OMP 脚本总期限为 240 秒。
 - 原生身份镜像验证：设置 `PASEO_IDENTITY_TEST_IMAGE=<base-image>`、`PASEO_IDENTITY_TEST_ASSETS_IMAGE=<codex-assets-image>` 后运行 `go test -v ./internal/native/paseo -run '^TestIdentityImage$' -count=1`；覆盖新身份、旧身份导入、只读挂载与重启/替换后的身份保留。未设置镜像时，普通 Go 测试会跳过此项。
 - Go↔TS 子进程集成：先完成上述 TS 构建，再运行 Go 测试；CI 按此顺序只跑一次 Go/race。CI 缺 Node 或 dist 直接失败，本地缺构建时明确 skip，不代表集成通过。
+  stdio 仅加载诊断依赖；TCP 在监听前加载并注册全部原生操作。Go 按连接代数记住已收到的 `runtime.ready`，支持事件先到和并发等待；连接替换/断开清除就绪状态，不放宽握手或重启超时。
 - 前端契约生成：`cd web && npm ci && npm run gen:api`
 - 契约源：`contracts/http/control-plane.yaml`（CP HTTP，生成 web 类型）；`contracts/http/gateway.yaml`（独立网关）；`contracts/ipc/worker-ops.schema.json`（运维 IPC）。执行 Pod 签名协议仍归 `internal/execution/protocol`。
 
