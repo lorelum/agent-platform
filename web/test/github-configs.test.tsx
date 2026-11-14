@@ -95,6 +95,7 @@ it('keeps an unconfirmed save distinct from cancellation and never resubmits it'
 });
 
 it('freezes a submitted name and does not start a second attempt during acceptance', async () => {
+  client.setQueryData(['github-configs'], { items: [], ghVersion: '2.97.0' });
   await mount(); await click('新建 GitHub 配置');
   const input = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
   await act(async () => {

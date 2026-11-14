@@ -2,6 +2,8 @@ package k8s
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"github.com/lorelum/agent-platform/internal/environment"
 	"reflect"
@@ -28,6 +30,14 @@ func retainedWorker(t *testing.T, adopted bool) (*Client, *fake.Clientset, envir
 			PVCs: []string{"saved-project", "saved-codex", "saved-paseo"}, Secret: environment.IPCSecretName(spec.ContainerID)}
 		spec.ExistingRefs.VolumeClaims = map[string]string{"workspace": "saved-project", "codex-home": "saved-codex", "paseo-home": "saved-paseo"}
 		spec.ExistingRefs.IdentitySecret = environment.PaseoIdentitySecretName(spec.ContainerID)
+		var random [32]byte
+		if _, err := rand.Read(random[:]); err != nil {
+			t.Fatal(err)
+		}
+		immutable := true
+		if _, err := cs.CoreV1().Secrets(spec.Namespace).Create(context.Background(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: passwordSecretName(spec.ContainerID), Labels: platformLabels(spec)}, Immutable: &immutable, Data: map[string][]byte{"password": []byte(base64.RawURLEncoding.EncodeToString(random[:]))}}, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	refs, err := c.Provision(context.Background(), spec)
 	if err != nil {

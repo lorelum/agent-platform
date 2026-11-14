@@ -6,7 +6,7 @@ import type { Schemas } from '../../api/client';
 import { isRecord, withNetworkGuard } from '../../api/client';
 import { activateProfile, getCatalogActivationStatus } from './catalog/api';
 import { listAllContainers } from '../environments/api';
-import { listUpstreamModels } from '../gateway/api';
+import { providedModels as listUpstreamModels } from './provided-models';
 import { Dialog, ErrorBanner, Icon, InfoBanner, Loading, SelectMenu, StatusBadge, statusLabel } from '../../shared/ui';
 import { entriesOf } from './catalog-model';
 import { NativeApplyEvidence } from './NativeApplyEvidence';
@@ -27,14 +27,12 @@ function profileModelSlugs(profile: CatalogProfile): string[] | null {
 
 export function ActivateDialog(props: {
   profile: CatalogProfile;
-  upstream: string | null;
-  upstreamFailed: boolean;
   activeAlias: string | null;
 } & (
   | { targetContainer: Schemas['ContainerDetail']; onAccepted: (operationId: string) => void; onCancel?: never }
   | { targetContainer?: undefined; onAccepted?: never; onCancel: () => void }
 )) {
-  const { profile, upstream, upstreamFailed, activeAlias, targetContainer, onAccepted, onCancel } = props;
+  const { profile, activeAlias, targetContainer, onAccepted, onCancel } = props;
   const embedded = targetContainer !== undefined;
   const queryClient = useQueryClient();
   const [selected, setSelected] = useState(targetContainer?.id ?? '');
@@ -55,7 +53,7 @@ export function ActivateDialog(props: {
 
   const slugs = profileModelSlugs(profile);
   const modelsQuery = useQuery({
-    queryKey: ['gateway', 'upstream-models', boundAlias ?? '', 'responses', 'activation-check'],
+    queryKey: ['provided', 'models', boundAlias ?? '', 'responses', 'activation-check'],
     queryFn: () => withNetworkGuard(() => listUpstreamModels(boundAlias ?? undefined)),
     enabled: slugs !== null,
     retry: false,
@@ -141,16 +139,7 @@ export function ActivateDialog(props: {
                 ) : null}
               </>
             ) : (
-              <>
-                当前上游：
-                {upstream !== null ? (
-                  <span className="mono">{upstream}</span>
-                ) : upstreamFailed ? (
-                  '读取失败'
-                ) : (
-                  '读取中…'
-                )}
-              </>
+<span>未绑定平台供给</span>
             )}
           </p>
 

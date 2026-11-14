@@ -3,8 +3,8 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	agentconfig "github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	audit "github.com/lorelum/agent-platform/internal/audit"
+	"github.com/lorelum/agent-platform/internal/environment"
 	"github.com/pressly/goose/v3"
 	"path/filepath"
 	"reflect"
@@ -40,6 +40,25 @@ func idleLegacyDB(t *testing.T) (string, *sql.DB) {
 	return path, db
 }
 
+// Legacy fixtures predate accepted snapshots and owners. Read the shared
+// columns explicitly while preserving the complete pre-upgrade worker record.
+func legacyContainers(ctx context.Context, db *sql.DB) ([]environment.Container, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id,name,framework,status,failure_reason,resources_json,catalog_profile_id,config_json,desired_revision,k8s_refs_json,idempotency_key,create_request_hash,created_at,updated_at,NULL,0,'' FROM containers ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []environment.Container{}
+	for rows.Next() {
+		c, err := scanContainer(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 func TestIdleRetirementUpgradeAndSchemaOnlyDown(t *testing.T) {
 	ctx := context.Background()
 	path, db := idleLegacyDB(t)
@@ -51,14 +70,14 @@ func TestIdleRetirementUpgradeAndSchemaOnlyDown(t *testing.T) {
 		if _, err := db.Exec(`INSERT INTO containers(id,name,framework,status,config_json) VALUES(?,?,'codex','creating','{"model":"m"}')`, id, id); err != nil {
 			t.Fatal(err)
 		}
-		if err := legacy.SetContainerStatus(ctx, id, "running"); err != nil {
+		if _, err := db.Exec(`UPDATE containers SET status='running' WHERE id=?`, id); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.Exec(`UPDATE containers SET idle_policy_json=? WHERE id=?`, policy, id); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := legacy.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "catalog", Framework: "codex", Name: "default", DataJSON: `{"model":"m"}`}); err != nil {
+	if _, err := db.Exec(`INSERT INTO catalog_profiles(id,framework,name,data_json) VALUES('catalog','codex','default','{"model":"m"}')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO sessions(id,container_id,status,thread_id) VALUES('session','enabled','running','native-thread')`); err != nil {
@@ -68,8 +87,12 @@ func TestIdleRetirementUpgradeAndSchemaOnlyDown(t *testing.T) {
 	if err := legacy.AppendAuditLog(ctx, audit); err != nil {
 		t.Fatal(err)
 	}
-	before, err := legacy.ListContainers(ctx)
+	before, err := legacyContainers(ctx, db)
 	if err != nil {
+		t.Fatal(err)
+	}
+	rollbackPath := filepath.Join(t.TempDir(), "rollback.db")
+	if _, err := db.Exec(`VACUUM INTO ?`, rollbackPath); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -100,20 +123,28 @@ func TestIdleRetirementUpgradeAndSchemaOnlyDown(t *testing.T) {
 			t.Fatalf("retained data changed: %s", query)
 		}
 	}
-	if err := goose.DownTo(upgraded.db, "migrations", 8); err != nil {
+	rollback, err := sql.Open("sqlite", rollbackPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollback.Close()
+	if err := goose.UpTo(rollback, "migrations", 9); err != nil {
+		t.Fatal(err)
+	}
+	if err := goose.DownTo(rollback, "migrations", 8); err != nil {
 		t.Fatal(err)
 	}
 	var policies int
-	if err := upgraded.db.QueryRow(`SELECT count(*) FROM containers WHERE idle_policy_json IS NOT NULL`).Scan(&policies); err != nil {
+	if err := rollback.QueryRow(`SELECT count(*) FROM containers WHERE idle_policy_json IS NOT NULL`).Scan(&policies); err != nil {
 		t.Fatal(err)
 	}
 	if policies != 0 {
 		t.Fatal("Down must not restore deleted policies")
 	}
-	if err := goose.Up(upgraded.db, "migrations"); err != nil {
+	if err := goose.UpTo(rollback, "migrations", 9); err != nil {
 		t.Fatal(err)
 	}
-	assertNoIdleColumn(t, upgraded.db)
+	assertNoIdleColumn(t, rollback)
 }
 
 func TestIdleRetirementMigrationFailureDoesNotAdvance(t *testing.T) {

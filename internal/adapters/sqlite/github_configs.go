@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/lorelum/agent-platform/internal/accounts"
 
 	apperr "github.com/lorelum/agent-platform/internal/apperr"
 	connections "github.com/lorelum/agent-platform/internal/assembly/connections"
@@ -13,13 +14,16 @@ import (
 // GitHubConfig contains metadata only; credentials never enter ordinary storage.
 
 func (s *Store) CreateGitHubConfig(ctx context.Context, c connections.GitHubConfig) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO github_configs(id,name,account_id,login,secret_name) VALUES(?,?,?,?,?)`, c.ID, c.Name, c.AccountID, c.Login, c.SecretName)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO github_configs(id,name,account_id,login,secret_name,owner_user_id) VALUES(?,?,?,?,?,?)`, c.ID, c.Name, c.AccountID, c.Login, c.SecretName, nullableString(accounts.OwnerID(ctx)))
 	if err != nil {
 		return mapStorageError("create GitHub configuration", err)
 	}
 	return nil
 }
 func (s *Store) GetGitHubConfig(ctx context.Context, id string) (connections.GitHubConfig, error) {
+	if err := checkOwner(ctx, s.db, "github_configs", id); err != nil {
+		return connections.GitHubConfig{}, err
+	}
 	var c connections.GitHubConfig
 	err := s.db.QueryRowContext(ctx, `SELECT id,name,account_id,login,secret_name FROM github_configs WHERE id=?`, id).Scan(&c.ID, &c.Name, &c.AccountID, &c.Login, &c.SecretName)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -46,7 +50,7 @@ func (s *Store) UpdateGitHubAccount(ctx context.Context, id string, account conn
 	return nil
 }
 func (s *Store) ListGitHubConfigs(ctx context.Context) ([]connections.GitHubConfig, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,account_id,login,secret_name FROM github_configs ORDER BY name,id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,account_id,login,secret_name FROM github_configs WHERE (?='' OR owner_user_id=?) ORDER BY name,id`, accounts.OwnerID(ctx), accounts.OwnerID(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("list GitHub configurations: %w", err)
 	}
@@ -62,6 +66,9 @@ func (s *Store) ListGitHubConfigs(ctx context.Context) ([]connections.GitHubConf
 	return items, rows.Err()
 }
 func (s *Store) DeleteGitHubConfig(ctx context.Context, id string) error {
+	if err := checkConnectionDeleteOwner(ctx, s.db, "github_configs", id); err != nil {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM github_configs WHERE id=?`, id)
 	if err != nil {
 		return mapStorageError("delete GitHub configuration (referenced workers must be removed first)", err)
@@ -96,6 +103,9 @@ func (s *Store) ContainerGitHubConfig(ctx context.Context, id string) (string, e
 	return selected, nil
 }
 func pinGitHubConfig(ctx context.Context, tx *sql.Tx, id, configID string) error {
+	if err := requireReference(ctx, tx, id, "github_configs", configID); err != nil {
+		return err
+	}
 	if configID == "" {
 		return nil
 	}

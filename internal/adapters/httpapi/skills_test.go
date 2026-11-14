@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/environment"
@@ -153,6 +154,11 @@ func TestSkillsHistoricalRemoveReceipt(t *testing.T) {
 	const token = "historical-skills-test"
 	server := newTestServer(t, token)
 	store := fixtureStore(server)
+	admin, err := server.accounts.Administrator(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = accounts.WithAccess(ctx, accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
 	setHTTPTestCreator(server, newHTTPTestCreator(store, nil, nil, nil, server.cfg, server.logger))
 	if err := registerHTTPFixtureContainer(store, ctx, &environment.Container{ID: "historical", Name: "historical", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
 		t.Fatal(err)

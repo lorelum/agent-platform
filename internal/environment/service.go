@@ -17,6 +17,7 @@ type Store interface {
 	SetContainerFailure(context.Context, string, string) error
 	ConditionalRecover(context.Context, string) (bool, error)
 	ConditionalRelease(context.Context, string) (bool, error)
+	ConditionalDisableRelease(context.Context, string) (bool, error)
 	ConditionalWake(context.Context, string) (bool, error)
 	RetryFailedContainer(context.Context, string) (bool, error)
 	DeleteContainer(context.Context, string) error
@@ -39,13 +40,24 @@ type ProjectionProvider interface {
 func (c *Service) SetProjectionProvider(p ProjectionProvider)   { c.projection = p }
 func (c *Service) SetPostReady(f func(context.Context, string)) { c.postReady = f }
 func (c *Service) Lock(id string) func()                        { return c.ops.lock(id) }
+func (c *Service) ConnectionPassword(ctx context.Context, id string) (string, error) {
+	reader, ok := c.operator.(interface {
+		ReadPaseoPassword(context.Context, string) (string, error)
+	})
+	if !ok {
+		return "", ErrOperatorUnavailable
+	}
+	if _, err := c.store.GetContainer(ctx, id); err != nil {
+		return "", err
+	}
+	return reader.ReadPaseoPassword(ctx, id)
+}
 func (c *Service) Get(ctx context.Context, id string) (Container, error) {
 	return c.store.GetContainer(ctx, id)
 }
-func (c *Service) OperatorAvailable() bool                 { return c.operator != nil }
-func (c *Service) Available() bool                         { return c.operator != nil && c.waiter != nil }
-func (c *Service) StartProvision(container Container)      { go c.provision(container) }
-func (c *Service) Audit(action, target string, detail any) { c.audit(action, target, detail) }
+func (c *Service) OperatorAvailable() bool            { return c.operator != nil }
+func (c *Service) Available() bool                    { return c.operator != nil && c.waiter != nil }
+func (c *Service) StartProvision(container Container) { go c.provision(container) }
 func (c *Service) ResolveAgents(agents []string, framework string) ([]string, string, error) {
 	return resolveResidentAgents(agents, framework)
 }

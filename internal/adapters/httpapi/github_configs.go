@@ -65,6 +65,17 @@ func (s *Server) handleGitHubAuthorization(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	id := r.PathValue("attemptID")
+	if r.Method != http.MethodPut {
+		a, err := s.github.Authorization(id)
+		if err != nil {
+			writeConnectionError(w, err)
+			return
+		}
+		if _, err = s.github.Status(r.Context(), a.ConfigID); err != nil {
+			writeConnectionError(w, err)
+			return
+		}
+	}
 	var result connections.Authorization
 	var err error
 	switch r.Method {

@@ -38,6 +38,12 @@ import (
 )
 
 func main() {
+	if handled, err := runOwnershipCommand(context.Background(), os.Args[1:], os.Stdout); handled {
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if handled, code := runExecPodCommand(os.Args[1:]); handled {
 		os.Exit(code)
 	}
@@ -181,7 +187,7 @@ func main() {
 	}
 	configApp := agentconfig.NewApplication(store, ompService, lifecycle, catalogReloader, ompReloader)
 	codexService := agentconfig.NewCodexService(store)
-	creator := controlplane.NewCreator(store, lifecycle, configApp, codexService, cfg.MaxContainers)
+	creator := controlplane.NewCreator(store, lifecycle, configApp, cfg.MaxContainers)
 	creator.SetOMPConfigService(ompService)
 	creator.SetGitHubConfigService(githubService)
 	creator.SetPaseoProjection(cfg.PaseoExposureEnabled, cfg.PaseoDomainSuffix)

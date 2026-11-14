@@ -90,6 +90,6 @@ func (c *Service) RequestWake(ctx context.Context, id string) (Container, error)
 	}
 	container.Status = "creating"
 	container.FailureReason = ""
-	c.audit("container.transition", "container:"+id, map[string]any{"from": "released", "to": "creating", "via": "wake"})
+	c.AuditFor(ctx, "container.transition", "container:"+id, map[string]any{"from": "released", "to": "creating", "via": "wake"})
 	return container, nil
 }

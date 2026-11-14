@@ -6,13 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/lorelum/agent-platform/internal/accounts"
+	"reflect"
 
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 )
 
 func (s *Store) ListMCPSources(ctx context.Context) ([]mcp.Source, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT document,secret_digest FROM mcp_sources ORDER BY id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT document,secret_digest FROM mcp_sources WHERE (?='' OR owner_user_id=?) ORDER BY id`, accounts.OwnerID(ctx), accounts.OwnerID(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("list MCP sources: %w", err)
 	}
@@ -33,6 +35,9 @@ func (s *Store) ListMCPSources(ctx context.Context) ([]mcp.Source, error) {
 	return out, rows.Err()
 }
 func (s *Store) GetMCPSource(ctx context.Context, id string) (mcp.Source, error) {
+	if err := checkOwner(ctx, s.db, "mcp_sources", id); err != nil {
+		return mcp.Source{}, err
+	}
 	var b, digest string
 	err := s.db.QueryRowContext(ctx, `SELECT document,secret_digest FROM mcp_sources WHERE id=?`, id).Scan(&b, &digest)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -57,8 +62,11 @@ func (s *Store) SaveMCPSource(ctx context.Context, v mcp.Source) (mcp.Source, er
 	}
 	var result sql.Result
 	if expected == 0 {
-		result, err = s.db.ExecContext(ctx, `INSERT INTO mcp_sources(id,revision,secret_digest,document) VALUES(?,?,?,?)`, v.ID, v.Revision, v.SecretDigest, string(b))
+		result, err = s.db.ExecContext(ctx, `INSERT INTO mcp_sources(id,revision,secret_digest,document,owner_user_id) VALUES(?,?,?,?,?)`, v.ID, v.Revision, v.SecretDigest, string(b), nullableString(accounts.OwnerID(ctx)))
 	} else {
+		if err := checkOwner(ctx, s.db, "mcp_sources", v.ID); err != nil {
+			return v, err
+		}
 		result, err = s.db.ExecContext(ctx, `UPDATE mcp_sources SET revision=?,secret_digest=?,document=? WHERE id=? AND revision=?`, v.Revision, v.SecretDigest, string(b), v.ID, expected)
 	}
 	if err != nil {
@@ -74,6 +82,9 @@ func (s *Store) SaveMCPSource(ctx context.Context, v mcp.Source) (mcp.Source, er
 	return v, nil
 }
 func (s *Store) DeleteMCPSource(ctx context.Context, id string, revision int64) error {
+	if err := checkConnectionDeleteOwner(ctx, s.db, "mcp_sources", id); err != nil {
+		return err
+	}
 	result, err := s.db.ExecContext(ctx, `DELETE FROM mcp_sources WHERE id=? AND revision=?`, id, revision)
 	if err != nil {
 		return fmt.Errorf("delete MCP source: %w", err)
@@ -83,7 +94,13 @@ func (s *Store) DeleteMCPSource(ctx context.Context, id string, revision int64) 
 		return fmt.Errorf("MCP delete affected rows: %w", err)
 	}
 	if changed != 1 {
-		return apperr.ErrConflict
+		var exists bool
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mcp_sources WHERE id=?)`, id).Scan(&exists); err != nil {
+			return fmt.Errorf("read MCP deletion state: %w", err)
+		}
+		if exists {
+			return apperr.ErrConflict
+		}
 	}
 	return nil
 }
@@ -106,6 +123,13 @@ func pinInitialMCP(ctx context.Context, tx *sql.Tx, id string, state *mcp.State)
 	if state == nil {
 		return nil
 	}
+	for _, sources := range state.Snapshot.Agents {
+		for _, source := range sources {
+			if err := requireReference(ctx, tx, id, "mcp_sources", source.ID); err != nil {
+				return err
+			}
+		}
+	}
 	b, err := json.Marshal(state)
 	if err != nil {
 		return fmt.Errorf("encode initial MCP: %w", err)
@@ -125,6 +149,34 @@ func (s *Store) AcceptMCP(ctx context.Context, id string, state mcp.State, runti
 		}
 		if revision != runtimeRevision || status != "running" || capability != "1" {
 			return apperr.ErrConflict
+		}
+		var previous mcp.State
+		if state.Revision > 0 {
+			var document string
+			if err := tx.QueryRowContext(ctx, `SELECT document FROM container_mcp WHERE container_id=?`, id).Scan(&document); err != nil {
+				return fmt.Errorf("read accepted MCP reference: %w", err)
+			}
+			if err := json.Unmarshal([]byte(document), &previous); err != nil {
+				return fmt.Errorf("decode accepted MCP reference: %w", err)
+			}
+		}
+		for agent, sources := range state.Snapshot.Agents {
+			for _, source := range sources {
+				retained := false
+				for _, accepted := range previous.Snapshot.Agents[agent] {
+					if reflect.DeepEqual(source, accepted) {
+						retained = true
+						break
+					}
+				}
+				// An unchanged accepted snapshot survives source deletion; only a
+				// newly accepted reference needs the current private source.
+				if !retained {
+					if err := requireReference(ctx, tx, id, "mcp_sources", source.ID); err != nil {
+						return err
+					}
+				}
+			}
 		}
 		expected := state.Revision
 		state.Revision++

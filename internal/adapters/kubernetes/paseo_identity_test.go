@@ -57,6 +57,10 @@ func TestPaseoIdentityLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			original := append([]byte(nil), sec.Data[paseo.IdentityFilename]...)
+			password, err := c.ReadPaseoPassword(ctx, spec.ContainerID)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if err := paseo.ValidateIdentity(original); err != nil {
 				t.Fatal(err)
 			}
@@ -81,6 +85,10 @@ func TestPaseoIdentityLifecycle(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			currentPassword, err := c.ReadPaseoPassword(ctx, spec.ContainerID)
+			if err != nil || currentPassword != password {
+				t.Fatal("retained lifecycle changed the direct password")
+			}
 			if !bytes.Equal(original, sec.Data[paseo.IdentityFilename]) {
 				t.Fatal("lifecycle changed the identity")
 			}
@@ -96,6 +104,9 @@ func TestPaseoIdentityLifecycle(t *testing.T) {
 			}
 			if _, err := cs.CoreV1().Secrets(spec.Namespace).Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 				t.Fatal("purge retained identity")
+			}
+			if _, err := cs.CoreV1().Secrets(spec.Namespace).Get(ctx, passwordSecretName(spec.ContainerID), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+				t.Fatal("purge retained direct password")
 			}
 		})
 	}

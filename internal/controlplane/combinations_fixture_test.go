@@ -3,11 +3,14 @@ package controlplane_test
 import (
 	"context"
 	"encoding/json"
+	"github.com/lorelum/agent-platform/internal/accounts"
 	"testing"
 
 	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/environment"
+	"github.com/lorelum/agent-platform/internal/native/codex"
 )
 
 func fixtureCombination() environment.ResidentCombination {
@@ -22,7 +25,24 @@ func fixtureCombination() environment.ResidentCombination {
 // Existing lifecycle tests create records directly to select a lifecycle state;
 // production creation fixes this target inside CreateContainerIdempotent.
 func createFixtureContainer(store *sqlite.Store, ctx context.Context, c *environment.Container) error {
+	c.OwnerUserID = accounts.OwnerID(ctx)
 	if c.Framework == "codex" {
+		if c.CatalogProfileID != "" {
+			profile, err := store.GetCatalogProfile(ctx, c.CatalogProfileID)
+			if err != nil {
+				return err
+			}
+			c.CatalogSnapshotJSON, err = agentconfig.AcceptCatalogData(profile.DataJSON)
+			if err != nil {
+				return err
+			}
+		} else {
+			raw, err := json.Marshal(codex.DefaultConfig())
+			if err != nil {
+				return err
+			}
+			c.CatalogSnapshotJSON = string(raw)
+		}
 		var refs environment.K8sRefs
 		if c.K8sRefsJSON != "" {
 			if err := json.Unmarshal([]byte(c.K8sRefsJSON), &refs); err != nil {
@@ -49,6 +69,15 @@ func createFixtureContainer(store *sqlite.Store, ctx context.Context, c *environ
 		c.K8sRefsJSON = string(raw)
 	}
 	return store.RegisterEnvironment(ctx, c)
+}
+
+func fixtureAcceptedCatalogJSON(t *testing.T) string {
+	t.Helper()
+	raw, err := json.Marshal(codex.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
 }
 
 func fixtureTargetJSON(t *testing.T) string {

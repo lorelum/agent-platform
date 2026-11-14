@@ -5,19 +5,26 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/lorelum/agent-platform/internal/accounts"
 
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
 )
 
 func (s *Store) SaveLarkConfig(ctx context.Context, c connections.LarkConfig) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO lark_configs(id,name,app_id,brand) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,app_id=excluded.app_id,brand=excluded.brand`, c.ID, c.Name, c.AppID, c.Brand)
+	if _, err := s.GetLarkConfig(ctx, c.ID); err != nil && !errors.Is(err, apperr.ErrNotFound) {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO lark_configs(id,name,app_id,brand,owner_user_id) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,app_id=excluded.app_id,brand=excluded.brand`, c.ID, c.Name, c.AppID, c.Brand, nullableString(accounts.OwnerID(ctx)))
 	if err != nil {
 		return mapStorageError("save stable Lark application", err)
 	}
 	return nil
 }
 func (s *Store) GetLarkConfig(ctx context.Context, id string) (connections.LarkConfig, error) {
+	if err := checkOwner(ctx, s.db, "lark_configs", id); err != nil {
+		return connections.LarkConfig{}, err
+	}
 	var c connections.LarkConfig
 	err := s.db.QueryRowContext(ctx, `SELECT id,name,app_id,brand FROM lark_configs WHERE id=?`, id).Scan(&c.ID, &c.Name, &c.AppID, &c.Brand)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -29,7 +36,7 @@ func (s *Store) GetLarkConfig(ctx context.Context, id string) (connections.LarkC
 	return c, nil
 }
 func (s *Store) ListLarkConfigs(ctx context.Context) ([]connections.LarkConfig, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,app_id,brand FROM lark_configs ORDER BY name,id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,app_id,brand FROM lark_configs WHERE (?='' OR owner_user_id=?) ORDER BY name,id`, accounts.OwnerID(ctx), accounts.OwnerID(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("list Lark applications: %w", err)
 	}
@@ -45,6 +52,9 @@ func (s *Store) ListLarkConfigs(ctx context.Context) ([]connections.LarkConfig, 
 	return out, rows.Err()
 }
 func (s *Store) DeleteLarkConfig(ctx context.Context, id string) error {
+	if err := checkConnectionDeleteOwner(ctx, s.db, "lark_configs", id); err != nil {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM lark_configs WHERE id=?`, id)
 	if err != nil {
 		return mapStorageError("delete Lark application (workers still reference it)", err)
@@ -80,6 +90,9 @@ func (s *Store) ContainerLarkConfig(ctx context.Context, id string) (string, err
 }
 
 func pinLarkConfig(ctx context.Context, tx *sql.Tx, id, configID string) error {
+	if err := requireReference(ctx, tx, id, "lark_configs", configID); err != nil {
+		return err
+	}
 	if configID == "" {
 		return nil
 	}
@@ -91,6 +104,9 @@ func pinLarkConfig(ctx context.Context, tx *sql.Tx, id, configID string) error {
 }
 
 func (s *Store) SetContainerLarkConfig(ctx context.Context, id, configID string) error {
+	if err := requireReference(ctx, s.db, id, "lark_configs", configID); err != nil {
+		return err
+	}
 	var err error
 	if configID == "" {
 		_, err = s.db.ExecContext(ctx, `DELETE FROM container_lark_configs WHERE container_id=?`, id)

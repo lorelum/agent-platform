@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/audit"
@@ -14,55 +15,6 @@ import (
 	"sync"
 	"testing"
 )
-
-// TestUpstreamModelsRoute 上游名单端点：200 名单投影 / 未装配 503。
-func TestUpstreamModelsRoute(t *testing.T) {
-	s := newTestServer(t, "test-token")
-
-	// 未装配（stdio 形态）→ 503
-	rec := doReq(t, s.Handler(), "GET", "/v1/catalog/upstream-models", "test-token")
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("未装配 upstream=%d body=%s", rec.Code, rec.Body.String())
-	}
-
-	fetcher := &fakeGatewayClient{readModels: []gatewayclient.UpstreamModel{{ID: "gpt-5.6-luna"}, {ID: "glm-5"}}}
-	s.gateway = fetcher
-	rec = doReq(t, s.Handler(), "GET", "/v1/catalog/upstream-models", "test-token")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("upstream=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var body struct {
-		Models []gatewayclient.UpstreamModel `json:"models"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || len(body.Models) != 2 || body.Models[0].ID != "gpt-5.6-luna" {
-		t.Fatalf("upstream body=%s err=%v", rec.Body.String(), err)
-	}
-
-	// Full public error mapping is covered by TestHTTPHandlerErrorContract.
-}
-
-// TestUpstreamModelsAliasRoute alias 参数（#146）：透传到取数器；未定义 404；
-// 形状非法 400（不落到取数器）。
-func TestUpstreamModelsAliasRoute(t *testing.T) {
-	s := newTestServer(t, "test-token")
-	fetcher := &fakeGatewayClient{readModels: []gatewayclient.UpstreamModel{{ID: "deepseek-v4"}}}
-	s.gateway = fetcher
-
-	rec := doReq(t, s.Handler(), "GET", "/v1/catalog/upstream-models?alias=corp", "test-token")
-	if rec.Code != http.StatusOK || fetcher.gotAlias != "corp" {
-		t.Fatalf("alias 未透传: code=%d gotAlias=%q body=%s", rec.Code, fetcher.gotAlias, rec.Body.String())
-	}
-	rec = doReq(t, s.Handler(), "GET", "/v1/catalog/upstream-models", "test-token")
-	if rec.Code != http.StatusOK || fetcher.gotAlias != "" {
-		t.Fatalf("缺省应回落当前上游: code=%d gotAlias=%q", rec.Code, fetcher.gotAlias)
-	}
-
-	fetcher.err = nil
-	rec = doReq(t, s.Handler(), "GET", "/v1/catalog/upstream-models?alias=Corp", "test-token")
-	if rec.Code != http.StatusBadRequest || decodeError(t, rec).Error.Code != "INVALID_ARGUMENT" {
-		t.Fatalf("非法 alias 形状: code=%d body=%s", rec.Code, rec.Body.String())
-	}
-}
 
 // TestGatewayUpstreamsRoute 预置组列表（#146 / #156）：每组回别名 + baseURL +
 // key 指纹与 active 标记；未装配 503；读取失败按映射错误返回。
@@ -118,6 +70,11 @@ func TestActivateCatalogProfileRoute(t *testing.T) {
 	reg := &httpFakeRegistrar{}
 	s, store := newCreatorTestServer(t, op, reg)
 	ctx := context.Background()
+	admin, err := s.accounts.Administrator(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = accounts.WithAccess(ctx, accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
 	if err := createHTTPFixtureContainer(store, ctx, &environment.Container{ID: "c-run", Name: "r", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
 		t.Fatal(err)
 	}
@@ -153,6 +110,9 @@ func TestActivateCatalogProfileRoute(t *testing.T) {
 
 	// 未装配 agentconfig application（纯 API 形态）→ 503
 	bare := newTestServer(t, "test-token")
+	if err := createHTTPFixtureContainer(fixtureStore(bare), context.Background(), &environment.Container{ID: "c-run", Name: "running", Framework: "codex", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
 	rec = doBodyReq(t, bare.Handler(), "POST", "/v1/containers/c-run/catalog-profile", "test-token", `{"profileId":"prof-1"}`)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("agentconfig 未装配=%d body=%s", rec.Code, rec.Body.String())
@@ -164,6 +124,11 @@ func TestGetCatalogActivationRoute(t *testing.T) {
 	reg := &httpFakeRegistrar{}
 	s, store := newCreatorTestServer(t, op, reg)
 	ctx := context.Background()
+	admin, err := s.accounts.Administrator(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = accounts.WithAccess(ctx, accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
 	if err := createHTTPFixtureContainer(store, ctx, &environment.Container{ID: "c-run", Name: "r", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
 		t.Fatal(err)
 	}
@@ -216,6 +181,11 @@ func TestCatalogOperationIDIsStrict(t *testing.T) {
 	reg := &httpFakeRegistrar{}
 	s, store := newCreatorTestServer(t, op, reg)
 	ctx := context.Background()
+	admin, err := s.accounts.Administrator(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = accounts.WithAccess(ctx, accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
 	if err := createHTTPFixtureContainer(store, ctx, &environment.Container{ID: "c-run", Name: "r", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
 		t.Fatal(err)
 	}
@@ -275,6 +245,7 @@ func TestUpstreamModelsProtocolForwarding(t *testing.T) {
 		{"/v1/catalog/upstream-models", "protocol=responses", http.StatusOK, ""},
 		{"/v1/catalog/upstream-models?protocol=messages", "protocol=messages", http.StatusOK, ""},
 		{"/v1/catalog/upstream-models?alias=corp&protocol=chat", "alias=corp&protocol=chat", http.StatusOK, ""},
+		{"/v1/catalog/upstream-models?alias=Corp", "", http.StatusBadRequest, "INVALID_ARGUMENT"},
 		{"/v1/catalog/upstream-models?protocol=", "", http.StatusBadRequest, "INVALID_ARGUMENT"},
 		{"/v1/catalog/upstream-models?protocol=bogus", "", http.StatusBadRequest, "INVALID_ARGUMENT"},
 		{"/v1/catalog/upstream-models?protocol=chat&protocol=messages", "", http.StatusBadRequest, "INVALID_ARGUMENT"},
@@ -317,6 +288,11 @@ func TestNativeCatalogErrorsKeepHTTPContract(t *testing.T) {
 		t.Fatalf("CRUD validation: %d %s", rec.Code, rec.Body.String())
 	}
 	ctx := context.Background()
+	admin, err := s.accounts.Administrator(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = accounts.WithAccess(ctx, accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
 	if err := store.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "prof-invalid", Framework: "codex", Name: "invalid", DataJSON: invalid}); err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
@@ -165,6 +166,11 @@ func TestHTTPHandlerErrorContract(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newTestServer(t, "test-token")
 			s.gateway = &fakeGatewayClient{err: tc.upstream}
+			if tc.method == http.MethodDelete {
+				if err := createHTTPFixtureContainer(fixtureStore(s), context.Background(), &environment.Container{ID: "ctr-contract", Name: "confirmation-target", Framework: "codex", Status: "released"}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			rec := doReq(t, s.Handler(), tc.method, tc.path, "test-token")
 			body := decodeError(t, rec)
 			if rec.Code != tc.status || body.Error.Code != tc.code {

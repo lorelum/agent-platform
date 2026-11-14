@@ -25,9 +25,10 @@ beforeEach(() => {
   for (const protocol of PROTOCOLS) {
     client.setQueryData(gatewayKeys.config(protocol), slot);
     client.setQueryData(gatewayKeys.upstreams(protocol), { groups: [], activeAlias: null });
+    client.setQueryData(['provided', 'bindings', protocol], { groups: [], activeAlias: null });
   }
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
-    if (path.startsWith('/v1/catalog/upstream-models')) return Response.json({ models: [{ id: 'model-a' }] });
+    if (path.startsWith('/v1/provided-models')) return Response.json({ models: [{ id: 'model-a' }] });
     throw Error(`Unexpected request: ${path}`);
   }));
 });
@@ -101,7 +102,7 @@ it('locks Codex application to the current environment and waits for operation-s
       reads.push(path);
       return operationResponse;
     }
-    if (path.startsWith('/v1/catalog/upstream-models')) return Response.json({ models: [{ id: 'model-a' }] });
+    if (path.startsWith('/v1/provided-models')) return Response.json({ models: [{ id: 'model-a' }] });
     if (path === '/v1/containers' || path.startsWith('/v1/containers?')) return Response.json({ items: [detail], next_page_token: '' });
     if (path === '/v1/containers/example') return Response.json(detail);
     throw Error(`Unexpected request: ${path}`);
@@ -132,8 +133,7 @@ it('locks Codex application to the current environment and waits for operation-s
 
 it('follows the associated upstream and clears old model results before loading the new source', async () => {
   const groups = { groups: [{ alias: 'upstream-a' }], activeAlias: 'default-a' };
-  client.setQueryData(['gateway', 'upstreams'], groups);
-  client.setQueryData(gatewayKeys.upstreams('responses'), groups);
+  client.setQueryData(['provided', 'bindings', 'responses'], groups);
   await mount(<CatalogProfileEditor id="new" />);
   await click([...host.querySelectorAll<HTMLElement>('summary')].find(x => x.textContent === '导入上游模型')!);
   expect(host.querySelector('[aria-label="上游来源"]')!.textContent).toContain('default-a');
@@ -144,7 +144,7 @@ it('follows the associated upstream and clears old model results before loading 
   expect(host.querySelector('[aria-label="上游来源"]')!.textContent).toBe('upstream-a');
   expect(host.querySelector('.config-chips')).toBeNull();
   await click(button('拉取名单')); await flush();
-  const discoveryRequests = vi.mocked(fetch).mock.calls.filter(([path]) => String(path).startsWith('/v1/catalog/upstream-models'));
+  const discoveryRequests = vi.mocked(fetch).mock.calls.filter(([path]) => String(path).startsWith('/v1/provided-models'));
   expect(new URL(String(discoveryRequests.at(-1)![0]), 'https://console.test').searchParams.get('alias')).toBe('upstream-a');
 });
 

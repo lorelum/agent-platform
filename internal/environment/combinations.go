@@ -48,6 +48,6 @@ func (c *Service) CollectFacts(ctx context.Context, id string, external *Resourc
 	if err := c.store.SetK8sRefs(ctx, id, saved); err != nil {
 		return saved, err
 	}
-	c.audit("container.facts.collected", "container:"+id, map[string]any{"image": facts.Image, "evidence": facts.Evidence})
+	c.AuditFor(ctx, "container.facts.collected", "container:"+id, map[string]any{"image": facts.Image, "evidence": facts.Evidence})
 	return saved, nil
 }

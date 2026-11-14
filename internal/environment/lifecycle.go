@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/audit"
 	config "github.com/lorelum/agent-platform/internal/settings"
@@ -274,10 +275,8 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 	if err != nil {
 		return WorkerSpec{}, err
 	}
-	secretName := "happy-secrets"
 	namespace := "agents"
 	if c.cfg != nil {
-		secretName = c.cfg.WorkerSecretName
 		namespace = c.cfg.K8sNamespace
 	}
 	// strict stored-refs interpretation for supply/reconcile/retry: Complete is
@@ -312,7 +311,7 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 		Config: projection,
 		OMP:    ompProjection,
 		SecretRefs: []SecretRef{
-			{EnvVar: "PASEO_PASSWORD", SecretName: secretName, Key: "paseo-password"},
+			{EnvVar: "PASEO_PASSWORD", SecretName: container.ID + "-paseo-password", Key: "password"},
 		},
 		// replicas 期望由状态推导（#117，不加列）：released ⇒ 0（停算力保对象），
 		// 其余 ⇒ 1——provision/reconcile/激活链三路共用本入口即收敛。reconcile
@@ -376,7 +375,7 @@ func (c *Service) Release(ctx context.Context, id string) error {
 		return err
 	}
 	if container.Status == "released" {
-		return nil
+		return c.store.SetContainerStatus(ctx, id, "released")
 	}
 	if c.operator == nil {
 		return ErrOperatorUnavailable
@@ -397,7 +396,7 @@ func (c *Service) Release(ctx context.Context, id string) error {
 	if !ok {
 		return fmt.Errorf("%w: 容器状态 %q 不可释放（仅 running/failed）", apperr.ErrConflict, container.Status)
 	}
-	c.audit("container.transition", "container:"+id, map[string]any{"from": container.Status, "to": "released"})
+	c.AuditFor(ctx, "container.transition", "container:"+id, map[string]any{"from": container.Status, "to": "released"})
 	refs := refsFromStoredOrID(container, c.namespace())
 	scaleCtx, scaleCancel := context.WithTimeout(context.Background(), activateOpTimeout)
 	err = c.operator.Scale(scaleCtx, refs, 0)
@@ -407,7 +406,7 @@ func (c *Service) Release(ctx context.Context, id string) error {
 		c.logger.Error("release scale 0 失败（reconcile 将收敛）", "container", id, "err", err)
 	}
 	c.clearFailureAudit(id)
-	c.audit("container.release", "container:"+id, map[string]any{"status": "released", "replicas": 0})
+	c.AuditFor(ctx, "container.release", "container:"+id, map[string]any{"status": "released", "replicas": 0})
 	return nil
 }
 
@@ -444,7 +443,7 @@ func (c *Service) Restart(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	c.audit("container.restart", "container:"+id, map[string]any{"status": "running", "mode": "rolling-rebuild"})
+	c.AuditFor(ctx, "container.restart", "container:"+id, map[string]any{"status": "running", "mode": "rolling-rebuild"})
 	return nil
 }
 
@@ -463,7 +462,7 @@ func (c *Service) Purge(ctx context.Context, id string) error {
 	if container.Status == "deleting" {
 		// 幂等重入（ADR 0013）：deleting 仅在 DeleteWithPVCs 成功后写入，
 		// 对象已删净，补完 DB 收尾即完成
-		return c.finishPurge(id)
+		return c.finishPurge(ctx, id)
 	}
 	if container.Status != "released" {
 		return fmt.Errorf("%w: 容器状态 %q，需先 release（真删除仅接受 released）", apperr.ErrConflict, container.Status)
@@ -490,21 +489,21 @@ func (c *Service) Purge(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	c.audit("container.transition", "container:"+id, map[string]any{"from": "released", "to": "deleting"})
-	return c.finishPurge(id)
+	c.AuditFor(ctx, "container.transition", "container:"+id, map[string]any{"from": "released", "to": "deleting"})
+	return c.finishPurge(ctx, id)
 }
 
 // finishPurge 真删行收尾（ADR 0013）：删除容器行，成功后
 // 记完成审计。失败窗口重入幂等——行已删时 Purge 入口 GetContainer 先行返回
 // ErrNotFound（HTTP 404），不会重复走到这里。与 Purge 其余清理写一致用
-// Background 派生 ctx：客户端断连不阻断收尾（残留行由重入补完）。
-func (c *Service) finishPurge(id string) error {
-	delCtx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+// 脱离请求取消但保留操作者：客户端断连不阻断收尾。
+func (c *Service) finishPurge(ctx context.Context, id string) error {
+	delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancel()
 	if err := c.store.DeleteContainer(delCtx, id); err != nil {
 		return err
 	}
-	c.audit("container.purge.completed", "container:"+id, nil)
+	c.AuditFor(ctx, "container.purge.completed", "container:"+id, nil)
 	return nil
 }
 
@@ -568,7 +567,15 @@ func failureReasonFor(stage string, cause error) string {
 	}
 }
 
+func (c *Service) AuditFor(ctx context.Context, action, target string, detail any) {
+	c.auditWithActor(accounts.ActorID(ctx), action, target, detail)
+}
+
 func (c *Service) audit(action, target string, detail any) {
+	c.auditWithActor("system", action, target, detail)
+}
+
+func (c *Service) auditWithActor(actor, action, target string, detail any) {
 	raw, err := json.Marshal(detail)
 	if err != nil {
 		c.logger.Error("marshal lifecycle audit", "action", action, "err", err)
@@ -576,7 +583,7 @@ func (c *Service) audit(action, target string, detail any) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 	defer cancel()
-	if err := c.store.AppendAuditLog(ctx, &audit.AuditLog{ID: "audit-" + newAuditID(), Who: "admin", Action: action, Target: target, DetailJSON: string(raw)}); err != nil {
+	if err := c.store.AppendAuditLog(ctx, &audit.AuditLog{ID: "audit-" + newAuditID(), Who: actor, Action: action, Target: target, DetailJSON: string(raw)}); err != nil {
 		c.logger.Error("write lifecycle audit", "action", action, "err", err)
 	}
 }

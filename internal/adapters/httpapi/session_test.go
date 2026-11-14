@@ -176,7 +176,7 @@ func TestLoginProtectsOriginAndRejectsTokenExchange(t *testing.T) {
 		t.Fatal("proxy HTTPS cookie not secure")
 	}
 }
-func TestAccountsRevokeOnlyAffectedUserAndKeepBusinessAdminOnly(t *testing.T) {
+func TestAccountCredentialRevocationAndTemporaryPasswordGate(t *testing.T) {
 	s := newTestServer(t, "test-token")
 	adminCookie := loginSession(t, s.Handler(), "")
 	rec := accountRequestTest(s, "POST", "/v1/users", adminCookie, map[string]string{"username": "reader"})

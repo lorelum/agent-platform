@@ -51,20 +51,23 @@ var validFailureReasons = map[string]struct{}{
 }
 
 type Container struct {
-	ID                string `json:"id"`
-	Name              string `json:"name"`
-	Framework         string `json:"framework"`
-	Status            string `json:"status"`
-	FailureReason     string `json:"failure_reason,omitempty"`
-	ResourcesJSON     string `json:"resources_json,omitempty"`
-	CatalogProfileID  string `json:"catalog_profile_id,omitempty"`
-	ConfigJSON        string `json:"config_json,omitempty"`
-	DesiredRevision   int64  `json:"desired_revision"`
-	K8sRefsJSON       string `json:"k8s_refs_json,omitempty"`
-	IdempotencyKey    string `json:"-"`
-	CreateRequestHash string `json:"-"`
-	CreatedAt         string `json:"created_at"`
-	UpdatedAt         string `json:"updated_at"`
+	OwnerUserID         string `json:"ownerUserId"`
+	CatalogSnapshotJSON string `json:"-"`
+	DisabledRelease     bool   `json:"disabledRelease,omitempty"`
+	ID                  string `json:"id"`
+	Name                string `json:"name"`
+	Framework           string `json:"framework"`
+	Status              string `json:"status"`
+	FailureReason       string `json:"failure_reason,omitempty"`
+	ResourcesJSON       string `json:"resources_json,omitempty"`
+	CatalogProfileID    string `json:"catalog_profile_id,omitempty"`
+	ConfigJSON          string `json:"config_json,omitempty"`
+	DesiredRevision     int64  `json:"desired_revision"`
+	K8sRefsJSON         string `json:"k8s_refs_json,omitempty"`
+	IdempotencyKey      string `json:"-"`
+	CreateRequestHash   string `json:"-"`
+	CreatedAt           string `json:"created_at"`
+	UpdatedAt           string `json:"updated_at"`
 }
 
 type K8sRefs struct {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/lorelum/agent-platform/internal/accounts"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,6 +21,11 @@ import (
 func TestLarkCreationAdmissionLeavesNoPartialWorker(t *testing.T) {
 	ctx := context.Background()
 	server, store := newCreatorTestServer(t, &httpFakeOperator{}, &httpFakeRegistrar{})
+	admin, err := server.accounts.Administrator(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = accounts.WithAccess(ctx, accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
 	service := connections.NewLark(store, k8stest.NewGitHubFixture(t).LarkSecrets, nil)
 	server.SetLarkService(service)
 	server.creator.SetLarkService(service)
@@ -77,6 +83,11 @@ func (larkHTTPRuntime) Call(_ context.Context, _ string, method string, params a
 func TestLarkInjectionHTTPDistinguishesMissingSelectionFromRemoval(t *testing.T) {
 	ctx := context.Background()
 	server, store := newCreatorTestServer(t, &httpFakeOperator{}, &httpFakeRegistrar{})
+	admin, err := server.accounts.Administrator(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = accounts.WithAccess(ctx, accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
 	service := connections.NewLark(store, k8stest.NewGitHubFixture(t).LarkSecrets, larkHTTPRuntime{})
 	service.SetEnvironment(controlplane.ContentFacts{Environment: server.lifecycle})
 	server.SetLarkService(service)
@@ -101,7 +112,7 @@ func TestLarkInjectionHTTPDistinguishesMissingSelectionFromRemoval(t *testing.T)
 		t.Fatal(err)
 	}
 	worker := environment.Container{ID: "ctr-lark-http", Name: "lark-http", Framework: "codex", Status: "running", K8sRefsJSON: string(raw)}
-	if err := store.RegisterEnvironment(ctx, &worker); err != nil {
+	if err := registerHTTPFixtureContainer(store, ctx, &worker); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.SetContainerLarkConfig(ctx, worker.ID, app.ID); err != nil {

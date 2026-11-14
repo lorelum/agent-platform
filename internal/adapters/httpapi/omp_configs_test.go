@@ -193,15 +193,20 @@ func TestOMPConfigUpdatePreservesSentinelAndRejectsUnknown(t *testing.T) {
 }
 
 func TestOMPApplyGuards(t *testing.T) {
-	s, _ := newOMPRouteServer(t)
-	if rec := doBodyReq(t, s.Handler(), http.MethodPost, "/v1/containers/missing/omp-config", "test-token", `{}`); rec.Code != http.StatusServiceUnavailable {
+	s, store := newOMPRouteServer(t)
+	if err := registerHTTPFixtureContainer(store, context.Background(), &environment.Container{ID: "available", Name: "unavailable-orchestration", Framework: "codex", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	profileID := createHTTPOMPProfile(t, s)
+	s.agentconfig = nil
+	if rec := doBodyReq(t, s.Handler(), http.MethodPost, "/v1/containers/available/omp-config", "test-token", `{}`); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("apply without orchestration=%d", rec.Code)
 	}
 	bad := doReq(t, s.Handler(), http.MethodGet, "/v1/containers/missing/omp-config", "test-token")
 	if bad.Code != http.StatusNotFound {
 		t.Fatalf("status missing=%d %s", bad.Code, bad.Body.String())
 	}
-	if rec := doReq(t, s.Handler(), http.MethodPost, "/v1/omp-configs/omp-discover/export", "test-token"); rec.Code != http.StatusMethodNotAllowed {
+	if rec := doReq(t, s.Handler(), http.MethodPost, "/v1/omp-configs/"+profileID+"/export", "test-token"); rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("method=%d", rec.Code)
 	}
 }

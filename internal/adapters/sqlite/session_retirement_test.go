@@ -37,6 +37,10 @@ func TestSessionsRetiredThroughProductionOpen(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	rollbackPath := filepath.Join(t.TempDir(), "rollback.db")
+	if _, err := db.Exec(`VACUUM INTO ?`, rollbackPath); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -56,17 +60,25 @@ func TestSessionsRetiredThroughProductionOpen(t *testing.T) {
 			t.Fatalf("%s changed: %d %v", table, n, err)
 		}
 	}
-	if err := goose.DownTo(store.db, "migrations", 9); err != nil {
+	rollback, err := sql.Open("sqlite", rollbackPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollback.Close()
+	if err := goose.UpTo(rollback, "migrations", 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := goose.DownTo(rollback, "migrations", 9); err != nil {
 		t.Fatal(err)
 	}
 	var n int
-	if err := store.db.QueryRow(`SELECT count(*) FROM sessions`).Scan(&n); err != nil || n != 0 {
+	if err := rollback.QueryRow(`SELECT count(*) FROM sessions`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("Down must only restore empty schema: %d %v", n, err)
 	}
-	if err := goose.Up(store.db, "migrations"); err != nil {
+	if err := goose.UpTo(rollback, "migrations", 10); err != nil {
 		t.Fatal(err)
 	}
-	assertNoSessions(t, store.db)
+	assertNoSessions(t, rollback)
 }
 func assertNoSessions(t *testing.T, db *sql.DB) {
 	t.Helper()

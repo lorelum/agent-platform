@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"github.com/lorelum/agent-platform/internal/accounts"
 	"net/http"
 	"strings"
 	"testing"
@@ -89,6 +90,11 @@ func TestEnvironmentOverviewReportsStoredGitHubCredentialsWithoutExposingThem(t 
 	ctx := context.Background()
 	server := newTestServer(t, "test-token")
 	store := fixtureStore(server)
+	admin, err := server.accounts.Administrator(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = accounts.WithAccess(ctx, accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
 	setHTTPTestCreator(server, newHTTPTestCreator(store, nil, nil, nil, server.cfg, server.logger))
 	fixture := seedHTTPAdmission(t, server)
 	for _, selected := range []string{"github-000000000001", ""} {

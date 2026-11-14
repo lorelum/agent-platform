@@ -106,7 +106,10 @@ function RoutesTab() {
           className="btn btn-ghost btn-icon-only btn-refresh gateway-toolbar-end"
           aria-label="刷新网关配置"
           title="刷新网关配置"
-          onClick={() => void queryClient.invalidateQueries({ queryKey: ['gateway'] })}
+          onClick={() => {
+            void queryClient.invalidateQueries({ queryKey: ['gateway'] });
+            void queryClient.invalidateQueries({ queryKey: ['provided'] });
+          }}
           disabled={fetching}
         >
           <Icon name="refresh" size={14} className={fetching ? 'spin' : undefined} />
@@ -314,6 +317,7 @@ function SlotEditDialog({
     onSuccess: (next) => {
       queryClient.setQueryData(gatewayKeys.config(protocol), next);
       void queryClient.invalidateQueries({ queryKey: ['gateway'] });
+      void queryClient.invalidateQueries({ queryKey: ['provided'] });
       setApiKey('');
       onSaved();
     },
@@ -492,6 +496,7 @@ function ActivateDialog({
     onSuccess: (next, nextAlias) => {
       queryClient.setQueryData(gatewayKeys.config(protocol), next);
       void queryClient.invalidateQueries({ queryKey: ['gateway'] });
+      void queryClient.invalidateQueries({ queryKey: ['provided'] });
       onSaved(nextAlias);
     },
   });

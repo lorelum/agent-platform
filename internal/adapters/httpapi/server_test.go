@@ -407,6 +407,10 @@ func TestConfigCASRoute(t *testing.T) {
 
 func TestLegacyAndUnsupportedRoutesUseErrorEnvelope(t *testing.T) {
 	s := newTestServer(t, "test-token")
+	s.creator = nil
+	if err := createHTTPFixtureContainer(fixtureStore(s), context.Background(), &environment.Container{ID: "c1", Name: "method-target", Framework: "codex", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
 	for _, path := range []string{"/api/agents", "/api/sessions", "/v1/containers/c1/session/s1/message"} {
 		rec := doReq(t, s.Handler(), "GET", path, "test-token")
 		if rec.Code != http.StatusNotFound {
@@ -665,7 +669,11 @@ func TestRecordAuditUsesIndependentContext(t *testing.T) {
 	}
 	defer store.Close()
 	s := newServer(cfg, store, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil)
-	ctx, cancel := context.WithCancel(context.Background())
+	admin, err := s.accounts.Administrator(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(accounts.WithAccess(context.Background(), accounts.Access{ActorID: admin.ID, OwnerID: admin.ID}))
 	cancel()
 	s.recordAudit(ctx, "test.audit", "container:c1", map[string]any{"version": 1})
 
@@ -674,13 +682,47 @@ func TestRecordAuditUsesIndependentContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	var count int
-	if err := db.QueryRow("SELECT COUNT(*) FROM audit_logs WHERE action = ?", "test.audit").Scan(&count); err != nil {
+	var who, target string
+	if err := db.QueryRow("SELECT who,target FROM audit_logs WHERE action=?", "test.audit").Scan(&who, &target); err != nil {
 		t.Fatal(err)
 	}
-	if count != 1 {
-		t.Fatalf("audit count=%d, want 1", count)
+	if who != admin.ID || target != "container:c1" {
+		t.Fatalf("canceled request audit actor/target=%s/%s", who, target)
 	}
+	// A real business mutation and a global authenticated mutation must both
+	// retain the stable operator, without a generic pre-mutation request audit.
+	rec := doBodyReq(t, s.Handler(), "POST", "/v1/catalog/profiles", "test-token", `{"id":"audit-profile","framework":"codex","name":"audit","data":{"entries":[{"displayName":"Model","model":"model","contextWindow":123,"reasoningLevels":["low"]}]}}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("catalog create: %d %s", rec.Code, rec.Body.String())
+	}
+	candidate, err := store.GetResidentCandidate(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", string(body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("global candidate update: %d %s", rec.Code, rec.Body.String())
+	}
+	for action, wantTarget := range map[string]string{"catalog_profile.create": "catalog_profile:audit-profile", "resident_candidate.register": "resident_candidate"} {
+		if err := db.QueryRow("SELECT who,target FROM audit_logs WHERE action=?", action).Scan(&who, &target); err != nil {
+			t.Fatal(err)
+		}
+		if who != admin.ID || target != wantTarget {
+			t.Fatalf("%s audit actor/target=%s/%s", action, who, target)
+		}
+	}
+	var requests int
+	if err := db.QueryRow("SELECT count(*) FROM audit_logs WHERE action='resource.request'").Scan(&requests); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 0 {
+		t.Fatal("business actions also emitted generic request audits")
+	}
+
 }
 
 type httpFakeOperator struct {
@@ -787,7 +829,7 @@ func (f *httpFakeRegistrar) counts() (int, int) {
 
 func newCreatorTestServer(t *testing.T, op *httpFakeOperator, reg environment.RuntimeRegistrar) (*Server, *sqlite.Store) {
 	t.Helper()
-	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token", K8sNamespace: "agents", WorkerSecretName: "happy-secrets", MaxContainers: 10}
+	cfg := &config.Config{ListenAddr: ":0", DBPath: filepath.Join(t.TempDir(), "test.db"), LogLevel: "info", APIToken: "test-token", K8sNamespace: "agents", MaxContainers: 10}
 	store, err := openHTTPFixtureCopy(context.Background(), cfg.DBPath)
 	if err != nil {
 		t.Fatal(err)
@@ -1058,6 +1100,9 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 
 func TestRouteMethodsAndAllow(t *testing.T) {
 	s := newTestServer(t, "test-token")
+	if err := createHTTPFixtureContainer(fixtureStore(s), context.Background(), &environment.Container{ID: "c1", Name: "method-target", Framework: "codex", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
 	for _, tt := range []struct {
 		method, path string
 		status       int

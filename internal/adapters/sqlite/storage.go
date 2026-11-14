@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/lorelum/agent-platform/internal/accounts"
 	apperr "github.com/lorelum/agent-platform/internal/apperr"
 	agentconfig "github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	audit "github.com/lorelum/agent-platform/internal/audit"
@@ -35,6 +36,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
+	db.SetMaxOpenConns(1)
 	goose.SetBaseFS(migrationsFS)
 	if err := goose.SetDialect("sqlite"); err != nil {
 		_ = db.Close()
@@ -44,6 +46,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("goose up: %w", err)
 	}
+	db.SetMaxOpenConns(0)
 	return &Store{db: db}, nil
 }
 
@@ -67,10 +70,11 @@ type queryer interface {
 
 func scanContainer(row rowScanner) (environment.Container, error) {
 	var c environment.Container
-	var resources, profile, config, refs, idem, hash, failureReason sql.NullString
-	if err := row.Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &failureReason, &resources, &profile, &config, &c.DesiredRevision, &refs, &idem, &hash, &c.CreatedAt, &c.UpdatedAt); err != nil {
+	var resources, profile, config, refs, idem, hash, failureReason, snapshot sql.NullString
+	if err := row.Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &failureReason, &resources, &profile, &config, &c.DesiredRevision, &refs, &idem, &hash, &c.CreatedAt, &c.UpdatedAt, &snapshot, &c.DisabledRelease, &c.OwnerUserID); err != nil {
 		return environment.Container{}, err
 	}
+	c.CatalogSnapshotJSON = snapshot.String
 	c.FailureReason = failureReason.String
 	c.ResourcesJSON, c.CatalogProfileID, c.ConfigJSON, c.K8sRefsJSON = resources.String, profile.String, config.String, refs.String
 	c.IdempotencyKey, c.CreateRequestHash = idem.String, hash.String
@@ -78,7 +82,7 @@ func scanContainer(row rowScanner) (environment.Container, error) {
 }
 
 const containerSelect = `SELECT id, name, framework, status, failure_reason, resources_json, catalog_profile_id,
-    config_json, desired_revision, k8s_refs_json, idempotency_key, create_request_hash, created_at, updated_at FROM containers`
+    config_json, desired_revision, k8s_refs_json, idempotency_key, create_request_hash, created_at, updated_at, catalog_snapshot_json, disabled_release, COALESCE(owner_user_id,'') FROM containers`
 
 func nullableString(value string) any {
 	if value == "" {
@@ -101,6 +105,7 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, input *controlpla
 		return environment.Container{}, false, errors.New("storage: nil container")
 	}
 	c := &input.Container
+	c.OwnerUserID = accounts.OwnerID(ctx)
 	if err := environment.PrepareContainer(c, true); err != nil {
 		return environment.Container{}, false, err
 	}
@@ -114,9 +119,10 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, input *controlpla
 	defer tx.Rollback()
 	if idempotencyKey != "" {
 		var stored environment.Container
-		var resources, profile, config, refs, key, hash, failureReason sql.NullString
-		row := tx.QueryRowContext(ctx, containerSelect+` WHERE idempotency_key = ?`, idempotencyKey)
-		if scanErr := row.Scan(&stored.ID, &stored.Name, &stored.Framework, &stored.Status, &failureReason, &resources, &profile, &config, &stored.DesiredRevision, &refs, &key, &hash, &stored.CreatedAt, &stored.UpdatedAt); scanErr == nil {
+		var resources, profile, config, refs, key, hash, failureReason, snapshot sql.NullString
+		row := tx.QueryRowContext(ctx, containerSelect+` WHERE idempotency_key = ? AND COALESCE(owner_user_id,'')=?`, idempotencyKey, accounts.OwnerID(ctx))
+		if scanErr := row.Scan(&stored.ID, &stored.Name, &stored.Framework, &stored.Status, &failureReason, &resources, &profile, &config, &stored.DesiredRevision, &refs, &key, &hash, &stored.CreatedAt, &stored.UpdatedAt, &snapshot, &stored.DisabledRelease, &stored.OwnerUserID); scanErr == nil {
+			stored.CatalogSnapshotJSON = snapshot.String
 			stored.FailureReason = failureReason.String
 			stored.ResourcesJSON, stored.CatalogProfileID, stored.ConfigJSON, stored.K8sRefsJSON = resources.String, profile.String, config.String, refs.String
 			stored.IdempotencyKey, stored.CreateRequestHash = key.String, hash.String
@@ -129,14 +135,22 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, input *controlpla
 		}
 	}
 	if c.CatalogProfileID != "" {
-		var alias string
-		err := tx.QueryRowContext(ctx, `SELECT COALESCE(upstream_alias, '') FROM catalog_profiles WHERE id = ?`, c.CatalogProfileID).Scan(&alias)
+		var alias, data, framework string
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE(upstream_alias, ''), data_json, framework FROM catalog_profiles WHERE id = ?`, c.CatalogProfileID).Scan(&alias, &data, &framework)
 		if errors.Is(err, sql.ErrNoRows) {
 			return environment.Container{}, false, fmt.Errorf("catalog profile disappeared before acceptance: %w", apperr.ErrConflict)
 		}
 		if err != nil {
 			return environment.Container{}, false, fmt.Errorf("read catalog upstream for acceptance: %w", err)
 		}
+		if err := agentconfig.ValidateCatalogBinding(c.Framework, agentconfig.CatalogProfile{ID: c.CatalogProfileID, Framework: framework, DataJSON: data}); err != nil {
+			return environment.Container{}, false, err
+		}
+		prepared, prepareErr := agentconfig.AcceptCatalogData(data)
+		if prepareErr != nil {
+			return environment.Container{}, false, prepareErr
+		}
+		c.CatalogSnapshotJSON = prepared
 		if alias == "" || alias != input.CatalogUpstreamAlias {
 			return environment.Container{}, false, fmt.Errorf("catalog upstream changed before acceptance: %w", apperr.ErrConflict)
 		}
@@ -158,8 +172,8 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, input *controlpla
 		}
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO containers
-        (id, name, framework, status, failure_reason, resources_json, catalog_profile_id, config_json, desired_revision, k8s_refs_json, idempotency_key, create_request_hash)
-        VALUES (?, ?, ?, '`+environment.StatusCreating+`', NULL, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.Name, c.Framework, nullableString(c.ResourcesJSON), nullableString(c.CatalogProfileID), nullableString(c.ConfigJSON), c.DesiredRevision, nullableString(c.K8sRefsJSON), nullableString(idempotencyKey), nullableString(requestHash))
+        (id, name, framework, status, failure_reason, resources_json, catalog_profile_id, config_json, desired_revision, k8s_refs_json, idempotency_key, create_request_hash, catalog_snapshot_json, owner_user_id)
+        VALUES (?, ?, ?, '`+environment.StatusCreating+`', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.Name, c.Framework, nullableString(c.ResourcesJSON), nullableString(c.CatalogProfileID), nullableString(c.ConfigJSON), c.DesiredRevision, nullableString(c.K8sRefsJSON), nullableString(idempotencyKey), nullableString(requestHash), nullableString(c.CatalogSnapshotJSON), nullableString(accounts.OwnerID(ctx)))
 	if err != nil {
 		_ = tx.Rollback()
 		// 并发请求可能在本次事务检查之后先写入同一 key；
@@ -173,6 +187,9 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, input *controlpla
 			}
 		}
 		return environment.Container{}, false, mapStorageError("create container", err)
+	}
+	if err := requireReference(ctx, tx, c.ID, "catalog_profiles", c.CatalogProfileID); err != nil {
+		return environment.Container{}, false, err
 	}
 	if err := pinAppliedOMP(ctx, tx, c.ID, input.OMPConfig); err != nil {
 		return environment.Container{}, false, err
@@ -204,14 +221,15 @@ func (s *Store) GetContainerByIdempotencyKey(ctx context.Context, key string) (e
 		return environment.Container{}, fmt.Errorf("idempotency key is empty: %w", apperr.ErrInvalid)
 	}
 	var c environment.Container
-	var resources, profile, config, refs, idem, hash, failureReason sql.NullString
-	err := s.db.QueryRowContext(ctx, containerSelect+` WHERE idempotency_key = ?`, key).Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &failureReason, &resources, &profile, &config, &c.DesiredRevision, &refs, &idem, &hash, &c.CreatedAt, &c.UpdatedAt)
+	var resources, profile, config, refs, idem, hash, failureReason, snapshot sql.NullString
+	err := s.db.QueryRowContext(ctx, containerSelect+` WHERE idempotency_key = ? AND COALESCE(owner_user_id,'')=?`, key, accounts.OwnerID(ctx)).Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &failureReason, &resources, &profile, &config, &c.DesiredRevision, &refs, &idem, &hash, &c.CreatedAt, &c.UpdatedAt, &snapshot, &c.DisabledRelease, &c.OwnerUserID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return environment.Container{}, fmt.Errorf("get idempotent container: %w", apperr.ErrNotFound)
 	}
 	if err != nil {
 		return environment.Container{}, fmt.Errorf("get idempotent container: %w", err)
 	}
+	c.CatalogSnapshotJSON = snapshot.String
 	c.FailureReason = failureReason.String
 	c.ResourcesJSON, c.CatalogProfileID, c.ConfigJSON, c.K8sRefsJSON = resources.String, profile.String, config.String, refs.String
 	c.IdempotencyKey, c.CreateRequestHash = idem.String, hash.String
@@ -220,6 +238,9 @@ func (s *Store) GetContainerByIdempotencyKey(ctx context.Context, key string) (e
 
 // GetContainer 获取容器。
 func (s *Store) GetContainer(ctx context.Context, id string) (environment.Container, error) {
+	if err := checkOwner(ctx, s.db, "containers", id); err != nil {
+		return environment.Container{}, err
+	}
 	c, err := scanContainer(s.db.QueryRowContext(ctx, containerSelect+` WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return environment.Container{}, fmt.Errorf("get container %s: %w", id, apperr.ErrNotFound)
@@ -232,7 +253,7 @@ func (s *Store) GetContainer(ctx context.Context, id string) (environment.Contai
 
 // ListContainers 列出容器。
 func (s *Store) ListContainers(ctx context.Context) ([]environment.Container, error) {
-	rows, err := s.db.QueryContext(ctx, containerSelect+` ORDER BY created_at, id`)
+	rows, err := s.db.QueryContext(ctx, containerSelect+` WHERE (?='' OR owner_user_id=?) ORDER BY created_at, id`, accounts.OwnerID(ctx), accounts.OwnerID(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("list containers: %w", err)
 	}
@@ -303,6 +324,10 @@ func (s *Store) ListContainersPageFiltered(ctx context.Context, filter environme
 	}
 	conditions := make([]string, 0, 4)
 	args := make([]any, 0, 8)
+	if owner := accounts.OwnerID(ctx); owner != "" {
+		conditions = append(conditions, "owner_user_id=?")
+		args = append(args, owner)
+	}
 	if filter.Query != "" {
 		conditions = append(conditions, `(instr(lower(name), lower(?)) > 0 OR instr(lower(id), lower(?)) > 0)`)
 		args = append(args, filter.Query, filter.Query)
@@ -395,7 +420,7 @@ func (s *Store) SetContainerStatusWithReason(ctx context.Context, id, status, re
 	if err := environment.ValidateFailureReason(status, reason); err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE containers SET status = ?, failure_reason = ?, updated_at = datetime('now') WHERE id = ?`, status, nullableString(reason), id)
+	res, err := s.db.ExecContext(ctx, `UPDATE containers SET status = ?, disabled_release=CASE WHEN ? IN ('running','released') THEN 0 ELSE disabled_release END, failure_reason = ?, updated_at = datetime('now') WHERE id = ?`, status, status, nullableString(reason), id)
 	if err != nil {
 		return fmt.Errorf("set container status: %w", err)
 	}
@@ -412,8 +437,11 @@ func (s *Store) SetContainerStatusWithReason(ctx context.Context, id, status, re
 // SetContainerCatalogProfile 更新容器的 catalog profile 绑定（激活链第一步：
 // 先写 DB 期望态，再 patch 集群侧——顺序见 issue #111）。空串表示解绑，
 // profile 不存在由调用方在写库前校验（外键约束兜底冲突映射）。
-func (s *Store) SetContainerCatalogProfile(ctx context.Context, id, profileID string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE containers SET catalog_profile_id = ?, updated_at = datetime('now') WHERE id = ?`, nullableString(profileID), id)
+func (s *Store) SetContainerCatalogProfile(ctx context.Context, id, profileID, snapshot string) error {
+	if err := requireReference(ctx, s.db, id, "catalog_profiles", profileID); err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE containers SET catalog_profile_id = ?, catalog_snapshot_json = ?, updated_at = datetime('now') WHERE id = ? AND status = 'running'`, nullableString(profileID), snapshot, id)
 	if err != nil {
 		return mapStorageError("set container catalog profile", err)
 	}
@@ -455,7 +483,7 @@ func (s *Store) RetryFailedContainer(ctx context.Context, id string) (bool, erro
 // 防迟到注册覆盖（ADR 0005 决策 5）。
 func (s *Store) ConditionalRecover(ctx context.Context, id string) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `UPDATE containers
-        SET status = '`+environment.StatusRunning+`', failure_reason = NULL, updated_at = datetime('now')
+        SET status = '`+environment.StatusRunning+`', disabled_release=0, failure_reason = NULL, updated_at = datetime('now')
         WHERE id = ? AND status = '`+environment.StatusFailed+`' AND failure_reason = ?`,
 		id, environment.FailureReasonRuntimeUnavailable)
 	if err != nil {
@@ -472,9 +500,21 @@ func (s *Store) ConditionalRecover(ctx context.Context, id string) (bool, error)
 // ——必须先于 Scale 0 执行（顺序硬约束）：CAS 前的 60s reconcile 窗口会按
 // 旧状态的 replicas 期望（1）把 0 副本修回。影响行数 0 = 状态已变（creating
 // 不可释 / 已 released），由调用方决定幂等或冲突。
+func (s *Store) ConditionalDisableRelease(ctx context.Context, id string) (bool, error) {
+	result, err := s.db.ExecContext(ctx, `UPDATE containers SET disabled_release=CASE WHEN status='running' THEN 1 ELSE disabled_release END,status='released',failure_reason=NULL,updated_at=datetime('now') WHERE id=? AND status IN ('running','failed')`, id)
+	if err != nil {
+		return false, fmt.Errorf("accept disabled release: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("disable release affected rows: %w", err)
+	}
+	return n == 1, nil
+}
+
 func (s *Store) ConditionalRelease(ctx context.Context, id string) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `UPDATE containers
-        SET status = '`+environment.StatusReleased+`', failure_reason = NULL, updated_at = datetime('now')
+        SET status = '`+environment.StatusReleased+`', disabled_release=0, failure_reason = NULL, updated_at = datetime('now')
         WHERE id = ? AND status IN ('`+environment.StatusRunning+`', '`+environment.StatusFailed+`')`,
 		id)
 	if err != nil {
@@ -595,8 +635,8 @@ func (s *Store) CreateCatalogProfile(ctx context.Context, profile *agentconfig.C
 	if err := agentconfig.ValidateCatalogProfile(profile); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO catalog_profiles (id, framework, name, data_json, upstream_alias) VALUES (?, ?, ?, ?, ?)`,
-		profile.ID, profile.Framework, profile.Name, profile.DataJSON, nullableAlias(profile.UpstreamAlias))
+	_, err := s.db.ExecContext(ctx, `INSERT INTO catalog_profiles (id, framework, name, data_json, upstream_alias, owner_user_id) VALUES (?, ?, ?, ?, ?, ?)`,
+		profile.ID, profile.Framework, profile.Name, profile.DataJSON, nullableAlias(profile.UpstreamAlias), nullableString(accounts.OwnerID(ctx)))
 	if err != nil {
 		return mapStorageError("create catalog profile", err)
 	}
@@ -605,6 +645,9 @@ func (s *Store) CreateCatalogProfile(ctx context.Context, profile *agentconfig.C
 
 // UpdateCatalogProfile 更新 profile 的可变字段；ID 是路径主键，不随 body 改变。
 func (s *Store) UpdateCatalogProfile(ctx context.Context, id string, profile *agentconfig.CatalogProfile) error {
+	if err := checkOwner(ctx, s.db, "catalog_profiles", id); err != nil {
+		return err
+	}
 	if err := agentconfig.ValidateCatalogProfile(profile); err != nil {
 		return err
 	}
@@ -625,6 +668,9 @@ func (s *Store) UpdateCatalogProfile(ctx context.Context, id string, profile *ag
 
 // DeleteCatalogProfile 删除 profile；外键引用会被映射为 ErrConflict。
 func (s *Store) DeleteCatalogProfile(ctx context.Context, id string) error {
+	if err := checkOwner(ctx, s.db, "catalog_profiles", id); err != nil {
+		return err
+	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM catalog_profiles WHERE id = ?`, id)
 	if err != nil {
 		return mapStorageError("delete catalog profile", err)
@@ -640,6 +686,9 @@ func (s *Store) DeleteCatalogProfile(ctx context.Context, id string) error {
 }
 
 func (s *Store) GetCatalogProfile(ctx context.Context, id string) (agentconfig.CatalogProfile, error) {
+	if err := checkOwner(ctx, s.db, "catalog_profiles", id); err != nil {
+		return agentconfig.CatalogProfile{}, err
+	}
 	var p agentconfig.CatalogProfile
 	var alias sql.NullString
 	err := s.db.QueryRowContext(ctx, `SELECT id, framework, name, data_json, updated_at, upstream_alias FROM catalog_profiles WHERE id = ?`, id).Scan(&p.ID, &p.Framework, &p.Name, &p.DataJSON, &p.UpdatedAt, &alias)
@@ -653,7 +702,7 @@ func (s *Store) GetCatalogProfile(ctx context.Context, id string) (agentconfig.C
 	return p, nil
 }
 func (s *Store) ListCatalogProfiles(ctx context.Context) ([]agentconfig.CatalogProfile, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, framework, name, data_json, updated_at, upstream_alias FROM catalog_profiles ORDER BY framework, name, id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, framework, name, data_json, updated_at, upstream_alias FROM catalog_profiles WHERE (?='' OR owner_user_id=?) ORDER BY framework, name, id`, accounts.OwnerID(ctx), accounts.OwnerID(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("list catalog profiles: %w", err)
 	}
@@ -769,8 +818,8 @@ func (s *Store) RegisterEnvironment(ctx context.Context, container *environment.
 		}
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO containers
-        (id, name, framework, status, failure_reason, resources_json, catalog_profile_id, config_json, desired_revision, k8s_refs_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.Name, c.Framework, c.Status, nullableString(c.FailureReason), nullableString(c.ResourcesJSON), nullableString(c.CatalogProfileID), nullableString(c.ConfigJSON), c.DesiredRevision, nullableString(c.K8sRefsJSON))
+        (id, name, framework, status, failure_reason, resources_json, catalog_profile_id, config_json, desired_revision, k8s_refs_json, catalog_snapshot_json, owner_user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.Name, c.Framework, c.Status, nullableString(c.FailureReason), nullableString(c.ResourcesJSON), nullableString(c.CatalogProfileID), nullableString(c.ConfigJSON), c.DesiredRevision, nullableString(c.K8sRefsJSON), nullableString(c.CatalogSnapshotJSON), nullableString(c.OwnerUserID))
 	if err != nil {
 		return mapStorageError("create container", err)
 	}

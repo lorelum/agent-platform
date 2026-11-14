@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
@@ -49,6 +50,9 @@ func writeMappedAPIError(w http.ResponseWriter, err error) {
 }
 
 func classifyAPIError(err error) (status int, code, message string) {
+	if errors.Is(err, accounts.ErrForbidden) {
+		return 404, "NOT_FOUND", "resource not found"
+	}
 	if errors.Is(err, environment.ErrOperatorUnavailable) {
 		return http.StatusServiceUnavailable, "INTERNAL", "Kubernetes integration is unavailable"
 	}

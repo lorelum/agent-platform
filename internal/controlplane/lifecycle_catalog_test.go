@@ -2,8 +2,11 @@ package controlplane_test
 
 import (
 	"context"
+	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/lorelum/agent-platform/internal/accounts"
 	"sync"
 	"testing"
 	"time"
@@ -97,8 +100,7 @@ func seedProfile(t *testing.T, store *storage.Store, id string) {
 	}
 }
 
-// TestWorkerSpecProjectsCatalogProfile workerSpec（provision/reconcile 共同
-// 期望态入口）把绑定 profile 渲染进 ModelCatalogJSON；未绑定回落 baseline。
+// Projection uses accepted instance bytes, not the current library profile.
 func TestWorkerSpecProjectsCatalogProfile(t *testing.T) {
 	store := openLifecycleStore(t)
 	seedProfile(t, store, "prof-direct")
@@ -106,14 +108,23 @@ func TestWorkerSpecProjectsCatalogProfile(t *testing.T) {
 	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-bound", Name: "bound", Framework: "codex", Status: "running", ConfigJSON: "{}", CatalogProfileID: "prof-direct"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-free", Name: "free", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
-		t.Fatal(err)
-	}
 	creator, _ := newLifecycleServices(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
 
 	bound, _, _, err := creator.PrepareProjection(ctx, mustContainer(t, store, "ctr-bound"), codexProjectionAgents())
 	if err != nil {
 		t.Fatal(err)
+	}
+	profile, err := store.GetCatalogProfile(ctx, "prof-direct")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile.DataJSON = `{"entries":[{"displayName":"Changed","model":"changed","contextWindow":123,"reasoningLevels":["low"]}]}`
+	if err := store.UpdateCatalogProfile(ctx, profile.ID, &profile); err != nil {
+		t.Fatal(err)
+	}
+	again, _, _, err := creator.PrepareProjection(ctx, mustContainer(t, store, "ctr-bound"), codexProjectionAgents())
+	if err != nil || again.ModelCatalogJSON != bound.ModelCatalogJSON {
+		t.Fatal("source edit changed accepted catalog projection")
 	}
 	var doc struct {
 		Models []struct {
@@ -137,38 +148,13 @@ func TestWorkerSpecProjectsCatalogProfile(t *testing.T) {
 	if len(levels) != 3 || levels[0].Effort != "low" || levels[2].Effort != "high" || levels[0].Description == "" {
 		t.Fatalf("档位投影错: %+v", levels)
 	}
-
-	free, _, _, err := creator.PrepareProjection(ctx, mustContainer(t, store, "ctr-free"), codexProjectionAgents())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if free.ModelCatalogJSON != codex.DefaultConfig().ModelCatalogJSON {
-		t.Fatal("未绑定容器应回落 baseline catalog")
-	}
 }
 
-// TestWorkerSpecProfileFailClosed profile 缺失 / framework 漂移 / 坏
-// data_json 均显式报错，不静默回落 baseline。
-func TestWorkerSpecProfileFailClosed(t *testing.T) {
+func TestAcceptedCatalogFailsClosedWhenMissing(t *testing.T) {
 	store := openLifecycleStore(t)
-	ctx := context.Background()
-	seedProfile(t, store, "prof-codex")
-	if err := store.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "prof-bad", Framework: "codex", Name: "bad", DataJSON: `{"entries":[]}`}); err != nil {
-		t.Fatal(err)
-	}
 	creator, _ := newLifecycleServices(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
-
-	if _, _, _, err := creator.PrepareProjection(ctx, environment.Container{ID: "ctr-x", Framework: "codex", CatalogProfileID: "prof-missing", K8sRefsJSON: fixtureTargetJSON(t)}, codexProjectionAgents()); !errors.Is(err, apperr.ErrNotFound) {
-		t.Fatalf("缺失 profile 期望 ErrNotFound，got %v", err)
-	}
-	seedLifecycleImage(t, store, "pi", "ghcr.io/example/pi-worker", "baseline-v2.15")
-	pi := &environment.Container{ID: "ctr-x", Framework: "pi", CatalogProfileID: "prof-codex", K8sRefsJSON: fixtureTargetJSON(t)}
-	if _, _, _, err := creator.PrepareProjection(ctx, *pi, codexProjectionAgents()); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("framework 漂移期望 ErrConflict，got %v", err)
-	}
-	bad := environment.Container{ID: "ctr-x", Framework: "codex", CatalogProfileID: "prof-bad", K8sRefsJSON: fixtureTargetJSON(t)}
-	if _, _, _, err := creator.PrepareProjection(ctx, bad, codexProjectionAgents()); !errors.Is(err, codex.ErrInvalidSpec) {
-		t.Fatalf("坏 data_json 期望 ErrInvalidSpec，got %v", err)
+	if _, _, _, err := creator.PrepareProjection(context.Background(), environment.Container{ID: "missing", Framework: "codex", CatalogProfileID: "prof-codex"}, codexProjectionAgents()); err == nil {
+		t.Fatal("recovery silently read a mutable source or default")
 	}
 }
 
@@ -225,9 +211,19 @@ func TestActivateValidationRejects(t *testing.T) {
 func TestActivatePreservesPod(t *testing.T) {
 	for _, outcome := range []string{"success", "config failure", "missing reloader", "worker failure"} {
 		t.Run(outcome, func(t *testing.T) {
-			store := openLifecycleStore(t)
-			seedProfile(t, store, "prof-a")
-			ctx := context.Background()
+			store, path := openLifecycleStorePath(t)
+			users, err := accounts.New(store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			actor, err := users.Initialize(context.Background(), "operator", rand.Text())
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := accounts.WithAccess(context.Background(), accounts.Access{ActorID: actor.ID, OwnerID: actor.ID})
+			if err := store.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "prof-a", Framework: "codex", Name: "direct", DataJSON: `{"entries":[{"displayName":"Model","model":"model","contextWindow":123,"reasoningLevels":["low"]}]}`}); err != nil {
+				t.Fatal(err)
+			}
 			if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-run", Name: "runner", Framework: "codex", Status: "running", ConfigJSON: "{}"}); err != nil {
 				t.Fatal(err)
 			}
@@ -250,8 +246,14 @@ func TestActivatePreservesPod(t *testing.T) {
 			if outcome != "missing reloader" {
 				catalog = reloader
 			}
-			_, _, app := newLifecycleServicesWithConfig(store, op, waiter, reg, lifecycleConfig(), nil, nil, catalog, nil)
-			if err := app.ActivateCatalogProfile(ctx, "ctr-run", "prof-a", "op-test"); err != nil {
+			_, lifecycle, app := newLifecycleServicesWithConfig(store, op, waiter, reg, lifecycleConfig(), nil, nil, catalog, nil)
+			// Force the detached chain to run only after the request is canceled.
+			requestCtx, cancel := context.WithCancel(ctx)
+			unlock := lifecycle.Lock("ctr-run")
+			err = app.ActivateCatalogProfile(requestCtx, "ctr-run", "prof-a", "op-test")
+			cancel()
+			unlock()
+			if err != nil {
 				t.Fatal(err)
 			}
 			wantAction := agentconfig.CatalogFailedAction
@@ -277,6 +279,20 @@ func TestActivatePreservesPod(t *testing.T) {
 				case <-deadline.C:
 					t.Fatal("catalog activation did not complete")
 				case <-tick.C:
+				}
+			}
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			for _, action := range []string{agentconfig.CatalogAcceptedAction, wantAction} {
+				var who string
+				if err := db.QueryRow("SELECT who FROM audit_logs WHERE target=? AND action=?", "container:ctr-run", action).Scan(&who); err != nil {
+					t.Fatal(err)
+				}
+				if who != actor.ID {
+					t.Fatalf("%s actor=%q, want %q", action, who, actor.ID)
 				}
 			}
 			if outcome == "config failure" && reloader.callCount() != 0 {
@@ -331,7 +347,7 @@ func TestPreparedNativeDefaultsFollowSelectedAgents(t *testing.T) {
 		for _, name := range names {
 			agents[name] = environment.ResidentImage{}
 		}
-		container := environment.Container{ID: "ctr-selection", Framework: "codex"}
+		container := mustContainer(t, store, "ctr-selection")
 		if len(names) == 1 && names[0] == "omp" {
 			// An unselected agent's stale catalog binding must not block OMP startup.
 			container.CatalogProfileID = "missing-codex-profile"

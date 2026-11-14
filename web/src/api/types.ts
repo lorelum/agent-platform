@@ -4,6 +4,59 @@
  */
 
 export interface paths {
+    "/v1/model-bindings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Only active platform-provided binding identifiers; no preset catalog, upstream URLs or credential fingerprints. */
+        get: operations["getProvidedBindings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/provided-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read model IDs from the current protocol slot only. An alias, if supplied, must be its current active binding. */
+        get: operations["getProvidedModels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        /** @description Owner or explicit administrator maintenance only. Secret-backed password; never regenerated on read. Response is no-store and must not enter shared client caches. */
+        get: operations["getContainerConnection"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/lark-configs": {
         parameters: {
             query?: never;
@@ -1565,6 +1618,33 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        ProvidedBindings: {
+            activeAlias: string | null;
+            groups: {
+                alias: string;
+            }[];
+        };
+        ContainerConnection: {
+            url: string;
+            password: string;
+        };
+        UserEnabledResult: {
+            user: components["schemas"]["Account"];
+            error?: string;
+            workers: components["schemas"]["WorkerAccountEffect"][];
+        };
+        WorkerAccountEffect: {
+            id: string;
+            /** @enum {string} */
+            outcome: "unchanged" | "accepted" | "busy" | "failed" | "manual";
+            status?: string;
+            /** @description Lifecycle transition was accepted even if subsequent scale failed; not proof the worker stopped. */
+            accepted: boolean;
+            /** @enum {string} */
+            scale?: "not-requested" | "requested" | "failed";
+            restorePending: boolean;
+            error?: string;
+        };
         Account: {
             id: string;
             username: string;
@@ -2204,6 +2284,9 @@ export interface components {
             } | null;
         };
         ContainerSummary: {
+            ownerUserId: string;
+            /** @description Outstanding disable release attribution; not proof of completed wake. */
+            restorePending: boolean;
             id: string;
             name: string;
             framework: string;
@@ -2862,6 +2945,77 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    getProvidedBindings: {
+        parameters: {
+            query?: {
+                protocol?: "responses" | "chat" | "messages";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current provided bindings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProvidedBindings"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    getProvidedModels: {
+        parameters: {
+            query?: {
+                protocol?: "responses" | "chat" | "messages";
+                alias?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Provided model identifiers. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpstreamModelList"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    getContainerConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Controlled direct connection information. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContainerConnection"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
     listLarkConfigs: {
         parameters: {
             query?: never;
@@ -4653,13 +4807,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description 操作成功；不包含密码或哈希 */
+            /** @description 账号状态先独立提交；逐实例区分受理、忙碌和失败。受理不证明 Pod 已停止或恢复。 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Account"];
+                    "application/json": components["schemas"]["UserEnabledResult"];
                 };
             };
             400: components["responses"]["InvalidArgument"];
