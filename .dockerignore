@@ -5,6 +5,8 @@
 .vscode
 **/node_modules
 **/dist
+# Go test sources are exercised from the checkout, not compiled into runtime images.
+**/*_test.go
 build
 out
 coverage

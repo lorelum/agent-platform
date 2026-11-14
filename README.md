@@ -114,9 +114,11 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 
 PR 转为 Ready 后执行完整 CI；草稿和纯文档跳过。`verify` 共用 checkout/Node，执行 Go/race、TS、按输入过滤的 Pi wrapper、契约漂移和 web 构建，再按镜像输入决定构建范围；tag 保持仅 Go/TS 验证与发布验收。Web 与 Go/TS 分支并行，Go build/vet/边界检查和 TS 安装/测试也并行；两路准备均成功、TS dist 已生成后才启动 Go race，任一路失败都不进入 race。
 
-自托管 runner 复用 Go 本地缓存与固定 BuildKit state，回收目标见 [BuildKit 配置](.github/buildkitd.toml)（GC 目标不是硬磁盘配额）；切回托管 runner 仍使用远端缓存。首次或缓存清空后仍会冷构建。
+自托管 runner 复用 Go 本地缓存与固定 BuildKit state，回收目标见 [BuildKit 配置](.github/buildkitd.toml)（GC 目标不是硬磁盘配额）。CP/网关镜像使用 BuildKit cache mount 保留 Go 编译缓存，Go 测试源码不进入镜像上下文；测试仍从 checkout 执行。切回托管 runner 仍使用远端层缓存，但 cache mount 依赖 builder 本地 state；首次或缓存清空后仍会冷构建。
 
 PR 未变化的常驻镜像仅复用该 PR base SHA 的成功 main CI 产物，并按解析出的 digest 拉取；基线无法验证或缺少 digest 时从当前源码构建，拉取失败不放行。任一常驻输入变化仍跑完整三镜像原生组合及身份验证；main/tag 完整冒烟不跳过，也不延长原生期限。
+
+常驻原生 smoke 的 Plugins、Lark/GitHub、worker/recovery 三路并行，写入各自 role volumes 或共享卷内不同目录；各路内部的安装/恢复顺序不变。全部结束后才清理，任一路失败都不放行；不减少会话、分页、凭据或恢复场景。
 
 ## 部署
 

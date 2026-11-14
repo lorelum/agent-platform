@@ -87,8 +87,7 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
                   "--mount", "type=volume,src=" + projection + ",dst=/tmp/omp-projection-source",
                   "--mount", "type=bind,src=" + str(root / "workers/resident/test/omp-native-smoke.mjs")
                   + ",dst=/tmp/omp-native-smoke.mjs,readonly"]
-        def integrations():
-            plugin_smoke(base, program_mount, name, volumes, containers, http_test)
+        def connectors():
             run("docker", "run", "--rm", "--network", "none",
                 "--mount", "type=volume,src=" + state + ",dst=/var/lib/worker-content",
                 "--mount", "type=volume,src=" + projection + ",dst=/etc/platform-lark,readonly",
@@ -132,11 +131,13 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
             finally:
                 print(f"Resident smoke {label}: {monotonic() - started:.1f}s", flush=True)
 
-        # Separate containers isolate ports, processes and mutable state; assets are read-only.
-        # Join both lanes before cleanup, including when either lane fails.
-        with ThreadPoolExecutor(max_workers=2) as executor:
+        # Plugin role volumes are private; Lark and OMP use distinct shared-volume paths.
+        # Join all lanes before cleanup, including when any lane fails.
+        with ThreadPoolExecutor(max_workers=3) as executor:
             futures = [executor.submit(timed, label, operation)
-                       for label, operation in (("integrations", integrations), ("worker/recovery", worker))]
+                       for label, operation in (
+                           ("plugins", lambda: plugin_smoke(base, program_mount, name, volumes, containers, http_test)),
+                           ("connectors", connectors), ("worker/recovery", worker))]
             for future in futures:
                 future.result()
         print("Fixed three-image composition + native Codex/OMP requests/reload + separate-container recovery passed", flush=True)
