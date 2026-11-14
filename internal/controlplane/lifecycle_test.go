@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -198,10 +199,36 @@ func openLifecycleStore(t *testing.T) *storage.Store {
 	return s
 }
 
+// Cache only closed schema bytes; every fixture keeps its own writable database.
+var lifecycleFixtureDatabase = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "agent-platform-lifecycle-fixture-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "store.db")
+	store, err := storage.Open(context.Background(), path)
+	if err != nil {
+		return nil, err
+	}
+	// Closing the final connection checkpoints WAL before reading the main file.
+	if err := store.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
 // openLifecycleStorePath 同 openLifecycleStore，并返回库路径（注入非法存储数据用）。
 func openLifecycleStorePath(t *testing.T) (*storage.Store, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "store.db")
+	data, err := lifecycleFixtureDatabase()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	s, err := storage.Open(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)

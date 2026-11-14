@@ -106,13 +106,13 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 
 规则、事务和状态机在所属领域保留强覆盖；HTTP/IPC 层保留鉴权、协议、错误映射及真实进程边界，不逐层重复底层业务矩阵。`agent/status` 由生产 runtime 入口测试覆盖，完整帧与增量帧超限均在认证后验证。
 
-常规 HTTP server 夹具在测试进程内用生产迁移和账号初始化生成一次模板；关闭 SQLite、完成 WAL checkpoint 后读取模板字节，每例写入自己的临时数据库并用生产 `sqlite.Open` 打开，不共享可写连接。迁移、空库、数据库重开及原生镜像链路仍使用真实建库/恢复路径；不跳过 race、鉴权或密码校验。
+常规 HTTP server、SQLite 业务、编排与执行 service 夹具在测试进程内用生产迁移生成一次模板；HTTP 模板还包含固定管理员初始化。关闭 SQLite、完成 WAL checkpoint 后读取模板字节，每例写入自己的临时数据库并用生产 `sqlite.Open` 打开，不共享可写连接。迁移、空库、数据库重开及原生镜像链路仍使用真实建库/恢复路径；不跳过 race、鉴权或密码校验。未知/禁用账号使用的不可变伪校验 hash 只在进程内生成一次，账号服务仍绑定各自存储；实际密码比较保持相同 bcrypt 强度。
 
 主题、像素、列表展示、开发路径默认值及同值更新的 `updated_at` 不设永久自动哨兵。编辑草稿、并发冲突、凭据隔离、迁移数据保留、资源归属和恢复保护仍保留；镜像与 native smoke 验证实际制品和原生进程，不由单元测试替代。
 
 ## CI
 
-PR 转为 Ready 后执行完整 CI；草稿和纯文档跳过。`verify` 共用 checkout/Node，执行 Go/race、TS、按输入过滤的 Pi wrapper、契约漂移和 web 构建，再按镜像输入决定构建范围；tag 保持仅 Go/TS 验证与发布验收。
+PR 转为 Ready 后执行完整 CI；草稿和纯文档跳过。`verify` 共用 checkout/Node，执行 Go/race、TS、按输入过滤的 Pi wrapper、契约漂移和 web 构建，再按镜像输入决定构建范围；tag 保持仅 Go/TS 验证与发布验收。Web 与 Go/TS 分支并行，Go build/vet/边界检查和 TS 安装/测试也并行；两路准备均成功、TS dist 已生成后才启动 Go race，任一路失败都不进入 race。
 
 自托管 runner 复用 Go 本地缓存与固定 BuildKit state，回收目标见 [BuildKit 配置](.github/buildkitd.toml)（GC 目标不是硬磁盘配额）；切回托管 runner 仍使用远端缓存。首次或缓存清空后仍会冷构建。
 
