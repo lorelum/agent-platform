@@ -19,13 +19,22 @@ func (s *Server) handleGetResidentCandidate(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleSetResidentCandidate(w http.ResponseWriter, r *http.Request) {
-	var candidate environment.ResidentCombination
-	if err := decodeLimitedJSON(w, r, &candidate, maxJSONBodyBytes); err != nil {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid complete resident candidate")
+	if s.creator == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "resident orchestration unavailable")
 		return
 	}
-	if err := s.combinations.SetResidentCandidate(r.Context(), candidate); err != nil {
-		writeFrameworkImageError(w, err)
+	var request struct {
+		BaseTag  string `json:"baseTag"`
+		CodexTag string `json:"codexTag"`
+		OMPTag   string `json:"ompTag"`
+	}
+	if err := decodeLimitedJSON(w, r, &request, maxJSONBodyBytes); err != nil || request.BaseTag == "" || request.CodexTag == "" || request.OMPTag == "" {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "base, codex and omp baseline tags are required")
+		return
+	}
+	candidate, err := s.creator.RegisterResidentCandidate(r.Context(), request.BaseTag, request.CodexTag, request.OMPTag)
+	if err != nil {
+		writeResidentOperationError(w, err)
 		return
 	}
 	s.recordAudit(r.Context(), "resident_candidate.register", "resident_candidate", candidate)
@@ -118,7 +127,7 @@ func (s *Server) handleResidentUpdateStatus(w http.ResponseWriter, r *http.Reque
 
 func writeResidentOperationError(w http.ResponseWriter, err error) {
 	if errors.Is(err, controlplane.ErrReleaseUnavailable) {
-		writeAPIError(w, 503, "RELEASE_CHECK_FAILED", "无法核验最新成功发布：请核对专用凭据、发布证据保留期和网络；未使用人工候选或旧发布兜底")
+		writeAPIError(w, 503, "RELEASE_CHECK_FAILED", "无法核验发布：请核对专用凭据、发布证据保留期和网络；未使用人工候选或旧发布兜底")
 		return
 	}
 	if errors.Is(err, environment.ErrIncomplete) || errors.Is(err, environment.ErrSpecDrift) || errors.Is(err, environment.ErrObjectNotFound) || errors.Is(err, environment.ErrConflict) || errors.Is(err, apperr.ErrConflict) {

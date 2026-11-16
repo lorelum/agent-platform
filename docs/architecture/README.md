@@ -67,7 +67,7 @@ Skills、指令和 MCP 分别取得自己的最小准入事实；指令与 MCP �
 - Secret 与 DB 不构成分布式事务。OMP 保留读取原值、准备精确 Secret、受理 CAS、失败恢复原值的顺序；已受理或不属于本次创建的资源不能被失败清理误删。
 - 创建先固定组合和首次输入，再资源供给/观察/IPC 注册，最后由同一就绪回调协调首次内容操作。资源 running 不被装配失败改成资源失败。
 - Skill/指令保留首次初始化身份、文件结果和必要责任范围，Reload 仅保存/返回汇总结果，不保留逐会话表或采用占位；超时与未知不是自动重放许可。
-- 常驻检查经 GitHub adapter 有界枚举 tag 并核验对应成功发布及完整候选 artifact，专用 Secret 文件凭据不复用用户授权；不改人工候选。显式更新固定确认的 revision/target，重放优先于发布查询；运行结果由 environment/Kubernetes 独立只读观测并匹配 IPC PodUID，不增加第二个 reconciler 或更新任务表。
+- 常驻候选登记提交基座、Codex、OMP 各自版本，经 GitHub adapter 分别核验对应成功发布与候选 artifact 后原子替换；仓库和能力不可手填，能力声明取自基座。组件可选不同版本，但不将各自发布证据冒充混合组合冒烟。新建实例按用户所选 Agent 提取子集；候选登记不滚动旧实例。常驻检查复用同一 resolver，有界枚举 tag 选择最新成功发布，专用 Secret 文件凭据不复用用户授权。显式更新固定确认的 revision/target，重放优先于发布查询；运行结果由 environment/Kubernetes 独立只读观测并匹配 IPC PodUID，不增加第二个 reconciler 或更新任务表。
 
 ```text
 已保存 ≠ 已受理 ≠ 文件已交付 ≠ Reload 成功 ≠ 原生实际采用

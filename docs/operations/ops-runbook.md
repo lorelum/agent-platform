@@ -135,28 +135,24 @@ GitHub/Lark 配置与 MCP 来源删除先撤销可装配的 DB 来源，再清�
 
 ### 发布完成后原子登记完整候选
 
-先完成不可复用 tag 的 CI 发布，确认**基座与 Codex/OMP 资产均可拉取，并通过实际三镜像组合冒烟**。这份证据来自完整发布 run；单独存在某个 tag 不足以登记。中途失败不调用登记接口，原完整候选保持不变。不手工 publish/push 镜像。
+先完成不可复用 tag 的 CI 发布。基座、Codex、OMP 可各选不同版本；CP 分别核验对应成功发布 workflow/job、同 run 的候选 artifact、归档 digest 及镜像归属，再提取各组件的确定引用。gh/MCP/Lark 能力声明取自基座发布清单。任一证据缺失、过期或发布失败都拒绝整次登记，原候选保持不变，不改用其他版本。各组件分别发布成功不等于混合组合经过整组冒烟；不手工 publish/push 镜像。
 
 ```bash
-# 六个变量来自同一份已完成且组合冒烟通过的发布记录，不从多条映射拼取。
-jq -n --arg br "$BASE_REPOSITORY" --arg bt "$BASE_TAG" \
-  --arg cr "$CODEX_REPOSITORY" --arg ct "$CODEX_TAG" \
-  --arg or "$OMP_REPOSITORY" --arg ot "$OMP_TAG" \
-  '{base:{repository:$br,tag:$bt},agents:{codex:{repository:$cr,tag:$ct},omp:{repository:$or,tag:$ot}},ghVersion:"2.97.0"}' > "$MAINT_DIR/candidate.json"
+# 三个组件可选择不同的已发布版本，不手工拼接仓库或声明能力。
 curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  --data-binary @"$MAINT_DIR/candidate.json" "$BASE/v1/resident-candidate"
+  --data "{\"baseTag\":\"$BASE_RELEASE_TAG\",\"codexTag\":\"$CODEX_RELEASE_TAG\",\"ompTag\":\"$OMP_RELEASE_TAG\"}" "$BASE/v1/resident-candidate"
 curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/resident-candidate"
 ```
 
-登记是受鉴权管理员对发布证据的确认，仅供后续创建，不是最新发布发现。控制台「容器 → 常驻完整候选登记」提供同一入口。此时旧 worker 不变。
+登记仅供后续创建使用，不修改旧 worker。控制台「运行资产 → 登记候选」保留基座、Codex、OMP 明细：仓库只读，三个版本分别可改；当前登记的基座能力只在弹窗展示，不在资产主页另铺标签。创建 Worker 时才选择 Codex、OMP 或双 Agent，并从登记的完整候选提取对应资产。不再接受单个 `tag` 或手填完整组合的请求，不提供手工补写能力的旁路。
 
-`ghVersion: "2.97.0"` 是管理员对固定 gh、受管入口和目录投影组合冒烟的声明，不是探测或版本选择；旧组合不填。仅对包含本功能并通过 `workers/resident/test/image-smoke.py` 的完整发布登记此字段，不能为旧镜像补字段冒充升级。已有 GitHub 授权选择的实例拒绝更新到缺少受管能力的候选。
+发布清单中的 `ghVersion`、`mcpVersion`、`larkVersion` 是该次组合冒烟的证据，不是管理员开关。历史发布缺失的声明不会被新 writer 或手工登记补造；已有授权/装配事实的实例仍拒绝降到缺少相应能力的版本。
 
 ### 私有发布按需检查
 
 CP 配置 `CONTROL_PLANE_RELEASE_TOKEN_FILE` 为只读挂载的集群 Secret 文件路径。专用机器凭据限定 `lorelum/agent-platform`，细粒度权限为 **Contents: read**（列 tag）、**Actions: read**（查询 workflow/job/artifact 与下载），Metadata 只读随仓库访问提供。经典 PAT 需要较宽的 `repo`，优先使用限仓库的细粒度只读凭据。不要复用普通用户 GitHub 配置、宿主 gh 登录或 GHCR 拉取凭据；本仓只提供读取支持，不创建真实 Secret 或修改 GitOps。
 
-完全未配置时已有 CP 功能继续可用，检查/首次更新返回 `503 RELEASE_CHECK_FAILED`；显式文件不可读、空值或非法凭据格式使 CP 拒启，不做启动联网预检。每次读取文件以跟随 Secret 轮换，值不进入数据库、响应或日志。需放通 CP 到 GitHub API 与其 HTTPS artifact 下载端点；短期签名下载 URL 不回显，也不携带 GitHub Authorization 跟随到第三方。
+完全未配置时已有实例的恢复继续可用，候选登记、检查/首次更新返回 `503 RELEASE_CHECK_FAILED`；显式文件不可读、空值或非法凭据格式使 CP 拒启，不做启动联网预检。每次读取文件以跟随 Secret 轮换，值不进入数据库、响应或日志。需放通 CP 到 GitHub API 与其 HTTPS artifact 下载端点；短期签名下载 URL 不回显，也不携带 GitHub Authorization 跟随到第三方。
 
 检查先完整列出至多 1,000 个仓库 tag，再按数字 `(X,Y)` 降序，在至多 20 个 baseline 上条件查询成功的 `ci.yml` push run 和成功 `release-retag` job；不扫描完整 CI 历史。总预算 30 秒、单 HTTP 请求 10 秒、响应/归档至多 4 MiB、候选正文至多 64 KiB。触及枚举或时间边界不能证明最新时明确失败，不以部分结果、旧登记或较低版本兜底。最高成功发布必须有同 run 的完整候选 artifact、有效归属及匹配归档 digest；artifact 过期、缺失、不可取或无法核验不是“无更新”。
 
@@ -322,7 +318,7 @@ Skills 与用户指令的正式提交共用实例资源操作锁，受理前最�
 
 控制台「MCP」维护唯一连接来源。stdio 使用 command、逐项 args、env 与可选 cwd（worker 路径）；HTTP 使用 URL 与 headers，只有 Streamable HTTP，不做旧 SSE 转换。所有 env/header 值均视为敏感值：只在来源 Secret `<source-id>-source` 和实例 Secret `<worker-id>-mcp` 持久化，普通 DB/API 只保存/返回掩码。更新时 `********` 保留已有键的值，移除键则删除；没有凭据导出接口。凭据应放 env/header，普通字段沿用已有可识别凭据拒绝政策。npx 随公共 Node 24 提供，uv/uvx 不预装；需要时用户自行在 worker 安装，依赖和缓存不新增跨 Pod 恢复保证。
 
-先在隔离环境验证完整基座/Agent 组合，再登记候选 `mcpVersion: "1"`。该字段断言 Secret 投影、内存原生文件布局与 OMP literal 适配已验证，不是在线探测；旧组合保持省略。新建选择 `mcp: [{sourceId, agents: [codex, omp]}]`，接受时固定输入与版本，创建事务拒绝不兼容候选。已有 worker 必须先显式更新整组运行组合；普通 reconcile 不为未声明支持的旧组合追加 MCP 卷，MCP 应用本身不升级镜像或重启 Pod。已有 MCP 接受事实的环境拒绝降到不支持的组合。
+完整发布经组合冒烟后，在发布清单记录 `mcpVersion: "1"`；候选登记按版本读取并核验该清单，不再接受管理员手填声明。该字段断言 Secret 投影、内存原生文件布局与 OMP literal 适配已验证，不是在线探测；旧组合保持省略。新建选择 `mcp: [{sourceId, agents: [codex, omp]}]`，接受时固定输入与版本，创建事务拒绝不兼容候选。已有 worker 必须先显式更新整组运行组合；普通 reconcile 不为未声明支持的旧组合追加 MCP 卷，MCP 应用本身不升级镜像或重启 Pod。已有 MCP 接受事实的环境拒绝降到不支持的组合。
 
 创建失败或幂等重放后的初始实例 Secret 清理不受客户端取消影响，但复用独立的 10 秒清理预算；清理失败显式返回，不无限占用创建锁。MCP 预览响应使用独立的完整对象 schema，应用请求 schema 仍禁止额外字段。
 

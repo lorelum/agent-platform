@@ -12,7 +12,7 @@ import (
 
 var ErrReleaseUnavailable = errors.New("release check unavailable")
 
-func (c *Creator) SetResidentReleaseSource(read func(context.Context) (environment.ResidentRelease, error)) {
+func (c *Creator) SetResidentReleaseSource(read func(context.Context, string) (environment.ResidentRelease, error)) {
 	c.residentRelease = read
 }
 
@@ -24,15 +24,58 @@ type ResidentUpdateCheck struct {
 	Target              environment.ResidentCombination `json:"target"`
 }
 
-func (c *Creator) latestResidentRelease(ctx context.Context) (environment.ResidentRelease, error) {
+func (c *Creator) resolveResidentRelease(ctx context.Context, tag string) (environment.ResidentRelease, error) {
 	if c.residentRelease == nil {
 		return environment.ResidentRelease{}, fmt.Errorf("dedicated release credential is not configured: %w", ErrReleaseUnavailable)
 	}
-	release, err := c.residentRelease(ctx)
+	release, err := c.residentRelease(ctx, tag)
 	if err != nil {
+		if errors.Is(err, apperr.ErrInvalid) {
+			return release, err
+		}
 		return release, fmt.Errorf("%w: %w", ErrReleaseUnavailable, err)
 	}
+	if tag != "" && release.Tag != tag {
+		return release, fmt.Errorf("requested release was not resolved: %w", ErrReleaseUnavailable)
+	}
 	return release, nil
+}
+
+// RegisterResidentCandidate resolves each component from its selected publication.
+// Capabilities belong to the base; component publication does not prove mixed-combination smoke.
+func (c *Creator) RegisterResidentCandidate(ctx context.Context, baseTag, codexTag, ompTag string) (environment.ResidentCombination, error) {
+	if baseTag == "" || codexTag == "" || ompTag == "" {
+		return environment.ResidentCombination{}, fmt.Errorf("base, codex and omp release tags are required: %w", apperr.ErrInvalid)
+	}
+	base, err := c.resolveResidentRelease(ctx, baseTag)
+	if err != nil {
+		return environment.ResidentCombination{}, err
+	}
+	codex := base
+	if codexTag != baseTag {
+		codex, err = c.resolveResidentRelease(ctx, codexTag)
+		if err != nil {
+			return environment.ResidentCombination{}, err
+		}
+	}
+	omp := base
+	if ompTag == codexTag {
+		omp = codex
+	} else if ompTag != baseTag {
+		omp, err = c.resolveResidentRelease(ctx, ompTag)
+		if err != nil {
+			return environment.ResidentCombination{}, err
+		}
+	}
+	candidate := base.Combination
+	candidate.Agents = map[string]environment.ResidentImage{
+		"codex": codex.Combination.Agents["codex"],
+		"omp":   omp.Combination.Agents["omp"],
+	}
+	if err := c.store.SetResidentCandidate(ctx, candidate); err != nil {
+		return environment.ResidentCombination{}, fmt.Errorf("register published resident candidate: %w", err)
+	}
+	return candidate, nil
 }
 
 func (c *Creator) CheckResidentUpdate(ctx context.Context, id string) (ResidentUpdateCheck, error) {
@@ -40,7 +83,7 @@ func (c *Creator) CheckResidentUpdate(ctx context.Context, id string) (ResidentU
 	if err != nil {
 		return ResidentUpdateCheck{}, err
 	}
-	release, err := c.latestResidentRelease(ctx)
+	release, err := c.resolveResidentRelease(ctx, "")
 	if err != nil {
 		return ResidentUpdateCheck{}, err
 	}

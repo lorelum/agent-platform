@@ -836,6 +836,8 @@ textarea:disabled {
 .banner-warn {
   color: var(--warning);
   background: var(--warning-bg);
+  padding: 8px 12px;
+  gap: 8px;
 }
 .banner-title {
   font-weight: 500;

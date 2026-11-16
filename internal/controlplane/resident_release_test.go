@@ -39,7 +39,7 @@ func TestResidentCheckDoesNotRebuildForMetadataOrDowngradeMissingEvidence(t *tes
 		if err := store.RegisterEnvironment(ctx, &environment.Container{ID: id, Name: id, Framework: "codex", Status: "released", K8sRefsJSON: string(raw)}); err != nil {
 			t.Fatal(err)
 		}
-		creator.SetResidentReleaseSource(func(context.Context) (environment.ResidentRelease, error) {
+		creator.SetResidentReleaseSource(func(context.Context, string) (environment.ResidentRelease, error) {
 			return environment.ResidentRelease{Combination: published}, nil
 		})
 		result, err := creator.CheckResidentUpdate(ctx, id)

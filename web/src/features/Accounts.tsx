@@ -97,7 +97,13 @@ export function Users() {
   const users = useQuery({ queryKey: ['users'], queryFn: async () => readJson<Schemas['AccountList']>(await authedFetch('/v1/users')) });
   const [action, setAction] = useState<UserAction | null>(null);
   return <div className="page">
-    <div className="page-head"><h1>用户管理</h1><div className="row"><button className="btn" disabled={users.isFetching} onClick={() => void users.refetch()}><Icon name="refresh" />刷新</button><button className="btn btn-primary" onClick={() => setAction({ mode: 'create' })}><Icon name="plus" />创建用户</button></div></div>
+    <div className="page-head">
+      <h1>用户管理</h1>
+      <div className="row">
+        <button className="btn" disabled={users.isFetching} onClick={() => void users.refetch()}><Icon name="refresh" />刷新</button>
+        {users.data?.items.length ? <button className="btn btn-primary" onClick={() => setAction({ mode: 'create' })}><Icon name="plus" />创建用户</button> : null}
+      </div>
+    </div>
     <ErrorBanner error={users.error} />
     {users.isPending ? <Loading /> : users.data?.items.length ? <div className="table-scroll"><table className="table">
       <thead><tr><th>用户名</th><th>账号 ID</th><th>状态</th><th aria-label="操作" /></tr></thead>
@@ -105,7 +111,11 @@ export function Users() {
         <td>{user.username}</td><td className="muted"><code>{user.id}</code></td><td>{!user.enabled ? '已禁用' : user.mustChangePassword ? '待改密' : '已启用'}</td>
         <td className="table-actions"><button className="btn btn-small btn-ghost" onClick={() => setAction({ mode: 'reset', user })}><Icon name="refresh" size={14} />重置密码</button><button className="btn btn-small btn-ghost" onClick={() => setAction({ mode: 'toggle', user })}><Icon name="power" size={14} />{user.enabled ? '禁用' : '启用'}</button></td>
       </tr>)}</tbody>
-    </table></div> : !users.error ? <EmptyState icon="settings">暂无普通用户。</EmptyState> : null}
+    </table></div> : !users.error ? <EmptyState icon="users">
+      <strong>暂无普通用户</strong>
+      <p>创建普通用户，分配独立账号与环境访问权限。</p>
+      <button className="btn btn-primary" onClick={() => setAction({ mode: 'create' })}><Icon name="plus" />创建用户</button>
+    </EmptyState> : null}
     {action ? <UserDialog action={action} onClose={() => setAction(null)} onSaved={() => { void client.invalidateQueries({ queryKey: ['users'] }); }} /> : null}
   </div>;
 }

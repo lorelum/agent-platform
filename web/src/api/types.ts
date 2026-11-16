@@ -690,8 +690,8 @@ export interface paths {
         /** 读取完整常驻候选组合 */
         get: operations["getResidentCandidate"];
         /**
-         * 受信原子登记已发布且组合冒烟通过的完整候选
-         * @description 管理员确认 base 和 agents 中全部镜像均已发布且实际组合冒烟通过后登记； 不逐框架拼取，不以 tag 存在代替组合验收。发布中途失败不得调用此操作。 一次替换完整候选；不修改旧实例目标或 Pod，仅影响后续创建，不是最新发布发现接口。 agents 必须至少包含 codex 或 omp 之一；创建选择 codex+omp 时两个条目都必须存在。
+         * 按版本核验发布并原子登记完整候选
+         * @description 接受基座、Codex、OMP 各自的 baseline 版本号，允许不同。服务端分别核验对应成功发布， 提取该组件镜像并原子登记；能力声明取自基座发布清单，不接受手填仓库、Agent 选集或能力字段。 任一发布或证据不可核验时保留原候选，不回退版本。各组件发布成功不等于混合组合经过整组冒烟。 不修改已有实例目标或 Pod；创建时仍按表单选择的 Agent 从完整候选提取子集。
          */
         put: operations["registerResidentCandidate"];
         post?: never;
@@ -758,7 +758,7 @@ export interface paths {
         put?: never;
         /**
          * 显式更新实例完整运行组合
-         * @description 固定用户确认且服务端核验的最新成功发布目标，后续 reconcile 完成替换；不再读取人工候选。 实例已保存的 agent 集合保持不变（包括 OMP-only 创建），本端点不提供 安装、卸载或任意切换 agent 的语义。旧 Codex-only 实例提供 ompConfigId 即显式采纳 OMP，候选必须同时登记 codex 与 omp；省略则保持当前集合与 当前快照。已含 OMP 的实例省略 ompConfigId 保留上次固定快照，提供新的 ompConfigId 仅替换快照内容。需接受进程中断和运行内容变化，不承诺会话 续接或自动回滚。released 保持零副本；重启、恢复和 release/wake 使用实例 保存的原组合，不是升级。旧记录必须先采集完整事实，再以 maintenance=true 明确确认维护切换。同一 Idempotency-Key 和相同 revision/maintenance/target/去除首尾空白的 ompConfigId 的重放沿用原目标，不查询外部发布、 重新解析模板或覆盖较新实例 Secret。首次受理时目标或实例变化返回409要求重新确认。 历史 Codex-only 目标可确定原请求未选择 OMP，迁移保留其空选择重放； 含 OMP 且未记录配置选择身份的历史更新键无法证明请求一致性，重放返回 409。
+         * @description 固定用户确认且服务端核验的最新成功发布目标，后续 reconcile 完成替换；不读取登记候选。 实例已保存的 agent 集合保持不变（包括 OMP-only 创建），本端点不提供 安装、卸载或任意切换 agent 的语义。旧 Codex-only 实例提供 ompConfigId 即显式采纳 OMP，该次发布必须包含 codex 与 omp；省略则保持当前集合与 当前快照。已含 OMP 的实例省略 ompConfigId 保留上次固定快照，提供新的 ompConfigId 仅替换快照内容。需接受进程中断和运行内容变化，不承诺会话 续接或自动回滚。released 保持零副本；重启、恢复和 release/wake 使用实例 保存的原组合，不是升级。旧记录必须先采集完整事实，再以 maintenance=true 明确确认维护切换。同一 Idempotency-Key 和相同 revision/maintenance/target/去除首尾空白的 ompConfigId 的重放沿用原目标，不查询外部发布、 重新解析模板或覆盖较新实例 Secret。首次受理时目标或实例变化返回409要求重新确认。 历史 Codex-only 目标可确定原请求未选择 OMP，迁移保留其空选择重放； 含 OMP 且未记录配置选择身份的历史更新键无法证明请求一致性，重放返回 409。
          */
         post: operations["updateResidentCombination"];
         delete?: never;
@@ -2583,6 +2583,11 @@ export interface components {
         ResidentImage: {
             repository: string;
             tag: string;
+        };
+        ResidentCandidateRegistration: {
+            baseTag: string;
+            codexTag: string;
+            ompTag: string;
         };
         ResidentCombination: {
             /**
@@ -4523,7 +4528,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ResidentCombination"];
+                "application/json": components["schemas"]["ResidentCandidateRegistration"];
             };
         };
         responses: {
@@ -4539,6 +4544,15 @@ export interface operations {
             400: components["responses"]["InvalidArgument"];
             401: components["responses"]["Unauthorized"];
             500: components["responses"]["Internal"];
+            /** @description 无法核验指定版本的发布凭据或证据 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     checkResidentUpdate: {

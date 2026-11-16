@@ -194,7 +194,7 @@ func main() {
 			logger.Error("release source configuration invalid", "err", err)
 			os.Exit(1)
 		}
-		creator.SetResidentReleaseSource(releases.Latest)
+		creator.SetResidentReleaseSource(releases.Resolve)
 	}
 	creator.SetOMPConfigService(ompService)
 	creator.SetGitHubConfigService(githubService)

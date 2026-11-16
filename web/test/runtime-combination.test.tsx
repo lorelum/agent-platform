@@ -6,7 +6,7 @@ import type * as UI from '../src/shared/ui';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { expect, it, vi } from 'vitest';
-import { RuntimeCombinationCard } from '../src/features/environments/RuntimeCombinationCard';
+import { RuntimeUpdatePanel } from '../src/features/environments/RuntimeUpdatePanel';
 
 vi.mock('../src/shared/ui', async (importOriginal) => ({
   ...await importOriginal<typeof UI>(),
@@ -57,10 +57,10 @@ it('retries an accepted runtime update with the original key and request after l
     });
   };
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><RuntimeCombinationCard detail={{ id: 'example', version: 7, resident: { complete: true, combination: { ...target, base: { repository: 'base', tag: 'baseline-v2.9' } } } }} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><RuntimeUpdatePanel detail={{ id: 'example', version: 7, status: 'released', resident: { complete: true, combination: { ...target, base: { repository: 'base', tag: 'baseline-v2.9' } } } }} /></QueryClientProvider>));
     expect(checks).toBe(0);
     await click('检查更新');
-    await click('更新到最新成功发布');
+    await click('更新到最新版');
     const confirmation = host.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]');
     if (!confirmation) throw new Error('Update confirmation not found');
     await act(async () => confirmation.click());

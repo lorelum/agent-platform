@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/environment"
 )
 
@@ -110,43 +111,51 @@ func (s *ResidentReleases) request(ctx context.Context, endpoint, token string, 
 	return b, "", nil
 }
 
-// Latest enumerates tags (at most 1,000), never the entire CI history. Runs are
-// queried per tag, with GitHub's filtered-search 1,000-result limit respected.
-// Exceeding either bound is failure, not a claim based on a partial listing.
-func (s *ResidentReleases) Latest(ctx context.Context) (environment.ResidentRelease, error) {
+// Resolve verifies one explicit baseline, or discovers the latest successful
+// baseline when requestedTag is empty. Explicit requests never fall back.
+func (s *ResidentReleases) Resolve(ctx context.Context, requestedTag string) (environment.ResidentRelease, error) {
+	var tags []baselineTag
+	if requestedTag != "" {
+		tag, ok := parseBaseline(requestedTag)
+		if !ok {
+			return environment.ResidentRelease{}, fmt.Errorf("invalid baseline release tag: %w", apperr.ErrInvalid)
+		}
+		tags = append(tags, tag)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	token, err := s.token()
 	if err != nil {
 		return environment.ResidentRelease{}, err
 	}
-	var tags []baselineTag
-	complete := false
-	for page := 1; page <= 10; page++ {
-		var items []struct {
-			Name string `json:"name"`
-		}
-		if err := s.get(ctx, fmt.Sprintf("/tags?per_page=100&page=%d", page), token, &items); err != nil {
-			return environment.ResidentRelease{}, err
-		}
-		for _, item := range items {
-			if tag, ok := parseBaseline(item.Name); ok {
-				tags = append(tags, tag)
-			} else if baselinePattern.MatchString(item.Name) {
-				return environment.ResidentRelease{}, fmt.Errorf("baseline numeric version exceeds supported bound; latest cannot be established")
+	if requestedTag == "" {
+		complete := false
+		for page := 1; page <= 10; page++ {
+			var items []struct {
+				Name string `json:"name"`
+			}
+			if err := s.get(ctx, fmt.Sprintf("/tags?per_page=100&page=%d", page), token, &items); err != nil {
+				return environment.ResidentRelease{}, err
+			}
+			for _, item := range items {
+				if tag, ok := parseBaseline(item.Name); ok {
+					tags = append(tags, tag)
+				} else if baselinePattern.MatchString(item.Name) {
+					return environment.ResidentRelease{}, fmt.Errorf("baseline numeric version exceeds supported bound; latest cannot be established")
+				}
+			}
+			if len(items) < 100 {
+				complete = true
+				break
 			}
 		}
-		if len(items) < 100 {
-			complete = true
-			break
+		if !complete {
+			return environment.ResidentRelease{}, fmt.Errorf("release tag listing exceeds supported bound; latest cannot be established")
 		}
+		sort.Slice(tags, func(i, j int) bool {
+			return tags[i].Major > tags[j].Major || tags[i].Major == tags[j].Major && tags[i].Minor > tags[j].Minor
+		})
 	}
-	if !complete {
-		return environment.ResidentRelease{}, fmt.Errorf("release tag listing exceeds supported bound; latest cannot be established")
-	}
-	sort.Slice(tags, func(i, j int) bool {
-		return tags[i].Major > tags[j].Major || tags[i].Major == tags[j].Major && tags[i].Minor > tags[j].Minor
-	})
 	for i, tag := range tags {
 		if i == 20 {
 			return environment.ResidentRelease{}, fmt.Errorf("release search bound reached; latest cannot be established")

@@ -19,7 +19,6 @@ type Containers interface {
 
 type Combinations interface {
 	GetResidentCandidate(ctx context.Context) (environment.ResidentCombination, error)
-	SetResidentCandidate(ctx context.Context, combination environment.ResidentCombination) error
 }
 
 type Catalog interface {

@@ -24,7 +24,7 @@ func (c *Creator) UpdateCombination(ctx context.Context, id, key string, revisio
 	if err != nil || replay {
 		return accepted, replay, err
 	}
-	release, err := c.latestResidentRelease(ctx)
+	release, err := c.resolveResidentRelease(ctx, "")
 	if err != nil {
 		return environment.Container{}, false, err
 	}

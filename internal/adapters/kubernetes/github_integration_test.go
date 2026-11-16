@@ -123,7 +123,7 @@ func TestGitHubCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	if err = store.SetResidentCandidate(ctx, candidate); err != nil {
 		t.Fatal(err)
 	}
-	creator.SetResidentReleaseSource(func(context.Context) (environment.ResidentRelease, error) {
+	creator.SetResidentReleaseSource(func(context.Context, string) (environment.ResidentRelease, error) {
 		return environment.ResidentRelease{Combination: candidate}, nil
 	})
 	if _, _, err = creator.UpdateCombination(ctx, "ctr-legacy", "explicit", 0, true, "", candidate); err != nil {

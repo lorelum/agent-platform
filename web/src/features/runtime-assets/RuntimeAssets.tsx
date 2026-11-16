@@ -101,7 +101,7 @@ export default function RuntimeAssets() {
         ) : !candidate.error ? (
           <EmptyState icon="layers">
             <strong>尚未登记运行组合</strong>
-            <p>登记候选组合，供常驻环境创建或显式更新时选择。</p>
+            <p>登记已发布版本，供后续常驻环境创建使用。</p>
             <button className="btn btn-primary" onClick={() => setEditingCandidate(true)}>
               <Icon name="plus" /> 登记候选
             </button>
@@ -256,17 +256,14 @@ function CandidateEditor({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [base, setBase] = useState(initial?.base ?? { repository: '', tag: '' });
-  const [agents, setAgents] = useState(
-    initial?.agents ?? { codex: { repository: '', tag: '' }, omp: { repository: '', tag: '' } },
-  );
-  const [verified, setVerified] = useState(false);
-  const [managedGh, setManagedGh] = useState(initial?.ghVersion === '2.97.0');
-  const [managedMCP, setManagedMCP] = useState(initial?.mcpVersion === '1');
-  const [managedLark, setManagedLark] = useState(initial?.larkVersion === '1.0.99');
+  const [versions, setVersions] = useState({
+    baseTag: initial?.base.tag ?? '',
+    codexTag: initial?.agents.codex?.tag ?? '',
+    ompTag: initial?.agents.omp?.tag ?? '',
+  });
   const [busy, setBusy] = useState(false);
-  const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const dirty = versions.baseTag !== (initial?.base.tag ?? '') || versions.codexTag !== (initial?.agents.codex?.tag ?? '') || versions.ompTag !== (initial?.agents.omp?.tag ?? '');
   const { dismiss, protection } = useEditorDismiss(dirty, busy, onClose);
   return (
     <Dialog
@@ -278,18 +275,13 @@ function CandidateEditor({
       {protection}
       <form
         className="stack"
-        onChange={(event) => {
-          setDirty(true);
-          if (!(event.target instanceof HTMLInputElement && event.target.name === 'verified'))
-            setVerified(false);
-        }}
         onSubmit={async (event) => {
           event.preventDefault();
-          if (busy || !verified) return;
+          if (busy) return;
           setBusy(true);
           setError(null);
           try {
-            await registerResidentCandidate({ base, agents, ...(managedGh ? { ghVersion: '2.97.0' } : {}), ...(managedMCP ? { mcpVersion: '1' } : {}), ...(managedLark ? { larkVersion: '1.0.99' } : {}) });
+            await registerResidentCandidate(versions);
             onSaved();
           } catch (error) {
             setError(error);
@@ -299,96 +291,23 @@ function CandidateEditor({
         }}
       >
         <fieldset className="form-fields" disabled={busy}>
-        <h3>公共基座</h3>
-        <div className="form-grid">
-          <label className="form-field">
-            镜像仓库
-            <input
-              required
-              value={base.repository}
-              onChange={(event) => setBase({ ...base, repository: event.target.value })}
-            />
-          </label>
-          <label className="form-field">
-            版本
-            <input
-              required
-              pattern="baseline-v[0-9]+\.[0-9]+"
-              value={base.tag}
-              onChange={(event) => setBase({ ...base, tag: event.target.value })}
-            />
-          </label>
-        </div>
-        <label>
-          <input type="checkbox" checked={managedGh} onChange={(event) => setManagedGh(event.target.checked)} />
-          该完整组合已验证 gh 2.97.0、受管入口和整目录投影（不能仅勾选旧镜像冒充升级）
-        </label>
-        <label>
-          <input type="checkbox" checked={managedMCP} onChange={(event) => setManagedMCP(event.target.checked)} />
-          MCP 原生配置与 Secret 投影已验证
-        </label>
-        <label>
-          <input type="checkbox" checked={managedLark} onChange={(event) => setManagedLark(event.target.checked)} />
-          Lark CLI 1.0.99 与专用认证目录已验证
-        </label>
-        {(['codex', 'omp'] as const).map((agent) => (
-          <section className="stack" key={agent}>
-            <label>
-              <input
-                type="checkbox"
-                checked={!!agents[agent]}
-                onChange={(event) => {
-                  const next = { ...agents };
-                  if (event.target.checked) next[agent] = { repository: '', tag: '' };
-                  else delete next[agent];
-                  setAgents(next);
-                }}
-              />
-              {agent === 'codex' ? 'Codex' : 'OMP'}
-            </label>
-            {agents[agent] ? (
-              <div className="form-grid">
-                <label className="form-field">
-                  镜像仓库
-                  <input
-                    required
-                    value={agents[agent].repository}
-                    onChange={(event) =>
-                      setAgents({
-                        ...agents,
-                        [agent]: { repository: event.target.value, tag: agents[agent]?.tag ?? '' },
-                      })
-                    }
-                  />
-                </label>
-                <label className="form-field">
-                  版本
-                  <input
-                    required
-                    pattern="baseline-v[0-9]+\.[0-9]+"
-                    value={agents[agent].tag}
-                    onChange={(event) =>
-                      setAgents({
-                        ...agents,
-                        [agent]: { repository: agents[agent]?.repository ?? '', tag: event.target.value },
-                      })
-                    }
-                  />
-                </label>
-              </div>
-            ) : null}
-          </section>
-        ))}
-        <label>
-          <input
-            type="checkbox"
-            checked={verified}
-            name="verified"
-            onChange={(event) => setVerified(event.target.checked)}
-            required
-          />
-          所有镜像已发布，且此组合已通过实际冒烟。
-        </label>
+          {([
+            { key: 'baseTag', label: '公共基座', image: initial?.base },
+            { key: 'codexTag', label: 'Codex', image: initial?.agents.codex },
+            { key: 'ompTag', label: 'OMP', image: initial?.agents.omp },
+          ] as const).map(({ key, label, image }) => <section className="stack" key={key}>
+            <h3>{label}</h3>
+            <div className="form-grid">
+              <label className="form-field">镜像仓库<input readOnly value={image?.repository ?? ''} placeholder="由发布清单读取" /></label>
+              <label className="form-field">版本<input required aria-label={`${label}版本`} pattern="baseline-v[0-9]+\.[0-9]+" placeholder="baseline-vX.Y" value={versions[key]} onChange={(event) => setVersions({ ...versions, [key]: event.target.value })} /></label>
+            </div>
+            {key === 'baseTag' && initial ? <div className="row" aria-label="当前登记的基座能力">
+              <span className="resource-meta">当前登记</span>
+              {initial.ghVersion ? <span className="badge">gh {initial.ghVersion}</span> : null}
+              {initial.mcpVersion ? <span className="badge">MCP</span> : null}
+              {initial.larkVersion ? <span className="badge">Lark CLI {initial.larkVersion}</span> : null}
+            </div> : null}
+          </section>)}
         <ErrorBanner error={error} />
         <div className="dialog-actions">
           <button
@@ -402,7 +321,7 @@ function CandidateEditor({
           <button
             className="btn btn-primary"
             type="submit"
-            disabled={busy || !verified || !Object.keys(agents).length}
+            disabled={busy || !versions.baseTag || !versions.codexTag || !versions.ompTag}
           >
             {busy ? '登记中…' : '登记候选'}
           </button>

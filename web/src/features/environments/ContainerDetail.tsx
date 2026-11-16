@@ -31,7 +31,7 @@ import { InstructionsPanel } from '../assembly/InstructionsPanel';
 import { getWorkerLark } from '../assembly/lark-api';
 import { MCPPanel } from '../assembly/MCPPanel';
 import { PluginPanel } from '../assembly/PluginPanel';
-import { RuntimeCombinationCard } from './RuntimeCombinationCard';
+import { RuntimeUpdatePanel } from './RuntimeUpdatePanel';
 import { ConnectionInfo } from './ConnectionInfo';
 import { OwnerBadge, useOwnerNames } from './OwnerBadge';
 
@@ -367,6 +367,7 @@ function Overview({
             </button>
           </div>
         </div>
+        <RuntimeUpdatePanel key={detail.id} detail={detail} />
         <div className="env-lifecycle-group">
           <span className="resource-meta">资源清理</span>
           <div className="env-actions">
@@ -388,7 +389,6 @@ function Overview({
 function AgentsTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
   return (
     <>
-      <RuntimeCombinationCard key={detail.id} detail={detail} />
       {detail.agents?.includes('codex') ? <CodexApplyPanel key={detail.id} detail={detail} /> : null}
       {detail.agents?.includes('omp') || detail.omp ? <OmpApplyPanel detail={detail} /> : null}
       <SkillsPanel id={detail.id} running={detail.status === 'running'} />

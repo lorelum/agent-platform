@@ -306,7 +306,7 @@ func TestRuntimeUpdateAdoptsOMPOnlyByExplicitSnapshotAndPreservesSet(t *testing.
 	creator, _, _ := newLifecycleServicesWithConfig(store, &completeOMPOperator{fakeOperator: &fakeOperator{}}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil, service, nil, nil)
 	creator.SetOMPConfigService(service)
 	bothTarget := ompResidentCandidate()
-	readRelease := func(context.Context) (environment.ResidentRelease, error) {
+	readRelease := func(context.Context, string) (environment.ResidentRelease, error) {
 		return environment.ResidentRelease{Combination: bothTarget}, nil
 	}
 	creator.SetResidentReleaseSource(readRelease)
@@ -329,7 +329,7 @@ func TestRuntimeUpdateAdoptsOMPOnlyByExplicitSnapshotAndPreservesSet(t *testing.
 	}
 	later := bothTarget
 	later.Base.Tag = "baseline-v2.16"
-	creator.SetResidentReleaseSource(func(context.Context) (environment.ResidentRelease, error) {
+	creator.SetResidentReleaseSource(func(context.Context, string) (environment.ResidentRelease, error) {
 		return environment.ResidentRelease{Combination: later}, nil
 	})
 	if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "stale-confirmation", 0, false, "", codexTarget); !errors.Is(err, apperr.ErrConflict) {

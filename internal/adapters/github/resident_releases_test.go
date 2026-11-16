@@ -32,6 +32,8 @@ func TestResidentReleaseNumericLatestAndUnavailableEvidence(t *testing.T) {
 	digest := sha256.Sum256(archive.Bytes())
 	for _, expired := range []bool{false, true} {
 		t.Run(fmt.Sprint("expired=", expired), func(t *testing.T) {
+			tagListings := 0
+			lookups := 0
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/archive" {
 					if r.Header.Get("Authorization") != "" {
@@ -48,9 +50,11 @@ func TestResidentReleaseNumericLatestAndUnavailableEvidence(t *testing.T) {
 				}
 				switch {
 				case strings.HasSuffix(r.URL.Path, "/tags"):
+					tagListings++
 					_, _ = fmt.Fprint(w, `[{"name":"baseline-v2.9"},{"name":"baseline-v2.1"},{"name":"baseline-v2.10"},{"name":"baseline-v2.11"}]`)
 				case strings.HasSuffix(r.URL.Path, "/ci.yml/runs"):
 					tag := r.URL.Query().Get("branch")
+					lookups++
 					if tag == "baseline-v2.11" {
 						_, _ = fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
 						return
@@ -81,13 +85,31 @@ func TestResidentReleaseNumericLatestAndUnavailableEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			source.client.Transport = accountTransport{server.URL, server.Client().Transport}
-			release, err := source.Latest(context.Background())
+			release, err := source.Resolve(context.Background(), "")
 			if expired {
 				if err == nil {
 					t.Fatal("expired highest successful evidence became an update or no-update result")
 				}
 			} else if err != nil || release.Tag != "baseline-v2.10" || release.Combination.MCPVersion != "" {
 				t.Fatal("wrong numeric target or fabricated historical capability", release, err)
+			}
+			explicit, explicitErr := source.Resolve(context.Background(), "baseline-v2.10")
+			if expired {
+				if explicitErr == nil {
+					t.Fatal("explicit version bypassed expired evidence")
+				}
+			} else if explicitErr != nil || explicit.Tag != "baseline-v2.10" {
+				t.Fatal("explicit version was not resolved exactly", explicit, explicitErr)
+			}
+			if _, err := source.Resolve(context.Background(), "baseline-v2.11"); err == nil {
+				t.Fatal("unpublished explicit version fell back to a successful release")
+			}
+			before := lookups
+			if _, err := source.Resolve(context.Background(), "../baseline-v2.10"); err == nil {
+				t.Fatal("invalid explicit tag was accepted")
+			}
+			if tagListings != 1 || lookups != before {
+				t.Fatal("explicit version enumerated unrelated tags or invalid input reached GitHub")
 			}
 		})
 	}
@@ -110,7 +132,7 @@ func TestResidentReleaseIncompleteTagEnumerationFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	source.client.Transport = accountTransport{server.URL, server.Client().Transport}
-	if _, err := source.Latest(context.Background()); err == nil {
+	if _, err := source.Resolve(context.Background(), ""); err == nil {
 		t.Fatal("partial tag enumeration claimed latest")
 	}
 }
