@@ -6,10 +6,10 @@ import { ApiError, authedFetch, readJson } from '../../api/client';
 import { Dialog, ErrorBanner, Icon, Loading } from '../../shared/ui';
 
 type Check = Schemas['ResidentUpdateCheck'];
-const STATE_LABELS: Record<Schemas['ResidentObservation']['state'], string> = {
+const STATE_LABELS: Record<Exclude<Schemas['ResidentObservation']['state'], 'released'>, string> = {
   accepted: '更新已受理', updating: '更新中',
   complete: 'Pod / IPC 已确认', failed: '更新失败',
-  maintenance_required: '旧布局，需维护', released: '已释放，未验证运行',
+  maintenance_required: '旧布局，需维护',
 };
 const REASONS: Record<string, string> = {
   scale_down_not_observed: '副本尚未归零',
@@ -92,7 +92,7 @@ export function RuntimeUpdatePanel({ detail }: {
     <div className="section-head">
       <div className="row">
         <span className="resource-meta">运行版本</span>
-        {actual ? <strong className="env-runtime-state">{STATE_LABELS[actual.state]}{actual.reason && REASONS[actual.reason] ? `：${REASONS[actual.reason]}` : actual.state === 'failed' && actual.reason ? `：${actual.reason}` : ''}</strong> : null}
+        {actual && actual.state !== 'released' ? <strong className="env-runtime-state">{STATE_LABELS[actual.state]}{actual.reason && REASONS[actual.reason] ? `：${REASONS[actual.reason]}` : actual.state === 'failed' && actual.reason ? `：${actual.reason}` : ''}</strong> : null}
       </div>
       <div className="env-actions">
         {check ? <span role="status" className="badge env-runtime-release" data-state={stale || maintenance ? 'warning' : check.status}>
@@ -109,22 +109,25 @@ export function RuntimeUpdatePanel({ detail }: {
     {observation.isPending ? <Loading /> : null}
     <div className="env-runtime-images" aria-label="运行镜像">
       {showSavedTarget ? <div className="env-runtime-entry">
-        <div className="env-runtime-identity"><span className="resource-meta">保存目标</span><span className="resource-meta">修订 {detail.version}</span></div>
+        <div className="env-runtime-identity">
+          <span className="mono">{actual?.pods.length === 1 ? actual.pods[0].name : '目标镜像'}</span>
+          {actual?.pods.length === 1 ? <span className="resource-meta">目标镜像</span> : null}
+        </div>
         {combination ? <dl className="env-runtime-image-list">{savedImages.map(([name, image]) => image ? <div key={name}><dt>{name}</dt><dd className="mono">{image.repository}:{image.tag}</dd></div> : null)}</dl> : <span className="muted">旧布局，无拆分目标</span>}
       </div> : null}
       {actual?.pods.map((pod) => <div className="env-runtime-entry" key={pod.uid}>
         <div className="env-runtime-identity">
           <span className="mono" title={pod.uid}>{pod.name}</span>
-          <span className="resource-meta">{pod.ready ? 'Ready' : '未就绪'}{!pod.target ? ' · 非目标镜像' : ''}{!pod.initialized ? ' · 初始化中' : ''}{pod.terminating ? ' · 终止中' : ''}</span>
+          {!pod.ready || !pod.target || !pod.initialized || pod.terminating ? <span className="resource-meta">{[!pod.ready && '未就绪', !pod.target && '非目标镜像', !pod.initialized && '初始化中', pod.terminating && '终止中'].filter(Boolean).join(' · ')}</span> : null}
         </div>
         <dl className="env-runtime-image-list">{Object.entries(pod.images).map(([name, image]) => <div key={name}><dt>{name}</dt><dd className="mono">{image}</dd></div>)}</dl>
       </div>)}
     </div>
     {maintenance ? <div className="banner banner-warning" role="status"><Icon name="alert" /><span>旧布局需先按运维手册维护，不能直接更新。</span></div> : null}
     {updating && target ? <Dialog title={request ? '重试原更新' : '更新运行组合'} onDismiss={() => setUpdating(false)} dismissDisabled={busy}><div className="stack">
-      <p>更新可能重建 Pod，中断连接和活动进程。持久数据与身份保留，未持久化文件可能丢失；不保证会话续接，失败不自动回滚。</p>
-      <p>只有受理时仍为已释放状态，才仅保存目标、不主动唤醒；检查后的状态变化可能使本次更新作用于运行中的环境。</p>
-      <p>目标 {target.release.tag} · 修订 {target.revision}</p>
+      <div className="banner banner-warning" role="status"><Icon name="alert" /><span>更新可能重建 Pod，中断连接和正在运行的进程。持久数据与身份会保留，临时文件可能丢失；不保证会话能继续，失败后不会自动恢复旧版本。</span></div>
+      <div className="banner banner-warning" role="status"><Icon name="alert" /><span>如果提交时环境仍已释放，只保存新版本，不会启动环境；如果环境已经运行，则可能重建并中断连接。</span></div>
+      <p>目标 {target.release.tag}</p>
       <ul>{[target.target.base, ...Object.values(target.target.agents)].map((image) => image ? <li key={image.repository}><span className="mono">{image.repository}:{image.tag}</span></li> : null)}</ul>
       {stale ? <p>环境已变化，请取消后重新检查。</p> : null}
       {request ? <p>前次结果未确认，将以原目标和操作键重试。</p> : null}

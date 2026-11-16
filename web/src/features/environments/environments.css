@@ -452,6 +452,7 @@
 .env-runtime-images {
   display: grid;
   gap: 16px;
+  margin-inline-start: 12px;
 }
 .env-runtime-entry {
   display: grid;

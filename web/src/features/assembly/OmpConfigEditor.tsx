@@ -4,6 +4,7 @@
 // state（不入 Query 缓存、不写 localStorage），保存不自动应用。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { Info } from '@phosphor-icons/react';
 import { withNetworkGuard } from '../../api/client';
 import type { OmpConfigProfile } from './agentconfig/api';
 import { createOmpConfig, exportOmpConfig, getOmpConfig, updateOmpConfig } from './agentconfig/api';
@@ -425,7 +426,7 @@ export default function OmpConfigEditor({ id }: { id: string }) {
             ) : null}
           </div>
 
-          <div className="banner banner-warning" role="status"><Icon name="alert" /><span>遮罩占位符保留原凭据；清空或删除凭据字段会移除对应 Secret。保存不自动应用。</span></div>
+          <div className="banner banner-hint" role="status"><Info size={16} aria-hidden="true" /><span>遮罩占位符保留原凭据；清空或删除凭据字段会移除对应 Secret。保存不自动应用。</span></div>
 
         </>
       )}

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Info } from '@phosphor-icons/react';
 import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, expectNoContent, readJson } from '../../api/client';
 import { getResidentCandidate, registerResidentCandidate } from './api';
@@ -266,7 +267,6 @@ function CandidateEditor({
       title="登记常驻候选"
       onDismiss={dismiss}
       dismissDisabled={busy}
-      wide
     >
       {protection}
       <form
@@ -288,24 +288,25 @@ function CandidateEditor({
       >
         <fieldset className="form-fields" disabled={busy}>
           <label className="form-field">发布版本<input required aria-label="发布版本" pattern="baseline-v[0-9]+\.[0-9]+" placeholder="baseline-vX.Y" value={releaseTag} onChange={(event) => setReleaseTag(event.target.value)} /></label>
-          <p className="muted">整组采用同一次成功发布，不支持组件混搭；下方为当前登记资料。</p>
-          {([
-            { key: 'baseTag', label: '公共基座', image: initial?.base },
-            { key: 'codexTag', label: 'Codex', image: initial?.agents.codex },
-            { key: 'ompTag', label: 'OMP', image: initial?.agents.omp },
-          ] as const).map(({ key, label, image }) => <section className="stack" key={key}>
-            <h3>{label}</h3>
-            <div className="form-grid">
-              <label className="form-field">镜像仓库<input readOnly value={image?.repository ?? ''} placeholder="由发布清单读取" /></label>
-              <label className="form-field">当前版本<input readOnly value={image?.tag ?? ''} /></label>
-            </div>
-            {key === 'baseTag' && initial ? <div className="row" aria-label="当前登记的整组能力">
-              <span className="resource-meta">当前登记</span>
+          <div className="banner banner-hint" role="status"><Info size={16} aria-hidden="true" /><span>基座和所有 Agent 将一起采用这个发布版本。</span></div>
+          {initial ? <section className="stack">
+            <h3>当前登记</h3>
+            <dl className="candidate-images">
+              {([
+                { label: '公共基座', image: initial.base },
+                { label: 'Codex', image: initial.agents.codex },
+                { label: 'OMP', image: initial.agents.omp },
+              ] as const).map(({ label, image }) => <div key={label}>
+                <dt>{label}</dt>
+                <dd className="mono">{image ? `${image.repository}:${image.tag}` : '未登记'}</dd>
+              </div>)}
+            </dl>
+            <div className="row" aria-label="当前登记的整组能力">
               {initial.ghVersion ? <span className="badge">gh {initial.ghVersion}</span> : null}
               {initial.mcpVersion ? <span className="badge">MCP</span> : null}
               {initial.larkVersion ? <span className="badge">Lark CLI {initial.larkVersion}</span> : null}
-            </div> : null}
-          </section>)}
+            </div>
+          </section> : null}
         <ErrorBanner error={error} />
         <div className="dialog-actions">
           <button

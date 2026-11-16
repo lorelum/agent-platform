@@ -710,6 +710,23 @@ textarea:disabled {
   color: var(--muted);
   margin-top: 3px;
 }
+.candidate-images {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+}
+.candidate-images > div {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 12px;
+}
+.candidate-images dt {
+  color: var(--muted);
+}
+.candidate-images dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 .resource-identity {
   display: flex;
   align-items: center;
@@ -831,6 +848,12 @@ textarea:disabled {
 .banner-info {
   color: var(--info);
   background: var(--info-bg);
+}
+.banner-hint {
+  color: var(--text);
+  background: var(--surface);
+  padding: 8px 12px;
+  gap: 8px;
 }
 .banner-warning,
 .banner-warn {

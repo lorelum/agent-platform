@@ -619,7 +619,7 @@ function ExpectedConfigCard({ id }: { id: string }) {
       <div className="section-head">
         <div>
           <h3>附加配置</h3>
-          <span className="muted">平台附加 JSON · 版本 {draft?.version ?? current?.version ?? '—'}，不修改 Agent 原生配置。</span>
+          <span className="muted">平台附加 JSON，不修改 Agent 原生配置。</span>
         </div>
         <button
           type="button"
