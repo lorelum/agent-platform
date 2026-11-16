@@ -1,0 +1,42 @@
+import { useMemo, type CSSProperties } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { authedFetch, readJson, type Schemas } from '../../api/client';
+import { getSession } from '../../shared/auth';
+
+// Resolve once per page, sharing the account-management cache. The session also
+// supplies the current administrator, who is not included in the ordinary-user list.
+export function useOwnerNames() {
+  const session = useQuery({ queryKey: ['session'], queryFn: getSession, staleTime: Infinity });
+  const users = useQuery({
+    queryKey: ['users'],
+    queryFn: async () => readJson<Schemas['AccountList']>(await authedFetch('/v1/users')),
+    enabled: session.data?.admin === true,
+    staleTime: 60_000,
+    retry: false,
+  });
+  return useMemo(() => {
+    const names = new Map<string, string>();
+    if (session.data?.admin) {
+      for (const user of users.data?.items ?? []) names.set(user.id, user.username);
+    }
+    if (session.data) names.set(session.data.id, session.data.username);
+    return names;
+  }, [session.data, users.data]);
+}
+
+export function OwnerBadge({ ownerId, names }: { ownerId?: string | null; names: ReadonlyMap<string, string> }) {
+  let hash = 0;
+  for (const character of ownerId ?? '') hash = (Math.imul(hash, 31) + character.charCodeAt(0)) | 0;
+  hash = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b);
+  hash ^= hash >>> 16;
+  const username = ownerId ? names.get(ownerId) : undefined;
+  return (
+    <span
+      className={`env-owner-badge${username ? '' : ' env-owner-badge-unknown'}`}
+      style={{ '--owner-hue': (hash >>> 0) % 360 } as CSSProperties}
+      title={ownerId ? `账号 ID：${ownerId}` : '尚未关联所有者账号'}
+    >
+      {username ?? (ownerId ? '未知用户' : '待迁移')}
+    </span>
+  );
+}

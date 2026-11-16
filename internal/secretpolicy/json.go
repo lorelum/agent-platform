@@ -45,11 +45,17 @@ func EnsureJSONEOF(dec *json.Decoder) error {
 // validateJSONContent 校验 JSON 语法、大小和 Secret 防线。键名仍只做完整匹配，
 // 不做子串或下划线分词匹配；值级检查只拦截可识别的凭据载荷。
 func ValidateJSONContent(raw []byte) error {
+	return ValidateJSONContentLimit(raw, MaxJSONBytes)
+}
+
+// ValidateJSONContentLimit keeps the same credential checks for documents with
+// a different size boundary, such as an already-rendered ConfigMap catalog.
+func ValidateJSONContentLimit(raw []byte, maxBytes int) error {
 	if len(raw) == 0 {
 		return nil
 	}
-	if len(raw) > MaxJSONBytes {
-		return fmt.Errorf("storage: JSON exceeds %d bytes", MaxJSONBytes)
+	if len(raw) > maxBytes {
+		return fmt.Errorf("storage: JSON exceeds %d bytes", maxBytes)
 	}
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.UseNumber()

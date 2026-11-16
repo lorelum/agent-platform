@@ -99,7 +99,8 @@ func (s *Store) MigrateOwnership(ctx context.Context, m OwnershipMapping) error 
 		if err := codex.ValidateCatalogJSON(input.ModelCatalogJSON); err != nil {
 			return err
 		}
-		if err := secretpolicy.ValidateJSONContent([]byte(input.ModelCatalogJSON)); err != nil {
+		// Rendered catalogs can exceed profile limits but must fit a ConfigMap.
+		if err := secretpolicy.ValidateJSONContentLimit([]byte(input.ModelCatalogJSON), 1<<20); err != nil {
 			return err
 		}
 		raw, err := json.Marshal(codex.Config{ConfigTOML: input.ConfigTOML, ModelCatalogJSON: input.ModelCatalogJSON})
