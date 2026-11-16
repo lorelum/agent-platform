@@ -305,13 +305,42 @@ func TestRuntimeUpdateAdoptsOMPOnlyByExplicitSnapshotAndPreservesSet(t *testing.
 	}
 	creator, _, _ := newLifecycleServicesWithConfig(store, &completeOMPOperator{fakeOperator: &fakeOperator{}}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil, service, nil, nil)
 	creator.SetOMPConfigService(service)
+	creator.SetResidentReleaseSource(func(ctx context.Context) (environment.ResidentRelease, error) {
+		combination, err := store.GetResidentCandidate(ctx)
+		return environment.ResidentRelease{Combination: combination}, err
+	})
+	bothTarget := ompResidentCandidate()
+	codexTarget, err := bothTarget.ForAgents([]string{"codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ompTarget, err := bothTarget.ForAgents([]string{"omp"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	codexOnly, _, err := creator.Submit(ctx, controlplane.CreateRequest{Name: "codex-update", Framework: "codex", Agents: []string{"codex"}, GitHubConfigID: fixtureGitHubConfigID, LarkConfigID: fixtureLarkConfigID, CatalogProfileID: fixtureCatalogProfileID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitForStatus(t, store, codexOnly.ID, "running")
+	checked, err := creator.CheckResidentUpdate(ctx, codexOnly.ID)
+	if err != nil || checked.Status != "no_update" || len(checked.Target.Agents) != 1 || checked.Target.Agents["omp"].Repository != "" {
+		t.Fatal("complete publication's extra OMP asset created an update", checked, err)
+	}
+	later := bothTarget
+	later.Base.Tag = "baseline-v2.16"
+	creator.SetResidentReleaseSource(func(context.Context) (environment.ResidentRelease, error) {
+		return environment.ResidentRelease{Combination: later}, nil
+	})
+	if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "stale-confirmation", 0, false, "", codexTarget); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatal("changed publication silently replaced confirmed target", err)
+	}
+	creator.SetResidentReleaseSource(func(ctx context.Context) (environment.ResidentRelease, error) {
+		combination, err := store.GetResidentCandidate(ctx)
+		return environment.ResidentRelease{Combination: combination}, err
+	})
 	// No ompConfigId: retain the current Codex-only set and add nothing.
-	kept, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "keep-codex", 0, false, "")
+	kept, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "keep-codex", 0, false, "", codexTarget)
 	if err != nil {
 		t.Fatalf("codex-only update: %v", err)
 	}
@@ -320,7 +349,7 @@ func TestRuntimeUpdateAdoptsOMPOnlyByExplicitSnapshotAndPreservesSet(t *testing.
 		t.Fatalf("implicit OMP install: %+v err=%v", refs, err)
 	}
 	// Explicit ompConfigId is the only adoption path: Codex-only becomes codex+omp.
-	adopted, replay, err := creator.UpdateCombination(ctx, codexOnly.ID, "adopt-omp", 1, false, first.ID)
+	adopted, replay, err := creator.UpdateCombination(ctx, codexOnly.ID, "adopt-omp", 1, false, first.ID, bothTarget)
 	if err != nil || replay || adopted.DesiredRevision != 2 {
 		t.Fatalf("adopt=%+v replay=%v err=%v", adopted, replay, err)
 	}
@@ -332,7 +361,7 @@ func TestRuntimeUpdateAdoptsOMPOnlyByExplicitSnapshotAndPreservesSet(t *testing.
 		t.Fatalf("adopted secret=%q err=%v", exact, err)
 	}
 	// Already OMP: omitting ompConfigId keeps the exact snapshot and set.
-	kept, _, err = creator.UpdateCombination(ctx, codexOnly.ID, "keep-omp", 2, false, "")
+	kept, _, err = creator.UpdateCombination(ctx, codexOnly.ID, "keep-omp", 2, false, "", bothTarget)
 	if err != nil {
 		t.Fatalf("keep snapshot: %v", err)
 	}
@@ -340,7 +369,7 @@ func TestRuntimeUpdateAdoptsOMPOnlyByExplicitSnapshotAndPreservesSet(t *testing.
 		t.Fatalf("snapshot changed without an explicit config: %+v", applied)
 	}
 	// Supplying another id replaces only content; the saved set stays codex+omp.
-	updated, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "replace-omp", 3, false, second.ID)
+	updated, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "replace-omp", 3, false, second.ID, bothTarget)
 	if err != nil || updated.DesiredRevision != 4 {
 		t.Fatalf("replace=%+v err=%v", updated, err)
 	}
@@ -352,7 +381,7 @@ func TestRuntimeUpdateAdoptsOMPOnlyByExplicitSnapshotAndPreservesSet(t *testing.
 	}
 	// Replaying an older accepted update must not overwrite a newer instance
 	// Secret or resolve the profile's latest credential values.
-	if _, replay, err := creator.UpdateCombination(ctx, codexOnly.ID, "adopt-omp", 1, false, first.ID); err != nil || !replay {
+	if _, replay, err := creator.UpdateCombination(ctx, codexOnly.ID, "adopt-omp", 1, false, first.ID, bothTarget); err != nil || !replay {
 		t.Fatalf("old update replay: replay=%v err=%v", replay, err)
 	}
 	if exact, err := service.ReadInstanceModels(ctx, codexOnly.ID); err != nil || !strings.Contains(string(exact), "synthetic-second-credential") {
@@ -367,14 +396,14 @@ func TestRuntimeUpdateAdoptsOMPOnlyByExplicitSnapshotAndPreservesSet(t *testing.
 		{"keep-codex", 0, first.ID}, // empty -> A
 		{"adopt-omp", 1, ""},        // A -> empty
 	} {
-		if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, request.key, request.revision, false, request.configID); !errors.Is(err, apperr.ErrConflict) {
+		if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, request.key, request.revision, false, request.configID, bothTarget); !errors.Is(err, apperr.ErrConflict) {
 			t.Fatalf("changed config selection reused key %s: %v", request.key, err)
 		}
 	}
 	if _, err := service.Update(ctx, first.ID, ompconfig.WriteRequest{Name: "one", ConfigYAML: "changed: true\n", ModelsYAML: secondModels}); err != nil {
 		t.Fatal(err)
 	}
-	replayed, replay, err := creator.UpdateCombination(ctx, codexOnly.ID, "adopt-omp", 1, false, " "+first.ID+"\t")
+	replayed, replay, err := creator.UpdateCombination(ctx, codexOnly.ID, "adopt-omp", 1, false, " "+first.ID+"\t", bothTarget)
 	if err != nil || !replay || replayed.K8sRefsJSON != adopted.K8sRefsJSON || replayed.DesiredRevision != adopted.DesiredRevision {
 		t.Fatalf("normalized replay lost accepted target: replay=%v err=%v", replay, err)
 	}
@@ -387,7 +416,7 @@ func TestRuntimeUpdateAdoptsOMPOnlyByExplicitSnapshotAndPreservesSet(t *testing.
 		t.Fatal(err)
 	}
 	waitForStatus(t, store, ompOnly.ID, "running")
-	kept, _, err = creator.UpdateCombination(ctx, ompOnly.ID, "keep-omp-only", 0, false, "")
+	kept, _, err = creator.UpdateCombination(ctx, ompOnly.ID, "keep-omp-only", 0, false, "", ompTarget)
 	if err != nil {
 		t.Fatalf("omp-only update: %v", err)
 	}
@@ -401,7 +430,7 @@ func TestRuntimeUpdateAdoptsOMPOnlyByExplicitSnapshotAndPreservesSet(t *testing.
 	if err := store.SetResidentCandidate(ctx, candidate); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "missing-asset", 4, false, second.ID); !errors.Is(err, workerimage.ErrFrameworkImageUnavailable) {
+	if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "missing-asset", 4, false, second.ID, bothTarget); !errors.Is(err, workerimage.ErrFrameworkImageUnavailable) {
 		t.Fatalf("missing selected asset admitted: %v", err)
 	}
 	// Keeping an accepted snapshot fails closed when its Secret is gone/tampered.
@@ -411,7 +440,7 @@ func TestRuntimeUpdateAdoptsOMPOnlyByExplicitSnapshotAndPreservesSet(t *testing.
 	if err := service.DeleteInstanceModels(ctx, codexOnly.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "keep-missing", 4, false, ""); !errors.Is(err, omp.ErrSecretMissing) {
+	if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "keep-missing", 4, false, "", bothTarget); !errors.Is(err, omp.ErrSecretMissing) {
 		t.Fatalf("missing secret accepted: %v", err)
 	}
 	if current, _ := store.GetContainer(ctx, codexOnly.ID); current.DesiredRevision != 4 {
@@ -420,13 +449,13 @@ func TestRuntimeUpdateAdoptsOMPOnlyByExplicitSnapshotAndPreservesSet(t *testing.
 	if err := service.WriteInstanceModels(ctx, codexOnly.ID, []byte("providers:\n  main:\n    apiKey: tampered\n")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "keep-tampered", 4, false, ""); !errors.Is(err, omp.ErrSecretConflict) {
+	if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "keep-tampered", 4, false, "", bothTarget); !errors.Is(err, omp.ErrSecretConflict) {
 		t.Fatalf("tampered secret accepted: %v", err)
 	}
 	if err := service.WriteInstanceModels(ctx, codexOnly.ID, []byte(strings.Replace(residentModelsYAML, "synthetic-resident-credential", "synthetic-second-credential", 1))); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "keep-exact", 4, false, ""); err != nil {
+	if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "keep-exact", 4, false, "", bothTarget); err != nil {
 		t.Fatalf("exact snapshot rejected: %v", err)
 	}
 }

@@ -275,7 +275,10 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	if err = store.SetResidentCandidate(ctx, candidate); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = creator.UpdateCombination(ctx, "ctr-second", "downgrade", 0, true, ""); !errors.Is(err, apperr.ErrConflict) {
+	creator.SetResidentReleaseSource(func(context.Context) (environment.ResidentRelease, error) {
+		return environment.ResidentRelease{Combination: candidate}, nil
+	})
+	if _, _, err = creator.UpdateCombination(ctx, "ctr-second", "downgrade", 0, true, "", candidate); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatal("bound worker admitted a combination without Lark", err)
 	}
 	if err = store.SetContainerStatus(ctx, "ctr-first", "released"); err != nil {

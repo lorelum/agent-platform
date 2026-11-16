@@ -691,9 +691,53 @@ export interface paths {
         get: operations["getResidentCandidate"];
         /**
          * 受信原子登记已发布且组合冒烟通过的完整候选
-         * @description 管理员确认 base 和 agents 中全部镜像均已发布且实际组合冒烟通过后登记； 不逐框架拼取，不以 tag 存在代替组合验收。发布中途失败不得调用此操作。 一次替换完整候选；不修改旧实例目标或 Pod，仅影响后续创建及显式整组更新。 agents 必须至少包含 codex 或 omp 之一；创建选择 codex+omp 时两个条目都必须存在。
+         * @description 管理员确认 base 和 agents 中全部镜像均已发布且实际组合冒烟通过后登记； 不逐框架拼取，不以 tag 存在代替组合验收。发布中途失败不得调用此操作。 一次替换完整候选；不修改旧实例目标或 Pod，仅影响后续创建，不是最新发布发现接口。 agents 必须至少包含 codex 或 omp 之一；创建选择 codex+omp 时两个条目都必须存在。
          */
         put: operations["registerResidentCandidate"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerId}/runtime-update-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * 按需核验数字版本最高的成功 baseline 发布
+         * @description 仅限实例所有者或显式管理上下文。读取固定私有仓库的 tag、成功 CI 发布及其完整组合 artifact， 按数字 (X,Y) 比较；发布中或失败的 tag 不成为目标。证据缺失、过期、不可取、能力声明不适用 或枚举超限均明确失败，不使用人工登记或较旧候选兜底。不修改候选、实例、Pod 或连接。 target 是按实例保存的 agent 集合投影的确认目标；不因额外 agent 或能力元数据差异要求重建同一镜像。
+         */
+        get: operations["checkResidentUpdate"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerId}/runtime-update-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * 独立读取实际部署、Pod 与匹配 IPC 的运行结果
+         * @description 先授权并验证资源归属，只读观察，不 Attach、创建凭据或触发恢复。 完成要求目标 Pod 的主镜像、资产 init、Ready 与同 PodUID 健康 IPC 均确认； 不以保存目标、旧 Ready Pod 或 runtimeVersion 判断。released 返回实际仍存在的 Pod， 不宣称已零副本或已经运行验证。观测不可用不代表更新成功或失败。
+         */
+        get: operations["observeResidentUpdate"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -714,7 +758,7 @@ export interface paths {
         put?: never;
         /**
          * 显式更新实例完整运行组合
-         * @description 固定受理时完整候选并持久化实例目标，后续 reconcile 完成替换。 实例已保存的 agent 集合保持不变（包括 OMP-only 创建），本端点不提供 安装、卸载或任意切换 agent 的语义。旧 Codex-only 实例提供 ompConfigId 即显式采纳 OMP，候选必须同时登记 codex 与 omp；省略则保持当前集合与 当前快照。已含 OMP 的实例省略 ompConfigId 保留上次固定快照，提供新的 ompConfigId 仅替换快照内容。需接受进程中断和运行内容变化，不承诺会话 续接或自动回滚。released 保持零副本；重启、恢复和 release/wake 使用实例 保存的原组合，不是升级。旧记录必须先采集完整事实，再以 maintenance=true 明确确认维护切换。同一 Idempotency-Key 和相同 revision/maintenance/去除首尾空白的 ompConfigId 的重放沿用原目标，不重新解析模板 或覆盖较新实例 Secret。空选择与显式选择不同；其他请求复用键返回 409。 历史 Codex-only 目标可确定原请求未选择 OMP，迁移保留其空选择重放； 含 OMP 且未记录配置选择身份的历史更新键无法证明请求一致性，重放返回 409。
+         * @description 固定用户确认且服务端核验的最新成功发布目标，后续 reconcile 完成替换；不再读取人工候选。 实例已保存的 agent 集合保持不变（包括 OMP-only 创建），本端点不提供 安装、卸载或任意切换 agent 的语义。旧 Codex-only 实例提供 ompConfigId 即显式采纳 OMP，候选必须同时登记 codex 与 omp；省略则保持当前集合与 当前快照。已含 OMP 的实例省略 ompConfigId 保留上次固定快照，提供新的 ompConfigId 仅替换快照内容。需接受进程中断和运行内容变化，不承诺会话 续接或自动回滚。released 保持零副本；重启、恢复和 release/wake 使用实例 保存的原组合，不是升级。旧记录必须先采集完整事实，再以 maintenance=true 明确确认维护切换。同一 Idempotency-Key 和相同 revision/maintenance/target/去除首尾空白的 ompConfigId 的重放沿用原目标，不查询外部发布、 重新解析模板或覆盖较新实例 Secret。首次受理时目标或实例变化返回409要求重新确认。 历史 Codex-only 目标可确定原请求未选择 OMP，迁移保留其空选择重放； 含 OMP 且未记录配置选择身份的历史更新键无法证明请求一致性，重放返回 409。
          */
         post: operations["updateResidentCombination"];
         delete?: never;
@@ -2199,7 +2243,7 @@ export interface components {
              * @description control-plane 当前实际发射的错误码；不声明未来能力占位。
              * @enum {string}
              */
-            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "RATE_LIMITED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "SKILLS_LIMIT_EXCEEDED" | "CONFIG_INVALID" | "CONFIG_IN_USE" | "CREDENTIALS_UNAVAILABLE" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "RATE_LIMITED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "SKILLS_LIMIT_EXCEEDED" | "CONFIG_INVALID" | "CONFIG_IN_USE" | "CREDENTIALS_UNAVAILABLE" | "RELEASE_CHECK_FAILED" | "RUNTIME_OBSERVATION_UNAVAILABLE" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
             message: string;
             status: number;
             traceId: string;
@@ -2562,6 +2606,45 @@ export interface components {
                 codex?: components["schemas"]["ResidentImage"];
                 omp?: components["schemas"]["ResidentImage"];
             };
+        };
+        ResidentRelease: {
+            tag: string;
+            /** Format: uri */
+            url: string;
+            combination: components["schemas"]["ResidentCombination"];
+        };
+        ResidentUpdateCheck: {
+            /** Format: int64 */
+            revision: number;
+            /** @enum {string} */
+            status: "available" | "no_update";
+            maintenanceRequired: boolean;
+            release: components["schemas"]["ResidentRelease"];
+            target: components["schemas"]["ResidentCombination"];
+        };
+        ResidentPod: {
+            uid: string;
+            name: string;
+            images: {
+                [key: string]: string;
+            };
+            ready: boolean;
+            target: boolean;
+            initialized: boolean;
+            terminating: boolean;
+            failure?: string;
+        };
+        ResidentObservation: {
+            /** Format: int64 */
+            revision: number;
+            /** @enum {string} */
+            state: "accepted" | "updating" | "complete" | "failed" | "maintenance_required" | "released";
+            reason?: string;
+            templateMatches: boolean;
+            desiredReplicas: number;
+            pods: components["schemas"]["ResidentPod"][];
+            runtimeMatches: boolean;
+            readyPods: number;
         };
         ResidentResources: {
             deployment?: string;
@@ -4459,6 +4542,77 @@ export interface operations {
             500: components["responses"]["Internal"];
         };
     };
+    checkResidentUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已核验发布及实例确认快照 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResidentUpdateCheck"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["ModelUnavailable"];
+            /** @description RELEASE_CHECK_FAILED；无法核验，不代表无更新 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    observeResidentUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerId: components["parameters"]["ContainerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前保存目标对应的实际运行观测 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResidentObservation"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description RUNTIME_OBSERVATION_UNAVAILABLE；运行事实未确认 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     updateResidentCombination: {
         parameters: {
             query?: never;
@@ -4473,6 +4627,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    target: components["schemas"]["ResidentCombination"];
                     /**
                      * Format: int64
                      * @description GET 实例返回的 version
@@ -4501,6 +4656,15 @@ export interface operations {
             409: components["responses"]["Conflict"];
             422: components["responses"]["ModelUnavailable"];
             500: components["responses"]["Internal"];
+            /** @description RELEASE_CHECK_FAILED；发布证据不可核验，未受理 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     collectResidentFacts: {

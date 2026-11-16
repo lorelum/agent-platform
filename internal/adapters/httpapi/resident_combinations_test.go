@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
@@ -23,6 +24,11 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 	for _, path := range []string{"/v1/containers/resident/runtime-update", "/v1/containers/resident/facts"} {
 		if rec := doReq(t, s.Handler(), "POST", path, ""); rec.Code != http.StatusUnauthorized {
 			t.Fatalf("anonymous instance operation: %d", rec.Code)
+		}
+	}
+	for _, suffix := range []string{"runtime-update-check", "runtime-update-status"} {
+		if rec := doReq(t, s.Handler(), "GET", "/v1/containers/resident/"+suffix, ""); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("anonymous observation: %d", rec.Code)
 		}
 	}
 	first := `{"base":{"repository":"ghcr.io/example/resident-worker","tag":"baseline-v4.0"},"agents":{"codex":{"repository":"ghcr.io/example/codex-assets","tag":"baseline-v4.1"}}}`
@@ -61,7 +67,24 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", next); rec.Code != http.StatusOK {
 		t.Fatalf("next candidate: %d %s", rec.Code, rec.Body.String())
 	}
+	var target environment.ResidentCombination
+	if err := json.Unmarshal([]byte(next), &target); err != nil {
+		t.Fatal(err)
+	}
+	s.creator.SetResidentReleaseSource(func(context.Context) (environment.ResidentRelease, error) {
+		return environment.ResidentRelease{Combination: target}, nil
+	})
 	update := func(key, body string) *httptest.ResponseRecorder {
+		var request map[string]any
+		if err := json.Unmarshal([]byte(body), &request); err != nil {
+			t.Fatal(err)
+		}
+		request["target"] = target
+		encoded, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body = string(encoded)
 		req := httptest.NewRequest("POST", "/v1/containers/resident/runtime-update", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer test-token")
 		req.Header.Set("Content-Type", "application/json")
@@ -78,12 +101,25 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 	if rec := update("op", `{"revision":0}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("missing maintenance confirmation: %d", rec.Code)
 	}
+	target.Base.Tag = "baseline-v6.0"
+	if rec := update("changed", `{"revision":1,"maintenance":false}`); rec.Code != http.StatusConflict {
+		t.Fatalf("stale instance revision accepted: %d", rec.Code)
+	}
+	target.Base.Tag = "baseline-v5.0"
 	if rec := update("op", `{"revision":0,"maintenance":false}`); rec.Code != http.StatusAccepted {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", first); rec.Code != http.StatusOK {
 		t.Fatal(rec.Body.String())
 	}
+	target.Base.Tag = "baseline-v6.0"
+	if rec := update("op", `{"revision":0,"maintenance":false}`); rec.Code != http.StatusConflict {
+		t.Fatalf("replay changed its target: %d", rec.Code)
+	}
+	target.Base.Tag = "baseline-v5.0"
+	s.creator.SetResidentReleaseSource(func(context.Context) (environment.ResidentRelease, error) {
+		return environment.ResidentRelease{}, errors.New("source offline after acceptance")
+	})
 	if rec := update("op", `{"revision":0,"maintenance":false}`); rec.Code != http.StatusAccepted {
 		t.Fatalf("replay: %d %s", rec.Code, rec.Body.String())
 	}

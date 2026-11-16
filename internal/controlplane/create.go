@@ -32,6 +32,7 @@ type Creator struct {
 	mcp                  *mcp.Service
 	agentconfig          *agentconfig.Application
 	responsesUpstream    func(context.Context) (string, error)
+	residentRelease      func(context.Context) (environment.ResidentRelease, error)
 	paseoExposureEnabled bool
 	paseoDomainSuffix    string
 	createMu             sync.Mutex

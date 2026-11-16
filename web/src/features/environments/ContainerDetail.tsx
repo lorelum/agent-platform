@@ -275,7 +275,7 @@ function AgentsInline({ detail }: { detail: Schemas['ContainerDetail'] }) {
   const agents = detail.agents ?? [];
   if (agents.length === 0) return <span>Agents —</span>;
   return (
-    <span className="env-agent-list">
+    <span className="env-agent-list" title="保存的 Agent 选集；实际运行结果见运行组合卡片">
       {agents.map((agent) => (
         <span key={agent} className="env-agent">
           {agent}
@@ -334,8 +334,8 @@ function Overview({
               </div>
             ) : '—'}
           </Field>
-          <Field label="Lark 应用">{lark.isError ? '未确认' : lark.isPending ? '读取中…' : lark.data?.selection ? <>{lark.data.selection.name} · <span className="mono">{lark.data.selection.appId}</span></> : '未关联'}</Field>
-          <Field label="Lark 用户">{lark.isError ? '未确认' : lark.isPending ? '读取中…' : !lark.data?.selection ? '—' : detail.status !== 'running' ? '未运行' : lark.data.user.userName || lark.data.user.openId || (['missing', 'not_configured'].includes(lark.data.user.status) ? '未授权' : '未确认')}</Field>
+          <Field label="Lark 应用">{lark.isError ? '未确认' : lark.isPending ? '读取中…' : lark.data?.supported === false ? '旧交付布局，需显式维护' : lark.data?.selection ? <>{lark.data.selection.name} · <span className="mono">{lark.data.selection.appId}</span></> : '未关联'}</Field>
+          <Field label="Lark 用户">{lark.isError ? '未确认' : lark.isPending ? '读取中…' : lark.data?.supported === false ? '需升级/维护后核验' : !lark.data?.selection ? '—' : detail.status !== 'running' ? '未运行' : lark.data.user.userName || lark.data.user.openId || (['missing', 'not_configured'].includes(lark.data.user.status) ? '未授权' : '未确认')}</Field>
         </div>
       </section>
 

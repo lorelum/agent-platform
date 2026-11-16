@@ -905,7 +905,7 @@ paths:
       description: >-
         管理员确认 base 和 agents 中全部镜像均已发布且实际组合冒烟通过后登记；
         不逐框架拼取，不以 tag 存在代替组合验收。发布中途失败不得调用此操作。
-        一次替换完整候选；不修改旧实例目标或 Pod，仅影响后续创建及显式整组更新。
+        一次替换完整候选；不修改旧实例目标或 Pod，仅影响后续创建，不是最新发布发现接口。
         agents 必须至少包含 codex 或 omp 之一；创建选择 codex+omp 时两个条目都必须存在。
       requestBody:
         required: true
@@ -926,6 +926,61 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '500':
           $ref: '#/components/responses/Internal'
+  /v1/containers/{containerId}/runtime-update-check:
+    parameters:
+      - $ref: '#/components/parameters/ContainerId'
+    get:
+      tags: [containers]
+      operationId: checkResidentUpdate
+      summary: 按需核验数字版本最高的成功 baseline 发布
+      description: >-
+        仅限实例所有者或显式管理上下文。读取固定私有仓库的 tag、成功 CI 发布及其完整组合 artifact，
+        按数字 (X,Y) 比较；发布中或失败的 tag 不成为目标。证据缺失、过期、不可取、能力声明不适用
+        或枚举超限均明确失败，不使用人工登记或较旧候选兜底。不修改候选、实例、Pod 或连接。
+        target 是按实例保存的 agent 集合投影的确认目标；不因额外 agent 或能力元数据差异要求重建同一镜像。
+      responses:
+        '200':
+          description: 已核验发布及实例确认快照
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ResidentUpdateCheck' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ModelUnavailable' }
+        '503':
+          description: RELEASE_CHECK_FAILED；无法核验，不代表无更新
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /v1/containers/{containerId}/runtime-update-status:
+    parameters:
+      - $ref: '#/components/parameters/ContainerId'
+    get:
+      tags: [containers]
+      operationId: observeResidentUpdate
+      summary: 独立读取实际部署、Pod 与匹配 IPC 的运行结果
+      description: >-
+        先授权并验证资源归属，只读观察，不 Attach、创建凭据或触发恢复。
+        完成要求目标 Pod 的主镜像、资产 init、Ready 与同 PodUID 健康 IPC 均确认；
+        不以保存目标、旧 Ready Pod 或 runtimeVersion 判断。released 返回实际仍存在的 Pod，
+        不宣称已零副本或已经运行验证。观测不可用不代表更新成功或失败。
+      responses:
+        '200':
+          description: 当前保存目标对应的实际运行观测
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ResidentObservation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503':
+          description: RUNTIME_OBSERVATION_UNAVAILABLE；运行事实未确认
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
   /v1/containers/{containerId}/runtime-update:
     parameters:
       - $ref: '#/components/parameters/ContainerId'
@@ -934,7 +989,7 @@ paths:
       operationId: updateResidentCombination
       summary: 显式更新实例完整运行组合
       description: >-
-        固定受理时完整候选并持久化实例目标，后续 reconcile 完成替换。
+        固定用户确认且服务端核验的最新成功发布目标，后续 reconcile 完成替换；不再读取人工候选。
         实例已保存的 agent 集合保持不变（包括 OMP-only 创建），本端点不提供
         安装、卸载或任意切换 agent 的语义。旧 Codex-only 实例提供 ompConfigId
         即显式采纳 OMP，候选必须同时登记 codex 与 omp；省略则保持当前集合与
@@ -943,8 +998,8 @@ paths:
         续接或自动回滚。released 保持零副本；重启、恢复和 release/wake 使用实例
         保存的原组合，不是升级。旧记录必须先采集完整事实，再以
         maintenance=true 明确确认维护切换。同一 Idempotency-Key 和相同
-        revision/maintenance/去除首尾空白的 ompConfigId 的重放沿用原目标，不重新解析模板
-        或覆盖较新实例 Secret。空选择与显式选择不同；其他请求复用键返回 409。
+        revision/maintenance/target/去除首尾空白的 ompConfigId 的重放沿用原目标，不查询外部发布、
+        重新解析模板或覆盖较新实例 Secret。首次受理时目标或实例变化返回409要求重新确认。
         历史 Codex-only 目标可确定原请求未选择 OMP，迁移保留其空选择重放；
         含 OMP 且未记录配置选择身份的历史更新键无法证明请求一致性，重放返回 409。
       parameters:
@@ -961,8 +1016,10 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [revision, maintenance]
+              required: [revision, maintenance, target]
               properties:
+                target:
+                  $ref: '#/components/schemas/ResidentCombination'
                 revision:
                   type: integer
                   format: int64
@@ -993,6 +1050,11 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/ModelUnavailable'
+        '503':
+          description: RELEASE_CHECK_FAILED；发布证据不可核验，未受理
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '500':
           $ref: '#/components/responses/Internal'
   /v1/containers/{containerId}/facts:
@@ -3965,6 +4027,8 @@ components:
             - CONFIG_INVALID
             - CONFIG_IN_USE
             - CREDENTIALS_UNAVAILABLE
+            - RELEASE_CHECK_FAILED
+            - RUNTIME_OBSERVATION_UNAVAILABLE
             - INTERNAL
             - CONFIRM_REQUIRED
             - UPSTREAM_ALIAS_NOT_FOUND
@@ -4642,6 +4706,46 @@ components:
               $ref: '#/components/schemas/ResidentImage'
             omp:
               $ref: '#/components/schemas/ResidentImage'
+    ResidentRelease:
+      type: object
+      required: [tag, url, combination]
+      properties:
+        tag: { type: string }
+        url: { type: string, format: uri }
+        combination: { $ref: '#/components/schemas/ResidentCombination' }
+    ResidentUpdateCheck:
+      type: object
+      required: [revision, status, maintenanceRequired, release, target]
+      properties:
+        revision: { type: integer, format: int64 }
+        status: { type: string, enum: [available, no_update] }
+        maintenanceRequired: { type: boolean }
+        release: { $ref: '#/components/schemas/ResidentRelease' }
+        target: { $ref: '#/components/schemas/ResidentCombination' }
+    ResidentPod:
+      type: object
+      required: [uid, name, images, ready, target, initialized, terminating]
+      properties:
+        uid: { type: string }
+        name: { type: string }
+        images: { type: object, additionalProperties: { type: string } }
+        ready: { type: boolean }
+        target: { type: boolean }
+        initialized: { type: boolean }
+        terminating: { type: boolean }
+        failure: { type: string }
+    ResidentObservation:
+      type: object
+      required: [revision, state, templateMatches, desiredReplicas, pods, runtimeMatches, readyPods]
+      properties:
+        revision: { type: integer, format: int64 }
+        state: { type: string, enum: [accepted, updating, complete, failed, maintenance_required, released] }
+        reason: { type: string }
+        templateMatches: { type: boolean }
+        desiredReplicas: { type: integer }
+        pods: { type: array, items: { $ref: '#/components/schemas/ResidentPod' } }
+        runtimeMatches: { type: boolean }
+        readyPods: { type: integer }
     ResidentResources:
       type: object
       required: [complete]

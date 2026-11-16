@@ -144,7 +144,7 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 	if err := s.SetResidentCandidate(ctx, target); err != nil {
 		t.Fatal(err)
 	}
-	accepted, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, false, nil)
+	accepted, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, false, nil, target)
 	if err != nil || replay {
 		t.Fatalf("update: %+v %v %v", accepted, replay, err)
 	}
@@ -159,14 +159,14 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 	if err := s.SetResidentCandidate(ctx, releaseCandidate("baseline-v3.0")); err != nil {
 		t.Fatal(err)
 	}
-	got, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, false, nil)
+	got, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, false, nil, target)
 	if err != nil || !replay || !reflect.DeepEqual(residentTarget(t, got).Combination, &target) {
 		t.Fatalf("interrupted update changed target: %+v %v %v", got, replay, err)
 	}
-	if _, _, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 1, false, nil); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 1, false, nil, target); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("key reused with new revision: %v", err)
 	}
-	if _, _, err := s.AcceptResidentUpdate(ctx, c.ID, "stale", 0, false, nil); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err := s.AcceptResidentUpdate(ctx, c.ID, "stale", 0, false, nil, target); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("stale CAS accepted: %v", err)
 	}
 	// Neither catalog refs writes nor lifecycle state changes may replace the target.
@@ -178,12 +178,12 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 	if err := s.SetContainerStatus(ctx, c.ID, "released"); err != nil {
 		t.Fatal(err)
 	}
-	next, _, err := s.AcceptResidentUpdate(ctx, c.ID, "new-update", 1, false, nil)
+	next, _, err := s.AcceptResidentUpdate(ctx, c.ID, "new-update", 1, false, nil, releaseCandidate("baseline-v3.0"))
 	if err != nil || next.Status != "released" || residentTarget(t, next).Combination.Base.Tag != "baseline-v3.0" {
 		t.Fatalf("released update: %+v %v", next, err)
 	}
 	// An older retry reports its accepted snapshot, but does not undo a newer operation.
-	old, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, false, nil)
+	old, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, false, nil, target)
 	if err != nil || !replay || residentTarget(t, old).Combination.Base.Tag != "baseline-v2.0" {
 		t.Fatalf("old replay: %+v %v", old, err)
 	}
@@ -220,13 +220,13 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	s = &Store{db: historical}
-	if replayed, replay, err := s.ReplayResidentUpdate(ctx, c.ID, "update", 0, false, ""); err != nil || !replay || residentTarget(t, replayed).Combination.Base.Tag != "baseline-v2.0" {
+	if replayed, replay, err := s.ReplayResidentUpdate(ctx, c.ID, "update", 0, false, "", target); err != nil || !replay || residentTarget(t, replayed).Combination.Base.Tag != "baseline-v2.0" {
 		t.Fatalf("migration broke provable Codex-only retry: replay=%v err=%v", replay, err)
 	}
-	if _, _, err := s.ReplayResidentUpdate(ctx, c.ID, "update", 0, false, "another-config"); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err := s.ReplayResidentUpdate(ctx, c.ID, "update", 0, false, "another-config", target); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("historical empty selection accepted a different request: %v", err)
 	}
-	if _, _, err := s.ReplayResidentUpdate(ctx, c.ID, "historical-omp", 0, false, ""); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err := s.ReplayResidentUpdate(ctx, c.ID, "historical-omp", 0, false, "", target); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("unverifiable historical OMP selection replayed: %v", err)
 	}
 }
@@ -245,10 +245,10 @@ func TestLegacyFactsRequireExplicitMaintenanceSwitch(t *testing.T) {
 	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "old", Name: "old", Framework: "codex", Status: "released", K8sRefsJSON: string(raw)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.AcceptResidentUpdate(ctx, "old", "ordinary", 0, false, nil); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err := s.AcceptResidentUpdate(ctx, "old", "ordinary", 0, false, nil, releaseCandidate("baseline-v3.0")); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("implicit legacy switch: %v", err)
 	}
-	got, _, err := s.AcceptResidentUpdate(ctx, "old", "maintenance", 0, true, nil)
+	got, _, err := s.AcceptResidentUpdate(ctx, "old", "maintenance", 0, true, nil, releaseCandidate("baseline-v3.0"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestResidentUpdateReturnsAcceptedRecoveryState(t *testing.T) {
 	if err := s.SetContainerFailure(ctx, c.ID, environment.FailureReasonReadyTimeout); err != nil {
 		t.Fatal(err)
 	}
-	accepted, _, err := s.AcceptResidentUpdate(ctx, c.ID, "recover-update", 0, false, nil)
+	accepted, _, err := s.AcceptResidentUpdate(ctx, c.ID, "recover-update", 0, false, nil, releaseCandidate("baseline-v1.0"))
 	if err != nil {
 		t.Fatal(err)
 	}

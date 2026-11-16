@@ -148,9 +148,21 @@ curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application
 curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/resident-candidate"
 ```
 
-登记是受鉴权管理员对发布证据的确认，不是 CP 逐镜像探测 tag 或自动执行组合冒烟。控制台「容器 → 常驻完整候选登记」提供同一入口。此时旧 worker 不变。
+登记是受鉴权管理员对发布证据的确认，仅供后续创建，不是最新发布发现。控制台「容器 → 常驻完整候选登记」提供同一入口。此时旧 worker 不变。
 
 `ghVersion: "2.97.0"` 是管理员对固定 gh、受管入口和目录投影组合冒烟的声明，不是探测或版本选择；旧组合不填。仅对包含本功能并通过 `workers/resident/test/image-smoke.py` 的完整发布登记此字段，不能为旧镜像补字段冒充升级。已有 GitHub 授权选择的实例拒绝更新到缺少受管能力的候选。
+
+### 私有发布按需检查
+
+CP 配置 `CONTROL_PLANE_RELEASE_TOKEN_FILE` 为只读挂载的集群 Secret 文件路径。专用机器凭据限定 `lorelum/agent-platform`，细粒度权限为 **Contents: read**（列 tag）、**Actions: read**（查询 workflow/job/artifact 与下载），Metadata 只读随仓库访问提供。经典 PAT 需要较宽的 `repo`，优先使用限仓库的细粒度只读凭据。不要复用普通用户 GitHub 配置、宿主 gh 登录或 GHCR 拉取凭据；本仓只提供读取支持，不创建真实 Secret 或修改 GitOps。
+
+完全未配置时已有 CP 功能继续可用，检查/首次更新返回 `503 RELEASE_CHECK_FAILED`；显式文件不可读、空值或非法凭据格式使 CP 拒启，不做启动联网预检。每次读取文件以跟随 Secret 轮换，值不进入数据库、响应或日志。需放通 CP 到 GitHub API 与其 HTTPS artifact 下载端点；短期签名下载 URL 不回显，也不携带 GitHub Authorization 跟随到第三方。
+
+检查先完整列出至多 1,000 个仓库 tag，再按数字 `(X,Y)` 降序，在至多 20 个 baseline 上条件查询成功的 `ci.yml` push run 和成功 `release-retag` job；不扫描完整 CI 历史。总预算 30 秒、单 HTTP 请求 10 秒、响应/归档至多 4 MiB、候选正文至多 64 KiB。触及枚举或时间边界不能证明最新时明确失败，不以部分结果、旧登记或较低版本兜底。最高成功发布必须有同 run 的完整候选 artifact、有效归属及匹配归档 digest；artifact 过期、缺失、不可取或无法核验不是“无更新”。
+
+历史 `baseline-v2.41` artifact 曾遗漏 `mcpVersion`；后续 writer 修复不改变该历史证据。CP 不补造声明、不采用现场人工候选替代。镜像相同而声明有差异不要求重建；若目标缺少实例已接受的能力声明则明确拒绝，保留已接受 MCP，待具有完整证据的新发布或维护者核实处理，不提供降级旁路。
+
+官方 API 权限与限制：[workflow runs](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow)、[artifacts](https://docs.github.com/en/rest/actions/artifacts#download-an-artifact)。Artifact 有保留期，本方案不承诺发布证据永久可取。
 
 
 ### 新建与显式整组更新
@@ -160,18 +172,22 @@ curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/resident-candidate"
 更新前停止使用该实例的工作会话并安排维护窗口。GET 详情中的 `version` 是 CAS revision，`resident` 展示保存的组合、角色 PVC 和身份引用。`202` 只证明完整目标已持久化，后台 reconcile 才替换 Pod；不承诺活动进程或会话续接。
 
 ```bash
-curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/containers/$ID" > "$MAINT_DIR/$ID-detail.json"
-REVISION=$(jq -r '.version' "$MAINT_DIR/$ID-detail.json")
-# OP_KEY 每次独立操作生成一次；网络中断/结果未知时复用原键和原请求体，不重新取 revision。
-jq -n --argjson revision "$REVISION" '{revision:$revision,maintenance:false}' > "$MAINT_DIR/$ID-update.json"
+curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/containers/$ID/runtime-update-check" > "$MAINT_DIR/$ID-check.json"
+# 先审阅 status、maintenanceRequired、release 与 target；普通更新只保留实例 Agent 选集。
+# OP_KEY 每次独立操作生成一次；结果未知时复用原键和原请求体，不重新取 revision/target。
+jq '{revision,maintenance:false,target}' "$MAINT_DIR/$ID-check.json" > "$MAINT_DIR/$ID-update.json"
 curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -H "Idempotency-Key: $OP_KEY" --data-binary @"$MAINT_DIR/$ID-update.json" \
   "$BASE/v1/containers/$ID/runtime-update"
 ```
 
-running 按固定新目标替换；released 只更新目标/模板，保持零副本。后续新候选不改变已受理目标。重放旧操作不会覆盖其后另一次显式更新。控制台详情 Agents 页「运行组合」卡片的「更新运行组合」使用同一受鉴权接口；网络错误保留本次键与 revision 供手动重试，明确的 `409` 拒绝则清除未受理操作并刷新 revision，后续提交是新操作。
+running 按固定新目标替换；released 只更新目标/模板，不主动唤醒。普通更新不采用最新装配内容、不改变绑定。控制台详情 Agents 页「运行组合」提供按需检查和确认入口；页面访问不会查询 GitHub。检查与详情独立，慢查询不阻塞其余内容；普通旧布局入口提示维护，不自动采集/迁移。
 
-更新键的请求身份包含 revision、maintenance 与去除首尾空白的 ompConfigId；省略与显式选择不是同一请求。相同身份重放不重读后来变化的模板，不覆写较新的实例 Secret。迁移18对已保存的 Codex-only 目标回填空选择：显式选择 OMP 必然会把 OMP 加入目标，因此此处原请求可以确定。含 OMP 且未记录选择身份的历史键仍无法区分“保留”与“显式选择”，重放返回409；先回读当前固定目标与revision确认原操作结果，确需另一次更新时再生成新操作，不直接换键重复旧请求。
+请求必须带用户确认的 target、revision、maintenance 和 Idempotency-Key。首次受理重新核验最新成功发布及 Agent 投影；目标或实例变化返回409，刷新检查后重新确认，不静默改用新目标。重放先核对原目标和请求身份，再决定是否查询外部；已受理重试不依赖 GitHub 后续可用性，不覆盖较新操作或 Secret。网络/响应结果未知时保留同键同请求，不能换键追随新发布。
+
+`GET /v1/containers/$ID/runtime-update-status` 独立只读观察实际 owned Deployment/ReplicaSet/Pod、镜像、init、Ready 及同 PodUID 健康 IPC。保存目标、旧 Ready Pod、旧 IPC 或固定 runtimeVersion 都不证明完成。观测失败表示“未确认”，不是成功或运行失败；实际故障显示安全原因及是否仍有 Ready Pod，不保证 Paseo/推理健康。released 仍有旧 Pod 时如实显示“尚未观察到归零”，目标尚未经运行验证。修复沿用原目标和既有对拍边界，不自动回滚或清数据。
+
+更新键身份包含 target、revision、maintenance 与去除首尾空白的 ompConfigId。迁移18保留可证明的历史 Codex-only 空配置选择重放；含 OMP 且不能证明原选择身份的历史键仍返回409。新客户端须显式提交原确认目标；无 target 的旧调用不再受理。
 
 存量 Codex-only 实例只有在此次 `/runtime-update` 请求显式携带 `ompConfigId` 时才采用 OMP；不传则保留原 agent 集合。已有 OMP 实例不传配置 ID 时保留上次确切快照；指定 ID 则固定新模板内容。接口不接受任意 agent 集合，也不提供卸载。OMP 加装会新增其 `omp-state` 角色卷，但原 workspace、Codex/Paseo 普通卷与身份引用不改变。
 
@@ -405,7 +421,7 @@ Codex 普通配置持久化保留可供原生命令增量编辑的 TOML 表；�
    ```
 
    有 Deployment 时角色/身份来自实际模板并验证归属；Deployment 缺失时使用明确提供或此前保存的角色，仍逐一验证原 PVC、身份 Secret、Service/ConfigMap 存在和归属。事实不足的 running/released/缺 Deployment 实例均阻断；登记的一体镜像证据不启用旧长期供给路径。
-6. 确认 #303 的完整候选已发布并实际组合冒烟通过；安排维护窗口，明确接受中断及运行内容变化。GET 最新 `version`，按上面的 `/runtime-update` 调用，但请求体显式使用 `maintenance:true`。此时才允许采用拆分目标替换 Pod，原 PVC 名称/内容/路径及 Paseo 身份继续复用。控制台已移除维护入口，事实登记与切换使用上述受控 API 流程。
+6. 按上述 `/runtime-update-check` 核验最新成功发布，安排维护窗口，明确接受中断及运行内容变化；从同一次检查结果生成请求，保留其 revision/target，仅将 `maintenance` 设为 `true`。发布或实例变化须重新检查确认。此时才允许采用拆分目标替换 Pod，原 PVC 名称/内容/路径及 Paseo 身份继续复用。控制台不提供自动迁移入口，事实登记与维护切换使用上述受控 API 流程。
 7. 核对 Deployment 主容器/资产 init 的实际镜像、Pod Ready、IPC 认证、Codex 真实执行与 catalog 激活；比较 PVC UID/挂载路径、原工作区/历史内容和 Paseo 配对身份。released 保持零副本，按需 wake 后再做原生验收。程序卷重建不应进入持久清单。
 
 切换后的恢复以已存组合和角色为依据，允许原 Deployment 缺失；**原 PVC、身份 Secret 缺失或归属不符时失败，不创建空卷或新身份**。缺少其它保留对象同样报告缺项，不自动伪造。
