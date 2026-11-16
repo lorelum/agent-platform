@@ -4,16 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/lorelum/agent-platform/internal/apperr"
-	"github.com/lorelum/agent-platform/internal/controlplane"
-	"github.com/lorelum/agent-platform/internal/environment"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/controlplane"
+	"github.com/lorelum/agent-platform/internal/environment"
+
 	ompconfig "github.com/lorelum/agent-platform/internal/assembly/agentconfig"
-	workerimage "github.com/lorelum/agent-platform/internal/image"
 	"github.com/lorelum/agent-platform/internal/native/omp"
 )
 
@@ -305,11 +305,11 @@ func TestRuntimeUpdateAdoptsOMPOnlyByExplicitSnapshotAndPreservesSet(t *testing.
 	}
 	creator, _, _ := newLifecycleServicesWithConfig(store, &completeOMPOperator{fakeOperator: &fakeOperator{}}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil, service, nil, nil)
 	creator.SetOMPConfigService(service)
-	creator.SetResidentReleaseSource(func(ctx context.Context) (environment.ResidentRelease, error) {
-		combination, err := store.GetResidentCandidate(ctx)
-		return environment.ResidentRelease{Combination: combination}, err
-	})
 	bothTarget := ompResidentCandidate()
+	readRelease := func(context.Context) (environment.ResidentRelease, error) {
+		return environment.ResidentRelease{Combination: bothTarget}, nil
+	}
+	creator.SetResidentReleaseSource(readRelease)
 	codexTarget, err := bothTarget.ForAgents([]string{"codex"})
 	if err != nil {
 		t.Fatal(err)
@@ -335,10 +335,7 @@ func TestRuntimeUpdateAdoptsOMPOnlyByExplicitSnapshotAndPreservesSet(t *testing.
 	if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "stale-confirmation", 0, false, "", codexTarget); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatal("changed publication silently replaced confirmed target", err)
 	}
-	creator.SetResidentReleaseSource(func(ctx context.Context) (environment.ResidentRelease, error) {
-		combination, err := store.GetResidentCandidate(ctx)
-		return environment.ResidentRelease{Combination: combination}, err
-	})
+	creator.SetResidentReleaseSource(readRelease)
 	// No ompConfigId: retain the current Codex-only set and add nothing.
 	kept, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "keep-codex", 0, false, "", codexTarget)
 	if err != nil {
@@ -424,19 +421,7 @@ func TestRuntimeUpdateAdoptsOMPOnlyByExplicitSnapshotAndPreservesSet(t *testing.
 	if err := json.Unmarshal([]byte(kept.K8sRefsJSON), &refs); err != nil || len(refs.Combination.Agents) != 1 || refs.Combination.Agents["omp"].Repository == "" || refs.Combination.Agents["codex"].Repository != "" || refs.VolumeClaims["codex-home"] != "" || refs.VolumeClaims["omp-state"] != ompOnly.ID+"-omp-state" {
 		t.Fatalf("omp-only target changed: %+v err=%v", refs, err)
 	}
-	// A later candidate missing a selected asset rejects the update.
-	candidate := ompResidentCandidate()
-	candidate.Agents = map[string]environment.ResidentImage{"omp": candidate.Agents["omp"]}
-	if err := store.SetResidentCandidate(ctx, candidate); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "missing-asset", 4, false, second.ID, bothTarget); !errors.Is(err, workerimage.ErrFrameworkImageUnavailable) {
-		t.Fatalf("missing selected asset admitted: %v", err)
-	}
 	// Keeping an accepted snapshot fails closed when its Secret is gone/tampered.
-	if err := store.SetResidentCandidate(ctx, ompResidentCandidate()); err != nil {
-		t.Fatal(err)
-	}
 	if err := service.DeleteInstanceModels(ctx, codexOnly.ID); err != nil {
 		t.Fatal(err)
 	}

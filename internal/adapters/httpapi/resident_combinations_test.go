@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -74,18 +75,12 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 	s.creator.SetResidentReleaseSource(func(context.Context) (environment.ResidentRelease, error) {
 		return environment.ResidentRelease{Combination: target}, nil
 	})
-	update := func(key, body string) *httptest.ResponseRecorder {
-		var request map[string]any
-		if err := json.Unmarshal([]byte(body), &request); err != nil {
-			t.Fatal(err)
-		}
-		request["target"] = target
+	update := func(key string, request map[string]any) *httptest.ResponseRecorder {
 		encoded, err := json.Marshal(request)
 		if err != nil {
 			t.Fatal(err)
 		}
-		body = string(encoded)
-		req := httptest.NewRequest("POST", "/v1/containers/resident/runtime-update", strings.NewReader(body))
+		req := httptest.NewRequest("POST", "/v1/containers/resident/runtime-update", bytes.NewReader(encoded))
 		req.Header.Set("Authorization", "Bearer test-token")
 		req.Header.Set("Content-Type", "application/json")
 		if key != "" {
@@ -95,32 +90,32 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 		s.Handler().ServeHTTP(rec, req)
 		return rec
 	}
-	if rec := update("", `{"revision":0,"maintenance":false}`); rec.Code != http.StatusBadRequest {
+	if rec := update("", map[string]any{"revision": 0, "maintenance": false, "target": target}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("missing key: %d", rec.Code)
 	}
-	if rec := update("op", `{"revision":0}`); rec.Code != http.StatusBadRequest {
-		t.Fatalf("missing maintenance confirmation: %d", rec.Code)
+	if rec := update("op", map[string]any{"revision": 0, "maintenance": false}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing confirmed target: %d", rec.Code)
 	}
 	target.Base.Tag = "baseline-v6.0"
-	if rec := update("changed", `{"revision":1,"maintenance":false}`); rec.Code != http.StatusConflict {
+	if rec := update("changed", map[string]any{"revision": 1, "maintenance": false, "target": target}); rec.Code != http.StatusConflict {
 		t.Fatalf("stale instance revision accepted: %d", rec.Code)
 	}
 	target.Base.Tag = "baseline-v5.0"
-	if rec := update("op", `{"revision":0,"maintenance":false}`); rec.Code != http.StatusAccepted {
+	if rec := update("op", map[string]any{"revision": 0, "maintenance": false, "target": target}); rec.Code != http.StatusAccepted {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", first); rec.Code != http.StatusOK {
 		t.Fatal(rec.Body.String())
 	}
 	target.Base.Tag = "baseline-v6.0"
-	if rec := update("op", `{"revision":0,"maintenance":false}`); rec.Code != http.StatusConflict {
+	if rec := update("op", map[string]any{"revision": 0, "maintenance": false, "target": target}); rec.Code != http.StatusConflict {
 		t.Fatalf("replay changed its target: %d", rec.Code)
 	}
 	target.Base.Tag = "baseline-v5.0"
 	s.creator.SetResidentReleaseSource(func(context.Context) (environment.ResidentRelease, error) {
 		return environment.ResidentRelease{}, errors.New("source offline after acceptance")
 	})
-	if rec := update("op", `{"revision":0,"maintenance":false}`); rec.Code != http.StatusAccepted {
+	if rec := update("op", map[string]any{"revision": 0, "maintenance": false, "target": target}); rec.Code != http.StatusAccepted {
 		t.Fatalf("replay: %d %s", rec.Code, rec.Body.String())
 	}
 	current, err := fixtureStore(s).GetContainer(ctx, accepted.ID)

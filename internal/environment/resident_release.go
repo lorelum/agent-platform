@@ -7,7 +7,7 @@ import "maps"
 type ResidentRelease struct {
 	Tag         string              `json:"tag"`
 	URL         string              `json:"url"`
-	Combination ResidentCombination `json:"combination"`
+	Combination ResidentCombination `json:"-"`
 }
 
 func SameResidentImages(a, b ResidentCombination) bool {

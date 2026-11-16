@@ -141,9 +141,6 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := releaseCandidate("baseline-v2.0")
-	if err := s.SetResidentCandidate(ctx, target); err != nil {
-		t.Fatal(err)
-	}
 	accepted, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, false, nil, target)
 	if err != nil || replay {
 		t.Fatalf("update: %+v %v %v", accepted, replay, err)

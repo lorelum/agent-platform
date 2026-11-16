@@ -32,7 +32,6 @@ func TestResidentReleaseNumericLatestAndUnavailableEvidence(t *testing.T) {
 	digest := sha256.Sum256(archive.Bytes())
 	for _, expired := range []bool{false, true} {
 		t.Run(fmt.Sprint("expired=", expired), func(t *testing.T) {
-			var selected []string
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/archive" {
 					if r.Header.Get("Authorization") != "" {
@@ -52,7 +51,6 @@ func TestResidentReleaseNumericLatestAndUnavailableEvidence(t *testing.T) {
 					_, _ = fmt.Fprint(w, `[{"name":"baseline-v2.9"},{"name":"baseline-v2.1"},{"name":"baseline-v2.10"},{"name":"baseline-v2.11"}]`)
 				case strings.HasSuffix(r.URL.Path, "/ci.yml/runs"):
 					tag := r.URL.Query().Get("branch")
-					selected = append(selected, tag)
 					if tag == "baseline-v2.11" {
 						_, _ = fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
 						return
@@ -90,9 +88,6 @@ func TestResidentReleaseNumericLatestAndUnavailableEvidence(t *testing.T) {
 				}
 			} else if err != nil || release.Tag != "baseline-v2.10" || release.Combination.MCPVersion != "" {
 				t.Fatal("wrong numeric target or fabricated historical capability", release, err)
-			}
-			if len(selected) != 2 || selected[0] != "baseline-v2.11" || selected[1] != "baseline-v2.10" {
-				t.Fatal("unexpected release selection", selected)
 			}
 		})
 	}

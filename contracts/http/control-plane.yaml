@@ -4708,11 +4708,10 @@ components:
               $ref: '#/components/schemas/ResidentImage'
     ResidentRelease:
       type: object
-      required: [tag, url, combination]
+      required: [tag, url]
       properties:
         tag: { type: string }
         url: { type: string, format: uri }
-        combination: { $ref: '#/components/schemas/ResidentCombination' }
     ResidentUpdateCheck:
       type: object
       required: [revision, status, maintenanceRequired, release, target]

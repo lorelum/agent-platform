@@ -2611,7 +2611,6 @@ export interface components {
             tag: string;
             /** Format: uri */
             url: string;
-            combination: components["schemas"]["ResidentCombination"];
         };
         ResidentUpdateCheck: {
             /** Format: int64 */
