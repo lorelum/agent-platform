@@ -394,7 +394,7 @@ func (c *Service) Release(ctx context.Context, id string) error {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("%w: 容器状态 %q 不可释放（仅 running/failed）", apperr.ErrConflict, container.Status)
+		return fmt.Errorf("%w: %w: 容器状态 %q 不可释放（仅 running/failed）", apperr.ErrConflict, ErrInvalidState, container.Status)
 	}
 	c.AuditFor(ctx, "container.transition", "container:"+id, map[string]any{"from": container.Status, "to": "released"})
 	refs := refsFromStoredOrID(container, c.namespace())
@@ -424,7 +424,7 @@ func (c *Service) Restart(ctx context.Context, id string) error {
 		return err
 	}
 	if container.Status != "running" {
-		return fmt.Errorf("%w: 容器状态 %q，仅 running 可重启", apperr.ErrConflict, container.Status)
+		return fmt.Errorf("%w: %w: 容器状态 %q，仅 running 可重启", apperr.ErrConflict, ErrInvalidState, container.Status)
 	}
 	if c.operator == nil {
 		return ErrOperatorUnavailable
@@ -465,7 +465,7 @@ func (c *Service) Purge(ctx context.Context, id string) error {
 		return c.finishPurge(ctx, id)
 	}
 	if container.Status != "released" {
-		return fmt.Errorf("%w: 容器状态 %q，需先 release（真删除仅接受 released）", apperr.ErrConflict, container.Status)
+		return fmt.Errorf("%w: %w: 容器状态 %q，需先 release（真删除仅接受 released）", apperr.ErrConflict, ErrInvalidState, container.Status)
 	}
 	if c.operator == nil {
 		return ErrOperatorUnavailable

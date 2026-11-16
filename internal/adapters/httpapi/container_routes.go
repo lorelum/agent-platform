@@ -5,7 +5,7 @@ package httpapi
 
 import (
 	"errors"
-	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/environment"
 	"net/http"
 )
 
@@ -26,6 +26,11 @@ func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.lifecycle.Release(r.Context(), id); err != nil {
+		if errors.Is(err, environment.ErrInvalidState) {
+			writeAPIError(w, http.StatusConflict, "INVALID_STATE",
+				"释放环境失败：仅运行中或失败的环境允许释放，请刷新状态后选择操作。")
+			return
+		}
 		writeMappedAPIError(w, err)
 		return
 	}
@@ -53,11 +58,9 @@ func (s *Server) handlePurge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.lifecycle.Purge(r.Context(), id); err != nil {
-		// Purge 的 ErrConflict 唯一来源是非 released 状态拒绝（purge 语义：
-		// 先释放再真删）——按契约映射 INVALID_STATE 而非泛化 CONFLICT。
-		if errors.Is(err, apperr.ErrConflict) {
+		if errors.Is(err, environment.ErrInvalidState) {
 			writeAPIError(w, http.StatusConflict, "INVALID_STATE",
-				"purge requires released status; release first via POST /v1/containers/"+id+"/release")
+				"永久删除环境失败：仅已释放的环境允许删除，请先释放环境，确认已释放后再删除。")
 			return
 		}
 		writeMappedAPIError(w, err)
@@ -75,9 +78,9 @@ func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.lifecycle.Restart(r.Context(), id); err != nil {
-		if errors.Is(err, apperr.ErrConflict) {
+		if errors.Is(err, environment.ErrInvalidState) {
 			writeAPIError(w, http.StatusConflict, "INVALID_STATE",
-				"restart requires running status; released containers wake via POST /v1/containers/"+id+"/wake")
+				"重启环境失败：仅运行中的环境允许重启；已释放的环境请使用唤醒，其他状态请刷新后选择操作。")
 			return
 		}
 		writeMappedAPIError(w, err)

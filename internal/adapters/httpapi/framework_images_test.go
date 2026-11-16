@@ -82,6 +82,12 @@ func TestFrameworkImageCRUDAndAuth(t *testing.T) {
 	if rec.Code != http.StatusConflict || decodeError(t, rec).Error.Code != "CONFLICT" {
 		t.Fatalf("referenced deletion: %d %s", rec.Code, rec.Body.String())
 	}
+	if message := decodeError(t, rec).Error.Message; !strings.Contains(message, "引用") || !strings.Contains(message, "解除") {
+		t.Fatalf("referenced deletion lacks corrective guidance: %q", message)
+	}
+	if _, err := fixtureStore(s).GetFrameworkImage(context.Background(), "pi"); err != nil {
+		t.Fatalf("rejected deletion removed image: %v", err)
+	}
 
 	// An unreferenced non-default mapping can be removed.
 	rec = doBodyReq(t, s.Handler(), "POST", path, "test-token", `{"framework":"opencode","repository":"ghcr.io/example/opencode-worker","tag":"baseline-v2.15"}`)

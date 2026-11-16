@@ -58,7 +58,7 @@ export function ErrorBanner({ error }: { error: unknown }) {
         <div>{error instanceof Error ? error.message : String(error)}</div>
         {error instanceof ApiError && (error.code || error.traceId) ? (
           <details className="error-details">
-            <summary>错误详情</summary>
+            <summary>技术信息</summary>
             <span>
               {error.code} {error.traceId}
             </span>

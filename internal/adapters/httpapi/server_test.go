@@ -228,6 +228,9 @@ func TestCatalogProfileRoutes(t *testing.T) {
 	if duplicate.Code != http.StatusConflict || decodeError(t, duplicate).Error.Code != "CONFLICT" {
 		t.Fatalf("duplicate profile=%d body=%s", duplicate.Code, duplicate.Body.String())
 	}
+	if message := decodeError(t, duplicate).Error.Message; !strings.Contains(message, "名称") || !strings.Contains(message, "更换") {
+		t.Fatalf("duplicate profile lacks name guidance: %q", message)
+	}
 	update := doBodyReq(t, s.Handler(), "PUT", "/v1/catalog/profiles/codex-default", "test-token", `{"framework":"codex","name":"renamed","data":{"entries":[{"displayName":"GPT-5.6","model":"gpt-5.6-luna","contextWindow":400000,"reasoningLevels":["low","medium","high"]}]}}`)
 	if update.Code != http.StatusOK || !strings.Contains(update.Body.String(), "gpt-5.6-luna") {
 		t.Fatalf("update profile=%d body=%s", update.Code, update.Body.String())
@@ -394,6 +397,9 @@ func TestConfigCASRoute(t *testing.T) {
 	rec = doBodyReq(t, s.Handler(), "PUT", "/v1/containers/c1/config", "test-token", `{"version":0,"config":{"modelDefault":"stale"}}`)
 	if rec.Code != http.StatusConflict || decodeError(t, rec).Error.Code != "CONFLICT" {
 		t.Fatalf("stale config code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if message := decodeError(t, rec).Error.Message; !strings.Contains(message, "版本") || !strings.Contains(message, "核对") {
+		t.Fatalf("stale config lacks version guidance: %q", message)
 	}
 	rec = doBodyReq(t, s.Handler(), "PUT", "/v1/containers/c1/config", "test-token", `{"version":1,"config":{"token":"blocked"}}`)
 	if rec.Code != http.StatusUnprocessableEntity || decodeError(t, rec).Error.Code != "CONFIG_INVALID" {
@@ -942,6 +948,19 @@ func TestReleaseRouteScalesToZeroKeepsObjects(t *testing.T) {
 	if calls, _ := op.scaleStats(); calls != 1 {
 		t.Fatalf("重复 release 不应再 Scale，calls=%d", calls)
 	}
+	if err := createHTTPFixtureContainer(store, ctx, &environment.Container{ID: "creating-release", Name: "creating-release", Framework: "codex", Status: "creating"}); err != nil {
+		t.Fatal(err)
+	}
+	rec = doReq(t, s.Handler(), http.MethodPost, "/v1/containers/creating-release/release", "test-token")
+	if rec.Code != http.StatusConflict || decodeError(t, rec).Error.Code != "INVALID_STATE" {
+		t.Fatalf("creating release=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got, err := store.GetContainer(ctx, "creating-release"); err != nil || got.Status != "creating" {
+		t.Fatalf("rejected release changed state=%+v err=%v", got, err)
+	}
+	if calls, _ := op.scaleStats(); calls != 1 {
+		t.Fatalf("rejected release scaled resources: calls=%d", calls)
+	}
 }
 
 func TestRestartRouteRollingRebuildGuardsStatus(t *testing.T) {
@@ -1019,6 +1038,16 @@ func TestPurgeRouteConfirmGateAndTombstone(t *testing.T) {
 	}
 	if code := decodeError(t, rec).Error.Code; code != "INVALID_STATE" {
 		t.Fatalf("purge 状态拒绝 code=%s, want INVALID_STATE", code)
+	}
+	if err := createHTTPFixtureContainer(store, ctx, &environment.Container{ID: "incomplete", Name: "incomplete", Framework: "codex", Status: "released", K8sRefsJSON: `{}`}); err != nil {
+		t.Fatal(err)
+	}
+	rec = doReq(t, s.Handler(), http.MethodDelete, "/v1/containers/incomplete?confirm=incomplete", "test-token")
+	if rec.Code != http.StatusConflict || decodeError(t, rec).Error.Code != "CONFLICT" {
+		t.Fatalf("missing retained references mistaken for state rejection: %d %s", rec.Code, rec.Body.String())
+	}
+	if op.purgeCount() != 0 {
+		t.Fatal("incomplete references reached resource deletion")
 	}
 
 	// released + confirm → 202（ADR 0013：删除后重复请求返回 404）

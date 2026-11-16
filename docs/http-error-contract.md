@@ -10,6 +10,10 @@ CP 的结构化错误响应为 `{error: {code, message, status, traceId}}`：
 
 [HTTP 层](../internal/adapters/httpapi/errors.go) 有两条输出路径：handler 直接调用 `writeAPIError`；领域或依赖错误经 `writeMappedAPIError -> classifyAPIError -> writeAPIError`。分类使用 `errors.Is` / `errors.As`，支持包装后的错误。
 
+Catalog 名称重复、镜像映射仍被引用、附加配置版本过期沿用 `409 CONFLICT`，由拥有事实的存储分支标记，再映射为安全的中文原因与纠正操作；不从通用冲突或原始数据库文本猜原因。生命周期 handler 只将明确的 `ErrInvalidState` 状态守卫映射为操作相关提示，其他冲突不冒充状态拒绝。未知异常与跨 owner 访问保留安全兜底和存在性隐藏。
+
+控制台直接展示主要原因；折叠的“技术信息”仅提供 code/traceId。附加配置失败保留草稿及其原版本，刷新不会重置草稿版本；显式放弃草稿并成功读取最新配置后才能开始新的编辑基线。未知写入结果仍要求刷新核验，不自动重试。
+
 ## 当前错误分类
 
 | code | HTTP status | 场景 |
