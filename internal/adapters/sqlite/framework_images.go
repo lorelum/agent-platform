@@ -126,7 +126,7 @@ func (s *Store) DeleteFrameworkImage(ctx context.Context, framework string) erro
 		return fmt.Errorf("count framework references: %w", err)
 	}
 	if count != 0 {
-		return fmt.Errorf("framework image is referenced: %w", apperr.ErrConflict)
+		return fmt.Errorf("framework image is referenced: %w", apperr.ErrReferenced)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM framework_images WHERE framework = ?`, framework); err != nil {
 		return mapStorageError("delete framework image", err)

@@ -1,41 +1,29 @@
 package httpapi
 
-// 容器生命周期路由（#117）：释放（Scale 0）/ 真删除（confirm 二次确认）。
-// 旧 DELETE「删对象保 PVC」语义已废弃——release 与 purge 拆分为两个动作。
-
 import (
 	"errors"
-	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/environment"
 	"net/http"
 )
 
-// handleRelease 释放（Scale 0，停算力保对象）：幂等——已 released 仍 202。
 func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("containerID")
 	if s.lifecycle == nil {
-		container, err := s.containers.GetContainer(r.Context(), id)
-		if err != nil {
-			writeMappedAPIError(w, err)
-			return
-		}
-		if container.Status == "released" {
-			writeJSON(w, http.StatusAccepted, map[string]any{"containerId": id, "status": "released"})
-			return
-		}
 		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "container release unavailable")
 		return
 	}
 	if err := s.lifecycle.Release(r.Context(), id); err != nil {
+		if errors.Is(err, environment.ErrInvalidState) {
+			writeAPIError(w, http.StatusConflict, "INVALID_STATE",
+				"释放环境失败：仅运行中或失败的环境允许释放，请刷新状态后选择操作。")
+			return
+		}
 		writeMappedAPIError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"containerId": id, "status": "released"})
 }
 
-// handlePurge 真删除（删对象 + PVC×3 + owned Secret；ADR 0013 起容器行随
-// purge 删除，deleting 为瞬态，后续 GET 404）。二次确认：
-// query 参数 confirm 必须等于 containerId（否则 400 并指引 /release——旧
-// DELETE 语义的 breaking 变更，#117 契约对齐）；非 released 状态 409 指引先释放。
 func (s *Server) handlePurge(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("containerID")
 	confirm := r.URL.Query().Get("confirm")
@@ -53,11 +41,9 @@ func (s *Server) handlePurge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.lifecycle.Purge(r.Context(), id); err != nil {
-		// Purge 的 ErrConflict 唯一来源是非 released 状态拒绝（purge 语义：
-		// 先释放再真删）——按契约映射 INVALID_STATE 而非泛化 CONFLICT。
-		if errors.Is(err, apperr.ErrConflict) {
+		if errors.Is(err, environment.ErrInvalidState) {
 			writeAPIError(w, http.StatusConflict, "INVALID_STATE",
-				"purge requires released status; release first via POST /v1/containers/"+id+"/release")
+				"永久删除环境失败：仅已释放的环境允许删除，请先释放环境，确认已释放后再删除。")
 			return
 		}
 		writeMappedAPIError(w, err)
@@ -66,8 +52,6 @@ func (s *Server) handlePurge(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"containerId": id, "status": "deleting"})
 }
 
-// handleRestart 重启 running 容器（滚动重建，状态不变）。非 running 409
-// INVALID_STATE（对齐 purge 的守卫映射风格；released 的恢复入口是 /wake，语义不合并）。
 func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("containerID")
 	if s.lifecycle == nil {
@@ -75,9 +59,9 @@ func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.lifecycle.Restart(r.Context(), id); err != nil {
-		if errors.Is(err, apperr.ErrConflict) {
+		if errors.Is(err, environment.ErrInvalidState) {
 			writeAPIError(w, http.StatusConflict, "INVALID_STATE",
-				"restart requires running status; released containers wake via POST /v1/containers/"+id+"/wake")
+				"重启环境失败：仅运行中的环境允许重启；已释放的环境请使用唤醒，其他状态请刷新后选择操作。")
 			return
 		}
 		writeMappedAPIError(w, err)

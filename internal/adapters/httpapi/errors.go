@@ -160,6 +160,15 @@ func classifyAPIError(err error) (status int, code, message string) {
 	if errors.Is(err, apperr.ErrConfirmationExpired) {
 		return http.StatusConflict, "CONFLICT", "content, target or version changed; preview again and confirm the updated changes before submitting"
 	}
+	if errors.Is(err, apperr.ErrNameConflict) {
+		return http.StatusConflict, "CONFLICT", "保存模型目录失败：当前范围内已存在相同名称的目录，请更换名称。"
+	}
+	if errors.Is(err, apperr.ErrReferenced) {
+		return http.StatusConflict, "CONFLICT", "删除镜像映射失败：仍有环境引用该映射，请先完成相关环境的处置并解除引用，再删除。仅释放环境不会解除引用。"
+	}
+	if errors.Is(err, apperr.ErrRevisionConflict) {
+		return http.StatusConflict, "CONFLICT", "保存附加配置失败：配置版本已过期，请读取最新配置，核对修改后重新提交。"
+	}
 	if errors.Is(err, apperr.ErrConflict) {
 		return http.StatusConflict, "CONFLICT", "resource conflict"
 	}

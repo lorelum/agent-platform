@@ -28,6 +28,7 @@ let router: ReturnType<typeof createMemoryRouter> | undefined;
 let stored = { version: 1, config: { a: 1, b: 1 } };
 let writes: Array<{ version: number; config: { a: number; b: number } }>;
 let gatewayWrites: Array<Record<string, string>>;
+let configReadFails = false;
 const slot = { upstreamBaseURL: 'https://a.example', generation: 1, apiKey: { configured: true, fingerprint: 'fixture' } };
 let activeSlot = slot;
 
@@ -41,6 +42,7 @@ beforeEach(() => {
   stored = { version: 1, config: { a: 1, b: 1 } };
   writes = [];
   gatewayWrites = [];
+  configReadFails = false;
   activeSlot = slot;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/v1/containers/example/config') {
@@ -52,7 +54,11 @@ beforeEach(() => {
         }
         stored = { version: stored.version + 1, config: request.config };
       }
+      if (configReadFails) return Response.json({ error: { code: 'INTERNAL', message: 'configuration unavailable' } }, { status: 503 });
       return Response.json(stored);
+    }
+    if (path === '/v1/containers/example' && init?.method === 'POST') {
+      return Response.json({ error: { code: 'INVALID_STATE', message: 'restart requires running status' } }, { status: 409 });
     }
     if (path === '/v1/gateway/protocols/responses/config' && init?.method === 'PUT') {
       const request = JSON.parse(String(init.body));
@@ -140,6 +146,18 @@ describe('configuration draft safety', () => {
     expect(writes).toEqual([{ version: 1, config: { a: 2, b: 1 } }]);
     expect(stored).toEqual({ version: 2, config: { a: 1, b: 2 } });
     expect(field.value).toBe('{"a":2,"b":1}');
+    configReadFails = true;
+    await click('放弃草稿并加载最新配置');
+    expect(field.value).toBe('{"a":2,"b":1}');
+    expect(button('保存附加配置').disabled).toBe(false);
+    configReadFails = false;
+    await click('放弃草稿并加载最新配置');
+    expect(JSON.parse(field.value)).toEqual({ a: 1, b: 2 });
+    expect(button('保存附加配置').disabled).toBe(true);
+    await input(field, '{"a":2,"b":2}');
+    await click('保存附加配置');
+    expect(writes.map(request => request.version)).toEqual([1, 2]);
+    expect(stored).toEqual({ version: 3, config: { a: 2, b: 2 } });
   });
 
   it('advances the draft baseline after a successful save', async () => {
@@ -152,6 +170,17 @@ describe('configuration draft safety', () => {
     await click('保存附加配置');
     expect(writes.map((request) => request.version)).toEqual([1, 2]);
     expect(stored).toEqual({ version: 3, config: { a: 3, b: 1 } });
+  });
+
+  it('keeps a rejected lifecycle action visible and actionable inside its confirmation dialog', async () => {
+    await mount(<ContainerDetail id="example" />);
+    await click('重启');
+    const dialog = document.querySelector('[role="dialog"]')!;
+    await click('确认重启', dialog);
+    expect(dialog.querySelector('[role="alert"]')).not.toBeNull();
+    expect(button('确认重启', dialog).disabled).toBe(false);
+    await click('取消', dialog);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it('confirms tab changes that discard a draft, but permits clean navigation', async () => {

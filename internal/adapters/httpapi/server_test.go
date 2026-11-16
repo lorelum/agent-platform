@@ -942,6 +942,19 @@ func TestReleaseRouteScalesToZeroKeepsObjects(t *testing.T) {
 	if calls, _ := op.scaleStats(); calls != 1 {
 		t.Fatalf("重复 release 不应再 Scale，calls=%d", calls)
 	}
+	if err := createHTTPFixtureContainer(store, ctx, &environment.Container{ID: "creating-release", Name: "creating-release", Framework: "codex", Status: "creating"}); err != nil {
+		t.Fatal(err)
+	}
+	rec = doReq(t, s.Handler(), http.MethodPost, "/v1/containers/creating-release/release", "test-token")
+	if rec.Code != http.StatusConflict || decodeError(t, rec).Error.Code != "INVALID_STATE" {
+		t.Fatalf("creating release=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got, err := store.GetContainer(ctx, "creating-release"); err != nil || got.Status != "creating" {
+		t.Fatalf("rejected release changed state=%+v err=%v", got, err)
+	}
+	if calls, _ := op.scaleStats(); calls != 1 {
+		t.Fatalf("rejected release scaled resources: calls=%d", calls)
+	}
 }
 
 func TestRestartRouteRollingRebuildGuardsStatus(t *testing.T) {
@@ -1019,6 +1032,16 @@ func TestPurgeRouteConfirmGateAndTombstone(t *testing.T) {
 	}
 	if code := decodeError(t, rec).Error.Code; code != "INVALID_STATE" {
 		t.Fatalf("purge 状态拒绝 code=%s, want INVALID_STATE", code)
+	}
+	if err := createHTTPFixtureContainer(store, ctx, &environment.Container{ID: "incomplete", Name: "incomplete", Framework: "codex", Status: "released", K8sRefsJSON: `{}`}); err != nil {
+		t.Fatal(err)
+	}
+	rec = doReq(t, s.Handler(), http.MethodDelete, "/v1/containers/incomplete?confirm=incomplete", "test-token")
+	if rec.Code != http.StatusConflict || decodeError(t, rec).Error.Code != "CONFLICT" {
+		t.Fatalf("missing retained references mistaken for state rejection: %d %s", rec.Code, rec.Body.String())
+	}
+	if op.purgeCount() != 0 {
+		t.Fatal("incomplete references reached resource deletion")
 	}
 
 	// released + confirm → 202（ADR 0013：删除后重复请求返回 404）

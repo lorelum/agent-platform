@@ -10,6 +10,12 @@ CP 的结构化错误响应为 `{error: {code, message, status, traceId}}`：
 
 [HTTP 层](../internal/adapters/httpapi/errors.go) 有两条输出路径：handler 直接调用 `writeAPIError`；领域或依赖错误经 `writeMappedAPIError -> classifyAPIError -> writeAPIError`。分类使用 `errors.Is` / `errors.As`，支持包装后的错误。
 
+Catalog 名称重复、镜像映射仍被引用、附加配置版本过期沿用 `409 CONFLICT`，由拥有事实的存储分支标记，再映射为安全的中文原因与纠正操作；不从通用冲突或原始数据库文本猜原因。生命周期 handler 只将明确的 `ErrInvalidState` 状态守卫映射为操作相关提示，其他冲突不冒充状态拒绝。未知异常与跨 owner 访问保留安全兜底和存在性隐藏。
+
+生命周期服务不可用时返回 `503 INTERNAL`，不凭数据库中的 `released` 状态宣称释放成功；正常幂等释放由生命周期服务处理。
+
+控制台直接展示主要原因；折叠的“技术信息”仅提供 code/traceId。附加配置失败保留草稿及其原版本，刷新不会重置草稿版本；显式放弃草稿并成功读取最新配置后才能开始新的编辑基线。未知写入结果仍要求刷新核验，不自动重试。
+
 ## 当前错误分类
 
 | code | HTTP status | 场景 |
@@ -18,7 +24,7 @@ CP 的结构化错误响应为 `{error: {code, message, status, traceId}}`：
 | `UNAUTHORIZED` | 401 | token 未配置或认证失败 |
 | `NOT_FOUND` | 404 | 路由或资源不存在 |
 | `CONFLICT` | 409 | 资源冲突、容器数量限制、上游组冲突 |
-| `INVALID_STATE` | 409 | purge/restart 或会话启动被容器状态拒绝 |
+| `INVALID_STATE` | 409 | release/purge/restart 被容器状态拒绝 |
 | `MODEL_UNAVAILABLE` | 422 | 容器创建使用不支持的 framework |
 | `CONFIG_INVALID` | 422 | 配置、模型目录或 idle policy 无效 |
 | `INTERNAL` | 500 / 502 / 503 / 504 | 未知错误、依赖不可用或通用代理失败 |

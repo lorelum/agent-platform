@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowClockwise, Pause, Power } from '@phosphor-icons/react';
 import type { Schemas } from '../../api/client';
-import { ApiError, isRecord, withNetworkGuard } from '../../api/client';
+import { isRecord, withNetworkGuard } from '../../api/client';
 import { getContainer, getContainerConfig, getContainerLogs, purgeContainer, releaseContainer, restartContainer, updateContainerConfig, wakeContainer } from './api';
 import { listProfiles, getCatalogActivationStatus } from '../assembly/catalog/api';
 import { providedBindings as gatewayUpstreams } from '../assembly/provided-models';
@@ -195,7 +195,7 @@ export default function ContainerDetail({ id }: { id: string }) {
         </div>
       </div>
 
-      <ErrorBanner error={error ?? detailQuery.error} />
+      <ErrorBanner error={confirm === null ? error ?? detailQuery.error : detailQuery.error} />
       {accepted !== null ? (
         <InfoBanner title={accepted.title}>
           <div>{accepted.note}</div>
@@ -241,7 +241,7 @@ export default function ContainerDetail({ id }: { id: string }) {
         <div className="env-panel">
           {tab === 'overview' ? (
             <>
-              <Overview detail={detail} busy={busy} onAsk={setConfirm} onWake={() => void onWake()} />
+              <Overview detail={detail} busy={busy} onAsk={(action) => { setError(null); setConfirm(action); }} onWake={() => void onWake()} />
               <details className="env-advanced-config">
                 <summary><Icon name="code" /> 高级：附加配置</summary>
                 <ExpectedConfigCard id={id} />
@@ -259,6 +259,7 @@ export default function ContainerDetail({ id }: { id: string }) {
           action={confirm}
           detail={detail}
           busy={busy !== null}
+          error={error}
           onCancel={() => setConfirm(null)}
           onConfirm={() => {
             if (confirm === 'restart') void onRestart();
@@ -602,12 +603,23 @@ function ExpectedConfigCard({ id }: { id: string }) {
       await queryClient.invalidateQueries({ queryKey: ['environment-config', id] });
       setDraft(null);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
-        await queryClient.invalidateQueries({ queryKey: ['environment-config', id] });
-        setFormError('版本已过期，草稿已保留；请复制修改内容后重新打开编辑页。');
-      } else {
-        setError(err);
-      }
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function discardAndReload() {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await configQuery.refetch({ throwOnError: true });
+      setDraft(null);
+      setFormError(null);
+      setNotice(null);
+    } catch (err) {
+      setError(err);
     } finally {
       setBusy(false);
     }
@@ -625,7 +637,7 @@ function ExpectedConfigCard({ id }: { id: string }) {
           type="button"
           className="btn btn-ghost btn-small"
           onClick={() => void configQuery.refetch()}
-          disabled={configQuery.isFetching}
+          disabled={busy || configQuery.isFetching}
         >
           <Icon name="refresh" size={14} className={configQuery.isFetching ? 'spin' : undefined} /> 刷新
         </button>
@@ -658,8 +670,13 @@ function ExpectedConfigCard({ id }: { id: string }) {
               disabled={busy || draft === null}
             >
               <Icon name={busy ? 'refresh' : 'check'} size={14} className={busy ? 'spin' : undefined} />
-              {busy ? '保存中…' : '保存附加配置'}
+              {busy ? '处理中…' : '保存附加配置'}
             </button>
+            {draft !== null ? (
+              <button type="button" className="btn btn-ghost" onClick={() => void discardAndReload()} disabled={busy || configQuery.isFetching}>
+                放弃草稿并加载最新配置
+              </button>
+            ) : null}
           </div>
         </div>
       ) : null}
@@ -671,12 +688,14 @@ function ConfirmDialog({
   action,
   detail,
   busy,
+  error,
   onCancel,
   onConfirm,
 }: {
   action: ConfirmAction;
   detail: Schemas['ContainerDetail'];
   busy: boolean;
+  error: unknown;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -692,6 +711,7 @@ function ConfirmDialog({
       <div className="stack">
         <p>{body}</p>
         {action === 'purge' ? <p className="muted">只在已释放状态下可用；审计记录保留。</p> : null}
+        <ErrorBanner error={error} />
         <div className="row">
           <button
             type="button"

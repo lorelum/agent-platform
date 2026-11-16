@@ -16,7 +16,8 @@ import (
 	environment "github.com/lorelum/agent-platform/internal/environment"
 	secretpolicy "github.com/lorelum/agent-platform/internal/secretpolicy"
 	"github.com/pressly/goose/v3"
-	_ "modernc.org/sqlite"
+	modernsqlite "modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 	"strings"
 )
 
@@ -619,7 +620,7 @@ func (s *Store) SetDesiredConfigIfRevision(ctx context.Context, id string, expec
 	if err != nil {
 		return 0, fmt.Errorf("check desired config revision %s: %w", id, err)
 	}
-	return 0, fmt.Errorf("set desired config %s revision %d (current %d): %w", id, expectedRevision, currentRevision, apperr.ErrConflict)
+	return 0, fmt.Errorf("set desired config %s revision %d (current %d): %w", id, expectedRevision, currentRevision, apperr.ErrRevisionConflict)
 }
 
 // nullableAlias 把空别名写成 NULL（可空列语义：NULL = 未关联）。
@@ -630,6 +631,15 @@ func nullableAlias(alias string) any {
 	return alias
 }
 
+func mapCatalogWriteError(op string, err error) error {
+	var sqliteErr *modernsqlite.Error
+	// catalog_owner_name is this table's only non-primary-key UNIQUE constraint.
+	if errors.As(err, &sqliteErr) && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
+		return fmt.Errorf("%s: %w", op, apperr.ErrNameConflict)
+	}
+	return mapStorageError(op, err)
+}
+
 // CreateCatalogProfile 创建由客户端指定 ID 的 catalog profile。
 func (s *Store) CreateCatalogProfile(ctx context.Context, profile *agentconfig.CatalogProfile) error {
 	if err := agentconfig.ValidateCatalogProfile(profile); err != nil {
@@ -638,7 +648,7 @@ func (s *Store) CreateCatalogProfile(ctx context.Context, profile *agentconfig.C
 	_, err := s.db.ExecContext(ctx, `INSERT INTO catalog_profiles (id, framework, name, data_json, upstream_alias, owner_user_id) VALUES (?, ?, ?, ?, ?, ?)`,
 		profile.ID, profile.Framework, profile.Name, profile.DataJSON, nullableAlias(profile.UpstreamAlias), nullableString(accounts.OwnerID(ctx)))
 	if err != nil {
-		return mapStorageError("create catalog profile", err)
+		return mapCatalogWriteError("create catalog profile", err)
 	}
 	return nil
 }
@@ -654,7 +664,7 @@ func (s *Store) UpdateCatalogProfile(ctx context.Context, id string, profile *ag
 	res, err := s.db.ExecContext(ctx, `UPDATE catalog_profiles SET framework = ?, name = ?, data_json = ?, upstream_alias = ?, updated_at = datetime('now') WHERE id = ?`,
 		profile.Framework, profile.Name, profile.DataJSON, nullableAlias(profile.UpstreamAlias), id)
 	if err != nil {
-		return mapStorageError("update catalog profile", err)
+		return mapCatalogWriteError("update catalog profile", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {

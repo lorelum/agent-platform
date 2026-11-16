@@ -328,11 +328,20 @@ func TestDesiredConfigAndJSONValidation(t *testing.T) {
 	if err := s.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "p1", Framework: "codex", Name: "default", DataJSON: `{"max_tokens":128,"token_budget":256}`}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "p2", Framework: "codex", Name: "default", DataJSON: `{}`}); !errors.Is(err, apperr.ErrConflict) {
+	if err := s.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "p2", Framework: "codex", Name: "default", DataJSON: `{}`}); !errors.Is(err, apperr.ErrNameConflict) || !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("framework/name conflict err=%v", err)
 	}
-	if err := s.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "p1", Framework: "pi", Name: "default", DataJSON: `{}`}); !errors.Is(err, apperr.ErrConflict) {
+	if err := s.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "p1", Framework: "pi", Name: "default", DataJSON: `{}`}); !errors.Is(err, apperr.ErrConflict) || errors.Is(err, apperr.ErrNameConflict) {
 		t.Fatalf("id conflict err=%v", err)
+	}
+	if err := s.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "rename", Framework: "codex", Name: "other", DataJSON: `{}`}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateCatalogProfile(ctx, "rename", &agentconfig.CatalogProfile{ID: "rename", Framework: "codex", Name: "default", DataJSON: `{}`}); !errors.Is(err, apperr.ErrNameConflict) {
+		t.Fatalf("rename conflict err=%v", err)
+	}
+	if unchanged, err := s.GetCatalogProfile(ctx, "rename"); err != nil || unchanged.Name != "other" {
+		t.Fatalf("rejected rename changed profile=%+v err=%v", unchanged, err)
 	}
 	if err := s.UpdateCatalogProfile(ctx, "p1", &agentconfig.CatalogProfile{ID: "p1", Framework: "pi", Name: "default", DataJSON: `{"model":"m"}`}); err != nil {
 		t.Fatal(err)
@@ -512,7 +521,7 @@ func TestDesiredConfigCAS(t *testing.T) {
 	if err != nil || version != 1 {
 		t.Fatalf("first CAS version=%d err=%v", version, err)
 	}
-	if _, err := s.SetDesiredConfigIfRevision(ctx, "c1", 0, environment.DesiredConfig(`{"model":"stale"}`)); !errors.Is(err, apperr.ErrConflict) {
+	if _, err := s.SetDesiredConfigIfRevision(ctx, "c1", 0, environment.DesiredConfig(`{"model":"stale"}`)); !errors.Is(err, apperr.ErrRevisionConflict) || !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("stale CAS err=%v", err)
 	}
 	cfg, version, err := s.GetDesiredConfig(ctx, "c1")
