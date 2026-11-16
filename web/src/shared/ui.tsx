@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import type { ComponentPropsWithoutRef, ReactNode } from 'react';
+import { PasswordVisibilityIcon } from './PasswordVisibilityIcon';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useBlocker } from 'react-router-dom';
 import { Dialog as BaseDialog } from '@base-ui/react/dialog';
@@ -67,6 +68,21 @@ export function ErrorBanner({ error }: { error: unknown }) {
     </div>
   );
 }
+export function PasswordInput({ disabled, ...props }: Omit<ComponentPropsWithoutRef<'input'>, 'type'>) {
+  const [visible, setVisible] = useState(false);
+  const label = visible ? '隐藏密码' : '显示密码';
+  return <div className="password-input" onBlur={(event) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setVisible(false);
+  }}>
+    <input {...props} type={visible ? 'text' : 'password'} disabled={disabled} />
+    <button className="btn btn-ghost btn-icon-only password-input-toggle" type="button"
+      aria-label={label} aria-pressed={visible} title={label} disabled={disabled}
+      onClick={() => setVisible((shown) => !shown)}>
+      <PasswordVisibilityIcon visible={visible} />
+    </button>
+  </div>;
+}
+
 export function InfoBanner({ title, children }: { title: string; children?: ReactNode }) {
   return (
     <div className="banner banner-info" role="status">

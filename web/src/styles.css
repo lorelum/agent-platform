@@ -185,6 +185,27 @@ select {
   min-height: 36px;
   padding: 7px 10px;
 }
+.password-input {
+  position: relative;
+}
+.password-input > input[type] {
+  width: 100%;
+  padding-right: 44px;
+}
+.password-input-toggle {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  visibility: hidden;
+  color: var(--muted);
+}
+.password-input:focus-within .password-input-toggle {
+  visibility: visible;
+}
+.password-input input::-ms-reveal {
+  display: none;
+}
 input[type='checkbox'],
 input[type='radio'] {
   accent-color: var(--primary);

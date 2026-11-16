@@ -269,17 +269,24 @@
 .env-owner-column {
   min-width: 140px;
 }
-.env-owner-id {
+.env-owner-badge {
   display: inline-block;
-  padding: 4px 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  max-width: 100%;
+  padding: 4px 10px;
+  border: 1px solid hsl(var(--owner-hue) 38% 75%);
+  border-radius: 999px;
+  background: hsl(var(--owner-hue) 58% 94%);
+  color: hsl(var(--owner-hue) 42% 28%);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+.env-owner-badge-unknown {
+  border-color: var(--border);
   background: var(--surface);
   color: var(--muted);
-  font-family: 'Cascadia Code', Consolas, monospace;
-  font-size: 12px;
-  line-height: 18px;
-  overflow-wrap: anywhere;
 }
 .btn.connection-trigger {
   color: #f5f5f6;
@@ -314,7 +321,7 @@
 .connection-address {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 .connection-address code {
@@ -329,18 +336,25 @@
 .connection-controls {
   position: absolute;
   top: 50%;
-  right: 6px;
+  right: 4px;
   transform: translateY(-50%);
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 0;
 }
+.connection-address .btn,
 .connection-controls .btn {
-  width: 30px;
-  min-width: 30px;
-  height: 30px;
-  min-height: 30px;
-  padding: 5px;
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 7px;
+  color: var(--muted);
+}
+.connection-address .btn svg,
+.connection-controls .btn svg {
+  width: 16px;
+  height: 16px;
 }
 .env-tabs {
   display: flex;

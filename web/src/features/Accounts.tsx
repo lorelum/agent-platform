@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '../api/client';
 import { authedFetch, expectNoContent, readJson } from '../api/client';
 import { getSession, type Account } from '../shared/auth';
-import { CopyButton, Dialog, EmptyState, ErrorBanner, Icon, InfoBanner, Loading } from '../shared/ui';
+import { CopyButton, Dialog, EmptyState, ErrorBanner, Icon, InfoBanner, Loading, PasswordInput } from '../shared/ui';
 
 const usernamePattern = '[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}';
 function validPassword(password: string) {
@@ -24,7 +24,7 @@ export function AccountSettings() {
   return <div className="page account-page">
     <div className="page-head"><h1>个人账号</h1></div>
     <div className="account-settings">
-      {user.mustChangePassword ? <InfoBanner title="请先修改临时密码" /> : null}
+      {user.mustChangePassword ? <InfoBanner title="请先修改临时密码">首次改密完成前仅开放个人账号页；改密后重新登录即可使用其他功能。</InfoBanner> : null}
       <section className="settings-section">
         <h3>基本信息</h3>
         <div className="account-group">
@@ -36,7 +36,7 @@ export function AccountSettings() {
       <section className="settings-section">
         <h3>安全</h3>
         <div className="account-group">
-          <div className="settings-row"><span>登录密码</span><div className="account-value"><span className="muted" aria-label={user.mustChangePassword ? '临时密码，待修改' : '已设置密码'}>{user.mustChangePassword ? '待修改' : '••••••••'}</span><button className="btn btn-small" onClick={() => setEditing('password')}>修改密码</button></div></div>
+          <div className="settings-row"><span>登录密码</span><div className="account-value">{user.mustChangePassword ? <span className="muted">待修改</span> : null}<button className="btn btn-small" onClick={() => setEditing('password')}>修改密码</button></div></div>
         </div>
       </section>
     </div>
@@ -47,21 +47,27 @@ export function AccountSettings() {
 }
 function AccountDialog({ mode, user, onClose, onRenamed }: { mode: 'username' | 'password'; user: Account; onClose: () => void; onRenamed: (user: Account) => void }) {
   const [username, setUsername] = useState(user.username);
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirmation, setConfirmation] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   return <Dialog title={mode === 'username' ? '修改用户名' : '修改密码'} onDismiss={onClose} dismissDisabled={busy}>
     <form className="stack" onSubmit={async (event) => {
       event.preventDefault(); if (busy) return;
+      const fields = new FormData(event.currentTarget);
+      const currentPassword = String(fields.get('currentPassword') ?? '');
+      const password = String(fields.get('newPassword') ?? '');
+      const confirmation = String(fields.get('confirmPassword') ?? '');
+      if (mode === 'password') {
+        const message = !validPassword(password) ? '新密码需为 12–72 个 UTF-8 字节。'
+          : password !== confirmation ? '两次输入的密码不一致。'
+          : user.mustChangePassword && password === currentPassword ? '新密码不能与临时密码相同。' : '';
+        if (message) { setError(message); return; }
+      }
       setBusy(true); setError(null);
       try {
         if (mode === 'username') {
           onRenamed(await readJson<Account>(await send('/v1/account', 'PATCH', { username } satisfies Schemas['RenameAccountRequest'])));
         } else {
           await expectNoContent(await send('/v1/account/password', 'POST', { currentPassword, password } satisfies Schemas['ChangePasswordRequest']));
-          setCurrentPassword(''); setPassword(''); setConfirmation('');
           window.dispatchEvent(new Event('ap-session-expired'));
         }
       } catch (error) { setError(error); } finally { setBusy(false); }
@@ -71,15 +77,15 @@ function AccountDialog({ mode, user, onClose, onRenamed }: { mode: 'username' | 
           <label className="form-field"><span>用户名</span><input autoComplete="username" autoFocus required pattern={usernamePattern} maxLength={64} value={username} onChange={(event) => setUsername(event.target.value)} /></label>
           <p className="form-hint">1–64 位英文字母、数字或 . _ -，以字母或数字开头。</p>
         </> : <>
+          <label className="form-field"><span>当前账号</span><input name="username" autoComplete="username" value={user.username} readOnly /></label>
           <p className="form-hint">修改后，所有浏览器会话需重新登录。</p>
-          <label className="form-field"><span>{user.mustChangePassword ? '当前临时密码' : '当前密码'}</span><input type="password" autoComplete="current-password" autoFocus required value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label>
-          <label className="form-field"><span>新密码</span><input type="password" autoComplete="new-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
-          <label className="form-field"><span>确认新密码</span><input type="password" autoComplete="new-password" required value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
+          <label className="form-field"><span>{user.mustChangePassword ? '当前临时密码' : '当前密码'}</span><PasswordInput name="currentPassword" autoComplete="current-password" required /></label>
+          <label className="form-field"><span>新密码</span><PasswordInput name="newPassword" autoComplete="new-password" required /></label>
+          <label className="form-field"><span>确认新密码</span><PasswordInput name="confirmPassword" autoComplete="new-password" required /></label>
           <p className="form-hint">12–72 个 UTF-8 字节。{user.mustChangePassword ? '新密码不能与临时密码相同。' : ''}</p>
-          {confirmation && confirmation !== password ? <p role="status">两次输入的密码不一致。</p> : null}
         </>}
         <ErrorBanner error={error} />
-        <div className="dialog-actions"><button className="btn" type="button" onClick={onClose}>取消</button><button className="btn btn-primary" disabled={mode === 'username' ? username === user.username : !currentPassword || !validPassword(password) || password !== confirmation || (user.mustChangePassword && password === currentPassword)}>{busy ? '保存中…' : mode === 'username' ? '保存' : '修改密码并退出'}</button></div>
+        <div className="dialog-actions"><button className="btn" type="button" onClick={onClose}>取消</button><button className="btn btn-primary" disabled={busy || (mode === 'username' && username === user.username)}>{busy ? '保存中…' : mode === 'username' ? '保存' : '修改密码并退出'}</button></div>
       </fieldset>
     </form>
   </Dialog>;

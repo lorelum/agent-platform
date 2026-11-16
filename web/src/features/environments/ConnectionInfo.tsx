@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Eye, EyeSlash } from '@phosphor-icons/react';
+import { PasswordVisibilityIcon } from '../../shared/PasswordVisibilityIcon';
 import type { Schemas } from '../../api/client';
 import { authedFetch, readJson } from '../../api/client';
 import { CopyButton, Dialog, ErrorBanner, Icon } from '../../shared/ui';
@@ -30,11 +30,13 @@ export function ConnectionInfo({ id }: { id: string }) {
         </div>
         <div className="form-field">
           <label htmlFor="connection-password">密码</label>
-          <div className="connection-field">
+          <div className="connection-field" onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setVisible(false);
+          }}>
             <input id="connection-password" className="connection-value connection-password" readOnly autoComplete="off" type={visible ? 'text' : 'password'} value={value.password} />
             <div className="connection-controls">
               <button type="button" className="btn btn-ghost btn-icon-only" aria-label={visible ? '隐藏密码' : '显示密码'} title={visible ? '隐藏密码' : '显示密码'} aria-pressed={visible} onClick={() => setVisible(!visible)}>
-                {visible ? <EyeSlash size={16} aria-hidden /> : <Eye size={16} aria-hidden />}
+                <PasswordVisibilityIcon visible={visible} size={16} />
               </button>
               <CopyButton value={value.password} label="复制连接密码" />
             </div>

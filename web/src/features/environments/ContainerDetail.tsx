@@ -33,6 +33,7 @@ import { MCPPanel } from '../assembly/MCPPanel';
 import { PluginPanel } from '../assembly/PluginPanel';
 import { RuntimeCombinationCard } from './RuntimeCombinationCard';
 import { ConnectionInfo } from './ConnectionInfo';
+import { OwnerBadge, useOwnerNames } from './OwnerBadge';
 
 const TABS = ['overview', 'agents', 'plugins', 'diagnostics'] as const;
 type Tab = (typeof TABS)[number];
@@ -48,6 +49,7 @@ export default function ContainerDetail({ id }: { id: string }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const ownerNames = useOwnerNames(searchParams.get('scope') === 'management');
   const rawTab = searchParams.get('tab');
   const tab: Tab = TABS.includes(rawTab as Tab) ? (rawTab as Tab) : 'overview';
   const [accepted, setAccepted] = useState<{ title: string; note: string } | null>(null);
@@ -148,7 +150,7 @@ export default function ContainerDetail({ id }: { id: string }) {
         </Link>
       </div>
 
-      {searchParams.get('scope') === 'management' ? <InfoBanner title="管理员维护">所有者：<code>{detail?.ownerUserId ?? '读取中…'}</code>。装配候选来自目标所有者；操作不会改变归属。</InfoBanner> : null}
+      {searchParams.get('scope') === 'management' ? <InfoBanner title="管理员维护">所有者：{detail ? <OwnerBadge ownerId={detail.ownerUserId} names={ownerNames} /> : '读取中…'}。装配候选来自目标所有者；操作不会改变归属。</InfoBanner> : null}
       {detail?.restorePending ? <InfoBanner title="账号禁用恢复待处理">此环境保留禁用释放归因。请结合生命周期与失败原因核对；唤醒受理不表示恢复完成。</InfoBanner> : null}
       <div className="env-identity">
         <div className="env-identity-main">

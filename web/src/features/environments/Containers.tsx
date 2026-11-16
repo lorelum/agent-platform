@@ -15,6 +15,7 @@ import {
 } from '../../shared/ui';
 import { listContainers } from './api';
 import { getSession } from '../../shared/auth';
+import { OwnerBadge, useOwnerNames } from './OwnerBadge';
 import './environments.css';
 
 const STATUS_OPTIONS = [
@@ -34,6 +35,7 @@ export default function Containers() {
   const q = searchParams.get('q') ?? '';
   const session = useQuery({ queryKey: ['session'], queryFn: getSession });
   const management = searchParams.get('scope') === 'management';
+  const ownerNames = useOwnerNames(management);
   const status = searchParams.get('status') ?? '';
   const agent = searchParams.get('agent') ?? '';
   const [queryInput, setQueryInput] = useState(q);
@@ -245,7 +247,7 @@ export default function Containers() {
               </thead>
               <tbody>
                 {items.map((environment) => (
-                  <EnvironmentRow key={environment.id} environment={environment} management={management} />
+                  <EnvironmentRow key={environment.id} environment={environment} management={management} ownerNames={ownerNames} />
                 ))}
               </tbody>
             </table>
@@ -279,7 +281,7 @@ export default function Containers() {
   );
 }
 
-function EnvironmentRow({ environment, management }: { environment: Schemas['ContainerSummary']; management: boolean }) {
+function EnvironmentRow({ environment, management, ownerNames }: { environment: Schemas['ContainerSummary']; management: boolean; ownerNames: ReadonlyMap<string, string> }) {
   const agents = environment.agents ?? [];
   const lifecycleNote = environment.failureReason ? statusLabel(environment.failureReason) : null;
   return (
@@ -304,7 +306,7 @@ function EnvironmentRow({ environment, management }: { environment: Schemas['Con
         </div>
       </td>
       {management ? <td className="env-owner-column">
-        <span className="env-owner-id">{environment.ownerUserId || '待迁移'}</span>
+        <OwnerBadge ownerId={environment.ownerUserId} names={ownerNames} />
       </td> : null}
       <td className="env-col-secondary">
         {agents.length > 0 ? (

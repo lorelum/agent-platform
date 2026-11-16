@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"github.com/lorelum/agent-platform/internal/accounts"
 	"net/http"
 )
@@ -44,6 +45,10 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.accounts.ChangePassword(r.Context(), currentAccount(r).ID, req.CurrentPassword, req.Password); err != nil {
+		if errors.Is(err, accounts.ErrForbidden) {
+			writeAPIError(w, http.StatusForbidden, "FORBIDDEN", "当前密码不正确，请填写当前账号登录时使用的密码；首次改密请使用该账号的临时密码。")
+			return
+		}
 		writeAccountError(w, err)
 		return
 	}

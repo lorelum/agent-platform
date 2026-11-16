@@ -12,6 +12,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 	"github.com/lorelum/agent-platform/internal/native/codex"
+	"strings"
 	"testing"
 )
 
@@ -70,7 +71,11 @@ func TestPrivateOwnershipScopesAcceptanceAndMigration(t *testing.T) {
 	if err := s.MigrateOwnership(ctx, OwnershipMapping{Owners: map[string]map[string]string{"containers": {"a": admin.ID}}}); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatal("missing original catalog silently backfilled")
 	}
-	original := codex.DefaultConfig()
+	catalogData := `{"entries":[{"displayName":"one","model":"one","contextWindow":128000,"reasoningLevels":["low"]},{"displayName":"two","model":"two","contextWindow":128000,"reasoningLevels":["low"]},{"displayName":"three","model":"three","contextWindow":128000,"reasoningLevels":["low"]}]}`
+	original, err := codex.PrepareConfig(&catalogData)
+	if err != nil {
+		t.Fatal(err)
+	}
 	data, err := json.Marshal(map[string]any{"owners": map[string]map[string]string{"containers": {"a": admin.ID}}, "catalogs": map[string]any{"a": map[string]string{"profileId": "a", "configTOML": original.ConfigTOML, "modelCatalogJSON": original.ModelCatalogJSON}}})
 	if err != nil {
 		t.Fatal(err)
@@ -83,6 +88,24 @@ func TestPrivateOwnershipScopesAcceptanceAndMigration(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT owner_user_id FROM containers WHERE id='a'`).Scan(&owner); err != nil || owner != nil {
 		t.Fatal("failed mapping was not atomic")
 	}
+	validCatalog := mapping.Catalogs["a"]
+	for name, raw := range map[string]string{
+		"credential after large catalog": strings.TrimSuffix(original.ModelCatalogJSON, "}") + `,"token":"forbidden"}`,
+		"exceeds ConfigMap capacity":     `{"description":"` + strings.Repeat("x", 1<<20) + `"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rejected := validCatalog
+			rejected.ModelCatalogJSON = raw
+			mapping.Catalogs["a"] = rejected
+			if err := s.MigrateOwnership(ctx, mapping); err == nil {
+				t.Fatal("unsafe original catalog accepted")
+			}
+			if err := s.db.QueryRow(`SELECT owner_user_id FROM containers WHERE id='a'`).Scan(&owner); err != nil || owner != nil {
+				t.Fatal("rejected original catalog changed ownership")
+			}
+		})
+	}
+	mapping.Catalogs["a"] = validCatalog
 	if err := s.MigrateOwnership(ctx, mapping); err != nil {
 		t.Fatal(err)
 	}
