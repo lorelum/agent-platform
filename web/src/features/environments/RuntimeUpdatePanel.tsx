@@ -18,7 +18,7 @@ const REASONS: Record<string, string> = {
 };
 
 export function RuntimeUpdatePanel({ detail }: {
-  detail: Pick<Schemas['ContainerDetail'], 'id' | 'agents' | 'resident' | 'version' | 'status'>;
+  detail: Pick<Schemas['ContainerDetail'], 'id' | 'agents' | 'resident' | 'version'>;
 }) {
   const { id } = detail;
   const combination = detail.resident?.combination;
@@ -122,13 +122,14 @@ export function RuntimeUpdatePanel({ detail }: {
     </div>
     {maintenance ? <div className="banner banner-warning" role="status"><Icon name="alert" /><span>旧布局需先按运维手册维护，不能直接更新。</span></div> : null}
     {updating && target ? <Dialog title={request ? '重试原更新' : '更新运行组合'} onDismiss={() => setUpdating(false)} dismissDisabled={busy}><div className="stack">
-      <p>{detail.status === 'released' ? '仅保存目标，不唤醒环境；运行结果需唤醒后验证。' : '将重建 Pod，中断连接和活动进程。持久数据与身份保留，未持久化文件丢失；不保证会话续接，失败不自动回滚。'}</p>
+      <p>更新可能重建 Pod，中断连接和活动进程。持久数据与身份保留，未持久化文件可能丢失；不保证会话续接，失败不自动回滚。</p>
+      <p>只有受理时仍为已释放状态，才仅保存目标、不主动唤醒；检查后的状态变化可能使本次更新作用于运行中的环境。</p>
       <p>目标 {target.release.tag} · 修订 {target.revision}</p>
       <ul>{[target.target.base, ...Object.values(target.target.agents)].map((image) => image ? <li key={image.repository}><span className="mono">{image.repository}:{image.tag}</span></li> : null)}</ul>
       {stale ? <p>环境已变化，请取消后重新检查。</p> : null}
       {request ? <p>前次结果未确认，将以原目标和操作键重试。</p> : null}
       <ErrorBanner error={error} />
-      <label className="confirm-check"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />{detail.status === 'released' ? '确认保存目标，保持环境已释放' : '确认中断连接，并接受未持久化文件丢失'}</label>
+      <label className="confirm-check"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />确认可能中断连接，并接受未持久化文件丢失</label>
       <div className="dialog-actions"><button className="btn" disabled={busy} onClick={() => setUpdating(false)}>取消</button><button className="btn btn-danger" disabled={busy || !confirmed || stale} onClick={() => void update()}>确认更新</button></div>
     </div></Dialog> : null}
   </div>;

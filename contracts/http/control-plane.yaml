@@ -903,9 +903,9 @@ paths:
       operationId: registerResidentCandidate
       summary: 按版本核验发布并原子登记完整候选
       description: >-
-        接受基座、Codex、OMP 各自的 baseline 版本号，允许不同。服务端分别核验对应成功发布，
-        提取该组件镜像并原子登记；能力声明取自基座发布清单，不接受手填仓库、Agent 选集或能力字段。
-        任一发布或证据不可核验时保留原候选，不回退版本。各组件发布成功不等于混合组合经过整组冒烟。
+        baseTag、codexTag、ompTag 必须相同，指向同一次完成整组冒烟的 baseline 发布。
+        服务端核验该发布及其完整候选 artifact，原样原子登记镜像与能力声明，不拼接跨发布组件。
+        版本不一致返回400；发布或证据不可核验时保留原候选，不回退版本，不接受手填仓库或能力。
         不修改已有实例目标或 Pod；创建时仍按表单选择的 Agent 从完整候选提取子集。
       requestBody:
         required: true
@@ -4684,6 +4684,7 @@ components:
           pattern: '^baseline-v[0-9]+\.[0-9]+$'
     ResidentCandidateRegistration:
       type: object
+      description: 三个 tag 必须相同，仅登记同一次已验证发布的完整组合。
       additionalProperties: false
       required: [baseTag, codexTag, ompTag]
       properties:

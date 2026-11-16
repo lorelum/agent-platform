@@ -41,37 +41,19 @@ func (c *Creator) resolveResidentRelease(ctx context.Context, tag string) (envir
 	return release, nil
 }
 
-// RegisterResidentCandidate resolves each component from its selected publication.
-// Capabilities belong to the base; component publication does not prove mixed-combination smoke.
+// RegisterResidentCandidate admits only one intact, verified publication.
 func (c *Creator) RegisterResidentCandidate(ctx context.Context, baseTag, codexTag, ompTag string) (environment.ResidentCombination, error) {
 	if baseTag == "" || codexTag == "" || ompTag == "" {
 		return environment.ResidentCombination{}, fmt.Errorf("base, codex and omp release tags are required: %w", apperr.ErrInvalid)
 	}
-	base, err := c.resolveResidentRelease(ctx, baseTag)
+	if baseTag != codexTag || baseTag != ompTag {
+		return environment.ResidentCombination{}, fmt.Errorf("component tags must identify the same verified publication: %w", apperr.ErrInvalid)
+	}
+	release, err := c.resolveResidentRelease(ctx, baseTag)
 	if err != nil {
 		return environment.ResidentCombination{}, err
 	}
-	codex := base
-	if codexTag != baseTag {
-		codex, err = c.resolveResidentRelease(ctx, codexTag)
-		if err != nil {
-			return environment.ResidentCombination{}, err
-		}
-	}
-	omp := base
-	if ompTag == codexTag {
-		omp = codex
-	} else if ompTag != baseTag {
-		omp, err = c.resolveResidentRelease(ctx, ompTag)
-		if err != nil {
-			return environment.ResidentCombination{}, err
-		}
-	}
-	candidate := base.Combination
-	candidate.Agents = map[string]environment.ResidentImage{
-		"codex": codex.Combination.Agents["codex"],
-		"omp":   omp.Combination.Agents["omp"],
-	}
+	candidate := release.Combination
 	if err := c.store.SetResidentCandidate(ctx, candidate); err != nil {
 		return environment.ResidentCombination{}, fmt.Errorf("register published resident candidate: %w", err)
 	}

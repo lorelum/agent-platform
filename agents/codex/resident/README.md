@@ -66,7 +66,7 @@ python3 workers/resident/test/instructions-smoke.py agent-platform/resident-work
 }
 ```
 
-管理员向候选登记接口提交 `{"baseTag":"baseline-vX.Y","codexTag":"baseline-vA.B","ompTag":"baseline-vC.D"}`，三个版本允许不同。CP 使用专用只读发布凭据分别核验对应成功 release run 和 artifact，提取各组件镜像；gh/MCP/Lark 能力来自基座清单，不接受手工仓库或能力声明。各组件发布成功不证明混合组合已整组冒烟。本 CI 不直接接触集群/控制面凭据。`image-smoke.py --candidate PATH` 只在组合成功后原子替换文件，失败保留已有文件；本地 `:ci` 冒烟文件不构成已发布候选。不可复用 release tag，不逐仓库读取 latest。不建设发布引擎、组合镜像或兼容矩阵。
+管理员向候选登记接口提交 `{"baseTag":"baseline-vX.Y","codexTag":"baseline-vX.Y","ompTag":"baseline-vX.Y"}`，三个版本必须相同。CP 使用专用只读发布凭据核验该次成功 release run 和完整 artifact，原样登记其镜像和 gh/MCP/Lark 能力；不接受手填仓库、能力或跨批次组件拼装。本 CI 不直接接触集群/控制面凭据。`image-smoke.py --candidate PATH` 只在组合成功后原子替换文件，失败保留已有文件；本地 `:ci` 冒烟文件不构成已发布候选。不可复用 release tag，不逐仓库读取 latest。不建设发布引擎、组合镜像或兼容矩阵。
 
 候选登记不滚动旧实例；创建/显式整组更新的固定引用、running/released/Deployment 缺失旧记录事实核对、维护切换、原数据和身份恢复均归 #304。旧一体镜像不可能凭改记录转换为等价拆分资产；切换必须显式确认中断和程序变化。备份与迁移流程见 [运维手册](../../../docs/operations/ops-runbook.md)，架构边界见 [ADR 0029](../../../docs/adr/0029-multi-agent-resident-environment.md)。
 

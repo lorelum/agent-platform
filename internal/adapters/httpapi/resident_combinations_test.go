@@ -38,14 +38,11 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 	}
 	first := `{"base":{"repository":"ghcr.io/example/resident-worker","tag":"baseline-v4.0"},"agents":{"codex":{"repository":"ghcr.io/example/codex-assets","tag":"baseline-v4.0"},"omp":{"repository":"ghcr.io/example/omp-assets","tag":"baseline-v4.0"}}}`
 	next := strings.ReplaceAll(first, "baseline-v4.0", "baseline-v5.0")
-	var publishedFirst, publishedNext, publishedThird environment.ResidentCombination
+	var publishedFirst, publishedNext environment.ResidentCombination
 	if err := json.Unmarshal([]byte(first), &publishedFirst); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal([]byte(next), &publishedNext); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal([]byte(strings.ReplaceAll(first, "baseline-v4.0", "baseline-v6.0")), &publishedThird); err != nil {
 		t.Fatal(err)
 	}
 	publishedNext.LarkVersion = "1.0.99"
@@ -55,29 +52,26 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 			return environment.ResidentRelease{Tag: tag, Combination: publishedFirst}, nil
 		case "", "baseline-v5.0":
 			return environment.ResidentRelease{Tag: "baseline-v5.0", Combination: publishedNext}, nil
-		case "baseline-v6.0":
-			return environment.ResidentRelease{Tag: tag, Combination: publishedThird}, nil
 		default:
 			return environment.ResidentRelease{}, errors.New("publication unavailable")
 		}
 	})
-	mixed := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", `{"baseTag":"baseline-v4.0","codexTag":"baseline-v5.0","ompTag":"baseline-v6.0"}`)
-	var mixedCandidate environment.ResidentCombination
-	if mixed.Code != http.StatusOK || json.Unmarshal(mixed.Body.Bytes(), &mixedCandidate) != nil {
-		t.Fatalf("mixed registration failed: %d %s", mixed.Code, mixed.Body.String())
-	}
-	if mixedCandidate.Base.Tag != "baseline-v4.0" || mixedCandidate.Agents["codex"].Tag != "baseline-v5.0" || mixedCandidate.Agents["omp"].Tag != "baseline-v6.0" || mixedCandidate.LarkVersion != "" {
-		t.Fatalf("component versions or base capabilities were replaced: %+v", mixedCandidate)
-	}
 	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", `{"baseTag":"baseline-v4.0","codexTag":"baseline-v4.0","ompTag":"baseline-v4.0"}`); rec.Code != http.StatusOK {
 		t.Fatalf("candidate: %d %s", rec.Code, rec.Body.String())
+	}
+	mixed := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", `{"baseTag":"baseline-v4.0","codexTag":"baseline-v5.0","ompTag":"baseline-v6.0"}`)
+	if mixed.Code != http.StatusBadRequest || decodeError(t, mixed).Error.Code != "INVALID_ARGUMENT" {
+		t.Fatalf("unverified mixed publication admitted: %d %s", mixed.Code, mixed.Body.String())
+	}
+	if unchanged, err := fixtureStore(s).GetResidentCandidate(context.Background()); err != nil || !environment.SameResidentCombination(unchanged, publishedFirst) {
+		t.Fatalf("rejected mixture changed the complete candidate: %+v err=%v", unchanged, err)
 	}
 	for _, body := range []string{first, `{"tag":"baseline-v4.0","agents":{}}`, `{}`} {
 		if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", body); rec.Code != http.StatusBadRequest {
 			t.Fatalf("obsolete or incomplete registration admitted: %d %s", rec.Code, rec.Body.String())
 		}
 	}
-	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", `{"baseTag":"baseline-v4.0","codexTag":"baseline-v9.0","ompTag":"baseline-v4.0"}`); rec.Code != http.StatusServiceUnavailable {
+	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", `{"baseTag":"baseline-v9.0","codexTag":"baseline-v9.0","ompTag":"baseline-v9.0"}`); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("unverified version admitted: %d %s", rec.Code, rec.Body.String())
 	}
 	ctx := context.Background()

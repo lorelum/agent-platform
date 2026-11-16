@@ -135,16 +135,16 @@ GitHub/Lark 配置与 MCP 来源删除先撤销可装配的 DB 来源，再清�
 
 ### 发布完成后原子登记完整候选
 
-先完成不可复用 tag 的 CI 发布。基座、Codex、OMP 可各选不同版本；CP 分别核验对应成功发布 workflow/job、同 run 的候选 artifact、归档 digest 及镜像归属，再提取各组件的确定引用。gh/MCP/Lark 能力声明取自基座发布清单。任一证据缺失、过期或发布失败都拒绝整次登记，原候选保持不变，不改用其他版本。各组件分别发布成功不等于混合组合经过整组冒烟；不手工 publish/push 镜像。
+先完成不可复用 tag 的 CI 发布。基座、Codex、OMP 必须采用同一次经过完整组合冒烟的发布；CP 核验成功 workflow/job、同 run 的完整候选 artifact、归档 digest 及镜像归属，再原样原子登记该组合及 gh/MCP/Lark 能力声明。三个 tag 不一致直接拒绝；证据缺失、过期或发布失败也保留原候选，不回退版本，不跨批次拼装，不手工 publish/push 镜像。
 
 ```bash
-# 三个组件可选择不同的已发布版本，不手工拼接仓库或声明能力。
+# 三个字段使用同一个已完成整组冒烟的发布 tag。
 curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  --data "{\"baseTag\":\"$BASE_RELEASE_TAG\",\"codexTag\":\"$CODEX_RELEASE_TAG\",\"ompTag\":\"$OMP_RELEASE_TAG\"}" "$BASE/v1/resident-candidate"
+  --data "{\"baseTag\":\"$RELEASE_TAG\",\"codexTag\":\"$RELEASE_TAG\",\"ompTag\":\"$RELEASE_TAG\"}" "$BASE/v1/resident-candidate"
 curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/resident-candidate"
 ```
 
-登记仅供后续创建使用，不修改旧 worker。控制台「运行资产 → 登记候选」保留基座、Codex、OMP 明细：仓库只读，三个版本分别可改；当前登记的基座能力只在弹窗展示，不在资产主页另铺标签。创建 Worker 时才选择 Codex、OMP 或双 Agent，并从登记的完整候选提取对应资产。不再接受单个 `tag` 或手填完整组合的请求，不提供手工补写能力的旁路。
+登记仅供后续创建使用，不修改旧 worker。控制台「运行资产 → 登记候选」只编辑一个发布版本，提交三个相同 tag；下方仓库、版本及能力是当前登记资料，不代表新版本已采用。新候选的镜像及能力均来自该次完整发布。创建 Worker 时才选择 Codex、OMP 或双 Agent，并从完整候选提取对应资产。不接受单个 `tag` 或手填完整组合的 API 请求，不提供手工补写能力或组件混搭的旁路。
 
 发布清单中的 `ghVersion`、`mcpVersion`、`larkVersion` 是该次组合冒烟的证据，不是管理员开关。历史发布缺失的声明不会被新 writer 或手工登记补造；已有授权/装配事实的实例仍拒绝降到缺少相应能力的版本。
 

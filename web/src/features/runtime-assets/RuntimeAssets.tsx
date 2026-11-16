@@ -256,14 +256,10 @@ function CandidateEditor({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [versions, setVersions] = useState({
-    baseTag: initial?.base.tag ?? '',
-    codexTag: initial?.agents.codex?.tag ?? '',
-    ompTag: initial?.agents.omp?.tag ?? '',
-  });
+  const [releaseTag, setReleaseTag] = useState(initial?.base.tag ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const dirty = versions.baseTag !== (initial?.base.tag ?? '') || versions.codexTag !== (initial?.agents.codex?.tag ?? '') || versions.ompTag !== (initial?.agents.omp?.tag ?? '');
+  const dirty = releaseTag !== (initial?.base.tag ?? '');
   const { dismiss, protection } = useEditorDismiss(dirty, busy, onClose);
   return (
     <Dialog
@@ -281,7 +277,7 @@ function CandidateEditor({
           setBusy(true);
           setError(null);
           try {
-            await registerResidentCandidate(versions);
+            await registerResidentCandidate({ baseTag: releaseTag, codexTag: releaseTag, ompTag: releaseTag });
             onSaved();
           } catch (error) {
             setError(error);
@@ -291,6 +287,8 @@ function CandidateEditor({
         }}
       >
         <fieldset className="form-fields" disabled={busy}>
+          <label className="form-field">发布版本<input required aria-label="发布版本" pattern="baseline-v[0-9]+\.[0-9]+" placeholder="baseline-vX.Y" value={releaseTag} onChange={(event) => setReleaseTag(event.target.value)} /></label>
+          <p className="muted">整组采用同一次成功发布，不支持组件混搭；下方为当前登记资料。</p>
           {([
             { key: 'baseTag', label: '公共基座', image: initial?.base },
             { key: 'codexTag', label: 'Codex', image: initial?.agents.codex },
@@ -299,9 +297,9 @@ function CandidateEditor({
             <h3>{label}</h3>
             <div className="form-grid">
               <label className="form-field">镜像仓库<input readOnly value={image?.repository ?? ''} placeholder="由发布清单读取" /></label>
-              <label className="form-field">版本<input required aria-label={`${label}版本`} pattern="baseline-v[0-9]+\.[0-9]+" placeholder="baseline-vX.Y" value={versions[key]} onChange={(event) => setVersions({ ...versions, [key]: event.target.value })} /></label>
+              <label className="form-field">当前版本<input readOnly value={image?.tag ?? ''} /></label>
             </div>
-            {key === 'baseTag' && initial ? <div className="row" aria-label="当前登记的基座能力">
+            {key === 'baseTag' && initial ? <div className="row" aria-label="当前登记的整组能力">
               <span className="resource-meta">当前登记</span>
               {initial.ghVersion ? <span className="badge">gh {initial.ghVersion}</span> : null}
               {initial.mcpVersion ? <span className="badge">MCP</span> : null}
@@ -321,7 +319,7 @@ function CandidateEditor({
           <button
             className="btn btn-primary"
             type="submit"
-            disabled={busy || !versions.baseTag || !versions.codexTag || !versions.ompTag}
+            disabled={busy || !releaseTag}
           >
             {busy ? '登记中…' : '登记候选'}
           </button>
