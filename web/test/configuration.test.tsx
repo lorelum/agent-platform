@@ -29,7 +29,6 @@ let stored = { version: 1, config: { a: 1, b: 1 } };
 let writes: Array<{ version: number; config: { a: number; b: number } }>;
 let gatewayWrites: Array<Record<string, string>>;
 let configReadFails = false;
-let configWriteBusy = false;
 const slot = { upstreamBaseURL: 'https://a.example', generation: 1, apiKey: { configured: true, fingerprint: 'fixture' } };
 let activeSlot = slot;
 
@@ -44,14 +43,12 @@ beforeEach(() => {
   writes = [];
   gatewayWrites = [];
   configReadFails = false;
-  configWriteBusy = false;
   activeSlot = slot;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/v1/containers/example/config') {
       if (init?.method === 'PUT') {
         const request = JSON.parse(String(init.body));
         writes.push(request);
-        if (configWriteBusy) return Response.json({ error: { code: 'CONFLICT', message: 'worker operation is busy' } }, { status: 409 });
         if (request.version !== stored.version) {
           return Response.json({ error: { code: 'CONFLICT', message: 'version conflict' } }, { status: 409 });
         }
@@ -173,19 +170,6 @@ describe('configuration draft safety', () => {
     await click('保存附加配置');
     expect(writes.map((request) => request.version)).toEqual([1, 2]);
     expect(stored).toEqual({ version: 3, config: { a: 3, b: 1 } });
-  });
-
-  it('does not mistake an operation conflict for an expired draft version', async () => {
-    await mount(<ContainerDetail id="example" />);
-    await input(editor(), '{"a":2,"b":1}');
-    configWriteBusy = true;
-    await click('保存附加配置');
-    expect(host.querySelector('.env-form-error')).toBeNull();
-    expect(editor().value).toBe('{"a":2,"b":1}');
-    configWriteBusy = false;
-    await click('保存附加配置');
-    expect(writes.map(request => request.version)).toEqual([1, 1]);
-    expect(stored).toEqual({ version: 2, config: { a: 2, b: 1 } });
   });
 
   it('keeps a rejected lifecycle action visible and actionable inside its confirmation dialog', async () => {

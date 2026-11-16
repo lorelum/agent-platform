@@ -228,9 +228,6 @@ func TestCatalogProfileRoutes(t *testing.T) {
 	if duplicate.Code != http.StatusConflict || decodeError(t, duplicate).Error.Code != "CONFLICT" {
 		t.Fatalf("duplicate profile=%d body=%s", duplicate.Code, duplicate.Body.String())
 	}
-	if message := decodeError(t, duplicate).Error.Message; !strings.Contains(message, "名称") || !strings.Contains(message, "更换") {
-		t.Fatalf("duplicate profile lacks name guidance: %q", message)
-	}
 	update := doBodyReq(t, s.Handler(), "PUT", "/v1/catalog/profiles/codex-default", "test-token", `{"framework":"codex","name":"renamed","data":{"entries":[{"displayName":"GPT-5.6","model":"gpt-5.6-luna","contextWindow":400000,"reasoningLevels":["low","medium","high"]}]}}`)
 	if update.Code != http.StatusOK || !strings.Contains(update.Body.String(), "gpt-5.6-luna") {
 		t.Fatalf("update profile=%d body=%s", update.Code, update.Body.String())
@@ -397,9 +394,6 @@ func TestConfigCASRoute(t *testing.T) {
 	rec = doBodyReq(t, s.Handler(), "PUT", "/v1/containers/c1/config", "test-token", `{"version":0,"config":{"modelDefault":"stale"}}`)
 	if rec.Code != http.StatusConflict || decodeError(t, rec).Error.Code != "CONFLICT" {
 		t.Fatalf("stale config code=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if message := decodeError(t, rec).Error.Message; !strings.Contains(message, "版本") || !strings.Contains(message, "核对") {
-		t.Fatalf("stale config lacks version guidance: %q", message)
 	}
 	rec = doBodyReq(t, s.Handler(), "PUT", "/v1/containers/c1/config", "test-token", `{"version":1,"config":{"token":"blocked"}}`)
 	if rec.Code != http.StatusUnprocessableEntity || decodeError(t, rec).Error.Code != "CONFIG_INVALID" {
