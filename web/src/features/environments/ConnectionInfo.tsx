@@ -3,7 +3,6 @@ import { PasswordVisibilityIcon } from '../../shared/PasswordVisibilityIcon';
 import type { Schemas } from '../../api/client';
 import { authedFetch, readJson } from '../../api/client';
 import { CopyButton, Dialog, ErrorBanner, Icon } from '../../shared/ui';
-import './connection-info.css';
 
 export function ConnectionInfo({ id }: { id: string }) {
   const [open, setOpen] = useState(false);
@@ -18,7 +17,7 @@ export function ConnectionInfo({ id }: { id: string }) {
       try { setValue(await readJson<Schemas['ContainerConnection']>(await authedFetch(`/v1/containers/${encodeURIComponent(id)}/connection`))); }
       catch (error) { setError(error); } finally { setBusy(false); }
     }}><Icon name="external" size={14} /> 连接信息</button>
-    {open ? <Dialog title="Paseo 连接信息" dismissDisabled={busy} onDismiss={() => { setOpen(false); setValue(null); setVisible(false); }}><div className="stack connection-dialog">
+    {open ? <Dialog title="Paseo 连接信息" dismissDisabled={busy} onDismiss={() => { setOpen(false); setValue(null); setVisible(false); }}><div className="stack">
       <ErrorBanner error={error} />
       {busy ? <p role="status">读取中…</p> : null}
       {value ? <>

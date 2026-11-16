@@ -3,15 +3,13 @@ import { useQuery } from '@tanstack/react-query';
 import { authedFetch, readJson, type Schemas } from '../../api/client';
 import { getSession } from '../../shared/auth';
 
-// Resolve once per page, sharing the account-management cache. The session also
-// supplies the current administrator, who is not included in the ordinary-user list.
-export function useOwnerNames() {
+// The ordinary-user directory excludes the current administrator; include the session.
+export function useOwnerNames(management: boolean) {
   const session = useQuery({ queryKey: ['session'], queryFn: getSession, staleTime: Infinity });
   const users = useQuery({
     queryKey: ['users'],
     queryFn: async () => readJson<Schemas['AccountList']>(await authedFetch('/v1/users')),
-    enabled: session.data?.admin === true,
-    staleTime: 60_000,
+    enabled: management && session.data?.admin === true,
     retry: false,
   });
   return useMemo(() => {

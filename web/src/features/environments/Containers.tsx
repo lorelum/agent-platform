@@ -34,8 +34,8 @@ export default function Containers() {
   const [searchParams, setSearchParams] = useSearchParams();
   const q = searchParams.get('q') ?? '';
   const session = useQuery({ queryKey: ['session'], queryFn: getSession });
-  const ownerNames = useOwnerNames();
   const management = searchParams.get('scope') === 'management';
+  const ownerNames = useOwnerNames(management);
   const status = searchParams.get('status') ?? '';
   const agent = searchParams.get('agent') ?? '';
   const [queryInput, setQueryInput] = useState(q);

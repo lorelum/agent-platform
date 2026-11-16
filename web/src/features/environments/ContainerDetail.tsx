@@ -47,9 +47,9 @@ type ConfirmAction = 'restart' | 'release' | 'purge';
 
 export default function ContainerDetail({ id }: { id: string }) {
   const queryClient = useQueryClient();
-  const ownerNames = useOwnerNames();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const ownerNames = useOwnerNames(searchParams.get('scope') === 'management');
   const rawTab = searchParams.get('tab');
   const tab: Tab = TABS.includes(rawTab as Tab) ? (rawTab as Tab) : 'overview';
   const [accepted, setAccepted] = useState<{ title: string; note: string } | null>(null);

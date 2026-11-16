@@ -47,7 +47,6 @@ export function AccountSettings() {
 }
 function AccountDialog({ mode, user, onClose, onRenamed }: { mode: 'username' | 'password'; user: Account; onClose: () => void; onRenamed: (user: Account) => void }) {
   const [username, setUsername] = useState(user.username);
-  const [passwordError, setPasswordError] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   return <Dialog title={mode === 'username' ? '修改用户名' : '修改密码'} onDismiss={onClose} dismissDisabled={busy}>
@@ -58,12 +57,10 @@ function AccountDialog({ mode, user, onClose, onRenamed }: { mode: 'username' | 
       const password = String(fields.get('newPassword') ?? '');
       const confirmation = String(fields.get('confirmPassword') ?? '');
       if (mode === 'password') {
-        const message = !currentPassword ? '请填写当前密码。'
-          : !validPassword(password) ? '新密码需为 12–72 个 UTF-8 字节。'
+        const message = !validPassword(password) ? '新密码需为 12–72 个 UTF-8 字节。'
           : password !== confirmation ? '两次输入的密码不一致。'
           : user.mustChangePassword && password === currentPassword ? '新密码不能与临时密码相同。' : '';
-        setPasswordError(message);
-        if (message) return;
+        if (message) { setError(message); return; }
       }
       setBusy(true); setError(null);
       try {
@@ -86,7 +83,6 @@ function AccountDialog({ mode, user, onClose, onRenamed }: { mode: 'username' | 
           <label className="form-field"><span>新密码</span><PasswordInput name="newPassword" autoComplete="new-password" required /></label>
           <label className="form-field"><span>确认新密码</span><PasswordInput name="confirmPassword" autoComplete="new-password" required /></label>
           <p className="form-hint">12–72 个 UTF-8 字节。{user.mustChangePassword ? '新密码不能与临时密码相同。' : ''}</p>
-          {passwordError ? <p role="alert">{passwordError}</p> : null}
         </>}
         <ErrorBanner error={error} />
         <div className="dialog-actions"><button className="btn" type="button" onClick={onClose}>取消</button><button className="btn btn-primary" disabled={busy || (mode === 'username' && username === user.username)}>{busy ? '保存中…' : mode === 'username' ? '保存' : '修改密码并退出'}</button></div>

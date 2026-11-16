@@ -50,9 +50,6 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/healthz"
 - 创建只输入用户名；服务端生成每次独立的随机临时密码，重置也生成新值，不设统一默认密码。成功弹窗仅此次显示并可复制；应通过受控渠道安全转交，关闭后不可读回，遗失时重新重置。
 - `POST /v1/users` 仅接收 `{"username":"..."}`，成功返回 201；`POST /v1/users/{userID}/password` 接收 `{}`，成功返回 200。二者返回 `{user, temporaryPassword}` 并设置 `Cache-Control: no-store`，不再接受管理员手输密码。
 - 新建或重置后 `mustChangePassword` 为 true。登录后只允许查看会话、改密或注销；其他受保护请求返回 403。用户必须设置与临时密码不同的个人密码，成功清除此状态并撤销全部旧会话，随后重新登录；不强制改用户名。
-- 改密的“当前密码”必须是当前登录账号实际使用的密码（首次改密为该账号的临时密码），不是 Secret 字段名、其他账号密码或准备设置的新密码。核验不匹配返回 403，但不会撤销已有会话；纠正输入后可直接重试。密码默认遮罩，焦点离开密码输入区域后恢复遮罩。登录及改密仅在密码输入区域聚焦时显示显隐按钮；连接信息的显隐按钮常驻，与复制按钮紧邻排列。
-- 改密表单显示只读的当前账号，向密码管理器提供 `username` / `current-password` / `new-password` 上下文；登录和改密均从提交时的表单读取密码，不依赖自动填充是否触发 React change 事件。网站不能保证密码管理器不选择过期凭据；自动填入不代表通过服务器核验，核验失败时可纠正后重试，不需要重置账号。
-- 个人账号页不展示固定圆点作为密码长度；首次待改密状态仍明确标注。环境管理列表和详情用用户名胶囊展示所有者，颜色按账号 ID 稳定生成，悬浮可查看 ID；用户目录暂不可用或无法解析时显示“未知用户”，不会改变资源归属。Paseo 连接弹窗的显示和复制按钮使用一致的尺寸与颜色。
 - 迁移 28 保存待改密状态，已有账号保持原密码状态；离线初始化和恢复管理员不引入临时密码步骤。升级仍按停 CP、备份 DB、迁移和重启流程执行。
 
 **忘记管理员密码**
@@ -80,7 +77,7 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/healthz"
 **先停写、停 CP 并备份 DB；迁移窗口内旧共享密码的 worker 保持零副本。完成映射、密码切换及原生验收前，不向普通用户开放。** 本流程不自动认领旧资源，不读取当前 profile 冒充历史接受内容，也不复制管理员凭据给其他 owner。
 
 1. 使用本次二进制执行 `control-plane resources-inventory --db "$CONTROL_PLANE_DB"`。输出仅含资源 ID、owner、worker 状态/绑定和 ConfigMap 名，不含 Secret 值。按稳定账号 ID 明确映射 `containers`、`catalog_profiles`、`omp_configs`、`github_configs`、`lark_configs`、`skills`、`skill_templates`、`instructions`、`mcp_sources`、`plugin_sources`；名称、原操作者或当前引用不能代替人工归属确认。每个用户只允许一份 gh 配置；冲突须先明确处置，不能覆盖合并身份。
-2. 逐 worker 核对原 ConfigMap 的 `config.toml` 与 `model-catalog.json`，包括无 profile 的历史基线；与实际已接受内容不符或证据缺失时停止该迁移，不从当前库/defaults 生成。迁移按 ConfigMap 的 1 MiB 容量边界校验原生模型目录并保留完整 Secret 检查，不套用 profile 输入的 64 KiB 限制，也不压缩或改写原始字节。准备非密钥 JSON 映射文件（以下是结构，ID/内容均须替换为核验值）：
+2. 逐 worker 核对原 ConfigMap 的 `config.toml` 与 `model-catalog.json`，包括无 profile 的历史基线；与实际已接受内容不符或证据缺失时停止该迁移，不从当前库/defaults 生成。准备非密钥 JSON 映射文件（以下是结构，ID/内容均须替换为核验值）：
 
    ```json
    {
@@ -249,7 +246,6 @@ OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通�
 4. worker 创建时准备固定 `<worker-id>-lark` Secret，整目录只读挂载 `/etc/platform-lark`，`0400`、非 subPath。共享密钥轮换按当前选择重新交付，仅更新仍引用该配置的 worker；响应按 worker 报告失败或未确认。解绑清空交付，不删除 Secret 充当清空证明。受管 CLI 解析一个投影代际并打开密钥 FD，原生配置只引用 `/proc/self/fd/3`，应用密钥不落 PVC。
 5. 注入弹窗从 `GET /v1/containers/{id}/lark` 回读 `selection`、投影交付和原生采用；环境摘要复用同一状态接口。Secret API 写成功不代表 kubelet 已投射；原生 auth status 匹配也不证明业务权限、新密钥授权或 token 刷新。投射未到位可稍后回读，或对同一选择重试注入；既有恢复/对拍路径按最后接受选择重新交付，失败不偷偷回 A。解绑以目标入口读回空选择生效，仅保证之后的新受管调用；在途命令和提供方撤权另行处理。仍有 worker 引用时拒绝删除共享配置；purge 清理 worker 副本，不删除共享凭据。
 6. 旧实例不自动迁移，也不建设升级页面。资源记录的 `larkDeliveryVersion: "1"` 区分固定交付布局与相同 CLI 版本的旧布局；维护者应在获准维护窗口验证新完整镜像组合并显式整组更新，不能只补版本字段冒充实际布局。新 CP 对旧 Lark 布局的对拍明确要求维护，不隐式滚动健康 Pod；部署前需安排旧实例处理。
-   维护顺序：先 release 并确认零副本，再受理完整组合更新；核对 CP 准备的 `<worker-id>-lark` 属于该 worker、`selection.json` 与原应用身份一致后，将旧 Deployment 的 `lark-app` 卷显式切到这个实例 Secret 的整目录投影（不保留仅 `app-secret` 的 items）。不要改 PVC 或 Paseo 身份。若保留的原生配置仍以 `source: file` 引用 `/etc/platform-lark/app-secret`，仅将该文件引用迁到 `/proc/self/fd/3`，保留应用元数据和用户授权数据；身份或其他配置不符应停止，不覆盖整个原生配置。随后 wake，分别核对交付、原生采用与所需身份状态；应用采用成功不代表用户已登录。
 
 **身份、授权与退出**
 
