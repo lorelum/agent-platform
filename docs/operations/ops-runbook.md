@@ -10,6 +10,8 @@ Pi 的 musl 负向冒烟默认从 `mirror.gcr.io` 拉取固定 digest；镜像�
 
 CI 的 verify 阶段先判定变更输入：纯前端或 Pi 更新不安装 Go，也不执行无关 Go build/vet/race、Go 边界检查与 TS runtime 测试；Go 或未知输入继续执行 Go 与 TS runtime 检查。Web 安装、类型生成、三项漂移检查、测试和构建，与 Go/TS 检查在同一 runner 的两条路径并行执行，任一路径失败均使步骤失败；Go race 必须等待 TS runtime 的 `npm test` 构建 dist 后执行。并行会增加同时内存占用。tag/手动入口保留原有 Web 执行边界，没有路径过滤结果时不跳过 Go 检查。镜像 job 仍按实际冒烟需求安装 Go。PR 不上传 `.dockerbuild` 构建记录，保留构建日志、摘要及缓存；main 发布仍保留构建记录。不增加 Actions npm 缓存，自托管 runner 继续复用本地下载缓存。
 
+Go race 使用 `GOMAXPROCS=2 go test -race -p 2 ./...`：最多两个包并行执行，每个测试进程的 Go 代码并行度限制为 2。自托管 WSL slot 虽可见 22 个 CPU，父级 cgroup 实际限制为 4 核 / 6 GiB，不能按可见核数同时铺开多个 race 进程。出现跨包集中超时时，先核对 runner 的实际资源额度；不通过重试、跳过 race 或放宽业务测试断言掩盖争抢。
+
 main 可按 digest 复用直接前驱的不变镜像，但每次发布仍对实际发布的常驻组合执行完整冒烟；成功 CI 记录不能证明可变标签当前指向的 digest 已验收。tag 发布仍完整验收。
 
 漏洞跟踪保留 Dependabot，不再运行额外的源码或镜像漏洞扫描工作流。

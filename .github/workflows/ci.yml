@@ -229,7 +229,9 @@ jobs:
               exit "$prep_status"
             fi
             echo '>> Go race: all preparation checks passed'
-            time go test -race ./...
+            # runner 可见 22 核，但自托管 slot 只有 4 核 / 6 GiB。
+            # 限制包并发及每个测试进程的并行度，避免 race 测试相互挤占调度预算。
+            time GOMAXPROCS=2 go test -race -p 2 ./...
           )
 
           pids=()
