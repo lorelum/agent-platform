@@ -11,25 +11,22 @@ import type { PublicVersionSummary } from '../src/features/assembly/public-resou
 
 vi.mock('../src/shared/ui', async (original) => ({
   ...await original<typeof UI>(),
-  Dialog: ({ title, children }: { title: string; children: ReactNode }) => <section role="dialog" aria-label={title}>{children}</section>,
+  Dialog: ({ title, children, onDismiss }: { title: string; children: ReactNode; onDismiss: () => void }) => <section role="dialog" aria-label={title}><button onClick={onDismiss}>关闭</button>{children}</section>,
 }));
 
-async function mountLibrary(withHistory = false) {
+async function mountLibrary() {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const current: PublicVersionSummary = {
-    id: 'public-v1', resourceId: 'resource', kind: 'instruction', name: 'Shared fixture',
-    authorId: 'author', author: 'Author', version: 1, sourceId: 'private-source',
-    sourceRevision: 1, publishedAt: '2026-11-17T00:00:00Z', withdrawn: false,
+    id: 'public-v2', resourceId: 'resource', kind: 'instruction', name: 'Shared fixture',
+    authorId: 'author', author: 'Author', version: 2, sourceId: 'private-source',
+    sourceRevision: 4, publishedAt: '2026-11-17T00:00:00Z', withdrawn: false, current: true, agent: 'codex',
   };
-  const candidate: PublicVersionSummary = { ...current, id: 'public-v2', version: 2, sourceRevision: 2 };
   const requests: Array<{ path: string; method: string }> = [];
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     requests.push({ path, method: init?.method ?? 'GET' });
-    if (path === '/v1/public-resources?kind=instruction') return Response.json({ items: withHistory ? [candidate, current] : [current] });
+    if (path === '/v1/public-resources?kind=instruction') return Response.json({ items: [current] });
     if (path === '/v1/instructions') return Response.json({ items: [] });
-    if (path === '/v1/public-resources/public-v1/updates') return Response.json({ items: [candidate] });
-    const version = path === '/v1/public-resources/public-v1' ? current : path === '/v1/public-resources/public-v2' ? candidate : null;
-    if (version) return Response.json({ ...version, instruction: { id: version.id, name: version.name, agent: 'codex', revision: version.version, content: version.version === 1 ? 'Original instructions' : 'Changed candidate instructions' } });
+    if (path === '/v1/public-resources/public-v2') return Response.json({ ...current, instruction: { id: current.id, name: current.name, agent: 'codex', revision: current.sourceRevision, content: 'Current publication content' } });
     throw new Error(`Unexpected request: ${path}`);
   }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
@@ -57,27 +54,21 @@ async function mountLibrary(withHistory = false) {
   };
 }
 
-it('loads exact candidate content from metadata-only updates without writing', async () => {
+it('reads the current publication content without writing', async () => {
   const view = await mountLibrary();
   try {
     await view.click('Shared fixture');
-    await view.click('检查新版本');
-    expect(view.host.textContent).toContain('Original instructions');
-    const comparison = view.host.querySelector('details');
-    if (!comparison) throw new Error('Missing candidate comparison');
-    await act(async () => { comparison.open = true; comparison.dispatchEvent(new Event('toggle')); await delay(10); });
-    expect(view.host.textContent).toContain('Changed candidate instructions');
+    expect(view.host.querySelector('[role="dialog"]')?.textContent).toContain('Current publication content');
     expect(view.requests.every((request) => request.method === 'GET')).toBe(true);
   } finally { await view.close(); }
 });
 
 it('retains management authority while opening, closing, and switching resource views', async () => {
-  const view = await mountLibrary(true);
+  const view = await mountLibrary();
   try {
-    expect(view.host.querySelectorAll('tbody tr').length).toBe(1);
+    expect([...view.host.querySelectorAll('button')].some((button) => button.textContent?.trim() === '下架')).toBe(true);
     await view.click('Shared fixture');
     expect(new URLSearchParams(view.router.state.location.search).get('scope')).toBe('management');
-    expect([...view.host.querySelectorAll('button')].some((button) => button.textContent?.trim() === '下架')).toBe(true);
     await view.click('关闭');
     expect(new URLSearchParams(view.router.state.location.search).get('scope')).toBe('management');
     expect(new URLSearchParams(view.router.state.location.search).has('version')).toBe(false);

@@ -11,7 +11,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Authenticated instance library. Releases remain readable after withdrawal; no private owner guard is relaxed. */
+        /** @description Authenticated instance library. One current available publication per resource; a new publication replaces the previous library entry without changing accepted worker snapshots. */
         get: operations["listPublicResources"];
         put?: never;
         post: operations["publishPublicResource"];
@@ -45,14 +45,13 @@ export interface paths {
             header?: never;
             path: {
                 versionID: string;
-                action: "updates" | "copy" | "withdraw";
+                action: "copy" | "withdraw";
             };
             cookie?: never;
         };
-        /** @description updates only. Read-only exact candidate releases; never changes a worker. */
-        get: operations["checkPublicResourceUpdates"];
+        get?: never;
         put?: never;
-        /** @description copy creates an independently owned private resource; provenance never gates later private edits/application/deletion. withdraw is author or explicit admin maintenance and never cancels accepted work. Public versions are applied after worker creation. */
+        /** @description copy creates an independently owned private resource; provenance never gates later private edits/application/deletion. withdraw removes the current publication from the library without cancelling accepted work or falling back to an older publication. */
         post: operations["maintainPublicResource"];
         delete?: never;
         options?: never;
@@ -1859,6 +1858,8 @@ export interface components {
             sourceRevision: number;
             publishedAt: string;
             withdrawn: boolean;
+            /** @description Whether this is the current publication; replaced snapshots remain readable but cannot be copied or newly accepted. */
+            current: boolean;
             /**
              * @description Target agent for published Plugin or instruction metadata.
              * @enum {string}
@@ -1926,6 +1927,8 @@ export interface components {
         };
         PublicUse: {
             versionId: string;
+            name: string;
+            version: number;
             kind: string;
             target: string;
             result?: components["schemas"]["PublicApplyResult"];
@@ -3192,7 +3195,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Released version metadata, including withdrawn versions for provenance. */
+            /** @description Current available publication metadata only; withdrawn or replaced publications are not selectable. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -3217,7 +3220,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Independent immutable release, with a public number unrelated to the private revision. */
+            /** @description Current publication with an incremented public revision; replaces the previous library entry without rewriting accepted content. */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -3240,7 +3243,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Exact published content. MCP env/header values are empty required consumer slots; no author Secret reference or digest. */
+            /** @description Exact content, also retained for accepted-worker provenance after replacement or withdrawal. Only current non-withdrawn publications allow new copies or acceptance. MCP env/header values are empty consumer slots; no author Secret reference or digest. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -3252,37 +3255,13 @@ export interface operations {
             default: components["responses"]["Internal"];
         };
     };
-    checkPublicResourceUpdates: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                versionID: string;
-                action: "updates" | "copy" | "withdraw";
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Newer available versions in this lineage. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PublicVersionList"];
-                };
-            };
-            default: components["responses"]["Internal"];
-        };
-    };
     maintainPublicResource: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 versionID: string;
-                action: "updates" | "copy" | "withdraw";
+                action: "copy" | "withdraw";
             };
             cookie?: never;
         };
@@ -3292,21 +3271,10 @@ export interface operations {
                     /** @description Private copy name. */
                     name?: string;
                     binding?: components["schemas"]["MCPBinding"];
-                    /** @description Withdraw entire lineage rather than just this version. */
-                    all?: boolean;
                 };
             };
         };
         responses: {
-            /** @description Initial content preview with exact confirmation. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PublicApplyPreview"];
-                };
-            };
             /** @description Independent private copy. */
             201: {
                 headers: {

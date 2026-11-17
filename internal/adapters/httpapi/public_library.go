@@ -15,7 +15,7 @@ func (s *Server) SetPublicLibrary(library controlplane.PublicLibrary) { s.public
 func (s *Server) publicResourceRoutes() {
 	s.mux.Handle("/v1/public-resources", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handlePublicLibrary, "POST": s.handlePublishPublic})))
 	s.mux.Handle("/v1/public-resources/{versionID}", s.requireBusiness(methodHandler("GET", s.handlePublicVersion)))
-	s.mux.Handle("/v1/public-resources/{versionID}/{action}", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handlePublicAction, "POST": s.handlePublicAction})))
+	s.mux.Handle("/v1/public-resources/{versionID}/{action}", s.requireBusiness(methodHandler("POST", s.handlePublicAction)))
 	s.mux.Handle("/v1/containers/{containerID}/public-resources", s.requireBusiness(methodHandler("GET", s.handleAcceptedPublic)))
 	s.mux.Handle("/v1/containers/{containerID}/public-resources/{versionID}/{action}", s.requireBusiness(methodHandler("POST", s.handleApplyPublic)))
 }
@@ -30,7 +30,7 @@ func (s *Server) handlePublicLibrary(w http.ResponseWriter, r *http.Request) {
 	if !s.publicReady(w) {
 		return
 	}
-	items, err := s.publicLibrary.ListPublicVersions(r.Context(), r.URL.Query().Get("kind"), "", 0)
+	items, err := s.publicLibrary.ListPublicVersions(r.Context(), r.URL.Query().Get("kind"))
 	if err != nil {
 		writeMappedAPIError(w, err)
 		return
@@ -83,35 +83,20 @@ func (s *Server) handlePublicAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := r.PathValue("action")
-	if action == "updates" && r.Method == http.MethodGet {
-		items, err := s.publicLibrary.ListPublicVersions(r.Context(), v.Kind, v.ResourceID, v.Version)
-		if err != nil {
-			writeMappedAPIError(w, err)
-			return
-		}
-		writeJSON(w, 200, map[string]any{"items": items})
-		return
-	}
-	if r.Method != http.MethodPost {
-		writeAPIError(w, 405, "METHOD_NOT_ALLOWED", "POST required")
-		return
-	}
 	switch action {
 	case "withdraw":
-		var req struct {
-			All bool `json:"all"`
-		}
+		var req struct{}
 		if decodeLimitedJSON(w, r, &req, 4096) != nil {
 			return
 		}
 		if currentAccount(r).Admin && (r.Header.Get("X-AP-Context") == "management" || r.Header.Get("Authorization") != "") {
 			r = r.WithContext(accounts.WithAccess(r.Context(), accounts.Access{ActorID: currentAccount(r).ID, OwnerID: v.AuthorID}))
 		}
-		if err := s.publicLibrary.WithdrawPublicVersion(r.Context(), v.ID, req.All); err != nil {
+		if err := s.publicLibrary.WithdrawPublicVersion(r.Context(), v.ID); err != nil {
 			writeMappedAPIError(w, err)
 			return
 		}
-		s.recordAudit(r.Context(), "public.withdraw", "public:"+v.ID, map[string]any{"all": req.All})
+		s.recordAudit(r.Context(), "public.withdraw", "public:"+v.ID, nil)
 		w.WriteHeader(204)
 	case "copy":
 		var req struct {
@@ -123,7 +108,7 @@ func (s *Server) handlePublicAction(w http.ResponseWriter, r *http.Request) {
 		}
 		// "Copy to my resources" belongs to the actor, including explicit management reads.
 		r = r.WithContext(accounts.WithAccess(r.Context(), accounts.Access{ActorID: currentAccount(r).ID, OwnerID: currentAccount(r).ID}))
-		if v.Withdrawn {
+		if v.Withdrawn || !v.Current {
 			writeMappedAPIError(w, apperr.ErrConflict)
 			return
 		}
@@ -188,7 +173,7 @@ func (s *Server) handleApplyPublic(w http.ResponseWriter, r *http.Request) {
 		writeMappedAPIError(w, err)
 		return
 	}
-	if v.Withdrawn {
+	if v.Withdrawn || !v.Current {
 		writeMappedAPIError(w, apperr.ErrConflict)
 		return
 	}

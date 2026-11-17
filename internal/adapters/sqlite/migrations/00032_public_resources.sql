@@ -5,7 +5,6 @@ CREATE TABLE public_resources (
  author_id TEXT NOT NULL REFERENCES accounts(id),
  source_id TEXT NOT NULL,
  plugin TEXT NOT NULL DEFAULT '',
- withdrawn INTEGER NOT NULL DEFAULT 0,
  maintained_by TEXT NOT NULL REFERENCES accounts(id),
  UNIQUE(kind,author_id,source_id,plugin)
 );

@@ -77,6 +77,13 @@ func TestPublicReleasePinsCompleteContentAndIndependentCopies(t *testing.T) {
 	if _, err := s.PublishResource(b, controlplane.PublishResource{Kind: "instruction", SourceID: authorInstruction.ID, Revision: 5}); !errors.Is(err, accounts.ErrForbidden) {
 		t.Fatalf("consumer published author source: %v", err)
 	}
+	copies := map[string]string{}
+	for kind, v := range releases {
+		copies[kind], err = s.CopyPublicVersion(b, v.ID, "My copy")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	authorInstruction.Content = "new private text"
 	authorInstruction, err = s.SaveInstruction(a, authorInstruction)
 	if err != nil {
@@ -89,6 +96,9 @@ func TestPublicReleasePinsCompleteContentAndIndependentCopies(t *testing.T) {
 	if v2.Version != 2 || v2.ResourceID != releases["instruction"].ResourceID {
 		t.Fatal("release lineage changed")
 	}
+	if _, err := s.CopyPublicVersion(b, releases["instruction"].ID, "Stale copy"); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("replaced publication remained available for adoption: %v", err)
+	}
 	other := instructions.Instruction{ID: "other-instruction", Name: "Unrelated", Agent: "codex", Content: "unrelated"}
 	for range 2 {
 		other, err = s.SaveInstruction(a, other)
@@ -99,16 +109,21 @@ func TestPublicReleasePinsCompleteContentAndIndependentCopies(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	updates, err := s.ListPublicVersions(b, "instruction", v2.ResourceID, 1)
-	if err != nil || len(updates) != 1 || updates[0].ID != v2.ID || updates[0].Name != v2.Name || updates[0].Agent != "codex" || updates[0].Instruction != nil {
-		t.Fatalf("updates must be metadata for newer versions of this resource only: %+v %v", updates, err)
+	listed, err := s.ListPublicVersions(b, "instruction")
+	if err != nil || len(listed) != 2 {
+		t.Fatalf("library must contain only the current publication of each resource: %+v %v", listed, err)
 	}
-	if err := s.WithdrawPublicVersion(a, v2.ID, false); err != nil {
+	for _, v := range listed {
+		if v.ID == releases["instruction"].ID || v.Version != 2 || !v.Current || v.Agent != "codex" || v.Instruction != nil {
+			t.Fatalf("library exposed replaced content or lost current metadata: %+v", v)
+		}
+	}
+	if err := s.WithdrawPublicVersion(a, v2.ID); err != nil {
 		t.Fatal(err)
 	}
-	updates, err = s.ListPublicVersions(b, "instruction", v2.ResourceID, 1)
-	if err != nil || len(updates) != 0 {
-		t.Fatalf("withdrawn update offered: %+v %v", updates, err)
+	listed, err = s.ListPublicVersions(b, "instruction")
+	if err != nil || len(listed) != 1 || listed[0].ResourceID == v2.ResourceID {
+		t.Fatalf("withdrawing the current publication resurrected an old one: %+v %v", listed, err)
 	}
 	second, err := library.AddSource(a, "omp", "npm:@ap402/fixture@2.0.0")
 	if err != nil {
@@ -121,17 +136,16 @@ func TestPublicReleasePinsCompleteContentAndIndependentCopies(t *testing.T) {
 	if err != nil || !strings.Contains(string(oldPlugin.Plugins[0].Source), "1.0.0") {
 		t.Fatalf("public npm target followed private edit: %+v %v", oldPlugin, err)
 	}
-	if err := s.WithdrawPublicVersion(b, releases["instruction"].ID, false); !errors.Is(err, accounts.ErrForbidden) {
+	if err := s.WithdrawPublicVersion(b, releases["instruction"].ID); !errors.Is(err, accounts.ErrForbidden) {
 		t.Fatalf("consumer withdrew author version: %v", err)
 	}
 	for kind, v := range releases {
 		t.Run(kind, func(t *testing.T) {
-			copyID, err := s.CopyPublicVersion(b, v.ID, "My copy")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := s.WithdrawPublicVersion(a, v.ID, false); err != nil {
-				t.Fatal(err)
+			copyID := copies[kind]
+			if kind != "instruction" {
+				if err := s.WithdrawPublicVersion(a, v.ID); err != nil {
+					t.Fatal(err)
+				}
 			}
 			switch kind {
 			case "skill":
@@ -214,7 +228,7 @@ func TestPublicMCPKeysOnlyAndRetainedAcceptance(t *testing.T) {
 	if v.MCP.Headers["Authorization"] != "" || v.MCP.SecretDigest != "" || strings.Contains(string(published), authorDigest) || strings.Contains(string(published), mcp.Mask) {
 		t.Fatal("published author credential metadata or a usable mask")
 	}
-	listed, err := s.ListPublicVersions(b, "mcp", "", 0)
+	listed, err := s.ListPublicVersions(b, "mcp")
 	if err != nil || len(listed) != 1 || listed[0].Transport != "http" || listed[0].Enabled == nil || !*listed[0].Enabled || listed[0].MCP != nil {
 		t.Fatalf("MCP list lost connection metadata or exposed the full definition: %+v %v", listed, err)
 	}
@@ -240,7 +254,19 @@ func TestPublicMCPKeysOnlyAndRetainedAcceptance(t *testing.T) {
 	if err = s.AcceptMCP(b, "consumer-worker", accepted, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.WithdrawPublicVersion(a, v.ID, false); err != nil {
+	source.URL = "https://example.invalid/replacement"
+	source, err = s.SaveMCPSource(a, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := s.PublishResource(a, controlplane.PublishResource{Kind: "mcp", SourceID: source.ID, Revision: source.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetMCPSource(b, v.ID); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("replaced MCP remained available for new selection: %v", err)
+	}
+	if err = s.WithdrawPublicVersion(a, replacement.ID); err != nil {
 		t.Fatal(err)
 	}
 	current, err := s.GetMCPState(b, "consumer-worker")
@@ -252,8 +278,8 @@ func TestPublicMCPKeysOnlyAndRetainedAcceptance(t *testing.T) {
 		t.Fatal("withdrawal blocked unchanged accepted definition", err)
 	}
 	current, err = s.GetMCPState(b, "consumer-worker")
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || current.Snapshot.Agents["codex"][0].URL != bound.URL || current.Snapshot.Agents["codex"][0].ID != v.ID {
+		t.Fatalf("publication replacement changed accepted worker content: %+v %v", current, err)
 	}
 	current.Snapshot.Agents["omp"] = current.Snapshot.Agents["codex"]
 	if err = s.AcceptMCP(b, "consumer-worker", current, 0); !errors.Is(err, apperr.ErrConflict) {
@@ -264,7 +290,7 @@ func TestPublicMCPKeysOnlyAndRetainedAcceptance(t *testing.T) {
 		t.Fatal("rejected adoption changed worker")
 	}
 	uses, err := s.AcceptedPublicResources(b, "consumer-worker")
-	if err != nil || len(uses) != 1 || uses[0].VersionID != v.ID {
+	if err != nil || len(uses) != 1 || uses[0].VersionID != v.ID || uses[0].Name != v.Name || uses[0].Version != v.Version {
 		t.Fatalf("accepted public provenance missing: %+v %v", uses, err)
 	}
 }
@@ -294,7 +320,7 @@ func TestPublicWithdrawalRevalidatesAtSkillAcceptance(t *testing.T) {
 	if err = s.AcceptContainerSkills(b, "before", 0, 0, snapshot, state); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.WithdrawPublicVersion(a, v.ID, false); err != nil {
+	if err = s.WithdrawPublicVersion(a, v.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.AcceptContainerSkills(b, "after", 0, 0, snapshot, state); !errors.Is(err, apperr.ErrConflict) {

@@ -16,14 +16,15 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane"
 )
 
-const publicColumns = `v.id,r.id,r.kind,r.author_id,a.username,v.version,r.source_id,v.source_revision,v.published_at,(r.withdrawn OR v.withdrawn)`
+const publicColumns = `v.id,r.id,r.kind,r.author_id,a.username,v.version,r.source_id,v.source_revision,v.published_at,v.withdrawn`
+const publicCurrent = `v.version=(SELECT MAX(latest.version) FROM public_versions latest WHERE latest.resource_id=v.resource_id)`
 const publicFrom = ` FROM public_versions v JOIN public_resources r ON r.id=v.resource_id JOIN accounts a ON a.id=r.author_id`
-const publicSelect = `SELECT ` + publicColumns + `,v.document` + publicFrom
+const publicSelect = `SELECT ` + publicColumns + `,` + publicCurrent + `,v.document` + publicFrom
 
 func scanPublic(row rowScanner) (controlplane.PublicVersion, error) {
 	var v controlplane.PublicVersion
 	var raw string
-	if err := row.Scan(&v.ID, &v.ResourceID, &v.Kind, &v.AuthorID, &v.Author, &v.Version, &v.SourceID, &v.SourceRevision, &v.PublishedAt, &v.Withdrawn, &raw); err != nil {
+	if err := row.Scan(&v.ID, &v.ResourceID, &v.Kind, &v.AuthorID, &v.Author, &v.Version, &v.SourceID, &v.SourceRevision, &v.PublishedAt, &v.Withdrawn, &v.Current, &raw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return v, apperr.ErrNotFound
 		}
@@ -44,28 +45,26 @@ func publicVersion(ctx context.Context, q queryer, id, kind string, available bo
 	if kind != "" && v.Kind != kind {
 		return v, apperr.ErrInvalid
 	}
-	if available && v.Withdrawn {
-		return v, fmt.Errorf("public version withdrawn: %w", apperr.ErrConflict)
+	if available && (v.Withdrawn || !v.Current) {
+		return v, fmt.Errorf("public resource no longer available: %w", apperr.ErrConflict)
 	}
 	return v, nil
 }
 func (s *Store) GetPublicVersion(ctx context.Context, id string) (controlplane.PublicVersion, error) {
 	return publicVersion(ctx, s.db, id, "", false)
 }
-func (s *Store) ListPublicVersions(ctx context.Context, kind, resourceID string, afterVersion int64) ([]controlplane.PublicVersion, error) {
+func (s *Store) ListPublicVersions(ctx context.Context, kind string) ([]controlplane.PublicVersion, error) {
 	query := `SELECT ` + publicColumns + `,json_extract(v.document,'$.name'),
 		COALESCE(json_extract(v.document,'$.instruction.agent'),json_extract(v.document,'$.plugin.agent'),''),
 		COALESCE(json_extract(v.document,'$.mcp.transport'),''),
 		json_extract(v.document,'$.mcp.enabled'),
-		COALESCE(json_extract(v.document,'$.skill.source.repository'),json_extract(v.document,'$.skill.source.path'),json_extract(v.document,'$.plugin.name'),''),
+		COALESCE(json_extract(v.document,'$.skill.source.repository'),json_extract(v.document,'$.skill.source.path'),json_extract(v.document,'$.skill.directory'),json_extract(v.document,'$.plugin.name'),''),
 		COALESCE(json_extract(v.document,'$.skill.source.kind'),json_extract(v.document,'$.plugin.kind'),''),
 		COALESCE(json_extract(v.document,'$.plugin.plugins[0].version'),'')` + publicFrom
 	args := []any{}
-	if resourceID != "" {
-		query += ` WHERE r.id=? AND v.version>? AND NOT (r.withdrawn OR v.withdrawn)`
-		args = append(args, resourceID, afterVersion)
-	} else if kind != "" {
-		query += ` WHERE r.kind=?`
+	query += ` WHERE ` + publicCurrent + ` AND NOT v.withdrawn`
+	if kind != "" {
+		query += ` AND r.kind=?`
 		args = append(args, kind)
 	}
 	query += ` ORDER BY v.published_at DESC,r.id,v.version DESC`
@@ -77,6 +76,7 @@ func (s *Store) ListPublicVersions(ctx context.Context, kind, resourceID string,
 	out := []controlplane.PublicVersion{}
 	for rows.Next() {
 		var v controlplane.PublicVersion
+		v.Current = true
 		var enabled sql.NullBool
 		if err := rows.Scan(&v.ID, &v.ResourceID, &v.Kind, &v.AuthorID, &v.Author, &v.Version, &v.SourceID, &v.SourceRevision, &v.PublishedAt, &v.Withdrawn, &v.Name, &v.Agent, &v.Transport, &enabled, &v.SourceLabel, &v.SourceKind, &v.PluginVersion); err != nil {
 			return nil, fmt.Errorf("read public version metadata: %w", err)
@@ -190,12 +190,8 @@ func (s *Store) PublishResource(ctx context.Context, in controlplane.PublishReso
 		if _, err = q.ExecContext(ctx, `INSERT INTO public_resources(id,kind,author_id,source_id,plugin,maintained_by) VALUES(?,?,?,?,?,?) ON CONFLICT(kind,author_id,source_id,plugin) DO NOTHING`, resource, in.Kind, accounts.OwnerID(ctx), in.SourceID, in.Plugin, accounts.ActorID(ctx)); err != nil {
 			return err
 		}
-		var withdrawn bool
-		if err = q.QueryRowContext(ctx, `SELECT id,withdrawn FROM public_resources WHERE kind=? AND author_id=? AND source_id=? AND plugin=?`, in.Kind, accounts.OwnerID(ctx), in.SourceID, in.Plugin).Scan(&out.ResourceID, &withdrawn); err != nil {
+		if err = q.QueryRowContext(ctx, `SELECT id FROM public_resources WHERE kind=? AND author_id=? AND source_id=? AND plugin=?`, in.Kind, accounts.OwnerID(ctx), in.SourceID, in.Plugin).Scan(&out.ResourceID); err != nil {
 			return err
-		}
-		if withdrawn {
-			return apperr.ErrConflict
 		}
 		if err = q.QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0)+1 FROM public_versions WHERE resource_id=?`, out.ResourceID).Scan(&out.Version); err != nil {
 			return err
@@ -212,7 +208,7 @@ func (s *Store) PublishResource(ctx context.Context, in controlplane.PublishReso
 	}
 	return s.GetPublicVersion(ctx, out.ID)
 }
-func (s *Store) WithdrawPublicVersion(ctx context.Context, id string, all bool) error {
+func (s *Store) WithdrawPublicVersion(ctx context.Context, id string) error {
 	return s.withImmediateTx(ctx, func(q queryer) error {
 		v, err := publicVersion(ctx, q, id, "", false)
 		if err != nil {
@@ -223,11 +219,10 @@ func (s *Store) WithdrawPublicVersion(ctx context.Context, id string, all bool) 
 		if !ok || access.OwnerID != v.AuthorID {
 			return accounts.ErrForbidden
 		}
-		if all {
-			_, err = q.ExecContext(ctx, `UPDATE public_resources SET withdrawn=1,maintained_by=? WHERE id=?`, access.ActorID, v.ResourceID)
-		} else {
-			_, err = q.ExecContext(ctx, `UPDATE public_versions SET withdrawn=1,maintained_by=? WHERE id=?`, access.ActorID, id)
+		if !v.Current {
+			return apperr.ErrConflict
 		}
+		_, err = q.ExecContext(ctx, `UPDATE public_versions SET withdrawn=1,maintained_by=? WHERE id=?`, access.ActorID, id)
 		return err
 	})
 }
@@ -336,10 +331,12 @@ func (s *Store) AcceptedPublicResources(ctx context.Context, worker string) ([]c
 	}
 	out := []controlplane.PublicUse{}
 	rows, err := s.db.QueryContext(ctx, `
+	SELECT accepted.*,json_extract(v.document,'$.name'),v.version FROM (
 	SELECT version_id,'plugin',agent||':'||plugin_id,result FROM container_public_plugins WHERE container_id=?
 	UNION ALL SELECT CAST(j.value AS TEXT),'skill',j.key,COALESCE(json_extract(s.state_json,'$.operation'),json_object('status',json_extract(s.state_json,'$.initial.status'))) FROM container_skills s,json_each(s.state_json,'$.publicVersions') j WHERE s.container_id=?
 	UNION ALL SELECT json_extract(state_json,'$.publicVersionId'),'instruction',agent,COALESCE(json_extract(state_json,'$.operation'),'{}') FROM container_instructions WHERE container_id=? AND json_extract(state_json,'$.publicVersionId') IS NOT NULL
-	UNION ALL SELECT json_extract(s.value,'$.id'),'mcp',a.key,json_extract(c.document,'$.operation') FROM container_mcp c,json_each(c.document,'$.snapshot.agents') a,json_each(a.value) s WHERE c.container_id=? AND json_extract(s.value,'$.id') LIKE 'public-%'`, worker, worker, worker, worker)
+	UNION ALL SELECT json_extract(s.value,'$.id'),'mcp',a.key,json_extract(c.document,'$.operation') FROM container_mcp c,json_each(c.document,'$.snapshot.agents') a,json_each(a.value) s WHERE c.container_id=? AND json_extract(s.value,'$.id') LIKE 'public-%'
+	) accepted JOIN public_versions v ON v.id=accepted.version_id`, worker, worker, worker, worker)
 	if err != nil {
 		return nil, fmt.Errorf("read accepted public selections: %w", err)
 	}
@@ -347,7 +344,7 @@ func (s *Store) AcceptedPublicResources(ctx context.Context, worker string) ([]c
 	for rows.Next() {
 		var v controlplane.PublicUse
 		var raw string
-		if err := rows.Scan(&v.VersionID, &v.Kind, &v.Target, &raw); err != nil {
+		if err := rows.Scan(&v.VersionID, &v.Kind, &v.Target, &raw, &v.Name, &v.Version); err != nil {
 			return nil, err
 		}
 		v.Result = json.RawMessage(raw)

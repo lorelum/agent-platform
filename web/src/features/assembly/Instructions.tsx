@@ -106,7 +106,6 @@ export default function Instructions() {
       ) : query.isError && !query.data ? null : visible.length === 0 ? (
         <EmptyState icon={items.length === 0 ? 'instructions' : 'search'}>
           <strong>{items.length === 0 ? '暂无用户指令' : '没有匹配的配置'}</strong>
-          {items.length === 0 ? <p>集中管理 Codex 和 OMP 的用户指令，按需应用到环境。</p> : null}
           {items.length === 0 ? (
             <button type="button" className="btn btn-primary" onClick={create}>
               <Icon name="plus" /> 新建配置
@@ -175,11 +174,6 @@ export default function Instructions() {
           </table>
         </div>
       )}
-      {visible.length > 0 ? (
-        <p className="list-summary">
-          本页 {visible.length} 个配置{needle ? ` · 共 ${items.length} 个` : ''}
-        </p>
-      ) : null}
       {injecting ? <InjectDialog instruction={injecting} onClose={() => setInjecting(null)} /> : null}
       {editing ? (
         <Dialog

@@ -56,7 +56,6 @@ export default function Plugins() {
     {loading ? <Loading /> : sourceError && !items.length ? null : !visible.length ? (
       <EmptyState icon={needle ? 'search' : 'package'}>
         <strong>{needle ? '没有匹配的 Plugin' : '暂无 Plugin'}</strong>
-        {!rows.length ? <p>集中管理 Codex 和 OMP 插件，按需应用到环境。</p> : null}
         {rows.length ? <button className="btn" onClick={() => { setKeyword(''); setParams((current) => { const next = new URLSearchParams(current); next.delete('agent'); return next; }); }}>清空筛选</button> : <button className="btn btn-primary" onClick={add}><Icon name="plus" />添加 Plugin</button>}
       </EmptyState>
     ) : <div className="table-scroll">
@@ -86,7 +85,6 @@ export default function Plugins() {
       <form className="stack" onSubmit={(event) => { event.preventDefault(); void mutate(() => addPluginSource(addingAgent, url.trim())); }}>
         <label className="form-field"><span>Agent</span><SelectMenu ariaLabel="Plugin 格式" value={addingAgent} disabled={busy} options={[{ value: 'codex', label: 'Codex' }, { value: 'omp', label: 'OMP' }]} onChange={(value) => { if (value === 'codex' || value === 'omp') setAddingAgent(value); }} /></label>
         <label className="form-field"><span>{addingAgent === 'omp' ? '公开来源：GitHub / npm spec / HTTPS JSON 市场' : '公开 GitHub 市场仓库'}</span><input required type="text" placeholder={addingAgent === 'omp' ? 'npm:package@1.0.0 或 https://example.com/marketplace.json' : 'https://github.com/owner/repository.git'} value={url} disabled={busy} onChange={(event) => setURL(event.target.value)} /></label>
-        {addingAgent === 'omp' ? <p className="muted">同一 npm 包重新登记 spec 会更新当前私人定义，但不会自动更新环境或既有公共版本。市场里的 npm 条目不受 OMP 支持；npm 使用独立安装。</p> : <p className="muted">npm 插件经原生市场条目安装；不支持 Codex 裸 npm 入口。</p>}
         <ErrorBanner error={error} />
         <div className="dialog-actions"><button type="button" className="btn" disabled={busy} onClick={() => setAdding(false)}>取消</button><button className="btn btn-primary" disabled={busy || !url.trim()}>{busy ? '保存中…' : '添加'}</button></div>
       </form>

@@ -77,7 +77,7 @@ func TestPublicHTTPAuthenticatedReleaseAndManagementCopyOwnership(t *testing.T) 
 	if rec := serveSession(s, "GET", "/v1/instructions/"+copy.ID, authorCookie, ""); rec.Code != http.StatusNotFound {
 		t.Fatal("copy belonged to original author")
 	}
-	if rec := accountRequestTest(s, "POST", "/v1/public-resources/"+v.ID+"/withdraw", authorCookie, map[string]bool{"all": false}); rec.Code != http.StatusNoContent {
+	if rec := accountRequestTest(s, "POST", "/v1/public-resources/"+v.ID+"/withdraw", authorCookie, struct{}{}); rec.Code != http.StatusNoContent {
 		t.Fatalf("withdraw: %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := accountRequestTest(s, "POST", "/v1/public-resources/"+v.ID+"/copy", adminCookie, map[string]string{"name": "Rejected"}); rec.Code != http.StatusConflict {

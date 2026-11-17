@@ -22,6 +22,7 @@ type PublicVersion struct {
 	SourceRevision int64                     `json:"sourceRevision"`
 	PublishedAt    string                    `json:"publishedAt"`
 	Withdrawn      bool                      `json:"withdrawn"`
+	Current        bool                      `json:"current"`
 	Agent          string                    `json:"agent,omitempty"`
 	Transport      string                    `json:"transport,omitempty"`
 	Enabled        *bool                     `json:"enabled,omitempty"`
@@ -44,6 +45,8 @@ type PublishResource struct {
 
 type PublicUse struct {
 	VersionID string          `json:"versionId"`
+	Name      string          `json:"name"`
+	Version   int64           `json:"version"`
 	Kind      string          `json:"kind"`
 	Target    string          `json:"target"`
 	Result    json.RawMessage `json:"result,omitempty"`
@@ -51,10 +54,10 @@ type PublicUse struct {
 
 // PublicLibrary coordinates the four existing owners; it does not execute effects.
 type PublicLibrary interface {
-	ListPublicVersions(ctx context.Context, kind, resourceID string, afterVersion int64) ([]PublicVersion, error)
+	ListPublicVersions(ctx context.Context, kind string) ([]PublicVersion, error)
 	GetPublicVersion(context.Context, string) (PublicVersion, error)
 	PublishResource(context.Context, PublishResource) (PublicVersion, error)
-	WithdrawPublicVersion(context.Context, string, bool) error
+	WithdrawPublicVersion(context.Context, string) error
 	CopyPublicVersion(context.Context, string, string) (string, error)
 	AcceptedPublicResources(context.Context, string) ([]PublicUse, error)
 }

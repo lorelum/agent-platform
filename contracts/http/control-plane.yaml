@@ -25,12 +25,12 @@ paths:
   /v1/public-resources:
     get:
       operationId: listPublicResources
-      description: Authenticated instance library. Releases remain readable after withdrawal; no private owner guard is relaxed.
+      description: Authenticated instance library. One current available publication per resource; a new publication replaces the previous library entry without changing accepted worker snapshots.
       parameters:
         - { in: query, name: kind, schema: { type: string, enum: [mcp, plugin, skill, instruction] } }
       responses:
         '200':
-          description: Released version metadata, including withdrawn versions for provenance.
+          description: Current available publication metadata only; withdrawn or replaced publications are not selectable.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PublicVersionList' }
@@ -44,7 +44,7 @@ paths:
             schema: { $ref: '#/components/schemas/PublicPublish' }
       responses:
         '201':
-          description: Independent immutable release, with a public number unrelated to the private revision.
+          description: Current publication with an incremented public revision; replaces the previous library entry without rewriting accepted content.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PublicVersion' }
@@ -56,7 +56,7 @@ paths:
       operationId: getPublicResourceVersion
       responses:
         '200':
-          description: Exact published content. MCP env/header values are empty required consumer slots; no author Secret reference or digest.
+          description: Exact content, also retained for accepted-worker provenance after replacement or withdrawal. Only current non-withdrawn publications allow new copies or acceptance. MCP env/header values are empty consumer slots; no author Secret reference or digest.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PublicVersion' }
@@ -64,20 +64,10 @@ paths:
   /v1/public-resources/{versionID}/{action}:
     parameters:
       - { in: path, name: versionID, required: true, schema: { type: string } }
-      - { in: path, name: action, required: true, schema: { type: string, enum: [updates, copy, withdraw] } }
-    get:
-      operationId: checkPublicResourceUpdates
-      description: updates only. Read-only exact candidate releases; never changes a worker.
-      responses:
-        '200':
-          description: Newer available versions in this lineage.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/PublicVersionList' }
-        default: { $ref: '#/components/responses/Internal' }
+      - { in: path, name: action, required: true, schema: { type: string, enum: [copy, withdraw] } }
     post:
       operationId: maintainPublicResource
-      description: copy creates an independently owned private resource; provenance never gates later private edits/application/deletion. withdraw is author or explicit admin maintenance and never cancels accepted work. Public versions are applied after worker creation.
+      description: copy creates an independently owned private resource; provenance never gates later private edits/application/deletion. withdraw removes the current publication from the library without cancelling accepted work or falling back to an older publication.
       requestBody:
         content:
           application/json:
@@ -86,13 +76,7 @@ paths:
               properties:
                 name: { type: string, description: Private copy name. }
                 binding: { $ref: '#/components/schemas/MCPBinding' }
-                all: { type: boolean, description: Withdraw entire lineage rather than just this version. }
       responses:
-        '200':
-          description: Initial content preview with exact confirmation.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/PublicApplyPreview' }
         '201':
           description: Independent private copy.
           content:
@@ -3505,7 +3489,7 @@ components:
         native: { $ref: '#/components/schemas/LarkState' }
     PublicVersionSummary:
       type: object
-      required: [id, resourceId, kind, name, authorId, author, version, sourceId, sourceRevision, publishedAt, withdrawn]
+      required: [id, resourceId, kind, name, authorId, author, version, sourceId, sourceRevision, publishedAt, withdrawn, current]
       properties:
         id: { type: string }
         resourceId: { type: string }
@@ -3518,6 +3502,7 @@ components:
         sourceRevision: { type: integer }
         publishedAt: { type: string }
         withdrawn: { type: boolean }
+        current: { type: boolean, description: Whether this is the current publication; replaced snapshots remain readable but cannot be copied or newly accepted. }
         agent: { type: string, enum: [codex, omp], description: Target agent for published Plugin or instruction metadata. }
         transport: { type: string, enum: [stdio, http], description: Published MCP transport; no command, arguments or credentials. }
         enabled: { type: boolean, description: Published MCP enabled setting, independent of release withdrawal. }
@@ -3577,9 +3562,11 @@ components:
         effect: { type: string }
     PublicUse:
       type: object
-      required: [versionId, kind, target]
+      required: [versionId, name, version, kind, target]
       properties:
         versionId: { type: string }
+        name: { type: string }
+        version: { type: integer }
         kind: { type: string }
         target: { type: string }
         result: { $ref: '#/components/schemas/PublicApplyResult' }

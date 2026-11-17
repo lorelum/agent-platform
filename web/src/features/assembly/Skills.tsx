@@ -56,7 +56,6 @@ export default function Skills() {
         </tr>)}
       </tbody></table></div> : <EmptyState icon={needle ? 'search' : 'skill'}>
         <strong>{needle ? '没有匹配的模板' : '暂无模板'}</strong>
-        {isEmpty && !needle ? <p>将 Skill 组合为模板，按需装配到环境。</p> : null}
         {needle ? <button className="btn" onClick={() => setKeyword('')}>清空搜索</button> : isEmpty ? (
           <button className="btn btn-primary" onClick={() => setEditing('new')}><Icon name="plus" />新建模板</button>
         ) : null}
@@ -67,11 +66,10 @@ export default function Skills() {
           <Link className="skill-name-button" to={`/skills/${encodeURIComponent(skill.id)}`}><SkillIcon name={skill.name} /><span className="resource-name">{skill.name}</span></Link>
           <div className="skill-actions skill-card-actions"><button className="btn btn-ghost btn-small config-danger" aria-label={`删除 ${skill.name}`} onClick={() => setDeleting({ kind: 'skills', id: skill.id, name: skill.name })}><Icon name="trash" size={15} />删除</button></div>
         </div>
-        <div className="skill-source"><span className="skill-source-icon" role="img" aria-label={skill.source.kind === 'github' ? 'GitHub' : '本地'}>{skill.source.kind === 'github' ? <GithubLogo size={17} /> : <FolderOpen size={17} />}</span>{skill.source.kind === 'github' && skill.source.repository ? <a className="skill-source-path" href={skill.source.repository.startsWith('https://github.com/') ? skill.source.repository : `https://github.com/${skill.source.repository}`} target="_blank" rel="noreferrer">{skill.source.repository.replace(/^https:\/\/github.com\//, '')}</a> : <span className="skill-source-path">{skill.source.path ?? '本地目录'}</span>}</div>
+        <div className="skill-source"><span className="skill-source-icon" role="img" aria-label={skill.source.kind === 'github' ? 'GitHub' : '本地'}>{skill.source.kind === 'github' ? <GithubLogo size={17} /> : <FolderOpen size={17} />}</span>{skill.source.kind === 'github' && skill.source.repository ? <a className="skill-source-path" href={skill.source.repository.startsWith('https://github.com/') ? skill.source.repository : `https://github.com/${skill.source.repository}`} target="_blank" rel="noreferrer">{skill.source.repository.replace(/^https:\/\/github.com\//, '')}</a> : <span className="skill-source-path">{skill.source.path ?? skill.directory}</span>}</div>
       </article>)}
     </div> : <EmptyState icon={needle ? 'search' : 'skill'}>
       <strong>{needle ? '没有匹配的 skill' : '暂无 skill'}</strong>
-      {isEmpty && !needle ? <p>导入可复用的 Skill，按需组合为模板。</p> : null}
       {needle ? <button className="btn" onClick={() => setKeyword('')}>清空搜索</button> : isEmpty ? (
         <button className="btn btn-primary" onClick={() => setImporting(true)}><Icon name="upload" />导入 skill</button>
       ) : null}
