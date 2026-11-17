@@ -7,6 +7,7 @@ import { addPluginSource, deletePluginEntry, listPluginSources } from './plugins
 import type { Agent, PluginEntry, PluginSource } from './plugins-api';
 import { PluginApplyDialog, PluginPanel } from './PluginPanel';
 import { ResourceWorkspace } from './ResourceLibrary'
+import { PluginDetailDialog } from './ResourceDialogs';
 import './config-pages.css';
 
 export default function Plugins() {
@@ -89,27 +90,11 @@ export default function Plugins() {
         <div className="dialog-actions"><button type="button" className="btn" disabled={busy} onClick={() => setAdding(false)}>取消</button><button className="btn btn-primary" disabled={busy || !url.trim()}>{busy ? '保存中…' : '添加'}</button></div>
       </form>
     </Dialog> : null}
-    {detail ? <Dialog title={detail.plugin.name} onDismiss={() => { if (!writing.current) setDetail(null); }} dismissDisabled={busy}>
-      <div className="stack">
-        <div className="row"><span className="badge">{detail.source.agent === 'codex' ? 'Codex' : 'OMP'}</span></div>
-        {detail.plugin.description ? <p className="muted">{detail.plugin.description}</p> : null}
-        <div className="field-grid">
-          <Field label="库快照版本">{detail.plugin.version || '—'}</Field>
-          <Field label="来源">{detail.source.name}</Field>
-          <Field label="更新时间">{new Date(detail.source.updatedAt).toLocaleString()}</Field>
-          {detail.plugin.id !== detail.plugin.name ? <div className="span-2"><Field label="Plugin ID"><span className="mono">{detail.plugin.id}</span></Field></div> : null}
-          <div className="span-2"><Field label="目录传输"><span className="mono">{detail.source.kind ?? 'git'} · {detail.source.url}</span></Field></div>
-          {detail.plugin.source ? <div className="span-2"><Field label="插件本体来源"><pre className="skill-file-text">{JSON.stringify(detail.plugin.source, null, 2)}</pre></Field></div> : null}
-          {detail.source.commit ? <div className="span-2"><Field label="发现时 Commit"><span className="mono">{detail.source.commit}</span></Field></div> : null}
-        </div>
-        <ErrorBanner error={error} />
-        <div className="dialog-actions">
-          <button className="btn btn-ghost" disabled={busy} onClick={() => void mutate(() => addPluginSource(detail.source.agent, detail.source.kind === 'npm' && typeof detail.plugin.source === 'object' && detail.plugin.source.version ? `${detail.source.url}@${detail.plugin.source.version}` : detail.source.url))}><Icon name="refresh" size={14} />刷新库快照</button>
-          <button className="btn" disabled={busy} onClick={() => setDetail(null)}>关闭</button>
-          <button className="btn btn-primary" disabled={busy} onClick={() => { setApplying(detail); setDetail(null); }}><Icon name="plus" size={14} />应用</button>
-        </div>
-      </div>
-    </Dialog> : null}
+    {detail ? <PluginDetailDialog source={detail.source} plugin={detail.plugin} onClose={() => { if (!writing.current) setDetail(null); }} busy={busy} error={error} actions={<>
+      <button className="btn btn-ghost" disabled={busy} onClick={() => void mutate(() => addPluginSource(detail.source.agent, detail.source.kind === 'npm' && typeof detail.plugin.source === 'object' && detail.plugin.source.version ? `${detail.source.url}@${detail.plugin.source.version}` : detail.source.url))}><Icon name="refresh" size={14} />刷新库快照</button>
+      <button className="btn" disabled={busy} onClick={() => setDetail(null)}>关闭</button>
+      <button className="btn btn-primary" disabled={busy} onClick={() => { setApplying(detail); setDetail(null); }}><Icon name="plus" size={14} />应用</button>
+    </>} /> : null}
     {deleting ? <Dialog title="删除 Plugin" onDismiss={() => { if (!writing.current) setDeleting(null); }} dismissDisabled={busy}>
       <div className="stack">
         <div className="field-grid"><Field label="名称">{deleting.plugin.name}</Field><Field label="范围">配置库 · {deleting.source.agent === 'codex' ? 'Codex' : 'OMP'}</Field></div>

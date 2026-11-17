@@ -7,6 +7,7 @@ import { listAllContainers } from '../environments/api';
 import { InstructionsPanel } from './InstructionsPanel';
 import { listInstructions } from './instructions-api';
 import { ResourceWorkspace } from './ResourceLibrary'
+import { InstructionDialog } from './ResourceDialogs';
 import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 import './config-pages.css';
 
@@ -175,64 +176,7 @@ export default function Instructions() {
         </div>
       )}
       {injecting ? <InjectDialog instruction={injecting} onClose={() => setInjecting(null)} /> : null}
-      {editing ? (
-        <Dialog
-          title={editing.id ? '编辑用户指令' : '新建用户指令'}
-          onDismiss={dismiss}
-          dismissDisabled={busy}
-          wide
-          className="instruction-editor"
-        >
-          {protection}
-          <form className="stack" onSubmit={save}>
-            <div className="form-row">
-              <label className="form-field">
-                <span>平台显示名</span>
-                <input
-                  required
-                  maxLength={256}
-                  value={editing.name}
-                  disabled={busy}
-                  onChange={(event) => setEditing({ ...editing, name: event.target.value })}
-                />
-              </label>
-              <div className="form-field">
-                <span>适用 Agent</span>
-                <SelectMenu
-                  ariaLabel="适用 Agent"
-                  popupClassName="choice-picker"
-                  value={editing.agent}
-                  disabled={busy}
-                  options={[{ value: 'codex', label: 'Codex' }, { value: 'omp', label: 'OMP' }]}
-                  onChange={(agent) => {
-                    if (agent === 'codex' || agent === 'omp') setEditing({ ...editing, agent });
-                  }}
-                />
-              </div>
-            </div>
-            <label className="form-field">
-              <span>AGENTS.md</span>
-              <textarea
-                aria-label="AGENTS.md"
-                className="mono"
-                rows={16}
-                value={editing.content}
-                disabled={busy}
-                onChange={(event) => setEditing({ ...editing, content: event.target.value })}
-              />
-            </label>
-            <ErrorBanner error={error} />
-            <div className="dialog-actions">
-              <button type="button" className="btn" disabled={busy} onClick={dismiss}>
-                取消
-              </button>
-              <button type="submit" className="btn btn-primary" disabled={busy || !editing.name.trim()}>
-                {busy ? '保存中…' : '保存'}
-              </button>
-            </div>
-          </form>
-        </Dialog>
-      ) : null}
+      {editing ? <InstructionDialog value={editing} onChange={setEditing} onSubmit={save} onClose={dismiss} busy={busy} error={error} protection={protection} /> : null}
       {deleting ? (
         <Dialog title="删除用户指令" onDismiss={() => setDeleting(null)} dismissDisabled={busy}>
           <div className="stack">

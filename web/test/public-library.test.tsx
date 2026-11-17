@@ -58,7 +58,7 @@ it('reads the current publication content without writing', async () => {
   const view = await mountLibrary();
   try {
     await view.click('Shared fixture');
-    expect(view.host.querySelector('[role="dialog"]')?.textContent).toContain('Current publication content');
+    expect(view.host.querySelector('textarea')?.value).toBe('Current publication content');
     expect(view.requests.every((request) => request.method === 'GET')).toBe(true);
   } finally { await view.close(); }
 });

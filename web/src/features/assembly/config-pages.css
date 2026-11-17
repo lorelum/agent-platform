@@ -326,16 +326,3 @@
 .resource-publication { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-top: 8px; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .resource-publication > span:first-child { overflow-wrap: anywhere; }
 .resource-publication > time { white-space: nowrap; }
-.dialog.resource-content-dialog { width: min(1120px, calc(100vw - 32px)); height: min(800px, calc(100dvh - 48px)); }
-.resource-content-dialog .dialog-header { flex-shrink: 0; padding-bottom: 18px; border-bottom: 1px solid var(--border); }
-.resource-content-dialog .dialog-body { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; padding: 16px; }
-.resource-content-dialog .skill-file-browser { min-height: 0; }
-.resource-content-dialog .resource-content-text { border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
-@media (max-width: 640px) {
-  .resource-content-dialog .dialog-header { padding: 16px; }
-  .resource-content-dialog .dialog-body { padding: 10px; }
-  .resource-content-dialog .skill-file-browser { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .resource-content-dialog .skill-file-sidebar { max-height: 140px; border-right: 0; border-bottom: 1px solid var(--input-border); }
-  .resource-content-dialog .skill-file-text { padding: 12px; font-size: 12px; }
-  .resource-content-dialog .skill-file-content > header { padding: 12px; }
-}

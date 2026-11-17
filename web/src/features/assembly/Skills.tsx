@@ -22,7 +22,7 @@ export default function Skills() {
   const skills = useQuery({ queryKey: ['skills'], queryFn: async () => readJson<Schemas['SkillList']>(await authedFetch('/v1/skills')) });
   const templates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates });
   const [params] = useSearchParams();
-  const tab = params.get('tab') === 'templates' ? 'templates' : 'content';
+  const tab = params.get('tab') === 'content' ? 'content' : 'templates';
   const [keyword, setKeyword] = useState('');
   const [importing, setImporting] = useState(false);
   const [editing, setEditing] = useState<Template | 'new' | null>(null);
@@ -63,7 +63,7 @@ export default function Skills() {
     ) : visibleSkills.length ? <div className="skill-library-grid">
       {visibleSkills.map((skill) => <article className="skill-library-card" key={skill.id}>
         <div className="skill-card-header">
-          <Link className="skill-name-button" to={`/skills/${encodeURIComponent(skill.id)}`}><SkillIcon name={skill.name} /><span className="resource-name">{skill.name}</span></Link>
+          <Link className="skill-name-button" to={`/skills/${encodeURIComponent(skill.id)}${params.get('scope') === 'management' ? '?scope=management' : ''}`}><SkillIcon name={skill.name} /><span className="resource-name">{skill.name}</span></Link>
           <div className="skill-actions skill-card-actions"><button className="btn btn-ghost btn-small config-danger" aria-label={`删除 ${skill.name}`} onClick={() => setDeleting({ kind: 'skills', id: skill.id, name: skill.name })}><Icon name="trash" size={15} />删除</button></div>
         </div>
         <div className="skill-source"><span className="skill-source-icon" role="img" aria-label={skill.source.kind === 'github' ? 'GitHub' : '本地'}>{skill.source.kind === 'github' ? <GithubLogo size={17} /> : <FolderOpen size={17} />}</span>{skill.source.kind === 'github' && skill.source.repository ? <a className="skill-source-path" href={skill.source.repository.startsWith('https://github.com/') ? skill.source.repository : `https://github.com/${skill.source.repository}`} target="_blank" rel="noreferrer">{skill.source.repository.replace(/^https:\/\/github.com\//, '')}</a> : <span className="skill-source-path">{skill.source.path ?? skill.directory}</span>}</div>

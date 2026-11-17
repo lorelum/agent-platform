@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, authedFetch, expectNoContent, readJson, type Schemas } from '../../api/client';
 import { getSession } from '../../shared/auth';
@@ -16,7 +16,7 @@ import {
 } from '../../shared/ui';
 import { listAllContainers } from '../environments/api';
 import { listNativePlugins } from './plugins-api';
-import { SkillFiles } from './SkillDetail';
+import { InstructionDialog, MCPSourceDialog, PluginDetailDialog } from './ResourceDialogs';
 import { FolderOpen, GithubLogo } from '@phosphor-icons/react';
 import { SkillIcon } from './SkillIcon';
 import type { IconName } from '../../shared/ui';
@@ -75,11 +75,6 @@ function bindingComplete(version: PublicVersion, binding: Binding) {
     )
   );
 }
-export function PublicContent({ version }: { version: PublicVersion }) {
-  if (version.skill) return <SkillFiles files={version.files ?? []} />;
-  const content = version.instruction?.content ?? JSON.stringify(version.mcp ?? version.plugin, null, 2);
-  return <pre className="skill-file-text resource-content-text"><code>{content}</code></pre>;
-}
 export function PublicResult({ result }: { result: Schemas['PublicApplyResult'] }) {
   return (
     <div className="stack" role="status">
@@ -111,7 +106,7 @@ type PublicAction = 'view' | 'copy' | 'apply' | 'withdraw';
 export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKind; actions: ReactNode; children: ReactNode }) {
   const [params, setParams] = useSearchParams();
   const shared = params.get('view') === 'shared';
-  const templates = kind === 'skill' && !shared && params.get('tab') === 'templates';
+  const templates = kind === 'skill' && !shared && params.get('tab') !== 'content';
   const [publishing, setPublishing] = useState(false);
   const client = useQueryClient();
   function change(view: 'mine' | 'shared' | 'templates') {
@@ -122,15 +117,16 @@ export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKin
       next.delete('tab');
       if (view === 'shared') next.set('view', 'shared'); else next.delete('view');
       if (view === 'templates') next.set('tab', 'templates');
+      if (view === 'mine' && kind === 'skill') next.set('tab', 'content');
       return next;
     });
   }
   return <div className="page">
     <div className="page-head"><h1>{publicLabels[kind]}</h1><div className="row"><button className="btn" onClick={() => setPublishing(true)}><Icon name="upload" size={15} />分享资源</button>{!shared ? actions : null}</div></div>
     <nav className="config-tabs" aria-label={`${publicLabels[kind]}资源视图`}>
+      {kind === 'skill' ? <button className={`config-tab${templates ? ' active' : ''}`} aria-current={templates ? 'page' : undefined} onClick={() => change('templates')}>组合模板</button> : null}
       <button className={`config-tab${!shared && !templates ? ' active' : ''}`} aria-current={!shared && !templates ? 'page' : undefined} onClick={() => change('mine')}>我的{publicLabels[kind]}</button>
       <button className={`config-tab${shared ? ' active' : ''}`} aria-current={shared ? 'page' : undefined} onClick={() => change('shared')}>团队共享</button>
-      {kind === 'skill' ? <button className={`config-tab${templates ? ' active' : ''}`} aria-current={templates ? 'page' : undefined} onClick={() => change('templates')}>组合模板</button> : null}
     </nav>
     {shared ? <SharedResources kind={kind} /> : <div className="resource-list">{children}</div>}
     {publishing ? <PublishDialog kind={kind} onClose={() => setPublishing(false)} onPublished={() => {
@@ -172,6 +168,7 @@ function SharedResources({ kind, worker, agents, onSelect }: { kind: PublicKind;
 }
 
 function SharedResourceEntry({ version, maintain, onAction }: { version: PublicVersionSummary; maintain: boolean; onAction: (version: PublicVersionSummary, action: PublicAction) => void }) {
+  const [params] = useSearchParams();
   const published = new Date(version.publishedAt);
   const metadata = <div className="resource-publication"><span>{version.author}</span><span>v{version.version}</span><time dateTime={version.publishedAt} title={published.toLocaleString()}>{published.toLocaleDateString()}</time></div>;
   const actions = <div className="row">
@@ -180,7 +177,7 @@ function SharedResourceEntry({ version, maintain, onAction }: { version: PublicV
     {maintain ? <button className="btn btn-ghost btn-small config-danger" onClick={() => onAction(version, 'withdraw')}>下架</button> : null}
   </div>;
   if (version.kind === 'skill') return <article className="skill-library-card">
-    <div className="skill-card-header"><button className="skill-name-button" onClick={() => onAction(version, 'view')}><SkillIcon name={version.name} /><span className="resource-name">{version.name}</span></button><div className="skill-actions skill-card-actions">{actions}</div></div>
+    <div className="skill-card-header"><Link className="skill-name-button" to={`/skills/${encodeURIComponent(version.id)}?view=shared${params.get('scope') === 'management' ? '&scope=management' : ''}`}><SkillIcon name={version.name} /><span className="resource-name">{version.name}</span></Link><div className="skill-actions skill-card-actions">{actions}</div></div>
     {version.sourceLabel ? <div className="skill-source"><span className="skill-source-icon" role="img" aria-label={version.sourceKind === 'github' ? 'GitHub' : '本地'}>{version.sourceKind === 'github' ? <GithubLogo size={17} /> : <FolderOpen size={17} />}</span>{version.sourceKind === 'github' ? <a className="skill-source-path" href={version.sourceLabel.startsWith('https://github.com/') ? version.sourceLabel : `https://github.com/${version.sourceLabel}`} target="_blank" rel="noreferrer">{version.sourceLabel.replace(/^https:\/\/github.com\//, '')}</a> : <span className="skill-source-path">{version.sourceLabel}</span>}</div> : null}
     {metadata}
   </article>;
@@ -312,15 +309,22 @@ function PublicVersionDialog({
   onClose: () => void;
 }) {
   const version = useQuery({ queryKey: ['public-version', id], queryFn: () => getPublicVersion(id) });
+  const [params] = useSearchParams();
   const client = useQueryClient();
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const v = version.data;
   const titles = { view: '', copy: '复制 · ', apply: '选用 · ', withdraw: '下架 · ' };
   const unavailable = v && mode !== 'view' && (v.withdrawn || !v.current);
-  return <Dialog title={`${titles[mode]}${v?.name ?? '资源'}`} onDismiss={onClose} dismissDisabled={busy} wide={mode === 'view' || mode === 'apply'} className={mode === 'view' ? 'resource-content-dialog' : ''}>
-    <ErrorBanner error={unavailable ? '资源已更新或下架' : error ?? version.error} />
-    {v && !unavailable ? mode === 'view' ? <PublicContent version={v} /> : mode === 'copy' ? <CopyPublic version={v} onBusy={setBusy} /> : mode === 'apply' ? <ApplyPublic version={v} worker={worker} agents={agents} onBusy={setBusy} /> : <div className="dialog-actions">
+  if (mode === 'view' && v) {
+    if (v.skill) return <Navigate to={`/skills/${encodeURIComponent(v.id)}?view=shared${params.get('scope') === 'management' ? '&scope=management' : ''}`} replace />;
+    if (v.instruction) return <InstructionDialog value={v.instruction} onClose={onClose} />;
+    if (v.mcp) return <MCPSourceDialog source={v.mcp} onClose={onClose} />;
+    if (v.plugin?.plugins[0]) return <PluginDetailDialog source={v.plugin} plugin={v.plugin.plugins[0]} onClose={onClose} />;
+  }
+  return <Dialog title={`${titles[mode]}${v?.name ?? '资源'}`} onDismiss={onClose} dismissDisabled={busy} wide={mode === 'apply'}>
+    <ErrorBanner error={unavailable ? '资源已更新或下架' : error ?? version.error ?? (v && mode === 'view' ? '资源详情不完整' : null)} />
+    {v && !unavailable && mode !== 'view' ? mode === 'copy' ? <CopyPublic version={v} onBusy={setBusy} /> : mode === 'apply' ? <ApplyPublic version={v} worker={worker} agents={agents} onBusy={setBusy} /> : <div className="dialog-actions">
       <button className="btn" disabled={busy} onClick={onClose}>取消</button>
       <button className="btn btn-danger" disabled={busy} onClick={async () => {
         setBusy(true);

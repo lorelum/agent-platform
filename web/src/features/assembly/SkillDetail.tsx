@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { FileText, FolderOpen } from '@phosphor-icons/react';
 import type { Schemas } from '../../api/client';
 import { authedFetch, readJson } from '../../api/client';
 import { ErrorBanner, Icon, Loading } from '../../shared/ui';
 import { SkillIcon } from './SkillIcon';
+import { getPublicVersion } from './public-resources-api';
 import './skills.css';
 
 type SkillFile = Schemas['SkillFile'];
@@ -16,10 +17,17 @@ export default function SkillDetail() {
 }
 
 function SkillContent({ id }: { id: string }) {
-  const detail = useQuery({ queryKey: ['skill', id], queryFn: async () => readJson<{ skill: Schemas['Skill']; files: SkillFile[] }>(await authedFetch(`/v1/skills/${encodeURIComponent(id)}`)) });
+  const [params] = useSearchParams();
+  const shared = id.startsWith('public-');
+  const detail = useQuery({ queryKey: ['skill', id], queryFn: async () => {
+    if (!shared) return readJson<{ skill: Schemas['Skill']; files: SkillFile[] }>(await authedFetch(`/v1/skills/${encodeURIComponent(id)}`));
+    const version = await getPublicVersion(id);
+    if (!version.skill || !version.files) throw new Error('Skill 内容不可用');
+    return { skill: version.skill, files: version.files };
+  } });
   const files = detail.data?.files ?? [];
   return <div className="page skill-detail-page">
-    <div className="page-head"><div className="skill-detail-heading">{detail.data ? <SkillIcon name={detail.data.skill.name} /> : null}<h1>{detail.data?.skill.name ?? 'Skill'}</h1></div><Link className="btn skill-back-button" to="/skills?tab=content"><Icon name="arrow-left" size={16} />返回</Link></div>
+    <div className="page-head"><div className="skill-detail-heading">{detail.data ? <SkillIcon name={detail.data.skill.name} /> : null}<h1>{detail.data?.skill.name ?? 'Skill'}</h1></div><Link className="btn skill-back-button" to={`/skills?${shared ? 'view=shared' : 'tab=content'}${params.get('scope') === 'management' ? '&scope=management' : ''}`}><Icon name="arrow-left" size={16} />返回</Link></div>
     <ErrorBanner error={detail.error} />
     {detail.isPending ? <Loading /> : detail.data ? <SkillFiles files={files} /> : null}
   </div>;
