@@ -30,7 +30,7 @@ func (s *Server) handlePublicLibrary(w http.ResponseWriter, r *http.Request) {
 	if !s.publicReady(w) {
 		return
 	}
-	items, err := s.publicLibrary.ListPublicVersions(r.Context(), r.URL.Query().Get("kind"))
+	items, err := s.publicLibrary.ListPublicVersions(r.Context(), r.URL.Query().Get("kind"), "", 0)
 	if err != nil {
 		writeMappedAPIError(w, err)
 		return
@@ -84,16 +84,10 @@ func (s *Server) handlePublicAction(w http.ResponseWriter, r *http.Request) {
 	}
 	action := r.PathValue("action")
 	if action == "updates" && r.Method == http.MethodGet {
-		versions, err := s.publicLibrary.ListPublicVersions(r.Context(), v.Kind)
+		items, err := s.publicLibrary.ListPublicVersions(r.Context(), v.Kind, v.ResourceID, v.Version)
 		if err != nil {
 			writeMappedAPIError(w, err)
 			return
-		}
-		items := []controlplane.PublicVersion{}
-		for _, candidate := range versions {
-			if candidate.ResourceID == v.ResourceID && candidate.Version > v.Version && !candidate.Withdrawn {
-				items = append(items, candidate)
-			}
 		}
 		writeJSON(w, 200, map[string]any{"items": items})
 		return

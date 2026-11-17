@@ -27,6 +27,7 @@ import {
   publicLabels,
   type PublicKind,
   type PublicVersion,
+  type PublicVersionSummary,
 } from './public-resources-api';
 import './config-pages.css';
 import './skills.css';
@@ -159,8 +160,13 @@ export default function PublicLibrary() {
   const versions = useQuery({ queryKey: ['public-resources', kind], queryFn: () => listPublicVersions(kind) });
   const [publishing, setPublishing] = useState(false);
   const id = params.get('version');
-  function show(version: PublicVersion) {
-    setParams({ kind: version.kind, version: version.id });
+  function show(version: PublicVersionSummary) {
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      next.set('kind', version.kind);
+      next.set('version', version.id);
+      return next;
+    });
   }
   return (
     <div className="page">
@@ -179,7 +185,12 @@ export default function PublicLibrary() {
             className={`config-tab${kind === key ? ' active' : ''}`}
             key={key}
             aria-current={kind === key ? 'page' : undefined}
-            onClick={() => setParams({ kind: key })}
+            onClick={() => setParams((current) => {
+              const next = new URLSearchParams(current);
+              next.set('kind', key);
+              next.delete('version');
+              return next;
+            })}
           >
             {label}
           </button>
@@ -240,7 +251,11 @@ export default function PublicLibrary() {
           }}
         />
       ) : null}
-      {id ? <PublicVersionDialog key={id} id={id} onClose={() => setParams({ kind })} onVersion={show} /> : null}
+      {id ? <PublicVersionDialog key={id} id={id} onClose={() => setParams((current) => {
+        const next = new URLSearchParams(current);
+        next.delete('version');
+        return next;
+      })} onVersion={show} /> : null}
     </div>
   );
 }
@@ -356,6 +371,36 @@ function PublishDialog({
   );
 }
 
+function PublicUpdate({
+  currentVersion,
+  candidate,
+  onVersion,
+}: {
+  currentVersion: number;
+  candidate: PublicVersionSummary;
+  onVersion: (version: PublicVersionSummary) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const detail = useQuery({
+    queryKey: ['public-version', candidate.id],
+    queryFn: () => getPublicVersion(candidate.id),
+    enabled: open,
+  });
+  return (
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>比较当前 v{currentVersion} → {candidate.name} · v{candidate.version}</summary>
+      {open ? (
+        <>
+          <p className="muted">当前固定版本内容保留在上方；以下是候选版本的完整定义。查看不会修改任何环境。</p>
+          <ErrorBanner error={detail.error} />
+          {detail.isPending ? <Loading /> : detail.data ? <PublicContent version={detail.data} /> : null}
+          <button className="btn btn-small" onClick={() => onVersion(candidate)}>转到此确切版本并重新确认</button>
+        </>
+      ) : null}
+    </details>
+  );
+}
+
 function PublicVersionDialog({
   id,
   worker,
@@ -365,13 +410,14 @@ function PublicVersionDialog({
   id: string;
   worker?: string;
   onClose: () => void;
-  onVersion?: (version: PublicVersion) => void;
+  onVersion: (version: PublicVersionSummary) => void;
 }) {
+  const [params] = useSearchParams();
   const version = useQuery({ queryKey: ['public-version', id], queryFn: () => getPublicVersion(id) });
   const session = useQuery({ queryKey: ['session'], queryFn: getSession });
   const client = useQueryClient();
   const [mode, setMode] = useState<'copy' | 'apply' | 'withdraw' | null>(null);
-  const [updates, setUpdates] = useState<PublicVersion[] | null>(null);
+  const [updates, setUpdates] = useState<PublicVersionSummary[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const v = version.data;
@@ -423,7 +469,7 @@ function PublicVersionDialog({
               ) : null}
               {session.data?.id === v.authorId ||
               (session.data?.admin &&
-                new URLSearchParams(window.location.hash.split('?')[1]).get('scope') === 'management') ? (
+                params.get('scope') === 'management') ? (
                 <button className="btn btn-danger" disabled={busy} onClick={() => setMode('withdraw')}>
                   下架
                 </button>
@@ -433,15 +479,7 @@ function PublicVersionDialog({
               <div>
                 {updates.length ? (
                   updates.map((next) => (
-                    <details key={next.id}>
-                      <summary>比较当前 v{v.version} → {next.name} · v{next.version}</summary>
-                      <p className="muted">当前固定版本内容保留在上方；以下是候选版本的完整定义。查看不会修改任何环境。</p>
-                      <PublicContent version={next} />
-                      <button className="btn btn-small" onClick={() => {
-                        if (onVersion) onVersion(next);
-                        else window.location.hash = `/public-resources?kind=${next.kind}&version=${next.id}`;
-                      }}>转到此确切版本并重新确认</button>
-                    </details>
+                    <PublicUpdate key={next.id} currentVersion={v.version} candidate={next} onVersion={onVersion} />
                   ))
                 ) : (
                   <p className="muted">没有更新的可用版本；未修改任何环境。</p>
@@ -564,6 +602,7 @@ function ApplyPublic({
   worker?: string;
   onBusy: (busy: boolean) => void;
 }) {
+  const [params] = useSearchParams();
   const environments = useQuery({
     queryKey: ['containers', 'public-resource-targets'],
     queryFn: listAllContainers,
@@ -703,7 +742,7 @@ function ApplyPublic({
               ) : null}
             </>
           ) : null}
-          <Link to={`/environments/${selected}?tab=plugins${new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('scope') === 'management' ? '&scope=management' : ''}`}>查看环境装配与原生结果</Link>
+          <Link to={`/environments/${selected}?tab=plugins${params.get('scope') === 'management' ? '&scope=management' : ''}`}>查看环境装配与原生结果</Link>
         </>
       ) : preview ? (
         <>

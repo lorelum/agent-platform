@@ -109,7 +109,7 @@ export default function Plugins() {
         </div>
         <ErrorBanner error={error} />
         <div className="dialog-actions">
-          <button className="btn btn-ghost" disabled={busy} onClick={() => void mutate(() => addPluginSource(detail.source.agent, detail.source.kind === 'npm' && typeof detail.plugin.source?.version === 'string' && detail.plugin.source.version ? `${detail.source.url}@${detail.plugin.source.version}` : detail.source.url))}><Icon name="refresh" size={14} />刷新库快照</button>
+          <button className="btn btn-ghost" disabled={busy} onClick={() => void mutate(() => addPluginSource(detail.source.agent, detail.source.kind === 'npm' && typeof detail.plugin.source === 'object' && detail.plugin.source.version ? `${detail.source.url}@${detail.plugin.source.version}` : detail.source.url))}><Icon name="refresh" size={14} />刷新库快照</button>
           <button className="btn" disabled={busy} onClick={() => setDetail(null)}>关闭</button>
           <button className="btn btn-primary" disabled={busy} onClick={() => { setApplying(detail); setDetail(null); }}><Icon name="plus" size={14} />应用</button>
         </div>

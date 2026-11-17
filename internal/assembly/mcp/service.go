@@ -361,34 +361,16 @@ func BindPublic(v Source, binding Binding) (Source, error) {
 	}
 	return v, validate(v)
 }
-func (s *Service) selected(ctx context.Context, worker, id string, binding Binding) (Source, error) {
+func (s *Service) selected(ctx context.Context, id string, binding Binding, accepted []Source) (Source, error) {
 	if !strings.HasPrefix(id, "public-") {
 		return s.exact(ctx, id)
 	}
-	if worker != "" {
-		state, err := s.store.GetMCPState(ctx, worker)
-		if err != nil {
-			return Source{}, err
-		}
-		if state.Revision > 0 {
-			data, err := s.secrets.ReadMCPSecret(ctx, worker, true, state.Digest)
-			if err != nil {
-				return Source{}, err
+	for _, source := range accepted {
+		if source.ID == id {
+			if len(binding.Env) == 0 && len(binding.Headers) == 0 {
+				return source, validate(source)
 			}
-			var accepted Snapshot
-			if Digest(data) != state.Digest || json.Unmarshal(data, &accepted) != nil {
-				return Source{}, apperr.ErrConflict
-			}
-			for _, sources := range accepted.Agents {
-				for _, source := range sources {
-					if source.ID == id {
-						if len(binding.Env) == 0 && len(binding.Headers) == 0 {
-							return source, validate(source)
-						}
-						return BindPublic(source, binding)
-					}
-				}
-			}
+			return BindPublic(source, binding)
 		}
 	}
 	v, err := s.store.GetMCPSource(ctx, id)
@@ -421,6 +403,20 @@ func (s *Service) Preview(ctx context.Context, id string, req Request) (Preview,
 		}
 		seen[agent] = true
 	}
+	state, err := s.store.GetMCPState(ctx, id)
+	if err != nil {
+		return p, err
+	}
+	accepted := emptySnapshot()
+	if state.Revision > 0 && slices.ContainsFunc(req.SourceIDs, func(id string) bool { return strings.HasPrefix(id, "public-") }) {
+		data, err := s.secrets.ReadMCPSecret(ctx, id, true, state.Digest)
+		if err != nil {
+			return p, err
+		}
+		if Digest(data) != state.Digest || json.Unmarshal(data, &accepted) != nil {
+			return p, apperr.ErrConflict
+		}
+	}
 	seen = map[string]bool{}
 	for _, sourceID := range req.SourceIDs {
 		if seen[sourceID] {
@@ -430,7 +426,12 @@ func (s *Service) Preview(ctx context.Context, id string, req Request) (Preview,
 		var v Source
 		var err error
 		if strings.HasPrefix(sourceID, "public-") {
-			v, err = s.selected(ctx, id, sourceID, req.Bindings[sourceID])
+			for _, agent := range req.Agents {
+				v, err = s.selected(ctx, sourceID, req.Bindings[sourceID], accepted.Agents[agent])
+				if err != nil {
+					return p, err
+				}
+			}
 			v = masked(v)
 		} else {
 			v, err = s.store.GetMCPSource(ctx, sourceID)
@@ -439,10 +440,6 @@ func (s *Service) Preview(ctx context.Context, id string, req Request) (Preview,
 			return p, err
 		}
 		p.Sources = append(p.Sources, v)
-	}
-	state, err := s.store.GetMCPState(ctx, id)
-	if err != nil {
-		return p, err
 	}
 	inspectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -501,7 +498,7 @@ func (s *Service) PrepareInitial(ctx context.Context, id string, selections []Se
 			return nil, apperr.ErrInvalid
 		}
 		seen[selection.SourceID] = true
-		v, err := s.selected(ctx, "", selection.SourceID, selection.Binding)
+		v, err := s.selected(ctx, selection.SourceID, selection.Binding, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -589,15 +586,15 @@ func (s *Service) Apply(ctx context.Context, id string, req Request) (Operation,
 			return Operation{}, apperr.ErrConflict
 		}
 	}
-	entries := make([]Source, 0, len(req.SourceIDs))
-	for _, sourceID := range req.SourceIDs {
-		v, err := s.selected(ctx, id, sourceID, req.Bindings[sourceID])
-		if err != nil {
-			return Operation{}, err
-		}
-		entries = append(entries, v)
-	}
 	for _, agent := range req.Agents {
+		entries := make([]Source, 0, len(req.SourceIDs))
+		for _, sourceID := range req.SourceIDs {
+			v, err := s.selected(ctx, sourceID, req.Bindings[sourceID], snapshot.Agents[agent])
+			if err != nil {
+				return Operation{}, err
+			}
+			entries = append(entries, v)
+		}
 		snapshot.Agents[agent] = entries
 		for _, entry := range entries {
 			if !slices.Contains(snapshot.Owned[agent], entry.ID) {

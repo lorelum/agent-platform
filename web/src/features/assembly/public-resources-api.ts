@@ -1,6 +1,7 @@
 import { authedFetch, readJson, type Schemas } from '../../api/client';
 
 export type PublicVersion = Schemas['PublicVersion'];
+export type PublicVersionSummary = Schemas['PublicVersionSummary'];
 export type PublicKind = PublicVersion['kind'];
 export const publicLabels: Record<PublicKind, string> = {
   mcp: 'MCP',

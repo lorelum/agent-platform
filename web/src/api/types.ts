@@ -1846,7 +1846,7 @@ export interface components {
             reason?: string;
             native?: components["schemas"]["LarkState"];
         };
-        PublicVersion: {
+        PublicVersionSummary: {
             id: string;
             resourceId: string;
             /** @enum {string} */
@@ -1859,6 +1859,8 @@ export interface components {
             sourceRevision: number;
             publishedAt: string;
             withdrawn: boolean;
+        };
+        PublicVersion: components["schemas"]["PublicVersionSummary"] & {
             mcp?: components["schemas"]["MCPSource"];
             plugin?: components["schemas"]["PluginSource"];
             skill?: components["schemas"]["Skill"];
@@ -1866,7 +1868,7 @@ export interface components {
             instruction?: components["schemas"]["Instruction"];
         };
         PublicVersionList: {
-            items: components["schemas"]["PublicVersion"][];
+            items: components["schemas"]["PublicVersionSummary"][];
         };
         PublicPublish: {
             /** @enum {string} */
@@ -1933,9 +1935,9 @@ export interface components {
             name: string;
             description?: string;
             version?: string;
-            /** @description Native plugin body source */
-            source?: {
-                [key: string]: unknown;
+            /** @description Native plugin body source, distinct from marketplace catalog transport. */
+            source?: string | {
+                [key: string]: string;
             };
         };
         PluginSource: {

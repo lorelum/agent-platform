@@ -234,8 +234,8 @@ export function registerPluginOperations(server: IpcServer): void {
       } else {
         const value = text(p.target);
         if (!value || value.length > 2048 || value.startsWith('-') || /[\x00-\x1f]/.test(value)) throw new Error('invalid-plugin-target');
-        let args: string[];
         if (p.action === 'install') {
+          let args: string[];
           const before = await inventory(target);
           const installed = before.plugins.find(plugin => plugin.id === value);
           const replacing = p.replaceDefinition === true;
@@ -276,7 +276,6 @@ export function registerPluginOperations(server: IpcServer): void {
           const observed = (await inventory(target)).plugins.filter(plugin => plugin.id === value);
           if (observed.length !== 1 || (installed && observed[0]!.enabled !== installed.enabled)) throw new Error('native-operation-unconfirmed');
           ack = true;
-          args = [];
         } else if (p.action === 'update-marketplace') {
           if (target !== 'codex') throw new Error('invalid-plugin-target');
           const before = await inventory(target);
@@ -288,8 +287,8 @@ export function registerPluginOperations(server: IpcServer): void {
           const observed = await inventory(target);
           if (!observed.sources.some(s => s.name === value && s.configuredPlugins !== undefined) || market.configuredPlugins!.some(id => !observed.plugins.some(plugin => plugin.id === id))) throw new Error('native-operation-unconfirmed');
           ack = true;
-          args = [];
         } else {
+          let args: string[];
           const installed = (await inventory(target)).plugins.filter(plugin => plugin.id === value);
           if (installed.length !== 1) throw new Error('native-plugin-not-installed');
           const before = installed[0]!;
@@ -315,13 +314,6 @@ export function registerPluginOperations(server: IpcServer): void {
           if (args.length) { dispatched = true; await run(binaries[target], args); }
           const observed = (await inventory(target)).plugins.filter(plugin => plugin.id === value);
           if (p.action === 'uninstall' ? observed.length !== 0 : observed.length !== 1 || (p.action === 'update' ? observed[0]!.enabled !== before.enabled || (value.lastIndexOf('@') > 0 && observed[0]!.source !== before.source) : observed[0]!.enabled !== (p.action === 'plugin-enable'))) throw new Error('native-operation-unconfirmed');
-          ack = true;
-          args = [];
-        }
-        if (args.length) {
-          dispatched = true;
-          await run(binaries[target], args);
-          if ((await inventory(target)).plugins.filter(plugin => plugin.id === value).length !== 1) throw new Error('native-operation-unconfirmed');
           ack = true;
         }
       }

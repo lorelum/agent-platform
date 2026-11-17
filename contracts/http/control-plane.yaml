@@ -3503,7 +3503,7 @@ components:
         refreshTokenIssued: { type: boolean }
         reason: { type: string }
         native: { $ref: '#/components/schemas/LarkState' }
-    PublicVersion:
+    PublicVersionSummary:
       type: object
       required: [id, resourceId, kind, name, authorId, author, version, sourceId, sourceRevision, publishedAt, withdrawn]
       properties:
@@ -3518,16 +3518,21 @@ components:
         sourceRevision: { type: integer }
         publishedAt: { type: string }
         withdrawn: { type: boolean }
-        mcp: { $ref: '#/components/schemas/MCPSource' }
-        plugin: { $ref: '#/components/schemas/PluginSource' }
-        skill: { $ref: '#/components/schemas/Skill' }
-        files: { type: array, items: { $ref: '#/components/schemas/SkillFile' } }
-        instruction: { $ref: '#/components/schemas/Instruction' }
+    PublicVersion:
+      allOf:
+        - $ref: '#/components/schemas/PublicVersionSummary'
+        - type: object
+          properties:
+            mcp: { $ref: '#/components/schemas/MCPSource' }
+            plugin: { $ref: '#/components/schemas/PluginSource' }
+            skill: { $ref: '#/components/schemas/Skill' }
+            files: { type: array, items: { $ref: '#/components/schemas/SkillFile' } }
+            instruction: { $ref: '#/components/schemas/Instruction' }
     PublicVersionList:
       type: object
       required: [items]
       properties:
-        items: { type: array, items: { $ref: '#/components/schemas/PublicVersion' } }
+        items: { type: array, items: { $ref: '#/components/schemas/PublicVersionSummary' } }
     PublicPublish:
       type: object
       additionalProperties: false
@@ -3601,7 +3606,12 @@ components:
         name: { type: string }
         description: { type: string }
         version: { type: string }
-        source: { type: object, additionalProperties: true, description: Native plugin body source, distinct from marketplace catalog transport. }
+        source:
+          description: Native plugin body source, distinct from marketplace catalog transport.
+          oneOf:
+            - type: string
+            - type: object
+              additionalProperties: { type: string }
     PluginSource:
       type: object
       additionalProperties: false

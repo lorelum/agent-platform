@@ -45,7 +45,7 @@ type PublicUse struct {
 
 // PublicLibrary coordinates the four existing owners; it does not execute effects.
 type PublicLibrary interface {
-	ListPublicVersions(context.Context, string) ([]PublicVersion, error)
+	ListPublicVersions(ctx context.Context, kind, resourceID string, afterVersion int64) ([]PublicVersion, error)
 	GetPublicVersion(context.Context, string) (PublicVersion, error)
 	PublishResource(context.Context, PublishResource) (PublicVersion, error)
 	WithdrawPublicVersion(context.Context, string, bool) error

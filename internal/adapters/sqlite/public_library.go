@@ -16,7 +16,9 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane"
 )
 
-const publicSelect = `SELECT v.id,r.id,r.kind,r.author_id,a.username,v.version,r.source_id,v.source_revision,v.published_at,(r.withdrawn OR v.withdrawn),v.document FROM public_versions v JOIN public_resources r ON r.id=v.resource_id JOIN accounts a ON a.id=r.author_id`
+const publicColumns = `v.id,r.id,r.kind,r.author_id,a.username,v.version,r.source_id,v.source_revision,v.published_at,(r.withdrawn OR v.withdrawn)`
+const publicFrom = ` FROM public_versions v JOIN public_resources r ON r.id=v.resource_id JOIN accounts a ON a.id=r.author_id`
+const publicSelect = `SELECT ` + publicColumns + `,v.document` + publicFrom
 
 func scanPublic(row rowScanner) (controlplane.PublicVersion, error) {
 	var v controlplane.PublicVersion
@@ -50,19 +52,28 @@ func publicVersion(ctx context.Context, q queryer, id, kind string, available bo
 func (s *Store) GetPublicVersion(ctx context.Context, id string) (controlplane.PublicVersion, error) {
 	return publicVersion(ctx, s.db, id, "", false)
 }
-func (s *Store) ListPublicVersions(ctx context.Context, kind string) ([]controlplane.PublicVersion, error) {
-	rows, err := s.db.QueryContext(ctx, publicSelect+` WHERE (?='' OR r.kind=?) ORDER BY v.published_at DESC,r.id,v.version DESC`, kind, kind)
+func (s *Store) ListPublicVersions(ctx context.Context, kind, resourceID string, afterVersion int64) ([]controlplane.PublicVersion, error) {
+	query := `SELECT ` + publicColumns + `,json_extract(v.document,'$.name')` + publicFrom
+	args := []any{}
+	if resourceID != "" {
+		query += ` WHERE r.id=? AND v.version>? AND NOT (r.withdrawn OR v.withdrawn)`
+		args = append(args, resourceID, afterVersion)
+	} else if kind != "" {
+		query += ` WHERE r.kind=?`
+		args = append(args, kind)
+	}
+	query += ` ORDER BY v.published_at DESC,r.id,v.version DESC`
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list public versions: %w", err)
 	}
 	defer rows.Close()
 	out := []controlplane.PublicVersion{}
 	for rows.Next() {
-		v, err := scanPublic(rows)
-		if err != nil {
-			return nil, err
+		var v controlplane.PublicVersion
+		if err := rows.Scan(&v.ID, &v.ResourceID, &v.Kind, &v.AuthorID, &v.Author, &v.Version, &v.SourceID, &v.SourceRevision, &v.PublishedAt, &v.Withdrawn, &v.Name); err != nil {
+			return nil, fmt.Errorf("read public version metadata: %w", err)
 		}
-		v.MCP, v.Plugin, v.Skill, v.Files, v.Instruction = nil, nil, nil, nil, nil
 		out = append(out, v)
 	}
 	return out, rows.Err()

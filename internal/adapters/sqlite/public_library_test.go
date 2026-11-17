@@ -89,6 +89,27 @@ func TestPublicReleasePinsCompleteContentAndIndependentCopies(t *testing.T) {
 	if v2.Version != 2 || v2.ResourceID != releases["instruction"].ResourceID {
 		t.Fatal("release lineage changed")
 	}
+	other := instructions.Instruction{ID: "other-instruction", Name: "Unrelated", Agent: "codex", Content: "unrelated"}
+	for range 2 {
+		other, err = s.SaveInstruction(a, other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.PublishResource(a, controlplane.PublishResource{Kind: "instruction", SourceID: other.ID, Revision: other.Revision}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	updates, err := s.ListPublicVersions(b, "instruction", v2.ResourceID, 1)
+	if err != nil || len(updates) != 1 || updates[0].ID != v2.ID || updates[0].Name != v2.Name || updates[0].Instruction != nil {
+		t.Fatalf("updates must be metadata for newer versions of this resource only: %+v %v", updates, err)
+	}
+	if err := s.WithdrawPublicVersion(a, v2.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	updates, err = s.ListPublicVersions(b, "instruction", v2.ResourceID, 1)
+	if err != nil || len(updates) != 0 {
+		t.Fatalf("withdrawn update offered: %+v %v", updates, err)
+	}
 	second, err := library.AddSource(a, "omp", "npm:@ap402/fixture@2.0.0")
 	if err != nil {
 		t.Fatal(err)
