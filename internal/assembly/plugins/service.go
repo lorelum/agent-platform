@@ -198,11 +198,7 @@ func (s *Service) apply(ctx context.Context, id, agent string, req Request, mark
 		if runtimeRevision == nil {
 			return Result{}, apperr.ErrConfirmationExpired
 		}
-		store, ok := s.store.(PublicationStore)
-		if !ok {
-			return Result{}, apperr.ErrConflict
-		}
-		if err := store.AcceptPublicPlugin(ctx, id, agent, req.Target, sourceID, *runtimeRevision); err != nil {
+		if err := s.store.AcceptPublicPlugin(ctx, id, agent, req.Target, sourceID, *runtimeRevision); err != nil {
 			return Result{}, err
 		}
 		defer func() {
@@ -211,7 +207,7 @@ func (s *Service) apply(ctx context.Context, id, agent string, req Request, mark
 			if out.Effect == "" {
 				out = unknown()
 			}
-			if err := store.SetPublicPluginResult(writeCtx, id, agent, req.Target, sourceID, out); err != nil {
+			if err := s.store.SetPublicPluginResult(writeCtx, id, agent, req.Target, sourceID, out); err != nil {
 				retErr = fmt.Errorf("save accepted plugin outcome: %w", err)
 			}
 		}()

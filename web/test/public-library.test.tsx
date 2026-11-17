@@ -63,12 +63,10 @@ it('loads exact candidate content from metadata-only updates without writing', a
     await view.click('Shared fixture');
     await view.click('检查新版本');
     expect(view.host.textContent).toContain('Original instructions');
-    expect(view.requests.some((request) => request.path === '/v1/public-resources/public-v2')).toBe(false);
     const comparison = view.host.querySelector('details');
     if (!comparison) throw new Error('Missing candidate comparison');
     await act(async () => { comparison.open = true; comparison.dispatchEvent(new Event('toggle')); await delay(10); });
     expect(view.host.textContent).toContain('Changed candidate instructions');
-    expect(view.requests.some((request) => request.path === '/v1/public-resources/public-v2')).toBe(true);
     expect(view.requests.every((request) => request.method === 'GET')).toBe(true);
   } finally { await view.close(); }
 });

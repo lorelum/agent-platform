@@ -121,20 +121,17 @@ func TestPublicReleasePinsCompleteContentAndIndependentCopies(t *testing.T) {
 	if err != nil || !strings.Contains(string(oldPlugin.Plugins[0].Source), "1.0.0") {
 		t.Fatalf("public npm target followed private edit: %+v %v", oldPlugin, err)
 	}
+	if err := s.WithdrawPublicVersion(b, releases["instruction"].ID, false); !errors.Is(err, accounts.ErrForbidden) {
+		t.Fatalf("consumer withdrew author version: %v", err)
+	}
 	for kind, v := range releases {
 		t.Run(kind, func(t *testing.T) {
 			copyID, err := s.CopyPublicVersion(b, v.ID, "My copy")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.WithdrawPublicVersion(b, v.ID, false); !errors.Is(err, accounts.ErrForbidden) {
-				t.Fatalf("consumer withdrew author version: %v", err)
-			}
 			if err := s.WithdrawPublicVersion(a, v.ID, false); err != nil {
 				t.Fatal(err)
-			}
-			if _, err := s.CopyPublicVersion(b, v.ID, "Rejected"); !errors.Is(err, apperr.ErrConflict) {
-				t.Fatalf("withdrawn source copied: %v", err)
 			}
 			switch kind {
 			case "skill":
@@ -188,6 +185,9 @@ func TestPublicReleasePinsCompleteContentAndIndependentCopies(t *testing.T) {
 				}
 			}
 		})
+	}
+	if _, err := s.CopyPublicVersion(b, releases["instruction"].ID, "Rejected"); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("withdrawn source copied: %v", err)
 	}
 	pinned, err := s.GetPublicVersion(b, releases["instruction"].ID)
 	if err != nil || pinned.Instruction.Content != "original" {

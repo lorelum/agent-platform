@@ -36,8 +36,6 @@ type LibraryStore interface {
 	GetPluginSource(context.Context, string) (LibrarySource, error)
 	SavePluginSource(context.Context, LibrarySource) (LibrarySource, error)
 	DeletePluginEntry(context.Context, string, string, int64) error
-}
-type PublicationStore interface {
 	AcceptPublicPlugin(context.Context, string, string, string, string, int64) error
 	SetPublicPluginResult(context.Context, string, string, string, string, Result) error
 }
