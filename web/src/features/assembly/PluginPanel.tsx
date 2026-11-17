@@ -6,6 +6,7 @@ import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu, Togg
 import { listAllContainers } from '../environments/api';
 import { applyNativePlugin, installLibraryPlugin, listNativePlugins, listPluginSources, reviewNativeHook } from './plugins-api';
 import type { Agent, NativeHookReview, NativePluginInventory, NativePluginRequest, NativePluginResult, PluginEntry, PluginSource } from './plugins-api';
+import { AcceptedResourceTags, ResourcePicker } from './ResourceLibrary'
 import './config-pages.css';
 
 const labels = { codex: 'Codex', omp: 'OMP' };
@@ -80,7 +81,6 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
   const installed = (['codex', 'omp'] as const).filter((agent) => agents.includes(agent));
   const inventories = useQueries({ queries: installed.map((agent) => ({ queryKey: ['native-plugins', id, agent], queryFn: () => listNativePlugins(id, agent), enabled: running, refetchOnWindowFocus: false })) });
   const libraries = useQueries({ queries: installed.map((agent) => ({ queryKey: ['plugin-sources', agent], queryFn: () => listPluginSources(agent) })) });
-  const [choosing, setChoosing] = useState(false);
   const [keyword, setKeyword] = useState('');
   const [applying, setApplying] = useState<{ source: PluginSource; plugin: PluginEntry } | null>(null);
   const [draft, setDraft] = useState<HookChange | null>(null);
@@ -149,9 +149,15 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
         <div className="row">
           <Link className="btn btn-ghost btn-small" to="/plugins">管理配置</Link>
           {refreshButton}
-          <button className="btn btn-primary btn-small" disabled={locked || !installed.length} onClick={() => { setKeyword(''); setChoosing(true); }}><Icon name="plus" size={14} />应用</button>
+          <ResourcePicker kind="plugin" worker={id} agents={agents} disabled={locked || !installed.length} onApplied={refresh}>{(close) => <div className="stack">
+            <label className="search-field"><Icon name="search" size={15} /><input aria-label="搜索库中 Plugin" placeholder="搜索名称或 ID" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label>
+            <ErrorBanner error={libraries.find((query) => query.error)?.error} />
+            {libraries.some((query) => query.isPending) ? <Loading /> : <div className="selection-list">{libraries.flatMap((query) => query.data?.items ?? []).flatMap((source) => source.plugins.filter((plugin) => `${plugin.name} ${plugin.id}`.toLowerCase().includes(keyword.trim().toLowerCase())).map((plugin) => <button key={`${source.id}:${plugin.id}`} className="selection-option" onClick={() => { setApplying({ source, plugin }); close(); }}><span className="resource-identity"><span className="resource-icon"><Icon name="package" size={18} /></span><span className="selection-copy"><span className="resource-name">{plugin.name}</span><span className="resource-meta">{labels[source.agent]} · {source.name}</span></span></span><span className="badge">我的资源</span></button>))}</div>}
+            {libraries.every((query) => query.isSuccess && !query.data.items.some((source) => source.plugins.length)) ? <p className="muted">暂无个人 Plugin，也可以直接选用团队共享插件。</p> : null}
+          </div>}</ResourcePicker>
         </div>
       </div>
+      <AcceptedResourceTags kind="plugin" worker={id} agents={agents} />
       <SelectMenu ariaLabel="筛选已安装 Agent" value={filter} disabled={busy} options={[{ value: '', label: '全部 Agent' }, ...installed.map((agent) => ({ value: agent, label: labels[agent] }))]} onChange={setFilter} />
       <ErrorBanner error={inventories.find((query) => query.error)?.error ?? (!draft ? error : null)} />
       {!hookPlugin && !draft ? <Result value={result} /> : null}
@@ -225,20 +231,6 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
           })}
         </section>)}
         <ErrorBanner error={error} /><Result value={result} />
-      </div>
-    </Dialog> : null}
-    {choosing ? <Dialog title="选择 Plugin" onDismiss={() => setChoosing(false)}>
-      <div className="stack">
-        <label className="search-field"><Icon name="search" size={15} /><input aria-label="搜索库中 Plugin" placeholder="搜索名称或 ID" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label>
-        <ErrorBanner error={libraries.find((query) => query.error)?.error} />
-        {libraries.some((query) => query.isPending) ? <Loading /> : <div className="selection-list">
-          {libraries.flatMap((query) => query.data?.items ?? []).flatMap((source) => source.plugins.filter((plugin) => `${plugin.name} ${plugin.id}`.toLowerCase().includes(keyword.trim().toLowerCase())).map((plugin) => <button key={`${source.id}:${plugin.id}`} className="selection-option" onClick={() => { setApplying({ source, plugin }); setChoosing(false); }}>
-            <span className="resource-identity"><span className="resource-icon"><Icon name="package" size={18} /></span><span className="selection-copy"><span className="resource-name">{plugin.name}</span><span className="resource-meta">{labels[source.agent]} · {source.name}</span></span></span>
-            <span className="btn btn-primary btn-small">选择</span>
-          </button>))}
-        </div>}
-        {libraries.every((query) => query.isSuccess && !query.data.items.some((source) => source.plugins.length)) ? <EmptyState icon="package"><strong>暂无 Plugin</strong></EmptyState> : null}
-        <div className="dialog-actions"><button className="btn" onClick={() => setChoosing(false)}>取消</button></div>
       </div>
     </Dialog> : null}
     {applying ? <PluginApplyDialog source={applying.source} plugin={applying.plugin} worker={id} onClose={() => setApplying(null)} onApplied={refresh} /> : null}

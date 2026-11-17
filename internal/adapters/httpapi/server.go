@@ -354,7 +354,6 @@ type createContainerRequest struct {
 	Config            json.RawMessage                     `json:"config,omitempty"`
 	CatalogProfileID  string                              `json:"catalogProfileId,omitempty"`
 	SkillTemplateID   string                              `json:"skillTemplateId,omitempty"`
-	PublicSkillID     string                              `json:"publicSkillId,omitempty"`
 	SkillConfirmation string                              `json:"skillConfirmation,omitempty"`
 	GitHubConfigID    string                              `json:"githubConfigId,omitempty"`
 	LarkConfigID      string                              `json:"larkConfigId,omitempty"`
@@ -385,7 +384,6 @@ func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 	container, _, err := s.creator.Submit(r.Context(), controlplane.CreateRequest{
 		Name: req.Name, Framework: req.Framework, Agents: req.Agents, OMPConfigID: req.OMPConfigID,
 		SkillTemplateID: req.SkillTemplateID, SkillConfirmation: req.SkillConfirmation,
-		PublicSkillID:  req.PublicSkillID,
 		GitHubConfigID: req.GitHubConfigID,
 		LarkConfigID:   req.LarkConfigID,
 		Instructions:   req.Instructions,

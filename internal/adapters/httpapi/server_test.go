@@ -906,6 +906,20 @@ func TestCreateContainerRouteAndIdempotency(t *testing.T) {
 	if bad.Code != http.StatusUnprocessableEntity || decodeError(t, bad).Error.Code != "CONFIG_INVALID" {
 		t.Fatalf("unknown agent=%d body=%s", bad.Code, bad.Body.String())
 	}
+	for _, input := range []struct {
+		field  string
+		status int
+	}{
+		{`"publicSkillId":"public-retired"`, http.StatusBadRequest},
+		{`"skillTemplateId":"public-retired"`, http.StatusUnprocessableEntity},
+		{`"instructions":[{"configId":"public-retired","confirmation":"confirmed"}]`, http.StatusUnprocessableEntity},
+		{`"mcp":[{"sourceId":"public-retired","agents":["codex"]}]`, http.StatusUnprocessableEntity},
+	} {
+		rejected := doBodyReq(t, s.Handler(), http.MethodPost, "/v1/containers", "test-token", strings.TrimSuffix(body, "}")+","+input.field+"}")
+		if rejected.Code != input.status {
+			t.Fatalf("public first assembly (%s): got %d want %d: %s", input.field, rejected.Code, input.status, rejected.Body.String())
+		}
+	}
 }
 
 // #117 语义拆分：release = Scale 0 停算力保对象（幂等）；

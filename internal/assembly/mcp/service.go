@@ -46,7 +46,6 @@ type Source struct {
 type Selection struct {
 	SourceID string   `json:"sourceId"`
 	Agents   []string `json:"agents"`
-	Binding  Binding  `json:"binding,omitempty"`
 }
 type Binding struct {
 	Env     map[string]string `json:"env,omitempty"`
@@ -505,7 +504,7 @@ func (s *Service) PrepareInitial(ctx context.Context, id string, selections []Se
 			return nil, apperr.ErrInvalid
 		}
 		seen[selection.SourceID] = true
-		v, err := s.selected(ctx, selection.SourceID, selection.Binding, nil, false)
+		v, err := s.exact(ctx, selection.SourceID)
 		if err != nil {
 			return nil, err
 		}

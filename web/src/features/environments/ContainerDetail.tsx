@@ -31,17 +31,16 @@ import { InstructionsPanel } from '../assembly/InstructionsPanel';
 import { getWorkerLark } from '../assembly/lark-api';
 import { MCPPanel } from '../assembly/MCPPanel';
 import { PluginPanel } from '../assembly/PluginPanel';
-import { PublicResourcesPanel } from '../assembly/PublicLibrary';
 import { RuntimeUpdatePanel } from './RuntimeUpdatePanel';
 import { ConnectionInfo } from './ConnectionInfo';
 import { OwnerBadge, useOwnerNames } from './OwnerBadge';
 
-const TABS = ['overview', 'agents', 'plugins', 'diagnostics'] as const;
+const TABS = ['overview', 'agents', 'resources', 'diagnostics'] as const;
 type Tab = (typeof TABS)[number];
 const TAB_LABELS: Record<Tab, string> = {
   overview: '概览',
   agents: 'Agents',
-  plugins: '插件',
+  resources: '资源',
   diagnostics: '诊断',
 };
 type ConfirmAction = 'restart' | 'release' | 'purge';
@@ -250,7 +249,7 @@ export default function ContainerDetail({ id }: { id: string }) {
             </>
           ) : null}
           {tab === 'agents' ? <AgentsTab detail={detail} /> : null}
-          {tab === 'plugins' ? <><PublicResourcesPanel id={detail.id} running={detail.status === 'running'} /><MCPPanel key={detail.id} id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} /><PluginPanel id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} /></> : null}
+          {tab === 'resources' ? <ResourcesTab detail={detail} /> : null}
           {tab === 'diagnostics' ? <DiagnosticsTab id={id} detail={detail} /> : null}
         </div>
       )}
@@ -393,8 +392,6 @@ function AgentsTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
     <>
       {detail.agents?.includes('codex') ? <CodexApplyPanel key={detail.id} detail={detail} /> : null}
       {detail.agents?.includes('omp') || detail.omp ? <OmpApplyPanel detail={detail} /> : null}
-      <SkillsPanel id={detail.id} running={detail.status === 'running'} />
-      <InstructionsPanel id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} />
     </>
   );
 }
@@ -740,4 +737,17 @@ function ConfirmDialog({
       </div>
     </Dialog>
   );
+}
+
+function ResourcesTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
+  const [params, setParams] = useSearchParams();
+  const selected = params.get('resource');
+  const kind = selected === 'mcp' || selected === 'plugin' || selected === 'instruction' ? selected : 'skill';
+  const running = detail.status === 'running';
+  return <>
+    <nav className="resource-views" aria-label="环境资源类型">
+      {([['skill', 'Skill', 'skill'], ['instruction', '用户指令', 'instructions'], ['mcp', 'MCP', 'mcp'], ['plugin', 'Plugin', 'package']] as const).map(([key, label, icon]) => <button key={key} className={`resource-view${kind === key ? ' active' : ''}`} aria-current={kind === key ? 'page' : undefined} onClick={() => setParams((current) => { const next = new URLSearchParams(current); next.set('resource', key); return next; })}><Icon name={icon} size={16} />{label}</button>)}
+    </nav>
+    {kind === 'skill' ? <SkillsPanel id={detail.id} running={running} /> : kind === 'instruction' ? <InstructionsPanel id={detail.id} running={running} agents={detail.agents ?? []} /> : kind === 'mcp' ? <MCPPanel id={detail.id} running={running} agents={detail.agents ?? []} /> : <PluginPanel id={detail.id} running={running} agents={detail.agents ?? []} />}
+  </>;
 }

@@ -45,14 +45,14 @@ export interface paths {
             header?: never;
             path: {
                 versionID: string;
-                action: "updates" | "copy" | "withdraw" | "initial-preview";
+                action: "updates" | "copy" | "withdraw";
             };
             cookie?: never;
         };
         /** @description updates only. Read-only exact candidate releases; never changes a worker. */
         get: operations["checkPublicResourceUpdates"];
         put?: never;
-        /** @description copy creates an independently owned private resource; provenance never gates later private edits/application/deletion. withdraw is author or explicit admin maintenance and never cancels accepted work. initial-preview supports Skill/instructions. */
+        /** @description copy creates an independently owned private resource; provenance never gates later private edits/application/deletion. withdraw is author or explicit admin maintenance and never cancels accepted work. Public versions are applied after worker creation. */
         post: operations["maintainPublicResource"];
         delete?: never;
         options?: never;
@@ -2085,7 +2085,6 @@ export interface components {
         MCPSelection: {
             sourceId: string;
             agents: ("codex" | "omp")[];
-            binding?: components["schemas"]["MCPBinding"];
         };
         MCPApplyRequest: {
             agents: ("codex" | "omp")[];
@@ -2557,16 +2556,14 @@ export interface components {
             catalogProfileId?: string;
             /** @description 可选首次skills模板；受理固定完整内容，资源就绪后只派发一次 */
             skillTemplateId?: string;
-            /** @description Exact single public Skill version for first assembly, mutually exclusive with private skillTemplateId; does not publish or create a Skill template. */
-            publicSkillId?: string;
             /** @description 对应模板preview的确认摘要；变更须刷新，不自动重放未知初始化 */
             skillConfirmation?: string;
-            /** @description 可选首次配置，每个已选agent最多一份；受理固定内容与初始化身份，供给重试不重放未知写入 */
+            /** @description 可选私人首次配置，每个已选agent最多一份；公共版本在环境创建后按需选用。受理固定内容与初始化身份，供给重试不重放未知写入 */
             instructions?: {
                 configId: string;
                 confirmation: string;
             }[];
-            /** @description Optional initial MCP selections; fixed during atomic creation, no Reload. Restart/replacement/wake uses these accepted inputs, never current sources. */
+            /** @description Optional private initial MCP selections; public versions are selected after creation. Fixed during atomic creation, no Reload. Restart/replacement/wake uses accepted inputs, never current sources. */
             mcp?: components["schemas"]["MCPSelection"][];
         };
         ContainerOperationResponse: {
@@ -3243,7 +3240,7 @@ export interface operations {
             header?: never;
             path: {
                 versionID: string;
-                action: "updates" | "copy" | "withdraw" | "initial-preview";
+                action: "updates" | "copy" | "withdraw";
             };
             cookie?: never;
         };
@@ -3267,7 +3264,7 @@ export interface operations {
             header?: never;
             path: {
                 versionID: string;
-                action: "updates" | "copy" | "withdraw" | "initial-preview";
+                action: "updates" | "copy" | "withdraw";
             };
             cookie?: never;
         };

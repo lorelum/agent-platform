@@ -150,37 +150,6 @@ func (s *Server) handlePublicAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 201, map[string]string{"id": id, "kind": v.Kind})
-	case "initial-preview":
-		if v.Withdrawn {
-			writeMappedAPIError(w, apperr.ErrConflict)
-			return
-		}
-		switch v.Kind {
-		case "skill":
-			if s.skillsApp == nil {
-				writeMappedAPIError(w, apperr.ErrConflict)
-				return
-			}
-			p, e := s.skillsApp.InitialSkillsPreview(r.Context(), v.ID)
-			if e != nil {
-				writeMappedAPIError(w, e)
-				return
-			}
-			writeJSON(w, 200, p)
-		case "instruction":
-			if s.instructionsApp == nil {
-				writeMappedAPIError(w, apperr.ErrConflict)
-				return
-			}
-			p, e := s.instructionsApp.InitialInstructionPreview(r.Context(), v.ID)
-			if e != nil {
-				writeMappedAPIError(w, e)
-				return
-			}
-			writeJSON(w, 200, p)
-		default:
-			writeMappedAPIError(w, apperr.ErrInvalid)
-		}
 	default:
 		writeMappedAPIError(w, apperr.ErrNotFound)
 	}

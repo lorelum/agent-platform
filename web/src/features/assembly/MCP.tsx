@@ -7,6 +7,7 @@ import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, ToggleSwitc
 import { listMCPSources } from './mcp-api';
 import { listAllContainers } from '../environments/api';
 import { MCPPanel } from './MCPPanel';
+import { ResourceWorkspace } from './ResourceLibrary'
 import './config-pages.css';
 
 type Source = Schemas['MCPSource'];
@@ -120,15 +121,7 @@ export default function MCP() {
   }
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <h2>MCP</h2>
-        {!worker && items.length > 0 ? (
-          <button type="button" className="btn btn-primary" onClick={create}>
-            <Icon name="plus" size={15} /> 新建 MCP
-          </button>
-        ) : null}
-      </div>
+    <ResourceWorkspace kind="mcp" actions={!worker ? <button type="button" className="btn btn-primary" onClick={create}><Icon name="plus" size={15} />新建 MCP</button> : null}>
       <div className="toolbar">
         <SelectMenu ariaLabel="MCP 环境" value={worker} disabled={busy} searchable options={[{ value: '', label: '资源库' }, ...(environments.data ?? []).map((item) => ({ value: item.id, label: item.name }))]} onChange={setWorker} />
         {!worker ? <>
@@ -252,6 +245,6 @@ export default function MCP() {
           </div>
         </Dialog>
       ) : null}
-    </div>
+    </ResourceWorkspace>
   );
 }

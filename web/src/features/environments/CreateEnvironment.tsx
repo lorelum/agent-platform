@@ -16,7 +16,6 @@ import { parseYaml } from '../../shared/yaml';
 import './environments.css';
 import { InitialInstructions } from '../assembly/InstructionsPanel';
 import { InitialMCP } from '../assembly/MCPPanel';
-import { InitialPublicResources } from '../assembly/PublicLibrary';
 
 /** 与后端常驻环境默认资源一致；只作为可编辑模板。 */
 const RESOURCES_TEMPLATE = `requests:
@@ -44,8 +43,6 @@ export default function CreateEnvironment() {
   const [configText, setConfigText] = useState('');
   const [skillTemplateId, setSkillTemplateId] = useState('');
   const [skillConfirmed, setSkillConfirmed] = useState('');
-  const [publicSkillID, setPublicSkillID] = useState('');
-  const [publicSkillConfirmation, setPublicSkillConfirmation] = useState('');
   const [instructions, setInstructions] = useState<NonNullable<Schemas['CreateContainerRequest']['instructions']>>([]);
   const [mcp, setMCP] = useState<Schemas['MCPSelection'][]>([]);
   const skillTemplates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates });
@@ -158,7 +155,6 @@ export default function CreateEnvironment() {
     if (config !== undefined) request.config = config;
     if (instructions.length) request.instructions = instructions;
     if (mcp.length) request.mcp = mcp;
-    if (publicSkillID) { request.publicSkillId = publicSkillID; request.skillConfirmation = publicSkillConfirmation; }
     if (skillTemplateId && skillPreview.data) {
       request.skillTemplateId = skillTemplateId;
       request.skillConfirmation = skillPreview.data.confirmation;
@@ -337,7 +333,7 @@ export default function CreateEnvironment() {
           <div className="stack">
             <div className="form-field">
               <span>Skill 模板</span>
-              <SelectMenu ariaLabel="Skill 模板" value={skillTemplateId} onChange={(value) => { setSkillTemplateId(value); setSkillConfirmed(''); setPublicSkillID(''); setPublicSkillConfirmation(''); setTouched(true); }}
+              <SelectMenu ariaLabel="Skill 模板" value={skillTemplateId} onChange={(value) => { setSkillTemplateId(value); setSkillConfirmed(''); setTouched(true); }}
                 disabled={busy || skillTemplates.isPending || skillTemplates.isError}
                 searchable searchPlaceholder="搜索名称或 ID"
                 options={[{ value: '', label: '不注入' }, ...(skillTemplates.data?.items ?? []).map((template) => ({ value: template.id, label: template.name, note: template.id }))]} />
@@ -350,7 +346,6 @@ export default function CreateEnvironment() {
             </div> : null}
             <InitialInstructions agents={agents} value={instructions} onChange={(value) => { setInstructions(value); setTouched(true); }} />
             <InitialMCP agents={agents} value={mcp} onChange={(value) => { setMCP(value); setTouched(true); }} />
-            <InitialPublicResources agents={agents} skillID={publicSkillID} onSkill={(id, confirmation) => { setPublicSkillID(id); setPublicSkillConfirmation(confirmation); setSkillTemplateId(''); setSkillConfirmed(''); setTouched(true); }} instructions={instructions} onInstructions={(value) => { setInstructions(value); setTouched(true); }} mcp={mcp} onMCP={(value) => { setMCP(value); setTouched(true); }} />
             <label className="form-field">
               <span>CPU 与内存资源 <span className="required-mark" aria-hidden="true">*</span></span>
               <YamlEditor

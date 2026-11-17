@@ -6,6 +6,7 @@ import { listAllContainers } from '../environments/api';
 import { addPluginSource, deletePluginEntry, listPluginSources } from './plugins-api';
 import type { Agent, PluginEntry, PluginSource } from './plugins-api';
 import { PluginApplyDialog, PluginPanel } from './PluginPanel';
+import { ResourceWorkspace } from './ResourceLibrary'
 import './config-pages.css';
 
 export default function Plugins() {
@@ -40,16 +41,12 @@ export default function Plugins() {
     catch (err) { setError(err); }
     finally { writing.current = false; setBusy(false); }
   }
-  return <div className="page">
-    <div className="page-head">
-      <h2>Plugin</h2>
-      {!worker && rows.length > 0 ? <button className="btn btn-primary" onClick={add}><Icon name="plus" size={15} />添加 Plugin</button> : null}
-    </div>
+  return <ResourceWorkspace kind="plugin" actions={!worker ? <button className="btn btn-primary" onClick={add}><Icon name="plus" size={15} />添加 Plugin</button> : null}>
     <div className="toolbar">
       <SelectMenu ariaLabel="Plugin 环境" value={worker} disabled={busy} options={[{ value: '', label: '资源库' }, ...(environments.data ?? []).map((item) => ({ value: item.id, label: item.name }))]} onChange={setWorker} searchable />
       {!worker ? <>
         <label className="search-field"><Icon name="search" size={15} /><input aria-label="搜索 Plugin" placeholder="搜索名称或 ID" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label>
-        <SelectMenu ariaLabel="筛选 Agent" value={agent} disabled={busy} options={[{ value: '', label: '全部 Agent' }, { value: 'codex', label: 'Codex' }, { value: 'omp', label: 'OMP' }]} onChange={(value) => setParams(value ? { agent: value } : {})} />
+        <SelectMenu ariaLabel="筛选 Agent" value={agent} disabled={busy} options={[{ value: '', label: '全部 Agent' }, { value: 'codex', label: 'Codex' }, { value: 'omp', label: 'OMP' }]} onChange={(value) => setParams((current) => { const next = new URLSearchParams(current); if (value) next.set('agent', value); else next.delete('agent'); return next; })} />
         <button className="btn btn-ghost btn-icon-only btn-refresh" aria-label="刷新 Plugin 列表" title="刷新 Plugin 列表" disabled={fetching || busy} onClick={() => { sources.forEach((query) => { void query.refetch(); }); }}><Icon name="refresh" size={14} className={fetching ? 'spin' : undefined} /></button>
       </> : null}
     </div>
@@ -60,7 +57,7 @@ export default function Plugins() {
       <EmptyState icon={needle ? 'search' : 'package'}>
         <strong>{needle ? '没有匹配的 Plugin' : '暂无 Plugin'}</strong>
         {!rows.length ? <p>集中管理 Codex 和 OMP 插件，按需应用到环境。</p> : null}
-        {rows.length ? <button className="btn" onClick={() => { setKeyword(''); setParams({}); }}>清空筛选</button> : <button className="btn btn-primary" onClick={add}><Icon name="plus" />添加 Plugin</button>}
+        {rows.length ? <button className="btn" onClick={() => { setKeyword(''); setParams((current) => { const next = new URLSearchParams(current); next.delete('agent'); return next; }); }}>清空筛选</button> : <button className="btn btn-primary" onClick={add}><Icon name="plus" />添加 Plugin</button>}
       </EmptyState>
     ) : <div className="table-scroll">
       <table className="table">
@@ -123,5 +120,5 @@ export default function Plugins() {
       </div>
     </Dialog> : null}
     {applying ? <PluginApplyDialog source={applying.source} plugin={applying.plugin} onClose={() => setApplying(null)} /> : null}
-  </div>;
+  </ResourceWorkspace>;
 }

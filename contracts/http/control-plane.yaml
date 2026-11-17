@@ -64,7 +64,7 @@ paths:
   /v1/public-resources/{versionID}/{action}:
     parameters:
       - { in: path, name: versionID, required: true, schema: { type: string } }
-      - { in: path, name: action, required: true, schema: { type: string, enum: [updates, copy, withdraw, initial-preview] } }
+      - { in: path, name: action, required: true, schema: { type: string, enum: [updates, copy, withdraw] } }
     get:
       operationId: checkPublicResourceUpdates
       description: updates only. Read-only exact candidate releases; never changes a worker.
@@ -77,7 +77,7 @@ paths:
         default: { $ref: '#/components/responses/Internal' }
     post:
       operationId: maintainPublicResource
-      description: copy creates an independently owned private resource; provenance never gates later private edits/application/deletion. withdraw is author or explicit admin maintenance and never cancels accepted work. initial-preview supports Skill/instructions.
+      description: copy creates an independently owned private resource; provenance never gates later private edits/application/deletion. withdraw is author or explicit admin maintenance and never cancels accepted work. Public versions are applied after worker creation.
       requestBody:
         content:
           application/json:
@@ -3760,7 +3760,6 @@ components:
       properties:
         sourceId: { type: string }
         agents: { type: array, minItems: 1, maxItems: 2, uniqueItems: true, items: { type: string, enum: [codex, omp] } }
-        binding: { $ref: '#/components/schemas/MCPBinding' }
     MCPApplyRequest:
       type: object
       additionalProperties: false
@@ -4472,16 +4471,13 @@ components:
         skillTemplateId:
           type: string
           description: 可选首次skills模板；受理固定完整内容，资源就绪后只派发一次
-        publicSkillId:
-          type: string
-          description: Exact single public Skill version for first assembly, mutually exclusive with private skillTemplateId; does not publish or create a Skill template.
         skillConfirmation:
           type: string
           description: 对应模板preview的确认摘要；变更须刷新，不自动重放未知初始化
         instructions:
           type: array
           maxItems: 2
-          description: 可选首次配置，每个已选agent最多一份；受理固定内容与初始化身份，供给重试不重放未知写入
+          description: 可选私人首次配置，每个已选agent最多一份；公共版本在环境创建后按需选用。受理固定内容与初始化身份，供给重试不重放未知写入
           items:
             type: object
             required: [configId, confirmation]
@@ -4491,7 +4487,7 @@ components:
         mcp:
           type: array
           maxItems: 64
-          description: Optional initial MCP selections; fixed during atomic creation, no Reload. Restart/replacement/wake uses these accepted inputs, never current sources.
+          description: Optional private initial MCP selections; public versions are selected after creation. Fixed during atomic creation, no Reload. Restart/replacement/wake uses accepted inputs, never current sources.
           items: { $ref: '#/components/schemas/MCPSelection' }
     ContainerOperationResponse:
       type: object

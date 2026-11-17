@@ -6,6 +6,7 @@ import { authedFetch, readJson } from '../../api/client';
 import { listAllContainers } from '../environments/api';
 import { InstructionsPanel } from './InstructionsPanel';
 import { listInstructions } from './instructions-api';
+import { ResourceWorkspace } from './ResourceLibrary'
 import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 import './config-pages.css';
 
@@ -77,15 +78,7 @@ export default function Instructions() {
   }
 
   return (
-    <div className="page instructions-page">
-      <div className="page-head">
-        <h2>用户指令</h2>
-        {items.length > 0 || !query.isSuccess ? (
-          <button type="button" className="btn btn-primary" onClick={create}>
-            <Icon name="plus" size={15} /> 新建配置
-          </button>
-        ) : null}
-      </div>
+    <ResourceWorkspace kind="instruction" actions={<button type="button" className="btn btn-primary" onClick={create}><Icon name="plus" size={15} />新建指令</button>}>
       <div className="toolbar">
         <label className="search-field">
           <Icon name="search" size={15} />
@@ -262,7 +255,7 @@ export default function Instructions() {
           </div>
         </Dialog>
       ) : null}
-    </div>
+    </ResourceWorkspace>
   );
 }
 

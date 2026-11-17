@@ -118,7 +118,6 @@ type CreateRequest struct {
 	IdempotencyKey    string
 	RequestHash       string
 	SkillTemplateID   string
-	PublicSkillID     string
 	SkillConfirmation string
 	GitHubConfigID    string
 	LarkConfigID      string
@@ -131,12 +130,18 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 	if c.store == nil {
 		return environment.Container{}, false, errors.New("lifecycle: nil storage")
 	}
-	if req.PublicSkillID != "" {
-		if req.SkillTemplateID != "" || !strings.HasPrefix(req.PublicSkillID, "public-") {
+	if strings.HasPrefix(req.SkillTemplateID, "public-") {
+		return environment.Container{}, false, apperr.ErrInvalid
+	}
+	for _, selection := range req.Instructions {
+		if strings.HasPrefix(selection.ConfigID, "public-") {
 			return environment.Container{}, false, apperr.ErrInvalid
 		}
-	} else if strings.HasPrefix(req.SkillTemplateID, "public-") {
-		return environment.Container{}, false, apperr.ErrInvalid
+	}
+	for _, selection := range req.MCP {
+		if strings.HasPrefix(selection.SourceID, "public-") {
+			return environment.Container{}, false, apperr.ErrInvalid
+		}
 	}
 	if req.IdempotencyKey != "" {
 		existing, err := c.store.GetContainerByIdempotencyKey(ctx, req.IdempotencyKey)
@@ -272,11 +277,7 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 				return environment.Container{}, false, err
 			}
 		}
-		skillID := req.SkillTemplateID
-		if req.PublicSkillID != "" {
-			skillID = req.PublicSkillID
-		}
-		initialSkills, initialErr := c.skills.PrepareInitialSkills(ctx, skillID, req.SkillConfirmation)
+		initialSkills, initialErr := c.skills.PrepareInitialSkills(ctx, req.SkillTemplateID, req.SkillConfirmation)
 		if initialErr != nil {
 			if cleanupErr := c.cleanupOMPSecret(ctx, id, secretCreated); cleanupErr != nil {
 				return environment.Container{}, false, errors.Join(initialErr, cleanupErr)

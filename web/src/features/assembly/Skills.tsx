@@ -10,6 +10,7 @@ import { SkillsPanel } from './SkillsPanel';
 import { GithubLogo, FolderOpen } from '@phosphor-icons/react';
 import { SkillImportDialog } from './SkillImportDialog';
 import { SkillIcon, skillTone } from './SkillIcon';
+import { ResourceWorkspace } from './ResourceLibrary'
 import './config-pages.css';
 import './skills.css';
 
@@ -20,8 +21,8 @@ export default function Skills() {
   const client = useQueryClient();
   const skills = useQuery({ queryKey: ['skills'], queryFn: async () => readJson<Schemas['SkillList']>(await authedFetch('/v1/skills')) });
   const templates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates });
-  const [params, setParams] = useSearchParams();
-  const tab = params.get('tab') === 'content' ? 'content' : 'templates';
+  const [params] = useSearchParams();
+  const tab = params.get('tab') === 'templates' ? 'templates' : 'content';
   const [keyword, setKeyword] = useState('');
   const [importing, setImporting] = useState(false);
   const [editing, setEditing] = useState<Template | 'new' | null>(null);
@@ -40,17 +41,7 @@ export default function Skills() {
     setBusy(true); setError(null);
     try { await action(); refresh(); } catch (err) { setError(err); } finally { setBusy(false); }
   }
-  return <div className="page">
-    <div className="page-head">
-      <h1>Skill</h1>
-      {!isEmpty ? <button className="btn btn-primary" onClick={() => tab === 'templates' ? setEditing('new') : setImporting(true)}>
-        <Icon name={tab === 'templates' ? 'plus' : 'upload'} />{tab === 'templates' ? '新建模板' : '导入 skill'}
-      </button> : null}
-    </div>
-    <nav className="config-tabs" aria-label="Skill">
-      {([['templates', 'skill template'], ['content', 'skill 列表']] as const).map(([key, label]) =>
-        <button key={key} className={`config-tab${tab === key ? ' active' : ''}`} aria-current={tab === key ? 'page' : undefined} onClick={() => { setParams(key === 'content' ? { tab: 'content' } : {}); setKeyword(''); }}>{label}</button>)}
-    </nav>
+  return <ResourceWorkspace kind="skill" actions={<button className="btn btn-primary" onClick={() => tab === 'templates' ? setEditing('new') : setImporting(true)}><Icon name={tab === 'templates' ? 'plus' : 'upload'} />{tab === 'templates' ? '新建模板' : '导入 Skill'}</button>}>
     <div className="toolbar">
       <label className="search-field"><Icon name="search" size={15} /><input aria-label="搜索 skill" placeholder={tab === 'templates' ? '搜索模板' : '搜索 skill'} value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label>
       <button className="btn btn-ghost btn-icon-only btn-refresh" aria-label="刷新 skill" onClick={() => { void skills.refetch(); void templates.refetch(); }} disabled={skills.isFetching || templates.isFetching}><Icon name="refresh" size={14} className={skills.isFetching || templates.isFetching ? 'spin' : undefined} /></button>
@@ -89,7 +80,7 @@ export default function Skills() {
     {editing ? <TemplateDialog template={editing} skills={allSkills} onClose={() => setEditing(null)} onSaved={() => { refresh(); setEditing(null); }} /> : null}
     {injecting ? <InjectDialog template={injecting} onClose={() => setInjecting(null)} /> : null}
     {deleting ? <Dialog title={`删除${deleting.kind === 'skills' ? ' Skill' : '模板'}`} onDismiss={() => setDeleting(null)} dismissDisabled={busy}><div className="stack"><p>确定删除「{deleting.name}」？</p><ErrorBanner error={error} /><div className="skill-actions"><button className="btn" onClick={() => setDeleting(null)}>取消</button><button className="btn btn-danger" disabled={busy} onClick={() => void mutate(async () => { await expectNoContent(await authedFetch(`/v1/${deleting.kind}/${deleting.id}`, { method: 'DELETE' })); setDeleting(null); })}>删除</button></div></div></Dialog> : null}
-  </div>;
+  </ResourceWorkspace>;
 }
 
 function TemplateDialog({ template, skills, onClose, onSaved }: { template: Template | 'new'; skills: Skill[]; onClose: () => void; onSaved: () => void }) {

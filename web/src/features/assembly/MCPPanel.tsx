@@ -6,6 +6,7 @@ import { ApiError, authedFetch, readJson } from '../../api/client';
 import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu, StatusBadge, ToggleSwitch } from '../../shared/ui';
 import type { IconName } from '../../shared/ui';
 import { listMCPSources } from './mcp-api';
+import { AcceptedResourceTags, ResourcePicker } from './ResourceLibrary'
 import './config-pages.css';
 
 type Agent = 'codex' | 'omp';
@@ -74,7 +75,9 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
   const targets = target === 'both' ? installed : installed.filter((agent) => agent === target);
   const nativeEntries = targets.flatMap((agent) => (native.data?.agents[agent]?.entries ?? []).map((entry) => ({ agent, entry })));
   const unconfirmedNativeAgents = targets.filter((agent) => native.data?.agents[agent]?.status !== 'current');
-  const available = sources.data?.items ?? [];
+  const privateSources = sources.data?.items ?? [];
+  const acceptedSources = targets.flatMap((agent) => state.data?.snapshot.agents[agent] ?? []);
+  const available = [...privateSources, ...acceptedSources.filter((entry, index, entries) => entry.id?.startsWith('public-') && !privateSources.some((source) => source.id === entry.id) && entries.findIndex((item) => item.id === entry.id) === index)];
   const accepted = targets.flatMap((agent) => state.data?.snapshot.agents[agent] ?? []);
   const currentIds = [...new Set(accepted.flatMap((entry) => entry.id && available.some((source) => source.id === entry.id) ? [entry.id] : []))];
   const selected = draft?.ids ?? currentIds;
@@ -154,6 +157,26 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
       <div className="section-head">
         <h3>MCP</h3>
         <div className="row">
+          <div className="row"><ResourcePicker kind="mcp" worker={id} agents={agents} disabled={disabled} onApplied={() => { setDraft(null); void state.refetch(); void native.refetch(); }}>{() => <div className="stack">
+            <label className="search-field"><Icon name="search" size={15} /><input aria-label="搜索 MCP 配置" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label>
+          {visible.length > 0 ? (
+            <div className="selection-list" role="group" aria-label="选择 MCP">
+              {visible.map((source) => {
+                const checked = !!source.id && selected.includes(source.id);
+                return <button type="button" key={source.id} className="selection-option" aria-label={source.name} aria-pressed={checked} disabled={disabled || !source.id} onClick={() => {
+                  if (!source.id) return;
+                  setDraft({ target, ids: checked ? selected.filter((value) => value !== source.id) : [...selected, source.id], reload });
+                }}>
+                  <span className="selection-copy"><span className="resource-name">{source.name}{source.id?.startsWith('public-') ? <span className="resource-origin">团队共享</span> : null}</span><span className="resource-meta">{source.transport === 'stdio' ? 'stdio' : 'Streamable HTTP'} · v{source.revision}{source.enabled ? '' : ' · 停用'}</span></span>
+                  <span className={checked ? 'badge' : 'resource-meta'}>{checked ? <><Icon name="check" size={12} /> 已选择</> : '选择'}</span>
+                </button>;
+              })}
+            </div>
+          ) : available.length > 0 ? (
+            <div className="row"><span className="muted">没有匹配的 MCP</span>{needle ? <button type="button" className="btn btn-small" onClick={() => setKeyword('')}>清空搜索</button> : null}</div>
+          ) : null}
+          {!available.length ? <p className="muted">暂无个人连接，可以从团队共享中选用。</p> : null}
+          </div>}</ResourcePicker><span className="resource-meta">已选 {selected.length} 个连接</span></div>
           <Link className="btn btn-ghost btn-small" to="/mcp">管理配置</Link>
           <button type="button" className="btn btn-ghost btn-icon-only btn-small" aria-label="刷新 MCP 状态" title="刷新 MCP 状态" disabled={busy || state.isFetching || sources.isFetching || native.isFetching} onClick={() => { void state.refetch(); void sources.refetch(); if (running) void native.refetch(); }}>
             <Icon name="refresh" size={14} className={state.isFetching || sources.isFetching || native.isFetching ? 'spin' : undefined} />
@@ -161,6 +184,7 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
         </div>
       </div>
       <ErrorBanner error={state.error ?? sources.error ?? (!preview ? error : null)} />
+      <AcceptedResourceTags kind="mcp" worker={id} agents={agents} />
       {sources.isPending || state.isPending ? <Loading /> : (sources.isError && !sources.data) || (state.isError && !state.data) ? null : installed.length === 0 ? (
         <p className="muted">没有可配置的 Agent</p>
       ) : (
@@ -170,7 +194,6 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
               if (value === '') selectTarget('both');
               else if (value === 'codex' || value === 'omp') selectTarget(value);
             }} />
-            <label className="search-field"><Icon name="search" size={15} /><input aria-label="搜索 MCP 配置" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label>
           </div>
           <ErrorBanner error={native.error} />
           {running && native.isPending ? <Loading /> : native.data ? <>
@@ -184,22 +207,6 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
               </tr>)}</tbody>
             </table></div> : !unconfirmedNativeAgents.length ? <EmptyState icon="mcp"><strong>暂无 MCP</strong></EmptyState> : null}
           </> : null}
-          {visible.length > 0 ? (
-            <div className="selection-list" role="group" aria-label="选择 MCP">
-              {visible.map((source) => {
-                const checked = !!source.id && selected.includes(source.id);
-                return <button type="button" key={source.id} className="selection-option" aria-label={source.name} aria-pressed={checked} disabled={disabled || !source.id} onClick={() => {
-                  if (!source.id) return;
-                  setDraft({ target, ids: checked ? selected.filter((value) => value !== source.id) : [...selected, source.id], reload });
-                }}>
-                  <span className="selection-copy"><span className="resource-name">{source.name}</span><span className="resource-meta">{source.transport === 'stdio' ? 'stdio' : 'Streamable HTTP'} · v{source.revision}{source.enabled ? '' : ' · 停用'}</span></span>
-                  <span className={checked ? 'badge' : 'resource-meta'}>{checked ? <><Icon name="check" size={12} /> 已选择</> : '选择'}</span>
-                </button>;
-              })}
-            </div>
-          ) : available.length > 0 ? (
-            <div className="row"><span className="muted">没有匹配的 MCP</span>{needle ? <button type="button" className="btn btn-small" onClick={() => setKeyword('')}>清空搜索</button> : null}</div>
-          ) : null}
           <div className="mcp-actions">
             <ToggleSwitch label="同时 Reload 会话" checked={reload} disabled={disabled} onCheckedChange={(checked) => setDraft({ target, ids: selected, reload: checked })} />
             <button type="button" className={selected.length === 0 && accepted.length > 0 ? 'btn btn-danger' : 'btn btn-primary'} disabled={disabled || targets.length === 0 || (selected.length === 0 && accepted.length === 0)} onClick={() => void prepare()}>{busy ? '处理中…' : inFlight ? '执行中…' : selected.length === 0 && accepted.length > 0 ? '清除配置' : '应用'}</button>
