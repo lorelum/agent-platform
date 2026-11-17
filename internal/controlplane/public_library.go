@@ -22,6 +22,12 @@ type PublicVersion struct {
 	SourceRevision int64                     `json:"sourceRevision"`
 	PublishedAt    string                    `json:"publishedAt"`
 	Withdrawn      bool                      `json:"withdrawn"`
+	Agent          string                    `json:"agent,omitempty"`
+	Transport      string                    `json:"transport,omitempty"`
+	Enabled        *bool                     `json:"enabled,omitempty"`
+	SourceLabel    string                    `json:"sourceLabel,omitempty"`
+	SourceKind     string                    `json:"sourceKind,omitempty"`
+	PluginVersion  string                    `json:"pluginVersion,omitempty"`
 	MCP            *mcp.Source               `json:"mcp,omitempty"`
 	Plugin         *plugins.LibrarySource    `json:"plugin,omitempty"`
 	Skill          *skills.Skill             `json:"skill,omitempty"`

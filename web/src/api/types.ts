@@ -1859,6 +1859,24 @@ export interface components {
             sourceRevision: number;
             publishedAt: string;
             withdrawn: boolean;
+            /**
+             * @description Target agent for published Plugin or instruction metadata.
+             * @enum {string}
+             */
+            agent?: "codex" | "omp";
+            /**
+             * @description Published MCP transport; no command
+             * @enum {string}
+             */
+            transport?: "stdio" | "http";
+            /** @description Published MCP enabled setting */
+            enabled?: boolean;
+            /** @description Skill repository/path or Plugin catalog name from the immutable release. */
+            sourceLabel?: string;
+            /** @description Published Skill or Plugin source kind. */
+            sourceKind?: string;
+            /** @description Version declared by the published Plugin entry */
+            pluginVersion?: string;
         };
         PublicVersion: components["schemas"]["PublicVersionSummary"] & {
             mcp?: components["schemas"]["MCPSource"];

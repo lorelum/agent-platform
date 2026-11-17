@@ -100,7 +100,7 @@ func TestPublicReleasePinsCompleteContentAndIndependentCopies(t *testing.T) {
 		}
 	}
 	updates, err := s.ListPublicVersions(b, "instruction", v2.ResourceID, 1)
-	if err != nil || len(updates) != 1 || updates[0].ID != v2.ID || updates[0].Name != v2.Name || updates[0].Instruction != nil {
+	if err != nil || len(updates) != 1 || updates[0].ID != v2.ID || updates[0].Name != v2.Name || updates[0].Agent != "codex" || updates[0].Instruction != nil {
 		t.Fatalf("updates must be metadata for newer versions of this resource only: %+v %v", updates, err)
 	}
 	if err := s.WithdrawPublicVersion(a, v2.ID, false); err != nil {
@@ -213,6 +213,10 @@ func TestPublicMCPKeysOnlyAndRetainedAcceptance(t *testing.T) {
 	}
 	if v.MCP.Headers["Authorization"] != "" || v.MCP.SecretDigest != "" || strings.Contains(string(published), authorDigest) || strings.Contains(string(published), mcp.Mask) {
 		t.Fatal("published author credential metadata or a usable mask")
+	}
+	listed, err := s.ListPublicVersions(b, "mcp", "", 0)
+	if err != nil || len(listed) != 1 || listed[0].Transport != "http" || listed[0].Enabled == nil || !*listed[0].Enabled || listed[0].MCP != nil {
+		t.Fatalf("MCP list lost connection metadata or exposed the full definition: %+v %v", listed, err)
 	}
 	template, err := s.GetMCPSource(b, v.ID)
 	if err != nil {

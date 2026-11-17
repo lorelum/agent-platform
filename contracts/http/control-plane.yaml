@@ -3518,6 +3518,12 @@ components:
         sourceRevision: { type: integer }
         publishedAt: { type: string }
         withdrawn: { type: boolean }
+        agent: { type: string, enum: [codex, omp], description: Target agent for published Plugin or instruction metadata. }
+        transport: { type: string, enum: [stdio, http], description: Published MCP transport; no command, arguments or credentials. }
+        enabled: { type: boolean, description: Published MCP enabled setting, independent of release withdrawal. }
+        sourceLabel: { type: string, description: Skill repository/path or Plugin catalog name from the immutable release. }
+        sourceKind: { type: string, description: Published Skill or Plugin source kind. }
+        pluginVersion: { type: string, description: Version declared by the published Plugin entry, not a worker installed version. }
     PublicVersion:
       allOf:
         - $ref: '#/components/schemas/PublicVersionSummary'

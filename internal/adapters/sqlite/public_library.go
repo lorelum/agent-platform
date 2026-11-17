@@ -53,7 +53,13 @@ func (s *Store) GetPublicVersion(ctx context.Context, id string) (controlplane.P
 	return publicVersion(ctx, s.db, id, "", false)
 }
 func (s *Store) ListPublicVersions(ctx context.Context, kind, resourceID string, afterVersion int64) ([]controlplane.PublicVersion, error) {
-	query := `SELECT ` + publicColumns + `,json_extract(v.document,'$.name')` + publicFrom
+	query := `SELECT ` + publicColumns + `,json_extract(v.document,'$.name'),
+		COALESCE(json_extract(v.document,'$.instruction.agent'),json_extract(v.document,'$.plugin.agent'),''),
+		COALESCE(json_extract(v.document,'$.mcp.transport'),''),
+		json_extract(v.document,'$.mcp.enabled'),
+		COALESCE(json_extract(v.document,'$.skill.source.repository'),json_extract(v.document,'$.skill.source.path'),json_extract(v.document,'$.plugin.name'),''),
+		COALESCE(json_extract(v.document,'$.skill.source.kind'),json_extract(v.document,'$.plugin.kind'),''),
+		COALESCE(json_extract(v.document,'$.plugin.plugins[0].version'),'')` + publicFrom
 	args := []any{}
 	if resourceID != "" {
 		query += ` WHERE r.id=? AND v.version>? AND NOT (r.withdrawn OR v.withdrawn)`
@@ -71,8 +77,12 @@ func (s *Store) ListPublicVersions(ctx context.Context, kind, resourceID string,
 	out := []controlplane.PublicVersion{}
 	for rows.Next() {
 		var v controlplane.PublicVersion
-		if err := rows.Scan(&v.ID, &v.ResourceID, &v.Kind, &v.AuthorID, &v.Author, &v.Version, &v.SourceID, &v.SourceRevision, &v.PublishedAt, &v.Withdrawn, &v.Name); err != nil {
+		var enabled sql.NullBool
+		if err := rows.Scan(&v.ID, &v.ResourceID, &v.Kind, &v.AuthorID, &v.Author, &v.Version, &v.SourceID, &v.SourceRevision, &v.PublishedAt, &v.Withdrawn, &v.Name, &v.Agent, &v.Transport, &enabled, &v.SourceLabel, &v.SourceKind, &v.PluginVersion); err != nil {
 			return nil, fmt.Errorf("read public version metadata: %w", err)
+		}
+		if enabled.Valid {
+			v.Enabled = &enabled.Bool
 		}
 		out = append(out, v)
 	}

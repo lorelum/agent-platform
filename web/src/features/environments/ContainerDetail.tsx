@@ -745,8 +745,8 @@ function ResourcesTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
   const kind = selected === 'mcp' || selected === 'plugin' || selected === 'instruction' ? selected : 'skill';
   const running = detail.status === 'running';
   return <>
-    <nav className="resource-views" aria-label="环境资源类型">
-      {([['skill', 'Skill', 'skill'], ['instruction', '用户指令', 'instructions'], ['mcp', 'MCP', 'mcp'], ['plugin', 'Plugin', 'package']] as const).map(([key, label, icon]) => <button key={key} className={`resource-view${kind === key ? ' active' : ''}`} aria-current={kind === key ? 'page' : undefined} onClick={() => setParams((current) => { const next = new URLSearchParams(current); next.set('resource', key); return next; })}><Icon name={icon} size={16} />{label}</button>)}
+    <nav className="config-tabs" aria-label="环境资源类型">
+      {([['skill', 'Skill'], ['instruction', '用户指令'], ['mcp', 'MCP'], ['plugin', 'Plugin']] as const).map(([key, label]) => <button key={key} className={`config-tab${kind === key ? ' active' : ''}`} aria-current={kind === key ? 'page' : undefined} onClick={() => setParams((current) => { const next = new URLSearchParams(current); next.set('resource', key); return next; })}>{label}</button>)}
     </nav>
     {kind === 'skill' ? <SkillsPanel id={detail.id} running={running} /> : kind === 'instruction' ? <InstructionsPanel id={detail.id} running={running} agents={detail.agents ?? []} /> : kind === 'mcp' ? <MCPPanel id={detail.id} running={running} agents={detail.agents ?? []} /> : <PluginPanel id={detail.id} running={running} agents={detail.agents ?? []} />}
   </>;

@@ -14,7 +14,7 @@ vi.mock('../src/shared/ui', async (original) => ({
   Dialog: ({ title, children }: { title: string; children: ReactNode }) => <section role="dialog" aria-label={title}>{children}</section>,
 }));
 
-async function mountLibrary() {
+async function mountLibrary(withHistory = false) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const current: PublicVersionSummary = {
     id: 'public-v1', resourceId: 'resource', kind: 'instruction', name: 'Shared fixture',
@@ -25,7 +25,7 @@ async function mountLibrary() {
   const requests: Array<{ path: string; method: string }> = [];
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     requests.push({ path, method: init?.method ?? 'GET' });
-    if (path === '/v1/public-resources?kind=instruction') return Response.json({ items: [current] });
+    if (path === '/v1/public-resources?kind=instruction') return Response.json({ items: withHistory ? [candidate, current] : [current] });
     if (path === '/v1/instructions') return Response.json({ items: [] });
     if (path === '/v1/public-resources/public-v1/updates') return Response.json({ items: [candidate] });
     const version = path === '/v1/public-resources/public-v1' ? current : path === '/v1/public-resources/public-v2' ? candidate : null;
@@ -72,8 +72,9 @@ it('loads exact candidate content from metadata-only updates without writing', a
 });
 
 it('retains management authority while opening, closing, and switching resource views', async () => {
-  const view = await mountLibrary();
+  const view = await mountLibrary(true);
   try {
+    expect(view.host.querySelectorAll('tbody tr').length).toBe(1);
     await view.click('Shared fixture');
     expect(new URLSearchParams(view.router.state.location.search).get('scope')).toBe('management');
     expect([...view.host.querySelectorAll('button')].some((button) => button.textContent?.trim() === '下架')).toBe(true);

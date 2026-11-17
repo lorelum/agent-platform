@@ -17,6 +17,8 @@ import {
 import { listAllContainers } from '../environments/api';
 import { listNativePlugins } from './plugins-api';
 import { SkillFiles } from './SkillDetail';
+import { FolderOpen, GithubLogo } from '@phosphor-icons/react';
+import { SkillIcon } from './SkillIcon';
 import type { IconName } from '../../shared/ui';
 import {
   acceptedPublicResources,
@@ -154,12 +156,7 @@ export function PublicResult({ result }: { result: Schemas['PublicApplyResult'] 
   );
 }
 
-const resourceDesign: Record<PublicKind, { icon: IconName; description: string }> = {
-  skill: { icon: 'skill', description: '让 Agent 掌握新的工作方式。管理完整 Skill，或组合为可复用模板。' },
-  mcp: { icon: 'mcp', description: '连接工具与数据。配置留在资源库，凭据由使用者自己绑定。' },
-  plugin: { icon: 'package', description: '扩展 Agent 的原生能力。按需安装，版本与运行状态清晰可见。' },
-  instruction: { icon: 'instructions', description: '定义 Agent 的工作准则。查看完整内容，再按需应用到环境。' },
-};
+const resourceIcons: Record<PublicKind, IconName> = { skill: 'skill', mcp: 'mcp', plugin: 'package', instruction: 'instructions' };
 
 export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKind; actions: ReactNode; children: ReactNode }) {
   const [params, setParams] = useSearchParams();
@@ -167,7 +164,6 @@ export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKin
   const templates = kind === 'skill' && !shared && params.get('tab') === 'templates';
   const [publishing, setPublishing] = useState(false);
   const client = useQueryClient();
-  const design = resourceDesign[kind];
   function change(view: 'mine' | 'shared' | 'templates') {
     setParams((current) => {
       const next = new URLSearchParams(current);
@@ -178,16 +174,12 @@ export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKin
       return next;
     });
   }
-  return <div className="page resource-workspace" data-resource={kind}>
-    <header className="resource-masthead">
-      <div className="resource-heading"><span className="resource-emblem"><Icon name={design.icon} size={28} /></span><div><span className="resource-eyebrow">AGENT RESOURCES</span><h1>{publicLabels[kind]}</h1><p>{design.description}</p></div></div>
-      <div className="resource-header-actions"><button className="btn" onClick={() => setPublishing(true)}><Icon name="upload" size={15} />分享资源</button>{!shared ? actions : null}</div>
-    </header>
-    <nav className="resource-views" aria-label={`${publicLabels[kind]}资源视图`}>
-      <button className={`resource-view${!shared && !templates ? ' active' : ''}`} aria-current={!shared && !templates ? 'page' : undefined} onClick={() => change('mine')}><Icon name={design.icon} size={16} />我的{publicLabels[kind]}</button>
-      <button className={`resource-view${shared ? ' active' : ''}`} aria-current={shared ? 'page' : undefined} onClick={() => change('shared')}><Icon name="layers" size={16} />团队共享</button>
-      {kind === 'skill' ? <button className={`resource-view${templates ? ' active' : ''}`} aria-current={templates ? 'page' : undefined} onClick={() => change('templates')}><Icon name="layers" size={16} />组合模板</button> : null}
-      <span className="resource-view-note">{shared ? '共享定义 · 使用者自有凭据' : templates ? '一次选择，组合多个 Skill' : '自己的资源，随时编辑与装配'}</span>
+  return <div className="page">
+    <div className="page-head"><h1>{publicLabels[kind]}</h1><div className="row"><button className="btn" onClick={() => setPublishing(true)}><Icon name="upload" size={15} />分享资源</button>{!shared ? actions : null}</div></div>
+    <nav className="config-tabs" aria-label={`${publicLabels[kind]}资源视图`}>
+      <button className={`config-tab${!shared && !templates ? ' active' : ''}`} aria-current={!shared && !templates ? 'page' : undefined} onClick={() => change('mine')}>我的{publicLabels[kind]}</button>
+      <button className={`config-tab${shared ? ' active' : ''}`} aria-current={shared ? 'page' : undefined} onClick={() => change('shared')}>团队共享</button>
+      {kind === 'skill' ? <button className={`config-tab${templates ? ' active' : ''}`} aria-current={templates ? 'page' : undefined} onClick={() => change('templates')}>组合模板</button> : null}
     </nav>
     {shared ? <SharedResources kind={kind} /> : children}
     {publishing ? <PublishDialog kind={kind} onClose={() => setPublishing(false)} onPublished={(version) => {
@@ -205,21 +197,52 @@ function SharedResources({ kind, worker, onSelect }: { kind: PublicKind; worker?
   const [keyword, setKeyword] = useState('');
   const id = worker ? null : params.get('version');
   const needle = keyword.trim().toLowerCase();
-  const items = (versions.data?.items ?? []).filter((v) => (!worker || !v.withdrawn) && `${v.name} ${v.author}`.toLowerCase().includes(needle));
+  const grouped = new Map<string, PublicVersionSummary[]>();
+  for (const version of versions.data?.items ?? []) {
+    if (worker && version.withdrawn) continue;
+    const group = grouped.get(version.resourceId);
+    if (group) group.push(version); else grouped.set(version.resourceId, [version]);
+  }
+  const groups = [...grouped.values()]
+    .filter((group) => group.some((version) => `${version.name} ${version.author}`.toLowerCase().includes(needle)))
+    .map((group) => group.sort((a, b) => b.version - a.version));
   function show(version: PublicVersionSummary) {
     if (onSelect) onSelect(version);
     else setParams((current) => { const next = new URLSearchParams(current); next.set('version', version.id); return next; });
   }
   return <div className="stack">
-    <div className="toolbar"><label className="search-field"><Icon name="search" size={15} /><input aria-label={`搜索共享${publicLabels[kind]}`} placeholder="搜索名称或作者" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label><button className="btn btn-ghost btn-icon-only" aria-label="刷新共享资源" disabled={versions.isFetching} onClick={() => void versions.refetch()}><Icon name="refresh" size={15} /></button><span className="resource-meta">{items.length} 个版本</span></div>
+    <div className="toolbar"><label className="search-field"><Icon name="search" size={15} /><input aria-label={`搜索共享${publicLabels[kind]}`} placeholder="搜索名称或作者" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label><button className="btn btn-ghost btn-icon-only btn-refresh" aria-label="刷新共享资源" disabled={versions.isFetching} onClick={() => void versions.refetch()}><Icon name="refresh" size={14} /></button></div>
     <ErrorBanner error={versions.error} />
-    {versions.isPending ? <Loading /> : versions.isError && !versions.data ? null : !items.length ? <EmptyState icon={resourceDesign[kind].icon}><strong>{needle ? '没有匹配的资源' : `暂无共享${publicLabels[kind]}`}</strong><p>{needle ? '试试其他名称或作者。' : '把自己的成熟配置分享给团队，其他人可直接选用或独立复制。'}</p></EmptyState> : <div className="shared-resource-grid">{items.map((version) => <button className={`shared-resource-card${version.withdrawn ? ' withdrawn' : ''}`} key={version.id} onClick={() => show(version)}>
-      <span className="shared-resource-top"><span className="resource-emblem small"><Icon name={resourceDesign[kind].icon} size={22} /></span><span className="resource-origin">团队共享</span></span>
-      <strong>{version.name}</strong><span className="resource-meta">由 {version.author} 分享</span>
-      <span className="shared-resource-bottom"><span className="badge">v{version.version}</span><span>{version.withdrawn ? '已下架 · 可追溯' : new Date(version.publishedAt).toLocaleDateString()}</span><Icon name="arrow-right" size={15} /></span>
-    </button>)}</div>}
+    {versions.isPending ? <Loading /> : versions.isError && !versions.data ? null : !groups.length ? <EmptyState icon={resourceIcons[kind]}><strong>{needle ? '没有匹配的资源' : `暂无共享${publicLabels[kind]}`}</strong><p>{needle ? '试试其他名称或作者。' : '可从自己的资源发布一份固定版本，供团队按需选用。'}</p></EmptyState> : kind === 'skill' ? <div className="skill-library-grid">{groups.map((group) => <SharedResourceEntry key={group[0].resourceId} versions={group} selectedId={id} onVersion={show} />)}</div> : <div className="table-scroll"><table className="table">
+      <thead><tr><th>名称</th>{kind === 'mcp' ? <><th>连接方式</th><th>状态</th></> : kind === 'plugin' ? <><th>Agent</th><th>来源</th><th>库快照版本</th></> : <><th>Agent</th><th>原生文件名</th></>}<th>公共版本</th>{kind === 'plugin' ? <th>发布时间</th> : null}<th aria-label="操作" /></tr></thead>
+      <tbody>{groups.map((group) => <SharedResourceEntry key={group[0].resourceId} versions={group} selectedId={id} onVersion={show} />)}</tbody>
+    </table></div>}
+    {groups.length ? <p className="list-summary">共 {groups.length} 份资源 · 每份资源内可选择已发布版本，已有环境不会自动升级</p> : null}
     {id ? <PublicVersionDialog key={id} id={id} onClose={() => setParams((current) => { const next = new URLSearchParams(current); next.delete('version'); return next; })} onVersion={show} /> : null}
   </div>;
+}
+
+function PublicVersionChoice({ versions, selected, onVersion }: { versions: PublicVersionSummary[]; selected: PublicVersionSummary; onVersion: (version: PublicVersionSummary) => void }) {
+  return <div className="row">
+    {versions.length === 1 ? <span className="badge">v{selected.version}</span> : <SelectMenu ariaLabel={`${selected.name} 发布版本`} value={selected.id} onChange={(id) => { const version = versions.find((item) => item.id === id); if (version) onVersion(version); }} options={versions.map((version) => ({ value: version.id, label: `v${version.version}${version.withdrawn ? ' · 已下架' : ''}`, note: new Date(version.publishedAt).toLocaleDateString() }))} />}
+    {selected.withdrawn ? <span className="badge badge-warn">已下架</span> : null}
+  </div>;
+}
+
+function SharedResourceEntry({ versions, selectedId, onVersion }: { versions: PublicVersionSummary[]; selectedId: string | null; onVersion: (version: PublicVersionSummary) => void }) {
+  const version = versions.find((item) => item.id === selectedId) ?? versions.find((item) => !item.withdrawn) ?? versions[0];
+  const choice = <PublicVersionChoice versions={versions} selected={version} onVersion={onVersion} />;
+  if (version.kind === 'skill') return <article className="skill-library-card">
+    <div className="skill-card-header"><button className="skill-name-button" onClick={() => onVersion(version)}><SkillIcon name={version.name} /><span className="resource-name">{version.name}</span></button></div>
+    <div className="skill-source"><span className="skill-source-icon" role="img" aria-label={version.sourceKind === 'github' ? 'GitHub' : '本地'}>{version.sourceKind === 'github' ? <GithubLogo size={17} /> : <FolderOpen size={17} />}</span>{version.sourceKind === 'github' && version.sourceLabel ? <a className="skill-source-path" href={version.sourceLabel.startsWith('https://github.com/') ? version.sourceLabel : `https://github.com/${version.sourceLabel}`} target="_blank" rel="noreferrer">{version.sourceLabel.replace(/^https:\/\/github.com\//, '')}</a> : <span className="skill-source-path">{version.sourceLabel || '本地目录'}</span>}</div>
+    <div className="row">{choice}<span className="resource-meta">{version.author} · 团队共享</span></div>
+  </article>;
+  return <tr>
+    <td><button className="config-name" onClick={() => onVersion(version)}><span className="resource-name">{version.name}</span><span className="resource-meta">{version.author} · 团队共享</span></button></td>
+    {version.kind === 'mcp' ? <><td><span className="badge">{version.transport === 'stdio' ? 'stdio' : version.transport === 'http' ? 'Streamable HTTP' : '未声明'}</span></td><td className={version.enabled ? undefined : 'muted'}>{version.enabled === undefined ? '未声明' : version.enabled ? '启用' : '停用'}</td></> : version.kind === 'plugin' ? <><td><span className="badge">{version.agent === 'codex' ? 'Codex' : version.agent === 'omp' ? 'OMP' : '未声明'}</span></td><td><span className="resource-meta">{version.sourceLabel || '—'}</span></td><td>{version.pluginVersion ? <span className="badge">{version.pluginVersion}</span> : <span className="muted">—</span>}</td></> : <><td><span className="badge instruction-agent">{version.agent === 'omp' ? 'OMP' : version.agent === 'codex' ? 'Codex' : '未声明'}</span></td><td className="mono">AGENTS.md</td></>}
+    <td>{choice}</td>{version.kind === 'plugin' ? <td className="resource-meta">{new Date(version.publishedAt).toLocaleString()}</td> : null}
+    <td className="table-actions"><button className="btn btn-ghost btn-small" onClick={() => onVersion(version)}>查看</button></td>
+  </tr>;
 }
 
 type Choice = { key: string; name: string; sourceId: string; revision: number; plugin?: string };
@@ -749,9 +772,9 @@ export function ResourcePicker({ kind, worker, agents, disabled, onApplied, chil
   return <>
     <button type="button" className="btn btn-small" disabled={disabled} onClick={() => setSelection('browse')}><Icon name="plus" size={14} />选择{publicLabels[kind]}</button>
     {selection === 'browse' ? <Dialog title={`选择${publicLabels[kind]}`} onDismiss={() => setSelection('closed')} wide>
-      <div className="stack resource-picker"><nav className="resource-views" aria-label="资源来源">
-        <button className={`resource-view${view === 'mine' ? ' active' : ''}`} onClick={() => setView('mine')}>我的资源</button>
-        <button className={`resource-view${view === 'shared' ? ' active' : ''}`} onClick={() => setView('shared')}>团队共享</button>
+      <div className="stack"><nav className="config-tabs" aria-label="资源来源">
+        <button className={`config-tab${view === 'mine' ? ' active' : ''}`} onClick={() => setView('mine')}>我的资源</button>
+        <button className={`config-tab${view === 'shared' ? ' active' : ''}`} onClick={() => setView('shared')}>团队共享</button>
       </nav>
       {view === 'mine' ? children(() => setSelection('closed')) : <SharedResources kind={kind} worker={worker} onSelect={(version) => setSelection({ id: version.id })} />}
       <div className="dialog-actions"><button type="button" className="btn" onClick={() => setSelection('closed')}>完成选择</button></div></div>
@@ -767,9 +790,9 @@ export function AcceptedResourceTags({ kind, worker, agents }: { kind: PublicKin
   const uses = accepted.data?.items.filter((use) => use.kind === kind) ?? [];
   return <>
     <ErrorBanner error={accepted.error ?? versions.error} />
-    {uses.length ? <div className="resource-provenance">{uses.map((use) => {
+    {uses.length ? <div className="row">{uses.map((use) => {
       const version = versions.data?.items.find((item) => item.id === use.versionId);
-      return <button className="resource-origin" key={`${use.versionId}:${use.target}`} onClick={() => setViewing(use.versionId)}><Icon name="layers" size={13} />{version?.name ?? use.versionId} · {version ? `v${version.version}` : '固定版本'} · {use.target}{version?.withdrawn ? ' · 已下架' : ''}{use.result?.status ? <StatusBadge value={use.result.status} /> : null}<Icon name="arrow-right" size={12} /></button>;
+      return <button className="badge" key={`${use.versionId}:${use.target}`} onClick={() => setViewing(use.versionId)}>{version?.name ?? use.versionId} · 公共{version ? ` v${version.version}` : '固定版本'} · {use.target}{version?.withdrawn ? ' · 已下架' : ''}{use.result?.status ? <StatusBadge value={use.result.status} /> : null}</button>;
     })}</div> : null}
     {viewing ? <PublicVersionDialog key={viewing} id={viewing} worker={worker} agents={agents} acceptedResult={uses.find((use) => use.versionId === viewing)?.result} onClose={() => setViewing(null)} onVersion={(version) => setViewing(version.id)} /> : null}
   </>;
