@@ -31,7 +31,7 @@ import { InstructionsPanel } from '../assembly/InstructionsPanel';
 import { getWorkerLark } from '../assembly/lark-api';
 import { MCPPanel } from '../assembly/MCPPanel';
 import { PluginPanel } from '../assembly/PluginPanel';
-import { RuntimeCombinationCard } from './RuntimeCombinationCard';
+import { RuntimeUpdatePanel } from './RuntimeUpdatePanel';
 import { ConnectionInfo } from './ConnectionInfo';
 import { OwnerBadge, useOwnerNames } from './OwnerBadge';
 
@@ -276,7 +276,7 @@ function AgentsInline({ detail }: { detail: Schemas['ContainerDetail'] }) {
   const agents = detail.agents ?? [];
   if (agents.length === 0) return <span>Agents —</span>;
   return (
-    <span className="env-agent-list">
+    <span className="env-agent-list" title="保存的 Agent 选集；实际运行结果见运行组合卡片">
       {agents.map((agent) => (
         <span key={agent} className="env-agent">
           {agent}
@@ -335,8 +335,8 @@ function Overview({
               </div>
             ) : '—'}
           </Field>
-          <Field label="Lark 应用">{lark.isError ? '未确认' : lark.isPending ? '读取中…' : lark.data?.selection ? <>{lark.data.selection.name} · <span className="mono">{lark.data.selection.appId}</span></> : '未关联'}</Field>
-          <Field label="Lark 用户">{lark.isError ? '未确认' : lark.isPending ? '读取中…' : !lark.data?.selection ? '—' : detail.status !== 'running' ? '未运行' : lark.data.user.userName || lark.data.user.openId || (['missing', 'not_configured'].includes(lark.data.user.status) ? '未授权' : '未确认')}</Field>
+          <Field label="Lark 应用">{lark.isError ? '未确认' : lark.isPending ? '读取中…' : lark.data?.supported === false ? '旧交付布局，需显式维护' : lark.data?.selection ? <>{lark.data.selection.name} · <span className="mono">{lark.data.selection.appId}</span></> : '未关联'}</Field>
+          <Field label="Lark 用户">{lark.isError ? '未确认' : lark.isPending ? '读取中…' : lark.data?.supported === false ? '需升级/维护后核验' : !lark.data?.selection ? '—' : detail.status !== 'running' ? '未运行' : lark.data.user.userName || lark.data.user.openId || (['missing', 'not_configured'].includes(lark.data.user.status) ? '未授权' : '未确认')}</Field>
         </div>
       </section>
 
@@ -368,6 +368,7 @@ function Overview({
             </button>
           </div>
         </div>
+        <RuntimeUpdatePanel key={detail.id} detail={detail} />
         <div className="env-lifecycle-group">
           <span className="resource-meta">资源清理</span>
           <div className="env-actions">
@@ -389,7 +390,6 @@ function Overview({
 function AgentsTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
   return (
     <>
-      <RuntimeCombinationCard key={detail.id} detail={detail} />
       {detail.agents?.includes('codex') ? <CodexApplyPanel key={detail.id} detail={detail} /> : null}
       {detail.agents?.includes('omp') || detail.omp ? <OmpApplyPanel detail={detail} /> : null}
       <SkillsPanel id={detail.id} running={detail.status === 'running'} />
@@ -631,7 +631,7 @@ function ExpectedConfigCard({ id }: { id: string }) {
       <div className="section-head">
         <div>
           <h3>附加配置</h3>
-          <span className="muted">平台附加 JSON · 版本 {draft?.version ?? current?.version ?? '—'}，不修改 Agent 原生配置。</span>
+          <span className="muted">平台附加 JSON，不修改 Agent 原生配置。</span>
         </div>
         <button
           type="button"

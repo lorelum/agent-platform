@@ -6,7 +6,7 @@ export async function getResidentCandidate(): Promise<Schemas['ResidentCombinati
 }
 
 export async function registerResidentCandidate(
-  candidate: Schemas['ResidentCombination'],
+  candidate: Schemas['ResidentCandidateRegistration'],
 ): Promise<Schemas['ResidentCombination']> {
   return readJson(
     await authedFetch('/v1/resident-candidate', {

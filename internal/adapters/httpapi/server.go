@@ -146,6 +146,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/github-authorizations/{attemptID}", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleGitHubAuthorization, "PUT": s.handleGitHubAuthorization, "DELETE": s.handleGitHubAuthorization})))
 	s.larkRoutes()
 	s.mux.Handle("/v1/containers/{containerID}/runtime-update", s.requireBusiness(methodHandler("POST", s.handleUpdateResident)))
+	s.mux.Handle("/v1/containers/{containerID}/runtime-update-check", s.requireBusiness(methodHandler("GET", s.handleCheckResidentUpdate)))
+	s.mux.Handle("/v1/containers/{containerID}/runtime-update-status", s.requireBusiness(methodHandler("GET", s.handleResidentUpdateStatus)))
 	s.mux.Handle("/v1/containers/{containerID}/facts", s.requireBusiness(methodHandler("POST", s.handleCollectResidentFacts)))
 	s.mux.Handle("/v1/skills", s.requireBusiness(methodHandler("GET", s.handleListSkills)))
 	s.mux.Handle("/v1/skills/{skillID}", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleSkill, "DELETE": s.handleSkill})))

@@ -44,6 +44,8 @@ import {
   FileText,
   Stack,
   TerminalWindow,
+  UserCircle,
+  Users,
 } from '@phosphor-icons/react';
 import type { IconProps } from '@phosphor-icons/react';
 import type { YamlEditorProps } from './YamlEditor';
@@ -520,6 +522,8 @@ const ICONS = {
   code: Code,
   external: ArrowSquareOut,
   settings: SlidersHorizontal,
+  user: UserCircle,
+  users: Users,
   skill: PuzzlePiece,
   instructions: FileText,
   layers: Stack,

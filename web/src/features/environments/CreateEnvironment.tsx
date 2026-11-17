@@ -11,7 +11,7 @@ import { listOmpConfigs } from '../assembly/agentconfig/api';
 import { listProfiles } from '../assembly/catalog/api';
 import { listSkillTemplates } from '../assembly/skills-api';
 import { providedBindings as gatewayUpstreams } from '../assembly/provided-models';
-import { ErrorBanner, Icon, InfoBanner, SelectMenu, YamlEditor, useUnsavedChanges } from '../../shared/ui';
+import { ErrorBanner, Icon, SelectMenu, YamlEditor, useUnsavedChanges } from '../../shared/ui';
 import { parseYaml } from '../../shared/yaml';
 import './environments.css';
 import { InitialInstructions } from '../assembly/InstructionsPanel';
@@ -204,9 +204,9 @@ export default function CreateEnvironment() {
         <ErrorBanner error={candidateQuery.error} />
       )}
       {retryRequest ? (
-        <InfoBanner title="上次提交结果未知">
-          将使用上次提交的内容和幂等键重试，不受当前配置变化或表单修改影响。
-        </InfoBanner>
+        <div className="banner banner-warning" role="status">
+          <Icon name="alert" /><span>上次提交结果未知，将使用原内容和操作键重试。</span>
+        </div>
       ) : null}
 
       <section className="card">
@@ -302,8 +302,11 @@ export default function CreateEnvironment() {
             <span>GitHub 授权 <span className="required-mark" aria-hidden="true">*</span></span>
             <Link className="btn btn-small" to="/external-cli">管理配置</Link>
           </div>
-          <p>{githubOptions[0] ? `${githubOptions[0].name} · ${githubOptions[0].login}` : '本人尚无已授权 GitHub 配置，请先到外部 CLI 完成授权。'}</p>
-          <p className="form-hint">创建使用本人唯一配置，创建后固定绑定。同一 GitHub 身份可重新授权。</p>
+          {githubOptions[0] ? <div className="row">
+            <span className="resource-name" title="GitHub 配置名称">{githubOptions[0].name}</span>
+            <span className="muted" aria-hidden="true">·</span>
+            <span className="badge mono" title="GitHub 账号">@{githubOptions[0].login}</span>
+          </div> : <div className="banner banner-warning" role="status"><Icon name="alert" /><span>请先到外部 CLI 授权 GitHub 账号。</span></div>}
           <ErrorBanner error={githubConfigs.error} />
           {candidateQuery.isSuccess && candidateQuery.data.ghVersion !== '2.97.0' ? <p className="env-form-error" role="alert">当前运行组合不支持 GitHub 授权。</p> : null}
         </div>

@@ -6,7 +6,7 @@ import type * as UI from '../src/shared/ui';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { expect, it, vi } from 'vitest';
-import { RuntimeCombinationCard } from '../src/features/environments/RuntimeCombinationCard';
+import { RuntimeUpdatePanel } from '../src/features/environments/RuntimeUpdatePanel';
 
 vi.mock('../src/shared/ui', async (importOriginal) => ({
   ...await importOriginal<typeof UI>(),
@@ -17,16 +17,17 @@ vi.mock('../src/shared/ui', async (importOriginal) => ({
 it('retries an accepted runtime update with the original key and request after losing its response', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
-  client.setQueryData(['resident-candidate'], { base: { repository: 'base', tag: 'candidate' }, agents: {} });
+  const target = { base: { repository: 'base', tag: 'baseline-v2.10' }, agents: { codex: { repository: 'codex', tag: 'baseline-v2.10' } } };
   let version = 7;
-  let containerReads = 0;
   let updates = 0;
+  let checks = 0;
   const requests: Array<{ key: string | null; body: string }> = [];
   let accepted: { key: string | null; body: string } | undefined;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
-    if (path === '/v1/containers/example') {
-      containerReads++;
-      return Response.json({ id: 'example', version });
+    if (path === '/v1/containers/example/runtime-update-status') return Response.json({ revision: version, state: 'released', pods: [], readyPods: 0, desiredReplicas: 0, templateMatches: true, runtimeMatches: false });
+    if (path === '/v1/containers/example/runtime-update-check') {
+      checks++;
+      return Response.json({ revision: version, status: 'available', maintenanceRequired: false, target, release: { tag: 'baseline-v2.10', url: 'https://example.test/release' } });
     }
     if (path === '/v1/containers/example/runtime-update' && init?.method === 'POST') {
       const request = { key: new Headers(init.headers).get('Idempotency-Key'), body: String(init.body) };
@@ -56,24 +57,24 @@ it('retries an accepted runtime update with the original key and request after l
     });
   };
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><RuntimeCombinationCard detail={{ id: 'example' }} /></QueryClientProvider>));
-    await click('更新运行组合');
+    await act(async () => root.render(<QueryClientProvider client={client}><RuntimeUpdatePanel detail={{ id: 'example', version: 7, resident: { complete: true, combination: { ...target, base: { repository: 'base', tag: 'baseline-v2.9' } } } }} /></QueryClientProvider>));
+    expect(checks).toBe(0);
+    await click('检查更新');
+    await click('更新到最新版');
     const confirmation = host.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]');
     if (!confirmation) throw new Error('Update confirmation not found');
     await act(async () => confirmation.click());
     await click('确认更新');
     expect(version).toBe(8);
-    expect(host.textContent).toContain('accepted, but response lost');
     await click('关闭更新对话框');
-    await click('更新运行组合');
+    await click('重试原更新');
     const retryConfirmation = host.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]');
     if (!retryConfirmation) throw new Error('Retry confirmation not found');
     await act(async () => retryConfirmation.click());
     await click('确认更新');
     expect(requests).toEqual([accepted, accepted]);
-    expect(JSON.parse(requests[1].body)).toEqual({ revision: 7, maintenance: true });
-    expect(requests[0].key).toBeTruthy();
-    expect(containerReads).toBe(1);
+    expect(JSON.parse(requests[1].body)).toEqual({ revision: 7, maintenance: false, target });
+    expect(checks).toBe(1);
     expect(updates).toBe(1);
     expect(host.querySelector('[role="dialog"]')).toBeNull();
   } finally {

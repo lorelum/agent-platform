@@ -43,6 +43,8 @@ type Config struct {
 	// APIToken 是绑定初始化管理员稳定 ID 的独立运维 Bearer，不用于网页登录；
 	// env CONTROL_PLANE_TOKEN 由集群 Secret 提供，不随账号密码变更而轮换。
 	APIToken string
+	// ReleaseTokenFile is a dedicated private-repository Actions/Contents read credential.
+	ReleaseTokenFile string
 	// NodePath node 可执行路径（跑 agent-runtime TS 运维 runtime，默认 "node"）
 	NodePath string
 	// AgentRuntimeEntry agent-runtime 入口 JS（默认 workers/ops-runtime/dist/index.js）
@@ -104,6 +106,7 @@ func Load() (*Config, error) {
 		// tcp=部署态拨号 worker :4600。与 Kubernetes 配置双向互斥（见 validate）。
 		RuntimeTransport: envOr("CONTROL_PLANE_RUNTIME_TRANSPORT", "stdio"),
 		APIToken:         os.Getenv("CONTROL_PLANE_TOKEN"),
+		ReleaseTokenFile: os.Getenv("CONTROL_PLANE_RELEASE_TOKEN_FILE"),
 		// agent-runtime 路径：默认仓库内相对（dev 从仓库根跑）；部署时 env 覆盖
 		NodePath:             envOr("CONTROL_PLANE_NODE", "node"),
 		AgentRuntimeEntry:    envOr("CONTROL_PLANE_AGENT_RUNTIME", "workers/ops-runtime/dist/index.js"),

@@ -95,11 +95,11 @@ func pinResidentCandidate(ctx context.Context, tx *sql.Tx, input *controlplane.C
 
 // ReplayResidentUpdate checks an accepted operation before callers perform
 // external Secret writes. The lifecycle lock serializes this check with acceptance.
-func (s *Store) ReplayResidentUpdate(ctx context.Context, id, key string, revision int64, maintenance bool, ompConfigID string) (environment.Container, bool, error) {
-	return replayResidentUpdate(ctx, s.db, id, key, revision, maintenance, strings.TrimSpace(ompConfigID))
+func (s *Store) ReplayResidentUpdate(ctx context.Context, id, key string, revision int64, maintenance bool, ompConfigID string, target environment.ResidentCombination) (environment.Container, bool, error) {
+	return replayResidentUpdate(ctx, s.db, id, key, revision, maintenance, strings.TrimSpace(ompConfigID), target)
 }
 
-func replayResidentUpdate(ctx context.Context, q queryer, id, key string, revision int64, maintenance bool, ompConfigID string) (environment.Container, bool, error) {
+func replayResidentUpdate(ctx context.Context, q queryer, id, key string, revision int64, maintenance bool, ompConfigID string, target environment.ResidentCombination) (environment.Container, bool, error) {
 	if key == "" {
 		return environment.Container{}, false, fmt.Errorf("Idempotency-Key required: %w", apperr.ErrInvalid)
 	}
@@ -117,17 +117,18 @@ func replayResidentUpdate(ctx context.Context, q queryer, id, key string, revisi
 	if !savedOMPConfigID.Valid || ompConfigID != savedOMPConfigID.String || maintenance != savedMaintenance || revision+1 != savedRevision {
 		return environment.Container{}, false, fmt.Errorf("update key reused: %w", apperr.ErrConflict)
 	}
+	var refs environment.K8sRefs
+	if json.Unmarshal([]byte(savedTarget), &refs) != nil || refs.Combination == nil || !environment.SameResidentCombination(*refs.Combination, target) {
+		return environment.Container{}, false, fmt.Errorf("update key target differs: %w", apperr.ErrConflict)
+	}
 	c, err := scanContainer(q.QueryRowContext(ctx, containerSelect+` WHERE id=?`, id))
 	c.K8sRefsJSON, c.DesiredRevision = savedTarget, savedRevision
 	return c, true, err
 }
 
-// AcceptResidentUpdate fixes one target and its retry key in the same
-// transaction. The instance's persisted agent set is preserved; omp pins the
-// exact accepted OMP snapshot and adopts OMP when the current target lacks it.
-// There is no API to remove or arbitrary-switch agents. A replay is resolved
-// before consulting the mutable candidate.
-func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revision int64, maintenance bool, omp *agentconfig.AppliedOMPInput) (environment.Container, bool, error) {
+// AcceptResidentUpdate atomically fixes the verified, confirmed target and retry
+// identity. It never resolves a mutable global candidate.
+func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revision int64, maintenance bool, omp *agentconfig.AppliedOMPInput, target environment.ResidentCombination) (environment.Container, bool, error) {
 	if key == "" {
 		return environment.Container{}, false, fmt.Errorf("Idempotency-Key required: %w", apperr.ErrInvalid)
 	}
@@ -143,7 +144,7 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 	if omp != nil {
 		ompConfigID = strings.TrimSpace(omp.ConfigID)
 	}
-	if accepted, replay, err := replayResidentUpdate(ctx, tx, id, key, revision, maintenance, ompConfigID); err != nil || replay {
+	if accepted, replay, err := replayResidentUpdate(ctx, tx, id, key, revision, maintenance, ompConfigID, target); err != nil || replay {
 		return accepted, replay, err
 	}
 	c, err := scanContainer(tx.QueryRowContext(ctx, containerSelect+` WHERE id=?`, id))
@@ -157,13 +158,12 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 	if err != nil {
 		return environment.Container{}, false, err
 	}
-	combination, err := readResidentCandidate(ctx, tx)
+	projected, err := target.ForAgents(selected)
 	if err != nil {
 		return environment.Container{}, false, err
 	}
-	target, err := combination.ForAgents(selected)
-	if err != nil {
-		return environment.Container{}, false, err
+	if !environment.SameResidentCombination(projected, target) {
+		return environment.Container{}, false, fmt.Errorf("confirmed target changes saved agent selection: %w", apperr.ErrConflict)
 	}
 	if target.LarkVersion == "" {
 		var references int

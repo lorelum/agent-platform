@@ -188,6 +188,14 @@ func main() {
 	configApp := agentconfig.NewApplication(store, ompService, lifecycle, catalogReloader, ompReloader)
 	codexService := agentconfig.NewCodexService(store)
 	creator := controlplane.NewCreator(store, lifecycle, configApp, cfg.MaxContainers)
+	if cfg.ReleaseTokenFile != "" {
+		releases, err := github.NewResidentReleases(cfg.ReleaseTokenFile)
+		if err != nil {
+			logger.Error("release source configuration invalid", "err", err)
+			os.Exit(1)
+		}
+		creator.SetResidentReleaseSource(releases.Resolve)
+	}
 	creator.SetOMPConfigService(ompService)
 	creator.SetGitHubConfigService(githubService)
 	creator.SetPaseoProjection(cfg.PaseoExposureEnabled, cfg.PaseoDomainSuffix)

@@ -32,6 +32,7 @@ type Creator struct {
 	mcp                  *mcp.Service
 	agentconfig          *agentconfig.Application
 	responsesUpstream    func(context.Context) (string, error)
+	residentRelease      func(context.Context, string) (environment.ResidentRelease, error)
 	paseoExposureEnabled bool
 	paseoDomainSuffix    string
 	createMu             sync.Mutex
@@ -47,6 +48,7 @@ type CreationStore interface {
 	GetAppliedOMPConfig(context.Context, string) (agentconfig.AppliedOMPConfig, bool, error)
 	ContainerGitHubConfig(context.Context, string) (string, error)
 	GetGitHubConfig(context.Context, string) (connections.GitHubConfig, error)
+	SetResidentCandidate(context.Context, environment.ResidentCombination) error
 }
 
 func NewCreator(store CreationStore, env *environment.Service, config *agentconfig.Application, maxContainers int) *Creator {
