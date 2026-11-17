@@ -183,9 +183,9 @@ func (s *Service) Apply(ctx context.Context, id, agent string, req Request) (Res
 	if err := validate(agent, req); err != nil {
 		return Result{}, err
 	}
-	return s.apply(ctx, id, agent, req, "", "", "")
+	return s.apply(ctx, id, agent, req, "", "", "", nil)
 }
-func (s *Service) apply(ctx context.Context, id, agent string, req Request, marketplace, marketplaceName, sourceID string) (out Result, retErr error) {
+func (s *Service) apply(ctx context.Context, id, agent string, req Request, marketplace, marketplaceName, sourceID string, runtimeRevision *int64) (out Result, retErr error) {
 	unlock, err := s.environment.WaitLock(ctx, id)
 	if err != nil {
 		return Result{}, err
@@ -195,11 +195,14 @@ func (s *Service) apply(ctx context.Context, id, agent string, req Request, mark
 		return Result{}, err
 	}
 	if strings.HasPrefix(sourceID, "public-") {
+		if runtimeRevision == nil {
+			return Result{}, apperr.ErrConfirmationExpired
+		}
 		store, ok := s.store.(PublicationStore)
 		if !ok {
 			return Result{}, apperr.ErrConflict
 		}
-		if err := store.AcceptPublicPlugin(ctx, id, agent, req.Target, sourceID); err != nil {
+		if err := store.AcceptPublicPlugin(ctx, id, agent, req.Target, sourceID, *runtimeRevision); err != nil {
 			return Result{}, err
 		}
 		defer func() {

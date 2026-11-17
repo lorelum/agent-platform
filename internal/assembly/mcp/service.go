@@ -62,6 +62,8 @@ type Request struct {
 	Reload       bool               `json:"reload"`
 	Confirmation string             `json:"confirmation,omitempty"`
 	Bindings     map[string]Binding `json:"bindings,omitempty"`
+	// RetainSourceIDs is set only by compound selections, never by HTTP input.
+	RetainSourceIDs []string `json:"-"`
 }
 type Operation struct {
 	ID           string            `json:"id"`
@@ -361,17 +363,20 @@ func BindPublic(v Source, binding Binding) (Source, error) {
 	}
 	return v, validate(v)
 }
-func (s *Service) selected(ctx context.Context, id string, binding Binding, accepted []Source) (Source, error) {
-	if !strings.HasPrefix(id, "public-") {
+func (s *Service) selected(ctx context.Context, id string, binding Binding, accepted []Source, retain bool) (Source, error) {
+	if !retain && !strings.HasPrefix(id, "public-") {
 		return s.exact(ctx, id)
 	}
 	for _, source := range accepted {
 		if source.ID == id {
-			if len(binding.Env) == 0 && len(binding.Headers) == 0 {
+			if retain || len(binding.Env) == 0 && len(binding.Headers) == 0 {
 				return source, validate(source)
 			}
 			return BindPublic(source, binding)
 		}
+	}
+	if retain {
+		return Source{}, apperr.ErrConfirmationExpired
 	}
 	v, err := s.store.GetMCPSource(ctx, id)
 	if err != nil {
@@ -408,7 +413,7 @@ func (s *Service) Preview(ctx context.Context, id string, req Request) (Preview,
 		return p, err
 	}
 	accepted := emptySnapshot()
-	if state.Revision > 0 && slices.ContainsFunc(req.SourceIDs, func(id string) bool { return strings.HasPrefix(id, "public-") }) {
+	if state.Revision > 0 && (len(req.RetainSourceIDs) > 0 || slices.ContainsFunc(req.SourceIDs, func(id string) bool { return strings.HasPrefix(id, "public-") })) {
 		data, err := s.secrets.ReadMCPSecret(ctx, id, true, state.Digest)
 		if err != nil {
 			return p, err
@@ -425,9 +430,10 @@ func (s *Service) Preview(ctx context.Context, id string, req Request) (Preview,
 		seen[sourceID] = true
 		var v Source
 		var err error
-		if strings.HasPrefix(sourceID, "public-") {
+		retain := slices.Contains(req.RetainSourceIDs, sourceID)
+		if retain || strings.HasPrefix(sourceID, "public-") {
 			for _, agent := range req.Agents {
-				v, err = s.selected(ctx, sourceID, req.Bindings[sourceID], accepted.Agents[agent])
+				v, err = s.selected(ctx, sourceID, req.Bindings[sourceID], accepted.Agents[agent], retain)
 				if err != nil {
 					return p, err
 				}
@@ -456,10 +462,11 @@ func (s *Service) Preview(ctx context.Context, id string, req Request) (Preview,
 	}
 	p.Revision, p.RuntimeRevision = state.Revision, facts.Revision
 	b, err := json.Marshal(struct {
-		ID       string
-		Preview  Preview
-		Bindings map[string]Binding
-	}{id, p, req.Bindings})
+		ID              string
+		Preview         Preview
+		Bindings        map[string]Binding
+		RetainSourceIDs []string
+	}{id, p, req.Bindings, req.RetainSourceIDs})
 	if err != nil {
 		return p, fmt.Errorf("encode MCP preview: %w", err)
 	}
@@ -498,7 +505,7 @@ func (s *Service) PrepareInitial(ctx context.Context, id string, selections []Se
 			return nil, apperr.ErrInvalid
 		}
 		seen[selection.SourceID] = true
-		v, err := s.selected(ctx, selection.SourceID, selection.Binding, nil)
+		v, err := s.selected(ctx, selection.SourceID, selection.Binding, nil, false)
 		if err != nil {
 			return nil, err
 		}
@@ -589,7 +596,7 @@ func (s *Service) Apply(ctx context.Context, id string, req Request) (Operation,
 	for _, agent := range req.Agents {
 		entries := make([]Source, 0, len(req.SourceIDs))
 		for _, sourceID := range req.SourceIDs {
-			v, err := s.selected(ctx, sourceID, req.Bindings[sourceID], snapshot.Agents[agent])
+			v, err := s.selected(ctx, sourceID, req.Bindings[sourceID], snapshot.Agents[agent], slices.Contains(req.RetainSourceIDs, sourceID))
 			if err != nil {
 				return Operation{}, err
 			}

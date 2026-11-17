@@ -38,7 +38,7 @@ type LibraryStore interface {
 	DeletePluginEntry(context.Context, string, string, int64) error
 }
 type PublicationStore interface {
-	AcceptPublicPlugin(context.Context, string, string, string, string) error
+	AcceptPublicPlugin(context.Context, string, string, string, string, int64) error
 	SetPublicPluginResult(context.Context, string, string, string, string, Result) error
 }
 type Fetcher func(context.Context, string, string) ([]skills.File, skills.Source, error)
@@ -158,7 +158,7 @@ func (s *Service) RemoveEntry(ctx context.Context, id, name string, revision int
 	}
 	return s.store.DeletePluginEntry(ctx, id, name, revision)
 }
-func (s *Service) Install(ctx context.Context, worker, agent, sourceID, plugin string, confirmed bool) (Result, error) {
+func (s *Service) Install(ctx context.Context, worker, agent, sourceID, plugin string, confirmed bool, runtimeRevision *int64) (Result, error) {
 	if !validAgent(agent) || !confirmed || s.store == nil {
 		return Result{}, invalid()
 	}
@@ -202,7 +202,7 @@ func (s *Service) Install(ctx context.Context, worker, agent, sourceID, plugin s
 		}
 		req := Request{Action: "install", Target: entry.ID, Confirmed: true}
 		req.PackageSpec = packageSpec
-		return s.apply(ctx, worker, agent, req, locator, market, sourceID)
+		return s.apply(ctx, worker, agent, req, locator, market, sourceID, runtimeRevision)
 	}
 	return Result{}, apperr.ErrNotFound
 }

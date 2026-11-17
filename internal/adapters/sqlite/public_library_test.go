@@ -309,3 +309,50 @@ func TestPublicWithdrawalRevalidatesAtSkillAcceptance(t *testing.T) {
 		t.Fatal("acceptance-first operation could not finish", err)
 	}
 }
+
+func TestPublicPluginRejectsRuntimeChangeBeforeLock(t *testing.T) {
+	s := openTestStore(t)
+	ctx, _ := publicOwners(t, s)
+	source, err := s.SavePluginSource(ctx, plugins.LibrarySource{
+		ID: "plugin-source", Agent: "codex", Kind: "git", Name: "native",
+		URL: "https://github.com/example/catalog", Revision: 1,
+		Plugins: []plugins.Entry{{ID: "probe@native", Name: "probe", Source: json.RawMessage(`{"source":"local","path":"./probe"}`)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err := s.PublishResource(ctx, controlplane.PublishResource{Kind: "plugin", SourceID: source.ID, Revision: source.Revision, Plugin: "probe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO containers(id,name,framework,status,owner_user_id) VALUES('plugin-worker','Plugin','codex','running',?)`, accounts.OwnerID(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	env := &pluginLibraryEnvironment{beforeLock: func() error {
+		_, err := s.db.ExecContext(ctx, `UPDATE containers SET desired_revision=desired_revision+1 WHERE id='plugin-worker'`)
+		return err
+	}}
+	calls := 0
+	service := plugins.New(pluginLibraryRuntime{call: func(context.Context, string, string, any) (json.RawMessage, error) {
+		calls++
+		return nil, errors.New("fixture transport unavailable")
+	}}, env)
+	service.ConfigureLibrary(s, nil)
+	revision := int64(0)
+	if _, err := service.Install(ctx, "plugin-worker", "codex", version.ID, "probe", true, &revision); !errors.Is(err, apperr.ErrConfirmationExpired) {
+		t.Fatalf("runtime changed while waiting for lock: %v", err)
+	}
+	uses, err := s.AcceptedPublicResources(ctx, "plugin-worker")
+	if err != nil || len(uses) != 0 || calls != 0 {
+		t.Fatalf("stale confirmation accepted or dispatched: %+v calls=%d err=%v", uses, calls, err)
+	}
+	env.beforeLock = nil
+	revision = 1
+	if _, err := service.Install(ctx, "plugin-worker", "codex", version.ID, "probe", true, &revision); err != nil {
+		t.Fatal(err)
+	}
+	uses, err = s.AcceptedPublicResources(ctx, "plugin-worker")
+	if err != nil || len(uses) != 1 || uses[0].VersionID != version.ID || calls != 1 {
+		t.Fatalf("reconfirmed operation not accepted exactly once: %+v calls=%d err=%v", uses, calls, err)
+	}
+}

@@ -294,7 +294,7 @@ func (s *Server) handleApplyPublic(w http.ResponseWriter, r *http.Request) {
 			}
 			ids = append(ids, source.ID)
 		}
-		input := mcp.Request{Agents: []string{req.Agent}, SourceIDs: append(ids, v.ID), Reload: req.Reload, Confirmation: req.Confirmation, Bindings: map[string]mcp.Binding{v.ID: req.Binding}}
+		input := mcp.Request{Agents: []string{req.Agent}, SourceIDs: append(ids, v.ID), RetainSourceIDs: ids, Reload: req.Reload, Confirmation: req.Confirmation, Bindings: map[string]mcp.Binding{v.ID: req.Binding}}
 		if action == "preview" {
 			out, e := s.mcp.Preview(r.Context(), worker, input)
 			if e != nil {
@@ -330,7 +330,7 @@ func (s *Server) handleApplyPublic(w http.ResponseWriter, r *http.Request) {
 			writeMappedAPIError(w, apperr.ErrConfirmationExpired)
 			return
 		}
-		out, e := s.plugins.Install(r.Context(), worker, v.Plugin.Agent, v.ID, v.Plugin.Plugins[0].Name, true)
+		out, e := s.plugins.Install(r.Context(), worker, v.Plugin.Agent, v.ID, v.Plugin.Plugins[0].Name, true, &facts.DesiredRevision)
 		if e != nil {
 			writeMappedAPIError(w, e)
 			return

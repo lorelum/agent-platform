@@ -123,7 +123,7 @@ func (s *Server) handleInstallSavedPlugin(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, 400, "INVALID_ARGUMENT", "Saved plugin and confirmation required")
 		return
 	}
-	out, err := s.plugins.Install(r.Context(), r.PathValue("containerID"), r.PathValue("agent"), req.SourceID, req.Plugin, req.Confirmed)
+	out, err := s.plugins.Install(r.Context(), r.PathValue("containerID"), r.PathValue("agent"), req.SourceID, req.Plugin, req.Confirmed, nil)
 	if err != nil {
 		writeMappedAPIError(w, err)
 		return

@@ -275,6 +275,49 @@ func TestPublicMCPPreservesEachTargetBinding(t *testing.T) {
 			t.Fatalf("%s binding replaced by another Agent's binding", agent)
 		}
 	}
+	private, err := service.Save(ctx, mcp.Source{Name: "Private", Enabled: true, Transport: "http", URL: "https://example.invalid/private-original", Headers: map[string]string{"Authorization": "private-fixture"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(mcp.Request{Agents: []string{"codex"}, SourceIDs: []string{private.ID}})
+	private.URL = "https://example.invalid/private-edit-not-applied"
+	private, err = service.Save(ctx, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicSelection := mcp.Request{
+		Agents: []string{"codex"}, SourceIDs: []string{private.ID, version.ID},
+		RetainSourceIDs: []string{private.ID},
+		Bindings:        map[string]mcp.Binding{version.ID: {Headers: map[string]string{"Authorization": "codex-fixture"}}},
+	}
+	assertPrivate := func(wantURL string) {
+		t.Helper()
+		state, err := store.GetMCPState(ctx, "bindings")
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := secrets.ReadMCPSecret(ctx, "bindings", true, state.Digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var accepted mcp.Snapshot
+		if err := json.Unmarshal(raw, &accepted); err != nil {
+			t.Fatal(err)
+		}
+		entry := accepted.Agents["codex"][0]
+		if entry.ID != private.ID || entry.URL != wantURL || entry.Headers["Authorization"] != "private-fixture" {
+			t.Fatalf("unrelated private definition or binding changed: %+v", entry)
+		}
+	}
+	apply(publicSelection)
+	assertPrivate("https://example.invalid/private-original")
+	apply(mcp.Request{Agents: []string{"codex"}, SourceIDs: []string{private.ID, version.ID}})
+	assertPrivate(private.URL)
+	if err := service.Delete(ctx, private.ID, private.Revision); err != nil {
+		t.Fatal(err)
+	}
+	apply(publicSelection)
+	assertPrivate(private.URL)
 	apply(mcp.Request{Agents: []string{"omp"}, SourceIDs: []string{}})
 	if _, err := service.Preview(ctx, "bindings", mcp.Request{Agents: []string{"omp"}, SourceIDs: []string{version.ID}}); !errors.Is(err, apperr.ErrInvalid) {
 		t.Fatalf("new Agent borrowed another Agent's binding: %v", err)

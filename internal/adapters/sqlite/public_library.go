@@ -273,7 +273,7 @@ func (s *Store) CopyPublicVersion(ctx context.Context, id, name string) (string,
 	return privateID, nil
 }
 
-func (s *Store) AcceptPublicPlugin(ctx context.Context, worker, agent, plugin, id string) error {
+func (s *Store) AcceptPublicPlugin(ctx context.Context, worker, agent, plugin, id string, runtimeRevision int64) error {
 	return s.withImmediateTx(ctx, func(q queryer) error {
 		if err := checkOwner(ctx, q, "containers", worker); err != nil {
 			return err
@@ -286,8 +286,12 @@ func (s *Store) AcceptPublicPlugin(ctx context.Context, worker, agent, plugin, i
 			return apperr.ErrInvalid
 		}
 		var status string
-		if err = q.QueryRowContext(ctx, `SELECT status FROM containers WHERE id=?`, worker).Scan(&status); err != nil {
+		var revision int64
+		if err = q.QueryRowContext(ctx, `SELECT status,desired_revision FROM containers WHERE id=?`, worker).Scan(&status, &revision); err != nil {
 			return err
+		}
+		if revision != runtimeRevision {
+			return apperr.ErrConfirmationExpired
 		}
 		if status != "running" {
 			return apperr.ErrConflict

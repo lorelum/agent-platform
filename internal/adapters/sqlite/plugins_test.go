@@ -16,9 +16,17 @@ import (
 	"github.com/pressly/goose/v3"
 )
 
-type pluginLibraryEnvironment struct{ locked bool }
+type pluginLibraryEnvironment struct {
+	locked     bool
+	beforeLock func() error
+}
 
 func (e *pluginLibraryEnvironment) WaitLock(context.Context, string) (func(), error) {
+	if e.beforeLock != nil {
+		if err := e.beforeLock(); err != nil {
+			return nil, err
+		}
+	}
 	e.locked = true
 	return func() { e.locked = false }, nil
 }
@@ -86,10 +94,10 @@ func TestPluginLibraryPersistenceIsIndependentOfWorker(t *testing.T) {
 	if err != nil || len(items) != 1 || items[0].ID != source.ID || items[0].Commit != source.Commit || len(items[0].Plugins) != 1 || items[0].Plugins[0].ID != "probe@native" {
 		t.Fatalf("catalog lost on reopen: %+v %v", items, err)
 	}
-	if _, err = service.Install(ctx, "worker", "omp", source.ID, "probe", true); err == nil || calls != 0 {
+	if _, err = service.Install(ctx, "worker", "omp", source.ID, "probe", true, nil); err == nil || calls != 0 {
 		t.Fatal("cross-agent entry dispatched")
 	}
-	if _, err = service.Install(ctx, "worker", "codex", source.ID, "probe", true); err != nil || calls != 1 {
+	if _, err = service.Install(ctx, "worker", "codex", source.ID, "probe", true, nil); err != nil || calls != 1 {
 		t.Fatalf("explicit application did not reach worker: %v", err)
 	}
 	if err = service.RemoveEntry(ctx, source.ID, "probe", 1); err != nil {
