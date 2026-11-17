@@ -11,7 +11,6 @@ import (
 	audit "github.com/lorelum/agent-platform/internal/audit"
 	controlplane "github.com/lorelum/agent-platform/internal/controlplane"
 	environment "github.com/lorelum/agent-platform/internal/environment"
-	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
 	secretpolicy "github.com/lorelum/agent-platform/internal/secretpolicy"
 	"os"
 	"path/filepath"
@@ -54,11 +53,6 @@ func openTestStore(t *testing.T) *Store {
 		t.Fatalf("Open test DB: %v", err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	for _, framework := range []string{"pi"} {
-		if err := s.CreateFrameworkImage(context.Background(), &taskenv.FrameworkImage{Framework: framework, Repository: "ghcr.io/example/" + framework + "-worker", Tag: "baseline-v2.15"}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if err := s.SetResidentCandidate(context.Background(), environment.ResidentCombination{
 		Base:   environment.ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v2.15"},
 		Agents: map[string]environment.ResidentImage{"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v2.15"}},

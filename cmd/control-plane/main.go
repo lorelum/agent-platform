@@ -110,12 +110,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("accounts: %v", err)
 	}
-	if cfg.K8sConfigured {
-		if err := validateWorkerImages(ctx, store); err != nil {
-			logger.Error("worker image configuration invalid; initialize DB before starting", "err", err)
-			os.Exit(1)
-		}
-	}
 
 	// 3b. 容器供给依赖；未配置 Kubernetes 时创建接口显式返回 503。
 	var operator residentenv.WorkerOperator

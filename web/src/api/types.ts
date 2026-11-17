@@ -1277,7 +1277,7 @@ export interface paths {
         post?: never;
         /**
          * 删除框架 worker 镜像映射
-         * @description 仍有非常驻容器引用时返回 409；引用检查与删除在同一事务内完成。旧 codex 映射不再被常驻消费，可删除且不影响实例固定组合。
+         * @description 仅删除映射，不关联 containers.framework，也不删除镜像、执行环境或已受理执行的固定 digest。后续 Pi 运行时解析与准入需要重新登记映射；不影响常驻实例的固定组合。
          */
         delete: operations["deleteFrameworkImage"];
         options?: never;
@@ -5767,7 +5767,6 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
-            409: components["responses"]["Conflict"];
             500: components["responses"]["Internal"];
         };
     };

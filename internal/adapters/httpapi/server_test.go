@@ -1066,7 +1066,7 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 未装配提供方（stdio 形态）：字段省略
+	// 未装配快照提供方：省略 runtime 字段。
 	rec := doReq(t, s.Handler(), "GET", "/v1/containers/c-rt", "test-token")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("detail = %d", rec.Code)
@@ -1075,10 +1075,10 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 		t.Fatalf("retired activity snapshot present: %s", rec.Body.String())
 	}
 	if strings.Contains(rec.Body.String(), `"runtime"`) {
-		t.Fatalf("stdio 形态不应含 runtime 字段: %s", rec.Body.String())
+		t.Fatalf("未装配快照提供方时不应含 runtime 字段: %s", rec.Body.String())
 	}
 
-	// 装配提供方（tcp 形态）：快照一等字段
+	// 装配快照提供方：返回 worker TCP 状态。
 	hb := time.Unix(1700000000, 0).UTC()
 	s.SetRuntimeSnapshotProvider(func(containerID string) (workerops.Snapshot, bool) {
 		if containerID != "c-rt" {

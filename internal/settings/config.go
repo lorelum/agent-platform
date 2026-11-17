@@ -121,7 +121,7 @@ var inClusterSADir = "/var/run/secrets/kubernetes.io/serviceaccount"
 // applyInClusterDefaults 无显式 K8s env 时尝试 in-cluster 配置（#132 判定规则）：
 // apiserver 地址取自集群环境（KUBERNETES_SERVICE_HOST/PORT），CA 与 token 走
 // kubelet 投影文件（token ~1h 轮换，消费侧按文件读取自动跟随）。投影缺失或不在
-// 集群内 = 未配置（stdio 本地开发继续可用；tcp 由 validate 双向禁则拒启）。
+// 集群内 = 未配置（仍可运行本地 HTTP/DB；显式配置残缺由 validate 拒绝）。
 func applyInClusterDefaults(c *Config) {
 	if c.K8sAPIURL != "" || c.K8sCAFile != "" || c.K8sToken != "" || c.K8sTokenFile != "" {
 		return // 显式 env 存在（哪怕部分）——in-cluster 不参与，残缺交 validate 拒

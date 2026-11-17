@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"flag"
 	"os"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/apperr"
-	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
 )
 
 func TestConfigureWorkerImageOffline(t *testing.T) {
@@ -51,9 +49,6 @@ func TestConfigureWorkerImageOffline(t *testing.T) {
 	if err != nil || got.Tag != "baseline-v2.16" {
 		t.Fatalf("image: %+v %v", got, err)
 	}
-	if err := validateWorkerImages(ctx, s); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestConfigureWorkerImageRejectsIncompleteInputBeforeDBOpen(t *testing.T) {
@@ -79,34 +74,5 @@ func TestExplicitEmptyOfflineFlagDoesNotStartService(t *testing.T) {
 	}
 	if err := configureWorkerImage(context.Background(), o, &bytes.Buffer{}); err == nil {
 		t.Fatal("empty command accepted")
-	}
-}
-
-func TestStartupRejectsLegacyContainerWithoutFrameworkMapping(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "legacy-reference.db")
-	store, err := sqlite.Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	// Simulate a historical registered framework during the initial migration;
-	// current registration APIs correctly refuse creating this orphan.
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := db.Exec(`INSERT INTO containers(id,name,framework,status) VALUES('legacy-pi','legacy-pi','pi','released')`); err != nil {
-		t.Fatal(err)
-	}
-	if err := validateWorkerImages(ctx, store); !errors.Is(err, apperr.ErrNotFound) {
-		t.Fatalf("legacy reference admitted without mapping: %v", err)
-	}
-	if err := store.CreateFrameworkImage(ctx, &taskenv.FrameworkImage{Framework: "pi", Repository: "ghcr.io/example/pi-worker", Tag: "baseline-v2.15"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := validateWorkerImages(ctx, store); err != nil {
-		t.Fatal(err)
 	}
 }

@@ -5,11 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
-	"sync"
 	"testing"
 
 	apperr "github.com/lorelum/agent-platform/internal/apperr"
-	environment "github.com/lorelum/agent-platform/internal/environment"
 	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
 	workerimage "github.com/lorelum/agent-platform/internal/image"
 	"github.com/pressly/goose/v3"
@@ -126,80 +124,6 @@ func TestFrameworkImageRejectsInvalidValuesAndCorruption(t *testing.T) {
 	}
 	if _, err := s.GetFrameworkImage(ctx, "pi"); !errors.Is(err, workerimage.ErrInvalid) {
 		t.Fatalf("corruption: %v", err)
-	}
-	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "bad", Name: "bad", Framework: "pi"}); !errors.Is(err, workerimage.ErrInvalid) {
-		t.Fatalf("register corrupted image: %v", err)
-	}
-}
-
-func TestContainerRegistrationPathsRequireMapping(t *testing.T) {
-	ctx := context.Background()
-	s := freshImageStore(t)
-	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "adopt", Name: "adopt", Framework: "pi", Status: "running"}); !errors.Is(err, workerimage.ErrFrameworkImageUnavailable) {
-		t.Fatalf("adopt registration: %v", err)
-	}
-	rows, err := s.ListContainers(ctx)
-	if err != nil || len(rows) != 0 {
-		t.Fatalf("orphan registrations: %+v %v", rows, err)
-	}
-}
-
-func TestReferencedImageCannotBeDeletedInAnyContainerState(t *testing.T) {
-	for _, status := range []string{"creating", "running", "released", "failed", "deleting"} {
-		t.Run(status, func(t *testing.T) {
-			ctx := context.Background()
-			s := freshImageStore(t)
-			if err := s.CreateFrameworkImage(ctx, imageFor("pi", "baseline-v2.15")); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "ref", Name: "ref", Framework: "pi", Status: status}); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.DeleteFrameworkImage(ctx, "pi"); !errors.Is(err, apperr.ErrConflict) {
-				t.Fatalf("delete referenced: %v", err)
-			}
-		})
-	}
-}
-
-// The registration mapping check and deletion reference check remain transactional.
-func TestDeleteRacesContainerRegistration(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "race.db")
-	first, err := Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer first.Close()
-	second, err := Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer second.Close()
-	if err := first.CreateFrameworkImage(ctx, imageFor("pi", "baseline-v2.15")); err != nil {
-		t.Fatal(err)
-	}
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(2)
-	var registerErr, deleteErr error
-	go func() {
-		defer wg.Done()
-		<-start
-		registerErr = first.RegisterEnvironment(ctx, &environment.Container{ID: "retained-pi", Name: "retained-pi", Framework: "pi", Status: "running"})
-	}()
-	go func() { defer wg.Done(); <-start; deleteErr = second.DeleteFrameworkImage(ctx, "pi") }()
-	close(start)
-	wg.Wait()
-	if registerErr == nil && deleteErr == nil {
-		t.Fatal("both registration and image deletion committed")
-	}
-	var count int
-	if err := first.db.QueryRow(`SELECT COUNT(*) FROM containers c LEFT JOIN framework_images i ON i.framework=c.framework WHERE i.framework IS NULL`).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != 0 {
-		t.Fatal("registration committed without its mapping")
 	}
 }
 

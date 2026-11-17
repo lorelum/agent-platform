@@ -191,7 +191,6 @@ func TestActivateValidationRejects(t *testing.T) {
 	if err := app.ActivateCatalogProfile(ctx, "ctr-run", "prof-zero", "op-test"); !errors.Is(err, codex.ErrInvalidSpec) {
 		t.Fatalf("零值字段条目期望受理拒绝（全深度校验），got %v", err)
 	}
-	seedLifecycleImage(t, store, "pi", "ghcr.io/example/pi-worker", "baseline-v2.15")
 	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-pi", Name: "pi", Framework: "pi", Status: "running", ConfigJSON: "{}"}); err != nil {
 		t.Fatal(err)
 	}

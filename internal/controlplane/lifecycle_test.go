@@ -19,7 +19,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
-	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
 	config "github.com/lorelum/agent-platform/internal/settings"
 	_ "modernc.org/sqlite"
 )
@@ -241,13 +240,6 @@ func openLifecycleStorePath(t *testing.T) (*storage.Store, string) {
 	}
 	seedCreationFixtures(t, s)
 	return s, path
-}
-
-func seedLifecycleImage(t *testing.T, store *storage.Store, framework, repository, tag string) {
-	t.Helper()
-	if err := store.CreateFrameworkImage(context.Background(), &taskenv.FrameworkImage{Framework: framework, Repository: repository, Tag: tag}); err != nil {
-		t.Fatalf("seed %s framework image: %v", framework, err)
-	}
 }
 
 func lifecycleConfig() *config.Config {

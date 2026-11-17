@@ -66,22 +66,3 @@ func configureWorkerImage(ctx context.Context, o *workerImageOptions, output io.
 	}
 	return nil
 }
-
-// Historical resident and unsupported mappings do not drive startup or recovery.
-// Pi remains the execution runtime consumer.
-func validateWorkerImages(ctx context.Context, store *sqlite.Store) error {
-	containers, err := store.ListContainers(ctx)
-	if err != nil {
-		return err
-	}
-	for _, c := range containers {
-		if c.Framework != "pi" {
-			continue
-		}
-		if _, err := store.GetFrameworkImage(ctx, c.Framework); err != nil {
-			return fmt.Errorf("container %s framework image: %w", c.ID, err)
-		}
-		break
-	}
-	return nil
-}

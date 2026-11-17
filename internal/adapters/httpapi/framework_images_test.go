@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
-	"github.com/lorelum/agent-platform/internal/environment"
 	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
 	"github.com/lorelum/agent-platform/internal/settings"
 	"net/http"
@@ -75,15 +74,12 @@ func TestFrameworkImageCRUDAndAuth(t *testing.T) {
 	if updated.Framework != "pi" || updated.Repository != "ghcr.io/example/pi-next" || updated.Tag != "baseline-v2.16" || updated.UpdatedAt == "" {
 		t.Fatalf("updated: %+v", updated)
 	}
-	if err := registerHTTPFixtureContainer(fixtureStore(s), context.Background(), &environment.Container{ID: "pi1", Name: "pi1", Framework: "pi"}); err != nil {
-		t.Fatal(err)
-	}
 	rec = doReq(t, s.Handler(), "DELETE", path+"/pi", "test-token")
-	if rec.Code != http.StatusConflict || decodeError(t, rec).Error.Code != "CONFLICT" {
-		t.Fatalf("referenced deletion: %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
 	}
-	if _, err := fixtureStore(s).GetFrameworkImage(context.Background(), "pi"); err != nil {
-		t.Fatalf("rejected deletion removed image: %v", err)
+	if rec := doReq(t, s.Handler(), "GET", path+"/pi", "test-token"); rec.Code != http.StatusNotFound {
+		t.Fatalf("deleted mapping remains available: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Unsupported writes cannot create inert mappings.

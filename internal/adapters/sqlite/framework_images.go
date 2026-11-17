@@ -28,16 +28,6 @@ func readFrameworkImage(ctx context.Context, q interface {
 	return image, nil
 }
 
-// requireFrameworkImage runs inside the registration transaction. A concurrent
-// DELETE cannot commit a missing mapping together with a new container reference.
-func requireFrameworkImage(ctx context.Context, tx *sql.Tx, framework string) error {
-	_, err := readFrameworkImage(ctx, tx, framework)
-	if errors.Is(err, apperr.ErrNotFound) {
-		return fmt.Errorf("framework %s: %w: %w", framework, workerimage.ErrFrameworkImageUnavailable, err)
-	}
-	return err
-}
-
 func (s *Store) GetFrameworkImage(ctx context.Context, framework string) (taskenv.FrameworkImage, error) {
 	return readFrameworkImage(ctx, s.db, framework)
 }
@@ -120,13 +110,6 @@ func (s *Store) DeleteFrameworkImage(ctx context.Context, framework string) erro
 	defer tx.Rollback()
 	if _, err := readFrameworkImage(ctx, tx, framework); err != nil {
 		return err
-	}
-	var count int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM containers WHERE framework = ? AND framework <> 'codex'`, framework).Scan(&count); err != nil {
-		return fmt.Errorf("count framework references: %w", err)
-	}
-	if count != 0 {
-		return fmt.Errorf("framework image is referenced: %w", apperr.ErrReferenced)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM framework_images WHERE framework = ?`, framework); err != nil {
 		return mapStorageError("delete framework image", err)

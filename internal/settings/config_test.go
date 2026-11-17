@@ -184,7 +184,7 @@ func TestLoadPaseoExposureValidMultiLabelSuffix(t *testing.T) {
 }
 
 func TestLoadPaseoExposureRequiresKubernetes(t *testing.T) {
-	// 未配置 K8s（stdio 默认）而启用暴露面 → fail-closed
+	// 未配置 K8s 而启用暴露面 → fail-closed
 	t.Setenv("CONTROL_PLANE_PASEO_EXPOSURE_ENABLED", "true")
 	t.Setenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX", "lorelum.com")
 	t.Setenv("CONTROL_PLANE_PASEO_VHOST_LISTEN", "10.42.0.1:8091")
@@ -282,12 +282,11 @@ func TestLoadInClusterDefaults(t *testing.T) {
 	}
 }
 
-func TestLoadStdioWithoutK8sStaysLocal(t *testing.T) {
+func TestLoadWithoutK8sStaysLocal(t *testing.T) {
 	clearK8sEnv(t)
-	// 判定规则：stdio + 无显式 K8s env = 本地开发形态（冒烟零回归）
 	c, err := Load()
 	if err != nil {
-		t.Fatalf("stdio 本地形态应加载: %v", err)
+		t.Fatalf("本地 HTTP/DB 形态应加载: %v", err)
 	}
 	if c.K8sConfigured {
 		t.Fatal("无 K8s 配置时 K8sConfigured 应为 false")
