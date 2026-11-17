@@ -141,7 +141,7 @@ func TestInitialInstructionPinsDeletedContentAndRecoversOnlyReceipt(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, _, err = store.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "initial-worker", Name: "Initial worker", Framework: "codex"}, InitialInstructions: initial}, "initial-instructions", "hash", 0)
+			_, _, err = store.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "initial-worker", Name: "Initial worker", Framework: "codex"}, ResidentAgents: []string{"codex"}, InitialInstructions: initial}, "initial-instructions", "hash", 0)
 			if err != nil {
 				t.Fatal(err)
 			}

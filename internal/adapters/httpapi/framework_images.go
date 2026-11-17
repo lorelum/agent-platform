@@ -91,6 +91,10 @@ func (s *Server) handleUpdateFrameworkImage(w http.ResponseWriter, r *http.Reque
 	}
 	framework := r.PathValue("framework")
 	image := taskenv.FrameworkImage{Framework: framework, Repository: req.Repository, Tag: req.Tag}
+	if err := taskenv.ValidateFrameworkImage(&image); err != nil {
+		writeFrameworkImageError(w, err)
+		return
+	}
 	before, err := s.taskAssets.GetFrameworkImage(r.Context(), framework)
 	if err != nil {
 		writeFrameworkImageError(w, err)

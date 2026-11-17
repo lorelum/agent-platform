@@ -71,6 +71,12 @@ func TestAdminAuth(t *testing.T) {
 	if code, _ := adminDo(t, srv, "GET", "/admin/config", "", true); code != http.StatusOK {
 		t.Fatalf("正确 token: got %d", code)
 	}
+	if code, _ := adminDo(t, srv, "PUT", "/admin/config", `{}`, true); code != http.StatusNotFound {
+		t.Fatalf("retired config write: %d", code)
+	}
+	if code, _ := adminDo(t, srv, "POST", "/admin/upstreams/corp/activate", "", true); code != http.StatusNotFound {
+		t.Fatalf("retired activation: %d", code)
+	}
 	// 错误方法：白名单语义 404（不使用 ServeMux 的 405）
 	if code, _ := adminDo(t, srv, "POST", "/admin/config", "{}", true); code != http.StatusNotFound {
 		t.Fatalf("POST /admin/config = %d, want 404", code)
@@ -133,7 +139,7 @@ func TestAdminPutConfigFieldSemantics(t *testing.T) {
 		"非法 JSON":      `not-json`,
 		"顶层 null（非对象）": `null`,
 	} {
-		code, m := adminDo(t, srv, "PUT", "/admin/config", body, true)
+		code, m := adminDo(t, srv, "PUT", "/admin/protocols/responses/config", body, true)
 		want := http.StatusOK
 		if name != "空对象（幂等）" && name != "null 字段（幂等）" {
 			want = http.StatusBadRequest
@@ -155,7 +161,7 @@ func TestAdminPutChangeAccepted(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	srv := newAdminServer(t, fake, nil)
 
-	code, m := adminDo(t, srv, "PUT", "/admin/config", `{"apiKey": "test-upstream-key-2"}`, true)
+	code, m := adminDo(t, srv, "PUT", "/admin/protocols/responses/config", `{"apiKey": "test-upstream-key-2"}`, true)
 	if code != http.StatusOK {
 		t.Fatalf("有效变更应 200, got %d（%v）", code, m)
 	}
@@ -177,7 +183,7 @@ func TestAdminPutChangeAccepted(t *testing.T) {
 		p, _ := m["persistence"].(map[string]any)
 		return p != nil && p["status"] == "synced"
 	})
-	code, m = adminDo(t, srv, "PUT", "/admin/config", `{"apiKey": "test-upstream-key-2"}`, true)
+	code, m = adminDo(t, srv, "PUT", "/admin/protocols/responses/config", `{"apiKey": "test-upstream-key-2"}`, true)
 	if code != http.StatusOK || m["generation"] != float64(2) {
 		t.Fatalf("幂等重放应 200/gen 不变: %d %v", code, m["generation"])
 	}
@@ -191,7 +197,7 @@ func TestAdminPutPatchFailureObservable(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	fake.FailNextPatch(ErrSecretWriteRejected)
 	srv := newAdminServer(t, fake, nil)
-	code, body := adminDo(t, srv, "PUT", "/admin/config", `{"apiKey":"test-upstream-key-2"}`, true)
+	code, body := adminDo(t, srv, "PUT", "/admin/protocols/responses/config", `{"apiKey":"test-upstream-key-2"}`, true)
 	if code != 503 || body["code"] != "config_write_rejected" {
 		t.Fatalf("code=%d body=%v", code, body)
 	}
@@ -199,7 +205,7 @@ func TestAdminPutPatchFailureObservable(t *testing.T) {
 	if current["generation"] != float64(1) {
 		t.Fatal("rejected write changed generation")
 	}
-	if code, _ := adminDo(t, srv, "PUT", "/admin/config", `{"adminToken":"x"}`, true); code != 400 {
+	if code, _ := adminDo(t, srv, "PUT", "/admin/protocols/responses/config", `{"adminToken":"x"}`, true); code != 400 {
 		t.Fatalf("adminToken not rejected: %d", code)
 	}
 }
@@ -207,7 +213,7 @@ func TestAdminPutPatchFailureObservable(t *testing.T) {
 func TestAdminOverlongPutBody(t *testing.T) {
 	fake := NewFakeSecretStore(testFields())
 	srv := newAdminServer(t, fake, func(o *AdminOptions) { o.MaxUpdateBytes = 64 })
-	code, _ := adminDo(t, srv, "PUT", "/admin/config", `{"apiKey": "`+strings.Repeat("k", 128)+`"}`, true)
+	code, _ := adminDo(t, srv, "PUT", "/admin/protocols/responses/config", `{"apiKey": "`+strings.Repeat("k", 128)+`"}`, true)
 	if code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("超限 PUT body: %d", code)
 	}

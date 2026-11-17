@@ -20,16 +20,6 @@ export async function listUpstreamModels(
 
 // ---- gateway（GET 只读 + #144 上游写两端点）----
 
-export async function updateGatewayConfig(
-  req: Schemas['GatewayConfigUpdate'],
-): Promise<Schemas['GatewayConfigView']> {
-  const res = await configWriteFetch('/v1/gateway/config', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(req),
-  });
-  return confirmedConfig(res);
-}
 
 export async function updateGatewayProtocolConfig(
   protocol: GatewayProtocol,
@@ -44,10 +34,6 @@ export async function updateGatewayProtocolConfig(
   );
 }
 
-export async function gatewayConfig(): Promise<Schemas['GatewayConfigView']> {
-  const res = await authedFetch('/v1/gateway/config');
-  return readJson(res);
-}
 
 /**
  * 预置上游组与当前生效组（#146 / #156）：每组给别名 + baseURL + key 指纹

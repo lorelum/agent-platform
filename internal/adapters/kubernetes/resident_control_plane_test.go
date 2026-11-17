@@ -4,14 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
+	"reflect"
+	"testing"
+
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	execenv "github.com/lorelum/agent-platform/internal/execution/environment"
 	"github.com/lorelum/agent-platform/internal/native/codex"
-	"path/filepath"
-	"reflect"
-	"testing"
 
 	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	storage "github.com/lorelum/agent-platform/internal/adapters/sqlite"
@@ -41,7 +42,7 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 	if err := store.SetResidentCandidate(ctx, candidate); err != nil {
 		t.Fatal(err)
 	}
-	container, _, err := store.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "ctr-integration", Name: "integration", Framework: "codex", CatalogSnapshotJSON: string(acceptedCatalog), ResourcesJSON: `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}}`, ConfigJSON: `{}`}}, "create", "hash", 0)
+	container, _, err := store.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "ctr-integration", Name: "integration", Framework: "codex", CatalogSnapshotJSON: string(acceptedCatalog), ResourcesJSON: `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}}`, ConfigJSON: `{}`}, ResidentAgents: []string{"codex"}}, "create", "hash", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,8 +80,8 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 	if err := store.SetResidentCandidate(ctx, candidate); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CreateFrameworkImage(ctx, &execenv.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/obsolete", Tag: "baseline-v9.0"}); err != nil {
-		t.Fatal(err)
+	if err := store.CreateFrameworkImage(ctx, &execenv.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/obsolete", Tag: "baseline-v9.0"}); !errors.Is(err, apperr.ErrInvalid) {
+		t.Fatalf("retired resident mapping accepted: %v", err)
 	}
 	cs.ClearActions()
 	if err := reconciler.ReconcileOnce(ctx); err != nil {
@@ -98,7 +99,7 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 	creator.SetResidentReleaseSource(func(context.Context, string) (environment.ResidentRelease, error) {
 		return environment.ResidentRelease{Combination: candidate}, nil
 	})
-	if _, _, err := creator.UpdateCombination(ctx, container.ID, "explicit-update", 0, false, "", candidate); err != nil {
+	if _, _, err := creator.UpdateCombination(ctx, container.ID, "explicit-update", 0, candidate); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconciler.ReconcileOnce(ctx); err != nil {
@@ -134,9 +135,6 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 	}
 	if *restored.Spec.Replicas != 0 || restored.Spec.Template.Spec.Containers[0].Image != "ghcr.io/example/resident-worker:baseline-v2.0" {
 		t.Fatalf("released restore upgraded or woke instance: %+v", restored.Spec)
-	}
-	if err := store.DeleteFrameworkImage(ctx, "codex"); err != nil {
-		t.Fatalf("obsolete resident mapping retained as second authority: %v", err)
 	}
 }
 

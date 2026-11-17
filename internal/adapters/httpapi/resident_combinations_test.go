@@ -22,7 +22,7 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 			t.Fatalf("anonymous candidate %s: %d", method, rec.Code)
 		}
 	}
-	for _, path := range []string{"/v1/containers/resident/runtime-update", "/v1/containers/resident/facts"} {
+	for _, path := range []string{"/v1/containers/resident/runtime-update"} {
 		if rec := doReq(t, s.Handler(), "POST", path, ""); rec.Code != http.StatusUnauthorized {
 			t.Fatalf("anonymous instance operation: %d", rec.Code)
 		}
@@ -80,7 +80,7 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx = accounts.WithAccess(ctx, accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
-	accepted, _, err := fixtureStore(s).CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "resident", Name: "resident", Framework: "codex"}}, "create", "hash", 0)
+	accepted, _, err := fixtureStore(s).CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "resident", Name: "resident", Framework: "codex"}, ResidentAgents: []string{"codex"}}, "create", "hash", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,32 +120,40 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 		s.Handler().ServeHTTP(rec, req)
 		return rec
 	}
-	if rec := update("", map[string]any{"revision": 0, "maintenance": false, "target": target}); rec.Code != http.StatusBadRequest {
+	for _, retired := range []map[string]any{
+		{"revision": 0, "target": target, "maintenance": true},
+		{"revision": 0, "target": target, "ompConfigId": "omp-selected"},
+	} {
+		if rec := update("retired", retired); rec.Code != http.StatusBadRequest {
+			t.Fatalf("retired update selection accepted: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	if rec := update("", map[string]any{"revision": 0, "target": target}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("missing key: %d", rec.Code)
 	}
-	if rec := update("op", map[string]any{"revision": 0, "maintenance": false}); rec.Code != http.StatusBadRequest {
+	if rec := update("op", map[string]any{"revision": 0}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("missing confirmed target: %d", rec.Code)
 	}
 	target.Base.Tag = "baseline-v6.0"
-	if rec := update("changed", map[string]any{"revision": 1, "maintenance": false, "target": target}); rec.Code != http.StatusConflict {
+	if rec := update("changed", map[string]any{"revision": 1, "target": target}); rec.Code != http.StatusConflict {
 		t.Fatalf("stale instance revision accepted: %d", rec.Code)
 	}
 	target.Base.Tag = "baseline-v5.0"
-	if rec := update("op", map[string]any{"revision": 0, "maintenance": false, "target": target}); rec.Code != http.StatusAccepted {
+	if rec := update("op", map[string]any{"revision": 0, "target": target}); rec.Code != http.StatusAccepted {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", `{"baseTag":"baseline-v4.0","codexTag":"baseline-v4.0","ompTag":"baseline-v4.0"}`); rec.Code != http.StatusOK {
 		t.Fatal(rec.Body.String())
 	}
 	target.Base.Tag = "baseline-v6.0"
-	if rec := update("op", map[string]any{"revision": 0, "maintenance": false, "target": target}); rec.Code != http.StatusConflict {
+	if rec := update("op", map[string]any{"revision": 0, "target": target}); rec.Code != http.StatusConflict {
 		t.Fatalf("replay changed its target: %d", rec.Code)
 	}
 	target.Base.Tag = "baseline-v5.0"
 	s.creator.SetResidentReleaseSource(func(context.Context, string) (environment.ResidentRelease, error) {
 		return environment.ResidentRelease{}, errors.New("source offline after acceptance")
 	})
-	if rec := update("op", map[string]any{"revision": 0, "maintenance": false, "target": target}); rec.Code != http.StatusAccepted {
+	if rec := update("op", map[string]any{"revision": 0, "target": target}); rec.Code != http.StatusAccepted {
 		t.Fatalf("replay: %d %s", rec.Code, rec.Body.String())
 	}
 	current, err := fixtureStore(s).GetContainer(ctx, accepted.ID)

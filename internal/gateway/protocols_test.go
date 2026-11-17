@@ -129,7 +129,7 @@ func TestActiveAliasesPerSlotFollowRenameAndDelete(t *testing.T) {
 	fake := NewFakeSecretStore(presetFields())
 	store := startTestStore(t, fake)
 	srv := newAdminServerForStore(t, store)
-	for _, path := range []string{"/admin/upstreams/corp/activate", "/admin/protocols/chat/upstreams/corp/activate"} {
+	for _, path := range []string{"/admin/protocols/responses/upstreams/corp/activate", "/admin/protocols/chat/upstreams/corp/activate"} {
 		if code, m := adminDo(t, srv, "POST", path, "", true); code != 200 {
 			t.Fatalf("%s: %d %v", path, code, m)
 		}
@@ -272,7 +272,7 @@ func TestEmptyResponsesKeepsAdminAndOtherProtocolsServing(t *testing.T) {
 					t.Fatalf("%s: status=%d, body=%v, upstream=%d, error=%v", route.path, resp.StatusCode, body, rt.count(), err)
 				}
 			}
-			view, err = client.UpdateConfig(t.Context(), gatewayclient.ConfigUpdate{
+			view, err = client.UpdateProtocolConfig(t.Context(), "responses", gatewayclient.ConfigUpdate{
 				UpstreamBaseURL: ptr("http://responses.example:3000"), APIKey: ptr("test-responses-key"),
 			})
 			if err != nil || view.UpstreamBaseURL != "http://responses.example:3000" || !view.APIKey.Configured {

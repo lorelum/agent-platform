@@ -53,12 +53,6 @@ func (s *Server) serveGatewayConfig(w http.ResponseWriter, get func(gatewayclien
 	writeJSON(w, http.StatusOK, view)
 }
 
-func (s *Server) handleGatewayConfigUpdate(w http.ResponseWriter, r *http.Request) {
-	s.serveGatewayConfigUpdate(w, r, "responses", func(gw gatewayclient.Client, req gatewayclient.ConfigUpdate) (gatewayclient.ConfigView, error) {
-		return gw.UpdateConfig(r.Context(), req)
-	})
-}
-
 func (s *Server) handleGatewayProtocolConfigUpdate(w http.ResponseWriter, r *http.Request) {
 	protocol := r.PathValue("protocol")
 	s.serveGatewayConfigUpdate(w, r, protocol, func(gw gatewayclient.Client, req gatewayclient.ConfigUpdate) (gatewayclient.ConfigView, error) {
@@ -129,14 +123,6 @@ func (s *Server) logUpstreamReadError(operation string, err error) {
 		status, code, _ := classifyAPIError(err)
 		s.logger.Error(operation, "status", status, "code", code)
 	}
-}
-
-// handleGatewayUpstreamActivate 切换预置上游组：只把别名转发给网关管理面，
-// 凭据拷贝在网关进程内完成（key 不经过控制面内存，ADR 0010）。
-func (s *Server) handleGatewayUpstreamActivate(w http.ResponseWriter, r *http.Request) {
-	s.serveGatewayUpstreamActivate(w, r, "responses", func(gw gatewayclient.Client, alias string) (gatewayclient.ConfigView, error) {
-		return gw.ActivateUpstream(r.Context(), alias)
-	})
 }
 
 func (s *Server) handleGatewayProtocolUpstreamActivate(w http.ResponseWriter, r *http.Request) {

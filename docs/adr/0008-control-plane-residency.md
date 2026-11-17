@@ -12,7 +12,7 @@ SQLite、环境操作锁和资源 reconciler 的一致性范围都是单一 CP�
 
 生产 CP 运行在集群内单副本 Deployment，使用 Recreate、SQLite PVC 和同一资源 reconciler；任何时刻仅允许一个写者操作该 DB 与环境期望态。不提供多副本 HA 或常态 host/集群双写形态。
 
-部署态使用投影 ServiceAccount 认证，客户端和日志读取按文件跟随 token 轮换；开发态无 Kubernetes 配置时使用 stdio。显式认证配置必须完整且互斥，不能静默降级。API 为集群内 Service，Paseo vhost 为独立代理监听。
+部署态使用投影 ServiceAccount 认证，客户端和日志读取按文件跟随 token 轮换；worker 运维仅使用 [ADR 0005](./0005-ipc-deploy-transport.md) 的认证 TCP 通道。开发态未配置 Kubernetes 时可运行本地 HTTP/DB，但不启动 TS 子进程，也不提供 worker 运维通道。显式认证配置必须完整且互斥，不能静默降级。API 为集群内 Service，Paseo vhost 为独立代理监听。
 
 ## 替代方案与取舍
 

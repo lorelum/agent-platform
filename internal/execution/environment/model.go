@@ -38,6 +38,9 @@ func ValidateFrameworkImage(image *FrameworkImage) error {
 	if image == nil {
 		return fmt.Errorf("nil framework image: %w", apperr.ErrInvalid)
 	}
+	if image.Framework != "pi" {
+		return fmt.Errorf("framework image mapping is supported only for pi execution: %w", apperr.ErrInvalid)
+	}
 	if err := ValidateFrameworkImageValues(*image); err != nil {
 		return fmt.Errorf("framework image: %w: %w", apperr.ErrInvalid, err)
 	}

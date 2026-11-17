@@ -61,7 +61,7 @@ func TestFrameworkImageCRUDAndAuth(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Items) != 2 || listed.Items[0].Framework != "codex" || listed.Items[1].Framework != "pi" {
+	if len(listed.Items) != 1 || listed.Items[0].Framework != "pi" {
 		t.Fatalf("list sorting: %+v", listed.Items)
 	}
 	rec = doBodyReq(t, s.Handler(), "PUT", path+"/pi", "test-token", `{"repository":"ghcr.io/example/pi-next","tag":"baseline-v2.16"}`)
@@ -86,14 +86,10 @@ func TestFrameworkImageCRUDAndAuth(t *testing.T) {
 		t.Fatalf("rejected deletion removed image: %v", err)
 	}
 
-	// An unreferenced non-default mapping can be removed.
+	// Unsupported writes cannot create inert mappings.
 	rec = doBodyReq(t, s.Handler(), "POST", path, "test-token", `{"framework":"opencode","repository":"ghcr.io/example/opencode-worker","tag":"baseline-v2.15"}`)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create opencode: %d %s", rec.Code, rec.Body.String())
-	}
-	rec = doReq(t, s.Handler(), "DELETE", path+"/opencode", "test-token")
-	if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
-		t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unsupported mapping accepted: %d %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -188,7 +184,7 @@ func TestCorruptStoredFrameworkImageIsInternalNotClientError(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if err := store.CreateFrameworkImage(ctx, &taskenv.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"}); err != nil {
+	if err := store.CreateFrameworkImage(ctx, &taskenv.FrameworkImage{Framework: "pi", Repository: "ghcr.io/example/pi-worker", Tag: "baseline-v2.15"}); err != nil {
 		t.Fatal(err)
 	}
 	db, err := sql.Open("sqlite", path)
@@ -200,7 +196,7 @@ func TestCorruptStoredFrameworkImageIsInternalNotClientError(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := newServer(&config.Config{APIToken: "test-token"}, store, nil, nil, nil)
-	for _, path := range []string{"/v1/framework-images", "/v1/framework-images/codex"} {
+	for _, path := range []string{"/v1/framework-images", "/v1/framework-images/pi"} {
 		rec := doReq(t, server.Handler(), "GET", path, "test-token")
 		apiError := decodeError(t, rec)
 		if rec.Code != 500 || apiError.Error.Code != "INTERNAL" || rec.Header().Get("X-Trace-ID") != apiError.Error.TraceID {

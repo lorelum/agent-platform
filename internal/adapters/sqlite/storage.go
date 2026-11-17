@@ -822,7 +822,7 @@ func (s *Store) RegisterEnvironment(ctx context.Context, container *environment.
 		return fmt.Errorf("begin create container: %w", err)
 	}
 	defer tx.Rollback()
-	if c.Framework != "codex" {
+	if !environment.IsResidentAgent(c.Framework) {
 		if err := requireFrameworkImage(ctx, tx, c.Framework); err != nil {
 			return err
 		}

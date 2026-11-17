@@ -194,13 +194,6 @@ func ValidateWorkerImages(spec WorkerSpec) error {
 	return nil
 }
 
-// ResourceFacts records verified resource identity and image evidence.
-type ResourceFacts struct {
-	Refs     ObjectRefs `json:"refs"`
-	Image    string     `json:"image"`
-	Evidence string     `json:"evidence"`
-}
-
 // ValidateGitHubProjection preserves managed capability admission before projection.
 func ValidateGitHubProjection(version, secret string) error {
 	if version != "" && version != "2.97.0" {

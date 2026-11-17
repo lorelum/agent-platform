@@ -1,5 +1,4 @@
-// control-plane wires domain use cases and technical adapters. Production uses
-// authenticated worker TCP IPC; the TS subprocess is local stdio development only.
+// control-plane wires domain use cases and authenticated worker TCP IPC.
 package main
 
 import (
@@ -134,14 +133,11 @@ func main() {
 		k8sClient, operator, waiter = client, client, client
 	}
 
-	// 3c. runtime 通道装配（ADR 0005 / #88）：tcp 部署态 = 连接管理器 +
-	// k8s TokenSource（owned Secret <cid>-ipc）+ 真实 registrar；stdio 开发态 =
-	// 占位 registrar（Register 仅存在于 k8s 供给链）。tcp ⇒ K8sConfigured 由
-	// config 双向禁则保证，k8sClient 在此非 nil。
+	// Worker IPC is available only with Kubernetes resource and token access.
 	var ipcManager *workerops.Manager
 	var mgrRegistrar *workerops.ManagerRegistrar
 	registrar := residentenv.NewUnavailableRuntimeRegistrar()
-	if cfg.RuntimeTransport == "tcp" {
+	if cfg.K8sConfigured {
 		tokenSrc, err := k8s.NewIPCTokenSource(k8sClient)
 		if err != nil {
 			logger.Error("ipc token source 初始化失败", "err", err)
@@ -232,26 +228,6 @@ func main() {
 		os.Exit(1)
 	}
 	creator.SetMCPService(mcpService)
-
-	// 4. 只管理 TS runtime 进程 / IPC 通道，不订阅事件治理原生会话。
-	if cfg.RuntimeTransport == "tcp" {
-		logger.Info("runtime transport=tcp：连接管理器已装配（容器 IPC 通道）")
-	} else {
-		rt := workerops.New(logger)
-		defer rt.Stop()
-		if err := rt.Start(ctx, cfg.NodePath, cfg.AgentRuntimeEntry, cfg.AgentRuntimeCwd); err != nil {
-			logger.Error("agent-runtime 启动失败", "err", err)
-			os.Exit(1)
-		}
-		readyCtx, cancelReady := context.WithTimeout(ctx, 10*time.Second)
-		if err := rt.WaitReady(readyCtx); err != nil {
-			logger.Error("agent-runtime 未就绪", "err", err)
-			cancelReady()
-			os.Exit(1)
-		}
-		cancelReady()
-		logger.Info("agent-runtime 就绪")
-	}
 
 	// gateway 客户端：启动期构造一次，HTTP 管理代理与 execution 共用。
 	gateway, err := gatewayclient.NewHTTPClient(cfg.GatewayAdminURL, cfg.GatewayAdminToken, nil)

@@ -159,3 +159,21 @@ func TestAdoptExistingSecretReadbackFails(t *testing.T) {
 		t.Fatal("secret 读回失败不得登记")
 	}
 }
+
+func TestAdoptOnePieceRefusesBeforeRegistrationOrCredentialRead(t *testing.T) {
+	store := openLifecycleStore(t)
+	ctx := context.Background()
+	spec := adoptSpec()
+	spec.AgentImages = nil
+	token := &fakeTokenEnsurer{}
+	source := &fakeAdoptSource{fakeInspector{spec: spec}, token}
+	if err := environment.AdoptExisting(ctx, store, &fakeOperator{}, source, "ctr-live", nil); !errors.Is(err, environment.ErrIncomplete) {
+		t.Fatalf("one-piece adoption accepted: %v", err)
+	}
+	if _, err := store.GetContainer(ctx, "ctr-live"); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatalf("unsupported worker registered: %v", err)
+	}
+	if token.calls != 0 {
+		t.Fatal("unsupported adoption read authentication material")
+	}
+}

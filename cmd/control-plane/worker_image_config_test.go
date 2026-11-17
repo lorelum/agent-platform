@@ -17,12 +17,12 @@ import (
 
 func TestConfigureWorkerImageOffline(t *testing.T) {
 	// Invalid service env would fail config.Load; this command never consults it.
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "invalid")
+	t.Setenv("CONTROL_PLANE_LOG_LEVEL", "invalid")
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "offline.db")
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
 	o := registerWorkerImageFlags(fs)
-	if err := fs.Parse([]string{"--configure-worker-image=codex", "--image-repository=ghcr.io/example/codex-worker", "--image-tag=baseline-v2.15", "--db=" + path}); err != nil {
+	if err := fs.Parse([]string{"--configure-worker-image=pi", "--image-repository=ghcr.io/example/pi-worker", "--image-tag=baseline-v2.15", "--db=" + path}); err != nil {
 		t.Fatal(err)
 	}
 	if !o.requested() {
@@ -47,7 +47,7 @@ func TestConfigureWorkerImageOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	got, err := s.GetFrameworkImage(ctx, "codex")
+	got, err := s.GetFrameworkImage(ctx, "pi")
 	if err != nil || got.Tag != "baseline-v2.16" {
 		t.Fatalf("image: %+v %v", got, err)
 	}
@@ -58,7 +58,7 @@ func TestConfigureWorkerImageOffline(t *testing.T) {
 
 func TestConfigureWorkerImageRejectsIncompleteInputBeforeDBOpen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "must-not-exist.db")
-	for _, o := range []*workerImageOptions{{db: path}, {db: path, framework: "codex", repository: "bad", tag: "latest"}} {
+	for _, o := range []*workerImageOptions{{db: path}, {db: path, framework: "codex", repository: "ghcr.io/example/codex-worker", tag: "baseline-v2.15"}, {db: path, framework: "pi", repository: "bad", tag: "latest"}} {
 		if err := configureWorkerImage(context.Background(), o, &bytes.Buffer{}); err == nil {
 			t.Fatal("invalid command accepted")
 		}
@@ -90,9 +90,6 @@ func TestStartupRejectsLegacyContainerWithoutFrameworkMapping(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if err := store.CreateFrameworkImage(ctx, &taskenv.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"}); err != nil {
-		t.Fatal(err)
-	}
 	// Simulate a historical registered framework during the initial migration;
 	// current registration APIs correctly refuse creating this orphan.
 	db, err := sql.Open("sqlite", path)

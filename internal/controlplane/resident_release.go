@@ -65,20 +65,20 @@ func (c *Creator) CheckResidentUpdate(ctx context.Context, id string) (ResidentU
 	if err != nil {
 		return ResidentUpdateCheck{}, err
 	}
-	release, err := c.resolveResidentRelease(ctx, "")
-	if err != nil {
-		return ResidentUpdateCheck{}, err
-	}
 	var refs environment.K8sRefs
 	if container.K8sRefsJSON != "" && json.Unmarshal([]byte(container.K8sRefsJSON), &refs) != nil {
 		return ResidentUpdateCheck{}, fmt.Errorf("resident facts invalid; maintenance required: %w", apperr.ErrConflict)
 	}
-	selected := []string{"codex"}
-	if refs.Combination != nil {
-		selected = selected[:0]
-		for name := range refs.Combination.Agents {
-			selected = append(selected, name)
-		}
+	if refs.Combination == nil {
+		return ResidentUpdateCheck{}, fmt.Errorf("one-piece worker updates are no longer supported: %w", apperr.ErrConflict)
+	}
+	release, err := c.resolveResidentRelease(ctx, "")
+	if err != nil {
+		return ResidentUpdateCheck{}, err
+	}
+	selected := make([]string, 0, len(refs.Combination.Agents))
+	for name := range refs.Combination.Agents {
+		selected = append(selected, name)
 	}
 	target, err := release.Combination.ForAgents(selected)
 	if err != nil {
@@ -87,10 +87,10 @@ func (c *Creator) CheckResidentUpdate(ctx context.Context, id string) (ResidentU
 	if err := residentTargetCapabilities(refs.Combination, target); err != nil {
 		return ResidentUpdateCheck{}, err
 	}
-	result := ResidentUpdateCheck{Revision: container.DesiredRevision, Status: "available", Release: release, Target: target, MaintenanceRequired: refs.Combination == nil || !refs.Complete || len(refs.VolumeClaims) == 0 || refs.IdentitySecret == ""}
+	result := ResidentUpdateCheck{Revision: container.DesiredRevision, Status: "available", Release: release, Target: target, MaintenanceRequired: !refs.Complete || len(refs.VolumeClaims) == 0 || refs.IdentitySecret == ""}
 	// Missing or additional capability declarations are not different images.
 	// A declaration cannot repair an already published artifact retroactively.
-	if refs.Combination != nil && environment.SameResidentImages(*refs.Combination, target) {
+	if environment.SameResidentImages(*refs.Combination, target) {
 		result.Status = "no_update"
 	}
 	return result, nil

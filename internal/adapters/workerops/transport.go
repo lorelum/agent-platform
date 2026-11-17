@@ -1,9 +1,7 @@
 // Transport 与部署态 TCP 客户端（ADR 0005）。
 //
-// 帧协议与 stdio 完全同构，仅传输层不同：控制面主动拨号 worker Service
-// :4600，首帧 hello 携带 IPC token 完成鉴权与版本兼容性检查。断线重连、
-// 退避与通道快照属连接管理器（后续 issue）——TCPClient 是其构建材料，
-// 也是本 issue 契约验证的直接对象。
+// 控制面主动拨号 worker Service :4600，首帧 hello 携带 IPC token
+// 完成鉴权与版本兼容性检查。Manager 负责断线重连、退避与通道快照。
 
 package workerops
 

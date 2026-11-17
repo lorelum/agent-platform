@@ -34,14 +34,17 @@ func TestResidentCreatePinsWholeCandidateAndReplay(t *testing.T) {
 	ctx := context.Background()
 	s := freshImageStore(t)
 	request := &environment.Container{ID: "resident", Name: "resident", Framework: "codex"}
-	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *request}, "original", "hash", 0); !errors.Is(err, workerimage.ErrFrameworkImageUnavailable) {
+	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *request, ResidentAgents: []string{"codex"}}, "original", "hash", 0); !errors.Is(err, workerimage.ErrFrameworkImageUnavailable) {
 		t.Fatalf("missing candidate: %v", err)
 	}
 	original := releaseCandidate("baseline-v3.0")
 	if err := s.SetResidentCandidate(ctx, original); err != nil {
 		t.Fatal(err)
 	}
-	first, replay, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *request}, "original", "hash", 0)
+	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *request}, "empty-agents", "hash", 0); !errors.Is(err, apperr.ErrInvalid) {
+		t.Fatalf("empty agents selected a default: %v", err)
+	}
+	first, replay, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *request, ResidentAgents: []string{"codex"}}, "original", "hash", 0)
 	if err != nil || replay {
 		t.Fatalf("create: %v %v", replay, err)
 	}
@@ -63,11 +66,11 @@ func TestResidentCreatePinsWholeCandidateAndReplay(t *testing.T) {
 	if _, err := s.db.Exec(`DELETE FROM resident_candidate`); err != nil {
 		t.Fatal(err)
 	}
-	again, replay, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "unused", Name: "resident", Framework: "codex"}}, "original", "hash", 1)
+	again, replay, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "unused", Name: "resident", Framework: "codex"}, ResidentAgents: []string{"codex"}}, "original", "hash", 1)
 	if err != nil || !replay || again.ID != first.ID || !reflect.DeepEqual(residentTarget(t, again).Combination, &original) {
 		t.Fatalf("replay changed accepted target: %+v %v %v", again, replay, err)
 	}
-	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *request}, "original", "different", 0); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *request, ResidentAgents: []string{"codex"}}, "original", "different", 0); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("different replay: %v", err)
 	}
 }
@@ -128,7 +131,7 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 	if err := s.SetResidentCandidate(ctx, initial); err != nil {
 		t.Fatal(err)
 	}
-	c, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "fixed", Name: "fixed", Framework: "codex"}}, "create", "hash", 0)
+	c, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "fixed", Name: "fixed", Framework: "codex"}, ResidentAgents: []string{"codex"}}, "create", "hash", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +144,7 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := releaseCandidate("baseline-v2.0")
-	accepted, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, false, nil, target)
+	accepted, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, target)
 	if err != nil || replay {
 		t.Fatalf("update: %+v %v %v", accepted, replay, err)
 	}
@@ -156,14 +159,14 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 	if err := s.SetResidentCandidate(ctx, releaseCandidate("baseline-v3.0")); err != nil {
 		t.Fatal(err)
 	}
-	got, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, false, nil, target)
+	got, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, target)
 	if err != nil || !replay || !reflect.DeepEqual(residentTarget(t, got).Combination, &target) {
 		t.Fatalf("interrupted update changed target: %+v %v %v", got, replay, err)
 	}
-	if _, _, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 1, false, nil, target); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 1, target); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("key reused with new revision: %v", err)
 	}
-	if _, _, err := s.AcceptResidentUpdate(ctx, c.ID, "stale", 0, false, nil, target); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err := s.AcceptResidentUpdate(ctx, c.ID, "stale", 0, target); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("stale CAS accepted: %v", err)
 	}
 	// Neither catalog refs writes nor lifecycle state changes may replace the target.
@@ -175,12 +178,12 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 	if err := s.SetContainerStatus(ctx, c.ID, "released"); err != nil {
 		t.Fatal(err)
 	}
-	next, _, err := s.AcceptResidentUpdate(ctx, c.ID, "new-update", 1, false, nil, releaseCandidate("baseline-v3.0"))
+	next, _, err := s.AcceptResidentUpdate(ctx, c.ID, "new-update", 1, releaseCandidate("baseline-v3.0"))
 	if err != nil || next.Status != "released" || residentTarget(t, next).Combination.Base.Tag != "baseline-v3.0" {
 		t.Fatalf("released update: %+v %v", next, err)
 	}
 	// An older retry reports its accepted snapshot, but does not undo a newer operation.
-	old, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, false, nil, target)
+	old, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, target)
 	if err != nil || !replay || residentTarget(t, old).Combination.Base.Tag != "baseline-v2.0" {
 		t.Fatalf("old replay: %+v %v", old, err)
 	}
@@ -217,18 +220,15 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	s = &Store{db: historical}
-	if replayed, replay, err := s.ReplayResidentUpdate(ctx, c.ID, "update", 0, false, "", target); err != nil || !replay || residentTarget(t, replayed).Combination.Base.Tag != "baseline-v2.0" {
+	if replayed, replay, err := s.ReplayResidentUpdate(ctx, c.ID, "update", 0, target); err != nil || !replay || residentTarget(t, replayed).Combination.Base.Tag != "baseline-v2.0" {
 		t.Fatalf("migration broke provable Codex-only retry: replay=%v err=%v", replay, err)
 	}
-	if _, _, err := s.ReplayResidentUpdate(ctx, c.ID, "update", 0, false, "another-config", target); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("historical empty selection accepted a different request: %v", err)
-	}
-	if _, _, err := s.ReplayResidentUpdate(ctx, c.ID, "historical-omp", 0, false, "", target); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("unverifiable historical OMP selection replayed: %v", err)
+	if replayed, replay, err := s.ReplayResidentUpdate(ctx, c.ID, "historical-omp", 0, *ambiguous.Combination); err != nil || !replay || replayed.K8sRefsJSON != string(ambiguousRaw) {
+		t.Fatalf("historical accepted OMP target lost: replay=%v err=%v", replay, err)
 	}
 }
 
-func TestLegacyFactsRequireExplicitMaintenanceSwitch(t *testing.T) {
+func TestLegacyFactsCannotAuthorizeOnePieceUpdate(t *testing.T) {
 	ctx := context.Background()
 	s := freshImageStore(t)
 	if err := s.SetResidentCandidate(ctx, releaseCandidate("baseline-v3.0")); err != nil {
@@ -242,24 +242,12 @@ func TestLegacyFactsRequireExplicitMaintenanceSwitch(t *testing.T) {
 	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "old", Name: "old", Framework: "codex", Status: "released", K8sRefsJSON: string(raw)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.AcceptResidentUpdate(ctx, "old", "ordinary", 0, false, nil, releaseCandidate("baseline-v3.0")); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err := s.AcceptResidentUpdate(ctx, "old", "ordinary", 0, releaseCandidate("baseline-v3.0")); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("implicit legacy switch: %v", err)
 	}
-	got, _, err := s.AcceptResidentUpdate(ctx, "old", "maintenance", 0, true, nil, releaseCandidate("baseline-v3.0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	saved := residentTarget(t, got)
-	expectedClaims := make(map[string]string, len(refs.VolumeClaims)+1)
-	for role, claim := range refs.VolumeClaims {
-		expectedClaims[role] = claim
-	}
-	expectedClaims["worker-content"] = "old-worker-content"
-	if got.Status != "released" || !reflect.DeepEqual(saved.VolumeClaims, expectedClaims) || saved.IdentitySecret != refs.IdentitySecret || saved.LegacyFacts.Image != refs.LegacyFacts.Image || saved.Combination.Base.Tag != "baseline-v3.0" {
-		t.Fatalf("maintenance lost facts or data: %+v", saved)
-	}
-	if !saved.WorkerContentPending {
-		t.Fatalf("new shared-content role settled before supply: %+v", saved)
+	unchanged, err := s.GetContainer(ctx, "old")
+	if err != nil || unchanged.K8sRefsJSON != string(raw) || unchanged.DesiredRevision != 0 || unchanged.Status != "released" {
+		t.Fatalf("unsupported update changed original resources: %+v %v", unchanged, err)
 	}
 }
 
@@ -269,7 +257,7 @@ func TestResidentUpdateReturnsAcceptedRecoveryState(t *testing.T) {
 	if err := s.SetResidentCandidate(ctx, releaseCandidate("baseline-v1.0")); err != nil {
 		t.Fatal(err)
 	}
-	c, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "recover", Name: "recover", Framework: "codex"}}, "create", "hash", 0)
+	c, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "recover", Name: "recover", Framework: "codex"}, ResidentAgents: []string{"codex"}}, "create", "hash", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +269,7 @@ func TestResidentUpdateReturnsAcceptedRecoveryState(t *testing.T) {
 	if err := s.SetContainerFailure(ctx, c.ID, environment.FailureReasonReadyTimeout); err != nil {
 		t.Fatal(err)
 	}
-	accepted, _, err := s.AcceptResidentUpdate(ctx, c.ID, "recover-update", 0, false, nil, releaseCandidate("baseline-v1.0"))
+	accepted, _, err := s.AcceptResidentUpdate(ctx, c.ID, "recover-update", 0, releaseCandidate("baseline-v1.0"))
 	if err != nil {
 		t.Fatal(err)
 	}

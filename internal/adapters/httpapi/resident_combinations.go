@@ -42,10 +42,8 @@ func (s *Server) handleSetResidentCandidate(w http.ResponseWriter, r *http.Reque
 }
 
 type residentUpdateRequest struct {
-	Revision    *int64                           `json:"revision"`
-	Maintenance *bool                            `json:"maintenance"`
-	OMPConfigID string                           `json:"ompConfigId,omitempty"`
-	Target      *environment.ResidentCombination `json:"target"`
+	Revision *int64                           `json:"revision"`
+	Target   *environment.ResidentCombination `json:"target"`
 }
 
 func (s *Server) handleUpdateResident(w http.ResponseWriter, r *http.Request) {
@@ -58,36 +56,16 @@ func (s *Server) handleUpdateResident(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid resident update")
 		return
 	}
-	if req.Revision == nil || req.Maintenance == nil || req.Target == nil || r.Header.Get("Idempotency-Key") == "" {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "revision, maintenance, target and Idempotency-Key are required")
+	if req.Revision == nil || req.Target == nil || r.Header.Get("Idempotency-Key") == "" {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "revision, target and Idempotency-Key are required")
 		return
 	}
-	container, _, err := s.creator.UpdateCombination(r.Context(), r.PathValue("containerID"), r.Header.Get("Idempotency-Key"), *req.Revision, *req.Maintenance, req.OMPConfigID, *req.Target)
+	container, _, err := s.creator.UpdateCombination(r.Context(), r.PathValue("containerID"), r.Header.Get("Idempotency-Key"), *req.Revision, *req.Target)
 	if err != nil {
 		writeResidentOperationError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, ContainerDetailView{ContainerView: s.containerViewOf(container), Version: container.DesiredRevision})
-}
-
-func (s *Server) handleCollectResidentFacts(w http.ResponseWriter, r *http.Request) {
-	if s.creator == nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "resident operations unavailable")
-		return
-	}
-	var req struct {
-		External *environment.ResourceFacts `json:"external,omitempty"`
-	}
-	if err := decodeLimitedJSON(w, r, &req, maxJSONBodyBytes); err != nil {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid resident facts")
-		return
-	}
-	refs, err := s.lifecycle.CollectFacts(r.Context(), r.PathValue("containerID"), req.External)
-	if err != nil {
-		writeResidentOperationError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, refs)
 }
 
 func (s *Server) handleCheckResidentUpdate(w http.ResponseWriter, r *http.Request) {

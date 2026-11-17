@@ -1,6 +1,4 @@
-// frameEngine：NDJSON JSON-RPC 帧引擎（请求配对 / 事件分发 / hello 握手）。
-// 不感知传输——连接由外层挂载（attach）并在断开时卸载（detach）；
-// stdio spawn（Runtime）与 TCP dial（TCPClient）共用本层（ADR 0005 双传输同构）。
+// NDJSON JSON-RPC frame engine for authenticated worker TCP connections.
 
 package workerops
 
@@ -42,7 +40,6 @@ var (
 )
 
 // HelloResult hello 响应。hello-ok ≡ 对端就绪（dispatch 可用），即注册完成
-// ——TCP 模式不叠加二次就绪等待；runtime.ready 仅保留 stdio 启动语义（ADR 0005）。
 type HelloResult struct {
 	OK                bool   `json:"ok"`
 	ProtocolVersion   int    `json:"protocolVersion"`
@@ -65,15 +62,14 @@ type Event struct {
 // EventHandler 收到 TS 事件的回调。
 type EventHandler func(evt Event)
 
-// helloParams 组装：token 为空则省略——stdio 是同进程树信任，IPC token 是
-// 跨节点网络凭证（仅 TCP 形态携带）。
+// helloParams carries the worker's IPC authentication token.
 type helloParams struct {
 	ProtocolVersion int    `json:"protocolVersion"`
 	Token           string `json:"token,omitempty"`
 }
 
 // frameEngine 帧引擎。attach/detach 带代数（gen）：迟到的旧连接 detach 不得
-// 卸载新连接（stdio autorestart 与 TCP 重连共用该保障）。
+// 卸载新连接。
 type frameEngine struct {
 	logger *slog.Logger
 
@@ -83,8 +79,6 @@ type frameEngine struct {
 	pending  map[int]chan rpcResponse
 	handlers map[string]EventHandler
 	writer   io.Writer
-	ready    bool
-	readyCh  chan struct{}
 
 	writeMu sync.Mutex // 帧写入串行化（并发 Call 的整行原子性不靠运气）
 }
@@ -117,7 +111,6 @@ func (e *frameEngine) attach(w io.Writer) int {
 	}
 	e.gen++
 	e.writer = w
-	e.ready = false
 	return e.gen
 }
 
@@ -130,7 +123,6 @@ func (e *frameEngine) detach(gen int, cause error) {
 		return
 	}
 	e.writer = nil
-	e.ready = false
 	for id, ch := range e.pending {
 		ch <- rpcResponse{err: fmt.Errorf("%w: %v", ErrConnectionLost, cause)}
 		close(ch)
@@ -197,13 +189,6 @@ func (e *frameEngine) readLoop(r io.Reader, gen int) error {
 		}
 		if raw.Method != nil {
 			e.mu.Lock()
-			if *raw.Method == "runtime.ready" && gen == e.gen && e.writer != nil {
-				e.ready = true
-				if e.readyCh != nil {
-					close(e.readyCh)
-					e.readyCh = nil
-				}
-			}
 			h, ok := e.handlers[*raw.Method]
 			e.mu.Unlock()
 			if ok {
@@ -296,26 +281,4 @@ func (e *frameEngine) Hello(ctx context.Context, token string) (HelloResult, err
 		return hr, fmt.Errorf("%w: 对端 protocolVersion=%d（本地 %d）", ErrVersionMismatch, hr.ProtocolVersion, ProtocolVersion)
 	}
 	return hr, nil
-}
-
-// WaitReady 等待 runtime.ready 事件（stdio 启动语义；TCP 模式不依赖、不发）。
-func (e *frameEngine) WaitReady(ctx context.Context) error {
-	for {
-		e.mu.Lock()
-		if e.ready {
-			e.mu.Unlock()
-			return nil
-		}
-		if e.readyCh == nil {
-			e.readyCh = make(chan struct{})
-		}
-		ready := e.readyCh
-		e.mu.Unlock()
-		select {
-		case <-ready:
-			// A replacement may have reset readiness before this waiter resumed.
-		case <-ctx.Done():
-			return fmt.Errorf("等待 runtime.ready 超时: %w", ctx.Err())
-		}
-	}
 }

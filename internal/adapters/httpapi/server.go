@@ -70,7 +70,7 @@ type Server struct {
 	plugins         *plugins.Service
 	logger          *slog.Logger
 	mux             *http.ServeMux
-	// runtimeSnap IPC 通道快照提供方（tcp 部署态 = workerops.Manager；nil = stdio 本地形态）。
+	// runtimeSnap 是 workerops.Manager 提供的 TCP IPC 通道快照；无 worker 管理器时为 nil。
 	runtimeSnap func(containerID string) (workerops.Snapshot, bool)
 	// Browser sessions are process-local; account credential validity belongs to accounts.
 	sessions *sessionStore
@@ -100,8 +100,7 @@ func NewServerWithCreator(cfg *config.Config, repositories Repositories, logger 
 	return s
 }
 
-// SetRuntimeSnapshotProvider 装配 IPC 通道快照提供方（tcp 部署态 = workerops.Manager；
-// 容器详情的 runtime 一等字段）。stdio 本地形态不调用（字段省略）。
+// SetRuntimeSnapshotProvider 装配容器详情的 TCP IPC 通道快照提供方。
 func (s *Server) SetRuntimeSnapshotProvider(f func(containerID string) (workerops.Snapshot, bool)) {
 	s.runtimeSnap = f
 }
@@ -148,7 +147,6 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/containers/{containerID}/runtime-update", s.requireBusiness(methodHandler("POST", s.handleUpdateResident)))
 	s.mux.Handle("/v1/containers/{containerID}/runtime-update-check", s.requireBusiness(methodHandler("GET", s.handleCheckResidentUpdate)))
 	s.mux.Handle("/v1/containers/{containerID}/runtime-update-status", s.requireBusiness(methodHandler("GET", s.handleResidentUpdateStatus)))
-	s.mux.Handle("/v1/containers/{containerID}/facts", s.requireBusiness(methodHandler("POST", s.handleCollectResidentFacts)))
 	s.mux.Handle("/v1/skills", s.requireBusiness(methodHandler("GET", s.handleListSkills)))
 	s.mux.Handle("/v1/skills/{skillID}", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleSkill, "DELETE": s.handleSkill})))
 	s.mux.Handle("/v1/skill-imports/{action}", s.requireBusiness(methodHandler("POST", s.handleSkillImport)))
@@ -181,12 +179,11 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/containers/{containerID}/wake", s.requireBusiness(methodHandler("POST", s.handleWake)))
 	s.mux.Handle("/v1/containers/{containerID}/omp-config", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{http.MethodPost: s.handleApplyOMPConfig, http.MethodGet: s.handleOMPConfigStatus})))
 
-	s.mux.Handle("/v1/gateway/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGatewayConfig, http.MethodPut: s.handleGatewayConfigUpdate})))
+	s.mux.Handle("/v1/gateway/config", s.requireAuth(methodHandler(http.MethodGet, s.handleGatewayConfig)))
 	s.mux.Handle("/v1/gateway/protocols/{protocol}/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGatewayProtocolConfig, http.MethodPut: s.handleGatewayProtocolConfigUpdate})))
 	s.mux.Handle("/v1/gateway/protocols/{protocol}/upstreams", s.requireAuth(methodHandler("GET", s.handleGatewayProtocolUpstreams)))
 	s.mux.Handle("/v1/gateway/protocols/{protocol}/upstreams/{alias}/activate", s.requireAuth(methodHandler("POST", s.handleGatewayProtocolUpstreamActivate)))
 	s.mux.Handle("/v1/gateway/upstreams", s.requireAuth(methodHandler("GET", s.handleGatewayUpstreams)))
-	s.mux.Handle("/v1/gateway/upstreams/{alias}/activate", s.requireAuth(methodHandler("POST", s.handleGatewayUpstreamActivate)))
 	s.mux.Handle("/v1/gateway/upstreams/{alias}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{
 		http.MethodPost:   s.handleWriteGatewayUpstreamGroup,
 		http.MethodPatch:  s.handleWriteGatewayUpstreamGroup,
@@ -278,7 +275,7 @@ type ContainerView struct {
 	FailureReason  string `json:"failureReason,omitempty"`
 	// Agents 是实例固定组合中实际存在的 agent；尚无固定 refs 时省略。
 	Agents []string `json:"agents,omitempty"`
-	// Runtime IPC 通道快照（tcp 部署态）；stdio/无提供方时省略。
+	// Runtime IPC 通道快照；无提供方时省略。
 	Runtime *workerops.Snapshot `json:"runtime,omitempty"`
 }
 

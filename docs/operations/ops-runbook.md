@@ -173,21 +173,21 @@ CP 配置 `CONTROL_PLANE_RELEASE_TOKEN_FILE` 为只读挂载的集群 Secret 文
 curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/containers/$ID/runtime-update-check" > "$MAINT_DIR/$ID-check.json"
 # 先审阅 status、maintenanceRequired、release 与 target；普通更新只保留实例 Agent 选集。
 # OP_KEY 每次独立操作生成一次；结果未知时复用原键和原请求体，不重新取 revision/target。
-jq '{revision,maintenance:false,target}' "$MAINT_DIR/$ID-check.json" > "$MAINT_DIR/$ID-update.json"
+jq '{revision,target}' "$MAINT_DIR/$ID-check.json" > "$MAINT_DIR/$ID-update.json"
 curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -H "Idempotency-Key: $OP_KEY" --data-binary @"$MAINT_DIR/$ID-update.json" \
   "$BASE/v1/containers/$ID/runtime-update"
 ```
 
-running 按固定新目标替换；released 只更新目标/模板，不主动唤醒。普通更新不采用最新装配内容、不改变绑定。控制台详情 Agents 页「运行组合」提供按需检查和确认入口；页面访问不会查询 GitHub。检查与详情独立，慢查询不阻塞其余内容；普通旧布局入口提示维护，不自动采集/迁移。
+running 按固定新目标替换；只有受理时仍为 released 才仅更新目标/模板、不主动唤醒。检查后若环境已被唤醒，本次更新可能作用于运行中的环境，确认时均须接受连接中断风险。普通更新不采用最新装配内容、不改变绑定。控制台详情「概览 → 生命周期 → 运行版本」提供按需检查和确认入口；页面访问不会查询 GitHub。一体式布局明确停止支持更新、迁移和恢复，不再提供事实登记或维护转换入口。
 
-请求必须带用户确认的 target、revision、maintenance 和 Idempotency-Key。首次受理重新核验最新成功发布及 Agent 投影；目标或实例变化返回409，刷新检查后重新确认，不静默改用新目标。重放先核对原目标和请求身份，再决定是否查询外部；已受理重试不依赖 GitHub 后续可用性，不覆盖较新操作或 Secret。网络/响应结果未知时保留同键同请求，不能换键追随新发布。
+请求只接受用户确认的 target、revision 和 Idempotency-Key；`maintenance`、`ompConfigId` 为未知字段并拒绝。首次受理重新核验最新成功发布及创建时固定的 Agent 选集；目标或实例变化返回409，刷新检查后重新确认。已受理重试不依赖 GitHub 后续可用性，不覆盖较新操作或 Secret。网络/响应结果未知时保留同键同请求，不能换键追随新发布。
 
 `GET /v1/containers/$ID/runtime-update-status` 独立只读观察实际 owned Deployment/ReplicaSet/Pod、镜像、init、Ready 及同 PodUID 健康 IPC。保存目标、旧 Ready Pod、旧 IPC 或固定 runtimeVersion 都不证明完成。观测失败表示“未确认”，不是成功或运行失败；实际故障显示安全原因及是否仍有 Ready Pod，不保证 Paseo/推理健康。released 仍有旧 Pod 时如实显示“尚未观察到归零”，目标尚未经运行验证。修复沿用原目标和既有对拍边界，不自动回滚或清数据。
 
-更新键身份包含 target、revision、maintenance 与去除首尾空白的 ompConfigId。迁移18保留可证明的历史 Codex-only 空配置选择重放；含 OMP 且不能证明原选择身份的历史键仍返回409。新客户端须显式提交原确认目标；无 target 的旧调用不再受理。
+更新键、原 revision 与 target 定位不可变已受理目标，包括历史维护/OMP 更新记录；历史选择字段留在数据库中但不再是新请求输入。重放只返回原目标，不重新解析模板或写实例 Secret。无 target 的旧调用不再受理，已发布迁移不改写。
 
-存量 Codex-only 实例只有在此次 `/runtime-update` 请求显式携带 `ompConfigId` 时才采用 OMP；不传则保留原 agent 集合。已有 OMP 实例不传配置 ID 时保留上次确切快照；指定 ID 则固定新模板内容。接口不接受任意 agent 集合，也不提供卸载。OMP 加装会新增其 `omp-state` 角色卷，但原 workspace、Codex/Paseo 普通卷与身份引用不改变。
+Agent 集合在创建时确定，更新不能安装/卸载 OMP 或改变 Codex/OMP 选集。已有 OMP 的更新保持确切快照并核验实例 Secret；内容变更使用独立 OMP 应用入口。需要不同 Agent 集合时新建环境，不将新环境或新空卷称为原数据恢复。
 
 新增角色的 PVC 在发布新 Deployment 目标之前核验/创建；创建失败保留原 Pod 目标，修复后同一操作可继续收敛。已挂载的数据卷丢失仍失败关闭，不补空卷。公开 API 支持 Codex-only、默认双 agent 与 OMP-only；配置初始化、原生资产和数据角色均按保存的选集准备，不为未选择的 Codex 创建数据卷或初始化配置。已有用户 Paseo 配置不被默认模板覆盖。
 
@@ -375,66 +375,35 @@ Codex 普通配置持久化保留可供原生命令增量编辑的 TOML 表；�
 
 
 
-### 存量：先核实事实，后显式切换
+### 一体式支持终止与受支持恢复（#400）
 
-1. 暂停相关 Flux 调谐，停止旧 CP 并排除其它写者，防旧 reconcile 改写目标。作 SQLite 一致性备份（backup API，或停写并完成 WAL checkpoint）；不能只复制活跃主文件。新二进制打开 DB 会执行全部待迁移，回退评估须覆盖整个发布批次。
-2. 保存每个实例的 DB 登记、Deployment/实际 Pod 镜像与 imageID、卷角色和挂载路径、Service/ConfigMap、PVC 名称/UID/绑定卷、身份 Secret 引用与 UID。身份材料通过受限备份渠道保管，**不输出私钥/token、不放入仓库或普通 PVC**。三个已使用角色为 `workspace`、`codex-home`、`paseo-home`；不能用 PVC 列表位置或默认名字补角色。
-3. 如原实例尚未完成身份 Secret 迁移，先按[身份迁移手册](../acceptance/paseo-identity.md)导入原身份并核验挂载。缺原身份不能生成新身份冒充连续性。
-   对已有 OMP 资产或 omp-state 角色但丢失 DB 登记的实例，adopt 明确拒绝：仅靠现场 ConfigMap/Secret 无法证明原接受的配置ID/版本/脱敏快照与完整选集一致。恢复原控制面数据库备份，不从当前模板/候选/本机认证伪造快照或自动导入原生认证。
-4. 部署新 CP/控制台并恢复必要的管理访问。未保存拆分组合的旧实例不进入新供给/对拍模板；健康旧 Pod 不因 CP 升级而替换。不要重新启用旧 CP 写者。
-5. **事实登记与切换是两次独立操作。** running 有实际运行 Pod/imageID 时可调用下列纯事实操作，它只写 DB，不修改任何集群对象：
+一体式 worker 迁移支持已终止：`/facts`、维护转换及旧布局 adopt 接纳均已移除。缺少固定拆分组合的已有记录明确报告不支持/需维护，不能通过补写候选、默认镜像、空卷或新身份伪造恢复。历史 `legacyFacts` 和无消费者镜像映射保留供查阅，不自动删除或改写数据。
 
-   ```bash
-   curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-     -d '{}' "$BASE/v1/containers/$ID/facts"
-   ```
+本次代码退役不证明仓库外调用者或集群存量已盘点，也不授权删除 worker、PVC、Secret 或用户数据。部署前由维护者安排存量处置、停写与一致性备份；不要重新启用旧写者与新 CP 同时管理同一 DB。
 
-   released 的 Deployment 模板不能证明过去运行版本；没有运行 Pod 或 Deployment 缺失时，须使用此前已保存的已核实事实，或提交维护者明确核实的外部依据。没有依据返回缺项，停在事实阶段，不猜镜像、卷或身份。
+受支持拆分组合的 `--adopt-worker` 仍只读核验现网对象后登记：原角色 PVC、稳定身份、资源归属/完整性与 running worker 的 owned IPC Secret 均须满足。已有 OMP、MCP、Lark 等无法从现场证明接受快照/归属的装配事实仍拒绝普通 adopt，应恢复原 CP DB 备份，不从最新模板推断。
 
-   外部事实文件的形状如下；所有引用均来自核实记录，`image` 是原一体镜像的真实引用，不从它推导两份拆分镜像：
+恢复使用原固定组合、原角色卷与原身份；允许重建缺失 Deployment，但原 PVC、身份 Secret 缺失或归属不符时失败，不创建空卷或新身份。旧 Lark 交付布局的独立维护保护仍保留，不属于一体式迁移。
 
-   ```json
-   {
-     "external": {
-       "image": "<verified-original-image>",
-       "evidence": "<backup-or-observation-record>",
-       "refs": {
-         "deployment": "<verified-deployment>",
-         "service": "<verified-service>",
-         "configMap": "<verified-configmap>",
-         "volumeClaims": {
-           "workspace": "<original-workspace-pvc>",
-           "codex-home": "<original-codex-pvc>",
-           "paseo-home": "<original-paseo-pvc>"
-         },
-         "identitySecret": "<original-paseo-identity-secret>"
-       }
-     }
-   }
-   ```
-
-   ```bash
-   curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-     --data-binary @"$MAINT_DIR/$ID-facts.json" "$BASE/v1/containers/$ID/facts"
-   ```
-
-   有 Deployment 时角色/身份来自实际模板并验证归属；Deployment 缺失时使用明确提供或此前保存的角色，仍逐一验证原 PVC、身份 Secret、Service/ConfigMap 存在和归属。事实不足的 running/released/缺 Deployment 实例均阻断；登记的一体镜像证据不启用旧长期供给路径。
-6. 按上述 `/runtime-update-check` 核验最新成功发布，安排维护窗口，明确接受中断及运行内容变化；从同一次检查结果生成请求，保留其 revision/target，仅将 `maintenance` 设为 `true`。发布或实例变化须重新检查确认。此时才允许采用拆分目标替换 Pod，原 PVC 名称/内容/路径及 Paseo 身份继续复用。控制台不提供自动迁移入口，事实登记与维护切换使用上述受控 API 流程。
-7. 核对 Deployment 主容器/资产 init 的实际镜像、Pod Ready、IPC 认证、Codex 真实执行与 catalog 激活；比较 PVC UID/挂载路径、原工作区/历史内容和 Paseo 配对身份。released 保持零副本，按需 wake 后再做原生验收。程序卷重建不应进入持久清单。
-
-切换后的恢复以已存组合和角色为依据，允许原 Deployment 缺失；**原 PVC、身份 Secret 缺失或归属不符时失败，不创建空卷或新身份**。缺少其它保留对象同样报告缺项，不自动伪造。
 
 ### 失败与人工恢复边界
 
-事实采集失败不改 Pod；切换失败可能已保存新目标或部分替换模板。立即停止该实例的进一步维护操作；必要时停 CP 写者以阻止继续对拍，保存 DB/对象/事件证据，保留所有原数据卷和身份。修复缺项后沿用原操作键与请求体继续，不用改候选或重复新键让同一次操作换组。新候选失败也不自动回退。
+整组更新失败可能已保存目标或部分替换模板。保存 DB/对象/事件证据，保留原数据卷和身份；必要时停止 CP 写者阻止继续对拍。修复缺项后沿用原操作键与请求体，不用改候选或新键让同一次操作换组。新候选失败不自动回退。
 
 不承诺任意失败都能自动回到旧程序。源码/CP 镜像回退不等于数据或运行形态恢复；如需人工回退，先在 DB 副本验证旧版本兼容性，核对升级后元数据差异、原数据与身份连续性，再由维护者决定恢复一致性备份及匹配部署。禁止把 `goose down`、重建 PVC、新身份或旧 CP 的共享镜像收敛当作恢复方案。
 
 ### Pi 临时执行镜像映射（保持原语义）
 
-`framework_images` 的 `pi` 项仍供 `internal/execution/environment` 解析/检查 `RuntimeImage` 与执行准入，更新规则和错误分类不变。`GET/POST/PUT/DELETE /v1/framework-images` 保留这一真实消费者；修改映射不触发常驻 rollout。旧 codex 映射不再被常驻消费，可移除；不能再用它升级 worker。
+`framework_images` 只允许写入有实际执行消费者的 `pi`，供 `internal/execution/environment` 解析/检查 `RuntimeImage` 与执行准入。HTTP、离线 CLI 和控制台一致拒绝 Codex/OMP 等无消费者写入；常驻创建必须显式传入非空 Agent 集合并从完整候选取目标。历史映射只供查阅/显式管理，不自动清表或迁移数据；它们不触发常驻 rollout。
 
 Pi 离线初始化/恢复仍可用 `control-plane --configure-worker-image=pi --image-repository="$REPOSITORY" --image-tag="$TAG" --db=/data/control-plane.db`；须先停写、备份，打开 DB 会执行全部待迁移。不同值默认拒绝，明确恢复才加 `--overwrite-worker-image`。不得按框架拼接常驻候选。
+
+### 网关旧写入口退役（#400）
+
+写入统一使用 `/v1/gateway/protocols/{protocol}/config` 与 `/v1/gateway/protocols/{protocol}/upstreams/{alias}/activate`；管理面使用对应 `/admin/protocols/{protocol}/*`。旧 CP PUT `/v1/gateway/config`、旧激活 POST 及管理面旧写别名均拒绝。GET `/v1/gateway/config`、GET `/admin/config`（含执行实例 ID 响应头）与上游组 CRUD 保留。
+
+升级前先迁移仓库外脚本及其他调用者到现有协议路径，再冻结写入：先升级 CP/UI，确认调用方只使用协议化写入，再升级删除旧写别名的网关；确认两端协议写与保留 GET 后解除冻结。回退同样冻结写入，先恢复兼容旧接口的网关，再回退旧 CP/UI，避免旧调用方先遇到已删除的接口。保持 CP 单写者并按上述一致性备份约定处置数据库；不自动回落旧写入口。本次仅完成代码退役与本地验证，不代表已执行消费者盘点、升级或回退。
+
 
 
 ## 容器生命周期（ADR 0006 状态机）

@@ -23,9 +23,6 @@ func TestLoadDefaults(t *testing.T) {
 	if c.LogLevel != "info" {
 		t.Errorf("默认 LogLevel = %q, want info", c.LogLevel)
 	}
-	if c.RuntimeTransport != "stdio" {
-		t.Errorf("默认 RuntimeTransport = %q, want stdio", c.RuntimeTransport)
-	}
 	if c.GatewayAdminURL != "http://gateway-admin-v2:8081" {
 		t.Errorf("gateway admin default = %q", c.GatewayAdminURL)
 	}
@@ -98,35 +95,11 @@ func TestLoadRejectsKubernetesURLPath(t *testing.T) {
 // Retired image env must not supply or validate worker desired state.
 func TestLoadIgnoresRetiredWorkerImageEnv(t *testing.T) {
 	setKubernetesEnv(t)
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+
 	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_REPOSITORY", "not an image")
 	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_TAG", "latest")
 	if _, err := Load(); err != nil {
 		t.Fatalf("retired env should not affect config: %v", err)
-	}
-}
-
-// TestLoadTransportRules 传输形态双向禁则（fail-closed，#87）。
-func TestLoadTransportRules(t *testing.T) {
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "grpc")
-	if _, err := Load(); err == nil {
-		t.Fatal("非法 transport 值应报错")
-	}
-
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
-	if _, err := Load(); err == nil {
-		t.Fatal("tcp 无 Kubernetes 配置应报错")
-	}
-
-	setKubernetesEnv(t)
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "stdio")
-	if _, err := Load(); err == nil {
-		t.Fatal("stdio + Kubernetes 配置应报错（无效组合）")
-	}
-
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
-	if _, err := Load(); err != nil {
-		t.Fatalf("tcp + Kubernetes 配置应通过: %v", err)
 	}
 }
 
@@ -148,7 +121,7 @@ func setK8sEnv(t *testing.T) {
 
 func TestLoadK8sIncompleteFails(t *testing.T) {
 	setK8sEnv(t)
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+
 	t.Setenv("CONTROL_PLANE_K8S_CA_FILE", "") // URL+认证在、CA 缺
 	if _, err := Load(); err == nil {
 		t.Fatal("配置不完整（缺 CA）应 fail-closed")
@@ -157,7 +130,7 @@ func TestLoadK8sIncompleteFails(t *testing.T) {
 
 func TestLoadRuntimeDialTemplate(t *testing.T) {
 	setK8sEnv(t)
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+
 	t.Setenv("CONTROL_PLANE_RUNTIME_DIAL_TEMPLATE", "{{service}}.{{namespace}}.svc.cluster.local:{{port}}")
 	if cfg, err := Load(); err != nil || cfg.RuntimeDialTemplate == "" {
 		t.Fatalf("合法模板应加载: cfg=%+v err=%v", cfg, err)
@@ -176,7 +149,7 @@ func TestLoadRuntimeDialTemplate(t *testing.T) {
 func setPaseoExposureEnv(t *testing.T) {
 	t.Helper()
 	setKubernetesEnv(t)
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+
 	t.Setenv("CONTROL_PLANE_PASEO_EXPOSURE_ENABLED", "true")
 	t.Setenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX", "lorelum.com")
 	t.Setenv("CONTROL_PLANE_PASEO_VHOST_LISTEN", "10.42.0.1:8091")
@@ -285,7 +258,7 @@ func fakeInClusterSADir(t *testing.T) string {
 
 func TestLoadInClusterDefaults(t *testing.T) {
 	clearK8sEnv(t)
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+
 	t.Setenv("KUBERNETES_SERVICE_HOST", "10.43.0.1")
 	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
 	t.Setenv("CONTROL_PLANE_WORKER_IMAGE_TAG", "baseline-v2.15")
@@ -309,14 +282,6 @@ func TestLoadInClusterDefaults(t *testing.T) {
 	}
 }
 
-func TestLoadInClusterUnavailableTCPFails(t *testing.T) {
-	clearK8sEnv(t) // 无显式 env、不在集群内
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
-	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "需要配置 Kubernetes") {
-		t.Fatalf("tcp + 无 env + 不在集群内应报错, got %v", err)
-	}
-}
-
 func TestLoadStdioWithoutK8sStaysLocal(t *testing.T) {
 	clearK8sEnv(t)
 	// 判定规则：stdio + 无显式 K8s env = 本地开发形态（冒烟零回归）
@@ -332,7 +297,7 @@ func TestLoadStdioWithoutK8sStaysLocal(t *testing.T) {
 func TestLoadK8sTokenFileForms(t *testing.T) {
 	// host 形态 token 文件版（显式三件套之认证走文件）
 	clearK8sEnv(t)
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+
 	dir := t.TempDir()
 	tf := filepath.Join(dir, "token")
 	if err := os.WriteFile(tf, []byte("t\n"), 0o600); err != nil {
@@ -364,7 +329,7 @@ func TestLoadK8sTokenFileForms(t *testing.T) {
 func TestLoadInClusterIgnoredWhenExplicitEnvPresent(t *testing.T) {
 	// 判定规则：显式 env 存在（哪怕部分）→ in-cluster 不参与，残缺由 validate 拒
 	clearK8sEnv(t)
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+
 	t.Setenv("KUBERNETES_SERVICE_HOST", "10.43.0.1")
 	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
 	fakeInClusterSADir(t)
@@ -374,25 +339,9 @@ func TestLoadInClusterIgnoredWhenExplicitEnvPresent(t *testing.T) {
 	}
 }
 
-func TestLoadStdioInClusterPodStaysLocal(t *testing.T) {
-	// 判定规则边界（review 二轮）：stdio 即便运行在带 ServiceAccount 的 Pod 内
-	// 也不自动发现 K8s——否则 stdio+K8sConfigured 触发双向禁则，误拒本地开发形态
-	clearK8sEnv(t)
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "stdio")
-	t.Setenv("KUBERNETES_SERVICE_HOST", "10.43.0.1")
-	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
-	fakeInClusterSADir(t)
-	c, err := Load()
-	if err != nil {
-		t.Fatalf("stdio + in-cluster 环境应保持本地形态: %v", err)
-	}
-	if c.K8sConfigured {
-		t.Fatal("stdio 不应触发 in-cluster 自动发现")
-	}
-}
 func TestLoadEnvironmentAdmissionConfiguration(t *testing.T) {
 	setKubernetesEnv(t)
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+
 	t.Setenv("CONTROL_PLANE_ADMISSION_NAMESPACE", "execution-admission")
 	t.Setenv("CONTROL_PLANE_ENVIRONMENT_REGISTRIES", "ghcr.io/tasks/, registry.example:5000/team/")
 	cfg, err := Load()

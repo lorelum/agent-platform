@@ -19,14 +19,8 @@ type configWriteOp struct {
 	call            func(*HTTPClient) (ConfigView, error)
 }
 
-// 旧端点（responses）与按协议端点（ADR 0021 §4）共用同一 persist-first 写路径。
+// Protocol writes share the persist-first confirmation path.
 var configWriteOps = []configWriteOp{
-	{"update", "/admin/config", func(c *HTTPClient) (ConfigView, error) {
-		return c.UpdateConfig(context.Background(), ConfigUpdate{})
-	}},
-	{"activate", "/admin/upstreams/corp/activate", func(c *HTTPClient) (ConfigView, error) {
-		return c.ActivateUpstream(context.Background(), "corp")
-	}},
 	{"protocol-update", "/admin/protocols/chat/config", func(c *HTTPClient) (ConfigView, error) {
 		return c.UpdateProtocolConfig(context.Background(), "chat", ConfigUpdate{})
 	}},
@@ -144,7 +138,7 @@ func TestConfigWriteRealHTTPClientTimeoutAndCancellation(t *testing.T) {
 				ctx, cancel = context.WithTimeout(ctx, 30*time.Millisecond)
 				defer cancel()
 			}
-			_, err := c.UpdateConfig(ctx, ConfigUpdate{})
+			_, err := c.UpdateProtocolConfig(ctx, "responses", ConfigUpdate{})
 			if cancelWrite {
 				if err == nil || writes.Load() != 1 {
 					t.Fatalf("err=%v writes=%d", err, writes.Load())
@@ -230,9 +224,9 @@ func TestConfigWriteRejectsIncompleteOrContradictorySuccess(t *testing.T) {
 				defer server.Close()
 				c, _ := NewHTTPClient(server.URL, "fixture", server.Client())
 				if activate {
-					_, err = c.ActivateUpstream(context.Background(), "corp")
+					_, err = c.ActivateProtocolUpstream(context.Background(), "responses", "corp")
 				} else {
-					_, err = c.UpdateConfig(context.Background(), ConfigUpdate{})
+					_, err = c.UpdateProtocolConfig(context.Background(), "responses", ConfigUpdate{})
 				}
 				var ge *Error
 				if !errors.As(err, &ge) || ge.Code != "config_write_unknown" || ge.Status != 504 {
@@ -249,7 +243,7 @@ func TestConfigWriteAcceptsOriginWithBareTrailingSlash(t *testing.T) {
 			fmt.Fprint(w, strings.Replace(completeWriteConfigJSON, "https://api.example.com", origin, 1))
 		}))
 		c, _ := NewHTTPClient(server.URL, "fixture", server.Client())
-		_, err := c.UpdateConfig(context.Background(), ConfigUpdate{})
+		_, err := c.UpdateProtocolConfig(context.Background(), "responses", ConfigUpdate{})
 		server.Close()
 		if err != nil {
 			t.Fatalf("origin=%s err=%v", origin, err)

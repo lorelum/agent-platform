@@ -21,7 +21,7 @@
   inputs/collector ↔ CP：execution/protocol 签名协议（不是 worker IPC）
 ```
 
-生产 CP 是 Go 二进制与嵌入的静态控制台，不运行前端 Node 服务或 worker TS 子进程。stdio 子进程仅为本地开发形态。各 Agent 共用环境不是安全隔离；独立资产镜像不意味着实例可以逐组件自动升级。
+CP 是 Go 二进制与嵌入的静态控制台，本地和生产均不启动 Node/TS 子进程。配置 Kubernetes 时装配 worker TCP IPC；未配置时只提供本地 HTTP/DB，worker 操作不可用。各 Agent 共用环境不是安全隔离；独立资产镜像不意味着实例可以逐组件自动升级。
 
 Paseo/原生客户端拥有 thread/turn/session；CP 不建立会话真源，不启动或恢复 turn。infra-gitops 拥有平台静态期望态；本仓交付程序、镜像、bootstrap 和参照，CP 只管理动态资源。
 
@@ -87,6 +87,8 @@ Skills、指令和 MCP 分别取得自己的最小准入事实；指令与 MCP �
 | 临时执行 | 固定环境/runtime digest、执行/终止/产物事实 | 停止、收集、交付不可混为一个状态 |
 
 release/wake、Pod 替换、恢复与显式再次应用/程序维护不同。配置失败或未知保留 Pod；不以重建掩盖错误或暗中升级。orphan adopt 不猜测无法证明的来源、快照或身份。purge 仅清环境所属资源及引用。
+
+一体式 worker 的事实登记、维护转换和 adopt 接纳已退役；缺少固定组合的历史记录明确拒绝更新/恢复，保留原资源，不创建空卷或新身份。受支持拆分组合的 adopt 仍逐项核验原资源、身份与认证材料；带无法重建接受快照的装配事实须恢复原 DB。
 
 ## 运行资产、前端与契约
 

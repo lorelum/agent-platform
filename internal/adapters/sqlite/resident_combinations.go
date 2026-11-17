@@ -6,13 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
 	apperr "github.com/lorelum/agent-platform/internal/apperr"
-	agentconfig "github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	controlplane "github.com/lorelum/agent-platform/internal/controlplane"
 	environment "github.com/lorelum/agent-platform/internal/environment"
 	workerimage "github.com/lorelum/agent-platform/internal/image"
-	"strings"
 )
 
 // ResidentCombination is registered only after the complete set has passed its
@@ -61,11 +60,7 @@ func pinResidentCandidate(ctx context.Context, tx *sql.Tx, input *controlplane.C
 	c := &input.Container
 	agents := input.ResidentAgents
 	if len(agents) == 0 {
-		// Legacy storage callers only ever created the Codex resident.
-		if c.Framework != "codex" {
-			return requireFrameworkImage(ctx, tx, c.Framework)
-		}
-		agents = []string{"codex"}
+		return fmt.Errorf("explicit resident agents are required: %w", apperr.ErrInvalid)
 	}
 	combination, err := readResidentCandidate(ctx, tx)
 	if err != nil {
@@ -93,28 +88,26 @@ func pinResidentCandidate(ctx context.Context, tx *sql.Tx, input *controlplane.C
 	return nil
 }
 
-// ReplayResidentUpdate checks an accepted operation before callers perform
-// external Secret writes. The lifecycle lock serializes this check with acceptance.
-func (s *Store) ReplayResidentUpdate(ctx context.Context, id, key string, revision int64, maintenance bool, ompConfigID string, target environment.ResidentCombination) (environment.Container, bool, error) {
-	return replayResidentUpdate(ctx, s.db, id, key, revision, maintenance, strings.TrimSpace(ompConfigID), target)
+// ReplayResidentUpdate returns an immutable accepted target before release lookup.
+// The lifecycle lock serializes replay checks with new acceptance.
+func (s *Store) ReplayResidentUpdate(ctx context.Context, id, key string, revision int64, target environment.ResidentCombination) (environment.Container, bool, error) {
+	return replayResidentUpdate(ctx, s.db, id, key, revision, target)
 }
 
-func replayResidentUpdate(ctx context.Context, q queryer, id, key string, revision int64, maintenance bool, ompConfigID string, target environment.ResidentCombination) (environment.Container, bool, error) {
+func replayResidentUpdate(ctx context.Context, q queryer, id, key string, revision int64, target environment.ResidentCombination) (environment.Container, bool, error) {
 	if key == "" {
 		return environment.Container{}, false, fmt.Errorf("Idempotency-Key required: %w", apperr.ErrInvalid)
 	}
-	var savedMaintenance bool
 	var savedTarget string
 	var savedRevision int64
-	var savedOMPConfigID sql.NullString
-	err := q.QueryRowContext(ctx, `SELECT maintenance,target_json,revision,request_omp_config_id FROM resident_updates WHERE container_id=? AND idempotency_key=?`, id, key).Scan(&savedMaintenance, &savedTarget, &savedRevision, &savedOMPConfigID)
+	err := q.QueryRowContext(ctx, `SELECT target_json,revision FROM resident_updates WHERE container_id=? AND idempotency_key=?`, id, key).Scan(&savedTarget, &savedRevision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return environment.Container{}, false, nil
 	}
 	if err != nil {
 		return environment.Container{}, false, fmt.Errorf("read resident update key: %w", err)
 	}
-	if !savedOMPConfigID.Valid || ompConfigID != savedOMPConfigID.String || maintenance != savedMaintenance || revision+1 != savedRevision {
+	if revision+1 != savedRevision {
 		return environment.Container{}, false, fmt.Errorf("update key reused: %w", apperr.ErrConflict)
 	}
 	var refs environment.K8sRefs
@@ -128,23 +121,16 @@ func replayResidentUpdate(ctx context.Context, q queryer, id, key string, revisi
 
 // AcceptResidentUpdate atomically fixes the verified, confirmed target and retry
 // identity. It never resolves a mutable global candidate.
-func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revision int64, maintenance bool, omp *agentconfig.AppliedOMPInput, target environment.ResidentCombination) (environment.Container, bool, error) {
+func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revision int64, target environment.ResidentCombination) (environment.Container, bool, error) {
 	if key == "" {
 		return environment.Container{}, false, fmt.Errorf("Idempotency-Key required: %w", apperr.ErrInvalid)
-	}
-	if err := agentconfig.ValidateAppliedOMP(omp); err != nil {
-		return environment.Container{}, false, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return environment.Container{}, false, fmt.Errorf("begin resident update: %w", err)
 	}
 	defer tx.Rollback()
-	ompConfigID := ""
-	if omp != nil {
-		ompConfigID = strings.TrimSpace(omp.ConfigID)
-	}
-	if accepted, replay, err := replayResidentUpdate(ctx, tx, id, key, revision, maintenance, ompConfigID, target); err != nil || replay {
+	if accepted, replay, err := replayResidentUpdate(ctx, tx, id, key, revision, target); err != nil || replay {
 		return accepted, replay, err
 	}
 	c, err := scanContainer(tx.QueryRowContext(ctx, containerSelect+` WHERE id=?`, id))
@@ -154,7 +140,7 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 	if err != nil {
 		return environment.Container{}, false, fmt.Errorf("read resident for update: %w", err)
 	}
-	refs, selected, err := environment.PrepareResidentUpdate(c, revision, maintenance, omp != nil)
+	refs, selected, err := environment.PrepareResidentUpdate(c, revision)
 	if err != nil {
 		return environment.Container{}, false, err
 	}
@@ -196,11 +182,11 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 	if _, ok := target.Agents["omp"]; ok {
 		hasOMP = true
 	}
-	if hasOMP && omp == nil {
+	if hasOMP {
 		var exists int
 		err := tx.QueryRowContext(ctx, `SELECT 1 FROM container_omp_configs WHERE container_id=?`, id).Scan(&exists)
 		if errors.Is(err, sql.ErrNoRows) {
-			return environment.Container{}, false, fmt.Errorf("target includes OMP but no applied configuration; select ompConfigId: %w", apperr.ErrInvalid)
+			return environment.Container{}, false, fmt.Errorf("accepted OMP configuration missing: %w", apperr.ErrConflict)
 		}
 		if err != nil {
 			return environment.Container{}, false, fmt.Errorf("read applied OMP config: %w", err)
@@ -211,11 +197,8 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 	if err != nil {
 		return environment.Container{}, false, fmt.Errorf("encode resident target: %w", err)
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO resident_updates(container_id,idempotency_key,maintenance,target_json,revision,request_omp_config_id) VALUES(?,?,?,?,?,?)`, id, key, maintenance, string(raw), revision+1, ompConfigID); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO resident_updates(container_id,idempotency_key,maintenance,target_json,revision,request_omp_config_id) VALUES(?,?,0,?,?,'')`, id, key, string(raw), revision+1); err != nil {
 		return environment.Container{}, false, mapStorageError("accept resident update", err)
-	}
-	if err := pinAppliedOMP(ctx, tx, id, omp); err != nil {
-		return environment.Container{}, false, err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE containers SET k8s_refs_json=?,desired_revision=desired_revision+1,status=CASE WHEN status='failed' THEN 'creating' ELSE status END,failure_reason=NULL,updated_at=datetime('now') WHERE id=? AND desired_revision=?`, string(raw), id, revision)
 	if err != nil {

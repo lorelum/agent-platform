@@ -33,9 +33,6 @@ type Config struct {
 	DBPath string
 	// LogLevel 日志级别（debug|info|warn|error，默认 info）
 	LogLevel string
-	// RuntimeTransport TS 运维 runtime传输形态（ADR 0005）：stdio=开发态本地 spawn；
-	// tcp=部署态拨号 worker :4600。与 Kubernetes 配置构成双向禁则（见 validate）。
-	RuntimeTransport string
 	// RuntimeDialTemplate runtime 拨号地址模板（{{service}}/{{namespace}}/{{port}}
 	// 占位符；空 = 默认集群内 FQDN——常驻化（#132）即默认形态。host 形态
 	// （回滚包）经 env 覆盖（#91 桥接保留）。
@@ -45,12 +42,6 @@ type Config struct {
 	APIToken string
 	// ReleaseTokenFile is a dedicated private-repository Actions/Contents read credential.
 	ReleaseTokenFile string
-	// NodePath node 可执行路径（跑 agent-runtime TS 运维 runtime，默认 "node"）
-	NodePath string
-	// AgentRuntimeEntry agent-runtime 入口 JS（默认 workers/ops-runtime/dist/index.js）
-	AgentRuntimeEntry string
-	// AgentRuntimeCwd agent-runtime 工作目录
-	AgentRuntimeCwd string
 	// GatewayAdminURL llm-gateway 管理面地址（默认 gateway-admin-v2:8081）。
 	GatewayAdminURL string
 	// GatewayAdminToken llm-gateway 管理面 Bearer token；只来自 Secret/env，不入库。
@@ -58,7 +49,7 @@ type Config struct {
 	// Kubernetes REST 访问配置，三形态（#132 判定规则）：
 	// ① 显式 env（host 形态）：API URL + CA + token/token 文件，全有或全无；
 	// ② in-cluster ServiceAccount 投影：无显式 env 时自动发现（tcp 部署态）；
-	// ③ 全缺：stdio 本地开发形态（tcp 由 validate 双向禁则拒启）。
+	// ③ 全缺：本地 HTTP/DB 开发，无 worker 运维通道。
 	K8sAPIURL     string
 	K8sToken      string
 	K8sTokenFile  string
@@ -102,34 +93,22 @@ func Load() (*Config, error) {
 		ListenAddr:            envOr("CONTROL_PLANE_LISTEN", ":8080"),
 		DBPath:                envOr("CONTROL_PLANE_DB", home+"/.agent-platform/control-plane.db"),
 		LogLevel:              envOr("CONTROL_PLANE_LOG_LEVEL", "info"),
-		// TS 运维 runtime传输形态（ADR 0005）：stdio=开发态本地 spawn（默认）；
-		// tcp=部署态拨号 worker :4600。与 Kubernetes 配置双向互斥（见 validate）。
-		RuntimeTransport: envOr("CONTROL_PLANE_RUNTIME_TRANSPORT", "stdio"),
-		APIToken:         os.Getenv("CONTROL_PLANE_TOKEN"),
-		ReleaseTokenFile: os.Getenv("CONTROL_PLANE_RELEASE_TOKEN_FILE"),
-		// agent-runtime 路径：默认仓库内相对（dev 从仓库根跑）；部署时 env 覆盖
-		NodePath:             envOr("CONTROL_PLANE_NODE", "node"),
-		AgentRuntimeEntry:    envOr("CONTROL_PLANE_AGENT_RUNTIME", "workers/ops-runtime/dist/index.js"),
-		AgentRuntimeCwd:      cwdOr(""),
-		GatewayAdminURL:      envOr("CONTROL_PLANE_GATEWAY_ADMIN_URL", "http://gateway-admin-v2:8081"),
-		GatewayAdminToken:    os.Getenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN"),
-		K8sAPIURL:            os.Getenv("CONTROL_PLANE_K8S_API_URL"),
-		K8sToken:             os.Getenv("CONTROL_PLANE_K8S_TOKEN"),
-		K8sTokenFile:         os.Getenv("CONTROL_PLANE_K8S_TOKEN_FILE"),
-		K8sCAFile:            os.Getenv("CONTROL_PLANE_K8S_CA_FILE"),
-		K8sNamespace:         envOr("CONTROL_PLANE_K8S_NAMESPACE", "agents"),
-		RuntimeDialTemplate:  os.Getenv("CONTROL_PLANE_RUNTIME_DIAL_TEMPLATE"),
-		MaxContainers:        maxContainers,
-		PaseoExposureEnabled: paseoExposure,
-		PaseoDomainSuffix:    os.Getenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX"),
-		PaseoVhostListen:     os.Getenv("CONTROL_PLANE_PASEO_VHOST_LISTEN"),
+		APIToken:              os.Getenv("CONTROL_PLANE_TOKEN"),
+		ReleaseTokenFile:      os.Getenv("CONTROL_PLANE_RELEASE_TOKEN_FILE"),
+		GatewayAdminURL:       envOr("CONTROL_PLANE_GATEWAY_ADMIN_URL", "http://gateway-admin-v2:8081"),
+		GatewayAdminToken:     os.Getenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN"),
+		K8sAPIURL:             os.Getenv("CONTROL_PLANE_K8S_API_URL"),
+		K8sToken:              os.Getenv("CONTROL_PLANE_K8S_TOKEN"),
+		K8sTokenFile:          os.Getenv("CONTROL_PLANE_K8S_TOKEN_FILE"),
+		K8sCAFile:             os.Getenv("CONTROL_PLANE_K8S_CA_FILE"),
+		K8sNamespace:          envOr("CONTROL_PLANE_K8S_NAMESPACE", "agents"),
+		RuntimeDialTemplate:   os.Getenv("CONTROL_PLANE_RUNTIME_DIAL_TEMPLATE"),
+		MaxContainers:         maxContainers,
+		PaseoExposureEnabled:  paseoExposure,
+		PaseoDomainSuffix:     os.Getenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX"),
+		PaseoVhostListen:      os.Getenv("CONTROL_PLANE_PASEO_VHOST_LISTEN"),
 	}
-	// in-cluster 发现仅 tcp 部署形态启用（#132 判定规则：stdio + 无显式 env =
-	// 本地开发——即便进程恰在带 ServiceAccount 的 Pod 内也不自动纳管，否则
-	// stdio+K8sConfigured 触发双向禁则误拒本地开发形态）
-	if c.RuntimeTransport == "tcp" {
-		applyInClusterDefaults(c)
-	}
+	applyInClusterDefaults(c)
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
@@ -182,11 +161,6 @@ func (c *Config) validate() error {
 	default:
 		return fmt.Errorf("非法 log level %q（debug|info|warn|error）", c.LogLevel)
 	}
-	switch c.RuntimeTransport {
-	case "stdio", "tcp":
-	default:
-		return fmt.Errorf("非法 runtime transport %q（stdio|tcp）", c.RuntimeTransport)
-	}
 	// 认证形态（#91/#132）：Bearer token（env）或 token 文件（in-cluster 投影），
 	// 二者互斥；全量 = API URL + CA + 恰好一个认证来源，部分设置 fail-closed。
 	if c.K8sToken != "" && c.K8sTokenFile != "" {
@@ -197,15 +171,6 @@ func (c *Config) validate() error {
 	c.K8sConfigured = c.K8sAPIURL != "" && c.K8sCAFile != "" && authSet
 	if k8sAny && !c.K8sConfigured {
 		return fmt.Errorf("Kubernetes 配置不完整：须同时设置 API URL、CA 文件与 Bearer token（或 token 文件）")
-	}
-	// 传输形态与 Kubernetes 配置的双向禁则（fail-closed，#87）：tcp 需要
-	// 集群对象与 Service :4600 作为连接目标；stdio+k8s 则是「本地 spawn 的
-	// runtime 服务远端 worker」的无效组合（provision 必停 runtime_unavailable）。
-	if c.RuntimeTransport == "tcp" && !c.K8sConfigured {
-		return fmt.Errorf("runtime transport=tcp 需要配置 Kubernetes（CONTROL_PLANE_K8S_*）")
-	}
-	if c.RuntimeTransport == "stdio" && c.K8sConfigured {
-		return fmt.Errorf("已配置 Kubernetes 时 runtime transport 必须为 tcp（stdio 本地 runtime 无法服务远端 worker）")
 	}
 	if c.K8sNamespace == "" {
 		return fmt.Errorf("Kubernetes namespace 不能为空")
@@ -317,18 +282,6 @@ func boolEnvOr(key string, def bool) (bool, error) {
 		return false, fmt.Errorf("非法 %s %q: %w", key, raw, err)
 	}
 	return v, nil
-}
-
-// cwdOr 返回当前工作目录（def 为空时），供相对路径默认值。
-func cwdOr(def string) string {
-	if def != "" {
-		return def
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return "."
-	}
-	return cwd
 }
 
 func splitEnvironmentRegistries(raw string) []string {

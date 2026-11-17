@@ -31,7 +31,7 @@ func TestLoadExecutionCredential(t *testing.T) {
 			t.Setenv("CONTROL_PLANE_K8S_TOKEN_FILE", ca)
 			t.Setenv("CONTROL_PLANE_K8S_TOKEN", "")
 			t.Setenv("CONTROL_PLANE_K8S_CA_FILE", ca)
-			t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "tcp")
+
 			t.Setenv("CONTROL_PLANE_ADMISSION_NAMESPACE", "agent-admission")
 			t.Setenv("CONTROL_PLANE_ENVIRONMENT_REGISTRIES", "ghcr.io/example/tasks/")
 			t.Setenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN", tc.admin)

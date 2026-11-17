@@ -4,16 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
+	"path/filepath"
+	"sync"
+	"testing"
+
 	apperr "github.com/lorelum/agent-platform/internal/apperr"
-	controlplane "github.com/lorelum/agent-platform/internal/controlplane"
 	environment "github.com/lorelum/agent-platform/internal/environment"
 	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
 	workerimage "github.com/lorelum/agent-platform/internal/image"
 	"github.com/pressly/goose/v3"
-	"path/filepath"
-	"sync"
-	"testing"
 )
 
 func freshImageStore(t *testing.T) *Store {
@@ -75,10 +74,12 @@ func TestFrameworkImagesCRUD(t *testing.T) {
 	if err != nil || images == nil || len(images) != 0 {
 		t.Fatalf("empty list: %#v %v", images, err)
 	}
-	for _, framework := range []string{"pi", "codex"} {
-		if err := s.CreateFrameworkImage(ctx, imageFor(framework, "baseline-v2.15")); err != nil {
-			t.Fatal(err)
-		}
+	if err := s.CreateFrameworkImage(ctx, imageFor("pi", "baseline-v2.15")); err != nil {
+		t.Fatal(err)
+	}
+	// Historical mappings remain readable, but cannot be written through the API.
+	if _, err := s.db.Exec(`INSERT INTO framework_images(framework,repository,tag) VALUES('codex','ghcr.io/example/old-worker','baseline-v1.0')`); err != nil {
+		t.Fatal(err)
 	}
 	if err := s.CreateFrameworkImage(ctx, imageFor("pi", "baseline-v2.15")); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("duplicate: %v", err)
@@ -94,8 +95,8 @@ func TestFrameworkImagesCRUD(t *testing.T) {
 	if err != nil || got.Tag != "baseline-v2.16" {
 		t.Fatalf("get: %+v %v", got, err)
 	}
-	if err := s.UpdateFrameworkImage(ctx, "missing", imageFor("missing", "baseline-v2.16")); !errors.Is(err, apperr.ErrNotFound) {
-		t.Fatalf("update missing: %v", err)
+	if err := s.UpdateFrameworkImage(ctx, "missing", imageFor("missing", "baseline-v2.16")); !errors.Is(err, apperr.ErrInvalid) {
+		t.Fatalf("unsupported update: %v", err)
 	}
 	if err := s.DeleteFrameworkImage(ctx, "pi"); err != nil {
 		t.Fatal(err)
@@ -111,7 +112,7 @@ func TestFrameworkImagesCRUD(t *testing.T) {
 func TestFrameworkImageRejectsInvalidValuesAndCorruption(t *testing.T) {
 	ctx := context.Background()
 	s := freshImageStore(t)
-	cases := []*taskenv.FrameworkImage{nil, imageFor("PI", "baseline-v2.15"), imageFor("pi", "latest"), {Framework: "pi", Repository: "ghcr.io/user:password@host/worker", Tag: "baseline-v2.15"}}
+	cases := []*taskenv.FrameworkImage{nil, imageFor("codex", "baseline-v2.15"), imageFor("omp", "baseline-v2.15"), imageFor("unused-framework", "baseline-v2.15"), imageFor("PI", "baseline-v2.15"), imageFor("pi", "latest"), {Framework: "pi", Repository: "ghcr.io/user:password@host/worker", Tag: "baseline-v2.15"}}
 	for _, image := range cases {
 		if err := s.CreateFrameworkImage(ctx, image); !errors.Is(err, apperr.ErrInvalid) {
 			t.Fatalf("invalid %+v: %v", image, err)
@@ -137,9 +138,6 @@ func TestContainerRegistrationPathsRequireMapping(t *testing.T) {
 	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "adopt", Name: "adopt", Framework: "pi", Status: "running"}); !errors.Is(err, workerimage.ErrFrameworkImageUnavailable) {
 		t.Fatalf("adopt registration: %v", err)
 	}
-	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "create", Name: "create", Framework: "pi"}}, "key", "hash", 0); !errors.Is(err, workerimage.ErrFrameworkImageUnavailable) {
-		t.Fatalf("create registration: %v", err)
-	}
 	rows, err := s.ListContainers(ctx)
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("orphan registrations: %+v %v", rows, err)
@@ -164,93 +162,67 @@ func TestReferencedImageCannotBeDeletedInAnyContainerState(t *testing.T) {
 	}
 }
 
-// Separate DB handles, competing actual writes: both creation and the registration
-// method used by AdoptExisting must never commit an orphan. A BUSY snapshot may
-// reject a contender; success for both sides is forbidden, not promised.
+// The registration mapping check and deletion reference check remain transactional.
 func TestDeleteRacesContainerRegistration(t *testing.T) {
-	for _, registration := range []string{"create", "adopt"} {
-		t.Run(registration, func(t *testing.T) {
-			ctx := context.Background()
-			path := filepath.Join(t.TempDir(), "race.db")
-			first, err := Open(ctx, path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer first.Close()
-			second, err := Open(ctx, path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer second.Close()
-			for i := range 24 {
-				framework := fmt.Sprintf("test-%d", i)
-				id := framework
-				if err := first.CreateFrameworkImage(ctx, imageFor(framework, "baseline-v2.15")); err != nil {
-					t.Fatal(err)
-				}
-				start := make(chan struct{})
-				var wg sync.WaitGroup
-				wg.Add(2)
-				var createErr, deleteErr error
-				go func() {
-					defer wg.Done()
-					<-start
-					c := &environment.Container{ID: id, Name: id, Framework: framework}
-					if registration == "create" {
-						_, _, createErr = first.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *c}, "", "", 0)
-					} else {
-						c.Status = "running"
-						createErr = first.RegisterEnvironment(ctx, c)
-					}
-				}()
-				go func() { defer wg.Done(); <-start; deleteErr = second.DeleteFrameworkImage(ctx, framework) }()
-				close(start)
-				wg.Wait()
-				if createErr == nil && deleteErr == nil {
-					t.Fatal("both registration and image deletion committed")
-				}
-				var count int
-				if err := first.db.QueryRow(`SELECT COUNT(*) FROM containers c LEFT JOIN framework_images i ON i.framework=c.framework WHERE i.framework IS NULL`).Scan(&count); err != nil {
-					t.Fatal(err)
-				}
-				if count != 0 {
-					t.Fatalf("orphan after %s race", registration)
-				}
-				if createErr == nil {
-					if _, err := first.GetContainer(ctx, id); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if deleteErr == nil {
-					if _, err := first.GetFrameworkImage(ctx, framework); !errors.Is(err, apperr.ErrNotFound) {
-						t.Fatalf("deleted mapping: %v", err)
-					}
-				}
-			}
-		})
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "race.db")
+	first, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	if err := first.CreateFrameworkImage(ctx, imageFor("pi", "baseline-v2.15")); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	var registerErr, deleteErr error
+	go func() {
+		defer wg.Done()
+		<-start
+		registerErr = first.RegisterEnvironment(ctx, &environment.Container{ID: "retained-pi", Name: "retained-pi", Framework: "pi", Status: "running"})
+	}()
+	go func() { defer wg.Done(); <-start; deleteErr = second.DeleteFrameworkImage(ctx, "pi") }()
+	close(start)
+	wg.Wait()
+	if registerErr == nil && deleteErr == nil {
+		t.Fatal("both registration and image deletion committed")
+	}
+	var count int
+	if err := first.db.QueryRow(`SELECT COUNT(*) FROM containers c LEFT JOIN framework_images i ON i.framework=c.framework WHERE i.framework IS NULL`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatal("registration committed without its mapping")
 	}
 }
 
 func TestOfflineImageConfigurationConsentAndRecovery(t *testing.T) {
 	ctx := context.Background()
 	s := freshImageStore(t)
-	image := imageFor("codex", "baseline-v2.15")
+	image := imageFor("pi", "baseline-v2.15")
 	for range 2 {
 		if err := s.ConfigureFrameworkImage(ctx, image, false); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := s.ConfigureFrameworkImage(ctx, imageFor("codex", "baseline-v2.16"), false); !errors.Is(err, apperr.ErrConflict) {
+	if err := s.ConfigureFrameworkImage(ctx, imageFor("pi", "baseline-v2.16"), false); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("overwrite without consent: %v", err)
 	}
-	got, err := s.GetFrameworkImage(ctx, "codex")
+	got, err := s.GetFrameworkImage(ctx, "pi")
 	if err != nil || got.Tag != "baseline-v2.15" {
 		t.Fatalf("unexpected change: %+v %v", got, err)
 	}
-	if err := s.ConfigureFrameworkImage(ctx, imageFor("codex", "baseline-v2.16"), true); err != nil {
+	if err := s.ConfigureFrameworkImage(ctx, imageFor("pi", "baseline-v2.16"), true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`UPDATE framework_images SET tag='latest' WHERE framework='codex'`); err != nil {
+	if _, err := s.db.Exec(`UPDATE framework_images SET tag='latest' WHERE framework='pi'`); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.ConfigureFrameworkImage(ctx, image, false); !errors.Is(err, workerimage.ErrInvalid) {

@@ -79,7 +79,7 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 
 迁移 8 删除未接线的空 `tasks` 表；若仍有数据需先备份、确认处置并显式清空。
 
-迁移18为整组更新键新增原始 `ompConfigId` 选择身份；不改写历史迁移。无法证明请求选择的历史键拒绝重放（409），先核对当前固定目标与revision再决定是否发起新操作。回退前评估整个数据库版本与备份，不以在线降迁移代替恢复。
+迁移18曾为整组更新记录保存 `ompConfigId` 请求身份，已发布迁移不改写。当前版本更新只接受 revision 与 target，Agent 集合在创建时固定，OMP 配置走独立应用入口。历史受理记录按操作键、原 revision 和确切 target 只读重放，不重新选择配置或覆盖 Secret。回退前评估整个数据库版本与备份，不以在线降迁移代替恢复。
 
 迁移19新增 Skills 当前内容、模板及每个环境的责任/最近一次操作/首次受理事实；不记录会话或内容历史。升级前备份数据库，回退需恢复匹配的数据库与 worker 版本，不能靠降迁移撤销已显式注入的文件。
 
@@ -98,8 +98,8 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 - 常驻组合冒烟：`python workers/resident/test/image-smoke.py <base-image> <codex-assets-image> <omp-assets-image>`；真实原生请求验证 Codex/OMP 的定向刷新、分页、多 cwd、部分失败及独立新容器恢复。health/IPC 就绪不代表 provider 或推理成功。
   OMP 分页场景创建 201 条真实非目标会话，每批最多启动 4 个原生进程，检查后终止填充进程；验证跨页刷新与进程隔离，OMP 脚本总期限为 240 秒。
 - 原生身份镜像验证：设置 `PASEO_IDENTITY_TEST_IMAGE=<base-image>`、`PASEO_IDENTITY_TEST_ASSETS_IMAGE=<codex-assets-image>` 后运行 `go test -v ./internal/native/paseo -run '^TestIdentityImage$' -count=1`；覆盖新身份、旧身份导入、只读挂载与重启/替换后的身份保留。未设置镜像时，普通 Go 测试会跳过此项。
-- Go↔TS 子进程集成：先完成上述 TS 构建，再运行 Go 测试；CI 按此顺序只跑一次 Go/race。CI 缺 Node 或 dist 直接失败，本地缺构建时明确 skip，不代表集成通过。
-  stdio 仅加载诊断依赖；TCP 在监听前加载并注册全部原生操作。Go 按连接代数记住已收到的 `runtime.ready`，支持事件先到和并发等待；连接替换/断开清除就绪状态，不放宽握手或重启超时。
+- Go worker IPC 验证：认证 TCP 的握手、连接代数、健康、断线与配置应用使用现有适配器测试；原生效果另由常驻组合冒烟验证。CP 不再启动或监督 Node 子进程。
+  worker 的独立 stdio 诊断入口仍由 TS 测试覆盖；它不是 CP 启动依赖。TCP 在监听前加载并注册全部原生操作，hello 成功即通道就绪。
 - 前端契约生成：`cd web && npm ci && npm run gen:api`
 - 契约源：`contracts/http/control-plane.yaml`（CP HTTP，生成 web 类型）；`contracts/http/gateway.yaml`（独立网关）；`contracts/ipc/worker-ops.schema.json`（运维 IPC）。执行 Pod 签名协议仍归 `internal/execution/protocol`。
 
@@ -124,7 +124,7 @@ PR 未变化的常驻镜像仅复用该 PR base SHA 的成功 main CI 产物，�
 ## 部署
 
 - control-plane 镜像：`deploy/platform/Dockerfile.control-plane`（静态 Go + 固定 gh 2.97.0 + distroless，生产默认 TCP；不携带 Node/agent-runtime）；网页登录临时材料仅用实际校验的内存目录，见 [GitHub 授权及迁移](./docs/operations/ops-runbook.md#github-网页授权与-worker-供给)。
-- 本地 stdio 开发：先在 `workers/ops-runtime/` 执行 `npm ci && npm run build`，再从仓库根运行 Go 控制面（配置本地 token/DB，不配置 K8s env）。Node 与 TS runtime 来自开发 checkout，不使用生产 CP 镜像。
+- 本地开发：从仓库根运行 Go 控制面，使用独立 token/DB，不配置 Kubernetes 时 worker 运维不可用；无需 Node 或构建 TS runtime。`CONTROL_PLANE_NODE`、`CONTROL_PLANE_AGENT_RUNTIME`、`CONTROL_PLANE_RUNTIME_TRANSPORT` 已退役；配置 Kubernetes 后始终使用 worker TCP。
 - Lark CLI：公共 worker 基座固定 1.0.99，创建时配置可选；外部 CLI 配置条目分别提供「注入」和「用户授权」：注入选择运行中环境，授权只选择引用该配置的环境、无引用时禁用。环境详情只展示应用和用户摘要。固定 worker Secret 与逐调用凭据引用使配置变更不修改 Pod 模板；GitHub 仍创建必选且固定绑定。默认 bot，appSecret 的持久真源为共享集群 Secret，完整专用原生认证材料按 ADR 0025 窄例外保留，见 [Lark 运维边界](./docs/operations/ops-runbook.md#lark-cli-应用接入与可选用户授权377)。代码/离线冒烟不代表生产接入、自然到期刷新或 Pod 恢复已验收。
 - 基线部署见 [deploy/README.md](./deploy/README.md)
 

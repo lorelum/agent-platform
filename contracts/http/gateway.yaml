@@ -234,68 +234,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-    put:
-      operationId: putAdminConfig
-      description: >
-        persist-first 写预算：CP端到端20s，Gateway处理总15s。
-        503 config_write_rejected/GATEWAY_CONFIG_WRITE_REJECTED为明确拒绝；
-        504 config_write_unknown/GATEWAY_CONFIG_WRITE_UNKNOWN为结果未知，可能已变更，刷新核验且不自动重试；
-        503 config_publish_failed/GATEWAY_CONFIG_PUBLISH_FAILED为已持久化但发布失败；
-        504 config_apply_timeout/GATEWAY_CONFIG_APPLY_TIMEOUT为未开始处理即超时。
-      summary: 更新配置（persist-first 确认保存）
-      security:
-        - AdminBearer: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ConfigUpdate"
-      responses:
-        "503":
-          description: config_write_rejected（明确拒绝）或 config_publish_failed（已持久化但不能安全发布）。
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "504":
-          description: config_write_unknown（提交或写结果不能确认，可能已变更）或 config_apply_timeout（未开始处理即期限耗尽）；刷新核验，不自动重试。
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-
-        "200":
-          description: >
-            已确认持久化且本实例发布，confirmation 绑定本次源版本与 generation；同值仍核验持久化。
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ConfigView"
-        "400":
-          description: >
-            字段值非法：显式空字符串、非字符串类型、未知字段、
-            upstreamBaseURL 非 origin-only、目标在矩阵外（http 仅集群 Service
-            DNS 或部署注入 Service CIDR 内 ClusterIP，端口 80/3000；https 仅
-            默认/显式 443；IPv6 literal（含 ::ffff:x）与非集群私网/环回/链路本地
-            literal 拒绝，ADR 0028）等。
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "401":
-          description: 缺少或错误的 Bearer admin-token
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "404":
-          description: 白名单 fail-closed（对已知路径使用未注册方法）
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-
   /admin/protocols/{protocol}/config:
     parameters:
       - $ref: "#/components/parameters/Protocol"
@@ -331,7 +269,7 @@ paths:
       operationId: putAdminProtocolConfig
       summary: 更新协议生效槽（persist-first 确认保存）
       description: >
-        字段语义、预算与成功/拒绝/未知三类结果同 PUT /admin/config（ADR 0019），只写该协议槽两个键。
+        persist-first 写预算：CP端到端20s，Gateway处理总15s；只写该协议槽两个键。
         未配置槽没有可沿用的另一半，部分更新返回 503 config_write_rejected 且不写 Secret。
         任一槽的有效变更都推进共享 generation。
       security:
@@ -350,7 +288,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ConfigView"
         "400":
-          description: 字段值非法（同 PUT /admin/config）
+          description: 字段值非法、未知字段或上游地址不符合 origin-only 部署网络矩阵
           content:
             application/json:
               schema:
@@ -417,7 +355,7 @@ paths:
       operationId: postAdminProtocolActivateUpstream
       summary: 把预置上游组拷入协议生效槽
       description: >
-        与 POST /admin/upstreams/{alias}/activate 相同（预置组是全局别名，无协议字段），只是目标为该协议槽；
+        只接受全局预置组别名；网关读取 Secret 并将凭据拷入该协议槽，不回显凭据。
         persist-first 语义、预算与错误码同 ADR 0019。任一槽的有效变更都推进共享 generation。
       security:
         - AdminBearer: []
@@ -547,64 +485,6 @@ paths:
           $ref: '#/components/responses/UpstreamReadError'
         '504':
           $ref: '#/components/responses/UpstreamReadError'
-  /admin/upstreams/{alias}/activate:
-    post:
-      operationId: postAdminActivateUpstream
-      summary: 把预置上游组拷入生效槽
-      description: >
-        只接受别名：网关读同 Secret 的预置组键 upstream-<alias>-base-url /
-        upstream-<alias>-api-key，把两个值拷入生效槽 upstream-base-url /
-        upstream-api-key（key 值只在网关进程与 Secret 之间流转，不进日志、
-        不回显）。走与 PUT /admin/config 相同的 Store.Apply 语义：有效变更
-        先持久化，再安全发布；成功统一 200。处理总预算 15s 含 alias GET、排队、patch 与核验。
-      security:
-        - AdminBearer: []
-      parameters:
-        - name: alias
-          in: path
-          required: true
-          schema:
-            type: string
-            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
-      responses:
-        "503":
-          description: config_write_rejected（明确拒绝）或 config_publish_failed（已持久化但不能安全发布）。
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "504":
-          description: config_write_unknown（提交或写结果不能确认，可能已变更）或 config_apply_timeout（未开始处理即期限耗尽）；刷新核验，不自动重试。
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-
-        "200":
-          description: 已确认持久化且本实例发布，返回本次确认快照。
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ConfigView"
-        "400":
-          description: 别名非法（含路径穿越等形状不合规输入）
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "401":
-          description: 缺少或错误的 Bearer admin-token
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "404":
-          description: 预置组未定义（键缺失或值为空）
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-
   /admin/upstreams/{alias}:
     post:
       operationId: createAdminUpstreamGroup
@@ -636,7 +516,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/UpstreamGroupView"
         "400":
-          description: 别名非法 / 请求体非法 / 取值校验不过（同 /admin/config 矩阵）
+          description: 别名非法 / 请求体非法 / 取值校验不过（同协议配置写入校验矩阵）
           content:
             application/json:
               schema:
@@ -971,7 +851,7 @@ components:
       scheme: bearer
       description: >
         集群 Secret llm-gateway-secrets 的 admin-token（与上游 API key 分离，
-        不可经 PUT /admin/config 修改；轮换走集群侧 Secret patch，经 watch 生效）。
+        不可经协议配置写入修改；轮换走集群侧 Secret patch，经 watch 生效）。
 
   parameters:
     Protocol:
@@ -1101,7 +981,7 @@ components:
           type: string
           minLength: 1
           description: >-
-            origin-only 上游地址；矩阵与 /admin/config 同一函数（http 仅集群
+            origin-only 上游地址；与协议配置更新共用校验函数（http 仅集群
             Service DNS 或 Service CIDR 内 ClusterIP，端口 80/3000；https 仅
             默认/显式 443）
         apiKey:

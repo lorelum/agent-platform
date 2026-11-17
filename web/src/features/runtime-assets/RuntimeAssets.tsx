@@ -172,14 +172,12 @@ export default function RuntimeAssets() {
         {legacyImages.length ? (
           <details className="legacy-images">
             <summary>历史镜像登记 · {legacyImages.length}</summary>
-            <p className="muted">这些记录不用于当前临时执行；常驻环境使用上方完整运行组合。未删除历史数据。</p>
+            <p className="muted">这些记录无当前消费者，仅供历史查询，不支持编辑。常驻环境使用上方完整运行组合；未删除历史数据。</p>
             {legacyImages.map((image) => (
               <div className="row" key={image.framework}>
                 <strong>{image.framework}</strong>
                 <span className="mono">{image.repository}:{image.tag}</span>
                 <CopyButton value={`${image.repository}:${image.tag}`} />
-                <button className="btn btn-ghost btn-small" onClick={() => setEditingImage(image)}><Icon name="edit" size={14} /> 编辑</button>
-                <button className="btn btn-ghost btn-small" onClick={() => { setError(null); setDeleting(image); }}><Icon name="trash" size={14} /> 删除</button>
               </div>
             ))}
           </details>

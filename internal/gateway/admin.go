@@ -73,8 +73,6 @@ func (a *AdminPlane) Handler() http.Handler {
 			a.handleHealthz(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/admin/config":
 			a.withProtocol(ProtocolResponses, a.handleGetConfig)(w, r)
-		case r.Method == http.MethodPut && r.URL.Path == "/admin/config":
-			a.withProtocol(ProtocolResponses, a.handlePutConfig)(w, r)
 		case strings.HasPrefix(r.URL.Path, "/admin/protocols/"):
 			a.routeProtocol(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/admin/upstreams":
@@ -82,15 +80,12 @@ func (a *AdminPlane) Handler() http.Handler {
 		case r.Method == http.MethodGet && r.URL.Path == "/admin/upstream-models":
 			a.auth(a.handleGetUpstreamModels)(w, r)
 		case strings.HasPrefix(r.URL.Path, "/admin/upstreams/"):
-			// Presets: POST creates, PATCH edits; DELETE and POST activate/rename remain separate.
+			// Presets: POST creates, PATCH edits; DELETE and POST rename remain separate.
 			switch {
 			case (r.Method == http.MethodPost || r.Method == http.MethodPatch) && upstreamAliasPathShape(r.URL.Path):
 				a.auth(a.handleWriteUpstreamGroup)(w, r)
 			case r.Method == http.MethodDelete && upstreamAliasPathShape(r.URL.Path):
 				a.auth(a.handleDeleteUpstreamGroup)(w, r)
-			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/activate"):
-				alias := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/admin/upstreams/"), "/activate")
-				a.auth(func(w http.ResponseWriter, r *http.Request) { a.handleActivateUpstream(w, r, ProtocolResponses, alias) })(w, r)
 			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/rename"):
 				a.auth(a.handleRenameUpstreamGroup)(w, r)
 			default:
@@ -253,9 +248,9 @@ func (a *AdminPlane) handlePutConfig(w http.ResponseWriter, r *http.Request, p P
 	writeJSON(w, http.StatusOK, configViewFor(result.Snapshot, p, result.Persistence))
 }
 
-// handleActivateUpstream 处理 /admin/upstreams/{alias}/activate（responses，ADR 0010）与
-// /admin/protocols/{protocol}/upstreams/{alias}/activate（ADR 0021）：只接受别名，
-// 预置组凭据在 Store 内拷入协议槽——key 值不进日志、不回显。
+// handleActivateUpstream accepts only an alias through the protocol-qualified path.
+// Store copies the group's credentials into that protocol slot; keys are not logged
+// or returned in the response.
 func (a *AdminPlane) handleActivateUpstream(w http.ResponseWriter, r *http.Request, p Protocol, alias string) {
 	if !ValidUpstreamAlias(alias) {
 		// 形状不合规（含路径穿越、大写、空别名）——直接 400，不落到 Secret 读取
