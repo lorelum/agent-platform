@@ -16,7 +16,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
-	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
 )
 
 func TestWakeAdmissionDoesNotWaitForLongOperation(t *testing.T) {
@@ -127,9 +126,6 @@ func TestRetainedRecoverySurvivesRestartAndRetry(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "persistent.db")
 			store, err := storage.Open(ctx, path)
 			if err != nil {
-				t.Fatal(err)
-			}
-			if err := store.CreateFrameworkImage(ctx, &taskenv.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"}); err != nil {
 				t.Fatal(err)
 			}
 			if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-original", Name: "display-not-id", Framework: "codex", Status: "released"}); err != nil {

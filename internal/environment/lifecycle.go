@@ -250,7 +250,7 @@ func (c *Service) RetryRegister(ctx context.Context, container Container) {
 func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSpec, error) {
 	var savedTarget K8sRefs
 	if err := json.Unmarshal([]byte(container.K8sRefsJSON), &savedTarget); err != nil || savedTarget.Combination == nil {
-		return WorkerSpec{}, fmt.Errorf("%w: resident requires fact collection and explicit maintenance switch", apperr.ErrConflict)
+		return WorkerSpec{}, fmt.Errorf("%w: one-piece worker recovery is no longer supported; original resources are retained", apperr.ErrConflict)
 	}
 	if err := savedTarget.Combination.Validate(); err != nil {
 		return WorkerSpec{}, err

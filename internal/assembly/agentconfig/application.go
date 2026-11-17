@@ -176,27 +176,6 @@ func (c *Application) VerifyAcceptedModels(ctx context.Context, id, expectedHash
 	return nil
 }
 
-// PrepareInstance fixes the exact profile bytes before DB acceptance. The
-// caller restores only if acceptance fails; accepted snapshots are never replayed.
-func (c *Application) PrepareInstance(ctx context.Context, id, profileID string) (*AppliedOMPInput, func() error, error) {
-	if c.omp == nil {
-		return nil, nil, ErrSecretsUnavailable
-	}
-	snapshot, err := c.omp.Resolve(ctx, profileID)
-	if err != nil {
-		return nil, nil, err
-	}
-	previous, readErr := c.omp.ReadInstanceModels(ctx, id)
-	exists := readErr == nil
-	if readErr != nil && !errors.Is(readErr, omp.ErrSecretMissing) {
-		return nil, nil, readErr
-	}
-	if err := c.omp.WriteInstanceModels(ctx, id, snapshot.RealModelsYAML); err != nil {
-		return nil, nil, err
-	}
-	return appliedInputOf(snapshot), func() error { return c.RestoreOMPModels(ctx, id, previous, exists) }, nil
-}
-
 // OMPProjection reads the accepted instance snapshot, never the mutable profile.
 func (c *Application) OMPProjection(ctx context.Context, id string) (*environment.OMPProjection, error) {
 	applied, found, err := c.store.GetAppliedOMPConfig(ctx, id)

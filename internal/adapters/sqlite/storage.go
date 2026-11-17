@@ -822,11 +822,6 @@ func (s *Store) RegisterEnvironment(ctx context.Context, container *environment.
 		return fmt.Errorf("begin create container: %w", err)
 	}
 	defer tx.Rollback()
-	if c.Framework != "codex" {
-		if err := requireFrameworkImage(ctx, tx, c.Framework); err != nil {
-			return err
-		}
-	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO containers
         (id, name, framework, status, failure_reason, resources_json, catalog_profile_id, config_json, desired_revision, k8s_refs_json, catalog_snapshot_json, owner_user_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.Name, c.Framework, c.Status, nullableString(c.FailureReason), nullableString(c.ResourcesJSON), nullableString(c.CatalogProfileID), nullableString(c.ConfigJSON), c.DesiredRevision, nullableString(c.K8sRefsJSON), nullableString(c.CatalogSnapshotJSON), nullableString(c.OwnerUserID))

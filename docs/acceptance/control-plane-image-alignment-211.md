@@ -1,6 +1,6 @@
 # control-plane 生产镜像验收
 
-生产 CP 镜像提供静态 Go 控制面、系统 CA、内嵌控制台和固定 gh 2.97.0，采用非 root distroless，默认 TCP。不提供 Node、npm、worker TS runtime 或 shell；本地 stdio 开发使用开发 checkout。GitHub 临时材料和验收边界见[运维手册](../operations/ops-runbook.md#github-网页授权与-worker-供给)。
+生产 CP 镜像提供静态 Go 控制面、系统 CA、内嵌控制台和固定 gh 2.97.0，采用非 root distroless，worker 运维仅使用 TCP。不提供 Node、npm、worker TS runtime 或 shell；本地 CP 的 HTTP/DB 开发无需 Node 或 TS runtime 构建，不支持 CP 本地 stdio 执行端。GitHub 临时材料和验收边界见[运维手册](../operations/ops-runbook.md#github-网页授权与-worker-供给)。
 
 ## 当前验收方法
 

@@ -69,7 +69,7 @@ export function RuntimeUpdatePanel({ detail }: {
         init: {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
-          body: JSON.stringify({ revision: target.revision, maintenance: false, target: target.target }),
+          body: JSON.stringify({ revision: target.revision, target: target.target }),
         },
         check: target,
       };
@@ -100,7 +100,7 @@ export function RuntimeUpdatePanel({ detail }: {
           {stale ? '需重新检查' : maintenance ? '需维护' : check.status === 'no_update' ? '目标已最新' : '有新版本'} · {check.release.tag}
         </span> : null}
         <button className="btn btn-small" disabled={observation.isFetching} onClick={() => void observation.refetch()}>刷新运行结果</button>
-        <button className="btn btn-small" disabled={checking || busy || !!request} onClick={() => void checkLatest()}>{checking ? '检查中…' : '检查更新'}</button>
+        <button className="btn btn-small" disabled={!combination || checking || busy || !!request} onClick={() => void checkLatest()}>{checking ? '检查中…' : '检查更新'}</button>
         {request || check?.status === 'available' && !maintenance ? <button className="btn btn-small" disabled={busy || checking || stale} onClick={() => { setUpdating(true); setConfirmed(false); }}>{request ? '重试原更新' : '更新到最新版'}</button> : null}
       </div>
     </div>
@@ -123,7 +123,7 @@ export function RuntimeUpdatePanel({ detail }: {
         <dl className="env-runtime-image-list">{Object.entries(pod.images).map(([name, image]) => <div key={name}><dt>{name}</dt><dd className="mono">{image}</dd></div>)}</dl>
       </div>)}
     </div>
-    {maintenance ? <div className="banner banner-warning" role="status"><Icon name="alert" /><span>旧布局需先按运维手册维护，不能直接更新。</span></div> : null}
+    {maintenance ? <div className="banner banner-warning" role="status"><Icon name="alert" /><span>{!combination ? '一体式布局已停止支持迁移、更新与恢复；原数据和身份不会自动删除。' : '资源事实不完整，不能直接更新；需核实原卷和身份。'}</span></div> : null}
     {updating && target ? <Dialog title={request ? '重试原更新' : '更新运行组合'} onDismiss={() => setUpdating(false)} dismissDisabled={busy}><div className="stack">
       <div className="banner banner-warning" role="status"><Icon name="alert" /><span>更新可能重建 Pod，中断连接和正在运行的进程。持久数据与身份会保留，临时文件可能丢失；不保证会话能继续，失败后不会自动恢复旧版本。</span></div>
       <div className="banner banner-warning" role="status"><Icon name="alert" /><span>如果提交时环境仍已释放，只保存新版本，不会启动环境；如果环境已经运行，则可能重建并中断连接。</span></div>

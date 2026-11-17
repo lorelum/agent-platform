@@ -19,7 +19,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
-	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
 	config "github.com/lorelum/agent-platform/internal/settings"
 	_ "modernc.org/sqlite"
 )
@@ -236,21 +235,11 @@ func openLifecycleStorePath(t *testing.T) (*storage.Store, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	if err := s.CreateFrameworkImage(context.Background(), &taskenv.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"}); err != nil {
-		t.Fatalf("seed codex framework image: %v", err)
-	}
 	if err := s.SetResidentCandidate(context.Background(), fixtureCombination()); err != nil {
 		t.Fatal(err)
 	}
 	seedCreationFixtures(t, s)
 	return s, path
-}
-
-func seedLifecycleImage(t *testing.T, store *storage.Store, framework, repository, tag string) {
-	t.Helper()
-	if err := store.CreateFrameworkImage(context.Background(), &taskenv.FrameworkImage{Framework: framework, Repository: repository, Tag: tag}); err != nil {
-		t.Fatalf("seed %s framework image: %v", framework, err)
-	}
 }
 
 func lifecycleConfig() *config.Config {
@@ -558,7 +547,6 @@ func TestReconcileRetriesOldFailedContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	seedLifecycleImage(t, store, "codex", "ghcr.io/example/codex-worker", "baseline-v2.15")
 	ctx := context.Background()
 	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-retry", Name: "retry-worker", Framework: "codex", Status: "failed", FailureReason: environment.FailureReasonProvisionFailed}); err != nil {
 		t.Fatal(err)
@@ -595,7 +583,6 @@ func TestFailureAuditDeduplicatesSameReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	seedLifecycleImage(t, store, "codex", "ghcr.io/example/codex-worker", "baseline-v2.15")
 	if err := createFixtureContainer(store, context.Background(), &environment.Container{ID: "ctr-audit", Name: "audit-worker", Framework: "codex", Status: "creating"}); err != nil {
 		t.Fatal(err)
 	}
@@ -740,7 +727,6 @@ func TestReconcileLightPathDispatch(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = store.Close() })
-		seedLifecycleImage(t, store, "codex", "ghcr.io/example/codex-worker", "baseline-v2.15")
 		if err := createFixtureContainer(store, ctx, &environment.Container{ID: id, Name: id, Framework: "codex", Status: "failed", FailureReason: environment.FailureReasonRuntimeUnavailable}); err != nil {
 			t.Fatal(err)
 		}

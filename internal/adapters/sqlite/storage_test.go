@@ -11,7 +11,6 @@ import (
 	audit "github.com/lorelum/agent-platform/internal/audit"
 	controlplane "github.com/lorelum/agent-platform/internal/controlplane"
 	environment "github.com/lorelum/agent-platform/internal/environment"
-	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
 	secretpolicy "github.com/lorelum/agent-platform/internal/secretpolicy"
 	"os"
 	"path/filepath"
@@ -54,11 +53,6 @@ func openTestStore(t *testing.T) *Store {
 		t.Fatalf("Open test DB: %v", err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	for _, framework := range []string{"codex", "pi"} {
-		if err := s.CreateFrameworkImage(context.Background(), &taskenv.FrameworkImage{Framework: framework, Repository: "ghcr.io/example/" + framework + "-worker", Tag: "baseline-v2.15"}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if err := s.SetResidentCandidate(context.Background(), environment.ResidentCombination{
 		Base:   environment.ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v2.15"},
 		Agents: map[string]environment.ResidentImage{"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v2.15"}},
@@ -446,9 +440,6 @@ func TestContainerPagination(t *testing.T) {
 func TestContainerPaginationFilters(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
-	if err := s.CreateFrameworkImage(ctx, &taskenv.FrameworkImage{Framework: "omp", Repository: "ghcr.io/example/omp-worker", Tag: "baseline-v2.15"}); err != nil {
-		t.Fatal(err)
-	}
 	refs := func(agents ...string) string {
 		combination := environment.ResidentCombination{Agents: make(map[string]environment.ResidentImage, len(agents))}
 		for _, agent := range agents {
@@ -590,16 +581,16 @@ func TestCreateContainerIdempotent(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 	first := &environment.Container{ID: "ctr-idem-1", Name: "idem-worker", Framework: "codex", Status: "creating", ConfigJSON: `{}`}
-	got, replay, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *first}, "key-1", "hash-1", 10)
+	got, replay, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *first, ResidentAgents: []string{"codex"}}, "key-1", "hash-1", 10)
 	if err != nil || replay || got.ID != first.ID {
 		t.Fatalf("first=%+v replay=%v err=%v", got, replay, err)
 	}
 	second := &environment.Container{ID: "ctr-idem-2", Name: "other-worker", Framework: "codex", Status: "creating", ConfigJSON: `{}`}
-	got, replay, err = s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *second}, "key-1", "hash-1", 10)
+	got, replay, err = s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *second, ResidentAgents: []string{"codex"}}, "key-1", "hash-1", 10)
 	if err != nil || !replay || got.ID != first.ID {
 		t.Fatalf("replay=%+v replay=%v err=%v", got, replay, err)
 	}
-	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *second}, "key-1", "different", 10); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *second, ResidentAgents: []string{"codex"}}, "key-1", "different", 10); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("different request err=%v, want conflict", err)
 	}
 }
@@ -615,7 +606,7 @@ func TestCreateContainerLimitExcludesReleased(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "ctr-over", Name: "over", Framework: "codex"}}, "", "", 1); !errors.Is(err, apperr.ErrLimit) {
+	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "ctr-over", Name: "over", Framework: "codex"}, ResidentAgents: []string{"codex"}}, "", "", 1); !errors.Is(err, apperr.ErrLimit) {
 		t.Fatalf("limit err=%v, want ErrLimit", err)
 	}
 }
@@ -704,11 +695,11 @@ func TestCreateContainerLimitExcludesDeletingTombstones(t *testing.T) {
 		}
 	}
 	// 活容量 2：第 3 个活容器应触顶
-	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "ctr-ok", Name: "ok", Framework: "codex"}}, "", "", 2); !errors.Is(err, apperr.ErrLimit) {
+	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "ctr-ok", Name: "ok", Framework: "codex"}, ResidentAgents: []string{"codex"}}, "", "", 2); !errors.Is(err, apperr.ErrLimit) {
 		t.Fatalf("第 3 个活容器应 ErrLimit, got %v", err)
 	}
 	// 配额放宽到 3 应成功——墓碑与 released 不占位（live 事故点：修复前 8 墓碑被计入，此处 ErrLimit）
-	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "ctr-ok", Name: "ok", Framework: "codex"}}, "", "", 3); err != nil {
+	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: "ctr-ok", Name: "ok", Framework: "codex"}, ResidentAgents: []string{"codex"}}, "", "", 3); err != nil {
 		t.Fatalf("墓碑/released 不应占配额（max=3 应成功）: %v", err)
 	}
 }

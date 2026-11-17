@@ -56,3 +56,18 @@ func TestResidentCheckDoesNotRebuildForMetadataOrDowngradeMissingEvidence(t *tes
 		}
 	}
 }
+
+func TestResidentCheckRejectsOnePieceWhenReleaseSourceIsOffline(t *testing.T) {
+	ctx := context.Background()
+	store := openLifecycleStore(t)
+	creator, _ := newLifecycleServices(store, nil, nil, nil, lifecycleConfig(), nil)
+	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: "legacy", Name: "legacy", Framework: "codex", Status: "released", K8sRefsJSON: `{"complete":true,"deployment":"legacy"}`}); err != nil {
+		t.Fatal(err)
+	}
+	creator.SetResidentReleaseSource(func(context.Context, string) (environment.ResidentRelease, error) {
+		return environment.ResidentRelease{}, errors.New("release source offline")
+	})
+	if _, err := creator.CheckResidentUpdate(ctx, "legacy"); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("unsupported layout hidden by external release failure: %v", err)
+	}
+}

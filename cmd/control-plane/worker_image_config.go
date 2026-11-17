@@ -9,9 +9,7 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/apperr"
-	"github.com/lorelum/agent-platform/internal/environment"
 	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
-	"github.com/lorelum/agent-platform/internal/image"
 )
 
 // workerImageOptions is deliberately limited to offline image initialization /
@@ -50,11 +48,8 @@ func configureWorkerImage(ctx context.Context, o *workerImageOptions, output io.
 		return fmt.Errorf("configure-worker-image, image-repository, image-tag and db are all required: %w", apperr.ErrInvalid)
 	}
 	// Reject bad input before Open, which runs every pending migration.
-	if err := workerimage.ValidateFramework(o.framework); err != nil {
-		return fmt.Errorf("framework: %w", err)
-	}
-	if err := workerimage.Validate(o.repository, o.tag); err != nil {
-		return fmt.Errorf("image: %w", err)
+	if err := taskenv.ValidateFrameworkImage(&taskenv.FrameworkImage{Framework: o.framework, Repository: o.repository, Tag: o.tag}); err != nil {
+		return err
 	}
 	opCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -68,27 +63,6 @@ func configureWorkerImage(ctx context.Context, o *workerImageOptions, output io.
 	}
 	if _, err := fmt.Fprintf(output, "worker image configured: %s = %s:%s (DB migrations applied; no runtime or network started)\n", o.framework, o.repository, o.tag); err != nil {
 		return fmt.Errorf("write result: %w", err)
-	}
-	return nil
-}
-
-// Resident candidates are admitted by authenticated API after startup. Legacy
-// residents remain untouched until facts and an explicit maintenance switch.
-// Non-resident framework mappings retain their existing validation.
-func validateWorkerImages(ctx context.Context, store *sqlite.Store) error {
-	containers, err := store.ListContainers(ctx)
-	if err != nil {
-		return err
-	}
-	seen := map[string]bool{"codex": true}
-	for _, c := range containers {
-		if environment.IsResidentAgent(c.Framework) || seen[c.Framework] {
-			continue
-		}
-		if _, err := store.GetFrameworkImage(ctx, c.Framework); err != nil {
-			return fmt.Errorf("container %s framework image: %w", c.ID, err)
-		}
-		seen[c.Framework] = true
 	}
 	return nil
 }

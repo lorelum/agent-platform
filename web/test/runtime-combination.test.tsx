@@ -73,7 +73,7 @@ it('retries an accepted runtime update with the original key and request after l
     await act(async () => retryConfirmation.click());
     await click('确认更新');
     expect(requests).toEqual([accepted, accepted]);
-    expect(JSON.parse(requests[1].body)).toEqual({ revision: 7, maintenance: false, target });
+    expect(JSON.parse(requests[1].body)).toEqual({ revision: 7, target });
     expect(checks).toBe(1);
     expect(updates).toBe(1);
     expect(host.querySelector('[role="dialog"]')).toBeNull();

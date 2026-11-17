@@ -14,7 +14,7 @@ func TestHTTPClientRoutesAndAuth(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/admin/config":
+		case "/admin/config", "/admin/protocols/responses/config":
 			adminAuth = r.Header.Get("Authorization")
 			if r.Method == http.MethodPut {
 				w.WriteHeader(http.StatusOK)
@@ -36,7 +36,7 @@ func TestHTTPClientRoutesAndAuth(t *testing.T) {
 	}
 	base := "https://api.example.com"
 	key := "write-only-key"
-	updated, err := client.UpdateConfig(context.Background(), ConfigUpdate{UpstreamBaseURL: &base, APIKey: &key})
+	updated, err := client.UpdateProtocolConfig(context.Background(), "responses", ConfigUpdate{UpstreamBaseURL: &base, APIKey: &key})
 	if err != nil || updated.Generation != 2 {
 		t.Fatalf("updated=%+v err=%v", updated, err)
 	}
@@ -63,7 +63,7 @@ func TestHTTPClientRejectsOversizeConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	large := strings.Repeat("x", MaxConfigBodyBytes)
-	_, err = client.UpdateConfig(context.Background(), ConfigUpdate{APIKey: &large})
+	_, err = client.UpdateProtocolConfig(context.Background(), "responses", ConfigUpdate{APIKey: &large})
 	var gatewayErr *Error
 	if !errors.As(err, &gatewayErr) || gatewayErr.Status != http.StatusBadRequest {
 		t.Fatalf("err=%v", err)

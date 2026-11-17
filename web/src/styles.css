@@ -185,6 +185,18 @@ select {
   min-height: 36px;
   padding: 7px 10px;
 }
+.account-password-copy {
+  position: relative;
+}
+.form-field .account-password-copy > input {
+  padding-right: 44px;
+}
+.account-password-copy > button {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+}
 .password-input {
   position: relative;
 }

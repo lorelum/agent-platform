@@ -41,43 +41,24 @@ func AdoptExisting(ctx context.Context, store AdoptStore, operator WorkerOperato
 	if spec.Config.MCPDigest != "" {
 		return fmt.Errorf("accepted MCP inputs require the original platform registration; cannot infer them from live files: %w", ErrIncomplete)
 	}
-	var legacy *ResidentFacts
 	if len(spec.AgentImages) == 0 {
-		factsSource, ok := source.(residentFactSource)
-		if !ok {
-			return fmt.Errorf("verified legacy fact collection unavailable: %w", ErrIncomplete)
-		}
-		if spec.ExistingRefs == nil {
-			return fmt.Errorf("verified resource roles unavailable: %w", ErrIncomplete)
-		}
-		released := spec.Replicas != nil && *spec.Replicas == 0
-		facts, err := factsSource.CollectResidentFacts(ctx, containerID, *spec.ExistingRefs, released, nil)
-		if err != nil {
-			return err
-		}
-		spec.ExistingRefs = &facts.Refs
-		legacy = &ResidentFacts{Image: facts.Image, Evidence: facts.Evidence}
+		return fmt.Errorf("one-piece worker adoption is no longer supported: %w", ErrIncomplete)
 	}
-	var refs ObjectRefs
-	if legacy != nil {
-		refs = *spec.ExistingRefs
-	} else {
-		if err := codex.ValidateCatalogJSON(spec.Config.ModelCatalogJSON); err != nil {
-			return fmt.Errorf("validate adopted Codex catalog: %w", err)
-		}
-		if err := paseo.ValidateConfigJSON(spec.Config.PaseoConfigJSON); err != nil {
-			return fmt.Errorf("validate adopted Paseo config: %w", err)
-		}
-		refs, err = operator.Adopt(ctx, spec)
-		if err != nil {
-			return fmt.Errorf("validate adopted resources: %w", err)
-		}
+	if err := codex.ValidateCatalogJSON(spec.Config.ModelCatalogJSON); err != nil {
+		return fmt.Errorf("validate adopted Codex catalog: %w", err)
+	}
+	if err := paseo.ValidateConfigJSON(spec.Config.PaseoConfigJSON); err != nil {
+		return fmt.Errorf("validate adopted Paseo config: %w", err)
+	}
+	refs, err := operator.Adopt(ctx, spec)
+	if err != nil {
+		return fmt.Errorf("validate adopted resources: %w", err)
 	}
 	status := "running"
 	if spec.Replicas != nil && *spec.Replicas == 0 {
 		status = "released"
 	}
-	if legacy == nil && status == "running" {
+	if status == "running" {
 		if _, err := source.GetIPCToken(ctx, containerID); err != nil {
 			return fmt.Errorf("read owned IPC Secret: %w", err)
 		}
@@ -92,14 +73,11 @@ func AdoptExisting(ctx context.Context, store AdoptStore, operator WorkerOperato
 	}
 	storageRefs := storageRefsFromK8s(refs, true)
 	storageRefs.Source = "adopted"
-	storageRefs.LegacyFacts = legacy
-	if legacy == nil {
-		agents := make(map[string]ResidentImage, len(spec.AgentImages))
-		for agent, image := range spec.AgentImages {
-			agents[agent] = ResidentImage{Repository: image.Repository, Tag: image.Tag}
-		}
-		storageRefs.Combination = &ResidentCombination{Base: ResidentImage{Repository: spec.Image.Repository, Tag: spec.Image.Tag}, Agents: agents, GHVersion: spec.GHVersion, MCPVersion: spec.MCPVersion, LarkVersion: spec.LarkVersion}
+	agents := make(map[string]ResidentImage, len(spec.AgentImages))
+	for agent, image := range spec.AgentImages {
+		agents[agent] = ResidentImage{Repository: image.Repository, Tag: image.Tag}
 	}
+	storageRefs.Combination = &ResidentCombination{Base: ResidentImage{Repository: spec.Image.Repository, Tag: spec.Image.Tag}, Agents: agents, GHVersion: spec.GHVersion, MCPVersion: spec.MCPVersion, LarkVersion: spec.LarkVersion}
 	refsJSON, err := json.Marshal(storageRefs)
 	if err != nil {
 		return fmt.Errorf("marshal refs: %w", err)

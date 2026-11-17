@@ -7,17 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/lorelum/agent-platform/internal/accounts"
-	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
-	"github.com/lorelum/agent-platform/internal/adapters/kubernetes"
-	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
-	"github.com/lorelum/agent-platform/internal/adapters/workerops"
-	"github.com/lorelum/agent-platform/internal/environment"
-	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
-	"github.com/lorelum/agent-platform/internal/settings"
 	"io"
 	"log/slog"
-	_ "modernc.org/sqlite"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,6 +17,15 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/lorelum/agent-platform/internal/accounts"
+	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
+	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
+	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/adapters/workerops"
+	"github.com/lorelum/agent-platform/internal/environment"
+	config "github.com/lorelum/agent-platform/internal/settings"
+	_ "modernc.org/sqlite"
 )
 
 type testErrorEnvelope struct {
@@ -41,10 +41,6 @@ type testErrorEnvelope struct {
 func openHTTPFixtureStore(ctx context.Context, path string) (*sqlite.Store, error) {
 	store, err := sqlite.Open(ctx, path)
 	if err != nil {
-		return nil, err
-	}
-	if err := store.CreateFrameworkImage(ctx, &taskenv.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"}); err != nil {
-		_ = store.Close()
 		return nil, err
 	}
 	if err := store.SetResidentCandidate(ctx, environment.ResidentCombination{
@@ -467,24 +463,18 @@ func (f *fakeGatewayClient) ListUpstreams(context.Context) (gatewayclient.Upstre
 func (f *fakeGatewayClient) GetConfig(context.Context) (gatewayclient.ConfigView, error) {
 	return f.config, f.err
 }
-func (f *fakeGatewayClient) UpdateConfig(_ context.Context, update gatewayclient.ConfigUpdate) (gatewayclient.ConfigView, error) {
-	f.gotUpdate = update
-	return f.config, f.err
-}
-func (f *fakeGatewayClient) ActivateUpstream(_ context.Context, alias string) (gatewayclient.ConfigView, error) {
-	f.gotAlias = alias
-	return f.config, f.err
-}
 func (f *fakeGatewayClient) GetProtocolConfig(context.Context, string) (gatewayclient.ConfigView, error) {
 	return f.config, f.err
 }
 func (f *fakeGatewayClient) ListProtocolUpstreams(ctx context.Context, _ string) (gatewayclient.UpstreamsView, error) {
 	return f.ListUpstreams(ctx)
 }
-func (f *fakeGatewayClient) UpdateProtocolConfig(context.Context, string, gatewayclient.ConfigUpdate) (gatewayclient.ConfigView, error) {
+func (f *fakeGatewayClient) UpdateProtocolConfig(_ context.Context, _ string, update gatewayclient.ConfigUpdate) (gatewayclient.ConfigView, error) {
+	f.gotUpdate = update
 	return f.config, f.err
 }
-func (f *fakeGatewayClient) ActivateProtocolUpstream(context.Context, string, string) (gatewayclient.ConfigView, error) {
+func (f *fakeGatewayClient) ActivateProtocolUpstream(_ context.Context, _ string, alias string) (gatewayclient.ConfigView, error) {
+	f.gotAlias = alias
 	return f.config, f.err
 }
 
@@ -530,6 +520,15 @@ func TestGatewayRoutesAndContainerConfigRead(t *testing.T) {
 		config: gatewayclient.ConfigView{UpstreamBaseURL: "https://upstream.example.com", APIKey: gatewayclient.APIKeyView{Configured: true, Fingerprint: &fingerprint}, Generation: 3},
 	}
 	s := newServer(cfg, store, slog.New(slog.NewTextHandler(io.Discard, nil)), fake, nil)
+	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/gateway/config", "test-token", `{}`); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("retired gateway config write: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, s.Handler(), "POST", "/v1/gateway/upstreams/corp/activate", "test-token"); rec.Code != http.StatusNotFound {
+		t.Fatalf("retired gateway activation: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doBodyReq(t, s.Handler(), "POST", "/v1/containers/c1/facts", "test-token", `{}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("retired one-piece facts: %d %s", rec.Code, rec.Body.String())
+	}
 
 	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/config", "test-token"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), fingerprint) {
 		t.Fatalf("gateway config = %d %s", rec.Code, rec.Body.String())
@@ -544,12 +543,12 @@ func TestGatewayRoutesAndContainerConfigRead(t *testing.T) {
 	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/models", "test-token"); rec.Code != http.StatusNotFound {
 		t.Fatalf("retired model proxy = %d, want 404", rec.Code)
 	}
-	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/gateway/config", "test-token", "{\"apiKey\":\"\"}"); rec.Code != http.StatusBadRequest || decodeError(t, rec).Error.Code != "INVALID_ARGUMENT" {
+	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/gateway/protocols/responses/config", "test-token", "{\"apiKey\":\"\"}"); rec.Code != http.StatusBadRequest || decodeError(t, rec).Error.Code != "INVALID_ARGUMENT" {
 		t.Fatalf("empty gateway value = %d body=%s", rec.Code, rec.Body.String())
 	}
 	secret := "super-secret"
 	base := "https://upstream.example.com"
-	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/gateway/config", "test-token", "{\"apiKey\":\"super-secret\",\"upstreamBaseURL\":\"https://upstream.example.com\"}"); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), secret) {
+	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/gateway/protocols/responses/config", "test-token", "{\"apiKey\":\"super-secret\",\"upstreamBaseURL\":\"https://upstream.example.com\"}"); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), secret) {
 		t.Fatalf("gateway update = %d %s", rec.Code, rec.Body.String())
 	}
 	if fake.gotUpdate.APIKey == nil || *fake.gotUpdate.APIKey != secret || fake.gotUpdate.UpstreamBaseURL == nil || *fake.gotUpdate.UpstreamBaseURL != base {
@@ -561,16 +560,16 @@ func TestGatewayRoutesAndContainerConfigRead(t *testing.T) {
 
 	// 预置上游组激活（#146 / ADR 0010）：只转发别名；非法形状在 CP 侧即 400
 	// （不落到网关）；响应为脱敏配置视图，key 明文不出现在 body。
-	if rec := doReq(t, s.Handler(), "POST", "/v1/gateway/upstreams/corp/activate", "test-token"); rec.Code != http.StatusOK {
+	if rec := doReq(t, s.Handler(), "POST", "/v1/gateway/protocols/responses/upstreams/corp/activate", "test-token"); rec.Code != http.StatusOK {
 		t.Fatalf("activate = %d %s", rec.Code, rec.Body.String())
 	}
 	if fake.gotAlias != "corp" {
 		t.Fatalf("别名未转发: %q", fake.gotAlias)
 	}
-	if rec := doReq(t, s.Handler(), "POST", "/v1/gateway/upstreams/Corp/activate", "test-token"); rec.Code != http.StatusBadRequest || decodeError(t, rec).Error.Code != "INVALID_ARGUMENT" {
+	if rec := doReq(t, s.Handler(), "POST", "/v1/gateway/protocols/responses/upstreams/Corp/activate", "test-token"); rec.Code != http.StatusBadRequest || decodeError(t, rec).Error.Code != "INVALID_ARGUMENT" {
 		t.Fatalf("非法别名 = %d body=%s", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/upstreams/corp/activate", "test-token"); rec.Code != http.StatusMethodNotAllowed {
+	if rec := doReq(t, s.Handler(), "GET", "/v1/gateway/protocols/responses/upstreams/corp/activate", "test-token"); rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("错误方法 = %d", rec.Code)
 	}
 }
@@ -626,7 +625,7 @@ func TestGatewayUpstreamActivateThroughRealClient(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/admin/upstreams/corp/activate" || r.Method != http.MethodPost {
+				if r.URL.Path != "/admin/protocols/responses/upstreams/corp/activate" || r.Method != http.MethodPost {
 					t.Errorf("网关收到意外请求 %s %s", r.Method, r.URL.Path)
 				}
 				w.WriteHeader(tc.remote)
@@ -650,7 +649,7 @@ func TestGatewayUpstreamActivateThroughRealClient(t *testing.T) {
 			defer store.Close()
 			s := newServer(cfg, store, slog.New(slog.NewTextHandler(io.Discard, nil)), client, nil)
 
-			rec := doReq(t, s.Handler(), "POST", "/v1/gateway/upstreams/corp/activate", "test-token")
+			rec := doReq(t, s.Handler(), "POST", "/v1/gateway/protocols/responses/upstreams/corp/activate", "test-token")
 			if rec.Code != tc.wantCode {
 				t.Fatalf("远端 %d → 对外 %d, want %d body=%s", tc.remote, rec.Code, tc.wantCode, rec.Body.String())
 			}
@@ -1067,7 +1066,7 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 未装配提供方（stdio 形态）：字段省略
+	// 未装配快照提供方：省略 runtime 字段。
 	rec := doReq(t, s.Handler(), "GET", "/v1/containers/c-rt", "test-token")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("detail = %d", rec.Code)
@@ -1076,10 +1075,10 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 		t.Fatalf("retired activity snapshot present: %s", rec.Body.String())
 	}
 	if strings.Contains(rec.Body.String(), `"runtime"`) {
-		t.Fatalf("stdio 形态不应含 runtime 字段: %s", rec.Body.String())
+		t.Fatalf("未装配快照提供方时不应含 runtime 字段: %s", rec.Body.String())
 	}
 
-	// 装配提供方（tcp 形态）：快照一等字段
+	// 装配快照提供方：返回 worker TCP 状态。
 	hb := time.Unix(1700000000, 0).UTC()
 	s.SetRuntimeSnapshotProvider(func(containerID string) (workerops.Snapshot, bool) {
 		if containerID != "c-rt" {

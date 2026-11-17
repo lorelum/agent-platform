@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"flag"
 	"os"
@@ -12,17 +11,16 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/apperr"
-	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
 )
 
 func TestConfigureWorkerImageOffline(t *testing.T) {
 	// Invalid service env would fail config.Load; this command never consults it.
-	t.Setenv("CONTROL_PLANE_RUNTIME_TRANSPORT", "invalid")
+	t.Setenv("CONTROL_PLANE_LOG_LEVEL", "invalid")
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "offline.db")
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
 	o := registerWorkerImageFlags(fs)
-	if err := fs.Parse([]string{"--configure-worker-image=codex", "--image-repository=ghcr.io/example/codex-worker", "--image-tag=baseline-v2.15", "--db=" + path}); err != nil {
+	if err := fs.Parse([]string{"--configure-worker-image=pi", "--image-repository=ghcr.io/example/pi-worker", "--image-tag=baseline-v2.15", "--db=" + path}); err != nil {
 		t.Fatal(err)
 	}
 	if !o.requested() {
@@ -47,18 +45,15 @@ func TestConfigureWorkerImageOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	got, err := s.GetFrameworkImage(ctx, "codex")
+	got, err := s.GetFrameworkImage(ctx, "pi")
 	if err != nil || got.Tag != "baseline-v2.16" {
 		t.Fatalf("image: %+v %v", got, err)
-	}
-	if err := validateWorkerImages(ctx, s); err != nil {
-		t.Fatal(err)
 	}
 }
 
 func TestConfigureWorkerImageRejectsIncompleteInputBeforeDBOpen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "must-not-exist.db")
-	for _, o := range []*workerImageOptions{{db: path}, {db: path, framework: "codex", repository: "bad", tag: "latest"}} {
+	for _, o := range []*workerImageOptions{{db: path}, {db: path, framework: "codex", repository: "ghcr.io/example/codex-worker", tag: "baseline-v2.15"}, {db: path, framework: "pi", repository: "bad", tag: "latest"}} {
 		if err := configureWorkerImage(context.Background(), o, &bytes.Buffer{}); err == nil {
 			t.Fatal("invalid command accepted")
 		}
@@ -79,37 +74,5 @@ func TestExplicitEmptyOfflineFlagDoesNotStartService(t *testing.T) {
 	}
 	if err := configureWorkerImage(context.Background(), o, &bytes.Buffer{}); err == nil {
 		t.Fatal("empty command accepted")
-	}
-}
-
-func TestStartupRejectsLegacyContainerWithoutFrameworkMapping(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "legacy-reference.db")
-	store, err := sqlite.Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	if err := store.CreateFrameworkImage(ctx, &taskenv.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/codex-worker", Tag: "baseline-v2.15"}); err != nil {
-		t.Fatal(err)
-	}
-	// Simulate a historical registered framework during the initial migration;
-	// current registration APIs correctly refuse creating this orphan.
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := db.Exec(`INSERT INTO containers(id,name,framework,status) VALUES('legacy-pi','legacy-pi','pi','released')`); err != nil {
-		t.Fatal(err)
-	}
-	if err := validateWorkerImages(ctx, store); !errors.Is(err, apperr.ErrNotFound) {
-		t.Fatalf("legacy reference admitted without mapping: %v", err)
-	}
-	if err := store.CreateFrameworkImage(ctx, &taskenv.FrameworkImage{Framework: "pi", Repository: "ghcr.io/example/pi-worker", Tag: "baseline-v2.15"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := validateWorkerImages(ctx, store); err != nil {
-		t.Fatal(err)
 	}
 }

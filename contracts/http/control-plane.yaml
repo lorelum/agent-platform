@@ -995,18 +995,13 @@ paths:
       summary: 显式更新实例完整运行组合
       description: >-
         固定用户确认且服务端核验的最新成功发布目标，后续 reconcile 完成替换；不读取登记候选。
-        实例已保存的 agent 集合保持不变（包括 OMP-only 创建），本端点不提供
-        安装、卸载或任意切换 agent 的语义。旧 Codex-only 实例提供 ompConfigId
-        即显式采纳 OMP，该次发布必须包含 codex 与 omp；省略则保持当前集合与
-        当前快照。已含 OMP 的实例省略 ompConfigId 保留上次固定快照，提供新的
-        ompConfigId 仅替换快照内容。需接受进程中断和运行内容变化，不承诺会话
-        续接或自动回滚。released 保持零副本；重启、恢复和 release/wake 使用实例
-        保存的原组合，不是升级。旧记录必须先采集完整事实，再以
-        maintenance=true 明确确认维护切换。同一 Idempotency-Key 和相同
-        revision/maintenance/target/去除首尾空白的 ompConfigId 的重放沿用原目标，不查询外部发布、
-        重新解析模板或覆盖较新实例 Secret。首次受理时目标或实例变化返回409要求重新确认。
-        历史 Codex-only 目标可确定原请求未选择 OMP，迁移保留其空选择重放；
-        含 OMP 且未记录配置选择身份的历史更新键无法证明请求一致性，重放返回 409。
+        agent 集合在创建时固定，本端点仅更新同一集合的镜像，不接受配置选择。
+        已有 OMP 使用已受理快照并精确核验实例 Secret；配置变更使用独立应用入口。
+        需接受进程中断和运行内容变化，不承诺会话续接或自动回滚。released 保持零副本。
+        一体式布局不再支持迁移或恢复，原资源不会自动删除。
+        相同 Idempotency-Key、revision 和 target 的重放沿用不可变已受理目标，
+        包括历史受理记录；不查询外部发布、解析模板或覆盖较新实例 Secret。
+        首次受理时目标或实例变化返回409要求重新确认。
       parameters:
         - name: Idempotency-Key
           in: header
@@ -1021,7 +1016,7 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [revision, maintenance, target]
+              required: [revision, target]
               properties:
                 target:
                   $ref: '#/components/schemas/ResidentCombination'
@@ -1029,15 +1024,6 @@ paths:
                   type: integer
                   format: int64
                   description: GET 实例返回的 version
-                maintenance:
-                  type: boolean
-                  description: 旧一体实例的显式维护切换确认
-                ompConfigId:
-                  type: string
-                  description: >-
-                    省略 = 保留实例当前 agent 集合与上次 OMP 快照。Codex-only 实例
-                    提供该值 = 显式采纳 OMP（候选需含 codex+omp）。已含 OMP 的实例
-                    提供新值 = 仅替换快照内容，不改变集合；OMP 不可通过本端点移除。
       responses:
         '202':
           description: 完整目标已保存；替换异步，失败保留原数据与身份
@@ -1060,47 +1046,6 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
-        '500':
-          $ref: '#/components/responses/Internal'
-  /v1/containers/{containerId}/facts:
-    parameters:
-      - $ref: '#/components/parameters/ContainerId'
-    post:
-      tags: [containers]
-      operationId: collectResidentFacts
-      summary: 核实并登记旧实例事实，不修改任何集群对象
-      description: >-
-        从实际运行 Pod 采集镜像证据，从 Deployment 采集卷角色及身份引用，
-        验证 PVC、Service、ConfigMap 与身份 Secret 的存在和归属后保存。
-        released 模板不能证明历史运行版本；无当前 Pod 或 Deployment 缺失时，
-        必须提供维护者已核实的 external 镜像及证据；Deployment 缺失还需提供完整角色引用。
-        不从共享映射、默认卷名、无序 PVC 列表推断，不生成拆分组合，不替换 Pod。
-        事实不足返回缺项；已有拆分组合拒绝重复旧事实登记。
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              properties:
-                external:
-                  $ref: '#/components/schemas/ResidentExternalFacts'
-      responses:
-        '200':
-          description: 已核实并保存的事实
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ResidentResources'
-        '400':
-          $ref: '#/components/responses/InvalidArgument'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/Internal'
   /healthz:
@@ -1449,44 +1394,6 @@ paths:
           $ref: '#/components/responses/GatewayConfigWriteRejected'
         '504':
           $ref: '#/components/responses/GatewayConfigWriteUnknown'
-    put:
-      tags: [gateway]
-      operationId: updateGatewayConfig
-      summary: 更新 Gateway 上游配置
-      description: >
-        persist-first 写预算：CP写请求20s，Gateway处理总15s。
-        CP直接发送写请求，不探测旧网关能力；仅支持persist-first网关，成功响应必须通过写后确认。
-        503 config_write_rejected/GATEWAY_CONFIG_WRITE_REJECTED为明确拒绝；
-        504 config_write_unknown/GATEWAY_CONFIG_WRITE_UNKNOWN为结果未知，可能已变更，刷新核验且不自动重试；
-        503 config_publish_failed/GATEWAY_CONFIG_PUBLISH_FAILED为已持久化但发布失败；
-        504 config_apply_timeout/GATEWAY_CONFIG_APPLY_TIMEOUT为未开始处理即超时。
-        upstreamBaseURL 与 apiKey 均可缺省或为 JSON null（表示不修改）；
-        显式空字符串和未知字段拒绝。apiKey 只写不回显，控制面不记录请求体。
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/GatewayConfigUpdate'
-      responses:
-        '200':
-          description: 配置更新成功（返回脱敏配置）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GatewayConfigView'
-        '400':
-          $ref: '#/components/responses/InvalidArgument'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '405':
-          $ref: '#/components/responses/MethodNotAllowed'
-        '502':
-          $ref: '#/components/responses/Internal'
-        '503':
-          $ref: '#/components/responses/GatewayConfigWriteRejected'
-        '504':
-          $ref: '#/components/responses/GatewayConfigWriteUnknown'
   /v1/gateway/protocols/{protocol}/config:
     parameters:
       - $ref: '#/components/parameters/GatewayProtocol'
@@ -1521,7 +1428,7 @@ paths:
       operationId: updateGatewayProtocolConfig
       summary: 更新 Gateway 协议生效槽（ADR 0021）
       description: >
-        语义、预算与错误码同 PUT /v1/gateway/config（ADR 0019 persist-first），直接写该协议槽，
+        persist-first 写预算为 CP 20s、Gateway 15s；直接写该协议槽，
         不进行写前能力探测、不回落 responses 槽。
         未配置的槽须同时提供 upstreamBaseURL 与 apiKey，否则网关明确拒绝（503 GATEWAY_CONFIG_WRITE_REJECTED）。
       requestBody:
@@ -1584,7 +1491,7 @@ paths:
       operationId: activateGatewayProtocolUpstream
       summary: 把预置上游组设为某协议的默认项（ADR 0021）
       description: >
-        语义同 /v1/gateway/upstreams/{alias}/activate，目标为该协议槽；预置组是全局别名。
+        将全局预置组的凭据拷入该协议槽，不回显凭据。
         直接写入目标协议槽，不进行写前能力探测或协议回落。未定义的别名404。
       parameters:
         - $ref: '#/components/parameters/GatewayProtocol'
@@ -1644,47 +1551,6 @@ paths:
           $ref: '#/components/responses/Internal'
         '504':
           $ref: '#/components/responses/Internal'
-  /v1/gateway/upstreams/{alias}/activate:
-    post:
-      tags: [gateway]
-      operationId: activateGatewayUpstream
-      description: >
-        persist-first 写预算：CP写请求20s，Gateway处理总15s。
-        CP直接发送写请求，不探测旧网关能力；仅支持persist-first网关，成功响应必须通过写后确认。
-        503 config_write_rejected/GATEWAY_CONFIG_WRITE_REJECTED为明确拒绝；
-        504 config_write_unknown/GATEWAY_CONFIG_WRITE_UNKNOWN为结果未知，可能已变更，刷新核验且不自动重试；
-        503 config_publish_failed/GATEWAY_CONFIG_PUBLISH_FAILED为已持久化但发布失败；
-        504 config_apply_timeout/GATEWAY_CONFIG_APPLY_TIMEOUT为未开始处理即超时。
-        只转发别名；凭据拷贝在网关进程内完成，不回显。未定义的别名404。
-      summary: 切换到指定预置上游组
-      parameters:
-        - name: alias
-          in: path
-          required: true
-          schema:
-            type: string
-            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
-      responses:
-        '200':
-          description: 切换成功（返回脱敏配置视图）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GatewayConfigView'
-        '400':
-          $ref: '#/components/responses/InvalidArgument'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '405':
-          $ref: '#/components/responses/MethodNotAllowed'
-        '502':
-          $ref: '#/components/responses/Internal'
-        '503':
-          $ref: '#/components/responses/GatewayConfigWriteRejected'
-        '504':
-          $ref: '#/components/responses/GatewayConfigWriteUnknown'
   /v1/gateway/upstreams/{alias}:
     post:
       tags: [gateway]
@@ -2223,7 +2089,7 @@ paths:
       tags: [framework-images]
       operationId: listFrameworkImages
       summary: 按 framework 升序列出框架 worker 镜像映射
-      description: 未登记框架不会从其他框架回退；登记镜像不表示框架 adapter 已可用。无记录时 items 为 []。
+      description: 保留历史映射供只读查阅；当前仅 pi 有执行消费者并允许登记/更新。无记录时 items 为 []，不跨框架回退。
       responses:
         '200':
           description: 镜像映射列表
@@ -2241,7 +2107,7 @@ paths:
       tags: [framework-images]
       operationId: createFrameworkImage
       summary: 登记框架 worker 镜像
-      description: framework 必填；重复登记返回 409。repository 不含 tag/digest，tag 遵循 baseline-vX.Y 版本纪律。
+      description: framework 仅允许 pi；其他框架写入返回 400。重复登记返回 409。repository 不含 tag/digest，tag 遵循 baseline-vX.Y 版本纪律。
       requestBody:
         required: true
         content:
@@ -2299,10 +2165,10 @@ paths:
       operationId: updateFrameworkImage
       summary: 更新已有框架 worker 镜像映射
       description: >-
-        仅提交共享映射，不滚动常驻实例，也不修改 released 模板。
-        常驻创建与整组更新使用独立原子候选 /v1/resident-candidate；
-        Pi 临时执行 RuntimeImage 的解析、检查和准入继续消费 pi 映射，语义不变。
-        未登记框架返回 404；无跨框架回退。
+        仅允许更新 pi 执行映射；其他框架写入返回 400。提交不滚动常驻实例，也不修改 released 模板。
+        常驻创建使用完整候选 /v1/resident-candidate 与显式非空 Agent 集合；
+        整组更新使用确认发布目标，不读取候选。Pi 临时执行 RuntimeImage 解析、检查和准入语义不变。
+        pi 未登记时返回 404；无跨框架回退。
       requestBody:
         required: true
         content:
@@ -2330,7 +2196,7 @@ paths:
       tags: [framework-images]
       operationId: deleteFrameworkImage
       summary: 删除框架 worker 镜像映射
-      description: 仍有非常驻容器引用时返回 409；引用检查与删除在同一事务内完成。旧 codex 映射不再被常驻消费，可删除且不影响实例固定组合。
+      description: 仅删除映射，不关联 containers.framework，也不删除镜像、执行环境或已受理执行的固定 digest。后续 Pi 运行时解析与准入需要重新登记映射；不影响常驻实例的固定组合。
       responses:
         '204':
           description: 删除成功（无响应体）
@@ -2340,8 +2206,6 @@ paths:
           $ref: '#/components/responses/NotFound'
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
-        '409':
-          $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/Internal'
   /v1/catalog/profiles:
@@ -4262,7 +4126,7 @@ components:
             type: string
         runtime:
           $ref: '#/components/schemas/RuntimeSnapshot'
-          description: IPC 通道快照（tcp 部署态；stdio/无提供方时省略）
+          description: Worker TCP IPC 通道快照；未配置 Kubernetes 或无提供方时省略
     ContainerDetail:
       allOf:
         - $ref: '#/components/schemas/ContainerSummary'
@@ -4647,9 +4511,7 @@ components:
       properties:
         framework:
           type: string
-          maxLength: 63
-          pattern: '^[a-z][a-z0-9-]{0,62}$'
-          minLength: 1
+          enum: [pi]
         repository:
           type: string
           minLength: 1
@@ -4804,41 +4666,6 @@ components:
             image:
               type: string
             evidence:
-              type: string
-    ResidentExternalFacts:
-      type: object
-      additionalProperties: false
-      required: [image, evidence, refs]
-      properties:
-        image:
-          type: string
-          minLength: 1
-        evidence:
-          type: string
-          minLength: 1
-          description: 维护者核实的备份或外部观测依据，不含凭据
-        refs:
-          type: object
-          additionalProperties: false
-          required: [deployment, service, configMap, volumeClaims, identitySecret]
-          properties:
-            namespace:
-              type: string
-            containerId:
-              type: string
-            deployment:
-              type: string
-            service:
-              type: string
-            configMap:
-              type: string
-            volumeClaims:
-              type: object
-              additionalProperties:
-                type: string
-            identitySecret:
-              type: string
-            secret:
               type: string
     CatalogProfile:
       type: object

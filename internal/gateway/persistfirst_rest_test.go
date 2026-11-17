@@ -110,12 +110,12 @@ func TestPersistFirstRealAdminClientConfirmationAndUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	view, err := client.UpdateConfig(context.Background(), gatewayclient.ConfigUpdate{APIKey: ptr("confirmed-cross-boundary-key")})
+	view, err := client.UpdateProtocolConfig(context.Background(), "responses", gatewayclient.ConfigUpdate{APIKey: ptr("confirmed-cross-boundary-key")})
 	if err != nil || view.Confirmation == nil || view.Confirmation.ResourceVersion != "2" || view.Generation != 2 {
 		t.Fatalf("real admin confirmation: %+v %v", view.Confirmation, err)
 	}
 	fake.FailNextPatch(errors.New("canary-secret-network-detail"))
-	_, err = client.UpdateConfig(context.Background(), gatewayclient.ConfigUpdate{APIKey: ptr("unknown-cross-boundary-key")})
+	_, err = client.UpdateProtocolConfig(context.Background(), "responses", gatewayclient.ConfigUpdate{APIKey: ptr("unknown-cross-boundary-key")})
 	var remote *gatewayclient.Error
 	if !errors.As(err, &remote) || remote.Code != "config_write_unknown" || remote.Status != 504 {
 		t.Fatalf("real admin unknown not preserved: %v", err)

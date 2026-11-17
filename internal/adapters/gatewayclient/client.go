@@ -126,10 +126,6 @@ type Client interface {
 	ListUpstreams(context.Context) (UpstreamsView, error)
 	FetchUpstreamModels(context.Context, string, string) (UpstreamModelList, error)
 	GetConfig(context.Context) (ConfigView, error)
-	UpdateConfig(context.Context, ConfigUpdate) (ConfigView, error)
-	// ActivateUpstream 切换到一个预置上游组（ADR 0010）：只传别名，凭据拷贝在
-	// 网关进程内完成（key 不经过控制面）；别名未定义时网关返回 404。
-	ActivateUpstream(context.Context, string) (ConfigView, error)
 	// 按协议槽（ADR 0021 §4）读取/写入/激活：responses|chat|messages，不回落写 /admin/config。
 	GetProtocolConfig(context.Context, string) (ConfigView, error)
 	ListProtocolUpstreams(context.Context, string) (UpstreamsView, error)
@@ -214,10 +210,6 @@ func (c *HTTPClient) GetConfig(ctx context.Context) (ConfigView, error) {
 	return decodeJSONResponse[ConfigView](resp, "/admin/config")
 }
 
-func (c *HTTPClient) UpdateConfig(ctx context.Context, update ConfigUpdate) (ConfigView, error) {
-	return c.updateConfig(ctx, "/admin/config", update)
-}
-
 func (c *HTTPClient) updateConfig(ctx context.Context, path string, update ConfigUpdate) (ConfigView, error) {
 	raw, err := json.Marshal(update)
 	if err != nil {
@@ -227,16 +219,6 @@ func (c *HTTPClient) updateConfig(ctx context.Context, path string, update Confi
 		return ConfigView{}, &Error{Operation: path, Status: http.StatusBadRequest, Err: errors.New("request body too large")}
 	}
 	return c.writeConfig(ctx, http.MethodPut, path, strings.NewReader(string(raw)))
-}
-
-// ActivateUpstream 调用管理面 POST /admin/upstreams/{alias}/activate。
-// 别名形状在 CP 侧已校验；此处只做路径拼接（不做转义/规范化，拒非法形状）。
-func (c *HTTPClient) ActivateUpstream(ctx context.Context, alias string) (ConfigView, error) {
-	if !validAlias(alias) {
-		return ConfigView{}, &Error{Operation: "/admin/upstreams/{alias}/activate", Status: http.StatusBadRequest, Err: errors.New("invalid upstream alias")}
-	}
-	path := "/admin/upstreams/" + alias + "/activate"
-	return c.writeConfig(ctx, http.MethodPost, path, nil)
 }
 
 // protocolPath 只接受网关的三个协议组（ADR 0021 §1）。

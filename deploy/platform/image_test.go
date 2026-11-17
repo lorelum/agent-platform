@@ -56,9 +56,8 @@ func TestControlPlaneImage(t *testing.T) {
 		env[key] = value
 	}
 	for key, want := range map[string]string{
-		"CONTROL_PLANE_RUNTIME_TRANSPORT": "tcp",
-		"CONTROL_PLANE_DB":                "/data/control-plane.db",
-		"CONTROL_PLANE_LISTEN":            ":8080",
+		"CONTROL_PLANE_DB":     "/data/control-plane.db",
+		"CONTROL_PLANE_LISTEN": ":8080",
 	} {
 		if env[key] != want {
 			t.Errorf("%s = %q, want %q", key, env[key], want)

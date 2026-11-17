@@ -3,11 +3,11 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"github.com/lorelum/agent-platform/internal/adapters/workerops"
-	"github.com/lorelum/agent-platform/internal/environment"
-	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
 	"net/http"
 	"testing"
+
+	"github.com/lorelum/agent-platform/internal/adapters/workerops"
+	"github.com/lorelum/agent-platform/internal/environment"
 )
 
 func fixtureRefs(agents ...string) string {
@@ -25,9 +25,6 @@ func fixtureRefs(agents ...string) string {
 func seedFilterContainers(t *testing.T, s *Server) {
 	t.Helper()
 	ctx := context.Background()
-	if err := fixtureStore(s).CreateFrameworkImage(ctx, &taskenv.FrameworkImage{Framework: "omp", Repository: "ghcr.io/example/omp-worker", Tag: "baseline-v2.15"}); err != nil {
-		t.Fatal(err)
-	}
 	for _, c := range []environment.Container{
 		{ID: "c1", Name: "alpha-one", Framework: "omp", K8sRefsJSON: fixtureRefs("codex")},
 		{ID: "c2", Name: "beta-two", Framework: "omp", K8sRefsJSON: fixtureRefs("codex", "omp")},
@@ -119,9 +116,6 @@ func TestContainerListAgentsAndRuntimeAreFactual(t *testing.T) {
 func TestContainerDetailPaseoURLOnlyWhenExposed(t *testing.T) {
 	s := newTestServer(t, "test-token")
 	ctx := context.Background()
-	if err := fixtureStore(s).CreateFrameworkImage(ctx, &taskenv.FrameworkImage{Framework: "omp", Repository: "ghcr.io/example/omp-worker", Tag: "baseline-v2.15"}); err != nil {
-		t.Fatal(err)
-	}
 	if err := createHTTPFixtureContainer(fixtureStore(s), ctx, &environment.Container{
 		ID: "ctr-0123456789ab", Name: "exposed", Framework: "omp", K8sRefsJSON: fixtureRefs("codex"),
 	}); err != nil {

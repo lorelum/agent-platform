@@ -35,10 +35,8 @@ COPY --from=go-builder /out/gh /usr/local/bin/gh
 COPY --from=web-builder /web/dist /app/console
 COPY --from=go-builder --chown=1000:1000 /out/data /data
 
-# 生产默认 TCP；源码配置默认仍为 stdio，不改变本地开发能力。
 # PVC 挂载覆盖镜像内目录权限，GitOps runAsUser/runAsGroup/fsGroup 均保持 1000。
-ENV CONTROL_PLANE_RUNTIME_TRANSPORT=tcp \
-    CONTROL_PLANE_LISTEN=:8080 \
+ENV CONTROL_PLANE_LISTEN=:8080 \
     CONTROL_PLANE_DB=/data/control-plane.db
 EXPOSE 8080
 USER 1000:1000

@@ -18,7 +18,7 @@ ADR 记录当前架构、必要理由与安全/恢复边界；与实现同步修
 | 0002 | [worker 内 Paseo 与运维 runtime 拓扑](./0002-worker-runtime-appserver-topology.md) | Accepted |
 | 0003 | [独立网关、配置快照与 Secret 边界](./0003-llm-gateway-v2.md) | Accepted |
 | 0004 | [网关 HTTPS 上游与出向安全](./0004-gateway-https-upstream-egress.md) | Accepted |
-| 0005 | [IPC 双传输、单活跃连接与健康分层](./0005-ipc-deploy-transport.md) | Accepted |
+| 0005 | [IPC TCP、单活跃连接与健康分层](./0005-ipc-deploy-transport.md) | Accepted |
 | 0006 | [常驻生命周期、释放与恢复](./0006-container-lifecycle-state-machine.md) | Accepted |
 | 0007 | [Paseo vhost 分发与资源生命周期](./0007-worker-exposure-paseo-vhost.md) | Accepted |
 | 0008 | [control-plane 单副本常驻部署](./0008-control-plane-residency.md) | Accepted |

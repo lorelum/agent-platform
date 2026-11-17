@@ -49,7 +49,7 @@ func TestPrivateOwnershipScopesAcceptanceAndMigration(t *testing.T) {
 		if err := s.CreateCatalogProfile(owner, &agentconfig.CatalogProfile{ID: id, Name: "same", Framework: "codex", DataJSON: `{"entries":[{"displayName":"Model","model":"model","contextWindow":123,"reasoningLevels":["low"]}]}`, UpstreamAlias: "provided"}); err != nil {
 			t.Fatal(err)
 		}
-		input := &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: id, Name: "same", Framework: "codex", CatalogProfileID: id}, CatalogUpstreamAlias: "provided"}
+		input := &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: id, Name: "same", Framework: "codex", CatalogProfileID: id}, ResidentAgents: []string{"codex"}, CatalogUpstreamAlias: "provided"}
 		got, replay, err := s.CreateContainerIdempotent(owner, input, "same-key", "same-hash", 10)
 		if err != nil || replay || got.ID != id {
 			t.Fatalf("private acceptance failed: %v", err)

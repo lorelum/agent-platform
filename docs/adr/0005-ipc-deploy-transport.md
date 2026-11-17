@@ -1,16 +1,16 @@
-# ADR 0005: IPC 双传输、单活跃连接与健康分层
+# ADR 0005: IPC TCP、单活跃连接与健康分层
 
 - **状态**：Accepted
 
 ## 背景与约束
 
-本地开发需要直接启动 TS 执行端，集群部署需要跨 Pod 连接现存 worker。两种传输应共用调用契约，而非各自演化 RPC、错误类型和版本规则。
+运维效果必须发生在实际 worker 内。CP 本地 TS 子进程没有业务消费者，也不能证明 worker 的原生文件和加载结果；保留其启动与监督只会形成第二套无效运行前置。因此 CP 只连接 worker TCP，不拥有本地 stdio 执行端。
 
 一个 worker 同时接受多个控制连接会使非幂等文件/加载操作交错；但先驱逐旧连接再验证新连接，又允许未认证流量打断正常运维。连接所有权与资源生命周期必须分开。
 
 ## 设计
 
-Go 与 `workers/ops-runtime` 使用 `contracts/ipc/worker-ops.schema.json` 的 NDJSON JSON-RPC。开发态 stdio 本地启动 TS；部署态 CP 主动拨号 worker Service TCP :4600。配置必须与 Kubernetes 模式匹配，非法组合拒绝启动；stdio 不启动原生 app-server。
+Go 与 `workers/ops-runtime` 使用 `contracts/ipc/worker-ops.schema.json` 的 NDJSON JSON-RPC，CP 主动拨号 worker Service TCP :4600。Kubernetes 提供 owned IPC Secret 和资源地址；未配置实际 worker 通道时，相关运维能力明确不可用，不以本地子进程代替。MCP 等原生工具的 stdio 不属于 CP 运维传输边界。
 
 hello 严格核对 protocolVersion，非版本协商；认证和 hello 成功即通道注册。单 worker 只允许一个已认证业务连接，新认证成功才驱逐旧连接，未认证流量不能驱逐。协议不承载 CP 会话治理；同一兼容版本内的演进纪律不构成跨版本兼容承诺。
 

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Info } from '@phosphor-icons/react';
 import type { Schemas } from '../api/client';
 import { authedFetch, expectNoContent, readJson } from '../api/client';
 import { getSession, type Account } from '../shared/auth';
@@ -138,9 +139,9 @@ function UserDialog({ action, onClose, onSaved }: { action: UserAction; onClose:
       </tr>)}</tbody></table></div>
       <div className="dialog-actions"><button className="btn btn-primary" onClick={onClose}>关闭</button></div>
     </div> : issued ? <div className="stack">
-      <p><strong>{issued.user.username}</strong> 的临时密码已生成，首次登录后必须设置个人密码。</p>
-      <label className="form-field"><span>临时密码（仅此次显示）</span><div className="row"><input readOnly autoComplete="off" value={issued.temporaryPassword} /><CopyButton value={issued.temporaryPassword} /></div></label>
-      <p className="form-hint">请安全转交给用户。关闭后不能再次查看，遗失时重新重置。</p>
+      <div className="banner banner-hint" role="status"><Info size={16} aria-hidden="true" /><span><strong>{issued.user.username}</strong> 的临时密码已生成，首次登录后必须设置个人密码。</span></div>
+      <label className="form-field"><span>临时密码（仅此次显示）</span><div className="account-password-copy"><input readOnly autoComplete="off" value={issued.temporaryPassword} /><CopyButton value={issued.temporaryPassword} /></div></label>
+      <div className="banner banner-warning" role="status"><Icon name="alert" /><span>请安全转交给用户。关闭后不能再次查看，遗失时重新重置。</span></div>
       <div className="dialog-actions"><button className="btn btn-primary" onClick={onClose}>完成</button></div>
     </div> : <form className="stack" onSubmit={async (event) => {
       event.preventDefault(); if (busy) return;
@@ -156,7 +157,7 @@ function UserDialog({ action, onClose, onSaved }: { action: UserAction; onClose:
     }}>
       <fieldset className="form-fields stack" disabled={busy}>
         {action.mode === 'create' ? <label className="form-field"><span>用户名</span><input autoComplete="off" autoFocus required pattern={usernamePattern} maxLength={64} value={username} onChange={(event) => setUsername(event.target.value)} /></label> : <p>目标账号：<strong>{action.user.username}</strong></p>}
-        <p>{action.mode === 'toggle' ? action.user.enabled ? '先禁用账号并撤销全部平台会话，再逐实例尝试释放算力。持久数据保留；任务会中断，内存和非持久文件可能丢失。实际停机后原生连接断开，不承诺瞬时断开所有客户端。' : '先允许重新登录，再仅唤醒因本次禁用释放且此前正常运行的环境；原已释放或失败的不启动。忙碌/失败需管理员后续显式处理。' : '系统将生成独立临时密码，仅在成功后显示。用户须在登录后设置个人密码。'}{action.mode === 'reset' ? '重置会撤销该用户全部浏览器会话。' : ''}</p>
+        {action.mode === 'toggle' && action.user.enabled ? <div className="banner banner-warning" role="status"><Icon name="alert" /><span>先禁用账号并撤销全部平台会话，再逐实例尝试释放算力。持久数据保留；任务会中断，内存和非持久文件可能丢失。实际停机后原生连接断开，不承诺瞬时断开所有客户端。</span></div> : action.mode !== 'create' ? <p>{action.mode === 'toggle' ? '先允许重新登录，再仅唤醒因本次禁用释放且此前正常运行的环境；原已释放或失败的不启动。忙碌/失败需管理员后续显式处理。' : '系统将生成独立临时密码，仅在成功后显示。用户须在登录后设置个人密码。重置会撤销该用户全部浏览器会话。'}</p> : null}
         <ErrorBanner error={error} />
         <div className="dialog-actions"><button className="btn" type="button" onClick={onClose}>取消</button><button className="btn btn-primary">{busy ? '处理中…' : title}</button></div>
       </fieldset>

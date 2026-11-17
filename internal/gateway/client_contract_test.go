@@ -53,7 +53,7 @@ func TestPresetCreateEditAndAmbiguousMatch(t *testing.T) {
 	if err != nil || first.KeyFingerprint != second.KeyFingerprint {
 		t.Fatalf("duplicate credentials rejected: %v", err)
 	}
-	if _, err := client.ActivateUpstream(ctx, "a"); err != nil {
+	if _, err := client.ActivateProtocolUpstream(ctx, "responses", "a"); err != nil {
 		t.Fatal(err)
 	}
 	groups, err := client.ListUpstreams(ctx)
@@ -105,7 +105,7 @@ func TestDefaultResponsesEndpointsStayStrictDecodable(t *testing.T) {
 	if err != nil || len(groups.Groups) != 1 || groups.ActiveAlias != nil {
 		t.Fatalf("GET /admin/upstreams（responses 不命中 corp）: %+v %v", groups, err)
 	}
-	view, err = client.UpdateConfig(context.Background(), gatewayclient.ConfigUpdate{APIKey: ptr("test-upstream-key-2")})
+	view, err = client.UpdateProtocolConfig(context.Background(), "responses", gatewayclient.ConfigUpdate{APIKey: ptr("test-upstream-key-2")})
 	if err != nil || view.Generation != 2 || *view.APIKey.Fingerprint != KeyFingerprint("test-upstream-key-2") {
 		t.Fatalf("PUT /admin/config: %+v %v", view, err)
 	}

@@ -24,7 +24,7 @@ func TestAdminActivateUpstreamAlias(t *testing.T) {
 	fake := NewFakeSecretStore(presetFields())
 	srv := newAdminServer(t, fake, nil)
 
-	status, body := adminDo(t, srv, "POST", "/admin/upstreams/corp/activate", "", true)
+	status, body := adminDo(t, srv, "POST", "/admin/protocols/responses/upstreams/corp/activate", "", true)
 	if status != 200 {
 		t.Fatalf("首次激活状态码 = %d, 期望 200；body=%v", status, body)
 	}
@@ -57,7 +57,7 @@ func TestAdminActivateUpstreamAlias(t *testing.T) {
 	}
 
 	// 幂等：再次激活同组 → 200（无变更，generation 不递增）
-	status2, body2 := adminDo(t, srv, "POST", "/admin/upstreams/corp/activate", "", true)
+	status2, body2 := adminDo(t, srv, "POST", "/admin/protocols/responses/upstreams/corp/activate", "", true)
 	if status2 != 200 {
 		t.Fatalf("重复激活状态码 = %d, 期望 200（幂等）；body=%v", status2, body2)
 	}
@@ -76,12 +76,12 @@ func TestAdminActivateUpstreamAliasErrors(t *testing.T) {
 		auth   bool
 		status int
 	}{
-		{"未鉴权", "/admin/upstreams/corp/activate", false, 401},
-		{"未知别名", "/admin/upstreams/nope/activate", true, 404},
-		{"大写非法", "/admin/upstreams/CORP/activate", true, 400},
-		{"中划线开头非法", "/admin/upstreams/-corp/activate", true, 400},
-		{"路径穿越形状非法", "/admin/upstreams/a%2F..%2Fb/activate", true, 400},
-		{"空别名非法", "/admin/upstreams//activate", true, 400},
+		{"未鉴权", "/admin/protocols/responses/upstreams/corp/activate", false, 401},
+		{"未知别名", "/admin/protocols/responses/upstreams/nope/activate", true, 404},
+		{"大写非法", "/admin/protocols/responses/upstreams/CORP/activate", true, 400},
+		{"中划线开头非法", "/admin/protocols/responses/upstreams/-corp/activate", true, 400},
+		{"路径穿越形状非法", "/admin/protocols/responses/upstreams/a%2F..%2Fb/activate", true, 400},
+		{"空别名非法", "/admin/protocols/responses/upstreams//activate", true, 400},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,7 +93,7 @@ func TestAdminActivateUpstreamAliasErrors(t *testing.T) {
 	}
 
 	// 错误方法（GET）不在白名单 → 404，与既有分发语义一致
-	if status, _ := adminDo(t, srv, "GET", "/admin/upstreams/corp/activate", "", true); status != 404 {
+	if status, _ := adminDo(t, srv, "GET", "/admin/protocols/responses/upstreams/corp/activate", "", true); status != 404 {
 		t.Fatalf("GET 该路径状态码 = %d, 期望 404", status)
 	}
 }
@@ -104,7 +104,7 @@ func TestAdminActivateUpstreamAliasEmptyPreset(t *testing.T) {
 	fields[PresetAPIKeyKey("corp")] = ""
 	fake := NewFakeSecretStore(fields)
 	srv := newAdminServer(t, fake, nil)
-	if status, body := adminDo(t, srv, "POST", "/admin/upstreams/corp/activate", "", true); status != 404 {
+	if status, body := adminDo(t, srv, "POST", "/admin/protocols/responses/upstreams/corp/activate", "", true); status != 404 {
 		t.Fatalf("空取值预置组状态码 = %d, 期望 404；body=%v", status, body)
 	}
 }
@@ -131,7 +131,7 @@ func TestAdminActivateUpstreamAliasInvalidPresetOrigin(t *testing.T) {
 	srv := httptest.NewServer(NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(nil)}).Handler())
 	t.Cleanup(srv.Close)
 
-	if status, body := adminDo(t, srv, "POST", "/admin/upstreams/bad/activate", "", true); status != 400 {
+	if status, body := adminDo(t, srv, "POST", "/admin/protocols/responses/upstreams/bad/activate", "", true); status != 400 {
 		t.Fatalf("非法预置组状态码 = %d, 期望 400；body=%v", status, body)
 	}
 	fake.mu.Lock()

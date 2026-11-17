@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "AgentPlatform IPC 契约（Go 编排面 ↔ TS 运维 runtime）",
   "protocolVersion": 4,
-  "description": "NDJSON JSON-RPC v4: stdio local IPC without native agent spawn; TCP authenticated worker diagnostics and targeted Codex/OMP native configuration reload. Complete frames remain below 4MiB. hello protocolVersion must match exactly (no negotiation): mismatched versions fail with -32002 before business RPCs. CP and worker must be upgraded together. Skills batches add directories and replace same-name directories without deleting other skills. No CP session governance or shared daemon restart. Native history remains provider-owned.",
+  "description": "NDJSON JSON-RPC v4: CP uses authenticated worker TCP diagnostics and targeted Codex/OMP native configuration reload; it does not spawn a local Node/stdio child. Standalone worker stdio diagnostics remain available. Complete frames remain below 4MiB. hello protocolVersion must match exactly (no negotiation): mismatched versions fail with -32002 before business RPCs. CP and worker must be upgraded together. Skills batches add directories and replace same-name directories without deleting other skills. No CP session governance or shared daemon restart. Native history remains provider-owned.",
   "type": "object",
   "oneOf": [
     {

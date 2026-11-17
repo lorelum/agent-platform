@@ -7,7 +7,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/secretpolicy"
 )
 
-func PrepareResidentUpdate(c Container, revision int64, maintenance, adoptOMP bool) (K8sRefs, []string, error) {
+func PrepareResidentUpdate(c Container, revision int64) (K8sRefs, []string, error) {
 	if c.DesiredRevision != revision || (c.Status != "running" && c.Status != "released" && c.Status != "failed") {
 		return K8sRefs{}, nil, fmt.Errorf("resident revision or status changed: %w", apperr.ErrConflict)
 	}
@@ -18,27 +18,12 @@ func PrepareResidentUpdate(c Container, revision int64, maintenance, adoptOMP bo
 	if !refs.Complete || len(refs.VolumeClaims) == 0 || refs.IdentitySecret == "" {
 		return refs, nil, fmt.Errorf("verified volume roles and identity required: %w", apperr.ErrConflict)
 	}
-	if refs.Combination == nil && (!maintenance || refs.LegacyFacts == nil) {
-		return refs, nil, fmt.Errorf("legacy resident requires fact collection and explicit maintenance switch: %w", apperr.ErrConflict)
+	if refs.Combination == nil {
+		return refs, nil, fmt.Errorf("one-piece worker updates are no longer supported: %w", apperr.ErrConflict)
 	}
-	selected := []string{"codex"}
-	if refs.Combination != nil {
-		selected = selected[:0]
-		for name := range refs.Combination.Agents {
-			selected = append(selected, name)
-		}
-	}
-	if adoptOMP {
-		found := false
-		for _, name := range selected {
-			if name == "omp" {
-				found = true
-				break
-			}
-		}
-		if !found {
-			selected = append(selected, "omp")
-		}
+	selected := make([]string, 0, len(refs.Combination.Agents))
+	for name := range refs.Combination.Agents {
+		selected = append(selected, name)
 	}
 	return refs, selected, nil
 }
@@ -52,9 +37,6 @@ func ApplyResidentTarget(id string, refs K8sRefs, target ResidentCombination) K8
 	}
 	if refs.VolumeClaims == nil {
 		refs.VolumeClaims = map[string]string{}
-	}
-	if _, ok := target.Agents["omp"]; ok && refs.VolumeClaims["omp-state"] == "" {
-		refs.VolumeClaims["omp-state"] = id + "-omp-state"
 	}
 	if refs.VolumeClaims["worker-content"] == "" {
 		refs.VolumeClaims["worker-content"] = id + "-worker-content"
