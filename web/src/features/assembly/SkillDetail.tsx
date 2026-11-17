@@ -16,17 +16,21 @@ export default function SkillDetail() {
 }
 
 function SkillContent({ id }: { id: string }) {
-  const [selected, setSelected] = useState('SKILL.md');
   const detail = useQuery({ queryKey: ['skill', id], queryFn: async () => readJson<{ skill: Schemas['Skill']; files: SkillFile[] }>(await authedFetch(`/v1/skills/${encodeURIComponent(id)}`)) });
   const files = detail.data?.files ?? [];
-  const file = files.find((item) => item.path === selected);
   return <div className="page skill-detail-page">
     <div className="page-head"><div className="skill-detail-heading">{detail.data ? <SkillIcon name={detail.data.skill.name} /> : null}<h1>{detail.data?.skill.name ?? 'Skill'}</h1></div><Link className="btn skill-back-button" to="/skills?tab=content"><Icon name="arrow-left" size={16} />返回</Link></div>
     <ErrorBanner error={detail.error} />
-    {detail.isPending ? <Loading /> : detail.data ? <div className="skill-file-browser">
-      <aside className="skill-file-sidebar" aria-label="skill 文件"><div className="skill-file-sidebar-head">文件</div><FileTree files={files} selected={selected} onSelect={setSelected} /></aside>
-      <section className="skill-file-content" aria-label="文件内容"><header><FileText size={16} /><span>{selected}</span></header>{file ? <FileBody key={file.path} file={file} /> : <p className="muted">文件不存在</p>}</section>
-    </div> : null}
+    {detail.isPending ? <Loading /> : detail.data ? <SkillFiles files={files} /> : null}
+  </div>;
+}
+
+export function SkillFiles({ files }: { files: SkillFile[] }) {
+  const [selected, setSelected] = useState('SKILL.md');
+  const file = files.find((item) => item.path === selected);
+  return <div className="skill-file-browser">
+    <aside className="skill-file-sidebar" aria-label="skill 文件"><div className="skill-file-sidebar-head">文件</div><FileTree files={files} selected={selected} onSelect={setSelected} /></aside>
+    <section className="skill-file-content" aria-label="文件内容"><header><FileText size={16} /><span>{selected}</span></header>{file ? <FileBody key={file.path} file={file} /> : <p className="muted">文件不存在</p>}</section>
   </div>;
 }
 

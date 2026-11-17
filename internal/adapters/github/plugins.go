@@ -5,7 +5,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +20,53 @@ import (
 // FetchPluginCatalog reads the public Git HEAD advertisement and native metadata
 // at that commit. No REST quota/auth, archive, plugin payload or dependency install.
 func FetchPluginCatalog(ctx context.Context, repository, agent string) ([]skills.File, skills.Source, error) {
+	githubRepo := strings.TrimPrefix(repository, "https://github.com/")
+	gitSource := strings.HasPrefix(repository, "https://github.com/") && repositoryPattern.MatchString(githubRepo) && !strings.HasSuffix(repository, ".json")
+	if agent == "omp" && !gitSource {
+		u, err := url.Parse(repository)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return nil, skills.Source{}, apperr.ErrInvalid
+		}
+		// User-provided catalog URLs must not turn CP into a private-network reader.
+		transport := &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+			if err != nil {
+				return nil, err
+			}
+			for _, ip := range ips {
+				if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+					return nil, apperr.ErrInvalid
+				}
+			}
+			if len(ips) == 0 {
+				return nil, apperr.ErrInvalid
+			}
+			return (&net.Dialer{Timeout: 15 * time.Second}).DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
+		}}
+		defer transport.CloseIdleConnections()
+		client := &http.Client{Transport: transport, Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, repository, nil)
+		if err != nil {
+			return nil, skills.Source{}, apperr.ErrInvalid
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, skills.Source{}, fmt.Errorf("public catalog unavailable: %w", apperr.ErrInvalid)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, skills.Source{}, apperr.ErrInvalid
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+		if err != nil || len(data) > 1<<20 {
+			return nil, skills.Source{}, apperr.ErrInvalid
+		}
+		return []skills.File{{Path: plugins.CatalogPaths(agent)[0], Data: data}}, skills.Source{Kind: "http", Repository: repository}, nil
+	}
 	repo := strings.TrimPrefix(repository, "https://github.com/")
 	if !repositoryPattern.MatchString(repo) || strings.Contains(repo, "..") || (agent != "codex" && agent != "omp") {
 		return nil, skills.Source{}, fmt.Errorf("public GitHub marketplace required: %w", apperr.ErrInvalid)

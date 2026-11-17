@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/apperr"
@@ -167,6 +168,15 @@ func (c *Application) InjectSkills(ctx context.Context, id, template, confirmati
 	if state.Initial != nil && state.Initial.Status != "completed" {
 		state.Initial.Status = "superseded"
 		state.Initial.Package = ""
+	}
+	if state.PublicVersions == nil {
+		state.PublicVersions = map[string]string{}
+	}
+	for _, member := range preview.Snapshot.Members {
+		delete(state.PublicVersions, member.Directory)
+		if strings.HasPrefix(member.ID, "public-") {
+			state.PublicVersions[member.Directory] = member.ID
+		}
 	}
 	state.Operation = &operation
 	if err := ctx.Err(); err != nil {

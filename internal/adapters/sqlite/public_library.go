@@ -1,0 +1,332 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/lorelum/agent-platform/internal/accounts"
+	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/assembly/mcp"
+	"github.com/lorelum/agent-platform/internal/assembly/plugins"
+	"github.com/lorelum/agent-platform/internal/assembly/skills"
+	"github.com/lorelum/agent-platform/internal/controlplane"
+)
+
+const publicSelect = `SELECT v.id,r.id,r.kind,r.author_id,a.username,v.version,r.source_id,v.source_revision,v.published_at,(r.withdrawn OR v.withdrawn),v.document FROM public_versions v JOIN public_resources r ON r.id=v.resource_id JOIN accounts a ON a.id=r.author_id`
+
+func scanPublic(row rowScanner) (controlplane.PublicVersion, error) {
+	var v controlplane.PublicVersion
+	var raw string
+	if err := row.Scan(&v.ID, &v.ResourceID, &v.Kind, &v.AuthorID, &v.Author, &v.Version, &v.SourceID, &v.SourceRevision, &v.PublishedAt, &v.Withdrawn, &raw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return v, apperr.ErrNotFound
+		}
+		return v, fmt.Errorf("read public version: %w", err)
+	}
+	var content controlplane.PublicVersion
+	if err := json.Unmarshal([]byte(raw), &content); err != nil {
+		return v, fmt.Errorf("decode public version: %w", err)
+	}
+	v.Name, v.MCP, v.Plugin, v.Skill, v.Files, v.Instruction = content.Name, content.MCP, content.Plugin, content.Skill, content.Files, content.Instruction
+	return v, nil
+}
+func publicVersion(ctx context.Context, q queryer, id, kind string, available bool) (controlplane.PublicVersion, error) {
+	v, err := scanPublic(q.QueryRowContext(ctx, publicSelect+` WHERE v.id=?`, id))
+	if err != nil {
+		return v, err
+	}
+	if kind != "" && v.Kind != kind {
+		return v, apperr.ErrInvalid
+	}
+	if available && v.Withdrawn {
+		return v, fmt.Errorf("public version withdrawn: %w", apperr.ErrConflict)
+	}
+	return v, nil
+}
+func (s *Store) GetPublicVersion(ctx context.Context, id string) (controlplane.PublicVersion, error) {
+	return publicVersion(ctx, s.db, id, "", false)
+}
+func (s *Store) ListPublicVersions(ctx context.Context, kind string) ([]controlplane.PublicVersion, error) {
+	rows, err := s.db.QueryContext(ctx, publicSelect+` WHERE (?='' OR r.kind=?) ORDER BY v.published_at DESC,r.id,v.version DESC`, kind, kind)
+	if err != nil {
+		return nil, fmt.Errorf("list public versions: %w", err)
+	}
+	defer rows.Close()
+	out := []controlplane.PublicVersion{}
+	for rows.Next() {
+		v, err := scanPublic(rows)
+		if err != nil {
+			return nil, err
+		}
+		v.MCP, v.Plugin, v.Skill, v.Files, v.Instruction = nil, nil, nil, nil, nil
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+func publicKind(table string) string {
+	switch table {
+	case "skills":
+		return "skill"
+	case "instructions":
+		return "instruction"
+	case "mcp_sources":
+		return "mcp"
+	case "plugin_sources":
+		return "plugin"
+	}
+	return ""
+}
+func isPublic(id string) bool { return strings.HasPrefix(id, "public-") }
+func requirePublic(ctx context.Context, q queryer, id, kind string) error {
+	_, err := publicVersion(ctx, q, id, kind, true)
+	return err
+}
+
+func (s *Store) PublishResource(ctx context.Context, in controlplane.PublishResource) (controlplane.PublicVersion, error) {
+	var out controlplane.PublicVersion
+	table := map[string]string{"skill": "skills", "instruction": "instructions", "mcp": "mcp_sources", "plugin": "plugin_sources"}[in.Kind]
+	if table == "" || in.Revision < 1 || accounts.OwnerID(ctx) == "" || isPublic(in.SourceID) {
+		return out, apperr.ErrInvalid
+	}
+	err := s.withImmediateTx(ctx, func(q queryer) error {
+		if err := checkOwner(ctx, q, table, in.SourceID); err != nil {
+			return err
+		}
+		out.Kind, out.SourceID, out.SourceRevision = in.Kind, in.SourceID, in.Revision
+		var revision int64
+		switch in.Kind {
+		case "skill":
+			v, err := scanSkill(q.QueryRowContext(ctx, skillSelect+` WHERE id=?`, in.SourceID))
+			if err != nil {
+				return err
+			}
+			if err = json.Unmarshal(v.Content, &out.Files); err != nil {
+				return fmt.Errorf("read skill files: %w", err)
+			}
+			out.Name, out.Skill, revision = v.Name, &v, v.Revision
+		case "instruction":
+			v, err := scanInstruction(q.QueryRowContext(ctx, `SELECT id,name,agent,revision,content FROM instructions WHERE id=?`, in.SourceID))
+			if err != nil {
+				return err
+			}
+			out.Name, out.Instruction, revision = v.Name, &v, v.Revision
+		case "mcp":
+			var raw string
+			if err := q.QueryRowContext(ctx, `SELECT document,revision FROM mcp_sources WHERE id=?`, in.SourceID).Scan(&raw, &revision); err != nil {
+				return err
+			}
+			var v mcp.Source
+			if err := json.Unmarshal([]byte(raw), &v); err != nil {
+				return err
+			}
+			// Database values are masks, never read the author's Secret. Publish keys only.
+			for k := range v.Env {
+				v.Env[k] = ""
+			}
+			for k := range v.Headers {
+				v.Headers[k] = ""
+			}
+			v.SecretDigest = ""
+			out.Name, out.MCP = v.Name, &v
+		case "plugin":
+			var raw string
+			if err := q.QueryRowContext(ctx, `SELECT document,revision FROM plugin_sources WHERE id=?`, in.SourceID).Scan(&raw, &revision); err != nil {
+				return err
+			}
+			var v plugins.LibrarySource
+			if err := json.Unmarshal([]byte(raw), &v); err != nil {
+				return err
+			}
+			found := false
+			for _, p := range v.Plugins {
+				if p.Name == in.Plugin {
+					v.Plugins = []plugins.Entry{p}
+					out.Name = p.Name
+					found = true
+					break
+				}
+			}
+			if !found {
+				return apperr.ErrNotFound
+			}
+			out.Plugin = &v
+		}
+		if revision != in.Revision {
+			return apperr.ErrConfirmationExpired
+		}
+		raw, err := json.Marshal(out)
+		if err != nil {
+			return err
+		}
+		resource, err := skills.NewID("resource-")
+		if err != nil {
+			return err
+		}
+		if _, err = q.ExecContext(ctx, `INSERT INTO public_resources(id,kind,author_id,source_id,plugin,maintained_by) VALUES(?,?,?,?,?,?) ON CONFLICT(kind,author_id,source_id,plugin) DO NOTHING`, resource, in.Kind, accounts.OwnerID(ctx), in.SourceID, in.Plugin, accounts.ActorID(ctx)); err != nil {
+			return err
+		}
+		var withdrawn bool
+		if err = q.QueryRowContext(ctx, `SELECT id,withdrawn FROM public_resources WHERE kind=? AND author_id=? AND source_id=? AND plugin=?`, in.Kind, accounts.OwnerID(ctx), in.SourceID, in.Plugin).Scan(&out.ResourceID, &withdrawn); err != nil {
+			return err
+		}
+		if withdrawn {
+			return apperr.ErrConflict
+		}
+		if err = q.QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0)+1 FROM public_versions WHERE resource_id=?`, out.ResourceID).Scan(&out.Version); err != nil {
+			return err
+		}
+		out.ID, err = skills.NewID("public-")
+		if err != nil {
+			return err
+		}
+		_, err = q.ExecContext(ctx, `INSERT INTO public_versions(id,resource_id,version,source_revision,document,maintained_by) VALUES(?,?,?,?,?,?)`, out.ID, out.ResourceID, out.Version, in.Revision, string(raw), accounts.ActorID(ctx))
+		return err
+	})
+	if err != nil {
+		return out, fmt.Errorf("publish resource: %w", err)
+	}
+	return s.GetPublicVersion(ctx, out.ID)
+}
+func (s *Store) WithdrawPublicVersion(ctx context.Context, id string, all bool) error {
+	return s.withImmediateTx(ctx, func(q queryer) error {
+		v, err := publicVersion(ctx, q, id, "", false)
+		if err != nil {
+			return err
+		}
+		// Only explicitly authorized management may maintain another author's release.
+		access, ok := accounts.RequestAccess(ctx)
+		if !ok || access.OwnerID != v.AuthorID {
+			return accounts.ErrForbidden
+		}
+		if all {
+			_, err = q.ExecContext(ctx, `UPDATE public_resources SET withdrawn=1,maintained_by=? WHERE id=?`, access.ActorID, v.ResourceID)
+		} else {
+			_, err = q.ExecContext(ctx, `UPDATE public_versions SET withdrawn=1,maintained_by=? WHERE id=?`, access.ActorID, id)
+		}
+		return err
+	})
+}
+func (s *Store) CopyPublicVersion(ctx context.Context, id, name string) (string, error) {
+	if !skills.ValidName(name) || accounts.OwnerID(ctx) == "" {
+		return "", apperr.ErrInvalid
+	}
+	privateID, err := skills.NewID("copy-")
+	if err != nil {
+		return "", err
+	}
+	err = s.withImmediateTx(ctx, func(q queryer) error {
+		v, err := publicVersion(ctx, q, id, "", true)
+		if err != nil {
+			return err
+		}
+		switch v.Kind {
+		case "skill":
+			raw, err := json.Marshal(v.Files)
+			if err != nil {
+				return err
+			}
+			source, _ := json.Marshal(map[string]string{"kind": "public", "publicationId": id})
+			_, err = q.ExecContext(ctx, `INSERT INTO skills(id,name,directory,revision,digest,source_json,content,owner_user_id) VALUES(?,?,?,1,?,?,?,?)`, privateID, name, v.Skill.Directory, v.Skill.Digest, string(source), raw, accounts.OwnerID(ctx))
+			if err != nil {
+				return err
+			}
+		case "instruction":
+			_, err = q.ExecContext(ctx, `INSERT INTO instructions(id,name,agent,revision,content,owner_user_id) VALUES(?,?,?,1,?,?)`, privateID, name, v.Instruction.Agent, v.Instruction.Content, accounts.OwnerID(ctx))
+			if err != nil {
+				return err
+			}
+		case "plugin":
+			p := *v.Plugin
+			p.ID, p.Revision = privateID, 1
+			raw, err := json.Marshal(p)
+			if err != nil {
+				return err
+			}
+			_, err = q.ExecContext(ctx, `INSERT INTO plugin_sources(id,agent,revision,document,owner_user_id) VALUES(?,?,1,?,?)`, privateID, p.Agent, string(raw), accounts.OwnerID(ctx))
+			if err != nil {
+				return mapStorageError("copy plugin", err)
+			}
+		default:
+			return apperr.ErrInvalid // MCP copies use the existing Secret-backed save path.
+		}
+		_, err = q.ExecContext(ctx, `INSERT INTO public_resource_copies(kind,private_id,version_id,owner_id) VALUES(?,?,?,?)`, v.Kind, privateID, id, accounts.OwnerID(ctx))
+		return err
+	})
+	if err != nil {
+		return "", fmt.Errorf("copy public version: %w", err)
+	}
+	return privateID, nil
+}
+
+func (s *Store) AcceptPublicPlugin(ctx context.Context, worker, agent, plugin, id string) error {
+	return s.withImmediateTx(ctx, func(q queryer) error {
+		if err := checkOwner(ctx, q, "containers", worker); err != nil {
+			return err
+		}
+		p, err := publicVersion(ctx, q, id, "plugin", true)
+		if err != nil {
+			return err
+		}
+		if p.Plugin.Agent != agent || len(p.Plugin.Plugins) != 1 || p.Plugin.Plugins[0].ID != plugin {
+			return apperr.ErrInvalid
+		}
+		var status string
+		if err = q.QueryRowContext(ctx, `SELECT status FROM containers WHERE id=?`, worker).Scan(&status); err != nil {
+			return err
+		}
+		if status != "running" {
+			return apperr.ErrConflict
+		}
+		result, _ := json.Marshal(plugins.Result{Status: "unknown", Native: "unknown", Persistence: "unknown", Effect: "new-session", Reason: "accepted-result-unconfirmed"})
+		_, err = q.ExecContext(ctx, `INSERT INTO container_public_plugins(container_id,agent,plugin_id,version_id,result) VALUES(?,?,?,?,?) ON CONFLICT(container_id,agent,plugin_id) DO UPDATE SET version_id=excluded.version_id,result=excluded.result`, worker, agent, plugin, id, string(result))
+		return err
+	})
+}
+func (s *Store) SetPublicPluginResult(ctx context.Context, worker, agent, plugin, id string, result plugins.Result) error {
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE container_public_plugins SET result=? WHERE container_id=? AND agent=? AND plugin_id=? AND version_id=?`, string(raw), worker, agent, plugin, id)
+	if err != nil {
+		return fmt.Errorf("write public plugin result: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return apperr.ErrConflict
+	}
+	return nil
+}
+
+func (s *Store) AcceptedPublicResources(ctx context.Context, worker string) ([]controlplane.PublicUse, error) {
+	if err := checkOwner(ctx, s.db, "containers", worker); err != nil {
+		return nil, err
+	}
+	out := []controlplane.PublicUse{}
+	rows, err := s.db.QueryContext(ctx, `
+	SELECT version_id,'plugin',agent||':'||plugin_id,result FROM container_public_plugins WHERE container_id=?
+	UNION ALL SELECT CAST(j.value AS TEXT),'skill',j.key,COALESCE(json_extract(s.state_json,'$.operation'),json_object('status',json_extract(s.state_json,'$.initial.status'))) FROM container_skills s,json_each(s.state_json,'$.publicVersions') j WHERE s.container_id=?
+	UNION ALL SELECT json_extract(state_json,'$.publicVersionId'),'instruction',agent,COALESCE(json_extract(state_json,'$.operation'),'{}') FROM container_instructions WHERE container_id=? AND json_extract(state_json,'$.publicVersionId') IS NOT NULL
+	UNION ALL SELECT json_extract(s.value,'$.id'),'mcp',a.key,json_extract(c.document,'$.operation') FROM container_mcp c,json_each(c.document,'$.snapshot.agents') a,json_each(a.value) s WHERE c.container_id=? AND json_extract(s.value,'$.id') LIKE 'public-%'`, worker, worker, worker, worker)
+	if err != nil {
+		return nil, fmt.Errorf("read accepted public selections: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v controlplane.PublicUse
+		var raw string
+		if err := rows.Scan(&v.VersionID, &v.Kind, &v.Target, &raw); err != nil {
+			return nil, err
+		}
+		v.Result = json.RawMessage(raw)
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}

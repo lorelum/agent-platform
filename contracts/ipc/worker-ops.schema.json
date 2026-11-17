@@ -280,10 +280,12 @@
         "attemptId": { "type": "string", "description": "Lark: caller-generated UUID; same ID/input only reads a running/completed attempt, never replays it. Unknown after runtime replacement does not prove no write." },
         "scopes": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,160}$" }, "description": "lark/login: explicit scopes only; no --recommend/domain all, device_code or tokens." },
         "agents": { "type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": { "enum": ["codex", "omp"] }, "description": "mcp only: installed target providers. No arbitrary path, native RPC or shell." },
-        "action": { "enum": ["install", "uninstall", "plugin-enable", "plugin-disable", "update", "update-marketplace", "trust", "untrust", "enable", "disable"], "description": "plugins/apply only. OMP update targets one installed plugin. Codex update-marketplace targets one configured Git marketplace, never all markets; no enabled choice or Hook trust writes. Hook enable/disable stays keyed and independent. Install requires saved source/name and refuses installed IDs. No shell/arbitrary RPC/config writes." },
-        "target": { "type": "string", "maxLength": 2048, "description": "Native selector on install; installed plugin ID for plugin lifecycle; exact configured Git marketplace name for Codex update-marketplace. Forbidden for Hook operations." },
-        "marketplace": { "type": "string", "maxLength": 2048, "description": "Required for internal install: verified saved public GitHub source URI; registered under the same writer if absent." },
-        "marketplaceName": { "type": "string", "maxLength": 2048, "description": "Required for internal install: verified native catalog name, matching target and any registered source; conflict rejects before writing." },
+        "action": { "enum": ["install", "uninstall", "plugin-enable", "plugin-disable", "update", "update-marketplace", "trust", "untrust", "enable", "disable"], "description": "plugins/apply only. OMP update targets one installed plugin; npm package-name upgrade may resolve a different version than a selected exact public spec. Codex update-marketplace targets one configured Git marketplace and all of its configured plugins. No implicit Hook trust or enabled-choice changes. Install uses a saved native source and normally refuses installed IDs; explicit public-definition replacement preserves the prior enabled choice." },
+        "target": { "type": "string", "maxLength": 2048, "description": "Native marketplace selector or OMP npm package name on install; installed plugin ID for lifecycle; exact configured Git marketplace name for Codex update-marketplace. Forbidden for Hook operations." },
+        "marketplace": { "type": "string", "maxLength": 2048, "description": "Internal marketplace install: saved public GitHub repository, or OMP public HTTPS JSON catalog. Native registration under the same writer; no Codex bare npm/local generated market." },
+        "marketplaceName": { "type": "string", "maxLength": 2048, "description": "Native catalog name matching the exact saved selector and any registered source." },
+        "packageSpec": { "type": "string", "maxLength": 512, "pattern": "^(@[A-Za-z0-9_.-]+/)?[A-Za-z0-9][A-Za-z0-9_.-]*(@[A-Za-z0-9*~^][A-Za-z0-9.+*~^_-]*)?$", "description": "OMP independent npm install only: exact saved definition spec, never substituted with package-name upgrade. Not accepted from browser native lifecycle requests." },
+        "replaceDefinition": { "type": "boolean", "description": "Internal explicit public-version application only. Allows native reinstall/replacement while preserving enabled/disabled state; never grants Hook trust." },
         "key": { "type": "string", "description": "Exact native plugin Hook key from hooks/list, never a platform-generated key." },
         "currentHash": { "type": "string", "description": "Exact native currentHash; rechecked before trust or enable/disable changes. No additional platform fingerprint." },
         "confirmed": { "type": "boolean", "description": "Explicit consent; required true for every plugins/apply operation." },
@@ -317,7 +319,10 @@
         }
       },
       "allOf": [
-        { "if": { "properties": { "action": { "const": "install" } }, "required": ["action"] }, "then": { "required": ["target", "marketplace", "marketplaceName", "confirmed"], "properties": { "confirmed": { "const": true } } } }
+        { "if": { "properties": { "action": { "const": "install" } }, "required": ["action"] }, "then": { "required": ["target", "confirmed"], "properties": { "confirmed": { "const": true } }, "oneOf": [
+          { "required": ["marketplace", "marketplaceName"], "not": { "required": ["packageSpec"] } },
+          { "required": ["packageSpec", "agent"], "properties": { "agent": { "const": "omp" } }, "not": { "anyOf": [ { "required": ["marketplace"] }, { "required": ["marketplaceName"] } ] } }
+        ] } }
       ]
     },
     "eventParams": {

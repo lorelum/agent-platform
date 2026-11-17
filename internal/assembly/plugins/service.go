@@ -60,6 +60,7 @@ type Request struct {
 	Key         string `json:"key,omitempty"`
 	CurrentHash string `json:"currentHash,omitempty"`
 	Confirmed   bool   `json:"confirmed"`
+	PackageSpec string `json:"-"`
 }
 type ReviewRequest struct {
 	Key         string `json:"key"`
@@ -182,9 +183,9 @@ func (s *Service) Apply(ctx context.Context, id, agent string, req Request) (Res
 	if err := validate(agent, req); err != nil {
 		return Result{}, err
 	}
-	return s.apply(ctx, id, agent, req, "", "")
+	return s.apply(ctx, id, agent, req, "", "", "")
 }
-func (s *Service) apply(ctx context.Context, id, agent string, req Request, marketplace, marketplaceName string) (Result, error) {
+func (s *Service) apply(ctx context.Context, id, agent string, req Request, marketplace, marketplaceName, sourceID string) (out Result, retErr error) {
 	unlock, err := s.environment.WaitLock(ctx, id)
 	if err != nil {
 		return Result{}, err
@@ -193,6 +194,25 @@ func (s *Service) apply(ctx context.Context, id, agent string, req Request, mark
 	if err := s.ready(ctx, id, agent); err != nil {
 		return Result{}, err
 	}
+	if strings.HasPrefix(sourceID, "public-") {
+		store, ok := s.store.(PublicationStore)
+		if !ok {
+			return Result{}, apperr.ErrConflict
+		}
+		if err := store.AcceptPublicPlugin(ctx, id, agent, req.Target, sourceID); err != nil {
+			return Result{}, err
+		}
+		defer func() {
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if out.Effect == "" {
+				out = unknown()
+			}
+			if err := store.SetPublicPluginResult(writeCtx, id, agent, req.Target, sourceID, out); err != nil {
+				retErr = fmt.Errorf("save accepted plugin outcome: %w", err)
+			}
+		}()
+	}
 	// Once dispatched, browser disconnects must not cancel native writes. The
 	// resident runtime owns its writer until work actually ends, even on timeout.
 	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 260*time.Second)
@@ -200,10 +220,11 @@ func (s *Service) apply(ctx context.Context, id, agent string, req Request, mark
 	raw, err := s.runtime.Call(callCtx, id, "plugins/apply", struct {
 		Agent string `json:"agent"`
 		Request
-		Marketplace     string `json:"marketplace,omitempty"`
-		MarketplaceName string `json:"marketplaceName,omitempty"`
-	}{agent, req, marketplace, marketplaceName})
-	var out Result
+		Marketplace       string `json:"marketplace,omitempty"`
+		MarketplaceName   string `json:"marketplaceName,omitempty"`
+		PackageSpec       string `json:"packageSpec,omitempty"`
+		ReplaceDefinition bool   `json:"replaceDefinition,omitempty"`
+	}{agent, req, marketplace, marketplaceName, req.PackageSpec, strings.HasPrefix(sourceID, "public-")})
 	if err != nil || json.Unmarshal(raw, &out) != nil || out.Effect != "new-session" {
 		return unknown(), nil
 	}

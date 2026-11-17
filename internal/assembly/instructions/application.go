@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/apperr"
@@ -131,6 +132,9 @@ func (c *Application) PrepareInitialInstructions(ctx context.Context, selections
 			return nil, err
 		}
 		out = append(out, ContainerInstruction{Agent: p.Agent, Name: p.Snapshot.Name, Initial: true, Snapshot: p.Snapshot, Operation: InstructionOperation{ID: id, Agent: p.Agent, Digest: instructionDigest(p.Snapshot.Content), Status: "accepted", File: "unknown"}})
+		if strings.HasPrefix(p.Snapshot.ID, "public-") {
+			out[len(out)-1].PublicVersionID = p.Snapshot.ID
+		}
 	}
 	return out, nil
 }
@@ -237,6 +241,9 @@ func (c *Application) ApplyInstruction(ctx context.Context, id string, req Instr
 	}
 	op := InstructionOperation{ID: opID, Agent: req.Agent, Digest: instructionDigest(content), Clear: req.Clear, Reload: req.Reload, Status: "accepted", File: "unknown"}
 	state := ContainerInstruction{Agent: req.Agent, Name: name, Revision: p.Revision, Snapshot: p.Snapshot, Operation: op}
+	if p.Snapshot != nil && strings.HasPrefix(p.Snapshot.ID, "public-") {
+		state.PublicVersionID = p.Snapshot.ID
+	}
 	if err := ctx.Err(); err != nil {
 		return InstructionOperation{}, err
 	}

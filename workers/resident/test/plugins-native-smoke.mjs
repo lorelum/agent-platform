@@ -13,8 +13,8 @@ import { connectLocalPaseo } from '/opt/agent-runtime/dist/paseo/client.js';
 import { loadOrCreateDaemonKeyPair } from '/opt/worker-deps/node_modules/@getpaseo/server/dist/server/server/daemon-keypair.js';
 
 const restoring = process.argv.includes('--restore');
-assert.match(execFileSync('codex', ['--version'], { encoding: 'utf8' }), /0\.166\.0/);
-assert.equal(execFileSync('omp', ['--version'], { encoding: 'utf8' }).trim(), 'omp/18.16.0');
+assert.match(execFileSync('codex', ['--version'], { encoding: 'utf8' }), /0\.169\.0/);
+assert.equal(execFileSync('omp', ['--version'], { encoding: 'utf8' }).trim(), 'omp/18.22.0');
 assert.equal(execFileSync('bun', ['--version'], { encoding: 'utf8' }).trim(), '1.4.4');
 const requests = [];
 const modelServer = createServer(async (req, res) => {
@@ -135,7 +135,8 @@ try {
       assert.equal((await rpc('plugins/list', { agent: a })).plugins.length, 0);
       await apply(a, 'install', `probe@${a}353`, { marketplace: `https://github.com/ap353-fixture/${a}-market`, marketplaceName: `${a}353` });
       const conflict = await rpc('plugins/apply', { agent: a, action: 'install', target: `probe@${a}353`, marketplace: 'https://github.com/ap353-fixture/other-market', marketplaceName: `${a}353`, confirmed: true });
-      assert.equal(conflict.status, 'failed'); assert.equal(conflict.reason, 'native-plugin-source-conflict');
+      assert.equal(conflict.status, 'failed');
+      assert.equal((await rpc('plugins/list', { agent: a })).sources.some(s => s.source.includes('other-market')), false, 'rejected install registered a conflicting source');
       if (a === 'omp') {
         const installed = (await rpc('plugins/list', { agent: a })).plugins[0];
         const manifestPath = installed.path + '/package.json';
@@ -218,6 +219,7 @@ try {
   for (const a of ['codex', 'omp']) {
     const id = `probe@${a}353`;
     await apply(a, 'plugin-disable', id);
+    if (!restoring) await apply(a, 'install', id, { marketplace: `https://github.com/ap353-fixture/${a}-market`, marketplaceName: `${a}353`, replaceDefinition: true });
     assert.equal((await rpc('plugins/list', { agent: a })).plugins.find(p => p.id === id).enabled, false);
     const disabled = await turn(a);
     assert.equal(disabled.executions, 0, `${a} disabled plugin executed`);

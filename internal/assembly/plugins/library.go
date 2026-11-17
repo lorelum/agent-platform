@@ -14,15 +14,17 @@ import (
 )
 
 type Entry struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	Version     string `json:"version,omitempty"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Version     string          `json:"version,omitempty"`
+	Source      json.RawMessage `json:"source,omitempty"`
 }
 type LibrarySource struct {
 	ID        string  `json:"id"`
 	Agent     string  `json:"agent"`
 	URL       string  `json:"url"`
+	Kind      string  `json:"kind,omitempty"`
 	Name      string  `json:"name"`
 	Commit    string  `json:"commit"`
 	Revision  int64   `json:"revision"`
@@ -34,6 +36,10 @@ type LibraryStore interface {
 	GetPluginSource(context.Context, string) (LibrarySource, error)
 	SavePluginSource(context.Context, LibrarySource) (LibrarySource, error)
 	DeletePluginEntry(context.Context, string, string, int64) error
+}
+type PublicationStore interface {
+	AcceptPublicPlugin(context.Context, string, string, string, string) error
+	SetPublicPluginResult(context.Context, string, string, string, string, Result) error
 }
 type Fetcher func(context.Context, string, string) ([]skills.File, skills.Source, error)
 
@@ -86,7 +92,34 @@ func (s *Service) AddSource(ctx context.Context, agent, rawURL string) (LibraryS
 	if !validAgent(agent) {
 		return LibrarySource{}, invalid()
 	}
+	if agent == "omp" && strings.HasPrefix(rawURL, "npm:") {
+		spec := strings.TrimPrefix(rawURL, "npm:")
+		if !npmSpec.MatchString(spec) || len(spec) > 512 {
+			return LibrarySource{}, invalid()
+		}
+		if s.store == nil {
+			return LibrarySource{}, apperr.ErrConflict
+		}
+		name := spec
+		version := ""
+		if at := strings.LastIndex(name, "@"); at > 0 {
+			name, version = name[:at], name[at+1:]
+		}
+		id, err := skills.NewID("plugin-source-")
+		if err != nil {
+			return LibrarySource{}, err
+		}
+		source, err := json.Marshal(map[string]string{"source": "npm", "package": name, "version": version})
+		if err != nil {
+			return LibrarySource{}, err
+		}
+		return s.store.SavePluginSource(ctx, LibrarySource{ID: id, Agent: agent, Kind: "npm", URL: "npm:" + name, Name: name, Revision: 1, UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), Plugins: []Entry{{ID: name, Name: name, Source: source}}})
+	}
 	repository, err := publicRepository(rawURL)
+	kind := "git"
+	if agent == "omp" && (err != nil || strings.HasSuffix(rawURL, ".json")) && publicCatalogURL(rawURL) {
+		repository, err, kind = rawURL, nil, "http"
+	}
 	if err != nil {
 		return LibrarySource{}, err
 	}
@@ -99,7 +132,7 @@ func (s *Service) AddSource(ctx context.Context, agent, rawURL string) (LibraryS
 	if err != nil {
 		return LibrarySource{}, err
 	}
-	if !commitSHA.MatchString(fact.Commit) {
+	if kind == "git" && !commitSHA.MatchString(fact.Commit) {
 		return LibrarySource{}, invalid()
 	}
 	name, entries, err := parseCatalog(agent, files)
@@ -113,11 +146,11 @@ func (s *Service) AddSource(ctx context.Context, agent, rawURL string) (LibraryS
 	if err != nil {
 		return LibrarySource{}, err
 	}
-	out := LibrarySource{ID: id, Agent: agent, URL: repository, Name: name, Commit: fact.Commit, Revision: 1, UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), Plugins: entries}
+	out := LibrarySource{ID: id, Agent: agent, Kind: kind, URL: repository, Name: name, Commit: fact.Commit, Revision: 1, UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), Plugins: entries}
 	return s.store.SavePluginSource(ctx, out)
 }
 func (s *Service) RemoveEntry(ctx context.Context, id, name string, revision int64) error {
-	if id == "" || (!nativeName("codex", name, false) && !nameOK(name)) || revision < 1 {
+	if id == "" || (!nativeName("codex", name, false) && !nameOK(name) && !npmPackage.MatchString(name)) || revision < 1 {
 		return invalid()
 	}
 	if s.store == nil {
@@ -126,27 +159,50 @@ func (s *Service) RemoveEntry(ctx context.Context, id, name string, revision int
 	return s.store.DeletePluginEntry(ctx, id, name, revision)
 }
 func (s *Service) Install(ctx context.Context, worker, agent, sourceID, plugin string, confirmed bool) (Result, error) {
-	if !validAgent(agent) || !confirmed || !nativeName(agent, plugin, false) {
+	if !validAgent(agent) || !confirmed || s.store == nil {
 		return Result{}, invalid()
-	}
-	if s.store == nil {
-		return Result{}, apperr.ErrConflict
 	}
 	source, err := s.store.GetPluginSource(ctx, sourceID)
 	if err != nil {
 		return Result{}, err
 	}
-	canonical, err := publicRepository(source.URL)
-	if err != nil || canonical != source.URL || source.Agent != agent || !nativeName(agent, source.Name, true) {
+	if source.Agent != agent {
 		return Result{}, invalid()
 	}
 	for _, entry := range source.Plugins {
-		if entry.Name == plugin {
-			if entry.ID != plugin+"@"+source.Name {
+		if entry.Name != plugin {
+			continue
+		}
+		locator, market := source.URL, source.Name
+		packageSpec := ""
+		if source.Kind == "npm" {
+			var body struct {
+				Package string `json:"package"`
+				Version string `json:"version"`
+			}
+			if json.Unmarshal(entry.Source, &body) != nil || body.Package != entry.ID || source.URL != "npm:"+body.Package || agent != "omp" {
 				return Result{}, invalid()
 			}
-			return s.apply(ctx, worker, agent, Request{Action: "install", Target: entry.ID, Confirmed: true}, source.URL, source.Name)
+			packageSpec = body.Package
+			if body.Version != "" {
+				packageSpec += "@" + body.Version
+			}
+			if !npmSpec.MatchString(packageSpec) || len(packageSpec) > 512 {
+				return Result{}, invalid()
+			}
+			locator, market = "", ""
+		} else {
+			canonical, e := publicRepository(locator)
+			if e != nil && !(agent == "omp" && source.Kind == "http" && publicCatalogURL(locator)) {
+				return Result{}, invalid()
+			}
+			if e == nil && canonical != locator || !nativeName(agent, market, true) || entry.ID != plugin+"@"+market {
+				return Result{}, invalid()
+			}
 		}
+		req := Request{Action: "install", Target: entry.ID, Confirmed: true}
+		req.PackageSpec = packageSpec
+		return s.apply(ctx, worker, agent, req, locator, market, sourceID)
 	}
 	return Result{}, apperr.ErrNotFound
 }
@@ -216,7 +272,7 @@ func parseCatalog(agent string, files []skills.File) (string, []Entry, error) {
 			return "", nil, invalid()
 		}
 		seen[strings.ToLower(p.Name)] = true
-		entries = append(entries, Entry{ID: p.Name + "@" + catalog.Name, Name: p.Name, Description: p.Description, Version: p.Version})
+		entries = append(entries, Entry{ID: p.Name + "@" + catalog.Name, Name: p.Name, Description: p.Description, Version: p.Version, Source: p.Source})
 	}
 	return catalog.Name, entries, nil
 }
@@ -252,7 +308,7 @@ func nativeSource(agent string, raw json.RawMessage) bool {
 		u, e := url.Parse(src["url"])
 		return e == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && (src["source"] != "git-subdir" || src["path"] != "") && (src["path"] == "" || relativeSource("./"+strings.TrimPrefix(src["path"], "./")))
 	case "npm":
-		return npmPackage.MatchString(src["package"]) && (src["registry"] == "" || safeRegistry(src["registry"]))
+		return agent == "codex" && npmPackage.MatchString(src["package"]) && (src["registry"] == "" || safeRegistry(src["registry"]))
 	}
 	return false
 }
@@ -262,4 +318,11 @@ var npmPackage = regexp.MustCompile(`^(@[A-Za-z0-9_.-]+/)?[A-Za-z0-9_.-]+$`)
 func safeRegistry(raw string) bool {
 	u, e := url.Parse(raw)
 	return e == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == ""
+}
+
+var npmSpec = regexp.MustCompile(`^(@[A-Za-z0-9_.-]+/)?[A-Za-z0-9][A-Za-z0-9_.-]*(@[A-Za-z0-9*~^][A-Za-z0-9.+*~^_-]*)?$`)
+
+func publicCatalogURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && u.Fragment == ""
 }

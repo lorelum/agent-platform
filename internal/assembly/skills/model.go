@@ -54,8 +54,9 @@ type SkillInitialization struct {
 	Package  string        `json:"package,omitempty"`
 }
 type ContainerSkills struct {
-	Revision    int64                `json:"revision"`
-	Directories []string             `json:"directories"`
-	Initial     *SkillInitialization `json:"initial,omitempty"`
-	Operation   *SkillOperation      `json:"operation,omitempty"`
+	Revision       int64                `json:"revision"`
+	Directories    []string             `json:"directories"`
+	PublicVersions map[string]string    `json:"publicVersions,omitempty"`
+	Initial        *SkillInitialization `json:"initial,omitempty"`
+	Operation      *SkillOperation      `json:"operation,omitempty"`
 }

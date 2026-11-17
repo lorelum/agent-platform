@@ -88,7 +88,8 @@ export default function Plugins() {
     {adding ? <Dialog title="添加 Plugin" onDismiss={() => { if (!writing.current) setAdding(false); }} dismissDisabled={busy}>
       <form className="stack" onSubmit={(event) => { event.preventDefault(); void mutate(() => addPluginSource(addingAgent, url.trim())); }}>
         <label className="form-field"><span>Agent</span><SelectMenu ariaLabel="Plugin 格式" value={addingAgent} disabled={busy} options={[{ value: 'codex', label: 'Codex' }, { value: 'omp', label: 'OMP' }]} onChange={(value) => { if (value === 'codex' || value === 'omp') setAddingAgent(value); }} /></label>
-        <label className="form-field"><span>公开 GitHub 仓库</span><input required type="url" placeholder="https://github.com/owner/repository.git" value={url} disabled={busy} onChange={(event) => setURL(event.target.value)} /></label>
+        <label className="form-field"><span>{addingAgent === 'omp' ? '公开来源：GitHub / npm spec / HTTPS JSON 市场' : '公开 GitHub 市场仓库'}</span><input required type="text" placeholder={addingAgent === 'omp' ? 'npm:package@1.0.0 或 https://example.com/marketplace.json' : 'https://github.com/owner/repository.git'} value={url} disabled={busy} onChange={(event) => setURL(event.target.value)} /></label>
+        {addingAgent === 'omp' ? <p className="muted">同一 npm 包重新登记 spec 会更新当前私人定义，但不会自动更新环境或既有公共版本。市场里的 npm 条目不受 OMP 支持；npm 使用独立安装。</p> : <p className="muted">npm 插件经原生市场条目安装；不支持 Codex 裸 npm 入口。</p>}
         <ErrorBanner error={error} />
         <div className="dialog-actions"><button type="button" className="btn" disabled={busy} onClick={() => setAdding(false)}>取消</button><button className="btn btn-primary" disabled={busy || !url.trim()}>{busy ? '保存中…' : '添加'}</button></div>
       </form>
@@ -102,12 +103,13 @@ export default function Plugins() {
           <Field label="来源">{detail.source.name}</Field>
           <Field label="更新时间">{new Date(detail.source.updatedAt).toLocaleString()}</Field>
           {detail.plugin.id !== detail.plugin.name ? <div className="span-2"><Field label="Plugin ID"><span className="mono">{detail.plugin.id}</span></Field></div> : null}
-          <div className="span-2"><Field label="Git URL"><span className="mono">{detail.source.url}</span></Field></div>
-          <div className="span-2"><Field label="Commit"><span className="mono">{detail.source.commit}</span></Field></div>
+          <div className="span-2"><Field label="目录传输"><span className="mono">{detail.source.kind ?? 'git'} · {detail.source.url}</span></Field></div>
+          {detail.plugin.source ? <div className="span-2"><Field label="插件本体来源"><pre className="skill-file-text">{JSON.stringify(detail.plugin.source, null, 2)}</pre></Field></div> : null}
+          {detail.source.commit ? <div className="span-2"><Field label="发现时 Commit"><span className="mono">{detail.source.commit}</span></Field></div> : null}
         </div>
         <ErrorBanner error={error} />
         <div className="dialog-actions">
-          <button className="btn btn-ghost" disabled={busy} onClick={() => void mutate(() => addPluginSource(detail.source.agent, detail.source.url))}><Icon name="refresh" size={14} />刷新库快照</button>
+          <button className="btn btn-ghost" disabled={busy} onClick={() => void mutate(() => addPluginSource(detail.source.agent, detail.source.kind === 'npm' && typeof detail.plugin.source?.version === 'string' && detail.plugin.source.version ? `${detail.source.url}@${detail.plugin.source.version}` : detail.source.url))}><Icon name="refresh" size={14} />刷新库快照</button>
           <button className="btn" disabled={busy} onClick={() => setDetail(null)}>关闭</button>
           <button className="btn btn-primary" disabled={busy} onClick={() => { setApplying(detail); setDetail(null); }}><Icon name="plus" size={14} />应用</button>
         </div>

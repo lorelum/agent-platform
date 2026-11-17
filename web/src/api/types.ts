@@ -4,6 +4,101 @@
  */
 
 export interface paths {
+    "/v1/public-resources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Authenticated instance library. Releases remain readable after withdrawal; no private owner guard is relaxed. */
+        get: operations["listPublicResources"];
+        put?: never;
+        post: operations["publishPublicResource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/public-resources/{versionID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionID: string;
+            };
+            cookie?: never;
+        };
+        get: operations["getPublicResourceVersion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/public-resources/{versionID}/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionID: string;
+                action: "updates" | "copy" | "withdraw" | "initial-preview";
+            };
+            cookie?: never;
+        };
+        /** @description updates only. Read-only exact candidate releases; never changes a worker. */
+        get: operations["checkPublicResourceUpdates"];
+        put?: never;
+        /** @description copy creates an independently owned private resource; provenance never gates later private edits/application/deletion. withdraw is author or explicit admin maintenance and never cancels accepted work. initial-preview supports Skill/instructions. */
+        post: operations["maintainPublicResource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/public-resources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        get: operations["getAcceptedPublicResources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/public-resources/{versionID}/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                versionID: string;
+                action: "preview" | "apply";
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Exact release selection, no hidden private copy. Apply checks availability inside the existing acceptance transaction before effects. Withdrawal after acceptance does not cancel it. Public definition, accepted choice and actual native version/effect are independent. */
+        post: operations["applyPublicResource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/model-bindings": {
         parameters: {
             query?: never;
@@ -1751,11 +1846,97 @@ export interface components {
             reason?: string;
             native?: components["schemas"]["LarkState"];
         };
+        PublicVersion: {
+            id: string;
+            resourceId: string;
+            /** @enum {string} */
+            kind: "mcp" | "plugin" | "skill" | "instruction";
+            name: string;
+            authorId: string;
+            author: string;
+            version: number;
+            sourceId: string;
+            sourceRevision: number;
+            publishedAt: string;
+            withdrawn: boolean;
+            mcp?: components["schemas"]["MCPSource"];
+            plugin?: components["schemas"]["PluginSource"];
+            skill?: components["schemas"]["Skill"];
+            files?: components["schemas"]["SkillFile"][];
+            instruction?: components["schemas"]["Instruction"];
+        };
+        PublicVersionList: {
+            items: components["schemas"]["PublicVersion"][];
+        };
+        PublicPublish: {
+            /** @enum {string} */
+            kind: "mcp" | "plugin" | "skill" | "instruction";
+            sourceId: string;
+            revision: number;
+            /** @description Exact entry name for Plugin sources. */
+            plugin?: string;
+        };
+        /** @description Consumer-owned complete values for published required keys. Empty or mask values are rejected, never interpreted as retain-author-value. Stored only in existing Secret paths. */
+        MCPBinding: {
+            env?: {
+                [key: string]: string;
+            };
+            headers?: {
+                [key: string]: string;
+            };
+        };
+        PublicApplyRequest: {
+            /** @enum {string} */
+            agent?: "codex" | "omp";
+            reload?: boolean;
+            confirmation?: string;
+            binding?: components["schemas"]["MCPBinding"];
+        };
+        PublicApplyPreview: {
+            confirmation: string;
+            replace?: string[];
+            snapshot?: {
+                [key: string]: unknown;
+            };
+            sources?: components["schemas"]["MCPSource"][];
+            source?: components["schemas"]["PluginSource"];
+            path?: string;
+            warning?: string;
+            effect?: string;
+        };
+        PublicUse: {
+            versionId: string;
+            kind: string;
+            target: string;
+            result?: components["schemas"]["PublicApplyResult"];
+        };
+        /** @description Existing native acceptance/result fields; does not equate accepted release choice with confirmed native adoption. */
+        PublicApplyResult: {
+            status: string;
+            reason?: string;
+            file?: string;
+            reloadStatus?: string;
+            native?: string | {
+                [key: string]: unknown;
+            };
+            persistence?: string;
+            delivery?: {
+                [key: string]: string;
+            };
+            items?: {
+                directory: string;
+                status: string;
+            }[];
+        };
         PluginEntry: {
             id: string;
             name: string;
             description?: string;
             version?: string;
+            /** @description Native plugin body source */
+            source?: {
+                [key: string]: unknown;
+            };
         };
         PluginSource: {
             id: string;
@@ -1763,7 +1944,10 @@ export interface components {
             agent: "codex" | "omp";
             /** Format: uri */
             url: string;
+            /** @enum {string} */
+            kind?: "git" | "http" | "npm";
             name: string;
+            /** @description Discovery commit for Git catalogs; empty for npm or HTTP. Not an installed binary pin. */
             commit: string;
             /** Format: int64 */
             revision: number;
@@ -1899,6 +2083,7 @@ export interface components {
         MCPSelection: {
             sourceId: string;
             agents: ("codex" | "omp")[];
+            binding?: components["schemas"]["MCPBinding"];
         };
         MCPApplyRequest: {
             agents: ("codex" | "omp")[];
@@ -1907,6 +2092,10 @@ export interface components {
             reload: boolean;
             /** @description Required for acceptance; obtained from preview. */
             confirmation?: string;
+            /** @description Explicit consumer values for public IDs only; never echoed in preview or operation results. */
+            bindings?: {
+                [key: string]: components["schemas"]["MCPBinding"];
+            };
         };
         MCPPreview: {
             agents: ("codex" | "omp")[];
@@ -2117,11 +2306,13 @@ export interface components {
         };
         SkillSource: {
             /** @enum {string} */
-            kind: "upload" | "github";
+            kind: "upload" | "github" | "public";
             /** @description 不含凭据的公共GitHub URL */
             repository?: string;
             commit?: string;
             path?: string;
+            /** @description Copy provenance only; withdrawal cannot control the private copy. */
+            publicationId?: string;
         };
         Skill: {
             id: string;
@@ -2364,6 +2555,8 @@ export interface components {
             catalogProfileId?: string;
             /** @description 可选首次skills模板；受理固定完整内容，资源就绪后只派发一次 */
             skillTemplateId?: string;
+            /** @description Exact single public Skill version for first assembly, mutually exclusive with private skillTemplateId; does not publish or create a Skill template. */
+            publicSkillId?: string;
             /** @description 对应模板preview的确认摘要；变更须刷新，不自动重放未知初始化 */
             skillConfirmation?: string;
             /** @description 可选首次配置，每个已选agent最多一份；受理固定内容与初始化身份，供给重试不重放未知写入 */
@@ -2971,6 +3164,217 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listPublicResources: {
+        parameters: {
+            query?: {
+                kind?: "mcp" | "plugin" | "skill" | "instruction";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Released version metadata, including withdrawn versions for provenance. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicVersionList"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    publishPublicResource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublicPublish"];
+            };
+        };
+        responses: {
+            /** @description Independent immutable release, with a public number unrelated to the private revision. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicVersion"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    getPublicResourceVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Exact published content. MCP env/header values are empty required consumer slots; no author Secret reference or digest. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicVersion"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    checkPublicResourceUpdates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionID: string;
+                action: "updates" | "copy" | "withdraw" | "initial-preview";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Newer available versions in this lineage. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicVersionList"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    maintainPublicResource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionID: string;
+                action: "updates" | "copy" | "withdraw" | "initial-preview";
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /** @description Private copy name. */
+                    name?: string;
+                    binding?: components["schemas"]["MCPBinding"];
+                    /** @description Withdraw entire lineage rather than just this version. */
+                    all?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Initial content preview with exact confirmation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicApplyPreview"];
+                };
+            };
+            /** @description Independent private copy. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        id: string;
+                        kind: string;
+                    };
+                };
+            };
+            /** @description Withdrawn. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    getAcceptedPublicResources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted release choices and current operation observations; not proof of native adoption. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["PublicUse"][];
+                    };
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    applyPublicResource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                versionID: string;
+                action: "preview" | "apply";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublicApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Preview or synchronous native Plugin outcome. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicApplyPreview"] | components["schemas"]["NativePluginResult"];
+                };
+            };
+            /** @description Accepted Skill/instruction/MCP operation; unknown is not authorization to replay. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InjectionOperation"] | components["schemas"]["MCPOperation"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
     getProvidedBindings: {
         parameters: {
             query?: {
@@ -3329,10 +3733,7 @@ export interface operations {
                 "application/json": {
                     /** @enum {string} */
                     agent: "codex" | "omp";
-                    /**
-                     * Format: uri
-                     * @description Public GitHub repository HTTPS URL.
-                     */
+                    /** @description Public GitHub HTTPS repository; OMP also accepts npm:package@spec or a public HTTPS .json marketplace URL. No credentials or author authorization. */
                     url: string;
                 };
             };

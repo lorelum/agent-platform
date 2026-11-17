@@ -22,6 +22,16 @@ func scanSkill(row rowScanner) (skills.Skill, error) {
 const skillSelect = `SELECT id,name,directory,revision,digest,source_json,content FROM skills`
 
 func (s *Store) GetSkill(ctx context.Context, id string) (skills.Skill, error) {
+	if isPublic(id) {
+		p, err := publicVersion(ctx, s.db, id, "skill", true)
+		if err != nil {
+			return skills.Skill{}, err
+		}
+		v := *p.Skill
+		v.ID, v.Revision = p.ID, p.Version
+		v.Content, err = json.Marshal(p.Files)
+		return v, err
+	}
 	if err := checkOwner(ctx, s.db, "skills", id); err != nil {
 		return skills.Skill{}, err
 	}
@@ -138,6 +148,10 @@ func (s *Store) ListSkillTemplates(ctx context.Context) ([]skills.SkillTemplate,
 	return out, rows.Err()
 }
 func (s *Store) ResolveSkillTemplate(ctx context.Context, id string) (skills.SkillTemplate, []skills.Skill, error) {
+	if isPublic(id) {
+		v, err := s.GetSkill(ctx, id)
+		return skills.SkillTemplate{ID: id, Name: v.Name, Revision: v.Revision, Members: []string{id}}, []skills.Skill{v}, err
+	}
 	if err := checkOwner(ctx, s.db, "skill_templates", id); err != nil {
 		return skills.SkillTemplate{}, nil, err
 	}
@@ -221,6 +235,20 @@ func (s *Store) DeleteSkillTemplate(ctx context.Context, id string) error {
 }
 
 func validateSkillSnapshot(ctx context.Context, tx queryer, snapshot skills.SkillSnapshot) error {
+	if isPublic(snapshot.TemplateID) {
+		p, err := publicVersion(ctx, tx, snapshot.TemplateID, "skill", true)
+		if err != nil {
+			return err
+		}
+		if snapshot.TemplateRevision != p.Version || len(snapshot.Members) != 1 {
+			return apperr.ErrConfirmationExpired
+		}
+		m := snapshot.Members[0]
+		if m.ID != p.ID || m.Revision != p.Version || m.Digest != p.Skill.Digest || m.Directory != p.Skill.Directory {
+			return apperr.ErrConfirmationExpired
+		}
+		return nil
+	}
 	template, err := scanSkillTemplate(tx.QueryRowContext(ctx, `SELECT id,name,revision,members_json FROM skill_templates WHERE id=?`, snapshot.TemplateID))
 	if err != nil {
 		return fmt.Errorf("template changed; confirm again: %w", apperr.ErrConflict)
@@ -257,11 +285,6 @@ func (s *Store) GetContainerSkills(ctx context.Context, id string) (skills.Conta
 	return getContainerSkills(ctx, s.db, id)
 }
 func saveContainerSkills(ctx context.Context, q queryer, id string, state skills.ContainerSkills) error {
-	if state.Initial != nil {
-		if err := requireReference(ctx, q, id, "skill_templates", state.Initial.Snapshot.TemplateID); err != nil {
-			return err
-		}
-	}
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return err
@@ -327,8 +350,17 @@ func pinInitialSkills(ctx context.Context, tx *sql.Tx, id string, initial *skill
 	if initial == nil {
 		return nil
 	}
+	if err := requireReference(ctx, tx, id, "skill_templates", initial.Snapshot.TemplateID); err != nil {
+		return err
+	}
 	if err := validateSkillSnapshot(ctx, tx, initial.Snapshot); err != nil {
 		return err
 	}
-	return saveContainerSkills(ctx, tx, id, skills.ContainerSkills{Revision: 1, Directories: []string{}, Initial: initial})
+	public := map[string]string{}
+	for _, member := range initial.Snapshot.Members {
+		if isPublic(member.ID) {
+			public[member.Directory] = member.ID
+		}
+	}
+	return saveContainerSkills(ctx, tx, id, skills.ContainerSkills{Revision: 1, Directories: []string{}, Initial: initial, PublicVersions: public})
 }

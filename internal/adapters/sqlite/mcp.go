@@ -35,6 +35,15 @@ func (s *Store) ListMCPSources(ctx context.Context) ([]mcp.Source, error) {
 	return out, rows.Err()
 }
 func (s *Store) GetMCPSource(ctx context.Context, id string) (mcp.Source, error) {
+	if isPublic(id) {
+		p, err := publicVersion(ctx, s.db, id, "mcp", true)
+		if err != nil {
+			return mcp.Source{}, err
+		}
+		v := *p.MCP
+		v.ID, v.Revision = p.ID, p.Version
+		return v, nil
+	}
 	if err := checkOwner(ctx, s.db, "mcp_sources", id); err != nil {
 		return mcp.Source{}, err
 	}
@@ -59,6 +68,19 @@ func (s *Store) SaveMCPSource(ctx context.Context, v mcp.Source) (mcp.Source, er
 	b, err := json.Marshal(v)
 	if err != nil {
 		return v, fmt.Errorf("encode MCP source: %w", err)
+	}
+	if expected == 0 && v.CopyOf != "" {
+		err := s.withImmediateTx(ctx, func(q queryer) error {
+			if err := requirePublic(ctx, q, v.CopyOf, "mcp"); err != nil {
+				return err
+			}
+			if _, err := q.ExecContext(ctx, `INSERT INTO mcp_sources(id,revision,secret_digest,document,owner_user_id) VALUES(?,?,?,?,?)`, v.ID, v.Revision, v.SecretDigest, string(b), accounts.OwnerID(ctx)); err != nil {
+				return err
+			}
+			_, err := q.ExecContext(ctx, `INSERT INTO public_resource_copies(kind,private_id,version_id,owner_id) VALUES('mcp',?,?,?)`, v.ID, v.CopyOf, accounts.OwnerID(ctx))
+			return err
+		})
+		return v, err
 	}
 	var result sql.Result
 	if expected == 0 {

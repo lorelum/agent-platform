@@ -31,6 +31,7 @@ import { InstructionsPanel } from '../assembly/InstructionsPanel';
 import { getWorkerLark } from '../assembly/lark-api';
 import { MCPPanel } from '../assembly/MCPPanel';
 import { PluginPanel } from '../assembly/PluginPanel';
+import { PublicResourcesPanel } from '../assembly/PublicLibrary';
 import { RuntimeUpdatePanel } from './RuntimeUpdatePanel';
 import { ConnectionInfo } from './ConnectionInfo';
 import { OwnerBadge, useOwnerNames } from './OwnerBadge';
@@ -249,7 +250,7 @@ export default function ContainerDetail({ id }: { id: string }) {
             </>
           ) : null}
           {tab === 'agents' ? <AgentsTab detail={detail} /> : null}
-          {tab === 'plugins' ? <><MCPPanel key={detail.id} id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} /><PluginPanel id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} /></> : null}
+          {tab === 'plugins' ? <><PublicResourcesPanel id={detail.id} running={detail.status === 'running'} /><MCPPanel key={detail.id} id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} /><PluginPanel id={detail.id} running={detail.status === 'running'} agents={detail.agents ?? []} /></> : null}
           {tab === 'diagnostics' ? <DiagnosticsTab id={id} detail={detail} /> : null}
         </div>
       )}

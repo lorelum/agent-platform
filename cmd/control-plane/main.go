@@ -250,6 +250,7 @@ func main() {
 	srv.SetLarkService(larkService)
 	srv.SetMCPService(mcpService)
 	srv.SetPluginService(pluginService)
+	srv.SetPublicLibrary(store)
 	var envService *environment.Service
 	if cfg.AdmissionNamespace != "" {
 		envService = environment.New(store, registry.RegistryClient{}, k8sClient, cfg.AdmissionNamespace, cfg.EnvironmentRegistries)

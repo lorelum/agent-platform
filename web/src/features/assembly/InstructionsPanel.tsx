@@ -93,6 +93,7 @@ export function InstructionsPanel({ id, running, agents, lockedInstruction, onBu
 
 export function InitialInstructions({ agents, value, onChange }: { agents: string[]; value: Schemas['CreateContainerRequest']['instructions']; onChange: (value: NonNullable<Schemas['CreateContainerRequest']['instructions']>) => void }) {
  const profiles = useQuery({ queryKey: ['instructions'], queryFn: listInstructions });
+ const client = useQueryClient();
  const [selected, setSelected] = useState('');
  const [error, setError] = useState<unknown>(null);
  const [preview, setPreview] = useState<Schemas['InstructionPreview'] | null>(null);
@@ -103,6 +104,9 @@ export function InitialInstructions({ agents, value, onChange }: { agents: strin
   </div>
   <ErrorBanner error={error ?? profiles.error} />
   {value?.map((selection) => <div key={selection.configId} className="row"><span>{profiles.data?.items.find((p) => p.id === selection.configId)?.name ?? selection.configId} · 已确认首次覆盖</span><button type="button" className="btn btn-small" onClick={() => onChange(value.filter((v) => v.configId !== selection.configId))}>取消选择</button></div>)}
-  {preview ? <Dialog title="确认首次用户指令" onDismiss={() => setPreview(null)}><div className="stack"><p>{preview.snapshot?.name} · {preview.agent} · <code>{preview.path}</code></p><pre>{preview.snapshot?.content === '' ? '（空文件，不删除）' : preview.snapshot?.content}</pre><p>仅首次完整覆盖，不主动 Reload；受理固定内容，资源重试与恢复不重铺最新配置。原生采用须另行核实。</p><button type="button" className="btn btn-primary" disabled={!agents.includes(preview.agent)} onClick={() => { const other = (value ?? []).filter((v) => profiles.data?.items.find((p) => p.id === v.configId)?.agent !== preview.agent); onChange([...other, { configId: preview.configId ?? '', confirmation: preview.confirmation }]); setPreview(null); }}>确认首次覆盖</button></div></Dialog> : null}
+  {preview ? <Dialog title="确认首次用户指令" onDismiss={() => setPreview(null)}><div className="stack"><p>{preview.snapshot?.name} · {preview.agent} · <code>{preview.path}</code></p><pre>{preview.snapshot?.content === '' ? '（空文件，不删除）' : preview.snapshot?.content}</pre><p>仅首次完整覆盖，不主动 Reload；受理固定内容，资源重试与恢复不重铺最新配置。原生采用须另行核实。</p><button type="button" className="btn btn-primary" disabled={!agents.includes(preview.agent)} onClick={() => {
+   const other = (value ?? []).filter((v) => (profiles.data?.items.find((p) => p.id === v.configId)?.agent ?? client.getQueryData<Schemas['PublicVersion']>(['public-version', v.configId])?.instruction?.agent) !== preview.agent);
+   onChange([...other, { configId: preview.configId ?? '', confirmation: preview.confirmation }]); setPreview(null);
+  }}>确认首次覆盖</button></div></Dialog> : null}
  </div>;
 }

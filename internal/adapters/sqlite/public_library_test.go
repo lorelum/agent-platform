@@ -1,0 +1,290 @@
+package sqlite
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/lorelum/agent-platform/internal/accounts"
+	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/assembly/instructions"
+	"github.com/lorelum/agent-platform/internal/assembly/mcp"
+	"github.com/lorelum/agent-platform/internal/assembly/plugins"
+	"github.com/lorelum/agent-platform/internal/assembly/skills"
+	"github.com/lorelum/agent-platform/internal/controlplane"
+)
+
+func publicOwners(t *testing.T, s *Store) (context.Context, context.Context) {
+	t.Helper()
+	service, err := accounts.New(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := service.Initialize(context.Background(), "author", rand.Text())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := service.Create(context.Background(), a.ID, "consumer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return accounts.WithAccess(context.Background(), accounts.Access{ActorID: a.ID, OwnerID: a.ID}), accounts.WithAccess(context.Background(), accounts.Access{ActorID: b.User.ID, OwnerID: b.User.ID})
+}
+
+func TestPublicReleasePinsCompleteContentAndIndependentCopies(t *testing.T) {
+	s := openTestStore(t)
+	a, b := publicOwners(t, s)
+	files := []skills.File{{Path: "SKILL.md", Mode: 0644, Data: []byte("# Complete bundle")}, {Path: "scripts/helper.sh", Mode: 0755, Data: []byte("printf fixture")}}
+	raw, err := json.Marshal(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorSkill := skills.Skill{ID: "author-skill", Name: "Shared", Directory: "shared", Source: json.RawMessage(`{"kind":"upload"}`), Digest: skills.Hash(raw), Content: raw}
+	if _, err := s.SaveSkills(a, []skills.Skill{authorSkill}); err != nil {
+		t.Fatal(err)
+	}
+	authorInstruction := instructions.Instruction{ID: "author-instruction", Name: "Shared", Agent: "codex", Content: "original"}
+	for range 5 {
+		authorInstruction, err = s.SaveInstruction(a, authorInstruction)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	library := plugins.New(nil, nil)
+	library.ConfigureLibrary(s, nil)
+	first, err := library.AddSource(a, "omp", "npm:@ap402/fixture@1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	releases := map[string]controlplane.PublicVersion{}
+	for _, input := range []controlplane.PublishResource{{Kind: "skill", SourceID: authorSkill.ID, Revision: 1}, {Kind: "instruction", SourceID: authorInstruction.ID, Revision: 5}, {Kind: "plugin", SourceID: first.ID, Revision: first.Revision, Plugin: "@ap402/fixture"}} {
+		v, err := s.PublishResource(a, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Version != 1 || v.SourceRevision != input.Revision {
+			t.Fatalf("private and public revisions conflated: %+v", v)
+		}
+		releases[input.Kind] = v
+	}
+	if _, err := s.GetSkill(b, authorSkill.ID); !errors.Is(err, accounts.ErrForbidden) {
+		t.Fatalf("public access relaxed private ownership: %v", err)
+	}
+	if _, err := s.PublishResource(b, controlplane.PublishResource{Kind: "instruction", SourceID: authorInstruction.ID, Revision: 5}); !errors.Is(err, accounts.ErrForbidden) {
+		t.Fatalf("consumer published author source: %v", err)
+	}
+	authorInstruction.Content = "new private text"
+	authorInstruction, err = s.SaveInstruction(a, authorInstruction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2, err := s.PublishResource(a, controlplane.PublishResource{Kind: "instruction", SourceID: authorInstruction.ID, Revision: authorInstruction.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v2.Version != 2 || v2.ResourceID != releases["instruction"].ResourceID {
+		t.Fatal("release lineage changed")
+	}
+	second, err := library.AddSource(a, "omp", "npm:@ap402/fixture@2.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID != first.ID || second.Revision != first.Revision+1 {
+		t.Fatal("npm exact-spec edit lost private source identity")
+	}
+	oldPlugin, err := s.GetPluginSource(b, releases["plugin"].ID)
+	if err != nil || !strings.Contains(string(oldPlugin.Plugins[0].Source), "1.0.0") {
+		t.Fatalf("public npm target followed private edit: %+v %v", oldPlugin, err)
+	}
+	for kind, v := range releases {
+		t.Run(kind, func(t *testing.T) {
+			copyID, err := s.CopyPublicVersion(b, v.ID, "My copy")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.WithdrawPublicVersion(b, v.ID, false); !errors.Is(err, accounts.ErrForbidden) {
+				t.Fatalf("consumer withdrew author version: %v", err)
+			}
+			if err := s.WithdrawPublicVersion(a, v.ID, false); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.CopyPublicVersion(b, v.ID, "Rejected"); !errors.Is(err, apperr.ErrConflict) {
+				t.Fatalf("withdrawn source copied: %v", err)
+			}
+			switch kind {
+			case "skill":
+				copy, err := s.GetSkill(b, copyID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []skills.File
+				if err = json.Unmarshal(copy.Content, &got); err != nil || !reflect.DeepEqual(got, files) {
+					t.Fatalf("helper bytes or executable mode lost: %+v %v", got, err)
+				}
+				copy.Name = "Edited copy"
+				if _, err = s.SaveSkills(b, []skills.Skill{copy}); err != nil {
+					t.Fatal("withdrawal controlled private skill edit", err)
+				}
+				if _, err = s.SaveSkillTemplate(b, skills.SkillTemplate{ID: "own-template", Name: "Own", Members: []string{copyID}}, 0); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = skills.New(s).Resolve(b, "own-template"); err != nil {
+					t.Fatal("withdrawal controlled private skill use", err)
+				}
+				if err = s.DeleteSkillTemplate(b, "own-template"); err != nil {
+					t.Fatal(err)
+				}
+				if err = s.DeleteSkill(b, copyID); err != nil {
+					t.Fatal(err)
+				}
+			case "instruction":
+				copy, err := s.GetInstruction(b, copyID)
+				if err != nil || copy.Content != "original" {
+					t.Fatalf("copy followed private revision: %+v %v", copy, err)
+				}
+				copy.Content = "consumer edit"
+				if _, err = s.SaveInstruction(b, copy); err != nil {
+					t.Fatal("withdrawal controlled private instruction edit", err)
+				}
+				if err = s.DeleteInstruction(b, copyID); err != nil {
+					t.Fatal(err)
+				}
+			case "plugin":
+				copy, err := s.GetPluginSource(b, copyID)
+				if err != nil || !strings.Contains(string(copy.Plugins[0].Source), "1.0.0") {
+					t.Fatalf("private plugin copy changed: %+v %v", copy, err)
+				}
+				updated, err := library.AddSource(b, "omp", "npm:@ap402/fixture@1.1.0")
+				if err != nil || updated.ID != copyID {
+					t.Fatalf("withdrawal controlled private plugin edit: %+v %v", updated, err)
+				}
+				if err = library.RemoveEntry(b, copyID, "@ap402/fixture", updated.Revision); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+	pinned, err := s.GetPublicVersion(b, releases["instruction"].ID)
+	if err != nil || pinned.Instruction.Content != "original" {
+		t.Fatalf("withdrawal erased immutable content: %+v %v", pinned, err)
+	}
+}
+
+func TestPublicMCPKeysOnlyAndRetainedAcceptance(t *testing.T) {
+	s := openTestStore(t)
+	a, b := publicOwners(t, s)
+	authorDigest := rand.Text()
+	source, err := s.SaveMCPSource(a, mcp.Source{ID: "mcp-" + strings.Repeat("a", 24), Name: "Authenticated", Enabled: true, Transport: "http", URL: "https://example.invalid/mcp", Headers: map[string]string{"Authorization": mcp.Mask}, SecretDigest: authorDigest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.PublishResource(a, controlplane.PublishResource{Kind: "mcp", SourceID: source.ID, Revision: source.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.MCP.Headers["Authorization"] != "" || v.MCP.SecretDigest != "" || strings.Contains(string(published), authorDigest) || strings.Contains(string(published), mcp.Mask) {
+		t.Fatal("published author credential metadata or a usable mask")
+	}
+	template, err := s.GetMCPSource(b, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, binding := range []mcp.Binding{{}, {Headers: map[string]string{"Authorization": mcp.Mask}}} {
+		if _, err := mcp.BindPublic(template, binding); !errors.Is(err, apperr.ErrInvalid) {
+			t.Fatalf("missing personal binding accepted: %v", err)
+		}
+	}
+	bound, err := mcp.BindPublic(template, mcp.Binding{Headers: map[string]string{"Authorization": rand.Text()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec(`INSERT INTO containers(id,name,framework,status,owner_user_id,k8s_refs_json) VALUES('consumer-worker','consumer-worker','codex','running',?,?)`, accounts.OwnerID(b), `{"combination":{"mcpVersion":"1"}}`); err != nil {
+		t.Fatal(err)
+	}
+	accepted := mcp.State{Snapshot: mcp.Snapshot{Agents: map[string][]mcp.Source{"codex": {bound}}}, Operation: mcp.Operation{ID: "before-withdrawal", Status: "accepted"}}
+	// Persist only a masked snapshot, just as the existing MCP service does.
+	accepted.Snapshot.Agents["codex"][0].Headers["Authorization"] = mcp.Mask
+	if err = s.AcceptMCP(b, "consumer-worker", accepted, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.WithdrawPublicVersion(a, v.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	current, err := s.GetMCPState(b, "consumer-worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.Operation.ID = "unrelated-retained-apply"
+	if err = s.AcceptMCP(b, "consumer-worker", current, 0); err != nil {
+		t.Fatal("withdrawal blocked unchanged accepted definition", err)
+	}
+	current, err = s.GetMCPState(b, "consumer-worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.Snapshot.Agents["omp"] = current.Snapshot.Agents["codex"]
+	if err = s.AcceptMCP(b, "consumer-worker", current, 0); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("withdrawn definition newly adopted for another agent: %v", err)
+	}
+	current, err = s.GetMCPState(b, "consumer-worker")
+	if err != nil || len(current.Snapshot.Agents["omp"]) != 0 {
+		t.Fatal("rejected adoption changed worker")
+	}
+	uses, err := s.AcceptedPublicResources(b, "consumer-worker")
+	if err != nil || len(uses) != 1 || uses[0].VersionID != v.ID {
+		t.Fatalf("accepted public provenance missing: %+v %v", uses, err)
+	}
+}
+
+func TestPublicWithdrawalRevalidatesAtSkillAcceptance(t *testing.T) {
+	s := openTestStore(t)
+	a, b := publicOwners(t, s)
+	data, err := json.Marshal([]skills.File{{Path: "SKILL.md", Mode: 0644, Data: []byte("# Accepted")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SaveSkills(a, []skills.Skill{{ID: "source", Name: "Source", Directory: "source", Source: json.RawMessage(`{"kind":"upload"}`), Content: data, Digest: skills.Hash(data)}}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.PublishResource(a, controlplane.PublishResource{Kind: "skill", SourceID: "source", Revision: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := skills.New(s).Resolve(b, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec(`INSERT INTO containers(id,name,framework,status,owner_user_id) VALUES('before','before','codex','running',?),('after','after','codex','running',?)`, accounts.OwnerID(b), accounts.OwnerID(b)); err != nil {
+		t.Fatal(err)
+	}
+	state := skills.ContainerSkills{PublicVersions: map[string]string{"source": v.ID}, Operation: &skills.SkillOperation{ID: "accepted", Status: "accepted"}}
+	if err = s.AcceptContainerSkills(b, "before", 0, 0, snapshot, state); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.WithdrawPublicVersion(a, v.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.AcceptContainerSkills(b, "after", 0, 0, snapshot, state); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("preview survived withdrawal acceptance guard: %v", err)
+	}
+	rejected, err := s.GetContainerSkills(b, "after")
+	if err != nil || rejected.Revision != 0 {
+		t.Fatal("withdrawal-first changed worker")
+	}
+	retained, err := s.GetContainerSkills(b, "before")
+	if err != nil {
+		t.Fatal(err)
+	}
+	retained.Operation.Status = "completed"
+	if err = s.SetContainerSkills(b, "before", retained, retained.Revision); err != nil {
+		t.Fatal("acceptance-first operation could not finish", err)
+	}
+}

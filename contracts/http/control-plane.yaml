@@ -22,6 +22,136 @@ security:
   - bearerAuth: []
   - cookieAuth: []
 paths:
+  /v1/public-resources:
+    get:
+      operationId: listPublicResources
+      description: Authenticated instance library. Releases remain readable after withdrawal; no private owner guard is relaxed.
+      parameters:
+        - { in: query, name: kind, schema: { type: string, enum: [mcp, plugin, skill, instruction] } }
+      responses:
+        '200':
+          description: Released version metadata, including withdrawn versions for provenance.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicVersionList' }
+        default: { $ref: '#/components/responses/Internal' }
+    post:
+      operationId: publishPublicResource
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PublicPublish' }
+      responses:
+        '201':
+          description: Independent immutable release, with a public number unrelated to the private revision.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicVersion' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/public-resources/{versionID}:
+    parameters:
+      - { in: path, name: versionID, required: true, schema: { type: string } }
+    get:
+      operationId: getPublicResourceVersion
+      responses:
+        '200':
+          description: Exact published content. MCP env/header values are empty required consumer slots; no author Secret reference or digest.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicVersion' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/public-resources/{versionID}/{action}:
+    parameters:
+      - { in: path, name: versionID, required: true, schema: { type: string } }
+      - { in: path, name: action, required: true, schema: { type: string, enum: [updates, copy, withdraw, initial-preview] } }
+    get:
+      operationId: checkPublicResourceUpdates
+      description: updates only. Read-only exact candidate releases; never changes a worker.
+      responses:
+        '200':
+          description: Newer available versions in this lineage.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicVersionList' }
+        default: { $ref: '#/components/responses/Internal' }
+    post:
+      operationId: maintainPublicResource
+      description: copy creates an independently owned private resource; provenance never gates later private edits/application/deletion. withdraw is author or explicit admin maintenance and never cancels accepted work. initial-preview supports Skill/instructions.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, description: Private copy name. }
+                binding: { $ref: '#/components/schemas/MCPBinding' }
+                all: { type: boolean, description: Withdraw entire lineage rather than just this version. }
+      responses:
+        '200':
+          description: Initial content preview with exact confirmation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicApplyPreview' }
+        '201':
+          description: Independent private copy.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, kind]
+                properties:
+                  id: { type: string }
+                  kind: { type: string }
+        '204': { description: Withdrawn. }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/containers/{containerID}/public-resources:
+    parameters:
+      - { in: path, name: containerID, required: true, schema: { type: string } }
+    get:
+      operationId: getAcceptedPublicResources
+      responses:
+        '200':
+          description: Accepted release choices and current operation observations; not proof of native adoption.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/PublicUse' } }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/containers/{containerID}/public-resources/{versionID}/{action}:
+    parameters:
+      - { in: path, name: containerID, required: true, schema: { type: string } }
+      - { in: path, name: versionID, required: true, schema: { type: string } }
+      - { in: path, name: action, required: true, schema: { type: string, enum: [preview, apply] } }
+    post:
+      operationId: applyPublicResource
+      description: Exact release selection, no hidden private copy. Apply checks availability inside the existing acceptance transaction before effects. Withdrawal after acceptance does not cancel it. Public definition, accepted choice and actual native version/effect are independent.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PublicApplyRequest' }
+      responses:
+        '200':
+          description: Preview or synchronous native Plugin outcome.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/PublicApplyPreview' }
+                  - { $ref: '#/components/schemas/NativePluginResult' }
+        '202':
+          description: Accepted Skill/instruction/MCP operation; unknown is not authorization to replay.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/InjectionOperation' }
+                  - { $ref: '#/components/schemas/MCPOperation' }
+        default: { $ref: '#/components/responses/Internal' }
   /v1/model-bindings:
     get:
       operationId: getProvidedBindings
@@ -232,7 +362,7 @@ paths:
               required: [agent, url]
               properties:
                 agent: { type: string, enum: [codex, omp] }
-                url: { type: string, format: uri, description: Public GitHub repository HTTPS URL. }
+                url: { type: string, description: 'Public GitHub HTTPS repository; OMP also accepts npm:package@spec or a public HTTPS .json marketplace URL. No credentials or author authorization.' }
       responses:
         '201':
           description: Discovered and saved native marketplace metadata. No worker operation.
@@ -3373,6 +3503,95 @@ components:
         refreshTokenIssued: { type: boolean }
         reason: { type: string }
         native: { $ref: '#/components/schemas/LarkState' }
+    PublicVersion:
+      type: object
+      required: [id, resourceId, kind, name, authorId, author, version, sourceId, sourceRevision, publishedAt, withdrawn]
+      properties:
+        id: { type: string }
+        resourceId: { type: string }
+        kind: { type: string, enum: [mcp, plugin, skill, instruction] }
+        name: { type: string }
+        authorId: { type: string }
+        author: { type: string }
+        version: { type: integer }
+        sourceId: { type: string }
+        sourceRevision: { type: integer }
+        publishedAt: { type: string }
+        withdrawn: { type: boolean }
+        mcp: { $ref: '#/components/schemas/MCPSource' }
+        plugin: { $ref: '#/components/schemas/PluginSource' }
+        skill: { $ref: '#/components/schemas/Skill' }
+        files: { type: array, items: { $ref: '#/components/schemas/SkillFile' } }
+        instruction: { $ref: '#/components/schemas/Instruction' }
+    PublicVersionList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/PublicVersion' } }
+    PublicPublish:
+      type: object
+      additionalProperties: false
+      required: [kind, sourceId, revision]
+      properties:
+        kind: { type: string, enum: [mcp, plugin, skill, instruction] }
+        sourceId: { type: string }
+        revision: { type: integer, minimum: 1 }
+        plugin: { type: string, description: Exact entry name for Plugin sources. }
+    MCPBinding:
+      type: object
+      additionalProperties: false
+      description: Consumer-owned complete values for published required keys. Empty or mask values are rejected, never interpreted as retain-author-value. Stored only in existing Secret paths.
+      properties:
+        env: { type: object, additionalProperties: { type: string } }
+        headers: { type: object, additionalProperties: { type: string } }
+    PublicApplyRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        agent: { type: string, enum: [codex, omp] }
+        reload: { type: boolean }
+        confirmation: { type: string }
+        binding: { $ref: '#/components/schemas/MCPBinding' }
+    PublicApplyPreview:
+      type: object
+      required: [confirmation]
+      properties:
+        confirmation: { type: string }
+        replace: { type: array, items: { type: string } }
+        snapshot: { type: object, additionalProperties: true }
+        sources: { type: array, items: { $ref: '#/components/schemas/MCPSource' } }
+        source: { $ref: '#/components/schemas/PluginSource' }
+        path: { type: string }
+        warning: { type: string }
+        effect: { type: string }
+    PublicUse:
+      type: object
+      required: [versionId, kind, target]
+      properties:
+        versionId: { type: string }
+        kind: { type: string }
+        target: { type: string }
+        result: { $ref: '#/components/schemas/PublicApplyResult' }
+    PublicApplyResult:
+      type: object
+      required: [status]
+      description: Existing native acceptance/result fields; does not equate accepted release choice with confirmed native adoption.
+      properties:
+        status: { type: string }
+        reason: { type: string }
+        file: { type: string }
+        reloadStatus: { type: string }
+        native: { oneOf: [ { type: string }, { type: object, additionalProperties: true } ] }
+        persistence: { type: string }
+        delivery: { type: object, additionalProperties: { type: string } }
+        items:
+          type: array
+          items:
+            type: object
+            required: [directory, status]
+            properties:
+              directory: { type: string }
+              status: { type: string }
     PluginEntry:
       type: object
       additionalProperties: false
@@ -3382,6 +3601,7 @@ components:
         name: { type: string }
         description: { type: string }
         version: { type: string }
+        source: { type: object, additionalProperties: true, description: Native plugin body source, distinct from marketplace catalog transport. }
     PluginSource:
       type: object
       additionalProperties: false
@@ -3390,8 +3610,9 @@ components:
         id: { type: string }
         agent: { type: string, enum: [codex, omp] }
         url: { type: string, format: uri }
+        kind: { type: string, enum: [git, http, npm] }
         name: { type: string }
-        commit: { type: string, pattern: '^[0-9a-f]{40}$' }
+        commit: { type: string, description: Discovery commit for Git catalogs; empty for npm or HTTP. Not an installed binary pin. }
         revision: { type: integer, format: int64, minimum: 1 }
         updatedAt: { type: string, format: date-time }
         plugins: { type: array, items: { $ref: '#/components/schemas/PluginEntry' } }
@@ -3511,7 +3732,7 @@ components:
       required: [name, enabled, transport]
       description: One shared connection. id/revision omitted on create; current revision required on update. All env/header values persist only in Secret; readback is ********. On update that mask preserves an existing key; remove a key to delete it. Source changes never implicitly apply.
       properties:
-        id: { type: string, pattern: '^mcp-[0-9a-f]{24}$' }
+        id: { type: string, pattern: '^(mcp|public)-[0-9a-f]{24}$' }
         name: { type: string, minLength: 1, maxLength: 256 }
         revision: { type: integer, minimum: 0 }
         enabled: { type: boolean }
@@ -3529,6 +3750,7 @@ components:
       properties:
         sourceId: { type: string }
         agents: { type: array, minItems: 1, maxItems: 2, uniqueItems: true, items: { type: string, enum: [codex, omp] } }
+        binding: { $ref: '#/components/schemas/MCPBinding' }
     MCPApplyRequest:
       type: object
       additionalProperties: false
@@ -3538,6 +3760,7 @@ components:
         sourceIds: { type: array, maxItems: 64, uniqueItems: true, items: { type: string } }
         reload: { type: boolean, description: Interrupt only eligible selected providers' unarchived top-level sessions; no history/model mutation or automatic replay. }
         confirmation: { type: string, description: Required for acceptance; obtained from preview. }
+        bindings: { type: object, additionalProperties: { $ref: '#/components/schemas/MCPBinding' }, description: Explicit consumer values for public IDs only; never echoed in preview or operation results. }
     MCPPreview:
       type: object
       additionalProperties: false
@@ -3750,10 +3973,11 @@ components:
       type: object
       required: [kind]
       properties:
-        kind: { type: string, enum: [upload, github] }
+        kind: { type: string, enum: [upload, github, public] }
         repository: { type: string, description: 不含凭据的公共GitHub URL }
         commit: { type: string, pattern: '^[0-9a-f]{40}$' }
         path: { type: string }
+        publicationId: { type: string, description: Copy provenance only; withdrawal cannot control the private copy. }
     Skill:
       type: object
       required: [id, name, directory, revision, digest, source]
@@ -4238,6 +4462,9 @@ components:
         skillTemplateId:
           type: string
           description: 可选首次skills模板；受理固定完整内容，资源就绪后只派发一次
+        publicSkillId:
+          type: string
+          description: Exact single public Skill version for first assembly, mutually exclusive with private skillTemplateId; does not publish or create a Skill template.
         skillConfirmation:
           type: string
           description: 对应模板preview的确认摘要；变更须刷新，不自动重放未知初始化

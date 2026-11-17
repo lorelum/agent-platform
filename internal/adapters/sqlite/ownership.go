@@ -54,6 +54,19 @@ func requireReference(ctx context.Context, q queryer, worker, table, resource st
 	if resource == "" {
 		return nil
 	}
+	if isPublic(resource) {
+		kind := publicKind(table)
+		if table == "skill_templates" {
+			kind = "skill"
+		}
+		if kind == "" {
+			return apperr.ErrInvalid
+		}
+		if err := checkOwner(ctx, q, "containers", worker); err != nil {
+			return err
+		}
+		return requirePublic(ctx, q, resource, kind)
+	}
 	var matching bool
 	err := q.QueryRowContext(ctx, "SELECT COALESCE(c.owner_user_id,'')=COALESCE(r.owner_user_id,'') FROM containers c JOIN "+table+" r ON r.id=? WHERE c.id=?", resource, worker).Scan(&matching)
 	if err != nil || !matching {

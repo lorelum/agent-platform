@@ -68,6 +68,7 @@ type Server struct {
 	lark            *connections.LarkService
 	mcp             *mcp.Service
 	plugins         *plugins.Service
+	publicLibrary   controlplane.PublicLibrary
 	logger          *slog.Logger
 	mux             *http.ServeMux
 	// runtimeSnap 是 workerops.Manager 提供的 TCP IPC 通道快照；无 worker 管理器时为 nil。
@@ -116,6 +117,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/readyz", methodHandler("GET", s.handleReadyz))
 
 	s.accountRoutes()
+	s.publicResourceRoutes()
 	s.mux.Handle("/v1/model-bindings", s.requireUser(methodHandler("GET", s.handleProvidedModels)))
 	s.mux.Handle("/v1/provided-models", s.requireUser(methodHandler("GET", s.handleProvidedModels)))
 	s.mux.Handle("/v1/containers/{containerID}/connection", s.requireBusiness(methodHandler("GET", s.handleConnection)))
@@ -352,6 +354,7 @@ type createContainerRequest struct {
 	Config            json.RawMessage                     `json:"config,omitempty"`
 	CatalogProfileID  string                              `json:"catalogProfileId,omitempty"`
 	SkillTemplateID   string                              `json:"skillTemplateId,omitempty"`
+	PublicSkillID     string                              `json:"publicSkillId,omitempty"`
 	SkillConfirmation string                              `json:"skillConfirmation,omitempty"`
 	GitHubConfigID    string                              `json:"githubConfigId,omitempty"`
 	LarkConfigID      string                              `json:"larkConfigId,omitempty"`
@@ -382,6 +385,7 @@ func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 	container, _, err := s.creator.Submit(r.Context(), controlplane.CreateRequest{
 		Name: req.Name, Framework: req.Framework, Agents: req.Agents, OMPConfigID: req.OMPConfigID,
 		SkillTemplateID: req.SkillTemplateID, SkillConfirmation: req.SkillConfirmation,
+		PublicSkillID:  req.PublicSkillID,
 		GitHubConfigID: req.GitHubConfigID,
 		LarkConfigID:   req.LarkConfigID,
 		Instructions:   req.Instructions,

@@ -33,6 +33,15 @@ func (s *Store) ListPluginSources(ctx context.Context, agent string) ([]plugins.
 	return out, rows.Err()
 }
 func (s *Store) GetPluginSource(ctx context.Context, id string) (plugins.LibrarySource, error) {
+	if isPublic(id) {
+		p, err := publicVersion(ctx, s.db, id, "plugin", true)
+		if err != nil {
+			return plugins.LibrarySource{}, err
+		}
+		v := *p.Plugin
+		v.ID, v.Revision = p.ID, p.Version
+		return v, nil
+	}
 	if err := checkOwner(ctx, s.db, "plugin_sources", id); err != nil {
 		return plugins.LibrarySource{}, err
 	}

@@ -24,7 +24,7 @@ import (
 const Mask = "********"
 const MaxBytes = 256 << 10
 
-var identifier = regexp.MustCompile(`^mcp-[0-9a-f]{24}$`)
+var identifier = regexp.MustCompile(`^(mcp|public)-[0-9a-f]{24}$`)
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var headerName = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
@@ -33,6 +33,7 @@ type Source struct {
 	Name         string            `json:"name"`
 	Revision     int64             `json:"revision"`
 	SecretDigest string            `json:"-"`
+	CopyOf       string            `json:"-"`
 	Enabled      bool              `json:"enabled"`
 	Transport    string            `json:"transport"`
 	Command      string            `json:"command,omitempty"`
@@ -45,16 +46,22 @@ type Source struct {
 type Selection struct {
 	SourceID string   `json:"sourceId"`
 	Agents   []string `json:"agents"`
+	Binding  Binding  `json:"binding,omitempty"`
+}
+type Binding struct {
+	Env     map[string]string `json:"env,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
 }
 type Snapshot struct {
 	Agents map[string][]Source `json:"agents"`
 	Owned  map[string][]string `json:"owned"`
 }
 type Request struct {
-	Agents       []string `json:"agents"`
-	SourceIDs    []string `json:"sourceIds"`
-	Reload       bool     `json:"reload"`
-	Confirmation string   `json:"confirmation,omitempty"`
+	Agents       []string           `json:"agents"`
+	SourceIDs    []string           `json:"sourceIds"`
+	Reload       bool               `json:"reload"`
+	Confirmation string             `json:"confirmation,omitempty"`
+	Bindings     map[string]Binding `json:"bindings,omitempty"`
 }
 type Operation struct {
 	ID           string            `json:"id"`
@@ -313,6 +320,9 @@ func (s *Service) exact(ctx context.Context, id string) (Source, error) {
 	if err != nil {
 		return Source{}, err
 	}
+	if strings.HasPrefix(id, "public-") {
+		return Source{}, apperr.ErrInvalid
+	}
 	b, err := s.secrets.ReadMCPSecret(ctx, id, false, v.SecretDigest)
 	if err != nil {
 		return Source{}, err
@@ -323,9 +333,74 @@ func (s *Service) exact(ctx context.Context, id string) (Source, error) {
 	}
 	return exact, validate(exact)
 }
+
+// BindPublic only accepts the consumer's complete values; masks are never defaults.
+func BindPublic(v Source, binding Binding) (Source, error) {
+	bind := func(keys, values map[string]string) (map[string]string, error) {
+		if len(keys) != len(values) {
+			return nil, apperr.ErrInvalid
+		}
+		out := make(map[string]string, len(keys))
+		for key := range keys {
+			value, ok := values[key]
+			if !ok || strings.TrimSpace(value) == "" || value == Mask {
+				return nil, fmt.Errorf("personal MCP binding required: %w", apperr.ErrInvalid)
+			}
+			out[key] = value
+		}
+		return out, nil
+	}
+	var err error
+	v.Env, err = bind(v.Env, binding.Env)
+	if err != nil {
+		return Source{}, err
+	}
+	v.Headers, err = bind(v.Headers, binding.Headers)
+	if err != nil {
+		return Source{}, err
+	}
+	return v, validate(v)
+}
+func (s *Service) selected(ctx context.Context, worker, id string, binding Binding) (Source, error) {
+	if !strings.HasPrefix(id, "public-") {
+		return s.exact(ctx, id)
+	}
+	if worker != "" {
+		state, err := s.store.GetMCPState(ctx, worker)
+		if err != nil {
+			return Source{}, err
+		}
+		if state.Revision > 0 {
+			data, err := s.secrets.ReadMCPSecret(ctx, worker, true, state.Digest)
+			if err != nil {
+				return Source{}, err
+			}
+			var accepted Snapshot
+			if Digest(data) != state.Digest || json.Unmarshal(data, &accepted) != nil {
+				return Source{}, apperr.ErrConflict
+			}
+			for _, sources := range accepted.Agents {
+				for _, source := range sources {
+					if source.ID == id {
+						if len(binding.Env) == 0 && len(binding.Headers) == 0 {
+							return source, validate(source)
+						}
+						return BindPublic(source, binding)
+					}
+				}
+			}
+		}
+	}
+	v, err := s.store.GetMCPSource(ctx, id)
+	if err != nil {
+		return Source{}, err
+	}
+	return BindPublic(v, binding)
+}
 func (s *Service) Preview(ctx context.Context, id string, req Request) (Preview, error) {
 	p := Preview{Request: req, Sources: []Source{}}
 	p.Confirmation = ""
+	p.Bindings = nil
 	if s.runtime == nil || s.secrets == nil {
 		return p, apperr.ErrConflict
 	}
@@ -352,7 +427,14 @@ func (s *Service) Preview(ctx context.Context, id string, req Request) (Preview,
 			return p, apperr.ErrInvalid
 		}
 		seen[sourceID] = true
-		v, err := s.store.GetMCPSource(ctx, sourceID)
+		var v Source
+		var err error
+		if strings.HasPrefix(sourceID, "public-") {
+			v, err = s.selected(ctx, id, sourceID, req.Bindings[sourceID])
+			v = masked(v)
+		} else {
+			v, err = s.store.GetMCPSource(ctx, sourceID)
+		}
 		if err != nil {
 			return p, err
 		}
@@ -377,9 +459,10 @@ func (s *Service) Preview(ctx context.Context, id string, req Request) (Preview,
 	}
 	p.Revision, p.RuntimeRevision = state.Revision, facts.Revision
 	b, err := json.Marshal(struct {
-		ID      string
-		Preview Preview
-	}{id, p})
+		ID       string
+		Preview  Preview
+		Bindings map[string]Binding
+	}{id, p, req.Bindings})
 	if err != nil {
 		return p, fmt.Errorf("encode MCP preview: %w", err)
 	}
@@ -418,7 +501,7 @@ func (s *Service) PrepareInitial(ctx context.Context, id string, selections []Se
 			return nil, apperr.ErrInvalid
 		}
 		seen[selection.SourceID] = true
-		v, err := s.exact(ctx, selection.SourceID)
+		v, err := s.selected(ctx, "", selection.SourceID, selection.Binding)
 		if err != nil {
 			return nil, err
 		}
@@ -508,7 +591,7 @@ func (s *Service) Apply(ctx context.Context, id string, req Request) (Operation,
 	}
 	entries := make([]Source, 0, len(req.SourceIDs))
 	for _, sourceID := range req.SourceIDs {
-		v, err := s.exact(ctx, sourceID)
+		v, err := s.selected(ctx, id, sourceID, req.Bindings[sourceID])
 		if err != nil {
 			return Operation{}, err
 		}
