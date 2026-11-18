@@ -2104,10 +2104,6 @@ export interface components {
                 [key: string]: string;
             };
         };
-        MCPSelection: {
-            sourceId: string;
-            agents: ("codex" | "omp")[];
-        };
         MCPApplyRequest: {
             agents: ("codex" | "omp")[];
             sourceIds: string[];
@@ -2585,8 +2581,6 @@ export interface components {
                 configId: string;
                 confirmation: string;
             }[];
-            /** @description Optional private initial MCP selections; public versions are selected after creation. Fixed during atomic creation, no Reload. Restart/replacement/wake uses accepted inputs, never current sources. */
-            mcp?: components["schemas"]["MCPSelection"][];
         };
         ContainerOperationResponse: {
             containerId: string;

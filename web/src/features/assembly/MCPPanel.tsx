@@ -22,32 +22,6 @@ const CHANGE_STYLES: Record<ChangeAction, { icon: IconName; className: string }>
   移除: { icon: 'x', className: 'badge-error' },
 };
 
-export function InitialMCP({ agents, value, onChange }: { agents: Agent[]; value: Schemas['MCPSelection'][]; onChange: (value: Schemas['MCPSelection'][]) => void }) {
-  const sources = useQuery({ queryKey: ['mcp-sources'], queryFn: listMCPSources });
-  return (
-    <div className="form-field">
-      <span>首次 MCP</span>
-      <ErrorBanner error={sources.error} />
-      <div className="selection-list">
-        {sources.data?.items.filter((source) => source.enabled).map((source) => (
-          <div className="selection-option" key={source.id}>
-            <div className="selection-copy"><span className="resource-name">{source.name}</span><span className="resource-meta">{source.transport === 'stdio' ? 'stdio' : 'Streamable HTTP'}</span></div>
-            <div className="row">{agents.map((agent) => {
-              const selected = value.some((selection) => selection.sourceId === source.id && selection.agents.includes(agent));
-              return <button key={agent} type="button" className={selected ? 'btn btn-primary btn-small' : 'btn btn-small'} aria-label={`${source.name} · ${AGENT_LABELS[agent]}`} aria-pressed={selected} disabled={!source.id} onClick={() => {
-                if (!source.id) return;
-                const previous = value.find((selection) => selection.sourceId === source.id)?.agents ?? [];
-                const next = selected ? previous.filter((item) => item !== agent) : [...previous, agent];
-                onChange([...value.filter((selection) => selection.sourceId !== source.id), ...(next.length ? [{ sourceId: source.id, agents: next }] : [])]);
-              }}>{AGENT_LABELS[agent]}</button>;
-            })}</div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 export function MCPPanel({ id, running, agents }: { id: string; running: boolean; agents: string[] }) {
   const sources = useQuery({ queryKey: ['mcp-sources'], queryFn: listMCPSources });
   const state = useQuery({

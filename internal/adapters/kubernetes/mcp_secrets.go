@@ -13,15 +13,6 @@ import (
 
 // MCPSecrets shares only client/ownership plumbing with the OMP adapter.
 // Source and accepted snapshots have distinct ownership and never share mutable data.
-func (s *MCPSecrets) CreateMCPSecret(ctx context.Context, id string, content []byte) error {
-	name, labels := mcpSecretIdentity(id, true)
-	_, err := s.client.clientset.CoreV1().Secrets(s.client.namespace).Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}, Type: corev1.SecretTypeOpaque, Data: mcpSecretData(content, nil)}, metav1.CreateOptions{})
-	if err != nil {
-		return fmt.Errorf("prepare initial MCP Secret: %w", err)
-	}
-	return nil
-}
-
 type MCPSecrets struct{ client *Client }
 
 func NewMCPSecrets(client *Client) *MCPSecrets { return &MCPSecrets{client: client} }

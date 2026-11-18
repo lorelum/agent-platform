@@ -4,7 +4,6 @@ import (
 	"context"
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/assembly/instructions"
-	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/environment"
 )
@@ -15,7 +14,6 @@ type CreateEnvironmentInput struct {
 	OMPConfig            *agentconfig.AppliedOMPInput
 	InitialSkills        *skills.SkillInitialization
 	InitialInstructions  []instructions.ContainerInstruction
-	InitialMCP           *mcp.State
 	GitHubConfigID       string
 	LarkConfigID         string
 	CatalogUpstreamAlias string

@@ -326,3 +326,13 @@
 .resource-publication { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-top: 8px; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .resource-publication > span:first-child { overflow-wrap: anywhere; }
 .resource-publication > time { white-space: nowrap; }
+
+.resource-release-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; white-space: nowrap; }
+.resource-preview { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); overflow-wrap: anywhere; }
+.resource-reload, .resource-result-detail { display: flex; align-items: center; gap: 8px; }
+.resource-result-detail { justify-content: space-between; }
+
+@media (max-width: 640px) {
+  .resource-toolbar { flex-wrap: nowrap; }
+  .resource-toolbar .search-field { flex: 1 1 auto; min-width: 0; }
+}

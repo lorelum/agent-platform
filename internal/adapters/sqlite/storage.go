@@ -195,9 +195,6 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, input *controlpla
 	if err := pinAppliedOMP(ctx, tx, c.ID, input.OMPConfig); err != nil {
 		return environment.Container{}, false, err
 	}
-	if err := pinInitialMCP(ctx, tx, c.ID, input.InitialMCP); err != nil {
-		return environment.Container{}, false, err
-	}
 	if err := pinInitialSkills(ctx, tx, c.ID, input.InitialSkills); err != nil {
 		return environment.Container{}, false, err
 	}

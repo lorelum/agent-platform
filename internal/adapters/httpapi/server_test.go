@@ -847,6 +847,14 @@ func TestCreateContainerRouteAndIdempotency(t *testing.T) {
 	reg := &httpFakeRegistrar{}
 	s, store := newCreatorTestServer(t, op, reg)
 	body := `{"name":"worker","framework":"codex","agents":["codex"],"config":{},"githubConfigId":"github-000000000001","larkConfigId":"lark-000000000001","catalogProfileId":"prof-creation"}`
+	retired := httptest.NewRequest(http.MethodPost, "/v1/containers", strings.NewReader(strings.TrimSuffix(body, "}")+`,"mcp":[{"sourceId":"old","agents":["codex"]}]}`))
+	retired.Header.Set("Authorization", "Bearer test-token")
+	retired.Header.Set("Content-Type", "application/json")
+	retiredRec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(retiredRec, retired)
+	if retiredRec.Code != http.StatusBadRequest {
+		t.Fatalf("retired initial MCP field accepted: %d %s", retiredRec.Code, retiredRec.Body.String())
+	}
 	req := httptest.NewRequest(http.MethodPost, "/v1/containers", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer test-token")
 	req.Header.Set("Content-Type", "application/json")
@@ -913,7 +921,6 @@ func TestCreateContainerRouteAndIdempotency(t *testing.T) {
 		{`"publicSkillId":"public-retired"`, http.StatusBadRequest},
 		{`"skillTemplateId":"public-retired"`, http.StatusUnprocessableEntity},
 		{`"instructions":[{"configId":"public-retired","confirmation":"confirmed"}]`, http.StatusUnprocessableEntity},
-		{`"mcp":[{"sourceId":"public-retired","agents":["codex"]}]`, http.StatusUnprocessableEntity},
 	} {
 		rejected := doBodyReq(t, s.Handler(), http.MethodPost, "/v1/containers", "test-token", strings.TrimSuffix(body, "}")+","+input.field+"}")
 		if rejected.Code != input.status {

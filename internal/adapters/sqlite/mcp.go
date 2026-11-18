@@ -141,26 +141,6 @@ func (s *Store) GetMCPState(ctx context.Context, id string) (mcp.State, error) {
 	}
 	return v, nil
 }
-func pinInitialMCP(ctx context.Context, tx *sql.Tx, id string, state *mcp.State) error {
-	if state == nil {
-		return nil
-	}
-	for _, sources := range state.Snapshot.Agents {
-		for _, source := range sources {
-			if err := requireReference(ctx, tx, id, "mcp_sources", source.ID); err != nil {
-				return err
-			}
-		}
-	}
-	b, err := json.Marshal(state)
-	if err != nil {
-		return fmt.Errorf("encode initial MCP: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO container_mcp(container_id,revision,document) VALUES(?,?,?)`, id, state.Revision, string(b)); err != nil {
-		return fmt.Errorf("accept initial MCP: %w", err)
-	}
-	return nil
-}
 func (s *Store) AcceptMCP(ctx context.Context, id string, state mcp.State, runtimeRevision int64, selectedPublic ...string) error {
 	err := s.withImmediateTx(ctx, func(tx queryer) error {
 		var revision int64

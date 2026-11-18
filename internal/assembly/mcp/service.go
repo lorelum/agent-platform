@@ -43,10 +43,6 @@ type Source struct {
 	URL          string            `json:"url,omitempty"`
 	Headers      map[string]string `json:"headers,omitempty"`
 }
-type Selection struct {
-	SourceID string   `json:"sourceId"`
-	Agents   []string `json:"agents"`
-}
 type Binding struct {
 	Env     map[string]string `json:"env,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
@@ -105,7 +101,6 @@ type Store interface {
 	RecoverMCPOperations(context.Context) error
 }
 type Secrets interface {
-	CreateMCPSecret(context.Context, string, []byte) error
 	ReadMCPSecret(context.Context, string, bool, string) ([]byte, error)
 	WriteMCPSecret(context.Context, string, bool, []byte, []byte) error
 	DeleteMCPSecret(context.Context, string, bool) error
@@ -488,58 +483,6 @@ func publicSnapshot(v Snapshot) Snapshot {
 		out.Owned[agent] = slices.Clone(names)
 	}
 	return out
-}
-func (s *Service) PrepareInitial(ctx context.Context, id string, selections []Selection, agents []string) (*State, error) {
-	if len(selections) == 0 {
-		return nil, nil
-	}
-	if s.secrets == nil || len(selections) > 64 {
-		return nil, apperr.ErrConflict
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	snapshot := emptySnapshot()
-	seen := map[string]bool{}
-	for _, selection := range selections {
-		if seen[selection.SourceID] || len(selection.Agents) == 0 || len(selection.Agents) > 2 {
-			return nil, apperr.ErrInvalid
-		}
-		seen[selection.SourceID] = true
-		v, err := s.exact(ctx, selection.SourceID)
-		if err != nil {
-			return nil, err
-		}
-		for i, agent := range selection.Agents {
-			if !validAgent(agent) || !slices.Contains(agents, agent) || slices.Contains(selection.Agents[:i], agent) {
-				return nil, apperr.ErrInvalid
-			}
-			snapshot.Agents[agent] = append(snapshot.Agents[agent], v)
-			snapshot.Owned[agent] = append(snapshot.Owned[agent], v.ID)
-		}
-	}
-	b, err := json.Marshal(snapshot)
-	if err != nil {
-		return nil, fmt.Errorf("encode initial MCP: %w", err)
-	}
-	if len(b) > MaxBytes {
-		return nil, apperr.ErrInvalid
-	}
-	if err := s.secrets.CreateMCPSecret(ctx, id, b); err != nil {
-		return nil, err
-	}
-	opID, err := newID()
-	if err != nil {
-		return nil, errors.Join(err, s.secrets.DeleteMCPSecret(ctx, id, true))
-	}
-	targets := make([]string, 0, len(snapshot.Agents))
-	for agent := range snapshot.Agents {
-		targets = append(targets, agent)
-	}
-	slices.Sort(targets)
-	return &State{Revision: 1, Digest: Digest(b), Snapshot: publicSnapshot(snapshot), Operation: Operation{ID: opID, Status: "accepted", Agents: targets, Delivery: map[string]string{}, Connection: "unknown", Registration: "unknown", Adoption: "unknown"}}, nil
-}
-func (s *Service) CleanupInitial(ctx context.Context, id string) error {
-	return s.restore(ctx, id, true, nil)
 }
 func (s *Service) AcceptedDigest(ctx context.Context, id string) (string, error) {
 	state, err := s.store.GetMCPState(ctx, id)

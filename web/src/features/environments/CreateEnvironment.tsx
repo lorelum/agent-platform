@@ -15,7 +15,6 @@ import { ErrorBanner, Icon, SelectMenu, YamlEditor, useUnsavedChanges } from '..
 import { parseYaml } from '../../shared/yaml';
 import './environments.css';
 import { InitialInstructions } from '../assembly/InstructionsPanel';
-import { InitialMCP } from '../assembly/MCPPanel';
 
 /** 与后端常驻环境默认资源一致；只作为可编辑模板。 */
 const RESOURCES_TEMPLATE = `requests:
@@ -44,7 +43,6 @@ export default function CreateEnvironment() {
   const [skillTemplateId, setSkillTemplateId] = useState('');
   const [skillConfirmed, setSkillConfirmed] = useState('');
   const [instructions, setInstructions] = useState<NonNullable<Schemas['CreateContainerRequest']['instructions']>>([]);
-  const [mcp, setMCP] = useState<Schemas['MCPSelection'][]>([]);
   const skillTemplates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates });
   const skillPreview = useQuery({
     queryKey: ['initial-skills-preview', skillTemplateId],
@@ -94,7 +92,6 @@ export default function CreateEnvironment() {
     setTouched(true);
     setFormError(null);
     setInstructions([]);
-    setMCP([]);
     setAgents((current) =>
       checked ? [...new Set([...current, agent])] : current.filter((value) => value !== agent),
     );
@@ -123,7 +120,6 @@ export default function CreateEnvironment() {
       return setFormError('请选择已保存凭据的 Lark 配置，并使用支持 Lark 的运行组合。');
     if (!candidateQuery.data || agents.some((agent) => !candidateQuery.data.agents[agent]))
       return setFormError('当前运行组合未包含所选 Agent。');
-    if (mcp.length && candidateQuery.data?.mcpVersion !== '1') return setFormError('请选择已验证 MCP 的运行组合。');
     if (skillTemplateId && (!skillPreview.data || skillConfirmed !== skillPreview.data.confirmation))
       return setFormError('请确认所选 skill 模板。');
 
@@ -154,7 +150,6 @@ export default function CreateEnvironment() {
     if (hasCodex && profileId !== '') request.catalogProfileId = profileId;
     if (config !== undefined) request.config = config;
     if (instructions.length) request.instructions = instructions;
-    if (mcp.length) request.mcp = mcp;
     if (skillTemplateId && skillPreview.data) {
       request.skillTemplateId = skillTemplateId;
       request.skillConfirmation = skillPreview.data.confirmation;
@@ -249,6 +244,7 @@ export default function CreateEnvironment() {
             </div>
             <SelectMenu
               ariaLabel="选择 OMP 配置"
+              popupClassName="env-create-picker"
               value={ompConfigId}
               onChange={(value) => {
                 setOmpConfigId(value);
@@ -257,12 +253,10 @@ export default function CreateEnvironment() {
               }}
               disabled={busy || !ompConfigs.length}
               placeholder={ompQuery.isPending ? '读取中…' : ompQuery.isError ? '读取失败' : ompConfigs.length ? '选择配置' : '暂无配置'}
-              searchable
-              searchPlaceholder="搜索名称或 ID"
               options={ompConfigs.map((config) => ({
                 value: config.id,
                 label: config.name,
-                note: `${config.id} · v${config.version}`,
+                note: `v${config.version}`,
               }))}
             />
             <ErrorBanner error={ompQuery.error} />
@@ -277,6 +271,7 @@ export default function CreateEnvironment() {
             </div>
             <SelectMenu
               ariaLabel="Codex 模型目录"
+              popupClassName="env-create-picker"
               value={profileId}
               onChange={(value) => {
                 setProfileId(value);
@@ -284,12 +279,9 @@ export default function CreateEnvironment() {
               }}
               disabled={busy || profilesQuery.isPending || profilesQuery.isError || upstreamsQuery.isPending || upstreamsQuery.isError || !activeAlias}
               placeholder="选择模型目录"
-              searchable
-              searchPlaceholder="搜索名称或 ID"
               options={profiles.map((profile) => ({
                 value: profile.id,
                 label: profile.name,
-                note: profile.id,
               }))}
             />
             <ErrorBanner error={profilesQuery.error ?? upstreamsQuery.error} />
@@ -310,33 +302,34 @@ export default function CreateEnvironment() {
           <ErrorBanner error={githubConfigs.error} />
           {candidateQuery.isSuccess && candidateQuery.data.ghVersion !== '2.97.0' ? <p className="env-form-error" role="alert">当前运行组合不支持 GitHub 授权。</p> : null}
         </div>
-        <div className="form-field">
-          <div className="section-head">
-            <span>Lark 应用（可选）</span>
-            <Link className="btn btn-small" to="/external-cli">管理配置</Link>
-          </div>
-          <SelectMenu ariaLabel="Lark 应用" value={larkConfigId} onChange={(value) => { setLarkConfigId(value); setTouched(true); }}
-            disabled={busy}
-            placeholder="不注入 Lark" searchable searchPlaceholder="搜索名称或 ID"
-            options={[{ value: '', label: '不注入 Lark' }, ...larkOptions.map((config) => ({ value: config.id, label: `${config.name} · ${config.appId}`, note: config.id }))]} />
-          {larkConfigs.isError ? <p className="env-form-error" role="alert">Lark 配置列表读取失败；不选择 Lark 仍可创建环境。<button type="button" className="btn btn-small" onClick={() => void larkConfigs.refetch()}>重试</button></p> : null}
-          {larkConfigId && candidateQuery.isSuccess && candidateQuery.data.larkVersion !== '1.0.99' ? <p className="env-form-error" role="alert">当前运行组合不支持 Lark。</p> : null}
-        </div>
         <button
           type="button"
           className="btn btn-ghost btn-small"
           onClick={() => setShowMore((value) => !value)}
+          aria-expanded={showMore}
         >
           <Icon name="chevron-down" size={14} /> {showMore ? '收起资源与配置' : '资源与高级配置'}
         </button>
         {showMore ? (
           <div className="stack">
             <div className="form-field">
+              <div className="section-head">
+                <span>Lark 应用</span>
+                <Link className="btn btn-small" to="/external-cli">管理配置</Link>
+              </div>
+              <SelectMenu ariaLabel="Lark 应用" value={larkConfigId} onChange={(value) => { setLarkConfigId(value); setTouched(true); }}
+                popupClassName="env-create-picker env-create-picker-optional"
+                disabled={busy}
+                options={[{ value: '', label: '不注入' }, ...larkOptions.map((config) => ({ value: config.id, label: config.name, note: config.appId }))]} />
+              {larkConfigs.isError ? <div className="row"><ErrorBanner error={larkConfigs.error} /><button type="button" className="btn btn-small" onClick={() => void larkConfigs.refetch()}>重试</button></div> : null}
+              {larkConfigId && candidateQuery.isSuccess && candidateQuery.data.larkVersion !== '1.0.99' ? <p className="env-form-error" role="alert">当前运行组合不支持 Lark。</p> : null}
+            </div>
+            <div className="form-field">
               <span>Skill 模板</span>
               <SelectMenu ariaLabel="Skill 模板" value={skillTemplateId} onChange={(value) => { setSkillTemplateId(value); setSkillConfirmed(''); setTouched(true); }}
+                popupClassName="env-create-picker env-create-picker-optional"
                 disabled={busy || skillTemplates.isPending || skillTemplates.isError}
-                searchable searchPlaceholder="搜索名称或 ID"
-                options={[{ value: '', label: '不注入' }, ...(skillTemplates.data?.items ?? []).map((template) => ({ value: template.id, label: template.name, note: template.id }))]} />
+                options={[{ value: '', label: '不注入' }, ...(skillTemplates.data?.items ?? []).map((template) => ({ value: template.id, label: template.name }))]} />
             </div>
             <ErrorBanner error={skillTemplates.error ?? skillPreview.error} />
             {skillTemplateId && skillPreview.data ? <div>
@@ -345,7 +338,6 @@ export default function CreateEnvironment() {
               <button type="button" className="btn btn-small" onClick={() => { setSkillConfirmed(''); void skillPreview.refetch(); }}>刷新预览</button>
             </div> : null}
             <InitialInstructions agents={agents} value={instructions} onChange={(value) => { setInstructions(value); setTouched(true); }} />
-            <InitialMCP agents={agents} value={mcp} onChange={(value) => { setMCP(value); setTouched(true); }} />
             <label className="form-field">
               <span>CPU 与内存资源 <span className="required-mark" aria-hidden="true">*</span></span>
               <YamlEditor

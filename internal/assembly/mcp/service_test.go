@@ -63,16 +63,35 @@ func TestAcceptedMCPRemainsSecretAndIndependentOfSource(t *testing.T) {
 	if err := secrets.WriteMCPSecret(ctx, source.ID, false, pendingBytes, exactBytes); err != nil {
 		t.Fatal(err)
 	}
-	service = mcp.New(store, secrets, nil, nil)
-
-	initial, err := service.PrepareInitial(ctx, "ctr-mcp", []mcp.Selection{{SourceID: source.ID, Agents: []string{"codex", "omp"}}}, []string{"codex", "omp"})
+	combination := environment.ResidentCombination{MCPVersion: "1"}
+	refs, err := json.Marshal(environment.K8sRefs{Combination: &combination})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if initial.Snapshot.Agents["codex"][0].Env["VALUE"] != mcp.Mask {
+	const worker = "ctr-mcp"
+	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: worker, Name: "MCP", Framework: "codex", Status: "running", K8sRefsJSON: string(refs), ConfigJSON: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	env := &bindingEnvironment{done: make(chan struct{}, 1)}
+	service = mcp.New(store, secrets, bindingRuntime{}, env)
+	req := mcp.Request{Agents: []string{"codex", "omp"}, SourceIDs: []string{source.ID}}
+	preview, err := service.Preview(ctx, worker, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Confirmation = preview.Confirmation
+	if _, err := service.Apply(ctx, worker, req); err != nil {
+		t.Fatal(err)
+	}
+	<-env.done
+	state, err := store.GetMCPState(ctx, worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Snapshot.Agents["codex"][0].Env["VALUE"] != mcp.Mask {
 		t.Fatal("accepted DB input exposed a sensitive value")
 	}
-	accepted, err := secrets.ReadMCPSecret(ctx, "ctr-mcp", true, initial.Digest)
+	accepted, err := secrets.ReadMCPSecret(ctx, worker, true, state.Digest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,9 +101,6 @@ func TestAcceptedMCPRemainsSecretAndIndependentOfSource(t *testing.T) {
 	}
 	if snapshot.Agents["codex"][0].Env["EMPTY"] != "" || snapshot.Agents["omp"][0].Args[1] != "argument with spaces" {
 		t.Fatal("accepted input lost literal values or argument boundaries")
-	}
-	if err := secrets.CreateMCPSecret(ctx, "ctr-mcp", []byte("different")); err == nil {
-		t.Fatal("initial preparation overwrote an existing instance Secret")
 	}
 	snapshot.Agents["codex"][0].Env = map[string]string{"VALUE": "uncommitted-worker-fixture"}
 	pendingBytes, err = json.Marshal(snapshot)
@@ -107,7 +123,7 @@ func TestAcceptedMCPRemainsSecretAndIndependentOfSource(t *testing.T) {
 	if err := service.Delete(ctx, source.ID, updated.Revision); err != nil {
 		t.Fatal(err)
 	}
-	after, err := secrets.ReadMCPSecret(ctx, "ctr-mcp", true, initial.Digest)
+	after, err := secrets.ReadMCPSecret(ctx, worker, true, state.Digest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +257,7 @@ func TestPublicMCPPreservesEachTargetBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	secrets := k8stest.NewMCPSecrets(t)
-	if err := secrets.CreateMCPSecret(ctx, "bindings", raw); err != nil {
+	if err := secrets.WriteMCPSecret(ctx, "bindings", true, raw, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, entries := range snapshot.Agents {

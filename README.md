@@ -62,7 +62,7 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 
 ### MCP 统一配置与显式应用
 
-- 控制台 **MCP** 只维护一份 stdio / Streamable HTTP 来源；创建环境可选择首次装配，已有环境在「插件」页的 MCP 卡片内直接选择 Codex、OMP 或两者及完整 MCP 集合，按需开启 Reload，点击应用后一次确认变更。命令与参数数组、env、可选 cwd，或 URL 与 headers 分别录入；不提供 SSE、凭据申请、自动安装或原生第二真源。
+- 控制台 **MCP** 维护 stdio / Streamable HTTP 来源；环境创建后，在环境详情的 MCP 卡片里选择 Codex、OMP 或两者及完整 MCP 集合，按需开启 Reload，再确认应用。命令与参数数组、env、可选 cwd，或 URL 与 headers 分别录入；不提供 SSE、凭据申请、自动安装或原生第二真源。
 - 保存、修改、停用或删除来源均不下发。显式操作替换所选 Agent 的平台 MCP 集合，空选择清除该集合；只按已记录名字移除，不扫描/采纳手工配置，不改其他 MCP、Agent 或 worker。重启、Pod 替换及 release/wake 使用已接受内容。
 - env/header 值只持久化到集群 Secret，API 回读脱敏；原生敏感配置在内存卷，Codex PVC 仅保留不含平台 MCP 的基础配置。旧组合先显式整组更新到已经验证 `mcpVersion: "1"` 的基座与 Agent 资产，不能仅改声明。npx 随 Node 提供；uvx 由用户在 worker 安装，手工依赖和下载缓存没有新增恢复保证。
 - 配置交付、逐会话 Reload、MCP 连接/工具注册及实际采用分别报告。锁定 Paseo API 不提供会话 MCP readiness，后三项保留 unknown；Reload ACK 不是 OMP 异步挂载完成。真实工具发现、只读调用与缺依赖失败须按[运维步骤](docs/operations/ops-runbook.md#mcp-来源与显式应用351)独立验证。

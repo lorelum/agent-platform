@@ -358,7 +358,6 @@ type createContainerRequest struct {
 	GitHubConfigID    string                              `json:"githubConfigId,omitempty"`
 	LarkConfigID      string                              `json:"larkConfigId,omitempty"`
 	Instructions      []instructions.InstructionSelection `json:"instructions,omitempty"`
-	MCP               []mcp.Selection                     `json:"mcp,omitempty"`
 }
 
 func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
@@ -387,7 +386,6 @@ func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 		GitHubConfigID: req.GitHubConfigID,
 		LarkConfigID:   req.LarkConfigID,
 		Instructions:   req.Instructions,
-		MCP:            req.MCP,
 		ResourcesJSON:  rawOrEmpty(req.Resources), ConfigJSON: rawOrEmpty(req.Config), CatalogProfileID: req.CatalogProfileID, IdempotencyKey: key, RequestHash: hash,
 	})
 	if err != nil {
@@ -438,9 +436,6 @@ func hashCreateRequest(req createContainerRequest) (string, error) {
 	}
 	if req.CatalogProfileID != "" {
 		value["catalogProfileId"] = req.CatalogProfileID
-	}
-	if len(req.MCP) > 0 {
-		value["mcp"] = req.MCP
 	}
 	canonical, err := json.Marshal(value)
 	if err != nil {

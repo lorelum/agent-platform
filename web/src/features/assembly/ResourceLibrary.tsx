@@ -124,7 +124,10 @@ export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKin
     });
   }
   return <div className="page">
-    <div className="page-head"><h1>{publicLabels[kind]}</h1><div className="row">{canManage ? <button className="btn" onClick={() => setPublishing(true)}><Icon name="upload" size={15} />发布 / 更新资源</button> : null}{!shared ? actions : null}</div></div>
+    <div className="page-head">
+      <h1>{publicLabels[kind]}</h1>
+      {shared ? canManage && <button type="button" className="btn btn-primary" onClick={() => setPublishing(true)}><Icon name="upload" size={15} />发布 / 更新资源</button> : actions}
+    </div>
     <nav className="config-tabs" aria-label={`${publicLabels[kind]}资源视图`}>
       {kind === 'skill' ? <button className={`config-tab${templates ? ' active' : ''}`} aria-current={templates ? 'page' : undefined} onClick={() => change('templates')}>组合模板</button> : null}
       <button className={`config-tab${!shared && !templates ? ' active' : ''}`} aria-current={!shared && !templates ? 'page' : undefined} onClick={() => change('mine')}>我的{publicLabels[kind]}</button>
@@ -148,7 +151,7 @@ function SharedResources({ kind, worker, agents, onSelect, canManage = false }: 
   const action = params.get('action');
   const mode = action === 'copy' || action === 'apply' || (action === 'withdraw' && canManage) ? action : 'view';
   const needle = keyword.trim().toLowerCase();
-  const items = (versions.data?.items ?? []).filter((version) => !version.withdrawn && (!agents || !version.agent || agents.includes(version.agent)) && `${version.name} ${version.author}`.toLowerCase().includes(needle));
+  const items = (versions.data?.items ?? []).filter((version) => !version.withdrawn && (!agents || !version.agent || agents.includes(version.agent)) && version.name.toLowerCase().includes(needle));
   function show(version: PublicVersionSummary, action: PublicAction) {
     if (onSelect) onSelect(version, action);
     else setParams((current) => { const next = new URLSearchParams(current); next.set('version', version.id); if (action === 'view') next.delete('action'); else next.set('action', action); return next; });
@@ -157,10 +160,13 @@ function SharedResources({ kind, worker, agents, onSelect, canManage = false }: 
     return <SharedResourceEntry key={version.resourceId} version={version} maintain={canManage} onAction={show} />;
   }
   return <div className="resource-list">
-    <div className="toolbar"><label className="search-field"><Icon name="search" size={15} /><input aria-label={`搜索共享${publicLabels[kind]}`} placeholder="搜索名称或作者" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label><button className="btn btn-ghost btn-icon-only btn-refresh" aria-label="刷新共享资源" disabled={versions.isFetching} onClick={() => void versions.refetch()}><Icon name="refresh" size={14} /></button></div>
+    <div className="toolbar resource-toolbar">
+      <label className="search-field"><Icon name="search" size={15} /><input aria-label={`搜索共享${publicLabels[kind]}`} placeholder="搜索名称" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label>
+      <button type="button" className="btn btn-ghost btn-icon-only btn-refresh" aria-label="刷新共享资源" disabled={versions.isFetching} onClick={() => void versions.refetch()}><Icon name="refresh" size={14} /></button>
+    </div>
     <ErrorBanner error={versions.error} />
     {versions.isPending ? <Loading /> : versions.isError && !versions.data ? null : !items.length ? <EmptyState icon={resourceIcons[kind]}><strong>{needle ? '没有匹配的资源' : `暂无共享${publicLabels[kind]}`}</strong></EmptyState> : kind === 'skill' ? <div className="skill-library-grid">{items.map(entry)}</div> : <div className="table-scroll"><table className="table">
-      <thead><tr><th>名称</th>{kind === 'mcp' ? <><th>连接方式</th><th>状态</th></> : kind === 'plugin' ? <><th>Agent</th><th>来源</th><th>库快照版本</th></> : <><th>Agent</th><th>原生文件名</th></>}<th>共享版本</th><th>发布时间</th><th aria-label="操作" /></tr></thead>
+      <thead><tr><th>名称</th>{kind === 'mcp' ? <><th>连接方式</th><th>状态</th></> : kind === 'plugin' ? <><th>Agent</th><th>来源</th><th>库快照版本</th></> : <th>Agent</th>}<th>发布</th><th aria-label="操作" /></tr></thead>
       <tbody>{items.map(entry)}</tbody>
     </table></div>}
     {id ? <PublicVersionDialog key={`${id}:${mode}`} id={id} mode={mode} onClose={() => setParams((current) => { const next = new URLSearchParams(current); next.delete('version'); next.delete('action'); return next; })} /> : null}
@@ -171,9 +177,9 @@ function SharedResourceEntry({ version, maintain, onAction }: { version: PublicV
   const [params] = useSearchParams();
   const published = new Date(version.publishedAt);
   const actions = <div className="row">
-    <button className="btn btn-ghost btn-small" onClick={() => onAction(version, 'copy')}>复制</button>
-    <button className="btn btn-small" onClick={() => onAction(version, 'apply')}>选用</button>
-    {maintain ? <button className="btn btn-ghost btn-small config-danger" onClick={() => onAction(version, 'withdraw')}>下架</button> : null}
+    <button type="button" className="btn btn-ghost btn-small" onClick={() => onAction(version, 'copy')}><Icon name="copy" size={14} />复制</button>
+    <button type="button" className="btn btn-small" onClick={() => onAction(version, 'apply')}><Icon name="upload" size={14} />选用</button>
+    {maintain ? <button type="button" className="btn btn-ghost btn-small config-danger" onClick={() => onAction(version, 'withdraw')}><Icon name="download" size={14} />下架</button> : null}
   </div>;
   if (version.kind === 'skill') return <article className="skill-library-card">
     <div className="skill-card-header"><Link className="skill-name-button" to={`/skills/${encodeURIComponent(version.id)}?view=shared${params.get('scope') === 'management' ? '&scope=management' : ''}`}><SkillIcon name={version.name} /><span className="resource-name">{version.name}</span></Link><div className="skill-actions skill-card-actions">{actions}</div></div>
@@ -183,9 +189,14 @@ function SharedResourceEntry({ version, maintain, onAction }: { version: PublicV
   const name = <button type="button" className="config-name" onClick={() => onAction(version, 'view')}><span className="resource-name">{version.name}</span><span className="resource-meta">{version.author}</span></button>;
   return <tr>
     <td>{version.kind === 'plugin' ? <div className="resource-identity"><span className="resource-icon"><Icon name="package" size={18} /></span>{name}</div> : name}</td>
-    {version.kind === 'mcp' ? <><td>{version.transport ? <span className="badge">{version.transport === 'stdio' ? 'stdio' : 'Streamable HTTP'}</span> : null}</td><td className={version.enabled ? undefined : 'muted'}>{version.enabled === undefined ? null : version.enabled ? '启用' : '停用'}</td></> : version.kind === 'plugin' ? <><td>{version.agent ? <span className="badge">{version.agent === 'codex' ? 'Codex' : 'OMP'}</span> : null}</td><td><span className="resource-meta">{version.sourceLabel}</span></td><td>{version.pluginVersion ? <span className="badge">{version.pluginVersion}</span> : null}</td></> : <><td>{version.agent ? <span className="badge instruction-agent">{version.agent === 'omp' ? 'OMP' : 'Codex'}</span> : null}</td><td className="mono">AGENTS.md</td></>}
-    <td className="mono">v{version.version}</td>
-    <td className="resource-meta"><time dateTime={version.publishedAt}>{published.toLocaleString()}</time></td>
+    {version.kind === 'mcp' ? <>
+      <td>{version.transport ? <span className="badge">{version.transport === 'stdio' ? 'stdio' : 'Streamable HTTP'}</span> : null}</td>
+      <td className={version.enabled ? undefined : 'muted'}>{version.enabled === undefined ? null : version.enabled ? '启用' : '停用'}</td>
+    </> : <>
+      <td>{version.agent ? <span className="badge">{version.agent === 'omp' ? 'OMP' : 'Codex'}</span> : null}</td>
+      {version.kind === 'plugin' ? <><td className="resource-meta">{version.sourceLabel}</td><td>{version.pluginVersion ? <span className="badge">{version.pluginVersion}</span> : null}</td></> : null}
+    </>}
+    <td><div className="resource-release-cell"><span className="badge">v{version.version}</span><time className="resource-meta" dateTime={version.publishedAt} title={published.toLocaleString()}>{published.toLocaleDateString()}</time></div></td>
     <td className="table-actions">{actions}</td>
   </tr>;
 }
@@ -303,12 +314,14 @@ function PublicVersionDialog({
   worker,
   agents,
   onClose,
+  onApplied,
 }: {
   id: string;
   mode?: PublicAction;
   worker?: string;
   agents?: string[];
   onClose: () => void;
+  onApplied?: () => void;
 }) {
   const version = useQuery({ queryKey: ['public-version', id], queryFn: () => getPublicVersion(id) });
   const [params] = useSearchParams();
@@ -324,9 +337,9 @@ function PublicVersionDialog({
     if (v.mcp) return <MCPSourceDialog source={v.mcp} onClose={onClose} />;
     if (v.plugin?.plugins[0]) return <PluginDetailDialog source={v.plugin} plugin={v.plugin.plugins[0]} onClose={onClose} />;
   }
-  return <Dialog title={`${titles[mode]}${v?.name ?? '资源'}`} onDismiss={onClose} dismissDisabled={busy} wide={mode === 'apply'}>
+  return <Dialog title={`${titles[mode]}${v?.name ?? '资源'}`} onDismiss={onClose} dismissDisabled={busy}>
     <ErrorBanner error={unavailable ? '资源已更新或下架' : error ?? version.error ?? (v && mode === 'view' ? '资源详情不完整' : null)} />
-    {v && !unavailable && mode !== 'view' ? mode === 'copy' ? <CopyPublic version={v} onBusy={setBusy} /> : mode === 'apply' ? <ApplyPublic version={v} worker={worker} agents={agents} onBusy={setBusy} /> : <div className="dialog-actions">
+    {v && !unavailable && mode !== 'view' ? mode === 'copy' ? <CopyPublic version={v} onBusy={setBusy} /> : mode === 'apply' ? <ApplyPublic version={v} worker={worker} agents={agents} onBusy={setBusy} onApplied={onApplied} /> : <div className="dialog-actions">
       <button className="btn" disabled={busy} onClick={onClose}>取消</button>
       <button className="btn btn-danger" disabled={busy} onClick={async () => {
         setBusy(true);
@@ -336,7 +349,7 @@ function PublicVersionDialog({
           void client.invalidateQueries({ queryKey: ['public-resources'] });
           onClose();
         } catch (err) { setError(err); } finally { setBusy(false); }
-      }}>确认下架</button>
+      }}><Icon name="download" size={14} />确认下架</button>
     </div> : version.isPending ? <Loading /> : null}
   </Dialog>;
 }
@@ -392,7 +405,7 @@ function CopyPublic({ version, onBusy }: { version: PublicVersion; onBusy: (busy
             }
           }}
         >
-          确认复制
+          <Icon name="copy" size={14} />确认复制
         </button>
       )}
     </fieldset>
@@ -403,11 +416,13 @@ function ApplyPublic({
   worker,
   agents,
   onBusy,
+  onApplied,
 }: {
   version: PublicVersion;
   worker?: string;
   agents?: string[];
   onBusy: (busy: boolean) => void;
+  onApplied?: () => void;
 }) {
   const [params] = useSearchParams();
   const environments = useQuery({
@@ -416,7 +431,7 @@ function ApplyPublic({
     enabled: !worker,
   });
   const [selected, setSelected] = useState(worker ?? '');
-  const [agent, setAgent] = useState<'codex' | 'omp'>(version.plugin?.agent ?? version.instruction?.agent ?? (agents?.includes('codex') === false ? 'omp' : 'codex'));
+  const [preferredAgent, setPreferredAgent] = useState<'codex' | 'omp'>('codex');
   const [reload, setReload] = useState(false);
   const [binding, setBinding] = useState<Binding>({});
   const [preview, setPreview] = useState<Schemas['PublicApplyPreview'] | null>(null);
@@ -426,15 +441,17 @@ function ApplyPublic({
   const [busy, setBusy] = useState(false);
   const writing = useRef(false);
   const client = useQueryClient();
+  const fixedAgent = version.plugin?.agent ?? version.instruction?.agent;
   const targets = (environments.data ?? []).filter(
-    (item) =>
-      item.status === 'running' &&
-      ((!version.plugin && !version.instruction) ||
-        item.agents?.includes(version.plugin?.agent ?? version.instruction?.agent ?? agent)),
+    (item) => item.status === 'running' && (!fixedAgent || item.agents?.includes(fixedAgent)),
   );
+  const target = targets.find((item) => item.id === selected);
+  const availableAgents = (['codex', 'omp'] as const).filter((value) => (worker ? agents : target?.agents)?.includes(value));
+  const agent = fixedAgent ?? (availableAgents.includes(preferredAgent) ? preferredAgent : availableAgents[0]);
+  const canPreview = !!(worker || target) && (version.kind !== 'mcp' || !!agent) && bindingComplete(version, binding);
   const request: Schemas['PublicApplyRequest'] = { agent, reload, binding };
   async function act(apply: boolean) {
-    if (writing.current) return;
+    if (writing.current || !canPreview || (apply && !preview?.confirmation)) return;
     writing.current = true;
     setBusy(true);
     onBusy(true);
@@ -443,6 +460,8 @@ function ApplyPublic({
       if (!apply) setPreview(await previewPublicVersion(selected, version.id, request));
       else {
         setResult(await applyPublicVersion(selected, version.id, { ...request, confirmation: preview?.confirmation }));
+        setBinding({});
+        onApplied?.();
         if (version.plugin) {
           try {
             setNative(await listNativePlugins(selected, version.plugin.agent));
@@ -454,7 +473,7 @@ function ApplyPublic({
     } catch (err) {
       setError(err);
       if (apply && !(err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408))
-        setResult({ status: 'unknown', reason: '请求结果未确认；先读回，不自动重试。' });
+        setResult({ status: 'unknown' });
       setPreview(null);
     } finally {
       if (apply) void client.invalidateQueries({ predicate: (query) => ['accepted-public-resources', 'worker-instructions', 'worker-skill-inventory', 'worker-mcp', 'worker-mcp-native', 'native-plugins', 'injection'].includes(String(query.queryKey[0])) });
@@ -466,58 +485,44 @@ function ApplyPublic({
   return (
     <fieldset className="form-fields stack" disabled={busy}>
       {!worker ? (
-        <SelectMenu
-          ariaLabel="公共资源目标环境"
-          value={selected}
-          onChange={(value) => {
-            setSelected(value);
-            setPreview(null);
-            setResult(null);
-            setNative(null);
-          }}
-          disabled={!!result}
-          searchable
-          options={targets.map((item) => ({ value: item.id, label: item.name }))}
-        />
+        <div className="form-field">
+          <span>目标环境</span>
+          <SelectMenu
+            ariaLabel="公共资源目标环境"
+            value={selected}
+            onChange={(value) => { setSelected(value); setPreview(null); }}
+            disabled={!!result || environments.isPending || !targets.length}
+            placeholder={environments.isPending ? '加载环境…' : targets.length ? '选择环境' : '没有可用环境'}
+            searchable
+            options={targets.map((item) => ({ value: item.id, label: item.name }))}
+          />
+        </div>
       ) : (
         <Field label="目标环境">{worker}</Field>
       )}
-      {version.mcp ? (
+      {!result && version.mcp ? (
         <>
-          <SelectMenu
-            ariaLabel="MCP 目标 Agent"
-            value={agent}
-            onChange={(value) => {
-              if (value === 'codex' || value === 'omp') {
-                setAgent(value);
-                setPreview(null);
-              }
-            }}
-            disabled={!!result}
-            options={(['codex', 'omp'] as const).filter((value) => !agents || agents.includes(value)).map((value) => ({ value, label: value === 'codex' ? 'Codex' : 'OMP' }))}
-          />
-          <PublicBindings
-            source={version.mcp}
-            value={binding}
-            onChange={(value) => {
-              setBinding(value);
-              setPreview(null);
-            }}
-          />
+          {availableAgents.length > 1 ? <div className="form-field">
+            <span>目标 Agent</span>
+            <SelectMenu
+              ariaLabel="MCP 目标 Agent"
+              value={agent ?? ''}
+              onChange={(value) => {
+                if (value === 'codex' || value === 'omp') {
+                  setPreferredAgent(value);
+                  setPreview(null);
+                }
+              }}
+              options={availableAgents.map((value) => ({ value, label: value === 'codex' ? 'Codex' : 'OMP' }))}
+            />
+          </div> : agent ? <Field label="目标 Agent">{agent === 'codex' ? 'Codex' : 'OMP'}</Field> : null}
+          {agent ? <PublicBindings source={version.mcp} value={binding} onChange={(value) => { setBinding(value); setPreview(null); }} /> : null}
         </>
       ) : null}
-      {version.kind !== 'plugin' ? (
-        <label>
-          <input
-            type="checkbox"
-            checked={reload}
-            disabled={!!result}
-            onChange={(event) => {
-              setReload(event.target.checked);
-              setPreview(null);
-            }}
-          />
-          Reload 兼容会话
+      {!result && version.kind !== 'plugin' ? (
+        <label className="resource-reload">
+          <input type="checkbox" checked={reload} onChange={(event) => { setReload(event.target.checked); setPreview(null); }} />
+          <span>Reload 兼容会话</span>
         </label>
       ) : null}
       <ErrorBanner error={error ?? environments.error} />
@@ -525,50 +530,38 @@ function ApplyPublic({
         <>
           <PublicResult result={result} />
           {version.plugin ? (
-            <>
-              <button
-                className="btn"
-                onClick={async () => {
-                  try {
-                    setNative(await listNativePlugins(selected, version.plugin!.agent));
-                    setError(null);
-                  } catch (err) {
-                    setError(err);
-                  }
-                }}
-              >
-                刷新原生安装状态
-              </button>
-              {native ? (
-                <Field label="实际安装版本">
-                  {native.plugins.find((item) => item.id === version.plugin?.plugins[0]?.id)?.version ?? '未确认'} ·{' '}
-                  {native.plugins.find((item) => item.id === version.plugin?.plugins[0]?.id)?.source ?? '来源未确认'}
-                </Field>
-              ) : null}
-            </>
+            <div className="resource-result-detail">
+              <Field label="实际安装版本">{native?.plugins.find((item) => item.id === version.plugin?.plugins[0]?.id)?.version ?? '未确认'}</Field>
+              <button type="button" className="btn btn-ghost btn-icon-only" aria-label="刷新原生安装状态" onClick={async () => {
+                try {
+                  setNative(await listNativePlugins(selected, version.plugin!.agent));
+                  setError(null);
+                } catch (err) {
+                  setError(err);
+                }
+              }}><Icon name="refresh" size={15} /></button>
+            </div>
           ) : null}
-          {!worker ? <Link to={`/environments/${selected}?tab=resources&resource=${version.kind}${params.get('scope') === 'management' ? '&scope=management' : ''}`}>查看环境</Link> : null}
+          {!worker ? <div className="dialog-actions"><Link className="btn" to={`/environments/${selected}?tab=resources&resource=${version.kind}${params.get('scope') === 'management' ? '&scope=management' : ''}`}>查看环境</Link></div> : null}
         </>
       ) : preview ? (
         <>
-          <Field label="覆盖范围">
-            {preview.replace?.join('、') ??
-              preview.path ??
-              (version.kind === 'mcp' ? '替换所选 Agent 的平台连接集合，保留其他已接受来源' : '指定原生 Plugin')}
-          </Field>
-          {preview.warning ? <p className="muted">{preview.warning}</p> : null}
-          <button className="btn btn-primary" onClick={() => void act(true)}>
-            确认选用公共 v{version.version}
-          </button>
+          <div className="resource-preview">
+            <Field label="共享版本">v{version.version}</Field>
+            {preview.path ? <Field label="目标文件"><code>{preview.path}</code></Field> : null}
+            {preview.replace?.length ? <Field label="覆盖目录">{preview.replace.join('、')}</Field> : null}
+            {version.plugin ? <>
+              <Field label="原生来源"><code>{version.plugin.url}</code></Field>
+              <Field label="采用"><span className="badge">新会话</span> <span className="resource-meta">第三方可变来源</span></Field>
+            </> : null}
+          </div>
+          <div className="dialog-actions">
+            <button type="button" className="btn" onClick={() => setPreview(null)}>返回</button>
+            <button type="button" className="btn btn-primary" disabled={!canPreview} onClick={() => void act(true)}><Icon name="upload" size={14} />确认选用</button>
+          </div>
         </>
       ) : (
-        <button
-          className="btn btn-primary"
-          disabled={!selected || !bindingComplete(version, binding)}
-          onClick={() => void act(false)}
-        >
-          预览此确切版本
-        </button>
+        <div className="dialog-actions"><button type="button" className="btn btn-primary" disabled={!canPreview} onClick={() => void act(false)}>预览</button></div>
       )}
     </fieldset>
   );
@@ -589,9 +582,10 @@ export function ResourcePicker({ kind, worker, agents, disabled, onApplied, chil
         <button className={`config-tab${view === 'shared' ? ' active' : ''}`} onClick={() => setView('shared')}>团队共享</button>
       </nav>
       {view === 'mine' ? children(() => setSelection('closed')) : <SharedResources kind={kind} worker={worker} agents={agents} onSelect={(version, mode) => setSelection({ id: version.id, mode })} />}
-      <div className="dialog-actions"><button type="button" className="btn" onClick={() => setSelection('closed')}>完成选择</button></div></div>
+      {view === 'mine' && kind === 'mcp' ? <div className="dialog-actions"><button type="button" className="btn" onClick={() => setSelection('closed')}>完成选择</button></div> : null}
+      </div>
     </Dialog> : null}
-    {typeof selection === 'object' ? <PublicVersionDialog key={`${selection.id}:${selection.mode}`} id={selection.id} mode={selection.mode} worker={worker} agents={agents} onClose={() => { if (selection.mode === 'apply') { setSelection('closed'); onApplied?.(); } else setSelection('browse'); }} /> : null}
+    {typeof selection === 'object' ? <PublicVersionDialog key={`${selection.id}:${selection.mode}`} id={selection.id} mode={selection.mode} worker={worker} agents={agents} onApplied={onApplied} onClose={() => setSelection('browse')} /> : null}
   </>;
 }
 

@@ -3754,13 +3754,6 @@ components:
         cwd: { type: string, description: Native worker working directory. }
         url: { type: string, description: Streamable HTTP only; no legacy SSE adaptation. }
         headers: { type: object, additionalProperties: { type: string } }
-    MCPSelection:
-      type: object
-      additionalProperties: false
-      required: [sourceId, agents]
-      properties:
-        sourceId: { type: string }
-        agents: { type: array, minItems: 1, maxItems: 2, uniqueItems: true, items: { type: string, enum: [codex, omp] } }
     MCPApplyRequest:
       type: object
       additionalProperties: false
@@ -4485,11 +4478,6 @@ components:
             properties:
               configId: { type: string }
               confirmation: { type: string }
-        mcp:
-          type: array
-          maxItems: 64
-          description: Optional private initial MCP selections; public versions are selected after creation. Fixed during atomic creation, no Reload. Restart/replacement/wake uses accepted inputs, never current sources.
-          items: { $ref: '#/components/schemas/MCPSelection' }
     ContainerOperationResponse:
       type: object
       required: [containerId, status]

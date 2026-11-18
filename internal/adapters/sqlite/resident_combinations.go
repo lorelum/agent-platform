@@ -70,9 +70,6 @@ func pinResidentCandidate(ctx context.Context, tx *sql.Tx, input *controlplane.C
 	if err != nil {
 		return err
 	}
-	if input.InitialMCP != nil && target.MCPVersion != "1" {
-		return fmt.Errorf("initial MCP requires a verified compatible complete combination: %w", apperr.ErrConflict)
-	}
 	if input.LarkConfigID != "" && target.LarkVersion != connections.LarkVersion {
 		return fmt.Errorf("initial Lark binding requires a verified compatible complete combination: %w", apperr.ErrConflict)
 	}
