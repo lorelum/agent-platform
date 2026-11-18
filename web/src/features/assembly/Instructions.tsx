@@ -125,6 +125,7 @@ export default function Instructions() {
                 <th>名称</th>
                 <th>Agent</th>
                 <th>原生文件名</th>
+                <th>版本</th>
                 <th aria-label="操作" />
               </tr>
             </thead>
@@ -147,6 +148,7 @@ export default function Instructions() {
                     </span>
                   </td>
                   <td className="mono">AGENTS.md</td>
+                  <td className="mono">v{item.revision}</td>
                   <td className="table-actions">
                     <div className="row">
                       <button type="button" className="btn btn-small" onClick={() => setInjecting(item)}>

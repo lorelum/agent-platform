@@ -160,7 +160,7 @@ function SharedResources({ kind, worker, agents, onSelect }: { kind: PublicKind;
     <div className="toolbar"><label className="search-field"><Icon name="search" size={15} /><input aria-label={`搜索共享${publicLabels[kind]}`} placeholder="搜索名称或作者" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label><button className="btn btn-ghost btn-icon-only btn-refresh" aria-label="刷新共享资源" disabled={versions.isFetching} onClick={() => void versions.refetch()}><Icon name="refresh" size={14} /></button></div>
     <ErrorBanner error={versions.error} />
     {versions.isPending ? <Loading /> : versions.isError && !versions.data ? null : !items.length ? <EmptyState icon={resourceIcons[kind]}><strong>{needle ? '没有匹配的资源' : `暂无共享${publicLabels[kind]}`}</strong></EmptyState> : kind === 'skill' ? <div className="skill-library-grid">{items.map(entry)}</div> : <div className="table-scroll"><table className="table">
-      <thead><tr><th>名称</th>{kind === 'mcp' ? <><th>连接方式</th><th>状态</th></> : kind === 'plugin' ? <><th>Agent</th><th>来源</th><th>库快照版本</th></> : <><th>Agent</th><th>原生文件名</th></>}<th aria-label="操作" /></tr></thead>
+      <thead><tr><th>名称</th>{kind === 'mcp' ? <><th>连接方式</th><th>状态</th></> : kind === 'plugin' ? <><th>Agent</th><th>来源</th><th>库快照版本</th></> : <><th>Agent</th><th>原生文件名</th></>}<th>共享版本</th><th>发布时间</th><th aria-label="操作" /></tr></thead>
       <tbody>{items.map(entry)}</tbody>
     </table></div>}
     {id ? <PublicVersionDialog key={`${id}:${mode}`} id={id} mode={mode} onClose={() => setParams((current) => { const next = new URLSearchParams(current); next.delete('version'); next.delete('action'); return next; })} /> : null}
@@ -170,7 +170,6 @@ function SharedResources({ kind, worker, agents, onSelect }: { kind: PublicKind;
 function SharedResourceEntry({ version, maintain, onAction }: { version: PublicVersionSummary; maintain: boolean; onAction: (version: PublicVersionSummary, action: PublicAction) => void }) {
   const [params] = useSearchParams();
   const published = new Date(version.publishedAt);
-  const metadata = <div className="resource-publication"><span>{version.author}</span><span>v{version.version}</span><time dateTime={version.publishedAt} title={published.toLocaleString()}>{published.toLocaleDateString()}</time></div>;
   const actions = <div className="row">
     <button className="btn btn-ghost btn-small" onClick={() => onAction(version, 'copy')}>复制</button>
     <button className="btn btn-small" onClick={() => onAction(version, 'apply')}>选用</button>
@@ -179,12 +178,14 @@ function SharedResourceEntry({ version, maintain, onAction }: { version: PublicV
   if (version.kind === 'skill') return <article className="skill-library-card">
     <div className="skill-card-header"><Link className="skill-name-button" to={`/skills/${encodeURIComponent(version.id)}?view=shared${params.get('scope') === 'management' ? '&scope=management' : ''}`}><SkillIcon name={version.name} /><span className="resource-name">{version.name}</span></Link><div className="skill-actions skill-card-actions">{actions}</div></div>
     {version.sourceLabel ? <div className="skill-source"><span className="skill-source-icon" role="img" aria-label={version.sourceKind === 'github' ? 'GitHub' : '本地'}>{version.sourceKind === 'github' ? <GithubLogo size={17} /> : <FolderOpen size={17} />}</span>{version.sourceKind === 'github' ? <a className="skill-source-path" href={version.sourceLabel.startsWith('https://github.com/') ? version.sourceLabel : `https://github.com/${version.sourceLabel}`} target="_blank" rel="noreferrer">{version.sourceLabel.replace(/^https:\/\/github.com\//, '')}</a> : <span className="skill-source-path">{version.sourceLabel}</span>}</div> : null}
-    {metadata}
+    <div className="resource-publication"><span>{version.author}</span><span>v{version.version}</span><time dateTime={version.publishedAt} title={published.toLocaleString()}>{published.toLocaleDateString()}</time></div>
   </article>;
-  const name = <><button className="config-name" onClick={() => onAction(version, 'view')}><span className="resource-name">{version.name}</span></button>{metadata}</>;
+  const name = <button type="button" className="config-name" onClick={() => onAction(version, 'view')}><span className="resource-name">{version.name}</span><span className="resource-meta">{version.author}</span></button>;
   return <tr>
-    <td>{version.kind === 'plugin' ? <div className="resource-identity"><span className="resource-icon"><Icon name="package" size={18} /></span><div>{name}</div></div> : name}</td>
+    <td>{version.kind === 'plugin' ? <div className="resource-identity"><span className="resource-icon"><Icon name="package" size={18} /></span>{name}</div> : name}</td>
     {version.kind === 'mcp' ? <><td>{version.transport ? <span className="badge">{version.transport === 'stdio' ? 'stdio' : 'Streamable HTTP'}</span> : null}</td><td className={version.enabled ? undefined : 'muted'}>{version.enabled === undefined ? null : version.enabled ? '启用' : '停用'}</td></> : version.kind === 'plugin' ? <><td>{version.agent ? <span className="badge">{version.agent === 'codex' ? 'Codex' : 'OMP'}</span> : null}</td><td><span className="resource-meta">{version.sourceLabel}</span></td><td>{version.pluginVersion ? <span className="badge">{version.pluginVersion}</span> : null}</td></> : <><td>{version.agent ? <span className="badge instruction-agent">{version.agent === 'omp' ? 'OMP' : 'Codex'}</span> : null}</td><td className="mono">AGENTS.md</td></>}
+    <td className="mono">v{version.version}</td>
+    <td className="resource-meta"><time dateTime={version.publishedAt}>{published.toLocaleString()}</time></td>
     <td className="table-actions">{actions}</td>
   </tr>;
 }
