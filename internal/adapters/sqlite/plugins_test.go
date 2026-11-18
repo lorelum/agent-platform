@@ -17,8 +17,9 @@ import (
 )
 
 type pluginLibraryEnvironment struct {
-	locked     bool
-	beforeLock func() error
+	locked          bool
+	beforeLock      func() error
+	extendedInstall bool
 }
 
 func (e *pluginLibraryEnvironment) WaitLock(context.Context, string) (func(), error) {
@@ -30,8 +31,8 @@ func (e *pluginLibraryEnvironment) WaitLock(context.Context, string) (func(), er
 	e.locked = true
 	return func() { e.locked = false }, nil
 }
-func (*pluginLibraryEnvironment) MCPFacts(context.Context, string) (mcp.Facts, error) {
-	return mcp.Facts{Running: true, Agents: map[string]bool{"codex": true}}, nil
+func (e *pluginLibraryEnvironment) MCPFacts(context.Context, string) (mcp.Facts, error) {
+	return mcp.Facts{Running: true, Agents: map[string]bool{"codex": true, "omp": true}, ExtendedPluginInstall: e.extendedInstall}, nil
 }
 
 type pluginLibraryRuntime struct {

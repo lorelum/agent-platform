@@ -204,10 +204,14 @@ func TestPublicReleasePinsCompleteContentAndIndependentCopies(t *testing.T) {
 					t.Fatalf("private plugin copy changed: %+v %v", copy, err)
 				}
 				updated, err := library.AddSource(b, "omp", "npm:@ap402/fixture@1.1.0")
-				if err != nil || updated.ID != copyID {
-					t.Fatalf("withdrawal controlled private plugin edit: %+v %v", updated, err)
+				if err != nil || updated.ID == copyID {
+					t.Fatalf("native registration replaced the independent copy: %+v %v", updated, err)
 				}
-				if err = library.RemoveEntry(b, copyID, "@ap402/fixture", updated.Revision); err != nil {
+				stillPinned, err := s.GetPluginSource(b, copyID)
+				if err != nil || !reflect.DeepEqual(copy, stillPinned) {
+					t.Fatalf("native registration modified copy: %+v %v", stillPinned, err)
+				}
+				if err = library.RemoveEntry(b, copyID, "@ap402/fixture", copy.Revision); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -361,6 +365,40 @@ func TestPublicWithdrawalRevalidatesAtSkillAcceptance(t *testing.T) {
 	}
 }
 
+func TestPublicPluginCopyKeepsExistingMarket(t *testing.T) {
+	s := openTestStore(t)
+	admin, member := publicOwners(t, s)
+	probe := plugins.Entry{ID: "probe@native", Name: "probe"}
+	other := plugins.Entry{ID: "other@native", Name: "other"}
+	market := plugins.LibrarySource{ID: "admin-market", Agent: "codex", Kind: "git", Name: "native", URL: "https://github.com/example/catalog", Revision: 1, Plugins: []plugins.Entry{probe, other}}
+	if _, err := s.SavePluginSource(admin, market); err != nil {
+		t.Fatal(err)
+	}
+	memberMarket := market
+	memberMarket.ID = "member-market"
+	if _, err := s.SavePluginSource(member, memberMarket); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range market.Plugins {
+		version, err := s.PublishResource(admin, controlplane.PublishResource{Kind: "plugin", SourceID: market.ID, Revision: 1, Plugin: entry.Name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := s.CopyPublicVersion(member, version.ID, "Private copy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		copied, err := s.GetPluginSource(member, id)
+		if err != nil || id == memberMarket.ID || copied.URL != market.URL || !reflect.DeepEqual(copied.Plugins, []plugins.Entry{entry}) {
+			t.Fatalf("copy changed native locator or entry identity: %+v %v", copied, err)
+		}
+	}
+	saved, err := s.GetPluginSource(member, memberMarket.ID)
+	if err != nil || !reflect.DeepEqual(saved, memberMarket) {
+		t.Fatalf("copy modified the original private market: %+v %v", saved, err)
+	}
+}
+
 func TestPublicPluginRejectsRuntimeChangeBeforeLock(t *testing.T) {
 	s := openTestStore(t)
 	ctx, _ := publicOwners(t, s)
@@ -379,7 +417,7 @@ func TestPublicPluginRejectsRuntimeChangeBeforeLock(t *testing.T) {
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO containers(id,name,framework,status,owner_user_id) VALUES('plugin-worker','Plugin','codex','running',?)`, accounts.OwnerID(ctx)); err != nil {
 		t.Fatal(err)
 	}
-	env := &pluginLibraryEnvironment{beforeLock: func() error {
+	env := &pluginLibraryEnvironment{extendedInstall: true, beforeLock: func() error {
 		_, err := s.db.ExecContext(ctx, `UPDATE containers SET desired_revision=desired_revision+1 WHERE id='plugin-worker'`)
 		return err
 	}}
@@ -405,5 +443,20 @@ func TestPublicPluginRejectsRuntimeChangeBeforeLock(t *testing.T) {
 	uses, err = s.AcceptedPublicResources(ctx, "plugin-worker")
 	if err != nil || len(uses) != 1 || uses[0].VersionID != version.ID || calls != 1 {
 		t.Fatalf("reconfirmed operation not accepted exactly once: %+v calls=%d err=%v", uses, calls, err)
+	}
+	env.extendedInstall = false
+	npm, err := service.AddSource(ctx, "omp", "npm:@ap402/fixture@1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Install(ctx, "plugin-worker", "omp", npm.ID, "@ap402/fixture", true, nil); !errors.Is(err, plugins.ErrRuntimeUpdateRequired) {
+		t.Fatalf("legacy npm install: %v", err)
+	}
+	if _, err := service.Install(ctx, "plugin-worker", "codex", version.ID, "probe", true, &revision); !errors.Is(err, plugins.ErrRuntimeUpdateRequired) {
+		t.Fatalf("legacy public replacement: %v", err)
+	}
+	unchanged, err := s.AcceptedPublicResources(ctx, "plugin-worker")
+	if err != nil || !reflect.DeepEqual(uses, unchanged) || calls != 1 {
+		t.Fatalf("unsupported operation reached acceptance or runtime: %+v calls=%d err=%v", unchanged, calls, err)
 	}
 }

@@ -183,8 +183,9 @@ type ResidentCombination struct {
 	GHVersion string `json:"ghVersion,omitempty"`
 	// MCPVersion asserts the Secret/memory native layout and literal OMP adapter
 	// passed the complete-combination smoke; old combinations leave it absent.
-	MCPVersion  string `json:"mcpVersion,omitempty"`
-	LarkVersion string `json:"larkVersion,omitempty"`
+	MCPVersion           string `json:"mcpVersion,omitempty"`
+	LarkVersion          string `json:"larkVersion,omitempty"`
+	PluginInstallVersion string `json:"pluginInstallVersion,omitempty"`
 }
 
 type ResidentImage struct {
@@ -208,6 +209,9 @@ func (c ResidentCombination) Validate() error {
 	}
 	if c.MCPVersion != "" && c.MCPVersion != "1" {
 		return fmt.Errorf("unsupported native MCP layout: %w", workerimage.ErrInvalid)
+	}
+	if c.PluginInstallVersion != "" && c.PluginInstallVersion != "1" {
+		return fmt.Errorf("unsupported native Plugin install capability: %w", workerimage.ErrInvalid)
 	}
 	if err := workerimage.Validate(c.Base.Repository, c.Base.Tag); err != nil {
 		return fmt.Errorf("resident base: %w", err)
@@ -246,7 +250,8 @@ func (c ResidentCombination) ForAgents(agents []string) (ResidentCombination, er
 		}
 		selected[name] = image
 	}
-	target := ResidentCombination{Base: c.Base, Agents: selected, GHVersion: c.GHVersion, MCPVersion: c.MCPVersion, LarkVersion: c.LarkVersion}
+	target := c
+	target.Agents = selected
 	if err := target.Validate(); err != nil {
 		return ResidentCombination{}, err
 	}

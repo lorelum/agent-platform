@@ -63,7 +63,7 @@ paths:
       operationId: getPublicResourceVersion
       responses:
         '200':
-          description: Exact content, also retained for accepted-worker provenance after replacement or withdrawal. Only current non-withdrawn publications allow new copies or acceptance. MCP env/header values are empty consumer slots; no author Secret reference or digest.
+          description: Exact content readable by authenticated users even after replacement or withdrawal. Only current non-withdrawn publications allow new copies or acceptance. MCP env/header values are empty consumer slots; no author Secret reference or digest.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PublicVersion' }
@@ -4810,6 +4810,10 @@ components:
           type: string
           enum: ['1.0.99']
           description: Fixed CLI and restricted persistent native auth layout verified in complete-combination smoke. Existing workers adopt only by explicit whole-group maintenance.
+        pluginInstallVersion:
+          type: string
+          enum: ['1']
+          description: Fixed combination verified for independent npm installation and public Plugin replacement. Also required for HTTPS JSON marketplace installation. Absent on older combinations.
         base:
           $ref: '#/components/schemas/ResidentImage'
         agents:

@@ -15,5 +15,5 @@ func SameResidentImages(a, b ResidentCombination) bool {
 }
 
 func SameResidentCombination(a, b ResidentCombination) bool {
-	return SameResidentImages(a, b) && a.GHVersion == b.GHVersion && a.MCPVersion == b.MCPVersion && a.LarkVersion == b.LarkVersion
+	return SameResidentImages(a, b) && a.GHVersion == b.GHVersion && a.MCPVersion == b.MCPVersion && a.LarkVersion == b.LarkVersion && a.PluginInstallVersion == b.PluginInstallVersion
 }

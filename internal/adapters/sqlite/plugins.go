@@ -64,7 +64,7 @@ func (s *Store) SavePluginSource(ctx context.Context, item plugins.LibrarySource
 	}
 	err = s.db.QueryRowContext(ctx, `
 		INSERT INTO plugin_sources(id,agent,revision,document,owner_user_id) VALUES(?,?,?,?,?)
-		ON CONFLICT(COALESCE(owner_user_id,''), agent, lower(json_extract(document, '$.url'))) DO UPDATE SET
+		ON CONFLICT(COALESCE(owner_user_id,''), agent, lower(json_extract(document, '$.url'))) WHERE id NOT GLOB 'copy-*' DO UPDATE SET
 			revision=plugin_sources.revision+1,
 			document=json_set(excluded.document, '$.id', plugin_sources.id, '$.revision', plugin_sources.revision+1)
 		RETURNING document`, item.ID, item.Agent, item.Revision, string(raw), nullableString(accounts.OwnerID(ctx))).Scan(&raw)

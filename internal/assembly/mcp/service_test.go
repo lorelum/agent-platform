@@ -188,6 +188,16 @@ func (bindingRuntime) Call(_ context.Context, _, method string, _ any) (json.Raw
 	return nil, errors.New("unexpected runtime call")
 }
 
+type beforeMCPAcceptance struct {
+	*sqlite.Store
+	before func()
+}
+
+func (s beforeMCPAcceptance) AcceptMCP(ctx context.Context, id string, state mcp.State, revision int64, selectedPublic ...string) error {
+	s.before()
+	return s.Store.AcceptMCP(ctx, id, state, revision, selectedPublic...)
+}
+
 func TestPublicMCPPreservesEachTargetBinding(t *testing.T) {
 	ctx := context.Background()
 	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "bindings.db"))
@@ -322,4 +332,31 @@ func TestPublicMCPPreservesEachTargetBinding(t *testing.T) {
 	if _, err := service.Preview(ctx, "bindings", mcp.Request{Agents: []string{"omp"}, SourceIDs: []string{version.ID}}); !errors.Is(err, apperr.ErrInvalid) {
 		t.Fatalf("new Agent borrowed another Agent's binding: %v", err)
 	}
+	before, err := store.GetMCPState(ctx, "bindings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := mcp.Request{Agents: []string{"codex"}, SourceIDs: []string{version.ID}, Bindings: map[string]mcp.Binding{version.ID: {Headers: map[string]string{"Authorization": "new-fixture"}}}}
+	race := mcp.New(beforeMCPAcceptance{store, func() {
+		if err := store.WithdrawPublicVersion(ctx, version.ID); err != nil {
+			t.Fatal(err)
+		}
+	}}, secrets, bindingRuntime{}, env)
+	preview, err := race.Preview(ctx, "bindings", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Confirmation = preview.Confirmation
+	if _, err := race.Apply(ctx, "bindings", req); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("withdrew before acceptance but accepted a new binding: %v", err)
+	}
+	current, err := store.GetMCPState(ctx, "bindings")
+	if err != nil || current.Digest != before.Digest || current.Revision != before.Revision {
+		t.Fatalf("rejected rebind changed accepted state: %v", err)
+	}
+	content, err := secrets.ReadMCPSecret(ctx, "bindings", true, before.Digest)
+	if err != nil || mcp.Digest(content) != before.Digest {
+		t.Fatalf("rejected rebind did not restore the accepted Secret: %v", err)
+	}
+	apply(mcp.Request{Agents: []string{"codex"}, SourceIDs: []string{version.ID}})
 }

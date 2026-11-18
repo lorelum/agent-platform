@@ -103,6 +103,9 @@ type Service struct {
 func New(runtime Runtime, environment Environment) *Service {
 	return &Service{runtime: runtime, environment: environment}
 }
+
+var ErrRuntimeUpdateRequired = fmt.Errorf("Plugin install requires an explicit worker runtime update: %w", apperr.ErrConflict)
+
 func invalid() error { return fmt.Errorf("invalid native plugin request: %w", apperr.ErrInvalid) }
 func text(value string) bool {
 	return strings.TrimSpace(value) != "" && len(value) <= 4096 && !strings.ContainsAny(value, "\x00\r\n")
@@ -128,7 +131,7 @@ func validate(agent string, req Request) error {
 	}
 	return nil
 }
-func (s *Service) ready(ctx context.Context, id, agent string) error {
+func (s *Service) ready(ctx context.Context, id, agent string, extendedInstall bool) error {
 	if agent != "codex" && agent != "omp" {
 		return invalid()
 	}
@@ -139,13 +142,16 @@ func (s *Service) ready(ctx context.Context, id, agent string) error {
 	if !facts.Running || !facts.Agents[agent] {
 		return fmt.Errorf("native plugin target must be running with agent installed: %w", apperr.ErrConflict)
 	}
+	if extendedInstall && !facts.ExtendedPluginInstall {
+		return ErrRuntimeUpdateRequired
+	}
 	if s.runtime == nil {
 		return fmt.Errorf("native plugin runtime unavailable: %w", apperr.ErrConflict)
 	}
 	return nil
 }
 func (s *Service) List(ctx context.Context, id, agent string) (Inventory, error) {
-	if err := s.ready(ctx, id, agent); err != nil {
+	if err := s.ready(ctx, id, agent, false); err != nil {
 		return Inventory{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -161,7 +167,7 @@ func (s *Service) Review(ctx context.Context, id, agent string, req ReviewReques
 	if agent != "codex" || !text(req.Key) || !text(req.CurrentHash) {
 		return Review{}, invalid()
 	}
-	if err := s.ready(ctx, id, agent); err != nil {
+	if err := s.ready(ctx, id, agent, false); err != nil {
 		return Review{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -191,10 +197,12 @@ func (s *Service) apply(ctx context.Context, id, agent string, req Request, mark
 		return Result{}, err
 	}
 	defer unlock()
-	if err := s.ready(ctx, id, agent); err != nil {
+	public := strings.HasPrefix(sourceID, "public-")
+	extendedInstall := public || req.PackageSpec != "" || (marketplace != "" && !legacyGitMarketplace(marketplace))
+	if err := s.ready(ctx, id, agent, extendedInstall); err != nil {
 		return Result{}, err
 	}
-	if strings.HasPrefix(sourceID, "public-") {
+	if public {
 		if runtimeRevision == nil {
 			return Result{}, apperr.ErrConfirmationExpired
 		}
@@ -223,7 +231,7 @@ func (s *Service) apply(ctx context.Context, id, agent string, req Request, mark
 		MarketplaceName   string `json:"marketplaceName,omitempty"`
 		PackageSpec       string `json:"packageSpec,omitempty"`
 		ReplaceDefinition bool   `json:"replaceDefinition,omitempty"`
-	}{agent, req, marketplace, marketplaceName, req.PackageSpec, strings.HasPrefix(sourceID, "public-")})
+	}{agent, req, marketplace, marketplaceName, req.PackageSpec, public})
 	if err != nil || json.Unmarshal(raw, &out) != nil || out.Effect != "new-session" {
 		return unknown(), nil
 	}

@@ -89,9 +89,10 @@ type Preview struct {
 	Sources         []Source `json:"sources"`
 }
 type Facts struct {
-	Running  bool
-	Revision int64
-	Agents   map[string]bool
+	Running               bool
+	Revision              int64
+	Agents                map[string]bool
+	ExtendedPluginInstall bool
 }
 type Store interface {
 	ListMCPSources(context.Context) ([]Source, error)
@@ -99,7 +100,7 @@ type Store interface {
 	SaveMCPSource(context.Context, Source) (Source, error)
 	DeleteMCPSource(context.Context, string, int64) error
 	GetMCPState(context.Context, string) (State, error)
-	AcceptMCP(context.Context, string, State, int64) error
+	AcceptMCP(context.Context, string, State, int64, ...string) error
 	SetMCPOperation(context.Context, string, string, Operation) error
 	RecoverMCPOperations(context.Context) error
 }
@@ -621,10 +622,16 @@ func (s *Service) Apply(ctx context.Context, id string, req Request) (Operation,
 	}
 	op := Operation{ID: opID, Status: "accepted", Agents: slices.Clone(req.Agents), Reload: req.Reload, Delivery: map[string]string{}, Connection: "unknown", Registration: "unknown", Adoption: "unknown"}
 	next := State{Revision: state.Revision, Digest: Digest(b), Snapshot: publicSnapshot(snapshot), Operation: op}
+	var selectedPublic []string
+	for _, sourceID := range req.SourceIDs {
+		if _, explicit := req.Bindings[sourceID]; explicit && strings.HasPrefix(sourceID, "public-") && !slices.Contains(req.RetainSourceIDs, sourceID) {
+			selectedPublic = append(selectedPublic, sourceID)
+		}
+	}
 	if err := s.secrets.WriteMCPSecret(ctx, id, true, b, before); err != nil {
 		return op, errors.Join(err, s.restore(ctx, id, true, before))
 	}
-	if err := s.store.AcceptMCP(ctx, id, next, p.RuntimeRevision); err != nil {
+	if err := s.store.AcceptMCP(ctx, id, next, p.RuntimeRevision, selectedPublic...); err != nil {
 		checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		current, checkErr := s.store.GetMCPState(checkCtx, id)
 		cancel()

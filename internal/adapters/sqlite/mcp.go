@@ -161,7 +161,7 @@ func pinInitialMCP(ctx context.Context, tx *sql.Tx, id string, state *mcp.State)
 	}
 	return nil
 }
-func (s *Store) AcceptMCP(ctx context.Context, id string, state mcp.State, runtimeRevision int64) error {
+func (s *Store) AcceptMCP(ctx context.Context, id string, state mcp.State, runtimeRevision int64, selectedPublic ...string) error {
 	err := s.withImmediateTx(ctx, func(tx queryer) error {
 		var revision int64
 		var status, capability string
@@ -171,6 +171,11 @@ func (s *Store) AcceptMCP(ctx context.Context, id string, state mcp.State, runti
 		}
 		if revision != runtimeRevision || status != "running" || capability != "1" {
 			return apperr.ErrConflict
+		}
+		for _, publication := range selectedPublic {
+			if err := requirePublic(ctx, tx, publication, "mcp"); err != nil {
+				return err
+			}
 		}
 		var previous mcp.State
 		if state.Revision > 0 {

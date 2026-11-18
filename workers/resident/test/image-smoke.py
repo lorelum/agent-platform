@@ -160,6 +160,8 @@ def main():
     if args.plugins_only and args.candidate:
         parser.error("--candidate requires the complete composition smoke")
     candidate = {"base": image_spec(args.base), "agents": {"codex": image_spec(args.codex), "omp": image_spec(args.omp)}, "ghVersion": "2.97.0", "mcpVersion": "1", "larkVersion": "1.0.99"}
+    # The complete composition run includes the native Plugin install/readback smoke.
+    candidate["pluginInstallVersion"] = "1"
     smoke(args.base, args.codex, args.omp, args.plugins_only, args.http_test)
     if args.candidate:
         temporary = args.candidate.with_suffix(args.candidate.suffix + ".tmp")

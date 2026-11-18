@@ -2775,6 +2775,11 @@ export interface components {
              * @enum {string}
              */
             larkVersion?: "1.0.99";
+            /**
+             * @description Fixed combination verified for independent npm installation and public Plugin replacement. Also required for HTTPS JSON marketplace installation. Absent on older combinations.
+             * @enum {string}
+             */
+            pluginInstallVersion?: "1";
             base: components["schemas"]["ResidentImage"];
             /** @description 至少包含 codex 或 omp 之一；创建选择两者时必须同时存在。旧 Codex-only 候选仍可登记与恢复。 */
             agents: {
@@ -3254,7 +3259,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Exact content, also retained for accepted-worker provenance after replacement or withdrawal. Only current non-withdrawn publications allow new copies or acceptance. MCP env/header values are empty consumer slots; no author Secret reference or digest. */
+            /** @description Exact content readable by authenticated users even after replacement or withdrawal. Only current non-withdrawn publications allow new copies or acceptance. MCP env/header values are empty consumer slots; no author Secret reference or digest. */
             200: {
                 headers: {
                     [name: string]: unknown;

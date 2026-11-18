@@ -17,7 +17,22 @@ assert.match(execFileSync('codex', ['--version'], { encoding: 'utf8' }), /0\.169
 assert.equal(execFileSync('omp', ['--version'], { encoding: 'utf8' }).trim(), 'omp/18.22.0');
 assert.equal(execFileSync('bun', ['--version'], { encoding: 'utf8' }).trim(), '1.4.4');
 const requests = [];
+const npmName = 'ap402-native-fixture';
+const npmVersion = '1.0.0';
+const npmRegistry = 'http://127.0.0.1:47123';
+let npmTarball;
 const modelServer = createServer(async (req, res) => {
+  if (req.url === `/${npmName}`) {
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ name: npmName, 'dist-tags': { latest: npmVersion }, versions: {
+      [npmVersion]: { name: npmName, version: npmVersion, dist: { tarball: `${npmRegistry}/${npmName}.tgz`, shasum: createHash('sha1').update(npmTarball).digest('hex') } },
+    } }));
+    return;
+  }
+  if (req.url === `/${npmName}.tgz`) {
+    res.end(npmTarball);
+    return;
+  }
   let raw = ''; for await (const chunk of req) raw += chunk;
   const body = JSON.parse(raw); requests.push(body);
   const codex = req.url.includes('/responses');
@@ -60,6 +75,10 @@ const modelServer = createServer(async (req, res) => {
 });
 modelServer.listen(47123, '127.0.0.1'); await once(modelServer, 'listening');
 const write = async (path, value) => { await mkdir(path.slice(0, path.lastIndexOf('/')), { recursive: true }); await writeFile(path, typeof value === 'string' ? value : JSON.stringify(value)); };
+await write('/tmp/ap402-npm/package/package.json', { name: npmName, version: npmVersion, type: 'module', omp: { extensions: ['./index.ts'] } });
+await write('/tmp/ap402-npm/package/index.ts', 'export default function () {}\n');
+npmTarball = execFileSync('tar', ['-czf', '-', '-C', '/tmp/ap402-npm', 'package']);
+await write('/root/.bunfig.toml', `[install]\nregistry = "${npmRegistry}/"\n`);
 await write('/etc/codex-config/config.toml', 'model="plugin353"\nmodel_provider="offline"\napproval_policy="never"\nsandbox_mode="danger-full-access"\n[model_providers.offline]\nname="Offline fixture"\nbase_url="http://127.0.0.1:47123/codex"\nwire_api="responses"\nrequires_openai_auth=false\n');
 await write('/etc/codex-config/paseo-config.json', { version: 1, daemon: { hostnames: ['localhost', '127.0.0.1'] }, agents: { providers: { omp: { enabled: true } } } });
 const model = { id: 'plugin353', name: 'Plugin fixture', reasoning: false, input: ['text'], contextWindow: 400000, maxTokens: 16384, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
@@ -197,6 +216,12 @@ try {
   if (process.env.AP_PLUGINS_HTTP_BINARY && !restoring) {
     const result = execFileSync(process.env.AP_PLUGINS_HTTP_BINARY, ['-test.run=^TestPluginsNativeHTTPChain$', '-test.v', '-test.timeout=120s'], { env: { ...process.env, AP_PLUGINS_NATIVE: '1' }, encoding: 'utf8', timeout: 130_000 });
     console.log(result.trim());
+  }
+  if (!restoring) {
+    await apply('omp', 'install', npmName, { packageSpec: `${npmName}@${npmVersion}` });
+    const installed = (await rpc('plugins/list', { agent: 'omp' })).plugins.find(p => p.id === npmName);
+    assert.equal(installed?.version, npmVersion);
+    await apply('omp', 'uninstall', npmName);
   }
   const omp = await rpc('plugins/list', { agent: 'omp' }); assert.equal(omp.hookDiscovery, 'succeeded', JSON.stringify(omp)); assert.ok(omp.hooks.some(h => /index.ts$/.test(h.sourcePath))); assert.ok(omp.hooks.every(h => h.registration === 'unknown' && h.execution === 'unknown'));
   for (const a of ['codex', 'omp']) {

@@ -86,6 +86,11 @@ func publicRepository(raw string) (string, error) {
 	}
 	return "https://github.com/" + repo, nil
 }
+
+func legacyGitMarketplace(locator string) bool {
+	canonical, err := publicRepository(locator)
+	return err == nil && canonical == locator && !strings.HasSuffix(locator, ".json")
+}
 func (s *Service) AddSource(ctx context.Context, agent, rawURL string) (LibrarySource, error) {
 	if !validAgent(agent) {
 		return LibrarySource{}, invalid()
