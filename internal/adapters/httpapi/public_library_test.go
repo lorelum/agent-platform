@@ -41,7 +41,27 @@ func TestPublicHTTPAuthenticatedReleaseAndManagementCopyOwnership(t *testing.T) 
 	if rec := serveSession(s, "GET", "/v1/public-resources", nil, ""); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("anonymous public library: %d %s", rec.Code, rec.Body.String())
 	}
-	published := accountRequestTest(s, "POST", "/v1/public-resources", authorCookie, controlplane.PublishResource{Kind: "instruction", SourceID: source.ID, Revision: source.Revision})
+	publish := controlplane.PublishResource{Kind: "instruction", SourceID: source.ID, Revision: source.Revision}
+	if rec := accountRequestTest(s, "POST", "/v1/public-resources", authorCookie, publish); rec.Code != http.StatusForbidden {
+		t.Fatalf("member publish: %d %s", rec.Code, rec.Body.String())
+	}
+	req := httptest.NewRequest("POST", "/v1/public-resources", strings.NewReader(`{"kind":"instruction","sourceId":"author-instruction","revision":1}`))
+	req.AddCookie(adminCookie)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://example.com")
+	req.Header.Set("X-AP-Context", "management")
+	rejected := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rejected, req)
+	if rejected.Code != http.StatusNotFound {
+		t.Fatalf("admin published a member's private source: %d %s", rejected.Code, rejected.Body.String())
+	}
+	adminCtx := accounts.WithAccess(ctx, accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
+	adminSource, err := store.SaveInstruction(adminCtx, instructions.Instruction{ID: "admin-instruction", Name: "Shared", Agent: "codex", Content: "fixed original"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish.SourceID, publish.Revision = adminSource.ID, adminSource.Revision
+	published := accountRequestTest(s, "POST", "/v1/public-resources", adminCookie, publish)
 	if published.Code != http.StatusCreated {
 		t.Fatalf("publish: %d %s", published.Code, published.Body.String())
 	}
@@ -49,13 +69,13 @@ func TestPublicHTTPAuthenticatedReleaseAndManagementCopyOwnership(t *testing.T) 
 	if err = json.Unmarshal(published.Body.Bytes(), &v); err != nil {
 		t.Fatal(err)
 	}
-	if rec := serveSession(s, "GET", "/v1/public-resources/"+v.ID, adminCookie, ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "fixed original") {
+	if rec := serveSession(s, "GET", "/v1/public-resources/"+v.ID, authorCookie, ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "fixed original") {
 		t.Fatalf("authenticated public read: %d %s", rec.Code, rec.Body.String())
 	}
-	if rec := serveSession(s, "GET", "/v1/instructions/"+source.ID, adminCookie, ""); rec.Code != http.StatusNotFound {
+	if rec := serveSession(s, "GET", "/v1/instructions/"+adminSource.ID, authorCookie, ""); rec.Code != http.StatusNotFound {
 		t.Fatal("public release opened private author source")
 	}
-	req := httptest.NewRequest("POST", "/v1/public-resources/"+v.ID+"/copy", strings.NewReader(`{"name":"My independent copy"}`))
+	req = httptest.NewRequest("POST", "/v1/public-resources/"+v.ID+"/copy", strings.NewReader(`{"name":"My independent copy"}`))
 	req.AddCookie(adminCookie)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", "http://example.com")
@@ -77,8 +97,20 @@ func TestPublicHTTPAuthenticatedReleaseAndManagementCopyOwnership(t *testing.T) 
 	if rec := serveSession(s, "GET", "/v1/instructions/"+copy.ID, authorCookie, ""); rec.Code != http.StatusNotFound {
 		t.Fatal("copy belonged to original author")
 	}
-	if rec := accountRequestTest(s, "POST", "/v1/public-resources/"+v.ID+"/withdraw", authorCookie, struct{}{}); rec.Code != http.StatusNoContent {
-		t.Fatalf("withdraw: %d %s", rec.Code, rec.Body.String())
+	if rec := accountRequestTest(s, "POST", "/v1/public-resources", adminCookie, publish); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "PUBLIC_RESOURCE_UNCHANGED") {
+		t.Fatalf("unchanged publication: %d %s", rec.Code, rec.Body.String())
+	}
+	legacy, err := store.PublishResource(authorCtx, controlplane.PublishResource{Kind: "instruction", SourceID: source.ID, Revision: source.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := accountRequestTest(s, "POST", "/v1/public-resources/"+legacy.ID+"/withdraw", authorCookie, struct{}{}); rec.Code != http.StatusForbidden {
+		t.Fatalf("legacy author withdrew publication: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, id := range []string{legacy.ID, v.ID} {
+		if rec := accountRequestTest(s, "POST", "/v1/public-resources/"+id+"/withdraw", adminCookie, struct{}{}); rec.Code != http.StatusNoContent {
+			t.Fatalf("admin withdraw: %d %s", rec.Code, rec.Body.String())
+		}
 	}
 	if rec := accountRequestTest(s, "POST", "/v1/public-resources/"+v.ID+"/copy", adminCookie, map[string]string{"name": "Rejected"}); rec.Code != http.StatusConflict {
 		t.Fatalf("withdrawn version copied: %d %s", rec.Code, rec.Body.String())

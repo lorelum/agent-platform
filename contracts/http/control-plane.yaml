@@ -37,6 +37,7 @@ paths:
         default: { $ref: '#/components/responses/Internal' }
     post:
       operationId: publishPublicResource
+      description: Administrator only. Publishes the administrator's own private source; an unchanged current definition is not republished. Republishing a withdrawn source creates a new publication ID.
       requestBody:
         required: true
         content:
@@ -48,6 +49,12 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PublicVersion' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: Stale source revision or PUBLIC_RESOURCE_UNCHANGED. An unchanged publication keeps its ID, version and publication time.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         default: { $ref: '#/components/responses/Internal' }
   /v1/public-resources/{versionID}:
     parameters:
@@ -67,7 +74,7 @@ paths:
       - { in: path, name: action, required: true, schema: { type: string, enum: [copy, withdraw] } }
     post:
       operationId: maintainPublicResource
-      description: copy creates an independently owned private resource; provenance never gates later private edits/application/deletion. withdraw removes the current publication from the library without cancelling accepted work or falling back to an older publication.
+      description: copy creates an independently owned private resource; provenance never gates later private edits/application/deletion. Administrator-only withdraw removes the current publication without cancelling accepted work or falling back to an older publication.
       requestBody:
         content:
           application/json:
@@ -88,6 +95,7 @@ paths:
                   id: { type: string }
                   kind: { type: string }
         '204': { description: Withdrawn. }
+        '403': { $ref: '#/components/responses/Forbidden' }
         default: { $ref: '#/components/responses/Internal' }
   /v1/containers/{containerID}/public-resources:
     parameters:

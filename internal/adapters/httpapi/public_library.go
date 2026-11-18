@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -49,6 +50,11 @@ func (s *Server) handlePublicVersion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, v)
 }
 func (s *Server) handlePublishPublic(w http.ResponseWriter, r *http.Request) {
+	admin := currentAccount(r)
+	if !admin.Admin {
+		writeAPIError(w, http.StatusForbidden, "FORBIDDEN", "administrator required")
+		return
+	}
 	if !s.publicReady(w) {
 		return
 	}
@@ -56,16 +62,12 @@ func (s *Server) handlePublishPublic(w http.ResponseWriter, r *http.Request) {
 	if decodeLimitedJSON(w, r, &in, 32<<10) != nil {
 		return
 	}
-	if currentAccount(r).Admin && (r.Header.Get("X-AP-Context") == "management" || r.Header.Get("Authorization") != "") {
-		table := map[string]string{"skill": "skills", "instruction": "instructions", "mcp": "mcp_sources", "plugin": "plugin_sources"}[in.Kind]
-		owner, err := s.containers.ResourceOwner(r.Context(), table, in.SourceID)
-		if err != nil {
-			writeMappedAPIError(w, err)
-			return
-		}
-		r = r.WithContext(accounts.WithAccess(r.Context(), accounts.Access{ActorID: currentAccount(r).ID, OwnerID: owner}))
+	ctx := accounts.WithAccess(r.Context(), accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
+	v, err := s.publicLibrary.PublishResource(ctx, in)
+	if errors.Is(err, controlplane.ErrPublicResourceUnchanged) {
+		writeAPIError(w, http.StatusConflict, "PUBLIC_RESOURCE_UNCHANGED", "内容未变化，未发布新版本")
+		return
 	}
-	v, err := s.publicLibrary.PublishResource(r.Context(), in)
 	if err != nil {
 		writeMappedAPIError(w, err)
 		return
@@ -77,28 +79,29 @@ func (s *Server) handlePublicAction(w http.ResponseWriter, r *http.Request) {
 	if !s.publicReady(w) {
 		return
 	}
-	v, err := s.publicLibrary.GetPublicVersion(r.Context(), r.PathValue("versionID"))
-	if err != nil {
-		writeMappedAPIError(w, err)
-		return
-	}
-	action := r.PathValue("action")
-	switch action {
+	switch r.PathValue("action") {
 	case "withdraw":
+		if !currentAccount(r).Admin {
+			writeAPIError(w, http.StatusForbidden, "FORBIDDEN", "administrator required")
+			return
+		}
 		var req struct{}
 		if decodeLimitedJSON(w, r, &req, 4096) != nil {
 			return
 		}
-		if currentAccount(r).Admin && (r.Header.Get("X-AP-Context") == "management" || r.Header.Get("Authorization") != "") {
-			r = r.WithContext(accounts.WithAccess(r.Context(), accounts.Access{ActorID: currentAccount(r).ID, OwnerID: v.AuthorID}))
-		}
-		if err := s.publicLibrary.WithdrawPublicVersion(r.Context(), v.ID); err != nil {
+		id := r.PathValue("versionID")
+		if err := s.publicLibrary.WithdrawPublicVersion(r.Context(), id); err != nil {
 			writeMappedAPIError(w, err)
 			return
 		}
-		s.recordAudit(r.Context(), "public.withdraw", "public:"+v.ID, nil)
+		s.recordAudit(r.Context(), "public.withdraw", "public:"+id, nil)
 		w.WriteHeader(204)
 	case "copy":
+		v, err := s.publicLibrary.GetPublicVersion(r.Context(), r.PathValue("versionID"))
+		if err != nil {
+			writeMappedAPIError(w, err)
+			return
+		}
 		var req struct {
 			Name    string      `json:"name"`
 			Binding mcp.Binding `json:"binding"`

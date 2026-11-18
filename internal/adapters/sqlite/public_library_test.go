@@ -70,6 +70,9 @@ func TestPublicReleasePinsCompleteContentAndIndependentCopies(t *testing.T) {
 			t.Fatalf("private and public revisions conflated: %+v", v)
 		}
 		releases[input.Kind] = v
+		if _, err := s.PublishResource(a, input); !errors.Is(err, controlplane.ErrPublicResourceUnchanged) {
+			t.Fatalf("unchanged %s publication: %v", input.Kind, err)
+		}
 	}
 	if _, err := s.GetSkill(b, authorSkill.ID); !errors.Is(err, accounts.ErrForbidden) {
 		t.Fatalf("public access relaxed private ownership: %v", err)
@@ -100,21 +103,30 @@ func TestPublicReleasePinsCompleteContentAndIndependentCopies(t *testing.T) {
 		t.Fatalf("replaced publication remained available for adoption: %v", err)
 	}
 	other := instructions.Instruction{ID: "other-instruction", Name: "Unrelated", Agent: "codex", Content: "unrelated"}
-	for range 2 {
-		other, err = s.SaveInstruction(a, other)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = s.PublishResource(a, controlplane.PublishResource{Kind: "instruction", SourceID: other.ID, Revision: other.Revision}); err != nil {
-			t.Fatal(err)
-		}
+	other, err = s.SaveInstruction(a, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherRelease, err := s.PublishResource(a, controlplane.PublishResource{Kind: "instruction", SourceID: other.ID, Revision: other.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err = s.SaveInstruction(a, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.PublishResource(a, controlplane.PublishResource{Kind: "instruction", SourceID: other.ID, Revision: other.Revision}); !errors.Is(err, controlplane.ErrPublicResourceUnchanged) {
+		t.Fatalf("private revision without public changes: %v", err)
+	}
+	if same, err := s.GetPublicVersion(a, otherRelease.ID); err != nil || !same.Current || same.PublishedAt != otherRelease.PublishedAt {
+		t.Fatalf("unchanged publication altered the current release: %+v %v", same, err)
 	}
 	listed, err := s.ListPublicVersions(b, "instruction")
 	if err != nil || len(listed) != 2 {
 		t.Fatalf("library must contain only the current publication of each resource: %+v %v", listed, err)
 	}
 	for _, v := range listed {
-		if v.ID == releases["instruction"].ID || v.Version != 2 || !v.Current || v.Agent != "codex" || v.Instruction != nil {
+		if (v.ID != otherRelease.ID && v.ID != v2.ID) || !v.Current || v.Agent != "codex" || v.Instruction != nil {
 			t.Fatalf("library exposed replaced content or lost current metadata: %+v", v)
 		}
 	}
@@ -136,8 +148,9 @@ func TestPublicReleasePinsCompleteContentAndIndependentCopies(t *testing.T) {
 	if err != nil || !strings.Contains(string(oldPlugin.Plugins[0].Source), "1.0.0") {
 		t.Fatalf("public npm target followed private edit: %+v %v", oldPlugin, err)
 	}
-	if err := s.WithdrawPublicVersion(b, releases["instruction"].ID); !errors.Is(err, accounts.ErrForbidden) {
-		t.Fatalf("consumer withdrew author version: %v", err)
+	reopened, err := s.PublishResource(a, controlplane.PublishResource{Kind: "instruction", SourceID: authorInstruction.ID, Revision: authorInstruction.Revision})
+	if err != nil || reopened.ID == v2.ID || reopened.Version != 3 || reopened.ResourceID != v2.ResourceID {
+		t.Fatalf("relisting must not reactivate the old publication ID: %+v %v", reopened, err)
 	}
 	for kind, v := range releases {
 		t.Run(kind, func(t *testing.T) {
@@ -227,6 +240,14 @@ func TestPublicMCPKeysOnlyAndRetainedAcceptance(t *testing.T) {
 	}
 	if v.MCP.Headers["Authorization"] != "" || v.MCP.SecretDigest != "" || strings.Contains(string(published), authorDigest) || strings.Contains(string(published), mcp.Mask) {
 		t.Fatal("published author credential metadata or a usable mask")
+	}
+	source.SecretDigest = rand.Text()
+	source, err = s.SaveMCPSource(a, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.PublishResource(a, controlplane.PublishResource{Kind: "mcp", SourceID: source.ID, Revision: source.Revision}); !errors.Is(err, controlplane.ErrPublicResourceUnchanged) {
+		t.Fatalf("rotating only the private credential changed the publication: %v", err)
 	}
 	listed, err := s.ListPublicVersions(b, "mcp")
 	if err != nil || len(listed) != 1 || listed[0].Transport != "http" || listed[0].Enabled == nil || !*listed[0].Enabled || listed[0].MCP != nil {

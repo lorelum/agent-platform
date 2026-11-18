@@ -3,11 +3,15 @@ package controlplane
 import (
 	"context"
 	"encoding/json"
+	"errors"
+
 	"github.com/lorelum/agent-platform/internal/assembly/instructions"
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/assembly/plugins"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
 )
+
+var ErrPublicResourceUnchanged = errors.New("public resource content unchanged")
 
 // PublicVersion is an independent release, not a private revision or an external binary pin.
 type PublicVersion struct {

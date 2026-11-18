@@ -14,6 +14,7 @@ export interface paths {
         /** @description Authenticated instance library. One current available publication per resource; a new publication replaces the previous library entry without changing accepted worker snapshots. */
         get: operations["listPublicResources"];
         put?: never;
+        /** @description Administrator only. Publishes the administrator's own private source; an unchanged current definition is not republished. Republishing a withdrawn source creates a new publication ID. */
         post: operations["publishPublicResource"];
         delete?: never;
         options?: never;
@@ -51,7 +52,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description copy creates an independently owned private resource; provenance never gates later private edits/application/deletion. withdraw removes the current publication from the library without cancelling accepted work or falling back to an older publication. */
+        /** @description copy creates an independently owned private resource; provenance never gates later private edits/application/deletion. Administrator-only withdraw removes the current publication without cancelling accepted work or falling back to an older publication. */
         post: operations["maintainPublicResource"];
         delete?: never;
         options?: never;
@@ -3229,6 +3230,16 @@ export interface operations {
                     "application/json": components["schemas"]["PublicVersion"];
                 };
             };
+            403: components["responses"]["Forbidden"];
+            /** @description Stale source revision or PUBLIC_RESOURCE_UNCHANGED. An unchanged publication keeps its ID, version and publication time. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             default: components["responses"]["Internal"];
         };
     };
@@ -3294,6 +3305,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            403: components["responses"]["Forbidden"];
             default: components["responses"]["Internal"];
         };
     };

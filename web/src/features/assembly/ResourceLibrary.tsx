@@ -109,6 +109,8 @@ export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKin
   const templates = kind === 'skill' && !shared && params.get('tab') !== 'content';
   const [publishing, setPublishing] = useState(false);
   const client = useQueryClient();
+  const session = useQuery({ queryKey: ['session'], queryFn: getSession });
+  const canManage = session.data?.admin === true;
   function change(view: 'mine' | 'shared' | 'templates') {
     setParams((current) => {
       const next = new URLSearchParams(current);
@@ -122,14 +124,14 @@ export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKin
     });
   }
   return <div className="page">
-    <div className="page-head"><h1>{publicLabels[kind]}</h1><div className="row"><button className="btn" onClick={() => setPublishing(true)}><Icon name="upload" size={15} />分享资源</button>{!shared ? actions : null}</div></div>
+    <div className="page-head"><h1>{publicLabels[kind]}</h1><div className="row">{canManage ? <button className="btn" onClick={() => setPublishing(true)}><Icon name="upload" size={15} />发布 / 更新资源</button> : null}{!shared ? actions : null}</div></div>
     <nav className="config-tabs" aria-label={`${publicLabels[kind]}资源视图`}>
       {kind === 'skill' ? <button className={`config-tab${templates ? ' active' : ''}`} aria-current={templates ? 'page' : undefined} onClick={() => change('templates')}>组合模板</button> : null}
       <button className={`config-tab${!shared && !templates ? ' active' : ''}`} aria-current={!shared && !templates ? 'page' : undefined} onClick={() => change('mine')}>我的{publicLabels[kind]}</button>
       <button className={`config-tab${shared ? ' active' : ''}`} aria-current={shared ? 'page' : undefined} onClick={() => change('shared')}>团队共享</button>
     </nav>
-    {shared ? <SharedResources kind={kind} /> : <div className="resource-list">{children}</div>}
-    {publishing ? <PublishDialog kind={kind} onClose={() => setPublishing(false)} onPublished={() => {
+    {shared ? <SharedResources kind={kind} canManage={canManage} /> : <div className="resource-list">{children}</div>}
+    {canManage && publishing ? <PublishDialog kind={kind} onClose={() => setPublishing(false)} onPublished={() => {
       setPublishing(false);
       void client.invalidateQueries({ queryKey: ['public-resources'] });
       void client.invalidateQueries({ queryKey: ['public-publish-choices', kind] });
@@ -138,14 +140,13 @@ export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKin
   </div>;
 }
 
-function SharedResources({ kind, worker, agents, onSelect }: { kind: PublicKind; worker?: string; agents?: string[]; onSelect?: (version: PublicVersionSummary, action: PublicAction) => void }) {
+function SharedResources({ kind, worker, agents, onSelect, canManage = false }: { kind: PublicKind; worker?: string; agents?: string[]; onSelect?: (version: PublicVersionSummary, action: PublicAction) => void; canManage?: boolean }) {
   const versions = useQuery({ queryKey: ['public-resources', kind], queryFn: () => listPublicVersions(kind) });
-  const session = useQuery({ queryKey: ['session'], queryFn: getSession });
   const [params, setParams] = useSearchParams();
   const [keyword, setKeyword] = useState('');
   const id = worker ? null : params.get('version');
   const action = params.get('action');
-  const mode = action === 'copy' || action === 'apply' || action === 'withdraw' ? action : 'view';
+  const mode = action === 'copy' || action === 'apply' || (action === 'withdraw' && canManage) ? action : 'view';
   const needle = keyword.trim().toLowerCase();
   const items = (versions.data?.items ?? []).filter((version) => !version.withdrawn && (!agents || !version.agent || agents.includes(version.agent)) && `${version.name} ${version.author}`.toLowerCase().includes(needle));
   function show(version: PublicVersionSummary, action: PublicAction) {
@@ -153,8 +154,7 @@ function SharedResources({ kind, worker, agents, onSelect }: { kind: PublicKind;
     else setParams((current) => { const next = new URLSearchParams(current); next.set('version', version.id); if (action === 'view') next.delete('action'); else next.set('action', action); return next; });
   }
   function entry(version: PublicVersionSummary) {
-    const maintain = session.data?.id === version.authorId || !!(session.data?.admin && params.get('scope') === 'management');
-    return <SharedResourceEntry key={version.resourceId} version={version} maintain={!worker && maintain} onAction={show} />;
+    return <SharedResourceEntry key={version.resourceId} version={version} maintain={canManage} onAction={show} />;
   }
   return <div className="resource-list">
     <div className="toolbar"><label className="search-field"><Icon name="search" size={15} /><input aria-label={`搜索共享${publicLabels[kind]}`} placeholder="搜索名称或作者" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label><button className="btn btn-ghost btn-icon-only btn-refresh" aria-label="刷新共享资源" disabled={versions.isFetching} onClick={() => void versions.refetch()}><Icon name="refresh" size={14} /></button></div>

@@ -1,11 +1,14 @@
 package sqlite
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/lorelum/agent-platform/internal/accounts"
@@ -107,6 +110,43 @@ func requirePublic(ctx context.Context, q queryer, id, kind string) error {
 	return err
 }
 
+// Publication identity excludes private revision and discovery provenance, not assembly inputs.
+func samePublicContent(a, b controlplane.PublicVersion) bool {
+	if a.Name != b.Name {
+		return false
+	}
+	switch a.Kind {
+	case "instruction":
+		return b.Instruction != nil && a.Instruction.Agent == b.Instruction.Agent && a.Instruction.Content == b.Instruction.Content
+	case "skill":
+		return b.Skill != nil && a.Skill.Directory == b.Skill.Directory && slices.EqualFunc(a.Files, b.Files, func(x, y skills.File) bool {
+			return x.Path == y.Path && x.Mode == y.Mode && bytes.Equal(x.Data, y.Data)
+		})
+	case "mcp":
+		if b.MCP == nil {
+			return false
+		}
+		x, y := *a.MCP, *b.MCP
+		x.Revision, y.Revision = 0, 0
+		return reflect.DeepEqual(x, y)
+	case "plugin":
+		x, y := a.Plugin, b.Plugin
+		if y == nil || len(y.Plugins) != 1 || x.Agent != y.Agent || x.URL != y.URL || x.Kind != y.Kind || x.Name != y.Name {
+			return false
+		}
+		p, q := x.Plugins[0], y.Plugins[0]
+		if p.ID != q.ID || p.Name != q.Name || p.Description != q.Description || p.Version != q.Version {
+			return false
+		}
+		if bytes.Equal(p.Source, q.Source) {
+			return true
+		}
+		var pSource, qSource any
+		return json.Unmarshal(p.Source, &pSource) == nil && json.Unmarshal(q.Source, &qSource) == nil && reflect.DeepEqual(pSource, qSource)
+	}
+	return false
+}
+
 func (s *Store) PublishResource(ctx context.Context, in controlplane.PublishResource) (controlplane.PublicVersion, error) {
 	var out controlplane.PublicVersion
 	table := map[string]string{"skill": "skills", "instruction": "instructions", "mcp": "mcp_sources", "plugin": "plugin_sources"}[in.Kind]
@@ -179,9 +219,8 @@ func (s *Store) PublishResource(ctx context.Context, in controlplane.PublishReso
 		if revision != in.Revision {
 			return apperr.ErrConfirmationExpired
 		}
-		raw, err := json.Marshal(out)
-		if err != nil {
-			return err
+		if in.Kind != "plugin" {
+			in.Plugin = ""
 		}
 		resource, err := skills.NewID("resource-")
 		if err != nil {
@@ -193,7 +232,20 @@ func (s *Store) PublishResource(ctx context.Context, in controlplane.PublishReso
 		if err = q.QueryRowContext(ctx, `SELECT id FROM public_resources WHERE kind=? AND author_id=? AND source_id=? AND plugin=?`, in.Kind, accounts.OwnerID(ctx), in.SourceID, in.Plugin).Scan(&out.ResourceID); err != nil {
 			return err
 		}
-		if err = q.QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0)+1 FROM public_versions WHERE resource_id=?`, out.ResourceID).Scan(&out.Version); err != nil {
+		latest, err := scanPublic(q.QueryRowContext(ctx, publicSelect+` WHERE v.resource_id=? ORDER BY v.version DESC LIMIT 1`, out.ResourceID))
+		switch {
+		case errors.Is(err, apperr.ErrNotFound):
+			out.Version = 1
+		case err != nil:
+			return err
+		default:
+			if !latest.Withdrawn && samePublicContent(out, latest) {
+				return controlplane.ErrPublicResourceUnchanged
+			}
+			out.Version = latest.Version + 1
+		}
+		raw, err := json.Marshal(out)
+		if err != nil {
 			return err
 		}
 		out.ID, err = skills.NewID("public-")
@@ -214,15 +266,10 @@ func (s *Store) WithdrawPublicVersion(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		// Only explicitly authorized management may maintain another author's release.
-		access, ok := accounts.RequestAccess(ctx)
-		if !ok || access.OwnerID != v.AuthorID {
-			return accounts.ErrForbidden
-		}
 		if !v.Current {
 			return apperr.ErrConflict
 		}
-		_, err = q.ExecContext(ctx, `UPDATE public_versions SET withdrawn=1,maintained_by=? WHERE id=?`, access.ActorID, id)
+		_, err = q.ExecContext(ctx, `UPDATE public_versions SET withdrawn=1,maintained_by=? WHERE id=?`, accounts.ActorID(ctx), id)
 		return err
 	})
 }

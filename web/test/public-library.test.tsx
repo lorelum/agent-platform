@@ -14,7 +14,7 @@ vi.mock('../src/shared/ui', async (original) => ({
   Dialog: ({ title, children, onDismiss }: { title: string; children: ReactNode; onDismiss: () => void }) => <section role="dialog" aria-label={title}><button onClick={onDismiss}>关闭</button>{children}</section>,
 }));
 
-async function mountLibrary() {
+async function mountLibrary(admin = true) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const current: PublicVersionSummary = {
     id: 'public-v2', resourceId: 'resource', kind: 'instruction', name: 'Shared fixture',
@@ -30,7 +30,7 @@ async function mountLibrary() {
     throw new Error(`Unexpected request: ${path}`);
   }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  client.setQueryData(['session'], { id: 'admin', admin: true });
+  client.setQueryData(['session'], admin ? { id: 'admin', admin } : { id: current.authorId, admin });
   const router = createMemoryRouter([{ path: '/instructions', element: <Instructions /> }], {
     initialEntries: ['/instructions?view=shared&scope=management'],
   });
@@ -55,8 +55,12 @@ async function mountLibrary() {
 }
 
 it('reads the current publication content without writing', async () => {
-  const view = await mountLibrary();
+  const view = await mountLibrary(false);
   try {
+    const buttons = [...view.host.querySelectorAll('button')].map((button) => button.textContent?.trim());
+    expect(buttons).not.toContain('发布 / 更新资源');
+    expect(buttons).not.toContain('下架');
+    expect(buttons).toContain('复制');
     await view.click('Shared fixture');
     expect(view.host.querySelector('textarea')?.value).toBe('Current publication content');
     expect(view.requests.every((request) => request.method === 'GET')).toBe(true);
@@ -66,6 +70,7 @@ it('reads the current publication content without writing', async () => {
 it('retains management authority while opening, closing, and switching resource views', async () => {
   const view = await mountLibrary();
   try {
+    expect(view.host.textContent).toContain('发布 / 更新资源');
     expect([...view.host.querySelectorAll('button')].some((button) => button.textContent?.trim() === '下架')).toBe(true);
     await view.click('Shared fixture');
     expect(new URLSearchParams(view.router.state.location.search).get('scope')).toBe('management');
