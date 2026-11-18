@@ -181,8 +181,9 @@ function SharedResourceEntry({ version, maintain, onAction }: { version: PublicV
     {version.sourceLabel ? <div className="skill-source"><span className="skill-source-icon" role="img" aria-label={version.sourceKind === 'github' ? 'GitHub' : '本地'}>{version.sourceKind === 'github' ? <GithubLogo size={17} /> : <FolderOpen size={17} />}</span>{version.sourceKind === 'github' ? <a className="skill-source-path" href={version.sourceLabel.startsWith('https://github.com/') ? version.sourceLabel : `https://github.com/${version.sourceLabel}`} target="_blank" rel="noreferrer">{version.sourceLabel.replace(/^https:\/\/github.com\//, '')}</a> : <span className="skill-source-path">{version.sourceLabel}</span>}</div> : null}
     {metadata}
   </article>;
+  const name = <><button className="config-name" onClick={() => onAction(version, 'view')}><span className="resource-name">{version.name}</span></button>{metadata}</>;
   return <tr>
-    <td><button className="config-name" onClick={() => onAction(version, 'view')}><span className="resource-name">{version.name}</span></button>{metadata}</td>
+    <td>{version.kind === 'plugin' ? <div className="resource-identity"><span className="resource-icon"><Icon name="package" size={18} /></span><div>{name}</div></div> : name}</td>
     {version.kind === 'mcp' ? <><td>{version.transport ? <span className="badge">{version.transport === 'stdio' ? 'stdio' : 'Streamable HTTP'}</span> : null}</td><td className={version.enabled ? undefined : 'muted'}>{version.enabled === undefined ? null : version.enabled ? '启用' : '停用'}</td></> : version.kind === 'plugin' ? <><td>{version.agent ? <span className="badge">{version.agent === 'codex' ? 'Codex' : 'OMP'}</span> : null}</td><td><span className="resource-meta">{version.sourceLabel}</span></td><td>{version.pluginVersion ? <span className="badge">{version.pluginVersion}</span> : null}</td></> : <><td>{version.agent ? <span className="badge instruction-agent">{version.agent === 'omp' ? 'OMP' : 'Codex'}</span> : null}</td><td className="mono">AGENTS.md</td></>}
     <td className="table-actions">{actions}</td>
   </tr>;
