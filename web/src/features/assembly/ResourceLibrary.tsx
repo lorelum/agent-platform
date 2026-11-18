@@ -21,7 +21,6 @@ import { FolderOpen, GithubLogo } from '@phosphor-icons/react';
 import { SkillIcon } from './SkillIcon';
 import type { IconName } from '../../shared/ui';
 import {
-  acceptedPublicResources,
   applyPublicVersion,
   getPublicVersion,
   listPublicVersions,
@@ -143,18 +142,17 @@ export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKin
   </div>;
 }
 
-function SharedResources({ kind, worker, agents, onSelect, canManage = false }: { kind: PublicKind; worker?: string; agents?: string[]; onSelect?: (version: PublicVersionSummary, action: PublicAction) => void; canManage?: boolean }) {
+function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boolean }) {
   const versions = useQuery({ queryKey: ['public-resources', kind], queryFn: () => listPublicVersions(kind) });
   const [params, setParams] = useSearchParams();
   const [keyword, setKeyword] = useState('');
-  const id = worker ? null : params.get('version');
+  const id = params.get('version');
   const action = params.get('action');
   const mode = action === 'copy' || action === 'apply' || (action === 'withdraw' && canManage) ? action : 'view';
   const needle = keyword.trim().toLowerCase();
-  const items = (versions.data?.items ?? []).filter((version) => !version.withdrawn && (!agents || !version.agent || agents.includes(version.agent)) && version.name.toLowerCase().includes(needle));
+  const items = (versions.data?.items ?? []).filter((version) => !version.withdrawn && version.name.toLowerCase().includes(needle));
   function show(version: PublicVersionSummary, action: PublicAction) {
-    if (onSelect) onSelect(version, action);
-    else setParams((current) => { const next = new URLSearchParams(current); next.set('version', version.id); if (action === 'view') next.delete('action'); else next.set('action', action); return next; });
+    setParams((current) => { const next = new URLSearchParams(current); next.set('version', version.id); if (action === 'view') next.delete('action'); else next.set('action', action); return next; });
   }
   function entry(version: PublicVersionSummary) {
     return <SharedResourceEntry key={version.resourceId} version={version} maintain={canManage} onAction={show} />;
@@ -311,17 +309,11 @@ function PublishDialog({
 function PublicVersionDialog({
   id,
   mode = 'view',
-  worker,
-  agents,
   onClose,
-  onApplied,
 }: {
   id: string;
   mode?: PublicAction;
-  worker?: string;
-  agents?: string[];
   onClose: () => void;
-  onApplied?: () => void;
 }) {
   const version = useQuery({ queryKey: ['public-version', id], queryFn: () => getPublicVersion(id) });
   const [params] = useSearchParams();
@@ -339,7 +331,7 @@ function PublicVersionDialog({
   }
   return <Dialog title={`${titles[mode]}${v?.name ?? '资源'}`} onDismiss={onClose} dismissDisabled={busy}>
     <ErrorBanner error={unavailable ? '资源已更新或下架' : error ?? version.error ?? (v && mode === 'view' ? '资源详情不完整' : null)} />
-    {v && !unavailable && mode !== 'view' ? mode === 'copy' ? <CopyPublic version={v} onBusy={setBusy} /> : mode === 'apply' ? <ApplyPublic version={v} worker={worker} agents={agents} onBusy={setBusy} onApplied={onApplied} /> : <div className="dialog-actions">
+    {v && !unavailable && mode !== 'view' ? mode === 'copy' ? <CopyPublic version={v} onBusy={setBusy} /> : mode === 'apply' ? <ApplyPublic version={v} onBusy={setBusy} /> : <div className="dialog-actions">
       <button className="btn" disabled={busy} onClick={onClose}>取消</button>
       <button className="btn btn-danger" disabled={busy} onClick={async () => {
         setBusy(true);
@@ -413,24 +405,17 @@ function CopyPublic({ version, onBusy }: { version: PublicVersion; onBusy: (busy
 }
 function ApplyPublic({
   version,
-  worker,
-  agents,
   onBusy,
-  onApplied,
 }: {
   version: PublicVersion;
-  worker?: string;
-  agents?: string[];
   onBusy: (busy: boolean) => void;
-  onApplied?: () => void;
 }) {
   const [params] = useSearchParams();
   const environments = useQuery({
     queryKey: ['containers', 'public-resource-targets'],
     queryFn: listAllContainers,
-    enabled: !worker,
   });
-  const [selected, setSelected] = useState(worker ?? '');
+  const [selected, setSelected] = useState('');
   const [preferredAgent, setPreferredAgent] = useState<'codex' | 'omp'>('codex');
   const [reload, setReload] = useState(false);
   const [binding, setBinding] = useState<Binding>({});
@@ -446,9 +431,9 @@ function ApplyPublic({
     (item) => item.status === 'running' && (!fixedAgent || item.agents?.includes(fixedAgent)),
   );
   const target = targets.find((item) => item.id === selected);
-  const availableAgents = (['codex', 'omp'] as const).filter((value) => (worker ? agents : target?.agents)?.includes(value));
+  const availableAgents = (['codex', 'omp'] as const).filter((value) => target?.agents?.includes(value));
   const agent = fixedAgent ?? (availableAgents.includes(preferredAgent) ? preferredAgent : availableAgents[0]);
-  const canPreview = !!(worker || target) && (version.kind !== 'mcp' || !!agent) && bindingComplete(version, binding);
+  const canPreview = !!target && (version.kind !== 'mcp' || !!agent) && bindingComplete(version, binding);
   const request: Schemas['PublicApplyRequest'] = { agent, reload, binding };
   async function act(apply: boolean) {
     if (writing.current || !canPreview || (apply && !preview?.confirmation)) return;
@@ -461,7 +446,6 @@ function ApplyPublic({
       else {
         setResult(await applyPublicVersion(selected, version.id, { ...request, confirmation: preview?.confirmation }));
         setBinding({});
-        onApplied?.();
         if (version.plugin) {
           try {
             setNative(await listNativePlugins(selected, version.plugin.agent));
@@ -484,22 +468,18 @@ function ApplyPublic({
   }
   return (
     <fieldset className="form-fields stack" disabled={busy}>
-      {!worker ? (
-        <div className="form-field">
-          <span>目标环境</span>
-          <SelectMenu
-            ariaLabel="公共资源目标环境"
-            value={selected}
-            onChange={(value) => { setSelected(value); setPreview(null); }}
-            disabled={!!result || environments.isPending || !targets.length}
-            placeholder={environments.isPending ? '加载环境…' : targets.length ? '选择环境' : '没有可用环境'}
-            searchable
-            options={targets.map((item) => ({ value: item.id, label: item.name }))}
-          />
-        </div>
-      ) : (
-        <Field label="目标环境">{worker}</Field>
-      )}
+      <div className="form-field">
+        <span>目标环境</span>
+        <SelectMenu
+          ariaLabel="公共资源目标环境"
+          value={selected}
+          onChange={(value) => { setSelected(value); setPreview(null); }}
+          disabled={!!result || environments.isPending || !targets.length}
+          placeholder={environments.isPending ? '加载环境…' : targets.length ? '选择环境' : '没有可用环境'}
+          searchable
+          options={targets.map((item) => ({ value: item.id, label: item.name }))}
+        />
+      </div>
       {!result && version.mcp ? (
         <>
           {availableAgents.length > 1 ? <div className="form-field">
@@ -542,7 +522,7 @@ function ApplyPublic({
               }}><Icon name="refresh" size={15} /></button>
             </div>
           ) : null}
-          {!worker ? <div className="dialog-actions"><Link className="btn" to={`/environments/${selected}?tab=resources&resource=${version.kind}${params.get('scope') === 'management' ? '&scope=management' : ''}`}>查看环境</Link></div> : null}
+          <div className="dialog-actions"><Link className="btn" to={`/environments/${selected}?tab=resources&resource=${version.kind}${params.get('scope') === 'management' ? '&scope=management' : ''}`}>查看环境</Link></div>
         </>
       ) : preview ? (
         <>
@@ -565,39 +545,4 @@ function ApplyPublic({
       )}
     </fieldset>
   );
-}
-
-
-export function ResourcePicker({ kind, worker, agents, disabled, onApplied, children }: {
-  kind: PublicKind; worker: string; agents?: string[]; disabled?: boolean; onApplied?: () => void;
-  children: (close: () => void) => ReactNode;
-}) {
-  const [selection, setSelection] = useState<'closed' | 'browse' | { id: string; mode: PublicAction }>('closed');
-  const [view, setView] = useState<'mine' | 'shared'>('mine');
-  return <>
-    <button type="button" className="btn btn-small" disabled={disabled} onClick={() => setSelection('browse')}><Icon name="plus" size={14} />选择{publicLabels[kind]}</button>
-    {selection === 'browse' ? <Dialog title={`选择${publicLabels[kind]}`} onDismiss={() => setSelection('closed')} wide>
-      <div className="stack"><nav className="config-tabs" aria-label="资源来源">
-        <button className={`config-tab${view === 'mine' ? ' active' : ''}`} onClick={() => setView('mine')}>我的资源</button>
-        <button className={`config-tab${view === 'shared' ? ' active' : ''}`} onClick={() => setView('shared')}>团队共享</button>
-      </nav>
-      {view === 'mine' ? children(() => setSelection('closed')) : <SharedResources kind={kind} worker={worker} agents={agents} onSelect={(version, mode) => setSelection({ id: version.id, mode })} />}
-      {view === 'mine' && kind === 'mcp' ? <div className="dialog-actions"><button type="button" className="btn" onClick={() => setSelection('closed')}>完成选择</button></div> : null}
-      </div>
-    </Dialog> : null}
-    {typeof selection === 'object' ? <PublicVersionDialog key={`${selection.id}:${selection.mode}`} id={selection.id} mode={selection.mode} worker={worker} agents={agents} onApplied={onApplied} onClose={() => setSelection('browse')} /> : null}
-  </>;
-}
-
-export function AcceptedResourceTags({ kind, worker, agents }: { kind: PublicKind; worker: string; agents?: string[] }) {
-  const accepted = useQuery({ queryKey: ['accepted-public-resources', worker], queryFn: () => acceptedPublicResources(worker) });
-  const [viewing, setViewing] = useState<string | null>(null);
-  const uses = accepted.data?.items.filter((use) => use.kind === kind) ?? [];
-  return <>
-    <ErrorBanner error={accepted.error} />
-    {uses.length ? <div className="row">{uses.map((use) => {
-      return <button className="badge" key={`${use.versionId}:${use.target}`} onClick={() => setViewing(use.versionId)}>{use.name} · v{use.version} · {use.target}{use.result?.status ? <StatusBadge value={use.result.status} /> : null}</button>;
-    })}</div> : null}
-    {viewing ? <PublicVersionDialog key={viewing} id={viewing} worker={worker} agents={agents} onClose={() => setViewing(null)} /> : null}
-  </>;
 }

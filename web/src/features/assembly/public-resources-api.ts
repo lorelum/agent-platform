@@ -19,10 +19,6 @@ export const listPublicVersions = async (kind?: PublicKind) =>
   readJson<Schemas['PublicVersionList']>(await authedFetch(`/v1/public-resources${kind ? `?kind=${kind}` : ''}`));
 export const getPublicVersion = async (id: string) =>
   readJson<PublicVersion>(await authedFetch(`/v1/public-resources/${encodeURIComponent(id)}`));
-export const acceptedPublicResources = async (worker: string) =>
-  readJson<{ items: Schemas['PublicUse'][] }>(
-    await authedFetch(`/v1/containers/${encodeURIComponent(worker)}/public-resources`),
-  );
 export async function previewPublicVersion(worker: string, id: string, request: Schemas['PublicApplyRequest']) {
   return readJson<Schemas['PublicApplyPreview']>(
     await authedFetch(

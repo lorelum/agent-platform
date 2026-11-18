@@ -57,6 +57,15 @@
 .mcp-controls .search-field {
   flex: 0 1 240px;
 }
+.selection-option.mcp-inventory-option {
+  min-height: 54px;
+  padding: 7px 12px;
+  border-color: var(--border);
+  background: var(--surface);
+}
+.mcp-inventory-option > svg {
+  color: var(--muted);
+}
 .mcp-actions {
   padding-top: 16px;
   border-top: 1px solid var(--border);

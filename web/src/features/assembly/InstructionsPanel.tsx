@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Info } from '@phosphor-icons/react';
 import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, readJson } from '../../api/client';
 import { listInstructions } from './instructions-api';
 import { Dialog, ErrorBanner, Field, Icon, SelectMenu } from '../../shared/ui';
 import { useInjectionProgress } from './useInjectionProgress';
-import { AcceptedResourceTags, ResourcePicker } from './ResourceLibrary'
 import './skills.css';
 
 type Agent = 'codex' | 'omp';
@@ -62,16 +62,15 @@ export function InstructionsPanel({ id, running, agents, lockedInstruction, onBu
  const configured = current.data?.items.filter((item) => agents.includes(item.agent) && item.instruction) ?? [];
  return <section className={lockedInstruction ? 'stack' : 'card env-apply'}>
   {!lockedInstruction ? <div className="section-head"><h3>用户指令</h3></div> : null}
-  {!lockedInstruction ? <div className="env-stage-grid">{configured.map((item) => item.instruction ? <Field label={`${item.agent === 'omp' ? 'OMP' : 'Codex'} · AGENTS.md`} key={item.agent}>
+  {!lockedInstruction && configured.length ? <div className="env-stage-grid">{configured.map((item) => item.instruction ? <Field label={`${item.agent === 'omp' ? 'OMP' : 'Codex'} · AGENTS.md`} key={item.agent}>
    <div className="env-stage"><span>{item.instruction.name}</span>
     <span className={`badge badge-${item.instruction.status === 'succeeded' ? 'ok' : item.instruction.status === 'failed' ? 'error' : 'warn'}`}>{item.instruction.status === 'succeeded' ? '注入成功' : item.instruction.status === 'failed' ? '注入失败' : item.instruction.status === 'accepted' || item.instruction.status === 'dispatched' ? '注入中' : '结果未知'}</span>
    </div>
   </Field> : null)}</div> : null}
-  {!lockedInstruction ? <AcceptedResourceTags kind="instruction" worker={id} agents={agents} /> : null}
   <ErrorBanner error={error ?? (!lockedInstruction ? current.error ?? profiles.error : null)} />
-  <p className="muted">将完整覆盖目标 Agent 的用户 AGENTS.md，本地修改会丢失；并中断、重载该 Agent 的未归档顶层会话，不自动续跑。</p>
+  <div className="banner banner-hint"><Info size={16} aria-hidden="true" /><span>将完整覆盖目标 Agent 的用户 AGENTS.md，本地修改会丢失；并中断、重载该 Agent 的未归档顶层会话，不自动续跑。</span></div>
   <div className="assembly-controls">
-   {!lockedInstruction ? <div className="form-field"><span>目标配置</span><div className="row"><ResourcePicker kind="instruction" worker={id} agents={agents} disabled={!running || busy || progress.pending}>{(close) => <div className="stack"><ErrorBanner error={profiles.error} /><SelectMenu ariaLabel="用户指令配置" value={selected} disabled={busy || progress.pending} onChange={(value) => { setSelected(value); progress.reset(); setError(null); close(); }} placeholder="选择命名配置" searchable searchPlaceholder="搜索名称或 ID" options={available.map((p) => ({ value: p.id, label: `${p.name} · ${p.agent === 'omp' ? 'OMP' : 'Codex'}`, searchText: `${p.name} ${p.id} ${p.agent}`, note: `v${p.revision}` }))} />{!available.length ? <p className="muted">暂无个人配置，也可以直接选用团队共享指令。</p> : null}</div>}</ResourcePicker><span className="resource-meta">{choice?.name ?? '尚未选择'}</span></div></div> : null}
+   {!lockedInstruction ? <div className="form-field"><span>目标配置</span><SelectMenu ariaLabel="用户指令配置" value={selected} disabled={!running || busy || progress.pending} onChange={(value) => { setSelected(value); progress.reset(); setError(null); }} placeholder="选择命名配置" searchable searchPlaceholder="搜索名称或 ID" options={available.map((p) => ({ value: p.id, label: `${p.name} · ${p.agent === 'omp' ? 'OMP' : 'Codex'}`, searchText: `${p.name} ${p.id} ${p.agent}`, note: `v${p.revision}` }))} /></div> : null}
    <div className={lockedInstruction ? 'dialog-actions' : 'skill-actions'}>
     {onCancel ? <button type="button" className="btn" disabled={progress.pending} onClick={onCancel}>取消</button> : null}
     <button type="button" className="btn btn-primary operation-feedback" data-state={clearAgent ? 'idle' : progress.feedbackState} aria-live="polite" aria-busy={!clearAgent && progress.pending} title={clearAgent ? undefined : progress.description} disabled={!running || !choice || progress.pending || uncertain || !!progress.operation} onClick={() => { if (choice) void apply(choice.agent, choice.id); }}><Icon name="upload" size={14} />{(!clearAgent ? progress.label : null) ?? (lockedInstruction ? '注入并重载' : '覆盖并重载')}</button>

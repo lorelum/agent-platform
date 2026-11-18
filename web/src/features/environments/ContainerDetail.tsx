@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowClockwise, Pause, Power } from '@phosphor-icons/react';
@@ -70,6 +70,7 @@ export default function ContainerDetail({ id }: { id: string }) {
   function selectTab(next: Tab) {
     const params = new URLSearchParams(searchParams);
     params.set('tab', next);
+    params.delete('resource');
     setSearchParams(params, { replace: true });
   }
 
@@ -143,7 +144,7 @@ export default function ContainerDetail({ id }: { id: string }) {
   const transient = detail?.status === 'creating' || detail?.status === 'deleting';
 
   return (
-    <div className="page env-detail">
+    <div className={tab === 'resources' ? 'page env-detail env-detail-resources' : 'page env-detail'}>
       <div>
         <Link className="back-link" to={searchParams.get('scope') === 'management' ? '/environments?scope=management' : '/environments'}>
           <Icon name="arrow-left" size={14} /> 环境
@@ -740,14 +741,46 @@ function ConfirmDialog({
 }
 
 function ResourcesTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
-  const [params, setParams] = useSearchParams();
-  const selected = params.get('resource');
-  const kind = selected === 'mcp' || selected === 'plugin' || selected === 'instruction' ? selected : 'skill';
+  const [params] = useSearchParams();
+  const resource = params.get('resource');
+  const [fold, setFold] = useState<{ side: 'left' | 'right'; collapsed: boolean } | null>(null);
+  const collapsed = fold?.collapsed ? fold.side : null;
+  const [nearDivider, setNearDivider] = useState(false);
+  const dividerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (resource === 'skill' || resource === 'instruction' || resource === 'mcp' || resource === 'plugin') {
+      document.getElementById(`env-resource-${resource}`)?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [resource]);
+
   const running = detail.status === 'running';
-  return <>
-    <nav className="config-tabs" aria-label="环境资源类型">
-      {([['skill', 'Skill'], ['instruction', '用户指令'], ['mcp', 'MCP'], ['plugin', 'Plugin']] as const).map(([key, label]) => <button key={key} className={`config-tab${kind === key ? ' active' : ''}`} aria-current={kind === key ? 'page' : undefined} onClick={() => setParams((current) => { const next = new URLSearchParams(current); next.set('resource', key); return next; })}>{label}</button>)}
-    </nav>
-    {kind === 'skill' ? <SkillsPanel id={detail.id} running={running} /> : kind === 'instruction' ? <InstructionsPanel id={detail.id} running={running} agents={detail.agents ?? []} /> : kind === 'mcp' ? <MCPPanel id={detail.id} running={running} agents={detail.agents ?? []} /> : <PluginPanel id={detail.id} running={running} agents={detail.agents ?? []} />}
-  </>;
+  const agents = detail.agents ?? [];
+  return <div className="env-resource-grid" data-fold-side={fold?.side} data-collapsed={collapsed ?? undefined} data-near-divider={nearDivider || undefined}
+    onPointerMove={(event) => {
+      const divider = dividerRef.current;
+      if (!divider || event.pointerType === 'touch' || !(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
+      const bounds = divider.getBoundingClientRect();
+      setNearDivider(bounds.width > 0
+        && Math.abs(event.clientX - (bounds.left + bounds.width / 2)) <= 200
+        && Math.abs(event.clientY - (bounds.top + bounds.height / 2)) <= 200);
+    }}
+    onPointerLeave={() => setNearDivider(false)}>
+    <section id="env-resource-left" className="env-resource-column" aria-label="Skill 和用户指令" tabIndex={0}>
+      <div id="env-resource-skill"><SkillsPanel id={detail.id} running={running} /></div>
+      <div id="env-resource-instruction"><InstructionsPanel id={detail.id} running={running} agents={agents} /></div>
+    </section>
+    <div className="env-resource-divider" ref={dividerRef}>
+      {(['left', 'right'] as const).map((side) => {
+        if (collapsed && collapsed !== side) return null;
+        const label = `${collapsed === side ? '展开' : '收起'}${side === 'left' ? '左' : '右'}列`;
+        return <button key={side} type="button" className="env-resource-fold" data-side={side} aria-label={label} title={label}
+          aria-controls={`env-resource-${side}`} aria-expanded={collapsed !== side}
+          onClick={() => setFold({ side, collapsed: collapsed !== side })} />;
+      })}
+    </div>
+    <section id="env-resource-right" className="env-resource-column" aria-label="MCP、Plugin 和 Hook" tabIndex={0}>
+      <div id="env-resource-mcp"><MCPPanel id={detail.id} running={running} agents={agents} /></div>
+      <div id="env-resource-plugin" className="env-resource-extensions"><PluginPanel id={detail.id} running={running} agents={agents} /></div>
+    </section>
+  </div>;
 }
