@@ -364,6 +364,13 @@ func (c *Client) Restart(ctx context.Context, ref environment.ObjectRefs) error 
 	}
 	tmplAnno := dep.Spec.Template.Annotations
 	tmplAnno[AnnotationRestartedAt] = restartStamp(tmplAnno[AnnotationRestartedAt])
+	for i := range dep.Spec.Template.Spec.Containers {
+		container := &dep.Spec.Template.Spec.Containers[i]
+		if container.Name == "codex" {
+			setWorkerPodUID(container)
+			break
+		}
+	}
 	if _, err := c.clientset.AppsV1().Deployments(c.namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
 		return fmt.Errorf("restart deployment %s: %w", ref.Deployment, err)
 	}

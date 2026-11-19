@@ -170,6 +170,8 @@ running 按固定新目标替换；只有受理时仍为 released 才仅更新�
 
 `GET /v1/containers/$ID/runtime-update-status` 独立只读观察实际 owned Deployment/ReplicaSet/Pod、镜像、init、Ready 及同 PodUID 健康 IPC。保存目标、旧 Ready Pod、旧 IPC 或固定 runtimeVersion 都不证明完成。观测失败表示“未确认”，不是成功或运行失败；实际故障显示安全原因及是否仍有 Ready Pod，不保证 Paseo/推理健康。released 仍有旧 Pod 时如实显示“尚未观察到归零”，目标尚未经运行验证。修复沿用原目标和既有对拍边界，不自动回滚或清数据。
 
+仅升级 Control Plane 不会为补 `POD_UID` 自动重建存量 Worker。若目标镜像已 Ready 但旧 Pod 未注入此字段，修复上线后通过平台对该 Worker 执行一次显式重启，随后回读运行版本；不要手改 Deployment。
+
 更新键、原 revision 与 target 定位不可变已受理目标，包括历史维护/OMP 更新记录；历史选择字段留在数据库中但不再是新请求输入。重放只返回原目标，不重新解析模板或写实例 Secret。无 target 的旧调用不再受理，已发布迁移不改写。
 
 Agent 集合在创建时确定，更新不能安装/卸载 OMP 或改变 Codex/OMP 选集。已有 OMP 的更新保持确切快照并核验实例 Secret；内容变更使用独立 OMP 应用入口。需要不同 Agent 集合时新建环境，不将新环境或新空卷称为原数据恢复。

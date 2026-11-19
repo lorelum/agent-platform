@@ -314,7 +314,7 @@ func podSpecDrifts(live, want corev1.PodSpec) bool {
 		lc, wc := &live.Containers[i], &want.Containers[i]
 		if lc.Name != wc.Name || lc.Image != wc.Image || lc.ImagePullPolicy != wc.ImagePullPolicy ||
 			!reflect.DeepEqual(lc.Command, wc.Command) || !reflect.DeepEqual(lc.Args, wc.Args) ||
-			!reflect.DeepEqual(lc.Env, wc.Env) || !reflect.DeepEqual(lc.Resources, wc.Resources) ||
+			workerEnvDrifts(lc.Env, wc.Env) || !reflect.DeepEqual(lc.Resources, wc.Resources) ||
 			!reflect.DeepEqual(lc.VolumeMounts, wc.VolumeMounts) ||
 			procMountOf(lc.SecurityContext) != procMountOf(wc.SecurityContext) ||
 			containerPortsDrift(lc.Ports, wc.Ports) ||
@@ -323,6 +323,15 @@ func podSpecDrifts(live, want corev1.PodSpec) bool {
 		}
 	}
 	return false
+}
+
+func workerEnvDrifts(live, want []corev1.EnvVar) bool {
+	// The renderer appends POD_UID. Its absence alone must not restart an
+	// existing Worker; the next Pod spec change or explicit restart installs it.
+	if len(want) == len(live)+1 && want[len(want)-1].Name == workerPodUIDEnv {
+		want = want[:len(want)-1]
+	}
+	return !reflect.DeepEqual(live, want)
 }
 
 // Compare only owned probe fields; kube-apiserver defaults must not cause rollouts.
