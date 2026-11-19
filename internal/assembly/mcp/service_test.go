@@ -312,8 +312,8 @@ func TestPublicMCPPreservesEachTargetBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	publicSelection := mcp.Request{
-		Agents: []string{"codex"}, SourceIDs: []string{private.ID, version.ID},
-		RetainSourceIDs: []string{private.ID},
+		Agents: []string{"codex", "omp"}, SourceIDs: []string{version.ID},
+		RetainSourceIDs: map[string][]string{"codex": {private.ID}},
 		Bindings:        map[string]mcp.Binding{version.ID: {Headers: map[string]string{"Authorization": "codex-fixture"}}},
 	}
 	assertPrivate := func(wantURL string) {
@@ -337,6 +337,48 @@ func TestPublicMCPPreservesEachTargetBinding(t *testing.T) {
 	}
 	apply(publicSelection)
 	assertPrivate("https://example.invalid/private-original")
+	bound, err := store.GetMCPState(ctx, "bindings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err = secrets.ReadMCPSecret(ctx, "bindings", true, bound.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range publicSelection.Agents {
+		entries := snapshot.Agents[agent]
+		last := entries[len(entries)-1]
+		if last.ID != version.ID || last.Headers["Authorization"] != "codex-fixture" {
+			t.Fatalf("%s did not receive the supplied binding for the selected release", agent)
+		}
+	}
+	added, err := service.Save(ctx, mcp.Source{Name: "Added", Enabled: true, Transport: "http", URL: "https://example.invalid/added"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(mcp.Request{Agents: []string{"codex"}, SourceIDs: []string{}, UpsertSourceID: added.ID})
+	assertPrivate("https://example.invalid/private-original")
+	afterUpsert, err := store.GetMCPState(ctx, "bindings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := afterUpsert.Snapshot.Agents["codex"]
+	if len(got) != 3 || got[1].ID != version.ID || got[2].ID != added.ID || afterUpsert.Snapshot.Agents["omp"][0].ID != version.ID {
+		t.Fatalf("upsert changed unrelated selections or did not add the requested source: %+v", afterUpsert.Snapshot.Agents)
+	}
+	apply(mcp.Request{Agents: []string{"codex", "omp"}, SourceIDs: []string{}, UpsertSourceID: added.ID})
+	assertPrivate("https://example.invalid/private-original")
+	afterBoth, err := store.GetMCPState(ctx, "bindings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	codex, omp := afterBoth.Snapshot.Agents["codex"], afterBoth.Snapshot.Agents["omp"]
+	if len(codex) != 3 || codex[1].ID != version.ID || codex[2].ID != added.ID || len(omp) != 2 || omp[0].ID != version.ID || omp[1].ID != added.ID {
+		t.Fatalf("multi-agent upsert did not preserve each Agent's selections: %+v", afterBoth.Snapshot.Agents)
+	}
 	apply(mcp.Request{Agents: []string{"codex"}, SourceIDs: []string{private.ID, version.ID}})
 	assertPrivate(private.URL)
 	if err := service.Delete(ctx, private.ID, private.Revision); err != nil {

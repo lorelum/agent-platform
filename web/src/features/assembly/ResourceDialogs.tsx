@@ -7,6 +7,29 @@ type InstructionValue = Schemas['InstructionWrite'] & { id?: string };
 export type ValuePair = { key: string; value: string };
 type MCPSource = Schemas['MCPSource'];
 
+export const mcpAgents = ['codex', 'omp'] as const;
+export type MCPAgent = (typeof mcpAgents)[number];
+const mcpAgentLabels: Record<MCPAgent, string> = { codex: 'Codex', omp: 'OMP' };
+
+export function MCPAgentChoices({ agents, selected, onChange, disabled }: {
+  agents: readonly MCPAgent[];
+  selected: readonly MCPAgent[];
+  onChange: (value: MCPAgent[]) => void;
+  disabled: boolean;
+}) {
+  if (agents.length === 1) return <Field label="目标 Agent">{mcpAgentLabels[agents[0]]}</Field>;
+  if (!agents.length) return null;
+  return <fieldset className="mcp-agent-choices" disabled={disabled}>
+    <legend>目标 Agent</legend>
+    {agents.map((agent) => <label className="selection-option" key={agent}>
+      <span>{mcpAgentLabels[agent]}</span>
+      <input type="checkbox" checked={selected.includes(agent)} onChange={(event) => {
+        onChange(event.target.checked ? [...selected, agent] : selected.filter((value) => value !== agent));
+      }} />
+    </label>)}
+  </fieldset>;
+}
+
 export function InstructionDialog({ value, onChange, onSubmit, onClose, busy = false, error, protection }: {
   value: InstructionValue;
   onChange?: (value: InstructionValue) => void;

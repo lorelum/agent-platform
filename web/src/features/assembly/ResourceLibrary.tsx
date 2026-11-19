@@ -16,7 +16,7 @@ import {
 } from '../../shared/ui';
 import { listAllContainers } from '../environments/api';
 import { listNativePlugins } from './plugins-api';
-import { InstructionDialog, MCPSourceDialog, PluginDetailDialog } from './ResourceDialogs';
+import { InstructionDialog, MCPAgentChoices, MCPSourceDialog, mcpAgents, PluginDetailDialog, type MCPAgent } from './ResourceDialogs';
 import { FolderOpen, GithubLogo } from '@phosphor-icons/react';
 import { SkillIcon } from './SkillIcon';
 import type { IconName } from '../../shared/ui';
@@ -31,6 +31,7 @@ import {
   type PublicVersion,
   type PublicVersionSummary,
 } from './public-resources-api';
+import { useOperationStatus } from './useInjectionProgress';
 import './config-pages.css';
 import './skills.css';
 
@@ -50,7 +51,7 @@ export function PublicBindings({
         Object.keys(source[section] ?? {}).map((key) => (
           <label className="form-field" key={`${section}:${key}`}>
             <span>
-              {section} · {key}（个人绑定）
+              {section === 'headers' ? '请求头' : '环境变量'} · {key}（个人凭据）
             </span>
             <PasswordInput
               required
@@ -78,7 +79,7 @@ export function PublicResult({ result }: { result: Schemas['PublicApplyResult'] 
   return (
     <div className="stack" role="status">
       <div className="resource-actions">
-        <StatusBadge value={result.status} />
+        <StatusBadge value={result.status === 'completed' ? 'succeeded' : ['accepted', 'dispatched'].includes(result.status) ? 'applying' : result.status} />
         {result.file ? <span>文件：{result.file}</span> : null}
         {typeof result.native === 'string' ? <span>原生操作：{result.native}</span> : null}
         {result.persistence ? <span>持久化：{result.persistence}</span> : null}
@@ -148,7 +149,7 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
   const [keyword, setKeyword] = useState('');
   const id = params.get('version');
   const action = params.get('action');
-  const mode = action === 'copy' || action === 'apply' || (action === 'withdraw' && canManage) ? action : 'view';
+  const mode = action === 'copy' || (action === 'apply' && kind !== 'skill') || (action === 'withdraw' && canManage) ? action : 'view';
   const needle = keyword.trim().toLowerCase();
   const items = (versions.data?.items ?? []).filter((version) => !version.withdrawn && version.name.toLowerCase().includes(needle));
   function show(version: PublicVersionSummary, action: PublicAction) {
@@ -176,7 +177,7 @@ function SharedResourceEntry({ version, maintain, onAction }: { version: PublicV
   const published = new Date(version.publishedAt);
   const actions = <div className="row">
     <button type="button" className="btn btn-ghost btn-small" onClick={() => onAction(version, 'copy')}><Icon name="copy" size={14} />复制</button>
-    <button type="button" className="btn btn-small" onClick={() => onAction(version, 'apply')}><Icon name="upload" size={14} />选用</button>
+    {version.kind !== 'skill' ? <button type="button" className="btn btn-small" onClick={() => onAction(version, 'apply')}><Icon name="upload" size={14} />选用</button> : null}
     {maintain ? <button type="button" className="btn btn-ghost btn-small config-danger" onClick={() => onAction(version, 'withdraw')}><Icon name="download" size={14} />下架</button> : null}
   </div>;
   if (version.kind === 'skill') return <article className="skill-library-card">
@@ -307,7 +308,7 @@ function PublishDialog({
 
 function PublicVersionDialog({
   id,
-  mode = 'view',
+  mode: requestedMode = 'view',
   onClose,
 }: {
   id: string;
@@ -320,6 +321,7 @@ function PublicVersionDialog({
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const v = version.data;
+  const mode = requestedMode === 'apply' && v?.kind === 'skill' ? 'view' : requestedMode;
   const titles = { view: '', copy: '复制 · ', apply: '选用 · ', withdraw: '下架 · ' };
   const unavailable = v && mode !== 'view' && (v.withdrawn || !v.current);
   if (mode === 'view' && v) {
@@ -415,11 +417,10 @@ function ApplyPublic({
     queryFn: listAllContainers,
   });
   const [selected, setSelected] = useState('');
-  const [preferredAgent, setPreferredAgent] = useState<'codex' | 'omp'>('codex');
+  const [checked, setChecked] = useState<MCPAgent[]>([]);
   const [reload, setReload] = useState(false);
   const [binding, setBinding] = useState<Binding>({});
-  const [preview, setPreview] = useState<Schemas['PublicApplyPreview'] | null>(null);
-  const [result, setResult] = useState<Schemas['PublicApplyResult'] | null>(null);
+  const [receipt, setReceipt] = useState<{ value: Schemas['PublicApplyResult']; startedAt: number } | null>(null);
   const [native, setNative] = useState<Schemas['NativePluginInventory'] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
@@ -430,36 +431,39 @@ function ApplyPublic({
     (item) => item.status === 'running' && (!fixedAgent || item.agents?.includes(fixedAgent)),
   );
   const target = targets.find((item) => item.id === selected);
-  const availableAgents = (['codex', 'omp'] as const).filter((value) => target?.agents?.includes(value));
-  const agent = fixedAgent ?? (availableAgents.includes(preferredAgent) ? preferredAgent : availableAgents[0]);
-  const canPreview = !!target && (version.kind !== 'mcp' || !!agent) && bindingComplete(version, binding);
-  const request: Schemas['PublicApplyRequest'] = { agent, reload, binding };
-  async function act(apply: boolean) {
-    if (writing.current || !canPreview || (apply && !preview?.confirmation)) return;
+  const availableAgents = mcpAgents.filter((value) => target?.agents?.includes(value));
+  const agents = availableAgents.length === 1 ? availableAgents : availableAgents.filter((value) => checked.includes(value));
+  const canApply = !!target && (!version.mcp || agents.length > 0) && bindingComplete(version, binding);
+  const result = useOperationStatus(selected, version.mcp ? 'mcp' : version.instruction ? 'instructions' : null, receipt?.value ?? null, receipt?.startedAt ?? 0);
+  const request: Schemas['PublicApplyRequest'] = version.mcp ? { agents, reload, binding } : { agent: fixedAgent, reload };
+  async function apply() {
+    if (writing.current || !canApply || receipt) return;
     writing.current = true;
     setBusy(true);
     onBusy(true);
     setError(null);
+    let submitting = false;
     try {
-      if (!apply) setPreview(await previewPublicVersion(selected, version.id, request));
-      else {
-        setResult(await applyPublicVersion(selected, version.id, { ...request, confirmation: preview?.confirmation }));
-        setBinding({});
-        if (version.plugin) {
-          try {
-            setNative(await listNativePlugins(selected, version.plugin.agent));
-          } catch (readbackError) {
-            setError(readbackError);
-          }
+      const { confirmation } = await previewPublicVersion(selected, version.id, request);
+      submitting = true;
+      const value = await applyPublicVersion(selected, version.id, { ...request, confirmation });
+      setReceipt({ value, startedAt: Date.now() });
+      setBinding({});
+      if (version.plugin) {
+        try {
+          setNative(await listNativePlugins(selected, version.plugin.agent));
+        } catch (readbackError) {
+          setError(readbackError);
         }
       }
     } catch (err) {
       setError(err);
-      if (apply && !(err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408))
-        setResult({ status: 'unknown' });
-      setPreview(null);
+      if (submitting && !(err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408)) {
+        setReceipt({ value: { status: 'unknown', reason: '提交结果未确认，请先查看环境状态' }, startedAt: Date.now() });
+        setBinding({});
+      }
     } finally {
-      if (apply) void client.invalidateQueries({ predicate: (query) => ['worker-instructions', 'worker-skill-inventory', 'worker-mcp', 'worker-mcp-native', 'native-plugins', 'injection'].includes(String(query.queryKey[0])) });
+      if (submitting) void client.invalidateQueries({ predicate: (query) => ['worker-instructions', 'worker-mcp', 'worker-mcp-native', 'native-plugins'].includes(String(query.queryKey[0])) });
       writing.current = false;
       setBusy(false);
       onBusy(false);
@@ -472,7 +476,7 @@ function ApplyPublic({
         <SelectMenu
           ariaLabel="公共资源目标环境"
           value={selected}
-          onChange={(value) => { setSelected(value); setPreview(null); }}
+          onChange={(value) => { setSelected(value); setChecked([]); setError(null); }}
           disabled={!!result || environments.isPending || !targets.length}
           placeholder={environments.isPending ? '加载环境…' : targets.length ? '选择环境' : '没有可用环境'}
           searchable
@@ -481,26 +485,13 @@ function ApplyPublic({
       </div>
       {!result && version.mcp ? (
         <>
-          {availableAgents.length > 1 ? <div className="form-field">
-            <span>目标 Agent</span>
-            <SelectMenu
-              ariaLabel="MCP 目标 Agent"
-              value={agent ?? ''}
-              onChange={(value) => {
-                if (value === 'codex' || value === 'omp') {
-                  setPreferredAgent(value);
-                  setPreview(null);
-                }
-              }}
-              options={availableAgents.map((value) => ({ value, label: value === 'codex' ? 'Codex' : 'OMP' }))}
-            />
-          </div> : agent ? <Field label="目标 Agent">{agent === 'codex' ? 'Codex' : 'OMP'}</Field> : null}
-          {agent ? <PublicBindings source={version.mcp} value={binding} onChange={(value) => { setBinding(value); setPreview(null); }} /> : null}
+          <MCPAgentChoices agents={availableAgents} selected={agents} onChange={(value) => { setChecked(value); setError(null); }} disabled={busy} />
+          {agents.length > 0 ? <PublicBindings source={version.mcp} value={binding} onChange={setBinding} /> : null}
         </>
       ) : null}
       {!result && version.kind !== 'plugin' ? (
         <label className="resource-reload">
-          <input type="checkbox" checked={reload} onChange={(event) => { setReload(event.target.checked); setPreview(null); }} />
+          <input type="checkbox" checked={reload} onChange={(event) => setReload(event.target.checked)} />
           <span>Reload 兼容会话</span>
         </label>
       ) : null}
@@ -523,24 +514,8 @@ function ApplyPublic({
           ) : null}
           <div className="dialog-actions"><Link className="btn" to={`/environments/${selected}?tab=resources&resource=${version.kind}${params.get('scope') === 'management' ? '&scope=management' : ''}`}>查看环境</Link></div>
         </>
-      ) : preview ? (
-        <>
-          <div className="resource-preview">
-            <Field label="共享版本">v{version.version}</Field>
-            {preview.path ? <Field label="目标文件"><code>{preview.path}</code></Field> : null}
-            {preview.replace?.length ? <Field label="覆盖目录">{preview.replace.join('、')}</Field> : null}
-            {version.plugin ? <>
-              <Field label="原生来源"><code>{version.plugin.url}</code></Field>
-              <Field label="采用"><span className="badge">新会话</span> <span className="resource-meta">第三方可变来源</span></Field>
-            </> : null}
-          </div>
-          <div className="dialog-actions">
-            <button type="button" className="btn" onClick={() => setPreview(null)}>返回</button>
-            <button type="button" className="btn btn-primary" disabled={!canPreview} onClick={() => void act(true)}><Icon name="upload" size={14} />确认选用</button>
-          </div>
-        </>
       ) : (
-        <div className="dialog-actions"><button type="button" className="btn btn-primary" disabled={!canPreview} onClick={() => void act(false)}>预览</button></div>
+        <div className="dialog-actions"><button type="button" className="btn btn-primary" disabled={!canApply} onClick={() => void apply()}><Icon name="upload" size={14} />{version.instruction ? '确认注入' : '确认应用'}</button></div>
       )}
     </fieldset>
   );

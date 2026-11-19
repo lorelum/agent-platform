@@ -320,7 +320,7 @@ func TestPublicMCPKeysOnlyAndRetainedAcceptance(t *testing.T) {
 	}
 }
 
-func TestPublicWithdrawalRevalidatesAtSkillAcceptance(t *testing.T) {
+func TestPublicSkillIsNotAnInjectionTemplate(t *testing.T) {
 	s := openTestStore(t)
 	a, b := publicOwners(t, s)
 	data, err := json.Marshal([]skills.File{{Path: "SKILL.md", Mode: 0644, Data: []byte("# Accepted")}})
@@ -334,34 +334,8 @@ func TestPublicWithdrawalRevalidatesAtSkillAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := skills.New(s).Resolve(b, v.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.db.Exec(`INSERT INTO containers(id,name,framework,status,owner_user_id) VALUES('before','before','codex','running',?),('after','after','codex','running',?)`, accounts.OwnerID(b), accounts.OwnerID(b)); err != nil {
-		t.Fatal(err)
-	}
-	state := skills.ContainerSkills{PublicVersions: map[string]string{"source": v.ID}, Operation: &skills.SkillOperation{ID: "accepted", Status: "accepted"}}
-	if err = s.AcceptContainerSkills(b, "before", 0, 0, snapshot, state); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.WithdrawPublicVersion(a, v.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.AcceptContainerSkills(b, "after", 0, 0, snapshot, state); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("preview survived withdrawal acceptance guard: %v", err)
-	}
-	rejected, err := s.GetContainerSkills(b, "after")
-	if err != nil || rejected.Revision != 0 {
-		t.Fatal("withdrawal-first changed worker")
-	}
-	retained, err := s.GetContainerSkills(b, "before")
-	if err != nil {
-		t.Fatal(err)
-	}
-	retained.Operation.Status = "completed"
-	if err = s.SetContainerSkills(b, "before", retained, retained.Revision); err != nil {
-		t.Fatal("acceptance-first operation could not finish", err)
+	if _, err = skills.New(s).Resolve(b, v.ID); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatalf("public skill resolved as a template: %v", err)
 	}
 }
 

@@ -2,13 +2,15 @@ import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
-import { authedFetch, readJson } from '../../api/client';
+import { ApiError, authedFetch, readJson } from '../../api/client';
 import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 import { listMCPSources } from './mcp-api';
 import { listAllContainers } from '../environments/api';
+import { Link } from 'react-router-dom';
 import { MCPPanel } from './MCPPanel';
-import { ResourceWorkspace } from './ResourceLibrary'
-import { MCPSourceDialog, type ValuePair } from './ResourceDialogs';
+import { PublicResult, ResourceWorkspace } from './ResourceLibrary';
+import { MCPAgentChoices, MCPSourceDialog, mcpAgents, type MCPAgent, type ValuePair } from './ResourceDialogs';
+import { useOperationStatus } from './useInjectionProgress';
 import './config-pages.css';
 
 type Source = Schemas['MCPSource'];
@@ -26,6 +28,7 @@ export default function MCP() {
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [deleting, setDeleting] = useState<Source | null>(null);
+  const [applying, setApplying] = useState<Source | null>(null);
   const { dismiss, protection } = useEditorDismiss(dirty, busy, () => {
     setEditing(null);
     setEnv([]);
@@ -142,6 +145,7 @@ export default function MCP() {
                   <td className="mono">v{source.revision}</td>
                   <td className="table-actions">
                     <div className="row">
+                      <button type="button" className="btn btn-ghost btn-small" onClick={() => setApplying(source)}><Icon name="upload" size={14} />应用</button>
                       <button type="button" className="btn btn-ghost btn-small" onClick={() => edit(source)}><Icon name="edit" size={14} /> 编辑</button>
                       <button type="button" className="btn btn-ghost btn-small config-danger" aria-label={`删除 MCP ${source.name}`} onClick={() => { setError(null); setDeleting(source); }}><Icon name="trash" size={14} /> 删除</button>
                     </div>
@@ -154,6 +158,7 @@ export default function MCP() {
       )}
       </> : null}
       {editing ? <MCPSourceDialog source={editing} env={env} headers={headers} onChange={(value) => { setEditing(value); setDirty(true); }} onEnvChange={(value) => { setEnv(value); setDirty(true); }} onHeadersChange={(value) => { setHeaders(value); setDirty(true); }} onSubmit={save} onClose={dismiss} busy={busy} error={error} protection={protection} /> : null}
+      {applying?.id ? <ApplyMCPDialog sourceId={applying.id} name={applying.name} environments={environments.data ?? []} onClose={() => setApplying(null)} /> : null}
       {deleting ? (
         <Dialog title="删除 MCP" onDismiss={() => setDeleting(null)} dismissDisabled={busy}>
           <div className="stack">
@@ -168,4 +173,58 @@ export default function MCP() {
       ) : null}
     </ResourceWorkspace>
   );
+}
+
+function ApplyMCPDialog({ sourceId, name, environments, onClose }: {
+  sourceId: string;
+  name: string;
+  environments: Schemas['ContainerSummary'][];
+  onClose: () => void;
+}) {
+  const [worker, setWorker] = useState('');
+  const [checked, setChecked] = useState<MCPAgent[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [receipt, setReceipt] = useState<{ value: Schemas['PublicApplyResult']; startedAt: number } | null>(null);
+  const targets = environments.filter((item) => item.status === 'running' && item.agents?.some((value) => value === 'codex' || value === 'omp'));
+  const agents = mcpAgents.filter((value) => targets.find((item) => item.id === worker)?.agents?.includes(value));
+  const selected = agents.length === 1 ? agents : agents.filter((value) => checked.includes(value));
+  const outcome = useOperationStatus(worker, 'mcp', receipt?.value ?? null, receipt?.startedAt ?? 0);
+
+  async function apply() {
+    if (!selected.length || busy || receipt) return;
+    setBusy(true);
+    setError(null);
+    const path = `/v1/containers/${encodeURIComponent(worker)}/mcp`;
+    const request = { agents: selected, sourceIds: [], upsertSourceId: sourceId, reload: false };
+    const post = (body: object) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    let submitting = false;
+    try {
+      const { confirmation } = await readJson<Schemas['MCPPreview']>(await authedFetch(`${path}/preview`, post(request)));
+      submitting = true;
+      const value = await readJson<Schemas['MCPOperation']>(await authedFetch(path, post({ ...request, confirmation })));
+      setReceipt({ value, startedAt: Date.now() });
+    } catch (err) {
+      setError(err);
+      if (submitting && !(err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408)) {
+        setReceipt({ value: { status: 'unknown', reason: '提交结果未确认，请先查看环境状态' }, startedAt: Date.now() });
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Dialog title={`应用 MCP · ${name}`} onDismiss={onClose} dismissDisabled={busy}>
+    <div className="stack">
+      {outcome ? <PublicResult result={outcome} /> : <>
+        <label className="form-field"><span>目标环境</span><SelectMenu ariaLabel="MCP 应用目标环境" value={worker} onChange={(value) => { setWorker(value); setChecked([]); setError(null); }} disabled={busy || !targets.length} searchable placeholder={targets.length ? '选择运行中的环境' : '暂无可用环境'} options={targets.map((item) => ({ value: item.id, label: item.name }))} /></label>
+        <MCPAgentChoices agents={agents} selected={selected} onChange={(value) => { setChecked(value); setError(null); }} disabled={busy} />
+      </>}
+      <ErrorBanner error={error} />
+      <div className="dialog-actions">
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>{outcome ? '关闭' : '取消'}</button>
+        {outcome ? <Link className="btn" to={`/environments/${encodeURIComponent(worker)}?tab=resources&resource=mcp`}>查看环境</Link> : <button type="button" className="btn btn-primary" disabled={busy || !selected.length} onClick={() => void apply()}><Icon name="upload" size={14} />{busy ? '提交中…' : '确认应用'}</button>}
+      </div>
+    </div>
+  </Dialog>;
 }

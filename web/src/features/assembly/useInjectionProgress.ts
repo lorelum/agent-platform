@@ -4,24 +4,33 @@ import type { Schemas } from '../../api/client';
 import { authedFetch, readJson } from '../../api/client';
 
 type Operation = Schemas['InjectionOperation'];
-export function useInjectionProgress(id: string, kind: 'skills' | 'instructions', { busy, failed, uncertain, onBusyChange }: { busy: boolean; failed: boolean; uncertain: boolean; onBusyChange?: (busy: boolean) => void }) {
-  const [ticket, setTicket] = useState<(Operation & { startedAt: number }) | null>(null);
+type OperationKind = 'skills' | 'instructions' | 'mcp';
+type Receipt = { id?: string; status: string; reason?: string };
+export function useOperationStatus<T extends Receipt>(id: string, kind: OperationKind | null, ticket: T | null, startedAt: number) {
   const operationId = ticket?.id ?? '';
+  const pending = ticket?.status === 'accepted' || ticket?.status === 'dispatched';
   const result = useQuery({
     queryKey: ['injection', kind, id, operationId],
-    enabled: !!ticket,
+    enabled: !!kind && pending && !!operationId,
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    queryFn: async (): Promise<Operation> => {
-      if (Date.now() - (ticket?.startedAt ?? 0) > 300_000) return { id: operationId, status: 'unknown', reason: '等待结果超时' };
-      const state = await readJson<Schemas['WorkerSkills'] | { items: Operation[] }>(await authedFetch(`/v1/containers/${id}/${kind}`, { signal: AbortSignal.timeout(10_000) }));
-      const operation = 'items' in state ? state.items.find((item) => item.id === operationId) : state.operation;
-      return operation?.id === operationId ? operation : { id: operationId, status: 'unknown', reason: '本次操作结果不可确认' };
+    queryFn: async () => {
+      if (Date.now() - startedAt > 300_000) return { id: operationId, status: 'unknown' as const, reason: '等待结果超时' };
+      const state = await readJson<{ operation?: T; items?: T[] }>(await authedFetch(`/v1/containers/${id}/${kind}`, { signal: AbortSignal.timeout(10_000) }));
+      const operation = kind === 'instructions' ? state.items?.find((item) => item.id === operationId) : state.operation;
+      return operation?.id === operationId ? operation : { id: operationId, status: 'unknown' as const, reason: '本次操作结果不可确认' };
     },
     refetchInterval: (query) => !query.state.error && (!query.state.data || ['accepted', 'dispatched'].includes(query.state.data.status)) ? 1000 : false,
   });
-  const operation: Operation | null = result.isError ? { id: operationId, status: 'unknown', reason: '状态查询失败，请核实后再操作' } : result.data ?? ticket;
+  if (!kind || !pending) return ticket;
+  if (!operationId || result.isError) return { id: operationId, status: 'unknown' as const, reason: '状态查询失败，请核实后再操作' };
+  return result.data ?? ticket;
+}
+
+export function useInjectionProgress(id: string, kind: 'skills' | 'instructions', { busy, failed, uncertain, onBusyChange }: { busy: boolean; failed: boolean; uncertain: boolean; onBusyChange?: (busy: boolean) => void }) {
+  const [ticket, setTicket] = useState<(Operation & { startedAt: number }) | null>(null);
+  const operation = useOperationStatus(id, kind, ticket, ticket?.startedAt ?? 0);
   const status = uncertain ? 'unknown' : busy ? 'accepted' : operation?.status ?? (failed ? 'failed' : null);
   const state = status === 'accepted' || status === 'dispatched' ? 'checking'
     : status === 'completed' ? 'succeeded' : status === 'unknown' ? 'unknown' : status ? 'failed' : 'idle';

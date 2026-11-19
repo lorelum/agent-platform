@@ -148,10 +148,6 @@ func (s *Store) ListSkillTemplates(ctx context.Context) ([]skills.SkillTemplate,
 	return out, rows.Err()
 }
 func (s *Store) ResolveSkillTemplate(ctx context.Context, id string) (skills.SkillTemplate, []skills.Skill, error) {
-	if isPublic(id) {
-		v, err := s.GetSkill(ctx, id)
-		return skills.SkillTemplate{ID: id, Name: v.Name, Revision: v.Revision, Members: []string{id}}, []skills.Skill{v}, err
-	}
 	if err := checkOwner(ctx, s.db, "skill_templates", id); err != nil {
 		return skills.SkillTemplate{}, nil, err
 	}
@@ -235,20 +231,6 @@ func (s *Store) DeleteSkillTemplate(ctx context.Context, id string) error {
 }
 
 func validateSkillSnapshot(ctx context.Context, tx queryer, snapshot skills.SkillSnapshot) error {
-	if isPublic(snapshot.TemplateID) {
-		p, err := publicVersion(ctx, tx, snapshot.TemplateID, "skill", true)
-		if err != nil {
-			return err
-		}
-		if snapshot.TemplateRevision != p.Version || len(snapshot.Members) != 1 {
-			return apperr.ErrConfirmationExpired
-		}
-		m := snapshot.Members[0]
-		if m.ID != p.ID || m.Revision != p.Version || m.Digest != p.Skill.Digest || m.Directory != p.Skill.Directory {
-			return apperr.ErrConfirmationExpired
-		}
-		return nil
-	}
 	template, err := scanSkillTemplate(tx.QueryRowContext(ctx, `SELECT id,name,revision,members_json FROM skill_templates WHERE id=?`, snapshot.TemplateID))
 	if err != nil {
 		return fmt.Errorf("template changed; confirm again: %w", apperr.ErrConflict)
@@ -356,11 +338,5 @@ func pinInitialSkills(ctx context.Context, tx *sql.Tx, id string, initial *skill
 	if err := validateSkillSnapshot(ctx, tx, initial.Snapshot); err != nil {
 		return err
 	}
-	public := map[string]string{}
-	for _, member := range initial.Snapshot.Members {
-		if isPublic(member.ID) {
-			public[member.Directory] = member.ID
-		}
-	}
-	return saveContainerSkills(ctx, tx, id, skills.ContainerSkills{Revision: 1, Directories: []string{}, Initial: initial, PublicVersions: public})
+	return saveContainerSkills(ctx, tx, id, skills.ContainerSkills{Revision: 1, Directories: []string{}, Initial: initial})
 }

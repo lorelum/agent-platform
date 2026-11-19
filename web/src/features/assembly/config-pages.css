@@ -66,6 +66,31 @@
 .mcp-inventory-option > svg {
   color: var(--muted);
 }
+.mcp-agent-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+.mcp-agent-choices legend {
+  margin-bottom: 8px;
+  padding: 0;
+}
+.mcp-agent-choices .selection-option {
+  min-height: 40px;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+.mcp-agent-choices .selection-option:has(input:checked) {
+  border-color: var(--primary);
+  background: var(--accent-soft);
+}
+.mcp-agent-choices input {
+  margin: 0;
+  accent-color: var(--primary);
+}
 .mcp-actions {
   padding-top: 16px;
   border-top: 1px solid var(--border);
@@ -337,7 +362,6 @@
 .resource-publication > time { white-space: nowrap; }
 
 .resource-release-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; white-space: nowrap; }
-.resource-preview { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); overflow-wrap: anywhere; }
 .resource-reload, .resource-result-detail { display: flex; align-items: center; gap: 8px; }
 .resource-result-detail { justify-content: space-between; }
 

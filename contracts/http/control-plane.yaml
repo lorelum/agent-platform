@@ -120,7 +120,7 @@ paths:
       - { in: path, name: action, required: true, schema: { type: string, enum: [preview, apply] } }
     post:
       operationId: applyPublicResource
-      description: Exact release selection, no hidden private copy. Apply checks availability inside the existing acceptance transaction before effects. Withdrawal after acceptance does not cancel it. Public definition, accepted choice and actual native version/effect are independent.
+      description: Applies an exact MCP, Plugin or instruction release without copying. Shared Skills must first be copied and then injected through a private Skill template. Apply rechecks availability at acceptance. Public definition, accepted choice and actual native version/effect are independent.
       requestBody:
         required: true
         content:
@@ -3553,6 +3553,7 @@ components:
       additionalProperties: false
       properties:
         agent: { type: string, enum: [codex, omp] }
+        agents: { type: array, minItems: 1, maxItems: 2, uniqueItems: true, items: { type: string, enum: [codex, omp] }, description: MCP only; mutually exclusive with agent. The supplied binding applies to each selected agent. }
         reload: { type: boolean }
         confirmation: { type: string }
         binding: { $ref: '#/components/schemas/MCPBinding' }
@@ -3583,6 +3584,7 @@ components:
       required: [status]
       description: Existing native acceptance/result fields; does not equate accepted release choice with confirmed native adoption.
       properties:
+        id: { type: string, description: Operation ID for asynchronous MCP and instruction application. }
         status: { type: string }
         reason: { type: string }
         file: { type: string }
@@ -3761,6 +3763,7 @@ components:
       properties:
         agents: { type: array, minItems: 1, maxItems: 2, uniqueItems: true, items: { type: string, enum: [codex, omp] } }
         sourceIds: { type: array, maxItems: 64, uniqueItems: true, items: { type: string } }
+        upsertSourceId: { type: string, pattern: '^mcp-[0-9a-f]{24}$', description: Add or update this private source for the selected agents while retaining each agent's other accepted sources. Requires empty sourceIds. }
         reload: { type: boolean, description: Interrupt only eligible selected providers' unarchived top-level sessions; no history/model mutation or automatic replay. }
         confirmation: { type: string, description: Required for acceptance; obtained from preview. }
         bindings: { type: object, additionalProperties: { $ref: '#/components/schemas/MCPBinding' }, description: Explicit consumer values for public IDs only; never echoed in preview or operation results. }
@@ -3771,6 +3774,7 @@ components:
       properties:
         agents: { type: array, minItems: 1, maxItems: 2, uniqueItems: true, items: { type: string, enum: [codex, omp] } }
         sourceIds: { type: array, maxItems: 64, uniqueItems: true, items: { type: string } }
+        upsertSourceId: { type: string }
         reload: { type: boolean }
         revision: { type: integer }
         runtimeRevision: { type: integer }

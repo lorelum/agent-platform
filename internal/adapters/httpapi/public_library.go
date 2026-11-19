@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/apperr"
@@ -159,6 +160,7 @@ func (s *Server) handleApplyPublic(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Agent        string      `json:"agent"`
+		Agents       []string    `json:"agents"`
 		Reload       bool        `json:"reload"`
 		Confirmation string      `json:"confirmation"`
 		Binding      mcp.Binding `json:"binding"`
@@ -180,28 +182,12 @@ func (s *Server) handleApplyPublic(w http.ResponseWriter, r *http.Request) {
 		writeMappedAPIError(w, apperr.ErrConflict)
 		return
 	}
+	if v.Kind != "mcp" && req.Agents != nil {
+		writeMappedAPIError(w, apperr.ErrInvalid)
+		return
+	}
 	worker := r.PathValue("containerID")
 	switch v.Kind {
-	case "skill":
-		if s.skillsApp == nil {
-			writeMappedAPIError(w, apperr.ErrConflict)
-			return
-		}
-		if action == "preview" {
-			out, e := s.skillsApp.SkillsPreview(r.Context(), worker, v.ID, req.Reload)
-			if e != nil {
-				writeMappedAPIError(w, e)
-				return
-			}
-			writeJSON(w, 200, out)
-		} else {
-			out, e := s.skillsApp.InjectSkills(r.Context(), worker, v.ID, req.Confirmation, req.Reload)
-			if e != nil {
-				writeMappedAPIError(w, e)
-				return
-			}
-			writeJSON(w, 202, skillOperationSummary(&out))
-		}
 	case "instruction":
 		if s.instructionsApp == nil {
 			writeMappedAPIError(w, apperr.ErrConflict)
@@ -224,7 +210,15 @@ func (s *Server) handleApplyPublic(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 202, instructionOperationSummary(out))
 		}
 	case "mcp":
-		if s.mcp == nil || (req.Agent != "codex" && req.Agent != "omp") {
+		if s.mcp == nil || (req.Agent != "" && req.Agents != nil) {
+			writeMappedAPIError(w, apperr.ErrInvalid)
+			return
+		}
+		agents := req.Agents
+		if req.Agent != "" {
+			agents = []string{req.Agent}
+		}
+		if len(agents) < 1 || len(agents) > 2 {
 			writeMappedAPIError(w, apperr.ErrInvalid)
 			return
 		}
@@ -234,24 +228,26 @@ func (s *Server) handleApplyPublic(w http.ResponseWriter, r *http.Request) {
 			writeMappedAPIError(w, e)
 			return
 		}
-		ids := []string{}
-		for _, source := range state.Snapshot.Agents[req.Agent] {
-			if source.ID == v.ID {
-				continue
-			}
-			if len(source.ID) > 7 && source.ID[:7] == "public-" {
-				old, e := s.publicLibrary.GetPublicVersion(r.Context(), source.ID)
-				if e != nil {
-					writeMappedAPIError(w, e)
-					return
-				}
-				if old.ResourceID == v.ResourceID {
+		retained := make(map[string][]string, len(agents))
+		for _, agent := range agents {
+			for _, source := range state.Snapshot.Agents[agent] {
+				if source.ID == v.ID {
 					continue
 				}
+				if strings.HasPrefix(source.ID, "public-") {
+					old, e := s.publicLibrary.GetPublicVersion(r.Context(), source.ID)
+					if e != nil {
+						writeMappedAPIError(w, e)
+						return
+					}
+					if old.ResourceID == v.ResourceID {
+						continue
+					}
+				}
+				retained[agent] = append(retained[agent], source.ID)
 			}
-			ids = append(ids, source.ID)
 		}
-		input := mcp.Request{Agents: []string{req.Agent}, SourceIDs: append(ids, v.ID), RetainSourceIDs: ids, Reload: req.Reload, Confirmation: req.Confirmation, Bindings: map[string]mcp.Binding{v.ID: req.Binding}}
+		input := mcp.Request{Agents: agents, SourceIDs: []string{v.ID}, RetainSourceIDs: retained, RetainRevision: &state.Revision, Reload: req.Reload, Confirmation: req.Confirmation, Bindings: map[string]mcp.Binding{v.ID: req.Binding}}
 		if action == "preview" {
 			out, e := s.mcp.Preview(r.Context(), worker, input)
 			if e != nil {

@@ -91,7 +91,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Exact release selection, no hidden private copy. Apply checks availability inside the existing acceptance transaction before effects. Withdrawal after acceptance does not cancel it. Public definition, accepted choice and actual native version/effect are independent. */
+        /** @description Applies an exact MCP, Plugin or instruction release without copying. Shared Skills must first be copied and then injected through a private Skill template. Apply rechecks availability at acceptance. Public definition, accepted choice and actual native version/effect are independent. */
         post: operations["applyPublicResource"];
         delete?: never;
         options?: never;
@@ -1910,6 +1910,8 @@ export interface components {
         PublicApplyRequest: {
             /** @enum {string} */
             agent?: "codex" | "omp";
+            /** @description MCP only; mutually exclusive with agent. The supplied binding applies to each selected agent. */
+            agents?: ("codex" | "omp")[];
             reload?: boolean;
             confirmation?: string;
             binding?: components["schemas"]["MCPBinding"];
@@ -1936,6 +1938,8 @@ export interface components {
         };
         /** @description Existing native acceptance/result fields; does not equate accepted release choice with confirmed native adoption. */
         PublicApplyResult: {
+            /** @description Operation ID for asynchronous MCP and instruction application. */
+            id?: string;
             status: string;
             reason?: string;
             file?: string;
@@ -2107,6 +2111,8 @@ export interface components {
         MCPApplyRequest: {
             agents: ("codex" | "omp")[];
             sourceIds: string[];
+            /** @description Add or update this private source for the selected agents while retaining each agent's other accepted sources. Requires empty sourceIds. */
+            upsertSourceId?: string;
             /** @description Interrupt only eligible selected providers' unarchived top-level sessions; no history/model mutation or automatic replay. */
             reload: boolean;
             /** @description Required for acceptance; obtained from preview. */
@@ -2119,6 +2125,7 @@ export interface components {
         MCPPreview: {
             agents: ("codex" | "omp")[];
             sourceIds: string[];
+            upsertSourceId?: string;
             reload: boolean;
             revision: number;
             runtimeRevision: number;
