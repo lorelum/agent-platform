@@ -8,6 +8,7 @@ import (
 	"github.com/pressly/goose/v3"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"testing"
 )
 
@@ -67,7 +68,7 @@ func TestIdleRetirementUpgradeAndSchemaOnlyDown(t *testing.T) {
 		id := []string{"null", "empty", "enabled", "malformed"}[i]
 		// Legacy schema predates framework_images: seed historical rows with SQL,
 		// not the current registration method whose invariant did not exist then.
-		if _, err := db.Exec(`INSERT INTO containers(id,name,framework,status,config_json) VALUES(?,?,'codex','creating','{"model":"m"}')`, id, id); err != nil {
+		if _, err := db.Exec(`INSERT INTO containers(id,name,framework,status,config_json,created_at) VALUES(?,?,'codex','creating','{"model":"m"}',?)`, id, id, []string{"2020-01-01 00:00:03", "2020-01-01 00:00:01", "2020-01-01 00:00:02", "2020-01-01 00:00:04"}[i]); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.Exec(`UPDATE containers SET status='running' WHERE id=?`, id); err != nil {
@@ -108,6 +109,8 @@ func TestIdleRetirementUpgradeAndSchemaOnlyDown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Compare records by ID, independently of ListContainers' chronological order.
+	sort.Slice(after, func(i, j int) bool { return after[i].ID < after[j].ID })
 	if !reflect.DeepEqual(before, after) {
 		t.Fatalf("container metadata changed: before=%+v after=%+v", before, after)
 	}
