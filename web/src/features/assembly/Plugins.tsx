@@ -75,8 +75,8 @@ export default function Plugins() {
           <td>{plugin.version ? <span className="badge">{plugin.version}</span> : <span className="muted">—</span>}</td>
           <td className="resource-meta">{new Date(source.updatedAt).toLocaleString()}</td>
           <td className="table-actions"><div className="row">
-            <button className="btn btn-ghost btn-small" onClick={() => setApplying({ source, plugin })}><Icon name="upload" size={14} />应用</button>
             {source.id.startsWith('copy-') ? <PublicCopyUpdate kind="plugin" id={source.id} name={plugin.name} /> : null}
+            <button className="btn btn-ghost btn-small" onClick={() => setApplying({ source, plugin })}><Icon name="upload" size={14} />应用</button>
             <button className="btn btn-ghost btn-small config-danger" aria-label={`删除 ${plugin.name}`} onClick={() => { setError(null); setDeleting({ source, plugin }); }}><Icon name="trash" size={14} />删除</button>
           </div></td>
         </tr>)}</tbody>

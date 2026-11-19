@@ -151,6 +151,7 @@ export default function Instructions() {
                   <td className="mono">v{item.revision}</td>
                   <td className="table-actions">
                     <div className="row">
+                      {item.id.startsWith('copy-') ? <PublicCopyUpdate kind="instruction" id={item.id} name={item.name} /> : null}
                       <button type="button" className="btn btn-small" onClick={() => setInjecting(item)}>
                         <Icon name="upload" size={14} /> 注入
                       </button>
@@ -161,7 +162,6 @@ export default function Instructions() {
                       >
                         <Icon name="edit" size={14} /> 编辑
                       </button>
-                      {item.id.startsWith('copy-') ? <PublicCopyUpdate kind="instruction" id={item.id} name={item.name} /> : null}
                       <button
                         type="button"
                         className="btn btn-ghost btn-small config-danger"
