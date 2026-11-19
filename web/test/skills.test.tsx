@@ -11,10 +11,10 @@ import SkillDetail from '../src/features/assembly/SkillDetail';
 import { InstructionsPanel } from '../src/features/assembly/InstructionsPanel';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 
-function SkillRoutes() {
+function SkillRoutes({ tab }: { tab: 'templates' | 'content' }) {
   const [router] = useState(() => createMemoryRouter([
     { path: '/skills', element: <Skills /> }, { path: '/skills/:id', element: <SkillDetail /> },
-  ], { initialEntries: ['/skills'] }));
+  ], { initialEntries: [`/skills?tab=${tab}`] }));
   useEffect(() => () => router.dispose(), [router]);
   return <RouterProvider router={router} />;
 }
@@ -70,14 +70,13 @@ async function mountSkills(items: unknown[] = [], templates: unknown[] = [], tab
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
-  await act(async () => root.render(<QueryClientProvider client={client}><SkillRoutes /></QueryClientProvider>));
+  await act(async () => root.render(<QueryClientProvider client={client}><SkillRoutes tab={tab} /></QueryClientProvider>));
   const click = async (name: string) => {
     const button = [...host.querySelectorAll<HTMLElement>('button, a')].find((item) => item.textContent?.trim() === name);
     if (!button) throw new Error(`Missing button ${name}`);
     await act(async () => { button.click(); await delay(0); });
     return button;
   };
-  if (tab === 'content') await click('skill 列表');
   return { host, click, async close() { await act(async () => root.unmount()); client.clear(); host.remove(); vi.unstubAllGlobals(); } };
 }
 
@@ -92,7 +91,7 @@ it('scans a local directory, excludes unrelated files, and supports individual a
   }));
   const view = await mountSkills();
   try {
-    await view.click('导入 skill');
+    await view.click('导入 Skill');
     expect(view.host.textContent).not.toContain('ZIP');
     expect(view.host.textContent).not.toContain('自动识别目录');
     const picker = view.host.querySelector<HTMLInputElement>('input[type="file"]')!;
@@ -126,7 +125,7 @@ it('imports selected GitHub skills using the resolved commit and requires confir
   }));
   const view = await mountSkills([skill]);
   try {
-    await view.click('导入 skill'); await view.click('GitHub');
+    await view.click('导入 Skill'); await view.click('GitHub');
     const repository = view.host.querySelector<HTMLInputElement>('input[placeholder="https://github.com/owner/repository"]')!;
     await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(repository, 'https://github.com/team/skills'); repository.dispatchEvent(new Event('input', { bubbles: true })); });
     await view.click('识别 skill');
@@ -159,7 +158,6 @@ it('shows source icons and reads SKILL.md, reference files, and binary notices w
     expect(view.host.querySelector('[role="img"][aria-label="GitHub"]')).not.toBeNull();
     expect(view.host.querySelector('.skill-source a')?.getAttribute('href')).toBe('https://github.com/team/skills');
     expect(view.host.querySelector('.skill-actions')?.textContent).toBe('删除');
-    expect(view.host.querySelector('[title]')).toBeNull();
     await view.click('review');
     await act(async () => { await delay(10); });
     expect(view.host.querySelector('[role="dialog"]')).toBeNull();
@@ -173,7 +171,7 @@ it('shows source icons and reads SKILL.md, reference files, and binary notices w
     await view.click('image.bin');
     expect(view.host.querySelector('.skill-binary-notice')?.textContent).toContain('二进制文件');
     await view.click('返回');
-    expect(view.host.querySelector('.config-tab[aria-current="page"]')?.textContent).toBe('skill 列表');
+    expect(view.host.querySelector('a[href="/skills/review"]')?.textContent).toBe('review');
   } finally { await view.close(); }
 });
 

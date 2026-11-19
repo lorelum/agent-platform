@@ -207,7 +207,7 @@ function PublishDialog({
 }: {
   kind: PublicKind;
   onClose: () => void;
-  onPublished: (version: PublicVersion) => void;
+  onPublished: () => void;
 }) {
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
@@ -277,20 +277,19 @@ function PublishDialog({
               setBusy(true);
               setError(null);
               try {
-                onPublished(
-                  await readJson<PublicVersion>(
-                    await authedFetch('/v1/public-resources', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({
-                        kind,
-                        sourceId: source.sourceId,
-                        revision: source.revision,
-                        plugin: source.plugin,
-                      } satisfies Schemas['PublicPublish']),
-                    }),
-                  ),
+                await readJson<PublicVersion>(
+                  await authedFetch('/v1/public-resources', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      kind,
+                      sourceId: source.sourceId,
+                      revision: source.revision,
+                      plugin: source.plugin,
+                    } satisfies Schemas['PublicPublish']),
+                  }),
                 );
+                onPublished();
               } catch (err) {
                 setError(err);
               } finally {
@@ -460,7 +459,7 @@ function ApplyPublic({
         setResult({ status: 'unknown' });
       setPreview(null);
     } finally {
-      if (apply) void client.invalidateQueries({ predicate: (query) => ['accepted-public-resources', 'worker-instructions', 'worker-skill-inventory', 'worker-mcp', 'worker-mcp-native', 'native-plugins', 'injection'].includes(String(query.queryKey[0])) });
+      if (apply) void client.invalidateQueries({ predicate: (query) => ['worker-instructions', 'worker-skill-inventory', 'worker-mcp', 'worker-mcp-native', 'native-plugins', 'injection'].includes(String(query.queryKey[0])) });
       writing.current = false;
       setBusy(false);
       onBusy(false);
