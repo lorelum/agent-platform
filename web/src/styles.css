@@ -722,23 +722,6 @@ textarea:disabled {
   color: var(--muted);
   margin-top: 3px;
 }
-.candidate-images {
-  display: grid;
-  gap: 10px;
-  margin: 0;
-}
-.candidate-images > div {
-  display: grid;
-  grid-template-columns: 72px minmax(0, 1fr);
-  gap: 12px;
-}
-.candidate-images dt {
-  color: var(--muted);
-}
-.candidate-images dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
 .resource-identity {
   display: flex;
   align-items: center;
@@ -1225,6 +1208,53 @@ summary::marker {
 .dialog[data-nested] { z-index: 83; }
 .dialog-wide {
   width: min(800px, calc(100vw - 32px));
+}
+.candidate-dialog {
+  width: min(640px, calc(100vw - 32px));
+}
+.candidate-dialog .dialog-body,
+.candidate-dialog textarea {
+  scrollbar-width: none;
+}
+.candidate-dialog textarea {
+  max-height: 48dvh;
+}
+.candidate-dialog .dialog-actions {
+  padding-top: 4px;
+}
+dl.candidate-capabilities {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 0;
+  margin: 0;
+  padding-inline-start: 8px;
+  font-size: 13px;
+}
+.candidate-capabilities > div {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.candidate-capabilities > div + div::before {
+  content: '';
+  width: 1px;
+  height: 12px;
+  margin-inline: 12px 7px;
+  background: var(--border);
+}
+.candidate-capabilities dt {
+  color: color-mix(in srgb, var(--text) 80%, var(--muted));
+  font-weight: 600;
+}
+.candidate-capabilities > div:hover dt {
+  color: var(--text);
+}
+.candidate-capabilities dd {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: inherit;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
 }
 .dialog-header {
   display: flex;

@@ -97,11 +97,11 @@ export function RuntimeUpdatePanel({ detail }: {
       <div className="env-actions">
         {check ? <span role="status" className="badge env-runtime-release" data-state={stale || maintenance ? 'warning' : check.status}>
           {stale || maintenance ? <WarningCircle size={14} aria-hidden="true" /> : check.status === 'no_update' ? <CheckCircle size={14} aria-hidden="true" /> : <ArrowUpRight size={14} aria-hidden="true" />}
-          {stale ? '需重新检查' : maintenance ? '需维护' : check.status === 'no_update' ? '目标已最新' : '有新版本'} · {check.release.tag}
+          {stale ? '需重新检查' : maintenance ? '需维护' : check.status === 'no_update' ? '与登记候选一致' : '有新候选'} · {check.target.base.tag}
         </span> : null}
         <button className="btn btn-small" disabled={observation.isFetching} onClick={() => void observation.refetch()}>刷新运行结果</button>
         <button className="btn btn-small" disabled={!combination || checking || busy || !!request} onClick={() => void checkLatest()}>{checking ? '检查中…' : '检查更新'}</button>
-        {request || check?.status === 'available' && !maintenance ? <button className="btn btn-small" disabled={busy || checking || stale} onClick={() => { setUpdating(true); setConfirmed(false); }}>{request ? '重试原更新' : '更新到最新版'}</button> : null}
+        {request || check?.status === 'available' && !maintenance ? <button className="btn btn-small" disabled={busy || checking || stale} onClick={() => { setUpdating(true); setConfirmed(false); }}>{request ? '重试原更新' : '更新到登记候选'}</button> : null}
       </div>
     </div>
     <ErrorBanner error={updating ? null : error} />
@@ -127,7 +127,7 @@ export function RuntimeUpdatePanel({ detail }: {
     {updating && target ? <Dialog title={request ? '重试原更新' : '更新运行组合'} onDismiss={() => setUpdating(false)} dismissDisabled={busy}><div className="stack">
       <div className="banner banner-warning" role="status"><Icon name="alert" /><span>更新可能重建 Pod，中断连接和正在运行的进程。持久数据与身份会保留，临时文件可能丢失；不保证会话能继续，失败后不会自动恢复旧版本。</span></div>
       <div className="banner banner-warning" role="status"><Icon name="alert" /><span>如果提交时环境仍已释放，只保存新版本，不会启动环境；如果环境已经运行，则可能重建并中断连接。</span></div>
-      <p>目标 {target.release.tag}</p>
+      <p>目标 {target.target.base.tag}</p>
       <ul>{[target.target.base, ...Object.values(target.target.agents)].map((image) => image ? <li key={image.repository}><span className="mono">{image.repository}:{image.tag}</span></li> : null)}</ul>
       {stale ? <p>环境已变化，请取消后重新检查。</p> : null}
       {request ? <p>前次结果未确认，将以原目标和操作键重试。</p> : null}

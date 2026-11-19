@@ -357,6 +357,47 @@
 }
 
 .resource-list { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
+.resource-list > .empty-state {
+  gap: 8px;
+  padding: 28px 20px;
+  background: radial-gradient(ellipse at 50% 25%, var(--elevated), transparent 70%), var(--surface);
+}
+.resource-list > .empty-state > .empty-state-icon {
+  margin-bottom: 2px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--elevated);
+  box-shadow: var(--panel-shadow);
+}
+.resource-list > .empty-state > p {
+  font-size: 13px;
+}
+.resource-list > .empty-state > .btn {
+  margin-top: 6px;
+}
+.resource-list-shared > .empty-state {
+  isolation: isolate;
+  background: var(--surface);
+}
+.resource-list-shared > .empty-state > .empty-state-icon {
+  position: relative;
+  margin-bottom: 30px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 6px var(--surface), 0 0 0 7px var(--border), 0 0 0 13px var(--surface), 0 0 0 14px color-mix(in srgb, var(--border) 50%, transparent);
+}
+.resource-list-shared > .empty-state > .empty-state-icon::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset-block-start: 50%;
+  inset-inline-start: 50%;
+  translate: -50% -50%;
+  inline-size: min(420px, 78vw);
+  block-size: 148px;
+  background: radial-gradient(circle, color-mix(in srgb, var(--muted) 36%, transparent) 0.9px, transparent 1.25px) center / 12px 12px;
+  mask-image: radial-gradient(ellipse, #000 25%, transparent 75%);
+  pointer-events: none;
+}
 .resource-publication { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-top: 8px; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .resource-publication > span:first-child { overflow-wrap: anywhere; }
 .resource-publication > time { white-space: nowrap; }

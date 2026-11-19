@@ -78,8 +78,9 @@ export default function Instructions() {
     }
   }
 
+  const createAction = <button type="button" className="btn btn-primary" onClick={create}><Icon name="plus" size={15} />新建指令</button>;
   return (
-    <ResourceWorkspace kind="instruction" actions={<button type="button" className="btn btn-primary" onClick={create}><Icon name="plus" size={15} />新建指令</button>}>
+    <ResourceWorkspace kind="instruction" actions={items.length ? createAction : null}>
       <div className="toolbar">
         <label className="search-field">
           <Icon name="search" size={15} />
@@ -107,15 +108,8 @@ export default function Instructions() {
       ) : query.isError && !query.data ? null : visible.length === 0 ? (
         <EmptyState icon={items.length === 0 ? 'instructions' : 'search'}>
           <strong>{items.length === 0 ? '暂无用户指令' : '没有匹配的配置'}</strong>
-          {items.length === 0 ? (
-            <button type="button" className="btn btn-primary" onClick={create}>
-              <Icon name="plus" /> 新建配置
-            </button>
-          ) : (
-            <button type="button" className="btn" onClick={() => setKeyword('')}>
-              清空搜索
-            </button>
-          )}
+          {!items.length ? <p>保存可重复使用的指令，再注入指定 Agent 的运行环境。</p> : null}
+          {!items.length ? createAction : <button type="button" className="btn" onClick={() => setKeyword('')}>清空搜索</button>}
         </EmptyState>
       ) : (
         <div className="table-scroll">

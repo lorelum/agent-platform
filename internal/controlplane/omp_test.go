@@ -301,10 +301,9 @@ func TestRuntimeUpdatePreservesCreationAgentsAndAcceptedOMPSnapshot(t *testing.T
 	creator, _, _ := newLifecycleServicesWithConfig(store, &completeOMPOperator{fakeOperator: &fakeOperator{}}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil, service, nil, nil)
 	creator.SetOMPConfigService(service)
 	bothTarget := ompResidentCandidate()
-	readRelease := func(context.Context, string) (environment.ResidentRelease, error) {
-		return environment.ResidentRelease{Combination: bothTarget}, nil
+	if err := store.SetResidentCandidate(ctx, bothTarget); err != nil {
+		t.Fatal(err)
 	}
-	creator.SetResidentReleaseSource(readRelease)
 	codexTarget, err := bothTarget.ForAgents([]string{"codex"})
 	if err != nil {
 		t.Fatal(err)
@@ -324,13 +323,15 @@ func TestRuntimeUpdatePreservesCreationAgentsAndAcceptedOMPSnapshot(t *testing.T
 	}
 	later := bothTarget
 	later.Base.Tag = "baseline-v2.16"
-	creator.SetResidentReleaseSource(func(context.Context, string) (environment.ResidentRelease, error) {
-		return environment.ResidentRelease{Combination: later}, nil
-	})
+	if err := store.SetResidentCandidate(ctx, later); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "stale-confirmation", 0, codexTarget); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatal("changed publication silently replaced confirmed target", err)
 	}
-	creator.SetResidentReleaseSource(readRelease)
+	if err := store.SetResidentCandidate(ctx, bothTarget); err != nil {
+		t.Fatal(err)
+	}
 	// An image update cannot install OMP.
 	kept, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "keep-codex", 0, codexTarget)
 	if err != nil {
@@ -358,9 +359,9 @@ func TestRuntimeUpdatePreservesCreationAgentsAndAcceptedOMPSnapshot(t *testing.T
 	if _, err := service.Update(ctx, first.ID, ompconfig.WriteRequest{Name: "one", ConfigYAML: "changed: true\n", ModelsYAML: strings.Replace(residentModelsYAML, "synthetic-resident-credential", "synthetic-second-credential", 1)}); err != nil {
 		t.Fatal(err)
 	}
-	creator.SetResidentReleaseSource(func(context.Context, string) (environment.ResidentRelease, error) {
-		return environment.ResidentRelease{}, errors.New("offline")
-	})
+	if err := store.SetResidentCandidate(ctx, later); err != nil {
+		t.Fatal(err)
+	}
 	replayed, replay, err := creator.UpdateCombination(ctx, both.ID, "keep-both", 0, bothTarget)
 	if err != nil || !replay || replayed.K8sRefsJSON != accepted.K8sRefsJSON || replayed.DesiredRevision != accepted.DesiredRevision {
 		t.Fatalf("replay lost accepted target: %v %v", replay, err)
@@ -371,7 +372,9 @@ func TestRuntimeUpdatePreservesCreationAgentsAndAcceptedOMPSnapshot(t *testing.T
 	if exact, err := service.ReadInstanceModels(ctx, both.ID); err != nil || string(exact) != residentModelsYAML {
 		t.Fatalf("update replaced accepted credentials: %v", err)
 	}
-	creator.SetResidentReleaseSource(readRelease)
+	if err := store.SetResidentCandidate(ctx, bothTarget); err != nil {
+		t.Fatal(err)
+	}
 	// OMP-only creations keep their exact set; Codex is never implicitly added.
 	ompOnly, _, err := creator.Submit(ctx, controlplane.CreateRequest{Name: "omp-only", Framework: "omp", Agents: []string{"omp"}, OMPConfigID: first.ID, GitHubConfigID: fixtureGitHubConfigID, LarkConfigID: fixtureLarkConfigID})
 	if err != nil {

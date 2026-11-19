@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
@@ -33,46 +32,22 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 		}
 	}
 	setHTTPTestCreator(s, newHTTPTestCreator(fixtureStore(s), nil, nil, nil, s.cfg, nil))
-	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", `{"baseTag":"baseline-v4.0","codexTag":"baseline-v4.0","ompTag":"baseline-v4.0"}`); rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("registration without release credential accepted: %d %s", rec.Code, rec.Body.String())
-	}
-	first := `{"base":{"repository":"ghcr.io/example/resident-worker","tag":"baseline-v4.0"},"agents":{"codex":{"repository":"ghcr.io/example/codex-assets","tag":"baseline-v4.0"},"omp":{"repository":"ghcr.io/example/omp-assets","tag":"baseline-v4.0"}}}`
+	first := `{"base":{"repository":"ghcr.io/lorelum/agent-platform/resident-worker","tag":"baseline-v4.0"},"agents":{"codex":{"repository":"ghcr.io/lorelum/agent-platform/codex-assets","tag":"baseline-v4.0"},"omp":{"repository":"ghcr.io/lorelum/agent-platform/omp-assets","tag":"baseline-v4.0"}}}`
 	next := strings.ReplaceAll(first, "baseline-v4.0", "baseline-v5.0")
-	var publishedFirst, publishedNext environment.ResidentCombination
-	if err := json.Unmarshal([]byte(first), &publishedFirst); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal([]byte(next), &publishedNext); err != nil {
-		t.Fatal(err)
-	}
-	publishedNext.LarkVersion = "1.0.99"
-	s.creator.SetResidentReleaseSource(func(_ context.Context, tag string) (environment.ResidentRelease, error) {
-		switch tag {
-		case "baseline-v4.0":
-			return environment.ResidentRelease{Tag: tag, Combination: publishedFirst}, nil
-		case "", "baseline-v5.0":
-			return environment.ResidentRelease{Tag: "baseline-v5.0", Combination: publishedNext}, nil
-		default:
-			return environment.ResidentRelease{}, errors.New("publication unavailable")
-		}
-	})
-	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", `{"baseTag":"baseline-v4.0","codexTag":"baseline-v4.0","ompTag":"baseline-v4.0"}`); rec.Code != http.StatusOK {
+	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", first); rec.Code != http.StatusOK {
 		t.Fatalf("candidate: %d %s", rec.Code, rec.Body.String())
 	}
-	mixed := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", `{"baseTag":"baseline-v4.0","codexTag":"baseline-v5.0","ompTag":"baseline-v6.0"}`)
+	mixed := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", strings.Replace(first, "baseline-v4.0", "baseline-v5.0", 1))
 	if mixed.Code != http.StatusBadRequest || decodeError(t, mixed).Error.Code != "INVALID_ARGUMENT" {
 		t.Fatalf("unverified mixed publication admitted: %d %s", mixed.Code, mixed.Body.String())
 	}
-	if unchanged, err := fixtureStore(s).GetResidentCandidate(context.Background()); err != nil || !environment.SameResidentCombination(unchanged, publishedFirst) {
+	if unchanged, err := fixtureStore(s).GetResidentCandidate(context.Background()); err != nil || unchanged.Base.Tag != "baseline-v4.0" {
 		t.Fatalf("rejected mixture changed the complete candidate: %+v err=%v", unchanged, err)
 	}
-	for _, body := range []string{first, `{"tag":"baseline-v4.0","agents":{}}`, `{}`} {
+	for _, body := range []string{`{"tag":"baseline-v4.0","agents":{}}`, `{}`} {
 		if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", body); rec.Code != http.StatusBadRequest {
 			t.Fatalf("obsolete or incomplete registration admitted: %d %s", rec.Code, rec.Body.String())
 		}
-	}
-	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", `{"baseTag":"baseline-v9.0","codexTag":"baseline-v9.0","ompTag":"baseline-v9.0"}`); rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("unverified version admitted: %d %s", rec.Code, rec.Body.String())
 	}
 	ctx := context.Background()
 	admin, err := s.accounts.Administrator(ctx)
@@ -98,12 +73,22 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 	if err := fixtureStore(s).SetContainerStatus(ctx, accepted.ID, "released"); err != nil {
 		t.Fatal(err)
 	}
-	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", `{"baseTag":"baseline-v5.0","codexTag":"baseline-v5.0","ompTag":"baseline-v5.0"}`); rec.Code != http.StatusOK {
+	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", next); rec.Code != http.StatusOK {
 		t.Fatalf("next candidate: %d %s", rec.Code, rec.Body.String())
+	}
+	var publishedNext environment.ResidentCombination
+	if err := json.Unmarshal([]byte(next), &publishedNext); err != nil {
+		t.Fatal(err)
 	}
 	target, err := publishedNext.ForAgents([]string{"codex"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	rec := doReq(t, s.Handler(), "GET", "/v1/containers/resident/runtime-update-check", "test-token")
+	var check controlplane.ResidentUpdateCheck
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &check) != nil ||
+		check.Status != "available" || !environment.SameResidentCombination(check.Target, target) {
+		t.Fatalf("check did not project the registered candidate onto the existing Agent set: %d %s", rec.Code, rec.Body.String())
 	}
 	update := func(key string, request map[string]any) *httptest.ResponseRecorder {
 		encoded, err := json.Marshal(request)
@@ -142,7 +127,7 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 	if rec := update("op", map[string]any{"revision": 0, "target": target}); rec.Code != http.StatusAccepted {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body.String())
 	}
-	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", `{"baseTag":"baseline-v4.0","codexTag":"baseline-v4.0","ompTag":"baseline-v4.0"}`); rec.Code != http.StatusOK {
+	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", first); rec.Code != http.StatusOK {
 		t.Fatal(rec.Body.String())
 	}
 	target.Base.Tag = "baseline-v6.0"
@@ -150,9 +135,6 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 		t.Fatalf("replay changed its target: %d", rec.Code)
 	}
 	target.Base.Tag = "baseline-v5.0"
-	s.creator.SetResidentReleaseSource(func(context.Context, string) (environment.ResidentRelease, error) {
-		return environment.ResidentRelease{}, errors.New("source offline after acceptance")
-	})
 	if rec := update("op", map[string]any{"revision": 0, "target": target}); rec.Code != http.StatusAccepted {
 		t.Fatalf("replay: %d %s", rec.Code, rec.Body.String())
 	}

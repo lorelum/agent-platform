@@ -85,8 +85,7 @@ func pinResidentCandidate(ctx context.Context, tx *sql.Tx, input *controlplane.C
 	return nil
 }
 
-// ReplayResidentUpdate returns an immutable accepted target before release lookup.
-// The lifecycle lock serializes replay checks with new acceptance.
+// ReplayResidentUpdate returns an immutable accepted target.
 func (s *Store) ReplayResidentUpdate(ctx context.Context, id, key string, revision int64, target environment.ResidentCombination) (environment.Container, bool, error) {
 	return replayResidentUpdate(ctx, s.db, id, key, revision, target)
 }
@@ -116,8 +115,7 @@ func replayResidentUpdate(ctx context.Context, q queryer, id, key string, revisi
 	return c, true, err
 }
 
-// AcceptResidentUpdate atomically fixes the verified, confirmed target and retry
-// identity. It never resolves a mutable global candidate.
+// AcceptResidentUpdate checks and fixes the current registered target in one transaction.
 func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revision int64, target environment.ResidentCombination) (environment.Container, bool, error) {
 	if key == "" {
 		return environment.Container{}, false, fmt.Errorf("Idempotency-Key required: %w", apperr.ErrInvalid)
@@ -141,12 +139,16 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 	if err != nil {
 		return environment.Container{}, false, err
 	}
-	projected, err := target.ForAgents(selected)
+	candidate, err := readResidentCandidate(ctx, tx)
+	if err != nil {
+		return environment.Container{}, false, err
+	}
+	projected, err := candidate.ForAgents(selected)
 	if err != nil {
 		return environment.Container{}, false, err
 	}
 	if !environment.SameResidentCombination(projected, target) {
-		return environment.Container{}, false, fmt.Errorf("confirmed target changes saved agent selection: %w", apperr.ErrConflict)
+		return environment.Container{}, false, fmt.Errorf("registered candidate changed; check and confirm again: %w", apperr.ErrConflict)
 	}
 	if target.LarkVersion == "" {
 		var references int

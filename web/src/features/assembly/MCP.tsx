@@ -99,8 +99,9 @@ export default function MCP() {
     }
   }
 
+  const createAction = <button type="button" className="btn btn-primary" onClick={create}><Icon name="plus" size={15} />新建 MCP</button>;
   return (
-    <ResourceWorkspace kind="mcp" actions={!worker ? <button type="button" className="btn btn-primary" onClick={create}><Icon name="plus" size={15} />新建 MCP</button> : null}>
+    <ResourceWorkspace kind="mcp" actions={!worker && items.length ? createAction : null}>
       <div className="toolbar">
         <SelectMenu ariaLabel="MCP 环境" value={worker} disabled={busy} searchable options={[{ value: '', label: '资源库' }, ...(environments.data ?? []).map((item) => ({ value: item.id, label: item.name }))]} onChange={setWorker} />
         {!worker ? <>
@@ -121,11 +122,8 @@ export default function MCP() {
       ) : sources.isError && !sources.data ? null : visible.length === 0 ? (
         <EmptyState icon={items.length === 0 ? 'mcp' : 'search'}>
           <strong>{items.length === 0 ? '暂无 MCP' : '没有匹配的 MCP'}</strong>
-          {items.length === 0 ? (
-            <button type="button" className="btn btn-primary" onClick={create}><Icon name="plus" size={15} /> 新建 MCP</button>
-          ) : (
-            <button type="button" className="btn" onClick={() => setKeyword('')}>清空搜索</button>
-          )}
+          {!items.length ? <p>保存 MCP 连接配置，再应用到指定的运行环境。</p> : null}
+          {!items.length ? createAction : <button type="button" className="btn" onClick={() => setKeyword('')}>清空搜索</button>}
         </EmptyState>
       ) : (
         <div className="table-scroll">
