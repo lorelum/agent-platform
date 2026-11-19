@@ -788,8 +788,8 @@ export interface paths {
         /** 读取完整常驻候选组合 */
         get: operations["getResidentCandidate"];
         /**
-         * 按版本核验发布并原子登记完整候选
-         * @description baseTag、codexTag、ompTag 必须相同，指向同一次完成整组冒烟的 baseline 发布。 服务端核验该发布及其完整候选 artifact，原样原子登记镜像与能力声明，不拼接跨发布组件。 版本不一致返回400；发布或证据不可核验时保留原候选，不回退版本，不接受手填仓库或能力。 不修改已有实例目标或 Pod；创建时仍按表单选择的 Agent 从完整候选提取子集。
+         * 导入发布 CI 的完整候选
+         * @description 管理员导入同一次成功发布的原始候选。三个镜像 tag 必须相同。登记不修改已有实例目标或 Pod。
          */
         put: operations["registerResidentCandidate"];
         post?: never;
@@ -809,8 +809,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * 按需核验数字版本最高的成功 baseline 发布
-         * @description 仅限实例所有者或显式管理上下文。读取固定私有仓库的 tag、成功 CI 发布及其完整组合 artifact， 按数字 (X,Y) 比较；发布中或失败的 tag 不成为目标。证据缺失、过期、不可取、能力声明不适用 或枚举超限均明确失败，不使用人工登记或较旧候选兜底。不修改候选、实例、Pod 或连接。 target 是按实例保存的 agent 集合投影的确认目标；不因额外 agent 或能力元数据差异要求重建同一镜像。
+         * 比较实例与已登记候选
+         * @description 仅限实例所有者或显式管理上下文。不查询外部发布，不修改候选、实例、Pod 或连接。 target 是按实例保存的 agent 集合投影的确认目标；不因额外 agent 或能力元数据差异要求重建同一镜像。
          */
         get: operations["checkResidentUpdate"];
         put?: never;
@@ -856,7 +856,7 @@ export interface paths {
         put?: never;
         /**
          * 显式更新实例完整运行组合
-         * @description 固定用户确认且服务端核验的最新成功发布目标，后续 reconcile 完成替换；不读取登记候选。 agent 集合在创建时固定，本端点仅更新同一集合的镜像，不接受配置选择。 已有 OMP 使用已受理快照并精确核验实例 Secret；配置变更使用独立应用入口。 需接受进程中断和运行内容变化，不承诺会话续接或自动回滚。released 保持零副本。 一体式布局不再支持迁移或恢复，原资源不会自动删除。 相同 Idempotency-Key、revision 和 target 的重放沿用不可变已受理目标， 包括历史受理记录；不查询外部发布、解析模板或覆盖较新实例 Secret。 首次受理时目标或实例变化返回409要求重新确认。
+         * @description 在受理事务内比对已登记候选，固定用户确认的目标，后续 reconcile 完成替换。 agent 集合在创建时固定，本端点仅更新同一集合的镜像，不接受配置选择。 已有 OMP 使用已受理快照并精确核验实例 Secret；配置变更使用独立应用入口。 需接受进程中断和运行内容变化，不承诺会话续接或自动回滚。released 保持零副本。 一体式布局不再支持迁移或恢复，原资源不会自动删除。 相同 Idempotency-Key、revision 和 target 的重放沿用不可变已受理目标， 包括历史受理记录；不查询外部发布、解析模板或覆盖较新实例 Secret。 首次受理时目标或实例变化返回409要求重新确认。
          */
         post: operations["updateResidentCombination"];
         delete?: never;
@@ -2423,7 +2423,7 @@ export interface components {
              * @description control-plane 当前实际发射的错误码；不声明未来能力占位。
              * @enum {string}
              */
-            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "RATE_LIMITED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "SKILLS_LIMIT_EXCEEDED" | "CONFIG_INVALID" | "CONFIG_IN_USE" | "CREDENTIALS_UNAVAILABLE" | "RELEASE_CHECK_FAILED" | "RUNTIME_OBSERVATION_UNAVAILABLE" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "RATE_LIMITED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "SKILLS_LIMIT_EXCEEDED" | "CONFIG_INVALID" | "CONFIG_IN_USE" | "CREDENTIALS_UNAVAILABLE" | "RUNTIME_OBSERVATION_UNAVAILABLE" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
             message: string;
             status: number;
             traceId: string;
@@ -2763,12 +2763,6 @@ export interface components {
             repository: string;
             tag: string;
         };
-        /** @description 三个 tag 必须相同，仅登记同一次已验证发布的完整组合。 */
-        ResidentCandidateRegistration: {
-            baseTag: string;
-            codexTag: string;
-            ompTag: string;
-        };
         ResidentCombination: {
             /**
              * @description 完整组合冒烟确认固定 gh、受管入口和目录投影支持；旧组合省略，不得仅改声明伪装升级。
@@ -2797,18 +2791,12 @@ export interface components {
                 omp?: components["schemas"]["ResidentImage"];
             };
         };
-        ResidentRelease: {
-            tag: string;
-            /** Format: uri */
-            url: string;
-        };
         ResidentUpdateCheck: {
             /** Format: int64 */
             revision: number;
             /** @enum {string} */
             status: "available" | "no_update";
             maintenanceRequired: boolean;
-            release: components["schemas"]["ResidentRelease"];
             target: components["schemas"]["ResidentCombination"];
         };
         ResidentPod: {
@@ -4913,7 +4901,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ResidentCandidateRegistration"];
+                "application/json": components["schemas"]["ResidentCombination"];
             };
         };
         responses: {
@@ -4965,15 +4953,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["ModelUnavailable"];
-            /** @description RELEASE_CHECK_FAILED；无法核验，不代表无更新 */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
+            503: components["responses"]["Internal"];
         };
     };
     observeResidentUpdate: {
@@ -5050,15 +5030,6 @@ export interface operations {
             409: components["responses"]["Conflict"];
             422: components["responses"]["ModelUnavailable"];
             500: components["responses"]["Internal"];
-            /** @description RELEASE_CHECK_FAILED；发布证据不可核验，未受理 */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
         };
     };
     getHealth: {

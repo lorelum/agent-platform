@@ -698,12 +698,14 @@ func TestRecordAuditUsesIndependentContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidate.Agents["omp"] = environment.ResidentImage{Repository: "ghcr.io/example/omp-assets", Tag: "baseline-v2.15"}
-	setHTTPTestCreator(s, newHTTPTestCreator(store, nil, nil, nil, cfg, nil))
-	s.creator.SetResidentReleaseSource(func(_ context.Context, tag string) (environment.ResidentRelease, error) {
-		return environment.ResidentRelease{Tag: tag, Combination: candidate}, nil
-	})
-	rec = doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", `{"baseTag":"baseline-v2.15","codexTag":"baseline-v2.15","ompTag":"baseline-v2.15"}`)
+	candidate.Base.Repository = "ghcr.io/lorelum/agent-platform/resident-worker"
+	candidate.Agents["codex"] = environment.ResidentImage{Repository: "ghcr.io/lorelum/agent-platform/codex-assets", Tag: candidate.Base.Tag}
+	candidate.Agents["omp"] = environment.ResidentImage{Repository: "ghcr.io/lorelum/agent-platform/omp-assets", Tag: candidate.Base.Tag}
+	rawCandidate, err := json.Marshal(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", string(rawCandidate))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("global candidate update: %d %s", rec.Code, rec.Body.String())
 	}

@@ -96,9 +96,6 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 			t.Fatalf("publication wrote old Pod template: %v", action)
 		}
 	}
-	creator.SetResidentReleaseSource(func(context.Context, string) (environment.ResidentRelease, error) {
-		return environment.ResidentRelease{Combination: candidate}, nil
-	})
 	if _, _, err := creator.UpdateCombination(ctx, container.ID, "explicit-update", 0, candidate); err != nil {
 		t.Fatal(err)
 	}

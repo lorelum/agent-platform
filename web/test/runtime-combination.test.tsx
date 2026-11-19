@@ -27,7 +27,7 @@ it('retries an accepted runtime update with the original key and request after l
     if (path === '/v1/containers/example/runtime-update-status') return Response.json({ revision: version, state: 'released', pods: [], readyPods: 0, desiredReplicas: 0, templateMatches: true, runtimeMatches: false });
     if (path === '/v1/containers/example/runtime-update-check') {
       checks++;
-      return Response.json({ revision: version, status: 'available', maintenanceRequired: false, target, release: { tag: 'baseline-v2.10', url: 'https://example.test/release' } });
+      return Response.json({ revision: version, status: 'available', maintenanceRequired: false, target });
     }
     if (path === '/v1/containers/example/runtime-update' && init?.method === 'POST') {
       const request = { key: new Headers(init.headers).get('Idempotency-Key'), body: String(init.body) };
@@ -60,7 +60,7 @@ it('retries an accepted runtime update with the original key and request after l
     await act(async () => root.render(<QueryClientProvider client={client}><RuntimeUpdatePanel detail={{ id: 'example', version: 7, resident: { complete: true, combination: { ...target, base: { repository: 'base', tag: 'baseline-v2.9' } } } }} /></QueryClientProvider>));
     expect(checks).toBe(0);
     await click('检查更新');
-    await click('更新到最新版');
+    await click('更新到登记候选');
     const confirmation = host.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]');
     if (!confirmation) throw new Error('Update confirmation not found');
     await act(async () => confirmation.click());

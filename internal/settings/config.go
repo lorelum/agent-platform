@@ -40,8 +40,6 @@ type Config struct {
 	// APIToken 是绑定初始化管理员稳定 ID 的独立运维 Bearer，不用于网页登录；
 	// env CONTROL_PLANE_TOKEN 由集群 Secret 提供，不随账号密码变更而轮换。
 	APIToken string
-	// ReleaseTokenFile is a dedicated private-repository Actions/Contents read credential.
-	ReleaseTokenFile string
 	// GatewayAdminURL llm-gateway 管理面地址（默认 gateway-admin-v2:8081）。
 	GatewayAdminURL string
 	// GatewayAdminToken llm-gateway 管理面 Bearer token；只来自 Secret/env，不入库。
@@ -94,7 +92,6 @@ func Load() (*Config, error) {
 		DBPath:                envOr("CONTROL_PLANE_DB", home+"/.agent-platform/control-plane.db"),
 		LogLevel:              envOr("CONTROL_PLANE_LOG_LEVEL", "info"),
 		APIToken:              os.Getenv("CONTROL_PLANE_TOKEN"),
-		ReleaseTokenFile:      os.Getenv("CONTROL_PLANE_RELEASE_TOKEN_FILE"),
 		GatewayAdminURL:       envOr("CONTROL_PLANE_GATEWAY_ADMIN_URL", "http://gateway-admin-v2:8081"),
 		GatewayAdminToken:     os.Getenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN"),
 		K8sAPIURL:             os.Getenv("CONTROL_PLANE_K8S_API_URL"),

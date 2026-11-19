@@ -255,10 +255,10 @@ function CandidateEditor({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [releaseTag, setReleaseTag] = useState(initial?.base.tag ?? '');
+  const [manifest, setManifest] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const dirty = releaseTag !== (initial?.base.tag ?? '');
+  const dirty = manifest.trim() !== '';
   const { dismiss, protection } = useEditorDismiss(dirty, busy, onClose);
   return (
     <Dialog
@@ -275,7 +275,7 @@ function CandidateEditor({
           setBusy(true);
           setError(null);
           try {
-            await registerResidentCandidate({ baseTag: releaseTag, codexTag: releaseTag, ompTag: releaseTag });
+            await registerResidentCandidate(JSON.parse(manifest));
             onSaved();
           } catch (error) {
             setError(error);
@@ -285,8 +285,8 @@ function CandidateEditor({
         }}
       >
         <fieldset className="form-fields" disabled={busy}>
-          <label className="form-field">发布版本<input required aria-label="发布版本" pattern="baseline-v[0-9]+\.[0-9]+" placeholder="baseline-vX.Y" value={releaseTag} onChange={(event) => setReleaseTag(event.target.value)} /></label>
-          <div className="banner banner-hint" role="status"><Info size={16} aria-hidden="true" /><span>基座和所有 Agent 将一起采用这个发布版本。</span></div>
+          <label className="form-field">发布候选 JSON<textarea required rows={6} value={manifest} onChange={(event) => setManifest(event.target.value)} /></label>
+          <div className="banner banner-hint" role="status"><Info size={16} aria-hidden="true" /><span>粘贴成功发布的 CI 候选文件。登记不会更新现有环境。</span></div>
           {initial ? <section className="stack">
             <h3>当前登记</h3>
             <dl className="candidate-images">
@@ -318,7 +318,7 @@ function CandidateEditor({
           <button
             className="btn btn-primary"
             type="submit"
-            disabled={busy || !releaseTag}
+            disabled={busy || !dirty}
           >
             {busy ? '登记中…' : '登记候选'}
           </button>

@@ -8,28 +8,13 @@ import (
 	"github.com/lorelum/agent-platform/internal/environment"
 )
 
-// UpdateCombination replays immutable accepted targets before querying releases.
-// New acceptance changes images only; the creation-time agent set is fixed.
+// UpdateCombination preserves the creation-time agent set.
 func (c *Creator) UpdateCombination(ctx context.Context, id, key string, revision int64, target environment.ResidentCombination) (environment.Container, bool, error) {
 	if err := target.Validate(); err != nil {
 		return environment.Container{}, false, fmt.Errorf("confirmed target invalid: %w", apperr.ErrInvalid)
 	}
 	unlock := c.environment.Lock(id)
-	accepted, replay, err := c.store.ReplayResidentUpdate(ctx, id, key, revision, target)
-	unlock()
-	if err != nil || replay {
-		return accepted, replay, err
-	}
-	release, err := c.resolveResidentRelease(ctx, "")
-	if err != nil {
-		return environment.Container{}, false, err
-	}
-	unlock = c.environment.Lock(id)
 	defer unlock()
-	return c.acceptResidentTarget(ctx, id, key, revision, target, release.Combination)
-}
-
-func (c *Creator) acceptResidentTarget(ctx context.Context, id, key string, revision int64, target, latest environment.ResidentCombination) (environment.Container, bool, error) {
 	if accepted, replay, err := c.store.ReplayResidentUpdate(ctx, id, key, revision, target); err != nil || replay {
 		return accepted, replay, err
 	}
@@ -37,16 +22,9 @@ func (c *Creator) acceptResidentTarget(ctx context.Context, id, key string, revi
 	if err != nil {
 		return environment.Container{}, false, err
 	}
-	refs, selected, err := environment.PrepareResidentUpdate(container, revision)
+	refs, _, err := environment.PrepareResidentUpdate(container, revision)
 	if err != nil {
 		return environment.Container{}, false, err
-	}
-	projected, err := latest.ForAgents(selected)
-	if err != nil {
-		return environment.Container{}, false, err
-	}
-	if !environment.SameResidentCombination(projected, target) {
-		return environment.Container{}, false, fmt.Errorf("publication target changed; check and confirm again: %w", apperr.ErrConflict)
 	}
 	if err := residentTargetCapabilities(refs.Combination, target); err != nil {
 		return environment.Container{}, false, err

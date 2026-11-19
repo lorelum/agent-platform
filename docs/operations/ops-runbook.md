@@ -137,30 +137,15 @@ GitHub/Lark 配置与 MCP 来源删除先撤销可装配的 DB 来源，再清�
 
 ### 发布完成后原子登记完整候选
 
-先完成不可复用 tag 的 CI 发布。基座、Codex、OMP 必须采用同一次经过完整组合冒烟的发布；CP 核验成功 workflow/job、同 run 的完整候选 artifact、归档 digest 及镜像归属，再原样原子登记该组合及 gh/MCP/Lark 能力声明。三个 tag 不一致直接拒绝；证据缺失、过期或发布失败也保留原候选，不回退版本，不跨批次拼装，不手工 publish/push 镜像。
+管理员从成功的 tag 发布 CI 下载 `resident-candidate.json`，原样导入，不拼接不同发布或手填能力。登记时校验组合结构和同批 tag，不在线查询 GitHub；发布来源由导入者核对。
 
 ```bash
-# 三个字段使用同一个已完成整组冒烟的发布 tag。
 curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  --data "{\"baseTag\":\"$RELEASE_TAG\",\"codexTag\":\"$RELEASE_TAG\",\"ompTag\":\"$RELEASE_TAG\"}" "$BASE/v1/resident-candidate"
+  --data-binary @"$MAINT_DIR/resident-candidate.json" "$BASE/v1/resident-candidate"
 curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/resident-candidate"
 ```
 
-登记仅供后续创建使用，不修改旧 worker。控制台「运行资产 → 登记候选」只编辑一个发布版本，提交三个相同 tag；下方仓库、版本及能力是当前登记资料，不代表新版本已采用。新候选的镜像及能力均来自该次完整发布。创建 Worker 时才选择 Codex、OMP 或双 Agent，并从完整候选提取对应资产。不接受单个 `tag` 或手填完整组合的 API 请求，不提供手工补写能力或组件混搭的旁路。
-
-发布清单中的 `ghVersion`、`mcpVersion`、`larkVersion` 是该次组合冒烟的证据，不是管理员开关。历史发布缺失的声明不会被新 writer 或手工登记补造；已有授权/装配事实的实例仍拒绝降到缺少相应能力的版本。
-
-### 私有发布按需检查
-
-CP 配置 `CONTROL_PLANE_RELEASE_TOKEN_FILE` 为只读挂载的集群 Secret 文件路径。专用机器凭据限定 `lorelum/agent-platform`，细粒度权限为 **Contents: read**（列 tag）、**Actions: read**（查询 workflow/job/artifact 与下载），Metadata 只读随仓库访问提供。经典 PAT 需要较宽的 `repo`，优先使用限仓库的细粒度只读凭据。不要复用普通用户 GitHub 配置、宿主 gh 登录或 GHCR 拉取凭据；本仓只提供读取支持，不创建真实 Secret 或修改 GitOps。
-
-完全未配置时已有实例的恢复继续可用，候选登记、检查/首次更新返回 `503 RELEASE_CHECK_FAILED`；显式文件不可读、空值或非法凭据格式使 CP 拒启，不做启动联网预检。每次读取文件以跟随 Secret 轮换，值不进入数据库、响应或日志。需放通 CP 到 GitHub API 与其 HTTPS artifact 下载端点；短期签名下载 URL 不回显，也不携带 GitHub Authorization 跟随到第三方。
-
-检查先完整列出至多 1,000 个仓库 tag，再按数字 `(X,Y)` 降序，在至多 20 个 baseline 上条件查询成功的 `ci.yml` push run 和成功 `release-retag` job；不扫描完整 CI 历史。总预算 30 秒、单 HTTP 请求 10 秒、响应/归档至多 4 MiB、候选正文至多 64 KiB。触及枚举或时间边界不能证明最新时明确失败，不以部分结果、旧登记或较低版本兜底。最高成功发布必须有同 run 的完整候选 artifact、有效归属及匹配归档 digest；artifact 过期、缺失、不可取或无法核验不是“无更新”。
-
-历史 `baseline-v2.41` artifact 曾遗漏 `mcpVersion`；后续 writer 修复不改变该历史证据。CP 不补造声明、不采用现场人工候选替代。镜像相同而声明有差异不要求重建；若目标缺少实例已接受的能力声明则明确拒绝，保留已接受 MCP，待具有完整证据的新发布或维护者核实处理，不提供降级旁路。
-
-官方 API 权限与限制：[workflow runs](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow)、[artifacts](https://docs.github.com/en/rest/actions/artifacts#download-an-artifact)。Artifact 有保留期，本方案不承诺发布证据永久可取。
+控制台「运行资产 → 登记候选」导入同一文件。登记不滚动实例；创建和显式更新只从完整候选提取所选 Agent 的资产。Kubernetes 继续用现有 GHCR 凭据拉镜像。
 
 
 ### 新建与显式整组更新
@@ -171,7 +156,7 @@ CP 配置 `CONTROL_PLANE_RELEASE_TOKEN_FILE` 为只读挂载的集群 Secret 文
 
 ```bash
 curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/containers/$ID/runtime-update-check" > "$MAINT_DIR/$ID-check.json"
-# 先审阅 status、maintenanceRequired、release 与 target；普通更新只保留实例 Agent 选集。
+# 审阅 status、maintenanceRequired 和 target；更新只保留实例原有 Agent。
 # OP_KEY 每次独立操作生成一次；结果未知时复用原键和原请求体，不重新取 revision/target。
 jq '{revision,target}' "$MAINT_DIR/$ID-check.json" > "$MAINT_DIR/$ID-update.json"
 curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
@@ -181,7 +166,7 @@ curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: applicatio
 
 running 按固定新目标替换；只有受理时仍为 released 才仅更新目标/模板、不主动唤醒。检查后若环境已被唤醒，本次更新可能作用于运行中的环境，确认时均须接受连接中断风险。普通更新不采用最新装配内容、不改变绑定。控制台详情「概览 → 生命周期 → 运行版本」提供按需检查和确认入口；页面访问不会查询 GitHub。一体式布局明确停止支持更新、迁移和恢复，不再提供事实登记或维护转换入口。
 
-请求只接受用户确认的 target、revision 和 Idempotency-Key；`maintenance`、`ompConfigId` 为未知字段并拒绝。首次受理重新核验最新成功发布及创建时固定的 Agent 选集；目标或实例变化返回409，刷新检查后重新确认。已受理重试不依赖 GitHub 后续可用性，不覆盖较新操作或 Secret。网络/响应结果未知时保留同键同请求，不能换键追随新发布。
+请求只接受用户确认的 target、revision 和 Idempotency-Key。首次受理在同一事务内复核登记候选和实例修订；变化返回 409，重新检查后确认。响应未知时重用同键同请求，不追随更晚登记的候选。
 
 `GET /v1/containers/$ID/runtime-update-status` 独立只读观察实际 owned Deployment/ReplicaSet/Pod、镜像、init、Ready 及同 PodUID 健康 IPC。保存目标、旧 Ready Pod、旧 IPC 或固定 runtimeVersion 都不证明完成。观测失败表示“未确认”，不是成功或运行失败；实际故障显示安全原因及是否仍有 Ready Pod，不保证 Paseo/推理健康。released 仍有旧 Pod 时如实显示“尚未观察到归零”，目标尚未经运行验证。修复沿用原目标和既有对拍边界，不自动回滚或清数据。
 
