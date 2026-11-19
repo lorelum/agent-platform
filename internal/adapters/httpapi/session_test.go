@@ -61,6 +61,26 @@ func loginSession(t *testing.T, h http.Handler, origin string) *http.Cookie {
 	}
 	return rec.Result().Cookies()[0]
 }
+
+// Authorization tests start with an authenticated session. Login and password
+// behavior are exercised separately through the HTTP endpoints below.
+func authenticatedFixtureCookie(t *testing.T, s *Server, user accounts.User) *http.Cookie {
+	t.Helper()
+	token, err := s.sessions.issue(accounts.Credential{UserID: user.ID, Revision: user.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &http.Cookie{Name: managementSessionCookie, Value: token}
+}
+
+func createSessionFixtureUser(t *testing.T, s *Server, ctx context.Context, name string) accounts.User {
+	t.Helper()
+	user := accounts.User{ID: rand.Text(), Username: name, Enabled: true, Revision: 1}
+	if err := fixtureStore(s).CreateAccount(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	return user
+}
 func sessionRequest(method, path string, cookie *http.Cookie, origin string) *http.Request {
 	req := httptest.NewRequest(method, "http://console.example"+path, nil)
 	if cookie != nil {

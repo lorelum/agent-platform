@@ -17,8 +17,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -56,11 +58,37 @@ type execFixture struct {
 	adminURL, adminToken                                       string
 }
 
+// Cache a closed, empty migrated database. Each execution fixture gets a
+// private writable copy; restart tests reopen that copy with its live data.
+var executionDBFixture = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "agent-platform-execution-fixture-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "cp.db")
+	db, err := storage.Open(context.Background(), path)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
 func newExecFixture(t *testing.T) *execFixture {
 	t.Helper()
 	f := &execFixture{kube: fake.NewClientset()}
 	f.auth.Store(gateway.NewExecAuth(nil))
 	f.dbPath = filepath.Join(t.TempDir(), "cp.db")
+	initialDB, err := executionDBFixture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.dbPath, initialDB, 0600); err != nil {
+		t.Fatal(err)
+	}
 	db, err := storage.Open(t.Context(), f.dbPath)
 	if err != nil {
 		t.Fatal(err)

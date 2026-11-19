@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"testing"
 
@@ -62,18 +61,11 @@ func TestConnectionCleanupRetriesRetainOwnerAuthorization(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			issued, err := s.accounts.Create(base, admin.ID, "other")
-			if err != nil {
-				t.Fatal(err)
-			}
-			password := rand.Text()
-			if err := s.accounts.ChangePassword(base, issued.User.ID, issued.TemporaryPassword, password); err != nil {
-				t.Fatal(err)
-			}
-			ownerCookie := loginSession(t, s.Handler(), "")
-			otherCookie := loginNamed(t, s, "other", password)
+			member := createSessionFixtureUser(t, s, base, "other")
+			ownerCookie := authenticatedFixtureCookie(t, s, admin)
+			otherCookie := authenticatedFixtureCookie(t, s, member)
 			ctx := accounts.WithAccess(base, accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
-			other := accounts.WithAccess(base, accounts.Access{ActorID: issued.User.ID, OwnerID: issued.User.ID})
+			other := accounts.WithAccess(base, accounts.Access{ActorID: member.ID, OwnerID: member.ID})
 			id := "github-000000000001"
 			var path, table string
 			var calls *int

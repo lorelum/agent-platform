@@ -27,17 +27,10 @@ func TestPublicHTTPAuthenticatedReleaseAndManagementCopyOwnership(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	issued, err := s.accounts.Create(ctx, admin.ID, "public-author")
-	if err != nil {
-		t.Fatal(err)
-	}
-	password := rand.Text()
-	if err = s.accounts.ChangePassword(ctx, issued.User.ID, issued.TemporaryPassword, password); err != nil {
-		t.Fatal(err)
-	}
-	authorCookie := loginNamed(t, s, issued.User.Username, password)
-	adminCookie := loginSession(t, s.Handler(), "")
-	authorCtx := accounts.WithAccess(ctx, accounts.Access{ActorID: issued.User.ID, OwnerID: issued.User.ID})
+	author := createSessionFixtureUser(t, s, ctx, "public-author")
+	authorCookie := authenticatedFixtureCookie(t, s, author)
+	adminCookie := authenticatedFixtureCookie(t, s, admin)
+	authorCtx := accounts.WithAccess(ctx, accounts.Access{ActorID: author.ID, OwnerID: author.ID})
 	source, err := store.SaveInstruction(authorCtx, instructions.Instruction{ID: "author-instruction", Name: "Shared", Agent: "codex", Content: "fixed original"})
 	if err != nil {
 		t.Fatal(err)
@@ -136,19 +129,12 @@ func TestPublicMCPCopyUpdateKeepsAcceptedWorkerSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	member, err := s.accounts.Create(ctx, admin.ID, "mcp-consumer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	password := rand.Text()
-	if err := s.accounts.ChangePassword(ctx, member.User.ID, member.TemporaryPassword, password); err != nil {
-		t.Fatal(err)
-	}
-	cookie := loginNamed(t, s, member.User.Username, password)
+	member := createSessionFixtureUser(t, s, ctx, "mcp-consumer")
+	cookie := authenticatedFixtureCookie(t, s, member)
 	owner := func(id string) context.Context {
 		return accounts.WithAccess(ctx, accounts.Access{ActorID: id, OwnerID: id})
 	}
-	adminCtx, memberCtx := owner(admin.ID), owner(member.User.ID)
+	adminCtx, memberCtx := owner(admin.ID), owner(member.ID)
 	const header = "Authorization"
 	authorValue, oldValue, newValue := rand.Text(), rand.Text(), rand.Text()
 	source, err := service.Save(adminCtx, mcp.Source{Name: "Shared MCP", Transport: "http", Enabled: true, URL: "https://example.invalid/old", Headers: map[string]string{header: authorValue}})
@@ -176,7 +162,7 @@ func TestPublicMCPCopyUpdateKeepsAcceptedWorkerSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker := &environment.Container{ID: "copy-worker", Name: "copy-worker", Framework: "codex", Status: "running", OwnerUserID: member.User.ID, K8sRefsJSON: `{"combination":{"mcpVersion":"1"}}`}
+	worker := &environment.Container{ID: "copy-worker", Name: "copy-worker", Framework: "codex", Status: "running", OwnerUserID: member.ID, K8sRefsJSON: `{"combination":{"mcpVersion":"1"}}`}
 	if err := store.RegisterEnvironment(ctx, worker); err != nil {
 		t.Fatal(err)
 	}

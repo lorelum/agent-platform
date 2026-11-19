@@ -20,6 +20,11 @@ const (
 
 func openExecutionStore(t *testing.T, path string) *Store {
 	t.Helper()
+	return openTestStoreAt(t, path)
+}
+
+func reopenExecutionStore(t *testing.T, path string) *Store {
+	t.Helper()
 	s, err := Open(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +99,7 @@ func TestExecutionAdmissionLimitsAndAccounting(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s2 := openExecutionStore(t, path)
+	s2 := reopenExecutionStore(t, path)
 	active2, used2, err := s2.ExecutionAccounting(ctx)
 	if err != nil || active2 != active || used2 != used {
 		t.Fatalf("after restart active=%d used=%d err=%v", active2, used2, err)
@@ -420,7 +425,7 @@ func TestExecutionCancelIntentSurvivesRestart(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened := openExecutionStore(t, path)
+	reopened := reopenExecutionStore(t, path)
 	again, err := reopened.RequestExecutionCancel(ctx, "bench", e.ID, execution.FormatTime(time.Now().Add(time.Hour)))
 	if err != nil || again.CancelRequestedAt != at || again.Termination != nil {
 		t.Fatalf("restarted intent: %+v %v", again, err)
