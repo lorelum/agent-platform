@@ -64,7 +64,7 @@ export default function RuntimeAssets() {
         <div className="section-head">
           <h3>常驻运行组合</h3>
           {candidate.data || !candidate.isSuccess ? (
-            <button className="btn btn-primary" onClick={() => setEditingCandidate(true)}>
+            <button className="btn btn-primary" disabled={candidate.isPending} onClick={() => setEditingCandidate(true)}>
               <Icon name="edit" /> 登记候选
             </button>
           ) : null}
@@ -73,31 +73,39 @@ export default function RuntimeAssets() {
         {candidate.isPending ? (
           <Loading />
         ) : candidate.data ? (
-          <div className="table-scroll">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>组件</th>
-                  <th>镜像</th>
-                  <th>版本</th>
-                </tr>
-              </thead>
-              <tbody>
-                {[['公共基座', candidate.data.base], ...Object.entries(candidate.data.agents)].map(
-                  ([name, image]) =>
-                    typeof image !== 'string' && image ? (
-                      <tr key={String(name)}>
-                        <td>{String(name)}</td>
-                        <td>
-                          {image.repository}
-                          <CopyButton value={`${image.repository}:${image.tag}`} label="复制镜像引用" />
-                        </td>
-                        <td>{image.tag}</td>
-                      </tr>
-                    ) : null,
-                )}
-              </tbody>
-            </table>
+          <div className="stack">
+            <div className="table-scroll">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>组件</th>
+                    <th>镜像</th>
+                    <th>版本</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[['公共基座', candidate.data.base], ...Object.entries(candidate.data.agents)].map(
+                    ([name, image]) =>
+                      typeof image !== 'string' && image ? (
+                        <tr key={String(name)}>
+                          <td>{String(name)}</td>
+                          <td>
+                            {image.repository}
+                            <CopyButton value={`${image.repository}:${image.tag}`} label="复制镜像引用" />
+                          </td>
+                          <td>{image.tag}</td>
+                        </tr>
+                      ) : null,
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <dl className="candidate-capabilities" aria-label="已登记候选的能力">
+              {candidate.data.ghVersion ? <div><dt>gh</dt><dd className="mono">{candidate.data.ghVersion}</dd></div> : null}
+              {candidate.data.larkVersion ? <div><dt>Lark CLI</dt><dd className="mono">{candidate.data.larkVersion}</dd></div> : null}
+              {candidate.data.mcpVersion ? <div><dt>MCP</dt><dd className="mono">{candidate.data.mcpVersion}</dd></div> : null}
+              {candidate.data.pluginInstallVersion ? <div><dt>Plugin</dt><dd className="mono">{candidate.data.pluginInstallVersion}</dd></div> : null}
+            </dl>
           </div>
         ) : !candidate.error ? (
           <EmptyState icon="layers">
@@ -255,13 +263,15 @@ function CandidateEditor({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [manifest, setManifest] = useState('');
+  const [initialManifest] = useState(() => initial ? JSON.stringify(initial, null, 2) : '');
+  const [manifest, setManifest] = useState(initialManifest);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const dirty = manifest.trim() !== '';
+  const dirty = manifest !== initialManifest;
   const { dismiss, protection } = useEditorDismiss(dirty, busy, onClose);
   return (
     <Dialog
+      className="candidate-dialog"
       title="登记常驻候选"
       onDismiss={dismiss}
       dismissDisabled={busy}
@@ -271,7 +281,7 @@ function CandidateEditor({
         className="stack"
         onSubmit={async (event) => {
           event.preventDefault();
-          if (busy) return;
+          if (busy || !dirty || !manifest.trim()) return;
           setBusy(true);
           setError(null);
           try {
@@ -285,26 +295,11 @@ function CandidateEditor({
         }}
       >
         <fieldset className="form-fields" disabled={busy}>
-          <label className="form-field">发布候选 JSON<textarea required rows={6} value={manifest} onChange={(event) => setManifest(event.target.value)} /></label>
-          <div className="banner banner-hint" role="status"><Info size={16} aria-hidden="true" /><span>粘贴成功发布的 CI 候选文件。登记不会更新现有环境。</span></div>
-          {initial ? <section className="stack">
-            <h3>当前登记</h3>
-            <dl className="candidate-images">
-              {([
-                { label: '公共基座', image: initial.base },
-                { label: 'Codex', image: initial.agents.codex },
-                { label: 'OMP', image: initial.agents.omp },
-              ] as const).map(({ label, image }) => <div key={label}>
-                <dt>{label}</dt>
-                <dd className="mono">{image ? `${image.repository}:${image.tag}` : '未登记'}</dd>
-              </div>)}
-            </dl>
-            <div className="row" aria-label="当前登记的整组能力">
-              {initial.ghVersion ? <span className="badge">gh {initial.ghVersion}</span> : null}
-              {initial.mcpVersion ? <span className="badge">MCP</span> : null}
-              {initial.larkVersion ? <span className="badge">Lark CLI {initial.larkVersion}</span> : null}
-            </div>
-          </section> : null}
+          <label className="form-field">
+            发布候选 JSON
+            <textarea className="mono" required rows={16} spellCheck={false} value={manifest} onChange={(event) => setManifest(event.target.value)} />
+          </label>
+          <div className="banner banner-hint" role="status"><Info size={16} aria-hidden="true" /><span>可粘贴新版本的 CI 候选文件，或按该文件修改。登记不更新现有环境。</span></div>
         <ErrorBanner error={error} />
         <div className="dialog-actions">
           <button
@@ -318,7 +313,7 @@ function CandidateEditor({
           <button
             className="btn btn-primary"
             type="submit"
-            disabled={busy || !dirty}
+            disabled={busy || !dirty || !manifest.trim()}
           >
             {busy ? '登记中…' : '登记候选'}
           </button>

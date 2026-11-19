@@ -42,7 +42,8 @@ export default function Plugins() {
     catch (err) { setError(err); }
     finally { writing.current = false; setBusy(false); }
   }
-  return <ResourceWorkspace kind="plugin" actions={!worker ? <button className="btn btn-primary" onClick={add}><Icon name="plus" size={15} />添加 Plugin</button> : null}>
+  const addAction = <button type="button" className="btn btn-primary" onClick={add}><Icon name="plus" size={15} />添加 Plugin</button>;
+  return <ResourceWorkspace kind="plugin" actions={!worker && rows.length ? addAction : null}>
     <div className="toolbar">
       <SelectMenu ariaLabel="Plugin 环境" value={worker} disabled={busy} options={[{ value: '', label: '资源库' }, ...(environments.data ?? []).map((item) => ({ value: item.id, label: item.name }))]} onChange={setWorker} searchable />
       {!worker ? <>
@@ -54,10 +55,11 @@ export default function Plugins() {
     <ErrorBanner error={environments.error} />
     {target ? <PluginPanel key={target.id} id={target.id} running={target.status === 'running'} agents={target.agents ?? []} /> : !worker ? <>
     <ErrorBanner error={sourceError ?? (!adding && !deleting ? error : null)} />
-    {loading ? <Loading /> : sourceError && !items.length ? null : !visible.length ? (
-      <EmptyState icon={needle ? 'search' : 'package'}>
-        <strong>{needle ? '没有匹配的 Plugin' : '暂无 Plugin'}</strong>
-        {rows.length ? <button className="btn" onClick={() => { setKeyword(''); setParams((current) => { const next = new URLSearchParams(current); next.delete('agent'); return next; }); }}>清空筛选</button> : <button className="btn btn-primary" onClick={add}><Icon name="plus" />添加 Plugin</button>}
+    {loading ? <Loading /> : sourceError && !rows.length ? null : !visible.length ? (
+      <EmptyState icon={rows.length ? 'search' : 'package'}>
+        <strong>{rows.length ? '没有匹配的 Plugin' : '暂无 Plugin'}</strong>
+        {!rows.length ? <p>添加 Plugin 来源，选择插件后再应用到运行环境。</p> : null}
+        {rows.length ? <button className="btn" onClick={() => { setKeyword(''); setParams((current) => { const next = new URLSearchParams(current); next.delete('agent'); return next; }); }}>清空筛选</button> : addAction}
       </EmptyState>
     ) : <div className="table-scroll">
       <table className="table">

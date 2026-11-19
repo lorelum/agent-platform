@@ -151,20 +151,26 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
   const action = params.get('action');
   const mode = action === 'copy' || (action === 'apply' && kind !== 'skill') || (action === 'withdraw' && canManage) ? action : 'view';
   const needle = keyword.trim().toLowerCase();
-  const items = (versions.data?.items ?? []).filter((version) => !version.withdrawn && version.name.toLowerCase().includes(needle));
+  const published = (versions.data?.items ?? []).filter((version) => !version.withdrawn);
+  const items = published.filter((version) => version.name.toLowerCase().includes(needle));
   function show(version: PublicVersionSummary, action: PublicAction) {
     setParams((current) => { const next = new URLSearchParams(current); next.set('version', version.id); if (action === 'view') next.delete('action'); else next.set('action', action); return next; });
   }
   function entry(version: PublicVersionSummary) {
     return <SharedResourceEntry key={version.resourceId} version={version} maintain={canManage} onAction={show} />;
   }
-  return <div className="resource-list">
+  return <div className="resource-list resource-list-shared">
     <div className="toolbar resource-toolbar">
       <label className="search-field"><Icon name="search" size={15} /><input aria-label={`搜索共享${publicLabels[kind]}`} placeholder="搜索名称" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label>
       <button type="button" className="btn btn-ghost btn-icon-only btn-refresh" aria-label="刷新共享资源" disabled={versions.isFetching} onClick={() => void versions.refetch()}><Icon name="refresh" size={14} /></button>
     </div>
     <ErrorBanner error={versions.error} />
-    {versions.isPending ? <Loading /> : versions.isError && !versions.data ? null : !items.length ? <EmptyState icon={resourceIcons[kind]}><strong>{needle ? '没有匹配的资源' : `暂无共享${publicLabels[kind]}`}</strong></EmptyState> : kind === 'skill' ? <div className="skill-library-grid">{items.map(entry)}</div> : <div className="table-scroll"><table className="table">
+    {versions.isPending ? <Loading /> : versions.isError && !versions.data ? null : !items.length ? (
+      <EmptyState icon={published.length ? 'search' : resourceIcons[kind]}>
+        <strong>{published.length ? '没有匹配的资源' : `暂无共享${publicLabels[kind]}`}</strong>
+        <p>{published.length ? '试试其他名称。' : '团队发布的资源会显示在这里。'}</p>
+      </EmptyState>
+    ) : kind === 'skill' ? <div className="skill-library-grid">{items.map(entry)}</div> : <div className="table-scroll"><table className="table">
       <thead><tr><th>名称</th>{kind === 'mcp' ? <><th>连接方式</th><th>状态</th></> : kind === 'plugin' ? <><th>Agent</th><th>来源</th><th>库快照版本</th></> : <th>Agent</th>}<th>发布</th><th aria-label="操作" /></tr></thead>
       <tbody>{items.map(entry)}</tbody>
     </table></div>}
