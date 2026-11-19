@@ -3683,6 +3683,16 @@ components:
         sources: { type: array, items: { $ref: '#/components/schemas/NativePluginSource' } }
         plugins: { type: array, items: { $ref: '#/components/schemas/NativePlugin' } }
         hooks: { type: array, items: { $ref: '#/components/schemas/NativeHook' } }
+        publicSelections:
+          type: object
+          description: Last public selection per observed native Plugin ID; not proof of installation or Hook execution.
+          additionalProperties:
+            type: object
+            required: [versionId, version, status]
+            properties:
+              versionId: { type: string }
+              version: { type: integer }
+              status: { type: string, enum: [completed, partial, unknown, failed] }
         busy: { type: boolean }
         hookDiscovery: { type: string, enum: [succeeded, unknown] }
         reason: { type: string }

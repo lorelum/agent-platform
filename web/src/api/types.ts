@@ -2038,6 +2038,15 @@ export interface components {
             sources: components["schemas"]["NativePluginSource"][];
             plugins: components["schemas"]["NativePlugin"][];
             hooks: components["schemas"]["NativeHook"][];
+            /** @description Last public selection per observed native Plugin ID; not proof of installation or Hook execution. */
+            publicSelections?: {
+                [key: string]: {
+                    versionId: string;
+                    version: number;
+                    /** @enum {string} */
+                    status: "completed" | "partial" | "unknown" | "failed";
+                };
+            };
             busy: boolean;
             /** @enum {string} */
             hookDiscovery: "succeeded" | "unknown";

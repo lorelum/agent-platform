@@ -29,6 +29,11 @@ type Plugin struct {
 	Origin      string `json:"origin"`
 	Recovery    string `json:"recovery"`
 }
+type PublicSelection struct {
+	VersionID string `json:"versionId"`
+	Version   int    `json:"version"`
+	Status    string `json:"status"`
+}
 type Hook struct {
 	Key          string `json:"key"`
 	PluginID     string `json:"pluginId"`
@@ -45,14 +50,15 @@ type Hook struct {
 	Execution    string `json:"execution"`
 }
 type Inventory struct {
-	Agent         string   `json:"agent"`
-	Scope         string   `json:"scope"`
-	Sources       []Source `json:"sources"`
-	Plugins       []Plugin `json:"plugins"`
-	Hooks         []Hook   `json:"hooks"`
-	Busy          bool     `json:"busy"`
-	HookDiscovery string   `json:"hookDiscovery"`
-	Reason        string   `json:"reason,omitempty"`
+	Agent            string                     `json:"agent"`
+	Scope            string                     `json:"scope"`
+	Sources          []Source                   `json:"sources"`
+	Plugins          []Plugin                   `json:"plugins"`
+	Hooks            []Hook                     `json:"hooks"`
+	Busy             bool                       `json:"busy"`
+	HookDiscovery    string                     `json:"hookDiscovery"`
+	Reason           string                     `json:"reason,omitempty"`
+	PublicSelections map[string]PublicSelection `json:"publicSelections,omitempty"`
 }
 type Request struct {
 	Action      string `json:"action"`
@@ -161,6 +167,22 @@ func (s *Service) List(ctx context.Context, id, agent string) (Inventory, error)
 	if err != nil || json.Unmarshal(raw, &out) != nil || out.Agent != agent || out.Scope != "user" || out.Sources == nil || out.Plugins == nil || out.Hooks == nil || (out.HookDiscovery != "succeeded" && out.HookDiscovery != "unknown") {
 		return Inventory{}, fmt.Errorf("native plugin inventory unavailable: %w", apperr.ErrConflict)
 	}
+	// Selection evidence comes only from the control plane, not the native worker.
+	out.PublicSelections = nil
+	if s.store != nil && len(out.Plugins) != 0 {
+		selections, err := s.store.PublicPluginSelections(ctx, id, agent)
+		if err != nil {
+			return Inventory{}, err
+		}
+		for _, plugin := range out.Plugins {
+			if selection, ok := selections[plugin.ID]; ok {
+				if out.PublicSelections == nil {
+					out.PublicSelections = make(map[string]PublicSelection)
+				}
+				out.PublicSelections[plugin.ID] = selection
+			}
+		}
+	}
 	return out, nil
 }
 func (s *Service) Review(ctx context.Context, id, agent string, req ReviewRequest) (Review, error) {
@@ -254,6 +276,13 @@ func (s *Service) apply(ctx context.Context, id, agent string, req Request, mark
 			"invalid-native-hook-request", "native-config-unconfirmed", "native-writer-busy", "native-state-role-unavailable", "native-plugin-source-conflict", "native-hook-trust-required", "native-plugin-already-installed", "native-marketplace-not-configured":
 		default:
 			out.Reason = "native plugin operation " + out.Status
+		}
+	}
+	if !public && s.store != nil && out.Native == "succeeded" && (req.Action == "install" || req.Action == "uninstall") {
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := s.store.ClearPublicPluginSelection(writeCtx, id, agent, req.Target); err != nil {
+			return out, fmt.Errorf("clear accepted plugin selection: %w", err)
 		}
 	}
 	return out, nil

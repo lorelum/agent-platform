@@ -12,6 +12,9 @@ type Agent = 'codex' | 'omp';
 type Target = Agent | 'both';
 type Draft = { target: Target; ids: string[]; reload: boolean };
 const AGENT_LABELS: Record<Agent, string> = { codex: 'Codex', omp: 'OMP' };
+const isPublicMCP = (id?: string) => id?.startsWith('public-') === true;
+const nativeSourceLabel = (entry: Schemas['MCPNativeEntry']) =>
+  entry.source === 'platform' ? (isPublicMCP(entry.name) ? '团队共享' : '平台管理') : '非托管';
 type ChangeAction = '添加' | '更新' | '保留' | '停用' | '移除';
 const CHANGE_STYLES: Record<ChangeAction, { icon: IconName; className: string }> = {
   添加: { icon: 'plus', className: 'badge-ok' },
@@ -49,10 +52,10 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
   const nativeEntries = targets.flatMap((agent) => (native.data?.agents[agent]?.entries ?? []).map((entry) => ({ agent, entry })));
   const unconfirmedNativeAgents = targets.filter((agent) => native.data?.agents[agent]?.status !== 'current');
   const privateSources = sources.data?.items ?? [];
-  const acceptedSources = targets.flatMap((agent) => state.data?.snapshot.agents[agent] ?? []);
-  const available = [...privateSources, ...acceptedSources.filter((entry, index, entries) => entry.id?.startsWith('public-') && !privateSources.some((source) => source.id === entry.id) && entries.findIndex((item) => item.id === entry.id) === index)];
   const accepted = targets.flatMap((agent) => state.data?.snapshot.agents[agent] ?? []);
-  const currentIds = [...new Set(accepted.flatMap((entry) => entry.id && available.some((source) => source.id === entry.id) ? [entry.id] : []))];
+  const isSelectable = (sourceId: string) => isPublicMCP(sourceId) || privateSources.some((source) => source.id === sourceId);
+  const available = [...privateSources, ...accepted.filter((entry, index, entries) => isPublicMCP(entry.id) && entries.findIndex((item) => item.id === entry.id) === index)];
+  const currentIds = [...new Set(accepted.flatMap((entry) => entry.id && isSelectable(entry.id) ? [entry.id] : []))];
   const selected = draft?.ids ?? currentIds;
   const reload = draft?.reload ?? false;
   const needle = keyword.trim().toLowerCase();
@@ -79,7 +82,7 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
   function selectTarget(next: Target) {
     const nextAgents = next === 'both' ? installed : [next];
     const entries = nextAgents.flatMap((agent) => state.data?.snapshot.agents[agent] ?? []);
-    const ids = [...new Set(entries.flatMap((entry) => entry.id && available.some((source) => source.id === entry.id) ? [entry.id] : []))];
+    const ids = [...new Set(entries.flatMap((entry) => entry.id && isSelectable(entry.id) ? [entry.id] : []))];
     setDraft({ target: next, ids, reload: false });
   }
 
@@ -154,12 +157,11 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
             {nativeEntries.length ? <div className="selection-list" role="group" aria-label="现有 MCP 配置">
               {nativeEntries.map(({ agent, entry }) => {
                 const name = available.find((source) => source.id === entry.name)?.name ?? entry.name;
-                const source = entry.source === 'platform' ? '平台管理' : '非托管';
                 const status = entry.state === 'missing' ? '缺失' : entry.source === 'native' ? null : entry.state === 'current' ? '与接受快照一致' : '与接受快照不同';
                 return <button type="button" key={`${agent}:${entry.name}`} className="selection-option mcp-inventory-option" aria-haspopup="dialog" onClick={() => setDetail({ agent, entry })}>
                   <span className="selection-copy">
                     <span className="resource-name">{name}</span>
-                    <span className="resource-meta">{AGENT_LABELS[agent]} · {source}{status ? ` · ${status}` : ''}</span>
+                    <span className="resource-meta">{AGENT_LABELS[agent]} · {nativeSourceLabel(entry)}{status ? ` · ${status}` : ''}</span>
                   </span>
                   <Icon name="arrow-right" size={14} />
                 </button>;
@@ -174,7 +176,7 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
                   if (!source.id) return;
                   setDraft({ target, ids: checked ? selected.filter((value) => value !== source.id) : [...selected, source.id], reload });
                 }}>
-                  <span className="selection-copy"><span className="resource-name">{source.name}</span><span className="resource-meta">{source.transport === 'stdio' ? 'stdio' : 'Streamable HTTP'} · v{source.revision}{source.enabled ? '' : ' · 停用'}</span></span>
+                  <span className="selection-copy"><span className="resource-name">{source.name}</span><span className="resource-meta">{isPublicMCP(source.id) ? '团队共享 · ' : ''}{source.transport === 'stdio' ? 'stdio' : 'Streamable HTTP'} · v{source.revision}{source.enabled ? '' : ' · 停用'}</span></span>
                   <span className={checked ? 'badge' : 'resource-meta'}>{checked ? <><Icon name="check" size={12} /> 已选择</> : '选择'}</span>
                 </button>;
               })}
@@ -197,7 +199,7 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
       )}
       {detail ? <Dialog title="MCP 原生配置" onDismiss={() => setDetail(null)}>
         <div className="stack"><div className="field-grid">
-          <Field label="Agent">{AGENT_LABELS[detail.agent]}</Field><Field label="来源">{detail.entry.source === 'platform' ? '平台管理' : '非平台管理 · 只读'}</Field>
+          <Field label="Agent">{AGENT_LABELS[detail.agent]}</Field><Field label="来源">{nativeSourceLabel(detail.entry)}{detail.entry.source === 'native' ? ' · 只读' : ''}</Field>
           <div className="span-2"><Field label="名称"><span className="mono">{detail.entry.name}</span></Field></div>
           <Field label="配置格式">{detail.entry.supported ? detail.entry.config?.transport : '未支持'}</Field><Field label="连接">未知</Field>
           <Field label="生效">{reload ? '显式 Reload' : '原生加载 / 新会话'}</Field>

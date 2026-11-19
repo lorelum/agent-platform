@@ -38,6 +38,8 @@ type LibraryStore interface {
 	DeletePluginEntry(context.Context, string, string, int64) error
 	AcceptPublicPlugin(context.Context, string, string, string, string, int64) error
 	SetPublicPluginResult(context.Context, string, string, string, string, Result) error
+	PublicPluginSelections(context.Context, string, string) (map[string]PublicSelection, error)
+	ClearPublicPluginSelection(context.Context, string, string, string) error
 }
 type Fetcher func(context.Context, string, string) ([]skills.File, skills.Source, error)
 
