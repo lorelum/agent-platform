@@ -433,4 +433,26 @@ func TestPublicPluginRejectsRuntimeChangeBeforeLock(t *testing.T) {
 	if err = readAccepted(); err != nil || versionID != version.ID || result != originalResult || calls != 1 {
 		t.Fatalf("unsupported operation reached acceptance or runtime: version=%s calls=%d err=%v", versionID, calls, err)
 	}
+	native := plugins.New(pluginLibraryRuntime{call: func(_ context.Context, _, method string, _ any) (json.RawMessage, error) {
+		switch method {
+		case "plugins/list":
+			return json.RawMessage(`{"agent":"codex","scope":"user","sources":[],"plugins":[{"id":"probe@native"}],"hooks":[],"hookDiscovery":"succeeded"}`), nil
+		case "plugins/apply":
+			return json.RawMessage(`{"status":"completed","native":"succeeded","persistence":"succeeded","effect":"new-session"}`), nil
+		default:
+			return nil, errors.New("unexpected fixture call")
+		}
+	}}, env)
+	native.ConfigureLibrary(s, nil)
+	inventory, err := native.List(ctx, "plugin-worker", "codex")
+	if err != nil || inventory.PublicSelections["probe@native"].VersionID != version.ID || inventory.PublicSelections["probe@native"].Status != "unknown" {
+		t.Fatalf("native inventory lost the unconfirmed public selection: %+v %v", inventory.PublicSelections, err)
+	}
+	if _, err = native.Install(ctx, "plugin-worker", "codex", source.ID, "probe", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	inventory, err = native.List(ctx, "plugin-worker", "codex")
+	if err != nil || len(inventory.Plugins) != 1 || len(inventory.PublicSelections) != 0 {
+		t.Fatalf("private reinstall retained public attribution: %+v %v", inventory, err)
+	}
 }

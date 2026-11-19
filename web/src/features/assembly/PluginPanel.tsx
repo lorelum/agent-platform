@@ -99,6 +99,12 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
   const locked = busy || reviewing || !running || inventories.some((query) => !query.isSuccess || query.isFetching || query.data?.busy);
   const allRows = inventories.flatMap((query, index) => query.data ? [{ agent: installed[index], data: query.data }] : []);
   const rows = allRows.filter(({ agent }) => !filter || agent === filter);
+  const publicLabel = (data: NativePluginInventory | undefined, pluginId: string) => {
+    const selection = data?.publicSelections?.[pluginId];
+    if (!selection) return null;
+    const status = selection.status === 'completed' ? '' : ` · ${resultLabels[selection.status]}`;
+    return <span className="resource-meta">团队共享选用 · v{selection.version}{status}</span>;
+  };
   const loading = running && inventories.some((query) => query.isPending);
   const hookGroups = rows.flatMap(({ agent, data }) => {
     const groups = new Map<string, { agent: Agent; pluginId: string; name: string; hooks: NativePluginInventory['hooks'] }>();
@@ -164,6 +170,7 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
             <td><div className="resource-identity">
               <span className="resource-icon"><Icon name="package" size={18} /></span>
               <button className="config-name" onClick={() => setPluginDetail({ agent, id: plugin.id })}><span className="resource-name">{plugin.name}</span><span className="resource-meta mono">{plugin.source}</span></button>
+              {publicLabel(data, plugin.id)}
             </div></td>
             <td><span className="badge">{labels[agent]}</span></td>
             <td>{plugin.version ? <span className="badge">{plugin.version}</span> : <span className="muted">—</span>}</td>
@@ -186,6 +193,7 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
                 <button className="config-name" onClick={() => showHooks(group.agent, group.pluginId)}>
                   <span className="resource-name">{group.name}</span>
                   {group.name !== group.pluginId ? <span className="resource-meta">{group.pluginId}</span> : null}
+                  {publicLabel(rows.find(({ agent }) => agent === group.agent)?.data, group.pluginId)}
                 </button>
               </div></td>
               <td><span className="badge">{labels[group.agent]}</span></td>

@@ -370,3 +370,34 @@ func (s *Store) SetPublicPluginResult(ctx context.Context, worker, agent, plugin
 	}
 	return nil
 }
+
+func (s *Store) PublicPluginSelections(ctx context.Context, worker, agent string) (map[string]plugins.PublicSelection, error) {
+	if err := checkOwner(ctx, s.db, "containers", worker); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT p.plugin_id,p.version_id,v.version,json_extract(p.result,'$.status') FROM container_public_plugins p JOIN public_versions v ON v.id=p.version_id WHERE p.container_id=? AND p.agent=?`, worker, agent)
+	if err != nil {
+		return nil, fmt.Errorf("read public plugin selections: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[string]plugins.PublicSelection)
+	for rows.Next() {
+		var id string
+		var selection plugins.PublicSelection
+		if err := rows.Scan(&id, &selection.VersionID, &selection.Version, &selection.Status); err != nil {
+			return nil, fmt.Errorf("scan public plugin selection: %w", err)
+		}
+		out[id] = selection
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ClearPublicPluginSelection(ctx context.Context, worker, agent, plugin string) error {
+	if err := checkOwner(ctx, s.db, "containers", worker); err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM container_public_plugins WHERE container_id=? AND agent=? AND plugin_id=?`, worker, agent, plugin); err != nil {
+		return fmt.Errorf("delete public plugin selection: %w", err)
+	}
+	return nil
+}

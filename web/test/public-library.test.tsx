@@ -7,6 +7,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
 import type * as UI from '../src/shared/ui';
 import Instructions from '../src/features/assembly/Instructions';
+import { MCPPanel } from '../src/features/assembly/MCPPanel';
 import type { PublicVersionSummary } from '../src/features/assembly/public-resources-api';
 
 vi.mock('../src/shared/ui', async (original) => ({
@@ -80,4 +81,39 @@ it('retains management authority while opening, closing, and switching resource 
     expect(params.has('view')).toBe(false);
     expect(params.get('scope')).toBe('management');
   } finally { await view.close(); }
+});
+
+it('shows a directly applied public MCP in native inventory and keeps it selected when switching to its Agent', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const source = { id: 'public-mcp-v2', name: 'Shared MCP fixture', revision: 2, transport: 'http', enabled: true };
+  const fetchMock = vi.fn(async (path: string) => {
+    if (path === '/v1/mcp-sources') return Response.json({ items: [] });
+    if (path === '/v1/containers/fixture/mcp') return Response.json({ snapshot: { agents: { codex: [], omp: [source] } }, operation: { status: 'completed' } });
+    if (path === '/v1/containers/fixture/mcp/native') return Response.json({ agents: { codex: { status: 'current', entries: [] }, omp: { status: 'current', entries: [{ name: source.id, source: 'platform', state: 'current', supported: true }] } } });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter([{ path: '/', element: <MCPPanel id="fixture" running agents={['codex', 'omp']} /> }]);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>));
+    const target = () => host.querySelector<HTMLButtonElement>('[aria-label="MCP 目标 Agent"]');
+    await act(async () => {
+      await vi.waitFor(() => expect(target()?.disabled).toBe(false));
+    });
+    await act(async () => target()?.click());
+    const omp = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent?.trim() === 'OMP');
+    expect(omp).toBeDefined();
+    await act(async () => omp?.click());
+    expect(host.querySelector('[aria-label="现有 MCP 配置"]')?.textContent).toContain('团队共享 · 与接受快照一致');
+    const selected = host.querySelector('[aria-label="选择 MCP"] [aria-label="Shared MCP fixture"]');
+    expect(selected?.getAttribute('aria-pressed')).toBe('true');
+    expect(selected?.textContent).toContain('团队共享');
+  } finally {
+    await act(async () => root.unmount());
+    router.dispose(); client.clear(); host.remove(); vi.unstubAllGlobals();
+  }
 });
