@@ -382,7 +382,26 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 		dep.Annotations = map[string]string{}
 	}
 	dep.Annotations[AnnotationDisplayName] = spec.Name
+	setWorkerPodUID(&dep.Spec.Template.Spec.Containers[0])
 	return dep, nil
+}
+
+const workerPodUIDEnv = "POD_UID"
+
+func setWorkerPodUID(container *corev1.Container) {
+	env := corev1.EnvVar{
+		Name: workerPodUIDEnv,
+		ValueFrom: &corev1.EnvVarSource{
+			FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.uid"},
+		},
+	}
+	for i := range container.Env {
+		if container.Env[i].Name == env.Name {
+			container.Env[i] = env
+			return
+		}
+	}
+	container.Env = append(container.Env, env)
 }
 
 func renderService(spec environment.WorkerSpec) (corev1.Service, error) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/lorelum/agent-platform/internal/apperr"
@@ -18,6 +19,7 @@ import (
 	storage "github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/environment"
 	config "github.com/lorelum/agent-platform/internal/settings"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 )
@@ -75,6 +77,11 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	envVars := &original.Spec.Template.Spec.Containers[0].Env
+	*envVars = slices.DeleteFunc(*envVars, func(env corev1.EnvVar) bool { return env.Name == "POD_UID" })
+	if _, err := cs.AppsV1().Deployments("agents").Update(ctx, original, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	candidate.Base.Tag = "baseline-v2.0"
 	candidate.Agents["codex"] = environment.ResidentImage{Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v2.1"}
 	if err := store.SetResidentCandidate(ctx, candidate); err != nil {
@@ -108,6 +115,11 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 	}
 	if updated.Spec.Template.Spec.Containers[0].Image != candidate.Base.Repository+":"+candidate.Base.Tag || updated.Spec.Template.Spec.InitContainers[0].Image != candidate.Agents["codex"].Repository+":"+candidate.Agents["codex"].Tag {
 		t.Fatalf("explicit update did not install whole target: %+v", updated.Spec.Template.Spec)
+	}
+	if !slices.ContainsFunc(updated.Spec.Template.Spec.Containers[0].Env, func(env corev1.EnvVar) bool {
+		return env.Name == "POD_UID" && env.ValueFrom != nil && env.ValueFrom.FieldRef != nil && env.ValueFrom.FieldRef.FieldPath == "metadata.uid"
+	}) {
+		t.Fatal("explicit update did not add the Pod identity to the replacement")
 	}
 	if err := operator.Scale(ctx, refs, 0); err != nil {
 		t.Fatal(err)

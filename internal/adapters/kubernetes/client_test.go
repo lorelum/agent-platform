@@ -301,14 +301,42 @@ func TestRestartUpdatesAnnotation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
+	deployments := cs.AppsV1().Deployments(spec.Namespace)
+	dep, err := deployments.Get(ctx, refs.Deployment, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	podUID := func(dep *appsv1.Deployment) int {
+		for i, env := range dep.Spec.Template.Spec.Containers[0].Env {
+			if env.Name != "POD_UID" {
+				continue
+			}
+			if env.Value != "" || env.ValueFrom == nil || env.ValueFrom.FieldRef == nil || env.ValueFrom.FieldRef.FieldPath != "metadata.uid" {
+				t.Fatalf("POD_UID must come from Pod metadata.uid: %+v", env)
+			}
+			return i
+		}
+		t.Fatal("Worker template lacks POD_UID")
+		return -1
+	}
+	env := &dep.Spec.Template.Spec.Containers[0].Env
+	i := podUID(dep)
+	*env = append((*env)[:i], (*env)[i+1:]...)
+	if _, err := deployments.Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := c.Reconcile(ctx, spec); err != nil || result.Changed {
+		t.Fatalf("missing POD_UID alone must not trigger a rollout: %+v, %v", result, err)
+	}
 	before := time.Now().UTC().Add(-time.Minute)
 	if err := c.Restart(ctx, refs); err != nil {
 		t.Fatalf("Restart: %v", err)
 	}
-	dep, err := cs.AppsV1().Deployments("agents").Get(ctx, "ctr-golden", metav1.GetOptions{})
+	dep, err = deployments.Get(ctx, refs.Deployment, metav1.GetOptions{})
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
+	podUID(dep)
 	stamp := dep.Spec.Template.Annotations[AnnotationRestartedAt]
 	if stamp == "" {
 		t.Fatalf("Pod 模板缺少 %s annotation（须写在 spec.template 才触发 rollout）", AnnotationRestartedAt)
