@@ -97,6 +97,40 @@ paths:
         '204': { description: Withdrawn. }
         '403': { $ref: '#/components/responses/Forbidden' }
         default: { $ref: '#/components/responses/Internal' }
+  /v1/public-copies/{kind}/{copyID}:
+    parameters:
+      - { in: path, name: kind, required: true, schema: { type: string, enum: [mcp, plugin, skill, instruction] } }
+      - { in: path, name: copyID, required: true, schema: { type: string } }
+    get:
+      operationId: checkPublicCopy
+      description: Owner-only check for a newer available version in the same publication series. No update is offered for an untracked copy or a withdrawn current version.
+      responses:
+        '200':
+          description: Current private revision and optional newer public definition.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicCopy' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        default: { $ref: '#/components/responses/Internal' }
+    post:
+      operationId: updatePublicCopy
+      description: Explicitly replace private content only; does not apply to workers. MCP bindings must be supplied by the consumer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision, versionId, confirmed]
+              properties:
+                revision: { type: integer, minimum: 1 }
+                versionId: { type: string }
+                confirmed: { type: boolean, const: true }
+                binding: { $ref: '#/components/schemas/MCPBinding' }
+      responses:
+        '204': { description: Private copy updated. }
+        '409': { $ref: '#/components/responses/Conflict' }
+        default: { $ref: '#/components/responses/Internal' }
   /v1/containers/{containerID}/public-resources/{versionID}/{action}:
     parameters:
       - { in: path, name: containerID, required: true, schema: { type: string } }
@@ -3511,6 +3545,13 @@ components:
             skill: { $ref: '#/components/schemas/Skill' }
             files: { type: array, items: { $ref: '#/components/schemas/SkillFile' } }
             instruction: { $ref: '#/components/schemas/Instruction' }
+    PublicCopy:
+      type: object
+      required: [revision]
+      properties:
+        revision: { type: integer }
+        appliedVersion: { type: integer }
+        update: { $ref: '#/components/schemas/PublicVersion' }
     PublicVersionList:
       type: object
       required: [items]

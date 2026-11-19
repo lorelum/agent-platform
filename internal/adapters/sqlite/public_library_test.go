@@ -153,6 +153,20 @@ func TestPublicReleasePinsCompleteContentAndIndependentCopies(t *testing.T) {
 	if err != nil || reopened.ID == v2.ID || reopened.Version != 3 || reopened.ResourceID != v2.ResourceID {
 		t.Fatalf("relisting must not reactivate the old publication ID: %+v %v", reopened, err)
 	}
+	copyID := copies["instruction"]
+	state, err := s.CheckPublicCopy(b, "instruction", copyID)
+	if err != nil || state.AppliedVersion != 1 || state.Update == nil || state.Update.ID != reopened.ID {
+		t.Fatalf("private copy did not discover the current version in its own series: %+v %v", state, err)
+	}
+	if err := s.UpdatePublicCopy(a, "instruction", copyID, reopened.ID, state.Revision); !errors.Is(err, accounts.ErrForbidden) {
+		t.Fatalf("author updated another owner's copy: %v", err)
+	}
+	if err := s.UpdatePublicCopy(b, "instruction", copyID, v2.ID, state.Revision); !errors.Is(err, apperr.ErrConfirmationExpired) {
+		t.Fatalf("withdrawn version accepted: %v", err)
+	}
+	if err := s.UpdatePublicCopy(b, "instruction", copyID, reopened.ID, state.Revision+1); !errors.Is(err, apperr.ErrConfirmationExpired) {
+		t.Fatalf("mismatched private revision accepted: %v", err)
+	}
 	for kind, v := range releases {
 		t.Run(kind, func(t *testing.T) {
 			copyID := copies[kind]
@@ -181,6 +195,24 @@ func TestPublicReleasePinsCompleteContentAndIndependentCopies(t *testing.T) {
 				if _, err = skills.New(s).Resolve(b, "own-template"); err != nil {
 					t.Fatal("withdrawal controlled private skill use", err)
 				}
+				authorSkill.Revision = 1
+				files[1].Data = []byte("printf updated")
+				authorSkill.Content, _ = json.Marshal(files)
+				authorSkill.Digest = skills.Hash(authorSkill.Content)
+				if _, err = s.SaveSkills(a, []skills.Skill{authorSkill}); err != nil {
+					t.Fatal(err)
+				}
+				next, err := s.PublishResource(a, controlplane.PublishResource{Kind: "skill", SourceID: authorSkill.ID, Revision: 2})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = s.UpdatePublicCopy(b, "skill", copyID, next.ID, copy.Revision+1); err != nil {
+					t.Fatal(err)
+				}
+				saved, err := s.GetSkill(b, copyID)
+				if err != nil || saved.Name != copy.Name || json.Unmarshal(saved.Content, &got) != nil || !reflect.DeepEqual(got, files) {
+					t.Fatalf("updated Skill lost the private name, file contents or permissions: %v", err)
+				}
 				if err = s.DeleteSkillTemplate(b, "own-template"); err != nil {
 					t.Fatal(err)
 				}
@@ -193,8 +225,23 @@ func TestPublicReleasePinsCompleteContentAndIndependentCopies(t *testing.T) {
 					t.Fatalf("copy followed private revision: %+v %v", copy, err)
 				}
 				copy.Content = "consumer edit"
-				if _, err = s.SaveInstruction(b, copy); err != nil {
+				copy, err = s.SaveInstruction(b, copy)
+				if err != nil {
 					t.Fatal("withdrawal controlled private instruction edit", err)
+				}
+				if err := s.UpdatePublicCopy(b, "instruction", copyID, reopened.ID, state.Revision); !errors.Is(err, apperr.ErrConfirmationExpired) {
+					t.Fatalf("confirmation overwrote a concurrent private edit: %v", err)
+				}
+				if err := s.UpdatePublicCopy(b, "instruction", copyID, reopened.ID, copy.Revision); err != nil {
+					t.Fatal(err)
+				}
+				saved, err := s.GetInstruction(b, copyID)
+				if err != nil || saved.Name != copy.Name || saved.Content != reopened.Instruction.Content || saved.Revision != copy.Revision+1 {
+					t.Fatalf("private copy not updated in place: %+v %v", saved, err)
+				}
+				checked, err := s.CheckPublicCopy(b, "instruction", copyID)
+				if err != nil || checked.AppliedVersion != reopened.Version || checked.Update != nil {
+					t.Fatalf("copy lineage not advanced: %+v %v", checked, err)
 				}
 				if err = s.DeleteInstruction(b, copyID); err != nil {
 					t.Fatal(err)
@@ -211,6 +258,17 @@ func TestPublicReleasePinsCompleteContentAndIndependentCopies(t *testing.T) {
 				stillPinned, err := s.GetPluginSource(b, copyID)
 				if err != nil || !reflect.DeepEqual(copy, stillPinned) {
 					t.Fatalf("native registration modified copy: %+v %v", stillPinned, err)
+				}
+				next, err := s.PublishResource(a, controlplane.PublishResource{Kind: "plugin", SourceID: second.ID, Revision: second.Revision, Plugin: "@ap402/fixture"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = s.UpdatePublicCopy(b, "plugin", copyID, next.ID, copy.Revision); err != nil {
+					t.Fatal(err)
+				}
+				copy, err = s.GetPluginSource(b, copyID)
+				if err != nil || !strings.Contains(string(copy.Plugins[0].Source), "2.0.0") {
+					t.Fatalf("copied Plugin definition did not advance: %v", err)
 				}
 				if err = library.RemoveEntry(b, copyID, "@ap402/fixture", copy.Revision); err != nil {
 					t.Fatal(err)
@@ -271,6 +329,13 @@ func TestPublicMCPKeysOnlyAndRetainedAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	private := bound
+	private.ID, private.Name, private.Revision, private.CopyOf = "mcp-"+strings.Repeat("b", 24), "Private MCP", 0, v.ID
+	private.Headers = map[string]string{"Authorization": mcp.Mask}
+	private, err = s.SaveMCPSource(b, private)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err = s.db.Exec(`INSERT INTO containers(id,name,framework,status,owner_user_id,k8s_refs_json) VALUES('consumer-worker','consumer-worker','codex','running',?,?)`, accounts.OwnerID(b), `{"combination":{"mcpVersion":"1"}}`); err != nil {
 		t.Fatal(err)
 	}
@@ -288,6 +353,23 @@ func TestPublicMCPKeysOnlyAndRetainedAcceptance(t *testing.T) {
 	replacement, err := s.PublishResource(a, controlplane.PublishResource{Kind: "mcp", SourceID: source.ID, Revision: source.Revision})
 	if err != nil {
 		t.Fatal(err)
+	}
+	check, err := s.CheckPublicCopy(b, "mcp", private.ID)
+	if err != nil || check.Update == nil || check.Update.ID != replacement.ID || check.Update.MCP.Headers["Authorization"] != "" {
+		t.Fatalf("MCP copy check exposed credentials or missed replacement: %v", err)
+	}
+	private.URL, private.CopyOf = replacement.MCP.URL, replacement.ID
+	private, err = s.SaveMCPSource(b, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check, err = s.CheckPublicCopy(b, "mcp", private.ID)
+	if err != nil || check.AppliedVersion != replacement.Version || check.Update != nil {
+		t.Fatalf("MCP copy lineage not advanced: %v", err)
+	}
+	savedCopy, err := s.GetMCPSource(b, private.ID)
+	if err != nil || savedCopy.Name != "Private MCP" || savedCopy.URL != replacement.MCP.URL || savedCopy.Headers["Authorization"] != mcp.Mask {
+		t.Fatalf("MCP copy update lost its identity or masked state: %v", err)
 	}
 	if _, err := s.GetMCPSource(b, v.ID); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("replaced MCP remained available for new selection: %v", err)

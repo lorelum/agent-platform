@@ -8,7 +8,7 @@ import { listMCPSources } from './mcp-api';
 import { listAllContainers } from '../environments/api';
 import { Link } from 'react-router-dom';
 import { MCPPanel } from './MCPPanel';
-import { PublicResult, ResourceWorkspace } from './ResourceLibrary';
+import { PublicCopyUpdate, PublicResult, ResourceWorkspace } from './ResourceLibrary';
 import { MCPAgentChoices, MCPSourceDialog, mcpAgents, type MCPAgent, type ValuePair } from './ResourceDialogs';
 import { useOperationStatus } from './useInjectionProgress';
 import './config-pages.css';
@@ -147,6 +147,7 @@ export default function MCP() {
                     <div className="row">
                       <button type="button" className="btn btn-ghost btn-small" onClick={() => setApplying(source)}><Icon name="upload" size={14} />应用</button>
                       <button type="button" className="btn btn-ghost btn-small" onClick={() => edit(source)}><Icon name="edit" size={14} /> 编辑</button>
+                      {source.id ? <PublicCopyUpdate kind="mcp" id={source.id} name={source.name} /> : null}
                       <button type="button" className="btn btn-ghost btn-small config-danger" aria-label={`删除 MCP ${source.name}`} onClick={() => { setError(null); setDeleting(source); }}><Icon name="trash" size={14} /> 删除</button>
                     </div>
                   </td>

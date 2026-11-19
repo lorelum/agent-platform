@@ -293,12 +293,12 @@ func (s *Store) CopyPublicVersion(ctx context.Context, id, name string) (string,
 				return err
 			}
 			source, _ := json.Marshal(map[string]string{"kind": "public", "publicationId": id})
-			_, err = q.ExecContext(ctx, `INSERT INTO skills(id,name,directory,revision,digest,source_json,content,owner_user_id) VALUES(?,?,?,1,?,?,?,?)`, privateID, name, v.Skill.Directory, v.Skill.Digest, string(source), raw, accounts.OwnerID(ctx))
+			_, err = q.ExecContext(ctx, `INSERT INTO skills(id,name,directory,revision,digest,source_json,content,owner_user_id,public_copy_version) VALUES(?,?,?,1,?,?,?,?,?)`, privateID, name, v.Skill.Directory, v.Skill.Digest, string(source), raw, accounts.OwnerID(ctx), id)
 			if err != nil {
 				return err
 			}
 		case "instruction":
-			_, err = q.ExecContext(ctx, `INSERT INTO instructions(id,name,agent,revision,content,owner_user_id) VALUES(?,?,?,1,?,?)`, privateID, name, v.Instruction.Agent, v.Instruction.Content, accounts.OwnerID(ctx))
+			_, err = q.ExecContext(ctx, `INSERT INTO instructions(id,name,agent,revision,content,owner_user_id,public_copy_version) VALUES(?,?,?,1,?,?,?)`, privateID, name, v.Instruction.Agent, v.Instruction.Content, accounts.OwnerID(ctx), id)
 			if err != nil {
 				return err
 			}
@@ -309,7 +309,7 @@ func (s *Store) CopyPublicVersion(ctx context.Context, id, name string) (string,
 			if err != nil {
 				return err
 			}
-			_, err = q.ExecContext(ctx, `INSERT INTO plugin_sources(id,agent,revision,document,owner_user_id) VALUES(?,?,1,?,?)`, privateID, p.Agent, string(raw), accounts.OwnerID(ctx))
+			_, err = q.ExecContext(ctx, `INSERT INTO plugin_sources(id,agent,revision,document,owner_user_id,public_copy_version) VALUES(?,?,1,?,?,?)`, privateID, p.Agent, string(raw), accounts.OwnerID(ctx), id)
 			if err != nil {
 				return mapStorageError("copy plugin", err)
 			}

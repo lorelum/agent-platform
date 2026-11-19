@@ -6,7 +6,7 @@ import { authedFetch, readJson } from '../../api/client';
 import { listAllContainers } from '../environments/api';
 import { InstructionsPanel } from './InstructionsPanel';
 import { listInstructions } from './instructions-api';
-import { ResourceWorkspace } from './ResourceLibrary'
+import { PublicCopyUpdate, ResourceWorkspace } from './ResourceLibrary'
 import { InstructionDialog } from './ResourceDialogs';
 import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 import './config-pages.css';
@@ -161,6 +161,7 @@ export default function Instructions() {
                       >
                         <Icon name="edit" size={14} /> 编辑
                       </button>
+                      {item.id.startsWith('copy-') ? <PublicCopyUpdate kind="instruction" id={item.id} name={item.name} /> : null}
                       <button
                         type="button"
                         className="btn btn-ghost btn-small config-danger"
