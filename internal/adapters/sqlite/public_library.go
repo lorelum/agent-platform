@@ -316,8 +316,7 @@ func (s *Store) CopyPublicVersion(ctx context.Context, id, name string) (string,
 		default:
 			return apperr.ErrInvalid // MCP copies use the existing Secret-backed save path.
 		}
-		_, err = q.ExecContext(ctx, `INSERT INTO public_resource_copies(kind,private_id,version_id,owner_id) VALUES(?,?,?,?)`, v.Kind, privateID, id, accounts.OwnerID(ctx))
-		return err
+		return nil
 	})
 	if err != nil {
 		return "", fmt.Errorf("copy public version: %w", err)
@@ -370,32 +369,4 @@ func (s *Store) SetPublicPluginResult(ctx context.Context, worker, agent, plugin
 		return apperr.ErrConflict
 	}
 	return nil
-}
-
-func (s *Store) AcceptedPublicResources(ctx context.Context, worker string) ([]controlplane.PublicUse, error) {
-	if err := checkOwner(ctx, s.db, "containers", worker); err != nil {
-		return nil, err
-	}
-	out := []controlplane.PublicUse{}
-	rows, err := s.db.QueryContext(ctx, `
-	SELECT accepted.*,json_extract(v.document,'$.name'),v.version FROM (
-	SELECT version_id,'plugin',agent||':'||plugin_id,result FROM container_public_plugins WHERE container_id=?
-	UNION ALL SELECT CAST(j.value AS TEXT),'skill',j.key,COALESCE(json_extract(s.state_json,'$.operation'),json_object('status',json_extract(s.state_json,'$.initial.status'))) FROM container_skills s,json_each(s.state_json,'$.publicVersions') j WHERE s.container_id=?
-	UNION ALL SELECT json_extract(state_json,'$.publicVersionId'),'instruction',agent,COALESCE(json_extract(state_json,'$.operation'),'{}') FROM container_instructions WHERE container_id=? AND json_extract(state_json,'$.publicVersionId') IS NOT NULL
-	UNION ALL SELECT json_extract(s.value,'$.id'),'mcp',a.key,json_extract(c.document,'$.operation') FROM container_mcp c,json_each(c.document,'$.snapshot.agents') a,json_each(a.value) s WHERE c.container_id=? AND json_extract(s.value,'$.id') LIKE 'public-%'
-	) accepted JOIN public_versions v ON v.id=accepted.version_id`, worker, worker, worker, worker)
-	if err != nil {
-		return nil, fmt.Errorf("read accepted public selections: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var v controlplane.PublicUse
-		var raw string
-		if err := rows.Scan(&v.VersionID, &v.Kind, &v.Target, &raw, &v.Name, &v.Version); err != nil {
-			return nil, err
-		}
-		v.Result = json.RawMessage(raw)
-		out = append(out, v)
-	}
-	return out, rows.Err()
 }

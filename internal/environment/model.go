@@ -210,7 +210,7 @@ func (c ResidentCombination) Validate() error {
 	if c.MCPVersion != "" && c.MCPVersion != "1" {
 		return fmt.Errorf("unsupported native MCP layout: %w", workerimage.ErrInvalid)
 	}
-	if c.PluginInstallVersion != "" && c.PluginInstallVersion != "1" {
+	if c.PluginInstallVersion != "" && c.PluginInstallVersion != "1" && c.PluginInstallVersion != "2" {
 		return fmt.Errorf("unsupported native Plugin install capability: %w", workerimage.ErrInvalid)
 	}
 	if err := workerimage.Validate(c.Base.Repository, c.Base.Tag); err != nil {

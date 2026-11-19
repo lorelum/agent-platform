@@ -60,24 +60,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/containers/{containerID}/public-resources": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerID: string;
-            };
-            cookie?: never;
-        };
-        get: operations["getAcceptedPublicResources"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/containers/{containerID}/public-resources/{versionID}/{action}": {
         parameters: {
             query?: never;
@@ -1928,14 +1910,6 @@ export interface components {
             warning?: string;
             effect?: string;
         };
-        PublicUse: {
-            versionId: string;
-            name: string;
-            version: number;
-            kind: string;
-            target: string;
-            result?: components["schemas"]["PublicApplyResult"];
-        };
         /** @description Existing native acceptance/result fields; does not equate accepted release choice with confirmed native adoption. */
         PublicApplyResult: {
             /** @description Operation ID for asynchronous MCP and instruction application. */
@@ -2777,10 +2751,10 @@ export interface components {
              */
             larkVersion?: "1.0.99";
             /**
-             * @description Fixed combination verified for independent npm installation and public Plugin replacement. Also required for HTTPS JSON marketplace installation. Absent on older combinations.
+             * @description Version 2 identifies a fixed combination that passed native npm, HTTPS JSON marketplace, and public Plugin replacement smoke. Version 1 is legacy and does not grant these operations.
              * @enum {string}
              */
-            pluginInstallVersion?: "1";
+            pluginInstallVersion?: "1" | "2";
             base: components["schemas"]["ResidentImage"];
             /** @description 至少包含 codex 或 omp 之一；创建选择两者时必须同时存在。旧 Codex-only 候选仍可登记与恢复。 */
             agents: {
@@ -3312,31 +3286,6 @@ export interface operations {
                 content?: never;
             };
             403: components["responses"]["Forbidden"];
-            default: components["responses"]["Internal"];
-        };
-    };
-    getAcceptedPublicResources: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                containerID: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Accepted release choices and current operation observations; not proof of native adoption. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        items: components["schemas"]["PublicUse"][];
-                    };
-                };
-            };
             default: components["responses"]["Internal"];
         };
     };

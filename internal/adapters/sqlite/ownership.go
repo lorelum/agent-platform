@@ -56,10 +56,7 @@ func requireReference(ctx context.Context, q queryer, worker, table, resource st
 	}
 	if isPublic(resource) {
 		kind := publicKind(table)
-		if table == "skill_templates" {
-			kind = "skill"
-		}
-		if kind == "" {
+		if kind == "" || kind == "skill" {
 			return apperr.ErrInvalid
 		}
 		if err := checkOwner(ctx, q, "containers", worker); err != nil {

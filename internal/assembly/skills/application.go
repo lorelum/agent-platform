@@ -168,9 +168,6 @@ func (c *Application) InjectSkills(ctx context.Context, id, template, confirmati
 		state.Initial.Status = "superseded"
 		state.Initial.Package = ""
 	}
-	for _, member := range preview.Snapshot.Members {
-		delete(state.PublicVersions, member.Directory)
-	}
 	state.Operation = &operation
 	if err := ctx.Err(); err != nil {
 		return SkillOperation{}, err

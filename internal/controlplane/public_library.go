@@ -2,7 +2,6 @@ package controlplane
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 
 	"github.com/lorelum/agent-platform/internal/assembly/instructions"
@@ -47,15 +46,6 @@ type PublishResource struct {
 	Plugin   string `json:"plugin,omitempty"`
 }
 
-type PublicUse struct {
-	VersionID string          `json:"versionId"`
-	Name      string          `json:"name"`
-	Version   int64           `json:"version"`
-	Kind      string          `json:"kind"`
-	Target    string          `json:"target"`
-	Result    json.RawMessage `json:"result,omitempty"`
-}
-
 // PublicLibrary coordinates the four existing owners; it does not execute effects.
 type PublicLibrary interface {
 	ListPublicVersions(ctx context.Context, kind string) ([]PublicVersion, error)
@@ -63,5 +53,4 @@ type PublicLibrary interface {
 	PublishResource(context.Context, PublishResource) (PublicVersion, error)
 	WithdrawPublicVersion(context.Context, string) error
 	CopyPublicVersion(context.Context, string, string) (string, error)
-	AcceptedPublicResources(context.Context, string) ([]PublicUse, error)
 }

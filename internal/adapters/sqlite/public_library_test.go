@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -314,10 +315,6 @@ func TestPublicMCPKeysOnlyAndRetainedAcceptance(t *testing.T) {
 	if err != nil || len(current.Snapshot.Agents["omp"]) != 0 {
 		t.Fatal("rejected adoption changed worker")
 	}
-	uses, err := s.AcceptedPublicResources(b, "consumer-worker")
-	if err != nil || len(uses) != 1 || uses[0].VersionID != v.ID || uses[0].Name != v.Name || uses[0].Version != v.Version {
-		t.Fatalf("accepted public provenance missing: %+v %v", uses, err)
-	}
 }
 
 func TestPublicSkillIsNotAnInjectionTemplate(t *testing.T) {
@@ -405,19 +402,23 @@ func TestPublicPluginRejectsRuntimeChangeBeforeLock(t *testing.T) {
 	if _, err := service.Install(ctx, "plugin-worker", "codex", version.ID, "probe", true, &revision); !errors.Is(err, apperr.ErrConfirmationExpired) {
 		t.Fatalf("runtime changed while waiting for lock: %v", err)
 	}
-	uses, err := s.AcceptedPublicResources(ctx, "plugin-worker")
-	if err != nil || len(uses) != 0 || calls != 0 {
-		t.Fatalf("stale confirmation accepted or dispatched: %+v calls=%d err=%v", uses, calls, err)
+	var versionID, result string
+	const accepted = `SELECT version_id,result FROM container_public_plugins WHERE container_id=? AND agent=? AND plugin_id=?`
+	readAccepted := func() error {
+		return s.db.QueryRowContext(ctx, accepted, "plugin-worker", "codex", "probe@native").Scan(&versionID, &result)
+	}
+	if err = readAccepted(); !errors.Is(err, sql.ErrNoRows) || calls != 0 {
+		t.Fatalf("stale confirmation accepted or dispatched: calls=%d err=%v", calls, err)
 	}
 	env.beforeLock = nil
 	revision = 1
 	if _, err := service.Install(ctx, "plugin-worker", "codex", version.ID, "probe", true, &revision); err != nil {
 		t.Fatal(err)
 	}
-	uses, err = s.AcceptedPublicResources(ctx, "plugin-worker")
-	if err != nil || len(uses) != 1 || uses[0].VersionID != version.ID || calls != 1 {
-		t.Fatalf("reconfirmed operation not accepted exactly once: %+v calls=%d err=%v", uses, calls, err)
+	if err = readAccepted(); err != nil || versionID != version.ID || calls != 1 {
+		t.Fatalf("reconfirmed operation not accepted exactly once: version=%s calls=%d err=%v", versionID, calls, err)
 	}
+	originalResult := result
 	env.extendedInstall = false
 	npm, err := service.AddSource(ctx, "omp", "npm:@ap402/fixture@1.0.0")
 	if err != nil {
@@ -429,8 +430,7 @@ func TestPublicPluginRejectsRuntimeChangeBeforeLock(t *testing.T) {
 	if _, err := service.Install(ctx, "plugin-worker", "codex", version.ID, "probe", true, &revision); !errors.Is(err, plugins.ErrRuntimeUpdateRequired) {
 		t.Fatalf("legacy public replacement: %v", err)
 	}
-	unchanged, err := s.AcceptedPublicResources(ctx, "plugin-worker")
-	if err != nil || !reflect.DeepEqual(uses, unchanged) || calls != 1 {
-		t.Fatalf("unsupported operation reached acceptance or runtime: %+v calls=%d err=%v", unchanged, calls, err)
+	if err = readAccepted(); err != nil || versionID != version.ID || result != originalResult || calls != 1 {
+		t.Fatalf("unsupported operation reached acceptance or runtime: version=%s calls=%d err=%v", versionID, calls, err)
 	}
 }

@@ -74,10 +74,7 @@ func (s *Store) SaveMCPSource(ctx context.Context, v mcp.Source) (mcp.Source, er
 			if err := requirePublic(ctx, q, v.CopyOf, "mcp"); err != nil {
 				return err
 			}
-			if _, err := q.ExecContext(ctx, `INSERT INTO mcp_sources(id,revision,secret_digest,document,owner_user_id) VALUES(?,?,?,?,?)`, v.ID, v.Revision, v.SecretDigest, string(b), accounts.OwnerID(ctx)); err != nil {
-				return err
-			}
-			_, err := q.ExecContext(ctx, `INSERT INTO public_resource_copies(kind,private_id,version_id,owner_id) VALUES('mcp',?,?,?)`, v.ID, v.CopyOf, accounts.OwnerID(ctx))
+			_, err := q.ExecContext(ctx, `INSERT INTO mcp_sources(id,revision,secret_digest,document,owner_user_id) VALUES(?,?,?,?,?)`, v.ID, v.Revision, v.SecretDigest, string(b), accounts.OwnerID(ctx))
 			return err
 		})
 		return v, err

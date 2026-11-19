@@ -18,7 +18,6 @@ func (s *Server) publicResourceRoutes() {
 	s.mux.Handle("/v1/public-resources", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handlePublicLibrary, "POST": s.handlePublishPublic})))
 	s.mux.Handle("/v1/public-resources/{versionID}", s.requireBusiness(methodHandler("GET", s.handlePublicVersion)))
 	s.mux.Handle("/v1/public-resources/{versionID}/{action}", s.requireBusiness(methodHandler("POST", s.handlePublicAction)))
-	s.mux.Handle("/v1/containers/{containerID}/public-resources", s.requireBusiness(methodHandler("GET", s.handleAcceptedPublic)))
 	s.mux.Handle("/v1/containers/{containerID}/public-resources/{versionID}/{action}", s.requireBusiness(methodHandler("POST", s.handleApplyPublic)))
 }
 func (s *Server) publicReady(w http.ResponseWriter) bool {
@@ -142,17 +141,6 @@ func (s *Server) handlePublicAction(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeMappedAPIError(w, apperr.ErrNotFound)
 	}
-}
-func (s *Server) handleAcceptedPublic(w http.ResponseWriter, r *http.Request) {
-	if !s.publicReady(w) {
-		return
-	}
-	items, err := s.publicLibrary.AcceptedPublicResources(r.Context(), r.PathValue("containerID"))
-	if err != nil {
-		writeMappedAPIError(w, err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"items": items})
 }
 func (s *Server) handleApplyPublic(w http.ResponseWriter, r *http.Request) {
 	if !s.publicReady(w) {

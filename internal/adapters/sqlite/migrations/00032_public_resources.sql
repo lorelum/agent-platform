@@ -19,13 +19,6 @@ CREATE TABLE public_versions (
  published_at TEXT NOT NULL DEFAULT(datetime('now')),
  UNIQUE(resource_id,version)
 );
-CREATE TABLE public_resource_copies (
- kind TEXT NOT NULL,
- private_id TEXT NOT NULL,
- version_id TEXT NOT NULL REFERENCES public_versions(id),
- owner_id TEXT NOT NULL REFERENCES accounts(id),
- PRIMARY KEY(kind,private_id)
-);
 CREATE TABLE container_public_plugins (
  container_id TEXT NOT NULL REFERENCES containers(id) ON DELETE CASCADE,
  agent TEXT NOT NULL,
@@ -37,6 +30,5 @@ CREATE TABLE container_public_plugins (
 
 -- +goose Down
 DROP TABLE container_public_plugins;
-DROP TABLE public_resource_copies;
 DROP TABLE public_versions;
 DROP TABLE public_resources;

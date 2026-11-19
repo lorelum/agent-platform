@@ -391,7 +391,7 @@ Plugin 共享列表沿用私人列表的 `resource-identity` / `resource-icon` �
 
 Plugin 分开记录目录传输、插件本体来源、公共定义版本和原生实际安装版本。Codex 支持原生市场里的 npm 条目，不支持裸 npm 或平台生成的本地市场；OMP 支持独立 `npm:package@spec` 和公共 HTTPS JSON/Git 市场，不把 OMP 尚不支持的“市场 npm 条目”转换成其他格式。重新登记同一 OMP npm 包的 spec 更新当前私人定义，保留来源 ID；已发布定义不跟随变化。选用公共定义使用原 spec，区别于按包名执行的原生 upgrade；显式替换安装后恢复此前停用选择，不自动授予 Hook 信任。外部 npm 范围、Git 或 HTTP 内容可能变化，不宣称冻结外部制品。原生回读和普通状态保存继续分别报告 completed/partial/unknown，不自动重放未知写入。
 公共 Plugin 的确认绑定目标运行修订；取得既有 worker 操作锁后，受理事务再次比较 `desired_revision`。确认后运行修订已变化则拒绝，不写公共选择、不派发原生安装，须重新确认；不新增锁或队列。
-旧 worker 仍可执行已有私人 Git 市场安装；独立 npm、HTTPS JSON 市场安装及公共定义替换要求固定组合声明 `pluginInstallVersion: "1"`。缺少能力在受理、派发之前提示显式更新运行组合。独立私人 Plugin 副本保留原生定位，但不占用私人登记的同源唯一索引；如已产生同源副本，旧索引的数据库降级会拒绝，不删除副本。
+旧 worker 仍可执行已有私人 Git 市场安装；独立 npm、HTTPS JSON 市场安装及公共定义替换要求固定组合声明 `pluginInstallVersion: "2"`；旧 `"1"` 不再作为放行依据。新版声明仅在三条原生路径全部通过组合冒烟后生成。独立私人 Plugin 副本保留原生定位，但不占用私人登记的同源唯一索引；如已产生同源副本，旧索引的数据库降级会拒绝，不删除副本。
 
 本地隔离复核：Windows，OMP 18.22.0（项目锁版的真实源码 CLI）、Codex 0.169.0（本机与项目依赖同版），临时 HOME/XDG、npm/Git 配置和信任 CA，惰性自制包及回环服务，无真实模型调用或既有凭据。已验证 OMP 独立 npm 精确重装、停用状态及按包名更新，HTTPS JSON 市场 Git 条目安装/更新；Codex npm 市场两个条目的安装与整市场 1.0.0→1.1.0 升级。OMP `--force` 重装会重新启用插件，故平台必须还原旧状态；原生 upgrade 保留停用。另以真实 OMP discovery 验证平台 private/public MCP 的空值、`${...}`、`!` 字面值与策略，非托管展开不变。项目 Codex 依赖已同步升级到 0.169.0；本机证据不替代 Linux worker/Paseo 新会话采用、角色卷恢复或 Kubernetes 验收。
 

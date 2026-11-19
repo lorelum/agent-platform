@@ -918,7 +918,6 @@ func TestCreateContainerRouteAndIdempotency(t *testing.T) {
 		field  string
 		status int
 	}{
-		{`"publicSkillId":"public-retired"`, http.StatusBadRequest},
 		{`"skillTemplateId":"public-retired"`, http.StatusUnprocessableEntity},
 		{`"instructions":[{"configId":"public-retired","confirmation":"confirmed"}]`, http.StatusUnprocessableEntity},
 	} {

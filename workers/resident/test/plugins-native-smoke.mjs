@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
 import { createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
 import { spawn, execFileSync } from 'node:child_process';
@@ -21,6 +22,10 @@ const npmName = 'ap402-native-fixture';
 const npmVersion = '1.0.0';
 const npmRegistry = 'http://127.0.0.1:47123';
 let npmTarball;
+const replacementURL = 'https://github.com/ap402-fixture/replacement';
+const httpsMarketplace = 'https://127.0.0.1:47124/marketplace.json';
+let httpsCatalogReads = 0;
+let marketplaceServer;
 const modelServer = createServer(async (req, res) => {
   if (req.url === `/${npmName}`) {
     res.setHeader('Content-Type', 'application/json');
@@ -97,6 +102,19 @@ for (const a of ['codex', 'omp']) for (const suffix of ['', '.git']) {
   execFileSync('/usr/bin/git', ['config', '--global', '--add', `url.file:///workspace/${a}-market.insteadOf`, `https://github.com/ap353-fixture/${a}-market${suffix}`]);
 }
 for (const suffix of ['', '.git']) execFileSync('/usr/bin/git', ['config', '--global', '--add', 'url.file:///workspace/codex-other-market.insteadOf', 'https://github.com/ap379-fixture/codex-other-market' + suffix]);
+if (!restoring) {
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', '/tmp/ap402-market.key', '-out', '/tmp/ap402-market.crt', '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1'], { stdio: 'ignore' });
+  process.env.NODE_EXTRA_CA_CERTS = '/tmp/ap402-market.crt';
+  marketplaceServer = createHttpsServer({ cert: await readFile('/tmp/ap402-market.crt'), key: await readFile('/tmp/ap402-market.key') }, (req, res) => {
+    if (req.url !== '/marketplace.json') { res.writeHead(404).end(); return; }
+    httpsCatalogReads++;
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+      name: 'ap402https', owner: { name: 'Native fixture' }, plugins: [{ name: 'replacement', source: { source: 'url', url: replacementURL + '.git', ref: 'main' } }],
+    }));
+  });
+  marketplaceServer.listen(47124, '127.0.0.1'); await once(marketplaceServer, 'listening');
+  for (const suffix of ['', '.git']) execFileSync('/usr/bin/git', ['config', '--global', '--add', 'url.file:///workspace/ap402-replacement.insteadOf', replacementURL + suffix]);
+}
 const owner = spawn('/usr/local/bin/resident-start', [], { env: process.env, stdio: ['ignore', 'ignore', 'pipe'] });
 let diagnostics = ''; owner.stderr.on('data', c => diagnostics += c);
 let client;
@@ -142,7 +160,7 @@ try {
         await write(p + '/.codex-plugin/plugin.json', { name: 'probe', version: '1.0.0', skills: './skills/', hooks: './hooks/hooks.json', mcpServers: './.mcp.json' });
         await write(p + '/hooks/hooks.json', { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo CODEX_PLUGIN >> /workspace/codex-events' }] }] } });
         await write(root + '/plugins/peer/.codex-plugin/plugin.json', { name: 'peer', version: '1.0.0' });
-        await write(root + '/.agents/plugins/marketplace.json', { name: 'codex353', plugins: ['probe', 'peer'].map(name => ({ name, source: { source: 'local', path: './plugins/' + name }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' })) });
+        await write(root + '/.agents/plugins/marketplace.json', { name: 'codex353', plugins: ['probe', 'peer', 'replacement'].map(name => ({ name, source: name === 'replacement' ? { source: 'url', url: replacementURL + '.git', ref: 'main' } : { source: 'local', path: './plugins/' + name }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' })) });
       } else {
         await write(p + '/package.json', { name: 'omp353-probe', version: '1.0.0', type: 'module', omp: { extensions: ['./index.ts'], hooks: ['./index.ts'] } });
         await write(p + '/index.ts', `import {appendFileSync} from 'node:fs';export default api=>{appendFileSync('/workspace/omp-registration-events',JSON.stringify({kind:'factory',pid:process.pid})+'\\n');api.on('session_start',event=>{appendFileSync('/workspace/omp-events','OMP_PLUGIN\\n');appendFileSync('/workspace/omp-registration-events',JSON.stringify({kind:'session_start',pid:process.pid,event})+'\\n')})}`);
@@ -222,6 +240,32 @@ try {
     const installed = (await rpc('plugins/list', { agent: 'omp' })).plugins.find(p => p.id === npmName);
     assert.equal(installed?.version, npmVersion);
     await apply('omp', 'uninstall', npmName);
+    const root = '/workspace/ap402-replacement';
+    execFileSync('/usr/bin/git', ['init', '--quiet', '-b', 'main', root]);
+    for (const version of ['1.0.0', '1.1.0']) {
+      await write(root + '/.codex-plugin/plugin.json', { name: 'replacement', version });
+      await write(root + '/.claude-plugin/plugin.json', { name: 'replacement', version });
+      await write(root + '/package.json', { name: 'replacement', version, type: 'module', omp: { extensions: ['./index.ts'] } });
+      await write(root + '/index.ts', 'export default function () {}\n');
+      execFileSync('/usr/bin/git', ['-C', root, 'add', '.']);
+      execFileSync('/usr/bin/git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', version]);
+      for (const agent of ['codex', 'omp']) {
+        const marketplaceName = agent === 'codex' ? 'codex353' : 'ap402https';
+        const marketplace = agent === 'codex' ? 'https://github.com/ap353-fixture/codex-market' : httpsMarketplace;
+        const target = `replacement@${marketplaceName}`;
+        const replacing = version !== '1.0.0';
+        await apply(agent, 'install', target, { marketplace, marketplaceName, replaceDefinition: replacing });
+        const native = await rpc('plugins/list', { agent });
+        const observed = native.plugins.find(p => p.id === target);
+        assert.equal(observed?.version, version, `${agent} replacement must read back the changed native fixture revision`);
+        assert.equal(observed.enabled, !replacing);
+        if (agent === 'omp') assert.equal(native.sources.find(s => s.name === marketplaceName)?.source, httpsMarketplace);
+        if (replacing) await apply(agent, 'uninstall', target);
+        else await apply(agent, 'plugin-disable', target);
+      }
+    }
+    assert.ok(httpsCatalogReads > 0, 'native OMP did not fetch the HTTPS catalog');
+    console.log('PASS native OMP npm and HTTPS marketplace installations; Codex and OMP replaceDefinition read back changed versions and preserve disabled state');
   }
   const omp = await rpc('plugins/list', { agent: 'omp' }); assert.equal(omp.hookDiscovery, 'succeeded', JSON.stringify(omp)); assert.ok(omp.hooks.some(h => /index.ts$/.test(h.sourcePath))); assert.ok(omp.hooks.every(h => h.registration === 'unknown' && h.execution === 'unknown'));
   for (const a of ['codex', 'omp']) {
@@ -244,7 +288,6 @@ try {
   for (const a of ['codex', 'omp']) {
     const id = `probe@${a}353`;
     await apply(a, 'plugin-disable', id);
-    if (!restoring) await apply(a, 'install', id, { marketplace: `https://github.com/ap353-fixture/${a}-market`, marketplaceName: `${a}353`, replaceDefinition: true });
     assert.equal((await rpc('plugins/list', { agent: a })).plugins.find(p => p.id === id).enabled, false);
     const disabled = await turn(a);
     assert.equal(disabled.executions, 0, `${a} disabled plugin executed`);
@@ -339,5 +382,5 @@ try {
   }
 } finally {
   if (client) { for (const id of ids) await client.archiveAgent(id).catch(() => {}); await client.close(); }
-  owner.kill('SIGTERM'); modelServer.close();
+  owner.kill('SIGTERM'); modelServer.close(); marketplaceServer?.close();
 }

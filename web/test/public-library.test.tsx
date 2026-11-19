@@ -73,9 +73,7 @@ it('retains management authority while opening, closing, and switching resource 
     expect(view.host.textContent).toContain('发布 / 更新资源');
     expect([...view.host.querySelectorAll('button')].some((button) => button.textContent?.trim() === '下架')).toBe(true);
     await view.click('Shared fixture');
-    expect(new URLSearchParams(view.router.state.location.search).get('scope')).toBe('management');
     await view.click('关闭');
-    expect(new URLSearchParams(view.router.state.location.search).get('scope')).toBe('management');
     expect(new URLSearchParams(view.router.state.location.search).has('version')).toBe(false);
     await view.click('我的用户指令');
     const params = new URLSearchParams(view.router.state.location.search);

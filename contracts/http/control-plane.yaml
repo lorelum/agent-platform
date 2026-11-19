@@ -97,22 +97,6 @@ paths:
         '204': { description: Withdrawn. }
         '403': { $ref: '#/components/responses/Forbidden' }
         default: { $ref: '#/components/responses/Internal' }
-  /v1/containers/{containerID}/public-resources:
-    parameters:
-      - { in: path, name: containerID, required: true, schema: { type: string } }
-    get:
-      operationId: getAcceptedPublicResources
-      responses:
-        '200':
-          description: Accepted release choices and current operation observations; not proof of native adoption.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [items]
-                properties:
-                  items: { type: array, items: { $ref: '#/components/schemas/PublicUse' } }
-        default: { $ref: '#/components/responses/Internal' }
   /v1/containers/{containerID}/public-resources/{versionID}/{action}:
     parameters:
       - { in: path, name: containerID, required: true, schema: { type: string } }
@@ -3569,16 +3553,6 @@ components:
         path: { type: string }
         warning: { type: string }
         effect: { type: string }
-    PublicUse:
-      type: object
-      required: [versionId, name, version, kind, target]
-      properties:
-        versionId: { type: string }
-        name: { type: string }
-        version: { type: integer }
-        kind: { type: string }
-        target: { type: string }
-        result: { $ref: '#/components/schemas/PublicApplyResult' }
     PublicApplyResult:
       type: object
       required: [status]
@@ -4804,8 +4778,8 @@ components:
           description: Fixed CLI and restricted persistent native auth layout verified in complete-combination smoke. Existing workers adopt only by explicit whole-group maintenance.
         pluginInstallVersion:
           type: string
-          enum: ['1']
-          description: Fixed combination verified for independent npm installation and public Plugin replacement. Also required for HTTPS JSON marketplace installation. Absent on older combinations.
+          enum: ['1', '2']
+          description: Version 2 identifies a fixed combination that passed native npm, HTTPS JSON marketplace, and public Plugin replacement smoke. Version 1 is legacy and does not grant these operations.
         base:
           $ref: '#/components/schemas/ResidentImage'
         agents:
