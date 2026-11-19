@@ -38,9 +38,8 @@ var sqliteFixtureSchema = sync.OnceValues(func() ([]byte, error) {
 	return os.ReadFile(path)
 })
 
-func openTestStore(t *testing.T) *Store {
+func openTestStoreAt(t *testing.T, dbPath string) *Store {
 	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "test.db")
 	schema, err := sqliteFixtureSchema()
 	if err != nil {
 		t.Fatalf("prepare test DB schema: %v", err)
@@ -53,6 +52,12 @@ func openTestStore(t *testing.T) *Store {
 		t.Fatalf("Open test DB: %v", err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func openTestStore(t *testing.T) *Store {
+	t.Helper()
+	s := openTestStoreAt(t, filepath.Join(t.TempDir(), "test.db"))
 	if err := s.SetResidentCandidate(context.Background(), environment.ResidentCombination{
 		Base:   environment.ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v2.15"},
 		Agents: map[string]environment.ResidentImage{"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v2.15"}},

@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/environment"
@@ -19,19 +18,9 @@ func TestPersonalAndExplicitManagementAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	makeUser := func(name string) (accounts.User, *http.Cookie) {
-		issued, err := s.accounts.Create(ctx, admin.ID, name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		password := rand.Text()
-		if err := s.accounts.ChangePassword(ctx, issued.User.ID, issued.TemporaryPassword, password); err != nil {
-			t.Fatal(err)
-		}
-		return issued.User, loginNamed(t, s, name, password)
-	}
-	a, ac := makeUser("alice")
-	b, bc := makeUser("bob")
+	a := createSessionFixtureUser(t, s, ctx, "alice")
+	b := createSessionFixtureUser(t, s, ctx, "bob")
+	ac, bc := authenticatedFixtureCookie(t, s, a), authenticatedFixtureCookie(t, s, b)
 	for _, fixture := range []struct {
 		user   accounts.User
 		cookie *http.Cookie
@@ -64,7 +53,7 @@ func TestPersonalAndExplicitManagementAuthorization(t *testing.T) {
 			t.Fatalf("foreign update query reached business handler: %s %d", suffix, rec.Code)
 		}
 	}
-	adminCookie := loginSession(t, s.Handler(), "")
+	adminCookie := authenticatedFixtureCookie(t, s, admin)
 	if rec := serveSession(s, "GET", "/v1/containers/b", adminCookie, ""); rec.Code != 404 {
 		t.Fatal("admin personal view implicitly managed another owner")
 	}

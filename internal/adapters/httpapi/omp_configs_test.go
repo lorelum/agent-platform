@@ -97,7 +97,7 @@ func (f *httpOMPSecrets) DeleteInstanceModels(_ context.Context, id string) erro
 func newOMPRouteServer(t *testing.T) (*Server, *sqlite.Store) {
 	t.Helper()
 	cfg := &config.Config{ListenAddr: ":0", DBPath: t.TempDir() + "/http-omp.db", LogLevel: "info", APIToken: "test-token", K8sNamespace: "agents", MaxContainers: 10}
-	store, err := sqlite.Open(context.Background(), cfg.DBPath)
+	store, err := openHTTPFixtureCopy(context.Background(), cfg.DBPath)
 	if err != nil {
 		t.Fatal(err)
 	}
