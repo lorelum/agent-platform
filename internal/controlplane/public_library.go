@@ -46,6 +46,12 @@ type PublishResource struct {
 	Plugin   string `json:"plugin,omitempty"`
 }
 
+type PublicCopy struct {
+	Revision       int64          `json:"revision"`
+	AppliedVersion int64          `json:"appliedVersion,omitempty"`
+	Update         *PublicVersion `json:"update,omitempty"`
+}
+
 // PublicLibrary coordinates the four existing owners; it does not execute effects.
 type PublicLibrary interface {
 	ListPublicVersions(ctx context.Context, kind string) ([]PublicVersion, error)
@@ -53,4 +59,6 @@ type PublicLibrary interface {
 	PublishResource(context.Context, PublishResource) (PublicVersion, error)
 	WithdrawPublicVersion(context.Context, string) error
 	CopyPublicVersion(context.Context, string, string) (string, error)
+	CheckPublicCopy(context.Context, string, string) (PublicCopy, error)
+	UpdatePublicCopy(context.Context, string, string, string, int64) error
 }

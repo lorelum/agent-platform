@@ -278,7 +278,7 @@ func (s *Service) Save(ctx context.Context, v Source) (Source, error) {
 		checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		current, checkErr := s.store.GetMCPSource(checkCtx, v.ID)
 		cancel()
-		if checkErr == nil && current.Revision == v.Revision {
+		if checkErr == nil && current.Revision == v.Revision && current.SecretDigest == public.SecretDigest {
 			return current, nil
 		}
 		if checkErr != nil && !errors.Is(checkErr, apperr.ErrNotFound) {

@@ -69,12 +69,19 @@ func (s *Store) SaveMCPSource(ctx context.Context, v mcp.Source) (mcp.Source, er
 	if err != nil {
 		return v, fmt.Errorf("encode MCP source: %w", err)
 	}
-	if expected == 0 && v.CopyOf != "" {
+	if v.CopyOf != "" {
 		err := s.withImmediateTx(ctx, func(q queryer) error {
+			if expected != 0 {
+				if _, err := requireCopyUpdate(ctx, q, "mcp", v.ID, v.CopyOf, expected); err != nil {
+					return err
+				}
+				_, err := q.ExecContext(ctx, `UPDATE mcp_sources SET revision=?,secret_digest=?,document=?,public_copy_version=? WHERE id=?`, v.Revision, v.SecretDigest, string(b), v.CopyOf, v.ID)
+				return err
+			}
 			if err := requirePublic(ctx, q, v.CopyOf, "mcp"); err != nil {
 				return err
 			}
-			_, err := q.ExecContext(ctx, `INSERT INTO mcp_sources(id,revision,secret_digest,document,owner_user_id) VALUES(?,?,?,?,?)`, v.ID, v.Revision, v.SecretDigest, string(b), accounts.OwnerID(ctx))
+			_, err := q.ExecContext(ctx, `INSERT INTO mcp_sources(id,revision,secret_digest,document,owner_user_id,public_copy_version) VALUES(?,?,?,?,?,?)`, v.ID, v.Revision, v.SecretDigest, string(b), accounts.OwnerID(ctx), v.CopyOf)
 			return err
 		})
 		return v, err

@@ -6,7 +6,7 @@ import { listAllContainers } from '../environments/api';
 import { addPluginSource, deletePluginEntry, listPluginSources } from './plugins-api';
 import type { Agent, PluginEntry, PluginSource } from './plugins-api';
 import { PluginApplyDialog, PluginPanel } from './PluginPanel';
-import { ResourceWorkspace } from './ResourceLibrary'
+import { PublicCopyUpdate, ResourceWorkspace } from './ResourceLibrary'
 import { PluginDetailDialog } from './ResourceDialogs';
 import './config-pages.css';
 
@@ -75,6 +75,7 @@ export default function Plugins() {
           <td>{plugin.version ? <span className="badge">{plugin.version}</span> : <span className="muted">—</span>}</td>
           <td className="resource-meta">{new Date(source.updatedAt).toLocaleString()}</td>
           <td className="table-actions"><div className="row">
+            {source.id.startsWith('copy-') ? <PublicCopyUpdate kind="plugin" id={source.id} name={plugin.name} /> : null}
             <button className="btn btn-ghost btn-small" onClick={() => setApplying({ source, plugin })}><Icon name="upload" size={14} />应用</button>
             <button className="btn btn-ghost btn-small config-danger" aria-label={`删除 ${plugin.name}`} onClick={() => { setError(null); setDeleting({ source, plugin }); }}><Icon name="trash" size={14} />删除</button>
           </div></td>

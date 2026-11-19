@@ -18,6 +18,7 @@ func (s *Server) publicResourceRoutes() {
 	s.mux.Handle("/v1/public-resources", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handlePublicLibrary, "POST": s.handlePublishPublic})))
 	s.mux.Handle("/v1/public-resources/{versionID}", s.requireBusiness(methodHandler("GET", s.handlePublicVersion)))
 	s.mux.Handle("/v1/public-resources/{versionID}/{action}", s.requireBusiness(methodHandler("POST", s.handlePublicAction)))
+	s.mux.Handle("/v1/public-copies/{kind}/{copyID}", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handlePublicCopy, "POST": s.handlePublicCopy})))
 	s.mux.Handle("/v1/containers/{containerID}/public-resources/{versionID}/{action}", s.requireBusiness(methodHandler("POST", s.handleApplyPublic)))
 }
 func (s *Server) publicReady(w http.ResponseWriter) bool {
@@ -27,6 +28,66 @@ func (s *Server) publicReady(w http.ResponseWriter) bool {
 	writeAPIError(w, 503, "INTERNAL", "Public resource library unavailable")
 	return false
 }
+func (s *Server) handlePublicCopy(w http.ResponseWriter, r *http.Request) {
+	if !s.publicReady(w) {
+		return
+	}
+	actor := currentAccount(r).ID
+	ctx := accounts.WithAccess(r.Context(), accounts.Access{ActorID: actor, OwnerID: actor})
+	kind, id := r.PathValue("kind"), r.PathValue("copyID")
+	if r.Method == http.MethodGet {
+		out, err := s.publicLibrary.CheckPublicCopy(ctx, kind, id)
+		if err != nil {
+			writeMappedAPIError(w, err)
+			return
+		}
+		writeJSON(w, 200, out)
+		return
+	}
+	var req struct {
+		Revision  int64       `json:"revision"`
+		VersionID string      `json:"versionId"`
+		Confirmed bool        `json:"confirmed"`
+		Binding   mcp.Binding `json:"binding"`
+	}
+	if decodeLimitedJSON(w, r, &req, mcp.MaxBytes) != nil || !req.Confirmed || req.Revision < 1 || req.VersionID == "" {
+		writeMappedAPIError(w, apperr.ErrInvalid)
+		return
+	}
+	var err error
+	if kind != "mcp" {
+		err = s.publicLibrary.UpdatePublicCopy(ctx, kind, id, req.VersionID, req.Revision)
+	} else if s.mcp == nil {
+		err = apperr.ErrConflict
+	} else {
+		var state controlplane.PublicCopy
+		state, err = s.publicLibrary.CheckPublicCopy(ctx, kind, id)
+		switch {
+		case err != nil:
+		case state.Revision != req.Revision || state.Update == nil || state.Update.ID != req.VersionID:
+			err = apperr.ErrConfirmationExpired
+		default:
+			current, getErr := s.mcp.Get(ctx, id)
+			if getErr != nil {
+				err = getErr
+				break
+			}
+			source, bindErr := mcp.BindPublic(*state.Update.MCP, req.Binding)
+			if bindErr != nil {
+				err = bindErr
+				break
+			}
+			source.ID, source.Revision, source.Name, source.CopyOf = id, req.Revision, current.Name, req.VersionID
+			_, err = s.mcp.Save(ctx, source)
+		}
+	}
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) handlePublicLibrary(w http.ResponseWriter, r *http.Request) {
 	if !s.publicReady(w) {
 		return

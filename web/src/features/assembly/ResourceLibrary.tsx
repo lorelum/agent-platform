@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { ApiError, authedFetch, expectNoContent, readJson, type Schemas } from '../../api/client';
 import { getSession } from '../../shared/auth';
 import {
@@ -17,7 +17,7 @@ import {
 import { listAllContainers } from '../environments/api';
 import { listNativePlugins } from './plugins-api';
 import { InstructionDialog, MCPAgentChoices, MCPSourceDialog, mcpAgents, PluginDetailDialog, type MCPAgent } from './ResourceDialogs';
-import { FolderOpen, GithubLogo } from '@phosphor-icons/react';
+import { FolderOpen, GithubLogo, Info } from '@phosphor-icons/react';
 import { SkillIcon } from './SkillIcon';
 import type { IconName } from '../../shared/ui';
 import {
@@ -346,6 +346,84 @@ function PublicVersionDialog({
     </div> : version.isPending ? <Loading /> : null}
   </Dialog>;
 }
+const replacedContent: Record<PublicKind, string> = {
+  mcp: '连接方式、地址或命令、参数、启用状态和认证字段',
+  plugin: '市场或包来源与 Plugin 定义',
+  skill: '目录、完整文件及权限',
+  instruction: '指令内容与目标 Agent',
+};
+const copyQueryKeys: Record<PublicKind, string[]> = {
+  mcp: ['mcp-sources'], plugin: ['plugin-sources'], skill: ['skills', 'skill', 'skill-templates'], instruction: ['instructions'],
+};
+
+export function PublicCopyUpdate({ kind, id, name }: { kind: PublicKind; id: string; name: string }) {
+  const [open, setOpen] = useState(false);
+  const path = `/v1/public-copies/${kind}/${encodeURIComponent(id)}`;
+  const check = useQuery({
+    queryKey: ['public-copy', kind, id],
+    queryFn: async () => readJson<Schemas['PublicCopy']>(await authedFetch(path)),
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  const available = check.isSuccess && !!check.data.update;
+  return <>
+    {available ? <button type="button" className="btn btn-ghost btn-small public-copy-update-available" aria-label={`更新 · ${name}`} onClick={() => setOpen(true)}>
+      <Icon name="refresh" size={14} />更新
+    </button> : null}
+    {open ? <PublicCopyUpdateDialog kind={kind} id={id} name={name} path={path} check={check} onClose={() => setOpen(false)} /> : null}
+  </>;
+}
+
+function PublicCopyUpdateDialog({ kind, id, name, path, check, onClose }: { kind: PublicKind; id: string; name: string; path: string; check: UseQueryResult<Schemas['PublicCopy']>; onClose: () => void }) {
+  const client = useQueryClient();
+  const [binding, setBinding] = useState<Binding>({});
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [updated, setUpdated] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const state = check.data;
+  const next = state?.update;
+  async function apply() {
+    if (!state || !next || !confirmed || busy || !bindingComplete(next, binding)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await expectNoContent(await authedFetch(path, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revision: state.revision, versionId: next.id, confirmed: true, binding }),
+      }));
+      setBinding({});
+      setUpdated(true);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['public-copy', kind, id] }),
+        ...copyQueryKeys[kind].map((key) => client.invalidateQueries({ queryKey: [key] })),
+      ]);
+    } catch (err) { setError(err); } finally { setBusy(false); }
+  }
+  return <Dialog title={`更新私人副本 · ${name}`} onDismiss={onClose} dismissDisabled={busy}>
+    <div className="stack">
+      <ErrorBanner error={error ?? check.error} />
+      {updated ? <p role="status">私人副本已更新，环境未变更。</p> : check.isFetching ? <Loading /> : check.isError ? null : next ? <>
+        <Field label="公共版本">v{state?.appliedVersion} → v{next.version}</Field>
+        <Field label="将替换">{replacedContent[kind]}</Field>
+        {next.instruction ? <div className="banner banner-hint public-copy-instruction-preview"><Info size={16} aria-hidden="true" /><span>{next.instruction.content}</span></div> : null}
+        {next.mcp ? <>
+          <Field label="新版连接">{next.mcp.url ?? next.mcp.command}</Field>
+          <PublicBindings source={next.mcp} value={binding} onChange={setBinding} />
+        </> : null}
+        {next.plugin ? <Field label="新版来源">{next.plugin.url}</Field> : null}
+        {next.files?.length ? <Field label="新版文件">{next.files.map((file) => file.path).join('、')}</Field> : null}
+        <label className="row"><input type="checkbox" checked={confirmed} disabled={busy} onChange={(event) => setConfirmed(event.target.checked)} />允许覆盖私人编辑，仅更新副本</label>
+      </> : null}
+      <div className="dialog-actions">
+        <button className="btn" disabled={busy} onClick={onClose}>关闭</button>
+        {!updated && next && !check.isFetching && !check.isError ? <button className="btn btn-primary" disabled={busy || !confirmed || !bindingComplete(next, binding)} onClick={() => void apply()}>{busy ? '更新中…' : '确认覆盖并更新'}</button> : null}
+      </div>
+    </div>
+  </Dialog>;
+}
+
 function CopyPublic({ version, onBusy }: { version: PublicVersion; onBusy: (busy: boolean) => void }) {
   const [name, setName] = useState(version.name);
   const [binding, setBinding] = useState<Binding>({});

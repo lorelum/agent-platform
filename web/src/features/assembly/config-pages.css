@@ -365,6 +365,15 @@
 .resource-reload, .resource-result-detail { display: flex; align-items: center; gap: 8px; }
 .resource-result-detail { justify-content: space-between; }
 
+.btn.public-copy-update-available {
+  border-color: color-mix(in srgb, var(--success) 28%, var(--border));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--success) 25%, transparent);
+}
+
+.public-copy-instruction-preview > span {
+  white-space: pre-wrap;
+}
+
 @media (max-width: 640px) {
   .resource-toolbar { flex-wrap: nowrap; }
   .resource-toolbar .search-field { flex: 1 1 auto; min-width: 0; }

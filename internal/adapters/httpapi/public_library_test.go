@@ -6,12 +6,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/lorelum/agent-platform/internal/accounts"
+	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
 	"github.com/lorelum/agent-platform/internal/assembly/instructions"
+	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/controlplane"
+	"github.com/lorelum/agent-platform/internal/environment"
 )
 
 func TestPublicHTTPAuthenticatedReleaseAndManagementCopyOwnership(t *testing.T) {
@@ -117,5 +121,98 @@ func TestPublicHTTPAuthenticatedReleaseAndManagementCopyOwnership(t *testing.T) 
 	}
 	if rec := serveSession(s, "GET", "/v1/instructions/"+copy.ID, adminCookie, ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "fixed original") {
 		t.Fatal("withdrawal revoked or changed independent copy")
+	}
+}
+
+func TestPublicMCPCopyUpdateKeepsAcceptedWorkerSnapshot(t *testing.T) {
+	s := newTestServer(t, "test-token")
+	store := fixtureStore(s)
+	secrets := k8stest.NewMCPSecrets(t)
+	service := mcp.New(store, secrets, nil, nil)
+	s.SetMCPService(service)
+	s.SetPublicLibrary(store)
+	ctx := context.Background()
+	admin, err := s.accounts.Administrator(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := s.accounts.Create(ctx, admin.ID, "mcp-consumer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	password := rand.Text()
+	if err := s.accounts.ChangePassword(ctx, member.User.ID, member.TemporaryPassword, password); err != nil {
+		t.Fatal(err)
+	}
+	cookie := loginNamed(t, s, member.User.Username, password)
+	owner := func(id string) context.Context {
+		return accounts.WithAccess(ctx, accounts.Access{ActorID: id, OwnerID: id})
+	}
+	adminCtx, memberCtx := owner(admin.ID), owner(member.User.ID)
+	const header = "Authorization"
+	authorValue, oldValue, newValue := rand.Text(), rand.Text(), rand.Text()
+	source, err := service.Save(adminCtx, mcp.Source{Name: "Shared MCP", Transport: "http", Enabled: true, URL: "https://example.invalid/old", Headers: map[string]string{header: authorValue}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish := func(source mcp.Source) controlplane.PublicVersion {
+		t.Helper()
+		v, err := store.PublishResource(adminCtx, controlplane.PublishResource{Kind: "mcp", SourceID: source.ID, Revision: source.Revision})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	v1 := publish(source)
+	binding := func(value string) mcp.Binding { return mcp.Binding{Headers: map[string]string{header: value}} }
+	rec := accountRequestTest(s, "POST", "/v1/public-resources/"+v1.ID+"/copy", cookie, map[string]any{"name": "My MCP", "binding": binding(oldValue)})
+	var copy struct {
+		ID string `json:"id"`
+	}
+	if rec.Code != http.StatusCreated || json.Unmarshal(rec.Body.Bytes(), &copy) != nil || copy.ID == "" {
+		t.Fatalf("copy failed: status=%d", rec.Code)
+	}
+	before, err := store.GetMCPSource(memberCtx, copy.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := &environment.Container{ID: "copy-worker", Name: "copy-worker", Framework: "codex", Status: "running", OwnerUserID: member.User.ID, K8sRefsJSON: `{"combination":{"mcpVersion":"1"}}`}
+	if err := store.RegisterEnvironment(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AcceptMCP(memberCtx, worker.ID, mcp.State{
+		Snapshot: mcp.Snapshot{Agents: map[string][]mcp.Source{"codex": {before}}},
+		Operation: mcp.Operation{ID: "existing", Status: "completed"},
+	}, worker.DesiredRevision); err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := store.GetMCPState(memberCtx, worker.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.URL = "https://example.invalid/new"
+	source, err = service.Save(adminCtx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2 := publish(source)
+	rec = accountRequestTest(s, "POST", "/v1/public-copies/mcp/"+copy.ID, cookie, map[string]any{
+		"revision": before.Revision, "versionId": v2.ID, "confirmed": true, "binding": binding(newValue),
+	})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("update failed: status=%d", rec.Code)
+	}
+	saved, err := store.GetMCPSource(memberCtx, copy.ID)
+	if err != nil || saved.ID != copy.ID || saved.Name != before.Name || saved.URL != source.URL || saved.Revision != before.Revision+1 || saved.Headers[header] != mcp.Mask {
+		t.Fatal("update did not preserve copy identity and save a masked new definition")
+	}
+	raw, err := secrets.ReadMCPSecret(memberCtx, copy.ID, false, saved.SecretDigest)
+	var exact mcp.Source
+	if err != nil || json.Unmarshal(raw, &exact) != nil || exact.Headers[header] != newValue {
+		t.Fatal("updated private Secret does not contain the consumer binding")
+	}
+	after, err := store.GetMCPState(memberCtx, worker.ID)
+	if err != nil || !reflect.DeepEqual(after, accepted) {
+		t.Fatal("updating the copy changed the worker's accepted state")
 	}
 }

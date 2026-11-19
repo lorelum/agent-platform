@@ -60,6 +60,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/public-copies/{kind}/{copyID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kind: "mcp" | "plugin" | "skill" | "instruction";
+                copyID: string;
+            };
+            cookie?: never;
+        };
+        /** @description Owner-only check for a newer available version in the same publication series. No update is offered for an untracked copy or a withdrawn current version. */
+        get: operations["checkPublicCopy"];
+        put?: never;
+        /** @description Explicitly replace private content only; does not apply to workers. MCP bindings must be supplied by the consumer. */
+        post: operations["updatePublicCopy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/containers/{containerID}/public-resources/{versionID}/{action}": {
         parameters: {
             query?: never;
@@ -1869,6 +1890,11 @@ export interface components {
             files?: components["schemas"]["SkillFile"][];
             instruction?: components["schemas"]["Instruction"];
         };
+        PublicCopy: {
+            revision: number;
+            appliedVersion?: number;
+            update?: components["schemas"]["PublicVersion"];
+        };
         PublicVersionList: {
             items: components["schemas"]["PublicVersionSummary"][];
         };
@@ -3295,6 +3321,64 @@ export interface operations {
                 content?: never;
             };
             403: components["responses"]["Forbidden"];
+            default: components["responses"]["Internal"];
+        };
+    };
+    checkPublicCopy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kind: "mcp" | "plugin" | "skill" | "instruction";
+                copyID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current private revision and optional newer public definition. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicCopy"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            default: components["responses"]["Internal"];
+        };
+    };
+    updatePublicCopy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kind: "mcp" | "plugin" | "skill" | "instruction";
+                copyID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: number;
+                    versionId: string;
+                    /** @constant */
+                    confirmed: true;
+                    binding?: components["schemas"]["MCPBinding"];
+                };
+            };
+        };
+        responses: {
+            /** @description Private copy updated. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: components["responses"]["Conflict"];
             default: components["responses"]["Internal"];
         };
     };
