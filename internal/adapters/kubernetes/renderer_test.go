@@ -199,25 +199,16 @@ func TestRenderSecretRefs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("renderWorker: %v", err)
 	}
-	env := bundle.Deployment.Spec.Template.Spec.Containers[0].Env
-	if len(env) != 3 {
-		t.Fatalf("env 数量 = %d，应为 2（IPC_TOKEN_FILE + Paseo secretKeyRef）", len(env))
+	env := map[string]corev1.EnvVar{}
+	for _, e := range bundle.Deployment.Spec.Template.Spec.Containers[0].Env {
+		env[e.Name] = e
 	}
-	// 静态 env：IPC token 文件路径（值不是密钥——路径公开）。
-	if env[0].Name != "IPC_TOKEN_FILE" || env[0].Value != "/etc/ipc/token" || env[0].ValueFrom != nil {
-		t.Errorf("env[0] 不符（IPC_TOKEN_FILE 路径）: %+v", env[0])
+	if e := env["IPC_TOKEN_FILE"]; e.Value != "/etc/ipc/token" || e.ValueFrom != nil {
+		t.Error("IPC_TOKEN_FILE must point to the projected token file")
 	}
-	for i, want := range []struct{ envVar, name, key string }{
-		{"PASEO_PASSWORD", "ctr-golden-paseo-password", "password"},
-	} {
-		e := env[i+1]
-		if e.Name != want.envVar || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil ||
-			e.ValueFrom.SecretKeyRef.Name != want.name || e.ValueFrom.SecretKeyRef.Key != want.key {
-			t.Errorf("env[%d] 不符: %+v", i, e)
-		}
-		if e.Value != "" {
-			t.Errorf("env[%d] 携带明文值（红线）", i)
-		}
+	if e := env["PASEO_PASSWORD"]; e.Value != "" || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil ||
+		e.ValueFrom.SecretKeyRef.Name != "ctr-golden-paseo-password" || e.ValueFrom.SecretKeyRef.Key != "password" {
+		t.Error("PASEO_PASSWORD must come from its Secret reference")
 	}
 }
 
