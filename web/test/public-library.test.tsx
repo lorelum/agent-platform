@@ -100,8 +100,11 @@ it('shows a directly applied public MCP in native inventory and keeps it selecte
   const root = createRoot(host);
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>));
-    await act(async () => { await vi.waitFor(() => expect(client.getQueryState(['worker-mcp-native', 'fixture'])?.status).toBe('success')); await delay(10); });
-    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="MCP 目标 Agent"]')?.click());
+    const target = () => host.querySelector<HTMLButtonElement>('[aria-label="MCP 目标 Agent"]');
+    await act(async () => {
+      await vi.waitFor(() => expect(target()?.disabled).toBe(false));
+    });
+    await act(async () => target()?.click());
     const omp = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent?.trim() === 'OMP');
     expect(omp).toBeDefined();
     await act(async () => omp?.click());
