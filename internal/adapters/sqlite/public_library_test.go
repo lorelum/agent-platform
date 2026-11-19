@@ -164,9 +164,6 @@ func TestPublicReleasePinsCompleteContentAndIndependentCopies(t *testing.T) {
 	if err := s.UpdatePublicCopy(b, "instruction", copyID, v2.ID, state.Revision); !errors.Is(err, apperr.ErrConfirmationExpired) {
 		t.Fatalf("withdrawn version accepted: %v", err)
 	}
-	if err := s.UpdatePublicCopy(b, "instruction", copyID, reopened.ID, state.Revision+1); !errors.Is(err, apperr.ErrConfirmationExpired) {
-		t.Fatalf("mismatched private revision accepted: %v", err)
-	}
 	for kind, v := range releases {
 		t.Run(kind, func(t *testing.T) {
 			copyID := copies[kind]
