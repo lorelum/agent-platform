@@ -60,6 +60,7 @@ type Request struct {
 	Key         string `json:"key,omitempty"`
 	CurrentHash string `json:"currentHash,omitempty"`
 	Confirmed   bool   `json:"confirmed"`
+	PackageSpec string `json:"-"`
 }
 type ReviewRequest struct {
 	Key         string `json:"key"`
@@ -102,6 +103,9 @@ type Service struct {
 func New(runtime Runtime, environment Environment) *Service {
 	return &Service{runtime: runtime, environment: environment}
 }
+
+var ErrRuntimeUpdateRequired = fmt.Errorf("Plugin install requires an explicit worker runtime update: %w", apperr.ErrConflict)
+
 func invalid() error { return fmt.Errorf("invalid native plugin request: %w", apperr.ErrInvalid) }
 func text(value string) bool {
 	return strings.TrimSpace(value) != "" && len(value) <= 4096 && !strings.ContainsAny(value, "\x00\r\n")
@@ -127,7 +131,7 @@ func validate(agent string, req Request) error {
 	}
 	return nil
 }
-func (s *Service) ready(ctx context.Context, id, agent string) error {
+func (s *Service) ready(ctx context.Context, id, agent string, extendedInstall bool) error {
 	if agent != "codex" && agent != "omp" {
 		return invalid()
 	}
@@ -138,13 +142,16 @@ func (s *Service) ready(ctx context.Context, id, agent string) error {
 	if !facts.Running || !facts.Agents[agent] {
 		return fmt.Errorf("native plugin target must be running with agent installed: %w", apperr.ErrConflict)
 	}
+	if extendedInstall && !facts.ExtendedPluginInstall {
+		return ErrRuntimeUpdateRequired
+	}
 	if s.runtime == nil {
 		return fmt.Errorf("native plugin runtime unavailable: %w", apperr.ErrConflict)
 	}
 	return nil
 }
 func (s *Service) List(ctx context.Context, id, agent string) (Inventory, error) {
-	if err := s.ready(ctx, id, agent); err != nil {
+	if err := s.ready(ctx, id, agent, false); err != nil {
 		return Inventory{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -160,7 +167,7 @@ func (s *Service) Review(ctx context.Context, id, agent string, req ReviewReques
 	if agent != "codex" || !text(req.Key) || !text(req.CurrentHash) {
 		return Review{}, invalid()
 	}
-	if err := s.ready(ctx, id, agent); err != nil {
+	if err := s.ready(ctx, id, agent, false); err != nil {
 		return Review{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -182,16 +189,36 @@ func (s *Service) Apply(ctx context.Context, id, agent string, req Request) (Res
 	if err := validate(agent, req); err != nil {
 		return Result{}, err
 	}
-	return s.apply(ctx, id, agent, req, "", "")
+	return s.apply(ctx, id, agent, req, "", "", "", nil)
 }
-func (s *Service) apply(ctx context.Context, id, agent string, req Request, marketplace, marketplaceName string) (Result, error) {
+func (s *Service) apply(ctx context.Context, id, agent string, req Request, marketplace, marketplaceName, sourceID string, runtimeRevision *int64) (out Result, retErr error) {
 	unlock, err := s.environment.WaitLock(ctx, id)
 	if err != nil {
 		return Result{}, err
 	}
 	defer unlock()
-	if err := s.ready(ctx, id, agent); err != nil {
+	public := strings.HasPrefix(sourceID, "public-")
+	extendedInstall := public || req.PackageSpec != "" || (marketplace != "" && !legacyGitMarketplace(marketplace))
+	if err := s.ready(ctx, id, agent, extendedInstall); err != nil {
 		return Result{}, err
+	}
+	if public {
+		if runtimeRevision == nil {
+			return Result{}, apperr.ErrConfirmationExpired
+		}
+		if err := s.store.AcceptPublicPlugin(ctx, id, agent, req.Target, sourceID, *runtimeRevision); err != nil {
+			return Result{}, err
+		}
+		defer func() {
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if out.Effect == "" {
+				out = unknown()
+			}
+			if err := s.store.SetPublicPluginResult(writeCtx, id, agent, req.Target, sourceID, out); err != nil {
+				retErr = fmt.Errorf("save accepted plugin outcome: %w", err)
+			}
+		}()
 	}
 	// Once dispatched, browser disconnects must not cancel native writes. The
 	// resident runtime owns its writer until work actually ends, even on timeout.
@@ -200,10 +227,11 @@ func (s *Service) apply(ctx context.Context, id, agent string, req Request, mark
 	raw, err := s.runtime.Call(callCtx, id, "plugins/apply", struct {
 		Agent string `json:"agent"`
 		Request
-		Marketplace     string `json:"marketplace,omitempty"`
-		MarketplaceName string `json:"marketplaceName,omitempty"`
-	}{agent, req, marketplace, marketplaceName})
-	var out Result
+		Marketplace       string `json:"marketplace,omitempty"`
+		MarketplaceName   string `json:"marketplaceName,omitempty"`
+		PackageSpec       string `json:"packageSpec,omitempty"`
+		ReplaceDefinition bool   `json:"replaceDefinition,omitempty"`
+	}{agent, req, marketplace, marketplaceName, req.PackageSpec, public})
 	if err != nil || json.Unmarshal(raw, &out) != nil || out.Effect != "new-session" {
 		return unknown(), nil
 	}

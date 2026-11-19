@@ -6,6 +6,8 @@ import { listAllContainers } from '../environments/api';
 import { addPluginSource, deletePluginEntry, listPluginSources } from './plugins-api';
 import type { Agent, PluginEntry, PluginSource } from './plugins-api';
 import { PluginApplyDialog, PluginPanel } from './PluginPanel';
+import { ResourceWorkspace } from './ResourceLibrary'
+import { PluginDetailDialog } from './ResourceDialogs';
 import './config-pages.css';
 
 export default function Plugins() {
@@ -40,16 +42,12 @@ export default function Plugins() {
     catch (err) { setError(err); }
     finally { writing.current = false; setBusy(false); }
   }
-  return <div className="page">
-    <div className="page-head">
-      <h2>Plugin</h2>
-      {!worker && rows.length > 0 ? <button className="btn btn-primary" onClick={add}><Icon name="plus" size={15} />添加 Plugin</button> : null}
-    </div>
+  return <ResourceWorkspace kind="plugin" actions={!worker ? <button className="btn btn-primary" onClick={add}><Icon name="plus" size={15} />添加 Plugin</button> : null}>
     <div className="toolbar">
       <SelectMenu ariaLabel="Plugin 环境" value={worker} disabled={busy} options={[{ value: '', label: '资源库' }, ...(environments.data ?? []).map((item) => ({ value: item.id, label: item.name }))]} onChange={setWorker} searchable />
       {!worker ? <>
         <label className="search-field"><Icon name="search" size={15} /><input aria-label="搜索 Plugin" placeholder="搜索名称或 ID" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label>
-        <SelectMenu ariaLabel="筛选 Agent" value={agent} disabled={busy} options={[{ value: '', label: '全部 Agent' }, { value: 'codex', label: 'Codex' }, { value: 'omp', label: 'OMP' }]} onChange={(value) => setParams(value ? { agent: value } : {})} />
+        <SelectMenu ariaLabel="筛选 Agent" value={agent} disabled={busy} options={[{ value: '', label: '全部 Agent' }, { value: 'codex', label: 'Codex' }, { value: 'omp', label: 'OMP' }]} onChange={(value) => setParams((current) => { const next = new URLSearchParams(current); if (value) next.set('agent', value); else next.delete('agent'); return next; })} />
         <button className="btn btn-ghost btn-icon-only btn-refresh" aria-label="刷新 Plugin 列表" title="刷新 Plugin 列表" disabled={fetching || busy} onClick={() => { sources.forEach((query) => { void query.refetch(); }); }}><Icon name="refresh" size={14} className={fetching ? 'spin' : undefined} /></button>
       </> : null}
     </div>
@@ -59,8 +57,7 @@ export default function Plugins() {
     {loading ? <Loading /> : sourceError && !items.length ? null : !visible.length ? (
       <EmptyState icon={needle ? 'search' : 'package'}>
         <strong>{needle ? '没有匹配的 Plugin' : '暂无 Plugin'}</strong>
-        {!rows.length ? <p>集中管理 Codex 和 OMP 插件，按需应用到环境。</p> : null}
-        {rows.length ? <button className="btn" onClick={() => { setKeyword(''); setParams({}); }}>清空筛选</button> : <button className="btn btn-primary" onClick={add}><Icon name="plus" />添加 Plugin</button>}
+        {rows.length ? <button className="btn" onClick={() => { setKeyword(''); setParams((current) => { const next = new URLSearchParams(current); next.delete('agent'); return next; }); }}>清空筛选</button> : <button className="btn btn-primary" onClick={add}><Icon name="plus" />添加 Plugin</button>}
       </EmptyState>
     ) : <div className="table-scroll">
       <table className="table">
@@ -88,31 +85,16 @@ export default function Plugins() {
     {adding ? <Dialog title="添加 Plugin" onDismiss={() => { if (!writing.current) setAdding(false); }} dismissDisabled={busy}>
       <form className="stack" onSubmit={(event) => { event.preventDefault(); void mutate(() => addPluginSource(addingAgent, url.trim())); }}>
         <label className="form-field"><span>Agent</span><SelectMenu ariaLabel="Plugin 格式" value={addingAgent} disabled={busy} options={[{ value: 'codex', label: 'Codex' }, { value: 'omp', label: 'OMP' }]} onChange={(value) => { if (value === 'codex' || value === 'omp') setAddingAgent(value); }} /></label>
-        <label className="form-field"><span>公开 GitHub 仓库</span><input required type="url" placeholder="https://github.com/owner/repository.git" value={url} disabled={busy} onChange={(event) => setURL(event.target.value)} /></label>
+        <label className="form-field"><span>{addingAgent === 'omp' ? '公开来源：GitHub / npm spec / HTTPS JSON 市场' : '公开 GitHub 市场仓库'}</span><input required type="text" placeholder={addingAgent === 'omp' ? 'npm:package@1.0.0 或 https://example.com/marketplace.json' : 'https://github.com/owner/repository.git'} value={url} disabled={busy} onChange={(event) => setURL(event.target.value)} /></label>
         <ErrorBanner error={error} />
         <div className="dialog-actions"><button type="button" className="btn" disabled={busy} onClick={() => setAdding(false)}>取消</button><button className="btn btn-primary" disabled={busy || !url.trim()}>{busy ? '保存中…' : '添加'}</button></div>
       </form>
     </Dialog> : null}
-    {detail ? <Dialog title={detail.plugin.name} onDismiss={() => { if (!writing.current) setDetail(null); }} dismissDisabled={busy}>
-      <div className="stack">
-        <div className="row"><span className="badge">{detail.source.agent === 'codex' ? 'Codex' : 'OMP'}</span></div>
-        {detail.plugin.description ? <p className="muted">{detail.plugin.description}</p> : null}
-        <div className="field-grid">
-          <Field label="库快照版本">{detail.plugin.version || '—'}</Field>
-          <Field label="来源">{detail.source.name}</Field>
-          <Field label="更新时间">{new Date(detail.source.updatedAt).toLocaleString()}</Field>
-          {detail.plugin.id !== detail.plugin.name ? <div className="span-2"><Field label="Plugin ID"><span className="mono">{detail.plugin.id}</span></Field></div> : null}
-          <div className="span-2"><Field label="Git URL"><span className="mono">{detail.source.url}</span></Field></div>
-          <div className="span-2"><Field label="Commit"><span className="mono">{detail.source.commit}</span></Field></div>
-        </div>
-        <ErrorBanner error={error} />
-        <div className="dialog-actions">
-          <button className="btn btn-ghost" disabled={busy} onClick={() => void mutate(() => addPluginSource(detail.source.agent, detail.source.url))}><Icon name="refresh" size={14} />刷新库快照</button>
-          <button className="btn" disabled={busy} onClick={() => setDetail(null)}>关闭</button>
-          <button className="btn btn-primary" disabled={busy} onClick={() => { setApplying(detail); setDetail(null); }}><Icon name="plus" size={14} />应用</button>
-        </div>
-      </div>
-    </Dialog> : null}
+    {detail ? <PluginDetailDialog source={detail.source} plugin={detail.plugin} onClose={() => { if (!writing.current) setDetail(null); }} busy={busy} error={error} actions={<>
+      <button className="btn btn-ghost" disabled={busy} onClick={() => void mutate(() => addPluginSource(detail.source.agent, detail.source.kind === 'npm' && typeof detail.plugin.source === 'object' && detail.plugin.source.version ? `${detail.source.url}@${detail.plugin.source.version}` : detail.source.url))}><Icon name="refresh" size={14} />刷新库快照</button>
+      <button className="btn" disabled={busy} onClick={() => setDetail(null)}>关闭</button>
+      <button className="btn btn-primary" disabled={busy} onClick={() => { setApplying(detail); setDetail(null); }}><Icon name="plus" size={14} />应用</button>
+    </>} /> : null}
     {deleting ? <Dialog title="删除 Plugin" onDismiss={() => { if (!writing.current) setDeleting(null); }} dismissDisabled={busy}>
       <div className="stack">
         <div className="field-grid"><Field label="名称">{deleting.plugin.name}</Field><Field label="范围">配置库 · {deleting.source.agent === 'codex' ? 'Codex' : 'OMP'}</Field></div>
@@ -121,5 +103,5 @@ export default function Plugins() {
       </div>
     </Dialog> : null}
     {applying ? <PluginApplyDialog source={applying.source} plugin={applying.plugin} onClose={() => setApplying(null)} /> : null}
-  </div>;
+  </ResourceWorkspace>;
 }

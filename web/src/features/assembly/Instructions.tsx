@@ -6,6 +6,8 @@ import { authedFetch, readJson } from '../../api/client';
 import { listAllContainers } from '../environments/api';
 import { InstructionsPanel } from './InstructionsPanel';
 import { listInstructions } from './instructions-api';
+import { ResourceWorkspace } from './ResourceLibrary'
+import { InstructionDialog } from './ResourceDialogs';
 import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 import './config-pages.css';
 
@@ -77,15 +79,7 @@ export default function Instructions() {
   }
 
   return (
-    <div className="page instructions-page">
-      <div className="page-head">
-        <h2>用户指令</h2>
-        {items.length > 0 || !query.isSuccess ? (
-          <button type="button" className="btn btn-primary" onClick={create}>
-            <Icon name="plus" size={15} /> 新建配置
-          </button>
-        ) : null}
-      </div>
+    <ResourceWorkspace kind="instruction" actions={<button type="button" className="btn btn-primary" onClick={create}><Icon name="plus" size={15} />新建指令</button>}>
       <div className="toolbar">
         <label className="search-field">
           <Icon name="search" size={15} />
@@ -113,7 +107,6 @@ export default function Instructions() {
       ) : query.isError && !query.data ? null : visible.length === 0 ? (
         <EmptyState icon={items.length === 0 ? 'instructions' : 'search'}>
           <strong>{items.length === 0 ? '暂无用户指令' : '没有匹配的配置'}</strong>
-          {items.length === 0 ? <p>集中管理 Codex 和 OMP 的用户指令，按需应用到环境。</p> : null}
           {items.length === 0 ? (
             <button type="button" className="btn btn-primary" onClick={create}>
               <Icon name="plus" /> 新建配置
@@ -132,6 +125,7 @@ export default function Instructions() {
                 <th>名称</th>
                 <th>Agent</th>
                 <th>原生文件名</th>
+                <th>版本</th>
                 <th aria-label="操作" />
               </tr>
             </thead>
@@ -154,6 +148,7 @@ export default function Instructions() {
                     </span>
                   </td>
                   <td className="mono">AGENTS.md</td>
+                  <td className="mono">v{item.revision}</td>
                   <td className="table-actions">
                     <div className="row">
                       <button type="button" className="btn btn-small" onClick={() => setInjecting(item)}>
@@ -182,70 +177,8 @@ export default function Instructions() {
           </table>
         </div>
       )}
-      {visible.length > 0 ? (
-        <p className="list-summary">
-          本页 {visible.length} 个配置{needle ? ` · 共 ${items.length} 个` : ''}
-        </p>
-      ) : null}
       {injecting ? <InjectDialog instruction={injecting} onClose={() => setInjecting(null)} /> : null}
-      {editing ? (
-        <Dialog
-          title={editing.id ? '编辑用户指令' : '新建用户指令'}
-          onDismiss={dismiss}
-          dismissDisabled={busy}
-          wide
-          className="instruction-editor"
-        >
-          {protection}
-          <form className="stack" onSubmit={save}>
-            <div className="form-row">
-              <label className="form-field">
-                <span>平台显示名</span>
-                <input
-                  required
-                  maxLength={256}
-                  value={editing.name}
-                  disabled={busy}
-                  onChange={(event) => setEditing({ ...editing, name: event.target.value })}
-                />
-              </label>
-              <div className="form-field">
-                <span>适用 Agent</span>
-                <SelectMenu
-                  ariaLabel="适用 Agent"
-                  popupClassName="choice-picker"
-                  value={editing.agent}
-                  disabled={busy}
-                  options={[{ value: 'codex', label: 'Codex' }, { value: 'omp', label: 'OMP' }]}
-                  onChange={(agent) => {
-                    if (agent === 'codex' || agent === 'omp') setEditing({ ...editing, agent });
-                  }}
-                />
-              </div>
-            </div>
-            <label className="form-field">
-              <span>AGENTS.md</span>
-              <textarea
-                aria-label="AGENTS.md"
-                className="mono"
-                rows={16}
-                value={editing.content}
-                disabled={busy}
-                onChange={(event) => setEditing({ ...editing, content: event.target.value })}
-              />
-            </label>
-            <ErrorBanner error={error} />
-            <div className="dialog-actions">
-              <button type="button" className="btn" disabled={busy} onClick={dismiss}>
-                取消
-              </button>
-              <button type="submit" className="btn btn-primary" disabled={busy || !editing.name.trim()}>
-                {busy ? '保存中…' : '保存'}
-              </button>
-            </div>
-          </form>
-        </Dialog>
-      ) : null}
+      {editing ? <InstructionDialog value={editing} onChange={setEditing} onSubmit={save} onClose={dismiss} busy={busy} error={error} protection={protection} /> : null}
       {deleting ? (
         <Dialog title="删除用户指令" onDismiss={() => setDeleting(null)} dismissDisabled={busy}>
           <div className="stack">
@@ -262,7 +195,7 @@ export default function Instructions() {
           </div>
         </Dialog>
       ) : null}
-    </div>
+    </ResourceWorkspace>
   );
 }
 

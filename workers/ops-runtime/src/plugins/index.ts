@@ -194,6 +194,18 @@ export function registerPluginOperations(server: IpcServer): void {
     if (!['install', 'uninstall', 'trust', 'untrust', 'enable', 'disable', 'plugin-enable', 'plugin-disable', 'update', 'update-marketplace'].includes(text(p.action))) throw new Error('invalid-plugin-action');
     if (p.confirmed !== true) throw new Error('native-plugin-confirmation-required');
     let ack = false, dispatched = false;
+    async function setCodexEnabled(pluginId: string, enabled: boolean): Promise<void> {
+      await codexRPC(async request => {
+        const config = await request('config/read', { includeLayers: true });
+        if (!record(config)) throw new Error('native-config-unconfirmed');
+        const user = rows(config.layers).find(layer => record(layer.name) && layer.name.type === 'user' && !layer.name.profile);
+        if (!user || !record(user.config) || typeof user.version !== 'string') throw new Error('native-config-unconfirmed');
+        const settings = record(user.config.plugins) ? user.config.plugins : {};
+        const previous = record(settings[pluginId]) ? settings[pluginId] : {};
+        dispatched = true;
+        await request('config/batchWrite', { edits: [{ keyPath: 'plugins', value: { ...settings, [pluginId]: { ...previous, enabled } }, mergeStrategy: 'replace' }], filePath: null, expectedVersion: user.version, reloadUserConfig: true });
+      });
+    }
     try {
       if (!await persistent(target === 'codex' ? codexHome : '/var/lib/omp-state')) throw new Error('native-state-role-unavailable');
       if (target === 'omp' && await realpath(join(process.env.XDG_DATA_HOME || '/run/omp-data', 'omp/plugins')) !== '/var/lib/omp-state/plugins') throw new Error('native-state-role-unavailable');
@@ -222,20 +234,48 @@ export function registerPluginOperations(server: IpcServer): void {
       } else {
         const value = text(p.target);
         if (!value || value.length > 2048 || value.startsWith('-') || /[\x00-\x1f]/.test(value)) throw new Error('invalid-plugin-target');
-        let args: string[];
         if (p.action === 'install') {
-          if (typeof p.marketplace !== 'string' || typeof p.marketplaceName !== 'string' || !/^[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+$/.test(value) || !value.endsWith('@' + p.marketplaceName)) throw new Error('invalid-native-plugin-selector');
-          if (p.marketplace.length > 2048 || !/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(p.marketplace) || p.marketplace.includes('..')) throw new Error('invalid-native-plugin-source');
-          const registered = (await inventory(target)).sources.find(s => s.name === p.marketplaceName);
-          const canonical = (input: string) => input.replace(/^(?:https:\/\/github\.com\/|github:)/, '').replace(/\.git\/?$/, '').replace(/\/$/, '');
-          if (registered && canonical(registered.source) !== canonical(p.marketplace)) throw new Error('native-plugin-source-conflict');
-          if ((await inventory(target)).plugins.some(plugin => plugin.id === value)) throw new Error('native-plugin-already-installed');
-          if (!registered) {
-            dispatched = true;
-            await run(binaries[target], ['plugin', 'marketplace', 'add', p.marketplace]);
+          let args: string[];
+          const before = await inventory(target);
+          const installed = before.plugins.find(plugin => plugin.id === value);
+          const replacing = p.replaceDefinition === true;
+          if (installed && !replacing) throw new Error('native-plugin-already-installed');
+          if (typeof p.packageSpec === 'string') {
+            const spec = p.packageSpec;
+            const name = spec.lastIndexOf('@') > 0 ? spec.slice(0, spec.lastIndexOf('@')) : spec;
+            if (target !== 'omp' || spec.length > 512 || !/^(@[A-Za-z0-9_.-]+\/)?[A-Za-z0-9][A-Za-z0-9_.-]*(@[A-Za-z0-9*~^][A-Za-z0-9.+*~^_-]*)?$/.test(spec) || name !== value) throw new Error('invalid-native-plugin-source');
+            args = ['plugin', 'install', spec];
+            if (installed) args.push('--force');
+          } else {
+            if (typeof p.marketplace !== 'string' || typeof p.marketplaceName !== 'string' || !/^[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+$/.test(value) || !value.endsWith('@' + p.marketplaceName)) throw new Error('invalid-native-plugin-selector');
+            let httpCatalog = false;
+            try {
+              const url = new URL(p.marketplace);
+              const gitSource = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(p.marketplace) && !url.pathname.endsWith('.json');
+              httpCatalog = target === 'omp' && url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash && !gitSource;
+            } catch { /* Rejected by the source check below. */ }
+            if (p.marketplace.length > 2048 || (!httpCatalog && (!/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(p.marketplace) || p.marketplace.includes('..')))) throw new Error('invalid-native-plugin-source');
+            const registered = before.sources.find(s => s.name === p.marketplaceName);
+            const canonical = (input: string) => httpCatalog ? input : input.replace(/^(?:https:\/\/github\.com\/|github:)/, '').replace(/\.git\/?$/, '').replace(/\/$/, '');
+            if (registered && canonical(registered.source) !== canonical(p.marketplace)) throw new Error('native-plugin-source-conflict');
+            if (!registered) {
+              dispatched = true;
+              await run(binaries[target], ['plugin', 'marketplace', 'add', p.marketplace]);
+            }
+            args = ['plugin', target === 'codex' ? 'add' : 'install', value];
+            if (target === 'omp') {
+              args.push('--scope', 'user');
+              if (installed) args.push('--force');
+            }
           }
-          args = ['plugin', target === 'codex' ? 'add' : 'install', value];
-          if (target === 'omp') args.push('--scope', 'user');
+          if (installed && installed.enabled === undefined) throw new Error('native-config-unconfirmed');
+          dispatched = true;
+          await run(binaries[target], args);
+          if (target === 'omp' && installed?.enabled === false) await run(binaries.omp, ['plugin', 'disable', value]);
+          if (target === 'codex' && installed?.enabled === false) await setCodexEnabled(value, false);
+          const observed = (await inventory(target)).plugins.filter(plugin => plugin.id === value);
+          if (observed.length !== 1 || (installed && observed[0]!.enabled !== installed.enabled)) throw new Error('native-operation-unconfirmed');
+          ack = true;
         } else if (p.action === 'update-marketplace') {
           if (target !== 'codex') throw new Error('invalid-plugin-target');
           const before = await inventory(target);
@@ -247,8 +287,8 @@ export function registerPluginOperations(server: IpcServer): void {
           const observed = await inventory(target);
           if (!observed.sources.some(s => s.name === value && s.configuredPlugins !== undefined) || market.configuredPlugins!.some(id => !observed.plugins.some(plugin => plugin.id === id))) throw new Error('native-operation-unconfirmed');
           ack = true;
-          args = [];
         } else {
+          let args: string[];
           const installed = (await inventory(target)).plugins.filter(plugin => plugin.id === value);
           if (installed.length !== 1) throw new Error('native-plugin-not-installed');
           const before = installed[0]!;
@@ -256,16 +296,7 @@ export function registerPluginOperations(server: IpcServer): void {
           if (p.action === 'plugin-enable' || p.action === 'plugin-disable') {
             const enabled = p.action === 'plugin-enable';
             if (target === 'codex') {
-              await codexRPC(async request => {
-                const config = await request('config/read', { includeLayers: true });
-                if (!record(config)) throw new Error('native-config-unconfirmed');
-                const user = rows(config.layers).find(layer => record(layer.name) && layer.name.type === 'user' && !layer.name.profile);
-                if (!user || !record(user.config) || typeof user.version !== 'string') throw new Error('native-config-unconfirmed');
-                const settings = record(user.config.plugins) ? user.config.plugins : {};
-                const previous = record(settings[value]) ? settings[value] : {};
-                dispatched = true;
-                await request('config/batchWrite', { edits: [{ keyPath: 'plugins', value: { ...settings, [value]: { ...previous, enabled } }, mergeStrategy: 'replace' }], filePath: null, expectedVersion: user.version, reloadUserConfig: true });
-              });
+              await setCodexEnabled(value, enabled);
               args = [];
             } else args = ['plugin', enabled ? 'enable' : 'disable', value, '--scope', 'user'];
           } else if (p.action === 'update') {
@@ -282,14 +313,7 @@ export function registerPluginOperations(server: IpcServer): void {
           }
           if (args.length) { dispatched = true; await run(binaries[target], args); }
           const observed = (await inventory(target)).plugins.filter(plugin => plugin.id === value);
-          if (p.action === 'uninstall' ? observed.length !== 0 : observed.length !== 1 || (p.action === 'update' ? observed[0]!.enabled !== before.enabled || observed[0]!.source !== before.source : observed[0]!.enabled !== (p.action === 'plugin-enable'))) throw new Error('native-operation-unconfirmed');
-          ack = true;
-          args = [];
-        }
-        if (args.length) {
-          dispatched = true;
-          await run(binaries[target], args);
-          if ((await inventory(target)).plugins.filter(plugin => plugin.id === value).length !== 1) throw new Error('native-operation-unconfirmed');
+          if (p.action === 'uninstall' ? observed.length !== 0 : observed.length !== 1 || (p.action === 'update' ? observed[0]!.enabled !== before.enabled || (value.lastIndexOf('@') > 0 && observed[0]!.source !== before.source) : observed[0]!.enabled !== (p.action === 'plugin-enable'))) throw new Error('native-operation-unconfirmed');
           ack = true;
         }
       }

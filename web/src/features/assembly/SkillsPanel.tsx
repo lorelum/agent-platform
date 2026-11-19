@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Info } from '@phosphor-icons/react';
 import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, readJson } from '../../api/client';
 import { ErrorBanner, Field, Icon, SelectMenu } from '../../shared/ui';
@@ -30,11 +31,11 @@ export function SkillsPanel({ id, running, lockedTemplate, onBusyChange, onCance
   }, [client, id, operationStatus]);
   return <section className={lockedTemplate ? 'stack' : 'card env-apply'}>
     {!lockedTemplate ? <div className="section-head"><h3>Skill</h3></div> : null}
-    {!lockedTemplate ? <Field label="已有 Skill">
-      {!running ? <span className="muted">环境运行后可读取</span> : inventory.isPending ? <span className="muted">读取中…</span> : inventory.isSuccess ? <div className="skill-members skill-inventory">{inventory.data.items.map((name) => <span className="badge skill-tag" data-tone={skillTone(name)} key={name}>{name}</span>)}{!inventory.data.items.length ? <span className="muted">暂无 Skill</span> : null}</div> : null}
+    {!lockedTemplate && running && inventory.data?.items.length ? <Field label="已有 Skill">
+      <div className="skill-members skill-inventory">{inventory.data.items.map((name) => <span className="badge skill-tag" data-tone={skillTone(name)} key={name}>{name}</span>)}</div>
     </Field> : null}
     <ErrorBanner error={error ?? (!lockedTemplate ? inventory.error ?? templates.error : null)} />
-    <p className="muted">同名 Skill 目录将整体替换，本地修改及额外文件会丢失；其他 Skill 保留。将中断并重载已安装 Codex/OMP 的未归档顶层会话，不自动续跑。</p>
+    <div className="banner banner-hint"><Info size={16} aria-hidden="true" /><span>同名 Skill 目录将整体替换，本地修改及额外文件会丢失；其他 Skill 保留。将中断并重载已安装 Codex/OMP 的未归档顶层会话，不自动续跑。</span></div>
     <div className="assembly-controls">
       {!lockedTemplate ? <div className="form-field"><span>模板</span><SelectMenu ariaLabel="skill 模板" value={selectedTemplate} disabled={busy || ['accepted', 'dispatched'].includes(progress.operation?.status ?? '')} onChange={(value) => { setSelectedTemplate(value); progress.reset(); setError(null); }} placeholder="选择模板" searchable searchPlaceholder="搜索名称或 ID" options={(templates.data?.items ?? []).map((item) => ({ value: item.id, label: item.name, searchText: `${item.name} ${item.id}`, note: `v${item.revision}` }))} /></div> : null}
       <div className={lockedTemplate ? 'dialog-actions' : 'skill-actions'}>

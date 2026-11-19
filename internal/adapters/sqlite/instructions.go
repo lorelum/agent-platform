@@ -21,6 +21,15 @@ func scanInstruction(row rowScanner) (instructions.Instruction, error) {
 	return v, err
 }
 func (s *Store) GetInstruction(ctx context.Context, id string) (instructions.Instruction, error) {
+	if isPublic(id) {
+		p, err := publicVersion(ctx, s.db, id, "instruction", true)
+		if err != nil {
+			return instructions.Instruction{}, err
+		}
+		v := *p.Instruction
+		v.ID, v.Revision = p.ID, p.Version
+		return v, nil
+	}
 	if err := checkOwner(ctx, s.db, "instructions", id); err != nil {
 		return instructions.Instruction{}, err
 	}
@@ -105,6 +114,15 @@ func (s *Store) GetContainerInstruction(ctx context.Context, id, agent string) (
 func validateInstruction(ctx context.Context, tx queryer, v *instructions.Instruction) error {
 	if v == nil {
 		return nil
+	}
+	if isPublic(v.ID) {
+		p, err := publicVersion(ctx, tx, v.ID, "instruction", true)
+		if err != nil {
+			return err
+		}
+		current := *p.Instruction
+		current.ID, current.Revision = p.ID, p.Version
+		return instructions.ValidateSnapshot(v, current, true)
 	}
 	current, err := scanInstruction(tx.QueryRowContext(ctx, `SELECT id,name,agent,revision,content FROM instructions WHERE id=?`, v.ID))
 	return instructions.ValidateSnapshot(v, current, err == nil)

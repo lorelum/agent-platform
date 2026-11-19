@@ -59,6 +59,8 @@ web 按 environment/assembly/execution/gateway/runtime-assets 组织实际业务
 
 资源归属接入 [#388](https://github.com/lorelum/agent-platform/issues/388)：worker 与配置/装配来源属于稳定平台用户 ID；查询先按 owner 过滤再分页，详情、日志、写入与原生操作同样授权，引用在受理事务校验同 owner。来源名称/身份在个人范围唯一；改名不迁移资源。未映射旧资源不可作为个人默认，不推断归管理员。
 
+实例公共库由管理员发布和维护（[#402](https://github.com/lorelum/agent-platform/issues/402)）。私有装配引用继续按 owner 校验；公共显式选用在受理事务校验确切发布仍可用，包括对已使用版本重新绑定 MCP。原样保留或恢复已接受快照不回读公共库，避免下架或替换破坏已有环境。下架不撤回已公开定义的按 ID 读取，也不开放私人来源或凭据。
+
 管理员个人上下文仍只使用个人配置；显式 `X-AP-Context: management` 维护全部 worker，候选按目标 worker owner 取值，审计保留实际操作者。管理 Bearer 自身是显式维护上下文。网关管理、运行时供给写和执行环境准入仍管理员专属；个人配置只读当前协议生效模型绑定与模型列表，不枚举任意上游。
 
 禁用先提交账号禁用和会话撤销，再逐 worker 非阻塞尝试 release；持锁项报 busy，不阻塞其他项。受理 released 与实际 Scale(0) 分开报告。仅本次禁用将 running 原子迁为 released 时标记 `disabled_release`；失败/预先 released 不选入恢复，重复禁用不清空已选项。重新启用只提交这些 released 项的 wake，普通恢复到 running 后清标记；改密/重置不改变选择，部分失败保留给显式处置，不设批次/队列/新后台循环。初始化及联合迁移验收归[运维手册](../operations/ops-runbook.md#多用户资源迁移与独立直连密码388)；代码/fake 通过不代表旧共享原生凭据已切换。

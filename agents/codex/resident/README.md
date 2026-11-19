@@ -5,8 +5,8 @@
 | 所有者 | 输入 | 镜像 / 职责 |
 | --- | --- | --- |
 | 公共层 | `workers/resident/Dockerfile`、`resident-start`、`supervisord.conf`、`worker-package*.json` | `resident-worker`：系统工具、Paseo、supervisor、公共 TS 运维 runtime |
-| Codex | 本目录 `Dockerfile`、`export-agent-assets`、`worker-package*.json` | `codex-assets`：固定 Codex 程序与专属依赖 |
-| OMP | `agents/omp/resident/Dockerfile`、`export-agent-assets`、`worker-package*.json` | `omp-assets`：OMP 18.16.0、固定 Bun 1.4.4 与专属依赖 |
+| Codex | 本目录 `Dockerfile`、`export-agent-assets`、`worker-package*.json` | `codex-assets`：固定 Codex 0.169.0 程序与专属依赖 |
+| OMP | `agents/omp/resident/Dockerfile`、`export-agent-assets`、`worker-package*.json` | `omp-assets`：OMP 18.22.0、固定 Bun 1.4.4 与专属依赖 |
 | 公共 TS 包 | `workers/ops-runtime/` | IPC 认证/诊断、公共 Paseo 定向 reload、Codex catalog 与 OMP 配置应用；不拥有会话治理 |
 
 三个 Dockerfile 的构建上下文均为**仓库根**。Paseo 0.13.0 依赖与锁仅归公共层，各 agent 依赖与锁归各自资产目录。更新依赖时把对应 `worker-package*.json` 复制为标准 `package*.json`，正常运行 `npm install --package-lock-only` 后移回；镜像通过 `npm ci` 安装，不在启动时联网安装或下载。
@@ -34,7 +34,7 @@ Paseo 冷启动会后台下载、解压本地语音模型。`lbzip2` 默认按�
 
 OMP 资产导出到 `/opt/agents/omp`，PATH 提供其 `bin/omp` 与 `bin/bun`。原生 `config.yml` / `models.yml` 链接到单个只读 `/etc/omp-config` 投影，普通状态仅链接到 `/var/lib/omp-state`；不整体持久化 `.omp`。Paseo 0.13.0 默认禁用 OMP：只有已交付 OMP 且原配置未显式设置 `agents.providers.omp` 时，启动补充 `enabled:true`；显式禁用不被覆盖，需修改的用户配置链接失败关闭。
 
-MCP 可用性由固定组合的 `mcpVersion: "1"` 声明，不为旧组合隐式添加挂载。接受输入只存在实例 Secret，公共 `mcp-config` 启动器校验投影摘要后生成 memory emptyDir 原生文件；Codex 普通卷只留不含平台 MCP 的基础设置。OMP 18.16.0 的平台 literal 适配随专属资产交付，CLI 与 SDK 使用同一 shipped source 实现；不使用 `!command` 编码普通 env/header。恢复及验证边界见[运维手册](../../../docs/operations/ops-runbook.md#mcp-来源与显式应用351)。组合文件回归不代表真实 MCP 工具调用验收。
+MCP 可用性由固定组合的 `mcpVersion: "1"` 声明，不为旧组合隐式添加挂载。接受输入只存在实例 Secret，公共 `mcp-config` 启动器校验投影摘要后生成 memory emptyDir 原生文件；Codex 普通卷只留不含平台 MCP 的基础设置。OMP 18.22.0 的平台 literal 适配随专属资产交付，CLI 与 SDK 使用同一 shipped source 实现；不使用 `!command` 编码普通 env/header。恢复及验证边界见[运维手册](../../../docs/operations/ops-runbook.md#mcp-来源与显式应用351)。组合文件回归不代表真实 MCP 工具调用验收。
 
 用户级指令不属于共享 skills：Codex 原生 `/root/.codex/AGENTS.md` 留在原卷；OMP 原生 `/root/.omp/agent/AGENTS.md` 仅链接到 `/var/lib/omp-state/instructions/AGENTS.md`。启动只建链接，不重放平台内容。显式覆盖/清除、首次回执及原生优先级见[运维手册](../../../docs/operations/ops-runbook.md#命名用户指令与显式应用336)。
 

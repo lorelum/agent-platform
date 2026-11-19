@@ -21,32 +21,6 @@ const CHANGE_STYLES: Record<ChangeAction, { icon: IconName; className: string }>
   移除: { icon: 'x', className: 'badge-error' },
 };
 
-export function InitialMCP({ agents, value, onChange }: { agents: Agent[]; value: Schemas['MCPSelection'][]; onChange: (value: Schemas['MCPSelection'][]) => void }) {
-  const sources = useQuery({ queryKey: ['mcp-sources'], queryFn: listMCPSources });
-  return (
-    <div className="form-field">
-      <span>首次 MCP</span>
-      <ErrorBanner error={sources.error} />
-      <div className="selection-list">
-        {sources.data?.items.filter((source) => source.enabled).map((source) => (
-          <div className="selection-option" key={source.id}>
-            <div className="selection-copy"><span className="resource-name">{source.name}</span><span className="resource-meta">{source.transport === 'stdio' ? 'stdio' : 'Streamable HTTP'}</span></div>
-            <div className="row">{agents.map((agent) => {
-              const selected = value.some((selection) => selection.sourceId === source.id && selection.agents.includes(agent));
-              return <button key={agent} type="button" className={selected ? 'btn btn-primary btn-small' : 'btn btn-small'} aria-label={`${source.name} · ${AGENT_LABELS[agent]}`} aria-pressed={selected} disabled={!source.id} onClick={() => {
-                if (!source.id) return;
-                const previous = value.find((selection) => selection.sourceId === source.id)?.agents ?? [];
-                const next = selected ? previous.filter((item) => item !== agent) : [...previous, agent];
-                onChange([...value.filter((selection) => selection.sourceId !== source.id), ...(next.length ? [{ sourceId: source.id, agents: next }] : [])]);
-              }}>{AGENT_LABELS[agent]}</button>;
-            })}</div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 export function MCPPanel({ id, running, agents }: { id: string; running: boolean; agents: string[] }) {
   const sources = useQuery({ queryKey: ['mcp-sources'], queryFn: listMCPSources });
   const state = useQuery({
@@ -74,7 +48,9 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
   const targets = target === 'both' ? installed : installed.filter((agent) => agent === target);
   const nativeEntries = targets.flatMap((agent) => (native.data?.agents[agent]?.entries ?? []).map((entry) => ({ agent, entry })));
   const unconfirmedNativeAgents = targets.filter((agent) => native.data?.agents[agent]?.status !== 'current');
-  const available = sources.data?.items ?? [];
+  const privateSources = sources.data?.items ?? [];
+  const acceptedSources = targets.flatMap((agent) => state.data?.snapshot.agents[agent] ?? []);
+  const available = [...privateSources, ...acceptedSources.filter((entry, index, entries) => entry.id?.startsWith('public-') && !privateSources.some((source) => source.id === entry.id) && entries.findIndex((item) => item.id === entry.id) === index)];
   const accepted = targets.flatMap((agent) => state.data?.snapshot.agents[agent] ?? []);
   const currentIds = [...new Set(accepted.flatMap((entry) => entry.id && available.some((source) => source.id === entry.id) ? [entry.id] : []))];
   const selected = draft?.ids ?? currentIds;
@@ -175,14 +151,20 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
           <ErrorBanner error={native.error} />
           {running && native.isPending ? <Loading /> : native.data ? <>
             {unconfirmedNativeAgents.length ? <span className="badge badge-warn">{unconfirmedNativeAgents.map((agent) => AGENT_LABELS[agent]).join(' / ')} · MCP 清单未确认</span> : null}
-            {nativeEntries.length ? <div className="table-scroll"><table className="table">
-              <thead><tr><th>名称</th><th>Agent</th><th>来源</th><th>配置</th><th>连接</th></tr></thead>
-              <tbody>{nativeEntries.map(({ agent, entry }) => <tr key={`${agent}:${entry.name}`}>
-                <td><button className="config-name" onClick={() => setDetail({ agent, entry })}><span className="resource-name">{available.find((source) => source.id === entry.name)?.name ?? entry.name}</span><span className="resource-id mono">{entry.name}</span></button></td>
-                <td>{AGENT_LABELS[agent]}</td><td>{entry.source === 'platform' ? '平台管理' : '非平台管理'}</td>
-                <td><span className={`badge${entry.state === 'current' ? ' badge-ok' : ' badge-warn'}`}>{entry.source === 'native' && entry.state !== 'missing' ? '非托管' : entry.state === 'current' ? '与接受快照一致' : entry.state === 'missing' ? '缺失' : '与接受快照不同'}</span></td><td>未知</td>
-              </tr>)}</tbody>
-            </table></div> : !unconfirmedNativeAgents.length ? <EmptyState icon="mcp"><strong>暂无 MCP</strong></EmptyState> : null}
+            {nativeEntries.length ? <div className="selection-list" role="group" aria-label="现有 MCP 配置">
+              {nativeEntries.map(({ agent, entry }) => {
+                const name = available.find((source) => source.id === entry.name)?.name ?? entry.name;
+                const source = entry.source === 'platform' ? '平台管理' : '非托管';
+                const status = entry.state === 'missing' ? '缺失' : entry.source === 'native' ? null : entry.state === 'current' ? '与接受快照一致' : '与接受快照不同';
+                return <button type="button" key={`${agent}:${entry.name}`} className="selection-option mcp-inventory-option" aria-haspopup="dialog" onClick={() => setDetail({ agent, entry })}>
+                  <span className="selection-copy">
+                    <span className="resource-name">{name}</span>
+                    <span className="resource-meta">{AGENT_LABELS[agent]} · {source}{status ? ` · ${status}` : ''}</span>
+                  </span>
+                  <Icon name="arrow-right" size={14} />
+                </button>;
+              })}
+            </div> : !unconfirmedNativeAgents.length ? <EmptyState icon="mcp"><strong>暂无 MCP</strong></EmptyState> : null}
           </> : null}
           {visible.length > 0 ? (
             <div className="selection-list" role="group" aria-label="选择 MCP">

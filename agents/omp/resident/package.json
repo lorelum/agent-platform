@@ -4,6 +4,6 @@
   "private": true,
   "description": "Fixed native OMP assets; installed only while building the image",
   "dependencies": {
-    "@oh-my-pi/pi-coding-agent": "18.16.0"
+    "@oh-my-pi/pi-coding-agent": "18.22.0"
   }
 }

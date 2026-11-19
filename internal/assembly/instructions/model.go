@@ -24,12 +24,13 @@ type InstructionOperation struct {
 	ReloadStatus string `json:"reloadStatus,omitempty"`
 }
 type ContainerInstruction struct {
-	Revision  int64                `json:"revision"`
-	Agent     string               `json:"agent"`
-	Name      string               `json:"name,omitempty"`
-	Initial   bool                 `json:"initial"`
-	Snapshot  *Instruction         `json:"snapshot,omitempty"`
-	Operation InstructionOperation `json:"operation"`
+	Revision        int64                `json:"revision"`
+	Agent           string               `json:"agent"`
+	Name            string               `json:"name,omitempty"`
+	PublicVersionID string               `json:"publicVersionId,omitempty"`
+	Initial         bool                 `json:"initial"`
+	Snapshot        *Instruction         `json:"snapshot,omitempty"`
+	Operation       InstructionOperation `json:"operation"`
 }
 
 func ValidInstruction(v Instruction) bool {

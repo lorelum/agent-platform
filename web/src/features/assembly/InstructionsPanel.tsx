@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Info } from '@phosphor-icons/react';
 import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, readJson } from '../../api/client';
 import { listInstructions } from './instructions-api';
@@ -59,18 +60,17 @@ export function InstructionsPanel({ id, running, agents, lockedInstruction, onBu
  const available = (lockedInstruction ? [lockedInstruction] : profiles.data?.items ?? []).filter((p) => agents.includes(p.agent));
  const choice = available.find((p) => p.id === (lockedInstruction?.id ?? selected));
  const configured = current.data?.items.filter((item) => agents.includes(item.agent) && item.instruction) ?? [];
- if (!lockedInstruction && (current.isPending || current.isSuccess && !configured.length)) return null;
  return <section className={lockedInstruction ? 'stack' : 'card env-apply'}>
   {!lockedInstruction ? <div className="section-head"><h3>用户指令</h3></div> : null}
-  {!lockedInstruction ? <div className="env-stage-grid">{configured.map((item) => item.instruction ? <Field label={`${item.agent === 'omp' ? 'OMP' : 'Codex'} · AGENTS.md`} key={item.agent}>
+  {!lockedInstruction && configured.length ? <div className="env-stage-grid">{configured.map((item) => item.instruction ? <Field label={`${item.agent === 'omp' ? 'OMP' : 'Codex'} · AGENTS.md`} key={item.agent}>
    <div className="env-stage"><span>{item.instruction.name}</span>
     <span className={`badge badge-${item.instruction.status === 'succeeded' ? 'ok' : item.instruction.status === 'failed' ? 'error' : 'warn'}`}>{item.instruction.status === 'succeeded' ? '注入成功' : item.instruction.status === 'failed' ? '注入失败' : item.instruction.status === 'accepted' || item.instruction.status === 'dispatched' ? '注入中' : '结果未知'}</span>
    </div>
   </Field> : null)}</div> : null}
   <ErrorBanner error={error ?? (!lockedInstruction ? current.error ?? profiles.error : null)} />
-  <p className="muted">将完整覆盖目标 Agent 的用户 AGENTS.md，本地修改会丢失；并中断、重载该 Agent 的未归档顶层会话，不自动续跑。</p>
+  <div className="banner banner-hint"><Info size={16} aria-hidden="true" /><span>将完整覆盖目标 Agent 的用户 AGENTS.md，本地修改会丢失；并中断、重载该 Agent 的未归档顶层会话，不自动续跑。</span></div>
   <div className="assembly-controls">
-   {!lockedInstruction ? <div className="form-field"><span>目标配置</span><SelectMenu ariaLabel="用户指令配置" value={selected} disabled={busy || ['accepted', 'dispatched'].includes(progress.operation?.status ?? '')} onChange={(value) => { setSelected(value); progress.reset(); setError(null); }} placeholder="选择命名配置" searchable searchPlaceholder="搜索名称或 ID" options={available.map((p) => ({ value: p.id, label: `${p.name} · ${p.agent === 'omp' ? 'OMP' : 'Codex'}`, searchText: `${p.name} ${p.id} ${p.agent}`, note: `v${p.revision}` }))} /></div> : null}
+   {!lockedInstruction ? <div className="form-field"><span>目标配置</span><SelectMenu ariaLabel="用户指令配置" value={selected} disabled={!running || busy || progress.pending} onChange={(value) => { setSelected(value); progress.reset(); setError(null); }} placeholder="选择命名配置" searchable searchPlaceholder="搜索名称或 ID" options={available.map((p) => ({ value: p.id, label: `${p.name} · ${p.agent === 'omp' ? 'OMP' : 'Codex'}`, searchText: `${p.name} ${p.id} ${p.agent}`, note: `v${p.revision}` }))} /></div> : null}
    <div className={lockedInstruction ? 'dialog-actions' : 'skill-actions'}>
     {onCancel ? <button type="button" className="btn" disabled={progress.pending} onClick={onCancel}>取消</button> : null}
     <button type="button" className="btn btn-primary operation-feedback" data-state={clearAgent ? 'idle' : progress.feedbackState} aria-live="polite" aria-busy={!clearAgent && progress.pending} title={clearAgent ? undefined : progress.description} disabled={!running || !choice || progress.pending || uncertain || !!progress.operation} onClick={() => { if (choice) void apply(choice.agent, choice.id); }}><Icon name="upload" size={14} />{(!clearAgent ? progress.label : null) ?? (lockedInstruction ? '注入并重载' : '覆盖并重载')}</button>
@@ -93,16 +93,46 @@ export function InstructionsPanel({ id, running, agents, lockedInstruction, onBu
 
 export function InitialInstructions({ agents, value, onChange }: { agents: string[]; value: Schemas['CreateContainerRequest']['instructions']; onChange: (value: NonNullable<Schemas['CreateContainerRequest']['instructions']>) => void }) {
  const profiles = useQuery({ queryKey: ['instructions'], queryFn: listInstructions });
- const [selected, setSelected] = useState('');
+ const [loading, setLoading] = useState(false);
  const [error, setError] = useState<unknown>(null);
  const [preview, setPreview] = useState<Schemas['InstructionPreview'] | null>(null);
  const available = profiles.data?.items.filter((p) => agents.includes(p.agent)) ?? [];
- return <div className="form-field"><span>首次用户指令</span><SelectMenu ariaLabel="首次用户指令配置" value={selected} placeholder="不注入" searchable searchPlaceholder="搜索名称或 ID" options={[{ value: '', label: '不注入' }, ...available.map((p) => ({ value: p.id, label: `${p.name} · ${p.agent}`, note: p.id }))]} onChange={(id) => { setSelected(id); setPreview(null); }} />
-  <div className="row">
-   <button type="button" className="btn btn-small" disabled={!selected} onClick={async () => { setError(null); try { setPreview(await readJson<Schemas['InstructionPreview']>(await authedFetch(`/v1/instructions/${selected}/preview`, { method: 'POST' }))); } catch (err) { setError(err); } }}>预览首次内容</button>
+ async function select(id: string, currentId: string) {
+  if (id === currentId || loading) return;
+  setError(null);
+  if (!id) {
+   onChange((value ?? []).filter((selection) => selection.configId !== currentId));
+   return;
+  }
+  setLoading(true);
+  try {
+   setPreview(await readJson<Schemas['InstructionPreview']>(await authedFetch(`/v1/instructions/${encodeURIComponent(id)}/preview`, { method: 'POST' })));
+  } catch (err) {
+   setError(err);
+  } finally {
+   setLoading(false);
+  }
+ }
+ return <div className="form-field">
+  <span>首次用户指令</span>
+  <div className="env-instruction-pickers">
+   {agents.map((agent) => {
+    const entries = available.filter((profile) => profile.agent === agent);
+    const currentId = value?.find((selection) => entries.some((profile) => profile.id === selection.configId))?.configId ?? '';
+    const label = agent === 'codex' ? 'Codex' : 'OMP';
+    return <div className="form-field" key={agent}>
+     <span className="resource-meta">{label}</span>
+     <SelectMenu ariaLabel={`${label} 首次用户指令`} value={currentId} popupClassName="env-create-picker env-create-picker-optional"
+      disabled={loading || profiles.isPending}
+      options={[{ value: '', label: '不注入' }, ...entries.map((profile) => ({ value: profile.id, label: profile.name }))]}
+      onChange={(id) => void select(id, currentId)} />
+    </div>;
+   })}
   </div>
   <ErrorBanner error={error ?? profiles.error} />
-  {value?.map((selection) => <div key={selection.configId} className="row"><span>{profiles.data?.items.find((p) => p.id === selection.configId)?.name ?? selection.configId} · 已确认首次覆盖</span><button type="button" className="btn btn-small" onClick={() => onChange(value.filter((v) => v.configId !== selection.configId))}>取消选择</button></div>)}
-  {preview ? <Dialog title="确认首次用户指令" onDismiss={() => setPreview(null)}><div className="stack"><p>{preview.snapshot?.name} · {preview.agent} · <code>{preview.path}</code></p><pre>{preview.snapshot?.content === '' ? '（空文件，不删除）' : preview.snapshot?.content}</pre><p>仅首次完整覆盖，不主动 Reload；受理固定内容，资源重试与恢复不重铺最新配置。原生采用须另行核实。</p><button type="button" className="btn btn-primary" disabled={!agents.includes(preview.agent)} onClick={() => { const other = (value ?? []).filter((v) => profiles.data?.items.find((p) => p.id === v.configId)?.agent !== preview.agent); onChange([...other, { configId: preview.configId ?? '', confirmation: preview.confirmation }]); setPreview(null); }}>确认首次覆盖</button></div></Dialog> : null}
+  {preview ? <Dialog title="确认首次用户指令" onDismiss={() => setPreview(null)}><div className="stack"><p>{preview.snapshot?.name} · {preview.agent} · <code>{preview.path}</code></p><pre>{preview.snapshot?.content === '' ? '（空文件，不删除）' : preview.snapshot?.content}</pre><button type="button" className="btn btn-primary" disabled={!agents.includes(preview.agent)} onClick={() => {
+   const other = (value ?? []).filter((v) => profiles.data?.items.find((p) => p.id === v.configId)?.agent !== preview.agent);
+   onChange([...other, { configId: preview.configId ?? '', confirmation: preview.confirmation }]); setPreview(null);
+  }}>确认首次覆盖</button></div></Dialog> : null}
  </div>;
 }

@@ -22,6 +22,16 @@ func scanSkill(row rowScanner) (skills.Skill, error) {
 const skillSelect = `SELECT id,name,directory,revision,digest,source_json,content FROM skills`
 
 func (s *Store) GetSkill(ctx context.Context, id string) (skills.Skill, error) {
+	if isPublic(id) {
+		p, err := publicVersion(ctx, s.db, id, "skill", true)
+		if err != nil {
+			return skills.Skill{}, err
+		}
+		v := *p.Skill
+		v.ID, v.Revision = p.ID, p.Version
+		v.Content, err = json.Marshal(p.Files)
+		return v, err
+	}
 	if err := checkOwner(ctx, s.db, "skills", id); err != nil {
 		return skills.Skill{}, err
 	}
@@ -257,11 +267,6 @@ func (s *Store) GetContainerSkills(ctx context.Context, id string) (skills.Conta
 	return getContainerSkills(ctx, s.db, id)
 }
 func saveContainerSkills(ctx context.Context, q queryer, id string, state skills.ContainerSkills) error {
-	if state.Initial != nil {
-		if err := requireReference(ctx, q, id, "skill_templates", state.Initial.Snapshot.TemplateID); err != nil {
-			return err
-		}
-	}
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return err
@@ -326,6 +331,9 @@ func (s *Store) SetContainerSkills(ctx context.Context, id string, state skills.
 func pinInitialSkills(ctx context.Context, tx *sql.Tx, id string, initial *skills.SkillInitialization) error {
 	if initial == nil {
 		return nil
+	}
+	if err := requireReference(ctx, tx, id, "skill_templates", initial.Snapshot.TemplateID); err != nil {
+		return err
 	}
 	if err := validateSkillSnapshot(ctx, tx, initial.Snapshot); err != nil {
 		return err

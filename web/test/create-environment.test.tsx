@@ -14,7 +14,6 @@ vi.mock('../src/shared/ui', async (importOriginal) => ({
     ariaLabel: string; value: string; onChange: (value: string) => void; disabled?: boolean;
     options: Array<{ value: string; label: string }>;
   }) => <select aria-label={ariaLabel} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
-    <option value="">Select</option>
     {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
   </select>,
 }));
@@ -82,6 +81,9 @@ async function fillValidRequest() {
   const omp = host.querySelector<HTMLInputElement>('.env-agent-option:nth-child(2) input');
   if (!omp) throw Error('Missing OMP choice');
   await act(async () => omp.click());
+  const advanced = [...host.querySelectorAll('button')].find((button) => button.textContent?.trim() === '资源与高级配置');
+  if (!advanced) throw Error('Missing advanced configuration toggle');
+  await act(async () => advanced.click());
   for (const [label, value] of [['Codex 模型目录', 'profile-live'], ['Lark 应用', larkConfig.id]]) {
     const select = host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`);
     if (!select) throw Error(`Missing ${label}`);

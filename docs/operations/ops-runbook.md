@@ -320,11 +320,11 @@ Skills 与用户指令的正式提交共用实例资源操作锁，受理前最�
 
 控制台「MCP」维护唯一连接来源。stdio 使用 command、逐项 args、env 与可选 cwd（worker 路径）；HTTP 使用 URL 与 headers，只有 Streamable HTTP，不做旧 SSE 转换。所有 env/header 值均视为敏感值：只在来源 Secret `<source-id>-source` 和实例 Secret `<worker-id>-mcp` 持久化，普通 DB/API 只保存/返回掩码。更新时 `********` 保留已有键的值，移除键则删除；没有凭据导出接口。凭据应放 env/header，普通字段沿用已有可识别凭据拒绝政策。npx 随公共 Node 24 提供，uv/uvx 不预装；需要时用户自行在 worker 安装，依赖和缓存不新增跨 Pod 恢复保证。
 
-完整发布经组合冒烟后，在发布清单记录 `mcpVersion: "1"`；候选登记按版本读取并核验该清单，不再接受管理员手填声明。该字段断言 Secret 投影、内存原生文件布局与 OMP literal 适配已验证，不是在线探测；旧组合保持省略。新建选择 `mcp: [{sourceId, agents: [codex, omp]}]`，接受时固定输入与版本，创建事务拒绝不兼容候选。已有 worker 必须先显式更新整组运行组合；普通 reconcile 不为未声明支持的旧组合追加 MCP 卷，MCP 应用本身不升级镜像或重启 Pod。已有 MCP 接受事实的环境拒绝降到不支持的组合。
-
-创建失败或幂等重放后的初始实例 Secret 清理不受客户端取消影响，但复用独立的 10 秒清理预算；清理失败显式返回，不无限占用创建锁。MCP 预览响应使用独立的完整对象 schema，应用请求 schema 仍禁止额外字段。
+完整发布经组合冒烟后，在发布清单记录 `mcpVersion: "1"`；候选登记按版本读取并核验清单。该字段表示 Secret 投影、内存原生文件布局与 OMP literal 适配已验证，不是在线探测。新环境创建请求不接受 `mcp` 字段；在环境运行后显式应用。已有 MCP 快照及其 Secret 在恢复时照常使用，不重新读取来源。未声明兼容能力的旧 worker 需先显式更新整组运行组合；MCP 应用本身不升级镜像或重启 Pod。已接受 MCP 的环境不能降到不支持的组合。
 
 控制台 `/mcp` 在同一页面选择资源库或指定 worker；环境详情「插件」页复用相同 MCP 卡片，Agent 下拉框默认单 Agent，可显式选择「全部 Agent」同时操作已安装的 Codex/OMP。选择本次完整来源集合，按需开启 Reload；预览列出添加、更新、停用、保留和移除。先 POST `/v1/containers/{id}/mcp/preview`，再携带原 confirmation POST `/v1/containers/{id}/mcp`。受理重验来源版本、MCP revision、环境 revision/运行状态与原生布局，复用环境操作锁和有界 `BEGIN IMMEDIATE` 写资格。只替换所选 provider 的平台集合；空 sourceIds 清除该集合，停用来源不生成原生连接项。删除来源不修改已接受快照，后续显式空选择或选择剩余来源才移除。名字始终使用稳定来源 ID，其他 MCP、provider、worker 与原生非 MCP 设置保留。
+
+环境详情「资源」页的 MCP 卡片上方用浅灰卡片展示现有原生配置，点击查看详情；下方卡片用于选择本次要应用的配置来源。
 
 GET `/v1/containers/{id}/mcp/native` 只读回读两个已安装 Agent，可用 `agent` 筛选。逐项展示原生来源、与接受快照一致/不同/缺失和不支持的格式；所有任意原生值均遮蔽，不把现场内容作为可编辑导出，编辑仍使用资源库及显式应用。只读快照仅接受普通投影文件，遇到 FIFO 等非普通文件立即返回未知，不等待持久化写者。成功文件写者在既有内存回执记录精确管理名字；接受意图或名字前缀不能证明所有权。读取到的手工同名项拒绝覆盖；非托管项只读、不采纳、不删除。回读不 Reload、不连接探测；连接始终未知，不能以文件相同证明实际采用。
 
@@ -334,7 +334,7 @@ GET `/v1/containers/{id}/mcp/native` 只读回读两个已安装 Agent，可用 
 
 接受摘要通过普通 ConfigMap 的 `mcp-digest` 下发；敏感 JSON 通过 `/etc/platform-mcp/<digest>.json` 下发，启动与显式应用同时核对摘要。每次 Secret 发布同时保留新内容和此前已接受内容，DB 提交后才选择新摘要；CP 在 Secret 写入和 DB 提交之间退出时，旧接受版本仍可读取。来源 DB 同样只记录 Secret 摘要，不记录敏感值；每个 Secret 最多保留本次与此前接受的两个版本，不累积历史。`/run/platform-mcp` 是 memory emptyDir，Codex `config.toml` 和 OMP `mcp.json` 链接到此处生成的原生配置；PVC 上 `.platform-mcp-base.toml` / `.platform-mcp-base.json` 仅保留已去除平台 MCP 名字的其他设置，供丢失内存输出后恢复。缺快照或摘要不符失败关闭，不从当前来源补造。普通重启、替换和 release/wake 仅重建已接受配置，不自动重放 Reload；purge 删除实例 Secret，不删除共享来源 Secret。备份必须包含 DB 与对应集群 Secret；失去原登记时不从 Pod/Secret 推断接受事实。
 
-锁定 OMP 18.16.0 的 native discovery 会展开 `${...}`，并把 env/header 普通值继续按环境名或 `!command` 解释、丢弃空值。资产构建中的 `agents/omp/resident/adapt-mcp.mjs` 只为平台名字且 `platformLiteral=true` 的条目关闭此层展开，并传递 upstream 已有的 `envPolicy=literal` / `headerPolicy=origin-locked`。CLI 使用同包 Bun source entry，与 Paseo SDK 共用适配；版本/源码形状改变时构建拒绝。无插件安装、shell 编码或第二份可编辑原生来源。升级 OMP 时必须重新核对这条原生安全边界。
+锁定 OMP 18.22.0 的 native discovery 会展开 `${...}`，并把 env/header 普通值继续按环境名或 `!command` 解释、丢弃空值。资产构建中的 `agents/omp/resident/adapt-mcp.mjs` 只为平台 `mcp-` / `public-` 名字且 `platformLiteral=true` 的条目关闭此层展开，并传递 upstream 已有的 `envPolicy=literal` / `headerPolicy=origin-locked`。CLI 使用同包 Bun source entry，与 Paseo SDK 共用适配；版本/源码形状改变时构建拒绝。无插件安装、shell 编码或第二份可编辑原生来源。升级 OMP 时必须重新核对这条原生安全边界。
 
 「只应用」不主动 Reload，但不阻止原生热发现。「应用并 Reload」确认中断后，只处理所选 provider 的未归档顶层会话，沿用 internal/background/子 Agent 排除和逐会话复查；不换模型、不重放 turn、不重启 daemon/Pod、不做空闲排队。零 turn 原生 Reload 失败保留为失败，不补造历史。操作结果区分 delivery、native 逐会话结果、connection、registration、adoption。当前锁定 Paseo API 无会话 MCP readiness，后三项明确为 unknown；原生启动/握手错误不能被解释为 connected，OMP Reload ACK 尤其不代表异步 MCP 完成。部分失败、超时、CP 重启或失联均保留 Pod 和未知事实，不自动重发操作。
 
@@ -352,7 +352,7 @@ GET `/v1/containers/{id}/mcp/native` 只读回读两个已安装 Agent，可用 
 
 GET `/v1/containers/{id}/plugins/{agent}` 回读原生版本、来源和启用事实；没有可证明平台安装身份的回执，因此条目诚实标为 `origin:native`，不从资源库名称推断平台托管。公开 POST 的 `plugin-enable`、`plugin-disable`、OMP `update` 及 Codex `update-marketplace` 与 Hook 的 `enable` / `disable` 分开。插件操作使用精确安装 ID，市场更新使用精确原生市场名，Hook 操作使用 key/currentHash。Codex 插件开关经原生 `plugins[pluginId].enabled` 用户层 CAS；OMP 经原生 enable/disable CLI。OMP 显式更新先刷新对应原生市场，再 upgrade 精确 user-scope ID，保留启用状态；不依赖平台库快照。所有操作都回读原生结果后才报告成功。固定 IPC 仍为 `plugins/list`、`plugins/apply`、`plugins/review`，不暴露任意命令、路径或 RPC。
 
-Codex 0.166.0 显式更新使用 `plugin marketplace upgrade <name> --json`，必须携带一个原生已配置 Git 市场名，不允许省略名称升级全部市场，也不用 add/install 模拟。清单中的 `marketplace` 来自原生插件登记，市场 `configuredPlugins` 来自原生有效配置；确认界面列出所选市场及受影响的全部已配置插件，操作后回读实际版本和启用状态。平台不重写启用选择、不授予新内容 Hook 信任、不更新其他市场；原生升级错误或回读未确认仍为 unknown，不自动重放。刷新平台资源库与此操作独立。原生本地路径市场不提供 Git 升级。
+Codex 0.169.0 显式更新使用 `plugin marketplace upgrade <name> --json`，必须携带一个原生已配置 Git 市场名，不允许省略名称升级全部市场，也不用 add/install 模拟。清单中的 `marketplace` 来自原生插件登记，市场 `configuredPlugins` 来自原生有效配置；确认界面列出所选市场及受影响的全部已配置插件，操作后回读实际版本和启用状态。平台不重写启用选择、不授予新内容 Hook 信任、不更新其他市场；原生升级错误或回读未确认仍为 unknown，不自动重放。刷新平台资源库与此操作独立。原生本地路径市场不提供 Git 升级。
 
 Codex 使用原生 marketplace/plugin CLI 和 app-server `hooks/list`、`config/read`、`config/batchWrite`；按原生 key/currentHash 审阅并在提交时重验。`enable` / `disable` 独立修改该 Hook 的原生 `enabled`，保留 `trusted_hash`；启用要求原生 `trusted`，受管理项不可写。信任只更新精确原生 hash，撤销只删除该 Hook 的 `trusted_hash`，保留其他状态；写入继续带用户层 `expectedVersion` 与 `reloadUserConfig`。查看和取消零写入，源码读取有界且 best-effort；原生排除的 `.venv`、缓存等运行产物不纳入平台新指纹。Hook 卡片按 Agent/完整 pluginId 聚合、按 key 去重，详情按原生事件和 displayOrder 展示各 handler。OMP 仅使用原生 `getAllPluginHookPaths` 与 Hook capability 发现声明或 conventional Hook 入口；普通 extension 不算 Hook，不 import 插件推测动态事件，注册/执行保持 `unknown`，不提供逐 Hook 信任或启停开关。安装与信任弹窗保留第三方代码、worker 用户权限和新会话边界。
 
@@ -372,6 +372,32 @@ python workers/resident/test/image-smoke.py <base-image> <codex-assets-image> <o
 脚本创建并清理独立角色卷，以锁版原生程序、Paseo 和离线协议模型夹具验证原生来源登记与安装、已有安装拒绝覆盖、真实新会话 Hook/Skill/MCP 采用、插件停用后不采用及重新启用、OMP 禁用状态更新、Codex 所选市场两个插件更新且保留启用选择/另一市场不变/新内容不自动信任、保存失败、断连互斥、审阅/撤销/过期 hash、独立新容器恢复及卸载后 Hook/Skill/MCP 不再采用。模型夹具遵循原生发现：Codex 按 Skill roots 表展开短路径，OMP 通过 `read` 读取已公布的 `skill://plugin-skill`；不从安装清单强制读取缓存文件。采用证据断言真实工具返回内容，共享与插件 MCP 工具分别命名，避免将共享工具调用误判为插件采用。`--http-test` 额外验证实际鉴权 HTTP→已保存条目安装→TCP IPC→原生落盘、删除最后一个库条目后安装保留，以及 Hook 审阅/信任；公共 GitHub 元数据读取另验。上述新增路径未执行前不得宣称原生采用已通过；它不证明真实 LLM 推理、Kubernetes PVC 替换或私有仓库认证。
 
 Codex 普通配置持久化保留可供原生命令增量编辑的 TOML 表；新增市场或插件不得覆盖已有项，更新不得重置停用选择。
+
+### 实例内公共资源库（#402）
+
+公共资源位于 Skill、MCP、Plugin、用户指令各自主题页的「团队共享」，不设独立公共中心。Skill 页的「组合模板」位于最左并作为默认页，「我的 Skill」使用显式 `tab=content`。个人与共享 Skill 均进入同一详情页、复用文件树和正文，返回保留来源视图及管理上下文；不再使用共享专属内容弹窗。指令、MCP、Plugin 从原有页面提取同一组弹窗组件，私人编辑与共享只读详情共用；共享详情无保存入口。搜索栏到内容区统一 24px，作者、发布修订、时间与操作留在条目，不展示版本下拉、计数说明或固定教学提示。
+Plugin 共享列表沿用私人列表的 `resource-identity` / `resource-icon` 名称列布局；作者、发布修订和日期对齐名称正文，不另设公共列表图标或字号。
+管理员从「团队共享」页头发布或更新。共享 MCP、Plugin 和用户指令选好运行中的目标环境后直接确认应用或注入，不显示中间预览；后台仍校验确认，MCP 和指令按操作 ID 查询结果，不把受理当成完成。共享 MCP 可勾选一个或多个已安装的 Agent，本次输入的个人凭据用于所有勾选目标，受理后清除表单中的凭据。共享 Skill 支持查看和复制；要注入环境，先复制到私人库，再加入组合模板。
+环境详情的「资源」页在宽屏上按 2:3 分列：左列为 Skill 和用户指令，右列为 MCP、Plugin 和 Hook。两列独立滚动，隐藏滚动条；窄屏或较矮窗口恢复整页单列滚动。已有 Skill 以标签自然换行，`resource` 参数仍定位到对应卡片。
+宽屏下，鼠标进入两列中缝附近的透明感应区，或用键盘聚焦折叠按钮，可收起任意一列；边缘的展开按钮可恢复双列。收起和展开有短暂横向过渡，并遵循系统的减少动态效果设置。
+环境详情的 Skill 和用户指令卡片只在有对应记录时显示已有内容；覆盖和重载的影响统一用灰底提示展示。
+只有管理员能从自己的私人库发布或更新，并下架任一当前条目；普通成员仍可浏览、选用及复制。普通成员发布记录仅有 Draft 测试覆盖，不是生产迁移证据。已上架条目仅在公开内容改变时升版；无变化返回 `PUBLIC_RESOURCE_UNCHANGED`，共享版本与发布时间不变。下架后重新发布使用新发布 ID，不重新启用旧确认。
+公共库每份资源仅列出当前可用发布。被替代或下架的发布不能新选用、复制或受理，不回退到历史版本；登录用户仍能凭确切 ID 只读查看曾公开的内容。既有 worker 和独立私人副本保留各自已接受的内容、凭据与来源记录。不提供历史选择、新版本检查或自动升级，不开放作者私人资源、worker 或凭据。
+
+直接选用固定当前发布，不创建隐藏私人项；复制生成独立私人资源。公共发布与受理在 SQLite 既有事务重验当前性，发布替换或下架先完成则拒绝迟到的旧确认，不撤销已接受操作的完成/恢复及私人副本的编辑/应用/删除。公共 Skill 是单个完整目录（含辅助文件与权限），不发布 Skill 模板、Catalog 或 OMP 配置。公共资源统一在环境创建后选用；私人 MCP 同样只在环境创建后装配。首次私人指令按 Agent 选择，选中后直接打开确认，确认后在下拉框显示名称，选择「不注入」可清除。
+
+公共 MCP 仅保留必须填写的 env/header 键，所有原作者值、Secret 引用和摘要均移除；选用或复制时必须完整提供个人绑定，掩码不能作为值。消费者绑定仅走个人/目标 worker 的既有 Secret，预览与持久化快照脱敏；保留已受理公共连接时按目标 Agent 复用其自己的绑定，不借用同一环境内其他 Agent 的值，也不回读作者凭据。发布者仍须核对命令、参数和 URL 中没有手填秘密。
+从「我的 MCP」应用单条配置时，多 Agent 环境可分别勾选 Codex、OMP 或同时勾选两者，至少选一个才可确认。单次操作读取这条私人配置的当前修订，各 Agent 的其他已受理 MCP 保持不变。公共 MCP 选用仅替换本次指定发布系列，同样保留其余连接的已受理定义与绑定，不回读私人库新内容，私人来源已删除也不阻止保留。环境内原有批量覆盖入口不变。
+
+Plugin 分开记录目录传输、插件本体来源、公共定义版本和原生实际安装版本。Codex 支持原生市场里的 npm 条目，不支持裸 npm 或平台生成的本地市场；OMP 支持独立 `npm:package@spec` 和公共 HTTPS JSON/Git 市场，不把 OMP 尚不支持的“市场 npm 条目”转换成其他格式。重新登记同一 OMP npm 包的 spec 更新当前私人定义，保留来源 ID；已发布定义不跟随变化。选用公共定义使用原 spec，区别于按包名执行的原生 upgrade；显式替换安装后恢复此前停用选择，不自动授予 Hook 信任。外部 npm 范围、Git 或 HTTP 内容可能变化，不宣称冻结外部制品。原生回读和普通状态保存继续分别报告 completed/partial/unknown，不自动重放未知写入。
+公共 Plugin 的确认绑定目标运行修订；取得既有 worker 操作锁后，受理事务再次比较 `desired_revision`。确认后运行修订已变化则拒绝，不写公共选择、不派发原生安装，须重新确认；不新增锁或队列。
+旧 worker 仍可执行已有私人 Git 市场安装；独立 npm、HTTPS JSON 市场安装及公共定义替换要求固定组合声明 `pluginInstallVersion: "2"`；旧 `"1"` 不再作为放行依据。新版声明仅在三条原生路径全部通过组合冒烟后生成。独立私人 Plugin 副本保留原生定位，但不占用私人登记的同源唯一索引；如已产生同源副本，旧索引的数据库降级会拒绝，不删除副本。
+
+本地隔离复核：Windows，OMP 18.22.0（项目锁版的真实源码 CLI）、Codex 0.169.0（本机与项目依赖同版），临时 HOME/XDG、npm/Git 配置和信任 CA，惰性自制包及回环服务，无真实模型调用或既有凭据。已验证 OMP 独立 npm 精确重装、停用状态及按包名更新，HTTPS JSON 市场 Git 条目安装/更新；Codex npm 市场两个条目的安装与整市场 1.0.0→1.1.0 升级。OMP `--force` 重装会重新启用插件，故平台必须还原旧状态；原生 upgrade 保留停用。另以真实 OMP discovery 验证平台 private/public MCP 的空值、`${...}`、`!` 字面值与策略，非托管展开不变。项目 Codex 依赖已同步升级到 0.169.0；本机证据不替代 Linux worker/Paseo 新会话采用、角色卷恢复或 Kubernetes 验收。
+
+补测确认 Codex `plugin add` 同样会重新启用既有停用插件。公共定义替换复用既有 `config/read` / `config/batchWrite` 用户层 CAS，安装后恢复旧停用选择，再回读原生结果；真实 0.169.0 app-server 复核确认所选插件恢复为停用、同市场另一插件仍启用。既有 Linux 原生冒烟已补充“两种 Agent 停用后显式替换、仍不采用插件”的回归场景，尚未在本次本地链路执行。
+
+
 
 
 

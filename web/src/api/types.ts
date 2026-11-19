@@ -4,6 +4,83 @@
  */
 
 export interface paths {
+    "/v1/public-resources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Authenticated instance library. One current available publication per resource; a new publication replaces the previous library entry without changing accepted worker snapshots. */
+        get: operations["listPublicResources"];
+        put?: never;
+        /** @description Administrator only. Publishes the administrator's own private source; an unchanged current definition is not republished. Republishing a withdrawn source creates a new publication ID. */
+        post: operations["publishPublicResource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/public-resources/{versionID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionID: string;
+            };
+            cookie?: never;
+        };
+        get: operations["getPublicResourceVersion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/public-resources/{versionID}/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionID: string;
+                action: "copy" | "withdraw";
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description copy creates an independently owned private resource; provenance never gates later private edits/application/deletion. Administrator-only withdraw removes the current publication without cancelling accepted work or falling back to an older publication. */
+        post: operations["maintainPublicResource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/public-resources/{versionID}/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                versionID: string;
+                action: "preview" | "apply";
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Applies an exact MCP, Plugin or instruction release without copying. Shared Skills must first be copied and then injected through a private Skill template. Apply rechecks availability at acceptance. Public definition, accepted choice and actual native version/effect are independent. */
+        post: operations["applyPublicResource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/model-bindings": {
         parameters: {
             query?: never;
@@ -1751,11 +1828,117 @@ export interface components {
             reason?: string;
             native?: components["schemas"]["LarkState"];
         };
+        PublicVersionSummary: {
+            id: string;
+            resourceId: string;
+            /** @enum {string} */
+            kind: "mcp" | "plugin" | "skill" | "instruction";
+            name: string;
+            authorId: string;
+            author: string;
+            version: number;
+            sourceId: string;
+            sourceRevision: number;
+            publishedAt: string;
+            withdrawn: boolean;
+            /** @description Whether this is the current publication; replaced snapshots remain readable but cannot be copied or newly accepted. */
+            current: boolean;
+            /**
+             * @description Target agent for published Plugin or instruction metadata.
+             * @enum {string}
+             */
+            agent?: "codex" | "omp";
+            /**
+             * @description Published MCP transport; no command
+             * @enum {string}
+             */
+            transport?: "stdio" | "http";
+            /** @description Published MCP enabled setting */
+            enabled?: boolean;
+            /** @description Skill repository/path or Plugin catalog name from the immutable release. */
+            sourceLabel?: string;
+            /** @description Published Skill or Plugin source kind. */
+            sourceKind?: string;
+            /** @description Version declared by the published Plugin entry */
+            pluginVersion?: string;
+        };
+        PublicVersion: components["schemas"]["PublicVersionSummary"] & {
+            mcp?: components["schemas"]["MCPSource"];
+            plugin?: components["schemas"]["PluginSource"];
+            skill?: components["schemas"]["Skill"];
+            files?: components["schemas"]["SkillFile"][];
+            instruction?: components["schemas"]["Instruction"];
+        };
+        PublicVersionList: {
+            items: components["schemas"]["PublicVersionSummary"][];
+        };
+        PublicPublish: {
+            /** @enum {string} */
+            kind: "mcp" | "plugin" | "skill" | "instruction";
+            sourceId: string;
+            revision: number;
+            /** @description Exact entry name for Plugin sources. */
+            plugin?: string;
+        };
+        /** @description Consumer-owned complete values for published required keys. Empty or mask values are rejected, never interpreted as retain-author-value. Stored only in existing Secret paths. */
+        MCPBinding: {
+            env?: {
+                [key: string]: string;
+            };
+            headers?: {
+                [key: string]: string;
+            };
+        };
+        PublicApplyRequest: {
+            /** @enum {string} */
+            agent?: "codex" | "omp";
+            /** @description MCP only; mutually exclusive with agent. The supplied binding applies to each selected agent. */
+            agents?: ("codex" | "omp")[];
+            reload?: boolean;
+            confirmation?: string;
+            binding?: components["schemas"]["MCPBinding"];
+        };
+        PublicApplyPreview: {
+            confirmation: string;
+            replace?: string[];
+            snapshot?: {
+                [key: string]: unknown;
+            };
+            sources?: components["schemas"]["MCPSource"][];
+            source?: components["schemas"]["PluginSource"];
+            path?: string;
+            warning?: string;
+            effect?: string;
+        };
+        /** @description Existing native acceptance/result fields; does not equate accepted release choice with confirmed native adoption. */
+        PublicApplyResult: {
+            /** @description Operation ID for asynchronous MCP and instruction application. */
+            id?: string;
+            status: string;
+            reason?: string;
+            file?: string;
+            reloadStatus?: string;
+            native?: string | {
+                [key: string]: unknown;
+            };
+            persistence?: string;
+            delivery?: {
+                [key: string]: string;
+            };
+            items?: {
+                directory: string;
+                status: string;
+            }[];
+        };
         PluginEntry: {
             id: string;
             name: string;
             description?: string;
             version?: string;
+            /** @description Native plugin body source, distinct from marketplace catalog transport. */
+            source?: string | {
+                [key: string]: string;
+            };
         };
         PluginSource: {
             id: string;
@@ -1763,7 +1946,10 @@ export interface components {
             agent: "codex" | "omp";
             /** Format: uri */
             url: string;
+            /** @enum {string} */
+            kind?: "git" | "http" | "npm";
             name: string;
+            /** @description Discovery commit for Git catalogs; empty for npm or HTTP. Not an installed binary pin. */
             commit: string;
             /** Format: int64 */
             revision: number;
@@ -1896,21 +2082,24 @@ export interface components {
                 [key: string]: string;
             };
         };
-        MCPSelection: {
-            sourceId: string;
-            agents: ("codex" | "omp")[];
-        };
         MCPApplyRequest: {
             agents: ("codex" | "omp")[];
             sourceIds: string[];
+            /** @description Add or update this private source for the selected agents while retaining each agent's other accepted sources. Requires empty sourceIds. */
+            upsertSourceId?: string;
             /** @description Interrupt only eligible selected providers' unarchived top-level sessions; no history/model mutation or automatic replay. */
             reload: boolean;
             /** @description Required for acceptance; obtained from preview. */
             confirmation?: string;
+            /** @description Explicit consumer values for public IDs only; never echoed in preview or operation results. */
+            bindings?: {
+                [key: string]: components["schemas"]["MCPBinding"];
+            };
         };
         MCPPreview: {
             agents: ("codex" | "omp")[];
             sourceIds: string[];
+            upsertSourceId?: string;
             reload: boolean;
             revision: number;
             runtimeRevision: number;
@@ -2117,11 +2306,13 @@ export interface components {
         };
         SkillSource: {
             /** @enum {string} */
-            kind: "upload" | "github";
+            kind: "upload" | "github" | "public";
             /** @description 不含凭据的公共GitHub URL */
             repository?: string;
             commit?: string;
             path?: string;
+            /** @description Copy provenance only; withdrawal cannot control the private copy. */
+            publicationId?: string;
         };
         Skill: {
             id: string;
@@ -2366,13 +2557,11 @@ export interface components {
             skillTemplateId?: string;
             /** @description 对应模板preview的确认摘要；变更须刷新，不自动重放未知初始化 */
             skillConfirmation?: string;
-            /** @description 可选首次配置，每个已选agent最多一份；受理固定内容与初始化身份，供给重试不重放未知写入 */
+            /** @description 可选私人首次配置，每个已选agent最多一份；公共版本在环境创建后按需选用。受理固定内容与初始化身份，供给重试不重放未知写入 */
             instructions?: {
                 configId: string;
                 confirmation: string;
             }[];
-            /** @description Optional initial MCP selections; fixed during atomic creation, no Reload. Restart/replacement/wake uses these accepted inputs, never current sources. */
-            mcp?: components["schemas"]["MCPSelection"][];
         };
         ContainerOperationResponse: {
             containerId: string;
@@ -2561,6 +2750,11 @@ export interface components {
              * @enum {string}
              */
             larkVersion?: "1.0.99";
+            /**
+             * @description Version 2 identifies a fixed combination that passed native npm, HTTPS JSON marketplace, and public Plugin replacement smoke. Version 1 is legacy and does not grant these operations.
+             * @enum {string}
+             */
+            pluginInstallVersion?: "1" | "2";
             base: components["schemas"]["ResidentImage"];
             /** @description 至少包含 codex 或 omp 之一；创建选择两者时必须同时存在。旧 Codex-only 候选仍可登记与恢复。 */
             agents: {
@@ -2971,6 +3165,168 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listPublicResources: {
+        parameters: {
+            query?: {
+                kind?: "mcp" | "plugin" | "skill" | "instruction";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current available publication metadata only; withdrawn or replaced publications are not selectable. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicVersionList"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    publishPublicResource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublicPublish"];
+            };
+        };
+        responses: {
+            /** @description Current publication with an incremented public revision; replaces the previous library entry without rewriting accepted content. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicVersion"];
+                };
+            };
+            403: components["responses"]["Forbidden"];
+            /** @description Stale source revision or PUBLIC_RESOURCE_UNCHANGED. An unchanged publication keeps its ID, version and publication time. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    getPublicResourceVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Exact content readable by authenticated users even after replacement or withdrawal. Only current non-withdrawn publications allow new copies or acceptance. MCP env/header values are empty consumer slots; no author Secret reference or digest. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicVersion"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    maintainPublicResource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionID: string;
+                action: "copy" | "withdraw";
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /** @description Private copy name. */
+                    name?: string;
+                    binding?: components["schemas"]["MCPBinding"];
+                };
+            };
+        };
+        responses: {
+            /** @description Independent private copy. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        id: string;
+                        kind: string;
+                    };
+                };
+            };
+            /** @description Withdrawn. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["Forbidden"];
+            default: components["responses"]["Internal"];
+        };
+    };
+    applyPublicResource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                versionID: string;
+                action: "preview" | "apply";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublicApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Preview or synchronous native Plugin outcome. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicApplyPreview"] | components["schemas"]["NativePluginResult"];
+                };
+            };
+            /** @description Accepted Skill/instruction/MCP operation; unknown is not authorization to replay. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InjectionOperation"] | components["schemas"]["MCPOperation"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
     getProvidedBindings: {
         parameters: {
             query?: {
@@ -3329,10 +3685,7 @@ export interface operations {
                 "application/json": {
                     /** @enum {string} */
                     agent: "codex" | "omp";
-                    /**
-                     * Format: uri
-                     * @description Public GitHub repository HTTPS URL.
-                     */
+                    /** @description Public GitHub HTTPS repository; OMP also accepts npm:package@spec or a public HTTPS .json marketplace URL. No credentials or author authorization. */
                     url: string;
                 };
             };

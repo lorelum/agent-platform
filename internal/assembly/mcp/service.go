@@ -24,7 +24,7 @@ import (
 const Mask = "********"
 const MaxBytes = 256 << 10
 
-var identifier = regexp.MustCompile(`^mcp-[0-9a-f]{24}$`)
+var identifier = regexp.MustCompile(`^(mcp|public)-[0-9a-f]{24}$`)
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var headerName = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
@@ -33,6 +33,7 @@ type Source struct {
 	Name         string            `json:"name"`
 	Revision     int64             `json:"revision"`
 	SecretDigest string            `json:"-"`
+	CopyOf       string            `json:"-"`
 	Enabled      bool              `json:"enabled"`
 	Transport    string            `json:"transport"`
 	Command      string            `json:"command,omitempty"`
@@ -42,19 +43,24 @@ type Source struct {
 	URL          string            `json:"url,omitempty"`
 	Headers      map[string]string `json:"headers,omitempty"`
 }
-type Selection struct {
-	SourceID string   `json:"sourceId"`
-	Agents   []string `json:"agents"`
+type Binding struct {
+	Env     map[string]string `json:"env,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
 }
 type Snapshot struct {
 	Agents map[string][]Source `json:"agents"`
 	Owned  map[string][]string `json:"owned"`
 }
 type Request struct {
-	Agents       []string `json:"agents"`
-	SourceIDs    []string `json:"sourceIds"`
-	Reload       bool     `json:"reload"`
-	Confirmation string   `json:"confirmation,omitempty"`
+	Agents         []string           `json:"agents"`
+	SourceIDs      []string           `json:"sourceIds"`
+	UpsertSourceID string             `json:"upsertSourceId,omitempty"`
+	Reload         bool               `json:"reload"`
+	Confirmation   string             `json:"confirmation,omitempty"`
+	Bindings       map[string]Binding `json:"bindings,omitempty"`
+	// Public selection retains each target's accepted connections from the revision the adapter read.
+	RetainSourceIDs map[string][]string `json:"-"`
+	RetainRevision  *int64              `json:"-"`
 }
 type Operation struct {
 	ID           string            `json:"id"`
@@ -81,9 +87,10 @@ type Preview struct {
 	Sources         []Source `json:"sources"`
 }
 type Facts struct {
-	Running  bool
-	Revision int64
-	Agents   map[string]bool
+	Running               bool
+	Revision              int64
+	Agents                map[string]bool
+	ExtendedPluginInstall bool
 }
 type Store interface {
 	ListMCPSources(context.Context) ([]Source, error)
@@ -91,12 +98,11 @@ type Store interface {
 	SaveMCPSource(context.Context, Source) (Source, error)
 	DeleteMCPSource(context.Context, string, int64) error
 	GetMCPState(context.Context, string) (State, error)
-	AcceptMCP(context.Context, string, State, int64) error
+	AcceptMCP(context.Context, string, State, int64, ...string) error
 	SetMCPOperation(context.Context, string, string, Operation) error
 	RecoverMCPOperations(context.Context) error
 }
 type Secrets interface {
-	CreateMCPSecret(context.Context, string, []byte) error
 	ReadMCPSecret(context.Context, string, bool, string) ([]byte, error)
 	WriteMCPSecret(context.Context, string, bool, []byte, []byte) error
 	DeleteMCPSecret(context.Context, string, bool) error
@@ -313,6 +319,9 @@ func (s *Service) exact(ctx context.Context, id string) (Source, error) {
 	if err != nil {
 		return Source{}, err
 	}
+	if strings.HasPrefix(id, "public-") {
+		return Source{}, apperr.ErrInvalid
+	}
 	b, err := s.secrets.ReadMCPSecret(ctx, id, false, v.SecretDigest)
 	if err != nil {
 		return Source{}, err
@@ -323,9 +332,59 @@ func (s *Service) exact(ctx context.Context, id string) (Source, error) {
 	}
 	return exact, validate(exact)
 }
+
+// BindPublic only accepts the consumer's complete values; masks are never defaults.
+func BindPublic(v Source, binding Binding) (Source, error) {
+	bind := func(keys, values map[string]string) (map[string]string, error) {
+		if len(keys) != len(values) {
+			return nil, apperr.ErrInvalid
+		}
+		out := make(map[string]string, len(keys))
+		for key := range keys {
+			value, ok := values[key]
+			if !ok || strings.TrimSpace(value) == "" || value == Mask {
+				return nil, fmt.Errorf("personal MCP binding required: %w", apperr.ErrInvalid)
+			}
+			out[key] = value
+		}
+		return out, nil
+	}
+	var err error
+	v.Env, err = bind(v.Env, binding.Env)
+	if err != nil {
+		return Source{}, err
+	}
+	v.Headers, err = bind(v.Headers, binding.Headers)
+	if err != nil {
+		return Source{}, err
+	}
+	return v, validate(v)
+}
+func (s *Service) selected(ctx context.Context, id string, binding Binding, accepted []Source, retain bool) (Source, error) {
+	if !retain && !strings.HasPrefix(id, "public-") {
+		return s.exact(ctx, id)
+	}
+	for _, source := range accepted {
+		if source.ID == id {
+			if retain || len(binding.Env) == 0 && len(binding.Headers) == 0 {
+				return source, validate(source)
+			}
+			return BindPublic(source, binding)
+		}
+	}
+	if retain {
+		return Source{}, apperr.ErrConfirmationExpired
+	}
+	v, err := s.store.GetMCPSource(ctx, id)
+	if err != nil {
+		return Source{}, err
+	}
+	return BindPublic(v, binding)
+}
 func (s *Service) Preview(ctx context.Context, id string, req Request) (Preview, error) {
 	p := Preview{Request: req, Sources: []Source{}}
 	p.Confirmation = ""
+	p.Bindings = nil
 	if s.runtime == nil || s.secrets == nil {
 		return p, apperr.ErrConflict
 	}
@@ -346,21 +405,67 @@ func (s *Service) Preview(ctx context.Context, id string, req Request) (Preview,
 		}
 		seen[agent] = true
 	}
+	state, err := s.store.GetMCPState(ctx, id)
+	if err != nil {
+		return p, err
+	}
+	if req.RetainRevision != nil && state.Revision != *req.RetainRevision {
+		return p, apperr.ErrConfirmationExpired
+	}
+	for _, agent := range req.Agents {
+		if len(req.SourceIDs)+len(req.RetainSourceIDs[agent]) > 64 {
+			return p, apperr.ErrInvalid
+		}
+	}
+	if req.UpsertSourceID != "" {
+		if len(req.SourceIDs) != 0 || len(req.Bindings) != 0 || len(req.RetainSourceIDs) != 0 || !strings.HasPrefix(req.UpsertSourceID, "mcp-") {
+			return p, apperr.ErrInvalid
+		}
+		for _, agent := range req.Agents {
+			entries := state.Snapshot.Agents[agent]
+			if len(entries) >= 64 && !slices.ContainsFunc(entries, func(source Source) bool { return source.ID == req.UpsertSourceID }) {
+				return p, apperr.ErrInvalid
+			}
+		}
+		source, err := s.store.GetMCPSource(ctx, req.UpsertSourceID)
+		if err != nil {
+			return p, err
+		}
+		p.Sources = append(p.Sources, source)
+	}
+	accepted := emptySnapshot()
+	if state.Revision > 0 && (len(req.RetainSourceIDs) > 0 || slices.ContainsFunc(req.SourceIDs, func(id string) bool { return strings.HasPrefix(id, "public-") })) {
+		data, err := s.secrets.ReadMCPSecret(ctx, id, true, state.Digest)
+		if err != nil {
+			return p, err
+		}
+		if Digest(data) != state.Digest || json.Unmarshal(data, &accepted) != nil {
+			return p, apperr.ErrConflict
+		}
+	}
 	seen = map[string]bool{}
 	for _, sourceID := range req.SourceIDs {
 		if seen[sourceID] {
 			return p, apperr.ErrInvalid
 		}
 		seen[sourceID] = true
-		v, err := s.store.GetMCPSource(ctx, sourceID)
+		var v Source
+		var err error
+		if strings.HasPrefix(sourceID, "public-") {
+			for _, agent := range req.Agents {
+				v, err = s.selected(ctx, sourceID, req.Bindings[sourceID], accepted.Agents[agent], false)
+				if err != nil {
+					return p, err
+				}
+			}
+			v = masked(v)
+		} else {
+			v, err = s.store.GetMCPSource(ctx, sourceID)
+		}
 		if err != nil {
 			return p, err
 		}
 		p.Sources = append(p.Sources, v)
-	}
-	state, err := s.store.GetMCPState(ctx, id)
-	if err != nil {
-		return p, err
 	}
 	inspectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -377,9 +482,11 @@ func (s *Service) Preview(ctx context.Context, id string, req Request) (Preview,
 	}
 	p.Revision, p.RuntimeRevision = state.Revision, facts.Revision
 	b, err := json.Marshal(struct {
-		ID      string
-		Preview Preview
-	}{id, p})
+		ID              string
+		Preview         Preview
+		Bindings        map[string]Binding
+		RetainSourceIDs map[string][]string
+	}{id, p, req.Bindings, req.RetainSourceIDs})
 	if err != nil {
 		return p, fmt.Errorf("encode MCP preview: %w", err)
 	}
@@ -401,58 +508,6 @@ func publicSnapshot(v Snapshot) Snapshot {
 		out.Owned[agent] = slices.Clone(names)
 	}
 	return out
-}
-func (s *Service) PrepareInitial(ctx context.Context, id string, selections []Selection, agents []string) (*State, error) {
-	if len(selections) == 0 {
-		return nil, nil
-	}
-	if s.secrets == nil || len(selections) > 64 {
-		return nil, apperr.ErrConflict
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	snapshot := emptySnapshot()
-	seen := map[string]bool{}
-	for _, selection := range selections {
-		if seen[selection.SourceID] || len(selection.Agents) == 0 || len(selection.Agents) > 2 {
-			return nil, apperr.ErrInvalid
-		}
-		seen[selection.SourceID] = true
-		v, err := s.exact(ctx, selection.SourceID)
-		if err != nil {
-			return nil, err
-		}
-		for i, agent := range selection.Agents {
-			if !validAgent(agent) || !slices.Contains(agents, agent) || slices.Contains(selection.Agents[:i], agent) {
-				return nil, apperr.ErrInvalid
-			}
-			snapshot.Agents[agent] = append(snapshot.Agents[agent], v)
-			snapshot.Owned[agent] = append(snapshot.Owned[agent], v.ID)
-		}
-	}
-	b, err := json.Marshal(snapshot)
-	if err != nil {
-		return nil, fmt.Errorf("encode initial MCP: %w", err)
-	}
-	if len(b) > MaxBytes {
-		return nil, apperr.ErrInvalid
-	}
-	if err := s.secrets.CreateMCPSecret(ctx, id, b); err != nil {
-		return nil, err
-	}
-	opID, err := newID()
-	if err != nil {
-		return nil, errors.Join(err, s.secrets.DeleteMCPSecret(ctx, id, true))
-	}
-	targets := make([]string, 0, len(snapshot.Agents))
-	for agent := range snapshot.Agents {
-		targets = append(targets, agent)
-	}
-	slices.Sort(targets)
-	return &State{Revision: 1, Digest: Digest(b), Snapshot: publicSnapshot(snapshot), Operation: Operation{ID: opID, Status: "accepted", Agents: targets, Delivery: map[string]string{}, Connection: "unknown", Registration: "unknown", Adoption: "unknown"}}, nil
-}
-func (s *Service) CleanupInitial(ctx context.Context, id string) error {
-	return s.restore(ctx, id, true, nil)
 }
 func (s *Service) AcceptedDigest(ctx context.Context, id string) (string, error) {
 	state, err := s.store.GetMCPState(ctx, id)
@@ -495,6 +550,9 @@ func (s *Service) Apply(ctx context.Context, id string, req Request) (Operation,
 	if err != nil {
 		return Operation{}, err
 	}
+	if state.Revision != p.Revision {
+		return Operation{}, apperr.ErrConfirmationExpired
+	}
 	var before []byte
 	snapshot := emptySnapshot()
 	if state.Revision > 0 {
@@ -506,15 +564,36 @@ func (s *Service) Apply(ctx context.Context, id string, req Request) (Operation,
 			return Operation{}, apperr.ErrConflict
 		}
 	}
-	entries := make([]Source, 0, len(req.SourceIDs))
-	for _, sourceID := range req.SourceIDs {
-		v, err := s.exact(ctx, sourceID)
-		if err != nil {
-			return Operation{}, err
-		}
-		entries = append(entries, v)
-	}
 	for _, agent := range req.Agents {
+		if req.UpsertSourceID != "" {
+			source := p.Sources[0]
+			entries := snapshot.Agents[agent]
+			if index := slices.IndexFunc(entries, func(entry Source) bool { return entry.ID == source.ID }); index >= 0 {
+				entries[index] = source
+			} else {
+				snapshot.Agents[agent] = append(entries, source)
+			}
+			if !slices.Contains(snapshot.Owned[agent], source.ID) {
+				snapshot.Owned[agent] = append(snapshot.Owned[agent], source.ID)
+			}
+			continue
+		}
+		retained := req.RetainSourceIDs[agent]
+		entries := make([]Source, 0, len(retained)+len(req.SourceIDs))
+		for _, sourceID := range retained {
+			v, err := s.selected(ctx, sourceID, Binding{}, snapshot.Agents[agent], true)
+			if err != nil {
+				return Operation{}, err
+			}
+			entries = append(entries, v)
+		}
+		for _, sourceID := range req.SourceIDs {
+			v, err := s.selected(ctx, sourceID, req.Bindings[sourceID], snapshot.Agents[agent], false)
+			if err != nil {
+				return Operation{}, err
+			}
+			entries = append(entries, v)
+		}
 		snapshot.Agents[agent] = entries
 		for _, entry := range entries {
 			if !slices.Contains(snapshot.Owned[agent], entry.ID) {
@@ -535,10 +614,16 @@ func (s *Service) Apply(ctx context.Context, id string, req Request) (Operation,
 	}
 	op := Operation{ID: opID, Status: "accepted", Agents: slices.Clone(req.Agents), Reload: req.Reload, Delivery: map[string]string{}, Connection: "unknown", Registration: "unknown", Adoption: "unknown"}
 	next := State{Revision: state.Revision, Digest: Digest(b), Snapshot: publicSnapshot(snapshot), Operation: op}
+	var selectedPublic []string
+	for _, sourceID := range req.SourceIDs {
+		if _, explicit := req.Bindings[sourceID]; explicit && strings.HasPrefix(sourceID, "public-") {
+			selectedPublic = append(selectedPublic, sourceID)
+		}
+	}
 	if err := s.secrets.WriteMCPSecret(ctx, id, true, b, before); err != nil {
 		return op, errors.Join(err, s.restore(ctx, id, true, before))
 	}
-	if err := s.store.AcceptMCP(ctx, id, next, p.RuntimeRevision); err != nil {
+	if err := s.store.AcceptMCP(ctx, id, next, p.RuntimeRevision, selectedPublic...); err != nil {
 		checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		current, checkErr := s.store.GetMCPState(checkCtx, id)
 		cancel()

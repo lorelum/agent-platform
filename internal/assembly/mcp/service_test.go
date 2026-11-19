@@ -2,15 +2,21 @@ package mcp_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/lorelum/agent-platform/internal/accounts"
 
 	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
+	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 )
 
@@ -57,16 +63,35 @@ func TestAcceptedMCPRemainsSecretAndIndependentOfSource(t *testing.T) {
 	if err := secrets.WriteMCPSecret(ctx, source.ID, false, pendingBytes, exactBytes); err != nil {
 		t.Fatal(err)
 	}
-	service = mcp.New(store, secrets, nil, nil)
-
-	initial, err := service.PrepareInitial(ctx, "ctr-mcp", []mcp.Selection{{SourceID: source.ID, Agents: []string{"codex", "omp"}}}, []string{"codex", "omp"})
+	combination := environment.ResidentCombination{MCPVersion: "1"}
+	refs, err := json.Marshal(environment.K8sRefs{Combination: &combination})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if initial.Snapshot.Agents["codex"][0].Env["VALUE"] != mcp.Mask {
+	const worker = "ctr-mcp"
+	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: worker, Name: "MCP", Framework: "codex", Status: "running", K8sRefsJSON: string(refs), ConfigJSON: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	env := &bindingEnvironment{done: make(chan struct{}, 1)}
+	service = mcp.New(store, secrets, bindingRuntime{}, env)
+	req := mcp.Request{Agents: []string{"codex", "omp"}, SourceIDs: []string{source.ID}}
+	preview, err := service.Preview(ctx, worker, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Confirmation = preview.Confirmation
+	if _, err := service.Apply(ctx, worker, req); err != nil {
+		t.Fatal(err)
+	}
+	<-env.done
+	state, err := store.GetMCPState(ctx, worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Snapshot.Agents["codex"][0].Env["VALUE"] != mcp.Mask {
 		t.Fatal("accepted DB input exposed a sensitive value")
 	}
-	accepted, err := secrets.ReadMCPSecret(ctx, "ctr-mcp", true, initial.Digest)
+	accepted, err := secrets.ReadMCPSecret(ctx, worker, true, state.Digest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,9 +101,6 @@ func TestAcceptedMCPRemainsSecretAndIndependentOfSource(t *testing.T) {
 	}
 	if snapshot.Agents["codex"][0].Env["EMPTY"] != "" || snapshot.Agents["omp"][0].Args[1] != "argument with spaces" {
 		t.Fatal("accepted input lost literal values or argument boundaries")
-	}
-	if err := secrets.CreateMCPSecret(ctx, "ctr-mcp", []byte("different")); err == nil {
-		t.Fatal("initial preparation overwrote an existing instance Secret")
 	}
 	snapshot.Agents["codex"][0].Env = map[string]string{"VALUE": "uncommitted-worker-fixture"}
 	pendingBytes, err = json.Marshal(snapshot)
@@ -101,7 +123,7 @@ func TestAcceptedMCPRemainsSecretAndIndependentOfSource(t *testing.T) {
 	if err := service.Delete(ctx, source.ID, updated.Revision); err != nil {
 		t.Fatal(err)
 	}
-	after, err := secrets.ReadMCPSecret(ctx, "ctr-mcp", true, initial.Digest)
+	after, err := secrets.ReadMCPSecret(ctx, worker, true, state.Digest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,4 +177,244 @@ func TestMCPAcceptanceRejectsStaleWorkerRevision(t *testing.T) {
 	if recovered.Operation.Status != "unknown" || recovered.Digest != state.Digest {
 		t.Fatal("restart did not preserve accepted inputs and mark an unconfirmed operation unknown")
 	}
+}
+
+type bindingEnvironment struct {
+	mu   sync.Mutex
+	done chan struct{}
+}
+
+func (e *bindingEnvironment) WaitLock(context.Context, string) (func(), error) {
+	e.mu.Lock()
+	return func() { e.mu.Unlock(); e.done <- struct{}{} }, nil
+}
+func (e *bindingEnvironment) MCPFacts(context.Context, string) (mcp.Facts, error) {
+	return mcp.Facts{Running: true, Agents: map[string]bool{"codex": true, "omp": true}}, nil
+}
+func (e *bindingEnvironment) ProjectMCP(context.Context, string) error {
+	return errors.New("fixture projection unavailable")
+}
+
+type bindingRuntime struct{}
+
+func (bindingRuntime) Call(_ context.Context, _, method string, _ any) (json.RawMessage, error) {
+	if method == "mcp/inspect" {
+		return json.RawMessage(`{"ready":true,"busy":false}`), nil
+	}
+	return nil, errors.New("unexpected runtime call")
+}
+
+type beforeMCPAcceptance struct {
+	*sqlite.Store
+	before func()
+}
+
+func (s beforeMCPAcceptance) AcceptMCP(ctx context.Context, id string, state mcp.State, revision int64, selectedPublic ...string) error {
+	s.before()
+	return s.Store.AcceptMCP(ctx, id, state, revision, selectedPublic...)
+}
+
+func TestPublicMCPPreservesEachTargetBinding(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "bindings.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	users, err := accounts.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := users.Initialize(ctx, "consumer", rand.Text())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = accounts.WithAccess(ctx, accounts.Access{ActorID: user.ID, OwnerID: user.ID})
+	source, err := store.SaveMCPSource(ctx, mcp.Source{ID: "mcp-aaaaaaaaaaaaaaaaaaaaaaaa", Name: "Shared", Enabled: true, Transport: "http", URL: "https://example.invalid/mcp", Headers: map[string]string{"Authorization": mcp.Mask}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err := store.PublishResource(ctx, controlplane.PublishResource{Kind: "mcp", SourceID: source.ID, Revision: source.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := `{"combination":{"mcpVersion":"1"}}`
+	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: "bindings", Name: "Bindings", OwnerUserID: user.ID, Framework: "codex", Status: "running", K8sRefsJSON: refs, ConfigJSON: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := mcp.Snapshot{Agents: map[string][]mcp.Source{}, Owned: map[string][]string{}}
+	for _, agent := range []string{"codex", "omp"} {
+		bound, err := mcp.BindPublic(*version.MCP, mcp.Binding{Headers: map[string]string{"Authorization": agent + "-fixture"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bound.ID, bound.Revision = version.ID, version.Version
+		snapshot.Agents[agent] = []mcp.Source{bound}
+		snapshot.Owned[agent] = []string{version.ID}
+	}
+	raw, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets := k8stest.NewMCPSecrets(t)
+	if err := secrets.WriteMCPSecret(ctx, "bindings", true, raw, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, entries := range snapshot.Agents {
+		entries[0].Headers = map[string]string{"Authorization": mcp.Mask}
+	}
+	if err := store.AcceptMCP(ctx, "bindings", mcp.State{Digest: mcp.Digest(raw), Snapshot: snapshot, Operation: mcp.Operation{ID: "initial", Status: "unknown"}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	env := &bindingEnvironment{done: make(chan struct{}, 1)}
+	service := mcp.New(store, secrets, bindingRuntime{}, env)
+	apply := func(req mcp.Request) {
+		t.Helper()
+		preview, err := service.Preview(ctx, "bindings", req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Confirmation = preview.Confirmation
+		if _, err := service.Apply(ctx, "bindings", req); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-env.done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("MCP dispatch did not release worker")
+		}
+	}
+	apply(mcp.Request{Agents: []string{"codex", "omp"}, SourceIDs: []string{version.ID}})
+	state, err := store.GetMCPState(ctx, "bindings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err = secrets.ReadMCPSecret(ctx, "bindings", true, state.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range []string{"codex", "omp"} {
+		if snapshot.Agents[agent][0].Headers["Authorization"] != agent+"-fixture" {
+			t.Fatalf("%s binding replaced by another Agent's binding", agent)
+		}
+	}
+	private, err := service.Save(ctx, mcp.Source{Name: "Private", Enabled: true, Transport: "http", URL: "https://example.invalid/private-original", Headers: map[string]string{"Authorization": "private-fixture"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(mcp.Request{Agents: []string{"codex"}, SourceIDs: []string{private.ID}})
+	private.URL = "https://example.invalid/private-edit-not-applied"
+	private, err = service.Save(ctx, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicSelection := mcp.Request{
+		Agents: []string{"codex", "omp"}, SourceIDs: []string{version.ID},
+		RetainSourceIDs: map[string][]string{"codex": {private.ID}},
+		Bindings:        map[string]mcp.Binding{version.ID: {Headers: map[string]string{"Authorization": "codex-fixture"}}},
+	}
+	assertPrivate := func(wantURL string) {
+		t.Helper()
+		state, err := store.GetMCPState(ctx, "bindings")
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := secrets.ReadMCPSecret(ctx, "bindings", true, state.Digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var accepted mcp.Snapshot
+		if err := json.Unmarshal(raw, &accepted); err != nil {
+			t.Fatal(err)
+		}
+		entry := accepted.Agents["codex"][0]
+		if entry.ID != private.ID || entry.URL != wantURL || entry.Headers["Authorization"] != "private-fixture" {
+			t.Fatalf("unrelated private definition or binding changed: %+v", entry)
+		}
+	}
+	apply(publicSelection)
+	assertPrivate("https://example.invalid/private-original")
+	bound, err := store.GetMCPState(ctx, "bindings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err = secrets.ReadMCPSecret(ctx, "bindings", true, bound.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range publicSelection.Agents {
+		entries := snapshot.Agents[agent]
+		last := entries[len(entries)-1]
+		if last.ID != version.ID || last.Headers["Authorization"] != "codex-fixture" {
+			t.Fatalf("%s did not receive the supplied binding for the selected release", agent)
+		}
+	}
+	added, err := service.Save(ctx, mcp.Source{Name: "Added", Enabled: true, Transport: "http", URL: "https://example.invalid/added"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(mcp.Request{Agents: []string{"codex"}, SourceIDs: []string{}, UpsertSourceID: added.ID})
+	assertPrivate("https://example.invalid/private-original")
+	afterUpsert, err := store.GetMCPState(ctx, "bindings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := afterUpsert.Snapshot.Agents["codex"]
+	if len(got) != 3 || got[1].ID != version.ID || got[2].ID != added.ID || afterUpsert.Snapshot.Agents["omp"][0].ID != version.ID {
+		t.Fatalf("upsert changed unrelated selections or did not add the requested source: %+v", afterUpsert.Snapshot.Agents)
+	}
+	apply(mcp.Request{Agents: []string{"codex", "omp"}, SourceIDs: []string{}, UpsertSourceID: added.ID})
+	assertPrivate("https://example.invalid/private-original")
+	afterBoth, err := store.GetMCPState(ctx, "bindings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	codex, omp := afterBoth.Snapshot.Agents["codex"], afterBoth.Snapshot.Agents["omp"]
+	if len(codex) != 3 || codex[1].ID != version.ID || codex[2].ID != added.ID || len(omp) != 2 || omp[0].ID != version.ID || omp[1].ID != added.ID {
+		t.Fatalf("multi-agent upsert did not preserve each Agent's selections: %+v", afterBoth.Snapshot.Agents)
+	}
+	apply(mcp.Request{Agents: []string{"codex"}, SourceIDs: []string{private.ID, version.ID}})
+	assertPrivate(private.URL)
+	if err := service.Delete(ctx, private.ID, private.Revision); err != nil {
+		t.Fatal(err)
+	}
+	apply(publicSelection)
+	assertPrivate(private.URL)
+	apply(mcp.Request{Agents: []string{"omp"}, SourceIDs: []string{}})
+	if _, err := service.Preview(ctx, "bindings", mcp.Request{Agents: []string{"omp"}, SourceIDs: []string{version.ID}}); !errors.Is(err, apperr.ErrInvalid) {
+		t.Fatalf("new Agent borrowed another Agent's binding: %v", err)
+	}
+	before, err := store.GetMCPState(ctx, "bindings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := mcp.Request{Agents: []string{"codex"}, SourceIDs: []string{version.ID}, Bindings: map[string]mcp.Binding{version.ID: {Headers: map[string]string{"Authorization": "new-fixture"}}}}
+	race := mcp.New(beforeMCPAcceptance{store, func() {
+		if err := store.WithdrawPublicVersion(ctx, version.ID); err != nil {
+			t.Fatal(err)
+		}
+	}}, secrets, bindingRuntime{}, env)
+	preview, err := race.Preview(ctx, "bindings", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Confirmation = preview.Confirmation
+	if _, err := race.Apply(ctx, "bindings", req); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("withdrew before acceptance but accepted a new binding: %v", err)
+	}
+	current, err := store.GetMCPState(ctx, "bindings")
+	if err != nil || current.Digest != before.Digest || current.Revision != before.Revision {
+		t.Fatalf("rejected rebind changed accepted state: %v", err)
+	}
+	content, err := secrets.ReadMCPSecret(ctx, "bindings", true, before.Digest)
+	if err != nil || mcp.Digest(content) != before.Digest {
+		t.Fatalf("rejected rebind did not restore the accepted Secret: %v", err)
+	}
+	apply(mcp.Request{Agents: []string{"codex"}, SourceIDs: []string{version.ID}})
 }

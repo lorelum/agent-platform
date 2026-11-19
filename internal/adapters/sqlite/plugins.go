@@ -33,6 +33,15 @@ func (s *Store) ListPluginSources(ctx context.Context, agent string) ([]plugins.
 	return out, rows.Err()
 }
 func (s *Store) GetPluginSource(ctx context.Context, id string) (plugins.LibrarySource, error) {
+	if isPublic(id) {
+		p, err := publicVersion(ctx, s.db, id, "plugin", true)
+		if err != nil {
+			return plugins.LibrarySource{}, err
+		}
+		v := *p.Plugin
+		v.ID, v.Revision = p.ID, p.Version
+		return v, nil
+	}
 	if err := checkOwner(ctx, s.db, "plugin_sources", id); err != nil {
 		return plugins.LibrarySource{}, err
 	}
@@ -55,7 +64,7 @@ func (s *Store) SavePluginSource(ctx context.Context, item plugins.LibrarySource
 	}
 	err = s.db.QueryRowContext(ctx, `
 		INSERT INTO plugin_sources(id,agent,revision,document,owner_user_id) VALUES(?,?,?,?,?)
-		ON CONFLICT(COALESCE(owner_user_id,''), agent, lower(json_extract(document, '$.url'))) DO UPDATE SET
+		ON CONFLICT(COALESCE(owner_user_id,''), agent, lower(json_extract(document, '$.url'))) WHERE id NOT GLOB 'copy-*' DO UPDATE SET
 			revision=plugin_sources.revision+1,
 			document=json_set(excluded.document, '$.id', plugin_sources.id, '$.revision', plugin_sources.revision+1)
 		RETURNING document`, item.ID, item.Agent, item.Revision, string(raw), nullableString(accounts.OwnerID(ctx))).Scan(&raw)

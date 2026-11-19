@@ -68,6 +68,7 @@ type Server struct {
 	lark            *connections.LarkService
 	mcp             *mcp.Service
 	plugins         *plugins.Service
+	publicLibrary   controlplane.PublicLibrary
 	logger          *slog.Logger
 	mux             *http.ServeMux
 	// runtimeSnap 是 workerops.Manager 提供的 TCP IPC 通道快照；无 worker 管理器时为 nil。
@@ -116,6 +117,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/readyz", methodHandler("GET", s.handleReadyz))
 
 	s.accountRoutes()
+	s.publicResourceRoutes()
 	s.mux.Handle("/v1/model-bindings", s.requireUser(methodHandler("GET", s.handleProvidedModels)))
 	s.mux.Handle("/v1/provided-models", s.requireUser(methodHandler("GET", s.handleProvidedModels)))
 	s.mux.Handle("/v1/containers/{containerID}/connection", s.requireBusiness(methodHandler("GET", s.handleConnection)))
@@ -356,7 +358,6 @@ type createContainerRequest struct {
 	GitHubConfigID    string                              `json:"githubConfigId,omitempty"`
 	LarkConfigID      string                              `json:"larkConfigId,omitempty"`
 	Instructions      []instructions.InstructionSelection `json:"instructions,omitempty"`
-	MCP               []mcp.Selection                     `json:"mcp,omitempty"`
 }
 
 func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
@@ -385,7 +386,6 @@ func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 		GitHubConfigID: req.GitHubConfigID,
 		LarkConfigID:   req.LarkConfigID,
 		Instructions:   req.Instructions,
-		MCP:            req.MCP,
 		ResourcesJSON:  rawOrEmpty(req.Resources), ConfigJSON: rawOrEmpty(req.Config), CatalogProfileID: req.CatalogProfileID, IdempotencyKey: key, RequestHash: hash,
 	})
 	if err != nil {
@@ -436,9 +436,6 @@ func hashCreateRequest(req createContainerRequest) (string, error) {
 	}
 	if req.CatalogProfileID != "" {
 		value["catalogProfileId"] = req.CatalogProfileID
-	}
-	if len(req.MCP) > 0 {
-		value["mcp"] = req.MCP
 	}
 	canonical, err := json.Marshal(value)
 	if err != nil {

@@ -122,13 +122,20 @@ type CreateRequest struct {
 	GitHubConfigID    string
 	LarkConfigID      string
 	Instructions      []instructions.InstructionSelection
-	MCP               []mcp.Selection
 }
 
 // Submit 原子登记容器后启动后台供给流程。返回 replay=true 表示幂等重放。
 func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Container, bool, error) {
 	if c.store == nil {
 		return environment.Container{}, false, errors.New("lifecycle: nil storage")
+	}
+	if strings.HasPrefix(req.SkillTemplateID, "public-") {
+		return environment.Container{}, false, apperr.ErrInvalid
+	}
+	for _, selection := range req.Instructions {
+		if strings.HasPrefix(selection.ConfigID, "public-") {
+			return environment.Container{}, false, apperr.ErrInvalid
+		}
 	}
 	if req.IdempotencyKey != "" {
 		existing, err := c.store.GetContainerByIdempotencyKey(ctx, req.IdempotencyKey)
@@ -271,33 +278,13 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 			}
 			return environment.Container{}, false, initialErr
 		}
-		var initialMCP *mcp.State
-		if len(req.MCP) > 0 {
-			if c.mcp == nil {
-				return environment.Container{}, false, errors.Join(apperr.ErrConflict, c.cleanupOMPSecret(ctx, id, secretCreated))
-			}
-			initialMCP, err = c.mcp.PrepareInitial(ctx, id, req.MCP, agents)
-			if err != nil {
-				return environment.Container{}, false, errors.Join(err, c.cleanupOMPSecret(ctx, id, secretCreated))
-			}
-		}
 		container := &CreateEnvironmentInput{Container: environment.Container{ID: id, Name: req.Name, Framework: framework, Status: "creating", ResourcesJSON: req.ResourcesJSON, ConfigJSON: req.ConfigJSON, CatalogProfileID: req.CatalogProfileID, DesiredRevision: 0}, ResidentAgents: agents, OMPConfig: ompInput}
 		container.InitialSkills = initialSkills
 		container.GitHubConfigID = req.GitHubConfigID
 		container.LarkConfigID = req.LarkConfigID
 		container.CatalogUpstreamAlias = catalogUpstreamAlias
 		container.InitialInstructions = initialInstructions
-		container.InitialMCP = initialMCP
 		created, replay, err = c.store.CreateContainerIdempotent(ctx, container, req.IdempotencyKey, req.RequestHash, c.maxContainers)
-		if initialMCP != nil && (err != nil || replay) {
-			if _, existsErr := c.store.GetContainer(ctx, id); errors.Is(existsErr, apperr.ErrNotFound) {
-				if cleanupErr := c.mcp.CleanupInitial(context.WithoutCancel(ctx), id); cleanupErr != nil {
-					return environment.Container{}, replay, errors.Join(err, cleanupErr, c.cleanupOMPSecret(ctx, id, secretCreated))
-				}
-			} else if existsErr != nil {
-				return environment.Container{}, replay, errors.Join(err, existsErr, c.cleanupOMPSecret(ctx, id, secretCreated))
-			}
-		}
 		if err == nil || replay {
 			if replay {
 				if cleanupErr := c.cleanupOMPSecret(ctx, id, secretCreated); cleanupErr != nil {

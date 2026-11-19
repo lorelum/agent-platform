@@ -26,7 +26,7 @@ func (f ContentFacts) MCPFacts(ctx context.Context, id string) (mcp.Facts, error
 			agents[agent] = asset.Repository != ""
 		}
 	}
-	return mcp.Facts{Running: container.Status == "running", Revision: container.DesiredRevision, Agents: agents}, nil
+	return mcp.Facts{Running: container.Status == "running", Revision: container.DesiredRevision, Agents: agents, ExtendedPluginInstall: refs.Combination != nil && refs.Combination.PluginInstallVersion == "2"}, nil
 }
 func (f ContentFacts) ProjectMCP(ctx context.Context, id string) error {
 	container, err := f.Environment.Get(ctx, id)

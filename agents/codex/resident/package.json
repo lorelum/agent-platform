@@ -4,7 +4,7 @@
   "private": true,
   "description": "Pinned Codex program assets; installed with npm ci into a complete npm prefix",
   "dependencies": {
-    "@openai/codex": "0.166.0"
+    "@openai/codex": "0.169.0"
   },
   "engines": {
     "node": "24.x"

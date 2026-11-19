@@ -8,6 +8,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
+	"github.com/lorelum/agent-platform/internal/assembly/plugins"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/environment"
 	workerimage "github.com/lorelum/agent-platform/internal/image"
@@ -168,6 +169,9 @@ func classifyAPIError(err error) (status int, code, message string) {
 	}
 	if errors.Is(err, apperr.ErrRevisionConflict) {
 		return http.StatusConflict, "CONFLICT", "保存附加配置失败：配置版本已过期，请读取最新配置，核对修改后重新提交。"
+	}
+	if errors.Is(err, plugins.ErrRuntimeUpdateRequired) {
+		return http.StatusConflict, "CONFLICT", "此 Plugin 操作需要先显式更新环境运行组合"
 	}
 	if errors.Is(err, apperr.ErrConflict) {
 		return http.StatusConflict, "CONFLICT", "resource conflict"

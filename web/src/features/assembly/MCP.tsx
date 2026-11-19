@@ -2,39 +2,18 @@ import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
-import { authedFetch, readJson } from '../../api/client';
-import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, ToggleSwitch, useEditorDismiss } from '../../shared/ui';
+import { ApiError, authedFetch, readJson } from '../../api/client';
+import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 import { listMCPSources } from './mcp-api';
 import { listAllContainers } from '../environments/api';
+import { Link } from 'react-router-dom';
 import { MCPPanel } from './MCPPanel';
+import { PublicResult, ResourceWorkspace } from './ResourceLibrary';
+import { MCPAgentChoices, MCPSourceDialog, mcpAgents, type MCPAgent, type ValuePair } from './ResourceDialogs';
+import { useOperationStatus } from './useInjectionProgress';
 import './config-pages.css';
 
 type Source = Schemas['MCPSource'];
-type Pair = { key: string; value: string };
-
-function Values({ label, value, onChange }: { label: string; value: Pair[]; onChange: (value: Pair[]) => void }) {
-  return (
-    <div className="form-field">
-      <div className="section-head">
-        <span>{label}</span>
-        <button type="button" className="btn btn-ghost btn-small" onClick={() => onChange([...value, { key: '', value: '' }])}>
-          <Icon name="plus" size={14} /> 添加{label}
-        </button>
-      </div>
-      {value.map((pair, index) => (
-        <div className="config-field-row" key={index}>
-          <div className="form-row">
-            <input required className="mono" aria-label={`${label}名称 ${index + 1}`} value={pair.key} autoComplete="off" onChange={(event) => onChange(value.map((entry, i) => i === index ? { ...entry, key: event.target.value } : entry))} />
-            <input type="password" aria-label={`${label}值 ${index + 1}`} value={pair.value} autoComplete="new-password" onChange={(event) => onChange(value.map((entry, i) => i === index ? { ...entry, value: event.target.value } : entry))} />
-          </div>
-          <button type="button" className="btn btn-ghost btn-icon-only btn-small config-danger" aria-label={`删除${label} ${index + 1}`} title={`删除${label} ${index + 1}`} onClick={() => onChange(value.filter((_, i) => i !== index))}>
-            <Icon name="trash" size={14} />
-          </button>
-        </div>
-      ))}
-    </div>
-  );
-}
 
 export default function MCP() {
   const sources = useQuery({ queryKey: ['mcp-sources'], queryFn: listMCPSources });
@@ -43,12 +22,13 @@ export default function MCP() {
   const target = environments.data?.find((item) => item.id === worker);
   const [keyword, setKeyword] = useState('');
   const [editing, setEditing] = useState<Source | null>(null);
-  const [env, setEnv] = useState<Pair[]>([]);
-  const [headers, setHeaders] = useState<Pair[]>([]);
+  const [env, setEnv] = useState<ValuePair[]>([]);
+  const [headers, setHeaders] = useState<ValuePair[]>([]);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [deleting, setDeleting] = useState<Source | null>(null);
+  const [applying, setApplying] = useState<Source | null>(null);
   const { dismiss, protection } = useEditorDismiss(dirty, busy, () => {
     setEditing(null);
     setEnv([]);
@@ -120,15 +100,7 @@ export default function MCP() {
   }
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <h2>MCP</h2>
-        {!worker && items.length > 0 ? (
-          <button type="button" className="btn btn-primary" onClick={create}>
-            <Icon name="plus" size={15} /> 新建 MCP
-          </button>
-        ) : null}
-      </div>
+    <ResourceWorkspace kind="mcp" actions={!worker ? <button type="button" className="btn btn-primary" onClick={create}><Icon name="plus" size={15} />新建 MCP</button> : null}>
       <div className="toolbar">
         <SelectMenu ariaLabel="MCP 环境" value={worker} disabled={busy} searchable options={[{ value: '', label: '资源库' }, ...(environments.data ?? []).map((item) => ({ value: item.id, label: item.name }))]} onChange={setWorker} />
         {!worker ? <>
@@ -149,7 +121,6 @@ export default function MCP() {
       ) : sources.isError && !sources.data ? null : visible.length === 0 ? (
         <EmptyState icon={items.length === 0 ? 'mcp' : 'search'}>
           <strong>{items.length === 0 ? '暂无 MCP' : '没有匹配的 MCP'}</strong>
-          {items.length === 0 ? <p>集中管理 MCP 连接配置，按需应用到环境。</p> : null}
           {items.length === 0 ? (
             <button type="button" className="btn btn-primary" onClick={create}><Icon name="plus" size={15} /> 新建 MCP</button>
           ) : (
@@ -174,6 +145,7 @@ export default function MCP() {
                   <td className="mono">v{source.revision}</td>
                   <td className="table-actions">
                     <div className="row">
+                      <button type="button" className="btn btn-ghost btn-small" onClick={() => setApplying(source)}><Icon name="upload" size={14} />应用</button>
                       <button type="button" className="btn btn-ghost btn-small" onClick={() => edit(source)}><Icon name="edit" size={14} /> 编辑</button>
                       <button type="button" className="btn btn-ghost btn-small config-danger" aria-label={`删除 MCP ${source.name}`} onClick={() => { setError(null); setDeleting(source); }}><Icon name="trash" size={14} /> 删除</button>
                     </div>
@@ -184,62 +156,9 @@ export default function MCP() {
           </table>
         </div>
       )}
-      {visible.length > 0 ? <p className="list-summary">本页 {visible.length} 个 MCP{needle ? ` · 共 ${items.length} 个` : ''}</p> : null}
       </> : null}
-      {editing ? (
-        <Dialog title={editing.id ? '编辑 MCP' : '新建 MCP'} onDismiss={dismiss} dismissDisabled={busy} wide>
-          {protection}
-          <form className="stack" onSubmit={save} onChange={() => setDirty(true)}>
-            <fieldset className="form-fields" disabled={busy}>
-              <div className="form-row">
-                <label className="form-field">
-                  <span>名称</span>
-                  <input required maxLength={256} value={editing.name} onChange={(event) => setEditing({ ...editing, name: event.target.value })} />
-                </label>
-                <div className="form-field">
-                  <span>连接方式</span>
-                  <SelectMenu ariaLabel="MCP 连接方式" popupClassName="choice-picker" value={editing.transport} disabled={busy} options={[{ value: 'stdio', label: 'stdio' }, { value: 'http', label: 'Streamable HTTP' }]} onChange={(value) => {
-                    if (value === 'stdio' || value === 'http') { setEditing({ ...editing, transport: value }); setDirty(true); }
-                  }} />
-                </div>
-              </div>
-              <ToggleSwitch label="启用" checked={editing.enabled} disabled={busy} onCheckedChange={(checked) => { setEditing({ ...editing, enabled: checked }); setDirty(true); }} />
-              {editing.transport === 'stdio' ? (
-                <>
-                  <label className="form-field"><span>命令</span><input required className="mono" value={editing.command ?? ''} autoComplete="off" onChange={(event) => setEditing({ ...editing, command: event.target.value })} /></label>
-                  <div className="form-field">
-                    <div className="section-head">
-                      <span>参数</span>
-                      <button type="button" className="btn btn-ghost btn-small" onClick={() => { setEditing({ ...editing, args: [...(editing.args ?? []), ''] }); setDirty(true); }}><Icon name="plus" size={14} /> 添加参数</button>
-                    </div>
-                    {editing.args?.map((arg, index) => (
-                      <div className="config-field-row" key={index}>
-                        <input className="mono" aria-label={`参数 ${index + 1}`} value={arg} onChange={(event) => setEditing({ ...editing, args: editing.args?.map((item, i) => i === index ? event.target.value : item) })} />
-                        <button type="button" className="btn btn-ghost btn-icon-only btn-small config-danger" aria-label={`删除参数 ${index + 1}`} title={`删除参数 ${index + 1}`} onClick={() => { setEditing({ ...editing, args: editing.args?.filter((_, i) => i !== index) }); setDirty(true); }}><Icon name="trash" size={14} /></button>
-                      </div>
-                    ))}
-                  </div>
-                  <Values label="环境变量" value={env} onChange={(value) => { setEnv(value); setDirty(true); }} />
-                  <details className="env-advanced-config">
-                    <summary>可选设置</summary>
-                    <label className="form-field"><span>工作目录</span><input className="mono" value={editing.cwd ?? ''} autoComplete="off" onChange={(event) => setEditing({ ...editing, cwd: event.target.value })} /></label>
-                  </details>
-                </>
-              ) : (
-                <>
-                  <label className="form-field"><span>URL</span><input type="url" required className="mono" value={editing.url ?? ''} autoComplete="off" onChange={(event) => setEditing({ ...editing, url: event.target.value })} /></label>
-                  <Values label="请求头" value={headers} onChange={(value) => { setHeaders(value); setDirty(true); }} />
-                </>
-              )}
-            </fieldset>
-            <ErrorBanner error={error} />
-            <div className="dialog-actions">
-              <button type="button" className="btn" disabled={busy} onClick={dismiss}>取消</button>
-              <button type="submit" className="btn btn-primary" disabled={busy || !editing.name.trim()}>{busy ? '保存中…' : '保存'}</button>
-            </div>
-          </form>
-        </Dialog>
-      ) : null}
+      {editing ? <MCPSourceDialog source={editing} env={env} headers={headers} onChange={(value) => { setEditing(value); setDirty(true); }} onEnvChange={(value) => { setEnv(value); setDirty(true); }} onHeadersChange={(value) => { setHeaders(value); setDirty(true); }} onSubmit={save} onClose={dismiss} busy={busy} error={error} protection={protection} /> : null}
+      {applying?.id ? <ApplyMCPDialog sourceId={applying.id} name={applying.name} environments={environments.data ?? []} onClose={() => setApplying(null)} /> : null}
       {deleting ? (
         <Dialog title="删除 MCP" onDismiss={() => setDeleting(null)} dismissDisabled={busy}>
           <div className="stack">
@@ -252,6 +171,60 @@ export default function MCP() {
           </div>
         </Dialog>
       ) : null}
-    </div>
+    </ResourceWorkspace>
   );
+}
+
+function ApplyMCPDialog({ sourceId, name, environments, onClose }: {
+  sourceId: string;
+  name: string;
+  environments: Schemas['ContainerSummary'][];
+  onClose: () => void;
+}) {
+  const [worker, setWorker] = useState('');
+  const [checked, setChecked] = useState<MCPAgent[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [receipt, setReceipt] = useState<{ value: Schemas['PublicApplyResult']; startedAt: number } | null>(null);
+  const targets = environments.filter((item) => item.status === 'running' && item.agents?.some((value) => value === 'codex' || value === 'omp'));
+  const agents = mcpAgents.filter((value) => targets.find((item) => item.id === worker)?.agents?.includes(value));
+  const selected = agents.length === 1 ? agents : agents.filter((value) => checked.includes(value));
+  const outcome = useOperationStatus(worker, 'mcp', receipt?.value ?? null, receipt?.startedAt ?? 0);
+
+  async function apply() {
+    if (!selected.length || busy || receipt) return;
+    setBusy(true);
+    setError(null);
+    const path = `/v1/containers/${encodeURIComponent(worker)}/mcp`;
+    const request = { agents: selected, sourceIds: [], upsertSourceId: sourceId, reload: false };
+    const post = (body: object) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    let submitting = false;
+    try {
+      const { confirmation } = await readJson<Schemas['MCPPreview']>(await authedFetch(`${path}/preview`, post(request)));
+      submitting = true;
+      const value = await readJson<Schemas['MCPOperation']>(await authedFetch(path, post({ ...request, confirmation })));
+      setReceipt({ value, startedAt: Date.now() });
+    } catch (err) {
+      setError(err);
+      if (submitting && !(err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408)) {
+        setReceipt({ value: { status: 'unknown', reason: '提交结果未确认，请先查看环境状态' }, startedAt: Date.now() });
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Dialog title={`应用 MCP · ${name}`} onDismiss={onClose} dismissDisabled={busy}>
+    <div className="stack">
+      {outcome ? <PublicResult result={outcome} /> : <>
+        <label className="form-field"><span>目标环境</span><SelectMenu ariaLabel="MCP 应用目标环境" value={worker} onChange={(value) => { setWorker(value); setChecked([]); setError(null); }} disabled={busy || !targets.length} searchable placeholder={targets.length ? '选择运行中的环境' : '暂无可用环境'} options={targets.map((item) => ({ value: item.id, label: item.name }))} /></label>
+        <MCPAgentChoices agents={agents} selected={selected} onChange={(value) => { setChecked(value); setError(null); }} disabled={busy} />
+      </>}
+      <ErrorBanner error={error} />
+      <div className="dialog-actions">
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>{outcome ? '关闭' : '取消'}</button>
+        {outcome ? <Link className="btn" to={`/environments/${encodeURIComponent(worker)}?tab=resources&resource=mcp`}>查看环境</Link> : <button type="button" className="btn btn-primary" disabled={busy || !selected.length} onClick={() => void apply()}><Icon name="upload" size={14} />{busy ? '提交中…' : '确认应用'}</button>}
+      </div>
+    </div>
+  </Dialog>;
 }

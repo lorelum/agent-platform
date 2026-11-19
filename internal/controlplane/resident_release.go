@@ -97,7 +97,7 @@ func (c *Creator) CheckResidentUpdate(ctx context.Context, id string) (ResidentU
 }
 
 func residentTargetCapabilities(current *environment.ResidentCombination, target environment.ResidentCombination) error {
-	if current != nil && ((current.MCPVersion != "" && current.MCPVersion != target.MCPVersion) || (current.GHVersion != "" && current.GHVersion != target.GHVersion) || (current.LarkVersion != "" && current.LarkVersion != target.LarkVersion)) {
+	if current != nil && ((current.MCPVersion != "" && current.MCPVersion != target.MCPVersion) || (current.GHVersion != "" && current.GHVersion != target.GHVersion) || (current.LarkVersion != "" && current.LarkVersion != target.LarkVersion) || (current.PluginInstallVersion == "2" && target.PluginInstallVersion != "2")) {
 		return fmt.Errorf("latest publication lacks accepted capability evidence; maintenance required, not an automatic downgrade: %w", apperr.ErrConflict)
 	}
 	return nil

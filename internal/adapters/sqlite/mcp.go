@@ -35,6 +35,15 @@ func (s *Store) ListMCPSources(ctx context.Context) ([]mcp.Source, error) {
 	return out, rows.Err()
 }
 func (s *Store) GetMCPSource(ctx context.Context, id string) (mcp.Source, error) {
+	if isPublic(id) {
+		p, err := publicVersion(ctx, s.db, id, "mcp", true)
+		if err != nil {
+			return mcp.Source{}, err
+		}
+		v := *p.MCP
+		v.ID, v.Revision = p.ID, p.Version
+		return v, nil
+	}
 	if err := checkOwner(ctx, s.db, "mcp_sources", id); err != nil {
 		return mcp.Source{}, err
 	}
@@ -59,6 +68,16 @@ func (s *Store) SaveMCPSource(ctx context.Context, v mcp.Source) (mcp.Source, er
 	b, err := json.Marshal(v)
 	if err != nil {
 		return v, fmt.Errorf("encode MCP source: %w", err)
+	}
+	if expected == 0 && v.CopyOf != "" {
+		err := s.withImmediateTx(ctx, func(q queryer) error {
+			if err := requirePublic(ctx, q, v.CopyOf, "mcp"); err != nil {
+				return err
+			}
+			_, err := q.ExecContext(ctx, `INSERT INTO mcp_sources(id,revision,secret_digest,document,owner_user_id) VALUES(?,?,?,?,?)`, v.ID, v.Revision, v.SecretDigest, string(b), accounts.OwnerID(ctx))
+			return err
+		})
+		return v, err
 	}
 	var result sql.Result
 	if expected == 0 {
@@ -119,27 +138,7 @@ func (s *Store) GetMCPState(ctx context.Context, id string) (mcp.State, error) {
 	}
 	return v, nil
 }
-func pinInitialMCP(ctx context.Context, tx *sql.Tx, id string, state *mcp.State) error {
-	if state == nil {
-		return nil
-	}
-	for _, sources := range state.Snapshot.Agents {
-		for _, source := range sources {
-			if err := requireReference(ctx, tx, id, "mcp_sources", source.ID); err != nil {
-				return err
-			}
-		}
-	}
-	b, err := json.Marshal(state)
-	if err != nil {
-		return fmt.Errorf("encode initial MCP: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO container_mcp(container_id,revision,document) VALUES(?,?,?)`, id, state.Revision, string(b)); err != nil {
-		return fmt.Errorf("accept initial MCP: %w", err)
-	}
-	return nil
-}
-func (s *Store) AcceptMCP(ctx context.Context, id string, state mcp.State, runtimeRevision int64) error {
+func (s *Store) AcceptMCP(ctx context.Context, id string, state mcp.State, runtimeRevision int64, selectedPublic ...string) error {
 	err := s.withImmediateTx(ctx, func(tx queryer) error {
 		var revision int64
 		var status, capability string
@@ -149,6 +148,11 @@ func (s *Store) AcceptMCP(ctx context.Context, id string, state mcp.State, runti
 		}
 		if revision != runtimeRevision || status != "running" || capability != "1" {
 			return apperr.ErrConflict
+		}
+		for _, publication := range selectedPublic {
+			if err := requirePublic(ctx, tx, publication, "mcp"); err != nil {
+				return err
+			}
 		}
 		var previous mcp.State
 		if state.Revision > 0 {

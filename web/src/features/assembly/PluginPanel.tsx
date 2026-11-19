@@ -59,6 +59,7 @@ export function PluginApplyDialog({ source, plugin, worker, onClose, onApplied }
         <Field label="库快照版本">{plugin.version || '—'}</Field>
         {plugin.description ? <div className="span-2"><Field label="用途">{plugin.description}</Field></div> : null}
         <div className="span-2"><Field label="来源"><span className="mono">{source.url}</span></Field></div>
+        {plugin.source ? <div className="span-2"><Field label="原生插件来源"><pre className="skill-file-text">{JSON.stringify(plugin.source, null, 2)}</pre></Field></div> : null}
         {readback ? <><Field label="实际安装版本">{installed?.version || (installed ? '未知' : '未安装')}</Field><Field label="插件状态">{!installed ? '未安装' : installed.enabled === undefined ? '未知' : installed.enabled ? '启用' : '停用'}</Field>{installed ? <div className="span-2"><Field label="实际来源"><span className="mono">{installed.source}</span></Field></div> : null}</> : null}
       </div>
       <Result value={result} /><ErrorBanner error={error} />
