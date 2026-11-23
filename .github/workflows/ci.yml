@@ -128,6 +128,11 @@ jobs:
               - .dockerignore
               - .github/workflows/ci.yml
               - agents/omp/resident/**
+            cluster-ops:
+              - .github/workflows/ci.yml
+              - agents/cluster-ops/resident/**
+              - agents/omp/resident/**
+              - workers/resident/**
             llm-gateway-v2:
               - .github/workflows/ci.yml
               - .dockerignore
@@ -174,6 +179,21 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmmirror.com
           npm test
+      - name: Setup Bun for cluster-ops
+        if: steps.filter.outputs.cluster-ops == 'true'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Setup kubectl for cluster-ops
+        if: steps.filter.outputs.cluster-ops == 'true'
+        uses: azure/setup-kubectl@v4
+        with:
+          version: v1.35.6
+
+      - name: Cluster-ops deployment regressions
+        if: steps.filter.outputs.cluster-ops == 'true'
+        run: bun test agents/cluster-ops/resident/test
 
       - name: Verify Web and Go/TS in parallel
         if: >-

@@ -1,0 +1,10 @@
+export { createAgentSession, SessionManager } from '../../../omp/resident/node_modules/@oh-my-pi/pi-coding-agent/src/index';
+export type { ExtensionUIContext } from '../../../omp/resident/node_modules/@oh-my-pi/pi-coding-agent/src/index';
+export { InteractiveMode } from '../../../omp/resident/node_modules/@oh-my-pi/pi-coding-agent/src/modes/interactive-mode';
+export { runRpcMode } from '../../../omp/resident/node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/rpc-mode';
+export { claimRpcInput, readRpcInputFrames } from '../../../omp/resident/node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/rpc-input';
+export { submitInteractiveInput } from '../../../omp/resident/node_modules/@oh-my-pi/pi-coding-agent/src/main';
+export { parseCliThinkingLevel } from '../../../omp/resident/node_modules/@oh-my-pi/pi-tui/src/thinking';
+export { Type } from '../../../omp/resident/node_modules/@oh-my-pi/omptype/src/typebox';
+export { default as packageInfo } from '../../../omp/resident/node_modules/@oh-my-pi/pi-coding-agent/package.json';
+export type { CustomTool } from '../../../omp/resident/node_modules/@oh-my-pi/pi-coding-agent/src/index';

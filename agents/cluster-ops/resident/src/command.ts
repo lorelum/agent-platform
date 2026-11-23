@@ -7,7 +7,14 @@ export function run(command: string, args: string[], cwd: string, options: { env
   });
   if (child.status === null || ![0, ...(options.allow ?? [])].includes(child.status)) {
     // Credential helpers and subprocess stderr are outside the tool disclosure boundary.
-    throw new Error(`${command} ${args[0]}: ${child.error ? child.error.code ?? 'process error' : `exit ${child.status}`}`);
+    const stderr = child.stderr ?? '';
+    const category = /HTTP 401\b|authentication failed|could not read Username|not logged into/i.test(stderr) ? 'authentication required'
+      : /HTTP 403\b|permission denied|access denied/i.test(stderr) ? 'permission denied'
+      : /HTTP 404\b|bad object|not a valid object|couldn.t find remote ref|repository not found/i.test(stderr) ? 'repository, ref or object unavailable'
+      : /failed to push some refs|\[remote rejected\]|\[rejected\]/i.test(stderr) ? 'remote rejected update'
+      : /could not resolve host|failed to connect|connection timed out/i.test(stderr) ? 'remote connection failed' : undefined;
+    const status = child.error?.code ?? (child.status !== null ? `exit ${child.status}` : child.signal ?? 'process error');
+    throw new Error(`${command} ${args[0]}: ${status}${category ? ` (${category})` : ''}`);
   }
   return child.stdout;
 }

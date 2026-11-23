@@ -15,8 +15,14 @@ export class DeploymentPR {
     const allow = (process.env.CLUSTER_OPS_WRITE_REPOS ?? '').toLowerCase().split(',');
     if (!allow.includes(repo.toLowerCase())) throw new Error('This repository is outside the worker write scope');
     const info = repositoryInfo(this.cwd, repo);
-    const fork = git(this.cwd, ['config', '--local', '--get', 'cluster-ops.pushRepo'], { allow: [1] }).trim();
+    const mappings = (process.env.CLUSTER_OPS_PUSH_FORKS ?? '').toLowerCase().split(',');
+    const configured = mappings.filter(pair => pair.startsWith(`${repo.toLowerCase()}=`));
+    if (configured.length > 1) throw new Error('Multiple push forks configured for this repository');
+    const fork = configured[0]?.split('=')[1] ??
+      git(this.cwd, ['config', '--local', '--get', 'cluster-ops.pushRepo'], { allow: [1] }).trim();
+    if (configured.length && !repoName.test(fork)) throw new Error('Invalid configured push fork');
     const push = fork ? repositoryInfo(this.cwd, fork) : info;
+    if (configured.length && (push.id === info.id || push.parent?.id !== info.id)) throw new Error('Configured push repository is not a fork of the target');
     if (!repoName.test(push.full_name) || !allow.includes(push.full_name.toLowerCase())) throw new Error('The push repository is outside the worker write scope');
     return { repo: info.full_name, repoId: info.id, pushRepo: push.full_name, pushRepoId: push.id, base: info.default_branch };
   }
@@ -50,7 +56,7 @@ export class DeploymentPR {
     }
   }
 
-  proposal(target: Target) {
+  proposal(target = this.target()) {
     const branch = taskBranch(this.cwd);
     const state = this.recover(target, branch);
     if (state.pr) return { ...state, branch };
@@ -65,12 +71,16 @@ export class DeploymentPR {
     return { ...state, branch, base, ...candidate };
   }
 
-  async propose(spec: Proposal, confirm: Confirm, signal?: AbortSignal) {
+  async propose(spec: Proposal, confirm: Confirm, signal?: AbortSignal,
+    expected?: { base: string; tree: string; local: string; recordApproval?: () => void }) {
     const target = this.target();
     const reviewed = this.proposal(target);
     if (reviewed.pr) return reviewed.pr;
     const { base, branch, patch, tree } = reviewed;
     if (!base || !patch || !tree) throw new Error('Proposal snapshot unavailable');
+    if (expected && (base !== expected.base || tree !== expected.tree || reviewed.local !== expected.local)) {
+      throw new Error('Proposal changed since review. Review and confirm the new candidate.');
+    }
     if (!await confirm(`Create PR ${target.repo}:${target.base}\n${spec.title}\n${spec.impact}\n${spec.body}\nBase ${base}\nCandidate tree ${tree}`, patch)) return { state: 'cancelled' };
     return this.write(async () => {
       signal?.throwIfAborted();
@@ -83,6 +93,7 @@ export class DeploymentPR {
       }
       await setImmediate();
       signal?.throwIfAborted();
+      expected?.recordApproval?.();
       const sha = now.local === base ? recordCommit(this.cwd, branch, base, tree, spec.title) : now.local;
       const ref = `refs/heads/${branch}`;
       if (!now.pushed) {

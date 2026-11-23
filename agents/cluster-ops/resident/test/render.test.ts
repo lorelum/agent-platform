@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { git, snapshot } from '../src/worktree';
-import { bindAccess, renderTree, requireStateless, workload } from '../src/render';
-import { matchesGitHubSource } from '../src/evidence';
+import { bindAccess, renderTree, requireEnvironmentChanges, requireStateless, workload } from '../src/render';
+import { matchesGitHubSource } from '../src/rollout';
 
 const image = `ghcr.io/fixture/demo@sha256:${'a'.repeat(64)}`;
 const target = { kind: 'Deployment', namespace: 'test', name: 'demo', container: 'app' };
@@ -46,4 +46,36 @@ test('a probe address must route through the rendered Service to the reviewed wo
   bindAccess([service], deployment, target);
   expect(() => bindAccess([service], deployment, { ...target, address: 'http://other.test.svc:8080/version' })).toThrow('does not route');
   expect(() => bindAccess([{ ...service, spec: { ...service.spec, selector: { app: 'other' } } }], deployment, target)).toThrow('does not select');
+});
+
+test('a Deployment rendered into prod is outside the test grant', () => {
+  const prior = process.env.CLUSTER_OPS_ENVIRONMENT_NAMESPACES;
+  process.env.CLUSTER_OPS_ENVIRONMENT_NAMESPACES = 'test:infra-test';
+  const cwd = mkdtempSync(join(tmpdir(), 'cluster-ops-namespace-'));
+  try {
+    git(cwd, ['init', '-b', 'main']);
+    git(cwd, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'Base']);
+    mkdirSync(join(cwd, 'apps', 'test'), { recursive: true });
+    writeFileSync(join(cwd, 'apps', 'kustomization.yaml'), 'resources: [test]\n');
+    writeFileSync(join(cwd, 'apps', 'test', 'kustomization.yaml'), 'resources: [demo.yaml]\nnamespace: infra-prod\n');
+    writeFileSync(join(cwd, 'apps', 'test', 'demo.yaml'), 'apiVersion: apps/v1\nkind: Deployment\nmetadata: { name: demo }\n');
+    const { tree } = snapshot(cwd, 'HEAD');
+    expect(() => requireEnvironmentChanges([], renderTree(cwd, tree, 'apps'), 'test')).toThrow('outside the authorized test');
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+    if (prior === undefined) delete process.env.CLUSTER_OPS_ENVIRONMENT_NAMESPACES;
+    else process.env.CLUSTER_OPS_ENVIRONMENT_NAMESPACES = prior;
+  }
+});
+
+test('an omitted address cannot hide ingress and public entrypoints fail team-only review', () => {
+  const deployment = { spec: { template: { metadata: { labels: { app: 'demo' } } } } };
+  const metadata = { name: 'demo', namespace: 'test' };
+  const service = { kind: 'Service', metadata, spec: { selector: { app: 'demo' }, ports: [{ name: 'http', port: 8080 }] } };
+  const routes = [{ match: 'Host(`demo.example.invalid`)', services: [{ name: 'demo', port: 'http' }] }];
+  const ingress = { kind: 'IngressRoute', metadata, spec: { routes, entryPoints: ['webinternal'] } };
+  const target = { namespace: 'test', service: 'demo', address: 'http://demo.example.invalid/version' };
+  expect(bindAccess([service, ingress], deployment, target).endpoints).toEqual([{ origin: 'http://demo.example.invalid', service: 'demo' }]);
+  expect(() => bindAccess([service, ingress], deployment, { namespace: 'test' })).toThrow('has an ingress');
+  expect(() => bindAccess([service, { ...ingress, spec: { routes, entryPoints: ['websecure'] } }], deployment, target)).toThrow('outside team-only access');
 });

@@ -77,13 +77,12 @@ function inWorktree(cwd: string, path: string) {
   return file;
 }
 
-export function readSource(cwd: string, revision: string, path?: string) {
+export function readSource(cwd: string, revision: string, path?: string, offset = 0) {
   if (!oid.test(revision)) throw new Error('Use a full source commit SHA');
-  if (path) {
-    inWorktree(cwd, path);
-    return git(cwd, ['show', `${revision}:${path}`]).slice(0, 36_000);
-  }
-  return git(cwd, ['ls-tree', '-r', '--name-only', revision]).slice(0, 36_000);
+  if (path) inWorktree(cwd, path);
+  const data = path ? git(cwd, ['show', `${revision}:${path}`]) : git(cwd, ['ls-tree', '-r', '--name-only', revision]);
+  const end = offset + 36_000;
+  return end < data.length ? { text: data.slice(offset, end), truncated: true, nextOffset: end } : data.slice(offset);
 }
 
 export function prepare(cwd: string, path: string, text: string) {

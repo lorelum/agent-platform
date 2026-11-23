@@ -27,7 +27,7 @@ interface Ruleset {
 export interface Target { repo: string; repoId: number; pushRepo: string; pushRepoId: number; base: string }
 const path = (repo: string) => `repos/${repo}`;
 export const pull = (cwd: string, repo: string, number: number) => gh<Pull>(cwd, `${path(repo)}/pulls/${number}`);
-export const repositoryInfo = (cwd: string, repo: string) => gh<{ id: number; full_name: string; default_branch: string; allow_squash_merge?: boolean }>(cwd, path(repo));
+export const repositoryInfo = (cwd: string, repo: string) => gh<{ id: number; full_name: string; default_branch: string; allow_squash_merge?: boolean; parent?: { id: number } }>(cwd, path(repo));
 
 export function file(cwd: string, repo: string, ref: string, path: string) {
   if (!repoName.test(repo) || !oid.test(ref) || !path || path.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('Expected repository, full commit SHA and file path');

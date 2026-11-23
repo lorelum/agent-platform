@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import type { CustomTool, ExtensionUIContext } from '../../../omp/resident/node_modules/@oh-my-pi/pi-coding-agent/src/index';
-import type { Type } from '../../../omp/resident/node_modules/@oh-my-pi/omptype/src/typebox';
+import type { CustomTool, ExtensionUIContext, Type } from './omp-runtime';
+import { observeApprovedRelease, reviewRelease, saveApprovedRelease, type ApprovedRelease, type DeploymentReview } from './candidate';
 import { checkImage } from './check';
 import { gh, oid, repoName } from './command';
 import { DeploymentPR } from './deploy';
-import { deploymentEvidence, releaseRuns, resolveReleaseImage, verifyArtifact, type Artifact, type Rollout } from './evidence';
+import { publishedTags, releaseRuns, resolveReleaseImage, verifyArtifact, type Artifact } from './release';
 import { file } from './github';
 import { deploymentContext, openTask } from './task';
-import { bindAccess, canonical, changedWorkloads, renderTree, requireStateless, workload } from './render';
+import { renderTree } from './render';
 import { git, head, prepare, readSource, repository, snapshot, taskBranch } from './worktree';
 
 const template = 'repos/lorelum/infra-gitops/contents/docs/templates/service-repository/ci.yml';
@@ -43,14 +43,13 @@ function validateDeploymentFiles(cwd: string, base: string, tree: string) {
 }
 
 export function tools(anchor: string, S: typeof Type, ui: () => ExtensionUIContext | undefined, rpc: boolean, session: () => string = () => ''): CustomTool[] {
-  let cwd = anchor;
-  let pr = new DeploymentPR(cwd);
-  let environment: string | undefined;
+  let task = { pr: new DeploymentPR(anchor), environment: undefined as string | undefined };
+  const checkout = () => task.pr.cwd;
   const text = S.String({ minLength: 1, maxLength: 36_000 });
   const small = S.String({ minLength: 1, maxLength: 300 });
   const artifact = S.Object({ repo: small, sha: small, run: S.Integer({ minimum: 1 }), tag: small, image: small });
   const rollout = S.Object({ fluxNamespace: small, source: small, kustomization: small, namespace: small,
-    kind: S.Union([S.Literal('Deployment'), S.Literal('StatefulSet'), S.Literal('DaemonSet'), S.Literal('Job')]), name: small, container: small,
+    kind: S.Literal('Deployment'), name: small, container: small,
     service: S.Optional(small), address: S.Optional(small), expectedVersion: S.Optional(small) });
   const goal = S.Object({ environment: small, access: small, downtime: small, data: small, ci: small });
   const proposal = { title: small, body: text, impact: goal };
@@ -59,7 +58,7 @@ export function tools(anchor: string, S: typeof Type, ui: () => ExtensionUIConte
     if (!context || signal?.aborted) return false;
     const id = randomUUID();
     const approved = 'Confirm this reviewed change';
-    const question = `${summary}\n\n${rpc ? `Review the exact task worktree in Changes (${cwd}).` : `Review the exact Git diff from review_task first (${cwd}).`}\nFor a changed snapshot, cancel and review again.`;
+    const question = `${summary}\n\nReview the exact ${rpc ? 'Changes checkout' : 'Git diff checkout'} (${checkout()}).\nFor a changed snapshot, cancel and review again.`;
     if (!context.askDialog) {
       const choice = await context.select(question, ['Cancel', approved, 'Other (type your own)']);
       return !signal?.aborted && choice === approved;
@@ -75,18 +74,18 @@ export function tools(anchor: string, S: typeof Type, ui: () => ExtensionUIConte
       answer.customInput === undefined && !answer.customInputImages?.length && !answer.note && !answer.noteImages?.length && !answer.timedOut;
   };
   // A review is local to this process and authorizes no write on its own.
-  let reviewed: { key: string; patch: string } | undefined;
-  const gitops = () => Boolean(process.env.CLUSTER_OPS_GITOPS_REPO) && repository(cwd).toLowerCase() === process.env.CLUSTER_OPS_GITOPS_REPO?.toLowerCase();
+  let reviewed: DeploymentReview | undefined;
+  const gitops = () => Boolean(process.env.CLUSTER_OPS_GITOPS_REPO) && repository(checkout()).toLowerCase() === process.env.CLUSTER_OPS_GITOPS_REPO?.toLowerCase();
   function rendered(candidate: { base: string; tree: string }, selectedEnvironment: string) {
-    validateDeploymentFiles(cwd, candidate.base, candidate.tree);
-    const changed = git(cwd, ['diff', '--name-only', '-z', candidate.base, candidate.tree]).split('\0').filter(Boolean);
+    validateDeploymentFiles(checkout(), candidate.base, candidate.tree);
+    const changed = git(checkout(), ['diff', '--name-only', '-z', candidate.base, candidate.tree]).split('\0').filter(Boolean);
     if (changed.some(path => !path.startsWith(`apps/${selectedEnvironment}/`))) {
       throw new Error('Deployment changes must stay in the selected GitOps environment');
     }
-    return renderTree(cwd, candidate.tree, 'apps');
+    return renderTree(checkout(), candidate.tree, 'apps');
   }
   const withReviewedPatch = (kind: 'proposal' | 'merge', signal?: AbortSignal) => async (summary: string, patch: string) => {
-    if (reviewed?.key !== `${cwd}:${kind}:${head(cwd)}` || reviewed.patch !== patch) throw new Error('Run review_task for the current operation before asking for confirmation');
+    if (reviewed?.operation !== kind || reviewed.local !== head(checkout()) || reviewed.patch !== patch) throw new Error('Run review_task for the current operation before asking for confirmation');
     reviewed = undefined;
     return confirm(signal)(summary, patch);
   };
@@ -102,51 +101,50 @@ export function tools(anchor: string, S: typeof Type, ui: () => ExtensionUIConte
         deploymentContext(anchor, params.environment);
         const path = openTask(anchor, params.repo, params.environment, session());
         const next = new DeploymentPR(path);
-        const remote = next.recover();
-        cwd = path;
-        pr = next;
-        environment = params.environment;
+        const destination = next.target();
+        const remote = next.recover(destination);
+        task = { pr: next, environment: params.environment };
         reviewed = undefined;
-        return result({ path, branch: taskBranch(path), ...remote });
+        return result({ path, branch: taskBranch(path), pushRepository: destination.pushRepo, ...remote });
       } },
     { name: 'source', label: 'Inspect source', description: 'Read a committed local source tree at an exact SHA. Without a path, lists files.', approval: 'read', loadMode: 'essential',
-      parameters: S.Object({ sha: small, path: S.Optional(small) }), async execute(_id, { sha, path }) { return result(readSource(cwd, sha, path)); } },
+      parameters: S.Object({ sha: small, path: S.Optional(small), offset: S.Optional(S.Integer({ minimum: 0 })) }), async execute(_id, { sha, path, offset }) { return result(readSource(checkout(), sha, path, offset)); } },
     { name: 'github_source', label: 'Inspect GitHub source', description: 'Read a committed GitHub file or list Git tree paths for an exact SHA. Use the organization GitOps templates and source facts to determine the deployment route.', approval: 'read', loadMode: 'essential',
       parameters: S.Object({ repo: small, sha: small, path: S.Optional(small) }), async execute(_id, { repo, sha, path }) {
-        if (path) return result(file(cwd, repo, sha, path));
+        if (path) return result(file(checkout(), repo, sha, path));
         if (!repoName.test(repo) || !oid.test(sha)) throw new Error('Expected repository and immutable SHA');
-        const tree = gh<{ tree: { path: string }[]; truncated: boolean }>(cwd, `repos/${repo}/git/trees/${sha}?recursive=1`);
+        const tree = gh<{ tree: { path: string }[]; truncated: boolean }>(checkout(), `repos/${repo}/git/trees/${sha}?recursive=1`);
         return result({ paths: tree.tree.slice(0, 500).map(entry => entry.path), truncated: tree.truncated || tree.tree.length > 500 });
       } },
     { name: 'github_revision', label: 'Find source revision', description: 'Resolve a repository’s default branch to an immutable source SHA for investigation.', approval: 'read', loadMode: 'essential',
       parameters: S.Object({ repo: small }), async execute(_id, { repo }) {
         if (!repoName.test(repo)) throw new Error('Expected a GitHub repository');
-        const revision = gh<{ sha: string; html_url: string }>(cwd, `repos/${repo}/commits/HEAD`);
+        const revision = gh<{ sha: string; html_url: string }>(checkout(), `repos/${repo}/commits/HEAD`);
         return result({ sha: revision.sha, url: revision.html_url });
       } },
     { name: 'prepare_file', label: 'Prepare local file', description: 'Write text only in the task checkout. No additional approval is needed for this local preparation.',
       approval: { tier: 'write', policy: 'allow' }, loadMode: 'essential',
       parameters: S.Object({ path: small, text }), async execute(_id, params) {
-        pr.target();
-        prepare(cwd, params.path, params.text);
+        task.pr.target();
+        prepare(checkout(), params.path, params.text);
         reviewed = undefined;
-        return result(`Prepared ${params.path} in ${cwd}`);
+        return result(`Prepared ${params.path} in ${checkout()}`);
       } },
     { name: 'prepare_publish_ci', label: 'Prepare release CI from organization template', description: 'Install the trusted publishing workflow in the local source checkout without remote writes. Check the source build contract first.',
       approval: { tier: 'write', policy: 'allow' }, loadMode: 'essential',
       parameters: S.Object({ service: small }), async execute(_id, { service }) {
-        pr.target();
+        task.pr.target();
         if (gitops()) throw new Error('Release CI belongs in the source worktree');
-        prepare(cwd, '.github/workflows/ci.yml', ciTemplate(cwd, service));
+        prepare(checkout(), '.github/workflows/ci.yml', ciTemplate(checkout(), service));
         reviewed = undefined;
         return result('Prepared the organization CI template. Inspect the source build contract and run review_task.');
       } },
     { name: 'render_task', label: 'Validate GitOps render', description: 'Render the exact candidate GitOps tree locally before review. This does not execute workload code or contact a cluster. Report object identities, without dumping Secret data.', approval: 'read', loadMode: 'essential',
       parameters: S.Object({}), async execute() {
-        if (!environment || !gitops()) throw new Error('Open a GitOps task for the selected environment');
-        const candidate = pr.proposal(pr.target());
+        if (!task.environment || !gitops()) throw new Error('Open a GitOps task for the selected environment');
+        const candidate = task.pr.proposal();
         if (!candidate.base || !candidate.tree) throw new Error('Prepare a candidate before rendering');
-        const docs = rendered({ base: candidate.base, tree: candidate.tree }, environment);
+        const docs = rendered({ base: candidate.base, tree: candidate.tree }, task.environment);
         return result({ tree: candidate.tree, objects: docs.flatMap(doc => {
           const metadata = doc.metadata;
           return metadata && typeof metadata === 'object' && 'name' in metadata
@@ -159,98 +157,82 @@ export function tools(anchor: string, S: typeof Type, ui: () => ExtensionUIConte
       parameters: S.Object({ image: small, port: S.Integer({ minimum: 1, maximum: 65535 }), path: small, expectedVersion: small }),
       async execute(_id, { image, port, path, expectedVersion }) { return result(checkImage(image, port, path, expectedVersion)); } },
     { name: 'review_task', label: 'Review exact Git diff', description: 'Recover the task PR if present. Display the exact Git diff, including untracked text files, before proposal or merge approval.', approval: 'read', loadMode: 'essential',
-      parameters: S.Object({ operation: S.Union([S.Literal('proposal'), S.Literal('merge')]) }), async execute(_id, { operation }) {
+      parameters: S.Object({ operation: S.Union([S.Literal('proposal'), S.Literal('merge')]), artifact: S.Optional(artifact), target: S.Optional(rollout), ciService: S.Optional(small) }),
+      async execute(_id, params) {
+        const { operation } = params;
+        const active = task;
+        const cwd = active.pr.cwd;
         reviewed = undefined;
-        const target = pr.target();
-        const state = pr.recover(target);
-        if (operation === 'proposal' && state.pr) return result(state.pr);
-        const candidate = operation === 'proposal' ? pr.proposal(target) : undefined;
-        if (operation === 'merge' && !state.pr) throw new Error('No task PR to review');
-        if (state.pr?.merged) return result(pr.mergedCommit(target, state.pr));
-        const base = candidate?.base ?? state.pr?.base.sha;
-        if (!base) throw new Error('Base unavailable');
-        const snapshotNow = snapshot(cwd, base);
-        if (operation === 'merge' && snapshotNow.tree !== git(cwd, ['rev-parse', `${state.local}^{tree}`]).trim()) throw new Error('Worktree differs from the PR head. Review a clean task worktree.');
-        reviewed = { key: `${cwd}:${operation}:${state.local}`, patch: snapshotNow.patch };
-        return result(`Worktree: ${cwd}\nBranch: ${taskBranch(cwd)}\nBase: ${base}\nTree: ${snapshotNow.tree}\n${snapshotNow.patch}`);
+        if (operation === 'merge') {
+          const target = active.pr.target();
+          const state = active.pr.recover(target);
+          if (!state.pr) throw new Error('No task PR to review');
+          if (state.pr.merged) return result(active.pr.mergedCommit(target, state.pr));
+          const base = state.pr.base.sha;
+          const current = snapshot(cwd, base);
+          if (current.tree !== git(cwd, ['rev-parse', `${state.local}^{tree}`]).trim()) throw new Error('Worktree differs from the PR head');
+          reviewed = { operation, local: state.local, base, ...current };
+        } else {
+          const candidate = active.pr.proposal();
+          if (candidate.pr) return result(candidate.pr);
+          const { local, base, tree, patch } = candidate;
+          if (!base || !tree || !patch) throw new Error('Prepare a candidate before review');
+          let release: ApprovedRelease | undefined;
+          if (gitops()) {
+            if (!active.environment || !params.artifact || !params.target) throw new Error('Select the GitOps environment, rollout target and artifact when reviewing');
+            release = await reviewRelease(cwd, active.environment, base, rendered({ base, tree }, active.environment), params.artifact, params.target);
+          } else if (params.ciService) {
+            const workflow = git(cwd, ['show', `${tree}:.github/workflows/ci.yml`]);
+            if (workflow.replaceAll('\r\n', '\n') !== ciTemplate(cwd, params.ciService).replaceAll('\r\n', '\n')) throw new Error('Publishing workflow differs from the trusted organization template');
+            const files = git(cwd, ['diff', '--name-only', '-z', base, tree, '--', '.github']).split('\0').filter(Boolean);
+            if (files.some(path => path !== '.github/workflows/ci.yml')) throw new Error('Source proposals must leave unrelated GitHub configuration unchanged');
+          }
+          if (task !== active) throw new Error('Task changed during review');
+          reviewed = { operation, local, base, tree, patch, release, ciService: params.ciService };
+        }
+        const review = reviewed;
+        return result(`Worktree: ${cwd}\nBranch: ${taskBranch(cwd)}\nBase: ${review.base}\nTree: ${review.tree}\n${review.release?.summary ?? ''}\n${review.patch}`);
       } },
     { name: 'propose_deployment', label: 'Confirm and create PR', description: 'After review_task and user review, request approval for the exact candidate, then commit, push and create or recover the PR. For GitOps pass the verified artifact and explain any prerequisite gates; for source CI pass the template service name.', approval: 'write', loadMode: 'essential',
-      parameters: S.Object({ ...proposal, artifact: S.Optional(artifact), target: S.Optional(rollout), ciService: S.Optional(small) }),
+      parameters: S.Object({ ...proposal, ciService: S.Optional(small) }),
       async execute(_id, params, _update, _context, signal) {
-        const task = pr;
-        let binding = '';
-        const candidate = pr.proposal(pr.target());
-        if (candidate.pr) return result(candidate.pr);
-        if (!candidate.patch || !candidate.base || !candidate.tree) throw new Error('Prepare and review the changes first');
-        if (gitops()) {
-          if (!environment || environment !== params.impact.environment || !params.artifact || !params.target) {
-            throw new Error('Select the GitOps environment and provide the intended workload and artifact');
+        const active = task;
+        const review = reviewed;
+        const cwd = active.pr.cwd;
+        const spec = { title: params.title, body: params.body, impact: review?.release
+          ? `Downtime ${params.impact.downtime}\nData ${params.impact.data}\nCI and runner ${params.impact.ci}`
+          : impact(params.impact) };
+        return result(await active.pr.propose(spec, async (summary, patch) => {
+          if (task !== active || review !== reviewed || !review) throw new Error('Review the active task before proposing');
+          if (gitops() && !review.release) throw new Error('Review the resolved GitOps deployment first');
+          if (!gitops() && !review.ciService) {
+            if (!params.ciService) throw new Error('Review the source proposal with the service name');
+            const workflow = git(cwd, ['show', `${review.tree}:.github/workflows/ci.yml`]);
+            if (workflow.replaceAll('\r\n', '\n') !== ciTemplate(cwd, params.ciService).replaceAll('\r\n', '\n') ||
+                git(cwd, ['diff', '--name-only', '-z', review.base, review.tree, '--', '.github']).split('\0').filter(Boolean).some(path => path !== '.github/workflows/ci.yml')) {
+              throw new Error('Source proposal differs from the trusted publishing workflow');
+            }
           }
-          const docs = rendered({ base: candidate.base, tree: candidate.tree }, environment);
-          const selected = workload(docs, params.target, params.artifact.image);
-          const changed = changedWorkloads(renderTree(cwd, candidate.base, 'apps'), docs);
-          if (changed.length !== 1 || changed[0] !== selected.workload || params.target.kind !== 'Deployment') {
-            throw new Error('The first stateless deployment must change exactly the intended Deployment');
-          }
-          requireStateless(selected.pod);
-          bindAccess(docs, selected.workload, params.target);
-          const verified = await verifyArtifact(task.cwd, params.artifact);
-          binding = `\nWorkload ${params.target.namespace}/${params.target.kind}/${params.target.name} (${params.target.container})` +
-            `\nImage ${verified.image}\nAccess ${params.target.address ?? params.target.service ?? 'no ingress'}` +
-            (params.target.expectedVersion ? `\nExpected HTTP version ${params.target.expectedVersion}` : '');
-        } else {
-          if (!params.ciService) throw new Error('Source proposal must use the organization release CI template');
-          const workflow = git(cwd, ['show', `${candidate.tree}:.github/workflows/ci.yml`]);
-          if (workflow.replaceAll('\r\n', '\n') !== ciTemplate(cwd, params.ciService).replaceAll('\r\n', '\n')) throw new Error('Publishing workflow differs from the trusted organization template');
-          const workflows = git(cwd, ['diff', '--name-only', '-z', candidate.base, candidate.tree, '--', '.github']).split('\0').filter(Boolean);
-          if (workflows.some(path => path !== '.github/workflows/ci.yml')) throw new Error('Source proposals must leave unrelated GitHub configuration unchanged');
-        }
-        const request = { title: params.title, body: params.body, impact: impact(params.impact) };
-        return result(await task.propose(request, async (summary, patch) => {
-          if (cwd !== task.cwd || patch !== candidate.patch) throw new Error('Task or candidate changed after evidence checks');
-          const approved = await withReviewedPatch('proposal', signal)(summary + binding, patch);
-          if (approved && params.target && params.artifact && binding) {
-            // Evidence binding is not reusable write authorization.
-            git(task.cwd, ['config', '--local', 'cluster-ops.rollout', JSON.stringify({
-              tree: candidate.tree, artifact: params.artifact, target: params.target,
-            })]);
-          }
-          return approved;
-        }, signal));
+          return withReviewedPatch('proposal', signal)(`${summary}\n${review.release?.summary ?? ''}`, patch);
+        }, signal, review && { ...review, recordApproval: () => {
+          if (review.release) saveApprovedRelease(cwd, review.tree, review.release);
+        } }));
       } },
     { name: 'find_release', label: 'Find publication runs', description: 'Find publishing run IDs and status for the exact source SHA on its default branch. Use the source workflow to identify the GHCR package before resolving its release tag.', approval: 'read', loadMode: 'essential',
-      parameters: S.Object({ repo: small, sha: small }), async execute(_id, { repo, sha }) { return result(releaseRuns(cwd, repo, sha)); } },
+      parameters: S.Object({ repo: small, sha: small }), async execute(_id, { repo, sha }) { return result(releaseRuns(checkout(), repo, sha)); } },
+    { name: 'published_tags', label: 'Find published GHCR tags', description: 'Read published tags for a GHCR package and source SHA. Verify the digest and full revision with release_evidence.',
+      approval: 'read', loadMode: 'essential',
+      parameters: S.Object({ image: small, sha: small }), async execute(_id, { image, sha }) { return result(await publishedTags(checkout(), image, sha)); } },
     { name: 'resolve_release_image', label: 'Resolve immutable image reference', description: 'Resolve a GHCR image and release tag to an immutable digest. This is not provenance; use release_evidence to verify it before preparing GitOps.', approval: 'read', loadMode: 'essential',
-      parameters: S.Object({ image: small, tag: small }), async execute(_id, { image, tag }) { return result(await resolveReleaseImage(cwd, image, tag)); } },
+      parameters: S.Object({ image: small, tag: small }), async execute(_id, { image, tag }) { return result(await resolveReleaseImage(checkout(), image, tag)); } },
     { name: 'merge', label: 'Confirm and merge PR', description: 'Read checks and server-side merge safety, then request separate user approval for an exact PR head and base. Handoff if GitHub cannot enforce the merge boundary.', approval: 'write', loadMode: 'essential',
-      parameters: S.Object({ impact: goal }), async execute(_id, params, _update, _context, signal) { return result(await pr.merge(impact(params.impact), withReviewedPatch('merge', signal), signal)); } },
+      parameters: S.Object({ impact: goal }), async execute(_id, params, _update, _context, signal) { return result(await task.pr.merge(impact(params.impact), withReviewedPatch('merge', signal), signal)); } },
     { name: 'release_evidence', label: 'Verify source and OCI release', description: 'Establish whether an actual source publish finished and validate the release tag, source SHA and immutable digest.', approval: 'read', loadMode: 'essential',
-      parameters: artifact, async execute(_id, params: Artifact) { return result(await verifyArtifact(cwd, params)); } },
+      parameters: artifact, async execute(_id, params: Artifact) { return result(await verifyArtifact(checkout(), params)); } },
     { name: 'deployment_evidence', label: 'Verify GitOps deployment', description: 'After the task GitOps PR is merged, check Flux, target rollout, image identity and optional HTTP version from a configured network.', approval: 'read', loadMode: 'essential',
-      parameters: S.Object({ artifact, target: rollout }), async execute(_id, params: { artifact: Artifact; target: Rollout }) {
-        if (!gitops()) throw new Error('Open the actual GitOps task worktree');
-        const target = pr.target();
-        const { pr: current } = pr.recover(target);
-        if (!current?.merged) throw new Error('The PR has not merged. Cluster evidence checks are not started.');
-        const merge = pr.mergedCommit(target, current);
-        const checkout = cwd;
-        git(checkout, ['fetch', '--no-tags', 'origin', merge.sha]);
-        const merged = git(checkout, ['rev-parse', 'FETCH_HEAD']).trim();
-        if (merged !== merge.sha) throw new Error('Could not materialize the merged GitOps tree');
-        const approved = git(checkout, ['config', '--local', '--get', 'cluster-ops.rollout'], { allow: [1] }).trim();
-        const exact = git(checkout, ['rev-parse', `${current.head.sha}^{tree}`]).trim();
-        if (!approved || canonical(JSON.parse(approved)) !== canonical({ tree: exact, artifact: params.artifact, target: params.target })) {
-          throw new Error('The requested deployment evidence does not match the approved target and artifact');
-        }
-        const reviewedDocs = renderTree(checkout, exact, 'apps');
-        const docs = renderTree(checkout, merged, 'apps');
-        const selected = workload(docs, params.target, params.artifact.image);
-        if (canonical(selected.workload) !== canonical(workload(reviewedDocs, params.target, params.artifact.image).workload)) {
-          throw new Error('Merged workload differs from the approved workload');
-        }
-        bindAccess(docs, selected.workload, params.target);
-        const verified = await verifyArtifact(checkout, params.artifact);
-        return result(await deploymentEvidence(checkout, target.repo, target.base, merge, verified, params.target));
+      parameters: S.Object({}), async execute() {
+        if (!gitops()) throw new Error('Open the GitOps task');
+        return result(await observeApprovedRelease(task.pr));
       } },
   ];
 }

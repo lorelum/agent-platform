@@ -83,36 +83,105 @@ export function changedWorkloads(before: Record<string, unknown>[], after: Recor
   }).concat([...previous.keys()].map(key => ({ removedWorkload: key })));
 }
 
+export function requireEnvironmentNamespace(environment: string, namespace: string) {
+  const grants = (process.env.CLUSTER_OPS_ENVIRONMENT_NAMESPACES ?? '').split(',');
+  if (!grants.includes(`${environment}:${namespace}`)) throw new Error(`Namespace ${namespace} is outside the authorized ${environment} environment`);
+}
+
+export function requireEnvironmentChanges(before: Record<string, unknown>[], after: Record<string, unknown>[], environment: string) {
+  const identity = (doc: Record<string, unknown>) => {
+    const metadata = object(doc.metadata);
+    return `${doc.apiVersion}/${doc.kind}/${metadata.namespace ?? ''}/${metadata.name}`;
+  };
+  const previous = new Map(before.map(doc => [identity(doc), doc]));
+  const allowed = ['Deployment', 'Service', 'IngressRoute', 'ConfigMap', 'NetworkPolicy', 'ServiceAccount'];
+  const check = (doc: Record<string, unknown>) => {
+    const namespace = object(doc.metadata).namespace;
+    if (typeof namespace !== 'string' || !allowed.includes(String(doc.kind))) {
+      throw new Error('The rendered deployment changes an unsupported or cluster-scoped resource');
+    }
+    requireEnvironmentNamespace(environment, namespace);
+  };
+  for (const doc of after) {
+    const key = identity(doc);
+    if (canonical(doc) !== canonical(previous.get(key))) check(doc);
+    previous.delete(key);
+  }
+  for (const removed of previous.values()) check(removed);
+}
+
 export function bindAccess(docs: Record<string, unknown>[], selected: Record<string, unknown>, target: {
   namespace: string; service?: string; address?: string;
 }) {
-  if (!target.service && !target.address) return;
-  const namespaced = docs.filter(doc => {
-    const metadata = object(doc.metadata);
-    return (metadata.namespace ?? 'default') === target.namespace;
-  });
-  const services = namespaced.filter(doc => doc.kind === 'Service' && object(doc.metadata).name === target.service);
-  if (services.length !== 1) throw new Error('Expected one rendered Service for the requested access');
-  const spec = object(services[0].spec);
-  const selector = object(spec.selector);
+  const namespaced = docs.filter(doc => (object(doc.metadata).namespace ?? 'default') === target.namespace);
   const labels = object(object(object(object(selected.spec).template).metadata).labels);
-  if (Object.keys(selector).length === 0 || Object.entries(selector).some(([key, value]) => labels[key] !== value)) {
-    throw new Error('The rendered Service does not select the intended workload');
+  const services = namespaced.filter(doc => {
+    if (doc.kind !== 'Service') return false;
+    const selector = object(doc.spec).selector;
+    if (!selector) return false;
+    const terms = Object.entries(object(selector));
+    return terms.length > 0 && terms.every(([key, value]) => labels[key] === value);
+  });
+  const portsByService = new Map(services.map(service => {
+    const spec = object(service.spec);
+    if ((spec.type && spec.type !== 'ClusterIP') || (Array.isArray(spec.externalIPs) && spec.externalIPs.length)) {
+      throw new Error('Team-only deployment requires ClusterIP Services without external IPs');
+    }
+    return [object(service.metadata).name, Array.isArray(spec.ports) ? spec.ports.map(object) : []];
+  }));
+  const endpoints: { origin: string; service: unknown }[] = [];
+  for (const doc of docs) {
+    const namespace = object(doc.metadata).namespace ?? 'default';
+    if (doc.kind === 'Ingress' && namespace === target.namespace && portsByService.size) {
+      const spec = object(doc.spec);
+      const backends = [spec.defaultBackend, ...(Array.isArray(spec.rules) ? spec.rules.flatMap(rule => {
+        const http = object(rule).http;
+        const paths = http && object(http).paths;
+        return Array.isArray(paths) ? paths.map(path => object(path).backend) : [];
+      }) : [])];
+      if (backends.some(backend => {
+        const service = backend && object(backend).service;
+        return service && portsByService.has(object(service).name);
+      })) throw new Error('Team-only deployment requires the supported internal IngressRoute');
+    }
+    if (doc.kind !== 'IngressRoute') continue;
+    const spec = object(doc.spec);
+    if (!Array.isArray(spec.routes)) continue;
+    for (const route of spec.routes.map(object)) {
+      if (!Array.isArray(route.services)) continue;
+      for (const backend of route.services.map(object)) {
+        const ports = portsByService.get(backend.name);
+        if ((backend.namespace ?? namespace) !== target.namespace || !ports) continue;
+        const entrypoints = spec.entryPoints;
+        const tls = spec.tls != null;
+        const expected = tls ? 'websecureinternal' : 'webinternal';
+        const host = typeof route.match === 'string' && /^Host\(`([a-z0-9.-]+)`\)$/.exec(route.match)?.[1];
+        if (!Array.isArray(entrypoints) || entrypoints.length !== 1 || entrypoints[0] !== expected || !host ||
+            !ports.some(port => port.port === backend.port || port.name === backend.port)) {
+          throw new Error('Rendered route is outside team-only access or has an invalid TLS or Service port binding');
+        }
+        endpoints.push({ origin: `${tls ? 'https' : 'http'}://${host}`, service: backend.name });
+      }
+    }
   }
-  if (!target.address) return;
+  if (!target.service && !target.address) {
+    if (endpoints.length) throw new Error('Rendered workload has an ingress. Select its Service and address for review');
+    return { services: [...portsByService.keys()], endpoints };
+  }
+  const ports = portsByService.get(target.service);
+  if (!ports) throw new Error('The rendered Service does not select the intended workload');
+  if (!target.address) {
+    if (endpoints.length) throw new Error('Rendered workload has an ingress. Include its address for review');
+    return { services: [...portsByService.keys()], endpoints };
+  }
   const url = new URL(target.address);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Expected a plain HTTP(S) service address');
   const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
-  if (url.hostname === `${target.service}.${target.namespace}.svc` &&
-      Array.isArray(spec.ports) && spec.ports.some(p => object(p).port === port)) return;
-  const bound = namespaced.filter(doc => doc.kind === 'IngressRoute').some(doc => {
-    const routes = object(doc.spec).routes;
-    return Array.isArray(routes) && routes.map(object).some(route =>
-      route.match === `Host(\`${url.hostname}\`)` && Array.isArray(route.services) &&
-      route.services.some(service => object(service).name === target.service &&
-        (object(service).namespace ?? target.namespace) === target.namespace));
-  });
-  if (!bound) throw new Error('The requested HTTP host does not route to the rendered Service');
+  const direct = url.hostname === `${target.service}.${target.namespace}.svc` && ports.some(p => p.port === port);
+  if (!direct && !endpoints.some(endpoint => endpoint.origin === url.origin && endpoint.service === target.service)) {
+    throw new Error('The requested HTTP host does not route to the rendered Service');
+  }
+  return { services: [...portsByService.keys()], endpoints };
 }
 
 export function requireStateless(pod: Record<string, unknown>) {
