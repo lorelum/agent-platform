@@ -8,7 +8,7 @@ import { publishedTags, releaseRuns, resolveReleaseImage, verifyArtifact, type A
 import { file } from './github';
 import { deploymentContext, openTask } from './task';
 import { renderTree } from './render';
-import { git, head, prepare, readSource, repository, snapshot, taskBranch } from './worktree';
+import { git, head, prepare, readSource, remoteHead, repository, snapshot, taskBranch } from './worktree';
 
 const template = 'repos/lorelum/infra-gitops/contents/docs/templates/service-repository/ci.yml';
 
@@ -103,6 +103,18 @@ export function tools(anchor: string, S: typeof Type, ui: () => ExtensionUIConte
         const next = new DeploymentPR(path);
         const destination = next.target();
         const remote = next.recover(destination);
+        if (!remote.pr && !remote.pushed && destination.repo.toLowerCase() === process.env.CLUSTER_OPS_GITOPS_REPO?.toLowerCase()) {
+          const base = remoteHead(path, destination.repo, destination.base);
+          if (!base) throw new Error('The target branch no longer exists');
+          if (base !== remote.local) {
+            git(path, ['fetch', '--no-tags', 'origin', base]);
+            try { git(path, ['merge', '--ff-only', base]); } catch {
+              throw new Error('Could not advance the local task to the current GitOps base. Preserve the candidate and resolve overlapping local changes before continuing.');
+            }
+            remote.local = head(path);
+            if (remote.local !== base) throw new Error('The local task has commits beyond the current GitOps base. Reprepare the candidate before continuing.');
+          }
+        }
         task = { pr: next, environment: params.environment };
         reviewed = undefined;
         return result({ path, branch: taskBranch(path), pushRepository: destination.pushRepo, ...remote });

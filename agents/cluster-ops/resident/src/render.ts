@@ -88,7 +88,8 @@ export function requireEnvironmentNamespace(environment: string, namespace: stri
   if (!grants.includes(`${environment}:${namespace}`)) throw new Error(`Namespace ${namespace} is outside the authorized ${environment} environment`);
 }
 
-export function requireEnvironmentChanges(before: Record<string, unknown>[], after: Record<string, unknown>[], environment: string) {
+export function requireEnvironmentChanges(before: Record<string, unknown>[], after: Record<string, unknown>[], environment: string,
+  certificates: readonly { namespace: string; name: unknown; host: string }[] = []) {
   const identity = (doc: Record<string, unknown>) => {
     const metadata = object(doc.metadata);
     const group = String(doc.apiVersion ?? '').split('/').slice(0, -1).join('/');
@@ -97,12 +98,29 @@ export function requireEnvironmentChanges(before: Record<string, unknown>[], aft
   const previous = new Map(before.map(doc => [identity(doc), doc]));
   const additions: Record<string, unknown>[] = [];
   const existing: string[] = [];
+  let registration: { namespace: string; name: unknown; host: string } | undefined;
   for (const doc of after) {
     const key = identity(doc);
     const prior = previous.get(key);
     previous.delete(key);
     if (prior) {
-      if (canonical(prior) !== canonical(doc)) existing.push(`modify ${key}`);
+      if (canonical(prior) === canonical(doc)) continue;
+      const metadata = object(doc.metadata);
+      if (!registration && doc.kind === 'Certificate' && doc.apiVersion === 'cert-manager.io/v1') {
+        const oldSpec = object(prior.spec);
+        const spec = object(doc.spec);
+        const dnsNames = spec.dnsNames;
+        const binding = certificates.find(cert => cert.namespace === metadata.namespace && cert.name === metadata.name &&
+          Array.isArray(oldSpec.dnsNames) && !oldSpec.dnsNames.includes(cert.host) &&
+          Array.isArray(dnsNames) && dnsNames.length === oldSpec.dnsNames.length + 1 &&
+          canonical({ ...doc, spec: { ...spec, dnsNames: dnsNames.filter(name => name !== cert.host) } }) === canonical(prior));
+        if (binding) {
+          requireEnvironmentNamespace(environment, binding.namespace);
+          registration = binding;
+          continue;
+        }
+      }
+      existing.push(`modify ${key}`);
     } else {
       const namespace = object(doc.metadata).namespace;
       if (typeof namespace !== 'string') throw new Error(`First deployment cannot add cluster-scoped resource ${key}`);
@@ -112,7 +130,7 @@ export function requireEnvironmentChanges(before: Record<string, unknown>[], aft
   }
   for (const key of previous.keys()) existing.push(`delete ${key}`);
   if (existing.length) throw new Error(`First deployment changes existing resources. Review their ownership and impact separately: ${existing.join(', ')}`);
-  return additions;
+  return { additions, registration };
 }
 
 export function requireServiceAdditions(additions: Record<string, unknown>[], deployment: Record<string, unknown>, pod: Record<string, unknown>, access: { services: unknown[] }) {
@@ -156,17 +174,32 @@ export function requireServiceAdditions(additions: Record<string, unknown>[], de
   }
 }
 
+function podLabels(workload: Record<string, unknown>) {
+  if (workload.kind === 'Pod') return object(object(workload.metadata).labels ?? {});
+  const spec = object(workload.spec);
+  const podSpec = workload.kind === 'CronJob' ? object(object(spec.jobTemplate).spec) : spec;
+  const template = object(podSpec.template);
+  return object(object(template.metadata ?? {}).labels ?? {});
+}
+
 export function bindAccess(docs: Record<string, unknown>[], selected: Record<string, unknown>, target: {
   namespace: string; service?: string; address?: string;
 }) {
   const namespaced = docs.filter(doc => (object(doc.metadata).namespace ?? 'default') === target.namespace);
-  const labels = object(object(object(object(selected.spec).template).metadata).labels);
+  const labels = podLabels(selected);
   const services = namespaced.filter(doc => {
     if (doc.kind !== 'Service') return false;
     const selector = object(doc.spec).selector;
     if (!selector) return false;
     const terms = Object.entries(object(selector));
-    return terms.length > 0 && terms.every(([key, value]) => labels[key] === value);
+    const matches = (candidate: Record<string, unknown>) => terms.every(([key, value]) => candidate[key] === value);
+    if (!terms.length || !matches(labels)) return false;
+    const conflicts = namespaced.filter(doc => doc !== selected && workloadKinds.includes(String(doc.kind)) && matches(podLabels(doc)));
+    if (conflicts.length) {
+      const names = conflicts.map(doc => `${doc.kind} ${target.namespace}/${object(doc.metadata).name}`);
+      throw new Error(`Service ${target.namespace}/${object(doc.metadata).name} also selects ${names.join(', ')}`);
+    }
+    return true;
   });
   const portsByService = new Map(services.map(service => {
     const spec = object(service.spec);
@@ -175,7 +208,8 @@ export function bindAccess(docs: Record<string, unknown>[], selected: Record<str
     }
     return [object(service.metadata).name, Array.isArray(spec.ports) ? spec.ports.map(object) : []];
   }));
-  const endpoints: { origin: string; service: unknown }[] = [];
+  const endpoints: { origin: string; service: unknown; port: unknown }[] = [];
+  const certificates: { namespace: string; name: unknown; host: string }[] = [];
   for (const doc of docs) {
     const namespace = object(doc.metadata).namespace ?? 'default';
     if (doc.kind === 'Ingress' && namespace === target.namespace && portsByService.size) {
@@ -202,23 +236,45 @@ export function bindAccess(docs: Record<string, unknown>[], selected: Record<str
         const tls = spec.tls != null;
         const expected = tls ? 'websecureinternal' : 'webinternal';
         const host = typeof route.match === 'string' && /^Host\(`([a-z0-9.-]+)`\)$/.exec(route.match)?.[1];
-        if (!Array.isArray(entrypoints) || entrypoints.length !== 1 || entrypoints[0] !== expected || !host ||
-            !ports.some(port => port.port === backend.port || port.name === backend.port)) {
+        const port = ports.find(port => port.port === backend.port || port.name === backend.port);
+        if (!Array.isArray(entrypoints) || entrypoints.length !== 1 || entrypoints[0] !== expected || !host || !port) {
           throw new Error('Rendered route is outside team-only access or has an invalid TLS or Service port binding');
         }
-        endpoints.push({ origin: `${tls ? 'https' : 'http'}://${host}`, service: backend.name });
+        if (tls) {
+          const { secretName, options } = object(spec.tls);
+          if (!/^[a-z0-9][a-z0-9-]*\.internal\.lorelum\.com$/.test(host) || namespace !== target.namespace ||
+              typeof secretName !== 'string' || !options || object(options).name !== 'internal' ||
+              (object(options).namespace ?? namespace) !== namespace) {
+            throw new Error(`Internal HTTPS for ${host} requires the environment TLS Secret and TLSOption internal`);
+          }
+          const matching = namespaced.filter(doc => doc.kind === 'Certificate' && doc.apiVersion === 'cert-manager.io/v1' &&
+            object(doc.spec).secretName === secretName);
+          const dnsNames = matching.length === 1 ? object(matching[0].spec).dnsNames : undefined;
+          if (!Array.isArray(dnsNames) || !dnsNames.some(name => name === host || name === '*.internal.lorelum.com')) {
+            throw new Error(`Register ${host} in the existing Certificate for ${namespace}/${secretName}. If maintainers own that file, hand off registration and resume this task after it lands.`);
+          }
+          certificates.push({ namespace, name: object(matching[0].metadata).name, host });
+        }
+        endpoints.push({ origin: `${tls ? 'https' : 'http'}://${host}`, service: backend.name, port: port.port });
       }
     }
   }
+  for (const endpoint of endpoints) {
+    if (endpoint.origin.startsWith('https:') && !endpoints.some(http =>
+      http.origin === endpoint.origin.replace('https:', 'http:') && http.service === endpoint.service && http.port === endpoint.port)) {
+      throw new Error(`Internal HTTPS at ${endpoint.origin} requires a paired HTTP route to the same Service port`);
+    }
+  }
+  const access = { services: [...portsByService.keys()], endpoints, certificates };
   if (!target.service && !target.address) {
     if (endpoints.length) throw new Error('Rendered workload has an ingress. Select its Service and address for review');
-    return { services: [...portsByService.keys()], endpoints };
+    return access;
   }
   const ports = portsByService.get(target.service);
   if (!ports) throw new Error('The rendered Service does not select the intended workload');
   if (!target.address) {
     if (endpoints.length) throw new Error('Rendered workload has an ingress. Include its address for review');
-    return { services: [...portsByService.keys()], endpoints };
+    return access;
   }
   const url = new URL(target.address);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Expected a plain HTTP(S) service address');
@@ -227,7 +283,7 @@ export function bindAccess(docs: Record<string, unknown>[], selected: Record<str
   if (!direct && !endpoints.some(endpoint => endpoint.origin === url.origin && endpoint.service === target.service)) {
     throw new Error('The requested HTTP host does not route to the rendered Service');
   }
-  return { services: [...portsByService.keys()], endpoints };
+  return access;
 }
 
 export function requireStateless(pod: Record<string, unknown>) {

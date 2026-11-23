@@ -17,13 +17,13 @@ export function deploymentImpact(release: ApprovedRelease, impact: { downtime: s
 function validateFirstRelease(cwd: string, environment: string, base: string, docs: Record<string, unknown>[], image: string, target: Rollout) {
   const selected = workload(docs, target, image);
   const previous = renderTree(cwd, base, 'apps');
-  const additions = requireEnvironmentChanges(previous, docs, environment);
   const changes = changedWorkloads(previous, docs);
   if (changes.length !== 1 || changes[0] !== selected.workload) throw new Error('Expected exactly the intended Deployment addition');
   requireStateless(selected.pod);
   const access = bindAccess(docs, selected.workload, target);
+  const { additions, registration } = requireEnvironmentChanges(previous, docs, environment, access.certificates);
   requireServiceAdditions(additions, selected.workload, selected.pod, access);
-  return access;
+  return { ...access, registration };
 }
 
 export async function reviewRelease(cwd: string, environment: string, base: string, docs: Record<string, unknown>[], artifact: Artifact, target: Rollout): Promise<ApprovedRelease> {
@@ -32,6 +32,7 @@ export async function reviewRelease(cwd: string, environment: string, base: stri
   return { artifact: verified, target, environment, summary:
     `Environment ${environment}\nDeployment ${target.namespace}/${target.name} (${target.container})\nImage ${verified.image}\n` +
     `Internal ingress ${access.endpoints.map(endpoint => endpoint.origin).join(', ') || 'none'}\nServices ${access.services.join(', ') || 'none'}\n` +
+    (access.registration ? `Certificate ${access.registration.namespace}/${access.registration.name} adds DNS name ${access.registration.host}\n` : '') +
     `Probe ${target.address ?? 'unset'}\nExpected version ${target.expectedVersion ?? 'unset'}` };
 }
 

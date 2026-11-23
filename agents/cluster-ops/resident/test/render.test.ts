@@ -48,6 +48,20 @@ test('a probe address must route through the rendered Service to the reviewed wo
   expect(() => bindAccess([{ ...service, spec: { ...service.spec, selector: { app: 'other' } } }], deployment, target)).toThrow('does not select');
 });
 
+test('the new Service cannot select Pods from an existing Deployment in the same namespace', () => {
+  const deployment = (name: string, namespace = 'test') => ({
+    kind: 'Deployment', metadata: { name, namespace },
+    spec: { template: { metadata: { labels: { app: name, team: 'demo' } } } },
+  });
+  const selected = deployment('new-app');
+  const existing = deployment('existing-app');
+  const service = { kind: 'Service', metadata: { name: 'new-app', namespace: 'test' }, spec: { selector: { team: 'demo' } } };
+  const target = { namespace: 'test', service: 'new-app' };
+  expect(() => bindAccess([selected, existing, service], selected, target)).toThrow('Deployment test/existing-app');
+  const narrowed = { ...service, spec: { selector: { app: 'new-app' } } };
+  expect(bindAccess([selected, existing, deployment('new-app', 'prod'), narrowed], selected, target).services).toEqual(['new-app']);
+});
+
 test('a Deployment rendered into prod is outside the test grant', () => {
   const prior = process.env.CLUSTER_OPS_ENVIRONMENT_NAMESPACES;
   process.env.CLUSTER_OPS_ENVIRONMENT_NAMESPACES = 'test:infra-test';
@@ -74,7 +88,7 @@ test('first deployment refuses deletion or modification of another service Confi
   try {
     const existing = { apiVersion: 'v1', kind: 'ConfigMap', metadata: { namespace: 'infra-test', name: 'other-service' }, data: { mode: 'live' } };
     const deployment = { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { namespace: 'infra-test', name: 'new-service' } };
-    expect(requireEnvironmentChanges([existing], [existing, deployment], 'test')).toEqual([deployment]);
+    expect(requireEnvironmentChanges([existing], [existing, deployment], 'test').additions).toEqual([deployment]);
     expect(() => requireEnvironmentChanges([existing], [deployment], 'test')).toThrow('delete /ConfigMap/infra-test/other-service');
     expect(() => requireEnvironmentChanges([existing], [deployment, { ...existing, data: { mode: 'changed' } }], 'test'))
       .toThrow('modify /ConfigMap/infra-test/other-service');
@@ -91,7 +105,49 @@ test('an omitted address cannot hide ingress and public entrypoints fail team-on
   const routes = [{ match: 'Host(`demo.example.invalid`)', services: [{ name: 'demo', port: 'http' }] }];
   const ingress = { kind: 'IngressRoute', metadata, spec: { routes, entryPoints: ['webinternal'] } };
   const target = { namespace: 'test', service: 'demo', address: 'http://demo.example.invalid/version' };
-  expect(bindAccess([service, ingress], deployment, target).endpoints).toEqual([{ origin: 'http://demo.example.invalid', service: 'demo' }]);
+  expect(bindAccess([service, ingress], deployment, target).endpoints).toEqual([{ origin: 'http://demo.example.invalid', service: 'demo', port: 8080 }]);
   expect(() => bindAccess([service, ingress], deployment, { namespace: 'test' })).toThrow('has an ingress');
   expect(() => bindAccess([service, { ...ingress, spec: { routes, entryPoints: ['websecure'] } }], deployment, target)).toThrow('outside team-only access');
+});
+
+test('an internal HTTPS first deployment registers only its bound Host on the existing environment Certificate', () => {
+  const prior = process.env.CLUSTER_OPS_ENVIRONMENT_NAMESPACES;
+  process.env.CLUSTER_OPS_ENVIRONMENT_NAMESPACES = 'test:infra-test';
+  try {
+    const namespace = 'infra-test';
+    const host = 'new-test.internal.lorelum.com';
+    const existingHost = 'existing-test.internal.lorelum.com';
+    const secretName = 'test-internal-tls';
+    const deployment = {
+      apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'demo', namespace },
+      spec: { template: { metadata: { labels: { app: 'demo', team: 'demo' } } } },
+    };
+    const existing = { ...deployment, metadata: { name: 'existing', namespace },
+      spec: { template: { metadata: { labels: { app: 'existing', team: 'demo' } } } } };
+    const service = { apiVersion: 'v1', kind: 'Service', metadata: deployment.metadata,
+      spec: { selector: { app: 'demo' }, ports: [{ name: 'http', port: 8080 }] } };
+    const routes = [{ match: `Host(\`${host}\`)`, services: [{ name: 'demo', port: 'http' }] }];
+    const http = { apiVersion: 'traefik.io/v1alpha1', kind: 'IngressRoute', metadata: { name: 'demo-http', namespace },
+      spec: { routes, entryPoints: ['webinternal'] } };
+    const https = { ...http, metadata: { name: 'demo-https', namespace },
+      spec: { routes, entryPoints: ['websecureinternal'], tls: { secretName, options: { name: 'internal' } } } };
+    const cert = { apiVersion: 'cert-manager.io/v1', kind: 'Certificate', metadata: { name: secretName, namespace },
+      spec: { secretName, dnsNames: [existingHost], issuerRef: { name: 'fixture-issuer' } } };
+    const registered = { ...cert, spec: { ...cert.spec, dnsNames: [existingHost, host] } };
+    const additions = [deployment, service, http, https];
+    const target = { namespace, service: 'demo', address: `https://${host}/version` };
+    const review = (certificate: typeof cert) => {
+      const docs = [existing, certificate, ...additions];
+      const access = bindAccess(docs, deployment, target);
+      return requireEnvironmentChanges([existing, cert], docs, 'test', access.certificates);
+    };
+    expect(review(registered)).toEqual({ additions, registration: { namespace, name: secretName, host } });
+    expect(() => review(cert)).toThrow(`Register ${host}`);
+    expect(() => review({ ...registered, spec: { ...registered.spec, dnsNames: [host] } })).toThrow(`modify cert-manager.io/Certificate/${namespace}/${secretName}`);
+    expect(() => review({ ...registered, spec: { ...registered.spec, issuerRef: { name: 'other' } } })).toThrow(`modify cert-manager.io/Certificate/${namespace}/${secretName}`);
+    expect(() => review({ ...registered, spec: { ...registered.spec, dnsNames: [existingHost, host, 'other.internal.lorelum.com'] } })).toThrow(`modify cert-manager.io/Certificate/${namespace}/${secretName}`);
+  } finally {
+    if (prior === undefined) delete process.env.CLUSTER_OPS_ENVIRONMENT_NAMESPACES;
+    else process.env.CLUSTER_OPS_ENVIRONMENT_NAMESPACES = prior;
+  }
 });
