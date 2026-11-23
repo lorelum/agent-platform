@@ -68,6 +68,22 @@ test('a Deployment rendered into prod is outside the test grant', () => {
   }
 });
 
+test('first deployment refuses deletion or modification of another service ConfigMap in the same namespace', () => {
+  const prior = process.env.CLUSTER_OPS_ENVIRONMENT_NAMESPACES;
+  process.env.CLUSTER_OPS_ENVIRONMENT_NAMESPACES = 'test:infra-test';
+  try {
+    const existing = { apiVersion: 'v1', kind: 'ConfigMap', metadata: { namespace: 'infra-test', name: 'other-service' }, data: { mode: 'live' } };
+    const deployment = { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { namespace: 'infra-test', name: 'new-service' } };
+    expect(requireEnvironmentChanges([existing], [existing, deployment], 'test')).toEqual([deployment]);
+    expect(() => requireEnvironmentChanges([existing], [deployment], 'test')).toThrow('delete /ConfigMap/infra-test/other-service');
+    expect(() => requireEnvironmentChanges([existing], [deployment, { ...existing, data: { mode: 'changed' } }], 'test'))
+      .toThrow('modify /ConfigMap/infra-test/other-service');
+  } finally {
+    if (prior === undefined) delete process.env.CLUSTER_OPS_ENVIRONMENT_NAMESPACES;
+    else process.env.CLUSTER_OPS_ENVIRONMENT_NAMESPACES = prior;
+  }
+});
+
 test('an omitted address cannot hide ingress and public entrypoints fail team-only review', () => {
   const deployment = { spec: { template: { metadata: { labels: { app: 'demo' } } } } };
   const metadata = { name: 'demo', namespace: 'test' };

@@ -1,4 +1,4 @@
-import { canonical, bindAccess, changedWorkloads, renderTree, requireEnvironmentChanges, requireStateless, workload } from './render';
+import { canonical, bindAccess, changedWorkloads, renderTree, requireEnvironmentChanges, requireServiceAdditions, requireStateless, workload } from './render';
 import { verifyArtifact, type Artifact, type VerifiedArtifact } from './release';
 import { deploymentEvidence, type Rollout } from './rollout';
 import type { DeploymentPR } from './deploy';
@@ -10,14 +10,24 @@ export interface DeploymentReview {
   release?: ApprovedRelease; ciService?: string;
 }
 
-export async function reviewRelease(cwd: string, environment: string, base: string, docs: Record<string, unknown>[], artifact: Artifact, target: Rollout): Promise<ApprovedRelease> {
-  const selected = workload(docs, target, artifact.image);
+export function deploymentImpact(release: ApprovedRelease, impact: { downtime: string; data: string; ci: string }) {
+  return `${release.summary}\nDowntime ${impact.downtime}\nData ${impact.data}\nCI and runner ${impact.ci}`;
+}
+
+function validateFirstRelease(cwd: string, environment: string, base: string, docs: Record<string, unknown>[], image: string, target: Rollout) {
+  const selected = workload(docs, target, image);
   const previous = renderTree(cwd, base, 'apps');
-  requireEnvironmentChanges(previous, docs, environment);
+  const additions = requireEnvironmentChanges(previous, docs, environment);
   const changes = changedWorkloads(previous, docs);
-  if (changes.length !== 1 || changes[0] !== selected.workload) throw new Error('Expected exactly the intended Deployment change');
+  if (changes.length !== 1 || changes[0] !== selected.workload) throw new Error('Expected exactly the intended Deployment addition');
   requireStateless(selected.pod);
   const access = bindAccess(docs, selected.workload, target);
+  requireServiceAdditions(additions, selected.workload, selected.pod, access);
+  return access;
+}
+
+export async function reviewRelease(cwd: string, environment: string, base: string, docs: Record<string, unknown>[], artifact: Artifact, target: Rollout): Promise<ApprovedRelease> {
+  const access = validateFirstRelease(cwd, environment, base, docs, artifact.image, target);
   const verified = await verifyArtifact(cwd, artifact);
   return { artifact: verified, target, environment, summary:
     `Environment ${environment}\nDeployment ${target.namespace}/${target.name} (${target.container})\nImage ${verified.image}\n` +
@@ -36,6 +46,12 @@ export function approvedRelease(cwd: string, tree: string) {
     throw new Error('Approved rollout record is unavailable for this PR head');
   }
   return record;
+}
+
+export function reviewApprovedMerge(cwd: string, base: string, tree: string) {
+  const release = approvedRelease(cwd, tree);
+  validateFirstRelease(cwd, release.environment, base, renderTree(cwd, tree, 'apps'), release.artifact.image, release.target);
+  return release;
 }
 
 export async function observeApprovedRelease(pr: DeploymentPR) {

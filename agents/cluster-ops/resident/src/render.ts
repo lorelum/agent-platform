@@ -91,23 +91,69 @@ export function requireEnvironmentNamespace(environment: string, namespace: stri
 export function requireEnvironmentChanges(before: Record<string, unknown>[], after: Record<string, unknown>[], environment: string) {
   const identity = (doc: Record<string, unknown>) => {
     const metadata = object(doc.metadata);
-    return `${doc.apiVersion}/${doc.kind}/${metadata.namespace ?? ''}/${metadata.name}`;
+    const group = String(doc.apiVersion ?? '').split('/').slice(0, -1).join('/');
+    return `${group}/${doc.kind}/${metadata.namespace ?? ''}/${metadata.name}`;
   };
   const previous = new Map(before.map(doc => [identity(doc), doc]));
-  const allowed = ['Deployment', 'Service', 'IngressRoute', 'ConfigMap', 'NetworkPolicy', 'ServiceAccount'];
-  const check = (doc: Record<string, unknown>) => {
-    const namespace = object(doc.metadata).namespace;
-    if (typeof namespace !== 'string' || !allowed.includes(String(doc.kind))) {
-      throw new Error('The rendered deployment changes an unsupported or cluster-scoped resource');
-    }
-    requireEnvironmentNamespace(environment, namespace);
-  };
+  const additions: Record<string, unknown>[] = [];
+  const existing: string[] = [];
   for (const doc of after) {
     const key = identity(doc);
-    if (canonical(doc) !== canonical(previous.get(key))) check(doc);
+    const prior = previous.get(key);
     previous.delete(key);
+    if (prior) {
+      if (canonical(prior) !== canonical(doc)) existing.push(`modify ${key}`);
+    } else {
+      const namespace = object(doc.metadata).namespace;
+      if (typeof namespace !== 'string') throw new Error(`First deployment cannot add cluster-scoped resource ${key}`);
+      requireEnvironmentNamespace(environment, namespace);
+      additions.push(doc);
+    }
   }
-  for (const removed of previous.values()) check(removed);
+  for (const key of previous.keys()) existing.push(`delete ${key}`);
+  if (existing.length) throw new Error(`First deployment changes existing resources. Review their ownership and impact separately: ${existing.join(', ')}`);
+  return additions;
+}
+
+export function requireServiceAdditions(additions: Record<string, unknown>[], deployment: Record<string, unknown>, pod: Record<string, unknown>, access: { services: unknown[] }) {
+  const namespace = object(deployment.metadata).namespace;
+  const labels = object(object(object(object(deployment.spec).template).metadata).labels);
+  const configMaps = new Set<unknown>();
+  for (const volume of Array.isArray(pod.volumes) ? pod.volumes.map(object) : []) {
+    if (volume.configMap) configMaps.add(object(volume.configMap).name);
+  }
+  for (const container of Array.isArray(pod.containers) ? pod.containers.map(object) : []) {
+    for (const source of Array.isArray(container.envFrom) ? container.envFrom.map(object) : []) {
+      if (source.configMapRef) configMaps.add(object(source.configMapRef).name);
+    }
+    for (const entry of Array.isArray(container.env) ? container.env.map(object) : []) {
+      const ref = entry.valueFrom && object(entry.valueFrom).configMapKeyRef;
+      if (ref) configMaps.add(object(ref).name);
+    }
+  }
+  for (const doc of additions) {
+    if (doc === deployment) continue;
+    const metadata = object(doc.metadata);
+    const spec = doc.spec ? object(doc.spec) : undefined;
+    let owned = false;
+    if (metadata.namespace === namespace) {
+      if (doc.kind === 'Service') owned = access.services.includes(metadata.name);
+      if (doc.kind === 'ConfigMap') owned = configMaps.has(metadata.name);
+      if (doc.kind === 'ServiceAccount') owned = pod.serviceAccountName === metadata.name;
+      if (doc.kind === 'IngressRoute' && spec && Array.isArray(spec.routes) && spec.routes.length) {
+        owned = spec.routes.map(object).every(route => Array.isArray(route.services) && route.services.length &&
+          route.services.map(object).every(service =>
+            (!service.kind || service.kind === 'Service') && (service.namespace ?? namespace) === namespace && access.services.includes(service.name)));
+      }
+      if (doc.kind === 'NetworkPolicy' && spec?.podSelector) {
+        const selector = object(spec.podSelector);
+        const terms = selector.matchLabels ? Object.entries(object(selector.matchLabels)) : [];
+        owned = !selector.matchExpressions && terms.length > 0 && terms.every(([key, value]) => labels[key] === value) &&
+          canonical(selector.matchLabels) === canonical(object(object(deployment.spec).selector).matchLabels);
+      }
+    }
+    if (!owned) throw new Error(`Cannot establish first-deployment ownership of ${doc.kind} ${metadata.namespace}/${metadata.name}`);
+  }
 }
 
 export function bindAccess(docs: Record<string, unknown>[], selected: Record<string, unknown>, target: {

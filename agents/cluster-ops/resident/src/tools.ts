@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { CustomTool, ExtensionUIContext, Type } from './omp-runtime';
-import { observeApprovedRelease, reviewRelease, saveApprovedRelease, type ApprovedRelease, type DeploymentReview } from './candidate';
+import { deploymentImpact, observeApprovedRelease, reviewApprovedMerge, reviewRelease, saveApprovedRelease, type ApprovedRelease, type DeploymentReview } from './candidate';
 import { checkImage } from './check';
 import { gh, oid, repoName } from './command';
 import { DeploymentPR } from './deploy';
@@ -171,7 +171,8 @@ export function tools(anchor: string, S: typeof Type, ui: () => ExtensionUIConte
           const base = state.pr.base.sha;
           const current = snapshot(cwd, base);
           if (current.tree !== git(cwd, ['rev-parse', `${state.local}^{tree}`]).trim()) throw new Error('Worktree differs from the PR head');
-          reviewed = { operation, local: state.local, base, ...current };
+          const release = gitops() ? reviewApprovedMerge(cwd, base, current.tree) : undefined;
+          reviewed = { operation, local: state.local, base, ...current, release };
         } else {
           const candidate = active.pr.proposal();
           if (candidate.pr) return result(candidate.pr);
@@ -226,7 +227,20 @@ export function tools(anchor: string, S: typeof Type, ui: () => ExtensionUIConte
     { name: 'resolve_release_image', label: 'Resolve immutable image reference', description: 'Resolve a GHCR image and release tag to an immutable digest. This is not provenance; use release_evidence to verify it before preparing GitOps.', approval: 'read', loadMode: 'essential',
       parameters: S.Object({ image: small, tag: small }), async execute(_id, { image, tag }) { return result(await resolveReleaseImage(checkout(), image, tag)); } },
     { name: 'merge', label: 'Confirm and merge PR', description: 'Read checks and server-side merge safety, then request separate user approval for an exact PR head and base. Handoff if GitHub cannot enforce the merge boundary.', approval: 'write', loadMode: 'essential',
-      parameters: S.Object({ impact: goal }), async execute(_id, params, _update, _context, signal) { return result(await task.pr.merge(impact(params.impact), withReviewedPatch('merge', signal), signal)); } },
+      parameters: S.Object({ impact: S.Object({ ...goal.properties, environment: S.Optional(small), access: S.Optional(small) }) }),
+      async execute(_id, { impact: value }, _update, _context, signal) {
+        const active = task;
+        const review = reviewed;
+        const deployment = gitops();
+        const description = review?.release ? deploymentImpact(review.release, value)
+          : deployment ? '' : impact({ ...value, environment: value.environment ?? 'source repository', access: value.access ?? 'unchanged' });
+        return result(await active.pr.merge(description, async (summary, patch) => {
+          if (task !== active || reviewed !== review || (deployment && !review?.release)) {
+            throw new Error('Review the active PR and its approved rollout before merging');
+          }
+          return withReviewedPatch('merge', signal)(summary, patch);
+        }, signal));
+      } },
     { name: 'release_evidence', label: 'Verify source and OCI release', description: 'Establish whether an actual source publish finished and validate the release tag, source SHA and immutable digest.', approval: 'read', loadMode: 'essential',
       parameters: artifact, async execute(_id, params: Artifact) { return result(await verifyArtifact(checkout(), params)); } },
     { name: 'deployment_evidence', label: 'Verify GitOps deployment', description: 'After the task GitOps PR is merged, check Flux, target rollout, image identity and optional HTTP version from a configured network.', approval: 'read', loadMode: 'essential',
