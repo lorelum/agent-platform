@@ -1,4 +1,4 @@
-import { gh, oid, pages } from './command';
+import { gh, oid, pages, repoName } from './command';
 
 export interface Pull {
   number: number;
@@ -7,6 +7,7 @@ export interface Pull {
   draft: boolean;
   merged?: boolean;
   merged_at: string | null;
+  merged_by?: { login: string } | null;
   merge_commit_sha: string | null;
   head: { ref: string; sha: string; repo: { id: number; full_name: string } | null };
   base: { ref: string; sha: string; repo: { id: number; full_name: string } };
@@ -27,6 +28,13 @@ export interface Target { repo: string; repoId: number; pushRepo: string; pushRe
 const path = (repo: string) => `repos/${repo}`;
 export const pull = (cwd: string, repo: string, number: number) => gh<Pull>(cwd, `${path(repo)}/pulls/${number}`);
 export const repositoryInfo = (cwd: string, repo: string) => gh<{ id: number; full_name: string; default_branch: string; allow_squash_merge?: boolean }>(cwd, path(repo));
+
+export function file(cwd: string, repo: string, ref: string, path: string) {
+  if (!repoName.test(repo) || !oid.test(ref) || !path || path.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('Expected repository, full commit SHA and file path');
+  const doc = gh<{ encoding?: string; content?: string; type?: string; size?: number }>(cwd, `repos/${repo}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`);
+  if (doc.type !== 'file' || doc.encoding !== 'base64' || !doc.content || (doc.size ?? Infinity) > 64_000) throw new Error('Expected a small text file');
+  return Buffer.from(doc.content, 'base64').toString('utf8');
+}
 
 export function findPull(cwd: string, target: Target, branch: string) {
   const owner = target.pushRepo.split('/')[0];

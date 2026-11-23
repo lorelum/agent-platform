@@ -15,7 +15,7 @@ import { loadOrCreateDaemonKeyPair } from '/opt/worker-deps/node_modules/@getpas
 
 const restoring = process.argv.includes('--restore');
 assert.match(execFileSync('codex', ['--version'], { encoding: 'utf8' }), /0\.169\.0/);
-assert.equal(execFileSync('omp', ['--version'], { encoding: 'utf8' }).trim(), 'omp/18.22.0');
+assert.equal(execFileSync('omp', ['--version'], { encoding: 'utf8' }).trim(), 'omp/19.1.1');
 assert.equal(execFileSync('bun', ['--version'], { encoding: 'utf8' }).trim(), '1.4.4');
 const requests = [];
 const npmName = 'ap402-native-fixture';
@@ -44,13 +44,13 @@ const modelServer = createServer(async (req, res) => {
   const messages = codex ? body.input : body.messages;
   const namespace = codex ? body.tools?.find(t => t.type === 'namespace' && t.name === 'mcp__plugin') : undefined;
   const prompt = JSON.stringify(messages);
-  const ompTool = !codex ? prompt.match(/xd:\/\/(mcp__probe_plugin_plugin_probe)\b/)?.[1] : undefined;
+  const ompCommand = !codex ? prompt.match(/plugin_probe\\?"\s+→\s+`(mcp__[A-Za-z0-9_-]+)`/)?.[1] : undefined;
   const outputs = messages.filter(m => codex ? m.type === 'function_call_output' : m.role === 'tool');
   const output = outputs.find(m => (codex ? m.call_id : m.tool_call_id) === 'call_probe');
   const readOutput = outputs.find(m => (codex ? m.call_id : m.tool_call_id) === 'call_read');
   const skillOutput = outputs.find(m => (codex ? m.call_id : m.tool_call_id) === 'call_skill');
   const readingOmpSkill = !codex && !skillOutput && /- plugin-skill:/.test(prompt);
-  const mcpTool = namespace?.tools.find(t => t.name === 'plugin_probe') ?? body.tools?.find(t => /plugin_probe/.test(codex ? t.name : t.function?.name)) ?? (ompTool ? body.tools?.find(t => t.function?.name === 'write') : undefined);
+  const mcpTool = namespace?.tools.find(t => t.name === 'plugin_probe') ?? body.tools?.find(t => /plugin_probe/.test(codex ? t.name : t.function?.name)) ?? (ompCommand ? body.tools?.find(t => t.function?.name === 'bash') : undefined);
   const reading = !readOutput && (!mcpTool || output);
   const tool = reading ? body.tools?.find(t => codex ? t.name === 'exec_command' : t.function?.name === (readingOmpSkill ? 'read' : 'bash')) : mcpTool;
   const skillReference = prompt.match(/(?:r\d+\/|\/)[A-Za-z0-9_./@-]+\/skills\/plugin-skill\/SKILL\.md/)?.[0];
@@ -73,7 +73,7 @@ const modelServer = createServer(async (req, res) => {
   } else {
     const chunk = (delta, finish_reason = null) => res.write(`data: ${JSON.stringify({ id: 'plugin353', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
     chunk({ role: 'assistant' });
-    if (tool && (reading ? !readOutput : !output)) chunk({ tool_calls: [{ index: 0, id: callId, type: 'function', function: { name: tool.function.name, arguments: reading ? JSON.stringify(readingOmpSkill ? { path: 'skill://plugin-skill' } : { command }) : tool.function.name === 'write' ? JSON.stringify({ path: `xd://${ompTool}`, content: '{}' }) : '{}' } }] }, 'tool_calls');
+    if (tool && (reading ? !readOutput : !output)) chunk({ tool_calls: [{ index: 0, id: callId, type: 'function', function: { name: tool.function.name, arguments: reading ? JSON.stringify(readingOmpSkill ? { path: 'skill://plugin-skill' } : { command }) : tool.function.name === 'bash' ? JSON.stringify({ command: ompCommand }) : '{}' } }] }, 'tool_calls');
     else chunk({ content: 'PLUGIN_NATIVE_OK' }, 'stop');
     res.end('data: [DONE]\n\n');
   }

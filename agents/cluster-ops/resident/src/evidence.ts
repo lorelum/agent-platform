@@ -56,6 +56,37 @@ async function get(url: string, options: RequestInit = {}) {
   return response;
 }
 
+export function releaseRuns(cwd: string, repo: string, sha: string) {
+  if (!repoName.test(repo) || !oid.test(sha)) throw new Error('Expected source repository and exact SHA');
+  const query = `repos/${repo}/actions/runs?head_sha=${sha}&event=push&per_page=30`;
+  const { workflow_runs } = gh<{ workflow_runs: (ReleaseRun & { id: number; name: string; run_started_at: string })[] }>(cwd, query);
+  return workflow_runs.filter(run => run.head_sha === sha && run.event === 'push' &&
+    run.head_branch === run.repository.default_branch && run.repository.full_name.toLowerCase() === repo.toLowerCase()).map(run => ({
+      id: run.id, name: run.name, status: run.status, conclusion: run.conclusion, url: run.html_url,
+      templateTag: `${run.run_started_at.slice(0, 10).replaceAll('-', '')}-${sha.slice(0, 8)}`,
+    }));
+}
+
+async function registryAccess(cwd: string, packagePath: string) {
+  const tokenURL = `https://ghcr.io/token?service=ghcr.io&scope=${encodeURIComponent(`repository:${packagePath}:pull`)}`;
+  let tokenResponse;
+  try { tokenResponse = await get(tokenURL); } catch {
+    const ghToken = run('gh', ['auth', 'token'], cwd).trim();
+    const user = gh<{ login: string }>(cwd, 'user').login;
+    tokenResponse = await get(tokenURL, { headers: { Authorization: `Basic ${Buffer.from(`${user}:${ghToken}`).toString('base64')}` } });
+  }
+  const { token } = await tokenResponse.json() as { token: string };
+  return { Authorization: `Bearer ${token}`, Accept: 'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' };
+}
+
+export async function resolveReleaseImage(cwd: string, image: string, tag: string) {
+  const repository = /^ghcr\.io\/([a-z0-9][a-z0-9._/-]+)$/.exec(image);
+  if (!repository || !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/.test(tag)) throw new Error('Expected a GHCR repository and OCI tag');
+  const headers = await registryAccess(cwd, repository[1]);
+  const response = await get(`https://ghcr.io/v2/${repository[1]}/manifests/${tag}`, { headers });
+  return `${image}@${hash(new Uint8Array(await response.arrayBuffer()))}`;
+}
+
 export async function verifyArtifact(cwd: string, artifact: Artifact): Promise<VerifiedArtifact> {
   const image = imagePattern.exec(artifact.image);
   if (!image || !oid.test(artifact.sha) || !repoName.test(artifact.repo) || !Number.isSafeInteger(artifact.run) || artifact.run < 1) throw new Error('Expected repository, source SHA, Actions run ID, and GHCR digest');
@@ -67,16 +98,9 @@ export async function verifyArtifact(cwd: string, artifact: Artifact): Promise<V
   const jobs = pages<{ jobs: ReleaseJob[] }>(cwd, `${prefix}/jobs`).flatMap(page => page.jobs);
   requirePublishJob(jobs);
   const packagePath = image[1].slice('ghcr.io/'.length);
-  if (!packagePath.startsWith(`${artifact.repo.toLowerCase()}`) || !['', '-', '/'].includes(packagePath[artifact.repo.length] ?? '')) throw new Error('Image registry path does not match the source repository');
-  const tokenURL = `https://ghcr.io/token?service=ghcr.io&scope=${encodeURIComponent(`repository:${packagePath}:pull`)}`;
-  let tokenResponse;
-  try { tokenResponse = await get(tokenURL); } catch {
-    const ghToken = run('gh', ['auth', 'token'], cwd).trim();
-    const user = gh<{ login: string }>(cwd, 'user').login;
-    tokenResponse = await get(tokenURL, { headers: { Authorization: `Basic ${Buffer.from(`${user}:${ghToken}`).toString('base64')}` } });
-  }
-  const { token } = await tokenResponse.json() as { token: string };
-  const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' };
+  // The organization template names the package after the service, not necessarily the repository.
+  if (packagePath.split('/')[0] !== artifact.repo.split('/')[0].toLowerCase()) throw new Error('Image registry owner does not match the source repository');
+  const headers = await registryAccess(cwd, packagePath);
   const registry = `https://ghcr.io/v2/${packagePath}`;
   async function manifest(ref: string, expected: string) {
     const bytes = new Uint8Array(await (await get(`${registry}/manifests/${ref}`, { headers })).arrayBuffer());
@@ -105,6 +129,12 @@ export interface Rollout {
   fluxNamespace: string; source: string; kustomization: string;
   namespace: string; kind: 'Deployment' | 'StatefulSet' | 'DaemonSet' | 'Job'; name: string; container: string;
   service?: string; address?: string; expectedVersion?: string;
+}
+
+export function matchesGitHubSource(url: string | undefined, repo: string) {
+  if (!url || !repoName.test(repo)) return false;
+  const remote = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com(?::22)?\/|git@github\.com:)([a-z0-9][a-z0-9-]*\/[a-z0-9_.-]+)$/i.exec(url);
+  return remote?.[1].replace(/\.git$/i, '').toLowerCase() === repo.toLowerCase();
 }
 
 type Kube = {
@@ -163,8 +193,7 @@ export async function deploymentEvidence(cwd: string, repo: string, branch: stri
   try {
     const source = await kube<Kube>(`/apis/source.toolkit.fluxcd.io/v1${flux}/gitrepositories/${target.source}`);
     const release = await kube<Kube>(`/apis/kustomize.toolkit.fluxcd.io/v1${flux}/kustomizations/${target.kustomization}`);
-    const gitURL = `https://github.com/${repo}`.toLowerCase();
-    if (![gitURL, `${gitURL}.git`].includes(source.spec?.url?.toLowerCase()) || source.spec?.ref?.branch !== branch || release.spec?.sourceRef?.kind !== 'GitRepository' ||
+    if (!matchesGitHubSource(source.spec?.url, repo) || source.spec?.ref?.branch !== branch || release.spec?.sourceRef?.kind !== 'GitRepository' ||
       release.spec.sourceRef.name !== target.source || (release.spec.sourceRef.namespace ?? target.fluxNamespace) !== target.fluxNamespace) throw new Error('Flux source does not match the merged repository and branch');
     const applied = release.status?.lastAppliedRevision;
     const appliedSha = typeof applied === 'string' ? applied.match(/(?:^|@sha1:)([a-f0-9]{40})$/)?.[1] : undefined;

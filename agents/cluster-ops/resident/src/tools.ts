@@ -1,19 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import type { CustomTool, ExtensionUIContext } from '../../../omp/resident/node_modules/@oh-my-pi/pi-coding-agent/src/index';
 import type { Type } from '../../../omp/resident/node_modules/@oh-my-pi/omptype/src/typebox';
+import { checkImage } from './check';
 import { gh, oid, repoName } from './command';
 import { DeploymentPR } from './deploy';
-import { deploymentEvidence, verifyArtifact, type Artifact, type Rollout } from './evidence';
+import { deploymentEvidence, releaseRuns, resolveReleaseImage, verifyArtifact, type Artifact, type Rollout } from './evidence';
+import { file } from './github';
+import { deploymentContext, openTask } from './task';
+import { bindAccess, canonical, changedWorkloads, renderTree, requireStateless, workload } from './render';
 import { git, head, prepare, readSource, repository, snapshot, taskBranch } from './worktree';
 
 const template = 'repos/lorelum/infra-gitops/contents/docs/templates/service-repository/ci.yml';
-
-function file(cwd: string, repo: string, ref: string, path: string) {
-  if (!repoName.test(repo) || !oid.test(ref) || !path || path.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('Expected repository, full commit SHA and file path');
-  const doc = gh<{ encoding?: string; content?: string; type?: string; size?: number }>(cwd, `repos/${repo}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`);
-  if (doc.type !== 'file' || doc.encoding !== 'base64' || !doc.content || (doc.size ?? Infinity) > 64_000) throw new Error('Expected a small text file');
-  return Buffer.from(doc.content, 'base64').toString('utf8');
-}
 
 function ciTemplate(cwd: string, service: string) {
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(service)) throw new Error('Invalid service name');
@@ -37,16 +34,18 @@ function validateDeploymentFiles(cwd: string, base: string, tree: string) {
       const node: unknown = pending.pop();
       if (!node || typeof node !== 'object' || seen.has(node)) continue;
       seen.add(node);
-      if ('kind' in node && /^(secret|sealedsecret)$/i.test(String(node.kind))) {
-        throw new Error(`${file} defines a Secret. Use the organization's credential configuration process and verify its readiness before activation.`);
+      if (('kind' in node && /^(secret|sealedsecret)$/i.test(String(node.kind))) || 'secretGenerator' in node) {
+        throw new Error(`${file} defines or generates a Secret. Use the organization's credential configuration process and verify its readiness before activation.`);
       }
       pending.push(...Object.values(node));
     }
   }
 }
 
-export function tools(cwd: string, S: typeof Type, ui: () => ExtensionUIContext | undefined, rpc: boolean): CustomTool[] {
-  const pr = new DeploymentPR(cwd);
+export function tools(anchor: string, S: typeof Type, ui: () => ExtensionUIContext | undefined, rpc: boolean, session: () => string = () => ''): CustomTool[] {
+  let cwd = anchor;
+  let pr = new DeploymentPR(cwd);
+  let environment: string | undefined;
   const text = S.String({ minLength: 1, maxLength: 36_000 });
   const small = S.String({ minLength: 1, maxLength: 300 });
   const artifact = S.Object({ repo: small, sha: small, run: S.Integer({ minimum: 1 }), tag: small, image: small });
@@ -78,15 +77,16 @@ export function tools(cwd: string, S: typeof Type, ui: () => ExtensionUIContext 
   // A review is local to this process and authorizes no write on its own.
   let reviewed: { key: string; patch: string } | undefined;
   const gitops = () => Boolean(process.env.CLUSTER_OPS_GITOPS_REPO) && repository(cwd).toLowerCase() === process.env.CLUSTER_OPS_GITOPS_REPO?.toLowerCase();
-  function verifyActivation(input: Artifact, patch: string) {
-    if (!patch.split('\n').some(line => /^\+\s*image:\s*/.test(line) && line.trim().replace(/^.*?image:\s*['"]?/, '').replace(/['"]$/, '') === input.image)) {
-      throw new Error('The proposed GitOps changes do not declare the verified image');
+  function rendered(candidate: { base: string; tree: string }, selectedEnvironment: string) {
+    validateDeploymentFiles(cwd, candidate.base, candidate.tree);
+    const changed = git(cwd, ['diff', '--name-only', '-z', candidate.base, candidate.tree]).split('\0').filter(Boolean);
+    if (changed.some(path => !path.startsWith(`apps/${selectedEnvironment}/`))) {
+      throw new Error('Deployment changes must stay in the selected GitOps environment');
     }
-    if (/^\+\s*(?:kind:\s*['"]?(?:Secret|SealedSecret)['"]?|stringData:|secretData:)\s*$/mi.test(patch)) throw new Error('Secret creation requires the organization’s prerequisite process');
-    return verifyArtifact(cwd, input);
+    return renderTree(cwd, candidate.tree, 'apps');
   }
   const withReviewedPatch = (kind: 'proposal' | 'merge', signal?: AbortSignal) => async (summary: string, patch: string) => {
-    if (reviewed?.key !== `${kind}:${head(cwd)}` || reviewed.patch !== patch) throw new Error('Run review_task for the current operation before asking for confirmation');
+    if (reviewed?.key !== `${cwd}:${kind}:${head(cwd)}` || reviewed.patch !== patch) throw new Error('Run review_task for the current operation before asking for confirmation');
     reviewed = undefined;
     return confirm(signal)(summary, patch);
   };
@@ -95,6 +95,20 @@ export function tools(cwd: string, S: typeof Type, ui: () => ExtensionUIContext 
   const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] });
 
   return [
+    { name: 'deployment_context', label: 'Locate deployment environment', description: 'Start a deployment from the user’s environment name. Resolve the current project from Git and read the trusted GitOps environment index and revision.', approval: 'read', loadMode: 'essential',
+      parameters: S.Object({ environment: small }), async execute(_id, { environment }) { return result(deploymentContext(anchor, environment)); } },
+    { name: 'open_task', label: 'Prepare or resume task checkout', description: 'Open a local task checkout for an authorized repository and environment. This never writes to GitHub. Call again on continue to recover the same checkout and remote state. In Paseo open Changes for the returned checkout to review it.', approval: 'read', loadMode: 'essential',
+      parameters: S.Object({ repo: small, environment: small }), async execute(_id, params) {
+        deploymentContext(anchor, params.environment);
+        const path = openTask(anchor, params.repo, params.environment, session());
+        const next = new DeploymentPR(path);
+        const remote = next.recover();
+        cwd = path;
+        pr = next;
+        environment = params.environment;
+        reviewed = undefined;
+        return result({ path, branch: taskBranch(path), ...remote });
+      } },
     { name: 'source', label: 'Inspect source', description: 'Read a committed local source tree at an exact SHA. Without a path, lists files.', approval: 'read', loadMode: 'essential',
       parameters: S.Object({ sha: small, path: S.Optional(small) }), async execute(_id, { sha, path }) { return result(readSource(cwd, sha, path)); } },
     { name: 'github_source', label: 'Inspect GitHub source', description: 'Read a committed GitHub file or list Git tree paths for an exact SHA. Use the organization GitOps templates and source facts to determine the deployment route.', approval: 'read', loadMode: 'essential',
@@ -110,14 +124,16 @@ export function tools(cwd: string, S: typeof Type, ui: () => ExtensionUIContext 
         const revision = gh<{ sha: string; html_url: string }>(cwd, `repos/${repo}/commits/HEAD`);
         return result({ sha: revision.sha, url: revision.html_url });
       } },
-    { name: 'prepare_file', label: 'Prepare local file', description: 'Write a text file in the current actual cluster-ops task worktree. This does not commit or publish.', approval: 'write', loadMode: 'essential',
+    { name: 'prepare_file', label: 'Prepare local file', description: 'Write text only in the task checkout. No additional approval is needed for this local preparation.',
+      approval: { tier: 'write', policy: 'allow' }, loadMode: 'essential',
       parameters: S.Object({ path: small, text }), async execute(_id, params) {
         pr.target();
         prepare(cwd, params.path, params.text);
         reviewed = undefined;
         return result(`Prepared ${params.path} in ${cwd}`);
       } },
-    { name: 'prepare_publish_ci', label: 'Prepare release CI from organization template', description: 'In the task worktree of a source repo with missing publishing CI, install the organization single-image CI template. Check source build and make ci requirements first.', approval: 'write', loadMode: 'essential',
+    { name: 'prepare_publish_ci', label: 'Prepare release CI from organization template', description: 'Install the trusted publishing workflow in the local source checkout without remote writes. Check the source build contract first.',
+      approval: { tier: 'write', policy: 'allow' }, loadMode: 'essential',
       parameters: S.Object({ service: small }), async execute(_id, { service }) {
         pr.target();
         if (gitops()) throw new Error('Release CI belongs in the source worktree');
@@ -125,6 +141,23 @@ export function tools(cwd: string, S: typeof Type, ui: () => ExtensionUIContext 
         reviewed = undefined;
         return result('Prepared the organization CI template. Inspect the source build contract and run review_task.');
       } },
+    { name: 'render_task', label: 'Validate GitOps render', description: 'Render the exact candidate GitOps tree locally before review. This does not execute workload code or contact a cluster. Report object identities, without dumping Secret data.', approval: 'read', loadMode: 'essential',
+      parameters: S.Object({}), async execute() {
+        if (!environment || !gitops()) throw new Error('Open a GitOps task for the selected environment');
+        const candidate = pr.proposal(pr.target());
+        if (!candidate.base || !candidate.tree) throw new Error('Prepare a candidate before rendering');
+        const docs = rendered({ base: candidate.base, tree: candidate.tree }, environment);
+        return result({ tree: candidate.tree, objects: docs.flatMap(doc => {
+          const metadata = doc.metadata;
+          return metadata && typeof metadata === 'object' && 'name' in metadata
+            ? [{ kind: doc.kind, name: metadata.name, namespace: 'namespace' in metadata ? metadata.namespace : undefined }]
+            : [];
+        }) });
+      } },
+    { name: 'check_http_image', label: 'Check the image in a credential-free local container', description: 'Run a preloaded immutable image with no mounts, external network or credentials and check its loopback HTTP version. Does not prove target ingress or Flux.',
+      approval: { tier: 'write', policy: 'allow' }, loadMode: 'essential',
+      parameters: S.Object({ image: small, port: S.Integer({ minimum: 1, maximum: 65535 }), path: small, expectedVersion: small }),
+      async execute(_id, { image, port, path, expectedVersion }) { return result(checkImage(image, port, path, expectedVersion)); } },
     { name: 'review_task', label: 'Review exact Git diff', description: 'Recover the task PR if present. Display the exact Git diff, including untracked text files, before proposal or merge approval.', approval: 'read', loadMode: 'essential',
       parameters: S.Object({ operation: S.Union([S.Literal('proposal'), S.Literal('merge')]) }), async execute(_id, { operation }) {
         reviewed = undefined;
@@ -138,20 +171,33 @@ export function tools(cwd: string, S: typeof Type, ui: () => ExtensionUIContext 
         if (!base) throw new Error('Base unavailable');
         const snapshotNow = snapshot(cwd, base);
         if (operation === 'merge' && snapshotNow.tree !== git(cwd, ['rev-parse', `${state.local}^{tree}`]).trim()) throw new Error('Worktree differs from the PR head. Review a clean task worktree.');
-        reviewed = { key: `${operation}:${state.local}`, patch: snapshotNow.patch };
+        reviewed = { key: `${cwd}:${operation}:${state.local}`, patch: snapshotNow.patch };
         return result(`Worktree: ${cwd}\nBranch: ${taskBranch(cwd)}\nBase: ${base}\nTree: ${snapshotNow.tree}\n${snapshotNow.patch}`);
       } },
     { name: 'propose_deployment', label: 'Confirm and create PR', description: 'After review_task and user review, request approval for the exact candidate, then commit, push and create or recover the PR. For GitOps pass the verified artifact and explain any prerequisite gates; for source CI pass the template service name.', approval: 'write', loadMode: 'essential',
-      parameters: S.Object({ ...proposal, artifact: S.Optional(artifact), ciService: S.Optional(small),
-        prerequisites: S.Union([S.Literal('ready'), S.Literal('blocked')]) }),
+      parameters: S.Object({ ...proposal, artifact: S.Optional(artifact), target: S.Optional(rollout), ciService: S.Optional(small) }),
       async execute(_id, params, _update, _context, signal) {
+        const task = pr;
+        let binding = '';
         const candidate = pr.proposal(pr.target());
         if (candidate.pr) return result(candidate.pr);
         if (!candidate.patch || !candidate.base || !candidate.tree) throw new Error('Prepare and review the changes first');
         if (gitops()) {
-          if (params.prerequisites !== 'ready' || !params.artifact) throw new Error('GitOps activation is blocked by deployment prerequisites or missing artifact evidence');
-          validateDeploymentFiles(cwd, candidate.base, candidate.tree);
-          await verifyActivation(params.artifact, candidate.patch);
+          if (!environment || environment !== params.impact.environment || !params.artifact || !params.target) {
+            throw new Error('Select the GitOps environment and provide the intended workload and artifact');
+          }
+          const docs = rendered({ base: candidate.base, tree: candidate.tree }, environment);
+          const selected = workload(docs, params.target, params.artifact.image);
+          const changed = changedWorkloads(renderTree(cwd, candidate.base, 'apps'), docs);
+          if (changed.length !== 1 || changed[0] !== selected.workload || params.target.kind !== 'Deployment') {
+            throw new Error('The first stateless deployment must change exactly the intended Deployment');
+          }
+          requireStateless(selected.pod);
+          bindAccess(docs, selected.workload, params.target);
+          const verified = await verifyArtifact(task.cwd, params.artifact);
+          binding = `\nWorkload ${params.target.namespace}/${params.target.kind}/${params.target.name} (${params.target.container})` +
+            `\nImage ${verified.image}\nAccess ${params.target.address ?? params.target.service ?? 'no ingress'}` +
+            (params.target.expectedVersion ? `\nExpected HTTP version ${params.target.expectedVersion}` : '');
         } else {
           if (!params.ciService) throw new Error('Source proposal must use the organization release CI template');
           const workflow = git(cwd, ['show', `${candidate.tree}:.github/workflows/ci.yml`]);
@@ -160,11 +206,22 @@ export function tools(cwd: string, S: typeof Type, ui: () => ExtensionUIContext 
           if (workflows.some(path => path !== '.github/workflows/ci.yml')) throw new Error('Source proposals must leave unrelated GitHub configuration unchanged');
         }
         const request = { title: params.title, body: params.body, impact: impact(params.impact) };
-        return result(await pr.propose(request, async (summary, patch) => {
-          if (patch !== candidate.patch) throw new Error('Candidate changed after evidence checks');
-          return withReviewedPatch('proposal', signal)(summary, patch);
+        return result(await task.propose(request, async (summary, patch) => {
+          if (cwd !== task.cwd || patch !== candidate.patch) throw new Error('Task or candidate changed after evidence checks');
+          const approved = await withReviewedPatch('proposal', signal)(summary + binding, patch);
+          if (approved && params.target && params.artifact && binding) {
+            // Evidence binding is not reusable write authorization.
+            git(task.cwd, ['config', '--local', 'cluster-ops.rollout', JSON.stringify({
+              tree: candidate.tree, artifact: params.artifact, target: params.target,
+            })]);
+          }
+          return approved;
         }, signal));
       } },
+    { name: 'find_release', label: 'Find publication runs', description: 'Find publishing run IDs and status for the exact source SHA on its default branch. Use the source workflow to identify the GHCR package before resolving its release tag.', approval: 'read', loadMode: 'essential',
+      parameters: S.Object({ repo: small, sha: small }), async execute(_id, { repo, sha }) { return result(releaseRuns(cwd, repo, sha)); } },
+    { name: 'resolve_release_image', label: 'Resolve immutable image reference', description: 'Resolve a GHCR image and release tag to an immutable digest. This is not provenance; use release_evidence to verify it before preparing GitOps.', approval: 'read', loadMode: 'essential',
+      parameters: S.Object({ image: small, tag: small }), async execute(_id, { image, tag }) { return result(await resolveReleaseImage(cwd, image, tag)); } },
     { name: 'merge', label: 'Confirm and merge PR', description: 'Read checks and server-side merge safety, then request separate user approval for an exact PR head and base. Handoff if GitHub cannot enforce the merge boundary.', approval: 'write', loadMode: 'essential',
       parameters: S.Object({ impact: goal }), async execute(_id, params, _update, _context, signal) { return result(await pr.merge(impact(params.impact), withReviewedPatch('merge', signal), signal)); } },
     { name: 'release_evidence', label: 'Verify source and OCI release', description: 'Establish whether an actual source publish finished and validate the release tag, source SHA and immutable digest.', approval: 'read', loadMode: 'essential',
@@ -176,11 +233,24 @@ export function tools(cwd: string, S: typeof Type, ui: () => ExtensionUIContext 
         const { pr: current } = pr.recover(target);
         if (!current?.merged) throw new Error('The PR has not merged. Cluster evidence checks are not started.');
         const merge = pr.mergedCommit(target, current);
-        const landed = gh<{ files?: { filename: string; patch?: string }[] }>(cwd, `repos/${target.repo}/commits/${merge.sha}`);
-        const patch = landed.files?.filter(file => /\.ya?ml$/.test(file.filename)).map(file => file.patch ?? '').join('\n');
-        if (!patch) throw new Error('The merged GitOps manifest changes could not be verified');
-        const verified = await verifyActivation(params.artifact, patch);
-        return result(await deploymentEvidence(cwd, target.repo, target.base, merge, verified, params.target));
+        const checkout = cwd;
+        git(checkout, ['fetch', '--no-tags', 'origin', merge.sha]);
+        const merged = git(checkout, ['rev-parse', 'FETCH_HEAD']).trim();
+        if (merged !== merge.sha) throw new Error('Could not materialize the merged GitOps tree');
+        const approved = git(checkout, ['config', '--local', '--get', 'cluster-ops.rollout'], { allow: [1] }).trim();
+        const exact = git(checkout, ['rev-parse', `${current.head.sha}^{tree}`]).trim();
+        if (!approved || canonical(JSON.parse(approved)) !== canonical({ tree: exact, artifact: params.artifact, target: params.target })) {
+          throw new Error('The requested deployment evidence does not match the approved target and artifact');
+        }
+        const reviewedDocs = renderTree(checkout, exact, 'apps');
+        const docs = renderTree(checkout, merged, 'apps');
+        const selected = workload(docs, params.target, params.artifact.image);
+        if (canonical(selected.workload) !== canonical(workload(reviewedDocs, params.target, params.artifact.image).workload)) {
+          throw new Error('Merged workload differs from the approved workload');
+        }
+        bindAccess(docs, selected.workload, params.target);
+        const verified = await verifyArtifact(checkout, params.artifact);
+        return result(await deploymentEvidence(checkout, target.repo, target.base, merge, verified, params.target));
       } },
   ];
 }

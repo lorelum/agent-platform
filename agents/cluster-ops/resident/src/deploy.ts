@@ -164,6 +164,6 @@ export class DeploymentPR {
         throw new Error('GitHub returned a merge outside the approved base or tree');
       }
     }
-    return { state: 'merged', url: pr.html_url, sha } as const;
+    return { state: 'merged', url: pr.html_url, sha, ...(pr.merged_by?.login && { mergedBy: pr.merged_by.login }) } as const;
   }
 }
