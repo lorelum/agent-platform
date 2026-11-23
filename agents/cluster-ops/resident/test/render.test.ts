@@ -105,8 +105,15 @@ test('an omitted address cannot hide ingress and public entrypoints fail team-on
   const routes = [{ match: 'Host(`demo.example.invalid`)', services: [{ name: 'demo', port: 'http' }] }];
   const ingress = { kind: 'IngressRoute', metadata, spec: { routes, entryPoints: ['webinternal'] } };
   const target = { namespace: 'test', service: 'demo', address: 'http://demo.example.invalid/version' };
-  expect(bindAccess([service, ingress], deployment, target).endpoints).toEqual([{ origin: 'http://demo.example.invalid', service: 'demo', port: 8080 }]);
-  expect(() => bindAccess([service, ingress], deployment, { namespace: 'test' })).toThrow('has an ingress');
+  expect(() => bindAccess([service, ingress], deployment, target)).toThrow('requires a paired HTTPS route');
+  const httpOnly = (reason: string) => ({ ...ingress, metadata: { ...metadata, annotations: {
+    'lorelum.com/internal-https': 'disabled',
+    'lorelum.com/internal-https-reason': reason,
+  } } });
+  expect(() => bindAccess([service, httpOnly('  ')], deployment, target)).toThrow('lorelum.com/internal-https-reason');
+  const exception = httpOnly('Legacy client supports only HTTP');
+  expect(bindAccess([service, exception], deployment, target).endpoints).toMatchObject([{ origin: 'http://demo.example.invalid', service: 'demo', port: 8080 }]);
+  expect(() => bindAccess([service, exception], deployment, { namespace: 'test' })).toThrow('has an ingress');
   expect(() => bindAccess([service, { ...ingress, spec: { routes, entryPoints: ['websecure'] } }], deployment, target)).toThrow('outside team-only access');
 });
 

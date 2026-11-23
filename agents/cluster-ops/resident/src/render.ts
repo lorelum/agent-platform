@@ -208,10 +208,11 @@ export function bindAccess(docs: Record<string, unknown>[], selected: Record<str
     }
     return [object(service.metadata).name, Array.isArray(spec.ports) ? spec.ports.map(object) : []];
   }));
-  const endpoints: { origin: string; service: unknown; port: unknown }[] = [];
+  const endpoints: { origin: string; namespace: unknown; service: unknown; port: unknown; httpOnly: boolean }[] = [];
   const certificates: { namespace: string; name: unknown; host: string }[] = [];
   for (const doc of docs) {
-    const namespace = object(doc.metadata).namespace ?? 'default';
+    const metadata = object(doc.metadata);
+    const namespace = metadata.namespace ?? 'default';
     if (doc.kind === 'Ingress' && namespace === target.namespace && portsByService.size) {
       const spec = object(doc.spec);
       const backends = [spec.defaultBackend, ...(Array.isArray(spec.rules) ? spec.rules.flatMap(rule => {
@@ -255,14 +256,27 @@ export function bindAccess(docs: Record<string, unknown>[], selected: Record<str
           }
           certificates.push({ namespace, name: object(matching[0].metadata).name, host });
         }
-        endpoints.push({ origin: `${tls ? 'https' : 'http'}://${host}`, service: backend.name, port: port.port });
+        const annotations = !tls && metadata.annotations ? object(metadata.annotations) : {};
+        const httpOnly = annotations['lorelum.com/internal-https'] === 'disabled';
+        if (httpOnly) {
+          const reason = annotations['lorelum.com/internal-https-reason'];
+          if (typeof reason !== 'string' || !reason.trim()) {
+            throw new Error(`HTTP-only IngressRoute ${namespace}/${metadata.name} must set lorelum.com/internal-https-reason`);
+          }
+        }
+        endpoints.push({ origin: `${tls ? 'https' : 'http'}://${host}`, namespace, service: backend.name, port: port.port, httpOnly });
       }
     }
   }
   for (const endpoint of endpoints) {
-    if (endpoint.origin.startsWith('https:') && !endpoints.some(http =>
-      http.origin === endpoint.origin.replace('https:', 'http:') && http.service === endpoint.service && http.port === endpoint.port)) {
-      throw new Error(`Internal HTTPS at ${endpoint.origin} requires a paired HTTP route to the same Service port`);
+    if (endpoint.httpOnly) continue;
+    const https = endpoint.origin.startsWith('https:');
+    const pairedOrigin = endpoint.origin.replace(/^https?:/, https ? 'http:' : 'https:');
+    if (!endpoints.some(peer => peer.origin === pairedOrigin && peer.namespace === endpoint.namespace &&
+        peer.service === endpoint.service && peer.port === endpoint.port)) {
+      throw new Error(https
+        ? `Internal HTTPS at ${endpoint.origin} requires a paired HTTP route to the same Service port`
+        : `Internal HTTP at ${endpoint.origin} requires a paired HTTPS route to the same Service port or an explicit HTTP-only exception with a reason`);
     }
   }
   const access = { services: [...portsByService.keys()], endpoints, certificates };
