@@ -44,7 +44,9 @@ const modelServer = createServer(async (req, res) => {
   const messages = codex ? body.input : body.messages;
   const namespace = codex ? body.tools?.find(t => t.type === 'namespace' && t.name === 'mcp__plugin') : undefined;
   const prompt = JSON.stringify(messages);
-  const ompCommand = !codex ? prompt.match(/plugin_probe\\?"\s+→\s+`(mcp__[A-Za-z0-9_-]+)`/)?.[1] : undefined;
+  // OMP advertises commands in the system prompt or a dynamic inventory notice
+  // when the MCP server connects after the first model request.
+  const ompCommand = !codex ? prompt.match(/`(mcp__(?:[A-Za-z0-9_-]+_)?plugin_probe)`/)?.[1] : undefined;
   const outputs = messages.filter(m => codex ? m.type === 'function_call_output' : m.role === 'tool');
   const output = outputs.find(m => (codex ? m.call_id : m.tool_call_id) === 'call_probe');
   const readOutput = outputs.find(m => (codex ? m.call_id : m.tool_call_id) === 'call_read');
