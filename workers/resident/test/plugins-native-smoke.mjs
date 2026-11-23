@@ -89,7 +89,14 @@ await write('/root/.bunfig.toml', `[install]\nregistry = "${npmRegistry}/"\n`);
 await write('/etc/codex-config/config.toml', 'model="plugin353"\nmodel_provider="offline"\napproval_policy="never"\nsandbox_mode="danger-full-access"\n[model_providers.offline]\nname="Offline fixture"\nbase_url="http://127.0.0.1:47123/codex"\nwire_api="responses"\nrequires_openai_auth=false\n');
 await write('/etc/codex-config/paseo-config.json', { version: 1, daemon: { hostnames: ['localhost', '127.0.0.1'] }, agents: { providers: { omp: { enabled: true } } } });
 const model = { id: 'plugin353', name: 'Plugin fixture', reasoning: false, input: ['text'], contextWindow: 400000, maxTokens: 16384, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
-await write('/etc/omp-config/config.yml', { setupVersion: 2, extendedContext: true, enabledModels: ['offline/plugin353'], modelRoles: { default: 'offline/plugin353' } });
+await write('/etc/omp-config/config.yml', {
+  setupVersion: 2,
+  extendedContext: true,
+  enabledModels: ['offline/plugin353'],
+  modelRoles: { default: 'offline/plugin353' },
+  // The scripted model expects MCP discovery to settle before requesting the tool.
+  mcp: { startupTimeoutMs: 0 },
+});
 await write('/etc/omp-config/models.yml', { providers: { offline: { api: 'openai-completions', baseUrl: 'http://127.0.0.1:47123/omp', apiKey: randomBytes(16).toString('hex'), models: [model] } } });
 await loadOrCreateDaemonKeyPair('/root/.paseo');
 process.env.HOME = '/root'; process.env.PASEO_HOME = '/root/.paseo'; process.env.PASEO_PASSWORD = randomBytes(24).toString('hex'); process.env.IPC_TOKEN_FILE = '/tmp/plugin-ipc-token'; process.env.XDG_DATA_HOME = '/run/omp-data';
