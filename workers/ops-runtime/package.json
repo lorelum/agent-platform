@@ -20,6 +20,6 @@
     "node": "24.x"
   },
   "dependencies": {
-    "@getpaseo/client": "0.13.0"
+    "@getpaseo/client": "0.17.3"
   }
 }

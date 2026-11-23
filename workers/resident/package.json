@@ -4,7 +4,7 @@
   "private": true,
   "description": "Pinned public resident dependencies; native agent programs live in agent assets",
   "dependencies": {
-    "@getpaseo/cli": "0.13.0"
+    "@getpaseo/cli": "0.17.3"
   },
   "engines": {
     "node": "24.x"

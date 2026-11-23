@@ -324,7 +324,7 @@ GET `/v1/containers/{id}/mcp/native` 只读回读两个已安装 Agent，可用 
 
 接受摘要通过普通 ConfigMap 的 `mcp-digest` 下发；敏感 JSON 通过 `/etc/platform-mcp/<digest>.json` 下发，启动与显式应用同时核对摘要。每次 Secret 发布同时保留新内容和此前已接受内容，DB 提交后才选择新摘要；CP 在 Secret 写入和 DB 提交之间退出时，旧接受版本仍可读取。来源 DB 同样只记录 Secret 摘要，不记录敏感值；每个 Secret 最多保留本次与此前接受的两个版本，不累积历史。`/run/platform-mcp` 是 memory emptyDir，Codex `config.toml` 和 OMP `mcp.json` 链接到此处生成的原生配置；PVC 上 `.platform-mcp-base.toml` / `.platform-mcp-base.json` 仅保留已去除平台 MCP 名字的其他设置，供丢失内存输出后恢复。缺快照或摘要不符失败关闭，不从当前来源补造。普通重启、替换和 release/wake 仅重建已接受配置，不自动重放 Reload；purge 删除实例 Secret，不删除共享来源 Secret。备份必须包含 DB 与对应集群 Secret；失去原登记时不从 Pod/Secret 推断接受事实。
 
-锁定 OMP 18.22.0 的 native discovery 会展开 `${...}`，并把 env/header 普通值继续按环境名或 `!command` 解释、丢弃空值。资产构建中的 `agents/omp/resident/adapt-mcp.mjs` 只为平台 `mcp-` / `public-` 名字且 `platformLiteral=true` 的条目关闭此层展开，并传递 upstream 已有的 `envPolicy=literal` / `headerPolicy=origin-locked`。CLI 使用同包 Bun source entry，与 Paseo SDK 共用适配；版本/源码形状改变时构建拒绝。无插件安装、shell 编码或第二份可编辑原生来源。升级 OMP 时必须重新核对这条原生安全边界。
+锁定 OMP 19.1.1 的 native discovery 会展开 `${...}`，并把 env/header 普通值继续按环境名或 `!command` 解释、丢弃空值。资产构建中的 `agents/omp/resident/adapt-mcp.mjs` 只为平台 `mcp-` / `public-` 名字且 `platformLiteral=true` 的条目关闭此层展开，并传递 upstream 已有的 `envPolicy=literal` / `headerPolicy=origin-locked`。CLI 使用同包 Bun source entry，与 Paseo SDK 共用适配。升级 OMP 时必须重新核对这条原生安全边界。
 
 「只应用」不主动 Reload，但不阻止原生热发现。「应用并 Reload」确认中断后，只处理所选 provider 的未归档顶层会话，沿用 internal/background/子 Agent 排除和逐会话复查；不换模型、不重放 turn、不重启 daemon/Pod、不做空闲排队。零 turn 原生 Reload 失败保留为失败，不补造历史。操作结果区分 delivery、native 逐会话结果、connection、registration、adoption。当前锁定 Paseo API 无会话 MCP readiness，后三项明确为 unknown；原生启动/握手错误不能被解释为 connected，OMP Reload ACK 尤其不代表异步 MCP 完成。部分失败、超时、CP 重启或失联均保留 Pod 和未知事实，不自动重发操作。
 

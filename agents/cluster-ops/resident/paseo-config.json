@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "daemon": {
+    "listen": "0.0.0.0:6767",
+    "hostnames": ["localhost"],
+    "relay": { "enabled": false }
+  },
+  "agents": {
+    "providers": {
+      "claude": { "enabled": false },
+      "codex": { "enabled": false },
+      "copilot": { "enabled": false },
+      "opencode": { "enabled": false },
+      "pi": { "enabled": false },
+      "omp": { "enabled": false },
+      "cluster-ops": {
+        "extends": "omp",
+        "label": "Cluster Ops",
+        "enabled": true,
+        "command": ["/usr/local/bin/cluster-ops"],
+        "paseoTools": { "enabled": false }
+      }
+    }
+  }
+}

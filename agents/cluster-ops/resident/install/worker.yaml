@@ -1,0 +1,166 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cluster-ops
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cluster-ops
+  namespace: cluster-ops
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cluster-ops-observe
+rules:
+  - apiGroups: [source.toolkit.fluxcd.io]
+    resources: [gitrepositories]
+    verbs: [get]
+  - apiGroups: [kustomize.toolkit.fluxcd.io]
+    resources: [kustomizations]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [list]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get]
+  - apiGroups: ['']
+    resources: [services]
+    verbs: [get]
+  - apiGroups: ['']
+    resources: [pods, events]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cluster-ops-observe
+subjects:
+  - kind: ServiceAccount
+    name: cluster-ops
+    namespace: cluster-ops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-ops-observe
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cluster-ops-workspace
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 4Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cluster-ops
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: cluster-ops
+  template:
+    metadata:
+      labels:
+        app: cluster-ops
+    spec:
+      serviceAccountName: cluster-ops
+      automountServiceAccountToken: false
+      containers:
+        - name: cluster-ops
+          image: agent-platform/cluster-ops:local
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: paseo
+              containerPort: 6767
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: paseo
+          envFrom:
+            - configMapRef:
+                name: cluster-ops-settings
+          env:
+            - name: PASEO_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: cluster-ops-paseo
+                  key: password
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+            - name: paseo-state
+              mountPath: /var/lib/cluster-ops/paseo
+            - name: identity
+              mountPath: /var/lib/cluster-ops/paseo/daemon-keypair.json
+              subPath: daemon-keypair.json
+              readOnly: true
+            - name: github
+              mountPath: /var/run/agent-platform/github
+              readOnly: true
+            - name: omp-models
+              mountPath: /root/.omp/agent/models.yml
+              subPath: models.yml
+              readOnly: true
+            - name: observe
+              mountPath: /var/run/cluster-ops/kube
+              readOnly: true
+      volumes:
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: cluster-ops-workspace
+        - name: paseo-state
+          emptyDir: {}
+        - name: identity
+          secret:
+            secretName: cluster-ops-paseo
+            items:
+              - key: daemon-keypair.json
+                path: daemon-keypair.json
+        - name: github
+          secret:
+            secretName: cluster-ops-github
+        - name: omp-models
+          secret:
+            secretName: cluster-ops-models
+        - name: observe
+          projected:
+            defaultMode: 0400
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cluster-ops
+spec:
+  selector:
+    app: cluster-ops
+  ports:
+    - name: paseo
+      port: 6767
+      targetPort: paseo

@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+# Fail when assembled with general-purpose assets. This worker runs its own
+# daemon configuration and never calls the general-purpose resident-start.
+test ! -e /opt/agents/omp/bin/omp
+test ! -e /opt/agents/codex/node_modules/.bin/codex
+# Recreate the fixed provider configuration on every restart. The dedicated
+# worker does not consume the shared resident provider configuration.
+install -m 0444 /etc/cluster-ops/paseo-config.json "$PASEO_HOME/config.json"
+test -f "$PASEO_HOME/config.json"
+node /opt/agent-runtime/dist/paseo/check-identity.js
+exec node /opt/worker-deps/node_modules/@getpaseo/server/dist/scripts/supervisor-entrypoint.js --no-relay --no-inject-mcp --no-web-ui

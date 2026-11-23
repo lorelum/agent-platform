@@ -3,7 +3,7 @@ FROM oven/bun:1.4.4@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb472
 FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe
 COPY agents/omp/resident/package.json /opt/agent-assets/omp/package.json
 COPY agents/omp/resident/package-lock.json /opt/agent-assets/omp/package-lock.json
-RUN npm ci --prefix /opt/agent-assets/omp --omit=dev --registry=https://registry.npmmirror.com \
+RUN npm ci --prefix /opt/agent-assets/omp --omit=dev --registry=https://registry.npmjs.org \
     && mkdir -p /opt/agent-assets/omp/bin
 COPY agents/omp/resident/adapt-mcp.mjs /tmp/adapt-mcp.mjs
 RUN node /tmp/adapt-mcp.mjs /opt/agent-assets/omp && rm /tmp/adapt-mcp.mjs
