@@ -5,16 +5,17 @@ import { InteractiveMode, submitInteractiveInput, VERSION } from "@oh-my-pi/pi-c
 import { setInteractiveHost } from "@oh-my-pi/pi-utils/env";
 import { describeComposition } from "./composition";
 import { prepareLocalSession } from "./session";
+import { workflowInput } from "./workflow-input";
 
 const usage = `Usage: custom-agent [--profile <file>] [--pack-root <dir>]
-                     [--prompt <text> | --interactive | --resume <session.jsonl> | --inspect]
-                     [--cwd <dir>] [--agent-dir <dir>] [--model <provider/model[:effort]>]
-                     [--session-dir <dir>]
+                     [--prompt <text> | --interactive | --inspect | --workflow <command>]
+                     [--resume <session.jsonl>] [--cwd <dir>] [--agent-dir <dir>]
+                     [--model <provider/model[:effort]>] [--session-dir <dir>]
 
-Defaults: interactive mode, custom-agent.json in the workspace, tools/ beside the profile.
---prompt runs once in memory. --interactive opens a persistent native OMP terminal.
---resume opens the specified transcript with fresh tool instances.
---inspect prints the interactive profile, skills, packs and active tools by source without opening the terminal UI.`;
+Defaults to native OMP; --profile explicitly selects a custom definition.
+--resume reopens the recorded workspace and profile revision; do not pass --profile or --pack-root.
+--workflow runs a local start/list/get/continue command without dispatching a model turn.
+Workflow approve/reject are interactive-only. --inspect prints the current composition.`;
 
 async function main(): Promise<void> {
   const { values } = parseArgs({
@@ -30,24 +31,29 @@ async function main(): Promise<void> {
       resume: { type: "string" },
       "session-dir": { type: "string" },
       inspect: { type: "boolean" },
+      workflow: { type: "string" },
     },
   });
   if (values.help) {
     console.log(usage);
     return;
   }
-  const { prompt, resume, inspect } = values;
-  const terminal = prompt === undefined && !inspect;
-  const modes = [values.interactive, resume !== undefined, prompt !== undefined, inspect];
-  if (modes.filter(Boolean).length > 1 || resume === "" ||
-      (prompt !== undefined && !prompt.trim()) ||
-      (values["session-dir"] && (!terminal || values.resume))) throw new Error(usage);
+  const { prompt, resume, inspect, workflow } = values;
+  const terminal = prompt === undefined && !inspect && workflow === undefined;
+  const persist = terminal || workflow !== undefined || (prompt !== undefined && values.profile !== undefined);
+  if ([values.interactive, prompt !== undefined, inspect, workflow !== undefined].filter(Boolean).length > 1 ||
+      resume === "" || (resume !== undefined && !terminal && workflow === undefined && !inspect) ||
+      (prompt !== undefined && !prompt.trim()) || (workflow !== undefined && !workflow.trim()) ||
+      (values["session-dir"] && (!persist || resume !== undefined))) throw new Error(usage);
   if (terminal && (!process.stdin.isTTY || !process.stdout.isTTY)) {
     throw new Error("Interactive sessions require a terminal. Run this command from a TTY.");
   }
   setInteractiveHost(terminal || Boolean(inspect));
+  if (workflow !== undefined && /^\s*(?:approve|reject)(?:\s|$)/.test(workflow)) {
+    throw new Error("Workflow decisions require the interactive terminal.");
+  }
   const agentDir = values["agent-dir"] === undefined ? undefined : resolve(values["agent-dir"]);
-  const { session, setToolUIContext, composition, notices, assertSession, lspServers,
+  const { session, setToolUIContext, composition, assertSession, workflows, lspServers,
     mcpManager, eventBus, subagentEventBus, startBackgroundModelDiscovery, modelFallbackMessage } = await prepareLocalSession({
     profilePath: values.profile,
     packageRoot: values["pack-root"],
@@ -55,6 +61,7 @@ async function main(): Promise<void> {
     agentDir,
     modelPattern: values.model,
     terminal,
+    persist: persist || (Boolean(inspect) && resume !== undefined),
     inspect,
     sessionDir: values["session-dir"],
     resume: values.resume,
@@ -66,15 +73,34 @@ async function main(): Promise<void> {
       await mode.init({ suppressWelcomeIntro: Boolean(values.resume), autoStartCollab: true });
       void startBackgroundModelDiscovery?.();
       const sessionFile = session.sessionManager.getSessionFile();
-      const details = [describeComposition(composition, session.getEnabledToolNames())];
+      const details = [describeComposition(composition, session.getActiveToolNames())];
       if (sessionFile) details.push(`Session file: ${sessionFile}`);
-      details.push(...notices);
       if (modelFallbackMessage) details.push(modelFallbackMessage);
       mode.showStatus(details.join("\n"), { toast: false });
       mode.collabController.startupComplete();
       for (;;) {
         const input = await mode.getUserInput();
         assertSession();
+        if (!input.cancelled && !input.customType && !input.resume && !input.followUps?.length &&
+            input.streamingBehavior === "steer") {
+          let consumed = true;
+          const ui = mode;
+          try {
+            const response = await workflowInput(workflows, input.text, (run, proposal) =>
+              ui.showHookConfirm(`Approve Workflow write: ${proposal.tool}`, JSON.stringify({
+                runId: run.runId, workflow: run.ref, proposal,
+              }, null, 2)));
+            consumed = response !== undefined;
+            if (response !== undefined) mode.showStatus(response, { toast: false });
+          } catch (error) {
+            mode.showError(error instanceof Error ? error.message : String(error));
+          }
+          if (consumed) {
+            mode.finishPendingSubmission(input);
+            await mode.checkShutdownRequested();
+            continue;
+          }
+        }
         await submitInteractiveInput(mode, session, input);
       }
     } finally {
@@ -83,8 +109,13 @@ async function main(): Promise<void> {
     }
   }
   try {
+    if (workflow !== undefined) {
+      console.log(await workflowInput(workflows, `workflow ${workflow}`));
+      if (!resume) console.error(`Session file: ${session.sessionManager.getSessionFile()}`);
+      return;
+    }
     if (prompt === undefined) {
-      console.log(describeComposition(composition, session.getEnabledToolNames()));
+      console.log(describeComposition(composition, session.getActiveToolNames()));
       return;
     }
     await session.prompt(prompt);

@@ -8,7 +8,7 @@ Dependabot dependency graph 和 alerts 用于发现漏洞；普通版本由维�
 
 Pi 的 musl 负向冒烟默认从 `mirror.gcr.io` 拉取固定 digest；镜像源不可用时可通过 `MUSL_IMAGE` 指定同一 digest 的可达镜像源，不能跳过该检查。PR 的常驻组合和身份镜像冒烟并行执行，任一失败均阻止 CI 通过。组合脚本在同一 runner 内并行执行两条独立容器路径：Plugin 安装/恢复后执行 GitHub 验收，worker 验收后执行新容器恢复；程序资产只读共享，可变卷和端口隔离。两条路径全部结束后才清理资源，任何失败均禁止产出候选；日志分别记录两条路径耗时。Codex 与 OMP 的共享 daemon 验收仍顺序执行，分页夹具仍使用 201 个真实会话、每批最多四个并发启动。
 
-PR Ready、后续同步和 main push 共用路径分类。PR 用事件的 base/head 三点 diff，main 用本次 push 的 `before..after`（不是 `HEAD^`）。同仓非草稿 PR 和 main 的纯文档变更只执行分类；fork 和草稿不占 runner。`agents/custom-agent/**`、`packages/tool-contract/**`、`packages/tools/**` 的非文档变更只触发本地宿主与工具包验证，使用 Bun 锁定安装与离线夹具；混合改动额外进入平台 CI。改通用 CI 入口或分类规则时两套都跑；未知的非文档路径走平台 CI。
+PR Ready、后续同步和 main push 共用 `scripts/ci-scope.sh` 分类。PR 用事件的 base/head 三点 diff，main 用本次 push 的 `before..after`。同仓非草稿 PR 和 main 的纯文档变更只执行分类；fork 和草稿不占 runner。本地宿主和作者契约的变更运行 Bun 锁定安装、类型检查与离线夹具；混合改动同时进入平台 CI。改通用 CI 入口或分类规则时两套都跑；未知的非文档路径走平台 CI。
 
 平台 verify 继续按输入选择检查：纯前端或 Pi 更新不安装 Go，Go 或未知输入则执行 Go/TS 验证。Web 安装、生成、漂移检查、测试和构建与 Go/TS 检查在同一 runner 并行；任一路径失败即失败。Go race 等 TS runtime 的 `npm test` 构建 dist 后执行。tag/手动保留原有 Web 执行边界；镜像 job 仍按冒烟需求安装 Go。PR 不上传 `.dockerbuild` 构建记录；main 发布保留构建记录和原有缓存策略。
 
@@ -17,7 +17,7 @@ PR Ready、后续同步和 main push 共用路径分类。PR 用事件的 base/h
 ```bash
 scope() { printf '%s\0' "$@" | bash scripts/ci-scope.sh; }
 scope README.md docs/operations/ops-runbook.md         # false / false
-scope agents/custom-agent/bun.lock packages/tools/release-inspect/index.test.ts README.md # true / false
+scope agents/custom-agent/bun.lock packages/workflow-contract/index.ts README.md # true / false
 scope packages/tool-contract/index.ts web/src/main.tsx # true / true
 scope .github/workflows/ci-ready.yml                   # true / true
 scope unrecognized/input                              # false / true

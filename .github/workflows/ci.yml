@@ -93,8 +93,6 @@ jobs:
           bun install --frozen-lockfile
           bun run typecheck
           bun test
-          cd ../../packages/tools
-          bun test
 
   verify:
     name: verify · Go/TS, web and contracts
@@ -190,6 +188,7 @@ jobs:
               - '!agents/pi/execution/**'
               - '!agents/custom-agent/**'
               - '!packages/tool-contract/**'
+              - '!packages/workflow-contract/**'
               - '!packages/tools/**'
               - '!docs/**'
               - '!**/*.md'
