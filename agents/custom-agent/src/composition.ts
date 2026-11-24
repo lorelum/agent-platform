@@ -43,11 +43,18 @@ export function describeChanges(previous: unknown, current: Composition): string
 
 export function describeComposition(composition: Composition, active: string[]): string {
   const { name, profile, root, skills, packs } = composition;
+  const projectTools = new Map(packs.flatMap(pack => pack.tools.map(tool => [tool, pack.id] as const)));
+  const native = active.filter(tool => !projectTools.has(tool));
+  const project = active.flatMap(tool => {
+    const pack = projectTools.get(tool);
+    return pack === undefined ? [] : [`${tool} (${pack})`];
+  });
   return [
     `Profile ${name}: ${profile}`,
     `Pack root: ${root}`,
     `Skills: ${skills.map(skill => skill.path).join(", ") || "(none)"}`,
     `Packages: ${packs.map(pack => pack.id).join(", ") || "(none)"}`,
-    `Active tools: ${active.join(", ") || "(none)"}`,
+    `Native OMP tools: ${native.join(", ") || "(none)"}`,
+    `Project pack tools: ${project.join(", ") || "(none)"}`,
   ].join("\n");
 }

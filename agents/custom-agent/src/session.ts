@@ -1,26 +1,32 @@
 import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createAgentSession, SessionManager, Settings, type CreateAgentSessionOptions } from "@oh-my-pi/pi-coding-agent";
+import { findConfigFile } from "@oh-my-pi/pi-coding-agent/config";
+import { discoverSystemPromptOverride, resolvePromptInput } from "@oh-my-pi/pi-coding-agent/system-prompt";
+import { SPECIAL_TOOL_NAMES } from "@oh-my-pi/pi-coding-agent/tools";
+import { BUILTIN_TOOL_NAMES, HIDDEN_TOOL_NAMES, isMCPToolName, normalizeToolName } from "@oh-my-pi/pi-coding-agent/tools/builtin-names";
+import { setProjectDir } from "@oh-my-pi/pi-utils/dirs";
 import { compositionEntry, describeChanges, previousComposition, restoreNotice } from "./composition";
 import { assembleResources } from "./resources";
 
-type LocalSessionOptions = Pick<CreateAgentSessionOptions, "agentDir" | "authStorage" | "model" | "modelPattern"> & {
+const reservedTools = new Set<string>([...BUILTIN_TOOL_NAMES, ...HIDDEN_TOOL_NAMES, ...SPECIAL_TOOL_NAMES]);
+
+type LocalSessionOptions = Pick<CreateAgentSessionOptions, "agentDir" | "authStorage" | "model" | "modelPattern" | "settings"> & {
   cwd?: string;
   profilePath?: string;
   packageRoot?: string;
-  allowWriteExec?: boolean;
   terminal?: boolean;
+  inspect?: boolean;
   sessionDir?: string;
   resume?: string;
 };
 
 export async function prepareLocalSession({
-  cwd: requestedCwd, profilePath, packageRoot, allowWriteExec = false,
-  terminal = false, sessionDir, resume, ...modelOptions
+  cwd: requestedCwd, profilePath, packageRoot,
+  terminal = false, inspect = false, sessionDir, resume, settings, ...modelOptions
 }: LocalSessionOptions) {
   const launchCwd = requestedCwd ?? process.cwd();
   if (resume && !terminal) throw new Error("Resume requires an interactive terminal.");
-  if (terminal && allowWriteExec) throw new Error("Interactive sessions use per-call OMP approval.");
   const sessionManager = resume
     ? await SessionManager.open(resolve(resume), undefined, undefined, { initialCwd: resolve(launchCwd), throwIfMissing: true })
     : terminal ? SessionManager.create(await realpath(launchCwd), sessionDir) : SessionManager.inMemory(await realpath(launchCwd));
@@ -44,7 +50,7 @@ export async function prepareLocalSession({
     }
   };
   const notices: string[] = [];
-  const { name, systemPrompt, customTools, toolNames, composition } = await assembleResources(
+  const { name, systemPrompt, customTools, composition } = await assembleResources(
     profilePath ?? resolve(cwd, "custom-agent.json"), packageRoot, { cwd, sessionId }, {
       fingerprint: terminal,
       assertSession: terminal ? assertSession : undefined,
@@ -55,33 +61,60 @@ export async function prepareLocalSession({
     notices.push(restoreNotice);
     systemPrompt.push(restoreNotice);
   }
-  const { session, setToolUIContext } = await createAgentSession({
-    ...modelOptions, cwd, sessionManager, systemPrompt, customTools, toolNames,
+  const interactive = terminal || inspect;
+  if (interactive) setProjectDir(cwd);
+  const nativeSettings = settings ?? await Settings.init({ cwd, agentDir: modelOptions.agentDir });
+  const appendPath = findConfigFile("APPEND_SYSTEM.md", { cwd, user: false }) ??
+    findConfigFile("APPEND_SYSTEM.md", { project: false });
+  const [override, nativeAppend] = await Promise.all([
+    discoverSystemPromptOverride(cwd),
+    resolvePromptInput(appendPath, "append system prompt"),
+  ]);
+  if (nativeAppend) systemPrompt.unshift(nativeAppend);
+  const native = await createAgentSession({
+    ...modelOptions, cwd, sessionManager,
+    settings: nativeSettings,
+    customSystemPrompt: override?.kind === "text" ? override.content : undefined,
+    systemPromptTemplate: override?.kind === "template" ? override.content : undefined,
+    appendSystemPrompt: systemPrompt.join("\n\n"),
     agentDisplayName: name,
-    hasUI: terminal,
-    allowSessionModelFallback: false,
-    settings: Settings.isolated({ "tools.approvalMode": allowWriteExec ? "yolo" : "always-ask" }),
-    bindProcessState: false,
-    restrictToolNames: true,
-    allowRestrictedCustomTools: true,
-    disableModelFallback: true,
-    disableExtensionDiscovery: true,
-    noContextFiles: true,
-    enableMCP: false,
-    enableLsp: false,
-    skipPythonPreflight: true,
-    skills: [], rules: [], promptTemplates: [], slashCommands: [], preloadedCustomToolPaths: [],
-    deferHintCompression: true,
+    hasUI: interactive,
+    allowSessionModelFallback: interactive,
+    settingsApproval: interactive,
+    tuiTranscript: terminal,
+    autoTitle: terminal,
+    deferHintCompression: terminal,
   });
-  // A pinned SDK can still normalize aliases or reserve names for special tools.
-  // Refuse a mismatched tool set before admitting a prompt.
-  const active = new Set(session.getActiveToolNames());
-  if (active.size !== toolNames.length || toolNames.some(tool => !active.has(tool))) {
+  const { session } = native;
+  try {
+    if (customTools.length) {
+      // SDK createAgentSession({ customTools }) replaces same-named native tools.
+      // Register against the live roster instead, with the same SDK approval wrapper.
+      await session.runToolRegistryMutation(async () => {
+        const existing = new Map(session.getAllToolInfos().map(tool => [tool.name, tool.sourceInfo.path]));
+        const wireNames = new Map(session.getAllToolNames().flatMap(name => {
+          const wire = session.getToolByName(name)?.customWireName;
+          return wire ? [[wire, name] as const] : [];
+        }));
+        for (const pack of composition.packs) {
+          for (const tool of pack.tools) {
+            const normalized = normalizeToolName(tool);
+            const name = wireNames.get(tool) ?? normalized;
+            const source = existing.get(name) ?? existing.get(normalized) ??
+              (isMCPToolName(tool) ? "OMP MCP namespace" : undefined) ??
+              (reservedTools.has(normalized) ? `OMP reserved tool ${normalized}` : undefined);
+            if (source) throw new Error(`Duplicate tool name "${tool}": project pack ${pack.id} and ${source}`);
+          }
+        }
+        await session.refreshRpcHostTools(customTools);
+      });
+    }
+    if (terminal) sessionManager.appendCustomEntry(compositionEntry, composition);
+    return { ...native, composition, notices, assertSession };
+  } catch (error) {
     await session.dispose();
-    throw new Error(`OMP did not activate exactly the declared tools (expected: ${toolNames.join(", ")}; actual: ${[...active].join(", ")})`);
+    throw error;
   }
-  if (terminal) sessionManager.appendCustomEntry(compositionEntry, composition);
-  return { session, setToolUIContext, composition, notices, assertSession };
 }
 
 export async function openLocalSession(options: LocalSessionOptions) {

@@ -1,21 +1,20 @@
 #!/usr/bin/env bun
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { InteractiveMode, Settings, submitInteractiveInput, VERSION } from "@oh-my-pi/pi-coding-agent";
-import { setProjectDir } from "@oh-my-pi/pi-utils/dirs";
+import { InteractiveMode, submitInteractiveInput, VERSION } from "@oh-my-pi/pi-coding-agent";
+import { setInteractiveHost } from "@oh-my-pi/pi-utils/env";
 import { describeComposition } from "./composition";
 import { prepareLocalSession } from "./session";
 
 const usage = `Usage: custom-agent [--profile <file>] [--pack-root <dir>]
                      [--prompt <text> | --interactive | --resume <session.jsonl> | --inspect]
                      [--cwd <dir>] [--agent-dir <dir>] [--model <provider/model[:effort]>]
-                     [--session-dir <dir>] [--allow-write-exec]
+                     [--session-dir <dir>]
 
 Defaults: interactive mode, custom-agent.json in the workspace, tools/ beside the profile.
 --prompt runs once in memory. --interactive opens a persistent native OMP terminal.
 --resume opens the specified transcript with fresh tool instances.
---inspect prints the selected profile, skills, packs and active tools.
---allow-write-exec authorizes tools for a single --prompt invocation.`;
+--inspect prints the interactive profile, skills, packs and active tools by source without opening the terminal UI.`;
 
 async function main(): Promise<void> {
   const { values } = parseArgs({
@@ -31,7 +30,6 @@ async function main(): Promise<void> {
       resume: { type: "string" },
       "session-dir": { type: "string" },
       inspect: { type: "boolean" },
-      "allow-write-exec": { type: "boolean" },
     },
   });
   if (values.help) {
@@ -43,44 +41,40 @@ async function main(): Promise<void> {
   const modes = [values.interactive, resume !== undefined, prompt !== undefined, inspect];
   if (modes.filter(Boolean).length > 1 || resume === "" ||
       (prompt !== undefined && !prompt.trim()) ||
-      (values["session-dir"] && (!terminal || values.resume)) ||
-      (values["allow-write-exec"] && prompt === undefined)) throw new Error(usage);
+      (values["session-dir"] && (!terminal || values.resume))) throw new Error(usage);
   if (terminal && (!process.stdin.isTTY || !process.stdout.isTTY)) {
     throw new Error("Interactive sessions require a terminal. Run this command from a TTY.");
   }
+  setInteractiveHost(terminal || Boolean(inspect));
   const agentDir = values["agent-dir"] === undefined ? undefined : resolve(values["agent-dir"]);
-  const { session, setToolUIContext, composition, notices, assertSession } = await prepareLocalSession({
+  const { session, setToolUIContext, composition, notices, assertSession, lspServers,
+    mcpManager, eventBus, subagentEventBus, startBackgroundModelDiscovery, modelFallbackMessage } = await prepareLocalSession({
     profilePath: values.profile,
     packageRoot: values["pack-root"],
     cwd: values.cwd,
     agentDir,
     modelPattern: values.model,
-    allowWriteExec: values["allow-write-exec"],
     terminal,
+    inspect,
     sessionDir: values["session-dir"],
     resume: values.resume,
   });
   if (terminal) {
     let mode: InteractiveMode | undefined;
     try {
-      setProjectDir(session.sessionManager.getCwd());
-      await Settings.init({ cwd: session.sessionManager.getCwd(), agentDir, inMemory: true });
-      mode = new InteractiveMode(session, VERSION, setToolUIContext);
-      await mode.init({ suppressWelcomeIntro: Boolean(values.resume), autoStartCollab: false });
+      mode = new InteractiveMode(session, VERSION, setToolUIContext, lspServers, mcpManager, eventBus, undefined, subagentEventBus);
+      await mode.init({ suppressWelcomeIntro: Boolean(values.resume), autoStartCollab: true });
+      void startBackgroundModelDiscovery?.();
       const sessionFile = session.sessionManager.getSessionFile();
-      const details = [describeComposition(composition, session.getActiveToolNames())];
+      const details = [describeComposition(composition, session.getEnabledToolNames())];
       if (sessionFile) details.push(`Session file: ${sessionFile}`);
       details.push(...notices);
+      if (modelFallbackMessage) details.push(modelFallbackMessage);
       mode.showStatus(details.join("\n"), { toast: false });
       mode.collabController.startupComplete();
       for (;;) {
         const input = await mode.getUserInput();
         assertSession();
-        if (input.resume) {
-          mode.finishPendingSubmission(input);
-          mode.showWarning("Send a new prompt to continue. Re-review writes before confirming them.");
-          continue;
-        }
         await submitInteractiveInput(mode, session, input);
       }
     } finally {
@@ -90,7 +84,7 @@ async function main(): Promise<void> {
   }
   try {
     if (prompt === undefined) {
-      console.log(describeComposition(composition, session.getActiveToolNames()));
+      console.log(describeComposition(composition, session.getEnabledToolNames()));
       return;
     }
     await session.prompt(prompt);

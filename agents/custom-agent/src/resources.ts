@@ -3,7 +3,7 @@ import { readFile, readdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import Ajv, { type ValidateFunction } from "ajv";
-import type { CustomTool } from "@oh-my-pi/pi-coding-agent";
+import type { Tool } from "@oh-my-pi/pi-coding-agent";
 import type {
   CreateTools, JsonValue, PackManifest, Profile, ToolContext, ToolHandler, ToolManifest,
 } from "../../../packages/tool-contract";
@@ -70,7 +70,7 @@ type CheckedTool = {
 };
 type CheckedPack = { id: string; entry: string; tools: CheckedTool[] };
 
-function adapt({ spec, validate }: CheckedTool, handler: ToolHandler, assertSession?: () => void): CustomTool<ToolManifest["inputSchema"], JsonValue> {
+function adapt({ spec, validate }: CheckedTool, handler: ToolHandler, assertSession?: () => void): Tool {
   return {
     name: spec.name,
     label: spec.name,
@@ -78,7 +78,7 @@ function adapt({ spec, validate }: CheckedTool, handler: ToolHandler, assertSess
     approval: spec.approval,
     parameters: spec.inputSchema,
     loadMode: "essential",
-    async execute(id, input, _onUpdate, _sdkContext, signal) {
+    async execute(id, input, signal) {
       assertSession?.();
       if (!validate(input)) throw new Error(`${spec.name}: ${validators.errorsText(validate.errors)}`);
       const details = await handler(input, { id, signal });
@@ -144,7 +144,7 @@ export async function assembleResources(
     composition.skills.push({ path, digest: options?.fingerprint ? digest(text) : undefined });
   }
 
-  const names = new Set<string>();
+  const names = new Map<string, string>();
   const packs: CheckedPack[] = [];
   for (const id of profile.packages) {
     const dir = await containedPath(root, id);
@@ -153,8 +153,11 @@ export async function assembleResources(
     const entry = await containedPath(dir, manifest.entry);
     if (!/\.(?:ts|mts|js|mjs)$/.test(entry)) throw new Error(`Pack ${id} entry must be a TS or JS module: ${entry}`);
     const tools = manifest.tools.map(spec => {
-      if (names.has(spec.name)) throw new Error(`Duplicate tool name: ${spec.name}`);
-      names.add(spec.name);
+      const previous = names.get(spec.name);
+      if (previous !== undefined) {
+        throw new Error(`Duplicate tool name "${spec.name}": project pack ${previous} and project pack ${id}`);
+      }
+      names.set(spec.name, id);
       try {
         return { spec, validate: validators.compile<Record<string, unknown>>(spec.inputSchema) };
       } catch (cause) {
@@ -165,7 +168,7 @@ export async function assembleResources(
     composition.packs.push({ id, tools: tools.map(tool => tool.spec.name), digest: options?.fingerprint ? await packDigest(dir) : undefined });
   }
 
-  const customTools: CustomTool[] = [];
+  const customTools: Tool[] = [];
   for (const pack of packs) {
     try {
       // The profile selects an on-disk entry at runtime; there is no static registry.
@@ -189,5 +192,5 @@ export async function assembleResources(
       throw new Error(`Unable to instantiate pack ${pack.id}`, { cause });
     }
   }
-  return { name: profile.name, systemPrompt, customTools, toolNames: [...names], composition };
+  return { name: profile.name, systemPrompt, customTools, composition };
 }
