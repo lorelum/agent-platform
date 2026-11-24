@@ -143,7 +143,6 @@ jobs:
             # 镜像（Dockerfile 只 COPY 各自目录），排除以免无谓联动重建
             control-plane:
               - .dockerignore
-              - .github/workflows/ci.yml
               - go.mod
               - go.sum
               - cmd/**
@@ -159,7 +158,6 @@ jobs:
               # 验收用例变化也需构建，以便实际执行镜像回归。
               - deploy/platform/*_test.go
             resident-worker:
-              - .github/workflows/ci.yml
               - .dockerignore
               - scripts/ci-resident-images.sh
               - .github/buildkitd.toml
@@ -170,14 +168,11 @@ jobs:
               - internal/native/codex/defaults/model-catalog.json
             codex-assets:
               - .dockerignore
-              - .github/workflows/ci.yml
               - agents/codex/resident/**
             omp-assets:
               - .dockerignore
-              - .github/workflows/ci.yml
               - agents/omp/resident/**
             llm-gateway-v2:
-              - .github/workflows/ci.yml
               - .dockerignore
               # 网关二进制由 go.mod/go.sum 参与构建（Dockerfile 先 COPY 两者再
               # go mod download）：依赖升级即镜像内容变更，必须触发重建（#296）
@@ -187,7 +182,6 @@ jobs:
               - cmd/llm-gateway/**
               - internal/gateway/**
             pi-runtime:
-              - .github/workflows/ci.yml
               - agents/pi/execution/**
             # 排除已确认不参与 Go 构建/测试的独立目录；未知输入仍跑全量。
             go:
