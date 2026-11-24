@@ -1,13 +1,18 @@
 import { parseArgs } from "node:util";
-import { openLocalSession } from "./session";
+import { InteractiveMode, Settings, submitInteractiveInput, VERSION } from "@oh-my-pi/pi-coding-agent";
+import { setProjectDir } from "@oh-my-pi/pi-utils/dirs";
+import { describeComposition } from "./composition";
+import { prepareLocalSession } from "./session";
 
-const usage = `Usage: bun run start --profile <file> --pack-root <dir> --prompt <text>
+const usage = `Usage: bun run start --profile <file> --pack-root <dir>
+                     (--prompt <text> | --interactive | --resume <session.jsonl> | --inspect)
                      [--cwd <dir>] [--agent-dir <dir>] [--model <provider/model>]
-                     [--allow-write-exec]
+                     [--session-dir <dir>] [--allow-write-exec]
 
-Run a single prompt in an in-memory OMP session. Select only trusted resources.
-By default, write/exec calls that require approval are refused in this headless host.
---allow-write-exec authorizes all declared tools for this invocation.`;
+--prompt runs once in memory. --interactive opens a persistent native OMP terminal.
+--resume opens the specified transcript with fresh tool instances.
+--inspect prints the selected profile, skills, packs and active tools.
+--allow-write-exec authorizes tools for a single --prompt invocation.`;
 
 async function main(): Promise<void> {
   const { values } = parseArgs({
@@ -19,6 +24,10 @@ async function main(): Promise<void> {
       "agent-dir": { type: "string" },
       model: { type: "string" },
       prompt: { type: "string" },
+      interactive: { type: "boolean" },
+      resume: { type: "string" },
+      "session-dir": { type: "string" },
+      inspect: { type: "boolean" },
       "allow-write-exec": { type: "boolean" },
     },
   });
@@ -26,17 +35,61 @@ async function main(): Promise<void> {
     console.log(usage);
     return;
   }
-  if (!values.profile || !values["pack-root"] || !values.prompt?.trim()) throw new Error(usage);
-  const session = await openLocalSession({
+  const terminal = Boolean(values.interactive || values.resume);
+  const { prompt } = values;
+  if (!values.profile || !values["pack-root"] ||
+      Number(terminal) + Number(prompt !== undefined) + Number(Boolean(values.inspect)) !== 1 ||
+      (prompt !== undefined && !prompt.trim()) ||
+      (values["session-dir"] && (!terminal || values.resume)) ||
+      (values["allow-write-exec"] && prompt === undefined)) throw new Error(usage);
+  if (terminal && (!process.stdin.isTTY || !process.stdout.isTTY)) {
+    throw new Error("Interactive sessions require a terminal. Run this command from a TTY.");
+  }
+  const { session, setToolUIContext, composition, notices, assertSession } = await prepareLocalSession({
     profilePath: values.profile,
     packageRoot: values["pack-root"],
-    cwd: values.cwd ?? process.cwd(),
+    cwd: values.cwd,
     agentDir: values["agent-dir"],
     modelPattern: values.model,
     allowWriteExec: values["allow-write-exec"],
+    terminal,
+    sessionDir: values["session-dir"],
+    resume: values.resume,
   });
+  if (terminal) {
+    let mode: InteractiveMode | undefined;
+    try {
+      setProjectDir(session.sessionManager.getCwd());
+      await Settings.init({ cwd: session.sessionManager.getCwd(), agentDir: values["agent-dir"], inMemory: true });
+      mode = new InteractiveMode(session, VERSION, setToolUIContext);
+      await mode.init({ suppressWelcomeIntro: Boolean(values.resume), autoStartCollab: false });
+      const sessionFile = session.sessionManager.getSessionFile();
+      const details = [describeComposition(composition, session.getActiveToolNames())];
+      if (sessionFile) details.push(`Session file: ${sessionFile}`);
+      details.push(...notices);
+      mode.showStatus(details.join("\n"), { toast: false });
+      mode.collabController.startupComplete();
+      for (;;) {
+        const input = await mode.getUserInput();
+        assertSession();
+        if (input.resume) {
+          mode.finishPendingSubmission(input);
+          mode.showWarning("Send a new prompt to continue. Re-review writes before confirming them.");
+          continue;
+        }
+        await submitInteractiveInput(mode, session, input);
+      }
+    } finally {
+      mode?.stop();
+      await session.dispose();
+    }
+  }
   try {
-    await session.prompt(values.prompt);
+    if (prompt === undefined) {
+      console.log(describeComposition(composition, session.getActiveToolNames()));
+      return;
+    }
+    await session.prompt(prompt);
     const last = session.messages.at(-1);
     if (last?.role !== "assistant") throw new Error("OMP did not return an assistant message");
     if (last.stopReason === "error" || last.stopReason === "aborted") {

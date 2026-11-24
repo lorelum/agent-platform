@@ -1,4 +1,5 @@
-import { readFile, realpath } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readFile, readdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import Ajv, { type ValidateFunction } from "ajv";
@@ -51,10 +52,12 @@ async function containedPath(root: string, path: string): Promise<string> {
   return target;
 }
 
-async function readJson<T>(path: string, validate: ValidateFunction<T>): Promise<T> {
+async function readJson<T>(path: string, validate: ValidateFunction<T>, onRead?: (text: string) => void): Promise<T> {
   try {
-    const data: unknown = JSON.parse(await readFile(path, "utf8"));
+    const text = await readFile(path, "utf8");
+    const data: unknown = JSON.parse(text);
     if (!validate(data)) throw new Error(validators.errorsText(validate.errors));
+    onRead?.(text);
     return data;
   } catch (cause) {
     throw new Error(`Invalid JSON resource ${path}`, { cause });
@@ -67,7 +70,7 @@ type CheckedTool = {
 };
 type CheckedPack = { id: string; entry: string; tools: CheckedTool[] };
 
-function adapt({ spec, validate }: CheckedTool, handler: ToolHandler): CustomTool<ToolManifest["inputSchema"], JsonValue> {
+function adapt({ spec, validate }: CheckedTool, handler: ToolHandler, assertSession?: () => void): CustomTool<ToolManifest["inputSchema"], JsonValue> {
   return {
     name: spec.name,
     label: spec.name,
@@ -76,6 +79,7 @@ function adapt({ spec, validate }: CheckedTool, handler: ToolHandler): CustomToo
     parameters: spec.inputSchema,
     loadMode: "essential",
     async execute(id, input, _onUpdate, _sdkContext, signal) {
+      assertSession?.();
       if (!validate(input)) throw new Error(`${spec.name}: ${validators.errorsText(validate.errors)}`);
       const details = await handler(input, { id, signal });
       const text = JSON.stringify(details);
@@ -85,15 +89,56 @@ function adapt({ spec, validate }: CheckedTool, handler: ToolHandler): CustomToo
   };
 }
 
+export interface Composition {
+  profile: string;
+  name: string;
+  root: string;
+  skills: { path: string; digest?: string }[];
+  packs: { id: string; tools: string[]; digest?: string }[];
+  profileDigest?: string;
+}
+
+function digest(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+// Hash the selected pack directory as a unit, including local imports and data.
+async function packDigest(dir: string): Promise<string> {
+  const hash = createHash("sha256");
+  async function visit(path: string): Promise<void> {
+    const entries = await readdir(path, { withFileTypes: true });
+    for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+      if (entry.name === ".git" || entry.name === "node_modules") continue;
+      const child = resolve(path, entry.name);
+      if (entry.isDirectory()) await visit(child);
+      else if (entry.isFile()) {
+        const bytes = await readFile(child);
+        hash.update(JSON.stringify([relative(dir, child).split(sep).join("/"), bytes.length])).update(bytes);
+      } else throw new Error(`Unsupported pack resource ${child}. Use a regular file inside the pack directory.`);
+    }
+  }
+  await visit(dir);
+  return hash.digest("hex");
+}
+
 // Resolve and validate every selected resource before importing any executable module.
-export async function assembleResources(profilePath: string, packageRoot: string, context: ToolContext) {
+export async function assembleResources(
+  profilePath: string,
+  packageRoot: string,
+  context: ToolContext,
+  options?: { fingerprint?: boolean; assertSession?: () => void },
+) {
   const profileFile = await realpath(profilePath);
-  const profile = await readJson(profileFile, profileSchema);
+  let profileDigest: string | undefined;
+  const profile = await readJson(profileFile, profileSchema, options?.fingerprint ? text => { profileDigest = digest(text); } : undefined);
   const root = await realpath(packageRoot);
+  const composition: Composition = { profile: profileFile, root, name: profile.name, skills: [], packs: [], profileDigest };
   const systemPrompt = [profile.systemPrompt];
   for (const path of profile.skills) {
     const skill = await containedPath(dirname(profileFile), path);
-    systemPrompt.push(`Skill: ${path}\n${await readFile(skill, "utf8")}`);
+    const text = await readFile(skill, "utf8");
+    systemPrompt.push(`Skill: ${path}\n${text}`);
+    composition.skills.push({ path, digest: options?.fingerprint ? digest(text) : undefined });
   }
 
   const names = new Set<string>();
@@ -114,6 +159,7 @@ export async function assembleResources(profilePath: string, packageRoot: string
       }
     });
     packs.push({ id, entry, tools });
+    composition.packs.push({ id, tools: tools.map(tool => tool.spec.name), digest: options?.fingerprint ? await packDigest(dir) : undefined });
   }
 
   const customTools: CustomTool[] = [];
@@ -131,7 +177,7 @@ export async function assembleResources(profilePath: string, packageRoot: string
         if (!Object.hasOwn(handlers, name) || typeof handlers[name] !== "function") {
           throw new Error(`missing handler for ${name}`);
         }
-        customTools.push(adapt(tool, handlers[name]));
+        customTools.push(adapt(tool, handlers[name], options?.assertSession));
       }
       for (const name of Object.keys(handlers)) {
         if (!pack.tools.some(tool => tool.spec.name === name)) throw new Error(`undeclared handler ${name}`);
@@ -140,5 +186,5 @@ export async function assembleResources(profilePath: string, packageRoot: string
       throw new Error(`Unable to instantiate pack ${pack.id}`, { cause });
     }
   }
-  return { name: profile.name, systemPrompt, customTools, toolNames: [...names] };
+  return { name: profile.name, systemPrompt, customTools, toolNames: [...names], composition };
 }
