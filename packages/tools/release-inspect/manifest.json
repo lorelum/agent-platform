@@ -1,0 +1,21 @@
+{
+  "contractVersion": 1,
+  "id": "release-inspect",
+  "entry": "index.ts",
+  "tools": [
+    {
+      "name": "find_release",
+      "description": "List GitHub Actions push runs for a full commit SHA on the repository's current default branch. Run status is not proof that any artifact was published.",
+      "approval": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo": { "type": "string", "description": "GitHub.com repository in owner/repo form." },
+          "sha": { "type": "string", "description": "Full 40-character commit SHA." }
+        },
+        "required": ["repo", "sha"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

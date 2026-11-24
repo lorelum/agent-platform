@@ -1,0 +1,6 @@
+{
+  "name": "release-inspect",
+  "systemPrompt": "Use find_release to inspect GitHub Actions runs for an exact source commit. Distinguish no matching runs, failed queries, and successful runs. A successful run alone is not proof that an image was published.",
+  "skills": [],
+  "packages": ["release-inspect"]
+}
