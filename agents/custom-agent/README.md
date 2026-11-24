@@ -2,9 +2,39 @@
 
 需要 Bun 1.4.4 或更新版本。宿主锁定 OMP SDK 19.1.1。
 
+## 安装与项目启动
+
+在 AgentPlatform checkout 中安装依赖并注册命令。
+
 ```sh
 cd agents/custom-agent
 bun install --frozen-lockfile
+bun link
+bun pm bin -g
+```
+
+将 `bun pm bin -g` 输出的目录加入 `PATH`。`bun link` 直接指向 checkout，移动 checkout 后需要重新执行。
+
+在自己的项目目录创建 `custom-agent.json`。下面的定义可以直接运行。
+
+```json
+{
+  "name": "project-assistant",
+  "systemPrompt": "Help me understand and work on this project.",
+  "skills": [],
+  "packages": []
+}
+```
+
+在该目录运行 `custom-agent` 进入原生 OMP 终端。需要 OMP 已配置的模型凭据。指定模型和推理档位可用 `custom-agent --model openai/gpt-6.1-terra:low`。通过 `custom-agent --inspect` 查看当前组合，或用 `custom-agent --prompt "Give me a short greeting."` 运行一轮。
+
+选择工具包时，把包放在定义旁边的 `tools/<id>/`，把 ID 加入 `packages`。把例如 `skills/project/SKILL.md` 的相对路径写进 `skills`。未选择工具包时可以省略 `tools/` 目录。只在可信项目中运行此命令，工具入口及其导入的代码继承本机进程的权限。
+
+`--cwd` 指定工作区。`--profile` 和 `--pack-root` 可覆盖默认路径，显式相对路径以启动目录为基准。未传 `--pack-root` 时，工具目录取所选定义文件旁边的 `tools/`。
+
+## 宿主开发检查
+
+```sh
 bun run start --help
 bun run typecheck
 bun test
@@ -24,9 +54,9 @@ CLI 在一个内存会话中处理一条提示并输出最终答复。`--cwd` �
 
 ## 原生终端与会话续接
 
-把单提示示例的 `--prompt "..."` 换成 `--interactive` 即可启动 OMP 原生交互。启动时显示 profile、Skill、包、实际生效的工具和会话文件路径。也可用 `--inspect` 查看组合。交互中的写入和执行工具使用 OMP 审批界面。
+从项目目录运行 `custom-agent`，也可显式传入 `--interactive`。启动时显示 profile、Skill、包、实际生效的工具和会话文件路径。交互中的写入和执行工具使用 OMP 审批界面。
 
-有一轮已记录的回复后，可退出并传入 `--resume <session.jsonl>`，同时指定本次使用的 `--profile` 和 `--pack-root`。打开旧会话使用会话记录里的工作区。工作区已移动或失效时，恢复原目录或用 `--cwd` 启动新会话。资源缺失时补回诊断指出的文件，或用完整的 profile 重开。包比较覆盖目录内普通文件，包括本地辅助模块和数据文件，跳过 `.git` 与 `node_modules`。请通过启动命令切换会话或工作区。
+有一轮已记录的回复后，可退出并运行 `custom-agent --resume <session.jsonl>`。续接使用会话记录里的工作区及该工作区下的默认定义。若之前用了 `--profile` 或 `--pack-root`，再次传入对应选项。工作区已移动或失效时，恢复原目录或用 `--cwd` 启动新会话。资源缺失时补回诊断指出的文件，或用完整的 profile 重开。包比较覆盖目录内普通文件，包括本地辅助模块和数据文件，跳过 `.git` 与 `node_modules`。切换会话或工作区时请使用启动命令。
 
 重开会创建新的工具实例。此前展示的审阅和未执行写入只保留在对话历史里。必须回读实际内容并重新审阅，再明确确认。工具作者需要在工具内检查外部状态与待执行操作。
 

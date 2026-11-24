@@ -1,14 +1,17 @@
+#!/usr/bin/env bun
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { InteractiveMode, Settings, submitInteractiveInput, VERSION } from "@oh-my-pi/pi-coding-agent";
 import { setProjectDir } from "@oh-my-pi/pi-utils/dirs";
 import { describeComposition } from "./composition";
 import { prepareLocalSession } from "./session";
 
-const usage = `Usage: bun run start --profile <file> --pack-root <dir>
-                     (--prompt <text> | --interactive | --resume <session.jsonl> | --inspect)
-                     [--cwd <dir>] [--agent-dir <dir>] [--model <provider/model>]
+const usage = `Usage: custom-agent [--profile <file>] [--pack-root <dir>]
+                     [--prompt <text> | --interactive | --resume <session.jsonl> | --inspect]
+                     [--cwd <dir>] [--agent-dir <dir>] [--model <provider/model[:effort]>]
                      [--session-dir <dir>] [--allow-write-exec]
 
+Defaults: interactive mode, custom-agent.json in the workspace, tools/ beside the profile.
 --prompt runs once in memory. --interactive opens a persistent native OMP terminal.
 --resume opens the specified transcript with fresh tool instances.
 --inspect prints the selected profile, skills, packs and active tools.
@@ -35,21 +38,22 @@ async function main(): Promise<void> {
     console.log(usage);
     return;
   }
-  const terminal = Boolean(values.interactive || values.resume);
-  const { prompt } = values;
-  if (!values.profile || !values["pack-root"] ||
-      Number(terminal) + Number(prompt !== undefined) + Number(Boolean(values.inspect)) !== 1 ||
+  const { prompt, resume, inspect } = values;
+  const terminal = prompt === undefined && !inspect;
+  const modes = [values.interactive, resume !== undefined, prompt !== undefined, inspect];
+  if (modes.filter(Boolean).length > 1 || resume === "" ||
       (prompt !== undefined && !prompt.trim()) ||
       (values["session-dir"] && (!terminal || values.resume)) ||
       (values["allow-write-exec"] && prompt === undefined)) throw new Error(usage);
   if (terminal && (!process.stdin.isTTY || !process.stdout.isTTY)) {
     throw new Error("Interactive sessions require a terminal. Run this command from a TTY.");
   }
+  const agentDir = values["agent-dir"] === undefined ? undefined : resolve(values["agent-dir"]);
   const { session, setToolUIContext, composition, notices, assertSession } = await prepareLocalSession({
     profilePath: values.profile,
     packageRoot: values["pack-root"],
     cwd: values.cwd,
-    agentDir: values["agent-dir"],
+    agentDir,
     modelPattern: values.model,
     allowWriteExec: values["allow-write-exec"],
     terminal,
@@ -60,7 +64,7 @@ async function main(): Promise<void> {
     let mode: InteractiveMode | undefined;
     try {
       setProjectDir(session.sessionManager.getCwd());
-      await Settings.init({ cwd: session.sessionManager.getCwd(), agentDir: values["agent-dir"], inMemory: true });
+      await Settings.init({ cwd: session.sessionManager.getCwd(), agentDir, inMemory: true });
       mode = new InteractiveMode(session, VERSION, setToolUIContext);
       await mode.init({ suppressWelcomeIntro: Boolean(values.resume), autoStartCollab: false });
       const sessionFile = session.sessionManager.getSessionFile();
