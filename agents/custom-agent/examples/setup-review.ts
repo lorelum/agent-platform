@@ -62,6 +62,7 @@ console.log(root);
 if (process.argv.includes("--serve")) {
   const agent = join(root, "agent");
   await mkdir(agent);
+  await writeFile(join(agent, "approval.yml"), "tools:\n  approvalMode: always-ask\n");
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     async fetch(request) {
@@ -85,7 +86,7 @@ if (process.argv.includes("--serve")) {
       const sendTool = call && names.includes(call.name);
       const delta = sendTool
         ? { tool_calls: [{ index: 0, id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }] }
-        : { content: last?.role === "tool" ? text : names.length ? "Request a fresh review or explicitly confirm." : "No tools selected." };
+        : { content: last?.role === "tool" ? text : names.includes("review_note") ? "Request a fresh review or explicitly confirm." : "No review tools selected." };
       const chunk = (delta: object, finish_reason: string | null) =>
         `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created: 1, model: "local-review", choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
       return new Response(chunk({ role: "assistant", ...delta }, null) + chunk({}, sendTool ? "tool_calls" : "stop") + "data: [DONE]\n\n", {

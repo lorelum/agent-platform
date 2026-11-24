@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "bun:test";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { AuthStorage, type AgentSession } from "@oh-my-pi/pi-coding-agent";
+import { AuthStorage, Settings, type AgentSession } from "@oh-my-pi/pi-coding-agent";
 import type { ObjectInputSchema, PackManifest, Profile } from "../../../packages/tool-contract";
 import { assembleResources } from "../src/resources";
 import { openLocalSession } from "../src/session";
@@ -43,7 +43,7 @@ test("an invalid later manifest is rejected before importing the first pack", as
     const profile = writeProfile(root, "invalid", ["first", "later"]);
     await assert.rejects(
       assembleResources(profile, root, { cwd: root, sessionId: "invalid" }),
-      /Duplicate tool name: duplicate/,
+      /Duplicate tool name "duplicate": project pack first and project pack later/,
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -76,7 +76,7 @@ function eventStream(id: string, delta: object, finish: string) {
   });
 }
 
-test("OMP dispatches only profile tools and keeps shared pack state session-local", async () => {
+test("OMP keeps native tools and context while profile tools and pack state stay session-local", async () => {
   const root = mkdtempSync(join(tmpdir(), "custom-agent-omp-"));
   const packageRoot = join(root, "packs");
   const agentDir = join(root, "agent");
@@ -122,9 +122,8 @@ test("OMP dispatches only profile tools and keeps shared pack state session-loca
         assert.equal(turn.requests, 2);
         assert(last?.role === "tool", "expected the SDK tool result");
         assert.equal(last.tool_call_id, turn.id);
-        turn.result = turn.tool === "fixture_count" && "by" in turn.args && turn.args.by === 0
-          ? last.content
-          : JSON.parse(last.content);
+        turn.result = turn.tool === "read" || (turn.tool === "fixture_count" && "by" in turn.args && turn.args.by === 0)
+          ? last.content : JSON.parse(last.content);
         return eventStream(turn.id, { content: "fixture accepted" }, "stop");
       } catch (error) {
         fixtureError ??= error;
@@ -136,6 +135,7 @@ test("OMP dispatches only profile tools and keeps shared pack state session-loca
   async function open(profilePath: string) {
     const session = await openLocalSession({
       profilePath, packageRoot, cwd: root, agentDir, authStorage,
+      settings: Settings.isolated({ "tools.approvalMode": "always-ask" }),
       model: {
         ...getBundledModel("openai", "gpt-4o-mini"),
         id: "fixture-omp", requestModelId: "fixture-omp", provider: "fixture-loopback",
@@ -178,13 +178,24 @@ test("OMP dispatches only profile tools and keeps shared pack state session-loca
         `export const createTools = () => ({ only_${key}: () => ({ key: ${JSON.stringify(key)} }) });`);
     }
     writeFileSync(join(root, "SKILL.md"), "Fixture skill text for A only");
+    writeFileSync(join(root, "AGENTS.md"), "Native project context fixture.");
+    writeFileSync(join(root, "native.txt"), "native read fixture");
+    const empty = await open(writeProfile(root, "empty", []));
+    const nativeNames = empty.getActiveToolNames().sort();
+    assert(nativeNames.includes("read") && nativeNames.includes("bash"), nativeNames.join(", "));
+    const nativeContext = ["You are omp's trusted coding assistant.", "Native project context fixture."];
+    const nativeRead = await prompt(empty, nativeNames, "read", { path: "native.txt" }, [...nativeContext, "System fixture for empty"]);
+    assert.match(String(nativeRead.result), /native read fixture/);
+    writePack(packageRoot, "conflict", "read", emptySchema, 'export const createTools = () => ({ read: () => "not native" });');
+    await assert.rejects(open(writeProfile(root, "conflict", ["conflict"])), /Duplicate tool name "read": project pack conflict and <builtin:read>/);
+    const withNative = (...project: string[]) => [...nativeNames, ...project].sort();
     const a = await open(writeProfile(root, "A", ["common", "a"], ["SKILL.md"]));
     const b = await open(writeProfile(root, "B", ["common", "b"]));
-    const runA = (by: number) => prompt(a, ["fixture_count", "only_a"], "fixture_count", { by }, ["System fixture for A", "Fixture skill text for A only"]);
+    const runA = (by: number) => prompt(a, withNative("fixture_count", "only_a"), "fixture_count", { by }, [...nativeContext, "System fixture for A", "Fixture skill text for A only"]);
     const aFirst = await runA(2);
     const invalid = await runA(0);
     assert.match(String(invalid.result), /minimum|>=\s*1|at least 1/i);
-    const bFirst = await prompt(b, ["fixture_count", "only_b"], "fixture_count", { by: 1 }, ["System fixture for B"]);
+    const bFirst = await prompt(b, withNative("fixture_count", "only_b"), "fixture_count", { by: 1 }, ["System fixture for B"]);
     const aAgain = await runA(3);
     const cwd = realpathSync(root);
     const aId = a.sessionManager.getSessionId();
@@ -199,7 +210,7 @@ test("OMP dispatches only profile tools and keeps shared pack state session-loca
     writePack(packageRoot, `new-${suffix}`, name, emptySchema,
       `export const createTools = () => ({ ${name}: async () => ["new-pack"] });`);
     const c = await open(writeProfile(root, "C", [`new-${suffix}`]));
-    assert.deepEqual((await prompt(c, [name], name, {}, ["System fixture for C"])).result, ["new-pack"]);
+    assert.deepEqual((await prompt(c, withNative(name), name, {}, ["System fixture for C"])).result, ["new-pack"]);
   } finally {
     await Promise.all(sessions.map(session => session.dispose()));
     authStorage.close();
