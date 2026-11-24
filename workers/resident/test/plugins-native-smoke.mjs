@@ -168,7 +168,24 @@ try {
         await write(root + '/.agents/plugins/marketplace.json', { name: 'codex353', plugins: ['probe', 'peer', 'replacement'].map(name => ({ name, source: name === 'replacement' ? { source: 'url', url: replacementURL + '.git', ref: 'main' } : { source: 'local', path: './plugins/' + name }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' })) });
       } else {
         await write(p + '/package.json', { name: 'omp353-probe', version: '1.0.0', type: 'module', omp: { extensions: ['./index.ts'], hooks: ['./index.ts'] } });
-        await write(p + '/index.ts', `import {appendFileSync} from 'node:fs';export default api=>{appendFileSync('/workspace/omp-registration-events',JSON.stringify({kind:'factory',pid:process.pid})+'\\n');api.on('session_start',event=>{appendFileSync('/workspace/omp-events','OMP_PLUGIN\\n');appendFileSync('/workspace/omp-registration-events',JSON.stringify({kind:'session_start',pid:process.pid,event})+'\\n')})}`);
+        await write(p + '/index.ts', `import { appendFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+export default api => {
+  appendFileSync('/workspace/omp-registration-events', JSON.stringify({ kind: 'factory', pid: process.pid }) + '\\n');
+  api.on('session_start', event => {
+    appendFileSync('/workspace/omp-events', 'OMP_PLUGIN\\n');
+    appendFileSync('/workspace/omp-registration-events', JSON.stringify({ kind: 'session_start', pid: process.pid, event }) + '\\n');
+  });
+  // RPC UI can start a turn before background MCP discovery finishes.
+  // The fixture must observe registration, not guess at a runner-specific delay.
+  api.on('before_agent_start', async () => {
+    const deadline = performance.now() + 20_000;
+    while (!api.getAllTools().some(tool => tool.mcpToolName === 'plugin_probe')) {
+      if (performance.now() >= deadline) throw new Error('Plugin smoke: native MCP registration did not settle');
+      await delay(50);
+    }
+  });
+}`);
         await write(root + '/.claude-plugin/marketplace.json', { name: 'omp353', owner: { name: 'Native fixture' }, plugins: [{ name: 'probe', source: './plugins/probe' }] });
       }
       execFileSync('/usr/bin/git', ['-C', root, 'init', '--quiet']);
