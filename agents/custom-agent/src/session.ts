@@ -6,8 +6,8 @@ import { assembleResources } from "./resources";
 
 type LocalSessionOptions = Pick<CreateAgentSessionOptions, "agentDir" | "authStorage" | "model" | "modelPattern"> & {
   cwd?: string;
-  profilePath: string;
-  packageRoot: string;
+  profilePath?: string;
+  packageRoot?: string;
   allowWriteExec?: boolean;
   terminal?: boolean;
   sessionDir?: string;
@@ -45,7 +45,7 @@ export async function prepareLocalSession({
   };
   const notices: string[] = [];
   const { name, systemPrompt, customTools, toolNames, composition } = await assembleResources(
-    profilePath, packageRoot, { cwd, sessionId }, {
+    profilePath ?? resolve(cwd, "custom-agent.json"), packageRoot, { cwd, sessionId }, {
       fingerprint: terminal,
       assertSession: terminal ? assertSession : undefined,
     },

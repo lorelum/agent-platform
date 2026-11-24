@@ -124,14 +124,17 @@ async function packDigest(dir: string): Promise<string> {
 // Resolve and validate every selected resource before importing any executable module.
 export async function assembleResources(
   profilePath: string,
-  packageRoot: string,
+  packageRoot: string | undefined,
   context: ToolContext,
   options?: { fingerprint?: boolean; assertSession?: () => void },
 ) {
-  const profileFile = await realpath(profilePath);
+  const profileFile = await realpath(profilePath).catch(cause => {
+    throw new Error(`Cannot open profile ${resolve(profilePath)}. Create it or select a file with --profile.`, { cause });
+  });
   let profileDigest: string | undefined;
   const profile = await readJson(profileFile, profileSchema, options?.fingerprint ? text => { profileDigest = digest(text); } : undefined);
-  const root = await realpath(packageRoot);
+  const configuredRoot = resolve(packageRoot ?? resolve(dirname(profileFile), "tools"));
+  const root = profile.packages.length ? await realpath(configuredRoot) : configuredRoot;
   const composition: Composition = { profile: profileFile, root, name: profile.name, skills: [], packs: [], profileDigest };
   const systemPrompt = [profile.systemPrompt];
   for (const path of profile.skills) {

@@ -60,3 +60,22 @@ test("resume refuses to reuse a transcript after its recorded workspace disappea
     await rm(file, { force: true });
   }
 }));
+
+test("resume resolves the default profile inside the recorded workspace", () => temporary(async root => {
+  const workspace = join(root, "project");
+  await mkdir(workspace);
+  await writeFile(join(workspace, "custom-agent.json"), JSON.stringify({
+    name: "project", systemPrompt: "Project", skills: [], packages: ["project-tools"],
+  }));
+  const file = SessionManager.createEmptySessionFile(workspace);
+  try {
+    // The missing pack error must name the project-relative default, even
+    // though the transcript is opened from outside the workspace.
+    await assert.rejects(
+      prepareLocalSession({ terminal: true, resume: file }),
+      error => error instanceof Error && error.message.includes(join(workspace, "tools")),
+    );
+  } finally {
+    await rm(file, { force: true });
+  }
+}));
