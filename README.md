@@ -21,6 +21,9 @@ workers/resident/     公共常驻基座、初始化、supervisor 与组合冒�
 workers/ops-runtime/  公共 TS 受限运维执行端
 agents/*/resident/    Codex/OMP 独立程序资产、专属依赖与导出
 agents/pi/execution/  Pi 镜像、launcher/wrapper、依赖与测试
+agents/custom-agent/  本地 OMP 宿主：按定义装配 prompt、Skills 和受信工具包
+packages/tool-contract/  工具包与宿主的 TypeScript 契约（无 OMP 依赖）
+packages/tools/       可选工具包；release-inspect 只读查询 GitHub Actions 发布候选
 contracts/http/       控制面与网关 HTTP 契约唯一源
 contracts/ipc/        Go↔TS 运维 IPC 契约唯一源
 web/src/features/     环境、装配、执行、网关、运行资产及本地账号功能
