@@ -21,7 +21,7 @@ export interface Profile {
   name: string;
   systemPrompt: string;
   skills: string[];
-  packages: string[];
+  packages: (string | { id: string; version: string })[];
 }
 
 export interface ToolContext {
@@ -36,3 +36,9 @@ export interface ToolCall {
 
 export type ToolHandler = (input: Record<string, unknown>, call: ToolCall) => JsonValue | Promise<JsonValue>;
 export type CreateTools = (context: ToolContext) => Record<string, ToolHandler>;
+
+export type ToolRecoveryHandler = (input: Record<string, unknown>, call: ToolCall) =>
+  { found: true; result: JsonValue } | { found: false } |
+  Promise<{ found: true; result: JsonValue } | { found: false }>;
+
+export type CreateRecoveryHandlers = (context: ToolContext) => Record<string, ToolRecoveryHandler>;
