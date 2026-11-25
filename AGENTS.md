@@ -33,11 +33,11 @@ AgentPlatform：自托管 Agent 运行平台（K8s 集群上以容器运行 code
 
 ## CI（.github/workflows/ci.yml，ready 入口在 ci-ready.yml）
 
-- 草稿 PR 跳过执行。Ready 事件通过 `ci-ready.yml` 调用 `ci.yml`，与后续 push 共用分类和取消策略。分类使用 PR 全量 diff 或 main 本次推送范围。
-- `scripts/ci-scope.sh` 定义路径归属。仅本地 custom-agent、工具契约和工具包代码变更时运行 Bun 专项验证。混合改动执行两个领域的验证。仅文档变更完成分类后结束。
+- **草稿 PR 不跑 CI**：PR 以 draft 打开时全部 job skipped；点 `Ready for review` 才跑——ready 事件由 `ci-ready.yml` 专属入口接住（ready 无 push diff，`ci.yml` 触发器级 paths-ignore 会按空 diff 吞掉整个 workflow，#195），按 PR 全量 diff 判 docs-only 后复用 `ci.yml` 跑全量。Ready 之后每次 push 自动重跑；转回草稿会取消在飞 run。分支先开 draft、做完再 Ready。
+- **仅文档变更的 PR 跳过**（`paths-ignore`: `docs/**`、`**/*.md`）：push 侧整体跳过；ready 时刻只跑 `ci-ready.yml` 的 docs-only 判定 job（按分钟取整 1 分钟），不进全量。本仓库是 Free 私有库、**无 branch protection**：合并前全绿纯靠人守约定，docs-only PR 没有任何自动门禁兜底。
 - **计费按 job 向上取整到分钟**（GitHub 托管 runner）：6 秒的 job 也记 1 分钟，同一 job 内加速不省额度——要省只能"减少 job 数"或"让 job 被跳过"。新增检查优先并进 `verify`。
 - **job 结构**：`verify` 合并 Go build/vet/test-race、TS runtime、OpenAPI gen+drift、web build 与镜像变更判定；Pi wrapper 按输入过滤。通过后，PR 跑 `image-build`（no-push），main 跑 `push-ghcr`，tag 跑 `release-retag`。tag 的 `verify` 不跑路径过滤、web/契约生成或 Pi wrapper；原生组合与身份冒烟不删减。
-- 所有 runner 由 repo variable `CI_RUNNER` 决定（#150）。默认 `["ubuntu-24.04"]`，自托管可设 `["self-hosted","Linux","X64","ap-ci"]`。runner 掉线时删除变量即可切回托管机。fork PR 不落自托管机。
+- **执行面由 repo variable `CI_RUNNER` 决定**（#150）：全部 `runs-on` 都是 `${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}`（ci.yml 4 处 + ci-ready.yml 的 changes job 1 处）——变量未设置 = GitHub 托管机（默认态），设为 `["self-hosted","Linux","X64","ap-ci"]` = 自托管 runner（分钟不计费）。**切换与回滚都只改/删这个变量，零 PR**；逃生门必需，因为 runner 掉线时匹配不到标签的 job 是排队等待而不是失败。标签大小写照 runner 实报写（API 报 `Linux`/`X64`，不是文档示例的小写）。PR 侧 job 带 fork 守卫：fork 来源的 PR 不落自托管机（PR 代码 = 那台机器的等价 root）。
 - **自托管缓存**：Go 保留版本校验，使用本机 module/build cache，不重复下载 Actions 缓存。PR/main 共用固定 BuildKit 名 `agent-platform-ci`，job 清理保留 state；`.github/buildkitd.toml` 设 GC 目标 20 GiB、保留 2 GiB、目标空闲 10 GiB（非硬磁盘配额）。托管机仍用临时 builder、Go/逐镜像 GHA 缓存；缓存丢失只影响耗时。
 - **PR 常驻组合**：变化的镜像从当前 checkout 构建；未变化的仅在 PR base SHA 的 main push CI 成功后，从其 `sha-<short>` 解析 digest 并拉取。无成功记录、API 不可用或 digest 缺失就构建，不借更老基线或 `:main`；已解析 digest 的拉取失败直接使 job 失败。任一常驻输入变化仍执行完整组合与身份验收，main/tag 冒烟保持全量。
 - **TS 测试文件清单唯一真源 = `workers/ops-runtime/package.json` 的 test 脚本**，CI 只调 `npm test`，不在 ci.yml 里硬编码文件列表（硬编码曾漏跑两个文件）。

@@ -1,21 +1,71 @@
 name: CI (ready for review)
 
-# Ready has no push diff (#195). Reuse the same full-PR classification as synchronize.
+# ready_for_review 专属入口（#195）：ready 事件没有 push diff，ci.yml 触发器级的
+# paths-ignore 会按空 diff 判定吞掉整个 workflow（skipped 且 rerun 无效，创建时还会
+# 经同组 concurrency 反杀在飞的正常 run——PR #194 实测：draft 期最后一次代码 push
+# 零 CI 合入）。本入口不设路径过滤，docs-only 判定下沉到 job 级（changes 按 PR
+# 全量 diff），含代码变更才复用 ci.yml 跑全量。
 on:
   pull_request:
     types: [ready_for_review]
     branches: [main]
 
-# Use a distinct group: called ci.yml owns cancellation of superseded PR runs (#195).
+# caller 侧必须用独立组名：与 ci.yml 的 ci-<ref> 同组会让 workflow_call 调用瞬间
+# 失败（run failure、零 job、无日志，实测）。"Ready 取消遗留 run"的语义由 called
+# 侧 ci.yml 的 concurrency（ci-<ref> 组）承担：ready 触发的全量实例加入该组，
+# cancel-in-progress 取消同组在飞的 superseded run（draft 期 run 本就全 skip 无在飞）
 concurrency:
   group: ci-ready-${{ github.ref }}
   cancel-in-progress: true
 
-# Reusable workflows cannot elevate the caller's job permissions. Forks and drafts
-# never reach a runner; PR jobs in ci.yml do not publish.
+# changes job 判定要走 PR files API，需要 pull-requests: read（只给 contents: read
+# 会压掉其它 scope）；复用 ci.yml 时权限沿链只能维持或收窄
+permissions:
+  contents: read
+  pull-requests: read
+
 jobs:
-  ci:
+  changes:
+    name: docs-only check (PR full diff)
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
+    timeout-minutes: 5
+    # fork 守卫（#150）：fork 来源的 PR 不落自托管机（PR 代码 = 那机等价 root）。
+    # fork ready 时本 job skip → ci job 的 needs 输出为空 → 全链不跑，
+    # 与 ci.yml 各 job 的 fork 守卫同语义
     if: github.event.pull_request.head.repo.full_name == github.repository
+
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+
+    steps:
+      # 判定按 PR 全量 diff（REST API 列 PR 变更文件），不依赖本次事件的 push diff
+      # ——ready 事件本来就没有。量化器沿用 verify 的 'some-with-excludes'：
+      # 取反规则是最终判定，'**' 正向 + docs 排除 = "存在任一非文档文件"。
+      # 只有取反规则的 filter 恒 false（dorny README），正向 '**' 不能省
+      - name: Path filter
+        uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          predicate-quantifier: 'some-with-excludes'
+          filters: |
+            code:
+              - '**'
+              - '!docs/**'
+              - '!**/*.md'
+
+  ci:
+    name: full CI
+    needs: [changes]
+    # changes 被 fork 守卫 skip 时其 outputs 为空 → 不调用；changes 失败（API 抖动）
+    # 时 needs 失败默认拦截下游 → fail-closed，rerun 即恢复
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.changes.outputs.code == 'true'
+    # 权限必须给到与被复用 workflow 各 job 声明的并集等值：GitHub 对 workflow_call
+    # 在调用校验期静态核对 called 侧的 job 级 permissions，caller 授权不足即整体
+    # startup_failure（零 job）——即便越权声明的 job（push-ghcr / release-retag 的
+    # packages: write）在该事件下恒 skip 也会拒绝（实测，#195）。实际运行面上，
+    # ready 事件只执行 verify / image-build；后者只读验证过的基线镜像。
     permissions:
       contents: read
       actions: read

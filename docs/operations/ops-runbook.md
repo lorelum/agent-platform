@@ -8,32 +8,14 @@ Dependabot dependency graph 和 alerts 用于发现漏洞；普通版本由维�
 
 Pi 的 musl 负向冒烟默认从 `mirror.gcr.io` 拉取固定 digest；镜像源不可用时可通过 `MUSL_IMAGE` 指定同一 digest 的可达镜像源，不能跳过该检查。PR 的常驻组合和身份镜像冒烟并行执行，任一失败均阻止 CI 通过。组合脚本在同一 runner 内并行执行两条独立容器路径：Plugin 安装/恢复后执行 GitHub 验收，worker 验收后执行新容器恢复；程序资产只读共享，可变卷和端口隔离。两条路径全部结束后才清理资源，任何失败均禁止产出候选；日志分别记录两条路径耗时。Codex 与 OMP 的共享 daemon 验收仍顺序执行，分页夹具仍使用 201 个真实会话、每批最多四个并发启动。
 
-PR Ready、后续同步和 main push 共用 `scripts/ci-scope.sh` 分类。PR 用事件的 base/head 三点 diff，main 用本次 push 的 `before..after`。同仓非草稿 PR 和 main 的纯文档变更只执行分类；fork 和草稿不占 runner。本地宿主和作者契约的变更运行 Bun 锁定安装、类型检查与离线夹具；混合改动同时进入平台 CI。改通用 CI 入口或分类规则时两套都跑；未知的非文档路径走平台 CI。
-
-平台 verify 继续按输入选择检查：纯前端或 Pi 更新不安装 Go，Go 或未知输入则执行 Go/TS 验证。Web 安装、生成、漂移检查、测试和构建与 Go/TS 检查在同一 runner 并行；任一路径失败即失败。Go race 等 TS runtime 的 `npm test` 构建 dist 后执行。tag/手动保留原有 Web 执行边界；镜像 job 仍按冒烟需求安装 Go。PR 不上传 `.dockerbuild` 构建记录；main 发布保留构建记录和原有缓存策略。
-
-本地复查分类（Bash；输出依次为 `custom`、`platform`）：
-
-```bash
-scope() { printf '%s\0' "$@" | bash scripts/ci-scope.sh; }
-scope README.md docs/operations/ops-runbook.md         # false / false
-scope agents/custom-agent/bun.lock packages/workflow-contract/index.ts README.md # true / false
-scope packages/tool-contract/index.ts web/src/main.tsx # true / true
-scope .github/workflows/ci-ready.yml                   # true / true
-scope unrecognized/input                              # false / true
-# 用真实提交复查；保留 --no-renames，跨范围重命名须检查旧路径和新路径。
-git diff --no-renames --name-only -z "$PR_BASE...$PR_HEAD" -- | bash scripts/ci-scope.sh
-git diff --no-renames --name-only -z "$PUSH_BEFORE" "$PUSH_AFTER" -- | bash scripts/ci-scope.sh
-```
-
-上线证据从实际 Actions run 取：`gh run view "$RUN_ID" --json jobs --jq '.jobs[] | [.name,.conclusion] | @tsv'`。仅本地宿主变更时，Ready、后续同步和 main 均应只有分类和本地验证执行；平台 verify、Docker 构建/推送及 retag 均不执行。草稿及 fork 不执行 job；手动入口仍只验证，不代替 Ready。
+CI 的 verify 阶段先判定变更输入：纯前端或 Pi 更新不安装 Go，也不执行无关 Go build/vet/race、Go 边界检查与 TS runtime 测试；Go 或未知输入继续执行 Go 与 TS runtime 检查。Web 安装、类型生成、三项漂移检查、测试和构建，与 Go/TS 检查在同一 runner 的两条路径并行执行，任一路径失败均使步骤失败；Go race 必须等待 TS runtime 的 `npm test` 构建 dist 后执行。并行会增加同时内存占用。tag/手动入口保留原有 Web 执行边界，没有路径过滤结果时不跳过 Go 检查。镜像 job 仍按实际冒烟需求安装 Go。PR 不上传 `.dockerbuild` 构建记录，保留构建日志、摘要及缓存；main 发布仍保留构建记录。不增加 Actions npm 缓存，自托管 runner 继续复用本地下载缓存。
 
 Go race 使用 `GOMAXPROCS=2 go test -race -p 2 ./...`：最多两个包并行执行，每个测试进程的 Go 代码并行度限制为 2。自托管 WSL slot 虽可见 22 个 CPU，父级 cgroup 实际限制为 4 核 / 6 GiB，不能按可见核数同时铺开多个 race 进程。出现跨包集中超时时，先核对 runner 的实际资源额度；不通过重试、跳过 race 或放宽业务测试断言掩盖争抢。
 
 HTTP 归属、共享资源和连接清理测试从已认证会话开始，仍通过真实 HTTP 鉴权验证权限；登录、密码和会话撤销用例仍走实际认证接口。OMP HTTP 测试复用初始化后的数据库夹具，每个用例仍使用独立的可写副本。
 SQLite 执行存储测试和 Kubernetes 执行集成测试各自复用已迁移的空库快照，每个用例仍使用独立可写副本。重启用例重新打开已有数据的库，迁移用例仍从各自的历史 schema 起跑。
 
-平台 main push 可按 digest 复用 `before` 提交的不变镜像；没有对应 SHA tag 时从当前 checkout 构建。每次仍对实际发布的常驻组合执行完整冒烟。本地宿主/文档独立 push 不产生该 SHA 的镜像。`baseline-*` tag 仍做平台验证和完整常驻冒烟、零镜像构建；从 tag 提交沿第一父链选择最近一套平台输入相同且 `build & push images (main)` 已成功的 main SHA。走到平台输入不同的提交、找不到成功发布或源镜像缺失时失败，不从更旧的不同输入或 `:main` 偷换镜像。成功 CI 记录不能证明可变标签当前仍指向当时验收的 digest。
+main 可按 digest 复用直接前驱的不变镜像，但每次发布仍对实际发布的常驻组合执行完整冒烟；成功 CI 记录不能证明可变标签当前指向的 digest 已验收。tag 发布仍完整验收。
 
 漏洞跟踪保留 Dependabot，不再运行额外的源码或镜像漏洞扫描工作流。
 
