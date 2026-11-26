@@ -48,7 +48,8 @@ function Definitions({ workspaceId, theme, layout, close }: PluginButtonContentP
   }
 
   return (
-    <ScrollView style={{ width: layout.compact ? '100%' : 216, maxHeight: 280 }}>
+    // Paseo 0.17.4 wraps the popover body in 12px of padding. Keep a 4px inset.
+    <ScrollView style={{ margin: -8, maxHeight: 280 }}>
       {agentId && <FocusAgent id={agentId} close={close} onError={setError} />}
       {error && <Text accessibilityRole="alert" style={{ color: theme.colors.foreground, padding: 6 }}>{error}</Text>}
       {!definitions && !error && <Text style={{ color: theme.colors.foregroundMuted, padding: 6 }}>正在读取定义…</Text>}
@@ -58,7 +59,7 @@ function Definitions({ workspaceId, theme, layout, close }: PluginButtonContentP
           accessibilityLabel={`${definition.name} · v${definition.revision}, ${definition.model}`}
           disabled={opening || Boolean(agentId)} onPress={() => void open(definition)}
           style={({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) => ({
-            flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4, paddingHorizontal: 5,
+            flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 2, paddingHorizontal: 4,
             backgroundColor: hovered || pressed ? theme.colors.surface2 : 'transparent',
           })}>
           <View style={{ flex: 1, minWidth: 0 }}>

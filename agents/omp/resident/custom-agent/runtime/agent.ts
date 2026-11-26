@@ -10,6 +10,7 @@ import { parseConfiguredThinkingLevel, parseThinkingLevel, resolveThinkingLevelF
 import type { ProviderConfigState, ProviderModel, ProviderTimelineItem } from '@getpaseo/plugin/server/provider';
 import { permissionMode, thinkingLevel } from '../shared/agent-definition.ts';
 import type { RunnerInput, RunnerOutput } from '../server/runner.ts';
+import { assembleTools } from './assembly.ts';
 
 const home = process.env.AP_OMP_HOME ?? join(homedir(), '.ap-omp');
 const nativeDir = process.env.AP_OMP_NATIVE_DIR ?? join(homedir(), '.omp', 'agent');
@@ -46,9 +47,13 @@ if (process.argv[2] === '--catalog') {
   process.exit(0);
 }
 
+// Trusted tools may log to the console. Stdout is reserved for runner frames.
+console.log = console.info = console.debug = console.error.bind(console);
+
 const lines = createInterface({ input: process.stdin });
 let session: AgentSession | undefined;
 let manager: SessionManager | undefined;
+let mcp: Awaited<ReturnType<typeof assembleTools>>['mcp'];
 let active: { turnId: string; text: string; message: number; canceled: boolean } | undefined;
 let configure: ((input: Extract<RunnerInput, { type: 'configure' }>) => void) | undefined;
 let describeAssembly: (() => string) | undefined;
@@ -66,7 +71,7 @@ function send(frame: RunnerOutput) {
 
 async function open(input: Extract<RunnerInput, { type: 'open' }>) {
   const { content, cwd, key, resume } = input;
-  const { definition, instructions, skills } = content;
+  const { definition, instructions, skills, assembly } = content;
   const dir = join(home, 'sessions', key);
   if (resume) {
     const files = (await readdir(dir)).filter(name => name.endsWith('.jsonl'));
@@ -89,27 +94,32 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
   const model = definition.contextWindow === undefined ? nativeModel
     : { ...nativeModel, contextWindow: definition.contextWindow, contextWindowAuthoritative: true };
   const systemPrompt = [instructions, ...skills.map(skill => `Local Skill (${skill.path})\n${skill.text}`)].join('\n\n');
+  const assembled = await assembleTools(assembly, cwd);
+  mcp = assembled.mcp;
   const result = await createAgentSession({
     cwd, agentDir, settings, authStorage: auth, modelRegistry: registry, model,
     thinkingLevel: parseConfiguredThinkingLevel(definition.thinkingLevel),
     sessionManager: manager, systemPrompt, disableModelFallback: true,
     skills: [], rules: [], contextFiles: [], noContextFiles: true, promptTemplates: [],
     slashCommands: [], preloadedCustomToolPaths: [], disableExtensionDiscovery: true,
-    enableMCP: false, enableLsp: false, restrictToolNames: true, toolNames: definition.tools,
+    enableMCP: false, enableLsp: false, restrictToolNames: true,
+    allowRestrictedCustomTools: true, customTools: assembled.tools,
+    toolNames: [...definition.tools, ...assembled.tools.map(tool => tool.name)],
   });
   session = result.session;
   const current = result.session;
   describeAssembly = () => {
     const enabled = new Set(current.getEnabledToolNames());
-    const tools = current.getAllToolInfos()
-      .filter(tool => enabled.has(tool.name) && ['sdk', 'extension'].includes(tool.sourceInfo.source))
-      .map(tool => tool.name).sort();
-    const servers = result.mcpManager?.getConnectedServers() ?? [];
+    const tools = assembled.customTools.filter(tool => enabled.has(tool.name)).map(tool => tool.name);
+    const servers = new Set(mcp?.getConnectedServers());
+    const mcpTools = assembled.mcpTools
+      .filter(tool => tool.mcpServerName && servers.has(tool.mcpServerName) && enabled.has(tool.name))
+      .map(tool => `${tool.mcpServerName}/${tool.mcpToolName}`);
     const skillNames = skills.map(skill => basename(dirname(skill.path)));
     return [
       `Skill：${skillNames.join('、') || '无'}`,
       `自定义工具：${tools.join('、') || '无'}`,
-      `MCP：${servers.join('、') || '无'}`,
+      `MCP：${mcpTools.join('、') || '无'}`,
     ].join('\n');
   };
   const defaultThinking = current.configuredThinkingLevel();
@@ -217,6 +227,11 @@ lines.on('line', async line => {
     try {
       await open(input);
     } catch (error) {
+      try {
+        await mcp?.disconnectAll();
+      } catch (cleanupError) {
+        console.error(cleanupError);
+      }
       send({ type: 'open-failed', message: error instanceof Error ? error.message : 'Could not open OMP session' });
     }
   } else if (input.type === 'configure' && configure) {
@@ -270,6 +285,7 @@ lines.on('close', async () => {
     await session?.abort();
     await manager?.flush();
     await session?.dispose();
+    await mcp?.disconnectAll();
     process.exit(0);
   } catch (error) {
     console.error(error instanceof Error ? error.message : 'OMP session cleanup failed');

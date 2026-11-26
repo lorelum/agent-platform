@@ -3,27 +3,37 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { agentDefinition, definitionRef, type AgentDefinition, type DefinitionSummary } from '../shared/agent-definition.ts';
+import { resolveAssembly, type AssemblySelection } from './assembly-config.ts';
 
 export interface LoadedDefinition {
   definition: AgentDefinition;
   fingerprint: string;
   instructions: string;
   skills: { path: string; text: string }[];
+  assembly: AssemblySelection;
 }
 
-export async function loadDefinition(root: string, configId: string, revision: number): Promise<LoadedDefinition> {
-  const directory = join(root, configId, String(revision));
+async function readManifest(directory: string, configId: string, revision: number) {
   const definition = agentDefinition.parse(parse(await readFile(join(directory, 'agent.yaml'), 'utf8')));
   if (definition.id !== configId || definition.revision !== revision) {
     throw new Error(`Definition ${configId}@${revision} does not match its directory`);
   }
+  return definition;
+}
+
+export async function loadDefinition(root: string, configId: string, revision: number): Promise<LoadedDefinition> {
+  const directory = join(root, configId, String(revision));
+  const definition = await readManifest(directory, configId, revision);
   const instructions = await readFile(resolve(directory, definition.instructions), 'utf8');
   const skills = await Promise.all(definition.skills.map(async (file) => {
     const path = resolve(directory, file);
     return { path, text: await readFile(path, 'utf8') };
   }));
-  const fingerprint = createHash('sha256').update(JSON.stringify([definition, instructions, skills.map(skill => skill.text)])).digest('hex');
-  return { definition, fingerprint, instructions, skills };
+  const assembly = await resolveAssembly(root, definition);
+  const hash = createHash('sha256').update(JSON.stringify([definition, instructions, skills.map(skill => skill.text)]));
+  if (assembly.customTools.length || assembly.mcp.length) hash.update(JSON.stringify(assembly));
+  const fingerprint = hash.digest('hex');
+  return { definition, fingerprint, instructions, skills, assembly };
 }
 
 export async function listDefinitionsOnHost(root: string): Promise<DefinitionSummary[]> {
@@ -37,7 +47,7 @@ export async function listDefinitionsOnHost(root: string): Promise<DefinitionSum
     for (const dir of await readdir(join(root, id.name), { withFileTypes: true })) {
       const revision = Number(dir.name);
       if (!dir.isDirectory() || !Number.isSafeInteger(revision) || revision < 1 || String(revision) !== dir.name) continue;
-      const { definition } = await loadDefinition(root, id.name, revision);
+      const definition = await readManifest(join(root, id.name, dir.name), id.name, revision);
       definitions.push({ configId: id.name, revision, name: definition.name, model: definition.model });
     }
   }

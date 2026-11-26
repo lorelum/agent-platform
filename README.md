@@ -146,9 +146,40 @@ Paseo 0.17.4 的「+」菜单只能把插件入口作为面板标签页打开，
 
 输入 `/compact` 手动调用 OMP 的上下文压缩；自动压缩继续遵循原生 `config.yml`。重新打开原 Paseo 会话即可继续，运行器使用该会话绑定的定义版本和 OMP 历史。`/assembly` 显示已装配的 Skill、启用的自定义工具和已连接的 MCP，不列出 `bash`、`read` 等原生工具。
 
-定义中的 `instructions` 和 `skills` 可指向本地文件，相对路径以 `agent.yaml` 所在目录解析。使用原生工具名 `read`、`write`、`edit` 和 `bash` 控制可用工具。工具以本机进程权限执行，请从受信的工作区和定义启动。Windows 上可在原生 `config.yml` 中将 `shellPath` 指向本机 Git Bash。
+`agent.yaml` 选择原生工具 `read`、`write`、`edit`、`bash`，也可以显式选用 Skill、主机注册的自定义工具或 MCP 工具。`instructions` 和 `skills` 的相对路径以定义版本目录为基准。将 `SKILL.md` 连同资源放在这个目录下，选中的正文会进入系统指令。
 
-当前只加载定义显式引用的 Skill，不扫描 OMP 用户目录或工作区中的其它 Skill、MCP 和扩展。建议将 Skill 连同资源放在定义版本目录下并引用 `SKILL.md`。MCP 与代码工具接入时，建议由 daemon 主机提供受控目录，定义按 ID 选择；连接凭据由运行环境提供，不写入定义。当前版本尚未开放 MCP 或自定义工具注册。
+```yaml
+# ~/.ap-omp/agents/example/2/agent.yaml 的装配字段
+skills: [skills/review/SKILL.md]
+tools: [read]
+customTools: [render_report]
+mcp:
+  docs: [search]
+```
+
+```yaml
+# ~/.ap-omp/assembly.yaml，由 daemon 主机管理员维护
+customTools:
+  render_report: tools/report.ts
+mcp:
+  docs:
+    type: http
+    url: https://docs.example.invalid/mcp
+    headersFrom:
+      Authorization: AP_OMP_DOCS_AUTHORIZATION
+  local-helper:
+    type: stdio
+    command: /opt/tools/helper
+    args: [--mcp]
+    envFrom:
+      HELPER_TOKEN: AP_OMP_HELPER_TOKEN
+```
+
+自定义工具模块使用 OMP SDK 的默认导出工厂，导出的工具名须与目录 ID 一致。相对模块路径以 `assembly.yaml` 为基准。`headersFrom` 和 `envFrom` 的值是 daemon 环境变量名，HTTP `Authorization` 对应完整请求头值。Agent 指定 MCP server ID 和服务端 `tools/list` 返回的原始工具名。仅连接选中的服务，且仅注册选中的工具。环境中已有的 OMP MCP、Skill 和扩展不会自动进入会话。空清单有效，所选条目缺失则打开会话失败。
+
+装配清单控制 OMP 的调用边界。文件系统、网络和进程权限由运行环境控制。启用 `bash` 时，它仍可启动本机进程、访问可读文件或连接可达服务。要禁止从 shell 使用未授权的能力，需要通过独立身份或沙箱隔离工具代码和凭据，并限制网络访问。只给受信管理员保留 `assembly.yaml` 和工具代码的写权限。Windows 可在原生 `config.yml` 中将 `shellPath` 指向 Git Bash。
+
+关闭聊天界面或断开客户端连接时，运行中的轮次仍由 daemon 完成。Paseo 0.17.4 归档会关闭 provider 会话，daemon 停止也会关闭运行器。重新打开可从已落盘的历史续聊。跨归档和 daemon 故障继续同一轮需要由独立运行器持有任务和执行状态。
 
 模型和会话设置默认读取 daemon 主机上的 `~/.omp/agent/config.yml` 和 `models.yml`。可通过 daemon 进程的 `AP_OMP_NATIVE_DIR` 指定其他原生配置目录。发布新版时新建版本目录并递增 `revision`，原会话保存原版本及内容摘要。
 
