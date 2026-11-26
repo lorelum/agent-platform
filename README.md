@@ -134,7 +134,7 @@ PR 未变化的常驻镜像仅复用该 PR base SHA 的成功 main CI 产物，�
 
 用 Paseo 桌面客户端连接目标主机，在「设置 → 目标主机 → 插件」中开启插件。把插件在 **daemon 主机上**的绝对路径填入「插件来源」，点「安装插件」并确认 `ap-omp` 正在运行。Paseo 会通过该主机的现有连接加载客户端界面。插件以 daemon 的用户权限运行。
 
-将[示例定义](./agents/omp/resident/custom-agent/examples/agents/example/1)复制到 daemon 主机上的 `~/.ap-omp/agents/example/1`。示例使用 `openai/gpt-6.1-terra` 和 `thinkingLevel: medium`。省略 `thinkingLevel` 时由 OMP 选择默认强度。
+把 [`agent.yml` 模板](./agents/omp/resident/custom-agent/examples/agent.yml)复制到 daemon 主机的 `~/.ap-omp/agents/<id>/<revision>/`。填写与目录一致的 ID 和版本，选择原生 `models.yml` 中的模型，并在旁边创建指令文件。已有 `agent.yaml` 也可继续使用。同一版本目录内优先使用 `agent.yml`。
 
 在目标主机的工作区点击「自定义 Agent」，从侧边菜单选定义版本。窄窗口可从工作区的「⋯」菜单打开。选择后直接进入新的聊天标签页。原生会话仍通过「新建 Agent」创建。
 
@@ -146,16 +146,7 @@ Paseo 0.17.4 的「+」菜单只能把插件入口作为面板标签页打开，
 
 输入 `/compact` 手动调用 OMP 的上下文压缩；自动压缩继续遵循原生 `config.yml`。重新打开原 Paseo 会话即可继续，运行器使用该会话绑定的定义版本和 OMP 历史。`/assembly` 显示已装配的 Skill、启用的自定义工具和已连接的 MCP，不列出 `bash`、`read` 等原生工具。
 
-`agent.yaml` 选择原生工具 `read`、`write`、`edit`、`bash`，也可以显式选用 Skill、主机注册的自定义工具或 MCP 工具。`instructions` 和 `skills` 的相对路径以定义版本目录为基准。将 `SKILL.md` 连同资源放在这个目录下，选中的正文会进入系统指令。
-
-```yaml
-# ~/.ap-omp/agents/example/2/agent.yaml 的装配字段
-skills: [skills/review/SKILL.md]
-tools: [read]
-customTools: [render_report]
-mcp:
-  docs: [search]
-```
+`agent.yml` 选择原生工具 `read`、`write`、`edit`、`bash`，也可以显式选用 Skill、主机注册的自定义工具或 MCP 工具。`instructions` 和 `skills` 的相对路径以定义版本目录为基准。将 `SKILL.md` 连同资源放在这个目录下，选中的正文会进入系统指令。
 
 ```yaml
 # ~/.ap-omp/assembly.yaml，由 daemon 主机管理员维护

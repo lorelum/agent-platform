@@ -48,6 +48,7 @@ export default function contribute(server: PluginServerContext) {
   server.registerProvider({
     id: providerId,
     label: 'Custom OMP Agent',
+    icon: 'client/agentplatform.svg',
     async connect(request) {
       const capabilities = negotiateProviderCapabilities(request.capabilities, ['prompt.message', 'prompt.command', 'session.persistence', 'session.configure', 'permission']);
       const runners = new Map<string, Runner>();

@@ -3,6 +3,7 @@ import { Pressable, ScrollView, Text, View } from 'react-native';
 import { useComposers, usePaseo, useRpc, type PluginButtonContentProps, type PluginClientContext } from '@getpaseo/plugin/client';
 import { type DefinitionSummary } from '../shared/agent-definition.ts';
 import { listDefinitions, providerId } from '../shared/definitions.ts';
+import agentPlatformLogo from './agentplatform.svg';
 
 const title = '自定义 Agent';
 
@@ -79,7 +80,7 @@ export default function contribute(client: PluginClientContext) {
   function add(workspaceId: string) {
     if (!buttons.has(workspaceId)) buttons.set(workspaceId, client.addHeaderButton({
       id: 'definitions', workspaceId,
-      button: { title, label: title, icon: 'Bot', behavior: { kind: 'popover', Content: Definitions } },
+      button: { title, label: title, icon: { svg: agentPlatformLogo }, behavior: { kind: 'popover', Content: Definitions } },
     }));
   }
   function remove(workspaceId: string) {

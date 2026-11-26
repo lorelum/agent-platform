@@ -1,0 +1,17 @@
+# 放到 ~/.ap-omp/agents/<id>/<revision>/agent.yml。ID 和版本须与目录名一致。
+schemaVersion: 1
+id: my-agent
+revision: 1
+name: 我的 Agent
+# 使用主机 OMP models.yml 中的 provider/model。
+model: openai/gpt-6.1-terra
+# thinkingLevel: medium
+# permissionMode: always-ask
+# contextWindow: 24000
+# 在版本目录中创建指令文件。Skill 路径也相对于该目录。
+instructions: system.md
+skills: [] # 例如 [skills/review/SKILL.md]
+tools: [read] # 可选 read、write、edit、bash，允许空清单
+# 自定义工具和 MCP 服务由主机在 ~/.ap-omp/assembly.yaml 中登记。
+customTools: [] # 工具 ID，例如 [render_report]
+mcp: {} # 服务 ID → 原始工具名，例如 {docs: [search]}

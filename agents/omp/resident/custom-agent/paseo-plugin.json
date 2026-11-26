@@ -1,1 +1,5 @@
-{"id":"ap-omp","requirements":{"paseo":"=0.17.4"}}
+{
+  "id": "ap-omp",
+  "icon": "assets/agentplatform.png",
+  "requirements": { "paseo": "=0.17.4" }
+}

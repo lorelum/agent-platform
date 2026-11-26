@@ -14,7 +14,11 @@ export interface LoadedDefinition {
 }
 
 async function readManifest(directory: string, configId: string, revision: number) {
-  const definition = agentDefinition.parse(parse(await readFile(join(directory, 'agent.yaml'), 'utf8')));
+  const manifest = await readFile(join(directory, 'agent.yml'), 'utf8').catch(error => {
+    if (error?.code !== 'ENOENT') throw error;
+    return readFile(join(directory, 'agent.yaml'), 'utf8');
+  });
+  const definition = agentDefinition.parse(parse(manifest));
   if (definition.id !== configId || definition.revision !== revision) {
     throw new Error(`Definition ${configId}@${revision} does not match its directory`);
   }
