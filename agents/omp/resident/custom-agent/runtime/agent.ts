@@ -3,6 +3,7 @@ import { mkdir, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { createAgentSession, discoverAuthStorage, ModelRegistry, SessionManager, Settings, type AgentSession } from '@oh-my-pi/pi-coding-agent';
+import { parseConfiguredThinkingLevel } from '@oh-my-pi/pi-tui/thinking';
 import type { ProviderTimelineItem } from '@getpaseo/plugin/server/provider';
 import type { RunnerInput, RunnerOutput } from '../server/runner.ts';
 
@@ -43,6 +44,7 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
   const systemPrompt = [instructions, ...skills.map(skill => `Local Skill (${skill.path})\n${skill.text}`)].join('\n\n');
   const result = await createAgentSession({
     cwd, agentDir, settings, authStorage: auth, modelRegistry: registry, model,
+    thinkingLevel: parseConfiguredThinkingLevel(definition.thinkingLevel),
     sessionManager: manager, systemPrompt, disableModelFallback: true,
     skills: [], rules: [], contextFiles: [], noContextFiles: true, promptTemplates: [],
     slashCommands: [], preloadedCustomToolPaths: [], disableExtensionDiscovery: true,

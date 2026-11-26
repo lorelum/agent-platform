@@ -130,7 +130,7 @@ PR 未变化的常驻镜像仅复用该 PR base SHA 的成功 main CI 产物，�
 
 ## 本机 Paseo 自定义 OMP Agent
 
-使用 Node.js 24、Bun 1.4 和 Paseo 桌面客户端 0.17.4。在 `agents/omp/resident/custom-agent` 执行 `npm ci --ignore-scripts`。将[示例定义](./agents/omp/resident/custom-agent/examples/agents/example/1)复制到 `~/.ap-omp/agents/example/1`，并将 `agent.yaml` 的 `model` 改为本机 OMP 已配置的 `provider/model`。
+使用 Node.js 24、Bun 1.4 和 Paseo 桌面客户端 0.17.4。在 `agents/omp/resident/custom-agent` 执行 `npm ci --ignore-scripts`。将[示例定义](./agents/omp/resident/custom-agent/examples/agents/example/1)复制到 `~/.ap-omp/agents/example/1`。示例使用 `openai/gpt-6.1-terra` 和 `thinkingLevel: medium`，可按本机 OMP 模型目录调整。省略 `thinkingLevel` 时由 OMP 决定思考强度。
 
 执行 `npm start` 启动监听 `127.0.0.1:47671` 的本机 daemon。用 Paseo 桌面客户端直接连接该地址并打开本机工作区。在命令中心选择「新建自定义 Agent」，点选定义及版本即可发消息。
 

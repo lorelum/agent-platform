@@ -9,6 +9,7 @@ export const agentDefinition = definitionSummary.omit({ configId: true }).extend
   schemaVersion: z.literal(1),
   id: definitionRef.shape.configId,
   description: z.string().optional(),
+  thinkingLevel: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto']).optional(),
   instructions: z.string().min(1),
   skills: z.array(z.string().min(1)).default([]),
   tools: z.array(z.enum(['read', 'write', 'edit', 'bash'])),

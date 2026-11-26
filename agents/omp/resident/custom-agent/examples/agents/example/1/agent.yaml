@@ -2,7 +2,8 @@ schemaVersion: 1
 id: example
 revision: 1
 name: 本地自定义 Agent
-model: openai/gpt-5.4
+model: openai/gpt-6.1-terra
+thinkingLevel: medium
 instructions: system.md
 skills: []
 tools: [read, write, edit, bash]
