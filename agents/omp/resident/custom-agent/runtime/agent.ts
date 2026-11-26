@@ -8,7 +8,7 @@ import { cfgToolsApprovalMode } from '@oh-my-pi/pi-coding-agent/tools/settings';
 import { randomUUID } from 'node:crypto';
 import { parseConfiguredThinkingLevel, parseThinkingLevel, resolveThinkingLevelForModel } from '@oh-my-pi/pi-tui/thinking';
 import type { ProviderConfigState, ProviderModel, ProviderTimelineItem } from '@getpaseo/plugin/server/provider';
-import { permissionMode, thinkingLevel } from '../server/definitions.ts';
+import { permissionMode, thinkingLevel } from '../shared/agent-definition.ts';
 import type { RunnerInput, RunnerOutput } from '../server/runner.ts';
 
 const home = process.env.AP_OMP_HOME ?? join(homedir(), '.ap-omp');

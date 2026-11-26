@@ -128,15 +128,15 @@ PR 未变化的常驻镜像仅复用该 PR base SHA 的成功 main CI 产物，�
 - Lark CLI：公共 worker 基座固定 1.0.99，创建时配置可选；外部 CLI 配置条目分别提供「注入」和「用户授权」：注入选择运行中环境，授权只选择引用该配置的环境、无引用时禁用。环境详情只展示应用和用户摘要。固定 worker Secret 与逐调用凭据引用使配置变更不修改 Pod 模板；GitHub 仍创建必选且固定绑定。默认 bot，appSecret 的持久真源为共享集群 Secret，完整专用原生认证材料按 ADR 0025 窄例外保留，见 [Lark 运维边界](./docs/operations/ops-runbook.md#lark-cli-应用接入与可选用户授权377)。代码/离线冒烟不代表生产接入、自然到期刷新或 Pod 恢复已验收。
 - 基线部署见 [deploy/README.md](./deploy/README.md)
 
-## 本机 Paseo 自定义 OMP Agent
+## Paseo 自定义 OMP Agent
 
-使用 Node.js 24、Bun 1.4 和 Paseo 0.17.4。在 `agents/omp/resident/custom-agent` 运行 `npm ci --ignore-scripts` 和 `npm run prepare`。`prepare` 记录当前目录的 Bun 运行入口。如果移动了插件目录，重新运行 `npm run prepare`。
+在运行 Paseo daemon 的机器上准备插件。使用 Node.js 24、Bun 1.4 和 Paseo 0.17.4，在 `agents/omp/resident/custom-agent` 运行 `npm ci --ignore-scripts` 和 `npm run prepare`。`prepare` 记录该机器的 Bun 运行入口路径。移动插件目录后重新运行 `npm run prepare`。
 
-在原有 Paseo 桌面窗口打开「设置 → 本机主机（默认 `127.0.0.1:6767`）→ 插件」。开启插件后，把 `agents/omp/resident/custom-agent` 的绝对路径填入「插件来源」，点「安装插件」，确认 `ap-omp` 正在运行。插件以 daemon 的用户权限运行。
+用 Paseo 桌面客户端连接目标主机，在「设置 → 目标主机 → 插件」中开启插件。把插件在 **daemon 主机上**的绝对路径填入「插件来源」，点「安装插件」并确认 `ap-omp` 正在运行。Paseo 会通过该主机的现有连接加载客户端界面。插件以 daemon 的用户权限运行。
 
-将[示例定义](./agents/omp/resident/custom-agent/examples/agents/example/1)复制到 `~/.ap-omp/agents/example/1`。示例使用 `openai/gpt-6.1-terra` 和 `thinkingLevel: medium`。省略 `thinkingLevel` 时由 OMP 选择默认强度。
+将[示例定义](./agents/omp/resident/custom-agent/examples/agents/example/1)复制到 daemon 主机上的 `~/.ap-omp/agents/example/1`。示例使用 `openai/gpt-6.1-terra` 和 `thinkingLevel: medium`。省略 `thinkingLevel` 时由 OMP 选择默认强度。
 
-点击工作区头部的「自定义 Agent」，在浮层选择定义和版本。创建后的会话出现在工作区标签页。原生会话仍通过「新建 Agent」创建。
+在目标主机的工作区点击「自定义 Agent」，从侧边菜单选定义版本。窄窗口可从工作区的「⋯」菜单打开。选择后直接进入新的聊天标签页。原生会话仍通过「新建 Agent」创建。
 
 会话空闲时可在输入框切换思考强度和权限模式。`permissionMode` 可设为 `always-ask`（默认，写入和执行前确认）、`write`（执行前确认）或 `yolo`（完全访问）。本机 OMP 的工具规则仍然生效。
 
@@ -144,7 +144,7 @@ PR 未变化的常驻镜像仅复用该 PR base SHA 的成功 main CI 产物，�
 
 定义中的 `instructions` 和 `skills` 可指向本地文件，相对路径以 `agent.yaml` 所在目录解析。使用原生工具名 `read`、`write`、`edit` 和 `bash` 控制可用工具。工具以本机进程权限执行，请从受信的工作区和定义启动。Windows 上可在原生 `config.yml` 中将 `shellPath` 指向本机 Git Bash。
 
-默认读取 `~/.omp/agent/config.yml` 和 `models.yml`。可通过 daemon 进程的 `AP_OMP_NATIVE_DIR` 指定其他原生配置目录。发布新版时新建版本目录并递增 `revision`，原会话保存原版本及内容摘要。
+模型和会话设置默认读取 daemon 主机上的 `~/.omp/agent/config.yml` 和 `models.yml`。可通过 daemon 进程的 `AP_OMP_NATIVE_DIR` 指定其他原生配置目录。发布新版时新建版本目录并递增 `revision`，原会话保存原版本及内容摘要。
 
 ## 许可
 

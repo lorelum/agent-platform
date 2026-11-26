@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "types": ["node", "bun", "react"]
   },
-  "include": ["*.ts", "*.tsx", "server", "shared", "runtime"]
+  "include": ["*.ts", "*.tsx", "client", "server", "shared", "runtime"]
 }
