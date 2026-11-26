@@ -1,10 +1,10 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
+import { terminateProcess } from '@getpaseo/plugin/server';
 import type { PluginServerContext } from '@getpaseo/plugin/server';
 import { negotiateProviderCapabilities, type ProviderEvent, type ProviderInput, type ProviderModel } from '@getpaseo/plugin/server/provider';
 import { z } from 'zod';
@@ -17,23 +17,43 @@ import runtime from './build/runtime.json';
 const persistenceData = definitionRef.extend({ key: z.uuid(), fingerprint: z.string().length(64) });
 interface Runner {
   child: ChildProcessWithoutNullStreams;
+  closed: Promise<void>;
   ready: boolean;
   closing: boolean;
+  shutdown?: Promise<void>;
   turnId?: string;
   commands?: Set<string>;
 }
 
-async function finish(runner: Runner) {
-  runner.closing = true;
-  if (runner.child.exitCode !== null || runner.child.signalCode !== null) return;
-  const closed = once(runner.child, 'close');
-  runner.child.stdin.end();
-  const timer = setTimeout(() => runner.child.kill(), 3000);
+async function waitForClose(closed: Promise<void>, timeout: number) {
+  const deadline = Promise.withResolvers<false>();
+  const timer = setTimeout(deadline.resolve, timeout, false);
   try {
-    await closed;
+    return await Promise.race([closed.then(() => true), deadline.promise]);
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function stopRunner({ child, closed }: Runner) {
+  child.stdin.end();
+  if (await waitForClose(closed, 3000)) return;
+
+  if (process.platform === 'win32' || child.pid === undefined) {
+    await terminateProcess(child);
+  } else {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) throw error;
+    }
+  }
+  if (!await waitForClose(closed, 2000)) throw new Error('OMP runtime did not close after termination');
+}
+
+function finish(runner: Runner) {
+  runner.closing = true;
+  return runner.shutdown ??= stopRunner(runner);
 }
 
 export default function contribute(server: PluginServerContext) {
@@ -76,15 +96,17 @@ export default function contribute(server: PluginServerContext) {
         if (config.model && config.model !== content.definition.model) throw new Error('The model is fixed by the Agent definition');
         const key = saved?.key ?? randomUUID();
         const child = spawn(bun, [runtime.entry], {
-          cwd: config.cwd, stdio: 'pipe', windowsHide: true, env: runnerEnv,
+          cwd: config.cwd, stdio: 'pipe', windowsHide: true, env: runnerEnv, detached: process.platform !== 'win32',
         });
-        const runner: Runner = { child, ready: false, closing: false };
+        const closed = Promise.withResolvers<void>();
+        const runner: Runner = { child, closed: closed.promise, ready: false, closing: false };
         runners.set(sessionId, runner);
         allRunners.add(runner);
         child.stderr.pipe(process.stderr, { end: false });
         child.stdin.on('error', () => child.kill());
         const lines = createInterface({ input: child.stdout });
         child.once('close', () => {
+          closed.resolve();
           allRunners.delete(runner);
           if (runners.get(sessionId) === runner) runners.delete(sessionId);
           if (runner.closing) return;
@@ -222,7 +244,12 @@ export default function contribute(server: PluginServerContext) {
           } else if (input.type === 'session.interrupt' && runner?.ready) {
             write(runner, { type: 'interrupt', requestId: input.requestId });
           } else if (input.type === 'session.close') {
-            if (runner) await finish(runner);
+            try {
+              if (runner) await finish(runner);
+            } catch (error) {
+              failed(input.requestId, error instanceof Error ? error.message : 'Could not close OMP runtime');
+              return;
+            }
             emit({ type: 'session.closed', sessionId: input.sessionId });
             emit({ type: 'request.completed', requestId: input.requestId });
           } else if ('requestId' in input) {

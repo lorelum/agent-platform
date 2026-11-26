@@ -20,7 +20,7 @@ const agentDir = join(home, 'omp');
 async function loadRegistry() {
   await mkdir(agentDir, { recursive: true });
   const settings = await Settings.loadReadOnly({ cwd: agentDir, agentDir: nativeDir });
-  const auth = await discoverAuthStorage(agentDir, { settings, cwd: agentDir });
+  const auth = await discoverAuthStorage(nativeDir, { settings, cwd: agentDir });
   const registry = new ModelRegistry(auth, join(nativeDir, 'models.yml'), { settings, cacheDbPath: join(agentDir, 'models.db') });
   await registry.refresh();
   return { settings, auth, registry };
@@ -255,12 +255,41 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
     }
   };
   const history: ProviderTimelineItem[] = [];
-  for (const [index, message] of manager.buildSessionContext().messages.entries()) {
+  const pendingTools = new Map<string, number>();
+  for (const entry of manager.getBranchView()) {
+    const id = `history:${entry.id}`;
+    if (entry.type === 'compaction') {
+      history.push({ id, type: 'compaction', status: 'completed', preTokens: entry.tokensBefore });
+      continue;
+    }
+    if (entry.type !== 'message') continue;
+    const { message } = entry;
+    if (message.role === 'toolResult') {
+      const { toolCallId: callId, toolName: name } = message;
+      const index = pendingTools.get(callId);
+      const item = { id: index === undefined ? id : history[index].id, type: 'tool_call' as const, callId, name,
+        detail: { type: 'plain_text' as const, text: name } };
+      const result: ProviderTimelineItem = message.isError
+        ? { ...item, status: 'failed', error: 'OMP tool failed' }
+        : { ...item, status: 'completed', error: null };
+      if (index === undefined) history.push(result);
+      else history[index] = result;
+      pendingTools.delete(callId);
+      continue;
+    }
     if (message.role !== 'user' && message.role !== 'assistant') continue;
     const text = typeof message.content === 'string'
       ? message.content
       : message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('');
-    if (text) history.push({ id: `history:${index}`, type: message.role === 'user' ? 'user_message' : 'assistant_message', text });
+    if (text) history.push({ id, type: message.role === 'user' ? 'user_message' : 'assistant_message', text });
+    if (message.role === 'assistant') {
+      for (const call of message.content) {
+        if (call.type !== 'toolCall') continue;
+        pendingTools.set(call.id, history.length);
+        history.push({ id: `${id}:${call.id}`, type: 'tool_call', callId: call.id, name: call.name,
+          status: 'canceled', error: null, detail: { type: 'plain_text', text: call.name } });
+      }
+    }
   }
   session.subscribe(event => {
     if (event.type === 'auto_compaction_end' && event.result && !event.aborted) {
@@ -403,11 +432,15 @@ lines.on('close', async () => {
     manualRun?.abort.abort();
     for (const resolve of approvals.values()) resolve(false);
     session?.abortCompaction();
-    await session?.abort();
-    await manualRun?.done.catch(() => {});
-    await manager?.flush();
-    await session?.dispose();
-    await toolAssembly?.dispose();
+    await Promise.all([
+      toolAssembly?.dispose(),
+      (async () => {
+        await session?.abort();
+        await manualRun?.done.catch(() => {});
+        await manager?.flush();
+        await session?.dispose();
+      })(),
+    ]);
     process.exit(0);
   } catch (error) {
     console.error(error instanceof Error ? error.message : 'OMP session cleanup failed');

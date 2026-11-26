@@ -194,7 +194,7 @@ Skill 和自定义工具可用 `path` 加 `files` 声明影响行为的辅助文
 
 关闭聊天界面或断开客户端连接时，daemon 继续当前轮。Paseo 归档和 daemon 关闭会结束运行器，结构化工具调用和普通轮次都遵循这个生命周期。重新打开可从已落盘的 OMP 历史续聊。独立执行需要明确任务 ID、审批等待、取消权限和副作用恢复语义，才能将执行交给独立进程。
 
-模型和会话设置默认读取 daemon 主机上的 `~/.omp/agent/config.yml` 和 `models.yml`。可通过 daemon 进程的 `AP_OMP_NATIVE_DIR` 指定其他原生配置目录。发布新版时新建版本目录并递增 `revision`，原会话保存原版本及内容摘要。
+模型和会话设置默认读取 daemon 主机上的 `~/.omp/agent/config.yml` 和 `models.yml`，并沿用该目录的 OMP 模型登录。可通过 daemon 进程的 `AP_OMP_NATIVE_DIR` 指定其他原生配置目录。自定义会话历史和模型缓存保存在 `~/.ap-omp`。发布新版时新建版本目录并递增 `revision`，原会话保存原版本及内容摘要。
 
 ## 许可
 
