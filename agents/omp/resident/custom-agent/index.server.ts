@@ -1,11 +1,12 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { promisify } from 'node:util';
 import type { PluginServerContext } from '@getpaseo/plugin/server';
-import { negotiateProviderCapabilities, type ProviderEvent, type ProviderInput } from '@getpaseo/plugin/server/provider';
+import { negotiateProviderCapabilities, type ProviderEvent, type ProviderInput, type ProviderModel } from '@getpaseo/plugin/server/provider';
 import { z } from 'zod';
 import { definitionRef, listDefinitions, providerId } from './shared/definitions.ts';
 import type { RunnerInput, RunnerOutput } from './server/runner.ts';
@@ -38,13 +39,16 @@ export default function contribute(server: PluginServerContext) {
   const root = join(home, 'agents');
   const agentDir = join(home, 'omp');
   const dataDir = join(home, 'data');
+  const bun = process.env.AP_OMP_BUN ?? 'bun';
+  const runnerEnv = { ...process.env, PI_CODING_AGENT_DIR: agentDir, XDG_DATA_HOME: dataDir };
+  const run = promisify(execFile);
   server.handle(listDefinitions, () => list(root));
   const allRunners = new Set<Runner>();
   server.registerProvider({
     id: providerId,
     label: 'Custom OMP Agent',
     async connect(request) {
-      const capabilities = negotiateProviderCapabilities(request.capabilities, ['prompt.message', 'session.persistence']);
+      const capabilities = negotiateProviderCapabilities(request.capabilities, ['prompt.message', 'session.persistence', 'session.configure', 'permission']);
       const runners = new Map<string, Runner>();
       const listeners = new Set<(event: ProviderEvent) => void>();
       function emit(event: ProviderEvent) {
@@ -67,9 +71,8 @@ export default function contribute(server: PluginServerContext) {
         }
         if (config.model && config.model !== content.definition.model) throw new Error('The model is fixed by the Agent definition');
         const key = saved?.key ?? randomUUID();
-        const child = spawn(process.env.AP_OMP_BUN ?? 'bun', [runtime.entry], {
-          cwd: config.cwd, stdio: 'pipe', windowsHide: true,
-          env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, XDG_DATA_HOME: dataDir },
+        const child = spawn(bun, [runtime.entry], {
+          cwd: config.cwd, stdio: 'pipe', windowsHide: true, env: runnerEnv,
         });
         const runner: Runner = { child, ready: false, closing: false };
         runners.set(sessionId, runner);
@@ -99,15 +102,37 @@ export default function contribute(server: PluginServerContext) {
           switch (frame.type) {
             case 'ready': {
               runner.ready = true;
-              const model = content.definition.model;
               emit({ type: 'session.opened', requestId, sessionId, capabilities, restoration: 'core', cwd: config.cwd,
                 persistence: { version: 1, data: { ...ref, key, fingerprint: content.fingerprint } } });
-              emit({ type: 'session.config', sessionId, config: { models: [{ id: model, label: model }], modes: [], thinkingOptions: [], model,
-                providerOptions: ref } });
+              emit({ type: 'session.config', sessionId, config: { ...frame.config, providerOptions: ref } });
               if (history === 'replay') for (const item of frame.history) emit({ type: 'timeline.item', sessionId, item });
               emit({ type: 'session.ready', requestId, sessionId });
               break;
             }
+            case 'configured':
+              if (frame.config) {
+                emit({ type: 'session.config', sessionId, config: { ...frame.config, providerOptions: ref } });
+                emit({ type: 'request.completed', requestId: frame.requestId });
+              } else failed(frame.requestId, frame.message ?? 'OMP configuration failed');
+              break;
+            case 'usage':
+              emit({ type: 'session.usage', sessionId, turnId: frame.turnId, usage: frame.usage });
+              break;
+            case 'permission':
+              if (capabilities.includes('permission')) {
+                emit({ type: 'session.permission', sessionId, request: {
+                  id: frame.id, name: 'OMP', kind: 'tool', title: '确认执行 OMP 工具',
+                  detail: { type: 'plain_text', text: frame.detail },
+                  actions: [
+                    { id: 'once', label: '允许一次', behavior: 'allow', variant: 'primary' },
+                    { id: 'deny', label: '拒绝', behavior: 'deny' },
+                  ],
+                } });
+              } else write(runner, { type: 'permission', id: frame.id, allow: false });
+              break;
+            case 'permission-resolved':
+              if (capabilities.includes('permission')) emit({ type: 'session.permission_resolved', sessionId, permissionId: frame.id });
+              break;
             case 'open-failed':
               runner.closing = true;
               failed(requestId, frame.message);
@@ -127,7 +152,7 @@ export default function contribute(server: PluginServerContext) {
               break;
           }
         });
-        write(runner, { type: 'open', content, cwd: config.cwd, key, resume: Boolean(saved) });
+        write(runner, { type: 'open', content, cwd: config.cwd, key, resume: Boolean(saved), mode: config.mode, thinking: config.thinkingOption });
       }
       return {
         version: 1,
@@ -139,8 +164,15 @@ export default function contribute(server: PluginServerContext) {
         async close() { await Promise.all([...runners.values()].map(finish)); },
         async send(input) {
           if (input.type === 'catalog') {
-            const models = [...new Set((await list(root)).map(definition => definition.model))].map(id => ({ id, label: id }));
-            emit({ type: 'catalog', requestId: input.requestId, catalog: { models, modes: [], defaultModel: models[0]?.id } });
+            try {
+              const ids = [...new Set((await list(root)).map(definition => definition.model))];
+              const models: ProviderModel[] = ids.length ? JSON.parse((await run(bun, [runtime.entry, '--catalog', ...ids], {
+                env: runnerEnv, windowsHide: true, timeout: 8000,
+              })).stdout) : [];
+              emit({ type: 'catalog', requestId: input.requestId, catalog: { models, modes: [], defaultModel: models[0]?.id } });
+            } catch {
+              failed(input.requestId, 'Could not read the OMP model catalog');
+            }
             return;
           }
           if (input.type === 'session.open') {
@@ -164,6 +196,14 @@ export default function contribute(server: PluginServerContext) {
             emit({ type: 'session.prompt_result', sessionId, clientMessageId: prompt.clientMessageId, result: { type: 'turn', turnId } });
             emit({ type: 'session.turn', sessionId, turnId, state: 'started' });
             write(runner, { type: 'prompt', text, turnId });
+          } else if (input.type === 'session.configure') {
+            if (!runner?.ready || runner.closing || runner.turnId) failed(input.requestId, 'Change OMP settings when the session is idle');
+            else write(runner, { type: 'configure', requestId: input.requestId, changes: input.changes });
+          } else if (input.type === 'session.permission' && runner?.ready && !runner.closing) {
+            write(runner, { type: 'permission', id: input.permissionId, allow: input.response.behavior === 'allow' });
+            if (input.response.behavior === 'deny' && input.response.interrupt) {
+              write(runner, { type: 'interrupt', requestId: input.permissionId });
+            }
           } else if (input.type === 'session.interrupt' && runner?.ready) {
             write(runner, { type: 'interrupt', requestId: input.requestId });
           } else if (input.type === 'session.close') {

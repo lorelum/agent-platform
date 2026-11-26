@@ -3,17 +3,61 @@ import { mkdir, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { createAgentSession, discoverAuthStorage, ModelRegistry, SessionManager, Settings, type AgentSession } from '@oh-my-pi/pi-coding-agent';
-import { parseConfiguredThinkingLevel } from '@oh-my-pi/pi-tui/thinking';
-import type { ProviderTimelineItem } from '@getpaseo/plugin/server/provider';
+import { initializeExtensions } from '@oh-my-pi/pi-coding-agent/modes/runtime-init';
+import { cfgToolsApprovalMode } from '@oh-my-pi/pi-coding-agent/tools/settings';
+import { randomUUID } from 'node:crypto';
+import { parseConfiguredThinkingLevel, parseThinkingLevel, resolveThinkingLevelForModel } from '@oh-my-pi/pi-tui/thinking';
+import type { ProviderConfigState, ProviderModel, ProviderTimelineItem } from '@getpaseo/plugin/server/provider';
+import { permissionMode, thinkingLevel } from '../server/definitions.ts';
 import type { RunnerInput, RunnerOutput } from '../server/runner.ts';
 
 const home = process.env.AP_OMP_HOME ?? join(homedir(), '.ap-omp');
 const nativeDir = process.env.AP_OMP_NATIVE_DIR ?? join(homedir(), '.omp', 'agent');
 const agentDir = join(home, 'omp');
+
+async function loadRegistry() {
+  await mkdir(agentDir, { recursive: true });
+  const settings = await Settings.loadReadOnly({ cwd: agentDir, agentDir: nativeDir });
+  const auth = await discoverAuthStorage(agentDir, { settings, cwd: agentDir });
+  const registry = new ModelRegistry(auth, join(nativeDir, 'models.yml'), { settings, cacheDbPath: join(agentDir, 'models.db') });
+  await registry.refresh();
+  return { settings, auth, registry };
+}
+
+function findModel(registry: ModelRegistry, id: string) {
+  const separator = id.indexOf('/');
+  return registry.find(id.slice(0, separator), id.slice(separator + 1));
+}
+
+function describeModel(id: string, model: NonNullable<ReturnType<typeof findModel>>): ProviderModel {
+  const options = thinkingLevel.options.filter(level => level === 'off' || (model.reasoning &&
+    (level === 'auto' || resolveThinkingLevelForModel(model, parseThinkingLevel(level)) === level)));
+  return { id, label: id, contextWindowMaxTokens: model.contextWindow ?? undefined,
+    thinkingOptions: options.map(level => ({ id: level, label: level })) };
+}
+
+if (process.argv[2] === '--catalog') {
+  const { registry } = await loadRegistry();
+  const models = process.argv.slice(3).flatMap(id => {
+    const model = findModel(registry, id);
+    return model ? [describeModel(id, model)] : [];
+  });
+  console.log(JSON.stringify(models));
+  process.exit(0);
+}
+
 const lines = createInterface({ input: process.stdin });
 let session: AgentSession | undefined;
 let manager: SessionManager | undefined;
 let active: { turnId: string; text: string; message: number; canceled: boolean } | undefined;
+let configure: ((input: Extract<RunnerInput, { type: 'configure' }>) => void) | undefined;
+const approvals = new Map<string, (allow: boolean) => void>();
+
+function reportUsage() {
+  const usage = session?.getContextUsage();
+  if (usage) send({ type: 'usage', turnId: active?.turnId,
+    usage: { contextWindowMaxTokens: usage.contextWindow, contextWindowUsedTokens: usage.tokens } });
+}
 
 function send(frame: RunnerOutput) {
   process.stdout.write(JSON.stringify(frame) + '\n');
@@ -23,7 +67,6 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
   const { content, cwd, key, resume } = input;
   const { definition, instructions, skills } = content;
   const dir = join(home, 'sessions', key);
-  await mkdir(agentDir, { recursive: true });
   if (resume) {
     const files = (await readdir(dir)).filter(name => name.endsWith('.jsonl'));
     if (files.length > 1) throw new Error('Ambiguous OMP session history');
@@ -34,13 +77,16 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
     await mkdir(dir, { recursive: true });
     manager = SessionManager.create(cwd, dir);
   }
-  const settings = await Settings.loadReadOnly({ cwd: agentDir, agentDir: nativeDir });
-  const auth = await discoverAuthStorage(agentDir, { settings, cwd: agentDir });
-  const registry = new ModelRegistry(auth, join(nativeDir, 'models.yml'), { settings, cacheDbPath: join(agentDir, 'models.db') });
-  await registry.refresh();
-  const separator = definition.model.indexOf('/');
-  const model = registry.find(definition.model.slice(0, separator), definition.model.slice(separator + 1));
-  if (!model) throw new Error(`Model ${definition.model} is unavailable in the native OMP catalog`);
+  const { settings, auth, registry } = await loadRegistry();
+  const defaultMode = definition.permissionMode ?? 'always-ask';
+  cfgToolsApprovalMode.override(settings, permissionMode.parse(input.mode ?? defaultMode));
+  const nativeModel = findModel(registry, definition.model);
+  if (!nativeModel) throw new Error(`Model ${definition.model} is unavailable in the native OMP catalog`);
+  if (definition.contextWindow !== undefined && nativeModel.contextWindow !== null && definition.contextWindow > nativeModel.contextWindow) {
+    throw new Error(`contextWindow exceeds the model limit (${nativeModel.contextWindow} tokens)`);
+  }
+  const model = definition.contextWindow === undefined ? nativeModel
+    : { ...nativeModel, contextWindow: definition.contextWindow, contextWindowAuthoritative: true };
   const systemPrompt = [instructions, ...skills.map(skill => `Local Skill (${skill.path})\n${skill.text}`)].join('\n\n');
   const result = await createAgentSession({
     cwd, agentDir, settings, authStorage: auth, modelRegistry: registry, model,
@@ -51,6 +97,65 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
     enableMCP: false, enableLsp: false, restrictToolNames: true, toolNames: definition.tools,
   });
   session = result.session;
+  const current = result.session;
+  const defaultThinking = current.configuredThinkingLevel();
+  const modelDescription = describeModel(definition.model, model);
+  const choices = modelDescription.thinkingOptions ?? [];
+  if (input.thinking !== undefined && input.thinking !== defaultThinking) {
+    if (!choices.some(choice => choice.id === input.thinking)) throw new Error(`Unsupported thinking level: ${input.thinking}`);
+    current.setThinkingLevel(parseConfiguredThinkingLevel(input.thinking));
+  }
+  const modes = [
+    { id: 'always-ask', label: '总是提醒', description: '写入和执行工具需要确认' },
+    { id: 'write', label: '允许写入', description: '执行工具需要确认' },
+    { id: 'yolo', label: '完全访问', description: '遵循本机 OMP 工具规则', isUnattended: true },
+  ];
+  function config(): ProviderConfigState {
+    return { model: definition.model, models: [modelDescription], modes, mode: cfgToolsApprovalMode.get(settings),
+      thinkingOption: current.configuredThinkingLevel() ?? current.thinkingLevel ?? 'off', thinkingOptions: choices };
+  }
+  configure = ({ requestId, changes }) => {
+    try {
+      if (changes.model != null && changes.model !== definition.model) throw new Error('The model is fixed by the Agent definition');
+      if (Object.keys(changes.providerOptions ?? changes.settings ?? {}).length) throw new Error('The Agent definition is fixed for this session');
+      const mode = changes.mode === undefined ? undefined : permissionMode.parse(changes.mode ?? defaultMode);
+      const level = changes.thinkingOption === null ? defaultThinking : parseConfiguredThinkingLevel(changes.thinkingOption);
+      if (changes.thinkingOption != null && !choices.some(choice => choice.id === changes.thinkingOption)) {
+        throw new Error(`Unsupported thinking level: ${changes.thinkingOption}`);
+      }
+      if (mode !== undefined) cfgToolsApprovalMode.override(settings, mode);
+      if (changes.thinkingOption !== undefined) current.setThinkingLevel(level);
+      send({ type: 'configured', requestId, config: config() });
+    } catch (error) {
+      send({ type: 'configured', requestId, message: error instanceof Error ? error.message : 'Could not apply OMP settings' });
+    }
+  };
+  const runner = current.extensionRunner;
+  if (!runner) throw new Error('OMP approval runtime is unavailable');
+  const ui = {
+    ...runner.getUIContext(),
+    async approve({ full }: { full: string }, { signal }: { signal?: AbortSignal } = {}) {
+      if (!active || signal?.aborted) return 'deny' as const;
+      const { promise, resolve } = Promise.withResolvers<'once' | 'deny'>();
+      const id = randomUUID();
+      const abort = () => approvals.get(id)?.(false);
+      approvals.set(id, allow => {
+        approvals.delete(id);
+        signal?.removeEventListener('abort', abort);
+        send({ type: 'permission-resolved', id });
+        resolve(allow ? 'once' : 'deny');
+      });
+      signal?.addEventListener('abort', abort, { once: true });
+      send({ type: 'permission', id, detail: full });
+      return promise;
+    },
+  };
+  await initializeExtensions(current, {
+    mode: 'rpc', uiContext: ui,
+    reportSendError: (_action, error) => console.error(error.message),
+    reportRuntimeError: error => console.error(error),
+  });
+  result.setToolUIContext(ui, true);
   const history: ProviderTimelineItem[] = [];
   for (const [index, message] of manager.buildSessionContext().messages.entries()) {
     if (message.role !== 'user' && message.role !== 'assistant') continue;
@@ -61,6 +166,7 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
   }
   session.subscribe(event => {
     if (!active) return;
+    if (event.type === 'message_end' && event.message.role === 'assistant') reportUsage();
     if (event.type === 'message_start' && event.message.role === 'assistant') {
       active.text = '';
       active.message++;
@@ -82,7 +188,8 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
       }
     }
   });
-  send({ type: 'ready', history });
+  send({ type: 'ready', history, config: config() });
+  reportUsage();
 }
 
 lines.on('line', async line => {
@@ -93,6 +200,10 @@ lines.on('line', async line => {
     } catch (error) {
       send({ type: 'open-failed', message: error instanceof Error ? error.message : 'Could not open OMP session' });
     }
+  } else if (input.type === 'configure' && configure) {
+    configure(input);
+  } else if (input.type === 'permission') {
+    approvals.get(input.id)?.(input.allow);
   } else if (input.type === 'prompt' && session) {
     const run = { turnId: input.turnId, text: '', message: 0, canceled: false };
     active = run;
@@ -101,6 +212,7 @@ lines.on('line', async line => {
       await session.waitForRunEnd();
       await manager?.flush();
       const reason = session.getLastAssistantMessage()?.stopReason;
+      reportUsage();
       if (reason === 'error') throw new Error('OMP model request failed');
       send({ type: 'end', turnId: run.turnId, state: run.canceled || reason === 'aborted' ? 'canceled' : 'completed' });
     } catch (error) {
@@ -111,6 +223,7 @@ lines.on('line', async line => {
     }
   } else if (input.type === 'interrupt') {
     if (active) active.canceled = true;
+    for (const resolve of approvals.values()) resolve(false);
     try {
       await session?.abort();
       send({ type: 'interrupted', requestId: input.requestId });
@@ -121,6 +234,7 @@ lines.on('line', async line => {
 });
 lines.on('close', async () => {
   try {
+    for (const resolve of approvals.values()) resolve(false);
     await session?.abort();
     await manager?.flush();
     await session?.dispose();

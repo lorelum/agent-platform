@@ -134,9 +134,13 @@ PR 未变化的常驻镜像仅复用该 PR base SHA 的成功 main CI 产物，�
 
 在原有 Paseo 桌面窗口打开「设置 → 本机主机（默认 `127.0.0.1:6767`）→ 插件」。开启插件后，把 `agents/omp/resident/custom-agent` 的绝对路径填入「插件来源」，点「安装插件」，确认 `ap-omp` 正在运行。插件以 daemon 的用户权限运行。
 
-将[示例定义](./agents/omp/resident/custom-agent/examples/agents/example/1)复制到 `~/.ap-omp/agents/example/1`。示例使用 `openai/gpt-6.1-terra` 和 `thinkingLevel: medium`。可按本机 OMP 模型目录调整。省略 `thinkingLevel` 时由 OMP 决定思考强度。
+将[示例定义](./agents/omp/resident/custom-agent/examples/agents/example/1)复制到 `~/.ap-omp/agents/example/1`。示例使用 `openai/gpt-6.1-terra` 和 `thinkingLevel: medium`。省略 `thinkingLevel` 时由 OMP 选择默认强度。
 
-在同一个工作区用「新建 Agent」创建原生会话，或用「新建自定义 Agent」选择定义和版本。两个入口都在命令中心，创建后从工作区标签页切换会话。
+点击工作区头部的「自定义 Agent」，在浮层选择定义和版本。创建后的会话出现在工作区标签页。原生会话仍通过「新建 Agent」创建。
+
+会话空闲时可在输入框切换思考强度和权限模式。`permissionMode` 可设为 `always-ask`（默认，写入和执行前确认）、`write`（执行前确认）或 `yolo`（完全访问）。本机 OMP 的工具规则仍然生效。
+
+`contextWindow` 可选，单位为 token。省略时沿用模型的上下文窗口，设置时可缩小本会话上限。输入框的上下文窗口显示 OMP 报告的用量和上限。
 
 定义中的 `instructions` 和 `skills` 可指向本地文件，相对路径以 `agent.yaml` 所在目录解析。使用原生工具名 `read`、`write`、`edit` 和 `bash` 控制可用工具。工具以本机进程权限执行，请从受信的工作区和定义启动。Windows 上可在原生 `config.yml` 中将 `shellPath` 指向本机 Git Bash。
 
