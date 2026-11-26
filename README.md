@@ -128,6 +128,16 @@ PR 未变化的常驻镜像仅复用该 PR base SHA 的成功 main CI 产物，�
 - Lark CLI：公共 worker 基座固定 1.0.99，创建时配置可选；外部 CLI 配置条目分别提供「注入」和「用户授权」：注入选择运行中环境，授权只选择引用该配置的环境、无引用时禁用。环境详情只展示应用和用户摘要。固定 worker Secret 与逐调用凭据引用使配置变更不修改 Pod 模板；GitHub 仍创建必选且固定绑定。默认 bot，appSecret 的持久真源为共享集群 Secret，完整专用原生认证材料按 ADR 0025 窄例外保留，见 [Lark 运维边界](./docs/operations/ops-runbook.md#lark-cli-应用接入与可选用户授权377)。代码/离线冒烟不代表生产接入、自然到期刷新或 Pod 恢复已验收。
 - 基线部署见 [deploy/README.md](./deploy/README.md)
 
+## 本机 Paseo 自定义 OMP Agent
+
+使用 Node.js 24、Bun 1.4 和 Paseo 桌面客户端 0.17.4。在 `agents/omp/resident/custom-agent` 执行 `npm ci --ignore-scripts`。将[示例定义](./agents/omp/resident/custom-agent/examples/agents/example/1)复制到 `~/.ap-omp/agents/example/1`，并将 `agent.yaml` 的 `model` 改为本机 OMP 已配置的 `provider/model`。
+
+执行 `npm start` 启动监听 `127.0.0.1:47671` 的本机 daemon。用 Paseo 桌面客户端直接连接该地址并打开本机工作区。在命令中心选择「新建自定义 Agent」，点选定义及版本即可发消息。
+
+定义中的 `instructions` 和 `skills` 可指向本地文件，相对路径以 `agent.yaml` 所在目录解析。使用原生工具名 `read`、`write`、`edit` 和 `bash` 控制可用工具。工具以本机进程权限执行，请从受信的工作区和定义启动。Windows 上可在原生 `config.yml` 中将 `shellPath` 指向本机 Git Bash。
+
+默认读取 `~/.omp/agent/config.yml` 和 `models.yml`。通过 `AP_OMP_NATIVE_DIR` 可指定其他原生配置目录，通过 `AP_OMP_PORT` 可指定本机端口。`npm start -- <本机目录>` 指定另一套定义和会话数据。发布新版时新建版本目录并递增 `revision`，原会话保存原版本及内容摘要。
+
 ## 许可
 
 Apache-2.0，见 [LICENSE](./LICENSE)。

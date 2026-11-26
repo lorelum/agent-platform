@@ -1,0 +1,14 @@
+import type { ProviderTimelineItem } from '@getpaseo/plugin/server/provider';
+import type { LoadedDefinition } from './definitions.ts';
+
+export type RunnerInput =
+  | { type: 'open'; content: LoadedDefinition; cwd: string; key: string; resume: boolean }
+  | { type: 'prompt'; text: string; turnId: string }
+  | { type: 'interrupt'; requestId: string };
+
+export type RunnerOutput =
+  | { type: 'ready'; history: ProviderTimelineItem[] }
+  | { type: 'open-failed'; message: string }
+  | { type: 'item'; item: ProviderTimelineItem }
+  | { type: 'end'; turnId: string; state: 'completed' | 'canceled' | 'failed'; message?: string }
+  | { type: 'interrupted'; requestId: string; message?: string };
