@@ -10,7 +10,7 @@ import { negotiateProviderCapabilities, type ProviderEvent, type ProviderInput, 
 import { z } from 'zod';
 import { definitionRef } from '../shared/agent-definition.ts';
 import { listDefinitions, providerId } from '../shared/definitions.ts';
-import type { RunnerInput, RunnerOutput } from './runner.ts';
+import { sessionCommands, type RunnerInput, type RunnerOutput } from './runner.ts';
 import { listDefinitionsOnHost, loadDefinition } from './definitions.ts';
 import runtime from './build/runtime.json';
 
@@ -49,7 +49,7 @@ export default function contribute(server: PluginServerContext) {
     id: providerId,
     label: 'Custom OMP Agent',
     async connect(request) {
-      const capabilities = negotiateProviderCapabilities(request.capabilities, ['prompt.message', 'session.persistence', 'session.configure', 'permission']);
+      const capabilities = negotiateProviderCapabilities(request.capabilities, ['prompt.message', 'prompt.command', 'session.persistence', 'session.configure', 'permission']);
       const runners = new Map<string, Runner>();
       const listeners = new Set<(event: ProviderEvent) => void>();
       function emit(event: ProviderEvent) {
@@ -106,6 +106,9 @@ export default function contribute(server: PluginServerContext) {
               emit({ type: 'session.opened', requestId, sessionId, capabilities, restoration: 'core', cwd: config.cwd,
                 persistence: { version: 1, data: { ...ref, key, fingerprint: content.fingerprint } } });
               emit({ type: 'session.config', sessionId, config: { ...frame.config, providerOptions: ref } });
+              if (capabilities.includes('prompt.command')) {
+                emit({ type: 'session.commands', sessionId, commands: [...sessionCommands] });
+              }
               if (history === 'replay') for (const item of frame.history) emit({ type: 'timeline.item', sessionId, item });
               emit({ type: 'session.ready', requestId, sessionId });
               break;
@@ -184,19 +187,24 @@ export default function contribute(server: PluginServerContext) {
           const runner = 'sessionId' in input ? runners.get(input.sessionId) : undefined;
           if (input.type === 'session.prompt') {
             const { sessionId, prompt } = input;
-            const parts = prompt.input.type === 'message' ? prompt.input.content : [];
+            const request = prompt.input;
+            const parts = request.type === 'message' ? request.content : [];
             const text = parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n');
-            if (!runner?.ready || runner.closing || runner.turnId || !text.trim() || parts.some(part => part.type !== 'text')) {
+            const command = request.type === 'command' ? sessionCommands.find(entry => entry.name === request.name) : undefined;
+            if (!runner?.ready || runner.closing || runner.turnId ||
+                (request.type === 'command' ? !command : !text.trim() || parts.some(part => part.type !== 'text'))) {
               emit({ type: 'session.prompt_result', sessionId, clientMessageId: prompt.clientMessageId,
                 result: { type: 'failed', error: { message: 'Send a text message when the OMP session is idle' } } });
               return;
             }
             const turnId = randomUUID();
             runner.turnId = turnId;
-            emit({ type: 'timeline.item', sessionId, item: { id: `u:${turnId}`, type: 'user_message', text, clientMessageId: prompt.clientMessageId } });
+            const display = request.type === 'command' ? `/${request.name}${request.arguments ? ` ${request.arguments}` : ''}` : text;
+            emit({ type: 'timeline.item', sessionId, item: { id: `u:${turnId}`, type: 'user_message', text: display, clientMessageId: prompt.clientMessageId } });
             emit({ type: 'session.prompt_result', sessionId, clientMessageId: prompt.clientMessageId, result: { type: 'turn', turnId } });
             emit({ type: 'session.turn', sessionId, turnId, state: 'started' });
-            write(runner, { type: 'prompt', text, turnId });
+            if (command && request.type === 'command') write(runner, { type: 'command', name: command.name, args: request.arguments, turnId });
+            else write(runner, { type: 'prompt', text, turnId });
           } else if (input.type === 'session.configure') {
             if (!runner?.ready || runner.closing || runner.turnId) failed(input.requestId, 'Change OMP settings when the session is idle');
             else write(runner, { type: 'configure', requestId: input.requestId, changes: input.changes });

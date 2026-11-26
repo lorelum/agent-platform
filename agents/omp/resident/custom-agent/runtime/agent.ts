@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { mkdir, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { createAgentSession, discoverAuthStorage, ModelRegistry, SessionManager, Settings, type AgentSession } from '@oh-my-pi/pi-coding-agent';
 import { initializeExtensions } from '@oh-my-pi/pi-coding-agent/modes/runtime-init';
@@ -51,6 +51,7 @@ let session: AgentSession | undefined;
 let manager: SessionManager | undefined;
 let active: { turnId: string; text: string; message: number; canceled: boolean } | undefined;
 let configure: ((input: Extract<RunnerInput, { type: 'configure' }>) => void) | undefined;
+let describeAssembly: (() => string) | undefined;
 const approvals = new Map<string, (allow: boolean) => void>();
 
 function reportUsage() {
@@ -98,6 +99,19 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
   });
   session = result.session;
   const current = result.session;
+  describeAssembly = () => {
+    const enabled = new Set(current.getEnabledToolNames());
+    const tools = current.getAllToolInfos()
+      .filter(tool => enabled.has(tool.name) && ['sdk', 'extension'].includes(tool.sourceInfo.source))
+      .map(tool => tool.name).sort();
+    const servers = result.mcpManager?.getConnectedServers() ?? [];
+    const skillNames = skills.map(skill => basename(dirname(skill.path)));
+    return [
+      `Skill：${skillNames.join('、') || '无'}`,
+      `自定义工具：${tools.join('、') || '无'}`,
+      `MCP：${servers.join('、') || '无'}`,
+    ].join('\n');
+  };
   const defaultThinking = current.configuredThinkingLevel();
   const modelDescription = describeModel(definition.model, model);
   const choices = modelDescription.thinkingOptions ?? [];
@@ -165,6 +179,11 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
     if (text) history.push({ id: `history:${index}`, type: message.role === 'user' ? 'user_message' : 'assistant_message', text });
   }
   session.subscribe(event => {
+    if (event.type === 'auto_compaction_end' && event.result && !event.aborted) {
+      send({ type: 'item', item: { id: `compact:${randomUUID()}`, type: 'compaction', status: 'completed',
+        trigger: 'auto', preTokens: event.result.tokensBefore } });
+      reportUsage();
+    }
     if (!active) return;
     if (event.type === 'message_end' && event.message.role === 'assistant') reportUsage();
     if (event.type === 'message_start' && event.message.role === 'assistant') {
@@ -204,14 +223,25 @@ lines.on('line', async line => {
     configure(input);
   } else if (input.type === 'permission') {
     approvals.get(input.id)?.(input.allow);
-  } else if (input.type === 'prompt' && session) {
+  } else if ((input.type === 'prompt' || input.type === 'command') && session) {
     const run = { turnId: input.turnId, text: '', message: 0, canceled: false };
     active = run;
     try {
-      await session.prompt(input.text, { expandPromptTemplates: false });
-      await session.waitForRunEnd();
-      await manager?.flush();
-      const reason = session.getLastAssistantMessage()?.stopReason;
+      if (input.type === 'command') {
+        if (input.name === 'compact') {
+          const result = await session.compact(input.args.trim() || undefined);
+          await manager?.flush();
+          send({ type: 'item', item: { id: `compact:${run.turnId}`, type: 'compaction', status: 'completed',
+            trigger: 'manual', preTokens: result.tokensBefore } });
+        } else if (describeAssembly) {
+          send({ type: 'item', item: { id: `assembly:${run.turnId}`, type: 'notification', level: 'info', message: describeAssembly() } });
+        }
+      } else {
+        await session.prompt(input.text, { expandPromptTemplates: false });
+        await session.waitForRunEnd();
+        await manager?.flush();
+      }
+      const reason = input.type === 'prompt' ? session.getLastAssistantMessage()?.stopReason : undefined;
       reportUsage();
       if (reason === 'error') throw new Error('OMP model request failed');
       send({ type: 'end', turnId: run.turnId, state: run.canceled || reason === 'aborted' ? 'canceled' : 'completed' });
@@ -224,6 +254,7 @@ lines.on('line', async line => {
   } else if (input.type === 'interrupt') {
     if (active) active.canceled = true;
     for (const resolve of approvals.values()) resolve(false);
+    session?.abortCompaction();
     try {
       await session?.abort();
       send({ type: 'interrupted', requestId: input.requestId });
@@ -235,6 +266,7 @@ lines.on('line', async line => {
 lines.on('close', async () => {
   try {
     for (const resolve of approvals.values()) resolve(false);
+    session?.abortCompaction();
     await session?.abort();
     await manager?.flush();
     await session?.dispose();

@@ -48,7 +48,7 @@ function Definitions({ workspaceId, theme, layout, close }: PluginButtonContentP
   }
 
   return (
-    <ScrollView style={{ width: layout.compact ? '100%' : 224, maxHeight: 280 }} contentContainerStyle={{ padding: 2 }}>
+    <ScrollView style={{ width: layout.compact ? '100%' : 216, maxHeight: 280 }}>
       {agentId && <FocusAgent id={agentId} close={close} onError={setError} />}
       {error && <Text accessibilityRole="alert" style={{ color: theme.colors.foreground, padding: 6 }}>{error}</Text>}
       {!definitions && !error && <Text style={{ color: theme.colors.foregroundMuted, padding: 6 }}>正在读取定义…</Text>}
@@ -58,8 +58,8 @@ function Definitions({ workspaceId, theme, layout, close }: PluginButtonContentP
           accessibilityLabel={`${definition.name} · v${definition.revision}, ${definition.model}`}
           disabled={opening || Boolean(agentId)} onPress={() => void open(definition)}
           style={({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) => ({
-            flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 5, paddingHorizontal: 7,
-            borderRadius: 4, backgroundColor: hovered || pressed ? theme.colors.surface2 : 'transparent',
+            flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4, paddingHorizontal: 5,
+            backgroundColor: hovered || pressed ? theme.colors.surface2 : 'transparent',
           })}>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: 13 }}>{definition.name}</Text>

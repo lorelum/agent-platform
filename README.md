@@ -138,11 +138,17 @@ PR 未变化的常驻镜像仅复用该 PR base SHA 的成功 main CI 产物，�
 
 在目标主机的工作区点击「自定义 Agent」，从侧边菜单选定义版本。窄窗口可从工作区的「⋯」菜单打开。选择后直接进入新的聊天标签页。原生会话仍通过「新建 Agent」创建。
 
+Paseo 0.17.4 的「+」菜单只能把插件入口作为面板标签页打开，不支持插件子菜单。因此定义选择器使用工作区操作菜单，不创建中间标签页。
+
 会话空闲时可在输入框切换思考强度和权限模式。`permissionMode` 可设为 `always-ask`（默认，写入和执行前确认）、`write`（执行前确认）或 `yolo`（完全访问）。本机 OMP 的工具规则仍然生效。
 
 `contextWindow` 可选，单位为 token。省略时沿用模型的上下文窗口，设置时可缩小本会话上限。输入框的上下文窗口显示 OMP 报告的用量和上限。
 
+输入 `/compact` 手动调用 OMP 的上下文压缩；自动压缩继续遵循原生 `config.yml`。重新打开原 Paseo 会话即可继续，运行器使用该会话绑定的定义版本和 OMP 历史。`/assembly` 显示已装配的 Skill、启用的自定义工具和已连接的 MCP，不列出 `bash`、`read` 等原生工具。
+
 定义中的 `instructions` 和 `skills` 可指向本地文件，相对路径以 `agent.yaml` 所在目录解析。使用原生工具名 `read`、`write`、`edit` 和 `bash` 控制可用工具。工具以本机进程权限执行，请从受信的工作区和定义启动。Windows 上可在原生 `config.yml` 中将 `shellPath` 指向本机 Git Bash。
+
+当前只加载定义显式引用的 Skill，不扫描 OMP 用户目录或工作区中的其它 Skill、MCP 和扩展。建议将 Skill 连同资源放在定义版本目录下并引用 `SKILL.md`。MCP 与代码工具接入时，建议由 daemon 主机提供受控目录，定义按 ID 选择；连接凭据由运行环境提供，不写入定义。当前版本尚未开放 MCP 或自定义工具注册。
 
 模型和会话设置默认读取 daemon 主机上的 `~/.omp/agent/config.yml` 和 `models.yml`。可通过 daemon 进程的 `AP_OMP_NATIVE_DIR` 指定其他原生配置目录。发布新版时新建版本目录并递增 `revision`，原会话保存原版本及内容摘要。
 
