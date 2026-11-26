@@ -1,35 +1,35 @@
-import { useEffect, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { withNetworkGuard } from '../../api/client';
 import type { OmpApplyStatus } from './agentconfig/api';
 import { applyContainerOmpConfig, getContainerOmpConfigStatus, listOmpConfigs } from './agentconfig/api';
-import { ErrorBanner, Field, Icon, InfoBanner, Loading, SelectMenu, StatusBadge } from '../../shared/ui';
+import { ErrorBanner, Field, Icon, Loading, SelectMenu, StatusBadge } from '../../shared/ui';
 import { NativeApplyEvidence } from './NativeApplyEvidence';
+import { useAssemblyFeedback } from './AssemblyFeedback';
 import '../environments/environments.css';
 
-/**
- * OMP 配置应用与逐阶段证据。详情页与「注入容器」弹窗共用：
- * - 受理返回 operationId；回读带同一 operationId，查不到就如实说没有记录，
- *   不把“最近一次”冒充本次提交；
- * - 只读轮询在 applying 期间进行，后台标签页不轮询；
- * - 写操作不做自动重试。
- */
+// The shell tracks accepted operations after the dialog or route closes.
 export function OmpApplyPanel({
   detail,
   lockedConfigId,
+  onAccepted,
+  onBusyChange,
 }: {
   detail: Schemas['ContainerDetail'];
   /** 从 OMP 配置页进入时固定配置；详情页不传，允许保持当前快照。 */
   lockedConfigId?: string;
+  onAccepted?: () => void;
+  onBusyChange?: (busy: boolean) => void;
 }) {
-  const queryClient = useQueryClient();
+  const feedback = useAssemblyFeedback();
+  const processing = feedback.pending(detail.id);
+  const tracking = feedback.pending(detail.id, 'omp');
   const [configId, setConfigId] = useState(lockedConfigId ?? '');
   const [operationId, setOperationId] = useState<string>();
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [notice, setNotice] = useState<string | null>(null);
 
   const configsQuery = useQuery({
     queryKey: ['omp', 'configs'],
@@ -41,41 +41,34 @@ export function OmpApplyPanel({
   const statusQuery = useQuery({
     queryKey: ['omp-apply', detail.id, operationId ?? 'latest'],
     queryFn: () => withNetworkGuard(() => getContainerOmpConfigStatus(detail.id, operationId)),
+    enabled: !tracking,
     retry: false,
-    refetchInterval: (query) => (query.state.data?.status === 'applying' ? 2000 : false),
-    refetchIntervalInBackground: false,
+    refetchInterval: (query) => query.state.data?.status === 'applying' ? 2000 : false,
   });
 
-  const status: OmpApplyStatus | undefined = statusQuery.data;
+  const status: OmpApplyStatus | undefined = tracking ? undefined : statusQuery.data;
   const ompInstalled = detail.omp !== undefined || detail.resident?.combination?.agents.omp !== undefined;
   const hasSnapshot = detail.omp !== undefined || configId !== '';
   const canApply = detail.status === 'running' && ompInstalled && hasSnapshot;
 
-  // 终态回读后刷新详情里的已应用快照；只刷新读取，不重试写操作。
-  useEffect(() => {
-    if (status === undefined) return;
-    if (!['activated', 'partial', 'failed'].includes(status.status)) return;
-    void queryClient.invalidateQueries({ queryKey: ['environment', detail.id] });
-  }, [detail.id, queryClient, status?.status]);
-
   async function onApply() {
-    if (busy) return;
+    if (busy || processing) return;
     setBusy(true);
+    onBusyChange?.(true);
     setError(null);
-    setNotice(null);
     try {
       const receipt = await withNetworkGuard(() =>
         applyContainerOmpConfig(detail.id, lockedConfigId ?? (configId === '' ? undefined : configId)),
       );
+      feedback.track({ kind: 'omp', workerId: detail.id, workerName: detail.name, operationId: receipt.operationId });
       setOperationId(receipt.operationId);
       setConfirmed(false);
-      setNotice(`${receipt.ompConfigId} · v${receipt.version}`);
-      void queryClient.invalidateQueries({ queryKey: ['environment', detail.id] });
-      void queryClient.invalidateQueries({ queryKey: ['environments'] });
+      onAccepted?.();
     } catch (err) {
       setError(err);
     } finally {
       setBusy(false);
+      onBusyChange?.(false);
     }
   }
 
@@ -89,18 +82,17 @@ export function OmpApplyPanel({
           type="button"
           className="btn btn-ghost btn-small"
           onClick={() => void statusQuery.refetch()}
-          disabled={statusQuery.isFetching}
+          disabled={tracking || statusQuery.isFetching}
         >
           <Icon name="refresh" size={14} className={statusQuery.isFetching ? 'spin' : undefined} /> 刷新状态
         </button>
       </div>
 
-      <ErrorBanner error={error ?? statusQuery.error} />
-      {notice !== null ? <InfoBanner title="应用已受理">{notice}</InfoBanner> : null}
+      <ErrorBanner error={error ?? (tracking ? null : statusQuery.error)} />
 
       {detail.omp !== undefined ? (
         <div className="omp-snapshot-facts">
-          <Field label="已应用配置">
+          <Field label="已受理快照">
             <span className="mono">{detail.omp.configId}</span>
           </Field>
           <Field label="快照版本">{detail.omp.version}</Field>
@@ -112,7 +104,9 @@ export function OmpApplyPanel({
         <div className="env-stage-grid">
           <div className="env-stage">
             <span className="muted">状态</span>
-            {statusQuery.isPending ? (
+            {tracking ? (
+              <span className="muted">已受理，后台处理中</span>
+            ) : statusQuery.isPending ? (
               <span className="muted">读取中…</span>
             ) : status ? (
               <StatusBadge value={status.status} />
@@ -154,6 +148,7 @@ export function OmpApplyPanel({
             <SelectMenu
               ariaLabel="选择 OMP 配置"
               value={configId}
+              disabled={busy}
               onChange={(value) => {
                 setConfigId(value);
                 setConfirmed(false);
@@ -206,10 +201,10 @@ export function OmpApplyPanel({
               type="button"
               className="btn"
               onClick={() => void onApply()}
-              disabled={busy || !confirmed}
+              disabled={busy || processing || !confirmed}
             >
               <Icon name={busy ? 'refresh' : 'power'} size={14} className={busy ? 'spin' : undefined} />
-              {busy ? '提交中…' : '应用并重载'}
+              {busy ? '提交中…' : processing ? '后台处理中' : '应用并重载'}
             </button>
           </div>
         </>

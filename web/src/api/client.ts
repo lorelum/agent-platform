@@ -52,16 +52,18 @@ export function errorFromBody(res: Response, body: unknown): ApiError {
   return new ApiError(res.status, code, message, traceId);
 }
 
-/** Cookie authentication stays same-origin; a 401 clears all cached private data. */
-export async function authedFetch(path: string, init?: RequestInit): Promise<Response> {
+export type AuthenticatedRequest = RequestInit & { scope?: 'owned' | 'management' };
+
+/** Cookie authentication stays same-origin; background reads keep their original access scope. */
+export async function authedFetch(path: string, { scope, ...init }: AuthenticatedRequest = {}): Promise<Response> {
   const route = window.location.hash.slice(1);
   const queryAt = route.indexOf('?');
   const routeQuery = new URLSearchParams(queryAt < 0 ? '' : route.slice(queryAt + 1));
-  const headers = new Headers(init?.headers);
-  if (routeQuery.get('scope') === 'management') {
+  const headers = new Headers(init.headers);
+  if ((scope ?? routeQuery.get('scope')) === 'management') {
     headers.set('X-AP-Context', 'management');
     const worker = /^\/environments\/([^/?]+)$/.exec(route.split('?')[0]);
-    if (worker && !path.startsWith('/v1/containers/') && (init?.method ?? 'GET') === 'GET') {
+    if (worker && !path.startsWith('/v1/containers/') && (init.method ?? 'GET') === 'GET') {
       const url = new URL(path, window.location.origin);
       url.searchParams.set('workerId', decodeURIComponent(worker[1]));
       path = url.pathname + url.search;

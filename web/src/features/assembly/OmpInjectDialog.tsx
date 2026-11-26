@@ -16,6 +16,7 @@ export default function OmpInjectDialog({
   onCancel: () => void;
 }) {
   const [selected, setSelected] = useState('');
+  const [busy, setBusy] = useState(false);
   const containersQuery = useQuery({
     queryKey: ['containers', 'omp-injection-targets'],
     queryFn: () => withNetworkGuard(listAllContainers),
@@ -30,7 +31,7 @@ export default function OmpInjectDialog({
   const containers = containersQuery.data ?? [];
 
   return (
-    <Dialog title={`应用 OMP 配置 · ${profile.name}`} onDismiss={onCancel} wide>
+    <Dialog title={`应用 OMP 配置 · ${profile.name}`} onDismiss={onCancel} dismissDisabled={busy} wide>
       <div className="stack">
         <p className="muted">
           应用 <span className="mono">{profile.id}</span> 在受理时的当前版本（此处展示 v{profile.version}），刷新 provider
@@ -45,6 +46,7 @@ export default function OmpInjectDialog({
               ariaLabel="选择目标环境"
               value={selected}
               onChange={setSelected}
+              disabled={busy}
               placeholder="选择环境"
               searchable
               searchPlaceholder="搜索名称或 ID"
@@ -69,14 +71,14 @@ export default function OmpInjectDialog({
           detailQuery.isPending ? (
             <Loading label="读取环境详情…" />
           ) : detailQuery.data ? (
-            <OmpApplyPanel key={selected} detail={detailQuery.data} lockedConfigId={profile.id} />
+            <OmpApplyPanel key={selected} detail={detailQuery.data} lockedConfigId={profile.id} onAccepted={onCancel} onBusyChange={setBusy} />
           ) : (
             <ErrorBanner error={detailQuery.error} />
           )
         ) : null}
 
         <div className="row">
-          <button type="button" className="btn btn-ghost" onClick={onCancel}>
+          <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={busy}>
             关闭
           </button>
           {selected !== '' && detailQuery.data ? (

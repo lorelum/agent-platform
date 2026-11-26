@@ -15,6 +15,7 @@ import { getSession, logout } from './shared/auth';
 import type { Account } from './shared/auth';
 import type { IconName } from './shared/ui';
 import { ErrorBanner, Icon, Loading, SelectMenu } from './shared/ui';
+import { AssemblyFeedback } from './features/assembly/AssemblyFeedback';
 
 const Catalog = lazy(() => import('./features/assembly/Catalog'));
 const CatalogProfileEditor = lazy(() =>
@@ -234,10 +235,12 @@ function Shell({ user }: { user: Account }) {
       </aside>
       <main id="main-content" className="main" tabIndex={-1}>
         <ErrorBanner error={logoutError} />
-        <Suspense fallback={<Loading />}>
-          {/* Identity edits share SessionGate's cache; resource pages keep scoped caches. */}
-          <QueryClientProvider key={location.pathname === '/account' ? 'session' : resources.key} client={location.pathname === '/account' ? client : resources.client}><Outlet /></QueryClientProvider>
-        </Suspense>
+        <AssemblyFeedback key={`${user.id}:${user.admin}:${user.mustChangePassword}`} scope={management ? 'management' : 'owned'} pageClient={resources.client}>
+          <Suspense fallback={<Loading />}>
+            {/* Identity edits share SessionGate's cache; resource pages keep scoped caches. */}
+            <QueryClientProvider key={location.pathname === '/account' ? 'session' : resources.key} client={location.pathname === '/account' ? client : resources.client}><Outlet /></QueryClientProvider>
+          </Suspense>
+        </AssemblyFeedback>
       </main>
     </div>
   );

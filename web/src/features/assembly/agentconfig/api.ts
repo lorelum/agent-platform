@@ -1,4 +1,4 @@
-import type { Schemas } from '../../../api/client';
+import type { AuthenticatedRequest, Schemas } from '../../../api/client';
 import { authedFetch, expectNoContent, parseErrorResponse, readJson } from '../../../api/client';
 
 // ---- OMP 配置（#321）----
@@ -77,8 +77,9 @@ export async function applyContainerOmpConfig(
 export async function getContainerOmpConfigStatus(
   containerId: string,
   operationId?: string,
+  init?: AuthenticatedRequest,
 ): Promise<OmpApplyStatus> {
   const query = operationId ? `?operationId=${encodeURIComponent(operationId)}` : '';
-  return readJson(await authedFetch(`/v1/containers/${encodeURIComponent(containerId)}/omp-config${query}`));
+  return readJson(await authedFetch(`/v1/containers/${encodeURIComponent(containerId)}/omp-config${query}`, init));
 }
 

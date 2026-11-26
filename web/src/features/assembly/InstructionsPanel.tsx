@@ -31,7 +31,7 @@ export function InstructionsPanel({ id, running, agents, lockedInstruction, onBu
  const [error, setError] = useState<unknown>(null);
  const [uncertain, setUncertain] = useState(false);
  const [clearAgent, setClearAgent] = useState<Agent | null>(null);
- const progress = useInjectionProgress(id, 'instructions', { busy, failed: error !== null, uncertain, onBusyChange });
+ const progress = useInjectionProgress(id, { busy, failed: error !== null, uncertain, onBusyChange });
  const operationStatus = progress.operation?.status;
  useEffect(() => {
   if (operationStatus && !['accepted', 'dispatched'].includes(operationStatus)) void client.invalidateQueries({ queryKey: ['worker-instructions', id] });

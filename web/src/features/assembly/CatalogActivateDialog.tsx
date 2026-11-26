@@ -1,15 +1,16 @@
 // 激活对话框：把 catalog profile 应用到 running Codex 环境的指定目标。
 // 202 只代表受理；operationId 绑定本次提交，回读查不到就如实说没有记录。
 import { useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { isRecord, withNetworkGuard } from '../../api/client';
-import { activateProfile, getCatalogActivationStatus } from './catalog/api';
+import { activateProfile } from './catalog/api';
 import { listAllContainers } from '../environments/api';
 import { providedModels as listUpstreamModels } from './provided-models';
-import { Dialog, ErrorBanner, Icon, InfoBanner, Loading, SelectMenu, StatusBadge, statusLabel } from '../../shared/ui';
+import { Dialog, ErrorBanner, Icon, Loading, SelectMenu, StatusBadge, statusLabel } from '../../shared/ui';
 import { entriesOf } from './catalog-model';
 import { NativeApplyEvidence } from './NativeApplyEvidence';
+import { useAssemblyFeedback } from './AssemblyFeedback';
 import '../environments/environments.css';
 
 type CatalogProfile = Schemas['CatalogProfile'];
@@ -34,9 +35,9 @@ export function ActivateDialog(props: {
 )) {
   const { profile, activeAlias, targetContainer, onAccepted, onCancel } = props;
   const embedded = targetContainer !== undefined;
-  const queryClient = useQueryClient();
   const [selected, setSelected] = useState(targetContainer?.id ?? '');
-  const [accepted, setAccepted] = useState<{ containerId: string; operationId: string } | null>(null);
+  const feedback = useAssemblyFeedback();
+  const processing = feedback.pending(selected);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [interruptAccepted, setInterruptAccepted] = useState(false);
@@ -64,29 +65,16 @@ export function ActivateDialog(props: {
       : [];
   const checkPending = slugs !== null && modelsQuery.isPending;
 
-  const statusQuery = useQuery({
-    queryKey: ['catalog-activation', accepted?.containerId ?? '', accepted?.operationId ?? ''],
-    queryFn: () =>
-      withNetworkGuard(() => getCatalogActivationStatus(accepted?.containerId ?? '', accepted?.operationId)),
-    enabled: accepted !== null && !embedded,
-    retry: false,
-    refetchInterval: (query) => (query.state.data?.status === 'activating' ? 2000 : false),
-    refetchIntervalInBackground: false,
-  });
-  const status: CatalogActivationState | undefined = statusQuery.data;
-
   async function onActivate() {
-    if (busy || selected === '') return;
+    if (busy || processing || selected === '') return;
     setBusy(true);
     setError(null);
     try {
       const receipt = await withNetworkGuard(() => activateProfile(selected, profile.id));
-      setAccepted({ containerId: receipt.containerId, operationId: receipt.operationId });
-      onAccepted?.(receipt.operationId);
+      feedback.track({ kind: 'catalog', workerId: receipt.containerId, workerName: target?.name ?? selected, operationId: receipt.operationId });
+      if (embedded) onAccepted(receipt.operationId);
+      else onCancel();
       setInterruptAccepted(false);
-      void queryClient.invalidateQueries({ queryKey: ['containers', 'activation-targets'] });
-      void queryClient.invalidateQueries({ queryKey: ['environments'] });
-      void queryClient.invalidateQueries({ queryKey: ['environment', selected] });
     } catch (err) {
       setError(err);
     } finally {
@@ -101,32 +89,6 @@ export function ActivateDialog(props: {
 
   const content = (
     <>
-      {accepted !== null && !embedded ? (
-        <div className="stack">
-          <InfoBanner title={status?.status === 'activating' ? '已受理，等待逐项结果' : '激活已受理'}>
-            <div>
-              目标环境 <span className="mono">{accepted.containerId}</span>
-              {accepted.operationId ? (
-                <>
-                  {' '}
-                  · 操作 <span className="mono">{accepted.operationId}</span>
-                </>
-              ) : null}
-            </div>
-          </InfoBanner>
-          <ActivationEvidence
-            status={status}
-            loading={statusQuery.isPending}
-            error={statusQuery.error}
-            onRefresh={() => void statusQuery.refetch()}
-          />
-          <div className="row">
-            <button type="button" className="btn btn-ghost" onClick={onCancel}>
-              关闭
-            </button>
-          </div>
-        </div>
-      ) : (
         <div className="stack">
           <p className="muted">
             {boundAlias !== null ? (
@@ -165,6 +127,7 @@ export function ActivateDialog(props: {
                 className="activate-container-select"
                 value={selected}
                 onChange={setSelected}
+                disabled={busy}
                 placeholder="选择运行中的 Codex 环境"
                 searchable
                 searchPlaceholder="搜索名称或 ID"
@@ -246,17 +209,16 @@ export function ActivateDialog(props: {
               type="button"
               className="btn btn-primary"
               onClick={() => void onActivate()}
-              disabled={busy || !canActivate}
+              disabled={busy || processing || !canActivate}
             >
               <Icon name={busy ? 'refresh' : 'download'} size={14} className={busy ? 'spin' : undefined} />
-              {busy ? '提交中…' : '应用并重载'}
+              {busy ? '提交中…' : processing ? '后台处理中' : '应用并重载'}
             </button>
             {!embedded ? (
               <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={busy}>取消</button>
             ) : null}
           </div>
         </div>
-      )}
     </>
   );
   return props.targetContainer !== undefined ? content : (
@@ -270,12 +232,10 @@ export function ActivationEvidence({
   status,
   loading,
   error,
-  onRefresh,
 }: {
   status: CatalogActivationState | undefined;
   loading: boolean;
   error: unknown;
-  onRefresh?: () => void;
 }) {
   const result = status?.result;
   return (
@@ -289,9 +249,6 @@ export function ActivationEvidence({
         ) : (
           <span className="muted">—</span>
         )}
-        {onRefresh ? (
-          <button type="button" className="btn btn-ghost btn-small" onClick={onRefresh}>刷新</button>
-        ) : null}
       </div>
       <ErrorBanner error={status === undefined ? error : null} />
       {status?.failedReason ? <p className="env-warning-line">{status.failedReason}</p> : null}
