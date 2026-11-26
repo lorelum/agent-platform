@@ -90,9 +90,15 @@ func (in *Inputs) handleInputs(_ *http.Request, body []byte) protocol.Result {
 	return protocol.JSONResult(http.StatusOK, resp)
 }
 
-// ValidateInputs 只运行 ExtractInputs 的校验遍、不写盘：CP 受理时用与 Pod 内 inputs 同一套规则预拒绝。
-func ValidateInputs(tgz []byte, lim InputLimits) error {
-	return scanArchive(tgz, lim, func(archiveEntry) error { return nil })
+// ValidateInputs validates without writing and visits regular files in the archive.
+// A visit does not imply acceptance until the complete archive has been checked.
+func ValidateInputs(tgz []byte, lim InputLimits, visitFile func(string)) error {
+	return scanArchive(tgz, lim, func(e archiveEntry) error {
+		if !e.dir {
+			visitFile(e.name)
+		}
+		return nil
+	})
 }
 
 // ExtractInputs 校验并解包 tgz 到 root。

@@ -196,6 +196,8 @@ func TestAcceptRejectsWithDistinguishableCodes(t *testing.T) {
 	for i := range 5001 {
 		manyEntries[fmt.Sprintf("workspace/f%d", i)] = ""
 	}
+	badChecksum := goodInput(t)
+	badChecksum[len(badChecksum)-8] ^= 1
 	cases := []struct {
 		name  string
 		mod   func(*Request)
@@ -218,6 +220,7 @@ func TestAcceptRejectsWithDistinguishableCodes(t *testing.T) {
 		{"top dir", nil, tgz(t, map[string]string{"etc/passwd": "x"}), CodeInputPathInvalid},
 		{"entries", nil, tgz(t, manyEntries), CodeInputTooManyEntries},
 		{"not an archive", nil, []byte("plain text"), CodeInputInvalid},
+		{"invalid archive before missing prompt", func(r *Request) { r.PromptFile = "inputs/missing" }, badChecksum, CodeInputInvalid},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
