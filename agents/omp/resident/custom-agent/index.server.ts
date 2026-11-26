@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { PluginServerContext } from '@getpaseo/plugin/server';
@@ -9,6 +10,7 @@ import { z } from 'zod';
 import { definitionRef, listDefinitions, providerId } from './shared/definitions.ts';
 import type { RunnerInput, RunnerOutput } from './server/runner.ts';
 import { list, loadDefinition } from './server/definitions.ts';
+import runtime from './server/build/runtime.json';
 
 const persistenceData = definitionRef.extend({ key: z.uuid(), fingerprint: z.string().length(64) });
 interface Runner {
@@ -32,11 +34,8 @@ async function finish(runner: Runner) {
 }
 
 export default function contribute(server: PluginServerContext) {
-  const home = process.env.AP_OMP_HOME;
-  const plugin = process.env.AP_OMP_PLUGIN;
-  if (!home || !plugin) throw new Error('Start the local OMP daemon with npm start');
+  const home = process.env.AP_OMP_HOME ?? join(homedir(), '.ap-omp');
   const root = join(home, 'agents');
-  const runtime = join(plugin, 'runtime', 'agent.ts');
   const agentDir = join(home, 'omp');
   const dataDir = join(home, 'data');
   server.handle(listDefinitions, () => list(root));
@@ -68,7 +67,7 @@ export default function contribute(server: PluginServerContext) {
         }
         if (config.model && config.model !== content.definition.model) throw new Error('The model is fixed by the Agent definition');
         const key = saved?.key ?? randomUUID();
-        const child = spawn(process.env.AP_OMP_BUN ?? 'bun', [runtime], {
+        const child = spawn(process.env.AP_OMP_BUN ?? 'bun', [runtime.entry], {
           cwd: config.cwd, stdio: 'pipe', windowsHide: true,
           env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, XDG_DATA_HOME: dataDir },
         });

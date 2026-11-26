@@ -38,7 +38,11 @@ export async function loadDefinition(root: string, configId: string, revision: n
 
 export async function list(root: string) {
   const definitions = [];
-  for (const id of await readdir(root, { withFileTypes: true })) {
+  const entries = await readdir(root, { withFileTypes: true }).catch(error => {
+    if (error?.code === 'ENOENT') return [];
+    throw error;
+  });
+  for (const id of entries) {
     if (!id.isDirectory() || !definitionRef.shape.configId.safeParse(id.name).success) continue;
     for (const dir of await readdir(join(root, id.name), { withFileTypes: true })) {
       const revision = Number(dir.name);

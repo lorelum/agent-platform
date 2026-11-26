@@ -130,13 +130,17 @@ PR 未变化的常驻镜像仅复用该 PR base SHA 的成功 main CI 产物，�
 
 ## 本机 Paseo 自定义 OMP Agent
 
-使用 Node.js 24、Bun 1.4 和 Paseo 桌面客户端 0.17.4。在 `agents/omp/resident/custom-agent` 执行 `npm ci --ignore-scripts`。将[示例定义](./agents/omp/resident/custom-agent/examples/agents/example/1)复制到 `~/.ap-omp/agents/example/1`。示例使用 `openai/gpt-6.1-terra` 和 `thinkingLevel: medium`，可按本机 OMP 模型目录调整。省略 `thinkingLevel` 时由 OMP 决定思考强度。
+使用 Node.js 24、Bun 1.4 和 Paseo 0.17.4。在 `agents/omp/resident/custom-agent` 运行 `npm ci --ignore-scripts` 和 `npm run prepare`。`prepare` 记录当前目录的 Bun 运行入口。如果移动了插件目录，重新运行 `npm run prepare`。
 
-执行 `npm start` 启动监听 `127.0.0.1:47671` 的本机 daemon。用 Paseo 桌面客户端直接连接该地址并打开本机工作区。在命令中心选择「新建自定义 Agent」，点选定义及版本即可发消息。
+在原有 Paseo 桌面窗口打开「设置 → 本机主机（默认 `127.0.0.1:6767`）→ 插件」。开启插件后，把 `agents/omp/resident/custom-agent` 的绝对路径填入「插件来源」，点「安装插件」，确认 `ap-omp` 正在运行。插件以 daemon 的用户权限运行。
+
+将[示例定义](./agents/omp/resident/custom-agent/examples/agents/example/1)复制到 `~/.ap-omp/agents/example/1`。示例使用 `openai/gpt-6.1-terra` 和 `thinkingLevel: medium`。可按本机 OMP 模型目录调整。省略 `thinkingLevel` 时由 OMP 决定思考强度。
+
+在同一个工作区用「新建 Agent」创建原生会话，或用「新建自定义 Agent」选择定义和版本。两个入口都在命令中心，创建后从工作区标签页切换会话。
 
 定义中的 `instructions` 和 `skills` 可指向本地文件，相对路径以 `agent.yaml` 所在目录解析。使用原生工具名 `read`、`write`、`edit` 和 `bash` 控制可用工具。工具以本机进程权限执行，请从受信的工作区和定义启动。Windows 上可在原生 `config.yml` 中将 `shellPath` 指向本机 Git Bash。
 
-默认读取 `~/.omp/agent/config.yml` 和 `models.yml`。通过 `AP_OMP_NATIVE_DIR` 可指定其他原生配置目录，通过 `AP_OMP_PORT` 可指定本机端口。`npm start -- <本机目录>` 指定另一套定义和会话数据。发布新版时新建版本目录并递增 `revision`，原会话保存原版本及内容摘要。
+默认读取 `~/.omp/agent/config.yml` 和 `models.yml`。可通过 daemon 进程的 `AP_OMP_NATIVE_DIR` 指定其他原生配置目录。发布新版时新建版本目录并递增 `revision`，原会话保存原版本及内容摘要。
 
 ## 许可
 
