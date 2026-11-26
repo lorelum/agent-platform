@@ -13,6 +13,16 @@ function readEnvironment(refs: Record<string, string> | undefined, serverId: str
 }
 
 export async function assembleTools(selection: AssemblySelection, cwd: string) {
+  const configs: Record<string, MCPServerConfig> = Object.fromEntries(
+    selection.mcp.map(({ id, config }): [string, MCPServerConfig] => {
+      if ('native' in config) return [id, config.native];
+      if (config.type === 'http') {
+        return [id, { type: 'http', url: config.url, headers: readEnvironment(config.headersFrom, id), headerPolicy: 'origin-locked' }];
+      }
+      return [id, { type: 'stdio', command: config.command, args: config.args, cwd: config.cwd,
+        env: readEnvironment(config.envFrom, id), envPolicy: 'literal' }];
+    }),
+  );
   const reserved = [...Object.keys(BUILTIN_TOOLS), ...SPECIAL_TOOL_NAMES];
   const customTools = [];
   for (const { id, path } of selection.customTools) {
@@ -24,11 +34,6 @@ export async function assembleTools(selection: AssemblySelection, cwd: string) {
 
   const mcp = selection.mcp.length ? new MCPManager(cwd, async () => ({ configs: {}, sources: {}, exaApiKeys: [] })) : undefined;
   try {
-    const configs: Record<string, MCPServerConfig> = Object.fromEntries(selection.mcp.map(({ id, config }) => [id,
-      config.type === 'http'
-        ? { type: 'http', url: config.url, headers: readEnvironment(config.headersFrom, id), headerPolicy: 'origin-locked' }
-        : { type: 'stdio', command: config.command, args: config.args, env: readEnvironment(config.envFrom, id), envPolicy: 'literal' },
-    ]));
     const result = await mcp?.connectServers(configs, {}, undefined, 12000);
     const mcpTools = selection.mcp.flatMap(({ id, tools }) => {
       if (!result?.connectedServers.includes(id)) throw new Error(`MCP server ${id} did not connect`);
@@ -44,7 +49,11 @@ export async function assembleTools(selection: AssemblySelection, cwd: string) {
       if (names.has(name)) throw new Error(`Assembled tool name ${name} conflicts with another tool`);
       names.add(name);
     }
-    return { customTools, mcpTools, tools, mcp };
+    return {
+      customTools, mcpTools, tools,
+      connectedServers: () => mcp?.getConnectedServers() ?? [],
+      dispose: () => mcp?.disconnectAll(),
+    };
   } catch (error) {
     await mcp?.disconnectAll();
     throw error;

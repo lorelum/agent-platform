@@ -25,7 +25,7 @@ export const agentDefinition = definitionSummary.omit({ configId: true }).extend
   permissionMode: permissionMode.optional(),
   contextWindow: z.number().int().positive().optional(),
   instructions: z.string().min(1),
-  skills: z.array(z.string().min(1)).default([]),
+  skills: z.array(capabilityId).default([]),
   tools: z.array(z.enum(['read', 'write', 'edit', 'bash'])),
   customTools: z.array(capabilityId).optional(),
   mcp: z.record(capabilityId, selection).optional(),

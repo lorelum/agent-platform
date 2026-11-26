@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { useComposers, usePaseo, useRpc, type PluginButtonContentProps, type PluginClientContext } from '@getpaseo/plugin/client';
 import { type DefinitionSummary } from '../shared/agent-definition.ts';
-import { listDefinitions, providerId } from '../shared/definitions.ts';
+import { listDefinitions, providerId, type DefinitionList } from '../shared/definitions.ts';
 import agentPlatformLogo from './agentplatform.svg';
 
 const title = '自定义 Agent';
@@ -18,14 +18,14 @@ function FocusAgent({ id, close, onError }: { id: string; close(): void; onError
 function Definitions({ workspaceId, theme, layout, close }: PluginButtonContentProps) {
   const list = useRpc(listDefinitions);
   const paseo = usePaseo();
-  const [definitions, setDefinitions] = useState<DefinitionSummary[]>();
+  const [catalog, setCatalog] = useState<DefinitionList>();
   const [error, setError] = useState<string>();
   const [opening, setOpening] = useState(false);
   const [agentId, setAgentId] = useState<string>();
   useEffect(() => {
     let current = true;
     list({}).then(
-      value => { if (current) setDefinitions(value); },
+      value => { if (current) setCatalog(value); },
       reason => { if (current) setError(reason instanceof Error ? reason.message : String(reason)); },
     );
     return () => { current = false; };
@@ -53,9 +53,10 @@ function Definitions({ workspaceId, theme, layout, close }: PluginButtonContentP
     <ScrollView style={{ margin: -8, maxHeight: 280 }}>
       {agentId && <FocusAgent id={agentId} close={close} onError={setError} />}
       {error && <Text accessibilityRole="alert" style={{ color: theme.colors.foreground, padding: 6 }}>{error}</Text>}
-      {!definitions && !error && <Text style={{ color: theme.colors.foregroundMuted, padding: 6 }}>正在读取定义…</Text>}
-      {definitions?.length === 0 && <Text style={{ color: theme.colors.foregroundMuted, padding: 6 }}>此主机没有 Agent 定义</Text>}
-      {definitions?.map(definition => (
+      {!catalog && !error && <Text style={{ color: theme.colors.foregroundMuted, padding: 6 }}>正在读取定义…</Text>}
+      {catalog?.definitions.length === 0 && catalog.unavailable.length === 0 &&
+        <Text style={{ color: theme.colors.foregroundMuted, padding: 6 }}>此主机没有 Agent 定义</Text>}
+      {catalog?.definitions.map(definition => (
         <Pressable key={`${definition.configId}@${definition.revision}`} accessibilityRole="button"
           accessibilityLabel={`${definition.name} · v${definition.revision}, ${definition.model}`}
           disabled={opening || Boolean(agentId)} onPress={() => void open(definition)}
@@ -69,6 +70,12 @@ function Definitions({ workspaceId, theme, layout, close }: PluginButtonContentP
           </View>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>v{definition.revision}</Text>
         </Pressable>
+      ))}
+      {catalog?.unavailable.map(({ configId, revision, message }) => (
+        <View key={`${configId}@${revision}`} style={{ padding: 4 }}>
+          <Text style={{ color: theme.colors.foreground }}>{configId} · v{revision} 无法读取</Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>{message}</Text>
+        </View>
       ))}
     </ScrollView>
   );

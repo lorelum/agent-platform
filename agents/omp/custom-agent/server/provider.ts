@@ -10,7 +10,7 @@ import { negotiateProviderCapabilities, type ProviderEvent, type ProviderInput, 
 import { z } from 'zod';
 import { definitionRef } from '../shared/agent-definition.ts';
 import { listDefinitions, providerId } from '../shared/definitions.ts';
-import { sessionCommands, type RunnerInput, type RunnerOutput } from './runner.ts';
+import type { RunnerInput, RunnerOutput } from './runner.ts';
 import { listDefinitionsOnHost, loadDefinition } from './definitions.ts';
 import runtime from './build/runtime.json';
 
@@ -20,6 +20,7 @@ interface Runner {
   ready: boolean;
   closing: boolean;
   turnId?: string;
+  commands?: Set<string>;
 }
 
 async function finish(runner: Runner) {
@@ -37,6 +38,7 @@ async function finish(runner: Runner) {
 
 export default function contribute(server: PluginServerContext) {
   const home = process.env.AP_OMP_HOME ?? join(homedir(), '.ap-omp');
+  const nativeDir = process.env.AP_OMP_NATIVE_DIR ?? join(homedir(), '.omp', 'agent');
   const root = join(home, 'agents');
   const agentDir = join(home, 'omp');
   const dataDir = join(home, 'data');
@@ -65,7 +67,7 @@ export default function contribute(server: PluginServerContext) {
       async function open(input: Extract<ProviderInput, { type: 'session.open' }>) {
         const { requestId, sessionId, config, persistence, history } = input;
         const ref = definitionRef.parse(config.providerOptions);
-        const content = await loadDefinition(root, ref.configId, ref.revision);
+        const content = await loadDefinition(root, ref.configId, ref.revision, nativeDir);
         const saved = persistence ? persistenceData.parse(persistence.data) : undefined;
         if (saved && (persistence?.version !== 1 || saved.configId !== ref.configId ||
             saved.revision !== ref.revision || saved.fingerprint !== content.fingerprint)) {
@@ -104,11 +106,12 @@ export default function contribute(server: PluginServerContext) {
           switch (frame.type) {
             case 'ready': {
               runner.ready = true;
+              runner.commands = new Set(frame.commands.map(command => command.name));
               emit({ type: 'session.opened', requestId, sessionId, capabilities, restoration: 'core', cwd: config.cwd,
                 persistence: { version: 1, data: { ...ref, key, fingerprint: content.fingerprint } } });
               emit({ type: 'session.config', sessionId, config: { ...frame.config, providerOptions: ref } });
               if (capabilities.includes('prompt.command')) {
-                emit({ type: 'session.commands', sessionId, commands: [...sessionCommands] });
+                emit({ type: 'session.commands', sessionId, commands: frame.commands });
               }
               if (history === 'replay') for (const item of frame.history) emit({ type: 'timeline.item', sessionId, item });
               emit({ type: 'session.ready', requestId, sessionId });
@@ -170,7 +173,8 @@ export default function contribute(server: PluginServerContext) {
         async send(input) {
           if (input.type === 'catalog') {
             try {
-              const ids = [...new Set((await listDefinitionsOnHost(root)).map(definition => definition.model))];
+              const { definitions } = await listDefinitionsOnHost(root);
+              const ids = [...new Set(definitions.map(definition => definition.model))];
               const models: ProviderModel[] = ids.length ? JSON.parse((await run(bun, [runtime.entry, '--catalog', ...ids], {
                 env: runnerEnv, windowsHide: true, timeout: 8000,
               })).stdout) : [];
@@ -191,11 +195,12 @@ export default function contribute(server: PluginServerContext) {
             const request = prompt.input;
             const parts = request.type === 'message' ? request.content : [];
             const text = parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n');
-            const command = request.type === 'command' ? sessionCommands.find(entry => entry.name === request.name) : undefined;
+            const isCommand = request.type === 'command';
             if (!runner?.ready || runner.closing || runner.turnId ||
-                (request.type === 'command' ? !command : !text.trim() || parts.some(part => part.type !== 'text'))) {
+                (isCommand ? !runner.commands?.has(request.name) : !text.trim() || parts.some(part => part.type !== 'text'))) {
               emit({ type: 'session.prompt_result', sessionId, clientMessageId: prompt.clientMessageId,
-                result: { type: 'failed', error: { message: 'Send a text message when the OMP session is idle' } } });
+                result: { type: 'failed', error: { message: isCommand && !runner?.commands?.has(request.name)
+                  ? '该命令未装配到当前会话' : '请在 OMP 会话空闲时发送文字或命令' } } });
               return;
             }
             const turnId = randomUUID();
@@ -204,7 +209,7 @@ export default function contribute(server: PluginServerContext) {
             emit({ type: 'timeline.item', sessionId, item: { id: `u:${turnId}`, type: 'user_message', text: display, clientMessageId: prompt.clientMessageId } });
             emit({ type: 'session.prompt_result', sessionId, clientMessageId: prompt.clientMessageId, result: { type: 'turn', turnId } });
             emit({ type: 'session.turn', sessionId, turnId, state: 'started' });
-            if (command && request.type === 'command') write(runner, { type: 'command', name: command.name, args: request.arguments, turnId });
+            if (isCommand) write(runner, { type: 'command', name: request.name, args: request.arguments, turnId });
             else write(runner, { type: 'prompt', text, turnId });
           } else if (input.type === 'session.configure') {
             if (!runner?.ready || runner.closing || runner.turnId) failed(input.requestId, 'Change OMP settings when the session is idle');

@@ -1,15 +1,16 @@
 import { homedir } from 'node:os';
 import { mkdir, readdir } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { validateAgentToolArguments } from '@oh-my-pi/pi-agent-core';
 import { createAgentSession, discoverAuthStorage, ModelRegistry, SessionManager, Settings, type AgentSession } from '@oh-my-pi/pi-coding-agent';
 import { initializeExtensions } from '@oh-my-pi/pi-coding-agent/modes/runtime-init';
 import { cfgToolsApprovalMode } from '@oh-my-pi/pi-coding-agent/tools/settings';
 import { randomUUID } from 'node:crypto';
 import { parseConfiguredThinkingLevel, parseThinkingLevel, resolveThinkingLevelForModel } from '@oh-my-pi/pi-tui/thinking';
-import type { ProviderConfigState, ProviderModel, ProviderTimelineItem } from '@getpaseo/plugin/server/provider';
+import type { ProviderCommand, ProviderConfigState, ProviderModel, ProviderTimelineItem } from '@getpaseo/plugin/server/provider';
 import { permissionMode, thinkingLevel } from '../shared/agent-definition.ts';
-import type { RunnerInput, RunnerOutput } from '../server/runner.ts';
+import { sessionCommands, type RunnerInput, type RunnerOutput } from '../server/runner.ts';
 import { assembleTools } from './assembly.ts';
 
 const home = process.env.AP_OMP_HOME ?? join(homedir(), '.ap-omp');
@@ -53,10 +54,14 @@ console.log = console.info = console.debug = console.error.bind(console);
 const lines = createInterface({ input: process.stdin });
 let session: AgentSession | undefined;
 let manager: SessionManager | undefined;
-let mcp: Awaited<ReturnType<typeof assembleTools>>['mcp'];
+let toolAssembly: Awaited<ReturnType<typeof assembleTools>> | undefined;
 let active: { turnId: string; text: string; message: number; canceled: boolean } | undefined;
 let configure: ((input: Extract<RunnerInput, { type: 'configure' }>) => void) | undefined;
 let describeAssembly: (() => string) | undefined;
+let executeManual: ((turnId: string, name: string, args: Record<string, unknown>) => Promise<void>) | undefined;
+let manualRun: { abort: AbortController; done: Promise<void> } | undefined;
+const manualCommands = new Map<string, { skillId: string } | { tool: string; server?: string }>();
+let manualTool: { name: string; attempted: boolean; succeeded: boolean } | undefined;
 const approvals = new Map<string, (allow: boolean) => void>();
 
 function reportUsage() {
@@ -71,7 +76,8 @@ function send(frame: RunnerOutput) {
 
 async function open(input: Extract<RunnerInput, { type: 'open' }>) {
   const { content, cwd, key, resume } = input;
-  const { definition, instructions, skills, assembly } = content;
+  const { definition, instructions, assembly } = content;
+  const { skills } = assembly;
   const dir = join(home, 'sessions', key);
   if (resume) {
     const files = (await readdir(dir)).filter(name => name.endsWith('.jsonl'));
@@ -93,9 +99,10 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
   }
   const model = definition.contextWindow === undefined ? nativeModel
     : { ...nativeModel, contextWindow: definition.contextWindow, contextWindowAuthoritative: true };
-  const systemPrompt = [instructions, ...skills.map(skill => `Local Skill (${skill.path})\n${skill.text}`)].join('\n\n');
+  const systemPrompt = [instructions, ...skills.map(skill =>
+    `Skill ${skill.id} (resources: ${dirname(skill.path)})\n${skill.text}`)].join('\n\n');
   const assembled = await assembleTools(assembly, cwd);
-  mcp = assembled.mcp;
+  toolAssembly = assembled;
   const result = await createAgentSession({
     cwd, agentDir, settings, authStorage: auth, modelRegistry: registry, model,
     thinkingLevel: parseConfiguredThinkingLevel(definition.thinkingLevel),
@@ -108,14 +115,49 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
   });
   session = result.session;
   const current = result.session;
+  const commands: ProviderCommand[] = [...sessionCommands];
+  function addCommand(prefix: string, label: string, command: Omit<ProviderCommand, 'name'>, target: NonNullable<ReturnType<typeof manualCommands.get>>) {
+    const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const base = slug ? `${prefix}-${slug}` : prefix;
+    let name = base;
+    for (let suffix = 2; manualCommands.has(name); suffix++) name = `${base}-${suffix}`;
+    manualCommands.set(name, target);
+    commands.push({ name, ...command });
+  }
+  for (const { id } of skills) {
+    addCommand('skill', id, { kind: 'skill', description: `使用 Skill ${id}`, argumentHint: '[任务]' }, { skillId: id });
+  }
+  const enabledTools = new Set(current.getEnabledToolNames());
+  for (const tool of assembled.customTools) {
+    if (enabledTools.has(tool.name)) {
+      addCommand('tool', tool.name, { description: tool.description, argumentHint: '[JSON 参数或自然语言]' }, { tool: tool.name });
+    }
+  }
+  for (const tool of assembled.mcpTools) {
+    if (tool.mcpServerName && enabledTools.has(tool.name)) {
+      const label = `${tool.mcpServerName}/${tool.mcpToolName}`;
+      addCommand('mcp', label, { description: `${label} · ${tool.description}`, argumentHint: '[JSON 参数或自然语言]' },
+        { tool: tool.name, server: tool.mcpServerName });
+    }
+  }
+  const beforeToolCall = current.agent.beforeToolCall;
+  current.agent.beforeToolCall = (context, signal) => {
+    if (manualTool) {
+      if (context.tool.name !== manualTool.name || manualTool.attempted) {
+        return { block: true, reason: '此命令只允许执行所选工具一次' };
+      }
+      manualTool.attempted = true;
+    }
+    return beforeToolCall?.(context, signal);
+  };
   describeAssembly = () => {
     const enabled = new Set(current.getEnabledToolNames());
     const tools = assembled.customTools.filter(tool => enabled.has(tool.name)).map(tool => tool.name);
-    const servers = new Set(mcp?.getConnectedServers());
+    const servers = new Set(assembled.connectedServers());
     const mcpTools = assembled.mcpTools
       .filter(tool => tool.mcpServerName && servers.has(tool.mcpServerName) && enabled.has(tool.name))
       .map(tool => `${tool.mcpServerName}/${tool.mcpToolName}`);
-    const skillNames = skills.map(skill => basename(dirname(skill.path)));
+    const skillNames = skills.map(skill => skill.id);
     return [
       `Skill：${skillNames.join('、') || '无'}`,
       `自定义工具：${tools.join('、') || '无'}`,
@@ -180,6 +222,38 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
     reportRuntimeError: error => console.error(error),
   });
   result.setToolUIContext(ui, true);
+  executeManual = async (turnId, name, args) => {
+    const tool = current.agent.state.tools.find(candidate => candidate.name === name);
+    if (!tool) throw new Error(`工具 ${name} 当前不可用`);
+    const callId = randomUUID();
+    const validated = validateAgentToolArguments(tool, { type: 'toolCall', id: callId, name, arguments: args }, 'payload');
+    const abort = new AbortController();
+    const item = { id: `tool:${turnId}:${callId}`, type: 'tool_call' as const, name, callId };
+    send({ type: 'item', item: { ...item, status: 'running', error: null, detail: { type: 'plain_text', text: name } } });
+    const done = (async () => {
+      try {
+        const outcome = await tool.execute(callId, validated, abort.signal, undefined, current.buildAskReanswerContext(ui));
+        abort.signal.throwIfAborted();
+        const text = outcome.content.map(part => part.type === 'text' ? part.text : '[图像]').join('\n');
+        if (outcome.isError) throw new Error(text || 'OMP 工具执行失败');
+        await manager?.flush();
+        send({ type: 'item', item: { ...item, status: 'completed', error: null, detail: { type: 'plain_text', text } } });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'OMP 工具执行失败';
+        const detail = { type: 'plain_text' as const, text: message };
+        send({ type: 'item', item: abort.signal.aborted
+          ? { ...item, status: 'canceled', detail, error: null }
+          : { ...item, status: 'failed', detail, error: message } });
+        throw error;
+      }
+    })();
+    manualRun = { abort, done };
+    try {
+      await done;
+    } finally {
+      manualRun = undefined;
+    }
+  };
   const history: ProviderTimelineItem[] = [];
   for (const [index, message] of manager.buildSessionContext().messages.entries()) {
     if (message.role !== 'user' && message.role !== 'assistant') continue;
@@ -205,6 +279,9 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
       send({ type: 'item', item: { id: `a:${active.turnId}:${active.message}`, type: 'assistant_message', text: active.text } });
     }
     if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
+      if (event.type === 'tool_execution_end' && manualTool?.name === event.toolName && !event.isError) {
+        manualTool.succeeded = true;
+      }
       const id = `tool:${active.turnId}:${event.toolCallId}`;
       const tool = { id, type: 'tool_call' as const, callId: event.toolCallId, name: event.toolName,
         detail: { type: 'plain_text' as const, text: event.toolName } };
@@ -217,7 +294,7 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
       }
     }
   });
-  send({ type: 'ready', history, config: config() });
+  send({ type: 'ready', history, config: config(), commands });
   reportUsage();
 }
 
@@ -228,7 +305,7 @@ lines.on('line', async line => {
       await open(input);
     } catch (error) {
       try {
-        await mcp?.disconnectAll();
+        await toolAssembly?.dispose();
       } catch (cleanupError) {
         console.error(cleanupError);
       }
@@ -241,6 +318,7 @@ lines.on('line', async line => {
   } else if ((input.type === 'prompt' || input.type === 'command') && session) {
     const run = { turnId: input.turnId, text: '', message: 0, canceled: false };
     active = run;
+    let modelTurn = input.type === 'prompt';
     try {
       if (input.type === 'command') {
         if (input.name === 'compact') {
@@ -248,30 +326,72 @@ lines.on('line', async line => {
           await manager?.flush();
           send({ type: 'item', item: { id: `compact:${run.turnId}`, type: 'compaction', status: 'completed',
             trigger: 'manual', preTokens: result.tokensBefore } });
-        } else if (describeAssembly) {
+        } else if (input.name === 'assembly' && describeAssembly) {
           send({ type: 'item', item: { id: `assembly:${run.turnId}`, type: 'notification', level: 'info', message: describeAssembly() } });
+        } else {
+          const target = manualCommands.get(input.name);
+          if (!target) throw new Error('该命令未装配到当前会话');
+          if ('skillId' in target) {
+            modelTurn = true;
+            await session.prompt(`请使用已装配的 Skill ${target.skillId}。${input.args.trim() || '请说明它的用途。'}`,
+              { expandPromptTemplates: false });
+          } else {
+            if (target.server && !toolAssembly?.connectedServers().includes(target.server)) {
+              throw new Error(`MCP ${target.server} 当前未连接`);
+            }
+            const args = input.args.trim();
+            if (!args || args.startsWith('{') || args.startsWith('[')) {
+              let parsed: unknown;
+              try {
+                parsed = args ? JSON.parse(args) : {};
+              } catch {
+                throw new Error('工具参数必须是有效的 JSON 对象');
+              }
+              if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                throw new Error('工具参数必须是 JSON 对象');
+              }
+              if (!executeManual) throw new Error('OMP 工具执行器不可用');
+              await executeManual(run.turnId, target.tool, Object.fromEntries(Object.entries(parsed)));
+            } else {
+              manualTool = { name: target.tool, attempted: false, succeeded: false };
+              session.setForcedToolChoice(target.tool);
+              modelTurn = true;
+              await session.prompt(`请调用工具 ${target.tool}。\n参数：${args}`, { expandPromptTemplates: false });
+            }
+          }
         }
       } else {
         await session.prompt(input.text, { expandPromptTemplates: false });
+      }
+      if (modelTurn) {
         await session.waitForRunEnd();
         await manager?.flush();
       }
-      const reason = input.type === 'prompt' ? session.getLastAssistantMessage()?.stopReason : undefined;
+      const reason = modelTurn ? session.getLastAssistantMessage()?.stopReason : undefined;
       reportUsage();
       if (reason === 'error') throw new Error('OMP model request failed');
+      if (manualTool && !manualTool.succeeded && !run.canceled && reason !== 'aborted') {
+        throw new Error(`工具 ${manualTool.name} 未成功执行，请查看时间线中的工具结果`);
+      }
       send({ type: 'end', turnId: run.turnId, state: run.canceled || reason === 'aborted' ? 'canceled' : 'completed' });
     } catch (error) {
       send({ type: 'end', turnId: run.turnId, state: run.canceled ? 'canceled' : 'failed',
         message: error instanceof Error ? error.message : 'OMP turn failed' });
     } finally {
+      if (manualTool) {
+        session.toolChoiceQueue.removeByLabel('user-force');
+        manualTool = undefined;
+      }
       active = undefined;
     }
   } else if (input.type === 'interrupt') {
     if (active) active.canceled = true;
+    manualRun?.abort.abort();
     for (const resolve of approvals.values()) resolve(false);
     session?.abortCompaction();
     try {
       await session?.abort();
+      await manualRun?.done.catch(() => {});
       send({ type: 'interrupted', requestId: input.requestId });
     } catch {
       send({ type: 'interrupted', requestId: input.requestId, message: 'OMP interrupt failed' });
@@ -280,12 +400,14 @@ lines.on('line', async line => {
 });
 lines.on('close', async () => {
   try {
+    manualRun?.abort.abort();
     for (const resolve of approvals.values()) resolve(false);
     session?.abortCompaction();
     await session?.abort();
+    await manualRun?.done.catch(() => {});
     await manager?.flush();
     await session?.dispose();
-    await mcp?.disconnectAll();
+    await toolAssembly?.dispose();
     process.exit(0);
   } catch (error) {
     console.error(error instanceof Error ? error.message : 'OMP session cleanup failed');

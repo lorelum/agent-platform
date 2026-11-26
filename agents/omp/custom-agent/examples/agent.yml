@@ -8,10 +8,10 @@ model: openai/gpt-6.1-terra
 # thinkingLevel: medium
 # permissionMode: always-ask
 # contextWindow: 24000
-# 在版本目录中创建指令文件。Skill 路径也相对于该目录。
+# 在版本目录中创建指令文件。
 instructions: system.md
-skills: [] # 例如 [skills/review/SKILL.md]
+skills: [] # assembly/assembly.yml 中的 Skill ID，例如 [stock-card-v1]
 tools: [read] # 可选 read、write、edit、bash，允许空清单
-# 自定义工具和 MCP 服务由主机在 ~/.ap-omp/assembly.yaml 中登记。
+# 工具和 MCP 服务同样在 ~/.ap-omp/assembly/assembly.yml 中登记。
 customTools: [] # 工具 ID，例如 [render_report]
 mcp: {} # 服务 ID → 原始工具名，例如 {docs: [search]}
