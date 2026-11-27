@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { AssemblyFeedback } from '../src/features/assembly/AssemblyFeedback';
 import { CatalogProfileEditor } from '../src/features/assembly/Catalog';
 import ContainerDetail from '../src/features/environments/ContainerDetail';
 import Gateway from '../src/features/gateway/Gateway';
@@ -37,7 +38,7 @@ afterEach(async () => {
   vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 async function mount(page: ReactNode) {
-  router = createMemoryRouter([{ path: '/', element: page }]);
+  router = createMemoryRouter([{ path: '/', element: <AssemblyFeedback scope="owned" pageClient={client}>{page}</AssemblyFeedback> }]);
   await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>));
 }
 async function click(element: HTMLElement) { await act(async () => element.click()); }
@@ -87,8 +88,7 @@ it('locks Codex application to the current environment and waits for operation-s
   client.setQueryData(['catalog', 'profiles', 'codex'], [profile]);
   const writes: Array<{ path: string; body: unknown }> = [];
   const reads: string[] = [];
-  let finishOperation!: (response: Response) => void;
-  const operationResponse = new Promise<Response>((resolve) => { finishOperation = resolve; });
+  const { promise: operationResponse, resolve: finishOperation } = Promise.withResolvers<Response>();
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/v1/containers/example/catalog-profile' && init?.method === 'POST') {
       writes.push({ path, body: JSON.parse(String(init.body)) });
@@ -111,8 +111,7 @@ it('locks Codex application to the current environment and waits for operation-s
   await click(button('Agents')); await flush();
   expect(document.querySelector('[aria-label="选择目标环境"]')).toBeNull();
   expect(document.querySelector('[role="dialog"]')).toBeNull();
-  const evidence = host.querySelector('.env-apply-result')!;
-  expect(evidence.textContent).toContain('已完成');
+  expect(host.querySelector('.env-apply-result')?.textContent).toContain('已完成');
   await click(host.querySelector<HTMLInputElement>('.confirm-check input[type="checkbox"]')!);
   await click(button('应用并重载')); await flush();
   expect(writes).toEqual([{ path: '/v1/containers/example/catalog-profile', body: { profileId: 'catalog-a' } }]);
@@ -120,15 +119,18 @@ it('locks Codex application to the current environment and waits for operation-s
     '/v1/containers/example/catalog-profile',
     '/v1/containers/example/catalog-profile?operationId=operation-a',
   ]);
-  expect(evidence.textContent).not.toContain('已完成');
+  expect(host.querySelector('.assembly-notices [role="status"]')?.textContent).toContain('Example · Codex 模型目录：已受理，后台处理中');
+  expect(host.querySelector('.env-apply-result')).toBeNull();
   await act(async () => finishOperation(Response.json({
     containerId: 'example', profileId: 'catalog-a', operationId: 'operation-a', status: 'unknown',
     failedReason: '本次操作证据尚未确认',
   })));
   await flush();
-  expect(evidence.textContent).toContain('结果未知');
-  expect(evidence.textContent).toContain('本次操作证据尚未确认');
-  expect(evidence.textContent).not.toContain('已完成');
+  const notice = host.querySelector('.assembly-notices [role="alert"]');
+  expect(notice?.textContent).toContain('结果无法确认');
+  expect(notice?.textContent).toContain('本次操作证据尚未确认');
+  expect(notice?.querySelector('a')?.getAttribute('href')).toBe('/environments/example?tab=agents');
+  expect(host.querySelector('.env-apply-result')?.textContent).not.toContain('已完成');
 });
 
 it('follows the associated upstream and clears old model results before loading the new source', async () => {

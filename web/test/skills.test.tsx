@@ -3,17 +3,22 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { act, useEffect, useState } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { expect, it, vi } from 'vitest';
 import type * as UI from '../src/shared/ui';
+import { AssemblyFeedback } from '../src/features/assembly/AssemblyFeedback';
 import Skills from '../src/features/assembly/Skills';
 import SkillDetail from '../src/features/assembly/SkillDetail';
 import { InstructionsPanel } from '../src/features/assembly/InstructionsPanel';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { createMemoryRouter, Outlet, RouterProvider } from 'react-router-dom';
 
 function SkillRoutes({ tab }: { tab: 'templates' | 'content' }) {
+  const client = useQueryClient();
   const [router] = useState(() => createMemoryRouter([
-    { path: '/skills', element: <Skills /> }, { path: '/skills/:id', element: <SkillDetail /> },
+    {
+      element: <AssemblyFeedback scope="owned" pageClient={client}><Outlet /></AssemblyFeedback>,
+      children: [{ path: '/skills', element: <Skills /> }, { path: '/skills/:id', element: <SkillDetail /> }],
+    },
   ], { initialEntries: [`/skills?tab=${tab}`] }));
   useEffect(() => () => router.dispose(), [router]);
   return <RouterProvider router={router} />;
@@ -28,9 +33,10 @@ vi.mock('../src/shared/ui', async (original) => ({
 
 it('injects the selected template into the selected running environment with reload', async () => {
   const requests: Array<{ path: string; body: unknown }> = [];
+  const { promise: operationResponse, resolve: finishOperation } = Promise.withResolvers<Response>();
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/v1/containers') return Response.json({ items: [{ id: 'worker', name: '开发环境', status: 'running' }, { id: 'released', name: '已释放环境', status: 'released' }] });
-    if (path === '/v1/containers/worker/skills' && !init?.method) return Response.json({ operation: { id: 'op', status: 'completed' } });
+    if (path === '/v1/containers/worker/skills' && !init?.method) return operationResponse;
     if (init?.method === 'POST') {
       const body: unknown = JSON.parse(String(init.body));
       requests.push({ path, body });
@@ -52,13 +58,18 @@ it('injects the selected template into the selected running environment with rel
     if (!select) throw new Error('Missing environment picker');
     expect([...select.options].map((item) => item.value)).toEqual(['', 'worker']);
     await act(async () => { select.value = 'worker'; select.dispatchEvent(new Event('change', { bubbles: true })); await delay(0); });
-    const apply = await click('注入并重载');
+    await click('注入并重载');
     expect(requests).toEqual([
       { path: '/v1/containers/worker/skills/preview', body: { templateId: 'daily', reload: true } },
       { path: '/v1/containers/worker/skills', body: { templateId: 'daily', reload: true, confirmation: 'confirmed-scope' } },
     ]);
-    await act(async () => { apply.click(); await delay(0); });
-    expect(requests).toHaveLength(2);
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(host.querySelector('.assembly-notices [role="status"]')?.textContent).toContain('开发环境 · Skill 模板：已受理，后台处理中');
+    await act(async () => finishOperation(Response.json({ operation: { id: 'op', status: 'completed' } })));
+    await vi.waitFor(async () => {
+      await act(async () => { await delay(0); });
+      expect(host.querySelector('.assembly-notices')).toBeNull();
+    });
   } finally { await view.close(); }
 });
 
