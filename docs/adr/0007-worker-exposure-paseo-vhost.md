@@ -10,17 +10,17 @@ hostname 必须由受控环境 ID 派生，不能把任意 Host 拼接为上游�
 
 ## 设计
 
-CP 独立 vhost mux 按严格 Host 形态提取 `ctr-<hex12>`，再代理对应 worker Service :6767。不维护自有路由表、不调用 DNS 提供者 API；非法 Host 在拨号前返回 404，避免任意目标代理。
+CP 独立 vhost mux 按严格 Host 形态提取 `ctr-<hex12>`。未配置中央时仍按原规则代理 worker Service :6767。启用中央后，vhost 与授权接口都从已受理组合和实际 Pod 派生选路；不维护自有路由表，不调用 DNS 提供者 API，非法或未知 Host 返回 404。
 
-hostname 派生与 vhost 校验共用环境领域的 `PaseoHostnamePrefix`。当前域、TLS 和入口见 [ADR 0015](./0015-rke2-internal-exposure-and-upstream.md)；Paseo hostnames 按原生初始化规则生成，不以 reconcile 覆盖已有用户数据。
+hostname 派生与 vhost 使用同一环境 ID 形态。当前域、TLS 和入口见 [ADR 0015](./0015-rke2-internal-exposure-and-upstream.md)；Paseo hostnames 按原生初始化规则生成，不以 reconcile 覆盖已有用户数据。
 
-Service DNS 是路由事实：release 无后端可用，wake 恢复后可连接；purge 删除 Service。NXDOMAIN 返回 404，连接失败返回 502；不将这些结果当作原生会话终态。代理保持 Host 和 WebSocket Upgrade，Paseo 自身认证仍是最终门禁。
+稳定旧组合仍代理 :6767；已受理的更新或回退尚未收敛时拒绝新连接，不回落旧路由。中央组合仅在观察到唯一 Ready、初始化完成且同 UID 的原生 link 身份后转向固定中央 Service。released/failed 和切换中返回 503，不隐式唤醒。分发器保持原 Host、WebSocket Upgrade 和响应流。
 
 ## 替代方案与取舍
 
 - **每 worker 独立 DNS/Ingress**：入口可直接落到 Service，但需要额外静态对象与生命周期同步。
 - **CP 保存路由表**：可以表达任意映射，却与环境登记、Service DNS 构成重复真源。
-- **严格 Host 派生 + Service DNS**：采用。利用资源本身表达路由存在性，接受 CP 成为交互代理数据面及其重启中断。
+- **严格 Host 派生 + 受理/资源事实 + Service DNS**：采用。不复制路由状态，接受 CP 转发重启会中断已有连接。
 
 ## 理由与风险
 

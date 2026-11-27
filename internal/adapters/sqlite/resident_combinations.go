@@ -12,6 +12,7 @@ import (
 	controlplane "github.com/lorelum/agent-platform/internal/controlplane"
 	environment "github.com/lorelum/agent-platform/internal/environment"
 	workerimage "github.com/lorelum/agent-platform/internal/image"
+	"github.com/lorelum/agent-platform/internal/native/paseo"
 )
 
 // ResidentCombination is registered only after the complete set has passed its
@@ -70,6 +71,9 @@ func pinResidentCandidate(ctx context.Context, tx *sql.Tx, input *controlplane.C
 	if err != nil {
 		return err
 	}
+	if target.PaseoLinkVersion == paseo.LinkVersion && !input.PaseoLinkEnabled {
+		return fmt.Errorf("central Paseo is not configured: %w", apperr.ErrConflict)
+	}
 	if input.LarkConfigID != "" && target.LarkVersion != connections.LarkVersion {
 		return fmt.Errorf("initial Lark binding requires a verified compatible complete combination: %w", apperr.ErrConflict)
 	}
@@ -116,7 +120,7 @@ func replayResidentUpdate(ctx context.Context, q queryer, id, key string, revisi
 }
 
 // AcceptResidentUpdate checks and fixes the current registered target in one transaction.
-func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revision int64, target environment.ResidentCombination) (environment.Container, bool, error) {
+func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revision int64, target environment.ResidentCombination, observedServerID string) (environment.Container, bool, error) {
 	if key == "" {
 		return environment.Container{}, false, fmt.Errorf("Idempotency-Key required: %w", apperr.ErrInvalid)
 	}
@@ -139,16 +143,19 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 	if err != nil {
 		return environment.Container{}, false, err
 	}
-	candidate, err := readResidentCandidate(ctx, tx)
-	if err != nil {
-		return environment.Container{}, false, err
-	}
-	projected, err := candidate.ForAgents(selected)
-	if err != nil {
-		return environment.Container{}, false, err
-	}
-	if !environment.SameResidentCombination(projected, target) {
-		return environment.Container{}, false, fmt.Errorf("registered candidate changed; check and confirm again: %w", apperr.ErrConflict)
+	rollback := refs.Combination.PaseoLinkVersion == paseo.LinkVersion && refs.PaseoLegacyTarget != nil && environment.SameResidentCombination(*refs.PaseoLegacyTarget, target)
+	if !rollback {
+		candidate, err := readResidentCandidate(ctx, tx)
+		if err != nil {
+			return environment.Container{}, false, err
+		}
+		projected, err := candidate.ForAgents(selected)
+		if err != nil {
+			return environment.Container{}, false, err
+		}
+		if !environment.SameResidentCombination(projected, target) {
+			return environment.Container{}, false, fmt.Errorf("registered candidate changed; check and confirm again: %w", apperr.ErrConflict)
+		}
 	}
 	if target.LarkVersion == "" {
 		var references int
@@ -191,6 +198,18 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 			return environment.Container{}, false, fmt.Errorf("read applied OMP config: %w", err)
 		}
 	}
+	if target.PaseoLinkVersion == paseo.LinkVersion {
+		if refs.PaseoServerID == "" {
+			refs.PaseoServerID = observedServerID
+		}
+		if !paseo.ValidServerID(refs.PaseoServerID) || refs.Service != id ||
+			(observedServerID != "" && refs.PaseoServerID != observedServerID) {
+			return environment.Container{}, false, fmt.Errorf("verified Paseo identity and Service required: %w", apperr.ErrConflict)
+		}
+		if refs.Combination.PaseoLinkVersion == "" {
+			refs.PaseoLegacyTarget = refs.Combination
+		}
+	}
 	refs = environment.ApplyResidentTarget(id, refs, target)
 	raw, err := json.Marshal(refs)
 	if err != nil {
@@ -199,9 +218,15 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 	if _, err = tx.ExecContext(ctx, `INSERT INTO resident_updates(container_id,idempotency_key,maintenance,target_json,revision,request_omp_config_id) VALUES(?,?,0,?,?,'')`, id, key, string(raw), revision+1); err != nil {
 		return environment.Container{}, false, mapStorageError("accept resident update", err)
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE containers SET k8s_refs_json=?,desired_revision=desired_revision+1,status=CASE WHEN status='failed' THEN 'creating' ELSE status END,failure_reason=NULL,updated_at=datetime('now') WHERE id=? AND desired_revision=?`, string(raw), id, revision)
+	result, err := tx.ExecContext(ctx, `UPDATE containers SET k8s_refs_json=?,desired_revision=desired_revision+1,status=CASE WHEN status='failed' THEN 'creating' ELSE status END,failure_reason=NULL,updated_at=datetime('now') WHERE id=? AND desired_revision=?`, string(raw), id, revision)
 	if err != nil {
 		return environment.Container{}, false, fmt.Errorf("save resident target: %w", err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		if err != nil {
+			return environment.Container{}, false, fmt.Errorf("confirm resident revision: %w", err)
+		}
+		return environment.Container{}, false, fmt.Errorf("resident revision changed: %w", apperr.ErrConflict)
 	}
 	c.K8sRefsJSON = string(raw)
 	c.DesiredRevision++

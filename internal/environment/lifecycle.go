@@ -304,6 +304,9 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 		MCPVersion:           savedTarget.Combination.MCPVersion,
 		LarkVersion:          savedTarget.Combination.LarkVersion,
 		PluginInstallVersion: savedTarget.Combination.PluginInstallVersion,
+		PaseoLinkVersion:     savedTarget.Combination.PaseoLinkVersion,
+		PaseoServerID:        savedTarget.PaseoServerID,
+		PaseoInitServerID:    savedTarget.PaseoLegacyTarget == nil,
 		GitHubSecret:         githubSecret,
 		Resources: ResourceSpec{
 			Requests: ResourceValues{CPU: resources.Requests.CPU, Memory: resources.Requests.Memory},

@@ -14,6 +14,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
 )
 
@@ -201,6 +202,10 @@ func validateSpec(spec *environment.WorkerSpec) error {
 	if spec.Namespace == "" || !dns1123LabelRe.MatchString(spec.Namespace) {
 		return fmt.Errorf("%w: namespace %q 不合法（需 DNS-1123 label）", environment.ErrInvalidSpec, spec.Namespace)
 	}
+	if spec.PaseoLinkVersion != "" && (spec.PaseoLinkVersion != paseo.LinkVersion || !paseo.ValidServerID(spec.PaseoServerID) ||
+		(spec.ExistingRefs != nil && spec.ExistingRefs.Service != spec.ContainerID)) {
+		return fmt.Errorf("%w: central Paseo requires its pinned identity and canonical Service", environment.ErrInvalidSpec)
+	}
 	if _, ok := workerContainerName(spec.Framework); !ok {
 		return fmt.Errorf("%w: framework %q（仅支持 resident codex/omp）", ErrUnsupportedFramework, spec.Framework)
 	}
@@ -367,6 +372,24 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 	}
 	dep.Annotations[AnnotationDisplayName] = spec.Name
 	setWorkerPodUID(&dep.Spec.Template.Spec.Containers[0])
+	if spec.PaseoLinkVersion == paseo.LinkVersion {
+		main := &dep.Spec.Template.Spec.Containers[0]
+		main.Env = append(main.Env, corev1.EnvVar{Name: "PASEO_LINK_VERSION", Value: spec.PaseoLinkVersion},
+			corev1.EnvVar{Name: "PASEO_WORKER_ID", Value: spec.ContainerID},
+			corev1.EnvVar{Name: "PASEO_EXPECTED_SERVER_ID", Value: spec.PaseoServerID})
+		if spec.PaseoInitServerID {
+			main.Env = append(main.Env, corev1.EnvVar{Name: "PASEO_INIT_SERVER_ID", Value: "1"})
+		}
+		main.Ports[0].ContainerPort = paseo.LinkPort
+		main.ReadinessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+			Exec: &corev1.ExecAction{Command: []string{"node", "/opt/agent-runtime/dist/paseo/link-health.js"}},
+		}, InitialDelaySeconds: 15, PeriodSeconds: 15, TimeoutSeconds: 3}
+		mode := int32(0400)
+		dep.Spec.Template.Spec.Volumes = append(dep.Spec.Template.Spec.Volumes, corev1.Volume{Name: paseoLinkVolume, VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{SecretName: paseoLinkSecretName(spec.ContainerID), DefaultMode: &mode},
+		}})
+		main.VolumeMounts = append(main.VolumeMounts, corev1.VolumeMount{Name: paseoLinkVolume, MountPath: "/etc/paseo-link", ReadOnly: true})
+	}
 	return dep, nil
 }
 
@@ -398,6 +421,11 @@ func renderService(spec environment.WorkerSpec) (corev1.Service, error) {
 		return corev1.Service{}, fmt.Errorf("k8s: 解码 service 渲染结果: %w", err)
 	}
 	svc.Labels = platformLabels(spec)
+	if spec.PaseoLinkVersion == paseo.LinkVersion {
+		svc.Spec.Ports[0].Name = paseoLinkVolume
+		svc.Spec.Ports[0].Port = paseo.LinkPort
+		svc.Spec.Ports[0].TargetPort = intstr.FromInt(paseo.LinkPort)
+	}
 	return svc, nil
 }
 

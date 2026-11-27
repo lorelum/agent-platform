@@ -22,6 +22,8 @@ Paseo hostname 为 `ctr-<hex12>.agent.internal.lorelum.com`，与环境 ID/对�
 
 静态入口由 infra-gitops 管理：Traefik IngressRoute 使用私有 `websecureinternal` 加密入口、`agents` 命名空间的 internal TLSOption，最低 TLS 1.2；不复用公网 mTLS default。专属 `*.agent.internal.lorelum.com` 通配证书由 cert-manager/ClusterIssuer DNS-01 管理，不另建同域 `*.internal.lorelum.com` 通配证书。
 
+中央接入不改变客户端入口。新增内网独立 mTLS 授权端口，仅由中央证书访问；中央通过独立 worker CA 验证每实例 Service DNS 证书，只在已受理组合核对一致时连接 :7771。NetworkPolicy 将 :7771 限于中央、:4600 限于 CP、legacy :6767 限于 worker-router 所在 CP；现有数据面转发和内部授权监听分离。签发 key 与 mTLS 信任材料是 infra-gitops 的 Secret 引用，不通过平台管理 token 转交。
+
 ## 理由与边界
 
 复用集群私有 DNS、Traefik 与自动续期，避免平台维护公网代理或手动证书。客户端需要私有网络和相应 DNS 解析，文档不证明设备或实际运行时已连通。入口 YAML、entrypoint 与 DNS 实态以 infra-gitops 为真源。
