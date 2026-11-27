@@ -72,7 +72,9 @@ if [ -x /opt/agents/omp/bin/omp ]; then
         link_native "/var/lib/omp-state/$directory" "$HOME/.omp/agent/$directory"
         link_native "/var/lib/omp-state/$directory" "$XDG_DATA_HOME/omp/$directory"
     done
+    custom_agent=
     if [ -f /opt/agents/omp/custom-agent/paseo-plugin.json ]; then
+        custom_agent=/opt/agents/omp/custom-agent
         export AP_OMP_HOME=/var/lib/omp-state/ap-omp
         export AP_OMP_RUNTIME_DIR=/run/ap-omp
         export AP_OMP_PROJECTED_MCP=/run/platform-mcp/omp.json
@@ -87,19 +89,36 @@ if [ -x /opt/agents/omp/bin/omp ]; then
     # Persist only the native user instruction, not the whole agent directory.
     mkdir -p /var/lib/omp-state/instructions
     link_native /var/lib/omp-state/instructions/AGENTS.md "$HOME/.omp/agent/AGENTS.md"
-    # Paseo disables OMP by default. Register a newly installed asset once,
-    # without overriding an explicit provider preference or replacing a user link.
-    node --input-type=module - "$HOME/.paseo/config.json" <<'NODE'
+    # Seed installed providers once without replacing administrator settings.
+    node --input-type=module - "$HOME/.paseo/config.json" "$custom_agent" <<'NODE'
 import { existsSync, lstatSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
-const path = process.argv[2];
+const [, , path, customAgent] = process.argv;
 const config = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : { version: 1 };
 config.agents ??= {};
 config.agents.providers ??= {};
-if (!Object.hasOwn(config.agents.providers, 'omp')) {
-    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
-        throw new Error('Enable the OMP provider explicitly in the linked Paseo configuration');
+const enableOmp = !Object.hasOwn(config.agents.providers, 'omp');
+if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    if (enableOmp) throw new Error('Enable the OMP provider explicitly in the linked Paseo configuration');
+    process.exit(0);
+}
+let changed = enableOmp;
+if (enableOmp) config.agents.providers.omp = { enabled: true };
+if (customAgent) {
+    config.plugins ??= {};
+    if (!Object.hasOwn(config.plugins, 'ap-omp')) {
+        config.plugins['ap-omp'] = { source: 'directory', path: customAgent, enabled: true };
+        changed = true;
     }
-    config.agents.providers.omp = { enabled: true };
+    const plugin = config.plugins['ap-omp'];
+    // The global switch must not activate other previously dormant plugins.
+    if (config.pluginsEnabled === undefined &&
+        plugin.source === 'directory' && plugin.path === customAgent && plugin.enabled !== false &&
+        !Object.entries(config.plugins).some(([id, source]) => id !== 'ap-omp' && source.enabled !== false)) {
+        config.pluginsEnabled = true;
+        changed = true;
+    }
+}
+if (changed) {
     writeFileSync(`${path}.next`, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
     renameSync(`${path}.next`, path);
 }

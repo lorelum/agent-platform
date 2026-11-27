@@ -26,7 +26,6 @@ const replacementURL = 'https://github.com/ap402-fixture/replacement';
 const httpsMarketplace = 'https://127.0.0.1:47124/marketplace.json';
 let httpsCatalogReads = 0;
 let marketplaceServer;
-const customSource = '/opt/agents/omp/custom-agent';
 const customHome = '/var/lib/omp-state/ap-omp';
 const stdioId = 'mcp-' + 'a'.repeat(24), httpId = 'mcp-' + 'b'.repeat(24), redirectId = 'mcp-' + 'c'.repeat(24);
 const literal = '!literal-' + randomBytes(16).toString('hex');
@@ -137,7 +136,7 @@ await write('/tmp/ap402-npm/package/index.ts', 'export default function () {}\n'
 npmTarball = execFileSync('tar', ['-czf', '-', '-C', '/tmp/ap402-npm', 'package']);
 await write('/root/.bunfig.toml', `[install]\nregistry = "${npmRegistry}/"\n`);
 await write('/etc/codex-config/config.toml', 'model="plugin353"\nmodel_provider="offline"\napproval_policy="never"\nsandbox_mode="danger-full-access"\n[model_providers.offline]\nname="Offline fixture"\nbase_url="http://127.0.0.1:47123/codex"\nwire_api="responses"\nrequires_openai_auth=false\n');
-await write('/etc/codex-config/paseo-config.json', { version: 1, pluginsEnabled: true, daemon: { hostnames: ['localhost', '127.0.0.1'] }, agents: { providers: { omp: { enabled: true } } } });
+await write('/etc/codex-config/paseo-config.json', { version: 1, daemon: { hostnames: ['localhost', '127.0.0.1'] }, agents: { providers: { omp: { enabled: true } } } });
 const model = { id: 'plugin353', name: 'Plugin fixture', reasoning: false, input: ['text'], contextWindow: 400000, maxTokens: 16384, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
 await write('/etc/omp-config/config.yml', { setupVersion: 2, extendedContext: true, enabledModels: ['offline/plugin353'], modelRoles: { default: 'offline/plugin353' } });
 await write('/etc/omp-config/models.yml', { providers: { offline: { api: 'openai-completions', baseUrl: 'http://127.0.0.1:47123/omp', apiKey: randomBytes(16).toString('hex'), models: [model] } } });
@@ -256,7 +255,6 @@ async function customAgentSmoke() {
     provider: 'ap-omp', cwd: '/workspace', model: 'offline/plugin353', providerOptions: { configId: 'fixture', revision },
   });
   if (!restoring) {
-    cli('plugin', 'install', customSource, '--json');
     const agent = await create(1);
     const { context, tools } = await customTurn(agent.id, 'AP438_ORIGINAL_CONTEXT', /AP438_REV_1/);
     assert.deepEqual(tools, ['custom_probe', 'mcp__http_probe', 'mcp__stdio_probe']);
@@ -266,7 +264,7 @@ async function customAgentSmoke() {
     assert.ok(customHttpAuthorized && crossOriginRequests > 0);
     assert.equal(crossOriginCredential, false, 'projected credential crossed an origin');
     await write(customRecord, { id: agent.id, identity });
-    console.log('PASS offline ap-omp install, selected Skill/Tool/MCP calls and literal/origin-locked projection');
+    console.log('PASS offline ap-omp default activation, selected Skill/Tool/MCP calls and literal/origin-locked projection');
     return;
   }
   const original = JSON.parse(await readFile(customRecord, 'utf8'));
