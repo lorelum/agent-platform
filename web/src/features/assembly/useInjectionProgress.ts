@@ -4,7 +4,7 @@ import type { Schemas } from '../../api/client';
 import { authedFetch, readJson } from '../../api/client';
 
 type Operation = Schemas['InjectionOperation'];
-type OperationKind = 'skills' | 'instructions' | 'mcp';
+type OperationKind = 'instructions' | 'mcp';
 type Receipt = { id?: string; status: string; reason?: string };
 export function useOperationStatus<T extends Receipt>(id: string, kind: OperationKind | null, ticket: T | null, startedAt: number) {
   const operationId = ticket?.id ?? '';
@@ -28,9 +28,9 @@ export function useOperationStatus<T extends Receipt>(id: string, kind: Operatio
   return result.data ?? ticket;
 }
 
-export function useInjectionProgress(id: string, kind: 'skills' | 'instructions', { busy, failed, uncertain, onBusyChange }: { busy: boolean; failed: boolean; uncertain: boolean; onBusyChange?: (busy: boolean) => void }) {
+export function useInjectionProgress(id: string, { busy, failed, uncertain, onBusyChange }: { busy: boolean; failed: boolean; uncertain: boolean; onBusyChange?: (busy: boolean) => void }) {
   const [ticket, setTicket] = useState<(Operation & { startedAt: number }) | null>(null);
-  const operation = useOperationStatus(id, kind, ticket, ticket?.startedAt ?? 0);
+  const operation = useOperationStatus(id, 'instructions', ticket, ticket?.startedAt ?? 0);
   const status = uncertain ? 'unknown' : busy ? 'accepted' : operation?.status ?? (failed ? 'failed' : null);
   const state = status === 'accepted' || status === 'dispatched' ? 'checking'
     : status === 'completed' ? 'succeeded' : status === 'unknown' ? 'unknown' : status ? 'failed' : 'idle';

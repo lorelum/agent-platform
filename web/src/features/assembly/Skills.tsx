@@ -118,6 +118,6 @@ function InjectDialog({ template, onClose }: { template: Template; onClose: () =
     <label className="form-field"><span>目标环境</span><SelectMenu ariaLabel="选择目标环境" value={selected} onChange={setSelected} disabled={busy} placeholder="选择环境" searchable options={running.map((item) => ({ value: item.id, label: item.name, triggerLabel: item.name, searchText: `${item.name} ${item.id}` }))} /></label>
     <ErrorBanner error={environments.error} />
     {environments.isPending ? <Loading /> : environments.isSuccess && !running.length ? <p className="muted">暂无运行中的环境</p> : null}
-    <SkillsPanel key={selected} id={selected} running={!!target} lockedTemplate={template} onBusyChange={setBusy} onCancel={onClose} />
+    <SkillsPanel key={selected} id={selected} workerName={target?.name ?? selected} running={!!target} lockedTemplate={template} onBusyChange={setBusy} onAccepted={onClose} onCancel={onClose} />
   </div></Dialog>;
 }

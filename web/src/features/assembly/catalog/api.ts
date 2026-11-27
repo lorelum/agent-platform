@@ -1,4 +1,4 @@
-import type { Schemas } from '../../../api/client';
+import type { AuthenticatedRequest, Schemas } from '../../../api/client';
 import { authedFetch, expectNoContent, readJson } from '../../../api/client';
 
 // ---- catalog ----
@@ -64,16 +64,14 @@ export async function activateProfile(
   return readJson(res);
 }
 
-/**
- * 激活状态与逐项证据回读：none / activating / activated / partial / failed / unknown。
- * 受理后轮询至终态；at 为 UTC 秒级，单次读取失败不应终止轮询（超时兜底）。
- */
+/** Read the latest activation, or the exact receipt when an operation ID is supplied. */
 export async function getCatalogActivationStatus(
   containerId: string,
   operationId?: string,
+  init?: AuthenticatedRequest,
 ): Promise<Schemas['CatalogActivationStatus']> {
   const query = operationId ? `?operationId=${encodeURIComponent(operationId)}` : '';
-  const res = await authedFetch(`/v1/containers/${encodeURIComponent(containerId)}/catalog-profile${query}`);
+  const res = await authedFetch(`/v1/containers/${encodeURIComponent(containerId)}/catalog-profile${query}`, init);
   return readJson(res);
 }
 

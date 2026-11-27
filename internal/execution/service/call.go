@@ -1,12 +1,8 @@
 package service
 
 import (
-	"archive/tar"
-	"bytes"
-	"compress/gzip"
 	"errors"
 	"fmt"
-	"io"
 	"path"
 	"strings"
 
@@ -19,17 +15,32 @@ func inputPath(p, top string) bool {
 }
 
 func validateCallInput(c execution.ExecutionCall, tgz []byte) error {
-	wanted := map[string]bool{}
-	if !inputPath(c.PromptFile, "inputs") {
-		return reject(CodeInputPathInvalid, "promptFile must reference a canonical inputs file")
+	wanted, callErr := callInputPaths(c)
+	if err := validateInput(tgz, func(name string) {
+		delete(wanted, name)
+	}); err != nil {
+		return err
 	}
-	wanted[c.PromptFile] = false
+	if callErr != nil {
+		return callErr
+	}
+	for name := range wanted {
+		return reject(CodeInputPathInvalid, "input file %q must reference a regular file in the archive", name)
+	}
+	return nil
+}
+
+func callInputPaths(c execution.ExecutionCall) (map[string]struct{}, error) {
+	if !inputPath(c.PromptFile, "inputs") {
+		return nil, reject(CodeInputPathInvalid, "promptFile must reference a canonical inputs file")
+	}
+	wanted := map[string]struct{}{c.PromptFile: {}}
 	refs, err := pi.ValidateArgs(c.PiArgs)
 	for _, ref := range refs {
 		if !inputPath(ref.Path, ref.Directory) {
-			return reject(CodeInputPathInvalid, "%s", ref.InvalidMessage)
+			return nil, reject(CodeInputPathInvalid, "%s", ref.InvalidMessage)
 		}
-		wanted[ref.Path] = false
+		wanted[ref.Path] = struct{}{}
 	}
 	if err != nil {
 		var invalid *pi.ArgumentError
@@ -38,35 +49,9 @@ func validateCallInput(c execution.ExecutionCall, tgz []byte) error {
 			if invalid.InvalidPath {
 				code = CodeInputPathInvalid
 			}
-			return reject(code, "%s", invalid.Message)
+			return nil, reject(code, "%s", invalid.Message)
 		}
-		return fmt.Errorf("validate Pi arguments: %w", err)
+		return nil, fmt.Errorf("validate Pi arguments: %w", err)
 	}
-	gz, err := gzip.NewReader(bytes.NewReader(tgz))
-	if err != nil {
-		return fmt.Errorf("open validated input: %w", err)
-	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-	for {
-		h, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("read validated input: %w", err)
-		}
-		if _, ok := wanted[h.Name]; ok {
-			if h.Typeflag != tar.TypeReg {
-				return reject(CodeInputPathInvalid, "argument must reference a regular file")
-			}
-			wanted[h.Name] = true
-		}
-	}
-	for p, found := range wanted {
-		if !found {
-			return reject(CodeInputPathInvalid, "input file %q does not exist", p)
-		}
-	}
-	return nil
+	return wanted, nil
 }

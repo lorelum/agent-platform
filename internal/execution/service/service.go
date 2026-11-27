@@ -123,13 +123,10 @@ func (s *Service) Accept(ctx context.Context, callerID, key string, req Request,
 	if err := normalizeRequest(&req); err != nil {
 		return e, false, err
 	}
-	if err := validateInput(tgz); err != nil {
-		return e, false, err
-	}
-	sum := sha256.Sum256(tgz)
 	if err := validateCallInput(req.ExecutionCall, tgz); err != nil {
 		return e, false, err
 	}
+	sum := sha256.Sum256(tgz)
 	inputSHA := hex.EncodeToString(sum[:])
 	// 先查重放：已受理的请求不因环境之后失效而无法取回同一 execution。
 	if existing, found, err := s.findReplay(ctx, callerID, key, req, inputSHA); err != nil {
@@ -266,12 +263,12 @@ func sortedUnique(in []string) []string {
 }
 
 // validateInput 复用 Pod 内 inputs 的校验遍；路径、数量、大小各有可区分的错误码。
-func validateInput(tgz []byte) error {
+func validateInput(tgz []byte, visitFile func(string)) error {
 	lim := pod.DefaultInputLimits
 	if int64(len(tgz)) > lim.MaxArchiveBytes {
 		return reject(CodeInputTooLarge, "input archive exceeds %d bytes", lim.MaxArchiveBytes)
 	}
-	err := pod.ValidateInputs(tgz, lim)
+	err := pod.ValidateInputs(tgz, lim, visitFile)
 	var rej *pod.RejectError
 	if err == nil || !errors.As(err, &rej) {
 		return err

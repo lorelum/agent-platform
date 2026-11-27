@@ -80,6 +80,7 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 		}
 		// Keep non-platform scratch mounts while adding the selected program volume.
 		wantPod := &bundle.Deployment.Spec.Template.Spec
+		retainOMPAssetCopy(&dep.Spec.Template.Spec, wantPod)
 		for _, volume := range dep.Spec.Template.Spec.Volumes {
 			if volume.PersistentVolumeClaim != nil || volume.Name == "github-auth" {
 				continue
@@ -381,8 +382,8 @@ func mergeVolumesInto(live *[]corev1.Volume, want []corev1.Volume) {
 		return
 	}
 	for i := range want {
-		if want[i].Name == "github-auth" {
-			// Authorization connect/disconnect changes the volume source type.
+		if want[i].Name == "github-auth" || want[i].Name == ompProgramVolume {
+			// These volumes can change their source type.
 			(*live)[i] = *want[i].DeepCopy()
 			continue
 		}

@@ -51,13 +51,19 @@ func TestOMPTopologyAddsAssetConfigAndStateWithoutRenamingMainContainer(t *testi
 		t.Fatalf("main container=%s", dep.Spec.Template.Spec.Containers[0].Name)
 	}
 	init := dep.Spec.Template.Spec.InitContainers
-	if len(init) != 2 || init[0].Name != "codex-assets" || init[1].Name != "omp-assets" {
+	if len(init) != 1 || init[0].Name != "codex-assets" {
 		t.Fatalf("init=%+v", init)
 	}
-	if got := init[1].Args; len(got) != 1 || got[0] != "/opt/agents/omp" {
-		t.Fatalf("omp assets args=%v", got)
+	program := volumeByName(dep.Spec.Template.Spec.Volumes, "omp-program")
+	if program == nil || program.Image == nil || program.Image.Reference != "ghcr.io/lorelum/agent-platform/omp-assets:baseline-v2.15" ||
+		program.Image.PullPolicy != corev1.PullIfNotPresent || program.EmptyDir != nil {
+		t.Fatalf("OMP program volume=%+v", program)
 	}
 	main := dep.Spec.Template.Spec.Containers[0]
+	mount := mountByName(main.VolumeMounts, "omp-program")
+	if mount == nil || mount.MountPath != "/opt/agents/omp" || mount.SubPath != "opt/agent-assets/omp" || !mount.ReadOnly {
+		t.Fatalf("OMP program mount=%+v", mount)
+	}
 	if mountByName(main.VolumeMounts, "omp-config") == nil || mountByName(main.VolumeMounts, "omp-state") == nil {
 		t.Fatalf("omp mounts=%+v", main.VolumeMounts)
 	}

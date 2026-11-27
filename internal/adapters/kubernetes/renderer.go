@@ -137,21 +137,6 @@ func workerContainerName(framework string) (string, bool) {
 	return "", false
 }
 
-// residentAgentAssets returns selected agent init assets in stable codex→omp
-// order. Each agent image exports its program into its own emptyDir; the common
-// container mounts every selected directory under /opt/agents/<name>.
-func residentAgentAssets(images map[string]environment.ImageSpec) []agentAsset {
-	assets := make([]agentAsset, 0, len(images))
-	for _, name := range []string{"codex", omp.Framework} {
-		image, ok := images[name]
-		if !ok {
-			continue
-		}
-		assets = append(assets, agentAsset{Name: name, Volume: name + "-program", Image: image.Repository + ":" + image.Tag})
-	}
-	return assets
-}
-
 var (
 	deployTpl  = template.Must(template.ParseFS(templateFS, "templates/deployment.yaml"))
 	serviceTpl = template.Must(template.ParseFS(templateFS, "templates/service.yaml"))
@@ -274,12 +259,6 @@ func platformLabels(spec environment.WorkerSpec) map[string]string {
 	}
 }
 
-type agentAsset struct {
-	Name   string
-	Volume string
-	Image  string
-}
-
 type deploymentParams struct {
 	PaseoHome             string
 	PaseoIdentitySecret   string
@@ -287,9 +266,8 @@ type deploymentParams struct {
 	PaseoIdentityFilename string
 	ID                    string
 	Image                 string
-	Agents                []agentAsset
-	Codex                 bool
-	OMP                   bool
+	CodexImage            string
+	OMPImage              string
 	WorkerContent         bool
 	MCP                   bool
 	OMPModelsSecret       string
@@ -300,6 +278,13 @@ type deploymentParams struct {
 	SecretRefs            []environment.SecretRef
 }
 
+func imageReference(image environment.ImageSpec) string {
+	if image.Repository == "" {
+		return ""
+	}
+	return image.Repository + ":" + image.Tag
+}
+
 func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 	params := deploymentParams{
 		PaseoHome:             paseo.IdentityHome,
@@ -308,7 +293,8 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 		PaseoIdentityFilename: paseo.IdentityFilename,
 		ID:                    spec.ContainerID,
 		Image:                 spec.Image.Repository + ":" + spec.Image.Tag,
-		Agents:                residentAgentAssets(spec.AgentImages),
+		CodexImage:            imageReference(spec.AgentImages["codex"]),
+		OMPImage:              imageReference(spec.AgentImages[omp.Framework]),
 		CPURequest:            spec.Resources.Requests.CPU,
 		MemoryRequest:         spec.Resources.Requests.Memory,
 		CPULimit:              spec.Resources.Limits.CPU,
@@ -317,9 +303,7 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 		WorkerContent:         spec.WorkerContent,
 		MCP:                   spec.MCPVersion == "1",
 	}
-	_, params.Codex = spec.AgentImages["codex"]
-	if _, ok := spec.AgentImages[omp.Framework]; ok {
-		params.OMP = true
+	if params.OMPImage != "" {
 		params.OMPModelsSecret = OMPModelsSecretName(spec.ContainerID)
 	}
 	var buf bytes.Buffer

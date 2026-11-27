@@ -27,6 +27,7 @@ import { ActivateDialog, ActivationEvidence } from '../assembly/CatalogActivateD
 import { parseYaml } from '../../shared/yaml';
 import './environments.css';
 import { SkillsPanel } from '../assembly/SkillsPanel';
+import { useAssemblyFeedback } from '../assembly/AssemblyFeedback';
 import { InstructionsPanel } from '../assembly/InstructionsPanel';
 import { getWorkerLark } from '../assembly/lark-api';
 import { MCPPanel } from '../assembly/MCPPanel';
@@ -518,6 +519,8 @@ function ResidentFacts({ detail }: { detail: Schemas['ContainerDetail'] }) {
 function CodexApplyPanel({ detail }: { detail: Schemas['ContainerDetail'] }) {
   const [profileId, setProfileId] = useState('');
   const [operationId, setOperationId] = useState<string>();
+  const feedback = useAssemblyFeedback();
+  const tracking = feedback.pending(detail.id, 'catalog');
   const profiles = useQuery({
     queryKey: ['catalog', 'profiles', 'codex'],
     queryFn: async () => (await withNetworkGuard(listProfiles)).items.filter((item) => item.framework === 'codex'),
@@ -527,21 +530,21 @@ function CodexApplyPanel({ detail }: { detail: Schemas['ContainerDetail'] }) {
   const status = useQuery({
     queryKey: ['catalog-activation', detail.id, operationId ?? 'latest'],
     queryFn: () => withNetworkGuard(() => getCatalogActivationStatus(detail.id, operationId)),
+    enabled: !tracking,
     retry: false,
     refetchInterval: (query) => query.state.data?.status === 'activating' ? 2000 : false,
-    refetchIntervalInBackground: false,
   });
   const profile = profiles.data?.find((item) => item.id === (profileId || status.data?.profileId));
   return (
     <section className="card env-apply">
       <div className="section-head">
         <h3>Codex 模型目录</h3>
-        <button type="button" className="btn btn-ghost btn-small" onClick={() => void status.refetch()} disabled={status.isFetching}>
+        <button type="button" className="btn btn-ghost btn-small" onClick={() => void status.refetch()} disabled={tracking || status.isFetching}>
           <Icon name="refresh" size={14} className={status.isFetching ? 'spin' : undefined} /> 刷新状态
         </button>
       </div>
       <ErrorBanner error={profiles.error} />
-      <ActivationEvidence status={status.data} loading={status.isPending} error={status.error} />
+      {tracking ? <p className="muted">已受理，后台处理中</p> : <ActivationEvidence status={status.data} loading={status.isPending} error={status.error} />}
       <div className="form-field">
         <span>目标模型目录</span>
         <SelectMenu ariaLabel="选择 Codex 模型目录" value={profile?.id ?? profileId} onChange={setProfileId}
@@ -766,7 +769,7 @@ function ResourcesTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
     }}
     onPointerLeave={() => setNearDivider(false)}>
     <section id="env-resource-left" className="env-resource-column" aria-label="Skill 和用户指令" tabIndex={0}>
-      <div id="env-resource-skill"><SkillsPanel id={detail.id} running={running} /></div>
+      <div id="env-resource-skill"><SkillsPanel id={detail.id} workerName={detail.name} running={running} /></div>
       <div id="env-resource-instruction"><InstructionsPanel id={detail.id} running={running} agents={agents} /></div>
     </section>
     <div className="env-resource-divider" ref={dividerRef}>

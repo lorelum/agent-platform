@@ -395,8 +395,9 @@ func (s *Service) finishExecution(ctx context.Context, e execution.Execution) er
 	if err != nil && !missing {
 		return err
 	}
+	notifyCollectorDone := !missing && !o.Deleting && o.IP != ""
 	needsSecret := !missing && (e.Artifact.Reason == execution.ArtifactNotCollected ||
-		(e.Artifact.State == execution.ArtifactAvailable && o.IP != "") ||
+		(e.Artifact.State == execution.ArtifactAvailable && notifyCollectorDone) ||
 		(o.TaskStarted && o.Termination == nil && !o.Deadline))
 	if needsSecret && !secretRead {
 		secret, readErr = s.kube.ReadExecutionSecret(ctx, e.ID, e.SecretUID, e.TokenSHA256)
@@ -442,7 +443,7 @@ func (s *Service) finishExecution(ctx context.Context, e execution.Execution) er
 		}
 	}
 	var controlErr error
-	if !missing && e.Artifact.State == execution.ArtifactAvailable && o.IP != "" {
+	if e.Artifact.State == execution.ArtifactAvailable && notifyCollectorDone {
 		if readErr == nil {
 			controlErr = s.podClient(o.IP, execpod.CollectorPort, secret.Key).Done(ctx)
 		} else {

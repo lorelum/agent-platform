@@ -4,9 +4,9 @@ import "context"
 
 // ExecutionObservation keeps client-go details inside the Kubernetes boundary.
 type ExecutionObservation struct {
-	UID, IP                              string
-	InputsWaiting, TaskStarted, Deadline bool
-	Termination                          *Termination
+	UID, IP                                        string
+	InputsWaiting, TaskStarted, Deadline, Deleting bool
+	Termination                                    *Termination
 }
 type ExecutionSecret struct {
 	UID string

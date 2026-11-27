@@ -527,6 +527,16 @@ func TestExecutionCleanupWaitsForPhysicalPodAbsence(t *testing.T) {
 			t.Error("deletion lacks exact UID precondition")
 		}
 		if held {
+			p, err := f.kube.Tracker().Get(a.GetResource(), a.GetNamespace(), a.(kt.DeleteAction).GetName())
+			if err != nil {
+				return true, nil, err
+			}
+			pod := p.(*corev1.Pod)
+			now := metav1.Now()
+			pod.DeletionTimestamp = &now
+			if err := f.kube.Tracker().Update(a.GetResource(), pod, a.GetNamespace()); err != nil {
+				return true, nil, err
+			}
 			return true, nil, nil
 		}
 		return false, nil, nil
@@ -543,6 +553,9 @@ func TestExecutionCleanupWaitsForPhysicalPodAbsence(t *testing.T) {
 	f.assertClean(t)
 	if f.collects.Load() != 1 {
 		t.Fatal("cleanup repeated artifact collection")
+	}
+	if f.dones.Load() != 1 {
+		t.Fatal("cleanup notified the collector again after Pod deletion began")
 	}
 }
 

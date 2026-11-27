@@ -29,10 +29,19 @@ func TestResidentObservationBindsTargetPodAndIPCAndReportsReleasedDrift(t *testi
 		t.Fatal(err)
 	}
 	target := environment.ResidentCombination{Base: environment.ResidentImage{Repository: "ghcr.io/example/base", Tag: "baseline-v2.0"}, Agents: map[string]environment.ResidentImage{"codex": {Repository: "ghcr.io/example/codex", Tag: "baseline-v2.0"}}}
+	ompImage := environment.ResidentImage{Repository: "ghcr.io/example/omp", Tag: "baseline-v2.0"}
+	target.Agents["omp"] = ompImage
+	ompReference := ompImage.Repository + ":" + ompImage.Tag
 	labels := map[string]string{k8s.LabelManagedBy: k8s.ManagedByValue, k8s.LabelContainerID: "resident", k8s.LabelWorker: "resident"}
 	controller := true
 	one := int32(1)
 	spec := corev1.PodSpec{Containers: []corev1.Container{{Name: "codex", Image: "ghcr.io/example/base:baseline-v2.0"}}, InitContainers: []corev1.Container{{Name: "codex-assets", Image: "ghcr.io/example/codex:baseline-v2.0"}}}
+	spec.Volumes = []corev1.Volume{{Name: "omp-program", VolumeSource: corev1.VolumeSource{
+		Image: &corev1.ImageVolumeSource{Reference: ompReference, PullPolicy: corev1.PullIfNotPresent},
+	}}}
+	spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{
+		Name: "omp-program", MountPath: "/opt/agents/omp", SubPath: "opt/agent-assets/omp", ReadOnly: true,
+	}}
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "resident", Namespace: "agents", UID: "dep", Labels: labels, Generation: 2}, Spec: appsv1.DeploymentSpec{Replicas: &one, Template: corev1.PodTemplateSpec{Spec: spec}}, Status: appsv1.DeploymentStatus{ObservedGeneration: 2}}
 	if _, err := clientset.AppsV1().Deployments("agents").Create(ctx, dep, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
@@ -54,6 +63,8 @@ func TestResidentObservationBindsTargetPodAndIPCAndReportsReleasedDrift(t *testi
 		name, image, ipc, status, state string
 		foreign                         bool
 	}{
+		{"old-omp-image", "ghcr.io/example/base:baseline-v2.0", "new-pod", "running", "updating", false},
+		{"wrong-omp-mount", "ghcr.io/example/base:baseline-v2.0", "new-pod", "running", "updating", false},
 		{"old-ready-pod", "ghcr.io/example/base:baseline-v1.0", "new-pod", "running", "updating", false},
 		{"old-ipc", "ghcr.io/example/base:baseline-v2.0", "old-pod", "running", "updating", false},
 		{"matching-runtime", "ghcr.io/example/base:baseline-v2.0", "new-pod", "running", "complete", false},
@@ -62,6 +73,14 @@ func TestResidentObservationBindsTargetPodAndIPCAndReportsReleasedDrift(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pod.Spec.Containers[0].Image = tc.image
+			pod.Spec.Volumes[0].Image.Reference = ompReference
+			pod.Spec.Containers[0].VolumeMounts[0].SubPath = "opt/agent-assets/omp"
+			if tc.name == "old-omp-image" {
+				pod.Spec.Volumes[0].Image.Reference = ompImage.Repository + ":baseline-v1.0"
+			}
+			if tc.name == "wrong-omp-mount" {
+				pod.Spec.Containers[0].VolumeMounts[0].SubPath = ""
+			}
 			if tc.foreign {
 				pod.OwnerReferences[0].UID = "foreign-rs"
 			}
@@ -82,6 +101,9 @@ func TestResidentObservationBindsTargetPodAndIPCAndReportsReleasedDrift(t *testi
 			}
 			if err != nil || result.State != tc.state {
 				t.Fatal("incorrect observed update result", result, err)
+			}
+			if tc.name == "matching-runtime" && result.Pods[0].Images["omp-assets"] != ompReference {
+				t.Fatalf("observed images omit mounted OMP assets: %+v", result.Pods)
 			}
 			if tc.status == "released" && (len(result.Pods) != 1 || result.ReadyPods != 1 || result.Reason != "scale_down_not_observed" || result.DesiredReplicas != 1) {
 				t.Fatal("released record hid actual running Pod", result)

@@ -1,6 +1,7 @@
 package agentconfig
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -75,11 +76,16 @@ func (c *Application) ApplyOMPConfig(ctx context.Context, containerID, configID,
 		if readErr != nil && !errors.Is(readErr, omp.ErrSecretMissing) {
 			return AppliedOMPConfig{}, readErr
 		}
-		if err := c.omp.WriteInstanceModels(ctx, containerID, snapshot.RealModelsYAML); err != nil {
-			return AppliedOMPConfig{}, err
+		modelsChanged := !previousExists || !bytes.Equal(previousSecret, snapshot.RealModelsYAML)
+		if modelsChanged {
+			if err := c.omp.WriteInstanceModels(ctx, containerID, snapshot.RealModelsYAML); err != nil {
+				return AppliedOMPConfig{}, err
+			}
 		}
 		if err := c.store.SetAppliedOMPConfig(ctx, containerID, appliedInputOf(snapshot)); err != nil {
-			err = errors.Join(err, c.RestoreOMPModels(ctx, containerID, previousSecret, previousExists))
+			if modelsChanged {
+				err = errors.Join(err, c.RestoreOMPModels(ctx, containerID, previousSecret, previousExists))
+			}
 			return AppliedOMPConfig{}, err
 		}
 		applied = AppliedOMPConfig{

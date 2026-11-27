@@ -1,6 +1,6 @@
 # Pi 运行时镜像（ADR 0020 决策 3，#242）
 
-自包含的 Node 24 + Pi（锁定 1.1.0）+ wrapper，供执行 Pod 的 init 容器复制进 emptyDir、任务容器只读挂载后执行。**不构建合并镜像，不含任务工具链。**
+自包含的 Node 24 + Pi（锁定 1.1.0）+ wrapper。Kubernetes 准入和执行通过只读镜像卷挂载其中的 `rt` 到 `/rt`。**不构建合并镜像，不含任务工具链。**
 
 ## 镜像内容
 
@@ -14,8 +14,8 @@
 ```
 
 - 基线：linux/amd64 + glibc。musl 任务镜像无法启动（见下「失败可区分」）。Node 官方二进制 + 捆绑的 libstdc++ 只依赖任务镜像的 glibc 基础库；首版仅在 Debian bookworm（glibc 2.36）Node 22 镜像上验证，不承诺更老的 glibc。
-- 外层基础镜像 busybox:glibc 只为 init 容器提供 `cp`，`/rt` 不依赖它。
-- init 容器命令（镜像 ENTRYPOINT）：`cp -R /rt/. /rt-out/`，非 root 可运行（emptyDir 需可写；`-R` 保留符号链接与权限位）。
+- 外层基础镜像 busybox:glibc 为执行 init 容器提供目录准备命令。`/rt` 不依赖它。
+- 镜像默认入口 `cp -R /rt/. /rt-out/` 用于旧控制面和 Docker 冒烟。非 root 可运行，目标卷需可写。`-R` 保留符号链接与权限位。
 
 ## wrapper 契约
 

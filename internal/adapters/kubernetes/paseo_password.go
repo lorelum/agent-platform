@@ -24,7 +24,11 @@ func (c *Client) ReadPaseoPassword(ctx context.Context, id string) (string, erro
 	if err != nil {
 		return "", fmt.Errorf("read Paseo password Secret: %w", err)
 	}
-	if err := verifyOwnership("Paseo password Secret", name, secret.Labels, map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: id}); err != nil {
+	return paseoPasswordFromSecret(id, secret)
+}
+
+func paseoPasswordFromSecret(id string, secret *corev1.Secret) (string, error) {
+	if err := verifyOwnership("Paseo password Secret", secret.Name, secret.Labels, map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: id}); err != nil {
 		return "", err
 	}
 	value := secret.Data["password"]
@@ -102,10 +106,14 @@ func (c *Client) provisionPaseoPassword(ctx context.Context, spec environment.Wo
 		return fmt.Errorf("generate Paseo password: %w", err)
 	}
 	immutable := true
-	_, err = c.clientset.CoreV1().Secrets(c.namespace).Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: passwordSecretName(spec.ContainerID), Labels: map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: spec.ContainerID}}, Type: corev1.SecretTypeOpaque, Immutable: &immutable, Data: map[string][]byte{"password": []byte(base64.RawURLEncoding.EncodeToString(raw[:]))}}, metav1.CreateOptions{})
-	if err != nil && !apierrors.IsAlreadyExists(err) {
+	created, err := c.clientset.CoreV1().Secrets(c.namespace).Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: passwordSecretName(spec.ContainerID), Labels: map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: spec.ContainerID}}, Type: corev1.SecretTypeOpaque, Immutable: &immutable, Data: map[string][]byte{"password": []byte(base64.RawURLEncoding.EncodeToString(raw[:]))}}, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		_, err = c.ReadPaseoPassword(ctx, spec.ContainerID)
+		return err
+	}
+	if err != nil {
 		return fmt.Errorf("create Paseo password Secret: %w", err)
 	}
-	_, err = c.ReadPaseoPassword(ctx, spec.ContainerID)
+	_, err = paseoPasswordFromSecret(spec.ContainerID, created)
 	return err
 }

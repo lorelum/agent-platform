@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
@@ -419,7 +420,8 @@ func TestApplyOMPConfigRevealsStatusAndRejectsCodexOnly(t *testing.T) {
 	if err := store.SetResidentCandidate(ctx, ompResidentCandidate()); err != nil {
 		t.Fatal(err)
 	}
-	service := ompconfig.New(store, newResidentOMPSecrets())
+	fixture := k8stest.NewOMPFixture(t)
+	service := ompconfig.New(store, fixture.Secrets)
 	profile, err := service.Create(ctx, ompconfig.WriteRequest{Name: "dev", ConfigYAML: "a: 1\n", ModelsYAML: residentModelsYAML})
 	if err != nil {
 		t.Fatal(err)
@@ -443,7 +445,8 @@ func TestApplyOMPConfigRevealsStatusAndRejectsCodexOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForStatus(t, store, created.ID, "running")
-	accepted, err := app.ApplyOMPConfig(ctx, created.ID, "", "op-test")
+	fixture.ClearActions()
+	accepted, err := app.ApplyOMPConfig(ctx, created.ID, profile.ID, "op-test")
 	if err != nil || accepted.ConfigID != profile.ID {
 		t.Fatalf("apply=%+v err=%v", accepted, err)
 	}
@@ -462,6 +465,7 @@ func TestApplyOMPConfigRevealsStatusAndRejectsCodexOnly(t *testing.T) {
 	reloader.mu.Lock()
 	calls := reloader.calls
 	reloader.mu.Unlock()
+	fixture.AssertNoSecretWrites(t)
 	if calls == 0 {
 		t.Fatal("native refresh not requested")
 	}

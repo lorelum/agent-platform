@@ -12,7 +12,7 @@
 
 - **每 agent 独立 Pod**：隔离更强，但不再是共享系统环境，需要额外会话、挂载与资源协调。
 - **全部程序打进一张大镜像**：启动简单，却无法表达真实选配，公共内容和专属依赖一起更新。
-- **公共基座 + 专属资产，实例固定完整组合**：采用。接受 init 复制、共享故障域及组合冒烟责任；独立构建不等于允许逐组件自动更新。
+- **公共基座 + 专属资产，实例固定完整组合**：采用。接受共享故障域及组合冒烟责任。独立构建不意味着逐组件自动更新。
 
 ## 决策
 
@@ -26,14 +26,13 @@ agent 共用系统环境、workspace、CLI 和 `/root/.agents/skills`；原生�
 
 ### 2. 公共基座与 agent 资产独立交付
 
-公共基座提供系统环境、Paseo、supervisor 和 TS runtime；各 agent 镜像提供固定程序及专属依赖。所选资产由普通 init container 复制到 emptyDir 的独立目录，全部成功后公共主容器才启动。未选 agent 不添加 init，也不成为启动前置。
+公共基座提供系统环境、Paseo、supervisor 和 TS runtime。Codex 资产由普通 init container 复制到 `emptyDir`。OMP 资产使用固定镜像的 Kubernetes `image` 卷，只读挂载到 `/opt/agents/omp`，省去每次建 Pod 的文件复制。OMP 的配置和可写状态继续使用原有路径。
 
 公共基座同时固定交付 gh 与 lark-cli；Lark 的 bot 默认、Secret 文件引用和专用原生认证材料例外见 [ADR 0025](./0025-resident-data-and-assets.md#lark-原生认证的窄凭据例外377)。已有实例不会因基座新增 CLI 隐式升级，须经完整组合显式维护采用。
 
 ```text
-Codex 资产镜像 ── init ──> 程序卷/codex ┐
-OMP 资产镜像   ── init ──> 程序卷/omp   ├─> 公共主容器
-其他所选资产   ── init ──> 独立目录     ┘   Paseo + TS runtime + 原生程序
+Codex 资产镜像 ── init ──> 程序卷/codex ───> 公共主容器
+OMP 资产镜像   ── image 卷 ──> 程序卷/omp ─> 公共主容器（Paseo + TS runtime + 原生程序）
 ```
 
 程序卷随 Pod 重建，不作为持久数据。不拼接整个 rootfs，不在启动时网络装包。公共依赖及锁归公共层，原生程序及专属依赖锁归 agent，不维护重复版本真源。
@@ -60,7 +59,7 @@ K8s 提供挂载和必要输入，容器内文件初始化归镜像脚本；它�
 
 创建与更新都使用管理员登记的完整候选。管理员从通过整组冒烟的发布 CI 导入原始候选文件；登记是管理员对发布来源的确认，Control Plane 不查询 GitHub。更新检查按实例保存的 Agent 集合投影候选，不修改实例。首次受理在事务内复核登记候选和实例 revision，变化要求重新确认；已受理操作重放固定原目标。
 
-保存目标不等于运行生效。独立只读观察核对 owned Deployment/ReplicaSet/Pod、目标主镜像及资产 init、Ready 和同 PodUID 的健康 IPC，旧 Pod 或旧连接不能证明完成。released 如实展示仍存在的 Pod，不以数据库状态冒充实际零副本，也不宣称已运行验证。失败保留既有恢复边界，不自动回滚。
+保存目标不等于运行生效。独立只读观察核对 owned Deployment/ReplicaSet/Pod、主镜像与资产镜像、Ready 和同 PodUID 的健康 IPC。OMP 资产镜像可来自其 init 容器或只读 `image` 卷。released 如实展示仍存在的 Pod。失败保留既有恢复边界，不自动回滚。
 
 | 操作 | 运行组合语义 |
 |---|---|
@@ -93,6 +92,8 @@ Agent 集合固定不代表数据可以随程序变化清除。稳定 Paseo 身�
 
 CP 升级与周期对拍不代表用户同意运行形态切换，不擅自替换健康 Pod。显式整组更新可改变同一 Agent 集合的运行内容并丢失可写层，不承诺自动回退；已受理更新继续使用原固定目标和快照，不追随可变候选或配置模板。支持范围按 [#400](https://github.com/lorelum/agent-platform/issues/400) 收敛，接受不再提供一体式迁移和原地加装程序的代价。
 
+已有 OMP 复制布局的 Deployment 在固定 OMP 镜像引用不变时继续使用原布局。新建或恢复缺失的 Deployment，以及显式整组更新换用其他 OMP 镜像时，采用镜像卷布局。持久卷、凭据和固定镜像引用的恢复规则继续适用。
+
 四领域职责、原生知识和技术适配归属见 [ADR 0033](./0033-domain-ownership-and-controlplane.md)。配置保存、受理、文件到位、Reload 与原生采用分开；失败或未知保留 Pod，不隐式重放。
 
 Skills 当前内容、显式整目录覆盖与未知清理责任见 [ADR 0032](./0032-skills-explicit-injection.md)；OMP 模板/实例快照与用户登录数据库例外见 [ADR 0031](./0031-omp-native-config-snapshots.md)；原生定向目录刷新/reload 见 [ADR 0030](./0030-targeted-codex-catalog-reload.md)。普通恢复不读取最新模板。
@@ -101,7 +102,7 @@ Lark 的应用配置及共享 Secret 与可选 user 登录分开。配置绑定�
 
 ## 理由与代价
 
-单容器满足同一开发环境，独立资产满足真正程序选配；固定整组把发布、升级和恢复分开。代价是共享资源与故障域、init 复制和组合一致性责任，不提供 agent 间隔离或组件独立升级。已固定引用仍依赖镜像可拉取、原卷和 Secret 可访问，不保证活动任务续接。
+单容器满足同一开发环境，独立资产满足真正程序选配。固定整组把发布、升级和恢复分开。OMP 镜像卷要求 Kubernetes 及节点容器运行时支持镜像卷 `subPath`。实例可用性仍依赖镜像可拉取、原卷和 Secret 可访问。
 
 ## 重新评估条件
 
