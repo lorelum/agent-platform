@@ -7,11 +7,13 @@ const nativeFile = z.object({
   mcpServers: z.record(z.string(), z.unknown()),
   disabledServers: z.array(z.string()).optional(),
 });
+const projectedServer = /^(?:mcp|public)-[0-9a-f]{24}$/;
 const common = {
   enabled: z.boolean().optional(),
   timeout: z.number().int().nonnegative().optional(),
   requestIdFormat: z.enum(['number', 'string']).optional(),
   instructions: z.boolean().optional(),
+  platformLiteral: z.literal(true).optional(),
 };
 const strings = z.record(z.string(), z.string()).optional();
 const nativeServer = z.union([
@@ -22,7 +24,11 @@ const nativeServer = z.union([
 ]);
 
 export async function loadNativeMcp(id: string, ref: NativeRef, nativeDir: string) {
-  const file = join(nativeDir, ref.file);
+  const projection = process.env.AP_OMP_PROJECTED_MCP;
+  if (projection && (ref.file !== 'mcp.json' || !projectedServer.test(ref.server))) {
+    throw new Error(`MCP ${id}: ${ref.server} is not a projected server`);
+  }
+  const file = projection ?? join(nativeDir, ref.file);
   const parsed = nativeFile.parse(JSON.parse(await readFile(file, 'utf8')));
   if (!Object.hasOwn(parsed.mcpServers, ref.server)) {
     throw new Error(`MCP ${id}: ${ref.server} is missing from ${ref.file}`);
@@ -32,10 +38,18 @@ export async function loadNativeMcp(id: string, ref: NativeRef, nativeDir: strin
   if (server.data.enabled === false || parsed.disabledServers?.includes(ref.server)) {
     throw new Error(`MCP ${id}: ${ref.server} is disabled in ${ref.file}`);
   }
-  return server.data;
+  const { platformLiteral, ...connection } = server.data;
+  if (platformLiteral !== true) {
+    if (projection) throw new Error(`MCP ${id}: ${ref.server} lacks the projection's literal policy`);
+    return connection;
+  }
+  if (!projectedServer.test(ref.server)) throw new Error(`MCP ${id}: invalid projected server ID`);
+  return connection.type === 'stdio'
+    ? { ...connection, envPolicy: 'literal' as const }
+    : { ...connection, headerPolicy: 'origin-locked' as const };
 }
 
-export function nativeBinding(config: z.infer<typeof nativeServer>) {
+export function nativeBinding(config: NativeMcpConfig) {
   // Connection identity is pinned; credentials can rotate independently.
   if (config.type === 'stdio') {
     const { env, ...identity } = config;
@@ -45,4 +59,4 @@ export function nativeBinding(config: z.infer<typeof nativeServer>) {
   return { ...identity, headers: Object.keys(headers ?? {}).map(name => name.toLowerCase()).sort() };
 }
 
-export type NativeMcpConfig = z.infer<typeof nativeServer>;
+export type NativeMcpConfig = Awaited<ReturnType<typeof loadNativeMcp>>;

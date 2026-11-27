@@ -4,11 +4,13 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { agentDefinition, definitionRef, type AgentDefinition } from '../shared/agent-definition.ts';
 import type { DefinitionList } from '../shared/definitions.ts';
-import { resolveAssembly, type AssemblySelection } from './assembly-config.ts';
+import { resolveAssembly, type AssemblySelection, type AssetFingerprints } from './assembly-config.ts';
 
 export interface LoadedDefinition {
   definition: AgentDefinition;
   fingerprint: string;
+  assets: AssetFingerprints;
+  unavailable: string[];
   instructions: string;
   assembly: AssemblySelection;
 }
@@ -25,16 +27,22 @@ async function readManifest(directory: string, configId: string, revision: numbe
   return definition;
 }
 
-export async function loadDefinition(root: string, configId: string, revision: number, nativeDir: string): Promise<LoadedDefinition> {
+export async function loadDefinition(root: string, configId: string, revision: number, nativeDir: string,
+  saved?: { fingerprint: string; assets?: AssetFingerprints }): Promise<LoadedDefinition> {
   const directory = join(root, configId, String(revision));
   const definition = await readManifest(directory, configId, revision);
   const instructions = await readFile(resolve(directory, definition.instructions), 'utf8');
-  const { assembly, binding } = await resolveAssembly(root, definition, nativeDir);
-  const hash = createHash('sha256').update(JSON.stringify([definition, instructions, []]));
-  if (binding) {
-    hash.update(JSON.stringify(binding));
+  const base = createHash('sha256').update(JSON.stringify([definition, instructions, []]));
+  const fingerprint = base.copy().digest('hex');
+  const mismatch = `Definition ${configId}@${revision} differs from the saved session`;
+  if (saved?.assets && fingerprint !== saved.fingerprint) throw new Error(mismatch);
+  const { assembly, fingerprints, unavailable, legacyBinding } = await resolveAssembly(root, definition, nativeDir, saved?.assets);
+  if (saved && !saved.assets) {
+    // Old sessions stored one opaque digest. Upgrade only after verifying it in full.
+    if (legacyBinding) base.update(JSON.stringify(legacyBinding));
+    if (unavailable.length || base.digest('hex') !== saved.fingerprint) throw new Error(mismatch);
   }
-  return { definition, fingerprint: hash.digest('hex'), instructions, assembly };
+  return { definition, fingerprint, assets: saved?.assets ?? fingerprints, unavailable, instructions, assembly };
 }
 
 export async function listDefinitionsOnHost(root: string): Promise<DefinitionList> {

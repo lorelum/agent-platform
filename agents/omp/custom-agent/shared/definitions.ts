@@ -6,7 +6,7 @@ export const providerId = 'ap-omp';
 
 export const listDefinitions = defineRpc({
   name: 'definitions.list',
-  input: z.object({}),
+  input: z.object({ workspaceId: z.string().min(1).optional() }),
   output: z.object({
     definitions: z.array(definitionSummary),
     unavailable: z.array(definitionRef.extend({ message: z.string() })),

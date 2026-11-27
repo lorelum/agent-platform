@@ -3,26 +3,31 @@ import { mkdir, readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { validateAgentToolArguments } from '@oh-my-pi/pi-agent-core';
-import { createAgentSession, discoverAuthStorage, ModelRegistry, SessionManager, Settings, type AgentSession } from '@oh-my-pi/pi-coding-agent';
+import { ModelRegistry } from '@oh-my-pi/pi-coding-agent/config/model-registry';
+import { Settings } from '@oh-my-pi/pi-coding-agent/config/settings';
+import { createAgentSession, discoverAuthStorage } from '@oh-my-pi/pi-coding-agent/sdk';
+import type { AgentSession } from '@oh-my-pi/pi-coding-agent/session/agent-session';
+import { SessionManager } from '@oh-my-pi/pi-coding-agent/session/session-manager';
 import { initializeExtensions } from '@oh-my-pi/pi-coding-agent/modes/runtime-init';
 import { cfgToolsApprovalMode } from '@oh-my-pi/pi-coding-agent/tools/settings';
 import { randomUUID } from 'node:crypto';
 import { parseConfiguredThinkingLevel, parseThinkingLevel, resolveThinkingLevelForModel } from '@oh-my-pi/pi-tui/thinking';
 import type { ProviderCommand, ProviderConfigState, ProviderModel, ProviderTimelineItem } from '@getpaseo/plugin/server/provider';
+import { z } from 'zod';
 import { permissionMode, thinkingLevel } from '../shared/agent-definition.ts';
 import { sessionCommands, type RunnerInput, type RunnerOutput } from '../server/runner.ts';
 import { assembleTools } from './assembly.ts';
 
 const home = process.env.AP_OMP_HOME ?? join(homedir(), '.ap-omp');
 const nativeDir = process.env.AP_OMP_NATIVE_DIR ?? join(homedir(), '.omp', 'agent');
-const agentDir = join(home, 'omp');
+const agentDir = process.env.AP_OMP_RUNTIME_DIR ?? join(home, 'omp');
 
-async function loadRegistry() {
+async function loadRegistry(modelIds: readonly string[]) {
   await mkdir(agentDir, { recursive: true });
   const settings = await Settings.loadReadOnly({ cwd: agentDir, agentDir: nativeDir });
   const auth = await discoverAuthStorage(nativeDir, { settings, cwd: agentDir });
   const registry = new ModelRegistry(auth, join(nativeDir, 'models.yml'), { settings, cacheDbPath: join(agentDir, 'models.db') });
-  await registry.refresh();
+  await registry.refreshDiscoverableProviders(new Set(modelIds.map(id => id.slice(0, id.indexOf('/')))));
   return { settings, auth, registry };
 }
 
@@ -39,8 +44,9 @@ function describeModel(id: string, model: NonNullable<ReturnType<typeof findMode
 }
 
 if (process.argv[2] === '--catalog') {
-  const { registry } = await loadRegistry();
-  const models = process.argv.slice(3).flatMap(id => {
+  const ids = process.argv.slice(3);
+  const { registry } = await loadRegistry(ids);
+  const models = ids.flatMap(id => {
     const model = findModel(registry, id);
     return model ? [describeModel(id, model)] : [];
   });
@@ -55,14 +61,26 @@ const lines = createInterface({ input: process.stdin });
 let session: AgentSession | undefined;
 let manager: SessionManager | undefined;
 let toolAssembly: Awaited<ReturnType<typeof assembleTools>> | undefined;
-let active: { turnId: string; text: string; message: number; canceled: boolean } | undefined;
+let active: { turnId: string; text: string; message: number; canceled: boolean; done: Promise<void> } | undefined;
 let configure: ((input: Extract<RunnerInput, { type: 'configure' }>) => void) | undefined;
 let describeAssembly: (() => string) | undefined;
-let executeManual: ((turnId: string, name: string, args: Record<string, unknown>) => Promise<void>) | undefined;
-let manualRun: { abort: AbortController; done: Promise<void> } | undefined;
+let executeManual: ((turnId: string, command: string, name: string, args: Record<string, unknown>) => Promise<void>) | undefined;
+let manualAbort: AbortController | undefined;
 const manualCommands = new Map<string, { skillId: string } | { tool: string; server?: string }>();
-let manualTool: { name: string; attempted: boolean; succeeded: boolean } | undefined;
 const approvals = new Map<string, (allow: boolean) => void>();
+const manualEntryType = 'ap-omp:manual-tool';
+const manualEntry = z.object({
+  turnId: z.string(), command: z.string(), callId: z.string(), name: z.string(),
+  status: z.enum(['completed', 'failed', 'canceled']), text: z.string(),
+});
+const toolArgs = z.record(z.string(), z.unknown());
+
+function manualToolItem(entry: z.infer<typeof manualEntry>): ProviderTimelineItem {
+  const { turnId, callId, name, status, text } = entry;
+  const item = { id: `tool:${turnId}:${callId}`, type: 'tool_call' as const, callId, name,
+    detail: { type: 'plain_text' as const, text } };
+  return status === 'failed' ? { ...item, status, error: text } : { ...item, status, error: null };
+}
 
 function reportUsage() {
   const usage = session?.getContextUsage();
@@ -89,7 +107,7 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
     await mkdir(dir, { recursive: true });
     manager = SessionManager.create(cwd, dir);
   }
-  const { settings, auth, registry } = await loadRegistry();
+  const { settings, auth, registry } = await loadRegistry([definition.model]);
   const defaultMode = definition.permissionMode ?? 'always-ask';
   cfgToolsApprovalMode.override(settings, permissionMode.parse(input.mode ?? defaultMode));
   const nativeModel = findModel(registry, definition.model);
@@ -102,6 +120,7 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
   const systemPrompt = [instructions, ...skills.map(skill =>
     `Skill ${skill.id} (resources: ${dirname(skill.path)})\n${skill.text}`)].join('\n\n');
   const assembled = await assembleTools(assembly, cwd);
+  const unavailable = [...content.unavailable, ...assembled.unavailable];
   toolAssembly = assembled;
   const result = await createAgentSession({
     cwd, agentDir, settings, authStorage: auth, modelRegistry: registry, model,
@@ -130,26 +149,16 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
   const enabledTools = new Set(current.getEnabledToolNames());
   for (const tool of assembled.customTools) {
     if (enabledTools.has(tool.name)) {
-      addCommand('tool', tool.name, { description: tool.description, argumentHint: '[JSON 参数或自然语言]' }, { tool: tool.name });
+      addCommand('tool', tool.name, { description: tool.description, argumentHint: '[JSON 对象]' }, { tool: tool.name });
     }
   }
   for (const tool of assembled.mcpTools) {
     if (tool.mcpServerName && enabledTools.has(tool.name)) {
       const label = `${tool.mcpServerName}/${tool.mcpToolName}`;
-      addCommand('mcp', label, { description: `${label} · ${tool.description}`, argumentHint: '[JSON 参数或自然语言]' },
+      addCommand('mcp', label, { description: `${label} · ${tool.description}`, argumentHint: '[JSON 对象]' },
         { tool: tool.name, server: tool.mcpServerName });
     }
   }
-  const beforeToolCall = current.agent.beforeToolCall;
-  current.agent.beforeToolCall = (context, signal) => {
-    if (manualTool) {
-      if (context.tool.name !== manualTool.name || manualTool.attempted) {
-        return { block: true, reason: '此命令只允许执行所选工具一次' };
-      }
-      manualTool.attempted = true;
-    }
-    return beforeToolCall?.(context, signal);
-  };
   describeAssembly = () => {
     const enabled = new Set(current.getEnabledToolNames());
     const tools = assembled.customTools.filter(tool => enabled.has(tool.name)).map(tool => tool.name);
@@ -162,6 +171,7 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
       `Skill：${skillNames.join('、') || '无'}`,
       `自定义工具：${tools.join('、') || '无'}`,
       `MCP：${mcpTools.join('、') || '无'}`,
+      ...(unavailable.length ? ['未启用：', ...unavailable] : []),
     ].join('\n');
   };
   const defaultThinking = current.configuredThinkingLevel();
@@ -222,42 +232,53 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
     reportRuntimeError: error => console.error(error),
   });
   result.setToolUIContext(ui, true);
-  executeManual = async (turnId, name, args) => {
+  const sessionManager = manager;
+  executeManual = async (turnId, command, name, args) => {
     const tool = current.agent.state.tools.find(candidate => candidate.name === name);
     if (!tool) throw new Error(`工具 ${name} 当前不可用`);
     const callId = randomUUID();
     const validated = validateAgentToolArguments(tool, { type: 'toolCall', id: callId, name, arguments: args }, 'payload');
     const abort = new AbortController();
     const item = { id: `tool:${turnId}:${callId}`, type: 'tool_call' as const, name, callId };
+    let status: z.infer<typeof manualEntry>['status'] = 'completed';
+    let text: string;
+    manualAbort = abort;
     send({ type: 'item', item: { ...item, status: 'running', error: null, detail: { type: 'plain_text', text: name } } });
-    const done = (async () => {
-      try {
-        const outcome = await tool.execute(callId, validated, abort.signal, undefined, current.buildAskReanswerContext(ui));
-        abort.signal.throwIfAborted();
-        const text = outcome.content.map(part => part.type === 'text' ? part.text : '[图像]').join('\n');
-        if (outcome.isError) throw new Error(text || 'OMP 工具执行失败');
-        await manager?.flush();
-        send({ type: 'item', item: { ...item, status: 'completed', error: null, detail: { type: 'plain_text', text } } });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'OMP 工具执行失败';
-        const detail = { type: 'plain_text' as const, text: message };
-        send({ type: 'item', item: abort.signal.aborted
-          ? { ...item, status: 'canceled', detail, error: null }
-          : { ...item, status: 'failed', detail, error: message } });
-        throw error;
-      }
-    })();
-    manualRun = { abort, done };
     try {
-      await done;
+      const outcome = await tool.execute(callId, validated, abort.signal, undefined, current.buildAskReanswerContext(ui));
+      abort.signal.throwIfAborted();
+      text = outcome.content.map(part => part.type === 'text' ? part.text : '[图像]').join('\n');
+      if (outcome.isError) throw new Error(text || 'OMP 工具执行失败');
+    } catch (error) {
+      status = abort.signal.aborted ? 'canceled' : 'failed';
+      text = status === 'canceled' ? 'OMP 工具调用已取消' : error instanceof Error ? error.message : 'OMP 工具执行失败';
     } finally {
-      manualRun = undefined;
+      manualAbort = undefined;
     }
+    const record = { turnId, command, callId, name, status, text };
+    try {
+      sessionManager.appendCustomEntry(manualEntryType, record);
+      await sessionManager.ensureOnDisk();
+      await sessionManager.flush();
+    } catch (error) {
+      send({ type: 'item', item: manualToolItem({ ...record, status: 'failed', text: 'OMP 工具记录未能写入历史' }) });
+      throw error;
+    }
+    send({ type: 'item', item: manualToolItem(record) });
+    if (status !== 'completed') throw new Error(text);
   };
   const history: ProviderTimelineItem[] = [];
   const pendingTools = new Map<string, number>();
-  for (const entry of manager.getBranchView()) {
+  for (const entry of input.history === 'replay' ? manager.getBranchView() : []) {
     const id = `history:${entry.id}`;
+    if (entry.type === 'custom' && entry.customType === manualEntryType) {
+      const record = manualEntry.safeParse(entry.data);
+      if (record.success) {
+        history.push({ id: `u:${record.data.turnId}`, type: 'user_message', text: record.data.command });
+        history.push(manualToolItem(record.data));
+      }
+      continue;
+    }
     if (entry.type === 'compaction') {
       history.push({ id, type: 'compaction', status: 'completed', preTokens: entry.tokensBefore });
       continue;
@@ -308,9 +329,6 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
       send({ type: 'item', item: { id: `a:${active.turnId}:${active.message}`, type: 'assistant_message', text: active.text } });
     }
     if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
-      if (event.type === 'tool_execution_end' && manualTool?.name === event.toolName && !event.isError) {
-        manualTool.succeeded = true;
-      }
       const id = `tool:${active.turnId}:${event.toolCallId}`;
       const tool = { id, type: 'tool_call' as const, callId: event.toolCallId, name: event.toolName,
         detail: { type: 'plain_text' as const, text: event.toolName } };
@@ -324,6 +342,10 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
     }
   });
   send({ type: 'ready', history, config: config(), commands });
+  if (unavailable.length) {
+    send({ type: 'item', item: { type: 'notification', id: `assembly-warning:${randomUUID()}`, level: 'warning',
+      message: ['部分装配能力未启用', ...unavailable].join('\n') } });
+  }
   reportUsage();
 }
 
@@ -345,7 +367,8 @@ lines.on('line', async line => {
   } else if (input.type === 'permission') {
     approvals.get(input.id)?.(input.allow);
   } else if ((input.type === 'prompt' || input.type === 'command') && session) {
-    const run = { turnId: input.turnId, text: '', message: 0, canceled: false };
+    const done = Promise.withResolvers<void>();
+    const run = { turnId: input.turnId, text: '', message: 0, canceled: false, done: done.promise };
     active = run;
     let modelTurn = input.type === 'prompt';
     try {
@@ -369,24 +392,16 @@ lines.on('line', async line => {
               throw new Error(`MCP ${target.server} 当前未连接`);
             }
             const args = input.args.trim();
-            if (!args || args.startsWith('{') || args.startsWith('[')) {
-              let parsed: unknown;
-              try {
-                parsed = args ? JSON.parse(args) : {};
-              } catch {
-                throw new Error('工具参数必须是有效的 JSON 对象');
-              }
-              if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-                throw new Error('工具参数必须是 JSON 对象');
-              }
-              if (!executeManual) throw new Error('OMP 工具执行器不可用');
-              await executeManual(run.turnId, target.tool, Object.fromEntries(Object.entries(parsed)));
-            } else {
-              manualTool = { name: target.tool, attempted: false, succeeded: false };
-              session.setForcedToolChoice(target.tool);
-              modelTurn = true;
-              await session.prompt(`请调用工具 ${target.tool}。\n参数：${args}`, { expandPromptTemplates: false });
+            let parsed: unknown;
+            try {
+              parsed = args ? JSON.parse(args) : {};
+            } catch {
+              throw new Error('工具命令接收 JSON 对象。自然语言请求请直接发到聊天。');
             }
+            const validated = toolArgs.safeParse(parsed);
+            if (!validated.success) throw new Error('工具参数必须是 JSON 对象');
+            if (!executeManual) throw new Error('OMP 工具执行器不可用');
+            await executeManual(run.turnId, `/${input.name}${args ? ` ${args}` : ''}`, target.tool, validated.data);
           }
         }
       } else {
@@ -399,44 +414,41 @@ lines.on('line', async line => {
       const reason = modelTurn ? session.getLastAssistantMessage()?.stopReason : undefined;
       reportUsage();
       if (reason === 'error') throw new Error('OMP model request failed');
-      if (manualTool && !manualTool.succeeded && !run.canceled && reason !== 'aborted') {
-        throw new Error(`工具 ${manualTool.name} 未成功执行，请查看时间线中的工具结果`);
-      }
       send({ type: 'end', turnId: run.turnId, state: run.canceled || reason === 'aborted' ? 'canceled' : 'completed' });
     } catch (error) {
       send({ type: 'end', turnId: run.turnId, state: run.canceled ? 'canceled' : 'failed',
         message: error instanceof Error ? error.message : 'OMP turn failed' });
     } finally {
-      if (manualTool) {
-        session.toolChoiceQueue.removeByLabel('user-force');
-        manualTool = undefined;
-      }
       active = undefined;
+      done.resolve();
     }
   } else if (input.type === 'interrupt') {
-    if (active) active.canceled = true;
-    manualRun?.abort.abort();
+    const run = active;
+    if (run) run.canceled = true;
+    manualAbort?.abort();
     for (const resolve of approvals.values()) resolve(false);
     session?.abortCompaction();
     try {
       await session?.abort();
-      await manualRun?.done.catch(() => {});
-      send({ type: 'interrupted', requestId: input.requestId });
+      await run?.done;
+      send({ type: 'interrupted', ok: true });
     } catch {
-      send({ type: 'interrupted', requestId: input.requestId, message: 'OMP interrupt failed' });
+      send({ type: 'interrupted', ok: false });
     }
   }
 });
 lines.on('close', async () => {
   try {
-    manualRun?.abort.abort();
+    const run = active;
+    if (run) run.canceled = true;
+    manualAbort?.abort();
     for (const resolve of approvals.values()) resolve(false);
     session?.abortCompaction();
     await Promise.all([
       toolAssembly?.dispose(),
       (async () => {
         await session?.abort();
-        await manualRun?.done.catch(() => {});
+        await run?.done;
         await manager?.flush();
         await session?.dispose();
       })(),

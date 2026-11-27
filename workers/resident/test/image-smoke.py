@@ -25,7 +25,8 @@ def plugin_smoke(base, program_mount, name, volumes, containers, http_test):
         mounts.extend(("--mount", "type=bind,src=" + str(http_test.resolve()) + ",dst=/tmp/plugins-http.test,readonly",
                        "--env", "AP_PLUGINS_HTTP_BINARY=/tmp/plugins-http.test"))
     for role, destination in (("plugin-home", "/root/.codex"), ("plugin-state", "/var/lib/omp-state"),
-                              ("plugin-workspace", "/workspace"), ("plugin-content", "/var/lib/worker-content")):
+                              ("plugin-workspace", "/workspace"), ("plugin-content", "/var/lib/worker-content"),
+                              ("plugin-paseo", "/root/.paseo")):
         volume = name + "-" + role
         run("docker", "volume", "create", volume)
         volumes.append(volume)

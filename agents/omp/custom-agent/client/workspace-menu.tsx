@@ -24,12 +24,12 @@ function Definitions({ workspaceId, theme, layout, close }: PluginButtonContentP
   const [agentId, setAgentId] = useState<string>();
   useEffect(() => {
     let current = true;
-    list({}).then(
+    list({ workspaceId }).then(
       value => { if (current) setCatalog(value); },
       reason => { if (current) setError(reason instanceof Error ? reason.message : String(reason)); },
     );
     return () => { current = false; };
-  }, [list]);
+  }, [list, workspaceId]);
 
   async function open(definition: DefinitionSummary) {
     const { configId, revision, name, model } = definition;

@@ -13,44 +13,66 @@ function readEnvironment(refs: Record<string, string> | undefined, serverId: str
 }
 
 export async function assembleTools(selection: AssemblySelection, cwd: string) {
-  const configs: Record<string, MCPServerConfig> = Object.fromEntries(
-    selection.mcp.map(({ id, config }): [string, MCPServerConfig] => {
-      if ('native' in config) return [id, config.native];
-      if (config.type === 'http') {
-        return [id, { type: 'http', url: config.url, headers: readEnvironment(config.headersFrom, id), headerPolicy: 'origin-locked' }];
-      }
-      return [id, { type: 'stdio', command: config.command, args: config.args, cwd: config.cwd,
-        env: readEnvironment(config.envFrom, id), envPolicy: 'literal' }];
-    }),
-  );
+  const unavailable: string[] = [];
+  const configs: Record<string, MCPServerConfig> = {};
+  for (const { id, config } of selection.mcp) {
+    try {
+      configs[id] = 'native' in config ? config.native
+        : config.type === 'http'
+        ? { type: 'http', url: config.url, headers: readEnvironment(config.headersFrom, id), headerPolicy: 'origin-locked' }
+        : { type: 'stdio', command: config.command, args: config.args, cwd: config.cwd,
+            env: readEnvironment(config.envFrom, id), envPolicy: 'literal' };
+    } catch (error) {
+      unavailable.push(error instanceof Error ? error.message : `MCP ${id}：连接参数不可用`);
+    }
+  }
   const reserved = [...Object.keys(BUILTIN_TOOLS), ...SPECIAL_TOOL_NAMES];
+  const names = new Set(reserved);
+  function register(name: string, label: string) {
+    if (names.has(name)) {
+      unavailable.push(`${label}：工具名 ${name} 冲突`);
+      return false;
+    }
+    names.add(name);
+    return true;
+  }
   const customTools = [];
   for (const { id, path } of selection.customTools) {
-    const loaded = await loadCustomTools([{ path }], cwd, reserved);
-    const selected = loaded.tools.find(({ tool }) => tool.name === id);
-    if (loaded.errors.length || !selected) throw new Error(`Custom tool ${id} could not be loaded from ${path}`);
-    customTools.push(selected.tool);
+    try {
+      const loaded = await loadCustomTools([{ path }], cwd, reserved);
+      const selected = loaded.tools.find(({ tool }) => tool.name === id);
+      if (loaded.errors.length || !selected) {
+        unavailable.push(`工具 ${id}：模块加载失败`);
+      } else if (register(selected.tool.name, `工具 ${id}`)) {
+        customTools.push(selected.tool);
+      }
+    } catch {
+      unavailable.push(`工具 ${id}：模块加载失败`);
+    }
   }
 
-  const mcp = selection.mcp.length ? new MCPManager(cwd, async () => ({ configs: {}, sources: {}, exaApiKeys: [] })) : undefined;
+  const mcp = Object.keys(configs).length ? new MCPManager(cwd, async () => ({ configs: {}, sources: {}, exaApiKeys: [] })) : undefined;
   try {
     const result = await mcp?.connectServers(configs, {}, undefined, 12000);
-    const mcpTools = selection.mcp.flatMap(({ id, tools }) => {
-      if (!result?.connectedServers.includes(id)) throw new Error(`MCP server ${id} did not connect`);
-      return tools.map(name => {
+    const mcpTools = [];
+    for (const { id, tools } of selection.mcp) {
+      if (!Object.hasOwn(configs, id)) continue;
+      if (!result?.connectedServers.includes(id)) {
+        unavailable.push(`MCP ${id}：连接失败`);
+        continue;
+      }
+      for (const name of tools) {
         const tool = result.tools.find(tool => tool.mcpServerName === id && tool.mcpToolName === name);
-        if (!tool) throw new Error(`MCP server ${id} does not expose tool ${name}`);
-        return tool;
-      });
-    });
-    const tools = [...customTools, ...mcpTools];
-    const names = new Set(reserved);
-    for (const { name } of tools) {
-      if (names.has(name)) throw new Error(`Assembled tool name ${name} conflicts with another tool`);
-      names.add(name);
+        const label = `MCP ${id}/${name}`;
+        if (!tool) {
+          unavailable.push(`${label}：服务未提供该工具`);
+        } else if (register(tool.name, label)) {
+          mcpTools.push(tool);
+        }
+      }
     }
     return {
-      customTools, mcpTools, tools,
+      customTools, mcpTools, tools: [...customTools, ...mcpTools], unavailable,
       connectedServers: () => mcp?.getConnectedServers() ?? [],
       dispose: () => mcp?.disconnectAll(),
     };

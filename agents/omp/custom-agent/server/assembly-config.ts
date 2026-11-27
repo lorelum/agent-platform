@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { parse } from 'yaml';
 import { z } from 'zod';
-import { capabilityId, type AgentDefinition } from '../shared/agent-definition.ts';
+import type { AgentDefinition } from '../shared/agent-definition.ts';
 import { loadNativeMcp, nativeBinding, type NativeMcpConfig } from './native-mcp.ts';
 
 const envRefs = z.record(z.string().min(1), z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/)).optional();
@@ -21,9 +21,9 @@ const sourceConfig = z.union([mcpServer, nativeRef]);
 const assetPath = z.string().min(1);
 const asset = z.union([assetPath, z.strictObject({ path: assetPath, files: z.array(assetPath).optional() })]);
 const catalog = z.strictObject({
-  skills: z.record(capabilityId, z.unknown()).optional(),
-  mcp: z.record(capabilityId, z.unknown()).optional(),
-  customTools: z.record(capabilityId, z.unknown()).optional(),
+  skills: z.unknown().optional(),
+  mcp: z.unknown().optional(),
+  customTools: z.unknown().optional(),
 });
 
 export interface AssemblySelection {
@@ -32,57 +32,91 @@ export interface AssemblySelection {
   mcp: { id: string; config: z.infer<typeof mcpServer> | { native: NativeMcpConfig }; tools: string[] }[];
 }
 
-export async function resolveAssembly(root: string, definition: AgentDefinition, nativeDir: string) {
-  const skillIds = [...new Set(definition.skills)];
-  const toolIds = [...new Set(definition.customTools)];
+export type AssetFingerprints = Record<string, string>;
+
+export async function resolveAssembly(root: string, definition: AgentDefinition, nativeDir: string,
+  expected?: AssetFingerprints) {
+  const skills = [...new Set(definition.skills)];
+  const customTools = [...new Set(definition.customTools)];
   const servers = Object.entries(definition.mcp ?? {});
-  if (!skillIds.length && !toolIds.length && !servers.length) {
-    const assembly: AssemblySelection = { skills: [], customTools: [], mcp: [] };
-    return { assembly, binding: undefined };
+  const fingerprints: AssetFingerprints = {};
+  const unavailable: string[] = [];
+  const assembly: AssemblySelection = { skills: [], customTools: [], mcp: [] };
+  if (!skills.length && !customTools.length && !servers.length) {
+    return { assembly, fingerprints, unavailable, legacyBinding: undefined };
   }
 
   const directory = join(dirname(root), 'assembly');
-  const filename = join(directory, 'assembly.yml');
-  const entries = catalog.parse(parse(await readFile(filename, 'utf8')));
-  function entry(section: keyof typeof entries, id: string) {
-    const items = entries[section];
-    if (!items || !Object.hasOwn(items, id)) throw new Error(`${section}.${id} is not registered in assembly.yml`);
-    return items[id];
+  const entries = await readFile(join(directory, 'assembly.yml'), 'utf8')
+    .then(text => catalog.parse(parse(text))).catch(() => undefined);
+  function entry(section: keyof NonNullable<typeof entries>, id: string) {
+    const items = z.record(z.string(), z.unknown()).parse(entries?.[section] ?? {});
+    return Object.hasOwn(items, id) ? items[id] : undefined;
   }
+  const digest = (content: string | Buffer) => createHash('sha256').update(content).digest('hex');
   async function resolveAsset(section: 'skills' | 'customTools', id: string) {
-    const entryValue = asset.parse(entry(section, id));
-    const path = resolve(directory, typeof entryValue === 'string' ? entryValue : entryValue.path);
-    const files = typeof entryValue === 'string' ? [] : entryValue.files ?? [];
-    const paths = [...new Set(files.map(file => resolve(dirname(path), file)))].sort();
+    const configured = asset.parse(entry(section, id));
+    const path = resolve(directory, typeof configured === 'string' ? configured : configured.path);
+    const files = typeof configured === 'string' ? [] : configured.files ?? [];
+    const base = dirname(path);
+    const paths = [...new Set(files.map(file => resolve(base, file)))].sort();
     const contents = await readFile(path);
-    const digest = createHash('sha256').update(contents).digest('hex');
-    const dependencies = await Promise.all(paths.map(async file => [
-      file, createHash('sha256').update(await readFile(file)).digest('hex'),
-    ]));
-    return { id, path, contents, binding: { id, path, digest, dependencies } };
+    const dependencies = await Promise.all(paths.map(async file => [file, digest(await readFile(file))] as const));
+    const entryDigest = digest(contents);
+    const portableDependencies = dependencies.map(([file, fingerprint]) =>
+      [relative(base, file).split(sep).join('/'), fingerprint]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+    return { item: { id, path, text: contents.toString('utf8') }, identity: [entryDigest, portableDependencies],
+      legacy: { id, path, digest: entryDigest, dependencies } };
   }
-  const [skills, customTools, mcp] = await Promise.all([
-    Promise.all(skillIds.map(id => resolveAsset('skills', id))),
-    Promise.all(toolIds.map(id => resolveAsset('customTools', id))),
-    Promise.all(servers.map(async ([id, names]) => {
+  async function select<T, L>(label: string, read: () => Promise<{ item: T; identity: unknown; legacy: L }>) {
+    if (expected && !Object.hasOwn(expected, label)) {
+      unavailable.push(`${label}：会话创建时未绑定此资产`);
+      return undefined;
+    }
+    try {
+      const result = await read();
+      const actual = digest(JSON.stringify(result.identity));
+      if (expected && actual !== expected[label]) {
+        unavailable.push(`${label}：与会话绑定的资产不一致`);
+        return undefined;
+      }
+      fingerprints[label] = actual;
+      return result;
+    } catch {
+      unavailable.push(`${label}：登记或资产不可读取`);
+      return undefined;
+    }
+  }
+  const [selectedSkills, selectedTools, selectedServers] = await Promise.all([
+    Promise.all(skills.map(id => select(`Skill ${id}`, () => resolveAsset('skills', id)))),
+    Promise.all(customTools.map(id => select(`工具 ${id}`, () => resolveAsset('customTools', id)))),
+    Promise.all(servers.map(([id, names]) => select(`MCP ${id}`, async () => {
       const source = sourceConfig.parse(entry('mcp', id));
       const tools = [...new Set(names)];
+      let config: AssemblySelection['mcp'][number]['config'];
+      let binding: unknown;
       if ('from' in source) {
         const native = await loadNativeMcp(id, source, nativeDir);
-        return { id, tools, config: { native }, binding: [source, nativeBinding(native)] };
+        config = { native };
+        binding = [source, nativeBinding(native)];
+      } else {
+        if (process.env.AP_OMP_PROJECTED_MCP) throw new Error('Worker MCP requires an accepted projection');
+        config = source.type === 'stdio' ? { ...source, cwd: resolve(directory, source.cwd ?? '.') } : source;
+        binding = config;
       }
-      const config = source.type === 'stdio' ? { ...source, cwd: resolve(directory, source.cwd ?? '.') } : source;
-      return { id, tools, config, binding: config };
-    })),
+      return { item: { id, tools, config }, identity: binding, legacy: { id, tools, binding } };
+    }))),
   ]);
-  const assembly: AssemblySelection = {
-    skills: skills.map(({ id, path, contents }) => ({ id, path, text: contents.toString('utf8') })),
-    customTools: customTools.map(({ id, path }) => ({ id, path })),
-    mcp: mcp.map(({ id, tools, config }) => ({ id, tools, config })),
+  const availableSkills = selectedSkills.filter(item => item !== undefined);
+  const availableTools = selectedTools.filter(item => item !== undefined);
+  const availableServers = selectedServers.filter(item => item !== undefined);
+  assembly.skills = availableSkills.map(({ item }) => item);
+  assembly.customTools = availableTools.map(({ item: { id, path } }) => ({ id, path }));
+  assembly.mcp = availableServers.map(({ item }) => item);
+  const legacyBinding = unavailable.length ? undefined : {
+    skills: availableSkills.map(({ legacy }) => legacy),
+    customTools: availableTools.map(({ legacy }) => legacy),
+    mcp: availableServers.map(({ legacy }) => legacy),
   };
-  return { assembly, binding: {
-    skills: skills.map(item => item.binding),
-    customTools: customTools.map(item => item.binding),
-    mcp: mcp.map(({ id, tools, binding }) => ({ id, tools, binding })),
-  } };
+  return { assembly, fingerprints, unavailable: unavailable.sort(), legacyBinding };
 }

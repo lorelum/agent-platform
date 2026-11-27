@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { terminateProcess } from '@getpaseo/plugin/server';
@@ -15,6 +15,14 @@ import { listDefinitionsOnHost, loadDefinition } from './definitions.ts';
 import runtime from './build/runtime.json';
 
 const persistenceData = definitionRef.extend({ key: z.uuid(), fingerprint: z.string().length(64) });
+const savedSession = z.discriminatedUnion('version', [
+  z.object({ version: z.literal(1), data: persistenceData }),
+  z.object({ version: z.literal(2), data: persistenceData.extend({ assets: z.record(z.string(), z.string().length(64)) }) }),
+]);
+const openTimeoutMs = 25_000;
+// Paseo 0.17.4 waits two seconds for an interrupt acknowledgement.
+const interruptTimeoutMs = 1000;
+
 interface Runner {
   child: ChildProcessWithoutNullStreams;
   closed: Promise<void>;
@@ -22,22 +30,24 @@ interface Runner {
   closing: boolean;
   shutdown?: Promise<void>;
   turnId?: string;
+  interrupt?: { resolve(acknowledged: boolean): void; done: Promise<void> };
   commands?: Set<string>;
 }
 
-async function waitForClose(closed: Promise<void>, timeout: number) {
-  const deadline = Promise.withResolvers<false>();
-  const timer = setTimeout(deadline.resolve, timeout, false);
+async function waitForResult<T>(result: Promise<T>, timeout: number) {
+  const deadline = Promise.withResolvers<undefined>();
+  const timer = setTimeout(deadline.resolve, timeout, undefined);
   try {
-    return await Promise.race([closed.then(() => true), deadline.promise]);
+    return await Promise.race([result, deadline.promise]);
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function stopRunner({ child, closed }: Runner) {
+async function stopRunner({ child, closed }: Runner, graceMs: number) {
   child.stdin.end();
-  if (await waitForClose(closed, 3000)) return;
+  const exited = closed.then(() => true);
+  if (graceMs > 0 && await waitForResult(exited, graceMs)) return;
 
   if (process.platform === 'win32' || child.pid === undefined) {
     await terminateProcess(child);
@@ -48,25 +58,67 @@ async function stopRunner({ child, closed }: Runner) {
       if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) throw error;
     }
   }
-  if (!await waitForClose(closed, 2000)) throw new Error('OMP runtime did not close after termination');
+  if (!await waitForResult(exited, 2000)) throw new Error('OMP runtime did not close after termination');
 }
 
-function finish(runner: Runner) {
+function finish(runner: Runner, graceMs = 3000) {
   runner.closing = true;
-  return runner.shutdown ??= stopRunner(runner);
+  return runner.shutdown ??= stopRunner(runner, graceMs);
 }
 
 export default function contribute(server: PluginServerContext) {
   const home = process.env.AP_OMP_HOME ?? join(homedir(), '.ap-omp');
   const nativeDir = process.env.AP_OMP_NATIVE_DIR ?? join(homedir(), '.omp', 'agent');
   const root = join(home, 'agents');
-  const agentDir = join(home, 'omp');
-  const dataDir = join(home, 'data');
+  const agentDir = process.env.AP_OMP_RUNTIME_DIR ?? join(home, 'omp');
+  const dataDir = process.env.AP_OMP_RUNTIME_DIR ? join(agentDir, 'data') : join(home, 'data');
   const bun = process.env.AP_OMP_BUN ?? 'bun';
   const runnerEnv = { ...process.env, PI_CODING_AGENT_DIR: agentDir, XDG_DATA_HOME: dataDir };
   const run = promisify(execFile);
-  server.handle(listDefinitions, () => listDefinitionsOnHost(root));
   const allRunners = new Set<Runner>();
+  let warm: { cwd: string; runner: Runner; expires: ReturnType<typeof setTimeout> } | undefined;
+  let disposed = false;
+  function takeWarm() {
+    const reserved = warm;
+    warm = undefined;
+    if (reserved) clearTimeout(reserved.expires);
+    return reserved?.runner;
+  }
+  function startRunner(cwd: string): Runner {
+    const child = spawn(bun, [runtime.entry], {
+      cwd, stdio: 'pipe', windowsHide: true, env: runnerEnv, detached: process.platform !== 'win32',
+    });
+    const closed = Promise.withResolvers<void>();
+    const runner: Runner = { child, closed: closed.promise, ready: false, closing: false };
+    allRunners.add(runner);
+    child.stderr.pipe(process.stderr, { end: false });
+    child.stdin.on('error', () => child.kill());
+    child.once('error', error => {
+      if (warm?.runner === runner) console.error('Could not prepare OMP runtime', error.message);
+    });
+    child.once('close', () => {
+      closed.resolve();
+      allRunners.delete(runner);
+      if (warm?.runner === runner) takeWarm();
+    });
+    return runner;
+  }
+  server.handle(listDefinitions, async ({ workspaceId }, { paseo }) => {
+    const [catalog, workspace] = await Promise.all([
+      listDefinitionsOnHost(root),
+      workspaceId ? paseo.workspaces.ref(workspaceId).refresh().catch(() => null) : null,
+    ]);
+    if (!disposed && catalog.definitions.length && workspace?.workspaceDirectory && !warm) {
+      const cwd = resolve(workspace.workspaceDirectory);
+      const runner = startRunner(cwd);
+      const expires = setTimeout(() => {
+        takeWarm();
+        void finish(runner).catch(error => console.error('Could not close prepared OMP runtime', error));
+      }, 15_000);
+      warm = { cwd, runner, expires };
+    }
+    return catalog;
+  });
   server.registerProvider({
     id: providerId,
     label: 'Custom OMP Agent',
@@ -84,40 +136,62 @@ export default function contribute(server: PluginServerContext) {
       function write(runner: Runner, input: RunnerInput) {
         runner.child.stdin.write(JSON.stringify(input) + '\n');
       }
+      function interrupt(runner: Runner, sessionId: string) {
+        if (runner.interrupt) return runner.interrupt.done;
+        if (runner.shutdown) return runner.shutdown;
+        if (!runner.turnId) return Promise.resolve();
+
+        const reply = Promise.withResolvers<boolean>();
+        const done = (async () => {
+          try {
+            write(runner, { type: 'interrupt' });
+            const acknowledged = await waitForResult(reply.promise, interruptTimeoutMs);
+            if (acknowledged) return;
+            if (runner.shutdown) return await runner.shutdown;
+            if (runners.get(sessionId) !== runner) throw new Error('OMP runtime exited during interruption');
+
+            const turnId = runner.turnId;
+            try {
+              await finish(runner, 0);
+              if (turnId) emit({ type: 'session.turn', sessionId, turnId, state: 'canceled' });
+            } finally {
+              emit({ type: 'session.runtime_failed', sessionId, error: { message: 'OMP did not acknowledge interruption. Reopen the session to continue.' } });
+            }
+          } finally {
+            runner.interrupt = undefined;
+          }
+        })();
+        runner.interrupt = { resolve: reply.resolve, done };
+        return done;
+      }
       async function open(input: Extract<ProviderInput, { type: 'session.open' }>) {
         const { requestId, sessionId, config, persistence, history } = input;
         const ref = definitionRef.parse(config.providerOptions);
-        const content = await loadDefinition(root, ref.configId, ref.revision, nativeDir);
-        const saved = persistence ? persistenceData.parse(persistence.data) : undefined;
-        if (saved && (persistence?.version !== 1 || saved.configId !== ref.configId ||
-            saved.revision !== ref.revision || saved.fingerprint !== content.fingerprint)) {
+        const saved = persistence ? savedSession.parse(persistence).data : undefined;
+        if (saved && (saved.configId !== ref.configId || saved.revision !== ref.revision)) {
           throw new Error(`Definition ${ref.configId}@${ref.revision} differs from the saved session`);
         }
+        const content = await loadDefinition(root, ref.configId, ref.revision, nativeDir, saved);
         if (config.model && config.model !== content.definition.model) throw new Error('The model is fixed by the Agent definition');
         const key = saved?.key ?? randomUUID();
-        const child = spawn(bun, [runtime.entry], {
-          cwd: config.cwd, stdio: 'pipe', windowsHide: true, env: runnerEnv, detached: process.platform !== 'win32',
-        });
-        const closed = Promise.withResolvers<void>();
-        const runner: Runner = { child, closed: closed.promise, ready: false, closing: false };
+        const cwd = resolve(config.cwd);
+        const prepared = warm?.cwd === cwd ? takeWarm() : undefined;
+        const runner = prepared?.child.exitCode === null && prepared.child.signalCode === null ? prepared : startRunner(cwd);
+        const { child } = runner;
+        const startup = Promise.withResolvers<true>();
         runners.set(sessionId, runner);
-        allRunners.add(runner);
-        child.stderr.pipe(process.stderr, { end: false });
-        child.stdin.on('error', () => child.kill());
         const lines = createInterface({ input: child.stdout });
         child.once('close', () => {
-          closed.resolve();
-          allRunners.delete(runner);
+          runner.interrupt?.resolve(false);
           if (runners.get(sessionId) === runner) runners.delete(sessionId);
-          if (runner.closing) return;
-          if (runner.ready) emit({ type: 'session.runtime_failed', sessionId, error: { message: 'OMP runtime exited' } });
-          else failed(requestId, 'OMP runtime exited before opening the session');
+          if (!runner.ready) startup.reject(new Error('OMP runtime exited before opening the session'));
+          else if (!runner.closing) emit({ type: 'session.runtime_failed', sessionId, error: { message: 'OMP runtime exited' } });
         });
         child.once('error', error => {
-          runner.closing = true;
-          failed(requestId, error.message);
+          if (!runner.ready) startup.reject(error);
         });
         lines.on('line', line => {
+          if (runner.closing) return;
           let frame: RunnerOutput;
           try {
             frame = JSON.parse(line);
@@ -130,13 +204,14 @@ export default function contribute(server: PluginServerContext) {
               runner.ready = true;
               runner.commands = new Set(frame.commands.map(command => command.name));
               emit({ type: 'session.opened', requestId, sessionId, capabilities, restoration: 'core', cwd: config.cwd,
-                persistence: { version: 1, data: { ...ref, key, fingerprint: content.fingerprint } } });
+                persistence: { version: 2, data: { ...ref, key, fingerprint: content.fingerprint, assets: content.assets } } });
               emit({ type: 'session.config', sessionId, config: { ...frame.config, providerOptions: ref } });
               if (capabilities.includes('prompt.command')) {
                 emit({ type: 'session.commands', sessionId, commands: frame.commands });
               }
-              if (history === 'replay') for (const item of frame.history) emit({ type: 'timeline.item', sessionId, item });
+              for (const item of frame.history) emit({ type: 'timeline.item', sessionId, item });
               emit({ type: 'session.ready', requestId, sessionId });
+              startup.resolve(true);
               break;
             }
             case 'configured':
@@ -164,9 +239,7 @@ export default function contribute(server: PluginServerContext) {
               if (capabilities.includes('permission')) emit({ type: 'session.permission_resolved', sessionId, permissionId: frame.id });
               break;
             case 'open-failed':
-              runner.closing = true;
-              failed(requestId, frame.message);
-              child.kill();
+              startup.reject(new Error(frame.message));
               break;
             case 'item':
               emit({ type: 'timeline.item', sessionId, item: frame.item });
@@ -177,12 +250,18 @@ export default function contribute(server: PluginServerContext) {
                 ...(frame.message ? { error: { message: frame.message } } : {}) });
               break;
             case 'interrupted':
-              if (frame.message) failed(frame.requestId, frame.message);
-              else emit({ type: 'request.completed', requestId: frame.requestId });
+              runner.interrupt?.resolve(frame.ok);
               break;
           }
         });
-        write(runner, { type: 'open', content, cwd: config.cwd, key, resume: Boolean(saved), mode: config.mode, thinking: config.thinkingOption });
+        try {
+          write(runner, { type: 'open', content, cwd: config.cwd, key, resume: Boolean(saved), history,
+            mode: config.mode, thinking: config.thinkingOption });
+          if (!await waitForResult(startup.promise, openTimeoutMs)) throw new Error('OMP session open timed out');
+        } catch (error) {
+          await finish(runner).catch(cleanup => console.error('Could not close OMP runtime after open failure', cleanup));
+          throw error;
+        }
       }
       return {
         version: 1,
@@ -191,7 +270,7 @@ export default function contribute(server: PluginServerContext) {
           listeners.add(listener);
           return () => { listeners.delete(listener); };
         },
-        async close() { await Promise.all([...runners.values()].map(finish)); },
+        async close() { await Promise.all([...runners.values()].map(runner => finish(runner))); },
         async send(input) {
           if (input.type === 'catalog') {
             try {
@@ -218,7 +297,7 @@ export default function contribute(server: PluginServerContext) {
             const parts = request.type === 'message' ? request.content : [];
             const text = parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n');
             const isCommand = request.type === 'command';
-            if (!runner?.ready || runner.closing || runner.turnId ||
+            if (!runner?.ready || runner.closing || runner.turnId || runner.interrupt ||
                 (isCommand ? !runner.commands?.has(request.name) : !text.trim() || parts.some(part => part.type !== 'text'))) {
               emit({ type: 'session.prompt_result', sessionId, clientMessageId: prompt.clientMessageId,
                 result: { type: 'failed', error: { message: isCommand && !runner?.commands?.has(request.name)
@@ -239,10 +318,15 @@ export default function contribute(server: PluginServerContext) {
           } else if (input.type === 'session.permission' && runner?.ready && !runner.closing) {
             write(runner, { type: 'permission', id: input.permissionId, allow: input.response.behavior === 'allow' });
             if (input.response.behavior === 'deny' && input.response.interrupt) {
-              write(runner, { type: 'interrupt', requestId: input.permissionId });
+              void interrupt(runner, input.sessionId).catch(error => console.error('Could not interrupt OMP after permission denial', error));
             }
-          } else if (input.type === 'session.interrupt' && runner?.ready) {
-            write(runner, { type: 'interrupt', requestId: input.requestId });
+          } else if (input.type === 'session.interrupt') {
+            try {
+              if (runner) await interrupt(runner, input.sessionId);
+              emit({ type: 'request.completed', requestId: input.requestId });
+            } catch (error) {
+              failed(input.requestId, error instanceof Error ? error.message : 'Could not interrupt OMP runtime');
+            }
           } else if (input.type === 'session.close') {
             try {
               if (runner) await finish(runner);
@@ -259,5 +343,9 @@ export default function contribute(server: PluginServerContext) {
       };
     },
   });
-  return async () => { await Promise.all([...allRunners].map(finish)); };
+  return async () => {
+    disposed = true;
+    takeWarm();
+    await Promise.all([...allRunners].map(runner => finish(runner)));
+  };
 }
