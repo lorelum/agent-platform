@@ -33,12 +33,13 @@ func (c *Client) CreateExecutionSecret(ctx context.Context, id string, token, ke
 	return string(out.UID), nil
 }
 func (c *Client) CreateExecutionPod(ctx context.Context, s execution.ExecutionPodSpec) (execution.ExecutionObservation, error) {
-	out, err := c.clientset.CoreV1().Pods(ExecutionNamespace).Create(ctx, executionPod(s), metav1.CreateOptions{})
+	want := executionPod(s, false)
+	out, err := c.clientset.CoreV1().Pods(ExecutionNamespace).Create(ctx, want, metav1.CreateOptions{})
 	if err != nil {
 		// A failed create response is ambiguous. One stable-name read, never another create.
 		p, getErr := c.clientset.CoreV1().Pods(ExecutionNamespace).Get(ctx, s.Name, metav1.GetOptions{})
 		if getErr == nil {
-			if p.UID == "" || !executionOwned(p.Labels, s.ID) || !equality.Semantic.DeepDerivative(executionPod(s).Spec, p.Spec) {
+			if p.UID == "" || !executionOwned(p.Labels, s.ID) || !equality.Semantic.DeepDerivative(want.Spec, p.Spec) {
 				return execution.ExecutionObservation{}, environment.ErrConflict
 			}
 			return observeExecutionPod(p), nil
@@ -69,14 +70,15 @@ func (c *Client) ObserveExecution(ctx context.Context, spec execution.ExecutionP
 			return execution.ExecutionObservation{}, environment.ErrConflict
 		}
 		spec.DeadlineSeconds = *p.Spec.ActiveDeadlineSeconds
-		if !equality.Semantic.DeepDerivative(executionPod(spec).Spec, p.Spec) {
+		if !equality.Semantic.DeepDerivative(executionPod(spec, false).Spec, p.Spec) &&
+			!equality.Semantic.DeepDerivative(executionPod(spec, true).Spec, p.Spec) {
 			return execution.ExecutionObservation{}, environment.ErrConflict
 		}
 	}
 	return observeExecutionPod(p), nil
 }
 func observeExecutionPod(p *corev1.Pod) execution.ExecutionObservation {
-	o := execution.ExecutionObservation{UID: string(p.UID), IP: p.Status.PodIP, Deadline: p.Status.Reason == "DeadlineExceeded"}
+	o := execution.ExecutionObservation{UID: string(p.UID), IP: p.Status.PodIP, Deadline: p.Status.Reason == "DeadlineExceeded", Deleting: p.DeletionTimestamp != nil}
 	for _, cs := range p.Status.InitContainerStatuses {
 		if cs.Name == "inputs" && cs.State.Running != nil {
 			o.InputsWaiting = true

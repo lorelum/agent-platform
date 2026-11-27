@@ -49,12 +49,12 @@
 
 - **运行时镜像归平台**：Node 24、依赖锁固定的 Pi 与 wrapper，由 AP CI 构建，发布线遵循 ADR 0016。升级 Pi 即发布新运行时镜像；execution 受理时固定当时的运行时 digest。
 - **任务环境镜像归调用方**：在调用方自己的隔离 CI 中构建，带工具链和预装依赖，准备过程不带模型或管理凭据。benchmark 已有 formal 镜像流水线。
-- **不构建合并镜像。** Pod 以任务环境镜像作主容器；init 容器把自包含的 Node+Pi+wrapper 从运行时镜像复制到 emptyDir，主容器只读挂载后执行。wrapper 生成指向网关执行入口的 Pi 模型配置。
+- **不构建合并镜像。** Pod 以任务环境镜像作为主容器。Kubernetes 用只读 `image` 卷将固定运行时 digest 的 `rt` 子目录挂到 `/rt`。准入和执行复用节点镜像缓存，省去每 Pod 的运行时复制。wrapper 生成指向网关执行入口的 Pi 模型配置。
 - **环境登记。** 用管理凭据登记 `name → digest`，限定 registry 前缀。准入条件：
   - 镜像平台为 `linux/amd64`，与节点一致；
   - glibc 基线：运行时按 glibc 构建，musl（如 alpine）镜像不支持；
   - 存在 `bash`，可以非 root 运行。
-  - CP 读取镜像 manifest 核对平台；再起一个无网络、无凭据的准入 Pod，在该镜像中用注入的运行时执行 `node --version`、`pi --version` 和 `bash -c true`。任一失败都拒绝登记。
+  - CP 读取镜像 manifest 核对平台，再起一个无网络、无凭据的准入 Pod，在任务环境镜像中使用与执行相同的运行时挂载，执行 `node --version`、`pi --version` 和 `bash -c true`。任一失败都拒绝登记。
 - **准入按组合记录。** 准入结果以（环境 digest，运行时 digest）为单位记录。execution 受理时，如果当前运行时与该环境的组合尚未通过准入，就拒绝执行。升级 Pi 后，须先对新组合重新准入，不在未验证的组合上跑付费执行。
 - **固定与安装。** execution 引用环境名，受理时固定两个 digest，之后不随新的登记或 `framework_images` 变化。登记和执行都不运行安装脚本；执行网络只开放模型出口。
 - **预装依赖接入 workspace。** 镜像里预装的依赖不能直接用：放在 `/workspace` 会被挂载的卷盖住；放在别处时，Node/bun 按 workspace 目录查找模块，而 `NODE_PATH` 对 ESM 和 bun 基本不生效。做法：
@@ -80,7 +80,7 @@
 ### 5. 运行、收集与交付：单 Pod，两个 init 加两个普通容器
 
 - **Pod 组成**：
-  1. init `runtime`：把运行时镜像里的 Node+Pi+wrapper 复制到 emptyDir。
+  1. init `runtime`：以任务 UID 创建工作卷和 scratch 的固定挂载目录。
   2. init `inputs`：CP 镜像的子命令。在 Pod IP 上监听，等待 CP 推送输入包，按输入限制校验后解包到 workspace、session 和输入卷，然后退出。这一步任务还没有启动。
   3. 普通容器 `task`：任务环境镜像，由 wrapper 启动 Pi，stdout/stderr 写入日志卷。
   4. 普通容器 `collector`：CP 镜像的子命令，只读挂载工作卷，一直运行到 CP 确认拉取完成才退出。

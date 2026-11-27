@@ -29,13 +29,11 @@ func admissionPod(namespace, name, image, runtimeImage string) *corev1.Pod {
 	for _, variable := range pi.AdmissionEnvironment() {
 		env = append(env, corev1.EnvVar{Name: variable.Name, Value: variable.Value})
 	}
-	mounts := []corev1.VolumeMount{{Name: "runtime", MountPath: "/rt", ReadOnly: true}, {Name: "scratch", MountPath: "/scratch"}, {Name: "tmp", MountPath: "/tmp"}}
+	mounts := []corev1.VolumeMount{piRuntimeMount(), {Name: "scratch", MountPath: "/scratch"}, {Name: "tmp", MountPath: "/tmp"}}
 	probe := func(check pi.Probe) corev1.Container {
 		return corev1.Container{Name: check.Name, Image: image, ImagePullPolicy: corev1.PullIfNotPresent, Command: check.Command, SecurityContext: security.DeepCopy(), Resources: *resources.DeepCopy(), Env: env, VolumeMounts: mounts}
 	}
-	init := []corev1.Container{
-		{Name: "runtime", Image: runtimeImage, ImagePullPolicy: corev1.PullIfNotPresent, Command: []string{"cp", "-R", "/rt/.", "/rt-out/"}, SecurityContext: security.DeepCopy(), Resources: *resources.DeepCopy(), VolumeMounts: []corev1.VolumeMount{{Name: "runtime", MountPath: "/rt-out"}}},
-	}
+	init := make([]corev1.Container, 0, 2)
 	for _, check := range pi.RuntimeProbes() {
 		init = append(init, probe(check))
 	}
@@ -44,7 +42,7 @@ func admissionPod(namespace, name, image, runtimeImage string) *corev1.Pod {
 		NodeSelector:    map[string]string{"kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64"},
 		SecurityContext: &corev1.PodSecurityContext{FSGroup: ptr.To(int64(10001))},
 		InitContainers:  init, Containers: []corev1.Container{probe(pi.EnvironmentProbe())},
-		Volumes: []corev1.Volume{{Name: "runtime", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: ptr.To(resource.MustParse("512Mi"))}}}, {Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: ptr.To(resource.MustParse("64Mi"))}}}, {Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: ptr.To(resource.MustParse("64Mi"))}}}},
+		Volumes: []corev1.Volume{piRuntimeVolume(runtimeImage), {Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: ptr.To(resource.MustParse("64Mi"))}}}, {Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: ptr.To(resource.MustParse("64Mi"))}}}},
 	}}
 }
 

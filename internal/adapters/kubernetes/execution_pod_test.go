@@ -1,10 +1,10 @@
 package k8s
 
 import (
-	"github.com/lorelum/agent-platform/internal/execution"
 	"reflect"
 	"testing"
 
+	"github.com/lorelum/agent-platform/internal/execution"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -14,7 +14,7 @@ import (
 
 func TestExecutionPodSpec(t *testing.T) {
 	s := execution.ExecutionPodSpec{ID: "exec-one", Name: "ap-exec-one", SecretName: "ap-exec-one", RuntimeImage: "runtime@sha256:runtime", EnvironmentImage: "environment@sha256:environment", CPImage: "cp@sha256:cp", TokenSecretKey: "token", CollectionSecretKey: "collection", DeadlineSeconds: 321, WrapperArgs: []string{"--prompt-file", "/inputs/prompt", "--session", "session-one"}, GatewayAPI: "openai-responses", ModelID: "chosen-model", DependencyMap: `[{"from":"/deps","to":"deps"}]`, CollectDirs: []string{"workspace", "session", "logs"}, CollectExclude: []string{"workspace/deps"}}
-	p := executionPod(s)
+	p := executionPod(s, false)
 	if p.Namespace != "agent-executions" || p.Name != s.Name || !reflect.DeepEqual(p.Labels, map[string]string{"app.kubernetes.io/name": "ap-execution", "app.kubernetes.io/part-of": "agent-platform", "execution-id": s.ID}) {
 		t.Fatal("identity/labels")
 	}
@@ -91,32 +91,30 @@ func TestExecutionPodSpec(t *testing.T) {
 	if len(ps.Volumes) != 4 {
 		t.Fatal("unexpected volume")
 	}
-	total := resource.MustParse("0")
-	for i, v := range ps.Volumes[:3] {
+	if v := ps.Volumes[0]; v.Name != "runtime" || v.Image == nil || v.Image.Reference != s.RuntimeImage || v.Image.PullPolicy != corev1.PullIfNotPresent {
+		t.Fatalf("fixed runtime image volume: %+v", v)
+	}
+	for i, v := range ps.Volumes[1:3] {
 		if v.EmptyDir == nil || v.EmptyDir.Medium != "" || v.EmptyDir.SizeLimit == nil {
 			t.Fatal("disk budget missing")
 		}
-		total.Add(*v.EmptyDir.SizeLimit)
-		want := []string{"512Mi", "2Gi", "512Mi"}[i]
+		want := []string{"2Gi", "512Mi"}[i]
 		if v.EmptyDir.SizeLimit.Cmp(resource.MustParse(want)) != 0 {
 			t.Fatal("volume budget")
 		}
-	}
-	if total.Cmp(resource.MustParse("3Gi")) != 0 {
-		t.Fatal("aggregate budget")
 	}
 	secret := ps.Volumes[3].Secret
 	if secret == nil || secret.SecretName != s.SecretName || *secret.DefaultMode != 0440 || *secret.Optional || !reflect.DeepEqual(secret.Items, []corev1.KeyToPath{{Key: s.CollectionSecretKey, Path: "key"}}) {
 		t.Fatal("only collection key projected")
 	}
-	wantMounts := []corev1.VolumeMount{{Name: "runtime", MountPath: "/rt", ReadOnly: true}, {Name: "work", MountPath: "/workspace", SubPath: "workspace"}, {Name: "work", MountPath: "/session", SubPath: "session"}, {Name: "work", MountPath: "/inputs", SubPath: "inputs", ReadOnly: true}, {Name: "work", MountPath: "/logs", SubPath: "logs"}, {Name: "scratch", MountPath: "/scratch"}, {Name: "scratch", MountPath: "/tmp", SubPath: "tmp"}}
+	wantMounts := []corev1.VolumeMount{{Name: "runtime", MountPath: "/rt", SubPath: "rt", ReadOnly: true}, {Name: "work", MountPath: "/workspace", SubPath: "workspace"}, {Name: "work", MountPath: "/session", SubPath: "session"}, {Name: "work", MountPath: "/inputs", SubPath: "inputs", ReadOnly: true}, {Name: "work", MountPath: "/logs", SubPath: "logs"}, {Name: "scratch", MountPath: "/scratch"}, {Name: "scratch", MountPath: "/tmp", SubPath: "tmp"}}
 	if !reflect.DeepEqual(cs[2].VolumeMounts, wantMounts) {
 		t.Fatal("task fixed paths/shared budgets")
 	}
 	if !reflect.DeepEqual(cs[3].VolumeMounts, []corev1.VolumeMount{{Name: "work", MountPath: "/work", ReadOnly: true}, {Name: "collection-key", MountPath: "/etc/ap-exec", ReadOnly: true}}) {
 		t.Fatal("collector read-only work")
 	}
-	if !reflect.DeepEqual(cs[0].Command, []string{"/bin/sh", "-ec", "cp -R /rt/. /rt-out/; mkdir -p /work/workspace /work/session /work/inputs /work/logs /scratch/home /scratch/pi-agent /scratch/tmp"}) {
+	if !reflect.DeepEqual(cs[0].Command, []string{"/bin/sh", "-ec", "mkdir -p /work/workspace /work/session /work/inputs /work/logs /scratch/home /scratch/pi-agent /scratch/tmp"}) {
 		t.Fatal("fixed subPath preparation")
 	}
 	env := map[string]string{}
@@ -134,6 +132,26 @@ func TestExecutionPodSpec(t *testing.T) {
 	s.WrapperArgs[0] = "changed"
 	if cs[2].Args[0] != "--prompt-file" {
 		t.Fatal("renderer aliases caller arguments")
+	}
+}
+
+func TestObserveExecutionRecoversCopiedRuntimeWithUnrecordedUID(t *testing.T) {
+	s := execution.ExecutionPodSpec{
+		ID: "exec-one", Name: "ap-exec-one", SecretName: "ap-exec-one",
+		RuntimeImage: "runtime@sha256:old", EnvironmentImage: "environment@sha256:env", CPImage: "cp@sha256:cp",
+		DeadlineSeconds: 120,
+	}
+	p := executionPod(s, false)
+	p.UID = "old-pod"
+	size := resource.MustParse("512Mi")
+	p.Spec.Volumes[0].VolumeSource = corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &size}}
+	p.Spec.InitContainers[0].Command[2] = "cp -R /rt/. /rt-out/; mkdir -p /work/workspace /work/session /work/inputs /work/logs /scratch/home /scratch/pi-agent /scratch/tmp"
+	p.Spec.InitContainers[0].VolumeMounts = append([]corev1.VolumeMount{{Name: "runtime", MountPath: "/rt-out"}}, p.Spec.InitContainers[0].VolumeMounts...)
+	p.Spec.Containers[0].VolumeMounts[0].SubPath = ""
+	c := NewExecutionTestClient(fake.NewClientset(p))
+	got, err := c.ObserveExecution(t.Context(), s, "")
+	if err != nil || got.UID != string(p.UID) {
+		t.Fatalf("recover old Pod = %+v, %v", got, err)
 	}
 }
 

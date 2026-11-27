@@ -31,7 +31,10 @@ func TestAdmissionPodIsolationAndCleanup(t *testing.T) {
 		if *pod.Spec.ActiveDeadlineSeconds != 120 || pod.Spec.NodeSelector["kubernetes.io/arch"] != "amd64" {
 			t.Fatal("deadline/platform missing")
 		}
-		for _, vol := range pod.Spec.Volumes {
+		if v := pod.Spec.Volumes[0]; v.Name != "runtime" || v.Image == nil || v.Image.Reference != "runtime@sha256:test" || v.Image.PullPolicy != corev1.PullIfNotPresent {
+			t.Fatalf("runtime image volume: %+v", v)
+		}
+		for _, vol := range pod.Spec.Volumes[1:] {
 			if vol.EmptyDir == nil || vol.EmptyDir.SizeLimit == nil {
 				t.Fatalf("credential or unbounded volume: %+v", vol)
 			}
@@ -45,8 +48,11 @@ func TestAdmissionPodIsolationAndCleanup(t *testing.T) {
 			if len(container.Resources.Limits) != 2 {
 				t.Fatal("resource limits missing")
 			}
+			if m := container.VolumeMounts[0]; m.Name != "runtime" || m.MountPath != "/rt" || m.SubPath != "rt" || !m.ReadOnly {
+				t.Fatalf("%s must probe the read-only runtime mount: %+v", container.Name, m)
+			}
 		}
-		if all[0].Image != "runtime@sha256:test" || all[1].Image != "env@sha256:test" || all[1].Command[0] != "/rt/bin/node" || all[2].Command[0] != "/rt/bin/pi" || all[3].Command[0] != "bash" {
+		if len(all) != 3 || all[0].Image != "env@sha256:test" || all[0].Command[0] != "/rt/bin/node" || all[1].Command[0] != "/rt/bin/pi" || all[2].Command[0] != "bash" {
 			t.Fatalf("probe commands: %+v", all)
 		}
 		pod.Status.Phase = corev1.PodSucceeded

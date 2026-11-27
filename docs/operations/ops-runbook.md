@@ -649,7 +649,7 @@ events --field-selector reason=cert-manager 的事件名`；DNS-01 依赖 Cluste
 
 - 通过现有 `/v1/framework-images` 管理 `pi` 项：repository 指向发布的 `pi-runtime`，tag 使用已完成 main CI 与 release-retag 的不可复用 `baseline-vX.Y`。CP 在准入/受理核验时解析为 linux/amd64 的固定 digest，不新增 per-framework image env。
 - infra-gitops 提供独立的 `agent-admission` 命名空间，与 worker 命名空间分离；不得为准入探针设置任何网络放行策略。预先生效的 NetworkPolicy 必须同时隔离 ingress 与 egress（包括 DNS），例如空 `podSelector`、`policyTypes: [Ingress, Egress]`、空 ingress/egress。CP 检查匹配探针的全部策略；匹配的任一方向放行规则或缺少 deny-all 都使准入失败。
-- CP ServiceAccount 在准入命名空间需要 `pods` 的 create/get/delete 和 `networkpolicies` 的 list 权限。准入 Pod 不挂载 CP/模型/收集密钥，关闭 ServiceAccount token 自动挂载、无 hostNetwork/hostPID，非 root、drop ALL、只读根、seccomp RuntimeDefault；只使用有容量上限的 emptyDir。
+- CP ServiceAccount 在准入命名空间需要 `pods` 的 create/get/delete 和 `networkpolicies` 的 list 权限。准入 Pod 使用固定 digest 的只读运行时镜像卷及有容量上限的 emptyDir，关闭 ServiceAccount token 自动挂载，无 CP/模型/收集密钥、无 hostNetwork/hostPID。探针以非 root 运行，使用 drop ALL、只读根文件系统和 seccomp RuntimeDefault。
 - CP 通过 `DOCKER_CONFIG=/var/run/agent-platform/registry` 读取 `agents/ghcr-pull` 只读挂载的 `config.json`，用于私有镜像元数据检查；单响应上限 4 MiB，总超时 30 秒，镜像不带 credential helper。
 - kubelet 拉取镜像使用各 Namespace 的 `ghcr-pull`：`agents` 的 `control-plane`、`llm-gateway-v2`、`default` SA，以及 `agent-admission`、`agent-executions` 的 `default` SA 均通过 `imagePullSecrets` 引用。SA 变更只影响新 Pod；凭据不挂入任务容器，也不为拉镜像放宽任务网络策略。统一分发与轮换见 [GHCR 凭据指引](https://github.com/lorelum/infra-gitops/blob/main/docs/ghcr-pull-credential.md)，不依赖节点级 GHCR token。
 - 配置 `CONTROL_PLANE_ADMISSION_NAMESPACE` 与逗号分隔的 `CONTROL_PLANE_ENVIRONMENT_REGISTRIES`（例如 `ghcr.io/example/tasks/`，必须带尾 `/`）。两者必须同时设置且 Kubernetes 已配置；部分配置或非法前缀启动失败。完全未配置时读接口可用，准入写接口返回 `ENVIRONMENT_ADMISSION_UNAVAILABLE`。
@@ -659,12 +659,13 @@ events --field-selector reason=cert-manager 的事件名`；DNS-01 依赖 Cluste
 - `PUT /v1/environments/{name}`：`image` 为规范 SHA-256 digest 引用，`dependencies` 为绝对来源路径到 workspace 相对目标路径的映射。目标不可逃逸、重复或嵌套重叠。完整准入通过后才切换名称；平台拒绝或探针失败保存组合失败码但保持原指向及依赖映射。同内容且当前组合已通过时幂等返回，不运行探针。
 - `GET /v1/environments` 查询当前名称；`GET /v1/environments/{name}` 同时返回该 image 的组合准入结果。
 - 更新 Pi runtime 后，旧环境/新 runtime 组合不自动通过。用 `POST /v1/environments/{name}/admission` 对当前组合重新准入；无需请求体。探针返回任何错误（含基础设施不可用、超时、客户端取消）都会覆盖该 image/runtime 组合此前成功的结果；同镜像仅改依赖映射的 PUT 也遵循此规则。重新准入成功前 `Resolve` 返回 `ENVIRONMENT_NOT_ADMITTED`，但不改变已受理 execution 的 digest。输入校验、镜像元数据读取、runtime 解析及排队取消等探针前错误不覆盖已有组合结果。
-- 每次准入由 init 复制运行时，然后在环境镜像中依次执行 `node --version`、`pi --version`、`bash -c true`，固定非 root UID 10001；失败原因由可信 kubelet 状态分类，不保存镜像可控输出。Pod deadline 为 120 秒，成功、失败、取消及创建回复丢失均尝试删除，清理错误不会报告成功。
+- 每次准入使用与任务相同的 Pi 运行时镜像卷，在环境镜像中依次执行 `node --version`、`pi --version`、`bash -c true`，固定非 root UID 10001。失败原因由可信 kubelet 状态分类。Pod deadline 为 120 秒，成功、失败、取消及创建回复丢失均尝试删除，清理错误不会报告成功。
 - 受理核验返回环境和 runtime 的固定 digest 快照，后续名称更新不改变已有快照。
 
 ### 发布核验与回滚
 
 - 先落地静态 namespace/policy/RBAC、registry 网络权限及有效 `ghcr-pull`，再启动 CP 并配置 Pi 映射；空 placeholder 不算凭据就绪。已有环境可逐个准入，不手动 publish/push 镜像，沿 ADR 0016 发布链。
+- 启用前，在执行与准入所在节点验证私有运行时 digest 可以拉取，镜像卷的 `rt` 子目录可以只读挂载并执行。当前环境使用 RKE2/Kubernetes 1.36。升级后的 CP 按记录的 UID 继续管理在途 Pod，UID 尚未落库时核验旧复制布局或新镜像卷布局。回退至只支持复制布局的 CP 前，暂停受理和准入，等待采用镜像卷的执行完成清理，再回退 CP。
 - **fake 仅验证 API 行为与 Pod spec，不证明 CNI 已隔离。** 启用前须在该命名空间真实验证探针不能连接 DNS、公网、网关或 kube-apiserver，并确认无 token/Secret 挂载；网络策略变更期间停止准入。还须以 glibc+bash、musl、缺 bash 三类实际镜像核验成功/失败分类。
 - CP 异常退出会打断同步准入；Pod deadline 停止探针但不负责物理删除。恢复后先按 `app.kubernetes.io/name=ap-environment-admission` 检查并清理遗留探针，再重新发起准入；不自动重跑。
 - 迁移新增 `environments` 与 `environment_admissions` 两表，不预置环境。回滚 CP 可保留表；停止准入并清理探针后回退配置/镜像，不对运行中 DB 手工执行 down。
@@ -703,6 +704,7 @@ inputs/collector 必须使用创建时 CP 镜像 digest，不能用可变 tag �
 - 创建前先持久化创建意图、授权摘要及 instanceId，再登记授权、创建每执行 Secret、创建 Pod。登记失败不建 Pod；创建回复丢失只按稳定名核验 spec/UID，不发第二次 create。重启后已存在创建意图但无法确认 Pod 时记录 `pod_lost`，不重签、重建或重跑；instanceId 变化记录 `authorization_lost` 并停止/删除旧 Pod。
 - task 终止事实取 kubelet 的退出码、信号和 OOM。stop 回执不等于终止；取消意图与自然完成独立。Pod deadline 若仅终止 collector，不改写更早的 task 自然退出事实，产物仍标为期限不可用。任务未启动时取消按 CP 判定记录；无可信 task 终止状态不伪造退出码。
 - 产物必须经签名和 SHA 校验、写盘登记后才交付；摘要不符时只记录期望/实际摘要，不记录响应正文或密钥。完成/失败清理均撤销授权，使用 UID precondition 删除 Pod，并确认其不存在后删除 Secret。清理未完成的已创建记录不进入记录保留删除；孤儿 Pod 按固定 labels 发现，孤儿 Secret 也按固定 labels/稳定名发现；存在 DB 时复用既有清理所有权，无 DB 时核验 UID 后撤销授权并删除。执行 namespace 的 Secret list 权限仅用于此发现。
+- 产物已确认可用且 Pod 已进入 Kubernetes 删除流程时，CP 跳过 collector `/done`，继续确认 Pod 消失后回收 Secret。
 - **资源归属冲突保持 fail-closed**：不同 UID 或不匹配 spec 不被接管，不删除无法确认归属的替代对象；需人工核验并处理冲突后再恢复清理。不要以重复受理、重签或强制改 DB 的方式恢复任务。
 
 真实任务/取消/超时、链式 staged、CP 离线、网络防绕过、RKE2 ephemeral-storage 计量及协议升级须取得对应发布的现场证据；先核对静态资源就位，再启用。局部测试不等于现场验收通过。
