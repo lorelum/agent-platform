@@ -22,17 +22,40 @@ func ownedBy(refs []metav1.OwnerReference, kind string, uid types.UID) bool {
 }
 
 func residentImagesMatch(spec corev1.PodSpec, target *environment.ResidentCombination) bool {
-	if target == nil || len(spec.Containers) != 1 || spec.Containers[0].Name != "codex" || spec.Containers[0].Image != target.Base.Repository+":"+target.Base.Tag || len(spec.InitContainers) != len(target.Agents) {
+	if target == nil || len(spec.Containers) != 1 || spec.Containers[0].Name != "codex" || spec.Containers[0].Image != target.Base.Repository+":"+target.Base.Tag {
+		return false
+	}
+	imageVolume := ompAssetImageVolume(spec)
+	assetCount := len(spec.InitContainers)
+	if imageVolume != nil {
+		image, ok := target.Agents["omp"]
+		if !ok || imageVolume.Reference != image.Repository+":"+image.Tag ||
+			!hasOMPAssetMount(spec.Containers[0].VolumeMounts) {
+			return false
+		}
+		assetCount++
+	}
+	if assetCount != len(target.Agents) {
 		return false
 	}
 	for _, init := range spec.InitContainers {
 		agent := strings.TrimSuffix(init.Name, "-assets")
 		image, ok := target.Agents[agent]
-		if !ok || init.Name != agent+"-assets" || init.Image != image.Repository+":"+image.Tag {
+		if !ok || init.Name != agent+"-assets" || init.Image != image.Repository+":"+image.Tag ||
+			(imageVolume != nil && init.Name == ompAssetContainer) {
 			return false
 		}
 	}
 	return true
+}
+
+func hasOMPAssetMount(mounts []corev1.VolumeMount) bool {
+	for _, mount := range mounts {
+		if mount.Name == ompProgramVolume && mount.MountPath == ompProgramPath {
+			return mount.SubPath == ompImageSubPath && mount.ReadOnly
+		}
+	}
+	return false
 }
 
 func (c *Client) ObserveResident(ctx context.Context, id string, refs environment.ObjectRefs, target *environment.ResidentCombination) (environment.ResidentObservation, error) {
@@ -93,6 +116,9 @@ func (c *Client) ObserveResident(ctx context.Context, id string, refs environmen
 		}
 		for _, container := range pod.Spec.InitContainers {
 			observed.Images[container.Name] = container.Image
+		}
+		if image := ompAssetImageVolume(pod.Spec); image != nil {
+			observed.Images[ompAssetContainer] = image.Reference
 		}
 		observed.Initialized = observed.Target && len(pod.Status.InitContainerStatuses) == len(pod.Spec.InitContainers)
 		for _, status := range pod.Status.InitContainerStatuses {

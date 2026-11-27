@@ -63,11 +63,11 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (environ
 		if init.Name == "codex-assets" {
 			agentImages["codex"] = splitImage(init.Image)
 		}
-		if init.Name == "omp-assets" {
+		if init.Name == ompAssetContainer {
 			hasOMP = true
 		}
 	}
-	if hasOMP {
+	if hasOMP || ompAssetImageVolume(dep.Spec.Template.Spec) != nil {
 		// Live projections cannot prove the accepted masked snapshot/profile/version.
 		// Do not turn a dual-agent worker into a Codex-only fixed target.
 		return environment.WorkerSpec{}, fmt.Errorf("%w: OMP adoption requires its original persisted configuration snapshot; restore the control-plane database", environment.ErrIncomplete)

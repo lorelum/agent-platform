@@ -12,7 +12,57 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-const ompConfigVolume = "omp-config"
+const (
+	ompConfigVolume   = "omp-config"
+	ompProgramVolume  = "omp-program"
+	ompProgramPath    = "/opt/agents/omp"
+	ompImageSubPath   = "opt/agent-assets/omp"
+	ompAssetContainer = "omp-assets"
+)
+
+func ompAssetImageVolume(spec corev1.PodSpec) *corev1.ImageVolumeSource {
+	for i := range spec.Volumes {
+		if spec.Volumes[i].Name == ompProgramVolume {
+			return spec.Volumes[i].Image
+		}
+	}
+	return nil
+}
+
+// Keep the copy layout for a retained Deployment using the same OMP image.
+// Reconcile must not turn an unchanged image target into a Pod replacement.
+func retainOMPAssetCopy(live, want *corev1.PodSpec) {
+	for i := range want.Volumes {
+		volume := &want.Volumes[i]
+		if volume.Name != ompProgramVolume || volume.Image == nil {
+			continue
+		}
+		for _, init := range live.InitContainers {
+			if init.Name != ompAssetContainer || init.Image != volume.Image.Reference {
+				continue
+			}
+			want.InitContainers = append(want.InitContainers, corev1.Container{
+				Name: ompAssetContainer, Image: init.Image,
+				Command: []string{"/usr/local/bin/export-agent-assets"},
+				Args:    []string{ompProgramPath},
+				VolumeMounts: []corev1.VolumeMount{
+					{Name: ompProgramVolume, MountPath: ompProgramPath},
+				},
+				Resources: *want.Containers[0].Resources.DeepCopy(),
+			})
+			volume.VolumeSource = corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
+			for j := range want.Containers[0].VolumeMounts {
+				mount := &want.Containers[0].VolumeMounts[j]
+				if mount.Name == ompProgramVolume {
+					mount.SubPath = ""
+					mount.ReadOnly = false
+					break
+				}
+			}
+			return
+		}
+	}
+}
 
 // readOMPModels verifies the instance-owned models.yml Secret is present, owned
 // and matches the exact accepted bytes. Recovery never refills it from the
@@ -81,6 +131,8 @@ func sameVolumeReference(live, want corev1.Volume) bool {
 		return live.Secret != nil && live.Secret.SecretName == want.Secret.SecretName
 	case want.Projected != nil:
 		return live.Projected != nil && sameProjectedSources(live.Projected.Sources, want.Projected.Sources)
+	case want.Image != nil:
+		return live.Image != nil && *live.Image == *want.Image
 	case want.EmptyDir != nil:
 		return live.EmptyDir != nil
 	}

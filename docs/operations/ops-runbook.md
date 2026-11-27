@@ -132,11 +132,13 @@ GitHub/Lark 配置与 MCP 来源删除先撤销可装配的 DB 来源，再清�
 
 ## 常驻完整候选、固定实例组合与维护切换（#303 / #304）
 
-常驻环境使用公共 `resident-worker` 基座与独立 `codex-assets` / `omp-assets`，默认同时提供两种 agent。一个 Pod、一个常驻主容器；各普通 init 调用 `/usr/local/bin/export-agent-assets /opt/agents/<agent>` 导出固定资产到 `emptyDir`，基座以 `/usr/local/bin/resident-start` 启动。程序卷不是持久数据，不进入 PVC 备份、保留或删除清单。OMP 配置与选择性普通状态见下节。
+常驻环境以 `resident-worker` 为公共基座，以 `/usr/local/bin/resident-start` 启动。Codex init 将 `codex-assets` 导出到 `emptyDir`。新 OMP 模板使用 Kubernetes `image` 卷，把固定 `omp-assets` 镜像中的 `opt/agent-assets/omp` 只读挂载到 `/opt/agents/omp`。程序卷随 Pod 重建，不进入 PVC 备份、保留或删除清单。
 
 资产 init 与主容器顺序复用同一 CPU/内存预算；reconcile 同样校正 init 的 requests/limits 漂移。
 
 实例的 `resident.combination` 保存基座与所选资产的确定引用。创建受理事务一次固定完整候选；同一请求重放、CP 中断后的重试与 reconcile 沿用该目标。重启、故障恢复和 release/wake 不解析共享最新引用。候选登记、`framework_images` 修改及 CP 升级不升级旧实例。
+
+启用新模板前，确认目标节点支持可执行的只读镜像卷及其 `subPath`，当前部署使用 RKE2/Kubernetes 1.36。用独立 Worker 验证热缓存、冷节点镜像拉取，以及 Paseo 中的 OMP 启动和 reload。已有复制布局在 OMP 镜像引用不变时继续沿用。若需回退至只识别复制布局的旧版 CP，先在维护窗口停掉自动对拍，将已切换的 Deployment 恢复为其当前固定 OMP 镜像对应的 `omp-assets` init 与 `emptyDir` 挂载，再启动旧版 CP。保留原 PVC、Secret 和固定镜像引用。
 
 ### 发布完成后原子登记完整候选
 

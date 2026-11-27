@@ -1,6 +1,5 @@
 # Resident worker Deployment 模板（ADR 0029）。一个 Pod、一个公共常驻主容器；
-# 所选 agent 资产各由一个普通 init container 复制到独立 emptyDir，全部成功后主容器启动。
-# 旧 Codex-only 组合仍渲染完全相同的主容器、三块 PVC 与 codex-program 卷。
+# Codex 通过 init 复制到 emptyDir，OMP 直接挂载固定资产镜像。
 # 统一标签（managed-by/container-id/framework/worker）由 renderer 解码后注入。
 apiVersion: apps/v1
 kind: Deployment
@@ -27,15 +26,15 @@ spec:
       # 一张集群 API 凭据放进执行模型生成代码的容器里；执行 Pod 与准入 Pod
       # 早已关闭 automount，此处补齐同一基线。
       automountServiceAccountToken: false
+      {{- if .CodexImage }}
       initContainers:
-      {{- range .Agents }}
-      - name: {{ .Name }}-assets
-        image: {{ .Image }}
+      - name: codex-assets
+        image: {{ .CodexImage }}
         command: ["/usr/local/bin/export-agent-assets"]
-        args: ["/opt/agents/{{ .Name }}"]
+        args: ["/opt/agents/codex"]
         volumeMounts:
-        - name: {{ .Volume }}
-          mountPath: /opt/agents/{{ .Name }}
+        - name: codex-program
+          mountPath: /opt/agents/codex
         resources:
           requests:
             cpu: {{ $.CPURequest }}
@@ -92,9 +91,15 @@ spec:
           initialDelaySeconds: 30
           periodSeconds: 30
         volumeMounts:
-        {{- range .Agents }}
-        - name: {{ .Volume }}
-          mountPath: /opt/agents/{{ .Name }}
+        {{- if .CodexImage }}
+        - name: codex-program
+          mountPath: /opt/agents/codex
+        {{- end }}
+        {{- if .OMPImage }}
+        - name: omp-program
+          mountPath: /opt/agents/omp
+          subPath: opt/agent-assets/omp
+          readOnly: true
         {{- end }}
         {{- if .MCP }}
         - name: mcp-input
@@ -109,7 +114,7 @@ spec:
         - name: worker-content
           mountPath: /var/lib/worker-content
         {{- end }}
-        {{- if .OMP }}
+        {{- if .OMPImage }}
         # 一份 projected 卷同时交付 ConfigMap 的 config.yml 与实例 Secret 的
         # models.yml（无 subPath）；native 启动脚本在 /var/lib/omp-state 与
         # /root/.omp/agent 之间建立显式链接。
@@ -119,7 +124,7 @@ spec:
         - name: omp-state
           mountPath: /var/lib/omp-state
         {{- end }}
-        {{- if .Codex }}
+        {{- if .CodexImage }}
         - name: codex-home
           mountPath: /root/.codex
         {{- end }}
@@ -143,9 +148,15 @@ spec:
             cpu: {{ .CPULimit }}
             memory: {{ .MemoryLimit }}
       volumes:
-      {{- range .Agents }}
-      - name: {{ .Volume }}
+      {{- if .CodexImage }}
+      - name: codex-program
         emptyDir: {}
+      {{- end }}
+      {{- if .OMPImage }}
+      - name: omp-program
+        image:
+          reference: {{ .OMPImage }}
+          pullPolicy: IfNotPresent
       {{- end }}
       {{- if .MCP }}
       - name: mcp-input
@@ -165,7 +176,7 @@ spec:
         persistentVolumeClaim:
           claimName: {{ .ID }}-worker-content
       {{- end }}
-      {{- if .OMP }}
+      {{- if .OMPImage }}
       - name: omp-config
         projected:
           defaultMode: 0440
@@ -184,7 +195,7 @@ spec:
         persistentVolumeClaim:
           claimName: {{ .ID }}-omp-state
       {{- end }}
-      {{- if .Codex }}
+      {{- if .CodexImage }}
       - name: codex-home
         persistentVolumeClaim:
           claimName: {{ .ID }}-codex

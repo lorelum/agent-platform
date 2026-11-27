@@ -162,6 +162,9 @@ func TestProvisionSelectedAgentsHaveOnlySuppliedClaims(t *testing.T) {
 			if len(dep.Spec.Template.Spec.Containers) != 1 || dep.Spec.Template.Spec.Containers[0].Name != "codex" {
 				t.Fatal("shared main-container identity changed")
 			}
+			if selection == "omp" && len(dep.Spec.Template.Spec.InitContainers) != 0 {
+				t.Fatal("OMP-only worker still has an asset-copy init container")
+			}
 		})
 	}
 }
@@ -177,7 +180,13 @@ func TestInspectRejectsUnprovableOMPAdoptionWithoutWrites(t *testing.T) {
 				t.Fatal(err)
 			}
 			if evidence == "state-only" {
-				bundle.Deployment.Spec.Template.Spec.InitContainers = bundle.Deployment.Spec.Template.Spec.InitContainers[:1]
+				volumes := &bundle.Deployment.Spec.Template.Spec.Volumes
+				for i, volume := range *volumes {
+					if volume.Name == ompProgramVolume {
+						*volumes = append((*volumes)[:i], (*volumes)[i+1:]...)
+						break
+					}
+				}
 			}
 			if evidence == "asset-only" {
 				mounts := bundle.Deployment.Spec.Template.Spec.Containers[0].VolumeMounts
@@ -202,4 +211,72 @@ func TestInspectRejectsUnprovableOMPAdoptionWithoutWrites(t *testing.T) {
 			assertNoRetainedWrites(t, cs)
 		})
 	}
+}
+
+func TestReconcilePreservesOMPCopyUntilImageChanges(t *testing.T) {
+	ctx := t.Context()
+	c, cs := newFakeOperator(t)
+	spec := bothAgentSpec()
+	models := []byte("providers: {}\n")
+	spec.OMP.ModelsSHA256 = fmt.Sprintf("%x", sha256.Sum256(models))
+	secrets, err := NewOMPSecrets(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secrets.EnsureInstanceModels(ctx, spec.ContainerID, models); err != nil {
+		t.Fatal(err)
+	}
+	refs, err := c.Provision(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.ExistingRefs = &refs
+	deployments := cs.AppsV1().Deployments(spec.Namespace)
+	dep, err := deployments.Get(ctx, refs.Deployment, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := &dep.Spec.Template.Spec
+	volumeByName(pod.Volumes, "omp-program").VolumeSource = corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
+	mount := mountByName(pod.Containers[0].VolumeMounts, "omp-program")
+	mount.SubPath, mount.ReadOnly = "", false
+	pod.InitContainers = append(pod.InitContainers, corev1.Container{
+		Name: "omp-assets", Image: "ghcr.io/lorelum/agent-platform/omp-assets:baseline-v2.15",
+		Command: []string{"/usr/local/bin/export-agent-assets"},
+		Args:    []string{"/opt/agents/omp"},
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: "omp-program", MountPath: "/opt/agents/omp"},
+		},
+		Resources: pod.Containers[0].Resources,
+	})
+	if _, err := deployments.Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	cs.ClearActions()
+	if _, err := c.Reconcile(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	assertNoRetainedWrites(t, cs)
+
+	image := spec.AgentImages["omp"]
+	image.Tag = "baseline-v2.16"
+	spec.AgentImages["omp"] = image
+	if result, err := c.Reconcile(ctx, spec); err != nil || !result.Changed {
+		t.Fatalf("changing the selected OMP image did not update the Deployment: %+v, %v", result, err)
+	}
+	dep, err = deployments.Get(ctx, refs.Deployment, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod = &dep.Spec.Template.Spec
+	got := volumeByName(pod.Volumes, "omp-program")
+	if got == nil || got.EmptyDir != nil || got.Image == nil || got.Image.Reference != image.Repository+":"+image.Tag ||
+		len(pod.InitContainers) != 1 || pod.InitContainers[0].Name != "codex-assets" {
+		t.Fatalf("upgraded deployment has wrong asset sources: volumes=%+v, init=%+v", pod.Volumes, pod.InitContainers)
+	}
+	cs.ClearActions()
+	if _, err := c.Reconcile(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	assertNoRetainedWrites(t, cs)
 }
