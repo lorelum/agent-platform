@@ -114,7 +114,7 @@ with tempfile.TemporaryDirectory(prefix="resident-init-") as fixtures:
             os.symlink(destination, paseo)
         elif case == "legacy-link":
             os.symlink("/etc/codex-config/config.toml", config)
-        for _ in range(2):
+        for attempt in range(2):
             initialized = subprocess.run(
                 ["/usr/local/bin/resident-start"], timeout=10,
                 env=dict(os.environ, HOME=fixture, PATH=fixtures + "/bin:" + os.environ["PATH"]),
@@ -128,12 +128,20 @@ with tempfile.TemporaryDirectory(prefix="resident-init-") as fixtures:
             else:
                 assert not os.path.islink(config)
                 assert open(config).read() == (user_content if case == "existing" else "default")
-                if case == "existing":
-                    assert open(paseo).read() == user_content
+                with open(paseo) as source:
+                    raw = source.read()
+                if attempt == 0:
+                    first_config = raw
                 else:
-                    native_config = json.load(open(paseo))
-                    assert native_config["daemon"] == json.loads(paseo_template)["daemon"]
-                    assert native_config["agents"]["providers"]["omp"]["enabled"] is True
+                    assert raw == first_config, "Paseo config changed on repeat initialization"
+                expected = json.loads(user_content if case == "existing" else paseo_template)
+                if case != "existing":
+                    expected["agents"] = {"providers": {"omp": {"enabled": True}}}
+                expected["pluginsEnabled"] = True
+                expected["plugins"] = {"ap-omp": {
+                    "source": "directory", "path": "/opt/agents/omp/custom-agent", "enabled": True,
+                }}
+                assert json.loads(raw) == expected
     print("Initialization: new/existing/user links/dangling links/legacy link/identity preservation passed")
 with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
     token = secrets.token_hex(32)

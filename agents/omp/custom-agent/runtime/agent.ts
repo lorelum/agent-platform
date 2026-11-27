@@ -60,6 +60,7 @@ console.log = console.info = console.debug = console.error.bind(console);
 const lines = createInterface({ input: process.stdin });
 let session: AgentSession | undefined;
 let manager: SessionManager | undefined;
+let opening: Promise<void> | undefined;
 let toolAssembly: Awaited<ReturnType<typeof assembleTools>> | undefined;
 let active: { turnId: string; text: string; message: number; canceled: boolean; done: Promise<void> } | undefined;
 let configure: ((input: Extract<RunnerInput, { type: 'configure' }>) => void) | undefined;
@@ -80,6 +81,15 @@ function manualToolItem(entry: z.infer<typeof manualEntry>): ProviderTimelineIte
   const item = { id: `tool:${turnId}:${callId}`, type: 'tool_call' as const, callId, name,
     detail: { type: 'plain_text' as const, text } };
   return status === 'failed' ? { ...item, status, error: text } : { ...item, status, error: null };
+}
+
+function cancelActiveTurn() {
+  const run = active;
+  if (run) run.canceled = true;
+  manualAbort?.abort();
+  for (const resolve of approvals.values()) resolve(false);
+  session?.abortCompaction();
+  return run?.done;
 }
 
 function reportUsage() {
@@ -352,16 +362,9 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
 lines.on('line', async line => {
   const input: RunnerInput = JSON.parse(line);
   if (input.type === 'open') {
-    try {
-      await open(input);
-    } catch (error) {
-      try {
-        await toolAssembly?.dispose();
-      } catch (cleanupError) {
-        console.error(cleanupError);
-      }
+    opening = open(input).catch(error => {
       send({ type: 'open-failed', message: error instanceof Error ? error.message : 'Could not open OMP session' });
-    }
+    });
   } else if (input.type === 'configure' && configure) {
     configure(input);
   } else if (input.type === 'permission') {
@@ -423,14 +426,10 @@ lines.on('line', async line => {
       done.resolve();
     }
   } else if (input.type === 'interrupt') {
-    const run = active;
-    if (run) run.canceled = true;
-    manualAbort?.abort();
-    for (const resolve of approvals.values()) resolve(false);
-    session?.abortCompaction();
+    const done = cancelActiveTurn();
     try {
       await session?.abort();
-      await run?.done;
+      await done;
       send({ type: 'interrupted', ok: true });
     } catch {
       send({ type: 'interrupted', ok: false });
@@ -439,20 +438,18 @@ lines.on('line', async line => {
 });
 lines.on('close', async () => {
   try {
-    const run = active;
-    if (run) run.canceled = true;
-    manualAbort?.abort();
-    for (const resolve of approvals.values()) resolve(false);
-    session?.abortCompaction();
-    await Promise.all([
+    await opening;
+    const done = cancelActiveTurn();
+    const results = await Promise.allSettled([
       toolAssembly?.dispose(),
       (async () => {
         await session?.abort();
-        await run?.done;
+        await done;
         await manager?.flush();
         await session?.dispose();
       })(),
     ]);
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
     process.exit(0);
   } catch (error) {
     console.error(error instanceof Error ? error.message : 'OMP session cleanup failed');

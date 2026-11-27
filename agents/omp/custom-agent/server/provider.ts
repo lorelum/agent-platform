@@ -22,12 +22,12 @@ const savedSession = z.discriminatedUnion('version', [
 const openTimeoutMs = 25_000;
 // Paseo 0.17.4 waits two seconds for an interrupt acknowledgement.
 const interruptTimeoutMs = 1000;
+const run = promisify(execFile);
 
 interface Runner {
   child: ChildProcessWithoutNullStreams;
   closed: Promise<void>;
   ready: boolean;
-  closing: boolean;
   shutdown?: Promise<void>;
   turnId?: string;
   interrupt?: { resolve(acknowledged: boolean): void; done: Promise<void> };
@@ -45,24 +45,37 @@ async function waitForResult<T>(result: Promise<T>, timeout: number) {
 }
 
 async function stopRunner({ child, closed }: Runner, graceMs: number) {
-  child.stdin.end();
+  if (graceMs > 0) child.stdin.end();
   const exited = closed.then(() => true);
   if (graceMs > 0 && await waitForResult(exited, graceMs)) return;
 
   if (process.platform === 'win32' || child.pid === undefined) {
     await terminateProcess(child);
   } else {
+    const groups = new Set([child.pid]);
     try {
-      process.kill(-child.pid, 'SIGKILL');
-    } catch (error) {
-      if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) throw error;
+      if (process.platform === 'linux') {
+        // OMP stdio children have separate groups inside this Bun session.
+        const { stdout } = await run('ps', ['-Ao', 'sid=,pgid='], { timeout: 500 });
+        for (const line of stdout.trim().split('\n')) {
+          const [session, group] = line.trim().split(/\s+/).map(Number);
+          if (session === child.pid && group > 1) groups.add(group);
+        }
+      }
+    } finally {
+      for (const group of groups) {
+        try {
+          process.kill(-group, 'SIGKILL');
+        } catch (error) {
+          if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) throw error;
+        }
+      }
     }
   }
   if (!await waitForResult(exited, 2000)) throw new Error('OMP runtime did not close after termination');
 }
 
 function finish(runner: Runner, graceMs = 3000) {
-  runner.closing = true;
   return runner.shutdown ??= stopRunner(runner, graceMs);
 }
 
@@ -74,7 +87,6 @@ export default function contribute(server: PluginServerContext) {
   const dataDir = process.env.AP_OMP_RUNTIME_DIR ? join(agentDir, 'data') : join(home, 'data');
   const bun = process.env.AP_OMP_BUN ?? 'bun';
   const runnerEnv = { ...process.env, PI_CODING_AGENT_DIR: agentDir, XDG_DATA_HOME: dataDir };
-  const run = promisify(execFile);
   const allRunners = new Set<Runner>();
   let warm: { cwd: string; runner: Runner; expires: ReturnType<typeof setTimeout> } | undefined;
   let disposed = false;
@@ -89,7 +101,7 @@ export default function contribute(server: PluginServerContext) {
       cwd, stdio: 'pipe', windowsHide: true, env: runnerEnv, detached: process.platform !== 'win32',
     });
     const closed = Promise.withResolvers<void>();
-    const runner: Runner = { child, closed: closed.promise, ready: false, closing: false };
+    const runner: Runner = { child, closed: closed.promise, ready: false };
     allRunners.add(runner);
     child.stderr.pipe(process.stderr, { end: false });
     child.stdin.on('error', () => child.kill());
@@ -185,13 +197,13 @@ export default function contribute(server: PluginServerContext) {
           runner.interrupt?.resolve(false);
           if (runners.get(sessionId) === runner) runners.delete(sessionId);
           if (!runner.ready) startup.reject(new Error('OMP runtime exited before opening the session'));
-          else if (!runner.closing) emit({ type: 'session.runtime_failed', sessionId, error: { message: 'OMP runtime exited' } });
+          else if (!runner.shutdown) emit({ type: 'session.runtime_failed', sessionId, error: { message: 'OMP runtime exited' } });
         });
         child.once('error', error => {
           if (!runner.ready) startup.reject(error);
         });
         lines.on('line', line => {
-          if (runner.closing) return;
+          if (runner.shutdown) return;
           let frame: RunnerOutput;
           try {
             frame = JSON.parse(line);
@@ -297,7 +309,7 @@ export default function contribute(server: PluginServerContext) {
             const parts = request.type === 'message' ? request.content : [];
             const text = parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n');
             const isCommand = request.type === 'command';
-            if (!runner?.ready || runner.closing || runner.turnId || runner.interrupt ||
+            if (!runner?.ready || runner.shutdown || runner.turnId || runner.interrupt ||
                 (isCommand ? !runner.commands?.has(request.name) : !text.trim() || parts.some(part => part.type !== 'text'))) {
               emit({ type: 'session.prompt_result', sessionId, clientMessageId: prompt.clientMessageId,
                 result: { type: 'failed', error: { message: isCommand && !runner?.commands?.has(request.name)
@@ -313,9 +325,9 @@ export default function contribute(server: PluginServerContext) {
             if (isCommand) write(runner, { type: 'command', name: request.name, args: request.arguments, turnId });
             else write(runner, { type: 'prompt', text, turnId });
           } else if (input.type === 'session.configure') {
-            if (!runner?.ready || runner.closing || runner.turnId) failed(input.requestId, 'Change OMP settings when the session is idle');
+            if (!runner?.ready || runner.shutdown || runner.turnId) failed(input.requestId, 'Change OMP settings when the session is idle');
             else write(runner, { type: 'configure', requestId: input.requestId, changes: input.changes });
-          } else if (input.type === 'session.permission' && runner?.ready && !runner.closing) {
+          } else if (input.type === 'session.permission' && runner?.ready && !runner.shutdown) {
             write(runner, { type: 'permission', id: input.permissionId, allow: input.response.behavior === 'allow' });
             if (input.response.behavior === 'deny' && input.response.interrupt) {
               void interrupt(runner, input.sessionId).catch(error => console.error('Could not interrupt OMP after permission denial', error));

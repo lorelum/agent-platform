@@ -1,4 +1,5 @@
 import { loadCustomTools } from '@oh-my-pi/pi-coding-agent/extensibility/custom-tools/loader';
+import { disposeLocalMcpHost } from '@oh-my-pi/pi-coding-agent/mcp/host/local';
 import { MCPManager } from '@oh-my-pi/pi-coding-agent/mcp/manager';
 import type { MCPServerConfig } from '@oh-my-pi/pi-coding-agent/mcp/types';
 import { BUILTIN_TOOLS, SPECIAL_TOOL_NAMES } from '@oh-my-pi/pi-coding-agent/tools';
@@ -52,6 +53,14 @@ export async function assembleTools(selection: AssemblySelection, cwd: string) {
   }
 
   const mcp = Object.keys(configs).length ? new MCPManager(cwd, async () => ({ configs: {}, sources: {}, exaApiKeys: [] })) : undefined;
+  async function dispose() {
+    if (!mcp) return;
+    try {
+      await mcp.disconnectAll();
+    } finally {
+      await disposeLocalMcpHost();
+    }
+  }
   try {
     const result = await mcp?.connectServers(configs, {}, undefined, 12000);
     const mcpTools = [];
@@ -74,10 +83,10 @@ export async function assembleTools(selection: AssemblySelection, cwd: string) {
     return {
       customTools, mcpTools, tools: [...customTools, ...mcpTools], unavailable,
       connectedServers: () => mcp?.getConnectedServers() ?? [],
-      dispose: () => mcp?.disconnectAll(),
+      dispose,
     };
   } catch (error) {
-    await mcp?.disconnectAll();
+    await dispose();
     throw error;
   }
 }

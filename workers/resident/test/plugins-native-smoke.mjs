@@ -156,6 +156,7 @@ const customRecord = '/workspace/ap438-session.json';
 const skillFile = `${customHome}/assembly/SKILL.md`;
 if (!restoring) {
   await write('/workspace/ap438.cjs', `const fs = require('node:fs');
+setInterval(() => {}, 1000); // The server stays alive after stdin closes.
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   const { method, id, params } = JSON.parse(line);
   if (id === undefined) return;
@@ -282,6 +283,20 @@ async function customAgentSmoke() {
     .catch(error => { throw new Error('Archiving ap-omp did not close the active model request', { cause: error }); });
   await Promise.all([closed, client.archiveAgent(original.id)]);
   for (const pid of childPids) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  const interrupted = await create(1);
+  ids.push(interrupted.id);
+  // A cached tool list can be served before the stdio child actually starts.
+  const prepared = await customTurn(interrupted.id, 'AP438_FORCE_PREPARE', /AP438_REV_1/);
+  assert.match(prepared.context, /AP438_STDIO_OK/);
+  const running = once(activeTurn, 'started', { signal: AbortSignal.timeout(10_000) });
+  await Promise.all([running, client.sendMessage(interrupted.id, 'AP438_ACTIVE_TURN')]);
+  const [mcpPid, runnerPid] = JSON.parse(await readFile('/workspace/ap438-pids.json', 'utf8'));
+  const disconnected = once(activeTurn, 'closed', { signal: AbortSignal.timeout(10_000) });
+  process.kill(runnerPid, 'SIGSTOP');
+  await Promise.all([disconnected, client.cancelAgent(interrupted.id)]);
+  // The container init reaps the orphan after SIGKILL.
+  for (let attempt = 0; attempt < 20 && await realpath(`/proc/${mcpPid}`).catch(() => null); attempt++) await delay(50);
+  for (const pid of [mcpPid, runnerPid]) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
   const agent = await create(2);
   ids.push(agent.id);
   const current = await customTurn(agent.id, 'AP438_NEW_CONTEXT', /AP438_REV_2/);

@@ -34,7 +34,7 @@ def plugin_smoke(base, program_mount, name, volumes, containers, http_test):
     for phase in ([], ["--restore"]):
         container = name + ("-plugins-restore" if phase else "-plugins")
         containers.append(container)
-        run("docker", "run", "--name", container, "--rm", "--network", "none", *mounts,
+        run("docker", "run", "--name", container, "--rm", "--init", "--network", "none", *mounts,
             "--entrypoint", "node", base, "/tmp/plugins-native-smoke.mjs", *phase)
 
 
