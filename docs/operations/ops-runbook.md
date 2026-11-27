@@ -438,6 +438,8 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/
 kubectl -n agents get pods -l worker=<containerId>
 ```
 
+首次供给直接校验 Kubernetes 创建成功时返回的不可变 Paseo 密码、身份 Secret。遇到同名创建冲突才重新读取并核验；已有 Deployment、PVC 和 Secret 的归属及恢复检查保持不变。
+
 ### 列表与状态
 
 ```bash

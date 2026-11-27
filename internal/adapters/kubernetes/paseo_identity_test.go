@@ -340,6 +340,35 @@ func TestPaseoIdentityConcurrentCreationReusesWinner(t *testing.T) {
 	}
 }
 
+func TestProvisionRejectsInvalidPaseoSecretsReturnedByCreate(t *testing.T) {
+	for _, secretKind := range []string{"password", "identity"} {
+		t.Run(secretKind, func(t *testing.T) {
+			c, cs := newFakeOperator(t)
+			spec := testSpec()
+			name := passwordSecretName(spec.ContainerID)
+			if secretKind == "identity" {
+				name = environment.PaseoIdentitySecretName(spec.ContainerID)
+			}
+			cs.PrependReactor("create", "secrets", func(a k8stesting.Action) (bool, runtime.Object, error) {
+				sec := a.(k8stesting.CreateAction).GetObject().(*corev1.Secret)
+				if sec.Name != name {
+					return false, nil, nil
+				}
+				admitted := sec.DeepCopy()
+				immutable := false
+				admitted.Immutable = &immutable
+				return true, admitted, cs.Tracker().Create(a.GetResource(), admitted, a.GetNamespace())
+			})
+			if _, err := c.Provision(t.Context(), spec); !errors.Is(err, environment.ErrSpecDrift) {
+				t.Fatalf("mutable Paseo %s Secret did not block provision: %v", secretKind, err)
+			}
+			if _, err := cs.AppsV1().Deployments(spec.Namespace).Get(t.Context(), spec.ContainerID, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+				t.Fatalf("deployment must not be created with an invalid Secret: %v", err)
+			}
+		})
+	}
+}
+
 func TestPaseoIdentityHomeCannotBeRedirected(t *testing.T) {
 	spec := testSpec()
 	spec.SecretRefs = append(spec.SecretRefs, environment.SecretRef{EnvVar: "PASEO_HOME", SecretName: "other", Key: "home"})

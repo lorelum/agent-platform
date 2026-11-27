@@ -23,12 +23,16 @@ func (c *Client) readPaseoIdentity(ctx context.Context, spec environment.WorkerS
 	if err != nil {
 		return fmt.Errorf("get Paseo identity Secret: %w", err)
 	}
-	if err := verifyOwnership("Paseo identity Secret", name, sec.Labels, platformLabels(spec)); err != nil {
+	return validatePaseoIdentitySecret(spec, sec)
+}
+
+func validatePaseoIdentitySecret(spec environment.WorkerSpec, sec *corev1.Secret) error {
+	if err := verifyOwnership("Paseo identity Secret", sec.Name, sec.Labels, platformLabels(spec)); err != nil {
 		return err
 	}
 	// Immutable Secrets keep the validated subPath input stable until explicit replacement.
 	if sec.Immutable == nil || !*sec.Immutable || paseo.ValidateIdentity(sec.Data[paseo.IdentityFilename]) != nil {
-		return fmt.Errorf("%w: Paseo identity Secret %s must contain a valid immutable identity", environment.ErrSpecDrift, name)
+		return fmt.Errorf("%w: Paseo identity Secret %s must contain a valid immutable identity", environment.ErrSpecDrift, sec.Name)
 	}
 	return nil
 }
@@ -48,9 +52,9 @@ func (c *Client) provisionPaseoIdentity(ctx context.Context, spec environment.Wo
 	if !apierrors.IsNotFound(err) {
 		return fmt.Errorf("check retained deployment: %w", err)
 	}
-	_, err = c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, name, metav1.GetOptions{})
+	sec, err := c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, name, metav1.GetOptions{})
 	if err == nil {
-		return c.readPaseoIdentity(ctx, spec)
+		return validatePaseoIdentitySecret(spec, sec)
 	}
 	if !apierrors.IsNotFound(err) {
 		return fmt.Errorf("get Paseo identity Secret: %w", err)
@@ -73,15 +77,18 @@ func (c *Client) provisionPaseoIdentity(ctx context.Context, spec environment.Wo
 		return err
 	}
 	immutable := true
-	_, err = c.clientset.CoreV1().Secrets(c.namespace).Create(ctx, &corev1.Secret{
+	created, err := c.clientset.CoreV1().Secrets(c.namespace).Create(ctx, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: platformLabels(spec)},
 		Type:       corev1.SecretTypeOpaque, Immutable: &immutable,
 		Data: map[string][]byte{paseo.IdentityFilename: data},
 	}, metav1.CreateOptions{})
-	if err != nil && !apierrors.IsAlreadyExists(err) {
+	if apierrors.IsAlreadyExists(err) {
+		return c.readPaseoIdentity(ctx, spec)
+	}
+	if err != nil {
 		return fmt.Errorf("create Paseo identity Secret: %w", err)
 	}
-	return c.readPaseoIdentity(ctx, spec)
+	return validatePaseoIdentitySecret(spec, created)
 }
 
 // Existing workers must be migrated explicitly, not rolled by drift repair.
