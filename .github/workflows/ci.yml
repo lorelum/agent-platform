@@ -335,12 +335,17 @@ jobs:
         run: bash scripts/ci-resident-images.sh "$BASE_SHA" "ghcr.io/${GITHUB_REPOSITORY,,}"
 
       # Any resident input changing exercises the complete fixed composition.
+      - name: Verify pinned public Paseo patch context
+        if: steps.resident.outputs.build-base == 'true'
+        run: bash workers/resident/fetch-paseo-patches.sh "${RUNNER_TEMP}/paseo-patches"
+
       - name: Build resident-worker image
         if: steps.resident.outputs.build-base == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
           file: workers/resident/Dockerfile
+          build-contexts: paseo-patches=${{ runner.temp }}/paseo-patches
           push: false
           load: true
           tags: agent-platform/resident-worker:ci
@@ -524,12 +529,17 @@ jobs:
             -t "ghcr.io/${IMAGE_REPOSITORY}/control-plane:sha-${SHORT_SHA}" \
             "${{ steps.images.outputs.source-control-plane }}"
 
+      - name: Verify pinned public Paseo patch context
+        if: steps.images.outputs.build-resident-worker == 'true'
+        run: bash workers/resident/fetch-paseo-patches.sh "${RUNNER_TEMP}/paseo-patches"
+
       - name: Build and push resident-worker image
         if: steps.images.outputs.build-resident-worker == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
           file: workers/resident/Dockerfile
+          build-contexts: paseo-patches=${{ runner.temp }}/paseo-patches
           push: true
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/resident-worker:main
@@ -711,5 +721,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: resident-candidate-${{ github.ref_name }}
-          path: resident-candidate.json
+          path: |
+            resident-candidate.json
+            resident-candidate-central-v1.json
           if-no-files-found: error

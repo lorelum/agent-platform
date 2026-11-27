@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { registerStatusHandlers } from './handlers/status.js';
 import { IpcServer } from './ipc/index.js';
+import { registerPaseoLink } from './paseo/link.js';
 
 const VERSION = '0.1.0';
 const DEFAULT_TCP_PORT = 4600;
@@ -77,6 +78,9 @@ registerInstructionsOperations(server);
 registerMCPOperations(server);
 registerPluginOperations(server);
 const stopLark = registerLarkOperations(server);
+if (process.env.PASEO_LINK_VERSION === 'central-v1') {
+  registerPaseoLink(server);
+}
 const boundPort = await server.listen(port);
 process.stderr.write(`[runtime] ipc listening on :${boundPort}（instance ${server.info.runtimeInstanceId}）\n`);
 await server.runUntilClosed();

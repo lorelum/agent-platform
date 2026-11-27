@@ -10,9 +10,11 @@
 
 ## 设计
 
-常驻环境在同一主容器运行 supervisord、Paseo 官方 server supervisor 和公共 TS 运维 runtime。Codex/OMP 由 Paseo 原生 provider 管理，不另设平台专用 Codex WebSocket 实例、4500 端口或 WS observer。
+常驻环境在同一主容器运行 supervisord、Paseo 原生 PID-lock supervisor 和公共 TS 运维 runtime。Codex/OMP 由 Paseo 原生 provider 管理，不另设平台专用 Codex WebSocket 实例、4500 端口或 WS observer。
 
 原生数据留在 worker 持久卷，平台不复制为 CP 会话数据。Paseo 稳定身份以独立 Secret 保存，见 [ADR 0026](./0026-paseo-identity-secret.md)。程序交付与固定组合见 [ADR 0029](./0029-multi-agent-resident-environment.md)。
+
+接受 `central-v1` 的实例将原生会话入口绑定到 Pod 内 loopback，独立中央入口只负责认证与转发。真实 Session、agent 程序、插件、终端和回执均在 worker 内；中央故障中断观察连接，不直接停止其他 Pod 的任务。中央需经过 CP 授权才可触发当前 Pod 的原生 restart；共享中央不响应用户 daemon shutdown 或更新。原生本地入口不变。
 
 ## 替代方案与取舍
 

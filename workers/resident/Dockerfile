@@ -1,5 +1,6 @@
+# syntax=docker/dockerfile:1
 # Shared resident base: system tools, Paseo and operations runtime; no agent programs.
-# Dependencies remain pinned by package.json and package-lock.json.
+# Paseo source comes from the verified public patch context, including its lock.
 # --- builder: agent-runtime（TS dist + 生产依赖，#92；构建上下文 = 仓库根）---
 # npm 源走 npmmirror（#150 自托管 runner 实测：ap-ci-1 上本镜像构建 10m37s，
 # 大头是 npmjs 国际链路下载）。lockfile 的 integrity 字段由 npm ci 逐包校验，
@@ -12,6 +13,14 @@ RUN cd agent-runtime && npm ci --registry=https://registry.npmmirror.com
 COPY workers/ops-runtime/tsconfig.json agent-runtime/
 COPY workers/ops-runtime/src/ agent-runtime/src/
 RUN cd agent-runtime && npx tsc && npm ci --omit=dev --registry=https://registry.npmmirror.com
+
+FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS paseo-builder
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates g++ make python3 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=paseo-patches / /patch/
+RUN bash /patch/prepare-source.sh /paseo
+WORKDIR /paseo
+RUN --mount=type=cache,target=/root/.npm bash /patch/build-runtime.sh worker /out
 
 # --- runtime ---
 FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe
@@ -48,13 +57,11 @@ COPY --chmod=755 workers/resident/lark-cli /usr/local/bin/lark-cli
 RUN git config --system --add credential.https://github.com.helper '' \
     && git config --system --add credential.https://github.com.helper /usr/local/bin/git-credential-platform-github
 
-# 依赖按 lockfile 全图安装（可复现）；bin 经 PATH 供 supervisord 裸命令解析。
-COPY workers/resident/package.json /opt/worker-deps/package.json
-COPY workers/resident/package-lock.json /opt/worker-deps/package-lock.json
-RUN npm ci --prefix /opt/worker-deps --omit=dev --registry=https://registry.npmmirror.com
-ENV PATH="/opt/agents/codex/node_modules/.bin:/opt/agents/omp/bin:/opt/worker-deps/node_modules/.bin:${PATH}"
+COPY --from=paseo-builder /out/ /opt/worker-deps/
+ENV PATH="/opt/agents/codex/node_modules/.bin:/opt/agents/omp/bin:/opt/worker-deps/bin:/opt/worker-deps/node_modules/.bin:${PATH}"
 
 COPY workers/resident/supervisord.conf /etc/supervisor/supervisord.conf
+COPY --chmod=755 workers/resident/resident-paseo /usr/local/bin/resident-paseo
 COPY --chmod=755 workers/resident/resident-start /usr/local/bin/resident-start
 COPY --chmod=755 workers/resident/mcp-config /usr/local/bin/mcp-config
 COPY workers/resident/omp-plugin-inventory.mjs /usr/local/lib/omp-plugin-inventory.mjs

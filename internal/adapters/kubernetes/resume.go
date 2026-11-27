@@ -44,11 +44,17 @@ func (c *Client) Resume(ctx context.Context, spec environment.WorkerSpec, refs e
 	if err := c.readOMPModels(ctx, spec); err != nil {
 		return environment.ObjectRefs{}, err
 	}
+	if err := c.ensurePaseoLinkSecret(ctx, spec, bundle); err != nil {
+		return environment.ObjectRefs{}, err
+	}
 	// Release deliberately revokes this owned, disposable credential only.
 	if _, err := c.GetOrCreateIPCToken(ctx, spec.ContainerID); err != nil {
 		return environment.ObjectRefs{}, err
 	}
 	if dep == nil {
+		if err := c.confirmFormerPaseoPodsGone(ctx, spec, bundle.Deployment.Name); err != nil {
+			return environment.ObjectRefs{}, err
+		}
 		if _, err := c.clientset.AppsV1().Deployments(c.namespace).Create(ctx, &bundle.Deployment, metav1.CreateOptions{}); err != nil {
 			return environment.ObjectRefs{}, fmt.Errorf("restore retained deployment: %w", classifyProvisionError("deployment", err))
 		}

@@ -21,8 +21,24 @@ func ownedBy(refs []metav1.OwnerReference, kind string, uid types.UID) bool {
 	return false
 }
 
+func residentLinkVersion(spec corev1.PodSpec) string {
+	for _, container := range spec.Containers {
+		if container.Name == "codex" {
+			for _, env := range container.Env {
+				if env.Name == "PASEO_LINK_VERSION" {
+					return env.Value
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func residentImagesMatch(spec corev1.PodSpec, target *environment.ResidentCombination) bool {
 	if target == nil || len(spec.Containers) != 1 || spec.Containers[0].Name != "codex" || spec.Containers[0].Image != target.Base.Repository+":"+target.Base.Tag {
+		return false
+	}
+	if residentLinkVersion(spec) != target.PaseoLinkVersion {
 		return false
 	}
 	imageVolume := ompAssetImageVolume(spec)
@@ -110,7 +126,7 @@ func (c *Client) ObserveResident(ctx context.Context, id string, refs environmen
 		if !owned {
 			return result, fmt.Errorf("%w: resident pod owner differs", environment.ErrConflict)
 		}
-		observed := environment.ResidentPod{UID: string(pod.UID), Name: pod.Name, Images: map[string]string{}, Target: residentImagesMatch(pod.Spec, target), Ready: podIsReady(&pod), Terminating: pod.DeletionTimestamp != nil}
+		observed := environment.ResidentPod{UID: string(pod.UID), Name: pod.Name, IP: pod.Status.PodIP, LinkVersion: residentLinkVersion(pod.Spec), Images: map[string]string{}, Target: residentImagesMatch(pod.Spec, target), Ready: podIsReady(&pod), Terminating: pod.DeletionTimestamp != nil}
 		for _, container := range pod.Spec.Containers {
 			observed.Images[container.Name] = container.Image
 		}

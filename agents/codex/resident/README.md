@@ -4,19 +4,22 @@
 
 | 所有者 | 输入 | 镜像 / 职责 |
 | --- | --- | --- |
-| 公共层 | `workers/resident/Dockerfile`、`resident-start`、`supervisord.conf`、`worker-package*.json` | `resident-worker`：系统工具、Paseo、supervisor、公共 TS 运维 runtime |
+| 公共层 | `workers/resident/Dockerfile`、`paseo-patch.lock`、`resident-start`、`supervisord.conf` | `resident-worker`：系统工具、Paseo、supervisor、公共 TS 运维 runtime |
 | Codex | 本目录 `Dockerfile`、`export-agent-assets`、`worker-package*.json` | `codex-assets`：固定 Codex 0.169.0 程序与专属依赖 |
 | OMP | `agents/omp/resident/Dockerfile`、`export-agent-assets`、`package*.json` | `omp-assets`：OMP 19.1.1、固定 Bun 1.4.4 与专属依赖 |
 | 公共 TS 包 | `workers/ops-runtime/` | IPC 认证/诊断、公共 Paseo 定向 reload、Codex catalog 与 OMP 配置应用；不拥有会话治理 |
 
-三个 Dockerfile 的构建上下文均为**仓库根**。公共层锁定 Paseo CLI 0.17.4，公共 TS 运维 runtime 锁定同版 Paseo client。各 agent 的依赖与锁位于各自资产目录。更新时在对应包目录运行 `npm install --package-lock-only` 重新生成锁文件。镜像通过 `npm ci` 安装，不在启动时联网安装或下载。
+三个 Dockerfile 的构建上下文均为**仓库根**。公共层从经 SHA-256 校验的公开补丁构建固定 Paseo 0.17.4，公共 TS 运维 runtime 锁定同版 Paseo client。各 agent 的依赖与锁位于各自资产目录。更新 npm 依赖时在对应包目录重新生成锁文件。镜像通过 `npm ci` 安装依赖，worker 启动时直接使用镜像内的程序。
 
 ## 构建与真实组合冒烟
 
 仓库根执行（不推送）：
 
 ```sh
-docker build -f workers/resident/Dockerfile -t agent-platform/resident-worker:ci .
+patch_dir=$(mktemp -d)
+trap 'rm -rf -- "$patch_dir"' EXIT
+bash workers/resident/fetch-paseo-patches.sh "$patch_dir/context"
+docker build --build-context paseo-patches="$patch_dir/context" -f workers/resident/Dockerfile -t agent-platform/resident-worker:ci .
 docker build -f agents/codex/resident/Dockerfile -t agent-platform/codex-assets:ci .
 docker build -f agents/omp/resident/Dockerfile -t agent-platform/omp-assets:ci .
 python3 workers/resident/test/image-smoke.py agent-platform/resident-worker:ci agent-platform/codex-assets:ci agent-platform/omp-assets:ci
@@ -52,9 +55,9 @@ python3 workers/resident/test/instructions-smoke.py agent-platform/resident-work
 - PR：任一公共基座、ops-runtime 或 Codex/OMP 资产输入变化，都构建三个镜像并跑实际组合冒烟；Pi execution 保持独立。
 - main：各镜像按自己的输入独立构建，未变化者复用直接前驱的不可变 sha tag；全部发布完成后拉取本提交的基座/资产，运行组合冒烟。`main`/sha tag 本身不是可用候选。
 - baseline tag：复用已完成的 main 产物，完整 retag 清单为 `control-plane resident-worker codex-assets omp-assets llm-gateway-v2 pi-runtime`。任一 retag/pull/组合冒烟失败，不生成/上传候选，不改变上一登记。
-- 只有上述步骤全部通过，CI 才交付 `resident-candidate-<baseline-tag>` artifact，内含 `resident-candidate.json`。同一 run 日志记录实际 pull digest 和组合运行证据。不得从部分存在的 tag 或不同批次手拼候选。
+- 组合冒烟、执行器身份和 mTLS 检查通过后，CI 交付 `resident-candidate-<baseline-tag>` artifact。`resident-candidate.json` 为默认 standalone 候选，`resident-candidate-central-v1.json` 供中央接入部署完成后显式登记。同一 run 日志记录实际 pull digest 和组合运行证据。
 
-候选文件仅有一个完整对象：
+每个候选文件包含一个完整对象。以默认 `resident-candidate.json` 的镜像字段为例：
 
 ```json
 {
@@ -66,7 +69,7 @@ python3 workers/resident/test/instructions-smoke.py agent-platform/resident-work
 }
 ```
 
-管理员从成功的 tag 发布 CI 下载 `resident-candidate.json`，核对来源后原样登记。Control Plane 校验固定镜像仓库、相同 tag 和完整组合，不访问 GitHub 发布 API。`image-smoke.py --candidate PATH` 只在组合成功后写入文件；本地 `:ci` 冒烟文件不是发布候选。不复用 release tag，不逐仓库读取 latest。
+管理员下载与目标接入模式匹配的 CI 产物，核对来源后原样登记。中央候选包含 `paseoLinkVersion: central-v1`。Control Plane 校验固定镜像仓库、相同 tag 和完整组合。`image-smoke.py --candidate PATH` 只在组合冒烟成功后写入两个文件，发布登记使用成功 tag run 的产物。
 
 候选登记不滚动旧实例；创建/显式整组更新的固定引用、running/released/Deployment 缺失旧记录事实核对、维护切换、原数据和身份恢复均归 #304。旧一体镜像不可能凭改记录转换为等价拆分资产；切换必须显式确认中断和程序变化。备份与迁移流程见 [运维手册](../../../docs/operations/ops-runbook.md)，架构边界见 [ADR 0029](../../../docs/adr/0029-multi-agent-resident-environment.md)。
 
@@ -74,6 +77,6 @@ python3 workers/resident/test/instructions-smoke.py agent-platform/resident-work
 
 显式配置应用是文件 SHA-256 到位 → 本地目标 provider/cwd 目录刷新与模型确认 → 逐项原生 reload 顶层会话。Codex 与 OMP 共用 `workers/ops-runtime/src/paseo/reload.ts`，只重载选定 provider，不重启共享 Paseo、IPC 或 Pod；部分失败按文件/目录/会话显示，不自动重建或续跑。见 [ADR 0030](../../../docs/adr/0030-targeted-codex-catalog-reload.md)。
 
-公共 supervisor 直接运行 Paseo 官方 `/opt/worker-deps/node_modules/@getpaseo/server/dist/scripts/supervisor-entrypoint.js`，保留 `--no-relay --no-inject-mcp --no-web-ui`。正常 SIGTERM 仅发给 PID-lock owner，20s 后以进程组兜底；不删 PID lock、不按端口杀进程。
+公共 supervisor 通过 `resident-paseo` 启动原生 PID-lock supervisor，按已受理组合选择 standalone 或中央执行器。保持 `--no-relay --no-inject-mcp --no-web-ui`。正常 SIGTERM 仅发给 PID-lock owner，20s 后以进程组兜底；不删 PID lock、不按端口杀进程。
 
 普通数据保留边界见[常驻数据保留说明](../../../docs/acceptance/resident-data-retention.md)。程序卷可重建，不属于持久数据或备份；不提供运行中独立安装/卸载 agent。身份私钥仍以每实例 immutable Secret 为真源，普通初始化和程序交付均不写身份。

@@ -6,6 +6,7 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/environment"
+	"github.com/lorelum/agent-platform/internal/native/paseo"
 )
 
 // UpdateCombination preserves the creation-time agent set.
@@ -26,6 +27,18 @@ func (c *Creator) UpdateCombination(ctx context.Context, id, key string, revisio
 	if err != nil {
 		return environment.Container{}, false, err
 	}
+	var observedServerID string
+	if target.PaseoLinkVersion == paseo.LinkVersion {
+		if c.paseoLink == nil {
+			return environment.Container{}, false, fmt.Errorf("central Paseo is not configured: %w", apperr.ErrConflict)
+		}
+		if refs.Combination.PaseoLinkVersion == "" && (refs.PaseoServerID == "" || container.Status == environment.StatusRunning) {
+			observedServerID, err = c.paseoLink.legacyServerID(ctx, container)
+			if err != nil {
+				return environment.Container{}, false, err
+			}
+		}
+	}
 	if err := residentTargetCapabilities(refs.Combination, target); err != nil {
 		return environment.Container{}, false, err
 	}
@@ -41,7 +54,7 @@ func (c *Creator) UpdateCombination(ctx context.Context, id, key string, revisio
 			return environment.Container{}, false, err
 		}
 	}
-	accepted, replay, err := c.store.AcceptResidentUpdate(ctx, id, key, revision, target)
+	accepted, replay, err := c.store.AcceptResidentUpdate(ctx, id, key, revision, target, observedServerID)
 	if err != nil {
 		return environment.Container{}, replay, err
 	}

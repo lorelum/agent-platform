@@ -18,6 +18,8 @@ type ResidentPod struct {
 	Initialized bool              `json:"initialized"`
 	Terminating bool              `json:"terminating"`
 	Failure     string            `json:"failure,omitempty"`
+	IP          string            `json:"-"`
+	LinkVersion string            `json:"-"`
 }
 
 type ResidentObservation struct {
@@ -33,6 +35,16 @@ type ResidentObservation struct {
 
 type residentObserver interface {
 	ObserveResident(context.Context, string, ObjectRefs, *ResidentCombination) (ResidentObservation, error)
+}
+
+// CurrentPod returns the unique initialized writer for the accepted target.
+// A terminating Pod counts: no next route until the prior writer is gone.
+func (o ResidentObservation) CurrentPod() (ResidentPod, bool) {
+	if !o.TemplateMatches || o.DesiredReplicas != 1 || len(o.Pods) != 1 || o.State == "failed" {
+		return ResidentPod{}, false
+	}
+	pod := o.Pods[0]
+	return pod, pod.UID != "" && pod.Target && pod.Ready && pod.Initialized && !pod.Terminating && pod.Failure == ""
 }
 
 // ObserveResident reads resource facts without invoking readiness waits, token

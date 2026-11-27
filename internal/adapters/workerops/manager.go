@@ -181,6 +181,25 @@ func (m *Manager) Call(ctx context.Context, containerID, method string, params a
 	return h.call(ctx, method, params)
 }
 
+// CallPaseo captures the client and UID in the same snapshot so a reconnect
+// cannot redirect a request to the replacement Pod.
+func (m *Manager) CallPaseo(ctx context.Context, id, podUID, method string, params any) (json.RawMessage, error) {
+	m.mu.Lock()
+	h := m.handles[id]
+	m.mu.Unlock()
+	if h == nil {
+		return nil, ErrNoHandle
+	}
+	h.mu.Lock()
+	client := h.client
+	valid := h.snap.State == StateHealthy && podUID != "" && h.snap.PodUID == podUID
+	h.mu.Unlock()
+	if !valid || client == nil {
+		return nil, ErrNotConnected
+	}
+	return client.Call(ctx, method, params)
+}
+
 // ---------------------------------------------------------------- Handle --
 
 // Handle 一个容器的通道生命周期（后台重连循环 + 当前连接指针）。
