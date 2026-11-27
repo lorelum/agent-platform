@@ -128,6 +128,7 @@ jobs:
               - .dockerignore
               - .github/workflows/ci.yml
               - agents/omp/resident/**
+              - agents/omp/custom-agent/**
             llm-gateway-v2:
               - .github/workflows/ci.yml
               - .dockerignore
@@ -146,6 +147,7 @@ jobs:
               - '**'
               - '!web/**'
               - '!agents/pi/execution/**'
+              - '!agents/omp/custom-agent/**'
               - '!docs/**'
               - '!**/*.md'
             web:

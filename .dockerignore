@@ -5,6 +5,7 @@
 .vscode
 **/node_modules
 **/dist
+agents/omp/custom-agent/server/build
 # Go test sources are exercised from the checkout, not compiled into runtime images.
 **/*_test.go
 build
