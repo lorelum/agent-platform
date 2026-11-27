@@ -126,7 +126,7 @@ func (c *Client) ObserveResident(ctx context.Context, id string, refs environmen
 		if !owned {
 			return result, fmt.Errorf("%w: resident pod owner differs", environment.ErrConflict)
 		}
-		observed := environment.ResidentPod{UID: string(pod.UID), Name: pod.Name, IP: pod.Status.PodIP, LinkVersion: residentLinkVersion(pod.Spec), Images: map[string]string{}, Target: residentImagesMatch(pod.Spec, target), Ready: podIsReady(&pod), Terminating: pod.DeletionTimestamp != nil}
+		observed := environment.ResidentPod{UID: string(pod.UID), Name: pod.Name, IP: pod.Status.PodIP, Images: map[string]string{}, Target: residentImagesMatch(pod.Spec, target), Ready: podIsReady(&pod), Terminating: pod.DeletionTimestamp != nil}
 		for _, container := range pod.Spec.Containers {
 			observed.Images[container.Name] = container.Image
 		}

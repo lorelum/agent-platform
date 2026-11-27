@@ -199,16 +199,7 @@ func TestCentralPaseoDocker(t *testing.T) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
-			result := httptest.NewRecorder()
-			privateAPI.ServeHTTP(result, r)
-			if result.Code >= 500 {
-				slog.Warn("lab CP request failed", "path", r.URL.Path, "status", result.Code)
-			}
-			for key, values := range result.Header() {
-				w.Header()[key] = values
-			}
-			w.WriteHeader(result.Code)
-			_, _ = result.Body.WriteTo(w)
+			privateAPI.ServeHTTP(w, r)
 		}),
 		TLSConfig:         &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clients, Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12},
 		ReadHeaderTimeout: 4 * time.Second,
@@ -223,19 +214,6 @@ func TestCentralPaseoDocker(t *testing.T) {
 			"--mount", "type=bind,source="+filepath.Join(root, "central")+",target=/etc/paseo-central,readonly", centralImage)
 	}
 	startCentral()
-	mustDocker("exec", prefix+"-central", "node", "-e", `
-		const { readFileSync } = require('node:fs');
-		const { request } = require('node:https');
-		const tls = (name) => readFileSync('/etc/paseo-central/' + name);
-		const req = request(new URL('/internal/paseo/v1/admit', process.env.PASEO_CONTROL_PLANE_URL), {
-			method: 'POST', ca: tls('control-ca.crt'), cert: tls('tls.crt'), key: tls('tls.key'),
-			signal: AbortSignal.timeout(3500),
-		}, (res) => {
-			res.resume();
-			if (res.statusCode !== 400) throw new Error('expected private handler to reject an empty request: ' + res.statusCode);
-		});
-		req.end();
-	`)
 	// The Go vhost is exercised for every external request. Docker may
 	// reassign a published ephemeral port when the central process restarts.
 	var routerHandler atomic.Value

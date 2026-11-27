@@ -57,8 +57,18 @@ func (c *Creator) CheckResidentUpdate(ctx context.Context, id string) (ResidentU
 }
 
 func residentTargetCapabilities(current *environment.ResidentCombination, target environment.ResidentCombination) error {
-	if current != nil && ((current.MCPVersion != "" && current.MCPVersion != target.MCPVersion) || (current.GHVersion != "" && current.GHVersion != target.GHVersion) || (current.LarkVersion != "" && current.LarkVersion != target.LarkVersion) || (current.PluginInstallVersion == "2" && target.PluginInstallVersion != "2")) {
+	if losesResidentCapabilities(*current, target) {
 		return fmt.Errorf("registered candidate lacks accepted capability evidence; maintenance required, not an automatic downgrade: %w", apperr.ErrConflict)
 	}
+	if current.PaseoLinkVersion == "" && target.PaseoLinkVersion != "" && losesResidentCapabilities(target, *current) {
+		return fmt.Errorf("central Paseo cutover needs a rollback-compatible standalone combination; update standalone first: %w", apperr.ErrConflict)
+	}
 	return nil
+}
+
+func losesResidentCapabilities(current, target environment.ResidentCombination) bool {
+	return (current.MCPVersion != "" && current.MCPVersion != target.MCPVersion) ||
+		(current.GHVersion != "" && current.GHVersion != target.GHVersion) ||
+		(current.LarkVersion != "" && current.LarkVersion != target.LarkVersion) ||
+		(current.PluginInstallVersion == "2" && target.PluginInstallVersion != "2")
 }

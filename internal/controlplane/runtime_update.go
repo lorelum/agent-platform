@@ -27,6 +27,9 @@ func (c *Creator) UpdateCombination(ctx context.Context, id, key string, revisio
 	if err != nil {
 		return environment.Container{}, false, err
 	}
+	if err := residentTargetCapabilities(refs.Combination, target); err != nil {
+		return environment.Container{}, false, err
+	}
 	var observedServerID string
 	if target.PaseoLinkVersion == paseo.LinkVersion {
 		if c.paseoLink == nil {
@@ -38,9 +41,6 @@ func (c *Creator) UpdateCombination(ctx context.Context, id, key string, revisio
 				return environment.Container{}, false, err
 			}
 		}
-	}
-	if err := residentTargetCapabilities(refs.Combination, target); err != nil {
-		return environment.Container{}, false, err
 	}
 	if _, hasOMP := refs.Combination.Agents["omp"]; hasOMP {
 		applied, found, err := c.store.GetAppliedOMPConfig(ctx, id)

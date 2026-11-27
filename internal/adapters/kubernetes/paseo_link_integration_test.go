@@ -270,14 +270,22 @@ func TestCentralPaseoGrantRejectsDriftAndRevocation(t *testing.T) {
 	paseoCode(t, err, controlplane.PaseoInvalidCredentials)
 	_, err = f.link.Admit(ctx, "forged."+host, password)
 	paseoCode(t, err, controlplane.PaseoUnknownWorker)
+	const verifierLag = 500 * time.Millisecond
 	admitted, err := f.link.Admit(ctx, host, password)
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant, err := paseo.VerifySessionGrant(f.grantKey.Public().(ed25519.PublicKey), admitted.Grant, time.Now())
+	grant, err := paseo.VerifySessionGrant(f.grantKey.Public().(ed25519.PublicKey), admitted.Grant, time.Now().Add(-verifierLag))
 	if err != nil || grant.OwnerID != "owner-a" || grant.OwnerRevision != 1 || grant.PodUID != "first" || grant.ServerID != refs.PaseoServerID ||
 		admitted.Endpoint != "https://"+paseo.ServiceDNS(labWorkerA, labNamespace)+":7771" {
 		t.Fatalf("unexpected grant identity: %+v (%v)", grant, err)
+	}
+	download, err := f.link.ResolveRoute(ctx, host, "download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if remaining := time.UnixMilli(download.ExpiresAt).Sub(time.Now().Add(-verifierLag)); remaining <= 0 || remaining > paseo.ResourceTTL {
+		t.Fatalf("download grant rejected by a slow verifier: remaining %v", remaining)
 	}
 	if err := f.link.RestartRuntime(ctx, admitted.Grant, "native-id", true); err != nil || evidence.restarts != 1 {
 		t.Fatalf("restart not accepted: %v", err)
@@ -346,6 +354,9 @@ func TestCentralPaseoMigrationBindsObservedIdentityAndRestoresLegacy(t *testing.
 	ctx := t.Context()
 	evidence := &paseoEvidence{podUID: "central", serverID: paseo.NewServerID(), ready: true}
 	f := newPaseoFixture(t, evidence, paseo.SessionTTL, t.TempDir())
+	// A published base supports both modes. Using the same images exercises
+	// the mode check even when the live Pod has the expected image tags.
+	f.central.Base = f.legacy.Base
 	listener, err := net.Listen("tcp", "127.0.0.49:6767")
 	if err != nil {
 		t.Fatal(err)
@@ -373,6 +384,24 @@ func TestCentralPaseoMigrationBindsObservedIdentityAndRestoresLegacy(t *testing.
 	}
 	if err = f.store.SetContainerStatus(ctx, labWorkerA, environment.StatusRunning); err != nil {
 		t.Fatal(err)
+	}
+	incompatible := f.central
+	incompatible.GHVersion = environment.ManagedGHVersion
+	if err = f.store.SetResidentCandidate(ctx, incompatible); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.creator.CheckResidentUpdate(ctx, labWorkerA); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("check offered a migration whose rollback would drop managed gh: %v", err)
+	}
+	if _, _, err = f.creator.UpdateCombination(ctx, labWorkerA, "incompatible", 0, incompatible); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("accepted a migration whose rollback would drop managed gh: %v", err)
+	}
+	if err = f.store.SetResidentCandidate(ctx, f.central); err != nil {
+		t.Fatal(err)
+	}
+	check, err := f.creator.CheckResidentUpdate(ctx, labWorkerA)
+	if err != nil || check.Status != "available" || check.Target.PaseoLinkVersion != paseo.LinkVersion {
+		t.Fatalf("same-image mode change did not offer an update: %+v, %v", check, err)
 	}
 	if address, central, err := f.link.VhostRoute(ctx, labWorkerA); central || err != nil || address != paseo.ServiceDNS(labWorkerA, labNamespace)+":6767" {
 		t.Fatalf("legacy route: %q %v %v", address, central, err)

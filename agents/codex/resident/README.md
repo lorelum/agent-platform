@@ -52,7 +52,7 @@ python3 workers/resident/test/instructions-smoke.py agent-platform/resident-work
 
 ## CI 与完整候选交付
 
-- PR：任一公共基座、ops-runtime 或 Codex/OMP 资产输入变化，都构建三个镜像并跑实际组合冒烟；Pi execution 保持独立。
+- PR：公共基座、ops-runtime、Codex/OMP 资产或 resident 冒烟输入发生变化时，运行完整组合冒烟。镜像输入未变化的组件优先复用 PR 基线提交已验证的镜像 digest。仅修改冒烟脚本和夹具时也可复用三张镜像。Pi execution 独立验证。
 - main：各镜像按自己的输入独立构建，未变化者复用直接前驱的不可变 sha tag；全部发布完成后拉取本提交的基座/资产，运行组合冒烟。`main`/sha tag 本身不是可用候选。
 - baseline tag：复用已完成的 main 产物，完整 retag 清单为 `control-plane resident-worker codex-assets omp-assets llm-gateway-v2 pi-runtime`。任一 retag/pull/组合冒烟失败，不生成/上传候选，不改变上一登记。
 - 组合冒烟、执行器身份和 mTLS 检查通过后，CI 交付 `resident-candidate-<baseline-tag>` artifact。`resident-candidate.json` 为默认 standalone 候选，`resident-candidate-central-v1.json` 供中央接入部署完成后显式登记。同一 run 日志记录实际 pull digest 和组合运行证据。

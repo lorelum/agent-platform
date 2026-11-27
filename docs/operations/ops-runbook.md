@@ -23,7 +23,7 @@ Dependabot 告警不等于线上版本清单，也不覆盖镜像系统包漏洞
 
 ## 中央 Paseo 接入
 
-固定公开补丁提交和归档 SHA-256 后发布中央镜像与常驻基座。`workers/resident/paseo-patch.lock` 保存一行 `<commit SHA> <archive SHA-256>`。CP 部署并验证私有接入后才登记包含 `paseoLinkVersion: central-v1` 的候选。旧实例按现有 runtime-update 明确接受切换，缺少 `server-id` 观测的 released 实例先显式唤醒。回退目标由 runtime-update check 的 `rollbackTarget` 返回，提交同一个更新接口，使用当前 revision 和新幂等键。正式原卷切换和回退需执行现场演练。
+固定公开补丁提交和归档 SHA-256 后发布中央镜像与常驻基座。`workers/resident/paseo-patch.lock` 保存一行 `<commit SHA> <archive SHA-256>`。CP 部署并验证私有接入后才登记包含 `paseoLinkVersion: central-v1` 的候选。旧实例按现有 runtime-update 明确接受切换，缺少 `server-id` 观测的 released 实例先显式唤醒。若切换到中央模式同时引入旧组合不具备的能力，先用 standalone 候选完成这项能力更新，再接受中央切换。回退目标由 runtime-update check 的 `rollbackTarget` 返回，提交同一个更新接口，使用当前 revision 和新幂等键。正式原卷切换和回退需执行现场演练。
 
 | 所有者 | 配置与挂载 |
 |---|---|
@@ -32,6 +32,8 @@ Dependabot 告警不等于线上版本清单，也不覆盖镜像系统包漏洞
 | Worker | CP 动态创建每实例 `<id>-paseo-link` immutable Secret，挂载到 `/etc/paseo-link`。包含独立服务私钥、与 `<id>.<namespace>.svc.cluster.local` 匹配的证书、中央客户端 CA 和 Ed25519 grant 公钥。使用现有 namespace Secret 权限和 purge 所有权检查。 |
 
 CP 的授权监听只允许中央访问。中央入口只允许 worker-router，动态 worker :7771 只允许中央，:4600 和 legacy :6767 只允许 CP。保留 worker 既有出向，中央仅需 CP 授权口、worker :7771 和集群 DNS。由 infra-gitops 将这些端口与源 selector 合并到现有 NetworkPolicy。关闭中央配置前先逐实例回退。链路 Secret 的证书过期或信任不匹配时实例拒绝新授权，证书及签发输入变更需要计划内重建服务与 worker 链路 Secret。
+
+CP 将会话和下载授权最长签发为 59 秒和 9 秒，为中央和 worker 的校验时钟预留 1 秒余量。各节点维持时钟同步，中央默认每 20 秒续期。
 
 远端脚本预览需要其独立 origin 的 DNS、证书和明确的 Host 到 worker 映射。当前 canonical ingress 没有这项映射；中央拒绝预览代理并省略远端预览 URL，Pod 内原生 loopback 预览继续可用。
 

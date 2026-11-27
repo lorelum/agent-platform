@@ -1,9 +1,12 @@
 #!/bin/sh
 set -eu
 
-! command -v codex
-! command -v omp
-test ! -e /opt/agents/codex && test ! -e /opt/agents/omp
+for agent in codex omp; do
+    if command -v "$agent" >/dev/null || [ -e "/opt/agents/$agent" ]; then
+        echo "Unexpected $agent program in the resident base" >&2
+        exit 1
+    fi
+done
 version=$(paseo-worker --link-version)
 test "$version" = central-v1
 

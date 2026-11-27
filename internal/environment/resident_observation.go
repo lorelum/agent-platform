@@ -19,7 +19,6 @@ type ResidentPod struct {
 	Terminating bool              `json:"terminating"`
 	Failure     string            `json:"failure,omitempty"`
 	IP          string            `json:"-"`
-	LinkVersion string            `json:"-"`
 }
 
 type ResidentObservation struct {

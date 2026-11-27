@@ -84,7 +84,8 @@ try {
   const token = await a.requestDownloadToken('/workspace', 'private.txt');
   assert.ok(token.token);
   const path = `/api/files/download?token=${encodeURIComponent(token.token)}`;
-  assert.equal((await get(bID, path)).status, 403);
+  const foreignDownload = await get(bID, path);
+  assert.equal(foreignDownload.status, 403, `cross-worker download: ${foreignDownload.body}`);
   assert.deepEqual(await get(aID, path), {status:200, body:aID});
   for (const path of ['/mcp/agents', '/_paseo/worker/lease', '/_paseo/local/link-status', '/preview']) {
     assert.equal((await get(aID, path)).status, 404);

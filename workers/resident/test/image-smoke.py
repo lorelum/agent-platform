@@ -171,10 +171,13 @@ def main():
     args = parser.parse_args()
     if args.plugins_only and args.candidate:
         parser.error("--candidate requires the complete composition smoke")
-    candidate = {"base": image_spec(args.base), "agents": {"codex": image_spec(args.codex), "omp": image_spec(args.omp)}, "ghVersion": "2.97.0", "mcpVersion": "1", "larkVersion": "1.0.99"}
     link_version = smoke(args.base, args.codex, args.omp, args.plugins_only, args.http_test)
-    candidate["pluginInstallVersion"] = "2"
     if args.candidate:
+        candidate = {
+            "base": image_spec(args.base),
+            "agents": {"codex": image_spec(args.codex), "omp": image_spec(args.omp)},
+            "ghVersion": "2.97.0", "mcpVersion": "1", "larkVersion": "1.0.99", "pluginInstallVersion": "2",
+        }
         central_candidate = args.candidate.with_name(f"{args.candidate.stem}-{link_version}{args.candidate.suffix}")
         for path, composition in ((args.candidate, candidate),
                                   (central_candidate, {**candidate, "paseoLinkVersion": link_version})):

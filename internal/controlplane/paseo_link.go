@@ -65,8 +65,12 @@ func NewPaseoLink(env *environment.Service, accounts PaseoAccountStore, runtime 
 		sessionTTL <= 0 || sessionTTL > paseo.SessionTTL || resourceTTL <= 0 || resourceTTL > paseo.ResourceTTL {
 		return nil, fmt.Errorf("invalid central Paseo configuration: %w", apperr.ErrInvalid)
 	}
+	// The central and worker verifiers measure remaining time on their own clocks.
+	const clockSkewBudget = time.Second
 	return &PaseoLink{env: env, accounts: accounts, runtime: runtime, namespace: namespace, suffix: suffix,
-		private: private, public: private.Public().(ed25519.PublicKey), sessionTTL: sessionTTL, resourceTTL: resourceTTL}, nil
+		private: private, public: private.Public().(ed25519.PublicKey),
+		sessionTTL:  min(sessionTTL, paseo.SessionTTL-clockSkewBudget),
+		resourceTTL: min(resourceTTL, paseo.ResourceTTL-clockSkewBudget)}, nil
 }
 
 func (c *Creator) SetPaseoLink(link *PaseoLink) { c.paseoLink = link }
@@ -126,7 +130,7 @@ func (s *PaseoLink) targetLocked(ctx context.Context, id string) (paseoTarget, e
 	if refs.Combination == nil || refs.Combination.PaseoLinkVersion == "" {
 		return paseoTarget{endpoint: net.JoinHostPort(dns, "6767"), pod: pod}, nil
 	}
-	if refs.Combination.PaseoLinkVersion != paseo.LinkVersion || pod.LinkVersion != paseo.LinkVersion || !paseo.ValidServerID(refs.PaseoServerID) {
+	if refs.Combination.PaseoLinkVersion != paseo.LinkVersion || !paseo.ValidServerID(refs.PaseoServerID) {
 		return paseoTarget{}, paseoError(PaseoTargetChanged, nil)
 	}
 	data, err := s.runtime.CallPaseo(ctx, id, pod.UID, "paseo/inspect", struct {

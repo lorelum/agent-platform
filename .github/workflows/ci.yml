@@ -69,6 +69,7 @@ jobs:
     outputs:
       control-plane: ${{ steps.filter.outputs.control-plane }}
       resident-worker: ${{ steps.filter.outputs.resident-worker }}
+      resident-smoke: ${{ steps.filter.outputs.resident-smoke }}
       codex-assets: ${{ steps.filter.outputs.codex-assets }}
       omp-assets: ${{ steps.filter.outputs.omp-assets }}
       llm-gateway-v2: ${{ steps.filter.outputs.llm-gateway-v2 }}
@@ -116,8 +117,10 @@ jobs:
               - scripts/ci-resident-images.sh
               - .github/buildkitd.toml
               - workers/resident/**
+              - '!workers/resident/test/**'
               - workers/ops-runtime/**
-              # Native identity and catalog fixtures are exercised by the combined smoke.
+            resident-smoke:
+              - workers/resident/test/**
               - internal/native/paseo/**
               - internal/native/codex/defaults/model-catalog.json
             codex-assets:
@@ -264,6 +267,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       (needs.verify.outputs.control-plane == 'true' ||
       needs.verify.outputs.resident-worker == 'true' ||
+      needs.verify.outputs.resident-smoke == 'true' ||
       needs.verify.outputs.codex-assets == 'true' ||
       needs.verify.outputs.omp-assets == 'true' ||
       needs.verify.outputs.llm-gateway-v2 == 'true' ||
@@ -275,6 +279,7 @@ jobs:
 
     env:
       DOCKER_BUILD_RECORD_UPLOAD: 'false'
+      RUN_RESIDENT_SMOKE: ${{ needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.resident-smoke == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true' }}
 
     steps:
       - name: Checkout
@@ -303,7 +308,7 @@ jobs:
 
       # 同一 no-push job 内验证最终 rootfs、1000:1000、CA 与挂载 SQLite/WAL。
       - name: Setup Go for image smoke
-        if: needs.verify.outputs.control-plane == 'true' || needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
+        if: needs.verify.outputs.control-plane == 'true' || env.RUN_RESIDENT_SMOKE == 'true'
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -316,7 +321,7 @@ jobs:
         run: go test -v ./deploy/platform -run TestControlPlaneImage -count=1
 
       - name: Login to GHCR for baseline reads
-        if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
+        if: env.RUN_RESIDENT_SMOKE == 'true'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -325,7 +330,7 @@ jobs:
 
       - name: Select verified resident composition
         id: resident
-        if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
+        if: env.RUN_RESIDENT_SMOKE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -377,7 +382,7 @@ jobs:
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets,mode=min' || '' }}
 
       - name: Smoke resident delivery
-        if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
+        if: env.RUN_RESIDENT_SMOKE == 'true'
         timeout-minutes: 10
         env:
           BASE_IMAGE: ${{ steps.resident.outputs.base }}
