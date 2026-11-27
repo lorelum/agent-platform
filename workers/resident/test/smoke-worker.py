@@ -165,8 +165,22 @@ with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
     # Test-only native identity fixture; production receives a read-only Secret file.
     os.makedirs(home + "/.paseo", exist_ok=True)
     run("node", "--input-type=module", "-e",
-        "import {loadOrCreateDaemonKeyPair} from '/opt/worker-deps/node_modules/@getpaseo/server/dist/server/server/daemon-keypair.js'; "
-        "await loadOrCreateDaemonKeyPair(process.argv[1]);", home + "/.paseo")
+        """
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { loadOrCreateDaemonKeyPair } from '/opt/worker-deps/node_modules/@getpaseo/server/dist/server/server/daemon-keypair.js';
+import { AgentStorage } from '/opt/worker-deps/node_modules/@getpaseo/server/dist/server/server/agent/agent-storage.js';
+const paseoHome = process.argv[1];
+await loadOrCreateDaemonKeyPair(paseoHome);
+// Page one must contain only filler records, newer than the live OMP targets.
+const createdAt = new Date(Date.now() + 86_400_000).toISOString();
+const storage = new AgentStorage(join(paseoHome, 'agents'), { child: () => console });
+await storage.initialize();
+await Promise.all(Array.from({ length: 201 }, () => storage.upsert({
+  id: randomUUID(), provider: 'claude', cwd: '/workspace',
+  createdAt, updatedAt: createdAt, lastStatus: 'closed',
+})));
+""", home + "/.paseo")
     password = secrets.token_hex(32)
     env = dict(os.environ, HOME=home, IPC_TOKEN_FILE=token_file,
                PASEO_PASSWORD=password, PASEO_HOME=home + "/.paseo")

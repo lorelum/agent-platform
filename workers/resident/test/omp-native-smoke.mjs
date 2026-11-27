@@ -150,19 +150,7 @@ try {
     await remote.sendMessage(other.id, 'Other host marker.');
     assert.equal((await remote.waitForFinish(other.id, 45_000)).status, 'idle');
     console.log(`OMP phase: independent daemon ${((Date.now() - smokeStarted) / 1000).toFixed(1)}s`);
-    // Real daemon pagination: keep 201 newer non-target records ahead of OMP.
-    // Bound live filler processes without serializing all 201 native startups.
-    const paginationStarted = Date.now();
-    for (let index = 0; index < 201; index += 4) {
-      const count = Math.min(4, 201 - index);
-      const oldPids = await nativePids();
-      await Promise.all(Array.from({ length: count }, () =>
-        client.createAgent({ provider: 'codex', cwd: '/workspace', model: 'new-model' })));
-      const added = [...await nativePids()].filter(([pid, cmd]) => !oldPids.has(pid) && cmd.includes('app-server'));
-      assert.equal(added.length, count);
-      for (const [pid] of added) process.kill(Number(pid), 'SIGKILL');
-    }
-    console.log(`OMP pagination fixture: 201 real sessions in ${((Date.now() - paginationStarted) / 1000).toFixed(1)}s`);
+    // The worker fixture seeded newer inactive non-target records before daemon startup.
     const firstPage = await client.fetchAgents({
       includeBackground: false, filter: { includeArchived: false, includeBackground: false },
       sort: [{ key: 'created_at', direction: 'desc' }], page: { limit: 200 },
