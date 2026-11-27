@@ -9,14 +9,13 @@ import (
 	"testing"
 	"time"
 
-	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
+	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 
 	ompconfig "github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/native/omp"
-	"k8s.io/client-go/kubernetes/fake"
 )
 
 type residentOMPSecrets struct {
@@ -421,16 +420,8 @@ func TestApplyOMPConfigRevealsStatusAndRejectsCodexOnly(t *testing.T) {
 	if err := store.SetResidentCandidate(ctx, ompResidentCandidate()); err != nil {
 		t.Fatal(err)
 	}
-	cs := fake.NewClientset()
-	kube, err := k8s.NewClientWithClientset(cs, "agents")
-	if err != nil {
-		t.Fatal(err)
-	}
-	secrets, err := k8s.NewOMPSecrets(kube)
-	if err != nil {
-		t.Fatal(err)
-	}
-	service := ompconfig.New(store, secrets)
+	fixture := k8stest.NewOMPFixture(t)
+	service := ompconfig.New(store, fixture.Secrets)
 	profile, err := service.Create(ctx, ompconfig.WriteRequest{Name: "dev", ConfigYAML: "a: 1\n", ModelsYAML: residentModelsYAML})
 	if err != nil {
 		t.Fatal(err)
@@ -454,7 +445,7 @@ func TestApplyOMPConfigRevealsStatusAndRejectsCodexOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForStatus(t, store, created.ID, "running")
-	cs.ClearActions()
+	fixture.ClearActions()
 	accepted, err := app.ApplyOMPConfig(ctx, created.ID, profile.ID, "op-test")
 	if err != nil || accepted.ConfigID != profile.ID {
 		t.Fatalf("apply=%+v err=%v", accepted, err)
@@ -474,11 +465,7 @@ func TestApplyOMPConfigRevealsStatusAndRejectsCodexOnly(t *testing.T) {
 	reloader.mu.Lock()
 	calls := reloader.calls
 	reloader.mu.Unlock()
-	for _, action := range cs.Actions() {
-		if action.Matches("update", "secrets") {
-			t.Fatal("applying identical models rewrote the instance Secret")
-		}
-	}
+	fixture.AssertNoSecretWrites(t)
 	if calls == 0 {
 		t.Fatal("native refresh not requested")
 	}
