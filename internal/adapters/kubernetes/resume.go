@@ -65,6 +65,24 @@ func (c *Client) Resume(ctx context.Context, spec environment.WorkerSpec, refs e
 	return refs, nil
 }
 
+// ConfirmResidentStopped verifies release before the accepted state permits a new writer.
+func (c *Client) ConfirmResidentStopped(ctx context.Context, refs environment.ObjectRefs) error {
+	dep, err := c.getDeployment(ctx, refs)
+	if err != nil && !errors.Is(err, environment.ErrObjectNotFound) {
+		return err
+	}
+	if dep != nil {
+		ownership := map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: refs.ContainerID, LabelWorker: refs.Deployment}
+		if err := verifyOwnership("deployment", dep.Name, dep.Labels, ownership); err != nil {
+			return err
+		}
+		if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 0 || dep.Status.ObservedGeneration < dep.Generation {
+			return environment.ErrFormerWorkerPodPending
+		}
+	}
+	return c.confirmFormerWorkerPodsGone(ctx, refs.ContainerID, refs.Deployment)
+}
+
 // A missing Deployment does not prove its processes have exited. Wait until
 // every former writer is gone, including Pods already marked for deletion.
 func (c *Client) confirmFormerWorkerPodsGone(ctx context.Context, id, deployment string) error {

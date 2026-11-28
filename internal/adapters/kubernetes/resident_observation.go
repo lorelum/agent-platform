@@ -3,12 +3,14 @@ package k8s
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/lorelum/agent-platform/internal/environment"
 	"github.com/lorelum/agent-platform/internal/native/paseo"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -132,6 +134,31 @@ func (c *Client) ObserveResident(ctx context.Context, id string, refs environmen
 		return residentImagesMatch(spec, target) && (target.PaseoLinkVersion != paseo.RemoteLinkVersion || remotePaseoBindingMatches(spec, id, serverID))
 	}
 	result.TemplateMatches = matchesTarget(dep.Spec.Template.Spec) && dep.Status.ObservedGeneration >= dep.Generation
+	if serverID != "" && result.TemplateMatches {
+		svc, err := c.clientset.CoreV1().Services(c.namespace).Get(ctx, refs.Service, metav1.GetOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return result, fmt.Errorf("read Paseo Service: %w", err)
+		}
+		result.TemplateMatches = false
+		if err == nil {
+			if err := verifyOwnership("service", svc.Name, svc.Labels, labels); err != nil {
+				return result, err
+			}
+			port := int32(6767)
+			if target.PaseoLinkVersion == paseo.RemoteLinkVersion {
+				port = paseo.LinkPort
+			}
+			if maps.Equal(svc.Spec.Selector, map[string]string{LabelWorker: dep.Name}) {
+				for _, actual := range svc.Spec.Ports {
+					if actual.Port == port && actual.TargetPort == intstr.FromInt32(port) &&
+						(actual.Protocol == "" || actual.Protocol == corev1.ProtocolTCP) {
+						result.TemplateMatches = true
+						break
+					}
+				}
+			}
+		}
+	}
 	if dep.Spec.Replicas != nil {
 		result.DesiredReplicas = *dep.Spec.Replicas
 	} else {

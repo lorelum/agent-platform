@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -22,24 +24,28 @@ import (
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/adapters/httpapi"
+	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
+	"github.com/lorelum/agent-platform/internal/adapters/workerops"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/native/paseo"
 	"golang.org/x/net/websocket"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// TestRemotePaseoAuthorityRoundTrip uses the built adapter entrypoints and a
-// real CP HTTPS listener. K8s observation is backed by the client-go fixture.
+// TestRemotePaseoAuthorityRoundTrip boots the release composition on a private
+// Docker network. K8s observations use client-go; execution and IPC are real.
 func TestRemotePaseoAuthorityRoundTrip(t *testing.T) {
 	centralImage := os.Getenv("PASEO_REMOTE_CENTRAL_IMAGE")
 	residentImage := os.Getenv("PASEO_REMOTE_RESIDENT_IMAGE")
-	if centralImage == "" && residentImage == "" {
-		t.Skip("set PASEO_REMOTE_CENTRAL_IMAGE and PASEO_REMOTE_RESIDENT_IMAGE")
+	codexImage := os.Getenv("PASEO_REMOTE_CODEX_IMAGE")
+	ompImage := os.Getenv("PASEO_REMOTE_OMP_IMAGE")
+	if centralImage == "" && residentImage == "" && codexImage == "" && ompImage == "" {
+		t.Skip("set the four PASEO_REMOTE image references")
 	}
-	if centralImage == "" || residentImage == "" {
-		t.Fatal("both remote Paseo images are required")
+	if centralImage == "" || residentImage == "" || codexImage == "" || ompImage == "" {
+		t.Fatal("Central, resident, Codex and OMP images are all required")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	f := newPaseoFixture(t, paseo.SessionTTL, t.TempDir())
 	podUID := "fixture-writer"
@@ -113,7 +119,37 @@ func TestRemotePaseoAuthorityRoundTrip(t *testing.T) {
 		}
 		return path
 	}
-	startResident := func(id, uid, serverID, identitySecret string) {
+	programVolume := network + "-programs"
+	docker("volume", "create", programVolume)
+	t.Cleanup(func() { cleanDocker("volume", "rm", programVolume) })
+	programs := "type=volume,src=" + programVolume + ",dst=/opt/agents"
+	// OMP's export entrypoint supplies the same tree mounted by the image volume in K8s.
+	docker("run", "--rm", "--pull=never", "--read-only", "--network", "none", "--mount", programs, codexImage, "/opt/agents/codex")
+	docker("run", "--rm", "--pull=never", "--read-only", "--network", "none", "--mount", programs, ompImage, "/opt/agents/omp")
+	rawCatalog, err := os.ReadFile("../../native/codex/defaults/model-catalog.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog struct {
+		Models []map[string]any `json:"models"`
+	}
+	if err := json.Unmarshal(rawCatalog, &catalog); err != nil || len(catalog.Models) == 0 {
+		t.Fatalf("fixture catalog: %v", err)
+	}
+	catalog.Models = catalog.Models[:1]
+	catalog.Models[0]["slug"] = "ap-remote-smoke"
+	catalogBytes, err := json.Marshal(catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codexProjection := writeMount("codex-config", map[string][]byte{
+		"config.toml":        []byte("model = \"ap-remote-smoke\"\nmodel_catalog_json = \"/etc/codex-config/model-catalog.json\"\n"),
+		"model-catalog.json": catalogBytes,
+	})
+	ompConfig := []byte(`{"setupVersion":2,"enabledModels":["offline/native"],"modelRoles":{"default":"offline/native"}}`)
+	ompModels := []byte(`{"providers":{"offline":{"api":"openai-completions","baseUrl":"http://127.0.0.1:1","apiKey":"synthetic-offline","models":[{"id":"native","name":"Offline","input":["text"],"contextWindow":40000,"maxTokens":2048,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0}}]}}}`)
+	ompProjection := writeMount("omp-config", map[string][]byte{"config.yml": ompConfig, "models.yml": ompModels})
+	startResident := func(id, uid, serverID, identitySecret string) string {
 		t.Helper()
 		linkSecret, err := f.cs.CoreV1().Secrets(labNamespace).Get(ctx, id+"-paseo-link", metav1.GetOptions{})
 		if err != nil {
@@ -125,21 +161,34 @@ func TestRemotePaseoAuthorityRoundTrip(t *testing.T) {
 		}
 		state := writeMount("state", identity.Data)
 		linkTLS := writeMount("worker-tls", linkSecret.Data)
+		token, err := f.kube.GetOrCreateIPCToken(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ipcMount := writeMount("ipc", map[string][]byte{"token": []byte(token), "maintenance-ca.crt": maintenanceCA})
 		name := network + "-" + id
 		docker("run", "--detach", "--pull=never", "--name", name, "--network", network,
 			"--network-alias", paseo.ServiceDNS(id, labNamespace),
+			"-p", "127.0.0.1::4600", "--mount", programs+",readonly",
+			"--mount", "type=bind,src="+codexProjection+",dst=/etc/codex-config,readonly",
+			"--mount", "type=bind,src="+ompProjection+",dst=/etc/omp-config,readonly",
+			"--mount", "type=bind,src="+ipcMount+",dst=/etc/ipc,readonly",
 			"--mount", "type=bind,src="+state+",dst="+paseo.IdentityHome,
 			"--mount", "type=bind,src="+filepath.Join(state, paseo.IdentityFilename)+",dst="+paseo.IdentityPath+",readonly",
 			"--mount", "type=bind,src="+linkTLS+",dst=/etc/paseo-link,readonly",
 			"-e", "PASEO_LINK_VERSION=remote-v1", "-e", "POD_UID="+uid,
 			"-e", "PASEO_WORKER_ID="+id, "-e", "PASEO_EXPECTED_SERVER_ID="+serverID,
-			"-e", "PASEO_INIT_SERVER_ID=1", "--entrypoint", "/usr/local/bin/resident-paseo", residentImage)
+			"-e", "PASEO_INIT_SERVER_ID=1", "-e", "IPC_TOKEN_FILE=/etc/ipc/token",
+			"-e", "PASEO_MAINTENANCE_URL=https://fixture-central:6771",
+			"-e", "PASEO_MAINTENANCE_CA_FILE=/etc/ipc/maintenance-ca.crt", residentImage)
 		t.Cleanup(func() { removeContainer(name) })
+		return docker("port", name, "4600/tcp")
 	}
-	startResident(labWorkerA, podUID, refs.PaseoServerID, refs.IdentitySecret)
-	startResident(labWorkerB, "fixture-writer-b", refsB.PaseoServerID, refsB.IdentitySecret)
+	ipcA := startResident(labWorkerA, podUID, refs.PaseoServerID, refs.IdentitySecret)
+	ipcB := startResident(labWorkerB, "fixture-writer-b", refsB.PaseoServerID, refsB.IdentitySecret)
 	centralTLS := writeMount("central-tls", centralFiles)
 	centralArgs := []string{"run", "--detach", "--pull=never", "--name", central, "--network", network,
+		"--network-alias", "fixture-central",
 		"-p", "127.0.0.1::6767", "-p", "127.0.0.1::6771",
 		"--mount", "type=bind,src=" + centralTLS + ",dst=/etc/paseo-central,readonly",
 		"-e", "PASEO_CONTROL_PLANE_URL=https://" + net.JoinHostPort(cpHost, port)}
@@ -149,7 +198,7 @@ func TestRemotePaseoAuthorityRoundTrip(t *testing.T) {
 	address := docker("port", central, "6767/tcp")
 	handler, err := httpapi.NewPaseoVhostHandler(httpapi.PaseoVhost{Namespace: labNamespace, DomainSuffix: labSuffix, CentralAddress: address,
 		Route: func(ctx context.Context, id string) (string, bool, error) {
-			return controlplane.PaseoVhostRoute(ctx, f.env, labNamespace, id, true)
+			return controlplane.PaseoVhostRoute(ctx, f.env, labNamespace, labSuffix, id, true)
 		}})
 	if err != nil {
 		t.Fatal(err)
@@ -265,6 +314,47 @@ func TestRemotePaseoAuthorityRoundTrip(t *testing.T) {
 	waitFor("private maintenance without any owner session", func() error { return checkMaintenance(ipc.token, http.StatusOK) })
 	if err := checkMaintenance("invalid", http.StatusForbidden); err != nil {
 		t.Fatal(err)
+	}
+	tokens, err := k8s.NewIPCTokenSource(f.kube)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := workerops.NewManager(slog.Default(), tokens)
+	for id, ipc := range map[string]string{labWorkerA: ipcA, labWorkerB: ipcB} {
+		t.Cleanup(func() { _ = manager.Unregister(context.Background(), id) })
+		register, cancel := context.WithTimeout(ctx, 20*time.Second)
+		err := manager.Register(register, id, ipc)
+		cancel()
+		if err != nil {
+			t.Fatalf("register worker IPC for %s: %v", id, err)
+		}
+	}
+	assembly := controlplane.NewPaseoMaintenanceRuntime(f.link, manager)
+	hash := func(value []byte) string { return fmt.Sprintf("%x", sha256.Sum256(value)) }
+	for _, operation := range []struct {
+		method string
+		params map[string]any
+	}{
+		{"agent/refresh-codex-catalog", map[string]any{"catalogSHA256": hash(catalogBytes)}},
+		{"agent/refresh-omp-config", map[string]any{"configSHA256": hash(ompConfig), "modelsSHA256": hash(ompModels)}},
+	} {
+		unlock := f.env.Lock(labWorkerA)
+		result, err := assembly.Call(ctx, labWorkerA, operation.method, operation.params)
+		unlock()
+		var reload struct {
+			File, Discovery struct{ Status string }
+		}
+		if err != nil || json.Unmarshal(result, &reload) != nil || reload.File.Status != "succeeded" || reload.Discovery.Status != "succeeded" {
+			t.Fatalf("%s via IPC and private Central returned %s: %v", operation.method, result, err)
+		}
+	}
+	for _, provider := range []string{"codex", "omp"} {
+		if _, err := manager.Call(ctx, labWorkerA, "plugins/list", map[string]string{"agent": provider}); err != nil {
+			t.Fatalf("native %s plugin inventory: %v", provider, err)
+		}
+	}
+	if _, err := manager.Call(ctx, labWorkerA, "mcp/inspect", map[string]any{"agents": []string{"codex", "omp"}}); err != nil {
+		t.Fatalf("native MCP inspection: %v", err)
 	}
 	waitFor("first Host reaches its resident", func() error { return connect(labWorkerA+"."+labSuffix, password, refs.PaseoServerID) })
 	waitFor("second Host reaches its resident", func() error { return connect(labWorkerB+"."+labSuffix, passwordB, refsB.PaseoServerID) })

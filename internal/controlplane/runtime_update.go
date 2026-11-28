@@ -8,11 +8,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/environment"
 )
 
-// UpdateCombination preserves the creation-time agent set.
-func (c *Creator) UpdateCombination(ctx context.Context, id, key string, revision int64, target environment.ResidentCombination) (environment.Container, bool, error) {
-	return c.ConfirmCombination(ctx, id, key, revision, target, "update")
-}
-
 func (c *Creator) ConfirmCombination(ctx context.Context, id, key string, revision int64, target environment.ResidentCombination, action string) (environment.Container, bool, error) {
 	if action != "update" && action != "switch" && action != "rollback" {
 		return environment.Container{}, false, fmt.Errorf("unknown resident update action: %w", apperr.ErrInvalid)
@@ -45,7 +40,7 @@ func (c *Creator) ConfirmCombination(ctx context.Context, id, key string, revisi
 			if container.Status != environment.StatusRunning {
 				return environment.Container{}, false, fmt.Errorf("Paseo switch requires observing the running standalone identity: %w", apperr.ErrConflict)
 			}
-			observedServerID, err = c.paseoLink.legacyServerID(ctx, container)
+			observedServerID, err = observeLegacyServerID(ctx, c.paseoLink.env, container, c.paseoLink.suffix)
 			if err != nil {
 				return environment.Container{}, false, err
 			}

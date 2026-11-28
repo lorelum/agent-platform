@@ -66,7 +66,7 @@ func (c *Service) ObserveResident(ctx context.Context, id, runtimePodUID string,
 	}
 	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	observation, err := source.ObserveResident(bounded, id, ObjectRefs{Namespace: c.namespace(), ContainerID: id, Deployment: refs.Deployment}, refs.Combination, refs.PaseoServerID)
+	observation, err := source.ObserveResident(bounded, id, ObjectRefs{Namespace: c.namespace(), ContainerID: id, Deployment: refs.Deployment, Service: refs.Service}, refs.Combination, refs.PaseoServerID)
 	if err != nil {
 		return observation, err
 	}

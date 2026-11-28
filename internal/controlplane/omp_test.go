@@ -327,14 +327,14 @@ func TestRuntimeUpdatePreservesCreationAgentsAndAcceptedOMPSnapshot(t *testing.T
 	if err := store.SetResidentCandidate(ctx, later); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "stale-confirmation", 0, codexTarget); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err := creator.ConfirmCombination(ctx, codexOnly.ID, "stale-confirmation", 0, codexTarget, "update"); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatal("changed publication silently replaced confirmed target", err)
 	}
 	if err := store.SetResidentCandidate(ctx, bothTarget); err != nil {
 		t.Fatal(err)
 	}
 	// An image update cannot install OMP.
-	kept, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "keep-codex", 0, codexTarget)
+	kept, _, err := creator.ConfirmCombination(ctx, codexOnly.ID, "keep-codex", 0, codexTarget, "update")
 	if err != nil {
 		t.Fatalf("codex-only update: %v", err)
 	}
@@ -342,7 +342,7 @@ func TestRuntimeUpdatePreservesCreationAgentsAndAcceptedOMPSnapshot(t *testing.T
 	if err := json.Unmarshal([]byte(kept.K8sRefsJSON), &refs); err != nil || len(refs.Combination.Agents) != 1 || refs.Combination.Agents["omp"].Repository != "" || refs.VolumeClaims["omp-state"] != "" {
 		t.Fatalf("implicit OMP install: %+v err=%v", refs, err)
 	}
-	if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "add-omp", 1, bothTarget); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err := creator.ConfirmCombination(ctx, codexOnly.ID, "add-omp", 1, bothTarget, "update"); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("agent addition accepted: %v", err)
 	}
 	both, _, err := creator.Submit(ctx, controlplane.CreateRequest{Name: "both-update", Agents: []string{"codex", "omp"}, OMPConfigID: first.ID, GitHubConfigID: fixtureGitHubConfigID, LarkConfigID: fixtureLarkConfigID, CatalogProfileID: fixtureCatalogProfileID})
@@ -350,10 +350,10 @@ func TestRuntimeUpdatePreservesCreationAgentsAndAcceptedOMPSnapshot(t *testing.T
 		t.Fatal(err)
 	}
 	waitForStatus(t, store, both.ID, "running")
-	if _, _, err := creator.UpdateCombination(ctx, both.ID, "remove-omp", 0, codexTarget); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err := creator.ConfirmCombination(ctx, both.ID, "remove-omp", 0, codexTarget, "update"); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("agent removal accepted: %v", err)
 	}
-	accepted, replay, err := creator.UpdateCombination(ctx, both.ID, "keep-both", 0, bothTarget)
+	accepted, replay, err := creator.ConfirmCombination(ctx, both.ID, "keep-both", 0, bothTarget, "update")
 	if err != nil || replay {
 		t.Fatalf("dual-agent update: %v %v", replay, err)
 	}
@@ -363,7 +363,7 @@ func TestRuntimeUpdatePreservesCreationAgentsAndAcceptedOMPSnapshot(t *testing.T
 	if err := store.SetResidentCandidate(ctx, later); err != nil {
 		t.Fatal(err)
 	}
-	replayed, replay, err := creator.UpdateCombination(ctx, both.ID, "keep-both", 0, bothTarget)
+	replayed, replay, err := creator.ConfirmCombination(ctx, both.ID, "keep-both", 0, bothTarget, "update")
 	if err != nil || !replay || replayed.K8sRefsJSON != accepted.K8sRefsJSON || replayed.DesiredRevision != accepted.DesiredRevision {
 		t.Fatalf("replay lost accepted target: %v %v", replay, err)
 	}
@@ -382,7 +382,7 @@ func TestRuntimeUpdatePreservesCreationAgentsAndAcceptedOMPSnapshot(t *testing.T
 		t.Fatal(err)
 	}
 	waitForStatus(t, store, ompOnly.ID, "running")
-	kept, _, err = creator.UpdateCombination(ctx, ompOnly.ID, "keep-omp-only", 0, ompTarget)
+	kept, _, err = creator.ConfirmCombination(ctx, ompOnly.ID, "keep-omp-only", 0, ompTarget, "update")
 	if err != nil {
 		t.Fatalf("omp-only update: %v", err)
 	}
@@ -394,7 +394,7 @@ func TestRuntimeUpdatePreservesCreationAgentsAndAcceptedOMPSnapshot(t *testing.T
 	if err := service.DeleteInstanceModels(ctx, both.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := creator.UpdateCombination(ctx, both.ID, "keep-missing", 1, bothTarget); !errors.Is(err, omp.ErrSecretMissing) {
+	if _, _, err := creator.ConfirmCombination(ctx, both.ID, "keep-missing", 1, bothTarget, "update"); !errors.Is(err, omp.ErrSecretMissing) {
 		t.Fatalf("missing secret accepted: %v", err)
 	}
 	if current, _ := store.GetContainer(ctx, both.ID); current.DesiredRevision != 1 {
@@ -403,13 +403,13 @@ func TestRuntimeUpdatePreservesCreationAgentsAndAcceptedOMPSnapshot(t *testing.T
 	if err := service.WriteInstanceModels(ctx, both.ID, []byte("providers:\n  main:\n    apiKey: synthetic-tampered\n")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := creator.UpdateCombination(ctx, both.ID, "keep-tampered", 1, bothTarget); !errors.Is(err, omp.ErrSecretConflict) {
+	if _, _, err := creator.ConfirmCombination(ctx, both.ID, "keep-tampered", 1, bothTarget, "update"); !errors.Is(err, omp.ErrSecretConflict) {
 		t.Fatalf("tampered secret accepted: %v", err)
 	}
 	if err := service.WriteInstanceModels(ctx, both.ID, []byte(residentModelsYAML)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := creator.UpdateCombination(ctx, both.ID, "keep-exact", 1, bothTarget); err != nil {
+	if _, _, err := creator.ConfirmCombination(ctx, both.ID, "keep-exact", 1, bothTarget, "update"); err != nil {
 		t.Fatalf("exact snapshot rejected: %v", err)
 	}
 }

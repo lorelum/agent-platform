@@ -69,6 +69,9 @@ jobs:
     outputs:
       control-plane: ${{ steps.filter.outputs.control-plane }}
       resident-worker: ${{ steps.filter.outputs.resident-worker }}
+      paseo-central: ${{ steps.filter.outputs.paseo-central }}
+      paseo-resident: ${{ steps.filter.outputs.paseo-resident }}
+      paseo-link-smoke: ${{ steps.filter.outputs.paseo-link-smoke }}
       codex-assets: ${{ steps.filter.outputs.codex-assets }}
       omp-assets: ${{ steps.filter.outputs.omp-assets }}
       llm-gateway-v2: ${{ steps.filter.outputs.llm-gateway-v2 }}
@@ -116,10 +119,46 @@ jobs:
               - scripts/ci-resident-images.sh
               - .github/buildkitd.toml
               - workers/resident/**
+              - '!workers/resident/remote/**'
+              - '!workers/resident/paseo-source.lock'
+              - '!workers/resident/build-paseo-source.sh'
               - workers/ops-runtime/**
               # Native identity and catalog fixtures are exercised by the combined smoke.
               - internal/native/paseo/**
               - internal/native/codex/defaults/model-catalog.json
+            paseo-central:
+              - .github/workflows/ci.yml
+              - .github/buildkitd.toml
+              - .dockerignore
+              - workers/resident/Dockerfile
+              - workers/resident/paseo-source.lock
+              - workers/resident/build-paseo-source.sh
+              - workers/resident/remote/**
+              - '!workers/resident/remote/resident.ts'
+            paseo-resident:
+              - .github/workflows/ci.yml
+              - .github/buildkitd.toml
+              - .dockerignore
+              - workers/resident/**
+              - '!workers/resident/remote/authority.ts'
+              - '!workers/resident/remote/central.ts'
+              - '!workers/resident/remote/maintenance.ts'
+              - '!workers/resident/remote/run-central.ts'
+              - '!workers/resident/package.json'
+              - '!workers/resident/package-lock.json'
+              - workers/ops-runtime/**
+            paseo-link-smoke:
+              - go.mod
+              - go.sum
+              - cmd/control-plane/**
+              - internal/controlplane/paseo*.go
+              - internal/adapters/httpapi/paseo*.go
+              - internal/adapters/kubernetes/**
+              - internal/adapters/workerops/**
+              - internal/assembly/mcp/**
+              - internal/environment/**
+              - internal/native/paseo/**
+              - contracts/http/paseo-worker-link.yaml
             codex-assets:
               - .dockerignore
               - .github/workflows/ci.yml
@@ -264,6 +303,9 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       (needs.verify.outputs.control-plane == 'true' ||
       needs.verify.outputs.resident-worker == 'true' ||
+      needs.verify.outputs.paseo-central == 'true' ||
+      needs.verify.outputs.paseo-resident == 'true' ||
+      needs.verify.outputs.paseo-link-smoke == 'true' ||
       needs.verify.outputs.codex-assets == 'true' ||
       needs.verify.outputs.omp-assets == 'true' ||
       needs.verify.outputs.llm-gateway-v2 == 'true' ||
@@ -275,6 +317,8 @@ jobs:
 
     env:
       DOCKER_BUILD_RECORD_UPLOAD: 'false'
+      STANDALONE_SMOKE: ${{ needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true' }}
+      REMOTE_SMOKE: ${{ needs.verify.outputs.paseo-central == 'true' || needs.verify.outputs.paseo-resident == 'true' || needs.verify.outputs.paseo-link-smoke == 'true' || needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true' }}
 
     steps:
       - name: Checkout
@@ -303,7 +347,7 @@ jobs:
 
       # 同一 no-push job 内验证最终 rootfs、1000:1000、CA 与挂载 SQLite/WAL。
       - name: Setup Go for image smoke
-        if: needs.verify.outputs.control-plane == 'true' || needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
+        if: needs.verify.outputs.control-plane == 'true' || env.STANDALONE_SMOKE == 'true' || env.REMOTE_SMOKE == 'true'
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -316,7 +360,7 @@ jobs:
         run: go test -v ./deploy/platform -run TestControlPlaneImage -count=1
 
       - name: Login to GHCR for baseline reads
-        if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
+        if: env.STANDALONE_SMOKE == 'true' || env.REMOTE_SMOKE == 'true'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -325,11 +369,13 @@ jobs:
 
       - name: Select verified resident composition
         id: resident
-        if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
+        if: env.STANDALONE_SMOKE == 'true' || env.REMOTE_SMOKE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           RESIDENT_CHANGED: ${{ needs.verify.outputs.resident-worker }}
+          PASEO_CENTRAL_CHANGED: ${{ needs.verify.outputs.paseo-central }}
+          PASEO_RESIDENT_CHANGED: ${{ needs.verify.outputs.paseo-resident }}
           CODEX_CHANGED: ${{ needs.verify.outputs.codex-assets }}
           OMP_CHANGED: ${{ needs.verify.outputs.omp-assets }}
         run: bash scripts/ci-resident-images.sh "$BASE_SHA" "ghcr.io/${GITHUB_REPOSITORY,,}"
@@ -396,7 +442,7 @@ jobs:
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets,mode=min' || '' }}
 
       - name: Smoke resident delivery
-        if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
+        if: env.STANDALONE_SMOKE == 'true'
         timeout-minutes: 10
         env:
           BASE_IMAGE: ${{ steps.resident.outputs.base }}
@@ -412,11 +458,14 @@ jobs:
           wait "$identity_pid" || status=1
           exit "$status"
 
-      - name: Smoke Paseo role images
-        if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
+      - name: Smoke Paseo remote composition
+        if: env.REMOTE_SMOKE == 'true'
+        timeout-minutes: 5
         env:
           PASEO_REMOTE_CENTRAL_IMAGE: ${{ steps.resident.outputs.paseo-central }}
           PASEO_REMOTE_RESIDENT_IMAGE: ${{ steps.resident.outputs.paseo-resident }}
+          PASEO_REMOTE_CODEX_IMAGE: ${{ steps.resident.outputs.codex }}
+          PASEO_REMOTE_OMP_IMAGE: ${{ steps.resident.outputs.omp }}
         run: go test -v ./internal/adapters/kubernetes -run '^TestRemotePaseoAuthorityRoundTrip$' -count=1
 
       - name: Build llm-gateway-v2 image
@@ -526,6 +575,8 @@ jobs:
         env:
           CONTROL_PLANE_CHANGED: ${{ needs.verify.outputs.control-plane }}
           RESIDENT_CHANGED: ${{ needs.verify.outputs.resident-worker }}
+          PASEO_CENTRAL_CHANGED: ${{ needs.verify.outputs.paseo-central }}
+          PASEO_RESIDENT_CHANGED: ${{ needs.verify.outputs.paseo-resident }}
           CODEX_CHANGED: ${{ needs.verify.outputs.codex-assets }}
           OMP_CHANGED: ${{ needs.verify.outputs.omp-assets }}
           GATEWAY_CHANGED: ${{ needs.verify.outputs.llm-gateway-v2 }}
@@ -715,6 +766,8 @@ jobs:
         run: |
           export PASEO_REMOTE_CENTRAL_IMAGE="ghcr.io/${IMAGE_REPOSITORY}/paseo-central:sha-${SHORT_SHA}"
           export PASEO_REMOTE_RESIDENT_IMAGE="ghcr.io/${IMAGE_REPOSITORY}/paseo-resident:sha-${SHORT_SHA}"
+          export PASEO_REMOTE_CODEX_IMAGE="ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${SHORT_SHA}"
+          export PASEO_REMOTE_OMP_IMAGE="ghcr.io/${IMAGE_REPOSITORY}/omp-assets:sha-${SHORT_SHA}"
           docker pull "$PASEO_REMOTE_CENTRAL_IMAGE"
           docker pull "$PASEO_REMOTE_RESIDENT_IMAGE"
           go test -v ./internal/adapters/kubernetes -run '^TestRemotePaseoAuthorityRoundTrip$' -count=1
@@ -802,6 +855,8 @@ jobs:
         run: |
           export PASEO_REMOTE_CENTRAL_IMAGE="ghcr.io/${IMAGE_REPOSITORY}/paseo-central:${RELEASE_TAG}"
           export PASEO_REMOTE_RESIDENT_IMAGE="ghcr.io/${IMAGE_REPOSITORY}/paseo-resident:${RELEASE_TAG}"
+          export PASEO_REMOTE_CODEX_IMAGE="ghcr.io/${IMAGE_REPOSITORY}/codex-assets:${RELEASE_TAG}"
+          export PASEO_REMOTE_OMP_IMAGE="ghcr.io/${IMAGE_REPOSITORY}/omp-assets:${RELEASE_TAG}"
           docker pull "$PASEO_REMOTE_CENTRAL_IMAGE"
           docker pull "$PASEO_REMOTE_RESIDENT_IMAGE"
           go test -v ./internal/adapters/kubernetes -run '^TestRemotePaseoAuthorityRoundTrip$' -count=1

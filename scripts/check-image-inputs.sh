@@ -36,9 +36,10 @@ fi
 # COPY inputs must stay inside these roots; the shared base must not install Codex.
 # Parse COPY sources so a cross-owner move cannot silently reuse a stale sha image.
 python3 - <<'PY'
+from fnmatch import fnmatchcase
 import json
-import shlex
 from pathlib import Path
+import shlex
 
 inputs = {
     "workers/resident/Dockerfile": ("workers/resident/", "workers/ops-runtime/"),
@@ -56,6 +57,48 @@ for filename, roots in inputs.items():
         for source in sources:
             if not source.startswith(roots):
                 raise SystemExit(f"{filename}: COPY {source} is outside its CI input filters {roots}")
+
+# Each resident target must see every COPY input inherited from its build stages.
+workflow = Path(".github/workflows/ci.yml").read_text()
+filters = {}
+for target in ("resident-worker", "paseo-central", "paseo-resident"):
+    lines = iter(workflow.split(f"            {target}:\n", 1)[1].splitlines())
+    patterns = []
+    for line in lines:
+        line = line.strip()
+        if line.startswith("- "):
+            patterns.append(shlex.split(line[2:])[0])
+        elif not line.startswith("#"):
+            break
+    filters[target] = patterns
+
+stages = {}
+for line in Path("workers/resident/Dockerfile").read_text().splitlines():
+    if not line.upper().startswith(("FROM ", "COPY ")):
+        continue
+    words = shlex.split(line, comments=True)
+    if words[0].upper() == "FROM":
+        stage = set(stages.get(words[-3], ()))
+        stages[words[-1]] = stage
+    elif words[0].upper() == "COPY":
+        parent = next((word[7:] for word in words if word.startswith("--from=")), None)
+        if parent:
+            stage.update(stages[parent])
+        else:
+            for source in [word for word in words[1:] if not word.startswith("--")][:-1]:
+                path = Path(source)
+                if path.is_dir():
+                    stage.update(p.as_posix() for p in path.rglob("*") if p.is_file())
+                else:
+                    stage.add(source)
+
+for target, patterns in filters.items():
+    for source in sorted(stages[target]):
+        included = any(fnmatchcase(source, pattern) for pattern in patterns if not pattern.startswith("!"))
+        excluded = any(fnmatchcase(source, pattern[1:]) for pattern in patterns if pattern.startswith("!"))
+        if not included or excluded:
+            raise SystemExit(f"{target}: COPY input {source} is outside its CI filter")
+
 base = json.loads(Path("workers/resident/package-lock.json").read_text())
 assets = json.loads(Path("agents/codex/resident/package-lock.json").read_text())
 if any(name.startswith("node_modules/@openai/codex") for name in base["packages"]):

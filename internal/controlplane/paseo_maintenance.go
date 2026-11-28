@@ -71,14 +71,14 @@ func (r *PaseoMaintenanceRuntime) Call(ctx context.Context, id, method string, p
 }
 
 func (s *PaseoLink) signMaintenanceLocked(ctx context.Context, id string) (string, string, error) {
-	// Some accepted operations poll mounted files before the first reload request.
-	deadline := time.Now().Add(5*time.Minute - time.Second)
+	// MCP can wait for projection and reload both providers within its 400s operation.
+	deadline := time.Now().Add(paseo.MaintenanceTTL - time.Second)
 	if operationDeadline, ok := ctx.Deadline(); ok && operationDeadline.Before(deadline) {
 		deadline = operationDeadline
 	}
 	observe, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	target, err := s.targetLocked(observe, id)
+	target, err := s.observeTarget(observe, id)
 	if err != nil {
 		return "", "", err
 	}

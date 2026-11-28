@@ -316,7 +316,7 @@ func main() {
 		vhostConfig := httpsrv.PaseoVhost{DomainSuffix: cfg.PaseoDomainSuffix, Namespace: cfg.K8sNamespace}
 		vhostConfig.CentralAddress = cfg.PaseoCentralAddress
 		vhostConfig.Route = func(ctx context.Context, id string) (string, bool, error) {
-			return controlplane.PaseoVhostRoute(ctx, lifecycle, cfg.K8sNamespace, id, paseoLink != nil)
+			return controlplane.PaseoVhostRoute(ctx, lifecycle, cfg.K8sNamespace, cfg.PaseoDomainSuffix, id, paseoLink != nil)
 		}
 		vhostHandler, err := httpsrv.NewPaseoVhostHandler(vhostConfig)
 		if err != nil {

@@ -19,6 +19,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -255,13 +256,15 @@ func TestRemotePaseoLifecycle(t *testing.T) {
 	original, password := f.create(t, labWorkerA, "owner-a", "standalone", ip, f.legacy)
 	_, passwordB := f.create(t, labWorkerB, "owner-b", "stable-b", "10.1.2.5", f.central)
 	serverID := paseo.NewServerID()
+	var reportedID atomic.Value
+	reportedID.Store(serverID)
 	host := labWorkerA + "." + labSuffix
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != host || r.URL.Path != "/api/status" || r.Header.Get("Authorization") != "Bearer "+password {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "server_info", "serverId": serverID})
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "server_info", "serverId": reportedID.Load().(string)})
 	})}
 	go srv.Serve(listener)
 	defer srv.Close()
@@ -279,12 +282,18 @@ func TestRemotePaseoLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	unlock := f.env.Lock(labWorkerA)
+	_, remote, routeErr := controlplane.PaseoVhostRoute(ctx, f.env, labNamespace, labSuffix, labWorkerA, true)
+	unlock()
+	if routeErr != nil || remote {
+		t.Fatalf("ordinary standalone operations blocked entry: %v", routeErr)
+	}
 
 	check, err := f.creator.CheckResidentUpdate(ctx, labWorkerA)
 	if err != nil || check.Status != "no_update" || check.SwitchTarget == nil {
 		t.Fatalf("cross-mode check should only offer explicit switch: %+v, %v", check, err)
 	}
-	if _, _, err := f.creator.UpdateCombination(ctx, labWorkerA, "ordinary", 0, f.central); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err := f.creator.ConfirmCombination(ctx, labWorkerA, "ordinary", 0, f.central, "update"); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("ordinary update changed modes: %v", err)
 	}
 	accepted, _, err := f.creator.ConfirmCombination(ctx, labWorkerA, "switch", check.Revision, *check.SwitchTarget, "switch")
@@ -320,6 +329,20 @@ func TestRemotePaseoLifecycle(t *testing.T) {
 		}
 	}
 	deletePod("standalone")
+	staleService := svc.DeepCopy()
+	staleService.Spec.Ports[0].Port = 6767
+	if _, err := kube.Services(labNamespace).Update(ctx, staleService, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.link.AdmitRemote(ctx, host, password); err == nil {
+		t.Error("admitted before Service cutover")
+	}
+	if obs, err := f.env.ObserveResident(ctx, labWorkerA, "remote", true); err != nil || obs.State == "complete" {
+		t.Errorf("completed before Service cutover: %+v %v", obs, err)
+	}
+	if err := f.env.Reconcile(ctx, accepted); err != nil {
+		t.Fatal(err)
+	}
 	obs, err = f.env.ObserveResident(ctx, labWorkerA, "standalone", true)
 	if err != nil || obs.State == "complete" {
 		t.Fatalf("completed against stale IPC: %+v %v", obs, err)
@@ -352,13 +375,16 @@ func TestRemotePaseoLifecycle(t *testing.T) {
 	if _, err := f.link.AdmitRemote(ctx, host, password); err == nil {
 		t.Fatal("released worker admitted")
 	}
+	if _, err := f.env.RequestWake(ctx, labWorkerA); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("wake accepted before old writer exited: %v", err)
+	}
 	deletePod("restarted")
 	update := f.central
 	update.Base.Tag = "baseline-v2.1"
 	if err := f.store.SetResidentCandidate(ctx, update); err != nil {
 		t.Fatal(err)
 	}
-	accepted, _, err = f.creator.UpdateCombination(ctx, labWorkerA, "same-mode", 1, update)
+	accepted, _, err = f.creator.ConfirmCombination(ctx, labWorkerA, "same-mode", 1, update, "update")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,6 +417,12 @@ func TestRemotePaseoLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	unlock = f.env.Lock(labWorkerA)
+	_, renewErr := f.link.RenewRemote(ctx, awake.Grant)
+	unlock()
+	if renewErr != nil {
+		t.Fatalf("ordinary remote operations blocked lease renewal: %v", renewErr)
+	}
 	check, err = f.creator.CheckResidentUpdate(ctx, labWorkerA)
 	if err != nil || check.RollbackTarget == nil || check.Status != "no_update" {
 		t.Fatalf("expected saved rollback: %+v %v", check, err)
@@ -402,15 +434,20 @@ func TestRemotePaseoLifecycle(t *testing.T) {
 	if _, err := f.link.RenewRemote(ctx, awake.Grant); err == nil {
 		t.Fatal("rollback kept remote grant valid")
 	}
-	if _, _, err := controlplane.PaseoVhostRoute(ctx, f.env, labNamespace, labWorkerA, true); err == nil {
+	if _, _, err := controlplane.PaseoVhostRoute(ctx, f.env, labNamespace, labSuffix, labWorkerA, true); err == nil {
 		t.Fatal("standalone route exposed before rollback")
 	}
 	if err := f.env.Reconcile(ctx, rolled); err != nil {
 		t.Fatal(err)
 	}
 	deletePod("awake")
-	f.observePod(t, labWorkerA, "rolled", "10.1.2.7")
-	if address, remote, err := controlplane.PaseoVhostRoute(ctx, f.env, labNamespace, labWorkerA, true); err != nil || remote || address != paseo.ServiceDNS(labWorkerA, labNamespace)+":6767" {
+	f.observePod(t, labWorkerA, "rolled", ip)
+	reportedID.Store(paseo.NewServerID())
+	if _, _, err := controlplane.PaseoVhostRoute(ctx, f.env, labNamespace, labSuffix, labWorkerA, true); err == nil {
+		t.Fatal("a replacement standalone identity reached the original Host")
+	}
+	reportedID.Store(serverID)
+	if address, remote, err := controlplane.PaseoVhostRoute(ctx, f.env, labNamespace, labSuffix, labWorkerA, true); err != nil || remote || address != paseo.ServiceDNS(labWorkerA, labNamespace)+":6767" {
 		t.Fatalf("rollback did not restore standalone route: %q %v %v", address, remote, err)
 	}
 	var saved environment.K8sRefs
@@ -446,7 +483,7 @@ func TestRemotePaseoLegacyFactsRequireMaintenance(t *testing.T) {
 	if err := f.store.SetK8sRefs(ctx, labWorkerA, refs); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := controlplane.PaseoVhostRoute(ctx, f.env, labNamespace, labWorkerA, false); err == nil {
+	if _, _, err := controlplane.PaseoVhostRoute(ctx, f.env, labNamespace, labSuffix, labWorkerA, false); err == nil {
 		t.Fatal("unsupported legacy target reached standalone fallback")
 	} else {
 		paseoCode(t, err, controlplane.PaseoMaintenance)
@@ -571,7 +608,7 @@ func TestRemotePaseoMTLSAuthorization(t *testing.T) {
 }
 
 func TestRemotePaseoMaintenanceGrantUsesCurrentIPC(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 400*time.Second)
 	defer cancel()
 	f := newPaseoFixture(t, paseo.SessionTTL, t.TempDir())
 	refs, _ := f.create(t, labWorkerA, "owner-a", "current", "10.1.2.3", f.central)
@@ -599,6 +636,9 @@ func TestRemotePaseoMaintenanceGrantUsesCurrentIPC(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadline, _ := ctx.Deadline()
+	if time.Until(time.UnixMilli(claim.ExpiresAt)) < 390*time.Second {
+		t.Fatal("maintenance grant expires before the MCP operation budget")
+	}
 	if claim.Purpose != "maintenance" || claim.Hostname != labWorkerA+"."+labSuffix || claim.ServerID != refs.PaseoServerID ||
 		ipc.uid != "current" || claim.PodUID != ipc.uid || claim.PrincipalID != "owner-a" || claim.ExpiresAt > deadline.UnixMilli() ||
 		!slices.Equal(claim.Permissions, []string{"daemon.read", "workspace.read", "workspace.write"}) {

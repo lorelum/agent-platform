@@ -3,7 +3,7 @@ import { createServer } from 'node:https';
 import type { IncomingMessage } from 'node:http';
 import { EXECUTION_PATH, WorkerGrantSchema, WorkerMaintenanceOperationSchema, WorkerOperationError, type startRemoteCentral } from '@getpaseo/server/remote-workers';
 
-const maxGrantLifetimeMs = 5 * 60_000;
+const maxGrantLifetimeMs = 7 * 60_000; // MaintenanceTTL in internal/native/paseo/link.go
 const maxRequestBytes = 64 * 1024;
 
 type Central = Awaited<ReturnType<typeof startRemoteCentral>>;

@@ -68,12 +68,15 @@ func (c *Creator) CheckResidentUpdate(ctx context.Context, id string) (ResidentU
 		return result, nil
 	}
 	if err := residentTargetCapabilities(refs, target, "update"); err != nil {
+		if result.RollbackTarget != nil {
+			return result, nil
+		}
 		return ResidentUpdateCheck{}, err
 	}
 	result.Status, result.Target = "available", target
 	// Missing or additional capability declarations are not different images.
 	// A declaration cannot repair an already published artifact retroactively.
-	if environment.SameResidentImages(*refs.Combination, target) && refs.Combination.PaseoLinkVersion == target.PaseoLinkVersion {
+	if environment.SameResidentImages(*refs.Combination, target) {
 		result.Status = "no_update"
 	}
 	return result, nil

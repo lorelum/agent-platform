@@ -6,7 +6,7 @@ base_sha=$1
 image_repository=$2
 parts=(base paseo-central paseo-resident codex omp)
 images=(resident-worker paseo-central paseo-resident codex-assets omp-assets)
-changed=("$RESIDENT_CHANGED" "$RESIDENT_CHANGED" "$RESIDENT_CHANGED" "$CODEX_CHANGED" "$OMP_CHANGED")
+changed=("$RESIDENT_CHANGED" "$PASEO_CENTRAL_CHANGED" "$PASEO_RESIDENT_CHANGED" "$CODEX_CHANGED" "$OMP_CHANGED")
 verified=false
 
 if [[ " ${changed[*]} " == *" false "* ]]; then
@@ -20,6 +20,10 @@ if [[ " ${changed[*]} " == *" false "* ]]; then
 fi
 
 for i in "${!parts[@]}"; do
+  case "${parts[$i]}" in
+    base) [[ "$STANDALONE_SMOKE" == true ]] || continue ;;
+    paseo-central|paseo-resident) [[ "$REMOTE_SMOKE" == true ]] || continue ;;
+  esac
   build=true
   image="agent-platform/${images[$i]}:ci"
   if [[ "${changed[$i]}" == false && "$verified" == true ]]; then

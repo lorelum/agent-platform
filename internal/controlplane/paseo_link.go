@@ -75,25 +75,16 @@ type PaseoRoute struct {
 }
 
 type paseoTarget struct {
+	snapshot environment.Container
 	endpoint string
 	pod      environment.ResidentPod
 	serverID string
 	remote   *paseo.RemoteTarget
 }
 
-func (s *PaseoLink) lock(ctx context.Context, id string) (func(), error) {
-	wait, cancel := context.WithTimeout(ctx, 700*time.Millisecond)
-	defer cancel()
-	unlock, err := s.env.WaitLock(wait, id)
-	if err != nil {
-		return nil, paseoError(PaseoTemporary, err)
-	}
-	return unlock, nil
-}
-
-// targetLocked is the single route decision, independent of the caller's auth.
-// In particular, an accepted central target can never fall back to :6767.
-func (s *PaseoLink) targetLocked(ctx context.Context, id string) (paseoTarget, error) {
+// observeTarget selects a writer using read-only observations. The caller
+// rechecks the accepted snapshot after reading credentials.
+func (s *PaseoLink) observeTarget(ctx context.Context, id string) (paseoTarget, error) {
 	container, err := s.env.Get(ctx, id)
 	if errors.Is(err, apperr.ErrNotFound) {
 		return paseoTarget{}, paseoError(PaseoUnknownWorker, err)
@@ -122,7 +113,7 @@ func (s *PaseoLink) targetLocked(ctx context.Context, id string) (paseoTarget, e
 		return paseoTarget{}, paseoError(PaseoTemporary, err)
 	}
 	pod, ok := observation.CurrentPod()
-	if !ok {
+	if !ok || observation.Revision != container.DesiredRevision {
 		return paseoTarget{}, paseoError(PaseoTargetChanged, nil)
 	}
 	dns := paseo.ServiceDNS(id, s.namespace)
@@ -136,19 +127,12 @@ func (s *PaseoLink) targetLocked(ctx context.Context, id string) (paseoTarget, e
 	if err != nil || fingerprint == "" {
 		return paseoTarget{}, paseoError(PaseoTemporary, err)
 	}
-	return paseoTarget{endpoint: "wss://" + net.JoinHostPort(dns, strconv.Itoa(paseo.LinkPort)), pod: pod, serverID: refs.PaseoServerID,
+	return paseoTarget{snapshot: container, endpoint: "wss://" + net.JoinHostPort(dns, strconv.Itoa(paseo.LinkPort)), pod: pod, serverID: refs.PaseoServerID,
 		remote: &paseo.RemoteTarget{Revision: observation.Revision, CertFingerprint256: fingerprint}}, nil
 }
 
 // PaseoVhostRoute checks the accepted mode before choosing an upstream.
-func PaseoVhostRoute(ctx context.Context, env *environment.Service, namespace, id string, remoteEnabled bool) (string, bool, error) {
-	wait, cancel := context.WithTimeout(ctx, 700*time.Millisecond)
-	defer cancel()
-	unlock, err := env.WaitLock(wait, id)
-	if err != nil {
-		return "", false, paseoError(PaseoTemporary, err)
-	}
-	defer unlock()
+func PaseoVhostRoute(ctx context.Context, env *environment.Service, namespace, suffix, id string, remoteEnabled bool) (string, bool, error) {
 	container, err := env.Get(ctx, id)
 	if errors.Is(err, apperr.ErrNotFound) {
 		return "", false, paseoError(PaseoUnknownWorker, err)
@@ -169,21 +153,31 @@ func PaseoVhostRoute(ctx context.Context, env *environment.Service, namespace, i
 		}
 		return "", true, nil
 	}
-	// During rollback the accepted standalone Service may still target the old writer.
+	// A rollback must restore both the original route and the retained identity.
 	if refs.PaseoServerID != "" {
-		observation, err := env.ObserveResident(ctx, id, "", false)
-		if err != nil {
+		serverID, err := observeLegacyServerID(ctx, env, container, suffix)
+		if err != nil || serverID != refs.PaseoServerID {
 			return "", false, paseoError(PaseoTargetUnavailable, err)
-		}
-		if _, ok := observation.CurrentPod(); !ok {
-			return "", false, paseoError(PaseoTargetUnavailable, nil)
 		}
 	}
 	return net.JoinHostPort(paseo.ServiceDNS(id, namespace), "6767"), false, nil
 }
 
+func confirmPaseoSnapshot(ctx context.Context, env *environment.Service, before environment.Container) error {
+	after, err := env.Get(ctx, before.ID)
+	switch {
+	case errors.Is(err, apperr.ErrNotFound):
+		return paseoError(PaseoTargetChanged, err)
+	case err != nil:
+		return paseoError(PaseoTemporary, err)
+	case before.DesiredRevision != after.DesiredRevision, before.Status != after.Status, before.K8sRefsJSON != after.K8sRefsJSON:
+		return paseoError(PaseoTargetChanged, nil)
+	}
+	return nil
+}
+
 func (s *PaseoLink) currentGrant(ctx context.Context, id string) (paseoTarget, paseo.Grant, string, error) {
-	target, err := s.targetLocked(ctx, id)
+	target, err := s.observeTarget(ctx, id)
 	if err != nil {
 		return target, paseo.Grant{}, "", err
 	}
@@ -208,6 +202,9 @@ func (s *PaseoLink) currentGrant(ctx context.Context, id string) (paseoTarget, p
 	if err != nil {
 		return target, paseo.Grant{}, "", paseoError(PaseoTemporary, err)
 	}
+	if err := confirmPaseoSnapshot(ctx, s.env, target.snapshot); err != nil {
+		return target, paseo.Grant{}, "", err
+	}
 	grant := paseo.Grant{Version: 1, RemoteTarget: target.remote, WorkerID: id, PodUID: target.pod.UID, ServerID: target.serverID, PrincipalID: owner,
 		Permissions: paseo.OwnerPermissions(), Purpose: "session", OwnerID: owner, OwnerRevision: account.Revision, PasswordSecretUID: secretUID}
 	return target, grant, password, nil
@@ -224,11 +221,6 @@ func (s *PaseoLink) AdmitRemote(ctx context.Context, host, password string) (Pas
 	if !ok {
 		return PaseoRoute{}, paseoError(PaseoUnknownWorker, nil)
 	}
-	unlock, err := s.lock(ctx, id)
-	if err != nil {
-		return PaseoRoute{}, err
-	}
-	defer unlock()
 	target, grant, current, err := s.currentGrant(ctx, id)
 	if err != nil {
 		return PaseoRoute{}, err
@@ -241,7 +233,7 @@ func (s *PaseoLink) AdmitRemote(ctx context.Context, host, password string) (Pas
 	return s.sign(target.endpoint, grant)
 }
 
-func (s *PaseoLink) validateLeaseLocked(ctx context.Context, old paseo.Grant) (paseoTarget, error) {
+func (s *PaseoLink) validateLease(ctx context.Context, old paseo.Grant) (paseoTarget, error) {
 	target, grant, _, err := s.currentGrant(ctx, old.WorkerID)
 	if err != nil {
 		return target, err
@@ -260,12 +252,7 @@ func (s *PaseoLink) RenewRemote(ctx context.Context, token string) (PaseoRoute, 
 	if err != nil || old.RemoteTarget == nil {
 		return PaseoRoute{}, paseoError(PaseoRevoked, err)
 	}
-	unlock, err := s.lock(ctx, old.WorkerID)
-	if err != nil {
-		return PaseoRoute{}, err
-	}
-	defer unlock()
-	target, err := s.validateLeaseLocked(ctx, old)
+	target, err := s.validateLease(ctx, old)
 	if err != nil {
 		return PaseoRoute{}, err
 	}

@@ -187,9 +187,11 @@ Agent 集合在创建时确定，更新不能安装/卸载 OMP 或改变 Codex/O
 
 `remote-v1` 由同一发布的 `paseo-central` 和 `paseo-resident` 配对，二者使用同一公开 Paseo 源码 SHA。Central 不挂载 worker 的卷。入口仍保留原 Host，CP 的独立 mTLS 端口仅接受 Central 客户端证书。Central 的 HTTPS 维护端口只供 worker 使用，worker 独立验证维护 CA。证书与签名私钥通过 Secret 投影。
 
-登记 `resident-candidate-remote-v1.json` 后，先检查目标实例。切换提交 `action: "switch"`、`switchTarget` 和当前 `revision`。当前实例必须 running，CP 才能从原 Pod 读取 `serverId`。回退提交 `action: "rollback"`、`rollbackTarget` 和当前 `revision`。普通 `update` 保持模式。所有操作均携带独立的 `Idempotency-Key`，响应未知时复用原请求。回退先核对旧组合能够读取新模式写入的历史。
+登记 `resident-candidate-remote-v1.json` 后，新环境按该候选创建。已有实例保持已保存组合，按实例检查后提交切换。在 POST 请求中填写 `action: "switch"`、当前 `revision`，把检查结果的 `switchTarget` 填入 `target`。切换要求实例 running，CP 才能从原 Pod 读取 `serverId`。回退先核对旧组合能够读取新模式写入的历史，再提交 `action: "rollback"`，把 `rollbackTarget` 填入 `target`。直接按 remote 候选创建的实例没有保存的 standalone 回退目标。普通 `update` 保持模式。每次操作使用独立的 `Idempotency-Key`，响应未知时复用原键和原请求。
 
-用 `runtime-update-status` 检查新 Pod 就绪与同 UID IPC，再用原 Host、密码和 `serverId` 登录并回读原会话。Release/Wake 和 CP 的 Pod 重启使用实例固定组合。Paseo 客户端的重启仅重置目标 resident 中的原生进程，默认保留其 PTY。
+用 `runtime-update-status` 检查新 Pod 就绪、同 UID IPC 和 Service 指向目标模式，再用原 Host、密码和 `serverId` 登录并回读原会话。Release/Wake 和 CP 的 Pod 重启使用实例固定组合。Paseo 已绑定身份的实例在 Release 后须等旧 Pod 退出、Deployment 确认零副本，Wake 遇到 409 时等归零后重试。Paseo 客户端的重启仅重置目标 resident 中的原生进程，默认保留其 PTY。
+
+**单实例执行证书轮换**。到期前确认 CP 的签发 CA 和 Central 的 worker CA 信任有效。对该实例执行 Release，确认副本归零和旧 Pod 已退出。核对 `<worker-id>-paseo-link` Secret 的归属后，仅删除该证书 Secret，由 CP 对拍签发新证书。确认新 Secret 已建立，再显式 Wake，并通过原 Host 回读身份和历史。保留密码、IPC 以外的长期身份 Secret 和原 PVC。签发 CA、Central 客户端 CA 或维护 CA 更换涉及多个组件，须协调更新 Secret 投影和相关进程，按维护窗口验证。
 
 ### OMP 原生模板与显式应用
 

@@ -15,6 +15,7 @@ import (
 const RemoteLinkVersion = "remote-v1"
 const LinkPort = 7771
 const SessionTTL = 60 * time.Second
+const MaintenanceTTL = 7 * time.Minute
 
 var (
 	workerIDPattern = regexp.MustCompile(`^ctr-[a-f0-9]{12}$`)
