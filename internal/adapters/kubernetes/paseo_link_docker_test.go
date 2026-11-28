@@ -205,8 +205,8 @@ func TestRemotePaseoAuthorityRoundTrip(t *testing.T) {
 	}
 	vhost := httptest.NewServer(handler)
 	defer vhost.Close()
-	connect := func(host, password, serverID string) error {
-		config, err := websocket.NewConfig("ws://"+host+"/ws", "paseo://app")
+	connect := func(host, origin, password, serverID string) error {
+		config, err := websocket.NewConfig("ws://"+host+"/ws", origin)
 		if err != nil {
 			return err
 		}
@@ -356,6 +356,11 @@ func TestRemotePaseoAuthorityRoundTrip(t *testing.T) {
 	if _, err := manager.Call(ctx, labWorkerA, "mcp/inspect", map[string]any{"agents": []string{"codex", "omp"}}); err != nil {
 		t.Fatalf("native MCP inspection: %v", err)
 	}
-	waitFor("desktop Origin reaches the first resident", func() error { return connect(labWorkerA+"."+labSuffix, password, refs.PaseoServerID) })
-	waitFor("desktop Origin reaches the second resident", func() error { return connect(labWorkerB+"."+labSuffix, passwordB, refsB.PaseoServerID) })
+	hostA := labWorkerA + "." + labSuffix
+	for _, origin := range []string{"paseo://app", "https://" + hostA, "https://app.paseo.sh"} {
+		waitFor("first resident accepts "+origin, func() error { return connect(hostA, origin, password, refs.PaseoServerID) })
+	}
+	waitFor("desktop Origin reaches the second resident", func() error {
+		return connect(labWorkerB+"."+labSuffix, "paseo://app", passwordB, refsB.PaseoServerID)
+	})
 }
