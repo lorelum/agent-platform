@@ -1,14 +1,35 @@
-// The private vhost preserves Host and streaming/Upgrade for both resident
-// modes. Without central configuration it retains the original DNS routing.
+// Paseo vhost 分发器（#127）。
+//
+// 数据面：集群私有内网域（CoreDNS rewrite *.agent.internal.…）→ Traefik
+// 私有入口（websecureinternal，TLS 终止）→ IngressRoute（*.<域> →
+// worker-router Service → 本监听，ADR 0015）→ 本 handler
+// 按 Host 头把 ctr-<hex12>.<域> 的请求反代到对应 worker Service :6767。
+// 路由表 = kube-dns，无自维护路由状态：
+//   - Service 不存在（purge 后）→ DNS NXDOMAIN → 404
+//   - released（Scale 0，endpoints 空）→ 连接拒绝 → 502
+//   - 新建/wake → 自动可达，零配置动作
+//
+// 安全边界：
+//   - hostname 标签恒为 ctr-[0-9a-f]{12}（= 容器 ID / k8s 对象名，
+//     newContainerID 生成形态）——12 位 hex 与任何显式记录结构性不撞；代理
+//     目标恒为 <cid>.<ns>.svc.cluster.local:6767，目标面封闭（Host 注入无
+//     SSRF 面）
+//   - Host 头原样透传（daemon hostnames 白名单依赖，派生见 lifecycle workerSpec）
+//   - WebSocket/流式：ReverseProxy 原生 Upgrade 透传 + FlushInterval=-1
+//     （交互帧即时下发）
+//   - 监听绑 Pod IP（downward API 注入，config 层禁通配地址）仅集群内可达，
+//     入口为集群私有内网 Traefik（TLS 终止）；daemon 自带密码鉴权
+//     （PASEO_PASSWORD）为最终门禁
 package httpapi
 
 import (
 	"context"
 	"errors"
-	"github.com/lorelum/agent-platform/internal/native/paseo"
+	"github.com/lorelum/agent-platform/internal/environment"
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -26,9 +47,7 @@ type PaseoVhost struct {
 	// TargetFor hex12 → 反代目标（host:port）。nil = 生产模板
 	// ctr-<hex12>.<Namespace>.svc.cluster.local:6767（kube-dns 实时解析）。
 	// 测试注入用（WS/反代路径不依赖 DNS）。
-	TargetFor      func(hex12 string) string
-	Route          func(context.Context, string) (legacyAddress string, central bool, err error)
-	CentralAddress string
+	TargetFor func(hex12 string) string
 }
 
 // targetCtxKey 请求作用域的反代目标（wrapper 计算 → Director 消费）。
@@ -40,9 +59,9 @@ func NewPaseoVhostHandler(v PaseoVhost) (http.Handler, error) {
 	if suffix == "" {
 		return nil, errors.New("paseo vhost: 域后缀为空")
 	}
-	if v.Route != nil && v.CentralAddress == "" {
-		return nil, errors.New("paseo vhost: central address required")
-	}
+	// 前缀与 lifecycle 白名单派生共用同一常量（PaseoHostnamePrefix）——
+	// 分发面与派生面必须同形，白名单才能命中透传的 Host。
+	hostRe := regexp.MustCompile(`^` + regexp.QuoteMeta(environment.PaseoHostnamePrefix) + `([0-9a-f]{12})\.` + regexp.QuoteMeta(suffix) + `$`)
 
 	transport := &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: paseoVhostDialTimeout, KeepAlive: 30 * time.Second}).DialContext,
@@ -70,31 +89,15 @@ func NewPaseoVhostHandler(v PaseoVhost) (http.Handler, error) {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id, ok := paseo.WorkerID(paseoHostOnly(strings.ToLower(r.Host)), suffix)
-		if !ok {
+		m := hostRe.FindStringSubmatch(paseoHostOnly(strings.ToLower(r.Host)))
+		if m == nil {
 			// 前缀/格式不符（含任意子域扫描流量）：不拨号直接 404
 			http.Error(w, "unknown paseo host", http.StatusNotFound)
 			return
 		}
-		target := paseo.ServiceDNS(id, v.Namespace) + ":" + paseoTargetPort
-		if v.Route != nil {
-			ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
-			address, central, err := v.Route(ctx, id)
-			cancel()
-			if err != nil {
-				status, code := paseoStatus(err)
-				if status != http.StatusNotFound {
-					status = http.StatusServiceUnavailable
-				}
-				http.Error(w, code, status)
-				return
-			}
-			if central {
-				address = v.CentralAddress
-			}
-			target = address
-		} else if v.TargetFor != nil {
-			target = v.TargetFor(strings.TrimPrefix(id, "ctr-"))
+		target := "ctr-" + m[1] + "." + v.Namespace + ".svc.cluster.local:" + paseoTargetPort
+		if v.TargetFor != nil {
+			target = v.TargetFor(m[1])
 		}
 		proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), targetCtxKey{}, target)))
 	}), nil

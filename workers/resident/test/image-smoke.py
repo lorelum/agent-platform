@@ -17,15 +17,6 @@ def image_spec(reference):
     return {"repository": repository, "tag": tag}
 
 
-def paseo_link_version(base, root):
-    probe = root / "workers/resident/test/paseo-link-image-smoke.sh"
-    result = run("docker", "run", "--rm", "--network", "none",
-                 "--mount", f"type=bind,src={probe},dst=/tmp/paseo-link-smoke.sh,readonly",
-                 "--entrypoint", "sh", base, "/tmp/paseo-link-smoke.sh",
-                 stdout=subprocess.PIPE, text=True)
-    return result.stdout.strip()
-
-
 def plugin_smoke(base, program_mount, name, volumes, containers, http_test):
     mounts = ["--mount", program_mount + ",readonly", "--tmpfs", "/run/platform-mcp",
               "--mount", "type=bind,src=" + str(Path(__file__).resolve().parent / "plugins-native-smoke.mjs")
@@ -56,7 +47,6 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
     containers = []
     try:
         if not plugins_only:
-            link_version = paseo_link_version(base, root)
             run("docker", "run", "--rm", "--network", "none",
                 "--mount", "type=bind,src=" + str(root / "workers/resident/test/mcp-config-test.py") + ",dst=/tmp/mcp-config-test.py,readonly",
                 "--entrypoint", "python3", base, "/tmp/mcp-config-test.py")
@@ -152,7 +142,6 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
             for future in futures:
                 future.result()
         print("Fixed three-image composition + native Codex/OMP requests/reload + separate-container recovery passed", flush=True)
-        return link_version
     finally:
         for container in containers:
             subprocess.run(["docker", "rm", "-f", container], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
@@ -171,19 +160,13 @@ def main():
     args = parser.parse_args()
     if args.plugins_only and args.candidate:
         parser.error("--candidate requires the complete composition smoke")
-    link_version = smoke(args.base, args.codex, args.omp, args.plugins_only, args.http_test)
+    candidate = {"base": image_spec(args.base), "agents": {"codex": image_spec(args.codex), "omp": image_spec(args.omp)}, "ghVersion": "2.97.0", "mcpVersion": "1", "larkVersion": "1.0.99"}
+    smoke(args.base, args.codex, args.omp, args.plugins_only, args.http_test)
+    candidate["pluginInstallVersion"] = "2"
     if args.candidate:
-        candidate = {
-            "base": image_spec(args.base),
-            "agents": {"codex": image_spec(args.codex), "omp": image_spec(args.omp)},
-            "ghVersion": "2.97.0", "mcpVersion": "1", "larkVersion": "1.0.99", "pluginInstallVersion": "2",
-        }
-        central_candidate = args.candidate.with_name(f"{args.candidate.stem}-{link_version}{args.candidate.suffix}")
-        for path, composition in ((args.candidate, candidate),
-                                  (central_candidate, {**candidate, "paseoLinkVersion": link_version})):
-            temporary = path.with_suffix(path.suffix + ".tmp")
-            temporary.write_text(json.dumps(composition, indent=2) + "\n", encoding="utf-8")
-            temporary.replace(path)
+        temporary = args.candidate.with_suffix(args.candidate.suffix + ".tmp")
+        temporary.write_text(json.dumps(candidate, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(args.candidate)
 
 
 if __name__ == "__main__":

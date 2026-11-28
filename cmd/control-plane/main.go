@@ -181,14 +181,6 @@ func main() {
 	creator.SetOMPConfigService(ompService)
 	creator.SetGitHubConfigService(githubService)
 	creator.SetPaseoProjection(cfg.PaseoExposureEnabled, cfg.PaseoDomainSuffix)
-	paseoLink, paseoInternal, err := configurePaseoLink(cfg, k8sClient, store, lifecycle, ipcManager)
-	if err != nil {
-		log.Fatalf("central Paseo configuration: %v", err)
-	}
-	if paseoInternal != nil {
-		defer paseoInternal.Close()
-		creator.SetPaseoLink(paseoLink)
-	}
 	var skillsRuntime skills.SkillsRuntime
 	var instructionsRuntime instructions.Runtime
 	if ipcManager != nil {
@@ -301,12 +293,10 @@ func main() {
 	// 独立端口独立 mux（与 API 鉴权面 fail-closed 分离）；监听地址已由 config
 	// 层禁通配——此端口仅集群内可达。
 	if cfg.PaseoExposureEnabled {
-		vhostConfig := httpsrv.PaseoVhost{DomainSuffix: cfg.PaseoDomainSuffix, Namespace: cfg.K8sNamespace}
-		if paseoLink != nil {
-			vhostConfig.Route = paseoLink.VhostRoute
-			vhostConfig.CentralAddress = cfg.PaseoCentralAddress
-		}
-		vhostHandler, err := httpsrv.NewPaseoVhostHandler(vhostConfig)
+		vhostHandler, err := httpsrv.NewPaseoVhostHandler(httpsrv.PaseoVhost{
+			DomainSuffix: cfg.PaseoDomainSuffix,
+			Namespace:    cfg.K8sNamespace,
+		})
 		if err != nil {
 			logger.Error("paseo vhost handler", "err", err)
 			os.Exit(1)

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/apperr"
-	"github.com/lorelum/agent-platform/internal/native/paseo"
 	"github.com/lorelum/agent-platform/internal/secretpolicy"
 )
 
@@ -58,9 +57,6 @@ func CreationRefs(id string, target ResidentCombination, githubConfigID string) 
 		claims["omp-state"] = id + "-omp-state"
 	}
 	refs := K8sRefs{Deployment: id, Service: id, ConfigMap: id + "-config", VolumeClaims: claims, IdentitySecret: id + "-paseo-identity", Combination: &target, SecretRefs: []string{id + "-ipc"}, Source: "accepted"}
-	if target.PaseoLinkVersion == paseo.LinkVersion {
-		refs.PaseoServerID = paseo.NewServerID()
-	}
 	if target.LarkVersion != "" {
 		refs.LarkDeliveryVersion = "1"
 	}

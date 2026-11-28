@@ -69,7 +69,6 @@ jobs:
     outputs:
       control-plane: ${{ steps.filter.outputs.control-plane }}
       resident-worker: ${{ steps.filter.outputs.resident-worker }}
-      resident-smoke: ${{ steps.filter.outputs.resident-smoke }}
       codex-assets: ${{ steps.filter.outputs.codex-assets }}
       omp-assets: ${{ steps.filter.outputs.omp-assets }}
       llm-gateway-v2: ${{ steps.filter.outputs.llm-gateway-v2 }}
@@ -117,10 +116,8 @@ jobs:
               - scripts/ci-resident-images.sh
               - .github/buildkitd.toml
               - workers/resident/**
-              - '!workers/resident/test/**'
               - workers/ops-runtime/**
-            resident-smoke:
-              - workers/resident/test/**
+              # Native identity and catalog fixtures are exercised by the combined smoke.
               - internal/native/paseo/**
               - internal/native/codex/defaults/model-catalog.json
             codex-assets:
@@ -267,7 +264,6 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       (needs.verify.outputs.control-plane == 'true' ||
       needs.verify.outputs.resident-worker == 'true' ||
-      needs.verify.outputs.resident-smoke == 'true' ||
       needs.verify.outputs.codex-assets == 'true' ||
       needs.verify.outputs.omp-assets == 'true' ||
       needs.verify.outputs.llm-gateway-v2 == 'true' ||
@@ -279,7 +275,6 @@ jobs:
 
     env:
       DOCKER_BUILD_RECORD_UPLOAD: 'false'
-      RUN_RESIDENT_SMOKE: ${{ needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.resident-smoke == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true' }}
 
     steps:
       - name: Checkout
@@ -308,7 +303,7 @@ jobs:
 
       # 同一 no-push job 内验证最终 rootfs、1000:1000、CA 与挂载 SQLite/WAL。
       - name: Setup Go for image smoke
-        if: needs.verify.outputs.control-plane == 'true' || env.RUN_RESIDENT_SMOKE == 'true'
+        if: needs.verify.outputs.control-plane == 'true' || needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -321,7 +316,7 @@ jobs:
         run: go test -v ./deploy/platform -run TestControlPlaneImage -count=1
 
       - name: Login to GHCR for baseline reads
-        if: env.RUN_RESIDENT_SMOKE == 'true'
+        if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -330,7 +325,7 @@ jobs:
 
       - name: Select verified resident composition
         id: resident
-        if: env.RUN_RESIDENT_SMOKE == 'true'
+        if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -340,17 +335,12 @@ jobs:
         run: bash scripts/ci-resident-images.sh "$BASE_SHA" "ghcr.io/${GITHUB_REPOSITORY,,}"
 
       # Any resident input changing exercises the complete fixed composition.
-      - name: Verify pinned public Paseo patch context
-        if: steps.resident.outputs.build-base == 'true'
-        run: bash workers/resident/fetch-paseo-patches.sh "${RUNNER_TEMP}/paseo-patches"
-
       - name: Build resident-worker image
         if: steps.resident.outputs.build-base == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
           file: workers/resident/Dockerfile
-          build-contexts: paseo-patches=${{ runner.temp }}/paseo-patches
           push: false
           load: true
           tags: agent-platform/resident-worker:ci
@@ -382,7 +372,7 @@ jobs:
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets,mode=min' || '' }}
 
       - name: Smoke resident delivery
-        if: env.RUN_RESIDENT_SMOKE == 'true'
+        if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
         timeout-minutes: 10
         env:
           BASE_IMAGE: ${{ steps.resident.outputs.base }}
@@ -534,17 +524,12 @@ jobs:
             -t "ghcr.io/${IMAGE_REPOSITORY}/control-plane:sha-${SHORT_SHA}" \
             "${{ steps.images.outputs.source-control-plane }}"
 
-      - name: Verify pinned public Paseo patch context
-        if: steps.images.outputs.build-resident-worker == 'true'
-        run: bash workers/resident/fetch-paseo-patches.sh "${RUNNER_TEMP}/paseo-patches"
-
       - name: Build and push resident-worker image
         if: steps.images.outputs.build-resident-worker == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
           file: workers/resident/Dockerfile
-          build-contexts: paseo-patches=${{ runner.temp }}/paseo-patches
           push: true
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/resident-worker:main
@@ -726,7 +711,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: resident-candidate-${{ github.ref_name }}
-          path: |
-            resident-candidate.json
-            resident-candidate-central-v1.json
+          path: resident-candidate.json
           if-no-files-found: error

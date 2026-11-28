@@ -81,8 +81,6 @@ type K8sRefs struct {
 	Combination          *ResidentCombination `json:"combination,omitempty"`
 	VolumeClaims         map[string]string    `json:"volumeClaims,omitempty"`
 	IdentitySecret       string               `json:"identitySecret,omitempty"`
-	PaseoServerID        string               `json:"paseoServerId,omitempty"`
-	PaseoLegacyTarget    *ResidentCombination `json:"paseoLegacyTarget,omitempty"`
 	LegacyFacts          *ResidentFacts       `json:"legacyFacts,omitempty"`
 	WorkerContentPending bool                 `json:"workerContentPending,omitempty"`
 	// Separates the fixed delivery layout from older combinations with the same CLI version.
@@ -188,7 +186,6 @@ type ResidentCombination struct {
 	MCPVersion           string `json:"mcpVersion,omitempty"`
 	LarkVersion          string `json:"larkVersion,omitempty"`
 	PluginInstallVersion string `json:"pluginInstallVersion,omitempty"`
-	PaseoLinkVersion     string `json:"paseoLinkVersion,omitempty"`
 }
 
 type ResidentImage struct {
@@ -204,9 +201,6 @@ type ResidentFacts struct {
 }
 
 func (c ResidentCombination) Validate() error {
-	if c.PaseoLinkVersion != "" && c.PaseoLinkVersion != "central-v1" {
-		return fmt.Errorf("unsupported Paseo link version: %w", workerimage.ErrInvalid)
-	}
 	if c.LarkVersion != "" && c.LarkVersion != "1.0.99" {
 		return fmt.Errorf("unsupported managed Lark version: %w", workerimage.ErrInvalid)
 	}

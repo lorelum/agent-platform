@@ -21,22 +21,6 @@ main 可按 digest 复用直接前驱的不变镜像，但每次发布仍对实�
 
 Dependabot 告警不等于线上版本清单，也不覆盖镜像系统包漏洞或替代代码审计。生产 CP/网关由 infra-gitops 指定版本，worker 候选和实例可能仍固定旧版本；维护者需另行核对实际部署 digest。合并依赖更新后还须按发布流程重建、发布和部署镜像，才能修复线上环境。
 
-## 中央 Paseo 接入
-
-固定公开补丁提交和归档 SHA-256 后发布中央镜像与常驻基座。`workers/resident/paseo-patch.lock` 保存一行 `<commit SHA> <archive SHA-256>`。CP 部署并验证私有接入后才登记包含 `paseoLinkVersion: central-v1` 的候选。旧实例按现有 runtime-update 明确接受切换，缺少 `server-id` 观测的 released 实例先显式唤醒。若切换到中央模式同时引入旧组合不具备的能力，先用 standalone 候选完成这项能力更新，再接受中央切换。回退目标由 runtime-update check 的 `rollbackTarget` 返回，提交同一个更新接口，使用当前 revision 和新幂等键。正式原卷切换和回退需执行现场演练。
-
-| 所有者 | 配置与挂载 |
-|---|---|
-| CP | 启用现有 Paseo vhost。设置 `CONTROL_PLANE_PASEO_LINK_LISTEN` 为专用 CP Pod IP/端口，`CONTROL_PLANE_PASEO_CENTRAL_ADDRESS` 为中央 Service `host:port`，`CONTROL_PLANE_PASEO_LINK_SECRETS_DIR` 为只读 Secret 目录。文件为 `tls.crt`/`tls.key`、`central-client-ca.crt`、`worker-ca.crt`/`worker-ca.key`、`grant-private.pem`。 |
-| 中央 | 单副本，设置 `enableServiceLinks: false`。`PASEO_CENTRAL_LISTEN_PORT` 默认 `6767`。`PASEO_CONTROL_PLANE_URL` 为 CP mTLS Service 的 HTTPS origin，`PASEO_WORKER_NAMESPACE` 和 `PASEO_WORKER_HOST_SUFFIX` 与 CP 一致。`PASEO_CENTRAL_TLS_DIR` 默认为 `/etc/paseo-central`，文件为专用客户端 `tls.crt`/`tls.key`、`control-ca.crt` 和 `worker-ca.crt`。如部署原版 Web 资产，配置 `PASEO_WEB_DIST_DIR` 和受信代理地址 `PASEO_CENTRAL_TRUSTED_PROXIES`。 |
-| Worker | CP 动态创建每实例 `<id>-paseo-link` immutable Secret，挂载到 `/etc/paseo-link`。包含独立服务私钥、与 `<id>.<namespace>.svc.cluster.local` 匹配的证书、中央客户端 CA 和 Ed25519 grant 公钥。使用现有 namespace Secret 权限和 purge 所有权检查。 |
-
-CP 的授权监听只允许中央访问。中央入口只允许 worker-router，动态 worker :7771 只允许中央，:4600 和 legacy :6767 只允许 CP。保留 worker 既有出向，中央仅需 CP 授权口、worker :7771 和集群 DNS。由 infra-gitops 将这些端口与源 selector 合并到现有 NetworkPolicy。关闭中央配置前先逐实例回退。链路 Secret 的证书过期或信任不匹配时实例拒绝新授权，证书及签发输入变更需要计划内重建服务与 worker 链路 Secret。
-
-CP 将会话和下载授权最长签发为 59 秒和 9 秒，为中央和 worker 的校验时钟预留 1 秒余量。各节点维持时钟同步，中央默认每 20 秒续期。
-
-远端脚本预览需要其独立 origin 的 DNS、证书和明确的 Host 到 worker 映射。当前 canonical ingress 没有这项映射；中央拒绝预览代理并省略远端预览 URL，Pod 内原生 loopback 预览继续可用。
-
 ## 访问控制面 API（先拿 TOKEN 与地址）
 
 ```bash
@@ -158,7 +142,7 @@ GitHub/Lark 配置与 MCP 来源删除先撤销可装配的 DB 来源，再清�
 
 ### 发布完成后原子登记完整候选
 
-管理员从成功的 tag 发布 CI 下载 `resident-candidate.json`，原样导入。发布同时提供 `resident-candidate-central-v1.json`，固定同一组镜像并声明已通过 worker 启动、身份和 mTLS 冒烟的 `paseoLinkVersion`。仅在中央部署与私有接入验证后，将该文件原样提交至同一登记接口，显式选择中央模式。登记时校验组合结构和同批 tag，发布来源由导入者核对。
+管理员从成功的 tag 发布 CI 下载 `resident-candidate.json`，原样导入，不拼接不同发布或手填能力。登记时校验组合结构和同批 tag，不在线查询 GitHub；发布来源由导入者核对。
 
 ```bash
 curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
