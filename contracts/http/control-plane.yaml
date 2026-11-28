@@ -1125,7 +1125,7 @@ paths:
       summary: 显式更新实例完整运行组合
       description: >-
         在受理事务内比对已登记候选，固定用户确认的目标，后续 reconcile 完成替换。
-        agent 集合在创建时固定，本端点仅更新同一集合的镜像，不接受配置选择。
+        agent 集合在创建时固定。跨 Paseo 模式需要单独确认操作和目标。
         已有 OMP 使用已受理快照并精确核验实例 Secret；配置变更使用独立应用入口。
         需接受进程中断和运行内容变化，不承诺会话续接或自动回滚。released 保持零副本。
         一体式布局不再支持迁移或恢复，原资源不会自动删除。
@@ -1148,6 +1148,11 @@ paths:
               additionalProperties: false
               required: [revision, target]
               properties:
+                action:
+                  type: string
+                  enum: [update, switch, rollback]
+                  default: update
+                  description: switch 确认已登记的 remote-v1 候选。rollback 确认实例保存的 standalone 组合。
                 target:
                   $ref: '#/components/schemas/ResidentCombination'
                 revision:
@@ -4800,6 +4805,10 @@ components:
           type: string
           enum: ['1', '2']
           description: Version 2 identifies a fixed combination that passed native npm, HTTPS JSON marketplace, and public Plugin replacement smoke. Version 1 is legacy and does not grant these operations.
+        paseoLinkVersion:
+          type: string
+          enum: ['remote-v1']
+          description: Compatible central/executor link verified by the complete-combination smoke. Omitted for standalone.
         base:
           $ref: '#/components/schemas/ResidentImage'
         agents:
@@ -4820,6 +4829,8 @@ components:
         status: { type: string, enum: [available, no_update] }
         maintenanceRequired: { type: boolean }
         target: { $ref: '#/components/schemas/ResidentCombination' }
+        switchTarget: { $ref: '#/components/schemas/ResidentCombination' }
+        rollbackTarget: { $ref: '#/components/schemas/ResidentCombination' }
     ResidentPod:
       type: object
       required: [uid, name, images, ready, target, initialized, terminating]

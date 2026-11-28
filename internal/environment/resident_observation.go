@@ -18,6 +18,7 @@ type ResidentPod struct {
 	Initialized bool              `json:"initialized"`
 	Terminating bool              `json:"terminating"`
 	Failure     string            `json:"failure,omitempty"`
+	IP          string            `json:"-"`
 }
 
 type ResidentObservation struct {
@@ -32,7 +33,17 @@ type ResidentObservation struct {
 }
 
 type residentObserver interface {
-	ObserveResident(context.Context, string, ObjectRefs, *ResidentCombination) (ResidentObservation, error)
+	ObserveResident(context.Context, string, ObjectRefs, *ResidentCombination, string) (ResidentObservation, error)
+}
+
+// CurrentPod returns the unique initialized writer for the accepted target.
+// A terminating Pod counts: no next route until the prior writer is gone.
+func (o ResidentObservation) CurrentPod() (ResidentPod, bool) {
+	if !o.TemplateMatches || o.DesiredReplicas != 1 || len(o.Pods) != 1 || o.State == "failed" {
+		return ResidentPod{}, false
+	}
+	pod := o.Pods[0]
+	return pod, pod.UID != "" && pod.Target && pod.Ready && pod.Initialized && !pod.Terminating && pod.Failure == ""
 }
 
 // ObserveResident reads resource facts without invoking readiness waits, token
@@ -46,13 +57,16 @@ func (c *Service) ObserveResident(ctx context.Context, id, runtimePodUID string,
 	if json.Unmarshal([]byte(container.K8sRefsJSON), &refs) != nil || refs.Deployment == "" {
 		return ResidentObservation{}, fmt.Errorf("resident references unavailable; maintenance required: %w", apperr.ErrConflict)
 	}
+	if refs.UnsupportedPaseoMode() {
+		return ResidentObservation{Revision: container.DesiredRevision, State: "maintenance_required", Reason: "unsupported_paseo_mode", Pods: []ResidentPod{}}, nil
+	}
 	source, ok := c.operator.(residentObserver)
 	if !ok {
 		return ResidentObservation{}, ErrOperatorUnavailable
 	}
 	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	observation, err := source.ObserveResident(bounded, id, ObjectRefs{Namespace: c.namespace(), ContainerID: id, Deployment: refs.Deployment}, refs.Combination)
+	observation, err := source.ObserveResident(bounded, id, ObjectRefs{Namespace: c.namespace(), ContainerID: id, Deployment: refs.Deployment, Service: refs.Service}, refs.Combination, refs.PaseoServerID)
 	if err != nil {
 		return observation, err
 	}
@@ -81,7 +95,7 @@ func (c *Service) ObserveResident(ctx context.Context, id, runtimePodUID string,
 			observation.RuntimeMatches = true
 		}
 	}
-	if observation.TemplateMatches && observation.RuntimeMatches {
+	if _, ok := observation.CurrentPod(); ok && observation.RuntimeMatches {
 		observation.State, observation.Reason = "complete", ""
 	}
 	if refs.Combination == nil {

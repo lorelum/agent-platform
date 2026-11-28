@@ -141,7 +141,7 @@ func (c *Service) provisionLockedWithContext(parent context.Context, container C
 			}
 		}
 	}
-	if parent.Err() != nil {
+	if parent.Err() != nil || errors.Is(err, ErrFormerWorkerPodPending) {
 		return
 	}
 	if err != nil {
@@ -208,7 +208,7 @@ func (c *Service) RetryRegister(ctx context.Context, container Container) {
 	checkCtx, checkCancel := context.WithTimeout(ctx, provisionTimeout)
 	_, err = c.operator.Resume(checkCtx, spec, *spec.ExistingRefs)
 	checkCancel()
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || errors.Is(err, ErrFormerWorkerPodPending) {
 		return
 	}
 	if err != nil {
@@ -252,6 +252,9 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 	if err := json.Unmarshal([]byte(container.K8sRefsJSON), &savedTarget); err != nil || savedTarget.Combination == nil {
 		return WorkerSpec{}, fmt.Errorf("%w: one-piece worker recovery is no longer supported; original resources are retained", apperr.ErrConflict)
 	}
+	if savedTarget.UnsupportedPaseoMode() {
+		return WorkerSpec{}, fmt.Errorf("unsupported Paseo mode; maintenance required: %w", apperr.ErrConflict)
+	}
 	if err := savedTarget.Combination.Validate(); err != nil {
 		return WorkerSpec{}, err
 	}
@@ -276,7 +279,9 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 		return WorkerSpec{}, err
 	}
 	namespace := "agents"
+	var paseoMaintenanceURL string
 	if c.cfg != nil {
+		paseoMaintenanceURL = c.cfg.PaseoMaintenanceURL
 		namespace = c.cfg.K8sNamespace
 	}
 	// strict stored-refs interpretation for supply/reconcile/retry: Complete is
@@ -304,6 +309,10 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 		MCPVersion:           savedTarget.Combination.MCPVersion,
 		LarkVersion:          savedTarget.Combination.LarkVersion,
 		PluginInstallVersion: savedTarget.Combination.PluginInstallVersion,
+		PaseoLinkVersion:     savedTarget.Combination.PaseoLinkVersion,
+		PaseoServerID:        savedTarget.PaseoServerID,
+		PaseoInitServerID:    savedTarget.PaseoLegacyTarget == nil,
+		PaseoMaintenanceURL:  paseoMaintenanceURL,
 		GitHubSecret:         githubSecret,
 		Resources: ResourceSpec{
 			Requests: ResourceValues{CPU: resources.Requests.CPU, Memory: resources.Requests.Memory},

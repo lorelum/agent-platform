@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline';
 import { spawn, execFileSync } from 'node:child_process';
 import { readFile, writeFile, mkdir, realpath, rm } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { connectLocalPaseo } from '/opt/agent-runtime/dist/paseo/client.js';
+import { connectReloadPaseo } from '/opt/agent-runtime/dist/paseo/client.js';
 import { loadOrCreateDaemonKeyPair } from '/opt/worker-deps/node_modules/@getpaseo/server/dist/server/server/daemon-keypair.js';
 
 const restoring = process.argv.includes('--restore');
@@ -307,7 +307,7 @@ async function customAgentSmoke() {
   console.log('PASS same-volume identity, v1 history, degraded Skill, v2 isolation and runner/MCP cleanup');
 }
 try {
-  for (let i = 0; i < 100; i++) { try { await rpc('ping', {}); client = await connectLocalPaseo(); break; } catch { await delay(300); } }
+  for (let i = 0; i < 100; i++) { try { await rpc('ping', {}); client = await connectReloadPaseo(); break; } catch { await delay(300); } }
   assert.ok(client, diagnostics);
   await customAgentSmoke();
   if (!restoring) {

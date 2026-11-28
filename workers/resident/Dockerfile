@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # Shared resident base: system tools, Paseo and operations runtime; no agent programs.
 # Dependencies remain pinned by package.json and package-lock.json.
 # --- builder: agent-runtime（TS dist + 生产依赖，#92；构建上下文 = 仓库根）---
@@ -14,7 +15,7 @@ COPY workers/ops-runtime/src/ agent-runtime/src/
 RUN cd agent-runtime && npx tsc && npm ci --omit=dev --registry=https://registry.npmmirror.com
 
 # --- runtime ---
-FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe
+FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS resident-core
 
 # 构建时验证发行版；由 CI image-build 执行，不依赖宿主机系统版本。
 RUN . /etc/os-release && test "$VERSION_ID" = 13 && test "$VERSION_CODENAME" = trixie \
@@ -48,13 +49,8 @@ COPY --chmod=755 workers/resident/lark-cli /usr/local/bin/lark-cli
 RUN git config --system --add credential.https://github.com.helper '' \
     && git config --system --add credential.https://github.com.helper /usr/local/bin/git-credential-platform-github
 
-# 依赖按 lockfile 全图安装（可复现）；bin 经 PATH 供 supervisord 裸命令解析。
-COPY workers/resident/package.json /opt/worker-deps/package.json
-COPY workers/resident/package-lock.json /opt/worker-deps/package-lock.json
-RUN npm ci --prefix /opt/worker-deps --omit=dev --registry=https://registry.npmmirror.com
-ENV PATH="/opt/agents/codex/node_modules/.bin:/opt/agents/omp/bin:/opt/worker-deps/node_modules/.bin:${PATH}"
-
 COPY workers/resident/supervisord.conf /etc/supervisor/supervisord.conf
+COPY --chmod=755 workers/resident/resident-paseo /usr/local/bin/resident-paseo
 COPY --chmod=755 workers/resident/resident-start /usr/local/bin/resident-start
 COPY --chmod=755 workers/resident/mcp-config /usr/local/bin/mcp-config
 COPY workers/resident/omp-plugin-inventory.mjs /usr/local/lib/omp-plugin-inventory.mjs
@@ -70,3 +66,26 @@ WORKDIR /workspace
 ENV LBZIP2="-n1"
 
 CMD ["/usr/local/bin/resident-start"]
+
+FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS paseo-source
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git g++ make python3 \
+    && rm -rf /var/lib/apt/lists/*
+COPY workers/resident/paseo-source.lock workers/resident/build-paseo-source.sh /build/
+RUN --mount=type=cache,target=/root/.npm bash /build/build-paseo-source.sh /build/paseo-source.lock /opt/paseo
+
+FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS paseo-central
+COPY --link --from=paseo-source /opt/paseo /opt/paseo
+COPY workers/resident/remote/authority.ts workers/resident/remote/central.ts workers/resident/remote/maintenance.ts workers/resident/remote/run-central.ts /opt/paseo/ap/
+ENTRYPOINT ["node", "/opt/paseo/ap/run-central.ts"]
+
+FROM resident-core AS paseo-resident
+COPY --link --from=paseo-source /opt/paseo /opt/paseo
+COPY workers/resident/remote/resident.ts /opt/paseo/ap/
+ENV PATH="/opt/agents/codex/node_modules/.bin:/opt/agents/omp/bin:/opt/paseo/node_modules/.bin:${PATH}"
+
+FROM resident-core AS resident-worker
+# 依赖按 lockfile 全图安装（可复现）；bin 经 PATH 供 supervisord 裸命令解析。
+COPY workers/resident/package.json /opt/worker-deps/package.json
+COPY workers/resident/package-lock.json /opt/worker-deps/package-lock.json
+RUN npm ci --prefix /opt/worker-deps --omit=dev --registry=https://registry.npmmirror.com
+ENV PATH="/opt/agents/codex/node_modules/.bin:/opt/agents/omp/bin:/opt/worker-deps/node_modules/.bin:${PATH}"

@@ -103,7 +103,7 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 			t.Fatalf("publication wrote old Pod template: %v", action)
 		}
 	}
-	if _, _, err := creator.UpdateCombination(ctx, container.ID, "explicit-update", 0, candidate); err != nil {
+	if _, _, err := creator.ConfirmCombination(ctx, container.ID, "explicit-update", 0, candidate, "update"); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconciler.ReconcileOnce(ctx); err != nil {
@@ -131,6 +131,20 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 	if err := store.SetResidentCandidate(ctx, candidate); err != nil {
 		t.Fatal(err)
 	}
+	if _, _, err := creator.ConfirmCombination(ctx, container.ID, "released-update", 1, candidate, "update"); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconciler.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	released, err := cs.AppsV1().Deployments("agents").Get(ctx, refs.Deployment, metav1.GetOptions{})
+	if err != nil || released.Spec.Replicas == nil || *released.Spec.Replicas != 0 || released.Spec.Template.Spec.Containers[0].Image != "ghcr.io/example/resident-worker:baseline-v3.0" {
+		t.Fatalf("released update did not apply the new template at zero replicas: %v", err)
+	}
+	candidate.Base.Tag = "baseline-v4.0"
+	if err := store.SetResidentCandidate(ctx, candidate); err != nil {
+		t.Fatal(err)
+	}
 	// Restart/recovery use the accepted instance, not this new publication.
 	if err := cs.AppsV1().Deployments("agents").Delete(ctx, refs.Deployment, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
@@ -142,7 +156,7 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *restored.Spec.Replicas != 0 || restored.Spec.Template.Spec.Containers[0].Image != "ghcr.io/example/resident-worker:baseline-v2.0" {
+	if *restored.Spec.Replicas != 0 || restored.Spec.Template.Spec.Containers[0].Image != "ghcr.io/example/resident-worker:baseline-v3.0" {
 		t.Fatalf("released restore upgraded or woke instance: %+v", restored.Spec)
 	}
 }

@@ -123,7 +123,7 @@ func TestGitHubCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	if err = store.SetResidentCandidate(ctx, candidate); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = creator.UpdateCombination(ctx, "ctr-legacy", "explicit", 0, candidate); err != nil {
+	if _, _, err = creator.ConfirmCombination(ctx, "ctr-legacy", "explicit", 0, candidate, "update"); err != nil {
 		t.Fatal(err)
 	}
 	if err = reconciler.ReconcileOnce(ctx); err != nil {
@@ -146,7 +146,7 @@ func TestGitHubCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	if err = store.SetResidentCandidate(ctx, candidate); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = creator.UpdateCombination(ctx, "ctr-other", "unsupported-target", 0, candidate); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err = creator.ConfirmCombination(ctx, "ctr-other", "unsupported-target", 0, candidate, "update"); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatal("authorized worker admitted a target without managed gh")
 	}
 	if err = store.DeleteGitHubConfig(ctx, profile.ID); !errors.Is(err, apperr.ErrConflict) {

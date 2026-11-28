@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -46,11 +47,19 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 		return result, err
 	}
 	// 这些标签用于归属和 selector 身份；漂移不能安全地自动修复。
+	if !configOnly {
+		if err := c.ensurePaseoLinkSecret(ctx, spec, bundle); err != nil {
+			return result, err
+		}
+	}
 	ownership := map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: spec.ContainerID, LabelWorker: bundle.Deployment.Name}
 
 	dep, err := c.clientset.AppsV1().Deployments(c.namespace).Get(ctx, bundle.Deployment.Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) && spec.ExistingRefs != nil && !configOnly {
 		if err := c.readPaseoIdentity(ctx, spec); err != nil {
+			return result, err
+		}
+		if err := c.confirmFormerWorkerPodsGone(ctx, spec.ContainerID, bundle.Deployment.Name); err != nil {
 			return result, err
 		}
 		if _, err := c.GetOrCreateIPCToken(ctx, spec.ContainerID); err != nil {
@@ -70,6 +79,9 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 	}
 	if err := verifyOwnership("deployment", dep.Name, dep.Labels, ownership); err != nil {
 		return result, err
+	}
+	if spec.PaseoServerID != "" && dep.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
+		return result, fmt.Errorf("%w: Paseo writer handoff requires Recreate", environment.ErrSpecDrift)
 	}
 	if !selectorMatches(dep.Spec.Selector, bundle.Deployment.Spec.Selector) || !selectorTemplateMatches(dep.Spec.Selector, dep.Spec.Template.Labels) {
 		return result, fmt.Errorf("%w: deployment selector or selector label drift", environment.ErrSpecDrift)
@@ -96,7 +108,7 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 		}
 		for i, container := range dep.Spec.Template.Spec.Containers {
 			for _, mount := range container.VolumeMounts {
-				if mount.Name == "github-auth" {
+				if mount.Name == "github-auth" || mount.Name == paseoLinkVolume {
 					continue
 				}
 				if !slices.ContainsFunc(wantPod.Containers[i].VolumeMounts, func(want corev1.VolumeMount) bool { return want.MountPath == mount.MountPath }) {
@@ -382,7 +394,7 @@ func mergeVolumesInto(live *[]corev1.Volume, want []corev1.Volume) {
 		return
 	}
 	for i := range want {
-		if want[i].Name == "github-auth" || want[i].Name == ompProgramVolume {
+		if want[i].Name == "github-auth" || want[i].Name == ompProgramVolume || want[i].Name == paseoLinkVolume || (*live)[i].Name != want[i].Name {
 			// These volumes can change their source type.
 			(*live)[i] = *want[i].DeepCopy()
 			continue
@@ -573,7 +585,7 @@ func (c *Client) ListManaged(ctx context.Context) ([]environment.ObjectRefs, err
 				get(id).Secret = obj.Name
 			case environment.PaseoIdentitySecretName(id):
 				get(id).IdentitySecret = obj.Name
-			case OMPModelsSecretName(id), id + "-mcp", id + "-lark":
+			case OMPModelsSecretName(id), id + "-mcp", id + "-lark", passwordSecretName(id), paseoLinkSecretName(id):
 				// Discoverable even when it is the only surviving object.
 				get(id)
 			}
@@ -698,7 +710,7 @@ func (c *Client) MarkOrphan(ctx context.Context, ref environment.ObjectRefs) (bo
 	if omp := OMPModelsSecretName(containerID); omp != ref.Secret && omp != ref.IdentitySecret {
 		secretNames = append(secretNames, omp)
 	}
-	secretNames = append(secretNames, containerID+"-mcp", containerID+"-lark")
+	secretNames = append(secretNames, containerID+"-mcp", containerID+"-lark", passwordSecretName(containerID), paseoLinkSecretName(containerID))
 	for _, name := range secretNames {
 		obj, err := c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil && !apierrors.IsNotFound(err) {

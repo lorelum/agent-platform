@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { codexInstructions } from '../agents/codex/instructions.js';
 import { ompInstructions } from '../agents/omp/instructions.js';
 import type { IpcServer } from '../ipc/index.js';
-import { connectLocalPaseo } from '../paseo/client.js';
+import { connectReloadPaseo } from '../paseo/client.js';
 import { reloadSessions, summarizeReload } from '../paseo/reload.js';
 import type { ReloadResult, ReloadStatus } from '../paseo/reload.js';
 
@@ -54,7 +54,7 @@ async function inspect(target: Target) {
 /** The registration, not the connection, owns the single writer until IO and Reload finish. */
 export function registerInstructionsOperations(server: IpcServer, deps: InstructionsDeps = {
  targets: { codex: codexInstructions, omp: ompInstructions },
- reload: (agent) => reloadSessions({ connect: connectLocalPaseo, operationWaitMs: 110_000, requestWaitMs: 30_000 }, agent),
+ reload: (agent) => reloadSessions({ connect: connectReloadPaseo, operationWaitMs: 110_000, requestWaitMs: 30_000 }, agent),
 }): void {
  let busy = false;
  server.on('instructions/inspect', async ({ agent }) => {

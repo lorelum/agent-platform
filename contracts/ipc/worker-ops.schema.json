@@ -302,6 +302,7 @@
         "reload": { "type": "boolean", "description": "Explicit public Paseo Reload of eligible top-level sessions: skills targets all installed agents; instructions targets only the specified agent. No catalog model confirmation, shared process restart, turn replay or automatic retry." },
         "protocolVersion": { "type": "integer", "description": "hello 兼容性检查（严格相等）" },
         "token": { "type": "string", "description": "IPC token（仅 tcp 首帧 hello 携带；值不落日志/测试/文档——密钥红线）" },
+        "paseoMaintenanceGrant": { "type": "string", "maxLength": 4096, "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$", "description": "Opaque short-lived CP authorization for runtime reload in remote-v1 only. Restricted to the exact worker/Pod generation and maintenance permissions; do not log or persist." },
         "catalogSHA256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$",

@@ -34,6 +34,7 @@ type Creator struct {
 	responsesUpstream    func(context.Context) (string, error)
 	paseoExposureEnabled bool
 	paseoDomainSuffix    string
+	paseoLink            *PaseoLink
 	createMu             sync.Mutex
 	maxContainers        int
 }
@@ -278,6 +279,7 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 			return environment.Container{}, false, initialErr
 		}
 		container := &CreateEnvironmentInput{Container: environment.Container{ID: id, Name: req.Name, Framework: framework, Status: "creating", ResourcesJSON: req.ResourcesJSON, ConfigJSON: req.ConfigJSON, CatalogProfileID: req.CatalogProfileID, DesiredRevision: 0}, ResidentAgents: agents, OMPConfig: ompInput}
+		container.PaseoLinkEnabled = c.paseoLink != nil
 		container.InitialSkills = initialSkills
 		container.GitHubConfigID = req.GitHubConfigID
 		container.LarkConfigID = req.LarkConfigID

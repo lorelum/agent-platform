@@ -227,8 +227,8 @@ await Promise.all(Array.from({ length: 201 }, () => storage.upsert({
                 # Health and IPC can be ready while Paseo is still loading providers.
                 native = subprocess.check_output(
                     ["node", "--input-type=module", "-e",
-                     "import {connectLocalPaseo} from '/opt/agent-runtime/dist/paseo/client.js'; "
-                     "const client = await connectLocalPaseo(); "
+                     "import {connectReloadPaseo} from '/opt/agent-runtime/dist/paseo/client.js'; "
+                     "const client = await connectReloadPaseo(); "
                      "try { console.log(JSON.stringify(await client.listProviderModels('codex', {cwd:'/workspace'}))); } "
                      "finally { await client.close(); }"],
                     env=env, text=True, timeout=10, stderr=subprocess.STDOUT,
