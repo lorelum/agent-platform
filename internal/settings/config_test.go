@@ -364,3 +364,20 @@ func TestLoadEnvironmentAdmissionConfiguration(t *testing.T) {
 		t.Fatal("invalid registry prefix accepted")
 	}
 }
+
+func TestLoadPaseoRemoteRequiresPrivateMaintenanceOrigin(t *testing.T) {
+	setPaseoExposureEnv(t)
+	t.Setenv("CONTROL_PLANE_PASEO_LINK_LISTEN", "10.42.0.1:8092")
+	t.Setenv("CONTROL_PLANE_PASEO_CENTRAL_ADDRESS", "central.agents.svc.cluster.local:6767")
+	t.Setenv("CONTROL_PLANE_PASEO_LINK_SECRETS_DIR", "/etc/platform/paseo")
+	for _, value := range []string{"", "http://central:6771", "https://central:6771/api"} {
+		t.Setenv("CONTROL_PLANE_PASEO_MAINTENANCE_URL", value)
+		if _, err := Load(); err == nil {
+			t.Fatalf("accepted invalid maintenance origin %q", value)
+		}
+	}
+	t.Setenv("CONTROL_PLANE_PASEO_MAINTENANCE_URL", "https://central.agents.svc.cluster.local:6771")
+	if _, err := Load(); err != nil {
+		t.Fatal(err)
+	}
+}

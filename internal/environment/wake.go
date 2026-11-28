@@ -17,6 +17,9 @@ var ErrInvalidState = errors.New("lifecycle: invalid container state")
 // are idempotent (done), everything except released is rejected — err == nil
 // && !done therefore means proceed with the wake.
 func wakeOutcome(c Container) (done bool, err error) {
+	if c.RequiresPaseoMaintenance() {
+		return false, fmt.Errorf("unsupported Paseo mode; maintenance required: %w", ErrInvalidState)
+	}
 	switch c.Status {
 	case "running", "creating":
 		return true, nil

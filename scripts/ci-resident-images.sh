@@ -4,12 +4,12 @@ set -euo pipefail
 
 base_sha=$1
 image_repository=$2
-parts=(base codex omp)
-images=(resident-worker codex-assets omp-assets)
-changed=("$RESIDENT_CHANGED" "$CODEX_CHANGED" "$OMP_CHANGED")
+parts=(base paseo-central paseo-resident codex omp)
+images=(resident-worker paseo-central paseo-resident codex-assets omp-assets)
+changed=("$RESIDENT_CHANGED" "$RESIDENT_CHANGED" "$RESIDENT_CHANGED" "$CODEX_CHANGED" "$OMP_CHANGED")
 verified=false
 
-if [[ "${changed[*]}" != 'true true true' ]]; then
+if [[ " ${changed[*]} " == *" false "* ]]; then
   if published_sha=$(timeout 30s gh api \
     "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${base_sha}&status=success&per_page=1" \
     --jq '.workflow_runs[0].head_sha // empty') && [[ "$published_sha" == "$base_sha" ]]; then

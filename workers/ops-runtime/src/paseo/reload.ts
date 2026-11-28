@@ -1,8 +1,12 @@
-import type { DaemonClient, FetchAgentsOptions } from '@getpaseo/client/internal/daemon-client';
+import type { FetchAgentsOptions } from '@getpaseo/client/internal/daemon-client';
 
 export type Outcome = { status: 'succeeded' | 'failed' | 'unknown' | 'skipped'; reason?: string };
 type Agent = { id: string; provider: string; cwd: string; workspaceId?: string; archivedAt?: string | null; internal?: boolean; labels: Record<string, string> };
-export type ReloadClient = Pick<DaemonClient, 'close' | 'refreshProvidersSnapshot' | 'listProviderModels' | 'refreshAgent'> & {
+export type ReloadClient = {
+  close(): Promise<void>;
+  refreshProvidersSnapshot(options: { cwd: string; providers: ('codex' | 'omp')[] }): Promise<{ acknowledged: boolean }>;
+  listProviderModels(provider: 'codex' | 'omp', options: { cwd: string }): Promise<{ models?: readonly unknown[]; error?: string | null }>;
+  refreshAgent(agentId: string): Promise<unknown>;
   fetchAgents(options?: FetchAgentsOptions): Promise<{ entries: { agent: Agent }[]; pageInfo: { nextCursor: string | null; hasMore: boolean } }>;
   fetchAgent(options: { agentId: string }): Promise<{ agent: Agent } | null>;
 };

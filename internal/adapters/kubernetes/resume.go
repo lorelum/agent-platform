@@ -44,11 +44,17 @@ func (c *Client) Resume(ctx context.Context, spec environment.WorkerSpec, refs e
 	if err := c.readOMPModels(ctx, spec); err != nil {
 		return environment.ObjectRefs{}, err
 	}
+	if err := c.ensurePaseoLinkSecret(ctx, spec, bundle); err != nil {
+		return environment.ObjectRefs{}, err
+	}
 	// Release deliberately revokes this owned, disposable credential only.
 	if _, err := c.GetOrCreateIPCToken(ctx, spec.ContainerID); err != nil {
 		return environment.ObjectRefs{}, err
 	}
 	if dep == nil {
+		if err := c.confirmFormerWorkerPodsGone(ctx, spec.ContainerID, bundle.Deployment.Name); err != nil {
+			return environment.ObjectRefs{}, err
+		}
 		if _, err := c.clientset.AppsV1().Deployments(c.namespace).Create(ctx, &bundle.Deployment, metav1.CreateOptions{}); err != nil {
 			return environment.ObjectRefs{}, fmt.Errorf("restore retained deployment: %w", classifyProvisionError("deployment", err))
 		}
@@ -57,6 +63,25 @@ func (c *Client) Resume(ctx context.Context, spec environment.WorkerSpec, refs e
 		return environment.ObjectRefs{}, err
 	}
 	return refs, nil
+}
+
+// A missing Deployment does not prove its processes have exited. Wait until
+// every former writer is gone, including Pods already marked for deletion.
+func (c *Client) confirmFormerWorkerPodsGone(ctx context.Context, id, deployment string) error {
+	pods, err := c.clientset.CoreV1().Pods(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: LabelWorker + "=" + deployment})
+	if err != nil {
+		return fmt.Errorf("observe former worker Pods: %w", err)
+	}
+	ownership := map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: id, LabelWorker: deployment}
+	for _, pod := range pods.Items {
+		if err := verifyOwnership("pod", pod.Name, pod.Labels, ownership); err != nil {
+			return err
+		}
+	}
+	if len(pods.Items) != 0 {
+		return fmt.Errorf("restore deployment %s: %w", deployment, environment.ErrFormerWorkerPodPending)
+	}
+	return nil
 }
 
 // validateExistingRefs is the field-level authority for retained resume refs:

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { IpcServer } from '../../ipc/index.js';
-import { connectLocalPaseo } from '../../paseo/client.js';
+import { connectReloadPaseo } from '../../paseo/client.js';
 import { reloadProvider, type NativeReloadDeps, type Outcome, type ReloadResult } from '../../paseo/reload.js';
 
 export type OmpActivation = ReloadResult & { configSHA256: string; modelsSHA256: string; file: Outcome };
@@ -41,7 +41,7 @@ export async function applyOmpConfig(deps: OmpReloadDeps, configSHA256: string, 
 export function registerOmpOperations(server: IpcServer, deps: OmpReloadDeps = {
   readConfig: () => readFileSync('/etc/omp-config/config.yml'),
   readModels: () => readFileSync('/etc/omp-config/models.yml'),
-  connect: connectLocalPaseo,
+  connect: connectReloadPaseo,
   sleep: (ms) => sleep(ms, undefined, { ref: false }),
   hashWaitMs: 120_000,
   operationWaitMs: 110_000,

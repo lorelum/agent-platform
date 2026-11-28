@@ -183,6 +183,14 @@ Agent 集合在创建时确定，更新不能安装/卸载 OMP 或改变 Codex/O
 
 新增角色的 PVC 在发布新 Deployment 目标之前核验/创建；创建失败保留原 Pod 目标，修复后同一操作可继续收敛。已挂载的数据卷丢失仍失败关闭，不补空卷。公开 API 支持 Codex-only、默认双 agent 与 OMP-only；配置初始化、原生资产和数据角色均按保存的选集准备，不为未选择的 Codex 创建数据卷或初始化配置。已有用户 Paseo 配置不被默认模板覆盖。
 
+### Paseo 模式切换
+
+`remote-v1` 由同一发布的 `paseo-central` 和 `paseo-resident` 配对，二者使用同一公开 Paseo 源码 SHA。Central 不挂载 worker 的卷。入口仍保留原 Host，CP 的独立 mTLS 端口仅接受 Central 客户端证书。Central 的 HTTPS 维护端口只供 worker 使用，worker 独立验证维护 CA。证书与签名私钥通过 Secret 投影。
+
+登记 `resident-candidate-remote-v1.json` 后，先检查目标实例。切换提交 `action: "switch"`、`switchTarget` 和当前 `revision`。当前实例必须 running，CP 才能从原 Pod 读取 `serverId`。回退提交 `action: "rollback"`、`rollbackTarget` 和当前 `revision`。普通 `update` 保持模式。所有操作均携带独立的 `Idempotency-Key`，响应未知时复用原请求。回退先核对旧组合能够读取新模式写入的历史。
+
+用 `runtime-update-status` 检查新 Pod 就绪与同 UID IPC，再用原 Host、密码和 `serverId` 登录并回读原会话。Release/Wake 和 CP 的 Pod 重启使用实例固定组合。Paseo 客户端的重启仅重置目标 resident 中的原生进程，默认保留其 PTY。
+
 ### OMP 原生模板与显式应用
 
 控制台「Agent 配置 / OMP」直接编辑原生 `config.yml` / `models.yml`，保留原文、注释与未知字段；非法 YAML 禁止保存。新建默认启用 extended context、300000 compaction threshold 与 soft compaction；模型及能力由管理员在 YAML 中配置。角色/provider 表单、模型模板与专用 `/v1/omp-configs/{configID}/models` 发现接口已移除，不保留兼容入口。

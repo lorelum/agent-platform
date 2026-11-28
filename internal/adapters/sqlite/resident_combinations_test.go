@@ -147,7 +147,7 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 	if err := s.SetResidentCandidate(ctx, target); err != nil {
 		t.Fatal(err)
 	}
-	accepted, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, target)
+	accepted, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, target, "")
 	if err != nil || replay {
 		t.Fatalf("update: %+v %v %v", accepted, replay, err)
 	}
@@ -162,14 +162,14 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 	if err := s.SetResidentCandidate(ctx, releaseCandidate("baseline-v3.0")); err != nil {
 		t.Fatal(err)
 	}
-	got, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, target)
+	got, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, target, "")
 	if err != nil || !replay || !reflect.DeepEqual(residentTarget(t, got).Combination, &target) {
 		t.Fatalf("interrupted update changed target: %+v %v %v", got, replay, err)
 	}
-	if _, _, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 1, target); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 1, target, ""); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("key reused with new revision: %v", err)
 	}
-	if _, _, err := s.AcceptResidentUpdate(ctx, c.ID, "stale", 0, target); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err := s.AcceptResidentUpdate(ctx, c.ID, "stale", 0, target, ""); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("stale CAS accepted: %v", err)
 	}
 	// Neither catalog refs writes nor lifecycle state changes may replace the target.
@@ -181,12 +181,12 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 	if err := s.SetContainerStatus(ctx, c.ID, "released"); err != nil {
 		t.Fatal(err)
 	}
-	next, _, err := s.AcceptResidentUpdate(ctx, c.ID, "new-update", 1, releaseCandidate("baseline-v3.0"))
+	next, _, err := s.AcceptResidentUpdate(ctx, c.ID, "new-update", 1, releaseCandidate("baseline-v3.0"), "")
 	if err != nil || next.Status != "released" || residentTarget(t, next).Combination.Base.Tag != "baseline-v3.0" {
 		t.Fatalf("released update: %+v %v", next, err)
 	}
 	// An older retry reports its accepted snapshot, but does not undo a newer operation.
-	old, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, target)
+	old, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, target, "")
 	if err != nil || !replay || residentTarget(t, old).Combination.Base.Tag != "baseline-v2.0" {
 		t.Fatalf("old replay: %+v %v", old, err)
 	}
@@ -245,7 +245,7 @@ func TestLegacyFactsCannotAuthorizeOnePieceUpdate(t *testing.T) {
 	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "old", Name: "old", Framework: "codex", Status: "released", K8sRefsJSON: string(raw)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.AcceptResidentUpdate(ctx, "old", "ordinary", 0, releaseCandidate("baseline-v3.0")); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err := s.AcceptResidentUpdate(ctx, "old", "ordinary", 0, releaseCandidate("baseline-v3.0"), ""); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("implicit legacy switch: %v", err)
 	}
 	unchanged, err := s.GetContainer(ctx, "old")
@@ -272,7 +272,7 @@ func TestResidentUpdateReturnsAcceptedRecoveryState(t *testing.T) {
 	if err := s.SetContainerFailure(ctx, c.ID, environment.FailureReasonReadyTimeout); err != nil {
 		t.Fatal(err)
 	}
-	accepted, _, err := s.AcceptResidentUpdate(ctx, c.ID, "recover-update", 0, releaseCandidate("baseline-v1.0"))
+	accepted, _, err := s.AcceptResidentUpdate(ctx, c.ID, "recover-update", 0, releaseCandidate("baseline-v1.0"), "")
 	if err != nil {
 		t.Fatal(err)
 	}

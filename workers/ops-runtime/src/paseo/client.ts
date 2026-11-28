@@ -1,8 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { DaemonClient } from '@getpaseo/client/internal/daemon-client';
 
-/** A single Pod-local daemon, never the SDK's cross-host client. */
-export async function connectLocalPaseo(): Promise<DaemonClient> {
+import { currentPaseoMaintenanceGrant } from '../ipc/index.js';
+import { connectMaintenancePaseo } from './maintenance-client.js';
+import type { ReloadClient } from './reload.js';
+
+export async function connectReloadPaseo(): Promise<ReloadClient> {
+  if (process.env.PASEO_LINK_VERSION === 'remote-v1') {
+    const grant = currentPaseoMaintenanceGrant();
+    if (!grant) throw new Error('Paseo maintenance grant unavailable');
+    return connectMaintenancePaseo(grant);
+  }
   const client = new DaemonClient({
     url: 'ws://127.0.0.1:6767/ws',
     clientId: `catalog-${randomUUID()}`,

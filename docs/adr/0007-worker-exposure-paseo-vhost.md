@@ -10,21 +10,15 @@ hostname 必须由受控环境 ID 派生，不能把任意 Host 拼接为上游�
 
 ## 设计
 
-CP 独立 vhost mux 按严格 Host 形态提取 `ctr-<hex12>`，再代理对应 worker Service :6767。不维护自有路由表、不调用 DNS 提供者 API；非法 Host 在拨号前返回 404，避免任意目标代理。
+CP 独立 vhost mux 按严格 Host 形态提取 `ctr-<hex12>` 并读取实例已受理的固定组合。standalone 指向对应 worker Service `:6767`，`remote-v1` 指向单一 Central 的公开服务端口。分发保留 Host 和 WebSocket Upgrade。已释放或处于维护中的实例拒绝接入，写者交接期间拒绝签发授权。域、TLS 和入口见 [ADR 0015](./0015-rke2-internal-exposure-and-upstream.md)。
 
-hostname 派生与 vhost 校验共用环境领域的 `PaseoHostnamePrefix`。当前域、TLS 和入口见 [ADR 0015](./0015-rke2-internal-exposure-and-upstream.md)；Paseo hostnames 按原生初始化规则生成，不以 reconcile 覆盖已有用户数据。
+Central 通过专用 HTTPS/mTLS 向 CP 申请和续期短租约。CP 核对独立密码、有效账号、固定组合和实际 Ready Pod，将授权绑定到 worker、Pod UID、原 `serverId`、证书指纹和到期时间。Central 与 resident 执行端使用独立 mTLS 信任。Paseo 管理会话与原生协议。CP 在已鉴权的运维调用中，通过独立 IPC 向同一 Pod 交付短期维护授权，供其访问 Central 的私有维护入口。准入与续期见 [Paseo worker link](../../contracts/http/paseo-worker-link.yaml)。
 
-Service DNS 是路由事实：release 无后端可用，wake 恢复后可连接；purge 删除 Service。NXDOMAIN 返回 404，连接失败返回 502；不将这些结果当作原生会话终态。代理保持 Host 和 WebSocket Upgrade，Paseo 自身认证仍是最终门禁。
-
-## 替代方案与取舍
-
-- **每 worker 独立 DNS/Ingress**：入口可直接落到 Service，但需要额外静态对象与生命周期同步。
-- **CP 保存路由表**：可以表达任意映射，却与环境登记、Service DNS 构成重复真源。
-- **严格 Host 派生 + Service DNS**：采用。利用资源本身表达路由存在性，接受 CP 成为交互代理数据面及其重启中断。
+模式切换需要独立确认。CP 固定目标后撤回旧目标的准入和续期权限。Deployment 以 `Recreate` 完成单写者交接。替换进程复用原卷、域名与身份。新 Pod 通过绑定和就绪检查后恢复准入。显式回退使用实例保存的 standalone 组合。存量 `central-v1` 进入维护状态，发布前须在旧控制面显式回退。迁移验收须在隔离环境验证历史数据兼容性，见 [#442](https://github.com/lorelum/agent-platform/issues/442)。
 
 ## 理由与风险
 
-资源生命周期天然决定路由，无第二套路由同步和僵尸记录。CP 同时是交互代理数据面，重启会中断连接，不承诺活动任务或客户端无损恢复。实现见 `internal/adapters/httpapi/paseo_vhost.go`。
+复用环境登记与资源观察可以省去逐实例 DNS、Ingress 和额外的路由表。短租约和 Pod 绑定限制网络分区、账号撤权或实例替换后的授权存活时间。Central 处理交互，CP 管理显式资源生命周期。代理重启或替换会中断连接，身份与数据保留条件见 [ADR 0026](./0026-paseo-identity-secret.md)。
 
 ## 后果与重新评估条件
 

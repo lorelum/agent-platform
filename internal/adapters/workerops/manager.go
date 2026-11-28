@@ -172,13 +172,25 @@ func (m *Manager) Snapshot(containerID string) (Snapshot, bool) {
 
 // Call 经容器路由调用（session 面消费；无句柄 → ErrNoHandle）。
 func (m *Manager) Call(ctx context.Context, containerID, method string, params any) (json.RawMessage, error) {
+	return m.call(ctx, containerID, "", method, params)
+}
+
+// CallForPod selects the IPC connection and checks its authenticated Pod snapshot atomically.
+func (m *Manager) CallForPod(ctx context.Context, containerID, podUID, method string, params any) (json.RawMessage, error) {
+	if podUID == "" {
+		return nil, ErrNotConnected
+	}
+	return m.call(ctx, containerID, podUID, method, params)
+}
+
+func (m *Manager) call(ctx context.Context, containerID, podUID, method string, params any) (json.RawMessage, error) {
 	m.mu.Lock()
 	h, ok := m.handles[containerID]
 	m.mu.Unlock()
 	if !ok {
 		return nil, ErrNoHandle
 	}
-	return h.call(ctx, method, params)
+	return h.call(ctx, podUID, method, params)
 }
 
 // ---------------------------------------------------------------- Handle --
@@ -299,9 +311,12 @@ func (h *Handle) snapshot() Snapshot {
 	return s
 }
 
-func (h *Handle) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+func (h *Handle) call(ctx context.Context, podUID, method string, params any) (json.RawMessage, error) {
 	h.mu.Lock()
 	c := h.client
+	if podUID != "" && (h.state != StateHealthy || h.snap.PodUID != podUID) {
+		c = nil
+	}
 	h.mu.Unlock()
 	if c == nil {
 		return nil, ErrNotConnected

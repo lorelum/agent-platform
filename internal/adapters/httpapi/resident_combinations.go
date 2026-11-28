@@ -2,10 +2,12 @@ package httpapi
 
 import (
 	"errors"
+	"net/http"
+
 	"github.com/lorelum/agent-platform/internal/adapters/workerops"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/environment"
-	"net/http"
+	"github.com/lorelum/agent-platform/internal/native/paseo"
 )
 
 func (s *Server) handleGetResidentCandidate(w http.ResponseWriter, r *http.Request) {
@@ -19,13 +21,20 @@ func (s *Server) handleGetResidentCandidate(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleSetResidentCandidate(w http.ResponseWriter, r *http.Request) {
 	var candidate environment.ResidentCombination
-	if err := decodeLimitedJSON(w, r, &candidate, maxJSONBodyBytes); err != nil ||
-		len(candidate.Agents) != 2 || candidate.Base.Tag == "" ||
-		candidate.Base.Repository != "ghcr.io/lorelum/agent-platform/resident-worker" ||
+	if err := decodeLimitedJSON(w, r, &candidate, maxJSONBodyBytes); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid resident candidate")
+		return
+	}
+	baseRepository := "ghcr.io/lorelum/agent-platform/resident-worker"
+	if candidate.PaseoLinkVersion == paseo.RemoteLinkVersion {
+		baseRepository = "ghcr.io/lorelum/agent-platform/paseo-resident"
+	}
+	if len(candidate.Agents) != 2 || candidate.Base.Tag == "" ||
+		candidate.Base.Repository != baseRepository ||
 		candidate.Agents["codex"].Repository != "ghcr.io/lorelum/agent-platform/codex-assets" ||
 		candidate.Agents["omp"].Repository != "ghcr.io/lorelum/agent-platform/omp-assets" ||
 		candidate.Agents["codex"].Tag != candidate.Base.Tag || candidate.Agents["omp"].Tag != candidate.Base.Tag {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "complete AgentPlatform candidate with matching base, codex and omp tags required")
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "complete AgentPlatform candidate with the base for its Paseo mode and matching tags required")
 		return
 	}
 	if err := s.combinations.SetResidentCandidate(r.Context(), candidate); err != nil {
@@ -38,6 +47,7 @@ func (s *Server) handleSetResidentCandidate(w http.ResponseWriter, r *http.Reque
 
 type residentUpdateRequest struct {
 	Revision *int64                           `json:"revision"`
+	Action   string                           `json:"action"`
 	Target   *environment.ResidentCombination `json:"target"`
 }
 
@@ -55,7 +65,10 @@ func (s *Server) handleUpdateResident(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "revision, target and Idempotency-Key are required")
 		return
 	}
-	container, _, err := s.creator.UpdateCombination(r.Context(), r.PathValue("containerID"), r.Header.Get("Idempotency-Key"), *req.Revision, *req.Target)
+	if req.Action == "" {
+		req.Action = "update"
+	}
+	container, _, err := s.creator.ConfirmCombination(r.Context(), r.PathValue("containerID"), r.Header.Get("Idempotency-Key"), *req.Revision, *req.Target, req.Action)
 	if err != nil {
 		writeResidentOperationError(w, err)
 		return

@@ -15,6 +15,7 @@
  * 纪律：任何 console.log 都会污染 stdout（stdio 模式即 IPC 通道）——日志走 stderr。
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import net from 'node:net';
 import type { Readable, Writable } from 'node:stream';
@@ -22,6 +23,13 @@ import type { Readable, Writable } from 'node:stream';
 export const PROTOCOL_VERSION = 4;
 export const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_HELLO_DEADLINE_MS = 10_000;
+
+const paseoGrant = new AsyncLocalStorage<string>();
+
+/** The grant belongs only to the authenticated IPC request carrying it. */
+export function currentPaseoMaintenanceGrant(): string | undefined {
+  return paseoGrant.getStore();
+}
 
 // JSON-RPC 错误码（与 worker-ops.schema.json / internal/adapters/workerops 对齐）
 const ErrCode = {
@@ -219,7 +227,11 @@ class Connection {
       return;
     }
     try {
-      const result = await handler(req.params ?? {}, req.id);
+      const params = req.params ?? {};
+      const grant = params.paseoMaintenanceGrant;
+      const result = typeof grant === 'string' && grant.length <= 4096
+        ? await paseoGrant.run(grant, handler, params, req.id)
+        : await handler(params, req.id);
       this.respond(req.id, result ?? null);
     } catch (err) {
       this.respondError(req.id, ErrCode.business, err instanceof Error ? err.message : String(err));

@@ -26,8 +26,9 @@ import (
 // 构造入参是项目自有配置值——rest.Config 不出现在装配边界，cmd/control-plane
 // 从 config.Config 做字段映射即可，不需要 import client-go。
 type Client struct {
-	clientset kubernetes.Interface
-	namespace string
+	clientset   kubernetes.Interface
+	namespace   string
+	paseoIssuer *paseoLinkIssuer
 }
 
 // ClientAuth 集群访问认证（client 与 RESTLogReader 共用，同一套语义——#132）：
@@ -114,6 +115,9 @@ func (c *Client) Provision(ctx context.Context, spec environment.WorkerSpec) (en
 		return refs, err
 	}
 	if err := c.provisionPaseoIdentity(ctx, spec, bundle); err != nil {
+		return refs, err
+	}
+	if err := c.ensurePaseoLinkSecret(ctx, spec, bundle); err != nil {
 		return refs, err
 	}
 
@@ -325,6 +329,17 @@ func (c *Client) Scale(ctx context.Context, ref environment.ObjectRefs, replicas
 	if err != nil {
 		return err
 	}
+	id := ref.ContainerID
+	if id == "" {
+		id = ref.Deployment
+	}
+	ownership := map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: id, LabelWorker: ref.Deployment}
+	if err := verifyOwnership("deployment", dep.Name, dep.Labels, ownership); err != nil {
+		return err
+	}
+	if dep.Spec.Replicas != nil && *dep.Spec.Replicas == replicas {
+		return nil
+	}
 	dep.Spec.Replicas = &replicas
 	if _, err := c.clientset.AppsV1().Deployments(c.namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
 		return fmt.Errorf("scale deployment %s → %d: %w", ref.Deployment, replicas, err)
@@ -415,6 +430,9 @@ func (c *Client) DeleteWithPVCs(ctx context.Context, ref environment.ObjectRefs)
 	larkRef := ref
 	larkRef.Secret = containerID + "-lark"
 	targets = append(targets, c.secretTarget(ctx, larkRef))
+	linkRef := ref
+	linkRef.Secret = paseoLinkSecretName(containerID)
+	targets = append(targets, c.secretTarget(ctx, linkRef))
 	return c.deleteTargets(ctx, ref, targets)
 }
 

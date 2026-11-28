@@ -6,10 +6,12 @@ import (
 	"strings"
 
 	"github.com/lorelum/agent-platform/internal/environment"
+	"github.com/lorelum/agent-platform/internal/native/paseo"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
 func ownedBy(refs []metav1.OwnerReference, kind string, uid types.UID) bool {
@@ -21,8 +23,24 @@ func ownedBy(refs []metav1.OwnerReference, kind string, uid types.UID) bool {
 	return false
 }
 
+func residentLinkVersion(spec corev1.PodSpec) string {
+	for _, container := range spec.Containers {
+		if container.Name == "codex" {
+			for _, env := range container.Env {
+				if env.Name == "PASEO_LINK_VERSION" {
+					return env.Value
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func residentImagesMatch(spec corev1.PodSpec, target *environment.ResidentCombination) bool {
 	if target == nil || len(spec.Containers) != 1 || spec.Containers[0].Name != "codex" || spec.Containers[0].Image != target.Base.Repository+":"+target.Base.Tag {
+		return false
+	}
+	if residentLinkVersion(spec) != target.PaseoLinkVersion {
 		return false
 	}
 	imageVolume := ompAssetImageVolume(spec)
@@ -58,7 +76,46 @@ func hasOMPAssetMount(mounts []corev1.VolumeMount) bool {
 	return false
 }
 
-func (c *Client) ObserveResident(ctx context.Context, id string, refs environment.ObjectRefs, target *environment.ResidentCombination) (environment.ResidentObservation, error) {
+// The resident entrypoint verifies the retained server ID before exposing the
+// execution listener. Require the corresponding binding in the Ready Pod spec.
+func remotePaseoBindingMatches(spec corev1.PodSpec, id, serverID string) bool {
+	if !paseo.ValidServerID(serverID) || len(spec.Containers) != 1 {
+		return false
+	}
+	main := spec.Containers[0]
+	probe := main.ReadinessProbe
+	if probe == nil || probe.TCPSocket == nil || probe.TCPSocket.Port != intstr.FromInt(paseo.LinkPort) {
+		return false
+	}
+	var worker, identity, uid, tlsPath bool
+	for _, env := range main.Env {
+		switch env.Name {
+		case "PASEO_WORKER_ID":
+			worker = env.Value == id
+		case "PASEO_EXPECTED_SERVER_ID":
+			identity = env.Value == serverID
+		case "POD_UID":
+			uid = env.ValueFrom != nil && env.ValueFrom.FieldRef != nil && env.ValueFrom.FieldRef.FieldPath == "metadata.uid"
+		case "PASEO_LINK_TLS_DIR":
+			tlsPath = env.Value == paseoLinkDir
+		}
+	}
+	if !worker || !identity || !uid || !tlsPath {
+		return false
+	}
+	for _, mount := range main.VolumeMounts {
+		if mount.Name == paseoLinkVolume && mount.MountPath == paseoLinkDir && mount.ReadOnly && mount.SubPath == "" {
+			for _, volume := range spec.Volumes {
+				if volume.Name == mount.Name && volume.Secret != nil && volume.Secret.SecretName == paseoLinkSecretName(id) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (c *Client) ObserveResident(ctx context.Context, id string, refs environment.ObjectRefs, target *environment.ResidentCombination, serverID string) (environment.ResidentObservation, error) {
 	result := environment.ResidentObservation{Pods: []environment.ResidentPod{}}
 	if err := c.checkRef(refs); err != nil {
 		return result, err
@@ -71,7 +128,10 @@ func (c *Client) ObserveResident(ctx context.Context, id string, refs environmen
 	if err := verifyOwnership("deployment", dep.Name, dep.Labels, labels); err != nil {
 		return result, err
 	}
-	result.TemplateMatches = residentImagesMatch(dep.Spec.Template.Spec, target) && dep.Status.ObservedGeneration >= dep.Generation
+	matchesTarget := func(spec corev1.PodSpec) bool {
+		return residentImagesMatch(spec, target) && (target.PaseoLinkVersion != paseo.RemoteLinkVersion || remotePaseoBindingMatches(spec, id, serverID))
+	}
+	result.TemplateMatches = matchesTarget(dep.Spec.Template.Spec) && dep.Status.ObservedGeneration >= dep.Generation
 	if dep.Spec.Replicas != nil {
 		result.DesiredReplicas = *dep.Spec.Replicas
 	} else {
@@ -110,7 +170,9 @@ func (c *Client) ObserveResident(ctx context.Context, id string, refs environmen
 		if !owned {
 			return result, fmt.Errorf("%w: resident pod owner differs", environment.ErrConflict)
 		}
-		observed := environment.ResidentPod{UID: string(pod.UID), Name: pod.Name, Images: map[string]string{}, Target: residentImagesMatch(pod.Spec, target), Ready: podIsReady(&pod), Terminating: pod.DeletionTimestamp != nil}
+		matches := matchesTarget(pod.Spec) &&
+			pod.Annotations[AnnotationRestartedAt] == dep.Spec.Template.Annotations[AnnotationRestartedAt]
+		observed := environment.ResidentPod{UID: string(pod.UID), Name: pod.Name, IP: pod.Status.PodIP, Images: map[string]string{}, Target: matches, Ready: podIsReady(&pod), Terminating: pod.DeletionTimestamp != nil}
 		for _, container := range pod.Spec.Containers {
 			observed.Images[container.Name] = container.Image
 		}

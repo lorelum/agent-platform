@@ -347,6 +347,30 @@ jobs:
           cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=resident-worker' || '' }}
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=resident-worker,mode=min' || '' }}
 
+      - name: Build Paseo Central image
+        if: steps.resident.outputs.build-paseo-central == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: workers/resident/Dockerfile
+          target: paseo-central
+          load: true
+          tags: agent-platform/paseo-central:ci
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-central' || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-central,mode=min' || '' }}
+
+      - name: Build Paseo resident image
+        if: steps.resident.outputs.build-paseo-resident == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: workers/resident/Dockerfile
+          target: paseo-resident
+          load: true
+          tags: agent-platform/paseo-resident:ci
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-resident' || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-resident,mode=min' || '' }}
+
       - name: Build codex-assets image
         if: steps.resident.outputs.build-codex == 'true'
         uses: docker/build-push-action@v7
@@ -387,6 +411,13 @@ jobs:
           wait "$resident_pid" || status=1
           wait "$identity_pid" || status=1
           exit "$status"
+
+      - name: Smoke Paseo role images
+        if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
+        env:
+          PASEO_REMOTE_CENTRAL_IMAGE: ${{ steps.resident.outputs.paseo-central }}
+          PASEO_REMOTE_RESIDENT_IMAGE: ${{ steps.resident.outputs.paseo-resident }}
+        run: go test -v ./internal/adapters/kubernetes -run '^TestRemotePaseoAuthorityRoundTrip$' -count=1
 
       - name: Build llm-gateway-v2 image
         if: needs.verify.outputs.llm-gateway-v2 == 'true'
@@ -544,6 +575,44 @@ jobs:
             -t "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${SHORT_SHA}" \
             "${{ steps.images.outputs.source-resident-worker }}"
 
+      - name: Build and push Paseo Central image
+        if: steps.images.outputs.build-paseo-central == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: workers/resident/Dockerfile
+          target: paseo-central
+          push: true
+          tags: ghcr.io/${{ env.IMAGE_REPOSITORY }}/paseo-central:sha-${{ env.SHORT_SHA }}
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-central' || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-central,mode=max' || '' }}
+
+      - name: Alias Paseo Central sha tag (no rebuild)
+        if: steps.images.outputs.build-paseo-central == 'false'
+        run: |
+          docker buildx imagetools create \
+            -t "ghcr.io/${IMAGE_REPOSITORY}/paseo-central:sha-${SHORT_SHA}" \
+            "${{ steps.images.outputs.source-paseo-central }}"
+
+      - name: Build and push Paseo resident image
+        if: steps.images.outputs.build-paseo-resident == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: workers/resident/Dockerfile
+          target: paseo-resident
+          push: true
+          tags: ghcr.io/${{ env.IMAGE_REPOSITORY }}/paseo-resident:sha-${{ env.SHORT_SHA }}
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-resident' || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-resident,mode=max' || '' }}
+
+      - name: Alias Paseo resident sha tag (no rebuild)
+        if: steps.images.outputs.build-paseo-resident == 'false'
+        run: |
+          docker buildx imagetools create \
+            -t "ghcr.io/${IMAGE_REPOSITORY}/paseo-resident:sha-${SHORT_SHA}" \
+            "${{ steps.images.outputs.source-paseo-resident }}"
+
       - name: Build and push codex-assets image
         if: steps.images.outputs.build-codex-assets == 'true'
         uses: docker/build-push-action@v7
@@ -635,6 +704,21 @@ jobs:
             "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${SHORT_SHA}" \
             "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:sha-${SHORT_SHA}"
 
+      - name: Setup Go for Paseo role smoke
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: ${{ runner.environment != 'self-hosted' }}
+
+      - name: Smoke published Paseo roles
+        timeout-minutes: 5
+        run: |
+          export PASEO_REMOTE_CENTRAL_IMAGE="ghcr.io/${IMAGE_REPOSITORY}/paseo-central:sha-${SHORT_SHA}"
+          export PASEO_REMOTE_RESIDENT_IMAGE="ghcr.io/${IMAGE_REPOSITORY}/paseo-resident:sha-${SHORT_SHA}"
+          docker pull "$PASEO_REMOTE_CENTRAL_IMAGE"
+          docker pull "$PASEO_REMOTE_RESIDENT_IMAGE"
+          go test -v ./internal/adapters/kubernetes -run '^TestRemotePaseoAuthorityRoundTrip$' -count=1
+
   # tag（baseline-*）：零构建、零上游 clone——把该 commit 的 sha-<short> 复制为
   # release tag（#14：发布复用 main 已验证产物，不再重复编译同一固定 SHA）。
   # 源 tag 缺失时 imagetools 非零退出、job 显式失败，不静默重建；
@@ -682,7 +766,7 @@ jobs:
           #   git revert / bump PR 回退旧 tag；紧急路径 kubectl set image 须先
           #   flux suspend，否则下轮 reconcile（≤10m）顶回，见 infra-gitops
           #   apps/prod/agents/README 紧急刹车条目）
-          for img in control-plane resident-worker codex-assets omp-assets llm-gateway-v2 pi-runtime; do
+          for img in control-plane resident-worker paseo-central paseo-resident codex-assets omp-assets llm-gateway-v2 pi-runtime; do
             echo ">> ${img}:${RELEASE_TAG} <- sha-${SHORT_SHA}"
             docker buildx imagetools create \
               -t "ghcr.io/${IMAGE_REPOSITORY}/${img}:${RELEASE_TAG}" \
@@ -707,9 +791,34 @@ jobs:
             "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:${RELEASE_TAG}" \
             --format '{{json .RepoDigests}}'
 
+      - name: Setup Go for Paseo release smoke
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: ${{ runner.environment != 'self-hosted' }}
+
+      - name: Verify published Paseo roles
+        timeout-minutes: 5
+        run: |
+          export PASEO_REMOTE_CENTRAL_IMAGE="ghcr.io/${IMAGE_REPOSITORY}/paseo-central:${RELEASE_TAG}"
+          export PASEO_REMOTE_RESIDENT_IMAGE="ghcr.io/${IMAGE_REPOSITORY}/paseo-resident:${RELEASE_TAG}"
+          docker pull "$PASEO_REMOTE_CENTRAL_IMAGE"
+          docker pull "$PASEO_REMOTE_RESIDENT_IMAGE"
+          go test -v ./internal/adapters/kubernetes -run '^TestRemotePaseoAuthorityRoundTrip$' -count=1
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          candidate = json.loads(Path("resident-candidate.json").read_text())
+          candidate["base"]["repository"] = candidate["base"]["repository"].rsplit("/", 1)[0] + "/paseo-resident"
+          candidate["paseoLinkVersion"] = "remote-v1"
+          Path("resident-candidate-remote-v1.json").write_text(json.dumps(candidate, indent=2) + "\n")
+          PY
+
       - name: Deliver verified complete candidate
         uses: actions/upload-artifact@v4
         with:
           name: resident-candidate-${{ github.ref_name }}
-          path: resident-candidate.json
+          path: |
+            resident-candidate.json
+            resident-candidate-remote-v1.json
           if-no-files-found: error

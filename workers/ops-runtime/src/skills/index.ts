@@ -3,7 +3,7 @@ import { lstat, stat, readdir, readFile, readlink, mkdir, mkdtemp, open, rename,
 import { join, dirname } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import type { IpcServer } from '../ipc/index.js';
-import { connectLocalPaseo } from '../paseo/client.js';
+import { connectReloadPaseo } from '../paseo/client.js';
 import type { NativeReloadDeps, ReloadResult, ReloadStatus } from '../paseo/reload.js';
 import { reloadSessions, summarizeReload } from '../paseo/reload.js';
 
@@ -99,7 +99,7 @@ function unpack(encoded: unknown, digest: string): Content[] {
 
 /** One registration owns the guard across every authenticated IPC connection. */
 export function registerSkillsOperations(server: IpcServer, deps?: SkillsDeps): void {
- const native: NativeReloadDeps = { connect: connectLocalPaseo, operationWaitMs: 110_000, requestWaitMs: 30_000 };
+ const native: NativeReloadDeps = { connect: connectReloadPaseo, operationWaitMs: 110_000, requestWaitMs: 30_000 };
  deps ??= {
   root: '/var/lib/worker-content', nativePath: '/root/.agents/skills',
   providers: async () => {
