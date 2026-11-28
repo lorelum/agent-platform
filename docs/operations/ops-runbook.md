@@ -191,6 +191,8 @@ Agent 集合在创建时确定，更新不能安装/卸载 OMP 或改变 Codex/O
 
 用 `runtime-update-status` 检查新 Pod 就绪、同 UID IPC 和 Service 指向目标模式，再用原 Host、密码和 `serverId` 登录并回读原会话。Release/Wake 和 CP 的 Pod 重启使用实例固定组合。Paseo 已绑定身份的实例在 Release 后须等旧 Pod 退出、Deployment 确认零副本，Wake 遇到 409 时等归零后重试。Paseo 客户端的重启仅重置目标 resident 中的原生进程，默认保留其 PTY。
 
+迁移后用 Paseo 桌面 App 通过原 HTTPS 域名确认在线。桌面 App 的 WebSocket 握手带 `Origin: paseo://app`，Central 显式允许该来源；不带此头的 SDK 探针无法覆盖这项兼容性。
+
 **单实例执行证书轮换**。到期前确认 CP 的签发 CA 和 Central 的 worker CA 信任有效。对该实例执行 Release，确认副本归零和旧 Pod 已退出。核对 `<worker-id>-paseo-link` Secret 的归属后，仅删除该证书 Secret，由 CP 对拍签发新证书。确认新 Secret 已建立，再显式 Wake，并通过原 Host 回读身份和历史。保留密码、IPC 以外的长期身份 Secret 和原 PVC。签发 CA、Central 客户端 CA 或维护 CA 更换涉及多个组件，须协调更新 Secret 投影和相关进程，按维护窗口验证。
 
 ### OMP 原生模板与显式应用
