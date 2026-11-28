@@ -64,10 +64,7 @@ type Config struct {
 	// PaseoVhostListen vhost 监听地址：必须为具体 IP 字面量:port（常驻化后
 	// 经 downward API 注入 Pod IP；禁通配地址——vhost 仅集群内可达，入口为
 	// 集群私有内网 Traefik，ADR 0015）。
-	PaseoVhostListen    string
-	PaseoLinkListen     string
-	PaseoCentralAddress string
-	PaseoLinkSecretsDir string
+	PaseoVhostListen string
 }
 
 // Load 从 env + flags 加载配置（env 优先，未设用默认值）。
@@ -107,9 +104,6 @@ func Load() (*Config, error) {
 		PaseoExposureEnabled:  paseoExposure,
 		PaseoDomainSuffix:     os.Getenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX"),
 		PaseoVhostListen:      os.Getenv("CONTROL_PLANE_PASEO_VHOST_LISTEN"),
-		PaseoLinkListen:       os.Getenv("CONTROL_PLANE_PASEO_LINK_LISTEN"),
-		PaseoCentralAddress:   os.Getenv("CONTROL_PLANE_PASEO_CENTRAL_ADDRESS"),
-		PaseoLinkSecretsDir:   os.Getenv("CONTROL_PLANE_PASEO_LINK_SECRETS_DIR"),
 	}
 	applyInClusterDefaults(c)
 	if err := c.validate(); err != nil {
@@ -245,16 +239,6 @@ func (c *Config) validate() error {
 		// = 流量永远到不了 CP 且无日志指向配置（错误离症状远），fail-closed 拒绝。
 		if net.ParseIP(host) == nil {
 			return fmt.Errorf("paseo vhost 监听地址 %q 必须为 IP 字面量（与 worker-router Service 接线对齐；主机名/localhost 不接受）", c.PaseoVhostListen)
-		}
-	}
-	if c.PaseoLinkListen != "" || c.PaseoCentralAddress != "" || c.PaseoLinkSecretsDir != "" {
-		host, port, bindErr := net.SplitHostPort(c.PaseoLinkListen)
-		addr := net.ParseIP(host)
-		upstream, upstreamPort, routeErr := net.SplitHostPort(c.PaseoCentralAddress)
-		if !c.PaseoExposureEnabled || c.PaseoLinkSecretsDir == "" || bindErr != nil || addr == nil || addr.IsUnspecified() || port == "" ||
-			c.PaseoLinkListen == c.PaseoVhostListen || c.PaseoLinkListen == c.ListenAddr || routeErr != nil || upstream == "" ||
-			strings.ContainsAny(upstream, "/?#@ \t\r\n") || upstreamPort == "" {
-			return fmt.Errorf("central Paseo requires a dedicated private IP listener, central Service address, and mounted credentials")
 		}
 	}
 

@@ -13,15 +13,11 @@
         "id": { "type": "integer" },
         "method": {
           "type": "string",
-          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/inventory", "skills/apply", "instructions/inspect", "instructions/apply", "mcp/inspect", "mcp/apply", "plugins/list", "plugins/review", "plugins/apply", "lark/status", "lark/login", "lark/authorization", "lark/cancel", "lark/logout", "paseo/inspect", "paseo/restart"],
-          "description": "Authenticated worker diagnostics and fixed operations only. Paseo methods are opt-in on the central-v1 combination. Inspect returns the live serverId, linkVersion and readiness. Restart returns accepted=true after native acknowledgement, not readiness; it never restarts the shared central service."
+          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/inventory", "skills/apply", "instructions/inspect", "instructions/apply", "mcp/inspect", "mcp/apply", "plugins/list", "plugins/review", "plugins/apply", "lark/status", "lark/login", "lark/authorization", "lark/cancel", "lark/logout"],
+          "description": "Worker diagnostics and provider-specific configuration application only; no session governance or shared daemon restart. Results report independent file, discovery, directory and native reload observations, not inference availability."
         },
         "params": { "$ref": "#/definitions/params" }
-      },
-      "allOf": [
-        { "if": { "properties": { "method": { "enum": ["paseo/inspect", "paseo/restart"] } } }, "then": { "properties": { "params": { "required": ["expectedPodUID"] } } } },
-        { "if": { "properties": { "method": { "const": "paseo/restart" } } }, "then": { "properties": { "params": { "required": ["requestId"] } } } }
-      ]
+      }
     },
     {
       "title": "Response（成功：id + result）",
@@ -279,9 +275,6 @@
     "params": {
       "type": "object",
       "properties": {
-        "expectedPodUID": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Paseo only: must match this runtime's downward API Pod UID before inspecting or restarting." },
-        "requestId": { "type": "string", "minLength": 1, "maxLength": 256, "description": "Paseo restart: native request correlation; no automatic redispatch." },
-        "killTerminals": { "type": "boolean", "description": "Paseo restart: opt in to closing terminal processes; default preserves them." },
         "configId": { "type": "string", "description": "Lark: expected stable platform configuration. Native operations require it to equal the selected Pod environment." },
         "appId": { "type": "string", "description": "Lark: expected immutable application ID; never appSecret." },
         "attemptId": { "type": "string", "description": "Lark: caller-generated UUID; same ID/input only reads a running/completed attempt, never replays it. Unknown after runtime replacement does not prove no write." },

@@ -17,7 +17,6 @@ type CreateEnvironmentInput struct {
 	GitHubConfigID       string
 	LarkConfigID         string
 	CatalogUpstreamAlias string
-	PaseoLinkEnabled     bool
 }
 
 // AcceptanceStore commits each cross-domain acceptance as one SQLite transaction.
@@ -25,5 +24,5 @@ type CreateEnvironmentInput struct {
 type AcceptanceStore interface {
 	CreateContainerIdempotent(context.Context, *CreateEnvironmentInput, string, string, int) (environment.Container, bool, error)
 	ReplayResidentUpdate(context.Context, string, string, int64, environment.ResidentCombination) (environment.Container, bool, error)
-	AcceptResidentUpdate(ctx context.Context, id, key string, revision int64, target environment.ResidentCombination, observedServerID string) (environment.Container, bool, error)
+	AcceptResidentUpdate(context.Context, string, string, int64, environment.ResidentCombination) (environment.Container, bool, error)
 }
