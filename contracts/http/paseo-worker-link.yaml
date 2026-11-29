@@ -26,6 +26,52 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Route'}
         default: {$ref: '#/components/responses/Error'}
+  /internal/paseo/v1/schedule-hosts:
+    post:
+      description: List DB-running remote-v1 worker hostnames. This inventory does not imply Pod readiness or authorization.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200':
+          description: Candidate hostnames.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [hosts]
+                properties:
+                  hosts: {type: array, items: {$ref: '#/components/schemas/Host'}}
+        default: {$ref: '#/components/responses/Error'}
+  /internal/paseo/v1/schedule-admit:
+    post:
+      description: Issue an owner-bound schedule lease for a Ready remote-v1 worker using Central mTLS only. Does not wake the worker or require a client session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [hostname]
+              properties:
+                hostname: {$ref: '#/components/schemas/Host'}
+      responses:
+        '200': {$ref: '#/components/responses/Route'}
+        default: {$ref: '#/components/responses/Error'}
+  /internal/paseo/v1/schedule-renew:
+    post:
+      description: Revalidate the schedule lease and current worker binding. A session lease is rejected and cannot be exchanged for a schedule lease.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/GrantRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/Route'}
+        default: {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
     centralTLS: {type: mutualTLS, description: Dedicated central client trust, not platform or IPC credentials}
@@ -83,8 +129,11 @@ components:
         podUid: {type: string, minLength: 1}
         serverId: {type: string, pattern: '^srv_[A-Za-z0-9_-]{12}$'}
         principalId: {type: string, minLength: 1}
-        permissions: {type: array, items: {type: string}}
-        purpose: {const: session}
+        permissions:
+          type: array
+          items: {type: string}
+          description: Schedule grants carry only daemon.read, workspace.read, workspace.write, workspace.manage, and automation.manage.
+        purpose: {enum: [session, schedule]}
         expiresAt: {$ref: '#/components/schemas/Expiry'}
         leaseId: {type: string, description: Random lease identifier, required for renewal}
         ownerId: {type: string, minLength: 1}
