@@ -11,8 +11,13 @@ const schedulePermissions = [
 ] as const;
 const maxLeases = 4096;
 const maxResponse = 8192;
-type Purpose = 'session' | 'schedule';
-type Action = 'remote-admit' | 'remote-renew' | 'schedule-hosts' | 'schedule-admit' | 'schedule-renew';
+const leaseActions = {
+  session: { admit: 'remote-admit', renew: 'remote-renew', permissions: ownerPermissions },
+  schedule: { admit: 'schedule-admit', renew: 'schedule-renew', permissions: schedulePermissions },
+  hub: { admit: 'hub-admit', renew: 'hub-renew', permissions: ['hub.execute'] },
+} as const;
+type Purpose = keyof typeof leaseActions;
+type Action = (typeof leaseActions)[Purpose]['admit' | 'renew'] | 'schedule-hosts';
 type Lease = { token: string; expiry: NodeJS.Timeout; purpose: Purpose };
 
 export function createAuthority(origin: URL, tls: ConnectionOptions): WorkerAuthority {
@@ -38,7 +43,7 @@ export function createAuthority(origin: URL, tls: ConnectionOptions): WorkerAuth
     const claim = JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString('utf8'));
     const permissions = new Set<unknown>(Array.isArray(claim.permissions) ? claim.permissions : []);
     const remaining = claim.expiresAt - Date.now();
-    const expected = purpose === 'session' ? ownerPermissions : schedulePermissions;
+    const expected = leaseActions[purpose].permissions;
     // A valid token must contain exactly the permissions granted for its purpose.
     if (claim.version !== 1 || claim.purpose !== purpose || !claim.remoteTarget ||
       claim.principalId !== claim.ownerId || claim.expiresAt !== wire.expiresAt ||
@@ -58,7 +63,7 @@ export function createAuthority(origin: URL, tls: ConnectionOptions): WorkerAuth
         certFingerprint256: claim.remoteTarget.certFingerprint256,
       },
       hostname, leaseId: claim.leaseId, principalId: claim.principalId, expiresAt: claim.expiresAt,
-      scope: purpose === 'session' ? 'owner' : schedulePermissions,
+      scope: purpose === 'session' ? 'owner' : expected,
     });
     if (!hostname.startsWith(`${grant.target.workerId}.`)) throw new Error('Paseo grant host does not match worker');
     return { grant, token, remaining, purpose };
@@ -98,14 +103,13 @@ export function createAuthority(origin: URL, tls: ConnectionOptions): WorkerAuth
       req.end(bytes);
     });
   }
-  async function admit(action: 'remote-admit' | 'schedule-admit', hostname: string, body: object, signal: AbortSignal): Promise<WorkerAdmission> {
+  async function admit(purpose: Purpose, hostname: string, body: object, signal: AbortSignal): Promise<WorkerAdmission> {
     try {
-      const answer = await call(action, body, signal);
+      const answer = await call(leaseActions[purpose].admit, body, signal);
       const { status } = answer;
       if (status === 404) return { kind: 'unknown_host' };
       if (status === 401 || status === 403) return { kind: 'unauthorized' };
       if (status !== 200) return { kind: 'unavailable' };
-      const purpose = action === 'schedule-admit' ? 'schedule' : 'session';
       return { kind: 'allowed', grant: remember(accept(hostname, answer.body, purpose)) };
     } catch {
       return { kind: 'unavailable' };
@@ -114,7 +118,7 @@ export function createAuthority(origin: URL, tls: ConnectionOptions): WorkerAuth
   return {
     async admit(hostname, credential, signal) {
       if (credential.kind !== 'password') return { kind: 'unauthorized' };
-      return admit('remote-admit', hostname, { host: hostname, password: credential.password }, signal);
+      return admit('session', hostname, { host: hostname, password: credential.password }, signal);
     },
     async listScheduleHosts(signal): Promise<string[]> {
       const { status, body } = await call('schedule-hosts', {}, signal);
@@ -125,13 +129,15 @@ export function createAuthority(origin: URL, tls: ConnectionOptions): WorkerAuth
       return body.hosts;
     },
     admitSchedule(hostname, signal): Promise<WorkerAdmission> {
-      return admit('schedule-admit', hostname, { hostname }, signal);
+      return admit('schedule', hostname, { hostname }, signal);
+    },
+    admitHub(hostname, signal): Promise<WorkerAdmission> {
+      return admit('hub', hostname, { hostname }, signal);
     },
     async renew(previous, signal) {
       const lease = leases.get(previous.leaseId);
       if (!lease) return { kind: 'revoked' };
-      const action = lease.purpose === 'schedule' ? 'schedule-renew' : 'remote-renew';
-      const { status, body } = await call(action, { grant: lease.token }, signal);
+      const { status, body } = await call(leaseActions[lease.purpose].renew, { grant: lease.token }, signal);
       if (status === 404 || status === 409 || (status === 503 && body && typeof body === 'object' && 'code' in body && body.code === 'target_unavailable')) {
         drop(previous.leaseId);
         return { kind: 'revoked' };

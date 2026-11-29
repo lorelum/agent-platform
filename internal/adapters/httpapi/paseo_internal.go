@@ -60,22 +60,30 @@ func NewPaseoInternalHandler(link *controlplane.PaseoLink) http.Handler {
 		hosts, err := link.ListScheduleHosts(ctx)
 		return scheduleHosts{Hosts: hosts}, err
 	})
-	paseoPost(mux, "schedule-admit", func(ctx context.Context, in struct {
-		Hostname string `json:"hostname"`
-	}) (controlplane.PaseoRoute, error) {
-		if len(in.Hostname) == 0 || len(in.Hostname) > 253 {
-			return controlplane.PaseoRoute{}, errInvalidPaseoRequest
-		}
-		return link.AdmitSchedule(ctx, in.Hostname)
-	})
-	paseoPost(mux, "schedule-renew", func(ctx context.Context, in struct {
-		Grant string `json:"grant"`
-	}) (controlplane.PaseoRoute, error) {
-		if len(in.Grant) == 0 || len(in.Grant) > 4096 {
-			return controlplane.PaseoRoute{}, errInvalidPaseoRequest
-		}
-		return link.RenewSchedule(ctx, in.Grant)
-	})
+	for _, background := range [...]struct {
+		admitAction, renewAction string
+		admit, renew             func(context.Context, string) (controlplane.PaseoRoute, error)
+	}{
+		{"schedule-admit", "schedule-renew", link.AdmitSchedule, link.RenewSchedule},
+		{"hub-admit", "hub-renew", link.AdmitHub, link.RenewHub},
+	} {
+		paseoPost(mux, background.admitAction, func(ctx context.Context, in struct {
+			Hostname string `json:"hostname"`
+		}) (controlplane.PaseoRoute, error) {
+			if len(in.Hostname) == 0 || len(in.Hostname) > 253 {
+				return controlplane.PaseoRoute{}, errInvalidPaseoRequest
+			}
+			return background.admit(ctx, in.Hostname)
+		})
+		paseoPost(mux, background.renewAction, func(ctx context.Context, in struct {
+			Grant string `json:"grant"`
+		}) (controlplane.PaseoRoute, error) {
+			if len(in.Grant) == 0 || len(in.Grant) > 4096 {
+				return controlplane.PaseoRoute{}, errInvalidPaseoRequest
+			}
+			return background.renew(ctx, in.Grant)
+		})
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if link == nil || r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {

@@ -33,6 +33,10 @@ func SchedulePermissions() []string {
 	return []string{"daemon.read", "workspace.read", "workspace.write", "workspace.manage", "automation.manage"}
 }
 
+func HubPermissions() []string {
+	return []string{"hub.execute"}
+}
+
 func WorkerID(host, suffix string) (string, bool) {
 	id, ok := strings.CutSuffix(host, "."+suffix)
 	return id, ok && workerIDPattern.MatchString(id)
@@ -113,6 +117,10 @@ func VerifySessionGrant(key ed25519.PublicKey, token string, now time.Time) (Gra
 
 func VerifyScheduleGrant(key ed25519.PublicKey, token string, now time.Time) (Grant, error) {
 	return verifyGrant(key, token, "schedule", now)
+}
+
+func VerifyHubGrant(key ed25519.PublicKey, token string, now time.Time) (Grant, error) {
+	return verifyGrant(key, token, "hub", now)
 }
 
 func verifyGrant(key ed25519.PublicKey, token, purpose string, now time.Time) (Grant, error) {

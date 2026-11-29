@@ -575,6 +575,7 @@ func TestRemotePaseoMTLSAuthorization(t *testing.T) {
 	host := labWorkerA + "." + labSuffix
 	scheduleBody := []byte(`{"hostname":"` + host + `"}`)
 	call(tlsClient, "schedule-admit", scheduleBody, 0)
+	call(tlsClient, "hub-admit", scheduleBody, 0)
 	pair, err := tls.X509KeyPair(files["tls.crt"], files["tls.key"])
 	if err != nil {
 		t.Fatal(err)
@@ -599,6 +600,26 @@ func TestRemotePaseoMTLSAuthorization(t *testing.T) {
 	if err != nil || nextGrant.LeaseID != scheduled.LeaseID {
 		t.Fatalf("schedule renewal did not preserve lease: %v", err)
 	}
+	hub := call(tlsClient, "hub-admit", scheduleBody, http.StatusOK)
+	hubGrant, err := paseo.VerifyHubGrant(pub, hub.Grant, time.Now())
+	if err != nil || hubGrant.PrincipalID != "owner-a" || hubGrant.PodUID != "old" ||
+		hubGrant.WorkerID != labWorkerA || hubGrant.ServerID != refs.PaseoServerID ||
+		hubGrant.RemoteTarget == nil || scheduled.RemoteTarget == nil || *hubGrant.RemoteTarget != *scheduled.RemoteTarget ||
+		hubGrant.OwnerRevision != scheduled.OwnerRevision || hubGrant.PasswordSecretUID != scheduled.PasswordSecretUID ||
+		hubGrant.ExpiresAt != hub.ExpiresAt || hub.Endpoint != schedule.Endpoint ||
+		len(hubGrant.Permissions) != 1 || hubGrant.Permissions[0] != "hub.execute" {
+		t.Fatalf("invalid Hub grant binding or permissions: %v", err)
+	}
+	hubRenew := []byte(`{"grant":"` + hub.Grant + `"}`)
+	call(tlsClient, "remote-renew", hubRenew, http.StatusForbidden)
+	call(tlsClient, "schedule-renew", hubRenew, http.StatusForbidden)
+	call(tlsClient, "hub-renew", scheduleRenew, http.StatusForbidden)
+	nextHub := call(tlsClient, "hub-renew", hubRenew, http.StatusOK)
+	renewedHub, err := paseo.VerifyHubGrant(pub, nextHub.Grant, time.Now())
+	if err != nil || renewedHub.LeaseID != hubGrant.LeaseID ||
+		len(renewedHub.Permissions) != 1 || renewedHub.Permissions[0] != "hub.execute" {
+		t.Fatalf("Hub renewal did not preserve lease and scope: %v", err)
+	}
 	scheduled.ExpiresAt = time.Now().Add(-time.Second).UnixMilli()
 	expired, err := paseo.SignGrant(f.grantKey, scheduled)
 	if err != nil {
@@ -612,6 +633,8 @@ func TestRemotePaseoMTLSAuthorization(t *testing.T) {
 		t.Fatalf("expected empty host array for released and standalone workers, got %v", hosts)
 	}
 	call(tlsClient, "schedule-admit", scheduleBody, http.StatusServiceUnavailable)
+	call(tlsClient, "hub-admit", scheduleBody, http.StatusServiceUnavailable)
+	call(tlsClient, "hub-renew", hubRenew, http.StatusServiceUnavailable)
 	if err := f.store.SetContainerStatus(ctx, labWorkerA, environment.StatusRunning); err != nil {
 		t.Fatal(err)
 	}
@@ -634,6 +657,7 @@ func TestRemotePaseoMTLSAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 	call(tlsClient, "schedule-renew", renew, http.StatusForbidden)
+	call(tlsClient, "hub-renew", renew, http.StatusForbidden)
 	next := call(tlsClient, "remote-renew", renew, http.StatusOK)
 	renewed, err := paseo.VerifySessionGrant(pub, next.Grant, time.Now())
 	if err != nil || renewed.LeaseID != grant.LeaseID {
@@ -650,6 +674,8 @@ func TestRemotePaseoMTLSAuthorization(t *testing.T) {
 	call(tlsClient, "remote-renew", renew, http.StatusForbidden)
 	call(tlsClient, "schedule-renew", scheduleRenew, http.StatusForbidden)
 	call(tlsClient, "schedule-admit", scheduleBody, http.StatusForbidden)
+	call(tlsClient, "hub-renew", hubRenew, http.StatusForbidden)
+	call(tlsClient, "hub-admit", scheduleBody, http.StatusForbidden)
 	pods := f.cs.CoreV1().Pods(labNamespace)
 	list, err := pods.List(ctx, metav1.ListOptions{LabelSelector: k8s.LabelContainerID + "=" + labWorkerA})
 	if err != nil || len(list.Items) != 1 {
@@ -664,6 +690,8 @@ func TestRemotePaseoMTLSAuthorization(t *testing.T) {
 		t.Fatalf("inventory must include the DB-running worker before its Pod is Ready: %v", hosts)
 	}
 	call(tlsClient, "schedule-admit", scheduleBody, http.StatusConflict)
+	call(tlsClient, "hub-admit", scheduleBody, http.StatusConflict)
+	call(tlsClient, "hub-renew", hubRenew, http.StatusConflict)
 }
 
 func TestRemotePaseoMaintenanceGrantUsesCurrentIPC(t *testing.T) {

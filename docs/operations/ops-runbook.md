@@ -195,6 +195,8 @@ Agent 集合在创建时确定，更新不能安装/卸载 OMP 或改变 Codex/O
 
 脚本预览可通过 Central 的 `PASEO_CENTRAL_PREVIEW_BASE_URL` 启用，例如 `https://preview.example.net`。将对应通配 DNS 和 TLS 入口指向 Central，并保留原始 Host 和 WebSocket Upgrade。预览与 worker 使用不同注册域。预览地址的子域标签承载短期凭据，入口访问日志应省略预览 Host。清除该环境变量可停用预览。
 
+Hub 通过原版 Paseo CLI 针对目标 Host 注册。例如 `paseo --host <worker-host> hub connect <hub-url>`。建立关系后由所有者授予 `hub.execute`，worker Ready 时可在客户端离线的情况下接收任务。迁移来的存量关系如果授予了其他权限，运行时会暂停 Hub 出站连接。可逐项通过 `paseo --host <worker-host> hub permissions revoke <permission>` 收敛权限并保留原注册。实例 Release 后用显式 Wake 恢复 Hub 连接。
+
 **单实例执行证书轮换**。到期前确认 CP 的签发 CA 和 Central 的 worker CA 信任有效。对该实例执行 Release，确认副本归零和旧 Pod 已退出。核对 `<worker-id>-paseo-link` Secret 的归属后，仅删除该证书 Secret，由 CP 对拍签发新证书。确认新 Secret 已建立，再显式 Wake，并通过原 Host 回读身份和历史。保留密码、IPC 以外的长期身份 Secret 和原 PVC。签发 CA、Central 客户端 CA 或维护 CA 更换涉及多个组件，须协调更新 Secret 投影和相关进程，按维护窗口验证。
 
 ### OMP 原生模板与显式应用
