@@ -13,6 +13,7 @@ const options: CentralOptions = {
   workerTls: { ...pair, ca: read('worker-ca.crt') },
   // Match the desktop and hosted Web origins accepted by standalone workers.
   allowedOrigins: new Set(['paseo://app', 'https://app.paseo.sh']),
+  previewBaseUrl: process.env.PASEO_CENTRAL_PREVIEW_BASE_URL,
   listen: { host: process.env.PASEO_CENTRAL_HOST ?? '0.0.0.0', port: Number(process.env.PASEO_CENTRAL_PORT ?? 6767) },
   logger: pino({}, process.stderr),
   version: paseo.version,
