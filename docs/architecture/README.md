@@ -2,6 +2,8 @@
 
 本文描述 [ADR 0033](../adr/0033-domain-ownership-and-controlplane.md) 的源码落点，不是部署或 live 验收证明。GitHub 创建准入与不可变关联按 [#343 收敛后的验收](https://github.com/lorelum/agent-platform/issues/343#issuecomment-6555389608) 实施，取代该 ADR 中已有 worker 可维护切换连接的历史边界；不改写历史决策。运维步骤见[操作手册](../operations/ops-runbook.md)，验收方法与有限测量证据见 [acceptance](../acceptance/)。
 
+常驻 Agent 插件、业务服务实例与开发工作区的演进方案见 [架构提案](./agent-runtime-platform.md)；Paseo daemon 的内部调用链与资源样本见 [开发工作区专项](./paseo-execution-design.md)。
+
 ## 运行与信任边界
 
 ```text
