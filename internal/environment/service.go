@@ -52,36 +52,9 @@ func (c *Service) ConnectionPassword(ctx context.Context, id string) (string, er
 	}
 	return reader.ReadPaseoPassword(ctx, id)
 }
-
-// ConnectionPasswordGeneration reads the same owned immutable credential as
-// ConnectionPassword and also binds it to the Kubernetes object's generation.
-func (c *Service) ConnectionPasswordGeneration(ctx context.Context, id string) (string, string, error) {
-	reader, ok := c.operator.(interface {
-		ReadPaseoPasswordGeneration(context.Context, string) (string, string, error)
-	})
-	if !ok {
-		return "", "", ErrOperatorUnavailable
-	}
-	return reader.ReadPaseoPasswordGeneration(ctx, id)
-}
-func (c *Service) ConnectionPaseoExecutionFingerprint(ctx context.Context, id, deployment string) (string, error) {
-	reader, ok := c.operator.(interface {
-		ReadPaseoExecutionFingerprint(context.Context, string, string) (string, error)
-	})
-	if !ok {
-		return "", ErrOperatorUnavailable
-	}
-	return reader.ReadPaseoExecutionFingerprint(ctx, id, deployment)
-}
-
 func (c *Service) Get(ctx context.Context, id string) (Container, error) {
 	return c.store.GetContainer(ctx, id)
 }
-
-func (c *Service) List(ctx context.Context) ([]Container, error) {
-	return c.store.ListContainers(ctx)
-}
-
 func (c *Service) OperatorAvailable() bool            { return c.operator != nil }
 func (c *Service) Available() bool                    { return c.operator != nil && c.waiter != nil }
 func (c *Service) StartProvision(container Container) { go c.provision(container) }

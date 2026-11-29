@@ -1,8 +1,0 @@
-#!/bin/sh
-set -eu
-node /opt/agent-runtime/dist/paseo/check-identity.js
-case "${PASEO_LINK_VERSION:-}" in
-    '') exec node /opt/worker-deps/node_modules/@getpaseo/server/dist/scripts/supervisor-entrypoint.js --no-relay --no-inject-mcp --no-web-ui ;;
-    remote-v1) exec node /opt/paseo/packages/server/dist/server/server/remote-workers/remote-entry.js resident /opt/paseo/ap/resident.ts ;;
-    *) echo 'Unsupported resident Paseo link' >&2; exit 1 ;;
-esac

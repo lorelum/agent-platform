@@ -7,7 +7,6 @@ import (
 	"fmt"
 
 	"github.com/lorelum/agent-platform/internal/apperr"
-	"github.com/lorelum/agent-platform/internal/native/paseo"
 )
 
 // ErrInvalidState distinguishes lifecycle guards from operation contention.
@@ -18,9 +17,6 @@ var ErrInvalidState = errors.New("lifecycle: invalid container state")
 // are idempotent (done), everything except released is rejected — err == nil
 // && !done therefore means proceed with the wake.
 func wakeOutcome(c Container) (done bool, err error) {
-	if c.RequiresPaseoMaintenance() {
-		return false, fmt.Errorf("unsupported Paseo mode; maintenance required: %w", ErrInvalidState)
-	}
 	switch c.Status {
 	case "running", "creating":
 		return true, nil
@@ -82,23 +78,6 @@ func (c *Service) RequestWake(ctx context.Context, id string) (Container, error)
 	// Same basis as the reconciler retry light path (refsComplete).
 	if !refsComplete(container.K8sRefsJSON) {
 		return Container{}, fmt.Errorf("%w: wake requires complete retained resource references", ErrInvalidState)
-	}
-	if target.Combination.PaseoLinkVersion == paseo.RemoteLinkVersion || target.PaseoServerID != "" {
-		observer, ok := c.operator.(interface {
-			ConfirmResidentStopped(context.Context, ObjectRefs) error
-		})
-		if !ok {
-			return Container{}, ErrOperatorUnavailable
-		}
-		observe, cancel := context.WithTimeout(ctx, writeTimeout)
-		err := observer.ConfirmResidentStopped(observe, refsFromStoredOrID(container, c.namespace()))
-		cancel()
-		if errors.Is(err, ErrFormerWorkerPodPending) {
-			return Container{}, fmt.Errorf("%w: wait for release to finish before wake: %w", apperr.ErrConflict, err)
-		}
-		if err != nil {
-			return Container{}, err
-		}
 	}
 	wakeCtx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()

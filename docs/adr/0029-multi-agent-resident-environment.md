@@ -18,7 +18,7 @@
 
 ### 1. 环境是运行与生命周期单元
 
-一个 environment 对应一个 Pod、一个常驻主容器、公共 TS 运维 runtime 和独立的 Paseo 身份。Standalone 在 Pod 内运行 daemon。`remote-v1` 经共享 Central 提供客户端会话，Pod 持有 resident 执行器、原生进程与持久状态，见 [ADR 0007](./0007-worker-exposure-paseo-vhost.md)。环境内 agent 共用 Service、运维连接和资源预算，接受同容器共享故障域。
+一个 environment 对应一个 Pod、一个常驻主容器、一套 Paseo 和公共 TS 运维 runtime，共用 Service、运维连接、Paseo 身份和资源预算。接受同容器共享故障域，不提供 agent 间安全隔离。
 
 创建默认选择 Codex、OMP，可取消其中一个；选择对应实际程序交付，不以隐藏 provider 代替取消安装，不维护组合枚举或另一套启用集合。Agent 集合在创建时确定，已有实例不提供安装、卸载或互转；版本更新只更新同一集合的镜像，配置应用不能改变已安装程序。
 
@@ -59,7 +59,7 @@ K8s 提供挂载和必要输入，容器内文件初始化归镜像脚本；它�
 
 创建与更新都使用管理员登记的完整候选。管理员从通过整组冒烟的发布 CI 导入原始候选文件；登记是管理员对发布来源的确认，Control Plane 不查询 GitHub。更新检查按实例保存的 Agent 集合投影候选，不修改实例。首次受理在事务内复核登记候选和实例 revision，变化要求重新确认；已受理操作重放固定原目标。
 
-保存目标后，独立只读观察核对 owned Deployment/ReplicaSet/Pod、主镜像与资产镜像、Ready 和同 PodUID 的健康 IPC。已固定 Paseo `serverId` 的环境还核对 Service selector 和模式端口。OMP 资产镜像可来自其 init 容器或只读 `image` 卷。released 如实展示仍存在的 Pod。失败保留既有恢复边界，回退由用户明确确认。
+保存目标不等于运行生效。独立只读观察核对 owned Deployment/ReplicaSet/Pod、主镜像与资产镜像、Ready 和同 PodUID 的健康 IPC。OMP 资产镜像可来自其 init 容器或只读 `image` 卷。released 如实展示仍存在的 Pod。失败保留既有恢复边界，不自动回滚。
 
 | 操作 | 运行组合语义 |
 |---|---|

@@ -3,7 +3,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"log"
 	"log/slog"
@@ -170,27 +169,11 @@ func main() {
 	}
 	defer githubService.Close()
 	lifecycle := residentenv.NewService(store, operator, waiter, registrar, cfg, logger)
-	paseoLink, paseoInternal, err := configurePaseoLink(cfg, k8sClient, store, lifecycle)
-	if err != nil {
-		log.Fatalf("central Paseo configuration: %v", err)
-	}
-	if paseoInternal != nil {
-		defer paseoInternal.Close()
-	}
-	var assemblyIPC interface {
-		Call(context.Context, string, string, any) (json.RawMessage, error)
-	}
-	if ipcManager != nil {
-		assemblyIPC = ipcManager
-		if paseoLink != nil {
-			assemblyIPC = controlplane.NewPaseoMaintenanceRuntime(paseoLink, ipcManager)
-		}
-	}
 	var catalogReloader agentconfig.CatalogReloader
 	var ompReloader agentconfig.OMPConfigReloader
 	if ipcManager != nil {
-		catalogReloader = codex.NewCatalogReloader(assemblyIPC)
-		ompReloader = omp.NewConfigReloader(assemblyIPC)
+		catalogReloader = codex.NewCatalogReloader(ipcManager)
+		ompReloader = omp.NewConfigReloader(ipcManager)
 	}
 	configApp := agentconfig.NewApplication(store, ompService, lifecycle, catalogReloader, ompReloader)
 	codexService := agentconfig.NewCodexService(store)
@@ -198,13 +181,10 @@ func main() {
 	creator.SetOMPConfigService(ompService)
 	creator.SetGitHubConfigService(githubService)
 	creator.SetPaseoProjection(cfg.PaseoExposureEnabled, cfg.PaseoDomainSuffix)
-	if paseoLink != nil {
-		creator.SetPaseoLink(paseoLink)
-	}
 	var skillsRuntime skills.SkillsRuntime
 	var instructionsRuntime instructions.Runtime
 	if ipcManager != nil {
-		skillsRuntime, instructionsRuntime = assemblyIPC, assemblyIPC
+		skillsRuntime, instructionsRuntime = ipcManager, ipcManager
 	}
 	facts := controlplane.ContentFacts{Environment: lifecycle}
 	skillsApp := skills.NewApplication(store, skillsRuntime, facts, lifecycle, logger)
@@ -219,7 +199,7 @@ func main() {
 	if ipcManager != nil {
 		mcpRuntime = ipcManager
 	}
-	mcpService := mcp.New(store, mcpSecrets, assemblyIPC, facts)
+	mcpService := mcp.New(store, mcpSecrets, mcpRuntime, facts)
 	var larkSecrets connections.LarkSecrets
 	if k8sClient != nil {
 		larkSecrets = k8s.NewLarkSecrets(k8sClient)
@@ -313,12 +293,10 @@ func main() {
 	// 独立端口独立 mux（与 API 鉴权面 fail-closed 分离）；监听地址已由 config
 	// 层禁通配——此端口仅集群内可达。
 	if cfg.PaseoExposureEnabled {
-		vhostConfig := httpsrv.PaseoVhost{DomainSuffix: cfg.PaseoDomainSuffix, Namespace: cfg.K8sNamespace}
-		vhostConfig.CentralAddress = cfg.PaseoCentralAddress
-		vhostConfig.Route = func(ctx context.Context, id string) (string, bool, error) {
-			return controlplane.PaseoVhostRoute(ctx, lifecycle, cfg.K8sNamespace, cfg.PaseoDomainSuffix, id, paseoLink != nil)
-		}
-		vhostHandler, err := httpsrv.NewPaseoVhostHandler(vhostConfig)
+		vhostHandler, err := httpsrv.NewPaseoVhostHandler(httpsrv.PaseoVhost{
+			DomainSuffix: cfg.PaseoDomainSuffix,
+			Namespace:    cfg.K8sNamespace,
+		})
 		if err != nil {
 			logger.Error("paseo vhost handler", "err", err)
 			os.Exit(1)

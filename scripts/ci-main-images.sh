@@ -4,8 +4,8 @@ set -euo pipefail
 
 parent_sha=$1
 image_repository=$2
-images=(control-plane resident-worker paseo-central paseo-resident codex-assets omp-assets llm-gateway-v2 pi-runtime)
-changed=("$CONTROL_PLANE_CHANGED" "$RESIDENT_CHANGED" "$PASEO_CENTRAL_CHANGED" "$PASEO_RESIDENT_CHANGED" "$CODEX_CHANGED" "$OMP_CHANGED" "$GATEWAY_CHANGED" "$PI_CHANGED")
+images=(control-plane resident-worker codex-assets omp-assets llm-gateway-v2 pi-runtime)
+changed=("$CONTROL_PLANE_CHANGED" "$RESIDENT_CHANGED" "$CODEX_CHANGED" "$OMP_CHANGED" "$GATEWAY_CHANGED" "$PI_CHANGED")
 
 for i in "${!images[@]}"; do
   build=true

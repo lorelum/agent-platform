@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile, mkdir, mkdtemp, rm, readdir } from 'node:fs/promises';
-import { connectReloadPaseo } from '/opt/agent-runtime/dist/paseo/client.js';
+import { connectLocalPaseo } from '/opt/agent-runtime/dist/paseo/client.js';
 
 const requests = [];
 const server = createServer(async (req, res) => {
@@ -42,7 +42,7 @@ const configPath = `${process.env.HOME}/.codex/config.toml`;
 const catalogPath = '/etc/codex-config/model-catalog.json';
 const config = (path) => `model = "ap275-smoke-after"\nmodel_provider = "offline"\nmodel_catalog_json = "${catalogPath}"\napproval_policy = "never"\nsandbox_mode = "danger-full-access"\n[model_providers.offline]\nname = "Offline smoke"\nbase_url = "http://127.0.0.1:${port}/${path}"\nwire_api = "responses"\nrequires_openai_auth = false\n`;
 await writeFile(configPath, config('before'));
-const client = await connectReloadPaseo();
+const client = await connectLocalPaseo();
 const ids = [];
 async function create(name, extra = {}) {
   const cwd = `${dir}/${name}`; await mkdir(cwd);

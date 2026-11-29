@@ -10,7 +10,7 @@ import { spawn, execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DaemonClient } from '/opt/worker-deps/node_modules/@getpaseo/client/dist/daemon-client.js';
-import { connectReloadPaseo } from '/opt/agent-runtime/dist/paseo/client.js';
+import { connectLocalPaseo } from '/opt/agent-runtime/dist/paseo/client.js';
 
 const restoring = process.argv.includes('--restore');
 const marker = 'omp-context-321';
@@ -80,7 +80,7 @@ async function nativePids() {
   }
   return result;
 }
-const client = restoring ? undefined : await connectReloadPaseo();
+const client = restoring ? undefined : await connectLocalPaseo();
 const smokeStarted = Date.now();
 const ids = [];
 let remoteProcess;

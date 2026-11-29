@@ -3,9 +3,7 @@ package environment
 import (
 	"encoding/json"
 	"fmt"
-
 	"github.com/lorelum/agent-platform/internal/apperr"
-	"github.com/lorelum/agent-platform/internal/native/paseo"
 	"github.com/lorelum/agent-platform/internal/secretpolicy"
 )
 
@@ -16,9 +14,6 @@ func PrepareResidentUpdate(c Container, revision int64) (K8sRefs, []string, erro
 	var refs K8sRefs
 	if err := json.Unmarshal([]byte(c.K8sRefsJSON), &refs); err != nil {
 		return refs, nil, fmt.Errorf("resident facts missing: %w", apperr.ErrConflict)
-	}
-	if refs.UnsupportedPaseoMode() {
-		return refs, nil, fmt.Errorf("unsupported Paseo mode; restore standalone under the legacy control plane: %w", apperr.ErrConflict)
 	}
 	if !refs.Complete || len(refs.VolumeClaims) == 0 || refs.IdentitySecret == "" {
 		return refs, nil, fmt.Errorf("verified volume roles and identity required: %w", apperr.ErrConflict)
@@ -31,25 +26,6 @@ func PrepareResidentUpdate(c Container, revision int64) (K8sRefs, []string, erro
 		selected = append(selected, name)
 	}
 	return refs, selected, nil
-}
-
-// StandaloneRollbackTarget is the previously accepted combination, independent of the registered candidate.
-func (refs K8sRefs) StandaloneRollbackTarget() *ResidentCombination {
-	if refs.Combination != nil && refs.Combination.PaseoLinkVersion == paseo.RemoteLinkVersion &&
-		refs.PaseoLegacyTarget != nil && refs.PaseoLegacyTarget.PaseoLinkVersion == "" {
-		return refs.PaseoLegacyTarget
-	}
-	return nil
-}
-
-// UnsupportedPaseoMode keeps historical mode facts intact for maintenance.
-func (refs K8sRefs) UnsupportedPaseoMode() bool {
-	return refs.Combination != nil && refs.Combination.PaseoLinkVersion != "" && refs.Combination.PaseoLinkVersion != paseo.RemoteLinkVersion
-}
-
-func (c Container) RequiresPaseoMaintenance() bool {
-	var refs K8sRefs
-	return json.Unmarshal([]byte(c.K8sRefsJSON), &refs) == nil && refs.UnsupportedPaseoMode()
 }
 
 func ApplyResidentTarget(id string, refs K8sRefs, target ResidentCombination) K8sRefs {
@@ -81,9 +57,6 @@ func CreationRefs(id string, target ResidentCombination, githubConfigID string) 
 		claims["omp-state"] = id + "-omp-state"
 	}
 	refs := K8sRefs{Deployment: id, Service: id, ConfigMap: id + "-config", VolumeClaims: claims, IdentitySecret: id + "-paseo-identity", Combination: &target, SecretRefs: []string{id + "-ipc"}, Source: "accepted"}
-	if target.PaseoLinkVersion != "" {
-		refs.PaseoServerID = paseo.NewServerID()
-	}
 	if target.LarkVersion != "" {
 		refs.LarkDeliveryVersion = "1"
 	}

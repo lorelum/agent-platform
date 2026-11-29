@@ -149,33 +149,3 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 		t.Fatalf("HTTP replay changed accepted target: %+v %+v", current, refs)
 	}
 }
-
-func TestResidentCandidateRequiresBaseForPaseoMode(t *testing.T) {
-	s := newTestServer(t, "test-token")
-	for _, tc := range []struct {
-		mode string
-		base string
-		want int
-	}{
-		{"remote-v1", "paseo-resident", http.StatusOK},
-		{"remote-v1", "resident-worker", http.StatusBadRequest},
-		{"", "paseo-resident", http.StatusBadRequest},
-	} {
-		candidate := environment.ResidentCombination{
-			PaseoLinkVersion: tc.mode,
-			Base:             environment.ResidentImage{Repository: "ghcr.io/lorelum/agent-platform/" + tc.base, Tag: "baseline-v5.0"},
-			Agents: map[string]environment.ResidentImage{
-				"codex": {Repository: "ghcr.io/lorelum/agent-platform/codex-assets", Tag: "baseline-v5.0"},
-				"omp":   {Repository: "ghcr.io/lorelum/agent-platform/omp-assets", Tag: "baseline-v5.0"},
-			},
-		}
-		body, err := json.Marshal(candidate)
-		if err != nil {
-			t.Fatal(err)
-		}
-		rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", string(body))
-		if rec.Code != tc.want {
-			t.Errorf("mode %q and base %q returned %d, want %d", tc.mode, tc.base, rec.Code, tc.want)
-		}
-	}
-}

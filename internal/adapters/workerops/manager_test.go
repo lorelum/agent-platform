@@ -8,7 +8,6 @@ package workerops
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net"
 	"sync"
@@ -181,13 +180,6 @@ func TestManagerHealthyLifecycle(t *testing.T) {
 	}
 	if err := json.Unmarshal(raw, &res); err != nil || !res.Pong {
 		t.Fatalf("ping 结果不符: %s err=%v", raw, err)
-	}
-
-	if _, err := m.CallForPod(ctx, "ctr-1", "other-pod", "ping", nil); !errors.Is(err, ErrNotConnected) {
-		t.Fatalf("IPC dispatched against a different Pod: %v", err)
-	}
-	if _, err := m.CallForPod(ctx, "ctr-1", snap.PodUID, "ping", nil); err != nil {
-		t.Fatalf("IPC rejected the matching Pod: %v", err)
 	}
 
 	if err := m.Unregister(ctx, "ctr-1"); err != nil {

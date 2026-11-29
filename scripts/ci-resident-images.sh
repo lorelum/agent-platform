@@ -4,12 +4,12 @@ set -euo pipefail
 
 base_sha=$1
 image_repository=$2
-parts=(base paseo-central paseo-resident codex omp)
-images=(resident-worker paseo-central paseo-resident codex-assets omp-assets)
-changed=("$RESIDENT_CHANGED" "$PASEO_CENTRAL_CHANGED" "$PASEO_RESIDENT_CHANGED" "$CODEX_CHANGED" "$OMP_CHANGED")
+parts=(base codex omp)
+images=(resident-worker codex-assets omp-assets)
+changed=("$RESIDENT_CHANGED" "$CODEX_CHANGED" "$OMP_CHANGED")
 verified=false
 
-if [[ " ${changed[*]} " == *" false "* ]]; then
+if [[ "${changed[*]}" != 'true true true' ]]; then
   if published_sha=$(timeout 30s gh api \
     "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${base_sha}&status=success&per_page=1" \
     --jq '.workflow_runs[0].head_sha // empty') && [[ "$published_sha" == "$base_sha" ]]; then
@@ -20,10 +20,6 @@ if [[ " ${changed[*]} " == *" false "* ]]; then
 fi
 
 for i in "${!parts[@]}"; do
-  case "${parts[$i]}" in
-    base) [[ "$STANDALONE_SMOKE" == true ]] || continue ;;
-    paseo-central|paseo-resident) [[ "$REMOTE_SMOKE" == true ]] || continue ;;
-  esac
   build=true
   image="agent-platform/${images[$i]}:ci"
   if [[ "${changed[$i]}" == false && "$verified" == true ]]; then

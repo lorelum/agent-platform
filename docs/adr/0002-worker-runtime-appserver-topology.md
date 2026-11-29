@@ -10,7 +10,7 @@
 
 ## 设计
 
-常驻环境在同一主容器运行 supervisord 和公共 TS 运维 runtime。standalone 由官方 Paseo supervisor 运行本地 daemon。`remote-v1` 由常驻执行端管理原生 provider、插件和 PTY，一个共享 Central 维护按 worker 隔离的客户端连接、会话管理和订阅。Central 经私有绑定连接读写原卷上的状态。CP 管理实例、授权和生命周期，路由与写者交接见 [ADR 0007](./0007-worker-exposure-paseo-vhost.md)。
+常驻环境在同一主容器运行 supervisord、Paseo 官方 server supervisor 和公共 TS 运维 runtime。Codex/OMP 由 Paseo 原生 provider 管理，不另设平台专用 Codex WebSocket 实例、4500 端口或 WS observer。
 
 原生数据留在 worker 持久卷，平台不复制为 CP 会话数据。Paseo 稳定身份以独立 Secret 保存，见 [ADR 0026](./0026-paseo-identity-secret.md)。程序交付与固定组合见 [ADR 0029](./0029-multi-agent-resident-environment.md)。
 
@@ -22,10 +22,10 @@
 
 ## 理由与故障边界
 
-交互与运维共用实际原生路径。standalone 的定向 reload 通过 Pod 内 Paseo SDK。`remote-v1` 的定向 reload 使用 CP 随运维 IPC 交付的同 Pod UID 短期维护授权。Central 通过对应 resident 执行原生操作，公共客户端登录与维护授权各自独立。
+交互与运维共用实际原生路径，避免另一个 app-server 的状态和健康误作用户路径证据。supervisord 管进程，Paseo 管原生子树；CP 不以进程重启承诺活动 turn 或终端续接。
 
 配置应用失败或未知保留 Pod；不得因 IPC 失败自动重建。模型目录刷新与定向 reload 见 [ADR 0030](./0030-targeted-codex-catalog-reload.md)，OMP 快照见 [ADR 0031](./0031-omp-native-config-snapshots.md)。实际启动与停止参数以 `workers/resident/` 的脚本、supervisor 配置为准。
 
 ## 运行后果
 
-supervisord 和原生子进程须按明确的所有权和顺序停止。Central 断线会断开客户端，仍存活的 resident 可继续已接收的原生操作与 PTY。Paseo 客户端的重启作用于目标 worker 的 provider 和插件，默认保留其 PTY。CP 的实例重启会替换 Pod，重建后的运行结果须分别核对计划镜像、Pod UID、就绪和 IPC。
+公共 supervisor、Paseo owner 和原生子进程必须有明确停止顺序，不能靠按名称杀进程或删除 PID lock 修复。共享 Paseo 的重启会影响所有 agent，不能用作某项配置应用的隐式兜底。变更进程树或交互入口时须验证实际用户路径，而非只检查旁路端口。

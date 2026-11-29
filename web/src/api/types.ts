@@ -856,7 +856,7 @@ export interface paths {
         put?: never;
         /**
          * 显式更新实例完整运行组合
-         * @description 在受理事务内比对已登记候选，固定用户确认的目标，后续 reconcile 完成替换。 agent 集合在创建时固定。跨 Paseo 模式需要单独确认操作和目标。 已有 OMP 使用已受理快照并精确核验实例 Secret；配置变更使用独立应用入口。 需接受进程中断和运行内容变化，不承诺会话续接或自动回滚。released 保持零副本。 一体式布局不再支持迁移或恢复，原资源不会自动删除。 相同 Idempotency-Key、revision 和 target 的重放沿用不可变已受理目标， 包括历史受理记录；不查询外部发布、解析模板或覆盖较新实例 Secret。 首次受理时目标或实例变化返回409要求重新确认。
+         * @description 在受理事务内比对已登记候选，固定用户确认的目标，后续 reconcile 完成替换。 agent 集合在创建时固定，本端点仅更新同一集合的镜像，不接受配置选择。 已有 OMP 使用已受理快照并精确核验实例 Secret；配置变更使用独立应用入口。 需接受进程中断和运行内容变化，不承诺会话续接或自动回滚。released 保持零副本。 一体式布局不再支持迁移或恢复，原资源不会自动删除。 相同 Idempotency-Key、revision 和 target 的重放沿用不可变已受理目标， 包括历史受理记录；不查询外部发布、解析模板或覆盖较新实例 Secret。 首次受理时目标或实例变化返回409要求重新确认。
          */
         post: operations["updateResidentCombination"];
         delete?: never;
@@ -2784,11 +2784,6 @@ export interface components {
              * @enum {string}
              */
             pluginInstallVersion?: "1" | "2";
-            /**
-             * @description Compatible central/executor link verified by the complete-combination smoke. Omitted for standalone.
-             * @enum {string}
-             */
-            paseoLinkVersion?: "remote-v1";
             base: components["schemas"]["ResidentImage"];
             /** @description 至少包含 codex 或 omp 之一；创建选择两者时必须同时存在。旧 Codex-only 候选仍可登记与恢复。 */
             agents: {
@@ -2803,8 +2798,6 @@ export interface components {
             status: "available" | "no_update";
             maintenanceRequired: boolean;
             target: components["schemas"]["ResidentCombination"];
-            switchTarget?: components["schemas"]["ResidentCombination"];
-            rollbackTarget?: components["schemas"]["ResidentCombination"];
         };
         ResidentPod: {
             uid: string;
@@ -5012,12 +5005,6 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    /**
-                     * @description switch 确认已登记的 remote-v1 候选。rollback 确认实例保存的 standalone 组合。
-                     * @default update
-                     * @enum {string}
-                     */
-                    action?: "update" | "switch" | "rollback";
                     target: components["schemas"]["ResidentCombination"];
                     /**
                      * Format: int64

@@ -7,7 +7,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFile, writeFile, mkdir, symlink, rename } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { connectReloadPaseo } from '/opt/agent-runtime/dist/paseo/client.js';
+import { connectLocalPaseo } from '/opt/agent-runtime/dist/paseo/client.js';
 import { loadOrCreateDaemonKeyPair } from '/opt/worker-deps/node_modules/@getpaseo/server/dist/server/server/daemon-keypair.js';
 
 const observations = new Map();
@@ -74,7 +74,7 @@ await loadOrCreateDaemonKeyPair(process.env.PASEO_HOME); await writeFile(process
 const owner = spawn('/usr/local/bin/resident-start', [], { env: process.env, stdio: 'ignore' });
 let client;
 try {
- for (let attempt = 0; attempt < 60; attempt++) { try { client = await connectReloadPaseo(); break; } catch { await delay(500); } }
+ for (let attempt = 0; attempt < 60; attempt++) { try { client = await connectLocalPaseo(); break; } catch { await delay(500); } }
  assert.ok(client, 'Paseo did not start');
  const daemonPid = execFileSync('supervisorctl', ['-c', '/etc/supervisor/supervisord.conf', 'pid', 'paseo-daemon'], { encoding: 'utf8' }).trim();
  const agents = new Map();

@@ -20,7 +20,7 @@ Paseo 的原生身份私钥不能因关闭 relay 而混入普通数据卷，整�
 
 既有实例显式迁入原身份再切挂载。没有新挂载时，普通 reconcile/wake/restart 不自动补齐或滚动；ConfigMap-only 更新仍保持非破坏性。挂载遮住旧副本不等于清理，清理须一致性核验、明确维护窗口并保留失败状态，不能自动轮换或反向备份到普通 PVC。见[迁移手册](../acceptance/paseo-identity.md)。
 
-Paseo 模式切换沿用原 X25519 文件、密码 Secret 和配置与历史 PVC。CP 在切换前从当前 standalone Pod 的原生状态接口核对卷内 `serverId`，并把该值固定到受理目标。resident 在监听前校验卷内值。新建 remote-v1 实例在首次初始化使用固定值。独立的链路 Secret 保存 worker TLS 凭据和维护 CA。分发、单写者交接和回退见 [ADR 0007](./0007-worker-exposure-paseo-vhost.md)。
+不改 Paseo 源码/安装包、不等待上游，不新增凭据系统或 relay/Hub/SSH 接入，不改变 PVC 身份或发布链。保留身份不等于承诺所有连接形态已验证可用。
 
 ## 替代方案与取舍
 
@@ -37,7 +37,7 @@ Paseo 模式切换沿用原 X25519 文件、密码 Secret 和配置与历史 PVC
 
 ### 正向影响
 
-凭据与普通状态分离。保留数据生命周期与算力释放解耦。
+凭据与普通状态分离，依赖原版 Paseo；保留数据生命周期与算力释放解耦。
 
 ### 负向影响与接受的风险
 
