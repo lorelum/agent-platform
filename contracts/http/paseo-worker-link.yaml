@@ -17,7 +17,70 @@ paths:
         default: {$ref: '#/components/responses/Error'}
   /internal/paseo/v1/remote-renew:
     post:
-      description: Revalidate the session and its current worker binding. A legacy grant is rejected.
+      description: Revalidate the session and its current worker binding. Legacy, schedule and Hub grants are rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/GrantRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/Route'}
+        default: {$ref: '#/components/responses/Error'}
+  /internal/paseo/v1/schedule-hosts:
+    post:
+      description: List DB-running remote-v1 worker hostnames for schedule and Hub discovery. This inventory does not imply Pod readiness, authorization, or Hub enrollment.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200':
+          description: Candidate hostnames.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [hosts]
+                properties:
+                  hosts: {type: array, items: {$ref: '#/components/schemas/Host'}}
+        default: {$ref: '#/components/responses/Error'}
+  /internal/paseo/v1/schedule-admit:
+    post:
+      description: Issue an owner-bound schedule lease for a Ready remote-v1 worker using Central mTLS only. Does not wake the worker or require a client session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/HostnameRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/Route'}
+        default: {$ref: '#/components/responses/Error'}
+  /internal/paseo/v1/schedule-renew:
+    post:
+      description: Revalidate the schedule lease and current worker binding. Session and Hub grants are rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/GrantRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/Route'}
+        default: {$ref: '#/components/responses/Error'}
+  /internal/paseo/v1/hub-admit:
+    post:
+      description: Issue an owner-bound Hub lease for a Ready remote-v1 worker using Central mTLS only. Does not wake the worker, require a client session, or enroll the worker in Hub.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/HostnameRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/Route'}
+        default: {$ref: '#/components/responses/Error'}
+  /internal/paseo/v1/hub-renew:
+    post:
+      description: Revalidate the Hub lease and current worker binding. Session and schedule grants are rejected.
       requestBody:
         required: true
         content:
@@ -59,6 +122,12 @@ components:
       properties:
         host: {$ref: '#/components/schemas/Host'}
         password: {type: string, minLength: 1, maxLength: 1024}
+    HostnameRequest:
+      type: object
+      additionalProperties: false
+      required: [hostname]
+      properties:
+        hostname: {$ref: '#/components/schemas/Host'}
     GrantRequest:
       type: object
       additionalProperties: false
@@ -83,8 +152,11 @@ components:
         podUid: {type: string, minLength: 1}
         serverId: {type: string, pattern: '^srv_[A-Za-z0-9_-]{12}$'}
         principalId: {type: string, minLength: 1}
-        permissions: {type: array, items: {type: string}}
-        purpose: {const: session}
+        permissions:
+          type: array
+          items: {type: string}
+          description: Schedule grants carry only daemon.read, workspace.read, workspace.write, workspace.manage, and automation.manage. Hub grants carry only hub.execute.
+        purpose: {enum: [session, schedule, hub]}
         expiresAt: {$ref: '#/components/schemas/Expiry'}
         leaseId: {type: string, description: Random lease identifier, required for renewal}
         ownerId: {type: string, minLength: 1}

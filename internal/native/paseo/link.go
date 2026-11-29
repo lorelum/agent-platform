@@ -29,6 +29,14 @@ func OwnerPermissions() []string {
 	return []string{"daemon.read", "daemon.manage", "tunnel.manage", "access.manage", "workspace.read", "workspace.write", "workspace.manage", "automation.manage", "hub.execute"}
 }
 
+func SchedulePermissions() []string {
+	return []string{"daemon.read", "workspace.read", "workspace.write", "workspace.manage", "automation.manage"}
+}
+
+func HubPermissions() []string {
+	return []string{"hub.execute"}
+}
+
 func WorkerID(host, suffix string) (string, bool) {
 	id, ok := strings.CutSuffix(host, "."+suffix)
 	return id, ok && workerIDPattern.MatchString(id)
@@ -104,6 +112,18 @@ func signGrant(key ed25519.PrivateKey, grant any) (string, error) {
 }
 
 func VerifySessionGrant(key ed25519.PublicKey, token string, now time.Time) (Grant, error) {
+	return verifyGrant(key, token, "session", now)
+}
+
+func VerifyScheduleGrant(key ed25519.PublicKey, token string, now time.Time) (Grant, error) {
+	return verifyGrant(key, token, "schedule", now)
+}
+
+func VerifyHubGrant(key ed25519.PublicKey, token string, now time.Time) (Grant, error) {
+	return verifyGrant(key, token, "hub", now)
+}
+
+func verifyGrant(key ed25519.PublicKey, token, purpose string, now time.Time) (Grant, error) {
 	var grant Grant
 	payload, sig, ok := strings.Cut(token, ".")
 	if !ok || len(token) > 4096 {
@@ -116,7 +136,7 @@ func VerifySessionGrant(key ed25519.PublicKey, token string, now time.Time) (Gra
 	}
 	data, err := encoding.DecodeString(payload)
 	if err != nil || encoding.EncodeToString(data) != payload || json.Unmarshal(data, &grant) != nil ||
-		grant.Version != 1 || grant.Purpose != "session" || grant.ExpiresAt <= now.UnixMilli() || grant.ExpiresAt > now.Add(SessionTTL).UnixMilli() ||
+		grant.Version != 1 || grant.Purpose != purpose || grant.ExpiresAt <= now.UnixMilli() || grant.ExpiresAt > now.Add(SessionTTL).UnixMilli() ||
 		!workerIDPattern.MatchString(grant.WorkerID) || !leaseIDPattern.MatchString(grant.LeaseID) || !ValidServerID(grant.ServerID) ||
 		grant.PodUID == "" || grant.OwnerID == "" || grant.OwnerRevision < 1 || grant.PrincipalID != grant.OwnerID || grant.PasswordSecretUID == "" {
 		return Grant{}, ErrInvalidGrant

@@ -176,7 +176,7 @@ func confirmPaseoSnapshot(ctx context.Context, env *environment.Service, before 
 	return nil
 }
 
-func (s *PaseoLink) currentGrant(ctx context.Context, id string) (paseoTarget, paseo.Grant, string, error) {
+func (s *PaseoLink) currentGrant(ctx context.Context, id, purpose string) (paseoTarget, paseo.Grant, string, error) {
 	target, err := s.observeTarget(ctx, id)
 	if err != nil {
 		return target, paseo.Grant{}, "", err
@@ -205,8 +205,19 @@ func (s *PaseoLink) currentGrant(ctx context.Context, id string) (paseoTarget, p
 	if err := confirmPaseoSnapshot(ctx, s.env, target.snapshot); err != nil {
 		return target, paseo.Grant{}, "", err
 	}
+	var permissions []string
+	switch purpose {
+	case "session":
+		permissions = paseo.OwnerPermissions()
+	case "schedule":
+		permissions = paseo.SchedulePermissions()
+	case "hub":
+		permissions = paseo.HubPermissions()
+	default:
+		return target, paseo.Grant{}, "", paseoError(PaseoRevoked, nil)
+	}
 	grant := paseo.Grant{Version: 1, RemoteTarget: target.remote, WorkerID: id, PodUID: target.pod.UID, ServerID: target.serverID, PrincipalID: owner,
-		Permissions: paseo.OwnerPermissions(), Purpose: "session", OwnerID: owner, OwnerRevision: account.Revision, PasswordSecretUID: secretUID}
+		Permissions: permissions, Purpose: purpose, OwnerID: owner, OwnerRevision: account.Revision, PasswordSecretUID: secretUID}
 	return target, grant, password, nil
 }
 
@@ -221,7 +232,7 @@ func (s *PaseoLink) AdmitRemote(ctx context.Context, host, password string) (Pas
 	if !ok {
 		return PaseoRoute{}, paseoError(PaseoUnknownWorker, nil)
 	}
-	target, grant, current, err := s.currentGrant(ctx, id)
+	target, grant, current, err := s.currentGrant(ctx, id, "session")
 	if err != nil {
 		return PaseoRoute{}, err
 	}
@@ -233,8 +244,53 @@ func (s *PaseoLink) AdmitRemote(ctx context.Context, host, password string) (Pas
 	return s.sign(target.endpoint, grant)
 }
 
+// ListScheduleHosts is candidate discovery for schedules and Hub; only admission can authorize a Ready Pod.
+func (s *PaseoLink) ListScheduleHosts(ctx context.Context) ([]string, error) {
+	workers, err := s.env.List(ctx)
+	if err != nil {
+		return nil, paseoError(PaseoTemporary, err)
+	}
+	hosts := make([]string, 0)
+	for _, worker := range workers {
+		if worker.Status != environment.StatusRunning {
+			continue
+		}
+		host := worker.ID + "." + s.suffix
+		if _, ok := paseo.WorkerID(host, s.suffix); !ok {
+			continue
+		}
+		var refs environment.K8sRefs
+		if json.Unmarshal([]byte(worker.K8sRefsJSON), &refs) == nil && refs.Combination != nil &&
+			refs.Combination.PaseoLinkVersion == paseo.RemoteLinkVersion {
+			hosts = append(hosts, host)
+		}
+	}
+	return hosts, nil
+}
+
+func (s *PaseoLink) AdmitSchedule(ctx context.Context, host string) (PaseoRoute, error) {
+	return s.admitBackground(ctx, host, "schedule")
+}
+
+func (s *PaseoLink) AdmitHub(ctx context.Context, host string) (PaseoRoute, error) {
+	return s.admitBackground(ctx, host, "hub")
+}
+
+func (s *PaseoLink) admitBackground(ctx context.Context, host, purpose string) (PaseoRoute, error) {
+	id, ok := paseo.WorkerID(host, s.suffix)
+	if !ok {
+		return PaseoRoute{}, paseoError(PaseoUnknownWorker, nil)
+	}
+	target, grant, _, err := s.currentGrant(ctx, id, purpose)
+	if err != nil {
+		return PaseoRoute{}, err
+	}
+	grant.LeaseID = paseo.NewLeaseID()
+	return s.sign(target.endpoint, grant)
+}
+
 func (s *PaseoLink) validateLease(ctx context.Context, old paseo.Grant) (paseoTarget, error) {
-	target, grant, _, err := s.currentGrant(ctx, old.WorkerID)
+	target, grant, _, err := s.currentGrant(ctx, old.WorkerID, old.Purpose)
 	if err != nil {
 		return target, err
 	}
@@ -249,6 +305,20 @@ func (s *PaseoLink) validateLease(ctx context.Context, old paseo.Grant) (paseoTa
 
 func (s *PaseoLink) RenewRemote(ctx context.Context, token string) (PaseoRoute, error) {
 	old, err := paseo.VerifySessionGrant(s.public, token, time.Now())
+	return s.renewLease(ctx, old, err)
+}
+
+func (s *PaseoLink) RenewSchedule(ctx context.Context, token string) (PaseoRoute, error) {
+	old, err := paseo.VerifyScheduleGrant(s.public, token, time.Now())
+	return s.renewLease(ctx, old, err)
+}
+
+func (s *PaseoLink) RenewHub(ctx context.Context, token string) (PaseoRoute, error) {
+	old, err := paseo.VerifyHubGrant(s.public, token, time.Now())
+	return s.renewLease(ctx, old, err)
+}
+
+func (s *PaseoLink) renewLease(ctx context.Context, old paseo.Grant, err error) (PaseoRoute, error) {
 	if err != nil || old.RemoteTarget == nil {
 		return PaseoRoute{}, paseoError(PaseoRevoked, err)
 	}

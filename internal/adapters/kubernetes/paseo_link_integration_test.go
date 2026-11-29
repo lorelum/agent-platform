@@ -525,6 +525,7 @@ func TestRemotePaseoMTLSAuthorization(t *testing.T) {
 	f := newPaseoFixture(t, paseo.SessionTTL, t.TempDir())
 	ctx := t.Context()
 	refs, password := f.create(t, labWorkerA, "owner-a", "old", "10.1.2.3", f.central)
+	f.create(t, labWorkerB, "owner-b", "second", "10.1.2.4", f.legacy)
 	server, files := f.authorityHTTPS(t, nil, "127.0.0.1")
 	roots := x509.NewCertPool()
 	roots.AppendCertsFromPEM(files["control-ca.crt"])
@@ -533,7 +534,11 @@ func TestRemotePaseoMTLSAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	call := func(cfg *tls.Config, path string, data []byte, want int) controlplane.PaseoRoute {
+	type authorityResponse struct {
+		controlplane.PaseoRoute
+		Hosts []string `json:"hosts"`
+	}
+	call := func(cfg *tls.Config, path string, data []byte, want int) authorityResponse {
 		t.Helper()
 		transport := &http.Transport{TLSClientConfig: cfg}
 		defer transport.CloseIdleConnections()
@@ -549,7 +554,7 @@ func TestRemotePaseoMTLSAuthorization(t *testing.T) {
 				res.Body.Close()
 				t.Fatal("client without dedicated certificate reached CP")
 			}
-			return controlplane.PaseoRoute{}
+			return authorityResponse{}
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -558,7 +563,7 @@ func TestRemotePaseoMTLSAuthorization(t *testing.T) {
 		if res.StatusCode != want {
 			t.Fatalf("%s returned %d, want %d", path, res.StatusCode, want)
 		}
-		var route controlplane.PaseoRoute
+		var route authorityResponse
 		if want == http.StatusOK {
 			if err := json.NewDecoder(res.Body).Decode(&route); err != nil {
 				t.Fatal(err)
@@ -567,11 +572,72 @@ func TestRemotePaseoMTLSAuthorization(t *testing.T) {
 		return route
 	}
 	call(tlsClient, "remote-admit", body, 0)
+	host := labWorkerA + "." + labSuffix
+	scheduleBody := []byte(`{"hostname":"` + host + `"}`)
+	call(tlsClient, "schedule-admit", scheduleBody, 0)
+	call(tlsClient, "hub-admit", scheduleBody, 0)
 	pair, err := tls.X509KeyPair(files["tls.crt"], files["tls.key"])
 	if err != nil {
 		t.Fatal(err)
 	}
 	tlsClient.Certificates = []tls.Certificate{pair}
+	hosts := call(tlsClient, "schedule-hosts", []byte(`{}`), http.StatusOK).Hosts
+	if len(hosts) != 1 || hosts[0] != host {
+		t.Fatalf("unexpected schedule inventory: %v", hosts)
+	}
+	schedule := call(tlsClient, "schedule-admit", scheduleBody, http.StatusOK)
+	pub := f.grantKey.Public().(ed25519.PublicKey)
+	scheduled, err := paseo.VerifyScheduleGrant(pub, schedule.Grant, time.Now())
+	if err != nil || scheduled.PrincipalID != "owner-a" || scheduled.PodUID != "old" ||
+		scheduled.WorkerID != labWorkerA || scheduled.ServerID != refs.PaseoServerID ||
+		strings.Join(scheduled.Permissions, ",") != "daemon.read,workspace.read,workspace.write,workspace.manage,automation.manage" {
+		t.Fatalf("invalid schedule grant binding or permissions: %v", err)
+	}
+	scheduleRenew := []byte(`{"grant":"` + schedule.Grant + `"}`)
+	call(tlsClient, "remote-renew", scheduleRenew, http.StatusForbidden)
+	nextSchedule := call(tlsClient, "schedule-renew", scheduleRenew, http.StatusOK)
+	nextGrant, err := paseo.VerifyScheduleGrant(pub, nextSchedule.Grant, time.Now())
+	if err != nil || nextGrant.LeaseID != scheduled.LeaseID {
+		t.Fatalf("schedule renewal did not preserve lease: %v", err)
+	}
+	hub := call(tlsClient, "hub-admit", scheduleBody, http.StatusOK)
+	hubGrant, err := paseo.VerifyHubGrant(pub, hub.Grant, time.Now())
+	if err != nil || hubGrant.PrincipalID != "owner-a" || hubGrant.PodUID != "old" ||
+		hubGrant.WorkerID != labWorkerA || hubGrant.ServerID != refs.PaseoServerID ||
+		hubGrant.RemoteTarget == nil || scheduled.RemoteTarget == nil || *hubGrant.RemoteTarget != *scheduled.RemoteTarget ||
+		hubGrant.OwnerRevision != scheduled.OwnerRevision || hubGrant.PasswordSecretUID != scheduled.PasswordSecretUID ||
+		hubGrant.ExpiresAt != hub.ExpiresAt || hub.Endpoint != schedule.Endpoint ||
+		len(hubGrant.Permissions) != 1 || hubGrant.Permissions[0] != "hub.execute" {
+		t.Fatalf("invalid Hub grant binding or permissions: %v", err)
+	}
+	hubRenew := []byte(`{"grant":"` + hub.Grant + `"}`)
+	call(tlsClient, "remote-renew", hubRenew, http.StatusForbidden)
+	call(tlsClient, "schedule-renew", hubRenew, http.StatusForbidden)
+	call(tlsClient, "hub-renew", scheduleRenew, http.StatusForbidden)
+	nextHub := call(tlsClient, "hub-renew", hubRenew, http.StatusOK)
+	renewedHub, err := paseo.VerifyHubGrant(pub, nextHub.Grant, time.Now())
+	if err != nil || renewedHub.LeaseID != hubGrant.LeaseID ||
+		len(renewedHub.Permissions) != 1 || renewedHub.Permissions[0] != "hub.execute" {
+		t.Fatalf("Hub renewal did not preserve lease and scope: %v", err)
+	}
+	scheduled.ExpiresAt = time.Now().Add(-time.Second).UnixMilli()
+	expired, err := paseo.SignGrant(f.grantKey, scheduled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call(tlsClient, "schedule-renew", []byte(`{"grant":"`+expired+`"}`), http.StatusForbidden)
+	if err := f.store.SetContainerStatus(ctx, labWorkerA, environment.StatusReleased); err != nil {
+		t.Fatal(err)
+	}
+	if hosts := call(tlsClient, "schedule-hosts", []byte(`{}`), http.StatusOK).Hosts; hosts == nil || len(hosts) != 0 {
+		t.Fatalf("expected empty host array for released and standalone workers, got %v", hosts)
+	}
+	call(tlsClient, "schedule-admit", scheduleBody, http.StatusServiceUnavailable)
+	call(tlsClient, "hub-admit", scheduleBody, http.StatusServiceUnavailable)
+	call(tlsClient, "hub-renew", hubRenew, http.StatusServiceUnavailable)
+	if err := f.store.SetContainerStatus(ctx, labWorkerA, environment.StatusRunning); err != nil {
+		t.Fatal(err)
+	}
 	call(tlsClient, "admit", body, http.StatusNotFound)
 	wrong, err := json.Marshal(map[string]string{"host": labWorkerA + "." + labSuffix, "password": paseo.NewLeaseID()})
 	if err != nil {
@@ -579,7 +645,6 @@ func TestRemotePaseoMTLSAuthorization(t *testing.T) {
 	}
 	call(tlsClient, "remote-admit", wrong, http.StatusUnauthorized)
 	route := call(tlsClient, "remote-admit", body, http.StatusOK)
-	pub := f.grantKey.Public().(ed25519.PublicKey)
 	grant, err := paseo.VerifySessionGrant(pub, route.Grant, time.Now())
 	fingerprint, fpErr := f.kube.ReadPaseoExecutionFingerprint(ctx, labWorkerA, refs.Deployment)
 	if err != nil || fpErr != nil || grant.RemoteTarget == nil || grant.RemoteTarget.CertFingerprint256 != fingerprint ||
@@ -591,6 +656,8 @@ func TestRemotePaseoMTLSAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	call(tlsClient, "schedule-renew", renew, http.StatusForbidden)
+	call(tlsClient, "hub-renew", renew, http.StatusForbidden)
 	next := call(tlsClient, "remote-renew", renew, http.StatusOK)
 	renewed, err := paseo.VerifySessionGrant(pub, next.Grant, time.Now())
 	if err != nil || renewed.LeaseID != grant.LeaseID {
@@ -605,6 +672,26 @@ func TestRemotePaseoMTLSAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 	call(tlsClient, "remote-renew", renew, http.StatusForbidden)
+	call(tlsClient, "schedule-renew", scheduleRenew, http.StatusForbidden)
+	call(tlsClient, "schedule-admit", scheduleBody, http.StatusForbidden)
+	call(tlsClient, "hub-renew", hubRenew, http.StatusForbidden)
+	call(tlsClient, "hub-admit", scheduleBody, http.StatusForbidden)
+	pods := f.cs.CoreV1().Pods(labNamespace)
+	list, err := pods.List(ctx, metav1.ListOptions{LabelSelector: k8s.LabelContainerID + "=" + labWorkerA})
+	if err != nil || len(list.Items) != 1 {
+		t.Fatalf("expected one worker Pod: %v", err)
+	}
+	pod := &list.Items[0]
+	pod.Status.Conditions = nil
+	if _, err := pods.UpdateStatus(ctx, pod, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if hosts := call(tlsClient, "schedule-hosts", []byte(`{}`), http.StatusOK).Hosts; len(hosts) != 1 || hosts[0] != host {
+		t.Fatalf("inventory must include the DB-running worker before its Pod is Ready: %v", hosts)
+	}
+	call(tlsClient, "schedule-admit", scheduleBody, http.StatusConflict)
+	call(tlsClient, "hub-admit", scheduleBody, http.StatusConflict)
+	call(tlsClient, "hub-renew", hubRenew, http.StatusConflict)
 }
 
 func TestRemotePaseoMaintenanceGrantUsesCurrentIPC(t *testing.T) {

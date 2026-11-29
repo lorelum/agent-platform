@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import pino from 'pino';
 import { loadConfig } from '@getpaseo/server/configuration';
@@ -24,9 +24,15 @@ const read = (name: string) => readFileSync(join(tlsDir, name));
 const logger = pino({}, process.stderr);
 const config = loadConfig(paseoHome);
 const settings = config.agentProviderSettings;
+const worktrees = join(realpathSync(paseoHome), 'worktrees');
+mkdirSync(worktrees, { recursive: true, mode: 0o700 });
+if (realpathSync(worktrees) !== worktrees) {
+  throw new Error('Resident Paseo worktree directory must not be redirected');
+}
 const runtime = createNativeExecution({
   paseoHome,
-  workspaceRoots: ['/workspace'],
+  workspaceRoots: ['/workspace', worktrees],
+  worktreesRoot: config.worktreesRoot,
   logger,
   providers: {
     ...(lstatSync('/opt/agents/codex/node_modules/.bin/codex', { throwIfNoEntry: false }) &&
