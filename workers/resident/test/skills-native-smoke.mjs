@@ -7,7 +7,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { connectReloadPaseo } from '/opt/agent-runtime/dist/paseo/client.js';
+import { connectLocalPaseo } from '/opt/agent-runtime/dist/paseo/client.js';
 import { loadOrCreateDaemonKeyPair } from '/opt/worker-deps/node_modules/@getpaseo/server/dist/server/server/daemon-keypair.js';
 
 if (process.argv.includes('--restore')) {
@@ -108,7 +108,7 @@ async function httpPhase(phase) {
  const [code] = await once(child, 'exit'); assert.equal(code, 0, output); console.log(output.trim());
 }
 try {
- for (let attempt = 0; attempt < 90; attempt++) { try { client = await connectReloadPaseo(); break; } catch { await delay(500); } }
+ for (let attempt = 0; attempt < 90; attempt++) { try { client = await connectLocalPaseo(); break; } catch { await delay(500); } }
  assert.ok(client, 'local daemon did not start');
  const daemonPid = execFileSync('supervisorctl', ['-c', '/etc/supervisor/supervisord.conf', 'pid', 'paseo-daemon'], { encoding: 'utf8' }).trim();
  const scopes = {};

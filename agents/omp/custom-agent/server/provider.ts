@@ -1,6 +1,5 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -91,21 +90,6 @@ export default function contribute(server: PluginServerContext) {
   const allRunners = new Set<Runner>();
   let warm: { cwd: string; runner: Runner; expires: ReturnType<typeof setTimeout> } | undefined;
   let disposed = false;
-  async function modelIds() {
-    const { definitions } = await listDefinitionsOnHost(root);
-    return [...new Set(definitions.map(definition => definition.model))];
-  }
-
-  async function configIdentity(name: string) {
-    try {
-      const file = await stat(join(nativeDir, name), { bigint: true });
-      return `${file.dev}:${file.ino}:${file.size}:${file.mtimeNs}`;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw error;
-    }
-  }
-
   function takeWarm() {
     const reserved = warm;
     warm = undefined;
@@ -151,13 +135,6 @@ export default function contribute(server: PluginServerContext) {
     id: providerId,
     label: 'Custom OMP Agent',
     icon: 'client/agentplatform.svg',
-    async getCatalogCacheKey() {
-      // OMP model discovery uses the host configuration and definitions, independent of cwd.
-      const inputs = await Promise.all([
-        modelIds(), configIdentity('models.yml'), configIdentity('config.yml'),
-      ]);
-      return JSON.stringify(inputs);
-    },
     async connect(request) {
       const capabilities = negotiateProviderCapabilities(request.capabilities, ['prompt.message', 'prompt.command', 'session.persistence', 'session.configure', 'permission']);
       const runners = new Map<string, Runner>();
@@ -309,7 +286,8 @@ export default function contribute(server: PluginServerContext) {
         async send(input) {
           if (input.type === 'catalog') {
             try {
-              const ids = await modelIds();
+              const { definitions } = await listDefinitionsOnHost(root);
+              const ids = [...new Set(definitions.map(definition => definition.model))];
               const models: ProviderModel[] = ids.length ? JSON.parse((await run(bun, [runtime.entry, '--catalog', ...ids], {
                 env: runnerEnv, windowsHide: true, timeout: 8000,
               })).stdout) : [];

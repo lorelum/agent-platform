@@ -138,12 +138,6 @@ func (r *Reconciler) reconcileContainer(ctx context.Context, snapshot Container)
 		r.logger.Error("reconcile container lookup failed", "container", snapshot.ID, "err", err)
 		return
 	}
-	if current.RequiresPaseoMaintenance() {
-		if current.Status == StatusReleased {
-			r.compensateReleasedScale(ctx, current)
-		}
-		return
-	}
 	switch current.Status {
 	case "creating":
 		r.creator.provisionLockedWithContext(ctx, current)
@@ -237,8 +231,6 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, current Container) {
 		switch {
 		case errors.Is(err, ErrObjectNotFound):
 			r.creator.fail(current.ID, "reconcile", err)
-		case errors.Is(err, ErrFormerWorkerPodPending):
-			r.logger.Debug("waiting for former worker Pod to exit", "container", current.ID)
 		case errors.Is(err, ErrSpecDrift), errors.Is(err, ErrConflict):
 			r.creator.fail(current.ID, "reconcile", fmt.Errorf("%w: %v", ErrSpecDrift, err))
 		default:
@@ -263,7 +255,6 @@ func (r *Reconciler) reconcileReleased(ctx context.Context, current Container) {
 	spec, err := r.creator.workerSpec(ctx, current)
 	if err != nil {
 		r.logger.Error("render worker spec from desired state failed", "container", current.ID, "err", err)
-		r.compensateReleasedScale(ctx, current)
 		return
 	}
 	opCtx, cancel := context.WithTimeout(ctx, reconcileOperationTimeout)
@@ -276,7 +267,6 @@ func (r *Reconciler) reconcileReleased(ctx context.Context, current Container) {
 		default:
 			r.logger.Error("reconcile released container failed", "container", current.ID, "err", err)
 		}
-		r.compensateReleasedScale(ctx, current)
 		return
 	}
 	if err := r.creator.store.SettleWorkerContent(ctx, current.ID); err != nil {
@@ -285,15 +275,6 @@ func (r *Reconciler) reconcileReleased(ctx context.Context, current Container) {
 	}
 	if result.Changed {
 		r.creator.audit("container.reconcile.repaired", "container:"+current.ID, map[string]any{"result": "repaired", "expectation": "replicas=0"})
-	}
-}
-
-// Scaling down can still succeed when the accepted template cannot converge.
-func (r *Reconciler) compensateReleasedScale(ctx context.Context, current Container) {
-	opCtx, cancel := context.WithTimeout(ctx, reconcileOperationTimeout)
-	defer cancel()
-	if err := r.creator.operator.Scale(opCtx, refsFromStoredOrID(current, r.creator.namespace()), 0); err != nil && !errors.Is(err, ErrObjectNotFound) {
-		r.logger.Warn("reconcile released scale failed", "container", current.ID, "err", err)
 	}
 }
 

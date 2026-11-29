@@ -557,10 +557,8 @@ func (s *Store) SetK8sRefs(ctx context.Context, id string, refs environment.K8sR
 	res, err := s.db.ExecContext(ctx, `UPDATE containers SET k8s_refs_json = json_patch(?, json_object(
 	    'combination', json(COALESCE(json_extract(k8s_refs_json,'$.combination'), json_extract(?,'$.combination'), 'null')),
 	    'larkDeliveryVersion', COALESCE(json_extract(k8s_refs_json,'$.larkDeliveryVersion'), json_extract(?,'$.larkDeliveryVersion')),
-	    'paseoServerId', COALESCE(json_extract(k8s_refs_json,'$.paseoServerId'), json_extract(?,'$.paseoServerId')),
-	    'paseoLegacyTarget', json(COALESCE(json_extract(k8s_refs_json,'$.paseoLegacyTarget'), json_extract(?,'$.paseoLegacyTarget'), 'null')),
 	    'legacyFacts', json(COALESCE(json_extract(?,'$.legacyFacts'), json_extract(k8s_refs_json,'$.legacyFacts'), 'null'))
-	)), updated_at = datetime('now') WHERE id = ?`, string(raw), string(raw), string(raw), string(raw), string(raw), string(raw), id)
+	)), updated_at = datetime('now') WHERE id = ?`, string(raw), string(raw), string(raw), string(raw), id)
 	if err != nil {
 		return fmt.Errorf("set k8s refs: %w", err)
 	}

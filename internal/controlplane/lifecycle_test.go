@@ -1005,21 +1005,20 @@ func TestInvalidStoredResourcesStopEverySupplyPath(t *testing.T) {
 	}
 	provisionFailed := environment.FailureReasonProvisionFailed
 	cases := []struct {
-		name          string
-		status        string
-		reason        string
-		refs          bool
-		run           func(context.Context, *agentconfig.Application, *environment.Service, *storage.Store, string) error
-		wantStatus    string
-		wantReason    string
-		wantScaleDown bool
+		name       string
+		status     string
+		reason     string
+		refs       bool
+		run        func(context.Context, *agentconfig.Application, *environment.Service, *storage.Store, string) error
+		wantStatus string
+		wantReason string
 	}{
 		{name: "provision fresh", status: "creating", run: reconcileRun, wantStatus: "failed", wantReason: provisionFailed},
 		{name: "provision retained", status: "creating", refs: true, run: reconcileRun, wantStatus: "failed", wantReason: provisionFailed},
 		{name: "failed retry", status: "failed", reason: provisionFailed, run: reconcileRun, wantStatus: "failed", wantReason: provisionFailed},
 		{name: "register light path", status: "failed", reason: environment.FailureReasonRuntimeUnavailable, refs: true, run: registerRun, wantStatus: "failed", wantReason: provisionFailed},
 		{name: "reconcile running", status: "running", refs: true, run: reconcileRun, wantStatus: "running"},
-		{name: "reconcile released", status: "released", refs: true, run: reconcileRun, wantStatus: "released", wantScaleDown: true},
+		{name: "reconcile released", status: "released", refs: true, run: reconcileRun, wantStatus: "released"},
 		{name: "wake then reconcile", status: "released", refs: true, run: wakeRun, wantStatus: "failed", wantReason: provisionFailed},
 		{name: "catalog activation", status: "running", refs: true, run: activateRun, wantStatus: "running"},
 	}
@@ -1054,13 +1053,8 @@ func TestInvalidStoredResourcesStopEverySupplyPath(t *testing.T) {
 			if provision, _, _ := op.calls(); provision != 0 || op.resumeCalls != 0 {
 				t.Fatalf("operator entered: provision=%d resume=%d", provision, op.resumeCalls)
 			}
-			scaleCalls, replicas, scaleRefs := op.scaleStats()
-			if tc.wantScaleDown {
-				if scaleCalls != 1 || replicas != 0 || scaleRefs.ContainerID != id || scaleRefs.Deployment != completeRefs().Deployment {
-					t.Fatalf("want only scale-down of retained deployment, got calls=%d replicas=%d refs=%+v", scaleCalls, replicas, scaleRefs)
-				}
-			} else if scaleCalls != 0 {
-				t.Fatalf("unexpected scale calls: %d", scaleCalls)
+			if scaleCalls, _, _ := op.scaleStats(); scaleCalls != 0 {
+				t.Fatalf("scale entered: %d", scaleCalls)
 			}
 			if registered, _ := reg.counts(); registered != 0 {
 				t.Fatalf("runtime registered %d times", registered)

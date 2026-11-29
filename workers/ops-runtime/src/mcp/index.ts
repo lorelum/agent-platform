@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import type { IpcServer } from '../ipc/index.js';
 import { MAX_FRAME_BYTES } from '../ipc/index.js';
-import { connectReloadPaseo } from '../paseo/client.js';
+import { connectLocalPaseo } from '../paseo/client.js';
 import { reloadSessions } from '../paseo/reload.js';
 import type { ReloadResult } from '../paseo/reload.js';
 import { withNativeWriter, writerBusy } from '../native-writer.js';
@@ -45,7 +45,7 @@ export type MCPDeps = {
 export function registerMCPOperations(server: IpcServer, deps: MCPDeps = {
   native,
   current: async (digest) => createHash('sha256').update(await readFile(`/etc/platform-mcp/${digest}.json`)).digest('hex') === digest && (await readFile('/etc/codex-config/mcp-digest', 'utf8')).trim() === digest,
-  reload: (agent) => reloadSessions({ connect: connectReloadPaseo, operationWaitMs: 110_000, requestWaitMs: 30_000 }, agent),
+  reload: (agent) => reloadSessions({ connect: connectLocalPaseo, operationWaitMs: 110_000, requestWaitMs: 30_000 }, agent),
   projectionWaitMs: 120_000,
 }): void {
   server.on('mcp/inspect', async (params) => ({ ...await deps.native(['--inspect', ...agents(params.agents)]), busy: writerBusy(server) }));

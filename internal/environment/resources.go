@@ -76,10 +76,6 @@ type WorkerSpec struct {
 	MCPVersion           string
 	LarkVersion          string
 	PluginInstallVersion string
-	PaseoLinkVersion     string
-	PaseoServerID        string
-	PaseoInitServerID    bool
-	PaseoMaintenanceURL  string
 
 	// OMP carries the accepted config.yml and the exact hashes of both
 	// projected files. Required when AgentImages contains "omp"; absent

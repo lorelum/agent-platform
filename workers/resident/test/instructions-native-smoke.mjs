@@ -7,7 +7,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { connectReloadPaseo } from '/opt/agent-runtime/dist/paseo/client.js';
+import { connectLocalPaseo } from '/opt/agent-runtime/dist/paseo/client.js';
 import { loadOrCreateDaemonKeyPair } from '/opt/worker-deps/node_modules/@getpaseo/server/dist/server/server/daemon-keypair.js';
 
 if (process.argv.includes('--restore')) {
@@ -61,7 +61,7 @@ async function probe(agent, provider, marker) {
  return body;
 }
 try {
- for (let attempt = 0; attempt < 90; attempt++) { try { client = await connectReloadPaseo(); break; } catch { await delay(500); } } assert.ok(client, 'local Paseo unavailable');
+ for (let attempt = 0; attempt < 90; attempt++) { try { client = await connectLocalPaseo(); break; } catch { await delay(500); } } assert.ok(client, 'local Paseo unavailable');
  const daemonPid = execFileSync('supervisorctl', ['-c', '/etc/supervisor/supervisord.conf', 'pid', 'paseo-daemon'], { encoding: 'utf8' }).trim();
  await phase('install'); const scopes = {};
  for (const provider of ['codex', 'omp']) {
