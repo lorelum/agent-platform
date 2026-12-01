@@ -68,6 +68,7 @@ const ws = new WebSocket('wss://127.0.0.1:4601/v1/process', 'ap-worker-bridge.v1
 });
 await once(ws, 'open');
 let started = false;
+let readySeen = false;
 let stdout = '';
 let stderr = '';
 let finished;
@@ -82,6 +83,7 @@ ws.on('message', (packet, binary) => {
       assert.equal(ready, 'ready');
       assert.equal(init, 'bwrap');
       assert.notEqual(namespace, readlinkSync('/proc/self/ns/pid'));
+      readySeen = true;
       console.log('fixed Codex fixture ran inside its own PID namespace and launched nested bubblewrap');
       writeFileSync('/workspace/probe-ready', 'ready');
     }
@@ -102,4 +104,6 @@ if (denied) {
   assert.ok(finished?.exitCode > 0);
   assert.equal(existsSync('/workspace/native-spawned'), false);
   console.log('default Docker profile denied namespace setup before native exec');
+} else {
+  assert.ok(readySeen, `sandbox fixture closed before readiness (result: ${JSON.stringify(finished)})\n${stderr}`);
 }

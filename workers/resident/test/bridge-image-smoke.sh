@@ -55,7 +55,9 @@ start_candidate() {
 container=$(start_candidate)
 timeout 15s docker exec -e BRIDGE_TEST_DENIED=1 "$container" node /fixture/probe.mjs
 docker rm -f "$container" >/dev/null
-container=$(start_candidate --security-opt seccomp=unconfined --security-opt apparmor=unconfined)
+# Match the Worker Pod's unmasked /proc for the nested sandbox.
+container=$(start_candidate --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+  --security-opt systempaths=unconfined)
 for _ in {1..50}; do
   if docker exec "$container" sh -c 'test -S /tmp/supervisor.sock && supervisorctl -c /etc/supervisor/supervisord.conf status' > "$fixture/status" 2>/dev/null &&
      grep -q '^agent-runtime .*RUNNING' "$fixture/status" && grep -q '^worker-bridge .*RUNNING' "$fixture/status"; then
@@ -70,9 +72,9 @@ docker exec "$container" sh -eu -c '
   for tool in gh git git-credential-platform-github lark-cli mcp-config; do command -v "$tool"; done
   ! pgrep -f "[c]odex app-server|[o]mp --mode rpc-ui|[p]aseo.*supervisor-entrypoint"
 '
-docker exec -d "$container" sh -c 'node /fixture/probe.mjs > /workspace/probe.log 2>&1'
+docker exec -d "$container" sh -c 'node /fixture/probe.mjs > /workspace/probe.log 2>&1 || touch /workspace/probe-failed'
 for _ in {1..50}; do
-  if docker exec "$container" test -e /workspace/probe-ready 2>/dev/null; then break; fi
+  if docker exec "$container" sh -c 'test -e /workspace/probe-ready || test -e /workspace/probe-failed' 2>/dev/null; then break; fi
   sleep 0.2
 done
 docker exec "$container" cat /workspace/probe.log
