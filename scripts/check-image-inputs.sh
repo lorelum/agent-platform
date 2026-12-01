@@ -35,6 +35,7 @@ fi
 # codex-assets: agents/codex/resident/**; omp-assets: agents/omp/{resident,custom-agent}/**.
 # COPY inputs must stay inside these roots; the shared base must not install Codex.
 # Parse COPY sources so a cross-owner move cannot silently reuse a stale sha image.
+# bridge-builder feeds the opt-in candidate, which CI always builds from checkout.
 python3 - <<'PY'
 import json
 import shlex
@@ -46,14 +47,20 @@ inputs = {
     "agents/omp/resident/Dockerfile": ("agents/omp/resident/", "agents/omp/custom-agent/"),
 }
 for filename, roots in inputs.items():
+    stage = ""
     for line in Path(filename).read_text().splitlines():
-        if not line.lstrip().upper().startswith("COPY "):
+        if not line.lstrip().upper().startswith(("FROM ", "COPY ")):
             continue
         words = shlex.split(line, comments=True)
+        if words and words[0].upper() == "FROM":
+            stage = words[-1] if len(words) > 3 and words[-2].upper() == "AS" else ""
         if not words or words[0].upper() != "COPY" or any(w.startswith("--from=") for w in words):
             continue
         sources = [w for w in words[1:] if not w.startswith("--")][:-1]
         for source in sources:
+            if filename == "workers/resident/Dockerfile" and stage == "bridge-builder":
+                if source in ("go.mod", "go.sum") or source.startswith(("cmd/worker-bridge/", "internal/workerbridge/")):
+                    continue
             if not source.startswith(roots):
                 raise SystemExit(f"{filename}: COPY {source} is outside its CI input filters {roots}")
 base = json.loads(Path("workers/resident/package-lock.json").read_text())

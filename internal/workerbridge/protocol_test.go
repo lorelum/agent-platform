@@ -1,0 +1,92 @@
+package workerbridge
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"testing"
+)
+
+type vectorFrame struct {
+	From string
+	Text json.RawMessage
+	Hex  string
+}
+
+type wireVector struct {
+	Subprotocol  string
+	Path         string
+	Messages     []vectorFrame
+	StreamsHex   map[string]string
+	Alternatives struct {
+		TargetMismatch            []vectorFrame
+		TerminateWithPendingStdin []vectorFrame
+	}
+}
+
+func vectors(t *testing.T) wireVector {
+	t.Helper()
+	data, err := os.ReadFile("../../contracts/worker-bridge/v1/testdata/vectors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v wireVector
+	if err := json.Unmarshal(data, &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestWireVectors(t *testing.T) {
+	v := vectors(t)
+	if v.Subprotocol != subprotocol || v.Path != endpoint {
+		t.Fatalf("wire endpoint: %s %s", v.Subprotocol, v.Path)
+	}
+	var start startRequest
+	if err := decodeControl(v.Messages[0].Text, &start); err != nil || start.Type != "START" || start.Launch != "codex-app-server" || start.Codex == nil || !start.Codex.Goals {
+		t.Fatalf("start vector: %+v %v", start, err)
+	}
+	var streams [3][]byte
+	for _, frame := range v.Messages {
+		if frame.Hex == "" {
+			continue
+		}
+		data, err := hex.DecodeString(frame.Hex)
+		if err != nil || len(data) < 2 {
+			t.Fatalf("invalid vector bytes: %q", frame.Hex)
+		}
+		switch data[0] {
+		case stdinTag:
+			streams[0] = append(streams[0], data[1:]...)
+		case stdoutTag:
+			streams[1] = append(streams[1], data[1:]...)
+		case stderrTag:
+			streams[2] = append(streams[2], data[1:]...)
+		default:
+			t.Fatalf("unknown vector tag: %x", data[0])
+		}
+	}
+	for i, name := range [...]string{"stdin", "stdout", "stderr"} {
+		if got := hex.EncodeToString(streams[i]); got != v.StreamsHex[name] {
+			t.Errorf("%s=%s", name, got)
+		}
+	}
+	zero := 0
+	cases := []struct {
+		got  control
+		want json.RawMessage
+	}{
+		{control{Type: "STARTED", Bytes: maxData}, v.Messages[1].Text},
+		{control{Type: "STDIN_CREDIT", Bytes: 4}, v.Messages[3].Text},
+		{control{Type: "FINISHED", Reason: "exit", ExitCode: &zero}, v.Messages[len(v.Messages)-1].Text},
+		{control{Type: "START_FAILED", Error: "target_mismatch"}, v.Alternatives.TargetMismatch[0].Text},
+		{control{Type: "FINISHED", Reason: "terminated", Signal: 9}, v.Alternatives.TerminateWithPendingStdin[3].Text},
+	}
+	for _, tc := range cases {
+		data, err := json.Marshal(tc.got)
+		if err != nil || !bytes.Equal(data, tc.want) {
+			t.Errorf("control got %s want %s (%v)", data, tc.want, err)
+		}
+	}
+}

@@ -1,5 +1,9 @@
 #!/bin/sh
 set -eu
+bridge=false
+if [ "${1:-}" = --worker-bridge ]; then
+    bridge=true
+fi
 export XDG_DATA_HOME="${XDG_DATA_HOME:-/run/omp-data}"
 # Only the role-backed layout is initialized; no platform content is replayed.
 if mountpoint -q /var/lib/worker-content; then
@@ -25,10 +29,12 @@ if [ -f /etc/codex-config/config.toml ]; then
         cp /etc/codex-config/config.toml "$config"
     fi
 fi
-mkdir -p "$HOME/.paseo"
-if [ -f /etc/codex-config/paseo-config.json ] &&
-   [ ! -e "$HOME/.paseo/config.json" ] && [ ! -L "$HOME/.paseo/config.json" ]; then
-    cp /etc/codex-config/paseo-config.json "$HOME/.paseo/config.json"
+if [ "$bridge" = false ]; then
+    mkdir -p "$HOME/.paseo"
+    if [ -f /etc/codex-config/paseo-config.json ] &&
+       [ ! -e "$HOME/.paseo/config.json" ] && [ ! -L "$HOME/.paseo/config.json" ]; then
+        cp /etc/codex-config/paseo-config.json "$HOME/.paseo/config.json"
+    fi
 fi
 if [ -x /opt/agents/omp/bin/omp ]; then
     # Config is projected before native startup, never copied onto the state PVC.
@@ -72,6 +78,11 @@ if [ -x /opt/agents/omp/bin/omp ]; then
         link_native "/var/lib/omp-state/$directory" "$HOME/.omp/agent/$directory"
         link_native "/var/lib/omp-state/$directory" "$XDG_DATA_HOME/omp/$directory"
     done
+    # Persist only the native user instruction, not the whole agent directory.
+    mkdir -p /var/lib/omp-state/instructions
+    link_native /var/lib/omp-state/instructions/AGENTS.md "$HOME/.omp/agent/AGENTS.md"
+fi
+if [ "$bridge" = false ] && [ -x /opt/agents/omp/bin/omp ]; then
     custom_agent=
     if [ -f /opt/agents/omp/custom-agent/paseo-plugin.json ]; then
         custom_agent=/opt/agents/omp/custom-agent
@@ -86,9 +97,6 @@ if [ -x /opt/agents/omp/bin/omp ]; then
             link_native "$AP_OMP_HOME/$directory" "$AP_OMP_RUNTIME_DIR/$directory"
         done
     fi
-    # Persist only the native user instruction, not the whole agent directory.
-    mkdir -p /var/lib/omp-state/instructions
-    link_native /var/lib/omp-state/instructions/AGENTS.md "$HOME/.omp/agent/AGENTS.md"
     # Seed installed providers once without replacing administrator settings.
     node --input-type=module - "$HOME/.paseo/config.json" "$custom_agent" <<'NODE'
 import { existsSync, lstatSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
@@ -125,5 +133,5 @@ if (changed) {
 NODE
 fi
 /usr/local/bin/mcp-config --startup
-# The Secret-backed daemon-keypair.json is validated by the Paseo supervisor command.
+# Production validates the Secret-backed daemon identity in its supervisor program.
 exec supervisord -n -c /etc/supervisor/supervisord.conf

@@ -1,4 +1,4 @@
-# Shared resident base: system tools, Paseo and operations runtime; no agent programs.
+# Shared resident base: system tools and operations runtime, with separate production and bridge targets.
 # Dependencies remain pinned by package.json and package-lock.json.
 # --- builder: agent-runtime（TS dist + 生产依赖，#92；构建上下文 = 仓库根）---
 # npm 源走 npmmirror（#150 自托管 runner 实测：ap-ci-1 上本镜像构建 10m37s，
@@ -14,7 +14,7 @@ COPY workers/ops-runtime/src/ agent-runtime/src/
 RUN cd agent-runtime && npx tsc && npm ci --omit=dev --registry=https://registry.npmmirror.com
 
 # --- runtime ---
-FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe
+FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS resident-base
 
 # 构建时验证发行版；由 CI image-build 执行，不依赖宿主机系统版本。
 RUN . /etc/os-release && test "$VERSION_ID" = 13 && test "$VERSION_CODENAME" = trixie \
@@ -48,10 +48,6 @@ COPY --chmod=755 workers/resident/lark-cli /usr/local/bin/lark-cli
 RUN git config --system --add credential.https://github.com.helper '' \
     && git config --system --add credential.https://github.com.helper /usr/local/bin/git-credential-platform-github
 
-# 依赖按 lockfile 全图安装（可复现）；bin 经 PATH 供 supervisord 裸命令解析。
-COPY workers/resident/package.json /opt/worker-deps/package.json
-COPY workers/resident/package-lock.json /opt/worker-deps/package-lock.json
-RUN npm ci --prefix /opt/worker-deps --omit=dev --registry=https://registry.npmmirror.com
 ENV PATH="/opt/agents/codex/node_modules/.bin:/opt/agents/omp/bin:/opt/worker-deps/node_modules/.bin:${PATH}"
 
 COPY workers/resident/supervisord.conf /etc/supervisor/supervisord.conf
@@ -68,5 +64,27 @@ WORKDIR /workspace
 # Speech archives unpack in the background; host-wide lbzip2 fan-out can starve
 # OMP's first RPC handshake under the worker's CPU quota.
 ENV LBZIP2="-n1"
+
+FROM golang:1.26-alpine@sha256:5cb67f19c5e7994dcb80c074f7cfca8aeeada45bbdca035f73df269cefdcce61 AS bridge-builder
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY cmd/worker-bridge/ cmd/worker-bridge/
+COPY internal/workerbridge/ internal/workerbridge/
+RUN CGO_ENABLED=0 go build -trimpath -o /worker-bridge ./cmd/worker-bridge
+
+# Opt-in development candidate. The final stage is the published production image.
+FROM resident-base AS bridge-candidate
+# Keep Debian bwrap for lifecycle isolation, off PATH in the candidate. Codex
+# 0.169.0 only recognizes its bundled bwrap's procfs error for the nested fallback.
+RUN install -d /usr/libexec/worker-bridge && mv /usr/bin/bwrap /usr/libexec/worker-bridge/bwrap
+COPY --from=bridge-builder /worker-bridge /usr/local/bin/worker-bridge
+COPY workers/resident/supervisord-bridge.conf /etc/supervisor/resident/program.conf
+COPY workers/resident/worker_bridge_supervision.py /usr/lib/python3/dist-packages/worker_bridge_supervision.py
+CMD ["/usr/local/bin/resident-start", "--worker-bridge"]
+
+FROM resident-base AS production
+COPY workers/resident/supervisord-paseo.conf /etc/supervisor/resident/program.conf
+COPY workers/resident/package.json workers/resident/package-lock.json /opt/worker-deps/
+RUN npm ci --prefix /opt/worker-deps --omit=dev --registry=https://registry.npmmirror.com
 
 CMD ["/usr/local/bin/resident-start"]
