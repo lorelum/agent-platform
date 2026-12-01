@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local-only candidate entrypoint smoke. Takes an already-built bridge-candidate image.
+# Entrypoint smoke for an already-built bridge-candidate image.
 set -euo pipefail
 image=${1:?usage: bash workers/resident/test/bridge-image-smoke.sh IMAGE}
 fixture=$(mktemp -d "$PWD/.ap454-smoke.XXXXXX")

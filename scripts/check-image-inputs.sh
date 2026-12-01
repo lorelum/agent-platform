@@ -35,7 +35,7 @@ fi
 # codex-assets: agents/codex/resident/**; omp-assets: agents/omp/{resident,custom-agent}/**.
 # COPY inputs must stay inside these roots; the shared base must not install Codex.
 # Parse COPY sources so a cross-owner move cannot silently reuse a stale sha image.
-# bridge-builder is only reachable from the unpublished local bridge-candidate.
+# bridge-builder feeds the opt-in candidate, which CI always builds from checkout.
 python3 - <<'PY'
 import json
 import shlex

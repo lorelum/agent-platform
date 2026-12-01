@@ -72,7 +72,7 @@ COPY cmd/worker-bridge/ cmd/worker-bridge/
 COPY internal/workerbridge/ internal/workerbridge/
 RUN CGO_ENABLED=0 go build -trimpath -o /worker-bridge ./cmd/worker-bridge
 
-# Local candidate only. The final (default and published) stage is production.
+# Opt-in development candidate. The final stage is the published production image.
 FROM resident-base AS bridge-candidate
 COPY --from=bridge-builder /worker-bridge /usr/local/bin/worker-bridge
 COPY workers/resident/supervisord-bridge.conf /etc/supervisor/resident/program.conf
