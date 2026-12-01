@@ -35,18 +35,27 @@ cat > "$fixture/codex" <<'SH'
 set -eu
 test "$#" -eq 1 && test "$1" = app-server
 test -z "${IPC_TOKEN_FILE:-}${WORKER_BRIDGE_TLS_KEY:-}"
-sleep 60 &
-printf '%s %s\n' "$$" "$!"
+test "$(pwd)" = /workspace
+bwrap --unshare-user --unshare-pid --dev-bind / / --proc /proc -- test -d /workspace
+setsid sleep 60 &
+touch /workspace/native-spawned
+printf 'ready %s %s\n' "$(readlink /proc/self/ns/pid)" "$(cat /proc/1/comm)"
 wait
 SH
 chmod +x "$fixture/codex"
-container=$(docker run --pull=never --network none -d \
-  --tmpfs /workspace --tmpfs /root/.codex --tmpfs /var/lib/worker-content \
-  --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
-  --mount "type=bind,src=$fixture/codex,dst=/opt/agents/codex/node_modules/.bin/codex,readonly" \
-  -e IPC_TOKEN_FILE=/fixture/ipc-token \
-  -e "WORKER_BRIDGE_POD_UID=$uid" -e WORKER_BRIDGE_TLS_CERT=/fixture/worker.pem \
-  -e WORKER_BRIDGE_TLS_KEY=/fixture/worker.key -e WORKER_BRIDGE_CLIENT_CA=/fixture/ca.pem "$image")
+start_candidate() {
+  docker run --pull=never --network none -d "$@" \
+    --tmpfs /workspace --tmpfs /root/.codex --tmpfs /var/lib/worker-content \
+    --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
+    --mount "type=bind,src=$fixture/codex,dst=/opt/agents/codex/node_modules/.bin/codex,readonly" \
+    -e IPC_TOKEN_FILE=/fixture/ipc-token \
+    -e "WORKER_BRIDGE_POD_UID=$uid" -e WORKER_BRIDGE_TLS_CERT=/fixture/worker.pem \
+    -e WORKER_BRIDGE_TLS_KEY=/fixture/worker.key -e WORKER_BRIDGE_CLIENT_CA=/fixture/ca.pem "$image"
+}
+container=$(start_candidate)
+timeout 15s docker exec -e BRIDGE_TEST_DENIED=1 "$container" node /fixture/probe.mjs
+docker rm -f "$container" >/dev/null
+container=$(start_candidate --security-opt seccomp=unconfined --security-opt apparmor=unconfined)
 for _ in {1..50}; do
   if docker exec "$container" sh -c 'test -S /tmp/supervisor.sock && supervisorctl -c /etc/supervisor/supervisord.conf status' > "$fixture/status" 2>/dev/null &&
      grep -q '^agent-runtime .*RUNNING' "$fixture/status" && grep -q '^worker-bridge .*RUNNING' "$fixture/status"; then

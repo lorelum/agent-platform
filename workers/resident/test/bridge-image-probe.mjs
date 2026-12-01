@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, readlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import net from 'node:net';
 import readline from 'node:readline';
@@ -62,24 +62,44 @@ await assert.rejects(dial(6767), { code: 'ECONNREFUSED' });
 assert.equal(existsSync('/opt/worker-deps/node_modules/@getpaseo/server'), false);
 console.log('authenticated IPC and write with unknown native reload; Paseo listener absent');
 
+const denied = process.env.BRIDGE_TEST_DENIED === '1';
 const ws = new WebSocket('wss://127.0.0.1:4601/v1/process', 'ap-worker-bridge.v1', {
   cert: read('central.pem'), key: read('central.key'), ca: read('ca.pem'),
 });
 await once(ws, 'open');
 let started = false;
+let stdout = '';
+let stderr = '';
+let finished;
 ws.on('message', (packet, binary) => {
-  if (!binary) {
-    assert.deepEqual(JSON.parse(packet), { type: 'STARTED', bytes: 32768 });
-    started = true;
+  if (binary) {
+    assert.ok(started);
+    if (packet[0] === 2) stdout += packet.subarray(1).toString();
+    else if (packet[0] === 3) stderr += packet.subarray(1).toString();
+    else assert.fail(`unexpected stream ${packet[0]}`);
+    if (!denied && stdout.endsWith('\n')) {
+      const [ready, namespace, init] = stdout.trim().split(' ');
+      assert.equal(ready, 'ready');
+      assert.equal(init, 'bwrap');
+      assert.notEqual(namespace, readlinkSync('/proc/self/ns/pid'));
+      console.log('fixed Codex fixture ran inside its own PID namespace and launched nested bubblewrap');
+      writeFileSync('/workspace/probe-ready', 'ready');
+    }
     return;
   }
-  assert.ok(started);
-  assert.equal(packet[0], 2);
-  const pids = packet.subarray(1).toString().trim().split(' ');
-  assert.equal(pids.length, 2);
-  for (const pid of pids) assert.ok(existsSync(`/proc/${pid}`));
-  console.log('fixed Codex fixture and descendant running before bridge SIGKILL');
-  writeFileSync('/workspace/probe-ready', 'ready');
+  const frame = JSON.parse(packet);
+  if (!started) {
+    assert.deepEqual(frame, { type: 'STARTED', bytes: 32768 });
+    started = true;
+  } else if (frame.type === 'FINISHED') finished = frame;
 });
 ws.send(JSON.stringify({ type: 'START', podUid: 'fixture-pod', cwd: '/workspace', launch: 'codex-app-server' }));
 await once(ws, 'close');
+if (denied) {
+  assert.equal(stdout, '');
+  assert.match(stderr, /bwrap:.*(?:not permitted|permission|namespace)/i);
+  assert.equal(finished?.reason, 'exit');
+  assert.ok(finished?.exitCode > 0);
+  assert.equal(existsSync('/workspace/native-spawned'), false);
+  console.log('default Docker profile denied namespace setup before native exec');
+}

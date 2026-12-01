@@ -71,6 +71,21 @@ func fixedCommand(req startRequest, dir *os.File) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
+func isolatedCommand(req startRequest, dir *os.File) (*exec.Cmd, error) {
+	cmd, err := fixedCommand(req, dir)
+	if err != nil {
+		return nil, err
+	}
+	return namespaceCommand(cmd), nil
+}
+
+func namespaceCommand(native *exec.Cmd) *exec.Cmd {
+	args := []string{"--unshare-user", "--unshare-pid", "--die-with-parent", "--dev-bind", "/", "/", "--proc", "/proc", "--"}
+	cmd := exec.Command("/usr/bin/bwrap", append(args, native.Args...)...)
+	cmd.Dir, cmd.Env = native.Dir, native.Env
+	return cmd
+}
+
 func ompArgs(opts ompStart) ([]string, error) {
 	mode := opts.Mode
 	switch mode {

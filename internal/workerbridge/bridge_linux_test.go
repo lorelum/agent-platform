@@ -54,6 +54,12 @@ func TestBridge(t *testing.T) {
 	defer unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	namespaced := os.Getenv("WORKER_BRIDGE_TEST_PID_NAMESPACE") == "1"
+	pidSocket, err := net.ListenUnix("unix", &net.UnixAddr{Name: fmt.Sprintf("@ap-bridge-test-%d", os.Getpid()), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pidSocket.Close()
 	root := t.TempDir()
 	project := filepath.Join(root, "project")
 	if err := os.Mkdir(project, 0700); err != nil {
@@ -85,6 +91,11 @@ func TestBridge(t *testing.T) {
 			mode = "drain"
 		}
 		cmd.Env = append(fixed.Env, "BRIDGE_TEST_FIXTURE="+mode)
+		cmd.Env = append(cmd.Env, "BRIDGE_TEST_PID_SOCKET="+pidSocket.Addr().String())
+		if namespaced {
+			cmd.Env = append(cmd.Env, "BRIDGE_TEST_DETACH=1")
+			cmd = namespaceCommand(cmd)
+		}
 		return cmd, nil
 	}
 	t.Setenv("IPC_TOKEN_FILE", "fixture-ipc-path")
@@ -189,7 +200,7 @@ func TestBridge(t *testing.T) {
 		req.Codex = &codexStart{Goals: true}
 		ws := open(t, req)
 		wantStarted(t, ctx, ws)
-		leader, descendant := readPIDs(t, ctx, ws)
+		pids := fixturePIDs(t, pidSocket)
 		writeData(t, ctx, ws, append([]byte{stdinTag}, bytes.Repeat([]byte("x"), maxData)...))
 		writeJSON(t, ctx, ws, control{Type: "STDIN_EOF"})
 		stopCtx, stop := context.WithTimeout(ctx, 4*time.Second)
@@ -199,32 +210,49 @@ func TestBridge(t *testing.T) {
 		if result.Reason != "terminated" || result.Signal != int(syscall.SIGKILL) || result.ExitCode != nil {
 			t.Fatalf("bad terminate result: %+v", result)
 		}
-		assertGone(t, leader, descendant)
+		assertAbsent(t, pids...)
 	})
 
-	t.Run("disconnect and natural drain cutoff", func(t *testing.T) {
-		for _, lost := range []bool{true, false} {
-			req := start
-			req.Codex = &codexStart{Goals: lost}
-			// The second fixture exits its leader with a live descendant holding stdio.
-			if !lost {
-				req.CWD = drainDir
-			}
-			ws := open(t, req)
+	t.Run("disconnect, natural exit and an adjacent connection", func(t *testing.T) {
+		request := start
+		request.Codex = &codexStart{Goals: true}
+		neighbor := open(t, request)
+		wantStarted(t, ctx, neighbor)
+		neighborPIDs := fixturePIDs(t, pidSocket)
+
+		lost := open(t, request)
+		wantStarted(t, ctx, lost)
+		lostPIDs := fixturePIDs(t, pidSocket)
+		lost.CloseNow()
+		assertGone(t, lostPIDs...)
+
+		request.CWD = drainDir
+		for _, tc := range []struct{ control, reason string }{
+			{"STDIN_EOF", "exit"},
+			{"TERMINATE", "terminated"},
+		} {
+			ws := open(t, request)
 			wantStarted(t, ctx, ws)
-			leader, descendant := readPIDs(t, ctx, ws)
-			if lost {
-				ws.CloseNow()
-			} else {
-				limit, stop := context.WithTimeout(ctx, drainLimit+reapLimit+termGrace+time.Second)
-				_, msg, err := ws.Read(limit)
-				stop()
-				if err == nil || limit.Err() == context.DeadlineExceeded {
-					t.Fatalf("expected interrupted drain, got %q, %v", msg, err)
-				}
+			pids := fixturePIDs(t, pidSocket)
+			writeJSON(t, ctx, ws, control{Type: tc.control})
+			stdout, stderr, result := collect(t, ctx, ws)
+			if string(stdout) != "stdout-tail" || string(stderr) != "stderr-tail" ||
+				result.Reason != tc.reason || result.ExitCode == nil || *result.ExitCode != 23 || result.Signal != 0 {
+				t.Fatalf("%s output/wait: stdout=%q stderr=%q result=%+v", tc.control, stdout, stderr, result)
 			}
-			assertGone(t, leader, descendant)
+			assertAbsent(t, pids...)
 		}
+		for _, pid := range neighborPIDs {
+			if _, err := os.Stat(fmt.Sprintf("/proc/%d", pid)); err != nil {
+				t.Fatalf("adjacent connection lost PID %d: %v", pid, err)
+			}
+		}
+		writeJSON(t, ctx, neighbor, control{Type: "TERMINATE"})
+		_, _, result := collect(t, ctx, neighbor)
+		if result.Reason != "terminated" || result.Signal != int(syscall.SIGKILL) {
+			t.Fatalf("adjacent connection failed to stop: %+v", result)
+		}
+		assertAbsent(t, neighborPIDs...)
 	})
 	select {
 	case err := <-b.fatal:
@@ -257,19 +285,28 @@ func TestProviderFixture(t *testing.T) {
 				os.Exit(96)
 			}
 		}
-		cmd := exec.Command(os.Args[0], "-test.run=^TestProviderFixture$")
-		cmd.Env = []string{"BRIDGE_TEST_FIXTURE=descendant"}
-		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-		if err := cmd.Start(); err != nil {
-			os.Exit(98)
+		reportFixturePID()
+		for _, keepPipes := range []bool{true, false} {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestProviderFixture$")
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: os.Getenv("BRIDGE_TEST_DETACH") == "1"}
+			cmd.Env = []string{"BRIDGE_TEST_FIXTURE=descendant", "BRIDGE_TEST_PID_SOCKET=" + os.Getenv("BRIDGE_TEST_PID_SOCKET")}
+			if keepPipes {
+				cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+			}
+			if err := cmd.Start(); err != nil {
+				os.Exit(98)
+			}
 		}
-		fmt.Fprintln(os.Stdout, os.Getpid(), cmd.Process.Pid)
 		if mode == "blocked" {
 			time.Sleep(time.Minute)
 		}
-		os.Exit(0)
+		io.Copy(io.Discard, os.Stdin)
+		fmt.Fprint(os.Stdout, "stdout-tail")
+		fmt.Fprint(os.Stderr, "stderr-tail")
+		os.Exit(23)
 	case "descendant":
 		signal.Ignore(syscall.SIGTERM)
+		reportFixturePID()
 		time.Sleep(time.Minute)
 		os.Exit(0)
 	default:
@@ -279,7 +316,7 @@ func TestProviderFixture(t *testing.T) {
 
 func assertGone(t *testing.T, pids ...int) {
 	t.Helper()
-	deadline := time.Now().Add(reapLimit + termGrace + time.Second)
+	deadline := time.Now().Add(stdinGrace + reapLimit + time.Second)
 	for _, pid := range pids {
 		for {
 			if _, err := os.Stat(fmt.Sprintf("/proc/%d", pid)); os.IsNotExist(err) {
@@ -293,17 +330,51 @@ func assertGone(t *testing.T, pids ...int) {
 	}
 }
 
-func readPIDs(t *testing.T, ctx context.Context, ws *websocket.Conn) (int, int) {
+func assertAbsent(t *testing.T, pids ...int) {
 	t.Helper()
-	kind, data, err := ws.Read(ctx)
-	var leader, child int
-	if err != nil || kind != websocket.MessageBinary || len(data) < 2 || data[0] != stdoutTag {
-		t.Fatalf("read fixture PIDs: %q, %v", data, err)
+	for _, pid := range pids {
+		if _, err := os.Stat(fmt.Sprintf("/proc/%d", pid)); !os.IsNotExist(err) {
+			t.Fatalf("FINISHED arrived before PID %d was reaped: %v", pid, err)
+		}
 	}
-	if _, err := fmt.Sscan(string(data[1:]), &leader, &child); err != nil {
+}
+
+func reportFixturePID() {
+	conn, err := net.Dial("unix", os.Getenv("BRIDGE_TEST_PID_SOCKET"))
+	if err != nil {
+		os.Exit(95)
+	}
+	conn.Close()
+}
+
+func fixturePIDs(t *testing.T, listener *net.UnixListener) []int {
+	t.Helper()
+	if err := listener.SetDeadline(time.Now().Add(4 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	return leader, child
+	pids := make([]int, 0, 3)
+	for range 3 {
+		conn, err := listener.AcceptUnix()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := conn.SyscallConn()
+		if err != nil {
+			conn.Close()
+			t.Fatal(err)
+		}
+		var cred *unix.Ucred
+		var sockErr error
+		err = raw.Control(func(fd uintptr) {
+			cred, sockErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+		})
+		conn.Close()
+		if err != nil || sockErr != nil || cred.Pid <= 0 {
+			t.Fatalf("get fixture PID in test namespace: %v / %v", err, sockErr)
+		}
+		pids = append(pids, int(cred.Pid))
+	}
+	return pids
 }
 
 func wantStarted(t *testing.T, ctx context.Context, ws *websocket.Conn) {

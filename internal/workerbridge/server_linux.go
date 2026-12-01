@@ -51,7 +51,7 @@ func Run(ctx context.Context) error {
 		return fmt.Errorf("WORKER_BRIDGE_LISTEN must be a private or loopback IP and nonzero port")
 	}
 	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
-		return fmt.Errorf("enable process group reaping: %w", err)
+		return fmt.Errorf("enable namespace init reaping: %w", err)
 	}
 	listener, err := net.Listen("tcp", listen)
 	if err != nil {
@@ -60,7 +60,7 @@ func Run(ctx context.Context) error {
 	defer listener.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	b := &bridge{ctx: ctx, uid: uid, workspace: workspace, slots: make(chan struct{}, maxConnections), fatal: make(chan error, 1), command: fixedCommand}
+	b := &bridge{ctx: ctx, uid: uid, workspace: workspace, slots: make(chan struct{}, maxConnections), fatal: make(chan error, 1), command: isolatedCommand}
 	var active sync.WaitGroup
 	srv := &http.Server{
 		TLSConfig:         tlsConfig,
@@ -86,7 +86,7 @@ func Run(ctx context.Context) error {
 	case <-ctx.Done():
 		// HTTP shutdown handles ordinary connections. WebSockets have their
 		// own cancellation and are tracked separately after the upgrade.
-		deadline, stop := context.WithTimeout(context.Background(), startLimit+reapLimit+termGrace)
+		deadline, stop := context.WithTimeout(context.Background(), startLimit+stdinGrace+reapLimit)
 		defer stop()
 		if err := srv.Shutdown(deadline); err != nil {
 			return fmt.Errorf("stop bridge HTTP server: %w", err)

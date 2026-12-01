@@ -219,33 +219,22 @@ func runSession(parent context.Context, ws *websocket.Conn, p *process) error {
 	}
 
 	reason := "exit"
-	var drainDeadline *time.Timer
 	select {
 	case <-ctx.Done():
 	case <-in.stop:
 		reason = "terminated"
-		drainDeadline = time.NewTimer(drainLimit + termGrace + reapLimit)
 	case <-p.exited:
-		drainDeadline = time.NewTimer(drainLimit)
-		select {
-		case <-drained:
-		case <-ctx.Done():
-		case <-in.stop:
-			reason = "terminated"
-		case <-drainDeadline.C:
-			lost()
-		}
-	}
-	if drainDeadline != nil {
-		defer drainDeadline.Stop()
 	}
 	status, err := p.reap()
 	if err != nil {
+		lost()
 		return err
 	}
 	if ctx.Err() != nil {
 		return nil
 	}
+	drainDeadline := time.NewTimer(drainLimit)
+	defer drainDeadline.Stop()
 	select {
 	case <-drained:
 	case <-drainDeadline.C:

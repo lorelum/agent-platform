@@ -6,15 +6,20 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
 const (
-	termGrace = 500 * time.Millisecond
-	reapLimit = 2 * time.Second
+	stdinGrace = 500 * time.Millisecond
+	reapLimit  = 2 * time.Second
 )
+
+// Keep starts out of the interval between reaping a group leader and
+// collecting its adopted init. A new bridge child could reuse the old PGID.
+var processGroups sync.Mutex
 
 type process struct {
 	cmd                   *exec.Cmd
@@ -46,11 +51,14 @@ func startProcess(cmd *exec.Cmd) (*process, error) {
 	}()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = child[0], child[1], child[2]
-	if err := cmd.Start(); err != nil {
+	processGroups.Lock()
+	err := cmd.Start()
+	processGroups.Unlock()
+	if err != nil {
 		for _, f := range parent {
 			f.Close()
 		}
-		return nil, fmt.Errorf("spawn native process: %w", err)
+		return nil, fmt.Errorf("spawn process monitor: %w", err)
 	}
 	p := &process{cmd: cmd, stdin: parent[0], stdout: parent[1], stderr: parent[2], exited: make(chan struct{})}
 	go func() {
@@ -68,17 +76,22 @@ func startProcess(cmd *exec.Cmd) (*process, error) {
 	return p, nil
 }
 
-// reap stops the process group before releasing the leader PID, then reaps
-// adopted children in that group. A missed deadline requires container exit.
+// The group addresses bubblewrap and its namespace init. Killing PID 1
+// makes Linux kill and reap every process in its PID namespace, even setsid
+// children. Wait for the init via the monitor or as the adopting subreaper.
 func (p *process) reap() (syscall.WaitStatus, error) {
 	pgid := p.cmd.Process.Pid
 	p.stdin.Close()
-	if err := unix.Kill(-pgid, unix.SIGTERM); err != nil && !errors.Is(err, unix.ESRCH) {
-		return 0, fmt.Errorf("terminate process group: %w", err)
+	// Closing stdin gives native code a chance to exit while the monitor
+	// can still report its status. A group TERM would also kill the monitor.
+	timer := time.NewTimer(stdinGrace)
+	select {
+	case <-p.exited:
+	case <-timer.C:
 	}
-	time.Sleep(termGrace)
+	timer.Stop()
 	if err := unix.Kill(-pgid, unix.SIGKILL); err != nil && !errors.Is(err, unix.ESRCH) {
-		return 0, fmt.Errorf("kill process group: %w", err)
+		return 0, fmt.Errorf("stop bubblewrap and namespace init: %w", err)
 	}
 	deadline := time.NewTimer(reapLimit)
 	defer deadline.Stop()
@@ -91,10 +104,12 @@ func (p *process) reap() (syscall.WaitStatus, error) {
 	case <-deadline.C:
 		return 0, fmt.Errorf("leader did not exit after SIGKILL")
 	}
+	processGroups.Lock()
+	defer processGroups.Unlock()
 	err := p.cmd.Wait()
 	var exitErr *exec.ExitError
 	if err != nil && !errors.As(err, &exitErr) {
-		return 0, fmt.Errorf("reap leader: %w", err)
+		return 0, fmt.Errorf("reap bubblewrap monitor: %w", err)
 	}
 	status := p.cmd.ProcessState.Sys().(syscall.WaitStatus)
 	tick := time.NewTicker(10 * time.Millisecond)
@@ -107,12 +122,12 @@ func (p *process) reap() (syscall.WaitStatus, error) {
 		case errors.Is(err, unix.EINTR), pid > 0:
 			continue
 		case err != nil:
-			return 0, fmt.Errorf("reap process group: %w", err)
+			return 0, fmt.Errorf("reap namespace init: %w", err)
 		}
 		select {
 		case <-tick.C:
 		case <-deadline.C:
-			return 0, fmt.Errorf("process group did not reap after SIGKILL")
+			return 0, fmt.Errorf("namespace init did not reap after SIGKILL")
 		}
 	}
 }
