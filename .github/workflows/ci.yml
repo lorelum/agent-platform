@@ -3,7 +3,7 @@ name: CI
 # 触发模型（#148 / #195）：
 #   push main / tag    → 全量（push-ghcr / release-retag）；
 #                        tag 链路依赖 refs/tags 触发器，且不加 paths 过滤器
-#   push develop       → 验证并交付 bridge-candidate 镜像归档
+#   push develop       → 候选输入变化时冒烟并推送 bridge-candidate 到 GHCR
 #   pull_request       → 草稿 PR 不跑（见各 job 的 draft 门控）；
 #                        纯文档变更的 PR 整体跳过（paths-ignore 只加在 PR 侧）
 #   workflow_call      → 被 ci-ready.yml 复用：ready 事件的全量 CI 走这条
@@ -38,8 +38,9 @@ on:
 # push-ghcr 把 sha tag 绑定到"有序完成的直接前驱"的产物，取消在飞的 main run
 # 会让后一个 run 读到不确定的镜像（v2.25 教训）。false = 新 run 排队等前一个完成。
 # cancel-in-progress 接受布尔表达式（与 group 的表达式用法一致）。
+# develop 每次 push 只看本次变更，后续无关 push 不能取消当前候选构建。
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref == 'refs/heads/develop' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 
 # Least privilege by default; push 类 job 放宽到 packages:write。
@@ -68,23 +69,28 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      control-plane: ${{ steps.filter.outputs.control-plane }}
-      resident-worker: ${{ steps.filter.outputs.resident-worker }}
+      control-plane: ${{ github.ref != 'refs/heads/develop' && (steps.filter.outputs.control-plane == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
+      resident-worker: ${{ github.ref != 'refs/heads/develop' && (steps.filter.outputs.resident-worker == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       bridge-candidate: ${{ steps.filter.outputs.bridge-candidate }}
-      codex-assets: ${{ steps.filter.outputs.codex-assets }}
-      omp-assets: ${{ steps.filter.outputs.omp-assets }}
-      llm-gateway-v2: ${{ steps.filter.outputs.llm-gateway-v2 }}
-      pi-runtime: ${{ steps.filter.outputs.pi-runtime }}
+      codex-assets: ${{ github.ref != 'refs/heads/develop' && (steps.filter.outputs.codex-assets == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
+      omp-assets: ${{ github.ref != 'refs/heads/develop' && (steps.filter.outputs.omp-assets == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
+      llm-gateway-v2: ${{ github.ref != 'refs/heads/develop' && (steps.filter.outputs.llm-gateway-v2 == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
+      pi-runtime: ${{ github.ref != 'refs/heads/develop' && (steps.filter.outputs.pi-runtime == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
       - name: Path filter
-        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        if: >-
+          github.event_name == 'pull_request' || github.ref == 'refs/heads/main' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/develop')
         uses: dorny/paths-filter@v4
         id: filter
         with:
+          # 固定本次 push 的两个提交；PR 仍由 API 读取 PR 全量 diff。
+          base: ${{ github.event_name == 'push' && github.event.before || '' }}
+          ref: ${{ github.event_name == 'push' && github.sha || '' }}
           # 判定真源（#148）：默认 'some' 把取反规则也当命中条件——`!internal/gateway/**`
           # 对"不在该目录下"的所有文件都算匹配，于是带取反的过滤器恒真（实测
           # control-plane 在 15/15 个 PR 上都构建了镜像）。'some-with-excludes' =
@@ -93,17 +99,20 @@ jobs:
           # → push-ghcr 走 alias 分支把旧镜像打成新 sha tag（CI 全绿但发错版本）。
           predicate-quantifier: 'some-with-excludes'
           filters: |
+            production-ci:
+              - .github/workflows/ci.yml
             # 网关 v2 源码（cmd/llm-gateway + internal/gateway）不进 control-plane
             # 镜像（Dockerfile 只 COPY 各自目录），排除以免无谓联动重建
             control-plane:
               - .dockerignore
-              - .github/workflows/ci.yml
               - go.mod
               - go.sum
               - cmd/**
               - '!cmd/llm-gateway/**'
+              - '!cmd/worker-bridge/**'
               - internal/**
               - '!internal/gateway/**'
+              - '!internal/workerbridge/**'
               # TS 已不进入 CP；IPC schema 也不是镜像内容输入，保留额外契约守卫。
               - contracts/ipc/**
               # 控制台由 CP 镜像构建并同源提供，包含生成类型在内的 web 输入变更需重建。
@@ -113,7 +122,6 @@ jobs:
               # 验收用例变化也需构建，以便实际执行镜像回归。
               - deploy/platform/*_test.go
             resident-worker:
-              - .github/workflows/ci.yml
               - .dockerignore
               - scripts/ci-resident-images.sh
               - .github/buildkitd.toml
@@ -133,17 +141,15 @@ jobs:
               - workers/resident/**
               - workers/ops-runtime/**
               - agents/codex/resident/**
+              - '!**/*.md'
             codex-assets:
               - .dockerignore
-              - .github/workflows/ci.yml
               - agents/codex/resident/**
             omp-assets:
               - .dockerignore
-              - .github/workflows/ci.yml
               - agents/omp/resident/**
               - agents/omp/custom-agent/**
             llm-gateway-v2:
-              - .github/workflows/ci.yml
               - .dockerignore
               # 网关二进制由 go.mod/go.sum 参与构建（Dockerfile 先 COPY 两者再
               # go mod download）：依赖升级即镜像内容变更，必须触发重建（#296）
@@ -153,11 +159,11 @@ jobs:
               - cmd/llm-gateway/**
               - internal/gateway/**
             pi-runtime:
-              - .github/workflows/ci.yml
               - agents/pi/execution/**
             # 排除已确认不参与 Go 构建/测试的独立目录；未知输入仍跑全量。
             go:
               - '**'
+              - '!.github/workflows/ci.yml'
               - '!web/**'
               - '!agents/pi/execution/**'
               - '!agents/omp/custom-agent/**'
@@ -166,10 +172,16 @@ jobs:
             web:
               - web/**
               - contracts/http/**
-              - .github/workflows/**
+
+      - name: Require production image checks for main CI changes
+        id: production-ci
+        if: >-
+          (github.base_ref == 'main' || github.ref == 'refs/heads/main') &&
+          steps.filter.outputs.production-ci == 'true'
+        run: echo 'rebuild=true' >> "$GITHUB_OUTPUT"
 
       - name: Setup Go
-        if: steps.filter.outputs.go != 'false'
+        if: steps.filter.outputs.go != 'false' || steps.production-ci.outputs.rebuild == 'true'
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -177,14 +189,16 @@ jobs:
 
       # agent-runtime TS 会话面（独立 npm 包）
       - name: Setup Node
-        if: steps.filter.outputs.go != 'false' || steps.filter.outputs.web != 'false' || steps.filter.outputs.pi-runtime != 'false'
+        if: >-
+          steps.filter.outputs.go != 'false' || steps.filter.outputs.web == 'true' ||
+          steps.filter.outputs.pi-runtime == 'true' || steps.production-ci.outputs.rebuild == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 24
 
       # Pi 包更新只验证 Pi，不连带执行无关 Go/前端测试。
       - name: Pi runtime wrapper tests
-        if: steps.filter.outputs.pi-runtime == 'true'
+        if: steps.filter.outputs.pi-runtime == 'true' || steps.production-ci.outputs.rebuild == 'true'
         working-directory: agents/pi/execution
         run: |
           npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmmirror.com
@@ -192,12 +206,11 @@ jobs:
 
       - name: Verify Web and Go/TS in parallel
         if: >-
-          steps.filter.outputs.go != 'false' ||
-          ((github.event_name == 'pull_request' || github.ref == 'refs/heads/main') &&
-          steps.filter.outputs.web != 'false')
+          steps.filter.outputs.go != 'false' || steps.filter.outputs.web == 'true' ||
+          steps.production-ci.outputs.rebuild == 'true'
         env:
-          CHECK_GO: ${{ steps.filter.outputs.go != 'false' }}
-          CHECK_WEB: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && steps.filter.outputs.web != 'false' }}
+          CHECK_GO: ${{ steps.filter.outputs.go != 'false' || steps.production-ci.outputs.rebuild == 'true' }}
+          CHECK_WEB: ${{ steps.filter.outputs.web == 'true' || steps.production-ci.outputs.rebuild == 'true' }}
         run: |
           verify_web() (
             set -euo pipefail
@@ -272,7 +285,8 @@ jobs:
     timeout-minutes: 40
     needs: [verify]
     if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/develop') ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/develop' &&
+      needs.verify.outputs.bridge-candidate == 'true') ||
       (github.event_name == 'pull_request' &&
       !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -287,6 +301,9 @@ jobs:
       contents: read
       actions: read
       packages: read
+    outputs:
+      bridge-archive: ${{ steps.bridge-archive.outputs.name }}
+      bridge-image: ${{ steps.bridge-archive.outputs.image }}
 
     env:
       DOCKER_BUILD_RECORD_UPLOAD: 'false'
@@ -306,8 +323,8 @@ jobs:
       - name: Build resident bridge candidate
         id: bridge-candidate
         if: >-
-          github.ref == 'refs/heads/develop' ||
-          (github.base_ref == 'develop' && needs.verify.outputs.bridge-candidate == 'true')
+          needs.verify.outputs.bridge-candidate == 'true' &&
+          (github.ref == 'refs/heads/develop' || github.base_ref == 'develop')
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -415,15 +432,19 @@ jobs:
         run: bash workers/resident/test/bridge-image-smoke.sh "$BRIDGE_CANDIDATE_IMAGE" "$CODEX_IMAGE"
 
       - name: Archive resident bridge candidate
+        id: bridge-archive
         if: steps.bridge-smoke.outcome == 'success' && github.ref == 'refs/heads/develop'
         shell: bash
-        run: docker save "$BRIDGE_CANDIDATE_IMAGE" | gzip -1 > "$RUNNER_TEMP/resident-bridge-candidate.tar.gz"
+        run: |
+          docker save "$BRIDGE_CANDIDATE_IMAGE" | gzip -1 > "$RUNNER_TEMP/resident-bridge-candidate.tar.gz"
+          printf 'name=resident-bridge-candidate-%s-%s\nimage=%s\n' \
+            "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "$BRIDGE_CANDIDATE_IMAGE" >> "$GITHUB_OUTPUT"
 
-      - name: Deliver resident bridge candidate
+      - name: Upload tested resident bridge candidate
         if: steps.bridge-smoke.outcome == 'success' && github.ref == 'refs/heads/develop'
         uses: actions/upload-artifact@v4
         with:
-          name: resident-bridge-candidate-${{ github.sha }}
+          name: ${{ steps.bridge-archive.outputs.name }}
           path: ${{ runner.temp }}/resident-bridge-candidate.tar.gz
           if-no-files-found: error
           compression-level: 0
@@ -500,6 +521,42 @@ jobs:
           docker ps -aq --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker rm -f
           docker network ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker network rm
           docker volume ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker volume rm -f
+
+  publish-bridge-candidate:
+    name: publish resident bridge candidate (develop)
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
+    timeout-minutes: 20
+    needs: [image-build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    permissions:
+      packages: write
+    steps:
+      - name: Download tested resident bridge candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.image-build.outputs.bridge-archive }}
+          path: ${{ runner.temp }}/resident-bridge-candidate
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push tested resident bridge candidate
+        env:
+          BRIDGE_CANDIDATE_IMAGE: ${{ needs.image-build.outputs.bridge-image }}
+        run: |
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}/resident-bridge-candidate"
+          image="${repository}:sha-${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker image rm "$image" "$BRIDGE_CANDIDATE_IMAGE" >/dev/null 2>&1 || true' EXIT
+          docker load --input "$RUNNER_TEMP/resident-bridge-candidate/resident-bridge-candidate.tar.gz"
+          docker tag "$BRIDGE_CANDIDATE_IMAGE" "$image"
+          docker push "$image"
+          digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'Resident bridge candidate `%s@%s`\n' "$repository" "$digest" >> "$GITHUB_STEP_SUMMARY"
 
   # main：输入变化或直接前驱镜像不可用时从当前 checkout 构建；
   # 未变化且可解析的前驱镜像按 digest 复用，不回退到更老提交或 :main。

@@ -32,6 +32,8 @@
 
 发布 PR → merge → main CI 完成 → 不可复用 baseline tag → release-retag。CP/网关经 infra-gitops bump PR 与 Flux rollout。禁止手工 push 或复用已占用 tag，禁止在产物可拉取前更新期望态。
 
+`develop` 上候选镜像的构建或冒烟输入发生变化时，CI 将通过冒烟的 `bridge-candidate` 镜像推到 `ghcr.io/lorelum/agent-platform/resident-bridge-candidate`。镜像 tag 包含提交 SHA、运行 ID 和运行次数。在隔离集群实测中使用 `publish resident bridge candidate (develop)` 摘要提供的 `@sha256:…` 引用。
+
 常驻必须在基座、Codex/OMP 资产与实际三镜像组合冒烟全部成功后，使用同一发布 run 的完整候选 artifact 原子登记。单个 tag 存在不构成候选，不从 `framework_images` 拼装常驻目标。候选登记不更新旧实例；新建固定候选，旧实例只通过显式完整组合更新切换，受理时仍为 released 的实例保持零副本。Pi execution 映射独立管理。
 
 固定 Agent 集合内的组合更新、幂等重放、拆分组合恢复与故障处理见[运维手册](../../docs/operations/ops-runbook.md)。不支持原地加装 OMP、存量事实采集或一体式维护转换。更新前安排维护窗口，停止使用原生会话；202 仅表示目标受理，不保证进程、会话或投影已采用。
