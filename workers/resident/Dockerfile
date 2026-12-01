@@ -74,6 +74,9 @@ RUN CGO_ENABLED=0 go build -trimpath -o /worker-bridge ./cmd/worker-bridge
 
 # Opt-in development candidate. The final stage is the published production image.
 FROM resident-base AS bridge-candidate
+# Keep Debian bwrap for lifecycle isolation, off PATH in the candidate. Codex
+# 0.169.0 only recognizes its bundled bwrap's procfs error for the nested fallback.
+RUN install -d /usr/libexec/worker-bridge && mv /usr/bin/bwrap /usr/libexec/worker-bridge/bwrap
 COPY --from=bridge-builder /worker-bridge /usr/local/bin/worker-bridge
 COPY workers/resident/supervisord-bridge.conf /etc/supervisor/resident/program.conf
 COPY workers/resident/worker_bridge_supervision.py /usr/lib/python3/dist-packages/worker_bridge_supervision.py

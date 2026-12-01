@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { once } from 'node:events';
-import { readFileSync, readlinkSync, writeFileSync, existsSync } from 'node:fs';
+import { on, once } from 'node:events';
+import { readFileSync, readlinkSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import net from 'node:net';
 import readline from 'node:readline';
@@ -67,36 +67,76 @@ const ws = new WebSocket('wss://127.0.0.1:4601/v1/process', 'ap-worker-bridge.v1
   cert: read('central.pem'), key: read('central.key'), ca: read('ca.pem'),
 });
 await once(ws, 'open');
+const inbox = on(ws, 'message', { close: ['close'] });
 let started = false;
-let readySeen = false;
+let initialized = false;
+let execSent = false;
+let execDone = false;
+let pendingCredit = 0;
 let stdout = '';
 let stderr = '';
 let finished;
-ws.on('message', (packet, binary) => {
+const decoder = new TextDecoder();
+function sendNative(...messages) {
+  assert.equal(pendingCredit, 0);
+  const packet = Buffer.from(`\x01${messages.map((message) => JSON.stringify(message)).join('\n')}\n`);
+  pendingCredit = packet.length - 1;
+  ws.send(packet);
+}
+ws.send(JSON.stringify({ type: 'START', podUid: 'fixture-pod', cwd: '/workspace', launch: 'codex-app-server' }));
+for await (const [packet, binary] of inbox) {
   if (binary) {
     assert.ok(started);
-    if (packet[0] === 2) stdout += packet.subarray(1).toString();
-    else if (packet[0] === 3) stderr += packet.subarray(1).toString();
-    else assert.fail(`unexpected stream ${packet[0]}`);
-    if (!denied && stdout.endsWith('\n')) {
-      const [ready, namespace, init] = stdout.trim().split(' ');
-      assert.equal(ready, 'ready');
-      assert.equal(init, 'bwrap');
-      assert.notEqual(namespace, readlinkSync('/proc/self/ns/pid'));
-      readySeen = true;
-      console.log('fixed Codex fixture ran inside its own PID namespace and launched nested bubblewrap');
-      writeFileSync('/workspace/probe-ready', 'ready');
+    if (packet[0] === 3) {
+      stderr += packet.subarray(1).toString();
+      continue;
     }
-    return;
+    assert.equal(packet[0], 2);
+    stdout += decoder.decode(packet.subarray(1), { stream: true });
+    if (denied) continue;
+    for (let end; (end = stdout.indexOf('\n')) !== -1; ) {
+      const frame = JSON.parse(stdout.slice(0, end));
+      stdout = stdout.slice(end + 1);
+      if (frame.id === 1) {
+        assert.ok(frame.result, JSON.stringify(frame));
+        initialized = true;
+      } else if (frame.id === 2) {
+        assert.equal(frame.result?.exitCode, 0, JSON.stringify(frame));
+        assert.equal(readFileSync('/workspace/probe-ready', 'utf8'), 'sandboxed\n');
+        execDone = true;
+        ws.send(JSON.stringify({ type: 'STDIN_EOF' }));
+      }
+    }
+  } else {
+    const frame = JSON.parse(packet);
+    if (!started) {
+      assert.deepEqual(frame, { type: 'STARTED', bytes: 32768 });
+      started = true;
+      if (!denied) {
+        sendNative({ id: 1, method: 'initialize', params: {
+          clientInfo: { name: 'worker-bridge-smoke', version: '1' },
+          capabilities: { experimentalApi: true },
+        } });
+      }
+    } else if (frame.type === 'STDIN_CREDIT') {
+      assert.ok(pendingCredit > 0);
+      assert.equal(frame.bytes, pendingCredit);
+      pendingCredit = 0;
+    } else if (frame.type === 'FINISHED') {
+      finished = frame;
+    }
   }
-  const frame = JSON.parse(packet);
-  if (!started) {
-    assert.deepEqual(frame, { type: 'STARTED', bytes: 32768 });
-    started = true;
-  } else if (frame.type === 'FINISHED') finished = frame;
-});
-ws.send(JSON.stringify({ type: 'START', podUid: 'fixture-pod', cwd: '/workspace', launch: 'codex-app-server' }));
-await once(ws, 'close');
+  if (initialized && !execSent && pendingCredit === 0) {
+    execSent = true;
+    sendNative({ method: 'initialized' }, { id: 2, method: 'command/exec', params: {
+      command: ['/bin/sh', '-ec',
+        'if (: > /opt/bridge-outside) 2>/dev/null; then exit 42; fi; printf "sandboxed\\n" > probe-ready'],
+      cwd: '/workspace',
+      sandboxPolicy: { type: 'workspaceWrite', writableRoots: ['/workspace'], networkAccess: false,
+        excludeTmpdirEnvVar: false, excludeSlashTmp: false },
+    } });
+  }
+}
 if (denied) {
   assert.equal(stdout, '');
   assert.match(stderr, /bwrap:.*(?:not permitted|permission|namespace)/i);
@@ -105,5 +145,11 @@ if (denied) {
   assert.equal(existsSync('/workspace/native-spawned'), false);
   console.log('default Docker profile denied namespace setup before native exec');
 } else {
-  assert.ok(readySeen, `sandbox fixture closed before readiness (result: ${JSON.stringify(finished)})\n${stderr}`);
+  assert.ok(execDone, `Codex closed before sandbox command completed (${JSON.stringify(finished)})\n${stderr}`);
+  assert.equal(finished?.reason, 'exit', JSON.stringify(finished));
+  const namespace = readFileSync('/workspace/native-spawned', 'utf8').trim();
+  assert.match(namespace, /^pid:\[\d+\]$/);
+  assert.notEqual(namespace, readlinkSync('/proc/self/ns/pid'));
+  assert.equal(existsSync('/opt/bridge-outside'), false);
+  console.log('Codex launched in its own PID namespace; workspaceWrite allowed the workspace and denied /opt');
 }

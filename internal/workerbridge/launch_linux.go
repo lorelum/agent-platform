@@ -12,6 +12,7 @@ import (
 )
 
 const (
+	bridgeBwrap  = "/usr/libexec/worker-bridge/bwrap"
 	codexBinary  = "/opt/agents/codex/node_modules/.bin/codex"
 	ompBinary    = "/opt/agents/omp/bin/omp"
 	ompExtension = "/opt/paseo-worker-assets/paseo-background-work.mjs"
@@ -76,12 +77,12 @@ func isolatedCommand(req startRequest, dir *os.File) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	return namespaceCommand(cmd), nil
+	return namespaceCommand(bridgeBwrap, cmd), nil
 }
 
-func namespaceCommand(native *exec.Cmd) *exec.Cmd {
+func namespaceCommand(bwrap string, native *exec.Cmd) *exec.Cmd {
 	args := []string{"--unshare-user", "--unshare-pid", "--die-with-parent", "--dev-bind", "/", "/", "--proc", "/proc", "--"}
-	cmd := exec.Command("/usr/bin/bwrap", append(args, native.Args...)...)
+	cmd := exec.Command(bwrap, append(args, native.Args...)...)
 	cmd.Dir, cmd.Env = native.Dir, native.Env
 	return cmd
 }

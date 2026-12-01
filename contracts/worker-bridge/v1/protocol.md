@@ -44,7 +44,7 @@ Omit empty optional strings. Model and thinking values must not start with `-`. 
 
 ## Streams and termination
 
-Each launch uses bubblewrap with its own user and PID namespaces, a fresh `/proc`, the existing Worker mounts, and the existing network namespace. The namespace PID 1 reaps orphaned descendants. Codex can still create its own nested sandbox. The candidate needs the existing resident sandbox permissions (Unconfined seccomp and AppArmor, `procMount: Unmasked`, `hostUsers: false` in Kubernetes). For isolated Docker tests use `--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined`. Any namespace setup failure prevents native execution.
+Each launch uses bubblewrap with its own user and PID namespaces, a fresh `/proc`, the existing Worker mounts, and the existing network namespace. The namespace PID 1 reaps orphaned descendants. The candidate keeps system bubblewrap at a private path for the bridge so Codex uses its bundled sandbox helper. That helper lets Codex recognize a denied second procfs mount and retry without that mount, retaining command sandboxing and PID isolation. The candidate needs the existing resident sandbox permissions (Unconfined seccomp and AppArmor, `procMount: Unmasked`, `hostUsers: false` in Kubernetes). For isolated Docker tests use `--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined`. A bridge namespace setup failure prevents native execution.
 
 * Central sends at most **one** stdin binary message in flight, up to the initial window. It must wait for `STDIN_CREDIT { bytes }` for that block before sending another. `bytes` is the exact previous payload size. Credit means all those bytes were written into the OS stdin pipe. It replenishes the entire single-message window and says nothing about native consumption. Central also bounds its own write queue and stops submitting on backpressure. A native stdin close may leave the last block uncredited while output and exit continue.
 * Central can send `STDIN_EOF` before the prior block is credited. It is ordered behind that block and half-closes that OS pipe. Central may send `TERMINATE` at any time after `STARTED`, including while awaiting credit or after stdin EOF. No subsequent stdin or EOF is permitted. There is room for one data block and ordered EOF, so the Worker reader can reach TERMINATE while its independent pipe writer is blocked. Protocol violations close the connection and stop its process.
@@ -53,3 +53,23 @@ Each launch uses bubblewrap with its own user and PID namespaces, a fresh `/proc
 * `FINISHED` is terminal and follows both EOFs and successful namespace reap. It has `reason: "exit"` when the bridge observed monitor exit first or `reason: "terminated"` when it processed TERMINATE first. Exactly one of `exitCode` (including zero) or `signal` (positive Linux signal number) describes the actual OS wait status of the bubblewrap monitor. Bubblewrap can encode a native signal as an ordinary exit code. Central treats every `exitCode` literally. A drain cutoff or disconnect before `FINISHED` means interruption or unknown result. Either terminal JSON response can be followed by transport EOF without a WebSocket close handshake. Central can open a new connection and use native session recovery.
 
 Implementation uses `github.com/coder/websocket v1.8.15`, pinned in root `go.mod` and `go.sum`. `testdata/vectors.json` is directly consumable by a TypeScript adapter. The binary payloads are hex encoded for the fixtures only.
+
+## Reproduce the standard OMP launch
+
+Use the standard OMP 19.1.1 and Bun 1.4.4 assets from `agents/omp/resident/Dockerfile`. Run the asset image with `/opt/agents/omp` as its argument and a volume mounted at that path. Mount the populated volume at the same path in the candidate.
+
+Generate the extension from [Paseo v0.18.2 at `7762ce06398a365a31befd507da9319d0175b6b6`](https://github.com/OutsrYingq/paseo/tree/7762ce06398a365a31befd507da9319d0175b6b6). With the checkout's dependencies installed, run from its root:
+
+```sh
+asset_dir=$(mktemp -d)
+bun -e '
+  import { copyFile } from "node:fs/promises";
+  import { createOmpBackgroundWorkExtensionFile } from "./packages/server/src/server/agent/providers/omp/background-work-extension.ts";
+  const extension = await createOmpBackgroundWorkExtensionFile();
+  try { await copyFile(extension.path, process.argv[1]); }
+  finally { await extension.cleanup(); }
+' "$asset_dir/paseo-background-work.mjs"
+chmod 0444 "$asset_dir/paseo-background-work.mjs"
+```
+
+The verified extension has SHA-256 `49084960a54de6bd4f49231b0c724392020949f0ee620f18076bcf27c293c0b7`. Bind-mount it read-only at `/opt/paseo-worker-assets/paseo-background-work.mjs` in the candidate. With the test mTLS identities and a real Worker `/workspace`, send `START` for `omp-rpc-ui` with the candidate's `podUid` and `omp: {"noSession":true}`. Reassemble native stdout (`0x02` frames) as newline-delimited JSON and require an OMP `{"type":"ready",...}` event. Send `TERMINATE` and check both stream EOFs followed by `FINISHED`. `STARTED` alone verifies only the bridge monitor spawn.

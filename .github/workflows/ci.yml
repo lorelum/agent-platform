@@ -7,7 +7,7 @@ name: CI
 #   pull_request       → 草稿 PR 不跑（见各 job 的 draft 门控）；
 #                        纯文档变更的 PR 整体跳过（paths-ignore 只加在 PR 侧）
 #   workflow_call      → 被 ci-ready.yml 复用：ready 事件的全量 CI 走这条
-#   workflow_dispatch  → verify，可选构建并验收 bridge-candidate
+#   workflow_dispatch  → 只跑 verify，不能替代 Ready PR 的镜像验收
 on:
   push:
     branches: [main, develop]
@@ -32,12 +32,7 @@ on:
       - "docs/**"
       - "**/*.md"
   workflow_call: {}
-  workflow_dispatch:
-    inputs:
-      bridge_candidate:
-        description: Build, smoke test, and archive the resident bridge candidate
-        type: boolean
-        default: false
+  workflow_dispatch: {}
 
 # Superseded PR runs cancel each other; main/tag publish runs never cancel:
 # push-ghcr 把 sha tag 绑定到"有序完成的直接前驱"的产物，取消在飞的 main run
@@ -137,6 +132,7 @@ jobs:
               - internal/workerbridge/**
               - workers/resident/**
               - workers/ops-runtime/**
+              - agents/codex/resident/**
             codex-assets:
               - .dockerignore
               - .github/workflows/ci.yml
@@ -277,7 +273,6 @@ jobs:
     needs: [verify]
     if: >-
       (github.event_name == 'push' && github.ref == 'refs/heads/develop') ||
-      (github.event_name == 'workflow_dispatch' && inputs.bridge_candidate) ||
       (github.event_name == 'pull_request' &&
       !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -312,7 +307,6 @@ jobs:
         id: bridge-candidate
         if: >-
           github.ref == 'refs/heads/develop' ||
-          (github.event_name == 'workflow_dispatch' && inputs.bridge_candidate) ||
           (github.base_ref == 'develop' && needs.verify.outputs.bridge-candidate == 'true')
         uses: docker/build-push-action@v7
         with:
@@ -325,29 +319,6 @@ jobs:
           cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=resident-bridge-candidate' || '' }}
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=resident-bridge-candidate,mode=min' || '' }}
 
-      - name: Smoke resident bridge candidate
-        if: steps.bridge-candidate.outcome == 'success'
-        timeout-minutes: 3
-        run: bash workers/resident/test/bridge-image-smoke.sh "$BRIDGE_CANDIDATE_IMAGE"
-
-      - name: Archive resident bridge candidate
-        if: steps.bridge-candidate.outcome == 'success' && github.event_name != 'pull_request'
-        shell: bash
-        run: docker save "$BRIDGE_CANDIDATE_IMAGE" | gzip -1 > "$RUNNER_TEMP/resident-bridge-candidate.tar.gz"
-
-      - name: Deliver resident bridge candidate
-        if: steps.bridge-candidate.outcome == 'success' && github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
-        with:
-          name: resident-bridge-candidate-${{ github.sha }}
-          path: ${{ runner.temp }}/resident-bridge-candidate.tar.gz
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-
-      - name: Remove local bridge candidate tag
-        if: always() && steps.bridge-candidate.outcome == 'success'
-        run: docker image rm "$BRIDGE_CANDIDATE_IMAGE"
 
       # 自托管机只用固定 builder 的本地缓存，避免从 GHA 慢速下载大层。
       # 托管机按镜像 scope 复用 GHA 缓存；PR mode=min，main mode=max。
@@ -410,7 +381,9 @@ jobs:
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=resident-worker,mode=min' || '' }}
 
       - name: Build codex-assets image
-        if: steps.resident.outputs.build-codex == 'true'
+        if: >-
+          steps.resident.outputs.build-codex == 'true' ||
+          (steps.bridge-candidate.outcome == 'success' && steps.resident.outputs.codex == '')
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -432,6 +405,33 @@ jobs:
           tags: agent-platform/omp-assets:ci
           cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets' || '' }}
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets,mode=min' || '' }}
+
+      - name: Smoke resident bridge candidate
+        id: bridge-smoke
+        if: steps.bridge-candidate.outcome == 'success'
+        timeout-minutes: 3
+        env:
+          CODEX_IMAGE: ${{ steps.resident.outputs.codex || 'agent-platform/codex-assets:ci' }}
+        run: bash workers/resident/test/bridge-image-smoke.sh "$BRIDGE_CANDIDATE_IMAGE" "$CODEX_IMAGE"
+
+      - name: Archive resident bridge candidate
+        if: steps.bridge-smoke.outcome == 'success' && github.ref == 'refs/heads/develop'
+        shell: bash
+        run: docker save "$BRIDGE_CANDIDATE_IMAGE" | gzip -1 > "$RUNNER_TEMP/resident-bridge-candidate.tar.gz"
+
+      - name: Deliver resident bridge candidate
+        if: steps.bridge-smoke.outcome == 'success' && github.ref == 'refs/heads/develop'
+        uses: actions/upload-artifact@v4
+        with:
+          name: resident-bridge-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/resident-bridge-candidate.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Remove local bridge candidate tag
+        if: always() && steps.bridge-candidate.outcome == 'success'
+        run: docker image rm "$BRIDGE_CANDIDATE_IMAGE"
 
       - name: Smoke resident delivery
         if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'

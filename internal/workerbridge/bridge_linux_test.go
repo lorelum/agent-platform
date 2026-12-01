@@ -94,7 +94,7 @@ func TestBridge(t *testing.T) {
 		cmd.Env = append(cmd.Env, "BRIDGE_TEST_PID_SOCKET="+pidSocket.Addr().String())
 		if namespaced {
 			cmd.Env = append(cmd.Env, "BRIDGE_TEST_DETACH=1")
-			cmd = namespaceCommand(cmd)
+			cmd = namespaceCommand("/usr/bin/bwrap", cmd)
 		}
 		return cmd, nil
 	}
