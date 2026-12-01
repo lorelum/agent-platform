@@ -1,0 +1,47 @@
+# Private Worker workspace read protocol, v1
+
+Central calls the Worker directly on the existing private Worker Bridge listener. Both sides use the TLS 1.3 identity and certificate checks in the [Worker Bridge v1 protocol](../../v1/protocol.md). An unauthenticated client fails the TLS handshake. Central selects the registered POSIX workspace path and verifies the Worker certificate against the intended Pod UID. The Worker also compares the request's `podUid` to its own UID before filesystem access.
+
+## Requests
+
+Both routes use HTTP/1.1 `GET` with URL-encoded query parameters.
+
+| Parameter | Contract |
+| --- | --- |
+| `podUid` | Required, nonempty, exact match to the Worker Pod UID. |
+| `cwd` | Required. The registered absolute path, `/workspace` or a path below it. |
+| `path` | Relative to `cwd`. Omitted, empty, or `.` selects `cwd` for `entries`. `file` requires a nonempty child path. |
+| `maxBytes` | Optional on `file` only. Decimal integer in `1..1048576`, default `1048576`. |
+
+Paths are slash-separated UTF-8 and cannot contain NUL or `..` segments. Symbolic links are refused in both `cwd` and `path`. Names in an `entries` response are single segments. A caller can append a returned name to the current `path` and URL-encode the result. The Linux Worker resolves beneath `/workspace` with descriptor-relative `openat2`. It checks the inode through `O_PATH` before reopening that same inode for reading through `/proc/self/fd`. Missing support fails closed.
+
+### `GET /v1/workspace/entries`
+
+`200 application/json` with immediate children in ascending bytewise order by `name`. A directory's `size` is `0`. A regular file's `size` is its logical byte length. `modifiedAt` is the UTC RFC 3339 modification time, with fractional seconds when available.
+
+```json
+{"entries":[{"name":"README.md","kind":"file","size":24,"modifiedAt":"2026-01-01T00:00:00Z"},{"name":"src","kind":"directory","size":0,"modifiedAt":"2026-01-01T00:00:00Z"}]}
+```
+
+Empty results use `{"entries":[]}`. The limit is 512 immediate directory records. Symlinks, special files and names that are not UTF-8 are omitted and count toward the directory limit. A 513th record yields `413`. The response is a single level and is not a filesystem snapshot.
+
+### `GET /v1/workspace/file`
+
+The Worker checks the size and modification time of the pinned regular file before sending headers. If the checked size exceeds the effective byte limit, the response is `413` with a generic error and no file bytes.
+
+`200 application/octet-stream` provides the checked `Content-Length`, UTC RFC 3339 `X-AP-Modified-At`, and `Cache-Control: no-store`. The Worker streams at most the checked length using one buffer of at most 32 KiB. Concurrent appends beyond that length are ignored. Concurrent edits within that length can appear in the response.
+
+After committing `200`, a short read, read/write failure, or cancellation aborts the transfer. Central must treat a body-read error or EOF before `Content-Length` bytes as an incomplete transfer and discard the partial body. HTTP error statuses apply before `200` is committed.
+
+## Errors and limits
+
+| Status | Meaning |
+| --- | --- |
+| `400` | Invalid query, path, symbolic-link resolution, or target type. |
+| `404` | Target does not exist. Unknown routes and methods also return `404`. |
+| `409` | Pod UID differs from this Worker. |
+| `413` | Directory record count or file size checked before response headers exceeds its limit. |
+| `503` | Both workspace read slots are occupied, or the Worker is shutting down. A disconnect or deadline can close the connection before an error response is delivered. |
+| `500` | I/O or filesystem support failure before success headers. |
+
+Errors use generic text and omit paths and underlying system errors. Each Worker admits two concurrent workspace reads without queueing. The workspace read budget is five seconds per admitted request. The [process protocol](../../v1/protocol.md) has its own connection limit.
