@@ -4,7 +4,7 @@ import WebSocket from 'ws';
 import type { ActiveRefreshResult, ReloadClient } from './reload.js';
 
 /** Connect only to this Worker's configured Paseo endpoint. */
-export async function connectLocalPaseo(): Promise<ReloadClient> {
+export async function connectLocalPaseo(): Promise<DaemonClient & Pick<ReloadClient, 'refreshActiveAgent'>> {
   const url = process.env.PASEO_WORKER_URL;
   if (!url?.trim()) throw new Error('PASEO_WORKER_URL is required for native operations');
   const password = process.env.PASEO_PASSWORD;
@@ -47,13 +47,8 @@ export async function connectLocalPaseo(): Promise<ReloadClient> {
   });
   try {
     await client.connect();
-    return {
-      close: client.close.bind(client),
-      fetchAgents: client.fetchAgents.bind(client),
-      fetchAgent: client.fetchAgent.bind(client),
-      refreshProvidersSnapshot: client.refreshProvidersSnapshot.bind(client),
-      listProviderModels: client.listProviderModels.bind(client),
-      async refreshActiveAgent(agentId, signal) {
+    return Object.assign(client, {
+      async refreshActiveAgent(agentId: string, signal: AbortSignal): Promise<ActiveRefreshResult> {
         const connection = socket;
         if (!client.isConnected || connection?.readyState !== WebSocket.OPEN) {
           throw new Error('Paseo connection closed');
@@ -88,7 +83,7 @@ export async function connectLocalPaseo(): Promise<ReloadClient> {
           connection.off('close', disconnect);
         }
       },
-    };
+    });
   } catch (error) {
     await client.close();
     throw error;

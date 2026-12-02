@@ -56,12 +56,12 @@ const applied = await rpc(ipc, lines, 4, 'instructions/apply', {
   digest: createHash('sha256').update(content).digest('hex'),
 });
 assert.equal(applied.result?.file, 'succeeded');
-assert.equal(applied.result?.reloadStatus, 'unknown');
+assert.equal(applied.result?.reloadStatus, 'partial');
 assert.equal(readFileSync('/root/.codex/AGENTS.md', 'utf8'), content);
 ipc.destroy();
 await assert.rejects(dial(6767), { code: 'ECONNREFUSED' });
 assert.equal(existsSync('/opt/worker-deps/node_modules/@getpaseo/server'), false);
-console.log('authenticated IPC and write with unknown native reload; Paseo listener absent');
+console.log('authenticated IPC, verified file write and failed native connection; Paseo listener absent');
 
 const denied = process.env.BRIDGE_TEST_DENIED === '1';
 const ws = new WebSocket('wss://127.0.0.1:4601/v1/process', 'ap-worker-bridge.v1', {
