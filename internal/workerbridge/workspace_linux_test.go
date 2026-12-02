@@ -164,6 +164,49 @@ func TestWorkspaceRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	get(clientA, limitURL, http.StatusRequestEntityTooLarge)
+
+	t.Run("directory", func(t *testing.T) {
+		check := func(method, uid, cwd, name string, want int, wantCode string) {
+			t.Helper()
+			q := url.Values{"podUid": {uid}, "cwd": {cwd}}
+			if method == http.MethodPost {
+				q.Set("name", name)
+			}
+			req, err := http.NewRequestWithContext(t.Context(), method, a.URL+workspaceDirEndpoint+"?"+q.Encode(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := clientA.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			body, err := io.ReadAll(res.Body)
+			if err != nil || res.StatusCode != want || (want < 400 && len(body) != 0) {
+				t.Fatalf("%s %s: status=%d, want %d, body=%q, err=%v", method, q, res.StatusCode, want, body, err)
+			}
+			codes := res.Header.Values("X-AP-Directory-Error")
+			if (wantCode == "" && len(codes) != 0) || (wantCode != "" && !slices.Equal(codes, []string{wantCode})) {
+				t.Fatalf("%s %s: directory error header %q, want %q", method, q, codes, wantCode)
+			}
+		}
+		const cwd, name = "/workspace/project", "new folder"
+		check(http.MethodHead, "pod-a", cwd+"/crowded", "", http.StatusNoContent, "")
+		check(http.MethodHead, "pod-a", cwd+"/same file", "", http.StatusBadRequest, "")
+		check(http.MethodHead, "pod-a", cwd+"/"+name, "", http.StatusNotFound, "")
+		check(http.MethodPost, "pod-b", cwd, name, http.StatusConflict, "")
+		check(http.MethodPost, "pod-a", cwd, name, http.StatusCreated, "")
+		check(http.MethodHead, "pod-a", cwd+"/"+name, "", http.StatusNoContent, "")
+		check(http.MethodPost, "pod-a", cwd, name, http.StatusConflict, "already_exists")
+		check(http.MethodPost, "pod-a", cwd+"/absent", name, http.StatusNotFound, "")
+		check(http.MethodPost, "pod-a", cwd+"/z-outside", "escaped", http.StatusBadRequest, "")
+		check(http.MethodPost, "pod-a", cwd, "../escaped", http.StatusBadRequest, "")
+		for _, root := range []string{outside, rootA} {
+			if _, err := os.Lstat(filepath.Join(root, "escaped")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("invalid directory creation modified the filesystem: %v", err)
+			}
+		}
+	})
 }
 
 func TestWorkspaceFileChangesAfterHeaders(t *testing.T) {

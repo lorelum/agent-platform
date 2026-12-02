@@ -23,7 +23,7 @@ func (c *Client) ReadPaseoServerID(ctx context.Context, id string) (string, erro
 	name := environment.PaseoIdentitySecretName(id)
 	secret, err := c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		return "", fmt.Errorf("read Paseo server identity: %w", err)
+		return "", workerCheckFailure("server_identity", err)
 	}
 	if err := verifyOwnership("Paseo identity Secret", name, secret.Labels, map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: id}); err != nil {
 		return "", err

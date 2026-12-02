@@ -31,8 +31,11 @@ async function bounded<T>(operation: () => Promise<T>, ms: number): Promise<T> {
     return await Promise.race([operation(), promise]);
   } finally { clearTimeout(timer); }
 }
-function failure(error: unknown): Outcome {
-  if (error instanceof Error && error.name === 'DaemonRpcError') return { status: 'failed', reason: 'native-operation-failed' };
+function failure(error: unknown, refreshing = false): Outcome {
+  if (error instanceof Error && error.name === 'DaemonRpcError' &&
+      (!refreshing || ('code' in error && error.code === 'agent_refresh_rejected'))) {
+    return { status: 'failed', reason: 'native-operation-failed' };
+  }
   return { status: 'unknown', reason: error instanceof Deadline ? 'deadline' : 'native-operation-unconfirmed' };
 }
 async function targets(client: ReloadClient, provider: string, call: <T>(op: () => Promise<T>) => Promise<T>): Promise<Map<string, Agent>> {
@@ -120,15 +123,18 @@ async function reload(
       const known = currentAgents.get(session.agentId);
       if (!known || known.cwd !== original.cwd || known.workspaceId !== original.workspaceId) { session.reason = 'scope-changed'; continue; }
       if (confirmDirectory && !confirmed.has(session.cwd)) { session.reason = 'directory-unconfirmed'; continue; }
+      let refreshing = false;
       try {
         const latest = await call(() => client.fetchAgent({ agentId: session.agentId }));
         if (!latest || !eligible(latest.agent, provider) || latest.agent.cwd !== original.cwd || latest.agent.workspaceId !== original.workspaceId) {
           session.reason = 'scope-changed'; continue;
         }
         if (!projectionCurrent()) { result.projectionChanged = true; break; }
+        // After dispatch the old runtime may have closed, even if the RPC returned an error.
+        refreshing = true;
         await call(() => client.refreshAgent(session.agentId));
         session.status = 'succeeded'; delete session.reason;
-      } catch (error) { Object.assign(session, failure(error)); }
+      } catch (error) { Object.assign(session, failure(error, refreshing)); }
     }
     if (!projectionCurrent()) result.projectionChanged = true;
     return result;

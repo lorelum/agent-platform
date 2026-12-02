@@ -120,6 +120,10 @@ func (b *bridge) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if r.URL.Path == workspaceDirEndpoint && (r.Method == http.MethodHead || r.Method == http.MethodPost) {
+		b.serveWorkspace(w, r)
+		return
+	}
 	if r.Method != http.MethodGet || r.URL.Path != endpoint {
 		http.NotFound(w, r)
 		return

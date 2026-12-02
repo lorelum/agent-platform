@@ -29,7 +29,7 @@ func (c *Client) ReadPaseoPasswordGeneration(ctx context.Context, id string) (st
 		return "", "", fmt.Errorf("%w: Paseo password Secret missing; explicit migration/recovery required", environment.ErrObjectNotFound)
 	}
 	if err != nil {
-		return "", "", fmt.Errorf("read Paseo password Secret: %w", err)
+		return "", "", workerCheckFailure("password_secret", err)
 	}
 	password, err := paseoPasswordFromSecret(id, secret)
 	return password, string(secret.UID), err

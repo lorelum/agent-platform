@@ -13,3 +13,17 @@ var (
 	ErrPVCConflict      = errors.New("k8s: pvc conflict")
 	ErrSpecDrift        = errors.New("k8s: immutable spec drift")
 )
+
+var ErrBridgeTargetChanged = errors.New("bridge Worker target changed")
+
+// WorkerCheckError carries bounded diagnostic evidence from a Worker dependency.
+// Stage and Reason are fixed labels, not upstream response or error text.
+type WorkerCheckError struct {
+	Stage     string
+	Reason    string
+	Temporary bool
+	Err       error
+}
+
+func (e *WorkerCheckError) Error() string { return e.Stage + ": " + e.Reason }
+func (e *WorkerCheckError) Unwrap() error { return e.Err }

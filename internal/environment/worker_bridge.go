@@ -2,10 +2,7 @@ package environment
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-
-	"github.com/lorelum/agent-platform/internal/apperr"
 )
 
 // BridgeWorker binds the resident to its WorkerOps endpoint on Central.
@@ -21,7 +18,7 @@ type BridgeResolver func(containerID string, accepted ResidentCombination) (Brid
 type workerBridgeOperator interface {
 	WaitBridgeReady(context.Context, WorkerSpec, ObjectRefs) error
 	SyncBridgeTarget(context.Context, WorkerSpec, ObjectRefs, func() string) error
-	VerifiedBridgePodUID(context.Context, WorkerSpec, ObjectRefs, func() string) (string, error)
+	VerifiedBridgePodUID(context.Context, WorkerSpec, ObjectRefs, string, func() string) (string, error)
 	ClearBridgeTarget(context.Context, string) error
 }
 
@@ -89,36 +86,24 @@ func (c *Service) clearBridgeOnError(ctx context.Context, container Container) {
 	}
 }
 
-// VerifiedBridgeWorker reads the verified target Pod UID and desired revision.
-// It does not pin the target against concurrent lifecycle changes.
-func (c *Service) VerifiedBridgeWorker(ctx context.Context, id string) (podUID string, revision int64, err error) {
-	container, err := c.store.GetContainer(ctx, id)
-	if err != nil {
-		return "", 0, err
-	}
-	var stored K8sRefs
-	if container.Status != "running" || json.Unmarshal([]byte(container.K8sRefsJSON), &stored) != nil {
-		return "", 0, fmt.Errorf("Worker has no valid running target: %w", apperr.ErrConflict)
+// VerifiedBridgeWorker checks the observed fixed refs without reading the store
+// or taking the lifecycle lock. The caller must recheck the observation before use.
+func (c *Service) VerifiedBridgeWorker(ctx context.Context, before *Container, refs *K8sRefs, expectedPodUID string) (string, error) {
+	if before.Status != StatusRunning || !refs.Complete || refs.Combination == nil || refs.Service == "" {
+		return "", ErrInvalidSpec
 	}
 	if c.bridge == nil {
-		return "", container.DesiredRevision, nil
+		return "", ErrOperatorUnavailable
 	}
-	if !stored.Complete || stored.Combination == nil {
-		return "", 0, fmt.Errorf("bridge Worker has no complete running target: %w", apperr.ErrConflict)
-	}
-	bridge, err := c.resolveBridge(id, *stored.Combination)
+	bridge, err := c.resolveBridge(before.ID, *refs.Combination)
 	if err != nil {
-		return "", 0, err
+		return "", err
 	}
-	spec := WorkerSpec{ContainerID: id, Bridge: bridge, Image: ImageSpec(stored.Combination.Base), AgentImages: make(map[string]ImageSpec, len(stored.Combination.Agents))}
-	for name, image := range stored.Combination.Agents {
+	spec := WorkerSpec{ContainerID: before.ID, Bridge: bridge, Image: ImageSpec(refs.Combination.Base), AgentImages: make(map[string]ImageSpec, len(refs.Combination.Agents))}
+	for name, image := range refs.Combination.Agents {
 		spec.AgentImages[name] = ImageSpec(image)
 	}
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
-	uid, err := c.bridge.VerifiedBridgePodUID(ctx, spec, refsFromStoredOrID(container, c.namespace()), c.runtimePodUID(id))
-	if err != nil {
-		return "", 0, err
-	}
-	return uid, container.DesiredRevision, nil
+	return c.bridge.VerifiedBridgePodUID(ctx, spec, objectRefsFromStored(before.ID, c.namespace(), refs), expectedPodUID, c.runtimePodUID(before.ID))
 }

@@ -657,11 +657,15 @@ func storageRefsFromK8s(refs ObjectRefs, complete bool) K8sRefs {
 // refsFromStoredOrID uses ID only to locate a legacy Deployment for inspection.
 // Data and identity names are never invented for recovery or destruction.
 func refsFromStoredOrID(container Container, namespace string) ObjectRefs {
-	refs := ObjectRefs{Namespace: namespace, ContainerID: container.ID, Deployment: container.ID}
 	var stored K8sRefs
 	if container.K8sRefsJSON == "" || json.Unmarshal([]byte(container.K8sRefsJSON), &stored) != nil {
-		return refs
+		return ObjectRefs{Namespace: namespace, ContainerID: container.ID, Deployment: container.ID}
 	}
+	return objectRefsFromStored(container.ID, namespace, &stored)
+}
+
+func objectRefsFromStored(id, namespace string, stored *K8sRefs) ObjectRefs {
+	refs := ObjectRefs{Namespace: namespace, ContainerID: id, Deployment: id}
 	if stored.Deployment != "" {
 		refs.Deployment = stored.Deployment
 	}
@@ -671,7 +675,7 @@ func refsFromStoredOrID(container Container, namespace string) ObjectRefs {
 	if stored.ConfigMap != "" {
 		refs.ConfigMap = stored.ConfigMap
 	}
-	refs.PVCs = append([]string(nil), stored.PVCs...)
+	refs.PVCs = stored.PVCs
 	refs.VolumeClaims = stored.VolumeClaims
 	refs.IdentitySecret = stored.IdentitySecret
 	if len(stored.SecretRefs) > 0 && stored.SecretRefs[0] != "" {

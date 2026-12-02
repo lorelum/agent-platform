@@ -84,7 +84,7 @@ components:
         application/json:
           schema:
             type: object
-            required: [workerId, serverId, target, permissions, grant, expiresAt]
+            required: [workerId, serverId, target, workerProviders, permissions, grant, expiresAt]
             properties:
               workerId: {type: string, pattern: '^ctr-[a-f0-9]{12}$'}
               serverId: {type: string, pattern: '^srv_[A-Za-z0-9_-]{12}$'}
@@ -95,11 +95,20 @@ components:
                   url: {type: string, format: uri, description: WSS /v1/process on the verified Worker Service at port 4601.}
                   podUid: {type: string, minLength: 1}
                   tlsServerName: {type: string, minLength: 1}
+              workerProviders:
+                type: array
+                description: Installed provider IDs from the verified Worker's fixed combination, in lexical order.
+                minItems: 1
+                uniqueItems: true
+                items: {type: string, enum: [codex, omp]}
               permissions: {type: array, items: {type: string}}
               grant: {$ref: '#/components/schemas/Grant'}
               expiresAt: {type: integer, description: Unix milliseconds. A lease lasts at most 60 seconds.}
     Error:
-      description: 400 invalid_request, 401 invalid_credentials, 403 authorization_revoked, 404 unknown_worker, 409 worker_released or target_changed, 503 target_unavailable or temporarily_unavailable.
+      description: >-
+        400 invalid_request, 401 invalid_credentials, 403 authorization_revoked, 404 unknown_worker,
+        409 worker_released or target_changed. 503 target_unavailable denies the target;
+        503 temporarily_unavailable indicates an observed transient failure and does not extend an existing lease.
       content:
         application/json:
           schema:
