@@ -177,6 +177,41 @@ running 按固定新目标替换；只有受理时仍为 released 才仅更新�
 
 仅升级 Control Plane 不会为补 `POD_UID` 自动重建存量 Worker。若目标镜像已 Ready 但旧 Pod 未注入此字段，修复上线后通过平台对该 Worker 执行一次显式重启，随后回读运行版本；不要手改 Deployment。
 
+### Central Worker 的 Pod 证书与目标发布
+
+启用由两项配置共同决定。Control Plane 启动时读取 `CONTROL_PLANE_PASEO_CENTRAL`，其中 `hosts` 用 `containerId` 选择实例、用 `serverId` 记录原 Host 身份。仅将实例加入配置时，现有 standalone 镜像和 Pod 保持原状。通过既有整组更新为该实例受理 bridge 镜像。固定组合沿用原 `base` / `agents` 字段，`base.repository` 用 `ghcr.io/lorelum/agent-platform/resident-bridge-candidate`，`base.tag` 用候选的完整 `sha256:<digest>`。保留原 Agent 选集、固定资产发布版本及 PVC 引用。
+
+```json
+{
+  "workerCASecret": "paseo-worker-ca",
+  "probeSecret": "paseo-bridge-probe",
+  "hosts": [
+    {
+      "containerId": "ctr-000000000001",
+      "serverId": "srv_original_worker",
+      "ompAssetsConfigMap": "paseo-omp-assets-example"
+    }
+  ]
+}
+```
+
+含 OMP 的组合需要 `ompAssetsConfigMap`，指向版本固定的 immutable ConfigMap。键 `paseo-background-work.mjs` 来自匹配的 Paseo fork 版本。Control Plane 沿用既有域名后缀派生原域名，并按实例读取原密码 Secret。Central 的 `PASEO_LOGICAL_HOSTS` 使用同一原域名和 `serverId`。应在登录路径切换后发起定向 Codex catalog 激活，已绑定但尚未发布当前 Pod 或仍路由到 standalone 时会报告失败。
+
+| 材料 | 读取者与键 |
+| --- | --- |
+| `WorkerBridgeTLSRefs.WorkerCASecret` | 仅 CP 读取 `tls.crt`、`tls.key`，内容为独立 Worker 签发根及其私钥 |
+| `WorkerBridgeTLSRefs.ProbeSecret` | 仅 CP 读取 `tls.crt`、`tls.key`、`ca.crt`，内容为探测客户端叶子、独立探测私钥和 Central 客户端根 |
+| `<containerID>-bridge-tls` | CP 签发，kubelet 按目录为 Worker 投射 `worker.pem`、`worker.key`、`client-ca.pem` |
+| Central 私有挂载 | `worker-ca.pem`、`client.pem`、`client.key` 位于 `/etc/paseo-central/bridge` |
+
+Central 和 CP 探测客户端各用独立私钥，由同一个独立客户端 CA 签发。两张客户端叶子均需显式 `clientAuth` 和唯一 URI `spiffe://agent-platform/worker-bridge/central`。CP 用既有 ConfigMap 创建和更新权限维护 `paseo-central-worker-targets`，更新冲突时重读 resourceVersion 并核对目标。Central 将该 ConfigMap 通过可选目录卷挂载在 `/etc/paseo-central/targets`，由 CP 独占 ConfigMap 写入权。两个信任 Secret 都只给 CP 读权限，Central 的 TLS 私钥独立提供。
+
+Worker 在私有 IPv4 Pod 地址监听 TLS `4601`，IPC 保持 `4600`。CP 和 Central 需要连到 `<service>.<namespace>.svc.cluster.local:4601`。发布前 CP 通过 Service 完成 mTLS，并重验当前 Deployment/ReplicaSet/Pod 和 WorkerOps hello 的 UID。私有调用方在持有实例生命周期锁时可使用 `Service.VerifiedBridgeWorker(ctx, containerID)` 获取经重验的已发布 Pod UID 和修订号。
+
+Worker 叶子最长有效七天，剩余不足一天时由现有对拍先撤下目标，再通过 `Recreate` 替换 Pod 和私钥。收到签发根接近到期或信任校验失败的错误时，先更新信任材料并重启 CP 加载，然后显式替换受影响的 Worker。协调 Central 更新 Worker CA、各 Worker 更新客户端 CA 以及客户端叶子更新的时点，维护窗口内受影响实例会拒绝新连接。同 UID 的损坏叶子需要显式替换 Worker。
+
+Release 或重建写入 `{"target":null}`。kubelet 更新 Central 目录存在传播延迟，旧 Pod 终止后既有流按桥协议中断，新 Pod 用新 UID 的证书拒绝仍持有旧 UID 的连接。客户端按原生机制恢复会话，禁止重放在途执行。
+
 更新键、原 revision 与 target 定位不可变已受理目标，包括历史维护/OMP 更新记录；历史选择字段留在数据库中但不再是新请求输入。重放只返回原目标，不重新解析模板或写实例 Secret。无 target 的旧调用不再受理，已发布迁移不改写。
 
 Agent 集合在创建时确定，更新不能安装/卸载 OMP 或改变 Codex/OMP 选集。已有 OMP 的更新保持确切快照并核验实例 Secret；内容变更使用独立 OMP 应用入口。需要不同 Agent 集合时新建环境，不将新环境或新空卷称为原数据恢复。

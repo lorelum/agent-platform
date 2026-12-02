@@ -72,6 +72,8 @@ type Service struct {
 	logger           *slog.Logger
 	ops              containerOperationLocks
 	projection       ProjectionProvider
+	bridgeResolver   BridgeResolver
+	bridge           workerBridgeOperator
 	postReady        func(context.Context, string)
 	failureMu        sync.Mutex
 	failureAuditSeen map[string]string
@@ -154,7 +156,7 @@ func (c *Service) provisionLockedWithContext(parent context.Context, container C
 	}
 
 	readyCtx, readyCancel := context.WithTimeout(parent, readyTimeout)
-	err = c.waiter.WaitReady(readyCtx, refs)
+	err = c.waitWorkerReady(readyCtx, spec, refs)
 	readyCancel()
 	if parent.Err() != nil {
 		return
@@ -183,6 +185,7 @@ func (c *Service) provisionLockedWithContext(parent context.Context, container C
 		c.fail(container.ID, "status", err)
 		return
 	}
+	c.syncWorkerBridge(parent, spec, refs)
 	c.clearFailureAudit(container.ID)
 	c.audit("container.create.running", "container:"+container.ID, map[string]any{"status": "running"})
 	c.ready(parent, container.ID)
@@ -219,8 +222,18 @@ func (c *Service) RetryRegister(ctx context.Context, container Container) {
 		c.logger.Error("settle content role", "container", container.ID, "err", err)
 		return
 	}
+	refs := refsFromStoredOrID(container, c.namespace())
+	if spec.Bridge != nil {
+		readyCtx, readyCancel := context.WithTimeout(ctx, readyTimeout)
+		err := c.waitWorkerReady(readyCtx, spec, refs)
+		readyCancel()
+		if err != nil {
+			c.logger.Warn("bridge Worker is not ready for recovery", "container", container.ID, "err", err)
+			return
+		}
+	}
 	regCtx, cancel := context.WithTimeout(ctx, registerTimeout)
-	err = c.runtime.Register(regCtx, container.ID, refsFromStoredOrID(container, c.namespace()))
+	err = c.runtime.Register(regCtx, container.ID, refs)
 	cancel()
 	if err != nil {
 		c.logger.Debug("轻路径注册未成功（下轮重试）", "container", container.ID, "err", err)
@@ -238,6 +251,7 @@ func (c *Service) RetryRegister(ctx context.Context, container Container) {
 		c.audit("container.register.abandoned", "container:"+container.ID, map[string]any{"reason": "state_superseded"})
 		return
 	}
+	c.syncWorkerBridge(ctx, spec, refs)
 	c.clearFailureAudit(container.ID)
 	c.audit("container.register.recovered", "container:"+container.ID, map[string]any{"status": "running", "path": "light"})
 	c.ready(ctx, container.ID)
@@ -255,6 +269,10 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 	if err := savedTarget.Combination.Validate(); err != nil {
 		return WorkerSpec{}, err
 	}
+	bridge, err := c.resolveBridge(container.ID, *savedTarget.Combination)
+	if err != nil {
+		return WorkerSpec{}, err
+	}
 	if savedTarget.Combination.LarkVersion != "" && savedTarget.LarkDeliveryVersion != "1" {
 		return WorkerSpec{}, fmt.Errorf("old Lark layout requires explicit maintenance before reconciliation: %w", apperr.ErrConflict)
 	}
@@ -263,7 +281,6 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 	for agent, ref := range savedTarget.Combination.Agents {
 		agentImages[agent] = ImageSpec{Repository: ref.Repository, Tag: ref.Tag}
 	}
-	var err error
 	var resources ResourceSpec
 	if container.ResourcesJSON != "" {
 		resources, err = ParseResourceSpec([]byte(container.ResourcesJSON))
@@ -298,6 +315,7 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 		ContainerID:  container.ID, Name: container.Name, Framework: container.Framework, Namespace: namespace,
 		Image:                ImageSpec{Repository: image.Repository, Tag: image.Tag},
 		AgentImages:          agentImages,
+		Bridge:               bridge,
 		WorkerContent:        savedTarget.VolumeClaims["worker-content"] != "",
 		WorkerContentPending: savedTarget.WorkerContentPending,
 		GHVersion:            savedTarget.Combination.GHVersion,

@@ -14,6 +14,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
 )
 
@@ -182,7 +183,7 @@ func renderWorker(spec environment.WorkerSpec) (*renderedBundle, error) {
 			if v.PersistentVolumeClaim != nil {
 				v.PersistentVolumeClaim.ClaimName = refs.VolumeClaims[v.Name]
 			}
-			if v.ConfigMap != nil {
+			if v.ConfigMap != nil && v.Name != bridgeAssets {
 				v.ConfigMap.Name = refs.ConfigMap
 			}
 		}
@@ -292,7 +293,7 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 		PaseoIdentityPath:     paseo.IdentityPath,
 		PaseoIdentityFilename: paseo.IdentityFilename,
 		ID:                    spec.ContainerID,
-		Image:                 spec.Image.Repository + ":" + spec.Image.Tag,
+		Image:                 environment.ResidentImage(spec.Image).Reference(),
 		CodexImage:            imageReference(spec.AgentImages["codex"]),
 		OMPImage:              imageReference(spec.AgentImages[omp.Framework]),
 		CPURequest:            spec.Resources.Requests.CPU,
@@ -367,6 +368,11 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 	}
 	dep.Annotations[AnnotationDisplayName] = spec.Name
 	setWorkerPodUID(&dep.Spec.Template.Spec.Containers[0])
+	if spec.Bridge != nil {
+		if err := renderBridgePod(&dep, spec); err != nil {
+			return dep, err
+		}
+	}
 	return dep, nil
 }
 
@@ -398,6 +404,9 @@ func renderService(spec environment.WorkerSpec) (corev1.Service, error) {
 		return corev1.Service{}, fmt.Errorf("k8s: 解码 service 渲染结果: %w", err)
 	}
 	svc.Labels = platformLabels(spec)
+	if spec.Bridge != nil {
+		svc.Spec.Ports[0] = corev1.ServicePort{Name: "bridge", Port: bridgePort, TargetPort: intstr.FromInt32(bridgePort)}
+	}
 	return svc, nil
 }
 

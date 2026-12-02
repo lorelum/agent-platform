@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/environment"
 	"maps"
+	"net"
 	"net/http"
 	"reflect"
 	"slices"
@@ -26,8 +27,10 @@ import (
 // 构造入参是项目自有配置值——rest.Config 不出现在装配边界，cmd/control-plane
 // 从 config.Config 做字段映射即可，不需要 import client-go。
 type Client struct {
-	clientset kubernetes.Interface
-	namespace string
+	clientset  kubernetes.Interface
+	namespace  string
+	bridge     *bridgeTrust
+	bridgeDial func(context.Context, string, string) (net.Conn, error)
 }
 
 // ClientAuth 集群访问认证（client 与 RESTLogReader 共用，同一套语义——#132）：
@@ -105,6 +108,9 @@ func (c *Client) Provision(ctx context.Context, spec environment.WorkerSpec) (en
 		return environment.ObjectRefs{}, err
 	}
 	refs := bundle.refs(spec.Namespace)
+	if err := c.validateBridgeSupply(ctx, spec); err != nil {
+		return refs, err
+	}
 	// Missing or mismatched instance models must fail before the first cluster
 	// write; the projected Secret is instance-owned, never refilled from a template.
 	if err := c.readOMPModels(ctx, spec); err != nil {
@@ -325,9 +331,20 @@ func (c *Client) Scale(ctx context.Context, ref environment.ObjectRefs, replicas
 	if err != nil {
 		return err
 	}
+	var revokeErr error
+	bridge := replicas == 0 && isBridgeDeployment(dep)
+	if bridge {
+		if err := verifyOwnership("bridge deployment", dep.Name, dep.Labels, bridgeWorkerLabels(ref)); err != nil {
+			return err
+		}
+		revokeErr = c.setBridgeTarget(ctx, ref.ContainerID, nil, nil)
+	}
 	dep.Spec.Replicas = &replicas
 	if _, err := c.clientset.AppsV1().Deployments(c.namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
-		return fmt.Errorf("scale deployment %s → %d: %w", ref.Deployment, replicas, err)
+		return errors.Join(revokeErr, fmt.Errorf("scale deployment %s → %d: %w", ref.Deployment, replicas, err))
+	}
+	if bridge {
+		return errors.Join(revokeErr, c.removeBridgeLeaf(ctx, ref))
 	}
 	return nil
 }
@@ -359,6 +376,18 @@ func (c *Client) Restart(ctx context.Context, ref environment.ObjectRefs) error 
 	if err := c.readPaseoIdentity(ctx, spec); err != nil {
 		return err
 	}
+	bridge := isBridgeDeployment(dep)
+	if bridge {
+		if err := verifyOwnership("bridge deployment", dep.Name, dep.Labels, bridgeWorkerLabels(ref)); err != nil {
+			return err
+		}
+		if dep.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
+			return fmt.Errorf("bridge restart requires Recreate: %w", environment.ErrSpecDrift)
+		}
+		if err := c.setBridgeTarget(ctx, ref.ContainerID, nil, nil); err != nil {
+			return err
+		}
+	}
 	if dep.Spec.Template.Annotations == nil {
 		dep.Spec.Template.Annotations = map[string]string{}
 	}
@@ -373,6 +402,9 @@ func (c *Client) Restart(ctx context.Context, ref environment.ObjectRefs) error 
 	}
 	if _, err := c.clientset.AppsV1().Deployments(c.namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
 		return fmt.Errorf("restart deployment %s: %w", ref.Deployment, err)
+	}
+	if bridge {
+		return c.removeBridgeLeaf(ctx, ref)
 	}
 	return nil
 }

@@ -57,6 +57,15 @@ func (r *ManagerRegistrar) Register(ctx context.Context, containerID string, ref
 	return nil
 }
 
+// HealthyPodUID returns only the UID from the active authenticated hello.
+func (r *ManagerRegistrar) HealthyPodUID(containerID string) string {
+	snapshot, ok := r.manager.Snapshot(containerID)
+	if !ok || snapshot.State != StateHealthy {
+		return ""
+	}
+	return snapshot.PodUID
+}
+
 // Attach 只登记连接意图：handle 缺失即启动后台连接，不等待健康。
 func (r *ManagerRegistrar) Attach(containerID string, refs environment.ObjectRefs) (bool, error) {
 	return r.manager.Attach(containerID, r.dialAddr(refs)), nil

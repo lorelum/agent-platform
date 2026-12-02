@@ -2,12 +2,14 @@ package k8s
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/environment"
 	"reflect"
 	"slices"
 	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,6 +40,13 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 		}
 	}
 	refs := bundle.refs(spec.Namespace)
+	bridgeTarget := spec.Bridge != nil
+	released := bundle.Deployment.Spec.Replicas != nil && *bundle.Deployment.Spec.Replicas == 0
+	if !configOnly && !released {
+		if err := c.validateBridgeSupply(ctx, spec); err != nil {
+			return environment.ReconcileResult{}, err
+		}
+	}
 	result := environment.ReconcileResult{Refs: refs}
 	if _, err := c.ReadPaseoPassword(ctx, spec.ContainerID); err != nil {
 		return result, err
@@ -49,6 +58,11 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 	ownership := map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: spec.ContainerID, LabelWorker: bundle.Deployment.Name}
 
 	dep, err := c.clientset.AppsV1().Deployments(c.namespace).Get(ctx, bundle.Deployment.Name, metav1.GetOptions{})
+	if !configOnly && bridgeTarget && apierrors.IsNotFound(err) && spec.ExistingRefs != nil {
+		if revokeErr := c.revokeBridgeWorker(ctx, refs); revokeErr != nil {
+			return result, revokeErr
+		}
+	}
 	if apierrors.IsNotFound(err) && spec.ExistingRefs != nil && !configOnly {
 		if err := c.readPaseoIdentity(ctx, spec); err != nil {
 			return result, err
@@ -71,6 +85,7 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 	if err := verifyOwnership("deployment", dep.Name, dep.Labels, ownership); err != nil {
 		return result, err
 	}
+	oldBridge := isBridgeDeployment(dep)
 	if !selectorMatches(dep.Spec.Selector, bundle.Deployment.Spec.Selector) || !selectorTemplateMatches(dep.Spec.Selector, dep.Spec.Template.Labels) {
 		return result, fmt.Errorf("%w: deployment selector or selector label drift", environment.ErrSpecDrift)
 	}
@@ -96,7 +111,7 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 		}
 		for i, container := range dep.Spec.Template.Spec.Containers {
 			for _, mount := range container.VolumeMounts {
-				if mount.Name == "github-auth" {
+				if mount.Name == "github-auth" || mount.Name == bridgeVolume || mount.Name == bridgeAssets {
 					continue
 				}
 				if !slices.ContainsFunc(wantPod.Containers[i].VolumeMounts, func(want corev1.VolumeMount) bool { return want.MountPath == mount.MountPath }) {
@@ -146,12 +161,18 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 		}
 	}
 	depChanged := false
+	templateChanged := false
+	if bridgeTarget && dep.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
+		dep.Spec.Strategy = bundle.Deployment.Spec.Strategy
+		depChanged = true
+	}
 	if mergeLabelsInto(&dep.Labels, bundle.Deployment.Labels) {
 		depChanged = true
 	}
 	if podSpecDrifts(dep.Spec.Template.Spec, bundle.Deployment.Spec.Template.Spec) {
 		mergePodSpecInto(&dep.Spec.Template.Spec, bundle.Deployment.Spec.Template.Spec)
 		depChanged = true
+		templateChanged = true
 	}
 	if !reflect.DeepEqual(dep.Spec.Replicas, bundle.Deployment.Spec.Replicas) {
 		dep.Spec.Replicas = bundle.Deployment.Spec.Replicas
@@ -159,27 +180,43 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 	}
 	if mergeLabelsInto(&dep.Spec.Template.Labels, bundle.Deployment.Spec.Template.Labels) {
 		depChanged = true
+		templateChanged = true
 	}
 	if mergeLabelsInto(&dep.Spec.Template.Annotations, bundle.Deployment.Spec.Template.Annotations) {
 		depChanged = true
+		templateChanged = true
 	}
 	if spec.GHVersion == "" {
 		if _, exists := dep.Spec.Template.Annotations["agentplatform.io/gh-version"]; exists {
 			delete(dep.Spec.Template.Annotations, "agentplatform.io/gh-version")
 			depChanged = true
+			templateChanged = true
 		}
 	}
 	if spec.LarkVersion == "" {
 		if _, exists := dep.Spec.Template.Annotations["agentplatform.io/lark-version"]; exists {
 			delete(dep.Spec.Template.Annotations, "agentplatform.io/lark-version")
 			depChanged = true
+			templateChanged = true
+		}
+	}
+	var revokeErr error
+	if !configOnly && (oldBridge || bridgeTarget) && (depChanged || released) {
+		revokeErr = c.setBridgeTarget(ctx, spec.ContainerID, nil, nil)
+		if revokeErr != nil && !released {
+			return result, revokeErr
 		}
 	}
 	if depChanged && !configOnly {
 		if _, err := c.clientset.AppsV1().Deployments(c.namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
-			return result, fmt.Errorf("reconcile deployment: %w", classifyRetainedError("deployment", err))
+			return result, errors.Join(revokeErr, fmt.Errorf("reconcile deployment: %w", classifyRetainedError("deployment", err)))
 		}
 		result.Changed = true
+	}
+	if !configOnly && (oldBridge || bridgeTarget) && (released || templateChanged && oldBridge) {
+		if err := errors.Join(revokeErr, c.removeBridgeLeaf(ctx, refs)); err != nil {
+			return result, err
+		}
 	}
 
 	svc, err := c.clientset.CoreV1().Services(c.namespace).Get(ctx, bundle.Service.Name, metav1.GetOptions{})
@@ -382,7 +419,7 @@ func mergeVolumesInto(live *[]corev1.Volume, want []corev1.Volume) {
 		return
 	}
 	for i := range want {
-		if want[i].Name == "github-auth" || want[i].Name == ompProgramVolume {
+		if want[i].Name == "github-auth" || want[i].Name == ompProgramVolume || want[i].Name == bridgeVolume || want[i].Name == bridgeAssets {
 			// These volumes can change their source type.
 			(*live)[i] = *want[i].DeepCopy()
 			continue

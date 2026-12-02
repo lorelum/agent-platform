@@ -213,7 +213,7 @@ func (c ResidentCombination) Validate() error {
 	if c.PluginInstallVersion != "" && c.PluginInstallVersion != "1" && c.PluginInstallVersion != "2" {
 		return fmt.Errorf("unsupported native Plugin install capability: %w", workerimage.ErrInvalid)
 	}
-	if err := workerimage.Validate(c.Base.Repository, c.Base.Tag); err != nil {
+	if err := c.Base.validateBase(); err != nil {
 		return fmt.Errorf("resident base: %w", err)
 	}
 	if len(c.Agents) == 0 {

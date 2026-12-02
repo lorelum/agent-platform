@@ -26,12 +26,23 @@ func (c *Client) Resume(ctx context.Context, spec environment.WorkerSpec, refs e
 	if err != nil {
 		return environment.ObjectRefs{}, err
 	}
+	if err := c.validateBridgeSupply(ctx, spec); err != nil {
+		return environment.ObjectRefs{}, err
+	}
 	dep, err := c.validateRetained(ctx, spec, bundle)
 	if err != nil {
 		return environment.ObjectRefs{}, err
 	}
 	if dep != nil {
 		if err := validatePaseoIdentityMount(dep, spec.ContainerID); err != nil {
+			return environment.ObjectRefs{}, err
+		}
+	}
+	if spec.Bridge != nil && (dep == nil || dep.Spec.Replicas != nil && *dep.Spec.Replicas == 0) {
+		if err := c.revokeBridgeWorker(ctx, refs); err != nil {
+			return environment.ObjectRefs{}, err
+		}
+		if err := c.waitBridgeStopped(ctx, refs); err != nil {
 			return environment.ObjectRefs{}, err
 		}
 	}
@@ -248,7 +259,7 @@ func validateRetainedDeployment(spec environment.WorkerSpec, bundle *renderedBun
 		}
 	}
 	for _, v := range livePod.Volumes {
-		if v.ConfigMap != nil && v.ConfigMap.Name != bundle.ConfigMap.Name {
+		if v.ConfigMap != nil && v.Name != bridgeAssets && v.ConfigMap.Name != bundle.ConfigMap.Name {
 			return fmt.Errorf("%w: retained deployment ConfigMap identity drift", environment.ErrSpecDrift)
 		}
 		if v.Secret != nil && v.Name == ompConfigVolume && v.Secret.SecretName != OMPModelsSecretName(spec.ContainerID) {
@@ -269,7 +280,7 @@ func validateRetainedDeployment(spec environment.WorkerSpec, bundle *renderedBun
 	for _, want := range wantPod.Volumes {
 		// Identity is checked separately before Pod mutations; config-only updates
 		// must remain available to unmigrated workers without changing their Pod.
-		if want.Name == paseoIdentityVolume || want.PersistentVolumeClaim != nil {
+		if want.Name == paseoIdentityVolume || want.Name == bridgeAssets || want.PersistentVolumeClaim != nil {
 			continue
 		}
 		// This shared credential reference is explicitly mutable through worker

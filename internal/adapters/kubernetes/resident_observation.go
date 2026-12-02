@@ -8,6 +8,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/environment"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -22,7 +23,7 @@ func ownedBy(refs []metav1.OwnerReference, kind string, uid types.UID) bool {
 }
 
 func residentImagesMatch(spec corev1.PodSpec, target *environment.ResidentCombination) bool {
-	if target == nil || len(spec.Containers) != 1 || spec.Containers[0].Name != "codex" || spec.Containers[0].Image != target.Base.Repository+":"+target.Base.Tag {
+	if target == nil || len(spec.Containers) != 1 || spec.Containers[0].Name != "codex" || spec.Containers[0].Image != target.Base.Reference() {
 		return false
 	}
 	imageVolume := ompAssetImageVolume(spec)
@@ -59,6 +60,10 @@ func hasOMPAssetMount(mounts []corev1.VolumeMount) bool {
 }
 
 func (c *Client) ObserveResident(ctx context.Context, id string, refs environment.ObjectRefs, target *environment.ResidentCombination) (environment.ResidentObservation, error) {
+	return c.observeResident(ctx, id, refs, target, nil)
+}
+
+func (c *Client) observeResident(ctx context.Context, id string, refs environment.ObjectRefs, target *environment.ResidentCombination, bridge *environment.BridgeWorker) (environment.ResidentObservation, error) {
 	result := environment.ResidentObservation{Pods: []environment.ResidentPod{}}
 	if err := c.checkRef(refs); err != nil {
 		return result, err
@@ -72,6 +77,10 @@ func (c *Client) ObserveResident(ctx context.Context, id string, refs environmen
 		return result, err
 	}
 	result.TemplateMatches = residentImagesMatch(dep.Spec.Template.Spec, target) && dep.Status.ObservedGeneration >= dep.Generation
+	if bridge != nil {
+		result.TemplateMatches = result.TemplateMatches && dep.Spec.Strategy.Type == appsv1.RecreateDeploymentStrategyType &&
+			bridgePodWiringMatches(dep, id, target, bridge)
+	}
 	if dep.Spec.Replicas != nil {
 		result.DesiredReplicas = *dep.Spec.Replicas
 	} else {
@@ -90,7 +99,13 @@ func (c *Client) ObserveResident(ctx context.Context, id string, refs environmen
 		if !ownedBy(set.OwnerReferences, "Deployment", dep.UID) {
 			return result, fmt.Errorf("%w: resident replicaset owner differs", environment.ErrConflict)
 		}
-		ownedSets[set.UID] = true
+		current := true
+		if bridge != nil {
+			template := set.Spec.Template.DeepCopy()
+			delete(template.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
+			current = apiequality.Semantic.DeepEqual(*template, dep.Spec.Template)
+		}
+		ownedSets[set.UID] = current
 	}
 	pods, err := c.clientset.CoreV1().Pods(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
 	if err != nil {
@@ -101,9 +116,11 @@ func (c *Client) ObserveResident(ctx context.Context, id string, refs environmen
 			return result, err
 		}
 		owned := false
-		for uid := range ownedSets {
+		current := false
+		for uid, matches := range ownedSets {
 			if ownedBy(pod.OwnerReferences, "ReplicaSet", uid) {
 				owned = true
+				current = matches
 				break
 			}
 		}
@@ -111,6 +128,9 @@ func (c *Client) ObserveResident(ctx context.Context, id string, refs environmen
 			return result, fmt.Errorf("%w: resident pod owner differs", environment.ErrConflict)
 		}
 		observed := environment.ResidentPod{UID: string(pod.UID), Name: pod.Name, Images: map[string]string{}, Target: residentImagesMatch(pod.Spec, target), Ready: podIsReady(&pod), Terminating: pod.DeletionTimestamp != nil}
+		if bridge != nil {
+			observed.Target = observed.Target && current && !podSpecDrifts(pod.Spec, dep.Spec.Template.Spec)
+		}
 		for _, container := range pod.Spec.Containers {
 			observed.Images[container.Name] = container.Image
 		}
