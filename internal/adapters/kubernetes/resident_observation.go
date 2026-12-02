@@ -103,6 +103,12 @@ func (c *Client) observeResident(ctx context.Context, id string, refs environmen
 		result.DesiredReplicas = 1
 	}
 	selector := LabelWorker + "=" + dep.Name
+	// A controller creates its ReplicaSet before its Pods. Read Pods first so a newly
+	// created Pod cannot be checked against a ReplicaSet list from before its creation.
+	pods, err := c.clientset.CoreV1().Pods(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return result, fmt.Errorf("read resident pods: %w", err)
+	}
 	sets, err := c.clientset.AppsV1().ReplicaSets(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
 	if err != nil {
 		return result, fmt.Errorf("read resident replicasets: %w", err)
@@ -122,10 +128,6 @@ func (c *Client) observeResident(ctx context.Context, id string, refs environmen
 			current = apiequality.Semantic.DeepEqual(*template, dep.Spec.Template)
 		}
 		ownedSets[set.UID] = current
-	}
-	pods, err := c.clientset.CoreV1().Pods(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
-	if err != nil {
-		return result, fmt.Errorf("read resident pods: %w", err)
 	}
 	for _, pod := range pods.Items {
 		if err := verifyOwnership("pod", pod.Name, pod.Labels, labels); err != nil {
