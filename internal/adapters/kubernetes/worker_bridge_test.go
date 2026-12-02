@@ -13,12 +13,12 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -92,7 +92,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	}
 	go serveBridgeTestIPC(ipc, matchToken)
 	tokens := bridgeMust(NewIPCTokenSource(operator))
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	manager := workerops.NewManager(logger, tokens)
 	registrar := workerops.NewManagerRegistrar(manager, tokens, "agents", ipc.Addr().String(), logger)
 	for _, id := range []string{workerA, workerB} {
@@ -223,6 +223,17 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 			t.Fatalf("target %s: got %s, want %s", id, got, want)
 		}
 	}
+	// Bridge probes and WorkerOps registration reconcile independently. Wait
+	// for the desired published UID without loosening the unavailable assertions.
+	reconcileUntilPublished := func(uidA, uidB string) {
+		t.Helper()
+		waitForBridgeFixture(t, ctx, func() bool {
+			reconcile()
+			targets := getTargets()
+			return strings.Contains(targets[workerA+".json"], `"podUid":"`+uidA+`"`) &&
+				strings.Contains(targets[workerB+".json"], `"podUid":"`+uidB+`"`)
+		})
+	}
 	podA, podB := createPod(workerA, "pod-a"), createPod(workerB, "pod-b-old")
 	reconcile()
 	for id, pod := range map[string]*corev1.Pod{workerA: podA, workerB: podB} {
@@ -249,7 +260,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		}
 		return false, nil, nil
 	})
-	reconcile()
+	reconcileUntilPublished("pod-a", "pod-b-old")
 	assertTarget(workerA, "pod-a")
 	assertTarget(workerB, "pod-b-old")
 	if !conflicted {
@@ -357,7 +368,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	mu.Lock()
 	bridgeAddresses[workerBDial] = newAddress
 	mu.Unlock()
-	reconcile()
+	reconcileUntilPublished("pod-a", "pod-b-new")
 	assertTarget(workerA, "pod-a")
 	assertTarget(workerB, "pod-b-new")
 	observed = bridgeMust(env.ObserveResident(ctx, workerB, ipcB.PodUID, true))
