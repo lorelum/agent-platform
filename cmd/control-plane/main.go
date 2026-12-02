@@ -177,7 +177,7 @@ func main() {
 	}
 	configApp := agentconfig.NewApplication(store, ompService, lifecycle, catalogReloader, ompReloader)
 	creator := controlplane.NewCreator(store, lifecycle, configApp, cfg.MaxContainers)
-	if err := configureCentralPaseo(ctx, cfg, os.Getenv(centralPaseoEnv), k8sClient, ipcManager, lifecycle, configApp, creator); err != nil {
+	if err := configureCentralPaseo(ctx, cfg, os.Getenv(centralPaseoEnv), os.Getenv(centralPaseoHostsEnv), k8sClient, ipcManager, lifecycle, configApp, creator); err != nil {
 		logger.Error("Central Paseo setup failed", "err", err)
 		os.Exit(1)
 	}

@@ -8,28 +8,21 @@ import (
 )
 
 func TestCentralPaseoHostInventory(t *testing.T) {
-	const prefix = `{"workerCASecret":"worker-ca","probeSecret":"bridge-probe","hosts":[`
-	const first = `{"containerId":"ctr-00000000000a","serverId":"srv_a"}`
-	const second = `{"containerId":"ctr-00000000000b","serverId":"srv_b","ompAssetsConfigMap":"omp-assets-v1"}`
-	cfg, hosts, err := parseCentralPaseo(prefix + first + "," + second + `]}`)
-	if err != nil {
-		t.Fatal(err)
+	const cfg = `{"workerCASecret":"worker-ca","probeSecret":"bridge-probe","ompAssetsConfigMap":"omp-assets-v1"}`
+	const suffix = "agent.internal.example"
+	const worker = `{"host":"ctr-00000000000a.agent.internal.example","serverId":"srv_a","passwordEnv":"WORKER_A_PASSWORD","workerBridgeTargetFile":"/etc/paseo-central/targets/ctr-00000000000a.json"}`
+	const recordOnly = `{"host":"ctr-00000000000b.agent.internal.example","serverId":"srv_b","passwordEnv":"WORKER_B_PASSWORD"}`
+	hosts, err := readCentralWorkerHosts("["+worker+","+recordOnly+"]", suffix)
+	if err != nil || hosts["ctr-00000000000a"] != "srv_a" || len(hosts) != 1 {
+		t.Fatalf("wrong Worker bindings from Central Host registration: %v, %v", hosts, err)
 	}
-	if cfg.WorkerCASecret != "worker-ca" || cfg.ProbeSecret != "bridge-probe" || hosts["ctr-00000000000a"].ServerID != "srv_a" ||
-		hosts["ctr-00000000000b"].ServerID != "srv_b" || hosts["ctr-00000000000b"].OMPAssetsConfigMap != "omp-assets-v1" {
-		t.Fatal("Host identity or asset was selected from the wrong entry")
+	if _, err := readCentralWorkerHosts("["+worker+"]", "different.internal.example"); err == nil {
+		t.Fatal("a Worker for a different ingress was accepted")
 	}
-	for _, input := range []string{
-		prefix + first + "," + first + `]}`,
-		prefix + first + `,{"containerId":"ctr-00000000000b","serverId":"srv_a"}]}`,
-		prefix + `{"containerId":"other.example.org","serverId":"srv_b"}]}`,
-		prefix + first + `]}{}`,
-	} {
-		if _, _, err := parseCentralPaseo(input); err == nil {
-			t.Fatal("ambiguous or invalid Host inventory was accepted")
-		}
+	if _, err := parseCentralPaseo(`{"workerCASecret":"worker-ca","probeSecret":"bridge-probe","hosts":[]}`); err == nil {
+		t.Fatal("duplicate AP Host inventory was accepted")
 	}
-	if err := configureCentralPaseo(context.Background(), &config.Config{}, prefix+first+`]}`, nil, nil, nil, nil, nil); err == nil {
+	if err := configureCentralPaseo(context.Background(), &config.Config{}, cfg, "["+worker+"]", nil, nil, nil, nil, nil); err == nil {
 		t.Fatal("Central configuration without Kubernetes and WorkerOps was accepted")
 	}
 }

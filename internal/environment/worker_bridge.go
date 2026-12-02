@@ -130,24 +130,27 @@ func (c *Service) clearBridgeOnError(ctx context.Context, container Container) {
 	}
 }
 
-// VerifiedBridgeWorker verifies the current published Pod and returns its UID
-// and desired revision. The caller holds the existing per-container lock for
-// this read and any operation using the result.
+// VerifiedBridgeWorker returns the verified published Pod UID and desired
+// revision, or an empty UID for a standalone combination. Callers hold the
+// per-container lock while using the result.
 func (c *Service) VerifiedBridgeWorker(ctx context.Context, id string) (podUID string, revision int64, err error) {
 	container, err := c.store.GetContainer(ctx, id)
 	if err != nil {
 		return "", 0, err
 	}
 	var stored K8sRefs
-	if container.Status != "running" || json.Unmarshal([]byte(container.K8sRefsJSON), &stored) != nil || !stored.Complete || stored.Combination == nil {
+	if container.Status != "running" || json.Unmarshal([]byte(container.K8sRefsJSON), &stored) != nil {
+		return "", 0, fmt.Errorf("Worker has no valid running target: %w", apperr.ErrConflict)
+	}
+	if stored.Combination == nil || !stored.Combination.Base.IsBridge() {
+		return "", container.DesiredRevision, nil
+	}
+	if !stored.Complete {
 		return "", 0, fmt.Errorf("bridge Worker has no complete running target: %w", apperr.ErrConflict)
 	}
 	bridge, err := c.resolveBridge(id, *stored.Combination)
 	if err != nil {
 		return "", 0, err
-	}
-	if bridge == nil {
-		return "", 0, fmt.Errorf("Worker is standalone: %w", apperr.ErrConflict)
 	}
 	spec := WorkerSpec{ContainerID: id, Bridge: bridge, Image: ImageSpec(stored.Combination.Base), AgentImages: make(map[string]ImageSpec, len(stored.Combination.Agents))}
 	for name, image := range stored.Combination.Agents {

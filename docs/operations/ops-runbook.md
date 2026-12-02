@@ -179,12 +179,15 @@ running 按固定新目标替换；只有受理时仍为 released 才仅更新�
 
 ### Central Worker 的 Pod 证书与目标发布
 
-Control Plane 启动时读取 `CONTROL_PLANE_PASEO_CENTRAL`。`hosts` 用 `containerId` 选择实例、用 `serverId` 记录原 Host 身份。`bridgeCandidate` 写入经过验证的组合，`base.tag` 使用 bridge 镜像的完整 `sha256:<digest>`，`agents` 使用匹配的已发布资产版本。能力字段只填写该组合实际验证过的值。
+Control Plane 从与 Central 相同的 `PASEO_LOGICAL_HOSTS` 读取 Worker 的原域名、`serverId` 和目标文件路径。两个 Deployment 都引用 `paseo-central-hosts` Secret 的同名键。CP 仅注入这一键，按实例从原密码 Secret 读取密码。动态目标文件用 `/etc/paseo-central/targets/<containerId>.json`。更新 Host 登记后，让两个 Deployment 重新加载同一份值。
+
+`CONTROL_PLANE_PASEO_CENTRAL` 配置部署共用的证书、OMP 扩展和候选镜像。`bridgeCandidate.base.tag` 使用 bridge 镜像的完整 `sha256:<digest>`，`agents` 使用匹配的已发布资产版本。能力字段填写组合实际验证过的值。
 
 ```json
 {
   "workerCASecret": "paseo-worker-ca",
   "probeSecret": "paseo-bridge-probe",
+  "ompAssetsConfigMap": "paseo-omp-assets-example",
   "bridgeCandidate": {
     "base": {
       "repository": "ghcr.io/lorelum/agent-platform/resident-bridge-candidate",
@@ -194,20 +197,13 @@ Control Plane 启动时读取 `CONTROL_PLANE_PASEO_CENTRAL`。`hosts` 用 `conta
       "codex": {"repository": "ghcr.io/lorelum/agent-platform/codex-assets", "tag": "<已验证发布 tag>"},
       "omp": {"repository": "ghcr.io/lorelum/agent-platform/omp-assets", "tag": "<已验证发布 tag>"}
     }
-  },
-  "hosts": [
-    {
-      "containerId": "ctr-000000000001",
-      "serverId": "srv_original_worker",
-      "ompAssetsConfigMap": "paseo-omp-assets-example"
-    }
-  ]
+  }
 }
 ```
 
-重启 CP 加载配置后，对清单中的 Worker 调用 `GET /v1/containers/$ID/runtime-update-check`。返回的 `target` 保留该实例原 Agent 选集。通过 `POST /v1/containers/$ID/runtime-update` 提交该 `target` 和 `revision`，并设置 `Idempotency-Key`。`PUT /v1/resident-candidate` 继续登记普通 standalone 候选，供新建和未加入清单的实例使用。回切时可在同一 POST 入口确认普通候选按原 Agent 选集投影后的组合。加入清单本身只改变可选目标，实例随后按确认的更新切换并继续使用原 PVC。
+对已在 Central 登记的 Worker 调用 `GET /v1/containers/$ID/runtime-update-check`。返回的 `target` 保留原 Agent 选集。通过 `POST /v1/containers/$ID/runtime-update` 提交该 `target` 和 `revision`，并设置 `Idempotency-Key`。实例是否运行 bridge 模式由已受理的镜像组合决定，更新复用原 PVC。`PUT /v1/resident-candidate` 管理普通 standalone 候选。回切时可在同一 POST 入口确认普通候选按原 Agent 选集投影后的组合。
 
-含 OMP 的组合需要 `ompAssetsConfigMap`，指向版本固定的 immutable ConfigMap。键 `paseo-background-work.mjs` 来自匹配的 Paseo fork 版本。Control Plane 沿用既有域名后缀派生原域名，并按实例读取原密码 Secret。Central 的 `PASEO_LOGICAL_HOSTS` 使用同一原域名和 `serverId`。应在登录路径切换后发起定向 Codex catalog 激活，已绑定但尚未发布当前 Pod 或仍路由到 standalone 时会报告失败。
+含 OMP 的组合需要 `ompAssetsConfigMap`，指向版本固定的 immutable ConfigMap。键 `paseo-background-work.mjs` 来自匹配的 Paseo fork 版本。bridge 实例在原域名切换后即可发起定向 Codex catalog 激活，CP 会核对当前目标 Pod 和 Central 返回的原 `serverId`。
 
 | 材料 | 读取者与键 |
 | --- | --- |
