@@ -96,9 +96,11 @@ try {
   const result = await apply();
   assert.deepEqual(new Set(result.sessions.map((s) => s.agentId)), new Set([a.id, b.id]));
   assert.equal(result.sessions.find((s) => s.agentId === a.id).status, 'succeeded');
-  // A never-used Codex thread has no persistence to reload: report its native failure,
-  // still reload other targets, never fabricate success or rebuild the environment.
-  assert.equal(result.sessions.find((s) => s.agentId === b.id).status, 'failed');
+  // Refresh closes the unused app-server before finding no persisted thread
+  // to resume. This is not a pre-dispatch rejection; recovery is unconfirmed.
+  const unused = result.sessions.find((s) => s.agentId === b.id);
+  assert.equal(unused.status, 'unknown');
+  assert.equal(unused.reason, 'native-operation-unconfirmed');
   assert.deepEqual(new Set(result.directories.map((d) => d.cwd)), new Set(['/workspace', a.cwd, b.cwd]));
   assert.ok(result.directories.every((d) => d.status === 'succeeded'));
   const remaining = await pids();
