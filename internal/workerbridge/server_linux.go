@@ -31,6 +31,7 @@ type bridge struct {
 	ctx            context.Context
 	uid, workspace string
 	slots          chan struct{}
+	workspaceSlots chan struct{}
 	fatal          chan error
 	command        func(startRequest, *os.File) (*exec.Cmd, error)
 }
@@ -60,7 +61,11 @@ func Run(ctx context.Context) error {
 	defer listener.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	b := &bridge{ctx: ctx, uid: uid, workspace: workspace, slots: make(chan struct{}, maxConnections), fatal: make(chan error, 1), command: isolatedCommand}
+	b := &bridge{
+		ctx: ctx, uid: uid, workspace: workspace, command: isolatedCommand,
+		slots: make(chan struct{}, maxConnections), fatal: make(chan error, 1),
+		workspaceSlots: make(chan struct{}, maxWorkspaceRequests),
+	}
 	var active sync.WaitGroup
 	srv := &http.Server{
 		TLSConfig:         tlsConfig,
@@ -108,6 +113,13 @@ func Run(ctx context.Context) error {
 }
 
 func (b *bridge) serve(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		switch r.URL.Path {
+		case workspaceEntriesEndpoint, workspaceFileEndpoint:
+			b.serveWorkspace(w, r)
+			return
+		}
+	}
 	if r.Method != http.MethodGet || r.URL.Path != endpoint {
 		http.NotFound(w, r)
 		return

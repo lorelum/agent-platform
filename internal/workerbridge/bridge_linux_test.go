@@ -72,7 +72,7 @@ func TestBridge(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), filepath.Join(root, "outside")); err != nil {
 		t.Fatal(err)
 	}
-	serverTLS, trusted, wrongRole, wrongPurpose := testTLS(t)
+	serverTLS, trusted, wrongRole, wrongPurpose := testTLS(t, "fixture-pod")
 	b := &bridge{ctx: ctx, uid: "fixture-pod", workspace: root, slots: make(chan struct{}, maxConnections), fatal: make(chan error, 1)}
 	var launches atomic.Int32
 	b.command = func(req startRequest, dir *os.File) (*exec.Cmd, error) {
@@ -461,7 +461,7 @@ func collect(t *testing.T, ctx context.Context, ws *websocket.Conn) ([]byte, []b
 	}
 }
 
-func testTLS(t *testing.T) (*tls.Config, *tls.Config, *tls.Certificate, *tls.Certificate) {
+func testTLS(t *testing.T, uid string) (*tls.Config, *tls.Config, *tls.Certificate, *tls.Certificate) {
 	t.Helper()
 	key := func() *ecdsa.PrivateKey {
 		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -503,7 +503,7 @@ func testTLS(t *testing.T) (*tls.Config, *tls.Config, *tls.Certificate, *tls.Cer
 	}
 	ca, caTLS := makeCert("", nil, nil)
 	signer := caTLS.PrivateKey.(*ecdsa.PrivateKey)
-	_, server := makeCert(identityPrefix+"worker/fixture-pod", ca, signer, x509.ExtKeyUsageServerAuth)
+	_, server := makeCert(identityPrefix+"worker/"+uid, ca, signer, x509.ExtKeyUsageServerAuth)
 	_, client := makeCert(identityPrefix+"central", ca, signer, x509.ExtKeyUsageClientAuth)
 	_, wrongRole := makeCert(identityPrefix+"different-central", ca, signer, x509.ExtKeyUsageClientAuth)
 	_, wrongPurpose := makeCert(identityPrefix+"central", ca, signer)
@@ -525,14 +525,14 @@ func testTLS(t *testing.T) (*tls.Config, *tls.Config, *tls.Certificate, *tls.Cer
 	if _, err := workerTLS("different-pod", certPath, keyPath, caPath); err == nil {
 		t.Fatal("Worker accepted certificate for different Pod")
 	}
-	config, err := workerTLS("fixture-pod", certPath, keyPath, caPath)
+	config, err := workerTLS(uid, certPath, keyPath, caPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(ca)
 	clientTLS := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool, Certificates: []tls.Certificate{client}, VerifyConnection: func(cs tls.ConnectionState) error {
-		return roleCertificate(cs.PeerCertificates[0], identityPrefix+"worker/fixture-pod", x509.ExtKeyUsageServerAuth)
+		return roleCertificate(cs.PeerCertificates[0], identityPrefix+"worker/"+uid, x509.ExtKeyUsageServerAuth)
 	}}
 	return config, clientTLS, &wrongRole, &wrongPurpose
 }
