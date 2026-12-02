@@ -98,7 +98,7 @@ async function reload(
   const call = <T>(op: () => Promise<T>) => bounded(op, Math.min(deps.requestWaitMs, deadline - Date.now()));
   let client: ReloadClient;
   try { client = await deps.connect(); }
-  catch (error) { result.discovery = failure(error); return result; }
+  catch { result.discovery = { status: 'failed', reason: 'paseo-connection-failed' }; return result; }
   const projectionCurrent = () => { try { return current?.() ?? true; } catch { return false; } };
   try {
     let initial: Map<string, Agent>;

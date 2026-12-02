@@ -111,6 +111,14 @@ test('empty session set still refreshes and confirms the default directory', asy
   assert.deepEqual(r.directories, [{ cwd: '/workspace', status: 'succeeded' }]);
   assert.deepEqual(r.sessions, []);
 });
+test('connection failure after file projection reports that native reload never started', async () => {
+  const f = fixture();
+  f.deps.connect = async () => { throw new Error('Worker is unavailable'); };
+  const result = await applyCatalog(f.deps, sha);
+  assert.equal(result.file.status, 'succeeded');
+  assert.deepEqual(result.discovery, { status: 'failed', reason: 'paseo-connection-failed' });
+  assert.deepEqual(result.sessions, []);
+});
 test('file failure never connects, stale directory never reloads', async () => {
   const f = fixture();
   f.deps.connect = async () => { throw new Error('must not connect'); };
