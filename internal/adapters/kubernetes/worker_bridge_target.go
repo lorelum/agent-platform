@@ -455,18 +455,29 @@ func (c *Client) VerifiedBridgePodUID(ctx context.Context, spec environment.Work
 	if target == nil {
 		return "", errBridgePodChanged
 	}
-	cm, err := c.clientset.CoreV1().ConfigMaps(c.namespace).Get(ctx, bridgeTargetConfigMap, metav1.GetOptions{})
+	published, err := c.bridgeTargetPublished(ctx, refs.ContainerID, target)
 	if err != nil {
 		return "", err
 	}
-	if err := verifyOwnership("Central target ConfigMap", cm.Name, cm.Labels, targetConfigLabels()); err != nil {
-		return "", err
-	}
-	if cm.Data[refs.ContainerID+".json"] != bridgeTargetJSON(target) {
+	if !published {
 		return "", errBridgePodChanged
 	}
 	if err := verify(); err != nil {
 		return "", err
 	}
 	return pod.UID, nil
+}
+
+func (c *Client) bridgeTargetPublished(ctx context.Context, id string, target *bridgeTarget) (bool, error) {
+	cm, err := c.clientset.CoreV1().ConfigMaps(c.namespace).Get(ctx, bridgeTargetConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read Central target ConfigMap: %w", err)
+	}
+	if err := verifyOwnership("Central target ConfigMap", cm.Name, cm.Labels, targetConfigLabels()); err != nil {
+		return false, err
+	}
+	return cm.Data[id+".json"] == bridgeTargetJSON(target), nil
 }

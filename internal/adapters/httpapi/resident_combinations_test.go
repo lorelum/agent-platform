@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/lorelum/agent-platform/internal/accounts"
+	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
+	"github.com/lorelum/agent-platform/internal/adapters/workerops"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 	"net/http"
@@ -148,4 +150,116 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 	if current.Status != "released" || current.DesiredRevision != 1 || refs.Combination.Base.Tag != "baseline-v5.0" || refs.Combination.Agents["codex"].Tag != "baseline-v5.0" {
 		t.Fatalf("HTTP replay changed accepted target: %+v %+v", current, refs)
 	}
+}
+
+func TestBridgeResidentUpdateOnlyForEnrolledWorker(t *testing.T) {
+	s := newTestServer(t, "test-token")
+	store := fixtureStore(s)
+	f := k8stest.NewTokenFixture(t)
+	manager := workerops.NewManager(s.logger, f.Source)
+	registrar := workerops.NewManagerRegistrar(manager, f.Source, "agents", "", s.logger)
+	app := newHTTPTestCreator(store, f.Client, f.Client, registrar, s.cfg, s.logger)
+	setHTTPTestCreator(s, app)
+	const a, b = "ctr-00000000000a", "ctr-00000000000b"
+	if err := app.lifecycle.SetWorkerBridge(func(id string, _ environment.ResidentCombination) (environment.BridgeWorker, error) {
+		if id != a {
+			return environment.BridgeWorker{}, environment.ErrInvalidSpec
+		}
+		return environment.BridgeWorker{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	admin, err := s.accounts.Administrator(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = accounts.WithAccess(ctx, accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
+	standalone, err := store.GetResidentCandidate(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{a, b} {
+		worker, _, err := store.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{
+			Container:      environment.Container{ID: id, Name: id, Framework: "codex"},
+			ResidentAgents: []string{"codex"},
+		}, id, id, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var refs environment.K8sRefs
+		if err := json.Unmarshal([]byte(worker.K8sRefsJSON), &refs); err != nil {
+			t.Fatal(err)
+		}
+		refs.Complete = true
+		if err := store.SetK8sRefs(ctx, id, refs); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetContainerStatus(ctx, id, "running"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bridge := standalone
+	bridge.Base = environment.ResidentImage{
+		Repository: "ghcr.io/lorelum/agent-platform/resident-bridge-candidate",
+		Tag:        "sha256:" + strings.Repeat("a", 64),
+	}
+	app.SetBridgeCandidate(func(id string) *environment.ResidentCombination {
+		if id == a {
+			return &bridge
+		}
+		return nil
+	})
+	check := func(id string) controlplane.ResidentUpdateCheck {
+		t.Helper()
+		rec := doReq(t, s.Handler(), "GET", "/v1/containers/"+id+"/runtime-update-check", "test-token")
+		var result controlplane.ResidentUpdateCheck
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &result) != nil {
+			t.Fatalf("check %s: %d %s", id, rec.Code, rec.Body.String())
+		}
+		return result
+	}
+	update := func(id, key string, revision int64, target environment.ResidentCombination, status int) {
+		t.Helper()
+		data, err := json.Marshal(map[string]any{"revision": revision, "target": target})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", "/v1/containers/"+id+"/runtime-update", bytes.NewReader(data))
+		req.Header.Set("Authorization", "Bearer test-token")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code != status {
+			t.Fatalf("update %s: %d, want %d: %s", id, rec.Code, status, rec.Body.String())
+		}
+	}
+	eligible, other := check(a), check(b)
+	if eligible.Status != "available" || eligible.Target.Base != bridge.Base || len(eligible.Target.Agents) != 1 ||
+		other.Status != "no_update" || other.Target.Base != standalone.Base {
+		t.Fatalf("candidate selection: A %+v, B %+v", eligible, other)
+	}
+	unapproved := eligible.Target
+	unapproved.Base.Tag = "sha256:" + strings.Repeat("b", 64)
+	update(a, "different-digest", eligible.Revision, unapproved, http.StatusConflict)
+	update(b, "bridge", other.Revision, eligible.Target, http.StatusConflict)
+	update(a, "bridge", eligible.Revision, eligible.Target, http.StatusAccepted)
+	app.SetBridgeCandidate(nil)
+	update(a, "bridge", eligible.Revision, eligible.Target, http.StatusAccepted)
+	for id, want := range map[string]struct {
+		base     environment.ResidentImage
+		revision int64
+	}{a: {bridge.Base, 1}, b: {standalone.Base, 0}} {
+		worker, err := store.GetContainer(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var refs environment.K8sRefs
+		if json.Unmarshal([]byte(worker.K8sRefsJSON), &refs) != nil || refs.Combination == nil ||
+			refs.Combination.Base != want.base || worker.DesiredRevision != want.revision {
+			t.Fatalf("persisted target %s: %+v, revision %d", id, refs.Combination, worker.DesiredRevision)
+		}
+	}
+	update(a, "rollback", 1, other.Target, http.StatusAccepted)
 }

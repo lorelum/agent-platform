@@ -16,6 +16,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/adapters/workerops"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
+	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 	"github.com/lorelum/agent-platform/internal/native/codex"
 	"github.com/lorelum/agent-platform/internal/settings"
@@ -33,9 +34,10 @@ type centralPaseoHost struct {
 }
 
 type centralPaseoConfig struct {
-	WorkerCASecret string             `json:"workerCASecret"`
-	ProbeSecret    string             `json:"probeSecret"`
-	Hosts          []centralPaseoHost `json:"hosts"`
+	WorkerCASecret  string                           `json:"workerCASecret"`
+	ProbeSecret     string                           `json:"probeSecret"`
+	Hosts           []centralPaseoHost               `json:"hosts"`
+	BridgeCandidate *environment.ResidentCombination `json:"bridgeCandidate,omitempty"`
 }
 
 func parseCentralPaseo(raw string) (centralPaseoConfig, map[string]centralPaseoHost, error) {
@@ -50,6 +52,19 @@ func parseCentralPaseo(raw string) (centralPaseoConfig, map[string]centralPaseoH
 	}
 	if cfg.WorkerCASecret == cfg.ProbeSecret || len(validation.IsDNS1123Subdomain(cfg.WorkerCASecret)) != 0 || len(validation.IsDNS1123Subdomain(cfg.ProbeSecret)) != 0 || len(cfg.Hosts) == 0 {
 		return cfg, nil, fmt.Errorf("%s requires distinct Secret references and at least one Host", centralPaseoEnv)
+	}
+	if candidate := cfg.BridgeCandidate; candidate != nil {
+		if !candidate.Base.IsBridge() {
+			return cfg, nil, fmt.Errorf("%s bridgeCandidate requires a resident bridge base image", centralPaseoEnv)
+		}
+		if err := candidate.Validate(); err != nil {
+			return cfg, nil, fmt.Errorf("invalid %s bridgeCandidate: %w", centralPaseoEnv, err)
+		}
+		for agent, asset := range candidate.Agents {
+			if asset.Repository != "ghcr.io/lorelum/agent-platform/"+agent+"-assets" {
+				return cfg, nil, fmt.Errorf("%s bridgeCandidate must use the released %s assets repository", centralPaseoEnv, agent)
+			}
+		}
 	}
 	hosts := make(map[string]centralPaseoHost, len(cfg.Hosts))
 	servers := make(map[string]bool, len(cfg.Hosts))
@@ -67,7 +82,7 @@ func parseCentralPaseo(raw string) (centralPaseoConfig, map[string]centralPaseoH
 	return cfg, hosts, nil
 }
 
-func configureCentralPaseo(ctx context.Context, cfg *config.Config, raw string, k8sClient *k8s.Client, ipc *workerops.Manager, lifecycle *environment.Service, app *agentconfig.Application) error {
+func configureCentralPaseo(ctx context.Context, cfg *config.Config, raw string, k8sClient *k8s.Client, ipc *workerops.Manager, lifecycle *environment.Service, app *agentconfig.Application, creator *controlplane.Creator) error {
 	if raw == "" {
 		return nil
 	}
@@ -102,6 +117,12 @@ func configureCentralPaseo(ctx context.Context, cfg *config.Config, raw string, 
 	}); err != nil {
 		return fmt.Errorf("configure Central Worker lifecycle: %w", err)
 	}
+	creator.SetBridgeCandidate(func(id string) *environment.ResidentCombination {
+		if _, ok := hosts[id]; ok {
+			return central.BridgeCandidate
+		}
+		return nil
+	})
 	app.ConfigureCentralCatalog(func(ctx context.Context, containerID string) (agentconfig.CentralCatalogTarget, bool, error) {
 		var target agentconfig.CentralCatalogTarget
 		host, ok := hosts[containerID]

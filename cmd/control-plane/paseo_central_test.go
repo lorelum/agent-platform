@@ -29,7 +29,7 @@ func TestCentralPaseoHostInventory(t *testing.T) {
 			t.Fatal("ambiguous or invalid Host inventory was accepted")
 		}
 	}
-	if err := configureCentralPaseo(context.Background(), &config.Config{}, prefix+first+`]}`, nil, nil, nil, nil); err == nil {
+	if err := configureCentralPaseo(context.Background(), &config.Config{}, prefix+first+`]}`, nil, nil, nil, nil, nil); err == nil {
 		t.Fatal("Central configuration without Kubernetes and WorkerOps was accepted")
 	}
 }

@@ -298,12 +298,24 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	}
 	reconcile() // old Service endpoint (or lagging projection) presents the previous UID.
 	assertTarget("ctr-b", "")
+	ipcB, ok := manager.Snapshot("ctr-b")
+	if !ok || ipcB.State != workerops.StateHealthy || ipcB.PodUID != string(podB.UID) {
+		t.Fatalf("current WorkerOps must be healthy during the TLS failure: %+v", ipcB)
+	}
+	observed := bridgeMust(env.ObserveResident(ctx, "ctr-b", ipcB.PodUID, true))
+	if !observed.RuntimeMatches || !observed.TemplateMatches || observed.State != "updating" || observed.Reason != "bridge_target_pending" {
+		t.Fatalf("healthy Pod and IPC with failed bridge publication: %+v", observed)
+	}
 	mu.Lock()
 	bridgeAddresses["ctr-b.agents.svc.cluster.local:4601"] = newAddress
 	mu.Unlock()
 	reconcile()
 	assertTarget("ctr-a", "pod-a")
 	assertTarget("ctr-b", "pod-b-new")
+	observed = bridgeMust(env.ObserveResident(ctx, "ctr-b", ipcB.PodUID, true))
+	if observed.State != "complete" || observed.Reason != "" {
+		t.Fatalf("current Pod target published but update incomplete: %+v", observed)
+	}
 	unlock := env.Lock("ctr-b")
 	uid, revision, err := env.VerifiedBridgeWorker(ctx, "ctr-b")
 	unlock()

@@ -176,12 +176,12 @@ func main() {
 		ompReloader = omp.NewConfigReloader(ipcManager)
 	}
 	configApp := agentconfig.NewApplication(store, ompService, lifecycle, catalogReloader, ompReloader)
-	if err := configureCentralPaseo(ctx, cfg, os.Getenv(centralPaseoEnv), k8sClient, ipcManager, lifecycle, configApp); err != nil {
+	creator := controlplane.NewCreator(store, lifecycle, configApp, cfg.MaxContainers)
+	if err := configureCentralPaseo(ctx, cfg, os.Getenv(centralPaseoEnv), k8sClient, ipcManager, lifecycle, configApp, creator); err != nil {
 		logger.Error("Central Paseo setup failed", "err", err)
 		os.Exit(1)
 	}
 	codexService := agentconfig.NewCodexService(store)
-	creator := controlplane.NewCreator(store, lifecycle, configApp, cfg.MaxContainers)
 	creator.SetOMPConfigService(ompService)
 	creator.SetGitHubConfigService(githubService)
 	creator.SetPaseoProjection(cfg.PaseoExposureEnabled, cfg.PaseoDomainSuffix)

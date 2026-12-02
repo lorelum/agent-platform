@@ -59,8 +59,24 @@ func hasOMPAssetMount(mounts []corev1.VolumeMount) bool {
 	return false
 }
 
-func (c *Client) ObserveResident(ctx context.Context, id string, refs environment.ObjectRefs, target *environment.ResidentCombination) (environment.ResidentObservation, error) {
-	return c.observeResident(ctx, id, refs, target, nil)
+func (c *Client) ObserveResident(ctx context.Context, id string, refs environment.ObjectRefs, target *environment.ResidentCombination, bridge *environment.BridgeWorker) (environment.ResidentObservation, error) {
+	result, err := c.observeResident(ctx, id, refs, target, bridge)
+	if err != nil || bridge == nil || !result.TemplateMatches || result.DesiredReplicas != 1 || len(result.Pods) != 1 {
+		return result, err
+	}
+	pod := result.Pods[0]
+	if !pod.Target || !pod.Initialized || !pod.Ready || pod.Terminating {
+		return result, nil
+	}
+	dns, err := c.bridgeServiceDNS(ctx, refs)
+	if err != nil {
+		return result, err
+	}
+	published, err := c.bridgeTargetPublished(ctx, id, targetForPod(pod.UID, dns))
+	if published {
+		result.BridgeTargetUID = pod.UID
+	}
+	return result, err
 }
 
 func (c *Client) observeResident(ctx context.Context, id string, refs environment.ObjectRefs, target *environment.ResidentCombination, bridge *environment.BridgeWorker) (environment.ResidentObservation, error) {

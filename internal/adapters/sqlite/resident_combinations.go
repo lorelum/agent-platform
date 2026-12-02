@@ -115,8 +115,8 @@ func replayResidentUpdate(ctx context.Context, q queryer, id, key string, revisi
 	return c, true, err
 }
 
-// AcceptResidentUpdate checks and fixes the current registered target in one transaction.
-func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revision int64, target environment.ResidentCombination) (environment.Container, bool, error) {
+// AcceptResidentUpdate checks the selected candidate and fixes the target in one transaction.
+func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revision int64, target environment.ResidentCombination, bridgeCandidate *environment.ResidentCombination) (environment.Container, bool, error) {
 	if key == "" {
 		return environment.Container{}, false, fmt.Errorf("Idempotency-Key required: %w", apperr.ErrInvalid)
 	}
@@ -139,9 +139,17 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 	if err != nil {
 		return environment.Container{}, false, err
 	}
-	candidate, err := readResidentCandidate(ctx, tx)
-	if err != nil {
-		return environment.Container{}, false, err
+	var candidate environment.ResidentCombination
+	if target.Base.IsBridge() {
+		if bridgeCandidate == nil || !bridgeCandidate.Base.IsBridge() {
+			return environment.Container{}, false, fmt.Errorf("no approved bridge candidate for this Worker: %w", apperr.ErrConflict)
+		}
+		candidate = *bridgeCandidate
+	} else {
+		candidate, err = readResidentCandidate(ctx, tx)
+		if err != nil {
+			return environment.Container{}, false, err
+		}
 	}
 	projected, err := candidate.ForAgents(selected)
 	if err != nil {

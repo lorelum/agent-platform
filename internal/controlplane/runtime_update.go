@@ -29,6 +29,16 @@ func (c *Creator) UpdateCombination(ctx context.Context, id, key string, revisio
 	if err := residentTargetCapabilities(refs.Combination, target); err != nil {
 		return environment.Container{}, false, err
 	}
+	var bridgeCandidate *environment.ResidentCombination
+	if target.Base.IsBridge() {
+		bridgeCandidate = c.configuredBridgeCandidate(id)
+		if bridgeCandidate == nil {
+			return environment.Container{}, false, fmt.Errorf("no approved bridge candidate for this Worker: %w", apperr.ErrConflict)
+		}
+		if err := c.environment.CheckBridgeUpdate(id, target); err != nil {
+			return environment.Container{}, false, err
+		}
+	}
 	if _, hasOMP := refs.Combination.Agents["omp"]; hasOMP {
 		applied, found, err := c.store.GetAppliedOMPConfig(ctx, id)
 		if err != nil {
@@ -41,7 +51,7 @@ func (c *Creator) UpdateCombination(ctx context.Context, id, key string, revisio
 			return environment.Container{}, false, err
 		}
 	}
-	accepted, replay, err := c.store.AcceptResidentUpdate(ctx, id, key, revision, target)
+	accepted, replay, err := c.store.AcceptResidentUpdate(ctx, id, key, revision, target, bridgeCandidate)
 	if err != nil {
 		return environment.Container{}, replay, err
 	}

@@ -179,12 +179,22 @@ running 按固定新目标替换；只有受理时仍为 released 才仅更新�
 
 ### Central Worker 的 Pod 证书与目标发布
 
-启用由两项配置共同决定。Control Plane 启动时读取 `CONTROL_PLANE_PASEO_CENTRAL`，其中 `hosts` 用 `containerId` 选择实例、用 `serverId` 记录原 Host 身份。仅将实例加入配置时，现有 standalone 镜像和 Pod 保持原状。通过既有整组更新为该实例受理 bridge 镜像。固定组合沿用原 `base` / `agents` 字段，`base.repository` 用 `ghcr.io/lorelum/agent-platform/resident-bridge-candidate`，`base.tag` 用候选的完整 `sha256:<digest>`。保留原 Agent 选集、固定资产发布版本及 PVC 引用。
+Control Plane 启动时读取 `CONTROL_PLANE_PASEO_CENTRAL`。`hosts` 用 `containerId` 选择实例、用 `serverId` 记录原 Host 身份。`bridgeCandidate` 写入经过验证的组合，`base.tag` 使用 bridge 镜像的完整 `sha256:<digest>`，`agents` 使用匹配的已发布资产版本。能力字段只填写该组合实际验证过的值。
 
 ```json
 {
   "workerCASecret": "paseo-worker-ca",
   "probeSecret": "paseo-bridge-probe",
+  "bridgeCandidate": {
+    "base": {
+      "repository": "ghcr.io/lorelum/agent-platform/resident-bridge-candidate",
+      "tag": "sha256:<完整镜像摘要>"
+    },
+    "agents": {
+      "codex": {"repository": "ghcr.io/lorelum/agent-platform/codex-assets", "tag": "<已验证发布 tag>"},
+      "omp": {"repository": "ghcr.io/lorelum/agent-platform/omp-assets", "tag": "<已验证发布 tag>"}
+    }
+  },
   "hosts": [
     {
       "containerId": "ctr-000000000001",
@@ -194,6 +204,8 @@ running 按固定新目标替换；只有受理时仍为 released 才仅更新�
   ]
 }
 ```
+
+重启 CP 加载配置后，对清单中的 Worker 调用 `GET /v1/containers/$ID/runtime-update-check`。返回的 `target` 保留该实例原 Agent 选集。通过 `POST /v1/containers/$ID/runtime-update` 提交该 `target` 和 `revision`，并设置 `Idempotency-Key`。`PUT /v1/resident-candidate` 继续登记普通 standalone 候选，供新建和未加入清单的实例使用。回切时可在同一 POST 入口确认普通候选按原 Agent 选集投影后的组合。加入清单本身只改变可选目标，实例随后按确认的更新切换并继续使用原 PVC。
 
 含 OMP 的组合需要 `ompAssetsConfigMap`，指向版本固定的 immutable ConfigMap。键 `paseo-background-work.mjs` 来自匹配的 Paseo fork 版本。Control Plane 沿用既有域名后缀派生原域名，并按实例读取原密码 Secret。Central 的 `PASEO_LOGICAL_HOSTS` 使用同一原域名和 `serverId`。应在登录路径切换后发起定向 Codex catalog 激活，已绑定但尚未发布当前 Pod 或仍路由到 standalone 时会报告失败。
 
@@ -207,6 +219,8 @@ running 按固定新目标替换；只有受理时仍为 released 才仅更新�
 Central 和 CP 探测客户端各用独立私钥，由同一个独立客户端 CA 签发。两张客户端叶子均需显式 `clientAuth` 和唯一 URI `spiffe://agent-platform/worker-bridge/central`。CP 用既有 ConfigMap 创建和更新权限维护 `paseo-central-worker-targets`，更新冲突时重读 resourceVersion 并核对目标。Central 将该 ConfigMap 通过可选目录卷挂载在 `/etc/paseo-central/targets`，由 CP 独占 ConfigMap 写入权。两个信任 Secret 都只给 CP 读权限，Central 的 TLS 私钥独立提供。
 
 Worker 在私有 IPv4 Pod 地址监听 TLS `4601`，IPC 保持 `4600`。CP 和 Central 需要连到 `<service>.<namespace>.svc.cluster.local:4601`。发布前 CP 通过 Service 完成 mTLS，并重验当前 Deployment/ReplicaSet/Pod 和 WorkerOps hello 的 UID。私有调用方在持有实例生命周期锁时可使用 `Service.VerifiedBridgeWorker(ctx, containerID)` 获取经重验的已发布 Pod UID 和修订号。
+
+运行版本状态要等到 CP 发布当前 Ready Pod 的目标后才显示完成。目标缺失、为 null 或指向旧 Pod 时仍显示更新中。切流前还须确认 Central 已读到本次 kubelet 目录投影，并用同一 Host 发起执行。
 
 Worker 叶子最长有效七天，剩余不足一天时由现有对拍先撤下目标，再通过 `Recreate` 替换 Pod 和私钥。收到签发根接近到期或信任校验失败的错误时，先更新信任材料并重启 CP 加载，然后显式替换受影响的 Worker。协调 Central 更新 Worker CA、各 Worker 更新客户端 CA 以及客户端叶子更新的时点，维护窗口内受影响实例会拒绝新连接。同 UID 的损坏叶子需要显式替换 Worker。
 

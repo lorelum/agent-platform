@@ -69,6 +69,15 @@ func (c *Service) SetWorkerBridge(resolve BridgeResolver) error {
 	return nil
 }
 
+// CheckBridgeUpdate rejects a bridge target that this Worker cannot use.
+func (c *Service) CheckBridgeUpdate(id string, target ResidentCombination) error {
+	_, err := c.resolveBridge(id, target)
+	if err != nil {
+		return fmt.Errorf("bridge update unavailable: %w: %w", apperr.ErrConflict, err)
+	}
+	return nil
+}
+
 func (c *Service) resolveBridge(id string, accepted ResidentCombination) (*BridgeWorker, error) {
 	if !accepted.Base.IsBridge() {
 		return nil, nil
