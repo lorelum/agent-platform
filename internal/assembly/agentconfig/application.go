@@ -19,6 +19,7 @@ type Application struct {
 	omp         *Service
 	environment Environment
 	reloader    CatalogReloader
+	central     *centralCatalog
 	ompReloader OMPConfigReloader
 }
 
