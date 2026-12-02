@@ -98,6 +98,7 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 - 常驻组合冒烟：`python workers/resident/test/image-smoke.py <base-image> <codex-assets-image> <omp-assets-image>`。发布镜像直接验证 mTLS Bridge、Codex/OMP 原生启动与 IPC；本地 Paseo 协议夹具另行覆盖定向刷新、分页、多 cwd、部分失败及独立新容器恢复。两者都不验证真实推理。
   OMP 分页场景创建 201 条真实非目标会话，每批最多启动 4 个原生进程，检查后终止填充进程；验证跨页刷新与进程隔离，OMP 脚本总期限为 240 秒。
 - 原生身份验证：为上述常驻组合冒烟添加 `--identity`，以离线 Paseo 协议夹具验证新身份、旧身份导入、只读挂载与重启/替换后的身份保留。夹具不属于发布镜像。
+  夹具从锁文件安装 Paseo，依赖层可跨常驻镜像重建复用。更新常驻 Dockerfile 的 Node 基础镜像时须同步更新夹具 Dockerfile，以保持原生 npm 扩展兼容。
 - Go worker IPC 验证：认证 TCP 的握手、连接代数、健康、断线与配置应用使用现有适配器测试；原生效果另由常驻组合冒烟验证。CP 不再启动或监督 Node 子进程。
   worker 的独立 stdio 诊断入口仍由 TS 测试覆盖；它不是 CP 启动依赖。TCP 在监听前加载并注册全部原生操作，hello 成功即通道就绪。
 - 前端契约生成：`cd web && npm ci && npm run gen:api`
