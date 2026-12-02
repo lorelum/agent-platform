@@ -44,4 +44,4 @@ After committing `200`, a short read, read/write failure, or cancellation aborts
 | `503` | Both workspace read slots are occupied, or the Worker is shutting down. A disconnect or deadline can close the connection before an error response is delivered. |
 | `500` | I/O or filesystem support failure before success headers. |
 
-Errors use generic text and omit paths and underlying system errors. Each Worker admits two concurrent workspace reads without queueing. The workspace read budget is five seconds per admitted request. The [process protocol](../../v1/protocol.md) has its own connection limit.
+Errors use generic text and omit paths and underlying system errors. Each Worker admits two concurrent workspace reads without queueing. Each admitted request has a five-second budget. The deadline can interrupt a blocked network write, but a synchronous filesystem call already blocked in the kernel can hold its slot past the deadline. If both slots remain occupied, new workspace reads return `503`. The [process protocol](../../v1/protocol.md) has its own connection limit.
