@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -295,8 +296,47 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		leaseA.Target.PodUID != "pod-a" || leaseB.Target.PodUID != "pod-b-old" {
 		t.Fatal("unregistered Workers did not receive distinct identity and execution bindings")
 	}
+	if !slices.Equal(leaseA.WorkerProviders, []string{"codex"}) || !slices.Equal(leaseB.WorkerProviders, []string{"codex"}) {
+		t.Fatal("admission did not return only the providers installed on each Worker")
+	}
 	_, err := admission.Admit(ctx, hostB, passwordA)
 	requireRejected(err, controlplane.PaseoInvalidCredentials)
+
+	var publishedReadError error
+	cs.PrependReactor("get", "configmaps", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.(k8stesting.GetAction).GetName() == bridgeTargetConfigMap && publishedReadError != nil {
+			return true, nil, publishedReadError
+		}
+		return false, nil, nil
+	})
+	publishedReadError = apierrors.NewTooManyRequests("fixture throttled", 1)
+	_, err = admission.Renew(ctx, leaseB.Grant)
+	requireRejected(err, controlplane.PaseoTemporary)
+	publishedReadError = apierrors.NewServiceUnavailable("fixture unavailable")
+	_, err = admission.Renew(ctx, leaseB.Grant)
+	requireRejected(err, controlplane.PaseoTemporary)
+	publishedReadError = fmt.Errorf("fixture unclassified read failure")
+	_, err = admission.Renew(ctx, leaseB.Grant)
+	requireRejected(err, controlplane.PaseoTargetUnavailable)
+	publishedReadError = nil
+
+	dial := operator.bridgeDial
+	operator.bridgeDial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if err := operator.ClearBridgeTarget(ctx, workerB); err != nil {
+			return nil, err
+		}
+		return dial(ctx, network, address)
+	}
+	_, err = admission.Renew(ctx, leaseB.Grant)
+	operator.bridgeDial = dial
+	requireRejected(err, controlplane.PaseoTargetUnavailable)
+	assertTarget(workerB, "")
+	reconcileUntilPublished("pod-a", "pod-b-old")
+	renewedB := bridgeMust(admission.Renew(ctx, leaseB.Grant))
+	if renewedB.Target != leaseB.Target || !slices.Equal(renewedB.WorkerProviders, []string{"codex"}) {
+		t.Fatal("renewal did not preserve the verified target and installed providers")
+	}
+
 	scheduleB := bridgeMust(admission.AuthorizeSchedule(ctx, leaseB.Grant, "schedule-b"))
 	old := bridgeMust(secrets.Get(ctx, bridgeSecretName(workerB), metav1.GetOptions{}))
 	if err := env.Release(ctx, workerB); err != nil {
@@ -383,18 +423,14 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	if observed.State != "complete" || observed.Reason != "" {
 		t.Fatalf("current Pod target published but update incomplete: %+v", observed)
 	}
-	unlock := env.Lock(workerB)
-	uid, revision, err := env.VerifiedBridgeWorker(ctx, workerB)
-	unlock()
-	if err != nil || uid != "pod-b-new" || revision != 0 {
-		t.Fatalf("verified Worker: %s rev %d: %v", uid, revision, err)
-	}
+	publishedReadError = apierrors.NewTooManyRequests("fixture throttled", 1)
 	_, err = admission.Renew(ctx, leaseB.Grant)
+	publishedReadError = nil
 	requireRejected(err, controlplane.PaseoTargetChanged)
 	wokenB := bridgeMust(admission.Admit(ctx, hostB, passwordB))
 	scheduledB := bridgeMust(admission.AdmitSchedule(ctx, scheduleB, "schedule-b"))
 	if wokenB.ServerID != leaseB.ServerID || wokenB.Target.PodUID != "pod-b-new" || scheduledB.Target != wokenB.Target ||
-		len(scheduledB.Permissions) != 1 || scheduledB.Permissions[0] != "automation.execute" {
+		!slices.Equal(scheduledB.WorkerProviders, []string{"codex"}) || !slices.Equal(scheduledB.Permissions, []string{"automation.execute"}) {
 		t.Fatal("Wake or offline schedule changed logical identity or selected the old Pod")
 	}
 	passwordSecret := bridgeMust(secrets.Get(ctx, passwordSecretName(workerB), metav1.GetOptions{}))

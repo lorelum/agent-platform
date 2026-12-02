@@ -1,19 +1,20 @@
-# Private Worker workspace read protocol, v1
+# Private Worker workspace protocol, v1
 
 Central calls the Worker directly on the existing private Worker Bridge listener. Both sides use the TLS 1.3 identity and certificate checks in the [Worker Bridge v1 protocol](../../v1/protocol.md). An unauthenticated client fails the TLS handshake. Central selects the registered POSIX workspace path and verifies the Worker certificate against the intended Pod UID. The Worker also compares the request's `podUid` to its own UID before filesystem access.
 
 ## Requests
 
-Both routes use HTTP/1.1 `GET` with URL-encoded query parameters.
+All routes use HTTP/1.1 with URL-encoded query parameters.
 
 | Parameter | Contract |
 | --- | --- |
 | `podUid` | Required, nonempty, exact match to the Worker Pod UID. |
-| `cwd` | Required. The registered absolute path, `/workspace` or a path below it. |
-| `path` | Relative to `cwd`. Omitted, empty, or `.` selects `cwd` for `entries`. `file` requires a nonempty child path. |
+| `cwd` | Required. An absolute directory path at `/workspace` or below it. For `POST`, this is the parent directory. |
+| `path` | `GET` only, relative to `cwd`. Omitted, empty, or `.` selects `cwd` for `entries`. `file` requires a nonempty child path. |
 | `maxBytes` | Optional on `file` only. Decimal integer in `1..1048576`, default `1048576`. |
+| `name` | Required on `POST` only. One nonempty UTF-8 segment, not `.` or `..`, with no slash or NUL. |
 
-Paths are slash-separated UTF-8 and cannot contain NUL or `..` segments. Symbolic links are refused in both `cwd` and `path`. Names in an `entries` response are single segments. A caller can append a returned name to the current `path` and URL-encode the result. The Linux Worker resolves beneath `/workspace` with descriptor-relative `openat2`. It checks the inode through `O_PATH` before reopening that same inode for reading through `/proc/self/fd`. Missing support fails closed.
+Paths are slash-separated UTF-8 and cannot contain NUL or `..` segments. Symbolic links are refused in both `cwd` and `path`. Names in an `entries` response are single segments. A caller can append a returned name to the current `path` and URL-encode the result. The Linux Worker resolves beneath `/workspace` with descriptor-relative `openat2`. For `file` it checks the inode through `O_PATH` before reopening that same inode for reading through `/proc/self/fd`. Missing support fails closed.
 
 ### `GET /v1/workspace/entries`
 
@@ -33,15 +34,23 @@ The Worker checks the size and modification time of the pinned regular file befo
 
 After committing `200`, a short read, read/write failure, or cancellation aborts the transfer. Central must treat a body-read error or EOF before `Content-Length` bytes as an incomplete transfer and discard the partial body. HTTP error statuses apply before `200` is committed.
 
+### `HEAD /v1/workspace/directory`
+
+Checks that `cwd` exists and is a directory, without reading its entries. Returns `204` with no body.
+
+### `POST /v1/workspace/directory`
+
+Creates one directory named `name` using `mkdirat` relative to the validated `cwd` directory descriptor. The parent must already exist. Returns `201` with no body; it does not replace existing entries. A request that loses its response to cancellation or a timeout may still have created the directory.
+
 ## Errors and limits
 
 | Status | Meaning |
 | --- | --- |
 | `400` | Invalid query, path, symbolic-link resolution, or target type. |
 | `404` | Target does not exist. Unknown routes and methods also return `404`. |
-| `409` | Pod UID differs from this Worker. |
+| `409` | Pod UID differs from this Worker, or the new child name already exists. `X-AP-Directory-Error: already_exists` is present only when `mkdirat` returns `EEXIST`. |
 | `413` | Directory record count or file size checked before response headers exceeds its limit. |
-| `503` | Both workspace read slots are occupied, or the Worker is shutting down. A disconnect or deadline can close the connection before an error response is delivered. |
+| `503` | Both workspace request slots are occupied, or the Worker is shutting down. A disconnect or deadline can close the connection before an error response is delivered. |
 | `500` | I/O or filesystem support failure before success headers. |
 
-Errors use generic text and omit paths and underlying system errors. Each Worker admits two concurrent workspace reads without queueing. Each admitted request has a five-second budget. The deadline can interrupt a blocked network write, but a synchronous filesystem call already blocked in the kernel can hold its slot past the deadline. If both slots remain occupied, new workspace reads return `503`. The [process protocol](../../v1/protocol.md) has its own connection limit.
+Errors use generic text and omit paths and underlying system errors. Each Worker admits two concurrent workspace requests without queueing. Each admitted request has a five-second budget. The deadline can interrupt a blocked network write, but a synchronous filesystem call already blocked in the kernel can hold its slot past the deadline. If both slots remain occupied, new workspace requests return `503`. The [process protocol](../../v1/protocol.md) has its own connection limit.

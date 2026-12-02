@@ -23,6 +23,7 @@ import (
 const (
 	workspaceEntriesEndpoint = "/v1/workspace/entries"
 	workspaceFileEndpoint    = "/v1/workspace/file"
+	workspaceDirEndpoint     = "/v1/workspace/directory"
 	maxWorkspaceRequests     = 2
 	maxWorkspaceEntries      = 512
 	maxWorkspaceFileBytes    = 1 << 20
@@ -45,6 +46,8 @@ type workspaceEntry struct {
 func (b *bridge) serveWorkspace(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	isFile := r.URL.Path == workspaceFileEndpoint
+	isDirectory := r.URL.Path == workspaceDirEndpoint
+	createDirectory := isDirectory && r.Method == http.MethodPost
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil || len(q["podUid"]) != 1 || q.Get("podUid") == "" || len(q["cwd"]) != 1 || len(q["path"]) > 1 {
 		workspaceError(w, errWorkspacePath)
@@ -52,6 +55,14 @@ func (b *bridge) serveWorkspace(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.Get("podUid") != b.uid {
 		http.Error(w, "worker target mismatch", http.StatusConflict)
+		return
+	}
+	name := q.Get("name")
+	if isDirectory && (len(q["path"]) != 0 ||
+		(!createDirectory && len(q["name"]) != 0) ||
+		(createDirectory && (len(q["name"]) != 1 || name == "" || name == "." ||
+			strings.ContainsRune(name, '/') || !validWorkspacePath(name)))) {
+		workspaceError(w, errWorkspacePath)
 		return
 	}
 	rel, err := workspaceTarget(q.Get("cwd"), q.Get("path"), isFile)
@@ -88,12 +99,24 @@ func (b *bridge) serveWorkspace(w http.ResponseWriter, r *http.Request) {
 	var info os.FileInfo
 	var entries []workspaceEntry
 	if err = ctx.Err(); err == nil {
-		if isFile {
+		switch {
+		case isDirectory:
+			var dir *os.File
+			dir, err = openWorkspacePath(b.workspace, rel, unix.O_PATH|unix.O_DIRECTORY)
+			if err == nil {
+				defer dir.Close()
+				if createDirectory {
+					if err = ctx.Err(); err == nil {
+						err = unix.Mkdirat(int(dir.Fd()), name, 0777)
+					}
+				}
+			}
+		case isFile:
 			file, info, err = openWorkspaceFile(ctx, b.workspace, rel, limit)
 			if err == nil {
 				defer file.Close()
 			}
-		} else {
+		default:
 			entries, err = readWorkspaceEntries(ctx, b.workspace, rel)
 		}
 	}
@@ -101,6 +124,11 @@ func (b *bridge) serveWorkspace(w http.ResponseWriter, r *http.Request) {
 		err = context.Canceled
 	} else if ctx.Err() != nil {
 		err = ctx.Err()
+	}
+	if createDirectory && err == unix.EEXIST {
+		w.Header().Set("X-AP-Directory-Error", "already_exists")
+		http.Error(w, "workspace entry already exists", http.StatusConflict)
+		return
 	}
 	if err != nil {
 		workspaceError(w, err)
@@ -120,6 +148,14 @@ func (b *bridge) serveWorkspace(w http.ResponseWriter, r *http.Request) {
 			<-stopped
 		}
 	}()
+	if isDirectory {
+		if createDirectory {
+			w.WriteHeader(http.StatusCreated)
+		} else {
+			w.WriteHeader(http.StatusNoContent)
+		}
+		return
+	}
 	if isFile {
 		writeWorkspaceFile(ctx, w, response, file, info)
 		return

@@ -48,7 +48,11 @@ func NewPaseoAdmission(env *environment.Service, accounts paseoAuthority, creden
 	return &PaseoAdmission{environment: env, accounts: accounts, credentials: credentials, suffix: suffix, namespace: namespace, key: [32]byte(key)}, nil
 }
 
-type PaseoAdmissionError struct{ Code string }
+type PaseoAdmissionError struct {
+	Code   string
+	Stage  string
+	Reason string
+}
 
 func (e *PaseoAdmissionError) Error() string { return e.Code }
 
@@ -64,6 +68,32 @@ const (
 
 func paseoFailure(code string) error { return &PaseoAdmissionError{Code: code} }
 
+func paseoRejection(code, stage, reason string) error {
+	return &PaseoAdmissionError{Code: code, Stage: stage, Reason: reason}
+}
+
+func paseoCheckFailure(stage string, err error) error {
+	code, reason := PaseoTargetUnavailable, "unclassified"
+	var check *environment.WorkerCheckError
+	switch {
+	case errors.As(err, &check):
+		stage, reason = check.Stage, check.Reason
+		if check.Temporary {
+			code = PaseoTemporary
+		}
+		if errors.Is(err, environment.ErrBridgeTargetChanged) {
+			code = PaseoTargetChanged
+		}
+	case errors.Is(err, context.DeadlineExceeded):
+		code, reason = PaseoTemporary, "timeout"
+	case errors.Is(err, context.Canceled):
+		reason = "canceled"
+	case errors.Is(err, environment.ErrSpecDrift), errors.Is(err, environment.ErrConflict), errors.Is(err, environment.ErrInvalidSpec):
+		reason = "invalid_state"
+	}
+	return paseoRejection(code, stage, reason)
+}
+
 type PaseoExecutionTarget struct {
 	URL           string `json:"url"`
 	PodUID        string `json:"podUid"`
@@ -71,12 +101,13 @@ type PaseoExecutionTarget struct {
 }
 
 type PaseoLease struct {
-	WorkerID    string               `json:"workerId"`
-	ServerID    string               `json:"serverId"`
-	Target      PaseoExecutionTarget `json:"target"`
-	Permissions []string             `json:"permissions"`
-	Grant       string               `json:"grant"`
-	ExpiresAt   int64                `json:"expiresAt"`
+	WorkerID        string               `json:"workerId"`
+	ServerID        string               `json:"serverId"`
+	Target          PaseoExecutionTarget `json:"target"`
+	WorkerProviders []string             `json:"workerProviders"`
+	Permissions     []string             `json:"permissions"`
+	Grant           string               `json:"grant"`
+	ExpiresAt       int64                `json:"expiresAt"`
 }
 
 type paseoPrincipal struct {
@@ -97,61 +128,104 @@ type paseoGrant struct {
 
 func (s *PaseoAdmission) principal(ctx context.Context, id string) (paseoPrincipal, string, error) {
 	owner, err := s.accounts.ResourceOwner(ctx, "containers", id)
-	if errors.Is(err, apperr.ErrNotFound) || err == nil && owner == "" {
-		return paseoPrincipal{}, "", paseoFailure(PaseoRevoked)
+	if errors.Is(err, apperr.ErrNotFound) || errors.Is(err, apperr.ErrConflict) || err == nil && owner == "" {
+		return paseoPrincipal{}, "", paseoRejection(PaseoRevoked, "owner", "missing_or_invalid")
 	}
 	if err != nil {
-		return paseoPrincipal{}, "", paseoFailure(PaseoTemporary)
+		return paseoPrincipal{}, "", paseoCheckFailure("owner", err)
 	}
 	account, err := s.accounts.GetAccount(ctx, owner)
 	if errors.Is(err, apperr.ErrNotFound) || err == nil && !account.Enabled {
-		return paseoPrincipal{}, "", paseoFailure(PaseoRevoked)
+		return paseoPrincipal{}, "", paseoRejection(PaseoRevoked, "account", "missing_or_disabled")
 	}
 	if err != nil {
-		return paseoPrincipal{}, "", paseoFailure(PaseoTemporary)
+		return paseoPrincipal{}, "", paseoCheckFailure("account", err)
 	}
 	password, uid, err := s.credentials.ReadPaseoPasswordGeneration(ctx, id)
-	if errors.Is(err, environment.ErrObjectNotFound) || errors.Is(err, environment.ErrSpecDrift) || err == nil && uid == "" {
-		return paseoPrincipal{}, "", paseoFailure(PaseoRevoked)
+	if errors.Is(err, environment.ErrObjectNotFound) || errors.Is(err, environment.ErrSpecDrift) || errors.Is(err, environment.ErrConflict) || err == nil && uid == "" {
+		return paseoPrincipal{}, "", paseoRejection(PaseoRevoked, "password_secret", "missing_or_invalid")
 	}
 	if err != nil {
-		return paseoPrincipal{}, "", paseoFailure(PaseoTemporary)
+		return paseoPrincipal{}, "", paseoCheckFailure("password_secret", err)
 	}
 	return paseoPrincipal{Owner: owner, OwnerRevision: account.Revision, PasswordUID: uid}, password, nil
 }
 
-func (s *PaseoAdmission) current(ctx context.Context, before environment.Container, principal paseoPrincipal) (string, PaseoExecutionTarget, error) {
-	var target PaseoExecutionTarget
+type paseoWorkerEvidence struct {
+	serverID string
+	target   PaseoExecutionTarget
+}
+
+func paseoWorkerRefs(before *environment.Container) (*environment.K8sRefs, []string, error) {
 	if before.Status == environment.StatusReleased {
-		return "", target, paseoFailure(PaseoReleased)
+		return nil, nil, paseoRejection(PaseoReleased, "worker_state", "released")
 	}
 	var refs environment.K8sRefs
-	if before.Status != environment.StatusRunning || json.Unmarshal([]byte(before.K8sRefsJSON), &refs) != nil || !refs.Complete || refs.Service == "" {
-		return "", target, paseoFailure(PaseoTargetUnavailable)
+	if before.Status != environment.StatusRunning || json.Unmarshal([]byte(before.K8sRefsJSON), &refs) != nil || !refs.Complete || refs.Service == "" || refs.Combination == nil {
+		return nil, nil, paseoRejection(PaseoTargetUnavailable, "worker_state", "invalid_running_refs")
 	}
+	providers := make([]string, 0, min(len(refs.Combination.Agents), 2))
+	for _, provider := range [...]string{"codex", "omp"} {
+		if _, installed := refs.Combination.Agents[provider]; installed {
+			providers = append(providers, provider)
+		}
+	}
+	if len(providers) == 0 {
+		return nil, nil, paseoRejection(PaseoTargetUnavailable, "worker_state", "no_installed_provider")
+	}
+	return &refs, providers, nil
+}
+
+func (s *PaseoAdmission) current(ctx context.Context, before *environment.Container, refs *environment.K8sRefs, principal paseoPrincipal, grant *paseoGrant) (paseoWorkerEvidence, error) {
+	var worker paseoWorkerEvidence
 	serverID, err := s.credentials.ReadPaseoServerID(ctx, before.ID)
 	if err != nil {
-		return "", target, paseoFailure(PaseoTargetUnavailable)
+		return worker, paseoCheckFailure("server_identity", err)
 	}
-	uid, revision, err := s.environment.VerifiedBridgeWorker(ctx, before.ID)
-	if err != nil || uid == "" {
-		return "", target, paseoFailure(PaseoTargetUnavailable)
+	if serverID == "" {
+		return worker, paseoRejection(PaseoTargetUnavailable, "server_identity", "missing_or_invalid")
+	}
+	dns := refs.Service + "." + s.namespace + ".svc.cluster.local"
+	target := PaseoExecutionTarget{URL: "wss://" + net.JoinHostPort(dns, "4601") + "/v1/process", TLSServerName: dns}
+	if grant != nil {
+		if grant.ServerID != serverID {
+			return worker, paseoRejection(PaseoTargetChanged, "server_identity", "changed")
+		}
+		if grant.Purpose != "schedule" {
+			target.PodUID = grant.Target.PodUID
+			if target.PodUID == "" || grant.Target != target {
+				return worker, paseoRejection(PaseoTargetChanged, "worker_state", "target_changed")
+			}
+		}
+	}
+	uid, err := s.environment.VerifiedBridgeWorker(ctx, before, refs, target.PodUID)
+	if err != nil {
+		return worker, paseoCheckFailure("worker_target", err)
+	}
+	if uid == "" {
+		return worker, paseoRejection(PaseoTargetUnavailable, "worker_target", "missing_pod_uid")
 	}
 	// WorkerOps can call Central from inside a CP operation that holds the
 	// lifecycle lock. Recheck the observations without taking that lock.
 	after, err := s.environment.Get(ctx, before.ID)
-	if err != nil || after.Status != before.Status || revision != before.DesiredRevision || after.DesiredRevision != revision || after.K8sRefsJSON != before.K8sRefsJSON {
-		return "", target, paseoFailure(PaseoTargetChanged)
+	if errors.Is(err, apperr.ErrNotFound) {
+		return worker, paseoRejection(PaseoTargetChanged, "worker_recheck", "not_found")
+	}
+	if err != nil {
+		return worker, paseoCheckFailure("worker_recheck", err)
+	}
+	if after.Status != before.Status || after.DesiredRevision != before.DesiredRevision || after.K8sRefsJSON != before.K8sRefsJSON {
+		return worker, paseoRejection(PaseoTargetChanged, "worker_recheck", "changed")
 	}
 	latest, _, err := s.principal(ctx, before.ID)
 	if err != nil {
-		return "", target, err
+		return worker, err
 	}
 	if latest != principal {
-		return "", target, paseoFailure(PaseoRevoked)
+		return worker, paseoRejection(PaseoRevoked, "principal_recheck", "changed")
 	}
-	dns := refs.Service + "." + s.namespace + ".svc.cluster.local"
-	return serverID, PaseoExecutionTarget{URL: "wss://" + net.JoinHostPort(dns, "4601") + "/v1/process", PodUID: uid, TLSServerName: dns}, nil
+	target.PodUID = uid
+	return paseoWorkerEvidence{serverID: serverID, target: target}, nil
 }
 
 func (s *PaseoAdmission) Admit(ctx context.Context, host, password string) (PaseoLease, error) {
@@ -164,7 +238,7 @@ func (s *PaseoAdmission) Admit(ctx context.Context, host, password string) (Pase
 		return PaseoLease{}, paseoFailure(PaseoUnknownWorker)
 	}
 	if err != nil {
-		return PaseoLease{}, paseoFailure(PaseoTemporary)
+		return PaseoLease{}, paseoCheckFailure("worker_lookup", err)
 	}
 	principal, current, err := s.principal(ctx, id)
 	if err != nil {
@@ -174,11 +248,15 @@ func (s *PaseoAdmission) Admit(ctx context.Context, host, password string) (Pase
 	if subtle.ConstantTimeCompare(want[:], got[:]) != 1 {
 		return PaseoLease{}, paseoFailure(PaseoInvalidCredentials)
 	}
-	serverID, target, err := s.current(ctx, before, principal)
+	refs, providers, err := paseoWorkerRefs(&before)
 	if err != nil {
 		return PaseoLease{}, err
 	}
-	return s.issue(paseoGrant{WorkerID: id, ServerID: serverID, Principal: principal, Target: target, Purpose: "session"}), nil
+	worker, err := s.current(ctx, &before, refs, principal, nil)
+	if err != nil {
+		return PaseoLease{}, err
+	}
+	return s.issue(paseoGrant{WorkerID: id, ServerID: worker.serverID, Principal: principal, Target: worker.target, Purpose: "session"}, providers), nil
 }
 
 func (s *PaseoAdmission) Renew(ctx context.Context, token string) (PaseoLease, error) {
@@ -198,26 +276,29 @@ func (s *PaseoAdmission) revalidate(ctx context.Context, grant paseoGrant) (Pase
 		return PaseoLease{}, paseoFailure(PaseoRevoked)
 	}
 	if err != nil {
-		return PaseoLease{}, paseoFailure(PaseoTemporary)
+		return PaseoLease{}, paseoCheckFailure("worker_lookup", err)
+	}
+	// Reject invalid state already observed for a signed grant before another
+	// dependency can fail transiently.
+	refs, providers, err := paseoWorkerRefs(&before)
+	if err != nil {
+		return PaseoLease{}, err
 	}
 	principal, _, err := s.principal(ctx, grant.WorkerID)
 	if err != nil {
 		return PaseoLease{}, err
 	}
 	if grant.Principal != principal {
-		return PaseoLease{}, paseoFailure(PaseoRevoked)
+		return PaseoLease{}, paseoRejection(PaseoRevoked, "principal", "changed")
 	}
-	serverID, target, err := s.current(ctx, before, principal)
+	worker, err := s.current(ctx, &before, refs, principal, &grant)
 	if err != nil {
 		return PaseoLease{}, err
 	}
-	if grant.ServerID != serverID || grant.Purpose != "schedule" && grant.Target != target {
-		return PaseoLease{}, paseoFailure(PaseoTargetChanged)
-	}
 	if grant.Purpose == "schedule" {
-		grant.Purpose, grant.Target = "schedule-run", target
+		grant.Purpose, grant.Target = "schedule-run", worker.target
 	}
-	return s.issue(grant), nil
+	return s.issue(grant, providers), nil
 }
 
 func (s *PaseoAdmission) AuthorizeSchedule(ctx context.Context, token, scheduleID string) (string, error) {
@@ -249,13 +330,13 @@ func (s *PaseoAdmission) AdmitSchedule(ctx context.Context, token, scheduleID st
 	return s.revalidate(ctx, grant)
 }
 
-func (s *PaseoAdmission) issue(grant paseoGrant) PaseoLease {
+func (s *PaseoAdmission) issue(grant paseoGrant, providers []string) PaseoLease {
 	grant.ExpiresAt = time.Now().Add(paseoLeaseTTL).UnixMilli()
 	permissions := []string{"automation.execute"}
 	if grant.Purpose == "session" {
 		permissions = []string{"daemon.read", "daemon.manage", "tunnel.manage", "access.manage", "workspace.read", "workspace.write", "workspace.manage", "automation.manage", "hub.execute"}
 	}
-	return PaseoLease{WorkerID: grant.WorkerID, ServerID: grant.ServerID, Target: grant.Target, Grant: s.seal(grant), ExpiresAt: grant.ExpiresAt, Permissions: permissions}
+	return PaseoLease{WorkerID: grant.WorkerID, ServerID: grant.ServerID, Target: grant.Target, WorkerProviders: providers, Grant: s.seal(grant), ExpiresAt: grant.ExpiresAt, Permissions: permissions}
 }
 
 func (s *PaseoAdmission) seal(grant paseoGrant) string {

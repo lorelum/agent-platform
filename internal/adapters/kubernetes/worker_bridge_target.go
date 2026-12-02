@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"regexp"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/environment"
@@ -30,6 +31,50 @@ const (
 
 var bridgePodUIDPattern = regexp.MustCompile(`^[a-z0-9-]+$`)
 var errBridgePodChanged = errors.New("bridge Worker Pod changed during verification")
+
+func workerCheckFailure(stage string, err error) error {
+	reason, temporary := "unclassified", false
+	var networkError net.Error
+	var certError *tls.CertificateVerificationError
+	switch {
+	case errors.Is(err, context.Canceled):
+		reason = "canceled"
+	case apierrors.IsNotFound(err), errors.Is(err, environment.ErrObjectNotFound):
+		reason = "not_found"
+	case apierrors.IsUnauthorized(err), apierrors.IsForbidden(err), errors.As(err, &certError):
+		reason = "authentication"
+	case errors.Is(err, environment.ErrBridgeTargetChanged), errors.Is(err, errBridgePodChanged):
+		reason = "target_changed"
+	case errors.Is(err, environment.ErrConflict), errors.Is(err, environment.ErrSpecDrift), errors.Is(err, environment.ErrInvalidSpec):
+		reason = "invalid_state"
+	case apierrors.IsTooManyRequests(err):
+		reason, temporary = "api_throttled", true
+	case clientThrottleDeadline(err):
+		reason, temporary = "client_throttle_deadline", true
+	case apierrors.IsTimeout(err), apierrors.IsServerTimeout(err), errors.Is(err, context.DeadlineExceeded),
+		errors.As(err, &networkError) && networkError.Timeout():
+		reason, temporary = "timeout", true
+	case errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.ECONNABORTED),
+		errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EPIPE):
+		reason, temporary = "transport", true
+	case apierrors.IsServiceUnavailable(err):
+		reason, temporary = "api_unavailable", true
+	}
+	return &environment.WorkerCheckError{Stage: stage, Reason: reason, Temporary: temporary, Err: err}
+}
+
+// client-go and x/time/rate do not type the error for a request that cannot
+// get a token before its deadline. Match only that wrapped limiter failure.
+func clientThrottleDeadline(err error) bool {
+	const wait = "rate: Wait(n=1) would exceed context deadline"
+	for cause := errors.Unwrap(err); cause != nil; cause = errors.Unwrap(err) {
+		if cause.Error() == wait && err.Error() == "client rate limiter Wait returned an error: "+wait {
+			return true
+		}
+		err = cause
+	}
+	return false
+}
 
 func bridgePodWiringMatches(dep *appsv1.Deployment, id string, target *environment.ResidentCombination, bridge *environment.BridgeWorker) bool {
 	// Generate just the bridge-specific fields. Retained claim names and other
@@ -124,7 +169,7 @@ func (c *Client) WaitBridgeReady(ctx context.Context, spec environment.WorkerSpe
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
-		pod, cert, err := c.prepareBridgePod(ctx, spec, refs)
+		pod, cert, _, err := c.prepareBridgePod(ctx, spec, refs)
 		if err != nil && !errors.Is(err, errBridgePodChanged) {
 			return err
 		}
@@ -187,48 +232,48 @@ func (c *Client) bridgeServiceDNS(ctx context.Context, refs environment.ObjectRe
 	return "", fmt.Errorf("bridge TLS Service port missing: %w", environment.ErrSpecDrift)
 }
 
-func (c *Client) prepareBridgePod(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs) (environment.ResidentPod, *x509.Certificate, error) {
+func (c *Client) prepareBridgePod(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs) (environment.ResidentPod, *x509.Certificate, string, error) {
 	var empty environment.ResidentPod
 	if c.bridge == nil || spec.Bridge == nil || spec.ContainerID != refs.ContainerID {
-		return empty, nil, fmt.Errorf("bridge Worker binding or trust unavailable: %w", environment.ErrInvalidSpec)
+		return empty, nil, "", fmt.Errorf("bridge Worker binding or trust unavailable: %w", environment.ErrInvalidSpec)
 	}
 	pod, err := c.currentBridgePod(ctx, spec, refs)
 	if err != nil || pod.UID == "" {
-		return empty, nil, err
+		return empty, nil, "", err
 	}
 	if pod.Failure == "image_pull_failed" {
-		return empty, nil, environment.ErrImagePullBackoff
+		return empty, nil, "", environment.ErrImagePullBackoff
 	}
 	dns, err := c.bridgeServiceDNS(ctx, refs)
 	if err != nil {
-		return empty, nil, err
+		return empty, nil, "", err
 	}
 	sec, err := c.bridgeSecret(ctx, refs)
 	if err != nil {
-		return empty, nil, err
+		return empty, nil, "", err
 	}
 	if sec != nil && sec.Annotations[bridgePodUIDKey] == pod.UID {
 		leaf, err := c.bridge.projectedLeaf(sec, pod.UID, dns)
-		return pod, leaf, err
+		return pod, leaf, dns, err
 	}
 	if err := c.setBridgeTarget(ctx, refs.ContainerID, nil, nil); err != nil {
-		return empty, nil, err
+		return empty, nil, "", err
 	}
 	// A new leaf must be issued before Ready and only for the current Pod. A
 	// Ready Pod with missing or mismatched delivery needs explicit replacement.
 	data, err := c.bridge.issue(pod.UID, dns, time.Now())
 	if err != nil {
-		return empty, nil, err
+		return empty, nil, "", err
 	}
 	latest, err := c.currentBridgePod(ctx, spec, refs)
 	if err != nil {
-		return empty, nil, err
+		return empty, nil, "", err
 	}
 	if latest.UID != pod.UID || latest.Name != pod.Name {
-		return empty, nil, errBridgePodChanged
+		return empty, nil, "", errBridgePodChanged
 	}
 	if latest.Ready {
-		return empty, nil, fmt.Errorf("replace ready bridge Worker with missing or mismatched leaf: %w", environment.ErrSpecDrift)
+		return empty, nil, "", fmt.Errorf("replace ready bridge Worker with missing or mismatched leaf: %w", environment.ErrSpecDrift)
 	}
 	secrets := c.clientset.CoreV1().Secrets(c.namespace)
 	if sec == nil {
@@ -237,7 +282,7 @@ func (c *Client) prepareBridgePod(ctx context.Context, spec environment.WorkerSp
 		}, Data: data}, metav1.CreateOptions{})
 	} else {
 		if sec.Annotations[bridgePodUIDKey] == "" {
-			return empty, nil, fmt.Errorf("bridge Secret has no issuing Pod UID: %w", environment.ErrSpecDrift)
+			return empty, nil, "", fmt.Errorf("bridge Secret has no issuing Pod UID: %w", environment.ErrSpecDrift)
 		}
 		sec.Data = data
 		sec.Annotations[bridgePodUIDKey] = pod.UID
@@ -246,12 +291,12 @@ func (c *Client) prepareBridgePod(ctx context.Context, spec environment.WorkerSp
 	if err != nil {
 		// Do not propagate a Secret write's server-side validation detail to logs.
 		if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
-			return empty, nil, errBridgePodChanged
+			return empty, nil, "", errBridgePodChanged
 		}
-		return empty, nil, fmt.Errorf("store bridge Worker leaf Secret failed (%s): %w", apierrors.ReasonForError(err), environment.ErrOperatorUnavailable)
+		return empty, nil, "", fmt.Errorf("store bridge Worker leaf Secret failed (%s): %w", apierrors.ReasonForError(err), environment.ErrOperatorUnavailable)
 	}
 	leaf, err := c.bridge.projectedLeaf(sec, pod.UID, dns)
-	return latest, leaf, err
+	return latest, leaf, dns, err
 }
 
 func (t *bridgeTrust) projectedLeaf(sec *corev1.Secret, uid, dns string) (*x509.Certificate, error) {
@@ -369,37 +414,35 @@ func (t *bridgeTrust) probeWorker(ctx context.Context, target *bridgeTarget, lea
 	return nil
 }
 
-func (c *Client) bridgeTargetEvidence(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs, uid func() string, pod environment.ResidentPod, leaf *x509.Certificate) (*bridgeTarget, func() error, error) {
+func (c *Client) bridgeTargetEvidence(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs, uid func() string, pod environment.ResidentPod, leaf *x509.Certificate, dns string) (*bridgeTarget, func() error) {
 	if pod.UID == "" || !pod.Ready || !pod.Initialized || uid() != pod.UID {
-		return nil, nil, nil
-	}
-	dns, err := c.bridgeServiceDNS(ctx, refs)
-	if err != nil {
-		return nil, nil, err
+		return nil, nil
 	}
 	target := targetForPod(pod.UID, dns)
 	verify := func() error {
 		if err := c.bridge.probeWorker(ctx, target, leaf, c.bridgeDial); err != nil {
-			return err
+			return workerCheckFailure("tls_probe", err)
 		}
-		if _, err := c.bridgeServiceDNS(ctx, refs); err != nil {
-			return err
+		if latestDNS, err := c.bridgeServiceDNS(ctx, refs); err != nil {
+			return workerCheckFailure("service_after_probe", err)
+		} else if latestDNS != dns {
+			return workerCheckFailure("service_after_probe", errBridgePodChanged)
 		}
 		latest, err := c.currentBridgePod(ctx, spec, refs)
 		if err != nil {
-			return err
+			return workerCheckFailure("pod_after_probe", err)
 		}
 		if latest.UID != pod.UID || !latest.Ready || !latest.Initialized || uid() != pod.UID {
-			return errBridgePodChanged
+			return workerCheckFailure("pod_after_probe", errBridgePodChanged)
 		}
 		return nil
 	}
-	return target, verify, nil
+	return target, verify
 }
 
 // SyncBridgeTarget is called under the per-container lifecycle lock.
 func (c *Client) SyncBridgeTarget(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs, uid func() string) error {
-	pod, leaf, err := c.prepareBridgePod(ctx, spec, refs)
+	pod, leaf, dns, err := c.prepareBridgePod(ctx, spec, refs)
 	if err == nil && leaf != nil && !leaf.NotAfter.After(time.Now().Add(bridgeRenewal)) {
 		// The bridge loads its leaf once. Replace the Pod (including the key)
 		// under Recreate rather than hot-writing credentials to a running UID.
@@ -408,10 +451,8 @@ func (c *Client) SyncBridgeTarget(ctx context.Context, spec environment.WorkerSp
 		}
 	}
 	if err == nil && leaf != nil {
-		var target *bridgeTarget
-		var verify func() error
-		target, verify, err = c.bridgeTargetEvidence(ctx, spec, refs, uid, pod, leaf)
-		if err == nil && target != nil {
+		target, verify := c.bridgeTargetEvidence(ctx, spec, refs, uid, pod, leaf, dns)
+		if target != nil {
 			if err = c.setBridgeTarget(ctx, refs.ContainerID, target, verify); err == nil {
 				return nil
 			}
@@ -420,50 +461,50 @@ func (c *Client) SyncBridgeTarget(ctx context.Context, spec environment.WorkerSp
 	return errors.Join(err, c.setBridgeTarget(ctx, refs.ContainerID, nil, nil))
 }
 
-// VerifiedBridgePodUID reads published evidence and reverifies it without
-// mutating Kubernetes. Callers hold the lifecycle lock while using the UID.
-func (c *Client) VerifiedBridgePodUID(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs, uid func() string) (string, error) {
+// VerifiedBridgePodUID checks the private endpoint and its last published target
+// without mutating Kubernetes or requiring the lifecycle lock.
+func (c *Client) VerifiedBridgePodUID(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs, expectedUID string, uid func() string) (string, error) {
 	if c.bridge == nil || spec.Bridge == nil || spec.ContainerID != refs.ContainerID {
 		return "", environment.ErrInvalidSpec
 	}
 	pod, err := c.currentBridgePod(ctx, spec, refs)
 	if err != nil {
-		return "", err
+		return "", workerCheckFailure("pod_before_probe", err)
+	}
+	if pod.UID != "" && expectedUID != "" && pod.UID != expectedUID {
+		return "", workerCheckFailure("pod_before_probe", environment.ErrBridgeTargetChanged)
 	}
 	if pod.UID == "" || !pod.Ready || !pod.Initialized || uid() != pod.UID {
-		return "", errBridgePodChanged
+		return "", workerCheckFailure("pod_before_probe", errBridgePodChanged)
 	}
 	dns, err := c.bridgeServiceDNS(ctx, refs)
 	if err != nil {
-		return "", err
+		return "", workerCheckFailure("service_before_probe", err)
 	}
 	sec, err := c.bridgeSecret(ctx, refs)
 	if err != nil {
-		return "", err
+		return "", workerCheckFailure("leaf_secret", err)
 	}
 	if sec == nil || sec.Annotations[bridgePodUIDKey] != pod.UID {
-		return "", errBridgePodChanged
+		return "", workerCheckFailure("leaf_secret", errBridgePodChanged)
 	}
 	leaf, err := c.bridge.projectedLeaf(sec, pod.UID, dns)
 	if err != nil {
-		return "", err
+		return "", workerCheckFailure("leaf_secret", err)
 	}
-	target, verify, err := c.bridgeTargetEvidence(ctx, spec, refs, uid, pod, leaf)
-	if err != nil {
-		return "", err
-	}
+	target, verify := c.bridgeTargetEvidence(ctx, spec, refs, uid, pod, leaf, dns)
 	if target == nil {
-		return "", errBridgePodChanged
-	}
-	published, err := c.bridgeTargetPublished(ctx, refs.ContainerID, target)
-	if err != nil {
-		return "", err
-	}
-	if !published {
-		return "", errBridgePodChanged
+		return "", workerCheckFailure("ipc_before_probe", errBridgePodChanged)
 	}
 	if err := verify(); err != nil {
 		return "", err
+	}
+	published, err := c.bridgeTargetPublished(ctx, refs.ContainerID, target)
+	if err != nil {
+		return "", workerCheckFailure("published_target", err)
+	}
+	if !published {
+		return "", &environment.WorkerCheckError{Stage: "published_target", Reason: "withdrawn_or_changed", Err: errBridgePodChanged}
 	}
 	return pod.UID, nil
 }

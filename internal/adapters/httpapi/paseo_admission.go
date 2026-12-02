@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -93,10 +94,20 @@ func paseoPost[T, R any](mux *http.ServeMux, action string, f func(context.Conte
 			writePaseoAdmissionError(w, errPaseoRequest)
 			return
 		}
+		start := time.Now()
 		result, err := f(r.Context(), data)
 		if err != nil {
+			var failure *controlplane.PaseoAdmissionError
+			if !errors.As(err, &failure) {
+				slog.Warn("Paseo admission failed", "action", action, "elapsed", time.Since(start), "code", controlplane.PaseoTargetUnavailable, "stage", "request", "reason", "unclassified")
+			} else if failure.Stage != "" {
+				slog.Warn("Paseo admission failed", "action", action, "elapsed", time.Since(start), "code", failure.Code, "stage", failure.Stage, "reason", failure.Reason)
+			}
 			writePaseoAdmissionError(w, err)
 			return
+		}
+		if elapsed := time.Since(start); elapsed >= time.Second {
+			slog.Info("Paseo admission completed", "action", action, "elapsed", elapsed)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(result)
@@ -105,7 +116,7 @@ func paseoPost[T, R any](mux *http.ServeMux, action string, f func(context.Conte
 
 func writePaseoAdmissionError(w http.ResponseWriter, err error) {
 	var failure *controlplane.PaseoAdmissionError
-	code, status := controlplane.PaseoTemporary, http.StatusServiceUnavailable
+	code, status := controlplane.PaseoTargetUnavailable, http.StatusServiceUnavailable
 	if errors.As(err, &failure) {
 		code = failure.Code
 		switch code {

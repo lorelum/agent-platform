@@ -23,19 +23,21 @@ test('OMP requires both accepted files before any native operation', async () =>
 });
 test('recheck excludes scope changes while native failure preserves other OMP results without leaking errors', async () => {
   const f = fixture();
-  for (const id of ['a', 'b', 'c']) f.agents.set(id, { id, provider: 'omp', cwd: '/workspace', labels: {} });
+  for (const id of ['a', 'b', 'c', 'd']) f.agents.set(id, { id, provider: 'omp', cwd: '/workspace', labels: {} });
   f.client.fetchAgent = async ({ agentId }) => {
     const agent = f.agents.get(agentId);
     if (agentId === 'a' && agent) agent.provider = 'codex';
     return agent ? { agent } : null;
   };
   f.client.refreshAgent = async (id) => {
-    if (id === 'b') { const error = new Error('sensitive provider response'); error.name = 'DaemonRpcError'; throw error; }
+    if (id === 'b' || id === 'c') throw Object.assign(new Error('sensitive provider response'), {
+      name: 'DaemonRpcError', code: id === 'b' ? 'agent_refresh_rejected' : 'agent_refresh_failed',
+    });
     f.reloaded.push(id); return { status: 'agent_refreshed', agentId: id, requestId: '', timelineSize: 0 };
   };
   const result = await applyOmpConfig(f.deps, configSHA, modelsSHA);
-  assert.deepEqual(result.sessions.map((session) => session.status), ['skipped', 'failed', 'succeeded']);
-  assert.deepEqual(f.reloaded, ['c']);
+  assert.deepEqual(result.sessions.map((session) => session.status), ['skipped', 'failed', 'unknown', 'succeeded']);
+  assert.deepEqual(f.reloaded, ['d']);
   assert.doesNotMatch(JSON.stringify(result), /sensitive provider response/);
 });
 test('an accepted reload timeout is unknown, not retried, and does not suppress the next target', async () => {
