@@ -223,8 +223,9 @@ func validateSpec(spec *environment.WorkerSpec) error {
 		if ref.EnvVar == "PASEO_HOME" {
 			return fmt.Errorf("%w: PASEO_HOME is bound to the identity mount", environment.ErrInvalidSpec)
 		}
-		if ref.EnvVar == "PASEO_WORKER_URL" {
-			return fmt.Errorf("%w: PASEO_WORKER_URL is derived by the control plane", environment.ErrInvalidSpec)
+		switch ref.EnvVar {
+		case "PASEO_WORKER_URL", "PASEO_WORKER_HOST", "PASEO_WORKER_TLS_SERVER_NAME":
+			return fmt.Errorf("%w: %s is derived by the control plane", environment.ErrInvalidSpec, ref.EnvVar)
 		}
 		if !envVarNameRe.MatchString(ref.EnvVar) {
 			return fmt.Errorf("%w: secret ref env var %q 不合法", environment.ErrInvalidSpec, ref.EnvVar)

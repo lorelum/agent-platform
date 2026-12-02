@@ -10,7 +10,9 @@ import (
 
 // BridgeWorker binds the resident to its WorkerOps endpoint on Central.
 type BridgeWorker struct {
-	WorkerURL string
+	WorkerURL           string
+	WorkerHost          string
+	WorkerTLSServerName string
 }
 
 // BridgeResolver supplies startup configuration for a resident.

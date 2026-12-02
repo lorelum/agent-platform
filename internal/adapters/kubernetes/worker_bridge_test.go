@@ -110,7 +110,11 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	app := agentconfig.NewApplication(store, nil, env, nil, nil)
 	controlplane.NewCreator(store, env, app, 0)
 	workerBridge := func(id string, _ environment.ResidentCombination) (environment.BridgeWorker, error) {
-		return environment.BridgeWorker{WorkerURL: "wss://" + id + ".example.test/ws"}, nil
+		return environment.BridgeWorker{
+			WorkerURL:           "wss://paseo-central.agents.svc:6767/ws",
+			WorkerHost:          id + ".example.test",
+			WorkerTLSServerName: "paseo-workerops.example.test",
+		}, nil
 	}
 	if err := env.SetWorkerBridge(workerBridge); err != nil {
 		t.Fatal(err)
@@ -156,14 +160,18 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	reconcile() // settle the accepted template before simulating its controller.
 	for _, id := range []string{workerA, workerB} {
 		dep := bridgeMust(deployments.Get(ctx, id, metav1.GetOptions{}))
-		var urls []string
+		want := map[string]string{
+			"PASEO_WORKER_URL":             "wss://paseo-central.agents.svc:6767/ws",
+			"PASEO_WORKER_HOST":            id + ".example.test",
+			"PASEO_WORKER_TLS_SERVER_NAME": "paseo-workerops.example.test",
+		}
 		for _, value := range dep.Spec.Template.Spec.Containers[0].Env {
-			if value.Name == "PASEO_WORKER_URL" {
-				urls = append(urls, value.Value)
+			if expected, ok := want[value.Name]; ok && value.Value == expected {
+				delete(want, value.Name)
 			}
 		}
-		if len(urls) != 1 || urls[0] != "wss://"+id+".example.test/ws" {
-			t.Fatalf("Worker %s got endpoints %v", id, urls)
+		if len(want) != 0 {
+			t.Fatalf("Worker %s missing WorkerOps endpoint settings: %v", id, want)
 		}
 	}
 	createPod := func(id, uid string) *corev1.Pod {

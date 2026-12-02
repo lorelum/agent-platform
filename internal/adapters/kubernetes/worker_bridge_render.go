@@ -25,15 +25,19 @@ func bridgeSecretName(id string) string { return id + "-bridge-tls" }
 
 func renderBridgePod(dep *appsv1.Deployment, spec environment.WorkerSpec) error {
 	endpoint, err := url.Parse(spec.Bridge.WorkerURL)
-	if err != nil || endpoint.Scheme != "wss" || endpoint.Host != endpoint.Hostname() || endpoint.User != nil ||
+	if err != nil || endpoint.Scheme != "wss" || endpoint.User != nil ||
 		endpoint.EscapedPath() != "/ws" || endpoint.ForceQuery || endpoint.RawQuery != "" || endpoint.Fragment != "" ||
-		len(validation.IsDNS1123Subdomain(endpoint.Host)) != 0 {
-		return fmt.Errorf("invalid Central Worker URL: %w", environment.ErrInvalidSpec)
+		len(validation.IsDNS1123Subdomain(endpoint.Hostname())) != 0 ||
+		len(validation.IsDNS1123Subdomain(spec.Bridge.WorkerHost)) != 0 ||
+		len(validation.IsDNS1123Subdomain(spec.Bridge.WorkerTLSServerName)) != 0 {
+		return fmt.Errorf("invalid Central WorkerOps endpoint: %w", environment.ErrInvalidSpec)
 	}
 	pod := &dep.Spec.Template.Spec
 	worker := &pod.Containers[0]
 	worker.Env = append(worker.Env,
 		corev1.EnvVar{Name: "PASEO_WORKER_URL", Value: spec.Bridge.WorkerURL},
+		corev1.EnvVar{Name: "PASEO_WORKER_HOST", Value: spec.Bridge.WorkerHost},
+		corev1.EnvVar{Name: "PASEO_WORKER_TLS_SERVER_NAME", Value: spec.Bridge.WorkerTLSServerName},
 		bridgeFieldEnv("WORKER_BRIDGE_POD_UID", "metadata.uid"),
 		bridgeFieldEnv("AP_BRIDGE_POD_IP", "status.podIP"),
 		corev1.EnvVar{Name: "WORKER_BRIDGE_LISTEN", Value: "$(AP_BRIDGE_POD_IP):4601"},

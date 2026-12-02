@@ -34,8 +34,14 @@ func configureCentralPaseo(ctx context.Context, cfg *config.Config, k8sClient *k
 	}); err != nil {
 		return fmt.Errorf("configure resident Worker trust: %w", err)
 	}
+	workerOpsURL := "wss://" + net.JoinHostPort("paseo-central."+cfg.K8sNamespace+".svc", "6767") + "/ws"
+	workerOpsTLSName := "paseo-workerops." + cfg.PaseoDomainSuffix
 	return lifecycle.SetWorkerBridge(func(id string, _ environment.ResidentCombination) (environment.BridgeWorker, error) {
-		return environment.BridgeWorker{WorkerURL: "wss://" + id + "." + cfg.PaseoDomainSuffix + "/ws"}, nil
+		return environment.BridgeWorker{
+			WorkerURL:           workerOpsURL,
+			WorkerHost:          id + "." + cfg.PaseoDomainSuffix,
+			WorkerTLSServerName: workerOpsTLSName,
+		}, nil
 	})
 }
 
