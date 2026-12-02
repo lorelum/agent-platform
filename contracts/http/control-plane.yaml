@@ -664,8 +664,8 @@ paths:
       description: >-
         必须重新验证确认摘要，绑定目标、确定内容、环境revision与实际原生布局。完整覆盖本地修改；
         clear显式删除对应用户文件，空content写空文件不等于删除。不改项目、另一agent、skills或其他来源。
-        受理固定内容，超时未知不重放。reload仅目标agent未归档顶层会话，沿用排除internal/background/子会话；
-        不重启共享Paseo/Pod、不发送消息、不续跑。当前操作摘要合并文件与请求的Reload结果，不证明原生实际采用。
+        受理固定内容，超时未知不重放。reload仅尝试刷新目标agent空闲且未归档的顶层会话，排除internal/background/子会话。
+        文件交付和刷新分别返回，原生采用需单独核实。
       requestBody:
         required: true
         content:
@@ -691,7 +691,7 @@ paths:
             schema: { $ref: '#/components/schemas/InstructionApplyRequest' }
       responses:
         '200':
-          description: 变化返回409要求重新确认；不静默删除遮蔽来源
+          description: 确认目标文件、配置内容（清除时省略）、原生诊断和reload选择。内容或前提变化时应用返回409，须重新预览。
           content:
             application/json:
               schema: { $ref: '#/components/schemas/InstructionConfirmation' }
@@ -965,10 +965,10 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
         '200':
-          description: 本批确定内容与布局的确认摘要；不返回目录长清单或扫描Pod差异
+          description: 返回本批可能替换的同名目录、reload选择和确认摘要
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/InjectionConfirmation' }
+              schema: { $ref: '#/components/schemas/WorkerSkillsPreview' }
         default: { $ref: '#/components/responses/Internal' }
   /v1/containers/{containerId}/skills/inventory:
     parameters:
@@ -1001,8 +1001,8 @@ paths:
         running且实际skills/inspect布局可用才受理。本批新增不同名目录，同名目录整体替换，覆盖本地修改及额外文件；
         其他目录一律保留，包括此前注入但已从模板移除或改名的旧目录。变化返回409要求重新确认。
         受理固定内容，发IPC前累计登记准确责任，同名更新不重复登记。超时/断线unknown，不自动重发。
-        reload=true会中断已安装Codex/OMP未归档顶层会话，排除internal/background/parent-labelled；
-        不重启Paseo/Pod、不续跑；当前操作摘要合并文件与请求的Reload结果，不证明原生实际采用。
+        reload=true仅尝试刷新已安装Codex/OMP空闲且未归档的顶层会话，排除internal/background/parent-labelled。
+        分别返回目录交付和刷新状态，原生采用需单独核实。
       requestBody:
         required: true
         content:
@@ -3777,7 +3777,7 @@ components:
         agents: { type: array, minItems: 1, maxItems: 2, uniqueItems: true, items: { type: string, enum: [codex, omp] } }
         sourceIds: { type: array, maxItems: 64, uniqueItems: true, items: { type: string } }
         upsertSourceId: { type: string, pattern: '^mcp-[0-9a-f]{24}$', description: Add or update this private source for the selected agents while retaining each agent's other accepted sources. Requires empty sourceIds. }
-        reload: { type: boolean, description: Interrupt only eligible selected providers' unarchived top-level sessions; no history/model mutation or automatic replay. }
+        reload: { type: boolean, description: Request refresh of eligible idle unarchived top-level sessions of selected providers. Active work and pending approvals continue. }
         confirmation: { type: string, description: Required for acceptance; obtained from preview. }
         bindings: { type: object, additionalProperties: { $ref: '#/components/schemas/MCPBinding' }, description: Explicit consumer values for public IDs only; never echoed in preview or operation results. }
     MCPPreview:
@@ -3802,11 +3802,38 @@ components:
         agents: { type: array, items: { type: string, enum: [codex, omp] } }
         reload: { type: boolean }
         delivery: { type: object, additionalProperties: { type: string, enum: [succeeded, failed, unknown] } }
-        native: { type: object, additionalProperties: true, description: Independent provider discovery and per-session ReloadResult; ACK is not MCP readiness. }
+        native:
+          type: object
+          additionalProperties: { $ref: '#/components/schemas/MCPRefreshEvidence' }
+          description: Per-provider discovery and session refresh evidence.
         connection: { type: string, enum: [unknown], description: Public native session MCP readiness is not exposed by the locked Paseo API. }
         registration: { type: string, enum: [unknown] }
         adoption: { type: string, enum: [unknown] }
         reason: { type: string, description: Sanitized reason code. }
+    MCPRefreshEvidence:
+      type: object
+      required: [discovery, directories, sessions]
+      properties:
+        discovery: { $ref: '#/components/schemas/CatalogOutcome' }
+        directories:
+          type: array
+          items:
+            allOf:
+              - { $ref: '#/components/schemas/CatalogOutcome' }
+              - type: object
+                required: [cwd]
+                properties:
+                  cwd: { type: string }
+        sessions:
+          type: array
+          items:
+            allOf:
+              - { $ref: '#/components/schemas/CatalogOutcome' }
+              - type: object
+                required: [agentId, cwd]
+                properties:
+                  agentId: { type: string }
+                  cwd: { type: string }
     MCPSnapshot:
       type: object
       required: [agents, owned]
@@ -3923,7 +3950,7 @@ components:
         agent: { type: string, enum: [codex, omp] }
         configId: { type: string, description: clear=false时必填，必须属于对应agent }
         clear: { type: boolean }
-        reload: { type: boolean }
+        reload: { type: boolean, description: true请求刷新目标Agent的空闲会话，false只操作文件。清除使用同一选择。 }
         confirmation: { type: string, description: 应用时必填对应preview摘要 }
     InstructionPreview:
       type: object
@@ -3948,20 +3975,39 @@ components:
       allOf:
         - { $ref: '#/components/schemas/InjectionConfirmation' }
         - type: object
-          required: [agent, clear, reload]
+          required: [agent, clear, reload, path]
           properties:
             agent: { type: string, enum: [codex, omp] }
             clear: { type: boolean }
             reload: { type: boolean }
-            path: { type: string, description: 仅显式清除确认返回 }
-            warning: { type: string, description: 仅显式清除确认返回 }
+            configId: { type: string, description: 覆盖时返回。 }
+            snapshot:
+              type: object
+              required: [name, content]
+              properties:
+                name: { type: string }
+                content: { type: string }
+            path: { type: string }
+            warning: { type: string, description: 原生覆盖或上下文发现诊断 }
     InjectionOperation:
       type: object
-      required: [id, status]
+      required: [id, status, reload]
       properties:
         id: { type: string }
-        status: { type: string, enum: [accepted, dispatched, completed, failed, partial, unknown], description: completed仅在文件与请求的Reload均已确认时返回 }
+        status: { type: string, enum: [accepted, dispatched, completed, failed, partial, unknown], description: completed要求文件交付及所请求的刷新均已确认。可能有零个匹配会话。 }
         reason: { type: string }
+        reload: { type: boolean, description: 是否请求刷新空闲会话 }
+        file: { type: string, enum: [succeeded, failed, unknown], description: Instructions用户文件结果 }
+        items:
+          type: array
+          description: Skills逐目录交付结果
+          items:
+            type: object
+            required: [directory, status]
+            properties:
+              directory: { type: string }
+              status: { type: string, enum: [succeeded, failed, unknown] }
+        reloadStatus: { type: string, enum: [completed, partial, unknown], description: 请求刷新后的汇总结果。completed可以对应零个匹配会话。 }
     WorkerInstructionState:
       allOf:
         - { $ref: '#/components/schemas/InjectionOperation' }
@@ -3971,7 +4017,7 @@ components:
             agent: { type: string, enum: [codex, omp] }
             instruction:
               type: object
-              description: 仅有已记录名称且尚未确认清除的指令返回；成功要求文件与请求的 Reload 均已确认，部分失败归为失败；不证明原生采用，不返回会话详情。
+              description: 仅有已记录名称且尚未确认清除的指令返回。状态仅描述文件交付。
               required: [name, status]
               properties:
                 name: { type: string }
@@ -4073,13 +4119,20 @@ components:
       properties:
         replace: { type: array, items: { type: string } }
         confirmation: { type: string }
+    WorkerSkillsPreview:
+      allOf:
+        - { $ref: '#/components/schemas/SkillsPreview' }
+        - type: object
+          required: [reload]
+          properties:
+            reload: { type: boolean }
     SkillsApplyRequest:
       type: object
       required: [templateId, reload]
       additionalProperties: false
       properties:
         templateId: { type: string }
-        reload: { type: boolean }
+        reload: { type: boolean, description: true请求刷新空闲会话，false仅写入目录 }
         confirmation: { type: string, description: 注入必填对应预览摘要 }
     WorkerSkills:
       type: object

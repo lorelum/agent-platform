@@ -2,9 +2,11 @@ import type { DaemonClient, FetchAgentsOptions } from '@getpaseo/client/internal
 
 export type Outcome = { status: 'succeeded' | 'failed' | 'unknown' | 'skipped'; reason?: string };
 type Agent = { id: string; provider: string; cwd: string; workspaceId?: string; archivedAt?: string | null; internal?: boolean; labels: Record<string, string> };
-export type ReloadClient = Pick<DaemonClient, 'close' | 'refreshProvidersSnapshot' | 'listProviderModels' | 'refreshAgent'> & {
+export type ActiveRefreshResult = 'refreshed' | 'rejected' | 'unsupported';
+export type ReloadClient = Pick<DaemonClient, 'close' | 'refreshProvidersSnapshot' | 'listProviderModels'> & {
   fetchAgents(options?: FetchAgentsOptions): Promise<{ entries: { agent: Agent }[]; pageInfo: { nextCursor: string | null; hasMore: boolean } }>;
   fetchAgent(options: { agentId: string }): Promise<{ agent: Agent } | null>;
+  refreshActiveAgent(agentId: string, signal: AbortSignal): Promise<ActiveRefreshResult>;
 };
 export type ReloadResult = {
   discovery: Outcome;
@@ -32,8 +34,7 @@ async function bounded<T>(operation: () => Promise<T>, ms: number): Promise<T> {
   } finally { clearTimeout(timer); }
 }
 function failure(error: unknown, refreshing = false): Outcome {
-  if (error instanceof Error && error.name === 'DaemonRpcError' &&
-      (!refreshing || ('code' in error && error.code === 'agent_refresh_rejected'))) {
+  if (!refreshing && error instanceof Error && error.name === 'DaemonRpcError') {
     return { status: 'failed', reason: 'native-operation-failed' };
   }
   return { status: 'unknown', reason: error instanceof Deadline ? 'deadline' : 'native-operation-unconfirmed' };
@@ -123,7 +124,7 @@ async function reload(
       const known = currentAgents.get(session.agentId);
       if (!known || known.cwd !== original.cwd || known.workspaceId !== original.workspaceId) { session.reason = 'scope-changed'; continue; }
       if (confirmDirectory && !confirmed.has(session.cwd)) { session.reason = 'directory-unconfirmed'; continue; }
-      let refreshing = false;
+      let refresh: AbortController | undefined;
       try {
         const latest = await call(() => client.fetchAgent({ agentId: session.agentId }));
         if (!latest || !eligible(latest.agent, provider) || latest.agent.cwd !== original.cwd || latest.agent.workspaceId !== original.workspaceId) {
@@ -131,10 +132,18 @@ async function reload(
         }
         if (!projectionCurrent()) { result.projectionChanged = true; break; }
         // After dispatch the old runtime may have closed, even if the RPC returned an error.
-        refreshing = true;
-        await call(() => client.refreshAgent(session.agentId));
-        session.status = 'succeeded'; delete session.reason;
-      } catch (error) { Object.assign(session, failure(error, refreshing)); }
+        const controller = new AbortController();
+        refresh = controller;
+        const outcome = await call(() => client.refreshActiveAgent(session.agentId, controller.signal));
+        if (outcome === 'refreshed') {
+          session.status = 'succeeded';
+          delete session.reason;
+        } else {
+          session.status = 'failed';
+          session.reason = outcome === 'unsupported' ? 'protected-refresh-unavailable' : 'native-operation-failed';
+        }
+      } catch (error) { Object.assign(session, failure(error, refresh !== undefined)); }
+      finally { refresh?.abort(); }
     }
     if (!projectionCurrent()) result.projectionChanged = true;
     return result;

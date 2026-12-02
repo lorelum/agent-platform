@@ -83,14 +83,32 @@ it('retains management authority while opening, closing, and switching resource 
   } finally { await view.close(); }
 });
 
-it('shows a directly applied public MCP in native inventory and keeps it selected when switching to its Agent', async () => {
+it('keeps a public MCP selected for its Agent and confirms clear with zero matching sessions', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const source = { id: 'public-mcp-v2', name: 'Shared MCP fixture', revision: 2, transport: 'http', enabled: true };
-  const fetchMock = vi.fn(async (path: string) => {
-    if (path === '/v1/mcp-sources') return Response.json({ items: [] });
-    if (path === '/v1/containers/fixture/mcp') return Response.json({ snapshot: { agents: { codex: [], omp: [source] } }, operation: { status: 'completed' } });
-    if (path === '/v1/containers/fixture/mcp/native') return Response.json({ agents: { codex: { status: 'current', entries: [] }, omp: { status: 'current', entries: [{ name: source.id, source: 'platform', state: 'current', supported: true }] } } });
-    throw new Error(`Unexpected request: ${path}`);
+  const path = '/v1/containers/fixture/mcp';
+  const writes: { path: string; body: unknown }[] = [];
+  let cleared = false;
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') {
+      writes.push({ path: url, body: JSON.parse(String(init.body)) });
+      if (url === `${path}/preview`) return Response.json({ agents: ['omp'], sourceIds: [], reload: true, sources: [], confirmation: 'clear-omp' });
+      if (url === path) {
+        cleared = true;
+        return Response.json({ id: 'clear-operation' }, { status: 202 });
+      }
+    }
+    if (url === '/v1/mcp-sources') return Response.json({ items: [] });
+    if (url === path) return Response.json({
+      snapshot: { agents: { codex: [], omp: cleared ? [] : [source] } },
+      operation: cleared ? {
+        id: 'clear-operation', status: 'completed', agents: ['omp'], reload: true, delivery: { omp: 'succeeded' },
+        native: { omp: { discovery: { status: 'succeeded' }, directories: [], sessions: [] } },
+        connection: 'unknown', registration: 'unknown', adoption: 'unknown',
+      } : { status: 'completed' },
+    });
+    if (url === `${path}/native`) return Response.json({ agents: { codex: { status: 'current', entries: [] }, omp: { status: 'current', entries: cleared ? [] : [{ name: source.id, source: 'platform', state: 'current', supported: true }] } } });
+    throw new Error(`Unexpected request: ${url}`);
   });
   vi.stubGlobal('fetch', fetchMock);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -112,6 +130,25 @@ it('shows a directly applied public MCP in native inventory and keeps it selecte
     const selected = host.querySelector('[aria-label="选择 MCP"] [aria-label="Shared MCP fixture"]');
     expect(selected?.getAttribute('aria-pressed')).toBe('true');
     expect(selected?.textContent).toContain('团队共享');
+    const clickText = async (selector: string, label: string) => {
+      const element = [...document.querySelectorAll<HTMLElement>(selector)].find((item) => item.textContent?.trim() === label);
+      if (!element) throw new Error(`Missing control ${label}`);
+      await act(async () => element.click());
+    };
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="应用方式"]')?.click());
+    await clickText('[role="option"]', '写入并刷新空闲会话');
+    await act(async () => (selected as HTMLButtonElement).click());
+    await clickText('button', '预览清除');
+    expect(writes).toEqual([{ path: `${path}/preview`, body: { agents: ['omp'], sourceIds: [], reload: true } }]);
+    await clickText('button', '确认清除');
+    expect(writes[1]).toEqual({ path, body: { agents: ['omp'], sourceIds: [], reload: true, confirmation: 'clear-omp' } });
+    await act(async () => {
+      await vi.waitFor(() => {
+        const outcome = host.querySelector('[aria-label="本次应用结果"]');
+        expect(outcome?.textContent).toContain('没有匹配的会话');
+        expect(outcome?.textContent).toContain('原生采用 结果未知');
+      });
+    });
   } finally {
     await act(async () => root.unmount());
     router.dispose(); client.clear(); host.remove(); vi.unstubAllGlobals();

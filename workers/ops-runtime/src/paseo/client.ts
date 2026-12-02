@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { DaemonClient } from '@getpaseo/client/internal/daemon-client';
 import WebSocket from 'ws';
+import type { ActiveRefreshResult, ReloadClient } from './reload.js';
 
 /** Connect only to this Worker's configured Paseo endpoint. */
-export async function connectLocalPaseo(): Promise<DaemonClient> {
+export async function connectLocalPaseo(): Promise<ReloadClient> {
   const url = process.env.PASEO_WORKER_URL;
   if (!url?.trim()) throw new Error('PASEO_WORKER_URL is required for native operations');
   const password = process.env.PASEO_PASSWORD;
@@ -12,6 +13,7 @@ export async function connectLocalPaseo(): Promise<DaemonClient> {
   const tlsServerName = process.env.PASEO_WORKER_TLS_SERVER_NAME;
   if (!host) throw new Error('PASEO_WORKER_HOST is required for native operations');
   if (!tlsServerName) throw new Error('PASEO_WORKER_TLS_SERVER_NAME is required for native operations');
+  let socket: WebSocket | undefined;
   const client = new DaemonClient({
     url,
     webSocketFactory: (address, options) => {
@@ -19,14 +21,15 @@ export async function connectLocalPaseo(): Promise<DaemonClient> {
         headers: { ...options?.headers, Host: host },
         servername: tlsServerName,
       };
-      const socket = new WebSocket(address, options?.protocols, tlsOptions);
+      const connection = new WebSocket(address, options?.protocols, tlsOptions);
+      socket = connection;
       return {
-        get readyState() { return socket.readyState; },
-        get bufferedAmount() { return socket.bufferedAmount; },
-        send: (data) => socket.send(data),
-        close: (code, reason) => socket.close(code, reason),
-        on: (event, listener) => { socket.on(event, listener); },
-        off: (event, listener) => { socket.off(event, listener); },
+        get readyState() { return connection.readyState; },
+        get bufferedAmount() { return connection.bufferedAmount; },
+        send: (data) => connection.send(data),
+        close: (code, reason) => connection.close(code, reason),
+        on: (event, listener) => { connection.on(event, listener); },
+        off: (event, listener) => { connection.off(event, listener); },
       };
     },
     clientId: `catalog-${randomUUID()}`,
@@ -44,7 +47,48 @@ export async function connectLocalPaseo(): Promise<DaemonClient> {
   });
   try {
     await client.connect();
-    return client;
+    return {
+      close: client.close.bind(client),
+      fetchAgents: client.fetchAgents.bind(client),
+      fetchAgent: client.fetchAgent.bind(client),
+      refreshProvidersSnapshot: client.refreshProvidersSnapshot.bind(client),
+      listProviderModels: client.listProviderModels.bind(client),
+      async refreshActiveAgent(agentId, signal) {
+        const connection = socket;
+        if (!client.isConnected || connection?.readyState !== WebSocket.OPEN) {
+          throw new Error('Paseo connection closed');
+        }
+        signal.throwIfAborted();
+        const requestId = randomUUID();
+        const requestType = 'refresh_active_agent_request';
+        const { promise, resolve, reject } = Promise.withResolvers<ActiveRefreshResult>();
+        const unsubscribe = client.subscribeRawMessages((message) => {
+          if (message.type === 'status' && message.payload.status === 'agent_refreshed' &&
+              message.payload.requestId === requestId && message.payload.agentId === agentId) {
+            resolve('refreshed');
+          } else if (message.type === 'rpc_error' && message.payload.requestId === requestId) {
+            if (message.payload.code === 'unknown_schema') resolve('unsupported');
+            else if (message.payload.code === 'agent_refresh_rejected') resolve('rejected');
+            else reject(new Error('Paseo refresh unconfirmed'));
+          }
+        });
+        const abort = () => reject(signal.reason);
+        const disconnect = () => reject(new Error('Paseo connection closed'));
+        signal.addEventListener('abort', abort, { once: true });
+        connection.once('close', disconnect);
+        try {
+          // Only this RPC bypasses the SDK's outbound schema.
+          connection.send(JSON.stringify({ type: 'session', message: { type: requestType, agentId, requestId } }), (error) => {
+            if (error) reject(new Error('Paseo refresh send failed'));
+          });
+          return await promise;
+        } finally {
+          unsubscribe();
+          signal.removeEventListener('abort', abort);
+          connection.off('close', disconnect);
+        }
+      },
+    };
   } catch (error) {
     await client.close();
     throw error;

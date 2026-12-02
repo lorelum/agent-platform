@@ -3,9 +3,10 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, readJson } from '../../api/client';
-import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu, StatusBadge, ToggleSwitch } from '../../shared/ui';
+import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu, StatusBadge } from '../../shared/ui';
 import type { IconName } from '../../shared/ui';
 import { listMCPSources } from './mcp-api';
+import { AssemblyReload, AssemblyReloadChoice, assemblyReloadSummary } from './AssemblyReload';
 import './config-pages.css';
 
 type Agent = 'codex' | 'omp';
@@ -83,10 +84,11 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
     const nextAgents = next === 'both' ? installed : [next];
     const entries = nextAgents.flatMap((agent) => state.data?.snapshot.agents[agent] ?? []);
     const ids = [...new Set(entries.flatMap((entry) => entry.id && isSelectable(entry.id) ? [entry.id] : []))];
-    setDraft({ target: next, ids, reload: false });
+    setDraft({ target: next, ids, reload });
   }
 
   async function prepare() {
+    if (disabled || uncertain || preview || !targets.length) return;
     setBusy(true);
     setError(null);
     try {
@@ -102,10 +104,11 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
   }
 
   async function apply() {
-    if (!preview || busy) return;
+    if (!preview || disabled) return;
     setBusy(true);
     setError(null);
     setUncertain(false);
+    setSubmittedId(null);
     let acceptedRequest = false;
     try {
       const receipt = await readJson<Schemas['MCPOperation']>(await authedFetch(`/v1/containers/${id}/mcp`, {
@@ -117,13 +120,11 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
       setPreview(null);
     } catch (err) {
       setError(err);
-      if (!(err instanceof ApiError && err.status >= 400 && err.status < 500)) {
-        setUncertain(true);
-        setPreview(null);
-      }
+      setPreview(null);
+      setUncertain(!(err instanceof ApiError && err.status >= 400 && err.status < 500));
     } finally {
       await state.refetch();
-      if (acceptedRequest) setDraft({ target, ids: preview.sourceIds, reload: false });
+      if (acceptedRequest) setDraft({ target, ids: preview.sourceIds, reload: preview.reload });
       setBusy(false);
     }
   }
@@ -134,7 +135,10 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
         <h3>MCP</h3>
         <div className="row">
           <Link className="btn btn-ghost btn-small" to="/mcp">管理配置</Link>
-          <button type="button" className="btn btn-ghost btn-icon-only btn-small" aria-label="刷新 MCP 状态" title="刷新 MCP 状态" disabled={busy || state.isFetching || sources.isFetching || native.isFetching} onClick={() => { void state.refetch(); void sources.refetch(); if (running) void native.refetch(); }}>
+          <button type="button" className="btn btn-ghost btn-icon-only btn-small" aria-label="刷新 MCP 状态" title="刷新 MCP 状态" disabled={busy || state.isFetching || sources.isFetching || native.isFetching} onClick={async () => {
+            const [latest] = await Promise.all([state.refetch(), sources.refetch(), running ? native.refetch() : null]);
+            if (latest.isSuccess) setUncertain(false);
+          }}>
             <Icon name="refresh" size={14} className={state.isFetching || sources.isFetching || native.isFetching ? 'spin' : undefined} />
           </button>
         </div>
@@ -185,14 +189,23 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
             <div className="row"><span className="muted">没有匹配的 MCP</span>{needle ? <button type="button" className="btn btn-small" onClick={() => setKeyword('')}>清空搜索</button> : null}</div>
           ) : null}
           <div className="mcp-actions">
-            <ToggleSwitch label="同时 Reload 会话" checked={reload} disabled={disabled} onCheckedChange={(checked) => setDraft({ target, ids: selected, reload: checked })} />
-            <button type="button" className={selected.length === 0 && accepted.length > 0 ? 'btn btn-danger' : 'btn btn-primary'} disabled={disabled || targets.length === 0 || (selected.length === 0 && accepted.length === 0)} onClick={() => void prepare()}>{busy ? '处理中…' : inFlight ? '执行中…' : selected.length === 0 && accepted.length > 0 ? '清除配置' : '应用'}</button>
+            <AssemblyReload reload={reload} disabled={disabled || !!preview} onChange={(value) => setDraft({ target, ids: selected, reload: value })} />
+            <button type="button" className={selected.length === 0 && accepted.length > 0 ? 'btn btn-danger' : 'btn btn-primary'} disabled={disabled || uncertain || !!preview || targets.length === 0 || (selected.length === 0 && accepted.length === 0)} onClick={() => void prepare()}>{busy ? '处理中…' : inFlight ? '执行中…' : selected.length === 0 && accepted.length > 0 ? '预览清除' : '预览应用'}</button>
           </div>
           {uncertain || currentOperation || submittedId ? (
             <div className="application-feedback" role="status" aria-label="本次应用结果">
               <span className="resource-meta">本次应用</span>
-              <StatusBadge value={uncertain ? 'unknown' : currentOperation?.status ?? 'accepted'} />
-              {currentOperation ? currentOperation.agents.map((agent) => <span className="badge" key={agent}>{AGENT_LABELS[agent]} · {currentOperation.delivery[agent] === 'succeeded' ? '配置已交付' : currentOperation.delivery[agent] === 'failed' ? '失败' : '结果未知'}</span>) : <span className="resource-meta">结果未知</span>}
+              {currentOperation ? <>
+                {currentOperation.status === 'partial' ? <span>部分结果待核实</span> : <StatusBadge value={currentOperation.status} />}
+                {currentOperation.agents.map((agent) => <div className="env-stage" key={agent}>
+                  <span>{AGENT_LABELS[agent]}</span>
+                  <span>文件交付 <StatusBadge value={currentOperation.delivery[agent] ?? 'unknown'} /></span>
+                  {currentOperation.reload && !inFlight && currentOperation.delivery[agent] !== 'failed' ? <span>{mcpRefreshSummary(currentOperation.native?.[agent])}</span> : null}
+                </div>)}
+                <span>连接 <StatusBadge value={currentOperation.connection} /></span>
+                <span>注册 <StatusBadge value={currentOperation.registration} /></span>
+                <span>原生采用 <StatusBadge value={currentOperation.adoption} /></span>
+              </> : <span className="resource-meta">结果未知。请回读 MCP 状态核实。</span>}
             </div>
           ) : null}
         </>
@@ -202,14 +215,14 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
           <Field label="Agent">{AGENT_LABELS[detail.agent]}</Field><Field label="来源">{nativeSourceLabel(detail.entry)}{detail.entry.source === 'native' ? ' · 只读' : ''}</Field>
           <div className="span-2"><Field label="名称"><span className="mono">{detail.entry.name}</span></Field></div>
           <Field label="配置格式">{detail.entry.supported ? detail.entry.config?.transport : '未支持'}</Field><Field label="连接">未知</Field>
-          <Field label="生效">{reload ? '显式 Reload' : '原生加载 / 新会话'}</Field>
         </div>{detail.entry.config ? <pre className="env-code-block">{JSON.stringify(detail.entry.config, null, 2)}</pre> : null}
         <div className="dialog-actions"><button className="btn" onClick={() => setDetail(null)}>关闭</button></div></div>
       </Dialog> : null}
       {preview ? (
         <Dialog title={preview.sourceIds.length ? '确认应用 MCP' : '确认清除 MCP'} onDismiss={() => setPreview(null)} dismissDisabled={busy} wide>
           <div className="stack">
-            <div className="env-facts"><Field label="目标 Agent">{preview.agents.map((agent) => AGENT_LABELS[agent]).join(' + ')}</Field><Field label="应用方式">{preview.reload ? 'Reload · 中断会话，不续跑' : '只应用'}</Field></div>
+            <Field label="目标 Agent">{preview.agents.map((agent) => AGENT_LABELS[agent]).join(' + ')}</Field>
+            <AssemblyReloadChoice reload={preview.reload} clear={preview.sourceIds.length === 0} />
             <div className="table-scroll">
               <table className="table mcp-confirm-table">
                 <thead><tr><th>Agent</th><th>MCP</th><th>变更</th></tr></thead>
@@ -225,11 +238,20 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
             <ErrorBanner error={error} />
             <div className="dialog-actions">
               <button type="button" className="btn" disabled={busy} onClick={() => setPreview(null)}>取消</button>
-              <button type="button" className={preview.sourceIds.length ? 'btn btn-primary' : 'btn btn-danger'} disabled={busy} onClick={() => void apply()}>{busy ? '提交中…' : preview.sourceIds.length ? '确认应用' : '确认清除'}</button>
+              <button type="button" className={preview.sourceIds.length ? 'btn btn-primary' : 'btn btn-danger'} disabled={disabled} onClick={() => void apply()}>{busy ? '提交中…' : preview.sourceIds.length ? '确认应用' : '确认清除'}</button>
             </div>
           </div>
         </Dialog>
       ) : null}
     </section>
   );
+}
+
+function mcpRefreshSummary(native?: Schemas['MCPRefreshEvidence']): string {
+  if (!native) return assemblyReloadSummary();
+  const refreshed = native.sessions.filter((session) => session.status === 'succeeded').length;
+  if (native.discovery.status !== 'succeeded') return `${assemblyReloadSummary()} 已确认刷新 ${refreshed} 个会话。`;
+  if (native.sessions.length === 0) return '没有匹配的会话。';
+  if (refreshed === native.sessions.length) return `已确认刷新 ${refreshed} 个会话。`;
+  return `已确认刷新 ${refreshed} 个会话，其余结果待核实。`;
 }

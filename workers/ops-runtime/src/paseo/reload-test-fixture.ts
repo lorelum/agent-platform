@@ -1,3 +1,5 @@
+import type { ActiveRefreshResult } from './reload.js';
+
 // Stateful local-daemon fixture shared by the two native reload boundary suites.
 export function reloadFixture(provider: 'codex' | 'omp') {
   const agents = new Map<string, { id: string; provider: string; cwd: string; labels: Record<string, string>; archivedAt?: string; internal?: boolean; workspaceId?: string }>();
@@ -15,7 +17,7 @@ export function reloadFixture(provider: 'codex' | 'omp') {
     async fetchAgent({ agentId }: { agentId: string }) { const agent = agents.get(agentId); return agent ? { agent } : null; },
     async refreshProvidersSnapshot(options?: { cwd?: string; providers?: string[] }) { refreshed.push(options ?? {}); return { acknowledged: true, requestId: '' }; },
     async listProviderModels() { return { provider, models: provider === 'codex' ? [{ provider, id: 'new-model', label: 'New' }] : [], fetchedAt: '', requestId: '' }; },
-    async refreshAgent(id: string) { reloaded.push(id); return { status: 'agent_refreshed' as const, agentId: id, requestId: '', timelineSize: 0 }; },
+    async refreshActiveAgent(id: string): Promise<ActiveRefreshResult> { reloaded.push(id); return 'refreshed'; },
   };
   return { agents, client, reloaded, refreshed, listCount: () => lists };
 }

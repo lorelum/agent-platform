@@ -173,7 +173,7 @@ func (s *Server) handleContainerSkills(w http.ResponseWriter, r *http.Request) {
 			writeMappedAPIError(w, err)
 			return
 		}
-		writeJSON(w, 200, map[string]string{"confirmation": preview.Confirmation})
+		writeJSON(w, 200, map[string]any{"replace": preview.Replace, "reload": preview.Reload, "confirmation": preview.Confirmation})
 		return
 	}
 	operation, err := s.skillsApp.InjectSkills(r.Context(), id, req.TemplateID, req.Confirmation, req.Reload)

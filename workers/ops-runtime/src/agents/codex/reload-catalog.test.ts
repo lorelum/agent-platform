@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { WebSocketServer } from 'ws';
 import { IpcServer } from '../../ipc/index.js';
 import { applyCatalog, registerReloadCatalog, type ReloadCatalogDeps } from './reload-catalog.js';
 import { connectLocalPaseo } from '../../paseo/client.js';
@@ -31,6 +32,64 @@ test('native Paseo connection requires the Worker endpoint and password', async 
   process.env.PASEO_WORKER_URL = 'wss://worker.example.test/ws';
   delete process.env.PASEO_PASSWORD;
   await assert.rejects(connectLocalPaseo, /PASEO_PASSWORD is required/);
+});
+
+test('protected refresh matches replies and never sends the legacy request on old Central', async (t) => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  t.after(async () => {
+    for (const socket of server.clients) socket.terminate();
+    const closed = once(server, 'close');
+    server.close();
+    await closed;
+  });
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  for (const [key, value] of Object.entries({
+    PASEO_WORKER_URL: `ws://127.0.0.1:${address.port}/ws`,
+    PASEO_PASSWORD: 'fixture-password',
+    PASEO_WORKER_HOST: 'worker.example.test',
+    PASEO_WORKER_TLS_SERVER_NAME: 'worker.example.test',
+  })) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  const received: string[] = [];
+  server.on('connection', (socket) => {
+    const send = (type: string, payload: Record<string, unknown>) => socket.send(JSON.stringify({ type: 'session', message: { type, payload } }));
+    socket.on('message', (frame) => {
+      const envelope = JSON.parse(frame.toString());
+      if (envelope.type === 'hello') {
+        send('status', { status: 'server_info', serverId: 'fixture-central' });
+        return;
+      }
+      if (envelope.type !== 'session') return;
+      const { type, agentId, requestId } = envelope.message;
+      if (type !== 'refresh_active_agent_request' && type !== 'refresh_agent_request') return;
+      received.push(type);
+      const unsupported = { code: 'unknown_schema', error: 'Unknown request' };
+      if (agentId === 'old') {
+        send('rpc_error', { ...unsupported, requestId });
+      } else if (agentId === 'busy') {
+        send('rpc_error', { code: 'agent_refresh_rejected', error: 'Rejected', requestId });
+      } else {
+        send('rpc_error', { ...unsupported, requestId: 'other-request' });
+        send('status', { status: 'agent_refreshed', agentId: 'other-agent', requestId, timelineSize: 0 });
+        send('status', { status: 'agent_refreshed', agentId, requestId, timelineSize: 0 });
+      }
+    });
+  });
+  const client = await connectLocalPaseo();
+  try {
+    assert.equal(await client.refreshActiveAgent('new', AbortSignal.timeout(1000)), 'refreshed');
+    assert.equal(await client.refreshActiveAgent('busy', AbortSignal.timeout(1000)), 'rejected');
+    assert.equal(await client.refreshActiveAgent('old', AbortSignal.timeout(1000)), 'unsupported');
+    assert.deepEqual(received, Array(3).fill('refresh_active_agent_request'));
+  } finally { await client.close(); }
 });
 
 test('all pages deduplicate targets, exclude non-target agents and refresh each cwd', async () => {
