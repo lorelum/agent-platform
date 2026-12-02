@@ -18,10 +18,11 @@ async function dial(port) {
 }
 
 async function waitForIPC() {
-  for (let attempt = 0; ; attempt++) {
+  const deadline = performance.now() + 10_000;
+  for (;;) {
     try { return await dial(4600); }
     catch (error) {
-      if (attempt === 29 || error.code !== 'ECONNREFUSED') throw error;
+      if (error.code !== 'ECONNREFUSED' || performance.now() >= deadline) throw error;
       await sleep();
     }
   }

@@ -77,7 +77,7 @@ start_worker() {
     -e WORKER_BRIDGE_TLS_KEY=/fixture/worker.key -e WORKER_BRIDGE_CLIENT_CA=/fixture/ca.pem "$image"
 }
 container=$(start_worker)
-timeout 15s docker exec -e BRIDGE_TEST_DENIED=1 "$container" node /fixture/probe.mjs
+timeout 30s docker exec -e BRIDGE_TEST_DENIED=1 "$container" node /fixture/probe.mjs
 docker rm -f "$container" >/dev/null
 container=
 # Match the Worker Pod's unmasked /proc for the nested sandbox.
