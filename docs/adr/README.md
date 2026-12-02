@@ -15,7 +15,7 @@ ADR 记录当前架构、必要理由与安全/恢复边界；与实现同步修
 | 编号 | 当前设计 | 状态 |
 |---|---|---|
 | 0001 | [Go 编排面与 TS 运维执行端](./0001-go-migration.md) | Accepted |
-| 0002 | [worker 内 Paseo 与运维 runtime 拓扑](./0002-worker-runtime-appserver-topology.md) | Accepted |
+| 0002 | [Central Paseo 与 Worker 运维拓扑](./0002-worker-runtime-appserver-topology.md) | Accepted |
 | 0003 | [独立网关、配置快照与 Secret 边界](./0003-llm-gateway-v2.md) | Accepted |
 | 0004 | [网关 HTTPS 上游与出向安全](./0004-gateway-https-upstream-egress.md) | Accepted |
 | 0005 | [IPC TCP、单活跃连接与健康分层](./0005-ipc-deploy-transport.md) | Accepted |

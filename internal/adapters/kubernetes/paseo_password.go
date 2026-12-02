@@ -16,15 +16,23 @@ import (
 func passwordSecretName(id string) string { return id + "-paseo-password" }
 
 func (c *Client) ReadPaseoPassword(ctx context.Context, id string) (string, error) {
+	password, _, err := c.ReadPaseoPasswordGeneration(ctx, id)
+	return password, err
+}
+
+// ReadPaseoPasswordGeneration reads the credential and its immutable Secret UID
+// from one API result so a replacement cannot renew a previous authorization.
+func (c *Client) ReadPaseoPasswordGeneration(ctx context.Context, id string) (string, string, error) {
 	name := passwordSecretName(id)
 	secret, err := c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return "", fmt.Errorf("%w: Paseo password Secret missing; explicit migration/recovery required", environment.ErrObjectNotFound)
+		return "", "", fmt.Errorf("%w: Paseo password Secret missing; explicit migration/recovery required", environment.ErrObjectNotFound)
 	}
 	if err != nil {
-		return "", fmt.Errorf("read Paseo password Secret: %w", err)
+		return "", "", fmt.Errorf("read Paseo password Secret: %w", err)
 	}
-	return paseoPasswordFromSecret(id, secret)
+	password, err := paseoPasswordFromSecret(id, secret)
+	return password, string(secret.UID), err
 }
 
 func paseoPasswordFromSecret(id string, secret *corev1.Secret) (string, error) {

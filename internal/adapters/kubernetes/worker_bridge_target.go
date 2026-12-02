@@ -1,0 +1,483 @@
+package k8s
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"reflect"
+	"regexp"
+	"strconv"
+	"time"
+
+	"github.com/lorelum/agent-platform/internal/environment"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
+)
+
+const (
+	bridgeTargetConfigMap = "paseo-central-worker-targets"
+	bridgeTLSMount        = "/etc/paseo-central/bridge/"
+)
+
+var bridgePodUIDPattern = regexp.MustCompile(`^[a-z0-9-]+$`)
+var errBridgePodChanged = errors.New("bridge Worker Pod changed during verification")
+
+func bridgePodWiringMatches(dep *appsv1.Deployment, id string, target *environment.ResidentCombination, bridge *environment.BridgeWorker) bool {
+	// Generate just the bridge-specific fields. Retained claim names and other
+	// platform projections are checked by reconcile, and inherited from the
+	// verified current template when comparing the Pod below it.
+	want := &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+		Containers: []corev1.Container{{Ports: make([]corev1.ContainerPort, 1)}},
+	}}}}
+	spec := environment.WorkerSpec{ContainerID: id, Bridge: bridge, AgentImages: make(map[string]environment.ImageSpec, len(target.Agents))}
+	for name, image := range target.Agents {
+		spec.AgentImages[name] = environment.ImageSpec(image)
+	}
+	if renderBridgePod(want, spec) != nil {
+		return false
+	}
+	pod := dep.Spec.Template.Spec
+	live, expected := pod.Containers[0], want.Spec.Template.Spec.Containers[0]
+	if !reflect.DeepEqual(live.Command, []string{"/usr/local/bin/resident-start"}) || !reflect.DeepEqual(live.Args, expected.Args) || probeDrifts(live.ReadinessProbe, expected.ReadinessProbe) {
+		return false
+	}
+	for _, env := range append(expected.Env, bridgeFieldEnv(workerPodUIDEnv, "metadata.uid")) {
+		count := 0
+		for _, actual := range live.Env {
+			if actual.Name == env.Name {
+				if !reflect.DeepEqual(actual, env) {
+					return false
+				}
+				count++
+			}
+		}
+		if count != 1 {
+			return false
+		}
+	}
+	for i, volume := range want.Spec.Template.Spec.Volumes {
+		found := false
+		for _, v := range pod.Volumes {
+			if v.Name == volume.Name {
+				found = sameBridgeVolume(v, volume)
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+		found = false
+		for _, mount := range live.VolumeMounts {
+			if mount.MountPath == expected.VolumeMounts[i].MountPath {
+				found = reflect.DeepEqual(mount, expected.VolumeMounts[i])
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func sameBridgeVolume(live, want corev1.Volume) bool {
+	if want.Secret != nil {
+		return live.Secret != nil && live.Secret.SecretName == want.Secret.SecretName &&
+			reflect.DeepEqual(live.Secret.DefaultMode, want.Secret.DefaultMode) &&
+			(live.Secret.Optional == nil || !*live.Secret.Optional) && sameKeyToPath(live.Secret.Items, want.Secret.Items)
+	}
+	return want.ConfigMap != nil && live.ConfigMap != nil && live.ConfigMap.Name == want.ConfigMap.Name &&
+		reflect.DeepEqual(live.ConfigMap.DefaultMode, want.ConfigMap.DefaultMode) &&
+		(live.ConfigMap.Optional == nil || !*live.ConfigMap.Optional) && sameKeyToPath(live.ConfigMap.Items, want.ConfigMap.Items)
+}
+
+func (c *Client) currentBridgePod(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs) (environment.ResidentPod, error) {
+	combination := environment.ResidentCombination{Base: environment.ResidentImage(spec.Image), Agents: make(map[string]environment.ResidentImage, len(spec.AgentImages))}
+	for name, image := range spec.AgentImages {
+		combination.Agents[name] = environment.ResidentImage(image)
+	}
+	obs, err := c.observeResident(ctx, spec.ContainerID, refs, &combination, spec.Bridge)
+	if err != nil {
+		return environment.ResidentPod{}, err
+	}
+	if obs.DesiredReplicas == 1 && obs.TemplateMatches && len(obs.Pods) == 1 {
+		pod := obs.Pods[0]
+		if pod.Target && !pod.Terminating && bridgePodUIDPattern.MatchString(pod.UID) {
+			return pod, nil
+		}
+	}
+	return environment.ResidentPod{}, nil
+}
+
+// WaitBridgeReady uses the existing lifecycle deadline. The Pod exists before
+// kubelet can mount the required Secret, so certificate delivery comes first.
+func (c *Client) WaitBridgeReady(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs) error {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		pod, cert, err := c.prepareBridgePod(ctx, spec, refs)
+		if err != nil && !errors.Is(err, errBridgePodChanged) {
+			return err
+		}
+		if cert != nil && pod.Ready && pod.Initialized {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for current bridge Worker Pod: %w", ctx.Err())
+		case <-tick.C:
+		}
+	}
+}
+
+func (c *Client) waitBridgeStopped(ctx context.Context, refs environment.ObjectRefs) error {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		pods, err := c.clientset.CoreV1().Pods(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: LabelWorker + "=" + refs.Deployment})
+		if err != nil {
+			return fmt.Errorf("observe old bridge Worker termination: %w", err)
+		}
+		if len(pods.Items) == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for old bridge Worker termination: %w", ctx.Err())
+		case <-tick.C:
+		}
+	}
+}
+
+func (c *Client) revokeBridgeWorker(ctx context.Context, refs environment.ObjectRefs) error {
+	return errors.Join(c.ClearBridgeTarget(ctx, refs.ContainerID), c.removeBridgeLeaf(ctx, refs))
+}
+
+// ClearBridgeTarget withdraws a selected Worker's entry without reading trust
+// material. The caller owns the per-container lifecycle operation.
+func (c *Client) ClearBridgeTarget(ctx context.Context, containerID string) error {
+	return c.setBridgeTarget(ctx, containerID, nil, nil)
+}
+
+func (c *Client) bridgeServiceDNS(ctx context.Context, refs environment.ObjectRefs) (string, error) {
+	svc, err := c.clientset.CoreV1().Services(c.namespace).Get(ctx, refs.Service, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("get bridge Worker service: %w", err)
+	}
+	if err := verifyOwnership("bridge Worker service", svc.Name, svc.Labels, bridgeWorkerLabels(refs)); err != nil {
+		return "", err
+	}
+	if svc.Spec.Type != corev1.ServiceTypeClusterIP || svc.Spec.PublishNotReadyAddresses || !reflect.DeepEqual(svc.Spec.Selector, map[string]string{LabelWorker: refs.Deployment}) {
+		return "", fmt.Errorf("bridge Service must route to its ready resident Pod: %w", environment.ErrSpecDrift)
+	}
+	for _, port := range svc.Spec.Ports {
+		if port.Name == "bridge" && port.Port == bridgePort && port.TargetPort.IntVal == bridgePort && (port.Protocol == corev1.ProtocolTCP || port.Protocol == "") {
+			return svc.Name + "." + c.namespace + ".svc.cluster.local", nil
+		}
+	}
+	return "", fmt.Errorf("bridge TLS Service port missing: %w", environment.ErrSpecDrift)
+}
+
+func (c *Client) prepareBridgePod(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs) (environment.ResidentPod, *x509.Certificate, error) {
+	var empty environment.ResidentPod
+	if c.bridge == nil || spec.Bridge == nil || spec.ContainerID != refs.ContainerID {
+		return empty, nil, fmt.Errorf("bridge Worker binding or trust unavailable: %w", environment.ErrInvalidSpec)
+	}
+	pod, err := c.currentBridgePod(ctx, spec, refs)
+	if err != nil || pod.UID == "" {
+		return empty, nil, err
+	}
+	if pod.Failure == "image_pull_failed" {
+		return empty, nil, environment.ErrImagePullBackoff
+	}
+	dns, err := c.bridgeServiceDNS(ctx, refs)
+	if err != nil {
+		return empty, nil, err
+	}
+	sec, err := c.bridgeSecret(ctx, refs)
+	if err != nil {
+		return empty, nil, err
+	}
+	if sec != nil && sec.Annotations[bridgePodUIDKey] == pod.UID {
+		leaf, err := c.bridge.projectedLeaf(sec, pod.UID, dns)
+		return pod, leaf, err
+	}
+	if err := c.setBridgeTarget(ctx, refs.ContainerID, nil, nil); err != nil {
+		return empty, nil, err
+	}
+	// A new leaf must be issued before Ready and only for the current Pod. A
+	// Ready Pod with missing or mismatched delivery needs explicit replacement.
+	data, err := c.bridge.issue(pod.UID, dns, time.Now())
+	if err != nil {
+		return empty, nil, err
+	}
+	latest, err := c.currentBridgePod(ctx, spec, refs)
+	if err != nil {
+		return empty, nil, err
+	}
+	if latest.UID != pod.UID || latest.Name != pod.Name {
+		return empty, nil, errBridgePodChanged
+	}
+	if latest.Ready {
+		return empty, nil, fmt.Errorf("replace ready bridge Worker with missing or mismatched leaf: %w", environment.ErrSpecDrift)
+	}
+	secrets := c.clientset.CoreV1().Secrets(c.namespace)
+	if sec == nil {
+		sec, err = secrets.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name: bridgeSecretName(refs.ContainerID), Labels: bridgeWorkerLabels(refs), Annotations: map[string]string{bridgePodUIDKey: pod.UID},
+		}, Data: data}, metav1.CreateOptions{})
+	} else {
+		if sec.Annotations[bridgePodUIDKey] == "" {
+			return empty, nil, fmt.Errorf("bridge Secret has no issuing Pod UID: %w", environment.ErrSpecDrift)
+		}
+		sec.Data = data
+		sec.Annotations[bridgePodUIDKey] = pod.UID
+		sec, err = secrets.Update(ctx, sec, metav1.UpdateOptions{})
+	}
+	if err != nil {
+		// Do not propagate a Secret write's server-side validation detail to logs.
+		if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
+			return empty, nil, errBridgePodChanged
+		}
+		return empty, nil, fmt.Errorf("store bridge Worker leaf Secret failed (%s): %w", apierrors.ReasonForError(err), environment.ErrOperatorUnavailable)
+	}
+	leaf, err := c.bridge.projectedLeaf(sec, pod.UID, dns)
+	return latest, leaf, err
+}
+
+func (t *bridgeTrust) projectedLeaf(sec *corev1.Secret, uid, dns string) (*x509.Certificate, error) {
+	pair, err := tls.X509KeyPair(sec.Data[bridgeCertKey], sec.Data[bridgePrivateKey])
+	if err != nil || len(pair.Certificate) != 1 || !hasBridgeIdentity(pair.Leaf, bridgeIdentity+"worker/"+uid, x509.ExtKeyUsageServerAuth) || !bytes.Equal(sec.Data[bridgeClientCA], t.clientCAPEM) {
+		return nil, fmt.Errorf("replace bridge Worker with invalid leaf delivery: %w", environment.ErrSpecDrift)
+	}
+	// Check the issuance and DNS separately from time. An expired leaf is
+	// eligible for deliberate replacement by reconcile, even while unready.
+	if _, err := pair.Leaf.Verify(x509.VerifyOptions{Roots: t.workerRoots, DNSName: dns, CurrentTime: pair.Leaf.NotBefore, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}); err != nil {
+		return nil, fmt.Errorf("replace bridge Worker with unverifiable leaf delivery: %w", environment.ErrSpecDrift)
+	}
+	return pair.Leaf, nil
+}
+
+type bridgeTarget struct {
+	URL           string `json:"url"`
+	PodUID        string `json:"podUid"`
+	TLSServerName string `json:"tlsServerName"`
+	WorkerCAFile  string `json:"workerCaFile"`
+	ClientCert    string `json:"clientCertFile"`
+	ClientKey     string `json:"clientKeyFile"`
+}
+
+func targetForPod(uid, dns string) *bridgeTarget {
+	return &bridgeTarget{
+		URL: "wss://" + net.JoinHostPort(dns, strconv.Itoa(bridgePort)) + "/v1/process", PodUID: uid, TLSServerName: dns,
+		WorkerCAFile: bridgeTLSMount + "worker-ca.pem", ClientCert: bridgeTLSMount + "client.pem", ClientKey: bridgeTLSMount + "client.key",
+	}
+}
+
+func bridgeTargetJSON(target *bridgeTarget) string {
+	data, _ := json.Marshal(struct {
+		Target *bridgeTarget `json:"target"`
+	}{target})
+	return string(data)
+}
+
+func targetConfigLabels() map[string]string {
+	return map[string]string{LabelManagedBy: ManagedByValue, "agentplatform.io/paseo-central-worker-targets": "true"}
+}
+
+// Each write changes one key. A conflict repeats the read and verification,
+// so a concurrent Host publication cannot erase another Host's target.
+func (c *Client) setBridgeTarget(ctx context.Context, id string, target *bridgeTarget, verify func() error) error {
+	maps := c.clientset.CoreV1().ConfigMaps(c.namespace)
+	value, key := bridgeTargetJSON(target), id+".json"
+	return retry.OnError(retry.DefaultRetry, func(err error) bool {
+		return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)
+	}, func() error {
+		cm, err := maps.Get(ctx, bridgeTargetConfigMap, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			if verify != nil {
+				if err := verify(); err != nil {
+					return err
+				}
+			}
+			_, err := maps.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: bridgeTargetConfigMap, Labels: targetConfigLabels()}, Data: map[string]string{key: value}}, metav1.CreateOptions{})
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		if err := verifyOwnership("Central target ConfigMap", cm.Name, cm.Labels, targetConfigLabels()); err != nil {
+			return err
+		}
+		if verify != nil {
+			if err := verify(); err != nil {
+				return err
+			}
+		}
+		if cm.Data[key] == value {
+			return nil
+		}
+		if cm.Data == nil {
+			cm.Data = make(map[string]string, 1)
+		}
+		cm.Data[key] = value
+		_, err = maps.Update(ctx, cm, metav1.UpdateOptions{})
+		return err
+	})
+}
+
+func (t *bridgeTrust) probeWorker(ctx context.Context, target *bridgeTarget, leaf *x509.Certificate, dial func(context.Context, string, string) (net.Conn, error)) error {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	if err := t.checkProbe(time.Now()); err != nil {
+		return err
+	}
+	transport := &http.Transport{DisableKeepAlives: true, DialContext: dial, TLSClientConfig: &tls.Config{
+		MinVersion: tls.VersionTLS13, RootCAs: t.workerRoots, ServerName: target.TLSServerName,
+		Certificates: []tls.Certificate{t.probe}, NextProtos: []string{"http/1.1"},
+		VerifyConnection: func(state tls.ConnectionState) error {
+			cert := state.PeerCertificates[0]
+			if !hasBridgeIdentity(cert, bridgeIdentity+"worker/"+target.PodUID, x509.ExtKeyUsageServerAuth) || !bytes.Equal(cert.Raw, leaf.Raw) {
+				return errBridgePodChanged
+			}
+			return nil
+		},
+	}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+net.JoinHostPort(target.TLSServerName, strconv.Itoa(bridgePort))+"/", nil)
+	if err != nil {
+		return err
+	}
+	// TLS 1.3 clients can return from handshake before the server has accepted
+	// their certificate. Require an HTTP response on that authenticated channel.
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return fmt.Errorf("verify private bridge endpoint: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		return fmt.Errorf("unexpected authenticated bridge probe status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func (c *Client) bridgeTargetEvidence(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs, uid func() string, pod environment.ResidentPod, leaf *x509.Certificate) (*bridgeTarget, func() error, error) {
+	if pod.UID == "" || !pod.Ready || !pod.Initialized || uid() != pod.UID {
+		return nil, nil, nil
+	}
+	dns, err := c.bridgeServiceDNS(ctx, refs)
+	if err != nil {
+		return nil, nil, err
+	}
+	target := targetForPod(pod.UID, dns)
+	verify := func() error {
+		if err := c.bridge.probeWorker(ctx, target, leaf, c.bridgeDial); err != nil {
+			return err
+		}
+		if _, err := c.bridgeServiceDNS(ctx, refs); err != nil {
+			return err
+		}
+		latest, err := c.currentBridgePod(ctx, spec, refs)
+		if err != nil {
+			return err
+		}
+		if latest.UID != pod.UID || !latest.Ready || !latest.Initialized || uid() != pod.UID {
+			return errBridgePodChanged
+		}
+		return nil
+	}
+	return target, verify, nil
+}
+
+// SyncBridgeTarget is called under the per-container lifecycle lock.
+func (c *Client) SyncBridgeTarget(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs, uid func() string) error {
+	pod, leaf, err := c.prepareBridgePod(ctx, spec, refs)
+	if err == nil && leaf != nil && !leaf.NotAfter.After(time.Now().Add(bridgeRenewal)) {
+		// The bridge loads its leaf once. Replace the Pod (including the key)
+		// under Recreate rather than hot-writing credentials to a running UID.
+		if err = c.bridge.canIssue(time.Now()); err == nil {
+			return c.Restart(ctx, refs)
+		}
+	}
+	if err == nil && leaf != nil {
+		var target *bridgeTarget
+		var verify func() error
+		target, verify, err = c.bridgeTargetEvidence(ctx, spec, refs, uid, pod, leaf)
+		if err == nil && target != nil {
+			if err = c.setBridgeTarget(ctx, refs.ContainerID, target, verify); err == nil {
+				return nil
+			}
+		}
+	}
+	return errors.Join(err, c.setBridgeTarget(ctx, refs.ContainerID, nil, nil))
+}
+
+// VerifiedBridgePodUID reads published evidence and reverifies it without
+// mutating Kubernetes. Callers hold the lifecycle lock while using the UID.
+func (c *Client) VerifiedBridgePodUID(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs, uid func() string) (string, error) {
+	if c.bridge == nil || spec.Bridge == nil || spec.ContainerID != refs.ContainerID {
+		return "", environment.ErrInvalidSpec
+	}
+	pod, err := c.currentBridgePod(ctx, spec, refs)
+	if err != nil {
+		return "", err
+	}
+	if pod.UID == "" || !pod.Ready || !pod.Initialized || uid() != pod.UID {
+		return "", errBridgePodChanged
+	}
+	dns, err := c.bridgeServiceDNS(ctx, refs)
+	if err != nil {
+		return "", err
+	}
+	sec, err := c.bridgeSecret(ctx, refs)
+	if err != nil {
+		return "", err
+	}
+	if sec == nil || sec.Annotations[bridgePodUIDKey] != pod.UID {
+		return "", errBridgePodChanged
+	}
+	leaf, err := c.bridge.projectedLeaf(sec, pod.UID, dns)
+	if err != nil {
+		return "", err
+	}
+	target, verify, err := c.bridgeTargetEvidence(ctx, spec, refs, uid, pod, leaf)
+	if err != nil {
+		return "", err
+	}
+	if target == nil {
+		return "", errBridgePodChanged
+	}
+	published, err := c.bridgeTargetPublished(ctx, refs.ContainerID, target)
+	if err != nil {
+		return "", err
+	}
+	if !published {
+		return "", errBridgePodChanged
+	}
+	if err := verify(); err != nil {
+		return "", err
+	}
+	return pod.UID, nil
+}
+
+func (c *Client) bridgeTargetPublished(ctx context.Context, id string, target *bridgeTarget) (bool, error) {
+	cm, err := c.clientset.CoreV1().ConfigMaps(c.namespace).Get(ctx, bridgeTargetConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read Central target ConfigMap: %w", err)
+	}
+	if err := verifyOwnership("Central target ConfigMap", cm.Name, cm.Labels, targetConfigLabels()); err != nil {
+		return false, err
+	}
+	return cm.Data[id+".json"] == bridgeTargetJSON(target), nil
+}

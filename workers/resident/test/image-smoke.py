@@ -2,6 +2,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import subprocess
 from time import monotonic
@@ -149,6 +150,27 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
             run("docker", "volume", "rm", volume)
 
 
+def verify(base, codex, omp, plugins_only, http_test, identity):
+    root = Path(__file__).resolve().parents[3]
+    fixture = 'ap-resident-protocol-fixture:' + uuid.uuid4().hex[:12]
+    try:
+        run('docker', 'build', '--builder', 'default', '--build-arg', f'RESIDENT_IMAGE={base}',
+            '-f', 'workers/resident/test/paseo-fixture/Dockerfile', '-t', fixture, '.', cwd=root)
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            checks = [executor.submit(smoke, fixture, codex, omp, plugins_only, http_test)]
+            if not plugins_only:
+                checks.append(executor.submit(run, 'bash', 'workers/resident/test/bridge-image-smoke.sh',
+                                              base, codex, omp, cwd=root))
+            if identity:
+                env = dict(os.environ, PASEO_IDENTITY_TEST_IMAGE=fixture, PASEO_IDENTITY_TEST_ASSETS_IMAGE=codex)
+                checks.append(executor.submit(run, 'go', 'test', '-v', './internal/native/paseo',
+                                              '-run', '^TestIdentityImage$', '-count=1', cwd=root, env=env))
+            for check in checks:
+                check.result()
+    finally:
+        subprocess.run(['docker', 'image', 'rm', fixture], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base")
@@ -157,11 +179,12 @@ def main():
     parser.add_argument("--candidate", type=Path, help="Write the complete candidate only after the combined smoke succeeds")
     parser.add_argument("--plugins-only", action="store_true", help="Run only the native Plugin/Hook install and replacement smoke")
     parser.add_argument("--http-test", type=Path, help="Linux httpapi test binary; also exercise the real authenticated HTTP -> IPC chain")
+    parser.add_argument("--identity", action="store_true", help="Also run the isolated Paseo identity protocol fixture")
     args = parser.parse_args()
     if args.plugins_only and args.candidate:
         parser.error("--candidate requires the complete composition smoke")
     candidate = {"base": image_spec(args.base), "agents": {"codex": image_spec(args.codex), "omp": image_spec(args.omp)}, "ghVersion": "2.97.0", "mcpVersion": "1", "larkVersion": "1.0.99"}
-    smoke(args.base, args.codex, args.omp, args.plugins_only, args.http_test)
+    verify(args.base, args.codex, args.omp, args.plugins_only, args.http_test, args.identity)
     candidate["pluginInstallVersion"] = "2"
     if args.candidate:
         temporary = args.candidate.with_suffix(args.candidate.suffix + ".tmp")

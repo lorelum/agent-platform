@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"time"
+
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/environment"
 	"github.com/lorelum/agent-platform/internal/native/codex"
-	"log/slog"
-	"time"
 )
 
 // ActivateCatalogProfile asynchronously applies the desired Codex catalog in this Pod.
@@ -75,12 +76,13 @@ func (c *Application) activateCatalogProfileChain(ctx context.Context, container
 	if err != nil {
 		return fmt.Errorf("reconcile configmap: %w", err)
 	}
+	sha := HashOMPContent([]byte(projection.ModelCatalogJSON))
 	if c.reloader == nil {
 		return fmt.Errorf("catalog configuration delivered; activation unavailable; Pod preserved")
 	}
 	reloadCtx, reloadCancel := context.WithTimeout(ctx, 260*time.Second)
 	defer reloadCancel()
-	result, err := c.reloader.ReloadCatalog(reloadCtx, containerID, HashOMPContent([]byte(projection.ModelCatalogJSON)))
+	result, err := c.reloader.ReloadCatalog(reloadCtx, containerID, sha)
 	if err != nil {
 		return fmt.Errorf("%w; Pod preserved: %w", codex.ErrActivationUnknown, err)
 	}

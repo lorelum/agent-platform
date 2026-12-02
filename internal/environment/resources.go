@@ -64,6 +64,7 @@ type WorkerSpec struct {
 
 	Image                ImageSpec
 	AgentImages          map[string]ImageSpec
+	Bridge               *BridgeWorker
 	Resources            ResourceSpec
 	Config               ConfigProjection
 	SecretRefs           []SecretRef

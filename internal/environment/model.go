@@ -193,6 +193,9 @@ type ResidentImage struct {
 	Tag        string `json:"tag"`
 }
 
+// Reference returns the pinned image tag used for resident and asset delivery.
+func (image ResidentImage) Reference() string { return image.Repository + ":" + image.Tag }
+
 // ResidentFacts records evidence, not a runnable split target. Released template
 // images are deliberately distinguished from observed running images.
 type ResidentFacts struct {

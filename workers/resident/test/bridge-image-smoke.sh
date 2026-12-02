@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Entrypoint smoke for an already-built bridge-candidate image.
+# Entrypoint smoke for the final resident image and its fixed program assets.
 set -euo pipefail
-image=${1:?usage: bash workers/resident/test/bridge-image-smoke.sh IMAGE CODEX_ASSETS_IMAGE}
+image=${1:?usage: bash workers/resident/test/bridge-image-smoke.sh IMAGE CODEX_ASSETS_IMAGE OMP_ASSETS_IMAGE}
 codex_assets=${2:?pass the pinned Codex asset image}
+omp_assets=${3:?pass the pinned OMP asset image}
 fixture=$(mktemp -d "$PWD/.ap454-smoke.XXXXXX")
 container=
 volume=
@@ -34,6 +35,9 @@ issue worker serverAuth "URI:$prefix/worker/$uid,IP:127.0.0.1"
 issue central clientAuth "URI:$prefix/central"
 rm "$fixture/ca.key"
 openssl rand -hex 24 | tr -d '\n' > "$fixture/ipc-token"
+mkdir "$fixture/omp-config"
+printf '%s\n' '{"setupVersion":2,"enabledModels":["offline/smoke"],"modelRoles":{"default":"offline/smoke"}}' > "$fixture/omp-config/config.yml"
+printf '%s\n' '{"providers":{"offline":{"api":"openai-completions","baseUrl":"http://127.0.0.1:1","apiKey":"smoke-only","models":[{"id":"smoke","name":"Offline smoke","contextWindow":400000,"maxTokens":16384}]}}}' > "$fixture/omp-config/models.yml"
 cp workers/resident/test/bridge-image-probe.mjs "$fixture/probe.mjs"
 cat > "$fixture/codex" <<'SH'
 #!/bin/sh
@@ -49,9 +53,11 @@ exec /opt/agents/codex/node_modules/.bin/codex-native "$@"
 SH
 chmod +x "$fixture/codex"
 volume=$(docker volume create)
-programs="type=volume,src=$volume,dst=/opt/agents/codex"
+programs="type=volume,src=$volume,dst=/opt/agents"
 docker run --rm --pull=never --network none --read-only \
   --mount "$programs" "$codex_assets" /opt/agents/codex
+docker run --rm --pull=never --network none --read-only \
+  --mount "$programs" "$omp_assets" /opt/agents/omp
 docker run --rm --pull=never --network none --read-only --entrypoint sh \
   --mount "$programs" --mount "type=bind,src=$fixture,dst=/fixture,readonly" "$image" -ec '
     cd /opt/agents/codex/node_modules/.bin
@@ -59,21 +65,23 @@ docker run --rm --pull=never --network none --read-only --entrypoint sh \
     cp /fixture/codex codex
   '
 
-start_candidate() {
+start_worker() {
   docker run --pull=never --network none -d "$@" \
     --tmpfs /workspace --tmpfs /root/.codex --tmpfs /var/lib/worker-content \
+    --tmpfs /var/lib/omp-state \
+    --mount "type=bind,src=$fixture/omp-config,dst=/etc/omp-config,readonly" \
     --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
     --mount "$programs,readonly" \
     -e IPC_TOKEN_FILE=/fixture/ipc-token \
     -e "WORKER_BRIDGE_POD_UID=$uid" -e WORKER_BRIDGE_TLS_CERT=/fixture/worker.pem \
     -e WORKER_BRIDGE_TLS_KEY=/fixture/worker.key -e WORKER_BRIDGE_CLIENT_CA=/fixture/ca.pem "$image"
 }
-container=$(start_candidate)
-timeout 15s docker exec -e BRIDGE_TEST_DENIED=1 "$container" node /fixture/probe.mjs
+container=$(start_worker)
+timeout 30s docker exec -e BRIDGE_TEST_DENIED=1 "$container" node /fixture/probe.mjs
 docker rm -f "$container" >/dev/null
 container=
 # Match the Worker Pod's unmasked /proc for the nested sandbox.
-container=$(start_candidate --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+container=$(start_worker --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
   --security-opt systempaths=unconfined)
 for _ in {1..50}; do
   if docker exec "$container" sh -c 'test -S /tmp/supervisor.sock && supervisorctl -c /etc/supervisor/supervisord.conf status' > "$fixture/status" 2>/dev/null &&
@@ -93,4 +101,4 @@ timeout 30s docker exec "$container" node /fixture/probe.mjs
 docker exec "$container" sh -c 'kill -KILL "$(supervisorctl -c /etc/supervisor/supervisord.conf pid worker-bridge)"'
 exit_code=$(timeout 20s docker wait "$container")
 test "$(docker inspect --format '{{.State.Running}} {{.State.Pid}}' "$container")" = 'false 0'
-printf 'bridge SIGKILL stopped the candidate container (exit %s)\n' "$exit_code"
+printf 'bridge SIGKILL stopped the resident container (exit %s)\n' "$exit_code"

@@ -1,9 +1,8 @@
 name: CI
 
 # 触发模型（#148 / #195）：
-#   push main / tag    → 全量（push-ghcr / release-retag）；
-#                        tag 链路依赖 refs/tags 触发器，且不加 paths 过滤器
-#   push develop       → 候选输入变化时冒烟并推送 bridge-candidate 到 GHCR
+#   push main/develop  → immutable sha images (push-ghcr)
+#   push baseline tag → release-retag
 #   pull_request       → 草稿 PR 不跑（见各 job 的 draft 门控）；
 #                        纯文档变更的 PR 整体跳过（paths-ignore 只加在 PR 侧）
 #   workflow_call      → 被 ci-ready.yml 复用：ready 事件的全量 CI 走这条
@@ -34,14 +33,12 @@ on:
   workflow_call: {}
   workflow_dispatch: {}
 
-# Superseded PR runs cancel each other; main/tag publish runs never cancel:
-# push-ghcr 把 sha tag 绑定到"有序完成的直接前驱"的产物，取消在飞的 main run
-# 会让后一个 run 读到不确定的镜像（v2.25 教训）。false = 新 run 排队等前一个完成。
+# PR runs cancel superseded work. Branch and release publishes run in order
+# because image selection uses the previous commit's sha tags.
 # cancel-in-progress 接受布尔表达式（与 group 的表达式用法一致）。
-# develop 每次 push 只看本次变更，后续无关 push 不能取消当前候选构建。
 concurrency:
-  group: ci-${{ github.ref == 'refs/heads/develop' && github.sha || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Least privilege by default; push 类 job 放宽到 packages:write。
 permissions:
@@ -69,13 +66,12 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      control-plane: ${{ github.ref != 'refs/heads/develop' && (steps.filter.outputs.control-plane == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
-      resident-worker: ${{ github.ref != 'refs/heads/develop' && (steps.filter.outputs.resident-worker == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
-      bridge-candidate: ${{ steps.filter.outputs.bridge-candidate }}
-      codex-assets: ${{ github.ref != 'refs/heads/develop' && (steps.filter.outputs.codex-assets == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
-      omp-assets: ${{ github.ref != 'refs/heads/develop' && (steps.filter.outputs.omp-assets == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
-      llm-gateway-v2: ${{ github.ref != 'refs/heads/develop' && (steps.filter.outputs.llm-gateway-v2 == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
-      pi-runtime: ${{ github.ref != 'refs/heads/develop' && (steps.filter.outputs.pi-runtime == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
+      control-plane: ${{ (steps.filter.outputs.control-plane == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
+      resident-worker: ${{ (steps.filter.outputs.resident-worker == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
+      codex-assets: ${{ (steps.filter.outputs.codex-assets == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
+      omp-assets: ${{ (steps.filter.outputs.omp-assets == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
+      llm-gateway-v2: ${{ (steps.filter.outputs.llm-gateway-v2 == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
+      pi-runtime: ${{ (steps.filter.outputs.pi-runtime == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
 
     steps:
       - name: Checkout
@@ -125,23 +121,16 @@ jobs:
               - .dockerignore
               - scripts/ci-resident-images.sh
               - .github/buildkitd.toml
-              - workers/resident/**
-              - workers/ops-runtime/**
-              # Native identity and catalog fixtures are exercised by the combined smoke.
-              - internal/native/paseo/**
-              - internal/native/codex/defaults/model-catalog.json
-            bridge-candidate:
               - .github/workflows/ci.yml
-              - .github/buildkitd.toml
-              - .dockerignore
               - go.mod
               - go.sum
               - cmd/worker-bridge/**
               - internal/workerbridge/**
               - workers/resident/**
               - workers/ops-runtime/**
-              - agents/codex/resident/**
-              - '!**/*.md'
+              # Native identity and catalog fixtures are exercised by the combined smoke.
+              - internal/native/paseo/**
+              - internal/native/codex/defaults/model-catalog.json
             codex-assets:
               - .dockerignore
               - agents/codex/resident/**
@@ -285,8 +274,6 @@ jobs:
     timeout-minutes: 40
     needs: [verify]
     if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/develop' &&
-      needs.verify.outputs.bridge-candidate == 'true') ||
       (github.event_name == 'pull_request' &&
       !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -295,19 +282,13 @@ jobs:
       needs.verify.outputs.codex-assets == 'true' ||
       needs.verify.outputs.omp-assets == 'true' ||
       needs.verify.outputs.llm-gateway-v2 == 'true' ||
-      needs.verify.outputs.pi-runtime == 'true' ||
-      (github.base_ref == 'develop' && needs.verify.outputs.bridge-candidate == 'true')))
+      needs.verify.outputs.pi-runtime == 'true'))
     permissions:
       contents: read
       actions: read
       packages: read
-    outputs:
-      bridge-archive: ${{ steps.bridge-archive.outputs.name }}
-      bridge-image: ${{ steps.bridge-archive.outputs.image }}
-
     env:
       DOCKER_BUILD_RECORD_UPLOAD: 'false'
-      BRIDGE_CANDIDATE_IMAGE: agent-platform/resident-bridge-candidate:ci-${{ github.run_id }}-${{ github.run_attempt }}
 
     steps:
       - name: Checkout
@@ -319,23 +300,6 @@ jobs:
           name: ${{ runner.environment == 'self-hosted' && 'agent-platform-ci' || '' }}
           keep-state: ${{ runner.environment == 'self-hosted' }}
           buildkitd-config: ${{ runner.environment == 'self-hosted' && '.github/buildkitd.toml' || '' }}
-
-      - name: Build resident bridge candidate
-        id: bridge-candidate
-        if: >-
-          needs.verify.outputs.bridge-candidate == 'true' &&
-          (github.ref == 'refs/heads/develop' || github.base_ref == 'develop')
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: workers/resident/Dockerfile
-          target: bridge-candidate
-          push: false
-          load: true
-          tags: ${{ env.BRIDGE_CANDIDATE_IMAGE }}
-          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=resident-bridge-candidate' || '' }}
-          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=resident-bridge-candidate,mode=min' || '' }}
-
 
       # 自托管机只用固定 builder 的本地缓存，避免从 GHA 慢速下载大层。
       # 托管机按镜像 scope 复用 GHA 缓存；PR mode=min，main mode=max。
@@ -398,9 +362,7 @@ jobs:
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=resident-worker,mode=min' || '' }}
 
       - name: Build codex-assets image
-        if: >-
-          steps.resident.outputs.build-codex == 'true' ||
-          (steps.bridge-candidate.outcome == 'success' && steps.resident.outputs.codex == '')
+        if: steps.resident.outputs.build-codex == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -423,53 +385,14 @@ jobs:
           cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets' || '' }}
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets,mode=min' || '' }}
 
-      - name: Smoke resident bridge candidate
-        id: bridge-smoke
-        if: steps.bridge-candidate.outcome == 'success'
-        timeout-minutes: 3
-        env:
-          CODEX_IMAGE: ${{ steps.resident.outputs.codex || 'agent-platform/codex-assets:ci' }}
-        run: bash workers/resident/test/bridge-image-smoke.sh "$BRIDGE_CANDIDATE_IMAGE" "$CODEX_IMAGE"
-
-      - name: Archive resident bridge candidate
-        id: bridge-archive
-        if: steps.bridge-smoke.outcome == 'success' && github.ref == 'refs/heads/develop'
-        shell: bash
-        run: |
-          docker save "$BRIDGE_CANDIDATE_IMAGE" | gzip -1 > "$RUNNER_TEMP/resident-bridge-candidate.tar.gz"
-          printf 'name=resident-bridge-candidate-%s-%s\nimage=%s\n' \
-            "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "$BRIDGE_CANDIDATE_IMAGE" >> "$GITHUB_OUTPUT"
-
-      - name: Upload tested resident bridge candidate
-        if: steps.bridge-smoke.outcome == 'success' && github.ref == 'refs/heads/develop'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.bridge-archive.outputs.name }}
-          path: ${{ runner.temp }}/resident-bridge-candidate.tar.gz
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-
-      - name: Remove local bridge candidate tag
-        if: always() && steps.bridge-candidate.outcome == 'success'
-        run: docker image rm "$BRIDGE_CANDIDATE_IMAGE"
-
       - name: Smoke resident delivery
         if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
-        timeout-minutes: 10
+        timeout-minutes: 15
         env:
           BASE_IMAGE: ${{ steps.resident.outputs.base }}
           CODEX_IMAGE: ${{ steps.resident.outputs.codex }}
           OMP_IMAGE: ${{ steps.resident.outputs.omp }}
-        run: |
-          python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" "$CODEX_IMAGE" "$OMP_IMAGE" &
-          resident_pid=$!
-          PASEO_IDENTITY_TEST_IMAGE="$BASE_IMAGE" PASEO_IDENTITY_TEST_ASSETS_IMAGE="$CODEX_IMAGE" go test -v ./internal/native/paseo -run '^TestIdentityImage$' -count=1 &
-          identity_pid=$!
-          status=0
-          wait "$resident_pid" || status=1
-          wait "$identity_pid" || status=1
-          exit "$status"
+        run: python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" "$CODEX_IMAGE" "$OMP_IMAGE" --identity
 
       - name: Build llm-gateway-v2 image
         if: needs.verify.outputs.llm-gateway-v2 == 'true'
@@ -522,53 +445,16 @@ jobs:
           docker network ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker network rm
           docker volume ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker volume rm -f
 
-  publish-bridge-candidate:
-    name: publish resident bridge candidate (develop)
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
-    timeout-minutes: 20
-    needs: [image-build]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
-    permissions:
-      packages: write
-    steps:
-      - name: Download tested resident bridge candidate
-        uses: actions/download-artifact@v4
-        with:
-          name: ${{ needs.image-build.outputs.bridge-archive }}
-          path: ${{ runner.temp }}/resident-bridge-candidate
-
-      - name: Login to GHCR
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Push tested resident bridge candidate
-        env:
-          BRIDGE_CANDIDATE_IMAGE: ${{ needs.image-build.outputs.bridge-image }}
-        run: |
-          repository="ghcr.io/${GITHUB_REPOSITORY,,}/resident-bridge-candidate"
-          image="${repository}:sha-${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          trap 'docker image rm "$image" "$BRIDGE_CANDIDATE_IMAGE" >/dev/null 2>&1 || true' EXIT
-          docker load --input "$RUNNER_TEMP/resident-bridge-candidate/resident-bridge-candidate.tar.gz"
-          docker tag "$BRIDGE_CANDIDATE_IMAGE" "$image"
-          docker push "$image"
-          digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image")
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          printf 'Resident bridge candidate `%s@%s`\n' "$repository" "$digest" >> "$GITHUB_STEP_SUMMARY"
-
-  # main：输入变化或直接前驱镜像不可用时从当前 checkout 构建；
-  # 未变化且可解析的前驱镜像按 digest 复用，不回退到更老提交或 :main。
-  # 每个成功 main commit 产出全量 sha tag，供 release-retag 使用。
+  # Both integration branches produce the immutable sources for release-retag.
+  # Only main updates the main alias.
   push-ghcr:
-    name: build & push images (main)
+    name: build & push images
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
     # 同 image-build：自托管实测三镜像构建+国际上行推 ghcr 单次 ~18min，
     # 留余量防争抢期顶穿；托管机不受影响
     timeout-minutes: 45
     needs: [verify]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
 
     permissions:
       contents: read
@@ -609,7 +495,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Select main image builds and sources
+      - name: Select image builds and sources
         id: images
         env:
           CONTROL_PLANE_CHANGED: ${{ needs.verify.outputs.control-plane }}
@@ -631,7 +517,7 @@ jobs:
           file: deploy/platform/Dockerfile.control-plane
           push: true
           tags: |
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}/control-plane:main
+            ${{ github.ref_name == 'main' && format('ghcr.io/{0}/control-plane:main', env.IMAGE_REPOSITORY) || '' }}
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/control-plane:sha-${{ env.SHORT_SHA }}
           cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=control-plane' || '' }}
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=control-plane,mode=max' || '' }}
@@ -651,7 +537,7 @@ jobs:
           file: workers/resident/Dockerfile
           push: true
           tags: |
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}/resident-worker:main
+            ${{ github.ref_name == 'main' && format('ghcr.io/{0}/resident-worker:main', env.IMAGE_REPOSITORY) || '' }}
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/resident-worker:sha-${{ env.SHORT_SHA }}
           cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=resident-worker' || '' }}
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=resident-worker,mode=max' || '' }}
@@ -671,7 +557,7 @@ jobs:
           file: agents/codex/resident/Dockerfile
           push: true
           tags: |
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}/codex-assets:main
+            ${{ github.ref_name == 'main' && format('ghcr.io/{0}/codex-assets:main', env.IMAGE_REPOSITORY) || '' }}
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/codex-assets:sha-${{ env.SHORT_SHA }}
           cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=codex-assets' || '' }}
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=codex-assets,mode=max' || '' }}
@@ -691,7 +577,7 @@ jobs:
           file: agents/omp/resident/Dockerfile
           push: true
           tags: |
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}/omp-assets:main
+            ${{ github.ref_name == 'main' && format('ghcr.io/{0}/omp-assets:main', env.IMAGE_REPOSITORY) || '' }}
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/omp-assets:sha-${{ env.SHORT_SHA }}
           cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets' || '' }}
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets,mode=max' || '' }}
@@ -711,7 +597,7 @@ jobs:
           file: deploy/platform/Dockerfile.llm-gateway-v2
           push: true
           tags: |
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}/llm-gateway-v2:main
+            ${{ github.ref_name == 'main' && format('ghcr.io/{0}/llm-gateway-v2:main', env.IMAGE_REPOSITORY) || '' }}
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/llm-gateway-v2:sha-${{ env.SHORT_SHA }}
           cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=llm-gateway-v2' || '' }}
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=llm-gateway-v2,mode=max' || '' }}
@@ -731,7 +617,7 @@ jobs:
           file: agents/pi/execution/Dockerfile
           push: true
           tags: |
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}/pi-runtime:main
+            ${{ github.ref_name == 'main' && format('ghcr.io/{0}/pi-runtime:main', env.IMAGE_REPOSITORY) || '' }}
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/pi-runtime:sha-${{ env.SHORT_SHA }}
           cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=pi-runtime' || '' }}
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=pi-runtime,mode=max' || '' }}
@@ -744,7 +630,7 @@ jobs:
             "${{ steps.images.outputs.source-pi-runtime }}"
 
       - name: Smoke published resident composition
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: |
           docker pull "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${SHORT_SHA}"
           docker pull "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${SHORT_SHA}"
@@ -754,12 +640,11 @@ jobs:
             "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${SHORT_SHA}" \
             "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:sha-${SHORT_SHA}"
 
-  # tag（baseline-*）：零构建、零上游 clone——把该 commit 的 sha-<short> 复制为
-  # release tag（#14：发布复用 main 已验证产物，不再重复编译同一固定 SHA）。
-  # 源 tag 缺失时 imagetools 非零退出、job 显式失败，不静默重建；
-  # 前置条件见 deploy/baseline/README（定版 SOP：commit 的 main CI 先绿）。
+  # tag（baseline-*）：不重建发布镜像，把该 commit 的 sha-<short> 复制为
+  # release tag。源 tag 缺失时失败，不静默重建。
+  # 前置条件见 deploy/baseline/README。
   release-retag:
-    name: retag release from sha digest (no build)
+    name: retag release from sha digest
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
     timeout-minutes: 20
     needs: [verify]
@@ -810,7 +695,7 @@ jobs:
 
       # A partial retag failure stops before smoke/artifact; old registered candidate remains.
       - name: Verify published release and prepare complete candidate
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: |
           docker pull "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:${RELEASE_TAG}"
           docker pull "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:${RELEASE_TAG}"

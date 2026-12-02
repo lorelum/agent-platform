@@ -56,20 +56,10 @@ Implementation uses `github.com/coder/websocket v1.8.15`, pinned in root `go.mod
 
 ## Reproduce the standard OMP launch
 
-Use the standard OMP 19.1.1 and Bun 1.4.4 assets from `agents/omp/resident/Dockerfile`. Run the asset image with `/opt/agents/omp` as its argument and a volume mounted at that path. Mount the populated volume at the same path in the candidate.
-
-Generate the extension from [Paseo v0.18.2 at `7762ce06398a365a31befd507da9319d0175b6b6`](https://github.com/OutsrYingq/paseo/tree/7762ce06398a365a31befd507da9319d0175b6b6). With the checkout's dependencies installed, run from its root:
+The `resident-worker` build generates the matching extension from [Paseo v0.18.2 at `7762ce06398a365a31befd507da9319d0175b6b6`](https://github.com/OutsrYingq/paseo/tree/7762ce06398a365a31befd507da9319d0175b6b6), verifies its SHA-256, and installs it read-only at `/opt/paseo-worker-assets/paseo-background-work.mjs`.
 
 ```sh
-asset_dir=$(mktemp -d)
-bun -e '
-  import { copyFile } from "node:fs/promises";
-  import { createOmpBackgroundWorkExtensionFile } from "./packages/server/src/server/agent/providers/omp/background-work-extension.ts";
-  const extension = await createOmpBackgroundWorkExtensionFile();
-  try { await copyFile(extension.path, process.argv[1]); }
-  finally { await extension.cleanup(); }
-' "$asset_dir/paseo-background-work.mjs"
-chmod 0444 "$asset_dir/paseo-background-work.mjs"
+bash workers/resident/test/bridge-image-smoke.sh IMAGE CODEX_ASSETS_IMAGE OMP_ASSETS_IMAGE
 ```
 
-The verified extension has SHA-256 `49084960a54de6bd4f49231b0c724392020949f0ee620f18076bcf27c293c0b7`. Bind-mount it read-only at `/opt/paseo-worker-assets/paseo-background-work.mjs` in the candidate. With the test mTLS identities and a real Worker `/workspace`, send `START` for `omp-rpc-ui` with the candidate's `podUid` and `omp: {"noSession":true}`. Reassemble native stdout (`0x02` frames) as newline-delimited JSON and require an OMP `{"type":"ready",...}` event. Send `TERMINATE` and check both stream EOFs followed by `FINISHED`. `STARTED` alone verifies only the bridge monitor spawn.
+The smoke reassembles native stdout until OMP reports `ready`. It verifies process completion separately from `STARTED`.

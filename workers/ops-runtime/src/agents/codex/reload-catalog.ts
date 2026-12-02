@@ -11,7 +11,6 @@ type ProjectionDeps = {
 export type ReloadCatalogDeps = NativeReloadDeps & ProjectionDeps;
 
 type CatalogProjection = {
-  catalogSHA256: string;
   file: { status: 'succeeded' } | { status: 'unknown'; reason: 'projection-timeout' } | { status: 'failed'; reason: 'invalid-catalog' };
   modelIds: string[];
 };
@@ -38,7 +37,7 @@ async function verifyProjection(deps: ProjectionDeps, want: string): Promise<Cat
     try { const bytes = deps.readCatalog(); if (hash(bytes) === want) { content = bytes; break; } }
     catch { /* kubelet atomically replaces the projection */ }
     if (Date.now() >= hashDeadline) {
-      return { catalogSHA256: want, file: { status: 'unknown', reason: 'projection-timeout' }, modelIds: [] };
+      return { file: { status: 'unknown', reason: 'projection-timeout' }, modelIds: [] };
     }
     await deps.sleep(deps.pollIntervalMs);
   }
@@ -46,9 +45,9 @@ async function verifyProjection(deps: ProjectionDeps, want: string): Promise<Cat
   try { const catalog: unknown = JSON.parse(content.toString('utf8')); expected = record(catalog) ? modelIds(catalog.models, 'slug') : null; }
   catch { /* invalid delivered content must not affect any process */ }
   if (!expected) {
-    return { catalogSHA256: want, file: { status: 'failed', reason: 'invalid-catalog' }, modelIds: [] };
+    return { file: { status: 'failed', reason: 'invalid-catalog' }, modelIds: [] };
   }
-  return { catalogSHA256: want, file: { status: 'succeeded' }, modelIds: expected };
+  return { file: { status: 'succeeded' }, modelIds: expected };
 }
 
 export async function applyCatalog(deps: ReloadCatalogDeps, want: string): Promise<CatalogActivation> {
@@ -74,9 +73,6 @@ function requireCatalogSHA(want: unknown): string {
 }
 
 export function registerReloadCatalog(server: IpcServer, deps: ReloadCatalogDeps): void {
-  server.on('agent/verify-codex-catalog-projection', async (params) => {
-    return verifyProjection(deps, requireCatalogSHA(params.catalogSHA256));
-  });
   let busy = false;
   server.on('agent/refresh-codex-catalog', async (params) => {
     if (busy) throw new Error('catalog activation already in progress; retry explicitly');

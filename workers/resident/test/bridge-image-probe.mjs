@@ -18,10 +18,11 @@ async function dial(port) {
 }
 
 async function waitForIPC() {
-  for (let attempt = 0; ; attempt++) {
+  const deadline = performance.now() + 10_000;
+  for (;;) {
     try { return await dial(4600); }
     catch (error) {
-      if (attempt === 29 || error.code !== 'ECONNREFUSED') throw error;
+      if (error.code !== 'ECONNREFUSED' || performance.now() >= deadline) throw error;
       await sleep();
     }
   }
@@ -152,4 +153,45 @@ if (denied) {
   assert.notEqual(namespace, readlinkSync('/proc/self/ns/pid'));
   assert.equal(existsSync('/opt/bridge-outside'), false);
   console.log('Codex launched in its own PID namespace; workspaceWrite allowed the workspace and denied /opt');
+}
+
+if (!denied) {
+  const omp = new WebSocket('wss://127.0.0.1:4601/v1/process', 'ap-worker-bridge.v1', {
+    cert: read('central.pem'), key: read('central.key'), ca: read('ca.pem'),
+  });
+  await once(omp, 'open');
+  const events = on(omp, 'message', { close: ['close'] });
+  const text = new TextDecoder();
+  const eof = new Set();
+  let ready = false, terminal, remainder = '', errors = '';
+  omp.send(JSON.stringify({ type: 'START', podUid: 'fixture-pod', cwd: '/workspace',
+    launch: 'omp-rpc-ui', omp: { noSession: true } }));
+  for await (const [packet, binary] of events) {
+    if (!binary) {
+      const frame = JSON.parse(packet);
+      if (frame.type === 'STDOUT_EOF' || frame.type === 'STDERR_EOF') eof.add(frame.type);
+      if (frame.type === 'FINISHED') {
+        assert.deepEqual(eof, new Set(['STDOUT_EOF', 'STDERR_EOF']));
+        terminal = frame;
+      } else {
+        assert.ok(['STARTED', 'STDOUT_EOF', 'STDERR_EOF'].includes(frame.type), JSON.stringify(frame));
+      }
+    } else if (packet[0] === 3) {
+      errors += packet.subarray(1).toString();
+    } else {
+      assert.equal(packet[0], 2);
+      remainder += text.decode(packet.subarray(1), { stream: true });
+      for (let end; (end = remainder.indexOf('\n')) !== -1;) {
+        const native = JSON.parse(remainder.slice(0, end));
+        remainder = remainder.slice(end + 1);
+        if (!ready && native.type === 'ready') {
+          ready = true;
+          omp.send(JSON.stringify({ type: 'TERMINATE' }));
+        }
+      }
+    }
+  }
+  assert.ok(ready, `OMP did not report native readiness: ${errors}`);
+  assert.equal(terminal?.reason, 'terminated', JSON.stringify(terminal));
+  console.log('OMP launched with the packaged background-work extension and stopped cleanly');
 }

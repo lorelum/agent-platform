@@ -809,8 +809,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * 比较实例与已登记候选
-         * @description 仅限实例所有者或显式管理上下文。不查询外部发布，不修改候选、实例、Pod 或连接。 target 是按实例保存的 agent 集合投影的确认目标；不因额外 agent 或能力元数据差异要求重建同一镜像。
+         * 比较实例与适用的候选组合
+         * @description 仅限实例所有者或显式管理上下文。不查询外部发布，不修改候选、实例、Pod 或连接。 已登记到 Central Host 清单且配置 bridgeCandidate 的实例使用该组合，其余实例使用常驻候选。 target 是按实例保存的 agent 集合投影的确认目标；不因额外 agent 或能力元数据差异要求重建同一镜像。
          */
         get: operations["checkResidentUpdate"];
         put?: never;
@@ -832,7 +832,7 @@ export interface paths {
         };
         /**
          * 独立读取实际部署、Pod 与匹配 IPC 的运行结果
-         * @description 先授权并验证资源归属，只读观察，不 Attach、创建凭据或触发恢复。 完成要求目标 Pod 的主镜像、资产 init、Ready 与同 PodUID 健康 IPC 均确认； 不以保存目标、旧 Ready Pod 或 runtimeVersion 判断。released 返回实际仍存在的 Pod， 不宣称已零副本或已经运行验证。观测不可用不代表更新成功或失败。
+         * @description 先授权并验证资源归属，只读观察，不 Attach、创建凭据或触发恢复。 完成要求目标 Pod 的主镜像、资产 init、Ready 与同 PodUID 健康 IPC 均确认； Bridge 目标还要求 CP 已发布指向当前 Pod UID 的连接目标，等待发布时返回 updating。 不以保存目标、旧 Ready Pod 或 runtimeVersion 判断。released 返回实际仍存在的 Pod， 不宣称已零副本或已经运行验证。观测不可用不代表更新成功或失败。
          */
         get: operations["observeResidentUpdate"];
         put?: never;
@@ -856,7 +856,7 @@ export interface paths {
         put?: never;
         /**
          * 显式更新实例完整运行组合
-         * @description 在受理事务内比对已登记候选，固定用户确认的目标，后续 reconcile 完成替换。 agent 集合在创建时固定，本端点仅更新同一集合的镜像，不接受配置选择。 已有 OMP 使用已受理快照并精确核验实例 Secret；配置变更使用独立应用入口。 需接受进程中断和运行内容变化，不承诺会话续接或自动回滚。released 保持零副本。 一体式布局不再支持迁移或恢复，原资源不会自动删除。 相同 Idempotency-Key、revision 和 target 的重放沿用不可变已受理目标， 包括历史受理记录；不查询外部发布、解析模板或覆盖较新实例 Secret。 首次受理时目标或实例变化返回409要求重新确认。
+         * @description 在受理事务内比对适用的候选组合，固定用户确认的目标，后续 reconcile 完成替换。 Bridge 目标仅对 Central Host 清单内的实例开放，且必须匹配配置中的 bridgeCandidate。 agent 集合在创建时固定，本端点仅更新同一集合的镜像，不接受配置选择。 已有 OMP 使用已受理快照并精确核验实例 Secret；配置变更使用独立应用入口。 需接受进程中断和运行内容变化，不承诺会话续接或自动回滚。released 保持零副本。 一体式布局不再支持迁移或恢复，原资源不会自动删除。 相同 Idempotency-Key、revision 和 target 的重放沿用不可变已受理目标， 包括历史受理记录；不查询外部发布、解析模板或覆盖较新实例 Secret。 首次受理时目标或实例变化返回409要求重新确认。
          */
         post: operations["updateResidentCombination"];
         delete?: never;

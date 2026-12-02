@@ -115,7 +115,7 @@ func replayResidentUpdate(ctx context.Context, q queryer, id, key string, revisi
 	return c, true, err
 }
 
-// AcceptResidentUpdate checks and fixes the current registered target in one transaction.
+// AcceptResidentUpdate checks the selected candidate and fixes the target in one transaction.
 func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revision int64, target environment.ResidentCombination) (environment.Container, bool, error) {
 	if key == "" {
 		return environment.Container{}, false, fmt.Errorf("Idempotency-Key required: %w", apperr.ErrInvalid)

@@ -152,7 +152,6 @@ func setPaseoExposureEnv(t *testing.T) {
 
 	t.Setenv("CONTROL_PLANE_PASEO_EXPOSURE_ENABLED", "true")
 	t.Setenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX", "lorelum.com")
-	t.Setenv("CONTROL_PLANE_PASEO_VHOST_LISTEN", "10.42.0.1:8091")
 }
 
 func TestLoadPaseoExposureValid(t *testing.T) {
@@ -163,7 +162,7 @@ func TestLoadPaseoExposureValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("合法暴露面配置应通过（一级后缀）: %v", err)
 	}
-	if !c.PaseoExposureEnabled || c.PaseoDomainSuffix != "lorelum.com" || c.PaseoVhostListen != "10.42.0.1:8091" {
+	if !c.PaseoExposureEnabled || c.PaseoDomainSuffix != "lorelum.com" {
 		t.Fatalf("配置未生效: %+v", c)
 	}
 }
@@ -187,7 +186,6 @@ func TestLoadPaseoExposureRequiresKubernetes(t *testing.T) {
 	// 未配置 K8s 而启用暴露面 → fail-closed
 	t.Setenv("CONTROL_PLANE_PASEO_EXPOSURE_ENABLED", "true")
 	t.Setenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX", "lorelum.com")
-	t.Setenv("CONTROL_PLANE_PASEO_VHOST_LISTEN", "10.42.0.1:8091")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "Kubernetes") {
 		t.Fatalf("无 K8s 配置启用暴露面应报错, got %v", err)
 	}
@@ -197,24 +195,16 @@ func TestLoadPaseoExposureRejectsInvalid(t *testing.T) {
 	cases := []struct {
 		name   string
 		suffix string
-		listen string
 	}{
-		{"空域后缀", "", "10.42.0.1:8091"},
-		{"单标签后缀", "lorelum", "10.42.0.1:8091"},
-		{"非法字符后缀", "lorel_um.com", "10.42.0.1:8091"},
-		{"通配监听 0.0.0.0", "lorelum.com", "0.0.0.0:8091"},
-		{"通配监听 IPv6", "lorelum.com", "[::]:8091"},
-		{"无 host 监听", "lorelum.com", ":8091"},
-		{"无端口", "lorelum.com", "10.42.0.1"},
-		{"localhost 非字面量", "lorelum.com", "localhost:8091"}, // review S2：bind 能成但 Service 转发只认 pod IP
-		{"主机名非字面量", "lorelum.com", "node1.internal:8091"},   // 同上
+		{"空域后缀", ""},
+		{"单标签后缀", "lorelum"},
+		{"非法字符后缀", "lorel_um.com"},
 	}
 	for _, tc := range cases {
 		setPaseoExposureEnv(t)
 		t.Setenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX", tc.suffix)
-		t.Setenv("CONTROL_PLANE_PASEO_VHOST_LISTEN", tc.listen)
 		if _, err := Load(); err == nil {
-			t.Fatalf("%s 应被拒绝（suffix=%q listen=%q）", tc.name, tc.suffix, tc.listen)
+			t.Fatalf("%s 应被拒绝（suffix=%q）", tc.name, tc.suffix)
 		}
 	}
 }

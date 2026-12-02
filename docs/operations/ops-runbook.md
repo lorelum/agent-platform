@@ -177,6 +177,27 @@ running 按固定新目标替换；只有受理时仍为 released 才仅更新�
 
 仅升级 Control Plane 不会为补 `POD_UID` 自动重建存量 Worker。若目标镜像已 Ready 但旧 Pod 未注入此字段，修复上线后通过平台对该 Worker 执行一次显式重启，随后回读运行版本；不要手改 Deployment。
 
+### Central Paseo 准入和 Worker 证书
+
+用正常创建入口创建 `resident-worker`。CP 从实例 ID 派生原域名，并按原方式生成独立密码 Secret `<containerID>-paseo-password`。稳定 `server-id` 写到原有 `<containerID>-paseo-identity` 的独立键。已存在的 Worker 在集群迁移时写入旧 Paseo home 的 `server-id`，保留原身份内容、密码 Secret 和原卷。CP 从现有实例记录和 Secret 读取准入事实。
+
+原通配入口将原 Host 转给 Central。Central 使用私有 mTLS 调用 [CP 准入接口](../../contracts/http/paseo-admission.yaml)。CP 验证密码和归属，再核对已发布目标、实际 Ready Pod 和 WorkerOps UID。正常 AP 更新使用现有 `resident-worker` 发布组合。旧实例进入新形态的数据和运行资源交接在集群维护窗口执行。
+
+| Secret | 使用方与材料 |
+| --- | --- |
+| `paseo-cp-admission` | CP 私有监听 `8091`。`tls.crt`/`tls.key` 对应该 Service DNS，`ca.crt` 信任 Central 准入客户端，`lease.key` 为 32 字节独立签名密钥 |
+| `paseo-central-admission` | Central 准入客户端。`tls.crt`/`tls.key` 使用 `clientAuth` 和唯一 URI `spiffe://agent-platform/paseo-admission/central`，`ca.crt` 验证 CP |
+| `paseo-worker-ca` | CP 持有独立 Worker 签发根 `tls.crt` 和签发私钥 `tls.key` |
+| `paseo-worker-probe` | CP 持有独立 mTLS 探测叶子 `tls.crt`、私钥 `tls.key` 和 Worker 信任的客户端根 `ca.crt` |
+| `paseo-central-bridge` | Central 在 `/etc/paseo-central/bridge` 使用 `worker-ca.pem`、`client.pem` 和 `client.key` |
+| `<containerID>-bridge-tls` | CP 按 Pod UID 签发并由 kubelet 投射 `worker.pem`、`worker.key` 和 `client-ca.pem` |
+
+两张 Worker mTLS 客户端叶子都使用 `clientAuth` 和唯一 URI `spiffe://agent-platform/worker-bridge/central`，分别持有私钥。Worker 在私网监听 `4601`，WorkerOps 仍使用 `4600`。CP 通过 Service 探测并重验当前 Pod 后发布目标。CP 读回这个目标并核对 UID 后通过准入 API 发给 Central。
+
+Release 撤下目标并停止旧 Pod。只有 AP Wake 恢复算力，之后重新核验并发布新 Pod UID。AP 的运行版本状态等到当前 Pod 的目标发布成功才显示完成。授权最长 60 秒。续期检出密码 Secret 换代、归属或账号修订变化和 Pod UID 变化。CP 暂时不可用时，已有授权最多保留到原到期时间。`lease.key` 更换会撤下全部旧授权及离线调度凭证，需要重新认证并授权。
+
+Worker 叶子最长有效七天。剩余不足一天时，现有对拍撤下目标并通过 `Recreate` 更换 Pod 和私钥。签发根到期前更新信任材料并重启 CP，再替换受影响的 Worker。协调 Central 的 Worker CA、Worker 的客户端 CA 和客户端叶子的轮换。旧 Pod 的在途执行可能结束，无法确认结果时由 Central 保留 `unknown`。
+
 更新键、原 revision 与 target 定位不可变已受理目标，包括历史维护/OMP 更新记录；历史选择字段留在数据库中但不再是新请求输入。重放只返回原目标，不重新解析模板或写实例 Secret。无 target 的旧调用不再受理，已发布迁移不改写。
 
 Agent 集合在创建时确定，更新不能安装/卸载 OMP 或改变 Codex/OMP 选集。已有 OMP 的更新保持确切快照并核验实例 Secret；内容变更使用独立 OMP 应用入口。需要不同 Agent 集合时新建环境，不将新环境或新空卷称为原数据恢复。
@@ -193,7 +214,7 @@ Agent 集合在创建时确定，更新不能安装/卸载 OMP 或改变 Codex/O
 
 固定 OMP 18.12.6 不接受存在但为空的 provider `apiKey`：清空后省略该字段，并移除对应 Secret 值；空 header、未知字段和注释仍保留。模板数据库写入与返回内容读回在同一 SQLite 事务内完成，读回失败先回滚数据库，再恢复旧 Secret；不把已提交后读回失败误作未提交。
 
-保存模板不广播。在 OMP 条目点击「应用」，选择实例、核对绑定快照与应用状态后确认中断。受理固定配置版本，模型文件字节有变化时才写实例 Secret。只读投影的双文件到位后，刷新本 daemon 的 OMP provider/cwd 并逐项原生 reload 顶层会话。环境详情保留文件、目录与逐会话结果。不重启共享 Paseo/Pod，不自动换模或续跑。目录成功不等于推理成功。
+保存模板不广播。在 OMP 条目点击「应用」，选择实例、核对绑定快照与应用状态后确认中断。受理固定配置版本，模型文件字节有变化时才写实例 Secret。只读投影的双文件到位后，通过该 Worker 的 Host 请求 Central 刷新 OMP provider/cwd 并逐项原生 reload 顶层会话。环境详情保留文件、目录与逐会话结果。目录成功与模型推理分别验证。
 
 手动注入 Skill 模板、应用 Codex 模型目录或 OMP 配置时，HTTP 202 仅表示受理；控制台关闭提交弹窗，将本次操作移到页面顶部跟踪。站内切换页面不影响跟踪，可以继续其他操作；同一环境的这三类写入在已知后台操作结束前不可重复提交。失败、部分失败和结果未知显示为可关闭的红色通知，不自动重试。刷新或关闭控制台会清除通知，不会取消服务端操作。Codex/OMP 可回环境详情核对结果；Skill 清单只证明文件存在，reload 结果须查操作状态。
 

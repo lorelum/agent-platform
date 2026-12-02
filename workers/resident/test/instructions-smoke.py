@@ -18,6 +18,7 @@ def main():
     repo = Path(__file__).resolve().parents[3]
     owner = "ap-instructions-" + uuid.uuid4().hex[:12]
     image = owner + ":local"
+    fixture = owner + ":protocol-fixture"
     scratch = Path(tempfile.mkdtemp(prefix=".instructions-smoke-", dir=repo))
     volumes = []
     containers = [owner + "-native", owner + "-restore"]
@@ -28,14 +29,16 @@ def main():
     try:
         run("go", "test", "-c", "-o", str(scratch / "http.test"), "./internal/adapters/httpapi",
             env={**os.environ, "GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "0"})
+        run("docker", "build", "--builder", "default", "--build-arg", f"RESIDENT_IMAGE={args.base}",
+            "-f", "workers/resident/test/paseo-fixture/Dockerfile", "-t", fixture, "--label", "io.agentplatform.test=" + owner, ".")
         (scratch / "Dockerfile").write_text(
-            f"FROM {args.codex} AS codex\nFROM {args.omp} AS omp\nFROM {args.base}\n"
+            f"FROM {args.codex} AS codex\nFROM {args.omp} AS omp\nFROM {fixture}\n"
             "COPY --from=codex /opt/agent-assets/codex /opt/agents/codex\n"
             "COPY --from=omp /opt/agent-assets/omp /opt/agents/omp\n"
             f"COPY {scratch.name}/http.test /tmp/instructions-http.test\n"
             "COPY workers/resident/test/instructions-native-smoke.mjs /tmp/instructions-native-smoke.mjs\n"
             'CMD ["node", "/tmp/instructions-native-smoke.mjs"]\n', encoding="utf-8")
-        run("docker", "build", "--label", "io.agentplatform.test=" + owner,
+        run("docker", "build", "--builder", "default", "--label", "io.agentplatform.test=" + owner,
             "-t", image, "-f", str(scratch / "Dockerfile"), ".")
         mounts = []
         for role, destination in [("codex", "/root/.codex"), ("omp", "/var/lib/omp-state"),
@@ -54,7 +57,7 @@ def main():
                            stderr=subprocess.DEVNULL, timeout=30)
         for volume in volumes:
             run("docker", "volume", "rm", volume)
-        subprocess.run(["docker", "image", "rm", image], stdout=subprocess.DEVNULL,
+        subprocess.run(["docker", "image", "rm", image, fixture], stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, timeout=60)
         shutil.rmtree(scratch)
 
