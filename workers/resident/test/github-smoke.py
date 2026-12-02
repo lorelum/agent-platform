@@ -99,7 +99,8 @@ try:
     assert all(first not in path.read_text() and second not in path.read_text() for path in [root / 'gitconfig', root / 'home/.config/gh/hosts.yml'])
     print('PASS: final base gh 2.97.0; real gh loopback TLS + Git native protocol; atomic ..data rotation from same parent; missing/empty/unreadable quit without inherited/native/later-helper fallback; restored current credential; ordinary Git config unchanged. No real GitHub operation.')
     if '--native' in sys.argv:
-        subprocess.run(['node', '/tmp/github-tests/github-native-smoke.mjs'], env=env, check=True, timeout=180)
+        native_env = dict(env, PASEO_WORKER_URL=os.environ['PASEO_WORKER_URL'])
+        subprocess.run(['node', '/tmp/github-tests/github-native-smoke.mjs'], env=native_env, check=True, timeout=180)
 finally:
     if server:
         server.shutdown()
