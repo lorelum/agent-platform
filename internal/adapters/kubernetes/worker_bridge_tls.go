@@ -190,14 +190,5 @@ func (c *Client) validateBridgeSupply(ctx context.Context, spec environment.Work
 	if c.bridge == nil {
 		return fmt.Errorf("bridge Worker trust not configured: %w", environment.ErrInvalidSpec)
 	}
-	if name := spec.Bridge.OMPAssetsConfigMap; name != "" {
-		cm, err := c.clientset.CoreV1().ConfigMaps(c.namespace).Get(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			return fmt.Errorf("get immutable bridge OMP assets: %w", err)
-		}
-		if cm.Immutable == nil || !*cm.Immutable || cm.Data[bridgeOMPAsset] == "" {
-			return fmt.Errorf("bridge OMP asset ConfigMap must contain the immutable extension: %w", environment.ErrInvalidSpec)
-		}
-	}
 	return nil
 }

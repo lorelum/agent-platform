@@ -55,7 +55,7 @@ async function targets(client: ReloadClient, provider: string, call: <T>(op: () 
   return agents;
 }
 
-/** Operates only on the caller's local daemon; session targets live for this invocation only. */
+/** Operates only on the caller's Worker endpoint; session targets live for this invocation only. */
 export async function reloadProvider(
   deps: NativeReloadDeps,
   provider: 'codex' | 'omp',

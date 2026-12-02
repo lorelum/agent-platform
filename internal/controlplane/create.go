@@ -34,7 +34,6 @@ type Creator struct {
 	responsesUpstream    func(context.Context) (string, error)
 	paseoExposureEnabled bool
 	paseoDomainSuffix    string
-	bridgeCandidate      func(string) *environment.ResidentCombination
 	createMu             sync.Mutex
 	maxContainers        int
 }

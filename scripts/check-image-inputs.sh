@@ -31,11 +31,10 @@ if [ -n "$gw_extra" ]; then
   fail=1
 fi
 
-# resident-worker: workers/resident/** + workers/ops-runtime/**;
+# resident-worker: workers/resident/** + workers/ops-runtime/** and bridge Go inputs;
 # codex-assets: agents/codex/resident/**; omp-assets: agents/omp/{resident,custom-agent}/**.
 # COPY inputs must stay inside these roots; the shared base must not install Codex.
 # Parse COPY sources so a cross-owner move cannot silently reuse a stale sha image.
-# bridge-builder feeds the opt-in candidate, which CI always builds from checkout.
 python3 - <<'PY'
 import json
 import shlex
@@ -61,12 +60,16 @@ for filename, roots in inputs.items():
             if filename == "workers/resident/Dockerfile" and stage == "bridge-builder":
                 if source in ("go.mod", "go.sum") or source.startswith(("cmd/worker-bridge/", "internal/workerbridge/")):
                     continue
+            if filename == "workers/resident/Dockerfile" and source.startswith("workers/resident/test/"):
+                raise SystemExit(f"{filename}: cannot include offline test fixtures in the resident artifact")
             if not source.startswith(roots):
                 raise SystemExit(f"{filename}: COPY {source} is outside its CI input filters {roots}")
-base = json.loads(Path("workers/resident/package-lock.json").read_text())
+base = json.loads(Path("workers/ops-runtime/package-lock.json").read_text())
 assets = json.loads(Path("agents/codex/resident/package-lock.json").read_text())
 if any(name.startswith("node_modules/@openai/codex") for name in base["packages"]):
     raise SystemExit("resident-worker must not install Codex")
+if any(name in ("node_modules/@getpaseo/server", "node_modules/@getpaseo/cli") for name in base["packages"]):
+    raise SystemExit("resident-worker must not install a local Paseo daemon")
 if any(name.startswith("node_modules/@getpaseo/") for name in assets["packages"]):
     raise SystemExit("codex-assets must not duplicate Paseo")
 PY

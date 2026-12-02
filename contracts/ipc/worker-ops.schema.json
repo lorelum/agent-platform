@@ -13,13 +13,11 @@
         "id": { "type": "integer" },
         "method": {
           "type": "string",
-          "enum": ["hello", "ping", "agent/status", "agent/verify-codex-catalog-projection", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/inventory", "skills/apply", "instructions/inspect", "instructions/apply", "mcp/inspect", "mcp/apply", "plugins/list", "plugins/review", "plugins/apply", "lark/status", "lark/login", "lark/authorization", "lark/cancel", "lark/logout"],
-          "description": "Worker diagnostics, read-only projection verification and provider-specific configuration application only. agent/verify-codex-catalog-projection returns codexCatalogProjectionResult. Activation results report independent file, discovery, directory and native reload observations."
+          "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/inventory", "skills/apply", "instructions/inspect", "instructions/apply", "mcp/inspect", "mcp/apply", "plugins/list", "plugins/review", "plugins/apply", "lark/status", "lark/login", "lark/authorization", "lark/cancel", "lark/logout"],
+          "description": "Worker diagnostics and provider-specific configuration application only. Activation results report independent file, discovery, directory and native reload observations."
         },
         "params": { "$ref": "#/definitions/params" }
-      },
-      "if": { "properties": { "method": { "const": "agent/verify-codex-catalog-projection" } } },
-      "then": { "properties": { "params": { "required": ["catalogSHA256"] } } }
+      }
     },
     {
       "title": "Response（成功：id + result）",
@@ -227,37 +225,8 @@
         "reason": { "type": "string", "description": "Sanitized reason code, never native errors or credentials." }
       }
     },
-    "codexCatalogProjectionResult": {
-      "description": "Read-only observation of the target worker's projected model-catalog.json. Success means one snapshot matched catalogSHA256 and supplied the sorted unique model slugs. This does not refresh or confirm any Paseo provider or session. On non-success the digest identifies the request and modelIds is empty.",
-      "type": "object",
-      "required": ["catalogSHA256", "file", "modelIds"],
-      "additionalProperties": false,
-      "properties": {
-        "catalogSHA256": { "$ref": "#/definitions/params/properties/catalogSHA256" },
-        "file": {
-          "type": "object",
-          "required": ["status"],
-          "additionalProperties": false,
-          "oneOf": [
-            { "properties": { "status": { "const": "succeeded" } }, "not": { "required": ["reason"] } },
-            { "properties": { "status": { "const": "unknown" }, "reason": { "const": "projection-timeout" } }, "required": ["reason"] },
-            { "properties": { "status": { "const": "failed" }, "reason": { "const": "invalid-catalog" } }, "required": ["reason"] }
-          ],
-          "properties": { "status": { "type": "string" }, "reason": { "type": "string" } }
-        },
-        "modelIds": {
-          "type": "array",
-          "items": { "type": "string", "minLength": 1 },
-          "uniqueItems": true,
-          "description": "Sorted by UTF-16 code units."
-        }
-      },
-      "if": { "properties": { "file": { "properties": { "status": { "const": "succeeded" } } } } },
-      "then": { "properties": { "modelIds": { "minItems": 1 } } },
-      "else": { "properties": { "modelIds": { "maxItems": 0 } } }
-    },
     "catalogActivationResult": {
-      "description": "Target Pod/local daemon, provider=codex only. File hash then full paginated discovery (no archived/background/internal/parent-labelled agents), per-cwd refresh and model ID confirmation, scope recheck and bounded native reload. /workspace is refreshed even with no sessions. Partial failures remain result frames; transport loss is unknown. Never restart daemon/Pod, choose models or replay turns.",
+      "description": "Target Worker's Paseo endpoint, provider=codex only. File hash then full paginated discovery (no archived/background/internal/parent-labelled agents), per-cwd refresh and model ID confirmation, scope recheck and bounded native reload. /workspace is refreshed even with no sessions. Partial failures remain result frames; transport loss is unknown. Never restart daemon/Pod, choose models or replay turns.",
       "type": "object",
       "required": ["catalogSHA256", "file", "discovery", "directories", "sessions"],
       "properties": {
@@ -282,7 +251,7 @@
       "additionalProperties": false
     },
     "ompActivationResult": {
-      "description": "Both projected config.yml and Secret-backed models.yml must match the accepted hashes before refreshing only provider=omp on the Pod-local daemon. Full pagination, deduplication, scope exclusions, multi-cwd refresh and recheck use the same bounded native reload path as Codex. Never change a model, replay a turn or restart shared processes. Empty enabled-model directories and empty target sets are valid. Partial failure and unknown are preserved.",
+      "description": "Both projected config.yml and Secret-backed models.yml must match the accepted hashes before refreshing only provider=omp through the target Worker's Paseo endpoint. Full pagination, deduplication, scope exclusions, multi-cwd refresh and recheck use the same bounded native reload path as Codex. Never change a model, replay a turn or restart shared processes. Empty enabled-model directories and empty target sets are valid. Partial failure and unknown are preserved.",
       "type": "object",
       "required": ["configSHA256", "modelsSHA256", "file", "discovery", "directories", "sessions"],
       "properties": {

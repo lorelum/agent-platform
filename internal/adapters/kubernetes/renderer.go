@@ -183,7 +183,7 @@ func renderWorker(spec environment.WorkerSpec) (*renderedBundle, error) {
 			if v.PersistentVolumeClaim != nil {
 				v.PersistentVolumeClaim.ClaimName = refs.VolumeClaims[v.Name]
 			}
-			if v.ConfigMap != nil && v.Name != bridgeAssets {
+			if v.ConfigMap != nil {
 				v.ConfigMap.Name = refs.ConfigMap
 			}
 		}
@@ -222,6 +222,9 @@ func validateSpec(spec *environment.WorkerSpec) error {
 	for _, ref := range spec.SecretRefs {
 		if ref.EnvVar == "PASEO_HOME" {
 			return fmt.Errorf("%w: PASEO_HOME is bound to the identity mount", environment.ErrInvalidSpec)
+		}
+		if ref.EnvVar == "PASEO_WORKER_URL" {
+			return fmt.Errorf("%w: PASEO_WORKER_URL is derived by the control plane", environment.ErrInvalidSpec)
 		}
 		if !envVarNameRe.MatchString(ref.EnvVar) {
 			return fmt.Errorf("%w: secret ref env var %q 不合法", environment.ErrInvalidSpec, ref.EnvVar)

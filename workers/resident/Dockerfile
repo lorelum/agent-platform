@@ -1,4 +1,4 @@
-# Shared resident base: system tools and operations runtime, with separate production and bridge targets.
+# Published resident Worker: mTLS bridge, system tools and operations runtime.
 # Dependencies remain pinned by package.json and package-lock.json.
 # --- builder: agent-runtime（TS dist + 生产依赖，#92；构建上下文 = 仓库根）---
 # npm 源走 npmmirror（#150 自托管 runner 实测：ap-ci-1 上本镜像构建 10m37s，
@@ -47,8 +47,7 @@ COPY --chmod=755 workers/resident/lark-cli /usr/local/bin/lark-cli
 # Host-scoped reset: native gh is the only managed GitHub HTTPS credential source.
 RUN git config --system --add credential.https://github.com.helper '' \
     && git config --system --add credential.https://github.com.helper /usr/local/bin/git-credential-platform-github
-
-ENV PATH="/opt/agents/codex/node_modules/.bin:/opt/agents/omp/bin:/opt/worker-deps/node_modules/.bin:${PATH}"
+ENV PATH="/opt/agents/codex/node_modules/.bin:/opt/agents/omp/bin:${PATH}"
 
 COPY workers/resident/supervisord.conf /etc/supervisor/supervisord.conf
 COPY --chmod=755 workers/resident/resident-start /usr/local/bin/resident-start
@@ -72,19 +71,24 @@ COPY cmd/worker-bridge/ cmd/worker-bridge/
 COPY internal/workerbridge/ internal/workerbridge/
 RUN CGO_ENABLED=0 go build -trimpath -o /worker-bridge ./cmd/worker-bridge
 
-# Opt-in development candidate. The final stage is the published production image.
-FROM resident-base AS bridge-candidate
-# Keep Debian bwrap for lifecycle isolation, off PATH in the candidate. Codex
+FROM ts-builder AS omp-extension-builder
+WORKDIR /src/agent-runtime
+ADD https://raw.githubusercontent.com/OutsrYingq/paseo/7762ce06398a365a31befd507da9319d0175b6b6/packages/server/src/server/agent/providers/omp/background-work-extension.ts ./background-work-extension.ts
+RUN mkdir /extension \
+    && node --input-type=module -e ' \
+      import { copyFile } from "node:fs/promises"; \
+      import { createOmpBackgroundWorkExtensionFile } from "./background-work-extension.ts"; \
+      const asset = await createOmpBackgroundWorkExtensionFile(); \
+      try { await copyFile(asset.path, "/extension/paseo-background-work.mjs"); } \
+      finally { await asset.cleanup(); }' \
+    && echo '49084960a54de6bd4f49231b0c724392020949f0ee620f18076bcf27c293c0b7  /extension/paseo-background-work.mjs' | sha256sum -c -
+
+FROM resident-base
+# Keep Debian bwrap for lifecycle isolation, off PATH. Codex
 # 0.169.0 only recognizes its bundled bwrap's procfs error for the nested fallback.
 RUN install -d /usr/libexec/worker-bridge && mv /usr/bin/bwrap /usr/libexec/worker-bridge/bwrap
 COPY --from=bridge-builder /worker-bridge /usr/local/bin/worker-bridge
+COPY --from=omp-extension-builder --chmod=0444 /extension/paseo-background-work.mjs /opt/paseo-worker-assets/paseo-background-work.mjs
 COPY workers/resident/supervisord-bridge.conf /etc/supervisor/resident/program.conf
 COPY workers/resident/worker_bridge_supervision.py /usr/lib/python3/dist-packages/worker_bridge_supervision.py
-CMD ["/usr/local/bin/resident-start", "--worker-bridge"]
-
-FROM resident-base AS production
-COPY workers/resident/supervisord-paseo.conf /etc/supervisor/resident/program.conf
-COPY workers/resident/package.json workers/resident/package-lock.json /opt/worker-deps/
-RUN npm ci --prefix /opt/worker-deps --omit=dev --registry=https://registry.npmmirror.com
-
 CMD ["/usr/local/bin/resident-start"]

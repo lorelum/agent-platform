@@ -166,11 +166,7 @@ func ValidateWorkerImages(spec WorkerSpec) error {
 	if (spec.MCPVersion != "" && spec.MCPVersion != "1") || (spec.Config.MCPDigest != "" && spec.MCPVersion != "1") {
 		return fmt.Errorf("%w: accepted MCP requires a compatible fixed combination", ErrInvalidSpec)
 	}
-	base := ResidentImage(spec.Image)
-	if base.IsBridge() != (spec.Bridge != nil) {
-		return fmt.Errorf("%w: bridge base requires an explicit Host binding", ErrInvalidSpec)
-	}
-	if err := base.validateBase(); err != nil {
+	if err := workerimage.Validate(spec.Image.Repository, spec.Image.Tag); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidSpec, err)
 	}
 	if len(spec.AgentImages) == 0 {

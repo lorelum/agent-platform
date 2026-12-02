@@ -2,7 +2,8 @@ package k8s
 
 import (
 	"fmt"
-	"strings"
+	"net/url"
+	"slices"
 
 	"github.com/lorelum/agent-platform/internal/environment"
 	appsv1 "k8s.io/api/apps/v1"
@@ -14,10 +15,7 @@ import (
 const (
 	bridgePort       = 4601
 	bridgeVolume     = "worker-bridge-tls"
-	bridgeAssets     = "worker-bridge-assets"
 	bridgeTLSDir     = "/etc/worker-bridge"
-	bridgeAssetsDir  = "/opt/paseo-worker-assets"
-	bridgeOMPAsset   = "paseo-background-work.mjs"
 	bridgeCertKey    = "worker.pem"
 	bridgePrivateKey = "worker.key"
 	bridgeClientCA   = "client-ca.pem"
@@ -26,17 +24,16 @@ const (
 func bridgeSecretName(id string) string { return id + "-bridge-tls" }
 
 func renderBridgePod(dep *appsv1.Deployment, spec environment.WorkerSpec) error {
-	if _, omp := spec.AgentImages["omp"]; omp {
-		if len(validation.IsDNS1123Subdomain(spec.Bridge.OMPAssetsConfigMap)) != 0 {
-			return fmt.Errorf("OMP bridge requires a pinned asset ConfigMap: %w", environment.ErrInvalidSpec)
-		}
-	} else if spec.Bridge.OMPAssetsConfigMap != "" {
-		return fmt.Errorf("OMP bridge assets supplied without OMP: %w", environment.ErrInvalidSpec)
+	endpoint, err := url.Parse(spec.Bridge.WorkerURL)
+	if err != nil || endpoint.Scheme != "wss" || endpoint.Host != endpoint.Hostname() || endpoint.User != nil ||
+		endpoint.EscapedPath() != "/ws" || endpoint.ForceQuery || endpoint.RawQuery != "" || endpoint.Fragment != "" ||
+		len(validation.IsDNS1123Subdomain(endpoint.Host)) != 0 {
+		return fmt.Errorf("invalid Central Worker URL: %w", environment.ErrInvalidSpec)
 	}
 	pod := &dep.Spec.Template.Spec
 	worker := &pod.Containers[0]
-	worker.Args = []string{"--worker-bridge"}
 	worker.Env = append(worker.Env,
+		corev1.EnvVar{Name: "PASEO_WORKER_URL", Value: spec.Bridge.WorkerURL},
 		bridgeFieldEnv("WORKER_BRIDGE_POD_UID", "metadata.uid"),
 		bridgeFieldEnv("AP_BRIDGE_POD_IP", "status.podIP"),
 		corev1.EnvVar{Name: "WORKER_BRIDGE_LISTEN", Value: "$(AP_BRIDGE_POD_IP):4601"},
@@ -57,14 +54,6 @@ func renderBridgePod(dep *appsv1.Deployment, spec environment.WorkerSpec) error 
 			Items: []corev1.KeyToPath{{Key: bridgeCertKey, Path: bridgeCertKey}, {Key: bridgePrivateKey, Path: bridgePrivateKey}, {Key: bridgeClientCA, Path: bridgeClientCA}}},
 	}})
 	worker.VolumeMounts = append(worker.VolumeMounts, corev1.VolumeMount{Name: bridgeVolume, MountPath: bridgeTLSDir, ReadOnly: true})
-	if name := spec.Bridge.OMPAssetsConfigMap; name != "" {
-		mode := int32(0444)
-		pod.Volumes = append(pod.Volumes, corev1.Volume{Name: bridgeAssets, VolumeSource: corev1.VolumeSource{
-			ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}, DefaultMode: &mode,
-				Items: []corev1.KeyToPath{{Key: bridgeOMPAsset, Path: bridgeOMPAsset}}},
-		}})
-		worker.VolumeMounts = append(worker.VolumeMounts, corev1.VolumeMount{Name: bridgeAssets, MountPath: bridgeAssetsDir, ReadOnly: true})
-	}
 	return nil
 }
 
@@ -73,9 +62,7 @@ func bridgeFieldEnv(name, field string) corev1.EnvVar {
 }
 
 func isBridgeDeployment(dep *appsv1.Deployment) bool {
-	if len(dep.Spec.Template.Spec.Containers) != 1 {
-		return false
-	}
-	repository, _, _ := strings.Cut(dep.Spec.Template.Spec.Containers[0].Image, "@")
-	return (environment.ResidentImage{Repository: repository}).IsBridge()
+	return slices.ContainsFunc(dep.Spec.Template.Spec.Volumes, func(volume corev1.Volume) bool {
+		return volume.Name == bridgeVolume
+	})
 }

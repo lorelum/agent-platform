@@ -55,16 +55,10 @@ type Config struct {
 	K8sNamespace  string
 	K8sConfigured bool
 	MaxContainers int
-	// Paseo 暴露面（#127 中心分发 + CP vhost；入口见 ADR 0015 内网化）：启用后
-	// CP 监听 vhost 端口按 Host 分发到 worker Service :6767，worker 的 paseo
-	// config hostnames 派生 ctr-<hex12>.<域>。未启用 = 不监听、不派生
-	//（零行为变化）。
+	// Paseo is exposed by Central. CP validates access on the private listener
+	// and derives the same hostname used in the console.
 	PaseoExposureEnabled bool
 	PaseoDomainSuffix    string // hostname = ctr-<hex12>.<suffix>，多标签域，如 agent.internal.lorelum.com
-	// PaseoVhostListen vhost 监听地址：必须为具体 IP 字面量:port（常驻化后
-	// 经 downward API 注入 Pod IP；禁通配地址——vhost 仅集群内可达，入口为
-	// 集群私有内网 Traefik，ADR 0015）。
-	PaseoVhostListen string
 }
 
 // Load 从 env + flags 加载配置（env 优先，未设用默认值）。
@@ -103,7 +97,6 @@ func Load() (*Config, error) {
 		MaxContainers:         maxContainers,
 		PaseoExposureEnabled:  paseoExposure,
 		PaseoDomainSuffix:     os.Getenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX"),
-		PaseoVhostListen:      os.Getenv("CONTROL_PLANE_PASEO_VHOST_LISTEN"),
 	}
 	applyInClusterDefaults(c)
 	if err := c.validate(); err != nil {
@@ -217,28 +210,13 @@ func (c *Config) validate() error {
 			return err
 		}
 	}
-	// Paseo 暴露面（#127）：启用即要求齐全且收口（fail-closed，不静默降级）。
+	// Central admission requires Kubernetes lifecycle evidence and the existing domain suffix.
 	if c.PaseoExposureEnabled {
 		if !c.K8sConfigured {
-			return fmt.Errorf("paseo 暴露面需要 Kubernetes 配置（worker Service 路由，CONTROL_PLANE_K8S_*）")
+			return fmt.Errorf("paseo admission requires Kubernetes configuration (CONTROL_PLANE_K8S_*)")
 		}
 		if !domainSuffixRe.MatchString(c.PaseoDomainSuffix) {
 			return fmt.Errorf("非法 paseo 域后缀 %q（如 lorelum.com；小写字母数字与连字符的多标签域名）", c.PaseoDomainSuffix)
-		}
-		host, port, err := net.SplitHostPort(c.PaseoVhostListen)
-		if err != nil || port == "" {
-			return fmt.Errorf("非法 paseo vhost 监听地址 %q（须为 IP:port）", c.PaseoVhostListen)
-		}
-		// 通配地址 = 全部接口可达，破坏「vhost 仅集群内可达（私有 Traefik
-		// 入口，ADR 0015），无公网入口」的边界——启动即拒。
-		if host == "" || host == "0.0.0.0" || host == "::" || strings.EqualFold(host, "[::]") {
-			return fmt.Errorf("paseo vhost 监听地址 %q 必须绑定具体 IP（禁通配地址——vhost 仅集群内可达，入口为集群私有内网 Traefik（ADR 0015），无公网入口）", c.PaseoVhostListen)
-		}
-		// 必须 IP 字面量（review S2）：localhost/主机名能 bind 成功，但
-		// Traefik 经 worker-router Service 转发到的是具体 pod IP——非字面量
-		// = 流量永远到不了 CP 且无日志指向配置（错误离症状远），fail-closed 拒绝。
-		if net.ParseIP(host) == nil {
-			return fmt.Errorf("paseo vhost 监听地址 %q 必须为 IP 字面量（与 worker-router Service 接线对齐；主机名/localhost 不接受）", c.PaseoVhostListen)
 		}
 	}
 

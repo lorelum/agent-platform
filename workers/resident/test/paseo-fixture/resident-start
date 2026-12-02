@@ -1,0 +1,71 @@
+#!/bin/sh
+set -eu
+# Local Paseo protocol oracle for offline native smoke tests only.
+mkdir -p "$HOME/.paseo"
+if [ -f /etc/codex-config/paseo-config.json ] &&
+   [ ! -e "$HOME/.paseo/config.json" ] && [ ! -L "$HOME/.paseo/config.json" ]; then
+    cp /etc/codex-config/paseo-config.json "$HOME/.paseo/config.json"
+fi
+link_native() {
+    source=$1
+    destination=$2
+    if [ -L "$destination" ] && [ "$(readlink "$destination")" = "$source" ]; then
+        return
+    fi
+    if [ -e "$destination" ] || [ -L "$destination" ]; then
+        echo "OMP native path conflicts with managed input: $destination" >&2
+        exit 1
+    fi
+    ln -s "$source" "$destination"
+}
+if [ -x /opt/agents/omp/bin/omp ]; then
+    custom_agent=
+    if [ -f /opt/agents/omp/custom-agent/paseo-plugin.json ]; then
+        custom_agent=/opt/agents/omp/custom-agent
+        export AP_OMP_HOME=/var/lib/omp-state/ap-omp
+        export AP_OMP_RUNTIME_DIR=/run/ap-omp
+        export AP_OMP_PROJECTED_MCP=/run/platform-mcp/omp.json
+        mkdir -p "$AP_OMP_RUNTIME_DIR" "$AP_OMP_HOME/agents" "$AP_OMP_HOME/assembly" "$AP_OMP_HOME/sessions"
+        # The SDK's explicit agent directory owns caches and logs. Link only
+        # session assets into the PVC, independently of native OMP history.
+        for directory in blobs custom-session-files; do
+            mkdir -p "$AP_OMP_HOME/$directory"
+            link_native "$AP_OMP_HOME/$directory" "$AP_OMP_RUNTIME_DIR/$directory"
+        done
+    fi
+    # Seed installed providers once without replacing administrator settings.
+    node --input-type=module - "$HOME/.paseo/config.json" "$custom_agent" <<'NODE'
+import { existsSync, lstatSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+const [, , path, customAgent] = process.argv;
+const config = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : { version: 1 };
+config.agents ??= {};
+config.agents.providers ??= {};
+const enableOmp = !Object.hasOwn(config.agents.providers, 'omp');
+if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    if (enableOmp) throw new Error('Enable the OMP provider explicitly in the linked Paseo configuration');
+    process.exit(0);
+}
+let changed = enableOmp;
+if (enableOmp) config.agents.providers.omp = { enabled: true };
+if (customAgent) {
+    config.plugins ??= {};
+    if (!Object.hasOwn(config.plugins, 'ap-omp')) {
+        config.plugins['ap-omp'] = { source: 'directory', path: customAgent, enabled: true };
+        changed = true;
+    }
+    const plugin = config.plugins['ap-omp'];
+    // The global switch must not activate other previously dormant plugins.
+    if (config.pluginsEnabled === undefined &&
+        plugin.source === 'directory' && plugin.path === customAgent && plugin.enabled !== false &&
+        !Object.entries(config.plugins).some(([id, source]) => id !== 'ap-omp' && source.enabled !== false)) {
+        config.pluginsEnabled = true;
+        changed = true;
+    }
+}
+if (changed) {
+    writeFileSync(`${path}.next`, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+    renameSync(`${path}.next`, path);
+}
+NODE
+fi
+exec /usr/local/bin/bridge-resident-start "$@"

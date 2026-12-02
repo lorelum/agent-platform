@@ -6,26 +6,16 @@
 
 每个 worker 都需要稳定的原生客户端地址，但按 worker 创建独立 DNS 记录、Ingress 和平台路由表会复制生命周期状态。创建、释放和删除都必须与外部路由同步，增加残留入口与错误目标的风险。
 
-hostname 必须由受控环境 ID 派生，不能把任意 Host 拼接为上游地址。入口匹配、CP 分发和原生白名单应使用相同命名规则；网络可达不取代 Paseo 自身认证。
+原 Host 必须在入口到 Central 的转发中保留。CP 只接受从实例 ID 和部署域后缀派生的 Host。实例归属、状态和连接密码由 CP 现有的 SQLite 记录及逐实例 Secret 提供。
 
 ## 设计
 
-CP 独立 vhost mux 按严格 Host 形态提取 `ctr-<hex12>`，再代理对应 worker Service :6767。不维护自有路由表、不调用 DNS 提供者 API；非法 Host 在拨号前返回 404，避免任意目标代理。
+私有 Traefik 通配入口把连接送到一个 Central Paseo。Central 使用原版客户端握手，通过 [私有 mTLS 准入接口](../../contracts/http/paseo-admission.yaml) 发送 Host 和密码。CP 检查独立密码、实例归属、账号和当前 Pod，返回该 Worker 的稳定身份和短时执行授权。创建后即可准入，域名和密码沿用现有详情入口。
 
-hostname 派生与 vhost 校验共用环境领域的 `PaseoHostnamePrefix`。当前域、TLS 和入口见 [ADR 0015](./0015-rke2-internal-exposure-and-upstream.md)；Paseo hostnames 按原生初始化规则生成，不以 reconcile 覆盖已有用户数据。
-
-Service DNS 是路由事实：release 无后端可用，wake 恢复后可连接；purge 删除 Service。NXDOMAIN 返回 404，连接失败返回 502；不将这些结果当作原生会话终态。代理保持 Host 和 WebSocket Upgrade，Paseo 自身认证仍是最终门禁。
-
-## 替代方案与取舍
-
-- **每 worker 独立 DNS/Ingress**：入口可直接落到 Service，但需要额外静态对象与生命周期同步。
-- **CP 保存路由表**：可以表达任意映射，却与环境登记、Service DNS 构成重复真源。
-- **严格 Host 派生 + Service DNS**：采用。利用资源本身表达路由存在性，接受 CP 成为交互代理数据面及其重启中断。
+会话授权绑定原 `serverId`、当前 Pod UID、权限及到期时间。Central 以 Worker ID 隔离会话状态，并使用 Pod UID 绑定的 mTLS 目标执行。续期复核密码 Secret UID、账号修订和目标。Central 收到明确拒绝时关闭对应连接并停止使用授权。CP 无法响应时，已有授权保留到原期限，新连接失败。Release 停止旧 Pod 并撤下目标，只有显式 Wake 恢复算力。
 
 ## 理由与风险
 
-资源生命周期天然决定路由，无第二套路由同步和僵尸记录。CP 同时是交互代理数据面，重启会中断连接，不承诺活动任务或客户端无损恢复。实现见 `internal/adapters/httpapi/paseo_vhost.go`。
+域名从现有 CP 登记派生，避免创建或删除实例时同步另一份路由和身份清单。客户端连接只经过入口与 Central，CP 只参与授权及生命周期。Central 重启中断所有客户端连接。保留的会话和回执按 Worker 恢复，结果无法确认的在途请求报告 `unknown`。
 
-## 后果与重新评估条件
-
-域名、证书或私有网络变化不应顺带改变分发标识和资源所有权。原生 hostname 白名单已保存在用户状态中，改入口不能假定所有实例会自动采用新域名。需要移除 CP 数据面或更强连接可用性时，应整体评估代理拓扑，而非并行增加另一张路由表。
+旧部署的实例通过集群维护迁移原身份和持久卷。迁移先停止旧写者，验证原 `serverId` 和历史，再开放入口。回切以实际恢复旧、新 Agent 的历史为准。

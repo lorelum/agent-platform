@@ -1,13 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { DaemonClient } from '@getpaseo/client/internal/daemon-client';
 
-/** A single Pod-local daemon, never the SDK's cross-host client. */
+/** Connect only to this Worker's configured Paseo endpoint. */
 export async function connectLocalPaseo(): Promise<DaemonClient> {
+  const url = process.env.PASEO_WORKER_URL;
+  if (!url?.trim()) throw new Error('PASEO_WORKER_URL is required for native operations');
+  const password = process.env.PASEO_PASSWORD;
+  if (!password?.trim()) throw new Error('PASEO_PASSWORD is required for native operations');
   const client = new DaemonClient({
-    url: 'ws://127.0.0.1:6767/ws',
+    url,
     clientId: `catalog-${randomUUID()}`,
     clientType: 'cli',
-    password: process.env.PASEO_PASSWORD,
+    password,
     connectTimeoutMs: 10_000,
     reconnect: { enabled: false },
     // SDK defaults log payloads to stdout; IPC and credential boundaries forbid that.

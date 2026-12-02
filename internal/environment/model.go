@@ -193,6 +193,9 @@ type ResidentImage struct {
 	Tag        string `json:"tag"`
 }
 
+// Reference returns the pinned image tag used for resident and asset delivery.
+func (image ResidentImage) Reference() string { return image.Repository + ":" + image.Tag }
+
 // ResidentFacts records evidence, not a runnable split target. Released template
 // images are deliberately distinguished from observed running images.
 type ResidentFacts struct {
@@ -213,7 +216,7 @@ func (c ResidentCombination) Validate() error {
 	if c.PluginInstallVersion != "" && c.PluginInstallVersion != "1" && c.PluginInstallVersion != "2" {
 		return fmt.Errorf("unsupported native Plugin install capability: %w", workerimage.ErrInvalid)
 	}
-	if err := c.Base.validateBase(); err != nil {
+	if err := workerimage.Validate(c.Base.Repository, c.Base.Tag); err != nil {
 		return fmt.Errorf("resident base: %w", err)
 	}
 	if len(c.Agents) == 0 {

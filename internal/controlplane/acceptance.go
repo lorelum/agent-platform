@@ -24,5 +24,5 @@ type CreateEnvironmentInput struct {
 type AcceptanceStore interface {
 	CreateContainerIdempotent(context.Context, *CreateEnvironmentInput, string, string, int) (environment.Container, bool, error)
 	ReplayResidentUpdate(context.Context, string, string, int64, environment.ResidentCombination) (environment.Container, bool, error)
-	AcceptResidentUpdate(context.Context, string, string, int64, environment.ResidentCombination, *environment.ResidentCombination) (environment.Container, bool, error)
+	AcceptResidentUpdate(context.Context, string, string, int64, environment.ResidentCombination) (environment.Container, bool, error)
 }

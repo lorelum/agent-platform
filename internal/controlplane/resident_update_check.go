@@ -16,11 +16,6 @@ type ResidentUpdateCheck struct {
 	Target              environment.ResidentCombination `json:"target"`
 }
 
-// SetBridgeCandidate configures the immutable update candidate for enrolled Hosts.
-func (c *Creator) SetBridgeCandidate(resolve func(string) *environment.ResidentCombination) {
-	c.bridgeCandidate = resolve
-}
-
 func (c *Creator) CheckResidentUpdate(ctx context.Context, id string) (ResidentUpdateCheck, error) {
 	container, err := c.store.GetContainer(ctx, id)
 	if err != nil {
@@ -33,14 +28,9 @@ func (c *Creator) CheckResidentUpdate(ctx context.Context, id string) (ResidentU
 	if refs.Combination == nil {
 		return ResidentUpdateCheck{}, fmt.Errorf("one-piece worker updates are no longer supported: %w", apperr.ErrConflict)
 	}
-	var candidate environment.ResidentCombination
-	if bridge := c.configuredBridgeCandidate(id); bridge != nil {
-		candidate = *bridge
-	} else {
-		candidate, err = c.store.GetResidentCandidate(ctx)
-		if err != nil {
-			return ResidentUpdateCheck{}, err
-		}
+	candidate, err := c.store.GetResidentCandidate(ctx)
+	if err != nil {
+		return ResidentUpdateCheck{}, err
 	}
 	selected := make([]string, 0, len(refs.Combination.Agents))
 	for name := range refs.Combination.Agents {
@@ -48,9 +38,6 @@ func (c *Creator) CheckResidentUpdate(ctx context.Context, id string) (ResidentU
 	}
 	target, err := candidate.ForAgents(selected)
 	if err != nil {
-		return ResidentUpdateCheck{}, err
-	}
-	if err := c.environment.CheckBridgeUpdate(id, target); err != nil {
 		return ResidentUpdateCheck{}, err
 	}
 	if err := residentTargetCapabilities(refs.Combination, target); err != nil {
@@ -63,13 +50,6 @@ func (c *Creator) CheckResidentUpdate(ctx context.Context, id string) (ResidentU
 		result.Status = "no_update"
 	}
 	return result, nil
-}
-
-func (c *Creator) configuredBridgeCandidate(id string) *environment.ResidentCombination {
-	if c.bridgeCandidate == nil {
-		return nil
-	}
-	return c.bridgeCandidate(id)
 }
 
 func residentTargetCapabilities(current *environment.ResidentCombination, target environment.ResidentCombination) error {

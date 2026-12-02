@@ -20,12 +20,12 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/accounts"
 	storage "github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/adapters/workerops"
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
@@ -44,6 +44,9 @@ import (
 )
 
 func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
+	const workerA = "ctr-00000000000a"
+	const workerB = "ctr-00000000000b"
+	const workerBDial = workerB + ".agents.svc.cluster.local:4601"
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	operator, cs := newFakeOperator(t)
@@ -77,7 +80,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	ipc := bridgeMust(net.Listen("tcp", "127.0.0.1:0"))
 	defer ipc.Close()
 	matchToken := func(token string) string {
-		for _, id := range []string{"ctr-a", "ctr-b", "ctr-standalone"} {
+		for _, id := range []string{workerA, workerB} {
 			if got, err := operator.GetIPCToken(ctx, id); err == nil && got == token {
 				mu.Lock()
 				uid := runtimeUIDs[id]
@@ -92,22 +95,24 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	manager := workerops.NewManager(logger, tokens)
 	registrar := workerops.NewManagerRegistrar(manager, tokens, "agents", ipc.Addr().String(), logger)
-	for _, id := range []string{"ctr-a", "ctr-b", "ctr-standalone"} {
+	for _, id := range []string{workerA, workerB} {
 		defer manager.Unregister(context.Background(), id)
 	}
 	dbPath := filepath.Join(t.TempDir(), "bridge.db")
 	store := bridgeMust(storage.Open(ctx, dbPath))
 	defer store.Close()
+	owner := accounts.User{ID: "bridge-owner", Username: "bridge-owner", Enabled: true, Revision: 1}
+	if err := store.CreateAccount(ctx, owner); err != nil {
+		t.Fatal(err)
+	}
+	ownerCtx := accounts.WithAccess(ctx, accounts.Access{ActorID: owner.ID, OwnerID: owner.ID})
 	env := environment.NewService(store, operator, operator, registrar, &settings.Config{K8sNamespace: "agents"}, logger)
 	app := agentconfig.NewApplication(store, nil, env, nil, nil)
 	controlplane.NewCreator(store, env, app, 0)
-	if err := env.SetWorkerBridge(func(id string, target environment.ResidentCombination) (environment.BridgeWorker, error) {
-		// The startup inventory also contains ctr-standalone.
-		if id == "ctr-a" || id == "ctr-b" || id == "ctr-standalone" {
-			return environment.BridgeWorker{}, nil
-		}
-		return environment.BridgeWorker{}, fmt.Errorf("unbound Host %s", id)
-	}); err != nil {
+	workerBridge := func(id string, _ environment.ResidentCombination) (environment.BridgeWorker, error) {
+		return environment.BridgeWorker{WorkerURL: "wss://" + id + ".example.test/ws"}, nil
+	}
+	if err := env.SetWorkerBridge(workerBridge); err != nil {
 		t.Fatal(err)
 	}
 	r := environment.NewReconciler(env, logger)
@@ -119,25 +124,26 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	}
 	catalog := bridgeMust(json.Marshal(codex.DefaultConfig()))
 	var fixtureRefs = map[string]environment.ObjectRefs{}
-	for _, id := range []string{"ctr-a", "ctr-b", "ctr-standalone"} {
+	for _, id := range []string{workerA, workerB} {
 		spec := testSpec()
 		spec.ContainerID, spec.Name = id, id
 		spec.SecretRefs[0].SecretName = id + "-paseo-password"
-		if id != "ctr-standalone" {
-			spec.Image = environment.ImageSpec{Repository: "ghcr.io/lorelum/agent-platform/resident-bridge-candidate", Tag: "sha256:" + strings.Repeat("a", 64)}
-			spec.Bridge = &environment.BridgeWorker{}
-		}
+		bridge := bridgeMust(workerBridge(id, environment.ResidentCombination{}))
+		spec.Bridge = &bridge
 		combination := environment.ResidentCombination{Base: environment.ResidentImage(spec.Image), Agents: map[string]environment.ResidentImage{"codex": environment.ResidentImage(spec.AgentImages["codex"])}}
 		if err := store.SetResidentCandidate(ctx, combination); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := store.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{
+		if _, _, err := store.CreateContainerIdempotent(ownerCtx, &controlplane.CreateEnvironmentInput{Container: environment.Container{
 			ID: id, Name: id, Framework: "codex", CatalogSnapshotJSON: string(catalog), ConfigJSON: `{}`,
 			ResourcesJSON: `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}}`,
 		}, ResidentAgents: []string{"codex"}}, id, id, 0); err != nil {
 			t.Fatal(err)
 		}
 		refs := bridgeMust(operator.Provision(ctx, spec))
+		password := bridgeMust(secrets.Get(ctx, passwordSecretName(id), metav1.GetOptions{}))
+		password.UID = types.UID(id + "-password")
+		bridgeMust(secrets.Update(ctx, password, metav1.UpdateOptions{}))
 		fixtureRefs[id] = refs
 		if err := store.SetK8sRefs(ctx, id, environment.K8sRefs{Complete: true, Combination: &combination, Deployment: refs.Deployment,
 			Service: refs.Service, IdentitySecret: refs.IdentitySecret, ConfigMap: refs.ConfigMap, VolumeClaims: refs.VolumeClaims}); err != nil {
@@ -148,7 +154,18 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		}
 	}
 	reconcile() // settle the accepted template before simulating its controller.
-	standalone := bridgeMust(deployments.Get(ctx, "ctr-standalone", metav1.GetOptions{})).Spec.Template
+	for _, id := range []string{workerA, workerB} {
+		dep := bridgeMust(deployments.Get(ctx, id, metav1.GetOptions{}))
+		var urls []string
+		for _, value := range dep.Spec.Template.Spec.Containers[0].Env {
+			if value.Name == "PASEO_WORKER_URL" {
+				urls = append(urls, value.Value)
+			}
+		}
+		if len(urls) != 1 || urls[0] != "wss://"+id+".example.test/ws" {
+			t.Fatalf("Worker %s got endpoints %v", id, urls)
+		}
+	}
 	createPod := func(id, uid string) *corev1.Pod {
 		t.Helper()
 		dep := bridgeMust(deployments.Get(ctx, id, metav1.GetOptions{}))
@@ -206,9 +223,9 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 			t.Fatalf("target %s: got %s, want %s", id, got, want)
 		}
 	}
-	podA, podB := createPod("ctr-a", "pod-a"), createPod("ctr-b", "pod-b-old")
+	podA, podB := createPod(workerA, "pod-a"), createPod(workerB, "pod-b-old")
 	reconcile()
-	for id, pod := range map[string]*corev1.Pod{"ctr-a": podA, "ctr-b": podB} {
+	for id, pod := range map[string]*corev1.Pod{workerA: podA, workerB: podB} {
 		sec := bridgeMust(secrets.Get(ctx, bridgeSecretName(id), metav1.GetOptions{}))
 		if sec.Annotations[bridgePodUIDKey] != string(pod.UID) || len(sec.Data) != 3 || podIsReady(pod) {
 			t.Fatalf("incorrect pre-Ready Secret for %s", id)
@@ -233,39 +250,70 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		return false, nil, nil
 	})
 	reconcile()
-	assertTarget("ctr-a", "pod-a")
-	assertTarget("ctr-b", "pod-b-old")
+	assertTarget(workerA, "pod-a")
+	assertTarget(workerB, "pod-b-old")
 	if !conflicted {
 		t.Fatal("did not exercise ConfigMap version conflict")
 	}
-	old := bridgeMust(secrets.Get(ctx, bridgeSecretName("ctr-b"), metav1.GetOptions{}))
-	if err := env.Release(ctx, "ctr-b"); err != nil {
+	leaseKey := make([]byte, 32)
+	if _, err := rand.Read(leaseKey); err != nil {
 		t.Fatal(err)
 	}
-	if dep := bridgeMust(deployments.Get(ctx, "ctr-b", metav1.GetOptions{})); *dep.Spec.Replicas != 0 {
+	admission := bridgeMust(controlplane.NewPaseoAdmission(env, store, operator, "example.test", "agents", leaseKey))
+	passwordA := bridgeMust(operator.ReadPaseoPassword(ctx, workerA))
+	passwordB := bridgeMust(operator.ReadPaseoPassword(ctx, workerB))
+	hostA, hostB := workerA+".example.test", workerB+".example.test"
+	leaseA := bridgeMust(admission.Admit(ctx, hostA, passwordA))
+	leaseB := bridgeMust(admission.Admit(ctx, hostB, passwordB))
+	requireRejected := func(err error, code string) {
+		t.Helper()
+		failure, ok := err.(*controlplane.PaseoAdmissionError)
+		if !ok || failure.Code != code {
+			t.Fatalf("wanted admission rejection %s, got %v", code, err)
+		}
+	}
+	if leaseA.WorkerID != workerA || leaseB.WorkerID != workerB || leaseA.ServerID == leaseB.ServerID ||
+		leaseA.Target.PodUID != "pod-a" || leaseB.Target.PodUID != "pod-b-old" {
+		t.Fatal("unregistered Workers did not receive distinct identity and execution bindings")
+	}
+	_, err := admission.Admit(ctx, hostB, passwordA)
+	requireRejected(err, controlplane.PaseoInvalidCredentials)
+	scheduleB := bridgeMust(admission.AuthorizeSchedule(ctx, leaseB.Grant, "schedule-b"))
+	old := bridgeMust(secrets.Get(ctx, bridgeSecretName(workerB), metav1.GetOptions{}))
+	if err := env.Release(ctx, workerB); err != nil {
+		t.Fatal(err)
+	}
+	if dep := bridgeMust(deployments.Get(ctx, workerB, metav1.GetOptions{})); *dep.Spec.Replicas != 0 {
 		t.Fatal("release left compute running")
 	}
-	assertTarget("ctr-a", "pod-a")
-	assertTarget("ctr-b", "")
+	assertTarget(workerA, "pod-a")
+	assertTarget(workerB, "")
+	_, err = admission.Admit(ctx, hostB, passwordB)
+	requireRejected(err, controlplane.PaseoReleased)
+	_, err = admission.Renew(ctx, leaseB.Grant)
+	requireRejected(err, controlplane.PaseoReleased)
+	_, err = admission.AdmitSchedule(ctx, scheduleB, "schedule-b")
+	requireRejected(err, controlplane.PaseoReleased)
+	leaseA = bridgeMust(admission.Renew(ctx, leaseA.Grant))
 	if _, err := secrets.Get(ctx, old.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("release left old key: %v", err)
 	}
 	reconcile()
-	assertTarget("ctr-b", "")
+	assertTarget(workerB, "")
 	if _, err := secrets.Get(ctx, old.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("released reconcile issued a leaf to the draining Pod: %v", err)
 	}
 	if err := pods.Delete(ctx, podB.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	bridgeMust(env.RequestWake(ctx, "ctr-b"))
+	bridgeMust(env.RequestWake(ctx, workerB))
 	done := make(chan error, 1)
 	go func() { done <- r.ReconcileOnce(ctx) }()
 	waitForBridgeFixture(t, ctx, func() bool {
-		dep, err := deployments.Get(ctx, "ctr-b", metav1.GetOptions{})
+		dep, err := deployments.Get(ctx, workerB, metav1.GetOptions{})
 		return err == nil && *dep.Spec.Replicas == 1
 	})
-	podB = createPod("ctr-b", "pod-b-new")
+	podB = createPod(workerB, "pod-b-new")
 	var fresh *corev1.Secret
 	waitForBridgeFixture(t, ctx, func() bool {
 		var err error
@@ -276,57 +324,72 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		t.Fatal("replacement reused old Pod credential")
 	}
 	// An old authenticated WorkerOps UID cannot publish B even with new TLS.
-	newAddress := newEndpoint("ctr-b", fresh)
-	oldAddress := newEndpoint("ctr-b", old)
+	newAddress := newEndpoint(workerB, fresh)
+	oldAddress := newEndpoint(workerB, old)
 	mu.Lock()
-	bridgeAddresses["ctr-b.agents.svc.cluster.local:4601"] = newAddress
+	bridgeAddresses[workerBDial] = newAddress
 	mu.Unlock()
 	ready(podB)
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	assertTarget("ctr-b", "")
-	if err := manager.Unregister(ctx, "ctr-b"); err != nil {
+	assertTarget(workerB, "")
+	if err := manager.Unregister(ctx, workerB); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
-	runtimeUIDs["ctr-b"] = "pod-b-new"
-	bridgeAddresses["ctr-b.agents.svc.cluster.local:4601"] = oldAddress
+	runtimeUIDs[workerB] = "pod-b-new"
+	bridgeAddresses[workerBDial] = oldAddress
 	mu.Unlock()
-	if err := registrar.Register(ctx, "ctr-b", fixtureRefs["ctr-b"]); err != nil {
+	if err := registrar.Register(ctx, workerB, fixtureRefs[workerB]); err != nil {
 		t.Fatal(err)
 	}
 	reconcile() // old Service endpoint (or lagging projection) presents the previous UID.
-	assertTarget("ctr-b", "")
-	ipcB, ok := manager.Snapshot("ctr-b")
+	assertTarget(workerB, "")
+	ipcB, ok := manager.Snapshot(workerB)
 	if !ok || ipcB.State != workerops.StateHealthy || ipcB.PodUID != string(podB.UID) {
 		t.Fatalf("current WorkerOps must be healthy during the TLS failure: %+v", ipcB)
 	}
-	observed := bridgeMust(env.ObserveResident(ctx, "ctr-b", ipcB.PodUID, true))
+	observed := bridgeMust(env.ObserveResident(ctx, workerB, ipcB.PodUID, true))
 	if !observed.RuntimeMatches || !observed.TemplateMatches || observed.State != "updating" || observed.Reason != "bridge_target_pending" {
 		t.Fatalf("healthy Pod and IPC with failed bridge publication: %+v", observed)
 	}
 	mu.Lock()
-	bridgeAddresses["ctr-b.agents.svc.cluster.local:4601"] = newAddress
+	bridgeAddresses[workerBDial] = newAddress
 	mu.Unlock()
 	reconcile()
-	assertTarget("ctr-a", "pod-a")
-	assertTarget("ctr-b", "pod-b-new")
-	observed = bridgeMust(env.ObserveResident(ctx, "ctr-b", ipcB.PodUID, true))
+	assertTarget(workerA, "pod-a")
+	assertTarget(workerB, "pod-b-new")
+	observed = bridgeMust(env.ObserveResident(ctx, workerB, ipcB.PodUID, true))
 	if observed.State != "complete" || observed.Reason != "" {
 		t.Fatalf("current Pod target published but update incomplete: %+v", observed)
 	}
-	unlock := env.Lock("ctr-b")
-	uid, revision, err := env.VerifiedBridgeWorker(ctx, "ctr-b")
+	unlock := env.Lock(workerB)
+	uid, revision, err := env.VerifiedBridgeWorker(ctx, workerB)
 	unlock()
 	if err != nil || uid != "pod-b-new" || revision != 0 {
 		t.Fatalf("verified Worker: %s rev %d: %v", uid, revision, err)
 	}
-	if _, exists := getTargets()["ctr-standalone.json"]; exists || !reflect.DeepEqual(standalone, bridgeMust(deployments.Get(ctx, "ctr-standalone", metav1.GetOptions{})).Spec.Template) {
-		t.Fatal("startup inventory changed standalone Worker")
+	_, err = admission.Renew(ctx, leaseB.Grant)
+	requireRejected(err, controlplane.PaseoTargetChanged)
+	wokenB := bridgeMust(admission.Admit(ctx, hostB, passwordB))
+	scheduledB := bridgeMust(admission.AdmitSchedule(ctx, scheduleB, "schedule-b"))
+	if wokenB.ServerID != leaseB.ServerID || wokenB.Target.PodUID != "pod-b-new" || scheduledB.Target != wokenB.Target ||
+		len(scheduledB.Permissions) != 1 || scheduledB.Permissions[0] != "automation.execute" {
+		t.Fatal("Wake or offline schedule changed logical identity or selected the old Pod")
 	}
-	if _, err := secrets.Get(ctx, bridgeSecretName("ctr-standalone"), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("standalone acquired bridge material: %v", err)
+	passwordSecret := bridgeMust(secrets.Get(ctx, passwordSecretName(workerB), metav1.GetOptions{}))
+	passwordSecret.UID = types.UID(workerB + "-rotated")
+	passwordSecret.Data["password"] = []byte(passwordA)
+	bridgeMust(secrets.Update(ctx, passwordSecret, metav1.UpdateOptions{}))
+	_, err = admission.Admit(ctx, hostB, passwordB)
+	requireRejected(err, controlplane.PaseoInvalidCredentials)
+	_, err = admission.Renew(ctx, wokenB.Grant)
+	requireRejected(err, controlplane.PaseoRevoked)
+	_, err = admission.AdmitSchedule(ctx, scheduleB, "schedule-b")
+	requireRejected(err, controlplane.PaseoRevoked)
+	if renewed := bridgeMust(admission.Renew(ctx, leaseA.Grant)); renewed.Target != leaseA.Target {
+		t.Fatal("rotating B changed A's target")
 	}
 	db := bridgeMust(sql.Open("sqlite", dbPath))
 	defer db.Close()

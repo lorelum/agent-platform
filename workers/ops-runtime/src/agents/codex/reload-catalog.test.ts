@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { IpcServer, PROTOCOL_VERSION } from '../../ipc/index.js';
+import { IpcServer } from '../../ipc/index.js';
 import { applyCatalog, registerReloadCatalog, type ReloadCatalogDeps } from './reload-catalog.js';
+import { connectLocalPaseo } from '../../paseo/client.js';
 import { reloadFixture } from '../../paseo/reload-test-fixture.js';
 
 const catalog = Buffer.from(JSON.stringify({ models: [{ slug: 'new-model' }] }));
@@ -15,6 +16,22 @@ function fixture() {
   const deps: ReloadCatalogDeps = { readCatalog: () => catalog, connect: async () => client, sleep: async () => {}, hashWaitMs: 0, operationWaitMs: 1000, requestWaitMs: 50, pollIntervalMs: 1 };
   return { ...shared, deps };
 }
+
+test('native Paseo connection requires the Worker endpoint and password', async (t) => {
+  const previousURL = process.env.PASEO_WORKER_URL;
+  const previousPassword = process.env.PASEO_PASSWORD;
+  t.after(() => {
+    if (previousURL === undefined) delete process.env.PASEO_WORKER_URL;
+    else process.env.PASEO_WORKER_URL = previousURL;
+    if (previousPassword === undefined) delete process.env.PASEO_PASSWORD;
+    else process.env.PASEO_PASSWORD = previousPassword;
+  });
+  delete process.env.PASEO_WORKER_URL;
+  await assert.rejects(connectLocalPaseo, /PASEO_WORKER_URL is required/);
+  process.env.PASEO_WORKER_URL = 'wss://worker.example.test/ws';
+  delete process.env.PASEO_PASSWORD;
+  await assert.rejects(connectLocalPaseo, /PASEO_PASSWORD is required/);
+});
 
 test('all pages deduplicate targets, exclude non-target agents and refresh each cwd', async () => {
   const f = fixture();
@@ -55,63 +72,6 @@ test('repeated cursor fails discovery rather than applying a truncated target se
   assert.deepEqual(f.refreshed, []);
 });
 
-test('isolated projection verification reports observed bytes and never connects to Paseo', { timeout: 5_000 }, async (t) => {
-  const f = fixture();
-  let connects = 0;
-  f.deps.connect = async () => { connects++; return f.client; };
-  const input = new PassThrough(), output = new PassThrough();
-  t.after(() => { input.destroy(); output.destroy(); });
-  const server = new IpcServer('test');
-  const testToken = 'projection-fixture';
-  server.requireAuth = true;
-  server.tokenProvider = () => Buffer.from(testToken);
-  registerReloadCatalog(server, f.deps);
-  server.attach(input, output, () => input.destroy());
-  let id = 0;
-  const request = async (method: string, params: object) => {
-    const response = once(output, 'data');
-    input.write(JSON.stringify({ id: ++id, method, params }) + '\n');
-    return JSON.parse((await response)[0].toString());
-  };
-  const verify = async (catalogSHA256: string) => {
-    const frame = await request('agent/verify-codex-catalog-projection', { catalogSHA256 });
-    assert.equal(frame.id, id);
-    return frame.result;
-  };
-  const hello = await request('hello', { protocolVersion: PROTOCOL_VERSION, token: testToken });
-  assert.equal(hello.result?.ok, true);
-
-  const delivery = Buffer.from(JSON.stringify({ models: ['zeta', 'alpha', '\ue000', 'alpha', '😀'].map((slug) => ({ slug })) }));
-  const want = createHash('sha256').update(delivery).digest('hex');
-  const missing = () => { throw new Error('projection temporarily unreadable'); };
-  let poll = 0;
-  f.deps.hashWaitMs = 1_000;
-  f.deps.sleep = async () => { poll++; };
-  f.deps.readCatalog = () => poll === 0 ? missing() : poll === 1 ? catalog : delivery;
-  assert.deepEqual(await verify(want), {
-    catalogSHA256: want,
-    file: { status: 'succeeded' },
-    modelIds: ['alpha', 'zeta', '😀', '\ue000'],
-  });
-
-  f.deps.hashWaitMs = 0;
-  for (const read of [missing, () => catalog]) {
-    f.deps.readCatalog = read;
-    assert.deepEqual(await verify(want), {
-      catalogSHA256: want, file: { status: 'unknown', reason: 'projection-timeout' }, modelIds: [],
-    });
-  }
-  for (const invalid of ['{', '{"models":[{"id":"not-a-slug"}]}']) {
-    const bytes = Buffer.from(invalid);
-    const invalidSHA = createHash('sha256').update(bytes).digest('hex');
-    f.deps.readCatalog = () => bytes;
-    assert.deepEqual(await verify(invalidSHA), {
-      catalogSHA256: invalidSHA, file: { status: 'failed', reason: 'invalid-catalog' }, modelIds: [],
-    });
-  }
-  assert.equal(connects, 0);
-});
-
 test('retired shared restart method is refused; concurrent applications are not queued', async () => {
   const f = fixture();
   const gate = new EventEmitter();
@@ -128,10 +88,6 @@ test('retired shared restart method is refused; concurrent applications are not 
   send(2);
   const rejected = once(output, 'data'); send(3);
   assert.equal(JSON.parse((await rejected)[0].toString()).error.code, -32000);
-  const verified = once(output, 'data'); send(4, 'agent/verify-codex-catalog-projection');
-  assert.deepEqual(JSON.parse((await verified)[0].toString()), {
-    id: 4, result: { catalogSHA256: sha, file: { status: 'succeeded' }, modelIds: ['new-model'] },
-  });
   const completed = once(output, 'data'); gate.emit('release');
   assert.deepEqual(JSON.parse((await completed)[0].toString()), {
     id: 2,

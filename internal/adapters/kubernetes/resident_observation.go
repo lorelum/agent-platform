@@ -30,7 +30,7 @@ func residentImagesMatch(spec corev1.PodSpec, target *environment.ResidentCombin
 	assetCount := len(spec.InitContainers)
 	if imageVolume != nil {
 		image, ok := target.Agents["omp"]
-		if !ok || imageVolume.Reference != image.Repository+":"+image.Tag ||
+		if !ok || imageVolume.Reference != image.Reference() ||
 			!hasOMPAssetMount(spec.Containers[0].VolumeMounts) {
 			return false
 		}
@@ -42,7 +42,7 @@ func residentImagesMatch(spec corev1.PodSpec, target *environment.ResidentCombin
 	for _, init := range spec.InitContainers {
 		agent := strings.TrimSuffix(init.Name, "-assets")
 		image, ok := target.Agents[agent]
-		if !ok || init.Name != agent+"-assets" || init.Image != image.Repository+":"+image.Tag ||
+		if !ok || init.Name != agent+"-assets" || init.Image != image.Reference() ||
 			(imageVolume != nil && init.Name == ompAssetContainer) {
 			return false
 		}

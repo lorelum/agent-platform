@@ -111,7 +111,7 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 		}
 		for i, container := range dep.Spec.Template.Spec.Containers {
 			for _, mount := range container.VolumeMounts {
-				if mount.Name == "github-auth" || mount.Name == bridgeVolume || mount.Name == bridgeAssets {
+				if mount.Name == "github-auth" || mount.Name == bridgeVolume {
 					continue
 				}
 				if !slices.ContainsFunc(wantPod.Containers[i].VolumeMounts, func(want corev1.VolumeMount) bool { return want.MountPath == mount.MountPath }) {
@@ -419,7 +419,7 @@ func mergeVolumesInto(live *[]corev1.Volume, want []corev1.Volume) {
 		return
 	}
 	for i := range want {
-		if want[i].Name == "github-auth" || want[i].Name == ompProgramVolume || want[i].Name == bridgeVolume || want[i].Name == bridgeAssets {
+		if want[i].Name == "github-auth" || want[i].Name == ompProgramVolume || want[i].Name == bridgeVolume {
 			// These volumes can change their source type.
 			(*live)[i] = *want[i].DeepCopy()
 			continue
