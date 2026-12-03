@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"github.com/lorelum/agent-platform/internal/accounts"
+	"github.com/lorelum/agent-platform/internal/assembly/skills"
 	"net/http"
 	"strings"
 )
@@ -68,6 +69,10 @@ func (s *Server) requireBusiness(next http.Handler) http.Handler {
 			}
 			id := r.PathValue(resource.param)
 			if id == "" {
+				continue
+			}
+			if resource.param == "templateID" && id == skills.WorkerOrchestrationTemplateID &&
+				r.Method == http.MethodPost && r.URL.Path == resource.prefix+id+"/preview" {
 				continue
 			}
 			target, err := s.containers.ResourceOwner(ctx, resource.table, id)

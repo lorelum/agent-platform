@@ -304,7 +304,7 @@ OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通�
 
 ### Skill 控制台入口
 
-控制台「环境装配 → Skill」分别管理模板和 skill 内容。模板列表为空时，从空态框内「新建模板」进入；skill 列表为空时，从框内「导入 skill」进入。有数据时对应操作保留在页头；搜索无匹配时可在空态框内清空搜索。
+控制台「环境装配 → Skill」分别管理模板和 skill 内容。组合模板中提供只读的「Paseo Worker 编排」，可以在创建环境时选择，也可以对已有 Worker 预览并显式注入。它交付 `paseo-worker-orchestration/SKILL.md`，由 Codex 和 OMP 按原生规则发现。Skill 本身不会启用工具，使用前需在会话中确认 `create_agent` 和 `get_agent_result` 可用。skill 列表为空时，从框内「导入 skill」进入。有数据时导入操作保留在页头；搜索无匹配时可在空态框内清空搜索。
 
 从模板条目点击「注入」，选择运行环境和「仅写入」或「写入并刷新空闲会话」，再预览并确认本批可能替换的同名目录。更改方式需重新预览。不同名目录保留，同名目录整体替换。状态接口返回当前操作摘要，控制台按受理 ID 匹配，并分别展示 `items` 的目录交付、`reloadStatus` 的刷新汇总和原生采用状态。首次装配沿用创建时的预览。
 
@@ -336,6 +336,14 @@ Skills 与用户指令的正式提交共用实例资源操作锁，受理前最�
 - `content, target or version changed; preview again`：原确认已失效，重新预览实际变化后确认；不自动替换 confirmation 或重放旧请求。
 
 等待中取消/超时不会受理或派发这次请求；受理后客户端断线不撤销已接受操作。commit 报错不归类为可安全重试的“未受理”：结果可能未确认，先刷新核验。传输错误、未确认结果和 `unknown` 同样不自动重放。通用 `resource conflict` 可能来自其他业务前提，不能对所有 409 统一重试。
+
+### 版本化 Custom OMP Agent（#434）
+
+Worker 的固定运行组合须通过 bridge 组合冒烟并在发布清单中声明 `customOmpVersion: "1"`。现有 Worker 通过整组更新取得该能力。Central 通过 `AP-Paseo-Capabilities: custom-omp/1` 请求已授权版本，旧 Central 或旧 Worker 只公布原有 provider。
+
+部署管理员可用 `control-plane custom-omp-grant --db <db> --environment <id> < bundle.json` 接受版本和环境授权。先停止 CP 并备份数据库，提交后启动 CP，由既有对拍更新 Worker 的只读投影。`bundle.json` 包含 `definition`（现有 `agent.yml` 的 JSON 对象）及 `files`（以 `agents/<id>/<revision>/` 或 `assembly/` 开头的路径到文本的映射）。技能、资源文件与经审查的代码工具随版本保留。普通配置及文件不应包含凭据，模型连接和认证继续使用 OMP 原生配置投影。
+
+用新 `revision` 发布更新。已接受的版本内容不能覆盖，旧会话依靠原版本和原生历史键恢复。Paseo Desktop 在工作区新建 Agent 时选择 **Custom OMP Agent**，再从原有模型选择器选取标有版本及实际模型的定义。CP 仅公布同时已授权、且其摘要与当前 Pod 实际挂载的定义内容相符的版本。挂载更新后重新登录即可更新同一 Host 的目录，不会退出已有连接或中断正在执行的轮次。Worker 在打开会话时用所选版本与原生配置启动 SDK。Custom OMP 的历史保存在 OMP PVC 的 `ap-omp/sessions/<Paseo Agent ID>`。
 
 ### MCP 来源与显式应用（#351）
 
@@ -491,6 +499,10 @@ worker 不再按空闲或旧策略自动释放，停算力需显式 release；re
 先部署支持 `refresh_active_agent_request`、同时让旧 `refresh_agent_request` 只刷新未归档 Worker Agent 的 Central。随后更新 resident 镜像映射，核对运行中 Pod 实际使用的新镜像，以及 released Worker 下次 Wake 使用的映射。所有 WorkerOps 都发送受保护请求后，再部署支持原版 Desktop 通过 `refresh_agent_request` 恢复归档的 Central。
 
 回退到旧 WorkerOps 前，先恢复第一阶段 Central。旧 Central 返回 `protected-refresh-unavailable` 时，按操作结果分别检查文件交付和会话刷新。
+
+WorkerOps 优先发送 `refresh_scoped_active_agent_request`，由 Central 在会话刷新时匹配发现阶段的 provider、cwd 和 workspaceId。只有该请求收到匹配 requestId 的 `unknown_schema` 时，WorkerOps 才重新枚举目标、逐个回读会话与投影，再发送旧版受保护的 `refresh_active_agent_request`。超时、断连或无法确认的结果按 `unknown` 处理。没有 workspaceId 或作用域变化的目标跳过，`next-start` 仍由下次启动生效。
+
+排查配置延迟时，CP debug 日志分别记录 Kubernetes 投影请求、WorkerOps 调用、准入及 TLS 前后检查。WorkerOps stderr 分别记录投影等待、Central 连接（含 admission）、会话发现、目录模型确认、受保护刷新和旧版兼容回读的毫秒数。
 
 ### release（停算力；幂等）
 

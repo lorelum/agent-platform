@@ -30,7 +30,10 @@ async function readManifest(directory: string, configId: string, revision: numbe
 export async function loadDefinition(root: string, configId: string, revision: number, nativeDir: string,
   saved?: { fingerprint: string; assets?: AssetFingerprints }): Promise<LoadedDefinition> {
   const directory = join(root, configId, String(revision));
-  const definition = await readManifest(directory, configId, revision);
+  const definition = await readManifest(directory, configId, revision).catch(error => {
+    if (error?.code === 'ENOENT') throw new Error(`Definition ${configId}@${revision} is unavailable`, { cause: error });
+    throw error;
+  });
   const instructions = await readFile(resolve(directory, definition.instructions), 'utf8');
   const base = createHash('sha256').update(JSON.stringify([definition, instructions, []]));
   const fingerprint = base.copy().digest('hex');

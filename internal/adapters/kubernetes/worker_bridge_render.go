@@ -14,6 +14,7 @@ import (
 
 const (
 	bridgePort       = 4601
+	terminalPort     = 4602
 	bridgeVolume     = "worker-bridge-tls"
 	bridgeTLSDir     = "/etc/worker-bridge"
 	bridgeCertKey    = "worker.pem"

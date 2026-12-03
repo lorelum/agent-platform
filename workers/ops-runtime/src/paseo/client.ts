@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { DaemonClient } from '@getpaseo/client/internal/daemon-client';
 import WebSocket from 'ws';
-import type { ActiveRefreshResult, ReloadClient } from './reload.js';
+import type { ActiveRefreshResult, RefreshScope, ReloadClient } from './reload.js';
 
 /** Connect only to this Worker's configured Paseo endpoint. */
 export async function connectLocalPaseo(): Promise<DaemonClient & Pick<ReloadClient, 'refreshActiveAgent'>> {
@@ -48,14 +48,16 @@ export async function connectLocalPaseo(): Promise<DaemonClient & Pick<ReloadCli
   try {
     await client.connect();
     return Object.assign(client, {
-      async refreshActiveAgent(agentId: string, signal: AbortSignal): Promise<ActiveRefreshResult> {
+      async refreshActiveAgent(agentId: string, signal: AbortSignal, expected?: RefreshScope): Promise<ActiveRefreshResult> {
         const connection = socket;
         if (!client.isConnected || connection?.readyState !== WebSocket.OPEN) {
           throw new Error('Paseo connection closed');
         }
         signal.throwIfAborted();
         const requestId = randomUUID();
-        const requestType = 'refresh_active_agent_request';
+        const request = expected
+          ? { type: 'refresh_scoped_active_agent_request', agentId, requestId, expected }
+          : { type: 'refresh_active_agent_request', agentId, requestId };
         const { promise, resolve, reject } = Promise.withResolvers<ActiveRefreshResult>();
         const unsubscribe = client.subscribeRawMessages((message) => {
           if (message.type === 'status' && message.payload.status === 'agent_refreshed' &&
@@ -64,6 +66,7 @@ export async function connectLocalPaseo(): Promise<DaemonClient & Pick<ReloadCli
           } else if (message.type === 'rpc_error' && message.payload.requestId === requestId) {
             if (message.payload.code === 'unknown_schema') resolve('unsupported');
             else if (message.payload.code === 'agent_refresh_next_start') resolve('next-start');
+            else if (message.payload.code === 'agent_refresh_scope_changed') resolve('scope-changed');
             else if (message.payload.code === 'agent_refresh_rejected') resolve('rejected');
             else reject(new Error('Paseo refresh unconfirmed'));
           }
@@ -73,8 +76,8 @@ export async function connectLocalPaseo(): Promise<DaemonClient & Pick<ReloadCli
         signal.addEventListener('abort', abort, { once: true });
         connection.once('close', disconnect);
         try {
-          // Only this RPC bypasses the SDK's outbound schema.
-          connection.send(JSON.stringify({ type: 'session', message: { type: requestType, agentId, requestId } }), (error) => {
+          // The pinned SDK already parses these replies, but lacks the outbound schema.
+          connection.send(JSON.stringify({ type: 'session', message: request }), (error) => {
             if (error) reject(new Error('Paseo refresh send failed'));
           });
           return await promise;

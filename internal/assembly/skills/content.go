@@ -354,6 +354,9 @@ func (s *Service) Import(ctx context.Context, files []File, source Source, selec
 	return s.Store.SaveSkills(ctx, values)
 }
 func (s *Service) Resolve(ctx context.Context, id string) (SkillSnapshot, error) {
+	if id == WorkerOrchestrationTemplateID {
+		return resolveWorkerOrchestration()
+	}
 	template, skills, err := s.Store.ResolveSkillTemplate(ctx, id)
 	if err != nil {
 		return SkillSnapshot{}, err

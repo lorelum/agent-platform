@@ -111,22 +111,30 @@ func TestSkillsNativeHTTPChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(templates) == 0 {
+	var templateID string
+	for _, template := range templates {
+		if template.Name == "Native template" {
+			templateID = template.ID
+			break
+		}
+	}
+	if templateID == "" {
 		body, _ := json.Marshal(map[string]any{"name": "Native template", "members": []string{existing[0].ID}})
 		response = doBodyReq(t, server.Handler(), "POST", "/v1/skill-templates", token, string(body))
 		if response.Code != 201 {
 			t.Fatalf("create template HTTP %d", response.Code)
 		}
-		templates, err = store.ListSkillTemplates(ctx)
-		if err != nil {
+		var template skills.SkillTemplate
+		if err = json.Unmarshal(response.Body.Bytes(), &template); err != nil {
 			t.Fatal(err)
 		}
+		templateID = template.ID
 	}
 	if phase == "platform-only" {
 		t.Log("platform current content changed without injection")
 		return
 	}
-	body, _ := json.Marshal(map[string]any{"templateId": templates[0].ID, "reload": phase == "reload"})
+	body, _ := json.Marshal(map[string]any{"templateId": templateID, "reload": phase == "reload"})
 	response = doBodyReq(t, server.Handler(), "POST", "/v1/containers/skills-native/skills/preview", token, string(body))
 	if response.Code != 200 {
 		t.Fatalf("preview HTTP %d: %s", response.Code, response.Body.String())
@@ -135,7 +143,7 @@ func TestSkillsNativeHTTPChain(t *testing.T) {
 	if err = json.Unmarshal(response.Body.Bytes(), &preview); err != nil {
 		t.Fatal(err)
 	}
-	body, _ = json.Marshal(map[string]any{"templateId": templates[0].ID, "reload": phase == "reload", "confirmation": preview.Confirmation})
+	body, _ = json.Marshal(map[string]any{"templateId": templateID, "reload": phase == "reload", "confirmation": preview.Confirmation})
 	response = doBodyReq(t, server.Handler(), "POST", "/v1/containers/skills-native/skills", token, string(body))
 	if response.Code != 202 {
 		t.Fatalf("accept HTTP %d: %s", response.Code, response.Body.String())

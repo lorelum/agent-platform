@@ -33,7 +33,7 @@ For an interrupted launch, `START_PREPARED` on a new connection for the same key
 | `type: "START"` | Launch dispatcher after `START_PREPARED`. |
 | `podUid: string` | Compared with the Worker’s deployment UID before locating cwd or spawning. Central takes the UID from its selected target. |
 | `cwd: string` | Central uses the registered Host workspace path. Worker resolves the absolute directory within `/workspace`, opens it within the root, and makes it the native OS cwd. |
-| `launch` | `codex-app-server` runs `/opt/agents/codex/node_modules/.bin/codex app-server`. `omp-rpc-ui` runs `/opt/agents/omp/bin/omp --mode rpc-ui`. |
+| `launch` | `codex-app-server` runs `/opt/agents/codex/node_modules/.bin/codex app-server`. `omp-rpc-ui` runs `/opt/agents/omp/bin/omp --mode rpc-ui`. `omp-custom-agent` runs the fixed `/opt/agents/omp/bin/bun /opt/agents/omp/custom-agent/runtime/worker.ts` entry with the registered Agent ID from `PREPARE_START` and the exact definition reference. |
 | `codex.goals?: boolean` | Optional Codex-only object. `prepareAppServerSpawn` maps true to `--enable goals`. |
 | `omp.mode?: "full" \| "write" \| "ask"` | Optional OMP-only object. `resolveOmpLaunchMode` maps the values to `--approval-mode yolo`, `write`, `always-ask`. Default `full`. |
 | `omp.model?`, `omp.thinking?` | Strings from `OmpStartSessionInput` for `--model` and `--thinking`. |
@@ -41,12 +41,17 @@ For an interrupted launch, `START_PREPARED` on a new connection for the same key
 | `omp.sessionFile?` | `OmpStartSessionInput.session` mapped to `--session`. Absolute Worker-native `.jsonl` file under the real `/var/lib/omp-state/sessions` or `custom-session-files` tree after resolving native links. Central uses a file already present on that Worker. |
 | `omp.noSession?` | Boolean `OmpStartSessionInput.noSession`, mapped to `--no-session`; mutually exclusive with `sessionFile`. |
 | `omp.appendSystemPrompt?` | String `OmpStartSessionInput.systemPrompt`, passed as one literal `--append-system-prompt=<value>` argument, including a leading `-`. |
+| `customOmp` | Required for `omp-custom-agent`. Contains `configId` and positive integer `revision`. The Worker resolves the pair in its read-only AP projection and loads native model configuration in the Worker. The runner binds its session and history directory to the writer key. |
 
 `appendSystemPrompt` counts toward the independent 32 KiB JSON START budget. Paseo profiles can exceed that budget. Central must report a launch-size error without truncating the prompt. Supporting longer prompts requires agreement on capacity or a separate delivery mechanism before production rollout.
 
 Omit empty optional strings. Model and thinking values must not start with `-`. All OMP string values exclude NUL. OMP loads the matching fork's generated `paseo-background-work.mjs` from the fixed, deployment-owned read-only asset path `/opt/paseo-worker-assets/paseo-background-work.mjs`. Missing extension rejects OMP launch. Worker environment starts from a fixed executable/tool PATH and an explicit allowlist in `launch_linux.go` for Worker-assigned HOME/XDG/native profiles, model configuration values, proxies, CA paths and managed-tool settings. AP's native config files and CLI wrappers retain their paths. START contains neither command prefixes, generic CLI options, env overlays, shell commands, nor wrapper/plugin definitions. Codex’s `initialize`/`initialized`, model, thread options and resume identifiers travel via native RPC. Central also owns OMP readiness, protocol negotiation and any native format conversion for resume. Native approval, compaction and turn completion use the original adapter events.
 
 `START_FAILED` is terminal. All defined codes (`invalid_start`, `target_mismatch`, `invalid_workspace`, `invalid_launch`, `spawn_failed`, `writer_busy`) mean this connection spawned no process. `writer_busy` additionally means another connection still owns the reservation. An unreadable or oversized control can instead close the connection directly. `STARTED` confirms OS spawn of the bubblewrap monitor and contains `bytes: 32768`, the initial stdin credit window. The monitor can still fail to set up the namespace or exec the native program. Its diagnostic goes to stderr and its exit is reported through `FINISHED`. Native readiness comes from the native RPC.
+
+Custom OMP uses Paseo provider protocol v1 NDJSON on the native streams. The first input is `session.open` for the reserved Agent ID. The Worker supplies the actual cwd, native model and exact reference. The client sends the original persistence handle when restoring. A missing version fails the open. This launch uses the same v2 reservation and reap protocol as the other native launches.
+
+Before advertising a Custom OMP version, CP intersects its authorized bundles with the digests returned by `GET /v1/custom-omp-catalog` on the same Pod-bound mTLS bridge. The endpoint returns at most 16 SHA-256 digests from the mounted `custom-omp.json`, without reading workspace paths or disclosing bundle contents. Unavailable evidence does not block standard provider admission.
 
 ## Streams and termination
 

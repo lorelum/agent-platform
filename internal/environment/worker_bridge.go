@@ -107,3 +107,22 @@ func (c *Service) VerifiedBridgeWorker(ctx context.Context, before *Container, r
 	defer cancel()
 	return c.bridge.VerifiedBridgePodUID(ctx, spec, objectRefsFromStored(before.ID, c.namespace(), refs), expectedPodUID, c.runtimePodUID(before.ID))
 }
+
+// WorkerTerminalAvailable probes the terminal listener for an already verified Pod.
+func (c *Service) WorkerTerminalAvailable(ctx context.Context, workerID, uid, dns string) bool {
+	prober, ok := c.bridge.(interface {
+		WorkerTerminalAvailable(context.Context, string, string, string) bool
+	})
+	return ok && prober.WorkerTerminalAvailable(ctx, workerID, uid, dns)
+}
+
+// WorkerCustomOMPDigests queries only the mounted config of an already verified Pod.
+func (c *Service) WorkerCustomOMPDigests(ctx context.Context, uid, dns string) ([]string, error) {
+	prober, ok := c.operator.(interface {
+		WorkerCustomOMPDigests(context.Context, string, string) ([]string, error)
+	})
+	if !ok {
+		return nil, ErrOperatorUnavailable
+	}
+	return prober.WorkerCustomOMPDigests(ctx, uid, dns)
+}

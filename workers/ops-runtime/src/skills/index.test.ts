@@ -124,7 +124,7 @@ test('partial filesystem failure preserves per-directory outcomes and never writ
 });
 test('skills reuse pagination and scope recheck without touching catalog model confirmation', async () => {
  const f = reloadFixture('codex');
- for (const agent of [{ id: 'a' }, { id: 'b', cwd: '/b' }, { id: 'archived', archivedAt: 'now' }, { id: 'internal', internal: true }, { id: 'child', labels: { 'paseo.parent-agent-id': 'a' } }, { id: 'other', provider: 'omp' }]) f.agents.set(agent.id, { provider: 'codex', cwd: '/workspace', labels: {}, ...agent });
+ for (const agent of [{ id: 'a' }, { id: 'b', cwd: '/b' }, { id: 'archived', archivedAt: 'now' }, { id: 'internal', internal: true }, { id: 'child', labels: { 'paseo.parent-agent-id': 'a' } }, { id: 'other', provider: 'omp' }]) f.agents.set(agent.id, { provider: 'codex', cwd: '/workspace', workspaceId: 'ws-fixture', labels: {}, ...agent });
  f.client.listProviderModels = async () => { throw new Error('skills must not inspect model catalogs'); };
  f.client.refreshProvidersSnapshot = async () => { throw new Error('skills must not refresh model catalogs'); };
  const result = await reloadSessions({ connect: async () => f.client, operationWaitMs: 1000, requestWaitMs: 50 }, 'codex');

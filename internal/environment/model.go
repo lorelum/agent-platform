@@ -183,9 +183,11 @@ type ResidentCombination struct {
 	GHVersion string `json:"ghVersion,omitempty"`
 	// MCPVersion asserts the Secret/memory native layout and literal OMP adapter
 	// passed the complete-combination smoke; old combinations leave it absent.
-	MCPVersion           string `json:"mcpVersion,omitempty"`
-	LarkVersion          string `json:"larkVersion,omitempty"`
-	PluginInstallVersion string `json:"pluginInstallVersion,omitempty"`
+	MCPVersion            string `json:"mcpVersion,omitempty"`
+	LarkVersion           string `json:"larkVersion,omitempty"`
+	PluginInstallVersion  string `json:"pluginInstallVersion,omitempty"`
+	CustomOMPVersion      string `json:"customOmpVersion,omitempty"`
+	WorkerTerminalVersion string `json:"workerTerminalVersion,omitempty"`
 }
 
 type ResidentImage struct {
@@ -215,6 +217,12 @@ func (c ResidentCombination) Validate() error {
 	}
 	if c.PluginInstallVersion != "" && c.PluginInstallVersion != "1" && c.PluginInstallVersion != "2" {
 		return fmt.Errorf("unsupported native Plugin install capability: %w", workerimage.ErrInvalid)
+	}
+	if c.CustomOMPVersion != "" && c.CustomOMPVersion != "1" {
+		return fmt.Errorf("unsupported custom OMP runner: %w", workerimage.ErrInvalid)
+	}
+	if c.WorkerTerminalVersion != "" && c.WorkerTerminalVersion != "1" {
+		return fmt.Errorf("unsupported Worker terminal capability: %w", workerimage.ErrInvalid)
 	}
 	if err := workerimage.Validate(c.Base.Repository, c.Base.Tag); err != nil {
 		return fmt.Errorf("resident base: %w", err)

@@ -37,8 +37,12 @@ rm "$fixture/ca.key"
 openssl rand -hex 24 | tr -d '\n' > "$fixture/ipc-token"
 mkdir "$fixture/omp-config"
 printf '%s\n' '{"setupVersion":2,"enabledModels":["offline/smoke"],"modelRoles":{"default":"offline/smoke"}}' > "$fixture/omp-config/config.yml"
-printf '%s\n' '{"providers":{"offline":{"api":"openai-completions","baseUrl":"http://127.0.0.1:1","apiKey":"smoke-only","models":[{"id":"smoke","name":"Offline smoke","contextWindow":400000,"maxTokens":16384}]}}}' > "$fixture/omp-config/models.yml"
+printf '%s\n' '{"providers":{"offline":{"api":"openai-completions","baseUrl":"http://127.0.0.1:18765/v1","apiKey":"smoke-only","models":[{"id":"smoke","name":"Offline smoke","contextWindow":400000,"maxTokens":16384}]}}}' > "$fixture/omp-config/models.yml"
+cat > "$fixture/custom-omp.json" <<'JSON'
+[{"definition":{"schemaVersion":1,"id":"bridge-smoke","revision":1,"name":"Bridge smoke v1","model":"offline/smoke","instructions":"prompt.md","tools":[]},"files":{"agents/bridge-smoke/1/prompt.md":"First revision."}},{"definition":{"schemaVersion":1,"id":"bridge-smoke","revision":2,"name":"Bridge smoke v2","model":"offline/smoke","instructions":"prompt.md","tools":[]},"files":{"agents/bridge-smoke/2/prompt.md":"Second revision."}}]
+JSON
 cp workers/resident/test/bridge-image-probe.mjs "$fixture/probe.mjs"
+cp workers/resident/test/bridge-custom-omp-probe.mjs "$fixture/"
 cat > "$fixture/codex" <<'SH'
 #!/bin/sh
 set -eu
@@ -70,10 +74,12 @@ start_worker() {
     --tmpfs /workspace --tmpfs /root/.codex --tmpfs /var/lib/worker-content \
     --tmpfs /var/lib/omp-state \
     --mount "type=bind,src=$fixture/omp-config,dst=/etc/omp-config,readonly" \
+    --mount "type=bind,src=$fixture/custom-omp.json,dst=/etc/codex-config/custom-omp.json,readonly" \
     --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
     --mount "$programs,readonly" \
     -e IPC_TOKEN_FILE=/fixture/ipc-token \
     -e "WORKER_BRIDGE_POD_UID=$uid" -e WORKER_BRIDGE_TLS_CERT=/fixture/worker.pem \
+    -e WORKER_TERMINAL_LISTEN=127.0.0.1:4602 -e PASEO_WORKER_HOST=ctr-000000000001.fixture.test \
     -e WORKER_BRIDGE_TLS_KEY=/fixture/worker.key -e WORKER_BRIDGE_CLIENT_CA=/fixture/ca.pem "$image"
 }
 container=$(start_worker)
@@ -97,7 +103,7 @@ docker exec "$container" sh -eu -c '
   for tool in gh git git-credential-platform-github lark-cli mcp-config; do command -v "$tool"; done
   ! pgrep -f "[c]odex app-server|[o]mp --mode rpc-ui|[p]aseo.*supervisor-entrypoint"
 '
-timeout 30s docker exec "$container" node /fixture/probe.mjs
+timeout 60s docker exec "$container" node /fixture/probe.mjs
 docker exec "$container" sh -c 'kill -KILL "$(supervisorctl -c /etc/supervisor/supervisord.conf pid worker-bridge)"'
 exit_code=$(timeout 20s docker wait "$container")
 test "$(docker inspect --format '{{.State.Running}} {{.State.Pid}}' "$container")" = 'false 0'

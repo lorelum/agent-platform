@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -23,6 +24,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,9 +40,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -51,6 +55,19 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	operator, cs := newFakeOperator(t)
+	// The fake tracker watches the namespace without applying field selectors.
+	cs.PrependWatchReactor("secrets", func(action k8stesting.Action) (bool, watch.Interface, error) {
+		request := action.(k8stesting.WatchActionImpl)
+		upstream, err := cs.Tracker().Watch(request.GetResource(), request.GetNamespace(), request.ListOptions)
+		if err != nil {
+			return true, nil, err
+		}
+		selector := request.GetWatchRestrictions().Fields
+		return true, watch.Filter(upstream, func(event watch.Event) (watch.Event, bool) {
+			secret, ok := event.Object.(*corev1.Secret)
+			return event, !ok || selector.Matches(fields.Set{"metadata.name": secret.Name})
+		}), nil
+	})
 	secrets := cs.CoreV1().Secrets("agents")
 	maps := cs.CoreV1().ConfigMaps("agents")
 	deployments := cs.AppsV1().Deployments("agents")
@@ -135,7 +152,11 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		spec.SecretRefs[0].SecretName = id + "-paseo-password"
 		bridge := bridgeMust(workerBridge(id, environment.ResidentCombination{}))
 		spec.Bridge = &bridge
+		if id == workerB {
+			spec.WorkerTerminalVersion = "1"
+		}
 		combination := environment.ResidentCombination{Base: environment.ResidentImage(spec.Image), Agents: map[string]environment.ResidentImage{"codex": environment.ResidentImage(spec.AgentImages["codex"])}}
+		combination.WorkerTerminalVersion = spec.WorkerTerminalVersion
 		if err := store.SetResidentCandidate(ctx, combination); err != nil {
 			t.Fatal(err)
 		}
@@ -161,6 +182,10 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	reconcile() // settle the accepted template before simulating its controller.
 	for _, id := range []string{workerA, workerB} {
 		dep := bridgeMust(deployments.Get(ctx, id, metav1.GetOptions{}))
+		terminalLabel := dep.Spec.Template.Labels["agentplatform.io/worker-terminal"]
+		if (id == workerB && terminalLabel != "v1") || (id == workerA && terminalLabel != "") {
+			t.Fatalf("unexpected terminal NetworkPolicy selection for %s: %q", id, terminalLabel)
+		}
 		want := map[string]string{
 			"PASEO_WORKER_URL":             "wss://paseo-central.agents.svc:6767/ws",
 			"PASEO_WORKER_HOST":            id + ".example.test",
@@ -316,6 +341,96 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	requireRejected(err, controlplane.PaseoTargetUnavailable)
 	publishedReadError = nil
 
+	t.Run("concurrent admissions share only transport evidence", func(t *testing.T) {
+		cs.ClearActions()
+		dial := operator.bridgeDial
+		entered, release := make(chan struct{}), make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		var probes atomic.Int32
+		operator.bridgeDial = func(probeCtx context.Context, network, address string) (net.Conn, error) {
+			if address != workerBDial {
+				return dial(probeCtx, network, address)
+			}
+			if probes.Add(1) == 1 {
+				close(entered)
+			}
+			select {
+			case <-probeCtx.Done():
+				return nil, probeCtx.Err()
+			case <-release:
+				return dial(probeCtx, network, address)
+			}
+		}
+		var failFirstPublication atomic.Bool
+		failFirstPublication.Store(true)
+		cs.PrependReactor("get", "configmaps", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			if action.(k8stesting.GetAction).GetName() == bridgeTargetConfigMap && failFirstPublication.Swap(false) {
+				return true, nil, apierrors.NewServiceUnavailable("fixture publication read failed")
+			}
+			return false, nil, nil
+		})
+		type admissionReply struct {
+			result controlplane.PaseoAdmissionResult
+			err    error
+		}
+		admit := func(requestCtx context.Context) <-chan admissionReply {
+			reply := make(chan admissionReply, 1)
+			go func() {
+				result, err := admission.Admit(requestCtx, hostB, passwordB)
+				reply <- admissionReply{result, err}
+			}()
+			return reply
+		}
+		leaderCtx, cancelLeader := context.WithCancel(ctx)
+		defer cancelLeader()
+		leader := admit(leaderCtx)
+		select {
+		case <-entered:
+		case <-ctx.Done():
+			t.Fatal("admission did not reach the bridge")
+		}
+		first, second := admit(ctx), admit(ctx)
+		waitForBridgeFixture(t, ctx, func() bool {
+			group := &operator.admissionBridge
+			group.mu.Lock()
+			defer group.mu.Unlock()
+			for _, flight := range group.active {
+				return flight.waiters == 3
+			}
+			return false
+		})
+		cancelLeader()
+		requireRejected((<-leader).err, controlplane.PaseoTargetUnavailable)
+		unblock()
+		successes := 0
+		for _, reply := range []admissionReply{<-first, <-second} {
+			if reply.err != nil {
+				requireRejected(reply.err, controlplane.PaseoTemporary)
+			} else if reply.result.Target == leaseB.Target {
+				successes++
+			}
+		}
+		operator.bridgeDial = dial
+		if successes != 1 || probes.Load() != 1 {
+			t.Fatalf("got %d successful admissions and %d bridge probes, want one of each", successes, probes.Load())
+		}
+		var serviceReads, podLists, publicationReads int
+		for _, action := range cs.Actions() {
+			switch {
+			case action.Matches("get", "services"):
+				serviceReads++
+			case action.Matches("list", "pods"):
+				podLists++
+			case action.Matches("get", "configmaps") && action.(k8stesting.GetAction).GetName() == bridgeTargetConfigMap:
+				publicationReads++
+			}
+		}
+		if serviceReads != 2 || podLists != 2 || publicationReads != 2 {
+			t.Fatalf("service reads=%d, pod lists=%d, publication reads=%d; want two of each", serviceReads, podLists, publicationReads)
+		}
+		t.Logf("3 overlapping admissions: %d TLS probe, %d service reads, %d pod lists, %d independent publication reads", probes.Load(), serviceReads, podLists, publicationReads)
+	})
 	dial := operator.bridgeDial
 	operator.bridgeDial = func(ctx context.Context, network, address string) (net.Conn, error) {
 		if err := operator.ClearBridgeTarget(ctx, workerB); err != nil {
@@ -344,6 +459,9 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	assertTarget(workerB, "")
 	_, err = admission.Admit(ctx, hostB, passwordB)
 	requireRejected(err, controlplane.PaseoReleased)
+	if absent := bridgeMust(admission.PurgedWorkers(ctx, []string{workerA, workerB})); len(absent) != 0 {
+		t.Fatalf("released Worker counted as purged: %v", absent)
+	}
 	if _, err := secrets.Get(ctx, old.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("release left old key: %v", err)
 	}
@@ -399,6 +517,10 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	if !ok || ipcB.State != workerops.StateHealthy || ipcB.PodUID != string(podB.UID) {
 		t.Fatalf("current WorkerOps must be healthy during the TLS failure: %+v", ipcB)
 	}
+	_, staleErr := admission.Admit(ctx, hostB, passwordB)
+	if failure, ok := staleErr.(*controlplane.PaseoAdmissionError); !ok || failure.Stage != "tls_probe" {
+		t.Fatalf("admission must reject the old endpoint with current WorkerOps UID: %v", staleErr)
+	}
 	observed := bridgeMust(env.ObserveResident(ctx, workerB, ipcB.PodUID, true))
 	if !observed.RuntimeMatches || !observed.TemplateMatches || observed.State != "updating" || observed.Reason != "bridge_target_pending" {
 		t.Fatalf("healthy Pod and IPC with failed bridge publication: %+v", observed)
@@ -424,8 +546,25 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	bridgeMust(secrets.Update(ctx, passwordSecret, metav1.UpdateOptions{}))
 	_, err = admission.Admit(ctx, hostB, passwordB)
 	requireRejected(err, controlplane.PaseoInvalidCredentials)
-	if readmitted := bridgeMust(admission.Admit(ctx, hostA, passwordA)); readmitted.Target != leaseA.Target {
+	readmitted, err := admission.Admit(ctx, hostA, passwordA)
+	if err != nil {
+		var failure *controlplane.PaseoAdmissionError
+		if errors.As(err, &failure) {
+			t.Fatalf("readmit A after B password rotation: %+v, stage=%s reason=%s", failure, failure.Stage, failure.Reason)
+		}
+		t.Fatalf("readmit A after B password rotation: %v", err)
+	}
+	if readmitted.Target != leaseA.Target {
 		t.Fatal("rotating B changed A's target")
+	}
+	if err := env.Release(ctx, workerB); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Purge(ctx, workerB); err != nil {
+		t.Fatal(err)
+	}
+	if absent := bridgeMust(admission.PurgedWorkers(ctx, []string{workerA, workerB})); !slices.Equal(absent, []string{workerB}) {
+		t.Fatalf("permanent deletion changed the wrong Workers: %v", absent)
 	}
 	db := bridgeMust(sql.Open("sqlite", dbPath))
 	defer db.Close()

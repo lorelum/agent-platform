@@ -18,6 +18,9 @@ const (
 	stderrTag   = byte(3)
 )
 
+// CustomOMPCatalogEndpoint exposes only digests of the mounted catalog over the private mTLS bridge.
+const CustomOMPCatalogEndpoint = "/v1/custom-omp-catalog"
+
 type prepareRequest struct {
 	Type      string `json:"type"`
 	PodUID    string `json:"podUid"`
@@ -41,12 +44,19 @@ func validWriterKey(key string) bool {
 }
 
 type startRequest struct {
-	Type   string      `json:"type"`
-	PodUID string      `json:"podUid"`
-	Launch string      `json:"launch"`
-	CWD    string      `json:"cwd"`
-	Codex  *codexStart `json:"codex,omitempty"`
-	OMP    *ompStart   `json:"omp,omitempty"`
+	Type      string          `json:"type"`
+	PodUID    string          `json:"podUid"`
+	Launch    string          `json:"launch"`
+	CWD       string          `json:"cwd"`
+	Codex     *codexStart     `json:"codex,omitempty"`
+	OMP       *ompStart       `json:"omp,omitempty"`
+	CustomOMP *customOMPStart `json:"customOmp,omitempty"`
+	writerKey string
+}
+
+type customOMPStart struct {
+	ConfigID string `json:"configId"`
+	Revision int64  `json:"revision"`
 }
 
 type codexStart struct {

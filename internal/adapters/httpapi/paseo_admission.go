@@ -47,7 +47,7 @@ func NewPaseoAdmissionHandler(admission *controlplane.PaseoAdmission) http.Handl
 			return
 		}
 		start := time.Now()
-		result, err := admission.Admit(r.Context(), request.Host, request.Password)
+		result, err := admission.Admit(r.Context(), request.Host, request.Password, r.Header.Get("AP-Paseo-Capabilities"))
 		if err != nil {
 			var failure *controlplane.PaseoAdmissionError
 			if !errors.As(err, &failure) {
@@ -63,6 +63,24 @@ func NewPaseoAdmissionHandler(admission *controlplane.PaseoAdmission) http.Handl
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(result)
+	})
+	mux.HandleFunc("POST /internal/paseo/v1/purged-workers", func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			WorkerIDs []string `json:"workerIds"`
+		}
+		if err := decodeLimitedJSON(w, r, &request, 32<<10); err != nil {
+			writePaseoAdmissionError(w, errPaseoRequest)
+			return
+		}
+		purged, err := admission.PurgedWorkers(r.Context(), request.WorkerIDs)
+		if err != nil {
+			writePaseoAdmissionError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(struct {
+			WorkerIDs []string `json:"workerIds"`
+		}{purged})
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
