@@ -17,6 +17,8 @@ import './skills.css';
 type Skill = Schemas['Skill'];
 type Template = Schemas['SkillTemplate'];
 
+const WORKER_ORCHESTRATION_TEMPLATE = 'builtin-paseo-worker-orchestration';
+
 export default function Skills() {
   const client = useQueryClient();
   const skills = useQuery({ queryKey: ['skills'], queryFn: async () => readJson<Schemas['SkillList']>(await authedFetch('/v1/skills')) });
@@ -51,9 +53,9 @@ export default function Skills() {
     {skills.isPending || templates.isPending ? <Loading /> : !activeQuery.data ? null : tab === 'templates' ? (
       visibleTemplates.length ? <div className="table-scroll"><table className="table skill-template-table"><thead><tr><th>模板</th><th>skill</th><th>操作</th></tr></thead><tbody>
         {visibleTemplates.map((template) => <tr key={template.id}>
-          <td><button className="config-name" onClick={() => setEditing(template)}><span className="resource-name">{template.name}</span></button></td>
+          <td>{template.id === WORKER_ORCHESTRATION_TEMPLATE ? <span className="resource-name">{template.name}</span> : <button className="config-name" onClick={() => setEditing(template)}><span className="resource-name">{template.name}</span></button>}</td>
           <td><div className="skill-members">{template.members.slice(0, 4).map((id) => { const name = allSkills.find((skill) => skill.id === id)?.name ?? id; return <span className="badge skill-tag" data-tone={skillTone(name)} key={id}>{name}</span>; })}{!template.members.length ? <span className="muted">—</span> : null}</div></td>
-          <td><div className="skill-actions"><button className="btn btn-small" onClick={() => setInjecting(template)}><Icon name="upload" size={14} />注入</button><button className="btn btn-ghost btn-small" aria-label={`编辑 ${template.name}`} onClick={() => setEditing(template)}><Icon name="edit" size={15} />编辑</button><button className="btn btn-ghost btn-small config-danger" aria-label={`删除 ${template.name}`} onClick={() => setDeleting({ kind: 'skill-templates', id: template.id, name: template.name })}><Icon name="trash" size={15} />删除</button></div></td>
+          <td><div className="skill-actions"><button className="btn btn-small" onClick={() => setInjecting(template)}><Icon name="upload" size={14} />注入</button>{template.id !== WORKER_ORCHESTRATION_TEMPLATE ? <><button className="btn btn-ghost btn-small" aria-label={`编辑 ${template.name}`} onClick={() => setEditing(template)}><Icon name="edit" size={15} />编辑</button><button className="btn btn-ghost btn-small config-danger" aria-label={`删除 ${template.name}`} onClick={() => setDeleting({ kind: 'skill-templates', id: template.id, name: template.name })}><Icon name="trash" size={15} />删除</button></> : null}</div></td>
         </tr>)}
       </tbody></table></div> : <EmptyState icon={isEmpty ? 'skill' : 'search'}>
         <strong>{isEmpty ? '暂无组合模板' : '没有匹配的模板'}</strong>

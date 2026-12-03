@@ -13,6 +13,36 @@ import (
 	"testing"
 )
 
+func TestWorkerOrchestrationTemplateUsesExactBuiltInContent(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO containers(id,name,framework,status) VALUES(?,?,?,?)`, "worker", "worker", "codex", "running"); err != nil {
+		t.Fatal(err)
+	}
+
+	templates, err := store.ListSkillTemplates(ctx)
+	if err != nil || len(templates) != 1 || templates[0].ID != skills.WorkerOrchestrationTemplateID {
+		t.Fatalf("built-in template is not selectable: %+v, %v", templates, err)
+	}
+	snapshot, err := skills.New(store).Resolve(ctx, templates[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome := skills.ContainerSkills{Operation: &skills.SkillOperation{ID: "operation", Status: "accepted"}}
+	changed := snapshot
+	changed.Package = snapshot.Package + "x"
+	if err := store.AcceptContainerSkills(ctx, "worker", 0, 0, changed, outcome); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("modified built-in payload accepted: %v", err)
+	}
+	if err := store.AcceptContainerSkills(ctx, "worker", 0, 0, snapshot, outcome); err != nil {
+		t.Fatalf("built-in template injection could not be accepted: %v", err)
+	}
+	state, err := store.GetContainerSkills(ctx, "worker")
+	if err != nil || state.Operation == nil || state.Operation.ID != "operation" {
+		t.Fatalf("accepted operation was not recorded: %+v, %v", state, err)
+	}
+}
+
 func TestSkillsAtomicImportRejectsStaleSelectionAndDirectoryChanges(t *testing.T) {
 	ctx := context.Background()
 	store, err := Open(ctx, filepath.Join(t.TempDir(), "skills.db"))
