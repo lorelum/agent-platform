@@ -70,6 +70,12 @@ jobs:
       resident-worker: ${{ (steps.filter.outputs.resident-worker == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       codex-assets: ${{ (steps.filter.outputs.codex-assets == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       omp-assets: ${{ (steps.filter.outputs.omp-assets == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
+      resident-smoke: >-
+        ${{ (steps.filter.outputs.resident-smoke == 'true' ||
+        steps.filter.outputs.resident-worker == 'true' ||
+        steps.filter.outputs.codex-assets == 'true' ||
+        steps.filter.outputs.omp-assets == 'true' ||
+        steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       llm-gateway-v2: ${{ (steps.filter.outputs.llm-gateway-v2 == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       pi-runtime: ${{ (steps.filter.outputs.pi-runtime == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
 
@@ -119,7 +125,6 @@ jobs:
               - deploy/platform/*_test.go
             resident-worker:
               - .dockerignore
-              - scripts/ci-resident-images.sh
               - .github/buildkitd.toml
               - .github/workflows/ci.yml
               - go.mod
@@ -127,8 +132,12 @@ jobs:
               - cmd/worker-bridge/**
               - internal/workerbridge/**
               - workers/resident/**
+              - '!workers/resident/test/**'
               - workers/ops-runtime/**
-              # Native identity and catalog fixtures are exercised by the combined smoke.
+            # These checkout inputs change the smoke, not the published image.
+            resident-smoke:
+              - workers/resident/test/**
+              - scripts/ci-resident-images.sh
               - internal/native/paseo/**
               - internal/native/codex/defaults/model-catalog.json
             codex-assets:
@@ -278,9 +287,7 @@ jobs:
       !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       (needs.verify.outputs.control-plane == 'true' ||
-      needs.verify.outputs.resident-worker == 'true' ||
-      needs.verify.outputs.codex-assets == 'true' ||
-      needs.verify.outputs.omp-assets == 'true' ||
+      needs.verify.outputs.resident-smoke == 'true' ||
       needs.verify.outputs.llm-gateway-v2 == 'true' ||
       needs.verify.outputs.pi-runtime == 'true'))
     permissions:
@@ -317,7 +324,7 @@ jobs:
 
       # 同一 no-push job 内验证最终 rootfs、1000:1000、CA 与挂载 SQLite/WAL。
       - name: Setup Go for image smoke
-        if: needs.verify.outputs.control-plane == 'true' || needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
+        if: needs.verify.outputs.control-plane == 'true' || needs.verify.outputs.resident-smoke == 'true'
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -330,7 +337,7 @@ jobs:
         run: go test -v ./deploy/platform -run TestControlPlaneImage -count=1
 
       - name: Login to GHCR for baseline reads
-        if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
+        if: needs.verify.outputs.resident-smoke == 'true'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -339,14 +346,15 @@ jobs:
 
       - name: Select verified resident composition
         id: resident
-        if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
+        if: needs.verify.outputs.resident-smoke == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           RESIDENT_CHANGED: ${{ needs.verify.outputs.resident-worker }}
           CODEX_CHANGED: ${{ needs.verify.outputs.codex-assets }}
           OMP_CHANGED: ${{ needs.verify.outputs.omp-assets }}
-        run: bash scripts/ci-resident-images.sh "$BASE_SHA" "ghcr.io/${GITHUB_REPOSITORY,,}"
+        run: bash scripts/ci-resident-images.sh "$BASE_REF" "$BASE_SHA" "ghcr.io/${GITHUB_REPOSITORY,,}"
 
       # Any resident input changing exercises the complete fixed composition.
       - name: Build resident-worker image
@@ -386,7 +394,7 @@ jobs:
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets,mode=min' || '' }}
 
       - name: Smoke resident delivery
-        if: needs.verify.outputs.resident-worker == 'true' || needs.verify.outputs.codex-assets == 'true' || needs.verify.outputs.omp-assets == 'true'
+        if: needs.verify.outputs.resident-smoke == 'true'
         timeout-minutes: 15
         env:
           BASE_IMAGE: ${{ steps.resident.outputs.base }}
