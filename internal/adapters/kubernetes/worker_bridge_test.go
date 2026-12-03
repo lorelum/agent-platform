@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -39,9 +40,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -52,6 +55,19 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	operator, cs := newFakeOperator(t)
+	// The fake tracker watches the namespace without applying field selectors.
+	cs.PrependWatchReactor("secrets", func(action k8stesting.Action) (bool, watch.Interface, error) {
+		request := action.(k8stesting.WatchActionImpl)
+		upstream, err := cs.Tracker().Watch(request.GetResource(), request.GetNamespace(), request.ListOptions)
+		if err != nil {
+			return true, nil, err
+		}
+		selector := request.GetWatchRestrictions().Fields
+		return true, watch.Filter(upstream, func(event watch.Event) (watch.Event, bool) {
+			secret, ok := event.Object.(*corev1.Secret)
+			return event, !ok || selector.Matches(fields.Set{"metadata.name": secret.Name})
+		}), nil
+	})
 	secrets := cs.CoreV1().Secrets("agents")
 	maps := cs.CoreV1().ConfigMaps("agents")
 	deployments := cs.AppsV1().Deployments("agents")
@@ -516,7 +532,15 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	bridgeMust(secrets.Update(ctx, passwordSecret, metav1.UpdateOptions{}))
 	_, err = admission.Admit(ctx, hostB, passwordB)
 	requireRejected(err, controlplane.PaseoInvalidCredentials)
-	if readmitted := bridgeMust(admission.Admit(ctx, hostA, passwordA)); readmitted.Target != leaseA.Target {
+	readmitted, err := admission.Admit(ctx, hostA, passwordA)
+	if err != nil {
+		var failure *controlplane.PaseoAdmissionError
+		if errors.As(err, &failure) {
+			t.Fatalf("readmit A after B password rotation: %+v, stage=%s reason=%s", failure, failure.Stage, failure.Reason)
+		}
+		t.Fatalf("readmit A after B password rotation: %v", err)
+	}
+	if readmitted.Target != leaseA.Target {
 		t.Fatal("rotating B changed A's target")
 	}
 	db := bridgeMust(sql.Open("sqlite", dbPath))
