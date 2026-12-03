@@ -122,10 +122,15 @@ it('keeps a public MCP selected for its Agent and confirms clear with zero match
     await act(async () => {
       await vi.waitFor(() => expect(target()?.disabled).toBe(false));
     });
-    await act(async () => target()?.click());
-    const omp = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent?.trim() === 'OMP');
-    expect(omp).toBeDefined();
-    await act(async () => omp?.click());
+    const selectOption = async (trigger: HTMLButtonElement, label: string) => {
+      await act(async () => trigger.click());
+      const popup = document.getElementById(trigger.getAttribute('aria-controls') ?? '');
+      const option = Array.from(popup?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])
+        .find((item) => item.textContent?.trim() === label);
+      if (!option) throw new Error(`Missing option ${label}`);
+      await act(async () => option.click());
+    };
+    await selectOption(target()!, 'OMP');
     expect(host.querySelector('[aria-label="现有 MCP 配置"]')?.textContent).toContain('团队共享 · 与接受快照一致');
     const selected = host.querySelector('[aria-label="选择 MCP"] [aria-label="Shared MCP fixture"]');
     expect(selected?.getAttribute('aria-pressed')).toBe('true');
@@ -135,10 +140,7 @@ it('keeps a public MCP selected for its Agent and confirms clear with zero match
       if (!element) throw new Error(`Missing control ${label}`);
       await act(async () => element.click());
     };
-    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="应用方式"]')?.click());
-    const refresh = document.querySelector<HTMLElement>('[role="listbox"] [role="option"][aria-selected="false"]');
-    expect(refresh).not.toBeNull();
-    await act(async () => refresh!.click());
+    await selectOption(host.querySelector<HTMLButtonElement>('button[aria-label="应用方式"]')!, '写入并刷新正在运行的空闲会话');
     await act(async () => (selected as HTMLButtonElement).click());
     await clickText('button', '预览清除');
     expect(writes).toEqual([{ path: `${path}/preview`, body: { agents: ['omp'], sourceIds: [], reload: true } }]);
