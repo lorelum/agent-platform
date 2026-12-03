@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/lorelum/agent-platform/internal/environment"
 	"maps"
 	"net"
 	"net/http"
@@ -13,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/environment"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,10 +27,11 @@ import (
 // 构造入参是项目自有配置值——rest.Config 不出现在装配边界，cmd/control-plane
 // 从 config.Config 做字段映射即可，不需要 import client-go。
 type Client struct {
-	clientset  kubernetes.Interface
-	namespace  string
-	bridge     *bridgeTrust
-	bridgeDial func(context.Context, string, string) (net.Conn, error)
+	clientset       kubernetes.Interface
+	namespace       string
+	bridge          *bridgeTrust
+	bridgeDial      func(context.Context, string, string) (net.Conn, error)
+	admissionBridge bridgeAdmissionFlights
 }
 
 // ClientAuth 集群访问认证（client 与 RESTLogReader 共用，同一套语义——#132）：

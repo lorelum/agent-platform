@@ -94,6 +94,7 @@ func main() {
 		level = slog.LevelInfo
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	slog.SetDefault(logger)
 	if !cfg.K8sConfigured {
 		logger.Warn("Kubernetes logs 配置未设置；container logs 路由将返回 503")
 	}

@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/apperr"
@@ -160,7 +162,14 @@ func paseoWorkerRefs(before *environment.Container) (*environment.K8sRefs, []str
 
 func (s *PaseoAdmission) current(ctx context.Context, before *environment.Container, refs *environment.K8sRefs, principal paseoPrincipal) (paseoWorkerEvidence, error) {
 	var worker paseoWorkerEvidence
+	start := time.Now()
+	var identityElapsed, targetElapsed, workerRecheckElapsed, principalRecheckElapsed time.Duration
+	defer func() {
+		slog.DebugContext(ctx, "Paseo admission target timing", "identity", identityElapsed, "target", targetElapsed,
+			"worker_recheck", workerRecheckElapsed, "principal_recheck", principalRecheckElapsed)
+	}()
 	serverID, err := s.credentials.ReadPaseoServerID(ctx, before.ID)
+	identityElapsed = time.Since(start)
 	if err != nil {
 		return worker, paseoCheckFailure("server_identity", err)
 	}
@@ -169,7 +178,9 @@ func (s *PaseoAdmission) current(ctx context.Context, before *environment.Contai
 	}
 	dns := refs.Service + "." + s.namespace + ".svc.cluster.local"
 	target := PaseoExecutionTarget{URL: "wss://" + net.JoinHostPort(dns, "4601") + "/v1/process", TLSServerName: dns}
+	start = time.Now()
 	uid, err := s.environment.VerifiedBridgeWorker(ctx, before, refs, "")
+	targetElapsed = time.Since(start)
 	if err != nil {
 		return worker, paseoCheckFailure("worker_target", err)
 	}
@@ -178,7 +189,9 @@ func (s *PaseoAdmission) current(ctx context.Context, before *environment.Contai
 	}
 	// WorkerOps can call Central from inside a CP operation that holds the
 	// lifecycle lock. Recheck the observations without taking that lock.
+	start = time.Now()
 	after, err := s.environment.Get(ctx, before.ID)
+	workerRecheckElapsed = time.Since(start)
 	if errors.Is(err, apperr.ErrNotFound) {
 		return worker, paseoRejection(PaseoTargetChanged, "worker_recheck", "not_found")
 	}
@@ -188,12 +201,17 @@ func (s *PaseoAdmission) current(ctx context.Context, before *environment.Contai
 	if after.Status != before.Status || after.DesiredRevision != before.DesiredRevision || after.K8sRefsJSON != before.K8sRefsJSON {
 		return worker, paseoRejection(PaseoTargetChanged, "worker_recheck", "changed")
 	}
+	start = time.Now()
 	latest, _, err := s.principal(ctx, before.ID)
+	principalRecheckElapsed = time.Since(start)
 	if err != nil {
 		return worker, err
 	}
 	if latest != principal {
 		return worker, paseoRejection(PaseoRevoked, "principal_recheck", "changed")
+	}
+	if err := ctx.Err(); err != nil {
+		return worker, paseoCheckFailure("principal_recheck", err)
 	}
 	target.PodUID = uid
 	return paseoWorkerEvidence{serverID: serverID, target: target}, nil
@@ -204,14 +222,22 @@ func (s *PaseoAdmission) Admit(ctx context.Context, host, password string) (Pase
 	if !ok || !paseoWorkerID.MatchString(id) {
 		return PaseoAdmissionResult{}, paseoFailure(PaseoUnknownWorker)
 	}
+	start := time.Now()
+	var lookupElapsed, principalElapsed time.Duration
+	defer func() {
+		slog.DebugContext(ctx, "Paseo admission timing", "lookup", lookupElapsed, "principal", principalElapsed, "total", time.Since(start))
+	}()
 	before, err := s.environment.Get(ctx, id)
+	lookupElapsed = time.Since(start)
 	if errors.Is(err, apperr.ErrNotFound) {
 		return PaseoAdmissionResult{}, paseoFailure(PaseoUnknownWorker)
 	}
 	if err != nil {
 		return PaseoAdmissionResult{}, paseoCheckFailure("worker_lookup", err)
 	}
+	principalStart := time.Now()
 	principal, current, err := s.principal(ctx, id)
+	principalElapsed = time.Since(principalStart)
 	if err != nil {
 		return PaseoAdmissionResult{}, err
 	}

@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -316,6 +317,93 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	requireRejected(err, controlplane.PaseoTargetUnavailable)
 	publishedReadError = nil
 
+	t.Run("concurrent admissions share only transport evidence", func(t *testing.T) {
+		cs.ClearActions()
+		dial := operator.bridgeDial
+		entered, release := make(chan struct{}), make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		var probes atomic.Int32
+		operator.bridgeDial = func(probeCtx context.Context, network, address string) (net.Conn, error) {
+			if probes.Add(1) == 1 {
+				close(entered)
+			}
+			select {
+			case <-probeCtx.Done():
+				return nil, probeCtx.Err()
+			case <-release:
+				return dial(probeCtx, network, address)
+			}
+		}
+		var failFirstPublication atomic.Bool
+		failFirstPublication.Store(true)
+		cs.PrependReactor("get", "configmaps", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			if action.(k8stesting.GetAction).GetName() == bridgeTargetConfigMap && failFirstPublication.Swap(false) {
+				return true, nil, apierrors.NewServiceUnavailable("fixture publication read failed")
+			}
+			return false, nil, nil
+		})
+		type admissionReply struct {
+			result controlplane.PaseoAdmissionResult
+			err    error
+		}
+		admit := func(requestCtx context.Context) <-chan admissionReply {
+			reply := make(chan admissionReply, 1)
+			go func() {
+				result, err := admission.Admit(requestCtx, hostB, passwordB)
+				reply <- admissionReply{result, err}
+			}()
+			return reply
+		}
+		leaderCtx, cancelLeader := context.WithCancel(ctx)
+		defer cancelLeader()
+		leader := admit(leaderCtx)
+		select {
+		case <-entered:
+		case <-ctx.Done():
+			t.Fatal("admission did not reach the bridge")
+		}
+		first, second := admit(ctx), admit(ctx)
+		waitForBridgeFixture(t, ctx, func() bool {
+			group := &operator.admissionBridge
+			group.mu.Lock()
+			defer group.mu.Unlock()
+			for _, flight := range group.active {
+				return flight.waiters == 3
+			}
+			return false
+		})
+		cancelLeader()
+		requireRejected((<-leader).err, controlplane.PaseoTargetUnavailable)
+		unblock()
+		successes := 0
+		for _, reply := range []admissionReply{<-first, <-second} {
+			if reply.err != nil {
+				requireRejected(reply.err, controlplane.PaseoTemporary)
+			} else if reply.result.Target == leaseB.Target {
+				successes++
+			}
+		}
+		operator.bridgeDial = dial
+		if successes != 1 || probes.Load() != 1 {
+			t.Fatalf("got %d successful admissions and %d bridge probes, want one of each", successes, probes.Load())
+		}
+		var serviceReads, podLists, publicationReads int
+		for _, action := range cs.Actions() {
+			switch {
+			case action.Matches("get", "services"):
+				serviceReads++
+			case action.Matches("list", "pods"):
+				podLists++
+			case action.Matches("get", "configmaps") && action.(k8stesting.GetAction).GetName() == bridgeTargetConfigMap:
+				publicationReads++
+			}
+		}
+		if serviceReads != 2 || podLists != 2 || publicationReads != 2 {
+			t.Fatalf("service reads=%d, pod lists=%d, publication reads=%d; want two of each", serviceReads, podLists, publicationReads)
+		}
+		t.Logf("3 overlapping admissions: %d TLS probe, %d service reads, %d pod lists, %d independent publication reads", probes.Load(), serviceReads, podLists, publicationReads)
+	})
 	dial := operator.bridgeDial
 	operator.bridgeDial = func(ctx context.Context, network, address string) (net.Conn, error) {
 		if err := operator.ClearBridgeTarget(ctx, workerB); err != nil {
@@ -398,6 +486,10 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	ipcB, ok := manager.Snapshot(workerB)
 	if !ok || ipcB.State != workerops.StateHealthy || ipcB.PodUID != string(podB.UID) {
 		t.Fatalf("current WorkerOps must be healthy during the TLS failure: %+v", ipcB)
+	}
+	_, staleErr := admission.Admit(ctx, hostB, passwordB)
+	if failure, ok := staleErr.(*controlplane.PaseoAdmissionError); !ok || failure.Stage != "tls_probe" {
+		t.Fatalf("admission must reject the old endpoint with current WorkerOps UID: %v", staleErr)
 	}
 	observed := bridgeMust(env.ObserveResident(ctx, workerB, ipcB.PodUID, true))
 	if !observed.RuntimeMatches || !observed.TemplateMatches || observed.State != "updating" || observed.Reason != "bridge_target_pending" {
