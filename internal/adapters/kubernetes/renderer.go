@@ -376,6 +376,9 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 		if err := renderBridgePod(&dep, spec); err != nil {
 			return dep, err
 		}
+		worker := &dep.Spec.Template.Spec.Containers[0]
+		worker.Env = append(worker.Env, corev1.EnvVar{Name: "WORKER_TERMINAL_LISTEN", Value: "$(AP_BRIDGE_POD_IP):4602"})
+		worker.Ports = append(worker.Ports, corev1.ContainerPort{Name: "terminal", ContainerPort: terminalPort})
 	}
 	return dep, nil
 }
@@ -410,6 +413,8 @@ func renderService(spec environment.WorkerSpec) (corev1.Service, error) {
 	svc.Labels = platformLabels(spec)
 	if spec.Bridge != nil {
 		svc.Spec.Ports[0] = corev1.ServicePort{Name: "bridge", Port: bridgePort, TargetPort: intstr.FromInt32(bridgePort)}
+		svc.Spec.Ports = append(svc.Spec.Ports,
+			corev1.ServicePort{Name: "terminal", Port: terminalPort, TargetPort: intstr.FromInt32(terminalPort)})
 	}
 	return svc, nil
 }

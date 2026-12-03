@@ -68,6 +68,28 @@ func Run(ctx context.Context) error {
 	defer listener.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if terminalListen := os.Getenv("WORKER_TERMINAL_LISTEN"); terminalListen != "" {
+		terminalAddress, err := netip.ParseAddrPort(terminalListen)
+		workerID, _, _ := strings.Cut(os.Getenv("PASEO_WORKER_HOST"), ".")
+		if err != nil || terminalAddress.Addr() != addr.Addr() || terminalAddress.Port() == 0 || workerID == "" {
+			return fmt.Errorf("invalid private Worker terminal address or Host")
+		}
+		terminalListener, err := net.Listen("tcp", terminalListen)
+		if err != nil {
+			return fmt.Errorf("listen for Worker terminal TLS: %w", err)
+		}
+		terminalDone := make(chan struct{})
+		go func() {
+			defer close(terminalDone)
+			if err := serveTerminalPort(ctx, terminalListener, tlsConfig, workerID, uid); err != nil {
+				log.Print(err)
+			}
+		}()
+		defer func() {
+			cancel()
+			<-terminalDone
+		}()
+	}
 	b := &bridge{
 		ctx: ctx, uid: uid, workspace: workspace, command: isolatedCommand,
 		slots: make(chan struct{}, maxConnections), fatal: make(chan error, 1),

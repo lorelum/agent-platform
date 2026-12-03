@@ -107,3 +107,11 @@ func (c *Service) VerifiedBridgeWorker(ctx context.Context, before *Container, r
 	defer cancel()
 	return c.bridge.VerifiedBridgePodUID(ctx, spec, objectRefsFromStored(before.ID, c.namespace(), refs), expectedPodUID, c.runtimePodUID(before.ID))
 }
+
+// WorkerTerminalAvailable probes the terminal listener for an already verified Pod.
+func (c *Service) WorkerTerminalAvailable(ctx context.Context, workerID, uid, dns string) bool {
+	prober, ok := c.bridge.(interface {
+		WorkerTerminalAvailable(context.Context, string, string, string) bool
+	})
+	return ok && prober.WorkerTerminalAvailable(ctx, workerID, uid, dns)
+}

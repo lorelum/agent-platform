@@ -47,6 +47,7 @@ components:
                   url: {type: string, format: uri, description: WSS /v1/process on the verified Worker Service at port 4601.}
                   podUid: {type: string, minLength: 1}
                   tlsServerName: {type: string, minLength: 1}
+              terminalUrl: {type: string, format: uri, description: Authenticated terminal endpoint on port 4602 of the current verified Pod. Omitted if unavailable.}
               workerProviders:
                 type: array
                 description: Installed provider IDs from the verified Worker's fixed combination, in lexical order.

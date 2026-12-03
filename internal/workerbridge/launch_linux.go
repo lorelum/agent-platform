@@ -81,7 +81,11 @@ func isolatedCommand(req startRequest, dir *os.File) (*exec.Cmd, error) {
 }
 
 func namespaceCommand(bwrap string, native *exec.Cmd) *exec.Cmd {
-	args := []string{"--unshare-user", "--unshare-pid", "--die-with-parent", "--dev-bind", "/", "/", "--proc", "/proc", "--"}
+	args := []string{
+		"--unshare-user", "--unshare-pid", "--die-with-parent", "--dev-bind", "/", "/",
+		"--tmpfs", "/etc/worker-bridge", "--tmpfs", "/etc/ipc", "--tmpfs", "/root/.paseo",
+		"--tmpfs", terminalHome, "--proc", "/proc", "--",
+	}
 	cmd := exec.Command(bwrap, append(args, native.Args...)...)
 	cmd.Dir, cmd.Env = native.Dir, native.Env
 	return cmd

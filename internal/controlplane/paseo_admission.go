@@ -100,6 +100,7 @@ type PaseoAdmissionResult struct {
 	WorkerID        string               `json:"workerId"`
 	ServerID        string               `json:"serverId"`
 	Target          PaseoExecutionTarget `json:"target"`
+	TerminalURL     string               `json:"terminalUrl,omitempty"`
 	WorkerProviders []string             `json:"workerProviders"`
 	Permissions     []string             `json:"permissions"`
 }
@@ -136,8 +137,9 @@ func (s *PaseoAdmission) principal(ctx context.Context, id string) (paseoPrincip
 }
 
 type paseoWorkerEvidence struct {
-	serverID string
-	target   PaseoExecutionTarget
+	serverID    string
+	target      PaseoExecutionTarget
+	terminalURL string
 }
 
 func paseoWorkerRefs(before *environment.Container) (*environment.K8sRefs, []string, error) {
@@ -187,6 +189,10 @@ func (s *PaseoAdmission) current(ctx context.Context, before *environment.Contai
 	if uid == "" {
 		return worker, paseoRejection(PaseoTargetUnavailable, "worker_target", "missing_pod_uid")
 	}
+	var terminalURL string
+	if s.environment.WorkerTerminalAvailable(ctx, before.ID, uid, dns) {
+		terminalURL = "https://" + net.JoinHostPort(dns, "4602") + "/v1/terminal"
+	}
 	// WorkerOps can call Central from inside a CP operation that holds the
 	// lifecycle lock. Recheck the observations without taking that lock.
 	start = time.Now()
@@ -214,7 +220,7 @@ func (s *PaseoAdmission) current(ctx context.Context, before *environment.Contai
 		return worker, paseoCheckFailure("principal_recheck", err)
 	}
 	target.PodUID = uid
-	return paseoWorkerEvidence{serverID: serverID, target: target}, nil
+	return paseoWorkerEvidence{serverID: serverID, target: target, terminalURL: terminalURL}, nil
 }
 
 func (s *PaseoAdmission) Admit(ctx context.Context, host, password string) (PaseoAdmissionResult, error) {
@@ -257,6 +263,7 @@ func (s *PaseoAdmission) Admit(ctx context.Context, host, password string) (Pase
 		WorkerID:        id,
 		ServerID:        worker.serverID,
 		Target:          worker.target,
+		TerminalURL:     worker.terminalURL,
 		WorkerProviders: providers,
 		Permissions:     []string{"daemon.read", "daemon.manage", "tunnel.manage", "access.manage", "workspace.read", "workspace.write", "workspace.manage", "automation.manage", "hub.execute"},
 	}, nil
