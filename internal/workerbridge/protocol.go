@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	subprotocol = "ap-worker-bridge.v1"
+	subprotocol = "ap-worker-bridge.v2"
 	endpoint    = "/v1/process"
 	maxData     = 32 * 1024
 	maxControl  = 32 * 1024
@@ -17,6 +17,28 @@ const (
 	stdoutTag   = byte(2)
 	stderrTag   = byte(3)
 )
+
+type prepareRequest struct {
+	Type      string `json:"type"`
+	PodUID    string `json:"podUid"`
+	Launch    string `json:"launch"`
+	WriterKey string `json:"writerKey"`
+}
+
+func validWriterKey(key string) bool {
+	if len(key) == 0 || len(key) > 64 {
+		return false
+	}
+	for i := range len(key) {
+		c := key[i]
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', c == '_', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
 
 type startRequest struct {
 	Type   string      `json:"type"`

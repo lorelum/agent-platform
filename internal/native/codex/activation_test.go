@@ -19,10 +19,16 @@ func TestCatalogActivationEvidence(t *testing.T) {
 	if _, err := decodeCatalogActivation(json.RawMessage(good), "different"); err == nil {
 		t.Fatal("wrong file accepted")
 	}
-	for _, tc := range []struct{ status, want string }{{"succeeded", "activated"}, {"failed", "partial"}, {"skipped", "partial"}, {"unknown", "unknown"}} {
-		r.Sessions = []SessionActivation{{AgentID: "a", CWD: "/workspace", ActivationOutcome: ActivationOutcome{Status: tc.status}}}
+	for _, tc := range []struct{ status, reason, want string }{
+		{"succeeded", "", "activated"},
+		{"failed", "", "partial"},
+		{"skipped", "scope-changed", "partial"},
+		{"skipped", "next-start", "activated"},
+		{"unknown", "", "unknown"},
+	} {
+		r.Sessions = []SessionActivation{{AgentID: "a", CWD: "/workspace", ActivationOutcome: ActivationOutcome{Status: tc.status, Reason: tc.reason}}}
 		if got := r.Status(); got != tc.want {
-			t.Fatalf("session %s: got %s want %s", tc.status, got, tc.want)
+			t.Fatalf("session %s (%s): got %s want %s", tc.status, tc.reason, got, tc.want)
 		}
 	}
 	r.Directories[0].Status = "failed"

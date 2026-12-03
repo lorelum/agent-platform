@@ -94,6 +94,8 @@ try {
   await writeFile(catalogPath, JSON.stringify(document));
   await writeFile(configPath, config('after'));
   const result = await apply();
+  assert.equal(result.file.status, 'succeeded');
+  assert.equal(result.discovery.status, 'succeeded');
   assert.deepEqual(new Set(result.sessions.map((s) => s.agentId)), new Set([a.id, b.id]));
   const beforeExplicitRefresh = await pids();
   for (const agent of [a, b]) {

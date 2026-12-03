@@ -125,11 +125,27 @@ func TestBridge(t *testing.T) {
 		return ws, err
 	}
 	start := startRequest{Type: "START", PodUID: b.uid, CWD: project, Launch: "codex-app-server"}
-	open := func(t *testing.T, req startRequest) *websocket.Conn {
+	connect := func(t *testing.T) *websocket.Conn {
 		t.Helper()
 		ws, err := dial(&trusted.Certificates[0], subprotocol)
 		if err != nil {
 			t.Fatal(err)
+		}
+		return ws
+	}
+	reserve := func(t *testing.T, key string) (*websocket.Conn, control) {
+		t.Helper()
+		ws := connect(t)
+		writeJSON(t, ctx, ws, prepareRequest{Type: "PREPARE_START", PodUID: b.uid, Launch: start.Launch, WriterKey: key})
+		return ws, readControl(t, ctx, ws)
+	}
+	var opening int
+	open := func(t *testing.T, req startRequest) *websocket.Conn {
+		t.Helper()
+		opening++
+		ws, frame := reserve(t, fmt.Sprintf("fixture-%d", opening))
+		if frame.Type != "START_PREPARED" {
+			t.Fatalf("prepare: %+v", frame)
 		}
 		writeJSON(t, ctx, ws, req)
 		return ws
@@ -142,14 +158,14 @@ func TestBridge(t *testing.T) {
 				t.Fatal("unauthorized TLS peer upgraded")
 			}
 		}
-		ws, err := dial(&trusted.Certificates[0], "ap-worker-bridge.v2")
-		if err == nil {
-			if ws.Subprotocol() != "" {
-				t.Fatalf("selected unsupported version: %q", ws.Subprotocol())
-			}
-			if _, _, err := ws.Read(ctx); err == nil {
-				t.Fatal("unsupported major was accepted")
-			}
+		if ws, err := dial(&trusted.Certificates[0], "ap-worker-bridge.v1"); err == nil {
+			ws.CloseNow()
+			t.Fatal("unsupported major upgraded")
+		}
+		ws := connect(t)
+		writeJSON(t, ctx, ws, start)
+		if frame := readControl(t, ctx, ws); frame.Type != "START_FAILED" || frame.Error != "invalid_start" {
+			t.Fatalf("bare START bypassed reservation: %+v", frame)
 		}
 		bad := start
 		bad.PodUID = "different-pod"
@@ -220,11 +236,37 @@ func TestBridge(t *testing.T) {
 		wantStarted(t, ctx, neighbor)
 		neighborPIDs := fixturePIDs(t, pidSocket)
 
-		lost := open(t, request)
+		const lostWriter = "lost-writer"
+		lost, frame := reserve(t, lostWriter)
+		if frame.Type != "START_PREPARED" {
+			t.Fatalf("prepare lost writer: %+v", frame)
+		}
+		// A new Central connection cannot START while the old START is delayed.
+		_, frame = reserve(t, lostWriter)
+		if frame.Type != "START_FAILED" || frame.Error != "writer_busy" {
+			t.Fatalf("concurrent prepare bypassed pending START: %+v", frame)
+		}
+		writeJSON(t, ctx, lost, request)
 		wantStarted(t, ctx, lost)
 		lostPIDs := fixturePIDs(t, pidSocket)
+		_, frame = reserve(t, lostWriter)
+		if frame.Type != "START_FAILED" || frame.Error != "writer_busy" {
+			t.Fatalf("concurrent prepare bypassed live writer: %+v", frame)
+		}
 		lost.CloseNow()
-		assertGone(t, lostPIDs...)
+		deadline := time.Now().Add(stdinGrace + reapLimit + time.Second)
+		for {
+			replacement, frame := reserve(t, lostWriter)
+			if frame.Type == "START_PREPARED" {
+				assertAbsent(t, lostPIDs...)
+				replacement.CloseNow()
+				break
+			}
+			if frame.Type != "START_FAILED" || frame.Error != "writer_busy" || time.Now().After(deadline) {
+				t.Fatalf("no same-key reservation after disconnect and reap: %+v", frame)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 
 		request.CWD = drainDir
 		for _, tc := range []struct{ control, reason string }{
@@ -314,27 +356,11 @@ func TestProviderFixture(t *testing.T) {
 	}
 }
 
-func assertGone(t *testing.T, pids ...int) {
-	t.Helper()
-	deadline := time.Now().Add(stdinGrace + reapLimit + time.Second)
-	for _, pid := range pids {
-		for {
-			if _, err := os.Stat(fmt.Sprintf("/proc/%d", pid)); os.IsNotExist(err) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("PID %d still exists (including zombie)", pid)
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-}
-
 func assertAbsent(t *testing.T, pids ...int) {
 	t.Helper()
 	for _, pid := range pids {
 		if _, err := os.Stat(fmt.Sprintf("/proc/%d", pid)); !os.IsNotExist(err) {
-			t.Fatalf("FINISHED arrived before PID %d was reaped: %v", pid, err)
+			t.Fatalf("reap was confirmed while PID %d still existed: %v", pid, err)
 		}
 	}
 }

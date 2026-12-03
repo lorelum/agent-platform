@@ -64,7 +64,7 @@ assert.equal(existsSync('/opt/worker-deps/node_modules/@getpaseo/server'), false
 console.log('authenticated IPC, verified file write and failed native connection; Paseo listener absent');
 
 const denied = process.env.BRIDGE_TEST_DENIED === '1';
-const ws = new WebSocket('wss://127.0.0.1:4601/v1/process', 'ap-worker-bridge.v1', {
+const ws = new WebSocket('wss://127.0.0.1:4601/v1/process', 'ap-worker-bridge.v2', {
   cert: read('central.pem'), key: read('central.key'), ca: read('ca.pem'),
 });
 await once(ws, 'open');
@@ -84,7 +84,7 @@ function sendNative(...messages) {
   pendingCredit = packet.length - 1;
   ws.send(packet);
 }
-ws.send(JSON.stringify({ type: 'START', podUid: 'fixture-pod', cwd: '/workspace', launch: 'codex-app-server' }));
+ws.send(JSON.stringify({ type: 'PREPARE_START', podUid: 'fixture-pod', launch: 'codex-app-server', writerKey: 'image-smoke' }));
 for await (const [packet, binary] of inbox) {
   if (binary) {
     assert.ok(started);
@@ -110,6 +110,10 @@ for await (const [packet, binary] of inbox) {
     }
   } else {
     const frame = JSON.parse(packet);
+    if (frame.type === 'START_PREPARED') {
+      ws.send(JSON.stringify({ type: 'START', podUid: 'fixture-pod', cwd: '/workspace', launch: 'codex-app-server' }));
+      continue;
+    }
     if (!started) {
       assert.deepEqual(frame, { type: 'STARTED', bytes: 32768 });
       started = true;
@@ -156,7 +160,7 @@ if (denied) {
 }
 
 if (!denied) {
-  const omp = new WebSocket('wss://127.0.0.1:4601/v1/process', 'ap-worker-bridge.v1', {
+  const omp = new WebSocket('wss://127.0.0.1:4601/v1/process', 'ap-worker-bridge.v2', {
     cert: read('central.pem'), key: read('central.key'), ca: read('ca.pem'),
   });
   await once(omp, 'open');
@@ -164,11 +168,15 @@ if (!denied) {
   const text = new TextDecoder();
   const eof = new Set();
   let ready = false, terminal, remainder = '', errors = '';
-  omp.send(JSON.stringify({ type: 'START', podUid: 'fixture-pod', cwd: '/workspace',
-    launch: 'omp-rpc-ui', omp: { noSession: true } }));
+  omp.send(JSON.stringify({ type: 'PREPARE_START', podUid: 'fixture-pod', launch: 'omp-rpc-ui', writerKey: 'image-smoke' }));
   for await (const [packet, binary] of events) {
     if (!binary) {
       const frame = JSON.parse(packet);
+      if (frame.type === 'START_PREPARED') {
+        omp.send(JSON.stringify({ type: 'START', podUid: 'fixture-pod', cwd: '/workspace',
+          launch: 'omp-rpc-ui', omp: { noSession: true } }));
+        continue;
+      }
       if (frame.type === 'STDOUT_EOF' || frame.type === 'STDERR_EOF') eof.add(frame.type);
       if (frame.type === 'FINISHED') {
         assert.deepEqual(eof, new Set(['STDOUT_EOF', 'STDERR_EOF']));

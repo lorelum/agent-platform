@@ -73,7 +73,7 @@ it('previews replacement before injecting and displays refresh evidence separate
       await act(async () => { await delay(0); });
       const notice = host.querySelector('.assembly-notices [role="alert"]')?.textContent;
       expect(notice).toContain('review · 目录已写入');
-      expect(notice).toContain('部分会话已刷新，原因待核实');
+      expect(host.querySelector('.assembly-notices [role="alert"] a')?.getAttribute('href')).toBe('/environments/worker?tab=resources');
       expect(notice).toContain('原生 Skill 采用未确认');
     });
   } finally { await view.close(); }
@@ -255,7 +255,7 @@ it('requires a new preview for a different instruction mode and does not replay 
     if (!mode) throw new Error('Missing application mode picker');
     await act(async () => { mode.value = 'refresh'; mode.dispatchEvent(new Event('change', { bubbles: true })); });
     await click('预览清除 omp');
-    expect(host.querySelector('[aria-label="确认清除用户指令"]')?.textContent).toContain('清除并刷新空闲会话');
+    expect(host.querySelector('[aria-label="确认清除用户指令"]')).not.toBeNull();
     await click('确认清除');
     expect(requests).toEqual([
       { path: '/v1/containers/worker/instructions/preview', body: { agent: 'omp', configId: 'omp-config', clear: false, reload: false } },

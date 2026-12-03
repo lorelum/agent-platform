@@ -76,6 +76,8 @@ test('protected refresh matches replies and never sends the legacy request on ol
         send('rpc_error', { ...unsupported, requestId });
       } else if (agentId === 'busy') {
         send('rpc_error', { code: 'agent_refresh_rejected', error: 'Rejected', requestId });
+      } else if (agentId === 'stopped') {
+        send('rpc_error', { code: 'agent_refresh_next_start', error: 'Refresh deferred until next start', requestId });
       } else {
         send('rpc_error', { ...unsupported, requestId: 'other-request' });
         send('status', { status: 'agent_refreshed', agentId: 'other-agent', requestId, timelineSize: 0 });
@@ -87,8 +89,9 @@ test('protected refresh matches replies and never sends the legacy request on ol
   try {
     assert.equal(await client.refreshActiveAgent('new', AbortSignal.timeout(1000)), 'refreshed');
     assert.equal(await client.refreshActiveAgent('busy', AbortSignal.timeout(1000)), 'rejected');
+    assert.equal(await client.refreshActiveAgent('stopped', AbortSignal.timeout(1000)), 'next-start');
     assert.equal(await client.refreshActiveAgent('old', AbortSignal.timeout(1000)), 'unsupported');
-    assert.deepEqual(received, Array(3).fill('refresh_active_agent_request'));
+    assert.deepEqual(received, Array(4).fill('refresh_active_agent_request'));
   } finally { await client.close(); }
 });
 

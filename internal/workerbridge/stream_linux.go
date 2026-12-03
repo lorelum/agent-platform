@@ -190,7 +190,7 @@ func forward(ctx context.Context, ws *websocket.Conn, in *inputStream, out [2]ou
 	}
 }
 
-func runSession(parent context.Context, ws *websocket.Conn, p *process) error {
+func runSession(parent context.Context, ws *websocket.Conn, p *process, reaped func()) error {
 	defer p.stdout.Close()
 	defer p.stderr.Close()
 	ctx, lost := context.WithCancel(parent)
@@ -230,6 +230,7 @@ func runSession(parent context.Context, ws *websocket.Conn, p *process) error {
 		lost()
 		return err
 	}
+	reaped()
 	if ctx.Err() != nil {
 		return nil
 	}

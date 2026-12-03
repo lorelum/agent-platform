@@ -161,6 +161,8 @@ try {
     await rm(missing.cwd, { recursive: true });
     await project('after', syntheticAfter);
     const result = await apply();
+    assert.equal(result.file.status, 'succeeded');
+    assert.equal(result.discovery.status, 'succeeded');
     console.log(`OMP phase: applied ${((Date.now() - smokeStarted) / 1000).toFixed(1)}s`);
     assert.deepEqual(new Set(result.sessions.map((s) => s.agentId)), new Set([a.id, b.id, missing.id]));
     for (const id of [a.id, b.id]) {

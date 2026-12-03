@@ -43,8 +43,12 @@ func TestWireVectors(t *testing.T) {
 	if v.Subprotocol != subprotocol || v.Path != endpoint {
 		t.Fatalf("wire endpoint: %s %s", v.Subprotocol, v.Path)
 	}
+	var prepare prepareRequest
+	if err := decodeControl(v.Messages[0].Text, &prepare); err != nil || prepare.Type != "PREPARE_START" || !validWriterKey(prepare.WriterKey) {
+		t.Fatalf("prepare vector: %+v %v", prepare, err)
+	}
 	var start startRequest
-	if err := decodeControl(v.Messages[0].Text, &start); err != nil || start.Type != "START" || start.Launch != "codex-app-server" || start.Codex == nil || !start.Codex.Goals {
+	if err := decodeControl(v.Messages[2].Text, &start); err != nil || start.Type != "START" || start.PodUID != prepare.PodUID || start.Launch != prepare.Launch || start.Launch != "codex-app-server" || start.Codex == nil || !start.Codex.Goals {
 		t.Fatalf("start vector: %+v %v", start, err)
 	}
 	var streams [3][]byte
@@ -77,8 +81,9 @@ func TestWireVectors(t *testing.T) {
 		got  control
 		want json.RawMessage
 	}{
-		{control{Type: "STARTED", Bytes: maxData}, v.Messages[1].Text},
-		{control{Type: "STDIN_CREDIT", Bytes: 4}, v.Messages[3].Text},
+		{control{Type: "START_PREPARED"}, v.Messages[1].Text},
+		{control{Type: "STARTED", Bytes: maxData}, v.Messages[3].Text},
+		{control{Type: "STDIN_CREDIT", Bytes: 4}, v.Messages[5].Text},
 		{control{Type: "FINISHED", Reason: "exit", ExitCode: &zero}, v.Messages[len(v.Messages)-1].Text},
 		{control{Type: "START_FAILED", Error: "target_mismatch"}, v.Alternatives.TargetMismatch[0].Text},
 		{control{Type: "FINISHED", Reason: "terminated", Signal: 9}, v.Alternatives.TerminateWithPendingStdin[3].Text},

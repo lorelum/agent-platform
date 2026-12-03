@@ -249,9 +249,10 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
 
 function mcpRefreshSummary(native?: Schemas['MCPRefreshEvidence']): string {
   if (!native) return assemblyReloadSummary();
-  const refreshed = native.sessions.filter((session) => session.status === 'succeeded').length;
-  if (native.discovery.status !== 'succeeded') return `${assemblyReloadSummary()} 已确认刷新 ${refreshed} 个会话。`;
+  if (native.discovery.status !== 'succeeded') return assemblyReloadSummary();
   if (native.sessions.length === 0) return '没有匹配的会话。';
-  if (refreshed === native.sessions.length) return `已确认刷新 ${refreshed} 个会话。`;
-  return `已确认刷新 ${refreshed} 个会话，其余结果待核实。`;
+  const refreshed = native.sessions.filter((session) => session.status === 'succeeded').length;
+  const nextStart = native.sessions.filter((session) => session.status === 'skipped' && session.reason === 'next-start').length;
+  const pending = native.sessions.length - refreshed - nextStart;
+  return `已确认刷新 ${refreshed} 个会话。${nextStart ? ` ${nextStart} 个已停止的会话等待下次启动。` : ''}${pending ? ` 其余 ${pending} 个结果待核实。` : ''}`;
 }

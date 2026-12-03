@@ -28,35 +28,41 @@ func VerifyPaseoCentral(state tls.ConnectionState) error {
 // NewPaseoAdmissionHandler serves only the dedicated, mTLS-authenticated listener.
 func NewPaseoAdmissionHandler(admission *controlplane.PaseoAdmission) http.Handler {
 	mux := http.NewServeMux()
-	paseoPost(mux, "remote-admit", func(ctx context.Context, request struct {
-		Host     string `json:"host"`
-		Password string `json:"password"`
-	}) (controlplane.PaseoLease, error) {
+	mux.HandleFunc("POST /internal/paseo/v1/remote-admit", func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Mode     string `json:"mode"`
+			Host     string `json:"host"`
+			Password string `json:"password"`
+		}
+		if err := decodeLimitedJSON(w, r, &request, 8192); err != nil {
+			writePaseoAdmissionError(w, errPaseoRequest)
+			return
+		}
+		if request.Mode != "online" {
+			writePaseoAdmissionError(w, &controlplane.PaseoAdmissionError{Code: "incompatible_admission_protocol"})
+			return
+		}
 		if request.Host == "" || len(request.Host) > 253 || request.Password == "" || len(request.Password) > 1024 {
-			return controlplane.PaseoLease{}, errPaseoRequest
+			writePaseoAdmissionError(w, errPaseoRequest)
+			return
 		}
-		return admission.Admit(ctx, request.Host, request.Password)
-	})
-	paseoPost(mux, "remote-renew", func(ctx context.Context, request struct {
-		Grant string `json:"grant"`
-	}) (controlplane.PaseoLease, error) {
-		if !validPaseoToken(request.Grant) {
-			return controlplane.PaseoLease{}, errPaseoRequest
+		start := time.Now()
+		result, err := admission.Admit(r.Context(), request.Host, request.Password)
+		if err != nil {
+			var failure *controlplane.PaseoAdmissionError
+			if !errors.As(err, &failure) {
+				slog.Warn("Paseo admission failed", "action", "remote-admit", "elapsed", time.Since(start), "code", controlplane.PaseoTargetUnavailable, "stage", "request", "reason", "unclassified")
+			} else if failure.Stage != "" {
+				slog.Warn("Paseo admission failed", "action", "remote-admit", "elapsed", time.Since(start), "code", failure.Code, "stage", failure.Stage, "reason", failure.Reason)
+			}
+			writePaseoAdmissionError(w, err)
+			return
 		}
-		return admission.Renew(ctx, request.Grant)
-	})
-	paseoPost(mux, "schedule-authorize", func(ctx context.Context, request paseoScheduleRequest) (paseoScheduleProof, error) {
-		if !request.valid() {
-			return paseoScheduleProof{}, errPaseoRequest
+		if elapsed := time.Since(start); elapsed >= time.Second {
+			slog.Info("Paseo admission completed", "action", "remote-admit", "elapsed", elapsed)
 		}
-		proof, err := admission.AuthorizeSchedule(ctx, request.Grant, request.ScheduleID)
-		return paseoScheduleProof{Grant: proof}, err
-	})
-	paseoPost(mux, "schedule-admit", func(ctx context.Context, request paseoScheduleRequest) (controlplane.PaseoLease, error) {
-		if !request.valid() {
-			return controlplane.PaseoLease{}, errPaseoRequest
-		}
-		return admission.AdmitSchedule(ctx, request.Grant, request.ScheduleID)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(result)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -70,49 +76,7 @@ func NewPaseoAdmissionHandler(admission *controlplane.PaseoAdmission) http.Handl
 	})
 }
 
-type paseoScheduleRequest struct {
-	Grant      string `json:"grant"`
-	ScheduleID string `json:"scheduleId"`
-}
-
-type paseoScheduleProof struct {
-	Grant string `json:"grant"`
-}
-
-func (r paseoScheduleRequest) valid() bool {
-	return validPaseoToken(r.Grant) && r.ScheduleID != "" && len(r.ScheduleID) <= 128
-}
-
-func validPaseoToken(token string) bool { return token != "" && len(token) <= 4096 }
-
 var errPaseoRequest = &controlplane.PaseoAdmissionError{Code: "invalid_request"}
-
-func paseoPost[T, R any](mux *http.ServeMux, action string, f func(context.Context, T) (R, error)) {
-	mux.HandleFunc("POST /internal/paseo/v1/"+action, func(w http.ResponseWriter, r *http.Request) {
-		var data T
-		if err := decodeLimitedJSON(w, r, &data, 8192); err != nil {
-			writePaseoAdmissionError(w, errPaseoRequest)
-			return
-		}
-		start := time.Now()
-		result, err := f(r.Context(), data)
-		if err != nil {
-			var failure *controlplane.PaseoAdmissionError
-			if !errors.As(err, &failure) {
-				slog.Warn("Paseo admission failed", "action", action, "elapsed", time.Since(start), "code", controlplane.PaseoTargetUnavailable, "stage", "request", "reason", "unclassified")
-			} else if failure.Stage != "" {
-				slog.Warn("Paseo admission failed", "action", action, "elapsed", time.Since(start), "code", failure.Code, "stage", failure.Stage, "reason", failure.Reason)
-			}
-			writePaseoAdmissionError(w, err)
-			return
-		}
-		if elapsed := time.Since(start); elapsed >= time.Second {
-			slog.Info("Paseo admission completed", "action", action, "elapsed", elapsed)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(result)
-	})
-}
 
 func writePaseoAdmissionError(w http.ResponseWriter, err error) {
 	var failure *controlplane.PaseoAdmissionError
@@ -120,7 +84,7 @@ func writePaseoAdmissionError(w http.ResponseWriter, err error) {
 	if errors.As(err, &failure) {
 		code = failure.Code
 		switch code {
-		case "invalid_request":
+		case "invalid_request", "incompatible_admission_protocol":
 			status = http.StatusBadRequest
 		case controlplane.PaseoInvalidCredentials:
 			status = http.StatusUnauthorized

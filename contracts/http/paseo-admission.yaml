@@ -1,13 +1,13 @@
 openapi: 3.1.0
 info:
   title: Central Paseo admission (private)
-  version: '1'
+  version: '2'
 security:
   - centralTLS: []
 paths:
   /internal/paseo/v1/remote-admit:
     post:
-      description: Validate the original Worker Host and its password. Never wakes a Worker.
+      description: Validate the original Worker Host and its password for an online connection. Never wakes a Worker.
       requestBody:
         required: true
         content:
@@ -15,76 +15,28 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [host, password]
+              required: [mode, host, password]
               properties:
+                mode: {type: string, const: online}
                 host: {type: string, minLength: 1, maxLength: 253}
                 password: {type: string, minLength: 1, maxLength: 1024}
       responses:
-        '200': {$ref: '#/components/responses/Lease'}
-        default: {$ref: '#/components/responses/Error'}
-  /internal/paseo/v1/remote-renew:
-    post:
-      description: Renew a live lease for the same identity and target. Does not follow a replacement Pod.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [grant]
-              properties:
-                grant: {$ref: '#/components/schemas/Grant'}
-      responses:
-        '200': {$ref: '#/components/responses/Lease'}
-        default: {$ref: '#/components/responses/Error'}
-  /internal/paseo/v1/schedule-authorize:
-    post:
-      description: Use a current session lease to authorize a specific schedule. Store the proof with the schedule and discard it when disabled or deleted. The proof cannot start a process or renew a session.
-      requestBody: {$ref: '#/components/requestBodies/Schedule'}
-      responses:
-        '200':
-          description: Opaque schedule proof. Never send it to a Worker.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [grant]
-                properties:
-                  grant: {$ref: '#/components/schemas/Grant'}
-        default: {$ref: '#/components/responses/Error'}
-  /internal/paseo/v1/schedule-admit:
-    post:
-      description: Exchange a schedule proof for a short automation-only lease. Recheck the original serverId, password Secret UID, owner revision, running status, and current Pod.
-      requestBody: {$ref: '#/components/requestBodies/Schedule'}
-      responses:
-        '200': {$ref: '#/components/responses/Lease'}
+        '200': {$ref: '#/components/responses/OnlineAdmission'}
         default: {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
     centralTLS:
       type: mutualTLS
       description: TLS 1.3 and URI SAN spiffe://agent-platform/paseo-admission/central. Dedicated CP port 8091. Use CP's Service DNS for TLS validation.
-  requestBodies:
-    Schedule:
-      required: true
+  responses:
+    OnlineAdmission:
+      description: An authorized Worker and the verified execution Pod. Use the original host for the client connection.
       content:
         application/json:
           schema:
             type: object
             additionalProperties: false
-            required: [grant, scheduleId]
-            properties:
-              grant: {$ref: '#/components/schemas/Grant'}
-              scheduleId: {type: string, minLength: 1, maxLength: 128}
-  responses:
-    Lease:
-      description: An authorized Worker and the certified execution Pod. Use the original host for the client session.
-      content:
-        application/json:
-          schema:
-            type: object
-            required: [workerId, serverId, target, workerProviders, permissions, grant, expiresAt]
+            required: [workerId, serverId, target, workerProviders, permissions]
             properties:
               workerId: {type: string, pattern: '^ctr-[a-f0-9]{12}$'}
               serverId: {type: string, pattern: '^srv_[A-Za-z0-9_-]{12}$'}
@@ -102,23 +54,15 @@ components:
                 uniqueItems: true
                 items: {type: string, enum: [codex, omp]}
               permissions: {type: array, items: {type: string}}
-              grant: {$ref: '#/components/schemas/Grant'}
-              expiresAt: {type: integer, description: Unix milliseconds. A lease lasts at most 60 seconds.}
     Error:
       description: >-
-        400 invalid_request, 401 invalid_credentials, 403 authorization_revoked, 404 unknown_worker,
-        409 worker_released or target_changed. 503 target_unavailable denies the target;
-        503 temporarily_unavailable indicates an observed transient failure and does not extend an existing lease.
+        400 invalid_request or incompatible_admission_protocol, 401 invalid_credentials,
+        403 authorization_revoked, 404 unknown_worker, 409 worker_released or target_changed,
+        and 503 target_unavailable or temporarily_unavailable.
       content:
         application/json:
           schema:
             type: object
             required: [code]
             properties:
-              code: {enum: [invalid_request, invalid_credentials, authorization_revoked, unknown_worker, worker_released, target_changed, target_unavailable, temporarily_unavailable]}
-  schemas:
-    Grant:
-      type: string
-      minLength: 1
-      maxLength: 4096
-      description: Opaque CP credential. Keep it out of logs. Session/run leases are process memory only. Only a schedule proof is persisted with its schedule.
+              code: {enum: [invalid_request, incompatible_admission_protocol, invalid_credentials, authorization_revoked, unknown_worker, worker_released, target_changed, target_unavailable, temporarily_unavailable]}

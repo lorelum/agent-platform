@@ -150,7 +150,7 @@ func (c *Application) applyOMPChain(ctx context.Context, containerID string, acc
 		return
 	}
 	if c.ompReloader == nil {
-		c.environment.AuditFor(ctx, "container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "err": "omp files delivered; activation unavailable; Pod preserved", "unknown": true})
+		c.environment.AuditFor(ctx, "container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "err": "omp projection requested; file delivery and activation unconfirmed; Pod preserved", "unknown": true})
 		return
 	}
 	reloadCtx, reloadCancel := context.WithTimeout(ctx, 260*time.Second)

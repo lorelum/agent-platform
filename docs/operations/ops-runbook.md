@@ -187,7 +187,7 @@ running 按固定新目标替换；只有受理时仍为 released 才仅更新�
 
 | Secret | 使用方与材料 |
 | --- | --- |
-| `paseo-cp-admission` | CP 私有监听 `8091`。`tls.crt`/`tls.key` 对应该 Service DNS，`ca.crt` 信任 Central 准入客户端，`lease.key` 为 32 字节独立签名密钥 |
+| `paseo-cp-admission` | CP 私有监听 `8091`。`tls.crt`/`tls.key` 对应该 Service DNS，`ca.crt` 信任 Central 准入客户端 |
 | `paseo-central-admission` | Central 准入客户端。`tls.crt`/`tls.key` 使用 `clientAuth` 和唯一 URI `spiffe://agent-platform/paseo-admission/central`，`ca.crt` 验证 CP |
 | `paseo-worker-ca` | CP 持有独立 Worker 签发根 `tls.crt` 和签发私钥 `tls.key` |
 | `paseo-worker-probe` | CP 持有独立 mTLS 探测叶子 `tls.crt`、私钥 `tls.key` 和 Worker 信任的客户端根 `ca.crt` |
@@ -196,7 +196,11 @@ running 按固定新目标替换；只有受理时仍为 released 才仅更新�
 
 两张 Worker mTLS 客户端叶子都使用 `clientAuth` 和唯一 URI `spiffe://agent-platform/worker-bridge/central`，分别持有私钥。Worker 在私网监听 `4601`，WorkerOps 仍使用 `4600`。CP 通过 Service 探测并重验当前 Pod 后发布目标。CP 读回这个目标并核对 UID 后通过准入 API 发给 Central。
 
-Release 撤下目标并停止旧 Pod。只有 AP Wake 恢复算力，之后重新核验并发布新 Pod UID。AP 的运行版本状态等到当前 Pod 的目标发布成功才显示完成。授权最长 60 秒。续期检出密码 Secret 换代、归属或账号修订变化和 Pod UID 变化。CP 暂时不可用时，已有授权最多保留到原到期时间。`lease.key` 更换会撤下全部旧授权及离线调度凭证，需要重新认证并授权。
+Release 撤下目标并停止旧 Pod。只有 AP Wake 恢复算力，之后重新核验并发布新 Pod UID。AP 的运行版本状态等到当前 Pod 的目标发布成功才显示完成。每次新连接需要 CP 准入。密码、账号或归属变更可能要到客户端重连时才对已有连接生效。
+
+将 CP 和 Central 作为一对升级或回切，并为新连接预留维护窗口。旧 Central 发出缺少 `mode` 的请求，新 CP 返回 `400 incompatible_admission_protocol`。新 Central 发送 `mode: online`，旧 CP 因未知字段返回 `400 invalid_request`。旧 Central 中已签发的授权遵循原客户端到期逻辑，调用已移除的续期路径返回 `404`。保留旧 CP 所需的 `lease.key` 至回滚窗口结束。升级后用原 Host 和密码新连，确认返回正确的 `serverId` 和当前 Pod，再验证交互可以持续超过 60 秒。
+
+Central 与接入的 Worker 镜像同时切换到 `ap-worker-bridge.v2`。WebSocket 路径仍为 `/v1/process`。v2 Worker 拒绝只有 v1 的连接，v2 Central 在未协商到 v2 时不会发起启动。切换或回切前停止旧写进程，保持原数据卷、Host、`serverId` 和 Agent ID。验收时检查断线后的接收回执、同 Pod 写入权预约与新 Pod 接管。
 
 Worker 叶子最长有效七天。剩余不足一天时，现有对拍撤下目标并通过 `Recreate` 更换 Pod 和私钥。签发根到期前更新信任材料并重启 CP，再替换受影响的 Worker。协调 Central 的 Worker CA、Worker 的客户端 CA 和客户端叶子的轮换。旧 Pod 的在途执行可能结束，无法确认结果时由 Central 保留 `unknown`。
 

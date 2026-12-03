@@ -275,11 +275,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	if !conflicted {
 		t.Fatal("did not exercise ConfigMap version conflict")
 	}
-	leaseKey := make([]byte, 32)
-	if _, err := rand.Read(leaseKey); err != nil {
-		t.Fatal(err)
-	}
-	admission := bridgeMust(controlplane.NewPaseoAdmission(env, store, operator, "example.test", "agents", leaseKey))
+	admission := bridgeMust(controlplane.NewPaseoAdmission(env, store, operator, "example.test", "agents"))
 	passwordA := bridgeMust(operator.ReadPaseoPassword(ctx, workerA))
 	passwordB := bridgeMust(operator.ReadPaseoPassword(ctx, workerB))
 	hostA, hostB := workerA+".example.test", workerB+".example.test"
@@ -310,13 +306,13 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		return false, nil, nil
 	})
 	publishedReadError = apierrors.NewTooManyRequests("fixture throttled", 1)
-	_, err = admission.Renew(ctx, leaseB.Grant)
+	_, err = admission.Admit(ctx, hostB, passwordB)
 	requireRejected(err, controlplane.PaseoTemporary)
 	publishedReadError = apierrors.NewServiceUnavailable("fixture unavailable")
-	_, err = admission.Renew(ctx, leaseB.Grant)
+	_, err = admission.Admit(ctx, hostB, passwordB)
 	requireRejected(err, controlplane.PaseoTemporary)
 	publishedReadError = fmt.Errorf("fixture unclassified read failure")
-	_, err = admission.Renew(ctx, leaseB.Grant)
+	_, err = admission.Admit(ctx, hostB, passwordB)
 	requireRejected(err, controlplane.PaseoTargetUnavailable)
 	publishedReadError = nil
 
@@ -327,17 +323,16 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		}
 		return dial(ctx, network, address)
 	}
-	_, err = admission.Renew(ctx, leaseB.Grant)
+	_, err = admission.Admit(ctx, hostB, passwordB)
 	operator.bridgeDial = dial
 	requireRejected(err, controlplane.PaseoTargetUnavailable)
 	assertTarget(workerB, "")
 	reconcileUntilPublished("pod-a", "pod-b-old")
-	renewedB := bridgeMust(admission.Renew(ctx, leaseB.Grant))
-	if renewedB.Target != leaseB.Target || !slices.Equal(renewedB.WorkerProviders, []string{"codex"}) {
-		t.Fatal("renewal did not preserve the verified target and installed providers")
+	readmittedB := bridgeMust(admission.Admit(ctx, hostB, passwordB))
+	if readmittedB.Target != leaseB.Target || !slices.Equal(readmittedB.WorkerProviders, []string{"codex"}) {
+		t.Fatal("admission did not preserve the verified target and installed providers")
 	}
 
-	scheduleB := bridgeMust(admission.AuthorizeSchedule(ctx, leaseB.Grant, "schedule-b"))
 	old := bridgeMust(secrets.Get(ctx, bridgeSecretName(workerB), metav1.GetOptions{}))
 	if err := env.Release(ctx, workerB); err != nil {
 		t.Fatal(err)
@@ -349,11 +344,6 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	assertTarget(workerB, "")
 	_, err = admission.Admit(ctx, hostB, passwordB)
 	requireRejected(err, controlplane.PaseoReleased)
-	_, err = admission.Renew(ctx, leaseB.Grant)
-	requireRejected(err, controlplane.PaseoReleased)
-	_, err = admission.AdmitSchedule(ctx, scheduleB, "schedule-b")
-	requireRejected(err, controlplane.PaseoReleased)
-	leaseA = bridgeMust(admission.Renew(ctx, leaseA.Grant))
 	if _, err := secrets.Get(ctx, old.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("release left old key: %v", err)
 	}
@@ -423,15 +413,10 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	if observed.State != "complete" || observed.Reason != "" {
 		t.Fatalf("current Pod target published but update incomplete: %+v", observed)
 	}
-	publishedReadError = apierrors.NewTooManyRequests("fixture throttled", 1)
-	_, err = admission.Renew(ctx, leaseB.Grant)
-	publishedReadError = nil
-	requireRejected(err, controlplane.PaseoTargetChanged)
 	wokenB := bridgeMust(admission.Admit(ctx, hostB, passwordB))
-	scheduledB := bridgeMust(admission.AdmitSchedule(ctx, scheduleB, "schedule-b"))
-	if wokenB.ServerID != leaseB.ServerID || wokenB.Target.PodUID != "pod-b-new" || scheduledB.Target != wokenB.Target ||
-		!slices.Equal(scheduledB.WorkerProviders, []string{"codex"}) || !slices.Equal(scheduledB.Permissions, []string{"automation.execute"}) {
-		t.Fatal("Wake or offline schedule changed logical identity or selected the old Pod")
+	if wokenB.ServerID != leaseB.ServerID || wokenB.Target.PodUID != "pod-b-new" ||
+		!slices.Equal(wokenB.WorkerProviders, []string{"codex"}) {
+		t.Fatal("Wake changed logical identity or selected the old Pod")
 	}
 	passwordSecret := bridgeMust(secrets.Get(ctx, passwordSecretName(workerB), metav1.GetOptions{}))
 	passwordSecret.UID = types.UID(workerB + "-rotated")
@@ -439,11 +424,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	bridgeMust(secrets.Update(ctx, passwordSecret, metav1.UpdateOptions{}))
 	_, err = admission.Admit(ctx, hostB, passwordB)
 	requireRejected(err, controlplane.PaseoInvalidCredentials)
-	_, err = admission.Renew(ctx, wokenB.Grant)
-	requireRejected(err, controlplane.PaseoRevoked)
-	_, err = admission.AdmitSchedule(ctx, scheduleB, "schedule-b")
-	requireRejected(err, controlplane.PaseoRevoked)
-	if renewed := bridgeMust(admission.Renew(ctx, leaseA.Grant)); renewed.Target != leaseA.Target {
+	if readmitted := bridgeMust(admission.Admit(ctx, hostA, passwordA)); readmitted.Target != leaseA.Target {
 		t.Fatal("rotating B changed A's target")
 	}
 	db := bridgeMust(sql.Open("sqlite", dbPath))
