@@ -15,10 +15,14 @@ func TestInjectionSummaryWaitsForReload(t *testing.T) {
 		{"missing result", "", "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			instruction := instructionOperationSummary(instructions.InstructionOperation{ID: "instructions-current", Status: "completed", Reload: true, ReloadStatus: tc.reload})
-			skill := skillOperationSummary(&skills.SkillOperation{ID: "skills-current", Status: "completed", Reload: true, ReloadStatus: tc.reload})
-			if instruction.Status != tc.want || skill.Status != tc.want {
-				t.Fatalf("file success masked Reload result: instruction=%+v skills=%+v", instruction, skill)
+			instruction := instructionOperationSummary(instructions.InstructionOperation{ID: "instructions-current", Status: "completed", File: "succeeded", Reload: true, ReloadStatus: tc.reload})
+			skill := skillOperationSummary(&skills.SkillOperation{ID: "skills-current", Status: "completed", Reload: true, ReloadStatus: tc.reload,
+				Items: []skills.SkillOutcome{{Directory: "review", Status: "succeeded"}}})
+			if instruction.Status != tc.want || instruction.ReloadStatus != tc.want || instruction.File != "succeeded" {
+				t.Fatalf("instruction delivery and refresh must be reported independently: %+v", instruction)
+			}
+			if skill.Status != tc.want || skill.ReloadStatus != tc.want || len(skill.Items) != 1 || skill.Items[0] != (skillFileSummary{Directory: "review", Status: "succeeded"}) {
+				t.Fatalf("skills delivery and refresh must be reported independently: %+v", skill)
 			}
 		})
 	}
@@ -32,11 +36,11 @@ func TestInjectionSummaryWaitsForReload(t *testing.T) {
 	}
 }
 
-func TestInstructionCurrentFileStateDoesNotExposeReloadOrClearedEntries(t *testing.T) {
+func TestInstructionCurrentFileStatePreservesDeliveryAndHidesClearedEntry(t *testing.T) {
 	state := instructions.ContainerInstruction{Agent: "omp", Name: "omp2", Operation: instructions.InstructionOperation{ID: "current", Status: "completed", File: "succeeded", Reload: true, ReloadStatus: "partial"}}
 	current := instructionStateSummary(state)
-	if current.Status != "partial" || current.Instruction == nil || current.Instruction.Name != "omp2" || current.Instruction.Status != "failed" {
-		t.Fatalf("Reload failure masked by file write: %+v", current)
+	if current.Status != "partial" || current.ReloadStatus != "partial" || current.Instruction == nil || current.Instruction.Name != "omp2" || current.Instruction.Status != "succeeded" {
+		t.Fatalf("file delivery and partial refresh must be reported independently: %+v", current)
 	}
 	state.Operation.Clear = true
 	if cleared := instructionStateSummary(state); cleared.Instruction != nil || cleared.ID != "current" {

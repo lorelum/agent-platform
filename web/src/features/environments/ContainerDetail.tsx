@@ -35,6 +35,7 @@ import { PluginPanel } from '../assembly/PluginPanel';
 import { RuntimeUpdatePanel } from './RuntimeUpdatePanel';
 import { ConnectionInfo } from './ConnectionInfo';
 import { OwnerBadge, useOwnerNames } from './OwnerBadge';
+import { formatNativeLogin } from './native-login';
 
 const TABS = ['overview', 'agents', 'resources', 'diagnostics'] as const;
 type Tab = (typeof TABS)[number];
@@ -105,7 +106,7 @@ export default function ContainerDetail({ id }: { id: string }) {
       (result) =>
         result.status === 'running'
           ? '控制面返回 running。'
-          : `控制面返回 ${result.status}；准备期间页面自动刷新。`,
+          : `当前生命周期：${statusLabel(result.status)}。页面会自动刷新至准备结束。`,
     );
   }
 
@@ -305,7 +306,7 @@ function Overview({
   const canRelease =
     detail.status !== 'creating' && detail.status !== 'released' && detail.status !== 'deleting';
   const canPurge = detail.status === 'released';
-  const nativeAddress = detail.paseoUrl ? `${new URL(detail.paseoUrl).hostname}:443` : null;
+  const login = formatNativeLogin(detail.paseoUrl);
   return (
     <>
       <section className="card">
@@ -321,11 +322,14 @@ function Overview({
           </Field>
           <Field label="失败原因">{detail.failureReason ? statusLabel(detail.failureReason) : '—'}</Field>
           <Field label="原生入口">
-            {nativeAddress ? (
-              <span className="env-native-address">
-                <span className="mono">{nativeAddress}</span>
-                <CopyButton value={nativeAddress} label="复制原生连接地址" />
-              </span>
+            {login ? (
+              <div>
+                <span className="env-native-address">
+                  <span className="mono">{login.authority}</span>
+                  <CopyButton value={login.authority} label="复制原生连接地址" />
+                </span>
+                <div><small className="muted">Paseo Desktop：{login.ssl ? '开启 SSL' : '关闭 SSL'}</small></div>
+              </div>
             ) : <span className="muted">未配置入口</span>}
           </Field>
           <Field label="GitHub 配置">{detail.github?.name ?? '未关联'}</Field>

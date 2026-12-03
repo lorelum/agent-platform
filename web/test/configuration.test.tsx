@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { setTimeout as delay } from 'node:timers/promises';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { createPortal } from 'react-dom';
@@ -132,6 +133,99 @@ async function refreshSlot() {
   });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 }
+
+describe('environment Desktop login', () => {
+  it.each([
+    ['https://worker.example:8443', 'worker.example:8443', '开启 SSL'],
+    ['http://worker.example', 'worker.example:80', '关闭 SSL'],
+  ])('copies the authority for %s and reads the password only on open', async (paseoUrl, authority, sslChoice) => {
+    const password = '<assigned-password>';
+    const writeText = vi.fn(async (_value: string) => {});
+    vi.stubGlobal('navigator', new Proxy(navigator, {
+      get: (target, key) => key === 'clipboard' ? { writeText } : Reflect.get(target, key, target),
+    }));
+    client.setQueryData(['environment', 'example'], {
+      id: 'example', name: 'Example', framework: 'codex', status: 'running', version: 1, paseoUrl,
+    });
+    const baseFetch = fetch;
+    const connectionRequests: RequestInit[] = [];
+    vi.stubGlobal('fetch', async (path: RequestInfo | URL, init?: RequestInit) => {
+      if (path === '/v1/containers/example/connection') {
+        connectionRequests.push(init ?? {});
+        return Response.json({ url: paseoUrl, password });
+      }
+      return baseFetch(path, init);
+    });
+
+    await mount(<ContainerDetail id="example" />);
+    expect(host.textContent).toContain(`Paseo Desktop：${sslChoice}`);
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="复制原生连接地址"]')!.click());
+    expect(connectionRequests).toEqual([]);
+
+    await click('连接信息', host);
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain(`Paseo Desktop：${sslChoice}`);
+    expect(dialog.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe(password);
+    expect(connectionRequests).toEqual([expect.objectContaining({ credentials: 'same-origin', cache: 'no-store' })]);
+    await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="复制连接地址"]')!.click());
+    expect(writeText.mock.calls).toEqual([[authority], [authority]]);
+
+    await click('关闭', dialog);
+    expect(document.querySelector('#connection-password')).toBeNull();
+    await click('连接信息', host);
+    expect(connectionRequests).toHaveLength(2);
+  });
+
+  it('wakes a released environment and shows Bridge pending only after a runtime observation reports it', async () => {
+    let status = 'released';
+    let observed: { state: string; reason?: string } = { state: 'released', reason: 'scale_down_not_observed' };
+    const detail = () => ({ id: 'example', name: 'Example', framework: 'codex', status, version: 1 });
+    client.setQueryData(['environment', 'example'], detail());
+    const baseFetch = fetch;
+    vi.stubGlobal('fetch', async (path: RequestInfo | URL, init?: RequestInit) => {
+      if (path === '/v1/containers/example') return Response.json(detail());
+      if (path === '/v1/containers/example/wake' && init?.method === 'POST') {
+        status = 'creating';
+        observed = { state: 'updating' };
+        return Response.json({ containerId: 'example', status }, { status: 202 });
+      }
+      if (path === '/v1/containers/example/runtime-update-status') {
+        return Response.json({
+          revision: 1, ...observed, pods: [], readyPods: 0, desiredReplicas: 0,
+          templateMatches: false, runtimeMatches: false,
+        });
+      }
+      return baseFetch(path, init);
+    });
+    const waitForText = (scope: Element, text: string) => vi.waitFor(async () => {
+      await act(async () => { await delay(0); });
+      expect(scope.textContent).toContain(text);
+    });
+    const pending = '等待 Bridge 确认目标 Pod';
+
+    await mount(<ContainerDetail id="example" />);
+    const title = host.querySelector('.env-title-row')!;
+    const runtime = host.querySelector('[aria-label="运行版本"]')!;
+    expect(title.textContent).toContain('已释放');
+    await waitForText(runtime, '副本尚未归零');
+    expect(runtime.textContent).not.toContain(pending);
+
+    await click('唤醒', host.querySelector('.env-identity-actions')!);
+    await waitForText(title, '准备中');
+    await waitForText(runtime, '更新中');
+    expect(runtime.textContent).not.toContain('副本尚未归零');
+    expect(runtime.textContent).not.toContain(pending);
+
+    observed = { state: 'updating', reason: 'bridge_target_pending' };
+    await click('刷新运行结果', runtime);
+    await waitForText(runtime, pending);
+
+    observed = { state: 'complete' };
+    await click('刷新运行结果', runtime);
+    await waitForText(runtime, 'Pod / IPC 已确认');
+    expect(runtime.textContent).not.toContain(pending);
+  });
+});
 
 describe('configuration draft safety', () => {
   it('keeps the draft revision through refetch and preserves the draft on 409', async () => {

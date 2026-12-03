@@ -5,12 +5,20 @@ import (
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
 )
 
-// Only the current operation summary is public; durable write and reload evidence
-// remains owned by the assembly domains for recovery and result validation.
+// Expose current delivery and refresh evidence without returning stored content.
 type injectionOperation struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
-	Reason string `json:"reason,omitempty"`
+	ID           string             `json:"id"`
+	Status       string             `json:"status"`
+	Reason       string             `json:"reason,omitempty"`
+	Reload       bool               `json:"reload"`
+	File         string             `json:"file,omitempty"`
+	Items        []skillFileSummary `json:"items,omitempty"`
+	ReloadStatus string             `json:"reloadStatus,omitempty"`
+}
+
+type skillFileSummary struct {
+	Directory string `json:"directory"`
+	Status    string `json:"status"`
 }
 
 func mergeReloadStatus(left, right string) string {
@@ -34,7 +42,13 @@ func skillOperationSummary(op *skills.SkillOperation) *injectionOperation {
 	if op == nil {
 		return nil
 	}
-	result := &injectionOperation{ID: op.ID, Status: op.Status, Reason: op.Reason}
+	result := &injectionOperation{ID: op.ID, Status: op.Status, Reason: op.Reason, Reload: op.Reload}
+	if len(op.Items) > 0 {
+		result.Items = make([]skillFileSummary, len(op.Items))
+		for i, item := range op.Items {
+			result.Items[i] = skillFileSummary{Directory: item.Directory, Status: item.Status}
+		}
+	}
 	if op.Status == "completed" || op.Status == "partial" {
 		failed, unknown := false, false
 		for _, item := range op.Items {
@@ -45,7 +59,8 @@ func skillOperationSummary(op *skills.SkillOperation) *injectionOperation {
 			result.Status = "unknown"
 		}
 		if op.Reload {
-			result.Status = mergeReloadStatus(result.Status, confirmedReloadStatus(op.ReloadStatus))
+			result.ReloadStatus = confirmedReloadStatus(op.ReloadStatus)
+			result.Status = mergeReloadStatus(result.Status, result.ReloadStatus)
 			if result.Status != "completed" {
 				result.Reason = "file-or-reload-failed-or-unconfirmed"
 			}
@@ -55,9 +70,10 @@ func skillOperationSummary(op *skills.SkillOperation) *injectionOperation {
 }
 
 func instructionOperationSummary(op instructions.InstructionOperation) injectionOperation {
-	result := injectionOperation{ID: op.ID, Status: op.Status, Reason: op.Reason}
+	result := injectionOperation{ID: op.ID, Status: op.Status, Reason: op.Reason, File: op.File, Reload: op.Reload}
 	if op.Status == "completed" && op.Reload {
-		result.Status = confirmedReloadStatus(op.ReloadStatus)
+		result.ReloadStatus = confirmedReloadStatus(op.ReloadStatus)
+		result.Status = result.ReloadStatus
 		if result.Status != "completed" {
 			result.Reason = "reload-failed-or-unconfirmed"
 		}
@@ -85,15 +101,12 @@ func instructionStateSummary(state instructions.ContainerInstruction) workerInst
 	if name == "" || state.Operation.Clear && state.Operation.File == "succeeded" {
 		return result
 	}
-	status := result.Status
-	switch status {
-	case "completed":
-		status = "succeeded"
-	case "partial":
-		status = "failed"
-	case "accepted", "dispatched", "failed", "unknown":
-	default:
-		status = "unknown"
+	status := state.Operation.Status
+	if status != "accepted" && status != "dispatched" {
+		status = state.Operation.File
+		if status != "succeeded" && status != "failed" {
+			status = "unknown"
+		}
 	}
 	result.Instruction = &instructionFileSummary{Name: name, Status: status}
 	return result

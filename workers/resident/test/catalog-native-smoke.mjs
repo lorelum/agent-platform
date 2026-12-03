@@ -95,14 +95,19 @@ try {
   await writeFile(configPath, config('after'));
   const result = await apply();
   assert.deepEqual(new Set(result.sessions.map((s) => s.agentId)), new Set([a.id, b.id]));
-  assert.equal(result.sessions.find((s) => s.agentId === a.id).status, 'succeeded');
-  // Refresh closes the unused app-server before finding no persisted thread
-  // to resume. This is not a pre-dispatch rejection; recovery is unconfirmed.
-  const unused = result.sessions.find((s) => s.agentId === b.id);
-  assert.equal(unused.status, 'unknown');
-  assert.equal(unused.reason, 'native-operation-unconfirmed');
+  const beforeExplicitRefresh = await pids();
+  for (const agent of [a, b]) {
+    const target = result.sessions.find((s) => s.agentId === agent.id);
+    assert.equal(target.status, 'failed');
+    assert.equal(target.reason, 'protected-refresh-unavailable');
+    assert.ok(beforeExplicitRefresh.has(agent.pid), 'unsupported refresh stopped the native process');
+  }
   assert.deepEqual(new Set(result.directories.map((d) => d.cwd)), new Set(['/workspace', a.cwd, b.cwd]));
   assert.ok(result.directories.every((d) => d.status === 'succeeded'));
+  // The pinned standalone daemon supports explicit user refresh. Exercise it independently
+  // of the WorkerOps receipt, including failure to resume an unused native thread.
+  await client.refreshAgent(a.id);
+  await assert.rejects(client.refreshAgent(b.id));
   const remaining = await pids();
   assert.ok(!remaining.has(a.pid), 'target app-server was not replaced');
   assert.ok(!remaining.has(b.pid), 'second cwd app-server was not replaced');
@@ -122,7 +127,7 @@ try {
   assert.equal(failed.status, 'error');
   assert.equal((await client.fetchAgent({ agentId: a.id })).agent.model, 'unavailable-model');
   assert.equal(requests.at(-1).body.model, 'unavailable-model');
-  console.log('Native smoke passed: real turns, new model, retained context/provider URL, multi-cwd reload, archived/child/background exclusion, stable excluded PIDs, explicit model failure.');
+  console.log('Native smoke passed: protected refresh rejected on 0.17.4, explicit refresh adopted model/provider with retained history, excluded PIDs stable, model failure surfaced.');
 } finally {
   for (const id of ids) { try { await client.deleteAgent(id); } catch { /* enclosing disposable container is removed */ } }
   await client.close();

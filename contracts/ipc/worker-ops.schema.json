@@ -169,7 +169,7 @@
       "properties": {
         "file": { "enum": ["succeeded", "failed", "unknown"] },
         "reason": { "type": "string" },
-        "reloadStatus": { "enum": ["completed", "partial", "unknown"], "description": "Present when Reload was requested and attempted. Success requires every relevant native outcome to succeed." },
+        "reloadStatus": { "enum": ["completed", "partial", "unknown"], "description": "Aggregate refresh evidence when requested and attempted. Completed can describe zero matching sessions. Native adoption requires independent evidence." },
         "receipt": { "type": ["object", "null"], "required": ["id", "digest"], "properties": { "id": { "type": "string" }, "digest": { "type": "string" } } }
       }
     },
@@ -213,7 +213,7 @@
             }
           }
         },
-        "reloadStatus": { "enum": ["completed", "partial", "unknown"] },
+        "reloadStatus": { "enum": ["completed", "partial", "unknown"], "description": "Aggregate evidence across installed providers. Completed can describe zero matching sessions. Native adoption requires independent evidence." },
         "receipt": { "$ref": "#/definitions/skillsInspection/properties/receipt" }
       }
     },

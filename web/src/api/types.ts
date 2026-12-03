@@ -505,7 +505,7 @@ export interface paths {
         };
         get: operations["getWorkerInstructions"];
         put?: never;
-        /** @description 必须重新验证确认摘要，绑定目标、确定内容、环境revision与实际原生布局。完整覆盖本地修改； clear显式删除对应用户文件，空content写空文件不等于删除。不改项目、另一agent、skills或其他来源。 受理固定内容，超时未知不重放。reload仅目标agent未归档顶层会话，沿用排除internal/background/子会话； 不重启共享Paseo/Pod、不发送消息、不续跑。当前操作摘要合并文件与请求的Reload结果，不证明原生实际采用。 */
+        /** @description 必须重新验证确认摘要，绑定目标、确定内容、环境revision与实际原生布局。完整覆盖本地修改； clear显式删除对应用户文件，空content写空文件不等于删除。不改项目、另一agent、skills或其他来源。 受理固定内容，超时未知不重放。reload仅尝试刷新目标agent空闲且未归档的顶层会话，排除internal/background/子会话。 文件交付和刷新分别返回，原生采用需单独核实。 */
         post: operations["applyWorkerInstruction"];
         delete?: never;
         options?: never;
@@ -770,7 +770,7 @@ export interface paths {
         };
         get: operations["getWorkerSkills"];
         put?: never;
-        /** @description running且实际skills/inspect布局可用才受理。本批新增不同名目录，同名目录整体替换，覆盖本地修改及额外文件； 其他目录一律保留，包括此前注入但已从模板移除或改名的旧目录。变化返回409要求重新确认。 受理固定内容，发IPC前累计登记准确责任，同名更新不重复登记。超时/断线unknown，不自动重发。 reload=true会中断已安装Codex/OMP未归档顶层会话，排除internal/background/parent-labelled； 不重启Paseo/Pod、不续跑；当前操作摘要合并文件与请求的Reload结果，不证明原生实际采用。 */
+        /** @description running且实际skills/inspect布局可用才受理。本批新增不同名目录，同名目录整体替换，覆盖本地修改及额外文件； 其他目录一律保留，包括此前注入但已从模板移除或改名的旧目录。变化返回409要求重新确认。 受理固定内容，发IPC前累计登记准确责任，同名更新不重复登记。超时/断线unknown，不自动重发。 reload=true仅尝试刷新已安装Codex/OMP空闲且未归档的顶层会话，排除internal/background/parent-labelled。 分别返回目录交付和刷新状态，原生采用需单独核实。 */
         post: operations["applyWorkerSkills"];
         delete?: never;
         options?: never;
@@ -2122,7 +2122,7 @@ export interface components {
             sourceIds: string[];
             /** @description Add or update this private source for the selected agents while retaining each agent's other accepted sources. Requires empty sourceIds. */
             upsertSourceId?: string;
-            /** @description Interrupt only eligible selected providers' unarchived top-level sessions; no history/model mutation or automatic replay. */
+            /** @description Request refresh of eligible idle unarchived top-level sessions of selected providers. Active work and pending approvals continue. */
             reload: boolean;
             /** @description Required for acceptance; obtained from preview. */
             confirmation?: string;
@@ -2150,9 +2150,9 @@ export interface components {
             delivery: {
                 [key: string]: "succeeded" | "failed" | "unknown";
             };
-            /** @description Independent provider discovery and per-session ReloadResult; ACK is not MCP readiness. */
+            /** @description Per-provider discovery and session refresh evidence. */
             native?: {
-                [key: string]: unknown;
+                [key: string]: components["schemas"]["MCPRefreshEvidence"];
             };
             /**
              * @description Public native session MCP readiness is not exposed by the locked Paseo API.
@@ -2165,6 +2165,16 @@ export interface components {
             adoption: "unknown";
             /** @description Sanitized reason code. */
             reason?: string;
+        };
+        MCPRefreshEvidence: {
+            discovery: components["schemas"]["CatalogOutcome"];
+            directories: (components["schemas"]["CatalogOutcome"] & {
+                cwd: string;
+            })[];
+            sessions: (components["schemas"]["CatalogOutcome"] & {
+                agentId: string;
+                cwd: string;
+            })[];
         };
         MCPSnapshot: {
             agents: {
@@ -2279,6 +2289,7 @@ export interface components {
             /** @description clear=false时必填，必须属于对应agent */
             configId?: string;
             clear: boolean;
+            /** @description true请求刷新目标Agent的空闲会话，false只操作文件。清除使用同一选择。 */
             reload: boolean;
             /** @description 应用时必填对应preview摘要 */
             confirmation?: string;
@@ -2302,24 +2313,47 @@ export interface components {
             agent: "codex" | "omp";
             clear: boolean;
             reload: boolean;
-            /** @description 仅显式清除确认返回 */
-            path?: string;
-            /** @description 仅显式清除确认返回 */
+            /** @description 覆盖时返回。 */
+            configId?: string;
+            snapshot?: {
+                name: string;
+                content: string;
+            };
+            path: string;
+            /** @description 原生覆盖或上下文发现诊断 */
             warning?: string;
         };
         InjectionOperation: {
             id: string;
             /**
-             * @description completed仅在文件与请求的Reload均已确认时返回
+             * @description completed要求文件交付及所请求的刷新均已确认。可能有零个匹配会话。
              * @enum {string}
              */
             status: "accepted" | "dispatched" | "completed" | "failed" | "partial" | "unknown";
             reason?: string;
+            /** @description 是否请求刷新空闲会话 */
+            reload: boolean;
+            /**
+             * @description Instructions用户文件结果
+             * @enum {string}
+             */
+            file?: "succeeded" | "failed" | "unknown";
+            /** @description Skills逐目录交付结果 */
+            items?: {
+                directory: string;
+                /** @enum {string} */
+                status: "succeeded" | "failed" | "unknown";
+            }[];
+            /**
+             * @description 请求刷新后的汇总结果。completed可以对应零个匹配会话。
+             * @enum {string}
+             */
+            reloadStatus?: "completed" | "partial" | "unknown";
         };
         WorkerInstructionState: components["schemas"]["InjectionOperation"] & {
             /** @enum {string} */
             agent: "codex" | "omp";
-            /** @description 仅有已记录名称且尚未确认清除的指令返回；成功要求文件与请求的 Reload 均已确认，部分失败归为失败；不证明原生采用，不返回会话详情。 */
+            /** @description 仅有已记录名称且尚未确认清除的指令返回。状态仅描述文件交付。 */
             instruction?: {
                 name: string;
                 /** @enum {string} */
@@ -2406,8 +2440,12 @@ export interface components {
             replace: string[];
             confirmation: string;
         };
+        WorkerSkillsPreview: components["schemas"]["SkillsPreview"] & {
+            reload: boolean;
+        };
         SkillsApplyRequest: {
             templateId: string;
+            /** @description true请求刷新空闲会话，false仅写入目录 */
             reload: boolean;
             /** @description 注入必填对应预览摘要 */
             confirmation?: string;
@@ -4352,7 +4390,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description 变化返回409要求重新确认；不静默删除遮蔽来源 */
+            /** @description 确认目标文件、配置内容（清除时省略）、原生诊断和reload选择。内容或前提变化时应用返回409，须重新预览。 */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -4764,13 +4802,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description 本批确定内容与布局的确认摘要；不返回目录长清单或扫描Pod差异 */
+            /** @description 返回本批可能替换的同名目录、reload选择和确认摘要 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InjectionConfirmation"];
+                    "application/json": components["schemas"]["WorkerSkillsPreview"];
                 };
             };
             /** @description skills 内容或请求超过大小/文件数量限额，错误码 SKILLS_LIMIT_EXCEEDED */
