@@ -136,7 +136,9 @@ it('keeps a public MCP selected for its Agent and confirms clear with zero match
       await act(async () => element.click());
     };
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="应用方式"]')?.click());
-    await clickText('[role="option"]', '写入并刷新空闲会话');
+    const refresh = document.querySelector<HTMLElement>('[role="listbox"] [role="option"][aria-selected="false"]');
+    expect(refresh).not.toBeNull();
+    await act(async () => refresh!.click());
     await act(async () => (selected as HTMLButtonElement).click());
     await clickText('button', '预览清除');
     expect(writes).toEqual([{ path: `${path}/preview`, body: { agents: ['omp'], sourceIds: [], reload: true } }]);

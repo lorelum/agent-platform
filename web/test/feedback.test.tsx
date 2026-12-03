@@ -96,7 +96,16 @@ it('locks Codex application to the current environment and waits for operation-s
     }
     if (path === '/v1/containers/example/catalog-profile') {
       reads.push(path);
-      return Response.json({ containerId: 'example', status: 'activated', profileId: 'catalog-a' });
+      return Response.json({
+        containerId: 'example', status: 'activated', profileId: 'catalog-a',
+        result: {
+          catalogSHA256: 'previous-catalog',
+          file: { status: 'succeeded' },
+          discovery: { status: 'succeeded' },
+          directories: [{ cwd: '/workspace/previous', status: 'succeeded' }],
+          sessions: [{ agentId: 'previous-agent', cwd: '/workspace/previous', status: 'skipped', reason: 'next-start' }],
+        },
+      });
     }
     if (path === '/v1/containers/example/catalog-profile?operationId=operation-a') {
       reads.push(path);
@@ -111,9 +120,9 @@ it('locks Codex application to the current environment and waits for operation-s
   await click(button('Agents')); await flush();
   expect(document.querySelector('[aria-label="选择目标环境"]')).toBeNull();
   expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(host.querySelector('.env-apply-result')?.textContent).toContain('已完成');
+  expect(host.querySelector('.env-apply-result')?.textContent).toContain('previous-agent');
   await click(host.querySelector<HTMLInputElement>('.confirm-check input[type="checkbox"]')!);
-  await click(button('应用并重载')); await flush();
+  await click(button('应用模型目录')); await flush();
   expect(writes).toEqual([{ path: '/v1/containers/example/catalog-profile', body: { profileId: 'catalog-a' } }]);
   expect(reads).toEqual([
     '/v1/containers/example/catalog-profile',
@@ -130,7 +139,7 @@ it('locks Codex application to the current environment and waits for operation-s
   expect(notice?.textContent).toContain('结果无法确认');
   expect(notice?.textContent).toContain('本次操作证据尚未确认');
   expect(notice?.querySelector('a')?.getAttribute('href')).toBe('/environments/example?tab=agents');
-  expect(host.querySelector('.env-apply-result')?.textContent).not.toContain('已完成');
+  expect(host.querySelector('.env-apply-result')?.textContent).not.toContain('previous-agent');
 });
 
 it('follows the associated upstream and clears old model results before loading the new source', async () => {
