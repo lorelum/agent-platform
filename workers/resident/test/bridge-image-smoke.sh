@@ -79,6 +79,7 @@ start_worker() {
     --mount "$programs,readonly" \
     -e IPC_TOKEN_FILE=/fixture/ipc-token \
     -e "WORKER_BRIDGE_POD_UID=$uid" -e WORKER_BRIDGE_TLS_CERT=/fixture/worker.pem \
+    -e WORKER_TERMINAL_LISTEN=127.0.0.1:4602 -e PASEO_WORKER_HOST=ctr-000000000001.fixture.test \
     -e WORKER_BRIDGE_TLS_KEY=/fixture/worker.key -e WORKER_BRIDGE_CLIENT_CA=/fixture/ca.pem "$image"
 }
 container=$(start_worker)

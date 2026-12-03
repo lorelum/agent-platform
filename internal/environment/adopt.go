@@ -77,7 +77,7 @@ func AdoptExisting(ctx context.Context, store AdoptStore, operator WorkerOperato
 	for agent, image := range spec.AgentImages {
 		agents[agent] = ResidentImage{Repository: image.Repository, Tag: image.Tag}
 	}
-	storageRefs.Combination = &ResidentCombination{Base: ResidentImage{Repository: spec.Image.Repository, Tag: spec.Image.Tag}, Agents: agents, GHVersion: spec.GHVersion, MCPVersion: spec.MCPVersion, LarkVersion: spec.LarkVersion, PluginInstallVersion: spec.PluginInstallVersion, CustomOMPVersion: spec.CustomOMPVersion}
+	storageRefs.Combination = &ResidentCombination{Base: ResidentImage{Repository: spec.Image.Repository, Tag: spec.Image.Tag}, Agents: agents, GHVersion: spec.GHVersion, MCPVersion: spec.MCPVersion, LarkVersion: spec.LarkVersion, PluginInstallVersion: spec.PluginInstallVersion, CustomOMPVersion: spec.CustomOMPVersion, WorkerTerminalVersion: spec.WorkerTerminalVersion}
 	refsJSON, err := json.Marshal(storageRefs)
 	if err != nil {
 		return fmt.Errorf("marshal refs: %w", err)

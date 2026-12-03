@@ -182,6 +182,12 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 		depChanged = true
 		templateChanged = true
 	}
+	if _, labeled := dep.Spec.Template.Labels["agentplatform.io/worker-terminal"]; labeled &&
+		bundle.Deployment.Spec.Template.Labels["agentplatform.io/worker-terminal"] == "" {
+		delete(dep.Spec.Template.Labels, "agentplatform.io/worker-terminal")
+		depChanged = true
+		templateChanged = true
+	}
 	if mergeLabelsInto(&dep.Spec.Template.Annotations, bundle.Deployment.Spec.Template.Annotations) {
 		depChanged = true
 		templateChanged = true

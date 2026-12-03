@@ -215,7 +215,7 @@ func (s *PaseoAdmission) current(ctx context.Context, before *environment.Contai
 		return worker, paseoRejection(PaseoTargetUnavailable, "worker_target", "missing_pod_uid")
 	}
 	var terminalURL string
-	if s.environment.WorkerTerminalAvailable(ctx, before.ID, uid, dns) {
+	if refs.Combination.WorkerTerminalVersion == "1" && s.environment.WorkerTerminalAvailable(ctx, before.ID, uid, dns) {
 		terminalURL = "https://" + net.JoinHostPort(dns, "4602") + "/v1/terminal"
 	}
 	target.PodUID = uid

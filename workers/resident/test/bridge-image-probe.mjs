@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { on, once } from 'node:events';
 import { readFileSync, readlinkSync, existsSync } from 'node:fs';
+import { request } from 'node:https';
 import { createRequire } from 'node:module';
 import net from 'node:net';
 import readline from 'node:readline';
@@ -161,6 +162,18 @@ if (denied) {
 }
 
 if (!denied) {
+  const terminalStatus = await new Promise((resolve, reject) => {
+    const probe = request('https://127.0.0.1:4602/v1/terminal', {
+      method: 'HEAD', ca: read('ca.pem'), cert: read('central.pem'), key: read('central.key'),
+      headers: { 'x-ap-worker-id': 'ctr-000000000001', 'x-ap-pod-uid': 'fixture-pod' },
+    }, response => {
+      response.resume();
+      resolve(response.statusCode);
+    });
+    probe.on('error', reject);
+    probe.end();
+  });
+  assert.equal(terminalStatus, 204, 'the candidate exposes the Pod-bound terminal listener');
   const omp = new WebSocket('wss://127.0.0.1:4601/v1/process', 'ap-worker-bridge.v2', {
     cert: read('central.pem'), key: read('central.key'), ca: read('ca.pem'),
   });

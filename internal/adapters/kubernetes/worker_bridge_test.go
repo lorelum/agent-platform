@@ -152,7 +152,11 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		spec.SecretRefs[0].SecretName = id + "-paseo-password"
 		bridge := bridgeMust(workerBridge(id, environment.ResidentCombination{}))
 		spec.Bridge = &bridge
+		if id == workerB {
+			spec.WorkerTerminalVersion = "1"
+		}
 		combination := environment.ResidentCombination{Base: environment.ResidentImage(spec.Image), Agents: map[string]environment.ResidentImage{"codex": environment.ResidentImage(spec.AgentImages["codex"])}}
+		combination.WorkerTerminalVersion = spec.WorkerTerminalVersion
 		if err := store.SetResidentCandidate(ctx, combination); err != nil {
 			t.Fatal(err)
 		}
@@ -178,8 +182,9 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	reconcile() // settle the accepted template before simulating its controller.
 	for _, id := range []string{workerA, workerB} {
 		dep := bridgeMust(deployments.Get(ctx, id, metav1.GetOptions{}))
-		if dep.Spec.Template.Labels["agentplatform.io/worker-terminal"] != "v1" {
-			t.Fatalf("Worker %s is not selected by the private terminal network policy", id)
+		terminalLabel := dep.Spec.Template.Labels["agentplatform.io/worker-terminal"]
+		if (id == workerB && terminalLabel != "v1") || (id == workerA && terminalLabel != "") {
+			t.Fatalf("unexpected terminal NetworkPolicy selection for %s: %q", id, terminalLabel)
 		}
 		want := map[string]string{
 			"PASEO_WORKER_URL":             "wss://paseo-central.agents.svc:6767/ws",

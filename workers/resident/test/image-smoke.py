@@ -187,6 +187,7 @@ def main():
     verify(args.base, args.codex, args.omp, args.plugins_only, args.http_test, args.identity)
     candidate["pluginInstallVersion"] = "2"
     candidate["customOmpVersion"] = "1"
+    candidate["workerTerminalVersion"] = "1"
     if args.candidate:
         temporary = args.candidate.with_suffix(args.candidate.suffix + ".tmp")
         temporary.write_text(json.dumps(candidate, indent=2) + "\n", encoding="utf-8")

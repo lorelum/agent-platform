@@ -2827,6 +2827,11 @@ export interface components {
              * @enum {string}
              */
             customOmpVersion?: "1";
+            /**
+             * @description Fixed combination with a verified private terminal listener. Older combinations omit the field and retain their existing network policy selection.
+             * @enum {string}
+             */
+            workerTerminalVersion?: "1";
             base: components["schemas"]["ResidentImage"];
             /** @description 至少包含 codex 或 omp 之一；创建选择两者时必须同时存在。旧 Codex-only 候选仍可登记与恢复。 */
             agents: {
