@@ -343,7 +343,7 @@ Worker 的固定运行组合须通过 bridge 组合冒烟并在发布清单中�
 
 部署管理员可用 `control-plane custom-omp-grant --db <db> --environment <id> < bundle.json` 接受版本和环境授权。先停止 CP 并备份数据库，提交后启动 CP，由既有对拍更新 Worker 的只读投影。`bundle.json` 包含 `definition`（现有 `agent.yml` 的 JSON 对象）及 `files`（以 `agents/<id>/<revision>/` 或 `assembly/` 开头的路径到文本的映射）。技能、资源文件与经审查的代码工具随版本保留。普通配置及文件不应包含凭据，模型连接和认证继续使用 OMP 原生配置投影。
 
-用新 `revision` 发布更新。已接受的版本内容不能覆盖，旧会话依靠原版本和原生历史键恢复。Paseo Desktop 在工作区新建 Agent 时选择 **Custom OMP Agent**，再从原有模型选择器选取标有版本及实际模型的定义。模型列表仅获取已授权的摘要。Worker 在打开会话时校验所选版本仍存在，再用同一套 OMP 资产和原生配置启动 SDK。Custom OMP 的历史保存在 OMP PVC 的 `ap-omp/sessions/<Paseo Agent ID>`。
+用新 `revision` 发布更新。已接受的版本内容不能覆盖，旧会话依靠原版本和原生历史键恢复。Paseo Desktop 在工作区新建 Agent 时选择 **Custom OMP Agent**，再从原有模型选择器选取标有版本及实际模型的定义。CP 仅公布同时已授权、且其摘要与当前 Pod 实际挂载的定义内容相符的版本。挂载更新后重新登录即可更新同一 Host 的目录，不会退出已有连接或中断正在执行的轮次。Worker 在打开会话时用所选版本与原生配置启动 SDK。Custom OMP 的历史保存在 OMP PVC 的 `ap-omp/sessions/<Paseo Agent ID>`。
 
 ### MCP 来源与显式应用（#351）
 

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/environment"
+	"github.com/lorelum/agent-platform/internal/workerbridge"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -447,6 +449,47 @@ func (c *Client) WorkerTerminalAvailable(ctx context.Context, workerID, uid, dns
 	return resp.StatusCode == http.StatusNoContent
 }
 
+// WorkerCustomOMPDigests reads the mounted bundle digests from the verified Pod.
+func (c *Client) WorkerCustomOMPDigests(ctx context.Context, uid, dns string) ([]string, error) {
+	if c.bridge == nil {
+		return nil, environment.ErrOperatorUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	transport := &http.Transport{DisableKeepAlives: true, DialContext: c.bridgeDial, TLSClientConfig: &tls.Config{
+		MinVersion: tls.VersionTLS13, RootCAs: c.bridge.workerRoots, ServerName: dns,
+		Certificates: []tls.Certificate{c.bridge.probe},
+		VerifyConnection: func(state tls.ConnectionState) error {
+			if !hasBridgeIdentity(state.PeerCertificates[0], bridgeIdentity+"worker/"+uid, x509.ExtKeyUsageServerAuth) {
+				return errBridgePodChanged
+			}
+			return nil
+		},
+	}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		"https://"+net.JoinHostPort(dns, strconv.Itoa(bridgePort))+workerbridge.CustomOMPCatalogEndpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return nil, fmt.Errorf("read Worker Custom OMP projection: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("read Worker Custom OMP projection: HTTP %d", resp.StatusCode)
+	}
+	var hashes []string
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2049))
+	if err != nil {
+		return nil, fmt.Errorf("read Worker Custom OMP digests: %w", err)
+	}
+	if len(body) > 2048 || json.Unmarshal(body, &hashes) != nil || hashes == nil || len(hashes) > 16 {
+		return nil, errors.New("invalid Worker Custom OMP digest response")
+	}
+	return hashes, nil
+}
+
 func (c *Client) verifyBridgeTargetEvidence(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs, target *bridgeTarget, leaf *x509.Certificate) error {
 	start := time.Now()
 	err := c.bridge.probeWorker(ctx, target, leaf, c.bridgeDial)
@@ -513,8 +556,8 @@ func (c *Client) SyncBridgeTarget(ctx context.Context, spec environment.WorkerSp
 // bridgeSecret, with agent images compared separately.
 type bridgeAdmissionKey struct {
 	namespace, worker, deployment, service, uid string
-	base                                       environment.ImageSpec
-	bridge                                     environment.BridgeWorker
+	base                                        environment.ImageSpec
+	bridge                                      environment.BridgeWorker
 }
 
 type bridgeAdmissionFlight struct {

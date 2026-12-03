@@ -28,6 +28,36 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/OnlineAdmission'}
         default: {$ref: '#/components/responses/Error'}
+  /internal/paseo/v1/purged-workers:
+    post:
+      description: Return only queried Worker IDs no longer present in CP. Released and deleting Workers are retained. Central uses this solely to reclaim held in-memory payloads, not for session revocation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workerIds]
+              properties:
+                workerIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 1024
+                  items: {type: string, pattern: '^ctr-[a-f0-9]{12}$'}
+      responses:
+        '200':
+          description: Permanently absent IDs from the request.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workerIds]
+                properties:
+                  workerIds:
+                    type: array
+                    maxItems: 1024
+                    items: {type: string, pattern: '^ctr-[a-f0-9]{12}$'}
+        default: {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
     centralTLS:

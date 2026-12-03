@@ -115,3 +115,14 @@ func (c *Service) WorkerTerminalAvailable(ctx context.Context, workerID, uid, dn
 	})
 	return ok && prober.WorkerTerminalAvailable(ctx, workerID, uid, dns)
 }
+
+// WorkerCustomOMPDigests queries only the mounted config of an already verified Pod.
+func (c *Service) WorkerCustomOMPDigests(ctx context.Context, uid, dns string) ([]string, error) {
+	prober, ok := c.operator.(interface {
+		WorkerCustomOMPDigests(context.Context, string, string) ([]string, error)
+	})
+	if !ok {
+		return nil, ErrOperatorUnavailable
+	}
+	return prober.WorkerCustomOMPDigests(ctx, uid, dns)
+}

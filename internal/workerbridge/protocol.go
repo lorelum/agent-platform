@@ -18,6 +18,9 @@ const (
 	stderrTag   = byte(3)
 )
 
+// CustomOMPCatalogEndpoint exposes only digests of the mounted catalog over the private mTLS bridge.
+const CustomOMPCatalogEndpoint = "/v1/custom-omp-catalog"
+
 type prepareRequest struct {
 	Type      string `json:"type"`
 	PodUID    string `json:"podUid"`

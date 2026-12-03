@@ -178,6 +178,9 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	reconcile() // settle the accepted template before simulating its controller.
 	for _, id := range []string{workerA, workerB} {
 		dep := bridgeMust(deployments.Get(ctx, id, metav1.GetOptions{}))
+		if dep.Spec.Template.Labels["agentplatform.io/worker-terminal"] != "v1" {
+			t.Fatalf("Worker %s is not selected by the private terminal network policy", id)
+		}
 		want := map[string]string{
 			"PASEO_WORKER_URL":             "wss://paseo-central.agents.svc:6767/ws",
 			"PASEO_WORKER_HOST":            id + ".example.test",
@@ -451,6 +454,9 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	assertTarget(workerB, "")
 	_, err = admission.Admit(ctx, hostB, passwordB)
 	requireRejected(err, controlplane.PaseoReleased)
+	if absent := bridgeMust(admission.PurgedWorkers(ctx, []string{workerA, workerB})); len(absent) != 0 {
+		t.Fatalf("released Worker counted as purged: %v", absent)
+	}
 	if _, err := secrets.Get(ctx, old.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("release left old key: %v", err)
 	}
@@ -545,6 +551,15 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	}
 	if readmitted.Target != leaseA.Target {
 		t.Fatal("rotating B changed A's target")
+	}
+	if err := env.Release(ctx, workerB); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Purge(ctx, workerB); err != nil {
+		t.Fatal(err)
+	}
+	if absent := bridgeMust(admission.PurgedWorkers(ctx, []string{workerA, workerB})); !slices.Equal(absent, []string{workerB}) {
+		t.Fatalf("permanent deletion changed the wrong Workers: %v", absent)
 	}
 	db := bridgeMust(sql.Open("sqlite", dbPath))
 	defer db.Close()

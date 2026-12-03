@@ -142,6 +142,10 @@ func Run(ctx context.Context) error {
 }
 
 func (b *bridge) serve(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == CustomOMPCatalogEndpoint {
+		serveCustomOMPCatalog(w, r, customOMPCatalog)
+		return
+	}
 	if r.Method == http.MethodGet {
 		switch r.URL.Path {
 		case workspaceEntriesEndpoint, workspaceFileEndpoint:

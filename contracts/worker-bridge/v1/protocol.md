@@ -51,6 +51,8 @@ Omit empty optional strings. Model and thinking values must not start with `-`. 
 
 Custom OMP uses Paseo provider protocol v1 NDJSON on the native streams. The first input is `session.open` for the reserved Agent ID. The Worker supplies the actual cwd, native model and exact reference. The client sends the original persistence handle when restoring. A missing version fails the open. This launch uses the same v2 reservation and reap protocol as the other native launches.
 
+Before advertising a Custom OMP version, CP intersects its authorized bundles with the digests returned by `GET /v1/custom-omp-catalog` on the same Pod-bound mTLS bridge. The endpoint returns at most 16 SHA-256 digests from the mounted `custom-omp.json`, without reading workspace paths or disclosing bundle contents. Unavailable evidence does not block standard provider admission.
+
 ## Streams and termination
 
 Each launch uses bubblewrap with its own user and PID namespaces, a fresh `/proc`, the existing Worker mounts, and the existing network namespace. The namespace PID 1 reaps orphaned descendants. The candidate keeps system bubblewrap at a private path for the bridge so Codex uses its bundled sandbox helper. That helper lets Codex recognize a denied second procfs mount and retry without that mount, retaining command sandboxing and PID isolation. The candidate needs the existing resident sandbox permissions (Unconfined seccomp and AppArmor, `procMount: Unmasked`, `hostUsers: false` in Kubernetes). For isolated Docker tests use `--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined`. A bridge namespace setup failure prevents native execution.

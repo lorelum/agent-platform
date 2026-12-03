@@ -382,6 +382,7 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 		if err := renderBridgePod(&dep, spec); err != nil {
 			return dep, err
 		}
+		podLabels["agentplatform.io/worker-terminal"] = "v1"
 		worker := &dep.Spec.Template.Spec.Containers[0]
 		worker.Env = append(worker.Env, corev1.EnvVar{Name: "WORKER_TERMINAL_LISTEN", Value: "$(AP_BRIDGE_POD_IP):4602"})
 		worker.Ports = append(worker.Ports, corev1.ContainerPort{Name: "terminal", ContainerPort: terminalPort})
