@@ -134,6 +134,8 @@ try {
  const firstPage = await client.fetchAgents({ includeBackground: false, filter: { includeArchived: false, includeBackground: false }, sort: [{ key: 'created_at', direction: 'desc' }], page: { limit: 200 } });
  assert.equal(firstPage.pageInfo.hasMore, true, 'real directory did not paginate');
  await httpPhase('reload');
+ // The pinned standalone daemon only supports explicit user refresh.
+ for (const { normal } of Object.values(scopes)) await client.refreshAgent(normal);
  for (const provider of ['codex', 'omp']) {
   const scope = scopes[provider]; const snapshot = (await client.fetchAgent({ agentId: scope.normal })).agent;
   assert.equal(snapshot.model, provider === 'codex' ? 'skills334' : 'offline/skills334');
