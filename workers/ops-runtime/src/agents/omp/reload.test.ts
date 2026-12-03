@@ -21,9 +21,27 @@ test('OMP requires both accepted files before any native operation', async () =>
   assert.equal((await applyOmpConfig(f.deps, configSHA, '0'.repeat(64))).file.status, 'unknown');
   assert.equal((await applyOmpConfig(f.deps, '0'.repeat(64), modelsSHA)).file.status, 'unknown');
 });
+test('Paseo connection failure after delayed Secret projection preserves file evidence', async () => {
+  const f = fixture();
+  let projected = false;
+  const projectionAtConnect: boolean[] = [];
+  f.deps.hashWaitMs = 1000;
+  f.deps.readModels = () => projected ? models : Buffer.from('previous revision');
+  f.deps.sleep = async () => { projected = true; };
+  f.deps.connect = async () => {
+    projectionAtConnect.push(projected);
+    throw new Error('WebSocket closed (1013)');
+  };
+  const result = await applyOmpConfig(f.deps, configSHA, modelsSHA);
+  assert.deepEqual(projectionAtConnect, [true]);
+  assert.deepEqual(result.file, { status: 'succeeded' });
+  assert.deepEqual(result.discovery, { status: 'failed', reason: 'paseo-connection-failed' });
+  assert.deepEqual(result.directories, []);
+  assert.deepEqual(result.sessions, []);
+});
 test('recheck excludes scope changes while native failure preserves other OMP results without leaking errors', async () => {
   const f = fixture();
-  for (const id of ['a', 'b', 'c', 'd', 'e']) f.agents.set(id, { id, provider: 'omp', cwd: '/workspace', labels: {} });
+  for (const id of ['a', 'b', 'c', 'd', 'e', 'stopped']) f.agents.set(id, { id, provider: 'omp', cwd: '/workspace', labels: {} });
   f.client.fetchAgent = async ({ agentId }) => {
     const agent = f.agents.get(agentId);
     if (agentId === 'a' && agent) agent.provider = 'codex';
@@ -33,11 +51,13 @@ test('recheck excludes scope changes while native failure preserves other OMP re
     if (id === 'b') return 'rejected';
     if (id === 'c') throw new Error('sensitive provider response');
     if (id === 'e') return 'unsupported';
+    if (id === 'stopped') return 'next-start';
     f.reloaded.push(id);
     return 'refreshed';
   };
   const result = await applyOmpConfig(f.deps, configSHA, modelsSHA);
-  assert.deepEqual(result.sessions.map((session) => session.status), ['skipped', 'failed', 'unknown', 'succeeded', 'failed']);
+  assert.deepEqual(result.sessions.map((session) => session.status), ['skipped', 'failed', 'unknown', 'succeeded', 'failed', 'skipped']);
+  assert.equal(result.sessions.find((session) => session.agentId === 'stopped')?.reason, 'next-start');
   assert.equal(result.sessions.find((session) => session.agentId === 'e')?.reason, 'protected-refresh-unavailable');
   assert.deepEqual(f.reloaded, ['d']);
   assert.doesNotMatch(JSON.stringify(result), /sensitive provider response/);

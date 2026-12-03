@@ -105,11 +105,11 @@ export function OmpApplyPanel({
           <div className="env-stage">
             <span className="muted">状态</span>
             {tracking ? (
-              <span className="muted">已受理，后台处理中</span>
+              <span className="muted">已保存快照，等待文件投影与 Paseo 证据</span>
             ) : statusQuery.isPending ? (
               <span className="muted">读取中…</span>
             ) : status ? (
-              <StatusBadge value={status.status} />
+              status.status === 'activated' ? <span>处理完成</span> : <StatusBadge value={status.status} />
             ) : (
               <span className="muted">—</span>
             )}
@@ -194,7 +194,7 @@ export function OmpApplyPanel({
               disabled={busy}
               onChange={(event) => setConfirmed(event.target.checked)}
             />
-            应用会中断目标会话的当前操作，不会自动续跑。
+            确认应用配置并请求刷新正在运行的空闲会话。停止的会话保持停止。
           </label>
           <div className="row">
             <button
@@ -204,7 +204,7 @@ export function OmpApplyPanel({
               disabled={busy || processing || !confirmed}
             >
               <Icon name={busy ? 'refresh' : 'power'} size={14} className={busy ? 'spin' : undefined} />
-              {busy ? '提交中…' : processing ? '后台处理中' : '应用并重载'}
+              {busy ? '提交中…' : processing ? '后台处理中' : '应用配置'}
             </button>
           </div>
         </>

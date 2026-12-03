@@ -1,7 +1,9 @@
 {
-  "subprotocol": "ap-worker-bridge.v1",
+  "subprotocol": "ap-worker-bridge.v2",
   "path": "/v1/process",
   "messages": [
+    {"from":"central","text":{"type":"PREPARE_START","podUid":"fixture-pod","launch":"codex-app-server","writerKey":"fixture-agent"}},
+    {"from":"worker","text":{"type":"START_PREPARED"}},
     {"from":"central","text":{"type":"START","podUid":"fixture-pod","cwd":"/workspace/project","launch":"codex-app-server","codex":{"goals":true}}},
     {"from":"worker","text":{"type":"STARTED","bytes":32768}},
     {"from":"central","hex":"017b22f09f"},

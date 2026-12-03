@@ -72,11 +72,7 @@ func startPaseoAdmission(cfg *config.Config, store *sqlite.Store, k8sClient *k8s
 	if err != nil {
 		return nil, err
 	}
-	key, err := os.ReadFile(paseoAdmissionDir + "lease.key")
-	if err != nil {
-		return nil, fmt.Errorf("read CP admission lease key: %w", err)
-	}
-	admission, err := controlplane.NewPaseoAdmission(lifecycle, store, k8sClient, cfg.PaseoDomainSuffix, cfg.K8sNamespace, key)
+	admission, err := controlplane.NewPaseoAdmission(lifecycle, store, k8sClient, cfg.PaseoDomainSuffix, cfg.K8sNamespace)
 	if err != nil {
 		return nil, err
 	}

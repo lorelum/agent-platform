@@ -673,6 +673,7 @@ func (s *Service) execute(id string, state State) {
 					} `json:"discovery"`
 					Sessions []struct {
 						Status string `json:"status"`
+						Reason string `json:"reason"`
 					} `json:"sessions"`
 				}
 				if json.Unmarshal(op.Native, &native) != nil {
@@ -685,7 +686,7 @@ func (s *Service) execute(id string, state State) {
 							continue
 						}
 						for _, session := range evidence.Sessions {
-							if session.Status != "succeeded" {
+							if session.Status != "succeeded" && !(session.Status == "skipped" && session.Reason == "next-start") {
 								op.Status = "partial"
 							}
 						}

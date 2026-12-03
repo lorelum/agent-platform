@@ -78,7 +78,7 @@ func (c *Application) activateCatalogProfileChain(ctx context.Context, container
 	}
 	sha := HashOMPContent([]byte(projection.ModelCatalogJSON))
 	if c.reloader == nil {
-		return fmt.Errorf("catalog configuration delivered; activation unavailable; Pod preserved")
+		return fmt.Errorf("%w: catalog projection requested; file delivery and activation unconfirmed; Pod preserved", codex.ErrActivationUnknown)
 	}
 	reloadCtx, reloadCancel := context.WithTimeout(ctx, 260*time.Second)
 	defer reloadCancel()

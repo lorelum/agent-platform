@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +35,12 @@ type bridge struct {
 	workspaceSlots chan struct{}
 	fatal          chan error
 	command        func(startRequest, *os.File) (*exec.Cmd, error)
+	writersMu      sync.Mutex
+	writers        map[writerIdentity]struct{}
+}
+
+type writerIdentity struct {
+	launch, key string
 }
 
 // Run serves the Linux resident bridge until shutdown or an unrecoverable reap failure.
@@ -132,6 +139,10 @@ func (b *bridge) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "worker shutting down", http.StatusServiceUnavailable)
 		return
 	}
+	if !offersBridgeProtocol(r.Header) {
+		http.Error(w, "worker bridge requires "+subprotocol, http.StatusBadRequest)
+		return
+	}
 	select {
 	case b.slots <- struct{}{}:
 		defer func() { <-b.slots }()
@@ -147,19 +158,28 @@ func (b *bridge) serve(w http.ResponseWriter, r *http.Request) {
 	if ws.Subprotocol() != subprotocol {
 		return
 	}
-	ws.SetReadLimit(maxData + 1)
-	ctx, cancel := context.WithTimeout(b.ctx, startLimit)
-	kind, msg, err := ws.Read(ctx)
-	cancel()
-	if err != nil {
+	ws.SetReadLimit(256)
+	var prepare prepareRequest
+	if failure := b.readLaunchControl(ws, &prepare); failure != "" {
+		if failure != "disconnected" {
+			_ = sendControl(b.ctx, ws, control{Type: "START_FAILED", Error: failure})
+		}
 		return
 	}
-	var req startRequest
-	failure := "invalid_start"
-	if kind == websocket.MessageText && len(msg) <= maxControl && decodeControl(msg, &req) == nil && req.Type == "START" {
+	failure := ""
+	switch {
+	case prepare.Type != "PREPARE_START", !validWriterKey(prepare.WriterKey):
+		failure = "invalid_start"
+	case prepare.PodUID != b.uid:
 		failure = "target_mismatch"
-		if req.PodUID == b.uid {
-			failure = b.launch(ws, req)
+	case prepare.Launch != "codex-app-server" && prepare.Launch != "omp-rpc-ui":
+		failure = "invalid_launch"
+	default:
+		writer := writerIdentity{launch: prepare.Launch, key: prepare.WriterKey}
+		if b.reserveWriter(writer) {
+			failure = b.servePrepared(ws, writer)
+		} else {
+			failure = "writer_busy"
 		}
 	}
 	if failure != "" {
@@ -167,32 +187,105 @@ func (b *bridge) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (b *bridge) launch(ws *websocket.Conn, req startRequest) string {
-	dir, err := workspaceDir(b.workspace, req.CWD)
+func offersBridgeProtocol(headers http.Header) bool {
+	for _, header := range headers.Values("Sec-WebSocket-Protocol") {
+		for name := range strings.SplitSeq(header, ",") {
+			if strings.TrimSpace(name) == subprotocol {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (b *bridge) reserveWriter(writer writerIdentity) bool {
+	b.writersMu.Lock()
+	defer b.writersMu.Unlock()
+	if _, busy := b.writers[writer]; busy {
+		return false
+	}
+	if b.writers == nil {
+		b.writers = make(map[writerIdentity]struct{})
+	}
+	b.writers[writer] = struct{}{}
+	return true
+}
+
+func (b *bridge) releaseWriter(writer writerIdentity) {
+	b.writersMu.Lock()
+	delete(b.writers, writer)
+	b.writersMu.Unlock()
+}
+
+func (b *bridge) readLaunchControl(ws *websocket.Conn, dst any) string {
+	ctx, cancel := context.WithTimeout(b.ctx, startLimit)
+	defer cancel()
+	kind, msg, err := ws.Read(ctx)
 	if err != nil {
-		return "invalid_workspace"
+		return "disconnected"
 	}
-	cmd, err := b.command(req, dir)
-	if err != nil {
-		dir.Close()
-		return "invalid_launch"
+	if kind != websocket.MessageText || decodeControl(msg, dst) != nil {
+		return "invalid_start"
 	}
-	if b.ctx.Err() != nil {
-		dir.Close()
-		return ""
+	return ""
+}
+
+func (b *bridge) servePrepared(ws *websocket.Conn, writer writerIdentity) string {
+	p, failure := b.startPrepared(ws, writer)
+	if p == nil {
+		b.releaseWriter(writer)
+		return failure
 	}
-	p, err := startProcess(cmd)
-	dir.Close()
-	if err != nil {
-		return "spawn_failed"
-	}
-	if err := runSession(b.ctx, ws, p); err != nil {
+	if err := runSession(b.ctx, ws, p, func() { b.releaseWriter(writer) }); err != nil {
+		// Keep the reservation until the container stops if reap failed.
 		select {
 		case b.fatal <- err:
 		default:
 		}
 	}
 	return ""
+}
+
+func (b *bridge) startPrepared(ws *websocket.Conn, writer writerIdentity) (*process, string) {
+	if sendControl(b.ctx, ws, control{Type: "START_PREPARED"}) != nil {
+		return nil, ""
+	}
+	ws.SetReadLimit(maxControl)
+	var req startRequest
+	if failure := b.readLaunchControl(ws, &req); failure != "" {
+		if failure == "disconnected" {
+			return nil, ""
+		}
+		return nil, failure
+	}
+	switch {
+	case req.Type != "START":
+		return nil, "invalid_start"
+	case req.PodUID != b.uid:
+		return nil, "target_mismatch"
+	case req.Launch != writer.launch:
+		return nil, "invalid_launch"
+	}
+	ws.SetReadLimit(maxData + 1)
+	dir, err := workspaceDir(b.workspace, req.CWD)
+	if err != nil {
+		return nil, "invalid_workspace"
+	}
+	cmd, err := b.command(req, dir)
+	if err != nil {
+		dir.Close()
+		return nil, "invalid_launch"
+	}
+	if b.ctx.Err() != nil {
+		dir.Close()
+		return nil, ""
+	}
+	p, err := startProcess(cmd)
+	dir.Close()
+	if err != nil {
+		return nil, "spawn_failed"
+	}
+	return p, ""
 }
 
 func sendControl(ctx context.Context, ws *websocket.Conn, frame control) error {

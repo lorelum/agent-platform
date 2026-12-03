@@ -63,6 +63,7 @@ export async function connectLocalPaseo(): Promise<DaemonClient & Pick<ReloadCli
             resolve('refreshed');
           } else if (message.type === 'rpc_error' && message.payload.requestId === requestId) {
             if (message.payload.code === 'unknown_schema') resolve('unsupported');
+            else if (message.payload.code === 'agent_refresh_next_start') resolve('next-start');
             else if (message.payload.code === 'agent_refresh_rejected') resolve('rejected');
             else reject(new Error('Paseo refresh unconfirmed'));
           }

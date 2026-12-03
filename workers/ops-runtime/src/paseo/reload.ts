@@ -2,7 +2,7 @@ import type { DaemonClient, FetchAgentsOptions } from '@getpaseo/client/internal
 
 export type Outcome = { status: 'succeeded' | 'failed' | 'unknown' | 'skipped'; reason?: string };
 type Agent = { id: string; provider: string; cwd: string; workspaceId?: string; archivedAt?: string | null; internal?: boolean; labels: Record<string, string> };
-export type ActiveRefreshResult = 'refreshed' | 'rejected' | 'unsupported';
+export type ActiveRefreshResult = 'refreshed' | 'next-start' | 'rejected' | 'unsupported';
 export type ReloadClient = Pick<DaemonClient, 'close' | 'refreshProvidersSnapshot' | 'listProviderModels'> & {
   fetchAgents(options?: FetchAgentsOptions): Promise<{ entries: { agent: Agent }[]; pageInfo: { nextCursor: string | null; hasMore: boolean } }>;
   fetchAgent(options: { agentId: string }): Promise<{ agent: Agent } | null>;
@@ -83,7 +83,10 @@ export function summarizeReload(result: ReloadResult): ReloadStatus {
   };
   include(result.discovery);
   for (const outcome of result.directories) include(outcome);
-  for (const outcome of result.sessions) include(outcome);
+  for (const outcome of result.sessions) {
+    if (outcome.status === 'skipped' && outcome.reason === 'next-start') continue;
+    include(outcome);
+  }
   return status;
 }
 
@@ -138,6 +141,9 @@ async function reload(
         if (outcome === 'refreshed') {
           session.status = 'succeeded';
           delete session.reason;
+        } else if (outcome === 'next-start') {
+          session.status = 'skipped';
+          session.reason = 'next-start';
         } else {
           session.status = 'failed';
           session.reason = outcome === 'unsupported' ? 'protected-refresh-unavailable' : 'native-operation-failed';

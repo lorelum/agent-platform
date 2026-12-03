@@ -242,6 +242,7 @@
         },
         "sessions": {
           "type": "array",
+          "description": "Only a correlated native refresh acknowledgment succeeds. A correlated agent_refresh_next_start reply yields skipped/next-start for a stopped session that stays stopped.",
           "items": { "allOf": [
             { "$ref": "#/definitions/catalogOutcome" },
             { "type": "object", "required": ["agentId", "cwd"], "properties": { "agentId": { "type": "string" }, "cwd": { "type": "string" } } }
@@ -299,7 +300,7 @@
         },
         "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "skills: exact decompressed manifest. instructions: exact UTF-8 bytes. mcp/apply: exact accepted instance Secret snapshot; no sensitive input in RPC." },
         "initializationId": { "type": "string", "pattern": "^init-[0-9a-f]{24}$" },
-        "reload": { "type": "boolean", "description": "Explicit public Paseo Reload of eligible top-level sessions: skills targets all installed agents; instructions targets only the specified agent. No catalog model confirmation, shared process restart, turn replay or automatic retry." },
+        "reload": { "type": "boolean", "description": "Explicit protected Paseo refresh of eligible running, idle top-level sessions: skills targets all installed agents; instructions targets only the specified agent. Stopped sessions stay stopped. No catalog model confirmation, shared process restart, turn replay or automatic retry." },
         "protocolVersion": { "type": "integer", "description": "hello 兼容性检查（严格相等）" },
         "token": { "type": "string", "description": "IPC token（仅 tcp 首帧 hello 携带；值不落日志/测试/文档——密钥红线）" },
         "catalogSHA256": {
