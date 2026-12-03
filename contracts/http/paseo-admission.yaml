@@ -8,6 +8,11 @@ paths:
   /internal/paseo/v1/remote-admit:
     post:
       description: Validate the original Worker Host and its password for an online connection. Never wakes a Worker.
+      parameters:
+        - in: header
+          name: AP-Paseo-Capabilities
+          schema: {type: string, enum: [custom-omp/1]}
+          description: Opt in to the versioned Custom OMP provider and its authorized catalog.
       requestBody:
         required: true
         content:
@@ -53,7 +58,19 @@ components:
                 description: Installed provider IDs from the verified Worker's fixed combination, in lexical order.
                 minItems: 1
                 uniqueItems: true
-                items: {type: string, enum: [codex, omp]}
+                items: {type: string, enum: [ap-omp, codex, omp]}
+              customOmpAgents:
+                type: array
+                maxItems: 16
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [configId, revision, name, model]
+                  properties:
+                    configId: {type: string}
+                    revision: {type: integer, minimum: 1}
+                    name: {type: string}
+                    model: {type: string}
               permissions: {type: array, items: {type: string}}
     Error:
       description: >-

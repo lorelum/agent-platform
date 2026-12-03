@@ -43,17 +43,6 @@ function describeModel(id: string, model: NonNullable<ReturnType<typeof findMode
     thinkingOptions: options.map(level => ({ id: level, label: level })) };
 }
 
-if (process.argv[2] === '--catalog') {
-  const ids = process.argv.slice(3);
-  const { registry } = await loadRegistry(ids);
-  const models = ids.flatMap(id => {
-    const model = findModel(registry, id);
-    return model ? [describeModel(id, model)] : [];
-  });
-  console.log(JSON.stringify(models));
-  process.exit(0);
-}
-
 // Trusted tools may log to the console. Stdout is reserved for runner frames.
 console.log = console.info = console.debug = console.error.bind(console);
 
@@ -106,7 +95,7 @@ async function open(input: Extract<RunnerInput, { type: 'open' }>) {
   const { content, cwd, key, resume } = input;
   const { definition, instructions, assembly } = content;
   const { skills } = assembly;
-  const dir = join(home, 'sessions', key);
+  const dir = join(process.env.AP_OMP_SESSION_ROOT ?? join(home, 'sessions'), key);
   if (resume) {
     const files = (await readdir(dir)).filter(name => name.endsWith('.jsonl'));
     if (files.length > 1) throw new Error('Ambiguous OMP session history');

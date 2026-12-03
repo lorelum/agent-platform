@@ -186,6 +186,7 @@ type ResidentCombination struct {
 	MCPVersion           string `json:"mcpVersion,omitempty"`
 	LarkVersion          string `json:"larkVersion,omitempty"`
 	PluginInstallVersion string `json:"pluginInstallVersion,omitempty"`
+	CustomOMPVersion     string `json:"customOmpVersion,omitempty"`
 }
 
 type ResidentImage struct {
@@ -215,6 +216,9 @@ func (c ResidentCombination) Validate() error {
 	}
 	if c.PluginInstallVersion != "" && c.PluginInstallVersion != "1" && c.PluginInstallVersion != "2" {
 		return fmt.Errorf("unsupported native Plugin install capability: %w", workerimage.ErrInvalid)
+	}
+	if c.CustomOMPVersion != "" && c.CustomOMPVersion != "1" {
+		return fmt.Errorf("unsupported custom OMP runner: %w", workerimage.ErrInvalid)
 	}
 	if err := workerimage.Validate(c.Base.Repository, c.Base.Tag); err != nil {
 		return fmt.Errorf("resident base: %w", err)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/environment"
 )
 
@@ -97,12 +98,13 @@ type PaseoExecutionTarget struct {
 }
 
 type PaseoAdmissionResult struct {
-	WorkerID        string               `json:"workerId"`
-	ServerID        string               `json:"serverId"`
-	Target          PaseoExecutionTarget `json:"target"`
-	TerminalURL     string               `json:"terminalUrl,omitempty"`
-	WorkerProviders []string             `json:"workerProviders"`
-	Permissions     []string             `json:"permissions"`
+	WorkerID        string                         `json:"workerId"`
+	ServerID        string                         `json:"serverId"`
+	Target          PaseoExecutionTarget           `json:"target"`
+	TerminalURL     string                         `json:"terminalUrl,omitempty"`
+	WorkerProviders []string                       `json:"workerProviders"`
+	CustomOMPAgents []agentconfig.CustomOMPSummary `json:"customOmpAgents,omitempty"`
+	Permissions     []string                       `json:"permissions"`
 }
 
 type paseoPrincipal struct {
@@ -223,7 +225,7 @@ func (s *PaseoAdmission) current(ctx context.Context, before *environment.Contai
 	return paseoWorkerEvidence{serverID: serverID, target: target, terminalURL: terminalURL}, nil
 }
 
-func (s *PaseoAdmission) Admit(ctx context.Context, host, password string) (PaseoAdmissionResult, error) {
+func (s *PaseoAdmission) Admit(ctx context.Context, host, password string, capabilities ...string) (PaseoAdmissionResult, error) {
 	id, ok := strings.CutSuffix(strings.ToLower(host), "."+s.suffix)
 	if !ok || !paseoWorkerID.MatchString(id) {
 		return PaseoAdmissionResult{}, paseoFailure(PaseoUnknownWorker)
@@ -255,6 +257,26 @@ func (s *PaseoAdmission) Admit(ctx context.Context, host, password string) (Pase
 	if err != nil {
 		return PaseoAdmissionResult{}, err
 	}
+	var custom []agentconfig.CustomOMPSummary
+	_, hasOMP := refs.Combination.Agents["omp"]
+	if hasOMP && refs.Combination.CustomOMPVersion == "1" && len(capabilities) == 1 && capabilities[0] == "custom-omp/1" {
+		if source, ok := s.accounts.(customOMPSource); ok {
+			bundles, err := source.CustomOMPBundles(ctx, id)
+			if err != nil {
+				return PaseoAdmissionResult{}, paseoCheckFailure("custom_omp_catalog", err)
+			}
+			for _, bundle := range bundles {
+				info, err := bundle.Summary()
+				if err != nil {
+					return PaseoAdmissionResult{}, paseoCheckFailure("custom_omp_catalog", err)
+				}
+				custom = append(custom, info)
+			}
+			if len(custom) != 0 {
+				providers = append([]string{agentconfig.CustomOMPProvider}, providers...)
+			}
+		}
+	}
 	worker, err := s.current(ctx, &before, refs, principal)
 	if err != nil {
 		return PaseoAdmissionResult{}, err
@@ -265,6 +287,7 @@ func (s *PaseoAdmission) Admit(ctx context.Context, host, password string) (Pase
 		Target:          worker.target,
 		TerminalURL:     worker.terminalURL,
 		WorkerProviders: providers,
+		CustomOMPAgents: custom,
 		Permissions:     []string{"daemon.read", "daemon.manage", "tunnel.manage", "access.manage", "workspace.read", "workspace.write", "workspace.manage", "automation.manage", "hub.execute"},
 	}, nil
 }

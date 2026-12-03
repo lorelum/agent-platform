@@ -47,7 +47,7 @@ func NewPaseoAdmissionHandler(admission *controlplane.PaseoAdmission) http.Handl
 			return
 		}
 		start := time.Now()
-		result, err := admission.Admit(r.Context(), request.Host, request.Password)
+		result, err := admission.Admit(r.Context(), request.Host, request.Password, r.Header.Get("AP-Paseo-Capabilities"))
 		if err != nil {
 			var failure *controlplane.PaseoAdmissionError
 			if !errors.As(err, &failure) {

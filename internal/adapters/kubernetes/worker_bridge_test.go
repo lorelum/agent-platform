@@ -341,6 +341,9 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		defer unblock()
 		var probes atomic.Int32
 		operator.bridgeDial = func(probeCtx context.Context, network, address string) (net.Conn, error) {
+			if address != workerBDial {
+				return dial(probeCtx, network, address)
+			}
 			if probes.Add(1) == 1 {
 				close(entered)
 			}

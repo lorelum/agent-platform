@@ -194,7 +194,7 @@ func (b *bridge) serve(w http.ResponseWriter, r *http.Request) {
 		failure = "invalid_start"
 	case prepare.PodUID != b.uid:
 		failure = "target_mismatch"
-	case prepare.Launch != "codex-app-server" && prepare.Launch != "omp-rpc-ui":
+	case prepare.Launch != "codex-app-server" && prepare.Launch != "omp-rpc-ui" && prepare.Launch != "omp-custom-agent":
 		failure = "invalid_launch"
 	default:
 		writer := writerIdentity{launch: prepare.Launch, key: prepare.WriterKey}
@@ -288,6 +288,7 @@ func (b *bridge) startPrepared(ws *websocket.Conn, writer writerIdentity) (*proc
 	case req.Launch != writer.launch:
 		return nil, "invalid_launch"
 	}
+	req.writerKey = writer.key
 	ws.SetReadLimit(maxData + 1)
 	dir, err := workspaceDir(b.workspace, req.CWD)
 	if err != nil {

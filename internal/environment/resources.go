@@ -53,6 +53,7 @@ type ConfigProjection struct {
 	PaseoConfigJSON   string // paseo-config.json（daemon 首启初始化模板）
 	DesiredConfigJSON string // desired-config.json（L3 desired config 整体存放）
 	MCPDigest         string // Accepted Secret digest only; never native sensitive bytes.
+	CustomOMPJSON     string // Accepted definition and assembly bundle, with no model credentials.
 }
 
 // WorkerSpec is the prepared resource target plus deployment settings.
@@ -77,6 +78,7 @@ type WorkerSpec struct {
 	MCPVersion           string
 	LarkVersion          string
 	PluginInstallVersion string
+	CustomOMPVersion     string
 
 	// OMP carries the accepted config.yml and the exact hashes of both
 	// projected files. Required when AgentImages contains "omp"; absent

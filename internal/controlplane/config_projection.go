@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"regexp"
 
@@ -73,6 +74,19 @@ func (c *Creator) PrepareProjection(ctx context.Context, container environment.C
 		if err != nil {
 			return environment.ConfigProjection{}, nil, "", err
 		}
+		if source, ok := c.store.(customOMPSource); ok {
+			bundles, err := source.CustomOMPBundles(ctx, container.ID)
+			if err != nil {
+				return environment.ConfigProjection{}, nil, "", err
+			}
+			if len(bundles) > 0 {
+				encoded, err := json.Marshal(bundles)
+				if err != nil {
+					return environment.ConfigProjection{}, nil, "", fmt.Errorf("encode custom OMP projection: %w", err)
+				}
+				projection.CustomOMPJSON = string(encoded)
+			}
+		}
 	}
 	if c.mcp != nil {
 		projection.MCPDigest, err = c.mcp.AcceptedDigest(ctx, container.ID)
@@ -99,4 +113,8 @@ func (c *Creator) PrepareProjection(ctx context.Context, container environment.C
 		return environment.ConfigProjection{}, nil, "", err
 	}
 	return projection, omp, secret, nil
+}
+
+type customOMPSource interface {
+	CustomOMPBundles(context.Context, string) ([]agentconfig.CustomOMPBundle, error)
 }

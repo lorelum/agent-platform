@@ -5,6 +5,7 @@ import { readFileSync, readlinkSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import net from 'node:net';
 import readline from 'node:readline';
+import { smokeCustomOMP } from './bridge-custom-omp-probe.mjs';
 
 const require = createRequire('/opt/agent-runtime/dist/index.js');
 const WebSocket = require('ws');
@@ -202,4 +203,5 @@ if (!denied) {
   assert.ok(ready, `OMP did not report native readiness: ${errors}`);
   assert.equal(terminal?.reason, 'terminated', JSON.stringify(terminal));
   console.log('OMP launched with the packaged background-work extension and stopped cleanly');
+  await smokeCustomOMP(WebSocket, read);
 }

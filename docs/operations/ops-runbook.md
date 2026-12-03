@@ -337,6 +337,14 @@ Skills 与用户指令的正式提交共用实例资源操作锁，受理前最�
 
 等待中取消/超时不会受理或派发这次请求；受理后客户端断线不撤销已接受操作。commit 报错不归类为可安全重试的“未受理”：结果可能未确认，先刷新核验。传输错误、未确认结果和 `unknown` 同样不自动重放。通用 `resource conflict` 可能来自其他业务前提，不能对所有 409 统一重试。
 
+### 版本化 Custom OMP Agent（#434）
+
+Worker 的固定运行组合须通过 bridge 组合冒烟并在发布清单中声明 `customOmpVersion: "1"`。现有 Worker 通过整组更新取得该能力。Central 通过 `AP-Paseo-Capabilities: custom-omp/1` 请求已授权版本，旧 Central 或旧 Worker 只公布原有 provider。
+
+部署管理员可用 `control-plane custom-omp-grant --db <db> --environment <id> < bundle.json` 接受版本和环境授权。先停止 CP 并备份数据库，提交后启动 CP，由既有对拍更新 Worker 的只读投影。`bundle.json` 包含 `definition`（现有 `agent.yml` 的 JSON 对象）及 `files`（以 `agents/<id>/<revision>/` 或 `assembly/` 开头的路径到文本的映射）。技能、资源文件与经审查的代码工具随版本保留。普通配置及文件不应包含凭据，模型连接和认证继续使用 OMP 原生配置投影。
+
+用新 `revision` 发布更新。已接受的版本内容不能覆盖，旧会话依靠原版本和原生历史键恢复。Paseo Desktop 在工作区新建 Agent 时选择 **Custom OMP Agent**，再从原有模型选择器选取标有版本及实际模型的定义。模型列表仅获取已授权的摘要。Worker 在打开会话时校验所选版本仍存在，再用同一套 OMP 资产和原生配置启动 SDK。Custom OMP 的历史保存在 OMP PVC 的 `ap-omp/sessions/<Paseo Agent ID>`。
+
 ### MCP 来源与显式应用（#351）
 
 控制台「MCP」维护唯一连接来源。stdio 使用 command、逐项 args、env 与可选 cwd（worker 路径）；HTTP 使用 URL 与 headers，只有 Streamable HTTP，不做旧 SSE 转换。所有 env/header 值均视为敏感值：只在来源 Secret `<source-id>-source` 和实例 Secret `<worker-id>-mcp` 持久化，普通 DB/API 只保存/返回掩码。更新时 `********` 保留已有键的值，移除键则删除；没有凭据导出接口。凭据应放 env/header，普通字段沿用已有可识别凭据拒绝政策。npx 随公共 Node 24 提供，uv/uvx 不预装；需要时用户自行在 worker 安装，依赖和缓存不新增跨 Pod 恢复保证。
