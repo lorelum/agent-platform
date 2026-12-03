@@ -7,6 +7,7 @@ import { WebSocketServer } from 'ws';
 import { IpcServer } from '../../ipc/index.js';
 import { applyCatalog, registerReloadCatalog, type ReloadCatalogDeps } from './reload-catalog.js';
 import { connectLocalPaseo } from '../../paseo/client.js';
+import { reloadSessions } from '../../paseo/reload.js';
 import { reloadFixture } from '../../paseo/reload-test-fixture.js';
 
 const catalog = Buffer.from(JSON.stringify({ models: [{ slug: 'new-model' }] }));
@@ -34,7 +35,7 @@ test('native Paseo connection requires the Worker endpoint and password', async 
   await assert.rejects(connectLocalPaseo, /PASEO_PASSWORD is required/);
 });
 
-test('protected refresh matches replies and never sends the legacy request on old Central', async (t) => {
+test('scoped refresh correlates replies and falls back only to the older protected request', async (t) => {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   t.after(async () => {
     for (const socket of server.clients) socket.terminate();
@@ -58,7 +59,7 @@ test('protected refresh matches replies and never sends the legacy request on ol
       else process.env[key] = previous;
     });
   }
-  const received: string[] = [];
+  const received: [string, string, unknown][] = [];
   server.on('connection', (socket) => {
     const send = (type: string, payload: Record<string, unknown>) => socket.send(JSON.stringify({ type: 'session', message: { type, payload } }));
     socket.on('message', (frame) => {
@@ -68,16 +69,20 @@ test('protected refresh matches replies and never sends the legacy request on ol
         return;
       }
       if (envelope.type !== 'session') return;
-      const { type, agentId, requestId } = envelope.message;
-      if (type !== 'refresh_active_agent_request' && type !== 'refresh_agent_request') return;
-      received.push(type);
+      const { type, agentId, requestId, expected } = envelope.message;
+      if (type !== 'refresh_scoped_active_agent_request' && type !== 'refresh_active_agent_request' && type !== 'refresh_agent_request') return;
+      received.push([type, agentId, expected]);
       const unsupported = { code: 'unknown_schema', error: 'Unknown request' };
-      if (agentId === 'old') {
+      if (agentId === 'old' && type === 'refresh_scoped_active_agent_request') {
         send('rpc_error', { ...unsupported, requestId });
       } else if (agentId === 'busy') {
         send('rpc_error', { code: 'agent_refresh_rejected', error: 'Rejected', requestId });
       } else if (agentId === 'stopped') {
         send('rpc_error', { code: 'agent_refresh_next_start', error: 'Refresh deferred until next start', requestId });
+      } else if (agentId === 'moved') {
+        send('rpc_error', { code: 'agent_refresh_scope_changed', error: 'Scope changed', requestId });
+      } else if (agentId === 'ambiguous') {
+        send('rpc_error', { code: 'internal_error', error: 'Unconfirmed', requestId });
       } else {
         send('rpc_error', { ...unsupported, requestId: 'other-request' });
         send('status', { status: 'agent_refreshed', agentId: 'other-agent', requestId, timelineSize: 0 });
@@ -87,11 +92,24 @@ test('protected refresh matches replies and never sends the legacy request on ol
   });
   const client = await connectLocalPaseo();
   try {
-    assert.equal(await client.refreshActiveAgent('new', AbortSignal.timeout(1000)), 'refreshed');
-    assert.equal(await client.refreshActiveAgent('busy', AbortSignal.timeout(1000)), 'rejected');
-    assert.equal(await client.refreshActiveAgent('stopped', AbortSignal.timeout(1000)), 'next-start');
-    assert.equal(await client.refreshActiveAgent('old', AbortSignal.timeout(1000)), 'unsupported');
-    assert.deepEqual(received, Array(4).fill('refresh_active_agent_request'));
+    const expected = { provider: 'codex', cwd: '/workspace', workspaceId: 'ws-fixture' } as const;
+    assert.equal(await client.refreshActiveAgent('new', AbortSignal.timeout(1000), expected), 'refreshed');
+    assert.equal(await client.refreshActiveAgent('busy', AbortSignal.timeout(1000), expected), 'rejected');
+    assert.equal(await client.refreshActiveAgent('stopped', AbortSignal.timeout(1000), expected), 'next-start');
+    const f = fixture();
+    for (const id of ['old', 'moved', 'ambiguous']) f.agents.set(id, { ...expected, id, labels: {} });
+    const result = await reloadSessions({
+      ...f.deps,
+      connect: async () => ({ ...f.client, refreshActiveAgent: client.refreshActiveAgent }),
+    }, 'codex');
+    assert.deepEqual(result.sessions.map(({ status, reason }) => [status, reason]), [
+      ['succeeded', undefined], ['skipped', 'scope-changed'], ['unknown', 'native-operation-unconfirmed'],
+    ]);
+    assert.deepEqual(received, [
+      ...['new', 'busy', 'stopped', 'old'].map((id) => ['refresh_scoped_active_agent_request', id, expected]),
+      ['refresh_active_agent_request', 'old', undefined],
+      ...['moved', 'ambiguous'].map((id) => ['refresh_scoped_active_agent_request', id, expected]),
+    ]);
   } finally { await client.close(); }
 });
 
@@ -101,12 +119,12 @@ test('all pages deduplicate targets, exclude non-target agents and refresh each 
     { id: 'a', cwd: '/a' }, { id: 'b', cwd: '/b' },
     { id: 'archived', archivedAt: 'now' }, { id: 'helper', internal: true },
     { id: 'child', labels: { 'paseo.parent-agent-id': 'a' } }, { id: 'omp', provider: 'omp' },
-  ]) f.agents.set(agent.id, { provider: 'codex', cwd: '/workspace', labels: {}, ...agent });
+  ]) f.agents.set(agent.id, { provider: 'codex', cwd: '/workspace', workspaceId: 'ws-fixture', labels: {}, ...agent });
   const r = await applyCatalog(f.deps, sha);
   assert.deepEqual(f.reloaded, ['a', 'b']);
   assert.deepEqual(f.refreshed, ['/workspace', '/a', '/b'].map((cwd) => ({ cwd, providers: ['codex'] })));
   assert.equal(r.sessions.length, 2);
-  assert.equal(f.listCount(), 2);
+  assert.equal(f.listCount(), 1);
 });
 test('empty session set still refreshes and confirms the default directory', async () => {
   const f = fixture();
@@ -127,7 +145,7 @@ test('file failure never connects, stale directory never reloads', async () => {
   f.deps.connect = async () => { throw new Error('must not connect'); };
   assert.equal((await applyCatalog(f.deps, '0'.repeat(64))).file.status, 'unknown');
   const g = fixture();
-  g.agents.set('a', { id: 'a', provider: 'codex', cwd: '/workspace', labels: {} });
+  g.agents.set('a', { id: 'a', provider: 'codex', cwd: '/workspace', workspaceId: 'ws-fixture', labels: {} });
   g.client.listProviderModels = async () => ({ provider: 'codex', models: [], fetchedAt: '', requestId: '' });
   const r = await applyCatalog(g.deps, sha);
   assert.equal(r.directories[0].status, 'failed');

@@ -71,7 +71,9 @@ func (c *Application) activateCatalogProfileChain(ctx context.Context, container
 	container.CatalogProfileID = profileID
 	container.CatalogSnapshotJSON = snapshot
 	opCtx, opCancel := context.WithTimeout(ctx, 30*time.Second)
+	projectionStart := time.Now()
 	projection, err := c.environment.ReconcileConfig(opCtx, container)
+	slog.DebugContext(ctx, "Native config projection request timing", "provider", "codex", "elapsed", time.Since(projectionStart), "ok", err == nil)
 	opCancel()
 	if err != nil {
 		return fmt.Errorf("reconcile configmap: %w", err)
@@ -82,7 +84,9 @@ func (c *Application) activateCatalogProfileChain(ctx context.Context, container
 	}
 	reloadCtx, reloadCancel := context.WithTimeout(ctx, 260*time.Second)
 	defer reloadCancel()
+	reloadStart := time.Now()
 	result, err := c.reloader.ReloadCatalog(reloadCtx, containerID, sha)
+	slog.DebugContext(ctx, "Native config WorkerOps timing", "provider", "codex", "elapsed", time.Since(reloadStart), "ok", err == nil)
 	if err != nil {
 		return fmt.Errorf("%w; Pod preserved: %w", codex.ErrActivationUnknown, err)
 	}

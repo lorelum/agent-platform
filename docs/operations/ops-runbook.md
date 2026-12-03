@@ -492,6 +492,10 @@ worker 不再按空闲或旧策略自动释放，停算力需显式 release；re
 
 回退到旧 WorkerOps 前，先恢复第一阶段 Central。旧 Central 返回 `protected-refresh-unavailable` 时，按操作结果分别检查文件交付和会话刷新。
 
+WorkerOps 优先发送 `refresh_scoped_active_agent_request`，由 Central 在会话刷新时匹配发现阶段的 provider、cwd 和 workspaceId。只有该请求收到匹配 requestId 的 `unknown_schema` 时，WorkerOps 才重新枚举目标、逐个回读会话与投影，再发送旧版受保护的 `refresh_active_agent_request`。超时、断连或无法确认的结果按 `unknown` 处理。没有 workspaceId 或作用域变化的目标跳过，`next-start` 仍由下次启动生效。
+
+排查配置延迟时，CP debug 日志分别记录 Kubernetes 投影请求、WorkerOps 调用、准入及 TLS 前后检查。WorkerOps stderr 分别记录投影等待、Central 连接（含 admission）、会话发现、目录模型确认、受保护刷新和旧版兼容回读的毫秒数。
+
 ### release（停算力；幂等）
 
 ```bash

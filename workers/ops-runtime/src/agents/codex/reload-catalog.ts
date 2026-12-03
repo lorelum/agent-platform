@@ -51,7 +51,9 @@ async function verifyProjection(deps: ProjectionDeps, want: string): Promise<Cat
 }
 
 export async function applyCatalog(deps: ReloadCatalogDeps, want: string): Promise<CatalogActivation> {
+  const projectionStart = performance.now();
   const { file, modelIds: expected } = await verifyProjection(deps, want);
+  process.stderr.write(`[paseo] native projection timing provider=codex projection_ms=${Math.round(performance.now() - projectionStart)} status=${file.status}\n`);
   const result: CatalogActivation = { catalogSHA256: want, file, discovery: { status: 'skipped' }, directories: [], sessions: [] };
   if (file.status !== 'succeeded') return result;
 

@@ -41,13 +41,15 @@ test('Paseo connection failure after delayed Secret projection preserves file ev
 });
 test('recheck excludes scope changes while native failure preserves other OMP results without leaking errors', async () => {
   const f = fixture();
-  for (const id of ['a', 'b', 'c', 'd', 'e', 'stopped']) f.agents.set(id, { id, provider: 'omp', cwd: '/workspace', labels: {} });
+  for (const id of ['a', 'b', 'c', 'd', 'e', 'stopped']) f.agents.set(id, { id, provider: 'omp', cwd: '/workspace', workspaceId: 'ws-fixture', labels: {} });
   f.client.fetchAgent = async ({ agentId }) => {
     const agent = f.agents.get(agentId);
     if (agentId === 'a' && agent) agent.provider = 'codex';
     return agent ? { agent } : null;
   };
-  f.client.refreshActiveAgent = async (id) => {
+  f.client.refreshActiveAgent = async (id, _signal, expected) => {
+    if (id === 'a' && expected) return 'unsupported';
+    if (id === 'a') assert.fail('legacy refresh must not dispatch after the point read detects a provider change');
     if (id === 'b') return 'rejected';
     if (id === 'c') throw new Error('sensitive provider response');
     if (id === 'e') return 'unsupported';
@@ -64,7 +66,7 @@ test('recheck excludes scope changes while native failure preserves other OMP re
 });
 test('an accepted reload timeout is unknown, not retried, and does not suppress the next target', async () => {
   const f = fixture();
-  for (const id of ['a', 'b']) f.agents.set(id, { id, provider: 'omp', cwd: '/workspace', labels: {} });
+  for (const id of ['a', 'b']) f.agents.set(id, { id, provider: 'omp', cwd: '/workspace', workspaceId: 'ws-fixture', labels: {} });
   f.deps.requestWaitMs = 5;
   let calls = 0;
   f.client.refreshActiveAgent = async (id) => {
@@ -79,7 +81,7 @@ test('an accepted reload timeout is unknown, not retried, and does not suppress 
 });
 test('projection changing after directory confirmation prevents native reload', async () => {
   const f = fixture();
-  f.agents.set('a', { id: 'a', provider: 'omp', cwd: '/workspace', labels: {} });
+  f.agents.set('a', { id: 'a', provider: 'omp', cwd: '/workspace', workspaceId: 'ws-fixture', labels: {} });
   f.client.listProviderModels = async () => { f.deps.readModels = () => Buffer.from('changed'); return { provider: 'omp', models: [], fetchedAt: '', requestId: '' }; };
   const result = await applyOmpConfig(f.deps, configSHA, modelsSHA);
   assert.equal(result.file.status, 'unknown');
