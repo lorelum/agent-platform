@@ -97,6 +97,35 @@ RUN mkdir /terminal/skills \
     && test "$(find /terminal/skills -mindepth 2 ! -name SKILL.md | wc -l)" -eq 0 \
     && test ! -e /terminal/skills/paseo-worker-orchestration \
     && chmod -R a-w /terminal/skills
+RUN mkdir /terminal/stock-hooks \
+    && tar -xzf getpaseo-server-0.18.2.tgz --strip-components=3 -C /terminal/stock-hooks \
+        package/dist/server/terminal/agent-hooks/agent-hook-installer.js \
+        package/dist/server/terminal/agent-hooks/codex/codex.js \
+        package/dist/server/terminal/agent-hooks/codex/codex-settings.js \
+        package/dist/server/server/private-files.js \
+    && printf '%s\n' '{"type":"module"}' > /terminal/stock-hooks/package.json \
+    && chmod -R a-w /terminal/stock-hooks
+
+# Remote orchestration commands use the published CLI and two server library entry points.
+COPY workers/resident/paseo-cli/package*.json /paseo-cli-deps/
+RUN npm ci --prefix /paseo-cli-deps --omit=dev --ignore-scripts --registry=https://registry.npmjs.org
+RUN npm pack --registry=https://registry.npmjs.org @getpaseo/cli@0.18.2 \
+    && echo '71fd8dc313ad42e4a421e19a8629ace31735d3adbefdfd6184c07fca8faad4a4d0b7d738d5a19ea2c46a570cabe1dcf49c2042584970d07760826804316ce18c  getpaseo-cli-0.18.2.tgz' | sha512sum -c - \
+    && mkdir /paseo-cli \
+    && tar -xzf getpaseo-cli-0.18.2.tgz --strip-components=1 -C /paseo-cli \
+        package/LICENSE package/package.json package/bin/paseo package/dist \
+    && mv /paseo-cli-deps/node_modules /paseo-cli/node_modules \
+    && mkdir -p /paseo-cli/node_modules/@getpaseo/server \
+    && tar -xzf getpaseo-server-0.18.2.tgz --strip-components=1 \
+        -C /paseo-cli/node_modules/@getpaseo/server \
+        package/package.json \
+        package/dist/server/server/agent/agent-response-loop.js \
+        package/dist/server/server/agent/structured-generation-providers.js \
+        package/dist/server/server/agent/activity-curator.js \
+        package/dist/server/server/agent/timeline-projection.js \
+    && /paseo-cli/bin/paseo --version \
+    && cd /paseo-cli \
+    && node --input-type=module -e "await import('@getpaseo/server/agent-response'); await import('@getpaseo/server/agent-activity')"
 
 FROM resident-base
 # Keep Debian bwrap for lifecycle isolation, off PATH. Codex
@@ -106,8 +135,13 @@ COPY --from=bridge-builder /worker-bridge /usr/local/bin/worker-bridge
 RUN ln -s /usr/local/bin/worker-bridge /usr/local/bin/worker-terminal-shell
 COPY --from=terminal-builder /terminal/runtime /opt/paseo-terminal
 COPY workers/resident/terminal/ap-pty.mjs /opt/paseo-terminal/ap-pty.mjs
+COPY --from=terminal-builder /terminal/stock-hooks /opt/paseo-terminal/stock-hooks
+COPY --chmod=0555 workers/resident/terminal/codex-activity.ts /opt/paseo-terminal/codex-activity.ts
+COPY --chmod=0444 workers/resident/terminal/codex-activity-pty.ts /opt/paseo-terminal/codex-activity-pty.ts
 COPY --from=omp-extension-builder --chmod=0444 /extension/paseo-background-work.mjs /opt/paseo-worker-assets/paseo-background-work.mjs
 COPY --from=terminal-builder /terminal/skills/ /opt/paseo-worker-assets/skills/
+COPY --from=terminal-builder /paseo-cli /opt/paseo-cli
+RUN ln -s /opt/paseo-cli/bin/paseo /usr/local/bin/paseo
 COPY workers/resident/supervisord-bridge.conf /etc/supervisor/resident/program.conf
 COPY workers/resident/worker_bridge_supervision.py /usr/lib/python3/dist-packages/worker_bridge_supervision.py
 CMD ["/usr/local/bin/resident-start"]

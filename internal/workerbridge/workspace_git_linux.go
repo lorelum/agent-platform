@@ -45,26 +45,83 @@ type workspaceGitRequest struct {
 }
 
 type workspaceGitResult struct {
-	IsGit            bool                 `json:"isGit"`
-	RepoRoot         string               `json:"repoRoot,omitempty"`
-	WorktreeRoot     string               `json:"worktreeRoot,omitempty"`
-	Cwd              string               `json:"cwd,omitempty"`
-	Branch           string               `json:"branch,omitempty"`
-	Base             string               `json:"base,omitempty"`
-	Head             string               `json:"head,omitempty"`
-	HasRemote        bool                 `json:"hasRemote"`
-	Upstream         string               `json:"upstream,omitempty"`
-	AheadOfUpstream  *int                 `json:"aheadOfUpstream,omitempty"`
-	BehindOfUpstream *int                 `json:"behindOfUpstream,omitempty"`
-	Dirty            bool                 `json:"dirty"`
-	Ahead            int                  `json:"ahead"`
-	Behind           int                  `json:"behind"`
-	Branches         []workspaceGitBranch `json:"branches,omitempty"`
+	IsGit            bool                  `json:"isGit"`
+	RepoRoot         string                `json:"repoRoot,omitempty"`
+	WorktreeRoot     string                `json:"worktreeRoot,omitempty"`
+	Cwd              string                `json:"cwd,omitempty"`
+	Branch           string                `json:"branch,omitempty"`
+	Base             string                `json:"base,omitempty"`
+	Head             string                `json:"head,omitempty"`
+	HasRemote        bool                  `json:"hasRemote"`
+	Upstream         string                `json:"upstream,omitempty"`
+	AheadOfUpstream  *int                  `json:"aheadOfUpstream,omitempty"`
+	BehindOfUpstream *int                  `json:"behindOfUpstream,omitempty"`
+	Dirty            bool                  `json:"dirty"`
+	Ahead            int                   `json:"ahead"`
+	Behind           int                   `json:"behind"`
+	Branches         []workspaceGitBranch  `json:"branches,omitempty"`
+	Worktrees        []workspaceGitWorktree `json:"worktrees,omitempty"`
 }
 
 type workspaceGitBranch struct {
 	Ref           string `json:"ref"`
 	CommitterDate int64  `json:"committerDate"`
+}
+
+type workspaceGitWorktree struct {
+	Path        string  `json:"path"`
+	BranchName  *string `json:"branchName"`
+	Head        *string `json:"head"`
+	CreatedAt   string  `json:"createdAt"`
+	ContainsCwd bool    `json:"containsCwd"`
+}
+
+func listWorkspaceGitWorktrees(root, cwd, output string) ([]workspaceGitWorktree, error) {
+	var worktrees []workspaceGitWorktree
+	var entry workspaceGitWorktree
+	unavailable := false
+	for field := range strings.SplitSeq(output, "\x00") {
+		key, value, _ := strings.Cut(field, " ")
+		switch key {
+		case "worktree":
+			entry.Path = value
+		case "HEAD":
+			if workspaceGitOID.MatchString(value) && strings.Trim(value, "0") != "" {
+				entry.Head = &value
+			}
+		case "branch":
+			if name, ok := strings.CutPrefix(value, "refs/heads/"); ok {
+				entry.BranchName = &name
+			}
+		case "prunable", "bare":
+			unavailable = true
+		case "":
+			if !unavailable && entry.Path != "" {
+				if rel, err := workspaceTarget(entry.Path, "", false); err == nil && entry.Path == path.Clean(entry.Path) {
+					dir, err := openWorkspacePath(root, rel, unix.O_PATH|unix.O_DIRECTORY)
+					if err == nil {
+						info, statErr := dir.Stat()
+						dir.Close()
+						if statErr != nil {
+							return nil, statErr
+						}
+						entry.CreatedAt = info.ModTime().UTC().Format(time.RFC3339Nano)
+						_, entry.ContainsCwd = workerGitRelative(entry.Path, cwd)
+						worktrees = append(worktrees, entry)
+						if len(worktrees) > 512 {
+							return nil, errWorkspaceLimit
+						}
+					} else if !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ENOTDIR) &&
+						!errors.Is(err, unix.ELOOP) && !errors.Is(err, unix.EXDEV) {
+						return nil, err
+					}
+				}
+			}
+			entry = workspaceGitWorktree{}
+			unavailable = false
+		}
+	}
+	return worktrees, nil
 }
 
 func (b *bridge) serveWorkspaceGit(w http.ResponseWriter, r *http.Request) {
@@ -83,6 +140,11 @@ func (b *bridge) serveWorkspaceGit(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.PodUID != b.uid {
 		http.Error(w, "worker target mismatch", http.StatusConflict)
+		return
+	}
+	if req.Operation == "worktrees-capability" {
+		w.Header().Set("X-AP-Workspace-Worktrees", "1")
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	select {
@@ -198,8 +260,13 @@ func runWorkspaceGit(ctx context.Context, root string, req workspaceGitRequest, 
 		managed = path.Join(workspaceGitManagedRoot, req.WorkspaceID)
 	}
 	_, inManagedRoot := workerGitRelative(workspaceGitManagedRoot, req.Cwd)
-	if inManagedRoot || !insideProject {
-		if _, ok := workerGitRelative(managed, req.Cwd); managed == "" || !ok {
+	if inManagedRoot && (managed == "" || !strings.HasPrefix(req.Cwd, managed+"/")) {
+		return result, errWorkspacePath
+	}
+	switch req.Operation {
+	case "attach", "snapshot", "branches", "validate-branch":
+	default:
+		if !insideProject && !inManagedRoot {
 			return result, errWorkspacePath
 		}
 	}
@@ -234,8 +301,11 @@ func runWorkspaceGit(ctx context.Context, root string, req workspaceGitRequest, 
 		return result, err
 	}
 	if checkout == "" {
-		if req.Operation == "snapshot" || req.Operation == "branches" || req.Operation == "validate-branch" {
-			return result, nil
+		if insideProject && !inManagedRoot {
+			switch req.Operation {
+			case "snapshot", "branches", "validate-branch", "worktrees", "attach":
+				return result, nil
+			}
 		}
 		return result, errWorkspaceGit
 	}
@@ -256,6 +326,44 @@ func runWorkspaceGit(ctx context.Context, root string, req workspaceGitRequest, 
 	}
 	if err := workerGitDirectory(root, common); err != nil {
 		return result, err
+	}
+	external := !insideProject && !inManagedRoot
+	if external && req.Operation != "attach" && req.WorkspaceID == "" {
+		return result, errWorkspacePath
+	}
+	if req.Operation == "worktrees" || req.Operation == "attach" || external {
+		output, err := run(projectCheckout, "worktree", "list", "--porcelain", "-z")
+		if err != nil {
+			return result, err
+		}
+		worktrees, err := listWorkspaceGitWorktrees(root, req.Cwd, output)
+		if err != nil {
+			return result, err
+		}
+		if req.Operation == "worktrees" {
+			top, err := run(projectCheckout, "rev-parse", "--show-toplevel")
+			if err != nil {
+				return result, err
+			}
+			if checkout != projectCheckout || top != projectCheckout {
+				return result, errWorkspacePath
+			}
+			result.Worktrees = worktrees
+			return result, nil
+		}
+		found := false
+		for _, worktree := range worktrees {
+			if worktree.Path == checkout && checkout != projectCheckout {
+				found = true
+				break
+			}
+		}
+		if !found || (req.Operation == "attach" && checkout != req.Cwd) {
+			if req.Operation == "attach" && insideProject && !inManagedRoot && checkout == projectCheckout {
+				return result, nil
+			}
+			return result, errWorkspacePath
+		}
 	}
 	actualCommon, err := run(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
@@ -340,6 +448,11 @@ func runWorkspaceGit(ctx context.Context, root string, req workspaceGitRequest, 
 		return ahead, behind, nil
 	}
 	switch req.Operation {
+	case "attach":
+		result.Branch, err = currentBranch()
+		if err != nil {
+			return result, err
+		}
 	case "branches":
 		refs, err := run(checkout, "for-each-ref", "--count=512", "--sort=-committerdate",
 			"--format=%(refname)%09%(committerdate:unix)", "refs/heads", "refs/remotes")
@@ -403,7 +516,7 @@ func runWorkspaceGit(ctx context.Context, root string, req workspaceGitRequest, 
 		base := req.Base
 		if base == "" && result.Head != "" {
 			base, err = defaultBase()
-			if err != nil {
+			if err != nil && !workerGitExit(err, 1) && !workerGitExit(err, 128) {
 				return result, err
 			}
 		}

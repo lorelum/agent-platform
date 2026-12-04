@@ -59,6 +59,9 @@ func testWorkspaceGitWorktree(t *testing.T, bwrap string) {
 		if strings.HasPrefix(out, root+"/") {
 			out = workspace + strings.TrimPrefix(out, root)
 		}
+		if len(args) >= 2 && args[0] == "worktree" && args[1] == "list" {
+			out = strings.ReplaceAll(out, "worktree "+root+"/", "worktree /workspace/")
+		}
 		return out, err
 	}
 	configure := func(args ...string) {
@@ -77,6 +80,24 @@ func testWorkspaceGitWorktree(t *testing.T, bwrap string) {
 	configure("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "own config")
 	configure("switch", "main")
 	write("repo/pkg/paseo.json", "{\"scripts\":{}}")
+	const linked = "/workspace/existing linked"
+	if bwrap == "" {
+		configure("worktree", "add", "--detach", linked, "main")
+	} else {
+		if err := os.Mkdir(filepath.Join(root, "existing linked"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := namespaceWorkspaceGit(t.Context(), bwrap, root, "/workspace/repo",
+			[]string{"/workspace/repo/.git", linked}, "worktree", "add", "--detach", linked, "main"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(root, "other"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git(t.Context(), "/workspace/other", nil, "init", "-b", "main"); err != nil {
+		t.Fatal(err)
+	}
 	if bwrap != "" {
 		git = func(ctx context.Context, cwd string, writable []string, args ...string) (string, error) {
 			return namespaceWorkspaceGit(ctx, bwrap, root, cwd, writable, args...)
@@ -152,6 +173,31 @@ func testWorkspaceGitWorktree(t *testing.T, bwrap string) {
 	config, err = os.ReadFile(filepath.Join(root, strings.TrimPrefix(checkedOut.Cwd, "/workspace/"), "paseo.json"))
 	if err != nil || string(config) != "{\"scripts\":{},\"committed\":true}" {
 		t.Fatalf("checkout config was overwritten: %q, %v", config, err)
+	}
+	list, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+		Operation: "worktrees", Project: "/workspace/repo", Cwd: "/workspace/repo/pkg",
+	}, git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundLinked := false
+	for _, entry := range list.Worktrees {
+		if entry.Path == linked {
+			foundLinked = entry.BranchName == nil && entry.Head != nil && !entry.ContainsCwd
+		}
+	}
+	if !foundLinked {
+		t.Fatalf("missing detached existing checkout: %+v", list.Worktrees)
+	}
+	attach := workspaceGitRequest{Operation: "attach", Project: "/workspace/repo", Cwd: linked}
+	placement, err := runWorkspaceGit(t.Context(), root, attach, git)
+	if err != nil || !placement.IsGit || placement.WorktreeRoot != linked ||
+		placement.RepoRoot != "/workspace/repo" || placement.Branch != "" {
+		t.Fatalf("incorrect attached checkout: %+v, %v", placement, err)
+	}
+	attach.Project = "/workspace/other"
+	if _, err := runWorkspaceGit(t.Context(), root, attach, git); !errors.Is(err, errWorkspacePath) {
+		t.Fatalf("attach crossed project common-dir: %v", err)
 	}
 }
 

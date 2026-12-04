@@ -94,6 +94,7 @@ spec:
         {{- if .CodexImage }}
         - name: codex-program
           mountPath: /opt/agents/codex
+          readOnly: true
         {{- end }}
         {{- if .OMPImage }}
         - name: omp-program

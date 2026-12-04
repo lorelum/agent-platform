@@ -100,6 +100,9 @@ func TestBridge(t *testing.T) {
 	}
 	t.Setenv("IPC_TOKEN_FILE", "fixture-ipc-path")
 	t.Setenv("WORKER_BRIDGE_TLS_KEY", "fixture-key-path")
+	t.Setenv("PASEO_HOME", "/root/.paseo")
+	t.Setenv("PASEO_HOST", "unix:///fixture-owner.sock")
+	t.Setenv("PASEO_PASSWORD", "fixture-owner-password")
 	t.Setenv("OPENAI_BASE_URL", "http://fixture.invalid/v1")
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(b.serve))
 	srv.TLS = serverTLS
@@ -311,8 +314,19 @@ func TestProviderFixture(t *testing.T) {
 	case "tails":
 		data, err := io.ReadAll(os.Stdin)
 		cwd, cwdErr := os.Getwd()
-		if err != nil || cwdErr != nil || os.Getenv("IPC_TOKEN_FILE") != "" || os.Getenv("WORKER_BRIDGE_TLS_KEY") != "" {
+		if err != nil || cwdErr != nil || os.Getenv("IPC_TOKEN_FILE") != "" || os.Getenv("WORKER_BRIDGE_TLS_KEY") != "" ||
+			os.Getenv("PASEO_HOME") != "" || os.Getenv("PASEO_HOST") != "" || os.Getenv("PASEO_PASSWORD") != "" {
 			os.Exit(99)
+		}
+		if os.Getenv("BRIDGE_TEST_DETACH") == "1" {
+			info, err := os.Stat("/root/.paseo")
+			if err != nil || info.Mode().Perm() != 0700 {
+				os.Exit(94)
+			}
+			cache, err := os.OpenFile("/root/.paseo/cli-client-id", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			if err != nil || cache.Close() != nil {
+				os.Exit(94)
+			}
 		}
 		done := make(chan struct{})
 		go func() { os.Stderr.Write(bytes.Repeat([]byte("stderr-tail\x00"), 5000)); os.Stderr.Close(); close(done) }()

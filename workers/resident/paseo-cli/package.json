@@ -1,0 +1,9 @@
+{
+  "name": "ap-worker-paseo-cli-assets",
+  "private": true,
+  "dependencies": {
+    "@getpaseo/protocol": "0.18.2",
+    "ajv": "8.20.0",
+    "zod": "4.6.7"
+  }
+}

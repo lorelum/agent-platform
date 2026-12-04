@@ -4,6 +4,7 @@ package workerbridge
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -48,17 +49,25 @@ type terminalProcess struct {
 }
 
 type terminalBroker struct {
-	ctx           context.Context
-	workerID, uid string
-	mu            sync.Mutex
-	process       *terminalProcess
-	controller    net.Conn
-	idle          *time.Timer
+	ctx               context.Context
+	workerID, uid     string
+	mu                sync.Mutex
+	process           *terminalProcess
+	controller        net.Conn
+	idle              *time.Timer
+	activityAvailable bool
+	activityEpoch     string
+	activityStreamKey string
+	activityStream    *terminalActivityStream
 }
 
 // The terminal port runs only a TLS listener until an authenticated create connects.
 func serveTerminalPort(ctx context.Context, listener net.Listener, conf *tls.Config, workerID, uid string) error {
 	broker := &terminalBroker{ctx: ctx, workerID: workerID, uid: uid}
+	if ingress, err := startTerminalActivityIngress(broker); err == nil {
+		broker.activityAvailable = true
+		defer ingress.Close()
+	}
 	server := &http.Server{
 		TLSConfig: conf.Clone(), Handler: broker,
 		ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 10 * time.Second,
@@ -73,12 +82,20 @@ func serveTerminalPort(ctx context.Context, listener net.Listener, conf *tls.Con
 }
 
 func (b *terminalBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/v1/terminal" || r.URL.RawQuery != "" {
+	if r.URL.RawQuery != "" || (r.URL.Path != "/v1/terminal" && r.URL.Path != codexActivityHooks && r.URL.Path != codexActivityEvents) {
 		http.NotFound(w, r)
 		return
 	}
 	if r.Header.Get("X-AP-Worker-ID") != b.workerID || r.Header.Get("X-AP-Pod-UID") != b.uid {
 		http.Error(w, "Worker identity mismatch", http.StatusForbidden)
+		return
+	}
+	switch r.URL.Path {
+	case codexActivityHooks:
+		b.serveCodexActivitySetting(w, r)
+		return
+	case codexActivityEvents:
+		b.serveTerminalActivityStream(w, r)
 		return
 	}
 	switch r.Method {
@@ -91,6 +108,9 @@ func (b *terminalBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if terminalLaunchAvailable() {
 			w.Header().Set(terminalLaunchHeader, terminalLaunch)
+		}
+		if b.activityAvailable {
+			w.Header().Set(codexActivityHeader, codexActivityMode)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case http.MethodDelete:
@@ -142,7 +162,13 @@ func (b *terminalBroker) upgrade(w http.ResponseWriter, r *http.Request) {
 	if b.controller != nil {
 		_ = b.controller.Close()
 	}
+	b.closeActivityStream()
 	b.controller = remote
+	streamKey := ""
+	if b.activityAvailable {
+		streamKey = rand.Text()
+	}
+	b.activityStreamKey = streamKey
 	if b.idle != nil {
 		b.idle.Stop()
 		b.idle = nil
@@ -152,6 +178,8 @@ func (b *terminalBroker) upgrade(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		if b.controller == remote {
+			b.closeActivityStream()
+			b.activityStreamKey = ""
 			b.controller = nil
 			b.armIdle()
 		}
@@ -160,6 +188,10 @@ func (b *terminalBroker) upgrade(w http.ResponseWriter, r *http.Request) {
 	launchHeader := ""
 	if terminalLaunchAvailable() {
 		launchHeader = terminalLaunchHeader + ": " + terminalLaunch + "\r\n"
+	}
+	if b.activityAvailable {
+		launchHeader += codexActivityHeader + ": " + codexActivityMode + "\r\n" +
+			codexActivityStreamHeader + ": " + streamKey + "\r\n"
 	}
 	if _, err := fmt.Fprintf(reader, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: %s\r\nX-AP-Terminal-Secret: %s\r\n%s\r\n", terminalUpgrade, secret, launchHeader); err != nil {
 		return
@@ -195,7 +227,7 @@ func (b *terminalBroker) connect(ctx context.Context, start bool) (net.Conn, str
 				return nil, "", os.ErrNotExist
 			}
 			var err error
-			p, err = startTerminalProcess()
+			p, err = b.startTerminalProcess()
 			if err != nil {
 				return nil, "", err
 			}
@@ -224,7 +256,7 @@ func (b *terminalBroker) connect(ctx context.Context, start bool) (net.Conn, str
 	}
 }
 
-func startTerminalProcess() (*terminalProcess, error) {
+func (b *terminalBroker) startTerminalProcess() (*terminalProcess, error) {
 	if err := os.MkdirAll(terminalHome, 0700); err != nil {
 		return nil, fmt.Errorf("create terminal runtime directory: %w", err)
 	}
@@ -232,7 +264,11 @@ func startTerminalProcess() (*terminalProcess, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create private terminal state: %w", err)
 	}
-	cmd := exec.Command("/usr/local/bin/node", "--import", terminalPTYPolicy, terminalAsset,
+	policy := terminalPTYPolicy
+	if b.activityAvailable {
+		policy = codexActivityPolicy
+	}
+	cmd := exec.Command("/usr/local/bin/node", "--import", policy, terminalAsset,
 		"--paseo-terminal-worker", "ap", "--paseo-home", home, "--paseo-version", "0.18.2")
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + home, "LANG=C.UTF-8"}
 	cmd.Dir, cmd.Stderr = "/", os.Stderr
@@ -286,7 +322,21 @@ func RunTerminalShell() error {
 	if len(os.Args) < 2 {
 		return fmt.Errorf("registered terminal directory is required")
 	}
-	envArgs, argv, err := terminalLaunchOptions(os.Args[2:])
+	options := os.Args[2:]
+	var activityMounts []string
+	if len(options) != 0 && options[0] == "--"+codexActivityBoundMode {
+		if len(options) < 3 {
+			return errors.New("missing Codex terminal activity launch arguments")
+		}
+		var err error
+		activityMounts, err = codexActivityMounts(options[1])
+		if err != nil {
+			return err
+		}
+		options = options[1:]
+		options[0] = "--" + terminalLaunch
+	}
+	envArgs, argv, err := terminalLaunchOptions(options)
 	if err != nil {
 		return err
 	}
@@ -323,7 +373,7 @@ func RunTerminalShell() error {
 	}
 	// Apply hook environment only in the sandbox, not to node-pty, this
 	// launcher, or the bwrap executable itself.
-	return syscall.Exec(bridgeBwrap, slices.Concat(args, envArgs, []string{"--"}, argv), nil)
+	return syscall.Exec(bridgeBwrap, slices.Concat(args, envArgs, activityMounts, []string{"--"}, argv), nil)
 }
 
 func terminalLaunchOptions(options []string) (envArgs, argv []string, err error) {
@@ -374,6 +424,7 @@ func terminalLaunchOptions(options []string) (envArgs, argv []string, err error)
 }
 
 func (b *terminalBroker) stopLocked() {
+	b.closeActivityStream()
 	if b.idle != nil {
 		b.idle.Stop()
 		b.idle = nil
