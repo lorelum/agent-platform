@@ -23,10 +23,11 @@ const workspaceGitEndpoint = "/v1/workspace/git"
 const workspaceGitManagedRoot = workspace + "/.paseo-worktrees"
 
 var (
-	errWorkspaceGit     = errors.New("workspace Git operation failed")
-	workspaceGitSegment = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
-	workspaceGitRef     = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_/.-]{0,254}$`)
-	workspaceGitOID     = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
+	errWorkspaceGit               = errors.New("workspace Git operation failed")
+	errWorkspaceGitBranchNotFound = fmt.Errorf("workspace Git branch not found: %w", errWorkspaceGit)
+	workspaceGitSegment           = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+	workspaceGitRef               = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_/.-]{0,254}$`)
+	workspaceGitOID               = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
 )
 
 type workspaceGitRequest struct {
@@ -233,7 +234,7 @@ func runWorkspaceGit(ctx context.Context, root string, req workspaceGitRequest, 
 		return result, err
 	}
 	if checkout == "" {
-		if req.Operation == "snapshot" || req.Operation == "branches" {
+		if req.Operation == "snapshot" || req.Operation == "branches" || req.Operation == "validate-branch" {
 			return result, nil
 		}
 		return result, errWorkspaceGit
@@ -283,19 +284,21 @@ func runWorkspaceGit(ctx context.Context, root string, req workspaceGitRequest, 
 			refs = append(refs, "refs/remotes/"+ref, "refs/remotes/origin/"+ref)
 		}
 		for _, full := range refs {
-			oid, err := run(checkout, "rev-parse", "--verify", "--quiet", full+"^{commit}")
-			if workerGitExit(err, 1) {
-				continue
-			}
+			entry, err := run(checkout, "for-each-ref", "--count=1", "--format=%(refname)%09%(objecttype)%09%(objectname)", full)
 			if err != nil {
 				return "", "", err
 			}
-			if !workspaceGitOID.MatchString(oid) {
+			actual, object, _ := strings.Cut(entry, "\t")
+			if actual != full {
+				continue
+			}
+			kind, oid, _ := strings.Cut(object, "\t")
+			if kind != "commit" || !workspaceGitOID.MatchString(oid) {
 				return "", "", errWorkspaceGit
 			}
 			return full, oid, nil
 		}
-		return "", "", errWorkspaceGit
+		return "", "", errWorkspaceGitBranchNotFound
 	}
 	currentBranch := func() (string, error) {
 		branch, err := run(checkout, "symbolic-ref", "--quiet", "--short", "HEAD")
@@ -352,6 +355,14 @@ func runWorkspaceGit(ctx context.Context, root string, req workspaceGitRequest, 
 				}
 				result.Branches = append(result.Branches, workspaceGitBranch{Ref: ref, CommitterDate: commitDate})
 			}
+		}
+	case "validate-branch":
+		ref, _, err := resolveBranch(req.Ref, true)
+		if err != nil && !errors.Is(err, errWorkspaceGitBranchNotFound) {
+			return result, err
+		}
+		if strings.HasPrefix(ref, "refs/heads/") || !strings.HasSuffix(ref, "/HEAD") {
+			result.Branch = ref
 		}
 	case "snapshot":
 		result.Branch, err = currentBranch()

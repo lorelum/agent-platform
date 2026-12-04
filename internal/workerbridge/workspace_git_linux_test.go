@@ -3,6 +3,7 @@ package workerbridge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -115,6 +116,29 @@ func testWorkspaceGitWorktree(t *testing.T, bwrap string) {
 	}
 	if err != nil || !found {
 		t.Fatalf("missing dated branch from worktree: %+v, %v", branches.Branches, err)
+	}
+	var updates strings.Builder
+	for i := range 512 {
+		fmt.Fprintf(&updates, "create refs/heads/bulk-%03d HEAD\n", i)
+	}
+	updates.WriteString("create refs/heads/zz-older HEAD\ncreate refs/remotes/upstream/zz-older HEAD\n")
+	updates.WriteString("create refs/heads/refs/remotes/origin/zz-older HEAD\n")
+	update := exec.CommandContext(t.Context(), "git", "-C", repo, "update-ref", "--stdin")
+	update.Stdin = strings.NewReader(updates.String())
+	if output, err := update.CombinedOutput(); err != nil {
+		t.Fatalf("seed branches: %v: %s", err, output)
+	}
+	request.Operation = "validate-branch"
+	for _, tc := range []struct{ input, want string }{
+		{"zz-older", "refs/heads/zz-older"},
+		{"refs/remotes/upstream/zz-older", "refs/remotes/upstream/zz-older"},
+		{"refs/remotes/origin/zz-older", ""},
+	} {
+		request.Ref = tc.input
+		result, err := runWorkspaceGit(t.Context(), root, request, git)
+		if err != nil || result.Branch != tc.want {
+			t.Fatalf("validate %q returned %q, %v; want %q", tc.input, result.Branch, err, tc.want)
+		}
 	}
 	request.WorkspaceID = "wks_other"
 	if _, err := runWorkspaceGit(t.Context(), root, request, git); !errors.Is(err, errWorkspacePath) {

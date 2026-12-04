@@ -63,6 +63,7 @@ Uses the same Pod-bound mTLS identity. The JSON body (at most 8 KiB) includes `p
 | --- | --- |
 | `snapshot` | Optional `workspaceId` and `base`. Returns `isGit`, checkout paths, symbolic branch, object ID, tracked upstream and divergence when available, and dirtiness including untracked files. |
 | `branches` | Optional `workspaceId`. Returns up to 512 local and remote-tracking refs as `{ref, committerDate}` ordered by commit time (Unix seconds). The operation does not fetch. |
+| `validate-branch` | `ref`, optional `workspaceId`. Returns the full existing branch ref in `branch`, or omits `branch` if absent. Fully qualified local and remote-tracking refs are resolved exactly. This operation does not depend on the suggestions limit. |
 | `create` | `workspaceId`, `slug`, optional `action` (`branch-off` or `checkout`), `ref`, `base`, and `branch`. Creates a linked worktree at `/workspace/.paseo-worktrees/<workspaceId>/<slug>`, maps the source subdirectory, and copies its `paseo.json` only when absent in the destination. Only existing local or remote-tracking branch refs can be selected. |
 | `rename-first-agent` | `workspaceId`, `expectedBranch`, `branch`. Renames only when the managed checkout is still on the expected placeholder. A colliding branch is not overwritten. |
 
