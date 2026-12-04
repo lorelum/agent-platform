@@ -105,6 +105,7 @@ RUN install -d /usr/libexec/worker-bridge && mv /usr/bin/bwrap /usr/libexec/work
 COPY --from=bridge-builder /worker-bridge /usr/local/bin/worker-bridge
 RUN ln -s /usr/local/bin/worker-bridge /usr/local/bin/worker-terminal-shell
 COPY --from=terminal-builder /terminal/runtime /opt/paseo-terminal
+COPY workers/resident/terminal/ap-pty.mjs /opt/paseo-terminal/ap-pty.mjs
 COPY --from=omp-extension-builder --chmod=0444 /extension/paseo-background-work.mjs /opt/paseo-worker-assets/paseo-background-work.mjs
 COPY --from=terminal-builder /terminal/skills/ /opt/paseo-worker-assets/skills/
 COPY workers/resident/supervisord-bridge.conf /etc/supervisor/resident/program.conf

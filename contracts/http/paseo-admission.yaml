@@ -86,7 +86,41 @@ components:
                   url: {type: string, format: uri, description: WSS /v1/process on the verified Worker Service at port 4601.}
                   podUid: {type: string, minLength: 1}
                   tlsServerName: {type: string, minLength: 1}
-              terminalUrl: {type: string, format: uri, description: Authenticated terminal endpoint on port 4602 of the current verified Pod. Omitted if unavailable.}
+              terminalUrl:
+                type: string
+                format: uri
+                description: |
+                  Authenticated `/v1/terminal` endpoint on port 4602 of the current verified Pod.
+                  Omitted if unavailable. Verify the Pod UID in the Worker TLS identity and send
+                  `X-AP-Worker-ID` and `X-AP-Pod-UID` on requests.
+
+                  Upgrade `paseo-terminal-v1` retains the existing terminal worker protocol.
+                  `HEAD` may report `X-AP-Terminal-Launch: isolated-argv-v1`; require that exact
+                  response header on the actual `101` connection before sending a non-default
+                  launch. Do not infer support from admission, the configured version, a previous
+                  connection, or a successful `HEAD` alone.
+
+                  For `createTerminal` use the fixed `options.command` `/usr/local/bin/worker-terminal-shell`.
+                  Use `options.args: [cwd]` for the v1 default shell. With the capability, use
+                  `options.args: [cwd, "--isolated-argv-v1", ...envEntries, "--", ...argv]`.
+                  Central resolves the registered Workspace and the terminal command and arguments.
+                  Encode any environment from an approved terminal creation hook as `NAME=value`
+                  entries for the isolated launch. Keep caller overrides and Central credentials
+                  out of the outer PTY options (`command`, `env`, `baseEnv`, `paseoCliPath`).
+                  The Worker PTY spawn policy accepts only the fixed shell and does not pass
+                  the outer PTY environment through to that executable.
+                  The fixed wrapper checks the cwd and binds only that directory. It applies
+                  the optional environment and executes the argv after bwrap isolation, without
+                  shell interpolation. An empty argv selects the unchanged interactive Bash.
+
+                  At most 32 env entries and 64 argv strings including the program; the entries,
+                  separator and argv together cost at most 32768 bytes (UTF-8 byte length plus
+                  one per string). NUL, duplicate env names, invalid POSIX identifiers, overrides
+                  of `HOME`, `PATH`, `LANG`, `TERM`, `PASEO_TERMINAL_ID`, and an empty or
+                  dash-prefixed program are rejected. Without the capability, reject custom
+                  launches rather than running an unrelated default shell. Programs must exist
+                  within the existing isolated filesystem/PATH; this is not the native Agent
+                  root, home, network, or a mechanism to apply native Agent configuration.
               workerSkillsVersion: {type: string, enum: ['1'], description: Confirmed Skills file operations on the current verified Pod. Omitted if unavailable.}
               workerProviders:
                 type: array

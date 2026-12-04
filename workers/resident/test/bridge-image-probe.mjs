@@ -208,12 +208,12 @@ if (!denied) {
       headers: { 'x-ap-worker-id': 'ctr-000000000001', 'x-ap-pod-uid': 'fixture-pod' },
     }, response => {
       response.resume();
-      resolve(response.statusCode);
+      resolve([response.statusCode, response.headers['x-ap-terminal-launch']]);
     });
     probe.on('error', reject);
     probe.end();
   });
-  assert.equal(terminalStatus, 204, 'the candidate exposes the Pod-bound terminal listener');
+  assert.deepEqual(terminalStatus, [204, 'isolated-argv-v1'], 'the candidate advertises the verified Pod-bound terminal launch capability');
   const omp = new WebSocket('wss://127.0.0.1:4601/v1/process', 'ap-worker-bridge.v2', {
     cert: read('central.pem'), key: read('central.key'), ca: read('ca.pem'),
   });

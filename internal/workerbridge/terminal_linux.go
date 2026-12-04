@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -24,13 +25,21 @@ import (
 )
 
 const (
-	terminalUpgrade = "paseo-terminal-v1"
-	terminalHome    = "/run/ap-worker-terminal"
-	terminalAsset   = "/opt/paseo-terminal/terminal-worker.mjs"
-	terminalIdle    = 10 * time.Minute
+	terminalUpgrade      = "paseo-terminal-v1"
+	terminalLaunch       = "isolated-argv-v1"
+	terminalLaunchHeader = "X-AP-Terminal-Launch"
+	terminalShell        = "/usr/local/bin/worker-terminal-shell"
+	terminalLaunchBytes  = 32 * 1024
+	terminalLaunchEnv    = 32
+	terminalLaunchArgv   = 64
+	terminalHome         = "/run/ap-worker-terminal"
+	terminalAsset        = "/opt/paseo-terminal/terminal-worker.mjs"
+	terminalPTYPolicy    = "/opt/paseo-terminal/ap-pty.mjs"
+	terminalIdle         = 10 * time.Minute
 )
 
 var terminalSecretPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+var terminalEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 type terminalProcess struct {
 	cmd  *exec.Cmd
@@ -74,9 +83,14 @@ func (b *terminalBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodHead:
-		if _, err := os.Stat(terminalAsset); err != nil {
-			http.Error(w, "Terminal runtime unavailable", http.StatusServiceUnavailable)
-			return
+		for _, asset := range [...]string{terminalAsset, terminalPTYPolicy} {
+			if info, err := os.Stat(asset); err != nil || !info.Mode().IsRegular() {
+				http.Error(w, "Terminal runtime unavailable", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		if terminalLaunchAvailable() {
+			w.Header().Set(terminalLaunchHeader, terminalLaunch)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case http.MethodDelete:
@@ -143,7 +157,11 @@ func (b *terminalBroker) upgrade(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	_ = remote.SetDeadline(time.Now().Add(3 * time.Second))
-	if _, err := fmt.Fprintf(reader, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: %s\r\nX-AP-Terminal-Secret: %s\r\n\r\n", terminalUpgrade, secret); err != nil {
+	launchHeader := ""
+	if terminalLaunchAvailable() {
+		launchHeader = terminalLaunchHeader + ": " + terminalLaunch + "\r\n"
+	}
+	if _, err := fmt.Fprintf(reader, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: %s\r\nX-AP-Terminal-Secret: %s\r\n%s\r\n", terminalUpgrade, secret, launchHeader); err != nil {
 		return
 	}
 	if err := reader.Flush(); err != nil {
@@ -214,7 +232,7 @@ func startTerminalProcess() (*terminalProcess, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create private terminal state: %w", err)
 	}
-	cmd := exec.Command("/usr/local/bin/node", terminalAsset,
+	cmd := exec.Command("/usr/local/bin/node", "--import", terminalPTYPolicy, terminalAsset,
 		"--paseo-terminal-worker", "ap", "--paseo-home", home, "--paseo-version", "0.18.2")
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + home, "LANG=C.UTF-8"}
 	cmd.Dir, cmd.Stderr = "/", os.Stderr
@@ -253,10 +271,24 @@ func (b *terminalBroker) stop() {
 	b.stopLocked()
 }
 
+// The broker and installed shell are two entry points into the same image binary.
+func terminalLaunchAvailable() bool {
+	self, err := os.Stat("/proc/self/exe")
+	if err != nil {
+		return false
+	}
+	shell, err := os.Stat(terminalShell)
+	return err == nil && os.SameFile(self, shell) && unix.Access(bridgeBwrap, unix.X_OK) == nil
+}
+
 // RunTerminalShell mounts only the registered terminal's workspace directory.
 func RunTerminalShell() error {
-	if len(os.Args) != 2 {
+	if len(os.Args) < 2 {
 		return fmt.Errorf("registered terminal directory is required")
+	}
+	envArgs, argv, err := terminalLaunchOptions(os.Args[2:])
+	if err != nil {
+		return err
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -288,9 +320,57 @@ func RunTerminalShell() error {
 		"--clearenv", "--setenv", "HOME", "/home/terminal", "--setenv", "PATH", "/usr/bin:/bin",
 		"--setenv", "LANG", "C.UTF-8", "--setenv", "TERM", "xterm-256color",
 		"--setenv", "PASEO_TERMINAL_ID", os.Getenv("PASEO_TERMINAL_ID"),
-		"--", "/bin/bash", "--noprofile", "--norc", "-i",
 	}
-	return syscall.Exec(bridgeBwrap, args, nil)
+	// Apply hook environment only in the sandbox, not to node-pty, this
+	// launcher, or the bwrap executable itself.
+	return syscall.Exec(bridgeBwrap, slices.Concat(args, envArgs, []string{"--"}, argv), nil)
+}
+
+func terminalLaunchOptions(options []string) (envArgs, argv []string, err error) {
+	argv = []string{"/bin/bash", "--noprofile", "--norc", "-i"}
+	if len(options) == 0 {
+		return nil, argv, nil
+	}
+	if options[0] != "--"+terminalLaunch || len(options) > 2+terminalLaunchEnv+terminalLaunchArgv {
+		return nil, nil, fmt.Errorf("invalid isolated terminal launch")
+	}
+	size, separator := 0, -1
+	for i, arg := range options[1:] {
+		size += len(arg) + 1
+		if size > terminalLaunchBytes || strings.ContainsRune(arg, 0) {
+			return nil, nil, fmt.Errorf("invalid or oversized isolated terminal launch")
+		}
+		if separator < 0 && arg == "--" {
+			separator = i + 1
+		}
+	}
+	if separator < 1 || separator-1 > terminalLaunchEnv || len(options)-separator-1 > terminalLaunchArgv {
+		return nil, nil, fmt.Errorf("invalid isolated terminal launch argument count")
+	}
+	if len(options) > separator+1 {
+		argv = options[separator+1:]
+		if argv[0] == "" || strings.HasPrefix(argv[0], "-") {
+			return nil, nil, fmt.Errorf("invalid isolated terminal program")
+		}
+	}
+	seen := make(map[string]struct{}, separator-1)
+	envArgs = make([]string, 0, 3*(separator-1))
+	for _, entry := range options[1:separator] {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok || !terminalEnvName.MatchString(key) {
+			return nil, nil, fmt.Errorf("invalid isolated terminal environment entry")
+		}
+		switch key {
+		case "HOME", "PATH", "TERM", "LANG", "PASEO_TERMINAL_ID":
+			return nil, nil, fmt.Errorf("isolated terminal environment overrides a reserved name")
+		}
+		if _, exists := seen[key]; exists {
+			return nil, nil, fmt.Errorf("duplicate isolated terminal environment entry")
+		}
+		seen[key] = struct{}{}
+		envArgs = append(envArgs, "--setenv", key, value)
+	}
+	return envArgs, argv, nil
 }
 
 func (b *terminalBroker) stopLocked() {
