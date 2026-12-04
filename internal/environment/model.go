@@ -188,6 +188,7 @@ type ResidentCombination struct {
 	PluginInstallVersion  string `json:"pluginInstallVersion,omitempty"`
 	CustomOMPVersion      string `json:"customOmpVersion,omitempty"`
 	WorkerTerminalVersion string `json:"workerTerminalVersion,omitempty"`
+	WorkerSkillsVersion   string `json:"workerSkillsVersion,omitempty"`
 }
 
 type ResidentImage struct {
@@ -223,6 +224,9 @@ func (c ResidentCombination) Validate() error {
 	}
 	if c.WorkerTerminalVersion != "" && c.WorkerTerminalVersion != "1" {
 		return fmt.Errorf("unsupported Worker terminal capability: %w", workerimage.ErrInvalid)
+	}
+	if c.WorkerSkillsVersion != "" && c.WorkerSkillsVersion != "1" {
+		return fmt.Errorf("unsupported Worker Skills capability: %w", workerimage.ErrInvalid)
 	}
 	if err := workerimage.Validate(c.Base.Repository, c.Base.Tag); err != nil {
 		return fmt.Errorf("resident base: %w", err)

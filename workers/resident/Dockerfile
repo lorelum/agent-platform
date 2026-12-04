@@ -90,6 +90,21 @@ RUN cd runtime && npm ci --omit=dev --registry=https://registry.npmjs.org
 RUN npm pack --registry=https://registry.npmjs.org @getpaseo/server@0.18.2 \
     && echo 'f4875f7cbe2f0643d2815bb24f4166405b7db068c1e682c8bf0395b7ac2a4954b7878af50381e58bf2ad14f318431e44c87b17b6a8e11ee3c3db1d65754d1391  getpaseo-server-0.18.2.tgz' | sha512sum -c - \
     && tar -xzf getpaseo-server-0.18.2.tgz --strip-components=4 -C runtime package/dist/server/terminal-worker
+# Reuse the verified release tarball for the six Desktop native skill bundles.
+RUN mkdir /terminal/skills \
+    && tar -xzf getpaseo-server-0.18.2.tgz --strip-components=4 -C /terminal/skills package/dist/server/skills \
+    && test "$(find /terminal/skills -type f | wc -l)" -eq 6 \
+    && test "$(find /terminal/skills -mindepth 2 ! -name SKILL.md | wc -l)" -eq 0 \
+    && test ! -e /terminal/skills/paseo-worker-orchestration \
+    && chmod -R a-w /terminal/skills
+RUN mkdir /terminal/stock-hooks \
+    && tar -xzf getpaseo-server-0.18.2.tgz --strip-components=3 -C /terminal/stock-hooks \
+        package/dist/server/terminal/agent-hooks/agent-hook-installer.js \
+        package/dist/server/terminal/agent-hooks/codex/codex.js \
+        package/dist/server/terminal/agent-hooks/codex/codex-settings.js \
+        package/dist/server/server/private-files.js \
+    && printf '%s\n' '{"type":"module"}' > /terminal/stock-hooks/package.json \
+    && chmod -R a-w /terminal/stock-hooks
 
 FROM resident-base
 # Keep Debian bwrap for lifecycle isolation, off PATH. Codex
@@ -98,7 +113,12 @@ RUN install -d /usr/libexec/worker-bridge && mv /usr/bin/bwrap /usr/libexec/work
 COPY --from=bridge-builder /worker-bridge /usr/local/bin/worker-bridge
 RUN ln -s /usr/local/bin/worker-bridge /usr/local/bin/worker-terminal-shell
 COPY --from=terminal-builder /terminal/runtime /opt/paseo-terminal
+COPY workers/resident/terminal/ap-pty.mjs /opt/paseo-terminal/ap-pty.mjs
+COPY --from=terminal-builder /terminal/stock-hooks /opt/paseo-terminal/stock-hooks
+COPY --chmod=0555 workers/resident/terminal/codex-activity.ts /opt/paseo-terminal/codex-activity.ts
+COPY --chmod=0444 workers/resident/terminal/codex-activity-pty.ts /opt/paseo-terminal/codex-activity-pty.ts
 COPY --from=omp-extension-builder --chmod=0444 /extension/paseo-background-work.mjs /opt/paseo-worker-assets/paseo-background-work.mjs
+COPY --from=terminal-builder /terminal/skills/ /opt/paseo-worker-assets/skills/
 COPY workers/resident/supervisord-bridge.conf /etc/supervisor/resident/program.conf
 COPY workers/resident/worker_bridge_supervision.py /usr/lib/python3/dist-packages/worker_bridge_supervision.py
 CMD ["/usr/local/bin/resident-start"]

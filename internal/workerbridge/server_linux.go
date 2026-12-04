@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -33,6 +34,8 @@ type bridge struct {
 	uid, workspace string
 	slots          chan struct{}
 	workspaceSlots chan struct{}
+	skillsBusy     atomic.Bool
+	openSkills     func() (*workerSkills, error)
 	fatal          chan error
 	command        func(startRequest, *os.File) (*exec.Cmd, error)
 	writersMu      sync.Mutex
@@ -94,6 +97,7 @@ func Run(ctx context.Context) error {
 		ctx: ctx, uid: uid, workspace: workspace, command: isolatedCommand,
 		slots: make(chan struct{}, maxConnections), fatal: make(chan error, 1),
 		workspaceSlots: make(chan struct{}, maxWorkspaceRequests),
+		openSkills:     openResidentSkills,
 	}
 	var active sync.WaitGroup
 	srv := &http.Server{
@@ -142,6 +146,10 @@ func Run(ctx context.Context) error {
 }
 
 func (b *bridge) serve(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == skillsEndpoint && b.openSkills != nil {
+		b.serveSkills(w, r)
+		return
+	}
 	if r.URL.Path == CustomOMPCatalogEndpoint {
 		serveCustomOMPCatalog(w, r, customOMPCatalog)
 		return
@@ -155,6 +163,10 @@ func (b *bridge) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == workspaceDirEndpoint && (r.Method == http.MethodHead || r.Method == http.MethodPost) {
 		b.serveWorkspace(w, r)
+		return
+	}
+	if r.Method == http.MethodPost && r.URL.Path == workspaceGitEndpoint {
+		b.serveWorkspaceGit(w, r)
 		return
 	}
 	if r.Method != http.MethodGet || r.URL.Path != endpoint {

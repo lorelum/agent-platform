@@ -13,6 +13,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -425,16 +426,7 @@ func (c *Client) WorkerTerminalAvailable(ctx context.Context, workerID, uid, dns
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	transport := &http.Transport{DisableKeepAlives: true, DialContext: c.bridgeDial, TLSClientConfig: &tls.Config{
-		MinVersion: tls.VersionTLS13, RootCAs: c.bridge.workerRoots, ServerName: dns,
-		Certificates: []tls.Certificate{c.bridge.probe},
-		VerifyConnection: func(state tls.ConnectionState) error {
-			if !hasBridgeIdentity(state.PeerCertificates[0], bridgeIdentity+"worker/"+uid, x509.ExtKeyUsageServerAuth) {
-				return errBridgePodChanged
-			}
-			return nil
-		},
-	}}
+	transport := c.verifiedWorkerHTTPTransport(uid, dns)
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+net.JoinHostPort(dns, strconv.Itoa(terminalPort))+"/v1/terminal", nil)
 	if err != nil {
 		return false
@@ -449,14 +441,29 @@ func (c *Client) WorkerTerminalAvailable(ctx context.Context, workerID, uid, dns
 	return resp.StatusCode == http.StatusNoContent
 }
 
-// WorkerCustomOMPDigests reads the mounted bundle digests from the verified Pod.
-func (c *Client) WorkerCustomOMPDigests(ctx context.Context, uid, dns string) ([]string, error) {
+func (c *Client) WorkerSkillsAvailable(ctx context.Context, uid, dns string) bool {
 	if c.bridge == nil {
-		return nil, environment.ErrOperatorUnavailable
+		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	transport := &http.Transport{DisableKeepAlives: true, DialContext: c.bridgeDial, TLSClientConfig: &tls.Config{
+	endpoint := "https://" + net.JoinHostPort(dns, strconv.Itoa(bridgePort)) + "/v1/skills?podUid=" + url.QueryEscape(uid)
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, endpoint, nil)
+	if err != nil {
+		return false
+	}
+	resp, err := c.verifiedWorkerHTTPTransport(uid, dns).RoundTrip(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == http.StatusNoContent &&
+		resp.Header.Get("X-AP-Worker-Pod-UID") == uid &&
+		resp.Header.Get("X-AP-Worker-Skills-Version") == "1"
+}
+
+func (c *Client) verifiedWorkerHTTPTransport(uid, dns string) *http.Transport {
+	return &http.Transport{DisableKeepAlives: true, DialContext: c.bridgeDial, TLSClientConfig: &tls.Config{
 		MinVersion: tls.VersionTLS13, RootCAs: c.bridge.workerRoots, ServerName: dns,
 		Certificates: []tls.Certificate{c.bridge.probe},
 		VerifyConnection: func(state tls.ConnectionState) error {
@@ -466,6 +473,16 @@ func (c *Client) WorkerCustomOMPDigests(ctx context.Context, uid, dns string) ([
 			return nil
 		},
 	}}
+}
+
+// WorkerCustomOMPDigests reads the mounted bundle digests from the verified Pod.
+func (c *Client) WorkerCustomOMPDigests(ctx context.Context, uid, dns string) ([]string, error) {
+	if c.bridge == nil {
+		return nil, environment.ErrOperatorUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	transport := c.verifiedWorkerHTTPTransport(uid, dns)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		"https://"+net.JoinHostPort(dns, strconv.Itoa(bridgePort))+workerbridge.CustomOMPCatalogEndpoint, nil)
 	if err != nil {

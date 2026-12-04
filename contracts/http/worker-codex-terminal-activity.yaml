@@ -1,0 +1,107 @@
+openapi: 3.1.0
+info:
+  title: AP private Worker Codex terminal activity
+  version: '1'
+  description: |
+    AP-to-Central private contract on the verified Worker terminal listener (:4602).
+    Require existing mutual TLS including the admitted Pod UID in the server identity,
+    plus X-AP-Worker-ID and X-AP-Pod-UID. Not a Desktop/CLI or public CP API.
+    X-AP-Terminal-Codex-Activity: codex-activity-v1 on HEAD /v1/terminal and its 101
+    advertises this integration, not that installation or Codex adoption succeeded.
+    A selected Codex Worker must have a read-only /opt/agents/codex mount. The
+    fixed node_modules/.bin/codex entry must resolve to an executable inside that
+    read-only tree. Missing or writable assets leave the ordinary native PTY
+    available without Codex activity.
+
+    Central owns the per-logical-Host selection and applies it back to the same
+    admitted Pod. A new Worker bridge starts with no active bindings. Reapply an
+    accepted selection to each newly admitted Pod before use. Never install on Central.
+    On a native Worker, PUT and DELETE require `X-AP-Terminal-Launch: native-argv-v1`.
+    Opt-in installs the stock hook entries into the Worker user's `CODEX_HOME`
+    (default `~/.codex`) without replacing its HOME, model routing or history.
+
+    After PUT succeeds and the actual v7 tunnel advertises the capability, pass
+    [cwd, "--codex-activity-v1", ...envEntries, "--", ...argv] to the fixed
+    /usr/local/bin/worker-terminal-shell. The profile argv and environment limits
+    apply. Preserve the manager's generated per-terminal activityToken and terminal
+    ID. The launcher checks the private binding and passes it to the hook helper.
+    The helper keeps the stock event mapping and sends to the Worker Unix socket.
+    Without a terminal binding, it reports no activity.
+
+    Before considering the setting adopted in native Codex, verify native trust and
+    execution separately. Do not auto-trust hooks. Disable revokes existing bindings
+    even if removal is unconfirmed. Re-enable requires a new PTY with a fresh binding.
+paths:
+  /v1/terminal/codex-hooks:
+    parameters:
+      - $ref: '#/components/parameters/Worker'
+      - $ref: '#/components/parameters/Pod'
+    head:
+      responses:
+        '204':
+          description: Runtime selection, not native adoption.
+          headers:
+            X-AP-Terminal-Codex-Hooks:
+              schema: {type: string, enum: [enabled, disabled]}
+            X-AP-Terminal-Codex-Activity:
+              schema: {const: codex-activity-v1}
+        '404': {description: Capability unavailable}
+    put:
+      responses:
+        '204': {description: Install and managed hook readback confirmed; native trust and execution not confirmed}
+        '404': {description: Capability unavailable}
+        '503': {description: Installation unconfirmed}
+    delete:
+      responses:
+        '204': {description: Reports revoked and managed hook removal confirmed}
+        '404': {description: Capability unavailable}
+        '503': {description: Reports revoked but file removal unconfirmed}
+  /v1/terminal/activity:
+    parameters:
+      - $ref: '#/components/parameters/Worker'
+      - $ref: '#/components/parameters/Pod'
+    get:
+      description: |
+        One live stream per v7 tunnel. Open after successful v7 authentication and
+        re-open after same-Pod tunnel reconnection with the replacement stream key.
+        Events are best-effort with no replay. Close on disable and stop applying
+        events from retired tunnels, Pod UIDs, or a superseded selection. Never log
+        credentials or stream lines. Central validates each report using the current
+        logical Host's live terminal manager/token before calling existing v7
+        setActivity, mapping running/idle/needs-input to working/idle/attention.
+      parameters:
+        - name: X-AP-Terminal-Activity-Stream
+          in: header
+          required: true
+          description: Opaque secret from the actual authenticated v7 upgrade's 101 response.
+          schema: {type: string}
+      responses:
+        '200':
+          description: Newline-delimited JSON; each line is one ActivityReport.
+          content:
+            application/x-ndjson:
+              schema: {type: string}
+        '403': {description: Not the current tunnel or Worker identity mismatch}
+        '404': {description: Capability unavailable}
+        '409': {description: No active terminal tunnel}
+components:
+  parameters:
+    Worker:
+      name: X-AP-Worker-ID
+      in: header
+      required: true
+      schema: {type: string}
+    Pod:
+      name: X-AP-Pod-UID
+      in: header
+      required: true
+      schema: {type: string}
+  schemas:
+    ActivityReport:
+      type: object
+      additionalProperties: false
+      required: [terminalId, token, state]
+      properties:
+        terminalId: {type: string, pattern: '^[A-Za-z0-9_-]{1,80}$'}
+        token: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+        state: {type: string, enum: [running, idle, needs-input]}

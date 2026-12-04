@@ -13,6 +13,10 @@ paths:
           name: AP-Paseo-Capabilities
           schema: {type: string, enum: [custom-omp/1]}
           description: Opt in to the versioned Custom OMP provider and its authorized catalog.
+        - in: header
+          name: AP-Paseo-Worker-Skills
+          schema: {type: string, enum: ['1']}
+          description: Opt in to the Worker Skills file operations capability.
       requestBody:
         required: true
         content:
@@ -82,7 +86,37 @@ components:
                   url: {type: string, format: uri, description: WSS /v1/process on the verified Worker Service at port 4601.}
                   podUid: {type: string, minLength: 1}
                   tlsServerName: {type: string, minLength: 1}
-              terminalUrl: {type: string, format: uri, description: Authenticated terminal endpoint on port 4602 of the current verified Pod. Omitted if unavailable.}
+              terminalUrl:
+                type: string
+                format: uri
+                description: |
+                  Authenticated `/v1/terminal` endpoint on port 4602 of the current verified Pod.
+                  Omitted if unavailable. Verify the Pod UID in the Worker TLS identity and send
+                  `X-AP-Worker-ID` and `X-AP-Pod-UID` on requests.
+
+                  Upgrade `paseo-terminal-v1` retains the existing terminal worker protocol.
+                  A Central that supports native terminals sends `X-AP-Terminal-Launch: native-argv-v1`
+                  on `GET` upgrades. A native Worker requires it and replies with the same value on `101`.
+                  Determine the profile format from the actual `101`, not admission or a `HEAD` probe.
+                  Older pinned Workers may advertise `isolated-argv-v1` and keep their existing behavior.
+
+                  For `createTerminal` use the fixed `options.command` `/usr/local/bin/worker-terminal-shell`.
+                  Use `options.args: [cwd]` for the default shell. With the native capability, profiles
+                  use `options.args: [cwd, "--native-argv-v1", ...envEntries, "--", ...argv]`.
+                  Older pins use `--isolated-argv-v1` when they advertise it. Central resolves the
+                  registered Workspace, command and arguments; profile environment uses literal
+                  `NAME=value` entries. Central's environment is not forwarded to the Worker process.
+                  The fixed launcher verifies the initial working directory. The native command runs
+                  as the Worker user with the Worker's real HOME, filesystem and network. No additional
+                  shell interpretation or mounts are introduced.
+
+                  At most 32 env entries and 64 argv strings including the program; the entries,
+                  separator and argv together cost at most 32768 bytes (UTF-8 byte length plus
+                  one per string). NUL, duplicate env names, invalid POSIX identifiers, overrides
+                  of `HOME`, `PATH`, `LANG`, `TERM`, `PASEO_TERMINAL_ID`, `PASEO_ACTIVITY_BINDING`,
+                  `PASEO_HOOK_CLI`, and an empty or dash-prefixed program are rejected. If the tunnel
+                  has neither launch capability, reject custom launches rather than silently ignoring them.
+              workerSkillsVersion: {type: string, enum: ['1'], description: Confirmed Skills file operations on the current verified Pod. Omitted if unavailable.}
               workerProviders:
                 type: array
                 description: Installed provider IDs from the verified Worker's fixed combination, in lexical order.

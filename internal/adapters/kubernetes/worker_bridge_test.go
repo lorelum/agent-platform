@@ -154,9 +154,11 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		spec.Bridge = &bridge
 		if id == workerB {
 			spec.WorkerTerminalVersion = "1"
+			spec.WorkerSkillsVersion = "1"
 		}
 		combination := environment.ResidentCombination{Base: environment.ResidentImage(spec.Image), Agents: map[string]environment.ResidentImage{"codex": environment.ResidentImage(spec.AgentImages["codex"])}}
 		combination.WorkerTerminalVersion = spec.WorkerTerminalVersion
+		combination.WorkerSkillsVersion = spec.WorkerSkillsVersion
 		if err := store.SetResidentCandidate(ctx, combination); err != nil {
 			t.Fatal(err)
 		}
@@ -233,7 +235,17 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		if !clientRoots.AppendCertsFromPEM(secret.Data[bridgeClientCA]) {
 			t.Fatal("missing client trust")
 		}
-		server := httptest.NewUnstartedServer(http.NotFoundHandler())
+		leaf := bridgeMust(x509.ParseCertificate(pair.Certificate[0]))
+		uid := strings.TrimPrefix(leaf.URIs[0].String(), bridgeIdentity+"worker/")
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodHead || r.URL.Path != "/v1/skills" || r.URL.Query().Get("podUid") != uid {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("X-AP-Worker-Pod-UID", uid)
+			w.Header().Set("X-AP-Worker-Skills-Version", "1")
+			w.WriteHeader(http.StatusNoContent)
+		}))
 		server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair}, ClientCAs: clientRoots, ClientAuth: tls.RequireAndVerifyClientCert}
 		server.StartTLS()
 		t.Cleanup(server.Close)
@@ -319,6 +331,12 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	}
 	if !slices.Equal(leaseA.WorkerProviders, []string{"codex"}) || !slices.Equal(leaseB.WorkerProviders, []string{"codex"}) {
 		t.Fatal("admission did not return only the providers installed on each Worker")
+	}
+	older := bridgeMust(admission.Admit(ctx, hostA, passwordA, "worker-skills/1"))
+	supported := bridgeMust(admission.Admit(ctx, hostB, passwordB, "worker-skills/1"))
+	if older.WorkerSkillsVersion != "" || leaseB.WorkerSkillsVersion != "" || supported.WorkerSkillsVersion != "1" {
+		t.Fatalf("Skills capability should require a pinned combination, a client offer, and current Pod evidence: %q, %q, %q",
+			older.WorkerSkillsVersion, leaseB.WorkerSkillsVersion, supported.WorkerSkillsVersion)
 	}
 	_, err := admission.Admit(ctx, hostB, passwordA)
 	requireRejected(err, controlplane.PaseoInvalidCredentials)

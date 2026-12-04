@@ -202,6 +202,8 @@ Release 撤下目标并停止旧 Pod。只有 AP Wake 恢复算力，之后重�
 
 Central 与接入的 Worker 镜像同时切换到 `ap-worker-bridge.v2`。WebSocket 路径仍为 `/v1/process`。v2 Worker 拒绝只有 v1 的连接，v2 Central 在未协商到 v2 时不会发起启动。切换或回切前停止旧写进程，保持原数据卷、Host、`serverId` 和 Agent ID。验收时检查断线后的接收回执、同 Pod 写入权预约与新 Pod 接管。
 
+在支持 `native-argv-v1` 的 Worker 上，Paseo 终端以 Worker 原生用户从已登记工作区启动，使用真实 HOME、文件系统和网络。给予该 Host 的终端写入权限等同允许以 Worker 用户运行命令。先更新 Central 再更新 Worker；旧 Central 无法启动新版 Worker 终端。旧 pin 仍使用原来的终端行为。启用 Codex 活动才会在 Worker 原生 Codex 配置中安装对应 Hooks，仍须通过 Codex 自身的信任确认。回切前可在当前版本关闭 Hooks，确认已移除。
+
 Worker 叶子最长有效七天。剩余不足一天时，现有对拍撤下目标并通过 `Recreate` 更换 Pod 和私钥。签发根到期前更新信任材料并重启 CP，再替换受影响的 Worker。协调 Central 的 Worker CA、Worker 的客户端 CA 和客户端叶子的轮换。旧 Pod 的在途执行可能结束，无法确认结果时由 Central 保留 `unknown`。
 
 更新键、原 revision 与 target 定位不可变已受理目标，包括历史维护/OMP 更新记录；历史选择字段留在数据库中但不再是新请求输入。重放只返回原目标，不重新解析模板或写实例 Secret。无 target 的旧调用不再受理，已发布迁移不改写。

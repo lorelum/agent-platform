@@ -4864,6 +4864,10 @@ components:
           type: string
           enum: ['1']
           description: Fixed combination with a verified private terminal listener. Older combinations omit the field and retain their existing network policy selection.
+        workerSkillsVersion:
+          type: string
+          enum: ['1']
+          description: Fixed combination supporting managed Paseo Skills file operations in the Worker.
         base:
           $ref: '#/components/schemas/ResidentImage'
         agents:

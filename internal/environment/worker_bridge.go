@@ -116,6 +116,14 @@ func (c *Service) WorkerTerminalAvailable(ctx context.Context, workerID, uid, dn
 	return ok && prober.WorkerTerminalAvailable(ctx, workerID, uid, dns)
 }
 
+// WorkerSkillsAvailable probes Skills discovery for an already verified Pod.
+func (c *Service) WorkerSkillsAvailable(ctx context.Context, uid, dns string) bool {
+	prober, ok := c.bridge.(interface {
+		WorkerSkillsAvailable(context.Context, string, string) bool
+	})
+	return ok && prober.WorkerSkillsAvailable(ctx, uid, dns)
+}
+
 // WorkerCustomOMPDigests queries only the mounted config of an already verified Pod.
 func (c *Service) WorkerCustomOMPDigests(ctx context.Context, uid, dns string) ([]string, error) {
 	prober, ok := c.operator.(interface {

@@ -99,13 +99,14 @@ type PaseoExecutionTarget struct {
 }
 
 type PaseoAdmissionResult struct {
-	WorkerID        string                         `json:"workerId"`
-	ServerID        string                         `json:"serverId"`
-	Target          PaseoExecutionTarget           `json:"target"`
-	TerminalURL     string                         `json:"terminalUrl,omitempty"`
-	WorkerProviders []string                       `json:"workerProviders"`
-	CustomOMPAgents []agentconfig.CustomOMPSummary `json:"customOmpAgents,omitempty"`
-	Permissions     []string                       `json:"permissions"`
+	WorkerID            string                         `json:"workerId"`
+	ServerID            string                         `json:"serverId"`
+	Target              PaseoExecutionTarget           `json:"target"`
+	TerminalURL         string                         `json:"terminalUrl,omitempty"`
+	WorkerSkillsVersion string                         `json:"workerSkillsVersion,omitempty"`
+	WorkerProviders     []string                       `json:"workerProviders"`
+	CustomOMPAgents     []agentconfig.CustomOMPSummary `json:"customOmpAgents,omitempty"`
+	Permissions         []string                       `json:"permissions"`
 }
 
 type paseoPrincipal struct {
@@ -140,10 +141,11 @@ func (s *PaseoAdmission) principal(ctx context.Context, id string) (paseoPrincip
 }
 
 type paseoWorkerEvidence struct {
-	serverID    string
-	target      PaseoExecutionTarget
-	terminalURL string
-	custom      []agentconfig.CustomOMPSummary
+	serverID      string
+	target        PaseoExecutionTarget
+	terminalURL   string
+	skillsVersion string
+	custom        []agentconfig.CustomOMPSummary
 }
 
 // PurgedWorkers is used only by Central to reclaim its held messages. A released
@@ -187,7 +189,7 @@ func paseoWorkerRefs(before *environment.Container) (*environment.K8sRefs, []str
 	return &refs, providers, nil
 }
 
-func (s *PaseoAdmission) current(ctx context.Context, before *environment.Container, refs *environment.K8sRefs, principal paseoPrincipal, customOMP bool) (paseoWorkerEvidence, error) {
+func (s *PaseoAdmission) current(ctx context.Context, before *environment.Container, refs *environment.K8sRefs, principal paseoPrincipal, customOMP, skills bool) (paseoWorkerEvidence, error) {
 	var worker paseoWorkerEvidence
 	start := time.Now()
 	var identityElapsed, targetElapsed, workerRecheckElapsed, principalRecheckElapsed time.Duration
@@ -219,6 +221,10 @@ func (s *PaseoAdmission) current(ctx context.Context, before *environment.Contai
 		terminalURL = "https://" + net.JoinHostPort(dns, "4602") + "/v1/terminal"
 	}
 	target.PodUID = uid
+	var skillsVersion string
+	if skills && s.environment.WorkerSkillsAvailable(ctx, uid, dns) {
+		skillsVersion = "1"
+	}
 	var custom []agentconfig.CustomOMPSummary
 	if customOMP {
 		custom, err = s.projectedCustomOMP(ctx, before.ID, target)
@@ -252,7 +258,7 @@ func (s *PaseoAdmission) current(ctx context.Context, before *environment.Contai
 	if err := ctx.Err(); err != nil {
 		return worker, paseoCheckFailure("principal_recheck", err)
 	}
-	return paseoWorkerEvidence{serverID: serverID, target: target, terminalURL: terminalURL, custom: custom}, nil
+	return paseoWorkerEvidence{serverID: serverID, target: target, terminalURL: terminalURL, skillsVersion: skillsVersion, custom: custom}, nil
 }
 
 func (s *PaseoAdmission) Admit(ctx context.Context, host, password string, capabilities ...string) (PaseoAdmissionResult, error) {
@@ -288,8 +294,9 @@ func (s *PaseoAdmission) Admit(ctx context.Context, host, password string, capab
 		return PaseoAdmissionResult{}, err
 	}
 	_, hasOMP := refs.Combination.Agents["omp"]
-	customOMP := hasOMP && refs.Combination.CustomOMPVersion == "1" && len(capabilities) == 1 && capabilities[0] == "custom-omp/1"
-	worker, err := s.current(ctx, &before, refs, principal, customOMP)
+	customOMP := hasOMP && refs.Combination.CustomOMPVersion == "1" && slices.Contains(capabilities, "custom-omp/1")
+	skills := refs.Combination.WorkerSkillsVersion == "1" && slices.Contains(capabilities, "worker-skills/1")
+	worker, err := s.current(ctx, &before, refs, principal, customOMP, skills)
 	if err != nil {
 		return PaseoAdmissionResult{}, err
 	}
@@ -297,13 +304,14 @@ func (s *PaseoAdmission) Admit(ctx context.Context, host, password string, capab
 		providers = append([]string{agentconfig.CustomOMPProvider}, providers...)
 	}
 	return PaseoAdmissionResult{
-		WorkerID:        id,
-		ServerID:        worker.serverID,
-		Target:          worker.target,
-		TerminalURL:     worker.terminalURL,
-		WorkerProviders: providers,
-		CustomOMPAgents: worker.custom,
-		Permissions:     []string{"daemon.read", "daemon.manage", "tunnel.manage", "access.manage", "workspace.read", "workspace.write", "workspace.manage", "automation.manage", "hub.execute"},
+		WorkerID:            id,
+		ServerID:            worker.serverID,
+		Target:              worker.target,
+		TerminalURL:         worker.terminalURL,
+		WorkerSkillsVersion: worker.skillsVersion,
+		WorkerProviders:     providers,
+		CustomOMPAgents:     worker.custom,
+		Permissions:         []string{"daemon.read", "daemon.manage", "tunnel.manage", "access.manage", "workspace.read", "workspace.write", "workspace.manage", "automation.manage", "hub.execute"},
 	}, nil
 }
 
