@@ -362,6 +362,12 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 		}
 		dep.Spec.Template.Annotations["agentplatform.io/custom-omp-version"] = spec.CustomOMPVersion
 	}
+	if spec.WorkerSkillsVersion == "1" {
+		if dep.Spec.Template.Annotations == nil {
+			dep.Spec.Template.Annotations = map[string]string{}
+		}
+		dep.Spec.Template.Annotations["agentplatform.io/worker-skills-version"] = "1"
+	}
 	if err := projectLark(&dep, spec); err != nil {
 		return dep, err
 	}

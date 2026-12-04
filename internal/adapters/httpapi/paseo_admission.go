@@ -47,7 +47,11 @@ func NewPaseoAdmissionHandler(admission *controlplane.PaseoAdmission) http.Handl
 			return
 		}
 		start := time.Now()
-		result, err := admission.Admit(r.Context(), request.Host, request.Password, r.Header.Get("AP-Paseo-Capabilities"))
+		capabilities := []string{r.Header.Get("AP-Paseo-Capabilities")}
+		if r.Header.Get("AP-Paseo-Worker-Skills") == "1" {
+			capabilities = append(capabilities, "worker-skills/1")
+		}
+		result, err := admission.Admit(r.Context(), request.Host, request.Password, capabilities...)
 		if err != nil {
 			var failure *controlplane.PaseoAdmissionError
 			if !errors.As(err, &failure) {

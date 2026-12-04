@@ -20,6 +20,8 @@
 
 具体存储与生命周期见[常驻数据保留说明](../acceptance/resident-data-retention.md)。其他 agent 按实际需要选择原生目录和卷布局，不强制 Codex 三卷模式。
 
+Central 按 Worker 保存 Paseo Skills 选择。带 `workerSkillsVersion: "1"` 的固定组合通过当前 Pod 的 mTLS 探针后，Central 才提供原生安装入口。Worker 在既有内容卷的 `skills` 目录按镜像资产安装原包字节，并通过 `$HOME/.agents/skills` 供原生程序读取。安装器拒绝覆盖未受管目录和用户改过的文件。更新或移除失败后，以 Worker 文件回读为准。该能力提供文件操作，Agent 调用 Paseo CLI 的授权由独立通道负责。
+
 ### Lark 原生认证的窄凭据例外（#377）
 
 公共基座固定交付 lark-cli 1.0.99；同一 worker 的 shell、Codex、OMP 共用程序和所选应用，默认身份明确为 `bot`，代表用户的调用必须显式 `--as user`。不采用 `auto`，不因 bot 权限不足发起用户登录或切换身份。

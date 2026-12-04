@@ -206,6 +206,11 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 			templateChanged = true
 		}
 	}
+	if _, exists := dep.Spec.Template.Annotations["agentplatform.io/worker-skills-version"]; exists && spec.WorkerSkillsVersion == "" {
+		delete(dep.Spec.Template.Annotations, "agentplatform.io/worker-skills-version")
+		depChanged = true
+		templateChanged = true
+	}
 	var revokeErr error
 	if !configOnly && (oldBridge || bridgeTarget) && (depChanged || released) {
 		revokeErr = c.setBridgeTarget(ctx, spec.ContainerID, nil, nil)

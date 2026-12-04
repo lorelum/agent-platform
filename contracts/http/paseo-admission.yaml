@@ -13,6 +13,10 @@ paths:
           name: AP-Paseo-Capabilities
           schema: {type: string, enum: [custom-omp/1]}
           description: Opt in to the versioned Custom OMP provider and its authorized catalog.
+        - in: header
+          name: AP-Paseo-Worker-Skills
+          schema: {type: string, enum: ['1']}
+          description: Opt in to the Worker Skills file operations capability.
       requestBody:
         required: true
         content:
@@ -83,6 +87,7 @@ components:
                   podUid: {type: string, minLength: 1}
                   tlsServerName: {type: string, minLength: 1}
               terminalUrl: {type: string, format: uri, description: Authenticated terminal endpoint on port 4602 of the current verified Pod. Omitted if unavailable.}
+              workerSkillsVersion: {type: string, enum: ['1'], description: Confirmed Skills file operations on the current verified Pod. Omitted if unavailable.}
               workerProviders:
                 type: array
                 description: Installed provider IDs from the verified Worker's fixed combination, in lexical order.

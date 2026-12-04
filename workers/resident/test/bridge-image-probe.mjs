@@ -162,6 +162,46 @@ if (denied) {
 }
 
 if (!denied) {
+  const skillsRequest = (method, payload) => new Promise((resolve, reject) => {
+    const body = payload && JSON.stringify({ podUid: 'fixture-pod', ...payload });
+    const probe = request('https://127.0.0.1:4601/v1/skills?podUid=fixture-pod', {
+      method, ca: read('ca.pem'), cert: read('central.pem'), key: read('central.key'),
+      ...(body ? { headers: { 'content-type': 'application/json' } } : {}),
+    }, async response => {
+      try {
+        const chunks = [];
+        for await (const chunk of response) chunks.push(chunk);
+        resolve({ code: response.statusCode, headers: response.headers,
+          payload: chunks.length && JSON.parse(Buffer.concat(chunks)) });
+      } catch (error) {
+        reject(error);
+      }
+    });
+    probe.on('error', reject);
+    probe.end(body);
+  });
+  const available = await skillsRequest('HEAD');
+  assert.equal(available.code, 204);
+  assert.equal(available.headers['x-ap-worker-pod-uid'], 'fixture-pod');
+  assert.equal(available.headers['x-ap-worker-skills-version'], '1');
+
+  const name = 'paseo-handoff';
+  const selection = { mode: 'custom', skills: [name] };
+  const applied = await skillsRequest('POST', {
+    op: 'save', selection, previousSelection: { mode: 'custom', skills: [] }, confirmedRemovals: [],
+  });
+  assert.equal(applied.code, 200);
+  assert.deepEqual(applied.payload.status.installed, [name]);
+  assert.deepEqual(applied.payload.status.ops, []);
+  const skillFile = `/root/.agents/skills/${name}/SKILL.md`;
+  assert.deepEqual(readFileSync(skillFile), readFileSync(`/opt/paseo-worker-assets/skills/${name}/SKILL.md`));
+  const removed = await skillsRequest('POST', { op: 'uninstall', selection });
+  assert.equal(removed.code, 200);
+  assert.equal(existsSync(skillFile), false);
+  console.log('Worker Skills installed exact bundled bytes in native discovery and removed them');
+}
+
+if (!denied) {
   const terminalStatus = await new Promise((resolve, reject) => {
     const probe = request('https://127.0.0.1:4602/v1/terminal', {
       method: 'HEAD', ca: read('ca.pem'), cert: read('central.pem'), key: read('central.key'),

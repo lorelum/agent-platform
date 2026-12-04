@@ -324,6 +324,7 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 		PluginInstallVersion:  savedTarget.Combination.PluginInstallVersion,
 		CustomOMPVersion:      savedTarget.Combination.CustomOMPVersion,
 		WorkerTerminalVersion: savedTarget.Combination.WorkerTerminalVersion,
+		WorkerSkillsVersion:   savedTarget.Combination.WorkerSkillsVersion,
 		GitHubSecret:          githubSecret,
 		Resources: ResourceSpec{
 			Requests: ResourceValues{CPU: resources.Requests.CPU, Memory: resources.Requests.Memory},
