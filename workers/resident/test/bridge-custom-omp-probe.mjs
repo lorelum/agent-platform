@@ -9,13 +9,13 @@ export async function smokeCustomOMP(WebSocket, read) {
     });
     await once(socket, 'open');
     const launch = 'omp-custom-agent';
-    const sessionId = 'custom-smoke-agent';
+    const sessionId = `custom-smoke-agent-v${revision}`;
     const control = frame => socket.send(JSON.stringify(frame));
     const input = frame => socket.send(Buffer.from('\x01' + JSON.stringify({ sessionId, ...frame }) + '\n'));
     control({ type: 'PREPARE_START', podUid: 'fixture-pod', launch, writerKey: sessionId });
     const decoder = new TextDecoder();
     const events = [];
-    let finished, remainder = '', stderr = '';
+    let finished, remainder = '';
     for await (const [packet, binary] of on(socket, 'message', { close: ['close'] })) {
       if (!binary) {
         const frame = JSON.parse(packet);
@@ -30,10 +30,7 @@ export async function smokeCustomOMP(WebSocket, read) {
         } else assert.ok(['STDIN_CREDIT', 'STDOUT_EOF', 'STDERR_EOF'].includes(frame.type), JSON.stringify(frame));
         continue;
       }
-      if (packet[0] === 3) {
-        stderr += packet.subarray(1).toString();
-        continue;
-      }
+      if (packet[0] === 3) continue;
       assert.equal(packet[0], 2);
       remainder += decoder.decode(packet.subarray(1), { stream: true });
       for (let end; (end = remainder.indexOf('\n')) !== -1;) {
@@ -51,11 +48,34 @@ export async function smokeCustomOMP(WebSocket, read) {
         }
       }
     }
-    assert.equal(finished?.exitCode, 0, `${JSON.stringify(finished)}\n${stderr}\n${JSON.stringify(events)}`);
+    assert.equal(finished?.exitCode, 0, `Custom OMP v${revision} bridge exit`);
     return events;
   }
 
   const requests = [];
+  const fixtureReply = 'custom bridge reply';
+  function hasMessage(request, role, text) {
+    return request.messages?.some(message => message.role === role &&
+      (typeof message.content === 'string' ? message.content.includes(text)
+        : message.content?.some(part => part.type === 'text' && part.text.includes(text))));
+  }
+  async function checkRequest(revision, instructions, prompt, persistence, priorPrompt) {
+    const start = requests.length;
+    const events = await session(revision, persistence, prompt);
+    assert.ok(events.some(event => event.type === 'session.turn' && event.state === 'completed'),
+      `Custom OMP v${revision} turn did not complete`);
+    const request = requests.slice(start).find(request => hasMessage(request, 'user', prompt));
+    assert.ok(request, `Custom OMP v${revision} chat request not received`);
+    const systemMessages = request.messages.filter(message => message.role === 'system' || message.role === 'developer');
+    assert.ok(systemMessages.length === 1 && systemMessages[0].content === instructions,
+      `Custom OMP v${revision} request did not contain the exact revision instructions as its system prompt`);
+    assert.equal(request.model, 'smoke');
+    if (priorPrompt) {
+      assert.ok(hasMessage(request, 'user', priorPrompt), 'Cold-restored request omitted the original user message');
+      assert.ok(hasMessage(request, 'assistant', fixtureReply), 'Cold-restored request omitted the original assistant message');
+    }
+    return events;
+  }
   const model = createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
@@ -66,7 +86,7 @@ export async function smokeCustomOMP(WebSocket, read) {
       id: 'custom-smoke', object: 'chat.completion.chunk', created: 1, model: request.model,
       choices: [{ index: 0, delta, finish_reason }],
     })}\n\n`);
-    chunk({ role: 'assistant', content: 'custom bridge reply' });
+    chunk({ role: 'assistant', content: fixtureReply });
     chunk({}, 'stop');
     res.end('data: [DONE]\n\n');
   });
@@ -74,21 +94,18 @@ export async function smokeCustomOMP(WebSocket, read) {
   await once(model, 'listening');
   try {
     const prompt = 'Persist this exact prompt.';
-    const first = await session(1, undefined, prompt);
+    const first = await checkRequest(1, 'First revision.', prompt);
     const saved = first.find(event => event.type === 'session.opened')?.persistence;
-    assert.equal(saved?.data.revision, 1, JSON.stringify(first));
-    assert.ok(first.some(event => event.type === 'session.turn' && event.state === 'completed'), JSON.stringify(first));
-    const actual = requests.find(request => JSON.stringify(request.messages).includes(prompt));
-    assert.match(JSON.stringify(actual?.messages ?? []), /First revision\./);
-    assert.equal(actual?.model, 'smoke');
-    const second = await session(2);
+    assert.equal(saved?.data.revision, 1);
+    const second = await checkRequest(2, 'Second revision.', 'Start the next revision.');
     assert.equal(second.find(event => event.type === 'session.opened')?.persistence.data.revision, 2);
-    const restored = await session(1, saved);
+    const restored = await checkRequest(1, 'First revision.', 'Continue the original conversation.', saved, prompt);
     assert.deepEqual(restored.find(event => event.type === 'session.opened')?.persistence, saved);
-    assert.ok(restored.some(event => event.type === 'timeline.item' && event.item.text === prompt), JSON.stringify(restored));
+    assert.ok(restored.some(event => event.type === 'timeline.item' && event.item.text === prompt),
+      'Cold-restored timeline omitted the original user message');
     const absent = await session(3);
     assert.match(absent.find(event => event.type === 'request.failed')?.error.message ?? '', /bridge-smoke@3.*unavailable/);
-    console.log('Custom OMP selected both revisions, restored original native history and rejected a missing revision');
+    console.log('Custom OMP sent exact v1, v2 and cold-restored v1 system prompts and retained native history');
   } finally {
     model.closeAllConnections();
     model.close();
