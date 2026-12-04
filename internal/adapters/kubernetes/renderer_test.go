@@ -1,11 +1,12 @@
 package k8s
 
 import (
-	"github.com/lorelum/agent-platform/internal/environment"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/lorelum/agent-platform/internal/environment"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 )
@@ -209,6 +210,20 @@ func TestRenderSecretRefs(t *testing.T) {
 	if e := env["PASEO_PASSWORD"]; e.Value != "" || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil ||
 		e.ValueFrom.SecretKeyRef.Name != "ctr-golden-paseo-password" || e.ValueFrom.SecretKeyRef.Key != "password" {
 		t.Error("PASEO_PASSWORD must come from its Secret reference")
+	}
+}
+
+func TestRenderRejectsUnsupportedWorkerTerminal(t *testing.T) {
+	spec := testSpec()
+	spec.Bridge = &environment.BridgeWorker{
+		WorkerURL:           "wss://paseo-central.agents.svc:6767/ws",
+		WorkerHost:          "ctr-golden.example.test",
+		WorkerTLSServerName: "paseo-workerops.example.test",
+	}
+	spec.WorkerTerminalVersion = "2"
+	bundle, err := renderWorker(spec)
+	if !errors.Is(err, environment.ErrInvalidSpec) || bundle != nil {
+		t.Fatalf("unsupported terminal must reject the Worker spec before rendering, got bundle=%t err=%v", bundle != nil, err)
 	}
 }
 

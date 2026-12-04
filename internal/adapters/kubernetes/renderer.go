@@ -205,6 +205,11 @@ func validateSpec(spec *environment.WorkerSpec) error {
 	if _, ok := workerContainerName(spec.Framework); !ok {
 		return fmt.Errorf("%w: framework %q（仅支持 resident codex/omp）", ErrUnsupportedFramework, spec.Framework)
 	}
+	// This renderer supplies only the legacy terminal topology. Reject a newer
+	// accepted capability before reconcile can replace its Pod with this one.
+	if spec.WorkerTerminalVersion != "" && spec.WorkerTerminalVersion != "1" {
+		return fmt.Errorf("%w: unsupported Worker terminal version %q", environment.ErrInvalidSpec, spec.WorkerTerminalVersion)
+	}
 	if err := environment.ValidateWorkerImages(*spec); err != nil {
 		return err
 	}
