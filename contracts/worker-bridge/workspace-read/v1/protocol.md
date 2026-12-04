@@ -54,3 +54,16 @@ Creates one directory named `name` using `mkdirat` relative to the validated `cw
 | `500` | I/O or filesystem support failure before success headers. |
 
 Errors use generic text and omit paths and underlying system errors. Each Worker admits two concurrent workspace requests without queueing. Each admitted request has a five-second budget. The deadline can interrupt a blocked network write, but a synchronous filesystem call already blocked in the kernel can hold its slot past the deadline. If both slots remain occupied, new workspace requests return `503`. The [process protocol](../../v1/protocol.md) has its own connection limit.
+
+## `POST /v1/workspace/git`
+
+Uses the same Pod-bound mTLS identity. The JSON body (at most 8 KiB) includes `podUid`, `operation`, `project` (registered root), and `cwd`. Central resolves registration in the admitted Host; it does not forward a client-supplied root as authority. The Worker rechecks paths beneath `/workspace` with no symlinks, then verifies the Git checkout and common directory belong to the project. A managed checkout requires its `workspaceId`. Old bridges return `404`; Central must not execute Git locally or fall back to another target.
+
+| `operation` | Additional fields and result |
+| --- | --- |
+| `snapshot` | Optional `workspaceId` and `base`. Returns `isGit`, checkout paths, symbolic branch, object ID, tracked upstream and divergence when available, and dirtiness including untracked files. |
+| `branches` | Optional `workspaceId`. Returns up to 512 local and remote-tracking refs as `{ref, committerDate}` ordered by commit time (Unix seconds). The operation does not fetch. |
+| `create` | `workspaceId`, `slug`, optional `action` (`branch-off` or `checkout`), `ref`, `base`, and `branch`. Creates a linked worktree at `/workspace/.paseo-worktrees/<workspaceId>/<slug>`, maps the source subdirectory, and copies its `paseo.json` only when absent in the destination. Only existing local or remote-tracking branch refs can be selected. |
+| `rename-first-agent` | `workspaceId`, `expectedBranch`, `branch`. Renames only when the managed checkout is still on the expected placeholder. A colliding branch is not overwritten. |
+
+Git runs in the Worker namespace with the checkout volume and Git runtime, without bridge or agent credentials, host configuration, network access, hooks, or fsmonitor. The checkout volume is read-only except for the verified repository's Git metadata and the newly allocated destination on mutations that need those paths. Unknown fields or invalid paths return `400`, target mismatch `409`, and Git refusal `422`. A canceled mutation may already have changed Git; do not retry it against a different placement. This operation set does not authorize forge lookups, change-request checkouts, or worktree deletion.

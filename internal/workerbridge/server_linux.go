@@ -165,6 +165,10 @@ func (b *bridge) serve(w http.ResponseWriter, r *http.Request) {
 		b.serveWorkspace(w, r)
 		return
 	}
+	if r.Method == http.MethodPost && r.URL.Path == workspaceGitEndpoint {
+		b.serveWorkspaceGit(w, r)
+		return
+	}
 	if r.Method != http.MethodGet || r.URL.Path != endpoint {
 		http.NotFound(w, r)
 		return
