@@ -70,19 +70,3 @@ func TestTerminalIsolatedLaunchOptions(t *testing.T) {
 		})
 	}
 }
-
-func TestTerminalRootProfileConsumesSelector(t *testing.T) {
-	env, _, err := terminalLaunchOptions([]string{
-		"--" + terminalLaunch, "BEFORE=1", "AP_TERMINAL_ROOT=1", "AFTER=2", "--",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, env, err := terminalRootProfile(env)
-	if err != nil || !root || !slices.Equal(env, []string{"--setenv", "BEFORE", "1", "--setenv", "AFTER", "2"}) {
-		t.Fatalf("root selector or profile environment was not handled: %v, %v, %v", root, env, err)
-	}
-	if root, _, err := terminalRootProfile([]string{"--setenv", "AP_TERMINAL_ROOT", "true"}); root || err == nil {
-		t.Fatal("invalid root selector did not fail closed")
-	}
-}

@@ -29,8 +29,6 @@ const (
 	terminalUpgrade      = "paseo-terminal-v1"
 	terminalLaunch       = "isolated-argv-v1"
 	terminalLaunchHeader = "X-AP-Terminal-Launch"
-	terminalRootHeader   = "X-AP-Terminal-Root"
-	terminalRootMode     = "workspace-root-v1"
 	terminalShell        = "/usr/local/bin/worker-terminal-shell"
 	terminalLaunchBytes  = 32 * 1024
 	terminalLaunchEnv    = 32
@@ -110,7 +108,6 @@ func (b *terminalBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if terminalLaunchAvailable() {
 			w.Header().Set(terminalLaunchHeader, terminalLaunch)
-			w.Header().Set(terminalRootHeader, terminalRootMode)
 		}
 		if b.activityAvailable {
 			w.Header().Set(codexActivityHeader, codexActivityMode)
@@ -191,7 +188,6 @@ func (b *terminalBroker) upgrade(w http.ResponseWriter, r *http.Request) {
 	launchHeader := ""
 	if terminalLaunchAvailable() {
 		launchHeader = terminalLaunchHeader + ": " + terminalLaunch + "\r\n"
-		launchHeader += terminalRootHeader + ": " + terminalRootMode + "\r\n"
 	}
 	if b.activityAvailable {
 		launchHeader += codexActivityHeader + ": " + codexActivityMode + "\r\n" +
@@ -321,7 +317,7 @@ func terminalLaunchAvailable() bool {
 	return err == nil && os.SameFile(self, shell) && unix.Access(bridgeBwrap, unix.X_OK) == nil
 }
 
-// RunTerminalShell selects one of the fixed namespace layouts for a terminal.
+// RunTerminalShell mounts only the registered terminal's workspace directory.
 func RunTerminalShell() error {
 	if len(os.Args) < 2 {
 		return fmt.Errorf("registered terminal directory is required")
@@ -344,13 +340,6 @@ func RunTerminalShell() error {
 	if err != nil {
 		return err
 	}
-	rootView, envArgs, err := terminalRootProfile(envArgs)
-	if err != nil {
-		return err
-	}
-	if rootView && len(activityMounts) != 0 {
-		return errors.New("root terminal profiles cannot use the managed Codex activity launch")
-	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return fmt.Errorf("resolve terminal directory: %w", err)
@@ -368,9 +357,6 @@ func RunTerminalShell() error {
 	resolved, err := os.Readlink(source)
 	if err != nil || resolved != cwd {
 		return fmt.Errorf("terminal directory changed or resolves outside the registered directory")
-	}
-	if rootView {
-		return execTerminalRoot(cwd, envArgs, argv)
 	}
 	if _, err := unix.FcntlInt(dir.Fd(), unix.F_SETFD, 0); err != nil {
 		return fmt.Errorf("retain terminal directory for sandbox mount: %w", err)
