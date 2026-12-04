@@ -210,6 +210,12 @@ Agent 集合在创建时确定，更新不能安装/卸载 OMP 或改变 Codex/O
 
 新增角色的 PVC 在发布新 Deployment 目标之前核验/创建；创建失败保留原 Pod 目标，修复后同一操作可继续收敛。已挂载的数据卷丢失仍失败关闭，不补空卷。公开 API 支持 Codex-only、默认双 agent 与 OMP-only；配置初始化、原生资产和数据角色均按保存的选集准备，不为未选择的 Codex 创建数据卷或初始化配置。已有用户 Paseo 配置不被默认模板覆盖。
 
+### Worker root Terminal Profile
+
+在 Terminal Profile 的环境变量中设置 `AP_TERMINAL_ROOT=1`。Central 在创建终端时核对当前连接的 `X-AP-Terminal-Root: workspace-root-v1`，旧 Worker 继续使用普通 Profile。
+
+终端以命名空间内的 UID 0 读写真实 `/workspace`。`/root` 对应同一工作区卷的 `.ap-terminal-home`，终端专属配置和安装到 `/root/.local` 的工具随工作区保留。配置和工具包可从工作区读入。终端没有外部网络连接，无法访问常驻 Agent 的 HOME、历史及平台托管凭据。此模式与托管 Codex Hooks 互斥。
+
 ### OMP 原生模板与显式应用
 
 控制台「Agent 配置 / OMP」直接编辑原生 `config.yml` / `models.yml`，保留原文、注释与未知字段；非法 YAML 禁止保存。新建默认启用 extended context、300000 compaction threshold 与 soft compaction；模型及能力由管理员在 YAML 中配置。角色/provider 表单、模型模板与专用 `/v1/omp-configs/{configID}/models` 发现接口已移除，不保留兼容入口。
