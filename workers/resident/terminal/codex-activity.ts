@@ -1,6 +1,7 @@
 #!/usr/local/bin/node
-import { lstatSync, readFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import { request } from 'node:http';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
   agentHooksAreInstalled, buildAgentHookShellCommand, buildAgentHookWindowsCommand,
@@ -8,9 +9,7 @@ import {
 } from './stock-hooks/terminal/agent-hooks/agent-hook-installer.js';
 import { codexAgentHookProvider as provider } from './stock-hooks/terminal/agent-hooks/codex/codex.js';
 
-const configDir = '/run/ap-worker-terminal/codex';
-const socketPath = '/run/ap-terminal-activity.sock';
-const bindingPath = '/run/ap-terminal-activity-binding';
+const socketPath = '/run/ap-worker-terminal/activity.sock';
 
 function readHooks(path: string): string | undefined {
   const info = lstatSync(path, { throwIfNoEntry: false });
@@ -61,8 +60,11 @@ function inspect(raw: string | undefined): number {
 }
 
 function configure(enable: boolean): void {
-  const root = lstatSync(configDir);
-  if (!root.isDirectory()) throw new Error('Unsafe Codex terminal configuration root');
+  const configDir = process.env.CODEX_HOME || join(homedir(), '.codex');
+  if (enable) mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  const root = lstatSync(configDir, { throwIfNoEntry: false });
+  if (!root && !enable) return;
+  if (!root?.isDirectory()) throw new Error('Unsafe Codex terminal configuration root');
   const file = join(configDir, 'hooks.json');
   const before = inspect(readHooks(file));
   if (enable) {
@@ -77,6 +79,8 @@ function configure(enable: boolean): void {
 }
 
 async function report(event: string): Promise<void> {
+  const bindingPath = process.env.PASEO_ACTIVITY_BINDING;
+  if (!bindingPath) return;
   const state = await provider.resolveActivity({ event, input: { read: async () => null } });
   if (!state) return;
   const binding: unknown = JSON.parse(readFileSync(bindingPath, 'utf8'));

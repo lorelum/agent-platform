@@ -103,6 +103,19 @@ docker exec "$container" sh -eu -c '
   for tool in gh git git-credential-platform-github lark-cli mcp-config; do command -v "$tool"; done
   ! pgrep -f "[c]odex app-server|[o]mp --mode rpc-ui|[p]aseo.*supervisor-entrypoint"
 '
+docker exec -w /workspace "$container" sh -eu -c '
+  printf existing > "$HOME/.ap-native-terminal-smoke"
+  export EXPECTED_PID_NS="$(readlink /proc/self/ns/pid)" EXPECTED_NET_NS="$(readlink /proc/self/ns/net)"
+  /usr/local/bin/worker-terminal-shell /workspace --native-argv-v1 -- /bin/sh -eu -c '"'"'
+    test "$(id -u)" = 0
+    test "$(cat "$HOME/.ap-native-terminal-smoke")" = existing
+    test "$(readlink /proc/self/ns/pid)" = "$EXPECTED_PID_NS"
+    test "$(readlink /proc/self/ns/net)" = "$EXPECTED_NET_NS"
+    printf updated > "$HOME/.ap-native-terminal-smoke"
+  '"'"'
+  test "$(cat "$HOME/.ap-native-terminal-smoke")" = updated
+  rm "$HOME/.ap-native-terminal-smoke"
+'
 timeout 60s docker exec "$container" node /fixture/probe.mjs
 docker exec "$container" sh -c 'kill -KILL "$(supervisorctl -c /etc/supervisor/supervisord.conf pid worker-bridge)"'
 exit_code=$(timeout 20s docker wait "$container")

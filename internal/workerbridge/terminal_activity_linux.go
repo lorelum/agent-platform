@@ -72,7 +72,7 @@ func startTerminalActivityIngress(b *terminalBroker) (*http.Server, error) {
 			return nil, errors.New("Codex terminal activity asset unavailable")
 		}
 	}
-	if !terminalLaunchAvailable() || unix.Access(codexActivityTool, unix.X_OK) != nil ||
+	if unix.Access(terminalShell, unix.X_OK) != nil || unix.Access(codexActivityTool, unix.X_OK) != nil ||
 		!codexActivityProgramAvailable() {
 		return nil, errors.New("Codex terminal activity executable unavailable")
 	}
@@ -119,7 +119,7 @@ func codexActivityProgramAvailable() bool {
 		unix.Statfs(program, &stat) == nil && stat.Flags&unix.ST_RDONLY != 0
 }
 
-// A settings write targets only the private runtime root, never a real Agent HOME.
+// An explicit Host setting installs stock Hooks into the Worker user's Codex config.
 func (b *terminalBroker) serveCodexActivitySetting(w http.ResponseWriter, r *http.Request) {
 	if !b.activityAvailable {
 		http.NotFound(w, r)
@@ -127,6 +127,10 @@ func (b *terminalBroker) serveCodexActivitySetting(w http.ResponseWriter, r *htt
 	}
 	if r.ContentLength != 0 {
 		http.Error(w, "Unexpected settings body", http.StatusBadRequest)
+		return
+	}
+	if (r.Method == http.MethodPut || r.Method == http.MethodDelete) && r.Header.Get(terminalLaunchHeader) != terminalLaunch {
+		http.Error(w, "Native Worker terminal negotiation required", http.StatusPreconditionFailed)
 		return
 	}
 	b.mu.Lock()
@@ -179,6 +183,12 @@ func (b *terminalBroker) configureCodexActivity(ctx context.Context, action stri
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/usr/local/bin/node", codexActivityTool, action)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8"}
+	if home, err := os.UserHomeDir(); err == nil {
+		cmd.Env = append(cmd.Env, "HOME="+home)
+	}
+	if home := os.Getenv("CODEX_HOME"); home != "" {
+		cmd.Env = append(cmd.Env, "CODEX_HOME="+home)
+	}
 	cmd.Dir = "/"
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("configure Codex terminal activity: %w", err)
@@ -296,15 +306,15 @@ func (b *terminalBroker) closeActivityStream() {
 	}
 }
 
-func codexActivityMounts(bindingPath string) ([]string, error) {
+func validateCodexActivityBinding(bindingPath string) error {
 	if !codexActivityProgramAvailable() {
-		return nil, errors.New("read-only Codex terminal program unavailable")
+		return errors.New("read-only Codex terminal program unavailable")
 	}
 	id := os.Getenv("PASEO_TERMINAL_ID")
 	relative, err := filepath.Rel(terminalHome, bindingPath)
 	if err != nil || !activityTerminalID.MatchString(id) || filepath.Base(bindingPath) != id ||
 		!activityBindingPath.MatchString(relative) || bindingPath != filepath.Join(terminalHome, relative) {
-		return nil, errors.New("missing trusted Codex terminal activity binding")
+		return errors.New("missing trusted Codex terminal activity binding")
 	}
 	data, err := os.ReadFile(bindingPath)
 	var binding terminalActivityBinding
@@ -312,18 +322,7 @@ func codexActivityMounts(bindingPath string) ([]string, error) {
 	if err != nil || epochErr != nil || json.Unmarshal(data, &binding) != nil ||
 		binding.TerminalID != id || !terminalSecretPattern.MatchString(binding.Token) ||
 		binding.Epoch == "" || binding.Epoch != string(epoch) {
-		return nil, errors.New("inactive Codex terminal activity binding")
+		return errors.New("inactive Codex terminal activity binding")
 	}
-	return []string{
-		"--tmpfs", "/home/terminal/.codex",
-		"--ro-bind", codexActivityAgent, codexActivityAgent,
-		"--ro-bind", codexActivityTool, codexActivityTool,
-		"--ro-bind", codexActivityStock, codexActivityStock,
-		"--ro-bind", codexActivityConfig + "/hooks.json", "/home/terminal/.codex/hooks.json",
-		"--ro-bind", codexActivitySocket, "/run/ap-terminal-activity.sock",
-		"--ro-bind", bindingPath, "/run/ap-terminal-activity-binding",
-		"--setenv", "CODEX_HOME", "/home/terminal/.codex",
-		"--setenv", "PATH", codexActivityBinDir + ":/usr/local/bin:/usr/bin:/bin",
-		"--setenv", "PASEO_HOOK_CLI", codexActivityTool,
-	}, nil
+	return nil
 }

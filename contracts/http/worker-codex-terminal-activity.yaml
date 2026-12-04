@@ -10,31 +10,27 @@ info:
     advertises this integration, not that installation or Codex adoption succeeded.
     A selected Codex Worker must have a read-only /opt/agents/codex mount. The
     fixed node_modules/.bin/codex entry must resolve to an executable inside that
-    read-only tree. Missing or writable assets leave the ordinary isolated PTY
+    read-only tree. Missing or writable assets leave the ordinary native PTY
     available without Codex activity.
 
     Central owns the per-logical-Host selection and applies it back to the same
-    admitted Pod. A new Worker bridge starts disabled; reapply an accepted selection
-    to each newly admitted Pod before use. Never install on Central. The Codex profile
-    in this mode explicitly uses a dedicated temporary CODEX_HOME and no original
-    Agent credentials, route, or history; it is not the real Agent environment.
+    admitted Pod. A new Worker bridge starts with no active bindings. Reapply an
+    accepted selection to each newly admitted Pod before use. Never install on Central.
+    On a native Worker, PUT and DELETE require `X-AP-Terminal-Launch: native-argv-v1`.
+    Opt-in installs the stock hook entries into the Worker user's `CODEX_HOME`
+    (default `~/.codex`) without replacing its HOME, model routing or history.
 
     After PUT succeeds and the actual v7 tunnel advertises the capability, pass
     [cwd, "--codex-activity-v1", ...envEntries, "--", ...argv] to the fixed
-    /usr/local/bin/worker-terminal-shell. The established isolated-argv-v1 size and
-    content limits apply. Preserve the manager's generated per-terminal activityToken
-    and terminal ID. Never pass a caller token, callback URL, or bind path; the fixed
-    launcher derives the binding. It mounts the existing Codex program at the same
-    /opt/agents/codex path read-only and exposes the fixed helper, read-only
-    hooks.json, and a token-gated activity-only Unix socket; no network
-    namespace sharing. The tool keeps the stock Codex event
-    mapping and report shape, but sends to the dedicated Unix socket, not arbitrary HTTP.
+    /usr/local/bin/worker-terminal-shell. The profile argv and environment limits
+    apply. Preserve the manager's generated per-terminal activityToken and terminal
+    ID. The launcher checks the private binding and passes it to the hook helper.
+    The helper keeps the stock event mapping and sends to the Worker Unix socket.
+    Without a terminal binding, it reports no activity.
 
     Before considering the setting adopted in native Codex, verify native trust and
     execution separately. Do not auto-trust hooks. Disable revokes existing bindings
-    even if removal is unconfirmed. Existing PTYs may retain their snapshot of the
-    hook file on a read-only bind, but cannot report after revoke. Re-enable requires
-    a new PTY with a fresh binding.
+    even if removal is unconfirmed. Re-enable requires a new PTY with a fresh binding.
 paths:
   /v1/terminal/codex-hooks:
     parameters:

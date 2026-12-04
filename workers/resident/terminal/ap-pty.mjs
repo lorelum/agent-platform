@@ -22,10 +22,9 @@ export function spawn(command, args, { cwd, rows, cols, env }) {
       (cwd !== '/workspace' && !cwd.startsWith('/workspace/'))) {
     throw new Error('Worker PTY requires the fixed workspace shell');
   }
+  const { AP_TERMINAL_RUNTIME_HOME: _runtimeHome, ...workerEnv } = process.env;
   return spawnPty(shell, args, {
     cwd, rows, cols, name: 'xterm-256color',
-    // The wrapper builds the sandbox env. Only node-pty's session id is needed
-    // outside it for the upstream worker's process ownership check.
-    env: { PASEO_TERMINAL_ID: env?.PASEO_TERMINAL_ID ?? '' },
+    env: { ...workerEnv, TERM: 'xterm-256color', PASEO_TERMINAL_ID: env?.PASEO_TERMINAL_ID ?? '' },
   });
 }

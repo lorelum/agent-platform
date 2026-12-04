@@ -213,7 +213,7 @@ if (!denied) {
     probe.on('error', reject);
     probe.end();
   });
-  assert.deepEqual(terminalStatus, [204, 'isolated-argv-v1'], 'the candidate advertises the verified Pod-bound terminal launch capability');
+  assert.deepEqual(terminalStatus, [204, 'native-argv-v1'], 'the candidate advertises the verified Pod-bound native terminal launch capability');
   const omp = new WebSocket('wss://127.0.0.1:4601/v1/process', 'ap-worker-bridge.v2', {
     cert: read('central.pem'), key: read('central.key'), ca: read('ca.pem'),
   });

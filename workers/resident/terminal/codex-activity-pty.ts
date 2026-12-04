@@ -40,13 +40,14 @@ export function spawn(command: string, args: string[], options: SpawnOptions) {
   } catch {
     throw new Error('Codex terminal activity hooks are not enabled on this Pod');
   }
-  if (!/^[A-Z2-7]{26}$/.test(epoch) || !process.env.HOME) throw new Error('Invalid Codex terminal activity installation');
-  const directory = posix.join(process.env.HOME, 'activity');
+  const runtimeHome = process.env.AP_TERMINAL_RUNTIME_HOME;
+  if (!/^[A-Z2-7]{26}$/.test(epoch) || !runtimeHome) throw new Error('Invalid Codex terminal activity installation');
+  const directory = posix.join(runtimeHome, 'activity');
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const binding = posix.join(directory, terminalId);
   writeFileSync(binding, JSON.stringify({ terminalId, token, epoch }), { flag: 'wx', mode: 0o600 });
   try {
-    // Only the binding filename goes in argv; the existing spawn policy strips outer env.
+    // Only the launcher can attach the trusted binding to the native command.
     const pty = spawnWorkspacePty(command, [args[0], boundMode, binding, ...args.slice(2)], options);
     pty.onExit(() => rmSync(binding, { force: true }));
     return pty;

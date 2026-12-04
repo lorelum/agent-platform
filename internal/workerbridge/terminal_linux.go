@@ -16,7 +16,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -27,7 +26,7 @@ import (
 
 const (
 	terminalUpgrade      = "paseo-terminal-v1"
-	terminalLaunch       = "isolated-argv-v1"
+	terminalLaunch       = "native-argv-v1"
 	terminalLaunchHeader = "X-AP-Terminal-Launch"
 	terminalShell        = "/usr/local/bin/worker-terminal-shell"
 	terminalLaunchBytes  = 32 * 1024
@@ -106,9 +105,7 @@ func (b *terminalBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if terminalLaunchAvailable() {
-			w.Header().Set(terminalLaunchHeader, terminalLaunch)
-		}
+		w.Header().Set(terminalLaunchHeader, terminalLaunch)
 		if b.activityAvailable {
 			w.Header().Set(codexActivityHeader, codexActivityMode)
 		}
@@ -119,6 +116,10 @@ func (b *terminalBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		if !strings.EqualFold(r.Header.Get("Connection"), "Upgrade") || r.Header.Get("Upgrade") != terminalUpgrade || r.ContentLength != 0 {
 			http.Error(w, "Terminal upgrade required", http.StatusBadRequest)
+			return
+		}
+		if r.Header.Get(terminalLaunchHeader) != terminalLaunch {
+			http.Error(w, "Native Worker terminal negotiation required", http.StatusPreconditionFailed)
 			return
 		}
 		b.upgrade(w, r)
@@ -185,10 +186,7 @@ func (b *terminalBroker) upgrade(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	_ = remote.SetDeadline(time.Now().Add(3 * time.Second))
-	launchHeader := ""
-	if terminalLaunchAvailable() {
-		launchHeader = terminalLaunchHeader + ": " + terminalLaunch + "\r\n"
-	}
+	launchHeader := terminalLaunchHeader + ": " + terminalLaunch + "\r\n"
 	if b.activityAvailable {
 		launchHeader += codexActivityHeader + ": " + codexActivityMode + "\r\n" +
 			codexActivityStreamHeader + ": " + streamKey + "\r\n"
@@ -270,7 +268,7 @@ func (b *terminalBroker) startTerminalProcess() (*terminalProcess, error) {
 	}
 	cmd := exec.Command("/usr/local/bin/node", "--import", policy, terminalAsset,
 		"--paseo-terminal-worker", "ap", "--paseo-home", home, "--paseo-version", "0.18.2")
-	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + home, "LANG=C.UTF-8"}
+	cmd.Env = append(childEnv(), "AP_TERMINAL_RUNTIME_HOME="+home)
 	cmd.Dir, cmd.Stderr = "/", os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
 	if err := cmd.Start(); err != nil {
@@ -307,30 +305,19 @@ func (b *terminalBroker) stop() {
 	b.stopLocked()
 }
 
-// The broker and installed shell are two entry points into the same image binary.
-func terminalLaunchAvailable() bool {
-	self, err := os.Stat("/proc/self/exe")
-	if err != nil {
-		return false
-	}
-	shell, err := os.Stat(terminalShell)
-	return err == nil && os.SameFile(self, shell) && unix.Access(bridgeBwrap, unix.X_OK) == nil
-}
-
-// RunTerminalShell mounts only the registered terminal's workspace directory.
+// RunTerminalShell starts the PTY command as the Worker user in the native environment.
 func RunTerminalShell() error {
 	if len(os.Args) < 2 {
 		return fmt.Errorf("registered terminal directory is required")
 	}
 	options := os.Args[2:]
-	var activityMounts []string
+	var activityBinding string
 	if len(options) != 0 && options[0] == "--"+codexActivityBoundMode {
 		if len(options) < 3 {
 			return errors.New("missing Codex terminal activity launch arguments")
 		}
-		var err error
-		activityMounts, err = codexActivityMounts(options[1])
-		if err != nil {
+		activityBinding = options[1]
+		if err := validateCodexActivityBinding(activityBinding); err != nil {
 			return err
 		}
 		options = options[1:]
@@ -352,73 +339,71 @@ func RunTerminalShell() error {
 		return err
 	}
 	defer dir.Close()
-	fd := int(dir.Fd())
-	source := fmt.Sprintf("/proc/self/fd/%d", fd)
-	resolved, err := os.Readlink(source)
+	resolved, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", dir.Fd()))
 	if err != nil || resolved != cwd {
-		return fmt.Errorf("terminal directory changed or resolves outside the registered directory")
+		return errors.New("terminal directory changed or resolves outside the registered directory")
 	}
-	if _, err := unix.FcntlInt(dir.Fd(), unix.F_SETFD, 0); err != nil {
-		return fmt.Errorf("retain terminal directory for sandbox mount: %w", err)
+	if err := unix.Fchdir(int(dir.Fd())); err != nil {
+		return fmt.Errorf("enter registered terminal directory: %w", err)
 	}
-	args := []string{
-		bridgeBwrap, "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent",
-		"--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
-		"--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
-		"--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--dir", "/home/terminal",
-		"--bind-fd", fmt.Sprint(fd), cwd, "--chdir", cwd,
-		"--clearenv", "--setenv", "HOME", "/home/terminal", "--setenv", "PATH", "/usr/bin:/bin",
-		"--setenv", "LANG", "C.UTF-8", "--setenv", "TERM", "xterm-256color",
-		"--setenv", "PASEO_TERMINAL_ID", os.Getenv("PASEO_TERMINAL_ID"),
+	cmd := exec.Command(argv[0], argv[1:]...)
+	if cmd.Err != nil {
+		return fmt.Errorf("resolve Worker terminal program: %w", cmd.Err)
 	}
-	// Apply hook environment only in the sandbox, not to node-pty, this
-	// launcher, or the bwrap executable itself.
-	return syscall.Exec(bridgeBwrap, slices.Concat(args, envArgs, activityMounts, []string{"--"}, argv), nil)
+	cmd.Env = append(os.Environ(), envArgs...)
+	if activityBinding != "" {
+		cmd.Env = append(cmd.Env, "PASEO_ACTIVITY_BINDING="+activityBinding, "PASEO_HOOK_CLI="+codexActivityTool)
+	}
+	return syscall.Exec(cmd.Path, cmd.Args, cmd.Environ())
 }
 
 func terminalLaunchOptions(options []string) (envArgs, argv []string, err error) {
-	argv = []string{"/bin/bash", "--noprofile", "--norc", "-i"}
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = "/bin/bash"
+	}
+	argv = []string{shell}
 	if len(options) == 0 {
 		return nil, argv, nil
 	}
 	if options[0] != "--"+terminalLaunch || len(options) > 2+terminalLaunchEnv+terminalLaunchArgv {
-		return nil, nil, fmt.Errorf("invalid isolated terminal launch")
+		return nil, nil, fmt.Errorf("invalid native terminal launch")
 	}
 	size, separator := 0, -1
 	for i, arg := range options[1:] {
 		size += len(arg) + 1
 		if size > terminalLaunchBytes || strings.ContainsRune(arg, 0) {
-			return nil, nil, fmt.Errorf("invalid or oversized isolated terminal launch")
+			return nil, nil, fmt.Errorf("invalid or oversized native terminal launch")
 		}
 		if separator < 0 && arg == "--" {
 			separator = i + 1
 		}
 	}
 	if separator < 1 || separator-1 > terminalLaunchEnv || len(options)-separator-1 > terminalLaunchArgv {
-		return nil, nil, fmt.Errorf("invalid isolated terminal launch argument count")
+		return nil, nil, fmt.Errorf("invalid native terminal launch argument count")
 	}
 	if len(options) > separator+1 {
 		argv = options[separator+1:]
 		if argv[0] == "" || strings.HasPrefix(argv[0], "-") {
-			return nil, nil, fmt.Errorf("invalid isolated terminal program")
+			return nil, nil, fmt.Errorf("invalid native terminal program")
 		}
 	}
 	seen := make(map[string]struct{}, separator-1)
-	envArgs = make([]string, 0, 3*(separator-1))
+	envArgs = make([]string, 0, separator-1)
 	for _, entry := range options[1:separator] {
-		key, value, ok := strings.Cut(entry, "=")
+		key, _, ok := strings.Cut(entry, "=")
 		if !ok || !terminalEnvName.MatchString(key) {
-			return nil, nil, fmt.Errorf("invalid isolated terminal environment entry")
+			return nil, nil, fmt.Errorf("invalid native terminal environment entry")
 		}
 		switch key {
-		case "HOME", "PATH", "TERM", "LANG", "PASEO_TERMINAL_ID":
-			return nil, nil, fmt.Errorf("isolated terminal environment overrides a reserved name")
+		case "HOME", "PATH", "TERM", "LANG", "PASEO_TERMINAL_ID", "PASEO_ACTIVITY_BINDING", "PASEO_HOOK_CLI":
+			return nil, nil, fmt.Errorf("native terminal environment overrides a reserved name")
 		}
 		if _, exists := seen[key]; exists {
-			return nil, nil, fmt.Errorf("duplicate isolated terminal environment entry")
+			return nil, nil, fmt.Errorf("duplicate native terminal environment entry")
 		}
 		seen[key] = struct{}{}
-		envArgs = append(envArgs, "--setenv", key, value)
+		envArgs = append(envArgs, entry)
 	}
 	return envArgs, argv, nil
 }
