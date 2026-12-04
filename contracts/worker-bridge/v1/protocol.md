@@ -53,6 +53,25 @@ Custom OMP uses Paseo provider protocol v1 NDJSON on the native streams. The fir
 
 Before advertising a Custom OMP version, CP intersects its authorized bundles with the digests returned by `GET /v1/custom-omp-catalog` on the same Pod-bound mTLS bridge. The endpoint returns at most 16 SHA-256 digests from the mounted `custom-omp.json`, without reading workspace paths or disclosing bundle contents. Unavailable evidence does not block standard provider admission.
 
+## Native Desktop skill files
+
+Use the same Pod-bound mTLS target on 4601. `HEAD /v1/skills?podUid=<uid>` returns `204` with `X-AP-Worker-Pod-UID: <uid>` and `X-AP-Worker-Skills-Version: 1` when the expected native discovery link, mounted content volume and bundled catalog are present. Gate this probe on the pinned combination and Central's separate `AP-Paseo-Worker-Skills: 1` offer. Report `workerSkillsVersion: "1"` in admission only after exact runtime version and UID evidence. Failure leaves normal socket admission available. This version covers skill files. The CLI has its own availability and authorization.
+
+`POST /v1/skills` accepts `application/json`. The request and success response each have a 32 KiB limit. Each request requires `podUid`, `op` and `selection`. Stale UIDs return `409` before filesystem access. Selection is `{"mode":"all"}` or `{"mode":"custom","skills":[...]}`. Only `save` additionally takes `previousSelection` and `confirmedRemovals`. Names select catalog entries and never become filesystem paths.
+
+| Operation | Effect |
+| --- | --- |
+| `status` | Read the current installed catalog entries and differences from the requested selection. |
+| `reconcile` | Install or update selected entries. Leave pending deletions in `ops`. |
+| `uninstall` | Remove the bridge's unmodified installs. Report against the requested selection. |
+| `save` | Apply the requested selection. If any planned deletion lacks confirmation, make no changes and report against the previous selection with the removal list. |
+
+Success returns `{podUid,status:{state,ops,available,installed}}`. States are `not-installed`, `up-to-date`, and `drift`. Each operation is `{kind:"add"|"update"|"delete",name}`. All arrays are sorted by name. `save` always adds `confirmationRequired`, either `null` or `{removals:[...]}`. A protected path blocks the mutation with `422`.
+
+The Resident image extracts the unchanged Desktop bundles from integrity-checked `@getpaseo/server@0.18.2`. The bridge publishes real directories on the existing `/var/lib/worker-content/skills` mount, discovered through `/root/.agents/skills`. The AP-delivered Worker orchestration skill is outside the Desktop catalog. An ownership record and content digest identify unmodified bridge installs. Unowned paths and edited installs are protected. Directory descriptors, no-symlink lookup and no-replace publication confine file operations and prevent overwriting an intervening install. The bridge serializes its own operations. AP provisioning and native tools share the existing container UID and can change the volume independently.
+
+Paseo Central persists the selection after a converged `save`. A filesystem failure or lost response can leave some file changes applied. Read status before retrying. Reconcile repairs selected entries without removing newly unselected ones. If an interruption or a concurrent replacement prevents safe restoration, a detached directory may be retained under `.paseo-skill-*` on the content volume, outside native discovery.
+
 ## Streams and termination
 
 Each launch uses bubblewrap with its own user and PID namespaces, a fresh `/proc`, the existing Worker mounts, and the existing network namespace. The namespace PID 1 reaps orphaned descendants. The candidate keeps system bubblewrap at a private path for the bridge so Codex uses its bundled sandbox helper. That helper lets Codex recognize a denied second procfs mount and retry without that mount, retaining command sandboxing and PID isolation. The candidate needs the existing resident sandbox permissions (Unconfined seccomp and AppArmor, `procMount: Unmasked`, `hostUsers: false` in Kubernetes). For isolated Docker tests use `--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined`. A bridge namespace setup failure prevents native execution.
