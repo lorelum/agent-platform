@@ -27,7 +27,7 @@ info:
     launcher derives the binding. It mounts the existing Codex program at the same
     /opt/agents/codex path read-only and exposes the fixed helper, read-only
     hooks.json, and a token-gated activity-only Unix socket; no network
-    namespace sharing or use of /opt/paseo-cli. The tool keeps the stock Codex event
+    namespace sharing. The tool keeps the stock Codex event
     mapping and report shape, but sends to the dedicated Unix socket, not arbitrary HTTP.
 
     Before considering the setting adopted in native Codex, verify native trust and

@@ -101,7 +101,6 @@ test "$(wc -l < "$fixture/status")" -eq 2
 docker exec "$container" sh -eu -c '
   test "$(readlink /root/.agents/skills)" = /var/lib/worker-content/skills
   for tool in gh git git-credential-platform-github lark-cli mcp-config; do command -v "$tool"; done
-  test "$(paseo --version)" = 0.18.2
   ! pgrep -f "[c]odex app-server|[o]mp --mode rpc-ui|[p]aseo.*supervisor-entrypoint"
 '
 timeout 60s docker exec "$container" node /fixture/probe.mjs

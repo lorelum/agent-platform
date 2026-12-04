@@ -100,9 +100,7 @@ func isolatedCommand(req startRequest, dir *os.File) (*exec.Cmd, error) {
 func namespaceCommand(bwrap string, native *exec.Cmd, mounts ...string) *exec.Cmd {
 	args := []string{
 		"--unshare-user", "--unshare-pid", "--die-with-parent", "--dev-bind", "/", "/",
-		"--tmpfs", "/etc/worker-bridge", "--tmpfs", "/etc/ipc",
-		// The stock CLI stores its client ID under HOME. Keep the cache private to this launch.
-		"--perms", "0700", "--tmpfs", "/root/.paseo",
+		"--tmpfs", "/etc/worker-bridge", "--tmpfs", "/etc/ipc", "--tmpfs", "/root/.paseo",
 		"--tmpfs", terminalHome, "--proc", "/proc",
 	}
 	args = append(args, mounts...)
