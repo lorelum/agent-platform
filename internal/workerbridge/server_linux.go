@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/lorelum/agent-platform/internal/workerprotocol"
 	"golang.org/x/sys/unix"
 )
 
@@ -150,7 +151,7 @@ func (b *bridge) serve(w http.ResponseWriter, r *http.Request) {
 		b.serveSkills(w, r)
 		return
 	}
-	if r.URL.Path == CustomOMPCatalogEndpoint {
+	if r.URL.Path == workerprotocol.CustomOMPCatalogEndpoint {
 		serveCustomOMPCatalog(w, r, customOMPCatalog)
 		return
 	}
@@ -169,7 +170,7 @@ func (b *bridge) serve(w http.ResponseWriter, r *http.Request) {
 		b.serveWorkspaceGit(w, r)
 		return
 	}
-	if r.Method != http.MethodGet || r.URL.Path != endpoint {
+	if r.Method != http.MethodGet || r.URL.Path != workerprotocol.ProcessEndpoint {
 		http.NotFound(w, r)
 		return
 	}

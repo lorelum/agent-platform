@@ -10,16 +10,12 @@ import (
 
 const (
 	subprotocol = "ap-worker-bridge.v2"
-	endpoint    = "/v1/process"
 	maxData     = 32 * 1024
 	maxControl  = 32 * 1024
 	stdinTag    = byte(1)
 	stdoutTag   = byte(2)
 	stderrTag   = byte(3)
 )
-
-// CustomOMPCatalogEndpoint exposes only digests of the mounted catalog over the private mTLS bridge.
-const CustomOMPCatalogEndpoint = "/v1/custom-omp-catalog"
 
 type prepareRequest struct {
 	Type      string `json:"type"`

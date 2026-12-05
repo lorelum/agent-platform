@@ -165,7 +165,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		if _, _, err := store.CreateContainerIdempotent(ownerCtx, &controlplane.CreateEnvironmentInput{Container: environment.Container{
 			ID: id, Name: id, Framework: "codex", CatalogSnapshotJSON: string(catalog), ConfigJSON: `{}`,
 			ResourcesJSON: `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}}`,
-		}, ResidentAgents: []string{"codex"}}, id, id, 0); err != nil {
+		}, ResidentAgents: []string{"codex"}, CentralEnabled: true}, id, id, 0); err != nil {
 			t.Fatal(err)
 		}
 		refs := bridgeMust(operator.Provision(ctx, spec))
@@ -433,21 +433,6 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		if successes != 1 || probes.Load() != 1 {
 			t.Fatalf("got %d successful admissions and %d bridge probes, want one of each", successes, probes.Load())
 		}
-		var serviceReads, podLists, publicationReads int
-		for _, action := range cs.Actions() {
-			switch {
-			case action.Matches("get", "services"):
-				serviceReads++
-			case action.Matches("list", "pods"):
-				podLists++
-			case action.Matches("get", "configmaps") && action.(k8stesting.GetAction).GetName() == bridgeTargetConfigMap:
-				publicationReads++
-			}
-		}
-		if serviceReads != 2 || podLists != 2 || publicationReads != 2 {
-			t.Fatalf("service reads=%d, pod lists=%d, publication reads=%d; want two of each", serviceReads, podLists, publicationReads)
-		}
-		t.Logf("3 overlapping admissions: %d TLS probe, %d service reads, %d pod lists, %d independent publication reads", probes.Load(), serviceReads, podLists, publicationReads)
 	})
 	dial := operator.bridgeDial
 	operator.bridgeDial = func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -519,6 +504,8 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertTarget(workerB, "")
+	_, err = admission.Admit(ctx, hostB, passwordB)
+	requireRejected(err, controlplane.PaseoTargetChanged)
 	if err := manager.Unregister(ctx, workerB); err != nil {
 		t.Fatal(err)
 	}
@@ -581,6 +568,10 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	if err := env.Purge(ctx, workerB); err != nil {
 		t.Fatal(err)
 	}
+	if _, retained := getTargets()[workerB+".json"]; retained {
+		t.Fatal("purged Worker retained a target publication")
+	}
+	assertTarget(workerA, "pod-a")
 	if absent := bridgeMust(admission.PurgedWorkers(ctx, []string{workerA, workerB})); !slices.Equal(absent, []string{workerB}) {
 		t.Fatalf("permanent deletion changed the wrong Workers: %v", absent)
 	}

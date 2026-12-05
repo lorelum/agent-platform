@@ -114,7 +114,7 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 
 ## CI
 
-PR 转为 Ready 后执行完整 CI；草稿和纯文档跳过。`verify` 共用 checkout/Node，执行 Go/race、TS、按输入过滤的 Pi wrapper、契约漂移和 web 构建，再按镜像输入决定构建范围；tag 保持仅 Go/TS 验证与发布验收。Web 与 Go/TS 分支并行，Go build/vet/边界检查和 TS 安装/测试也并行；两路准备均成功、TS dist 已生成后才启动 Go race，任一路失败都不进入 race。
+PR 转为 Ready 后执行完整 CI；草稿和纯文档跳过；编入 CP 的 `internal/**/SKILL.md` 是产品输入，不按文档跳过。`verify` 共用 checkout/Node，执行 Go/race、TS、按输入过滤的 Pi wrapper、契约漂移和 web 构建，再按镜像输入决定构建范围；tag 保持仅 Go/TS 验证与发布验收。Web 与 Go/TS 分支并行，Go build/vet/边界检查和 TS 安装/测试也并行；两路准备均成功、TS dist 已生成后才启动 Go race，任一路失败都不进入 race。
 
 自托管 runner 复用 Go 本地缓存与固定 BuildKit state，回收目标见 [BuildKit 配置](.github/buildkitd.toml)（GC 目标不是硬磁盘配额）。CP/网关镜像使用 BuildKit cache mount 保留 Go 编译缓存，Go 测试源码不进入镜像上下文；测试仍从 checkout 执行。切回托管 runner 仍使用远端层缓存，但 cache mount 依赖 builder 本地 state；首次或缓存清空后仍会冷构建。
 

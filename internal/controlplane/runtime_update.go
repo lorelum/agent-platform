@@ -26,6 +26,9 @@ func (c *Creator) UpdateCombination(ctx context.Context, id, key string, revisio
 	if err != nil {
 		return environment.Container{}, false, err
 	}
+	if err := target.ValidateBridgeMode(c.paseoExposureEnabled); err != nil {
+		return environment.Container{}, false, err
+	}
 	if err := residentTargetCapabilities(refs.Combination, target); err != nil {
 		return environment.Container{}, false, err
 	}

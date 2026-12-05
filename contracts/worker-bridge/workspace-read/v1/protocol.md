@@ -1,6 +1,6 @@
 # Private Worker workspace protocol, v1
 
-Central calls the Worker directly on the existing private Worker Bridge listener. Both sides use the TLS 1.3 identity and certificate checks in the [Worker Bridge v1 protocol](../../v1/protocol.md). An unauthenticated client fails the TLS handshake. Central selects the registered POSIX workspace path and verifies the Worker certificate against the intended Pod UID. The Worker also compares the request's `podUid` to its own UID before filesystem access.
+Central calls the Worker directly on the existing private Worker Bridge listener. Both sides use the TLS 1.3 identity and certificate checks in the [Worker Bridge v2 protocol](../../v2/protocol.md). An unauthenticated client fails the TLS handshake. Central selects the registered POSIX workspace path and verifies the Worker certificate against the intended Pod UID. The Worker also compares the request's `podUid` to its own UID before filesystem access.
 
 ## Requests
 
@@ -53,7 +53,7 @@ Creates one directory named `name` using `mkdirat` relative to the validated `cw
 | `503` | Both workspace request slots are occupied, or the Worker is shutting down. A disconnect or deadline can close the connection before an error response is delivered. |
 | `500` | I/O or filesystem support failure before success headers. |
 
-Errors use generic text and omit paths and underlying system errors. Each Worker admits two concurrent workspace requests without queueing. Each admitted request has a five-second budget. The deadline can interrupt a blocked network write, but a synchronous filesystem call already blocked in the kernel can hold its slot past the deadline. If both slots remain occupied, new workspace requests return `503`. The [process protocol](../../v1/protocol.md) has its own connection limit.
+Errors use generic text and omit paths and underlying system errors. Each Worker admits two concurrent workspace requests without queueing. Each admitted request has a five-second budget. The deadline can interrupt a blocked network write, but a synchronous filesystem call already blocked in the kernel can hold its slot past the deadline. If both slots remain occupied, new workspace requests return `503`. The [process protocol](../../v2/protocol.md) has its own connection limit.
 
 ## `POST /v1/workspace/git`
 

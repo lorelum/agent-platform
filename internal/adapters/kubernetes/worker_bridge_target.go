@@ -22,7 +22,7 @@ import (
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/environment"
-	"github.com/lorelum/agent-platform/internal/workerbridge"
+	"github.com/lorelum/agent-platform/internal/workerprotocol"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -329,7 +329,7 @@ type bridgeTarget struct {
 
 func targetForPod(uid, dns string) *bridgeTarget {
 	return &bridgeTarget{
-		URL: "wss://" + net.JoinHostPort(dns, strconv.Itoa(bridgePort)) + "/v1/process", PodUID: uid, TLSServerName: dns,
+		URL: "wss://" + net.JoinHostPort(dns, strconv.Itoa(bridgePort)) + workerprotocol.ProcessEndpoint, PodUID: uid, TLSServerName: dns,
 		WorkerCAFile: bridgeTLSMount + "worker-ca.pem", ClientCert: bridgeTLSMount + "client.pem", ClientKey: bridgeTLSMount + "client.key",
 	}
 }
@@ -348,13 +348,21 @@ func targetConfigLabels() map[string]string {
 // Each write changes one key. A conflict repeats the read and verification,
 // so a concurrent Host publication cannot erase another Host's target.
 func (c *Client) setBridgeTarget(ctx context.Context, id string, target *bridgeTarget, verify func() error) error {
+	return c.writeBridgePublication(ctx, id, bridgeTargetJSON(target), verify)
+}
+
+// Empty value forgets a permanently purged Worker; Release retains its withdrawn target.
+func (c *Client) writeBridgePublication(ctx context.Context, id, value string, verify func() error) error {
 	maps := c.clientset.CoreV1().ConfigMaps(c.namespace)
-	value, key := bridgeTargetJSON(target), id+".json"
+	key := id + ".json"
 	return retry.OnError(retry.DefaultRetry, func(err error) bool {
 		return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)
 	}, func() error {
 		cm, err := maps.Get(ctx, bridgeTargetConfigMap, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
+			if value == "" {
+				return nil
+			}
 			if verify != nil {
 				if err := verify(); err != nil {
 					return err
@@ -377,10 +385,14 @@ func (c *Client) setBridgeTarget(ctx context.Context, id string, target *bridgeT
 		if cm.Data[key] == value {
 			return nil
 		}
-		if cm.Data == nil {
-			cm.Data = make(map[string]string, 1)
+		if value == "" {
+			delete(cm.Data, key)
+		} else {
+			if cm.Data == nil {
+				cm.Data = make(map[string]string, 1)
+			}
+			cm.Data[key] = value
 		}
-		cm.Data[key] = value
 		_, err = maps.Update(ctx, cm, metav1.UpdateOptions{})
 		return err
 	})
@@ -484,7 +496,7 @@ func (c *Client) WorkerCustomOMPDigests(ctx context.Context, uid, dns string) ([
 	defer cancel()
 	transport := c.verifiedWorkerHTTPTransport(uid, dns)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		"https://"+net.JoinHostPort(dns, strconv.Itoa(bridgePort))+workerbridge.CustomOMPCatalogEndpoint, nil)
+		"https://"+net.JoinHostPort(dns, strconv.Itoa(bridgePort))+workerprotocol.CustomOMPCatalogEndpoint, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -533,7 +545,10 @@ func (c *Client) verifyBridgeTargetEvidence(ctx context.Context, spec environmen
 	if err != nil {
 		return workerCheckFailure("pod_after_probe", err)
 	}
-	if latest.UID != target.PodUID || !latest.Ready || !latest.Initialized {
+	if latest.UID != "" && latest.UID != target.PodUID {
+		return workerCheckFailure("pod_after_probe", environment.ErrBridgeTargetChanged)
+	}
+	if latest.UID == "" || !latest.Ready || !latest.Initialized {
 		return workerCheckFailure("pod_after_probe", errBridgePodChanged)
 	}
 	return nil
@@ -680,7 +695,10 @@ func (c *Client) VerifiedBridgePodUID(ctx context.Context, spec environment.Work
 	if !published {
 		return "", &environment.WorkerCheckError{Stage: "published_target", Reason: "withdrawn_or_changed", Err: errBridgePodChanged}
 	}
-	if uid() != target.PodUID {
+	if latest := uid(); latest != target.PodUID {
+		if latest != "" {
+			return "", workerCheckFailure("pod_after_probe", environment.ErrBridgeTargetChanged)
+		}
 		return "", workerCheckFailure("pod_after_probe", errBridgePodChanged)
 	}
 	return target.PodUID, nil
@@ -699,7 +717,10 @@ func (c *Client) readBridgeAdmissionEvidence(ctx context.Context, spec environme
 	if err != nil {
 		return nil, workerCheckFailure("pod_before_probe", err)
 	}
-	if pod.UID != runtimeUID || !pod.Ready || !pod.Initialized {
+	if pod.UID != "" && pod.UID != runtimeUID {
+		return nil, workerCheckFailure("pod_before_probe", environment.ErrBridgeTargetChanged)
+	}
+	if pod.UID == "" || !pod.Ready || !pod.Initialized {
 		return nil, workerCheckFailure("pod_before_probe", errBridgePodChanged)
 	}
 	dns, err := c.bridgeServiceDNS(ctx, refs)

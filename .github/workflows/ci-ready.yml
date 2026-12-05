@@ -51,7 +51,7 @@ jobs:
             code:
               - '**'
               - '!docs/**'
-              - '!**/*.md'
+              - '!**/!(SKILL).md'
 
   ci:
     name: full CI

@@ -277,7 +277,7 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 			}
 			return environment.Container{}, false, initialErr
 		}
-		container := &CreateEnvironmentInput{Container: environment.Container{ID: id, Name: req.Name, Framework: framework, Status: "creating", ResourcesJSON: req.ResourcesJSON, ConfigJSON: req.ConfigJSON, CatalogProfileID: req.CatalogProfileID, DesiredRevision: 0}, ResidentAgents: agents, OMPConfig: ompInput}
+		container := &CreateEnvironmentInput{Container: environment.Container{ID: id, Name: req.Name, Framework: framework, Status: "creating", ResourcesJSON: req.ResourcesJSON, ConfigJSON: req.ConfigJSON, CatalogProfileID: req.CatalogProfileID, DesiredRevision: 0}, ResidentAgents: agents, CentralEnabled: c.paseoExposureEnabled, OMPConfig: ompInput}
 		container.InitialSkills = initialSkills
 		container.GitHubConfigID = req.GitHubConfigID
 		container.LarkConfigID = req.LarkConfigID

@@ -194,6 +194,8 @@ running 按固定新目标替换；只有受理时仍为 released 才仅更新�
 | `paseo-central-bridge` | Central 在 `/etc/paseo-central/bridge` 使用 `worker-ca.pem`、`client.pem` 和 `client.key` |
 | `<containerID>-bridge-tls` | CP 按 Pod UID 签发并由 kubelet 投射 `worker.pem`、`worker.key` 和 `client-ca.pem` |
 
+声明 Worker 终端、Skills 或 Custom OMP 能力的固定组合要求启用 `CONTROL_PLANE_PASEO_EXPOSURE_ENABLED`。关闭时不能创建、唤醒或更新到该组合；不影响不使用常驻 Worker 的 CP 启动。
+
 两张 Worker mTLS 客户端叶子都使用 `clientAuth` 和唯一 URI `spiffe://agent-platform/worker-bridge/central`，分别持有私钥。Worker 在私网监听 `4601`，WorkerOps 仍使用 `4600`。CP 通过 Service 探测并重验当前 Pod 后发布目标。CP 读回这个目标并核对 UID 后通过准入 API 发给 Central。
 
 Release 撤下目标并停止旧 Pod。只有 AP Wake 恢复算力，之后重新核验并发布新 Pod UID。AP 的运行版本状态等到当前 Pod 的目标发布成功才显示完成。每次新连接需要 CP 准入。密码、账号或归属变更可能要到客户端重连时才对已有连接生效。

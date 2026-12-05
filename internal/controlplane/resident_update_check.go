@@ -40,6 +40,9 @@ func (c *Creator) CheckResidentUpdate(ctx context.Context, id string) (ResidentU
 	if err != nil {
 		return ResidentUpdateCheck{}, err
 	}
+	if err := target.ValidateBridgeMode(c.paseoExposureEnabled); err != nil {
+		return ResidentUpdateCheck{}, err
+	}
 	if err := residentTargetCapabilities(refs.Combination, target); err != nil {
 		return ResidentUpdateCheck{}, err
 	}

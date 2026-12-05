@@ -76,6 +76,9 @@ func (c *Service) RequestWake(ctx context.Context, id string) (Container, error)
 	// "Complete implies fully populated refs" is the storage writer invariant
 	// (storageRefsFromK8s); field-level authority stays in k8s.validateExistingRefs.
 	// Same basis as the reconciler retry light path (refsComplete).
+	if err := target.Combination.ValidateBridgeMode(c.bridge != nil); err != nil {
+		return Container{}, err
+	}
 	if !refsComplete(container.K8sRefsJSON) {
 		return Container{}, fmt.Errorf("%w: wake requires complete retained resource references", ErrInvalidState)
 	}

@@ -38,13 +38,19 @@ func TestResidentCreatePinsWholeCandidateAndReplay(t *testing.T) {
 		t.Fatalf("missing candidate: %v", err)
 	}
 	original := releaseCandidate("baseline-v3.0")
+	original.WorkerSkillsVersion = "1"
 	if err := s.SetResidentCandidate(ctx, original); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *request}, "empty-agents", "hash", 0); !errors.Is(err, apperr.ErrInvalid) {
 		t.Fatalf("empty agents selected a default: %v", err)
 	}
-	first, replay, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *request, ResidentAgents: []string{"codex"}}, "original", "hash", 0)
+	input := &controlplane.CreateEnvironmentInput{Container: *request, ResidentAgents: []string{"codex"}}
+	if _, _, err := s.CreateContainerIdempotent(ctx, input, "original", "hash", 0); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("accepted bridge candidate without Central: %v", err)
+	}
+	input.CentralEnabled = true
+	first, replay, err := s.CreateContainerIdempotent(ctx, input, "original", "hash", 0)
 	if err != nil || replay {
 		t.Fatalf("create: %v %v", replay, err)
 	}

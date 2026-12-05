@@ -448,7 +448,13 @@ func (c *Client) DeleteWithPVCs(ctx context.Context, ref environment.ObjectRefs)
 	larkRef := ref
 	larkRef.Secret = containerID + "-lark"
 	targets = append(targets, c.secretTarget(ctx, larkRef))
-	return c.deleteTargets(ctx, ref, targets)
+	if err := c.deleteTargets(ctx, ref, targets); err != nil {
+		return err
+	}
+	if c.bridge != nil {
+		return c.writeBridgePublication(ctx, containerID, "", nil)
+	}
+	return nil
 }
 
 // deleteTargetsBase Delete/DeleteWithPVCs 共用的三对象目标（顺序：先停 Pod）。

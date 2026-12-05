@@ -12,7 +12,8 @@
 
 常驻环境：一个 Pod / 一个主容器 / 共享资源预算及工作区
   公共基座 + 固定的 Codex/OMP 资产
-  ├─ Paseo daemon ← 原生客户端：真实交互、历史和会话
+  ├─ Worker bridge ← 私网 mTLS ← Paseo Central ← 原生客户端
+  │  Central 持有 Host/会话；AP 准入并核验 Pod UID，Worker 运行原生进程。
   ├─ TS ops-runtime ← CP 认证 TCP IPC :4600：受限文件/加载操作
   └─ 原生模型请求 → 网关常驻入口 :8080 → 对应协议出口
 
@@ -40,6 +41,8 @@ Paseo/原生客户端拥有 thread/turn/session；CP 不建立会话真源，不
 | `internal/gateway` | 独立网关、配置快照、协议出口和临时请求授权 | Agent 配置、CP 执行阶段或第二份 CP 网关期望态 |
 | `internal/native/{codex,omp,pi,paseo}` | 原生格式、参数、路径、发现、身份及加载语义 | HTTP、SQLite、client-go、完整环境登记对象 |
 | `internal/adapters` | `httpapi`、`sqlite`、`kubernetes`、`workerops`、`github`、`gatewayclient`、`registry` 的技术实现；OCI registry 只检查元数据，准入政策仍归 execution | 来源、账号、快照和内容选择政策 |
+| `cmd/worker-bridge` / `internal/workerbridge` | Linux Worker 进程入口与实现；镜像和 supervisor 配置在 `workers/resident` | CP 不依赖服务端实现 |
+| `internal/workerprotocol` | CP 探测和 Worker 服务端共享的路由，属于两个镜像的编译输入 | 不实现探测或处理请求 |
 | `internal/image` / `internal/settings` | 共享镜像值语义与目标不可用错误 / 启动配置 | 镜像服务或用户装配引擎 |
 
 `agentconfig.Service/Profile/Snapshot/New` 是既有 OMP 专属 API；Codex 使用独立 `CodexService/NewCodexService`，不以同包为由混合原生模型。共享 `apperr` 保留跨包 `errors.Is/As` 所需的 sentinel/RPC 错误身份，`audit` 只共享审计记录，`secretpolicy` 对普通 JSON 做大小、语法及可识别凭据拒绝检查；这些包不拥有业务用例或后台流程，也不形成共享业务模型中心。

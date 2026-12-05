@@ -44,7 +44,7 @@ func (c *Service) SetWorkerBridge(resolve BridgeResolver) error {
 
 func (c *Service) resolveBridge(id string, accepted ResidentCombination) (*BridgeWorker, error) {
 	if c.bridgeResolver == nil {
-		return nil, nil
+		return nil, accepted.ValidateBridgeMode(false)
 	}
 	bridge, err := c.bridgeResolver(id, accepted)
 	if err != nil {

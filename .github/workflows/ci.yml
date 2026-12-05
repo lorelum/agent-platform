@@ -4,7 +4,7 @@ name: CI
 #   push main        → immutable sha images (push-ghcr)
 #   push baseline tag → release-retag
 #   pull_request       → 草稿 PR 不跑（见各 job 的 draft 门控）；
-#                        纯文档变更的 PR 整体跳过（paths-ignore 只加在 PR 侧）
+#                        纯文档变更跳过，编入 CP 的 Skill 正文除外
 #   workflow_call      → 被 ci-ready.yml 复用：ready 事件的全量 CI 走这条
 #   workflow_dispatch  → 只跑 verify，不能替代 Ready PR 的镜像验收
 on:
@@ -17,7 +17,7 @@ on:
     # converted_to_draft：转草稿时配合 concurrency 的 cancel-in-progress 取消在飞 run
     # （只计已跑部分），配合各 job 的 draft 门控即"草稿期零 CI"
     # ready_for_review 不在本触发器（#195）：ready 事件没有 push diff，下面的
-    # paths-ignore 会按空 diff 判定吞掉整个 workflow（skipped 且 rerun 无效，
+    # 路径过滤会按空 diff 判定吞掉整个 workflow（skipped 且 rerun 无效，
     # 创建时还会经同组 concurrency 反杀在飞的正常 run——PR #194 实测）。
     # ready 的"取消遗留 + 全量 CI"职责由 ci-ready.yml 承担（同 concurrency 组）
     types: [opened, synchronize, reopened, converted_to_draft]
@@ -27,9 +27,11 @@ on:
     # AGENTS.md。只加在 PR 侧：tag 触发与 paths 过滤器的交互无文档保证，发布链路不赌。
     # 该过滤对"有 diff 的事件"（synchronize 等）判定正确；无 diff 事件的缺口由
     # ci-ready.yml 在 job 级按 PR 全量 diff 补（#195）
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
+    paths:
+      - "**"
+      - "!docs/**"
+      - "!**/*.md"
+      - "internal/**/SKILL.md"
   workflow_call: {}
   workflow_dispatch: {}
 
@@ -113,6 +115,8 @@ jobs:
               - internal/**
               - '!internal/gateway/**'
               - '!internal/workerbridge/**'
+              - '!internal/**/*_test.go'
+              - '!cmd/**/*_test.go'
               # TS 已不进入 CP；IPC schema 也不是镜像内容输入，保留额外契约守卫。
               - contracts/ipc/**
               # 控制台由 CP 镜像构建并同源提供，包含生成类型在内的 web 输入变更需重建。
@@ -129,6 +133,8 @@ jobs:
               - go.sum
               - cmd/worker-bridge/**
               - internal/workerbridge/**
+              - internal/workerprotocol/**
+              - '!**/*_test.go'
               - workers/resident/**
               - '!workers/resident/test/**'
               - workers/ops-runtime/**
@@ -164,7 +170,7 @@ jobs:
               - '!agents/pi/execution/**'
               - '!agents/omp/custom-agent/**'
               - '!docs/**'
-              - '!**/*.md'
+              - '!**/!(SKILL).md'
             web:
               - web/**
               - contracts/http/**

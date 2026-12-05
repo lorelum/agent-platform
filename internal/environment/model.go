@@ -206,6 +206,14 @@ type ResidentFacts struct {
 	Evidence string `json:"evidence"`
 }
 
+// ValidateBridgeMode preserves legacy pins without bridge capabilities.
+func (c ResidentCombination) ValidateBridgeMode(enabled bool) error {
+	if !enabled && (c.WorkerTerminalVersion != "" || c.WorkerSkillsVersion != "" || c.CustomOMPVersion != "") {
+		return fmt.Errorf("resident combination requires Central Paseo (CONTROL_PLANE_PASEO_EXPOSURE_ENABLED): %w", apperr.ErrConflict)
+	}
+	return nil
+}
+
 func (c ResidentCombination) Validate() error {
 	if c.LarkVersion != "" && c.LarkVersion != "1.0.99" {
 		return fmt.Errorf("unsupported managed Lark version: %w", workerimage.ErrInvalid)

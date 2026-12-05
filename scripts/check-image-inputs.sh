@@ -4,8 +4,8 @@
 # Go 镜像过滤器的完备性方向：只守"排除项仍然成立"，正向模式保持粗粒度
 # （cmd/**、internal/**），不随文件增减而维护。
 #
-#  - control-plane：二进制不得依赖 internal/gateway
-#    （verify 用 '!internal/gateway/**' 排除它；cmd/llm-gateway 是 main 包，
+#  - control-plane：二进制不得依赖 gateway 或 Worker 服务端实现
+#    （verify 排除这两棵实现目录；cmd/llm-gateway 是 main 包，
 #    本来就不可被 import，无需检查）
 #  - llm-gateway：仓内依赖必须只有 internal/gateway；新增对其它 internal 包的
 #    依赖必须同步改 verify 过滤器（go.mod/go.sum 变更已触发重建，无需检查）
@@ -16,9 +16,9 @@ cd "$(dirname "$0")/.."
 fail=0
 
 cp_leak=$(go list -f '{{ join .Deps "\n" }}' ./cmd/control-plane \
-  | grep '^github\.com/lorelum/agent-platform/internal/gateway$' || true)
+  | grep -E '^github\.com/lorelum/agent-platform/internal/(gateway|workerbridge)(/|$)' || true)
 if [ -n "$cp_leak" ]; then
-  echo "control-plane 依赖了 internal/gateway：verify 的 '!internal/gateway/**' 排除不再成立，请同步改 ci.yml 过滤器"
+  echo "control-plane imports excluded image input: $cp_leak"
   fail=1
 fi
 
@@ -58,7 +58,7 @@ for filename, roots in inputs.items():
         sources = [w for w in words[1:] if not w.startswith("--")][:-1]
         for source in sources:
             if filename == "workers/resident/Dockerfile" and stage == "bridge-builder":
-                if source in ("go.mod", "go.sum") or source.startswith(("cmd/worker-bridge/", "internal/workerbridge/")):
+                if source in ("go.mod", "go.sum") or source.startswith(("cmd/worker-bridge/", "internal/workerbridge/", "internal/workerprotocol/")):
                     continue
             if filename == "workers/resident/Dockerfile" and source.startswith("workers/resident/test/"):
                 raise SystemExit(f"{filename}: cannot include offline test fixtures in the resident artifact")

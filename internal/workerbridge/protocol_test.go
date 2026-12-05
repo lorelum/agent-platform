@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
+
+	"github.com/lorelum/agent-platform/internal/workerprotocol"
 )
 
 type vectorFrame struct {
@@ -27,7 +29,7 @@ type wireVector struct {
 
 func vectors(t *testing.T) wireVector {
 	t.Helper()
-	data, err := os.ReadFile("../../contracts/worker-bridge/v1/testdata/vectors.json")
+	data, err := os.ReadFile("../../contracts/worker-bridge/v2/testdata/vectors.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +42,7 @@ func vectors(t *testing.T) wireVector {
 
 func TestWireVectors(t *testing.T) {
 	v := vectors(t)
-	if v.Subprotocol != subprotocol || v.Path != endpoint {
+	if v.Subprotocol != subprotocol || v.Path != workerprotocol.ProcessEndpoint {
 		t.Fatalf("wire endpoint: %s %s", v.Subprotocol, v.Path)
 	}
 	var prepare prepareRequest

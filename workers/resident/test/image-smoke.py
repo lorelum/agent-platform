@@ -39,7 +39,7 @@ def plugin_smoke(base, program_mount, name, volumes, containers, http_test):
             "--entrypoint", "node", base, "/tmp/plugins-native-smoke.mjs", *phase)
 
 
-def smoke(base, codex, omp, plugins_only=False, http_test=None):
+def smoke(base, fixture, codex, omp, plugins_only=False, http_test=None):
     root = Path(__file__).resolve().parents[3]
     name = "resident-smoke-" + uuid.uuid4().hex[:12]
     github = name + "-github"
@@ -67,7 +67,7 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
             run("docker", "run", "--rm", "--network", "none", "--read-only",
                 "--mount", program_mount, image, "/opt/agents/" + agent)
         if plugins_only:
-            plugin_smoke(base, program_mount, name, volumes, containers, http_test)
+            plugin_smoke(fixture, program_mount, name, volumes, containers, http_test)
             return
         run("docker", "run", "--rm", "--network", "none",
             "--mount", "type=volume,src=" + projection + ",dst=/projection",
@@ -106,7 +106,7 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
                 "--mount", "type=volume,src=" + github + ",dst=/var/run/agent-platform/github,readonly",
                 "--mount", "type=volume,src=" + github + ",dst=/tmp/github-projection-source",
                 "--mount", "type=bind,src=" + str(root / "workers/resident/test") + ",dst=/tmp/github-tests,readonly",
-                "--entrypoint", "python3", base, "/tmp/github-tests/github-smoke.py", "--native")
+                "--entrypoint", "python3", fixture, "/tmp/github-tests/github-smoke.py", "--native")
 
         def worker():
             containers.append(name)
@@ -115,13 +115,13 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
                 + ",dst=/tmp/source-model-catalog.json,readonly",
                 "--mount", "type=bind,src=" + str(root / "workers/resident/test/catalog-native-smoke.mjs")
                 + ",dst=/tmp/catalog-native-smoke.mjs,readonly",
-                "--entrypoint", "python3", base,
+                "--entrypoint", "python3", fixture,
                 input=(root / "workers/resident/test/smoke-worker.py").read_bytes())
             # Recovery must consume the state produced by the completed worker smoke.
             restore_name = name + "-restore"
             containers.append(restore_name)
             run("docker", "run", "--name", restore_name, "--network", "none", *mounts,
-                "--entrypoint", "sh", base, "-c",
+                "--entrypoint", "sh", fixture, "-c",
                 "mkdir -p /tmp/init-bin; printf '#!/bin/sh\\nexec node /tmp/omp-native-smoke.mjs --restore\\n' "
                 "> /tmp/init-bin/supervisord; chmod +x /tmp/init-bin/supervisord; "
                 "PATH=/tmp/init-bin:$PATH /usr/local/bin/resident-start")
@@ -138,7 +138,7 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
         with ThreadPoolExecutor(max_workers=3) as executor:
             futures = [executor.submit(timed, label, operation)
                        for label, operation in (
-                           ("plugins", lambda: plugin_smoke(base, program_mount, name, volumes, containers, http_test)),
+                           ("plugins", lambda: plugin_smoke(fixture, program_mount, name, volumes, containers, http_test)),
                            ("connectors", connectors), ("worker/recovery", worker))]
             for future in futures:
                 future.result()
@@ -157,7 +157,7 @@ def verify(base, codex, omp, plugins_only, http_test, identity):
         run('docker', 'build', '--builder', 'default', '--build-arg', f'RESIDENT_IMAGE={base}',
             '-f', 'workers/resident/test/paseo-fixture/Dockerfile', '-t', fixture, '.', cwd=root)
         with ThreadPoolExecutor(max_workers=3) as executor:
-            checks = [executor.submit(smoke, fixture, codex, omp, plugins_only, http_test)]
+            checks = [executor.submit(smoke, base, fixture, codex, omp, plugins_only, http_test)]
             if not plugins_only:
                 checks.append(executor.submit(run, 'bash', 'workers/resident/test/bridge-image-smoke.sh',
                                               base, codex, omp, cwd=root))

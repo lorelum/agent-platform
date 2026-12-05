@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/lorelum/agent-platform/internal/workerprotocol"
 )
 
 func TestCustomOMPCatalogReadsCurrentProjection(t *testing.T) {
@@ -28,7 +30,7 @@ func TestCustomOMPCatalogReadsCurrentProjection(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := httptest.NewRecorder()
-		serveCustomOMPCatalog(w, httptest.NewRequest(http.MethodGet, CustomOMPCatalogEndpoint, nil), path)
+		serveCustomOMPCatalog(w, httptest.NewRequest(http.MethodGet, workerprotocol.CustomOMPCatalogEndpoint, nil), path)
 		var want, got []string
 		for _, bundle := range catalog {
 			want = append(want, fmt.Sprintf("%x", sha256.Sum256(bundle)))

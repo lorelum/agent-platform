@@ -69,6 +69,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd/worker-bridge/ cmd/worker-bridge/
 COPY internal/workerbridge/ internal/workerbridge/
+COPY internal/workerprotocol/ internal/workerprotocol/
 RUN CGO_ENABLED=0 go build -trimpath -o /worker-bridge ./cmd/worker-bridge
 
 FROM ts-builder AS omp-extension-builder

@@ -70,6 +70,9 @@ func pinResidentCandidate(ctx context.Context, tx *sql.Tx, input *controlplane.C
 	if err != nil {
 		return err
 	}
+	if err := target.ValidateBridgeMode(input.CentralEnabled); err != nil {
+		return err
+	}
 	if input.LarkConfigID != "" && target.LarkVersion != connections.LarkVersion {
 		return fmt.Errorf("initial Lark binding requires a verified compatible complete combination: %w", apperr.ErrConflict)
 	}
