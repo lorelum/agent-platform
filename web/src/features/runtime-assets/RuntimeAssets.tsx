@@ -16,6 +16,15 @@ import {
 } from '../../shared/ui';
 
 type Image = Schemas['FrameworkImage'];
+const capabilityLabels: Readonly<Record<string, string>> = {
+  ghVersion: 'gh',
+  larkVersion: 'Lark CLI',
+  mcpVersion: 'MCP',
+  pluginInstallVersion: 'Plugin',
+  workerTerminalVersion: 'Worker Terminal',
+  workerSkillsVersion: 'Worker Skills',
+};
+
 export default function RuntimeAssets() {
   const client = useQueryClient();
   const candidate = useQuery({
@@ -29,6 +38,11 @@ export default function RuntimeAssets() {
       }
     },
   });
+  // Registered capability fields use the *Version naming convention in ResidentCombination.
+  const capabilities = Object.entries<unknown>(candidate.data ?? {}).filter(
+    (entry): entry is [string, string] =>
+      entry[0].endsWith('Version') && typeof entry[1] === 'string' && entry[1].length > 0,
+  );
   const images = useQuery({
     queryKey: ['framework-images'],
     queryFn: async () => readJson<Schemas['FrameworkImageList']>(await authedFetch('/v1/framework-images')),
@@ -100,12 +114,16 @@ export default function RuntimeAssets() {
                 </tbody>
               </table>
             </div>
-            <dl className="candidate-capabilities" aria-label="已登记候选的能力">
-              {candidate.data.ghVersion ? <div><dt>gh</dt><dd className="mono">{candidate.data.ghVersion}</dd></div> : null}
-              {candidate.data.larkVersion ? <div><dt>Lark CLI</dt><dd className="mono">{candidate.data.larkVersion}</dd></div> : null}
-              {candidate.data.mcpVersion ? <div><dt>MCP</dt><dd className="mono">{candidate.data.mcpVersion}</dd></div> : null}
-              {candidate.data.pluginInstallVersion ? <div><dt>Plugin</dt><dd className="mono">{candidate.data.pluginInstallVersion}</dd></div> : null}
-            </dl>
+            {capabilities.length > 0 ? (
+              <dl className="candidate-capabilities" aria-label="已登记候选的能力">
+                {capabilities.map(([key, version]) => (
+                  <div key={key}>
+                    <dt>{capabilityLabels[key] ?? key.slice(0, -'Version'.length)}</dt>
+                    <dd className="mono">{version}</dd>
+                  </div>
+                ))}
+              </dl>
+            ) : null}
           </div>
         ) : !candidate.error ? (
           <EmptyState icon="layers">

@@ -7,6 +7,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ContainerDetail from '../src/features/environments/ContainerDetail';
+import { RuntimeUpdatePanel } from '../src/features/environments/RuntimeUpdatePanel';
 import Gateway from '../src/features/gateway/Gateway';
 import OmpConfigEditor from '../src/features/assembly/OmpConfigEditor';
 import YamlEditor from '../src/shared/YamlEditor';
@@ -226,6 +227,44 @@ describe('environment Desktop login', () => {
     expect(runtime.textContent).not.toContain(pending);
   });
 });
+
+it('polls a creating worker from pending evidence through an observation error to confirmed runtime', async () => {
+  const observation = {
+    revision: 0, pods: [], readyPods: 0, desiredReplicas: 0,
+    templateMatches: false, runtimeMatches: false,
+  };
+  const readStatus = vi.fn(async () => Response.json({ ...observation, state: 'accepted' }))
+    .mockImplementationOnce(async () => Response.json({ ...observation, state: 'accepted' }))
+    .mockImplementationOnce(async () => Response.json({
+      error: { code: 'RUNTIME_OBSERVATION_UNAVAILABLE', message: '无法核验实际运行资源' },
+    }, { status: 503 }))
+    .mockImplementationOnce(async () => Response.json({
+      ...observation, state: 'complete', desiredReplicas: 1, readyPods: 1, templateMatches: true, runtimeMatches: true,
+      pods: [{ uid: 'new-pod', name: 'worker', images: { codex: 'base:baseline-v2.58' }, ready: true, target: true, initialized: true, terminating: false }],
+    }));
+  const baseFetch = fetch;
+  vi.stubGlobal('fetch', (path: RequestInfo | URL, init?: RequestInit) =>
+    path === '/v1/containers/example/runtime-update-status' ? readStatus() : baseFetch(path, init));
+
+  await mount(<RuntimeUpdatePanel detail={{
+    id: 'example', status: 'creating', version: 0,
+    resident: { complete: false, combination: { base: { repository: 'base', tag: 'baseline-v2.58' }, agents: { codex: { repository: 'codex', tag: 'baseline-v2.58' } } } },
+  }} />);
+  const runtime = host.querySelector('[aria-label="运行版本"]')!;
+  const waitForText = (text: string) => vi.waitFor(async () => {
+    await act(async () => { await delay(0); });
+    expect(runtime.textContent).toContain(text);
+  }, { timeout: 4500 });
+
+  await waitForText('等待运行资源就绪');
+  expect(runtime.querySelector('[role="alert"]')).toBeNull();
+  expect(runtime.textContent).toContain('base:baseline-v2.58');
+  await waitForText('无法核验实际运行资源');
+  expect(runtime.querySelector('[role="alert"]')).not.toBeNull();
+  await waitForText('Pod / IPC 已确认');
+  expect(runtime.querySelector('[role="alert"]')).toBeNull();
+  expect(readStatus).toHaveBeenCalledTimes(3);
+}, 12000);
 
 describe('configuration draft safety', () => {
   it('keeps the draft revision through refetch and preserves the draft on 409', async () => {

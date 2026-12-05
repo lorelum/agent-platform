@@ -41,10 +41,18 @@ export function RuntimeUpdatePanel({ detail }: {
     },
     retry: false,
     refetchOnWindowFocus: false,
-    refetchInterval: (query) => !query.state.error && ['accepted', 'updating'].includes(query.state.data?.state ?? '') ? 3000 : false,
+    refetchInterval: ({ state }) => {
+      const pending = state.data?.state === 'accepted' || state.data?.state === 'updating';
+      if (!state.error) return pending ? 3000 : false;
+      return (detail.status === 'creating' || pending) &&
+        state.error instanceof ApiError && state.error.code === 'RUNTIME_OBSERVATION_UNAVAILABLE' ? 3000 : false;
+    },
     refetchIntervalInBackground: false,
   });
   const actual = observation.data?.revision === detail.version ? observation.data : undefined;
+  const observationLabel = actual?.state === 'accepted' && detail.status === 'creating'
+    ? '等待运行资源就绪'
+    : actual && STATE_LABELS[actual.state];
   const target = request?.check ?? check;
   const stale = !request && target?.revision !== detail.version;
   const maintenance = !combination || check?.maintenanceRequired;
@@ -94,7 +102,7 @@ export function RuntimeUpdatePanel({ detail }: {
     <div className="section-head">
       <div className="row">
         <span className="resource-meta">运行版本</span>
-        {actual ? <strong className="env-runtime-state">{STATE_LABELS[actual.state]}{actual.reason && REASONS[actual.reason] ? `：${REASONS[actual.reason]}` : actual.state === 'failed' && actual.reason ? `：${actual.reason}` : ''}</strong> : null}
+        {actual ? <strong className="env-runtime-state">{observationLabel}{actual.reason && REASONS[actual.reason] ? `：${REASONS[actual.reason]}` : actual.state === 'failed' && actual.reason ? `：${actual.reason}` : ''}</strong> : null}
       </div>
       <div className="env-actions">
         {check ? <span role="status" className="badge env-runtime-release" data-state={stale || maintenance ? 'warning' : check.status}>

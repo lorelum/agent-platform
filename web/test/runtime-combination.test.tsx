@@ -5,8 +5,10 @@ import type { ReactNode } from 'react';
 import type * as UI from '../src/shared/ui';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
 import { RuntimeUpdatePanel } from '../src/features/environments/RuntimeUpdatePanel';
+import RuntimeAssets from '../src/features/runtime-assets/RuntimeAssets';
 
 vi.mock('../src/shared/ui', async (importOriginal) => ({
   ...await importOriginal<typeof UI>(),
@@ -79,6 +81,85 @@ it('retries an accepted runtime update with the original key and request after l
     expect(host.querySelector('[role="dialog"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
+    client.clear();
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('shows registered capability versions and refreshes them after candidate registration', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+  const old = { base: { repository: 'base', tag: 'baseline-v2.9' }, agents: { codex: { repository: 'codex', tag: 'baseline-v2.9' } } };
+  const next = {
+    base: { repository: 'base', tag: 'baseline-v2.10' },
+    agents: { codex: { repository: 'codex', tag: 'baseline-v2.10' }, omp: { repository: 'omp', tag: 'baseline-v2.10' } },
+    ghVersion: '2.97.0',
+    larkVersion: '1.0.99',
+    mcpVersion: '1',
+    pluginInstallVersion: '2',
+    workerTerminalVersion: '1',
+    workerSkillsVersion: '1',
+    futureCapabilityVersion: '3',
+  };
+  let registered: typeof old | typeof next = old;
+  let submitted: unknown;
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === '/v1/framework-images') return Response.json({ items: [] });
+    if (path === '/v1/resident-candidate') {
+      if (init?.method === 'PUT') {
+        submitted = JSON.parse(String(init.body));
+        registered = next;
+      }
+      return Response.json(registered);
+    }
+    throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`);
+  }));
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const router = createMemoryRouter([{ path: '/', element: <RuntimeAssets /> }]);
+  const versions = () => Object.fromEntries([...host.querySelectorAll('.candidate-capabilities > div')].map(
+    (row) => [row.querySelector('dt')?.textContent, row.querySelector('dd')?.textContent],
+  ));
+
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>));
+    await vi.waitFor(() => expect(host.textContent).toContain(old.base.tag));
+    expect(versions()).toEqual({});
+
+    const edit = [...host.querySelectorAll('button')].find((button) => button.textContent?.trim() === '登记候选');
+    if (!edit) throw new Error('Candidate registration button not found');
+    await act(async () => edit.click());
+    const manifest = host.querySelector('textarea');
+    const submit = host.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]');
+    if (!manifest || !submit) throw new Error('Candidate registration form not found');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(manifest, JSON.stringify(next));
+      manifest.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => submit.click());
+    expect(submitted).toEqual(next);
+    await vi.waitFor(() => expect(versions()).toEqual({
+      gh: next.ghVersion,
+      'Lark CLI': next.larkVersion,
+      MCP: next.mcpVersion,
+      Plugin: next.pluginInstallVersion,
+      'Worker Terminal': next.workerTerminalVersion,
+      'Worker Skills': next.workerSkillsVersion,
+      futureCapability: next.futureCapabilityVersion,
+    }));
+    expect(host.textContent).toContain(next.base.tag);
+
+    registered = old;
+    const refresh = host.querySelector<HTMLButtonElement>('button[aria-label="刷新运行资产"]');
+    if (!refresh) throw new Error('Runtime assets refresh button not found');
+    await act(async () => refresh.click());
+    await vi.waitFor(() => expect(host.textContent).toContain(old.base.tag));
+    expect(versions()).toEqual({});
+  } finally {
+    await act(async () => root.unmount());
+    router.dispose();
     client.clear();
     host.remove();
     vi.unstubAllGlobals();

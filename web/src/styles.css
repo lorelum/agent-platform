@@ -827,9 +827,11 @@ textarea:disabled {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 10px;
   padding: 12px 14px;
   font-size: 13px;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 .banner > svg {
@@ -868,7 +870,7 @@ textarea:disabled {
   gap: 8px;
 }
 .banner-title {
-  font-weight: 500;
+  font-weight: 600;
 }
 .banner-meta {
   font-size: 12px;
@@ -1271,15 +1273,18 @@ dl.candidate-capabilities {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 20px 24px 12px;
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--border);
 }
 .dialog-header h2,
 .dialog-header h3 {
   font-size: 19px;
-  font-weight: 500;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 .dialog-body {
-  padding: 8px 24px 24px;
+  padding: 18px 24px 24px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -1659,7 +1664,7 @@ dl.candidate-capabilities {
     padding: 16px 18px 10px;
   }
   .dialog-body {
-    padding: 8px 18px 18px;
+    padding: 14px 18px 18px;
   }
   .dialog .form-grid {
     grid-template-columns: 1fr;
