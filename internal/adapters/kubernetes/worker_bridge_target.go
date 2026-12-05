@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net"
@@ -485,38 +484,6 @@ func (c *Client) verifiedWorkerHTTPTransport(uid, dns string) *http.Transport {
 			return nil
 		},
 	}}
-}
-
-// WorkerCustomOMPDigests reads the mounted bundle digests from the verified Pod.
-func (c *Client) WorkerCustomOMPDigests(ctx context.Context, uid, dns string) ([]string, error) {
-	if c.bridge == nil {
-		return nil, environment.ErrOperatorUnavailable
-	}
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	transport := c.verifiedWorkerHTTPTransport(uid, dns)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		"https://"+net.JoinHostPort(dns, strconv.Itoa(bridgePort))+workerprotocol.CustomOMPCatalogEndpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := transport.RoundTrip(req)
-	if err != nil {
-		return nil, fmt.Errorf("read Worker Custom OMP projection: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("read Worker Custom OMP projection: HTTP %d", resp.StatusCode)
-	}
-	var hashes []string
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2049))
-	if err != nil {
-		return nil, fmt.Errorf("read Worker Custom OMP digests: %w", err)
-	}
-	if len(body) > 2048 || json.Unmarshal(body, &hashes) != nil || hashes == nil || len(hashes) > 16 {
-		return nil, errors.New("invalid Worker Custom OMP digest response")
-	}
-	return hashes, nil
 }
 
 func (c *Client) verifyBridgeTargetEvidence(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs, target *bridgeTarget, leaf *x509.Certificate) error {

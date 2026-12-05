@@ -187,7 +187,6 @@ type ResidentCombination struct {
 	MCPVersion            string `json:"mcpVersion,omitempty"`
 	LarkVersion           string `json:"larkVersion,omitempty"`
 	PluginInstallVersion  string `json:"pluginInstallVersion,omitempty"`
-	CustomOMPVersion      string `json:"customOmpVersion,omitempty"`
 	WorkerTerminalVersion string `json:"workerTerminalVersion,omitempty"`
 	WorkerSkillsVersion   string `json:"workerSkillsVersion,omitempty"`
 }
@@ -209,7 +208,7 @@ type ResidentFacts struct {
 
 // ValidateBridgeMode preserves legacy pins without bridge capabilities.
 func (c ResidentCombination) ValidateBridgeMode(enabled bool) error {
-	if !enabled && (c.WorkerTerminalVersion != "" || c.WorkerSkillsVersion != "" || c.CustomOMPVersion != "") {
+	if !enabled && (c.WorkerTerminalVersion != "" || c.WorkerSkillsVersion != "") {
 		return fmt.Errorf("resident combination requires Central Paseo (CONTROL_PLANE_PASEO_EXPOSURE_ENABLED): %w", apperr.ErrConflict)
 	}
 	return nil
@@ -227,9 +226,6 @@ func (c ResidentCombination) Validate() error {
 	}
 	if c.PluginInstallVersion != "" && c.PluginInstallVersion != "1" && c.PluginInstallVersion != "2" {
 		return fmt.Errorf("unsupported native Plugin install capability: %w", workerimage.ErrInvalid)
-	}
-	if c.CustomOMPVersion != "" && c.CustomOMPVersion != "1" {
-		return fmt.Errorf("unsupported custom OMP runner: %w", workerimage.ErrInvalid)
 	}
 	if c.WorkerTerminalVersion != "" && c.WorkerTerminalVersion != "1" {
 		return fmt.Errorf("unsupported Worker terminal capability: %w", workerimage.ErrInvalid)

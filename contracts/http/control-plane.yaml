@@ -4856,10 +4856,6 @@ components:
           type: string
           enum: ['1', '2']
           description: Version 2 identifies a fixed combination that passed native npm, HTTPS JSON marketplace, and public Plugin replacement smoke. Version 1 is legacy and does not grant these operations.
-        customOmpVersion:
-          type: string
-          enum: ['1']
-          description: Fixed combination supporting the versioned OMP SDK runner over the resident bridge.
         workerTerminalVersion:
           type: string
           enum: ['1']

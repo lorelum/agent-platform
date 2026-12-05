@@ -316,8 +316,8 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	passwordA := bridgeMust(operator.ReadPaseoPassword(ctx, workerA))
 	passwordB := bridgeMust(operator.ReadPaseoPassword(ctx, workerB))
 	hostA, hostB := workerA+".example.test", workerB+".example.test"
-	leaseA := bridgeMust(admission.Admit(ctx, hostA, passwordA))
-	leaseB := bridgeMust(admission.Admit(ctx, hostB, passwordB))
+	leaseA := bridgeMust(admission.Admit(ctx, hostA, passwordA, false))
+	leaseB := bridgeMust(admission.Admit(ctx, hostB, passwordB, false))
 	requireRejected := func(err error, code string) {
 		t.Helper()
 		failure, ok := err.(*controlplane.PaseoAdmissionError)
@@ -332,13 +332,13 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	if !slices.Equal(leaseA.WorkerProviders, []string{"codex"}) || !slices.Equal(leaseB.WorkerProviders, []string{"codex"}) {
 		t.Fatal("admission did not return only the providers installed on each Worker")
 	}
-	older := bridgeMust(admission.Admit(ctx, hostA, passwordA, "worker-skills/1"))
-	supported := bridgeMust(admission.Admit(ctx, hostB, passwordB, "worker-skills/1"))
+	older := bridgeMust(admission.Admit(ctx, hostA, passwordA, true))
+	supported := bridgeMust(admission.Admit(ctx, hostB, passwordB, true))
 	if older.WorkerSkillsVersion != "" || leaseB.WorkerSkillsVersion != "" || supported.WorkerSkillsVersion != "1" {
 		t.Fatalf("Skills capability should require a pinned combination, a client offer, and current Pod evidence: %q, %q, %q",
 			older.WorkerSkillsVersion, leaseB.WorkerSkillsVersion, supported.WorkerSkillsVersion)
 	}
-	_, err := admission.Admit(ctx, hostB, passwordA)
+	_, err := admission.Admit(ctx, hostB, passwordA, false)
 	requireRejected(err, controlplane.PaseoInvalidCredentials)
 
 	var publishedReadError error
@@ -349,13 +349,13 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		return false, nil, nil
 	})
 	publishedReadError = apierrors.NewTooManyRequests("fixture throttled", 1)
-	_, err = admission.Admit(ctx, hostB, passwordB)
+	_, err = admission.Admit(ctx, hostB, passwordB, false)
 	requireRejected(err, controlplane.PaseoTemporary)
 	publishedReadError = apierrors.NewServiceUnavailable("fixture unavailable")
-	_, err = admission.Admit(ctx, hostB, passwordB)
+	_, err = admission.Admit(ctx, hostB, passwordB, false)
 	requireRejected(err, controlplane.PaseoTemporary)
 	publishedReadError = fmt.Errorf("fixture unclassified read failure")
-	_, err = admission.Admit(ctx, hostB, passwordB)
+	_, err = admission.Admit(ctx, hostB, passwordB, false)
 	requireRejected(err, controlplane.PaseoTargetUnavailable)
 	publishedReadError = nil
 
@@ -395,7 +395,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		admit := func(requestCtx context.Context) <-chan admissionReply {
 			reply := make(chan admissionReply, 1)
 			go func() {
-				result, err := admission.Admit(requestCtx, hostB, passwordB)
+				result, err := admission.Admit(requestCtx, hostB, passwordB, false)
 				reply <- admissionReply{result, err}
 			}()
 			return reply
@@ -441,12 +441,12 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		}
 		return dial(ctx, network, address)
 	}
-	_, err = admission.Admit(ctx, hostB, passwordB)
+	_, err = admission.Admit(ctx, hostB, passwordB, false)
 	operator.bridgeDial = dial
 	requireRejected(err, controlplane.PaseoTargetUnavailable)
 	assertTarget(workerB, "")
 	reconcileUntilPublished("pod-a", "pod-b-old")
-	readmittedB := bridgeMust(admission.Admit(ctx, hostB, passwordB))
+	readmittedB := bridgeMust(admission.Admit(ctx, hostB, passwordB, false))
 	if readmittedB.Target != leaseB.Target || !slices.Equal(readmittedB.WorkerProviders, []string{"codex"}) {
 		t.Fatal("admission did not preserve the verified target and installed providers")
 	}
@@ -465,7 +465,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		releasedB.Version.Epoch != leaseB.Version.Epoch || releasedB.Version.Sequence <= leaseB.Version.Sequence {
 		t.Fatalf("release did not fence admission %v: %v", leaseB.Version, releasedB)
 	}
-	_, err = admission.Admit(ctx, hostB, passwordB)
+	_, err = admission.Admit(ctx, hostB, passwordB, false)
 	requireRejected(err, controlplane.PaseoReleased)
 	if absent := bridgeMust(admission.PurgedWorkers(ctx, []string{workerA, workerB})).WorkerIDs; len(absent) != 0 {
 		t.Fatalf("released Worker counted as purged: %v", absent)
@@ -509,7 +509,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertTarget(workerB, "")
-	_, err = admission.Admit(ctx, hostB, passwordB)
+	_, err = admission.Admit(ctx, hostB, passwordB, false)
 	requireRejected(err, controlplane.PaseoTargetChanged)
 	if err := manager.Unregister(ctx, workerB); err != nil {
 		t.Fatal(err)
@@ -527,7 +527,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	if !ok || ipcB.State != workerops.StateHealthy || ipcB.PodUID != string(podB.UID) {
 		t.Fatalf("current WorkerOps must be healthy during the TLS failure: %+v", ipcB)
 	}
-	_, staleErr := admission.Admit(ctx, hostB, passwordB)
+	_, staleErr := admission.Admit(ctx, hostB, passwordB, false)
 	if failure, ok := staleErr.(*controlplane.PaseoAdmissionError); !ok || failure.Stage != "tls_probe" {
 		t.Fatalf("admission must reject the old endpoint with current WorkerOps UID: %v", staleErr)
 	}
@@ -545,7 +545,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	if observed.State != "complete" || observed.Reason != "" {
 		t.Fatalf("current Pod target published but update incomplete: %+v", observed)
 	}
-	wokenB := bridgeMust(admission.Admit(ctx, hostB, passwordB))
+	wokenB := bridgeMust(admission.Admit(ctx, hostB, passwordB, false))
 	if wokenB.ServerID != leaseB.ServerID || wokenB.Target.PodUID != "pod-b-new" ||
 		!slices.Equal(wokenB.WorkerProviders, []string{"codex"}) {
 		t.Fatal("Wake changed logical identity or selected the old Pod")
@@ -558,9 +558,9 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	passwordSecret.UID = types.UID(workerB + "-rotated")
 	passwordSecret.Data["password"] = []byte(passwordA)
 	bridgeMust(secrets.Update(ctx, passwordSecret, metav1.UpdateOptions{}))
-	_, err = admission.Admit(ctx, hostB, passwordB)
+	_, err = admission.Admit(ctx, hostB, passwordB, false)
 	requireRejected(err, controlplane.PaseoInvalidCredentials)
-	readmitted, err := admission.Admit(ctx, hostA, passwordA)
+	readmitted, err := admission.Admit(ctx, hostA, passwordA, false)
 	if err != nil {
 		var failure *controlplane.PaseoAdmissionError
 		if errors.As(err, &failure) {

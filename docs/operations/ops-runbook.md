@@ -252,7 +252,7 @@ PY
 | `paseo-central-bridge` | Central 在 `/etc/paseo-central/bridge` 使用 `worker-ca.pem`、`client.pem` 和 `client.key` |
 | `<containerID>-bridge-tls` | CP 按 Pod UID 签发并由 kubelet 投射 `worker.pem`、`worker.key` 和 `client-ca.pem` |
 
-声明 Worker 终端、Skills 或 Custom OMP 能力的固定组合要求启用 `CONTROL_PLANE_PASEO_EXPOSURE_ENABLED`。关闭时不能创建、唤醒或更新到该组合；不影响不使用常驻 Worker 的 CP 启动。
+声明 Worker 终端或 Skills 能力的固定组合要求启用 `CONTROL_PLANE_PASEO_EXPOSURE_ENABLED`。关闭时不能创建、唤醒或更新到该组合。
 
 两张 Worker mTLS 客户端叶子都使用 `clientAuth` 和唯一 URI `spiffe://agent-platform/worker-bridge/central`，分别持有私钥。Worker 在私网监听 `4601`，WorkerOps 仍使用 `4600`。CP 通过 Service 探测并重验当前 Pod 后发布目标。CP 读回这个目标并核对 UID 后通过准入 API 发给 Central。
 
@@ -401,13 +401,6 @@ Skills 与用户指令的正式提交共用实例资源操作锁，受理前最�
 
 等待中取消/超时不会受理或派发这次请求；受理后客户端断线不撤销已接受操作。commit 报错不归类为可安全重试的“未受理”：结果可能未确认，先刷新核验。传输错误、未确认结果和 `unknown` 同样不自动重放。通用 `resource conflict` 可能来自其他业务前提，不能对所有 409 统一重试。
 
-### 版本化 Custom OMP Agent（#434）
-
-Worker 的固定运行组合须通过 bridge 组合冒烟并在发布清单中声明 `customOmpVersion: "1"`。现有 Worker 通过整组更新取得该能力。Central 通过 `AP-Paseo-Capabilities: custom-omp/1` 请求已授权版本，旧 Central 或旧 Worker 只公布原有 provider。
-
-部署管理员可用 `control-plane custom-omp-grant --db <db> --environment <id> < bundle.json` 接受版本和环境授权。先停止 CP 并备份数据库，提交后启动 CP，由既有对拍更新 Worker 的只读投影。`bundle.json` 包含 `definition`（现有 `agent.yml` 的 JSON 对象）及 `files`（以 `agents/<id>/<revision>/` 或 `assembly/` 开头的路径到文本的映射）。技能、资源文件与经审查的代码工具随版本保留。普通配置及文件不应包含凭据，模型连接和认证继续使用 OMP 原生配置投影。
-
-用新 `revision` 发布更新。已接受的版本内容不能覆盖，旧会话依靠原版本和原生历史键恢复。Paseo Desktop 在工作区新建 Agent 时选择 **Custom OMP Agent**，再从原有模型选择器选取标有版本及实际模型的定义。CP 仅公布同时已授权、且其摘要与当前 Pod 实际挂载的定义内容相符的版本。挂载更新后重新登录即可更新同一 Host 的目录，不会退出已有连接或中断正在执行的轮次。Worker 在打开会话时用所选版本与原生配置启动 SDK。Custom OMP 的历史保存在 OMP PVC 的 `ap-omp/sessions/<Paseo Agent ID>`。
 
 ### MCP 来源与显式应用（#351）
 

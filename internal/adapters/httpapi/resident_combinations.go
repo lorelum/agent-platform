@@ -17,8 +17,15 @@ func (s *Server) handleGetResidentCandidate(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, candidate)
 }
 
+// Keep accepting baseline-v2.58 inputs without making the retired field part
+// of the combination, its response, or any newly persisted state.
+type residentCombinationInput struct {
+	environment.ResidentCombination
+	RetiredOMPVersion string `json:"customOmpVersion"`
+}
+
 func (s *Server) handleSetResidentCandidate(w http.ResponseWriter, r *http.Request) {
-	var candidate environment.ResidentCombination
+	var candidate residentCombinationInput
 	if err := decodeLimitedJSON(w, r, &candidate, maxJSONBodyBytes); err != nil ||
 		len(candidate.Agents) != 2 || candidate.Base.Tag == "" ||
 		candidate.Base.Repository != "ghcr.io/lorelum/agent-platform/resident-worker" ||
@@ -28,17 +35,17 @@ func (s *Server) handleSetResidentCandidate(w http.ResponseWriter, r *http.Reque
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "complete AgentPlatform candidate with matching base, codex and omp tags required")
 		return
 	}
-	if err := s.combinations.SetResidentCandidate(r.Context(), candidate); err != nil {
+	if err := s.combinations.SetResidentCandidate(r.Context(), candidate.ResidentCombination); err != nil {
 		writeResidentOperationError(w, err)
 		return
 	}
-	s.recordAudit(r.Context(), "resident_candidate.register", "resident_candidate", candidate)
-	writeJSON(w, http.StatusOK, candidate)
+	s.recordAudit(r.Context(), "resident_candidate.register", "resident_candidate", candidate.ResidentCombination)
+	writeJSON(w, http.StatusOK, candidate.ResidentCombination)
 }
 
 type residentUpdateRequest struct {
-	Revision *int64                           `json:"revision"`
-	Target   *environment.ResidentCombination `json:"target"`
+	Revision *int64                    `json:"revision"`
+	Target   *residentCombinationInput `json:"target"`
 }
 
 func (s *Server) handleUpdateResident(w http.ResponseWriter, r *http.Request) {
@@ -55,7 +62,7 @@ func (s *Server) handleUpdateResident(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "revision, target and Idempotency-Key are required")
 		return
 	}
-	container, _, err := s.creator.UpdateCombination(r.Context(), r.PathValue("containerID"), r.Header.Get("Idempotency-Key"), *req.Revision, *req.Target)
+	container, _, err := s.creator.UpdateCombination(r.Context(), r.PathValue("containerID"), r.Header.Get("Idempotency-Key"), *req.Revision, req.Target.ResidentCombination)
 	if err != nil {
 		writeResidentOperationError(w, err)
 		return

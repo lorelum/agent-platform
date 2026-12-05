@@ -203,9 +203,9 @@ Skill 和自定义工具可用 `path` 加 `files` 声明影响行为的辅助文
 
 模型和会话设置默认读取 daemon 主机上的 `~/.omp/agent/config.yml` 和 `models.yml`，并沿用该目录的 OMP 模型登录。可通过 daemon 进程的 `AP_OMP_NATIVE_DIR` 指定其他原生配置目录。自定义会话历史和模型缓存保存在 `~/.ap-omp`。发布新版时新建版本目录并递增 `revision`，原会话保存原版本及内容摘要。
 
-### 常驻 OMP worker
+### 旧版独立 daemon Worker
 
-`omp-assets` 随完整常驻镜像组合交付 `ap-omp`，目标 worker 默认从 `/opt/agents/omp/custom-agent` 加载，无需手动安装。已有的全局或单插件禁用设置会保留。若 Paseo 已配置其他待启用的插件，worker 不会自动打开全局开关，以免同时启动它们。
+上述插件适用于加载目录插件的独立 Paseo daemon。新版 Central 管理的 Worker Host 仅提供普通 Codex 和 OMP。旧版独立 daemon Worker 从 `/opt/agents/omp/custom-agent` 加载 `ap-omp`。
 
 定义和装配分别放在现有 OMP PVC 的 `/var/lib/omp-state/ap-omp/agents/<id>/<revision>/` 和 `assembly/assembly.yml`。维护者交付受信工具及定义文件，发布新版时保留旧版本目录。自定义历史、blobs 和会话文件登记也保存在 `ap-omp/`，运行缓存与日志留在容器内。模型配置和登录沿用 worker 的原生 OMP 投影与数据库。MCP 登记使用 `from: omp-native`，引用环境已准入的投影服务 ID。stdio 环境值按字面传递，HTTP 凭据只发往配置端点的 origin。
 

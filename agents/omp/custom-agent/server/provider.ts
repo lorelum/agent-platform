@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { terminateProcess } from '@getpaseo/plugin/server';
 import type { PluginServerContext } from '@getpaseo/plugin/server';
-import { negotiateProviderCapabilities, type ProviderEvent, type ProviderInput, type ProviderRegistration } from '@getpaseo/plugin/server/provider';
+import { negotiateProviderCapabilities, type ProviderEvent, type ProviderInput, type ProviderModel } from '@getpaseo/plugin/server/provider';
 import { z } from 'zod';
 import { definitionRef } from '../shared/agent-definition.ts';
 import { listDefinitions, providerId } from '../shared/definitions.ts';
@@ -79,7 +79,7 @@ function finish(runner: Runner, graceMs = 3000) {
   return runner.shutdown ??= stopRunner(runner, graceMs);
 }
 
-export function createCustomOMPProvider() {
+export default function contribute(server: PluginServerContext) {
   const home = process.env.AP_OMP_HOME ?? join(homedir(), '.ap-omp');
   const nativeDir = process.env.AP_OMP_NATIVE_DIR ?? join(homedir(), '.omp', 'agent');
   const root = join(home, 'agents');
@@ -88,6 +88,14 @@ export function createCustomOMPProvider() {
   const bun = process.env.AP_OMP_BUN ?? 'bun';
   const runnerEnv = { ...process.env, PI_CODING_AGENT_DIR: agentDir, XDG_DATA_HOME: dataDir };
   const allRunners = new Set<Runner>();
+  let warm: { cwd: string; runner: Runner; expires: ReturnType<typeof setTimeout> } | undefined;
+  let disposed = false;
+  function takeWarm() {
+    const reserved = warm;
+    warm = undefined;
+    if (reserved) clearTimeout(reserved.expires);
+    return reserved?.runner;
+  }
   function startRunner(cwd: string): Runner {
     const child = spawn(bun, [runtime.entry], {
       cwd, stdio: 'pipe', windowsHide: true, env: runnerEnv, detached: process.platform !== 'win32',
@@ -97,13 +105,33 @@ export function createCustomOMPProvider() {
     allRunners.add(runner);
     child.stderr.pipe(process.stderr, { end: false });
     child.stdin.on('error', () => child.kill());
+    child.once('error', error => {
+      if (warm?.runner === runner) console.error('Could not prepare OMP runtime', error.message);
+    });
     child.once('close', () => {
       closed.resolve();
       allRunners.delete(runner);
+      if (warm?.runner === runner) takeWarm();
     });
     return runner;
   }
-  const registration: ProviderRegistration = {
+  server.handle(listDefinitions, async ({ workspaceId }, { paseo }) => {
+    const [catalog, workspace] = await Promise.all([
+      listDefinitionsOnHost(root),
+      workspaceId ? paseo.workspaces.ref(workspaceId).refresh().catch(() => null) : null,
+    ]);
+    if (!disposed && catalog.definitions.length && workspace?.workspaceDirectory && !warm) {
+      const cwd = resolve(workspace.workspaceDirectory);
+      const runner = startRunner(cwd);
+      const expires = setTimeout(() => {
+        takeWarm();
+        void finish(runner).catch(error => console.error('Could not close prepared OMP runtime', error));
+      }, 15_000);
+      warm = { cwd, runner, expires };
+    }
+    return catalog;
+  });
+  server.registerProvider({
     id: providerId,
     label: 'Custom OMP Agent',
     icon: 'client/agentplatform.svg',
@@ -159,7 +187,8 @@ export function createCustomOMPProvider() {
         if (config.model && config.model !== content.definition.model) throw new Error('The model is fixed by the Agent definition');
         const key = saved?.key ?? randomUUID();
         const cwd = resolve(config.cwd);
-        const runner = startRunner(cwd);
+        const prepared = warm?.cwd === cwd ? takeWarm() : undefined;
+        const runner = prepared?.child.exitCode === null && prepared.child.signalCode === null ? prepared : startRunner(cwd);
         const { child } = runner;
         const startup = Promise.withResolvers<true>();
         runners.set(sessionId, runner);
@@ -259,7 +288,9 @@ export function createCustomOMPProvider() {
             try {
               const { definitions } = await listDefinitionsOnHost(root);
               const ids = [...new Set(definitions.map(definition => definition.model))];
-              const models = ids.map(id => ({ id, label: id }));
+              const models: ProviderModel[] = ids.length ? JSON.parse((await run(bun, [runtime.entry, '--catalog', ...ids], {
+                env: runnerEnv, windowsHide: true, timeout: 8000,
+              })).stdout) : [];
               emit({ type: 'catalog', requestId: input.requestId, catalog: { models, modes: [], defaultModel: models[0]?.id } });
             } catch {
               failed(input.requestId, 'Could not read the OMP model catalog');
@@ -323,15 +354,10 @@ export function createCustomOMPProvider() {
         },
       };
     },
-  };
-  return { registration, list: () => listDefinitionsOnHost(root), dispose: async () => {
+  });
+  return async () => {
+    disposed = true;
+    takeWarm();
     await Promise.all([...allRunners].map(runner => finish(runner)));
-  } };
-}
-
-export default function contribute(server: PluginServerContext) {
-  const provider = createCustomOMPProvider();
-  server.handle(listDefinitions, provider.list);
-  server.registerProvider(provider.registration);
-  return provider.dispose;
+  };
 }

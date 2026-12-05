@@ -356,12 +356,6 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 		}
 		dep.Spec.Template.Annotations["agentplatform.io/plugin-install-version"] = spec.PluginInstallVersion
 	}
-	if spec.CustomOMPVersion == "1" {
-		if dep.Spec.Template.Annotations == nil {
-			dep.Spec.Template.Annotations = map[string]string{}
-		}
-		dep.Spec.Template.Annotations["agentplatform.io/custom-omp-version"] = spec.CustomOMPVersion
-	}
 	if spec.WorkerSkillsVersion == "1" {
 		if dep.Spec.Template.Annotations == nil {
 			dep.Spec.Template.Annotations = map[string]string{}
@@ -465,9 +459,6 @@ func renderConfigMap(spec environment.WorkerSpec) (corev1.ConfigMap, error) {
 	}
 	if spec.OMP != nil {
 		cm.Data[CMKeyOMPConfigYML] = spec.OMP.ConfigYAML
-		if spec.CustomOMPVersion == "1" && spec.Config.CustomOMPJSON != "" {
-			cm.Data["custom-omp.json"] = spec.Config.CustomOMPJSON
-		}
 	}
 	return cm, nil
 }

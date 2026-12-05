@@ -32,10 +32,10 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 		}
 	}
 	setHTTPTestCreator(s, newHTTPTestCreator(fixtureStore(s), nil, nil, nil, s.cfg, nil))
-	first := `{"base":{"repository":"ghcr.io/lorelum/agent-platform/resident-worker","tag":"baseline-v4.0"},"agents":{"codex":{"repository":"ghcr.io/lorelum/agent-platform/codex-assets","tag":"baseline-v4.0"},"omp":{"repository":"ghcr.io/lorelum/agent-platform/omp-assets","tag":"baseline-v4.0"}}}`
+	first := `{"customOmpVersion":"1","base":{"repository":"ghcr.io/lorelum/agent-platform/resident-worker","tag":"baseline-v4.0"},"agents":{"codex":{"repository":"ghcr.io/lorelum/agent-platform/codex-assets","tag":"baseline-v4.0"},"omp":{"repository":"ghcr.io/lorelum/agent-platform/omp-assets","tag":"baseline-v4.0"}}}`
 	next := strings.ReplaceAll(first, "baseline-v4.0", "baseline-v5.0")
-	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", first); rec.Code != http.StatusOK {
-		t.Fatalf("candidate: %d %s", rec.Code, rec.Body.String())
+	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", first); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "customOmpVersion") {
+		t.Fatalf("legacy candidate must be accepted without echoing the retired capability: %d %s", rec.Code, rec.Body.String())
 	}
 	mixed := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", strings.Replace(first, "baseline-v4.0", "baseline-v5.0", 1))
 	if mixed.Code != http.StatusBadRequest || decodeError(t, mixed).Error.Code != "INVALID_ARGUMENT" {
@@ -44,7 +44,7 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 	if unchanged, err := fixtureStore(s).GetResidentCandidate(context.Background()); err != nil || unchanged.Base.Tag != "baseline-v4.0" {
 		t.Fatalf("rejected mixture changed the complete candidate: %+v err=%v", unchanged, err)
 	}
-	for _, body := range []string{`{"tag":"baseline-v4.0","agents":{}}`, `{}`} {
+	for _, body := range []string{`{"tag":"baseline-v4.0","agents":{}}`, `{}`, strings.Replace(first, "customOmpVersion", "unknownCapability", 1)} {
 		if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", body); rec.Code != http.StatusBadRequest {
 			t.Fatalf("obsolete or incomplete registration admitted: %d %s", rec.Code, rec.Body.String())
 		}
@@ -124,7 +124,10 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 		t.Fatalf("stale instance revision accepted: %d", rec.Code)
 	}
 	target.Base.Tag = "baseline-v5.0"
-	if rec := update("op", map[string]any{"revision": 0, "target": target}); rec.Code != http.StatusAccepted {
+	if rec := update("op", map[string]any{"revision": 0, "target": struct {
+		environment.ResidentCombination
+		LegacyVersion string `json:"customOmpVersion"`
+	}{target, "1"}}); rec.Code != http.StatusAccepted {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := doBodyReq(t, s.Handler(), "PUT", "/v1/resident-candidate", "test-token", first); rec.Code != http.StatusOK {

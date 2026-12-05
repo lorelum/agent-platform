@@ -2823,11 +2823,6 @@ export interface components {
              */
             pluginInstallVersion?: "1" | "2";
             /**
-             * @description Fixed combination supporting the versioned OMP SDK runner over the resident bridge.
-             * @enum {string}
-             */
-            customOmpVersion?: "1";
-            /**
              * @description Fixed combination with a verified private terminal listener. Older combinations omit the field and retain their existing network policy selection.
              * @enum {string}
              */

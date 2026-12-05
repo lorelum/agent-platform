@@ -52,12 +52,6 @@ func main() {
 		}
 		return
 	}
-	if handled, err := runCustomOMPCommand(context.Background(), os.Args[1:], os.Stdin); handled {
-		if err != nil {
-			log.Fatal(err)
-		}
-		return
-	}
 	// --adopt-worker <id>：存量 worker 纳管登记（#91，一次执行退出）——
 	// 读现网快照 → 归属校验 → owned Secret 读回 → DB（running + refs adopted）。
 	adoptID := flag.String("adopt-worker", "", "存量 worker 纳管登记（container id；执行后退出）")

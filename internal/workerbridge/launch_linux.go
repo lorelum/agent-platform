@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -13,15 +12,12 @@ import (
 )
 
 const (
-	bridgeBwrap    = "/usr/libexec/worker-bridge/bwrap"
-	codexBinary    = "/opt/agents/codex/node_modules/.bin/codex"
-	ompBinary      = "/opt/agents/omp/bin/omp"
-	ompExtension   = "/opt/paseo-worker-assets/paseo-background-work.mjs"
-	customOMPEntry = "/opt/agents/omp/custom-agent/runtime/worker.ts"
-	workspace      = "/workspace"
+	bridgeBwrap  = "/usr/libexec/worker-bridge/bwrap"
+	codexBinary  = "/opt/agents/codex/node_modules/.bin/codex"
+	ompBinary    = "/opt/agents/omp/bin/omp"
+	ompExtension = "/opt/paseo-worker-assets/paseo-background-work.mjs"
+	workspace    = "/workspace"
 )
-
-var customOMPID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 func workspaceDir(rootPath, cwd string) (*os.File, error) {
 	rel, err := filepath.Rel(rootPath, cwd)
@@ -42,9 +38,6 @@ func workspaceDir(rootPath, cwd string) (*os.File, error) {
 
 func fixedCommand(req startRequest, dir *os.File) (*exec.Cmd, error) {
 	var cmd *exec.Cmd
-	if req.Launch != "omp-custom-agent" && req.CustomOMP != nil {
-		return nil, fmt.Errorf("custom OMP options on a different launch")
-	}
 	switch req.Launch {
 	case "codex-app-server":
 		if req.OMP != nil {
@@ -70,13 +63,6 @@ func fixedCommand(req startRequest, dir *os.File) (*exec.Cmd, error) {
 			return nil, fmt.Errorf("matching OMP background-work extension is missing at %s", ompExtension)
 		}
 		cmd = exec.Command(ompBinary, args...)
-	case "omp-custom-agent":
-		ref := req.CustomOMP
-		if req.Codex != nil || req.OMP != nil || ref == nil || !customOMPID.MatchString(ref.ConfigID) ||
-			ref.Revision < 1 || ref.Revision > 1<<53-1 || !validWriterKey(req.writerKey) {
-			return nil, fmt.Errorf("invalid custom OMP launch")
-		}
-		cmd = exec.Command("/opt/agents/omp/bin/bun", customOMPEntry, req.writerKey, ref.ConfigID, strconv.FormatInt(ref.Revision, 10))
 	default:
 		return nil, fmt.Errorf("unsupported launch item")
 	}
@@ -91,20 +77,15 @@ func isolatedCommand(req startRequest, dir *os.File) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	if req.Launch == "omp-custom-agent" {
-		return namespaceCommand(bridgeBwrap, cmd, "--tmpfs", "/tmp"), nil
-	}
 	return namespaceCommand(bridgeBwrap, cmd), nil
 }
 
-func namespaceCommand(bwrap string, native *exec.Cmd, mounts ...string) *exec.Cmd {
+func namespaceCommand(bwrap string, native *exec.Cmd) *exec.Cmd {
 	args := []string{
 		"--unshare-user", "--unshare-pid", "--die-with-parent", "--dev-bind", "/", "/",
 		"--tmpfs", "/etc/worker-bridge", "--tmpfs", "/etc/ipc", "--tmpfs", "/root/.paseo",
-		"--tmpfs", terminalHome, "--proc", "/proc",
+		"--tmpfs", terminalHome, "--proc", "/proc", "--",
 	}
-	args = append(args, mounts...)
-	args = append(args, "--")
 	cmd := exec.Command(bwrap, append(args, native.Args...)...)
 	cmd.Dir, cmd.Env = native.Dir, native.Env
 	return cmd

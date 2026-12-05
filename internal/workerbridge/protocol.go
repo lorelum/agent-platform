@@ -40,19 +40,12 @@ func validWriterKey(key string) bool {
 }
 
 type startRequest struct {
-	Type      string          `json:"type"`
-	PodUID    string          `json:"podUid"`
-	Launch    string          `json:"launch"`
-	CWD       string          `json:"cwd"`
-	Codex     *codexStart     `json:"codex,omitempty"`
-	OMP       *ompStart       `json:"omp,omitempty"`
-	CustomOMP *customOMPStart `json:"customOmp,omitempty"`
-	writerKey string
-}
-
-type customOMPStart struct {
-	ConfigID string `json:"configId"`
-	Revision int64  `json:"revision"`
+	Type   string      `json:"type"`
+	PodUID string      `json:"podUid"`
+	Launch string      `json:"launch"`
+	CWD    string      `json:"cwd"`
+	Codex  *codexStart `json:"codex,omitempty"`
+	OMP    *ompStart   `json:"omp,omitempty"`
 }
 
 type codexStart struct {

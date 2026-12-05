@@ -186,7 +186,6 @@ def main():
     candidate = {"base": image_spec(args.base), "agents": {"codex": image_spec(args.codex), "omp": image_spec(args.omp)}, "ghVersion": "2.97.0", "mcpVersion": "1", "larkVersion": "1.0.99"}
     verify(args.base, args.codex, args.omp, args.plugins_only, args.http_test, args.identity)
     candidate["pluginInstallVersion"] = "2"
-    candidate["customOmpVersion"] = "1"
     candidate["workerTerminalVersion"] = "1"
     candidate["workerSkillsVersion"] = "1"
     if args.candidate:

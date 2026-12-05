@@ -10,14 +10,12 @@ import (
 	"log/slog"
 	"net"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/apperr"
-	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/environment"
 	"github.com/lorelum/agent-platform/internal/workerprotocol"
 )
@@ -133,16 +131,15 @@ func (s *PaseoAdmission) beginObservation() PaseoObservationVersion {
 }
 
 type PaseoAdmissionResult struct {
-	WorkerID            string                         `json:"workerId"`
-	Version             PaseoObservationVersion        `json:"version"`
-	Revision            uint64                         `json:"revision"`
-	ServerID            string                         `json:"serverId"`
-	Target              PaseoExecutionTarget           `json:"target"`
-	TerminalURL         string                         `json:"terminalUrl,omitempty"`
-	WorkerSkillsVersion string                         `json:"workerSkillsVersion,omitempty"`
-	WorkerProviders     []string                       `json:"workerProviders"`
-	CustomOMPAgents     []agentconfig.CustomOMPSummary `json:"customOmpAgents,omitempty"`
-	Permissions         []string                       `json:"permissions"`
+	WorkerID            string                  `json:"workerId"`
+	Version             PaseoObservationVersion `json:"version"`
+	Revision            uint64                  `json:"revision"`
+	ServerID            string                  `json:"serverId"`
+	Target              PaseoExecutionTarget    `json:"target"`
+	TerminalURL         string                  `json:"terminalUrl,omitempty"`
+	WorkerSkillsVersion string                  `json:"workerSkillsVersion,omitempty"`
+	WorkerProviders     []string                `json:"workerProviders"`
+	Permissions         []string                `json:"permissions"`
 }
 
 type paseoPrincipal struct {
@@ -181,7 +178,6 @@ type paseoWorkerEvidence struct {
 	target        PaseoExecutionTarget
 	terminalURL   string
 	skillsVersion string
-	custom        []agentconfig.CustomOMPSummary
 }
 
 // PurgedWorkers confirms permanent absence before Central deletes local data.
@@ -242,7 +238,7 @@ func paseoWorkerRefs(before *environment.Container) (*environment.K8sRefs, []str
 	return &refs, providers, nil
 }
 
-func (s *PaseoAdmission) current(ctx context.Context, before *environment.Container, refs *environment.K8sRefs, principal paseoPrincipal, customOMP, skills bool) (paseoWorkerEvidence, error) {
+func (s *PaseoAdmission) current(ctx context.Context, before *environment.Container, refs *environment.K8sRefs, principal paseoPrincipal, skills bool) (paseoWorkerEvidence, error) {
 	var worker paseoWorkerEvidence
 	start := time.Now()
 	var identityElapsed, targetElapsed, principalRecheckElapsed time.Duration
@@ -278,13 +274,6 @@ func (s *PaseoAdmission) current(ctx context.Context, before *environment.Contai
 	if skills && s.environment.WorkerSkillsAvailable(ctx, uid, dns) {
 		skillsVersion = "1"
 	}
-	var custom []agentconfig.CustomOMPSummary
-	if customOMP {
-		custom, err = s.projectedCustomOMP(ctx, before.ID, target)
-		if err != nil {
-			slog.DebugContext(ctx, "Custom OMP catalog not advertised", "worker", before.ID, "err", err)
-		}
-	}
 	// Principal and capability probes can call Central recursively. Finish them
 	// before rechecking the lifecycle and Pod evidence in Admit.
 	start = time.Now()
@@ -299,10 +288,10 @@ func (s *PaseoAdmission) current(ctx context.Context, before *environment.Contai
 	if err := ctx.Err(); err != nil {
 		return worker, paseoCheckFailure("principal_recheck", err)
 	}
-	return paseoWorkerEvidence{serverID: serverID, target: target, terminalURL: terminalURL, skillsVersion: skillsVersion, custom: custom}, nil
+	return paseoWorkerEvidence{serverID: serverID, target: target, terminalURL: terminalURL, skillsVersion: skillsVersion}, nil
 }
 
-func (s *PaseoAdmission) Admit(ctx context.Context, host, password string, capabilities ...string) (PaseoAdmissionResult, error) {
+func (s *PaseoAdmission) Admit(ctx context.Context, host, password string, offerSkills bool) (PaseoAdmissionResult, error) {
 	id, ok := strings.CutSuffix(strings.ToLower(host), "."+s.suffix)
 	if !ok || !paseoWorkerID.MatchString(id) {
 		return PaseoAdmissionResult{}, paseoFailure(PaseoUnknownWorker)
@@ -334,15 +323,10 @@ func (s *PaseoAdmission) Admit(ctx context.Context, host, password string, capab
 	if err != nil {
 		return PaseoAdmissionResult{}, err
 	}
-	_, hasOMP := refs.Combination.Agents["omp"]
-	customOMP := hasOMP && refs.Combination.CustomOMPVersion == "1" && slices.Contains(capabilities, "custom-omp/1")
-	skills := refs.Combination.WorkerSkillsVersion == "1" && slices.Contains(capabilities, "worker-skills/1")
-	worker, err := s.current(ctx, &before, refs, principal, customOMP, skills)
+	skills := offerSkills && refs.Combination.WorkerSkillsVersion == "1"
+	worker, err := s.current(ctx, &before, refs, principal, skills)
 	if err != nil {
 		return PaseoAdmissionResult{}, err
-	}
-	if len(worker.custom) != 0 {
-		providers = append([]string{agentconfig.CustomOMPProvider}, providers...)
 	}
 	// WorkerOps can call Central while CP holds a lifecycle operation lock.
 	// Compare the durable status revision and current authenticated Pod without
@@ -374,45 +358,6 @@ func (s *PaseoAdmission) Admit(ctx context.Context, host, password string, capab
 		TerminalURL:         worker.terminalURL,
 		WorkerSkillsVersion: worker.skillsVersion,
 		WorkerProviders:     providers,
-		CustomOMPAgents:     worker.custom,
 		Permissions:         []string{"daemon.read", "daemon.manage", "tunnel.manage", "access.manage", "workspace.read", "workspace.write", "workspace.manage", "automation.manage", "hub.execute"},
 	}, nil
-}
-
-func (s *PaseoAdmission) projectedCustomOMP(ctx context.Context, id string, target PaseoExecutionTarget) ([]agentconfig.CustomOMPSummary, error) {
-	source, ok := s.accounts.(customOMPSource)
-	if !ok {
-		return nil, nil
-	}
-	bundles, err := source.CustomOMPBundles(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if len(bundles) == 0 {
-		return nil, nil
-	}
-	mounted, err := s.environment.WorkerCustomOMPDigests(ctx, target.PodUID, target.TLSServerName)
-	if err != nil {
-		return nil, err
-	}
-	return matchProjectedCustomOMP(bundles, mounted)
-}
-
-func matchProjectedCustomOMP(bundles []agentconfig.CustomOMPBundle, mounted []string) ([]agentconfig.CustomOMPSummary, error) {
-	var custom []agentconfig.CustomOMPSummary
-	for _, bundle := range bundles {
-		encoded, err := json.Marshal(bundle)
-		if err != nil {
-			return nil, err
-		}
-		if !slices.Contains(mounted, fmt.Sprintf("%x", sha256.Sum256(encoded))) {
-			continue
-		}
-		info, err := bundle.Summary()
-		if err != nil {
-			return nil, err
-		}
-		custom = append(custom, info)
-	}
-	return custom, nil
 }

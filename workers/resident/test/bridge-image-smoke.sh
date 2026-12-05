@@ -38,11 +38,7 @@ openssl rand -hex 24 | tr -d '\n' > "$fixture/ipc-token"
 mkdir "$fixture/omp-config"
 printf '%s\n' '{"setupVersion":2,"enabledModels":["offline/smoke"],"modelRoles":{"default":"offline/smoke"}}' > "$fixture/omp-config/config.yml"
 printf '%s\n' '{"providers":{"offline":{"api":"openai-completions","baseUrl":"http://127.0.0.1:18765/v1","apiKey":"smoke-only","models":[{"id":"smoke","name":"Offline smoke","contextWindow":400000,"maxTokens":16384}]}}}' > "$fixture/omp-config/models.yml"
-cat > "$fixture/custom-omp.json" <<'JSON'
-[{"definition":{"schemaVersion":1,"id":"bridge-smoke","revision":1,"name":"Bridge smoke v1","model":"offline/smoke","instructions":"prompt.md","tools":[]},"files":{"agents/bridge-smoke/1/prompt.md":"First revision."}},{"definition":{"schemaVersion":1,"id":"bridge-smoke","revision":2,"name":"Bridge smoke v2","model":"offline/smoke","instructions":"prompt.md","tools":[]},"files":{"agents/bridge-smoke/2/prompt.md":"Second revision."}}]
-JSON
 cp workers/resident/test/bridge-image-probe.mjs "$fixture/probe.mjs"
-cp workers/resident/test/bridge-custom-omp-probe.mjs "$fixture/"
 cat > "$fixture/codex" <<'SH'
 #!/bin/sh
 set -eu
@@ -74,7 +70,6 @@ start_worker() {
     --tmpfs /workspace --tmpfs /root/.codex --tmpfs /var/lib/worker-content \
     --tmpfs /var/lib/omp-state \
     --mount "type=bind,src=$fixture/omp-config,dst=/etc/omp-config,readonly" \
-    --mount "type=bind,src=$fixture/custom-omp.json,dst=/etc/codex-config/custom-omp.json,readonly" \
     --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
     --mount "$programs,readonly" \
     -e IPC_TOKEN_FILE=/fixture/ipc-token \
