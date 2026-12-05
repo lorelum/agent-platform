@@ -153,14 +153,8 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, input *controlpla
 	}
 	defer tx.Rollback()
 	if idempotencyKey != "" {
-		var stored environment.Container
-		var resources, profile, config, refs, key, hash, failureReason, snapshot sql.NullString
 		row := tx.QueryRowContext(ctx, containerSelect+` WHERE idempotency_key = ? AND COALESCE(owner_user_id,'')=?`, idempotencyKey, accounts.OwnerID(ctx))
-		if scanErr := row.Scan(&stored.ID, &stored.Name, &stored.Framework, &stored.Status, &failureReason, &resources, &profile, &config, &stored.DesiredRevision, &refs, &key, &hash, &stored.CreatedAt, &stored.UpdatedAt, &snapshot, &stored.DisabledRelease, &stored.OwnerUserID); scanErr == nil {
-			stored.CatalogSnapshotJSON = snapshot.String
-			stored.FailureReason = failureReason.String
-			stored.ResourcesJSON, stored.CatalogProfileID, stored.ConfigJSON, stored.K8sRefsJSON = resources.String, profile.String, config.String, refs.String
-			stored.IdempotencyKey, stored.CreateRequestHash = key.String, hash.String
+		if stored, scanErr := scanContainer(row); scanErr == nil {
 			if stored.CreateRequestHash != requestHash {
 				return environment.Container{}, false, fmt.Errorf("idempotency key reused with different request: %w", apperr.ErrConflict)
 			}
