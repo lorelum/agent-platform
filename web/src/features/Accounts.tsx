@@ -25,7 +25,7 @@ export function AccountSettings() {
   return <div className="page account-page">
     <div className="page-head"><h1>个人账号</h1></div>
     <div className="account-settings">
-      {user.mustChangePassword ? <InfoBanner title="请先修改临时密码">首次改密完成前仅开放个人账号页；改密后重新登录即可使用其他功能。</InfoBanner> : null}
+      {user.mustChangePassword ? <InfoBanner title="请修改临时密码，随后重新登录。" /> : null}
       <section className="settings-section">
         <h3>基本信息</h3>
         <div className="account-group">
@@ -129,7 +129,7 @@ function UserDialog({ action, onClose, onSaved }: { action: UserAction; onClose:
   const title = action.mode === 'create' ? '创建用户' : action.mode === 'reset' ? '重置密码' : action.user.enabled ? '禁用用户' : '启用用户';
   return <Dialog title={title} onDismiss={onClose} dismissDisabled={busy}>
     {effects ? <div className="stack">
-      <InfoBanner title={effects.user.enabled ? '账号已启用' : '账号已禁用'}>旧浏览器会话不会恢复。下面的受理不代表 Pod 已停止或已恢复；忙碌/失败项需管理员显式处理。</InfoBanner>
+      <InfoBanner title={effects.user.enabled ? '账号已启用' : '账号已禁用'}>请查看各环境的处理结果。</InfoBanner>
       {effects.error ? <p role="alert">{effects.error}</p> : null}
       <div className="table-scroll"><table className="table"><thead><tr><th>环境</th><th>本次结果</th><th>状态 / 缩容</th><th>处理依据</th></tr></thead><tbody>{effects.workers.map((worker) => <tr key={worker.id}>
         <td><Link to={`/environments/${encodeURIComponent(worker.id)}?scope=management`}>{worker.id}</Link></td>

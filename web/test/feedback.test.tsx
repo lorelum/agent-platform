@@ -128,7 +128,7 @@ it('locks Codex application to the current environment and waits for operation-s
     '/v1/containers/example/catalog-profile',
     '/v1/containers/example/catalog-profile?operationId=operation-a',
   ]);
-  expect(host.querySelector('.assembly-notices [role="status"]')?.textContent).toContain('Example · Codex 模型目录：已受理，后台处理中');
+  expect(host.querySelector('.assembly-notices [role="status"]')?.textContent).toContain('Example · Codex 模型目录：处理中');
   expect(host.querySelector('.env-apply-result')).toBeNull();
   await act(async () => finishOperation(Response.json({
     containerId: 'example', profileId: 'catalog-a', operationId: 'operation-a', status: 'unknown',

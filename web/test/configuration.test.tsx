@@ -10,6 +10,7 @@ import ContainerDetail from '../src/features/environments/ContainerDetail';
 import { RuntimeUpdatePanel } from '../src/features/environments/RuntimeUpdatePanel';
 import Gateway from '../src/features/gateway/Gateway';
 import OmpConfigEditor from '../src/features/assembly/OmpConfigEditor';
+import MCP from '../src/features/assembly/MCP';
 import YamlEditor from '../src/shared/YamlEditor';
 import { EditorView } from '@codemirror/view';
 import { gatewayKeys, PROTOCOLS } from '../src/features/gateway/gateway-helpers';
@@ -134,6 +135,43 @@ async function refreshSlot() {
   });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 }
+
+it('applies a private MCP with reload once and does not offer resend after an unknown result', async () => {
+  const source = { id: 'mcp-private', name: 'Private fixture', revision: 2, enabled: false, transport: 'http', url: 'https://fixture.example' };
+  client.setQueryData(['mcp-sources'], { items: [source] });
+  client.setQueryData(['session'], { id: 'operator', admin: false });
+  client.setQueryData(['containers', 'injection-targets'], [{ id: 'example', name: 'Example', status: 'running', agents: ['omp'] }]);
+  const baseFetch = fetch;
+  const path = '/v1/containers/example/mcp';
+  const posts: Array<{ path: string; body: unknown }> = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === `/v1/public-copies/mcp/${source.id}`) return Response.json({});
+    if (init?.method === 'POST' && (url === `${path}/preview` || url === path)) {
+      posts.push({ path: url, body: JSON.parse(String(init.body)) });
+      if (url === `${path}/preview`) return Response.json({ confirmation: 'private-token' });
+      return Response.json({ error: { code: 'INTERNAL', message: '提交超时' } }, { status: 503 });
+    }
+    return baseFetch(url, init);
+  });
+
+  await mount(<MCP />);
+  await click('应用', host);
+  const dialog = document.querySelector('[role="dialog"]')!;
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="MCP 应用目标环境"]')!.click());
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent?.trim() === 'Example');
+  expect(option).toBeDefined();
+  await act(async () => option!.click());
+  expect(dialog.textContent).toContain('不会启用此 MCP');
+  expect(posts).toEqual([]);
+  await click('确认应用', dialog);
+  const request = { agents: ['omp'], sourceIds: [], upsertSourceId: source.id, reload: true };
+  expect(posts).toEqual([
+    { path: `${path}/preview`, body: request },
+    { path, body: { ...request, confirmation: 'private-token' } },
+  ]);
+  expect(dialog.textContent).toContain('提交结果未确认');
+  expect([...dialog.querySelectorAll('button')].some((item) => item.textContent?.includes('确认应用'))).toBe(false);
+});
 
 describe('environment Desktop login', () => {
   it.each([

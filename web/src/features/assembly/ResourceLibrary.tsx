@@ -499,7 +499,6 @@ function ApplyPublic({
   const environments = useQuery(injectionTargets);
   const [selected, setSelected] = useState('');
   const [checked, setChecked] = useState<MCPAgent[]>([]);
-  const [reload, setReload] = useState(false);
   const [binding, setBinding] = useState<Binding>({});
   const [receipt, setReceipt] = useState<{ value: Schemas['PublicApplyResult']; startedAt: number } | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -523,7 +522,7 @@ function ApplyPublic({
   const agents = availableAgents.length === 1 ? availableAgents : availableAgents.filter((value) => checked.includes(value));
   const canApply = !!target && (!version.mcp || agents.length > 0) && bindingComplete(version, binding);
   const result = useOperationStatus(selected, version.mcp ? 'mcp' : version.instruction ? 'instructions' : null, receipt?.value ?? null, receipt?.startedAt ?? 0);
-  const request: Schemas['PublicApplyRequest'] = version.mcp ? { agents, reload, binding } : { agent: fixedAgent, reload };
+  const request: Schemas['PublicApplyRequest'] = version.mcp ? { agents, reload: true, binding } : { agent: fixedAgent, ...(version.instruction ? { reload: true } : {}) };
   async function apply() {
     if (writing.current || !canApply || receipt) return;
     writing.current = true;
@@ -575,14 +574,10 @@ function ApplyPublic({
         <>
           <MCPAgentChoices agents={availableAgents} selected={agents} onChange={(value) => { setChecked(value); setError(null); }} disabled={busy} />
           {agents.length > 0 ? <PublicBindings source={version.mcp} value={binding} onChange={setBinding} /> : null}
+          {!version.mcp.enabled ? <p className="muted">将写入停用配置，不会启用此 MCP。</p> : null}
         </>
       ) : null}
-      {!result && version.kind !== 'plugin' ? (
-        <label className="resource-reload">
-          <input type="checkbox" checked={reload} onChange={(event) => setReload(event.target.checked)} />
-          <span>Reload 兼容会话</span>
-        </label>
-      ) : null}
+      {!result && plugin ? <p className="muted">安装第三方代码，新会话生效。实际版本以回读为准。</p> : null}
       <ErrorBanner error={error ?? native.error ?? environments.error} />
       {result ? (
         <>

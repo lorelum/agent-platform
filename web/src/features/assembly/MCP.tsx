@@ -157,11 +157,12 @@ export default function MCP() {
       )}
       </> : null}
       {editing ? <MCPSourceDialog source={editing} env={env} headers={headers} onChange={(value) => { setEditing(value); setDirty(true); }} onEnvChange={(value) => { setEnv(value); setDirty(true); }} onHeadersChange={(value) => { setHeaders(value); setDirty(true); }} onSubmit={save} onClose={dismiss} busy={busy} error={error} protection={protection} /> : null}
-      {applying?.id ? <ApplyMCPDialog sourceId={applying.id} name={applying.name} environments={environments.data ?? []} onClose={() => setApplying(null)} /> : null}
+      {applying?.id ? <ApplyMCPDialog sourceId={applying.id} name={applying.name} enabled={applying.enabled} environments={environments.data ?? []} onClose={() => setApplying(null)} /> : null}
       {deleting ? (
         <Dialog title="删除 MCP" onDismiss={() => setDeleting(null)} dismissDisabled={busy}>
           <div className="stack">
             <div className="field-grid"><span className="resource-name">{deleting.name}</span><span className="badge">资源库</span></div>
+            <p className="muted">只删除资源库配置，不清除已应用到环境的配置。</p>
             <ErrorBanner error={error} />
             <div className="dialog-actions">
               <button type="button" className="btn" disabled={busy} onClick={() => setDeleting(null)}>取消</button>
@@ -174,9 +175,10 @@ export default function MCP() {
   );
 }
 
-function ApplyMCPDialog({ sourceId, name, environments, onClose }: {
+function ApplyMCPDialog({ sourceId, name, enabled, environments, onClose }: {
   sourceId: string;
   name: string;
+  enabled: boolean;
   environments: Schemas['ContainerSummary'][];
   onClose: () => void;
 }) {
@@ -195,7 +197,7 @@ function ApplyMCPDialog({ sourceId, name, environments, onClose }: {
     setBusy(true);
     setError(null);
     const path = `/v1/containers/${encodeURIComponent(worker)}/mcp`;
-    const request = { agents: selected, sourceIds: [], upsertSourceId: sourceId, reload: false };
+    const request = { agents: selected, sourceIds: [], upsertSourceId: sourceId, reload: true };
     const post = (body: object) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     let submitting = false;
     try {
@@ -218,6 +220,7 @@ function ApplyMCPDialog({ sourceId, name, environments, onClose }: {
       {outcome ? <PublicResult result={outcome} /> : <>
         <label className="form-field"><span>目标环境</span><SelectMenu ariaLabel="MCP 应用目标环境" value={worker} onChange={(value) => { setWorker(value); setChecked([]); setError(null); }} disabled={busy || !targets.length} searchable placeholder={targets.length ? '选择运行中的环境' : '暂无可用环境'} options={targets.map((item) => ({ value: item.id, label: item.name }))} /></label>
         <MCPAgentChoices agents={agents} selected={selected} onChange={(value) => { setChecked(value); setError(null); }} disabled={busy} />
+        {!enabled ? <p className="muted">将写入停用配置，不会启用此 MCP。</p> : null}
       </>}
       <ErrorBanner error={error} />
       <div className="dialog-actions">
