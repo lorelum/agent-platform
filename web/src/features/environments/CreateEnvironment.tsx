@@ -10,6 +10,7 @@ import { listLarkConfigs } from '../assembly/lark-api';
 import { listOmpConfigs } from '../assembly/agentconfig/api';
 import { listProfiles } from '../assembly/catalog/api';
 import { listSkillTemplates } from '../assembly/skills-api';
+import { snapshotInitialInstruction } from '../assembly/instructions-api';
 import { providedBindings as gatewayUpstreams } from '../assembly/provided-models';
 import { ErrorBanner, Icon, SelectMenu, YamlEditor, useUnsavedChanges } from '../../shared/ui';
 import { parseYaml } from '../../shared/yaml';
@@ -43,14 +44,8 @@ export default function CreateEnvironment() {
   const [resourcesText, setResourcesText] = useState(RESOURCES_TEMPLATE);
   const [configText, setConfigText] = useState('');
   const [skillTemplateId, setSkillTemplateId] = useState('');
-  const [skillConfirmed, setSkillConfirmed] = useState('');
-  const [instructions, setInstructions] = useState<NonNullable<Schemas['CreateContainerRequest']['instructions']>>([]);
+  const [instructions, setInstructions] = useState<Partial<Record<string, string>>>({});
   const skillTemplates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates, enabled: showMore });
-  const skillPreview = useQuery({
-    queryKey: ['initial-skills-preview', skillTemplateId],
-    enabled: !!skillTemplateId,
-    queryFn: async () => readJson<Schemas['SkillsPreview']>(await authedFetch(`/v1/skill-templates/${skillTemplateId}/preview`, { method: 'POST' })),
-  });
   const [formError, setFormError] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [retryRequest, setRetryRequest] = useState<Schemas['CreateContainerRequest'] | null>(null);
@@ -93,7 +88,7 @@ export default function CreateEnvironment() {
   function toggleAgent(agent: AgentName, checked: boolean) {
     setTouched(true);
     setFormError(null);
-    setInstructions([]);
+    setInstructions({});
     setAgents((current) =>
       checked ? [...new Set([...current, agent])] : current.filter((value) => value !== agent),
     );
@@ -122,8 +117,6 @@ export default function CreateEnvironment() {
       return setFormError('请选择已保存凭据的 Lark 配置，并使用支持 Lark 的运行组合。');
     if (!candidateQuery.data || agents.some((agent) => !candidateQuery.data.agents[agent]))
       return setFormError('当前运行组合未包含所选 Agent。');
-    if (skillTemplateId && (!skillPreview.data || skillConfirmed !== skillPreview.data.confirmation))
-      return setFormError('请确认所选 skill 模板。');
 
     const resourcesParsed = parseYaml(resourcesText);
     if (resourcesParsed.error !== null) return setFormError(`resources：${resourcesParsed.error}`);
@@ -151,19 +144,30 @@ export default function CreateEnvironment() {
     if (needsOmp) request.ompConfigId = ompConfigId;
     if (hasCodex && profileId !== '') request.catalogProfileId = profileId;
     if (config !== undefined) request.config = config;
-    if (instructions.length) request.instructions = instructions;
-    if (skillTemplateId && skillPreview.data) {
-      request.skillTemplateId = skillTemplateId;
-      request.skillConfirmation = skillPreview.data.confirmation;
-    }
-
-    void send(request);
+    const instructionIds = agents.flatMap((agent) => instructions[agent] || []);
+    void send(request, { instructionIds, skillTemplateId });
   }
 
-  async function send(request: Schemas['CreateContainerRequest']) {
+  async function send(request: Schemas['CreateContainerRequest'], initial?: { instructionIds: string[]; skillTemplateId: string }) {
     busyRef.current = true;
     setBusy(true);
     try {
+      if (initial && (initial.instructionIds.length || initial.skillTemplateId)) {
+        try {
+          const [instructionSnapshots, skillSnapshot] = await Promise.all([
+            Promise.all(initial.instructionIds.map(snapshotInitialInstruction)),
+            initial.skillTemplateId ? readJson<Schemas['SkillsPreview']>(await authedFetch(`/v1/skill-templates/${encodeURIComponent(initial.skillTemplateId)}/preview`, { method: 'POST' })) : undefined,
+          ]);
+          if (instructionSnapshots.length) request.instructions = instructionSnapshots;
+          if (skillSnapshot) {
+            request.skillTemplateId = initial.skillTemplateId;
+            request.skillConfirmation = skillSnapshot.confirmation;
+          }
+        } catch (err) {
+          setError(err);
+          return;
+        }
+      }
       const result = await withNetworkGuard(() => createContainer(request, idempotencyKey));
       setTouched(false);
       void queryClient.invalidateQueries({ queryKey: ['environments'] });
@@ -238,6 +242,7 @@ export default function CreateEnvironment() {
                 <input
                   type="checkbox"
                   checked={agents.includes(agent)}
+                  disabled={busy}
                   onChange={(event) => toggleAgent(agent, event.target.checked)}
                 />
                 {agent}
@@ -340,18 +345,15 @@ export default function CreateEnvironment() {
             </div>
             <div className="form-field">
               <span>Skill 模板</span>
-              <SelectMenu ariaLabel="Skill 模板" value={skillTemplateId} onChange={(value) => { setSkillTemplateId(value); setSkillConfirmed(''); setTouched(true); }}
+              <SelectMenu ariaLabel="Skill 模板" value={skillTemplateId} onChange={(value) => { setSkillTemplateId(value); setTouched(true); }}
                 popupClassName="env-create-picker env-create-picker-optional"
                 disabled={busy || skillTemplates.isPending || skillTemplates.isError}
                 options={[{ value: '', label: '不注入', triggerLabel: skillTemplates.isPending ? '读取中…' : undefined }, ...(skillTemplates.data?.items ?? []).map((template) => ({ value: template.id, label: template.name }))]} />
             </div>
-            <ErrorBanner error={skillTemplates.error ?? skillPreview.error} />
-            {skillTemplateId && skillPreview.data ? <div>
-              <p className="muted">注入目录：{skillPreview.data.replace.join('、') || '无'}</p>
-              <label><input type="checkbox" checked={skillConfirmed === skillPreview.data.confirmation} onChange={(event) => setSkillConfirmed(event.target.checked ? skillPreview.data!.confirmation : '')} />确认注入并覆盖同名 skill</label>
-              <button type="button" className="btn btn-small" onClick={() => { setSkillConfirmed(''); void skillPreview.refetch(); }}>刷新预览</button>
-            </div> : null}
-            <InitialInstructions agents={agents} value={instructions} onChange={(value) => { setInstructions(value); setTouched(true); }} />
+            <ErrorBanner error={skillTemplates.error} />
+            <InitialInstructions agents={agents} value={instructions} disabled={busy} onChange={(agent, id) => {
+              setInstructions((current) => ({ ...current, [agent]: id })); setTouched(true);
+            }} />
             <label className="form-field">
               <span>CPU 与内存资源 <span className="required-mark" aria-hidden="true">*</span></span>
               <YamlEditor

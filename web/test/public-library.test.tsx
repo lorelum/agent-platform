@@ -8,6 +8,7 @@ import { expect, it, vi } from 'vitest';
 import type * as UI from '../src/shared/ui';
 import Instructions from '../src/features/assembly/Instructions';
 import { MCPPanel } from '../src/features/assembly/MCPPanel';
+import { ResourceWorkspace } from '../src/features/assembly/ResourceLibrary';
 import type { PublicVersionSummary } from '../src/features/assembly/public-resources-api';
 
 vi.mock('../src/shared/ui', async (original) => ({
@@ -15,24 +16,33 @@ vi.mock('../src/shared/ui', async (original) => ({
   Dialog: ({ title, children, onDismiss }: { title: string; children: ReactNode; onDismiss: () => void }) => <section role="dialog" aria-label={title}><button onClick={onDismiss}>关闭</button>{children}</section>,
 }));
 
-async function mountLibrary(admin = true) {
+async function mountLibrary(admin = true, kind: PublicVersionSummary['kind'] = 'instruction') {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const current: PublicVersionSummary = {
-    id: 'public-v2', resourceId: 'resource', kind: 'instruction', name: 'Shared fixture',
+    id: 'public-v2', resourceId: 'resource', kind, name: 'Shared fixture',
     authorId: 'author', author: 'Author', version: 2, sourceId: 'private-source',
     sourceRevision: 4, publishedAt: '2026-11-17T00:00:00Z', withdrawn: false, current: true, agent: 'codex',
   };
-  const requests: Array<{ path: string; method: string }> = [];
+  const requests: Array<{ path: string; method: string; body?: unknown }> = [];
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
-    requests.push({ path, method: init?.method ?? 'GET' });
-    if (path === '/v1/public-resources?kind=instruction') return Response.json({ items: [current] });
+    requests.push({ path, method: init?.method ?? 'GET', ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) });
+    if (path === `/v1/public-resources?kind=${kind}`) return Response.json({ items: [current] });
     if (path === '/v1/instructions') return Response.json({ items: [] });
-    if (path === '/v1/public-resources/public-v2') return Response.json({ ...current, instruction: { id: current.id, name: current.name, agent: 'codex', revision: current.sourceRevision, content: 'Current publication content' } });
+    if (path === '/v1/public-resources/public-v2') return Response.json({
+      ...current,
+      ...(kind === 'instruction' ? { instruction: { id: current.id, name: current.name, agent: 'codex', revision: current.sourceRevision, content: 'Current publication content' } } : {}),
+      ...(kind === 'mcp' ? { mcp: { id: current.id, name: current.name, revision: current.sourceRevision, enabled: true, transport: 'http', url: 'https://fixture.example' } } : {}),
+      ...(kind === 'plugin' ? { plugin: { agent: 'codex', plugins: [{ id: 'fixture-plugin', name: 'Fixture Plugin' }] } } : {}),
+    });
+    if (path === '/v1/containers/fixture/public-resources/public-v2/preview') return Response.json({ confirmation: 'fixture-token' });
+    if (path === '/v1/containers/fixture/public-resources/public-v2/apply') return Response.json({ status: 'completed' });
+    if (path === '/v1/containers/fixture/plugins/codex') return Response.json({ plugins: [{ id: 'fixture-plugin', version: '1.2.3' }] });
     throw new Error(`Unexpected request: ${path}`);
   }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(['session'], admin ? { id: 'admin', admin } : { id: current.authorId, admin });
-  const router = createMemoryRouter([{ path: '/instructions', element: <Instructions /> }], {
+  client.setQueryData(['containers', 'injection-targets'], [{ id: 'fixture', name: 'Fixture environment', status: 'running', agents: ['codex'] }]);
+  const router = createMemoryRouter([{ path: '/instructions', element: kind === 'instruction' ? <Instructions /> : <ResourceWorkspace kind={kind} actions={null}>{null}</ResourceWorkspace> }], {
     initialEntries: ['/instructions?view=shared&scope=management'],
   });
   const host = document.createElement('div');
@@ -80,6 +90,48 @@ it('retains management authority while opening, closing, and switching resource 
     const params = new URLSearchParams(view.router.state.location.search);
     expect(params.has('view')).toBe(false);
     expect(params.get('scope')).toBe('management');
+  } finally { await view.close(); }
+});
+
+it.each([
+  ['mcp', '确认应用', { agents: ['codex'], reload: true, binding: {} }],
+  ['instruction', '确认注入', { agent: 'codex', reload: true }],
+  ['plugin', '确认应用', { agent: 'codex' }],
+] as const)('applies shared %s in one confirmation with the supported refresh behavior', async (kind, label, request) => {
+  const view = await mountLibrary(false, kind);
+  try {
+    await view.click('选用');
+    await act(async () => {
+      await vi.waitFor(() => expect(view.host.querySelector<HTMLButtonElement>('[aria-label="公共资源目标环境"]')?.disabled).toBe(false));
+    });
+    await act(async () => view.host.querySelector<HTMLButtonElement>('[aria-label="公共资源目标环境"]')!.click());
+    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent?.trim() === 'Fixture environment');
+    expect(option).toBeDefined();
+    await act(async () => option!.click());
+    expect(view.requests.every(({ method }) => method === 'GET')).toBe(true);
+    await view.click(label);
+    const path = '/v1/containers/fixture/public-resources/public-v2';
+    expect(view.requests.filter(({ method }) => method === 'POST')).toEqual([
+      { path: `${path}/preview`, method: 'POST', body: request },
+      { path: `${path}/apply`, method: 'POST', body: { ...request, confirmation: 'fixture-token' } },
+    ]);
+    if (kind === 'plugin') {
+      await act(async () => {
+        await vi.waitFor(() => expect(view.host.textContent).toContain('1.2.3'));
+      });
+    }
+  } finally { await view.close(); }
+});
+
+it('offers copying but not direct application for a shared Skill', async () => {
+  const view = await mountLibrary(false, 'skill');
+  try {
+    await act(async () => {
+      await vi.waitFor(() => expect(view.host.textContent).toContain('Shared fixture'));
+    });
+    const buttons = [...view.host.querySelectorAll('button')].map((button) => button.textContent?.trim());
+    expect(buttons).toContain('复制');
+    expect(buttons).not.toContain('选用');
   } finally { await view.close(); }
 });
 
@@ -140,12 +192,12 @@ it('keeps a public MCP selected for its Agent and confirms clear with zero match
       if (!element) throw new Error(`Missing control ${label}`);
       await act(async () => element.click());
     };
-    await selectOption(host.querySelector<HTMLButtonElement>('button[aria-label="应用方式"]')!, '写入并刷新正在运行的空闲会话');
     await act(async () => (selected as HTMLButtonElement).click());
-    await clickText('button', '预览清除');
-    expect(writes).toEqual([{ path: `${path}/preview`, body: { agents: ['omp'], sourceIds: [], reload: true } }]);
-    await clickText('button', '确认清除');
-    expect(writes[1]).toEqual({ path, body: { agents: ['omp'], sourceIds: [], reload: true, confirmation: 'clear-omp' } });
+    await clickText('button', '清空托管 MCP');
+    expect(writes).toEqual([
+      { path: `${path}/preview`, body: { agents: ['omp'], sourceIds: [], reload: true } },
+      { path, body: { agents: ['omp'], sourceIds: [], reload: true, confirmation: 'clear-omp' } },
+    ]);
     await act(async () => {
       await vi.waitFor(() => {
         const outcome = host.querySelector('[aria-label="本次应用结果"]');

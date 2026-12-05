@@ -4,26 +4,17 @@ import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, readJson } from '../../api/client';
 import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu, StatusBadge } from '../../shared/ui';
-import type { IconName } from '../../shared/ui';
 import { listMCPSources } from './mcp-api';
-import { AssemblyReload, AssemblyReloadChoice, assemblyReloadSummary } from './AssemblyReload';
+import { assemblyReloadSummary } from './AssemblyReload';
 import './config-pages.css';
 
 type Agent = 'codex' | 'omp';
 type Target = Agent | 'both';
-type Draft = { target: Target; ids: string[]; reload: boolean };
+type Draft = { target: Target; ids: string[] };
 const AGENT_LABELS: Record<Agent, string> = { codex: 'Codex', omp: 'OMP' };
 const isPublicMCP = (id?: string) => id?.startsWith('public-') === true;
 const nativeSourceLabel = (entry: Schemas['MCPNativeEntry']) =>
   entry.source === 'platform' ? (isPublicMCP(entry.name) ? '团队共享' : '平台管理') : '非托管';
-type ChangeAction = '添加' | '更新' | '保留' | '停用' | '移除';
-const CHANGE_STYLES: Record<ChangeAction, { icon: IconName; className: string }> = {
-  添加: { icon: 'plus', className: 'badge-ok' },
-  更新: { icon: 'refresh', className: 'mcp-change-update' },
-  保留: { icon: 'check', className: 'badge-neutral' },
-  停用: { icon: 'power', className: 'badge-warn' },
-  移除: { icon: 'x', className: 'badge-error' },
-};
 
 export function MCPPanel({ id, running, agents }: { id: string; running: boolean; agents: string[] }) {
   const sources = useQuery({ queryKey: ['mcp-sources'], queryFn: listMCPSources });
@@ -42,7 +33,6 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
   const installed = (['codex', 'omp'] as const).filter((agent) => agents.includes(agent));
   const [draft, setDraft] = useState<Draft | null>(null);
   const [keyword, setKeyword] = useState('');
-  const [preview, setPreview] = useState<Schemas['MCPPreview'] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(false);
@@ -69,71 +59,40 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
   const available = [...privateSources, ...accepted.filter((entry, index, entries) => isPublicMCP(entry.id) && entries.findIndex((item) => item.id === entry.id) === index)];
   const currentIds = [...new Set(accepted.flatMap((entry) => entry.id && isSelectable(entry.id) ? [entry.id] : []))];
   const selected = draft?.ids ?? currentIds;
-  const reload = draft?.reload ?? false;
   const needle = keyword.trim().toLowerCase();
   const visible = available.filter((source) => `${source.name} ${source.id}`.toLowerCase().includes(needle));
   const inFlight = state.data?.operation.status === 'accepted' || state.data?.operation.status === 'dispatched';
   const readingReceipt = !!receipt && operation?.id !== receipt.id && state.isFetching;
   const disabled = busy || inFlight || readingReceipt || native.data?.busy || !running || !state.isSuccess || !sources.isSuccess;
   const currentOperation = receipt && (operation?.id === receipt.id ? operation : readingReceipt ? receipt : null);
-  const changes = preview?.agents.flatMap((agent) => {
-    const previous = state.data?.snapshot.agents[agent] ?? [];
-    return [
-      ...preview.sources.map((source) => {
-        const prior = previous.find((entry) => entry.id === source.id);
-        const action: ChangeAction = !source.enabled ? '停用' : !prior ? '添加' : prior.revision !== source.revision ? '更新' : '保留';
-        return { agent, source, action };
-      }),
-      ...previous.filter((source) => !preview.sourceIds.includes(source.id ?? '')).map((source) => {
-        const action: ChangeAction = '移除';
-        return { agent, source, action };
-      }),
-    ];
-  }) ?? [];
 
   function selectTarget(next: Target) {
     const nextAgents = next === 'both' ? installed : [next];
     const entries = nextAgents.flatMap((agent) => state.data?.snapshot.agents[agent] ?? []);
     const ids = [...new Set(entries.flatMap((entry) => entry.id && isSelectable(entry.id) ? [entry.id] : []))];
-    setDraft({ target: next, ids, reload });
-  }
-
-  async function prepare() {
-    if (disabled || uncertain || preview || !targets.length) return;
-    setBusy(true);
-    setError(null);
-    try {
-      setPreview(await readJson<Schemas['MCPPreview']>(await authedFetch(`/v1/containers/${id}/mcp/preview`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ agents: targets, sourceIds: selected, reload }),
-      })));
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
+    setDraft({ target: next, ids });
   }
 
   async function apply() {
-    if (!preview || disabled) return;
+    if (disabled || uncertain || !targets.length || (!selected.length && !accepted.length)) return;
     setBusy(true);
     setError(null);
-    setUncertain(false);
-    setReceipt(null);
+    const path = `/v1/containers/${encodeURIComponent(id)}/mcp`;
+    const request = { agents: targets, sourceIds: selected, reload: true };
+    const options = { method: 'POST', headers: { 'Content-Type': 'application/json' } };
+    let submitting = false;
     try {
-      const receipt = await readJson<Schemas['MCPOperation']>(await authedFetch(`/v1/containers/${id}/mcp`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ agents: preview.agents, sourceIds: preview.sourceIds, reload: preview.reload, confirmation: preview.confirmation }),
-      }));
+      const { confirmation } = await readJson<Schemas['MCPPreview']>(await authedFetch(`${path}/preview`, { ...options, body: JSON.stringify(request) }));
+      submitting = true;
+      setReceipt(null);
+      const receipt = await readJson<Schemas['MCPOperation']>(await authedFetch(path, { ...options, body: JSON.stringify({ ...request, confirmation }) }));
       setReceipt(receipt);
-      setDraft({ target, ids: preview.sourceIds, reload: preview.reload });
-      setPreview(null);
+      setDraft({ target, ids: selected });
     } catch (err) {
       setError(err);
-      setPreview(null);
-      setUncertain(!(err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408));
+      if (submitting) setUncertain(!(err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408));
     } finally {
-      void state.refetch();
+      if (submitting) void state.refetch();
       setBusy(false);
     }
   }
@@ -152,7 +111,7 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
           </button>
         </div>
       </div>
-      <ErrorBanner error={state.error ?? sources.error ?? (!preview ? error : null)} />
+      <ErrorBanner error={state.error ?? sources.error ?? error} />
       {sources.isPending || state.isPending ? <Loading /> : (sources.isError && !sources.data) || (state.isError && !state.data) ? null : installed.length === 0 ? (
         <p className="muted">没有可配置的 Agent</p>
       ) : (
@@ -187,7 +146,7 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
                 const checked = !!source.id && selected.includes(source.id);
                 return <button type="button" key={source.id} className="selection-option" aria-label={source.name} aria-pressed={checked} disabled={disabled || !source.id} onClick={() => {
                   if (!source.id) return;
-                  setDraft({ target, ids: checked ? selected.filter((value) => value !== source.id) : [...selected, source.id], reload });
+                  setDraft({ target, ids: checked ? selected.filter((value) => value !== source.id) : [...selected, source.id] });
                 }}>
                   <span className="selection-copy"><span className="resource-name">{source.name}</span><span className="resource-meta">{isPublicMCP(source.id) ? '团队共享 · ' : ''}{source.transport === 'stdio' ? 'stdio' : 'Streamable HTTP'} · v{source.revision}{source.enabled ? '' : ' · 停用'}</span></span>
                   <span className={checked ? 'badge' : 'resource-meta'}>{checked ? <><Icon name="check" size={12} /> 已选择</> : '选择'}</span>
@@ -198,9 +157,11 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
             <div className="row"><span className="muted">没有匹配的 MCP</span>{needle ? <button type="button" className="btn btn-small" onClick={() => setKeyword('')}>清空搜索</button> : null}</div>
           ) : null}
           <div className="mcp-actions">
-            <AssemblyReload reload={reload} disabled={disabled || !!preview} onChange={(value) => setDraft({ target, ids: selected, reload: value })} />
-            <button type="button" className={selected.length === 0 && accepted.length > 0 ? 'btn btn-danger' : 'btn btn-primary'} disabled={disabled || uncertain || !!preview || targets.length === 0 || (selected.length === 0 && accepted.length === 0)} onClick={() => void prepare()}>{busy && !preview ? '正在生成预览…' : readingReceipt || inFlight ? '已受理，处理中…' : selected.length === 0 && accepted.length > 0 ? '预览清除' : '预览应用'}</button>
+            <button type="button" className={selected.length === 0 && accepted.length > 0 ? 'btn btn-danger' : 'btn btn-primary'} disabled={disabled || uncertain || targets.length === 0 || (selected.length === 0 && accepted.length === 0)} onClick={() => void apply()}>{busy ? '提交中…' : readingReceipt || inFlight ? '已受理，处理中…' : selected.length === 0 && accepted.length > 0 ? '清空托管 MCP' : '应用 MCP'}</button>
           </div>
+          {selected.length === 0 && accepted.length > 0
+            ? <p className="muted">清空所选 Agent 的平台托管 MCP；非托管配置不变。</p>
+            : available.length > 0 ? <p className="muted">用所选项替换每个目标 Agent 的托管 MCP；停用项不会启用。</p> : null}
           {uncertain || receipt ? (
             <div className="application-feedback" role="status" aria-label="本次应用结果">
               <span className="resource-meta">本次应用</span>
@@ -227,31 +188,6 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
         </div>{detail.entry.config ? <pre className="env-code-block">{JSON.stringify(detail.entry.config, null, 2)}</pre> : null}
         <div className="dialog-actions"><button className="btn" onClick={() => setDetail(null)}>关闭</button></div></div>
       </Dialog> : null}
-      {preview ? (
-        <Dialog title={preview.sourceIds.length ? '确认应用 MCP' : '确认清除 MCP'} onDismiss={() => setPreview(null)} dismissDisabled={busy} wide>
-          <div className="stack">
-            <Field label="目标 Agent">{preview.agents.map((agent) => AGENT_LABELS[agent]).join(' + ')}</Field>
-            <AssemblyReloadChoice reload={preview.reload} clear={preview.sourceIds.length === 0} />
-            <div className="table-scroll">
-              <table className="table mcp-confirm-table">
-                <thead><tr><th>Agent</th><th>MCP</th><th>变更</th></tr></thead>
-                <tbody>{changes.map(({ agent, source, action }) => (
-                  <tr key={`${agent}:${source.id}`}>
-                    <td>{AGENT_LABELS[agent]}</td>
-                    <td><div className="mcp-confirm-name"><span className="resource-name">{source.name}</span><span className="resource-id">v{source.revision}</span></div></td>
-                    <td><span className={`badge ${CHANGE_STYLES[action].className}`}><Icon name={CHANGE_STYLES[action].icon} size={12} className="status-icon" />{action}</span></td>
-                  </tr>
-                ))}</tbody>
-              </table>
-            </div>
-            <ErrorBanner error={error} />
-            <div className="dialog-actions">
-              <button type="button" className="btn" disabled={busy} onClick={() => setPreview(null)}>取消</button>
-              <button type="button" className={preview.sourceIds.length ? 'btn btn-primary' : 'btn btn-danger'} disabled={disabled} onClick={() => void apply()}>{busy ? '提交中…' : preview.sourceIds.length ? '确认应用' : '确认清除'}</button>
-            </div>
-          </div>
-        </Dialog>
-      ) : null}
     </section>
   );
 }

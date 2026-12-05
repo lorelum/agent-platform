@@ -20,10 +20,7 @@ func DefaultConfig() string {
 	return string(data)
 }
 
-// WithHostnames 用 hostnames 整体替换 daemon.hostnames（替换而非追加——默认
-// 模板的历史值不残留），map 往返保留其他 daemon 键、顶层键与 provider 数据。
-// 输入非法 JSON 或缺 daemon 对象时显式报错（形态意外 fail-closed，不静默
-// 跳过）。
+// WithHostnames replaces daemon.hostnames and preserves the rest of the legacy config.
 func WithHostnames(configJSON string, hostnames []string) (string, error) {
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(configJSON), &doc); err != nil {
@@ -41,9 +38,8 @@ func WithHostnames(configJSON string, hostnames []string) (string, error) {
 	return string(out), nil
 }
 
-// ValidateConfigJSON 判定 ConfigMap 中 paseo-config.json 内容可否解析：空串
-// 允许（该键可缺省），非空必须是合法 JSON。仅语法判定，不校验 daemon /
-// provider schema（hostname 投影时才做形态校验）。
+// ValidateConfigJSON checks the legacy daemon configuration read during adoption.
+// The ConfigMap key is optional, but a nonempty value must be valid JSON.
 func ValidateConfigJSON(raw string) error {
 	if raw == "" {
 		return nil

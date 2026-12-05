@@ -21,10 +21,8 @@ RUN . /etc/os-release && test "$VERSION_ID" = 13 && test "$VERSION_CODENAME" = t
     && node -e 'if (process.versions.node.split(".")[0] !== "24") process.exit(1)'
 
 # 基本工具 + supervisord（进程托管）+ bubblewrap（codex 沙箱依赖，AP-03 §5）
-#   procps: ps —— paseo daemon 进程注册表 reconcile 依赖（spike 实测：无 ps → spawn ps ENOENT crash，#32）
-#   lbzip2 —— paseo 本地语音模型包 .tar.bz2 解压（#92 live 实测缺包 → Model download failed）
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      git curl ca-certificates python3 supervisor bubblewrap procps lbzip2 \
+      git curl ca-certificates python3 supervisor bubblewrap procps \
     && rm -rf /var/lib/apt/lists/*
 
 # Fixed public CLI, fetched only at image build; no credential or native login state.
@@ -60,9 +58,6 @@ COPY --from=ts-builder /src/agent-runtime/dist /opt/agent-runtime/dist
 COPY --from=ts-builder /src/agent-runtime/node_modules /opt/agent-runtime/node_modules
 
 WORKDIR /workspace
-# Speech archives unpack in the background; host-wide lbzip2 fan-out can starve
-# OMP's first RPC handshake under the worker's CPU quota.
-ENV LBZIP2="-n1"
 
 FROM golang:1.26-alpine@sha256:5cb67f19c5e7994dcb80c074f7cfca8aeeada45bbdca035f73df269cefdcce61 AS bridge-builder
 WORKDIR /src

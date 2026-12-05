@@ -4,9 +4,9 @@
 
 ## 拓扑与资产
 
-私有客户端 → CoreDNS rewrite → 私有 Traefik `websecureinternal` → `*.agent.internal.lorelum.com` IngressRoute → worker-router → CP vhost → worker Service :6767 → Paseo 原生 agent。路由依赖 kube-dns，不维护第二份路由表。模型调用经 `gateway:8080`，平台模型凭据由 Secret 提供，不写普通卷。
+私有客户端通过 `*.agent.internal.lorelum.com` 的 Traefik 通配入口连接 `paseo-central:6767`。Central 向 CP 验证准入，再通过 mTLS 连接目标 Worker 的 `4601` 执行通道。模型调用由 Worker 经 `gateway:8080` 发出。
 
-常驻交付由 `resident-worker` 公共基座和独立 `codex-assets` / `omp-assets` 组成。普通 init 导出固定程序资产到 emptyDir，主容器通过 `resident-start` 启动 Paseo 与运维 IPC。程序卷不属于持久数据；CP 不提供聊天或会话恢复。实际数据与凭据保留范围见[常驻数据保留](../../docs/acceptance/resident-data-retention.md)。
+`resident-worker` 提供 Worker Bridge 和运维 IPC。`codex-assets` / `omp-assets` 由 init 容器导出到 emptyDir。工作区与原生会话数据的持久化范围见[常驻数据保留](../../docs/acceptance/resident-data-retention.md)。
 
 | 路径 | 用途 |
 | --- | --- |

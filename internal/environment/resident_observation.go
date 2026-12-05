@@ -3,6 +3,7 @@ package environment
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -62,7 +63,11 @@ func (c *Service) ObserveResident(ctx context.Context, id, runtimePodUID string,
 	}
 	observation, err := source.ObserveResident(bounded, id, refsFromStoredOrID(container, c.namespace()), refs.Combination, bridge)
 	if err != nil {
-		return observation, err
+		if container.Status != "creating" || refs.Combination == nil || !errors.Is(err, ErrObjectNotFound) {
+			return observation, err
+		}
+		// The accepted target is durable before its Deployment exists.
+		observation = ResidentObservation{Pods: []ResidentPod{}}
 	}
 	latest, err := c.store.GetContainer(ctx, id)
 	if err != nil {

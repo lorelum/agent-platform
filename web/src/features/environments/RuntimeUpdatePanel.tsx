@@ -41,10 +41,18 @@ export function RuntimeUpdatePanel({ detail }: {
     },
     retry: false,
     refetchOnWindowFocus: false,
-    refetchInterval: (query) => !query.state.error && ['accepted', 'updating'].includes(query.state.data?.state ?? '') ? 3000 : false,
+    refetchInterval: ({ state }) => {
+      const pending = state.data?.state === 'accepted' || state.data?.state === 'updating';
+      if (!state.error) return pending ? 3000 : false;
+      return (detail.status === 'creating' || pending) &&
+        state.error instanceof ApiError && state.error.code === 'RUNTIME_OBSERVATION_UNAVAILABLE' ? 3000 : false;
+    },
     refetchIntervalInBackground: false,
   });
   const actual = observation.data?.revision === detail.version ? observation.data : undefined;
+  const observationLabel = actual?.state === 'accepted' && detail.status === 'creating'
+    ? '等待运行资源就绪'
+    : actual && STATE_LABELS[actual.state];
   const target = request?.check ?? check;
   const stale = !request && target?.revision !== detail.version;
   const maintenance = !combination || check?.maintenanceRequired;
@@ -94,7 +102,7 @@ export function RuntimeUpdatePanel({ detail }: {
     <div className="section-head">
       <div className="row">
         <span className="resource-meta">运行版本</span>
-        {actual ? <strong className="env-runtime-state">{STATE_LABELS[actual.state]}{actual.reason && REASONS[actual.reason] ? `：${REASONS[actual.reason]}` : actual.state === 'failed' && actual.reason ? `：${actual.reason}` : ''}</strong> : null}
+        {actual ? <strong className="env-runtime-state">{observationLabel}{actual.reason && REASONS[actual.reason] ? `：${REASONS[actual.reason]}` : actual.state === 'failed' && actual.reason ? `：${actual.reason}` : ''}</strong> : null}
       </div>
       <div className="env-actions">
         {check ? <span role="status" className="badge env-runtime-release" data-state={stale || maintenance ? 'warning' : check.status}>
@@ -127,8 +135,7 @@ export function RuntimeUpdatePanel({ detail }: {
     </div>
     {maintenance ? <div className="banner banner-warning" role="status"><Icon name="alert" /><span>{!combination ? '一体式布局已停止支持迁移、更新与恢复；原数据和身份不会自动删除。' : '资源事实不完整，不能直接更新；需核实原卷和身份。'}</span></div> : null}
     {updating && target ? <Dialog title={request ? '重试原更新' : '更新运行组合'} onDismiss={() => setUpdating(false)} dismissDisabled={busy}><div className="stack">
-      <div className="banner banner-warning" role="status"><Icon name="alert" /><span>更新可能重建 Pod，中断连接和正在运行的进程。持久数据与身份会保留，临时文件可能丢失；不保证会话能继续，失败后不会自动恢复旧版本。</span></div>
-      <div className="banner banner-warning" role="status"><Icon name="alert" /><span>如果提交时环境仍已释放，只保存新版本，不会启动环境；如果环境已经运行，则可能重建并中断连接。</span></div>
+      <div className="banner banner-warning" role="status"><Icon name="alert" /><span>运行中的 Worker 可能重建，进程和临时文件可能丢失。更新失败需手动回退。已释放的 Worker 仅保存目标版本。</span></div>
       <p>目标 {target.target.base.tag}</p>
       <ul>{[target.target.base, ...Object.values(target.target.agents)].map((image) => image ? <li key={image.repository}><span className="mono">{image.repository}:{image.tag}</span></li> : null)}</ul>
       {stale ? <p>环境已变化，请取消后重新检查。</p> : null}

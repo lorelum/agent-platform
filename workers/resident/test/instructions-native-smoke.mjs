@@ -41,7 +41,7 @@ const modelServer = createServer(async (req, res) => {
 modelServer.listen(47123, '127.0.0.1'); await once(modelServer, 'listening');
 await mkdir('/etc/codex-config', { recursive: true }); await mkdir('/etc/omp-config', { recursive: true }); await mkdir('/root/.paseo', { recursive: true });
 await writeFile('/etc/codex-config/config.toml', 'model = "instructions336"\nmodel_provider = "offline"\napproval_policy = "never"\nsandbox_mode = "danger-full-access"\n[model_providers.offline]\nname = "Offline fixture"\nbase_url = "http://127.0.0.1:47123/codex"\nwire_api = "responses"\nrequires_openai_auth = false\n[projects."/workspace"]\ntrust_level = "trusted"\n');
-await writeFile('/etc/codex-config/paseo-config.json', JSON.stringify({ version: 1, daemon: { hostnames: ['localhost', '127.0.0.1'] }, agents: { providers: { omp: { enabled: true } } } }));
+await writeFile('/root/.paseo/config.json', JSON.stringify({ version: 1, daemon: { hostnames: ['localhost', '127.0.0.1'] }, agents: { providers: { omp: { enabled: true } } } }));
 const model = { id: 'instructions336', name: 'Instructions fixture', reasoning: false, input: ['text'], contextWindow: 400000, maxTokens: 16384, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
 await writeFile('/etc/omp-config/config.yml', JSON.stringify({ setupVersion: 2, extendedContext: true, enabledModels: ['offline/instructions336'], modelRoles: { default: 'offline/instructions336' } }));
 await writeFile('/etc/omp-config/models.yml', JSON.stringify({ providers: { offline: { api: 'openai-completions', baseUrl: 'http://127.0.0.1:47123/omp', auth: 'none', models: [model] } } }));

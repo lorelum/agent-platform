@@ -191,11 +191,10 @@ function NoticeBanner({ notice, onDismiss }: { notice: Notice; onDismiss: () => 
       <div>
         <div>{notice.title}</div>
         {notice.details !== undefined && notice.details.length > 0 ? (
-          <ul className="gateway-failures">
-            {notice.details.map((detail) => (
-              <li key={detail}>{detail}</li>
-            ))}
-          </ul>
+          <details className="error-details">
+            <summary>查看详情</summary>
+            <ul className="gateway-failures">{notice.details.map((detail) => <li key={detail}>{detail}</li>)}</ul>
+          </details>
         ) : null}
       </div>
       <button type="button" className="btn btn-ghost btn-icon-only" aria-label="关闭提示" onClick={onDismiss}>

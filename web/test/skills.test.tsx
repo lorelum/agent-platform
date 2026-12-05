@@ -31,7 +31,7 @@ vi.mock('../src/shared/ui', async (original) => ({
     <select aria-label={ariaLabel} value={value} onChange={(event) => onChange(event.target.value)}><option value="">{placeholder}</option>{options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>,
 }));
 
-it('previews replacement before injecting and displays refresh evidence separately', async () => {
+it('injects a Skill template in one confirmation and displays refresh evidence separately', async () => {
   const requests: Array<{ path: string; body: unknown }> = [];
   const { promise: operationResponse, resolve: finishOperation } = Promise.withResolvers<Response>();
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
@@ -58,23 +58,22 @@ it('previews replacement before injecting and displays refresh evidence separate
     if (!select) throw new Error('Missing environment picker');
     expect([...select.options].map((item) => item.value)).toEqual(['', 'worker']);
     await act(async () => { select.value = 'worker'; select.dispatchEvent(new Event('change', { bubbles: true })); await delay(0); });
-    const mode = host.querySelector<HTMLSelectElement>('select[aria-label="应用方式"]');
-    if (!mode) throw new Error('Missing application mode picker');
-    await act(async () => { mode.value = 'refresh'; mode.dispatchEvent(new Event('change', { bubbles: true })); });
-    await click('预览注入');
-    expect(requests).toEqual([{ path: '/v1/containers/worker/skills/preview', body: { templateId: 'daily', reload: true } }]);
-    expect(host.querySelector('[aria-label="确认注入 Skill"]')?.textContent).toContain('review');
+    expect(host.querySelector('[aria-label="应用方式"]')).toBeNull();
+    expect(requests).toEqual([]);
     await click('确认注入');
-    expect(requests[1]).toEqual({ path: '/v1/containers/worker/skills', body: { templateId: 'daily', reload: true, confirmation: 'confirmed-scope' } });
+    expect(requests).toEqual([
+      { path: '/v1/containers/worker/skills/preview', body: { templateId: 'daily', reload: true } },
+      { path: '/v1/containers/worker/skills', body: { templateId: 'daily', reload: true, confirmation: 'confirmed-scope' } },
+    ]);
     expect(host.querySelector('[role="dialog"]')).toBeNull();
-    expect(host.querySelector('.assembly-notices [role="status"]')?.textContent).toContain('开发环境 · Skill 模板：已受理，后台处理中');
+    expect(host.querySelector('.assembly-notices [role="status"]')?.textContent).toContain('开发环境 · Skill 模板：处理中');
     await act(async () => finishOperation(Response.json({ operation: { id: 'op', status: 'partial', reload: true, reloadStatus: 'partial', items: [{ directory: 'review', status: 'succeeded' }] } })));
     await vi.waitFor(async () => {
       await act(async () => { await delay(0); });
-      const notice = host.querySelector('.assembly-notices [role="alert"]')?.textContent;
-      expect(notice).toContain('review · 目录已写入');
-      expect(host.querySelector('.assembly-notices [role="alert"] a')?.getAttribute('href')).toBe('/environments/worker?tab=resources');
-      expect(notice).toContain('原生 Skill 采用未确认');
+      const notice = host.querySelector('.assembly-notices [role="alert"]');
+      expect(notice?.textContent).toContain('部分结果待核实');
+      expect(notice?.querySelector('details:not([open])')?.textContent).toContain('review · 目录已写入');
+      expect(notice?.querySelector('a')?.getAttribute('href')).toBe('/environments/worker?tab=resources');
     });
   } finally { await view.close(); }
 });
@@ -214,7 +213,7 @@ it('selects all skills from a partial template selection and clears the complete
   } finally { await view.close(); }
 });
 
-it('requires a new preview for a different instruction mode and does not replay a lost clear response', async () => {
+it('does not submit after an instruction snapshot fails or replay a lost clear response', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   client.setQueryData(['instructions'], { items: [{ id: 'omp-config', name: 'OMP 用户指令', agent: 'omp' }] });
@@ -224,10 +223,10 @@ it('requires a new preview for a different instruction mode and does not replay 
     if (init?.method === 'POST') {
       const body = JSON.parse(String(init.body));
       requests.push({ path, body });
+      if (path.endsWith('/preview') && !body.clear) return new Response('snapshot unavailable', { status: 503 });
       if (path.endsWith('/preview')) return Response.json({
-        agent: 'omp', configId: body.clear ? undefined : 'omp-config', clear: body.clear, reload: body.reload,
-        path: '/root/.omp/agent/AGENTS.md', confirmation: body.reload ? 'refresh-preview' : 'write-preview',
-        snapshot: body.clear ? undefined : { name: 'OMP 用户指令', content: 'Use project conventions.' },
+        agent: 'omp', clear: true, reload: true,
+        path: '/root/.omp/agent/AGENTS.md', confirmation: 'clear-preview',
       });
       throw new TypeError('apply accepted, response lost');
     }
@@ -247,22 +246,19 @@ it('requires a new preview for a different instruction mode and does not replay 
     const select = host.querySelector<HTMLSelectElement>('select[aria-label="用户指令配置"]');
     if (!select) throw new Error('Missing instruction picker');
     await act(async () => { select.value = 'omp-config'; select.dispatchEvent(new Event('change', { bubbles: true })); await delay(0); });
-    await click('预览覆盖');
-    expect(host.querySelector('[aria-label="确认覆盖用户指令"]')?.textContent).toContain('Use project conventions.');
-    expect(requests).toHaveLength(1);
-    await click('取消');
-    const mode = host.querySelector<HTMLSelectElement>('select[aria-label="应用方式"]');
-    if (!mode) throw new Error('Missing application mode picker');
-    await act(async () => { mode.value = 'refresh'; mode.dispatchEvent(new Event('change', { bubbles: true })); });
-    await click('预览清除 omp');
-    expect(host.querySelector('[aria-label="确认清除用户指令"]')).not.toBeNull();
-    await click('确认清除');
+    expect(host.querySelector('[aria-label="应用方式"]')).toBeNull();
+    await click('确认覆盖并注入');
     expect(requests).toEqual([
-      { path: '/v1/containers/worker/instructions/preview', body: { agent: 'omp', configId: 'omp-config', clear: false, reload: false } },
-      { path: '/v1/containers/worker/instructions/preview', body: { agent: 'omp', clear: true, reload: true } },
-      { path: '/v1/containers/worker/instructions', body: { agent: 'omp', clear: true, reload: true, confirmation: 'refresh-preview' } },
+      { path: '/v1/containers/worker/instructions/preview', body: { agent: 'omp', configId: 'omp-config', clear: false, reload: true } },
     ]);
-    const clear = await click('预览清除 omp');
+    await click('确认清除 omp');
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(requests).toEqual([
+      { path: '/v1/containers/worker/instructions/preview', body: { agent: 'omp', configId: 'omp-config', clear: false, reload: true } },
+      { path: '/v1/containers/worker/instructions/preview', body: { agent: 'omp', clear: true, reload: true } },
+      { path: '/v1/containers/worker/instructions', body: { agent: 'omp', clear: true, reload: true, confirmation: 'clear-preview' } },
+    ]);
+    const clear = await click('确认清除 omp');
     expect(clear).toHaveProperty('disabled', true);
     expect(requests).toHaveLength(3);
   } finally {

@@ -30,6 +30,9 @@ export function useAssemblyFeedback() {
 
 export function AssemblyFeedback({ scope, pageClient, children }: { scope: Scope; pageClient: QueryClient; children: ReactNode }) {
   const [entries, setEntries] = useState<Entry[]>([]);
+  const dismiss = useCallback((operationId: string) => {
+    setEntries((items) => items.filter((entry) => entry.operationId !== operationId));
+  }, []);
   const finish = useCallback((ticket: Tracked, outcome: Outcome) => {
     setEntries((items) => items.map((item) => item === ticket ? { ...item, outcome } : item));
     if (scope !== ticket.scope) return;
@@ -57,7 +60,7 @@ export function AssemblyFeedback({ scope, pageClient, children }: { scope: Scope
         if (!outcome) return <div className="banner banner-info" role="status" key={operationId}>
           <Watch ticket={item} onFinish={finish} />
           <Icon name="refresh" />
-          <span>{title}：已受理，后台处理中。可以继续操作其他环境。</span>
+          <span>{title}：处理中</span>
         </div>;
         const { operation } = outcome;
         const message = { succeeded: '操作完成', failed: '应用失败', partial: '部分结果待核实', unknown: '结果无法确认' }[outcome.status];
@@ -67,25 +70,41 @@ export function AssemblyFeedback({ scope, pageClient, children }: { scope: Scope
         return <div className={success ? 'banner banner-info' : 'banner banner-error assembly-notice-error'} role={success ? 'status' : 'alert'} key={operationId}>
           <Icon name={success ? 'check' : 'alert'} />
           <div>
-            <div>{title}：{message}。{outcome.reason ? ` ${outcome.reason}` : ''}</div>
+            <div>{title}：{message}</div>
+            {operation || outcome.reason ? <details className="error-details"><summary>操作详情</summary>
+              {outcome.reason && <div>{outcome.reason}</div>}
             {operation ? <>
               {operation.items?.length ? <ul>{operation.items.map((file) => <li key={file.directory}>
                 <code>{file.directory}</code> · {file.status === 'succeeded' ? '目录已写入' : file.status === 'failed' ? '目录写入失败' : '目录写入结果未知'}
               </li>)}</ul> : <div>{outcome.status === 'succeeded' ? '没有待写入的目录。' : '目录写入结果未知。'}</div>}
               {operation.reload ? <div>{assemblyReloadSummary(operation.reloadStatus)}</div> : null}
-              <div>原生 Skill 采用未确认。</div>
             </> : null}
-            <Link to={`/environments/${encodeURIComponent(workerId)}?${search}`}>{success ? '查看环境详情' : '查看环境，核实后再操作'}</Link>
+            </details> : null}
+            <Link to={`/environments/${encodeURIComponent(workerId)}?${search}`}>查看环境</Link>
           </div>
           {outcome.status === 'unknown' ? <button type="button" className="btn btn-ghost btn-small" onClick={() => {
             setEntries((items) => items.map((entry) => entry.operationId === operationId ? { ...entry, outcome: undefined, startedAt: Date.now() } : entry));
           }}>回读操作状态</button> : null}
-          <button type="button" className="btn btn-ghost btn-small" aria-label={`关闭通知：${title}`} onClick={() => setEntries((items) => items.filter((entry) => entry.operationId !== operationId))}>关闭</button>
+          <NoticeClose operationId={operationId} title={title} autoDismiss={success} dismiss={dismiss} />
         </div>;
       })}
     </div> : null}
     {children}
   </Feedback>;
+}
+
+function NoticeClose({ operationId, title, autoDismiss, dismiss }: {
+  operationId: string; title: string; autoDismiss: boolean; dismiss: (id: string) => void;
+}) {
+  useEffect(() => {
+    if (!autoDismiss) return;
+    const timer = window.setTimeout(() => dismiss(operationId), 3000);
+    return () => window.clearTimeout(timer);
+  }, [autoDismiss, dismiss, operationId]);
+  return <button type="button" className="btn btn-ghost btn-icon-only assembly-notice-close"
+    aria-label={`关闭通知：${title}`} onClick={() => dismiss(operationId)}>
+    <Icon name="x" size={14} />
+  </button>;
 }
 
 function Watch({ ticket, onFinish }: { ticket: Tracked; onFinish: (ticket: Tracked, outcome: Outcome) => void }) {

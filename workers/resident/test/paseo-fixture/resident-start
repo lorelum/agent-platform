@@ -2,10 +2,6 @@
 set -eu
 # Local Paseo protocol oracle for offline native smoke tests only.
 mkdir -p "$HOME/.paseo"
-if [ -f /etc/codex-config/paseo-config.json ] &&
-   [ ! -e "$HOME/.paseo/config.json" ] && [ ! -L "$HOME/.paseo/config.json" ]; then
-    cp /etc/codex-config/paseo-config.json "$HOME/.paseo/config.json"
-fi
 link_native() {
     source=$1
     destination=$2

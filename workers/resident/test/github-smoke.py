@@ -1,4 +1,4 @@
-"""Final base-layout credential smoke, synthetic tokens and loopback TLS only.
+"""Base-layout credential smoke or offline native shell protocol fixture.
 Run with --network none --add-host api.github.com:127.0.0.1, one volume mounted
 read-only at /var/run/agent-platform/github and writable at /tmp/github-projection-source.
 Never run on a host or with a real login directory.
@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 
+native = '--native' in sys.argv
 source = Path('/tmp/github-projection-source')
 assert source.is_dir(), 'dedicated projection source volume required'
 root = Path(tempfile.mkdtemp(prefix='github338-'))
@@ -52,11 +53,13 @@ def failed(uid=None):
 server = None
 thread = None
 try:
-    assert '2.97.0' in run(['gh', '--version']).stdout
-    failed()
-    project('first', first)
+    if native:
+        project('second', second)
+    else:
+        assert '2.97.0' in run(['gh', '--version']).stdout
+        failed()
+        project('first', first)
     (source / 'token').symlink_to('..data/token')
-    credentials(first)
     cert, key = root / 'cert.pem', root / 'key.pem'
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', str(key), '-out', str(cert), '-days', '1', '-subj', '/CN=api.github.com', '-addext', 'subjectAltName=DNS:api.github.com'], check=True, capture_output=True)
     env['SSL_CERT_FILE'] = str(cert)
@@ -79,30 +82,31 @@ try:
     server.socket = context.wrap_socket(server.socket, server_side=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    for revision, value in [('initial', first), ('rotated', second)]:
-        if revision == 'rotated':
-            project('second', second)
-        result = run(['gh', 'api', '/user'])
-        assert result.returncode == 0 and json.loads(result.stdout)['fixture'] == 'local-only'
-        assert all(token not in result.stderr for token in (first, second, old)), 'debug output exposed authorization'
-        credentials(value)
-    assert observed == [True, True], 'loopback TLS fixture received wrong credential'
-    project('empty', '')
-    failed()
-    project('unreadable', second, 0)
-    failed(65534)
-    (source / '..data').unlink()
-    failed()
-    project('restored', second)
-    credentials(second)
-    assert (root / 'gitconfig').read_bytes() == initial_config, 'ordinary Git settings changed'
-    assert all(first not in path.read_text() and second not in path.read_text() for path in [root / 'gitconfig', root / 'home/.config/gh/hosts.yml'])
-    print('PASS: final base gh 2.97.0; real gh loopback TLS + Git native protocol; atomic ..data rotation from same parent; missing/empty/unreadable quit without inherited/native/later-helper fallback; restored current credential; ordinary Git config unchanged. No real GitHub operation.')
-    if '--native' in sys.argv:
+    if native:
         native_env = dict(env, **{name: os.environ[name] for name in (
             'PASEO_WORKER_URL', 'PASEO_WORKER_HOST', 'PASEO_WORKER_TLS_SERVER_NAME',
         )})
         subprocess.run(['node', '/tmp/github-tests/github-native-smoke.mjs'], env=native_env, check=True, timeout=180)
+    else:
+        for revision, value in [('initial', first), ('rotated', second)]:
+            if revision == 'rotated':
+                project('second', second)
+            result = run(['gh', 'api', '/user'])
+            assert result.returncode == 0 and json.loads(result.stdout)['fixture'] == 'local-only'
+            assert all(token not in result.stderr for token in (first, second, old)), 'debug output exposed authorization'
+            credentials(value)
+        assert observed == [True, True], 'loopback TLS fixture received wrong credential'
+        project('empty', '')
+        failed()
+        project('unreadable', second, 0)
+        failed(65534)
+        (source / '..data').unlink()
+        failed()
+        project('restored', second)
+        credentials(second)
+        assert (root / 'gitconfig').read_bytes() == initial_config, 'ordinary Git settings changed'
+        assert all(first not in path.read_text() and second not in path.read_text() for path in [root / 'gitconfig', root / 'home/.config/gh/hosts.yml'])
+        print('PASS: final base gh 2.97.0; real gh loopback TLS + Git native protocol; atomic ..data rotation from same parent; missing/empty/unreadable quit without inherited/native/later-helper fallback; restored current credential; ordinary Git config unchanged. No real GitHub operation.')
 finally:
     if server:
         server.shutdown()

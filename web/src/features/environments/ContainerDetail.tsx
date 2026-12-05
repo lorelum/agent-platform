@@ -59,7 +59,7 @@ export default function ContainerDetail({ id }: { id: string }) {
   const rawTab = searchParams.get('tab');
   const tab: Tab = TABS.includes(rawTab as Tab) ? (rawTab as Tab) : 'overview';
   const [accepted, setAccepted] = useState<{ title: string; note: string } | null>(() => creation
-    ? { title: '创建已受理', note: '环境尚未确认就绪，请以当前生命周期和运行诊断为准。' }
+    ? { title: '创建已受理', note: '正在准备环境。' }
     : null);
   const [busy, setBusy] = useState<'wake' | 'release' | 'restart' | 'purge' | null>(null);
   const busyRef = useRef(false);
@@ -130,8 +130,8 @@ export default function ContainerDetail({ id }: { id: string }) {
       '唤醒已受理',
       (result) =>
         result.status === 'running'
-          ? '控制面返回 running。'
-          : `当前生命周期：${statusLabel(result.status)}。页面会自动刷新至准备结束。`,
+          ? '环境已运行。'
+          : `当前状态：${statusLabel(result.status)}`,
     );
   }
 
@@ -140,7 +140,7 @@ export default function ContainerDetail({ id }: { id: string }) {
       'release',
       () => releaseContainer(id),
       '释放已受理',
-      () => '控制面已记录释放；副本会收敛到 0，对象与 PVC 保留。',
+      () => '正在停止副本，保留数据卷。',
     );
   }
 
@@ -184,7 +184,7 @@ export default function ContainerDetail({ id }: { id: string }) {
         </Link>
       </div>
 
-      {searchParams.get('scope') === 'management' ? <InfoBanner title="管理员维护">所有者：{detail ? <OwnerBadge ownerId={detail.ownerUserId} names={ownerNames} /> : '读取中…'}。装配候选来自目标所有者；操作不会改变归属。</InfoBanner> : null}
+      {searchParams.get('scope') === 'management' ? <InfoBanner title="管理员维护">所有者：{detail ? <OwnerBadge ownerId={detail.ownerUserId} names={ownerNames} /> : '读取中…'}</InfoBanner> : null}
       {detail?.restorePending ? <InfoBanner title="账号禁用恢复待处理">此环境保留禁用释放归因。请结合生命周期与失败原因核对；唤醒受理不表示恢复完成。</InfoBanner> : null}
       <div className="env-identity">
         <div className="env-identity-main">

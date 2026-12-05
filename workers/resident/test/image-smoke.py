@@ -42,7 +42,6 @@ def plugin_smoke(base, program_mount, name, volumes, containers, http_test):
 def smoke(base, fixture, codex, omp, plugins_only=False, http_test=None):
     root = Path(__file__).resolve().parents[3]
     name = "resident-smoke-" + uuid.uuid4().hex[:12]
-    github = name + "-github"
     programs, state, projection = (name + suffix for suffix in ("-programs", "-state", "-projection"))
     volumes = []
     containers = []
@@ -51,7 +50,7 @@ def smoke(base, fixture, codex, omp, plugins_only=False, http_test=None):
             run("docker", "run", "--rm", "--network", "none",
                 "--mount", "type=bind,src=" + str(root / "workers/resident/test/mcp-config-test.py") + ",dst=/tmp/mcp-config-test.py,readonly",
                 "--entrypoint", "python3", base, "/tmp/mcp-config-test.py")
-        for volume in ((programs,) if plugins_only else (programs, state, projection, github)):
+        for volume in ((programs,) if plugins_only else (programs, state, projection)):
             run("docker", "volume", "create", volume)
             volumes.append(volume)
         program_mount = "type=volume,src=" + programs + ",dst=/opt/agents"
@@ -83,12 +82,38 @@ def smoke(base, fixture, codex, omp, plugins_only=False, http_test=None):
             "ln -s ..data/app-secret /projection/app-secret; "
             "ln -s ..data/selection.json /projection/selection.json; "
             "chmod 0400 /projection/lark-initial/app-secret")
-        mounts = ["--mount", program_mount + ",readonly",
+        projection_mount = "type=volume,src=" + projection + ",dst=/etc/omp-config,readonly"
+        mounts = ["--mount", program_mount + ",readonly", "--mount", projection_mount,
                   "--mount", "type=volume,src=" + state + ",dst=/var/lib/omp-state",
-                  "--mount", "type=volume,src=" + projection + ",dst=/etc/omp-config,readonly",
                   "--mount", "type=volume,src=" + projection + ",dst=/tmp/omp-projection-source",
                   "--mount", "type=bind,src=" + str(root / "workers/resident/test/omp-native-smoke.mjs")
                   + ",dst=/tmp/omp-native-smoke.mjs,readonly"]
+
+        def github_smoke(image, *, native=False):
+            container = name + ("-github-native" if native else "-github")
+            run("docker", "volume", "create", container)
+            volumes.append(container)
+            containers.append(container)
+            native_args = (
+                "--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined",
+                "--security-opt", "systempaths=unconfined", "--mount", program_mount + ",readonly",
+            ) if native else ()
+            run("docker", "run", "--name", container, "--rm", "--network", "none", *native_args,
+                "--add-host", "api.github.com:127.0.0.1",
+                "--mount", "type=volume,src=" + container + ",dst=/var/run/agent-platform/github,readonly",
+                "--mount", "type=volume,src=" + container + ",dst=/tmp/github-projection-source",
+                "--mount", "type=bind,src=" + str(root / "workers/resident/test") + ",dst=/tmp/github-tests,readonly",
+                "--entrypoint", "python3", image, "/tmp/github-tests/github-smoke.py",
+                *(("--native",) if native else ()))
+
+        def published_layout():
+            run("docker", "run", "--rm", "--network", "none",
+                "--mount", program_mount + ",readonly", "--mount", projection_mount,
+                "--mount", "type=bind,src=" + str(root / "workers/resident/test/resident-init-smoke.py")
+                + ",dst=/tmp/resident-init-smoke.py,readonly",
+                "--entrypoint", "python3", base, "/tmp/resident-init-smoke.py")
+            github_smoke(base)
+
         def connectors():
             run("docker", "run", "--rm", "--network", "none",
                 "--mount", "type=volume,src=" + state + ",dst=/var/lib/worker-content",
@@ -96,17 +121,7 @@ def smoke(base, fixture, codex, omp, plugins_only=False, http_test=None):
                 "--mount", "type=volume,src=" + projection + ",dst=/tmp/lark-projection-source",
                 "--mount", "type=bind,src=" + str(root / "workers/resident/test/lark-smoke.mjs") + ",dst=/tmp/lark-smoke.mjs,readonly",
                 "--entrypoint", "node", base, "/tmp/lark-smoke.mjs")
-            container = name + "-github"
-            containers.append(container)
-            run("docker", "run", "--name", container, "--rm", "--network", "none",
-                "--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined",
-                "--security-opt", "systempaths=unconfined",
-                "--add-host", "api.github.com:127.0.0.1",
-                "--mount", program_mount + ",readonly",
-                "--mount", "type=volume,src=" + github + ",dst=/var/run/agent-platform/github,readonly",
-                "--mount", "type=volume,src=" + github + ",dst=/tmp/github-projection-source",
-                "--mount", "type=bind,src=" + str(root / "workers/resident/test") + ",dst=/tmp/github-tests,readonly",
-                "--entrypoint", "python3", fixture, "/tmp/github-tests/github-smoke.py", "--native")
+            github_smoke(fixture, native=True)
 
         def worker():
             containers.append(name)
@@ -135,14 +150,15 @@ def smoke(base, fixture, codex, omp, plugins_only=False, http_test=None):
 
         # Plugin role volumes are private; Lark and OMP use distinct shared-volume paths.
         # Join all lanes before cleanup, including when any lane fails.
-        with ThreadPoolExecutor(max_workers=3) as executor:
+        with ThreadPoolExecutor(max_workers=4) as executor:
             futures = [executor.submit(timed, label, operation)
                        for label, operation in (
                            ("plugins", lambda: plugin_smoke(fixture, program_mount, name, volumes, containers, http_test)),
-                           ("connectors", connectors), ("worker/recovery", worker))]
+                           ("connectors", connectors), ("published layout", published_layout),
+                           ("offline provider protocol/recovery", worker))]
             for future in futures:
                 future.result()
-        print("Fixed three-image composition + native Codex/OMP requests/reload + separate-container recovery passed", flush=True)
+        print("Published resident layout + offline native Codex/OMP requests, reload and recovery passed", flush=True)
     finally:
         for container in containers:
             subprocess.run(["docker", "rm", "-f", container], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)

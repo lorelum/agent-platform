@@ -53,16 +53,20 @@ import { ApiError } from '../api/client';
 
 export function ErrorBanner({ error }: { error: unknown }) {
   if (error == null) return null;
+  const message = error instanceof Error ? error.message : String(error);
+  const verbose = message.length > 80 || message.includes('\n');
+  const diagnostics = error instanceof ApiError ? [error.code, error.traceId].filter(Boolean).join(' · ') : '';
   return (
     <div className="banner banner-error" role="alert">
       <Icon name="alert" />
       <div>
-        <div>{error instanceof Error ? error.message : String(error)}</div>
-        {error instanceof ApiError && (error.code || error.traceId) ? (
+        <div>{verbose ? '操作失败' : message}</div>
+        {verbose || diagnostics ? (
           <details className="error-details">
-            <summary>技术信息</summary>
+            <summary>错误详情</summary>
+            {verbose && <div>{message}</div>}
             <span>
-              {error.code} {error.traceId}
+              {diagnostics}
             </span>
           </details>
         ) : null}
