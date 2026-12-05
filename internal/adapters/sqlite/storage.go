@@ -246,19 +246,13 @@ func (s *Store) GetContainerByIdempotencyKey(ctx context.Context, key string) (e
 	if key == "" {
 		return environment.Container{}, fmt.Errorf("idempotency key is empty: %w", apperr.ErrInvalid)
 	}
-	var c environment.Container
-	var resources, profile, config, refs, idem, hash, failureReason, snapshot sql.NullString
-	err := s.db.QueryRowContext(ctx, containerSelect+` WHERE idempotency_key = ? AND COALESCE(owner_user_id,'')=?`, key, accounts.OwnerID(ctx)).Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &failureReason, &resources, &profile, &config, &c.DesiredRevision, &refs, &idem, &hash, &c.CreatedAt, &c.UpdatedAt, &snapshot, &c.DisabledRelease, &c.OwnerUserID)
+	c, err := scanContainer(s.db.QueryRowContext(ctx, containerSelect+` WHERE idempotency_key = ? AND COALESCE(owner_user_id,'')=?`, key, accounts.OwnerID(ctx)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return environment.Container{}, fmt.Errorf("get idempotent container: %w", apperr.ErrNotFound)
 	}
 	if err != nil {
 		return environment.Container{}, fmt.Errorf("get idempotent container: %w", err)
 	}
-	c.CatalogSnapshotJSON = snapshot.String
-	c.FailureReason = failureReason.String
-	c.ResourcesJSON, c.CatalogProfileID, c.ConfigJSON, c.K8sRefsJSON = resources.String, profile.String, config.String, refs.String
-	c.IdempotencyKey, c.CreateRequestHash = idem.String, hash.String
 	return c, nil
 }
 
