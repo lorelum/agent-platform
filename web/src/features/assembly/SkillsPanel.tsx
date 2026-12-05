@@ -21,7 +21,7 @@ export function SkillsPanel({ id, workerName, running, lockedTemplate, onBusyCha
 }) {
   const templates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates, enabled: !lockedTemplate });
   const feedback = useAssemblyFeedback();
-  const inventory = useQuery({ queryKey: ['worker-skill-inventory', id], queryFn: async () => readJson<{ items: string[] }>(await authedFetch(`/v1/containers/${id}/skills/inventory`)), enabled: !lockedTemplate && running });
+  const inventory = useQuery({ queryKey: ['worker-skill-inventory', id], queryFn: async ({ signal }) => readJson<{ items: string[] }>(await authedFetch(`/v1/containers/${encodeURIComponent(id)}/skills/inventory`, { scope: feedback.scope, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) })), enabled: !lockedTemplate && running });
   const [selectedTemplate, setSelectedTemplate] = useState('');
   const templateId = lockedTemplate?.id ?? selectedTemplate;
   const [reload, setReload] = useState(false);
@@ -53,7 +53,7 @@ export function SkillsPanel({ id, workerName, running, lockedTemplate, onBusyCha
       feedback.track({ kind: 'skills', workerId: id, workerName, operationId: operation.id });
       onAccepted?.();
     } catch (err) {
-      const unconfirmed = !(err instanceof ApiError && err.status >= 400 && err.status < 500);
+      const unconfirmed = !(err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408);
       setUncertain(unconfirmed);
       setError(unconfirmed ? '提交结果无法确认，请回读 Skill 清单核实。' : err);
     } finally { setPreview(null); setBusy(false); onBusyChange?.(false); }
@@ -70,13 +70,13 @@ export function SkillsPanel({ id, workerName, running, lockedTemplate, onBusyCha
       <AssemblyReload reload={reload} disabled={blocked || !!preview} onChange={setReload} />
       <div className={lockedTemplate ? 'dialog-actions' : 'skill-actions'}>
         {onCancel ? <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button> : null}
-        <button type="button" className="btn btn-primary" aria-busy={busy} disabled={blocked || !templateId || !!preview} onClick={() => void prepare()}><Icon name="upload" size={14} />{busy ? '处理中…' : processing ? '后台处理中' : '预览注入'}</button>
+        <button type="button" className="btn btn-primary" aria-busy={busy && !preview} disabled={blocked || !templateId || !!preview} onClick={() => void prepare()}><Icon name="upload" size={14} />{busy && !preview ? '正在生成预览…' : processing ? '后台处理中' : '预览注入'}</button>
       </div>
     </div>
     {uncertain ? <>
       <ErrorBanner error={inventory.error} />
-      <button type="button" className="btn btn-small" disabled={inventory.isFetching} onClick={() => void inventory.refetch()}>回读 Skill 清单</button>
-      {inventory.isSuccess && inventory.data.items.length === 0 ? <p className="muted">当前 Skill 清单为空。</p> : null}
+      <button type="button" className="btn btn-small" disabled={inventory.isFetching} onClick={() => void inventory.refetch()}>{inventory.isFetching ? '回读中…' : '回读 Skill 清单'}</button>
+      {inventory.isSuccess && !inventory.isFetching && inventory.data.items.length === 0 ? <p className="muted">当前 Skill 清单为空。</p> : null}
     </> : null}
     {preview ? <Dialog title="确认注入 Skill" onDismiss={() => setPreview(null)} dismissDisabled={busy}>
       <div className="stack">

@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { isRecord, withNetworkGuard } from '../../api/client';
 import { activateProfile } from './catalog/api';
-import { listAllContainers } from '../environments/api';
+import { injectionTargets } from './injection-targets';
 import { providedModels as listUpstreamModels } from './provided-models';
 import { Dialog, ErrorBanner, Icon, Loading, SelectMenu, StatusBadge, statusLabel } from '../../shared/ui';
 import { entriesOf } from './catalog-model';
@@ -45,9 +45,7 @@ export function ActivateDialog(props: {
   const boundAlias = profile.upstreamAlias ?? null;
 
   const containersQuery = useQuery({
-    queryKey: ['containers', 'activation-targets'],
-    queryFn: () => withNetworkGuard(listAllContainers),
-    retry: false,
+    ...injectionTargets,
     enabled: targetContainer === undefined,
   });
   const containers = targetContainer ? [targetContainer] : containersQuery.data ?? [];

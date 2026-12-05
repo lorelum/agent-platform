@@ -12,7 +12,7 @@ type AssemblyKind = keyof typeof labels;
 type Ticket = { kind: AssemblyKind; workerId: string; workerName: string; operationId: string };
 type Scope = NonNullable<AuthenticatedRequest['scope']>;
 type Tracked = Ticket & { scope: Scope; startedAt: number };
-type Outcome = { status: 'succeeded' | 'failed' | 'partial' | 'unknown'; reason?: string; operation?: Schemas['InjectionOperation'] };
+type Outcome = { status: 'succeeded' | 'failed' | 'partial' | 'unknown'; reason?: string; operation?: Schemas['InjectionOperation']; nativeStatus?: Schemas['CatalogActivationStatus'] | Schemas['OMPApplyStatus'] };
 type Result = { status: 'pending' } | Outcome;
 type Entry = Tracked & { outcome?: Outcome };
 
@@ -31,25 +31,25 @@ export function useAssemblyFeedback() {
 export function AssemblyFeedback({ scope, pageClient, children }: { scope: Scope; pageClient: QueryClient; children: ReactNode }) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const finish = useCallback((ticket: Tracked, outcome: Outcome) => {
-    setEntries((items) => items.flatMap((item) => item.operationId === ticket.operationId
-      ? outcome.status === 'succeeded' && ticket.kind !== 'skills' ? [] : [{ ...item, outcome }]
-      : [item]));
+    setEntries((items) => items.map((item) => item === ticket ? { ...item, outcome } : item));
     if (scope !== ticket.scope) return;
     const { kind, workerId } = ticket;
     if (kind === 'skills') {
       void pageClient.invalidateQueries({ queryKey: ['worker-skill-inventory', workerId] });
     } else {
       void pageClient.invalidateQueries({ queryKey: [kind === 'catalog' ? 'catalog-activation' : 'omp-apply', workerId], refetchType: 'none' });
+      if (outcome.nativeStatus) {
+        pageClient.setQueryData([kind === 'catalog' ? 'catalog-activation' : 'omp-apply', workerId, ticket.operationId], outcome.nativeStatus);
+      }
       void pageClient.invalidateQueries({ queryKey: ['environment', workerId] });
     }
   }, [pageClient, scope]);
 
   function track(ticket: Ticket) {
     const entry = { ...ticket, scope, startedAt: Date.now() };
-    setEntries((items) => [...items.filter((item) => !(item.outcome && item.workerId === ticket.workerId && item.kind === ticket.kind)), entry]);
+    setEntries((items) => [...items.filter((item) => !(item.outcome && item.scope === scope && item.workerId === ticket.workerId && item.kind === ticket.kind)), entry]);
   }
-
-  return <Feedback value={{ scope, track, pending: (id, kind) => entries.some((item) => !item.outcome && item.workerId === id && (!kind || item.kind === kind)) }}>
+  return <Feedback value={{ scope, track, pending: (id, kind) => entries.some((item) => !item.outcome && item.scope === scope && item.workerId === id && (!kind || item.kind === kind)) }}>
     {entries.length > 0 ? <div className="assembly-notices stack" aria-label="装配操作通知">
       {entries.map((item) => {
         const { operationId, workerId, workerName, kind, outcome } = item;
@@ -75,9 +75,9 @@ export function AssemblyFeedback({ scope, pageClient, children }: { scope: Scope
               {operation.reload ? <div>{assemblyReloadSummary(operation.reloadStatus)}</div> : null}
               <div>原生 Skill 采用未确认。</div>
             </> : null}
-            {!success ? <Link to={`/environments/${encodeURIComponent(workerId)}?${search}`}>查看环境，核实后再操作</Link> : null}
+            <Link to={`/environments/${encodeURIComponent(workerId)}?${search}`}>{success ? '查看环境详情' : '查看环境，核实后再操作'}</Link>
           </div>
-          {kind === 'skills' && outcome.status === 'unknown' ? <button type="button" className="btn btn-ghost btn-small" onClick={() => {
+          {outcome.status === 'unknown' ? <button type="button" className="btn btn-ghost btn-small" onClick={() => {
             setEntries((items) => items.map((entry) => entry.operationId === operationId ? { ...entry, outcome: undefined, startedAt: Date.now() } : entry));
           }}>回读操作状态</button> : null}
           <button type="button" className="btn btn-ghost btn-small" aria-label={`关闭通知：${title}`} onClick={() => setEntries((items) => items.filter((entry) => entry.operationId !== operationId))}>关闭</button>
@@ -121,9 +121,9 @@ async function readStatus(ticket: Tracked, signal: AbortSignal): Promise<Result>
     : await getContainerOmpConfigStatus(workerId, operationId, init);
   if (state.operationId !== operationId || state.status === 'none') return { status: 'unknown', reason: '未找到本次操作的结果。' };
   if (state.status === 'activating' || state.status === 'applying') return { status: 'pending' };
-  if (state.status === 'activated') return { status: 'succeeded' };
+  if (state.status === 'activated') return { status: 'succeeded', nativeStatus: state };
   const { result } = state;
   const stageReason = result && (result.file.reason || result.discovery.reason ||
     result.directories.find((item) => item.reason)?.reason || result.sessions.find((item) => item.reason)?.reason);
-  return { status: state.status, reason: state.failedReason || stageReason };
+  return { status: state.status, reason: state.failedReason || stageReason, nativeStatus: state };
 }

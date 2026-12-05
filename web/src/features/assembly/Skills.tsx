@@ -3,7 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { authedFetch, expectNoContent, readJson } from '../../api/client';
-import { listAllContainers } from '../environments/api';
+import { injectionTargets } from './injection-targets';
 import { listSkillTemplates } from './skills-api';
 import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 import { SkillsPanel } from './SkillsPanel';
@@ -111,7 +111,7 @@ function TemplateDialog({ template, skills, onClose, onSaved }: { template: Temp
 function InjectDialog({ template, onClose }: { template: Template; onClose: () => void }) {
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
-  const environments = useQuery({ queryKey: ['containers', 'skill-injection-targets'], queryFn: listAllContainers });
+  const environments = useQuery(injectionTargets);
   const running = (environments.data ?? []).filter((item) => item.status === 'running');
   const target = running.find((item) => item.id === selected);
   return <Dialog title={`注入模板 · ${template.name}`} onDismiss={onClose} dismissDisabled={busy} wide className="skill-inject-dialog"><div className="stack">

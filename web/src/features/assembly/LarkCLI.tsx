@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import type { Schemas } from '../../api/client';
 import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 import { deleteLarkConfig, getWorkerLark, injectWorkerLark, listLarkConfigs, saveLarkConfig } from './lark-api';
-import { listAllContainers } from '../environments/api';
+import { injectionTargets } from './injection-targets';
 import { LarkAuthorizationDialog } from './LarkAuthorizationDialog';
 
 const DELIVERY = { succeeded: '已确认', failed: '失败', unknown: '未确认' };
@@ -88,7 +88,7 @@ function ConfigDialog({ config, onClose, onSaved }: { config: Schemas['LarkConfi
 
 function InjectDialog({ config, onClose }: { config: Schemas['LarkConfig']; onClose: () => void }) {
   const client = useQueryClient();
-  const environments = useQuery({ queryKey: ['containers', 'lark-injection-targets'], queryFn: listAllContainers });
+  const environments = useQuery(injectionTargets);
   const targets = (environments.data ?? []).filter((item) => item.status === 'running');
   const [worker, setWorker] = useState('');
   const [busy, setBusy] = useState(false);
@@ -97,25 +97,32 @@ function InjectDialog({ config, onClose }: { config: Schemas['LarkConfig']; onCl
   const native = useQuery({ queryKey: ['worker-lark', worker], queryFn: () => getWorkerLark(worker), enabled: Boolean(worker), retry: false });
   const accepted = native.data?.selection;
   const same = accepted?.id === config.id;
-  const canApply = targets.some((item) => item.id === worker) && native.isSuccess && native.data.supported && !native.data.busy && !busy;
+  const canApply = targets.some((item) => item.id === worker) && native.isSuccess && !native.isFetching && native.data.supported && !native.data.busy && !busy;
   async function apply(configID: string) {
     setBusy(true); setError(null); setResult(null);
     try { setResult(await injectWorkerLark(worker, configID)); }
     catch (err) { setError(err); }
-    finally { await native.refetch(); await client.invalidateQueries({ queryKey: ['lark-configs'] }); setBusy(false); }
+    finally {
+      setBusy(false);
+      void native.refetch();
+      void client.invalidateQueries({ queryKey: ['lark-configs'] });
+    }
   }
   return <Dialog title={`注入 Lark · ${config.name}`} onDismiss={onClose} dismissDisabled={busy}><div className="stack">
     <label className="form-field"><span>目标环境</span><SelectMenu ariaLabel="选择目标环境" value={worker} onChange={(value) => { setWorker(value); setResult(null); setError(null); }} disabled={busy} placeholder="选择环境" searchable options={targets.map((item) => ({ value: item.id, label: item.name, triggerLabel: item.name, searchText: `${item.name} ${item.id}` }))} /></label>
     {environments.isPending ? <Loading /> : environments.isSuccess && !targets.length ? <p className="muted">暂无运行中的环境</p> : null}
     <ErrorBanner error={error ?? native.error ?? environments.error} />
     {worker ? <>
+      {native.isFetching && !native.isPending ? <p role="status">正在回读环境状态…</p> : null}
       <Field label="已接受的选择">{native.isError ? '未确认' : native.isPending ? '读取中…' : accepted ? `${accepted.name} · ${accepted.appId}` : '未注入'}</Field>
       <Field label="投影交付">{DELIVERY[native.data?.delivery ?? 'unknown']}</Field>
       <Field label="原生采用">{DELIVERY[native.data?.adoption ?? 'unknown']}</Field>
       {native.data?.supported === false ? <p role="alert">当前环境不支持热注入，请先显式更新运行组合。</p> : null}
+      <button type="button" className="btn btn-ghost btn-small" disabled={busy || native.isFetching} onClick={() => void native.refetch()}>刷新环境状态</button>
       {native.data?.busy ? <p role="status">用户登录尚未结束，请先完成或取消授权。</p> : null}
     </> : null}
-    {result ? <p role="status">本次请求：投影交付{DELIVERY[result.delivery]}；原生采用{DELIVERY[result.adoption]}。请以上方回读状态为准。</p> : null}
+    {busy ? <p role="status">正在提交 Lark 配置…</p> : null}
+    {result ? <p role="status">本次请求：投影交付{DELIVERY[result.delivery]}；原生采用{DELIVERY[result.adoption]}。</p> : null}
     <div className="dialog-actions">
       {same ? <button className="btn" disabled={!canApply} onClick={() => void apply('')}>移除</button> : null}
       <button className="btn" disabled={busy} onClick={onClose}>取消</button>

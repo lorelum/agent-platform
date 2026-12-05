@@ -277,6 +277,56 @@ describe('configuration draft safety', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it.each([
+    { action: 'release', before: 'running', after: 'released', label: '释放', next: '唤醒' },
+    { action: 'wake', before: 'released', after: 'creating', label: '唤醒', next: '释放' },
+  ])('shows $action acknowledgement and enables only valid actions before the detail read finishes', async ({ action, before, after, label, next }) => {
+    const original = { id: 'example', name: 'Example', status: before, version: 1 };
+    client.setQueryData(['environment', 'example'], original);
+    const operation = Promise.withResolvers<Response>();
+    const detail = Promise.withResolvers<Response>();
+    const post = vi.fn(() => operation.promise);
+    const existingFetch = fetch;
+    vi.stubGlobal('fetch', vi.fn((path: string, init?: RequestInit) => {
+      if (path === `/v1/containers/example/${action}` && init?.method === 'POST') return post();
+      if (path === '/v1/containers/example') return detail.promise;
+      return existingFetch(path, init);
+    }));
+    await mount(<ContainerDetail id="example" />);
+    const summary = host.querySelector('.env-facts');
+    await click(label, host);
+    if (action === 'release') await click('确认释放', document.querySelector('[role="dialog"]')!);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(host.textContent).toContain(`正在提交${label}请求`);
+    expect(host.textContent).not.toContain(`${label}已受理`);
+    expect(button(`${label}中…`, host).disabled).toBe(true);
+    expect(post).toHaveBeenCalledTimes(1);
+    await act(async () => operation.resolve(Response.json({ containerId: 'example', status: after }, { status: 202 })));
+    await act(async () => { await delay(15); });
+    expect(host.textContent).toContain(`${label}已受理`);
+    expect(host.querySelector('.env-facts')).toBe(summary);
+    expect(button(next, host).disabled).toBe(action === 'wake');
+    if (action === 'wake') expect(host.textContent).toContain('准备中，自动刷新');
+  });
+
+  it('reports a rejected release inline and leaves release available after refreshing the unchanged state', async () => {
+    const original = { id: 'example', name: 'Example', status: 'running', version: 1 };
+    const existingFetch = fetch;
+    vi.stubGlobal('fetch', vi.fn((path: string, init?: RequestInit) => {
+      if (path === '/v1/containers/example/release') {
+        return Promise.resolve(Response.json({ error: { code: 'CONFLICT', message: 'Worker operation in progress' } }, { status: 409 }));
+      }
+      if (path === '/v1/containers/example') return Promise.resolve(Response.json(original));
+      return existingFetch(path, init);
+    }));
+    await mount(<ContainerDetail id="example" />);
+    await click('释放', host);
+    await click('确认释放', document.querySelector('[role="dialog"]')!);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Worker operation in progress');
+    expect(host.textContent).not.toContain('释放已受理');
+    expect(button('释放', host).disabled).toBe(false);
+  });
+
   it('confirms tab changes that discard a draft, but permits clean navigation', async () => {
     await mount(<ContainerDetail id="example" />);
     await input(editor(), '{"a":2,"b":1}');

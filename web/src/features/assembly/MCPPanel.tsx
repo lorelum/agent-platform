@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
@@ -29,17 +29,16 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
   const sources = useQuery({ queryKey: ['mcp-sources'], queryFn: listMCPSources });
   const state = useQuery({
     queryKey: ['worker-mcp', id],
-    queryFn: async () => readJson<Schemas['MCPState']>(await authedFetch(`/v1/containers/${id}/mcp`)),
-    refetchInterval: (query) => ['accepted', 'dispatched'].includes(query.state.data?.operation.status ?? '') ? 2000 : false,
+    queryFn: async ({ signal }) => readJson<Schemas['MCPState']>(await authedFetch(`/v1/containers/${encodeURIComponent(id)}/mcp`, { signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) })),
+    refetchInterval: (query) => !query.state.error && ['accepted', 'dispatched'].includes(query.state.data?.operation.status ?? '') ? 2000 : false,
   });
   const native = useQuery({
     queryKey: ['worker-mcp-native', id],
-    queryFn: async () => readJson<Schemas['MCPNativeState']>(await authedFetch(`/v1/containers/${id}/mcp/native`)),
+    queryFn: async ({ signal }) => readJson<Schemas['MCPNativeState']>(await authedFetch(`/v1/containers/${encodeURIComponent(id)}/mcp/native`, { signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) })),
     enabled: running,
     refetchOnWindowFocus: false,
   });
   const [detail, setDetail] = useState<{ agent: Agent; entry: Schemas['MCPNativeEntry'] } | null>(null);
-  useEffect(() => { if (running && !['accepted', 'dispatched'].includes(state.data?.operation.status ?? '')) void native.refetch(); }, [running, state.data?.operation.id, state.data?.operation.status]);
   const installed = (['codex', 'omp'] as const).filter((agent) => agents.includes(agent));
   const [draft, setDraft] = useState<Draft | null>(null);
   const [keyword, setKeyword] = useState('');
@@ -47,7 +46,19 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(false);
-  const [submittedId, setSubmittedId] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<Schemas['MCPOperation'] | null>(null);
+  const previousOperation = useRef<Schemas['MCPOperation'] | undefined>(state.data?.operation);
+  const operation = state.data?.operation;
+  useEffect(() => {
+    if (!operation || previousOperation.current === operation) return;
+    const previous = previousOperation.current;
+    previousOperation.current = operation;
+    if (running && (previous || operation.id === receipt?.id) &&
+        !['accepted', 'dispatched'].includes(operation.status) &&
+        (previous?.id !== operation.id || previous?.status !== operation.status)) {
+      void native.refetch({ cancelRefetch: false });
+    }
+  }, [running, operation, receipt?.id, native.refetch]);
   const target = draft?.target ?? installed[0] ?? 'codex';
   const targets = target === 'both' ? installed : installed.filter((agent) => agent === target);
   const nativeEntries = targets.flatMap((agent) => (native.data?.agents[agent]?.entries ?? []).map((entry) => ({ agent, entry })));
@@ -62,9 +73,9 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
   const needle = keyword.trim().toLowerCase();
   const visible = available.filter((source) => `${source.name} ${source.id}`.toLowerCase().includes(needle));
   const inFlight = state.data?.operation.status === 'accepted' || state.data?.operation.status === 'dispatched';
-  const disabled = busy || inFlight || native.data?.busy || !running || !state.isSuccess || !sources.isSuccess;
-  // Persisted operation state gates concurrent writes, but only this card's submission is displayed.
-  const currentOperation = submittedId && state.data?.operation.id === submittedId ? state.data.operation : null;
+  const readingReceipt = !!receipt && operation?.id !== receipt.id && state.isFetching;
+  const disabled = busy || inFlight || readingReceipt || native.data?.busy || !running || !state.isSuccess || !sources.isSuccess;
+  const currentOperation = receipt && (operation?.id === receipt.id ? operation : readingReceipt ? receipt : null);
   const changes = preview?.agents.flatMap((agent) => {
     const previous = state.data?.snapshot.agents[agent] ?? [];
     return [
@@ -108,23 +119,21 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
     setBusy(true);
     setError(null);
     setUncertain(false);
-    setSubmittedId(null);
-    let acceptedRequest = false;
+    setReceipt(null);
     try {
       const receipt = await readJson<Schemas['MCPOperation']>(await authedFetch(`/v1/containers/${id}/mcp`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ agents: preview.agents, sourceIds: preview.sourceIds, reload: preview.reload, confirmation: preview.confirmation }),
       }));
-      setSubmittedId(receipt.id);
-      acceptedRequest = true;
+      setReceipt(receipt);
+      setDraft({ target, ids: preview.sourceIds, reload: preview.reload });
       setPreview(null);
     } catch (err) {
       setError(err);
       setPreview(null);
-      setUncertain(!(err instanceof ApiError && err.status >= 400 && err.status < 500));
+      setUncertain(!(err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408));
     } finally {
-      await state.refetch();
-      if (acceptedRequest) setDraft({ target, ids: preview.sourceIds, reload: preview.reload });
+      void state.refetch();
       setBusy(false);
     }
   }
@@ -190,17 +199,17 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
           ) : null}
           <div className="mcp-actions">
             <AssemblyReload reload={reload} disabled={disabled || !!preview} onChange={(value) => setDraft({ target, ids: selected, reload: value })} />
-            <button type="button" className={selected.length === 0 && accepted.length > 0 ? 'btn btn-danger' : 'btn btn-primary'} disabled={disabled || uncertain || !!preview || targets.length === 0 || (selected.length === 0 && accepted.length === 0)} onClick={() => void prepare()}>{busy ? '处理中…' : inFlight ? '执行中…' : selected.length === 0 && accepted.length > 0 ? '预览清除' : '预览应用'}</button>
+            <button type="button" className={selected.length === 0 && accepted.length > 0 ? 'btn btn-danger' : 'btn btn-primary'} disabled={disabled || uncertain || !!preview || targets.length === 0 || (selected.length === 0 && accepted.length === 0)} onClick={() => void prepare()}>{busy && !preview ? '正在生成预览…' : readingReceipt || inFlight ? '已受理，处理中…' : selected.length === 0 && accepted.length > 0 ? '预览清除' : '预览应用'}</button>
           </div>
-          {uncertain || currentOperation || submittedId ? (
+          {uncertain || receipt ? (
             <div className="application-feedback" role="status" aria-label="本次应用结果">
               <span className="resource-meta">本次应用</span>
               {currentOperation ? <>
-                {currentOperation.status === 'partial' ? <span>部分结果待核实</span> : <StatusBadge value={currentOperation.status} />}
+                {readingReceipt ? <span>已受理，正在回读…</span> : currentOperation.status === 'partial' ? <span>部分结果待核实</span> : <StatusBadge value={currentOperation.status} />}
                 {currentOperation.agents.map((agent) => <div className="env-stage" key={agent}>
                   <span>{AGENT_LABELS[agent]}</span>
                   <span>文件交付 <StatusBadge value={currentOperation.delivery[agent] ?? 'unknown'} /></span>
-                  {currentOperation.reload && !inFlight && currentOperation.delivery[agent] !== 'failed' ? <span>{mcpRefreshSummary(currentOperation.native?.[agent])}</span> : null}
+                  {currentOperation.reload && !readingReceipt && !inFlight && currentOperation.delivery[agent] !== 'failed' ? <span>{mcpRefreshSummary(currentOperation.native?.[agent])}</span> : null}
                 </div>)}
                 <span>连接 <StatusBadge value={currentOperation.connection} /></span>
                 <span>注册 <StatusBadge value={currentOperation.registration} /></span>

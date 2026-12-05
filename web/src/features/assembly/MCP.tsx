@@ -5,7 +5,7 @@ import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, readJson } from '../../api/client';
 import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 import { listMCPSources } from './mcp-api';
-import { listAllContainers } from '../environments/api';
+import { injectionTargets } from './injection-targets';
 import { Link } from 'react-router-dom';
 import { MCPPanel } from './MCPPanel';
 import { PublicCopyUpdate, PublicResult, ResourceWorkspace } from './ResourceLibrary';
@@ -17,7 +17,7 @@ type Source = Schemas['MCPSource'];
 
 export default function MCP() {
   const sources = useQuery({ queryKey: ['mcp-sources'], queryFn: listMCPSources });
-  const environments = useQuery({ queryKey: ['containers', 'native-plugin-targets'], queryFn: listAllContainers });
+  const environments = useQuery(injectionTargets);
   const [worker, setWorker] = useState('');
   const target = environments.data?.find((item) => item.id === worker);
   const [keyword, setKeyword] = useState('');
@@ -222,7 +222,7 @@ function ApplyMCPDialog({ sourceId, name, environments, onClose }: {
       <ErrorBanner error={error} />
       <div className="dialog-actions">
         <button type="button" className="btn" onClick={onClose} disabled={busy}>{outcome ? '关闭' : '取消'}</button>
-        {outcome ? <Link className="btn" to={`/environments/${encodeURIComponent(worker)}?tab=resources&resource=mcp`}>查看环境</Link> : <button type="button" className="btn btn-primary" disabled={busy || !selected.length} onClick={() => void apply()}><Icon name="upload" size={14} />{busy ? '提交中…' : '确认应用'}</button>}
+        {outcome ? <><Link className="btn" to={`/environments/${encodeURIComponent(worker)}?tab=resources&resource=mcp`}>查看环境</Link>{outcome.status === 'unknown' && receipt?.value.id && ['accepted', 'dispatched'].includes(receipt.value.status) ? <button type="button" className="btn" onClick={() => setReceipt({ ...receipt, startedAt: Date.now() })}>回读本次操作</button> : null}</> : <button type="button" className="btn btn-primary" disabled={busy || !selected.length} onClick={() => void apply()}><Icon name="upload" size={14} />{busy ? '提交中…' : '确认应用'}</button>}
       </div>
     </div>
   </Dialog>;

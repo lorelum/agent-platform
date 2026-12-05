@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQueries, useQuery } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '../../api/client';
 import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu, ToggleSwitch } from '../../shared/ui';
-import { listAllContainers } from '../environments/api';
+import { injectionTargets } from './injection-targets';
 import { applyNativePlugin, installLibraryPlugin, listNativePlugins, listPluginSources, reviewNativeHook } from './plugins-api';
 import type { Agent, NativeHookReview, NativePluginInventory, NativePluginRequest, NativePluginResult, PluginEntry, PluginSource } from './plugins-api';
 import './config-pages.css';
@@ -18,35 +18,33 @@ function Result({ value }: { value: NativePluginResult | null }) {
   return value ? <div role="status" className="application-feedback"><span className={`badge ${value.status === 'completed' ? 'badge-ok' : value.status === 'failed' ? 'badge-error' : 'badge-warn'}`}>{resultLabels[value.status]}</span>{value.reason ? <span className="resource-meta">{value.reason}</span> : null}</div> : null;
 }
 
-export function PluginApplyDialog({ source, plugin, worker, onClose, onApplied }: { source: PluginSource; plugin: PluginEntry; worker?: string; onClose: () => void; onApplied?: () => void }) {
-  const environments = useQuery({ queryKey: ['containers', 'native-plugin-targets'], queryFn: listAllContainers, enabled: !worker });
+export function PluginApplyDialog({ source, plugin, worker, onClose }: { source: PluginSource; plugin: PluginEntry; worker?: string; onClose: () => void }) {
+  const environments = useQuery({ ...injectionTargets, enabled: !worker });
   const [selected, setSelected] = useState(worker ?? '');
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<NativePluginResult | null>(null);
-  const [readback, setReadback] = useState<NativePluginInventory | null>(null);
-  const [error, setError] = useState<unknown>(null);
+  const client = useQueryClient();
   const writing = useRef(false);
   const active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   const workers = (environments.data ?? []).filter((item) => item.status === 'running' && item.agents?.includes(source.agent));
   const target = worker ?? workers.find((item) => item.id === selected)?.id;
-  const installed = readback?.plugins.find((item) => item.id === plugin.id);
-  async function refresh() {
-    if (!target) return;
-    try {
-      const value = await listNativePlugins(target, source.agent);
-      if (active.current) { setReadback(value); setError(null); }
-    } catch (error) { if (active.current) setError(error); }
-    onApplied?.();
-  }
+  const inventoryKey = ['native-plugins', target, source.agent];
+  const readback = useQuery({
+    queryKey: inventoryKey,
+    queryFn: () => listNativePlugins(target!, source.agent),
+    enabled: !!target && !!result,
+    refetchOnWindowFocus: false,
+  });
+  const installed = readback.data?.plugins.find((item) => item.id === plugin.id);
   async function apply() {
     if (writing.current || !target || result) return;
     writing.current = true; setBusy(true);
     let value: NativePluginResult;
     try { value = await installLibraryPlugin(target, source, plugin); }
     catch (error) { value = uncertain(error); }
+    void client.invalidateQueries({ queryKey: inventoryKey, exact: true });
     if (active.current) setResult(value);
-    await refresh();
     writing.current = false;
     if (active.current) setBusy(false);
   }
@@ -60,13 +58,13 @@ export function PluginApplyDialog({ source, plugin, worker, onClose, onApplied }
         {plugin.description ? <div className="span-2"><Field label="用途">{plugin.description}</Field></div> : null}
         <div className="span-2"><Field label="来源"><span className="mono">{source.url}</span></Field></div>
         {plugin.source ? <div className="span-2"><Field label="原生插件来源"><pre className="skill-file-text">{JSON.stringify(plugin.source, null, 2)}</pre></Field></div> : null}
-        {readback ? <><Field label="实际安装版本">{installed?.version || (installed ? '未知' : '未安装')}</Field><Field label="插件状态">{!installed ? '未安装' : installed.enabled === undefined ? '未知' : installed.enabled ? '启用' : '停用'}</Field>{installed ? <div className="span-2"><Field label="实际来源"><span className="mono">{installed.source}</span></Field></div> : null}</> : null}
+        {readback.isFetching ? <Field label="实际安装版本">正在回读…</Field> : readback.isSuccess ? <><Field label="实际安装版本">{installed?.version || (installed ? '未知' : '未安装')}</Field><Field label="插件状态">{!installed ? '未安装' : installed.enabled === undefined ? '未知' : installed.enabled ? '启用' : '停用'}</Field>{installed ? <div className="span-2"><Field label="实际来源"><span className="mono">{installed.source}</span></Field></div> : null}</> : null}
       </div>
-      <Result value={result} /><ErrorBanner error={error} />
+      <Result value={result} /><ErrorBanner error={readback.error} />
       <div className="field-grid"><Field label="生效">新会话</Field><Field label="执行权限">第三方代码 · Worker 用户权限 · 非沙箱</Field></div>
       <div className="dialog-actions">
         <button className="btn" disabled={busy} onClick={onClose}>{result ? '关闭' : '取消'}</button>
-        {result ? <button className="btn" disabled={busy} onClick={() => void refresh()}>刷新原生状态</button> : <button className="btn btn-primary" disabled={busy || !target} onClick={() => void apply()}>{busy ? '应用中…' : '确认应用'}</button>}
+        {result ? <button className="btn" disabled={readback.isFetching} onClick={() => void readback.refetch()}>刷新原生状态</button> : <button className="btn btn-primary" disabled={busy || !target} onClick={() => void apply()}>{busy ? '应用中…' : '确认应用'}</button>}
       </div>
     </div>
   </Dialog>;
@@ -249,7 +247,7 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
         <div className="dialog-actions"><button className="btn" onClick={() => setChoosing(false)}>取消</button></div>
       </div>
     </Dialog> : null}
-    {applying ? <PluginApplyDialog source={applying.source} plugin={applying.plugin} worker={id} onClose={() => setApplying(null)} onApplied={refresh} /> : null}
+    {applying ? <PluginApplyDialog source={applying.source} plugin={applying.plugin} worker={id} onClose={() => setApplying(null)} /> : null}
     {pluginDetail ? <PluginMaintenance key={`${pluginDetail.agent}:${pluginDetail.id}`} worker={id} initial={pluginDetail} inventories={allRows} onClose={() => setPluginDetail(null)} onApplied={refresh} /> : null}
     {draft ? <Dialog title={draft.request.action === 'trust' ? '审阅并信任 Hook' : '撤销 Hook 信任'} onDismiss={dismiss} dismissDisabled={busy} wide={draft.request.action === 'trust'}>
       <div className="stack">

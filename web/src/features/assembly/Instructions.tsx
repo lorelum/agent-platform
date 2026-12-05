@@ -3,7 +3,7 @@ import type { FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { authedFetch, readJson } from '../../api/client';
-import { listAllContainers } from '../environments/api';
+import { injectionTargets } from './injection-targets';
 import { InstructionsPanel } from './InstructionsPanel';
 import { listInstructions } from './instructions-api';
 import { PublicCopyUpdate, ResourceWorkspace } from './ResourceLibrary'
@@ -197,7 +197,7 @@ export default function Instructions() {
 function InjectDialog({ instruction, onClose }: { instruction: Schemas['Instruction']; onClose: () => void }) {
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
-  const environments = useQuery({ queryKey: ['containers', 'instruction-injection-targets'], queryFn: listAllContainers });
+  const environments = useQuery(injectionTargets);
   const targets = (environments.data ?? []).filter((item) => item.status === 'running' && item.agents?.includes(instruction.agent));
   const target = targets.find((item) => item.id === selected);
   return <Dialog title={`注入用户指令 · ${instruction.name}`} onDismiss={onClose} dismissDisabled={busy} wide className="skill-inject-dialog"><div className="stack">

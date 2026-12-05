@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu } from '../../shared/ui';
-import { listAllContainers } from '../environments/api';
+import { injectionTargets } from './injection-targets';
 import { addPluginSource, deletePluginEntry, listPluginSources } from './plugins-api';
 import type { Agent, PluginEntry, PluginSource } from './plugins-api';
 import { PluginApplyDialog, PluginPanel } from './PluginPanel';
@@ -14,7 +14,7 @@ export default function Plugins() {
   const [params, setParams] = useSearchParams();
   const agent = params.get('agent') === 'omp' ? 'omp' : params.get('agent') === 'codex' ? 'codex' : '';
   const sources = useQueries({ queries: (['codex', 'omp'] as const).map((value) => ({ queryKey: ['plugin-sources', value], queryFn: () => listPluginSources(value) })) });
-  const environments = useQuery({ queryKey: ['containers', 'native-plugin-targets'], queryFn: listAllContainers });
+  const environments = useQuery(injectionTargets);
   const [worker, setWorker] = useState('');
   const target = environments.data?.find((item) => item.id === worker);
   const [addingAgent, setAddingAgent] = useState<Agent>('codex');
