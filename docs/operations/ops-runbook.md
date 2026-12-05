@@ -183,6 +183,64 @@ running 按固定新目标替换；只有受理时仍为 released 才仅更新�
 
 用正常创建入口创建 `resident-worker`。CP 从实例 ID 派生原域名，并按原方式生成独立密码 Secret `<containerID>-paseo-password`。稳定 `server-id` 写到原有 `<containerID>-paseo-identity` 的独立键。已存在的 Worker 在集群迁移时写入旧 Paseo home 的 `server-id`，保留原身份内容、密码 Secret 和原卷。CP 从现有实例记录和 Secret 读取准入事实。
 
+#### 已有 immutable 身份：同名替换，不生成新身份
+
+仅适用于旧 AP 创建的、只有 `daemon-keypair.json` 的 immutable Secret。先冻结实例的管理写入与 GitOps 自动复原，停止 CP 和 Central；保存同一静止点的 CP 数据库、Central Host 数据、Worker 原生卷及可恢复的 Secret 备份。记录原 Host、客户端实见的 serverId、Agent ID、PVC UID 和可识别的历史消息。密码 Secret 不参与替换。
+
+在停止旧 Worker 前，从其真实 Paseo home **只读**取出公开 ID（已停机则用只读挂载原 PVC 的维护 Pod）。以 Bash 执行，显式指定 `CTX`、`NS`、`ID`、`OLD_POD` 和客户端记录的 `EXPECTED_SERVER_ID`：
+
+```bash
+set -euo pipefail
+set +x
+SID=$(kubectl --context "$CTX" -n "$NS" exec "$OLD_POD" -- cat /root/.paseo/server-id)
+[[ $SID =~ ^srv_[A-Za-z0-9_-]{12}$ && $SID == "$EXPECTED_SERVER_ID" ]]
+export CTX NS ID SID
+```
+
+不匹配、找不到文件、客户端身份不明均停止。停止旧 Worker 并确认旧 Pod 已退出、无人能再创建或修改这个 Secret 后，运行下段；不要使用 `kubectl apply`、`replace --force`，不要将 Secret 导出到普通文件。备份是同 namespace 的临时 immutable Secret，名字已占用则中止，不能覆盖。
+
+```bash
+python3 - <<'PY'
+import base64, json, os, re, subprocess
+ctx, ns, wid, sid = (os.environ[k] for k in ('CTX','NS','ID','SID'))
+if not re.fullmatch(r'srv_[A-Za-z0-9_-]{12}', sid): raise SystemExit('invalid original server ID')
+name = wid + '-paseo-identity'
+backup = name + '-pre-central'
+cli = ['kubectl','--context',ctx,'-n',ns]
+def command(args, obj=None):
+    result = subprocess.run(cli+args, input=json.dumps(obj).encode() if obj else None,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode: raise SystemExit('kubectl failed: '+args[0]+'; keep all writers stopped')
+    return result.stdout
+def get(n): return json.loads(command(['get','secret',n,'-o','json']))
+def create(obj): command(['create','-f','-','-o','name'], obj)
+old = get(name); meta = old['metadata']; labels = meta.get('labels', {})
+if (old.get('immutable') is not True or old.get('type') != 'Opaque' or
+    set(old['data']) != {'daemon-keypair.json'} or not old['data']['daemon-keypair.json'] or
+    labels.get('app.kubernetes.io/managed-by') != 'agent-platform' or
+    labels.get('agentplatform.io/container-id') != wid or meta.get('ownerReferences') or meta.get('finalizers')):
+    raise SystemExit('not the expected standalone identity; no write')
+original = {k: old[k] for k in ('apiVersion','kind','type','immutable','data')}
+original['metadata'] = {k: meta[k] for k in ('name','namespace','labels','annotations') if k in meta}
+encoded = base64.b64encode(json.dumps(original).encode()).decode()
+create({'apiVersion':'v1','kind':'Secret','type':'Opaque','immutable':True,
+        'metadata':{'name':backup,'namespace':ns},'data':{'original':encoded}})
+if get(backup)['data']['original'] != encoded or get(name)['metadata']['resourceVersion'] != meta['resourceVersion']:
+    raise SystemExit('backup or source changed; no deletion')
+updated = dict(original, data=dict(original['data'], **{'server-id':base64.b64encode(sid.encode()).decode()}))
+command(['delete','secret',name,'--wait=true'])
+create(updated)
+check = get(name)
+if check.get('immutable') is not True or check['data'] != updated['data'] or check['metadata']['labels'] != labels:
+    raise SystemExit('replacement not confirmed; keep writers stopped')
+print('original keypair and server ID verified; no password or PVC changes')
+PY
+```
+
+若删除后创建失败，保持所有写者停止。确认原名确实 NotFound 后，从备份恢复原对象：`kubectl --context "$CTX" -n "$NS" get secret "$ID-paseo-identity-pre-central" -o jsonpath='{.data.original}' | base64 -d | kubectl --context "$CTX" -n "$NS" create -f - -o name`。已有未知同名对象时停止，不覆盖。恢复原对象后可回原配套版本。正常回切无需删除新增的公开键：旧 CP 校验和挂载的是原 keypair。备份 Secret 在已确认迁移及回滚备份可恢复后显式销毁，不留作普通凭据副本。
+
+放行需要原客户端连接原 Host、回读同一 serverId/旧 Agent 和历史，在新形态新增一次可识别的会话写入，然后停新写者、以匹配的旧版本在隔离恢复副本验证新旧历史均可读。只保留 keypair 不会搬运 Central 的 Host 记录；不能恢复新增历史时不要把切回旧镜像称为无损回滚。
+
 原通配入口将原 Host 转给 Central。Central 使用私有 mTLS 调用 [CP 准入接口](../../contracts/http/paseo-admission.yaml)。CP 验证密码和归属，再核对已发布目标、实际 Ready Pod 和 WorkerOps UID。正常 AP 更新使用现有 `resident-worker` 发布组合。旧实例进入新形态的数据和运行资源交接在集群维护窗口执行。
 
 | Secret | 使用方与材料 |
@@ -207,6 +265,8 @@ Central 与接入的 Worker 镜像同时切换到 `ap-worker-bridge.v2`。WebSoc
 在支持 `native-argv-v1` 的 Worker 上，Paseo 终端以 Worker 原生用户从已登记工作区启动，使用真实 HOME、文件系统和网络。给予该 Host 的终端写入权限等同允许以 Worker 用户运行命令。先更新 Central 再更新 Worker；旧 Central 无法启动新版 Worker 终端。旧 pin 仍使用原来的终端行为。启用 Codex 活动才会在 Worker 原生 Codex 配置中安装对应 Hooks，仍须通过 Codex 自身的信任确认。回切前可在当前版本关闭 Hooks，确认已移除。
 
 Worker 叶子最长有效七天。剩余不足一天时，现有对拍撤下目标并通过 `Recreate` 更换 Pod 和私钥。签发根到期前更新信任材料并重启 CP，再替换受影响的 Worker。协调 Central 的 Worker CA、Worker 的客户端 CA 和客户端叶子的轮换。旧 Pod 的在途执行可能结束，无法确认结果时由 Central 保留 `unknown`。
+
+内存收益必须按完整服务边界验收：固定镜像 digest、Worker 数量、provider 组合、输入和并发，分别在旧 standalone 与新组合测冷启动空闲、同一批会话活跃及结束后的同一稳定窗口。新组合总量计入全部 Worker **及 Central**，旧组合计入各 Worker 内的 daemon；用同一指标和采样方式比较，PSS 与 cgroup 工作集不可混算。没有这组数据不宣称节省比例。
 
 更新键、原 revision 与 target 定位不可变已受理目标，包括历史维护/OMP 更新记录；历史选择字段留在数据库中但不再是新请求输入。重放只返回原目标，不重新解析模板或写实例 Secret。无 target 的旧调用不再受理，已发布迁移不改写。
 
