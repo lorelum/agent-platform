@@ -77,6 +77,8 @@ type Service struct {
 	postReady        func(context.Context, string)
 	failureMu        sync.Mutex
 	failureAuditSeen map[string]string
+	paseoStateMu     sync.Mutex
+	paseoStateChange chan struct{}
 }
 
 func NewService(store Store, operator WorkerOperator, waiter ReadyWaiter, runtime RuntimeRegistrar, cfg *config.Config, logger *slog.Logger) *Service {
@@ -382,7 +384,13 @@ func (c *Service) setStatusGuarded(ctx context.Context, id, from, to string) err
 	if !transitionAllowed(from, to) {
 		return fmt.Errorf("%w: 非法状态迁移 %s → %s（白名单拒绝，未写入）", apperr.ErrConflict, from, to)
 	}
-	return c.store.SetContainerStatus(ctx, id, to)
+	if err := c.store.SetContainerStatus(ctx, id, to); err != nil {
+		return err
+	}
+	if from != to {
+		c.notifyPaseoStateChange()
+	}
+	return nil
 }
 
 // Release 释放（#117 重定义：停算力保对象）：Unregister → ConditionalRelease
@@ -418,6 +426,7 @@ func (c *Service) Release(ctx context.Context, id string) error {
 	if !ok {
 		return fmt.Errorf("%w: %w: 容器状态 %q 不可释放（仅 running/failed）", apperr.ErrConflict, ErrInvalidState, container.Status)
 	}
+	c.notifyPaseoStateChange()
 	c.AuditFor(ctx, "container.transition", "container:"+id, map[string]any{"from": container.Status, "to": "released"})
 	refs := refsFromStoredOrID(container, c.namespace())
 	scaleCtx, scaleCancel := context.WithTimeout(context.Background(), activateOpTimeout)
@@ -525,6 +534,7 @@ func (c *Service) finishPurge(ctx context.Context, id string) error {
 	if err := c.store.DeleteContainer(delCtx, id); err != nil {
 		return err
 	}
+	c.notifyPaseoStateChange()
 	c.AuditFor(ctx, "container.purge.completed", "container:"+id, nil)
 	return nil
 }

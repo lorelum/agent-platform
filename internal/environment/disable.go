@@ -51,6 +51,7 @@ func (c *Service) ReleaseForDisable(ctx context.Context, id string) (DisableRele
 	if !changed {
 		return result, apperr.ErrConflict
 	}
+	c.notifyPaseoStateChange()
 	result.Accepted = true
 	opCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), activateOpTimeout)
 	err = c.operator.Scale(opCtx, refsFromStoredOrID(worker, c.namespace()), 0)

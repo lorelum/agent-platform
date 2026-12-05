@@ -102,19 +102,37 @@ type Manager struct {
 	dial   DialFunc
 	params handleParams
 
-	mu      sync.Mutex
-	handles map[string]*Handle
+	mu         sync.Mutex
+	handles    map[string]*Handle
+	podChanged chan struct{}
 }
 
 // NewManager 创建管理器（dial 默认 DialTCP）。
 func NewManager(logger *slog.Logger, tokens TokenSource) *Manager {
 	return &Manager{
-		logger:  logger,
-		tokens:  tokens,
-		dial:    DialTCP,
-		params:  defaultHandleParams(),
-		handles: map[string]*Handle{},
+		logger:     logger,
+		tokens:     tokens,
+		dial:       DialTCP,
+		params:     defaultHandleParams(),
+		handles:    map[string]*Handle{},
+		podChanged: make(chan struct{}),
 	}
+}
+
+// PodChanges closes when a previously authenticated Pod becomes unreachable or a Pod authenticates.
+func (m *Manager) PodChanges() <-chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.podChanged
+}
+
+func (m *Manager) notifyPodChange() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.podChanged != nil {
+		close(m.podChanged)
+	}
+	m.podChanged = make(chan struct{})
 }
 
 // Attach 登记连接意图：handle 缺失则新建并启动后台连接循环，立即返回，
@@ -311,12 +329,16 @@ func (h *Handle) call(ctx context.Context, method string, params any) (json.RawM
 
 func (h *Handle) setState(st ChannelState, errClass string) {
 	h.mu.Lock()
+	podDropped := h.state == StateHealthy && st != StateHealthy
 	h.state = st
 	h.snap.State = st
 	if errClass != "" {
 		h.snap.LastErrorClass = errClass
 	}
 	h.mu.Unlock()
+	if podDropped {
+		h.m.notifyPodChange()
+	}
 }
 
 // classifyError 归类失败（不含载荷/token——日志与 snapshot 红线）。
@@ -426,6 +448,7 @@ func (h *Handle) attemptOnce(ctx context.Context) bool {
 			}
 			old := h.client
 			h.client = client
+			podChanged := h.state != StateHealthy || h.snap.PodUID != hr.PodUID
 			h.state = StateHealthy
 			h.consecFails = 0
 			h.capFails = 0
@@ -440,6 +463,9 @@ func (h *Handle) attemptOnce(ctx context.Context) bool {
 				LastHeartbeatAt:   &hb,
 			}
 			h.mu.Unlock()
+			if podChanged {
+				h.m.notifyPodChange()
+			}
 			if old != nil {
 				_ = old.Close()
 			}

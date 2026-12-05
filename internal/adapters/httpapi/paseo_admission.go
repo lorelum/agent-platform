@@ -92,10 +92,66 @@ func NewPaseoAdmissionHandler(admission *controlplane.PaseoAdmission) http.Handl
 			writePaseoAdmissionError(w, &controlplane.PaseoAdmissionError{Code: controlplane.PaseoRevoked})
 			return
 		}
+		if r.Method == http.MethodGet && r.URL.Path == "/internal/paseo/v1/worker-states" {
+			streamPaseoWorkerStates(w, r, admission)
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func streamPaseoWorkerStates(w http.ResponseWriter, r *http.Request, admission *controlplane.PaseoAdmission) {
+	controller := http.NewResponseController(w)
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	encoder := json.NewEncoder(w)
+	send := func(data any) error {
+		if err := controller.SetWriteDeadline(time.Now().Add(8 * time.Second)); err != nil {
+			return err
+		}
+		if err := encoder.Encode(data); err != nil {
+			return err
+		}
+		if err := controller.Flush(); err != nil {
+			return err
+		}
+		return controller.SetWriteDeadline(time.Time{})
+	}
+	keepalive := time.NewTicker(20 * time.Second)
+	defer keepalive.Stop()
+	ctx := r.Context()
+	for ctx.Err() == nil {
+		// Subscribe before reading so concurrent writes force another read.
+		lifecycle, pods := admission.WorkerStateChanges()
+		readCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		states, err := admission.WorkerStates(readCtx)
+		cancel()
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.WarnContext(ctx, "Read Paseo Worker states", "err", err)
+			}
+			return
+		}
+		if send(states) != nil {
+			return
+		}
+	waitForChange:
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-lifecycle:
+				break waitForChange
+			case <-pods:
+				break waitForChange
+			case <-keepalive.C:
+				if send(nil) != nil {
+					return
+				}
+			}
+		}
+	}
 }
 
 var errPaseoRequest = &controlplane.PaseoAdmissionError{Code: "invalid_request"}

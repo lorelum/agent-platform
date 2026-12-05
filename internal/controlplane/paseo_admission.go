@@ -169,6 +169,23 @@ func (s *PaseoAdmission) PurgedWorkers(ctx context.Context, ids []string) ([]str
 	return purged, nil
 }
 
+func (s *PaseoAdmission) WorkerStateChanges() (lifecycle, pods <-chan struct{}) {
+	return s.environment.PaseoStateChanges()
+}
+
+func (s *PaseoAdmission) WorkerStates(ctx context.Context) (map[string]environment.PaseoWorkerState, error) {
+	states, err := s.environment.PaseoWorkerStates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for id := range states {
+		if !paseoWorkerID.MatchString(id) {
+			delete(states, id)
+		}
+	}
+	return states, nil
+}
+
 func paseoWorkerRefs(before *environment.Container) (*environment.K8sRefs, []string, error) {
 	if before.Status == environment.StatusReleased {
 		return nil, nil, paseoRejection(PaseoReleased, "worker_state", "released")
