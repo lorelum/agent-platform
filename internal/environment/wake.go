@@ -88,6 +88,7 @@ func (c *Service) RequestWake(ctx context.Context, id string) (Container, error)
 	if !changed {
 		return Container{}, fmt.Errorf("%w: wake state changed", apperr.ErrConflict)
 	}
+	c.notifyPaseoStateChange()
 	container.Status = "creating"
 	container.FailureReason = ""
 	c.AuditFor(ctx, "container.transition", "container:"+id, map[string]any{"from": "released", "to": "creating", "via": "wake"})

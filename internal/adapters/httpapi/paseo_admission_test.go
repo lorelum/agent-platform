@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -9,6 +10,11 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
+
+	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
+	"github.com/lorelum/agent-platform/internal/controlplane"
+	"github.com/lorelum/agent-platform/internal/environment"
 )
 
 func TestPaseoAdmissionRejectsLegacyCentral(t *testing.T) {
@@ -31,4 +37,51 @@ func TestPaseoAdmissionRejectsLegacyCentral(t *testing.T) {
 	if w.Code != http.StatusBadRequest || refusal.Code != "incompatible_admission_protocol" {
 		t.Fatalf("legacy admission returned HTTP %d (%q)", w.Code, refusal.Code)
 	}
+}
+
+func TestPaseoWorkerStateStreamPublishesRelease(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	server, store := newCreatorTestServer(t, &httpFakeOperator{}, &httpFakeRegistrar{})
+	worker := &environment.Container{ID: "ctr-0123456789ab", Name: "stream-worker", Framework: "codex", Status: "running"}
+	if err := createHTTPFixtureContainer(store, ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	admission, err := controlplane.NewPaseoAdmission(server.lifecycle, store, &k8s.Client{}, "example.test", "agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	uri, err := url.Parse(paseoCentralIdentity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := &x509.Certificate{URIs: []*url.URL{uri}}
+	handler := NewPaseoAdmissionHandler(admission)
+	stream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf}}}
+		handler.ServeHTTP(w, r)
+	}))
+	defer stream.Close()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, stream.URL+"/internal/paseo/v1/worker-states", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := stream.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	decoder := json.NewDecoder(response.Body)
+	assertState := func(want string) {
+		t.Helper()
+		var workers map[string]environment.PaseoWorkerState
+		if err := decoder.Decode(&workers); err != nil || workers[worker.ID].State != want {
+			t.Fatalf("Worker states = %v, want %s: %v", workers, want, err)
+		}
+	}
+	assertState("unknown")
+	if err := server.lifecycle.Release(ctx, worker.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertState("released")
 }

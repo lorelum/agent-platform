@@ -32,9 +32,25 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/OnlineAdmission'}
         default: {$ref: '#/components/responses/Error'}
+  /internal/paseo/v1/worker-states:
+    get:
+      description: |
+        Stream complete Worker status snapshots on the existing Central mTLS listener.
+        The first frame and each change are newline-delimited JSON objects keyed by Worker ID.
+        Each value has state unknown, released, connected, or unreachable. Connected and
+        unreachable include podUid from authenticated WorkerOps hello. A JSON null is a
+        keepalive. No snapshot is emitted if the authoritative read fails. A missing ID
+        requires confirmation from purged-workers before Central removes persisted state.
+      responses:
+        '200':
+          description: Initial and subsequent Worker status snapshots.
+          content:
+            application/x-ndjson:
+              schema: {type: string}
+        default: {$ref: '#/components/responses/Error'}
   /internal/paseo/v1/purged-workers:
     post:
-      description: Return only queried Worker IDs no longer present in CP. Released and deleting Workers are retained. Central uses this solely to reclaim held in-memory payloads, not for session revocation.
+      description: Confirm queried Worker IDs no longer present in the authoritative CP store. Central uses this to reclaim the retired Host directory and held queue budget. Released and deleting Workers are retained.
       requestBody:
         required: true
         content:

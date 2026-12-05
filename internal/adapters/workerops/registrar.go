@@ -66,6 +66,17 @@ func (r *ManagerRegistrar) HealthyPodUID(containerID string) string {
 	return snapshot.PodUID
 }
 
+func (r *ManagerRegistrar) PodChanges() <-chan struct{} { return r.manager.PodChanges() }
+
+// PaseoPodState leaves the target unknown until this CP has authenticated a Pod.
+func (r *ManagerRegistrar) PaseoPodState(id string) (uid string, connected bool) {
+	snapshot, ok := r.manager.Snapshot(id)
+	if !ok {
+		return "", false
+	}
+	return snapshot.PodUID, snapshot.State == StateHealthy
+}
+
 // Attach 只登记连接意图：handle 缺失即启动后台连接，不等待健康。
 func (r *ManagerRegistrar) Attach(containerID string, refs environment.ObjectRefs) (bool, error) {
 	return r.manager.Attach(containerID, r.dialAddr(refs)), nil

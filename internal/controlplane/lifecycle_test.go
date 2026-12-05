@@ -349,11 +349,31 @@ func TestPurgeDeletesRowAndFreesName(t *testing.T) {
 	}
 	op := &fakeOperator{}
 	_, lifecycle := newLifecycleServices(store, op, fakeWaiter{}, &releaseOnlyRegistrar{}, lifecycleConfig(), nil)
+	released, _ := lifecycle.PaseoStateChanges()
 	if err := lifecycle.Release(ctx, "ctr-delrow"); err != nil {
 		t.Fatal(err)
 	}
+	select {
+	case <-released:
+	default:
+		t.Fatal("Release did not wake the Paseo state stream")
+	}
+	states, err := lifecycle.PaseoWorkerStates(ctx)
+	if err != nil || states["ctr-delrow"].State != "released" {
+		t.Fatalf("Release snapshot: %v, %v", states, err)
+	}
+	purged, _ := lifecycle.PaseoStateChanges()
 	if err := lifecycle.Purge(ctx, "ctr-delrow"); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case <-purged:
+	default:
+		t.Fatal("Purge did not wake the Paseo state stream")
+	}
+	states, err = lifecycle.PaseoWorkerStates(ctx)
+	if _, exists := states["ctr-delrow"]; err != nil || exists {
+		t.Fatalf("Purge snapshot: %v, %v", states, err)
 	}
 	if _, err := store.GetContainer(ctx, "ctr-delrow"); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatalf("purge 后容器行应删除，got err=%v", err)
