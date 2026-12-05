@@ -31,7 +31,6 @@ on:
       - "**"
       - "!docs/**"
       - "!**/*.md"
-      - "internal/**/SKILL.md"
   workflow_call: {}
   workflow_dispatch: {}
 
@@ -170,7 +169,7 @@ jobs:
               - '!agents/pi/execution/**'
               - '!agents/omp/custom-agent/**'
               - '!docs/**'
-              - '!**/!(SKILL).md'
+              - '!**/*.md'
             web:
               - web/**
               - contracts/http/**

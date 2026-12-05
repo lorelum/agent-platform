@@ -12,7 +12,7 @@ import (
 )
 
 const desktopSkill = "paseo-advisor"
-const apSkill = "paseo-worker-orchestration"
+const unmanagedSkill = "user-skill"
 const skillTestBytes = "exact upstream bytes\r\n"
 
 func skillsTestBridge(t *testing.T) (*bridge, string, string) {
@@ -21,7 +21,7 @@ func skillsTestBridge(t *testing.T) (*bridge, string, string) {
 	destination := filepath.Join(volume, "skills")
 	source := t.TempDir()
 	putTestSkill(t, source, desktopSkill, skillTestBytes)
-	putTestSkill(t, destination, apSkill, "AP-managed")
+	putTestSkill(t, destination, unmanagedSkill, "user-managed")
 	b := &bridge{ctx: context.Background(), uid: "pod-new"}
 	b.openSkills = func() (*workerSkills, error) {
 		root, err := os.Open(volume)
@@ -127,7 +127,7 @@ func TestSkillsWireAndSelection(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(destination, desktopSkill)); !os.IsNotExist(err) {
 		t.Fatalf("uninstall kept a bridge-owned skill: %v", err)
 	}
-	expectSkillBytes(t, destination, apSkill, "AP-managed")
+	expectSkillBytes(t, destination, unmanagedSkill, "user-managed")
 }
 
 func TestSkillsProtectedPaths(t *testing.T) {
@@ -162,5 +162,5 @@ func TestSkillsProtectedPaths(t *testing.T) {
 	post(uninstall, http.StatusUnprocessableEntity)
 	expectSkillBytes(t, destination, desktopSkill, "user edit to installed skill")
 	expectSkillBytes(t, outside, desktopSkill, "user-owned")
-	expectSkillBytes(t, destination, apSkill, "AP-managed")
+	expectSkillBytes(t, destination, unmanagedSkill, "user-managed")
 }

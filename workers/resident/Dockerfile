@@ -96,7 +96,6 @@ RUN mkdir /terminal/skills \
     && tar -xzf getpaseo-server-0.18.2.tgz --strip-components=4 -C /terminal/skills package/dist/server/skills \
     && test "$(find /terminal/skills -type f | wc -l)" -eq 6 \
     && test "$(find /terminal/skills -mindepth 2 ! -name SKILL.md | wc -l)" -eq 0 \
-    && test ! -e /terminal/skills/paseo-worker-orchestration \
     && chmod -R a-w /terminal/skills
 RUN mkdir /terminal/stock-hooks \
     && tar -xzf getpaseo-server-0.18.2.tgz --strip-components=3 -C /terminal/stock-hooks \

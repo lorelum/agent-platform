@@ -17,31 +17,6 @@ import (
 	"testing"
 )
 
-func TestBuiltInSkillTemplatePreviewsThroughOwnershipMiddleware(t *testing.T) {
-	token, err := skills.NewID("test-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := newTestServer(t, token)
-	url := "/v1/skill-templates/" + skills.WorkerOrchestrationTemplateID
-	handler := server.Handler()
-	if response := doReq(t, handler, "POST", url+"/preview", ""); response.Code != 401 {
-		t.Fatalf("unauthenticated built-in preview: %d", response.Code)
-	}
-	response := doReq(t, handler, "POST", url+"/preview", token)
-	var preview struct {
-		Replace      []string `json:"replace"`
-		Confirmation string   `json:"confirmation"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &preview); response.Code != 200 || err != nil ||
-		len(preview.Replace) != 1 || preview.Replace[0] != "paseo-worker-orchestration" || preview.Confirmation == "" {
-		t.Fatalf("built-in initial preview: HTTP %d %s", response.Code, response.Body.String())
-	}
-	if response := doReq(t, handler, "DELETE", url, token); response.Code != 404 {
-		t.Fatalf("built-in template is mutable: HTTP %d", response.Code)
-	}
-}
-
 func TestSkillsHTTPImportTemplateAndInitialConfirmation(t *testing.T) {
 	token, err := skills.NewID("test-")
 	if err != nil {

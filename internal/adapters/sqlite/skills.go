@@ -137,7 +137,7 @@ func (s *Store) ListSkillTemplates(ctx context.Context) ([]skills.SkillTemplate,
 		return nil, err
 	}
 	defer rows.Close()
-	out := []skills.SkillTemplate{skills.WorkerOrchestrationTemplate()}
+	out := []skills.SkillTemplate{}
 	for rows.Next() {
 		v, e := scanSkillTemplate(rows)
 		if e != nil {
@@ -231,9 +231,6 @@ func (s *Store) DeleteSkillTemplate(ctx context.Context, id string) error {
 }
 
 func validateSkillSnapshot(ctx context.Context, tx queryer, id string, snapshot skills.SkillSnapshot) error {
-	if snapshot.TemplateID == skills.WorkerOrchestrationTemplateID {
-		return skills.ValidateWorkerOrchestration(snapshot)
-	}
 	if err := requireReference(ctx, tx, id, "skill_templates", snapshot.TemplateID); err != nil {
 		return err
 	}

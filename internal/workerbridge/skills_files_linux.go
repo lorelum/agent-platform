@@ -131,7 +131,7 @@ func skillCatalog(source *os.File) ([]string, error) {
 		return nil, fmt.Errorf("invalid bundled skills count")
 	}
 	for _, name := range names {
-		if !validWriterKey(name) || name == "paseo-worker-orchestration" {
+		if !validWriterKey(name) {
 			return nil, fmt.Errorf("invalid bundled skill name")
 		}
 	}
